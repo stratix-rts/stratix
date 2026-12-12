@@ -143,9 +143,10 @@
  *         task.failed 事件都恰好流经这里一次，不会双发也不会漏发。
  *   amount 由注入的 expWeight 换算，缺省 app/services/exp-config.ts 的临时常量；
  *   **数值表归 task_040 的 progression 模块**（交接注记见 exp-config.ts 文件头，两侧已注明）。
- *   ③ task_076：有 missionId 时调 onMissionSettled（组合根 completed→completeMission、
- *     failed→cancelMission，失败按既有「中止」语义落 cancelled），并发 source=app/task-service、
- *     带 missionId 的 Notice；普通任务不进入这条旁路。
+ *   ③ task_076：有 missionId 时调 onMissionSettled（组合根 completed→settleMission、
+ *     failed→cancelMission，失败按既有「中止」语义落 cancelled）；workspace_unavailable / zero_change
+ *     走 hold 例外，编组任务留在原相位，并发 source=app/task-service、带 missionId 的 Notice；
+ *     普通任务不进入这条旁路。
  *
  * ============ 会话域接线（@since v3.43，task_093 / v3.2a S3）============
  * 任务侧接入会话域，两种 kind，口径见 docs/SESSION-PLAN.md §2 接线表：
@@ -1711,15 +1712,15 @@ export interface TaskServiceDeps {
   readonly onTaskSettled?: (record: TaskPersistRecord) => void;
   /**
    * 关联 mission 的终态回报（@since v3.36，task_076；缺省不回报）。仅 completed / failed
-   * 且 record.missionId 非空时调用；组合根分别接 completeMission / cancelMission。
+   * 且 record.missionId 非空时调用；组合根分别接 settleMission / cancelMission。
    */
   readonly onMissionSettled?: (record: TaskPersistRecord) => void;
   /**
-   * **基础设施相位失败的编组回报**（@since task_1797096446632_29；缺省不回报）。
+   * **可重派失败的编组回报**（@since task_1797096446632_29；缺省不回报）。
    *
    * why 单开一个口（而不是复用 onMissionSettled）：onMissionSettled 的语义是
    *   「任务终态 ⇒ 编组任务落相位」（completed ⇒ 待复核 / failed ⇒ 中止）——
-   *   而基础设施相位失败（工作区创建失败）**不落任何相位**：编组任务留在原相位。
+   *   而可重派失败（工作区创建失败 / 零改动交付）**不落任何相位**：编组任务留在原相位。
    *   复用那个口就得给它塞一个「别取消」的约定 —— 组合根（main-entry.ts）读不懂就会照旧取消。
    *   分开两个口 ⇒ 「不动编组相位」这件事由**本服务**裁决（判据只有一份：
    *   @stratix/task-engine 的 missionDispositionForTaskFailure），组合根只负责留痕。
@@ -4249,6 +4250,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       await failTaskWithRescue(task, taskDeliveryFailureText(review), cwd, lease);
       return null;
     }
+    if (task.missionId && review && review.audit.changes.length === 0) {
+      await failTaskWithRescue(
+        task,
+        '零改动交付：相对基线没有非空合并 diff；报告要落在 reports/ 且至少保留一个非空提交，请重派补交交付物；' +
+          `审计：${review.auditPath}`,
+        cwd,
+        lease,
+      );
+      return null;
+    }
     const settled = await settleTaskWorkspace(task, lease, 'completed', output);
     if (review && (
       !settled.settlement || settled.settlement.error || !settled.settlement.artifactDirectory ||
@@ -4314,24 +4325,28 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       // ── 编组处置分流（@since task_1797096446632_29）──
       // 判据只有一份：@stratix/task-engine 的 missionDispositionForTaskFailure
       //   （分类码由 taskFailureCode 从失败输出的人话前缀推出）。
-      // `hold` = 基础设施相位失败（工作区创建失败）⇒ **不**走 onMissionSettled
-      //   （那个口的语义是「failed ⇒ 编组任务中止」）⇒ 编组任务留在原相位，不被连带取消。
+      // `hold` = 可重派失败（工作区创建失败 / 零改动交付）⇒ **不**走 onMissionSettled
+      //   （那个口的语义是「failed ⇒ 编组任务中止」）⇒ 编组任务留在原相位，不被收尾。
       // 其余失败（worker 干砸了）⇒ 口径逐字不变：照旧中止。
       const failureCode = taskFailureCode({ status: record.status, output: record.output });
       const disposition = missionDispositionForTaskFailure(failureCode);
+      const zeroChange = failureCode === 'zero_change';
       if (disposition === 'hold') {
         if (deps.onMissionInfrastructureFailure) {
           try {
             deps.onMissionInfrastructureFailure(record);
           } catch (error) {
             logger(
-              `[task-service] 基础设施失败留痕抛错（${record.id}/${missionId}）：${describe(error)}`
+              `[task-service] 可重派失败留痕抛错（${record.id}/${missionId}）：${describe(error)}`
             );
           }
         }
         logger(
-          `[task-service] 基础设施相位失败（${failureCode ?? 'unknown'}）：任务 ${record.id} 落 failed，` +
-            `编组任务「${missionId}」**不连带中止**（留在原相位，可重派）`
+          zeroChange
+            ? `[task-service] 零改动交付（${failureCode}）：任务 ${record.id} 落 failed，` +
+              `编组任务「${missionId}」**不收尾**（留在原相位，补交非空交付物后重派）`
+            : `[task-service] 基础设施相位失败（${failureCode ?? 'unknown'}）：任务 ${record.id} 落 failed，` +
+              `编组任务「${missionId}」**不连带中止**（留在原相位，可重派）`
         );
       } else if (deps.onMissionSettled) {
         try {
@@ -4348,9 +4363,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             level: record.status === 'completed' ? 'info' : 'warn',
             text: record.status === 'completed'
               ? '角色任务已完成，已回报关联 mission'
-              : disposition === 'hold'
-                ? '角色任务因基础设施相位失败（工作区创建失败）落 failed —— 关联 mission **不连带中止**（留在原相位，可重派）'
-                : '角色任务失败，关联 mission 按中止收尾',
+              : zeroChange
+                ? '角色任务零改动交付，落 failed —— 关联 mission **不收尾**（留在原相位，补交非空交付物后重派）'
+                : disposition === 'hold'
+                  ? '角色任务因基础设施相位失败（工作区创建失败）落 failed —— 关联 mission **不连带中止**（留在原相位，可重派）'
+                  : '角色任务失败，关联 mission 按中止收尾',
             createdAt: at,
             expiresAt: at + NOTICE_TTL_MS,
             source: 'app/task-service',

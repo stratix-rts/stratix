@@ -181,6 +181,10 @@ describe('mission disposition on task failure', () => {
     expect(missionDispositionForTaskFailure('workspace_unavailable')).toBe('hold');
   });
 
+  it('holds the mission for zero-change delivery so it can be reassigned', () => {
+    expect(missionDispositionForTaskFailure('zero_change')).toBe('hold');
+  });
+
   it('keeps the abort disposition for every other failure code', () => {
     // 防回归钉子：worker 干砸了（交付门不过 / CLI 报错 / 超时 …）照旧中止编组任务。
     for (const code of ['task_failed', 'verification_failed', 'write_scope_violation',

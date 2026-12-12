@@ -233,6 +233,7 @@ test('G2 失败文案投影稳定 failureCode', () => {
   expect(taskFailureCode(task({ id: 'scope', status: 'failed', output: '写范围越界：src/no.ts' }))).toBe('write_scope_violation');
   expect(taskFailureCode(task({ id: 'verify', status: 'failed', output: '交付验证失败：exit=1' }))).toBe('verification_failed');
   expect(taskFailureCode(task({ id: 'evidence', status: 'failed', output: '交付证据不完整：missing' }))).toBe('delivery_evidence_incomplete');
+  expect(taskFailureCode(task({ id: 'zero', status: 'failed', output: '零改动交付：没有非空合并 diff' }))).toBe('zero_change');
 });
 
 test('自循环审计进入同一结果信封：worktree/diff/真实验证/轮次与副驾合并确认可回看', async () => {

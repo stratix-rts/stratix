@@ -33,7 +33,27 @@ function makeStore(missions: readonly MissionView[] = []): CoreStore {
   return createStore({ missions: [...missions] });
 }
 
-describe('settleMissionFromTaskReport：基础设施相位失败不中止编组任务', () => {
+describe('settleMissionFromTaskReport：可重派失败不中止编组任务', () => {
+  it('零改动交付 ⇒ failed/zero_change + 编组保持 running + 补救检查点', () => {
+    const store = makeStore([MISSION]);
+    const mission = createMissionManager({ store });
+
+    const outcome = settleMissionFromTaskReport({ store, mission }, {
+      taskId: 'task_zero_change',
+      status: 'failed',
+      missionId: MISSION.id,
+      output: '零改动交付：相对基线没有非空合并 diff；请重派补交交付物',
+    });
+
+    expect(outcome).toMatchObject({ kind: 'infrastructure_failure', code: 'zero_change' });
+    expect(store.getState().missions[0]?.phase).toBe('running');
+    const checkpoints = store.getState().missions[0]?.checkpoints ?? [];
+    const note = checkpoints[checkpoints.length - 1]?.note ?? '';
+    expect(note).toContain('零改动交付');
+    expect(note).toContain('至少一个非空提交');
+    expect(store.getState().notices.some((notice) => notice.text.includes('零改动交付'))).toBe(true);
+  });
+
   it('工作区创建失败 ⇒ 不 cancelled（留在原相位）+ 检查点 + Notice 留痕', () => {
     const store = makeStore([MISSION]);
     const mission = createMissionManager({ store });

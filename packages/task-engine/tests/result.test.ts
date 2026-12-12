@@ -3,6 +3,7 @@ import {
   taskFailureCode,
   taskVerificationCounts,
   WORKSPACE_UNAVAILABLE_FAILURE_CODE,
+  ZERO_CHANGE_FAILURE_CODE,
   type TaskResultEnvelope,
 } from '@stratix/task-engine';
 
@@ -106,6 +107,14 @@ describe('task result envelope', () => {
   });
 
   // task_1797096446632_29：工作区创建失败（基础设施相位）要有自己的失败分类码。
+  it('maps zero-change delivery to zero_change, including appended artifact notices', () => {
+    expect(taskFailureCode({
+      status: 'failed',
+      output: '零改动交付：相对基线没有非空合并 diff\n任务工作区已保留',
+    })).toBe('zero_change');
+    expect(ZERO_CHANGE_FAILURE_CODE).toBe('zero_change');
+  });
+
   it('maps the workspace creation prefix to workspace_unavailable', () => {
     // app 侧写入失败 output 时用的人话前缀（前缀即判据）。
     expect(taskFailureCode({
