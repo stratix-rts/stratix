@@ -199,6 +199,7 @@ export function defineAgentPanel(): typeof HTMLElement {
 
     get visibleUnitIds(): readonly string[] {
       if (this._model.mode === 'single') return this._model.detail ? [this._model.detail.id] : [];
+      // @deprecated 编组形态已标记废弃（docs/deprecations/agent-panel-group-mode.md）—— 本轮只加注释，不改逻辑。
       if (this._model.mode === 'group') return this._model.rows.map((r) => r.id);
       return [];
     }
@@ -1212,6 +1213,10 @@ export function defineAgentPanel(): typeof HTMLElement {
         case 'single':
           box.innerHTML = this._model.detail ? this.renderDetail(this._model.detail) : '';
           return;
+        /**
+         * @deprecated 编组形态（多选列表）已标记废弃 —— 见 docs/deprecations/agent-panel-group-mode.md。
+         *   本轮只加注释，不改逻辑、不删代码；真正下线见该文档「下线过程」。
+         */
         case 'group':
           box.innerHTML = this.renderGroup();
           return;
@@ -1356,6 +1361,14 @@ export function defineAgentPanel(): typeof HTMLElement {
       `;
     }
 
+    /**
+     * 编组形态渲染（多选列表：每行 = 一个选中单位的最小读数 + 聚焦 / 取消选择）。
+     *
+     * @deprecated 【编组形态已标记废弃】—— 见 docs/deprecations/agent-panel-group-mode.md。
+     *   取证：行内三个动作 core 都真实消费（unit.select set / unit.focus / unit.select toggle），
+     *   但全是单单位级；core 侧没有与本形态对应的「编组」实体可闭环，面板也没有任何编组级操作
+     *   ⇒ 整体判定「半截」。本轮只加注释，不改逻辑、不删代码。
+     */
     private renderGroup(): string {
       const rows = this._model.rows.map((row) => this.renderRow(row)).join('');
       const overflow = this._model.overflow > 0
@@ -1364,6 +1377,12 @@ export function defineAgentPanel(): typeof HTMLElement {
       return `<div class="group" data-role="group">${rows}${overflow}</div>`;
     }
 
+    /**
+     * 编组形态的一行（唯一使用方：renderGroup）。
+     *
+     * @deprecated 随编组形态废弃 —— 见 docs/deprecations/agent-panel-group-mode.md。
+     *   'inspect'（查看详情）是本形态专有动作，单选形态无对应控件。
+     */
     private renderRow(row: UnitRowModel): string {
       // 行内读数只留在办任务标题；没有任务就不渲染这一段（不补占位文案）。
       const mission = row.missionTitle ? `<span class="row-meta">${escapeHtml(row.missionTitle)}</span>` : '';
