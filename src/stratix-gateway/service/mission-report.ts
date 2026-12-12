@@ -26,6 +26,10 @@
  *   （stratix_mission_complete）。需求门分支不动（门没过不落任何相位，门过了走 settle）。
  *   failed → cancelled 的中止语义不动（mission_1796617843257_126 的域）。
  *
+ * @since task_1797084849002_14：failed 回报多一条**通道级瞬态**的例外 —— 失败原因里只剩 CC 的框架提示
+ *   （`[claude-code:unrecognized_model] …`）⇒ 归因不足 ⇒ **不把编组任务打成 cancelled**（留在原相位），
+ *   留痕（warn 日志 + Notice）后返回 `channel_transient`。有别的证据的失败仍照旧中止。
+ *
  * @since v3.8（task_143）。
  */
 
@@ -38,6 +42,8 @@ import {
 import type { MissionManager } from '../../core/mission';
 import type { CoreStore } from '../../core/store';
 import { NOTICE_TTL_MS, type MissionPhase } from '../../core/types';
+
+import { classifyCcChannelFailure } from './cc-channel';
 
 /** 任务终态记录的最小形状（只取回报需要的三项）。 */
 export interface MissionReportInput {
@@ -91,6 +97,17 @@ export type MissionReportOutcome =
       readonly status: RequirementGateStatus;
       readonly questions: readonly string[];
       readonly gaps: readonly string[];
+    }
+  /**
+   * **通道级瞬态**（@since task_1797084849002_14）：任务 failed，但失败原因里只剩 CC 的框架提示
+   * （`unrecognized_model`）⇒ 归因不足 ⇒ **不把编组任务打成 cancelled**（留在原相位，可重派）。
+   * 已留痕（warn 日志 + Notice）—— 绝不静默。
+   */
+  | {
+      readonly kind: 'channel_transient';
+      readonly missionId: string;
+      readonly taskId: string;
+      readonly code: string;
     };
 
 /** 兜底所需的端口。 */
@@ -181,6 +198,38 @@ export function settleMissionFromTaskReport(
         status: decision.status,
         questions: decision.questions,
         gaps: decision.gaps,
+      };
+    }
+  }
+
+  // —— 通道级瞬态：**不把编组任务打成 cancelled**（@since task_1797084849002_14）——
+  //   失败原因里只剩 CC 的框架提示（`[claude-code:unrecognized_model] …`）⇒ 归因不足：
+  //   那不是「这单做砸了」，是通道抖了一下（真机证据见 reports/weak-model/cc-unrecognized-model-20261212.md：
+  //   `nonzero_exit` 的失败原因就是 stderr 尾巴，而 CC 每轮 stderr 只有这一行启动期提示）。
+  //   既有口径（failed → cancelled 中止语义）只对**有别的证据**的失败成立 —— 这里是它的例外。
+  //   编组任务留在原相位（可重派 / 等上层重试），并留痕（warn 日志 + Notice）—— 绝不静默。
+  if (report.status === 'failed') {
+    const classification = classifyCcChannelFailure(report.output ?? '');
+    if (classification.kind === 'channel_transient') {
+      const text =
+        `通道级瞬态（${classification.code}）：任务「${report.taskId}」的失败原因里只剩框架提示，归因不足` +
+        '—— 编组任务「' + missionId + '」**不中止**（留在原相位，可重派）';
+      logger(`[Stratix][service] ${text}`);
+      const at = now();
+      deps.store.pushNotice({
+        id: `notice_mission_channel_transient_${report.taskId}`,
+        level: 'warn',
+        text,
+        createdAt: at,
+        expiresAt: at + NOTICE_TTL_MS,
+        source: MISSION_REPORT_SOURCE,
+        missionId,
+      });
+      return {
+        kind: 'channel_transient',
+        missionId,
+        taskId: report.taskId,
+        code: classification.code,
       };
     }
   }

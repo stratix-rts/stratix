@@ -71,6 +71,9 @@ import type { TaskManager } from '../../core/task';
 import { isCustomAgentKind } from '../../core/types';
 import type { AgentKind } from '../../core/types';
 
+import { CC_AGENT_KIND } from './cc-channel';
+import { wrapCcTransport } from './cc-transport';
+
 // ============================================================================
 // 端口
 // ============================================================================
@@ -168,10 +171,18 @@ export function createNodeCliTransportFactory(
 ): TaskTransportFactory {
   return (kind: AgentKind): TaskTransportPort => {
     if (isCustomAgentKind(kind)) return unsupportedTransport(kind);
-    return createTransportFor(kind, options.adapterOptions ?? {}, {
+    const transport = createTransportFor(kind, options.adapterOptions ?? {}, {
       factory: createNodeProcessFactory({ pidNamespace: true }),
       logger: options.logger,
     });
+    // claude-code 通道多一层包装（@since task_1797084849002_14）：
+    //   ① 轻量/后台调用（标题 / 压缩 / 子代理）的模型**随主模型** —— 第三方端点下，
+    //      CC 若拿自己的内置模型 id 去打后台调用，端点不认 ⇒ 长任务在压缩点即死；
+    //   ② 失败原因里只剩 CC 的框架提示（unrecognized_model）⇒ 归因不足 ⇒ 通道级 transient
+    //      ⇒ 重试一次（保会话续接），不再把这一轮直接判死。
+    //   别的 kind **逐字不变**（包装只对 claude-code 生效）。
+    if (kind !== CC_AGENT_KIND) return transport;
+    return wrapCcTransport(transport, { logger: options.logger });
   };
 }
 
