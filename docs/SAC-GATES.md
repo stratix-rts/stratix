@@ -56,6 +56,20 @@ completed、`pipeline.stage='delivered'`、settle 事件回路落库 + WIP commi
   整轮不崩；超时到点 SIGKILL（`exit=null, timedOut=true`）；每条日志尾部 ≤4000 码点
   （按码点切，不坏代理对）。`score`（过了的权重和 / 总权重和）仅记录，不参与裁决。
 
+### 引擎用例已入门禁（task_1797095573995_23）
+
+- **根 jest 已收编引擎用例**：根 `jest.config.js` 的 `roots` 追加 `packages/task-engine/tests`，
+  且根配置把 `@stratix/task-engine` 映射到**源码位**（`packages/task-engine/src/index.ts`，不是 dist）。
+  ⇒ `jest-full` 门禁（`npx jest --maxWorkers=4`）与任何「全量 `npx jest`」的交付命令**自动覆盖引擎用例**；
+  根 `npx jest --listTests` 由 673 → 682（引擎 9 个文件）。
+- **派单合同的显式命令（推荐口径）**：交付合同的 `verificationCommands` 固定含一条
+  `npm --prefix packages/task-engine run test`（引擎自带 runner：`jest --config jest.config.cjs`）。
+  引擎包无自有 `node_modules`，靠 npm run-script 的祖先目录 PATH 走法兜到根 `node_modules/.bin`；
+  任务 worktree 里 `node_modules` 是指向源检出的软链（`prepareWorktreeIgnoredFiles`）⇒ 这条命令在 worktree 内可跑。
+- **不动门禁表**：引擎用例是**并入**既有门禁，不是新增第 6 条门禁 —— 门禁表的 name/条数被既有用例钉住
+  （`src/core/pipeline/__tests__/gate-table.test.ts`、`src/app/__tests__/delivery-gate-service.test.ts`），
+  改表就要改既有用例断言（越界）。
+
 ## 三、防注入边界（重要）
 
 **命令字符串只来自两处：`pipeline-config.json` 与 `task.workspace.delivery.verificationCommands`。**

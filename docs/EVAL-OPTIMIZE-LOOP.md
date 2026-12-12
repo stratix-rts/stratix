@@ -72,6 +72,20 @@
 
 确认请求体新增**可选** `headCommit`（副驾声明「我批的是哪个 commit」）：给了就必须是字符串，且必须等于被复核 commit；缺省不声明时绑定对象仍由服务端判定。既有校验与既有请求体形状不受影响。
 
+## 引擎用例已入门禁（task_1797095573995_23）
+
+引擎用例（`packages/task-engine/tests`）此前只在引擎包自己的 runner 里跑，**根 `npx jest` 与 CI 都不覆盖它** ——
+改引擎时五条交付验收命令与全量 jest 一条都不会执行引擎自己的用例。现已收编：
+
+- 根 `jest.config.js` 的 `roots` 追加 `packages/task-engine/tests`（根配置把 `@stratix/task-engine` 映射到源码位，
+  不是 dist）⇒ 全量 `npx jest`（含本循环的 `verificationCommands` 里任何一条全量 jest）与 CI 的引擎切片都覆盖引擎用例；
+- CI（`.github/workflows/ci.yml`）另跑两条：`npx jest packages/task-engine --runInBand`（根配置，证明 roots 收编生效）
+  与 `npm --prefix packages/task-engine run test`（引擎自带 runner，即派单合同要追加的那条显式命令）；
+- **派单合同的推荐口径**：`verificationCommands` 固定追加一条 `npm --prefix packages/task-engine run test`
+  —— 根 jest 覆盖的是「仓里有这些用例」，显式命令覆盖的是「**本次交付的这份 worktree 里**引擎用例真跑过」。
+
+细节与取舍见 `docs/SAC-GATES.md` §二「引擎用例已入门禁」。
+
 ## HTTP
 
 启动（taskId 必须已有结果记录，worktree 必须已经由调用方明确准备）。服务端从任务结果读取 `instanceId` 并定位项目活跃 driver，调用方不能伪造：
