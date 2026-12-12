@@ -23,7 +23,17 @@
 
 import Phaser from 'phaser';
 
-import { DEFAULT_UNIT_COLOR, VISUAL_PALETTE, WORLD_PALETTE, hexToRgba } from '../theme';
+import type { TimeMode, WindowLightState } from '../../core/theme/visual-spec';
+import {
+  DEFAULT_UNIT_COLOR,
+  VISUAL_PALETTE,
+  WORLD_PALETTE,
+  WORLD_TIME_TOKENS,
+  WORLD_WINDOW_LIGHT_COLORS,
+  hexToRgba,
+  type WorldTimeTokens,
+} from '../theme';
+
 
 import {
   BUILDING_SIZE,
@@ -44,6 +54,36 @@ export const BUILDING_DEPTH = Object.freeze({
 
 /** 窗户数量（2 列 × 3 行）。 */
 export const WINDOW_COUNT = 6;
+
+/**
+ * 窗位布局（相对建筑中心的世界坐标）。
+ *
+ * why 分两套：塔身与工地**不是同一个高度** —— 塔身 64px 高、窗在上面三排；
+ *   工地（脚手架 / 地基）只有 48px 见方，窗得小一号、往里收。
+ *   建模不动（塔身的窗位与既有实现逐字一致），只把「光」换掉。
+ */
+export interface WindowLayout {
+  /** 窗位列的 x（世界坐标，相对建筑中心）。 */
+  readonly columns: readonly number[];
+  /** 窗子行的 y（世界坐标，相对建筑中心）。 */
+  readonly rows: readonly number[];
+  /** 窗子边长（px）。 */
+  readonly size: number;
+}
+
+/** 塔身窗位（2 列 × 3 行；与既有塔身窗户同位 —— 建模不改）。 */
+export const TOWER_WINDOWS: WindowLayout = Object.freeze({
+  columns: Object.freeze([-14, 6]),
+  rows: Object.freeze([-30, -14, 2]),
+  size: 8,
+});
+
+/** 工地窗位（脚手架 / 地基通用；更小更靠内）。 */
+export const SITE_WINDOWS: WindowLayout = Object.freeze({
+  columns: Object.freeze([-12, 4]),
+  rows: Object.freeze([-12, 0, 12]),
+  size: 6,
+});
 
 /** 失败烟雾的烟团数（克制：三团小烟，升起即散 —— 不做浓烟滚滚）。 */
 export const SMOKE_PUFF_COUNT = 3;
@@ -74,10 +114,10 @@ export interface BuildingStyle {
   readonly craneSwingDeg: number;
   /** 吊臂一个来回的时长（ms）。 */
   readonly cranePeriodMs: number;
-  /** 完工塔身色（我方主色青蓝）。 */
-  readonly bodyColor: number;
-  /** 完工窗户 / 屋顶灯色（完成 = 翠绿）。 */
-  readonly windowColor: number;
+  /**
+   * ~~完工塔身色~~ —— 已由昼夜 token 的 wall 接管（**不再有第二份墙色**）。
+   * why 删掉：塔身色若留一份可覆盖的常量，白天/夜里就会各画各的（两份真相）。
+   */
   /** 窗户边长（px）。 */
   readonly windowSize: number;
   /** 窗户逐个点亮的间隔（ms，DEMO-PLAN §5：200ms）。 */
@@ -109,8 +149,6 @@ export const BUILDING_STYLE: BuildingStyle = Object.freeze({
   scaffoldColor: WORLD_PALETTE.progress,
   craneSwingDeg: 15,
   cranePeriodMs: 1600,
-  bodyColor: WORLD_PALETTE.unit,
-  windowColor: WORLD_PALETTE.success,
   windowSize: 8,
   windowIntervalMs: 200,
   smokeTickMs: 150,
@@ -169,6 +207,14 @@ export class BuildingLayer {
   private highlightGraphic: Phaser.GameObjects.Graphics | null = null;
   private highlightTween: Phaser.Tweens.Tween | null = null;
   private destroyed = false;
+  /**
+   * 当前昼夜 token（墙 / 顶 / 窗玻璃）。
+   * why 存一份而不是每次现取：token 由场景在下发时算好（过渡动画的中间帧也在算），
+   *   层只负责按它画（渲染层不碰时钟与判定）。
+   */
+  private timeTokens: WorldTimeTokens = WORLD_TIME_TOKENS.night;
+  /** 当前昼夜模式（夜里才把窗点亮成「灯」）。 */
+  private timeMode: TimeMode = 'night';
 
   constructor(scene: Phaser.Scene, options: BuildingLayerOptions = {}) {
     this.scene = scene;
@@ -199,6 +245,22 @@ export class BuildingLayer {
     this.buildings.clear();
     for (const node of this.regions.values()) node.rect.destroy();
     this.regions.clear();
+  }
+
+  /**
+   * 应用昼夜 token（**只换调色覆层：建模、位次、动画节奏都不动**）。
+   *
+   * what 换：墙（wall）/ 顶（roof）/ 窗玻璃（windowLight）+ 窗光的明暗口径。
+   * what 不换：脚手架色（进度 = 琥珀语义色）、区域底色（装饰语义色）、
+   *   逐窗点亮的节奏（200ms 一扇）、吊臂与烟雾的演出。
+   * why 逐栋重画而不是重建节点：建筑节点带着状态（litWindows / 延时链 / 吊臂 tween），
+   *   重建会把这些状态全丢了（perf + 状态）。
+   */
+  applyTimeTokens(tokens: WorldTimeTokens, mode: TimeMode): void {
+    if (this.destroyed) return;
+    this.timeTokens = tokens;
+    this.timeMode = mode;
+    for (const node of this.buildings.values()) this.drawBuilding(node);
   }
 
   /** M0：高亮一条真实任务建筑；全图只保留一个焦点和一个呼吸 tween。 */
@@ -399,21 +461,21 @@ export class BuildingLayer {
     const building = node.building;
 
     if (building.state === 'foundation') {
-      this.drawFoundation(graphic, building.failed);
+      this.drawFoundation(graphic, building);
       return;
     }
 
     if (building.state === 'building') {
-      this.drawScaffold(graphic);
+      this.drawScaffold(graphic, building);
       this.drawCrane(node);
       return;
     }
 
-    this.drawTower(graphic, node.litWindows);
+    this.drawTower(graphic, node.litWindows, building);
   }
 
-  /** 地基：灰描边空框 + 四角角块（失败/取消的工地加一道红叉）。 */
-  private drawFoundation(graphic: Phaser.GameObjects.Graphics, failed: boolean): void {
+  /** 地基：灰描边空框 + 四角角块（失败/取消的工地加一道状态色叉）。 */
+  private drawFoundation(graphic: Phaser.GameObjects.Graphics, building: MapBuilding): void {
     const half = BUILDING_SIZE / 2;
     const color = this.style.foundationColor;
     graphic.lineStyle(2, color, this.style.foundationAlpha);
@@ -424,16 +486,27 @@ export class BuildingLayer {
     graphic.fillRect(half - corner, -half, corner, 3);
     graphic.fillRect(-half, half - 3, corner, 3);
     graphic.fillRect(half - corner, half - 3, corner, 3);
-    if (failed) {
-      // 停工工地：绯红叉（调色板 danger）。
-      graphic.lineStyle(2, WORLD_PALETTE.danger, 0.9);
+    if (building.failed) {
+      // 停工工地：状态色叉 —— 失败 = 绯红（danger），取消 = 灰（cancelled）。
+      // why 取消不再画红叉：取消是「不做了」，与失败（出了问题）不是一回事，
+      //   合成稿里这两种窗光本来就不同（绯红 vs 灰）。
+      const mark = WORLD_WINDOW_LIGHT_COLORS[building.windowLight];
+      graphic.lineStyle(2, mark, 0.9);
       graphic.lineBetween(-half + 8, -half + 8, half - 8, half - 8);
       graphic.lineBetween(half - 8, -half + 8, -half + 8, half - 8);
     }
+    // 未开工的工地：暗一档的琥珀窗光（待办 ⇒ 窗是暗的，推进中才亮）。
+    this.drawWindowGrid(
+      graphic,
+      building.windowLight,
+      WINDOW_COUNT,
+      SITE_WINDOWS,
+      building.failed ? 0.8 : 0.45
+    );
   }
 
-  /** 施工中：脚手架框 + 交叉斜撑。 */
-  private drawScaffold(graphic: Phaser.GameObjects.Graphics): void {
+  /** 施工中：脚手架框 + 交叉斜撑 + 琥珀窗光（推进 / 待批）。 */
+  private drawScaffold(graphic: Phaser.GameObjects.Graphics, building: MapBuilding): void {
     const half = BUILDING_SIZE / 2;
     const color = this.style.scaffoldColor;
     graphic.lineStyle(2, color, 0.85);
@@ -443,6 +516,8 @@ export class BuildingLayer {
     graphic.lineBetween(half, -half, -half, half);
     graphic.lineStyle(2, color, 0.85);
     graphic.lineBetween(-half, -half - 6, half, -half - 6);
+    // 在建工地的窗光：琥珀（progress = 推进 / 待批）。
+    this.drawWindowGrid(graphic, building.windowLight, WINDOW_COUNT, SITE_WINDOWS, 0.9);
   }
 
   /** 吊臂：枢轴在脚手架顶上方，臂身左右摆 ±craneSwingDeg。 */
@@ -554,33 +629,63 @@ export class BuildingLayer {
   }
 
   /** 完工：实心小塔 + 窗户（逐个点亮）+ 屋顶灯（全部点亮后亮起）。 */
-  private drawTower(graphic: Phaser.GameObjects.Graphics, litWindows: number): void {
-    const bodyColor = this.style.bodyColor;
+  private drawTower(
+    graphic: Phaser.GameObjects.Graphics,
+    litWindows: number,
+    building: MapBuilding
+  ): void {
+    // 塔身 / 屋顶帽走**昼夜 token**（墙 / 顶）—— 同一套建模，只换灯光。
+    const bodyColor = this.timeTokens.wall;
     // 塔身（底边与地基框底边对齐）。
     graphic.fillStyle(bodyColor, 0.92);
     graphic.fillRect(-18, -40, 36, 64);
     // 屋顶帽。
-    graphic.fillStyle(bodyColor, 1);
+    graphic.fillStyle(this.timeTokens.roof, 1);
     graphic.fillRect(-12, -48, 24, 8);
 
-    // 窗户：2 列 × 3 行，逐个点亮（未点亮的画成暗色）。
-    const size = this.style.windowSize;
-    const columns = [-14, 6];
-    const rows = [-30, -14, 2];
-    let index = 0;
-    for (const y of rows) {
-      for (const x of columns) {
-        const lit = index < litWindows;
-        graphic.fillStyle(lit ? this.style.windowColor : WORLD_PALETTE.background, 1);
-        graphic.fillRect(x, y, size, size);
-        index += 1;
-      }
-    }
+    // 窗户：2 列 × 3 行，逐个点亮（未点亮的画成当模式的窗玻璃底色）。
+    this.drawWindowGrid(graphic, building.windowLight, litWindows, TOWER_WINDOWS, 0.8);
 
     // 屋顶灯：窗户全亮后才亮（收尾的仪式感）。
     if (litWindows >= WINDOW_COUNT) {
-      graphic.fillStyle(this.style.windowColor, 1);
+      graphic.fillStyle(WORLD_WINDOW_LIGHT_COLORS[building.windowLight], 1);
       graphic.fillCircle(0, -54, 3);
+    }
+  }
+
+  /**
+   * 画一排窗（**同一套建模，只换光**）。
+   *
+   * - 点亮的窗 = 任务状态色（琥珀=推进/待批 · 翠绿=完成 · 绯红=失败 · 灰=取消）；
+   * - 没点亮的窗 = 当模式的窗玻璃底色（夜里近黑，白天映天光）；
+   * - 夜里点亮时 alpha 拉满（灯是亮的），白天压一档（白天的窗是反光，不是灯）。
+   *
+   * @param state 窗光四态（来自 MapBuilding.windowLight）。
+   * @param litCount 已点亮的窗数（逐窗点亮的演出进度）。
+   * @param layout 窗位布局（塔身 / 工地两套）。
+   * @param dayAlpha 白天模式下点亮窗的透明度（夜里恒为 1）。
+   */
+  private drawWindowGrid(
+    graphic: Phaser.GameObjects.Graphics,
+    state: WindowLightState,
+    litCount: number,
+    layout: WindowLayout,
+    dayAlpha: number
+  ): void {
+    const lightColor = WORLD_WINDOW_LIGHT_COLORS[state];
+    const night = this.timeMode === 'night';
+    let index = 0;
+    for (const y of layout.rows) {
+      for (const x of layout.columns) {
+        const lit = index < litCount;
+        if (lit) {
+          graphic.fillStyle(lightColor, night ? 1 : dayAlpha);
+        } else {
+          graphic.fillStyle(this.timeTokens.windowLight, 1);
+        }
+        graphic.fillRect(x, y, layout.size, layout.size);
+        index += 1;
+      }
     }
   }
 

@@ -1,0 +1,45 @@
+{
+  "capturedAt": "2026-12-12T04:45:06.134Z",
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "characters": [
+    {
+      "id": "character_1797050682654_1",
+      "name": "夜班工匠 甲"
+    },
+    {
+      "id": "character_1797050682753_2",
+      "name": "夜班工匠 乙"
+    },
+    {
+      "id": "character_1797050682958_3",
+      "name": "夜班工匠 丙"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "task_1797050683450_1",
+      "status": "completed",
+      "prompt": "请回复一句 READY（不要做任何其他操作）。"
+    },
+    {
+      "id": "task_1797050683506_3",
+      "status": "failed",
+      "prompt": "请回复一句 READY。 E2E_FAIL"
+    },
+    {
+      "id": "task_1797050683582_5",
+      "status": "cancelled",
+      "prompt": "请回复一句 READY（不要做任何其他操作）。 E2E_DROP"
+    },
+    {
+      "id": "task_1797050683633_7",
+      "status": "running",
+      "prompt": "请回复一句 READY。 E2E_HOLD"
+    }
+  ],
+  "hudTimeMode": "night",
+  "pageErrors": []
+}

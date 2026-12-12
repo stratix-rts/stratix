@@ -1,0 +1,156 @@
+{
+  "day": {
+    "rendered": {
+      "ground": {
+        "hex": "#131522",
+        "rgb": [
+          19,
+          21,
+          34
+        ]
+      },
+      "wall": {
+        "hex": "#1f222a",
+        "rgb": [
+          31,
+          34,
+          42
+        ]
+      },
+      "windowLights": {
+        "progress": {
+          "hex": "#5b3d0c",
+          "rgb": [
+            91,
+            61,
+            12
+          ],
+          "score": 64
+        },
+        "success": {
+          "hex": "#114e2b",
+          "rgb": [
+            17,
+            78,
+            43
+          ],
+          "score": 78
+        },
+        "danger": {
+          "hex": "#601f2a",
+          "rgb": [
+            96,
+            31,
+            42
+          ],
+          "score": 54
+        },
+        "cancelled": {
+          "hex": "#4f5153",
+          "rgb": [
+            79,
+            81,
+            83
+          ],
+          "score": 79
+        }
+      }
+    },
+    "screenContrast": {
+      "successOnWall": 1.63,
+      "progressOnGround": 1.83,
+      "dangerOnGround": 1.49,
+      "cancelledOnGround": 2.27,
+      "wallOnGround": 1.14
+    },
+    "windowLightPairwise": {
+      "progress-vs-success": 1.01,
+      "progress-vs-danger": 1.23,
+      "progress-vs-cancelled": 1.24,
+      "success-vs-danger": 1.24,
+      "success-vs-cancelled": 1.23,
+      "danger-vs-cancelled": 1.53
+    },
+    "dimFactor": {
+      "ground": 0.241,
+      "wall": 0.15
+    }
+  },
+  "night": {
+    "rendered": {
+      "ground": {
+        "hex": "#0a0b16",
+        "rgb": [
+          10,
+          11,
+          22
+        ]
+      },
+      "wall": {
+        "hex": "#151721",
+        "rgb": [
+          21,
+          23,
+          33
+        ]
+      },
+      "windowLights": {
+        "progress": {
+          "hex": "#5b3d0c",
+          "rgb": [
+            91,
+            61,
+            12
+          ],
+          "score": 64
+        },
+        "success": {
+          "hex": "#114e2b",
+          "rgb": [
+            17,
+            78,
+            43
+          ],
+          "score": 78
+        },
+        "danger": {
+          "hex": "#61202a",
+          "rgb": [
+            97,
+            32,
+            42
+          ],
+          "score": 55
+        },
+        "cancelled": {
+          "hex": "#4f5153",
+          "rgb": [
+            79,
+            81,
+            83
+          ],
+          "score": 79
+        }
+      }
+    },
+    "screenContrast": {
+      "successOnWall": 1.83,
+      "progressOnGround": 1.97,
+      "dangerOnGround": 1.63,
+      "cancelledOnGround": 2.46,
+      "wallOnGround": 1.1
+    },
+    "windowLightPairwise": {
+      "progress-vs-success": 1.01,
+      "progress-vs-danger": 1.21,
+      "progress-vs-cancelled": 1.24,
+      "success-vs-danger": 1.23,
+      "success-vs-cancelled": 1.23,
+      "danger-vs-cancelled": 1.51
+    },
+    "dimFactor": {
+      "ground": 0.445,
+      "wall": 0.164
+    }
+  }
+}

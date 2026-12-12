@@ -11,9 +11,16 @@
  */
 
 import { resolveAccent } from '../core/theme/skin-registry';
+import { NEUTRAL_GRAY } from '../core/theme/visual-spec';
 
-/** 没有皮肤时的兜底色（与 unit-layer 的未知状态色同值：中性灰，不冒充任何身份）。 */
-export const DEFAULT_UNIT_COLOR = 0x94a3b8;
+/**
+ * 没有皮肤时的兜底色（与 unit-layer 的未知状态色同值：中性灰，不冒充任何身份）。
+ *
+ * why 从 core 换算而不是就地写死：取消态窗光（灰）用的是同一个灰 ——
+ *   两处各写一份 '#94a3b8' 就是两份色值真相（改一处另一处不变）。
+ *   故色值住在 core（NEUTRAL_GRAY），world 只做换算（门面纪律）。
+ */
+export const DEFAULT_UNIT_COLOR = Number.parseInt(NEUTRAL_GRAY.replace('#', ''), 16);
 
 /**
  * 解析 CSS 十六进制颜色（`#rgb` / `#rrggbb`）→ 数字颜色。
@@ -51,6 +58,13 @@ export function resolveUnitColor(skinId: string | null | undefined, fallback: nu
 export {
   AMBIENCE_METRICS,
   CAMERA_METRICS,
+  DAY_NIGHT_METRICS,
+  DAY_NIGHT_TOKENS,
+  NEUTRAL_GRAY,
+  WINDOW_LIGHT_COLORS,
+  WORLD_TIME_TOKENS,
+  WORLD_WINDOW_LIGHT_COLORS,
+  type WorldTimeTokens,
   DIRECTOR_FRAME_METRICS,
   DIRECTOR_METRICS,
   FOCUS_LINK_METRICS,
@@ -65,4 +79,5 @@ export {
   WORLD_PALETTE,
   UNIT_ANIMATION_METRICS,
   hexToRgba,
+  numberToHex,
 } from './visual-spec';

@@ -18,10 +18,46 @@
  * 用法：组合根（app/main/main-entry.ts）挂载时调一次 `installVisualTokens()`。
  */
 
-import { PALETTE_CSS_VARS, VISUAL_PALETTE, type PaletteKey } from '../../core/theme/visual-spec';
+import {
+  DAY_NIGHT_TOKENS,
+  PALETTE_CSS_VARS,
+  VISUAL_PALETTE,
+  type PaletteKey,
+  type TimeMode,
+  type TimeTokenKey,
+} from '../../core/theme/visual-spec';
 
 /** 注入样式的稳定 id（幂等覆盖，便于重复调用与测试定位）。 */
 export const VISUAL_TOKEN_STYLE_ID = 'srf-visual-tokens';
+
+/** 昼夜 token 样式的稳定 id（与调色板分开，便于单独换掉）。 */
+export const TIME_TOKEN_STYLE_ID = 'srf-visual-time-tokens';
+
+/** 打在 `<html>` 上的模式标记（值 'day' / 'night'）—— HUD 侧按它取生效的那套 token。 */
+export const TIME_MODE_ATTRIBUTE = 'data-srf-time-mode';
+
+/** 生效中的昼夜 token 的 CSS 变量名（两套原始值另存 `--srf-visual-time-{mode}-*`）。 */
+export const TIME_TOKEN_CSS_VARS: Readonly<Record<TimeTokenKey, string>> = Object.freeze({
+  sky: '--srf-visual-time-sky',
+  ground: '--srf-visual-time-ground',
+  grid: '--srf-visual-time-grid',
+  wall: '--srf-visual-time-wall',
+  roof: '--srf-visual-time-roof',
+  windowLight: '--srf-visual-time-window-light',
+});
+
+/** 昼夜 token 的键序（注入顺序 = 变量书写顺序，便于 diff）。 */
+const TIME_TOKEN_KEYS: readonly TimeTokenKey[] = [
+  'sky',
+  'ground',
+  'grid',
+  'wall',
+  'roof',
+  'windowLight',
+];
+
+/** 两种模式的键序。 */
+const TIME_MODES: readonly TimeMode[] = ['day', 'night'];
 
 /** 语义色键的稳定次序（注入顺序 = 变量书写顺序，便于 diff）。 */
 const PALETTE_KEYS: readonly PaletteKey[] = [
@@ -41,6 +77,55 @@ const PALETTE_KEYS: readonly PaletteKey[] = [
 export function buildVisualTokenCss(): string {
   const lines = PALETTE_KEYS.map((key) => `  ${PALETTE_CSS_VARS[key]}: ${VISUAL_PALETTE[key]};`);
   return `:root {\n${lines.join('\n')}\n}\n`;
+}
+
+/**
+ * 生成**昼夜 token** 的 CSS 文本。
+ *
+ * 两套原始值都出（`--srf-visual-time-day-sky` / `--srf-visual-time-night-sky`），
+ * 生效的那套由 `:root[data-srf-time-mode="day|night"]` 选中 ——
+ * HUD 组件只认**一组**变量名，不必自己知道现在是白天还是夜里。
+ */
+export function buildTimeModeTokenCss(): string {
+  const raw: string[] = [];
+  for (const mode of TIME_MODES) {
+    for (const key of TIME_TOKEN_KEYS) {
+      raw.push(`  --srf-visual-time-${mode}-${key}: ${DAY_NIGHT_TOKENS[mode][key]};`);
+    }
+  }
+  const active: string[] = [];
+  for (const mode of TIME_MODES) {
+    active.push(`:root[${TIME_MODE_ATTRIBUTE}="${mode}"] {`);
+    for (const key of TIME_TOKEN_KEYS) {
+      active.push(`  ${TIME_TOKEN_CSS_VARS[key]}: var(--srf-visual-time-${mode}-${key});`);
+    }
+    active.push('}');
+  }
+  return `:root {\n${raw.join('\n')}\n}\n${active.join('\n')}\n`;
+}
+
+/**
+ * 把昼夜 token 样式注入 document.head（幂等：同 id 重复注入覆盖旧标签）。
+ * 返回卸载闭包（拔掉这张样式表）。
+ */
+export function installTimeModeTokens(doc: Document = document): () => void {
+  doc.getElementById(TIME_TOKEN_STYLE_ID)?.remove();
+  const style = doc.createElement('style');
+  style.id = TIME_TOKEN_STYLE_ID;
+  style.setAttribute('data-srf-visual-time-tokens', 'true');
+  style.textContent = buildTimeModeTokenCss();
+  doc.head.appendChild(style);
+  return () => style.remove();
+}
+
+/**
+ * 把当前模式打到 `<html>` 上（HUD 侧据此取生效的那套 token）。
+ *
+ * why 打标记而不是直接改变量值：变量值由 CSS 规则按标记选，
+ *   切模式只是换一个属性值 —— 不必重写样式表（也不必让 HUD 知道两套色值）。
+ */
+export function applyTimeModeToHud(mode: TimeMode, doc: Document = document): void {
+  doc.documentElement.setAttribute(TIME_MODE_ATTRIBUTE, mode);
 }
 
 /**

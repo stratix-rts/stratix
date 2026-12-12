@@ -89,6 +89,7 @@ import {
   type SpeechKey,
 } from '../../core/theme/bubble-copy';
 import type { PersonalityProfile } from '../../core/theme/personality';
+import type { TimeTokenSet } from '../../core/theme/visual-spec';
 import type {
   Bounds,
   CameraViewMode,
@@ -168,7 +169,14 @@ import { TaskFxLayer } from '../objects/task-fx-layer';
 import { UnitLayer } from '../objects/unit-layer';
 import { UnitRegistry, resolvePositionSeed } from '../objects/unit-registry';
 import { UNIT_SPRITE_SOURCE_KEY, type UnitSpriteSource } from '../objects/unit-sprite-source';
-import { CAMERA_METRICS, REPLAY_METRICS, WORLD_PALETTE } from '../theme';
+import { CAMERA_METRICS, DAY_NIGHT_METRICS, DAY_NIGHT_TOKENS, REPLAY_METRICS, WORLD_PALETTE } from '../theme';
+import {
+  interpolateTimeTokens,
+  planTimeModeSwitch,
+  readTimeMode,
+  type TimeMode,
+} from '../time-mode';
+import { toWorldTimeTokens } from '../visual-spec';
 
 export const BATTLEFIELD_SCENE_KEY = 'battlefield';
 
@@ -330,6 +338,16 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   private rubberTween: Phaser.Tweens.Tween | null = null;
   /** 入夜变暖的巡检定时器（每分钟看一眼真实时间）。 */
   private warmthTimer: Phaser.Time.TimerEvent | null = null;
+  /** 战场底板矩形（昼夜切换要改它的填充色 —— 见 applyTimeTokens）。 */
+  private worldBoundsRect: Phaser.GameObjects.Rectangle | null = null;
+  /** 当前昼夜模式。 */
+  private timeMode: TimeMode = 'night';
+  /** 当前昼夜 token（十六进制；过渡动画的中间帧从这里出）。 */
+  private timeTokens: TimeTokenSet = DAY_NIGHT_TOKENS.night;
+  /** 昼夜 token 是否已经下发过（首帧装配时要补落一次）。 */
+  private timeApplied = false;
+  /** 昼夜过渡的 tween（换模式时跑一次；reduced-motion 下不建）。 */
+  private timeTween: Phaser.Tweens.Tween | null = null;
   /**
    * 本次进入的**副本 id**（@since v3.3，task_187 / M1-13；design §2.5 破除点 #1）。
    *
@@ -537,11 +555,13 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     // 氛围彩蛋（@since v3.3，task_079）：小云层 + 入夜变暖的格网。
     // 纯装饰：不发总线事件（彩蛋不改变任何业务状态）。
     this.cloudLayer = new CloudLayer(this);
-    this.applyAmbientWarmth();
+    // 真实时间驱动的东西（暖色格网 + 昼夜模式）：开机直落一次，之后每分钟巡检。
+    // why 开机不播换色动画：开机时观众还没看到「之前的样子」，没有「切换」可演。
+    this.syncAmbience(false);
     this.warmthTimer = this.time.addEvent({
-      delay: 60_000,
+      delay: DAY_NIGHT_METRICS.pollIntervalMs,
       loop: true,
-      callback: () => this.applyAmbientWarmth(),
+      callback: () => this.syncAmbience(true),
     });
 
     // 恢复站位种子（@since v3.12，task_033；@since v3.3 task_185 / M1-11 **按副本分区**）：
@@ -1950,12 +1970,80 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   }
 
   /**
-   * 入夜变暖（氛围彩蛋）：真实本地时间 19-24 点，背景格网微微变暖。
-   * why 用真实时间：这是「直播时段的隐藏彩蛋」—— 观众在晚上看直播时才撞见。
+   * 巡检**真实时间驱动**的两件事：暖色格网（氛围彩蛋）+ 昼夜模式。
+   *
+   * why 暖色格网还留着：19-24 点的「微微变暖」是老彩蛋（观众晚上看直播才撞见），
+   *   现在它明确落在夜里模式之内（入夜边界收编成同一条 19 点线），
+   *   所以老彩蛋原样保留，只是从「另一条时间线」变成「夜里的子现象」。
+   *
+   * @param animate 昼夜切换是否走过渡动画（首帧装配为 false —— 开机不该演一遍换色）。
    */
-  private applyAmbientWarmth(): void {
+  private syncAmbience(animate: boolean): void {
     const hour = new Date().getHours();
     this.groundLayer.setWarmth(isWarmHour(hour) ? 1 : 0);
+    this.syncTimeMode(animate);
+  }
+
+  /**
+   * 同步昼夜模式：缺省按系统本地时间，用户偏好可覆盖（偏好从 registry 读）。
+   *
+   * why 过渡要**量化档数**而不是逐帧插值：一次切换要重画整层格网 + 全部建筑，
+   *   逐帧做就是 54 帧全量重画（perf）；切成 12 档，视觉上仍是渐变，代价降到 1/4。
+   */
+  private syncTimeMode(animate: boolean): void {
+    const hour = new Date().getHours();
+    const next = readTimeMode(this.registry, hour);
+    const plan = planTimeModeSwitch(next, this.timeMode, readReducedMotion(this.registry));
+    if (!plan.changed) {
+      // 模式没变，但 token 可能还没下发过（首帧装配）⇒ 补落一次。
+      if (!this.timeApplied) this.applyTimeTokens(DAY_NIGHT_TOKENS[next], next);
+      return;
+    }
+    this.timeTween?.remove();
+    this.timeTween = null;
+    const from = this.timeTokens;
+    const to = DAY_NIGHT_TOKENS[next];
+    if (plan.durationMs <= 0 || !animate) {
+      // reduced-motion：直接切（不播过渡动画）；首帧装配同理（开机没有「之前的样子」可演）。
+      this.applyTimeTokens(to, next);
+      return;
+    }
+    const steps = DAY_NIGHT_METRICS.transitionSteps;
+    const progress = { value: 0 };
+    let lastStep = -1;
+    this.timeTween = this.tweens.add({
+      targets: progress,
+      value: 1,
+      duration: plan.durationMs,
+      ease: 'Cubic.InOut',
+      onUpdate: () => {
+        const step = Math.round(progress.value * steps) / steps;
+        if (step === lastStep) return;
+        lastStep = step;
+        this.applyTimeTokens(interpolateTimeTokens(from, to, step), next);
+      },
+      onComplete: () => {
+        this.applyTimeTokens(to, next);
+        this.timeTween = null;
+      },
+    });
+  }
+
+  /**
+   * 落一次 token（天空 / 地面 / 格网 / 墙 / 顶 / 窗玻璃）。
+   *
+   * why 一次落四处：天空是相机背景、地面是底板矩形、格网是地面层、墙顶窗是建筑层 ——
+   *   四处都是「同一套建模的不同表面」，各画各的就会漂（背景与地面不同色）。
+   */
+  private applyTimeTokens(tokens: TimeTokenSet, mode: TimeMode): void {
+    this.timeTokens = tokens;
+    this.timeMode = mode;
+    this.timeApplied = true;
+    const numeric = toWorldTimeTokens(tokens);
+    this.cameras.main.setBackgroundColor(numeric.sky);
+    this.worldBoundsRect?.setFillStyle(numeric.ground);
+    this.groundLayer?.applyTimeTokens(numeric, mode);
+    this.buildingLayer?.applyTimeTokens(numeric, mode);
   }
 
   /**
@@ -2039,6 +2127,8 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.replayPaused = false;
     this.warmthTimer?.remove(false);
     this.warmthTimer = null;
+    this.timeTween?.remove();
+    this.timeTween = null;
     this.cameraTween?.remove();
     this.cameraTween = null;
     this.rubberTween?.remove();
@@ -2096,7 +2186,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
 
   /** 画出战场边界框：相机钳制是"看不见"的，画条边线才能在 dev 页上直接验证。 */
   private drawWorldBounds(): void {
-    this.add
+    this.worldBoundsRect = this.add
       .rectangle(
         DEFAULT_WORLD_BOUNDS.x + DEFAULT_WORLD_BOUNDS.width / 2,
         DEFAULT_WORLD_BOUNDS.y + DEFAULT_WORLD_BOUNDS.height / 2,

@@ -31,6 +31,7 @@
  *   建筑在所属区域内按 4 列 × 3 行的固定位次排布（位次由任务创建顺序决定，稳定不跳）。
  */
 
+import type { WindowLightState } from '../../core/theme/visual-spec';
 import type { Bounds, CharacterTask, MissionView, Point } from '../../core/types';
 import { DEFAULT_WORLD_BOUNDS } from '../camera/camera-math';
 
@@ -94,6 +95,12 @@ export interface MapBuilding {
   readonly state: BuildingState;
   /** 是否为失败/取消的工地（表现上给一圈绯红提示，仍是「地基」态）。 */
   readonly failed: boolean;
+  /**
+   * 窗光四态（渲染层据此点窗：夜里按状态点亮，白天只有玻璃底色）。
+   * why 带上这一维：建筑三态只分得出「地基 / 施工 / 完工」，
+   *   分不出「失败」与「取消」—— 合成稿里这两种窗光不同（绯红 vs 灰）。
+   */
+  readonly windowLight: WindowLightState;
 }
 
 /** 一次对账的产物：当前全貌 + 本次新发生的跳变事件。 */
@@ -131,6 +138,30 @@ export function buildingStateFor(task: CharacterTask): BuildingState {
 /** 失败/取消的工地（仍是地基态，另作红色提示）。 */
 export function buildingFailed(task: CharacterTask): boolean {
   return task.status === 'failed' || task.status === 'cancelled';
+}
+
+/**
+ * 任务状态 → **窗光四态**（task-214 §1：窗的光 = 状态）。
+ *
+ *   琥珀（progress）= 推进 / 待批 · 翠绿（success）= 完成 · 绯红（danger）= 失败 · 灰（cancelled）= 取消
+ *
+ * why 与 buildingFailed 分开：失败与取消是两种结局 —— 失败是「出了问题」，
+ *   取消是「不做了」。buildingFailed 把两者并成一个布尔（工地停了），
+ *   但窗光要分得清这两种光，故另立一个四态映射。
+ * why queued 也归 progress：还没开工的工地窗子是暗的，读不出「待办」；
+ *   而琥珀在合成稿里本就是「推进 / 待批」这一档（含待批），归一档不新增语义。
+ */
+export function windowLightStateFor(task: CharacterTask): WindowLightState {
+  switch (task.status) {
+    case 'completed':
+      return 'success';
+    case 'failed':
+      return 'danger';
+    case 'cancelled':
+      return 'cancelled';
+    default:
+      return 'progress';
+  }
 }
 
 /**
@@ -348,6 +379,7 @@ export class MapBoard {
       y: blockTop + spacingY * (row + 0.5),
       state: buildingStateFor(task),
       failed: buildingFailed(task),
+      windowLight: windowLightStateFor(task),
     };
   }
 }

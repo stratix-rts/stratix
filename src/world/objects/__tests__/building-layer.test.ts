@@ -27,6 +27,7 @@ jest.mock('phaser', () => ({
 
 import { BuildingLayer, BUILDING_STYLE, SMOKE_PUFF_COUNT, WINDOW_COUNT, smokePhaseForId } from '../building-layer';
 import { WORLD_PALETTE } from '../../theme';
+import type { WindowLightState } from '../../../core/theme/visual-spec';
 import type { BuildingState, MapBuilding, MapSyncResult } from '../task-building';
 
 /** Graphics 桩记录的一条绘制原语（带绘制时的活跃颜色/透明度）。 */
@@ -332,8 +333,18 @@ function peek(layer: BuildingLayer): LayerPeek {
   return layer as unknown as LayerPeek;
 }
 
+/**
+ * 窗光四态（与 task-building 的映射同口径：完工=成功、地基停工=失败、其余=推进）。
+ * why 在夹具里带这一维：建筑模型现在带窗光（渲染层据此点窗），夹具不补就是半个模型。
+ */
+function windowLightFor(state: BuildingState, failed: boolean): WindowLightState {
+  if (state === 'done') return 'success';
+  if (failed) return 'danger';
+  return 'progress';
+}
+
 function makeBuilding(id: string, state: BuildingState, failed = false, x = 100, y = 100): MapBuilding {
-  return { id, regionId: 'm1', x, y, state, failed };
+  return { id, regionId: 'm1', x, y, state, failed, windowLight: windowLightFor(state, failed) };
 }
 
 function makeSyncResult(

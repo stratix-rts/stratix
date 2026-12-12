@@ -1,0 +1,167 @@
+{
+  "generatedAt": "2026-12-12T04:51:37.739Z",
+  "minContrast": 3,
+  "minContrastNote": "WCAG 1.4.11 非文本对比 3:1；色值改动会让单测（day-night-tokens.test.ts）一起红",
+  "dayNightMetrics": {
+    "dayStartHour": 6,
+    "dayEndHour": 19,
+    "transitionMs": 900,
+    "transitionSteps": 12,
+    "pollIntervalMs": 60000,
+    "preferenceStorageKey": "stratix.day-night-mode"
+  },
+  "tokens": {
+    "day": {
+      "sky": "#5f93cc",
+      "ground": "#28324e",
+      "grid": "#6d84b5",
+      "wall": "#545c70",
+      "roof": "#c9824a",
+      "windowLight": "#a9c0de"
+    },
+    "night": {
+      "sky": "#0d1126",
+      "ground": "#10152a",
+      "grid": "#1a2140",
+      "wall": "#39415a",
+      "roof": "#1e1b2e",
+      "windowLight": "#0e1226"
+    }
+  },
+  "windowLightStates": {
+    "progress": {
+      "meaning": "推进 / 待批（queued / running / awaiting_approval）",
+      "color": "#f0a020"
+    },
+    "success": {
+      "meaning": "完成（completed）",
+      "color": "#2ecc71"
+    },
+    "danger": {
+      "meaning": "失败（failed）",
+      "color": "#ff5470"
+    },
+    "cancelled": {
+      "meaning": "取消（cancelled）",
+      "color": "#94a3b8"
+    }
+  },
+  "contrast": {
+    "day": {
+      "semanticOnGround": {
+        "unit": 6.33,
+        "progress": 5.89,
+        "success": 6.03,
+        "danger": 4.08,
+        "accent": 3.4
+      },
+      "semanticOnWall": {
+        "unit": 3.34,
+        "progress": 3.1,
+        "success": 3.18,
+        "danger": 2.15,
+        "accent": 1.79
+      },
+      "windowLightOnBackdrop": {
+        "successOnWall": 3.18,
+        "progressOnGround": 5.89,
+        "dangerOnGround": 4.08,
+        "cancelledOnGround": 4.94
+      },
+      "surfaceRelations": {
+        "wallVsGround": 1.9,
+        "roofVsWall": 2.16,
+        "gridVsGround": 3.39,
+        "skyVsGround": 3.94,
+        "glassVsWall": 3.59
+      }
+    },
+    "night": {
+      "semanticOnGround": {
+        "unit": 9.01,
+        "progress": 8.39,
+        "success": 8.59,
+        "danger": 5.81,
+        "accent": 4.84
+      },
+      "semanticOnWall": {
+        "unit": 5.04,
+        "progress": 4.69,
+        "success": 4.81,
+        "danger": 3.25,
+        "accent": 2.71
+      },
+      "windowLightOnBackdrop": {
+        "successOnWall": 4.81,
+        "progressOnGround": 8.39,
+        "dangerOnGround": 5.81,
+        "cancelledOnGround": 7.04
+      },
+      "surfaceRelations": {
+        "wallVsGround": 1.79,
+        "roofVsWall": 1.66,
+        "gridVsGround": 1.15,
+        "skyVsGround": 1.03,
+        "glassVsWall": 1.83
+      }
+    }
+  },
+  "windowLightPairwise": {
+    "progress-vs-success": 1.02,
+    "progress-vs-danger": 1.44,
+    "progress-vs-cancelled": 1.19,
+    "success-vs-danger": 1.48,
+    "success-vs-cancelled": 1.22,
+    "danger-vs-cancelled": 1.21
+  },
+  "neutralGray": "#94a3b8",
+  "capture": {
+    "capturedAt": "2026-12-12T04:45:06.134Z",
+    "viewport": {
+      "width": 1440,
+      "height": 900
+    },
+    "characters": [
+      {
+        "id": "character_1797050682654_1",
+        "name": "夜班工匠 甲"
+      },
+      {
+        "id": "character_1797050682753_2",
+        "name": "夜班工匠 乙"
+      },
+      {
+        "id": "character_1797050682958_3",
+        "name": "夜班工匠 丙"
+      }
+    ],
+    "tasks": [
+      {
+        "id": "task_1797050683450_1",
+        "status": "completed",
+        "prompt": "请回复一句 READY（不要做任何其他操作）。",
+        "windowLight": "success"
+      },
+      {
+        "id": "task_1797050683506_3",
+        "status": "failed",
+        "prompt": "请回复一句 READY。 E2E_FAIL",
+        "windowLight": "danger"
+      },
+      {
+        "id": "task_1797050683582_5",
+        "status": "cancelled",
+        "prompt": "请回复一句 READY（不要做任何其他操作）。 E2E_DROP",
+        "windowLight": "cancelled"
+      },
+      {
+        "id": "task_1797050683633_7",
+        "status": "running",
+        "prompt": "请回复一句 READY。 E2E_HOLD",
+        "windowLight": "progress"
+      }
+    ],
+    "hudTimeMode": "night",
+    "pageErrors": []
+  }
+}
