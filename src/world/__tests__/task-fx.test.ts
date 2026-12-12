@@ -18,13 +18,17 @@ import { createInitialState } from '../../core/store';
 import { createWorldBridge, type WorldScenePort } from '../bridge/bus-adapter';
 import { UnitRegistry } from '../objects/unit-registry';
 import {
+  QUEUED_BADGE_GAP,
   QUEUED_BADGE_STYLE,
+  QUEUED_BADGE_TWO_CHAR_FONT_SIZE,
   TASK_FX_STYLE,
   TaskFxBoard,
   applyTaskFxEvent,
   queuedBadgeBackdrop,
+  queuedBadgeFontSize,
   queuedBadgeLabel,
   queuedBadgeOffset,
+  queuedBadgeTwoCharText,
   shouldShowQueuedBadge,
   type TaskFxUnitRef,
 } from '../objects/task-fx';
@@ -383,7 +387,9 @@ describe('待办徽标：QUEUED_BADGE_STYLE（task_223 / S5）', () => {
     expect(QUEUED_BADGE_STYLE.offsetX).toBeGreaterThan(0);
     expect(QUEUED_BADGE_STYLE.offsetY).toBeGreaterThan(0);
     // 设计稿 §2.3 的数字：右下方 +14 / +18、半径 7、10px。
-    // R3（task_223）：底衬 α0.85（原 α0.6 —— 网格线透出）；「9+」的胶囊 22 × 14、圆角 7（挤在圆里）。
+    // R3（task_223）：底衬 α0.85（原 α0.6 —— 网格线透出）。
+    // R3 复审（task_1797104160370_10）：形状族收敛为单圆，「9+」靠 fontScaleTwoChar 缩字号 + 拆两行进圆，
+    //   胶囊三件套（pillWidth / pillHeight / pillRadius）退出样式表。
     expect(QUEUED_BADGE_STYLE).toEqual({
       offsetX: 14,
       offsetY: 18,
@@ -393,9 +399,7 @@ describe('待办徽标：QUEUED_BADGE_STYLE（task_223 / S5）', () => {
       textColor: '#e6e9ef',
       backdropColor: WORLD_PALETTE.background,
       backdropAlpha: 0.85,
-      pillWidth: 22,
-      pillHeight: 14,
-      pillRadius: 7,
+      fontScaleTwoChar: 0.6,
     });
   });
 
@@ -429,54 +433,62 @@ describe('待办徽标：QUEUED_BADGE_STYLE（task_223 / S5）', () => {
   });
 });
 
-describe('待办徽标：底衬形状与落点（task_223 / S5 R3 —— 「9+」胶囊 + 底衬加实）', () => {
-  /** 条数 → 底衬形状。queuedBadgeLabel 给 null 的条数（0 / 未知）根本不该走到问形状这一步，走到就当场抛。 */
+describe('待办徽标：单形状族与贴身距离（task_1797104160370_10 / S5 R3 复审）', () => {
+  /** 条数 → 底衬。queuedBadgeLabel 给 null 的条数（0 / 未知）根本不该走到问形状这一步，走到就当场抛。 */
   function backdropFor(count: number) {
     const label = queuedBadgeLabel(count);
     if (label === null) throw new Error(`queuedBadgeLabel(${count}) 是 null，不该问形状`);
     return queuedBadgeBackdrop(label);
   }
 
-  test('单字符 ⇒ 圆（半径 = QUEUED_BADGE_STYLE.radius）；「9+」⇒ 胶囊（22 × 14、圆角 7）', () => {
-    expect(queuedBadgeBackdrop('2')).toEqual({ kind: 'circle', radius: 7 });
+  test('任何条数 ⇒ 唯一形状是圆（半径 = QUEUED_BADGE_STYLE.radius），形状族不再随文案分裂', () => {
+    expect(queuedBadgeBackdrop('1')).toEqual({ kind: 'circle', radius: 7 });
+    expect(queuedBadgeBackdrop('2')).toEqual({ kind: 'circle', radius: QUEUED_BADGE_STYLE.radius });
     expect(queuedBadgeBackdrop('9')).toEqual({ kind: 'circle', radius: QUEUED_BADGE_STYLE.radius });
-    expect(queuedBadgeBackdrop('9+')).toEqual({ kind: 'pill', width: 22, height: 14, radius: 7 });
-    // 形状只看文案的字符数，与条数本身无关：1–9 全是圆，10 以上（文案恒「9+」）全是胶囊
+    expect(queuedBadgeBackdrop('9+')).toEqual({ kind: 'circle', radius: QUEUED_BADGE_STYLE.radius });
+    // 1–9 全是圆，10 以上（文案恒「9+」）也是同一个圆
     for (let count = 1; count <= 9; count += 1) {
       expect(backdropFor(count)).toEqual({ kind: 'circle', radius: 7 });
     }
-    expect(backdropFor(10)).toEqual({ kind: 'pill', width: 22, height: 14, radius: 7 });
-    expect(backdropFor(999)).toEqual({ kind: 'pill', width: 22, height: 14, radius: 7 });
+    expect(backdropFor(10)).toEqual({ kind: 'circle', radius: 7 });
+    expect(backdropFor(999)).toEqual({ kind: 'circle', radius: 7 });
   });
 
-  test('落点：圆 = (14, 18)；胶囊中心右移到 (18, 18) —— 左缘与圆齐平（7），宽出的部分全在右侧', () => {
-    const circleOffset = queuedBadgeOffset(queuedBadgeBackdrop('2'));
-    const pillOffset = queuedBadgeOffset(queuedBadgeBackdrop('9+'));
-    expect(circleOffset).toEqual({ x: 14, y: 18 });
-    expect(pillOffset).toEqual({ x: 18, y: 18 });
+  test('落点：所有文案共用同一个圆心 (+14, +18)', () => {
+    for (const label of ['1', '2', '9', '9+']) {
+      expect(queuedBadgeOffset(queuedBadgeBackdrop(label))).toEqual({
+        x: QUEUED_BADGE_STYLE.offsetX,
+        y: QUEUED_BADGE_STYLE.offsetY,
+      });
+    }
+  });
 
-    // 左缘：圆 = 14 − 7；胶囊 = 18 − 22 / 2 = 18 − 11 —— 都是 7，胶囊没有往单位身上长
-    expect(circleOffset.x - QUEUED_BADGE_STYLE.radius).toBe(7);
-    expect(pillOffset.x - QUEUED_BADGE_STYLE.pillWidth / 2).toBe(7);
-    expect(pillOffset.x - QUEUED_BADGE_STYLE.pillWidth / 2).toBe(
-      circleOffset.x - QUEUED_BADGE_STYLE.radius,
-    );
-    // 右缘：胶囊 = 18 + 11 = 29（圆是 21）⇒ 比圆宽出的 8 个像素全在右侧
-    expect(circleOffset.x + QUEUED_BADGE_STYLE.radius).toBe(21);
-    expect(pillOffset.x + QUEUED_BADGE_STYLE.pillWidth / 2).toBe(29);
-    // 竖直方向不动：胶囊高 = 圆直径 ⇒ 上下缘与圆一致（占 y ∈ [11, 25]），数字不用挪
-    expect(pillOffset.y).toBe(circleOffset.y);
-    expect(QUEUED_BADGE_STYLE.pillHeight).toBe(2 * QUEUED_BADGE_STYLE.radius);
-    // 胶囊圆角 = 半个高度 ⇒ 两端是半圆（真胶囊）
-    expect(QUEUED_BADGE_STYLE.pillRadius).toBe(QUEUED_BADGE_STYLE.pillHeight / 2);
-    // 胶囊左缘仍在单位锚点右侧：不压单位正中
-    expect(pillOffset.x - QUEUED_BADGE_STYLE.pillWidth / 2).toBeGreaterThan(0);
+  test('三种条数的贴身距离是同一个常量 QUEUED_BADGE_GAP（≈ −0.20，轻微压边 = 设计原意）', () => {
+    // 一处定义：gap = ‖(offsetX, offsetY)‖ − 单位身体半径 16 − 徽标半径 7。
+    expect(QUEUED_BADGE_GAP).toBeCloseTo(Math.hypot(14, 18) - 16 - 7, 10);
+    expect(QUEUED_BADGE_GAP).toBeLessThan(0); // 贴身（轻微压边），不悬空
+    expect(QUEUED_BADGE_GAP).toBeGreaterThan(-1); // 只压一点，不咬进身体
+    // 「1 / 2 / 9+」三种文案的底衬形状与圆心完全一致 ⇒ gap 恒等（形状族不统一的问题在源头消失）
+    for (const label of ['1', '2', '9+']) {
+      const backdrop = queuedBadgeBackdrop(label);
+      const offset = queuedBadgeOffset(backdrop);
+      const gap = Math.hypot(offset.x, offset.y) - backdrop.radius - 16;
+      expect(gap).toBe(QUEUED_BADGE_GAP);
+    }
+  });
+
+  test('「9+」进圆的手段：缩放字号 6px + 拆两行「9\\n+」，单字符不缩也不拆', () => {
+    expect(QUEUED_BADGE_TWO_CHAR_FONT_SIZE).toBe(6);
+    expect(queuedBadgeFontSize('2')).toBe(QUEUED_BADGE_STYLE.fontSize);
+    expect(queuedBadgeFontSize('9')).toBe(QUEUED_BADGE_STYLE.fontSize);
+    expect(queuedBadgeFontSize('9+')).toBe(QUEUED_BADGE_TWO_CHAR_FONT_SIZE);
+    expect(queuedBadgeTwoCharText('9+')).toBe('9\n+');
+    expect(queuedBadgeTwoCharText('2')).toBe('2'); // 单字符原样（不拆行）
   });
 
   test('两个纯函数不改入参、不持有状态（同一输入反复问，答案一致）', () => {
-    const backdrop = Object.freeze({ kind: 'pill', width: 22, height: 14, radius: 7 } as const);
-    expect(queuedBadgeOffset(backdrop)).toEqual(queuedBadgeOffset(backdrop));
-    expect(queuedBadgeBackdrop('9+')).toEqual(queuedBadgeBackdrop('9+'));
-    expect(backdrop).toEqual({ kind: 'pill', width: 22, height: 14, radius: 7 });
+    const label = '9+';
+    expect(queuedBadgeOffset(queuedBadgeBackdrop(label))).toEqual(queuedBadgeOffset(queuedBadgeBackdrop(label)));
+    expect(queuedBadgeBackdrop(label)).toEqual(queuedBadgeBackdrop(label));
   });
 });
