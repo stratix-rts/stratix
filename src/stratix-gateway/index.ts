@@ -5,11 +5,12 @@
  * - 独立模式：作为 HTTP 服务运行，监听指定端口
  * - 嵌入式模式：在 Electron 内部运行，仅本地访问
  *
- * 启动序列（前后端分离 A4 / task_080）：**先 boot service，再挂路由**——
- *   ① SQLite 初始化 + 存储件（A3）；
- *   ② boot service（A1 组合根 + A2 执行环 + A3 存储 + 世界态恢复 + agent 探测）；
- *   ③ 挂路由（含 /mcp —— 其数据面指向**本进程** service 的那份 core store）。
- *   boot 失败即进程退出：半启动的 gateway（路由已挂但大脑没醒）比不启动更糟。
+ * 启动序列（前后端分离 A4 / task_080）：**先挂活体健康路由，再 boot service，最后挂业务路由**——
+ *   ① GET /api/health（不依赖 SQLite 与业务服务，body 用 booted 区分启动相位）；
+ *   ② SQLite 初始化 + 存储件（A3）；
+ *   ③ boot service（A1 组合根 + A2 执行环 + A3 存储 + 世界态恢复 + agent 探测）；
+ *   ④ 挂业务路由（含 /mcp —— 其数据面指向**本进程** service 的那份 core store）。
+ *   boot 失败即进程退出：半启动的 gateway（业务路由已挂但大脑没醒）比不启动更糟。
  */
 
 import http from 'http';
@@ -104,6 +105,7 @@ import { openClawProxyManager } from './openclaw/OpenClawProxyManager';
 import { createAgentManifestRoutes } from './service/agent-manifest-routes';
 import { bootStratixService, type BootedStratixService } from './service/boot';
 import { importSystemdCredentials } from './service/credential-import';
+import { createHealthRoutes } from './service/health-routes';
 import { createLabelReferenceCounter, createLabelValidator } from './service/label-ports';
 import { captureRuntimeIdentity, withRuntimeIdentity } from './service/runtime-identity';
 import { createServiceStorage } from './service/storage';
@@ -231,6 +233,8 @@ export async function startGatewayService(
 
   // 创建 Express 应用
   const app = express();
+  let serviceBooted = false;
+  app.use(createHealthRoutes({ isBooted: () => serviceBooted }));
   // StatusSync（老的状态同步 WS）的端口：与 vite proxy 的 /ws → ws://127.0.0.1:7525 对齐。
   const WS_PORT = parseInt(process.env.WS_PORT || '7525', 10);
   const TEXTURES_DIR = path.join(dataDir, 'textures');
@@ -306,11 +310,11 @@ export async function startGatewayService(
   // 开库是进程内单例（stratix-database），这里传同一个 dataDir —— 不会开第二个连接。
   const serviceStorage = await createServiceStorage({ dataDir, sessionEventGuard });
 
-  // ===== 启动 service（A4 / task_080）——**先 boot，后挂路由** =====
-  // 顺序是本单的核心：路由挂上去的那一刻，MCP 的数据面就已经指向**本进程**的
+  // ===== 启动 service（A4 / task_080）——**先 boot，后挂业务路由** =====
+  // 顺序是本单的核心：业务路由挂上去的那一刻，MCP 的数据面就已经指向**本进程**的
   // core 运行时（A1 组合根 + A2 执行环 + A3 存储），此后 MCP 与 service 同进程见真状态
   //   （改造前 /mcp 挂在一个没人写过的 store 上 —— units 恒为 0）。
-  // boot 失败即退出：半启动的 gateway（路由已挂但大脑没醒）比不启动更糟。
+  // boot 失败即退出：半启动的 gateway（业务路由已挂但大脑没醒）比不启动更糟。
   //
   // 世界态快照（task_133）：missions + 角色名册落盘在 dataDir 下的 world-snapshot.json ——
   //   纯文本、可人工检查；坏档降级成空世界（不崩），进程照常服务。
@@ -421,6 +425,7 @@ export async function startGatewayService(
       throw error;
     }
   })();
+  serviceBooted = true;
   const service = booted.service;
   const atlasInstances = createAtlasInstanceService({
     registry: instanceRegistry,
@@ -728,7 +733,7 @@ export async function startGatewayService(
   //   why 现在补：A3 退役了 Electron main 的两条写通道却只补了读 API ⇒ 壳里的写动作两头落空
   //   （旧的报 No handler registered，新的没人接）—— 真实的数据丢失。
   app.use('/api/storage', createStorageWriteRoutes(serviceStorage));
-  // 健康检查
+  // 发布核实健康检查（/api/health 是 boot 前注册的独立活体探针，不依赖以下服务状态）
   app.get('/health', (req, res) => {
     res.json(withTaskEngineBuildEvidence(withRuntimeIdentity({
       status: 'ok',
