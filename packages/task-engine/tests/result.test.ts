@@ -83,4 +83,24 @@ describe('task result envelope', () => {
     expect(taskFailureCode({ status: 'cancelled', output: '' })).toBe('cancelled');
     expect(taskFailureCode({ status: 'completed', output: 'done' })).toBeNull();
   });
+
+  // task_1797093090600_11 · S1：开机对账的中断原因要有自己的失败分类码。
+  it('maps the reconcile interrupt prefix to restart_interrupted and keeps the aborted pin', () => {
+    // 对账落账时写进 output 的中断原因（前缀即判据）。
+    expect(taskFailureCode({ status: 'failed', output: '重启中断：服务重启导致执行中断' }))
+      .toBe('restart_interrupted');
+    // 现场保存把现场位置追加在末尾 ⇒ 头部前缀仍在 ⇒ 分类码不变（append 不破坏判定）。
+    expect(taskFailureCode({
+      status: 'failed',
+      output: '重启中断：服务重启导致执行中断\n工作区 /wsp/x 有 2 处未提交改动，现场已保存到 /data/x',
+    })).toBe('restart_interrupted');
+    // 人工停止的既有口径不动 ⇒ 仍是 aborted（防回归钉子）。
+    expect(taskFailureCode({
+      status: 'failed',
+      output: '已中断：任务已被受控停止（调用被取消，已终止进程）',
+    })).toBe('aborted');
+    // 顺序无歧义：两个前缀互不为前缀、匹配锚定串首 ⇒ 表内次序不影响判定。
+    expect(taskFailureCode({ status: 'failed', output: '重启中断：x' })).toBe('restart_interrupted');
+    expect(taskFailureCode({ status: 'failed', output: '已中断：x' })).toBe('aborted');
+  });
 });

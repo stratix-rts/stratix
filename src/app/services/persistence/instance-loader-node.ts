@@ -85,8 +85,19 @@ import {
 
 /**
  * service 消失后遗留 running 行的统一失败原因（沿用既有 failed 终态，不扩状态词表）。
+ *
+ * why 人话前缀即判据（@since task_1797093090600_11 · S1）：失败分类码由
+ *   @stratix/task-engine 的 taskFailureCode 从 **output 开头的前缀** 映射 ⇒ 「重启中断：」
+ *   这四个字就是「本次失败是网关重启打断、不是任务本身出错」的唯一判据，下游据此把
+ *   「重启中断」与「其它失败」分流（S2 对账分流）。
+ * why 前缀唯一且不与既有前缀表冲突：既有前缀（写范围越界 / 交付验证失败 / … / 已中断）没有一个
+ *   与「重启中断」互为前缀；匹配锚定在串首（startsWith）⇒ 本串不会被判成 aborted 之类的既有码，
+ *   也不会抢走别的前缀。
+ * why 不新增相位词：restart_interrupted 是**失败分类码**（failureCode），任务相位仍是既有 failed。
+ * why 前缀在头部：现场保存把现场位置**追加**在末尾（appendTaskArtifactNotice 只在尾部加行），
+ *   ⇒ 头部前缀不被破坏 ⇒ 追加 notice 之后分类码仍是 restart_interrupted。
  */
-export const ORPHAN_TASK_INTERRUPT_REASON = '服务重启导致执行中断';
+export const ORPHAN_TASK_INTERRUPT_REASON = '重启中断：服务重启导致执行中断';
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
