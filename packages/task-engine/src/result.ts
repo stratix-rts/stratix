@@ -112,6 +112,15 @@ export interface TaskResultEnvelope<TEvaluation = unknown> {
   readonly goalPrompt?: string | null;
 }
 
+/**
+ * 失败任务 → 失败分类码（**分类码**，不是任务相位；相位词表不变）。
+ *
+ * why 靠 output 的人话前缀判定：失败原因文本是各写入方的人话，前缀表把「人话」映射成
+ *   机器可辨的码（下游分流用）。**前缀即判据** —— 写入方只要在 output 头部放对前缀，
+ *   分类码就自动对；没放对 ⇒ 落成泛化的 task_failed。
+ * why 顺序安全：匹配锚定在串首（startsWith），且表内任一前缀都不是另一个的前缀
+ *   ⇒ 表内次序不影响判定结果；新前缀只与既有前缀**互不为前缀**即可安全加入。
+ */
 export function taskFailureCode(record: {
   readonly status: TaskStatus;
   readonly output: string;
@@ -129,6 +138,11 @@ export function taskFailureCode(record: {
     ['执行超时', 'timeout'],
     ['CLI 异常退出', 'nonzero_exit'],
     ['CLI 报错', 'cli_error'],
+    // 「重启中断：」前缀 = 开机对账把 running 行落成 failed 时的中断原因（@since task_1797093090600_11 · S1）。
+    // why 挨着「已中断」放：两者都是「人话可辨的中断码」——「已中断」= 人工停止（既有 aborted 口径不动），
+    //   「重启中断」= 网关重启打断（新增分类码）；相邻放便于对照，且顺序**不影响**判定
+    //   （匹配锚定串首 + 两个前缀互不为前缀）。
+    ['重启中断', 'restart_interrupted'],
     ['已中断', 'aborted'],
   ];
   for (const [label, code] of prefixes) {
