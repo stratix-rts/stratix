@@ -251,6 +251,8 @@ import type {
   TaskSource,
   TaskSpec,
   TaskStatus,
+  TaskTimelineEntry,
+  TaskTimelineEventType,
   TaskWorkspaceSpec,
   WorldEvent,
   WorldState,
@@ -265,6 +267,7 @@ import {
   MISSION_TITLE_PENDING,
   NOTICE_TTL_MS,
   TASK_PLAN_WAIT_MARKER,
+  taskTimelineDay,
 } from '../../core/types';
 
 export {
@@ -366,6 +369,21 @@ export interface TaskPersistRecord {
   readonly artifacts?: string;
   /** @since v3.25（task_049）：计划草稿全文（见上）；落库层落进 character_tasks.plan 列。 */
   readonly plan?: string;
+  /**
+   * 任务类型（task-214 契约增补①，`kind` 列）：词表由项目类型包定义，本层只搬运。
+   * 缺省 = 没给类型（老数据按缺省，不炸）。
+   */
+  readonly kind?: string;
+  /**
+   * 批准时刻（task-214 契约增补②，`approved_at` 列）：awaiting_approval → running 的那一刻。
+   * 缺省 / null = 没被批准过。
+   */
+  readonly approvedAt?: number | null;
+  /**
+   * 取消时刻（task-214 契约增补②，`cancelled_at` 列）：queued → cancelled 的那一刻。
+   * 缺省 / null = 没被取消过。
+   */
+  readonly cancelledAt?: number | null;
   /** @since v3.36（task_076）：关联 mission；缺省 / null = 普通任务，不触发 mission 回报。 */
   readonly missionId?: string | null;
   /**
@@ -1535,6 +1553,14 @@ export function taskEventToRecord(task: CharacterTask): TaskPersistRecord {
     startedAt: task.startedAt,
     endedAt: task.endedAt,
     ...(task.plan && task.plan.length > 0 ? { plan: task.plan } : {}),
+    // task-214 契约增补①/②：任务类型 / 批准时刻 / 取消时刻 —— 缺省即不带键（老数据按缺省）。
+    ...(task.kind !== undefined ? { kind: task.kind } : {}),
+    ...(task.approvedAt !== undefined ? { approvedAt: task.approvedAt } : {}),
+    ...(task.cancelledAt !== undefined ? { cancelledAt: task.cancelledAt } : {}),
+    // task-214 契约增补⑤：成果物清单进契约字段 ⇒ 这里序列化成落库口径（JSON 串）。
+    ...(task.artifacts && serializeTaskArtifacts(task.artifacts).length > 0
+      ? { artifacts: serializeTaskArtifacts(task.artifacts) }
+      : {}),
     ...(task.missionId !== undefined ? { missionId: task.missionId } : {}),
     // 副本归属随任务快照一起落库（task_207 / M2-10）：core 盖的 instanceId 是唯一真相源。
     ...(task.instanceId !== undefined && task.instanceId !== null
@@ -1650,6 +1676,19 @@ export interface TaskServiceDeps {
   readonly taskManager: TaskManager;
   /** 任务落库口（缺省不落库）。同步签名、实现方内部异步 —— fire-and-forget，失败只记日志。 */
   readonly persistTask?: (record: TaskPersistRecord) => void;
+  /**
+   * 任务时间线追加口（task-214 契约增补④；缺省 = 不记时间线）。
+   *
+   * 为什么要有这个口：任务生命周期事件（queued / started / awaiting_approval / approved /
+   *   completed / failed / cancelled）**只走总线**——发出去就没了 ⇒ 「这单中间发生过什么」
+   *   查不到（回放只有 4 类节拍）。时间线是 append-only 的事件流，补的就是这一段。
+   *
+   * 口径：
+   *   - **只追加**，不改写（改了就是毁证）；
+   *   - 一条生命周期事件 = 一条时间线条目（类型与事件同名）；
+   *   - 抛错只记日志（时间线漏一条不该让任务失败 —— 与 persistTask 同一纪律）。
+   */
+  readonly persistTimeline?: (entry: TaskTimelineEntry) => void;
   /**
    * 任务终态回调（@since v3.18，task_039；缺省不回调）。携带**全文输出**的终态记录
    * （completed = 执行全文；failed = 失败原因）恰好一次/任务。同步签名、fire-and-forget：
@@ -2777,6 +2816,40 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     }
   };
 
+  /**
+   * 追加一条时间线条目（task-214 契约增补④）：**append-only**，抛错只记日志
+   * （时间线漏一条不该让任务失败 —— 与 persist 同一纪律）。
+   *
+   * why 不挂在 persist 里：任务落库与时间线是**两件事**（快照是「现在是什么」，
+   *   时间线是「经过了什么」）；合成一个口就得让落库方替时间线决定「这条要不要记」。
+   *
+   * @param task 任务快照（取 id / characterId）。
+   * @param type 事件类型（词表见 TASK_TIMELINE_EVENT_TYPES）。
+   * @param at 事件时刻（缺省 = 此刻）。
+   * @param payload 附加载荷（JSON 串；缺省 = 无）。
+   */
+  const recordTimeline = (
+    task: CharacterTask,
+    type: TaskTimelineEventType,
+    at: number = Date.now(),
+    payload?: string
+  ): void => {
+    if (!deps.persistTimeline) return;
+    const entry: TaskTimelineEntry = {
+      taskId: task.id,
+      characterId: task.characterId,
+      type,
+      at,
+      day: taskTimelineDay(at),
+      ...(payload !== undefined ? { payload } : {}),
+    };
+    try {
+      deps.persistTimeline(entry);
+    } catch (error) {
+      logger(`[task-service] 时间线追加抛错（${task.id}/${type}）：${describe(error)}`);
+    }
+  };
+
   // ==========================================================================
   // 审批续段的持久化与跨重启恢复（@since task_249 / AGENT-AUTOLOOP P0-1）
   // ==========================================================================
@@ -2957,7 +3030,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       deps.persistTaskStrict(record);
       return;
     }
-    persist(claimed);
+    // 退回尽力落一次：落**同一条记录**（此前直接传 CharacterTask —— 形状不同，
+    //   落进库的是 core 快照而非落库记录；task-214 起 artifacts 两边形状不同，
+    //   编译器直接把这条 latent bug 顶了出来）。
+    persist(record);
   };
 
   /**
@@ -4225,10 +4301,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     rawOutput = fullText,
     plan?: string,
   ): CharacterTask | null => {
-    const finished = manager.completeTask(task.id, fullText);
-    const artifactsJson = rawOutput.length > 0
-      ? serializeTaskArtifacts(parseTaskArtifacts(fullText))
-      : '';
+    // 成果物（task-214 契约增补⑤）：解析出的清单**进契约字段**（不再是只有 DB 列的一串 JSON），
+    //   并让 core 在完成事件之后另发一条「成果清单事件」。
+    //   解析不出（files 空 + summary 空）⇒ 不给清单 ⇒ 不发那一拍（没东西可宣布）。
+    const parsedArtifacts = rawOutput.length > 0 ? parseTaskArtifacts(fullText) : null;
+    const artifacts = parsedArtifacts && (parsedArtifacts.files.length > 0 || parsedArtifacts.summary.length > 0)
+      ? parsedArtifacts
+      : undefined;
+    const finished = manager.completeTask(task.id, fullText, artifacts);
+    const artifactsJson = artifacts ? serializeTaskArtifacts(artifacts) : '';
     const record: TaskPersistRecord = {
       ...taskEventToRecord(finished ?? task),
       status: 'completed',
@@ -4245,6 +4326,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   const handleEvent = (event: WorldEvent): void => {
     switch (event.type) {
       case 'task.queued':
+        recordTimeline(event.task, 'queued', event.task.createdAt);
         persist(taskEventToRecord(event.task));
         // 拉取式任务不归角色 FIFO（SAC A1；防御 —— 入队分支发的是 task.enqueued，到不了这里）。
         if (isPullTask(event.task)) return;
@@ -4254,15 +4336,21 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         return;
       // 拉取式任务入队（SAC A1）：只落快照 —— 它在池里等认领（claimPullTask），泵不出队。
       case 'task.enqueued':
+        recordTimeline(event.task, 'enqueued', event.task.createdAt);
         persist(taskEventToRecord(event.task));
         return;
       case 'task.started':
+        recordTimeline(event.task, 'started', event.task.startedAt ?? event.task.createdAt);
         persist(taskEventToRecord(event.task));
         return;
       // 拉取式任务被认领（SAC A1）：快照在提交前已**同步**落库（claimPullTask），这里无事可做。
       case 'task.claimed':
+        // 认领是一拍（时间线上要看得见「谁在什么时候接了这单」）—— 快照不重复落，只记时间线。
+        recordTimeline(event.task, 'claimed', event.task.startedAt ?? event.task.createdAt);
         return;
       case 'task.awaiting_approval':
+        // task-214 契约增补④：挂起也是一拍（时间线要看得见「这单挂过」）。
+        recordTimeline(event.task, 'awaiting_approval');
         // task_049：挂起快照落库 —— output 用**计划全文**（事件里的 task.plan，已剥离标记行；
         // 状态里 output 是空串，全文只在库与流缓冲），plan 列同存。不 settle、不发 exp：
         // 挂起不是终态。busy 不在这里动：挂起时 runTask 的返回值已告知 pump 不释放。
@@ -4273,6 +4361,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         });
         return;
       case 'task.approved':
+        // task-214 契约增补④：批准是一拍（批准时刻也进了契约字段 approvedAt）。
+        recordTimeline(event.task, 'approved', event.task.approvedAt ?? undefined);
         // task_049：批准 —— 落回 running 的快照，然后接手续段执行（同 session 续发）。
         persist(taskEventToRecord(event.task));
         resumeApprovedTask(event.task);
@@ -4286,6 +4376,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   并继续泵队列 —— 收尾路径在服务外（命令驱动），不能靠 runTask 的 finally。
         // 拉取式任务（SAC A1）：只落快照、清认领簿记、收工作区 —— 回流 / exp / 会话记账不接
         //   （显式 complete / fail 归后续切片，见文件头）。
+        // task-214 契约增补④：失败是一拍 —— **排在拉取式早退之前**（拉取式任务也走同一相位，
+        //   早退会让这一拍整段消失：时间线少了终态就查不出「这单怎么没的」）。
+        recordTimeline(event.task, 'failed', event.task.endedAt ?? undefined);
         if (isPullTask(event.task)) {
           settlePullTaskTerminal(event.task);
           return;
@@ -4301,6 +4394,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         // 不触发 onTaskSettled 回流（见文件头「取消的队列纪律」）。同时把它从待执行队列
         // 剔除：取消事件是同步广播，下次 pump 之前队里就没有它了（取消与出队同帧的竞态面）。
         // 拉取式任务（SAC A1）：同上 —— 只落快照与清簿记（它不在角色队列里，dequeue 是空操作）。
+        // task-214 契约增补④：取消是一拍（取消时刻也进了契约字段 cancelledAt）——
+        //   同样排在拉取式早退之前（取消是审计要看的相位，早退会让它查不到）。
+        recordTimeline(event.task, 'cancelled', event.task.cancelledAt ?? event.task.endedAt ?? undefined);
         if (isPullTask(event.task)) {
           settlePullTaskTerminal(event.task);
           return;
@@ -4311,12 +4407,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         dequeue(event.task);
         return;
       case 'task.completed':
+        // task-214 契约增补④：完成是一拍（时间线的最后一拍）。
+        recordTimeline(event.task, 'completed', event.task.endedAt ?? undefined);
         // 拉取式任务（SAC B04）：显式交付的收尾 —— 落快照、清认领簿记、收工作区（outcome 随相位）；
         // 回流 / exp 不接（与 task.failed 的 pull 分支同一口径）。
         if (isPullTask(event.task)) {
           settlePullTaskTerminal(event.task);
           return;
         }
+        return;
+      // 成果清单事件（task-214 契约增补⑤）：**只追加时间线**，不重复落任务快照 ——
+      //   快照在完成路径已落过（带输出全文），这里再落一次会把全文截成 core 的摘要。
+      case 'task.artifacts':
+        recordTimeline(event.task, 'artifacts', event.at, JSON.stringify(event.artifacts));
         return;
       default:
         return;

@@ -33,7 +33,7 @@
  *   v3.x（task_159_01 / B 轨收尾）追加：读半边 + 组合端口（service 优先 + 旧路兜底）。
  */
 
-import type { ProjectInstanceId } from '../../../core/types';
+import type { ProjectInstanceId, TaskTimelineEntry } from '../../../core/types';
 
 import type { TaskRecordApi, TaskRecordWriter } from './task-record';
 import type { PersistedTaskRecord, PersistedTaskStatRow } from './task-record-dao';
@@ -42,6 +42,8 @@ import type { PersistedTaskRecord, PersistedTaskStatRow } from './task-record-da
 export const SERVICE_TASKS_PATH = '/api/storage/tasks';
 /** service 侧任务统计聚合 API 的路径（与 gateway 的挂载点 /api/storage 对齐）。 */
 export const SERVICE_TASK_STATS_PATH = '/api/storage/task-stats';
+/** service 侧任务时间线 API 的路径（task-214 契约增补④；与 gateway 的挂载点 /api/storage 对齐）。 */
+export const SERVICE_TASK_TIMELINE_PATH = '/api/storage/task-timeline';
 
 /**
  * service 的 HTTP 基址缺省值（本机 gateway 的 7524 端口 —— 与 session-history 的缺省口径同值）。
@@ -102,6 +104,10 @@ export function createServiceTaskClient(options: ServiceTaskClientOptions = {}):
             endedAt: record.endedAt ?? null,
             artifacts: record.artifacts ?? null,
             ...(record.plan === undefined ? {} : { plan: record.plan }),
+            // task-214 契约增补①/②：任务类型 / 批准时刻 / 取消时刻（白名单字段表 —— 漏一个 = 那一列永远写不进去）。
+            ...(record.kind === undefined ? {} : { kind: record.kind }),
+            ...(record.approvedAt === undefined ? {} : { approvedAt: record.approvedAt }),
+            ...(record.cancelledAt === undefined ? {} : { cancelledAt: record.cancelledAt }),
             ...(record.pipelineId === undefined ? {} : { pipelineId: record.pipelineId }),
             ...(record.missionId === undefined ? {} : { missionId: record.missionId }),
             // 副本归属（@since task_161）：**白名单漏字段的教训** —— 载荷是手写字段表，
@@ -295,4 +301,43 @@ export function createTaskRecordPort(options: TaskRecordPortOptions): TaskRecord
       return legacy.loadTaskStats();
     },
   };
+}
+
+/**
+ * 追加一条任务时间线条目（task-214 契约增补④）—— 渲染侧 → service 的写口。
+ *
+ * why 单独一个函数而不是塞进 `createServiceTaskClient`：时间线**不是任务快照**，
+ *   两者的端口面（TaskRecordApi）形状不同 —— 硬塞进去会让「读口」也带着一条写口，
+ *   端口就不再是它声称的那半边了。
+ *
+ * @param entry 条目（append-only；service 侧只 INSERT，没有改写口）。
+ * @param options 基址 / fetch 实现（单测注入）。
+ */
+export async function appendServiceTimeline(
+  entry: TaskTimelineEntry,
+  options: ServiceTaskClientOptions = {}
+): Promise<{ readonly ok: boolean; readonly error?: string }> {
+  const baseUrl = (options.baseUrl ?? DEFAULT_SERVICE_BASE_URL).replace(/\/+$/, '');
+  const doFetch: typeof fetch = options.fetchImpl ?? ((...args) => fetch(...args));
+  try {
+    const response = await doFetch(`${baseUrl}${SERVICE_TASK_TIMELINE_PATH}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        taskId: entry.taskId,
+        characterId: entry.characterId,
+        type: entry.type,
+        at: entry.at,
+        day: entry.day,
+        ...(entry.payload === undefined ? {} : { payload: entry.payload }),
+      }),
+    });
+    const payload = await readJson(response);
+    if (!response.ok || payload?.success !== true) {
+      return { ok: false, error: errorOf(payload, response.status) };
+    }
+    return { ok: true };
+  } catch (error: unknown) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
 }

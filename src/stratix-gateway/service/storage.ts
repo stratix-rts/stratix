@@ -111,9 +111,14 @@ import {
   type PersistedTaskRecord,
   type PersistedTaskStatRow,
 } from '../../app/services/persistence/task-record-dao';
+import {
+  appendTaskTimelineEntry,
+  ensureTaskTimelineTable,
+} from '../../app/services/persistence/task-timeline-dao';
 // 落库行 → 投影输入行的映射只认 core（同一真相，防两处口径漂移）。
 import { ledgerTaskRowFromRecord } from '../../core/ledger/ledger-projection';
 import { MAX_EXTERNAL_SESSION_ID_LEN } from '../../core/types';
+import type { TaskTimelineEntry } from '../../core/types';
 import { getDatabase, initializeDatabase } from '../../stratix-database';
 
 import type { StratixExpEventInsert } from './stratix-service';
@@ -165,6 +170,13 @@ export interface ServiceStorage {
   readonly persistChatMessage: (message: ChatPersistInput) => void;
   /** 落一条经验事件（exp_events 表；append-only）。 */
   readonly persistExpEvent: (insert: StratixExpEventInsert) => void;
+  /**
+   * 追加一条任务时间线条目（task_timeline 表；append-only、按天分区）。
+   *
+   * why 单独一个口（task-214 契约增补④）：时间线是**事件流**，任务快照是**当前态** ——
+   *   两件事、两张表、两种语义，合成一个口就得让落库方替时间线决定「这条要不要记」。
+   */
+  readonly persistTimeline: (entry: TaskTimelineEntry) => void;
   /** 读任务输出全文；库里没有（或 output 为空）返回 null —— 绝不编造。 */
   readonly readTaskOutput: (taskId: string) => string | null;
   /** 读某角色最近 limit 条对话（时间正序；从旧到新）。 */
@@ -521,6 +533,8 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
   // 会话两张表就位（幂等，task_092）：sessions（摘要快照）/ session_events（事件流）。
   ensureSessionsTable(db);
   ensureSessionEventsTable(db);
+  // 任务时间线就位（幂等，task-214 契约增补④）：task_timeline（append-only、按天分区）。
+  ensureTaskTimelineTable(db);
 
   // ===== 任务账本投影（SAC 域一 L1）=====
   // 显式注入优先（测试打桩）；缺省 dataDir 给了就起（<dataDir>/ledger）；false = 显式关。
@@ -565,6 +579,20 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
     } catch (error: unknown) {
       logger(
         `[ServiceStorage] 任务落库失败（${record?.id ?? 'unknown'}）：${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  };
+
+  // 时间线追加（task-214 契约增补④）：append-only —— 只 INSERT，没有改写口。
+  //   失败只记日志：时间线漏一条不该让任务收尾失败（与 persistTask 的 best-effort 同一纪律）。
+  const persistTimeline = (entry: TaskTimelineEntry): void => {
+    try {
+      appendTaskTimelineEntry(db, entry);
+    } catch (error: unknown) {
+      logger(
+        `[ServiceStorage] 时间线追加失败（${entry?.taskId ?? 'unknown'}/${entry?.type ?? 'unknown'}）：${
+          error instanceof Error ? error.message : String(error)
+        }`
       );
     }
   };
@@ -865,6 +893,8 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
     syncTaskProjection: syncLedgerProjection,
     persistChatMessage,
     persistExpEvent,
+    // 时间线追加（task-214 契约增补④）：append-only、按天分区。
+    persistTimeline,
     readTaskOutput,
     loadChatMessages: readChatMessages,
     loadEarlierChatMessages: readEarlierChatMessages,

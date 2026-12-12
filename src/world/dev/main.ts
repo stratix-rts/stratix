@@ -116,6 +116,9 @@ function describe(event: WorldEvent): string {
     case 'task.enqueued':
     case 'task.claimed':
       return `${event.type.padEnd(15)} ${event.task.characterId} :: ${event.task.prompt.slice(0, 20)}`;
+    // 成果清单事件（@since task-214 契约增补⑤）：看一眼产出清单（文件数 + 摘要头）。
+    case 'task.artifacts':
+      return `${event.type.padEnd(15)} ${event.task.characterId} :: ${event.artifacts.files.length} 个文件`;
     // 经验事件（@since v3.18，task_039）：app 层发射，这里看一眼来源与数额（养成侧观察）。
     case 'exp.gained':
       return `${event.type.padEnd(15)} ${event.characterId} +${event.amount} (${event.source})`;

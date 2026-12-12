@@ -128,6 +128,7 @@ import {
   nodePathExists,
   reconcileOrphanedTasks,
   reconcileOrphanQueuedTasks,
+  toCharacterTask,
   type OrphanQueuedReconcileResult,
   type OrphanTaskReconcileResult,
 } from '../../app/services/persistence/instance-loader-node';
@@ -625,8 +626,15 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     ? createAtlasJointDebugService({
         registry: instanceRegistry,
         tasks: service.task,
-        getTask: (taskId) => store.getState().tasks?.find((task) => task.id === taskId)
-          ?? loadTaskById(options.db!, taskId),
+        // 库里读回来的那条要**译成 core 的任务视图**再交出去（task-214 起两条形状不同：
+        //   成果物在库里是 JSON 串、在契约面是结构化对象）—— 直接把库行当 CharacterTask
+        //   交出去，类型系统会拦；这里显式译一次（读口与 instance-loader 同一份映射）。
+        getTask: (taskId) => {
+          const inState = store.getState().tasks?.find((task) => task.id === taskId);
+          if (inState) return inState;
+          const record = loadTaskById(options.db!, taskId);
+          return record ? toCharacterTask(record) : null;
+        },
         listCharacters,
         collaboration,
         verifier: createNodeAtlasJointDebugVerifier(),

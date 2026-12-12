@@ -115,7 +115,10 @@ describe('取消：仅 queued 可取消', () => {
   test('queued + cancel → cancelled（盖 endedAt，output 占位文案非空）', () => {
     const step = apply(TASK, { type: 'cancel', at: 1200 });
     expect(step.changed).toBe(true);
-    expect(step.next).toEqual(taskAt('cancelled', { endedAt: 1200, output: '任务在排队时被取消' }));
+    // task-214 契约增补②：取消时刻也进契约（cancelledAt）—— 取消这一拍查得到是什么时候。
+    expect(step.next).toEqual(
+      taskAt('cancelled', { endedAt: 1200, cancelledAt: 1200, output: '任务在排队时被取消' }),
+    );
     expect(isTerminalTaskStatus(step.next.status)).toBe(true);
     expect(isActiveTaskStatus(step.next.status)).toBe(false);
   });
@@ -763,7 +766,8 @@ describe('审批门状态机：running ↔ awaiting_approval → 终态', () => 
   test('approve：awaiting_approval → running（startedAt 保留首开时刻，plan 留档）', () => {
     const awaiting = taskAt('awaiting_approval', { startedAt: 1500, plan: 'p' });
     const step = apply(awaiting, { type: 'approve', at: 3000 });
-    expect(step.next).toEqual(taskAt('running', { startedAt: 1500, plan: 'p' }));
+    // task-214 契约增补②：批准时刻也进契约（approvedAt）。
+    expect(step.next).toEqual(taskAt('running', { startedAt: 1500, plan: 'p', approvedAt: 3000 }));
     expect(step.changed).toBe(true);
   });
 

@@ -170,6 +170,155 @@ export interface CharacterTask {
    * 缺省 = 不属于任何 program（读写口径与其余可空字段一致：缺省 = 无键）。
    */
   readonly programId?: string;
+  /**
+   * 任务类型（task-214 契约增补①）：**词表由项目类型包定义**（开发 / 教学 / 漫剧 / 调研 …），
+   * core 与本包只**原样带过**，不解释、不校验。
+   *
+   * why 绝不用 prompt 猜类型：类型决定「工作地点 / 设施配方」（见 task-214 SYNTHESIS §1），
+   *   猜出来的类型会让同一份工作在不同批次落进不同配方 —— 那是不可复现的。
+   *   没给就是没给（缺省 = 无键），读口按 {@link resolveTaskKind} 归一到「通用工坊」。
+   */
+  readonly kind?: string;
+  /**
+   * 批准时刻（task-214 契约增补②）：awaiting_approval → running 的迁移时刻（毫秒时间戳）。
+   * null / 缺省 = 还没被批准过（老数据按缺省，不炸）。
+   */
+  readonly approvedAt?: number | null;
+  /**
+   * 取消时刻（task-214 契约增补②）：queued → cancelled 的迁移时刻（毫秒时间戳）。
+   * null / 缺省 = 没被取消过（老数据按缺省，不炸）。
+   */
+  readonly cancelledAt?: number | null;
+  /**
+   * 成果物清单（task-214 契约增补⑤）：**正式契约字段**（此前只有 DB 列，契约面没有）。
+   * 缺省 = 无成果物（老数据按缺省，不炸）。
+   */
+  readonly artifacts?: TaskArtifacts;
+}
+
+// ============================================================================
+// 任务类型（kind）—— 词表由项目类型包定义
+// ============================================================================
+
+/**
+ * 缺省任务类型（task-214 契约增补①）：项目类型包没给出类型时的回落值（「通用工坊」）。
+ *
+ * why 是**固定回落**而不是「按 prompt 猜」：类型决定设施配方，猜出来的类型不可复现 ——
+ *   缺省就明说「这是通用活儿」，让读口知道它没有专属配方。
+ */
+export const DEFAULT_TASK_KIND = 'general';
+
+/**
+ * 归一任务类型（task-214 契约增补①）：空 / 空白 / 非串 ⇒ {@link DEFAULT_TASK_KIND}。
+ *
+ * why 不在这里校验「是不是包里的合法词」：词表住在项目类型包里，core 不认识那份词表 ——
+ *   本包只保证「有一个可读的字符串」，合法性由给 kind 的那一侧（类型包）负责。
+ */
+export function resolveTaskKind(kind?: string | null): string {
+  if (typeof kind !== 'string') return DEFAULT_TASK_KIND;
+  const trimmed = kind.trim();
+  return trimmed.length === 0 ? DEFAULT_TASK_KIND : trimmed;
+}
+
+// ============================================================================
+// 成果物（artifacts）—— 正式契约
+// ============================================================================
+
+/** 成果物清单里的一个文件条目。 */
+export interface TaskArtifactFile {
+  /** 文件路径（相对工作区；形态由产出方给，契约只保证是串）。 */
+  readonly path: string;
+  /** 新增行数（缺省 = 未知 / 不适用）。 */
+  readonly added?: number;
+  /** 删除行数（缺省 = 未知 / 不适用）。 */
+  readonly removed?: number;
+}
+
+/**
+ * 成果物清单（task-214 契约增补⑤）：一条任务「产出了什么」的正式契约。
+ *
+ * why 要升为契约字段：此前成果物只有 DB 列（`character_tasks.artifacts`），
+ *   契约面没有 ⇒ 读侧（世界层 / HUD / 回放）拿不到「这单做了什么」，只能看到一段文本输出。
+ */
+export interface TaskArtifacts {
+  /** 产出文件清单（空数组 = 没有文件产出）。 */
+  readonly files: readonly TaskArtifactFile[];
+  /** 成果摘要（空串 = 无摘要）。 */
+  readonly summary: string;
+}
+
+/** 空成果物清单（缺省值；引用共享 —— 只读对象，别改）。 */
+export const EMPTY_TASK_ARTIFACTS: Readonly<TaskArtifacts> = Object.freeze({
+  files: Object.freeze([]) as readonly TaskArtifactFile[],
+  summary: '',
+});
+
+// ============================================================================
+// 任务时间线（task_timeline）—— append-only、按天分区
+// ============================================================================
+
+/**
+ * 时间线条目的事件类型词表（task-214 契约增补④）。
+ *
+ * why 与任务六态**分开**：时间线记的是「发生过什么」（含挂起 / 批准 / 成果清单这类
+ *   中间拍），任务状态只记「现在是什么」—— 一个终态任务的时间线上有好几拍。
+ */
+export const TASK_TIMELINE_EVENT_TYPES = [
+  'queued',
+  'enqueued',
+  'claimed',
+  'started',
+  'awaiting_approval',
+  'approved',
+  'completed',
+  'failed',
+  'cancelled',
+  'artifacts',
+] as const;
+export type TaskTimelineEventType = (typeof TASK_TIMELINE_EVENT_TYPES)[number];
+
+/** 时间线事件类型的判别（词表外一律 false —— 读口防御坏行）。 */
+export function isTaskTimelineEventType(value: unknown): value is TaskTimelineEventType {
+  return (
+    typeof value === 'string' &&
+    (TASK_TIMELINE_EVENT_TYPES as readonly string[]).includes(value)
+  );
+}
+
+/**
+ * 一条时间线条目（task-214 契约增补④）。
+ *
+ * append-only：条目一旦落盘**不可改**（改了就是毁证）—— 落盘口只有 append，没有 update。
+ */
+export interface TaskTimelineEntry {
+  /** 任务 id。 */
+  readonly taskId: string;
+  /** 承接角色 id。 */
+  readonly characterId: string;
+  /** 事件类型（词表见 {@link TASK_TIMELINE_EVENT_TYPES}）。 */
+  readonly type: TaskTimelineEventType;
+  /** 事件时刻（毫秒时间戳）。 */
+  readonly at: number;
+  /** 分区日（本地日历日 'YYYY-MM-DD'；按天分区的键）。 */
+  readonly day: string;
+  /** 附加载荷（JSON 串；缺省 = 无 —— 例如成果清单事件的清单体）。 */
+  readonly payload?: string;
+}
+
+/**
+ * 时间线分区日（task-214 契约增补④）：事件时刻 → 本地日历日 'YYYY-MM-DD'。
+ *
+ * why 本地日而不是 UTC 日：回放给观众看的是「我们这边的今天」（与 day-replay 的口径一致）。
+ * @param at 事件时刻（毫秒时间戳）。
+ * @param offsetMinutes 时区偏移（分钟）；缺省 = 本机此刻的偏移。**测试传显式值**（时区无关）。
+ */
+export function taskTimelineDay(at: number, offsetMinutes?: number): string {
+  const offset = offsetMinutes ?? -new Date(at).getTimezoneOffset();
+  const shifted = new Date(at + offset * 60_000);
+  const year = shifted.getUTCFullYear();
+  const month = `${shifted.getUTCMonth() + 1}`.padStart(2, '0');
+  const day = `${shifted.getUTCDate()}`.padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }
 
 /**

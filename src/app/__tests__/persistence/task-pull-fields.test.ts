@@ -619,8 +619,9 @@ describe('character_tasks 拉取式任务字段（SAC A1，schema v19）', () =>
         const viaDaoColumns = columnNames(viaDao, 'character_tasks');
         // 列名集合逐个相同（两条建表路径认同一张表）。
         expect([...viaDaoColumns].sort()).toEqual([...viaDatabase].sort());
-        // 尾部列序（增量列按落地次序追加；E16 的 link 在 goal 之后，W4 的 program_id 在 link 之后，两条路径一致）。
-        expect(viaDaoColumns.slice(-7)).toEqual([
+        // 尾部列序（增量列按落地次序追加；E16 的 link 在 goal 之后，W4 的 program_id 在 link 之后，
+        // task-214 契约增补三列（kind / approved_at / cancelled_at）在 program_id 之后，两条路径一致）。
+        expect(viaDaoColumns.slice(-10)).toEqual([
           'session_id',
           'source',
           'priority',
@@ -628,6 +629,9 @@ describe('character_tasks 拉取式任务字段（SAC A1，schema v19）', () =>
           'goal',
           'link',
           'program_id',
+          'kind',
+          'approved_at',
+          'cancelled_at',
         ]);
       } finally {
         viaDao.close();

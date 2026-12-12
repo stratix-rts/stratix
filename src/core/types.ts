@@ -26,6 +26,8 @@ import type {
   MissionView,
   ProjectInstanceId,
   TaskWorkspaceSpec,
+  // task-214 契约增补⑤：成果物清单（正式契约字段）。
+  TaskArtifacts,
   // SAC A1：task.assign 的拉取式入队字段（形状与词表由 @stratix/task-engine 持有）。
   TaskDifficulty,
   TaskFamily,
@@ -508,6 +510,30 @@ export type {
   CharacterTask,
   TaskDeliveryContract,
   TaskWorkspaceSpec,
+} from '@stratix/task-engine';
+
+/**
+ * @since task-214 契约增补（mission_1796651148231_8）—— 六条增补的类型与常量，
+ * 形状与词表由 @stratix/task-engine 持有，此处原样再导出
+ * （app / gateway / hud / world 各层只认本契约文件，不跨层直引包）。
+ *   ① kind：任务类型（词表由**项目类型包**定义 —— core 不持有那份词表，只带过字符串）；
+ *   ② approvedAt / cancelledAt：批准 / 取消时刻（老数据缺省 = null，不炸）；
+ *   ⑤ artifacts：成果物清单（正式契约字段 —— 此前只有 DB 列）；
+ *   ④ task_timeline：append-only、按天分区的时间线条目与事件类型词表。
+ */
+export type {
+  TaskArtifactFile,
+  TaskArtifacts,
+  TaskTimelineEntry,
+  TaskTimelineEventType,
+} from '@stratix/task-engine';
+export {
+  DEFAULT_TASK_KIND,
+  EMPTY_TASK_ARTIFACTS,
+  TASK_TIMELINE_EVENT_TYPES,
+  isTaskTimelineEventType,
+  resolveTaskKind,
+  taskTimelineDay,
 } from '@stratix/task-engine';
 
 /**
@@ -2383,6 +2409,25 @@ export type WorldEvent =
    */
   | { type: 'task.enqueued'; task: CharacterTask }
   | { type: 'task.claimed'; task: CharacterTask }
+  /**
+   * @since task-214 契约增补⑤（mission_1796651148231_8）**成果清单事件**：
+   * 任务收尾时把「这单产出了什么」作为**独立的一拍**广播出来。
+   *
+   * why 独立于 task.completed：完成事件带的是文本输出（给人读），成果清单带的是
+   *   **结构化的产出**（文件 + 行数 + 摘要）—— 读侧（世界层成果浮窗 / HUD 清单 / 回放时间线）
+   *   要的是后者；混在完成事件里就得各自再解析一遍输出文本（解析口径一多就漂）。
+   *
+   * 载荷：artifacts = 成果物清单（契约字段，形状见 TaskArtifacts）；task = 迁移后的任务快照
+   *   （artifacts 字段已带上同一份清单）；at = 事件时刻。
+   * 发出方是 core/task（与 task.* 生命周期事件同面）；消费者：app 层落库 + 时间线。
+   * 不发 exp、不触发 onTaskSettled —— 完成事件已经发过 exp 与回流。
+   */
+  | {
+      type: 'task.artifacts';
+      task: CharacterTask;
+      artifacts: TaskArtifacts;
+      at: number;
+    }
   /**
    * @since v3.18 经验获得事件（task_039，规格指定走 WorldEvent 通道 —— 与 task.* 同一先例：
    *   发出方是 app 层服务（task-service / chat-service），消费者是养成模块）。

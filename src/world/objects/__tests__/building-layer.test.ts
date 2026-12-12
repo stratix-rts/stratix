@@ -343,8 +343,24 @@ function windowLightFor(state: BuildingState, failed: boolean): WindowLightState
   return 'progress';
 }
 
-function makeBuilding(id: string, state: BuildingState, failed = false, x = 100, y = 100): MapBuilding {
-  return { id, regionId: 'm1', x, y, state, failed, windowLight: windowLightFor(state, failed) };
+function makeBuilding(
+  id: string,
+  state: BuildingState,
+  failed = false,
+  x = 100,
+  y = 100,
+  cancelled = false
+): MapBuilding {
+  return {
+    id,
+    regionId: 'm1',
+    x,
+    y,
+    state,
+    failed,
+    cancelled,
+    windowLight: windowLightFor(state, failed),
+  };
 }
 
 function makeSyncResult(

@@ -15,6 +15,7 @@ import type { CharacterTask, MissionView } from '../../../core/types';
 
 import {
   MapBoard,
+  buildingCancelled,
   buildingFailed,
   windowLightStateFor,
 } from '../task-building';
@@ -58,9 +59,12 @@ describe('任务状态 → 窗光四态', () => {
     const failed = windowLightStateFor(makeTask('t7', 'failed'));
     const cancelled = windowLightStateFor(makeTask('t8', 'cancelled'));
     expect(failed).not.toBe(cancelled);
-    // 但「工地停了」这件事两者都成立（烟雾 / 停工标记照旧）。
+    // 「工地停了」这件事两者都成立（停工标记照旧），但**失败位与取消位分开**
+    // （task-214 契约增补③：表现层分得出「出了问题」与「不做了」）。
     expect(buildingFailed(makeTask('t7', 'failed'))).toBe(true);
-    expect(buildingFailed(makeTask('t8', 'cancelled'))).toBe(true);
+    expect(buildingCancelled(makeTask('t7', 'failed'))).toBe(false);
+    expect(buildingFailed(makeTask('t8', 'cancelled'))).toBe(false);
+    expect(buildingCancelled(makeTask('t8', 'cancelled'))).toBe(true);
   });
 });
 

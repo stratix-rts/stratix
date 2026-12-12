@@ -118,11 +118,17 @@ export interface SfxFileSpec {
 }
 
 /**
- * 五个声音 → 真实音源文件（键 = SoundId）。
+ * 声音 → 真实音源文件（键 = SoundId；**可选** —— 没有文件的声音走合成器）。
  * why 键是 SoundId 而不是 cue —— cue 是「战场动作」，SoundId 是「声音」，
  *   一个 cue 可映射到同一声音（command / claim / focus 共用 dispatch.mp3）。
+ *
+ * @since task-214 契约增补⑥：新增的三个声音（approval / cancelled / artifact）**暂无真实音源**
+ *   （仓里没有对应的 mp3）⇒ 本表对它们**没有条目**，播放时直接走合成器
+ *   （SOUND_METRICS.sounds 里有它们的参数）。
+ * why 表是 Partial 而不是补三条指向别处的 mp3：把「没有音源」写成「有」是撒谎 ——
+ *   点一下就发一个 404（还污染日志），而且出处标注会指向一个不是它响的素材。
  */
-export const SFX_FILES: Readonly<Record<SoundId, SfxFileSpec>> = Object.freeze({
+export const SFX_FILES: Readonly<Partial<Record<SoundId, SfxFileSpec>>> = Object.freeze({
   /** 选中 ack —— fs:320181 · Freesound · CC0。 */
   select: Object.freeze({ file: 'select.mp3', attribution: 'fs:320181 · Freesound · CC0' }),
   /** 派活 —— fs:54405 · Freesound · CC0。 */
@@ -357,6 +363,15 @@ export function soundIdForEvent(event: WorldEvent): SoundId | null {
       return soundIdForCue(event.cue);
     case 'task.failed':
       return 'error';
+    // @since task-214 契约增补⑥：新契约带来的三种结局各给一声 ——
+    //   审批门（挂起 / 批准）、取消、成果清单。此前这三种拍是哑的。
+    case 'task.awaiting_approval':
+    case 'task.approved':
+      return 'approval';
+    case 'task.cancelled':
+      return 'cancelled';
+    case 'task.artifacts':
+      return 'artifact';
     default:
       return null;
   }
@@ -704,8 +719,19 @@ export function createSoundEngine(ports: SoundEnginePorts = {}): SoundEngine {
 
   /** 加载一个音效文件：成功 → 缓存；失败 → 永久回退合成器。 */
   const startLoad = (id: SoundId, ctx: SoundAudioContext): void => {
+    const spec = SFX_FILES[id];
+    if (!spec) {
+      // 没有真实音源（@since task-214 契约增补⑥ 的三个新声音：approval / cancelled / artifact）
+      //   ⇒ **不发 fetch**（那是注定 404 的请求，还污染日志）：直接标回退合成器。
+      synthFallbackIds.add(id);
+      if (!pendingPlayIds.delete(id)) return;
+      const masterVolume = currentMasterVolume();
+      if (masterVolume <= 0 || !readSoundEnabled(resolveStorage())) return;
+      playSynth(ctx, id, masterVolume);
+      return;
+    }
     loadingIds.add(id);
-    const url = sfxFileUrl(baseUrl, SFX_FILES[id].file);
+    const url = sfxFileUrl(baseUrl, spec.file);
     const onSettled = (buffer: SoundAudioBuffer | null): void => {
       loadingIds.delete(id);
       if (disposed) return;

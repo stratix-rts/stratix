@@ -17,9 +17,10 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { createStorageRoutes } from '../../api/routes/storage';
-import { destroyDatabase } from '../../../stratix-database';
+import { destroyDatabase, getDatabase } from '../../../stratix-database';
 import { createServiceStorage, type ServiceStorage } from '../storage';
 import { createStorageWriteRoutes } from '../storage-write-routes';
+import type { SqliteDatabaseLike } from '../../../app/services/persistence/game-save-dao';
 
 describe('service 侧写 API（/api/storage 的写半边）', () => {
   let dir: string;
@@ -129,6 +130,57 @@ describe('service 侧写 API（/api/storage 的写半边）', () => {
     });
     expect(storage.readTaskOutput('task-rt-duplicate')).toBeNull();
     expect(storage.readTaskOutput('task-rt')).toBe('干完了');
+  });
+
+  it('POST /task-timeline → 追加一条时间线（append-only：库里多一行，不覆盖）', async () => {
+    const response = await fetch(`${baseUrl}/task-timeline`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        taskId: 'task-tl',
+        characterId: 'char-tl',
+        type: 'completed',
+        at: 1700000000000,
+        day: '2023-11-14',
+      }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ success: true });
+
+    // 库里确实多了一行（时间线是事件流 —— 与任务快照是两张表、两件事）。
+    const rows = (
+      getDatabase().getDatabase() as unknown as SqliteDatabaseLike
+    )
+      .prepare(`SELECT task_id, event_type, at, day FROM task_timeline WHERE task_id = ?`)
+      .all('task-tl');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ task_id: 'task-tl', event_type: 'completed', day: '2023-11-14' });
+  });
+
+  it('POST /task-timeline 词表外的事件类型 → 400（不静默塞别的类型）', async () => {
+    const response = await fetch(`${baseUrl}/task-timeline`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ taskId: 'task-bad', characterId: 'char-tl', type: 'not_a_real_type', at: 1 }),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ success: false });
+    const rows = (
+      getDatabase().getDatabase() as unknown as SqliteDatabaseLike
+    )
+      .prepare(`SELECT task_id FROM task_timeline WHERE task_id = ?`)
+      .all('task-bad');
+    expect(rows).toHaveLength(0);
+  });
+
+  it('POST /task-timeline 缺时刻 → 400（时间线的一拍必须有时刻）', async () => {
+    const response = await fetch(`${baseUrl}/task-timeline`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ taskId: 'task-no-at', characterId: 'char-tl', type: 'queued' }),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ success: false });
   });
 
   it('存储未附着 → 503（如实说没接上，不假装写成功）', async () => {

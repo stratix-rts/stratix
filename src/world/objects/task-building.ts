@@ -93,8 +93,19 @@ export interface MapBuilding {
   readonly y: number;
   /** 建筑态。 */
   readonly state: BuildingState;
-  /** 是否为失败/取消的工地（表现上给一圈绯红提示，仍是「地基」态）。 */
+  /**
+   * 是否为**失败**工地（表现上给一圈绯红提示 + 出烟，仍是「地基」态）。
+   *
+   * @since task-214 契约增补③：本字段**只认 failed**（此前它把 failed 与 cancelled 并成一个
+   *   布尔 —— 表现层因此分不出「出了问题」与「不做了」）。取消另看 {@link cancelled}。
+   */
   readonly failed: boolean;
+  /**
+   * 是否为**取消**工地（表现上给一圈灰色提示，仍是「地基」态，**不出烟** —— 取消不是出了问题）。
+   *
+   * @since task-214 契约增补③：与 {@link failed} 拆开的那一半。
+   */
+  readonly cancelled: boolean;
   /**
    * 窗光四态（渲染层据此点窗：夜里按状态点亮，白天只有玻璃底色）。
    * why 带上这一维：建筑三态只分得出「地基 / 施工 / 完工」，
@@ -121,7 +132,7 @@ export interface MapSyncResult {
  *   running           → 施工中
  *   awaiting_approval → 施工中（等裁决，工期未停 —— 与 core 的「非终态」口径一致）
  *   completed         → 完工
- *   failed/cancelled  → 地基（工地停了；另给 failed 标记做红提示）
+ *   failed/cancelled  → 地基（工地停了；failed 给红提示、cancelled 给灰提示 —— task-214 契约增补③拆开）
  */
 export function buildingStateFor(task: CharacterTask): BuildingState {
   switch (task.status) {
@@ -135,9 +146,24 @@ export function buildingStateFor(task: CharacterTask): BuildingState {
   }
 }
 
-/** 失败/取消的工地（仍是地基态，另作红色提示）。 */
+/**
+ * 失败工地（仍是地基态，另作红色提示）。
+ *
+ * @since task-214 契约增补③：**只认 failed**（此前把 cancelled 也算进来 ——
+ *   表现层据此分不出「出了问题」与「不做了」）。取消那一半见 {@link buildingCancelled}。
+ */
 export function buildingFailed(task: CharacterTask): boolean {
-  return task.status === 'failed' || task.status === 'cancelled';
+  return task.status === 'failed';
+}
+
+/**
+ * 取消工地（仍是地基态，另作灰色提示）。
+ *
+ * @since task-214 契约增补③：与 {@link buildingFailed} 拆开的那一半 ——
+ *   取消是「不做了」，不是「出了问题」；窗光已分四态（灰 = 取消），这里把布尔位也分开。
+ */
+export function buildingCancelled(task: CharacterTask): boolean {
+  return task.status === 'cancelled';
 }
 
 /**
@@ -379,6 +405,7 @@ export class MapBoard {
       y: blockTop + spacingY * (row + 0.5),
       state: buildingStateFor(task),
       failed: buildingFailed(task),
+      cancelled: buildingCancelled(task),
       windowLight: windowLightStateFor(task),
     };
   }

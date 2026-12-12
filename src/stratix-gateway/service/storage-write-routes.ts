@@ -35,6 +35,7 @@ import { Router, type Request, type Response } from 'express';
 
 import type { ChatPersistInput } from '../../app/services/persistence/chat-history';
 import type { PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
+import { isTaskTimelineEventType, type TaskTimelineEntry } from '../../core/types';
 
 import { guardChatMessage, guardExpEvent, guardTaskRecord } from './storage';
 import type { StratixExpEventInsert } from './stratix-service';
@@ -51,6 +52,11 @@ export interface StorageWritePort {
   readonly persistExpEvent: (insert: StratixExpEventInsert) => void;
   /** 落一条任务快照（character_tasks 表；completed 带输出全文）。 */
   readonly persistTask: (record: PersistedTaskRecord) => void;
+  /**
+   * 追加一条任务时间线条目（task_timeline 表；append-only、按天分区）。
+   * why 单独一个口：时间线是事件流，任务快照是当前态 —— 两件事两种语义。
+   */
+  readonly persistTimeline: (entry: TaskTimelineEntry) => void;
 }
 
 /** 经验事件的理由词表（与表 CHECK 约束一致；坏词一律 400，不静默塞别的）。 */
@@ -172,6 +178,11 @@ export function createStorageWriteRoutes(port: StorageWritePort | null): Router 
       ...(typeof body.plan === 'string' ? { plan: body.plan } : {}),
       ...(typeof body.pipelineId === 'string' ? { pipelineId: body.pipelineId } : {}),
       ...(typeof body.missionId === 'string' ? { missionId: body.missionId } : {}),
+      // task-214 契约增补①/②：任务类型 / 批准时刻 / 取消时刻 —— 白名单字段表少一个 = 那一列
+      //   永远写不进去（instance_id 漏过一次的老账），故这三个字段逐个显式带过。
+      ...(typeof body.kind === 'string' && body.kind.length > 0 ? { kind: body.kind } : {}),
+      ...(typeof body.approvedAt === 'number' ? { approvedAt: body.approvedAt } : {}),
+      ...(typeof body.cancelledAt === 'number' ? { cancelledAt: body.cancelledAt } : {}),
       // 幂等键必须穿过渲染侧 → service 写 API；缺了它，跨进程派单会绕过唯一约束。
       ...(body.idempotencyKey === undefined || body.idempotencyKey === null
         ? {}
@@ -198,6 +209,54 @@ export function createStorageWriteRoutes(port: StorageWritePort | null): Router 
       res.status(500).json({
         success: false,
         error: error instanceof Error ? error.message : 'failed to persist task record',
+      });
+    }
+  });
+
+  /**
+   * POST /task-timeline —— 追加一条任务时间线条目（task_timeline 表）。
+   *
+   * 载荷：{ taskId, characterId, type, at, day, payload? }
+   *   type 必须是词表内的值（词表外 ⇒ 400，不静默塞别的）；at 必须是数字；
+   *   day 是分区日（'YYYY-MM-DD'）—— 缺省时由 service 侧按 at 的本地日补齐。
+   *
+   * why 单独一条路由而不是搭 /tasks 的顺风车：时间线条目与任务快照是**两次不同的写**
+   *   （快照是 upsert、可覆盖；时间线是 append、不可改）—— 混在一个请求里，
+   *   「这条快照要不要顺带记一拍」的判断就落到了路由里，职责错位。
+   */
+  router.post('/task-timeline', (req: Request, res: Response): void => {
+    if (!port) {
+      res.status(503).json({ success: false, error: 'storage not attached' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const type = String(body.type ?? '');
+    if (!isTaskTimelineEventType(type)) {
+      res.status(400).json({ success: false, error: `未知的任务时间线事件类型：${type || '(空)'}` });
+      return;
+    }
+    const at = typeof body.at === 'number' ? body.at : Number.NaN;
+    if (!Number.isFinite(at)) {
+      res.status(400).json({ success: false, error: '任务时间线条目缺少合法的事件时刻' });
+      return;
+    }
+    const entry: TaskTimelineEntry = {
+      taskId: String(body.taskId ?? ''),
+      characterId: String(body.characterId ?? ''),
+      type,
+      at,
+      day: typeof body.day === 'string' ? body.day : '',
+      ...(typeof body.payload === 'string' && body.payload.length > 0
+        ? { payload: body.payload }
+        : {}),
+    };
+    try {
+      port.persistTimeline(entry);
+      res.json({ success: true, data: { taskId: entry.taskId, type: entry.type } });
+    } catch (error: unknown) {
+      res.status(500).json({
+        success: false,
+        error: error instanceof Error ? error.message : 'failed to persist task timeline entry',
       });
     }
   });
