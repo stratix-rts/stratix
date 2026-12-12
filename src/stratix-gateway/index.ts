@@ -56,6 +56,7 @@ import { resolveRuntimePaths } from '../app/services/runtime-paths';
 import { createNodeTaskClaimCredentialService } from '../app/services/task-claim-credential';
 import { createNodeTaskReferenceFileProbe } from '../app/services/task-reference-files-node';
 import { createNodeTaskResultService } from '../app/services/task-result-node';
+import { probeBranchAvailability } from '../app/services/task-workspace-lifecycle-node';
 import { taskEventToRecord, type TaskTransportFactory } from '../app/services/task-service';
 import { createTeamPlanService } from '../app/services/team-plan';
 import { createTeamPlanExecutionService } from '../app/services/team-plan-execution';
@@ -100,7 +101,7 @@ import { createDefaultMcpServer, JSON_RPC_ERRORS, jsonRpcError } from './mcp/ser
 import { MAX_REFERENCE_FILE_BYTES, MAX_REFERENCE_FILES_TOTAL_BYTES } from './mcp/tools/task';
 import { resolveMcpAuthConfig, type McpAuthConfig } from './mcp/transport/bearer-auth';
 import { createMcpHttpRouter } from './mcp/transport/http';
-import type { AtlasMcpHost } from './mcp/types';
+import type { AtlasMcpHost, McpBranchAvailability } from './mcp/types';
 import { openClawProxyManager } from './openclaw/OpenClawProxyManager';
 import { createAgentManifestRoutes } from './service/agent-manifest-routes';
 import { bootStratixService, type BootedStratixService } from './service/boot';
@@ -582,6 +583,45 @@ export async function startGatewayService(
     store: service.store,
     persistTask: (snapshot) => serviceStorage.persistTask(taskEventToRecord(snapshot)),
   });
+  // 分支可用性探针（@since task_1797096446632_29）：派单受理前的**分支前置校验**。
+  // why 判据要用执行环同一把尺子：任务工作区建在哪个仓库里，由执行环的 cwdProvider
+  //   （活跃实例的项目根）决定 —— 这里问的是同一个解析口（booted.resolveDispatchRoot），
+  //   免得「校验的是一个仓库、执行建在另一个仓库」。
+  // why 探不出来就放行：探针失败（不是 git 仓库 / git 不在）时拒绝全部派单会把链路打死；
+  //   工作区创建失败的**后果**由失败分类码 workspace_unavailable 兜住（任务 failed、
+  //   编组任务不被连带取消）⇒ 放行是安全的。
+  const branchAvailability = async (input: {
+    readonly branch: string;
+    readonly characterId?: string;
+  }): Promise<McpBranchAvailability> => {
+    try {
+      const probe = await probeBranchAvailability({
+        sourceCwd: booted.resolveDispatchRoot(input.characterId),
+        branch: input.branch,
+        dataDir,
+      });
+      return {
+        branch: probe.branch,
+        available: probe.exists ? probe.reusable : true,
+        exists: probe.exists,
+        reusable: probe.reusable,
+        occupiedByTaskId: probe.occupiedByTaskId,
+        reason: probe.reason,
+      };
+    } catch (error) {
+      console.warn(
+        `[Stratix][gateway] 分支可用性探针失败（${input.branch}）：${error instanceof Error ? error.message : String(error)} —— 放行`
+      );
+      return {
+        branch: input.branch,
+        available: true,
+        exists: false,
+        reusable: false,
+        occupiedByTaskId: null,
+        reason: null,
+      };
+    }
+  };
   const mcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,
@@ -616,6 +656,9 @@ export async function startGatewayService(
     // 熔断快照读口（task_1797090875678_1）：派单受理前的熔断前置拒绝据此生效
     //   （通道冷却中 ⇒ 拒收 + retryAfterMs，零副作用）；没接执行环 ⇒ 不挂这个键。
     ...(rateLimitSnapshot ? { rateLimitSnapshot } : {}),
+    // 分支可用性探针（@since task_1797096446632_29）：派单受理前的分支前置拒绝据此生效
+    //   （指定分支已被占用 ⇒ 零副作用拒收）。公共端点与副驾端点同一把尺子。
+    branchAvailability,
     ...(stopTask ? { stopTask } : {}),
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   公共端点挂上 —— 外部 driver 从这里给在跑的任务追加一条指令。
@@ -660,6 +703,9 @@ export async function startGatewayService(
     // 熔断快照读口（task_1797090875678_1）：副驾端点与公共端点同一把尺子（副驾白名单里也有
     //   stratix_task_assign —— 不挂这个键 ⇒ 副驾端点的派单照样受理一条注定秒失败的单）。
     ...(rateLimitSnapshot ? { rateLimitSnapshot } : {}),
+    // 分支可用性探针（@since task_1797096446632_29）：派单受理前的分支前置拒绝据此生效
+    //   （指定分支已被占用 ⇒ 零副作用拒收）。公共端点与副驾端点同一把尺子。
+    branchAvailability,
     ...(stopTask ? { stopTask } : {}),
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   副驾端点一并挂上（与 stopTask 同款）—— 数据面保持同一份，将来开白名单不必再补接线。

@@ -11,6 +11,7 @@ import {
   isDependencyStatusSatisfied,
   isMissionUnlocked,
   isTerminalPhase,
+  missionDispositionForTaskFailure,
   normalizeBrief,
   normalizeDependsOn,
   renameMission,
@@ -171,5 +172,25 @@ describe('mission dependencies and instance isolation', () => {
     expect(collectNewlyUnlocked(before, after, 'dep').map((mission) => mission.id)).toEqual(['m']);
     expect(collectNewlyUnlocked(after, after, 'dep')).toEqual([]);
     expect(shortMissionId('mission_123_4')).toBe('mission_4');
+  });
+});
+
+// task_1797096446632_29：基础设施相位失败 ⇒ 编组任务**不**被连带取消。
+describe('mission disposition on task failure', () => {
+  it('holds the mission for workspace creation failures (infrastructure phase)', () => {
+    expect(missionDispositionForTaskFailure('workspace_unavailable')).toBe('hold');
+  });
+
+  it('keeps the abort disposition for every other failure code', () => {
+    // 防回归钉子：worker 干砸了（交付门不过 / CLI 报错 / 超时 …）照旧中止编组任务。
+    for (const code of ['task_failed', 'verification_failed', 'write_scope_violation',
+      'cli_error', 'nonzero_exit', 'timeout', 'idle_timeout', 'aborted',
+      'restart_interrupted', 'character_unbound', 'rejected']) {
+      expect(missionDispositionForTaskFailure(code)).toBe('abort');
+    }
+    // 没有分类码（null）也是既有口径。
+    expect(missionDispositionForTaskFailure(null)).toBe('abort');
+    // 未知码不放行成 hold（fail-closed：只有名单里的码才 hold）。
+    expect(missionDispositionForTaskFailure('workspace_unavailable_typo')).toBe('abort');
   });
 });

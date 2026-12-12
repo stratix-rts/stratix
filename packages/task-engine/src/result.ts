@@ -113,6 +113,15 @@ export interface TaskResultEnvelope<TEvaluation = unknown> {
 }
 
 /**
+ * 工作区创建失败（**基础设施相位**）的分类码（@since task_1797096446632_29）。
+ *
+ * why 单列一个常量：这条码被三处读 —— ① result.ts 的前缀表（人话 → 码）；
+ *   ② mission-machine.ts 的编组处置判定（hold = 不连带 cancel）；
+ *   ③ app 侧 task-service 的收尾分流。三处共用同一份定义，不各写一个字面量。
+ */
+export const WORKSPACE_UNAVAILABLE_FAILURE_CODE = 'workspace_unavailable';
+
+/**
  * 失败任务 → 失败分类码（**分类码**，不是任务相位；相位词表不变）。
  *
  * why 靠 output 的人话前缀判定：失败原因文本是各写入方的人话，前缀表把「人话」映射成
@@ -135,6 +144,13 @@ export function taskFailureCode(record: {
     ['空闲超时', 'idle_timeout'],
     ['输出预算耗尽', 'output_budget_exceeded'],
     ['CLI 拉起失败', 'spawn_failed'],
+    // 「隔离工作区创建失败」前缀 = **基础设施相位**失败（@since task_1797096446632_29）：
+    //   工作区（git worktree）建不出来 —— 分支已被占用 / 基点不可达 / 目录不可写。
+    //   why 单列一档：那不是 worker 干砸了，是干活的地方没腾出来 ⇒ 编组任务**不连带 cancel**
+    //   （判据见 mission-machine.ts 的 missionDispositionForTaskFailure）。
+    //   顺序安全：匹配锚定在串首且带「：」，本前缀与表内其余前缀**互不为前缀**
+    //   （「隔离工作区创建失败」既不是别的前缀、别的也不是它的前缀）⇒ 表内次序不影响判定。
+    ['隔离工作区创建失败', WORKSPACE_UNAVAILABLE_FAILURE_CODE],
     ['执行超时', 'timeout'],
     ['CLI 异常退出', 'nonzero_exit'],
     ['CLI 报错', 'cli_error'],

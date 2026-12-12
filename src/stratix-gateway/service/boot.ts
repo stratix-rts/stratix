@@ -314,6 +314,14 @@ export interface BootedStratixService {
    * 无数据库（没给 db）⇒ 收编无从谈起（没有账本可读）⇒ 回 `not_found`（工具层照旧报 task_not_found）。
    */
   readonly adoptResidualTask: (taskId: string) => ResidualAdoptionOutcome;
+  /**
+   * 派发链的**项目根解析口**（@since task_1797096446632_29）：活跃实例的项目根
+   * （角色不在档 / 副本不在 ⇒ 回落进程 cwd）。
+   *
+   * why 要交出来：派单受理前的**分支前置校验**要问「这个角色的任务工作区会建在哪个仓库里」——
+   *   判据必须与执行环同一把尺子（执行环的 cwdProvider 就是它，见 taskExecution.cwdProvider）。
+   */
+  readonly resolveDispatchRoot: (characterId?: string) => string;
   /** 项目级单活跃驱动者；无 dataDir 时使用进程内存实现，守门语义不变。 */
   readonly drivers: TaskDriverService;
   /**
@@ -1028,6 +1036,10 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, jointDebug,
     integrationPipeline, copilotSession, backendPreferences, copilotModel, copilotAgents, drivers, evalLoops,
     resolveCharacter, adoptResidualTask,
+    // 派发链的项目根解析口（@since task_1797096446632_29）：派单受理前的**分支前置校验**
+    //   要问「这个角色的任务工作区会建在哪个仓库里」—— 判据必须与执行环同一把尺子
+    //   （执行环的 cwdProvider 就是它，见上面 taskExecution.cwdProvider）。
+    resolveDispatchRoot,
     orphanReconcile, orphanQueuedReconcile, evalLoopReconcile, stop,
   };
 }

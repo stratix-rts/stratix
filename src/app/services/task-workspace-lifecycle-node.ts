@@ -178,6 +178,135 @@ export async function readTaskWorkspaceRegistry(
   return (await readRegistry(path.join(dataDir, 'task-workspaces', 'registry.json'))).tasks;
 }
 
+/**
+ * 分支可用性探针的结果（@since task_1797096446632_29）。
+ *
+ * why 是探针而不是布尔：派单方（人 / 外部 driver）需要知道**为什么**被拒 ——
+ * 「分支已被别的任务的工作区占用」与「分支已存在但没有工作区」是两回事，处置也不同
+ * （前者先回收占用，后者换个分支名）。
+ */
+export interface BranchAvailabilityProbe {
+  readonly branch: string;
+  /** 分支在仓库里**已存在**（refs/heads/<branch> 可解析）。 */
+  readonly exists: boolean;
+  /** 该分支上的 worktree 目录（活的；陈旧登记不算）。 */
+  readonly worktreePath: string | null;
+  /** 占用该分支的**在办**任务 id（工作区登记处里 state='active' 的那条）。 */
+  readonly occupiedByTaskId: string | null;
+  /**
+   * **可复用**：该分支上有一个活着的 worktree，且没有在办任务占用它（无主 ⇒ 可回收重建）。
+   *
+   * why 这样定：`git worktree add -b <branch>` 在分支已存在时**必败**（无论分支是被谁占着）；
+   *   唯一还能救的是「分支上的 worktree 还活着且无主」——那种情形可以先回收再重建。
+   *   本单只做**前置拒绝**，不代做回收（回收是执行环的事）；故这一档放行，
+   *   失败由分类码 `workspace_unavailable` 兜住（任务落 failed、编组任务不被连带取消）。
+   */
+  readonly reusable: boolean;
+  /** 人话原因（available=false 时给派单方看）；null = 没理由（可用）。 */
+  readonly reason: string | null;
+}
+
+/**
+ * 探一次分支可用性（@since task_1797096446632_29）—— 派单**受理前**的前置校验用。
+ *
+ * why 只读不写：探针跑在受理之前，任何写动作（建 worktree / 改登记处）都不许发生 ——
+ *   零副作用铁律：拒绝面上一条单都不建。
+ *
+ * why 探不出来时**放行**（fail-open，不是 fail-closed）：探针失败（不是 git 仓库 / git 不在）
+ *   时拒绝全部派单会把整条链路打死；而工作区创建失败的**后果**已经被分类码
+ *   `workspace_unavailable` 兜住（任务如实 failed、编组任务不被连带取消）⇒ 放行是安全的。
+ */
+export async function probeBranchAvailability(input: {
+  readonly sourceCwd: string;
+  readonly branch: string;
+  /** 数据目录（读工作区登记处，判「谁占着这个分支」）；缺省 = 不判占用。 */
+  readonly dataDir?: string;
+}): Promise<BranchAvailabilityProbe> {
+  const branch = input.branch;
+  const gitOptions = {
+    timeoutMs: DEFAULT_GIT_TIMEOUT_MS,
+    maxBuffer: DEFAULT_MAX_BUFFER,
+  };
+  let exists = false;
+  let worktreePath: string | null = null;
+  try {
+    await runGit(input.sourceCwd, [
+      'rev-parse',
+      '--verify',
+      '--quiet',
+      '--end-of-options',
+      `refs/heads/${branch}`,
+    ], gitOptions);
+    exists = true;
+  } catch {
+    exists = false;
+  }
+  if (exists) {
+    worktreePath = await findWorktreeForBranch(input.sourceCwd, branch, gitOptions);
+  }
+  let occupiedByTaskId: string | null = null;
+  if (input.dataDir) {
+    try {
+      const registry = await readTaskWorkspaceRegistry(input.dataDir);
+      occupiedByTaskId =
+        registry.find((item) => item.state === 'active' && item.branch === branch)?.taskId ?? null;
+    } catch {
+      occupiedByTaskId = null;
+    }
+  }
+  const reusable = exists && worktreePath !== null && occupiedByTaskId === null;
+  if (!exists) {
+    return { branch, exists, worktreePath, occupiedByTaskId, reusable, reason: null };
+  }
+  if (reusable) {
+    return {
+      branch,
+      exists,
+      worktreePath,
+      occupiedByTaskId,
+      reusable,
+      reason: null,
+    };
+  }
+  const reason = occupiedByTaskId
+    ? `分支「${branch}」已被任务 ${occupiedByTaskId} 的工作区占用`
+    : `分支「${branch}」已存在（可能是遗留分支或陈旧 worktree）`;
+  return { branch, exists, worktreePath, occupiedByTaskId, reusable, reason };
+}
+
+/**
+ * 找出挂在某个分支上的 worktree 目录（`git worktree list --porcelain` 的解析）。
+ *
+ * why 只认**目录还在**的那条：陈旧登记（目录已被删）不算占用 —— 它可回收，不是活占用。
+ */
+async function findWorktreeForBranch(
+  sourceCwd: string,
+  branch: string,
+  gitOptions: { readonly timeoutMs: number; readonly maxBuffer: number }
+): Promise<string | null> {
+  let text: string;
+  try {
+    text = await runGit(sourceCwd, ['worktree', 'list', '--porcelain'], gitOptions);
+  } catch {
+    return null;
+  }
+  const target = `refs/heads/${branch}`;
+  let current: string | null = null;
+  for (const line of text.split(/\r?\n/)) {
+    if (line.startsWith('worktree ')) {
+      current = line.slice('worktree '.length).trim();
+      continue;
+    }
+    if (line.startsWith('branch ')) {
+      const ref = line.slice('branch '.length).trim();
+      if (ref === target && current) {
+        return await pathExists(current) ? current : null;
+      }
+    }
+  }
+  return null;
+}
+
 export function createNodeTaskWorkspaceLifecycle(
   options: NodeTaskWorkspaceLifecycleOptions
 ): TaskWorkspaceLifecycle {

@@ -30,8 +30,19 @@
  *   （`[claude-code:unrecognized_model] …`）⇒ 归因不足 ⇒ **不把编组任务打成 cancelled**（留在原相位），
  *   留痕（warn 日志 + Notice）后返回 `channel_transient`。有别的证据的失败仍照旧中止。
  *
+ * @since task_1797096446632_29：failed 回报再多一条**基础设施相位**的例外 —— 失败分类码
+ *   `workspace_unavailable`（工作区创建失败：分支被占用 / 基点不可达 / 目录不可写）⇒
+ *   **不把编组任务打成 cancelled**（留在原相位，可重派），写**检查点** + Notice 后返回
+ *   `infrastructure_failure`。判据只有一份（@stratix/task-engine 的
+ *   `missionDispositionForTaskFailure`），有别的分类码的失败仍照旧中止。
+ *
  * @since v3.8（task_143）。
  */
+
+import {
+  missionDispositionForTaskFailure,
+  taskFailureCode,
+} from '@stratix/task-engine';
 
 import {
   decideRequirementGate,
@@ -108,6 +119,18 @@ export type MissionReportOutcome =
       readonly missionId: string;
       readonly taskId: string;
       readonly code: string;
+    }
+  /**
+   * **基础设施相位失败**（@since task_1797096446632_29）：任务 failed，但失败发生在**干活之前**
+   * （工作区 / git worktree 建不出来 ⇒ 失败分类码 `workspace_unavailable`）
+   * ⇒ **不把编组任务打成 cancelled**（留在原相位，可重派）。
+   * 已留痕：**检查点**（写在编组任务上）+ Notice + warn 日志 —— 绝不静默。
+   */
+  | {
+      readonly kind: 'infrastructure_failure';
+      readonly missionId: string;
+      readonly taskId: string;
+      readonly code: string;
     };
 
 /** 兜底所需的端口。 */
@@ -131,6 +154,97 @@ export interface MissionReportDeps {
 export const MISSION_REPORT_SOURCE = 'service/mission-report';
 
 /**
+ * 回报落空（编组任务已不存在）的留痕 —— 日志 + Notice（绝不静默）。
+ *
+ * why 抽出来：`settleMissionFromTaskReport` 与 `holdMissionForInfrastructureFailure`
+ *   两条路都要它（同一份留痕口径，不写两遍）。
+ */
+function reportUnknownMission(
+  deps: MissionReportDeps,
+  report: MissionReportInput,
+  missionId: string,
+  logger: (line: string) => void,
+  now: () => number
+): MissionReportOutcome {
+  const text =
+    `终态回报落空：编组任务「${missionId}」已不存在（任务 ${report.taskId} / ${report.status}）` +
+    '—— 回报未送达（unknown_mission）';
+  logger(`[Stratix][service] ${text}`);
+  const at = now();
+  deps.store.pushNotice({
+    id: `notice_mission_report_${report.taskId}`,
+    level: 'warn',
+    text,
+    createdAt: at,
+    expiresAt: at + NOTICE_TTL_MS,
+    source: MISSION_REPORT_SOURCE,
+    missionId,
+  });
+  return {
+    kind: 'unknown_mission',
+    missionId,
+    taskId: report.taskId,
+    status: report.status,
+  };
+}
+
+/**
+ * **基础设施相位失败** ⇒ 编组任务**不中止**（@since task_1797096446632_29）。
+ *
+ * why 要这一条：工作区（git worktree）建不出来 —— 分支已被别的任务占用 / 基点不可达 /
+ *   目录不可写 —— 失败发生在**干活之前**：worker 一步都没跑，那不是「这单做砸了」。
+ *   连带 cancel 的代价是实打实的（真机事故 2026-12-12 22:5x）：同一编组下**已完成待复核**的
+ *   任务被一并打死，父会话的复核面凭空塌一块。
+ *
+ * why 分类码由外面给：判据只有一份（@stratix/task-engine 的 `taskFailureCode` 认失败输出的人话
+ *   前缀 ⇒ `workspace_unavailable`；`missionDispositionForTaskFailure` 认它 ⇒ hold）。
+ *   本函数只负责**留痕**（检查点 + Notice + 日志）与「不动相位」。
+ *
+ * why 写检查点：编组任务停在原相位不动 ⇒ 板上看不出「这里本该派活却没派成」。
+ *   一条检查点把「基础设施相位失败，不连带 cancel」写进编组任务的履历（MCP 可查）。
+ */
+export function holdMissionForInfrastructureFailure(
+  deps: MissionReportDeps,
+  report: MissionReportInput
+): MissionReportOutcome {
+  const missionId = report.missionId ?? null;
+  if (!missionId) return { kind: 'no_mission' };
+
+  const logger = deps.logger ?? ((): void => {});
+  const now = deps.now ?? Date.now;
+
+  const known = (deps.store.getState().missions ?? []).some((mission) => mission.id === missionId);
+  if (!known) return reportUnknownMission(deps, report, missionId, logger, now);
+
+  const code =
+    report.status === 'failed'
+      ? taskFailureCode({ status: 'failed', output: report.output ?? '' }) ?? 'unknown'
+      : 'unknown';
+  const note =
+    `基础设施相位失败（${code}）：任务「${report.taskId}」的工作区未建出来（失败发生在干活之前）` +
+    `—— 编组任务「${missionId}」**不连带中止**（留在原相位，可重派）`;
+  // 检查点：编组任务的履历里留下这一行（写不写得上去由 core 的写入面裁决 —— 终态任务静默拒）。
+  deps.mission.checkpointMission(missionId, note);
+  logger(`[Stratix][service] ${note}`);
+  const at = now();
+  deps.store.pushNotice({
+    id: `notice_mission_infrastructure_failure_${report.taskId}`,
+    level: 'warn',
+    text: note,
+    createdAt: at,
+    expiresAt: at + NOTICE_TTL_MS,
+    source: MISSION_REPORT_SOURCE,
+    missionId,
+  });
+  return {
+    kind: 'infrastructure_failure',
+    missionId,
+    taskId: report.taskId,
+    code,
+  };
+}
+
+/**
  * 把一条任务终态回报给它的编组任务。
  *
  * @returns 回报结果（见 MissionReportOutcome）。
@@ -150,26 +264,18 @@ export function settleMissionFromTaskReport(
   if (!known) {
     // 回报落空：编组任务已被撤掉 / 删除 —— 这条回报送不到任何地方。
     // 留两道痕：① 日志（网关日志里能 grep 到）；② Notice（世界态里可见，HUD / world-sync 都吃）。
-    const text =
-      `终态回报落空：编组任务「${missionId}」已不存在（任务 ${report.taskId} / ${report.status}）` +
-      '—— 回报未送达（unknown_mission）';
-    logger(`[Stratix][service] ${text}`);
-    const at = now();
-    deps.store.pushNotice({
-      id: `notice_mission_report_${report.taskId}`,
-      level: 'warn',
-      text,
-      createdAt: at,
-      expiresAt: at + NOTICE_TTL_MS,
-      source: MISSION_REPORT_SOURCE,
-      missionId,
-    });
-    return {
-      kind: 'unknown_mission',
-      missionId,
-      taskId: report.taskId,
-      status: report.status,
-    };
+    return reportUnknownMission(deps, report, missionId, logger, now);
+  }
+
+  // —— 基础设施相位失败：**不把编组任务打成 cancelled**（@since task_1797096446632_29）——
+  //   失败分类码 `workspace_unavailable`（工作区创建失败）⇒ 失败发生在干活之前，
+  //   归因不是 worker ⇒ 编组任务留在原相位（可重派），检查点 + Notice 留痕。
+  //   判据只有一份（missionDispositionForTaskFailure），其余分类码照旧中止。
+  if (report.status === 'failed') {
+    const failureCode = taskFailureCode({ status: 'failed', output: report.output ?? '' });
+    if (missionDispositionForTaskFailure(failureCode) === 'hold') {
+      return holdMissionForInfrastructureFailure(deps, report);
+    }
   }
 
   // 需求门（mission_1796617749310_16 R2）：任务完成 ≠ 门通过。
