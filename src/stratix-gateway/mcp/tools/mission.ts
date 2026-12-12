@@ -1277,11 +1277,79 @@ function mountedTaskState(
   readonly total: number;
   readonly active: ReadonlyArray<{ readonly id: string; readonly status: TaskStatus }>;
 } {
-  const mounted = (world.tasks ?? []).filter((task) => (task.missionId ?? null) === missionId);
+  const mounted = mergeWithInFlightPlacements(
+    missionId,
+    (world.tasks ?? []).filter((task) => (task.missionId ?? null) === missionId)
+  );
   const active = mounted
     .filter((task) => !isTerminalTaskStatus(task.status))
     .map((task) => ({ id: task.id, status: task.status }));
   return { total: mounted.length, active };
+}
+
+/* ── 派单在途挂载占位（task_1797043642850_4）──────────────────────────────────────
+ * 受控释放口的结清判据读的是 WorldState 里**已经物化**的挂载任务；而 `stratix_task_assign`
+ * 的受理路径里有一段真实的 await 间隙（幂等键回查：task.ts 的 `await host.findTaskByIdempotencyKey`）。
+ * Node 单线程事件循环下，一个并发的 `stratix_mission_cancel` 可以完整跑完这段间隙：
+ * 它读到的 WorldState 里那条派单还没物化 ⇒ active=0 ⇒ 受控释放口误判「结清」放行叫停 ——
+ * 刚派下去的活儿被连坐取消（这就是本单要封的竞态窗口）。
+ * 封法（取舍方案 a 的工具层等价物）：**受理即占位** —— assign 在进入 await 间隙**之前**先把
+ * (missionId, idempotencyKey) 记成「在途挂载」，mountedTaskState 把它计入 mounted 统计（它天然
+ * 非终态，active 必然 > 0 ⇒ 必拒）；等 WorldState 里能看到这条派单（物化成功）或这次受理结束
+ * （try/finally 兜底，任何拒收 / 异常都清掉）时解除。占位只在**进程内存**里，core 状态机一个字不动。
+ * 为什么是模块级 Map 而不是 WeakMap<store>：McpHost 不暴露 store 实例（types.ts 只有 getWorldState
+ * 闭包），而生产接线里 public / copilot 两个 host 共享**同一个** store —— 占位必须跨 host 可见才能堵住
+ * 窗口；用 store 分桶反而会把 public host 登记的占位对 copilot host 藏起来。生命周期由 try/finally
+ * 严格保证（泄漏 = 误拒结清，不会发生：每次登记必有解除），key 上带 missionId，跨编组互不可见。
+ */
+type InFlightPlacement = { readonly missionId: string; readonly idempotencyKey: string };
+
+const inFlightPlacements = new Set<InFlightPlacement>();
+
+function mergeWithInFlightPlacements(
+  missionId: string,
+  mounted: ReadonlyArray<{
+    readonly id: string;
+    readonly status: TaskStatus;
+    readonly missionId?: string | null;
+    readonly idempotencyKey?: string | null;
+  }>
+): Array<{
+  readonly id: string;
+  readonly status: TaskStatus;
+  readonly missionId?: string | null;
+  readonly idempotencyKey?: string | null;
+}> {
+  const merged = [...mounted];
+  for (const placement of inFlightPlacements) {
+    if (placement.missionId !== missionId) continue;
+    // 已物化的派单以 WorldState 为准（占位只是窗口期的影子，不覆盖真态）。
+    if (merged.some((task) => task.idempotencyKey === placement.idempotencyKey)) continue;
+    merged.push({ id: `in-flight:${placement.idempotencyKey}`, status: 'queued', missionId });
+  }
+  return merged;
+}
+
+/**
+ * 登记一条「派单在途」的挂载占位（仅 stratix_task_assign 受理路径调用；幂等：同键重复登记只记一条）。
+ * mission_id 为 null 的派单不挂任何编组，与释放口无关 —— 直接 no-op。
+ */
+export function beginInFlightPlacement(missionId: string | null, idempotencyKey: string): void {
+  if (missionId === null) return;
+  inFlightPlacements.add({ missionId, idempotencyKey });
+}
+
+/**
+ * 解除挂载占位 —— **必须在 finally 里调**：物化成功（WorldState 已能看到这条派单）后解除是收尾；
+ * 任何拒收 / 异常路径上解除是兜底（占位泄漏 = 该编组的释放口被永久堵死，比误放行更糟）。
+ */
+export function endInFlightPlacement(missionId: string | null, idempotencyKey: string): void {
+  if (missionId === null) return;
+  for (const placement of inFlightPlacements) {
+    if (placement.missionId === missionId && placement.idempotencyKey === idempotencyKey) {
+      inFlightPlacements.delete(placement);
+    }
+  }
 }
 
 /**

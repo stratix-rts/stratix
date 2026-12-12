@@ -91,6 +91,8 @@ import {
   requireString,
 } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
+// 派单在途挂载占位（task_1797043642850_4）：受理即占位，堵「assign 在途 × mission_cancel 误判结清」的竞态窗口。
+import { beginInFlightPlacement, endInFlightPlacement } from './mission';
 import type { McpHost, ToolSpec } from '../types';
 
 import { CHARACTER_NOT_IN_ACTIVE_INSTANCE, guardCharacter } from './common';
@@ -546,12 +548,22 @@ export const taskAssignTool: ToolSpec = {
       const inMemory = (state.tasks ?? []).find((task) => task.idempotencyKey === idempotencyKey);
       let persisted: PersistedTaskRecord | null = null;
       if (!inMemory && host.findTaskByIdempotencyKey) {
+        // 受理即占位（task_1797043642850_4）：这条回查走 SQLite，是本 handler 唯一真实的 await ——
+        // 并发的 stratix_mission_cancel 可以在这个间隙里读 WorldState（此时本派单还没物化、
+        // active=0）而误判「挂载结清」放行叫停。先把 (missionId, idempotencyKey) 记成在途挂载，
+        // 受控释放口的 mountedTaskState 就会把它计入 active（必非终态 ⇒ 必拒）。
+        // 解除放 finally：从 await 恢复到 core 物化这条派单（dispatchCommand → task.assignTask）
+        // 之间全同步、无让点，占位删除与物化对事件循环是同一帧 —— 不留无保护的瞬间；
+        // 任何拒收 / 异常路径也一并兜底（占位泄漏 = 该编组的释放口被永久堵死）。
+        beginInFlightPlacement(missionId, idempotencyKey);
         try {
           persisted = await host.findTaskByIdempotencyKey(idempotencyKey);
         } catch (error) {
           throw new McpToolError('internal_error', '幂等派单键读取失败；为避免重复执行，本次未派单', {
             hint: error instanceof Error ? error.message : String(error),
           });
+        } finally {
+          endInFlightPlacement(missionId, idempotencyKey);
         }
       }
       const existing = inMemory ?? persisted;
