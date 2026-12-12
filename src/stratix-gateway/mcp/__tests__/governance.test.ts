@@ -6,7 +6,13 @@ import type {
   RequirementGateLedger,
   RequirementGateState,
 } from '../../../app/services/requirement-gate';
-import type { TaskResultListFilter, TaskResultService, TaskResultEnvelope } from '../../../app/services/task-result';
+import type {
+  TaskResultG2,
+  TaskResultListFilter,
+  TaskResultService,
+  TaskResultEnvelope,
+  TaskResultWriteScope,
+} from '../../../app/services/task-result';
 import {
   createMemoryTaskDriverStateStore,
   createTaskDriverService,
@@ -78,6 +84,40 @@ function resultEnvelope(source: CharacterTask): TaskResultEnvelope {
     dependsOn: [],
     blockedBy: null,
     segments: [],
+    createdAt: source.createdAt,
+    startedAt: source.startedAt,
+    endedAt: source.endedAt,
+  };
+}
+
+const passedWriteScope: TaskResultWriteScope = {
+  status: 'passed',
+  allowedPaths: ['src'],
+  forbiddenPaths: [],
+  violations: [],
+  auditPath: '/audit/write-scope.json',
+};
+
+const passedG2: TaskResultG2 = {
+  status: 'passed',
+  failureCode: null,
+  baseCommit: 'base',
+  headCommit: 'head',
+  changes: [],
+  verification: [],
+  auditPath: '/audit/g2.json',
+};
+
+function auditedResult(
+  id: string,
+  endedAt: number,
+  patch: Partial<TaskResultEnvelope> = {},
+): TaskResultEnvelope {
+  return {
+    ...resultEnvelope(task(id, { status: 'completed', endedAt })),
+    writeScope: passedWriteScope,
+    g2: passedG2,
+    ...patch,
   };
 }
 
@@ -119,12 +159,19 @@ interface StatusData {
   } | null;
   risks: {
     timeout: Array<{ task_id: string; timeout_ms: number; overdue_ms: number }>;
-    out_of_bounds: unknown[];
+    out_of_bounds: Array<{
+      task_id: string;
+      write_scope_status: string | null;
+      violations: string[];
+      g2_status: string | null;
+      recorded_at: number | null;
+    }>;
+    out_of_bounds_total: number;
     budget_near_limit: unknown[];
   };
   risk_capabilities: {
     timeout: { status: string };
-    out_of_bounds: { status: string };
+    out_of_bounds: { status: string; reason?: string };
     budget_near_limit: { status: string };
   };
 }
@@ -136,20 +183,27 @@ async function call<T>(tool: ToolSpec, host: McpHost, args: Record<string, unkno
   return envelope.data;
 }
 
-function harness(store: CoreStore, result?: TaskResultEnvelope): {
+function harness(store: CoreStore, result?: TaskResultEnvelope | readonly TaskResultEnvelope[]): {
   host: McpHost;
   dispatched: unknown[];
   resultFilters: TaskResultListFilter[];
 } {
   const dispatched: unknown[] = [];
   const resultFilters: TaskResultListFilter[] = [];
+  const results = result && 'taskId' in result ? [result] : result ?? [];
   const drivers = createTaskDriverService({ store: createMemoryTaskDriverStateStore() });
   drivers.claim('project-a', 'xunji');
   const taskResults: TaskResultService = {
-    get: async (taskId) => result?.taskId === taskId ? result : null,
+    get: async (taskId) => results.find((item) => item.taskId === taskId) ?? null,
     list: async (filter) => {
       resultFilters.push(filter);
-      return { tasks: result && filter.view === 'done' ? [result] : [], nextCursor: null };
+      const offset = filter.cursor ? Number.parseInt(filter.cursor, 10) : 0;
+      const tasks = filter.view === 'done' ? results.slice(offset, offset + (filter.limit ?? 20)) : [];
+      const nextOffset = offset + tasks.length;
+      return {
+        tasks,
+        nextCursor: filter.view === 'done' && nextOffset < results.length ? String(nextOffset) : null,
+      };
     },
     wait: async () => null,
   };
@@ -297,14 +351,17 @@ describe('stratix_mission_ready / stratix_copilot_status', () => {
       result_available: true,
     });
     expect(data.latest_delivery?.hint).toContain('stratix_task_result');
-    expect(resultFilters).toEqual([{ view: 'done', instanceId: 'project-a', limit: 1 }]);
+    expect(resultFilters).toEqual([
+      { view: 'done', instanceId: 'project-a', limit: 1 },
+      { view: 'done', instanceId: 'project-a', limit: 100 },
+    ]);
     expect(data.risks.timeout).toHaveLength(1);
     expect(data.risks.timeout[0]).toMatchObject({ task_id: 'task-timeout', timeout_ms: 1000 });
     expect(data.risks.out_of_bounds).toEqual([]);
     expect(data.risks.budget_near_limit).toEqual([]);
     expect(data.risk_capabilities).toMatchObject({
       timeout: { status: 'available' },
-      out_of_bounds: { status: 'not_available' },
+      out_of_bounds: { status: 'available' },
       budget_near_limit: { status: 'not_available' },
     });
     expect(dispatched).toEqual([]);
@@ -329,6 +386,115 @@ describe('stratix_mission_ready / stratix_copilot_status', () => {
       ended_at: null,
       summary: null,
       result_available: true,
+    });
+  });
+
+  it('写范围 violations 形成真实越界事实，逐项带门状态、路径与记录时间', async () => {
+    const store = createStore({ activeInstanceId: 'project-a' });
+    const result = auditedResult('task-violation', 5000, {
+      writeScope: { ...passedWriteScope, status: 'failed', violations: ['src/outside.ts', '../secret.txt'] },
+    });
+    const { host, dispatched } = harness(store, result);
+    const before = store.getState();
+
+    const data = await call<StatusData>(copilotStatusTool, host, {});
+
+    expect(data.risks.out_of_bounds).toEqual([{
+      task_id: 'task-violation',
+      write_scope_status: 'failed',
+      violations: ['src/outside.ts', '../secret.txt'],
+      g2_status: 'passed',
+      recorded_at: 5000,
+    }]);
+    expect(data.risks.out_of_bounds_total).toBe(1);
+    expect(data.risk_capabilities.out_of_bounds).toEqual({ status: 'available' });
+    expect(dispatched).toEqual([]);
+    expect(store.getState()).toBe(before);
+  });
+
+  it('writeScope 未通过、violations 非空、g2 未通过分别命中，total 统计窗口内全部三项', async () => {
+    const results = [
+      auditedResult('task-passed', 4000),
+      auditedResult('task-scope-failed', 3000, {
+        writeScope: { ...passedWriteScope, status: 'failed' },
+      }),
+      auditedResult('task-g2-failed', 2000, {
+        g2: { ...passedG2, status: 'failed' },
+      }),
+      auditedResult('task-violations', 1000, {
+        writeScope: { ...passedWriteScope, violations: ['outside.ts'] },
+      }),
+    ];
+    const { host } = harness(createStore({ activeInstanceId: 'project-a' }), results);
+
+    const data = await call<StatusData>(copilotStatusTool, host, {});
+
+    expect(data.risks.out_of_bounds_total).toBe(3);
+    expect(data.risks.out_of_bounds.map((item) => item.task_id)).toEqual([
+      'task-scope-failed',
+      'task-g2-failed',
+      'task-violations',
+    ]);
+  });
+
+  it('越界命中按记录时间倒序截前 20 条，total 不被截断', async () => {
+    const results = Array.from({ length: 25 }, (_, index) => auditedResult(
+      `task-${String(index).padStart(2, '0')}`,
+      index + 1,
+      { writeScope: { ...passedWriteScope, status: 'failed' } },
+    ));
+    const { host } = harness(createStore({ activeInstanceId: 'project-a' }), results);
+
+    const data = await call<StatusData>(copilotStatusTool, host, {});
+
+    expect(data.risks.out_of_bounds).toHaveLength(20);
+    expect(data.risks.out_of_bounds_total).toBe(25);
+    expect(data.risks.out_of_bounds[0]).toMatchObject({ task_id: 'task-24', recorded_at: 25 });
+    expect(data.risks.out_of_bounds[19]).toMatchObject({ task_id: 'task-05', recorded_at: 6 });
+  });
+
+  it('窗口内 writeScope 与 g2 全部通过时越界数组为空且能力 available', async () => {
+    const results = [auditedResult('task-passed-a', 2000), auditedResult('task-passed-b', 1000)];
+    const { host } = harness(createStore({ activeInstanceId: 'project-a' }), results);
+
+    const data = await call<StatusData>(copilotStatusTool, host, {});
+
+    expect(data.risks.out_of_bounds).toEqual([]);
+    expect(data.risks.out_of_bounds_total).toBe(0);
+    expect(data.risk_capabilities.out_of_bounds).toEqual({ status: 'available' });
+  });
+
+  it('任务结果读口缺席时维持空数组并如实报 not_available', async () => {
+    const { host } = harness(createStore({ activeInstanceId: 'project-a' }));
+    const withoutTaskResults: McpHost = { ...host, taskResults: undefined };
+
+    const data = await call<StatusData>(copilotStatusTool, withoutTaskResults, {});
+
+    expect(data.risks.out_of_bounds).toEqual([]);
+    expect(data.risks.out_of_bounds_total).toBe(0);
+    expect(data.risk_capabilities.out_of_bounds).toEqual({
+      status: 'not_available',
+      reason: '任务结果读口未装配',
+    });
+  });
+
+  it('任务结果读口抛错只降级越界风险，copilot_status 整体仍成功', async () => {
+    const { host } = harness(createStore({ activeInstanceId: 'project-a' }));
+    const brokenHost: McpHost = {
+      ...host,
+      taskResults: {
+        ...host.taskResults!,
+        list: async () => { throw new Error('结果库不可用'); },
+      },
+    };
+
+    const data = await call<StatusData>(copilotStatusTool, brokenHost, {});
+
+    expect(data.risks.out_of_bounds).toEqual([]);
+    expect(data.risks.out_of_bounds_total).toBe(0);
+    expect(data.risk_capabilities.out_of_bounds).toEqual({
+      status: 'not_available',
+      reason: '任务结果读口读取失败：结果库不可用',
     });
   });
 });

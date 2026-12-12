@@ -52,6 +52,11 @@ import { gateDependencyOptions } from './mission';
 export type NeedsYouReadHost = Pick<McpHost, 'getWorldState' | 'requirementGates' | 'evalLoops'>;
 
 const MAX_WIP_LIMIT = 100;
+// 越界风险只聚合本副本最近 200 条终态结果信封，命中项按记录时间倒序最多返回 20 条。
+const OUT_OF_BOUNDS_WINDOW_LIMIT = 200;
+const OUT_OF_BOUNDS_ITEM_LIMIT = 20;
+// 任务结果存储单页最多 100 条；窗口读口用游标翻页，不把单页上限误当成聚合窗口。
+const TASK_RESULT_PAGE_LIMIT = 100;
 
 function readInstanceId(args: Readonly<Record<string, unknown>>, state: WorldState): string {
   return optionalString(args, 'instance_id') ?? state.activeInstanceId ?? DEFAULT_INSTANCE_ID;
@@ -168,8 +173,12 @@ async function latestDelivery(host: McpHost, state: WorldState, instanceId: stri
   const tasks = filterInstanceScope(state.tasks ?? [], instanceId);
   let result: TaskResultEnvelope | null = null;
   if (host.taskResults) {
-    const page = await host.taskResults.list({ view: 'done', instanceId, limit: 1 });
-    result = page.tasks[0] ?? null;
+    try {
+      const page = await host.taskResults.list({ view: 'done', instanceId, limit: 1 });
+      result = page.tasks[0] ?? null;
+    } catch {
+      result = null;
+    }
   }
   const completed = tasks.filter((task) => task.status === 'completed');
   const task = latestCoreTask(result ? tasks.filter((item) => item.id === result.taskId) : completed);
@@ -182,6 +191,91 @@ async function latestDelivery(host: McpHost, state: WorldState, instanceId: stri
     result_available: result !== null,
     hint: `用 stratix_task_result 读取 task_id=${result?.taskId ?? task!.id} 的完整结果信封`,
   };
+}
+
+type OutOfBoundsCapability =
+  | { readonly status: 'available' }
+  | { readonly status: 'not_available'; readonly reason: string };
+
+interface OutOfBoundsSection {
+  readonly items: ReadonlyArray<{
+    readonly task_id: string;
+    readonly write_scope_status: string | null;
+    readonly violations: readonly string[];
+    readonly g2_status: string | null;
+    readonly recorded_at: number | null;
+  }>;
+  readonly total: number;
+  readonly capability: OutOfBoundsCapability;
+}
+
+function resultRecordedAt(result: TaskResultEnvelope): number | null {
+  return result.endedAt ?? result.startedAt ?? result.createdAt ?? null;
+}
+
+function isOutOfBounds(result: TaskResultEnvelope): boolean {
+  return (result.writeScope !== null && result.writeScope !== undefined && result.writeScope.status !== 'passed')
+    || (result.writeScope?.violations.length ?? 0) > 0
+    || (result.g2 !== null && result.g2 !== undefined && result.g2.status !== 'passed');
+}
+
+async function readOutOfBoundsWindow(host: McpHost, instanceId: string): Promise<readonly TaskResultEnvelope[]> {
+  const results: TaskResultEnvelope[] = [];
+  let cursor: string | undefined;
+  while (results.length < OUT_OF_BOUNDS_WINDOW_LIMIT) {
+    const page = await host.taskResults!.list({
+      view: 'done',
+      instanceId,
+      limit: Math.min(TASK_RESULT_PAGE_LIMIT, OUT_OF_BOUNDS_WINDOW_LIMIT - results.length),
+      ...(cursor ? { cursor } : {}),
+    });
+    results.push(...page.tasks);
+    if (!page.nextCursor || page.tasks.length === 0) break;
+    cursor = page.nextCursor;
+  }
+  return results.slice(0, OUT_OF_BOUNDS_WINDOW_LIMIT);
+}
+
+async function outOfBoundsSection(host: McpHost, instanceId: string): Promise<OutOfBoundsSection> {
+  if (!host.taskResults) {
+    return {
+      items: [],
+      total: 0,
+      capability: { status: 'not_available', reason: '任务结果读口未装配' },
+    };
+  }
+  try {
+    const hits = (await readOutOfBoundsWindow(host, instanceId))
+      .filter(isOutOfBounds)
+      .sort((a, b) => {
+        const aTime = resultRecordedAt(a);
+        const bTime = resultRecordedAt(b);
+        if (aTime !== bTime) {
+          if (aTime === null) return 1;
+          if (bTime === null) return -1;
+          return bTime - aTime;
+        }
+        return a.taskId < b.taskId ? -1 : a.taskId > b.taskId ? 1 : 0;
+      });
+    return {
+      items: hits.slice(0, OUT_OF_BOUNDS_ITEM_LIMIT).map((result) => ({
+        task_id: result.taskId,
+        write_scope_status: result.writeScope?.status ?? null,
+        violations: result.writeScope?.violations ?? [],
+        g2_status: result.g2?.status ?? null,
+        recorded_at: resultRecordedAt(result),
+      })),
+      total: hits.length,
+      capability: { status: 'available' },
+    };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return {
+      items: [],
+      total: 0,
+      capability: { status: 'not_available', reason: `任务结果读口读取失败：${detail}` },
+    };
+  }
 }
 
 function timeoutRisks(tasks: readonly CharacterTask[], now: number) {
@@ -505,8 +599,9 @@ export const copilotStatusTool: ToolSpec = {
     'needs_you 的时间口径：since 只取实体上已有的时间戳，没有就 ageUnknown=true、不编造（待批准任务没有「进入待批准」的时间戳，一律 ageUnknown）。',
     'needs_you.sources 逐路如实报数据源在不在：not_available / unavailable 的那一路不计入 items，它在 counts 里是 0 不表示没有；Atlas 段一路恒为 not_available。告警类（命令被拒、driver_not_active、熔断 open）不是待办、不进这一段。',
     '自循环 needs_driver 的那条先用 stratix_driver_claim 认领当前副本；确认本身走 service 的 HTTP 口（MCP 面没有对应工具）。',
-    '超时风险由 running task 的 startedAt 与 timeoutMs 现算。越界和预算将尽当前无结构化事实，',
-    '对应风险集合恒为空，并在 risk_capabilities 中明确标为 not_available，不表示已经检测通过。',
+    '超时风险由 running task 的 startedAt 与 timeoutMs 现算。越界风险聚合本副本最近 200 条终态任务结果信封：',
+    'writeScope 未通过或有 violations，或 g2 存在且未通过，即为命中；按记录时间倒序最多列 20 条，out_of_bounds_total 是窗口内命中总数。',
+    '任务结果读口未装配或读取失败时，越界风险为空且 risk_capabilities.out_of_bounds 为 not_available，不表示已经检测通过；预算将尽仍无结构化事实。',
     '错误：invalid_arguments / internal_error。',
   ].join('\n'),
   inputSchema: {
@@ -539,6 +634,7 @@ export const copilotStatusTool: ToolSpec = {
     const awaitingReview = missions.filter((mission) => mission.phase === 'awaiting_review');
     const driver = host.drivers?.get(instanceId) ?? null;
     const delivery = await latestDelivery(host, state, instanceId);
+    const outOfBounds = await outOfBoundsSection(host, instanceId);
     // 「现在」只取一次：超时风险、缺口账本摘要与 needs_you 共用同一个值。
     const now = Date.now();
     const missionsById = new Map((state.missions ?? []).map((mission) => [mission.id, mission]));
@@ -575,12 +671,13 @@ export const copilotStatusTool: ToolSpec = {
         latest_delivery: delivery,
         risks: {
           timeout: risks,
-          out_of_bounds: [],
+          out_of_bounds: outOfBounds.items,
+          out_of_bounds_total: outOfBounds.total,
           budget_near_limit: [],
         },
         risk_capabilities: {
           timeout: { status: 'available' },
-          out_of_bounds: { status: 'not_available', reason: '写范围结构化事实由 M2 提供' },
+          out_of_bounds: outOfBounds.capability,
           budget_near_limit: { status: 'not_available', reason: '当前没有结构化预算用量数据' },
         },
         gap_ledger: gapLedgerSection(host, instanceId, now),
