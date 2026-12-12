@@ -94,7 +94,10 @@ import type { RequirementGateLedger } from '../../app/services/requirement-gate'
 import { sessionCompressThresholdFromEnv } from '../../app/services/session-compress-config';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import { createTaskReportHandler } from '../../app/services/task-report';
+import type { TaskResultEnvelope } from '../../app/services/task-result';
 import { taskEventToRecord, type TaskService, type TaskTransportFactory } from '../../app/services/task-service';
+import { createWorkerRecordService } from '../../app/services/worker-record-service';
+import { createNodeWorkerRecordStore } from '../../app/services/worker-record-store-node';
 import { onWorldEvent } from '../../core/bus';
 import { createCharacterManager, type CharacterManager } from '../../core/character';
 import type { CommandRejectionPort } from '../../core/command-rejection';
@@ -164,6 +167,11 @@ export type StratixTaskExecutionOptions = ServiceTaskExecutionPorts & {
   readonly dataDir?: string;
 };
 
+export interface StratixWorkerRecordOptions {
+  readonly dataDir: string;
+  readonly getTaskResult: (taskId: string) => Promise<TaskResultEnvelope | null>;
+}
+
 /** 组合根的可选注入端口（全部可缺席，缺席即降级，不报错）。 */
 export interface StratixServiceOptions {
   /**
@@ -216,6 +224,8 @@ export interface StratixServiceOptions {
    *   （此时本模块会就每条 task.queued 记一行警告 —— 如实说清没人干活，不假装成功）。
    */
   readonly taskExecution?: StratixTaskExecutionOptions;
+  /** WorkerRecord 后评估；给出 dataDir 与结果读口即启用，样本只落独立 JSON，不进 WorldState。 */
+  readonly workerRecords?: StratixWorkerRecordOptions;
   /**
    * 调度泵接线（SAC B05；SAC FIX2 · F-06 起**缺省开**）—— 在**本进程**跑调度泵：定时一拍（缺省 10 秒）读队列与
    * 在办 → 匹配 → 签唤醒票 → 经 `wake` 端口叫 worker。
@@ -347,8 +357,8 @@ export interface StratixService {
    */
   readonly chatPersister: StratixPersistChatMessagePort | null;
   /**
-   * 收干净：停调度泵（清定时器、释放 leader 租约）→ 退执行环订阅 → 退养成回路订阅 → 退 runtime 订阅
-   * （资源必须可清理）。幂等。
+   * 收干净：停 WorkerRecord 订阅与 stale 定时器 → 停调度泵 → 退执行环订阅 → 退养成回路订阅
+   * → 退 runtime 订阅（资源必须可清理）。幂等。
    */
   stop(): void;
 }
@@ -777,6 +787,20 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
     persistExpEvent: options.persistExpEvent ?? options.storage?.persistExpEvent,
   }).start();
 
+  const workerRecordOptions = options.workerRecords;
+  // 同一 service 组合根只创建这一份订阅与 stale 定时器，因此同一 dataDir 没有第二个实例并发标记。
+  const workerRecords = workerRecordOptions
+    ? createWorkerRecordService({
+        recordStore: createNodeWorkerRecordStore({
+          dataDir: workerRecordOptions.dataDir,
+          logger: options.logger,
+        }),
+        getTaskResult: workerRecordOptions.getTaskResult,
+        getState: () => store.getState(),
+        logger: options.logger,
+      })
+    : null;
+
   // ===== ④ 任务执行环**启动**（构造前移到 ② 之前，见「④前」段；mission_1797017966689_24 · R1）=====
   // start / 开机交还 / 调度泵的时序**不变**：执行环订阅总线上的 task.*，仍晚于 runtime.start() 起
   //   （否则漏事件）—— 前移的只是构造（纯接线：无订阅、无副作用；订阅与开机交还都在 start() 里）。
@@ -890,12 +914,15 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
     });
   }
 
+  // 晚于执行环订阅，且处理只进 Promise 队列：完成路径先在当前调用栈落全文，随后才异步读结果信封。
+  const stopWorkerRecords = workerRecords?.start() ?? null;
+
   let stopped = false;
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
-    // 逆序收：调度泵最先停（它每拍都在读世界态、给执行环签票），再退执行环（它订阅总线上的 task.*），
-    // 再退养成回路，最后退 runtime。
+    // 逆序收：先停 WorkerRecord 旁路，再停调度泵与执行环，最后退养成回路和 runtime。
+    stopWorkerRecords?.();
     stopDispatchPump?.();
     stopTaskExecution?.();
     stopProgression();

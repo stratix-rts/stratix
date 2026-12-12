@@ -155,6 +155,8 @@ import { createStratixContextProvider } from '../../app/services/stratix-context
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import { createTaskDriverService, type TaskDriverService } from '../../app/services/task-driver';
+import type { TaskResultService } from '../../app/services/task-result';
+import { createNodeTaskResultService } from '../../app/services/task-result-node';
 import { runTaskRetry } from '../../app/services/task-retry';
 import type { TaskSteerAuditEntry, TaskTransportFactory } from '../../app/services/task-service';
 import { readTaskWorkspaceRegistry } from '../../app/services/task-workspace-lifecycle-node';
@@ -595,6 +597,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     ...(options.dataDir ? { store: createNodeTaskDriverStateStore(options.dataDir) } : {}),
   });
   let evalLoops: EvalOptimizeLoopService | null = null;
+  let workerRecordTaskResults: TaskResultService | null = null;
   const service = createStratixService({
     store,
     drivers,
@@ -625,6 +628,14 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     ...(options.requirementGates ? { requirementGates: options.requirementGates } : {}),
     ...(options.missionCompletionGuard ? { missionCompletionGuard: options.missionCompletionGuard } : {}),
     ...(options.storage ? { storage: options.storage } : {}),
+    ...(options.db && options.dataDir
+      ? {
+          workerRecords: {
+            dataDir: options.dataDir,
+            getTaskResult: (taskId: string) => workerRecordTaskResults?.get(taskId) ?? Promise.resolve(null),
+          },
+        }
+      : {}),
     // 执行环：给出即在本进程跑（直接 spawn CLI，不经渲染进程 / IPC）。
     // transport 工厂缺省 = cli-transport 的 node-process 工厂（真实 CLI）；
     // 给了 createTransport 就用它（e2e 剧本注入 fake adapter，见 ServiceBootOptions）。
@@ -848,6 +859,16 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         audit: copilotAudit,
         auditTasks: false,
         logger,
+      })
+    : null;
+  workerRecordTaskResults = options.db && options.dataDir
+    ? createNodeTaskResultService({
+        db: options.db,
+        dataDir: options.dataDir,
+        store,
+        copilot,
+        jointDebug,
+        evaluationLoops: evalLoops,
       })
     : null;
   // 所有派单都在 core 事实点留审计；生产 Atlas 服务关闭自己的 task_assigned 写面，避免双行。
