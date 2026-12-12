@@ -130,8 +130,16 @@ export const MAIN_SCREEN_STYLE = `
     display: flex;
     align-items: baseline;
     gap: var(--srf-space-tight);
-    flex: 1 1 auto;
-    /* 上限：任务标题不许吃掉态势胶囊与右侧操作区的位置（长标题靠截断收敛，不靠挤压别人）。 */
+    /* 收缩钳制（task_1797109632166_35）：flex-basis 必须是 0%，不能是 auto ——
+       why 断行发生在收缩之前：flex 容器先按各件**基准尺寸**做断行打包，装不下才轮到收缩。
+         auto 基准下任务块按内容宽参与打包预算（长文案早被 max-width:48% 封顶 ≈ 599px@1280），
+         预算只差 ~19px 时恰好把最后一件（按钮簇）挤到第 2 行 —— 真机 overview 态实测复现
+         （品牌位亮「/ 返回全局」+64.7px，行2 只有按钮簇），且换不换行**与文案长度无关**。
+         基准 0% 后任务块不再推动断行：宽度 = 行内剩余空间（grow:1 分配），仍被
+         max-width:48% 封顶 —— 既有上限语义原样保留；行内剩余的零头由 .hud-capsule 的
+         margin-left:auto 吸收（胶囊右锚契约不变）。
+       min-width: 0 给标题的 .truncate 单行 ellipsis 留收缩通道（两行必须成对出现）。 */
+    flex: 1 1 0%;
     max-width: 48%;
     min-width: 0;
   }
@@ -547,7 +555,13 @@ export const MAIN_SCREEN_STYLE = `
   }
   @container (max-width: 700px) {
     .hud-topbar { position: static; }
-    .hud-focus-search { flex: 1 1 100%; min-width: 0; }
+    /* 窄屏（≤700px）：搜索框整行独占 —— 排到顶栏**最后一行**（order:10，task_1797109632166_35）。
+       why：它插在 DOM 中间（task ↔ capsule 之间），100% 占满一条 flex line 后把胶囊和
+         按钮簇挤到第三行（行1 brand+task、行2 搜索框、行3 capsule+actions）—— 真机 640×1200
+         实测 capsule/actions 中线掉到 98.7px 就是它，且与文案长短无关。
+       why order 而不是挪 DOM：DOM 顺序冻结（键盘焦点序 / 读屏序不变）；搜索框本就独占一行，
+         排到最后一行只改打包位，不改它的宽度与弹层定位（弹层相对它绝对定位，跟随不动）。 */
+    .hud-focus-search { flex: 1 1 100%; min-width: 0; order: 10; }
     .hud-focus-search-popover { left: 0; right: 0; width: auto; max-height: 55vh; }
     .hud-rail-left,
     .hud-rail-right,
