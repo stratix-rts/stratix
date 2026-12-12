@@ -50,6 +50,7 @@ function makeState(taskCount = 2): WorldState {
         level: 7,
         experience: 120,
         agentKind: 'kimi',
+        model: 'newapi/qwen4-35b-a3b',
       },
       {
         id: 'ch_codex',
@@ -130,10 +131,12 @@ describe('stratix_world_snapshot', () => {
       id: 'ch_kimi',
       name: 'Kimi',
       agent_kind: 'kimi',
+      model: 'newapi/qwen4-35b-a3b',
       level: 7,
       online: true,
     });
     expect(JSON.stringify(data)).not.toContain('一段很长的人设文本');
+    expect(data.characters!.items[1]).toHaveProperty('model', null);
 
     const task = data.tasks!.items[0];
     expect(Object.keys(task).sort()).toEqual(
@@ -198,5 +201,10 @@ describe('stratix_world_snapshot', () => {
       expect(error).toBeInstanceOf(McpToolError);
       expect((error as McpToolError).code).toBe('invalid_arguments');
     }
+  });
+
+  it('description 写明 characters.model 及未绑定的 null 语义', () => {
+    expect(worldSnapshotTool.description).toContain('characters 条目带 model');
+    expect(worldSnapshotTool.description).toContain('null = 未绑定');
   });
 });

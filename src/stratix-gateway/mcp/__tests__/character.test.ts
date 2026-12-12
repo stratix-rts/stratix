@@ -19,6 +19,8 @@ import { McpToolError } from '../envelope';
 import { buildToolRegistry } from '../registry';
 import { characterCreateTool, characterEditTool } from '../tools/character';
 import { missionCreateTool } from '../tools/mission';
+import { registryTool } from '../tools/registry';
+import { worldSnapshotTool } from '../tools/world';
 import type { McpHost } from '../types';
 
 function makeStore(overrides: Partial<WorldState> = {}): CoreStore {
@@ -281,6 +283,32 @@ async function callEdit(host: McpHost, args: Record<string, unknown>): Promise<E
   return envelope.data;
 }
 
+interface CharacterModelProjection {
+  id: string;
+  model: string | null;
+}
+
+async function readCharacterModels(
+  host: McpHost
+): Promise<{ registry: CharacterModelProjection[]; world: CharacterModelProjection[] }> {
+  const registryResult = await registryTool.handler({}, host);
+  const worldResult = await worldSnapshotTool.handler(
+    { filters: { domains: ['characters'] } },
+    host
+  );
+  const registryEnvelope = registryResult.structuredContent as {
+    ok: boolean;
+    data: { characters: CharacterModelProjection[] };
+  };
+  const worldEnvelope = worldResult.structuredContent as {
+    ok: boolean;
+    data: { characters: { items: CharacterModelProjection[] } };
+  };
+  expect(registryEnvelope.ok).toBe(true);
+  expect(worldEnvelope.ok).toBe(true);
+  return { registry: registryEnvelope.data.characters, world: worldEnvelope.data.characters.items };
+}
+
 describe('stratix_character_create · model（task_254_01）', () => {
   let store: CoreStore;
   let stopRuntime: () => void;
@@ -464,6 +492,31 @@ describe('stratix_character_edit · model（task_254_01）', () => {
 
     expect(data.changed).toEqual(['model']);
     expect(host.getWorldState().characters[0]?.model).toBe('minimax/MiniMax-M4');
+  });
+
+  it('registry 与 world_snapshot 同步读回 model；改绑 / 解绑后立即更新，未绑定是显式 null', async () => {
+    const boundId = await createCharacter('负暄', 'newapi/qwen4-35b-a3b');
+    const unboundId = await createCharacter('未绑定');
+
+    const expectReadModels = async (expected: string | null): Promise<void> => {
+      const projections = await readCharacterModels(host);
+      for (const characters of [projections.registry, projections.world]) {
+        const bound = characters.find((character) => character.id === boundId);
+        const unbound = characters.find((character) => character.id === unboundId);
+        expect(bound).toHaveProperty('model', expected);
+        expect(unbound).toHaveProperty('model', null);
+        expect(unbound?.model).not.toBe('');
+        expect(Object.prototype.hasOwnProperty.call(unbound, 'model')).toBe(true);
+      }
+    };
+
+    await expectReadModels('newapi/qwen4-35b-a3b');
+
+    await callEdit(host, { character_id: boundId, model: 'newapi/qwen5-35b-a3b' });
+    await expectReadModels('newapi/qwen5-35b-a3b');
+
+    await callEdit(host, { character_id: boundId, model: null });
+    await expectReadModels(null);
   });
 
   it('命令没人接管（core 运行时未起）→ internal_error（不假装改成功）', async () => {
