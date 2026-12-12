@@ -670,11 +670,15 @@ export const taskAssignTool: ToolSpec = {
       });
     }
 
-    // ── 分支前置校验（@since task_1797096446632_29）：指定分支已被占用 ⇒ 零副作用拒收 ──
+    // ── 分支前置校验（@since task_1797096446632_29）：指定分支已存在 ⇒ 零副作用拒收 ──
     //   why 必须在**受理前**拦：工作区创建（`git worktree add -b`）在分支已存在时**必败**
     //   —— 受理后才炸 = 任务秒失败（worker 一步都没跑）+ 编组任务被连带取消
     //   （真机事故 2026-12-12 22:5x：--branch 指向被 R5 工作区占用的分支 ⇒ 任务落 failed，
     //   同编组下**已完成待复核**的任务被连带打成 cancelled）。
+    //   R2 判据修正（@since task_1797100435829_3）：**分支已存在 ⇒ 一律拒**（不再看
+    //   「目录在不在盘 / 登记处有没有占用行」）—— 创建路径永远 `git worktree add -b <分支> <新路径>`，
+    //   从不复用既有分支；旧口径「有可复用工作区就放行」是虚构判据
+    //   （真机事故 2026-12-13 02:1x：前置放行 ⇒ 创建相位秒败 ⇒ 任务落 failed）。
     //   why 只查**显式指定**的分支：缺省分支（stratix/<task_id>）按任务号唯一生成，
     //   不会被别人占着 ⇒ 缺省路径的行为逐字不变（本段整段跳过）。
     //   why 探针缺席 / 探针抛错时放行：没有分支真相可问的宿主（stdio 等）照旧受理；
@@ -694,8 +698,9 @@ export const taskAssignTool: ToolSpec = {
           {
             retryable: false,
             hint:
-              '换一个分支名（例如缺省的 stratix/<task_id>），或先回收占用该分支的工作区再派单：' +
-              '分支已存在时 `git worktree add -b` 必败，任务会在工作区创建相位就失败',
+              '换一个分支名（例如缺省的 stratix/<task_id>），或先回收占用该分支的工作区' +
+              '（git branch -D / 回收工作区）再派单：分支已存在时 `git worktree add -b` 必败，' +
+              '任务会在工作区创建相位就失败',
             details: {
               reason: 'branch_unavailable',
               branch: workspace.branch,

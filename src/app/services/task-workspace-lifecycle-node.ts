@@ -179,7 +179,7 @@ export async function readTaskWorkspaceRegistry(
 }
 
 /**
- * 分支可用性探针的结果（@since task_1797096446632_29）。
+ * 分支可用性探针的结果（@since task_1797096446632_29；R2 判据修正 @since task_1797100435829_3）。
  *
  * why 是探针而不是布尔：派单方（人 / 外部 driver）需要知道**为什么**被拒 ——
  * 「分支已被别的任务的工作区占用」与「分支已存在但没有工作区」是两回事，处置也不同
@@ -191,17 +191,26 @@ export interface BranchAvailabilityProbe {
   readonly exists: boolean;
   /** 该分支上的 worktree 目录（活的；陈旧登记不算）。 */
   readonly worktreePath: string | null;
-  /** 占用该分支的**在办**任务 id（工作区登记处里 state='active' 的那条）。 */
+  /** 占用该分支的任务 id（工作区登记处里**任何 state** 的那条，见 occupiedByTaskState）。 */
   readonly occupiedByTaskId: string | null;
+  /** 占用者那条登记的 state（active / retained / recycled）；null = 登记处里没有归属。 */
+  readonly occupiedByTaskState: 'active' | 'retained' | 'recycled' | null;
   /**
-   * **可复用**：该分支上有一个活着的 worktree，且没有在办任务占用它（无主 ⇒ 可回收重建）。
+   * **信息位**：该分支上是否挂着一个**无归属**的活 worktree（可回收重建的迹象）。
    *
-   * why 这样定：`git worktree add -b <branch>` 在分支已存在时**必败**（无论分支是被谁占着）；
-   *   唯一还能救的是「分支上的 worktree 还活着且无主」——那种情形可以先回收再重建。
-   *   本单只做**前置拒绝**，不代做回收（回收是执行环的事）；故这一档放行，
-   *   失败由分类码 `workspace_unavailable` 兜住（任务落 failed、编组任务不被连带取消）。
+   * why 不再是放行判据（R2 真机事故 2026-12-13 02:1x）：旧判据
+   *   `reusable = exists && worktreePath !== null && occupiedByTaskId === null`
+   *   是**虚构**的 —— 创建路径（`task-service`）永远 `git worktree add -b <分支> <新路径>`，
+   *   从不复用既有目录/分支 ⇒ 分支已存在时 `worktree add -b` **必败**。
+   *   真机证据：对已存在分支 assign ⇒ 前置校验放行 ⇒ 创建相位秒败 ⇒ 任务落 failed
+   *   （task_1797099434081_7）。故本字段只当**理由细节**用，不参与 available 判定。
    */
   readonly reusable: boolean;
+  /**
+   * **放行判据（单源）**：分支不存在 ⇒ 可用；分支已存在 ⇒ 不可用（无论目录在不在盘、
+   * 登记处有没有占用行）—— 与创建行为逐字一致。
+   */
+  readonly available: boolean;
   /** 人话原因（available=false 时给派单方看）；null = 没理由（可用）。 */
   readonly reason: string | null;
 }
@@ -215,6 +224,10 @@ export interface BranchAvailabilityProbe {
  * why 探不出来时**放行**（fail-open，不是 fail-closed）：探针失败（不是 git 仓库 / git 不在）
  *   时拒绝全部派单会把整条链路打死；而工作区创建失败的**后果**已经被分类码
  *   `workspace_unavailable` 兜住（任务如实 failed、编组任务不被连带取消）⇒ 放行是安全的。
+ *
+ * 判据（R2 @since task_1797100435829_3）：**分支已存在 ⇒ 一律不可用**（refs/heads 可 verify
+ *   即算），与创建行为逐字一致 —— 创建路径永远 `git worktree add -b <分支> <新路径>`，
+ *   从不复用既有分支/目录。旧的「可复用就放行」判据是虚构的（真机事故 2026-12-13 02:1x）。
  */
 export async function probeBranchAvailability(input: {
   readonly sourceCwd: string;
@@ -245,33 +258,74 @@ export async function probeBranchAvailability(input: {
     worktreePath = await findWorktreeForBranch(input.sourceCwd, branch, gitOptions);
   }
   let occupiedByTaskId: string | null = null;
+  let occupiedByTaskState: 'active' | 'retained' | 'recycled' | null = null;
   if (input.dataDir) {
     try {
       const registry = await readTaskWorkspaceRegistry(input.dataDir);
-      occupiedByTaskId =
-        registry.find((item) => item.state === 'active' && item.branch === branch)?.taskId ?? null;
+      const owner = pickBranchOwner(registry, branch);
+      occupiedByTaskId = owner?.taskId ?? null;
+      occupiedByTaskState = owner?.state ?? null;
     } catch {
       occupiedByTaskId = null;
+      occupiedByTaskState = null;
     }
   }
+  // 信息位（不参与放行判定）：分支上是否挂着一个**无归属**的活 worktree。
   const reusable = exists && worktreePath !== null && occupiedByTaskId === null;
   if (!exists) {
-    return { branch, exists, worktreePath, occupiedByTaskId, reusable, reason: null };
-  }
-  if (reusable) {
     return {
       branch,
       exists,
       worktreePath,
       occupiedByTaskId,
+      occupiedByTaskState,
       reusable,
+      available: true,
       reason: null,
     };
   }
+  // 判据（R2）：分支已存在 ⇒ 一律不可用 —— 与创建行为（永远 `git worktree add -b <分支> <新路径>`）
+  // 逐字一致；目录在不在盘、登记处有没有占用行都**不改变**这个结论。
   const reason = occupiedByTaskId
-    ? `分支「${branch}」已被任务 ${occupiedByTaskId} 的工作区占用`
-    : `分支「${branch}」已存在（可能是遗留分支或陈旧 worktree）`;
-  return { branch, exists, worktreePath, occupiedByTaskId, reusable, reason };
+    ? `分支「${branch}」已存在，且由任务 ${occupiedByTaskId} 的工作区占用（state=${occupiedByTaskState}）`
+    : worktreePath
+      ? `分支「${branch}」已存在（该分支上挂着活工作区 ${worktreePath}）`
+      : `分支「${branch}」已存在（可能是遗留分支或陈旧 worktree）`;
+  return {
+    branch,
+    exists,
+    worktreePath,
+    occupiedByTaskId,
+    occupiedByTaskState,
+    reusable,
+    available: false,
+    reason,
+  };
+}
+
+/**
+ * 在工作区登记处里找这个分支的**归属者**（@since task_1797100435829_3）。
+ *
+ * why 不再只数 `state === 'active'`（R2 真机事故 2026-12-13 02:1x）：
+ *   保留态（retained）的工作区同样占着这个分支 —— 旧口径把它当「无主」⇒ 前置校验放行 ⇒
+ *   创建相位 `git worktree add -b` 秒败 ⇒ 任务落 failed。故**任何 state** 的条目都算「有归属」。
+ *
+ * why 优先 active：同一个分支上若有在办任务，报在办任务（处置=先回收/等它收尾）；
+ *   否则取最近登记的那条（retained / recycled），并把 state 写进 reason（处置=回收工作区）。
+ */
+function pickBranchOwner(
+  registry: readonly TaskWorkspaceRegistryEntry[],
+  branch: string
+): TaskWorkspaceRegistryEntry | null {
+  const candidates = registry.filter((item) => item.branch === branch);
+  if (candidates.length === 0) return null;
+  const rank = (state: TaskWorkspaceRegistryEntry['state']): number =>
+    state === 'active' ? 0 : state === 'retained' ? 1 : 2;
+  return [...candidates].sort(
+    (left, right) =>
+      rank(left.state) - rank(right.state) ||
+      (left.createdAt < right.createdAt ? 1 : left.createdAt > right.createdAt ? -1 : 0)
+  )[0] ?? null;
 }
 
 /**

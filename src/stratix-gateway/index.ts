@@ -590,6 +590,9 @@ export async function startGatewayService(
   // why 探不出来就放行：探针失败（不是 git 仓库 / git 不在）时拒绝全部派单会把链路打死；
   //   工作区创建失败的**后果**由失败分类码 workspace_unavailable 兜住（任务 failed、
   //   编组任务不被连带取消）⇒ 放行是安全的。
+  // 判据（R2 @since task_1797100435829_3）：**分支已存在 ⇒ 一律不可用**（探针的 available）——
+  //   与创建行为（永远 `git worktree add -b <分支> <新路径>`）逐字一致；旧口径「有可复用工作区就放行」
+  //   是虚构判据（真机事故 2026-12-13 02:1x：放行 ⇒ 创建相位秒败 ⇒ 任务落 failed）。
   const branchAvailability = async (input: {
     readonly branch: string;
     readonly characterId?: string;
@@ -602,7 +605,8 @@ export async function startGatewayService(
       });
       return {
         branch: probe.branch,
-        available: probe.exists ? probe.reusable : true,
+        // 判据单源在 app 层探针（分支已存在 ⇒ 一律不可用，与创建行为一致）。
+        available: probe.available,
         exists: probe.exists,
         reusable: probe.reusable,
         occupiedByTaskId: probe.occupiedByTaskId,
