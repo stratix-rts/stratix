@@ -68,6 +68,7 @@
 //   **不另写**一份终态口径（抄一份必然漂移：core 丢终态、工具不丢，两边对不齐）。
 import { dropSettledTasks, GOAL_TITLE_MAX } from '@stratix/task-engine';
 
+import { REFERENCE_FILE_FLAG_KINDS } from '../../../app/services/cli-transport/transport';
 import type { PersistedTaskRecord } from '../../../app/services/persistence/task-record-dao';
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
 import type { TaskResultListPage, TaskWaitResult } from '../../../app/services/task-result';
@@ -282,13 +283,13 @@ export const taskAssignTool: ToolSpec = {
     'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）—— 编组任务不存在时一律拒收（mission_not_found），零副作用：不建单、不派活、不起 CLI。',
     'origin 是审计来源（合法取值 mcp / agent / script）：缺省记 mcp；由 agent 经 MCP 派单时必须显式传 origin="agent"（区分"人派的单"与"agent 派的单"）。',
     'idempotencyKey（别名 idempotency_key）是幂等派单键：重复提交返回同一 task_id，不再次入队或执行；回执可用 stratix_task_wait 等待终态。',
-    `referenceFiles 是可选的参考图数组（最多 ${MAX_REFERENCE_FILES} 个本地图片的**绝对路径**）：派单前逐条校验 —— 只接受数据目录下的 task-artifacts/ 与 textures/ 两处允许目录里的现存图片（png / jpg / jpeg / webp），单文件 ≤ 10 MB、合计 ≤ 50 MB；不合法一律 invalid_arguments **零副作用拒收**（不建单、不派活、不起 CLI）。不给时行为与旧版逐字不变。`,
+    `referenceFiles 是可选的参考图数组（最多 ${MAX_REFERENCE_FILES} 个本地图片的**绝对路径**）：派单前逐条校验 —— 只接受数据目录下的 task-artifacts/ 与 textures/ 两处允许目录里的现存图片（png / jpg / jpeg / webp），单文件 ≤ 10 MB、合计 ≤ 50 MB；不合法一律 invalid_arguments **零副作用拒收**（不建单、不派活、不起 CLI）。当前仅 minimax（mcode）支持图像透传，其它 CLI 通道带图一律 unsupported_kind 零副作用拒收；不要改用文本路径冒充看图。不给时行为与旧版逐字不变。`,
     'driver 是派单来源与项目活跃驱动者标识；外部 agent 先用 stratix_driver_claim 显式接管，再携同一 driver 派单。非活跃 driver 返回 driver_not_active。',
     '角色在档但不在当前活跃副本的世界态里（有客户端切走了副本）→ character_not_in_active_instance（不可重试）：错误信封带 details（character_id / character_instance / active_instance）；',
     '让界面切回该角色所在的副本，不要换 id 重试。',
     '目标角色绑定的 CLI 通道正在熔断（上游限流 / 配额耗尽，冷却未过）→ **直接拒收**：错误信封带 details.retryAfterMs（冷却剩余毫秒）与 details.channel（可重试）—— 本次不建单、不起 CLI、不动编组任务相位；等冷却结束后再派单。',
     '错误：unknown_character / character_not_in_active_instance / character_unbound / agent_not_installed / character_offline（可重试 —— 含通道熔断，details 带 retryAfterMs）/',
-    'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/',
+    'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/ unsupported_kind（目标 CLI 不支持 referenceFiles，不可重试）/',
     `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、referenceFiles 非数组 / 空 / 超 ${MAX_REFERENCE_FILES} 个 / 路径不合法 / 不在允许目录 / 不是图片 / 超体积、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 mission_id 写成 camelCase 的 missionId，一律拒收不做静默兼容）。`,
   ].join('\n'),
   inputSchema: {
@@ -313,7 +314,7 @@ export const taskAssignTool: ToolSpec = {
         type: 'array',
         items: { type: 'string', minLength: 1 },
         description:
-          `参考图（可选）：本地图片的**绝对路径**数组，最多 ${MAX_REFERENCE_FILES} 个。派单前逐条校验 —— 只接受数据目录下的 task-artifacts/ 与 textures/ 两处允许目录里的现存图片（png / jpg / jpeg / webp），单文件 ≤ 10 MB、合计 ≤ 50 MB；不合法一律 invalid_arguments **零副作用拒收**（不建单、不派活）。不给时行为与旧版逐字不变。`,
+          `参考图（可选）：本地图片的**绝对路径**数组，最多 ${MAX_REFERENCE_FILES} 个。派单前逐条校验 —— 只接受数据目录下的 task-artifacts/ 与 textures/ 两处允许目录里的现存图片（png / jpg / jpeg / webp），单文件 ≤ 10 MB、合计 ≤ 50 MB；不合法一律 invalid_arguments **零副作用拒收**（不建单、不派活）。当前仅 minimax（mcode）支持图像透传，其它 CLI 通道带图一律 unsupported_kind 零副作用拒收。不给时行为与旧版逐字不变。`,
       },
       mission_id: {
         type: ['string', 'null'],
@@ -611,6 +612,26 @@ export const taskAssignTool: ToolSpec = {
     //   「在档但被换出活跃副本」与「不存在」分开报；两档都是拒绝，不放宽守门。
     guardCharacter(state, characterId, 'assign', host.findCharacterRecord);
     const character = state.characters.find((item) => item.id === characterId);
+    const agentKind = character?.agentKind ?? null;
+    // referenceFiles 能力预检：与 S1 路径校验同属受理前守门，必须先于 dispatchCommand。
+    // 不支持的通道明确拒收；绝不让 buildArgs 静默忽略图片，也不把路径改写成文本提示。
+    if (referenceFiles !== undefined &&
+        (agentKind === null || !REFERENCE_FILE_FLAG_KINDS.includes(agentKind))) {
+      throw new McpToolError(
+        'unsupported_kind',
+        `角色「${character?.name ?? characterId}」绑定的 CLI 通道「${agentKind ?? '未绑定'}」不支持 referenceFiles 图像输入 —— 本次不派单`,
+        {
+          retryable: false,
+          hint: '改用绑定 minimax（mcode）的角色派单，或去掉 referenceFiles；不要把图片路径贴进 prompt 冒充图像输入',
+          details: {
+            reason: 'reference_files_unsupported',
+            agentKind,
+            supportedKinds: REFERENCE_FILE_FLAG_KINDS,
+            referenceFileCount: referenceFiles.length,
+          },
+        }
+      );
+    }
     const instanceId = character?.instanceId ?? state.activeInstanceId ?? DEFAULT_INSTANCE_ID;
     const driverRejection = host.drivers?.authorize(instanceId, driver);
     if (driverRejection) {

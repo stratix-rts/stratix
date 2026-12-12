@@ -19,7 +19,7 @@ import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
 import { createTaskManager } from '../../../core/task';
 import { DEFAULT_EXTERNAL_TASK_DRIVER } from '../../../core/task';
-import { DEFAULT_INSTANCE_ID, MAX_TASK_PROMPT_LEN, MAX_TASKS, type CharacterTask, type HudCommand, type WorldState } from '../../../core/types';
+import { DEFAULT_INSTANCE_ID, MAX_TASK_PROMPT_LEN, MAX_TASKS, type AgentKind, type CharacterTask, type HudCommand, type WorldState } from '../../../core/types';
 import type { PersistedTaskRecord } from '../../../app/services/persistence/task-record-dao';
 import type { SpawnOptions, TransportEvent } from '../../../app/services/cli-transport/transport';
 import { createTaskDriverService } from '../../../app/services/task-driver';
@@ -2176,6 +2176,16 @@ describe('stratix_task_assign：referenceFiles（参考图）派单前零副作�
       maxTotalBytes: MAX_REFERENCE_FILES_TOTAL_BYTES,
     });
 
+  const bindAgent = (agentKind: AgentKind): void => {
+    store.setState((state) => ({
+      ...state,
+      characters: state.characters.map((item) => item.id === 'ch_kimi' ? { ...item, agentKind } : item),
+      detectedAgents: [{
+        kind: agentKind, tier: 'T1', installed: true, status: 'installed', version: '1', path: '/fake/cli',
+      }],
+    }));
+  };
+
   const assignCommands = (dispatched: readonly HudCommand[]) =>
     dispatched.filter(
       (command): command is Extract<HudCommand, { type: 'task.assign' }> =>
@@ -2217,7 +2227,8 @@ describe('stratix_task_assign：referenceFiles（参考图）派单前零副作�
     expect(stored && 'referenceFiles' in stored).toBe(false);
   });
 
-  it('合法路径：派单命令带上**归一后**的 referenceFiles，core 快照里也是归一后的那份', async () => {
+  it('合法路径：minimax 派单命令带上**归一后**的 referenceFiles', async () => {
+    bindAgent('minimax');
     const { host, dispatched } = makeRecordingHost({ taskReferenceFiles: realProbe() });
     const target = writeImage(path.join(dataDir, 'textures'), 'ref.png');
     const expected = fs.realpathSync(target);
@@ -2230,9 +2241,34 @@ describe('stratix_task_assign：referenceFiles（参考图）派单前零副作�
     const sent = assignCommands(dispatched);
     expect(sent).toHaveLength(1);
     expect(sent[0].referenceFiles).toEqual([expected]);
-    // 落进任务快照那一跳（core/runtime.ts 的 task.assign 分支 → manager.assignTask）属于
-    //   **S2 的透传链**（本单只做入参面）；manager 那一段的落法由 core 用例单独钉住
-    //   （src/core/__tests__/task-reference-files.test.ts）。
+    // core manager 的字段落法由 src/core/__tests__/task-reference-files.test.ts 直调覆盖。
+    // runtime 的 task.assign 显式映射是否携带该字段不在本测试中断言（G1 禁止修改 core/runtime.ts）。
+  });
+
+  it('其余 7 类 adapter：合法图片也在建单前 unsupported_kind 拒收，错误码/hint 稳定且零副作用', async () => {
+    const target = writeImage(path.join(dataDir, 'textures'), 'unsupported.png');
+    const unsupportedKinds = [
+      'claude-code', 'codex', 'opencode', 'kimi', 'openclaw', 'dsh', 'custom:visionless',
+    ] as const;
+
+    for (const agentKind of unsupportedKinds) {
+      bindAgent(agentKind);
+      const { host, dispatched } = makeRecordingHost({ taskReferenceFiles: realProbe() });
+      const failure = await captureAssignFailure(host, {
+        character: 'ch_kimi', prompt: '看图评审', referenceFiles: [target],
+      });
+
+      expect(failure.code).toBe('unsupported_kind');
+      expect(failure.retryable).toBe(false);
+      expect(failure.message).toContain(agentKind);
+      expect(failure.hint).toContain('minimax');
+      expect(failure.details).toMatchObject({
+        reason: 'reference_files_unsupported', agentKind,
+        supportedKinds: ['minimax'], referenceFileCount: 1,
+      });
+      expect(dispatched).toEqual([]);
+      expect(store.getState().tasks ?? []).toEqual([]);
+    }
   });
 
   it('形状不合法（非数组 / 空数组 / 元素非字符串）→ invalid_arguments，零派单命令、零建单', async () => {
@@ -2348,6 +2384,8 @@ describe('stratix_task_assign：referenceFiles（参考图）派单前零副作�
       items: { type: 'string', minLength: 1 },
     });
     expect(schema.required).not.toContain('referenceFiles');
+    expect(taskAssignTool.description).toContain('unsupported_kind');
+    expect(taskAssignTool.description).toContain('仅 minimax（mcode）支持图像透传');
   });
 });
 

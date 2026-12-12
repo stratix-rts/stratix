@@ -355,6 +355,14 @@ export const MODEL_FLAG_KINDS: readonly AgentKind[] = [
   'openclaw',
 ];
 
+/**
+ * 会把 `referenceFiles` 映射成 CLI 图像输入旗标的 agent 种类白名单。
+ *
+ * 当前只有 minimax：mcode 的 `exec --file <path>` 可重复，且仓内有真实看图记录。
+ * 其它种类的 vision 能力均为 unknown，派单入口必须在建单前拒收，不能让 adapter 静默忽略。
+ */
+export const REFERENCE_FILE_FLAG_KINDS: readonly AgentKind[] = ['minimax'];
+
 export interface SpawnOptions {
   /**
    * 外部会话 id（上一轮拿到的 session 事件里的值）。
@@ -403,6 +411,13 @@ export interface SpawnOptions {
    *   工厂配置是**进程级**的 —— 前者随任务走，后者随通道走，两者不许混。
    */
   readonly model?: string | null;
+  /**
+   * 参考图（归一后的本地图片绝对路径），按数组顺序逐个透传为 CLI 图像输入。
+   *
+   * 路径形状与安全性已在派单前由 referenceFiles 宿主端口校验；传输层不做文件 IO，
+   * 不改写路径，也不把图片降级成 prompt 文本。支持映射的种类见 REFERENCE_FILE_FLAG_KINDS。
+   */
+  readonly referenceFiles?: readonly string[];
 }
 
 // ============================================================================

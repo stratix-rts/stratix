@@ -51,7 +51,11 @@ export interface NodeTaskResultServiceOptions {
   readonly evaluationLoops?: EvalOptimizeLoopReader | null;
 }
 
-function fromCore(task: CharacterTask): PersistedTaskRecord {
+type TaskResultRecord = PersistedTaskRecord & {
+  readonly referenceFiles?: readonly string[];
+};
+
+function fromCore(task: CharacterTask): TaskResultRecord {
   return {
     id: task.id,
     characterId: task.characterId,
@@ -69,6 +73,7 @@ function fromCore(task: CharacterTask): PersistedTaskRecord {
     ...(task.maxOutputEvents !== undefined ? { maxOutputEvents: task.maxOutputEvents } : {}),
     ...(task.idempotencyKey !== undefined ? { idempotencyKey: task.idempotencyKey } : {}),
     ...(task.driver !== undefined ? { driver: task.driver } : {}),
+    ...(task.referenceFiles !== undefined ? { referenceFiles: task.referenceFiles } : {}),
   };
 }
 
@@ -244,7 +249,9 @@ function decodeCursor(raw: string, view: string, instanceId: string | undefined,
  * why 抽出来：验尸门禁的审计与 G2 的审计**同形**（同一份执行器写出来的），
  *   两处各抄一遍字段映射 ⇒ 以后加字段必漏一处 ⇒ 信封两段悄悄漂移。
  */
-function projectDeliveryAudit(audit: TaskDeliveryAudit): TaskResultG2 {
+function projectDeliveryAudit(
+  audit: TaskDeliveryAudit & { readonly referenceFiles?: readonly string[] },
+): TaskResultG2 {
   return {
     status: audit.status,
     failureCode: audit.failureCode,
@@ -253,11 +260,12 @@ function projectDeliveryAudit(audit: TaskDeliveryAudit): TaskResultG2 {
     changes: audit.changes,
     verification: audit.verification,
     auditPath: audit.auditPath,
+    ...(audit.referenceFiles !== undefined ? { referenceFiles: audit.referenceFiles } : {}),
   };
 }
 
 export function createNodeTaskResultService(options: NodeTaskResultServiceOptions): TaskResultService {
-  const record = (taskId: string): PersistedTaskRecord | null => {
+  const record = (taskId: string): TaskResultRecord | null => {
     const persisted = loadTaskById(options.db, taskId);
     const current = (options.store.getState().tasks ?? []).find((task) => task.id === taskId);
     if (!current) return persisted;
@@ -294,7 +302,7 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
     const evaluationAttempt = evaluationState?.attempts[evaluationState.attempts.length - 1] ?? null;
     const entry = registry.find((item) => item.taskId === taskId) ?? null;
     const registryDelivery = entry?.deliveryAudit ?? null;
-    const deliveryAudit = registryDelivery
+    const deliveryAudit: (TaskDeliveryAudit & { readonly referenceFiles?: readonly string[] }) | null = registryDelivery
       ? await readTaskDeliveryAudit(registryDelivery.auditPath) ?? registryDelivery
       : null;
     // 验尸门禁（@since task_279）：失败任务对**现场保存提交**跑的同一份门禁，读它的审计文件。
@@ -344,6 +352,7 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
     const reportPath = related.joint?.stage.integrationReport
       ? await existingPath(related.joint.stage.integrationReport.reportMarkdownPath)
       : null;
+    const referenceFiles = task.referenceFiles ?? deliveryAudit?.referenceFiles ?? entry?.referenceFiles ?? [];
     return {
       taskId: task.id,
       characterId: task.characterId,
@@ -351,6 +360,7 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       driver: task.driver ?? null,
       status: task.status,
       failureCode: taskFailureCode(task),
+      referenceFiles,
       workspace: entry ? {
         path: entry.directory,
         branch: entry.branch,

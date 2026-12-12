@@ -5,14 +5,25 @@
 
 import type { TaskWorkspaceSpec } from '../../core/types';
 
-import type { TaskDeliveryReview } from './task-delivery';
+import type { TaskDeliveryAudit, TaskDeliveryReview } from './task-delivery';
 import type { TaskExecutionEnvironment } from './task-execution-environment';
+
+export type TaskDeliveryAuditRecord = TaskDeliveryAudit & {
+  /** 本次执行实际透传给 CLI 的参考图清单；老审计缺省 = 字段落地前记录。 */
+  readonly referenceFiles?: readonly string[];
+};
+
+export type TaskWorkspaceDeliveryReview = Omit<TaskDeliveryReview, 'audit'> & {
+  readonly audit: TaskDeliveryAuditRecord;
+};
 
 export interface TaskWorkspacePrepareInput {
   readonly taskId: string;
   /** 活跃实例项目根，也是 git worktree 元数据操作的发生地。 */
   readonly sourceCwd: string;
   readonly workspace: TaskWorkspaceSpec;
+  /** 任务记录中的归一后参考图绝对路径；随登记项与交付审计保留。 */
+  readonly referenceFiles?: readonly string[];
 }
 
 export interface TaskWorkspaceSettleInput {
@@ -36,7 +47,7 @@ export interface TaskWorkspaceLease {
   /** 首轮、审批续段与 G2 共用的任务专属进程环境。 */
   readonly executionEnvironment: TaskExecutionEnvironment;
   /** 幂等：首轮/审批续段共享同一租约，终态只提交、保存、回收一次。 */
-  reviewDelivery(): Promise<TaskDeliveryReview | null>;
+  reviewDelivery(): Promise<TaskWorkspaceDeliveryReview | null>;
   settle(input: TaskWorkspaceSettleInput): Promise<TaskWorkspaceSettlement>;
   /**
    * 失败后的验尸门禁（@since task_279，可选）：对**已现场保存的提交**跑一遍与 G2 同一份
@@ -44,7 +55,7 @@ export interface TaskWorkspaceLease {
    * 只许在 settle() 之后调用（现场保存提交先落地）；没登记交付合同 / 工作区已不在 ⇒ null。
    * 它不是 G2：不改写登记项里的 deliveryAudit，也不改任务终态。
    */
-  readonly postMortem?: () => Promise<TaskDeliveryReview | null>;
+  readonly postMortem?: () => Promise<TaskWorkspaceDeliveryReview | null>;
 }
 
 /**
