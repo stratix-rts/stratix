@@ -28,8 +28,8 @@ export type TaskResultG2 = EngineTaskResultG2 & {
 };
 
 export type TaskResultEnvelope = Omit<EngineTaskResultEnvelope<TaskResultEvaluation>, 'g2'> & {
-  /** 任务记录中的参考图清单；单条与批量视图同形，缺省为空数组。 */
-  readonly referenceFiles: readonly string[];
+  /** 任务记录中的参考图清单；单条与批量视图同形，缺省 = 字段落地前记录，消费时按空数组处理。 */
+  readonly referenceFiles?: readonly string[];
   readonly g2?: TaskResultG2 | null;
   /** 失败后的验尸门禁（@since task_279）：与 g2 同形；没跑 / 没有审计文件 ⇒ null。 */
   readonly postMortem?: TaskResultG2 | null;
