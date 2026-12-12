@@ -30,8 +30,10 @@ import { findCharacterDeleteBlock } from '../../../core/character/delete-guard';
 import {
   hasDuplicateCharacterName,
   resolveCharacterModelBinding,
+  resolveCharacterName,
   type CharacterModelErrorCode,
 } from '../../../core/character/profile';
+import type { CharacterNameErrorCode } from '../../../core/character/name';
 import { SKINS } from '../../../core/theme/skin-registry';
 import {
   AGENT_KINDS,
@@ -99,6 +101,27 @@ const MODEL_REJECTIONS: Readonly<
   },
 };
 
+const NAME_REJECTIONS: Readonly<Record<CharacterNameErrorCode, string>> = {
+  'empty-name': 'name 不能为空',
+  'name-too-long': `name 超过 ${MAX_CHARACTER_NAME_LEN} 码点上限`,
+  'model-or-cli-name': 'name 含模型或 CLI 通道名，不能作为人格名',
+  'capability-or-placeholder': 'name 含能力评价或占位词，不能作为人格名',
+  'model-pattern': 'name 含版本号、参数规模或型号缩写，不能作为人格名',
+};
+
+const PERSONA_NAME_HINT = '名字应是人格局名，不含型号/评价；请换一个有辨识度的人名或中文人格名';
+
+function resolvePersonaName(raw: unknown): string {
+  const resolved = resolveCharacterName(raw);
+  if ('error' in resolved) {
+    throw new McpToolError('invalid_arguments', NAME_REJECTIONS[resolved.error], {
+      hint: PERSONA_NAME_HINT,
+      details: { reason: resolved.error },
+    });
+  }
+  return resolved.name;
+}
+
 export const characterCreateTool: ToolSpec = {
   name: 'stratix_character_create',
   domain: 'character',
@@ -110,14 +133,14 @@ export const characterCreateTool: ToolSpec = {
     '何时用：名册是空的（或缺人手）时要开工 —— 先建角色，再派单 / 建编组；这是 MCP 侧唯一的名册供给入口。',
     '何时不用：只想看现有名册 —— 用 stratix_registry；只想看战场忙闲 —— 用 stratix_world_snapshot；',
     '角色已经在了、只是要改人设或改名 —— 本工具只建档，不改档（改档用 stratix_character_edit）。',
-    '边界：name 必填（trim 后非空，≤ 24 码点；与现有名册重名按大小写不敏感判定，**重名直接拒绝**）。',
+    '边界：name 必填且必须是人格局名（trim 后非空，≤ 24 码点；不含模型/CLI 名、能力评价/占位词、版本号或型号缩写；与现有名册重名按大小写不敏感判定，**重名直接拒绝**）。',
     'archetype 缺省 claude-code（= 绑定的 CLI agent 种类，也就是名册里的 agent_kind）；skin_id 缺省 default；',
     'persona 缺省套 core 的默认人设模板（≤ 2000 码点，MCP 侧自设）。初始等级恒为 1、经验恒为 0（core 建档口径）。',
     'model 选填（角色级模型绑定，≤ 120 码点、单行、trim 后非空；缺省 = 不绑定，用该 CLI 的默认模型）。',
     '模型标识会**原样**交给角色绑定的 CLI：哪些 agent 种类支持指定模型以 MODEL_FLAG_KINDS 为准（claude-code / kimi / codex / minimax / opencode / openclaw）；其余种类照常执行，但会话里记一条「模型绑定未生效」；',
     'core **不校验模型是否存在** —— 写错的模型名要等绑定 CLI 在运行期自己报，这里不替它猜、不替它查。',
     '建档即上场：角色落库的同时在战场上多一个单位（unit_id 一并回给你），可直接拿去指派。',
-    '错误：invalid_arguments（名字缺失 / 超长 / 重名 / 人设超长 / 原型或皮肤取值非法 / 名册已满 / model 空白、含换行或超长）/ internal_error。',
+    '错误：invalid_arguments（名字缺失 / 超长 / 非人格名 / 重名 / 人设超长 / 原型或皮肤取值非法 / 名册已满 / model 空白、含换行或超长）/ internal_error。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -126,7 +149,7 @@ export const characterCreateTool: ToolSpec = {
         type: 'string',
         minLength: 1,
         maxLength: MAX_CHARACTER_NAME_LEN,
-        description: `角色名（必填）。trim 后非空、≤ ${MAX_CHARACTER_NAME_LEN} 码点；与现有名册重名（大小写不敏感）会被拒绝。`,
+        description: `角色人格局名（必填）。trim 后非空、≤ ${MAX_CHARACTER_NAME_LEN} 码点；不含模型/CLI 名、能力评价/占位词、版本号或型号缩写；与现有名册重名（大小写不敏感）会被拒绝。`,
       },
       archetype: {
         type: 'string',
@@ -161,12 +184,7 @@ export const characterCreateTool: ToolSpec = {
   readOnly: false,
   handler: (args, host) => {
     // —— 入参（形状与范围；业务合法性留给 core）——
-    const name = requireString(args, 'name');
-    if (countCodePoints(name) > MAX_CHARACTER_NAME_LEN) {
-      throw new McpToolError('invalid_arguments', `name 超过 ${MAX_CHARACTER_NAME_LEN} 码点上限`, {
-        hint: '把角色名写短一点（人名级别的短名即可）',
-      });
-    }
+    const name = resolvePersonaName(args.name);
     const archetype = optionalEnum(args, 'archetype', ARCHETYPES) ?? DEFAULT_ARCHETYPE;
     const skinId = optionalEnum(args, 'skin_id', SKIN_IDS) ?? DEFAULT_SKIN_ID;
     const persona = optionalString(args, 'persona');
@@ -397,7 +415,7 @@ export const characterDeleteTool: ToolSpec = {
  *   1. 绕过 core 总线直接写状态 —— 改档只发 HudCommand.character.{name,persona,contextEnabled}.update；
  *      落库、名册投影、战场单位名同步全由 core 的 character manager 裁决
  *      （core/character/manager.ts 的 updateName / updatePersona / updateContextEnabled）；
- *   2. 自己写一套"名字合法性"规则 —— 形状裁决复用 core 的 resolveCharacterName 口径（≤ 24 码点），
+ *   2. 自己写一套"名字合法性"规则 —— 形状与人格名裁决复用 core 的 resolveCharacterName，
  *      重名判定复用 core 的 hasDuplicateCharacterName（豁免自己）；权威裁决仍在 core；
  *   3. 放行受保护字段（皮肤 / 绑定 CLI / 等级 / 经验 / 形象）—— 它们各有各的裁决面，
  *      开放等于让外部 agent 绕过成长曲线与形象解锁门槛，一律拒绝并说清原因；
@@ -452,7 +470,7 @@ export const characterEditTool: ToolSpec = {
     '何时不用：只想看现有名册 —— 用 stratix_registry；只想看战场忙闲 —— 用 stratix_world_snapshot；',
     '角色还不存在 —— 先用 stratix_character_create 建档；要删角色 —— 用 stratix_character_delete（删档不是改档）。',
     '边界：character_id 必填；name / persona / context_enabled / model 至少给一个（都给就是一次改多项）。',
-    'name：trim 后非空、≤ 24 码点；与**其它**角色重名（大小写不敏感）直接拒绝；与自己当前名字相同 → 幂等成功、不写库不广播（只改大小写算真改名）；战场单位名同步刷新。',
+    'name：与建档同一套人格名规则（trim 后非空、≤ 24 码点，不含模型/CLI 名、能力评价/占位词、版本号或型号缩写）；与**其它**角色重名（大小写不敏感）直接拒绝；与自己当前名字相同 → 幂等成功、不写库不广播（只改大小写算真改名）；战场单位名同步刷新。',
     'persona：整份替换（不是追加）；trim 后非空、≤ 2000 码点（MCP 侧上限，与建档同一口径）；与现有人设相同 → 幂等成功。',
     'context_enabled：true = 对话 / 任务首发附带战场现状块，false = 不带；与当前值相同 → 幂等成功。',
     'model：角色级模型绑定（≤ 120 码点、单行、trim 后非空）；传 null = 解绑（回到该 CLI 的默认模型）；不传 = 不改这一项；与现值相同 → 幂等成功。',
@@ -474,7 +492,7 @@ export const characterEditTool: ToolSpec = {
       name: {
         type: 'string',
         maxLength: MAX_CHARACTER_NAME_LEN,
-        description: `新名字（选填）。trim 后非空、≤ ${MAX_CHARACTER_NAME_LEN} 码点；与**其它**角色重名（大小写不敏感）会被拒绝；与自己当前名字相同 → 幂等成功、不写库。`,
+        description: `新人格局名（选填），与建档同一套规则。trim 后非空、≤ ${MAX_CHARACTER_NAME_LEN} 码点；不含模型/CLI 名、能力评价/占位词、版本号或型号缩写；与**其它**角色重名（大小写不敏感）会被拒绝；与自己当前名字相同 → 幂等成功、不写库。`,
       },
       persona: {
         type: 'string',
@@ -735,20 +753,10 @@ function resolveEditableModel(raw: string | null): string | null {
 
 /**
  * 新名字的形状与重名快筛（口径与界面角色编辑中心一致；core 侧仍是权威裁决）。
- * why 豁免自己：改大小写（Neo → NEO）是合法改名，core 侧也按"真改名"写库。
+ * why 豁免自己：合法名字只改大小写（Trinity → TRINITY）也是真改名，core 侧同样写库。
  */
 function resolveEditableName(raw: string, state: WorldState, characterId: string): string {
-  const name = raw.trim();
-  if (name.length === 0) {
-    throw new McpToolError('invalid_arguments', 'name 不能为空', {
-      hint: '给一个新名字（不能是空串）',
-    });
-  }
-  if (countCodePoints(name) > MAX_CHARACTER_NAME_LEN) {
-    throw new McpToolError('invalid_arguments', `name 超过 ${MAX_CHARACTER_NAME_LEN} 码点上限`, {
-      hint: '把角色名写短一点（人名级别的短名即可）',
-    });
-  }
+  const name = resolvePersonaName(raw);
   if (hasDuplicateCharacterName(state.characters, name, characterId)) {
     throw new McpToolError('invalid_arguments', `名册里已有同名角色「${name}」`, {
       hint: '换一个名字（重名按大小写不敏感判定；与自己同名不算），或用 stratix_registry 看现有名册',

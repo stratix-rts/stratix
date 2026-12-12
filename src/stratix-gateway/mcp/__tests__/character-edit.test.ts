@@ -12,7 +12,7 @@
 import { emitCommand } from '../../../core/bus';
 import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
-import type { WorldState } from '../../../core/types';
+import type { CharacterTask, WorldState } from '../../../core/types';
 import { createCoreMcpHost, type CoreMcpHostOptions } from '../context';
 import { McpToolError } from '../envelope';
 import { buildToolRegistry } from '../registry';
@@ -119,6 +119,43 @@ describe('stratix_character_edit', () => {
     expect(state.units[0]?.name).toBe('Neo改');
   });
 
+  it('只改 name：character_id 不变，旧 id 的在档任务经 findCharacterRecord 仍解析到改名后的档案', async () => {
+    const host = makeHost({
+      resolveCharacter: (characterId) =>
+        store.getState().characters.find((character) => character.id === characterId),
+    });
+    const created = await createCharacter(host, '旧名');
+    const historicalTask: CharacterTask = {
+      id: 'task_before_rename',
+      characterId: created.character_id,
+      prompt: '改名前已经在档的任务',
+      status: 'completed',
+      createdAt: 1,
+      startedAt: 2,
+      endedAt: 3,
+      output: '历史结果',
+    };
+    store.setState((state) => ({ ...state, tasks: [historicalTask] }));
+
+    const result = await characterEditTool.handler(
+      { character_id: created.character_id, name: '绘岚' },
+      host
+    );
+    const envelope = result.structuredContent as { ok: boolean; data: EditData };
+    expect(envelope.ok).toBe(true);
+    expect(envelope.data.character_id).toBe(created.character_id);
+    expect(envelope.data.changed).toEqual(['name']);
+
+    const persistedTask = host.getWorldState().tasks?.find((task) => task.id === historicalTask.id);
+    expect(persistedTask?.characterId).toBe(created.character_id);
+    expect(host.findCharacterRecord?.(persistedTask?.characterId ?? '')).toMatchObject({
+      id: created.character_id,
+      name: '绘岚',
+    });
+    expect(host.getWorldState().characters[0]?.id).toBe(created.character_id);
+    expect(host.getWorldState().units[0]?.id).toBe(created.unit_id);
+  });
+
   it('只改人设：名字与其它字段不动', async () => {
     const host = makeHost();
     const created = await createCharacter(host, '只改人设');
@@ -154,15 +191,15 @@ describe('stratix_character_edit', () => {
 
   it('只改大小写算真改名（不是幂等 no-op）', async () => {
     const host = makeHost();
-    const created = await createCharacter(host, 'Neo');
+    const created = await createCharacter(host, 'Trinity');
 
     const result = await characterEditTool.handler(
-      { character_id: created.character_id, name: 'NEO' },
+      { character_id: created.character_id, name: 'TRINITY' },
       host
     );
     const envelope = result.structuredContent as { ok: boolean; data: EditData };
     expect(envelope.data.changed).toEqual(['name']);
-    expect(host.getWorldState().characters[0]?.name).toBe('NEO');
+    expect(host.getWorldState().characters[0]?.name).toBe('TRINITY');
   });
 
   it('character_id 缺失 → invalid_arguments', async () => {
@@ -243,6 +280,25 @@ describe('stratix_character_edit', () => {
       persona: '',
     });
     expect(personaError.code).toBe('invalid_arguments');
+  });
+
+  it.each([
+    ['小KiMi', 'model-or-cli-name'],
+    ['最强助手', 'capability-or-placeholder'],
+    ['绘岚v2', 'model-pattern'],
+    ['NEO', 'model-pattern'],
+  ])('改名为非法人格名 %s → 与建档同一 details.reason，档案不变', async (name, reason) => {
+    const host = makeHost();
+    const created = await createCharacter(host, '原名');
+    const before = host.getWorldState();
+
+    const error = await expectToolError(host, { character_id: created.character_id, name });
+
+    expect(error.code).toBe('invalid_arguments');
+    expect(error.details).toEqual({ reason });
+    expect(error.hint).toContain('名字应是人格局名，不含型号/评价');
+    expect(host.getWorldState()).toBe(before);
+    expect(host.getWorldState().characters[0]?.name).toBe('原名');
   });
 
   it('改不存在的角色 → unknown_character', async () => {

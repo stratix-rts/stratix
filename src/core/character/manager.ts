@@ -22,7 +22,7 @@
  *     故仍只作为 manager 的程序化入口暴露给 world/agent-link 的回报链路使用。
  *
  * @since v3.35（task_059）改名写入面：`character.name.update` 接线到 manager.updateName ——
- *   形状裁决在 profile.ts 的 resolveCharacterName（与建档同一份真相），重名（除自己）判在本文件，
+ *   形状与人格名裁决在 name.ts，经 profile.ts 的 resolveCharacterName 复用（与建档同一份真相），重名（除自己）判在本文件，
  *   落库时同步刷新战场单位 name（与 updateAppearance 同构，一次 setState 两侧不漂移）。
  *
  * @since task_254_01 角色级模型绑定（契约与读写面）：`character.create` 接受可选 model，
@@ -52,6 +52,7 @@ import {
 
 import { findCharacterDeleteBlock, type CharacterDeleteBlockReason } from './delete-guard';
 import { grantExperience as applyExperience, type GrowthErrorCode } from './growth';
+import type { CharacterNameErrorCode } from './name';
 import { updatePersona as applyPersona, type PersonaErrorCode } from './persona';
 import {
   createAgentProfile,
@@ -180,7 +181,7 @@ export type CharacterContextToggleResult =
 /**
  * 改名被拒的机器可读原因（@since v3.35，task_059）。
  * - not-found：状态里没有这个角色；
- * - empty-name / name-too-long：名字形状非法（profile.ts 的 resolveCharacterName 口径，与建档同一份）；
+ * - CharacterNameErrorCode：名字形状或人格名规则非法（name.ts，与建档同一份）；
  * - duplicate-name：与**其它**角色重名（大小写不敏感；与自己当前名字相同不算，见 updateName）。
  */
 export type CharacterNameResult =
@@ -192,7 +193,7 @@ export type CharacterNameResult =
     }
   | {
       readonly ok: false;
-      readonly code: 'not-found' | 'empty-name' | 'name-too-long' | 'duplicate-name';
+      readonly code: 'not-found' | CharacterNameErrorCode | 'duplicate-name';
       readonly characterId: string;
     };
 
@@ -230,7 +231,7 @@ export interface CharacterManager {
   readonly store: CoreStore;
   /**
    * 新建角色档案（对应 HudCommand 'character.create'，@since v3.7）。
-   * 合法性裁决在 profile.ts（纯函数）：名字 trim 非空且 ≤24 码点、agentKind 在词表内、
+   * 合法性裁决在 profile.ts / name.ts（纯函数）：名字满足形状与人格名规则、agentKind 在词表内、
    * skinId 非空、persona 走 persona.ts 既有校验（空 → 默认模板）。
    * 状态相关的两件事判在本文件：**同名冲突**（大小写不敏感）与**条数上限**。
    * 成功 → 角色进 WorldState.characters，**且**同一次写入里投影出它的战场单位
@@ -274,7 +275,7 @@ export interface CharacterManager {
   updateContextEnabled(characterId: string, enabled: boolean): CharacterContextToggleResult;
   /**
    * 改角色名（@since v3.35，task_059，对应 HudCommand 'character.name.update'）。
-   * 名字形状合法性在 profile.ts 的 resolveCharacterName（与建档同一份真相）；重名（除自己）判在
+   * 名字形状与人格名合法性在 name.ts，经 profile.ts 的 resolveCharacterName 复用（与建档同一份真相）；重名（除自己）判在
    * 本文件（要看状态，与建档的 duplicate-name 同一口径，error 级 Notice）；写入时在**同一次
    * setState** 里同步刷新该角色战场单位的 name 投影（单位名是建档时的快照，不同步战场就还叫旧名）。
    * 与自己当前名字相同（trim / 大小写不敏感）→ 幂等成功，不写库不广播。
@@ -350,6 +351,10 @@ function createRejectionLabel(code: CharacterCreateRejectionCode, maxCharacters:
       return '角色名不能为空';
     case 'name-too-long':
       return '角色名过长';
+    case 'model-or-cli-name':
+    case 'capability-or-placeholder':
+    case 'model-pattern':
+      return '角色名应是人格局名，不含型号/评价';
     case 'unknown-agent-kind':
       return '不认识这个 agent 类型';
     case 'invalid-skin-id':
@@ -653,7 +658,7 @@ export function createCharacterManager(options: CharacterManagerOptions = {}): C
 
   /**
    * 改名（@since v3.35，task_059）—— 与 updatePersona 同一写入口径（一次 setState 内原子化）。
-   * 三层裁决各就各位：形状在 profile.resolveCharacterName（纯）；重名在 manager（要看状态，
+   * 三层裁决各就各位：形状与人格名在 name.ts / profile.resolveCharacterName（纯）；重名在 manager（要看状态，
    * 豁免自己）；落库在**同一次** setState 里同步刷新战场单位的 name（与 updateAppearance 同构：
    * 单位名是建档快照，只改 characters 不改 units 的话战场上继续叫旧名，两侧漂移）。
    */
@@ -682,8 +687,8 @@ export function createCharacterManager(options: CharacterManagerOptions = {}): C
       const existing = current.characters[index] as CharacterView;
       // 与自己当前名字**完全相同**（trim 后）→ 幂等成功，不写库不广播
       // （与 updatePersona 的「与原值一致」、updateAppearance 的「语义相等」同一约定）。
-      // 注意不是 isSameCharacterName：它是大小写不敏感的比较，会把「Neo → NEO」这种用户明确
-      // 要求的写法变更当没发生 —— 只改大小写也是改名，要写真写广播。
+      // 注意不是 isSameCharacterName：它是大小写不敏感的比较，会把「Trinity → TRINITY」这种
+      // 用户明确要求的合法写法变更当没发生 —— 只改大小写也是改名，要写真写广播。
       if (existing.name === next) {
         result = { ok: true, character: existing, name: existing.name };
         return current;

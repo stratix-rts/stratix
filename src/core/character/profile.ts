@@ -24,7 +24,6 @@ import {
   MAX_APPEARANCE_PARTS,
   MAX_APPEARANCE_VARIANT_LEN,
   MAX_CHARACTER_MODEL_LEN,
-  MAX_CHARACTER_NAME_LEN,
   MAX_EXTERNAL_SESSION_ID_LEN,
   MAX_SKIN_ID_LEN,
   isAppearancePartSelection,
@@ -37,6 +36,7 @@ import {
   type CharacterView,
 } from '../types';
 
+import { validateCharacterName, type CharacterNameErrorCode } from './name';
 import { normalizePersonaPrompt, type PersonaErrorCode } from './persona';
 
 /**
@@ -54,10 +54,8 @@ export const DEFAULT_PERSONA_TEMPLATE = [
 
 /** 建档被拒的机器可读原因。manager 据此决定 Notice 文案，不解析字符串。 */
 export type ProfileErrorCode =
-  /** 名字 trim 后为空（或不是字符串）。 */
-  | 'empty-name'
-  /** 名字超过 MAX_CHARACTER_NAME_LEN 码点。 */
-  | 'name-too-long'
+  /** 名字合法性（形状与人格名规则）由 name.ts 统一裁决。 */
+  | CharacterNameErrorCode
   /** agentKind 不在词表内（内置五家 AGENT_KINDS 或 `custom:<id>` 形态之外，见 task_056）。 */
   | 'unknown-agent-kind'
   /** skinId 不是非空字符串，或超长。 */
@@ -122,7 +120,7 @@ function isAgentKind(value: unknown): value is AgentKind {
 /**
  * 构造一份 agent 档案（纯函数、可穷举测试）。
  * 语义五条：
- *   1. 名字：trim 后非空、≤ MAX_CHARACTER_NAME_LEN 码点；存档用 trim 后的版本；
+ *   1. 名字：通过 name.ts 的形状与人格名校验；存档用 trim 后的版本；
  *   2. agentKind：内置五家词表（AGENT_KINDS）或形状合法的自定义段（`custom:<id>`，task_056）；
  *   3. skinId：trim 后的非空资源键（core 不解析资源是否存在 —— 那是渲染侧的事）；
  *   4. persona：缺省 / null / 空串 / 纯空白 → 套 DEFAULT_PERSONA_TEMPLATE；
@@ -135,19 +133,14 @@ function isAgentKind(value: unknown): value is AgentKind {
  * 被拒一律返回错误码，**不抛异常**（命令总线是同步的）。
  */
 /**
- * 名字合法性裁决（@since v3.35，task_059）：trim 后非空、≤ MAX_CHARACTER_NAME_LEN 码点。
- * why 单独抽出来：建档（createAgentProfile）与改名（manager.updateName）必须共用同一份
- *   「什么算合法名字」真相 —— 两处各判一次必然漂移（一边 24 字放行、一边拒发，
- *   用户看到的现象就是「建档成功但改名失败」）。与 persona.ts 的 normalizePersonaPrompt 同一思路。
+ * 名字合法性裁决（@since v3.35，task_059）：形状与人格名规则统一交给 name.ts。
+ * 保留既有 { name } / { error } 返回形状，避免 manager 与既有调用方出现第二套分支口径。
  */
 export function resolveCharacterName(
   raw: unknown
-): { name: string } | { error: 'empty-name' | 'name-too-long' } {
-  if (typeof raw !== 'string') return { error: 'empty-name' };
-  const name = raw.trim();
-  if (name.length === 0) return { error: 'empty-name' };
-  if (codePointLength(name) > MAX_CHARACTER_NAME_LEN) return { error: 'name-too-long' };
-  return { name };
+): { name: string } | { error: CharacterNameErrorCode } {
+  const result = validateCharacterName(raw);
+  return result.ok ? { name: result.name } : { error: result.code };
 }
 
 /**
@@ -379,7 +372,7 @@ export function isSameCharacterAppearance(a: CharacterAppearance, b: CharacterAp
 /**
  * 状态里是否已有同名角色（manager 的重复判定用，纯函数便于单测）。
  * @since v3.35（task_059）excludeCharacterId：改名时**豁免自己** —— 改成与当前名字
- *   大小写不同的写法（Neo → NEO）不是重复，是合法改名；建档路径不传（新角色没有「自己」）。
+ *   合法名字只改大小写（Trinity → TRINITY）不是重复，是真改名；建档路径不传（新角色没有「自己」）。
  */
 export function hasDuplicateCharacterName(
   characters: readonly CharacterView[],
