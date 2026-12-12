@@ -373,7 +373,11 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
         violations: deliveryAudit.writeScope.violations,
         auditPath: deliveryAudit.auditPath,
       } : null,
-      g2: deliveryAudit ? projectDeliveryAudit(deliveryAudit) : null,
+      // reviewDelivery 先于 settle：若 settle 落下 WIP，g2.headCommit 指向这份 diff 的最终落盘提交。
+      g2: deliveryAudit ? {
+        ...projectDeliveryAudit(deliveryAudit),
+        headCommit: workspace.wipCommit ?? deliveryAudit.headCommit,
+      } : null,
       // 验尸门禁（@since task_279）：与 g2 同形；没跑 / 没有审计文件 ⇒ null。
       //   **恒有**这个键（批量视图也带）：task_267 契约要求列表与单条除 goalPrompt 外逐字段一致。
       postMortem: postMortemAudit ? projectDeliveryAudit(postMortemAudit) : null,
