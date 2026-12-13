@@ -40,6 +40,8 @@ import {
   MAX_SESSION_AUTHOR_LEN,
   MAX_SESSION_COMPRESS_KEY_EVENTS,
   MAX_SESSION_COMPRESS_SUMMARY_LEN,
+  MAX_SESSION_EVIDENCE_DETAIL_LEN,
+  MAX_SESSION_FAILED_REASON_LEN,
   MAX_SESSION_OUTPUT_TAIL_LEN,
   MAX_SESSION_PARTICIPANTS,
   MAX_SESSION_REFERENCE_ID_LEN,
@@ -48,6 +50,8 @@ import {
   MAX_SESSION_TASK_SUMMARY_LEN,
   MAX_SESSION_TEXT_LEN,
   MAX_SESSION_TITLE_LEN,
+  SESSION_RATE_LIMIT_EVIDENCE_REASON_MARKER,
+  SESSION_RATE_LIMIT_EVIDENCE_STEP_LABEL,
   type SessionEvent,
   type SessionEventDraft,
   type SessionKind,
@@ -279,17 +283,24 @@ export function normalizeSessionEventDraft(draft: SessionEventDraft): SessionEve
         },
         createdAt: draft.createdAt,
       };
-    case 'step':
+    case 'step': {
+      // 限流留证 step（@since task_1797157995870_15）：detail 是**结构化 JSON**（含 evidence）——
+      //   200 的口径会把 JSON 拦腰截断（真机事故：evidence 全丢）⇒ 这一类单独放行更长的上限。
+      //   其它 step 的 detail 口径**一字不改**（MAX_SESSION_TASK_SUMMARY_LEN）。
+      const detailMax = draft.payload.label === SESSION_RATE_LIMIT_EVIDENCE_STEP_LABEL
+        ? MAX_SESSION_EVIDENCE_DETAIL_LEN
+        : MAX_SESSION_TASK_SUMMARY_LEN;
       return {
         type: 'step',
         payload: {
           label: capText(draft.payload.label, MAX_SESSION_STEP_LABEL_LEN),
           ...(draft.payload.detail === undefined
             ? {}
-            : { detail: capText(draft.payload.detail, MAX_SESSION_TASK_SUMMARY_LEN) }),
+            : { detail: capText(draft.payload.detail, detailMax) }),
         },
         createdAt: draft.createdAt,
       };
+    }
     case 'output_tail': {
       // 尾部截断（保留结论）；调用方已标 truncated 时**或**上 —— 两侧任一知道被截过都要留痕。
       const capped = capTail(draft.payload.text, MAX_SESSION_OUTPUT_TAIL_LEN);
@@ -314,7 +325,17 @@ export function normalizeSessionEventDraft(draft: SessionEventDraft): SessionEve
     case 'failed':
       return {
         type: 'failed',
-        payload: { reason: capText(draft.payload.reason, MAX_SESSION_TASK_SUMMARY_LEN) },
+        payload: {
+          // 留证类失败原因（@since task_1797157995870_15）：带「上游原文：」行的原因必须带得下
+          //   那一整行（上游摘录 ≤ 500 字符）—— 200 的口径会把它截断（真机事故：只剩半句）。
+          //   不带留证行的失败原因仍走 MAX_SESSION_TASK_SUMMARY_LEN（口径不变）。
+          reason: capText(
+            draft.payload.reason,
+            draft.payload.reason.includes(SESSION_RATE_LIMIT_EVIDENCE_REASON_MARKER)
+              ? MAX_SESSION_FAILED_REASON_LEN
+              : MAX_SESSION_TASK_SUMMARY_LEN,
+          ),
+        },
         createdAt: draft.createdAt,
       };
     // ---- 压缩摘要（@since v3.48，task_106 / v3.2b-B7）----
