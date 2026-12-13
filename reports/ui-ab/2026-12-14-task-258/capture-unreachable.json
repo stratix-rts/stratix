@@ -1,0 +1,91 @@
+{
+  "capturedAt": "2026-12-13T23:10:41.083Z",
+  "side": "unreachable",
+  "base": "http://127.0.0.1:7794",
+  "unreachable": {
+    "index": 0,
+    "stepId": "command",
+    "title": "先试试命令行",
+    "count": "1/3",
+    "viewport": {
+      "vw": 640,
+      "vh": 900,
+      "scrollY": 0,
+      "docHeight": 900
+    },
+    "target": {
+      "x": 13,
+      "y": 1569.86,
+      "w": 614,
+      "h": 87.39,
+      "right": 627,
+      "bottom": 1657.25,
+      "display": "block",
+      "inViewport": false,
+      "fullyInViewport": false
+    },
+    "rects": {
+      "veil-t": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "right": 0,
+        "bottom": 0,
+        "display": "none"
+      },
+      "veil-b": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "right": 0,
+        "bottom": 0,
+        "display": "none"
+      },
+      "veil-l": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "right": 0,
+        "bottom": 0,
+        "display": "none"
+      },
+      "veil-r": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "right": 0,
+        "bottom": 0,
+        "display": "none"
+      },
+      "ring": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "right": 0,
+        "bottom": 0,
+        "display": "none"
+      },
+      "bubble": {
+        "x": 160,
+        "y": 381.61,
+        "w": 320,
+        "h": 136.78,
+        "right": 480,
+        "bottom": 518.39,
+        "display": "block"
+      }
+    },
+    "bubbleTransform": "translate(-50%, -50%)",
+    "veilArea": {
+      "coveredPx": 0,
+      "viewportPx": 576000,
+      "ratio": 0
+    }
+  },
+  "pageErrors": []
+}

@@ -1,0 +1,677 @@
+{
+  "capturedAt": "2026-12-13T23:09:30.389Z",
+  "side": "after",
+  "base": "http://127.0.0.1:7794",
+  "lenses": {
+    "narrow-640x900": {
+      "steps": [
+        {
+          "index": 0,
+          "stepId": "command",
+          "title": "先试试命令行",
+          "count": "1/3",
+          "viewport": {
+            "vw": 640,
+            "vh": 900,
+            "scrollY": 0,
+            "docHeight": 900
+          },
+          "target": {
+            "x": 13,
+            "y": 799.86,
+            "w": 614,
+            "h": 87.39,
+            "right": 627,
+            "bottom": 887.25,
+            "display": "block",
+            "opacity": "1",
+            "inViewport": true,
+            "fullyInViewport": true,
+            "tag": "div",
+            "hiddenAttr": false,
+            "computedDisplay": "block",
+            "computedVisibility": "visible"
+          },
+          "rects": {
+            "veil-t": {
+              "x": 0,
+              "y": 0,
+              "w": 640,
+              "h": 795.86,
+              "right": 640,
+              "bottom": 795.86,
+              "display": "block",
+              "opacity": "1"
+            },
+            "veil-b": {
+              "x": 0,
+              "y": 891.25,
+              "w": 640,
+              "h": 8.75,
+              "right": 640,
+              "bottom": 900,
+              "display": "block",
+              "opacity": "1"
+            },
+            "veil-l": {
+              "x": 0,
+              "y": 795.86,
+              "w": 9,
+              "h": 95.39,
+              "right": 9,
+              "bottom": 891.25,
+              "display": "block",
+              "opacity": "1"
+            },
+            "veil-r": {
+              "x": 631,
+              "y": 795.86,
+              "w": 9,
+              "h": 95.39,
+              "right": 640,
+              "bottom": 891.25,
+              "display": "block",
+              "opacity": "1"
+            },
+            "ring": {
+              "x": 9,
+              "y": 795.86,
+              "w": 622,
+              "h": 95.39,
+              "right": 631,
+              "bottom": 891.25,
+              "display": "block",
+              "opacity": "1"
+            },
+            "bubble": {
+              "x": 13,
+              "y": 650.86,
+              "w": 320,
+              "h": 136.78,
+              "right": 333,
+              "bottom": 787.64,
+              "display": "block",
+              "opacity": "1"
+            }
+          },
+          "bubbleClip": {
+            "clientWidth": 318,
+            "scrollWidth": 318,
+            "clientHeight": 135,
+            "scrollHeight": 135,
+            "textClientWidth": 294,
+            "textScrollWidth": 294,
+            "textRect": {
+              "x": 26,
+              "y": 687.86,
+              "w": 294,
+              "h": 44.78
+            }
+          },
+          "veilArea": {
+            "coveredPx": 516667.03,
+            "viewportPx": 576000,
+            "ratio": 0.9
+          },
+          "screenshot": "after-narrow-640x900-step1.png"
+        },
+        {
+          "index": 1,
+          "stepId": "character",
+          "title": "建一个角色",
+          "count": "2/3",
+          "viewport": {
+            "vw": 640,
+            "vh": 900,
+            "scrollY": 0,
+            "docHeight": 900
+          },
+          "target": {
+            "x": 584.2,
+            "y": 5.5,
+            "w": 39.8,
+            "h": 23.8,
+            "right": 624,
+            "bottom": 29.3,
+            "display": "block",
+            "opacity": "1",
+            "inViewport": true,
+            "fullyInViewport": true,
+            "tag": "strat-button",
+            "hiddenAttr": false,
+            "computedDisplay": "block",
+            "computedVisibility": "visible"
+          },
+          "rects": {
+            "veil-t": {
+              "x": 0,
+              "y": 0,
+              "w": 640,
+              "h": 1.5,
+              "right": 640,
+              "bottom": 1.5,
+              "display": "block",
+              "opacity": "1"
+            },
+            "veil-b": {
+              "x": 0,
+              "y": 33.3,
+              "w": 640,
+              "h": 866.7,
+              "right": 640,
+              "bottom": 900,
+              "display": "block",
+              "opacity": "1"
+            },
+            "veil-l": {
+              "x": 0,
+              "y": 1.5,
+              "w": 580.2,
+              "h": 31.8,
+              "right": 580.2,
+              "bottom": 33.3,
+              "display": "block",
+              "opacity": "1"
+            },
+            "veil-r": {
+              "x": 628,
+              "y": 1.5,
+              "w": 12,
+              "h": 31.8,
+              "right": 640,
+              "bottom": 33.3,
+              "display": "block",
+              "opacity": "1"
+            },
+            "ring": {
+              "x": 580.2,
+              "y": 1.5,
+              "w": 47.8,
+              "h": 31.8,
+              "right": 628,
+              "bottom": 33.3,
+              "display": "block",
+              "opacity": "1"
+            },
+            "bubble": {
+              "x": 308,
+              "y": 41.3,
+              "w": 320,
+              "h": 136.78,
+              "right": 628,
+              "bottom": 178.08,
+              "display": "block",
+              "opacity": "1"
+            }
+          },
+          "bubbleClip": {
+            "clientWidth": 318,
+            "scrollWidth": 318,
+            "clientHeight": 135,
+            "scrollHeight": 135,
+            "textClientWidth": 294,
+            "textScrollWidth": 294,
+            "textRect": {
+              "x": 321,
+              "y": 78.3,
+              "w": 294,
+              "h": 44.78
+            }
+          },
+          "veilArea": {
+            "coveredPx": 574480.21,
+            "viewportPx": 576000,
+            "ratio": 1
+          },
+          "screenshot": "after-narrow-640x900-step2.png"
+        },
+        {
+          "index": 2,
+          "stepId": "situation",
+          "title": "看战场态势",
+          "count": "3/3",
+          "viewport": {
+            "vw": 640,
+            "vh": 900,
+            "scrollY": 0,
+            "docHeight": 900
+          },
+          "target": {
+            "x": 422,
+            "y": 742,
+            "w": 202,
+            "h": 142,
+            "right": 624,
+            "bottom": 884,
+            "display": "block",
+            "opacity": "1",
+            "inViewport": true,
+            "fullyInViewport": true,
+            "tag": "strat-minimap",
+            "hiddenAttr": false,
+            "computedDisplay": "block",
+            "computedVisibility": "visible"
+          },
+          "rects": {
+            "veil-t": {
+              "x": 0,
+              "y": 0,
+              "w": 640,
+              "h": 738,
+              "right": 640,
+              "bottom": 738,
+              "display": "block",
+              "opacity": "1"
+            },
+            "veil-b": {
+              "x": 0,
+              "y": 888,
+              "w": 640,
+              "h": 12,
+              "right": 640,
+              "bottom": 900,
+              "display": "block",
+              "opacity": "1"
+            },
+            "veil-l": {
+              "x": 0,
+              "y": 738,
+              "w": 418,
+              "h": 150,
+              "right": 418,
+              "bottom": 888,
+              "display": "block",
+              "opacity": "1"
+            },
+            "veil-r": {
+              "x": 628,
+              "y": 738,
+              "w": 12,
+              "h": 150,
+              "right": 640,
+              "bottom": 888,
+              "display": "block",
+              "opacity": "1"
+            },
+            "ring": {
+              "x": 418,
+              "y": 738,
+              "w": 210,
+              "h": 150,
+              "right": 628,
+              "bottom": 888,
+              "display": "block",
+              "opacity": "1"
+            },
+            "bubble": {
+              "x": 308,
+              "y": 593,
+              "w": 320,
+              "h": 136.78,
+              "right": 628,
+              "bottom": 729.78,
+              "display": "block",
+              "opacity": "1"
+            }
+          },
+          "bubbleClip": {
+            "clientWidth": 318,
+            "scrollWidth": 318,
+            "clientHeight": 135,
+            "scrollHeight": 135,
+            "textClientWidth": 294,
+            "textScrollWidth": 294,
+            "textRect": {
+              "x": 321,
+              "y": 630,
+              "w": 294,
+              "h": 44.78
+            }
+          },
+          "veilArea": {
+            "coveredPx": 544500,
+            "viewportPx": 576000,
+            "ratio": 0.95
+          },
+          "screenshot": "after-narrow-640x900-step3.png"
+        }
+      ],
+      "pageErrors": []
+    },
+    "wide-1440x900": {
+      "steps": [
+        {
+          "index": 0,
+          "stepId": "command",
+          "title": "先试试命令行",
+          "count": "1/3",
+          "viewport": {
+            "vw": 1440,
+            "vh": 900,
+            "scrollY": 0,
+            "docHeight": 900
+          },
+          "target": {
+            "x": 323.8,
+            "y": 807.61,
+            "w": 792.39,
+            "h": 87.39,
+            "right": 1116.2,
+            "bottom": 895,
+            "display": "block",
+            "opacity": "1",
+            "inViewport": true,
+            "fullyInViewport": true,
+            "tag": "div",
+            "hiddenAttr": false,
+            "computedDisplay": "block",
+            "computedVisibility": "visible"
+          },
+          "rects": {
+            "veil-t": {
+              "x": 0,
+              "y": 0,
+              "w": 1440,
+              "h": 803.61,
+              "right": 1440,
+              "bottom": 803.61,
+              "display": "block",
+              "opacity": "1"
+            },
+            "veil-b": {
+              "x": 0,
+              "y": 899,
+              "w": 1440,
+              "h": 1,
+              "right": 1440,
+              "bottom": 900,
+              "display": "block",
+              "opacity": "1"
+            },
+            "veil-l": {
+              "x": 0,
+              "y": 803.61,
+              "w": 319.8,
+              "h": 95.39,
+              "right": 319.8,
+              "bottom": 899,
+              "display": "block",
+              "opacity": "1"
+            },
+            "veil-r": {
+              "x": 1120.19,
+              "y": 803.61,
+              "w": 319.8,
+              "h": 95.39,
+              "right": 1439.98,
+              "bottom": 899,
+              "display": "block",
+              "opacity": "1"
+            },
+            "ring": {
+              "x": 319.8,
+              "y": 803.61,
+              "w": 800.39,
+              "h": 95.39,
+              "right": 1120.19,
+              "bottom": 899,
+              "display": "block",
+              "opacity": "1"
+            },
+            "bubble": {
+              "x": 323.8,
+              "y": 658.61,
+              "w": 320,
+              "h": 136.78,
+              "right": 643.8,
+              "bottom": 795.39,
+              "display": "block",
+              "opacity": "1"
+            }
+          },
+          "bubbleClip": {
+            "clientWidth": 318,
+            "scrollWidth": 318,
+            "clientHeight": 135,
+            "scrollHeight": 135,
+            "textClientWidth": 294,
+            "textScrollWidth": 294,
+            "textRect": {
+              "x": 336.8,
+              "y": 695.61,
+              "w": 294,
+              "h": 44.78
+            }
+          },
+          "veilArea": {
+            "coveredPx": 1219648.75,
+            "viewportPx": 1296000,
+            "ratio": 0.94
+          },
+          "screenshot": "after-wide-1440x900-step1.png"
+        },
+        {
+          "index": 1,
+          "stepId": "character",
+          "title": "建一个角色",
+          "count": "2/3",
+          "viewport": {
+            "vw": 1440,
+            "vh": 900,
+            "scrollY": 0,
+            "docHeight": 900
+          },
+          "target": {
+            "x": 1384.2,
+            "y": 7.59,
+            "w": 39.8,
+            "h": 23.8,
+            "right": 1424,
+            "bottom": 31.39,
+            "display": "block",
+            "opacity": "1",
+            "inViewport": true,
+            "fullyInViewport": true,
+            "tag": "strat-button",
+            "hiddenAttr": false,
+            "computedDisplay": "block",
+            "computedVisibility": "visible"
+          },
+          "rects": {
+            "veil-t": {
+              "x": 0,
+              "y": 0,
+              "w": 1440,
+              "h": 3.59,
+              "right": 1440,
+              "bottom": 3.59,
+              "display": "block",
+              "opacity": "1"
+            },
+            "veil-b": {
+              "x": 0,
+              "y": 35.39,
+              "w": 1440,
+              "h": 864.61,
+              "right": 1440,
+              "bottom": 900,
+              "display": "block",
+              "opacity": "1"
+            },
+            "veil-l": {
+              "x": 0,
+              "y": 3.59,
+              "w": 1380.2,
+              "h": 31.8,
+              "right": 1380.2,
+              "bottom": 35.39,
+              "display": "block",
+              "opacity": "1"
+            },
+            "veil-r": {
+              "x": 1428,
+              "y": 3.59,
+              "w": 12,
+              "h": 31.8,
+              "right": 1440,
+              "bottom": 35.39,
+              "display": "block",
+              "opacity": "1"
+            },
+            "ring": {
+              "x": 1380.2,
+              "y": 3.59,
+              "w": 47.8,
+              "h": 31.8,
+              "right": 1428,
+              "bottom": 35.39,
+              "display": "block",
+              "opacity": "1"
+            },
+            "bubble": {
+              "x": 1108,
+              "y": 43.39,
+              "w": 320,
+              "h": 136.78,
+              "right": 1428,
+              "bottom": 180.17,
+              "display": "block",
+              "opacity": "1"
+            }
+          },
+          "bubbleClip": {
+            "clientWidth": 318,
+            "scrollWidth": 318,
+            "clientHeight": 135,
+            "scrollHeight": 135,
+            "textClientWidth": 294,
+            "textScrollWidth": 294,
+            "textRect": {
+              "x": 1121,
+              "y": 80.39,
+              "w": 294,
+              "h": 44.78
+            }
+          },
+          "veilArea": {
+            "coveredPx": 1294480.21,
+            "viewportPx": 1296000,
+            "ratio": 1
+          },
+          "screenshot": "after-wide-1440x900-step2.png"
+        },
+        {
+          "index": 2,
+          "stepId": "situation",
+          "title": "看战场态势",
+          "count": "3/3",
+          "viewport": {
+            "vw": 1440,
+            "vh": 900,
+            "scrollY": 0,
+            "docHeight": 900
+          },
+          "target": {
+            "x": 1222,
+            "y": 742,
+            "w": 202,
+            "h": 142,
+            "right": 1424,
+            "bottom": 884,
+            "display": "block",
+            "opacity": "1",
+            "inViewport": true,
+            "fullyInViewport": true,
+            "tag": "strat-minimap",
+            "hiddenAttr": false,
+            "computedDisplay": "block",
+            "computedVisibility": "visible"
+          },
+          "rects": {
+            "veil-t": {
+              "x": 0,
+              "y": 0,
+              "w": 1440,
+              "h": 738,
+              "right": 1440,
+              "bottom": 738,
+              "display": "block",
+              "opacity": "1"
+            },
+            "veil-b": {
+              "x": 0,
+              "y": 888,
+              "w": 1440,
+              "h": 12,
+              "right": 1440,
+              "bottom": 900,
+              "display": "block",
+              "opacity": "1"
+            },
+            "veil-l": {
+              "x": 0,
+              "y": 738,
+              "w": 1218,
+              "h": 150,
+              "right": 1218,
+              "bottom": 888,
+              "display": "block",
+              "opacity": "1"
+            },
+            "veil-r": {
+              "x": 1428,
+              "y": 738,
+              "w": 12,
+              "h": 150,
+              "right": 1440,
+              "bottom": 888,
+              "display": "block",
+              "opacity": "1"
+            },
+            "ring": {
+              "x": 1218,
+              "y": 738,
+              "w": 210,
+              "h": 150,
+              "right": 1428,
+              "bottom": 888,
+              "display": "block",
+              "opacity": "1"
+            },
+            "bubble": {
+              "x": 1108,
+              "y": 593,
+              "w": 320,
+              "h": 136.78,
+              "right": 1428,
+              "bottom": 729.78,
+              "display": "block",
+              "opacity": "1"
+            }
+          },
+          "bubbleClip": {
+            "clientWidth": 318,
+            "scrollWidth": 318,
+            "clientHeight": 135,
+            "scrollHeight": 135,
+            "textClientWidth": 294,
+            "textScrollWidth": 294,
+            "textRect": {
+              "x": 1121,
+              "y": 630,
+              "w": 294,
+              "h": 44.78
+            }
+          },
+          "veilArea": {
+            "coveredPx": 1264500,
+            "viewportPx": 1296000,
+            "ratio": 0.98
+          },
+          "screenshot": "after-wide-1440x900-step3.png"
+        }
+      ],
+      "pageErrors": []
+    }
+  }
+}
