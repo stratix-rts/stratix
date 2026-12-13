@@ -115,6 +115,8 @@ export interface TaskResultEnvelope<TEvaluation = unknown> {
   readonly driver: string | null;
   readonly status: TaskStatus;
   readonly failureCode: string | null;
+  /** 失败死因摘要；Node 结果投影恒带，手工信封夹具可缺省。 */
+  readonly reason?: string | null;
   readonly changedFileCount?: number;
   readonly allowEmptyDelivery?: boolean;
   /** 可信任务时间；Node 结果投影恒带，手工信封夹具可缺省。 */
@@ -166,6 +168,10 @@ export const ZERO_CHANGE_FAILURE_PREFIX = '零改动交付';
 export const TURN_ENDED_WITHOUT_DELIVERY_FAILURE_CODE = 'turn_ended_without_delivery';
 export const TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX = '回合提前结束';
 
+/** 开机对账确认任务无法续接或交还队列时的任务级失败分类码。 */
+export const RESTART_RECONCILED_FAILURE_CODE = 'reconciled_after_restart';
+export const RESTART_RECONCILED_FAILURE_PREFIX = '重启对账判死';
+
 /**
  * 失败任务 → 失败分类码（**分类码**，不是任务相位；相位词表不变）。
  *
@@ -185,6 +191,7 @@ export function taskFailureCode(record: {
   const prefixes: readonly [string, string][] = [
     [ZERO_CHANGE_FAILURE_PREFIX, ZERO_CHANGE_FAILURE_CODE],
     [TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX, TURN_ENDED_WITHOUT_DELIVERY_FAILURE_CODE],
+    [RESTART_RECONCILED_FAILURE_PREFIX, RESTART_RECONCILED_FAILURE_CODE],
     ['写范围越界', 'write_scope_violation'],
     ['交付验证失败', 'verification_failed'],
     ['交付证据不完整', 'delivery_evidence_incomplete'],

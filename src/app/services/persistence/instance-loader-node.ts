@@ -44,6 +44,8 @@ import { execFile } from 'child_process';
 import { existsSync } from 'fs';
 import path from 'path';
 
+import { RESTART_RECONCILED_FAILURE_PREFIX } from '@stratix/task-engine';
+
 import { MAX_CHARACTERS_PER_INSTANCE } from '../../../core/capacity';
 import { toCharacterUnit } from '../../../core/character';
 import type { EntitySnapshot } from '../../../core/store';
@@ -92,20 +94,13 @@ import {
 } from './task-record-dao';
 
 /**
- * service 消失后遗留 running 行的统一失败原因（沿用既有 failed 终态，不扩状态词表）。
- *
- * why 人话前缀即判据（@since task_1797093090600_11 · S1）：失败分类码由
- *   @stratix/task-engine 的 taskFailureCode 从 **output 开头的前缀** 映射 ⇒ 「重启中断：」
- *   这四个字就是「本次失败是网关重启打断、不是任务本身出错」的唯一判据，下游据此把
- *   「重启中断」与「其它失败」分流（S2 对账分流）。
- * why 前缀唯一且不与既有前缀表冲突：既有前缀（写范围越界 / 交付验证失败 / … / 已中断）没有一个
- *   与「重启中断」互为前缀；匹配锚定在串首（startsWith）⇒ 本串不会被判成 aborted 之类的既有码，
- *   也不会抢走别的前缀。
- * why 不新增相位词：restart_interrupted 是**失败分类码**（failureCode），任务相位仍是既有 failed。
- * why 前缀在头部：现场保存把现场位置**追加**在末尾（appendTaskArtifactNotice 只在尾部加行），
- *   ⇒ 头部前缀不被破坏 ⇒ 追加 notice 之后分类码仍是 restart_interrupted。
+ * service 消失后遗留 running 行的统一失败原因前缀（沿用既有 failed 终态，不扩状态词表）。
+ * 详细死因在对账时补上判定时刻与续接证据缺口；旧的「重启中断」记录仍按 restart_interrupted 读取。
  */
-export const ORPHAN_TASK_INTERRUPT_REASON = '重启中断：服务重启导致执行中断';
+export const ORPHAN_TASK_INTERRUPT_REASON = `${RESTART_RECONCILED_FAILURE_PREFIX}：服务重启后开机对账判定任务不可继续执行`;
+
+/** 已生成的续接标记只允许在这个窗口内交还，避免 queued 行跨多次重启无限等待。 */
+export const RESTART_RESUME_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -215,8 +210,8 @@ export function toSessionRecord(record: PersistedSessionRecord): SessionRecord {
  * 禁止事项：
  *   1. 调用 transport —— 对账只改库行与 task_meta；证据齐全也只转 queued，由既有泵续接
  *      （设计 B1 改写 task_164 的「绝不重新入队」，续接不是盲目重跑）；
- *   2. 发明新状态词 / 失败分类码 —— 只用 queued / failed，失败仍带 S1 的「重启中断：」前缀；
- *   3. 碰 queued / completed / failed / cancelled —— 只有 running 是孤儿；
+ *   2. 发明新相位词 —— 只用 queued / failed，判死统一带 reconciled_after_restart 人话前缀；
+ *   3. 碰 completed / failed / cancelled —— running 与 queued 分别由两个对账入口分流；
  *   4. 证据不齐仍重派 —— session、工作区或占用证据任一缺失都诚实 failed 并写明缺口；
  *   5. 跨副本改写 —— 每条行只在自己的副本里收尾（instance_id 原样保留）。
  *
@@ -333,6 +328,29 @@ function parseRestartResumeMarker(value: unknown): RestartResumeMarker | null {
     interruptedAt: marker.interruptedAt,
     ...(marker.workspaceLeaseRef ? { workspaceLeaseRef: marker.workspaceLeaseRef } : {}),
   };
+}
+
+function restartResumeEvidenceGaps(
+  db: SqliteDatabaseLike,
+  task: PersistedTaskRecord,
+  sessionId: string,
+  reconciledAt: number,
+  requireMatchingSession = false,
+): readonly string[] {
+  const raw = readTaskMeta(db, task.id)[RESTART_RESUME_TASK_META_KEY];
+  if (raw === undefined) return [];
+  const marker = parseRestartResumeMarker(raw);
+  if (!marker) return ['restartResume 标记无效'];
+  const gaps: string[] = [];
+  if (!sessionId) gaps.push('restartResume 会话缺');
+  else if (requireMatchingSession && marker.sessionId !== sessionId) gaps.push('restartResume 会话不一致');
+  if (marker.interruptedAt > reconciledAt) gaps.push('restartResume 标记时刻无效');
+  else if (reconciledAt - marker.interruptedAt > RESTART_RESUME_WINDOW_MS) gaps.push('超过续接窗口');
+  return gaps;
+}
+
+function reconciliationFailureReason(reconciledAt: number, gaps: readonly string[]): string {
+  return `${ORPHAN_TASK_INTERRUPT_REASON}；对账时刻=${new Date(reconciledAt).toISOString()}；死因=${gaps.join('；')}`;
 }
 
 export function toCharacterTaskWithRestartResume(
@@ -504,6 +522,7 @@ export async function reconcileOrphanedTasks(
       : { leaseRef: null, missing: [] };
     const missing = [
       ...(sessionId ? [] : ['session 缺']),
+      ...restartResumeEvidenceGaps(db, task, sessionId, interruptedAt),
       ...workspace.missing,
     ];
     const handoffMissing = missing.length === 0 && !options.onTaskRequeued;
@@ -512,7 +531,7 @@ export async function reconcileOrphanedTasks(
       const record: PersistedTaskRecord = {
         ...task,
         status: 'failed',
-        output: ORPHAN_TASK_INTERRUPT_REASON,
+        output: reconciliationFailureReason(interruptedAt, gaps),
         endedAt: interruptedAt,
       };
       persistFailed(record, gaps);
@@ -598,12 +617,12 @@ export async function reconcileOrphanedTasks(
 /**
  * 排队任务的孤儿判据：**角色已不存在**（任务永远不会被派发 ⇒ 永远排不完）。
  */
-export const ORPHAN_QUEUED_NO_CHARACTER_REASON = '排队任务对账：角色已不存在，任务未派发即作废';
+export const ORPHAN_QUEUED_NO_CHARACTER_REASON = `${RESTART_RECONCILED_FAILURE_PREFIX}：角色已不存在，任务未派发即作废`;
 
 /**
  * 排队任务的孤儿判据：**所属副本已不存在**（副本没了 ⇒ 派发口不在了 ⇒ 永远排不完）。
  */
-export const ORPHAN_QUEUED_NO_INSTANCE_REASON = '排队任务对账：所属副本已不存在，任务未派发即作废';
+export const ORPHAN_QUEUED_NO_INSTANCE_REASON = `${RESTART_RECONCILED_FAILURE_PREFIX}：所属副本已不存在，任务未派发即作废`;
 
 export interface OrphanQueuedReconcileOptions {
   /**
@@ -639,7 +658,7 @@ export interface OrphanQueuedReconcileResult {
   /** 逐条给出作废原因（哪一条是角色没了、哪一条是副本没了）。 */
   readonly reasons: readonly {
     readonly taskId: string;
-    readonly reason: 'character_missing' | 'instance_missing';
+    readonly reason: 'character_missing' | 'instance_missing' | 'restart_unresumable';
   }[];
 }
 
@@ -674,18 +693,18 @@ export function reconcileOrphanQueuedTasks(
   const taskIds: string[] = [];
   const reasons: Array<{
     taskId: string;
-    reason: 'character_missing' | 'instance_missing';
+    reason: 'character_missing' | 'instance_missing' | 'restart_unresumable';
   }> = [];
 
   for (const task of tasks) {
     let output: string;
-    let reason: 'character_missing' | 'instance_missing';
+    let reason: 'character_missing' | 'instance_missing' | 'restart_unresumable';
     // 拉取式任务（SAC A1）入队时**没有承接角色**（character_id 是占位值，认领时才确定）⇒
     //   「角色没了」这一条对它不成立，只受下面的副本归属约束；否则每次开机整条拉取队列都会被判成孤儿。
     if (task.source !== 'pull' && !options.characterExists(task.characterId)) {
       // 角色没了 ⇒ 派发环认领不了它 ⇒ 未派发即作废。
       reason = 'character_missing';
-      output = `${ORPHAN_QUEUED_NO_CHARACTER_REASON}（角色 ${task.characterId}）`;
+      output = `${ORPHAN_QUEUED_NO_CHARACTER_REASON}；对账时刻=${new Date(endedAt).toISOString()}（角色 ${task.characterId}）`;
     } else {
       // 归属副本按步 N2 的 COALESCE 口径取：NULL = 默认沙盒。
       //   默认沙盒**恒视为存在**（它就是历史数据的 catch-all）⇒ 旧行永远不被误判。
@@ -696,9 +715,16 @@ export function reconcileOrphanQueuedTasks(
           : options.instanceExists
             ? options.instanceExists(owner)
             : true;
-      if (ownerExists) continue; // 角色与副本都在 ⇒ **一个不碰**。
-      reason = 'instance_missing';
-      output = `${ORPHAN_QUEUED_NO_INSTANCE_REASON}（副本 ${owner}）`;
+      if (!ownerExists) {
+        reason = 'instance_missing';
+        output = `${ORPHAN_QUEUED_NO_INSTANCE_REASON}；对账时刻=${new Date(endedAt).toISOString()}（副本 ${owner}）`;
+      } else {
+        const sessionId = typeof task.sessionId === 'string' ? task.sessionId.trim() : '';
+        const gaps = restartResumeEvidenceGaps(db, task, sessionId, endedAt, true);
+        if (gaps.length === 0) continue; // 可交还既有开机泵的合法 queued 行不碰。
+        reason = 'restart_unresumable';
+        output = reconciliationFailureReason(endedAt, gaps);
+      }
     }
     const finalized: PersistedTaskRecord = {
       ...task,
@@ -707,6 +733,17 @@ export function reconcileOrphanQueuedTasks(
       endedAt,
     };
     upsertTask(db, finalized);
+    if (reason === 'restart_unresumable') {
+      updateTaskMeta(db, task.id, (meta) => {
+        delete meta[RESTART_RESUME_TASK_META_KEY];
+        meta[RESTART_EVIDENCE_GAP_TASK_META_KEY] = {
+          interruptedAt: endedAt,
+          missingEvidence: ['queued 行不可续接'],
+          note: output,
+        };
+        return meta;
+      });
+    }
     // 账本投影跟写（SAC FIX6 · L1-M1）：口径同 running 对账 —— 投影失败不碰对账结果。
     try {
       options.syncLedger?.(finalized);

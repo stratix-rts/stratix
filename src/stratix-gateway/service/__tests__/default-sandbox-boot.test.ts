@@ -373,8 +373,8 @@ describe('service 开机恢复：孤儿 running 任务对账（task_243）', () 
       expect(orphan?.output).toContain(ORPHAN_TASK_INTERRUPT_REASON);
       expect(typeof orphan?.endedAt).toBe('number');
       expect(orphan?.endedAt).toBeGreaterThan(0);
-      // 现场没有可保存的东西时，失败原因就是中断原因本身（不编造现场）。
-      expect(orphan?.output).toBe(ORPHAN_TASK_INTERRUPT_REASON);
+      // 现场没有可保存的东西时，失败原因仍只有对账死因（不编造现场）。
+      expect(orphan?.output).toContain(ORPHAN_TASK_INTERRUPT_REASON);
 
       // ===== ② 不变量：queued / completed / failed / cancelled 一个字都不改 =====
       expect(byId.get('task-queued')).toMatchObject({

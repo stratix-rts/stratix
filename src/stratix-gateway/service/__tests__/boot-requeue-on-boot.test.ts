@@ -324,7 +324,7 @@ describe('service 开机恢复：合法 queued 任务重新交给任务泵（tas
     }
   });
 
-  test('缺 session 证据的 running 行开机照旧 failed，结果分类为 restart_interrupted', async () => {
+  test('缺 session 证据的 running 行开机照旧 failed，结果分类为 reconciled_after_restart', async () => {
     const db = dbHandle();
     upsertTask(
       db,
@@ -352,7 +352,7 @@ describe('service 开机恢复：合法 queued 任务重新交给任务泵（tas
       const record = loadTaskById(db, 'task-restart-no-evidence');
       expect(record?.status).toBe('failed');
       expect(taskFailureCode({ status: 'failed', output: record?.output ?? '' }))
-        .toBe('restart_interrupted');
+        .toBe('reconciled_after_restart');
       expect(transport.prompts).toHaveLength(0);
     } finally {
       await booted.orphanReconcile;
