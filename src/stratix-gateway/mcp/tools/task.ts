@@ -1869,7 +1869,7 @@ export const taskStatusTool: ToolSpec = {
     '读取一条角色任务的当前状态与结果摘要。',
     '何时用：派单后查进展；任务回报完成时取结果。',
     '何时不用：只想知道"还有谁在忙" —— 用 stratix_world_snapshot；要取消或停止一条角色任务 —— 用 stratix_task_cancel。',
-    '边界：优先读世界态；世界态没有该 id 时回读 SQLite 的 character_tasks 同一行，不改写、不装载任务。库行命中返回 from_store=false，store 命中返回 true；两处都没有（含 GC 已删除）才回 task_not_found。',
+    '边界：优先读世界态；在办残单沿用既有按需收编，终态或不可收编的 id 再回读 SQLite 的 character_tasks 同一行，库兜底本身不改写、不装载任务。库行命中返回 from_store=false，store 命中返回 true；两处都没有（含 GC 已删除）才回 task_not_found。',
     'include_output=false（缺省）时 output 是摘要（core 侧 CharacterTask.output 本就只存摘要，上限 2000 码点）；',
     'include_output=true 时取 SQLite 里的全文（可能很长，仅在确需原文时用；库里还没有这一条时回落摘要并把',
     'output_truncated 置为 true）。任务处于 awaiting_approval 时额外返回 plan（计划草稿，待用户裁决；此时任务不会自行继续）。',

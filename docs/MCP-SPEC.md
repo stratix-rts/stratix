@@ -134,7 +134,7 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 
 **规则**：① 名称形态 `stratix_<域>_<动词>_<资源>`（单域工具可省域，如 `stratix_registry`），全小写 `snake_case`；② 一个工具**只对应一个状态迁移或一个只读查询**；③ **禁止 `action` 万能参数** —— 不得出现 `action: 'create' | 'cancel' | 'status'` 这类把多动作压进一个枚举的写法；④ 允许的参数化维度是**过滤/选择**（`filters`、`include_output`）而非动作分支 —— 过滤器不改变状态，且各有独立 schema 描述。
 
-**正例**：`stratix_task_assign` / `stratix_task_status` / `stratix_task_cancel` 是三个工具，因为它们对应三条互不相同的世界状态迁移：派单 → `HudCommand.task.assign`（`src/core/types.ts` 第 1133 行起，联合类型定义在第 964 行起）；取消 → `task.cancel`（第 1146 行）；查状态 → 只读 `WorldState.tasks`。三者的参数与边界完全不同：取消这条工具**分两段边界**（@since task_252）—— `queued` 走 core 状态机的 `cancel` 分支（`src/core/task/machine.ts` 的 `applyTaskAction`），`running` / `awaiting_approval` 走 app 层注入端口 `TaskService.stopTask`（受控停止：中止那一轮执行 → 进程树被杀 → 既有 `failed` 收尾），终态一律拒（历史不改写）—— 拆成三个工具，"取消不了"这条边界就写在 `stratix_task_cancel` 的 description 里，模型看到就知道该先 `stratix_task_status`。
+**正例**：`stratix_task_assign` / `stratix_task_status` / `stratix_task_cancel` 是三个工具，因为它们对应三条互不相同的世界状态迁移：派单 → `HudCommand.task.assign`（`src/core/types.ts` 第 1133 行起，联合类型定义在第 964 行起）；取消 → `task.cancel`（第 1146 行）；查状态 → 只读 `WorldState.tasks`，未命中再回读 `character_tasks` 库行。三者的参数与边界完全不同：取消这条工具**分两段边界**（@since task_252）—— `queued` 走 core 状态机的 `cancel` 分支（`src/core/task/machine.ts` 的 `applyTaskAction`），`running` / `awaiting_approval` 走 app 层注入端口 `TaskService.stopTask`（受控停止：中止那一轮执行 → 进程树被杀 → 既有 `failed` 收尾），终态一律拒（历史不改写）—— 拆成三个工具，"取消不了"这条边界就写在 `stratix_task_cancel` 的 description 里，模型看到就知道该先 `stratix_task_status`。
 
 **反例**：
 
@@ -453,7 +453,8 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
 > **何时用**：派单后查进展；任务回报完成时取结果。
 > **何时不用**：只想知道"还有谁在忙" —— 用 `stratix_world_snapshot`；要取消一条排队中的任务 —— 用 `stratix_task_cancel`。
 > **边界**：`include_output=false`（缺省）时 `output` 是**摘要**（core 侧 `CharacterTask.output` 本就只存摘要，上限 2000 码点）；`include_output=true` 时取 SQLite 里的**全文**（可能很长，仅在确需原文时用）。任务处于 `awaiting_approval` 时额外返回 `plan`（计划草稿，待用户裁决；此时任务不会自行继续）。
-> **错误**：`task_not_found`。
+> **库兜底**：优先读 `WorldState.tasks`；在办残单沿用既有按需收编，终态或不可收编的 id 再按 id 回读 SQLite 的 `character_tasks` 同一行。库行命中返回与 store 版同形的信封并标 `from_store=false`（store 命中为 `true`），`status` / `failureCode` / `output` / `mission_id` 等字段从库行投影；库兜底只读，不改写、不装载任务。store 与库两处都没有（含 GC 已删除库行）才回 `task_not_found`。
+> **错误**：`task_not_found` / `internal_error`（库读失败）。
 
 **inputSchema**
 
@@ -476,13 +477,13 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
 { "ok": true, "data": {
   "task_id": "task_1754..._3",
   "character": { "id": "ch_kimi", "name": "Kimi" },
-  "status": "completed", "mission_id": "mission_1753..._1",
+  "status": "completed", "failureCode": null, "from_store": true, "mission_id": "mission_1753..._1",
   "created_at": 1754000000000, "started_at": 1754000010000, "ended_at": 1754000075000,
   "output": "已补 3 条单测：…（摘要，截断至 2000 码点）", "output_truncated": true, "plan": null,
   "poll": { "tool": "stratix_task_status", "args": { "task_id": "task_1754..._3" } } } }
 ```
 
-**映射**：只读 `WorldState.tasks`（`src/core/types.ts` 第 937 行）；`include_output=true` 时额外读 SQLite 的 `tasks` 表全文。
+**映射**：优先只读 `WorldState.tasks`（`src/core/types.ts` 第 937 行）；在办残单按需收编，终态或不可收编的 id 未命中时回读 SQLite 的 `character_tasks` 表。`include_output=true` 时读取库行全文。
 
 ### 2.4 `stratix_task_cancel`
 
