@@ -260,8 +260,12 @@ test('每条真实 G2 verification 都使用任务环境，宿主三个目录的
       executionEnvironment,
     });
     expect(review.status).toBe('passed');
-    expect(review.audit.verification).toHaveLength(3);
-    for (const record of review.audit.verification) {
+    const contractVerification = review.audit.verification.filter((record) => {
+      const kind = (record as { kind?: string }).kind;
+      return kind === undefined || kind === 'contract';
+    });
+    expect(contractVerification).toHaveLength(3);
+    for (const record of contractVerification) {
       expect(record.exitCode).toBe(0);
       const observed = JSON.parse(record.stdout) as Record<string, string | undefined>;
       expect(observed).toMatchObject({
@@ -273,6 +277,11 @@ test('每条真实 G2 verification 都使用任务环境，宿主三个目录的
       expect(observed.wsPort).toBeUndefined();
       expect(observed.cliEnv).toBeUndefined();
     }
+    expect(review.audit.verification.filter(
+      (record) => (record as { kind?: string }).kind === 'builtin-whitespace',
+    )).toEqual([
+      expect.objectContaining({ kind: 'builtin-whitespace', locations: expect.any(Array) }),
+    ]);
   });
 
   await expectHostSentinelsUnchanged(host, before);

@@ -12,8 +12,8 @@ import { createNodeTaskDeliveryReviewer } from '../services/task-delivery-node';
  * `DeliveryPing`，ts-jest 编译期就红。本测试证明：
  *   1) 耦合扫选中两个陈旧夹具套件（相对路径 + `@/` 别名两式样）；
  *   2) 聚合命令 `npx jest <suites> --silent` 退出非零 ⇒ G2 红，记录带 kind: 'type-coupling-sweep'；
- *   3) 合同命令失败 ⇒ 不追加（无 typeCouplingSweep 字段，记录无 kind）；
- *   4) 空选择 ⇒ 审计不出现 typeCouplingSweep 字段（与增补前形状一致）。
+ *   3) 合同命令失败 ⇒ 不追加耦合扫（合同记录无 kind，内置空白记录仍有 kind）；
+ *   4) 空选择 ⇒ 审计不出现 typeCouplingSweep 字段（内置空白检查仍独立留痕）。
  */
 
 const REPO_ROOT = path.join(__dirname, '..', '..', '..');
@@ -128,10 +128,12 @@ describe('G2 类型耦合扫（task-delivery-node 接线）', () => {
 
       expect(review.status).toBe('failed');
       expect(review.failureCode).toBe('verification_failed');
-      expect(review.audit.verification).toHaveLength(2);
-      const [contractRecord, sweepRecord] = review.audit.verification;
+      expect(review.audit.verification).toHaveLength(3);
+      const [contractRecord, whitespaceRecord, sweepRecord] = review.audit.verification;
       expect(contractRecord?.exitCode).toBe(0);
       expect('kind' in contractRecord ? contractRecord.kind : undefined).toBeUndefined();
+      expect(whitespaceRecord && 'kind' in whitespaceRecord ? whitespaceRecord.kind : undefined).toBe('builtin-whitespace');
+      expect(whitespaceRecord?.exitCode).toBe(0);
       expect(sweepRecord && 'kind' in sweepRecord ? sweepRecord.kind : undefined).toBe('type-coupling-sweep');
       expect(sweepRecord?.exitCode).not.toBe(0);
       const sweep = (review.audit as { typeCouplingSweep?: { status: string; suites: readonly string[]; truncated: boolean } }).typeCouplingSweep;
@@ -146,7 +148,7 @@ describe('G2 类型耦合扫（task-delivery-node 接线）', () => {
     }
   }, 300_000);
 
-  it('合同命令失败 ⇒ 不追加：审计无 typeCouplingSweep 字段，记录不带 kind', async () => {
+  it('合同命令失败 ⇒ 不追加耦合扫：合同记录不带 kind，内置记录独立留痕', async () => {
     const fixture = await makeFixtureRepo();
     try {
       await fs.writeFile(
@@ -164,17 +166,17 @@ describe('G2 类型耦合扫（task-delivery-node 接线）', () => {
 
       expect(review.status).toBe('failed');
       expect(review.failureCode).toBe('verification_failed');
-      expect(review.audit.verification).toHaveLength(1);
-      for (const record of review.audit.verification) {
-        expect('kind' in record ? record.kind : undefined).toBeUndefined();
-      }
+      expect(review.audit.verification).toHaveLength(2);
+      const [contractRecord, whitespaceRecord] = review.audit.verification;
+      expect('kind' in contractRecord ? contractRecord.kind : undefined).toBeUndefined();
+      expect(whitespaceRecord && 'kind' in whitespaceRecord ? whitespaceRecord.kind : undefined).toBe('builtin-whitespace');
       expect(Object.keys(review.audit).some((key) => key === 'typeCouplingSweep')).toBe(false);
     } finally {
       await destroyFixtureRepo(fixture.root);
     }
   }, 60_000);
 
-  it('空选择（改动文件不被任何套件引用）⇒ 审计形状与增补前一致，G2 照常 passed', async () => {
+  it('空选择（改动文件不被任何套件引用）⇒ 不追加耦合扫字段，G2 照常 passed', async () => {
     const fixture = await makeFixtureRepo();
     try {
       await fs.writeFile(
@@ -191,14 +193,14 @@ describe('G2 类型耦合扫（task-delivery-node 接线）', () => {
       }, 'task_1797114243802_63_empty_selection', 30_000);
 
       expect(review.status).toBe('passed');
-      expect(review.audit.verification).toHaveLength(1);
+      expect(review.audit.verification).toHaveLength(2);
       expect(Object.keys(review.audit).some((key) => key === 'typeCouplingSweep')).toBe(false);
     } finally {
       await destroyFixtureRepo(fixture.root);
     }
   }, 60_000);
 
-  it('改动仅落在测试文件 ⇒ 不追加：无扫描入口，审计形状与增补前一致', async () => {
+  it('改动仅落在测试文件 ⇒ 不追加：无扫描入口，审计无耦合扫字段', async () => {
     const fixture = await makeFixtureRepo();
     try {
       await fs.writeFile(
@@ -219,7 +221,7 @@ describe('G2 类型耦合扫（task-delivery-node 接线）', () => {
       }, 'task_1797114243802_63_test_only', 30_000);
 
       expect(review.status).toBe('passed');
-      expect(review.audit.verification).toHaveLength(1);
+      expect(review.audit.verification).toHaveLength(2);
       expect(Object.keys(review.audit).some((key) => key === 'typeCouplingSweep')).toBe(false);
     } finally {
       await destroyFixtureRepo(fixture.root);
@@ -253,8 +255,8 @@ describe('G2 类型耦合扫（task-delivery-node 接线）', () => {
       }, 'task_1797114243802_63_green_append', 180_000);
 
       expect(review.status).toBe('passed');
-      expect(review.audit.verification).toHaveLength(2);
-      const sweepRecord = review.audit.verification[1];
+      expect(review.audit.verification).toHaveLength(3);
+      const sweepRecord = review.audit.verification[2];
       expect(sweepRecord && 'kind' in sweepRecord ? sweepRecord.kind : undefined).toBe('type-coupling-sweep');
       expect(sweepRecord?.exitCode).toBe(0);
       const sweep = (review.audit as { typeCouplingSweep?: { status: string; suites: readonly string[] } }).typeCouplingSweep;
@@ -269,6 +271,97 @@ describe('G2 类型耦合扫（task-delivery-node 接线）', () => {
       await destroyFixtureRepo(fixture.root);
     }
   }, 300_000);
+});
+
+describe('G2 内置提交空白检查', () => {
+  it('提交内行尾空格 ⇒ verification_failed，内置记录点名文件:行并写入 delivery.json', async () => {
+    const fixture = await makeFixtureRepo();
+    try {
+      await fs.writeFile(
+        path.join(fixture.root, 'src/app/services/delivery-ping.ts'),
+        'export interface DeliveryPing { note?: string } \n',
+        'utf8',
+      );
+      git(fixture.root, ['add', '-A']);
+      git(fixture.root, ['commit', '-m', 'commit trailing whitespace']);
+
+      const review = await runReview(fixture, {
+        allowedPaths: ['src/app/services'],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      }, 'task_builtin_whitespace_failed', 30_000);
+
+      expect(review.status).toBe('failed');
+      expect(review.failureCode).toBe('verification_failed');
+      expect(review.audit.verification).toHaveLength(2);
+      const record = review.audit.verification[1] as typeof review.audit.verification[number] & {
+        kind?: string;
+        locations?: readonly string[];
+      };
+      expect(record).toMatchObject({
+        kind: 'builtin-whitespace',
+        command: `git diff --check ${fixture.baseCommit}..HEAD`,
+        locations: ['src/app/services/delivery-ping.ts:1'],
+      });
+      expect(record.exitCode).not.toBe(0);
+      expect(record.stdout).toContain('src/app/services/delivery-ping.ts:1: trailing whitespace.');
+      expect(record.stdout).toContain('未跟踪文件：skip');
+
+      const persisted = JSON.parse(await fs.readFile(review.auditPath, 'utf8')) as {
+        verification: Array<{ kind?: string; command: string; locations?: readonly string[] }>;
+      };
+      expect(persisted.verification[0]?.kind).toBeUndefined();
+      expect(persisted.verification[1]).toMatchObject({
+        kind: 'builtin-whitespace',
+        command: `git diff --check ${fixture.baseCommit}..HEAD`,
+        locations: ['src/app/services/delivery-ping.ts:1'],
+      });
+    } finally {
+      await destroyFixtureRepo(fixture.root);
+    }
+  }, 60_000);
+
+  it('干净提交照常 passed，未跟踪文件 skip 可见，合同显式 diff --check 原样保留', async () => {
+    const fixture = await makeFixtureRepo();
+    try {
+      await fs.writeFile(
+        path.join(fixture.root, 'src/app/services/standalone.ts'),
+        'export const standalone = 1;\n',
+        'utf8',
+      );
+      git(fixture.root, ['add', '-A']);
+      git(fixture.root, ['commit', '-m', 'clean committed change']);
+      await fs.writeFile(
+        path.join(fixture.root, 'src/app/services/untracked.txt'),
+        'not committed \n',
+        'utf8',
+      );
+
+      const review = await runReview(fixture, {
+        allowedPaths: ['src/app/services'],
+        verificationCommands: ['git diff --check'],
+      }, 'task_builtin_whitespace_clean', 30_000);
+
+      expect(review.status).toBe('passed');
+      expect(review.failureCode).toBeNull();
+      expect(review.audit.verification).toHaveLength(2);
+      const [contractRecord, builtinRecord] = review.audit.verification as Array<
+        typeof review.audit.verification[number] & { kind?: string; locations?: readonly string[] }
+      >;
+      expect(contractRecord).toMatchObject({ command: 'git diff --check', exitCode: 0 });
+      expect(contractRecord.kind).toBeUndefined();
+      expect(builtinRecord).toMatchObject({
+        kind: 'builtin-whitespace',
+        command: `git diff --check ${fixture.baseCommit}..HEAD`,
+        exitCode: 0,
+        locations: [],
+      });
+      expect(builtinRecord.stdout).toContain('未跟踪文件：skip');
+      expect(builtinRecord.stdout).toContain('不执行 git add -N');
+      expect(builtinRecord.stdout).not.toContain('untracked.txt:1');
+    } finally {
+      await destroyFixtureRepo(fixture.root);
+    }
+  }, 60_000);
 });
 
 describe('G2 node_modules 实目录门禁', () => {

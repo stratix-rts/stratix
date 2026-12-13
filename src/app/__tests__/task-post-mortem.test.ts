@@ -464,6 +464,11 @@ describe('D3｜结果信封里的 postMortem 段', () => {
 
     expect(envelope?.postMortem?.status).toBe('passed');
     expect(envelope?.postMortem?.verification).toEqual(review!.audit.verification);
+    expect(review!.audit.verification.filter(
+      (record) => (record as { kind?: string }).kind === 'builtin-whitespace',
+    )).toEqual([
+      expect.objectContaining({ kind: 'builtin-whitespace', locations: expect.any(Array) }),
+    ]);
     expect(envelope?.postMortem?.auditPath).toBe(review!.auditPath);
     expect(envelope?.postMortem?.headCommit).toBe(review!.audit.headCommit);
     // G2 没跑过 ⇒ g2 仍是 null（验尸不许冒充 G2）；写范围同理（G2 的位置）。

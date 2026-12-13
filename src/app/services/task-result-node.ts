@@ -329,7 +329,8 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
     const sessionLogPath = rescueDir ? await existingPath(path.join(rescueDir, 'session.log')) : null;
     const stageVerification = related.joint?.stage.verification ?? [];
     const evaluationVerification = evaluationAttempt?.verification ?? [];
-    const deliveryVerification = deliveryAudit?.verification ?? [];
+    const deliveryVerification = (deliveryAudit?.verification ?? [])
+      .filter((item) => (item as { kind?: string }).kind !== 'builtin-whitespace');
     const selectedVerification = deliveryVerification.find((item) => item.exitCode !== 0 || item.timedOut)
       ?? deliveryVerification[deliveryVerification.length - 1]
       ?? evaluationVerification.find((item) => item.status === 'failed' || item.exitCode !== 0)
