@@ -1711,7 +1711,12 @@ function taskResults(host: McpHost) {
 
 export const taskResultTool: ToolSpec = {
   name: 'stratix_task_result', domain: 'task', verb: 'result', order: 3.1, readOnly: true,
-  description: '读取结构化任务结果信封：状态/failureCode、workspace、changes、真实 verification、writeScope/g2 门状态与违规路径、artifacts 和编排依赖；G2 数据来自持久审计，服务重建后仍可读取。失败任务另有 postMortem 段（对现场保存提交跑的验尸门禁，与 g2 同形；没跑则为 null）。',
+  description: [
+    '读取结构化任务结果信封：状态/failureCode、workspace、changes、真实 verification、writeScope/g2 门状态与违规路径、artifacts 和编排依赖；G2 数据来自持久审计，服务重建后仍可读取。',
+    '排队中的任务（status=queued）额外带排队原因：queueReason（character_busy=角色执行位被占，上一条收尾就自动出队；dependency_not_ready=依赖没满足，要人管；instance_not_ready=这条任务属于本端点没服务的那本副本，要人管；unknown=归因不出来且从未出队、滞留超阈值，没人会来出队它；null=刚排上、暂无可归因的阻塞源），',
+    '同时带 blockingTaskId（占着角色执行位的那条任务）、queueWaitMs（自入队起算的已等待毫秒）、missingDependencyIds（缺哪条依赖）、missingInstanceId（缺哪本副本）—— 不用再靠猜判断这条任务在等谁。',
+    '失败任务另有 postMortem 段（对现场保存提交跑的验尸门禁，与 g2 同形；没跑则为 null）。',
+  ].join('\n'),
   // scope_token 入参载体（SAC FIX5 · R3-03 半边）：带作用域令牌的 worker 查结果不再撞 schema 门。
   inputSchema: { type: 'object', properties: { task_id: { type: 'string' }, scope_token: SCOPE_TOKEN_ARG_PROPERTY }, required: ['task_id'], additionalProperties: false },
   errors: ['invalid_arguments', 'task_not_found', 'internal_error'],
@@ -1741,6 +1746,7 @@ export const taskListTool: ToolSpec = {
     '按 view=active|done|failed 与可选 instance 读取批量结果信封；next_cursor 非空时原样传入继续翻页。',
     '副本口径：缺省只读**本端点服务的那本副本**（= 当前活跃副本；大厅态 = 默认沙盒）—— 与 stratix_task_cancel 同一本副本、同一批在办条目；',
     '要读别的副本就显式传 instance（status 可按 id 回库读取；cancel 仍只收本端点在办条目，收尾去那本副本的端点）。',
+    '排队中的条目（status=queued）带排队原因：queueReason（character_busy=角色执行位被占，会自动出队；dependency_not_ready=依赖没满足；instance_not_ready=副本未进入；unknown=没人会来出队它）、blockingTaskId（占着执行位的那条任务）、queueWaitMs（已等待毫秒）、missingDependencyIds / missingInstanceId（缺什么）—— 不用猜这条在等谁。',
     '口径回执：data.read_scope 给出本次实际生效的副本与本端点能不能查 / 收这些条目；完整结果用 stratix_task_result。',
   ].join('\n'),
   inputSchema: {

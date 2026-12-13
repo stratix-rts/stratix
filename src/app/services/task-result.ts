@@ -4,6 +4,8 @@ import type {
   TaskResultSegment,
 } from '@stratix/task-engine';
 
+import type { TaskQueueReason } from '../../core/task';
+
 import type { TaskResultEvaluation } from './eval-optimize-loop';
 
 export {
@@ -35,6 +37,27 @@ export type TaskResultEnvelope = Omit<EngineTaskResultEnvelope<TaskResultEvaluat
   readonly g2?: TaskResultG2 | null;
   /** 失败后的验尸门禁（@since task_279）：与 g2 同形；没跑 / 没有审计文件 ⇒ null。 */
   readonly postMortem?: TaskResultG2 | null;
+  /**
+   * 排队原因（@since task_1797177269497_6）：**只对 queued 任务给出**，
+   * 词表见 core/task/queue-reason.ts 的 TaskQueueReason：
+   *   - character_busy：角色执行位被占（每角色并发 1）—— 上一条收尾就自动出队；
+   *   - dependency_not_ready：依赖没满足（拉取式的认领闸）—— 要人管；
+   *   - instance_not_ready：这条任务属于本端点没服务的那本副本 —— 要人管；
+   *   - unknown：归因不出来且从未出队、滞留超阈值 —— 没人会来出队它；
+   *   - null：刚排上、暂无可归因的阻塞源（还没到滞留阈值）。
+   *
+   * why 排队任务才带：已经开跑 / 已收尾的任务没有「为什么还在等」这回事，
+   *   带一个恒为 null 的字段只会让消费方多判一次。
+   */
+  readonly queueReason?: TaskQueueReason | null;
+  /** 占着角色执行位的那条任务 id（queueReason=character_busy 时给出；其余为 null）。 */
+  readonly blockingTaskId?: string | null;
+  /** 自 queuedAt 起算的已等待毫秒（queued 任务才有）。 */
+  readonly queueWaitMs?: number;
+  /** 未满足的依赖（编组任务 id；queueReason=dependency_not_ready 时给出）。 */
+  readonly missingDependencyIds?: readonly string[];
+  /** 本端点没服务的那本副本（queueReason=instance_not_ready 时给出）。 */
+  readonly missingInstanceId?: string | null;
 };
 
 export interface TaskResultRelation {

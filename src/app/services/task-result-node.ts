@@ -7,6 +7,7 @@ import path from 'path';
 import { deriveGoalTitle, taskResultTiming } from '@stratix/task-engine';
 
 import type { CoreStore } from '../../core/store';
+import { taskQueueReasonOf, type TaskQueueReasonResult } from '../../core/task';
 import { isTerminalTaskStatus } from '../../core/task/machine';
 import type { CharacterTask } from '../../core/types';
 
@@ -78,6 +79,8 @@ function fromCore(task: CharacterTask): TaskResultRecord {
     ...(task.maxOutputEvents !== undefined ? { maxOutputEvents: task.maxOutputEvents } : {}),
     ...(task.idempotencyKey !== undefined ? { idempotencyKey: task.idempotencyKey } : {}),
     ...(task.driver !== undefined ? { driver: task.driver } : {}),
+    // 任务来源（push / pull）：排队原因判定要分车道（依赖那道闸只对拉取式成立）。
+    ...(task.source !== undefined ? { source: task.source } : {}),
     ...(task.workspace !== undefined ? { workspace: task.workspace } : {}),
     ...(task.referenceFiles !== undefined ? { referenceFiles: task.referenceFiles } : {}),
   };
@@ -294,6 +297,25 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
     return { relation: { dependsOn: [], segments: [] }, joint: null };
   };
 
+  /**
+   * 排队原因投影（@since task_1797177269497_6）：queued 的任务**为什么还在排队**。
+   *
+   * why 与出队守门共用一份判据（core/task/queue-reason.ts）：守门说「角色忙」、
+   *   读口说「不知道在等谁」，副驾就只能靠猜 —— 两边必须是同一个答案。
+   * why 只投影、不新建持久状态：这里只读世界态与账本行，一个字节都不写。
+   */
+  const queueInfoOf = (task: TaskResultRecord): TaskQueueReasonResult | null => {
+    if (task.status !== 'queued') return null;
+    const state = options.store.getState();
+    return taskQueueReasonOf({
+      subject: task,
+      tasks: state.tasks ?? [],
+      missions: state.missions ?? [],
+      activeInstanceId: state.activeInstanceId,
+      now: Date.now(),
+    });
+  };
+
   const project = async (
     taskId: string,
     projection: { readonly includeGoalPrompt: boolean },
@@ -366,6 +388,7 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       : null;
     const referenceFiles = task.referenceFiles ?? deliveryAudit?.referenceFiles ?? entry?.referenceFiles ?? [];
     const changes = evaluationAttempt?.diff?.changes ?? workspace.changes;
+    const queueInfo = queueInfoOf(task);
     return {
       taskId: task.id,
       characterId: task.characterId,
@@ -377,6 +400,16 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       changedFileCount: changes.files.length + changes.untracked.length,
       allowEmptyDelivery: task.workspace?.delivery?.allowEmptyDelivery ?? entry?.delivery?.allowEmptyDelivery ?? false,
       timing: taskResultTiming(task),
+      // 排队原因（@since task_1797177269497_6）：**只对 queued 任务给出**（其余相位不带这些键）。
+      //   五个键成组出现 —— 排队任务的原因、占着谁、缺什么、等了多久，一次给全，
+      //   消费方不必按 reason 再猜该看哪个键。
+      ...(queueInfo ? {
+        queueReason: queueInfo.reason,
+        blockingTaskId: queueInfo.blockingTaskId,
+        queueWaitMs: queueInfo.queueWaitMs,
+        missingDependencyIds: queueInfo.missingDependencyIds,
+        missingInstanceId: queueInfo.missingInstanceId,
+      } : {}),
       referenceFiles,
       workspace: entry ? {
         path: entry.directory,
