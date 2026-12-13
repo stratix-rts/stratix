@@ -84,6 +84,13 @@ import {
 //   只有 @stratix/task-engine 那一份定义，core/mission 的 machine.ts 原样转出 —— 容量守门与 core 的
 //   createMission 用**同一个函数**腾位子，不在这里另写一份终态判定（抄一份必然漂移：core 丢终态、工具不丢）。
 import {
+  estimateMissionTokens,
+  missionTokenTier,
+  unknownMissionTokenEstimate,
+  type MissionTokenHistoryPort,
+  type MissionTokenHistorySample,
+} from '../../../app/services/worker-record';
+import {
   dropSettledMissions,
   evaluateParentMissionCompletion,
   findMissingDependencies,
@@ -111,13 +118,6 @@ import {
   type MissionView,
   type WorldState,
 } from '../../../core/types';
-import {
-  estimateMissionTokens,
-  missionTokenTier,
-  unknownMissionTokenEstimate,
-  type MissionTokenHistoryPort,
-  type MissionTokenHistorySample,
-} from '../../../app/services/worker-record';
 import {
   countCodePoints,
   optionalBoolean,

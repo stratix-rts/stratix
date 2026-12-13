@@ -2,6 +2,7 @@ import {
   appendMissionCheckpoint,
   type MissionTransition,
 } from '@stratix/task-engine';
+
 import type { MissionView } from '../types';
 
 /** WorldState.missions 全量广播的体积硬约束：失败检查点 note 最多 300 个 Unicode 码点。 */

@@ -114,7 +114,6 @@ import {
   MAX_TASK_DRIVER_LENGTH,
   normalizeTaskDriver,
 } from '../../../core/task';
-import { getDatabase } from '../../../stratix-database';
 import {
   AGENT_KINDS,
   DEFAULT_TASK_IDLE_TIMEOUT_MS,
@@ -130,6 +129,7 @@ import {
   type TaskWorkspaceSpec,
   type WorldState,
 } from '../../../core/types';
+import { getDatabase } from '../../../stratix-database';
 import {
   countCodePoints,
   optionalBoolean,

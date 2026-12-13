@@ -27,13 +27,13 @@
 
 import { MAX_CHARACTERS_PER_INSTANCE } from '../../../core/capacity';
 import { findCharacterDeleteBlock } from '../../../core/character/delete-guard';
+import type { CharacterNameErrorCode } from '../../../core/character/name';
 import {
   hasDuplicateCharacterName,
   resolveCharacterModelBinding,
   resolveCharacterName,
   type CharacterModelErrorCode,
 } from '../../../core/character/profile';
-import type { CharacterNameErrorCode } from '../../../core/character/name';
 import { SKINS } from '../../../core/theme/skin-registry';
 import {
   AGENT_KINDS,
