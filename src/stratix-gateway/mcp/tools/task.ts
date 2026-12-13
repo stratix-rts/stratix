@@ -70,6 +70,8 @@
  * @since mission_1797121748846_11 **通道凭据预检**：内置通道 manifest 的 requiredEnv
  *   缺失或为空 ⇒ invalid_arguments / 零副作用；LoadCredential 在 service 启动时已导入
  *   process.env，故这里只检查变量名对应的存在性，不读取凭据文件或值。
+ * @since task_1797135399228_1 **验收命令环境预检**：首词可执行文件缺失或 Python -m
+ *   模块确认不可导入 ⇒ invalid_arguments / 零副作用；探测限时且失败仅留痕放行。
  */
 
 // 目标标题的码点上限 —— **单一来源**（@since task_271）：@stratix/task-engine 的
@@ -83,7 +85,7 @@
 // dropSettledTasks（@since task_277）：任务域「什么算终态」只有包里那一份定义 —— 这里
 //   **不另写**一份终态口径（抄一份必然漂移：core 丢终态、工具不丢，两边对不齐）。
 import { exec, execFile } from 'child_process';
-import { existsSync, promises as fs } from 'fs';
+import { accessSync, constants, existsSync, promises as fs, statSync } from 'fs';
 import os from 'os';
 import path from 'path';
 
@@ -488,6 +490,211 @@ function tokenizeShellCommand(command: string): string[] {
   return tokens;
 }
 
+const VERIFICATION_ENV_COMMAND_TIMEOUT_MS = 10_000;
+const VERIFICATION_ENV_TOTAL_TIMEOUT_MS = 30_000;
+const VERIFICATION_ENV_PROBE_MAX_BUFFER = 64 * 1024;
+const PYTHON_MODULE_MISSING_EXIT_CODE = 3;
+const PYTHON_MODULE_PROBE = [
+  'import importlib.util, sys',
+  'try:',
+  '    spec = importlib.util.find_spec(sys.argv[1])',
+  'except ImportError:',
+  '    sys.exit(3)',
+  'except Exception:',
+  '    sys.exit(4)',
+  'sys.exit(0 if spec is not None else 3)',
+].join('\n');
+
+type ExecutableLookup =
+  | { readonly status: 'found'; readonly executablePath: string }
+  | { readonly status: 'missing' }
+  | { readonly status: 'skipped'; readonly reason: string };
+
+type PythonModuleProbe =
+  | { readonly status: 'available' }
+  | { readonly status: 'missing' }
+  | { readonly status: 'skipped'; readonly reason: string };
+
+function isExecutableFile(candidate: string): boolean {
+  try {
+    if (!statSync(candidate).isFile()) return false;
+    accessSync(candidate, constants.X_OK);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES') return false;
+    throw error;
+  }
+}
+
+function findVerificationExecutable(executable: string): ExecutableLookup {
+  const hasPathSeparator = executable.includes('/') || executable.includes('\\');
+  const pathValue = process.env.PATH ?? '';
+  const directories = hasPathSeparator ? [''] : pathValue.split(path.delimiter);
+  const extensions = process.platform === 'win32' && !path.extname(executable)
+    ? (process.env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';')
+    : [''];
+  try {
+    for (const directory of directories) {
+      for (const extension of extensions) {
+        const candidate = hasPathSeparator
+          ? path.resolve(process.cwd(), `${executable}${extension}`)
+          : path.join(directory || process.cwd(), `${executable}${extension}`);
+        if (isExecutableFile(candidate)) return { status: 'found', executablePath: candidate };
+      }
+    }
+    return { status: 'missing' };
+  } catch (error) {
+    return { status: 'skipped', reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function pythonModuleArgument(tokens: readonly string[]): string | null {
+  const executable = path.basename(tokens[0] ?? '').toLowerCase().replace(/\.exe$/, '');
+  if (!/^python(?:\d+(?:\.\d+)*)?$/.test(executable)) return null;
+  const moduleIndex = tokens.indexOf('-m', 1);
+  return moduleIndex > 0 && moduleIndex + 1 < tokens.length ? tokens[moduleIndex + 1] : null;
+}
+
+function runPythonModuleProbe(
+  executablePath: string,
+  moduleName: string,
+  timeoutMs: number,
+): Promise<PythonModuleProbe> {
+  return new Promise((resolve) => {
+    try {
+      execFile(executablePath, ['-c', PYTHON_MODULE_PROBE, moduleName], {
+        timeout: timeoutMs,
+        maxBuffer: VERIFICATION_ENV_PROBE_MAX_BUFFER,
+        windowsHide: true,
+        encoding: 'utf8',
+      }, (error: BaselineProcessError | null) => {
+        if (!error) {
+          resolve({ status: 'available' });
+        } else if (error.killed || error.signal) {
+          resolve({ status: 'skipped', reason: 'module_probe_timeout' });
+        } else if (error.code === PYTHON_MODULE_MISSING_EXIT_CODE) {
+          resolve({ status: 'missing' });
+        } else {
+          resolve({ status: 'skipped', reason: `module_probe_exit_${String(error.code ?? 'unknown')}` });
+        }
+      });
+    } catch (error) {
+      resolve({ status: 'skipped', reason: error instanceof Error ? error.message : String(error) });
+    }
+  });
+}
+
+function traceVerificationEnvironmentSkip(commandIndex: number, reason: string): void {
+  console.warn(`[stratix_task_assign] 第 ${commandIndex} 条验收命令环境预检 skipped：${reason}`);
+}
+
+function verificationEnvironmentRejection(commandIndex: number, missing: string, kind: 'executable' | 'module'): never {
+  const subject = kind === 'executable' ? '可执行文件' : '-m 模块';
+  throw new McpToolError(
+    'invalid_arguments',
+    `第 ${commandIndex} 条验收命令环境不可行：${subject}「${missing}」不可用 —— 本次不派单`,
+    {
+      retryable: false,
+      hint: kind === 'executable'
+        ? '确认验收命令首词对应的可执行文件已安装且位于 service 进程 PATH 中，再重新派单'
+        : '确认该解释器能够导入此 -m 模块（例如在 service 环境安装 pytest），再重新派单',
+      details: {
+        reason: 'verification_environment_unavailable',
+        commandIndex,
+        missing,
+      },
+    },
+  );
+}
+
+interface PendingPythonModuleProbe {
+  readonly commandIndex: number;
+  readonly executablePath: string;
+  readonly moduleName: string;
+}
+
+async function runPendingPythonModuleProbe(
+  request: PendingPythonModuleProbe,
+  startedAt: number,
+): Promise<void> {
+  const remaining = VERIFICATION_ENV_TOTAL_TIMEOUT_MS - (Date.now() - startedAt);
+  if (remaining <= 0) {
+    traceVerificationEnvironmentSkip(request.commandIndex, 'total_budget_exhausted');
+    return;
+  }
+  const probeStartedAt = Date.now();
+  const probe = await runPythonModuleProbe(
+    request.executablePath,
+    request.moduleName,
+    Math.min(VERIFICATION_ENV_COMMAND_TIMEOUT_MS, remaining),
+  );
+  const now = Date.now();
+  if (now - startedAt >= VERIFICATION_ENV_TOTAL_TIMEOUT_MS) {
+    traceVerificationEnvironmentSkip(request.commandIndex, 'total_budget_exhausted');
+    return;
+  }
+  if (now - probeStartedAt >= VERIFICATION_ENV_COMMAND_TIMEOUT_MS) {
+    traceVerificationEnvironmentSkip(request.commandIndex, 'command_budget_exhausted');
+    return;
+  }
+  if (probe.status === 'skipped') {
+    traceVerificationEnvironmentSkip(request.commandIndex, probe.reason);
+    return;
+  }
+  if (probe.status === 'missing') {
+    verificationEnvironmentRejection(request.commandIndex, request.moduleName, 'module');
+  }
+}
+
+function preflightVerificationEnvironment(commands: readonly string[]): Promise<void> | void {
+  const startedAt = Date.now();
+  const prepare = (index: number): PendingPythonModuleProbe | null => {
+    const commandIndex = index + 1;
+    const tokens = tokenizeShellCommand(commands[index]);
+    const unsupportedShellForm = tokens.length === 0
+      || tokens.some((token) => SHELL_OPERATORS.has(token))
+      || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0]);
+    if (unsupportedShellForm) {
+      traceVerificationEnvironmentSkip(commandIndex, 'unsupported_shell_form');
+      return null;
+    }
+    if (Date.now() - startedAt >= VERIFICATION_ENV_TOTAL_TIMEOUT_MS) {
+      traceVerificationEnvironmentSkip(commandIndex, 'total_budget_exhausted');
+      return null;
+    }
+    const executable = tokens[0];
+    const lookup = findVerificationExecutable(executable);
+    if (Date.now() - startedAt >= VERIFICATION_ENV_TOTAL_TIMEOUT_MS) {
+      traceVerificationEnvironmentSkip(commandIndex, 'total_budget_exhausted');
+      return null;
+    }
+    if (lookup.status === 'skipped') {
+      traceVerificationEnvironmentSkip(commandIndex, lookup.reason);
+      return null;
+    }
+    if (lookup.status === 'missing') verificationEnvironmentRejection(commandIndex, executable, 'executable');
+
+    const moduleName = pythonModuleArgument(tokens);
+    return moduleName ? { commandIndex, executablePath: lookup.executablePath, moduleName } : null;
+  };
+  const continueAsync = async (startIndex: number): Promise<void> => {
+    for (let index = startIndex; index < commands.length; index += 1) {
+      const pending = prepare(index);
+      if (pending) await runPendingPythonModuleProbe(pending, startedAt);
+    }
+  };
+  for (let index = 0; index < commands.length; index += 1) {
+    const pending = prepare(index);
+    if (pending) {
+      return (async () => {
+        await runPendingPythonModuleProbe(pending, startedAt);
+        await continueAsync(index + 1);
+      })();
+    }
+  }
+}
+
 function extractEslintArguments(command: string): readonly string[] | null {
   const tokens = tokenizeShellCommand(command);
   for (let index = 0; index < tokens.length; index += 1) {
@@ -768,6 +975,9 @@ async function preflightVerificationCommands(
       );
     }
   }
+  // 普通命令不做额外 await：保留幂等回查前既有的单一让点与在途挂载竞态边界。
+  const environmentProbe = preflightVerificationEnvironment(commands);
+  if (environmentProbe) await environmentProbe;
   if (baselinePreflight) await runBaselinePreflight(commands, baseRef);
 }
 
@@ -791,6 +1001,7 @@ export const taskAssignTool: ToolSpec = {
     '派单前写范围自洽预检：任一 allowedPaths 条目等于某条 forbiddenPaths、或落在其路径段前缀之下（src/a/b 压住 src/a/b/c，但不压住 src/a/bc），直接 invalid_arguments 零副作用拒收（不建单、不建工作区、不占角色），message 与 details 点名「哪一条 allowed 被哪一条 forbidden 压住」。forbidden 落在 allowed 之内（收窄写范围）不算矛盾，照旧受理。',
     '派单前通道凭据预检：目标角色绑定的内置通道在 Adapter Manifest 声明的 requiredEnv 有任何缺失或空值，直接 invalid_arguments 零副作用拒收；message 点名通道与缺失变量，details 带 reason/agentKind/requiredEnv。dsh 配了合法自定义模型端点时按其 apiKeyEnv 检查；无凭据要求的通道与 custom 通道照旧受理。',
     '派单前静态预检默认开启：ESLint 验收命令若引用仓库 ignore 规则覆盖的路径，直接 invalid_arguments 零副作用拒收，并指出命令序号、路径与 ignore 规则。',
+    '派单前验收命令环境预检：逐条检查首词可执行文件是否在 PATH；Python -m 形态另有单命令最长 10 秒、总计最长 30 秒的模块可导入性探测。确认缺失即 invalid_arguments 零副作用拒收；超时或探测失败仅记 skipped 日志，不误拒。',
     'baselinePreflight=true 时另在 base_ref 对应的临时基线 worktree 串行实跑全部验收命令（每条上限 60 秒）；任一条非 0 或超时即零副作用拒收，回执带各条退出码；临时工作区与产物用后即清。缺省 false，不实跑。',
     'worker 返回 done 后，G2 会在 worktree 内真实逐条执行验证并审计 baseCommit 到当前工作区的已跟踪/untracked 文件；forbidden 优先，越界或验证失败均走 failed。',
     'workspace.retain 缺省 true（保留目录）；false 会在自动 WIP commit、保存 commit/diff/log/交付审计后回收目录，分支与登记记录保留。',
@@ -884,7 +1095,7 @@ export const taskAssignTool: ToolSpec = {
       verificationCommands: {
         type: 'array',
         items: { type: 'string', minLength: 1 },
-        description: 'worker done 后在任务 worktree 内逐条真实执行的交付验证命令；全部 exit 0 才可 completed。派单前默认静态拒绝引用仓库 ignore 路径的 ESLint 命令。',
+        description: 'worker done 后在任务 worktree 内逐条真实执行的交付验证命令；全部 exit 0 才可 completed。派单前静态拒绝引用仓库 ignore 路径的 ESLint 命令，并探测首词可执行文件与 Python -m 模块环境；确认缺失才拒，探测超时或失败放行并留痕。',
       },
       allowEmptyDelivery: {
         type: 'boolean',
