@@ -101,9 +101,19 @@ export function renderMainScreenLayout(model: MainScreenLayoutModel): string {
           <div class="hud-session-slot hud-surface" data-role="session-panel"></div>
           <div class="hud-drawer-slot hud-surface" data-role="log-drawer" data-engineering="true"></div>
         </div>
-        <div class="hud-bottom-bar">
-          <div class="hud-replay-slot" data-role="replay"></div>
-          <div class="hud-surface" data-role="command-panel"></div>
+        <div class="hud-bottom-bar" data-role="bottom-bar">
+          <!-- 岛身（底色 / 边框 / 圆角画在这里）：它按**内容**长（回放条 + 命令条），
+               岛框只管定位、宽度与高度封顶。
+               why 拆成两层（mission_1796679059484_7 / ②）：内容比 100px 的高度预算高时，
+               flex 列（justify-content: flex-end）会从**顶部**溢出岛框 —— 回放条（带
+               「今日回放 / 今天还没有任务记录」那行字）被推到岛框之外，画在裸画布上，
+               战场里的单位精灵直接透上来压住那行字。底色跟着内容走 ⇒ 画布永远透不到
+               岛的文字后面。岛占用的屏高本来就已经是内容高（拆层只改「底色包不包住」，
+               不改占位），相机让位仍读 100px 的唯一事实源。 -->
+          <div class="hud-bottom-bar-body">
+            <div class="hud-replay-slot" data-role="replay"></div>
+            <div class="hud-surface" data-role="command-panel"></div>
+          </div>
         </div>
     `;
 }

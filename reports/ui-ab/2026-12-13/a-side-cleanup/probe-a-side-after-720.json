@@ -1,0 +1,481 @@
+{
+ "capturedAt": "2026-12-13T10:03:09.803Z",
+ "tag": "after-720",
+ "base": "http://127.0.0.1:7730",
+ "viewport": {
+  "width": 1280,
+  "height": 720
+ },
+ "readOnlyMitigation": {
+  "evictionStubInstalled": true,
+  "evictionsSeen": 0,
+  "note": "浏览器上下文内的只读取证桩（不改实例数据 / 配置、不改仓库源码）"
+ },
+ "dom": {
+  "viewport": {
+   "w": 1280,
+   "h": 720,
+   "dpr": 1
+  },
+  "item1_statusBadge": {
+   "entry": {
+    "x": 1192.19,
+    "y": 52,
+    "w": 67.81,
+    "h": 26.8,
+    "right": 1260,
+    "bottom": 78.8
+   },
+   "bar": {
+    "x": 908,
+    "y": 52,
+    "w": 360,
+    "h": 26.8,
+    "right": 1268,
+    "bottom": 78.8
+   },
+   "badge": {
+    "x": 1246.64,
+    "y": 44,
+    "w": 21.36,
+    "h": 18,
+    "right": 1268,
+    "bottom": 62
+   },
+   "badgeHidden": false,
+   "badgeText": "54",
+   "badgeRightOverflow": -12,
+   "badgeTopOverflow": -44,
+   "railRight": {
+    "x": 908,
+    "y": 52,
+    "w": 360,
+    "h": 498,
+    "right": 1268,
+    "bottom": 550
+   }
+  },
+  "item2_bottomBar": {
+   "bottomBar": {
+    "x": 316,
+    "y": 620,
+    "w": 648,
+    "h": 100,
+    "right": 964,
+    "bottom": 720
+   },
+   "background": "rgba(0, 0, 0, 0)",
+   "bottomBody": {
+    "x": 316,
+    "y": 591.61,
+    "w": 648,
+    "h": 128.39,
+    "right": 964,
+    "bottom": 720
+   },
+   "bottomBodyBackground": "rgba(24, 28, 37, 0.88)",
+   "replayInsideBody": true,
+   "replayAboveIslandTop": 23.39,
+   "replaySlot": {
+    "x": 323,
+    "y": 596.61,
+    "w": 634,
+    "h": 28,
+    "right": 957,
+    "bottom": 624.61
+   },
+   "replayText": "",
+   "text": ""
+  },
+  "item3_sessionScrollbar": {
+   "sessionSlot": {
+    "x": 908,
+    "y": 90.8,
+    "w": 360,
+    "h": 224.09,
+    "right": 1268,
+    "bottom": 314.89
+   },
+   "panel": {
+    "x": 908,
+    "y": 90.8,
+    "w": 360,
+    "h": 244,
+    "right": 1268,
+    "bottom": 334.8
+   },
+   "rows": {
+    "x": 921,
+    "y": 165.8,
+    "w": 334,
+    "h": 156,
+    "right": 1255,
+    "bottom": 321.8
+   },
+   "rowsOverflow": {
+    "scrollW": 334,
+    "clientW": 334,
+    "scrollH": 1341,
+    "clientH": 156
+   },
+   "rowsScrollbarWidth": 0,
+   "slotScrollbarWidth": 0,
+   "slotOverflow": {
+    "scrollW": 360,
+    "clientW": 360,
+    "scrollH": 244,
+    "clientH": 224
+   },
+   "slotOverflowY": 20,
+   "drawerSlot": {
+    "x": 908,
+    "y": 326.89,
+    "w": 360,
+    "h": 52,
+    "right": 1268,
+    "bottom": 378.89
+   },
+   "railRight": {
+    "x": 908,
+    "y": 52,
+    "w": 360,
+    "h": 498,
+    "right": 1268,
+    "bottom": 550
+   }
+  },
+  "item4_lastRowClipped": {
+   "rowCount": 17,
+   "lastRow": {
+    "x": 921,
+    "y": 1429.8,
+    "w": 334,
+    "h": 77,
+    "right": 1255,
+    "bottom": 1506.8
+   },
+   "lastMeta": {
+    "x": 926,
+    "y": 1484.8,
+    "w": 320,
+    "h": 17,
+    "right": 1246,
+    "bottom": 1501.8
+   },
+   "lastMetaText": "59 分钟前 · 7 事件",
+   "rows": {
+    "x": 921,
+    "y": 165.8,
+    "w": 334,
+    "h": 156,
+    "right": 1255,
+    "bottom": 321.8
+   },
+   "lastRowClippedBy": 1185,
+   "lastRowPastDrawerTop": 1179.91,
+   "foldRow": {
+    "x": 921,
+    "y": 323.8,
+    "w": 334,
+    "h": 77,
+    "right": 1255,
+    "bottom": 400.8
+   },
+   "foldMeta": {
+    "x": 926,
+    "y": 378.8,
+    "w": 320,
+    "h": 17,
+    "right": 1246,
+    "bottom": 395.8
+   },
+   "foldMetaText": "17 分钟前 · 2 事件",
+   "foldClippedBy": 79,
+   "foldRowStraddles": false,
+   "foldVisibleBelowFoldPx": 79,
+   "foldWholeRowBottomDelta": 0,
+   "foldRowPastDrawerTop": 73.91
+  }
+ },
+ "scene": {
+  "zoom": 1,
+  "camWidth": 1280,
+  "camHeight": 720,
+  "worldView": {
+   "x": 1417,
+   "y": 1680,
+   "w": 1280,
+   "h": 720
+  },
+  "unitCount": 18,
+  "sheetCount": 18,
+  "units": [
+   {
+    "id": "unit_character_1796478825287_2",
+    "name": "拾薪",
+    "world": {
+     "x": 1600,
+     "y": 1200
+    },
+    "screen": {
+     "x": 183,
+     "y": -480
+    },
+    "hasSprite": true,
+    "box": null
+   },
+   {
+    "id": "unit_character_1796478825289_3",
+    "name": "执矩",
+    "world": {
+     "x": 1504,
+     "y": 1200
+    },
+    "screen": {
+     "x": 87,
+     "y": -480
+    },
+    "hasSprite": true,
+    "box": null
+   },
+   {
+    "id": "unit_character_1796484736671_1",
+    "name": "观澜",
+    "world": {
+     "x": 1696,
+     "y": 1296
+    },
+    "screen": {
+     "x": 279,
+     "y": -384
+    },
+    "hasSprite": true,
+    "box": null
+   },
+   {
+    "id": "unit_character_1796484736672_2",
+    "name": "衡宇",
+    "world": {
+     "x": 1408,
+     "y": 1296
+    },
+    "screen": {
+     "x": -9,
+     "y": -384
+    },
+    "hasSprite": true,
+    "box": null
+   },
+   {
+    "id": "unit_character_1796484736673_3",
+    "name": "砚青",
+    "world": {
+     "x": 1792,
+     "y": 1392
+    },
+    "screen": {
+     "x": 375,
+     "y": -288
+    },
+    "hasSprite": true,
+    "box": null
+   },
+   {
+    "id": "unit_character_1796484736674_4",
+    "name": "织云",
+    "world": {
+     "x": 1312,
+     "y": 1392
+    },
+    "screen": {
+     "x": -105,
+     "y": -288
+    },
+    "hasSprite": true,
+    "box": null
+   },
+   {
+    "id": "unit_character_1796507649023_1",
+    "name": "衡镜",
+    "world": {
+     "x": 1888,
+     "y": 1488
+    },
+    "screen": {
+     "x": 471,
+     "y": -192
+    },
+    "hasSprite": true,
+    "box": null
+   },
+   {
+    "id": "unit_character_1796529290183_1",
+    "name": "绘岚",
+    "world": {
+     "x": 1216,
+     "y": 1488
+    },
+    "screen": {
+     "x": -201,
+     "y": -192
+    },
+    "hasSprite": true,
+    "box": null
+   },
+   {
+    "id": "unit_character_1796529290187_2",
+    "name": "织素",
+    "world": {
+     "x": 1984,
+     "y": 1584
+    },
+    "screen": {
+     "x": 567,
+     "y": -96
+    },
+    "hasSprite": true,
+    "box": null
+   },
+   {
+    "id": "unit_character_1796562157452_1",
+    "name": "垒青",
+    "world": {
+     "x": 1120,
+     "y": 1584
+    },
+    "screen": {
+     "x": -297,
+     "y": -96
+    },
+    "hasSprite": true,
+    "box": null
+   },
+   {
+    "id": "unit_character_1796562375340_2",
+    "name": "砌墨",
+    "world": {
+     "x": 2080,
+     "y": 1680
+    },
+    "screen": {
+     "x": 663,
+     "y": 0
+    },
+    "hasSprite": true,
+    "box": null
+   },
+   {
+    "id": "unit_character_1796571327440_3",
+    "name": "试墨",
+    "world": {
+     "x": 1024,
+     "y": 1680
+    },
+    "screen": {
+     "x": -393,
+     "y": 0
+    },
+    "hasSprite": true,
+    "box": null
+   },
+   {
+    "id": "unit_character_1796572467106_1",
+    "name": "验潮",
+    "world": {
+     "x": 2176,
+     "y": 1776
+    },
+    "screen": {
+     "x": 759,
+     "y": 96
+    },
+    "hasSprite": true,
+    "box": null
+   },
+   {
+    "id": "unit_character_1796573681816_2",
+    "name": "验枢",
+    "world": {
+     "x": 928,
+     "y": 1776
+    },
+    "screen": {
+     "x": -489,
+     "y": 96
+    },
+    "hasSprite": true,
+    "box": null
+   },
+   {
+    "id": "unit_character_1796624114448_2",
+    "name": "试锋",
+    "world": {
+     "x": 2272,
+     "y": 1872
+    },
+    "screen": {
+     "x": 855,
+     "y": 192
+    },
+    "hasSprite": true,
+    "box": null
+   },
+   {
+    "id": "unit_character_1796696204478_1",
+    "name": "问初",
+    "world": {
+     "x": 832,
+     "y": 1872
+    },
+    "screen": {
+     "x": -585,
+     "y": 192
+    },
+    "hasSprite": true,
+    "box": null
+   },
+   {
+    "id": "unit_character_1796731600171_1",
+    "name": "筑衡",
+    "world": {
+     "x": 2368,
+     "y": 1968
+    },
+    "screen": {
+     "x": 951,
+     "y": 288
+    },
+    "hasSprite": true,
+    "box": null
+   },
+   {
+    "id": "unit_character_1796736698917_1",
+    "name": "负暄",
+    "world": {
+     "x": 736,
+     "y": 1968
+    },
+    "screen": {
+     "x": -681,
+     "y": 288
+    },
+    "hasSprite": true,
+    "box": null
+   }
+  ]
+ },
+ "unitIslandOverlaps": [],
+ "forcedOverlap": null,
+ "shots": [
+  "00-full-after-720-1280x720.png",
+  "01-badge-after-720-topright.png",
+  "01-badge-after-720-topright-zoom4.png",
+  "03-session-after-720-rightedge.png",
+  "03-session-after-720-rightedge-zoom4.png",
+  "04-lastrow-after-720-clip.png",
+  "03-slot-after-720-rightedge.png",
+  "02-bottom-after-720-island.png",
+  "02-bottom-after-720-leftcorner.png"
+ ],
+ "pageErrors": []
+}

@@ -299,3 +299,31 @@ export function shellLinkEntries(
       tone: 'normal' as const,
     }));
 }
+
+/**
+ * 列表可见高度：取**能整行放下**的最大前缀高（mission_1796679059484_7 / ④）。
+ *
+ * why 需要它：会话行列表是滚动容器，容器底缘落在行与行之间时，最后一行会被
+ * 从中间切开 —— 被切掉的正是那行「x 分钟前 · N 事件」（时间信息整条丢一半）。
+ * 把可见高度收到整行边界上，末行要么整行可见、要么整行不可见，不会被切半行。
+ *
+ * @param rowHeightsPx 各行高度（按显示顺序）。
+ * @param gapPx 行间距（行与行之间）。
+ * @param budgetPx 可见高度预算（列表的 max-height）。
+ * @returns 可见高度（px）。一行都放不下时返回 budgetPx（不缩成 0 —— 列表不能消失）。
+ */
+export function wholeRowsVisibleHeightPx(
+  rowHeightsPx: readonly number[],
+  gapPx: number,
+  budgetPx: number,
+): number {
+  if (!Number.isFinite(budgetPx) || budgetPx <= 0) return budgetPx;
+  let used = 0;
+  for (const height of rowHeightsPx) {
+    if (!Number.isFinite(height) || height <= 0) continue;
+    const next = used + (used > 0 ? gapPx : 0) + height;
+    if (next > budgetPx) break;
+    used = next;
+  }
+  return used > 0 ? used : budgetPx;
+}

@@ -56,6 +56,20 @@ function fakeAdapter(commands: HudCommand[] = []): {
   };
 }
 
+/**
+ * 从样式表文本里取出某个选择器的**第一条**规则块（用于断言「谁在画底色」）。
+ *
+ * why 需要它：jsdom 不解 var()，计算样式分不出「声明了透明底色」与「压根没声明底色」，
+ * 也算不出 var(--srf-panel-overlay) 的实际颜色 —— 只有样式表文本本身能作证。
+ */
+function cssRuleBlock(css: string, selector: string): string {
+  const start = css.indexOf(`${selector} {`);
+  if (start < 0) return '';
+  const bodyStart = start + selector.length + 2;
+  const end = css.indexOf('}', bodyStart);
+  return end < 0 ? '' : css.slice(bodyStart, end);
+}
+
 describe('控制岛度量（唯一事实源）', () => {
   test('高度封顶 ≤100px，目标高度是设计参照而不是写死的实现值', () => {
     expect(CONTROL_ISLAND_METRICS.maxHeightPx).toBeLessThanOrEqual(100);
@@ -146,12 +160,47 @@ describe('主屏结构：底栏 → 贴底居中的控制岛', () => {
     // 同岛 = 两个槽位都在控制岛这一个盒子里。
     expect(island.contains(replaySlot as Node)).toBe(true);
     expect(island.contains(panelSlot as Node)).toBe(true);
-    // 上→下顺序：回放条先于命令条。
-    const children = Array.from(island.children);
+    // 上→下顺序：回放条先于命令条（都在岛身 .hud-bottom-bar-body 里竖排）。
+    const body = island.querySelector<HTMLElement>('.hud-bottom-bar-body');
+    expect(body).not.toBeNull();
+    const children = Array.from(body?.children ?? []);
     const replayIndex = children.findIndex((c) => c.classList.contains('hud-replay-slot'));
     const panelIndex = children.findIndex((c) => c.getAttribute('data-role') === 'command-panel');
     expect(replayIndex).toBeGreaterThanOrEqual(0);
     expect(panelIndex).toBeGreaterThan(replayIndex);
+    unmount();
+    host.remove();
+  });
+
+  test('岛的底色画在岛身上（内容比高度预算高时也不画在裸画布上）', () => {
+    // ②（mission_1796679059484_7）：内容高于 100px 预算时，flex 列会从顶部溢出岛框，
+    //   回放条（带文字）就被推到岛框之外 —— 画在裸画布上，单位精灵直接透上来压住那行字。
+    //   底色跟着内容走（岛身）才能杜绝这件事。
+    //
+    // why 断言的是**样式表文本**而不是 jsdom 的计算样式：jsdom 不解 var()，
+    //   getComputedStyle 对「没有规则声明 background」的岛框返回空串（不是 transparent），
+    //   对 var(--srf-panel-overlay) 的岛身也返回空串 —— 两种写法都测不出「谁在画底色」。
+    //   真实排版（底色有没有跟着内容长、精灵会不会透上来）由浏览器取证脚本验收。
+    const { host, unmount } = mountScreen();
+    const island = host.querySelector<HTMLElement>('.hud-bottom-bar') as HTMLElement;
+    const body = island.querySelector<HTMLElement>('.hud-bottom-bar-body');
+    expect(body).not.toBeNull();
+
+    // 岛身必须包住两个槽位（底色跟着内容走的前提）。
+    expect(body?.contains(island.querySelector('[data-role="replay"]') as Node)).toBe(true);
+    expect(body?.contains(island.querySelector('[data-role="command-panel"]') as Node)).toBe(true);
+
+    const css = Array.from(host.querySelectorAll('style'))
+      .map((s) => s.textContent ?? '')
+      .join('\n');
+    // 岛框只管定位：不画底色（否则底色被钉在 100px 封顶的框上，内容溢出后仍是裸画布）。
+    const islandRule = cssRuleBlock(css, '.hud-bottom-bar');
+    expect(islandRule).not.toMatch(/background\s*:/);
+    // 底色 / 边框 / 圆角都在岛身上。
+    const bodyRule = cssRuleBlock(css, '.hud-bottom-bar-body');
+    expect(bodyRule).toMatch(/background\s*:/);
+    expect(bodyRule).toMatch(/border\s*:/);
+    expect(bodyRule).toMatch(/border-radius\s*:/);
     unmount();
     host.remove();
   });
