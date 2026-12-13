@@ -1390,6 +1390,8 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 
 **需求门拦截（v1.20，mission_1796617749310_16 R2）**：存在性与终态预检之后、派发之前，工具按需求门账本（`host.requirementGates`）查这条编组任务的门 —— 登记了门且最近一次裁定不是 `passed` ⇒ 拒绝关单（一条命令都不发，相位不变）。`awaiting_answers`（回答待答问题后让需求守门重新裁定）/ `rejected`（按差距返修后重新对照）/ `malformed`（交付里要有可解析的裁定代码块）/ `open`（还没有裁定）四种未通过状态各有一句下一步，写在 `hint` 里；待答问题与差距也写在 `hint` 里。⚠️ 过渡口径：错误码暂借 `illegal_transition`（与本工具对 core 聚合验收门拒绝的报法同一口径）—— 专用码 `requirement_gate_not_passed` 尚未启用（结构化 `details` 自 v1.22 起启用；本处的借码不动，仍是过渡口径），见 §5.5 的 v1.20 行。core 的关单守门端口（`MissionManagerOptions.completionGuard`）是同一道门的兜底：gateway 装配时注入，没注入的宿主靠工具这一层拦。
 
+**交付血统关单门（mission_1797133068050_9）**：派发之后 core 的 `completeMission` 还要问一道**交付血统守门** —— 编组内**含代码改动**的交付，其 commit 若不是 `origin/master` 的祖先（`git merge-base --is-ancestor` 不成立）⇒ **拒绝关单**，相位原样停在 `awaiting_review`，并回一条 `illegal_transition`（非法迁移语义，不是 `internal_error`），正文里逐条点名**任务 id ↔ commit**（core 的 warn Notice 原话由本工具带出）。**纯报告交付**（改动全在 `reports/` 下）与合同声明 `allowEmptyDelivery` 的交付豁免；`origin/master` 缺失等判不了的情形**跳过校验**（不误杀）。口径全文见 `docs/MISSION-GOVERNANCE.md`。⚠️ **逃生门 `allow_off_master` 暂未在本工具开参**（入参仍只有 `mission_id`）—— 今天只能程序化强关（core `completeMission(id, { allowOffMaster: true })`，放行但审计留痕）；开这个 MCP 参数要动本工具与 `src/core/runtime.ts`，属合同外文件，需另立一单。
+
 ### 2.23 `stratix_context_get`（v1.17 新增）
 
 > **排序位**：第 28 位（排序位 28.1，排在工具清单**末尾** —— `context` 域本次新开；条目号 §2.23 按「只加不删」追加在末尾）。

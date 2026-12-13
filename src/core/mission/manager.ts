@@ -75,7 +75,6 @@ import {
   type MissionDeliveryLineageGuard,
   type MissionLineageVerdict,
 } from './lineage';
-
 import {
   appendMissionCheckpoint,
   applyMissionAction,
@@ -625,7 +624,7 @@ class Manager implements MissionManager {
         '（先把这些交付合并进 master 再关单；确需强关请显式带 allow_off_master）';
     this.checkpointMission(missionId, note);
     this.notify(
-      escaped ? 'warn' : 'warn',
+      'warn',
       `任务「${mission.title}」${escaped ? '带 allow_off_master 强行关单（已留审计痕迹）' : '不能关单'}：${summary}`
     );
   }

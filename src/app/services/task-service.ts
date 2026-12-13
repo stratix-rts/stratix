@@ -4565,7 +4565,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   ): void => {
     const missionId = task.missionId;
     if (!missionId || !review) return;
-    const headCommit = review.audit.headCommit?.trim() ?? '';
+    const headCommit = review.audit.headCommit.trim();
     if (headCommit.length === 0) return;
     deliveryLineageLedger.record(missionId, {
       taskId: task.id,
