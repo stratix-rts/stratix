@@ -53,6 +53,7 @@ import {
 } from '../../app/services/worker-record';
 import { emitCommand } from '../../core/bus';
 import type { LabelReferenceCount } from '../../core/labels';
+import { createMissionManager } from '../../core/mission';
 import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
 import type { SessionReadPort } from '../../core/session/types';
 import { worldStore, type CoreStore } from '../../core/store';
@@ -389,6 +390,14 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
         dataDir: options.dataDir ?? resolveRuntimePaths().dataDir,
       })
     : undefined);
+  // 编组任务写入面（方案双轨 · task_1797187170991_66）：用**同一份 store** 构造 core 的
+  //   mission manager，把「双轨派生」这一个写入口交给工具面。
+  // why 不让工具层自己写状态：写入语义、原子性（任一轨道建不出来就整体回滚）与单位占用纪律
+  //   全在 core 的 manager 里（§3.1 投影而非新功能层）—— 这里只做接线。
+  // why 不是 HudCommand：双轨派生是**程序化写面**（与 mission.create 的 HUD 入口不同），
+  //   而 HudCommand 的契约文件（src/core/types.ts）不在本单的文件范围内；走窄口端口
+  //   既不改总线契约，也不让 MCP 层绕过 core 的写面。
+  const missionWriter = createMissionManager({ store });
 
   const host: McpHost & MissionTokenHistoryPort = {
     getWorldState: () => store.getState(),
@@ -463,6 +472,10 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(options.programService ? { programService: options.programService } : {}),
     // 标签词表校验口（SAC A1）：没给就不挂这个键 —— 入队工具只查标签形状。
     ...(options.labelValidator ? { labelValidator: options.labelValidator } : {}),
+    // 编组任务写入面（方案双轨）：双轨派生的唯一落点（core 的 manager 窄口）。
+    missionWriter,
+    // 落盘目录（方案双轨的合成记录 / 审计账本）：缺省与 gateway 一样走 resolveRuntimePaths()。
+    dataDir: options.dataDir ?? resolveRuntimePaths().dataDir,
   };
 
   // 对话端口是可选的：没接就不挂这个键（工具据此如实报"本进程没有可用的角色对话通路"）。

@@ -103,9 +103,17 @@ env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PAR
 - 目前没有。K1 时唯一一条双向都缺的 `mission.complete`（关单）已由 K2 补上：`HudCommand.mission.complete` + MCP 工具 `stratix_mission_complete`（`docs/MCP-SPEC.md` §2.22），登记在上面的矩阵里（COVERED，计入共 48 条）。
 - 挂了 `mission_id` 的角色任务 completed 会把编组任务推进到 `awaiting_review`；父会话复核后再用 `stratix_mission_complete` 显式关单。没有挂角色任务的编组任务（纯文档单、人工推进的单）也走同一工具，两条路都由 core 的 `completeMission` 裁决（聚合验收门不因人工关单放宽）。
 
-## 不入矩阵的 MCP 侧只读工具
+## 不入矩阵的 MCP 侧工具
 
-矩阵只管 `HudCommand`（界面 → agent 方向）。MCP 面上还有**只读清单/查询类工具**没有对应的界面命令 —— 界面不走命令总线读这些（它直接读 HTTP 投影），所以它们不进上面的账本与矩阵（不占 COVERED/UI_ONLY/GAP 三态的任何一格），登记在 `docs/MCP-SPEC.md`。现有此类：`stratix_task_result` / `stratix_task_list` / `stratix_task_wait`（§2.52–§2.54）与 `stratix_unmerged_deliveries`（§2.55，task_1797175679268_3 —— 未并回交付只读清单，界面同源数据走 /api/needs-you 的第七类「未并回交付」）。
+矩阵只管 `HudCommand`（界面 → agent 方向）。MCP 面上还有**没有对应界面命令**的工具 —— 界面不走命令总线做这些事（它直接读 HTTP 投影，或压根没有这个界面动作），所以它们不进上面的账本与矩阵（不占 COVERED/UI_ONLY/GAP 三态的任何一格），登记在 `docs/MCP-SPEC.md`。
+
+**只读清单/查询类**（界面同源数据走 /api/needs-you 或直接读投影）：`stratix_task_result` / `stratix_task_list` / `stratix_task_wait`（§2.52–§2.54）与 `stratix_unmerged_deliveries`（§2.55，task_1797175679268_3 —— 未并回交付只读清单，界面同源数据走 /api/needs-you 的第七类「未并回交付」）。
+
+**方案双轨两件**（v1.56，task_1797188373044_1）：`stratix_mission_dualtrack`（§2.56 —— 把同一份方案需求派给 2–3 个**不同模型族**的角色独立解题，一次原子落库）与 `stratix_dualtrack_synthesize`（§2.57 —— 把双轨各轨道的对比结论落成一份合成记录 + 追加一行 append-only 审计账本）。这两件**是写工具但也不进矩阵**，理由与只读那一类不同、要说清楚：
+
+- 它们**刻意不派 `HudCommand`**。双轨派生走的是 core 编组任务写入面的**窄口端口**（`McpHost.missionWriter` → `MissionManager.dualTrackMission`），合成记录则落在文件面（`<dataDir>/dualtrack/<mission_id>/`）—— 两者都不是界面动作：`HudCommand` 的契约文件 `src/core/types.ts` 不在本单的文件范围内，且「把一条需求派成互不同族的多条解题线」「把对比结论落盘留痕」在界面上**没有对应的按钮**（界面能建单、能拆解，但不能替人选「哪几个模型族来比」—— 那是对等裁决，属 agent 与人的活儿，不是界面状态）。
+- 因此它们**不占 COVERED / UI_ONLY / GAP 三态的任何一格**：矩阵的三态描述的是「一条界面命令在 agent 侧有没有对应」，而这两件在界面侧**压根没有命令**。按矩阵自己的口径（「矩阵只管 HudCommand」），这类工具登记在 `docs/MCP-SPEC.md`（§2.56 / §2.57）即可，不进账本、不进矩阵表。
+- 矩阵统计行（COVERED 26 / UI_ONLY 16 / GAP 6）**不受它们影响** —— 账本与矩阵表逐行一致由 `src/architecture/__tests__/command-parity.test.ts` 钉住（`src/architecture/` 不在本单写范围内，本单**未改**账本，也**未改**矩阵表的数据行）。
 
 ## 维护规则
 
@@ -118,4 +126,5 @@ env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PAR
 - **通用的叫停已补齐**（mission_1796679285548_11 首批）：`stratix_mission_halt` 派 core 既有的 `mission.cancel`，任意非终态相位（draft / pending / running / awaiting_review）→ `cancelled` 留终态墓碑 —— 与界面顶栏「停止任务」同一个动作。`stratix_mission_cancel` 的语义**一个字没动**（它仍是「撤掉没开工的」+ 两条窄口：需求门放弃出口 / 挂载结清释放口）。账本的 `mission.cancel` 行按本批要求指向新工具 `stratix_mission_halt`。
 - **审批已补齐**：`stratix_task_approve` / `stratix_task_reject` 派 core 既有的 `task.approve` / `task.reject`（awaiting_approval → running / failed）。
 - **相机四条已补齐**：`stratix_camera_enter_overview` / `stratix_camera_exit_overview` / `stratix_camera_center` / `stratix_camera_focus_unit` 派 core 既有的 `camera.overview` / `camera.exit-overview` / `camera.center` / `unit.focus`（core 转发同名 WorldEvent，世界层落位）。
+- **方案双轨两件已交付**（v1.56，task_1797188373044_1）：`stratix_mission_dualtrack` / `stratix_dualtrack_synthesize`（§2.56 / §2.57）—— 界面侧没有对应命令、也不派 `HudCommand`，按矩阵口径**不入矩阵**（理由见上面「不入矩阵的 MCP 侧工具」一节）。
 - **剩下的 6 条 GAP**（`unit.move` / `unit.group.assign` / `unit.group.recall` / `unit.select` / `pipeline.start` / `character.appearance.update`）仍在 `mission_1796679285548_11` 的次批里。

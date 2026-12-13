@@ -230,6 +230,14 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: true,
     hint: 'details.ref 是读不了的文件：确认路径存在且可读；人审证据要是一份顶层带布尔 passed 的 JSON（可选 at 毫秒时间戳）',
   },
+  // 方案双轨（task_1797188373044_1）：目录里的**新码不贴着 internal_error 插** ——
+  // 既有段序钉住「fanout_blocked 紧贴 internal_error 之前」（pull-result.test.ts），
+  // 插在中间会把那条契约顶歪；本码排在 program 三码之后、扇出闸码之前，两头都不碰。
+  dualtrack_rejected: {
+    message: '双轨操作被拒：轨道计划不合法，或这条编组任务不是双轨 / 轨道还没跑完',
+    retryable: false,
+    hint: '按 details 里的逐条理由改：轨道计划不合法就换角色（双轨要求不同模型族）或补齐共享 brief 四段；不是双轨就先经 stratix_mission_dualtrack 派生；轨道没收尾就等它跑完再合成',
+  },
   // SAC 批次集成（wave-a）：其它切片新加的码一律排在 internal_error **之前** ——
   // task_scope_violation（SAC A3）必须紧跟 internal_error 且是目录最后一枚（registry.test.ts 钉住了这两点）。
   fanout_blocked: {

@@ -78,9 +78,10 @@ describe('MCP 传输层', () => {
     });
 
     const body = (await response.json()) as { result: { tools: Array<{ name: string }> } };
-    // 五十八件工具，按清单位次（顺序写在工具自己的 order 字段里，与注册顺序无关；E15 追加三件 goal 工具、
+    // 六十件工具，按清单位次（顺序写在工具自己的 order 字段里，与注册顺序无关；E15 追加三件 goal 工具、
     // W4 追加三件 program 工具、S3 追加一件 task_steer、mission_1796679285548_11 首批追加七件
-    // —— 通用叫停 / 审批两件 / 相机四件；task_1797175679268_3 追加一件未并回交付只读清单）。
+    // —— 通用叫停 / 审批两件 / 相机四件；task_1797175679268_3 追加一件未并回交付只读清单；
+    // task_1797188373044_1 追加两件方案双轨 —— 派生 / 合成记录落盘）。
     expect(body.result.tools.map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot',
       'stratix_driver_status',
@@ -97,6 +98,8 @@ describe('MCP 传输层', () => {
       'stratix_task_reject', //  mission_1796679285548_11
       'stratix_mission_create',
       'stratix_mission_decompose',
+      'stratix_mission_dualtrack', //      task_1797188373044_1（位次紧跟 decompose）
+      'stratix_dualtrack_synthesize', //  task_1797188373044_1（位次紧跟 dualtrack）
       'stratix_mission_status',
       'stratix_mission_checkpoint',
       'stratix_mission_confirm',

@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.55）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.56）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -12,7 +12,7 @@
 
 - [0. 设计前提](#0-设计前提)：[0.1 消费者与心智模型](#01-消费者与心智模型)｜[0.2 权威依据](#02-权威依据)｜[0.3 范围与非目标](#03-范围与非目标)｜[0.4 术语](#04-术语)｜[0.5 拓扑定位](#05-拓扑定位新旧拓扑对比)
 - [1. 工具设计五原则](#1-工具设计五原则)：[1.1 动词 + 资源命名，单动作工具](#11-原则一动词--资源命名单动作工具)｜[1.2 合并发生在工具内部](#12-原则二合并发生在工具内部)｜[1.3 返回 meaningful context](#13-原则三返回-meaningful-context)｜[1.4 token 效率](#14-原则四token-效率)｜[1.5 描述工程](#15-原则五描述工程)
-- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)｜[2.23 context_get](#223-stratix_context_get)｜[2.24 context_append](#224-stratix_context_append)｜[2.25 context_compact](#225-stratix_context_compact)｜[2.26 dispatch_policy_get](#226-stratix_dispatch_policy_get)｜[2.27 dispatch_policy_set](#227-stratix_dispatch_policy_set)｜[2.28 label_define](#228-stratix_label_define)｜[2.29 capability_get](#229-stratix_capability_get)｜[2.30 worker_profile_set](#230-stratix_worker_profile_set)｜[2.31 task_enqueue](#231-stratix_task_enqueue)｜[2.32 task_claim](#232-stratix_task_claim)｜[2.33 task_heartbeat](#233-stratix_task_heartbeat)｜[2.34 task_complete](#234-stratix_task_complete)｜[2.35 task_fail](#235-stratix_task_fail)｜[2.36 task_question](#236-stratix_task_question)｜[2.37 review_submit](#237-stratix_review_submit)｜[2.38 goal_get](#238-stratix_goal_get)｜[2.39 goal_propose](#239-stratix_goal_propose)｜[2.40 goal_advance](#240-stratix_goal_advance)｜[2.41 program_create](#241-stratix_program_create)｜[2.42 program_get](#242-stratix_program_get)｜[2.43 program_advance](#243-stratix_program_advance)｜[2.44 task_steer](#244-stratix_task_steer)｜[2.45 mission_halt](#245-stratix_mission_halt)｜[2.46 task_approve](#246-stratix_task_approve)｜[2.47 task_reject](#247-stratix_task_reject)｜[2.48 camera_enter_overview](#248-stratix_camera_enter_overview)｜[2.49 camera_exit_overview](#249-stratix_camera_exit_overview)｜[2.50 camera_center](#250-stratix_camera_center)｜[2.51 camera_focus_unit](#251-stratix_camera_focus_unit)｜[2.52 task_result](#252-stratix_task_result)｜[2.53 task_list](#253-stratix_task_list)｜[2.54 task_wait](#254-stratix_task_wait)
+- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)｜[2.23 context_get](#223-stratix_context_get)｜[2.24 context_append](#224-stratix_context_append)｜[2.25 context_compact](#225-stratix_context_compact)｜[2.26 dispatch_policy_get](#226-stratix_dispatch_policy_get)｜[2.27 dispatch_policy_set](#227-stratix_dispatch_policy_set)｜[2.28 label_define](#228-stratix_label_define)｜[2.29 capability_get](#229-stratix_capability_get)｜[2.30 worker_profile_set](#230-stratix_worker_profile_set)｜[2.31 task_enqueue](#231-stratix_task_enqueue)｜[2.32 task_claim](#232-stratix_task_claim)｜[2.33 task_heartbeat](#233-stratix_task_heartbeat)｜[2.34 task_complete](#234-stratix_task_complete)｜[2.35 task_fail](#235-stratix_task_fail)｜[2.36 task_question](#236-stratix_task_question)｜[2.37 review_submit](#237-stratix_review_submit)｜[2.38 goal_get](#238-stratix_goal_get)｜[2.39 goal_propose](#239-stratix_goal_propose)｜[2.40 goal_advance](#240-stratix_goal_advance)｜[2.41 program_create](#241-stratix_program_create)｜[2.42 program_get](#242-stratix_program_get)｜[2.43 program_advance](#243-stratix_program_advance)｜[2.44 task_steer](#244-stratix_task_steer)｜[2.45 mission_halt](#245-stratix_mission_halt)｜[2.46 task_approve](#246-stratix_task_approve)｜[2.47 task_reject](#247-stratix_task_reject)｜[2.48 camera_enter_overview](#248-stratix_camera_enter_overview)｜[2.49 camera_exit_overview](#249-stratix_camera_exit_overview)｜[2.50 camera_center](#250-stratix_camera_center)｜[2.51 camera_focus_unit](#251-stratix_camera_focus_unit)｜[2.52 task_result](#252-stratix_task_result)｜[2.53 task_list](#253-stratix_task_list)｜[2.54 task_wait](#254-stratix_task_wait)｜[2.55 unmerged_deliveries](#255-stratix_unmerged_deliveries)｜[2.56 mission_dualtrack](#256-stratix_mission_dualtrack)｜[2.57 dualtrack_synthesize](#257-stratix_dualtrack_synthesize)
 - [3. 一致性铁律](#3-一致性铁律)：[3.1 投影而非新功能层](#31-投影而非新功能层)｜[3.2 状态机约束](#32-状态机约束对-mcp-同样生效)｜[3.3 不暴露的能力](#33-mcp-不暴露的能力)｜[3.4 只读与写的分界](#34-只读面与写面的分界)｜[3.5 任务工作区回收口径](#35-任务工作区回收口径)
 - [4. 扩展规范](#4-扩展规范)：[4.1 工具注册表架构](#41-工具注册表架构)｜[4.2 域前缀与命名位](#42-域前缀与命名位)｜[4.3 新工具上线流程](#43-新工具提案到上线的流程)｜[4.4 MCP server 接入方式](#44-mcp-server-的接入方式)｜[4.5 作用域令牌与中央 scope guard](#45-作用域令牌与中央-scope-guard)｜[4.6 端点鉴权（可选 Bearer token）](#46-端点鉴权可选-bearer-token)｜[4.7 任务契约字段增补（task-214）](#47-任务契约字段增补task-214)
 - [5. 版本与演进](#5-版本与演进)：[5.1 变更原则](#51-工具面变更原则)｜[5.2 重命名与废弃](#52-重命名与废弃)｜[5.3 变更分类](#53-变更分类与流程)｜[5.4 维护责任](#54-规范文档的维护责任)｜[5.5 演进记录](#55-版本演进记录只加不删)
@@ -200,7 +200,7 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 
 **排序位 ≠ 本文档的条目号**：两者**不再逐一对应**，是两套编号。条目号按「只加不删」递增（新条目永远追加在末尾，如 §2.9）；排序位按**域聚拢**（`mission` 域的工具挨在一起）。新增工具时：条目号取当前最大条目号 +1，排序位插进自己域的位置 —— 既有工具之间的相对次序不变。
 
-**注册工具矩阵（58 件）**：下表由 `DEFAULT_MCP_TOOLS` 经 `buildToolRegistry` 的实际排序生成，`src/stratix-gateway/mcp/__tests__/registry.test.ts` 逐行钉住；不要手改。在仓库根目录运行以下命令，用输出替换标记之间的内容：
+**注册工具矩阵（60 件）**：下表由 `DEFAULT_MCP_TOOLS` 经 `buildToolRegistry` 的实际排序生成，`src/stratix-gateway/mcp/__tests__/registry.test.ts` 逐行钉住；不要手改。在仓库根目录运行以下命令，用输出替换标记之间的内容：
 
 ```bash
 npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'; import { buildToolRegistry } from './src/stratix-gateway/mcp/registry'; const tools = buildToolRegistry(DEFAULT_MCP_TOOLS).listTools(); console.log('| 位次 | MCP 工具 | 域 | 动作 | 排序位 | 读写 |'); console.log('|---:|---|---|---|---:|---|'); tools.forEach((tool, index) => console.log('| ' + (index + 1) + ' | \`' + tool.name + '\` | ' + (tool.domain ?? '—') + ' | ' + (tool.verb ?? '—') + ' | ' + (tool.order ?? '—') + ' | ' + (tool.readOnly ? '只读' : '写') + ' |'));"
@@ -224,49 +224,51 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
 | 13 | `stratix_task_reject` | task | reject | 4.3 | 写 |
 | 14 | `stratix_mission_create` | mission | create | 5 | 写 |
 | 15 | `stratix_mission_decompose` | mission | decompose | 5.5 | 写 |
-| 16 | `stratix_mission_status` | mission | status | 6 | 只读 |
-| 17 | `stratix_mission_checkpoint` | mission | checkpoint | 7 | 写 |
-| 18 | `stratix_mission_confirm` | mission | confirm | 8 | 写 |
-| 19 | `stratix_mission_cancel` | mission | cancel | 9 | 写 |
-| 20 | `stratix_mission_complete` | mission | complete | 9.1 | 写 |
-| 21 | `stratix_mission_halt` | mission | halt | 9.2 | 写 |
-| 22 | `stratix_chat_send` | chat | send | 10 | 写 |
-| 23 | `stratix_mission_ready` | mission | ready | 10.1 | 只读 |
-| 24 | `stratix_copilot_status` | copilot | status | 10.2 | 只读 |
-| 25 | `stratix_registry` | registry | list | 11 | 只读 |
-| 26 | `stratix_session_list` | session | list | 12 | 只读 |
-| 27 | `stratix_session_get` | session | get | 13 | 只读 |
-| 28 | `stratix_session_interrupt` | session | interrupt | 14 | 写 |
-| 29 | `stratix_session_resume` | session | resume | 15 | 写 |
-| 30 | `stratix_session_fork` | session | fork | 16 | 写 |
-| 31 | `stratix_character_create` | character | create | 17 | 写 |
-| 32 | `stratix_character_delete` | character | delete | 18 | 写 |
-| 33 | `stratix_character_edit` | character | edit | 19 | 写 |
-| 34 | `stratix_context_get` | context | get | 28.1 | 只读 |
-| 35 | `stratix_context_append` | context | append | 28.2 | 写 |
-| 36 | `stratix_context_compact` | context | compact | 28.3 | 写 |
-| 37 | `stratix_dispatch_policy_get` | dispatch_policy | get | 29.1 | 只读 |
-| 38 | `stratix_dispatch_policy_set` | dispatch_policy | set | 29.2 | 写 |
-| 39 | `stratix_label_define` | label | define | 29.3 | 写 |
-| 40 | `stratix_capability_get` | capability | get | 29.4 | 只读 |
-| 41 | `stratix_worker_profile_set` | worker | set | 29.5 | 写 |
-| 42 | `stratix_task_enqueue` | task | enqueue | 29.6 | 写 |
-| 43 | `stratix_task_claim` | task | claim | 29.7 | 写 |
-| 44 | `stratix_task_heartbeat` | task | heartbeat | 29.8 | 写 |
-| 45 | `stratix_task_complete` | task | complete | 29.9 | 写 |
-| 46 | `stratix_task_fail` | task | fail | 29.91 | 写 |
-| 47 | `stratix_task_question` | task | question | 29.92 | 写 |
-| 48 | `stratix_review_submit` | task | review | 29.93 | 写 |
-| 49 | `stratix_goal_get` | task | get | 29.94 | 只读 |
-| 50 | `stratix_goal_propose` | task | propose | 29.95 | 写 |
-| 51 | `stratix_goal_advance` | task | advance | 29.96 | 写 |
-| 52 | `stratix_program_create` | program | create | 29.97 | 写 |
-| 53 | `stratix_program_get` | program | get | 29.98 | 只读 |
-| 54 | `stratix_program_advance` | program | advance | 29.99 | 写 |
-| 55 | `stratix_camera_enter_overview` | camera | enter | 30 | 写 |
-| 56 | `stratix_camera_exit_overview` | camera | exit | 30.1 | 写 |
-| 57 | `stratix_camera_center` | camera | center | 30.2 | 写 |
-| 58 | `stratix_camera_focus_unit` | camera | focus | 30.3 | 写 |
+| 16 | `stratix_mission_dualtrack` | mission | dualtrack | 5.6 | 写 |
+| 17 | `stratix_dualtrack_synthesize` | dualtrack | synthesize | 5.7 | 写 |
+| 18 | `stratix_mission_status` | mission | status | 6 | 只读 |
+| 19 | `stratix_mission_checkpoint` | mission | checkpoint | 7 | 写 |
+| 20 | `stratix_mission_confirm` | mission | confirm | 8 | 写 |
+| 21 | `stratix_mission_cancel` | mission | cancel | 9 | 写 |
+| 22 | `stratix_mission_complete` | mission | complete | 9.1 | 写 |
+| 23 | `stratix_mission_halt` | mission | halt | 9.2 | 写 |
+| 24 | `stratix_chat_send` | chat | send | 10 | 写 |
+| 25 | `stratix_mission_ready` | mission | ready | 10.1 | 只读 |
+| 26 | `stratix_copilot_status` | copilot | status | 10.2 | 只读 |
+| 27 | `stratix_registry` | registry | list | 11 | 只读 |
+| 28 | `stratix_session_list` | session | list | 12 | 只读 |
+| 29 | `stratix_session_get` | session | get | 13 | 只读 |
+| 30 | `stratix_session_interrupt` | session | interrupt | 14 | 写 |
+| 31 | `stratix_session_resume` | session | resume | 15 | 写 |
+| 32 | `stratix_session_fork` | session | fork | 16 | 写 |
+| 33 | `stratix_character_create` | character | create | 17 | 写 |
+| 34 | `stratix_character_delete` | character | delete | 18 | 写 |
+| 35 | `stratix_character_edit` | character | edit | 19 | 写 |
+| 36 | `stratix_context_get` | context | get | 28.1 | 只读 |
+| 37 | `stratix_context_append` | context | append | 28.2 | 写 |
+| 38 | `stratix_context_compact` | context | compact | 28.3 | 写 |
+| 39 | `stratix_dispatch_policy_get` | dispatch_policy | get | 29.1 | 只读 |
+| 40 | `stratix_dispatch_policy_set` | dispatch_policy | set | 29.2 | 写 |
+| 41 | `stratix_label_define` | label | define | 29.3 | 写 |
+| 42 | `stratix_capability_get` | capability | get | 29.4 | 只读 |
+| 43 | `stratix_worker_profile_set` | worker | set | 29.5 | 写 |
+| 44 | `stratix_task_enqueue` | task | enqueue | 29.6 | 写 |
+| 45 | `stratix_task_claim` | task | claim | 29.7 | 写 |
+| 46 | `stratix_task_heartbeat` | task | heartbeat | 29.8 | 写 |
+| 47 | `stratix_task_complete` | task | complete | 29.9 | 写 |
+| 48 | `stratix_task_fail` | task | fail | 29.91 | 写 |
+| 49 | `stratix_task_question` | task | question | 29.92 | 写 |
+| 50 | `stratix_review_submit` | task | review | 29.93 | 写 |
+| 51 | `stratix_goal_get` | task | get | 29.94 | 只读 |
+| 52 | `stratix_goal_propose` | task | propose | 29.95 | 写 |
+| 53 | `stratix_goal_advance` | task | advance | 29.96 | 写 |
+| 54 | `stratix_program_create` | program | create | 29.97 | 写 |
+| 55 | `stratix_program_get` | program | get | 29.98 | 只读 |
+| 56 | `stratix_program_advance` | program | advance | 29.99 | 写 |
+| 57 | `stratix_camera_enter_overview` | camera | enter | 30 | 写 |
+| 58 | `stratix_camera_exit_overview` | camera | exit | 30.1 | 写 |
+| 59 | `stratix_camera_center` | camera | center | 30.2 | 写 |
+| 60 | `stratix_camera_focus_unit` | camera | focus | 30.3 | 写 |
 <!-- MCP-TOOL-MATRIX:END -->
 
 **返回信封**：统一信封，成功 `ok=true`；失败 `ok=false` 且 MCP 结果带 `isError=true`（业务失败），**协议级/参数级失败**走 JSON-RPC error（不设 `isError`）。完整定义见[附录 A](#附录-a返回信封与错误码总表)；传输层各类失败的具体错误码见 [§4.4 传输层错误信封](#44-mcp-server-的接入方式)。
@@ -3421,6 +3423,162 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 
 **映射**：只读 `McpHost.taskResults.list({ view: 'done', … })` + `McpHost.deliveryLineage(head, base)`（app 层 `createGitDeliveryLineageProbeNode`，正结论缓存跨调用存活）；不经过 core 命令总线。口径说明见 [UNMERGED-DELIVERY.md](UNMERGED-DELIVERY.md)。
 
+### 2.56 `stratix_mission_dualtrack`（v1.56 新增）
+
+> **排序位**：第 16 位（排序位 5.6，紧跟 `stratix_mission_decompose`，mission 域写面）。
+> **新增工具**（task_1797188373044_1）：**方案双轨派生** —— 把**同一份方案需求**同时派给 2–3 个**不同 agentKind** 的角色独立解题（每条解法线 = 一条**轨道**），一次原子落库。
+
+**description**
+
+> 把**同一份方案需求**同时派给 2–3 个**不同 agentKind** 的角色独立解题（每条解法线 = 一条轨道）—— 一次原子落库，N 条轨道子任务要么全建出来、要么一条都不建。
+> **何时用**：一份方案有两种以上值得比的解法（架构 vs 实现、不同模型族的两种思路）—— 双轨拿两份独立交付，副驾对比后合成一份总裁决，全程留痕可回放。
+> **何时不用**：一条独立小任务 —— 用 `stratix_mission_create`；把一条大任务拆成有先后依赖的小任务 —— 用 `stratix_mission_decompose`（拆解有依赖、双轨无依赖且必须互不同族）；只是查已有双轨的状态 —— 用 `stratix_mission_status`。
+> **边界**：mission_id 必须指向既存、未收尾、且还没被双轨派生过的编组任务；tracks 2–3 条，每条 character_id（角色必须在册、且已绑定 agent 种类）+ label（本次派生内唯一，≤32 码点）；brief 是**共享**方案的四段合同（requirements / acceptance / deliverables / constraints，每段必填、≤500 码点）—— 四段是两条轨道的同一份需求，缺一段就不可比对。
+> **硬要求：不同轨道必须是不同 agentKind**（不同模型族）—— 同族两条轨道不是双轨，合成退化成「确认」而不是「对比」，一律拒（`dualtrack_rejected`）。角色没绑定 agent 种类同样拒（无从判互异）。
+> 每条轨道的 brief 会被 core 自动加上轨道标注（requirements 头部 `【双轨·<label>】`）与独立解题铁条（constraints 尾部「独立解题：禁止读取另一轨道的分支/工作区/结果」）—— 双轨的全部价值在于两份真独立的解法，铁条随合同派下去。
+> 轨道子任务落在 pending（待确认）—— **不擅自 confirm**；用 `stratix_mission_confirm` 分别放行。轨道角色没有战场单位时停在 draft 待指派。父任务的收尾要等全部轨道 done（聚合验收门）。
+> **错误**：`mission_not_found`（编组任务不存在）/ `invalid_arguments`（tracks 条数、字段形状、brief 四段不合法）/ `dualtrack_rejected`（轨道数越界、标签重复、角色不在册、agentKind 撞车、共享 brief 不全、父任务已收尾或已双轨过 —— 逐条理由见 `details.issues`）/ `mission_capacity_exceeded`（本副本编组任务数已满，可重试）/ `internal_error`（本进程没有编组任务写入面）。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "mission_id": {
+      "type": "string", "minLength": 1, "maxLength": 128,
+      "description": "要派生双轨的既有编组任务 id（见 stratix_mission_status）。"
+    },
+    "tracks": {
+      "type": "array", "minItems": 2, "maxItems": 3,
+      "items": {
+        "type": "object",
+        "properties": {
+          "character_id": {
+            "type": "string", "minLength": 1, "maxLength": 64,
+            "description": "承接这条轨道的角色 id；角色必须在册且已绑定 agent 种类（双轨要求不同模型族）。"
+          },
+          "label": {
+            "type": "string", "minLength": 1, "maxLength": 32,
+            "description": "轨道标签（本次派生内唯一，≤32 码点）：进子任务标题、brief 标注与合成记录。"
+          }
+        },
+        "required": ["character_id", "label"],
+        "additionalProperties": false
+      },
+      "description": "轨道清单（2–3 条，按输入顺序落库与返回）。两条轨道的 agentKind 必须互异。"
+    },
+    "brief": {
+      "type": "object",
+      "properties": {
+        "requirements": { "type": "string", "minLength": 1, "maxLength": 500, "description": "需求（两条轨道共享的同一份方案要做什么；必填，≤500 码点）。" },
+        "acceptance": { "type": "string", "minLength": 1, "maxLength": 500, "description": "验收标准（怎样算做完；必填，≤500 码点）。" },
+        "deliverables": { "type": "string", "minLength": 1, "maxLength": 500, "description": "交付物（交什么出来；必填，≤500 码点）。" },
+        "constraints": { "type": "string", "minLength": 1, "maxLength": 500, "description": "约束（不能碰什么 / 必须怎么做；必填，≤500 码点）。core 会在其后追加独立解题铁条。" }
+      },
+      "required": ["requirements", "acceptance", "deliverables", "constraints"],
+      "additionalProperties": false,
+      "description": "**共享**方案的结构化正文契约 —— 四段全部必填（两条轨道解的必须是同一件事）。"
+    }
+  },
+  "required": ["mission_id", "tracks", "brief"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "mission_id": "mission_1760000000000_1",
+  "parent": { "id": "mission_1760000000000_1", "title": "登录流程重构", "phase": "running" },
+  "tracks": [
+    { "label": "架构师", "character_id": "ch_kimi", "character_name": "Kimi",
+      "agent_kind": "kimi", "task_id": "mission-2", "unit_ids": ["u_kimi"], "phase": "pending" },
+    { "label": "实现者", "character_id": "ch_codex", "character_name": "Codex",
+      "agent_kind": "codex", "task_id": "mission-3", "unit_ids": ["u_codex"], "phase": "pending" }
+  ],
+  "twins": [["mission-2", "mission-3"]],
+  "next": { "tool": "stratix_mission_confirm", "args": { "mission_id": "mission-2" },
+            "hint": "分别确认每条轨道子任务（stratix_mission_confirm），它们各自独立开工" },
+  "poll": { "tool": "stratix_mission_status", "args": { "mission_id": "mission-1760000000000_1" } } } }
+```
+
+`twins` = 互为 twin 的子任务 id 对（两条轨道 = 1 对；三条轨道 = 3 对，两两配对 —— 每一对都是可比对的，单列「主副」会把其中一轨降级成陪跑）。`agent_kind` 是角色绑定的模型族 —— 回执里如实带出，合成时用它核对两条轨道确实不同族。
+
+**映射**：写入面 = `McpHost.missionWriter.dualTrackMission`（core 的 `MissionManager` **窄口** —— 只暴露这一个方法，见 `src/core/mission/manager.ts`）。**原子性**在 core 那一侧：N 条轨道子任务在**同一次状态迁移**里物化，任一条建不出来（容量满 / id 撞车）⇒ 整体回滚，名册里一条都不多（与 `decomposeMission` 的原子性同一先例）。**不走 HudCommand**：双轨派生是程序化写面，`HudCommand` 的契约文件（`src/core/types.ts`）不在本单范围内 —— 走窄口端口既不改总线契约，也不让 MCP 层绕过 core 的写面（§3.1 投影而非新功能层）。**双轨元数据**（轨道 + twin 对 + 派生时刻）落在 core 的模块级登记处（`src/core/mission/dualtrack.ts`）；它的**持久副本**由 §2.57 的合成工具落盘到 `<dataDir>/dualtrack/<mission_id>/`。
+
+---
+
+### 2.57 `stratix_dualtrack_synthesize`（v1.56 新增）
+
+> **排序位**：第 17 位（排序位 5.7，紧跟 `stratix_mission_dualtrack`，新开 `dualtrack` 域的第一件）。
+> **新增工具**（task_1797188373044_1）：**合成记录落盘与审计** —— 把双轨两条轨道的对比结论固化成一份合成记录 + 追加一行审计账本。
+
+**description**
+
+> 把双轨两条轨道的对比结论**落盘并留痕**：逐条记录这个议题采纳了谁、没采纳谁、为什么，外加总裁决与双方异议。
+> **何时用**：两条轨道都跑完、副驾对比完两份交付之后 —— 把结论固化下来（可回放、可审计）。
+> **何时不用**：还没派双轨 —— 用 `stratix_mission_dualtrack`；轨道还没跑完（工具会拒）；只是想读已有的合成记录 —— 读 `<dataDir>/dualtrack/<mission_id>/synthesis.json`。
+> **本工具不做语义合成**：sections / decision / dissent 是调用方（副驾）裁好的结论，工具只负责校验前提、落盘与留痕 —— 合成是模型活，工具只做确定性的事。
+> **边界**：mission_id 必须是**双轨派生**的编组任务，且**每条轨道都已进终态**（done / cancelled）—— 否则拒（`dualtrack_rejected`）；sections 1–64 条，每条 topic（≤200 码点）/ adopted（布尔）/ source_track（adopted=true 时必填，须是真实轨道标签）/ reason（≤500 码点）；decision 必填（≤2000 码点）；dissent 选填（≤2000 码点）；made_by 选填（署名，缺省 `unspecified` —— 不编造是谁合成的）。
+> **落盘**：合成记录写 `<dataDir>/dualtrack/<mission_id>/synthesis.json`（覆盖写，**version 每次递增**）；审计账本 `<dataDir>/dualtrack/<mission_id>/audit.jsonl` **append-only**，每次调用追加一行（入参摘要 + 那一稿合成文件的 sha256）—— 事后能核对「审计里那一行对应的是哪一稿文件」。重复调用 = 新版本，历史全在审计账本里。
+> **错误**：`mission_not_found`（编组任务不存在）/ `invalid_arguments`（sections / decision 的形状长度、source_track 不是真实轨道标签）/ `dualtrack_rejected`（不是双轨派生的任务，或还有轨道没收尾）/ `internal_error`（本进程没有落盘目录，或写盘失败）。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "mission_id": {
+      "type": "string", "minLength": 1, "maxLength": 128,
+      "description": "双轨派生过的那条编组任务 id（见 stratix_mission_status）。"
+    },
+    "sections": {
+      "type": "array", "minItems": 1, "maxItems": 64,
+      "items": {
+        "type": "object",
+        "properties": {
+          "topic": { "type": "string", "minLength": 1, "maxLength": 200, "description": "这个议题在比什么（≤200 码点）。" },
+          "adopted": { "type": "boolean", "description": "true = 采纳了 source_track 那侧的做法；false = 两侧都没采纳。" },
+          "source_track": { "type": "string", "minLength": 1, "maxLength": 32, "description": "采纳自哪条轨道（adopted=true 时必填；必须是真实轨道标签）。" },
+          "reason": { "type": "string", "minLength": 1, "maxLength": 500, "description": "为什么这样裁（≤500 码点）—— 审计账本里的依据。" }
+        },
+        "required": ["topic", "adopted", "reason"],
+        "additionalProperties": false
+      },
+      "description": "逐条合成结论（1–64 条，按输入顺序落盘）。"
+    },
+    "decision": { "type": "string", "minLength": 1, "maxLength": 2000, "description": "总裁决（采纳了谁的总说法；≤2000 码点）。" },
+    "dissent": { "type": "string", "maxLength": 2000, "description": "双方异议（没被采纳的那一方的意见；选填，≤2000 码点）。" },
+    "made_by": { "type": "string", "maxLength": 64, "description": "谁做的合成（署名；缺省 unspecified —— 工具不替调用方编造署名）。" }
+  },
+  "required": ["mission_id", "sections", "decision"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "mission_id": "mission_1760000000000_1",
+  "version": 1,
+  "synthesis_path": "/…/dualtrack/mission_1760000000000_1/synthesis.json",
+  "synthesis_sha256": "…",
+  "synthesis_bytes": 812,
+  "audit_path": "/…/dualtrack/mission_1760000000000_1/audit.jsonl",
+  "audit_entries": 1,
+  "tracks": [ { "label": "架构师", "character_id": "ch_kimi", "agent_kind": "kimi", "task_id": "mission-2", "branch": "stratix/task_…", "base_commit": "abc1234", "head_commit": "def5678" } ],
+  "sections": [ { "topic": "分层边界", "adopted": true, "source_track": "架构师", "reason": "…" } ],
+  "decision": "…", "dissent": "…", "made_by": "copilot", "made_at": 1760000000000 } }
+```
+
+`synthesis_sha256` = 落盘那一刻 `synthesis.json` 的字节哈希，与审计账本那一行里记的哈希**逐字一致** —— 事后能核对「审计里那一行对应的是哪一稿文件」。`version` 每次调用递增（第一稿 = 1）；`audit_entries` 是追加后的账本总行数。轨道交付的 `branch` / `base_commit` / `head_commit` 读自任务结果信封，**读不到就留 `null`，不编**（编一个等于给审计账本塞假事实）。
+
+**映射**：前提判定 = core 的 `checkDualTrackSynthesisReady`（与任何别的读口**同一份**答案 —— 「能不能合成」是确定性的事实，不该有两个口径）；落盘 = `McpHost.dataDir` 下的 `src/stratix-gateway/mcp/dualtrack-store.ts`（**覆盖写 + 版本递增 + append-only 审计 + sha256** 四条口径都在这一处实现）。**不走状态机**：合成记录与审计账本都不进 `WorldState`、不进 SQLite（同 §2.28 / §2.30 的文件面写工具那一类）。`mission_id` 拼路径前**必过形状白名单**（字母 / 数字 / `.` / `_` / `-`，≤128 字符，不得含 `..`）—— 防目录穿越。
+
 ---
 
 ## 3. 一致性铁律
@@ -3439,6 +3597,8 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 | `stratix_mission_confirm` | `HudCommand.mission.confirm` | core 状态机裁决（只认 `pending`）；回读核对是否真的落到 `running` |
 | `stratix_mission_cancel` | `HudCommand.mission.remove`；放弃出口走 `HudCommand.mission.cancel`（v1.21） | core 守门（只认没开工的 `draft` / `pending`）；撤掉后这条任务从世界态消失；`running` 且挂着未通过需求门的任务经 `mission.cancel` 转 `cancelled`（留墓碑），见 §2.15 |
 | `stratix_mission_decompose` | `HudCommand.mission.decompose` | core 一次原子拆解（合同 / DAG / 物化 / 容量 / 写入全在 core，MCP 只发一条命令并投影落库结果，见 §2.21） |
+| `stratix_mission_dualtrack` | core 的 `MissionManager.dualTrackMission`（**窄口端口** `McpHost.missionWriter`，非 HudCommand） | core 一次原子双轨派生（轨道校验 / 互异 / brief 四段 / 物化 N 条子任务 / 单位占用投影 / 容量全在 core，见 §2.56） |
+| `stratix_dualtrack_synthesize` | 文件面：`McpHost.dataDir` 下的 `<dataDir>/dualtrack/<mission_id>/` | 前提判定走 core 的 `checkDualTrackSynthesisReady`；落盘与审计在 MCP 层（core 零 IO），不进 `WorldState`、不进 SQLite，见 §2.57 |
 | `stratix_chat_send` | app 层 `chat-service.send` | 角色会话（非 link 会话） |
 | `stratix_session_interrupt` | `HudCommand.session.interrupt` | core 状态机裁决相位（只认 active / idle） |
 | `stratix_session_resume` | `HudCommand.session.resume` | core 会话域裁决准入（只认 peer_chat + interrupted）+ 回灌上下文快照 |
@@ -3500,12 +3660,14 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 ### 3.4 只读面与写面的分界
 
 - **只读工具**（`stratix_world_snapshot` / `stratix_task_status` / `stratix_task_result` / `stratix_task_list` / `stratix_task_wait` / `stratix_unmerged_deliveries`（v1.53）/ `stratix_mission_status` / `stratix_registry` / `stratix_session_list` / `stratix_session_get` / `stratix_context_get` / `stratix_dispatch_policy_get` / `stratix_capability_get` / `stratix_goal_get`（v1.41）/ `stratix_program_get`（v1.44））：读投影，无副作用，可随时调用、可并发调用。
-- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_mission_complete` / `stratix_mission_decompose` / `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete` / `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set` / `stratix_label_define` / `stratix_worker_profile_set` / `stratix_task_enqueue` / `stratix_task_claim` / `stratix_task_heartbeat` / `stratix_goal_propose` / `stratix_goal_advance`（v1.41）/ `stratix_program_create` / `stratix_program_advance`（v1.44）/ `stratix_task_approve` / `stratix_task_reject` / `stratix_mission_halt`（v1.48））：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
+- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_mission_complete` / `stratix_mission_decompose` / `stratix_mission_dualtrack`（v1.56）/ `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete` / `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set` / `stratix_label_define` / `stratix_worker_profile_set` / `stratix_task_enqueue` / `stratix_task_claim` / `stratix_task_heartbeat` / `stratix_goal_propose` / `stratix_goal_advance`（v1.41）/ `stratix_program_create` / `stratix_program_advance`（v1.44）/ `stratix_task_approve` / `stratix_task_reject` / `stratix_mission_halt`（v1.48）/ `stratix_dualtrack_synthesize`（v1.56）：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
 - **相机域四件**（`stratix_camera_enter_overview` / `stratix_camera_exit_overview` / `stratix_camera_center` / `stratix_camera_focus_unit`，v1.48）：**既不产生状态迁移，也不写 `WorldState`** —— core 只转发同名 WorldEvent、世界层落位（相机位姿的真相在世界层，`WorldState` 里没有相机字段）。它们是 §3.1「投影而非新功能层」的极端形态：回执只报「命令已投递」，**不报镜头位姿**（报不出来就不编）。
 
 > `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set` 是 v1.27 时**仅有的三件不走状态机**的写工具 —— 前两件写的是项目级上下文文件（§2.24 / §2.25），第三件写的是调度策略文件（§2.27），都不进 `WorldState`、不进 SQLite，因此没有「相位迁移」可言；前两件的守门是**内容守门**（单行 / 非空白 / ≤400 码点 / 全文 ≤2000 码点 / 压缩后必须更短），第三件的守门是**活跃 driver 判定**（v1.32 起，SAC FIX2 · A2-2 —— 与 `stratix_task_assign` 同一把尺，不是活跃驱动者连预览的 diff 也不给）加 core 的 `validatePolicy` 逐字段校验，拒绝时文件一个字都不改。
 >
 > v1.28 起另有 `stratix_label_define` / `stratix_worker_profile_set`（§2.28 / §2.30）**同样不走状态机** —— 它们写的是调度配置文件（`label-vocabulary.json` / `capability-registry.json`），不进 `WorldState`、不进 SQLite，没有「相位迁移」可言；守门同样是**内容守门**（标签形式 / 词表内 / 引用计数 / patch 形状与上限），拒绝时文件一个字都不改。这两件没有状态机可拒，下一段的幂等要求靠「先查后写」保证：往词表里加一个已在词表里的标签 ⇒ 拒（`invalid_arguments`）；同一个 patch 重复发 ⇒ 第二次回 `created: false, changed: []`（值没变），**不产生第二个实体**。
+>
+> v1.56 起 `stratix_dualtrack_synthesize`（§2.57）**也不走状态机** —— 它写的是合成记录与审计账本（`<dataDir>/dualtrack/<mission_id>/synthesis.json` / `audit.jsonl`），不进 `WorldState`、不进 SQLite。守门是**前提守门**（这条编组任务得是双轨派生的、每条轨道都得已终态 —— 判据在 core 的 `checkDualTrackSynthesisReady`，与任何别的读口同一份口径）加**内容守门**（sections / decision 的形状与长度、source_track 必须是真实轨道标签）。它与前两件不同的一点是**不靠「先查后写」保证幂等**：重复调用**有意**产生新版本（`synthesis.json` 覆盖写、version +1、审计账本追加一行）—— 合成记录的「历史」不在文件里，在 append-only 的审计账本里。
 
 **幂等要求**：同一个写调用重复发出，第二次应被状态机以明确错误码拒绝（`illegal_transition` / `task_not_cancellable` / `mission_not_found`），**不得产生第二个实体**。MCP 不提供"幂等键"机制 —— 重复调用产生重复实体的风险，由"模型用回执里的 id 去查、去取消"来消解，而不是靠服务端猜。
 
@@ -3597,7 +3759,7 @@ src/stratix-gateway/mcp/
 
 ### 4.2 域前缀与命名位
 
-**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`driver`（`_status` / `_claim`，项目级单活跃驱动者）、`task`（`_assign` / `_status` / `_result` / `_list` / `_wait` / `_unmerged_deliveries`（§2.55 —— 未并回交付只读清单，v1.53）/ `_cancel` / `_steer` / `_approve` / `_reject` 等，完整清单见 §2.0；`_steer` 见 §2.44 —— **运行中追加指令**：给一条正在跑的任务追加一条新指令，中止当前轮后续一轮，任务相位不变）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel` / `_complete`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 / §2.22 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的、人工关单）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`context`（`_get` / `_append` / `_compact`，§2.23 / §2.24 / §2.25 —— 项目级上下文：读 / 追加 / 压缩）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、`dispatch_policy`（`_get` / `_set`，§2.26 / §2.27 —— 调度策略：读当前生效的策略 / 整份替换，先预览 diff、确认后落盘并记审计）、`label`（`_define`，§2.28 —— **受控标签词表**：加 / 移除 / 列，任务与画像的标签只能取自这份词表）、`capability`（`_get`，§2.29 —— **能力登记表读面**：列摘要 / 读全文）、`worker`（`_profile_set`，§2.30 —— **画像声明写面**：按 key 写能力档 / 模态 / 标签 / 池 / 并发 / 模板）、`camera`（`_enter_overview` / `_exit_overview` / `_center` / `_focus_unit`，§2.48–§2.51 —— **镜头面**：把镜头对到要看的地方；core 只转发同名 WorldEvent、世界层落位（**不持有相机状态** —— `WorldState` 里没有相机字段）、回执只报「命令已投递」；`unit` 域**仍空着** —— `unit.move` / `unit.select` 等留给次批 `mission_1796679285548_11`，本批不预占它）、无域（`stratix_registry`）。
+**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`driver`（`_status` / `_claim`，项目级单活跃驱动者）、`task`（`_assign` / `_status` / `_result` / `_list` / `_wait` / `_unmerged_deliveries`（§2.55 —— 未并回交付只读清单，v1.53）/ `_cancel` / `_steer` / `_approve` / `_reject` 等，完整清单见 §2.0；`_steer` 见 §2.44 —— **运行中追加指令**：给一条正在跑的任务追加一条新指令，中止当前轮后续一轮，任务相位不变）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel` / `_complete`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 / §2.22 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的、人工关单；`_dualtrack`，§2.56 —— **双轨派生**：把同一份需求派给 2–3 个不同模型族的角色独立解题，一次原子落库）、`dualtrack`（`_synthesize`，§2.57 —— **合成记录落盘与审计**：把双轨两条轨道的对比结论固化成一份合成记录并追加一行 append-only 审计账本；**不做语义合成** —— 结论是调用方裁好的，工具只做确定性的事）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`context`（`_get` / `_append` / `_compact`，§2.23 / §2.24 / §2.25 —— 项目级上下文：读 / 追加 / 压缩）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、`dispatch_policy`（`_get` / `_set`，§2.26 / §2.27 —— 调度策略：读当前生效的策略 / 整份替换，先预览 diff、确认后落盘并记审计）、`label`（`_define`，§2.28 —— **受控标签词表**：加 / 移除 / 列，任务与画像的标签只能取自这份词表）、`capability`（`_get`，§2.29 —— **能力登记表读面**：列摘要 / 读全文）、`worker`（`_profile_set`，§2.30 —— **画像声明写面**：按 key 写能力档 / 模态 / 标签 / 池 / 并发 / 模板）、`camera`（`_enter_overview` / `_exit_overview` / `_center` / `_focus_unit`，§2.48–§2.51 —— **镜头面**：把镜头对到要看的地方；core 只转发同名 WorldEvent、世界层落位（**不持有相机状态** —— `WorldState` 里没有相机字段）、回执只报「命令已投递」；`unit` 域**仍空着** —— `unit.move` / `unit.select` 等留给次批 `mission_1796679285548_11`，本批不预占它）、无域（`stratix_registry`）。
 
 **预留命名位**：
 
@@ -3642,6 +3804,12 @@ src/stratix-gateway/mcp/
 **v1.53 增量（task_1797175679268_3）**：`task` 域新增 `_unmerged_deliveries`（§2.55 —— 未并回交付的只读清单）；动词 `unmerged_deliveries`（snake_case 多词动词，与 §2.51 相机 `focus_unit` 同款命名法，资源与动作合一）登记如下。
 
 `unmerged_deliveries`（`stratix_unmerged_deliveries`，§2.55 —— 按副本 / 时间窗列出已完成但尚未并回基线的任务交付）。登记理由：它与 `result` / `list` / `wait` **都不是同一件事** —— `result` 读一条信封、`list` 批量翻信封、`wait` 等一条到终态；`unmerged_deliveries` 是**按血统判据筛过的视图**（`git merge-base --is-ancestor`，只列判成未并回的，判不了的不猜、如实报数）。不登记就得用 `list` 硬套（批量信封不带并回结论，模型只能自己去跑 git —— 那是写口之外不该做的事）。
+
+**v1.56 增量（方案双轨 · task_1797188373044_1）**：**新增域** `dualtrack`；`mission` 域新增 `_dualtrack`；两个新动词 `dualtrack` / `synthesize` 逐个登记如下。
+
+`dualtrack`（`stratix_mission_dualtrack`，§2.56 —— 把同一份方案需求派给 2–3 个**不同模型族**的角色独立解题，一次原子落库）。登记理由：它与 `create` / `decompose` **都不是同一件事** —— `create` 是「立一条编组任务」（一条解题线），`decompose` 是「把一条大任务拆成有先后依赖的小任务」（依赖是 DAG）；而 `dualtrack` 是「**同一份需求同时派给互不同族的多条解题线**」（轨道之间**无依赖**，且硬要求不同模型族 —— 同族两条轨道合成时退化成「确认」而不是「对比」，机制白做）。用 `decompose` 硬套会让模型以为轨道之间有先后、以为同族也算双轨；用 `create` 硬套只能派一条线，双轨的核心（多线互异 + 原子回滚）就没了。
+
+`synthesize`（`stratix_dualtrack_synthesize`，§2.57 —— 把双轨各轨道的对比结论落成一份合成记录并追加一行审计账本）。登记理由：它与 `complete` / `checkpoint` / `update` **都不是同一件事** —— `complete` 是「活儿做完了，盖章收尾」（走状态机），`checkpoint` 是「在一条任务上追加一条记账行」（不改相位），`update` 是「改字段」；`synthesize` 是「把**对比结论**固化下来」—— 它既不改任何字段、也不改相位，落的是一份**新文件**（`synthesis.json` 覆盖写、version 递增）+ 一行 append-only 审计。用 `complete` 硬套会让模型以为合成完任务就收尾了（合成之后轨道任务还要各自收尾）；用 `checkpoint` 硬套会让合成记录落在任务上（它落在 `<dataDir>/dualtrack/<mission_id>/`，是跨重启可回看的落盘件）。
 
 **v1.48 增量（对等缺口首批 · mission_1796679285548_11）**：**新增域** `camera`（§2.48–§2.51 —— 镜头面）；`mission` 域新增 `_halt`（§2.45），`task` 域新增 `_approve` / `_reject`（§2.46 / §2.47）；七个新动词（`halt` / `approve` / `reject` / `enter` / `exit` / `center` / `focus`）逐个登记如下。
 
@@ -3908,6 +4076,7 @@ approved / completed / failed / cancelled / artifacts）此前**只走总线**�
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.56 | 2026-12-14 | **方案双轨（§2.56 / §2.57 新增 · tools/list 五十八件 → 六十件）**：`stratix_mission_dualtrack`（§2.56，mission 域写面，排序位 5.6 —— **把同一份方案需求派给 2–3 个不同 agentKind 的角色独立解题**，一次原子落库）与 `stratix_dualtrack_synthesize`（§2.57，新开 `dualtrack` 域第一件，排序位 5.7 —— **合成记录落盘与审计**）。**core 侧**：新增 `src/core/mission/dualtrack.ts`（纯逻辑 + 双轨记录登记处，零 IO）+ `src/core/mission/manager.ts` 的 `dualTrackMission`（原子落库面）—— **轨道 agentKind 两两互异**（同模型族两条轨道不是双轨，一律拒，结构化 issue 形状照 `decompose-rejected`）、**原子回滚**（任一子任务建不出来 ⇒ 名册里一条都不多）、子任务 brief 自动加轨道标注（requirements 头部 `【双轨·<label>】`）+ 独立解题铁条（constraints 尾部「独立解题：禁止读取另一轨道的分支/工作区/结果」）、双轨元数据（轨道 + 两两配对的 twin 对 + 派生时刻）落在模块级登记处（跨重启的持久副本由合成工具落盘）。**MCP 侧**：合成记录写 `<dataDir>/dualtrack/<mission_id>/synthesis.json`（覆盖写、**version 每次递增**）+ `<dataDir>/dualtrack/<mission_id>/audit.jsonl`（**append-only**，每行带那一稿文件的 **sha256**）—— 合成记录的「历史」不在文件里、在账本里。**红线**：**语义合成是模型活** —— 工具只做确定性的事（校验前提 / 落盘 / 留痕），不做「谁对谁错」的判断；非双轨或轨道未终态 ⇒ 拒合成。**新增域** `dualtrack` 与两个新动词 `dualtrack` / `synthesize` 登记（§4.2）；**新增错误码** `dualtrack_rejected`（附录 A）；**新增文件面持久化** `<dataDir>/dualtrack/`；§3.1 投影表 / §3.4 读写分界同步 | ✅ 纯增量：既有五十八件工具的名字、参数、语义与缺省行为**均未变**；新工具插在 `stratix_mission_decompose` 与 `stratix_mission_status` 之间（既有工具之间的相对次序不变）；编组相位词表（MissionPhase）零改动 —— 双轨**不新增状态词**（轨道子任务沿用 `pending` → `running` → `done`）；⚠️ **新增文件面**（`<dataDir>/dualtrack/<mission_id>/`）：合成记录与审计账本不进 `WorldState`、不进 SQLite（同 §2.28 / §2.30 的文件面写工具那一类）；⚠️ **新错误码** `dualtrack_rejected`（不可重试）：入参形状对 ≠ 语义上能双轨 —— 同族轨道 / 轨道未终态都不是改参数能解决的，模型据此去换角色或等轨道收尾；⚠️ 双轨派生**不走 HudCommand**：走 core manager 的**窄口端口**（`McpHost.missionWriter`）—— `HudCommand` 的契约文件不在本单范围内；⚠️ **副驾白名单未开**这两件（副驾工具面是另一项裁决）；⚠️ 双轨元数据的跨重启副本**只在合成工具落盘时产生** —— 只派生不合成 ⇒ 没有落盘件（进程内登记处随进程重启消失）。报告见 `reports/weak-model/task_1797188373044_1.md` |
 | v1.55 | 2026-12-14 | **在制上限可配（不新增工具、不改任何工具的入参形状）**：调度策略新增**可选段** `missionWip` —— `{"limit": 4, "byInstance": {"wsp_sandbox": 6}}`（`limit` = 全实例缺省的在制上限 1..100；`byInstance` = 按项目实例 id 逐个覆盖 1..100，键只认字母 / 数字 / `_` / `-` 1–64 位，条数上限 64）；**不写这一段 = 沿用缺省上限 2（现行为不变）**，写这一段之前落盘的策略文件仍逐字合法（同 `fanout` 段的「可选段」先例：缺字段不补缺省的纪律只对写了的段生效）。**读侧**：`stratix_mission_ready` 与 `stratix_copilot_status` 在**缺省参数**下按策略值算在制与容量（口径：逐实例覆盖 → 全局 `limit` → 缺省 2，唯一实现 `core/dispatch-policy/mission-wip.ts` 的 `resolveMissionWipLimit`；本次调用显式传了 `wip_limit` 以入参为准，0..100）；两工具的 `ready` / `wip_occupants` / `wip_limit` 三个数字始终同口径（同一份队列 + 同一份策略）。**泵侧零改动**：调度泵照旧调 `stratix_mission_ready`（不传参）读 `capacity_available`，容量随策略变（owner 2026-12-12「并行 3-4 车道」的加速令因此可落地，改策略不用改代码、不用重启）；**落盘与审计链路复用**：`stratix_dispatch_policy_set`（整份替换 + 两段式 confirm + 只追加审计账本）零新增 —— 合法值经 `validatePolicy` 过闸后与既有段同路径落盘，非法值（0 / 负数 / 超大 / 小数 / 键形状不对）报既有码 `dispatch_policy_invalid` 且**一个字都不写**；**天花板 100 与 MCP 入参共用一把尺**（`core/types.ts` 的 `MAX_MISSION_WIP_LIMIT`）。§2.26 / §2.27 / §3.2 同步 | ✅ 纯增量：**工具面零变更**（工具数量 / 名字 / 次序 / inputSchema 形状 / 返回形状全不变；不新增错误码、不新增相位、不新增持久化面 —— 复用既有 `<dataDir>/dispatch-policy.json` 与审计账本）；⚠️ **行为变更**：部署里**配了 `missionWip` 段**时，`stratix_mission_ready` / `stratix_copilot_status` 的 `wip_limit` 与 `capacity_available` 会跟着策略走（此前恒为 2）；**没配这一段**的部署（含全部既有策略文件）行为逐字不变；⚠️ 整份替换的纪律对它一视同仁 —— 落盘一份不带 `missionWip` 的新策略 = 回落缺省 2（**不是**沿用原上限）；⚠️ 策略文件坏了 ⇒ 如实降级为缺省上限 2（不装作读到的是落盘那份）；⚠️ 没接策略端口的宿主（stdio 等）同样回落 2。报告见 `reports/weak-model/task_1797184030939_47.md` |
 | v1.54 | 2026-12-14 | **编组任务终态历史的保留期与淘汰顺序（§2.6 / §2.22 补齐 · 不新增工具、不改任何工具的入参与返回）**：真机证据（2026-12-14 00:54，实例 `wsp_sandbox`）—— `stratix_mission_complete` 关单成功后按回执里的 `poll` 建议调 `stratix_mission_status`，`mission_1796617749605_97`（创建于 12-07 12:29）与 `mission_1796696777398_10`（创建于 12-08 10:26）均回 `mission_not_found` ⇒ 关单回执的 poll 建议自打脸。根因：名册上限 `MAX_MISSIONS` = 100（每副本，广播体积铁律），腾位子时丢的是**最靠前的终态条**（`@stratix/task-engine` 的 `dropSettledMissions` 从头扫），而名册原本是**创建序** ⇒ 「创建得早、今天才关单」的旧单排在最前，**下一个建单就把它挤掉**。本版交付**淘汰顺序纠正 + 保留期文档化**：①core 侧「进终态即移尾」（`src/core/mission/manager.ts` 的 `commit`）—— 终态段因此按**收尾先后**排队，被挤掉的是**最早收尾**的那条，刚关的单留到最后一格（poll 建议当场成立）；②§2.6 写明保留期语义（在办的一条不丢 / 终态按收尾先后排队 / 早于保留期的历史被挤出后回 `mission_not_found`）与 `stratix_world_snapshot` 的 `missions` 段**同源同集**（可见集合一致）；③`stratix_mission_status` 的 `mission_not_found` 文案与 `hint` 点明「不在名册里（不存在，或已被名册容量淘汰）」与保留期口径，不让调用方猜 | ⚠️ **行为变更**（core 名册内部顺序）：进终态的那条编组任务从名册原位移到名册末尾 ⇒ ①**淘汰顺序**从「创建先后」纠正成「收尾先后」（本版的修复点：刚关的单不再被下一个建单挤掉）；②`stratix_world_snapshot` 的 `missions` 段顺序随之变化（在办在前、终态按收尾先后在后）—— **可见集合与条数不变**，只换顺序；③`stratix_mission_status` 列表模式**不受影响**（它按 `created_at` 倒序自己排）；④工具数量 / 名字 / 次序 / inputSchema / 返回形状**全不变**，不新增错误码、不新增相位 |
 | v1.53 | 2026-12-13 | **未并回交付只读判定（§2.55 新增 · tools/list 五十七件 → 五十八件）**：`stratix_unmerged_deliveries`（§2.55，task 域只读清单，排序位 3.4 紧跟 `stratix_task_wait`）—— 列出已完成但尚未并回基线的任务交付，判据 `git merge-base --is-ancestor <head> <base>`（head / base 取每条交付自己的结果信封 `workspace`，不是全局 master）；**三态不猜**：已并回不列、未并回才列、探针判不了（基线不可达 / git 不可用 / 超时 / 信封没记提交）不列只在 `unknown_count` 如实报数；**上限与分页**：单页 `limit` 1..200（缺省 50）、扫描窗口最多翻 200 条已完成结果、`next_cursor` base64url 游标续读、`completed_after` / `completed_before` 时间窗过滤；needs_you 第七类 `unmerged_delivery`（条目带任务号 / 分支 / 基线 / 完成时间，HUD 展名「未并回交付」与 HTTP 面 /api/needs-you 同步）+ 数据源第五路 `task_results`（判不了的按 unavailable 如实报数，不冒充「没有」）；verb `unmerged_deliveries` 登记（§4.2）；判定纯函数（core `probeDeliveryLineage`）与 Node git 探针（app `createGitDeliveryLineageProbeNode`，超时 5s + 正结论缓存）分离 | ✅ 纯增量：既有五十七件工具的名字、参数、语义与缺省行为**均未变**；新工具 `readOnly=true`、errors ⊆ 既有码（`invalid_arguments` / `internal_error`）；**只读判定**：不自动合并、不自动 push、不改任何引用与相位；宿主缺省不挂 `deliveryLineage` ⇒ 需要血统判定的路径如实报 `not_available` / `internal_error`，不冒充「没有未并回交付」；报告见 `reports/weak-model/task_1797175679268_3.md` |
@@ -4424,6 +4593,8 @@ v1.28 起（调度代码化 A0）另有三处带 `details`：`unknown_label`（`
 
 **`details` 的其它来源（v1.46 起，运行中追加指令）**：`task_not_steerable` 带 `details`（`code` = 拒因原文、`reason` = 服务给的原话，见 §2.44）—— 该码的其余触发与其余码仍**没有这个键**。
 
+**`details` 的其它来源（v1.56 起，方案双轨）**：`dualtrack_rejected` 带 `details`（`reason` = 拒因码、`issues` = 逐条结构化事实（派生时非空）、`pending` = 没收尾的轨道清单（合成时非空），见 §2.56 / §2.57）—— 该码的其余触发与其余码仍**没有这个键**。
+
 **错误码总表**（MCP 工具只能使用本表中的码；新增须先改本表）：
 
 | code | 含义 | 可重试 | 典型触发 |
@@ -4464,6 +4635,7 @@ v1.28 起（调度代码化 A0）另有三处带 `details`：`unknown_label`（`
 | `program_not_found` | program 不存在（v1.44） | ❌ | `stratix_program_get` / `stratix_program_advance`（§2.42 / §2.43）；program 是 W4 的独立实体（programs 表），id 只来自 `stratix_program_create` 的建档回执。hint =「确认 program_id 没写错；还没有就先 stratix_program_create 建档」。why 单列一码：模型据此去建档或换 id，而不是对着一串编好的 id 反复重试 |
 | `program_not_climbing` | program 已不在推进相位（v1.44） | ❌ | 同上两件工具对终态 program（`converged` / `stalled` / `aborted`）的调用；失败信封带 `details.phase`（具体相位）。hint =「终态 program 不再聚合推进，用 stratix_program_get 照实读快照即可」。why 单列一码：模型据此停止推进（终态不是错误现场，是编组的正常终点） |
 | `program_evidence_unreadable` | 人审证据文件读不了或形状不对（v1.44） | ✅ | `stratix_program_advance` 的 `human_review_ref`：文件不存在、不是 JSON、顶层没有布尔 `passed`；失败信封带 `details.ref`。hint =「details.ref 是读不了的文件：确认路径存在且可读；人审证据要是一份顶层带布尔 passed 的 JSON（可选 at 毫秒时间戳）」。why 单列一码：换有效证据重试可成功，与终态拒绝（不可重试）分码 |
+| `dualtrack_rejected` | 双轨操作被拒（v1.56；§2.56 派生 / §2.57 合成） | ❌ | 派生时 = 轨道计划不合法（轨道数越界 / 标签重复 / 角色不在册 / **agentKind 撞车** / 共享 brief 四段不全 / 父任务已收尾或已是双轨）；合成时 = 这条编组任务不是双轨派生的，或还有轨道没收尾。失败信封带 `details`（`reason` = 拒因码、`issues` = 逐条结构化事实）。hint =「按 details 里的逐条理由改：轨道计划不合法就换角色（双轨要求不同模型族）或补齐共享 brief 四段；不是双轨就先经 `stratix_mission_dualtrack` 派生；轨道没收尾就等它跑完再合成」。why 单列一码而不并进 `invalid_arguments`：入参形状对 ≠ 语义上能双轨 —— 「两条轨道用了同一个模型族」「轨道还没跑完就急着合成」都不是改参数能解决的 |
 | `fanout_blocked` | 任务树扇出超上限，入队被拦（v1.43） | ❌ | `stratix_task_enqueue` 带 `mission_id` 的入队：任务树深度超上限（`details.reason = 'depth'`，缺省 3 层，新节点深度 = 父深度 + 1）或父任务名下活跃子任务数超上限（`details.reason = 'fanout'`，缺省 8 个，同 mission 的非终态任务计数）；失败信封带 `details.mission_id` / `reason` / `limit`（撞上的那条）/ `depth_of_parent` / `active_siblings`，并发一份 `fanout_blocked` 副驾事件。hint =「砍枝或提额：收掉父任务下的活跃子任务、或把任务挂到更浅的父任务（上到根）上；确要放宽就经 stratix_dispatch_policy_set 调高 fanout 上限（details.limit 是撞上的那条），再重新入队」。why 单列一码：拦的是**树上这个位置**而不是参数写错了 —— 模型据此去砍枝（收子任务 / 挂更浅的父任务）或提额，而不是原样重试 |
 | `internal_error` | 内部异常 | ✅ | 工具**主动判定**的内部失败：数据面端口未接（`sendChatRound` / `readSessions` / `requirementGates` / `dispatchPolicy`）、命令没人接管、状态在操作中消失、调度策略文件读不出来或写盘 / 记审计失败（§2.26 / §2.27） |
 | `task_scope_violation` | 带作用域令牌的调用越出了它绑定的那一个任务（中央 scope guard，§4.5；SAC A3） | ❌ | 工具不在作用域白名单 / `stratix_task_claim` 带 `claim:true`（或不传 `claim`）/ `task_id`（或 `taskId`）与令牌绑定的任务不符 / 按任务寻址的工具没带 `task_id` / 作用域令牌过期、已吊销、没签发过或校验不了。只在 `tools/call` 入口由 guard 抛出，不是任何工具自己声明的码；`message` 说清是哪几条不满足 |

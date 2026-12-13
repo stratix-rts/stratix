@@ -80,6 +80,17 @@ import {
 } from '../types';
 
 import {
+  buildDualTrackBrief,
+  getDualTrackRecord,
+  pairTwinTaskIds,
+  registerDualTrackRecord,
+  validateDualTrackBrief,
+  validateDualTrackTracks,
+  type DualTrackIssue,
+  type DualTrackTrackSpec,
+  type MissionDualTrackRecord,
+} from './dualtrack';
+import {
   describeLineageViolation,
   getMissionDeliveryLineageGuard,
   type MissionDeliveryLineageGuard,
@@ -140,7 +151,13 @@ export type MissionRejectionCode =
    * @since task_201_02 拆解被拒：父终态 / 重复拆解 / 非法合同 / DAG / id 冲突 ——
    * 结构化 issue 列表随 Notice 一起给到人。
    */
-  | 'decompose-rejected';
+  | 'decompose-rejected'
+  /**
+   * @since task_1797187170991_66 **双轨派生被拒**：轨道数越界 / 标签重复 / 角色不在册 /
+   * agentKind 相同（同模型族不算双轨）/ 共享 brief 四段不全 / 父任务终态 / 已双轨过 /
+   * 子任务 id 冲突 —— 结构化 issue 列表（形状照 decompose-rejected）。
+   */
+  | 'dualtrack-rejected';
 
 type CommitResult =
   | {
@@ -162,6 +179,30 @@ type CommitResult =
       readonly incomplete?: readonly string[];
       /** @since task_201_02 拆解被拒时的结构化 issue 列表（仅 decompose-rejected 非空）。 */
       readonly issues?: readonly MissionDecompositionIssue[];
+    };
+
+/**
+ * 双轨派生的结论（判别联合 —— 失败时**带结构化 issue**，不只回一句人话）。
+ *
+ * why 不复用 decomposeMission 的 `| null` 形状：双轨的拒绝理由是多条的
+ *   （轨道数、标签重复、角色不在册、agentKind 撞车……），调用方要能逐条说清「哪一条轨道、
+ *   因为什么」—— 拆解那套「null + Notice」的口径在这里信息量不够。
+ */
+export type DualTrackMissionOutcome =
+  | {
+      readonly ok: true;
+      /** 父编组任务（带双轨检查点）。 */
+      readonly parent: MissionView;
+      /** N 条轨道子任务（按轨道输入顺序）。 */
+      readonly children: readonly MissionView[];
+      /** 双轨元数据（轨道 + 互为 twin 的子任务 id 对）。 */
+      readonly record: MissionDualTrackRecord;
+    }
+  | {
+      readonly ok: false;
+      readonly code: MissionRejectionCode;
+      /** 结构化拒绝事实（仅 dualtrack-rejected 非空）。 */
+      readonly issues?: readonly DualTrackIssue[];
     };
 
 export interface MissionManagerOptions {
@@ -298,6 +339,24 @@ export interface MissionManager {
     parentId: string,
     specs: readonly MissionDecompositionSpec[]
   ): { readonly parent: MissionView; readonly children: readonly MissionView[] } | null;
+  /**
+   * **方案双轨派生**（@since task_1797187170991_66）：把**同一份方案需求**同时派给
+   *   2–3 个**不同 agentKind** 的角色，各解各的（每条解法线 = 一条**轨道**）。
+   *
+   * 行为（单次 setState 内完成，零半棵树）：
+   *   找父 → 校验轨道（条数 / 标签唯一 / 角色在册 / **agentKind 两两互异**）/ 校验共享 brief 四段
+   *   → 生成子任务真实 id → 物化 N 条子任务（brief 的 requirements 头部加 `【双轨·<label>】`，
+   *     constraints 尾部加「独立解题：禁止读取另一轨道的分支/工作区/结果」铁条）
+   *   → 每副本容量检查 → 原子写父任务（带双轨检查点）+ 全量子任务 + 单位占用投影。
+   *
+   * 返回的是**判别联合**（不是 null）：失败时带结构化 issue 列表（形状照 decompose-rejected），
+   *   供调用方（MCP 工具面）逐条报给调用方，而不是只留一条人话。
+   */
+  dualTrackMission(
+    missionId: string,
+    tracks: readonly DualTrackTrackSpec[],
+    brief: MissionBrief
+  ): DualTrackMissionOutcome;
   /**
    * 追加一条检查点（@since v3.38，task_077）—— 静默记账：**不发 Notice**（成功与失败都不发）。
    * why 静默：记账是高频后台动作，逐条通知会把通知队列冲垮、盖掉真正该让人看见的消息。
@@ -937,6 +996,190 @@ class Manager implements MissionManager {
   }
 
   /**
+   * **方案双轨派生**（@since task_1797187170991_66）—— 与 decomposeMission 同款的**独立写入路径**：
+   *   双轨不是相位迁移（硬塞成 MissionAction 会把「派生」混进「相位机」），
+   *   它一次要写父任务 + N 条轨道子任务 + 单位占用投影三样东西，且任何一步失败都必须整条作废。
+   *
+   * 与拆解的分工：拆解把一条任务拆成**有先后依赖**的子任务树；双轨把**同一份需求**派给
+   *   **不同模型族**各解一遍（无依赖、要独立）。所以双轨的合同校验更严（agentKind 互异、
+   *   铁条进合同），而依赖 DAG 那套用不上。
+   *
+   * 容量沿用 createMission / decomposeMission 的同一口径：每副本上限，先丢终态历史腾位
+   *   （dropSettledMissions），腾不出就拒绝 —— 绝不为双轨挤掉任何副本的在办任务。
+   */
+  dualTrackMission(
+    missionId: string,
+    tracks: readonly DualTrackTrackSpec[],
+    brief: MissionBrief
+  ): DualTrackMissionOutcome {
+    const outcome: {
+      parent?: MissionView;
+      children?: readonly MissionView[];
+      record?: MissionDualTrackRecord;
+      code?: MissionRejectionCode;
+      issues?: readonly DualTrackIssue[];
+    } = {};
+
+    this.store.setState((state) => {
+      const index = state.missions.findIndex((mission) => mission.id === missionId);
+      if (index < 0) {
+        outcome.code = 'not-found';
+        return state;
+      }
+      const parent = state.missions[index];
+
+      // ① 父任务状态：终态不改写历史；已经是双轨的不重复派生。
+      if (isTerminalPhase(parent.phase)) {
+        outcome.code = 'dualtrack-rejected';
+        outcome.issues = [
+          { code: 'parent-terminal', label: null, detail: `父任务已收尾（${parent.phase} 相位），不能再派生双轨` },
+        ];
+        return state;
+      }
+      if (getDualTrackRecord(parent.id)) {
+        outcome.code = 'dualtrack-rejected';
+        outcome.issues = [
+          { code: 'parent-already-dualtracked', label: null, detail: '这条编组任务已经是双轨派生的，不能重复派生' },
+        ];
+        return state;
+      }
+
+      // ② 轨道校验（纯函数在 dualtrack.ts）：条数 / 标签唯一 / 角色在册 / **agentKind 两两互异**。
+      const validation = validateDualTrackTracks(
+        tracks,
+        state.characters.map((character) => ({
+          id: character.id,
+          name: character.name,
+          agentKind: character.agentKind ?? null,
+        })),
+        state.units.map((unit) => ({ id: unit.id, characterId: unit.characterId ?? null }))
+      );
+      if (!validation.ok) {
+        outcome.code = 'dualtrack-rejected';
+        outcome.issues = validation.issues;
+        return state;
+      }
+
+      // ③ 共享方案 brief 四段必须齐全（双轨的「同一份需求」是可比对的前提）。
+      const briefIssue = validateDualTrackBrief(brief);
+      if (briefIssue) {
+        outcome.code = 'dualtrack-rejected';
+        outcome.issues = [briefIssue];
+        return state;
+      }
+
+      // ④ 子任务真实 id 由本 manager 的 createId 生成；与既有任务撞车就换下一个（原子性：绝不覆盖）。
+      const existingIds = new Set(state.missions.map((mission) => mission.id));
+      const childIds: string[] = [];
+      for (let index2 = 0; index2 < validation.tracks.length; index2 += 1) {
+        let candidate = this.createId('mission');
+        let attempts = 0;
+        while (existingIds.has(candidate) && attempts < 16) {
+          candidate = this.createId('mission');
+          attempts += 1;
+        }
+        if (existingIds.has(candidate)) {
+          outcome.code = 'dualtrack-rejected';
+          outcome.issues = [
+            { code: 'duplicate-mission-id', label: null, detail: `子任务 id 生成冲突（${candidate}）` },
+          ];
+          return state;
+        }
+        existingIds.add(candidate);
+        childIds.push(candidate);
+      }
+
+      // ⑤ 容量：与 createMission 同一口径（每副本上限、先丢终态历史腾位、在办的一条不挤）。
+      const scope = scopeOf(parent.instanceId);
+      const scoped = filterInstanceScope(state.missions, scope);
+      const kept = dropSettledMissions(scoped, this.maxMissions - childIds.length);
+      if (kept.length + childIds.length > this.maxMissions) {
+        outcome.code = 'limit-exceeded';
+        return state;
+      }
+
+      // ⑥ 物化 N 条轨道子任务（纯函数：brief 标注与铁条在 dualtrack.ts 里加）。
+      const at = this.now();
+      const children = validation.tracks.map((track, trackIndex) =>
+        createMissionView({
+          id: childIds[trackIndex],
+          title: `${parent.title}·${track.label}`,
+          unitIds: track.unitIds,
+          createdAt: at,
+          brief: buildDualTrackBrief(brief, track.label),
+          priority: parent.priority,
+          instanceId: parent.instanceId ?? scope,
+          // 父子关系挂上：父任务的收尾要等全部轨道 done（父聚合验收门的 legacy 口径按 parentId 判）。
+          parentId: parent.id,
+        })
+      );
+
+      // ⑦ 双轨元数据（轨道 + 互为 twin 的子任务 id 对）—— 进程内登记处（dualtrack.ts）。
+      const record: MissionDualTrackRecord = {
+        missionId: parent.id,
+        tracks: validation.tracks.map((track, trackIndex) => ({
+          ...track,
+          taskId: childIds[trackIndex],
+        })),
+        twins: pairTwinTaskIds(childIds),
+        createdAt: at,
+      };
+
+      // ⑧ 父任务留一条双轨检查点（durable 的履历线索：谁在哪条轨道上、跑的是哪个子任务）。
+      const checkpoint = appendMissionCheckpoint(
+        parent,
+        `双轨派生：${record.tracks
+          .map((track) => `${track.label}→${track.taskId}（${track.agentKind}）`)
+          .join('、')}`,
+        at
+      );
+      const nextParent = checkpoint.changed ? checkpoint.next : parent;
+
+      let missions = mergeScopedTrim(state.missions, scoped, kept);
+      missions = missions.map((mission) => (mission.id === nextParent.id ? nextParent : mission));
+      missions = [...missions, ...children];
+
+      // ⑨ 单位占用投影：与拆解同一口径 —— 子任务先各占住自己轨道上的单位，
+      //    随后**再用父任务同步一遍**（父任务名单上的单位仍挂在父任务名下，
+      //    `unit.missionId` 是单值，子任务抢不走父任务已经在管的那几个）。
+      const units = syncUnitMissions(
+        children.reduce(syncUnitMissions, state.units),
+        nextParent
+      );
+
+      outcome.parent = nextParent;
+      outcome.children = children;
+      outcome.record = record;
+      return { ...state, missions, units };
+    });
+
+    if (!outcome.parent || !outcome.children || !outcome.record) {
+      const code = outcome.code ?? 'dualtrack-rejected';
+      this.reportRejection('mission.dualtrack', code, missionId);
+      if (code === 'dualtrack-rejected') {
+        this.notify('warn', `双轨派生被拒：${describeDualTrackIssues(outcome.issues ?? [])}`);
+      } else {
+        this.notify('warn', rejectionText(code, this.maxMissions));
+      }
+      return { ok: false, code, ...(outcome.issues ? { issues: outcome.issues } : {}) };
+    }
+
+    registerDualTrackRecord(outcome.record);
+    this.notify(
+      'info',
+      `任务「${outcome.parent.title}」已派生 ${outcome.children.length} 条双轨：${outcome.record.tracks
+        .map((track) => `${track.label}（${track.agentKind}）`)
+        .join('、')}`
+    );
+    return {
+      ok: true,
+      parent: outcome.parent,
+      children: outcome.children,
+      record: outcome.record,
+    };
+  }
+
+  /**
    * 追加一条检查点（@since v3.38，task_077）—— 与其它命令不同：**全程静默**（不发 Notice）。
    *
    * 为什么不走 commit(actions)：checkpoint 不改相位（既不是迁移也不是回退），
@@ -1281,6 +1524,22 @@ function describeDecompositionIssues(issues: readonly MissionDecompositionIssue[
   return issues.map(decompositionIssueText).join('；');
 }
 
+/**
+ * 双轨 issue 列表 → 一条 Notice 文案（@since task_1797187170991_66）。
+ *
+ * why 逐条说清「哪条轨道、因为什么」：双轨的拒绝多半是**某一条轨道**的问题
+ *   （角色没绑 agent、agentKind 撞车），笼统说「双轨派生被拒」等于让人自己猜。
+ */
+function describeDualTrackIssues(issues: readonly DualTrackIssue[]): string {
+  if (issues.length === 0) return '双轨派生计划不合法';
+  return issues
+    .map((issue) => {
+      const label = issue.label ? `（轨道「${issue.label}」）` : '';
+      return `${issue.label ? label : ''}${issue.detail}`;
+    })
+    .join('；');
+}
+
 /** 被拒原因的人话表述。用户点了没反应是最伤的一种体验 —— 每种被拒都必须有说法。 */
 function rejectionText(code: MissionRejectionCode, maxMissions: number): string {
   switch (code) {
@@ -1301,6 +1560,9 @@ function rejectionText(code: MissionRejectionCode, maxMissions: number): string 
     case 'decompose-rejected':
       // 结构化 issue 列表由调用处拼好播报，这里只兜底。
       return '拆解被拒：计划不合法或父任务当前状态不允许';
+    case 'dualtrack-rejected':
+      // 结构化 issue 列表由调用处拼好播报，这里只兜底。
+      return '双轨派生被拒：轨道计划不合法或父任务当前状态不允许';
     case 'requirement-gate-not-passed':
       return '需求门未通过：需求澄清或需求对照还没有通过的裁定，不能关单';
     case 'delivery-off-master':
