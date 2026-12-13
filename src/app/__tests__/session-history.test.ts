@@ -13,7 +13,9 @@ import {
   createSessionHistoryPort,
   DEFAULT_SESSION_HISTORY_BASE_URL,
   httpBaseFromWorldSyncUrl,
+  SESSION_HISTORY_MAX_BACKOFF_MS,
   sessionEventToEntry,
+  sessionHistoryBackoffMs,
 } from '../services/session-history/session-history';
 
 /** 造一条角色对话库行。 */
@@ -276,5 +278,84 @@ describe('createSessionHistoryPort：装配与两路真 IO', () => {
     const port = createSessionHistoryPort({ baseUrl: 'http://127.0.0.1:9999', fetchImpl });
 
     await expect(port.loadSessionEvents!('s-1', 50)).rejects.toThrow('库没开');
+  });
+
+  test('404 → 会话标记 unavailable，之后不再发请求', async () => {
+    const { fetchImpl, calls } = fakeFetch({}, { ok: false, status: 404 });
+    const port = createSessionHistoryPort({ baseUrl: 'http://127.0.0.1:9999', fetchImpl });
+
+    await expect(port.loadSessionEvents!('session-missing', 50)).rejects.toMatchObject({
+      code: 'unavailable',
+      status: 404,
+    });
+    await expect(port.loadSessionEvents!('session-missing', 50)).rejects.toMatchObject({
+      code: 'unavailable',
+    });
+    expect(calls).toHaveLength(1);
+  });
+
+  test('连续失败按 1s → 2s 退避，达到上限后标记 unavailable 并停止请求', async () => {
+    let now = 10_000;
+    const { fetchImpl, calls } = fakeFetch({}, { ok: false, status: 503 });
+    const port = createSessionHistoryPort({
+      baseUrl: 'http://127.0.0.1:9999',
+      fetchImpl,
+      now: () => now,
+      maxConsecutiveFailures: 3,
+    });
+
+    await expect(port.loadSessionEvents!('s-1', 50)).rejects.toMatchObject({ code: 'http' });
+    await expect(port.loadSessionEvents!('s-1', 50)).rejects.toMatchObject({
+      code: 'backoff',
+      retryAfterMs: 1_000,
+    });
+    expect(calls).toHaveLength(1);
+
+    now += 1_000;
+    await expect(port.loadSessionEvents!('s-1', 50)).rejects.toMatchObject({ code: 'http' });
+    now += 1_999;
+    await expect(port.loadSessionEvents!('s-1', 50)).rejects.toMatchObject({
+      code: 'backoff',
+      retryAfterMs: 1,
+    });
+    expect(calls).toHaveLength(2);
+
+    now += 1;
+    await expect(port.loadSessionEvents!('s-1', 50)).rejects.toMatchObject({
+      code: 'unavailable',
+    });
+    await expect(port.loadSessionEvents!('s-1', 50)).rejects.toMatchObject({
+      code: 'unavailable',
+    });
+    expect(calls).toHaveLength(3);
+  });
+
+  test('退避曲线指数增长到 60s 封顶', () => {
+    expect([1, 2, 3, 4, 5, 6, 7, 8, 20].map(sessionHistoryBackoffMs)).toEqual([
+      1_000, 2_000, 4_000, 8_000, 16_000, 32_000,
+      SESSION_HISTORY_MAX_BACKOFF_MS,
+      SESSION_HISTORY_MAX_BACKOFF_MS,
+      SESSION_HISTORY_MAX_BACKOFF_MS,
+    ]);
+  });
+
+  test('成功读取会清零连续失败与退避状态', async () => {
+    let now = 0;
+    let healthy = false;
+    const calls: string[] = [];
+    const fetchImpl = (async (input: string) => {
+      calls.push(String(input));
+      return healthy
+        ? { ok: true, status: 200, json: async () => ({ success: true, data: { events: [] } }) }
+        : { ok: false, status: 503, json: async () => ({}) };
+    }) as unknown as typeof fetch;
+    const port = createSessionHistoryPort({ fetchImpl, now: () => now });
+
+    await expect(port.loadSessionEvents!('s-1', 50)).rejects.toMatchObject({ code: 'http' });
+    healthy = true;
+    now = 1_000;
+    await expect(port.loadSessionEvents!('s-1', 50)).resolves.toEqual([]);
+    await expect(port.loadSessionEvents!('s-1', 50)).resolves.toEqual([]);
+    expect(calls).toHaveLength(3);
   });
 });
