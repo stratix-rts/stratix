@@ -1,5 +1,5 @@
 /**
- * 文件职责：**交付门禁执行服务**（SAC C07，DESIGN §8.2 G1 / §8.5）—— pull 任务显式交付且相位落到
+ * 文件职责：**交付门禁执行服务的 Node 实现**（SAC C07，DESIGN §8.2 G1 / §8.5）—— pull 任务显式交付且相位落到
  *   completed 之后，由代码（不是 worker）按门禁表跑验证命令、落证据、做裁决：
  *   required 全过 ⇒ 放行（pipeline.stage = gates_passed）；没过且轮次未用尽 ⇒ 返修（spec 追加附注、
  *   任务重置回 queued、旧租约作废、上一轮工作区归档保留不销毁）；轮次用尽 ⇒ 转副驾（needs_copilot + 「需要你」条目）。
@@ -53,7 +53,7 @@ import {
   validateGateTableConfig,
   type GateTableConfig,
 } from '../../core/pipeline/gate-table';
-import { isPullTask, type TaskManager } from '../../core/task';
+import { isPullTask } from '../../core/task';
 import {
   gateReworkVerdict,
   pipelineAfterGateRework,
@@ -69,6 +69,11 @@ import {
   readHostPidNamespace,
   SANDBOX_RO_ENV_VAR,
 } from './cli-transport/pid-namespace-command';
+import type {
+  DeliveryGateOutcome,
+  DeliveryGatePipelineInput,
+  GateGitRunner,
+} from './delivery-gate';
 import { enqueueReviewTask } from './review-service';
 import { resolveRuntimePaths } from './runtime-paths';
 import { readTaskWorkspaceRegistry, type TaskWorkspaceRegistryEntry } from './task-workspace-lifecycle-node';
@@ -87,45 +92,7 @@ const FAILURE_QUESTION_MAX_CODE_POINTS = 2000;
 /** taskId 的路径安全形状（登记处 safeTaskId 同一把尺；门禁目录名只用它拼）。 */
 const SAFE_TASK_ID = /^[A-Za-z0-9_-]+$/;
 
-/** git 执行口：cwd + 参数 → stdout 文本；抛错 = git 失败（调用方自行容忍）。 */
-export type GateGitRunner = (cwd: string, args: readonly string[]) => Promise<string>;
-
-/** 裁决结果（结构化；调用方 fire-and-forget，不依赖返回值 —— 测试与日志用）。 */
-export type DeliveryGateOutcome =
-  | { readonly action: 'skipped'; readonly reason: 'not_pull' | 'no_workspace' | 'no_workspace_entry' | 'no_gates' | 'bad_task_id' }
-  | { readonly action: 'workspace_missing'; readonly evidencePath: string }
-  | { readonly action: 'gates_passed'; readonly lastGateRun: string; readonly score: number; readonly riskEscalated: boolean }
-  | { readonly action: 'rework'; readonly round: number; readonly evidencePath: string }
-  | { readonly action: 'needs_copilot'; readonly lastGateRun: string; readonly riskEscalated: boolean };
-
-export interface DeliveryGatePipelineInput {
-  /** 刚交付完成的任务快照（completePullTask 成功路径上的 `finished`）。 */
-  readonly task: CharacterTask;
-  /**
-   * core 写面：store（相位直写与 pipeline 补丁）+ assignTask（SAC C08：过门禁后接一次评审任务入队；
-   * 生产传的是完整 TaskManager，类型只挑这两个口 —— 与 patchPullTaskPipeline 同一先例）。
-   */
-  readonly manager: Pick<TaskManager, 'store' | 'assignTask'>;
-  /** 按任务快照落库口（task-service 传 `(t) => persist(taskEventToRecord(t))`，形状单一事实源在那边）。 */
-  readonly persistTask: (task: CharacterTask) => void;
-  readonly logger?: (line: string) => void;
-  readonly now?: () => number;
-  /** 数据目录；缺省按 resolveRuntimePaths 解析（electron 显式 dataDir 的例外见 docs/SAC-GATES.md）。 */
-  readonly dataDir?: string;
-  /** kind 词表（DESIGN §5.1）；给了就要求配置表里的 kind 都在集合里，否则整份判废降级。 */
-  readonly knownKinds?: readonly string[];
-  /** 命令执行口；缺省 bwrap PID-namespace 沙箱 + 环境白名单（R3-04；单测注入假 runner）。 */
-  readonly runGateCommand?: GateCommandRunner;
-  /** git 执行口；缺省 execFile（单测注入假 runner / 真仓用缺省）。 */
-  readonly runGit?: GateGitRunner;
-  readonly workspaceWaitMs?: number;
-  readonly workspacePollMs?: number;
-  /**
-   * 环境变量来源（缺省 `process.env`）—— 只读 `STRATIX_SANDBOX_RO`（沙箱收紧开关）。
-   * 单测要能钉住开关，不能只能靠改全局 process.env。
-   */
-  readonly env?: Readonly<Record<string, string | undefined>>;
-}
+export type { DeliveryGateOutcome, DeliveryGatePipelineInput, GateGitRunner } from './delivery-gate';
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

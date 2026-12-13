@@ -295,6 +295,11 @@ import type {
   TransportEvent,
 } from './cli-transport/transport';
 import { MODEL_FLAG_KINDS } from './cli-transport/transport';
+import type {
+  DeliveryGateOutcome,
+  DeliveryGatePipelineInput,
+  DeliveryGateRunner,
+} from './delivery-gate';
 import {
   defaultDispatchCwdProvider,
   resolveDispatchCwd,
@@ -1777,6 +1782,8 @@ export interface TaskServiceDeps {
    * 组合根把 goalService.pumpHooks 挂进来；fire-and-forget，抛错不绑架交付回执。
    */
   readonly goalRounds?: GoalPumpHooks;
+  /** 交付门禁端口；Node 组合根可注入，缺省按需装载 Node 实现，渲染侧不打包该实现。 */
+  readonly deliveryGate?: DeliveryGateRunner;
   /**
    * 流式输出转发端口（@since v3.22，task_046；缺省不转发）。执行期每个 message 事件的
    * 文本 chunk 按到达顺序转发（characterId, chunk）。同步签名、fire-and-forget：抛错只记
@@ -2507,6 +2514,14 @@ export interface TaskAssignmentMoveStop {
   readonly taskId: string | null;
   /** 释放移动期间的出队锁。幂等。 */
   readonly release: () => void;
+}
+
+async function runNodeDeliveryGate(input: DeliveryGatePipelineInput): Promise<DeliveryGateOutcome> {
+  const nodeModule = './delivery-gate-service';
+  const implementation = (await import(/* @vite-ignore */ nodeModule)) as {
+    readonly runDeliveryGatePipeline: DeliveryGateRunner;
+  };
+  return implementation.runDeliveryGatePipeline(input);
 }
 
 export function createTaskService(deps: TaskServiceDeps): TaskService {
@@ -3556,14 +3571,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     }
     // 交付门禁（SAC C07）：在 settle 事件回路的落库之后 fire-and-forget；裁决与返修都在管线里，本函数只管显式交付回执。
     // goal 爬山钩子（SAC E15）：管线裁决出来推进一轮（绿等评审 / 红按 0 推进）—— 同一条 then 链，零额外 IO。
-    void import('./delivery-gate-service')
-      .then(({ runDeliveryGatePipeline }) => runDeliveryGatePipeline({
-        task: finished,
-        manager,
-        persistTask: (snapshot) => persist(taskEventToRecord(snapshot)),
-        logger,
-        now: pullNow,
-      }))
+    void (deps.deliveryGate ?? runNodeDeliveryGate)({
+      task: finished,
+      manager,
+      persistTask: (snapshot) => persist(taskEventToRecord(snapshot)),
+      logger,
+      now: pullNow,
+    })
       .then((outcome) => {
         deps.goalRounds?.onGateOutcome(finished, outcome);
       })
