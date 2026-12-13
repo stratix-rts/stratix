@@ -8,6 +8,7 @@ import type {
   RequirementGateStatus,
 } from '../../../app/services/requirement-gate';
 import type { TaskResultEnvelope } from '../../../app/services/task-result';
+import { resolveMissionWipLimit } from '../../../core/dispatch-policy';
 import {
   buildMissionQueue,
   buildWipOccupancy,
@@ -34,6 +35,7 @@ import {
   DEFAULT_INSTANCE_ID,
   DEFAULT_MISSION_WIP_LIMIT,
   DEFAULT_TASK_TIMEOUT_MS,
+  MAX_MISSION_WIP_LIMIT,
   type CharacterTask,
   type MissionPhase,
   type MissionView,
@@ -78,7 +80,6 @@ export type NeedsYouReadHost = Pick<
   'getWorldState' | 'requirementGates' | 'evalLoops' | 'taskResults' | 'deliveryLineage'
 >;
 
-const MAX_WIP_LIMIT = 100;
 // 越界风险只聚合本副本最近 200 条终态结果信封，命中项按记录时间倒序最多返回 20 条。
 const OUT_OF_BOUNDS_WINDOW_LIMIT = 200;
 const OUT_OF_BOUNDS_ITEM_LIMIT = 20;
@@ -89,9 +90,38 @@ function readInstanceId(args: Readonly<Record<string, unknown>>, state: WorldSta
   return optionalString(args, 'instance_id') ?? state.activeInstanceId ?? DEFAULT_INSTANCE_ID;
 }
 
-function readWipLimit(args: Readonly<Record<string, unknown>>): number {
-  return optionalInteger(args, 'wip_limit', { min: 0, max: MAX_WIP_LIMIT })
-    ?? DEFAULT_MISSION_WIP_LIMIT;
+/**
+ * 调度策略里的在制上限（task_1797184030939_47）—— 没接策略服务的宿主 / 策略文件坏了 / 策略里
+ *   没有这一段，都如实回落缺省上限（2，现行为不变）。
+ * why 读不出来不报错：这两个工具是只读读口，主角是「现在有几条在制、还有没有位置派活」，
+ *   策略读不出来不该让整个读口挂掉（缺省上限就是明说的保守值）。
+ */
+function policyMissionWipLimit(host: McpHost, instanceId: string): number {
+  const service = host.dispatchPolicy;
+  if (!service) return DEFAULT_MISSION_WIP_LIMIT;
+  try {
+    const snapshot = service.get();
+    return resolveMissionWipLimit(snapshot.policy, instanceId);
+  } catch {
+    return DEFAULT_MISSION_WIP_LIMIT;
+  }
+}
+
+/**
+ * 在制上限的取值口径（task_1797184030939_47）：
+ *   1. 入参显式给了 wip_limit → 用它（0..100；调用方自己说了算，0 = 「一条也别再派」）；
+ *   2. 没给 → 读调度策略里的在制上限段（逐实例覆盖优先于全局 limit）；
+ *   3. 策略里没这一段 / 宿主没接策略服务 → 回落缺省上限 2（现行为不变）。
+ * why 显式入参优先于策略：入参是这一次的意图（临时看一眼别的上限），策略是常态。
+ */
+function readWipLimit(
+  args: Readonly<Record<string, unknown>>,
+  host: McpHost,
+  instanceId: string
+): number {
+  const explicit = optionalInteger(args, 'wip_limit', { min: 0, max: MAX_MISSION_WIP_LIMIT });
+  if (explicit !== undefined) return explicit;
+  return policyMissionWipLimit(host, instanceId);
 }
 
 function missionItem(mission: MissionView) {
@@ -251,7 +281,9 @@ export const missionReadyTool: ToolSpec = {
     '边界：只读且按 instance_id 隔离；只返回依赖已满足的 pending，按 P0→P3、createdAt、id 稳定排序。',
     '待复核段（awaiting_review）：活儿干完、等着父会话复核（合并 / 发版验证）的编组任务单列 —— 它们不占在制名额（in_progress 只数 confirmed / running），也不在就绪队列里；复核过了用 stratix_mission_complete 显式关单。',
     '已拆解的父任务（带 decomposition 记录）不在队列里 —— 它的活已分给子任务，自己只做聚合验收；要确认开工的是它的 pending 子任务（用 stratix_mission_status 读 children）。',
-    'wip_limit 缺省 2，可为 0..100；在制达到上限时 items 为空，并如实返回 in_progress 与 wip_limit，不改任何任务状态。',
+    'wip_limit 的缺省值来自调度策略里的在制上限段（missionWip：逐实例覆盖优先于全局 limit；策略里没这一段就是 2）—— 改上限用 stratix_dispatch_policy_set，不用改代码、不用重启；本次调用显式给了 wip_limit 就以入参为准（0..100）。',
+    '在制达到上限时 items 为空，并如实返回 in_progress 与 wip_limit，不改任何任务状态。',
+    '给泵用的一句话：调度泵照旧调本工具（不传参）就能拿到按策略算的容量 —— capacity_available = 上限 - 在制，改了策略容量就跟着变，泵侧不用改代码。',
     '在制口径（in_progress_basis）：名额数的是**编组任务**——本副本里 confirmed / running 的编组任务各占一个；' +
       'draft / pending、awaiting_review（待复核）、done / cancelled 都不占；角色任务排队不单独占名额。',
     '在制占用明细（wip_occupants）：count 与 in_progress 一致（用例钉死）。每条给出 id、相位、' +
@@ -267,8 +299,8 @@ export const missionReadyTool: ToolSpec = {
     properties: {
       instance_id: { type: 'string', description: '项目实例 id；缺省为当前活跃实例，无活跃实例时为默认沙盒。' },
       wip_limit: {
-        type: 'integer', minimum: 0, maximum: MAX_WIP_LIMIT, default: DEFAULT_MISSION_WIP_LIMIT,
-        description: '同时在制的 confirmed/running mission 上限，缺省 2。',
+        type: 'integer', minimum: 0, maximum: MAX_MISSION_WIP_LIMIT, default: DEFAULT_MISSION_WIP_LIMIT,
+        description: '同时在制的 confirmed/running mission 上限（0..100）。不传时取调度策略里的在制上限段（missionWip：逐实例覆盖优先于全局 limit），策略里没这一段就是 2；传了就以入参为准。',
       },
     },
     additionalProperties: false,
@@ -281,7 +313,7 @@ export const missionReadyTool: ToolSpec = {
     const queue = buildMissionQueue(
       state.missions,
       instanceId,
-      readWipLimit(args),
+      readWipLimit(args, host, instanceId),
       gateDependencyOptions(host, state.missions ?? [])
     );
     const awaitingReview = awaitingReviewMissions(state.missions, instanceId);
@@ -863,7 +895,8 @@ export const copilotStatusTool: ToolSpec = {
     '一次读取一个项目实例的副驾进度摘要：ready/running/blocked/done、在制、driver、最近交付与风险。',
     'awaiting_review 段（@since task_1797009318241_10）：活儿干完、等着父会话复核（合并 / 发版验证）的编组任务 —— 单列一档，不并进 running（不占在制名额）也不并进 done（done 只认复核后的显式关闭）。',
     '何时用：副驾汇报项目进展或定位依赖阻断；何时不用：取完整结果信封用 stratix_task_result。',
-    '边界：只读、按 instance_id 隔离，wip_limit 缺省 2；blocked 项带未满足依赖的 id、标题与相位。',
+    '边界：只读、按 instance_id 隔离；blocked 项带未满足依赖的 id、标题与相位。',
+    'wip_limit 的缺省值与 stratix_mission_ready 同一口径：调度策略里的在制上限段（missionWip：逐实例覆盖优先于全局 limit；策略里没这一段就是 2）—— 两处读的是同一份策略、同一个实例，所以 ready / wip_occupants / wip_limit 三个数字永远对得上；本次调用显式给了 wip_limit 就以入参为准。',
     'ready 段与 stratix_mission_ready 同口径：已拆解的父任务（带 decomposition 记录）不列，它的活已分给子任务。',
     '在制占用明细（wip_occupants 段）：与 stratix_mission_ready 同口径同一份投影（count === in_progress）—— ' +
       '每条给出占用者 id、相位、占用理由（在跑 / 待批准 / 排队僵尸 / 确认未派出 / 挂载全收尾但没收尾）' +
@@ -884,8 +917,8 @@ export const copilotStatusTool: ToolSpec = {
     properties: {
       instance_id: { type: 'string', description: '项目实例 id；缺省为当前活跃实例，无活跃实例时为默认沙盒。' },
       wip_limit: {
-        type: 'integer', minimum: 0, maximum: MAX_WIP_LIMIT, default: DEFAULT_MISSION_WIP_LIMIT,
-        description: '同时在制的 confirmed/running mission 上限，缺省 2。',
+        type: 'integer', minimum: 0, maximum: MAX_MISSION_WIP_LIMIT, default: DEFAULT_MISSION_WIP_LIMIT,
+        description: '同时在制的 confirmed/running mission 上限（0..100）。不传时取调度策略里的在制上限段（missionWip：逐实例覆盖优先于全局 limit），策略里没这一段就是 2；传了就以入参为准。',
       },
     },
     additionalProperties: false,
@@ -898,7 +931,7 @@ export const copilotStatusTool: ToolSpec = {
     const queue = buildMissionQueue(
       state.missions,
       instanceId,
-      readWipLimit(args),
+      readWipLimit(args, host, instanceId),
       gateDependencyOptions(host, state.missions ?? [])
     );
     const missions = filterInstanceScope(state.missions, instanceId);

@@ -25,6 +25,8 @@ export const DISPATCH_POLICY_TOP_LEVEL_FIELDS: readonly string[] = [
   'tierFloor',
   // 扇出闸（SAC W1）：可选段，键序仍按声明顺序排在末尾（不改既有键序 —— 落盘字节要稳定）。
   'fanout',
+  // 在制上限段（task_1797184030939_47）：可选段，只许末尾追加（同样为了落盘字节稳定）。
+  'missionWip',
 ];
 
 /** pools 里一个池的字段（SAC FIX3 · A2-5 起追加池级唤醒间隔；只许末尾追加，不改顺序）。 */
@@ -57,6 +59,12 @@ export const DISPATCH_POLICY_FANOUT_FIELDS: readonly string[] = [
 export const DISPATCH_POLICY_FANOUT_LIMIT_FIELDS: readonly string[] = [
   'maxDepth',
   'maxFanoutPerLevel',
+];
+
+/** missionWip 的字段（task_1797184030939_47；顺序即阅读顺序：全局上限在前，逐实例覆盖表在后）。 */
+export const DISPATCH_POLICY_MISSION_WIP_FIELDS: readonly string[] = [
+  'limit',
+  'byInstance',
 ];
 
 /** 纯对象判据：对象且非 null 且非数组（JSON 的 object）。 */

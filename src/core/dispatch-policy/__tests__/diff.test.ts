@@ -195,4 +195,34 @@ describe('调度策略 · 差异清单', () => {
       { path: 'fanout', kind: 'removed', before: tightened.fanout },
     ]);
   });
+
+  it('missionWip 段（task_1797184030939_47）：段整体新增 / 删除各一条；段内 limit 与 byInstance 逐字段下钻', () => {
+    // 基线 → 加上在制上限段：段整体一条 added。
+    const withWip = patched((policy) => {
+      policy.missionWip = { limit: 4, byInstance: { wsp_sandbox: 6 } };
+    });
+    expect(diff(samplePolicy(), withWip)).toEqual([
+      { path: 'missionWip', kind: 'added', after: withWip.missionWip },
+    ]);
+
+    // 段已在：改全局上限 → 逐字段一条 changed（byInstance 未动不占条目）。
+    const lowered = patched((policy) => {
+      policy.missionWip = { limit: 2, byInstance: { wsp_sandbox: 6 } };
+    });
+    expect(diff(withWip, lowered)).toEqual([
+      { path: 'missionWip.limit', kind: 'changed', before: 4, after: 2 },
+    ]);
+
+    // 逐实例新增一条（表里的键按码点序）。
+    expect(diff(withWip, patched((policy) => {
+      policy.missionWip = { limit: 4, byInstance: { wsp_sandbox: 6, wsp_other: 3 } };
+    }))).toEqual([
+      { path: 'missionWip.byInstance.wsp_other', kind: 'added', after: 3 },
+    ]);
+
+    // 段删掉：一条 removed，带改之前的值。
+    expect(diff(withWip, samplePolicy())).toEqual([
+      { path: 'missionWip', kind: 'removed', before: withWip.missionWip },
+    ]);
+  });
 });

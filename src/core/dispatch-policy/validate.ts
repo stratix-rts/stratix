@@ -12,10 +12,13 @@
  *   4. 无界输出 —— 问题清单有条数上限，免得一份烂输入刷出几千行。
  */
 
+import { MAX_MISSION_WIP_LIMIT } from '../types';
+
 import {
   DISPATCH_POLICY_BUDGET_FIELDS,
   DISPATCH_POLICY_FANOUT_FIELDS,
   DISPATCH_POLICY_FANOUT_LIMIT_FIELDS,
+  DISPATCH_POLICY_MISSION_WIP_FIELDS,
   DISPATCH_POLICY_POOL_FIELDS,
   DISPATCH_POLICY_PRIORITY_FIELDS,
   DISPATCH_POLICY_RESERVE_FIELDS,
@@ -34,6 +37,7 @@ import {
   type DispatchPolicyBalance,
   type DispatchPolicyBudget,
   type DispatchPolicyDifficulty,
+  type DispatchPolicyMissionWip,
   type DispatchPolicyPool,
   type DispatchPolicyPriority,
   type DispatchPolicyReserve,
@@ -66,6 +70,12 @@ export const DISPATCH_POLICY_POOL_NAME_MAX_LENGTH = 40;
 export const DISPATCH_POLICY_MAX_POOLS = 64;
 /** priority.byKind 里类别名的个数上限。 */
 export const DISPATCH_POLICY_MAX_KINDS = 64;
+/**
+ * missionWip.byInstance 里逐实例覆盖条数的上限（task_1797184030939_47）。
+ * why 要有界：这一段是策略里唯一按实例分列的地方，条数随部署的项目实例数走 ——
+ *   不封顶的话，一份策略能塞进成千上万个实例键，落盘与 diff 都要照单全收。
+ */
+export const DISPATCH_POLICY_MAX_INSTANCES = 64;
 /** 单个模型族的码点上限。 */
 export const DISPATCH_POLICY_MAX_FAMILY_CODE_POINTS = 64;
 /** 各类名单（池顺序 / 保留类别 / 档位下限）的条数上限。 */
@@ -265,7 +275,7 @@ function positiveNumber(
   collector: Collector,
   path: string,
   value: unknown,
-  options: { readonly integer?: boolean } = {}
+  options: { readonly integer?: boolean; readonly max?: number } = {}
 ): number | null {
   if (typeof value !== 'number') {
     report(collector, path, `${path} 必须是数字（收到 ${describeValue(value)}）`);
@@ -281,6 +291,12 @@ function positiveNumber(
   }
   if (options.integer && !Number.isInteger(value)) {
     report(collector, path, `${path} 必须是正整数（收到 ${String(value)}）`);
+    return null;
+  }
+  // 段自己的天花板（比通用的 MAX_SAFE_INTEGER 小得多）：报的是这一段的尺子，
+  //   让改的人一眼看出「这个值太大」，而不是去猜上限是多少。
+  if (options.max !== undefined && value > options.max) {
+    report(collector, path, `${path} 不能超过 ${options.max}（收到 ${String(value)}）`);
     return null;
   }
   if (value > DISPATCH_POLICY_MAX_NUMBER) {
@@ -702,6 +718,57 @@ function validateFanout(
   };
 }
 
+/**
+ * 在制上限段（task_1797184030939_47，可选段 —— 没写 = 用缺省上限 2，不在这里补缺省）：
+ * 写了就必须写全 limit（正整数 1..MAX_MISSION_WIP_LIMIT）；byInstance 可选，键是项目实例 id，
+ * 每条整组覆盖（也是正整数 1..MAX_MISSION_WIP_LIMIT）。
+ * why 0 不合法：上限 0 等于「永远不派活」—— 派活派不出去这件事不该由一份配置静悄悄地定下来。
+ */
+function validateMissionWip(
+  collector: Collector,
+  value: unknown
+): DispatchPolicyMissionWip | null {
+  const section = closedRecord(collector, 'missionWip', value, DISPATCH_POLICY_MISSION_WIP_FIELDS);
+  if (section === null) return null;
+  const rawLimit = requiredField(collector, 'missionWip', section, 'limit');
+  const limit = isMissing(rawLimit)
+    ? null
+    : positiveNumber(collector, 'missionWip.limit', rawLimit, {
+      integer: true,
+      max: MAX_MISSION_WIP_LIMIT,
+    });
+  // byInstance 可选：没写不出键（可选字段缺省 = 无键，不冒充空表）；写了就按「实例 id → 上限」的表验。
+  const rawByInstance = policyHasOwn(section, 'byInstance') && section.byInstance !== undefined
+    ? section.byInstance
+    : undefined;
+  const byInstance = rawByInstance === undefined
+    ? undefined
+    : validateMap(
+      collector,
+      'missionWip.byInstance',
+      rawByInstance,
+      {
+        maxEntries: DISPATCH_POLICY_MAX_INSTANCES,
+        entryUnit: '个项目实例',
+        shapeHint: '项目实例 id → 在制上限（1..100）',
+        validateKey: (keyCollector, keyPath, key) => nameKey(keyCollector, keyPath, key),
+        validateEntry: (entryCollector, keyPath, entryValue) =>
+          positiveNumber(entryCollector, keyPath, entryValue, {
+            integer: true,
+            max: MAX_MISSION_WIP_LIMIT,
+          }),
+      },
+      null
+    );
+  if (limit === null) return null;
+  // 验过即收窄：null 只会来自 validateMap 的失败（问题已进 collector）——早退，别把 null 带进冻结快照。
+  if (byInstance === null) return null;
+  return {
+    limit,
+    ...(byInstance === undefined ? {} : { byInstance }),
+  };
+}
+
 function validateBalance(collector: Collector, value: unknown): DispatchPolicyBalance | null {
   if (typeof value !== 'string' || !(DISPATCH_POLICY_BALANCE_MODES as readonly string[]).includes(value)) {
     report(
@@ -847,6 +914,15 @@ function validateRoot(input: unknown, collector: Collector): DispatchPolicy | nu
   // 验过即收窄：null 只会来自 validateFanout 的失败（问题已进 collector）——早退，别把 null 带进冻结快照。
   if (fanout === null) return null;
 
+  // missionWip 是可选段（task_1797184030939_47）：没写不出键（旧档照旧合法），写了就整段验。
+  const rawMissionWip = policyHasOwn(input, 'missionWip') && input.missionWip !== undefined
+    ? input.missionWip
+    : undefined;
+  const missionWip = rawMissionWip === undefined
+    ? undefined
+    : validateMissionWip(collector, rawMissionWip);
+  if (missionWip === null) return null;
+
   if (
     !versionOk
     || pools === null
@@ -875,6 +951,7 @@ function validateRoot(input: unknown, collector: Collector): DispatchPolicy | nu
     respectPoolHint,
     tierFloor,
     ...(fanout === undefined ? {} : { fanout }),
+    ...(missionWip === undefined ? {} : { missionWip }),
   });
 }
 
