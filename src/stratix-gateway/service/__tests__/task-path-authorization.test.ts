@@ -19,6 +19,19 @@ function git(cwd: string, args: readonly string[]): string {
   return execFileSync('git', [...args], { cwd, encoding: 'utf8' }).trim();
 }
 
+function contractVerification<T>(records: readonly T[]): T[] {
+  return records.filter((record) => {
+    const kind = (record as { kind?: string }).kind;
+    return kind === undefined || kind === 'contract';
+  });
+}
+
+function expectBuiltinWhitespace(records: readonly unknown[]): void {
+  expect(records.filter((record) => (record as { kind?: string }).kind === 'builtin-whitespace')).toEqual([
+    expect.objectContaining({ kind: 'builtin-whitespace', locations: expect.any(Array) }),
+  ]);
+}
+
 interface AuthorizationHarness {
   readonly dataDir: string;
   readonly workspace: string;
@@ -162,9 +175,13 @@ describe('G2 补授权复验通道', () => {
         status: 'passed',
         failureCode: null,
         changes: [changed],
-        verification: [{ command: 'node -e "process.exit(0)"', exitCode: 0, timedOut: false }],
         writeScope: { status: 'passed', violations: [] },
       });
+      const verification = registry[0].deliveryAudit?.verification ?? [];
+      expect(contractVerification(verification)).toMatchObject([
+        { command: 'node -e "process.exit(0)"', exitCode: 0, timedOut: false },
+      ]);
+      expectBuiltinWhitespace(verification);
       expect(readAuthorizationAudit(harness.dataDir)).toEqual([expect.objectContaining({
         version: 1,
         taskId: TASK_ID,
