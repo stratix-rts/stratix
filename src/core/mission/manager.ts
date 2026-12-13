@@ -42,6 +42,13 @@
  *   options.completionGuard（由组合根注入；缺省 = 不设守门，行为与此前完全一致）——
  *   挂着需求门而门还没有通过的裁定的任务不许关单（requirement-gate-not-passed）。
  *   守门判定不在这里做：core 不读账本，本文件只认端口给的结论。
+ * @since mission_1797133068050_9 **交付血统守门**：关单前再问一道门 ——
+ *   编组任务里**含代码改动的交付**若其 commit 不在 master 血统（`git merge-base --is-ancestor`
+ *   不成立）⇒ 拒绝关单（delivery-off-master），并逐条点名任务 id ↔ commit；
+ *   `completeMission(id, { allowOffMaster: true })` 是显式逃生门（放行但留审计痕迹）。
+ *   判据在 lineage.ts（纯函数）；守门由服务侧注入（core 不跑 git、不读仓库）。
+ *   自动收尾路径（角色任务 completed → settleMission）只**留痕**（检查点点名），
+ *   **不挡相位** —— 挡住会把编组任务永远卡在 running，等于打死正常流（见该方法注释）。
  */
 
 import { DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT } from '@stratix/task-engine';
@@ -62,6 +69,12 @@ import {
   type UnitView,
 } from '../types';
 
+import {
+  describeLineageViolation,
+  getMissionDeliveryLineageGuard,
+  type MissionDeliveryLineageGuard,
+  type MissionLineageVerdict,
+} from './lineage';
 import {
   appendMissionCheckpoint,
   applyMissionAction,
@@ -104,6 +117,15 @@ export type MissionRejectionCode =
    * （需求澄清仍有待答问题 / 需求对照被打回 / 交付无法解析）。守门判定由组合根注入，core 不读账本。
    */
   | 'requirement-gate-not-passed'
+  /**
+   * @since mission_1797133068050_9 关单血统守门未过：编组任务里**含代码改动的交付**其 commit
+   * 不在 master 血统（`git merge-base --is-ancestor <headCommit> origin/master` 不成立）。
+   *
+   * why 是独立码（不是 illegal-transition）：这是「交付没落地」而不是「这一步不可执行」——
+   *   两句话要给人不同的说法（前者有补救动作：先合并再关单）。
+   * 越线清单（任务 id ↔ commit）随 Notice 一起给到人（关单被拒时一条通知列全，不留半句）。
+   */
+  | 'delivery-off-master'
   /**
    * @since task_201_02 拆解被拒：父终态 / 重复拆解 / 非法合同 / DAG / id 冲突 ——
    * 结构化 issue 列表随 Notice 一起给到人。
@@ -150,6 +172,17 @@ export interface MissionManagerOptions {
    * 缺省 = 不设守门，行为与此前完全一致。
    */
   readonly completionGuard?: MissionCompletionGuard;
+  /**
+   * 关单血统守门端口（mission_1797133068050_9）：completeMission 在相位守门之后、落库之前先问它。
+   *
+   * 判据：编组任务内**含代码改动的交付**，其 commit 若不在 master 血统 ⇒ 关单被拒。
+   * 纯报告交付（改动全在 reports/ 下）与 allowEmptyDelivery 豁免；探针判不了（origin/master 缺失）
+   * 跳过校验 —— 不误杀。
+   *
+   * 缺省 = 不设守门；若构造参数也没给，则问模块级登记处（服务侧注入，见 lineage.ts）；
+   * 两处都没有 ⇒ 行为与此前完全一致。
+   */
+  readonly deliveryLineageGuard?: MissionDeliveryLineageGuard;
   /** 同一编组任务的自动重派上限；缺省 3。手动父会话 reopen 不读这个配置。 */
   readonly maxAutomaticReassignments?: number;
 }
@@ -199,8 +232,17 @@ export interface MissionManager {
    *
    * @since task_1797009318241_10 相位守门改为**只认 awaiting_review**：done 只认复核后的显式关闭，
    *   running 上直接 complete 是非法迁移（空收尾关单的闸门）。
+   *
+   * @since mission_1797133068050_9 **交付血统守门**：关单前先问守门 ——
+   *   编组任务里**含代码改动的交付**若其 commit 不在 master 血统 ⇒ 拒绝关单
+   *   （返回 null + 一条点名全部越线 commit 的 Notice + 结构化拒绝码 delivery-off-master）。
+   *   `options.allowOffMaster = true` 是**显式逃生门**：强制关单，但留审计痕迹
+   *   （检查点 + 通知写明「带 allow_off_master 关单」与越线清单）。
    */
-  completeMission(missionId: string): MissionView | null;
+  completeMission(
+    missionId: string,
+    options?: { readonly allowOffMaster?: boolean }
+  ): MissionView | null;
   /**
    * running → awaiting_review：任务完成回报**只到待复核**（@since task_1797009318241_10）。
    * why：真机观测（2026-12-07）—— 角色任务 completed 的同一拍编组任务就 done，
@@ -329,6 +371,7 @@ class Manager implements MissionManager {
   private readonly maxMissions: number;
   private readonly onRejection?: CommandRejectionPort;
   private readonly completionGuard?: MissionCompletionGuard;
+  private readonly deliveryLineageGuard?: MissionDeliveryLineageGuard;
   private readonly maxAutomaticReassignments: number;
   private seq = 0;
 
@@ -339,6 +382,7 @@ class Manager implements MissionManager {
     this.maxMissions = options.maxMissions ?? MAX_MISSIONS;
     this.onRejection = options.onRejection;
     this.completionGuard = options.completionGuard;
+    this.deliveryLineageGuard = options.deliveryLineageGuard;
     this.maxAutomaticReassignments = options.maxAutomaticReassignments
       ?? DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT;
   }
@@ -482,15 +526,18 @@ class Manager implements MissionManager {
     return mission;
   }
 
-  completeMission(missionId: string): MissionView | null {
+  completeMission(
+    missionId: string,
+    options?: { readonly allowOffMaster?: boolean }
+  ): MissionView | null {
     // 关单守门端口（mission_1796617749310_16 R1）：在相位守门之前先问，且只问**待复核**的任务 ——
     // 其余相位照旧走原来的非法迁移路径（说「这一步不可执行」比说「门没过」贴切）。
     // @since task_1797009318241_10 相位口径改成 awaiting_review：complete 只从待复核出发，
     //   所以守门也只在待复核时问（否则这道门在新链路上永远不会被问到 —— 门就形同虚设）。
     // 守门自己抛异常按「没放行」处理（fail closed）：本文件的铁律是命令里不抛异常，
     // 而判定出错的门不能被当成通过。
+    const target = this.store.getState().missions.find((item) => item.id === missionId);
     if (this.completionGuard) {
-      const target = this.store.getState().missions.find((item) => item.id === missionId);
       if (target && target.phase === 'awaiting_review') {
         let guard: MissionCompletionGuardResult;
         try {
@@ -509,11 +556,76 @@ class Manager implements MissionManager {
         }
       }
     }
+    // 交付血统守门（mission_1797133068050_9）：关单前问「交付落在 master 血统上了吗」。
+    //   越线（且含代码改动）⇒ 拒绝关单并逐条点名；带 allowOffMaster ⇒ 放行但留审计痕迹。
+    if (target && target.phase === 'awaiting_review') {
+      const verdict = this.evaluateDeliveryLineage(target);
+      if (verdict && !verdict.ok) {
+        const escaped = options?.allowOffMaster === true;
+        this.noteDeliveryLineage(missionId, target, verdict, escaped);
+        if (!escaped) {
+          this.reportRejection('mission.complete', 'delivery-off-master', missionId);
+          return null;
+        }
+      }
+    }
     return this.finish(
       this.commit(missionId, [{ type: 'complete' }]),
       undefined,
       'mission.complete',
       missionId
+    );
+  }
+
+  /**
+   * 交付血统判定（mission_1797133068050_9）—— 守门端口优先，缺省问模块级登记处。
+   *
+   * why 守门出错按「放行」处理（fail open，与需求门守门相反）：
+   *   血统守门判的是「交付合没合进 master」，判不出来（git 不可用 / 探针炸了）时
+   *   **误杀的代价是把整条编组任务卡死**（父会话再也关不掉这一单）——
+   *   所以判不了就跳过并留痕（SPEC §1.3「不误杀」）。需求门守门相反是因为它的判定源
+   *   在进程内账本里，判不出就是「门没过」，不该放行。
+   *
+   * @returns 判定结论；没有守门 / 守门出错 ⇒ null（本次不判）。
+   */
+  private evaluateDeliveryLineage(mission: MissionView): MissionLineageVerdict | null {
+    const guard = this.deliveryLineageGuard ?? getMissionDeliveryLineageGuard();
+    if (!guard) return null;
+    try {
+      return guard(mission);
+    } catch (error) {
+      this.notify(
+        'warn',
+        `任务「${mission.title}」的交付血统校验出错，本次跳过：${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+      return null;
+    }
+  }
+
+  /**
+   * 越线清单留痕（mission_1797133068050_9）—— **检查点 + 通知**两处都写全：
+   *   检查点进编组任务履历（MCP 可查，事后能追「当时是谁越线」）；
+   *   通知给人看（关单被拒的原因就写在通知里，MCP 工具层原话带出去）。
+   *
+   * @param escaped true = 带 allow_off_master 强行放行（此时是**审计留痕**，不是拒绝）。
+   */
+  private noteDeliveryLineage(
+    missionId: string,
+    mission: MissionView,
+    verdict: MissionLineageVerdict,
+    escaped: boolean
+  ): void {
+    const summary = verdict.violations.map(describeLineageViolation).join('；');
+    const note = escaped
+      ? `交付血统越线但按 allow_off_master 放行关单（审计留痕）：${summary}`
+      : `交付血统越线，关单被拒：${summary}` +
+        '（先把这些交付合并进 master 再关单；确需强关请显式带 allow_off_master）';
+    this.checkpointMission(missionId, note);
+    this.notify(
+      'warn',
+      `任务「${mission.title}」${escaped ? '带 allow_off_master 强行关单（已留审计痕迹）' : '不能关单'}：${summary}`
     );
   }
 
@@ -536,11 +648,35 @@ class Manager implements MissionManager {
     // 已在待复核：幂等 —— 同一条编组任务下的第二个任务完成时，回报照样落地（不报错、不改相位）。
     // why：并行任务 / 父会话先派返修再复核的顺序下，这条路径是常态而不是异常。
     if (current.phase === 'awaiting_review') return current;
-    return this.finish(
+    const settled = this.finish(
       this.commit(missionId, [{ type: 'settle' }]),
       undefined,
       'mission.settle',
       missionId
+    );
+    if (settled) this.noteDeliveryLineageOnSettle(missionId, settled);
+    return settled;
+  }
+
+  /**
+   * 自动收尾路径的**血统留痕**（mission_1797133068050_9）—— 角色任务 completed 把编组任务
+   * 带到待复核（awaiting_review）那一刻，先看一眼交付在不在 master 血统上；
+   * 越线就**记一条检查点点名**（哪条任务的哪个 commit 不在血统上）。
+   *
+   * why 这里**不挡相位**（只留痕，不拦 settle）：
+   *   本仓的自动路径止于待复核，**关单只认显式关闭**（completeMission）——
+   *   挡住 settle 就等于把编组任务永远卡在 running，父会话连「该复核合并了」的信号都收不到
+   *   （那才是真打死正常流：SPEC §「关键设计约束」明说任务级守卫会打死正常流）。
+   *   所以自动路径的落点是**留痕 + 关单那一刻挡住**：越线的 commit 会被点名，
+   *   关单被守门拒绝（手动路径给结构化错误），父会话合并后重试即通过。
+   */
+  private noteDeliveryLineageOnSettle(missionId: string, mission: MissionView): void {
+    const verdict = this.evaluateDeliveryLineage(mission);
+    if (!verdict || verdict.ok) return;
+    const summary = verdict.violations.map(describeLineageViolation).join('；');
+    this.checkpointMission(
+      missionId,
+      `交付血统检查：${summary}（关单前须先合并进 master；纯报告交付豁免）`
     );
   }
 
@@ -1140,6 +1276,9 @@ function rejectionText(code: MissionRejectionCode, maxMissions: number): string 
       return '拆解被拒：计划不合法或父任务当前状态不允许';
     case 'requirement-gate-not-passed':
       return '需求门未通过：需求澄清或需求对照还没有通过的裁定，不能关单';
+    case 'delivery-off-master':
+      // 具体哪几条越线由 noteDeliveryLineage 单独播报（任务 id ↔ commit），这里只兜底。
+      return '交付血统未过：编组任务里有含代码改动的交付不在 master 血统上，不能关单';
   }
 }
 

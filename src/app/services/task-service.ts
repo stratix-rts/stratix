@@ -206,6 +206,13 @@ import {
 
 import { emitWorldEvent, onWorldEvent } from '../../core/bus';
 import { personaPlanFirst } from '../../core/character/persona';
+import {
+  evaluateMissionDeliveryLineage,
+  setMissionDeliveryLineageGuard,
+  type MissionDeliveryEvidence,
+  type MissionLineageProbe,
+  type MissionLineageProbeResult,
+} from '../../core/mission';
 import { filterInstanceScope } from '../../core/project/entity-scope';
 import type { SessionManager, SessionTitleService } from '../../core/session';
 import {
@@ -1748,6 +1755,15 @@ export interface TaskServiceDeps {
    *   只是少了检查点那一行留痕。
    */
   readonly onMissionInfrastructureFailure?: (record: TaskPersistRecord) => void;
+  /**
+   * 交付血统探针（mission_1797133068050_9；缺省 = 真跑 `git merge-base --is-ancestor`）。
+   *
+   * 用途：编组任务关单前要问「交付落在 master 血统上了吗」——
+   *   探针给定 commit 回答 ancestor / off-master / unknown（判不了 ⇒ 跳过校验，不误杀）。
+   * 缺省实现在**服务侧**跑 git（渲染层没有 child_process ⇒ 恒 unknown ⇒ 跳过校验）。
+   * 单测注入假探针 ⇒ 不必造真仓库。
+   */
+  readonly deliveryLineageProbe?: MissionLineageProbe;
   /** 追加指令的审计口（steer S2，缺省不记）：每受理一条调一次；抛错只记日志。 */
   readonly onTaskSteer?: (entry: TaskSteerAuditEntry) => void;
   /**
@@ -2529,6 +2545,185 @@ async function runNodeDeliveryGate(input: DeliveryGatePipelineInput): Promise<De
   return implementation.runDeliveryGatePipeline(input);
 }
 
+// ============================================================================
+// 交付血统（mission_1797133068050_9）：编组任务关单前问「交付在不在 master 血统上」
+// ============================================================================
+//
+// 事故背景（2026-12-13 实证家族）：P0 webboot 修复那一单被关成 done、周报记「一次通过」，
+//   但交付 commit 从未落在 master 血统 —— 前端坏半天才被发现。关单那一刻没人问血统。
+//
+// 本块（服务侧）只干三件事：
+//   1. **记证据**：角色任务完成时把交付审计里的 commit + 改动清单记进台账（编组任务维度）；
+//   2. **判血统**：探针跑 `git merge-base --is-ancestor <commit> origin/master`（服务侧仓库）；
+//   3. **登记守门**：把判定结果交给 core 的关单守门端口（core 只认结论，不自己跑 git）。
+//
+// 判据本身（豁免规则、越线口径）在 core/mission/lineage.ts —— 纯函数，两边共用一份。
+
+/** 台账上限：记住多少条编组任务的交付证据（内存有界，超出按最旧的淘汰）。 */
+const MAX_DELIVERY_LINEAGE_MISSIONS = 64;
+/** 单条编组任务最多记多少条交付证据（超出按最早记的淘汰）。 */
+const MAX_DELIVERY_LINEAGE_TASKS_PER_MISSION = 64;
+/** 血统探针的 git 超时（毫秒）—— 超时算「判不了」⇒ 跳过校验（不误杀）。 */
+const DELIVERY_LINEAGE_GIT_TIMEOUT_MS = 5_000;
+
+/**
+ * 交付血统证据台账：missionId → (taskId → 证据)。
+ *
+ * why 有界：编组任务与交付会一直产生，台账不许无限长（内存纪律）——
+ *   编组任务数与单组任务数各有上限，超出按最旧的淘汰（Map 的插入序 = 时间序）。
+ *   淘汰掉的证据 = 关单时判不到那一条 ⇒ 那一单**不拦**（宁可漏拦，不误杀）。
+ */
+export class MissionDeliveryLineageLedger {
+  private readonly byMission = new Map<string, Map<string, MissionDeliveryEvidence>>();
+
+  constructor(
+    private readonly maxMissions: number = MAX_DELIVERY_LINEAGE_MISSIONS,
+    private readonly maxTasksPerMission: number = MAX_DELIVERY_LINEAGE_TASKS_PER_MISSION
+  ) {}
+
+  /** 记一条交付证据（同一条任务重复记 = 覆盖，幂等）。 */
+  record(missionId: string, evidence: MissionDeliveryEvidence): void {
+    let tasks = this.byMission.get(missionId);
+    if (!tasks) {
+      tasks = new Map<string, MissionDeliveryEvidence>();
+      this.byMission.set(missionId, tasks);
+      while (this.byMission.size > this.maxMissions) {
+        const oldest = this.byMission.keys().next();
+        if (oldest.done) break;
+        this.byMission.delete(oldest.value);
+      }
+    }
+    tasks.set(evidence.taskId, evidence);
+    while (tasks.size > this.maxTasksPerMission) {
+      const oldest = tasks.keys().next();
+      if (oldest.done) break;
+      tasks.delete(oldest.value);
+    }
+  }
+
+  /** 这条编组任务已记的交付证据（按记入顺序）。 */
+  forMission(missionId: string): readonly MissionDeliveryEvidence[] {
+    const tasks = this.byMission.get(missionId);
+    return tasks ? [...tasks.values()] : [];
+  }
+}
+
+/** git 探针的运行结果（只要状态码：0 = 是祖先 / 1 = 不是祖先 / 其它 = 判不了）。 */
+export interface DeliveryLineageGitResult {
+  readonly status: number | null;
+  readonly stderr: string;
+}
+
+/** 血统探针的可注入口（单测注入假 git，不必造真仓库）。 */
+export interface DeliveryLineageProbeOptions {
+  /** 仓库目录取值口（缺省 = 进程 cwd；渲染层拿不到 ⇒ 判不了）。 */
+  readonly cwd?: () => string | undefined;
+  /** 日志口（缺省静默）。 */
+  readonly logger?: (line: string) => void;
+  /** git 运行口（缺省 = 真跑 git）。 */
+  readonly runGit?: (args: readonly string[], cwd: string) => DeliveryLineageGitResult;
+}
+
+/** spawnSync 的最小形状（动态装载 child_process 时的类型锚点）。 */
+type SpawnSyncLike = (
+  command: string,
+  args: readonly string[],
+  options: {
+    readonly cwd: string;
+    readonly timeout: number;
+    readonly encoding: 'utf8';
+    readonly windowsHide: boolean;
+  }
+) => { readonly status: number | null; readonly stderr?: string; readonly error?: Error };
+
+let cachedSpawnSync: SpawnSyncLike | null = null;
+let spawnSyncLoading = false;
+
+/**
+ * 动态装载 child_process（mission_1797133068050_9）。
+ *
+ * why 动态装载：本文件**进渲染 bundle**（渲染入口 src/app/main/main-entry.ts 引它），
+ *   而渲染进程 nodeIntegration 关闭 ⇒ 静态 import child_process 会把渲染产物炸掉
+ *   （与 chat-service / agent-detector 同一纪律：node 能力不进渲染 bundle）。
+ *   装载不到（渲染层）⇒ 血统探针恒为「判不了」⇒ 守卫跳过校验（不误杀）。
+ */
+async function loadSpawnSync(): Promise<void> {
+  if (cachedSpawnSync || spawnSyncLoading) return;
+  spawnSyncLoading = true;
+  try {
+    const nodeModule = 'child_process';
+    const loaded = (await import(/* @vite-ignore */ nodeModule)) as {
+      readonly spawnSync?: SpawnSyncLike;
+    };
+    cachedSpawnSync = loaded.spawnSync ?? null;
+  } catch {
+    cachedSpawnSync = null;
+  } finally {
+    spawnSyncLoading = false;
+  }
+}
+
+/** 进程 cwd（渲染层没有 ⇒ undefined）。 */
+function processCwd(): string | undefined {
+  return typeof process !== 'undefined' && typeof process.cwd === 'function' ? process.cwd() : undefined;
+}
+
+/** 默认 git 运行口：真跑一次 git（child_process 不可用 ⇒ 判不了）。 */
+function runGitForLineage(args: readonly string[], cwd: string): DeliveryLineageGitResult {
+  const spawnSync = cachedSpawnSync;
+  if (!spawnSync) return { status: null, stderr: 'child_process 不可用（渲染层）' };
+  try {
+    const result = spawnSync('git', [...args], {
+      cwd,
+      timeout: DELIVERY_LINEAGE_GIT_TIMEOUT_MS,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    return { status: result.status ?? null, stderr: result.stderr ?? '' };
+  } catch (error) {
+    return { status: null, stderr: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
+ * 血统探针（服务侧真跑 git）：`git merge-base --is-ancestor <commit> origin/master`。
+ *
+ * 状态码口径（git 自己的约定）：
+ *   0 = 该 commit 已是 origin/master 的祖先（在血统上）；1 = 不是祖先（越线）；
+ *   其它（128 等：origin/master 不存在 / commit 不存在 / git 不可用）⇒ **判不了 ⇒ 跳过**。
+ *
+ * why 正结论要缓存：master 只会往前走 ⇒ 「是祖先」这个结论**单调有效**，缓存它省掉重复的 git 调用；
+ *   反过来「不是祖先」可能随后就变成真的（父会话合并之后），所以**不缓存**（每次重判）。
+ */
+export function createGitDeliveryLineageProbe(
+  options: DeliveryLineageProbeOptions = {}
+): MissionLineageProbe {
+  const logger = options.logger ?? ((): void => {});
+  const runGit = options.runGit ?? runGitForLineage;
+  const ancestors = new Set<string>();
+  return (commit: string): MissionLineageProbeResult => {
+    const key = commit.trim();
+    if (key.length === 0) return 'unknown';
+    if (ancestors.has(key)) return 'ancestor';
+    const cwd = options.cwd?.() ?? processCwd();
+    if (!cwd) {
+      logger('[task-service] 交付血统校验跳过：拿不到仓库目录');
+      return 'unknown';
+    }
+    const result = runGit(['merge-base', '--is-ancestor', key, 'origin/master'], cwd);
+    if (result.status === 0) {
+      ancestors.add(key);
+      return 'ancestor';
+    }
+    if (result.status === 1) return 'off-master';
+    logger(
+      `[task-service] 交付血统校验跳过（commit ${key}）：git merge-base 判不了` +
+        `（${result.stderr.trim() || '未知原因'}）—— origin/master 缺失或 git 不可用，不误杀`
+    );
+    return 'unknown';
+  };
+}
+
 export function createTaskService(deps: TaskServiceDeps): TaskService {
   const logger = deps.logger ?? ((): void => { /* 缺省静默 */ });
   const defaultTimeoutMs = deps.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
@@ -2554,6 +2749,25 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * 每轮派发现问一次 —— 活跃实例可在两次派发之间换（取值点见 dispatch-cwd.ts）。
    */
   const cwdProvider = deps.cwdProvider ?? defaultDispatchCwdProvider;
+  /**
+   * 交付血统台账 + 探针（mission_1797133068050_9）—— 编组任务关单前问血统的**证据源**。
+   * 台账随本服务实例活着（有界，见 MissionDeliveryLineageLedger）；证据在角色任务完成时记入。
+   */
+  const deliveryLineageLedger = new MissionDeliveryLineageLedger();
+  const deliveryLineageProbe =
+    deps.deliveryLineageProbe ??
+    createGitDeliveryLineageProbe({
+      cwd: () => resolveDispatchCwd(cwdProvider, logger),
+      logger,
+    });
+  // 登记守门：core 的关单守门端口缺省时问登记处（见 core/mission/lineage.ts 的登记处说明）。
+  // why 在服务创建时登记：证据与 git 探针住在**服务侧**，而 mission manager 在组合根里构造 ——
+  //   两者不在同一条构造链上（组合根不在本次改动范围内）。
+  setMissionDeliveryLineageGuard((mission) =>
+    evaluateMissionDeliveryLineage(deliveryLineageLedger.forMission(mission.id), deliveryLineageProbe)
+  );
+  // 预热 child_process（渲染层装载不到 ⇒ 探针恒「判不了」⇒ 守卫跳过校验，不误杀）。
+  void loadSpawnSync();
   const manager = deps.taskManager;
   const expWeight = deps.expWeight ?? defaultExpWeight;
   /**
@@ -4315,6 +4529,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       );
       return null;
     }
+    // 交付血统证据（mission_1797133068050_9）：记下这次的 commit + 改动清单 ——
+    //   关单那一刻守门据此判「在不在 master 血统上」（台账按编组任务维度记）。
+    recordDeliveryEvidence(task, review);
     const settled = await settleTaskWorkspace(task, lease, 'completed', output);
     if (review && (
       !settled.settlement || settled.settlement.error || !settled.settlement.artifactDirectory ||
@@ -4333,6 +4550,29 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       return null;
     }
     return settled.output;
+  };
+
+  /**
+   * 记一条交付证据到血统台账（mission_1797133068050_9）。
+   *
+   * why 记在这里（交付复核通过、收尾之前）：这一拍拿得到**交付审计**（commit + 改动清单），
+   *   而这正是关单守门要的证据；等关单时再找就找不到了（审计文件可能已被回收）。
+   * 没有编组任务（普通任务）或没有交付审计 ⇒ 不记（没有可判的对象）。
+   */
+  const recordDeliveryEvidence = (
+    task: CharacterTask,
+    review: TaskWorkspaceDeliveryReview | null
+  ): void => {
+    const missionId = task.missionId;
+    if (!missionId || !review) return;
+    const headCommit = review.audit.headCommit.trim();
+    if (headCommit.length === 0) return;
+    deliveryLineageLedger.record(missionId, {
+      taskId: task.id,
+      headCommit,
+      changedFiles: [...review.audit.changes],
+      allowEmptyDelivery: task.workspace?.delivery?.allowEmptyDelivery === true,
+    });
   };
 
   /**

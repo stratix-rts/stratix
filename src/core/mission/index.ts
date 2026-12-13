@@ -9,6 +9,7 @@
  * world/hud 都**不直接**用这三个模块：HUD 只发 HudCommand，任务真相由 core 持有并广播。
  */
 
+export * from './lineage';
 export * from './machine';
 export * from './manager';
 export * from './queue';
