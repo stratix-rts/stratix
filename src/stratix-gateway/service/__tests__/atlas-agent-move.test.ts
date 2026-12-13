@@ -59,15 +59,13 @@ function project(dir: string, id: string): string {
  * 建夹具：临时目录 + 真库 + 真 boot + 真执行环。
  *
  * ============ 为什么把进程 cwd 钉到临时目录（测试隔离，mission_1797015926361_5）============
- *   「待分配」（角色没有归属实例）的派单，cwd 与项目契约块都来自**进程 cwd**
+ *   「待分配」（角色没有归属实例）的派单根回落**进程 cwd**
  *   （boot.ts 的 `resolveDispatchRoot`：`resolveInstanceRoot(...) ?? nodeProcessCwd()`）。
- *   而项目契约块是从 `<cwd>/.stratix` 读的 —— 于是**共享检出根目录下只要有 `.stratix/`，
- *   这条用例就会拿到真实检出的项目块**，`expect(prompt).not.toContain('<stratix-project>')` 红。
- *   （实测：cwd 含 `.stratix/project.json` + `.stratix/roster` ⇒ 1 红 4 绿；把 `.stratix` 挪走 ⇒ 5/5 绿。）
+ *   项目契约块则只随实例加载：宿主 cwd 即使存在 `.stratix/`，待分配任务也不得注入外来项目契约块；
+ *   归属实例后，cwd 与项目契约块仍必须来自同一目标实例。
  *
- *   ⇒ 处置：夹具**自己** chdir 到自己的临时目录（该目录下没有 `.stratix` ⇒ 没有项目块），
- *     断言一条都不放宽（`not.toContain('<stratix-project>')` 原样保留；`toBe(process.cwd())`
- *     跟着 chdir 一起走 —— 两边都指临时目录，等式照样成立且更有意义）。
+ *   ⇒ 处置：夹具**自己** chdir 到自己的临时目录，让待分配任务的 cwd 断言不依赖共享检出路径；
+ *     目标用例还会在该 cwd 写入外来 `.stratix/project.json`，直接守卫项目契约块不随派单根回落注入。
  *   ⇒ 收尾必须**还原 cwd**：jest 会复用 worker 进程跑下一个测试文件，cwd 泄漏会把
  *     依赖「cwd == 仓根」的文件（如 project-context-loader.test.ts 扫 `src/core`）带偏。
  */
@@ -347,6 +345,14 @@ describe('Atlas Agent 归属移动（真实 service 接线）', () => {
       expect((await moves.move({ unitId: UNIT_ID, targetInstanceId: null }))).toMatchObject({
         ok: true, sourceInstanceId: 'wsp_beta', targetInstanceId: null,
       });
+      const hostContractDir = path.join(h.dir, '.stratix');
+      fs.mkdirSync(hostContractDir);
+      fs.writeFileSync(path.join(hostContractDir, 'project.json'), JSON.stringify({
+        id: 'spx_foreign_host',
+        name: '宿主检出外来项目',
+        description: '待分配任务不得注入这个项目契约块',
+        formatVersion: 1,
+      }));
       const unassigned = h.booted.service.task.assignTask({ characterId: CHARACTER_ID, prompt: '待分配期间的任务' });
       expect(unassigned?.instanceId).toBeUndefined();
       await waitFor(() => calls.length === 2, '待分配任务派发');
@@ -354,8 +360,7 @@ describe('Atlas Agent 归属移动（真实 service 接线）', () => {
         () => h.booted.service.store.getState().tasks?.find((task) => task.id === unassigned?.id)?.status === 'completed',
         '待分配任务收尾',
       );
-      // 待分配 ⇒ cwd = 进程 cwd（夹具已 chdir 到本夹具的临时目录）；断言不放宽，
-      // 两边指的是同一个绝对路径（临时目录），且该目录下没有 `.stratix` ⇒ 没有项目块。
+      // 待分配 ⇒ 派单根仍回落进程 cwd；但项目契约块只随实例，宿主 cwd 的外来 `.stratix` 不得注入。
       expect(calls[1]?.options?.cwd).toBe(process.cwd());
       expect(calls[1]?.prompt).not.toContain('<stratix-project>');
       expect((await moves.move({ unitId: UNIT_ID, targetInstanceId: 'wsp_beta' }))).toMatchObject({
