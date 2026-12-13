@@ -297,6 +297,36 @@ describe('stratix_task_assign / stratix_task_status', () => {
     });
   });
 
+  it('G1 合同只展开结尾 dir/**，其它通配形态点名拒收', async () => {
+    const host = makeHost();
+    const data = await callAssign(host, {
+      character: 'ch_kimi', prompt: '展开目录 glob', workspace: {},
+      allowedPaths: ['packages/task-engine/tests/**'],
+      forbiddenPaths: ['packages/task-engine/tests/fixtures/**'],
+      verificationCommands: ['npm test'],
+    });
+    expect(data.workspace).toMatchObject({
+      allowed_paths: ['packages/task-engine/tests'],
+      forbidden_paths: ['packages/task-engine/tests/fixtures'],
+    });
+    expect(store.getState().tasks?.[0]?.workspace?.delivery).toMatchObject({
+      allowedPaths: ['packages/task-engine/tests'],
+      forbiddenPaths: ['packages/task-engine/tests/fixtures'],
+    });
+
+    await expect(taskAssignTool.handler({
+      character: 'ch_kimi', prompt: '拒收跨段 glob', workspace: {},
+      allowedPaths: ['src/app/*.ts'], forbiddenPaths: [], verificationCommands: ['npm test'],
+    }, host)).rejects.toMatchObject({
+      code: 'invalid_arguments',
+      message: expect.stringContaining('src/app/*.ts'),
+      hint: expect.stringContaining('dir/**'),
+    });
+    expect(store.getState().tasks).toHaveLength(1);
+    expect(taskAssignTool.description).toContain('dir/**');
+    expect(taskAssignTool.inputSchema.properties?.allowedPaths?.description).toContain('dir/**');
+  });
+
   it('派单落进 core 状态，回执含标识 + 角色 + 状态 + 查法', async () => {
     const host = makeHost();
     const data = await callAssign(host, { character: 'ch_kimi', prompt: '  补一条单测  ' });

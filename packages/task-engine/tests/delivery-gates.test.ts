@@ -18,6 +18,44 @@ describe('G1 delivery contract', () => {
     });
   });
 
+  it('expands trailing directory globs and keeps prefix matching semantics', () => {
+    const contract = normalizeTaskDeliveryContract({
+      allowedPaths: [' packages/task-engine/tests/**/ '],
+      forbiddenPaths: ['packages/task-engine/tests/fixtures/**'],
+      verificationCommands: ['npm test'],
+    });
+    expect(contract).toEqual({
+      allowedPaths: ['packages/task-engine/tests'],
+      forbiddenPaths: ['packages/task-engine/tests/fixtures'],
+      verificationCommands: ['npm test'],
+    });
+    expect(auditTaskWriteScope([
+      'packages/task-engine/tests/delivery-gates.test.ts',
+      'packages/task-engine/tests/nested/case.test.ts',
+    ], contract)).toMatchObject({ status: 'passed', violations: [] });
+    expect(auditTaskWriteScope([
+      'packages/task-engine/tests/fixtures/case.ts',
+      'packages/task-engine/src/delivery-gates.ts',
+    ], contract)).toMatchObject({
+      status: 'failed',
+      violations: [
+        'packages/task-engine/src/delivery-gates.ts',
+        'packages/task-engine/tests/fixtures/case.ts',
+      ],
+    });
+  });
+
+  it.each(['dir/*.ts', 'dir/?', 'dir/**/tests', 'dir/**.ts', '**', 'dir/**/**'])(
+    'rejects unsupported glob path %s and names the offending entry',
+    (candidate) => {
+      const normalize = () => normalizeTaskDeliveryContract({
+        allowedPaths: ['src', candidate], forbiddenPaths: [], verificationCommands: ['npm test'],
+      });
+      expect(normalize).toThrow(candidate);
+      expect(normalize).toThrow('纯前缀');
+    },
+  );
+
   it('defaults empty delivery to rejected and preserves explicit true', () => {
     const legacy = normalizeTaskDeliveryContract({
       allowedPaths: ['src'], forbiddenPaths: [], verificationCommands: ['npm test'],
