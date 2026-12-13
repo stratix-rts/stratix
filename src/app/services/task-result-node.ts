@@ -366,6 +366,7 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       driver: task.driver ?? null,
       status: task.status,
       failureCode: taskFailureCode(task),
+      reason: task.status === 'failed' ? task.output.split('\n', 1)[0] : null,
       changedFileCount: changes.files.length + changes.untracked.length,
       allowEmptyDelivery: task.workspace?.delivery?.allowEmptyDelivery ?? entry?.delivery?.allowEmptyDelivery ?? false,
       timing: taskResultTiming(task),

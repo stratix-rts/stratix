@@ -73,7 +73,7 @@ describe('character_tasks 孤儿 running 启动对账', () => {
       expect.objectContaining({
         id: 'task-running',
         status: 'failed',
-        output: ORPHAN_TASK_INTERRUPT_REASON,
+        output: expect.stringContaining(ORPHAN_TASK_INTERRUPT_REASON),
         startedAt: 1_700_000_000_100,
         endedAt: NOW,
       }),
@@ -171,7 +171,7 @@ describe('character_tasks 孤儿 running 启动对账', () => {
     expect(synced.map((record) => record.id)).toEqual(['task-running']);
     expect(synced[0]).toMatchObject({
       status: 'failed',
-      output: ORPHAN_TASK_INTERRUPT_REASON,
+      output: expect.stringContaining(ORPHAN_TASK_INTERRUPT_REASON),
       endedAt: NOW,
     });
   });

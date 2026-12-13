@@ -1,9 +1,9 @@
 /**
- * 开机对账落账带 restart_interrupted 标记（task_1797093090600_11 · S1）。
+ * 开机对账落账带 reconciled_after_restart 标记（task_1797093090600_11 · S1）。
  *
  * 覆盖五条：
- *   1. 对账把 running 行落 failed ⇒ 失败分类码 = restart_interrupted（**分类码，不是相位词**）；
- *   2. 现场保存把 notice 追加在末尾 ⇒ 头部前缀仍在 ⇒ 分类码仍是 restart_interrupted；
+ *   1. 对账把 running 行落 failed ⇒ 失败分类码 = reconciled_after_restart（**分类码，不是相位词**）；
+ *   2. 现场保存把 notice 追加在末尾 ⇒ 头部前缀仍在 ⇒ 分类码仍是 reconciled_after_restart；
  *   3. 幂等复跑不改写终态（output / endedAt 都不动）；
  *   4. 人工停止的「已中断：」⇒ 仍是 aborted（防回归钉子）；
  *   5. 中断时刻（endedAt）非空且早于对账完成时刻，且结果信封把 failureCode 与 endedAt 一起带出。
@@ -48,7 +48,7 @@ function task(patch: Partial<PersistedTaskRecord> = {}): PersistedTaskRecord {
   };
 }
 
-describe('开机对账落账带 restart_interrupted 标记（S1）', () => {
+describe('开机对账落账带 reconciled_after_restart 标记（S1）', () => {
   let root: string;
   let db: Database;
 
@@ -64,7 +64,7 @@ describe('开机对账落账带 restart_interrupted 标记（S1）', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  test('对账把 running 行落 failed：分类码 = restart_interrupted，中断时刻非空且早于对账完成时刻', async () => {
+  test('对账把 running 行落 failed：分类码 = reconciled_after_restart，中断时刻非空且早于对账完成时刻', async () => {
     upsertTask(db, task());
 
     const result = await reconcileOrphanedTasks(db, { now: () => RECONCILED_AT });
@@ -73,18 +73,18 @@ describe('开机对账落账带 restart_interrupted 标记（S1）', () => {
     const record = loadRecentTasks(db, 'ch-1')[0];
     // 相位词没变：仍是既有 failed（不新增状态词）。
     expect(record?.status).toBe('failed');
-    expect(record?.output).toBe(ORPHAN_TASK_INTERRUPT_REASON);
-    expect(record?.output.startsWith('重启中断：')).toBe(true);
+    expect(record?.output).toContain(ORPHAN_TASK_INTERRUPT_REASON);
+    expect(record?.output.startsWith('重启对账判死：')).toBe(true);
     // 失败分类码（不是相位）：下游据此把「重启中断」与「其它失败」分流。
     expect(taskFailureCode({ status: 'failed', output: record?.output ?? '' }))
-      .toBe('restart_interrupted');
+      .toBe('reconciled_after_restart');
     // 中断时刻：非空，且早于对账完成时刻。
     expect(record?.endedAt).toBe(RECONCILED_AT);
     expect(record?.endedAt).not.toBeNull();
     expect(record!.endedAt!).toBeLessThan(Date.now());
   });
 
-  test('现场保存把 notice 追加在末尾：前缀仍在头部 ⇒ 分类码仍是 restart_interrupted', async () => {
+  test('现场保存把 notice 追加在末尾：前缀仍在头部 ⇒ 分类码仍是 reconciled_after_restart', async () => {
     upsertTask(db, task());
     const cwd = path.join(root, 'repo');
     fs.mkdirSync(cwd);
@@ -101,11 +101,11 @@ describe('开机对账落账带 restart_interrupted 标记（S1）', () => {
     expect(rescue).toHaveBeenCalledTimes(1);
     const record = loadRecentTasks(db, 'ch-1')[0];
     // 追加在尾部（既有 appendTaskArtifactNotice 口径：原失败文本一个字不改）。
-    expect(record?.output.startsWith('重启中断：')).toBe(true);
+    expect(record?.output.startsWith('重启对账判死：')).toBe(true);
     expect(record?.output).toContain(`工作区 ${cwd} 有 2 处未提交改动`);
     // 头部前缀没被破坏 ⇒ 分类码不变。
     expect(taskFailureCode({ status: 'failed', output: record?.output ?? '' }))
-      .toBe('restart_interrupted');
+      .toBe('reconciled_after_restart');
     expect(record?.endedAt).toBe(RECONCILED_AT);
   });
 
@@ -155,7 +155,7 @@ describe('开机对账落账带 restart_interrupted 标记（S1）', () => {
     expect(envelope).toMatchObject({
       taskId: 'task-running',
       status: 'failed',
-      failureCode: 'restart_interrupted',
+      failureCode: 'reconciled_after_restart',
       endedAt: RECONCILED_AT,
     });
     // 信封里的 endedAt 非空且早于对账完成时刻。

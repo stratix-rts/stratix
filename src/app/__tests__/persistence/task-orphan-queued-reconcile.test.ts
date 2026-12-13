@@ -92,7 +92,7 @@ describe('character_tasks 孤儿 queued 启动对账（task_255）', () => {
     expect(row?.status).toBe('failed');
     expect(row?.output).toContain('角色已不存在');
     expect(row?.output).toBe(
-      `${ORPHAN_QUEUED_NO_CHARACTER_REASON}（角色 char_task_198_live）`
+      `${ORPHAN_QUEUED_NO_CHARACTER_REASON}；对账时刻=${new Date(NOW).toISOString()}（角色 char_task_198_live）`
     );
     expect(row?.endedAt).toBe(NOW);
     // 未派发 ⇒ 没有开工时间，不伪造。
@@ -127,7 +127,7 @@ describe('character_tasks 孤儿 queued 启动对账（task_255）', () => {
     expect(row?.status).toBe('failed');
     expect(row?.output).toContain('所属副本已不存在');
     expect(row?.output).toBe(
-      `${ORPHAN_QUEUED_NO_INSTANCE_REASON}（副本 wsp_live_b）`
+      `${ORPHAN_QUEUED_NO_INSTANCE_REASON}；对账时刻=${new Date(NOW).toISOString()}（副本 wsp_live_b）`
     );
     expect(row?.endedAt).toBe(NOW);
     expect(row?.instanceId).toBe('wsp_live_b');

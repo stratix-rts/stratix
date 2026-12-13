@@ -179,7 +179,7 @@ describe('开机对账 S2：证据齐全转 queued 同 session 待续', () => {
     expect(result).toMatchObject({ reconciled: 1, taskIds: ['task-running'], requeued: 0 });
     expect(loadTaskById(db, 'task-running')).toMatchObject({
       status: 'failed',
-      output: ORPHAN_TASK_INTERRUPT_REASON,
+      output: expect.stringContaining(ORPHAN_TASK_INTERRUPT_REASON),
       endedAt: NOW,
     });
     expect(lines).toContain('[orphan-reconcile] 交接未装配，1 条退化为 failed（task-running）');
@@ -228,7 +228,7 @@ describe('开机对账 S2：证据齐全转 queued 同 session 待续', () => {
     expect(lines).toContain('[orphan-reconcile] 转待续 2 条（task-a, task-b）');
   });
 
-  test('缺 session ⇒ failed + restart_interrupted 前缀 + 人话缺口', async () => {
+  test('缺 session ⇒ failed + reconciled_after_restart 前缀 + 人话缺口', async () => {
     upsertTask(db, task({ sessionId: null }));
 
     const result = await reconcileOrphanedTasks(db, { now: () => NOW });
@@ -236,7 +236,7 @@ describe('开机对账 S2：证据齐全转 queued 同 session 待续', () => {
     expect(result).toMatchObject({ reconciled: 1, taskIds: ['task-running'], requeued: 0 });
     const record = loadTaskById(db, 'task-running');
     expect(record?.status).toBe('failed');
-    expect(record?.output).toBe(ORPHAN_TASK_INTERRUPT_REASON);
+    expect(record?.output).toContain(ORPHAN_TASK_INTERRUPT_REASON);
     expect(meta()[RESTART_EVIDENCE_GAP_TASK_META_KEY]).toEqual({
       interruptedAt: NOW,
       missingEvidence: ['session 缺'],
