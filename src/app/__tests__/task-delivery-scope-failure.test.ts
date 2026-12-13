@@ -233,3 +233,53 @@ test('干净且合规的树行为与信封形状不变：不补失败专用字�
   expect(envelope?.g2?.verification).toEqual(review!.audit.verification);
   expect(envelope?.postMortem).toBeNull();
 });
+
+/**
+ * 偶发红自动复跑（mission_1796730330096_11 · P2）：合同命令首跑红 ⇒ 同环境自动复跑一次；
+ * 复跑绿 ⇒ 任务照常 completed，但两次运行证据都留在交付审计里（父会话可查）。
+ */
+function flakyVerificationCommand(counterPath: string): string {
+  const counter = JSON.stringify(counterPath);
+  const code = [
+    "const fs=require('fs');",
+    `fs.appendFileSync(${counter},'x');`,
+    `const n=fs.readFileSync(${counter},'utf8').length;`,
+    'process.exit(n>1?0:1);',
+  ].join('');
+  return `node -e ${JSON.stringify(code)}`;
+}
+
+interface RerunRecord {
+  readonly exitCode?: number;
+  readonly rerun?: { readonly exitCode?: number };
+}
+
+test('合同命令偶发红：自动复跑一次；复跑绿 ⇒ 任务 completed，两次运行证据都进审计', async () => {
+  const counterDir = await temp('stratix-flaky-counter-');
+  const counterPath = path.join(counterDir, 'counter');
+  const fixture = await makeFixture('task_scope_flaky_rerun', [flakyVerificationCommand(counterPath)]);
+  await writeFile(path.join(fixture.lease.cwd, 'allowed.txt'), 'allowed change\n', 'utf8');
+  git(fixture.lease.cwd, 'add', '-A');
+  git(fixture.lease.cwd, 'commit', '-m', 'compliant delivery');
+
+  const review = await fixture.lease.reviewDelivery();
+  expect(review?.status).toBe('passed');
+  expect(review?.failureCode).toBeNull();
+
+  // 复跑最多一次：命令总共跑了 2 次。
+  expect((await readFile(counterPath, 'utf8')).length).toBe(2);
+
+  const contractRecords = contractVerification(review!.audit.verification) as readonly RerunRecord[];
+  expect(contractRecords).toHaveLength(1);
+  // 首跑红（证据留着），判定取第二次（绿）。
+  expect(contractRecords[0]?.exitCode).toBe(1);
+  expect(contractRecords[0]?.rerun?.exitCode).toBe(0);
+
+  await fixture.lease.settle({ outcome: 'completed', sessionLog: '{"type":"completed"}\n' });
+  const envelope = await readEnvelope(fixture, 'completed');
+  expect(envelope?.status).toBe('completed');
+  // 两次运行证据都随审计进信封。
+  const envelopeRecords = contractVerification(envelope?.g2?.verification ?? []) as readonly RerunRecord[];
+  expect(envelopeRecords[0]?.exitCode).toBe(1);
+  expect(envelopeRecords[0]?.rerun?.exitCode).toBe(0);
+});
