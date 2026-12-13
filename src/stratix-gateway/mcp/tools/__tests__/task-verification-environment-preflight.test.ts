@@ -110,6 +110,7 @@ describe('派单前验收命令环境预检', () => {
     expect(error.details).toEqual({
       reason: 'verification_environment_unavailable',
       commandIndex: 2,
+      segmentIndex: 1,
       missing,
     });
     expectZeroSideEffects();
@@ -126,9 +127,108 @@ describe('派单前验收命令环境预检', () => {
     expect(error.details).toEqual({
       reason: 'verification_environment_unavailable',
       commandIndex: 1,
+      segmentIndex: 1,
       missing,
     });
     expectZeroSideEffects();
+  });
+
+  it('事故三段链：中间段 Python -m 模块缺失，点名段序号且零副作用', async () => {
+    const missing = '__stratix_missing_pytest_1797136462659__';
+    const command = `python3 -m json.tool --help && python3 -m ${missing} -q && node -e "process.exit(0)"`;
+    const error = await rejection({ verificationCommands: [command] });
+
+    expect(error.code).toBe('invalid_arguments');
+    expect(error.message).toContain('第 1 条验收命令第 2 段环境不可行');
+    expect(error.message).toContain('-m 模块');
+    expect(error.message).toContain(missing);
+    expect(error.details).toEqual({
+      reason: 'verification_environment_unavailable',
+      commandIndex: 1,
+      segmentIndex: 2,
+      missing,
+    });
+    expect(execFileMock.mock.calls.map((call) => (call[1] as string[]).at(-1))).toEqual(['json.tool', missing]);
+    expectZeroSideEffects();
+  });
+
+  it('复合命令后续段首词缺失：逐段 PATH 检查并点名第三段', async () => {
+    const missing = '__stratix_missing_node_1797136462659__';
+    const command = `node -e "process.exit(0)"; node -e "process.exit(0)" || ${missing} --version`;
+    const error = await rejection({ verificationCommands: [command] });
+
+    expect(error.code).toBe('invalid_arguments');
+    expect(error.message).toContain('第 1 条验收命令第 3 段环境不可行');
+    expect(error.details).toEqual({
+      reason: 'verification_environment_unavailable',
+      commandIndex: 1,
+      segmentIndex: 3,
+      missing,
+    });
+    expectZeroSideEffects();
+  });
+
+  it('单双引号内的 && 不切段，引号外的 && 正常切段', async () => {
+    const warning = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const command = 'node -e "console.log(\'&&\')" && node -e \'console.log("&&")\'';
+    const result = await assign({ verificationCommands: [command] });
+
+    expect((result.structuredContent as { ok: boolean }).ok).toBe(true);
+    expect(warning).not.toHaveBeenCalled();
+    expect(execFileMock).not.toHaveBeenCalled();
+    expect(store.getState().tasks ?? []).toHaveLength(1);
+  });
+
+  it('转义后的 && 不切段，未支持字面操作符按单段 skipped 放行', async () => {
+    const warning = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const command = 'node -e "process.exit(0)" \\&\\&';
+    const result = await assign({ verificationCommands: [command] });
+
+    expect((result.structuredContent as { ok: boolean }).ok).toBe(true);
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('第 1 条验收命令环境预检 skipped：unsupported_shell_form'));
+    expect(execFileMock).not.toHaveBeenCalled();
+    expect(store.getState().tasks ?? []).toHaveLength(1);
+  });
+
+  it('&&、;、|| 各段可行：原命令进入回执，模块逐段探测', async () => {
+    const command = 'python3 -m json.tool --help && node -e "process.exit(0)"; python3 -m json.tool --help || node -e "process.exit(0)"';
+    const result = await assign({ verificationCommands: [command] });
+    const envelope = result.structuredContent as {
+      ok: boolean;
+      data: Record<string, unknown> & { workspace: Record<string, unknown> };
+    };
+
+    expect(envelope.ok).toBe(true);
+    expect(envelope.data).not.toHaveProperty('environmentPreflight');
+    expect(envelope.data.workspace.verification_commands).toEqual([command]);
+    expect(execFileMock.mock.calls.map((call) => (call[1] as string[]).at(-1))).toEqual(['json.tool', 'json.tool']);
+    expect(store.getState().tasks ?? []).toHaveLength(1);
+  });
+
+  it('空段与连续操作符：逐段记 skipped，不崩溃也不误拒', async () => {
+    const warning = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const command = 'node -e "process.exit(0)" && && || ;';
+    const result = await assign({ verificationCommands: [command] });
+
+    expect((result.structuredContent as { ok: boolean }).ok).toBe(true);
+    expect(warning).toHaveBeenCalledTimes(4);
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('第 2 段环境预检 skipped：unsupported_shell_form'));
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('第 5 段环境预检 skipped：unsupported_shell_form'));
+    expect(execFileMock).not.toHaveBeenCalled();
+    expect(store.getState().tasks ?? []).toHaveLength(1);
+  });
+
+  it('未闭合引号：该段解析失败记 skipped，不把后续文本误报成缺失首词', async () => {
+    const warning = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const command = 'node -e "process.exit(0)" && __stratix_missing_unclosed_quote__ \'unterminated';
+    const result = await assign({ verificationCommands: [command] });
+
+    expect((result.structuredContent as { ok: boolean }).ok).toBe(true);
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('第 2 段环境预检 skipped：unsupported_shell_form'));
+    expect(execFileMock).not.toHaveBeenCalled();
+    expect(store.getState().tasks ?? []).toHaveLength(1);
   });
 
   it('环境可行：受理回执与派单命令保持原形状', async () => {
