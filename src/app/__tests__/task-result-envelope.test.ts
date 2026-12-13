@@ -83,6 +83,7 @@ test('结果信封与真实 SQLite/worktree/现场逐项一致，wip/diff/log �
 
   expect(result).toMatchObject({
     taskId: 'task_real', characterId: 'ch_1', instanceId: 'wsp_a', status: 'completed', failureCode: null,
+    changedFileCount: 2, allowEmptyDelivery: false,
     workspace: {
       path: lease.cwd, branch: lease.branch, baseCommit,
       headCommit: settlement.headCommit, wipCommit: settlement.headCommit,
@@ -278,6 +279,59 @@ test('referenceFiles 写入交付审计，结果信封单条与批量逐字段�
   expect(listed).toMatchObject({ referenceFiles, g2: { referenceFiles } });
   expect({ ...listed, goalPrompt: single?.goalPrompt }).toEqual(single);
   db.close();
+});
+
+test('零改动失败与显式空交付完成都投影 changedFileCount=0 和合同开关', async () => {
+  const fixtures = [{
+    taskId: 'task_empty_failed', status: 'failed', allowEmptyDelivery: false,
+    output: '零改动交付：相对基线没有非空合并 diff', failureCode: 'zero_change',
+  }, {
+    taskId: 'task_empty_completed', status: 'completed', allowEmptyDelivery: true,
+    output: '只读调研完成', failureCode: null,
+  }] as const;
+
+  for (const fixture of fixtures) {
+    const repo = await temp(`stratix-result-${fixture.taskId}-repo-`);
+    const dataDir = await temp(`stratix-result-${fixture.taskId}-data-`);
+    git(repo, 'init');
+    git(repo, 'config', 'user.email', 'empty@example.invalid');
+    git(repo, 'config', 'user.name', 'Empty Result Test');
+    await writeFile(path.join(repo, 'tracked.txt'), 'base\n', 'utf8');
+    git(repo, 'add', 'tracked.txt');
+    git(repo, 'commit', '-m', 'base');
+    const lifecycle = createNodeTaskWorkspaceLifecycle({
+      dataDir, rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+    });
+    const workspace = {
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'], forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+        allowEmptyDelivery: fixture.allowEmptyDelivery,
+      },
+    };
+    const lease = await lifecycle.prepare({ taskId: fixture.taskId, sourceCwd: repo, workspace });
+    const review = await lease.reviewDelivery();
+    expect(review?.audit.changes).toEqual([]);
+    await lease.settle({ outcome: fixture.status, sessionLog: '{"type":"done"}\n' });
+
+    const db = new Database(path.join(dataDir, 'tasks.sqlite'));
+    await db.initialize();
+    ensureCharacterTasksTable(db);
+    upsertTask(db, task({
+      id: fixture.taskId, status: fixture.status, output: fixture.output, endedAt: 2,
+    }));
+    const service = createNodeTaskResultService({ db, dataDir, store: createStore() });
+    const result = await service.get(fixture.taskId);
+    expect(result).toMatchObject({
+      status: fixture.status,
+      failureCode: fixture.failureCode,
+      changedFileCount: 0,
+      allowEmptyDelivery: fixture.allowEmptyDelivery,
+      changes: { files: [], untracked: [] },
+    });
+    db.close();
+  }
 });
 
 test('G2 失败优先选择不变：顶层计数只取所选 record 自己的日志，最后一条成功日志不串数', async () => {

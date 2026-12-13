@@ -81,7 +81,14 @@ export function normalizeTaskDeliveryContract(contract: TaskDeliveryContract): T
   if (verificationCommands.some((command) => command.length === 0)) {
     throw new Error('verificationCommands 不能包含空命令');
   }
-  return { allowedPaths, forbiddenPaths, verificationCommands };
+  return {
+    allowedPaths,
+    forbiddenPaths,
+    verificationCommands,
+    ...(contract.allowEmptyDelivery !== undefined
+      ? { allowEmptyDelivery: contract.allowEmptyDelivery }
+      : {}),
+  };
 }
 
 export interface TaskAllowedPathsSupplement {

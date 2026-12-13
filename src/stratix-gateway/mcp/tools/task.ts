@@ -340,6 +340,7 @@ function requiredDelivery(args: Readonly<Record<string, unknown>>) {
   const allowedPaths = optionalStringArray(args, 'allowedPaths');
   const forbiddenPaths = optionalStringArray(args, 'forbiddenPaths') ?? [];
   const verificationCommands = optionalStringArray(args, 'verificationCommands');
+  const allowEmptyDelivery = optionalBoolean(args, 'allowEmptyDelivery', false);
   if (!allowedPaths || allowedPaths.length === 0) {
     throw new McpToolError('invalid_arguments', 'allowedPaths 必须是非空 repo-relative 路径数组', {
       hint: '声明允许写入的精确文件或目录前缀，例如 allowedPaths:["src/app", "scripts/tool.py"]',
@@ -352,7 +353,12 @@ function requiredDelivery(args: Readonly<Record<string, unknown>>) {
   }
   let delivery: ReturnType<typeof normalizeTaskDeliveryContract>;
   try {
-    delivery = normalizeTaskDeliveryContract({ allowedPaths, forbiddenPaths, verificationCommands });
+    delivery = normalizeTaskDeliveryContract({
+      allowedPaths,
+      forbiddenPaths,
+      verificationCommands,
+      ...(args.allowEmptyDelivery !== undefined ? { allowEmptyDelivery } : {}),
+    });
   } catch (error) {
     throw new McpToolError('invalid_arguments', error instanceof Error ? error.message : String(error), {
       hint: '路径只接受非空 repo-relative POSIX 文件/目录前缀；禁止绝对路径、..、反斜杠和 .git',
@@ -879,6 +885,11 @@ export const taskAssignTool: ToolSpec = {
         type: 'array',
         items: { type: 'string', minLength: 1 },
         description: 'worker done 后在任务 worktree 内逐条真实执行的交付验证命令；全部 exit 0 才可 completed。派单前默认静态拒绝引用仓库 ignore 路径的 ESLint 命令。',
+      },
+      allowEmptyDelivery: {
+        type: 'boolean',
+        default: false,
+        description: '是否允许零改动交付。缺省 false：相对基线没有非空合并 diff 时任务 failed(zero_change)；只读调研/验收任务应显式传 true，零改动才可 completed。',
       },
       baselinePreflight: {
         type: 'boolean',

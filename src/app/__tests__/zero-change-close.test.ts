@@ -150,6 +150,7 @@ function makeHarness(options: HarnessOptions) {
 function assignWorkspaceTask(
   manager: ReturnType<typeof createTaskManager>,
   missionId?: string,
+  allowEmptyDelivery?: boolean,
 ) {
   const task = manager.assignTask({
     characterId: CHARACTER.id,
@@ -162,6 +163,7 @@ function assignWorkspaceTask(
         allowedPaths: ['reports'],
         forbiddenPaths: [],
         verificationCommands: ['npm test'],
+        ...(allowEmptyDelivery !== undefined ? { allowEmptyDelivery } : {}),
       },
     },
   });
@@ -184,7 +186,7 @@ describe('挂单任务的零改动 completed 不得触发编组收尾', () => {
       const stored = h.store.getState().tasks?.find((item) => item.id === task.id);
       expect(stored?.status).toBe('failed');
       expect(stored?.output).toContain('零改动交付：相对基线没有非空合并 diff');
-      expect(stored?.output).toContain('reports/');
+      expect(stored?.output).toContain('零交付一律失败');
       expect(stored?.output).toContain('重派');
       expect(taskFailureCode({ status: 'failed', output: stored?.output ?? '' })).toBe('zero_change');
       expect(h.store.getState().missions[0]?.phase).toBe('running');
@@ -213,15 +215,36 @@ describe('挂单任务的零改动 completed 不得触发编组收尾', () => {
     }
   });
 
-  it('不挂单且零改动 ⇒ 照旧 completed，不进入编组 hold 分支', async () => {
+  it('不挂单且未声明空交付开关，零改动 ⇒ failed/zero_change，不进入编组 hold 分支', async () => {
     const h = makeHarness({ headCommit: BASE_COMMIT, changes: [] });
     try {
       const task = assignWorkspaceTask(h.manager);
       await flush();
 
-      expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('completed');
+      const stored = h.store.getState().tasks?.find((item) => item.id === task.id);
+      expect(stored?.status).toBe('failed');
+      expect(stored?.output).toContain('零交付一律失败');
+      expect(taskFailureCode({ status: 'failed', output: stored?.output ?? '' })).toBe('zero_change');
       expect(h.store.getState().missions[0]?.phase).toBe('running');
       expect(h.missionReports).toHaveLength(0);
+      expect(h.heldReports).toHaveLength(0);
+      expect(h.workspaceSettlements.map((input) => input.outcome)).toEqual(['failed']);
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('只读任务显式 allowEmptyDelivery=true，挂单零改动 ⇒ completed，编组照常待复核', async () => {
+    const h = makeHarness({ headCommit: BASE_COMMIT, changes: [] });
+    try {
+      const task = assignWorkspaceTask(h.manager, MISSION_ID, true);
+      await flush();
+
+      const stored = h.store.getState().tasks?.find((item) => item.id === task.id);
+      expect(stored?.status).toBe('completed');
+      expect(stored?.workspace?.delivery?.allowEmptyDelivery).toBe(true);
+      expect(h.store.getState().missions[0]?.phase).toBe('awaiting_review');
+      expect(h.missionReports.map((record) => record.status)).toEqual(['completed']);
       expect(h.heldReports).toHaveLength(0);
       expect(h.workspaceSettlements.map((input) => input.outcome)).toEqual(['completed']);
     } finally {

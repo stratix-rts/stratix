@@ -77,6 +77,7 @@ function fromCore(task: CharacterTask): TaskResultRecord {
     ...(task.maxOutputEvents !== undefined ? { maxOutputEvents: task.maxOutputEvents } : {}),
     ...(task.idempotencyKey !== undefined ? { idempotencyKey: task.idempotencyKey } : {}),
     ...(task.driver !== undefined ? { driver: task.driver } : {}),
+    ...(task.workspace !== undefined ? { workspace: task.workspace } : {}),
     ...(task.referenceFiles !== undefined ? { referenceFiles: task.referenceFiles } : {}),
   };
 }
@@ -357,6 +358,7 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       ? await existingPath(related.joint.stage.integrationReport.reportMarkdownPath)
       : null;
     const referenceFiles = task.referenceFiles ?? deliveryAudit?.referenceFiles ?? entry?.referenceFiles ?? [];
+    const changes = evaluationAttempt?.diff?.changes ?? workspace.changes;
     return {
       taskId: task.id,
       characterId: task.characterId,
@@ -364,6 +366,8 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       driver: task.driver ?? null,
       status: task.status,
       failureCode: taskFailureCode(task),
+      changedFileCount: changes.files.length + changes.untracked.length,
+      allowEmptyDelivery: task.workspace?.delivery?.allowEmptyDelivery ?? entry?.delivery?.allowEmptyDelivery ?? false,
       referenceFiles,
       workspace: entry ? {
         path: entry.directory,
@@ -378,7 +382,7 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
         headCommit: evaluationAttempt?.diff?.headCommit ?? null,
         wipCommit: null,
       } : null,
-      changes: evaluationAttempt?.diff?.changes ?? workspace.changes,
+      changes,
       ...(entry?.outOfScopeFiles !== undefined ? { outOfScopeFiles: entry.outOfScopeFiles } : {}),
       verification,
       writeScope: deliveryAudit ? {
