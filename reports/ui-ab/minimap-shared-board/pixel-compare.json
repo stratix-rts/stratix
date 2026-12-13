@@ -1,0 +1,56 @@
+{
+  "wide-1440x900-minimap": {
+    "size": [
+      202,
+      142
+    ],
+    "differentPixels": 0,
+    "totalPixels": 28684,
+    "maxChannelDelta": 0
+  },
+  "narrow-640x1200-minimap": {
+    "size": [
+      202,
+      142
+    ],
+    "differentPixels": 0,
+    "totalPixels": 28684,
+    "maxChannelDelta": 0
+  },
+  "after-resize-minimap": {
+    "size": [
+      202,
+      142
+    ],
+    "differentPixels": 0,
+    "totalPixels": 28684,
+    "maxChannelDelta": 0
+  },
+  "wide-1440x900-full": {
+    "size": [
+      1440,
+      900
+    ],
+    "differentPixels": 1225,
+    "totalPixels": 1296000,
+    "maxChannelDelta": 93
+  },
+  "narrow-640x1200-full": {
+    "size": [
+      640,
+      1200
+    ],
+    "differentPixels": 409,
+    "totalPixels": 768000,
+    "maxChannelDelta": 11
+  },
+  "after-resize-full": {
+    "size": [
+      1000,
+      700
+    ],
+    "differentPixels": 1653,
+    "totalPixels": 700000,
+    "maxChannelDelta": 93
+  }
+}

@@ -269,8 +269,8 @@ import { INPUT_FOCUS_KEY } from '../../world/input-focus';
 // 动效降级标志（@since v3.8，task_140）：reduced-motion 时入场直接落位（world 零 DOM，判在 app 层）。
 import { REDUCED_MOTION_KEY } from '../../world/motion';
 // 昼夜模式键（@since mission_1796651148230_5）：缺省按系统本地时间，用户偏好可覆盖（world 零 DOM）。
-// 任务对账板（@since 2026-12-08「忠实投影」）：主画布的建筑层吃的是这块板；
-//   小地图要投影同样的区域 / 建筑几何 ⇒ 组合根用**同一份输入**喂另一块板（口径见接线注）。
+// 任务对账板（@since 2026-12-08「忠实投影」）：回放投影仍使用独立状态切片；
+//   小地图改读 BattlefieldScene 的共享板几何，不再创建镜像板。
 import {
   sample60s as samplePoses60s,
   worldAt as worldPoseAt,
@@ -285,7 +285,12 @@ import {
   migrateLegacyPositionSeed,
 } from '../../world/objects/unit-registry';
 import { UNIT_SPRITE_SOURCE_KEY } from '../../world/objects/unit-sprite-source';
-import { BattlefieldScene } from '../../world/scenes/BattlefieldScene';
+import {
+  BattlefieldScene,
+  MAP_BOARD_GEOMETRY_PORT_KEY,
+  type MapBoardGeometry,
+  type MapBoardGeometryPort,
+} from '../../world/scenes/BattlefieldScene';
 // 大厅场景（@since v3.3，task_186 / M1-12）：workspace 总览的世界层底景，只画背景/氛围（零业务状态）。
 import { LobbyScene } from '../../world/scenes/LobbyScene';
 // 特效素材加载场景（@since v3.3，task_161）：独立预载 sheet，战场 create() 不等素材（见该文件头注释）。
@@ -1037,8 +1042,8 @@ async function boot(): Promise<void> {
   //   锚点压过基地待命位。算法只有一份（world 侧），hud 不许 import world（LAW-1）
   //   ⇒ 组合根在这里把实现接给 hud 的回放控制器（形状见 hud/components/replay/replay-projection）。
   //
-  // 建筑锚点：用 world 那块对账板（MapBoard）的**同一份输入**（当前副本的 missions + tasks）
-  //   喂一块镜像板 ⇒ 投影出来的锚点与主画布上的建筑严丝合缝（小地图那块板同款口径）。
+  // 建筑锚点：回放条按自己的读取节奏对账当前副本的 missions + tasks。
+  //   它是独立消费者，不与小地图共享布局生命周期；本单保留其行为。
   const replayMapBoard = new MapBoard({ bounds: DEFAULT_WORLD_BOUNDS });
   /** 站位种子（读档给的站位）—— 投影侧的手动摆位来源（见下方 pinned 注）。 */
   let replayRestoredPositions: ReadonlyMap<string, Point> = new Map();
@@ -1977,8 +1982,8 @@ async function boot(): Promise<void> {
   //   单位：core 的 WorldState.units（**与主画布同一份清单 + 同一套副本过滤口径**）
   //     + 位置真相（世界层 unit.position 事件累积表 minimapPositions —— 小地图与快捷键居中共用同一份）
   //     + 选择集（WorldState.selection）+ 任务相位（world 的 taskPhaseView，与主画布相位板同口径）；
-  //   任务地块与建筑：world 对账板（MapBoard）—— 主画布的建筑层吃的是同一块板、同一份输入，
-  //     这里用同一份输入喂另一块板取几何（invariant 见下）；
+  //   任务地块与建筑：BattlefieldScene 的 MapBoard 对账产物，经组合根发布口投影，
+  //     主画布与小地图共用同一块参与布局的板；
   //   视口：camera.moved（相机位姿）+ 战场视口尺寸 → 世界坐标矩形；
   //     视口尺寸变了（窗口 resize / 面板开合）按同一份位姿重算 —— 位姿没变时 world 不重报 camera.moved；
   //   交互：组件发的 unit.select / camera.center 经 adapter.dispatch 走既有命令口（语义不变）。
@@ -2002,22 +2007,19 @@ async function boot(): Promise<void> {
   //   （camera-controller.syncViewport 只在位姿真变了才回调）⇒ 这里必须自己按新尺寸重算。
   let minimapCamera: CameraState | null = null;
 
-  // 任务对账板（world 那块板的**镜像**）：主画布的建筑层吃的是 world/objects/task-building 的
-  //   MapBoard；这里用**同一份**输入（当前副本的 missions + tasks，同序）喂另一块板，
-  //   拿到同样的区域 / 建筑几何喂给小地图。
-  // ★ invariant（两条，破了就会与主画布错位）：
-  //   ① 输入同源同序：桥接层转发给场景的是「当前副本的 missions / tasks」，这里用同一条
-  //      scope 口径（scopeOf）过滤后同序喂入 ⇒ 两块板分配到的「区域占格」完全一致
-  //      （占格只取决于 mission 的出现顺序，不取决于别的）。
-  //   ② 同生命周期复位：场景换副本 / 回大厅时场景会 mapBoard.reset()（BattlefieldScene 的
-  //      场景复位），这里在 project.changed 上同步 reset —— 两块板同生共死。
-  const minimapMapBoard = new MapBoard({ bounds: DEFAULT_WORLD_BOUNDS });
-  /** 上次对账的输入（引用比较 —— 没变就不重算，perf：状态广播很频繁）。 */
-  let minimapBoardScope: ProjectInstanceId | null = null;
-  let minimapBoardMissions: readonly MissionView[] | null = null;
-  let minimapBoardTasks: readonly CharacterTask[] | undefined = undefined;
-  let minimapRegions: readonly { id: string; x: number; y: number; width: number; height: number; cleared: boolean }[] = [];
-  let minimapBuildings: readonly { id: string; x: number; y: number; state: 'foundation' | 'building' | 'done'; failed: boolean }[] = [];
+  // 任务地块 / 建筑：**场景那块对账板的产物**（@since task_1797158869514_18，小地图共用主画布的 MapBoard）。
+  //
+  // ★ 为什么不再自建一块「镜像板」（此前 main-entry 自己 new MapBoard 喂同一份输入）：
+  //   两块板吃同一份输入**各算一份布局** ⇒「区域占格」可能错位 ——
+  //   占格（MapBoard.regionSlots / nextSlot）是**每块板自己的历史**：小地图那块板
+  //   按引用相等跳过重算（见下方 syncMinimapScene 的旧闸门）、且在挂载时先对账过一轮，
+  //   场景那块板则在**每次**状态广播时对账（桥接层 syncTasks）⇒ 两者的占格历史可能不同
+  //   ⇒ 同一个区域落在不同地块格 ⇒ 小地图与主画布错位。
+  //   现在只有**一块**板参与布局（BattlefieldScene 的 mapBoard）⇒ 这类错位从根上没了。
+  //
+  //   数据流：场景每次对账后把产物经「发布口」推过来（registry 注入，同 WORLD_STATE_READ_KEY 模式）；
+  //   null = 场景复位 / 停场 ⇒ 几何失效（小地图不画地块与建筑 —— 与主画布同步失效）。
+  let minimapBoardGeometry: MapBoardGeometry | null = null;
 
   /** 当前副本（scope 口径与桥接层同一条：scopeOf 归一后比）。 */
   const minimapScope = (state: WorldState): ProjectInstanceId => scopeOf(state.activeInstanceId);
@@ -2031,11 +2033,8 @@ async function boot(): Promise<void> {
     const scope = minimapScope(state);
     return (state.tasks ?? []).filter((task) => scopeOf(task.instanceId) === scope);
   };
-  /** 当前副本的编组任务（= 区域）。 */
-  const minimapMissionsInScope = (state: WorldState): MissionView[] => {
-    const scope = minimapScope(state);
-    return (state.missions ?? []).filter((mission) => scopeOf(mission.instanceId) === scope);
-  };
+  // 注：当前副本的**编组任务**（= 区域）不再在这里过滤 ——
+  //   区域几何由场景那块对账板给出（它的输入已按同一条 scope 口径在桥接层过滤过）。
 
   /** 战场视口尺寸（= 相机视口的屏幕尺寸）：优先读 Phaser 画布（scale.width/height 就是它），
    *  读不到就退回战场容器的 client 尺寸 —— 两处口径都是「相机看的那块屏幕有多大」。 */
@@ -2070,7 +2069,6 @@ async function boot(): Promise<void> {
    */
   const syncMinimapScene = (): void => {
     const state = worldStore.getState();
-    const scope = minimapScope(state);
     const units = minimapUnitsInScope(state);
     const tasks = minimapTasksInScope(state);
 
@@ -2083,19 +2081,9 @@ async function boot(): Promise<void> {
       if (!liveUnitIds.has(unitId)) minimapPositions.delete(unitId);
     }
 
-    // 任务地块 / 建筑：同一份输入喂对账板（没变就不重算 —— 状态广播很频繁）。
-    if (
-      scope !== minimapBoardScope ||
-      state.missions !== minimapBoardMissions ||
-      state.tasks !== minimapBoardTasks
-    ) {
-      minimapBoardScope = scope;
-      minimapBoardMissions = state.missions;
-      minimapBoardTasks = state.tasks;
-      const board = minimapMapBoard.sync(minimapMissionsInScope(state), tasks);
-      minimapRegions = board.regions;
-      minimapBuildings = board.buildings;
-    }
+    // 任务地块 / 建筑：读**场景那块对账板**最近一次对账的产物（同一块板 ⇒ 与主画布严丝合缝）。
+    //   null = 还没对账 / 场景复位或停场 ⇒ 几何失效 ⇒ 不画地块与建筑（与主画布同步失效）。
+    const geometry = minimapBoardGeometry;
 
     minimap.setScene({
       units: projectMinimapUnits({
@@ -2104,17 +2092,34 @@ async function boot(): Promise<void> {
         selection: state.selection,
         phaseOf: (unit) => minimapPhaseOf(unit, tasks),
       }),
-      regions: minimapRegions,
-      buildings: minimapBuildings.map((building) => ({
-        id: building.id,
-        x: building.x,
-        y: building.y,
-        size: BUILDING_SIZE,
-        state: building.state,
-        failed: building.failed,
-      })),
+      regions: geometry ? geometry.regions : [],
+      buildings: geometry
+        ? geometry.buildings.map((building) => ({
+            id: building.id,
+            x: building.x,
+            y: building.y,
+            size: BUILDING_SIZE,
+            state: building.state,
+            failed: building.failed,
+          }))
+        : [],
       viewport: minimapViewportRect(),
     });
+  };
+
+  /**
+   * 对账板几何的**发布口**（组合根 ⇄ 战场）：场景每次对账后把产物推过来。
+   *
+   * why 要推送而不是顺带读：组合根订阅状态通道的时机**早于**场景桥接层（场景是 Phaser
+   *   起来后才建的）⇒ 状态广播里组合根先跑、场景后跑 ⇒ 顺带读会拿到**上一帧**的几何
+   *   （小地图慢一拍 = 半帧画面）。场景推过来 ⇒ 几何一变小地图立刻重画。
+   * why 推完要重画一帧：几何变了 ⇒ 快照的其余部分（单位 / 视口）也一并重取 ⇒ 一帧一份。
+   */
+  const mapBoardGeometryPort: MapBoardGeometryPort = {
+    publish: (geometry) => {
+      minimapBoardGeometry = geometry;
+      syncMinimapScene();
+    },
   };
 
   const stopMinimapWorldFeed = onWorldEvent((event) => {
@@ -2130,12 +2135,8 @@ async function boot(): Promise<void> {
       return;
     }
     if (event.type === 'project.changed') {
-      // 换副本 / 回大厅：场景会复位它的对账板（BattlefieldScene 的场景复位），
-      //   这里同步复位 —— 两块板同生命周期，否则区域占格会与主画布错位。
-      minimapMapBoard.reset();
-      minimapBoardScope = null;
-      minimapBoardMissions = null;
-      minimapBoardTasks = undefined;
+      // 先让上一副本的投影失效；场景 init / shutdown 会再发布 null，随后新场景发布新几何。
+      minimapBoardGeometry = null;
       syncMinimapScene();
     }
   });
@@ -2320,6 +2321,8 @@ async function boot(): Promise<void> {
         // why 独立一个键：这条读口与「重放时机」无关（时机由场景自己裁决），
         //   组合根只负责把读口交出去；快照早到 / 晚到由战场在装配完成后主动重放覆盖。
         booting.registry.set(WORLD_STATE_READ_KEY, () => worldStore.getState());
+        // 小地图只接收场景共享板的最新对账产物；不持有或推导第二份布局。
+        booting.registry.set(MAP_BOARD_GEOMETRY_PORT_KEY, mapBoardGeometryPort);
       },
     },
   });
