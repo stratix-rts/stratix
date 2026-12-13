@@ -323,6 +323,65 @@ describe('调度泵服务：一拍（租约 → 匹配 → 签票 → 唤醒 →
     expect(JSON.stringify(response.body)).not.toContain(h.wakes[0].ticket.secret);
   });
 
+  test('坏池条目的写范围含空白 ⇒ 不签票、不唤醒并记结构化失败；同拍正确合同照常派单', async () => {
+    const corruptAllowed = 'src/hud src/app tests';
+    const corruptForbidden = 'src/app/private src/hud/private';
+    const h = harness({
+      dataDir: path.join(root, 'contract-guard'),
+      holderId: 'pump-contract-guard',
+      tasks: [
+        task('bad-allowed', scope([corruptAllowed])),
+        task('bad-forbidden', {
+          workspace: {
+            baseRef: 'origin/master',
+            delivery: {
+              allowedPaths: ['src/app'],
+              forbiddenPaths: [corruptForbidden],
+              verificationCommands: [],
+            },
+          },
+        }),
+        task('good', scope(['src/good'])),
+      ],
+      tuning: NO_POOL_THROTTLE,
+    });
+
+    const report = await tickOf(h.service, T0);
+
+    expect(report.decision).toMatchObject({ queued: 1, considered: 1, plans: 1 });
+    expect(report.plans.map((entry) => entry.plan.taskId)).toEqual(['good']);
+    expect(h.wakes.map((entry) => entry.plan.taskId)).toEqual(['good']);
+    expect([...h.table.listWakeTicketHolds().keys()]).toEqual(['good']);
+    expect(h.events).toEqual([
+      {
+        type: 'task.delivery_contract_invalid',
+        at: T0,
+        taskId: 'bad-allowed',
+        field: 'allowedPaths',
+        index: 0,
+        entry: corruptAllowed,
+        reason: 'whitespace',
+        detail: expect.stringContaining(corruptAllowed),
+      },
+      {
+        type: 'task.delivery_contract_invalid',
+        at: T0,
+        taskId: 'bad-forbidden',
+        field: 'forbiddenPaths',
+        index: 0,
+        entry: corruptForbidden,
+        reason: 'whitespace',
+        detail: expect.stringContaining(corruptForbidden),
+      },
+      expect.objectContaining({ type: 'task.wake_planned', taskId: 'good' }),
+    ]);
+    expect(h.warns).toEqual([
+      expect.stringContaining('任务=bad-allowed delivery.allowedPaths[0]'),
+      expect.stringContaining('任务=bad-forbidden delivery.forbiddenPaths[0]'),
+    ]);
+    expect(h.service.snapshot().events.filter((event) => event.type === 'task.delivery_contract_invalid')).toHaveLength(2);
+  });
+
   test('没接泵时的读口响应：503 + unavailable（与别的读口未附着时同一口径）', () => {
     expect(dispatchPumpUnavailableResponse()).toEqual({
       status: 503,
