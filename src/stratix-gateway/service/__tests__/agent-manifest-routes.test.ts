@@ -132,9 +132,11 @@ describe('Adapter Manifest 只读 HTTP 投影（GET /api/agents/manifests）', (
     // 认证不因 HTTP 投影而升级：auth 仍 unknown（探测器不探认证）。
     expect(claude?.auth).toMatchObject({ status: 'unknown', value: null });
 
-    // 七家同形：能力组六个字段都在，证据状态取自既有词表。
+    // 七家同形：能力组八个字段都在，证据状态取自既有词表。
     for (const manifest of manifests) {
       expect(Object.keys(manifest.capabilities).sort()).toEqual([
+        'canCommit',
+        'deliveryMode',
         'drivability',
         'finalStructuredOutput',
         'machineEvents',
