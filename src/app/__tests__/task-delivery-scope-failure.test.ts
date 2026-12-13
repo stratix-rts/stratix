@@ -35,6 +35,19 @@ const PASSING_COMMANDS = [
   nodeCommand("console.log('clean last')"),
 ];
 
+function contractVerification<T>(records: readonly T[]): T[] {
+  return records.filter((record) => {
+    const kind = (record as { kind?: string }).kind;
+    return kind === undefined || kind === 'contract';
+  });
+}
+
+function expectBuiltinWhitespace(records: readonly unknown[]): void {
+  expect(records.filter((record) => (record as { kind?: string }).kind === 'builtin-whitespace')).toEqual([
+    expect.objectContaining({ kind: 'builtin-whitespace', locations: expect.any(Array) }),
+  ]);
+}
+
 interface Fixture {
   readonly taskId: string;
   readonly dataDir: string;
@@ -123,7 +136,8 @@ test('worker 自行提交且越界：任务仍 failed，全部合同命令逐条
       writeScope: { status: 'failed', violations: ['outside.txt'] },
     },
   });
-  expect(review!.audit.verification.map((record) => record.exitCode)).toEqual([0, 7, 0]);
+  expect(contractVerification(review!.audit.verification).map((record) => record.exitCode)).toEqual([0, 7, 0]);
+  expectBuiltinWhitespace(review!.audit.verification);
   expect(review!.audit).not.toHaveProperty('typeCouplingSweep');
 
   const settlement = await fixture.lease.settle({ outcome: 'failed', sessionLog: '{"type":"failed"}\n' });
@@ -139,7 +153,8 @@ test('worker 自行提交且越界：任务仍 failed，全部合同命令逐条
       auditPath: review!.auditPath,
     },
   });
-  expect(envelope?.g2?.verification.map((record) => record.exitCode)).toEqual([0, 7, 0]);
+  expect(envelope?.g2?.verification).toEqual(review!.audit.verification);
+  expect(envelope?.g2?.verification.map((record) => record.exitCode)).toEqual([0, 7, 0, 0]);
   for (const record of envelope?.g2?.verification ?? []) {
     expect(record).toMatchObject({ cwd: fixture.lease.cwd, logPath: review!.auditPath });
   }
@@ -162,7 +177,8 @@ test('G2 提交头为空时走现场保存提交：postMortem 对 WIP 全量执�
     failureCode: 'write_scope_violation',
     audit: { headCommit: settlement.headCommit },
   });
-  expect(review!.audit.verification.map((record) => record.exitCode)).toEqual([0, 7, 0]);
+  expect(contractVerification(review!.audit.verification).map((record) => record.exitCode)).toEqual([0, 7, 0]);
+  expectBuiltinWhitespace(review!.audit.verification);
   expect(review!.audit).not.toHaveProperty('typeCouplingSweep');
 
   const envelope = await readEnvelope(fixture, 'failed');
@@ -177,7 +193,8 @@ test('G2 提交头为空时走现场保存提交：postMortem 对 WIP 全量执�
       auditPath: review!.auditPath,
     },
   });
-  expect(envelope?.postMortem?.verification.map((record) => record.exitCode)).toEqual([0, 7, 0]);
+  expect(envelope?.postMortem?.verification).toEqual(review!.audit.verification);
+  expect(envelope?.postMortem?.verification.map((record) => record.exitCode)).toEqual([0, 7, 0, 0]);
   for (const record of envelope?.postMortem?.verification ?? []) {
     expect(record).toMatchObject({ cwd: fixture.lease.cwd, logPath: review!.auditPath });
   }
@@ -196,14 +213,15 @@ test('干净且合规的树行为与信封形状不变：不补失败专用字�
     'version', 'taskId', 'status', 'failureCode', 'baseCommit', 'headCommit', 'changes',
     'verificationCommands', 'verification', 'writeScope', 'auditPath', 'startedAt', 'endedAt',
   ]);
-  expect(review!.audit.verification).toHaveLength(2);
-  for (const record of review!.audit.verification) {
+  expect(contractVerification(review!.audit.verification)).toHaveLength(2);
+  for (const record of contractVerification(review!.audit.verification)) {
     expect(Object.keys(record)).toEqual([
       'command', 'cwd', 'exitCode', 'timedOut', 'durationMs', 'stdout', 'stderr',
     ]);
     expect(record).not.toHaveProperty('logPath');
     expect(record).not.toHaveProperty('kind');
   }
+  expectBuiltinWhitespace(review!.audit.verification);
 
   await fixture.lease.settle({ outcome: 'completed', sessionLog: '{"type":"completed"}\n' });
   const envelope = await readEnvelope(fixture, 'completed');
