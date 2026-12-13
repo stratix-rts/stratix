@@ -32,6 +32,39 @@ export interface TaskResultVerification {
   readonly logPath: string | null;
 }
 
+export interface TaskResultTiming {
+  readonly queuedAt: number | null;
+  readonly startedAt: number | null;
+  readonly completedAt: number | null;
+  readonly durationMs: number | null;
+}
+
+function trustedTimestamp(value: number | null | undefined, now: number): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= now
+    ? value
+    : null;
+}
+
+/** 只投影 Stratix 任务记录的时间；worker 输出不是输入，也不能覆盖这些字段。 */
+export function taskResultTiming(record: {
+  readonly createdAt?: number | null;
+  readonly startedAt?: number | null;
+  readonly endedAt?: number | null;
+}, now = Date.now()): TaskResultTiming {
+  const referenceNow = Number.isSafeInteger(now) && now >= 0 ? now : 0;
+  const queuedAt = trustedTimestamp(record.createdAt, referenceNow);
+  const startedAt = trustedTimestamp(record.startedAt, referenceNow);
+  const completedAt = trustedTimestamp(record.endedAt, referenceNow);
+  return {
+    queuedAt,
+    startedAt,
+    completedAt,
+    durationMs: startedAt !== null && completedAt !== null && completedAt >= startedAt
+      ? completedAt - startedAt
+      : null,
+  };
+}
+
 export interface TaskResultArtifacts {
   readonly reportPath: string | null;
   readonly rescueDir: string | null;
@@ -84,6 +117,8 @@ export interface TaskResultEnvelope<TEvaluation = unknown> {
   readonly failureCode: string | null;
   readonly changedFileCount?: number;
   readonly allowEmptyDelivery?: boolean;
+  /** 可信任务时间；Node 结果投影恒带，手工信封夹具可缺省。 */
+  readonly timing?: TaskResultTiming;
   readonly workspace: TaskResultWorkspace | null;
   readonly changes: TaskResultChanges;
   readonly verification: TaskResultVerification;

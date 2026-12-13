@@ -1,6 +1,7 @@
 import {
   EMPTY_TASK_RESULT_CHANGES,
   taskFailureCode,
+  taskResultTiming,
   taskVerificationCounts,
   WORKSPACE_UNAVAILABLE_FAILURE_CODE,
   ZERO_CHANGE_FAILURE_CODE,
@@ -11,7 +12,8 @@ describe('task result envelope', () => {
   it('keeps the complete envelope field shape', () => {
     const envelope: TaskResultEnvelope<{ readonly reviewed: boolean }> = {
       taskId: 'task_1', characterId: 'character_1', instanceId: 'wsp_a', driver: 'test',
-      status: 'completed', failureCode: null, changedFileCount: 0, allowEmptyDelivery: false, workspace: null,
+      status: 'completed', failureCode: null, changedFileCount: 0, allowEmptyDelivery: false,
+      timing: { queuedAt: 100, startedAt: 200, completedAt: 300, durationMs: 100 }, workspace: null,
       changes: EMPTY_TASK_RESULT_CHANGES,
       verification: { command: 'npm test', exitCode: 0, passed: 1, failed: 0, skipped: null, logPath: null },
       writeScope: null, g2: null,
@@ -20,6 +22,63 @@ describe('task result envelope', () => {
     };
     expect(envelope).toMatchObject({ taskId: 'task_1', evaluation: { reviewed: true } });
     expect(EMPTY_TASK_RESULT_CHANGES).toEqual({ files: [], untracked: [] });
+  });
+
+  it('projects duration from task timestamps and ignores worker-reported times', () => {
+    const record = {
+      createdAt: 100,
+      startedAt: 200,
+      endedAt: 350,
+      output: 'worker 自述 16:10–16:30，durationMs=999999',
+    };
+    expect(taskResultTiming(record, 1000)).toEqual({
+      queuedAt: 100,
+      startedAt: 200,
+      completedAt: 350,
+      durationMs: 150,
+    });
+  });
+
+  it('keeps available timing fields when startedAt is missing', () => {
+    expect(taskResultTiming({ createdAt: 100, startedAt: null, endedAt: 350 }, 1000)).toEqual({
+      queuedAt: 100,
+      startedAt: null,
+      completedAt: 350,
+      durationMs: null,
+    });
+  });
+
+  it.each([
+    ['queuedAt', { createdAt: 1001, startedAt: 200, endedAt: 300 }, {
+      queuedAt: null, startedAt: 200, completedAt: 300, durationMs: 100,
+    }],
+    ['startedAt', { createdAt: 100, startedAt: 1001, endedAt: 300 }, {
+      queuedAt: 100, startedAt: null, completedAt: 300, durationMs: null,
+    }],
+    ['completedAt', { createdAt: 100, startedAt: 200, endedAt: 1001 }, {
+      queuedAt: 100, startedAt: 200, completedAt: null, durationMs: null,
+    }],
+  ])('rejects future %s instead of inventing a duration', (_field, record, expected) => {
+    expect(taskResultTiming(record, 1000)).toEqual(expected);
+  });
+
+  it('returns an explicit unknown duration for reversed timestamps', () => {
+    expect(taskResultTiming({ createdAt: 100, startedAt: 300, endedAt: 200 }, 1000)).toEqual({
+      queuedAt: 100,
+      startedAt: 300,
+      completedAt: 200,
+      durationMs: null,
+    });
+    expect(taskResultTiming({ createdAt: 100, startedAt: 200, endedAt: 200 }, 1000).durationMs).toBe(0);
+  });
+
+  it('rejects malformed and negative timestamps without manufacturing values', () => {
+    expect(taskResultTiming({ createdAt: -1, startedAt: Number.NaN, endedAt: 1.5 }, 1000)).toEqual({
+      queuedAt: null,
+      startedAt: null,
+      completedAt: null,
+      durationMs: null,
+    });
   });
 
   it('extracts and sums existing pytest and generic counts without a Jest summary line', () => {

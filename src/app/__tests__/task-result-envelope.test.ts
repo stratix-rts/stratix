@@ -592,7 +592,7 @@ test('信封带出目标标题与起止时间；批量视图带标题与时间�
   ensureCharacterTasksTable(db);
   const prompt = '## 目标：补齐看板单测\n正文另起一行';
   upsertTask(db, task({
-    id: 'task_goal', status: 'completed', output: 'ok', prompt,
+    id: 'task_goal', status: 'completed', output: 'worker 自述 16:10–16:30', prompt,
     createdAt: 100, startedAt: 200, endedAt: 300,
   }));
   const service = createNodeTaskResultService({ db, dataDir, store: createStore() });
@@ -612,6 +612,9 @@ test('信封带出目标标题与起止时间；批量视图带标题与时间�
     expect(single.data.createdAt).toBe(100);
     expect(single.data.startedAt).toBe(200);
     expect(single.data.endedAt).toBe(300);
+    expect(single.data.timing).toEqual({
+      queuedAt: 100, startedAt: 200, completedAt: 300, durationMs: 100,
+    });
     expect(single.data.goalPrompt).toBe(prompt);
 
     // 批量视图：带标题与三个时间，但**不带**需求全文（字段不出现，不是 undefined 占位）。
@@ -624,6 +627,9 @@ test('信封带出目标标题与起止时间；批量视图带标题与时间�
     expect(item.createdAt).toBe(100);
     expect(item.startedAt).toBe(200);
     expect(item.endedAt).toBe(300);
+    expect(item.timing).toEqual({
+      queuedAt: 100, startedAt: 200, completedAt: 300, durationMs: 100,
+    });
     expect('goalPrompt' in item).toBe(false);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

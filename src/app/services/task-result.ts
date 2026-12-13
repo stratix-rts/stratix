@@ -9,6 +9,7 @@ import type { TaskResultEvaluation } from './eval-optimize-loop';
 export {
   EMPTY_TASK_RESULT_CHANGES,
   taskFailureCode,
+  taskResultTiming,
   taskVerificationCounts,
 } from '@stratix/task-engine';
 export type {
@@ -17,6 +18,7 @@ export type {
   TaskResultChanges,
   TaskResultFile,
   TaskResultSegment,
+  TaskResultTiming,
   TaskResultVerification,
   TaskResultWorkspace,
   TaskResultWriteScope,
