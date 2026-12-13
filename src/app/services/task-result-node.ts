@@ -4,7 +4,7 @@ import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
 import path from 'path';
 
-import { deriveGoalTitle } from '@stratix/task-engine';
+import { deriveGoalTitle, taskResultTiming } from '@stratix/task-engine';
 
 import type { CoreStore } from '../../core/store';
 import { isTerminalTaskStatus } from '../../core/task/machine';
@@ -368,6 +368,7 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       failureCode: taskFailureCode(task),
       changedFileCount: changes.files.length + changes.untracked.length,
       allowEmptyDelivery: task.workspace?.delivery?.allowEmptyDelivery ?? entry?.delivery?.allowEmptyDelivery ?? false,
+      timing: taskResultTiming(task),
       referenceFiles,
       workspace: entry ? {
         path: entry.directory,
