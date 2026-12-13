@@ -57,6 +57,7 @@ import type {
   TaskStopOutcome,
 } from '../../app/services/task-service';
 import type { LabelReferenceCount } from '../../core/labels';
+import type { MissionManager } from '../../core/mission';
 import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
 import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot';
 import type { SessionReadPort } from '../../core/session/types';
@@ -68,6 +69,15 @@ import type {
 
 /** 缺口账本「记一笔」的入参（转发自 app/services/gap-ledger.ts —— 协议层只认这个形状，不拉数据面依赖）。 */
 export type { GapRejectionInput };
+
+/**
+ * **双轨派生写入口**（方案双轨 · task_1797187170991_66）——
+ * core 编组任务写入面的**窄口**：只有 `dualTrackMission` 一个方法。
+ *
+ * why 窄口：工具面只该看见它要用的那一件事。写入语义、原子性（任一子任务建不出来就整体回滚）、
+ * 单位占用纪律与 Notice 口径全在 core 的 manager 里 —— 工具层只做入参形状校验与错误码翻译。
+ */
+export type DualTrackMissionWriter = Pick<MissionManager, 'dualTrackMission'>;
 
 /** JSON-RPC 2.0 的请求 id。缺省（无 id）= 通知，按协议不回响应。 */
 export type JsonRpcId = string | number | null;
@@ -120,6 +130,8 @@ export interface JsonSchemaProperty {
   readonly minLength?: number;
   readonly maxLength?: number;
   readonly maxItems?: number;
+  /** 数组条数下限（v1.56 起：方案双轨的 tracks / sections 有条数下限；此前只有上限）。 */
+  readonly minItems?: number;
   readonly default?: unknown;
 }
 
@@ -327,6 +339,18 @@ export type McpErrorCode =
    * 失败信封带 details（mission_id / reason / limit / depth_of_parent / active_siblings）。
    */
   | 'fanout_blocked'
+  /**
+   * **双轨操作被拒**（方案双轨 · task_1797187170991_66；§2.56 派生 / §2.57 合成）：
+   * 派生时 = 轨道计划不合法（轨道数越界 / 标签重复 / 角色不在册 / **agentKind 撞车** /
+   *   共享 brief 四段不全 / 父任务已收尾或已是双轨）；合成时 = 这条编组任务不是双轨，
+   *   或还有轨道没收尾。
+   *
+   * why 单列一码而不并进 invalid_arguments：入参形状对 ≠ 语义上能双轨 ——
+   *   「两条轨道用了同一个模型族」「轨道还没跑完就急着合成」都不是改参数能解决的，
+   *   模型据此去换角色或等轨道收尾，而不是原样重试。
+   * 失败信封带 details（reason = 拒因码 / issues = 逐条结构化事实）。
+   */
+  | 'dualtrack_rejected'
   | 'internal_error'
   /**
    * 中央 scope guard 拒绝（SAC A3 · DESIGN §10）：带作用域令牌的调用越出了它绑定的那一个任务 ——
@@ -649,6 +673,28 @@ export interface McpHost {
    * 带了 `st_` 令牌的一律拒（校验不了就不放行，绝不退回 legacy）。
    */
   readonly taskClaimCredentials?: TaskClaimCredentialService;
+  /**
+   * **编组任务写入面**（方案双轨 · task_1797187170991_66）——
+   * `stratix_mission_dualtrack` 的唯一落点：core 的 mission manager 窄口
+   * （只给 `dualTrackMission` 一个方法，写入语义、原子性与单位占用纪律全在 core 那边）。
+   *
+   * why 是窄口而不是整个 manager：工具面只该看见它要用的那一件事（其余写面各有各的入口，
+   *   多给一个口子就多一条「谁有权改状态」的分支）。
+   *
+   * 生产实现 = `createCoreMcpHost` 用**同一份 store** 构造的 manager（见 context.ts）；
+   * 缺省 = 不挂这个键 ⇒ 双轨工具如实报 internal_error，绝不「自己在 MCP 层写状态」
+   *   （那会绕开 core 的原子写与 Notice 口径 —— §3.1 投影而非新功能层）。
+   */
+  readonly missionWriter?: DualTrackMissionWriter;
+  /**
+   * **落盘目录**（dataDir）—— 文件面工具（方案双轨的合成记录 / 审计账本）的唯一落点。
+   *
+   * why 在端口上：协议层与工具层不认识文件系统，落盘口径归宿主（dataDir 归 service 进程管）。
+   * 生产实现 = `createCoreMcpHost` 用 `options.dataDir ?? resolveRuntimePaths().dataDir` 挂上。
+   * 缺省 = 本进程没有落盘目录 ⇒ 文件面工具如实报 internal_error，**绝不**换个地方写、
+   *   也不假装「已经记上了」。
+   */
+  readonly dataDir?: string;
   /**
    * 调度策略服务（调度代码化设计 DESIGN §6：哪个池先领 / 强池留给谁 / 各池怎么分摊）——
    * stratix_dispatch_policy_get / _set 的端口。

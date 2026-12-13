@@ -184,8 +184,15 @@ export function validateAgainstSchema(
     return null;
   }
 
-  // ── 数组节点：条数上限 → 逐项递归 ──
+  // ── 数组节点：条数上下限 → 逐项递归 ──
   if (Array.isArray(value)) {
+    if (schema.minItems !== undefined && value.length < schema.minItems) {
+      return {
+        path,
+        message: `参数 ${path} 至少要 ${schema.minItems} 条（收到 ${value.length} 条）`,
+        hint: `按 tools/list 广播的 schema 补齐 ${path} 的条数`,
+      };
+    }
     if (schema.maxItems !== undefined && value.length > schema.maxItems) {
       return {
         path,

@@ -64,7 +64,7 @@ describe('MCP 工具注册表', () => {
     expect(registry.listTools().map((tool) => tool.name)).toEqual(registered);
   });
 
-  it('工具面按清单位次返回（五十八件，顺序固定）', () => {
+  it('工具面按清单位次返回（六十件，顺序固定）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     expect(registry.listTools().map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot', // §2.1
@@ -82,6 +82,8 @@ describe('MCP 工具注册表', () => {
       'stratix_task_reject', //  §2.47（mission_1796679285548_11：驳回待批准的执行计划）
       'stratix_mission_create', // §2.5
       'stratix_mission_decompose', // §2.21（task_201_03：位次插在 create 与 status 之间）
+      'stratix_mission_dualtrack', //   §2.56（task_1797187170991_66：方案双轨派生 —— 位次紧跟 decompose）
+      'stratix_dualtrack_synthesize', // §2.57（task_1797187170991_66：合成记录落盘与审计 —— 位次紧跟 dualtrack）
       'stratix_mission_status', // §2.6
       'stratix_mission_checkpoint', // §2.9（位次插在 mission 域内）
       'stratix_mission_confirm', //  §2.14（mission 域写面：放行待确认的编组任务）
@@ -151,16 +153,31 @@ describe('MCP 工具注册表', () => {
   it('拆解工具插在 create 与 status 之间（mission 域聚拢，既有工具相对次序不变）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     const names = registry.listTools().map((tool) => tool.name);
-    expect(names.indexOf('stratix_mission_decompose')).toBe(
-      names.indexOf('stratix_mission_create') + 1
+    // 双轨两件（§2.56 / §2.57）插在 decompose 与 status 之间 ⇒ 拆解不再与 status 相邻，
+    // 但「拆解在 create 之后、status 之前」这条既有相对次序不变。
+    expect(names.indexOf('stratix_mission_decompose')).toBeGreaterThan(
+      names.indexOf('stratix_mission_create')
     );
-    expect(names.indexOf('stratix_mission_status')).toBe(
-      names.indexOf('stratix_mission_decompose') + 1
+    expect(names.indexOf('stratix_mission_decompose')).toBeLessThan(
+      names.indexOf('stratix_mission_status')
     );
   });
 
-  it('Atlas 副驾白名单包含拆解工具（专用端点装配不抛错 = 白名单没有悬空项）', () => {
-    expect(ATLAS_COPILOT_MCP_TOOL_NAMES).toContain('stratix_mission_decompose');
+  it('双轨两件工具排在 decompose 之后、mission_status 之前（mission 域聚拢，既有工具相对次序不变）', () => {
+    const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
+    const names = registry.listTools().map((tool) => tool.name);
+    expect(names.indexOf('stratix_mission_dualtrack')).toBe(
+      names.indexOf('stratix_mission_decompose') + 1
+    );
+    expect(names.indexOf('stratix_dualtrack_synthesize')).toBe(
+      names.indexOf('stratix_mission_dualtrack') + 1
+    );
+    expect(names.indexOf('stratix_mission_status')).toBe(
+      names.indexOf('stratix_dualtrack_synthesize') + 1
+    );
+  });
+
+  it('Atlas 副驾白名单包含拆解工具（专用端点装配不抛错 = 白名单没有悬空项）', () => {    expect(ATLAS_COPILOT_MCP_TOOL_NAMES).toContain('stratix_mission_decompose');
     // copilot.ts 装配时校验白名单 ⊆ 默认工具面 ∪ Atlas 工具面，悬空项直接抛错 ——
     // 新工具必须先注册再进白名单，这里借同一条守卫自证。
     const host: McpHost = {

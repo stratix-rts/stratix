@@ -237,6 +237,13 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: false,
     hint: '扇出闸拦的是树上这个位置：按 details.reason 砍枝（收掉父任务下的活跃子任务，或把任务挂到更浅的父任务上），或经 stratix_dispatch_policy_set 调高 fanout 上限（details.limit 是撞上的那条）后再入队；改参数原样重试没有用',
   },
+  // 方案双轨（task_1797187170991_66）：排在 internal_error **之前**（与 SAC 批次同一条纪律 ——
+  // task_scope_violation 必须紧跟 internal_error 且是目录最后一枚，registry.test.ts 钉住了这两点）。
+  dualtrack_rejected: {
+    message: '双轨操作被拒：轨道计划不合法，或这条编组任务不是双轨 / 轨道还没跑完',
+    retryable: false,
+    hint: '按 details 里的逐条理由改：轨道计划不合法就换角色（双轨要求不同模型族）或补齐共享 brief 四段；不是双轨就先经 stratix_mission_dualtrack 派生；轨道没收尾就等它跑完再合成',
+  },
   internal_error: {
     message: '内部异常',
     retryable: true,

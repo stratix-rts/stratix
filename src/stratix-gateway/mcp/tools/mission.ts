@@ -102,15 +102,20 @@ import {
   type MissionTokenHistorySample,
 } from '../../../app/services/worker-record';
 import {
+  checkDualTrackSynthesisReady,
+  DUALTRACK_LABEL_MAX_CODE_POINTS,
   dropSettledMissions,
   evaluateParentMissionCompletion,
   findMissingDependencies,
+  getDualTrackRecord,
   isTerminalPhase,
   missionPriorityOf,
   reconcileAssignedUnits,
   resolveMissionDependencies,
   validateMissionDecomposition,
+  type DualTrackTrackSpec,
   type MissionDecompositionIssue,
+  type MissionDualTrackRecord,
 } from '../../../core/mission';
 // 实体副本归属的唯一出处（core 建单与裁剪用的是同一份）：容量上限是每副本的，先按当前副本过滤。
 import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
@@ -139,6 +144,13 @@ import {
   optionalStringOrNull,
   requireString,
 } from '../args';
+import {
+  appendDualTrackAudit,
+  checkDualTrackMissionId,
+  writeDualTrackSynthesis,
+  type DualTrackSynthesisSection,
+  type DualTrackSynthesisTrack,
+} from '../dualtrack-store';
 import { McpToolError, toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
 
@@ -948,6 +960,579 @@ export const missionDecomposeTool: ToolSpec = {
   },
 };
 
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * 方案双轨（mission_1797187170991_66）
+ *
+ * 「方案双轨」= 派单方把**同一份方案需求**同时派给 ≥2 个**不同 agentKind** 的角色独立解题，
+ * 副驾对比两份交付做语义合成，逐条记录采纳了谁的、没采纳谁的、为什么，全程可审计可回放。
+ *
+ * 本单交付**机制**：双轨派生（写）、合成记录落盘与审计（写）。
+ * **语义合成本身是模型活** —— 两件工具只做确定性的事：校验入参、落库、落盘、留痕。
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+/** 双轨派生的轨道数下限 / 上限（MCP 侧自设，与 core 的 dualtrack.ts 同值）。 */
+const DUALTRACK_MIN_TRACKS = 2;
+const DUALTRACK_MAX_TRACKS = 3;
+/** 合成结论条数上限（合成记录随文件落盘，条数要有界）。 */
+const MAX_DUALTRACK_SECTIONS = 64;
+/** 议题标题的码点上限。 */
+const MAX_DUALTRACK_TOPIC_LEN = 200;
+/** 总裁决 / 异议文本的码点上限。 */
+const MAX_DUALTRACK_TEXT_LEN = 2000;
+
+/**
+ * 双轨派生的入参读取（形状与长度；领域规则归 core 的纯函数）。
+ *
+ * why 不在这里判「agentKind 是否互异」：那是**领域规则**，唯一权威在 core 的
+ * `validateDualTrackTracks`（同一份纯函数，core 落库前跑的也是它）——
+ * 工具层再写一份必然漂移（拆解工具的同一纪律）。
+ */
+function readDualTrackTracks(args: Readonly<Record<string, unknown>>): DualTrackTrackSpec[] {
+  const raw = args['tracks'];
+  if (!Array.isArray(raw)) {
+    throw new McpToolError('invalid_arguments', '参数 tracks 必须是数组', {
+      hint: `tracks 传 ${DUALTRACK_MIN_TRACKS}–${DUALTRACK_MAX_TRACKS} 条轨道，每条含 character_id 与 label`,
+    });
+  }
+  if (raw.length < DUALTRACK_MIN_TRACKS || raw.length > DUALTRACK_MAX_TRACKS) {
+    throw new McpToolError(
+      'invalid_arguments',
+      `tracks 需要 ${DUALTRACK_MIN_TRACKS}–${DUALTRACK_MAX_TRACKS} 条轨道（收到 ${raw.length} 条）`,
+      {
+        hint: '双轨至少两条、至多三条；两条必须是**不同模型族**（agentKind 互异），否则合成没有可比性',
+      }
+    );
+  }
+  return raw.map((item, index) => {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      throw new McpToolError('invalid_arguments', `参数 tracks[${index}] 必须是对象`);
+    }
+    const entry = item as Readonly<Record<string, unknown>>;
+    const characterId = requireStringAt(entry, 'character_id', `tracks[${index}].character_id`);
+    const label = requireStringAt(entry, 'label', `tracks[${index}].label`);
+    if (countCodePoints(label) > DUALTRACK_LABEL_MAX_CODE_POINTS) {
+      throw new McpToolError(
+        'invalid_arguments',
+        `参数 tracks[${index}].label 超过 ${DUALTRACK_LABEL_MAX_CODE_POINTS} 码点上限`,
+        { hint: '标签是短名（如 架构师 / 实现者），写短一点' }
+      );
+    }
+    return { characterId, label };
+  });
+}
+
+/**
+ * `stratix_mission_dualtrack` —— 把**同一份方案需求**同时派给 2–3 个不同模型族的角色独立解题。
+ *
+ * why 走 core 的写面端口而不是自己写状态：原子性（任一轨道建不出来就整体回滚、不留半棵树）、
+ * 单位占用纪律与 Notice 口径全在 core 的 mission manager 里 —— 工具层重写一遍就是第二份真相。
+ */
+export const missionDualTrackTool: ToolSpec = {
+  name: 'stratix_mission_dualtrack',
+  domain: 'mission',
+  verb: 'dualtrack',
+  // 清单位次：mission 域聚拢，排序位紧跟 stratix_mission_decompose（5.5），在 mission_status（6）之前。
+  order: 5.6,
+  description: [
+    '把**同一份方案需求**同时派给 2–3 个**不同 agentKind** 的角色独立解题（每条解法线 = 一条轨道）—— 一次原子落库，N 条轨道子任务要么全建出来、要么一条都不建。',
+    '何时用：一份方案有两种以上值得比的解法（架构 vs 实现、不同模型族的两种思路）—— 双轨拿两份独立交付，副驾对比后合成一份总裁决，全程留痕可回放。',
+    '何时不用：一条独立小任务 —— 用 stratix_mission_create；把一条大任务拆成有先后依赖的小任务 —— 用 stratix_mission_decompose（拆解有依赖、双轨无依赖且必须互不同族）；只是查已有双轨的状态 —— 用 stratix_mission_status。',
+    '边界：mission_id 必须指向既存、未收尾、且还没被双轨派生过的编组任务；tracks 2–3 条，每条 character_id（角色必须在册、且已绑定 agent 种类）+ label（本次派生内唯一，≤32 码点）；brief 是**共享**方案的四段合同（requirements / acceptance / deliverables / constraints，每段必填、≤500 码点）—— 四段是两条轨道的同一份需求，缺一段就不可比对。',
+    '**硬要求：不同轨道必须是不同 agentKind**（不同模型族）—— 同族两条轨道不是双轨，合成退化成「确认」而不是「对比」，一律拒（dualtrack_rejected）。角色没绑定 agent 种类同样拒（无从判互异）。',
+    '每条轨道的 brief 会被 core 自动加上轨道标注（requirements 头部 `【双轨·<label>】`）与独立解题铁条（constraints 尾部「独立解题：禁止读取另一轨道的分支/工作区/结果」）—— 双轨的全部价值在于两份真独立的解法，铁条随合同派下去。',
+    '轨道子任务落在 pending（待确认）—— **不擅自 confirm**；用 stratix_mission_confirm 分别放行。轨道角色没有战场单位时停在 draft 待指派。父任务的收尾要等全部轨道 done（聚合验收门）。',
+    '错误：mission_not_found（编组任务不存在）/ invalid_arguments（tracks 条数、字段形状、brief 四段不合法）/ dualtrack_rejected（轨道数越界、标签重复、角色不在册、agentKind 撞车、共享 brief 不全、父任务已收尾或已双轨过 —— 逐条理由见 details.issues）/ mission_capacity_exceeded（本副本编组任务数已满，可重试）/ internal_error（本进程没有编组任务写入面）。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      mission_id: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 128,
+        description: '要派生双轨的既有编组任务 id（见 stratix_mission_status）。',
+      },
+      tracks: {
+        type: 'array',
+        minItems: DUALTRACK_MIN_TRACKS,
+        maxItems: DUALTRACK_MAX_TRACKS,
+        items: {
+          type: 'object',
+          properties: {
+            character_id: {
+              type: 'string',
+              minLength: 1,
+              maxLength: 64,
+              description: '承接这条轨道的角色 id；角色必须在册且已绑定 agent 种类（双轨要求不同模型族）。',
+            },
+            label: {
+              type: 'string',
+              minLength: 1,
+              maxLength: 32,
+              description: '轨道标签（本次派生内唯一，≤32 码点）：进子任务标题、brief 标注与合成记录。',
+            },
+          },
+          required: ['character_id', 'label'],
+          additionalProperties: false,
+        },
+        description: '轨道清单（2–3 条，按输入顺序落库与返回）。两条轨道的 agentKind 必须互异。',
+      },
+      brief: {
+        type: 'object',
+        properties: {
+          requirements: {
+            type: 'string',
+            minLength: 1,
+            maxLength: MAX_BRIEF_FIELD_LEN,
+            description: '需求（两条轨道共享的同一份方案要做什么；必填，≤500 码点）。',
+          },
+          acceptance: {
+            type: 'string',
+            minLength: 1,
+            maxLength: MAX_BRIEF_FIELD_LEN,
+            description: '验收标准（怎样算做完；必填，≤500 码点）。',
+          },
+          deliverables: {
+            type: 'string',
+            minLength: 1,
+            maxLength: MAX_BRIEF_FIELD_LEN,
+            description: '交付物（交什么出来；必填，≤500 码点）。',
+          },
+          constraints: {
+            type: 'string',
+            minLength: 1,
+            maxLength: MAX_BRIEF_FIELD_LEN,
+            description: '约束（不能碰什么 / 必须怎么做；必填，≤500 码点）。core 会在其后追加独立解题铁条。',
+          },
+        },
+        required: ['requirements', 'acceptance', 'deliverables', 'constraints'],
+        additionalProperties: false,
+        description: '**共享**方案的结构化正文契约 —— 四段全部必填（两条轨道解的必须是同一件事）。',
+      },
+    },
+    required: ['mission_id', 'tracks', 'brief'],
+    additionalProperties: false,
+  },
+  errors: [
+    'mission_not_found',
+    'invalid_arguments',
+    'dualtrack_rejected',
+    'mission_capacity_exceeded',
+    'internal_error',
+  ],
+  readOnly: false,
+  handler: async (args, host) => {
+    const missionId = requireString(args, 'mission_id');
+    const idIssue = checkDualTrackMissionId(missionId);
+    if (idIssue !== null) {
+      throw new McpToolError('invalid_arguments', `参数 mission_id 非法：${idIssue}`, {
+        hint: 'mission_id 用工具回执里给的原值（形如 mission_1760000000000_1）',
+      });
+    }
+    const writer = host.missionWriter;
+    if (!writer) {
+      throw new McpToolError('internal_error', '本进程没有编组任务写入面（未接 core 运行时的宿主），双轨派生未执行', {
+        hint: '改走与 service 同进程的 HTTP /mcp 端点（那里挂着 core 写入面）',
+      });
+    }
+    // 入参形状（零副作用）：轨道清单与共享 brief 的四段。
+    const tracks = readDualTrackTracks(args);
+    const brief = readRequiredBrief(args, 'brief');
+
+    // 落库：原子创建 N 条轨道子任务（写入语义、容量与单位占用纪律全在 core）。
+    const outcome = writer.dualTrackMission(missionId, tracks, brief);
+    if (!outcome.ok) {
+      if (outcome.code === 'not-found') {
+        throw new McpToolError('mission_not_found', `编组任务「${missionId}」不存在`, {
+          hint: '用 stratix_mission_status 列出编组任务，确认要派生双轨的任务 id',
+        });
+      }
+      if (outcome.code === 'limit-exceeded') {
+        throw new McpToolError('mission_capacity_exceeded', '本副本的编组任务数已满，双轨派生未执行', {
+          retryable: true,
+          hint: '本副本的在办编组任务收尾（或撤掉悬空任务）后重试',
+        });
+      }
+      const issues = outcome.issues ?? [];
+      throw new McpToolError(
+        'dualtrack_rejected',
+        `双轨派生被拒：${issues.map((issue) => issue.detail).join('；') || '轨道计划不合法'}`,
+        {
+          details: { reason: 'dualtrack-rejected', issues },
+          hint: '按上面逐条修正：换不同模型族的角色（或给角色绑定 agent 种类）、改轨道标签、补齐共享 brief 四段；同族两条轨道不算双轨',
+        }
+      );
+    }
+
+    const phaseById = new Map((host.getWorldState().missions ?? []).map((mission) => [mission.id, mission.phase]));
+    return toToolResult({
+      ok: true,
+      data: {
+        mission_id: missionId,
+        parent: {
+          id: outcome.parent.id,
+          title: outcome.parent.title,
+          phase: outcome.parent.phase,
+        },
+        tracks: outcome.record.tracks.map((track) => ({
+          label: track.label,
+          character_id: track.characterId,
+          character_name: track.characterName,
+          agent_kind: track.agentKind,
+          task_id: track.taskId,
+          unit_ids: [...track.unitIds],
+          phase: phaseById.get(track.taskId) ?? 'unknown',
+        })),
+        // 互为 twin 的子任务 id 对（两条轨道 = 1 对；三条轨道 = 3 对）。
+        twins: outcome.record.twins.map((pair) => [pair[0], pair[1]]),
+        next: {
+          tool: 'stratix_mission_confirm',
+          args: { mission_id: outcome.children[0]?.id ?? missionId },
+          hint: '分别确认每条轨道子任务（stratix_mission_confirm），它们各自独立开工',
+        },
+        poll: {
+          tool: 'stratix_mission_status',
+          args: { mission_id: missionId },
+        },
+      },
+    });
+  },
+};
+
+/**
+ * 合成结论的入参读取（形状；领域规则 —— source_track 必须是真实轨道标签 —— 归下一步）。
+ */
+function readDualTrackSections(
+  args: Readonly<Record<string, unknown>>
+): DualTrackSynthesisSection[] {
+  const raw = args['sections'];
+  if (!Array.isArray(raw)) {
+    throw new McpToolError('invalid_arguments', '参数 sections 必须是数组', {
+      hint: 'sections 逐条给：这个议题采纳了谁、没采纳谁、为什么',
+    });
+  }
+  if (raw.length === 0) {
+    throw new McpToolError('invalid_arguments', '参数 sections 不能为空', {
+      hint: '合成记录至少要有一条逐条结论（采纳了谁 / 为什么）',
+    });
+  }
+  if (raw.length > MAX_DUALTRACK_SECTIONS) {
+    throw new McpToolError('invalid_arguments', `参数 sections 超过 ${MAX_DUALTRACK_SECTIONS} 条上限`, {
+      hint: '把相近的议题合并成一条，或分多次合成（每次调用都是新版本，审计账本逐行留痕）',
+    });
+  }
+  return raw.map((item, index) => {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      throw new McpToolError('invalid_arguments', `参数 sections[${index}] 必须是对象`);
+    }
+    const entry = item as Readonly<Record<string, unknown>>;
+    const topic = requireStringAt(entry, 'topic', `sections[${index}].topic`);
+    const reason = requireStringAt(entry, 'reason', `sections[${index}].reason`);
+    if (countCodePoints(topic) > MAX_DUALTRACK_TOPIC_LEN) {
+      throw new McpToolError('invalid_arguments', `参数 sections[${index}].topic 超过 ${MAX_DUALTRACK_TOPIC_LEN} 码点上限`);
+    }
+    if (countCodePoints(reason) > MAX_BRIEF_FIELD_LEN) {
+      throw new McpToolError('invalid_arguments', `参数 sections[${index}].reason 超过 ${MAX_BRIEF_FIELD_LEN} 码点上限`);
+    }
+    const adoptedRaw = entry['adopted'];
+    if (typeof adoptedRaw !== 'boolean') {
+      throw new McpToolError('invalid_arguments', `参数 sections[${index}].adopted 必须是布尔值`, {
+        hint: 'adopted=true 表示采纳了 source_track 那侧的做法；false 表示两侧都没采纳',
+      });
+    }
+    const sourceTrack = optionalStringAt(entry, 'source_track', `sections[${index}].source_track`);
+    if (adoptedRaw && sourceTrack === undefined) {
+      throw new McpToolError('invalid_arguments', `参数 sections[${index}].source_track 缺失`, {
+        hint: 'adopted=true 时必须点名采纳自哪条轨道；adopted=false 时可以不填',
+      });
+    }
+    return {
+      topic,
+      adopted: adoptedRaw,
+      sourceTrack: sourceTrack ?? null,
+      reason,
+    };
+  });
+}
+
+/**
+ * 读每条轨道的交付证据（分支 / 基线）—— 读口是**任务结果信封**（app/services/task-result-node.ts）。
+ *
+ * why 读不到就报 null 而不是编：分支与基线是合成记录里唯一「可核」的两项 ——
+ *   编一个等于给审计账本塞假事实。
+ */
+async function collectDualTrackDeliveries(
+  host: McpHost,
+  state: WorldState,
+  record: MissionDualTrackRecord
+): Promise<DualTrackSynthesisTrack[]> {
+  const tasks = state.tasks ?? [];
+  const out: DualTrackSynthesisTrack[] = [];
+  for (const track of record.tracks) {
+    const candidates = tasks
+      .filter((task) => task.missionId === track.taskId)
+      .sort((left, right) => (right.endedAt ?? right.startedAt ?? right.createdAt) - (left.endedAt ?? left.startedAt ?? left.createdAt));
+    let branch: string | null = null;
+    let baseCommit: string | null = null;
+    let headCommit: string | null = null;
+    const taskId = candidates[0]?.id;
+    if (taskId && host.taskResults) {
+      try {
+        const envelope = await host.taskResults.get(taskId);
+        branch = envelope?.workspace?.branch ?? null;
+        baseCommit = envelope?.workspace?.baseCommit ?? null;
+        headCommit = envelope?.workspace?.headCommit ?? null;
+      } catch {
+        branch = null;
+        baseCommit = null;
+        headCommit = null;
+      }
+    }
+    out.push({
+      label: track.label,
+      characterId: track.characterId,
+      agentKind: track.agentKind,
+      taskId: track.taskId,
+      branch,
+      baseCommit,
+      headCommit,
+    });
+  }
+  return out;
+}
+
+/**
+ * `stratix_dualtrack_synthesize` —— 把两条轨道的交付对比结论**落盘并留痕**。
+ *
+ * what it does NOT do：**不做语义合成**。合成是模型活；本工具只做确定性的事 ——
+ *   校验前提（这是双轨吗？轨道都跑完了吗？）、把裁好的结论落成一份合成记录、追加一行审计。
+ */
+export const dualTrackSynthesizeTool: ToolSpec = {
+  name: 'stratix_dualtrack_synthesize',
+  domain: 'dualtrack',
+  verb: 'synthesize',
+  // 排序位紧跟 stratix_mission_dualtrack（5.6），在 mission_status（6）之前。
+  order: 5.7,
+  description: [
+    '把双轨两条轨道的对比结论**落盘并留痕**：逐条记录这个议题采纳了谁、没采纳谁、为什么，外加总裁决与双方异议。',
+    '何时用：两条轨道都跑完、副驾对比完两份交付之后 —— 把结论固化下来（可回放、可审计）。',
+    '何时不用：还没派双轨 —— 用 stratix_mission_dualtrack；轨道还没跑完（工具会拒）；只是想读已有的合成记录 —— 读 `<dataDir>/dualtrack/<mission_id>/synthesis.json`。',
+    '**本工具不做语义合成**：sections / decision / dissent 是调用方（副驾）裁好的结论，工具只负责校验前提、落盘与留痕。',
+    '边界：mission_id 必须是**双轨派生**的编组任务，且**每条轨道都已进终态**（done / cancelled）—— 否则拒（dualtrack_rejected）；sections 1–64 条，每条 topic（≤200 码点）/ adopted（布尔）/ source_track（adopted=true 时必填，须是真实轨道标签）/ reason（≤500 码点）；decision 必填（≤2000 码点）；dissent 选填（≤2000 码点）；made_by 选填（署名，缺省 unspecified —— 不编造是谁合成的）。',
+    '落盘：合成记录写 `<dataDir>/dualtrack/<mission_id>/synthesis.json`（覆盖写，**version 每次递增**）；审计账本 `<dataDir>/dualtrack/<mission_id>/audit.jsonl` **append-only**，每次调用追加一行（入参摘要 + 那一稿合成文件的 sha256）—— 事后能核对「审计里那一行对应的是哪一稿文件」。重复调用 = 新版本，历史全在审计账本里。',
+    '错误：mission_not_found（编组任务不存在）/ invalid_arguments（sections / decision 的形状长度、source_track 不是真实轨道标签）/ dualtrack_rejected（不是双轨派生的任务，或还有轨道没收尾）/ internal_error（本进程没有落盘目录，或写盘失败）。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      mission_id: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 128,
+        description: '双轨派生过的那条编组任务 id（见 stratix_mission_status）。',
+      },
+      sections: {
+        type: 'array',
+        minItems: 1,
+        maxItems: MAX_DUALTRACK_SECTIONS,
+        items: {
+          type: 'object',
+          properties: {
+            topic: {
+              type: 'string',
+              minLength: 1,
+              maxLength: 200,
+              description: '这个议题在比什么（≤200 码点）。',
+            },
+            adopted: {
+              type: 'boolean',
+              description: 'true = 采纳了 source_track 那侧的做法；false = 两侧都没采纳。',
+            },
+            source_track: {
+              type: 'string',
+              minLength: 1,
+              maxLength: 32,
+              description: '采纳自哪条轨道（adopted=true 时必填；必须是真实轨道标签）。',
+            },
+            reason: {
+              type: 'string',
+              minLength: 1,
+              maxLength: MAX_BRIEF_FIELD_LEN,
+              description: '为什么这样裁（≤500 码点）—— 审计账本里的依据。',
+            },
+          },
+          required: ['topic', 'adopted', 'reason'],
+          additionalProperties: false,
+        },
+        description: '逐条合成结论（1–64 条，按输入顺序落盘）。',
+      },
+      decision: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_DUALTRACK_TEXT_LEN,
+        description: '总裁决（采纳了谁的总说法；≤2000 码点）。',
+      },
+      dissent: {
+        type: 'string',
+        maxLength: MAX_DUALTRACK_TEXT_LEN,
+        description: '双方异议（没被采纳的那一方的意见；选填，≤2000 码点）。',
+      },
+      made_by: {
+        type: 'string',
+        maxLength: 64,
+        description: '谁做的合成（署名；缺省 unspecified —— 工具不替调用方编造署名）。',
+      },
+    },
+    required: ['mission_id', 'sections', 'decision'],
+    additionalProperties: false,
+  },
+  errors: ['mission_not_found', 'invalid_arguments', 'dualtrack_rejected', 'internal_error'],
+  readOnly: false,
+  handler: async (args, host) => {
+    const missionId = requireString(args, 'mission_id');
+    const idIssue = checkDualTrackMissionId(missionId);
+    if (idIssue !== null) {
+      throw new McpToolError('invalid_arguments', `参数 mission_id 非法：${idIssue}`, {
+        hint: 'mission_id 用工具回执里给的原值（形如 mission_1760000000000_1）',
+      });
+    }
+    const dataDir = host.dataDir;
+    if (!dataDir) {
+      throw new McpToolError('internal_error', '本进程没有落盘目录（未接 dataDir 的宿主），合成记录无处落盘', {
+        hint: '改走与 service 同进程的 HTTP /mcp 端点（那里有 dataDir）',
+      });
+    }
+    const sections = readDualTrackSections(args);
+    const decision = requireString(args, 'decision');
+    if (countCodePoints(decision) > MAX_DUALTRACK_TEXT_LEN) {
+      throw new McpToolError('invalid_arguments', `参数 decision 超过 ${MAX_DUALTRACK_TEXT_LEN} 码点上限`);
+    }
+    const dissent = optionalStringAt(args, 'dissent', 'dissent') ?? '';
+    if (countCodePoints(dissent) > MAX_DUALTRACK_TEXT_LEN) {
+      throw new McpToolError('invalid_arguments', `参数 dissent 超过 ${MAX_DUALTRACK_TEXT_LEN} 码点上限`);
+    }
+    const madeBy = optionalStringAt(args, 'made_by', 'made_by') ?? 'unspecified';
+
+    // 前提校验（core 的同一份判定 —— 与任何别的读口同口径）：是双轨吗？轨道都终态了吗？
+    const state = host.getWorldState();
+    const record = getDualTrackRecord(missionId);
+    const check = checkDualTrackSynthesisReady(state.missions ?? [], record);
+    if (!check.ok) {
+      throw new McpToolError('dualtrack_rejected', `不能合成：${check.detail}`, {
+        details: {
+          reason: check.code,
+          ...(check.pending
+            ? {
+                pending: check.pending.map((pending) => ({
+                  label: pending.label,
+                  task_id: pending.taskId,
+                  phase: pending.phase,
+                })),
+              }
+            : {}),
+        },
+        hint:
+          check.code === 'not-dualtrack'
+            ? '先用 stratix_mission_dualtrack 把这份需求派成双轨，再来合成'
+            : '等这些轨道都收尾（done / cancelled）后再合成 —— 交付没到手就合成等于凭空裁',
+      });
+    }
+
+    // source_track 必须是真实轨道标签（否则合成记录里的「采纳自谁」是编的）。
+    const labels = new Set(check.record.tracks.map((track) => track.label));
+    for (const [index, section] of sections.entries()) {
+      if (section.sourceTrack !== null && !labels.has(section.sourceTrack)) {
+        throw new McpToolError(
+          'invalid_arguments',
+          `参数 sections[${index}].source_track 不是这条双轨的真实轨道标签`,
+          {
+            details: { reason: 'unknown-track-label', known: [...labels] },
+            hint: `source_track 只能是这些轨道标签之一：${[...labels].join('、')}`,
+          }
+        );
+      }
+    }
+
+    // 交付证据（分支 / 基线）—— 读口是任务结果信封；读不到就如实留 null，不编。
+    const tracks = await collectDualTrackDeliveries(host, state, check.record);
+
+    // 落盘 + 审计（版本递增；审计 append-only；哈希对得上）。
+    const madeAt = Date.now();
+    let written;
+    try {
+      written = writeDualTrackSynthesis(dataDir, missionId, {
+        missionId,
+        tracks,
+        sections,
+        decision,
+        dissent,
+        madeBy,
+        madeAt,
+        madeAtIso: new Date(madeAt).toISOString(),
+      });
+    } catch (error) {
+      throw new McpToolError(
+        'internal_error',
+        `合成记录落盘失败：${error instanceof Error ? error.message : String(error)}`,
+        { hint: '查 service 进程日志确认 dataDir 是否可写；本次合成没有落盘，审计账本也没记' }
+      );
+    }
+    let audit;
+    try {
+      audit = appendDualTrackAudit(dataDir, missionId, {
+        at: new Date(madeAt).toISOString(),
+        version: written.version,
+        missionId,
+        inputSummary: {
+          sections: sections.length,
+          adopted: sections.filter((section) => section.adopted).length,
+          rejected: sections.filter((section) => !section.adopted).length,
+          decision,
+          dissent,
+          madeBy,
+        },
+        synthesisSha256: written.sha256,
+      });
+    } catch (error) {
+      throw new McpToolError(
+        'internal_error',
+        `审计账本追加失败：${error instanceof Error ? error.message : String(error)}`,
+        {
+          hint: '查 service 进程日志确认 dataDir 是否可写；合成记录已落盘，但这一稿没有进审计账本',
+        }
+      );
+    }
+
+    return toToolResult({
+      ok: true,
+      data: {
+        mission_id: missionId,
+        version: written.version,
+        synthesis_path: written.path,
+        synthesis_sha256: written.sha256,
+        synthesis_bytes: written.bytes,
+        audit_path: audit.path,
+        audit_entries: audit.entries,
+        tracks: tracks.map((track) => ({
+          label: track.label,
+          character_id: track.characterId,
+          agent_kind: track.agentKind,
+          task_id: track.taskId,
+          branch: track.branch,
+          base_commit: track.baseCommit,
+          head_commit: track.headCommit,
+        })),
+        sections_count: sections.length,
+        adopted_count: sections.filter((section) => section.adopted).length,
+        poll: {
+          tool: 'stratix_mission_status',
+          args: { mission_id: missionId },
+        },
+      },
+    });
+  },
+};
 
 export const missionStatusTool: ToolSpec = {
   name: 'stratix_mission_status',

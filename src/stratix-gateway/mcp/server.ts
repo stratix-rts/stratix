@@ -25,7 +25,7 @@ import { driverClaimTool, driverStatusTool } from './tools/driver';
 import { GOAL_MCP_TOOLS } from './tools/goal';
 import { copilotStatusTool, missionReadyTool, unmergedDeliveriesTool } from './tools/governance';
 import { labelDefineTool } from './tools/labels';
-import { missionCreateTool, missionCancelTool, missionCompleteTool, missionCheckpointTool, missionConfirmTool, missionDecomposeTool, missionHaltTool, missionStatusTool } from './tools/mission';
+import { missionCreateTool, missionCancelTool, missionCompleteTool, missionCheckpointTool, missionConfirmTool, missionDecomposeTool, missionDualTrackTool, missionHaltTool, missionStatusTool, dualTrackSynthesizeTool } from './tools/mission';
 import { PROGRAM_MCP_TOOLS } from './tools/program';
 import {
   taskClaimTool,
@@ -111,6 +111,8 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   taskRejectTool, //       §2.47（mission_1796679285548_11：驳回待批准的执行计划 —— 位次紧跟 approve）
   missionCreateTool, //    §2.5
   missionDecomposeTool, // §2.21（task_201_03：mission 域写面 —— 父任务一次拆解成子任务树；位次插在 create 与 status 之间）
+  missionDualTrackTool, //   §2.56（task_1797187170991_66：方案双轨派生 —— 同一份需求派给不同模型族各解一遍；位次紧跟 decompose）
+  dualTrackSynthesizeTool, // §2.57（task_1797187170991_66：合成记录落盘与审计 —— 不做语义合成，只留痕）
   missionStatusTool, //    §2.6
   missionCheckpointTool, // §2.9（位次插在 mission 域内）
   missionConfirmTool, //   §2.14（mission 域写面：放行一条待确认的编组任务）
