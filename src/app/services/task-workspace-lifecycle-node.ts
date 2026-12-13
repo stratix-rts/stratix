@@ -1117,9 +1117,15 @@ export function createNodeTaskWorkspaceLifecycle(
         ).violations;
       }
       // 路径规格里派生出来的目录可能在盘上与索引都不存在（如 reports/__tests__）——
-      // git add -A -f -- <pathspec> 对「未匹配任何文件」的规格直接 fatal，把整个收尾炸成
+      // git add -- <pathspec> 对「未匹配任何文件」的规格直接 fatal，把整个收尾炸成
       // 交付证据不完整（事故 task_1797125670821_4：305ef4c3 上首个真实收尾即中招）。
       // 先按「盘上存在或索引有登记」剪掉空规格；全部剪空则不 stage（范围外交接仍单列）。
+      // 暂存一律走显式文件清单，不再 -f 硬塞（事故 8abed0d6/ff410f32/44ca17b9：
+      // src/node_modules 软链被 -f 扫进 WIP，父会话合并时被迫手工剥离 618e05f7）：
+      // 已跟踪改动取 `diff base -- scope`（被 ignore 规则覆盖但已跟踪的文件仍在此列，
+      // add -u 对显式清单照常入册、不踩 ignore 咨询）；新文件取
+      // `ls-files --others --exclude-standard -- scope`（天然排除被忽略路径）后
+      // `add --` 显式入册。两份清单都拼不出被忽略路径，它们从此进不了 WIP 提交。
       let scope: string[] | null = null;
       if (allowedPaths) {
         const candidate = auditTaskWriteScope([], { allowedPaths, forbiddenPaths: [] }).allowedPaths;
@@ -1138,7 +1144,22 @@ export function createNodeTaskWorkspaceLifecycle(
           if (allowedPaths) {
             await runGit(directory, ['reset', '--'], gitOptions);
             if (scope && scope.length > 0) {
-              await runGit(directory, ['add', '-A', '-f', '--', ...scope], gitOptions);
+              const [trackedChanges, untrackedOthers] = await Promise.all([
+                runGit(directory, [
+                  'diff', '--name-only', '--no-renames', '-z', baseCommit, '--', ...scope,
+                ], gitOptions),
+                runGit(directory, [
+                  'ls-files', '--others', '--exclude-standard', '-z', '--', ...scope,
+                ], gitOptions),
+              ]);
+              const trackedUpdates = nullSeparatedPaths(trackedChanges);
+              const newFiles = nullSeparatedPaths(untrackedOthers);
+              if (trackedUpdates.length > 0) {
+                await runGit(directory, ['add', '-u', '--', ...trackedUpdates], gitOptions);
+              }
+              if (newFiles.length > 0) {
+                await runGit(directory, ['add', '--', ...newFiles], gitOptions);
+              }
             }
           } else {
             await runGit(directory, ['add', '-A'], gitOptions);

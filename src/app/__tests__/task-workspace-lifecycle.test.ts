@@ -573,7 +573,7 @@ test('G2 真实验证非零退出即 failed，保留输出且绝不采用 worker
   expectBuiltinWhitespace(verification);
 });
 
-test('gitignore 内 allowedPaths 改动形成自动 WIP，并命中回合提前结束检测', async () => {
+test('gitignore 内 allowedPaths 的改动不进 WIP，无提交无报告命中回合提前结束检测', async () => {
   const repo = await makeRepo();
   const dataDir = await tempDir('stratix-g2-ignored-data-');
   await writeFile(path.join(repo, '.gitignore'), 'node_modules/\n.env\ntmp/\n', 'utf8');
@@ -598,16 +598,19 @@ test('gitignore 内 allowedPaths 改动形成自动 WIP，并命中回合提前�
   await waitFor(() => h.settled.length === 1, 'ignored 目录任务收尾');
 
   expect(h.settled[0].status).toBe('failed');
-  expect(h.settled[0].output).toMatch(/^回合提前结束：worker 无提交无报告，CLI 正常回执；/);
+  // 无暂存 ⇒ 无 WIP ⇒ head 停在基线，「回合提前结束」检测（以宿主 WIP 为证据）不再触发；
+  // 任务仍按 verification_failed 正常失败留档。
+  expect(h.settled[0].output).toContain('交付验证失败');
+  expect(h.settled[0].output).not.toMatch(/^回合提前结束/);
   const [entry] = await readTaskWorkspaceRegistry(dataDir);
   expect(entry.deliveryAudit).toMatchObject({
     status: 'failed', failureCode: 'verification_failed',
     baseCommit: entry.baseCommit, headCommit: entry.baseCommit, changes: [],
   });
-  expect(entry.headCommit).not.toBe(entry.baseCommit);
-  expect(git(entry.directory, 'rev-parse', 'HEAD^').trim()).toBe(entry.baseCommit);
-  expect(git(entry.directory, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').trim())
-    .toBe('tmp/result.ts');
+  // 被忽略的交付不再被 -f 硬塞进快照：HEAD 停在基线，基线之后零提交；
+  // 盘上文件仅留作现场（保留语义照旧），但提交树里绝不出现。
+  expect(entry.headCommit).toBe(entry.baseCommit);
+  expect(git(entry.directory, 'rev-list', '--count', `${entry.baseCommit}..HEAD`).trim()).toBe('0');
   await expect(readFile(path.join(entry.directory, 'tmp', 'result.ts'), 'utf8'))
     .resolves.toBe('ignored delivery\n');
 });
@@ -977,4 +980,53 @@ test('index.lock 占用时有界重试，锁消失后 WIP 接在 worker 已有�
     headCommit: settlement.headCommit,
     wipSnapshot: { indexLockRetries: 1, indexLockWaitMs: 500 },
   });
+});
+
+test('WIP 快照剥离 .gitignore 覆盖路径：软链/散文件不进册，正常改动同批照旧入册', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-ignore-strip-data-');
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+  });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_ignore_strip',
+    sourceCwd: repo,
+    workspace: {
+      branch: 'agent/ignore-strip',
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt', 'src', 'notes'],
+        forbiddenPaths: [],
+        verificationCommands: [],
+      },
+    },
+  });
+
+  // 复刻事故现场：prepare 自动搭好的 task-engine 软链 + 一份被忽略的散文件。
+  const engineLink = path.join(lease.cwd, 'src/node_modules/@stratix/task-engine');
+  expect((await lstat(engineLink)).isSymbolicLink()).toBe(true);
+  expect(await readlink(engineLink)).toBe('../../../packages/task-engine');
+  await writeFile(path.join(lease.cwd, 'src/node_modules/stray.txt'), 'ignored stray\n', 'utf8');
+  expect(git(lease.cwd, 'check-ignore', 'src/node_modules/stray.txt').trim())
+    .toBe('src/node_modules/stray.txt');
+  // 正常交付物：已跟踪文件改动 + 未跟踪新文件（未被忽略）。
+  await writeFile(path.join(lease.cwd, 'tracked.txt'), 'worker change\n', 'utf8');
+  await mkdir(path.join(lease.cwd, 'notes'), { recursive: true });
+  await writeFile(path.join(lease.cwd, 'notes/new.md'), 'legit delivery\n', 'utf8');
+
+  const settlement = await lease.settle({
+    outcome: 'completed', sessionLog: '', allowedPaths: ['tracked.txt', 'src', 'notes'],
+  });
+  expect(settlement.outOfScopeFiles).toBeUndefined();
+
+  const committed = git(lease.cwd, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD')
+    .split('\n').filter((line) => line.length > 0).sort();
+  expect(committed).toEqual(['notes/new.md', 'tracked.txt']);
+  expect(committed.join('\n')).not.toContain('node_modules');
+  expect(git(lease.cwd, 'rev-parse', 'HEAD^').trim()).toBe(lease.baseCommit);
+  // 现场保留语义照旧：被忽略路径仍留在盘上，只是不再进快照。
+  await expect(readFile(path.join(lease.cwd, 'src/node_modules/stray.txt'), 'utf8'))
+    .resolves.toBe('ignored stray\n');
+  expect((await lstat(engineLink)).isSymbolicLink()).toBe(true);
 });
