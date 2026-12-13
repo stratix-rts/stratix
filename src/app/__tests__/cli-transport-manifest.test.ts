@@ -115,7 +115,7 @@ describe('Adapter Manifest：七家内置同形投影', () => {
 
   test('逐通道 requiredEnv 清单：只声明本部署必需变量名，登录态/网关通道为空', () => {
     expect(Object.fromEntries(manifests().map((manifest) => [manifest.kind, manifest.requiredEnv]))).toEqual({
-      'claude-code': ['ANTHROPIC_API_KEY'],
+      'claude-code': [],
       codex: ['NEWAPI_API_KEY'],
       opencode: [],
       kimi: [],

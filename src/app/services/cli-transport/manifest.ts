@@ -185,11 +185,11 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
     auth: {
       status: 'unknown',
       value: null,
-      note: `${AUTH_UNPROBED_NOTE}。task_217_01 样例 init 事件自报 apiKeySource=ANTHROPIC_API_KEY（枚举名，无密钥值）——fixture 证据，不外推为所有机器事实。`,
+      note: `${AUTH_UNPROBED_NOTE}。task_217_01 样例 init 事件自报 apiKeySource=ANTHROPIC_API_KEY（枚举名，无密钥值）——fixture 证据，不外推为所有机器事实。本机事实：claude CLI 认证由 ~/.claude/settings.json 的 env 提供 ANTHROPIC_API_KEY/ANTHROPIC_BASE_URL，服务进程 env 非必要；2026-12-13 08:04 观澜 task_1797120258220_3 completed 为证。`,
       evidence: [fixture('claude-stream-json-2.1.337-glm-5.3-flash.jsonl')],
     },
     installSource: { status: 'unknown', value: null, note: PENDING_LOCAL_FACT_NOTE },
-    requiredEnv: ['ANTHROPIC_API_KEY'],
+    requiredEnv: [],
     capabilities: {
       ...WORKER_COMMIT_DELIVERY_CAPABILITIES,
       drivability: {
