@@ -169,6 +169,7 @@ const DOM_FACTS = `(() => {
 
   // ② 底栏（控制岛）
   const bottomBar = document.querySelector('.hud-bottom-bar');
+  const bottomBody = document.querySelector('.hud-bottom-bar-body');
   const replaySlot = document.querySelector('.hud-replay-slot');
 
   // ③ / ④ 会话面板 + 日志抽屉
@@ -181,6 +182,19 @@ const DOM_FACTS = `(() => {
   const lastMeta = lastRow ? lastRow.querySelector('[data-role="row-meta"]') : null;
   const drawerSlot = document.querySelector('[data-role="log-drawer"]');
   const drawerEl = drawerSlot ? drawerSlot.querySelector('strat-log-drawer') : null;
+
+  // ④ 折叠线上的行：末行元素在 DOM 里通常远在容器下方（可滚动），
+  //    真正会被切半的是**折叠线上那一行**（底缘越过容器下缘的那一行）。
+  const rowsBoxAll = rows ? rows.getBoundingClientRect() : null;
+  const foldRow = rowsBoxAll
+    ? rowEls
+        .filter((r) => r.getBoundingClientRect().bottom > rowsBoxAll.bottom + 0.5)
+        .sort((a, b) => a.getBoundingClientRect().bottom - b.getBoundingClientRect().bottom)[0] ?? null
+    : null;
+  const foldMeta = foldRow ? foldRow.querySelector('[data-role="row-meta"]') : null;
+  // ② 岛身：底色画在岛身上（内容按内容长），回放条必须落在岛身的底色盒里。
+  const bodyBox = bottomBody ? bottomBody.getBoundingClientRect() : null;
+  const replayBox = replaySlot ? replaySlot.getBoundingClientRect() : null;
 
   return {
     viewport: { w: window.innerWidth, h: window.innerHeight, dpr: window.devicePixelRatio },
@@ -198,6 +212,13 @@ const DOM_FACTS = `(() => {
     item2_bottomBar: {
       bottomBar: box(bottomBar),
       background: style(bottomBar, 'backgroundColor'),
+      bottomBody: box(bottomBody),
+      bottomBodyBackground: style(bottomBody, 'backgroundColor'),
+      // 回放条顶缘是否在岛身（底色盒）之内（false ⇒ 条子画在裸画布上 ⇒ 精灵能压住它）。
+      replayInsideBody: bodyBox && replayBox ? replayBox.top >= bodyBox.top - 0.5 : null,
+      // 回放条顶缘高出岛框顶缘的像素数（>0 ⇒ 内容溢出岛框，画在岛框之外）。
+      replayAboveIslandTop:
+        bottomBar && replaySlot ? r(bottomBar.getBoundingClientRect().top - replaySlot.getBoundingClientRect().top) : null,
       replaySlot: box(replaySlot),
       replayText: replaySlot ? deepText(replaySlot).slice(0, 200) : null,
       text: bottomBar ? deepText(bottomBar).slice(0, 400) : null,
@@ -209,7 +230,11 @@ const DOM_FACTS = `(() => {
       rowsOverflow: overflowOf(rows),
       // 滚动条占宽 = offsetWidth - clientWidth（>0 ⇒ 有原生滚动条画在右边）。
       rowsScrollbarWidth: rows ? r(rows.offsetWidth - rows.clientWidth) : null,
+      // 外层槽位的原生滚动条：内容溢出（scrollH > clientH）就会在槽位右缘画一条竖条。
+      slotScrollbarWidth: sessionSlot ? r(sessionSlot.offsetWidth - sessionSlot.clientWidth) : null,
       slotOverflow: overflowOf(sessionSlot),
+      // 外层槽位内容溢出的像素数（>0 ⇒ 槽位右缘有滚动条 ⇒ 看着像误画的一条竖线）。
+      slotOverflowY: sessionSlot ? r(sessionSlot.scrollHeight - sessionSlot.clientHeight) : null,
       drawerSlot: box(drawerSlot),
       railRight: box(document.querySelector('.hud-rail-right')),
     },
@@ -223,6 +248,33 @@ const DOM_FACTS = `(() => {
       lastRowClippedBy: lastRow && rows ? r(lastRow.getBoundingClientRect().bottom - rows.getBoundingClientRect().bottom) : null,
       // 末行下缘越过日志槽位上缘的像素数（>0 ⇒ 被日志面板上缘裁切）。
       lastRowPastDrawerTop: lastRow && drawerSlot ? r(lastRow.getBoundingClientRect().bottom - drawerSlot.getBoundingClientRect().top) : null,
+      // 折叠线上的行（底缘越过容器下缘 ⇒ 被切半）：none ⇒ 折叠线落在整行边界上。
+      foldRow: box(foldRow),
+      foldMeta: box(foldMeta),
+      foldMetaText: foldMeta ? (foldMeta.innerText ?? '').trim() : null,
+      // 折叠行被切掉的像素数（>0 ⇒ 该行被切半；0/none ⇒ 整行边界）。
+      foldClippedBy: foldRow && rows ? r(foldRow.getBoundingClientRect().bottom - rows.getBoundingClientRect().bottom) : null,
+      // 该行是否**骑在折叠线上**（行顶 < 容器下缘 < 行底）—— 骑上去就是被切半的那一行。
+      // 整行都在折叠线以下 ⇒ 根本没露出来（不是「被切」，是「没显示」）。
+      foldRowStraddles:
+        foldRow && rows
+          ? foldRow.getBoundingClientRect().top < rows.getBoundingClientRect().bottom - 0.5
+          : false,
+      // 骑线时露在折叠线下方的行高（= 被切掉的部分）。
+      foldVisibleBelowFoldPx:
+        foldRow && rows
+          ? r(Math.max(0, foldRow.getBoundingClientRect().bottom - rows.getBoundingClientRect().bottom))
+          : null,
+      // 折叠线上最后一行**整行可见**的下缘 vs 容器下缘（差 ≈0 ⇒ 折叠线落在整行边界上）。
+      foldWholeRowBottomDelta:
+        rows && rowEls.length
+          ? r(
+              (rowEls.filter((x) => x.getBoundingClientRect().bottom <= rows.getBoundingClientRect().bottom + 0.5).pop()
+                ?.getBoundingClientRect().bottom ?? rows.getBoundingClientRect().bottom) -
+                rows.getBoundingClientRect().bottom,
+            )
+          : null,
+      foldRowPastDrawerTop: foldRow && drawerSlot ? r(foldRow.getBoundingClientRect().bottom - drawerSlot.getBoundingClientRect().top) : null,
     },
   };
 })()`;
@@ -286,13 +338,16 @@ const overlaps = unitIslandOverlaps(scene, island);
 await shot(`00-full-${TAG}-${VW}x${VH}.png`);
 
 // ① 态势角标
+// why 纵向起点取入口自己的 y（不写死 0）：窄屏布局里披露条不在顶栏同一行（y≈590），
+//   写死 0 会截到顶栏、根本看不到角标。
 const entryBox = dom.item1_statusBadge.entry;
 if (entryBox) {
+  const top = Math.max(0, entryBox.y - 24);
   await shot(`01-badge-${TAG}-topright.png`, {
-    clip: { x: Math.max(0, entryBox.x - 40), y: 0, width: Math.min(VW, 240), height: 110 },
+    clip: { x: Math.max(0, entryBox.x - 40), y: top, width: Math.min(VW, entryBox.right - entryBox.x + 80), height: 110 },
   });
   await shot(`01-badge-${TAG}-topright-zoom4.png`, {
-    clip: { x: Math.max(0, entryBox.x - 16), y: 0, width: Math.min(VW, 96), height: 72 },
+    clip: { x: Math.max(0, entryBox.x - 16), y: top, width: Math.min(VW, 96), height: 72 },
     scale: 'css',
   });
 }
@@ -310,12 +365,21 @@ if (rowsBox) {
 }
 
 // ④ 会话列表末行 + 日志面板上缘
-const lr = dom.item4_lastRowClipped.lastRow;
+// 截**折叠线上那一行**（被切半的就是它），不是 DOM 里最后一个行元素（那行远在容器下方，截不到）。
+const foldRowBox = dom.item4_lastRowClipped.foldRow;
+const lr = foldRowBox ?? dom.item4_lastRowClipped.lastRow;
 const drawer = dom.item3_sessionScrollbar.drawerSlot;
 if (lr && drawer) {
   const top = Math.max(0, Math.min(lr.y - 70, drawer.y - 40));
   await shot(`04-lastrow-${TAG}-clip.png`, {
     clip: { x: Math.max(0, lr.x - 24), y: top, width: Math.min(1440, lr.w + 48), height: Math.min(900, 200) },
+  });
+}
+// ③ 会话面板**槽位右缘**（外层滚动条画在这条边上，不在 rows 右缘）
+const slotBox = dom.item3_sessionScrollbar.sessionSlot;
+if (slotBox) {
+  await shot(`03-slot-${TAG}-rightedge.png`, {
+    clip: { x: Math.max(0, slotBox.right - 40), y: Math.max(0, slotBox.y), width: 40, height: Math.min(900, slotBox.h) },
   });
 }
 
