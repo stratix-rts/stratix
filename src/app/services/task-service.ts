@@ -198,7 +198,11 @@
  *   transport 一结束（done / error / 流结束 / 抛错）就调 endPullTaskRound —— 回合结束规则从此有调用方。
  */
 
-import { missionDispositionForTaskFailure, taskFailureCode } from '@stratix/task-engine';
+import {
+  missionDispositionForTaskFailure,
+  taskFailureCode,
+  TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX,
+} from '@stratix/task-engine';
 
 import { emitWorldEvent, onWorldEvent } from '../../core/bus';
 import { personaPlanFirst } from '../../core/character/persona';
@@ -342,6 +346,7 @@ import {
   type TaskWorkspaceLeaseRef,
   type TaskWorkspaceLifecycle,
   type TaskWorkspaceSettlement,
+  type TaskWorkspaceDeliveryReview,
 } from './task-workspace-lifecycle';
 
 // ============================================================================
@@ -4189,6 +4194,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     }
   };
 
+  const turnEndedWithoutDeliveryReason = (
+    review: TaskWorkspaceDeliveryReview,
+    settlement: TaskWorkspaceSettlement,
+  ): string | null => {
+    const audit = review.audit;
+    if (audit.status !== 'failed' || audit.failureCode !== 'verification_failed') return null;
+    // settle 只在有暂存改动时新建自动 WIP；G2 时的 HEAD 仍是基线才证明此前没有 worker 提交。
+    if (audit.headCommit !== audit.baseCommit || settlement.headCommit === audit.headCommit) return null;
+    if (audit.changes.some((file) => file === 'reports' || file.startsWith('reports/'))) return null;
+    return `${TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX}：worker 无提交无报告，CLI 正常回执；` +
+      `headCommit=wipCommit=${settlement.headCommit}，交付审计为 verification_failed`;
+  };
+
   /**
    * transport 失败收尾：先保存现场，再沿原有 failTask → task.failed 唯一相位路径落地。
    *
@@ -4210,6 +4228,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     workspaceLease: TaskWorkspaceLease | null = null,
     rateLimit?: RateLimitFailureEvidence,
     transportCode?: TransportErrorCode,
+    deliveryReview?: TaskWorkspaceDeliveryReview,
   ): Promise<void> => {
     // 限流留证（@since task_268）：结构化快照进会话（JSON 一行，可被机器读）。
     if (rateLimit) recorder.step(task.id, '上游限流', JSON.stringify(rateLimit));
@@ -4217,6 +4236,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     if (workspaceLease) {
       const settled = await settleTaskWorkspace(task, workspaceLease, 'failed', reason);
       output = settled.output;
+      if (deliveryReview && settled.settlement) {
+        const earlyTurnReason = turnEndedWithoutDeliveryReason(deliveryReview, settled.settlement);
+        if (earlyTurnReason) output = `${earlyTurnReason}\n${settled.output}`;
+      }
       output = await appendPostMortemNotice(task, workspaceLease, settled.settlement, transportCode, output);
     } else if (deps.rescueTaskArtifacts && cwd) {
       try {
@@ -4279,7 +4302,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       return null;
     }
     if (review?.status === 'failed') {
-      await failTaskWithRescue(task, taskDeliveryFailureText(review), cwd, lease);
+      await failTaskWithRescue(task, taskDeliveryFailureText(review), cwd, lease, undefined, undefined, review);
       return null;
     }
     if (review && review.audit.changes.length === 0 && task.workspace?.delivery?.allowEmptyDelivery !== true) {

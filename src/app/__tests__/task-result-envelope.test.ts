@@ -396,6 +396,9 @@ test('G2 失败文案投影稳定 failureCode', () => {
   expect(taskFailureCode(task({ id: 'verify', status: 'failed', output: '交付验证失败：exit=1' }))).toBe('verification_failed');
   expect(taskFailureCode(task({ id: 'evidence', status: 'failed', output: '交付证据不完整：missing' }))).toBe('delivery_evidence_incomplete');
   expect(taskFailureCode(task({ id: 'zero', status: 'failed', output: '零改动交付：没有非空合并 diff' }))).toBe('zero_change');
+  expect(taskFailureCode(task({
+    id: 'turn-end', status: 'failed', output: '回合提前结束：worker 无提交无报告，CLI 正常回执',
+  }))).toBe('turn_ended_without_delivery');
 });
 
 test('自循环审计进入同一结果信封：worktree/diff/真实验证/轮次与副驾合并确认可回看', async () => {

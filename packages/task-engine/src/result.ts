@@ -162,6 +162,10 @@ export const WORKSPACE_UNAVAILABLE_FAILURE_CODE = 'workspace_unavailable';
 export const ZERO_CHANGE_FAILURE_CODE = 'zero_change';
 export const ZERO_CHANGE_FAILURE_PREFIX = '零改动交付';
 
+/** worker 正常结束回合，但只有自动 WIP、没有 worker 提交与报告时的任务级失败分类码。 */
+export const TURN_ENDED_WITHOUT_DELIVERY_FAILURE_CODE = 'turn_ended_without_delivery';
+export const TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX = '回合提前结束';
+
 /**
  * 失败任务 → 失败分类码（**分类码**，不是任务相位；相位词表不变）。
  *
@@ -180,6 +184,7 @@ export function taskFailureCode(record: {
   const output = record.output;
   const prefixes: readonly [string, string][] = [
     [ZERO_CHANGE_FAILURE_PREFIX, ZERO_CHANGE_FAILURE_CODE],
+    [TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX, TURN_ENDED_WITHOUT_DELIVERY_FAILURE_CODE],
     ['写范围越界', 'write_scope_violation'],
     ['交付验证失败', 'verification_failed'],
     ['交付证据不完整', 'delivery_evidence_incomplete'],
