@@ -56,9 +56,12 @@
 //   「哪些依赖是门」只有需求门账本知道 —— 工具层从账本读出门依赖的 id / kind 喂进去。
 import {
   DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT,
+  DEFAULT_MISSION_DUPLICATE_THRESHOLD,
   DEFAULT_MISSION_TOKEN_BUDGET_TOKENS,
+  findMissionDuplicates,
   GATE_DEPENDENCY_NOT_PASSED,
   isTerminalTaskStatus,
+  type MissionDuplicateDeliveredTask,
   type MissionGateDependencyOptions,
   type MissionTokenBudget,
   type MissionTokenEstimate,
@@ -192,6 +195,8 @@ const BRIEF_FIELDS = ['requirements', 'acceptance', 'deliverables', 'constraints
 /** 列表模式默认返回条数 / 上限（与 schema 同值；此处是代码侧兜底）。 */
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
+const RECENT_DUPLICATE_TASKS_PER_VIEW = 20;
+const RECENT_DUPLICATE_TASK_LIMIT = 20;
 
 export const missionCreateTool: ToolSpec = {
   name: 'stratix_mission_create',
@@ -215,6 +220,9 @@ export const missionCreateTool: ToolSpec = {
     'brief 是这条任务的结构化正文契约：requirements 需求 / acceptance 验收标准 / deliverables 交付物 / constraints 约束，',
     '四段都可省，只记不校验。depends_on 是前置编组任务 id 列表（上限 32）：**带依赖的编组会在依赖满足前拒绝 confirm** ——',
     '任务停在 pending，回执的 blocked_by_dependencies 报出还差哪几个前置。',
+    '建单前查重：对照本副本的在途编组任务与 taskResults 最近终态任务；命中时回执带 duplicate_suspect.candidates',
+    '（id / title / phase / 命中词组依据），只提示、不拦截，创建照常成功。duplicate_check_threshold 缺省 4，',
+    '标题词组每个 2 分、需求词组每个 1 分；传 null 关闭查重。taskResults 未挂或读取失败时只对照在途编组任务。',
     '错误：invalid_arguments（title 为空或超长 / brief 段名非法或超长 / depends_on 超 32 条）/',
     'mission_capacity_exceeded（可重试）/ illegal_transition。',
   ].join('\n'),
@@ -279,13 +287,19 @@ export const missionCreateTool: ToolSpec = {
         description:
           '前置编组任务 id 列表（上限 32）。前置未收尾时本任务不被允许确认（core 守门）。',
       },
+      duplicate_check_threshold: {
+        type: ['integer', 'null'],
+        minimum: 1,
+        default: DEFAULT_MISSION_DUPLICATE_THRESHOLD,
+        description: '查重命中阈值，缺省 4；标题共享词组每个 2 分、需求共享词组每个 1 分。null = 不提示。',
+      },
     },
     required: ['title'],
     additionalProperties: false,
   },
   errors: ['invalid_arguments', 'mission_capacity_exceeded', 'illegal_transition', 'internal_error'],
   readOnly: false,
-  handler: (args, host) => {
+  handler: async (args, host) => {
     const title = requireString(args, 'title');
     if (countCodePoints(title) > MAX_MISSION_TITLE_LEN) {
       throw new McpToolError(
@@ -306,6 +320,10 @@ export const missionCreateTool: ToolSpec = {
     const priority = optionalEnum(args, 'priority', MISSION_PRIORITIES) ?? DEFAULT_MISSION_PRIORITY;
     const brief = readBrief(args);
     const dependsOn = readDependsOn(args);
+    const duplicateCheckThreshold = args.duplicate_check_threshold === null
+      ? null
+      : optionalInteger(args, 'duplicate_check_threshold', { min: 1 })
+        ?? DEFAULT_MISSION_DUPLICATE_THRESHOLD;
 
     const state = host.getWorldState();
     // ── 容量守门：与 core 的 createMission **同一把尺子**（照 task.ts 的 task_277 修法）──
@@ -353,6 +371,22 @@ export const missionCreateTool: ToolSpec = {
         );
       }
     }
+
+    const recentDelivered = duplicateCheckThreshold === null
+      ? []
+      : await readRecentDuplicateTasks(host, state.activeInstanceId);
+    const duplicateCandidates = duplicateCheckThreshold === null ? [] : findMissionDuplicates({
+      title,
+      requirementText: briefRequirementText(brief),
+      missions: scopedMissions.map((item) => ({
+        id: item.id,
+        title: item.title,
+        phase: item.phase,
+        requirementText: briefRequirementText(item.brief),
+      })),
+      recentDelivered,
+      threshold: duplicateCheckThreshold,
+    });
 
     // ① 建任务 —— 只发命令，落库与相位由 core 裁决（core 会自行对账名单：去重、剔未知单位）。
     //    brief / dependsOn 原样透传：归一（trim / 丢空段 / 去重 / 丢自依赖）在 core 的 machine.ts 里做，
@@ -467,6 +501,16 @@ export const missionCreateTool: ToolSpec = {
         // 门没过时另报门的事实（门 id / 种类 / 当前相位）—— 前置清单里只有一个 id，
         //   光看 id 不知道"卡在门上"还是"卡在普通前置上"。
         ...(gateBlockers.length > 0 ? { blocked_by_gates: gateBlockers.map(gateBlockerOut) } : {}),
+        ...(duplicateCandidates.length > 0 ? {
+          duplicate_suspect: {
+            candidates: duplicateCandidates.map((candidate) => ({
+              mission_id: candidate.id,
+              title: candidate.title,
+              phase: candidate.phase,
+              evidence: candidate.evidence,
+            })),
+          },
+        } : {}),
         next:
           missingDependencies.length > 0
             ? {
@@ -2152,6 +2196,38 @@ function cancelRejectionHint(phase: MissionPhase): string {
     default:
       return '用 stratix_mission_status 看当前相位';
   }
+}
+
+async function readRecentDuplicateTasks(
+  host: McpHost,
+  instanceId: WorldState['activeInstanceId'],
+): Promise<readonly MissionDuplicateDeliveredTask[]> {
+  const taskResults = host.taskResults;
+  if (!taskResults) return [];
+  try {
+    const pages = await Promise.all((['done', 'failed'] as const).map((view) => taskResults.list({
+      view,
+      limit: RECENT_DUPLICATE_TASKS_PER_VIEW,
+      ...(instanceId ? { instanceId } : {}),
+    })));
+    return pages
+      .flatMap((page) => page.tasks)
+      .sort((left, right) => (right.endedAt ?? right.timing?.completedAt ?? 0)
+        - (left.endedAt ?? left.timing?.completedAt ?? 0))
+      .slice(0, RECENT_DUPLICATE_TASK_LIMIT)
+      .map((task) => ({
+        id: task.taskId,
+        title: task.goalTitle?.trim() || task.taskId,
+        phase: task.status,
+        requirementText: task.goalPrompt ?? '',
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function briefRequirementText(brief: MissionBrief | undefined): string {
+  return BRIEF_FIELDS.map((field) => brief?.[field] ?? '').join('\n');
 }
 
 /**

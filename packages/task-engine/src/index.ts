@@ -6,3 +6,4 @@ export * from './mission-queue';
 export * from './delivery-gates';
 export * from './result';
 export * from './goal-title';
+export * from './mission-duplicate';
