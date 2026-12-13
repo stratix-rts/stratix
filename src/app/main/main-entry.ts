@@ -269,8 +269,8 @@ import { INPUT_FOCUS_KEY } from '../../world/input-focus';
 // 动效降级标志（@since v3.8，task_140）：reduced-motion 时入场直接落位（world 零 DOM，判在 app 层）。
 import { REDUCED_MOTION_KEY } from '../../world/motion';
 // 昼夜模式键（@since mission_1796651148230_5）：缺省按系统本地时间，用户偏好可覆盖（world 零 DOM）。
-// 任务对账板（@since 2026-12-08「忠实投影」）：主画布的建筑层吃的是这块板；
-//   小地图要投影同样的区域 / 建筑几何 ⇒ 组合根用**同一份输入**喂另一块板（口径见接线注）。
+// 任务对账板（@since 2026-12-08「忠实投影」）：回放投影仍使用独立状态切片；
+//   小地图改读 BattlefieldScene 的共享板几何，不再创建镜像板。
 import {
   sample60s as samplePoses60s,
   worldAt as worldPoseAt,
@@ -1982,8 +1982,8 @@ async function boot(): Promise<void> {
   //   单位：core 的 WorldState.units（**与主画布同一份清单 + 同一套副本过滤口径**）
   //     + 位置真相（世界层 unit.position 事件累积表 minimapPositions —— 小地图与快捷键居中共用同一份）
   //     + 选择集（WorldState.selection）+ 任务相位（world 的 taskPhaseView，与主画布相位板同口径）；
-  //   任务地块与建筑：world 对账板（MapBoard）—— 主画布的建筑层吃的是同一块板、同一份输入，
-  //     这里用同一份输入喂另一块板取几何（invariant 见下）；
+  //   任务地块与建筑：BattlefieldScene 的 MapBoard 对账产物，经组合根发布口投影，
+  //     主画布与小地图共用同一块参与布局的板；
   //   视口：camera.moved（相机位姿）+ 战场视口尺寸 → 世界坐标矩形；
   //     视口尺寸变了（窗口 resize / 面板开合）按同一份位姿重算 —— 位姿没变时 world 不重报 camera.moved；
   //   交互：组件发的 unit.select / camera.center 经 adapter.dispatch 走既有命令口（语义不变）。
@@ -2135,12 +2135,8 @@ async function boot(): Promise<void> {
       return;
     }
     if (event.type === 'project.changed') {
-      // 换副本 / 回大厅：场景会复位它的对账板（BattlefieldScene 的场景复位），
-      //   这里同步复位 —— 两块板同生命周期，否则区域占格会与主画布错位。
-      minimapMapBoard.reset();
-      minimapBoardScope = null;
-      minimapBoardMissions = null;
-      minimapBoardTasks = undefined;
+      // 先让上一副本的投影失效；场景 init / shutdown 会再发布 null，随后新场景发布新几何。
+      minimapBoardGeometry = null;
       syncMinimapScene();
     }
   });
@@ -2325,6 +2321,8 @@ async function boot(): Promise<void> {
         // why 独立一个键：这条读口与「重放时机」无关（时机由场景自己裁决），
         //   组合根只负责把读口交出去；快照早到 / 晚到由战场在装配完成后主动重放覆盖。
         booting.registry.set(WORLD_STATE_READ_KEY, () => worldStore.getState());
+        // 小地图只接收场景共享板的最新对账产物；不持有或推导第二份布局。
+        booting.registry.set(MAP_BOARD_GEOMETRY_PORT_KEY, mapBoardGeometryPort);
       },
     },
   });

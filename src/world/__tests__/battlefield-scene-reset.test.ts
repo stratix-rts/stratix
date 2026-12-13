@@ -36,11 +36,15 @@ jest.mock('phaser', () => {
 });
 
 import type { CharacterTask, MissionView, Point, UnitView } from '../../core/types';
-import { MapBoard, type BuildingState } from '../objects/task-building';
+import { MapBoard, type BuildingState, type MapSyncResult } from '../objects/task-building';
 import { ReplayBoard } from '../objects/replay-board';
 import { TaskFxBoard } from '../objects/task-fx';
 import { UnitRegistry } from '../objects/unit-registry';
-import { BattlefieldScene } from '../scenes/BattlefieldScene';
+import {
+  BattlefieldScene,
+  type MapBoardGeometry,
+  type MapBoardGeometryPort,
+} from '../scenes/BattlefieldScene';
 
 /** 测试窥探：四块板与场景字段都是私有表现态（对宿主不可见），只能从内部断言。 */
 interface UnitRegistryInternals {
@@ -140,6 +144,38 @@ describe('BattlefieldScene.init()：切副本前的显式清理（M1-09）', () 
     // 恢复站位与落位游标也归零（否则新副本的单位会接着旧副本的站位排）
     expect(unitInternals(boards.units).restoredPositions).toBeUndefined();
     expect(unitInternals(boards.units).spawnCursor).toBe(0);
+  });
+
+  test('共享板读口发布主画布同一次对账的产物，init 后几何同步失效', () => {
+    const scene = new BattlefieldScene();
+    const published: (MapBoardGeometry | null)[] = [];
+    const rendered: MapSyncResult[] = [];
+    const internals = scene as unknown as {
+      mapBoardGeometryPort: MapBoardGeometryPort;
+      buildingLayer: { sync(result: MapSyncResult): void };
+      dependencyFlowLayer: { sync(): void };
+      taskRegionFraming: { peek(): null; commit(): void; reset(): void };
+    };
+    internals.mapBoardGeometryPort = { publish: (geometry) => published.push(geometry) };
+    internals.buildingLayer = { sync: (result) => { rendered.push(result); } };
+    internals.dependencyFlowLayer = { sync: () => undefined };
+    internals.taskRegionFraming = {
+      peek: () => null,
+      commit: () => undefined,
+      reset: () => undefined,
+    };
+
+    scene.syncTasks([makeMission('m-a')], [makeTask('t-a', 'm-a')]);
+
+    const geometry = scene.getMapBoardGeometry();
+    expect(geometry?.regions).toBe(rendered[0]?.regions);
+    expect(geometry?.buildings).toBe(rendered[0]?.buildings);
+    expect(published).toEqual([geometry]);
+
+    scene.init();
+
+    expect(scene.getMapBoardGeometry()).toBeNull();
+    expect(published).toEqual([geometry, null]);
   });
 
   test('UnitRegistry.destroy() 确实被调用（此前全仓无调用方）', () => {

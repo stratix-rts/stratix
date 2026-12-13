@@ -12,6 +12,9 @@
  * @jest-environment jsdom
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
+
 import {
   clampToCanvas,
   defineStratMinimap,
@@ -725,5 +728,36 @@ describe('组件：任务地块 / 任务建筑 / 选中环 / 相位环', () => {
     expect(ctx.fillRect).toHaveBeenCalledTimes(1); // 视野框填充
     expect(ctx.strokeRect).toHaveBeenCalledTimes(2); // 视野框描边 + 小地图外框
     expect(ctx.strokes).toContain('#ffffff'); // 白框
+  });
+});
+
+
+// ============================================================================
+// 小地图共享场景 MapBoard：组合根读口接线（task_1797160510730_1）
+// ============================================================================
+
+describe('共享场景 MapBoard：只有场景板参与小地图布局', () => {
+  const mainSource = fs.readFileSync(
+    path.join(__dirname, '..', '..', 'app', 'main', 'main-entry.ts'),
+    'utf-8'
+  );
+
+  test('main-entry 不再创建小地图镜像板，唯一的 new MapBoard 属于范围外的回放条', () => {
+    expect(mainSource.match(/new MapBoard\(/g)).toHaveLength(1);
+    expect(mainSource).toMatch(/const replayMapBoard = new MapBoard\(/);
+    expect(mainSource).not.toMatch(
+      /minimapMapBoard|minimapBoardScope|minimapBoardMissions|minimapBoardTasks/
+    );
+  });
+
+  test('场景对账产物经 registry 发布口进入 setScene，project.changed 先作废旧几何', () => {
+    expect(mainSource).toMatch(
+      /booting\.registry\.set\(MAP_BOARD_GEOMETRY_PORT_KEY, mapBoardGeometryPort\)/
+    );
+    expect(mainSource).toMatch(/regions: geometry \? geometry\.regions : \[\]/);
+    expect(mainSource).toMatch(/geometry\.buildings\.map\(\(building\)/);
+    expect(mainSource).toMatch(
+      /event\.type === 'project.changed'[\s\S]*?minimapBoardGeometry = null;[\s\S]*?syncMinimapScene\(\);/
+    );
   });
 });
