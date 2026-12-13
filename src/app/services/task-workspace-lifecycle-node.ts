@@ -156,8 +156,45 @@ function includePath(line: string): string {
   return normalized;
 }
 
+function isTaskWorkspacePath(target: string): boolean {
+  return target.split(path.sep).includes('task-workspaces');
+}
+
+async function ensureSharedTaskEngineLink(
+  sourceRoot: string,
+  logger: (line: string) => void,
+): Promise<void> {
+  const sourcePackage = path.join(sourceRoot, 'packages', 'task-engine');
+  const sharedLink = path.join(sourceRoot, 'node_modules', '@stratix', 'task-engine');
+  if (!(await pathExists(sourcePackage))) return;
+
+  let repair = false;
+  try {
+    const [resolved, stat] = await Promise.all([fs.realpath(sharedLink), fs.stat(sharedLink)]);
+    repair = !stat.isDirectory() || isTaskWorkspacePath(resolved);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ELOOP') throw error;
+    repair = true;
+  }
+  if (!repair) return;
+
+  const previous = await fs.readlink(sharedLink).catch(() => '<missing>');
+  const target = await fs.realpath(sourcePackage);
+  await fs.mkdir(path.dirname(sharedLink), { recursive: true });
+  await fs.rm(sharedLink, { force: true });
+  await fs.symlink(target, sharedLink, 'dir');
+  logger(`[task-workspace] 共享 @stratix/task-engine 链已纠正：${previous} -> ${target}`);
+}
+
 /** Claude Code 风格的依赖软链 + .worktreeinclude 小文件复制。 */
-export async function prepareWorktreeIgnoredFiles(sourceRoot: string, directory: string): Promise<void> {
+export async function prepareWorktreeIgnoredFiles(
+  sourceRoot: string,
+  directory: string,
+  logger: (line: string) => void = () => undefined,
+): Promise<void> {
+  await ensureSharedTaskEngineLink(sourceRoot, logger);
+
   const sourceModules = path.join(sourceRoot, 'node_modules');
   const targetModules = path.join(directory, 'node_modules');
   if (await pathExists(sourceModules)) {
@@ -759,7 +796,7 @@ export function createNodeTaskWorkspaceLifecycle(
         await runGit(sourceRoot, ['worktree', 'add', '-b', branch, directory, baseCommit], gitOptions);
       }
       created = true;
-      await prepareWorktreeIgnoredFiles(sourceRoot, directory);
+      await prepareWorktreeIgnoredFiles(sourceRoot, directory, (line) => options.logger?.(line));
       const executionRoot = path.join(dataDir, 'task-workspaces', taskId, 'execution');
       const executionEnvironment = {
         dataDir: path.join(executionRoot, 'data'),

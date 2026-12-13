@@ -2,7 +2,7 @@
 
 import { execFileSync } from 'child_process';
 import { existsSync } from 'fs';
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile } from 'fs/promises';
 import os from 'os';
 import path from 'path';
 
@@ -53,7 +53,13 @@ async function makeRepo(): Promise<string> {
   await writeFile(path.join(repo, 'tracked.txt'), 'base\n', 'utf8');
   await mkdir(path.join(repo, 'node_modules'));
   await writeFile(path.join(repo, 'node_modules', 'marker.txt'), 'shared\n', 'utf8');
-  git(repo, 'add', '.gitignore', '.worktreeinclude', 'tracked.txt');
+  await mkdir(path.join(repo, 'packages', 'task-engine'), { recursive: true });
+  await writeFile(
+    path.join(repo, 'packages', 'task-engine', 'package.json'),
+    '{"name":"@stratix/task-engine"}\n',
+    'utf8',
+  );
+  git(repo, 'add', '.gitignore', '.worktreeinclude', 'tracked.txt', 'packages/task-engine/package.json');
   git(repo, 'commit', '-m', 'base');
   return repo;
 }
@@ -180,6 +186,80 @@ test('派单创建固定基点的 worktree，agent cwd 指向它；成功保留 
 
   expect(git(repo, 'rev-parse', 'HEAD').trim()).toBe(mainHead);
   expect(git(repo, 'status', '--porcelain')).toBe(mainStatus);
+});
+
+test.each(['task-workspace', 'broken', 'missing'] as const)(
+  'prepare 自愈共享引擎链（%s），且 worktree 内仍读本地引擎',
+  async (scenario) => {
+    const repo = await makeRepo();
+    const dataDir = await tempDir('stratix-worktree-engine-repair-data-');
+    const sharedLink = path.join(repo, 'node_modules', '@stratix', 'task-engine');
+    const poisonedPackage = path.join(
+      dataDir, 'task-workspaces', 'task_1797121255183_7', 'worktree', 'packages', 'task-engine',
+    );
+    if (scenario !== 'missing') {
+      await mkdir(path.dirname(sharedLink), { recursive: true });
+      if (scenario === 'task-workspace') await mkdir(poisonedPackage, { recursive: true });
+      await symlink(poisonedPackage, sharedLink, 'dir');
+    }
+    const logs: string[] = [];
+    const lifecycle = createNodeTaskWorkspaceLifecycle({
+      dataDir,
+      rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+      logger: (line) => logs.push(line),
+    });
+
+    const lease = await lifecycle.prepare({
+      taskId: 'task_engine_link_repair',
+      sourceCwd: repo,
+      workspace: { branch: 'agent/engine-link-repair', retain: true },
+    });
+
+    const sourcePackage = await realpath(path.join(repo, 'packages', 'task-engine'));
+    const resolvedSharedLink = await realpath(sharedLink);
+    expect(resolvedSharedLink).toBe(sourcePackage);
+    expect(resolvedSharedLink.split(path.sep)).not.toContain('task-workspaces');
+    expect((await lstat(sharedLink)).isSymbolicLink()).toBe(true);
+    const repairLogs = logs.filter((line) => line.includes('共享 @stratix/task-engine 链已纠正'));
+    expect(repairLogs).toHaveLength(1);
+    expect(repairLogs[0]).toContain(scenario === 'missing' ? '<missing>' : poisonedPackage);
+    expect(repairLogs[0]).toContain(sourcePackage);
+
+    const worktreeEngineLink = path.join(lease.cwd, 'src', 'node_modules', '@stratix', 'task-engine');
+    await expect(readlink(worktreeEngineLink)).resolves.toBe('../../../packages/task-engine');
+    await expect(realpath(worktreeEngineLink)).resolves.toBe(
+      await realpath(path.join(lease.cwd, 'packages', 'task-engine')),
+    );
+  },
+);
+
+test('共享引擎链正常时 prepare 不重写也不记纠正日志', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-engine-normal-data-');
+  const sourcePackage = await realpath(path.join(repo, 'packages', 'task-engine'));
+  const sharedLink = path.join(repo, 'node_modules', '@stratix', 'task-engine');
+  await mkdir(path.dirname(sharedLink), { recursive: true });
+  await symlink(sourcePackage, sharedLink, 'dir');
+  const originalTarget = await readlink(sharedLink);
+  const logs: string[] = [];
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+    logger: (line) => logs.push(line),
+  });
+
+  const lease = await lifecycle.prepare({
+    taskId: 'task_engine_link_normal',
+    sourceCwd: repo,
+    workspace: { branch: 'agent/engine-link-normal', retain: true },
+  });
+
+  await expect(readlink(sharedLink)).resolves.toBe(originalTarget);
+  await expect(realpath(sharedLink)).resolves.toBe(sourcePackage);
+  expect(logs.filter((line) => line.includes('共享 @stratix/task-engine 链已纠正'))).toEqual([]);
+  await expect(realpath(path.join(lease.cwd, 'node_modules'))).resolves.toBe(
+    await realpath(path.join(repo, 'node_modules')),
+  );
 });
 
 test('失败任务先保存 commit/diff/log 再回收；分支和登记仍可查，主检出不改', async () => {
