@@ -46,9 +46,10 @@
 编组任务（仅 assign 生效；缺省不发送，保持公开默认）：
   --mission-id    把任务挂在这条编组任务上：trim 后 1..128 码点（Unicode code point，
                    不是 UTF-16 单元）、单行（不含回车 / 换行）。
-                   给了就把 trim 后的 id 原样透传给 MCP 的 mission_id（脚本只做读取、
-                   本地校验与原样透传，不替 MCP 判断这个 id 存不存在）。
-                   缺省不发送 → 请求体里**不出现** mission_id 键。
+                   给了就把 trim 后的 id 原样透传给 MCP 的 mission_id。
+                   assign 前先经 stratix_mission_status 读取 brief.deliverables，
+                   本地检查可识别交付路径均被 allowedPaths 覆盖；漏列则非 0 拒派，
+                   不 driver_claim、不发 assign。缺省不发送 → 请求体里不出现 mission_id 键。
                    空 id、含换行、超 128 码点在派单前直接拒绝（零副作用：不 discover、
                    不 driver_claim、不建单不派活）。
 
@@ -326,6 +327,53 @@ def scope_consistency_conflict_message(allowed: str, forbidden: str) -> str:
     """
     return (f"写范围合同自相矛盾：allowedPaths「{allowed}」被 "
             f"forbiddenPaths「{forbidden}」压住 —— 本次不派单")
+
+
+_DELIVERABLE_PATH_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_.@/-])([A-Za-z0-9_.@][A-Za-z0-9_.@/-]*/[A-Za-z0-9_.@/-]+)")
+
+
+def extract_deliverable_paths(deliverables) -> list[str]:
+    """保守提取文件（带扩展名）与目录（带尾斜杠），识别不出就不拦。"""
+    if not isinstance(deliverables, str):
+        return []
+    paths: list[str] = []
+    seen: set[str] = set()
+    for match in _DELIVERABLE_PATH_TOKEN.finditer(deliverables):
+        candidate = match.group(1)
+        if "http" in candidate.lower():
+            continue
+        directory = candidate.endswith("/")
+        normalized = _normalize_scope_entry(candidate)
+        if not _is_valid_scope_entry(normalized):
+            continue
+        if not directory and not _looks_like_file_entry(normalized.rsplit("/", 1)[-1]):
+            continue
+        if candidate not in seen:
+            seen.add(candidate)
+            paths.append(candidate)
+    return paths
+
+
+def find_uncovered_deliverables(deliverables,
+                                allowed_paths: list[str]) -> list[str]:
+    """与 MCP 共用同一组跨语言合同用例的路径段前缀覆盖判定。"""
+    normalized_allowed = [
+        normalized for entry in allowed_paths
+        if (normalized := _normalize_scope_entry(entry))
+    ]
+    uncovered: list[str] = []
+    for candidate in extract_deliverable_paths(deliverables):
+        normalized = _normalize_scope_entry(candidate)
+        if not any(normalized == allowed or normalized.startswith(allowed + "/")
+                   for allowed in normalized_allowed):
+            uncovered.append(candidate)
+    return uncovered
+
+
+def deliverable_scope_violation_message(uncovered: list[str]) -> str:
+    entries = "、".join(f"「{entry}」" for entry in uncovered)
+    return f"brief.deliverables 交付路径未被 allowedPaths 覆盖：{entries} —— 本次不派单"
 
 
 def request(base: str, method: str, params: dict, timeout: float = 90) -> dict:
@@ -718,6 +766,24 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.cmd == "result":
         return run_result(base, a.task_id, a.wait, a.wait_timeout)
+
+    # 编组交付物必须在任何写调用之前本地预检；只读 status 失败时不派单。
+    if a.mission_id is not None:
+        try:
+            mission_status = call(base, "stratix_mission_status", {
+                "mission_id": a.mission_id,
+            })
+        except Exception as error:
+            print(f"stratix_mission_status 读取失败，未派单: {error}", file=sys.stderr)
+            return 1
+        mission = mission_status.get("mission") if isinstance(mission_status, dict) else None
+        brief = mission.get("brief") if isinstance(mission, dict) else None
+        deliverables = brief.get("deliverables") if isinstance(brief, dict) else None
+        uncovered = find_uncovered_deliverables(
+            deliverables, explicit_allowed_paths + derived_allowed_paths)
+        if uncovered:
+            print(deliverable_scope_violation_message(uncovered), file=sys.stderr)
+            return 2
 
     # --character 解析：名字 → id 的确定性换算发生在 driver_claim **之前** ——
     # 解析失败（不存在 / 重名）保持零副作用拒绝形态：不 discover 之后的所有写侧

@@ -1,0 +1,314 @@
+/**
+ * 派单前 deliverables ↔ allowedPaths 覆盖预检。
+ * 事故形态：task_1797148263427_15 的 brief 写 reports/weak-model/x.md，
+ * 合同却漏列 reports/weak-model，执行者照 brief 交付后被判 write_scope_violation。
+ */
+
+import { spawnSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
+import { emitCommand } from '../../../../core/bus';
+import { createCoreRuntime } from '../../../../core/runtime';
+import { createStore, type CoreStore } from '../../../../core/store';
+import type { HudCommand, WorldState } from '../../../../core/types';
+import { createCoreMcpHost } from '../../context';
+import { McpToolError } from '../../envelope';
+import type { McpHost, ToolCallResult } from '../../types';
+import { findUncoveredDeliverables, taskAssignTool } from '../task';
+
+const REPO_ROOT = path.resolve(__dirname, '../../../../..');
+const DISPATCH_SCRIPT = path.join(REPO_ROOT, 'scripts', 'stratix-dispatch.py');
+const MISSION_ID = 'mission_deliverable_scope';
+
+interface CoverageCase {
+  readonly deliverables: unknown;
+  readonly allowedPaths: readonly string[];
+  readonly uncovered: readonly string[];
+}
+
+const COVERAGE_CASES: readonly CoverageCase[] = [
+  {
+    deliverables: '- `reports/weak-model/x.md`',
+    allowedPaths: ['src'],
+    uncovered: ['reports/weak-model/x.md'],
+  },
+  {
+    deliverables: '- `reports/weak-model/x.md`',
+    allowedPaths: ['reports/weak-model'],
+    uncovered: [],
+  },
+  {
+    deliverables: '- `reports/weak-model/x.md`',
+    allowedPaths: ['reports/weak-model/x.md'],
+    uncovered: [],
+  },
+  {
+    deliverables: '- reports/weak-model/',
+    allowedPaths: ['reports'],
+    uncovered: [],
+  },
+  {
+    deliverables: '- reports/weak-model-other/x.md',
+    allowedPaths: ['reports/weak-model'],
+    uncovered: ['reports/weak-model-other/x.md'],
+  },
+  {
+    deliverables: '目录 reports/weak-model 与无扩展名文件 reports/weak-model/README 不作推断',
+    allowedPaths: [],
+    uncovered: [],
+  },
+  {
+    deliverables: 'https://example.com/a/b.ts -src/a/b.ts ../outside/a.ts /absolute/a.ts',
+    allowedPaths: [],
+    uncovered: [],
+  },
+  {
+    deliverables: 'reports/a.md，reports/a.md；reports/b/',
+    allowedPaths: [],
+    uncovered: ['reports/a.md', 'reports/b/'],
+  },
+  { deliverables: undefined, allowedPaths: [], uncovered: [] },
+];
+
+function makeStore(): CoreStore {
+  return createStore({
+    characters: [{
+      id: 'ch_kimi',
+      name: 'Kimi',
+      persona: '你是 Kimi',
+      level: 7,
+      experience: 120,
+      agentKind: 'kimi',
+    }],
+    detectedAgents: [{
+      kind: 'kimi',
+      tier: 'T1',
+      installed: true,
+      status: 'installed',
+      version: '1.0.0',
+      path: '/usr/local/bin/kimi',
+    }],
+    units: [{
+      id: 'unit_kimi',
+      name: 'Kimi',
+      status: 'idle',
+      missionId: null,
+      power: 0,
+      characterId: 'ch_kimi',
+      online: true,
+    }],
+    tasks: [],
+    missions: [],
+  } satisfies Partial<WorldState>);
+}
+
+interface ScriptRun {
+  readonly status: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly tools: readonly string[];
+}
+
+function runDispatchPreflight(deliverables: string, allowedPaths: readonly string[]): ScriptRun {
+  const promptFile = path.join(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-deliverable-scope-')),
+    'prompt.md',
+  );
+  fs.writeFileSync(promptFile, '交付物写范围预检\n', 'utf8');
+  const missionStatus = {
+    mission: {
+      id: MISSION_ID,
+      brief: {
+        requirements: '只测预检',
+        acceptance: '不发 assign',
+        deliverables,
+        constraints: '本地构造',
+      },
+    },
+  };
+  const harness = [
+    'import importlib.util, json, sys',
+    `spec = importlib.util.spec_from_file_location("stratix_dispatch", ${JSON.stringify(DISPATCH_SCRIPT)})`,
+    'dispatch = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(dispatch)',
+    'dispatch.discover = lambda: "local://mcp"',
+    'called = []',
+    `mission_status = json.loads(${JSON.stringify(JSON.stringify(missionStatus))})`,
+    'def fake_call(base, tool, args, timeout=90):',
+    '    called.append(tool)',
+    '    if tool == "stratix_mission_status":',
+    '        return mission_status',
+    '    if tool == "stratix_driver_claim":',
+    '        raise RuntimeError("DRIVER_CLAIM_REACHED")',
+    '    raise RuntimeError("UNEXPECTED_ASSIGN")',
+    'dispatch.call = fake_call',
+    'status = dispatch.main(sys.argv[1:])',
+    'print("TOOLS=" + json.dumps(called))',
+    'sys.exit(status)',
+  ].join('\n');
+  const argv = [
+    'assign',
+    '--instance', 'wsp_test',
+    '--character', 'character_test',
+    '--prompt-file', promptFile,
+    '--mission-id', MISSION_ID,
+    '--verification-command', 'npm test',
+    ...allowedPaths.flatMap((entry) => ['--allowed-path', entry]),
+  ];
+  try {
+    const result = spawnSync('python3', ['-c', harness, ...argv], {
+      encoding: 'utf8',
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+    });
+    const toolsLine = (result.stdout ?? '').split('\n').find((line) => line.startsWith('TOOLS='));
+    return {
+      status: result.status ?? -1,
+      stdout: result.stdout ?? '',
+      stderr: result.stderr ?? '',
+      tools: toolsLine ? JSON.parse(toolsLine.slice('TOOLS='.length)) : [],
+    };
+  } finally {
+    fs.rmSync(path.dirname(promptFile), { recursive: true, force: true });
+  }
+}
+
+describe('deliverables 路径覆盖纯函数', () => {
+  it.each(COVERAGE_CASES)('MCP 判定 %#', ({ deliverables, allowedPaths, uncovered }) => {
+    expect(findUncoveredDeliverables(deliverables, allowedPaths)).toEqual(uncovered);
+  });
+
+  it('脚本层对同一组合同向量给出逐字相同的结果', () => {
+    const harness = [
+      'import importlib.util, json, sys',
+      `spec = importlib.util.spec_from_file_location("stratix_dispatch", ${JSON.stringify(DISPATCH_SCRIPT)})`,
+      'dispatch = importlib.util.module_from_spec(spec)',
+      'spec.loader.exec_module(dispatch)',
+      'cases = json.loads(sys.argv[1])',
+      'print(json.dumps([dispatch.find_uncovered_deliverables(case.get("deliverables"), case["allowedPaths"]) for case in cases], ensure_ascii=False))',
+    ].join('\n');
+    const result = spawnSync('python3', ['-c', harness, JSON.stringify(COVERAGE_CASES)], {
+      encoding: 'utf8',
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+    });
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(COVERAGE_CASES.map((item) => item.uncovered));
+  });
+});
+
+describe('stratix_task_assign 的 deliverables 写范围预检', () => {
+  let store: CoreStore;
+  let stopRuntime: () => void;
+  let dispatch: jest.Mock<void, [HudCommand]>;
+  let host: McpHost;
+
+  beforeEach(() => {
+    store = makeStore();
+    const runtime = createCoreRuntime({ store });
+    stopRuntime = runtime.start();
+    dispatch = jest.fn((command: HudCommand) => emitCommand(command));
+    host = createCoreMcpHost({ store, dispatch });
+  });
+
+  afterEach(() => stopRuntime());
+
+  function addMission(deliverables: string, requirements = '实现交付'): void {
+    store.patch({
+      missions: [{
+        id: MISSION_ID,
+        title: '交付物覆盖预检',
+        phase: 'running',
+        unitIds: [],
+        createdAt: 1,
+        brief: { requirements, acceptance: '测试通过', deliverables, constraints: '零副作用' },
+      }],
+    });
+  }
+
+  async function assign(args: Record<string, unknown> = {}): Promise<ToolCallResult> {
+    return taskAssignTool.handler({
+      character: 'ch_kimi',
+      prompt: '交付物写范围预检',
+      workspace: {},
+      allowedPaths: ['src'],
+      verificationCommands: ['npm test'],
+      ...args,
+    }, host);
+  }
+
+  async function rejection(args: Record<string, unknown>): Promise<McpToolError> {
+    try {
+      await assign(args);
+    } catch (error) {
+      expect(error).toBeInstanceOf(McpToolError);
+      return error as McpToolError;
+    }
+    throw new Error('合同应当被拒收，但派单成功了');
+  }
+
+  function expectZeroSideEffects(): void {
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(store.getState().tasks ?? []).toEqual([]);
+    expect(store.getState().units.every((unit) => unit.status === 'idle')).toBe(true);
+  }
+
+  it('task_1797148263427_15 事故形态：漏列 reports/weak-model 时拒收并点名，零副作用', async () => {
+    addMission('- `reports/weak-model/x.md`');
+    const error = await rejection({ mission_id: MISSION_ID });
+
+    expect(error.code).toBe('invalid_arguments');
+    expect(error.message).toContain('reports/weak-model/x.md');
+    expect(error.message).toContain('本次不派单');
+    expect(error.details).toMatchObject({
+      reason: 'deliverable_scope_violation',
+      missionId: MISSION_ID,
+      uncoveredDeliverables: ['reports/weak-model/x.md'],
+    });
+    expectZeroSideEffects();
+  });
+
+  it('目录前缀全覆盖时放行', async () => {
+    addMission('- `reports/weak-model/x.md`\n- `reports/weak-model/`');
+    const result = await assign({
+      mission_id: MISSION_ID,
+      allowedPaths: ['reports/weak-model'],
+    });
+
+    expect((result.structuredContent as { ok: boolean }).ok).toBe(true);
+    expect(store.getState().tasks ?? []).toHaveLength(1);
+  });
+
+  it('不带 mission_id 的派单不受 brief 预检影响', async () => {
+    addMission('- `reports/weak-model/x.md`');
+    const result = await assign({ allowedPaths: ['src'] });
+
+    expect((result.structuredContent as { ok: boolean }).ok).toBe(true);
+    expect(store.getState().tasks?.[0].missionId ?? null).toBeNull();
+  });
+
+  it('只读 deliverables，不扫描 requirements / acceptance 全文', async () => {
+    addMission('- `src/a.ts`', 'requirements 提到 reports/not-allowed/y.md 也不参与判定');
+    const result = await assign({ mission_id: MISSION_ID, allowedPaths: ['src'] });
+
+    expect((result.structuredContent as { ok: boolean }).ok).toBe(true);
+  });
+
+  it('脚本层用本地 brief JSON 拦截事故形态，未发 driver_claim / assign', () => {
+    const result = runDispatchPreflight('- `reports/weak-model/x.md`', ['src']);
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('reports/weak-model/x.md');
+    expect(result.tools).toEqual(['stratix_mission_status']);
+    expect(result.stderr).not.toContain('UNEXPECTED_ASSIGN');
+  });
+
+  it('脚本层全覆盖时通过本地预检，仍未真发 assign', () => {
+    const result = runDispatchPreflight('- `reports/weak-model/x.md`', ['reports/weak-model']);
+
+    expect(result.stderr).not.toContain('brief.deliverables 交付路径未被 allowedPaths 覆盖');
+    expect(result.tools).toEqual(['stratix_mission_status', 'stratix_driver_claim']);
+    expect(result.stderr).toContain('DRIVER_CLAIM_REACHED');
+    expect(result.stderr).not.toContain('UNEXPECTED_ASSIGN');
+  });
+});

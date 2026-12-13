@@ -292,6 +292,54 @@ function isPathPrefix(prefix: string, candidate: string): boolean {
   return candidate === prefix || candidate.startsWith(`${prefix}/`);
 }
 
+const DELIVERABLE_PATH_TOKEN = /(?<![A-Za-z0-9_.@/-])([A-Za-z0-9_.@][A-Za-z0-9_.@/-]*\/[A-Za-z0-9_.@/-]+)/g;
+
+/**
+ * 从结构化 deliverables 提取可保守识别的 repo-relative 文件与目录。
+ * 文件须带扩展名，目录须带尾斜杠；识别不出路径时不作覆盖结论。
+ */
+export function extractDeliverablePaths(deliverables: unknown): string[] {
+  if (typeof deliverables !== 'string') return [];
+  const paths: string[] = [];
+  const seen = new Set<string>();
+  for (const match of deliverables.matchAll(DELIVERABLE_PATH_TOKEN)) {
+    const candidate = match[1];
+    if (candidate.toLowerCase().includes('http')) continue;
+    const directory = candidate.endsWith('/');
+    const normalized = candidate.replace(/\/+$/, '');
+    const segments = normalized.split('/');
+    if (segments.some((segment) => !segment || segment === '.' || segment === '..' || segment === '.git')) {
+      continue;
+    }
+    const basename = segments[segments.length - 1];
+    const extensionAt = basename.lastIndexOf('.');
+    if (!directory && (extensionAt <= 0 || extensionAt === basename.length - 1)) continue;
+    if (!seen.has(candidate)) {
+      seen.add(candidate);
+      paths.push(candidate);
+    }
+  }
+  return paths;
+}
+
+/** 返回未被 allowedPaths 路径段前缀覆盖的 deliverables 条目，保序去重。 */
+export function findUncoveredDeliverables(
+  deliverables: unknown,
+  allowedPaths: readonly string[],
+): string[] {
+  const normalizedAllowed = allowedPaths
+    .map((entry) => entry.trim().replace(/\/+$/, ''))
+    .filter((entry) => entry.length > 0);
+  return extractDeliverablePaths(deliverables).filter((candidate) => {
+    const normalized = candidate.replace(/\/+$/, '');
+    return !normalizedAllowed.some((allowed) => isPathPrefix(allowed, normalized));
+  });
+}
+
+function deliverableScopeViolationMessage(uncovered: readonly string[]): string {
+  return `brief.deliverables 交付路径未被 allowedPaths 覆盖：${uncovered.map((entry) => `「${entry}」`).join('、')} —— 本次不派单`;
+}
+
 /**
  * 找第一对「allowed 被 forbidden 压住」的条目；没有矛盾返回 null。
  *
@@ -1074,6 +1122,7 @@ export const taskAssignTool: ToolSpec = {
     'workspace 必填并声明隔离工作区：base_ref 缺省 HEAD，branch 缺省 stratix/<task_id>；Stratix 创建 git worktree 并以其为 agent cwd。',
     'allowedPaths（非空）与 verificationCommands（非空）必填，forbiddenPaths 可缺省 []：它们是持久化交付合同，不是提示词建议。写范围路径使用纯前缀；唯一的 glob 例外是 dir/**，归一化时展开为等价前缀 dir，其它含 * 或 ? 的形态均 invalid_arguments 拒收并点名原条目。',
     '派单前写范围自洽预检：任一 allowedPaths 条目等于某条 forbiddenPaths、或落在其路径段前缀之下（src/a/b 压住 src/a/b/c，但不压住 src/a/bc），直接 invalid_arguments 零副作用拒收（不建单、不建工作区、不占角色），message 与 details 点名「哪一条 allowed 被哪一条 forbidden 压住」。forbidden 落在 allowed 之内（收窄写范围）不算矛盾，照旧受理。',
+    '带 mission_id 时另做交付路径预检：只从该编组 brief.deliverables 提取保守可识别的 repo-relative 文件与目录 token，逐条检查 allowedPaths 路径段前缀覆盖；未覆盖即 invalid_arguments 零副作用拒派并点名漏列条目，不扫描 requirements / acceptance。',
     '派单前通道凭据预检：目标角色绑定的内置通道在 Adapter Manifest 声明的 requiredEnv 有任何缺失或空值，直接 invalid_arguments 零副作用拒收；message 点名通道与缺失变量，details 带 reason/agentKind/requiredEnv。dsh 配了合法自定义模型端点时按其 apiKeyEnv 检查；无凭据要求的通道与 custom 通道照旧受理。',
     '派单前静态预检默认开启：ESLint 验收命令若引用仓库 ignore 规则覆盖的路径，直接 invalid_arguments 零副作用拒收，并指出命令序号、路径与 ignore 规则。',
     '派单前验收命令环境预检：逐条检查首词可执行文件是否在 PATH；复合命令按 &&、;、|| 在单双引号与转义之外切段，逐段执行同一检查。Python -m 形态另有单段最长 10 秒、总计最长 30 秒的模块可导入性探测。确认缺失即 invalid_arguments 零副作用拒收，复合命令点名段序号且 details 带 segmentIndex；超时或探测失败仅记 skipped 日志，不误拒。',
@@ -1415,11 +1464,27 @@ export const taskAssignTool: ToolSpec = {
     // why 放在派单命令**之前**：拒收时一条单都不建、一次 CLI 都不起（零副作用铁律）。
     if (missionId !== null) {
       const missions = state.missions ?? [];
-      if (!missions.some((mission) => mission.id === missionId)) {
+      const mission = missions.find((item) => item.id === missionId);
+      if (!mission) {
         throw new McpToolError('mission_not_found', `编组任务「${missionId}」不存在`, {
           retryable: false,
           hint:
             'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）：先用 mission_create 建一条，或用 snapshot 查真实 id 后重试',
+        });
+      }
+      const uncovered = findUncoveredDeliverables(
+        mission.brief?.deliverables,
+        workspace.delivery?.allowedPaths ?? [],
+      );
+      if (uncovered.length > 0) {
+        throw new McpToolError('invalid_arguments', deliverableScopeViolationMessage(uncovered), {
+          retryable: false,
+          hint: '把漏列的交付文件或其目录前缀补进 allowedPaths，或修正 brief.deliverables 后重试',
+          details: {
+            reason: 'deliverable_scope_violation',
+            missionId,
+            uncoveredDeliverables: uncovered,
+          },
         });
       }
     }
