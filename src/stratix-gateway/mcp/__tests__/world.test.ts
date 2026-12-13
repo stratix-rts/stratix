@@ -5,12 +5,12 @@
  * 禁止事项：不落任何状态 —— 本工具只读，用例只验证"读出来的东西长什么样"。
  */
 
-import type { WorldState } from '../../../core/types';
+import type { Notice, WorldState } from '../../../core/types';
 import { McpToolError } from '../envelope';
 import { worldSnapshotTool } from '../tools/world';
 import type { McpHost } from '../types';
 
-function makeState(taskCount = 2): WorldState {
+function makeState(taskCount = 2, notices: Notice[] = []): WorldState {
   return {
     units: [
       {
@@ -61,7 +61,7 @@ function makeState(taskCount = 2): WorldState {
         agentKind: 'codex',
       },
     ],
-    notices: [],
+    notices,
     links: [],
     messages: [],
     detectedAgents: [],
@@ -95,6 +95,12 @@ interface SnapshotData {
   missions?: { returned: number; total: number; truncated: boolean; items: Array<Record<string, unknown>> };
   tasks?: { returned: number; total: number; truncated: boolean; items: Array<Record<string, unknown>> };
   characters?: {
+    returned: number;
+    total: number;
+    truncated: boolean;
+    items: Array<Record<string, unknown>>;
+  };
+  notices?: {
     returned: number;
     total: number;
     truncated: boolean;
@@ -206,5 +212,108 @@ describe('stratix_world_snapshot', () => {
   it('description 写明 characters.model 及未绑定的 null 语义', () => {
     expect(worldSnapshotTool.description).toContain('characters 条目带 model');
     expect(worldSnapshotTool.description).toContain('null = 未绑定');
+  });
+
+  // ---- notices 投影（@since task_1797178408926_16：拒因对外可见，WS 面有、MCP 面无的对称缺口）----
+
+  it('filters.domains 含 notices：投影未过期项，列口径 level/text/source/created_at/expires_at', async () => {
+    const now = Date.now();
+    const state = makeState(0, [
+      {
+        id: 'notice_1',
+        level: 'warn',
+        text: '删除角色被拒：有在办任务',
+        createdAt: now - 1000,
+        expiresAt: now + 60000,
+        source: 'core/character',
+      },
+      {
+        id: 'notice_2',
+        level: 'info',
+        text: '已存入编组 1（x 单位）',
+        createdAt: now - 500,
+        expiresAt: now + 60000,
+      },
+    ]);
+
+    const data = await callSnapshot(state, { filters: { domains: ['notices'] } });
+
+    expect(data.totals).toEqual({ notices: 2 });
+    expect(data.notices).toMatchObject({ returned: 2, total: 2, truncated: false });
+    // 列口径只这五个字段；source 缺省 → null（core 未标注来源时不编造）。
+    expect(data.notices!.items[0]).toEqual({
+      level: 'warn',
+      text: '删除角色被拒：有在办任务',
+      source: 'core/character',
+      created_at: now - 1000,
+      expires_at: now + 60000,
+    });
+    expect(data.notices!.items[1]).toMatchObject({ level: 'info', source: null });
+    expect(Object.keys(data.notices!.items[0]).sort()).toEqual(
+      ['created_at', 'expires_at', 'level', 'source', 'text'].sort()
+    );
+    // 不回灌 Notice 的 id / missionId（投影列按 SPEC 只定这五列）。
+    expect(data.notices!.items[0]).not.toHaveProperty('id');
+  });
+
+  it('过期 notices 默认滤除：只含未过期项（total 也是滤除后的数）', async () => {
+    const now = Date.now();
+    const state = makeState(0, [
+      { id: 'notice_expired', level: 'error', text: '过期拒因', createdAt: now - 90000, expiresAt: now - 1 },
+      { id: 'notice_alive', level: 'warn', text: '未过期拒因', createdAt: now, expiresAt: now + 60000 },
+    ]);
+
+    const data = await callSnapshot(state, { filters: { domains: ['notices'] } });
+
+    expect(data.notices).toMatchObject({ returned: 1, total: 1, truncated: false });
+    expect(data.notices!.items.map((item) => item.text)).toEqual(['未过期拒因']);
+    expect(data.totals).toEqual({ notices: 1 });
+  });
+
+  it('notices 段受 limit 控制（截断标 truncated，total 为未过期总数）', async () => {
+    const now = Date.now();
+    const state = makeState(
+      0,
+      Array.from({ length: 5 }, (_, index) => ({
+        id: `notice_${index}`,
+        level: 'warn' as const,
+        text: `拒因 ${index}`,
+        createdAt: now,
+        expiresAt: now + 60000,
+      }))
+    );
+
+    const data = await callSnapshot(state, { filters: { domains: ['notices'], limit: 2 } });
+
+    expect(data.notices).toMatchObject({ returned: 2, total: 5, truncated: true });
+    expect(data.notices!.items).toHaveLength(2);
+  });
+
+  it('notices 不在缺省四段：缺省载荷形状不变（其它段照常、无 notices 段与计数）', async () => {
+    const now = Date.now();
+    const state = makeState(2, [
+      { id: 'notice_1', level: 'warn', text: '拒因', createdAt: now, expiresAt: now + 60000 },
+    ]);
+
+    const data = await callSnapshot(state);
+
+    expect(data.notices).toBeUndefined();
+    expect(data.totals).not.toHaveProperty('notices');
+    expect(data.totals).toEqual({ units: 2, missions: 1, tasks: 2, characters: 2 });
+  });
+
+  it('filters schema 有 notices：domains 枚举同步词表（tools/list 对外可见）', () => {
+    const schema = worldSnapshotTool.inputSchema as unknown as {
+      properties: {
+        filters: {
+          properties: {
+            domains: { items: { enum?: readonly string[] }; description?: string };
+          };
+        };
+      };
+    };
+    const domains = schema.properties.filters.properties.domains;
+    expect(domains.items.enum).toContain('notices');
+    expect(domains.description).toContain('notices');
   });
 });

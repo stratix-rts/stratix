@@ -30,9 +30,16 @@ import type { ToolSpec } from '../types';
 
 import { characterOnline } from './common';
 
-/** 快照可返回的四段（与 spec §2.1 的 filters.domains 词表一致）。 */
-const DOMAINS = ['units', 'missions', 'tasks', 'characters'] as const;
+/** 快照可返回的全部段（与 spec §2.1 的 filters.domains 词表一致；schema 枚举同步自这张表）。 */
+const DOMAINS = ['units', 'missions', 'tasks', 'characters', 'notices'] as const;
 type Domain = (typeof DOMAINS)[number];
+/**
+ * 缺省段：沿用既有四段。notices 不进缺省 ——
+ * why：WS 推流面（world-sync）已带 notices 实时流，HUD 是它的真实消费面；
+ *   MCP 面补齐观测不对称靠「显式要 notices 段」即可，不改既有调用方的缺省载荷形状。
+ * @since task_1797178408926_16
+ */
+const DEFAULT_DOMAINS: readonly Domain[] = ['units', 'missions', 'tasks', 'characters'];
 
 const UNIT_STATUSES: readonly UnitStatus[] = ['idle', 'busy', 'offline', 'error'];
 // 编组任务相位词表取自 @stratix/task-engine 的唯一出处（@since task_1797009318241_10
@@ -74,7 +81,7 @@ function readFilters(args: Readonly<Record<string, unknown>>): SnapshotFilters {
   const raw = optionalObject(args, 'filters');
   if (!raw) {
     return {
-      domains: DOMAINS,
+      domains: DEFAULT_DOMAINS,
       unitIds: undefined,
       unitStatus: undefined,
       missionPhase: undefined,
@@ -127,7 +134,7 @@ function readFilters(args: Readonly<Record<string, unknown>>): SnapshotFilters {
   const limit = optionalInteger(raw, 'limit', { min: 1, max: MAX_LIMIT }) ?? DEFAULT_LIMIT;
 
   return {
-    domains: (domainsRaw as Domain[] | undefined) ?? DOMAINS,
+    domains: (domainsRaw as Domain[] | undefined) ?? DEFAULT_DOMAINS,
     unitIds: optionalStringArray(raw, 'unit_ids'),
     unitStatus: unitStatusRaw as UnitStatus[] | undefined,
     missionPhase: missionPhaseRaw as MissionPhase[] | undefined,
@@ -186,6 +193,8 @@ export const worldSnapshotTool: ToolSpec = {
     '何时不用：只想看一条任务的细节 —— 用 stratix_task_status；只想看某条编组任务 —— 用 stratix_mission_status。',
     '边界：只读，不改变任何状态。默认只回计数与精简条目（每段最多 limit 条，默认 20、上限 100）；',
     '被截断时 truncated=true 且 returned < total。characters 条目带 model（角色级模型绑定；null = 未绑定）。',
+    'filters.domains 含 notices 时返回拒因/事件通知投影（level/text/source/created_at/expires_at），',
+    '只含未过期项（expiresAt 已过期的自动滤除，source 缺省回 null）；notices 不在缺省四段里，要显式指定。',
     '不返回角色人设全文与任务输出全文。错误：invalid_arguments（过滤器取值非法）。',
   ].join('\n'),
   inputSchema: {
@@ -198,7 +207,9 @@ export const worldSnapshotTool: ToolSpec = {
           domains: {
             type: 'array',
             items: { type: 'string', enum: [...DOMAINS] },
-            description: '要哪几段。缺省 = 全部四段。',
+            description:
+              '要哪几段。缺省 = 既有四段（units/missions/tasks/characters）；' +
+              'notices（拒因/事件通知，只含未过期项）要显式指定。',
           },
           unit_ids: {
             type: 'array',
@@ -317,6 +328,30 @@ export const worldSnapshotTool: ToolSpec = {
           model: character.model ?? null,
           level: character.level,
           online: characterOnline(state, character.id),
+        })),
+      };
+    }
+
+    // notices 投影（@since task_1797178408926_16）：拒因对外可见 —— WS 推流面已有 notices，
+    //   MCP 面此前不投影，外部 driver/自动化看不到拒因 Notice，观测面对称性缺口在此补齐。
+    //   只读现算：过期项按 expiresAt 当场滤除（core 只在写入时剪枝，读取时刻可能仍有未剪的过期项），
+    //   不新增第二套 notice 存储；顺序沿用 WorldState.notices 既有顺序（新在前，core 前置插入）。
+    if (filters.domains.includes('notices')) {
+      const now = Date.now();
+      const alive = (state.notices ?? []).filter((notice) => notice.expiresAt > now);
+      const built = section(alive, filters.limit);
+      totals.notices = built.total;
+      data.notices = {
+        returned: built.returned,
+        total: built.total,
+        truncated: built.truncated,
+        items: built.items.map((notice) => ({
+          level: notice.level,
+          text: notice.text,
+          // source 可选（core 未标注来源时不编造）—— 与 units.character_id 同口径回 null。
+          source: notice.source ?? null,
+          created_at: notice.createdAt,
+          expires_at: notice.expiresAt,
         })),
       };
     }
