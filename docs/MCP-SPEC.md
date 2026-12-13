@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.51）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.52）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -13,7 +13,7 @@
 - [0. 设计前提](#0-设计前提)：[0.1 消费者与心智模型](#01-消费者与心智模型)｜[0.2 权威依据](#02-权威依据)｜[0.3 范围与非目标](#03-范围与非目标)｜[0.4 术语](#04-术语)｜[0.5 拓扑定位](#05-拓扑定位新旧拓扑对比)
 - [1. 工具设计五原则](#1-工具设计五原则)：[1.1 动词 + 资源命名，单动作工具](#11-原则一动词--资源命名单动作工具)｜[1.2 合并发生在工具内部](#12-原则二合并发生在工具内部)｜[1.3 返回 meaningful context](#13-原则三返回-meaningful-context)｜[1.4 token 效率](#14-原则四token-效率)｜[1.5 描述工程](#15-原则五描述工程)
 - [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)｜[2.23 context_get](#223-stratix_context_get)｜[2.24 context_append](#224-stratix_context_append)｜[2.25 context_compact](#225-stratix_context_compact)｜[2.26 dispatch_policy_get](#226-stratix_dispatch_policy_get)｜[2.27 dispatch_policy_set](#227-stratix_dispatch_policy_set)｜[2.28 label_define](#228-stratix_label_define)｜[2.29 capability_get](#229-stratix_capability_get)｜[2.30 worker_profile_set](#230-stratix_worker_profile_set)｜[2.31 task_enqueue](#231-stratix_task_enqueue)｜[2.32 task_claim](#232-stratix_task_claim)｜[2.33 task_heartbeat](#233-stratix_task_heartbeat)｜[2.34 task_complete](#234-stratix_task_complete)｜[2.35 task_fail](#235-stratix_task_fail)｜[2.36 task_question](#236-stratix_task_question)｜[2.37 review_submit](#237-stratix_review_submit)｜[2.38 goal_get](#238-stratix_goal_get)｜[2.39 goal_propose](#239-stratix_goal_propose)｜[2.40 goal_advance](#240-stratix_goal_advance)｜[2.41 program_create](#241-stratix_program_create)｜[2.42 program_get](#242-stratix_program_get)｜[2.43 program_advance](#243-stratix_program_advance)｜[2.44 task_steer](#244-stratix_task_steer)｜[2.45 mission_halt](#245-stratix_mission_halt)｜[2.46 task_approve](#246-stratix_task_approve)｜[2.47 task_reject](#247-stratix_task_reject)｜[2.48 camera_enter_overview](#248-stratix_camera_enter_overview)｜[2.49 camera_exit_overview](#249-stratix_camera_exit_overview)｜[2.50 camera_center](#250-stratix_camera_center)｜[2.51 camera_focus_unit](#251-stratix_camera_focus_unit)｜[2.52 task_result](#252-stratix_task_result)｜[2.53 task_list](#253-stratix_task_list)｜[2.54 task_wait](#254-stratix_task_wait)
-- [3. 一致性铁律](#3-一致性铁律)：[3.1 投影而非新功能层](#31-投影而非新功能层)｜[3.2 状态机约束](#32-状态机约束对-mcp-同样生效)｜[3.3 不暴露的能力](#33-mcp-不暴露的能力)｜[3.4 只读与写的分界](#34-只读面与写面的分界)
+- [3. 一致性铁律](#3-一致性铁律)：[3.1 投影而非新功能层](#31-投影而非新功能层)｜[3.2 状态机约束](#32-状态机约束对-mcp-同样生效)｜[3.3 不暴露的能力](#33-mcp-不暴露的能力)｜[3.4 只读与写的分界](#34-只读面与写面的分界)｜[3.5 任务工作区回收口径](#35-任务工作区回收口径)
 - [4. 扩展规范](#4-扩展规范)：[4.1 工具注册表架构](#41-工具注册表架构)｜[4.2 域前缀与命名位](#42-域前缀与命名位)｜[4.3 新工具上线流程](#43-新工具提案到上线的流程)｜[4.4 MCP server 接入方式](#44-mcp-server-的接入方式)｜[4.5 作用域令牌与中央 scope guard](#45-作用域令牌与中央-scope-guard)｜[4.6 端点鉴权（可选 Bearer token）](#46-端点鉴权可选-bearer-token)｜[4.7 任务契约字段增补（task-214）](#47-任务契约字段增补task-214)
 - [5. 版本与演进](#5-版本与演进)：[5.1 变更原则](#51-工具面变更原则)｜[5.2 重命名与废弃](#52-重命名与废弃)｜[5.3 变更分类](#53-变更分类与流程)｜[5.4 维护责任](#54-规范文档的维护责任)｜[5.5 演进记录](#55-版本演进记录只加不删)
 - [6. v2 设计章](#6-v2-设计章四条工程模式草案--未实现)（**未实现**）：[6.0 四模式总览](#60-四模式总览)｜[6.1 waterfall 工具管线](#61-waterfall-工具管线)｜[6.2 capability seam 三件套](#62-capability-seam-三件套)｜[6.3 事件日志 + 投影](#63-事件日志--投影)｜[6.4 可逆注册](#64-可逆注册)｜[6.5 交叉约束与落地顺序](#65-四模式的交叉约束与落地顺序)
@@ -3453,6 +3453,44 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 
 > **拉取式认领是这条要求的例外（v1.29，§2.32）**：重复**认领**不产生第二个实体，但回的不是错误而是**同一份回执** —— 同一张唤醒票重复调用、或同一 worker 已有在办任务时再调，拿到的都是那一次认领的结果（票是一次性凭据，重放拿回同一份，调用方不必区分「刚领到」与「重放」）。入队（§2.31）仍是上面的通则：`stratix_task_enqueue` 不带幂等键，重复调用产生重复任务。
 
+### 3.5 任务工作区回收口径
+
+> **v1.52 新增（task_1797157995728_13）**。这一节约束的是**读口**：工作区（git worktree）被回收之后，
+> `stratix_task_result` / `stratix_task_list` 仍然返回**完整的结果信封与 workspace.diff** ——
+> 读口不依赖工作区是否还在盘上。
+
+**背景**：每条任务建一条独立 worktree，终态后一律保留（`retain=true`）。2026-12-07 实测专用仓库
+`git worktree list` 320 条，其中 243 条是 task-workspaces 下的任务工作区，绝大多数分支早已合并进
+master 或整轮回滚 —— 每条都拖慢 git 的 worktree 枚举 / gc / status，还占着分支名。
+
+**回收判据（单一判据，纯函数）**：判据住在 `@stratix/task-engine` 的 `decideWorkspaceReclaim`
+（app 层只负责把事实查出来喂进去），四条同时成立才回收：
+
+| 条件 | 口径 | 为什么 |
+|------|------|--------|
+| 任务终态 | `completed` / `failed` / `cancelled`（任务真相源读到的相位，不是登记处里的 outcome） | 还在跑 / 还在审批的工作区随时要接着干 |
+| 结果信封已被读走 **或** 超过保留期 | 保留期复用 `<dataDir>/workspace-gc.json` 的 `retainDays`（缺省 7 天） | 没人读走结果就删现场 = 提前清掉还没人验收的东西；超期则不再等 |
+| 非显式 retain | 只有**显式** `workspace.retain = true` 才受保护；缺省保留的工作区照样会被回收 | 人工说「别删」优先于一切自动策略 |
+| 无在途租约 | 执行环还持着租约 ⇒ 跳过 | 收尾中的现场不许动 |
+
+**动作**：分支**已合并进 base** ⇒ 连分支一起删；**未合并** ⇒ 只删工作区、分支留着（那是没合并的成果，
+删了就没了）；工作区目录形状不合规（不在 `<dataDir>/task-workspaces/<taskId>/worktree*` 之内）⇒
+跳过且**不删**（登记损坏也不删根外任何东西）。
+
+**现场保全（读口保证的前提）**：回收**之前**把现场保存物留在 `task-artifacts/<taskId>/` ——
+结果信封快照（`envelope.json`）、`workspace.diff`（+ `uncommitted.diff` / `untracked.txt` /
+`status.txt`）、`session.log`。回收后读口读的是这些快照，**不是**工作区目录 ⇒
+`stratix_task_result` / `stratix_task_list` 的信封、`changes`、`artifacts.diffPath` 与回收前一致。
+
+**入口**：本版本**不开 MCP 工具** —— 回收是运维动作（删盘、删分支），不是 agent 的业务动作
+（§3.3「MCP 不暴露实现机制」）。入口是 app 层服务（`planTaskWorkspaceReclaim` 干跑 /
+`executeTaskWorkspaceReclaim` 真执行）与 CLI（`src/app/services/task-workspace-reclaim-cli.ts`，
+默认干跑）。干跑清单与真执行走**同一条**判据路径 ⇒ 清单与实际动作不会漂移。
+
+**与既有工作区 GC 的分工**：GC（`gcTaskWorkspaces`）按「保留期 + 容量上限」删盘、**不删分支**；
+本节的回收按「终态 + 信封被读走」删盘**并**按「是否已合并进 base」决定删不删分支。两者共用同一把
+删盘形状尺（`managedWorkspaceDirectory`）与同一份保留期配置。
+
 ---
 
 ## 4. 扩展规范
@@ -3808,6 +3846,7 @@ approved / completed / failed / cancelled / artifacts）此前**只走总线**�
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.52 | 2026-12-13 | **任务工作区回收口径（§3.5 新增 · 不新增工具、不改任何工具的入参与返回）**：每条任务建独立 worktree、终态后一律保留（`retain=true`）⇒ 2026-12-07 实测专用仓库 `git worktree list` 320 条、其中 243 条是 task-workspaces 下的任务工作区（绝大多数分支早已合并进 master 或整轮回滚），拖慢 git 的 worktree 枚举 / gc / status 并占着分支名。本版交付**终态回收策略 + 存量干跑能力**：①**判据是单一纯函数**（`@stratix/task-engine` 的 `decideWorkspaceReclaim`）—— 任务终态（completed / failed / cancelled，**不**凭登记处的 outcome 猜）且（结果信封已被读走 **或** 超过保留期）且非显式 retain 且无在途租约，四条同时成立才回收；②**分支删不删按「是否已合并进 base」决定**：已合并 ⇒ 连分支一起删，未合并 ⇒ 只删工作区、分支留着；目录形状不合规（不在 `<dataDir>/task-workspaces/<taskId>/worktree*` 之内）⇒ 跳过且不删；③**现场保全**：回收**之前**把结果信封快照 / `workspace.diff` / `session.log` 留在 `task-artifacts/<taskId>/` —— **回收后 `stratix_task_result` / `stratix_task_list` 仍返回完整信封与 workspace.diff（读口不依赖 worktree 存在）**；④**「信封已被读走」有了证据**：单条结果读口（`TaskResultService.get`）读到终态任务即在 `task-artifacts/<taskId>/envelope-read.json` 记一笔（批量列表不记 —— 逐条落标记会把只读路径变成 N 次写盘）；⑤**入口是 app 层服务 + CLI，不开 MCP 工具**（回收是运维动作，不是 agent 的业务动作 —— §3.3）：`planTaskWorkspaceReclaim`（干跑，只列清单）与 `executeTaskWorkspaceReclaim`（真执行）**走同一条判据路径** ⇒ 干跑清单与实际动作不会漂移；CLI = `src/app/services/task-workspace-reclaim-cli.ts`（默认干跑，`--execute` 才真删）；⑥ 登记处新增三个可选字段（`retainExplicit` / `reclaimedAt` / `branchDeleted`）+ 分支接回复用判据加一条「分支没被删才接回」（删了分支的 reclaimed 条目不再走 `worktree add <分支>` 那条必败路径） | ✅ 纯增量：**工具面零变更**（工具数量 / 名字 / 次序 / inputSchema / 返回形状全不变；不新增错误码、不新增相位、不改任何工具的语义）；既有工作区生命周期与 GC 行为逐字未变（保留期配置 `<dataDir>/workspace-gc.json` 共用，删盘形状尺共用）；⚠️ **行为变更**：缺省保留（未显式 `retain=true`）的工作区在**回收执行后**会被删掉并落 `reclaimed` —— 此前它们永远留着；显式 `retain=true` 的工作区永不被回收（新增登记字段 `retainExplicit` 钉住这条）；⚠️ 已合并进 base 的分支在回收执行后会被删掉（此前只删盘、从不删分支）；⚠️ 读口 `TaskResultService.get` 现在会在终态任务上写一个标记文件（`<dataDir>/task-artifacts/<taskId>/envelope-read.json`，只增一个计数）—— 只读路径第一次有了写动作（写失败不抛，照旧返回信封）；⚠️ **本版未把回收接进任何自动周期**：触发时机（周期调度 / 发版验收探针）由父会话决定。报告见 `reports/weak-model/task_1797157995728_13.md` |
 | v1.51 | 2026-12-13 | **门禁失败归因：结构化失败摘要 + 偶发红自动复跑留证**（mission_1796730330096_11 P2 · 不新增工具、不改任何工具的入参与返回）：交付门禁（`createNodeTaskDeliveryReviewer`，落点 `src/app/services/task-delivery-node.ts`）的**每条失败验证记录**补两个可选字段 —— ① `failureSummary`：结构化失败归因，从**完整**命令输出提取（**不受 stdout / stderr 64KB 截断影响** —— 截断只作用于原样 stdout / stderr 字段）：jest 形态给 `failedSuites`（`FAIL` 行）/ `failedTests`（`✕` / `●` 用例行）/ `summaryLines`（`Tests`·`Test Suites` 汇总行），非 jest 命令退化成 `tailLines`（输出末 N 行）+ `stderrTailLines`（stderr 尾部 N 行），仍有归因可读；② `rerun`：偶发红复跑证据 —— 合同命令失败时**同环境自动复跑一次**（最多一次，绝不无限重试），**任务判定取第二次**（复跑绿 ⇒ 任务照常 completed，两次运行证据都留档；复跑仍红 ⇒ failed）。**内置空白检查（`git diff --check`）与写范围判定是确定性口径，不参与复跑**（`git diff --check` 复跑无意义）。审计文件（`<dataDir>/task-artifacts/<taskId>/**/delivery.json`）与结果信封的 `g2` / `postMortem` 段同步带上这两个字段 | ✅ 纯增量：不新增工具 / 不改工具面 / 不新增错误码 / 不改任务相位与状态机语义（failed 仍连带编组任务）；**通过的命令记录逐字未变**（只有失败记录才补字段）；⚠️ 行为变更：失败一次即自动复跑一次 ⇒ 单条失败命令的最坏墙钟时长由 1×timeout 变 2×timeout（复跑同样受既有 timeout 约束）；⚠️ 被复跑绿的任务，其结果信封顶层 `verification.exitCode` 仍按**首跑**取值（首跑红）—— 判定依据以交付审计里的 `rerun` 为准（信封投影归 `src/app/services/task-result-node.ts` 所有，不在本单写范围）。报告见 `reports/weak-model/task_1797152024697_5.md` |
 | v1.50 | 2026-12-12 | **G2 补授权复验通道**（§2.44，task_1797083164388_6 R5 · 不新增工具）：`stratix_task_steer` 新增 `allowed_paths + reason` 分路，与 `instruction` 互斥；允许父会话对 `running`、所属编组 `awaiting_review` 或因 `write_scope_violation` 失败的交付增量增补 allowedPaths。新增 `supplementTaskAllowedPaths`（只增不删、归一去重）与 `TaskPathAuthorizationService`（任务 / SQLite / worktree 登记处同步、append-only 授权审计、原工作区 G2 复验）；公共与副驾 host 接 `authorizeTaskPaths` 端口；§3.1 / §4.2 同步 | ✅ 工具数量、名字、注册顺序与既有普通 steer 行为不变；任务相位词表零改动；不新增错误码或持久化表；**门禁不放宽**——清单外路径、forbiddenPaths、验证失败与证据不全仍 failed；复验不改任务相位或原失败历史。报告见 `reports/weak-model/task-1797083164388-6-g2-path-authorization.md` |
 | v1.49 | 2026-12-12 | **规范与实现对账（不新增工具）**：§2.0 新增 57 件注册工具矩阵，由 `DEFAULT_MCP_TOOLS` 经 `buildToolRegistry` 生成并由 `registry.test.ts` 逐行钉住；为既有拉取结果三件补 §2.52 `stratix_task_result`、§2.53 `stratix_task_list`、§2.54 `stratix_task_wait`；§3.1 / §3.4 补三件只读映射，§4.2 补 `result` / `wait` 动词登记；§0.3 / §3.3 删除与 v1.48 相机四件冲突的旧“相机一律不暴露”口径；§2.45 通用叫停明确覆盖 `confirmed`，并声明既有 `internal_error` 异常面 | ✅ 工具数量、名字、注册顺序、inputSchema 与运行行为均未变；仅文档和文档一致性测试补齐；`stratix_mission_halt.errors` 补上其实际会抛出的既有 `internal_error`，不新增错误码 |

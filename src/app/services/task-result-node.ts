@@ -25,6 +25,7 @@ import {
 import { parseTaskArtifacts, parseTaskArtifactsJson } from './task-artifacts';
 import type { TaskDeliveryAudit } from './task-delivery';
 import { readTaskDeliveryAudit } from './task-delivery-node';
+import { markTaskEnvelopeRead } from './task-envelope-read';
 import {
   EMPTY_TASK_RESULT_CHANGES,
   taskFailureCode,
@@ -420,8 +421,25 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
     };
   };
 
-  const get = (taskId: string): Promise<TaskResultEnvelope | null> =>
-    project(taskId, { includeGoalPrompt: true });
+  /**
+   * 单条读口：读到**终态**任务的结果信封 ⇒ 记一笔「结果信封已被读走」。
+   *
+   * why（@since task_1797157995728_13）：工作区回收的判据之一是「信封已被读走」——
+   *   没人读走结果就把工作区删了，等于提前清掉还没人验收的现场。
+   *   标记落在 task-artifacts/<taskId>/envelope-read.json（极小的计数文件）。
+   *
+   * why 只在**单条**读口记：批量列表（stratix_task_list）一次读一页（最多 100 条），
+   *   逐条落标记会把只读路径变成 N 次写盘；单条读口才是「有人真的取走了这份结果」的语义。
+   *
+   * why 标记写失败不抛：读口是只读路径，写不进去不该把信封拖挂（照旧返回信封）。
+   */
+  const get = async (taskId: string): Promise<TaskResultEnvelope | null> => {
+    const envelope = await project(taskId, { includeGoalPrompt: true });
+    if (envelope && isTerminalTaskStatus(envelope.status)) {
+      await markTaskEnvelopeRead(options.dataDir, taskId);
+    }
+    return envelope;
+  };
 
   return {
     get,
