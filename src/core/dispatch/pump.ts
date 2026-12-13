@@ -337,7 +337,7 @@ export interface PoolView {
   readonly dispatched: number;
 }
 
-/** 泵外送的事件（WorldEvent 是封闭联合，这两种事件经服务的端口外送，不进世界总线）。 */
+/** 泵外送的事件（WorldEvent 是封闭联合，这些事件经服务的端口外送，不进世界总线）。 */
 export type DispatchPumpEvent =
   | {
       readonly type: 'task.wake_planned';
@@ -358,6 +358,16 @@ export type DispatchPumpEvent =
       readonly queuedMs: number;
       readonly reason: UnmatchedReason;
       readonly blocks: readonly MatchBlock[];
+      readonly detail: string;
+    }
+  | {
+      readonly type: 'task.delivery_contract_invalid';
+      readonly at: number;
+      readonly taskId: string;
+      readonly field: 'allowedPaths' | 'forbiddenPaths';
+      readonly index: number;
+      readonly entry: string;
+      readonly reason: 'whitespace';
       readonly detail: string;
     }
   /**

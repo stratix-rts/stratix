@@ -1,7 +1,8 @@
 /**
  * 文件职责：调度泵服务（SAC B05）—— 「有可领任务、有能力对得上的空位、池可用」三者同时满足时，
  *   由代码自动安排唤醒一个 worker（不再依赖副驾）。
- *   每拍：取 / 续 leader 租约 → 读队列与在办 → `decide`（core/dispatch/pump.ts，纯函数）→
+ *   每拍：取 / 续 leader 租约 → 读队列与在办 → 写范围合同预检（坏条目记审计、不派）→
+ *   `decide`（core/dispatch/pump.ts，纯函数）→
  *   对每条唤醒计划签一张唤醒票（A1 的 `issueWakeTicket`：首选 + 两条备选、90 秒软预留）→
  *   经端口 `wake(plan, ticket)` 叫醒 worker。
  * 输入：数据目录（leader 租约文件落在这里；策略与能力登记表缺省也从这里读）+ 端口（世界态读口、签票口、
@@ -33,6 +34,7 @@ import {
   LEADER_LEASE_FILE,
   MAX_PUMP_EVENTS,
   decide,
+  findTaskDeliveryPathViolation,
   judgeLeaderLease,
   leaderLeaseTtlMs,
   nextLeaderLease,
@@ -721,12 +723,32 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
     try {
       const world = options.ports.getState();
       const tasks = world.tasks ?? EMPTY_TASKS;
+      const dispatchableTasks = tasks.filter((task) => {
+        const delivery = task.workspace?.delivery;
+        if (task.status !== 'queued' || !delivery) return true;
+        const violation = findTaskDeliveryPathViolation(delivery);
+        if (violation === null) return true;
+        const location = `delivery.${violation.field}[${violation.index}]`;
+        const detail = `${location}「${violation.entry}」含空白字符；每条路径必须单独作为数组一项，本拍不派单`;
+        pushEvent({
+          type: 'task.delivery_contract_invalid',
+          at,
+          taskId: task.id,
+          field: violation.field,
+          index: violation.index,
+          entry: violation.entry,
+          reason: violation.reason,
+          detail,
+        });
+        warn(`[dispatch-pump] 交付合同无效：任务=${task.id} ${detail}`);
+        return false;
+      });
       // 回执唯一绑定（SAC FIX5 · R4-01）：泵每拍先校验绑定票的回执，再看这一拍派什么 ——
       // 校验掉的票不再占并发位 / 软预留，绑定任务当拍就能重排。
       tickets = reconcileBoundTickets(tasks, at);
       const decision = decide(
         {
-          tasks,
+          tasks: dispatchableTasks,
           missions: world.missions,
           registry: readRegistry(),
           policy: readPolicy(),

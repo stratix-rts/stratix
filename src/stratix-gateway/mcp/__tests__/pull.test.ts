@@ -757,6 +757,41 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
     expect(h.store.getState().tasks ?? []).toEqual([]);
   });
 
+  it('写范围条目含空白 ⇒ invalid_arguments 点名字段、下标与原条目，零副作用且不拆分；正确数组照常入队', async () => {
+    const h = makeHarness();
+    const corrupt = 'src/hud src/app tests';
+
+    for (const field of ['allowedPaths', 'forbiddenPaths'] as const) {
+      const delivery = {
+        allowedPaths: ['src/hud'],
+        forbiddenPaths: [] as string[],
+        verificationCommands: ['npm test'],
+        [field]: [corrupt],
+      };
+      const error = await failureOf(h.server, 'stratix_task_enqueue', enqueueArgs({ delivery }));
+      expect(error).toMatchObject({ code: 'invalid_arguments', retryable: false });
+      expect(error.message).toContain(`delivery.${field}[0]`);
+      expect(error.message).toContain(corrupt);
+      expect(error.message).toContain('不按空白拆分');
+      expect(Object.keys(error).sort()).toEqual(FOUR_KEYS);
+    }
+    expect(h.store.getState().tasks ?? []).toEqual([]);
+    expect(h.persisted).toEqual([]);
+
+    const delivery = {
+      allowedPaths: ['src/hud', 'src/app', 'tests'],
+      forbiddenPaths: ['src/app/private'],
+      verificationCommands: ['npm test'],
+    };
+    const data = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ delivery }));
+    expect(data.workspace).toMatchObject({
+      allowed_paths: delivery.allowedPaths,
+      forbidden_paths: delivery.forbiddenPaths,
+      verification_commands: delivery.verificationCommands,
+    });
+    expect(coreTask(h, String(data.task_id)).workspace?.delivery).toEqual(delivery);
+  });
+
   it('边界：title 恰好 80 码点放行；需求全文（标题行 + prompt）恰好 20000 码点放行、多 1 拒', async () => {
     const h = makeHarness();
     // 星平面字符占 2 个 UTF-16 单元、1 个码点 —— 上限按码点算，不能按 .length 误拒。

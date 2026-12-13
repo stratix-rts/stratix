@@ -39,10 +39,11 @@ import type {
 import {
   checkFanout,
   fanoutTreeFacts,
+  findTaskDeliveryPathViolation,
   resolveFanoutLimits,
   type FanoutDecision,
   type FanoutTreeFacts,
-} from '../../../core/dispatch/fanout-gate';
+} from '../../../core/dispatch';
 import { buildEventPacket } from '../../../core/needs-you/event-packet';
 import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
 import {
@@ -195,8 +196,8 @@ function optionalNames(args: Args, key: string): readonly string[] | undefined {
 }
 
 /**
- * 交付合同（delivery 子对象）—— 必填规则与 task_assign 逐条同款（allowedPaths / verificationCommands 非空，
- * 路径过包里同一个归一）。
+ * 交付合同（delivery 子对象）—— 必填规则与 task_assign 逐条同款（allowedPaths / verificationCommands 非空）；
+ * 路径条目的空白检查与泵共用 core/dispatch 的谓词，其余路径规则过包里同一个归一。
  * why 本地一份而不从 tools/task.ts 导出：那边是模块私有函数，为新工具去改它的导出面 = 动既有工具的文件；
  *   两处同取 @stratix/task-engine 的 normalizeTaskDeliveryContract，判定不会分叉。
  */
@@ -213,6 +214,15 @@ function requiredDelivery(value: Args): TaskDeliveryContract {
     throw new McpToolError('invalid_arguments', 'delivery.verificationCommands 必须是非空命令数组', {
       hint: '给出会在任务 worktree 内真实执行的验收命令，例如 delivery.verificationCommands:["npm test -- --runInBand"]',
     });
+  }
+  const pathViolation = findTaskDeliveryPathViolation({ allowedPaths, forbiddenPaths });
+  if (pathViolation) {
+    const location = `delivery.${pathViolation.field}[${pathViolation.index}]`;
+    throw new McpToolError(
+      'invalid_arguments',
+      `${location}「${pathViolation.entry}」含空白字符；每条路径必须单独作为数组一项，不按空白拆分`,
+      { hint: '把多条路径写成独立数组项，例如 allowedPaths:["src/hud", "src/app", "tests"]' },
+    );
   }
   try {
     return normalizeTaskDeliveryContract({ allowedPaths, forbiddenPaths, verificationCommands });
@@ -386,6 +396,7 @@ export const taskEnqueueTool: ToolSpec = {
     'kind 必填，传裸名字（如 tests / feature / review，不带 kind: 前缀）；requires / excludes 是 <命名空间>:<名字> 形状的标签（如 lang:ts）。',
     'kind / requires / excludes 必须在受控词表里（不在 ⇒ unknown_label，details.unknown 列出是哪些；先用 stratix_label_define 查词表 / 加标签）。',
     'delivery 必填：allowedPaths（非空）与 verificationCommands（非空），forbiddenPaths 可缺省为 []；认领时 Stratix 据此建隔离 worktree，base_ref 缺省 origin/master。',
+    'allowedPaths / forbiddenPaths 每项只能是一条不含空白的路径；多条路径必须写成独立数组项。条目含空白时 invalid_arguments 零副作用拒收并点名条目，不按空白猜测拆分。',
     'priority（P0–P3）是候选排序的第一键，缺省按 P2；family / difficulty / risk / needs / pool_hint 原样落在任务上，匹配与池策略由后续切片读。',
     `timeout_ms 缺省 ${DEFAULT_TASK_TIMEOUT_MS}、上限 ${MAX_TASK_TIMEOUT_MS}；idle_timeout_ms 缺省不启用，传 0 用推荐默认 ${DEFAULT_TASK_IDLE_TIMEOUT_MS}。`,
     '任务落进当前活跃副本（回执 instance_id），计入该副本的在办任务上限；入队后相位 queued、pipeline.stage = queued。',
@@ -499,13 +510,13 @@ export const taskEnqueueTool: ToolSpec = {
           allowedPaths: {
             type: 'array',
             items: { type: 'string', minLength: 1 },
-            description: '允许写入的 repo-relative 精确文件或目录前缀；禁止绝对路径、..、反斜杠和 .git。',
+            description: '允许写入的 repo-relative 精确文件或目录前缀；每项一条、不含空白，多条路径写独立数组项；禁止绝对路径、..、反斜杠和 .git。',
           },
           forbiddenPaths: {
             type: 'array',
             items: { type: 'string', minLength: 1 },
             default: [],
-            description: '禁止写入的 repo-relative 精确文件或目录前缀；优先级高于 allowedPaths，缺省 []。',
+            description: '禁止写入的 repo-relative 精确文件或目录前缀；每项一条、不含空白，多条路径写独立数组项；优先级高于 allowedPaths，缺省 []。',
           },
           verificationCommands: {
             type: 'array',

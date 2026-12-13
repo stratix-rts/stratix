@@ -1999,6 +1999,7 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 > kind 必填，传裸名字（如 tests / feature / review，不带 kind: 前缀）；requires / excludes 是 <命名空间>:<名字> 形状的标签（如 lang:ts）。
 > kind / requires / excludes 必须在受控词表里（不在 ⇒ unknown_label，details.unknown 列出是哪些；先用 stratix_label_define 查词表 / 加标签）。
 > delivery 必填：allowedPaths（非空）与 verificationCommands（非空），forbiddenPaths 可缺省为 []；认领时 Stratix 据此建隔离 worktree，base_ref 缺省 origin/master。
+> allowedPaths / forbiddenPaths 每项只能是一条不含空白的路径；多条路径必须写成独立数组项。条目含空白时 invalid_arguments 零副作用拒收并点名条目，不按空白猜测拆分；泵收到既存坏池条目时记结构化审计并不派单。
 > 引擎用例已入门禁（task_1797095573995_23）：交付合同的 `verificationCommands` **固定追加一条** `npm --prefix packages/task-engine run test`（引擎自带 runner，在任务 worktree 内真实执行）；引擎用例同时已被根 jest 的 `roots` 收编（`packages/task-engine/tests`），故全量 `npx jest` 与 CI 的引擎切片都自动覆盖它 —— 但那条显式命令不可省：根 jest 覆盖的是「仓里有这些用例」，显式命令覆盖的是「**本次交付的这份 worktree 里**引擎用例真跑过」。
 > priority（P0–P3）是候选排序的第一键，缺省按 P2；family / difficulty / risk / needs / pool_hint 原样落在任务上，匹配与池策略由后续切片读。
 > timeout_ms 缺省 600000、上限 3600000；idle_timeout_ms 缺省不启用，传 0 用推荐默认 180000。
@@ -2036,8 +2037,8 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
       "type": "object",
       "description": "交付合同（必填）：allowedPaths（非空）与 verificationCommands（非空），forbiddenPaths 可缺省为 []。认领时 Stratix 据此建隔离 worktree。",
       "properties": {
-        "allowedPaths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "允许写入的 repo-relative 精确文件或目录前缀；禁止绝对路径、..、反斜杠和 .git。" },
-        "forbiddenPaths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": [], "description": "禁止写入的 repo-relative 精确文件或目录前缀；优先级高于 allowedPaths，缺省 []。" },
+        "allowedPaths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "允许写入的 repo-relative 精确文件或目录前缀；每项一条、不含空白，多条路径写独立数组项；禁止绝对路径、..、反斜杠和 .git。" },
+        "forbiddenPaths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": [], "description": "禁止写入的 repo-relative 精确文件或目录前缀；每项一条、不含空白，多条路径写独立数组项；优先级高于 allowedPaths，缺省 []。" },
         "verificationCommands": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "worker done 后在任务 worktree 内逐条真实执行的交付验证命令；全部 exit 0 才可 completed。" }
       },
       "required": ["allowedPaths", "verificationCommands"],
@@ -2089,7 +2090,7 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 
 | 错误码 | 触发 |
 |--------|------|
-| `invalid_arguments` | `title` 空白 / 含换行 / 超过 80 码点；`prompt` 缺失或拼接标题后超过 20000 码点；`kind` 不是裸名字（含空白或冒号）；`requires` / `excludes` 不是 `<命名空间>:<名字>` 形状或每类超过 32 项；`needs` / `pool_hint` 的项不是单个名字；`delivery` 缺失，或 `allowedPaths` / `verificationCommands` 为空、路径不合规（绝对路径 / `..` / 反斜杠 / `.git`）；`base_ref` 不是合法 ref（`-` 开头 / 含空白或控制字符 / 超过 255 码点）；`timeout_ms` / `idle_timeout_ms` 越界；枚举字段取值非法；顶层或 `delivery` 内的未知字段（运行期 schema 门） |
+| `invalid_arguments` | `title` 空白 / 含换行 / 超过 80 码点；`prompt` 缺失或拼接标题后超过 20000 码点；`kind` 不是裸名字（含空白或冒号）；`requires` / `excludes` 不是 `<命名空间>:<名字>` 形状或每类超过 32 项；`needs` / `pool_hint` 的项不是单个名字；`delivery` 缺失，或 `allowedPaths` / `verificationCommands` 为空、路径不合规（绝对路径 / `..` / 反斜杠 / `.git` / 条目含空白，含空白时点名字段与数组下标且不猜测拆分）；`base_ref` 不是合法 ref（`-` 开头 / 含空白或控制字符 / 超过 255 码点）；`timeout_ms` / `idle_timeout_ms` 越界；枚举字段取值非法；顶层或 `delivery` 内的未知字段（运行期 schema 门） |
 | `unknown_label` | `kind`（按 `kind:<名字>`）/ `requires` / `excludes` 里有不在受控词表里的标签（v1.31 起组合根挂了词表校验口；service 进程的 HTTP 端点一定查）。失败信封带 `details.unknown`（不在词表里的完整标签）；零副作用：不建单。不可重试 —— 先 `stratix_label_define`（action=list 看词表 / action=add 加标签）或改成已有的标签（§2.28） |
 | `driver_not_active` | 入队方的 `driver` 不是项目活跃驱动者 —— 发命令前的零副作用先拒；命令发出后没落地且复查发现 driver 在这一拍被换掉，也回它（不可重试） |
 | `mission_not_found` | `mission_id` 在编组任务名册里不存在（零副作用：不建单；不可重试） |
