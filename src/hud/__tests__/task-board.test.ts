@@ -191,7 +191,12 @@ describe('任务看板纯投影', () => {
     expect(taskBoardTitle('[STRATIX_TEAM_PLAN] 目标：在隔离 worktree 只写 reports/weak-model 目录下的报告。其余不动。'))
       .toBe('目标：在隔离 worktree 只写 reports/weak-model 目录下的报告');
     // 记号可以叠在结构记号后面，循环剥到行首不再是记号为止。
-    expect(taskBoardTitle('## [STRATIX_TEAM_PLAN] 目标：补齐看板单测')).toBe('目标：补齐看板单测');
+    expect(taskBoardTitle('- [STRATIX_TEAM_PLAN] 目标：补齐看板单测')).toBe('目标：补齐看板单测');
+    // 行首是 Markdown 标题时走逐字分支（owner 2026-12-07 拍板口径 A）：只剥行首 #，
+    // 不再剥行内/行首记号，方括号大写标签原样保留。
+    expect(taskBoardTitle('## [STRATIX_TEAM_PLAN] 目标：补齐看板单测。')).toBe(
+      '[STRATIX_TEAM_PLAN] 目标：补齐看板单测。',
+    );
     // 不是全大写形态的方括号正文不动（不误伤）。
     expect(taskBoardTitle('[note] 目标：补齐看板单测')).toBe('[note] 目标：补齐看板单测');
   });

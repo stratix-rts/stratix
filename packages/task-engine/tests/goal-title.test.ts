@@ -38,3 +38,51 @@ describe('deriveGoalTitle', () => {
     expect(deriveGoalTitle('   \n  ')).toBe('');
   });
 });
+
+/**
+ * task_1797199111114_3：Markdown 标题逐字分支（owner 2026-12-07 21:43 拍板口径）。
+ * 首行是 Markdown 标题（行首一或多个 # 后接空白，或整行只有 #）时：只剥行首 # 与空白，
+ * 不截句、不剥其它记号、超长不追加省略号；剥完为空沿用现行回退分支。
+ */
+describe('deriveGoalTitle Markdown 标题逐字分支（task_1797199111114_3）', () => {
+  test('标题行末的句末标号保留（不截句）', () => {
+    expect(deriveGoalTitle('# 修复派单。补测试')).toBe('修复派单。补测试');
+  });
+
+  test('标题行内的数字记号不剥', () => {
+    expect(deriveGoalTitle('## 1. 概览')).toBe('1. 概览');
+  });
+
+  test('标题行首的方括号全大写标签不剥', () => {
+    expect(deriveGoalTitle('# [STRATIX_TEAM_PLAN] 修复派单')).toBe('[STRATIX_TEAM_PLAN] 修复派单');
+  });
+
+  test('标题行只有 ### 且全文另有内容：回退需求全文前 limit 码点带 …（现行行为不变）', () => {
+    const goal = `###\n${'字'.repeat(100)}`;
+    // 前 80 码点 = '###'(3) + '\n'(1) + 字×76，再追加 …。
+    expect(deriveGoalTitle(goal)).toBe(`###\n${'字'.repeat(76)}…`);
+  });
+
+  test('标题行只有 ### 且全文不超长：回退需求全文原样（现行行为不变）', () => {
+    expect(deriveGoalTitle('###\n修复派单正文')).toBe('###\n修复派单正文');
+  });
+
+  test('标题超长截到 80 码点且不追加省略号', () => {
+    const title = deriveGoalTitle(`# ${'a'.repeat(90)}`);
+    expect(title).toBe('a'.repeat(80));
+    expect(title).not.toContain('…');
+  });
+
+  test('自定义上限同样逐字截断且不追加省略号', () => {
+    expect(deriveGoalTitle('# 一二三四五六七', 3)).toBe('一二三');
+  });
+
+  test('多于 6 个 # 的标题行同样走逐字分支（一或多个 #，不设上限）', () => {
+    expect(deriveGoalTitle('####### 深层标题。保留句末')).toBe('深层标题。保留句末');
+  });
+
+  test('非标题首行不受影响：# 后不接空白的记号仍走现行剥除规则', () => {
+    // `#修复` 不是标题（# 后无空白）⇒ 现行规则剥掉行首 # 记号后按句末截断。
+    expect(deriveGoalTitle('#修复派单。补测试')).toBe('修复派单');
+  });
+});
