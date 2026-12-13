@@ -78,13 +78,25 @@ export function normalizeRepoRelativePath(raw: string): string {
   return withoutTrailingSlash;
 }
 
+function normalizeTaskContractPath(raw: string): string {
+  const path = normalizeRepoRelativePath(raw);
+  if (path.endsWith('/**')) {
+    const prefix = path.slice(0, -3);
+    if (!prefix.includes('*') && !prefix.includes('?')) return prefix;
+  }
+  if (path.includes('*') || path.includes('?')) {
+    throw new Error(`写范围路径含不支持的通配符：${path}；仅允许结尾的 /** 展开为目录前缀，其它 * 或 ? 形态请改用纯前缀`);
+  }
+  return path;
+}
+
 export function normalizeTaskDeliveryContract(contract: TaskDeliveryContract): TaskDeliveryContract {
   if (contract.allowedPaths.length === 0) throw new Error('allowedPaths 必须是非空数组');
   if (contract.verificationCommands.length === 0) {
     throw new Error('verificationCommands 必须是非空数组');
   }
-  const allowedPaths = contract.allowedPaths.map(normalizeRepoRelativePath);
-  const forbiddenPaths = contract.forbiddenPaths.map(normalizeRepoRelativePath);
+  const allowedPaths = contract.allowedPaths.map(normalizeTaskContractPath);
+  const forbiddenPaths = contract.forbiddenPaths.map(normalizeTaskContractPath);
   const verificationCommands = contract.verificationCommands.map((command) => command.trim());
   if (verificationCommands.some((command) => command.length === 0)) {
     throw new Error('verificationCommands 不能包含空命令');

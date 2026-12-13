@@ -365,7 +365,7 @@ function requiredDelivery(args: Readonly<Record<string, unknown>>) {
     });
   } catch (error) {
     throw new McpToolError('invalid_arguments', error instanceof Error ? error.message : String(error), {
-      hint: '路径只接受非空 repo-relative POSIX 文件/目录前缀；禁止绝对路径、..、反斜杠和 .git',
+      hint: '路径只接受非空 repo-relative POSIX 文件/目录前缀；仅 dir/** 会展开为 dir，其它 * 或 ? 形态拒收；禁止绝对路径、..、反斜杠和 .git',
     });
   }
   // 自洽预检（mission_1797119057482_6）：放在归一**之后**判 —— 归一后的路径
@@ -1072,7 +1072,7 @@ export const taskAssignTool: ToolSpec = {
     'idle_timeout_ms 是连续无输出判死阈值：缺省不启用（保持旧行为）；传 0 启用推荐默认 180000ms，正整数表示自定义阈值。',
     'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；超额以 output_budget_exceeded 失败。',
     'workspace 必填并声明隔离工作区：base_ref 缺省 HEAD，branch 缺省 stratix/<task_id>；Stratix 创建 git worktree 并以其为 agent cwd。',
-    'allowedPaths（非空）与 verificationCommands（非空）必填，forbiddenPaths 可缺省 []：它们是持久化交付合同，不是提示词建议。',
+    'allowedPaths（非空）与 verificationCommands（非空）必填，forbiddenPaths 可缺省 []：它们是持久化交付合同，不是提示词建议。写范围路径使用纯前缀；唯一的 glob 例外是 dir/**，归一化时展开为等价前缀 dir，其它含 * 或 ? 的形态均 invalid_arguments 拒收并点名原条目。',
     '派单前写范围自洽预检：任一 allowedPaths 条目等于某条 forbiddenPaths、或落在其路径段前缀之下（src/a/b 压住 src/a/b/c，但不压住 src/a/bc），直接 invalid_arguments 零副作用拒收（不建单、不建工作区、不占角色），message 与 details 点名「哪一条 allowed 被哪一条 forbidden 压住」。forbidden 落在 allowed 之内（收窄写范围）不算矛盾，照旧受理。',
     '派单前通道凭据预检：目标角色绑定的内置通道在 Adapter Manifest 声明的 requiredEnv 有任何缺失或空值，直接 invalid_arguments 零副作用拒收；message 点名通道与缺失变量，details 带 reason/agentKind/requiredEnv。dsh 配了合法自定义模型端点时按其 apiKeyEnv 检查；无凭据要求的通道与 custom 通道照旧受理。',
     '派单前静态预检默认开启：ESLint 验收命令若引用仓库 ignore 规则覆盖的路径，直接 invalid_arguments 零副作用拒收，并指出命令序号、路径与 ignore 规则。',
@@ -1159,13 +1159,13 @@ export const taskAssignTool: ToolSpec = {
       allowedPaths: {
         type: 'array',
         items: { type: 'string', minLength: 1 },
-        description: '允许写入的 repo-relative 精确文件或目录前缀；禁止绝对路径、..、反斜杠和 .git。',
+        description: '允许写入的 repo-relative 精确文件或目录前缀；dir/** 会展开为 dir，其它含 * 或 ? 的形态拒收；禁止绝对路径、..、反斜杠和 .git。',
       },
       forbiddenPaths: {
         type: 'array',
         items: { type: 'string', minLength: 1 },
         default: [],
-        description: '禁止写入的 repo-relative 精确文件或目录前缀；优先级高于 allowedPaths，缺省 []。',
+        description: '禁止写入的 repo-relative 精确文件或目录前缀；dir/** 会展开为 dir，其它含 * 或 ? 的形态拒收；优先级高于 allowedPaths，缺省 []。',
       },
       verificationCommands: {
         type: 'array',
