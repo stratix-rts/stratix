@@ -55,6 +55,10 @@ type TaskResultRecord = PersistedTaskRecord & {
   readonly referenceFiles?: readonly string[];
 };
 
+type NodeTaskResultEnvelope = TaskResultEnvelope & {
+  readonly outOfScopeFiles?: readonly string[];
+};
+
 function fromCore(task: CharacterTask): TaskResultRecord {
   return {
     id: task.id,
@@ -291,7 +295,7 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
   const project = async (
     taskId: string,
     projection: { readonly includeGoalPrompt: boolean },
-  ): Promise<TaskResultEnvelope | null> => {
+  ): Promise<NodeTaskResultEnvelope | null> => {
     const task = record(taskId);
     if (!task) return null;
     const [registry, related] = await Promise.all([
@@ -375,6 +379,7 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
         wipCommit: null,
       } : null,
       changes: evaluationAttempt?.diff?.changes ?? workspace.changes,
+      ...(entry?.outOfScopeFiles !== undefined ? { outOfScopeFiles: entry.outOfScopeFiles } : {}),
       verification,
       writeScope: deliveryAudit ? {
         status: deliveryAudit.writeScope.status,

@@ -47,7 +47,7 @@
  *   **行为与今天逐字节一致**（S6b 接入活跃实例后才给值）。
  *
  * ============ 任务工作区块（@since task_1796751133278_9）============
- * 每条派单信封带一段【任务工作区】（任务号 + 工作区绝对路径 + 分支名；各通道同一份）——
+ * 每条派单信封带一段【任务工作区】（任务号 + 工作区绝对路径 + 分支名；路径与分支各通道同源）——
  *   why：各通道 exec 的初始目录不统一（Claude Code 通道 = 任务 worktree；OpenClaw 通道 =
  *   OpenClaw 自己的工作区），信封不带路径时 worker 只能猜，猜错就把交付写进别的任务的工作区。
  *   块文本由 buildTaskWorkspaceBlock 渲染（纯函数）；runTask 在**租约准备好之后**才拼 prompt
@@ -1316,10 +1316,12 @@ export interface TaskWorkspaceBlockInput {
   readonly cwd: string | null;
   /** 隔离工作区分支名；没有独立工作区 = null（有路径而分支为空 ⇒ 分支行省略，不抛错）。 */
   readonly branch: string | null;
+  /** 仅快照交付通道禁止 worker 自行提交；缺省保持既有提示。 */
+  readonly snapshotOnly?: boolean;
 }
 
 /**
- * 【任务工作区】块（@since task_1796751133278_9）：任务号 + 工作区绝对路径 + 分支名，各通道同一份。
+ * 【任务工作区】块（@since task_1796751133278_9）：任务号 + 工作区绝对路径 + 分支名，路径与分支各通道同源。
  *
  * why 要写进派单信封：各通道 worker 的 exec 初始目录不统一 —— Claude Code 通道由 adapter 把
  *   进程 cwd 设成任务 worktree，OpenClaw 通道的 exec 初始目录是 OpenClaw 自己的工作区；
@@ -1345,6 +1347,12 @@ export function buildTaskWorkspaceBlock(input: TaskWorkspaceBlockInput): string 
   // 有路径而分支为空 ⇒ 分支行省略（不抛错）：路径已经是可执行的事实，分支只是补充。
   const branch = input.branch?.trim() ?? '';
   if (branch.length > 0) lines.push(`分支：${branch}`);
+  if (input.snapshotOnly === true) {
+    lines.push(
+      '本通道仅快照交付：不要执行 git commit，也不要生成 bundle、HANDOFF 或临时 GIT_DIR；' +
+      '只修改写范围内文件，Stratix 收尾会自动生成 WIP 快照并保留范围外交接产物清单。'
+    );
+  }
   lines.push(
     '本任务的全部改动只落在这个目录里。进程的初始目录不一定是它：每条命令都先 cd 进上面这个路径再执行。'
   );
@@ -3430,7 +3438,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     releasePullBookkeeping(task.id);
     if (!lease) return;
     void lease
-      .settle({ outcome: task.status === 'completed' ? 'completed' : 'failed', sessionLog: recorder.sessionLog(task.id) })
+      .settle({
+        outcome: task.status === 'completed' ? 'completed' : 'failed',
+        sessionLog: recorder.sessionLog(task.id),
+        ...(task.workspace?.delivery ? { allowedPaths: task.workspace.delivery.allowedPaths } : {}),
+      })
       .then(
         (result) => logger(`[task-service] ${taskWorkspaceSettlementNotice(lease, result)}`),
         (error: unknown) =>
@@ -3724,6 +3736,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           taskId,
           cwd: lease?.cwd ?? null,
           branch: lease?.branch ?? null,
+          snapshotOnly: kind === 'dsh',
         }),
       }
     );
@@ -4223,7 +4236,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   ): Promise<{ output: string; settlement: TaskWorkspaceSettlement | null }> => {
     recordTaskSession({ ...taskEventToRecord(task), status: outcome, output });
     try {
-      const result = await lease.settle({ outcome, sessionLog: recorder.sessionLog(task.id) });
+      const result = await lease.settle({
+        outcome,
+        sessionLog: recorder.sessionLog(task.id),
+        ...(task.workspace?.delivery ? { allowedPaths: task.workspace.delivery.allowedPaths } : {}),
+      });
       const notice = taskWorkspaceSettlementNotice(lease, result);
       logger(`[task-service] ${notice}`);
       return { output: appendTaskArtifactNotice(output, notice), settlement: result };
@@ -4878,6 +4895,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           taskId: task.id,
           cwd: workspaceLease?.cwd ?? null,
           branch: workspaceLease?.branch ?? null,
+          snapshotOnly: kind === 'dsh',
         }),
       }
     );
@@ -5151,6 +5169,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                 taskId: task.id,
                 cwd: lease?.cwd ?? null,
                 branch: lease?.branch ?? null,
+                snapshotOnly: kind === 'dsh',
               }),
             }
           );

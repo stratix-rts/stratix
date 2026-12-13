@@ -13,6 +13,7 @@ import type { TaskDeliveryContract, TaskStatus } from '../../core/types';
 
 import type { TaskArtifactRescue } from './task-artifact-rescue';
 import type { TaskDeliveryReview } from './task-delivery';
+import { auditTaskWriteScope } from './task-delivery';
 import { createNodeTaskDeliveryReviewer, type NodeTaskDeliveryReviewInput } from './task-delivery-node';
 import type { TaskExecutionEnvironment } from './task-execution-environment';
 import type {
@@ -22,6 +23,7 @@ import type {
   TaskWorkspacePrepareInput,
   TaskWorkspaceSettlement,
   TaskWorkspaceSettleInput,
+  TaskWorkspaceWipSnapshotRecord,
   TaskDeliveryAuditRecord,
   TaskWorkspaceDeliveryReview,
 } from './task-workspace-lifecycle';
@@ -67,6 +69,8 @@ export interface TaskWorkspaceRegistryEntry {
   readonly delivery?: TaskDeliveryContract;
   readonly referenceFiles?: readonly string[];
   readonly deliveryAudit?: TaskDeliveryAuditRecord;
+  readonly outOfScopeFiles?: readonly string[];
+  readonly wipSnapshot?: TaskWorkspaceWipSnapshotRecord;
 }
 
 interface RegistryFile {
@@ -78,6 +82,8 @@ const EMPTY_REGISTRY: RegistryFile = { version: 1, tasks: [] };
 const DEFAULT_GIT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_BUFFER = 64 * 1024 * 1024;
 const MAX_INCLUDE_FILE_BYTES = 1024 * 1024;
+const WIP_INDEX_LOCK_MAX_ATTEMPTS = 5;
+const WIP_INDEX_LOCK_RETRY_BASE_MS = 500;
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -102,10 +108,32 @@ function runGit(
   });
 }
 
+function isIndexLockOccupied(error: unknown): boolean {
+  const text = describe(error);
+  return text.includes('index.lock') && /File exists|already exists|EEXIST|文件已存在/i.test(text);
+}
+
+function nullSeparatedPaths(text: string): readonly string[] {
+  return text.split('\0').filter((item) => item.length > 0);
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function pathExists(target: string): Promise<boolean> {
   try {
     await fs.lstat(target);
     return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+async function isSymbolicLink(target: string): Promise<boolean> {
+  try {
+    return (await fs.lstat(target)).isSymbolicLink();
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
@@ -887,23 +915,60 @@ export function createNodeTaskWorkspaceLifecycle(
     let artifactDirectory: string | null = null;
     let retained = true;
     let errorText: string | undefined;
+    let outOfScopeFiles: readonly string[] = [];
+    let indexLockRetries = 0;
+    let indexLockWaitMs = 0;
     try {
       // 只有托管目录允许自动 WIP commit；sourceRoot 永远不执行 add/commit。
-      await runGit(directory, ['add', '-A'], gitOptions);
-      const staged = await new Promise<boolean>((resolve, reject) => {
-        execFile('git', ['diff', '--cached', '--quiet'], {
-          cwd: directory, timeout: gitOptions.timeoutMs, windowsHide: true,
-        }, (error) => {
-          if (!error) resolve(false);
-          else if ((error as NodeJS.ErrnoException & { code?: number }).code === 1) resolve(true);
-          else reject(error);
-        });
-      });
-      if (staged) {
-        await runGit(directory, [
-          '-c', 'user.name=Stratix', '-c', 'user.email=stratix@localhost',
-          'commit', '-m', `chore(stratix): WIP ${taskId}`,
-        ], gitOptions);
+      const allowedPaths = input.allowedPaths ?? entry.delivery?.allowedPaths;
+      if (allowedPaths) {
+        const [tracked, untracked, nodeModulesSymlink] = await Promise.all([
+          runGit(directory, ['diff', '--name-only', '--no-renames', '-z', baseCommit, '--'], gitOptions),
+          runGit(directory, ['ls-files', '--others', '--exclude-standard', '-z'], gitOptions),
+          isSymbolicLink(path.join(directory, 'node_modules')),
+        ]);
+        const changes = [...nullSeparatedPaths(tracked), ...nullSeparatedPaths(untracked)]
+          .filter((file) => file !== 'node_modules' || !nodeModulesSymlink);
+        outOfScopeFiles = auditTaskWriteScope(
+          changes,
+          { allowedPaths, forbiddenPaths: [] },
+        ).violations;
+      }
+      for (let attempt = 1; attempt <= WIP_INDEX_LOCK_MAX_ATTEMPTS; attempt += 1) {
+        try {
+          if (allowedPaths) {
+            const scope = auditTaskWriteScope([], { allowedPaths, forbiddenPaths: [] }).allowedPaths;
+            await runGit(directory, ['reset', '--'], gitOptions);
+            await runGit(directory, ['add', '-A', '--', ...scope], gitOptions);
+          } else {
+            await runGit(directory, ['add', '-A'], gitOptions);
+          }
+          const staged = await new Promise<boolean>((resolve, reject) => {
+            execFile('git', ['diff', '--cached', '--quiet'], {
+              cwd: directory, timeout: gitOptions.timeoutMs, windowsHide: true,
+            }, (error) => {
+              if (!error) resolve(false);
+              else if ((error as NodeJS.ErrnoException & { code?: number }).code === 1) resolve(true);
+              else reject(error);
+            });
+          });
+          if (staged) {
+            await runGit(directory, [
+              '-c', 'user.name=Stratix', '-c', 'user.email=stratix@localhost',
+              'commit', '-m', `chore(stratix): WIP ${taskId}`,
+            ], gitOptions);
+          }
+          break;
+        } catch (error) {
+          if (!isIndexLockOccupied(error) || attempt === WIP_INDEX_LOCK_MAX_ATTEMPTS) throw error;
+          const delayMs = attempt * WIP_INDEX_LOCK_RETRY_BASE_MS;
+          indexLockRetries += 1;
+          indexLockWaitMs += delayMs;
+          options.logger?.(
+            `[task-workspace] 收尾快照遇到 index.lock（${taskId}），${delayMs}ms 后第 ${indexLockRetries} 次重试`
+          );
+          await wait(delayMs);
+        }
       }
       headCommit = (await runGit(directory, ['rev-parse', 'HEAD'], gitOptions)).trim();
       const rescued = await options.rescueTaskArtifacts({
@@ -930,6 +995,8 @@ export function createNodeTaskWorkspaceLifecycle(
       outcome: errorText && entry.deliveryAudit ? 'failed' : input.outcome,
       headCommit,
       artifactDirectory,
+      ...(outOfScopeFiles.length > 0 ? { outOfScopeFiles } : {}),
+      ...(indexLockRetries > 0 ? { wipSnapshot: { indexLockRetries, indexLockWaitMs } } : {}),
       ...(errorText ? { error: errorText } : {}),
     };
     // 登记失败不能伪装成回收成功；目录若已删，git 分支上的 commit 仍在。
@@ -945,6 +1012,8 @@ export function createNodeTaskWorkspaceLifecycle(
     }
     return {
       directory: lease.cwd, branch: lease.branch, headCommit, retained, artifactDirectory,
+      ...(outOfScopeFiles.length > 0 ? { outOfScopeFiles } : {}),
+      ...(indexLockRetries > 0 ? { wipSnapshot: { indexLockRetries, indexLockWaitMs } } : {}),
       ...(errorText ? { error: errorText } : {}),
     };
   };

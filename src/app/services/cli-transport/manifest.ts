@@ -5,7 +5,7 @@
  *   src/app/services/cli-transport/adapters/__fixtures__/task-217-01/（固定真实样例）。
  * 输入：一个内置 adapter（或种类）+ 可选的探测读回（agent-detector 的 AgentProbeReadback）。
  * 输出：AdapterManifest（launch path / 安装来源 / 版本 / auth / 诊断 / 可指挥性 / 机器事件 /
- *   最终结构化输出 / session / 视觉 / 模型 —— 每项都带证据状态）。
+ *   最终结构化输出 / session / 视觉 / 模型 / 提交与交付模式 —— 每项都带证据状态）。
  * 禁止事项：
  *   1. 在这里做 IO —— 本文件纯 TS（类型 + 纯函数 + 静态证据表），探测读回由调用方注入；
  *   2. 把 help / 文档声明写成 verified —— 证据状态词表五值语义见下，绝不混淆；
@@ -70,7 +70,9 @@ export interface ManifestValueField<T> extends CapabilityClaim {
 // Manifest 形状（七家同形）
 // ============================================================================
 
-/** 能力声明组：可指挥性 / 机器事件 / 最终结构化输出 / session / 视觉 / 模型。 */
+export type AdapterDeliveryMode = 'worker-commit-and-snapshot' | 'snapshot-only';
+
+/** 能力声明组：可指挥性 / 机器事件 / 最终结构化输出 / session / 视觉 / 模型 / 交付。 */
 export interface AdapterCapabilities {
   /** 可指挥性：headless 非交互能否真跑通（exit 0 级别的实测/文档）。 */
   readonly drivability: CapabilityClaim;
@@ -84,6 +86,10 @@ export interface AdapterCapabilities {
   readonly vision: CapabilityClaim;
   /** 模型证据：模型归属能否从机器输出/证据链确立。 */
   readonly model: CapabilityClaim;
+  /** 当前交付合同是否允许 worker 在通道内执行 git commit。 */
+  readonly canCommit: ManifestValueField<boolean>;
+  /** worker 自提交 + 收尾快照，或仅由宿主生成收尾快照。 */
+  readonly deliveryMode: ManifestValueField<AdapterDeliveryMode>;
 }
 
 /** 七家内置 adapter 的统一 Manifest 形状。 */
@@ -122,6 +128,9 @@ const PROBE_REPORT = 'reports/agent-compat/task-217-01/probe.json';
 const AGENT_MATRIX = 'docs/AGENT-MATRIX.md';
 const ADAPTERS_TEST = 'src/app/__tests__/cli-transport-adapters.test.ts';
 const DSH_TEST = 'src/app/__tests__/cli-transport-dsh.test.ts';
+const TASK_SERVICE_TEST = 'src/app/__tests__/task-service.test.ts';
+const WORKSPACE_LIFECYCLE = 'src/app/services/task-workspace-lifecycle-node.ts';
+const DSH_SANDBOX_INCIDENT = 'reports/weak-model/task_222.md';
 
 /** probe.json 锚点引用（#片段在单测里验证真实存在，防止引用造假）。 */
 const probe = (fragment: string): string => `${PROBE_REPORT}#${fragment}`;
@@ -146,6 +155,20 @@ interface AdapterCapabilityEvidence {
 
 const AUTH_UNPROBED_NOTE = '现有探测器不执行认证探测 ⇒ auth 恒 unknown；线索只进 note，不存凭据值';
 
+const WORKER_COMMIT_DELIVERY_CAPABILITIES = {
+  canCommit: {
+    status: 'unknown',
+    value: null,
+    note: '本清单未逐通道实测 worker 提交；交付提示不禁止自行 commit，宿主仍统一生成收尾快照。',
+  },
+  deliveryMode: {
+    status: 'documented',
+    value: 'worker-commit-and-snapshot',
+    note: 'worker 可保留已有提交，Stratix settle() 统一生成 WIP 收尾快照。',
+    evidence: [WORKSPACE_LIFECYCLE],
+  },
+} satisfies Pick<AdapterCapabilities, 'canCommit' | 'deliveryMode'>;
+
 /**
  * 静态证据表（内置七家，key 与 BuiltinAgentKind 一一对应 —— 少一家会在单测暴露）。
  * 证据分级纪律：
@@ -164,6 +187,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
     },
     installSource: { status: 'unknown', value: null, note: PENDING_LOCAL_FACT_NOTE },
     capabilities: {
+      ...WORKER_COMMIT_DELIVERY_CAPABILITIES,
       drivability: {
         status: 'verified',
         note: '`claude -p` + `--output-format stream-json --verbose` 实测可指挥（G1/G2b/G3 exit 0）；无 --verbose 时 stream-json 直接 exit 1（G2a 反证）；stderr 每轮 unrecognized_model 提示不影响调用。',
@@ -213,6 +237,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
     },
     installSource: { status: 'unknown', value: null, note: PENDING_LOCAL_FACT_NOTE },
     capabilities: {
+      ...WORKER_COMMIT_DELIVERY_CAPABILITIES,
       drivability: {
         status: 'verified',
         note: '`kimi --prompt … --output-format stream-json` 实测可指挥（K2/K3 exit 0）；**普通 worker 缺省即该形态**（task_217_02_02 起 adapter 默认 stream-json，不再是整段纯文本）；`--prompt` 不可与 `--yolo` 同用（2.x 实测，adapter 也不传 --yolo）。',
@@ -254,6 +279,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
     auth: { status: 'unknown', value: null, note: `${AUTH_UNPROBED_NOTE}。task_217_01 未覆盖 codex，无认证线索。` },
     installSource: { status: 'unknown', value: null, note: PENDING_LOCAL_FACT_NOTE },
     capabilities: {
+      ...WORKER_COMMIT_DELIVERY_CAPABILITIES,
       drivability: {
         status: 'documented',
         note: 'headless 语义 `codex exec`（exec 即非交互模式）出自 docs/AGENT-MATRIX 与 CLI 文档；本机无真实调用样例（不升 verified）。',
@@ -282,6 +308,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
     auth: { status: 'unknown', value: null, note: `${AUTH_UNPROBED_NOTE}。task_217_01 未覆盖 opencode，无认证线索。` },
     installSource: { status: 'unknown', value: null, note: PENDING_LOCAL_FACT_NOTE },
     capabilities: {
+      ...WORKER_COMMIT_DELIVERY_CAPABILITIES,
       drivability: {
         status: 'documented',
         note: '`opencode run` headless + serve 端口优先 / `--attach` 降级策略（AGENT-MATRIX 集成要点第 3 条）；降级路径有测试，真实调用样例不在本任务证据内。',
@@ -314,6 +341,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
     auth: { status: 'unknown', value: null, note: `${AUTH_UNPROBED_NOTE}。task_217_01 仅经 OpenClaw 查 minimax-portal provider 元数据，未涉及 openclaw 自身认证探测。` },
     installSource: { status: 'unknown', value: null, note: PENDING_LOCAL_FACT_NOTE },
     capabilities: {
+      ...WORKER_COMMIT_DELIVERY_CAPABILITIES,
       drivability: {
         status: 'verified',
         note: '`openclaw agent --message --json` 经本机 gateway 真机两轮验证（task_055，2026-10-25，openclaw 2026.4.2）；真实信封样例内嵌于既有测试可重放。`--local` 路径未实测。',
@@ -356,6 +384,18 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
       evidence: [AGENT_MATRIX, DSH_TEST],
     },
     capabilities: {
+      canCommit: {
+        status: 'blocked',
+        value: false,
+        note: '当前交付合同不支持 dsh worker 自行 git commit：历史沙箱曾拒绝共享 gitdir 写入；即使共享白名单后来补了 gitdir 写洞，专用 dsh 真机复验完成前也只承诺仅快照交付。',
+        evidence: [DSH_SANDBOX_INCIDENT, TASK_SERVICE_TEST],
+      },
+      deliveryMode: {
+        status: 'verified',
+        value: 'snapshot-only',
+        note: 'dsh 只改工作区文件，不执行 git commit、不造 bundle 或临时 GIT_DIR；交付由 Stratix settle() 的 WIP 收尾快照完成。',
+        evidence: [TASK_SERVICE_TEST, WORKSPACE_LIFECYCLE],
+      },
       drivability: {
         status: 'verified',
         note: 'task_088 真机实测：新建 DSH_HOME 首次 `npx -y @deepseek-ai/dsh --profile headless --json` 跑通（profile 自动铺设）。',
@@ -401,6 +441,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
       evidence: [probe('vendors.minimax.official_cli_discovery.mcode'), ADAPTERS_TEST],
     },
     capabilities: {
+      ...WORKER_COMMIT_DELIVERY_CAPABILITIES,
       drivability: {
         status: 'blocked',
         note: '**对真实模型执行**是 blocked：`mcode exec` 真实调用被凭据挡住（MCODE5 exit 3）。但安装/版本/help 面已实测可用（node26 下 `--version` → 0.8.3、`--help` / `exec --help` exit 0；node23 下静默失败，故默认走 mise exec node@26.14.0）。版本与帮助面按证据为 verified，真实执行为 blocked。',
