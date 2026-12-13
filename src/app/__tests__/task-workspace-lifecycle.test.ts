@@ -574,6 +574,96 @@ test('收尾快照只提交 allowedPaths，已暂存的范围外交接产物也�
   });
 });
 
+test('不存在的派生 allowedPaths 不炸收尾，零改动规格保留且范围内改动形成 WIP', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-pathspec-prune-data-');
+  const lockObserved = deferred();
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+    logger: (line) => {
+      if (line.includes('收尾快照遇到 index.lock')) lockObserved.release();
+    },
+  });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_pathspec_prune',
+    sourceCwd: repo,
+    workspace: {
+      branch: 'agent/pathspec-prune',
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt', '.worktreeinclude', 'reports/__tests__'],
+        forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+  expect(existsSync(path.join(lease.cwd, 'reports/__tests__'))).toBe(false);
+  expect(git(lease.cwd, 'ls-files', '--', 'reports/__tests__')).toBe('');
+  await writeFile(path.join(lease.cwd, 'tracked.txt'), 'in scope\n', 'utf8');
+  const indexLock = path.resolve(lease.cwd, git(lease.cwd, 'rev-parse', '--git-path', 'index').trim());
+  await writeFile(`${indexLock}.lock`, 'held by another process\n', 'utf8');
+
+  const settling = lease.settle({ outcome: 'completed', sessionLog: '' });
+  await lockObserved.promise;
+  await rm(`${indexLock}.lock`, { force: true });
+  const settlement = await settling;
+
+  expect(settlement.error).toBeUndefined();
+  expect(settlement.headCommit).not.toBe(lease.baseCommit);
+  expect(settlement.wipSnapshot).toEqual({ indexLockRetries: 1, indexLockWaitMs: 500 });
+  expect(settlement.outOfScopeFiles).toBeUndefined();
+  expect(git(lease.cwd, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').trim())
+    .toBe('tracked.txt');
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({
+    taskId: 'task_pathspec_prune', outcome: 'completed', headCommit: settlement.headCommit,
+    wipSnapshot: { indexLockRetries: 1, indexLockWaitMs: 500 },
+  });
+  expect(entry.outOfScopeFiles).toBeUndefined();
+});
+
+test('allowedPaths 全剪空时不产生 WIP，已暂存范围外文件保留并单列', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-pathspec-empty-data-');
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+  });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_pathspec_empty',
+    sourceCwd: repo,
+    workspace: {
+      branch: 'agent/pathspec-empty',
+      retain: true,
+      delivery: {
+        allowedPaths: ['reports/__tests__'],
+        forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+  expect(existsSync(path.join(lease.cwd, 'reports/__tests__'))).toBe(false);
+  expect(git(lease.cwd, 'ls-files', '--', 'reports/__tests__')).toBe('');
+  await writeFile(path.join(lease.cwd, 'outside-scope.txt'), 'handoff only\n', 'utf8');
+  git(lease.cwd, 'add', 'outside-scope.txt');
+
+  const settlement = await lease.settle({ outcome: 'completed', sessionLog: '' });
+
+  expect(settlement.error).toBeUndefined();
+  expect(settlement.headCommit).toBe(lease.baseCommit);
+  expect(settlement.outOfScopeFiles).toEqual(['outside-scope.txt']);
+  expect(git(lease.cwd, 'ls-tree', '--name-only', 'HEAD', '--', 'outside-scope.txt')).toBe('');
+  expect(git(lease.cwd, 'ls-files', '--', 'outside-scope.txt')).toBe('');
+  await expect(readFile(path.join(lease.cwd, 'outside-scope.txt'), 'utf8'))
+    .resolves.toBe('handoff only\n');
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({
+    taskId: 'task_pathspec_empty', outcome: 'completed', headCommit: lease.baseCommit,
+    outOfScopeFiles: ['outside-scope.txt'],
+  });
+});
+
 test('index.lock 占用时有界重试，锁消失后 WIP 接在 worker 已有提交之后且记录等待', async () => {
   const repo = await makeRepo();
   const dataDir = await tempDir('stratix-worktree-lock-retry-data-');
