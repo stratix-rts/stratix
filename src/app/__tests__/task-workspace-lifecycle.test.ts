@@ -550,6 +550,45 @@ test('G2 真实验证非零退出即 failed，保留输出且绝不采用 worker
   });
 });
 
+test('gitignore 内 allowedPaths 改动形成自动 WIP，并命中回合提前结束检测', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-g2-ignored-data-');
+  await writeFile(path.join(repo, '.gitignore'), 'node_modules/\n.env\ntmp/\n', 'utf8');
+  git(repo, 'add', '.gitignore');
+  git(repo, 'commit', '-m', 'ignore tmp');
+  const h = makeHarness({ repo, dataDir, scripts: [async function* (options) {
+    await mkdir(path.join(options!.cwd!, 'tmp'), { recursive: true });
+    await writeFile(path.join(options!.cwd!, 'tmp', 'result.ts'), 'ignored delivery\n', 'utf8');
+    expect(git(options!.cwd!, 'check-ignore', 'tmp/result.ts').trim()).toBe('tmp/result.ts');
+    yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+  }] });
+  const task = h.manager.assignTask({
+    characterId: 'ch-1', prompt: 'ignored 目录内交付', workspace: {
+      branch: 'agent/g2-ignored', retain: true,
+      delivery: {
+        allowedPaths: ['tmp'], forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(9)"'],
+      },
+    },
+  });
+  if (!task) throw new Error('派单失败');
+  await waitFor(() => h.settled.length === 1, 'ignored 目录任务收尾');
+
+  expect(h.settled[0].status).toBe('failed');
+  expect(h.settled[0].output).toMatch(/^回合提前结束：worker 无提交无报告，CLI 正常回执；/);
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry.deliveryAudit).toMatchObject({
+    status: 'failed', failureCode: 'verification_failed',
+    baseCommit: entry.baseCommit, headCommit: entry.baseCommit, changes: [],
+  });
+  expect(entry.headCommit).not.toBe(entry.baseCommit);
+  expect(git(entry.directory, 'rev-parse', 'HEAD^').trim()).toBe(entry.baseCommit);
+  expect(git(entry.directory, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').trim())
+    .toBe('tmp/result.ts');
+  await expect(readFile(path.join(entry.directory, 'tmp', 'result.ts'), 'utf8'))
+    .resolves.toBe('ignored delivery\n');
+});
+
 
 test('G2 审批续段与首轮共用同一交付门', async () => {  const repo = await makeRepo();
   const dataDir = await tempDir('stratix-g2-approval-data-');
