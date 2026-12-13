@@ -113,6 +113,18 @@ describe('Adapter Manifest：七家内置同形投影', () => {
     }
   });
 
+  test('逐通道 requiredEnv 清单：只声明本部署必需变量名，登录态/网关通道为空', () => {
+    expect(Object.fromEntries(manifests().map((manifest) => [manifest.kind, manifest.requiredEnv]))).toEqual({
+      'claude-code': ['ANTHROPIC_API_KEY'],
+      codex: ['NEWAPI_API_KEY'],
+      opencode: [],
+      kimi: [],
+      openclaw: [],
+      dsh: ['DEEPSEEK_API_KEY'],
+      minimax: [],
+    });
+  });
+
   test('七家形状键集完全一致（同形合同，不许某家多字段少字段）', () => {
     const projected = manifests();
     const keys = (value: unknown): string[] =>
@@ -134,6 +146,7 @@ describe('Adapter Manifest：七家内置同形投影', () => {
         'launchPath',
         'outputMode',
         'probeDiagnostics',
+        'requiredEnv',
         'version',
       ].sort()
     );
