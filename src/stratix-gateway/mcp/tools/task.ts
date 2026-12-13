@@ -72,6 +72,8 @@
  *   process.env，故这里只检查变量名对应的存在性，不读取凭据文件或值。
  * @since task_1797135399228_1 **验收命令环境预检**：首词可执行文件缺失或 Python -m
  *   模块确认不可导入 ⇒ invalid_arguments / 零副作用；探测限时且失败仅留痕放行。
+ * @since task_1797136462659_4 **复合命令逐段探测**：&&、;、|| 在引号与转义之外切段，
+ *   每段独立执行同一套预检；拒收文案与 details 点名段序号。
  */
 
 // 目标标题的码点上限 —— **单一来源**（@since task_271）：@stratix/task-engine 的
@@ -490,6 +492,52 @@ function tokenizeShellCommand(command: string): string[] {
   return tokens;
 }
 
+interface SplitVerificationCommandSegment {
+  readonly command: string;
+  readonly parseable: boolean;
+}
+
+function splitVerificationCommand(command: string): SplitVerificationCommandSegment[] {
+  const segments: SplitVerificationCommandSegment[] = [];
+  let start = 0;
+  let parseable = true;
+  let quote: 'single' | 'double' | null = null;
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index];
+    const next = command[index + 1];
+    if (quote === 'single') {
+      if (char === "'") quote = null;
+      continue;
+    }
+    if (char === '\\') {
+      if (next === undefined) parseable = false;
+      else index += 1;
+      continue;
+    }
+    if (quote === 'double') {
+      if (char === '"') quote = null;
+      continue;
+    }
+    if (char === "'") {
+      quote = 'single';
+      continue;
+    }
+    if (char === '"') {
+      quote = 'double';
+      continue;
+    }
+    const isDoubleOperator = (char === '&' || char === '|') && next === char;
+    if (char !== ';' && !isDoubleOperator) continue;
+    const operatorLength = char === ';' ? 1 : 2;
+    segments.push({ command: command.slice(start, index), parseable });
+    parseable = true;
+    index += operatorLength - 1;
+    start = index + 1;
+  }
+  segments.push({ command: command.slice(start), parseable: parseable && quote === null });
+  return segments;
+}
+
 const VERIFICATION_ENV_COMMAND_TIMEOUT_MS = 10_000;
 const VERIFICATION_ENV_TOTAL_TIMEOUT_MS = 30_000;
 const VERIFICATION_ENV_PROBE_MAX_BUFFER = 64 * 1024;
@@ -585,15 +633,27 @@ function runPythonModuleProbe(
   });
 }
 
-function traceVerificationEnvironmentSkip(commandIndex: number, reason: string): void {
-  console.warn(`[stratix_task_assign] 第 ${commandIndex} 条验收命令环境预检 skipped：${reason}`);
+interface VerificationEnvironmentLocation {
+  readonly commandIndex: number;
+  readonly segmentIndex: number;
+  readonly compound: boolean;
 }
 
-function verificationEnvironmentRejection(commandIndex: number, missing: string, kind: 'executable' | 'module'): never {
+function traceVerificationEnvironmentSkip(location: VerificationEnvironmentLocation, reason: string): void {
+  const segment = location.compound ? `第 ${location.segmentIndex} 段` : '';
+  console.warn(`[stratix_task_assign] 第 ${location.commandIndex} 条验收命令${segment}环境预检 skipped：${reason}`);
+}
+
+function verificationEnvironmentRejection(
+  location: VerificationEnvironmentLocation,
+  missing: string,
+  kind: 'executable' | 'module',
+): never {
   const subject = kind === 'executable' ? '可执行文件' : '-m 模块';
+  const segment = location.compound ? `第 ${location.segmentIndex} 段` : '';
   throw new McpToolError(
     'invalid_arguments',
-    `第 ${commandIndex} 条验收命令环境不可行：${subject}「${missing}」不可用 —— 本次不派单`,
+    `第 ${location.commandIndex} 条验收命令${segment}环境不可行：${subject}「${missing}」不可用 —— 本次不派单`,
     {
       retryable: false,
       hint: kind === 'executable'
@@ -601,15 +661,15 @@ function verificationEnvironmentRejection(commandIndex: number, missing: string,
         : '确认该解释器能够导入此 -m 模块（例如在 service 环境安装 pytest），再重新派单',
       details: {
         reason: 'verification_environment_unavailable',
-        commandIndex,
+        commandIndex: location.commandIndex,
+        segmentIndex: location.segmentIndex,
         missing,
       },
     },
   );
 }
 
-interface PendingPythonModuleProbe {
-  readonly commandIndex: number;
+interface PendingPythonModuleProbe extends VerificationEnvironmentLocation {
   readonly executablePath: string;
   readonly moduleName: string;
 }
@@ -620,7 +680,7 @@ async function runPendingPythonModuleProbe(
 ): Promise<void> {
   const remaining = VERIFICATION_ENV_TOTAL_TIMEOUT_MS - (Date.now() - startedAt);
   if (remaining <= 0) {
-    traceVerificationEnvironmentSkip(request.commandIndex, 'total_budget_exhausted');
+    traceVerificationEnvironmentSkip(request, 'total_budget_exhausted');
     return;
   }
   const probeStartedAt = Date.now();
@@ -631,60 +691,75 @@ async function runPendingPythonModuleProbe(
   );
   const now = Date.now();
   if (now - startedAt >= VERIFICATION_ENV_TOTAL_TIMEOUT_MS) {
-    traceVerificationEnvironmentSkip(request.commandIndex, 'total_budget_exhausted');
+    traceVerificationEnvironmentSkip(request, 'total_budget_exhausted');
     return;
   }
   if (now - probeStartedAt >= VERIFICATION_ENV_COMMAND_TIMEOUT_MS) {
-    traceVerificationEnvironmentSkip(request.commandIndex, 'command_budget_exhausted');
+    traceVerificationEnvironmentSkip(request, 'command_budget_exhausted');
     return;
   }
   if (probe.status === 'skipped') {
-    traceVerificationEnvironmentSkip(request.commandIndex, probe.reason);
+    traceVerificationEnvironmentSkip(request, probe.reason);
     return;
   }
   if (probe.status === 'missing') {
-    verificationEnvironmentRejection(request.commandIndex, request.moduleName, 'module');
+    verificationEnvironmentRejection(request, request.moduleName, 'module');
   }
+}
+
+interface VerificationCommandSegment extends VerificationEnvironmentLocation {
+  readonly command: string;
+  readonly parseable: boolean;
 }
 
 function preflightVerificationEnvironment(commands: readonly string[]): Promise<void> | void {
   const startedAt = Date.now();
+  const segments = commands.flatMap((command, index): VerificationCommandSegment[] => {
+    const commandSegments = splitVerificationCommand(command);
+    return commandSegments.map((segment, segmentIndex) => ({
+      ...segment,
+      commandIndex: index + 1,
+      segmentIndex: segmentIndex + 1,
+      compound: commandSegments.length > 1,
+    }));
+  });
   const prepare = (index: number): PendingPythonModuleProbe | null => {
-    const commandIndex = index + 1;
-    const tokens = tokenizeShellCommand(commands[index]);
-    const unsupportedShellForm = tokens.length === 0
+    const segment = segments[index];
+    const tokens = tokenizeShellCommand(segment.command);
+    const unsupportedShellForm = !segment.parseable
+      || tokens.length === 0
       || tokens.some((token) => SHELL_OPERATORS.has(token))
       || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0]);
     if (unsupportedShellForm) {
-      traceVerificationEnvironmentSkip(commandIndex, 'unsupported_shell_form');
+      traceVerificationEnvironmentSkip(segment, 'unsupported_shell_form');
       return null;
     }
     if (Date.now() - startedAt >= VERIFICATION_ENV_TOTAL_TIMEOUT_MS) {
-      traceVerificationEnvironmentSkip(commandIndex, 'total_budget_exhausted');
+      traceVerificationEnvironmentSkip(segment, 'total_budget_exhausted');
       return null;
     }
     const executable = tokens[0];
     const lookup = findVerificationExecutable(executable);
     if (Date.now() - startedAt >= VERIFICATION_ENV_TOTAL_TIMEOUT_MS) {
-      traceVerificationEnvironmentSkip(commandIndex, 'total_budget_exhausted');
+      traceVerificationEnvironmentSkip(segment, 'total_budget_exhausted');
       return null;
     }
     if (lookup.status === 'skipped') {
-      traceVerificationEnvironmentSkip(commandIndex, lookup.reason);
+      traceVerificationEnvironmentSkip(segment, lookup.reason);
       return null;
     }
-    if (lookup.status === 'missing') verificationEnvironmentRejection(commandIndex, executable, 'executable');
+    if (lookup.status === 'missing') verificationEnvironmentRejection(segment, executable, 'executable');
 
     const moduleName = pythonModuleArgument(tokens);
-    return moduleName ? { commandIndex, executablePath: lookup.executablePath, moduleName } : null;
+    return moduleName ? { ...segment, executablePath: lookup.executablePath, moduleName } : null;
   };
   const continueAsync = async (startIndex: number): Promise<void> => {
-    for (let index = startIndex; index < commands.length; index += 1) {
+    for (let index = startIndex; index < segments.length; index += 1) {
       const pending = prepare(index);
       if (pending) await runPendingPythonModuleProbe(pending, startedAt);
     }
   };
-  for (let index = 0; index < commands.length; index += 1) {
+  for (let index = 0; index < segments.length; index += 1) {
     const pending = prepare(index);
     if (pending) {
       return (async () => {
@@ -1001,7 +1076,7 @@ export const taskAssignTool: ToolSpec = {
     '派单前写范围自洽预检：任一 allowedPaths 条目等于某条 forbiddenPaths、或落在其路径段前缀之下（src/a/b 压住 src/a/b/c，但不压住 src/a/bc），直接 invalid_arguments 零副作用拒收（不建单、不建工作区、不占角色），message 与 details 点名「哪一条 allowed 被哪一条 forbidden 压住」。forbidden 落在 allowed 之内（收窄写范围）不算矛盾，照旧受理。',
     '派单前通道凭据预检：目标角色绑定的内置通道在 Adapter Manifest 声明的 requiredEnv 有任何缺失或空值，直接 invalid_arguments 零副作用拒收；message 点名通道与缺失变量，details 带 reason/agentKind/requiredEnv。dsh 配了合法自定义模型端点时按其 apiKeyEnv 检查；无凭据要求的通道与 custom 通道照旧受理。',
     '派单前静态预检默认开启：ESLint 验收命令若引用仓库 ignore 规则覆盖的路径，直接 invalid_arguments 零副作用拒收，并指出命令序号、路径与 ignore 规则。',
-    '派单前验收命令环境预检：逐条检查首词可执行文件是否在 PATH；Python -m 形态另有单命令最长 10 秒、总计最长 30 秒的模块可导入性探测。确认缺失即 invalid_arguments 零副作用拒收；超时或探测失败仅记 skipped 日志，不误拒。',
+    '派单前验收命令环境预检：逐条检查首词可执行文件是否在 PATH；复合命令按 &&、;、|| 在单双引号与转义之外切段，逐段执行同一检查。Python -m 形态另有单段最长 10 秒、总计最长 30 秒的模块可导入性探测。确认缺失即 invalid_arguments 零副作用拒收，复合命令点名段序号且 details 带 segmentIndex；超时或探测失败仅记 skipped 日志，不误拒。',
     'baselinePreflight=true 时另在 base_ref 对应的临时基线 worktree 串行实跑全部验收命令（每条上限 60 秒）；任一条非 0 或超时即零副作用拒收，回执带各条退出码；临时工作区与产物用后即清。缺省 false，不实跑。',
     'worker 返回 done 后，G2 会在 worktree 内真实逐条执行验证并审计 baseCommit 到当前工作区的已跟踪/untracked 文件；forbidden 优先，越界或验证失败均走 failed。',
     'workspace.retain 缺省 true（保留目录）；false 会在自动 WIP commit、保存 commit/diff/log/交付审计后回收目录，分支与登记记录保留。',
