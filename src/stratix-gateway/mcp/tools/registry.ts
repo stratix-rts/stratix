@@ -12,6 +12,7 @@
  *      同一份状态两次读到的顺序必须一致。
  */
 
+import { describeChannelLabelConsistency } from '../../../app/services/project-context';
 import type { WorldState } from '../../../core/types';
 import { toToolResult } from '../envelope';
 import type { ToolSpec } from '../types';
@@ -30,7 +31,10 @@ export const registryTool: ToolSpec = {
     '列出工作台上"可操作的对象"：可用的 CLI agent、角色名册、战场单位名册。',
     '何时用：第一次派单前查"有哪些角色、分别绑的是哪个 CLI、谁在线"；拿到 unknown_character 错误后查该用哪个 id。',
     '何时不用：查任务进展 —— 用 stratix_task_status / stratix_mission_status；查总体忙闲分布 —— 用 stratix_world_snapshot。',
-    '边界：只读。返回三段：agents（本地 CLI agent 探测结果）、characters（角色名册：id、名字、绑定的 agent 种类、模型、等级、在线位；model=null 表示未绑定）、',
+    '边界：只读。返回三段：agents（本地 CLI agent 探测结果）、characters（角色名册：id、名字、绑定的 agent 种类、模型、等级、在线位；model=null 表示未绑定；',
+    '另带 role_id（挂的契约逻辑角色 id，null = 未挂契约角色）与 channel_label_consistency（通道标签一致性裁决：',
+    'consistent=一致 / mismatch=不一致并暴露两边值 / unbound=无运行态绑定 / undeclared=契约标签不可见 ——',
+    '运行态绑定是派单通道的唯一权威；契约标签读口未接时如实报 undeclared/unbound，不冒充一致）、',
     'units（战场单位：id、名字、关联角色、忙闲）。**不含**角色人设全文与外部会话凭据。列表按 id 字典序稳定排序。',
     'active_instance_id 是当前活跃副本（大厅态为 null）：名册只列活跃副本世界态里的角色 —— 名册里没有、但角色确实在档的，是它所在的副本被切走了',
     '（派单 / 对话会得到 character_not_in_active_instance，让界面切回该角色所在的副本）。',
@@ -63,15 +67,30 @@ export const registryTool: ToolSpec = {
           status: agent.status,
           version: agent.version,
         })),
-        characters: characters.map((character) => ({
-          id: character.id,
-          name: character.name,
-          agent_kind: character.agentKind ?? null,
-          model: character.model ?? null,
-          level: character.level,
-          online: characterOnline(state, character.id),
-          unit_id: unitIdOf(state, character.id),
-        })),
+        characters: characters.map((character) => {
+          // 通道标签一致性（task_1797178257999_14）：运行态绑定是派单通道的唯一权威（transport 按它跑）。
+          // 契约标签的读口尚未接上 —— McpHost 没有 roster/契约端口，加端口（types.ts）与组合根接线
+          // 都在本任务写范围外 ⇒ declaredAgentKind 恒空：裁决如实报 undeclared/unbound，
+          // **不拿默认值冒充「一致」**；读口接上后 mismatch 才能经这个字段暴露（见报告「未验证项」）。
+          const verdict = describeChannelLabelConsistency({
+            runtimeAgentKind: character.agentKind ?? null,
+          });
+          return {
+            id: character.id,
+            name: character.name,
+            agent_kind: character.agentKind ?? null,
+            model: character.model ?? null,
+            level: character.level,
+            online: characterOnline(state, character.id),
+            unit_id: unitIdOf(state, character.id),
+            role_id: character.roleId ?? null,
+            channel_label_consistency: {
+              status: verdict.status,
+              runtime_agent_kind: verdict.runtimeAgentKind,
+              declared_agent_kind: verdict.declaredAgentKind,
+            },
+          };
+        }),
         units: units.map((unit) => ({
           id: unit.id,
           name: unit.name,

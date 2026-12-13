@@ -78,6 +78,14 @@ interface RegistryData {
     level: number;
     online: boolean | null;
     unit_id: string | null;
+    /** 挂的契约逻辑角色 id（task_1797182028609_35）；没挂契约角色 = null。 */
+    role_id: string | null;
+    /** 通道标签一致性裁决（task_1797182028609_35）；裁决函数与渲染侧同源（project-context.ts）。 */
+    channel_label_consistency: {
+      status: 'consistent' | 'mismatch' | 'unbound' | 'undeclared';
+      runtime_agent_kind: string | null;
+      declared_agent_kind: string | null;
+    };
   }>;
   units: Array<{
     id: string;
@@ -117,9 +125,11 @@ describe('stratix_registry', () => {
     expect(data.totals).toEqual({ agents: 2, characters: 2, units: 2 });
   });
 
-  it('角色条目带绑定种类、模型、等级、在线位与战场单位；不含人设与外部会话凭据', async () => {
+  it('角色条目带绑定种类、模型、等级、在线位、战场单位、role_id 与通道标签一致性裁决；不含人设与外部会话凭据', async () => {
     const data = await callRegistry(makeStore());
 
+    // 契约标签的读口尚未接上（McpHost 没有 roster/契约端口，加端口在本任务写范围外）⇒
+    // declared_agent_kind 恒 null，裁决如实报 undeclared —— 不拿默认值冒充「一致」。
     expect(data.characters[0]).toEqual({
       id: 'ch_codex',
       name: 'Codex',
@@ -128,6 +138,12 @@ describe('stratix_registry', () => {
       level: 5,
       online: true,
       unit_id: 'unit_codex',
+      role_id: null,
+      channel_label_consistency: {
+        status: 'undeclared',
+        runtime_agent_kind: 'codex',
+        declared_agent_kind: null,
+      },
     });
     expect(data.characters[1].online).toBe(false);
     expect(data.characters[1].model).toBeNull();
