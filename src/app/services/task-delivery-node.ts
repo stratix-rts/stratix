@@ -20,11 +20,13 @@ import { resolveTaskExecutionEnv, type TaskExecutionEnvironment } from './task-e
 
 /**
  * 本地扩展（不改 packages/task-engine 里的 `TaskDeliveryVerificationRecord` —— 该目录不在本单允许写入范围）：
- * 合同验证记录不带 `kind`（缺省即 'contract'，向后兼容，空追加时 audit 字面与既有输出完全一致）；
- * 类型耦合扫追加的记录显式带 `kind: 'type-coupling-sweep'`；写范围失败记录补 `logPath` 指向持久审计。
+ * 合同验证记录不带 `kind`（缺省即 'contract'，向后兼容）；
+ * 内置空白检查与类型耦合扫分别显式带 `kind: 'builtin-whitespace'` / `'type-coupling-sweep'`；
+ * 写范围失败记录补 `logPath` 指向持久审计。
  */
 type TaskDeliveryVerificationRecordWithKind = TaskDeliveryVerificationRecord & {
-  readonly kind?: 'contract' | 'type-coupling-sweep';
+  readonly kind?: 'contract' | 'type-coupling-sweep' | 'builtin-whitespace';
+  readonly locations?: readonly string[];
   readonly logPath?: string;
 };
 
@@ -132,6 +134,42 @@ function runVerificationCommand(
   });
 }
 
+const UNTRACKED_WHITESPACE_SKIP =
+  '未跟踪文件：skip（内置检查只覆盖 baseCommit..HEAD 的已提交 diff；未跟踪文件不属于提交，不执行 git add -N）。';
+
+async function runCommittedWhitespaceCheck(
+  input: NodeTaskDeliveryReviewInput,
+  timeoutMs: number,
+  maxBuffer: number,
+  maxOutputChars: number,
+): Promise<TaskDeliveryVerificationRecordWithKind> {
+  const command = `git diff --check ${input.baseCommit}..HEAD`;
+  const record = await runVerificationCommand(
+    command,
+    input.cwd,
+    resolveTaskExecutionEnv(process.env, input.executionEnvironment),
+    timeoutMs,
+    maxBuffer,
+    maxOutputChars,
+  );
+  const stdout = boundedOutput(
+    `${UNTRACKED_WHITESPACE_SKIP}${record.stdout ? `\n${record.stdout}` : ''}`,
+    maxOutputChars,
+  );
+  const locations = [...new Set(
+    [...`${record.stdout}\n${record.stderr}`.matchAll(
+      /^(.+:\d+): (?:trailing whitespace|space before tab in indent)\.\r?$/gm,
+    )].map((match) => match[1]!),
+  )];
+  return {
+    ...record,
+    kind: 'builtin-whitespace',
+    stdout: stdout.text,
+    ...(stdout.truncated ? { stdoutTruncated: true } : {}),
+    locations,
+  };
+}
+
 async function hasNodeModulesSymlink(cwd: string): Promise<boolean> {
   try {
     return (await fs.lstat(path.join(cwd, 'node_modules'))).isSymbolicLink();
@@ -225,20 +263,23 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       evidenceError = `无法采集 base/head/changes：${describe(error)}`;
     }
 
+    verification.push(await runCommittedWhitespaceCheck(input, timeoutMs, maxBuffer, maxOutputChars));
+
     const writeScope = auditTaskWriteScope(changes, contract);
     const nodeModulesExempt = input.nodeModulesDependency === 'exempt_real';
+    const contractRecordCount = verification.filter((record) => !record.kind || record.kind === 'contract').length;
     let failureCode: TaskDeliveryFailureCode | null = null;
     if (writeScope.status === 'failed') failureCode = 'write_scope_violation';
     else if (nodeModulesRealDirectory && !nodeModulesExempt) failureCode = 'node_modules_real_directory';
     else if (
-      verification.length !== contract.verificationCommands.length ||
+      contractRecordCount !== contract.verificationCommands.length ||
       verification.some((record) => record.exitCode !== 0 || record.timedOut)
     ) failureCode = 'verification_failed';
     else if (evidenceError) failureCode = 'delivery_evidence_incomplete';
 
     // ── 类型耦合扫（mission_1797113821059_71 · G2 增补）───────────────────────────────
-    // 触发条件：合同内全部验证命令通过且写入范围无违例（failureCode === null）。
-    // 合同命令只要有一个红（或写入范围违例 / 证据缺失），这里直接跳过 —— 失败路径与增补前逐字节一致。
+    // 触发条件：合同命令、内置空白检查均通过且写入范围无违例（failureCode === null）。
+    // 任一前置检查红了（或写入范围违例 / 证据缺失），这里直接跳过，不再追加耦合扫。
     // 聚合命令红了同样判 verification_failed：追加集本身就是验证集的一部分；
     // 它的记录带 kind: 'type-coupling-sweep'，父会话据此与合同命令区分。
     let typeCouplingSweep: TaskDeliveryAuditWithTypeCouplingSweep['typeCouplingSweep'];

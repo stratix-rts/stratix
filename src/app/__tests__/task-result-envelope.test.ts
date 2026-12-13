@@ -163,7 +163,10 @@ test('G2 scope/verification/audit 在结果服务重新构造后仍从持久证�
     g2: {
       status: 'passed', failureCode: null, baseCommit: lease.baseCommit, headCommit: settlement.headCommit,
       changes: ['new-dir/untracked.txt', 'tracked.txt'], auditPath: review!.auditPath,
-      verification: [{ cwd: lease.cwd, exitCode: 0, timedOut: false, stdout: persistedStdout, stderr: '' }],
+      verification: [
+        { cwd: lease.cwd, exitCode: 0, timedOut: false, stdout: persistedStdout, stderr: '' },
+        { command: expect.stringMatching(/^git diff --check /), kind: 'builtin-whitespace', exitCode: 0 },
+      ],
     },
     verification: {
       command: persistedVerificationCommand, exitCode: 0,
@@ -381,6 +384,7 @@ test('G2 失败优先选择不变：顶层计数只取所选 record 自己的日
       verification: [
         { command: failedCommand, exitCode: 1, stdout: '', stderr: 'Tests: 2 failed, 3 passed, 5 total\n' },
         { command: jestCommand, exitCode: 0, stdout: 'Test Suites: 59 passed, 59 total\nTests:       833 passed, 833 total\n' },
+        { command: expect.stringMatching(/^git diff --check /), kind: 'builtin-whitespace', exitCode: 0 },
       ],
     },
   });

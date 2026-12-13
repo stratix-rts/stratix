@@ -5877,10 +5877,10 @@ describe('steer（S2b）：竞态与托管工作区', () => {
 });
 
 // ============================================================================
-// 收尾证据完整性：类型耦合扫追加记录（task_1797118332506_1 回归）
+// 收尾证据完整性：内置检查与类型耦合扫追加记录（task_1797118332506_1 回归）
 // ============================================================================
 
-describe('托管工作区收尾：交付证据完整性对耦合扫追加记录的判定', () => {
+describe('托管工作区收尾：交付证据完整性对内置与耦合扫追加记录的判定', () => {
   const verificationCommands = ['npm run typecheck', 'npx jest src/stratix-gateway --silent', 'git diff --check'];
   const auditPath = '/tmp/fake-artifacts/task_1/gates/delivery.json';
   const verificationRecord = (command: string, exitCode = 0) => ({
@@ -5898,6 +5898,10 @@ describe('托管工作区收尾：交付证据完整性对耦合扫追加记录�
     const contractRecords = verificationCommands
       .slice(0, options.contractRecords ?? verificationCommands.length)
       .map((command) => verificationRecord(command));
+    const whitespaceRecord = {
+      ...verificationRecord('git diff --check base-commit-1..HEAD'),
+      kind: 'builtin-whitespace',
+    };
     const sweepRecord = {
       ...verificationRecord('npx jest src/stratix-gateway --silent', options.sweepExitCode ?? 0),
       kind: 'type-coupling-sweep',
@@ -5915,7 +5919,7 @@ describe('托管工作区收尾：交付证据完整性对耦合扫追加记录�
         headCommit: 'head-commit-1',
         changes: ['src/app/__tests__/task-service.test.ts'],
         verificationCommands,
-        verification: [...contractRecords, sweepRecord],
+        verification: [...contractRecords, whitespaceRecord, sweepRecord],
         writeScope: {
           status: 'passed',
           allowedPaths: ['src/app/__tests__/task-service.test.ts'],
@@ -5965,7 +5969,7 @@ describe('托管工作区收尾：交付证据完整性对耦合扫追加记录�
     return { task, settleInputs };
   }
 
-  test('三条合同命令全绿 + 一条全绿耦合扫追加记录 ⇒ completed，不误判交付证据不完整', async () => {
+  test('三条合同命令全绿 + 内置空白与耦合扫追加记录 ⇒ completed，不误判交付证据不完整', async () => {
     const { task, settleInputs } = await runWithReview(makeReview());
 
     expect(task.status).toBe('completed');
