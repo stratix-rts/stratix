@@ -44,6 +44,8 @@
  *   守门判定不在这里做：core 不读账本，本文件只认端口给的结论。
  */
 
+import { DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT } from '@stratix/task-engine';
+
 import type { CommandRejectionPort } from '../command-rejection';
 import { filterInstanceScope, mergeScopedTrim, scopeOf } from '../project/entity-scope';
 import { worldStore, type CoreStore } from '../store';
@@ -148,6 +150,8 @@ export interface MissionManagerOptions {
    * 缺省 = 不设守门，行为与此前完全一致。
    */
   readonly completionGuard?: MissionCompletionGuard;
+  /** 同一编组任务的自动重派上限；缺省 3。手动父会话 reopen 不读这个配置。 */
+  readonly maxAutomaticReassignments?: number;
 }
 
 /** 关单守门的结论：ok=true 放行；ok=false 连同给人看的 detail 一起拒绝（码目前只有需求门一种）。 */
@@ -214,8 +218,13 @@ export interface MissionManager {
    * awaiting_review → running：返修回路（@since task_1797009318241_10）——
    * 同一条编组任务继续派返修任务时拉回在办，**不取消不重建**。
    * `taskId` 有值时顺带记一条检查点（内容含新任务 id），供父会话复核时回看返修链。
+   * `automatic=true` 走独立计数与上限；缺省手动返修不计数、不受自动上限限制。
    */
-  reopenMission(missionId: string, taskId?: string): MissionView | null;
+  reopenMission(
+    missionId: string,
+    taskId?: string,
+    options?: { readonly automatic?: boolean }
+  ): MissionView | null;
   /**
    * **一次原子拆解**（@since task_201_02）：把父任务拆成 2..6 个子任务，父子树一次落库。
    *
@@ -320,6 +329,7 @@ class Manager implements MissionManager {
   private readonly maxMissions: number;
   private readonly onRejection?: CommandRejectionPort;
   private readonly completionGuard?: MissionCompletionGuard;
+  private readonly maxAutomaticReassignments: number;
   private seq = 0;
 
   constructor(options: MissionManagerOptions = {}) {
@@ -329,6 +339,8 @@ class Manager implements MissionManager {
     this.maxMissions = options.maxMissions ?? MAX_MISSIONS;
     this.onRejection = options.onRejection;
     this.completionGuard = options.completionGuard;
+    this.maxAutomaticReassignments = options.maxAutomaticReassignments
+      ?? DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT;
   }
 
   createMission(input: {
@@ -405,12 +417,18 @@ class Manager implements MissionManager {
   }
 
   decideMission(missionId: string, decision: ConfirmDecision): MissionView | null {
-    // 接单即开工：accept 的落点语义是"接受并执行"，confirmed → running 合并进同一次写入
-    // （HUD 只需要看到最终态；分开两次广播会让面板在两次重渲染之间闪一个中间态）。
-    const actions: MissionAction[] =
-      decision === 'accept'
-        ? [{ type: 'decide', decision }, { type: 'start' }]
-        : [{ type: 'decide', decision }];
+    const current = this.store.getState().missions.find((item) => item.id === missionId);
+    const budget = current?.tokenBudget;
+    const overBudget = budget !== undefined && budget.estimatedTotalTokens > budget.thresholdTokens;
+    // 接单即开工的既有合并保持不变；超阈值时同一串原子动作停在显式确认相位，
+    // 下一次 confirm 从该相位显式放行。依赖守门仍认动作串里的 decide，不会被绕过。
+    const actions: MissionAction[] = decision !== 'accept'
+      ? [{ type: 'decide', decision }]
+      : current?.phase === 'confirmed' && overBudget
+        ? [{ type: 'start' }]
+        : overBudget
+          ? [{ type: 'decide', decision }]
+          : [{ type: 'decide', decision }, { type: 'start' }];
     return this.finish(this.commit(missionId, actions), decision, 'mission.confirm', missionId);
   }
 
@@ -564,22 +582,54 @@ class Manager implements MissionManager {
    * `taskId` 有值时记一条检查点（内容含新任务 id）：父会话复核时能回看返修链。
    * 记账走 checkpointMission 的同一条路径（静默记账，不发 Notice）。
    */
-  reopenMission(missionId: string, taskId?: string): MissionView | null {
+  reopenMission(
+    missionId: string,
+    taskId?: string,
+    options: { readonly automatic?: boolean } = {}
+  ): MissionView | null {
     const current = this.store.getState().missions.find((item) => item.id === missionId);
+    const automatic = options.automatic === true;
+    const awaitingManualReview = current?.manualReviewReason === 'automatic-reassign-limit';
+    if (awaitingManualReview && automatic) return null;
     // 非待复核相位：**不是错误**，只是「没有返修要拉回」—— 静默返回 null（不改相位、不发 Notice）。
     // why 静默：派单是高频路径，编组任务多半还在 running —— 每次派单都报一条「非法迁移」warn
     // 就是拿噪音盖住真正的拒绝。
     if (!current || current.phase !== 'awaiting_review') return null;
+    const count = current.automaticReassignCount ?? 0;
+    const action: MissionAction = awaitingManualReview
+      ? { type: 'release-manual-review' }
+      : automatic
+        ? count >= this.maxAutomaticReassignments
+          ? { type: 'retry-limit', limit: this.maxAutomaticReassignments }
+          : { type: 'retry-automatic', limit: this.maxAutomaticReassignments }
+        : { type: 'reopen' };
     const reopened = this.finish(
-      this.commit(missionId, [{ type: 'reopen' }]),
+      this.commit(missionId, [action]),
       undefined,
       'mission.reopen',
       missionId
     );
     if (!reopened) return null;
     const trimmed = taskId?.trim() ?? '';
+    if (reopened.manualReviewReason === 'automatic-reassign-limit'
+      && reopened.phase === 'awaiting_review') {
+      this.notify(
+        'warn',
+        `任务「${reopened.title}」自动重派已达上限 ${this.maxAutomaticReassignments} 次，转人工评审`
+      );
+      this.checkpointMission(
+        missionId,
+        `自动重派已达上限 ${this.maxAutomaticReassignments} 次，转人工评审，等待父会话显式放行`
+      );
+      return reopened;
+    }
     if (trimmed.length > 0) {
-      this.checkpointMission(missionId, `返修：继续派任务 ${trimmed}，编组任务回到 running`);
+      this.checkpointMission(
+        missionId,
+        automatic
+          ? `自动重派：继续派任务 ${trimmed}（第 ${count + 1} 次），编组任务回到 running`
+          : `返修：继续派任务 ${trimmed}，编组任务回到 running`
+      );
     }
     return reopened;
   }
@@ -938,8 +988,11 @@ class Manager implements MissionManager {
       return null;
     }
     const { mission } = result;
-    if (decision === 'accept') this.notify('info', `已接单「${mission.title}」，开始执行`);
-    else if (decision === 'reject') this.notify('warn', `已拒绝任务「${mission.title}」`);
+    if (decision === 'accept' && mission.phase === 'running') {
+      this.notify('info', `已接单「${mission.title}」，开始执行`);
+    } else if (decision === 'accept' && mission.phase === 'confirmed') {
+      this.notify('warn', `任务「${mission.title}」预估 token 超阈值，等待显式确认后开工`);
+    } else if (decision === 'reject') this.notify('warn', `已拒绝任务「${mission.title}」`);
     this.reportDroppedUnits(result.droppedUnits);
     this.reportUnlocked(result.unlocked);
     return mission;

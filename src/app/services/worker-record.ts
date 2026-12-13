@@ -1,3 +1,7 @@
+import type { MissionTokenEstimate, MissionTokenEstimateTier } from '@stratix/task-engine';
+
+import type { UsageEvent } from '../../core/usage/usage-extract';
+
 import type { TaskResultEnvelope } from './task-result';
 
 export const WORKER_RECORD_WINDOW_LAST_N = 20;
@@ -193,4 +197,110 @@ export function computeWorkerRecord(
       : new Date(options.now).toISOString(),
     stale: recent.length === 0,
   };
+}
+
+export interface MissionTokenHistorySample {
+  readonly missionId: string;
+  readonly title: string;
+  readonly labels?: readonly string[];
+  readonly totalTokens: number;
+  readonly endedAt: number;
+}
+
+export interface MissionTokenHistoryPort {
+  readonly readMissionTokenHistory?: () =>
+    | readonly MissionTokenHistorySample[]
+    | Promise<readonly MissionTokenHistorySample[]>;
+}
+
+export function missionTokenTier(tokens: number | null): MissionTokenEstimateTier {
+  if (tokens === null) return 'unknown';
+  if (tokens <= 50_000) return 'small';
+  if (tokens <= 100_000) return 'medium';
+  if (tokens <= 200_000) return 'large';
+  return 'xlarge';
+}
+
+function median(values: readonly number[]): number {
+  const ordered = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(ordered.length / 2);
+  return ordered.length % 2 === 1
+    ? ordered[middle]
+    : (ordered[middle - 1] + ordered[middle]) / 2;
+}
+
+export function unknownMissionTokenEstimate(title: string, reason: string): MissionTokenEstimate {
+  return {
+    tier: 'unknown',
+    kind: classifyTaskKind(title),
+    sampleCount: 0,
+    medianTokens: null,
+    sourceMissionIds: [],
+    reason,
+  };
+}
+
+export function estimateMissionTokens(
+  title: string,
+  history: readonly MissionTokenHistorySample[],
+): MissionTokenEstimate {
+  const kind = classifyTaskKind(title);
+  const samples = history
+    .filter((sample) => classifyTaskKind(sample.title, sample.labels) === kind)
+    .filter((sample) => Number.isFinite(sample.totalTokens) && sample.totalTokens >= 0)
+    .sort((left, right) => right.endedAt - left.endedAt || right.missionId.localeCompare(left.missionId))
+    .slice(0, WORKER_RECORD_WINDOW_LAST_N);
+  if (samples.length === 0) return unknownMissionTokenEstimate(title, 'no-same-kind-token-history');
+  const medianTokens = median(samples.map((sample) => sample.totalTokens));
+  return {
+    tier: missionTokenTier(medianTokens),
+    kind,
+    sampleCount: samples.length,
+    medianTokens,
+    sourceMissionIds: samples.map((sample) => sample.missionId),
+    reason: null,
+  };
+}
+
+export interface MissionTokenHistoryTask {
+  readonly taskId: string;
+  readonly missionId?: string | null;
+  readonly endedAt?: number | null;
+  readonly labels?: readonly string[];
+}
+
+export function associateMissionTokenHistory(input: {
+  readonly missions: readonly { readonly id: string; readonly title: string }[];
+  readonly tasks: readonly MissionTokenHistoryTask[];
+  readonly usage: readonly UsageEvent[];
+}): MissionTokenHistorySample[] {
+  const usageByTask = new Map<string, number>();
+  for (const event of input.usage) {
+    usageByTask.set(
+      event.taskId,
+      (usageByTask.get(event.taskId) ?? 0)
+        + event.inputTokens + (event.cachedTokens ?? 0) + event.outputTokens,
+    );
+  }
+  const missionById = new Map(input.missions.map((mission) => [mission.id, mission]));
+  const byMission = new Map<string, {
+    title: string;
+    labels: readonly string[];
+    totalTokens: number;
+    endedAt: number;
+  }>();
+  for (const task of input.tasks) {
+    if (!task.missionId || !missionById.has(task.missionId)) continue;
+    const totalTokens = usageByTask.get(task.taskId);
+    if (totalTokens === undefined) continue;
+    const mission = missionById.get(task.missionId)!;
+    const current = byMission.get(task.missionId);
+    byMission.set(task.missionId, {
+      title: mission.title,
+      labels: [...(current?.labels ?? []), ...(task.labels ?? [])],
+      totalTokens: (current?.totalTokens ?? 0) + totalTokens,
+      endedAt: Math.max(current?.endedAt ?? 0, task.endedAt ?? 0),
+    });
+  }
+  return [...byMission.entries()].map(([missionId, sample]) => ({ missionId, ...sample }));
 }
