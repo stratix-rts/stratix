@@ -1,0 +1,128 @@
+# 统一语言（Ubiquitous Language）—— Stratix 派单术语表
+
+> **状态**：术语口径说明（v1.0，2026-12-14，task_1797197932150_4 新建）　**性质**：口径文档（不含实现代码）
+> **用途**：派单票面长期要求「术语按 docs/UBIQUITOUS-LANGUAGE.md」—— 此前该文件在仓库不存在
+> （先例：[docs/deprecations/agent-panel-group-mode.md:83](deprecations/agent-panel-group-mode.md)、
+> [reports/weak-model/character-naming-20261213.md:170](../reports/weak-model/character-naming-20261213.md)），
+> 本表补上这份缺口。词条按域分组；**每个词条注明出处（file:line）**，出处是词条语义的唯一权威 ——
+> 表文与实现不一致时以代码为准（同 [MCP-SPEC §5.4](MCP-SPEC.md) 的裁决口径）。
+> 行号对齐分支 `stratix/task_1797197932150_4`（HEAD `bf06ced1`）。
+
+---
+
+## 0. 使用规则
+
+1. 派单票面、SPEC、报告里的领域词**以本表为准**；本表没有的词，第一次出现时就地定义并回头补表。
+2. 每个词条的「出处」给出 file:line —— 读语义点出处，不靠本表的转述脑补。
+3. 本表是**口径说明**，不是规范：MCP 工具契约的权威描述在 [docs/MCP-SPEC.md](MCP-SPEC.md)，
+   交付门禁的权威描述在 [docs/SAC-GATES.md](SAC-GATES.md)，任务工作区生命周期在
+   [docs/TASK-WORKSPACE-LIFECYCLE.md](TASK-WORKSPACE-LIFECYCLE.md)。
+
+---
+
+## 1. 总线契约（core ↔ hud ↔ world）
+
+**契约面** — `src/core/types.ts` 是 world 层与 hud 层之间全部通信类型的兼容契约面；core/agent-link、gateway 与 MCP 层都只认这一份。
+出处：src/core/types.ts:1-6、src/core/types.ts:103-104。
+
+**WorldState** — 世界状态；core → 两层（hud / world）**全量广播**的唯一真相源。工具返回的一切都能在 WorldState（或其 SQLite 投影）里对上。
+出处：src/core/types.ts:6、src/core/types.ts:85；docs/MCP-SPEC.md:3604（§3.1「MCP 不持有自己的真相源」）。
+
+**HudCommand** — hud → core 的写命令联合类型（任务派发 / 编组建查收尾 / 镜头等）；`src/core/types.ts` 第 1707 行起的联合类型。
+出处：src/core/types.ts:6、src/core/types.ts:14、src/core/types.ts:1707；docs/MCP-SPEC.md:3604。
+
+**WorldEvent** — world → core 的事件通道。
+出处：src/core/types.ts:6、src/core/types.ts:14。
+
+**通信铁律** — `hud → core` 只允许 HudCommand；`world → core` 只允许 WorldEvent；`core → 两层` 只广播 WorldState。任何 hud ↔ world 的直接调用都是架构违规。
+出处：src/core/types.ts:13-14。
+
+**窄口端口** — 不走 HudCommand 的程序化写面：core manager 上只暴露一个方法的端口（如 `McpHost.missionWriter` 上的 `MissionManager.dualTrackMission`），既不改总线契约，也不让调用方绕过 core 写面。
+出处：docs/MCP-SPEC.md:3489、docs/MCP-SPEC.md:3616。
+
+---
+
+## 2. 编组域（mission）
+
+**编组任务** — 一条解题线的容器：从一份需求派生出的、有相位（draft / pending / running / awaiting_review / done / cancelled 等）的任务整体；由若干子任务（角色任务）构成，全部子任务结算后经**聚合验收门**收尾。
+出处：docs/design/2026-12-12-quota-mission-semantics.md:1、docs/design/2026-12-12-quota-mission-semantics.md:9；docs/MCP-SPEC.md:57。
+
+**任务合同** — 派单时随任务下发的结构化约定：写范围（allowed/forbidden）、验收命令（verification commands）、预算与超时、交付声明（如 `allowEmptyDelivery`）；worker 只在合同内干活。
+出处：docs/design/2026-12-12-quota-mission-semantics.md:9、docs/design/2026-12-12-quota-mission-semantics.md:199（重派语义「同 `missionId`、同 SPEC 文本与版本基线」）；docs/MISSION-GOVERNANCE.md:29（「交付合同声明了 `allowEmptyDelivery`」）。
+
+**brief 四段** — 方案的结构化正文契约：requirements / acceptance / deliverables / constraints，四段全部必填；双轨派生时是各轨道共享的同一份需求。
+出处：docs/MCP-SPEC.md:3436、docs/MCP-SPEC.md:3481（「四段全部必填」）。
+
+**确认开工（confirm）** — 编组任务从 `pending` 转 `running` 的唯一迁移：core 状态机只认 `pending`；确认 = 接单并开工，**确认不派活** —— 具体做什么仍要派带 `mission_id` 的角色任务（双轨轨道还须补派执行单，见 [MCP-SPEC §2.56「轨道执行单派发」](MCP-SPEC.md)）。
+出处：docs/MCP-SPEC.md:993（§2.14 边界）；docs/MCP-SPEC.md:3439。
+
+**收尾** — 编组任务落终态（`done` / `cancelled`）；前提是全部子任务「已结算」（进终态），判据单源 `isTerminalPhase`。
+出处：docs/design/2026-12-12-quota-mission-semantics.md:19（「任务 failed → 编组任务 cancelled 的判定链」）；docs/MCP-SPEC.md:3439、docs/MCP-SPEC.md:4096（v1.57「已结算」口径）。
+
+**墓碑** — 已开工编组任务的终态残留：**撤掉（remove）**针对从未开工的（`draft`/`pending`），不留墓碑；**叫停（cancel）**针对已开跑的，留一条 `cancelled` 终态墓碑（历史不改写）。
+出处：docs/MCP-SPEC.md:57、docs/MCP-SPEC.md:1044。
+
+**聚合验收门** — 父编组任务的关单守门：全部子任务进终态（`done` / `cancelled` 都算已结算）才放行收尾；缺失 child 仍挡门。
+出处：docs/MCP-SPEC.md:4096（v1.57）、docs/MCP-SPEC.md:3439。
+
+---
+
+## 3. 任务域（task）与交付
+
+**结果信封** — 任务终态后的结构化读回：状态、交付工作区（`workspace.headCommit` / `workspace.baseCommit`）、验证结果、`g2` 门禁段等；HTTP 面 `GET /api/tasks/:id/result` 的 `data` 就是它。
+出处：docs/TASK-RESULT-ENVELOPE.md:1、docs/TASK-RESULT-ENVELOPE.md:5；docs/UNMERGED-DELIVERY.md:17-18。
+
+**死因信封** — 失败任务的类型化死因回执：结果信封携带 `failureCode` 与一行死因摘要；启动失败时另有一份带完整首行 + stderr 尾部有界摘录的死因信封（限流路径不经过它，文案逐字不变）。
+出处：src/app/__tests__/restart-reconciliation-delivery.test.ts:134；src/app/__tests__/cli-transport-spawn-failure-evidence.test.ts:2-5、src/app/__tests__/cli-transport-spawn-failure-evidence.test.ts:166；src/app/services/cli-transport/runtime.ts:762。
+
+**门禁（G1–G5）** — 交付验收门：验收命令（typecheck / lint / test 等）在任务 worktree 内真实执行，全绿才算过；总原则「门禁不挡交付」—— 前置不满足按 `skipped` 放行只记日志，但门禁失败 ⇒ 任务 failed。派单语境的「门禁五条」即验收命令清单。
+出处：docs/design/2026-12-12-quota-mission-semantics.md:9、docs/design/2026-12-12-quota-mission-semantics.md:322；docs/SAC-GATES.md:1、docs/SAC-GATES.md:20-21；docs/TASK-RESULT-ENVELOPE.md:26。
+
+**留证** — 失败/死亡时的证据保全：现场保存提交（WIP）、`workspace.diff`、`session.log`、限流失败追加上游原文行与结构化证据（`RateLimitFailureEvidence`）；事后可回放、可审计。
+出处：docs/design/2026-12-12-quota-mission-semantics.md:49、docs/design/2026-12-12-quota-mission-semantics.md:53、docs/design/2026-12-12-quota-mission-semantics.md:70；src/app/services/task-service.ts:3697、src/app/services/task-service.ts:5684。
+
+---
+
+## 4. 工作区与交付血统
+
+**写范围** — 任务合同里允许写入的 repo-relative 路径清单（`allowed`，可派生同目录树 `__tests__` 缺省白名单）与禁止清单（`forbidden`，优先于 allowed）；范围外交接产物只列清单不落盘，收尾快照由机制自动生成。
+出处：src/app/services/task-service.ts:1377；scripts/stratix-dispatch.py:9-11、scripts/stratix-dispatch.py:67、scripts/stratix-dispatch.py:200；docs/UNMERGED-DELIVERY.md:3。
+
+**收尾快照（WIP 快照）** — 任务终态时在托管目录自动执行的 WIP commit 及其证据（`commit.txt` / `workspace.diff` / `session.log`）；只发生在托管目录，主检出不执行 `git add/commit`。
+出处：docs/TASK-WORKSPACE-LIFECYCLE.md:21、docs/TASK-WORKSPACE-LIFECYCLE.md:22。
+
+**血统（delivery lineage）** — 一份已完成交付是否已并回基线的判定：`git merge-base --is-ancestor <head> <base>`，head/base 取每条交付**自己的**结果信封 `workspace`（不拿 origin/master 一刀切）；三态 merged / unmerged / unknown，判不了不猜。
+出处：docs/UNMERGED-DELIVERY.md:1、docs/UNMERGED-DELIVERY.md:3、docs/UNMERGED-DELIVERY.md:13-19；src/app/services/task-service.ts:2705（`createGitDeliveryLineageProbe`）。
+
+**读口** — 只读的判定/查询面：结果读口（`stratix_task_result`）、未并回交付清单（`stratix_unmerged_deliveries`）等；读口不推进编排、不派新单。
+出处：docs/TASK-RESULT-ENVELOPE.md:1、docs/TASK-RESULT-ENVELOPE.md:28；docs/UNMERGED-DELIVERY.md:3、docs/UNMERGED-DELIVERY.md:43。
+
+**写面** — 改状态的入口：HudCommand 写命令或 core manager 窄口端口；「读口不依赖 worktree 存在」「写面一次原子落库」是两条常引用的纪律。
+出处：docs/UNMERGED-DELIVERY.md:43（读面拼装）、docs/MCP-SPEC.md:3489（写面窄口）、docs/MCP-SPEC.md:3616。
+
+---
+
+## 5. 方案双轨（dualtrack）
+
+**双轨（dualtrack）** — 把**同一份方案需求**同时派给 2–3 个**不同 agentKind**（不同模型族）的角色独立解题，一次原子落库；轨道之间无依赖，同族两条轨道不是双轨。
+出处：docs/MCP-SPEC.md:3429、docs/MCP-SPEC.md:3433、docs/MCP-SPEC.md:3437。
+
+**轨道** — 双轨里的一条独立解题线：一条角色子任务 + 唯一 label；brief 自动加轨道标注（`【双轨·<label>】`）与独立解题铁条（禁止读取另一轨道的分支/工作区/结果）。
+出处：docs/MCP-SPEC.md:3433、docs/MCP-SPEC.md:3438。
+
+**twin** — 互为对照的轨道子任务 id 对：两条轨道 = 1 对，三条轨道 = 3 对两两配对（每一对都可比对，单列「主副」会把其中一轨降级成陪跑）。
+出处：docs/MCP-SPEC.md:3517（返回示例 `twins` 段）及其后说明行。
+
+**轨道执行单** — 双轨派生只物化轨道**子任务**，不自动产生可执行的角色任务；confirm 之后还需经 `scripts/stratix-dispatch.py assign --mission-id <轨道id>` 补派执行单，否则轨道停在 `running` 而无执行体（2026-12-14 真机实测）。
+出处：docs/MCP-SPEC.md §2.56「轨道执行单派发」段；scripts/stratix-dispatch.py:8-11。
+
+**合成记录** — 双轨收束的落盘件：`<dataDir>/dualtrack/<mission_id>/synthesis.json`（version 递增）+ `audit.jsonl`（append-only，每行带该稿 sha256）；工具只做确定性的事，**语义合成是模型活**。
+出处：docs/MCP-SPEC.md:3541（§2.57 落盘段）、docs/MCP-SPEC.md:4097（v1.56）。
+
+---
+
+## 6. 变更
+
+| 版本 | 日期 | 变更 |
+|------|------|------|
+| v1.0 | 2026-12-14 | 新建（task_1797197932150_4）：从 src/core/types.ts 文件头、docs/design/2026-12-12-quota-mission-semantics.md、docs/UNMERGED-DELIVERY.md 提炼 27 个词条，每个词条注明出处（file:line） |

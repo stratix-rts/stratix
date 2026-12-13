@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.57）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.58）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -3436,7 +3436,7 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 > **边界**：mission_id 必须指向既存、未收尾、且还没被双轨派生过的编组任务；tracks 2–3 条，每条 character_id（角色必须在册、且已绑定 agent 种类）+ label（本次派生内唯一，≤32 码点）；brief 是**共享**方案的四段合同（requirements / acceptance / deliverables / constraints，每段必填、≤500 码点）—— 四段是两条轨道的同一份需求，缺一段就不可比对。
 > **硬要求：不同轨道必须是不同 agentKind**（不同模型族）—— 同族两条轨道不是双轨，合成退化成「确认」而不是「对比」，一律拒（`dualtrack_rejected`）。角色没绑定 agent 种类同样拒（无从判互异）。
 > 每条轨道的 brief 会被 core 自动加上轨道标注（requirements 头部 `【双轨·<label>】`）与独立解题铁条（constraints 尾部「独立解题：禁止读取另一轨道的分支/工作区/结果」）—— 双轨的全部价值在于两份真独立的解法，铁条随合同派下去。
-> 轨道子任务落在 pending（待确认）—— **不擅自 confirm**；用 `stratix_mission_confirm` 分别放行。轨道角色没有战场单位时停在 draft 待指派。父任务的收尾要等全部轨道进终态（聚合验收门；v1.57 起已结算口径 = `done` / `cancelled` 都算收尾，见 §2.22）。
+> 轨道子任务落在 pending（待确认）—— **不擅自 confirm**；用 `stratix_mission_confirm` 分别放行。轨道角色没有战场单位时停在 draft 待指派。**confirm 只让轨道进入 running，不产生执行体** —— 每条轨道还需补派执行单才能真正跑起来（见下文「轨道执行单派发」）。父任务的收尾要等全部轨道进终态（聚合验收门；v1.57 起已结算口径 = `done` / `cancelled` 都算收尾，见 §2.22）。
 > **错误**：`mission_not_found`（编组任务不存在）/ `invalid_arguments`（tracks 条数、字段形状、brief 四段不合法）/ `dualtrack_rejected`（轨道数越界、标签重复、角色不在册、agentKind 撞车、共享 brief 不全、父任务已收尾或已双轨过 —— 逐条理由见 `details.issues`）/ `mission_capacity_exceeded`（本副本编组任务数已满，可重试）/ `internal_error`（本进程没有编组任务写入面）。
 
 **inputSchema**
@@ -3486,6 +3486,22 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 }
 ```
 
+**轨道执行单派发（v1.58 增补；2026-12-14 真机实测 mission_1797194474411_8）**
+
+派生与确认都**不产生执行体**：`stratix_mission_dualtrack` 只物化轨道子任务（pending），`stratix_mission_confirm` 只让对应轨道子任务进入 `running` —— 此后轨道停在 `running` 但**没有任何角色任务在跑**（confirm 不派活，同 §2.14 的口径；双轨派生本身也不派单）。真正把活干起来的是**每条轨道一张的执行单**，经派单脚本补派：
+
+```bash
+scripts/stratix-dispatch.py assign \
+  --instance <实例id> \
+  --character <轨道角色id，形如 character_<id>> \
+  --prompt-file <轨道需求文件> \
+  --mission-id <轨道子任务id，即 tracks[].task_id> \
+  --allowed-path <本轨道写范围> \
+  --verification-command <验收命令>
+```
+
+完整时序：**① 派生**（`stratix_mission_dualtrack`，一次拿回全部 `tracks[].task_id`）→ **② 逐轨确认**（`stratix_mission_confirm`，只认 `pending`）→ **③ 逐轨补派执行单**（`stratix-dispatch.py assign --mission-id <轨道id>`，把角色任务挂到该轨道上；轨道角色没有战场单位时先停在 draft 待指派，指派单位后再派）→ **④ 各轨独立解题**（互不读对方分支/工作区/结果）→ **⑤ 全轨终态后合成**（§2.57）。缺第 ③ 步的双轨：父任务聚合门看到的只有两条停在 `running` 的空轨道，合成工具也不会放行（轨道未终态）—— 整条双轨**看似在跑、实际无人干活**，这是调用方最容易漏的一步。执行单的写范围 / 验收命令 / 预算按轨道各自的需求与交付合同给（脚本旗标 `--allowed-path` / `--forbidden-path` / `--verification-command`，至少各一条 —— 脚本不伪造缺省白名单与测试命令）。本工具与 §2.14 / §2.57 都**不**代派执行单 —— 派单是带写范围合同的写操作，走派单脚本这一条受审计的口子。
+
 **返回（成功）**
 
 ```json
@@ -3500,7 +3516,7 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
   ],
   "twins": [["mission-2", "mission-3"]],
   "next": { "tool": "stratix_mission_confirm", "args": { "mission_id": "mission-2" },
-            "hint": "分别确认每条轨道子任务（stratix_mission_confirm），它们各自独立开工" },
+            "hint": "分别确认每条轨道子任务（stratix_mission_confirm），随后每条轨道用 scripts/stratix-dispatch.py assign --mission-id <轨道id> 补派执行单 —— confirm 只让轨道进入 running，不产生执行体，不补派则轨道空转" },
   "poll": { "tool": "stratix_mission_status", "args": { "mission_id": "mission-1760000000000_1" } } } }
 ```
 
@@ -4076,6 +4092,7 @@ approved / completed / failed / cancelled / artifacts）此前**只走总线**�
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.58 | 2026-12-14 | **§2.56 增补「轨道执行单派发」（纯文档 · 不新增工具、不改任何工具的入参与返回）**：真机实测（2026-12-14 04:29，`mission_1797194474411_8`）—— `stratix_mission_dualtrack` 派生 + `stratix_mission_confirm` 逐轨确认后，轨道子任务停在 `running` 但**没有任何执行体在跑**（confirm 不派活，同 §2.14 口径；派生本身也不派单），还需经 `scripts/stratix-dispatch.py assign --mission-id <轨道id>` 逐轨补派执行单（写范围 / 验收命令按轨道各自给，脚本不伪造缺省白名单），双轨才真正开工。本版在 §2.56 增补「轨道执行单派发」说明段（confirm 之后、执行之前的完整五步时序：**派生 → 逐轨确认 → 逐轨补派执行单 → 独立解题 → 合成**），description 边界句点明「confirm 只让轨道进入 running，不产生执行体」，返回示例的 `next.hint` 同步补这一步 | ✅ 纯文档：工具面零变更（工具数量 / 名字 / 次序 / inputSchema / 返回形状全不变），不新增错误码、不新增相位；返回示例仅 `next.hint` 提示文案更新（`next` 指向的工具与 args 不变 —— hint 是给调用方的人读文案，不属于机器可读契约形状）；报告见 `reports/weak-model/task_1797197932150_4.md` |
 | v1.57 | 2026-12-14 | **聚合验收门「已结算」口径统一（§2.22 / §2.56 措辞同步 · 不新增工具、不改任何工具的入参形状）**：真机现场（`mission_1797190633933_1`）—— 双轨父任务两条轨道一轨 `cancelled`、一轨 `done`，`stratix_dualtrack_synthesize` 已成功合成落盘（synthesis version 1），父任务却**永远收不了尾**：包内聚合门（`@stratix/task-engine` 的 `evaluateParentMissionCompletion`）把阻塞判据钉在 `phase !== 'done'`，`cancelled` 被当「未完成」—— 而 §2.57 的合成前提认 `isTerminalPhase`（`done` / `cancelled` 都是终态），同一份父子树两种冲突语义并存。本版统一：**子任务「已结算」= 进终态（`done` / `cancelled`）**，判据只有一份（包里的 `isTerminalPhase`）。**落点在 core 侧裁决层**（包函数 forbidden）：`src/core/mission/machine.ts` 新增 `evaluateParentMissionCompletionWithSettlementRuling`（包函数先跑拿完整证据列表 → 剔掉已结算子任务 → 只剩已结算时放行；缺失 child 仍挡，不"看不见就放行"的铁律不变），`src/core/mission/manager.ts` 关单守门换吃裁决版；**证据面口径不动** —— `stratix_mission_status` 读回的 `aggregation.incomplete_child_ids` 照包函数原样如实列（含 `cancelled`，调用方要看见「是谁挡的」）。§2.22 三处（边界句 / 映射句两层口径分工 / 错误表）、§2.56、§2.6 同步 | ⚠️ **行为变更**：「只剩 cancelled 子任务挡门」的双轨父任务（以及任何叫停过子任务的单）现在**可以关单了** —— 此前这类父任务永远卡在 `running` 收不了尾；⚠️ **读回形状不变**：`aggregation` 的字段与 `incomplete_child_ids` 证据列表逐字未动（照旧含 `cancelled`），只有关单裁决变了；全部子任务 `done` 的部署行为逐字不变；⚠️ 缺失 child 仍挡门（v1.14 铁律不变）；报告见 `reports/weak-model/task_1797194520324_7.md` |
 | v1.56 | 2026-12-14 | **方案双轨（§2.56 / §2.57 新增 · tools/list 五十八件 → 六十件）**：`stratix_mission_dualtrack`（§2.56，mission 域写面，排序位 5.6 —— **把同一份方案需求派给 2–3 个不同 agentKind 的角色独立解题**，一次原子落库）与 `stratix_dualtrack_synthesize`（§2.57，新开 `dualtrack` 域第一件，排序位 5.7 —— **合成记录落盘与审计**）。**core 侧**：新增 `src/core/mission/dualtrack.ts`（纯逻辑 + 双轨记录登记处，零 IO）+ `src/core/mission/manager.ts` 的 `dualTrackMission`（原子落库面）—— **轨道 agentKind 两两互异**（同模型族两条轨道不是双轨，一律拒，结构化 issue 形状照 `decompose-rejected`）、**原子回滚**（任一子任务建不出来 ⇒ 名册里一条都不多）、子任务 brief 自动加轨道标注（requirements 头部 `【双轨·<label>】`）+ 独立解题铁条（constraints 尾部「独立解题：禁止读取另一轨道的分支/工作区/结果」）、双轨元数据（轨道 + 两两配对的 twin 对 + 派生时刻）落在模块级登记处（跨重启的持久副本由合成工具落盘）。**MCP 侧**：合成记录写 `<dataDir>/dualtrack/<mission_id>/synthesis.json`（覆盖写、**version 每次递增**）+ `<dataDir>/dualtrack/<mission_id>/audit.jsonl`（**append-only**，每行带那一稿文件的 **sha256**）—— 合成记录的「历史」不在文件里、在账本里。**红线**：**语义合成是模型活** —— 工具只做确定性的事（校验前提 / 落盘 / 留痕），不做「谁对谁错」的判断；非双轨或轨道未终态 ⇒ 拒合成。**新增域** `dualtrack` 与两个新动词 `dualtrack` / `synthesize` 登记（§4.2）；**新增错误码** `dualtrack_rejected`（附录 A）；**新增文件面持久化** `<dataDir>/dualtrack/`；§3.1 投影表 / §3.4 读写分界同步 | ✅ 纯增量：既有五十八件工具的名字、参数、语义与缺省行为**均未变**；新工具插在 `stratix_mission_decompose` 与 `stratix_mission_status` 之间（既有工具之间的相对次序不变）；编组相位词表（MissionPhase）零改动 —— 双轨**不新增状态词**（轨道子任务沿用 `pending` → `running` → `done`）；⚠️ **新增文件面**（`<dataDir>/dualtrack/<mission_id>/`）：合成记录与审计账本不进 `WorldState`、不进 SQLite（同 §2.28 / §2.30 的文件面写工具那一类）；⚠️ **新错误码** `dualtrack_rejected`（不可重试）：入参形状对 ≠ 语义上能双轨 —— 同族轨道 / 轨道未终态都不是改参数能解决的，模型据此去换角色或等轨道收尾；⚠️ 双轨派生**不走 HudCommand**：走 core manager 的**窄口端口**（`McpHost.missionWriter`）—— `HudCommand` 的契约文件不在本单范围内；⚠️ **副驾白名单未开**这两件（副驾工具面是另一项裁决）；⚠️ 双轨元数据的跨重启副本**只在合成工具落盘时产生** —— 只派生不合成 ⇒ 没有落盘件（进程内登记处随进程重启消失）。报告见 `reports/weak-model/task_1797188373044_1.md` |
 | v1.55 | 2026-12-14 | **在制上限可配（不新增工具、不改任何工具的入参形状）**：调度策略新增**可选段** `missionWip` —— `{"limit": 4, "byInstance": {"wsp_sandbox": 6}}`（`limit` = 全实例缺省的在制上限 1..100；`byInstance` = 按项目实例 id 逐个覆盖 1..100，键只认字母 / 数字 / `_` / `-` 1–64 位，条数上限 64）；**不写这一段 = 沿用缺省上限 2（现行为不变）**，写这一段之前落盘的策略文件仍逐字合法（同 `fanout` 段的「可选段」先例：缺字段不补缺省的纪律只对写了的段生效）。**读侧**：`stratix_mission_ready` 与 `stratix_copilot_status` 在**缺省参数**下按策略值算在制与容量（口径：逐实例覆盖 → 全局 `limit` → 缺省 2，唯一实现 `core/dispatch-policy/mission-wip.ts` 的 `resolveMissionWipLimit`；本次调用显式传了 `wip_limit` 以入参为准，0..100）；两工具的 `ready` / `wip_occupants` / `wip_limit` 三个数字始终同口径（同一份队列 + 同一份策略）。**泵侧零改动**：调度泵照旧调 `stratix_mission_ready`（不传参）读 `capacity_available`，容量随策略变（owner 2026-12-12「并行 3-4 车道」的加速令因此可落地，改策略不用改代码、不用重启）；**落盘与审计链路复用**：`stratix_dispatch_policy_set`（整份替换 + 两段式 confirm + 只追加审计账本）零新增 —— 合法值经 `validatePolicy` 过闸后与既有段同路径落盘，非法值（0 / 负数 / 超大 / 小数 / 键形状不对）报既有码 `dispatch_policy_invalid` 且**一个字都不写**；**天花板 100 与 MCP 入参共用一把尺**（`core/types.ts` 的 `MAX_MISSION_WIP_LIMIT`）。§2.26 / §2.27 / §3.2 同步 | ✅ 纯增量：**工具面零变更**（工具数量 / 名字 / 次序 / inputSchema 形状 / 返回形状全不变；不新增错误码、不新增相位、不新增持久化面 —— 复用既有 `<dataDir>/dispatch-policy.json` 与审计账本）；⚠️ **行为变更**：部署里**配了 `missionWip` 段**时，`stratix_mission_ready` / `stratix_copilot_status` 的 `wip_limit` 与 `capacity_available` 会跟着策略走（此前恒为 2）；**没配这一段**的部署（含全部既有策略文件）行为逐字不变；⚠️ 整份替换的纪律对它一视同仁 —— 落盘一份不带 `missionWip` 的新策略 = 回落缺省 2（**不是**沿用原上限）；⚠️ 策略文件坏了 ⇒ 如实降级为缺省上限 2（不装作读到的是落盘那份）；⚠️ 没接策略端口的宿主（stdio 等）同样回落 2。报告见 `reports/weak-model/task_1797184030939_47.md` |
