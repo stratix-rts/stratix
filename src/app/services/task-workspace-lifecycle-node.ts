@@ -61,12 +61,25 @@ export interface TaskWorkspaceRegistryEntry {
   readonly baseCommit: string;
   readonly nodeModulesDependency?: TaskWorkspaceNodeModulesDependency;
   readonly retainRequested: boolean;
+  /**
+   * 任务**显式**要求保留工作区（@since task_1797157995728_13）。
+   *
+   * why 与 retainRequested 分开记：`retainRequested` 是「收尾时保不保留」（缺省 true），
+   *   而本字段是「人有没有明确说别删」—— 回收策略只认后者：
+   *   缺省保留的工作区照样会被终态回收清掉，显式保留的永不被回收。
+   * 老登记条目没有这个字段 ⇒ 视为「未显式保留」（存量正是要清的那批）。
+   */
+  readonly retainExplicit?: boolean;
   readonly state: TaskWorkspaceRegistryState;
   readonly createdAt: string;
   readonly endedAt?: string;
   readonly outcome?: 'completed' | 'failed';
   readonly headCommit?: string;
   readonly artifactDirectory?: string | null;
+  /** 回收时刻（@since task_1797157995728_13）：工作区被回收的时间。 */
+  readonly reclaimedAt?: string;
+  /** 回收时分支是否一并删掉（@since task_1797157995728_13）。 */
+  readonly branchDeleted?: boolean;
   readonly error?: string;
   readonly delivery?: TaskDeliveryContract;
   readonly referenceFiles?: readonly string[];
@@ -292,6 +305,24 @@ export async function readTaskWorkspaceRegistry(
   return (await readRegistry(path.join(dataDir, 'task-workspaces', 'registry.json'))).tasks;
 }
 
+/**
+ * 写回一条登记条目（@since task_1797157995728_13：回收等旁路更新用）。
+ *
+ * why 单独导出：回收是**登记处之外的另一个写入方**（它改 state / reclaimedAt / branchDeleted），
+ *   与生命周期内部的 updateEntry 走同一份「读-改-写 + 原子替换」写法 —— 两处各写一份
+ *   就会出现两种落盘风格（一份临时文件 + rename、一份直写），崩了半截的登记处只有一种能被读回来。
+ */
+export async function updateTaskWorkspaceRegistryEntry(
+  dataDir: string,
+  entry: TaskWorkspaceRegistryEntry
+): Promise<void> {
+  const registryPath = path.join(dataDir, 'task-workspaces', 'registry.json');
+  const registry = await readRegistry(registryPath);
+  const tasks = registry.tasks.filter((item) => item.taskId !== entry.taskId);
+  tasks.push(entry);
+  await writeRegistry(registryPath, { version: 1, tasks });
+}
+
 export interface WorkspaceGcConfig {
   readonly retainDays: number;
   readonly maxTotalGb: number;
@@ -366,7 +397,7 @@ function validWorkspaceGcNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
-async function loadWorkspaceGcConfig(
+export async function loadWorkspaceGcConfig(
   dataDir: string,
   logger: (line: string) => void,
 ): Promise<WorkspaceGcConfig> {
@@ -394,7 +425,16 @@ async function loadWorkspaceGcConfig(
   return { ...DEFAULT_WORKSPACE_GC_CONFIG };
 }
 
-function managedWorkspaceDirectory(dataDir: string, entry: TaskWorkspaceRegistryEntry): string | null {
+/**
+ * 托管工作区目录的形状校验（@since task_1797157995728_13 起对外可见）。
+ *
+ * why 是**单一事实源**：GC 与终态回收都要删盘，两处各写一份形状校验 ⇒ 将来改形状时
+ *   有一处忘了改 ⇒ 回收敢删 GC 不敢删的目录（或反之）。两条路径共用这一把尺。
+ */
+export function managedWorkspaceDirectory(
+  dataDir: string,
+  entry: TaskWorkspaceRegistryEntry
+): string | null {
   if (!/^[A-Za-z0-9_-]+$/.test(entry.taskId)) return null;
   const root = path.resolve(dataDir, 'task-workspaces');
   const directory = path.resolve(entry.directory);
@@ -738,6 +778,21 @@ function pickBranchOwner(
 }
 
 /**
+ * 这个分支还能不能被「接回」复用（@since task_1797157995728_13）。
+ *
+ * why 加这一条：终态回收会把**已合并进 base 的分支一并删掉**，登记条目随之迁成 reclaimed
+ *   且 branchDeleted=true。旧口径（state === 'reclaimed' ⇒ 复用）会走
+ *   `git worktree add <目录> <分支>` —— 分支已经不存在 ⇒ 必败（与「分支已存在时
+ *   `worktree add -b` 必败」同款事故：创建相位秒败，任务落 failed）。
+ *   故复用判据多一条：分支没被删（branchDeleted !== true）才接回。
+ */
+function reclaimBranchIsReusable(owner: TaskWorkspaceRegistryEntry | null): boolean {
+  if (!owner) return false;
+  if (owner.state !== 'reclaimed') return false;
+  return owner.branchDeleted !== true;
+}
+
+/**
  * 找出挂在某个分支上的 worktree 目录（`git worktree list --porcelain` 的解析）。
  *
  * why 只认**目录还在**的那条：陈旧登记（目录已被删）不算占用 —— 它可回收，不是活占用。
@@ -791,10 +846,7 @@ export function createNodeTaskWorkspaceLifecycle(
   };
 
   const updateEntry = async (entry: TaskWorkspaceRegistryEntry): Promise<void> => {
-    const registry = await readRegistry(registryPath);
-    const tasks = registry.tasks.filter((item) => item.taskId !== entry.taskId);
-    tasks.push(entry);
-    await writeRegistry(registryPath, { version: 1, tasks });
+    await updateTaskWorkspaceRegistryEntry(dataDir, entry);
   };
 
   const prepare = (input: TaskWorkspacePrepareInput): Promise<TaskWorkspaceLease> => mutate(async () => {
@@ -802,6 +854,8 @@ export function createNodeTaskWorkspaceLifecycle(
     const sourceRoot = (await runGit(input.sourceCwd, ['rev-parse', '--show-toplevel'], gitOptions)).trim();
     const branch = input.workspace.branch ?? `stratix/${taskId}`;
     const retainRequested = input.workspace.retain ?? true;
+    // 显式保留 = 人明确说了「别删」（缺省不算）—— 终态回收只认这一条。
+    const retainExplicit = input.workspace.retain === true;
     await runGit(sourceRoot, ['check-ref-format', '--branch', branch], gitOptions);
     const directory = path.join(dataDir, 'task-workspaces', taskId, 'worktree');
     const registry = await readRegistry(registryPath);
@@ -811,7 +865,7 @@ export function createNodeTaskWorkspaceLifecycle(
     if (collision) {
       throw new Error(`工作区/分支已被并行任务 ${collision.taskId} 占用：${branch}`);
     }
-    const reuseReclaimedBranch = pickBranchOwner(registry.tasks, branch)?.state === 'reclaimed';
+    const reuseReclaimedBranch = reclaimBranchIsReusable(pickBranchOwner(registry.tasks, branch));
     const baseRef = reuseReclaimedBranch ? branch : input.workspace.baseRef ?? 'HEAD';
     const baseCommit = (await runGit(
       sourceRoot,
@@ -847,6 +901,7 @@ export function createNodeTaskWorkspaceLifecycle(
       ]);
       const entry: TaskWorkspaceRegistryEntry = {
         taskId, sourceRoot, directory, branch, baseRef, baseCommit, retainRequested,
+        retainExplicit,
         state: 'active', createdAt: new Date().toISOString(),
         ...(nodeModulesDependency ? { nodeModulesDependency } : {}),
         ...(input.workspace.delivery ? { delivery: input.workspace.delivery } : {}),

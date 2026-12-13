@@ -7,3 +7,4 @@ export * from './delivery-gates';
 export * from './result';
 export * from './goal-title';
 export * from './mission-duplicate';
+export * from './workspace-reclaim';
