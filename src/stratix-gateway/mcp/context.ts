@@ -25,18 +25,11 @@ import {
 } from '../../app/services/persistence/task-record-dao';
 import type { ResidualAdoptionOutcome } from '../../app/services/persistence/task-world-adoption';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
-import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import type { ReviewService } from '../../app/services/review-service';
+import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '../../app/services/task-result';
-import {
-  associateMissionTokenHistory,
-  type MissionTokenHistoryPort,
-  type MissionTokenHistorySample,
-  type MissionTokenHistoryTask,
-} from '../../app/services/worker-record';
-import { createUsageLedger } from '../../app/services/usage-ledger-node';
 import type {
   PullClaimOutcome,
   PullClaimRequest,
@@ -51,6 +44,13 @@ import type {
   TaskSteerOutcome,
   TaskStopOutcome,
 } from '../../app/services/task-service';
+import { createUsageLedger } from '../../app/services/usage-ledger-node';
+import {
+  associateMissionTokenHistory,
+  type MissionTokenHistoryPort,
+  type MissionTokenHistorySample,
+  type MissionTokenHistoryTask,
+} from '../../app/services/worker-record';
 import { emitCommand } from '../../core/bus';
 import type { LabelReferenceCount } from '../../core/labels';
 import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
