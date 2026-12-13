@@ -34,7 +34,7 @@ import { DEFAULT_INSTANCE_ID } from '../../../core/types';
 import { destroyDatabase, getDatabase } from '../../../stratix-database';
 
 import { createCoreMcpHost } from '../../mcp/context';
-import { taskCancelTool, taskListTool, taskStatusTool } from '../../mcp/tools/task';
+import { taskCancelTool, taskListTool, taskResultTool, taskStatusTool } from '../../mcp/tools/task';
 import { worldSnapshotTool } from '../../mcp/tools/world';
 import type { McpHost } from '../../mcp/types';
 
@@ -124,7 +124,7 @@ describe('残单收编：三口径一致性（task_1797086285215_18）', () => {
     });
   }
 
-  /** 装一个真 host：挂了收编口（修后）与不挂（修前口径）两种。 */
+  /** 装一个真 host：按需收编口由用例显式接入。 */
   function hostOf(
     store: CoreStore,
     adoptResidualTask?: (taskId: string) => unknown,
@@ -154,7 +154,7 @@ describe('残单收编：三口径一致性（task_1797086285215_18）', () => {
     return tasks.map((item) => item.taskId);
   };
 
-  test('修前口径：list 看得见、status / cancel / world_snapshot 看不见（真机现象复现）', async () => {
+  test('新口径：同一 boot 任务 list / status / result 三读口一致', async () => {
     const db = dbHandle();
     upsertTask(
       db,
@@ -172,18 +172,29 @@ describe('残单收编：三口径一致性（task_1797086285215_18）', () => {
     const store = createStore();
     const booted = boot(store);
     try {
-      // 不挂收编口 = 修前口径（世界态里没有 ⇒ status / cancel 报 not-found）。
-      const host = hostOf(store);
+      const host = hostOf(store, booted.adoptResidualTask);
 
-      expect(await listedTaskIds(host, 'active')).toContain(ZOMBIE_ID);
+      const list = await callTool(taskListTool as never, { view: 'active', limit: 50 }, host);
+      const listedTask = ((list.data?.tasks ?? []) as Array<{ taskId: string }>)
+        .find((item) => item.taskId === ZOMBIE_ID);
+      expect(listedTask).toBeDefined();
 
       const status = await callTool(taskStatusTool as never, { task_id: ZOMBIE_ID }, host);
-      expect(status).toMatchObject({ ok: false, error: { code: 'task_not_found' } });
-
-      const cancel = await callTool(taskCancelTool as never, { task_id: ZOMBIE_ID }, host);
-      expect(cancel).toMatchObject({ ok: false, error: { code: 'task_not_found' } });
-
-      expect(await snapshotTaskIds(host)).not.toContain(ZOMBIE_ID);
+      expect(status).toMatchObject({
+        ok: true,
+        data: { task_id: ZOMBIE_ID, status: 'queued', from_store: true },
+      });
+      const result = await callTool(taskResultTool as never, { task_id: ZOMBIE_ID }, host);
+      const statusData = status.data!;
+      for (const projection of [listedTask, result.data]) {
+        expect(projection).toMatchObject({
+          taskId: statusData.task_id,
+          status: statusData.status,
+          createdAt: statusData.created_at,
+          startedAt: statusData.started_at,
+          endedAt: statusData.ended_at,
+        });
+      }
     } finally {
       booted.stop();
     }
@@ -275,7 +286,7 @@ describe('残单收编：三口径一致性（task_1797086285215_18）', () => {
     }
   });
 
-  test('终态行不是残单：status 仍报 task_not_found（历史口径逐字不变）', async () => {
+  test('终态行不是残单：大厅态 status 回库投影，与 list / result 同口径且不装载', async () => {
     const db = dbHandle();
     upsertTask(
       db,
@@ -284,6 +295,7 @@ describe('残单收编：三口径一致性（task_1797086285215_18）', () => {
         status: 'completed',
         output: '早就收工了',
         endedAt: T0 + 60_000,
+        instanceId: DEFAULT_INSTANCE_ID,
       }),
     );
 
@@ -292,7 +304,44 @@ describe('残单收编：三口径一致性（task_1797086285215_18）', () => {
     try {
       const host = hostOf(store, booted.adoptResidualTask);
 
+      const list = await callTool(taskListTool as never, { view: 'done', limit: 50 }, host);
+      const listedTask = ((list.data?.tasks ?? []) as Array<{ taskId: string }>)
+        .find((item) => item.taskId === 'task-old-done');
+      expect(listedTask).toBeDefined();
+      const result = await callTool(taskResultTool as never, { task_id: 'task-old-done' }, host);
       const status = await callTool(taskStatusTool as never, { task_id: 'task-old-done' }, host);
+      expect(status).toMatchObject({
+        ok: true,
+        data: {
+          task_id: 'task-old-done',
+          status: 'completed',
+          from_store: false,
+          output: '早就收工了',
+        },
+      });
+      const statusData = status.data!;
+      for (const projection of [listedTask, result.data]) {
+        expect(projection).toMatchObject({
+          taskId: statusData.task_id,
+          status: statusData.status,
+          createdAt: statusData.created_at,
+          startedAt: statusData.started_at,
+          endedAt: statusData.ended_at,
+        });
+      }
+      expect(store.getState().tasks ?? []).toEqual([]);
+    } finally {
+      booted.stop();
+    }
+  });
+
+  test('负路径：store 与库都查无此行 ⇒ status 仍报 task_not_found', async () => {
+    const store = createStore();
+    const booted = boot(store);
+    try {
+      const host = hostOf(store, booted.adoptResidualTask);
+
+      const status = await callTool(taskStatusTool as never, { task_id: 'task-does-not-exist' }, host);
       expect(status).toMatchObject({ ok: false, error: { code: 'task_not_found' } });
       expect(store.getState().tasks ?? []).toEqual([]);
     } finally {

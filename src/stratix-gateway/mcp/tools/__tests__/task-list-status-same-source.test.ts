@@ -44,7 +44,7 @@ import type { McpHost } from '../../types';
 import { bootStratixService } from '../../../service/boot';
 import { createServiceStorage, type ServiceStorage } from '../../../service/storage';
 
-import { taskCancelTool, taskListTool, taskStatusTool } from '../task';
+import { taskCancelTool, taskListTool, taskResultTool, taskStatusTool } from '../task';
 import { worldSnapshotTool } from '../world';
 
 const T0 = 1_700_000_000_000;
@@ -100,9 +100,19 @@ interface ReadScope {
   readonly cancel_reachable: boolean;
 }
 
+interface TaskResultProjection {
+  readonly taskId: string;
+  readonly status: string;
+  readonly failureCode: string | null;
+  readonly createdAt: number;
+  readonly startedAt: number | null;
+  readonly endedAt: number | null;
+}
+
 interface ListResult {
   readonly ids: string[];
   readonly scope: ReadScope;
+  readonly tasks: TaskResultProjection[];
 }
 
 describe('任务读口同源：list 与 status / cancel 读到同一批在办条目', () => {
@@ -174,9 +184,9 @@ describe('任务读口同源：list 与 status / cancel 读到同一批在办条
       { view: 'active', limit: 50, ...args },
       host,
     );
-    const tasks = (envelope.data?.tasks ?? []) as Array<{ taskId: string }>;
+    const tasks = (envelope.data?.tasks ?? []) as TaskResultProjection[];
     const scope = (envelope.data?.read_scope ?? {}) as ReadScope;
-    return { ids: tasks.map((item) => item.taskId), scope };
+    return { ids: tasks.map((item) => item.taskId), scope, tasks };
   }
 
   const snapshotTaskIds = async (host: McpHost): Promise<string[]> => {
@@ -220,7 +230,10 @@ describe('任务读口同源：list 与 status / cancel 读到同一批在办条
       expect(listed.ids).toContain(ZOMBIE_ID);
 
       const status = await callTool(taskStatusTool as never, { task_id: ZOMBIE_ID }, host);
-      expect(status).toMatchObject({ ok: true, data: { task_id: ZOMBIE_ID, status: 'queued' } });
+      expect(status).toMatchObject({
+        ok: true,
+        data: { task_id: ZOMBIE_ID, status: 'queued', from_store: true, failureCode: null },
+      });
 
       const cancel = await callTool(taskCancelTool as never, { task_id: ZOMBIE_ID }, host);
       expect(cancel).toMatchObject({ ok: true, data: { task_id: ZOMBIE_ID, status: 'cancelled' } });
@@ -278,14 +291,17 @@ describe('任务读口同源：list 与 status / cancel 读到同一批在办条
     }
   });
 
-  test('④ 历史口径不变：终态行是历史账本，不进世界态，如实标不可查', async () => {
+  test('④ 大厅态历史口径：failed 行回库投影，status 与 list / result 同源', async () => {
+    const taskId = 'task-restart-failed';
+    const output = '重启中断：服务重启导致执行中断\n现场已保存';
     upsertTask(
       dbHandle(),
       taskRow({
-        id: 'task-old-done',
+        id: taskId,
         characterId: 'ch-a',
-        status: 'completed',
-        output: '早就收工了',
+        status: 'failed',
+        output,
+        missionId: 'mission-lobby-fallback',
         endedAt: T0 + 60_000,
         instanceId: DEFAULT_INSTANCE_ID,
       }),
@@ -296,12 +312,36 @@ describe('任务读口同源：list 与 status / cancel 读到同一批在办条
     try {
       const host = hostOf(store, booted.adoptResidualTask);
 
-      const done = await list(host, { view: 'done' });
-      expect(done.ids).toContain('task-old-done');
+      const listed = await list(host, { view: 'failed' });
+      const listedTask = listed.tasks.find((item) => item.taskId === taskId);
+      expect(listedTask).toBeDefined();
       expect(store.getState().tasks ?? []).toEqual([]);
 
-      const status = await callTool(taskStatusTool as never, { task_id: 'task-old-done' }, host);
-      expect(status).toMatchObject({ ok: false, error: { code: 'task_not_found' } });
+      const result = await callTool(taskResultTool as never, { task_id: taskId }, host);
+      const status = await callTool(taskStatusTool as never, { task_id: taskId }, host);
+      expect(status).toMatchObject({
+        ok: true,
+        data: {
+          task_id: taskId,
+          status: 'failed',
+          failureCode: 'restart_interrupted',
+          from_store: false,
+          mission_id: 'mission-lobby-fallback',
+          output,
+        },
+      });
+      const statusData = status.data!;
+      for (const projection of [listedTask, result.data]) {
+        expect(projection).toMatchObject({
+          taskId: statusData.task_id,
+          status: statusData.status,
+          failureCode: statusData.failureCode,
+          createdAt: statusData.created_at,
+          startedAt: statusData.started_at,
+          endedAt: statusData.ended_at,
+        });
+      }
+      expect(store.getState().tasks ?? []).toEqual([]);
     } finally {
       booted.stop();
     }
@@ -324,22 +364,68 @@ describe('任务读口同源：list 与 status / cancel 读到同一批在办条
         cancel_reachable: true,
       });
 
-      // 显式点名别的副本 ⇒ 如实标本端点管不了它（收尾去那本副本自己的端点）。
+      // 显式点名别的副本 ⇒ status 仍可按 id 回库读；cancel 必须由那本副本自己的端点收尾。
       const foreign = await list(host, { instance: OTHER_INSTANCE_ID });
       expect(foreign.scope).toEqual({
         instance: OTHER_INSTANCE_ID,
-        status_reachable: false,
+        status_reachable: true,
         cancel_reachable: false,
       });
 
-      // 历史视图（done）⇒ 终态行不在世界态 ⇒ 本端点的 status 不保证查得到
-      // （既有口径；完整结果读 stratix_task_result）。
+      // 历史视图同样可读库行；终态不装载、不可取消。
       const done = await list(host, { view: 'done' });
       expect(done.scope).toEqual({
         instance: DEFAULT_INSTANCE_ID,
-        status_reachable: false,
+        status_reachable: true,
         cancel_reachable: false,
       });
+    } finally {
+      booted.stop();
+    }
+  });
+
+  test('⑥ store 与库都没有该 id：维持 task_not_found', async () => {
+    const taskId = 'task-never-existed';
+    expect(loadTaskById(dbHandle(), taskId)).toBeNull();
+
+    const store = createStore();
+    const booted = boot(store);
+    try {
+      const host = hostOf(store, booted.adoptResidualTask);
+      const status = await callTool(taskStatusTool as never, { task_id: taskId }, host);
+      expect(status).toMatchObject({ ok: false, error: { code: 'task_not_found' } });
+      expect(store.getState().tasks ?? []).toEqual([]);
+    } finally {
+      booted.stop();
+    }
+  });
+
+  test('⑦ GC 已删除库行：status 回 task_not_found，列表也不再出现', async () => {
+    const taskId = 'task-gc-deleted';
+    upsertTask(
+      dbHandle(),
+      taskRow({
+        id: taskId,
+        status: 'completed',
+        output: '已被 GC 清理的历史任务',
+        endedAt: T0 + 60_000,
+        instanceId: DEFAULT_INSTANCE_ID,
+      }),
+    );
+
+    const store = createStore();
+    const booted = boot(store);
+    try {
+      const host = hostOf(store, booted.adoptResidualTask);
+      expect((await list(host, { view: 'done' })).ids).toContain(taskId);
+
+      dbHandle().prepare('DELETE FROM character_tasks WHERE id = ?').run(taskId);
+      expect(loadTaskById(dbHandle(), taskId)).toBeNull();
+
+      const status = await callTool(taskStatusTool as never, { task_id: taskId }, host);
+      expect(status).toMatchObject({ ok: false, error: { code: 'task_not_found' } });
+      expect((await list(host, { view: 'done' })).ids).not.toContain(taskId);
+      expect(store.getState().tasks ?? []).toEqual([]);
     } finally {
       booted.stop();
     }
