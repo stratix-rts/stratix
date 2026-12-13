@@ -105,11 +105,13 @@ describe('终态工作区回收', () => {
     const repo = await makeRepo();
     const dataDir = await tempDir('stratix-reclaim-data-');
     const fixture = await prepareTask(repo, dataDir, 'task_unmerged');
+    await prepareTask(repo, dataDir, 'task_retained', { retain: true });
     await markTaskEnvelopeRead(dataDir, fixture.taskId);
+    await markTaskEnvelopeRead(dataDir, 'task_retained');
 
     const report = await executeTaskWorkspaceReclaim({
       dataDir,
-      getTaskStatus: statuses({ task_unmerged: 'completed' }),
+      getTaskStatus: statuses({ task_unmerged: 'completed', task_retained: 'completed' }),
     });
 
     expect(report.reclaimed).toBe(1);
@@ -127,12 +129,10 @@ describe('终态工作区回收', () => {
     const artifactDirectory = path.join(dataDir, 'task-artifacts', 'task_unmerged');
     await expect(fs.readFile(path.join(artifactDirectory, 'workspace.diff'), 'utf8')).resolves.toContain('change.txt');
     await expect(fs.readFile(path.join(artifactDirectory, 'session.log'), 'utf8')).resolves.toContain('会话日志');
-    // 登记迁成 reclaimed。
-    expect((await readTaskWorkspaceRegistry(dataDir))[0]).toMatchObject({
-      taskId: 'task_unmerged',
-      state: 'reclaimed',
-      branchDeleted: false,
-    });
+    // 只剪成功回收的条目；显式保留的工作区仍留在登记处。
+    expect(await readTaskWorkspaceRegistry(dataDir)).toEqual([
+      expect.objectContaining({ taskId: 'task_retained', state: 'retained' }),
+    ]);
   });
 
   it('终态 + 信封已读 + 分支已合并进 base ⇒ 连分支一起删', async () => {
@@ -155,10 +155,7 @@ describe('终态工作区回收', () => {
     expect(report.branchesDeleted).toBe(1);
     await expect(fs.stat(fixture.directory)).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(git(repo, ['rev-parse', '--verify', fixture.branch])).rejects.toBeTruthy();
-    expect((await readTaskWorkspaceRegistry(dataDir))[0]).toMatchObject({
-      state: 'reclaimed',
-      branchDeleted: true,
-    });
+    expect(await readTaskWorkspaceRegistry(dataDir)).toEqual([]);
   });
 
   it('显式 retain ⇒ 永不被回收', async () => {
@@ -401,8 +398,8 @@ describe('终态工作区回收', () => {
 
     expect(first.reclaimed).toBe(1);
     expect(second.reclaimed).toBe(0);
-    // 工作区已不在、分支未合并 ⇒ 保留分支（不是「再删一次」）。
-    expect(second.items[0]).toMatchObject({ action: 'skip', reason: 'branch_not_merged' });
+    expect(second.items).toEqual([]);
+    expect(await readTaskWorkspaceRegistry(dataDir)).toEqual([]);
     await expect(fs.stat(fixture.directory)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 

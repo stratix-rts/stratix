@@ -150,10 +150,10 @@ function fallbackChanges(record: PersistedTaskRecord): TaskResultChanges {
 async function workspaceChanges(
   entry: TaskWorkspaceRegistryEntry | null,
   record: PersistedTaskRecord,
+  rescueDir: string | null,
 ): Promise<{ readonly changes: TaskResultChanges; readonly headCommit: string | null; readonly wipCommit: string | null }> {
-  if (!entry) return { changes: fallbackChanges(record), headCommit: null, wipCommit: null };
-  const rescueDir = entry.artifactDirectory ?? null;
-  if (await exists(entry.directory)) {
+  if (!entry && !rescueDir) return { changes: fallbackChanges(record), headCommit: null, wipCommit: null };
+  if (entry && await exists(entry.directory)) {
     try {
       const [numstat, untracked, head, subject] = await Promise.all([
         git(entry.directory, ['diff', '--numstat', entry.baseCommit]),
@@ -194,9 +194,9 @@ async function workspaceChanges(
       };
     }
     const subject = commit?.split(/\r?\n/)[1]?.trim() ?? '';
-    if (subject.endsWith(` chore(stratix): WIP ${entry.taskId}`)) wipCommit = entry.headCommit ?? null;
+    if (entry && subject.endsWith(` chore(stratix): WIP ${entry.taskId}`)) wipCommit = entry.headCommit ?? null;
   }
-  return { changes, headCommit: entry.headCommit ?? null, wipCommit };
+  return { changes, headCommit: entry?.headCommit ?? null, wipCommit };
 }
 
 function jointRelation(
@@ -297,16 +297,19 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
   const project = async (
     taskId: string,
     projection: { readonly includeGoalPrompt: boolean },
+    workspaceEntry?: TaskWorkspaceRegistryEntry | null,
   ): Promise<NodeTaskResultEnvelope | null> => {
     const task = record(taskId);
     if (!task) return null;
     const [registry, related] = await Promise.all([
-      readTaskWorkspaceRegistry(options.dataDir),
+      workspaceEntry === undefined ? readTaskWorkspaceRegistry(options.dataDir) : null,
       context(taskId),
     ]);
     const evaluationState = options.evaluationLoops?.getForTask(taskId) ?? null;
     const evaluationAttempt = evaluationState?.attempts[evaluationState.attempts.length - 1] ?? null;
-    const entry = registry.find((item) => item.taskId === taskId) ?? null;
+    const entry = workspaceEntry === undefined
+      ? registry?.find((item) => item.taskId === taskId) ?? null
+      : workspaceEntry;
     const registryDelivery = entry?.deliveryAudit ?? null;
     const deliveryAudit: (TaskDeliveryAudit & { readonly referenceFiles?: readonly string[] }) | null = registryDelivery
       ? await readTaskDeliveryAudit(registryDelivery.auditPath) ?? registryDelivery
@@ -321,8 +324,10 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
         path.join(options.dataDir, 'task-artifacts', task.id, 'post-mortem.json'),
       )
       : null;
-    const workspace = await workspaceChanges(entry, task);
-    const rescueDir = await existingPath(entry?.artifactDirectory ?? null);
+    const rescueDir = await existingPath(
+      entry?.artifactDirectory ?? path.join(options.dataDir, 'task-artifacts', task.id),
+    );
+    const workspace = await workspaceChanges(entry, task, rescueDir);
     const diffPath = rescueDir
       ? await existingPath(path.join(rescueDir, 'workspace.diff'))
         ?? await existingPath(path.join(rescueDir, 'uncommitted.diff'))
@@ -467,9 +472,15 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
         ...(cursor ? { cursor } : {}),
         limit,
       });
+      const registry = await readTaskWorkspaceRegistry(options.dataDir);
+      const workspaceEntries = new Map(registry.map((entry) => [entry.taskId, entry]));
       const tasks: TaskResultEnvelope[] = [];
       for (const item of page.tasks) {
-        const result = await project(item.id, { includeGoalPrompt: false });
+        const result = await project(
+          item.id,
+          { includeGoalPrompt: false },
+          workspaceEntries.get(item.id) ?? null,
+        );
         if (result) tasks.push(result);
       }
       return {

@@ -36,7 +36,7 @@ import {
   loadWorkspaceGcConfig,
   managedWorkspaceDirectory,
   readTaskWorkspaceRegistry,
-  updateTaskWorkspaceRegistryEntry,
+  removeTaskWorkspaceRegistryEntry,
   type TaskWorkspaceRegistryEntry,
 } from './task-workspace-lifecycle-node';
 import type {
@@ -542,15 +542,8 @@ export async function executeTaskWorkspaceReclaim(
           branchesDeleted += 1;
         }
       }
-      // ④ 登记落账：迁成 reclaimed（分支探针据此知道这个工作区已经不在了）。
-      const reclaimedEntry: TaskWorkspaceRegistryEntry = {
-        ...entry,
-        state: 'reclaimed',
-        reclaimedAt: new Date().toISOString(),
-        branchDeleted,
-        ...(artifactDirectoryValue ? { artifactDirectory: artifactDirectoryValue } : {}),
-      };
-      await updateTaskWorkspaceRegistryEntry(options.dataDir, reclaimedEntry);
+      // ④ 工作区与分支处置已成功，剪掉这条登记；未合并分支与 task-artifacts 现场照常保留。
+      await removeTaskWorkspaceRegistryEntry(options.dataDir, entry.taskId);
       reclaimed += 1;
       logger(
         `[workspace-reclaim] 已回收 ${entry.taskId}：${item.action}` +
