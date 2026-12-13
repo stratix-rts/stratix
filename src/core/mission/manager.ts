@@ -30,6 +30,16 @@
  *   2. confirm 守门：依赖未满足的任务**拒绝确认**，并报出还差哪几个（findMissingDependencies）。
  *      ★ 只守 accept：**拒绝 / 叫停永远允许** —— 前置没满足时用户最需要的就是能把任务撤掉。
  *
+ * @since task_1797182697845_38 **终态历史按「收尾先后」排队**：进终态（done / cancelled）的那条
+ *   编组任务**移到名册末尾** —— 名册上限（MAX_MISSIONS，广播体积铁律）不变，腾位子时丢的仍是
+ *   「最靠前的终态条」，但名册的终态段从此按**收尾先后**排队 ⇒ 被挤掉的是**最早收尾**的那条。
+ *   why 要改：名册原本是**创建序** ⇒ 「创建得早、今天才关单」的旧单排在最前，
+ *   **下一个建单就把它挤掉**，关单回执里的 poll 建议当场自打脸
+ *   （真机证据 2026-12-14 00:54，mission_1796617749605_97 / mission_1796696777398_10：
+ *   关单成功后 stratix_mission_status 立刻回 mission_not_found）。
+ *   保留期语义（文档化在 docs/MCP-SPEC.md §3.2）：名册每副本 100 条，
+ *   **在办的一条不丢**，终态历史按收尾先后排队、最早收尾的先被挤出；
+ *   刚关的单可查（直到本副本再收尾 100 条编组任务为止）。
  * @since v3.3（task_204 / M2-07）**按副本裁剪**：missions 的上限是**每副本**的
  *   （design §1.4 B4a「副本配额不互相挤」）—— 裁剪只吃**当前副本**的任务，
  *   别的副本的任务既不占本副本的位子，也不被本副本的裁剪顺手丢掉。
@@ -1063,12 +1073,29 @@ class Manager implements MissionManager {
 
       if (next === state.missions[index]) return state;
 
-      const missions = state.missions.slice();
-      missions[index] = next;
+      // ★ 终态迁移 = 这条**移到名册末尾**（终态历史按「收尾先后」排队，不按「创建先后」）。
+      // why：名册有上限（MAX_MISSIONS，广播体积铁律），腾位子时丢的是**最靠前的终态条**
+      //   （dropSettledMissions 从头扫、丢最靠前的那条）—— 名册原本是创建序，
+      //   于是「创建得早、今天才关单」的旧单排在最前，**下一个建单就把它挤掉**：
+      //   关单回执里的 poll 建议当场自打脸（真机证据 2026-12-14 00:54，mission_1796617749605_97
+      //   / mission_1796696777398_10：关单成功后 stratix_mission_status 立刻回 mission_not_found）。
+      //   改成「进终态即移尾」后，终态段按收尾先后排队 ⇒ 被挤掉的是**最早收尾**的那条，
+      //   刚关的单留到最后一格 —— poll 建议成立，淘汰语义也从「创建先后」纠正成「收尾先后」。
+      //   不影响别的读口：mission_status 列表模式按 createdAt 倒序自己排（src/stratix-gateway/mcp/tools/mission.ts），
+      //   HUD 的任务下拉按标题排、命令面板只挑在办相位 —— 都不吃名册原序。
+      const enteringTerminal =
+        isTerminalPhase(next.phase) && !isTerminalPhase(state.missions[index].phase);
+      const missions = enteringTerminal
+        ? [...state.missions.slice(0, index), ...state.missions.slice(index + 1), next]
+        : (() => {
+            const copy = state.missions.slice();
+            copy[index] = next;
+            return copy;
+          })();
       outcome.mission = next;
       outcome.droppedUnits = droppedUnits;
       // 解锁调度：只在"刚刚进终态"这一次迁移上算（重复取消等无实质变更的路径不重复算）。
-      if (isTerminalPhase(next.phase) && !isTerminalPhase(state.missions[index].phase)) {
+      if (enteringTerminal) {
         outcome.unlocked = collectNewlyUnlocked(state.missions, missions, missionId);
       }
       return { ...state, missions, units: syncUnitMissions(state.units, next) };

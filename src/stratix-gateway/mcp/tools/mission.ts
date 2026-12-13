@@ -46,6 +46,17 @@
  *   `stratix_mission_create` 的前置守门原先数 `state.missions` 的**全量长度**（终态历史也算），到上限就直接拒
  *   —— 命令根本发不到 core；而 core 的 createMission 是先丢终态历史腾位、全是非终态才拒。
  *   现在判定积木与 core 逐条同源：按当前副本过滤 → dropSettledMissions → kept.length >= MAX_MISSIONS 才算真满。`stratix_mission_decompose` 不受影响（它没有前置容量守门，容量一直由 core 裁决）。
+ * @since task_1797182697845_38 **终态历史的淘汰顺序纠正 + 保留期文档化**：真机证据（2026-12-14 00:54）
+ *   —— `stratix_mission_complete` 关单成功后按回执建议调 `stratix_mission_status`，
+ *   mission_1796617749605_97（创建于 12-07 12:29）与 mission_1796696777398_10（创建于 12-08 10:26）
+ *   均回 mission_not_found。根因：名册上限 MAX_MISSIONS=100（每副本），腾位子时丢的是**最靠前的终态条**
+ *   （core/mission/manager.ts 的 dropSettledMissions 从头扫），而名册原本是**创建序** ⇒
+ *   「创建得早、今天才关单」的旧单排在最前，**下一个建单就把它挤掉** ⇒ 关单回执里的 poll 建议自打脸。
+ *   修法（core 侧）：进终态的那条编组任务**移到名册末尾** ⇒ 终态段按收尾先后排队，
+ *   被挤掉的是**最早收尾**的那条，刚关的单留到最后一格（poll 建议成立）。
+ *   本工具侧的语义（已写进工具描述 + docs/MCP-SPEC.md §3.2）：
+ *   在办的一条不丢、终态历史按收尾先后排队；刚关的单立刻可查，
+ *   早于保留期的历史被挤出后回 mission_not_found（错误文案与 hint 说清这一条，不再让调用方猜）。
  */
 
 // 任务域「什么算终态」只有 @stratix/task-engine 那一份（isTerminalTaskStatus）—— 与 task.ts 取
@@ -956,6 +967,9 @@ export const missionStatusTool: ToolSpec = {
     'instance_id（有才出现）/ decomposition（core 原样审计记录）/ children（按记录顺序投影 key / id / title / phase / depends_on / instance_id；',
     '记录声明但名册里缺失的子任务以 missing:true 标出，不静默消失）/ aggregation（父聚合验收门的实时判定：allowed 与完整 incomplete_child_ids，',
     '含 cancelled、缺失与跨副本子任务；无子任务的旧任务恒 allowed=true、空数组）。列表模式每条可附 parent_id / child_count。',
+    '保留期：名册每副本 100 条 —— **在办的一条不丢**，终态历史按**收尾先后**排队、最早收尾的先被挤出（挤位发生在建单 / 拆解时）。',
+    '所以刚关单（done）的编组任务**立刻可查**，关单回执里的 poll 建议成立；被挤掉的是早已收尾的历史（查不到时回 mission_not_found）。',
+    'stratix_world_snapshot 的 missions 段与本工具读的是同一份名册 ⇒ 可见集合一致（排序口径不同：本工具列表模式按创建时间倒序，snapshot 按名册序）。',
     '错误：mission_not_found / invalid_arguments。',
   ].join('\n'),
   inputSchema: {
@@ -987,8 +1001,11 @@ export const missionStatusTool: ToolSpec = {
     if (missionId) {
       const mission = missions.find((item) => item.id === missionId);
       if (!mission) {
-        throw new McpToolError('mission_not_found', `编组任务「${missionId}」不存在`, {
-          hint: '用 stratix_world_snapshot 确认 mission id',
+        throw new McpToolError('mission_not_found', `编组任务「${missionId}」不在名册里`, {
+          hint:
+            '名册每副本只留 100 条：在办的一条不丢，终态历史按收尾先后排队、最早收尾的先被挤出（刚关的单仍可查）。' +
+            '确认 id 可用 stratix_mission_status 的列表模式（按创建时间倒序）或 stratix_world_snapshot 的 missions 段 —— ' +
+            '两处读的是同一份名册，可见集合一致。',
         });
       }
       const tasks = (state.tasks ?? []).filter((task) => task.missionId === mission.id);
@@ -1902,6 +1919,8 @@ export const missionCompleteTool: ToolSpec = {
     '边界：只认 awaiting_review；父任务还有未 done 的子任务时聚合验收不过，core 会拒绝并回一条说明（illegal_transition，文案带 core 的原话）。',
     '需求门：挂了需求门的编组任务，门没过就不放行 —— 需求澄清还有待答问题 / 需求对照被打回 / 裁定无法解析时拒绝关单，并说明差在哪、下一步怎么办（任务完成 ≠ 门通过）。',
     '常规路径：给角色任务带上 mission_id，任务 completed 时编组任务落到 awaiting_review（待复核，不占在制名额），复核通过后用本工具显式关单。',
+    '关单后：这条编组任务**留在名册里可查**（done 相位）—— 名册容量挤位时丢的是**最早收尾**的终态单（不是刚关的这条），',
+    '所以回执里的 poll 建议（stratix_mission_status）当场成立；它被挤出名册后（本副本再收尾 100 条编组任务）才回 mission_not_found。',
     '错误：mission_not_found（任务不存在）/ illegal_transition（不在待复核相位，聚合验收未过，或需求门未过）/ mission_terminal（任务已收尾）/ invalid_arguments（mission_id 为空）。',
   ].join('\n'),
   inputSchema: {
