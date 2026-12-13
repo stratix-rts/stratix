@@ -989,7 +989,9 @@ describe('completeMission 父聚合验收门（@since task_201_02）', () => {
   test('叫停不受父门限制：有未完成子任务的父任务仍可取消', () => {
     const { store, manager, ids } = tree();
     expect(manager.cancelMission(ids.parent)?.phase).toBe('cancelled');
-    expect(store.getState().missions[0].phase).toBe('cancelled');
+    // 按 id 读回（不按名册下标）：进终态的那条会被移到名册末尾（task_1797182697845_38
+    // 的淘汰顺序纠正 —— 终态段按收尾先后排队），名册下标不是这条单的地址。
+    expect(store.getState().missions.find((m) => m.id === ids.parent)?.phase).toBe('cancelled');
   });
 });
 

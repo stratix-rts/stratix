@@ -307,6 +307,10 @@ describe('闭环：前置收尾 → 依赖行自己从警示翻成就绪', () =>
         dependsOn: [upstream.id],
       });
       const downstream = store.getState().missions[1];
+      // 按 id 读回相位（不按名册下标）：前置被叫停后会移到名册末尾（task_1797182697845_38
+      // 的淘汰顺序纠正 —— 终态段按收尾先后排队），名册下标不是那条单的地址。
+      const phaseOf = (id: string): string | undefined =>
+        store.getState().missions.find((mission) => mission.id === id)?.phase;
 
       // 前置还在办 → 依赖行是警示态
       const depsOf = (): Element | null | undefined =>
@@ -315,7 +319,7 @@ describe('闭环：前置收尾 → 依赖行自己从警示翻成就绪', () =>
 
       // 依赖未满足 → core 拒绝确认（任务仍在待确认，界面不动）
       adapter.dispatch({ type: 'mission.confirm', missionId: downstream.id, decision: 'accept' });
-      expect(store.getState().missions[1].phase).toBe('pending');
+      expect(phaseOf(downstream.id)).toBe('pending');
       expect(
         store.getState().notices.some((n) => n.text.includes('依赖未满足')),
       ).toBe(true);
@@ -324,7 +328,7 @@ describe('闭环：前置收尾 → 依赖行自己从警示翻成就绪', () =>
       adapter.dispatch({ type: 'mission.cancel', missionId: upstream.id });
       expect(depsOf()?.getAttribute('data-state')).toBe('ready');
       // 解锁只是"允许"：下游没有被自动确认，仍要人显式推进
-      expect(store.getState().missions[1].phase).toBe('pending');
+      expect(phaseOf(downstream.id)).toBe('pending');
     } finally {
       unmountPanel();
       host.remove();

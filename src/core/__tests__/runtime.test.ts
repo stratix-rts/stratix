@@ -1212,11 +1212,15 @@ describe('HudCommand mission.decompose：命令 → manager → 同一 store', (
       specs: [spec('a', { unitIds: ['u1'] }), spec('b')],
     });
     const childA = store.getState().missions[1].id;
+    // 按 id 读回相位（不按名册下标）：进终态的那条会被移到名册末尾（task_1797182697845_38
+    // 的淘汰顺序纠正 —— 终态段按收尾先后排队），名册下标不是这条单的地址。
+    const phaseOf = (id: string): string | undefined =>
+      store.getState().missions.find((mission) => mission.id === id)?.phase;
 
     emitCommand({ type: 'mission.confirm', missionId: childA, decision: 'accept' });
-    expect(store.getState().missions[1].phase).toBe('running');
+    expect(phaseOf(childA)).toBe('running');
     emitCommand({ type: 'mission.cancel', missionId: childA });
-    expect(store.getState().missions[1].phase).toBe('cancelled');
+    expect(phaseOf(childA)).toBe('cancelled');
 
     expect(unhandled).toHaveLength(0);
   });

@@ -625,6 +625,7 @@ mission.create ──▶ mission.assign ──▶ mission.confirm(accept)
 > **何时不用**：查单个角色的任务 —— 用 `stratix_task_status`；查全场忙闲 —— 用 `stratix_world_snapshot`。
 > **边界**：只读。列模式默认返回最近 20 条（`limit` 可调，上限 100），按创建时间倒序；被截断时 `truncated=true`。单条模式附带该任务下的角色任务摘要（任务 id、承接角色、状态），并读回 `brief`（结构化正文）与 `checkpoints`（append-only 记账行，全量，上限 64 条）—— 写进去的契约与记账都读得回来。
 > **父子审计读回面（v1.14）**：单条模式同时回 `parent_id`（作为子任务时）/ `instance_id`（有才出现）/ `decomposition`（core 原样审计记录，有才出现）/ `children`（按记录顺序投影 `key / id / title / phase / depends_on / instance_id`；记录声明但名册缺失的子任务以 `missing:true` 标出，不静默消失）/ `aggregation`（调 core 的同一份 `evaluateParentMissionCompletion`：`allowed` + 完整 `incomplete_child_ids`，含 cancelled / 缺失 / 跨副本子任务；无子任务恒 `allowed=true`、空数组）。列表模式每条可附 `parent_id` / `child_count`（均为单值，无界输出零风险）。
+> **保留期（v1.53 补齐，task_1797182697845_38）**：名册**每副本 100 条**（`MAX_MISSIONS`，广播体积铁律）—— **在办的一条不丢**，终态历史按**收尾先后**排队，腾位子（建单 / 拆解）时丢的是**最早收尾**的那条。因此：① 刚关单（`done`）的编组任务**立刻可查**（§2.22 回执里的 `poll` 建议成立）；② 早已收尾、被挤出名册的历史查不到，回 `mission_not_found`（错误文案与 `hint` 说清这一条，不让调用方猜）；③ `stratix_world_snapshot` 的 `missions` 段与本工具读的是**同一份名册** ⇒ 可见集合一致（仅排序口径不同：本工具列表模式按创建时间倒序，snapshot 按名册序）。
 > **错误**：`mission_not_found` / `invalid_arguments`。
 
 **inputSchema**
@@ -1347,12 +1348,13 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 
 **description**
 
-> 把一条**进行中**（running）的编组任务（mission）人工关单 —— 相位变成 done。
-> **何时用**：这条编组任务的活儿已经做完或不再需要，但没有任何挂了 mission_id 的角色任务替它自动收尾（纯文档单、人工推进的单）。
-> **何时不用**：任务还没开工（draft / pending / confirmed）—— 没得关，调用会被拒并说明；任务已收尾（done / cancelled）—— 终态不改写历史（回 mission_terminal）。
-> **边界**：只认 running；父任务还有未 done 的子任务时聚合验收不过，core 会拒绝并回一条说明（illegal_transition，文案带 core 的原话）。
+> 把一条**待复核**（awaiting_review）的编组任务（mission）显式关单 —— 相位变成 done。
+> **何时用**：这条编组任务的活儿已经做完，父会话复核（合并 / 发版验证）也过了 —— done 只认这一次显式关闭。
+> **何时不用**：还在跑的（running）—— 挂了 mission_id 的角色任务完成时把它带到 awaiting_review，那时再来关；还没开工（draft / pending / confirmed）—— 没得关；任务已收尾（done / cancelled）—— 终态不改写历史（回 mission_terminal）。
+> **边界**：只认 awaiting_review；父任务还有未 done 的子任务时聚合验收不过，core 会拒绝并回一条说明（illegal_transition，文案带 core 的原话）。
 > **需求门**：挂了需求门的编组任务，门没过就不放行 —— 需求澄清还有待答问题 / 需求对照被打回 / 裁定无法解析时拒绝关单，并说明差在哪、下一步怎么办（任务完成 ≠ 门通过）。
-> 常规路径仍然优先：给角色任务带上 mission_id，任务 completed 时编组任务自动收尾，不需要人工关单。
+> 常规路径仍然优先：给角色任务带上 mission_id，任务 completed 时编组任务落到 awaiting_review（待复核，不占在制名额），复核通过后用本工具显式关单。
+> **关单后仍可查（v1.53 补齐，task_1797182697845_38）**：关掉的那条编组任务**留在名册里可查**（done 相位）—— 名册容量挤位时丢的是**最早收尾**的终态单（不是刚关的这条），所以回执里的 `poll` 建议当场成立；它被挤出名册后（本副本再收尾 100 条编组任务）才回 `mission_not_found`。
 > **错误**：mission_not_found（任务不存在）/ illegal_transition（没开工，聚合验收未过，或需求门未过）/ mission_terminal（任务已收尾）/ invalid_arguments（mission_id 为空）。
 
 **inputSchema**
@@ -1372,23 +1374,23 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 
 ```json
 { "ok": true, "data": {
-  "mission_id": "mission_1796..._3", "title": "人工推进的单", "previous_phase": "running", "phase": "done",
+  "mission_id": "mission_1796..._3", "title": "人工推进的单", "previous_phase": "awaiting_review", "phase": "done",
   "closed": true,
-  "note": "这条编组任务已关单（running → done）。",
+  "note": "这条编组任务已关单（awaiting_review → done）。",
   "poll": { "tool": "stratix_mission_status", "args": { "mission_id": "mission_1796..._3" } } } }
 ```
 
-**映射**：`HudCommand.mission.complete`（mission_1796653799586_19 K2 新增）→ core 的 `mission.completeMission`（`src/core/mission/manager.ts`）。守门 = 终态机只认 `running → done` + 父任务聚合验收门 `evaluateParentMissionCompletion` —— 与「挂了 mission_id 的角色任务 completed 自动收尾」是同一个函数，**不存在绕过聚合门的完成通道**（有未 done 的子任务时 `commit` 回 `children-incomplete`，manager 打一条 warn Notice、相位不变）。工具只发命令、回读状态，**不另写一套相位规则**。**回执自己核实**：命令之后回读 —— 相位真的变成 `done` 才算关单成功；没变 = core 拒绝了，把派发后新增的那条 warn Notice 原话带出去（`illegal_transition`），绝不把「命令后状态没变」当成功。
+**映射**：`HudCommand.mission.complete`（mission_1796653799586_19 K2 新增）→ core 的 `mission.completeMission`（`src/core/mission/manager.ts`）。守门 = 终态机只认 `awaiting_review → done` + 父任务聚合验收门 `evaluateParentMissionCompletion` —— 与「挂了 mission_id 的角色任务 completed 自动收尾」是同一个函数，**不存在绕过聚合门的完成通道**（有未 done 的子任务时 `commit` 回 `children-incomplete`，manager 打一条 warn Notice、相位不变）。工具只发命令、回读状态，**不另写一套相位规则**。**回执自己核实**：命令之后回读 —— 相位真的变成 `done` 才算关单成功；没变 = core 拒绝了，把派发后新增的那条 warn Notice 原话带出去（`illegal_transition`），绝不把「命令后状态没变」当成功。
 
 | 错误码 | 触发 |
 |--------|------|
 | `mission_not_found` | `mission_id` 不在世界态里（查出来的，不是判出来的） |
 | `mission_terminal` | 任务已是终态（`done` / `cancelled`）—— 历史不改写 |
-| `illegal_transition` | 任务没开工（`draft` / `pending` / `confirmed`），或父任务聚合验收未过（有未 done 的子任务）—— 文案带 core 的拒绝原话；或挂了需求门且门未过（v1.20，派发前拒绝，相位不变）—— 文案带门的类型与状态，`hint` 按状态给下一步 |
+| `illegal_transition` | 任务不在待复核相位（`running` / `draft` / `pending` / `confirmed`），或父任务聚合验收未过（有未 done 的子任务）—— 文案带 core 的拒绝原话；或挂了需求门且门未过（v1.20，派发前拒绝，相位不变）—— 文案带门的类型与状态，`hint` 按状态给下一步 |
 | `invalid_arguments` | `mission_id` 缺失 / 非字符串 / 为空 |
 | `internal_error` | 任务在关单过程中从世界态消失（不应发生） |
 
-**常规路径优先**：给角色任务带上 `mission_id`，角色任务 `completed` 时编组任务自动收尾（组合根调的是同一个 `completeMission`），**不需要**人工关单；`stratix_mission_complete` 只是给「没有挂角色任务的编组任务」补一个出口，不是收尾的常规手段。与 §2.15 `stratix_mission_cancel` 的分工：`cancel` 是**撤掉**从未开工的任务（走 `mission.remove`，不留痕）；本工具是**关单**在跑的任务（走 `mission.complete`，落 `done` 终态、留下历史）。叫停在跑的编组任务（`mission.cancel`，落 `cancelled`）在 MCP 面只开了一个口 —— 需求门卡住的 `running` 任务经 §2.15 的放弃出口（v1.21）；通用叫停仍只在界面侧，见 `docs/COMMAND-PARITY.md`。
+**常规路径优先**：给角色任务带上 `mission_id`，角色任务 `completed` 时编组任务落到待复核（awaiting_review），父会话复核过了再用本工具显式关单（组合根调的 `settleMission` 与这里的 `completeMission` 是同一条链上的两步）；`stratix_mission_complete` 只是给「没有挂角色任务的编组任务」补一个出口，不是收尾的常规手段。与 §2.15 `stratix_mission_cancel` 的分工：`cancel` 是**撤掉**从未开工的任务（走 `mission.remove`，不留痕）；本工具是**关单**在跑的任务（走 `mission.complete`，落 `done` 终态、留下历史）。叫停在跑的编组任务（`mission.cancel`，落 `cancelled`）在 MCP 面只开了一个口 —— 需求门卡住的 `running` 任务经 §2.15 的放弃出口（v1.21）；通用叫停仍只在界面侧，见 `docs/COMMAND-PARITY.md`。
 
 **需求门拦截（v1.20，mission_1796617749310_16 R2）**：存在性与终态预检之后、派发之前，工具按需求门账本（`host.requirementGates`）查这条编组任务的门 —— 登记了门且最近一次裁定不是 `passed` ⇒ 拒绝关单（一条命令都不发，相位不变）。`awaiting_answers`（回答待答问题后让需求守门重新裁定）/ `rejected`（按差距返修后重新对照）/ `malformed`（交付里要有可解析的裁定代码块）/ `open`（还没有裁定）四种未通过状态各有一句下一步，写在 `hint` 里；待答问题与差距也写在 `hint` 里。⚠️ 过渡口径：错误码暂借 `illegal_transition`（与本工具对 core 聚合验收门拒绝的报法同一口径）—— 专用码 `requirement_gate_not_passed` 尚未启用（结构化 `details` 自 v1.22 起启用；本处的借码不动，仍是过渡口径），见 §5.5 的 v1.20 行。core 的关单守门端口（`MissionManagerOptions.completionGuard`）是同一道门的兜底：gateway 装配时注入，没注入的宿主靠工具这一层拦。
 
@@ -3901,6 +3903,7 @@ approved / completed / failed / cancelled / artifacts）此前**只走总线**�
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.54 | 2026-12-14 | **编组任务终态历史的保留期与淘汰顺序（§2.6 / §2.22 补齐 · 不新增工具、不改任何工具的入参与返回）**：真机证据（2026-12-14 00:54，实例 `wsp_sandbox`）—— `stratix_mission_complete` 关单成功后按回执里的 `poll` 建议调 `stratix_mission_status`，`mission_1796617749605_97`（创建于 12-07 12:29）与 `mission_1796696777398_10`（创建于 12-08 10:26）均回 `mission_not_found` ⇒ 关单回执的 poll 建议自打脸。根因：名册上限 `MAX_MISSIONS` = 100（每副本，广播体积铁律），腾位子时丢的是**最靠前的终态条**（`@stratix/task-engine` 的 `dropSettledMissions` 从头扫），而名册原本是**创建序** ⇒ 「创建得早、今天才关单」的旧单排在最前，**下一个建单就把它挤掉**。本版交付**淘汰顺序纠正 + 保留期文档化**：①core 侧「进终态即移尾」（`src/core/mission/manager.ts` 的 `commit`）—— 终态段因此按**收尾先后**排队，被挤掉的是**最早收尾**的那条，刚关的单留到最后一格（poll 建议当场成立）；②§2.6 写明保留期语义（在办的一条不丢 / 终态按收尾先后排队 / 早于保留期的历史被挤出后回 `mission_not_found`）与 `stratix_world_snapshot` 的 `missions` 段**同源同集**（可见集合一致）；③`stratix_mission_status` 的 `mission_not_found` 文案与 `hint` 点明「不在名册里（不存在，或已被名册容量淘汰）」与保留期口径，不让调用方猜 | ⚠️ **行为变更**（core 名册内部顺序）：进终态的那条编组任务从名册原位移到名册末尾 ⇒ ①**淘汰顺序**从「创建先后」纠正成「收尾先后」（本版的修复点：刚关的单不再被下一个建单挤掉）；②`stratix_world_snapshot` 的 `missions` 段顺序随之变化（在办在前、终态按收尾先后在后）—— **可见集合与条数不变**，只换顺序；③`stratix_mission_status` 列表模式**不受影响**（它按 `created_at` 倒序自己排）；④工具数量 / 名字 / 次序 / inputSchema / 返回形状**全不变**，不新增错误码、不新增相位 |
 | v1.53 | 2026-12-13 | **未并回交付只读判定（§2.55 新增 · tools/list 五十七件 → 五十八件）**：`stratix_unmerged_deliveries`（§2.55，task 域只读清单，排序位 3.4 紧跟 `stratix_task_wait`）—— 列出已完成但尚未并回基线的任务交付，判据 `git merge-base --is-ancestor <head> <base>`（head / base 取每条交付自己的结果信封 `workspace`，不是全局 master）；**三态不猜**：已并回不列、未并回才列、探针判不了（基线不可达 / git 不可用 / 超时 / 信封没记提交）不列只在 `unknown_count` 如实报数；**上限与分页**：单页 `limit` 1..200（缺省 50）、扫描窗口最多翻 200 条已完成结果、`next_cursor` base64url 游标续读、`completed_after` / `completed_before` 时间窗过滤；needs_you 第七类 `unmerged_delivery`（条目带任务号 / 分支 / 基线 / 完成时间，HUD 展名「未并回交付」与 HTTP 面 /api/needs-you 同步）+ 数据源第五路 `task_results`（判不了的按 unavailable 如实报数，不冒充「没有」）；verb `unmerged_deliveries` 登记（§4.2）；判定纯函数（core `probeDeliveryLineage`）与 Node git 探针（app `createGitDeliveryLineageProbeNode`，超时 5s + 正结论缓存）分离 | ✅ 纯增量：既有五十七件工具的名字、参数、语义与缺省行为**均未变**；新工具 `readOnly=true`、errors ⊆ 既有码（`invalid_arguments` / `internal_error`）；**只读判定**：不自动合并、不自动 push、不改任何引用与相位；宿主缺省不挂 `deliveryLineage` ⇒ 需要血统判定的路径如实报 `not_available` / `internal_error`，不冒充「没有未并回交付」；报告见 `reports/weak-model/task_1797175679268_3.md` |
 | v1.52 | 2026-12-13 | **任务工作区回收口径（§3.5 新增 · 不新增工具、不改任何工具的入参与返回）**：每条任务建独立 worktree、终态后一律保留（`retain=true`）⇒ 2026-12-07 实测专用仓库 `git worktree list` 320 条、其中 243 条是 task-workspaces 下的任务工作区（绝大多数分支早已合并进 master 或整轮回滚），拖慢 git 的 worktree 枚举 / gc / status 并占着分支名。本版交付**终态回收策略 + 存量干跑能力**：①**判据是单一纯函数**（`@stratix/task-engine` 的 `decideWorkspaceReclaim`）—— 任务终态（completed / failed / cancelled，**不**凭登记处的 outcome 猜）且（结果信封已被读走 **或** 超过保留期）且非显式 retain 且无在途租约，四条同时成立才回收；②**分支删不删按「是否已合并进 base」决定**：已合并 ⇒ 连分支一起删，未合并 ⇒ 只删工作区、分支留着；目录形状不合规（不在 `<dataDir>/task-workspaces/<taskId>/worktree*` 之内）⇒ 跳过且不删；③**现场保全**：回收**之前**把结果信封快照 / `workspace.diff` / `session.log` 留在 `task-artifacts/<taskId>/` —— **回收后 `stratix_task_result` / `stratix_task_list` 仍返回完整信封与 workspace.diff（读口不依赖 worktree 存在）**；④**「信封已被读走」有了证据**：单条结果读口（`TaskResultService.get`）读到终态任务即在 `task-artifacts/<taskId>/envelope-read.json` 记一笔（批量列表不记 —— 逐条落标记会把只读路径变成 N 次写盘）；⑤**入口是 app 层服务 + CLI，不开 MCP 工具**（回收是运维动作，不是 agent 的业务动作 —— §3.3）：`planTaskWorkspaceReclaim`（干跑，只列清单）与 `executeTaskWorkspaceReclaim`（真执行）**走同一条判据路径** ⇒ 干跑清单与实际动作不会漂移；CLI = `src/app/services/task-workspace-reclaim-cli.ts`（默认干跑，`--execute` 才真删）；⑥ 登记处新增三个可选字段（`retainExplicit` / `reclaimedAt` / `branchDeleted`）+ 分支接回复用判据加一条「分支没被删才接回」（删了分支的 reclaimed 条目不再走 `worktree add <分支>` 那条必败路径） | ✅ 纯增量：**工具面零变更**（工具数量 / 名字 / 次序 / inputSchema / 返回形状全不变；不新增错误码、不新增相位、不改任何工具的语义）；既有工作区生命周期与 GC 行为逐字未变（保留期配置 `<dataDir>/workspace-gc.json` 共用，删盘形状尺共用）；⚠️ **行为变更**：缺省保留（未显式 `retain=true`）的工作区在**回收执行后**会被删掉并落 `reclaimed` —— 此前它们永远留着；显式 `retain=true` 的工作区永不被回收（新增登记字段 `retainExplicit` 钉住这条）；⚠️ 已合并进 base 的分支在回收执行后会被删掉（此前只删盘、从不删分支）；⚠️ 读口 `TaskResultService.get` 现在会在终态任务上写一个标记文件（`<dataDir>/task-artifacts/<taskId>/envelope-read.json`，只增一个计数）—— 只读路径第一次有了写动作（写失败不抛，照旧返回信封）；⚠️ **本版未把回收接进任何自动周期**：触发时机（周期调度 / 发版验收探针）由父会话决定。报告见 `reports/weak-model/task_1797157995728_13.md` |
 | v1.51 | 2026-12-13 | **门禁失败归因：结构化失败摘要 + 偶发红自动复跑留证**（mission_1796730330096_11 P2 · 不新增工具、不改任何工具的入参与返回）：交付门禁（`createNodeTaskDeliveryReviewer`，落点 `src/app/services/task-delivery-node.ts`）的**每条失败验证记录**补两个可选字段 —— ① `failureSummary`：结构化失败归因，从**完整**命令输出提取（**不受 stdout / stderr 64KB 截断影响** —— 截断只作用于原样 stdout / stderr 字段）：jest 形态给 `failedSuites`（`FAIL` 行）/ `failedTests`（`✕` / `●` 用例行）/ `summaryLines`（`Tests`·`Test Suites` 汇总行），非 jest 命令退化成 `tailLines`（输出末 N 行）+ `stderrTailLines`（stderr 尾部 N 行），仍有归因可读；② `rerun`：偶发红复跑证据 —— 合同命令失败时**同环境自动复跑一次**（最多一次，绝不无限重试），**任务判定取第二次**（复跑绿 ⇒ 任务照常 completed，两次运行证据都留档；复跑仍红 ⇒ failed）。**内置空白检查（`git diff --check`）与写范围判定是确定性口径，不参与复跑**（`git diff --check` 复跑无意义）。审计文件（`<dataDir>/task-artifacts/<taskId>/**/delivery.json`）与结果信封的 `g2` / `postMortem` 段同步带上这两个字段 | ✅ 纯增量：不新增工具 / 不改工具面 / 不新增错误码 / 不改任务相位与状态机语义（failed 仍连带编组任务）；**通过的命令记录逐字未变**（只有失败记录才补字段）；⚠️ 行为变更：失败一次即自动复跑一次 ⇒ 单条失败命令的最坏墙钟时长由 1×timeout 变 2×timeout（复跑同样受既有 timeout 约束）；⚠️ 被复跑绿的任务，其结果信封顶层 `verification.exitCode` 仍按**首跑**取值（首跑红）—— 判定依据以交付审计里的 `rerun` 为准（信封投影归 `src/app/services/task-result-node.ts` 所有，不在本单写范围）。报告见 `reports/weak-model/task_1797152024697_5.md` |
