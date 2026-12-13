@@ -214,7 +214,12 @@ import {
   type MissionLineageProbeResult,
 } from '../../core/mission';
 import { filterInstanceScope } from '../../core/project/entity-scope';
-import type { SessionManager, SessionTitleService } from '../../core/session';
+import {
+  // 限流留证 step 的标签（core/session 是唯一出处：标签与「这类留证要留多长」是同一份约定）。
+  SESSION_RATE_LIMIT_EVIDENCE_STEP_LABEL,
+  type SessionManager,
+  type SessionTitleService,
+} from '../../core/session';
 import {
   adjudicatePullTaskHolder,
   adjudicateWorkerRoundEnd,
@@ -2946,6 +2951,22 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
+   * 熔断闸的**会话留痕钩子**（@since task_1797157995870_15）——
+   *   闸在**准入裁决落地的那一刻**通知调用方：这条任务到底拉起进程了没有。
+   *
+   * why 需要（真机 2026-12-07 12:28 事故）：熔断快速失败的任务 session.log 仍记着
+   *   「执行开始 agent=kimi」—— 进程**根本没拉起**，日志却写着开了工 ⇒ 事后读会话会误判
+   *   「这单跑过、跑崩在上游」。钩子把「准入通过 / 快速失败」两种事实如实送回执行侧，
+   *   由执行侧决定记哪一条埋点（**留痕的唯一出口仍是 recorder**）。
+   */
+  interface BreakerSpawnHooks {
+    /** 准入通过 —— 真的要拉起进程了（这时才记「执行开始」）。 */
+    readonly onAdmitted?: () => void;
+    /** 熔断快速失败 —— 进程**没有**拉起（这时记「未拉起进程（熔断快速失败）」）。 */
+    readonly onFastFail?: (admission: RateLimitAdmission) => void;
+  }
+
+  /**
    * 熔断包装：把真实 transport 包一层**按通道共享**的限流闸（@since task_246）。
    *
    * why 包在 transportFor（唯一取 transport 的地方）：闸必须对**所有**派发路径生效
@@ -2962,12 +2983,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   const wrapWithRateLimitBreaker = (
     kind: AgentKind,
     real: TaskTransportPort,
-    taskId: string
+    taskId: string,
+    hooks?: BreakerSpawnHooks
   ): TaskTransportPort => ({
     async *spawn(prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> {
       const admission = breaker.admit(kind);
       if (!admission.allowed) {
         // 冷却期内 / half-open 名额已被占：**不碰真实 transport**（绝不创建 CLI 进程）。
+        // 会话留痕（@since task_1797157995870_15）：这条任务**没开工** ⇒ 如实告诉调用方。
+        hooks?.onFastFail?.(admission);
         logger(`[task-service] ${kind} 限流熔断，快速失败：${admission.message ?? ''}`);
         // 观测日志（@since task_264）：结构化的一行 —— 谁被拒了 / 什么分类 / 还剩多久。
         logRateLimit(
@@ -2982,6 +3006,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         };
         return;
       }
+      // 准入通过 ⇒ 进程**真的要拉起**了（会话留痕的「执行开始」只在这一刻记）。
+      hooks?.onAdmitted?.();
       let settled = false;
       const settleOnce = (
         outcome: RateLimitOutcome,
@@ -3035,14 +3061,20 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * 取 transport（唯一取 transport 的地方）—— 闸在这里套上。
    *
    * @param taskId 本轮任务号（@since task_264）：熔断日志要指名是哪条任务。
+   * @param hooks 会话留痕钩子（@since task_1797157995870_15）：闸的准入裁决落地时通知调用方
+   *   「这单到底拉起进程了没有」—— 缺省 = 不留痕（其它派发路径的既有行为逐字不变）。
    */
-  const transportFor = (kind: AgentKind, taskId: string): TaskTransportPort => {
+  const transportFor = (
+    kind: AgentKind,
+    taskId: string,
+    hooks?: BreakerSpawnHooks
+  ): TaskTransportPort => {
     let real = transports.get(kind);
     if (!real) {
       real = deps.createTransport(kind);
       transports.set(kind, real);
     }
-    return wrapWithRateLimitBreaker(kind, real, taskId);
+    return wrapWithRateLimitBreaker(kind, real, taskId, hooks);
   };
 
   /**
@@ -4445,7 +4477,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     deliveryReview?: TaskWorkspaceDeliveryReview,
   ): Promise<void> => {
     // 限流留证（@since task_268）：结构化快照进会话（JSON 一行，可被机器读）。
-    if (rateLimit) recorder.step(task.id, '上游限流', JSON.stringify(rateLimit));
+    // @since task_1797157995870_15：标签取 core/session 的常量 —— core 据此给这一类
+    //   **更长的有界上限**（MAX_SESSION_EVIDENCE_DETAIL_LEN）：此前 200 的口径会把 JSON
+    //   拦腰截断（真机事故：detail 恰好 200 字符，evidence 整段丢失）。
+    if (rateLimit) recorder.step(task.id, SESSION_RATE_LIMIT_EVIDENCE_STEP_LABEL, JSON.stringify(rateLimit));
     let output = reason;
     if (workspaceLease) {
       const settled = await settleTaskWorkspace(task, workspaceLease, 'failed', reason);
@@ -5261,20 +5296,35 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     };
 
     try {
-      const transport = transportFor(kind, task.id);
-      // 会话埋点（@since v3.46，task_105）：关键节点一 —— 执行启动（transport 已就位）。
-      recorder.step(task.id, '执行开始', `agent=${kind}`);
-      // 角色级模型绑定（@since task_254_02）：承接角色绑了模型、但这家 CLI **不支持指定模型**
-      //   ⇒ 任务**照常执行**（不因此失败、不改入参），但把「绑定没生效」这件事**说出来**
-      //   （一条 step 埋点，与「执行开始」同一种事件）。
-      //   只在**首次执行**这一处发 ⇒ 每条任务自然最多一条（续段执行那一处不发）。
-      if (character.model && !MODEL_FLAG_KINDS.includes(kind)) {
-        recorder.step(
-          task.id,
-          '模型绑定未生效',
-          `已绑定模型 ${character.model}，但 ${kind} 的 CLI 不支持指定模型，按默认模型执行`
-        );
-      }
+      const transport = transportFor(kind, task.id, {
+        // 会话埋点（@since v3.46，task_105）：关键节点一 —— 执行启动。
+        // @since task_1797157995870_15：**记在准入通过之后**（闸的裁决落地那一刻）——
+        //   熔断快速失败的任务**根本没拉起进程**，那时记「执行开始」是假话
+        //   （真机 2026-12-07 12:28：session.log 记着「执行开始 agent=kimi」，进程压根没起）。
+        //   真实拉起的任务**顺序不变**：「执行开始」仍是第一条 step。
+        onAdmitted: () => {
+          recorder.step(task.id, '执行开始', `agent=${kind}`);
+          // 角色级模型绑定（@since task_254_02）：承接角色绑了模型、但这家 CLI **不支持指定模型**
+          //   ⇒ 任务**照常执行**（不因此失败、不改入参），但把「绑定没生效」这件事**说出来**
+          //   （一条 step 埋点，与「执行开始」同一种事件）。
+          //   只在**首次执行**这一处发 ⇒ 每条任务自然最多一条（续段执行那一处不发）。
+          if (character.model && !MODEL_FLAG_KINDS.includes(kind)) {
+            recorder.step(
+              task.id,
+              '模型绑定未生效',
+              `已绑定模型 ${character.model}，但 ${kind} 的 CLI 不支持指定模型，按默认模型执行`
+            );
+          }
+        },
+        // 熔断快速失败：进程**没有**拉起 ⇒ 会话里如实记这一条，不记「执行开始」。
+        onFastFail: (admission) => {
+          recorder.step(
+            task.id,
+            '未拉起进程（熔断快速失败）',
+            `agent=${kind}；${admission.message ?? '上游限流，通道已熔断'}`
+          );
+        },
+      });
       // 常规首发仍是新会话；仅开机对账写入 restartResume 标记的任务按落库 session 续接。
       // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 取活跃实例的项目根；M0 下为 undefined。
       for await (const event of transport.spawn(prompt, {

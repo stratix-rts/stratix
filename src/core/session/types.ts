@@ -65,6 +65,42 @@ export const MAX_SESSION_TASK_SUMMARY_LEN = 200;
 export const MAX_SESSION_STEP_LABEL_LEN = 64;
 
 /**
+ * **限流留证 step**（label = `SESSION_RATE_LIMIT_EVIDENCE_STEP_LABEL`）的 detail 上限（码点）。
+ *
+ * why 单独一份（@since task_1797157995870_15）：留证 detail 是**机器要读的结构化 JSON**
+ *   （kind / retryAfterMs / message / evidence），200 的口径（MAX_SESSION_TASK_SUMMARY_LEN）
+ *   会把 JSON 拦腰截断 —— 真机 2026-12-07 12:27 的事故就是这条：留证 detail 恰好 200 字符，
+ *   JSON 在 message 中途断掉，evidence 整段丢失（事后分不出普通限流 vs 配额耗尽）。
+ * why 仍然有界：2000 足够装下 {kind, retryAfterMs, message, evidence≤500}，且不许无界增长。
+ * why **只放行本类**：其它 step 的 detail 口径一字不改（MAX_SESSION_TASK_SUMMARY_LEN）。
+ */
+export const MAX_SESSION_EVIDENCE_DETAIL_LEN = 2_000;
+
+/**
+ * **留证类失败原因**（reason 里带 `SESSION_RATE_LIMIT_EVIDENCE_REASON_MARKER` 行）的上限（码点）。
+ *
+ * why 单独一份（@since task_1797157995870_15）：失败原因是会话的结论段，
+ *   限流失败时它必须带得下「上游原文：」那一行（上游原文摘录 ≤ 500 字符）——
+ *   200 的口径会把这一行拦腰截断（真机事故：session.log 的 failed 事件只剩半句上游原文）。
+ * why **只放行本类**：不带留证行的失败原因仍走 MAX_SESSION_TASK_SUMMARY_LEN（口径不变）。
+ */
+export const MAX_SESSION_FAILED_REASON_LEN = 2_000;
+
+/**
+ * 限流留证 step 的**标签**（@since task_1797157995870_15）——
+ *   app 层埋点用它记那条结构化留证，core 层据此放行更长的 detail（见 MAX_SESSION_EVIDENCE_DETAIL_LEN）。
+ * why 放 core：标签与「这类留证要留多长」是同一份约定，两处各写一遍必然漂移。
+ */
+export const SESSION_RATE_LIMIT_EVIDENCE_STEP_LABEL = '上游限流';
+
+/**
+ * 留证类失败原因里的**上游原文行前缀**（@since task_1797157995870_15）——
+ *   app 层在失败原因后追加「上游原文：<上游摘录>」，core 层据此放行更长的 reason
+ *   （见 MAX_SESSION_FAILED_REASON_LEN）。
+ */
+export const SESSION_RATE_LIMIT_EVIDENCE_REASON_MARKER = '上游原文：';
+
+/**
  * @会话引用事件里**被引用会话 id**的长度上限（码点）（@since v3.49，task_107）。
  * why 128：core 的会话 id 形如 `session_peer_chat_1762156800000_3`（约 33 字）——
  *   它是**标识**不是正文，给它正文级的上限（4000）是浪费，给它 64 又太紧（外部 id 可能更长）。
