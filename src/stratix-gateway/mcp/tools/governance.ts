@@ -10,9 +10,12 @@ import type {
 import type { TaskResultEnvelope } from '../../../app/services/task-result';
 import {
   buildMissionQueue,
+  buildWipOccupancy,
   isTerminalPhase,
   missionPriorityOf,
   type MissionQueue,
+  type WipOccupancy,
+  type WipOccupant,
 } from '../../../core/mission';
 import {
   buildNeedsYouSummary,
@@ -36,6 +39,8 @@ import { optionalInteger, optionalString } from '../args';
 import { toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
 
+// 角色名回查（在制占用明细里的「承接角色」要给人话名字）—— 与 mission.ts 同款取法。
+import { characterName } from './common';
 // 需求门依赖的判定信息（task_1797091811197_5）：就绪队列要认门 —— 门没过的那条**不算 ready**
 //   （门真相在需求门账本里；mission.ts 从账本读出门依赖的 id / kind）。
 import { gateDependencyOptions } from './mission';
@@ -102,7 +107,89 @@ function awaitingReviewMissions(
   );
 }
 
-function readyData(queue: MissionQueue, awaitingReview: readonly MissionView[]) {
+/**
+ * 在制占用的**明细投影**（core 的纯投影 → 回执形状；@since task_1797121255183_7）。
+ *
+ * why 要把「谁占着名额」摊开（真机事故 2026-12-12 00:35–00:50 的核心症状）：
+ *   只报一个 `in_progress: 2 / capacity_available: 0`，调用方**看不到**那两条是谁、
+ *   也**撤不掉**它们（任务侧的 id 查无、编组侧没清单）—— 数字是死的，占用是不可控的。
+ *   ⇒ 这段把「被计数的那个集合」原样摊开：id、相位、占用理由、挂载任务、以及**能怎么收**。
+ *   形状由 core/mission 的 buildWipOccupancy 决定（口径只有一份，见该文件头）。
+ */
+function occupantProjection(state: WorldState, occupant: WipOccupant) {
+  return {
+    id: occupant.id,
+    title: occupant.title,
+    phase: occupant.phase,
+    priority: occupant.priority,
+    created_at: occupant.created_at,
+    // 编组单位（谁被这条编组占用）。
+    units: [...occupant.units],
+    // 承接角色（挂载任务的角色）—— 名字取自在档角色名册，查不到就是 null（如实，不编造）。
+    roles: occupant.roles.map((id) => ({ id, name: characterName(state, id) })),
+    // 占用理由（机器码 + 一句话人话）。
+    reason: occupant.reason,
+    reason_text: occupant.reason_text,
+    // 名下挂载任务（终态的也在 —— 「活儿干完了但编组没收尾」要看得见）。
+    tasks: occupant.tasks.map((task) => ({
+      id: task.id,
+      status: task.status,
+      character_id: task.character_id,
+      active: task.active,
+    })),
+    // 没收尾的挂载任务（任务通道要收的就是这几条）。
+    active_task_ids: [...occupant.active_task_ids],
+    // 收尾通道：每条占用者都能被收掉（任务通道 → 编组通道）。
+    settle: {
+      task_cancel: [...occupant.settle.task_cancel],
+      mission_cancel: occupant.settle.mission_cancel,
+      mission_halt: occupant.settle.mission_halt,
+      note: occupant.settle.note,
+    },
+  };
+}
+
+/**
+ * 在制占用明细段（`wip_occupants`）—— 明细 + **口径声明**（不静默）。
+ *
+ * ★ 口径声明为什么必须在这里（红线：与 eea1814f 的 read_scope 不打架）：
+ *   占用明细的**任务侧**取自世界态（WorldState.tasks），而 `stratix_task_list` 走的是**账本**
+ *   （character_tasks 表）—— 两本不是一个口径。差异如实写进回执：
+ *   账本里还排队、还没进世界态的派单**不出现在**这里（它们用 `stratix_task_list` 读、
+ *   `stratix_task_cancel` 撤）。不说清的话，调用方会把「明细里没有」读成「没有这活儿」。
+ */
+function wipOccupantsSection(state: WorldState, occupancy: WipOccupancy) {
+  return {
+    count: occupancy.count,
+    items: occupancy.occupants.map((occupant) => occupantProjection(state, occupant)),
+    read_scope: {
+      instance: occupancy.instance_id,
+      missions_source: 'world_state.missions',
+      tasks_source: 'world_state.tasks',
+      note:
+        '占用明细取自世界态；账本里还没进世界态的排队单不在这段里（用 stratix_task_list 读、用 stratix_task_cancel 撤）。',
+    },
+  };
+}
+
+/**
+ * 在制计数口径的一句话说明（回执里带，便于调用方把数字解释给别人听）。
+ *
+ * why 要写进回执：计数本身在 `@stratix/task-engine` 的 `buildMissionQueue` 里
+ * （`inProgress` = 本副本 confirmed / running 的编组任务条数），工具层只**复述**它，
+ * 不重算 —— 但口径得能被看到，否则「在制 2」是个没有解释的裸数字。
+ */
+const IN_PROGRESS_BASIS_NOTE =
+  '在制名额数的是**编组任务（mission）**：本副本里 confirmed / running 的编组任务各占一个名额；' +
+  'draft / pending（还没确认开工）、awaiting_review（活儿干完等复核）、done / cancelled（终态）都不占。' +
+  '角色任务排队不单独占名额 —— 名额是它挂着的编组任务占的（明细见 wip_occupants 段）。';
+
+function readyData(
+  queue: MissionQueue,
+  awaitingReview: readonly MissionView[],
+  occupancy: WipOccupancy,
+  state: WorldState,
+) {
   const items = confirmableReady(queue);
   return {
     instance_id: queue.instanceId,
@@ -116,6 +203,17 @@ function readyData(queue: MissionQueue, awaitingReview: readonly MissionView[]) 
       count: awaitingReview.length,
       items: awaitingReview.map(missionItem),
     },
+    // 在制口径说明（@since task_1797121255183_7）：数字能被人一句话解释。
+    in_progress_basis: {
+      entity: 'mission',
+      counted_phases: [...occupancy.counted_phases],
+      source: 'world_state.missions',
+      instance: queue.instanceId,
+      note: IN_PROGRESS_BASIS_NOTE,
+    },
+    // 占用明细（@since task_1797121255183_7）：count === in_progress（用例钉死）——
+    //   每个占用者都能被收掉（任务通道 → 编组通道，见每条的 settle 段）。
+    wip_occupants: wipOccupantsSection(state, occupancy),
   };
 }
 
@@ -132,6 +230,14 @@ export const missionReadyTool: ToolSpec = {
     '待复核段（awaiting_review）：活儿干完、等着父会话复核（合并 / 发版验证）的编组任务单列 —— 它们不占在制名额（in_progress 只数 confirmed / running），也不在就绪队列里；复核过了用 stratix_mission_complete 显式关单。',
     '已拆解的父任务（带 decomposition 记录）不在队列里 —— 它的活已分给子任务，自己只做聚合验收；要确认开工的是它的 pending 子任务（用 stratix_mission_status 读 children）。',
     'wip_limit 缺省 2，可为 0..100；在制达到上限时 items 为空，并如实返回 in_progress 与 wip_limit，不改任何任务状态。',
+    '在制口径（in_progress_basis）：名额数的是**编组任务**——本副本里 confirmed / running 的编组任务各占一个；' +
+      'draft / pending、awaiting_review（待复核）、done / cancelled 都不占；角色任务排队不单独占名额。',
+    '在制占用明细（wip_occupants）：count 与 in_progress 一致（用例钉死）。每条给出 id、相位、' +
+      '占用理由（在跑 / 待批准 / 排队僵尸 / 确认未派出 / 挂载全收尾但没收尾）与**能怎么收**（settle 段）：' +
+      '先逐条 stratix_task_cancel 收掉没收尾的挂载任务，结清后用 stratix_mission_cancel 撤掉编组任务' +
+      '（confirmed 相位撤不掉时用 stratix_mission_halt 叫停）—— 列出来的每条都能被收掉。',
+    '占用明细的口径声明（wip_occupants.read_scope）：明细取自世界态；账本里还没进世界态的排队单' +
+      '不在这段里（用 stratix_task_list 读、用 stratix_task_cancel 撤）。',
     '错误：invalid_arguments / internal_error。',
   ].join('\n'),
   inputSchema: {
@@ -157,7 +263,14 @@ export const missionReadyTool: ToolSpec = {
       gateDependencyOptions(host, state.missions ?? [])
     );
     const awaitingReview = awaitingReviewMissions(state.missions, instanceId);
-    return toToolResult({ ok: true, data: readyData(queue, awaitingReview) });
+    // 在制占用明细（@since task_1797121255183_7）：与队列**同一份**世界态、同一套副本口径 ——
+    //   明细条数 === in_progress（用例钉死），不另数一遍。
+    const occupancy = buildWipOccupancy({
+      missions: state.missions ?? [],
+      tasks: state.tasks ?? [],
+      instanceId,
+    });
+    return toToolResult({ ok: true, data: readyData(queue, awaitingReview, occupancy, state) });
   },
 };
 
@@ -593,6 +706,9 @@ export const copilotStatusTool: ToolSpec = {
     '何时用：副驾汇报项目进展或定位依赖阻断；何时不用：取完整结果信封用 stratix_task_result。',
     '边界：只读、按 instance_id 隔离，wip_limit 缺省 2；blocked 项带未满足依赖的 id、标题与相位。',
     'ready 段与 stratix_mission_ready 同口径：已拆解的父任务（带 decomposition 记录）不列，它的活已分给子任务。',
+    '在制占用明细（wip_occupants 段）：与 stratix_mission_ready 同口径同一份投影（count === in_progress）—— ' +
+      '每条给出占用者 id、相位、占用理由（在跑 / 待批准 / 排队僵尸 / 确认未派出 / 挂载全收尾但没收尾）' +
+      '与收尾通道（先 stratix_task_cancel 收挂载任务，再 stratix_mission_cancel 撤编组任务）。',
     '缺口账本：gap_ledger 段给出本实例被拒最多的工具 / 错误码（Top 10）与最近样例；读不到时如实报 unavailable，不表示没有缺口。',
     '需求门：requirement_gates 段按实例过滤，只列本实例里还没通过的需求门（哪道门在等回答、哪道门打回了什么，带任务的标题与相位）；已收尾（done / cancelled）或已从战场移除的任务上的门计入 omitted_terminal，别的副本的门计入 omitted_other_instance；本进程没有账本时如实报 not_available，不表示没有门。',
     '需要你（needs_you 段，只读投影）：在等人的事项清单 —— 任务待批准 / 编组待确认 / 需求门没过 / 自循环等副驾或等人 / 拉取式任务的阻塞提问；按已等待时长降序、不知道等了多久的排最后；窗口最多 20 条，其中编组待确认最多 8 条、地图段最多 4 条（积压的编组不把批准 / 提问挤出窗口），counts 按全量；每条带 blockedKind 与 action（处理它的工具名与参数）。',
@@ -640,12 +756,21 @@ export const copilotStatusTool: ToolSpec = {
     const missionsById = new Map((state.missions ?? []).map((mission) => [mission.id, mission]));
     const scopedGates = scopedRequirementGates(host, missionsById, instanceId);
     const risks = timeoutRisks(filterInstanceScope(state.tasks ?? [], instanceId), now);
+    // 在制占用明细（@since task_1797121255183_7）：与 stratix_mission_ready **同一份**投影
+    //   （core/mission 的 buildWipOccupancy）—— 两处不各写一套，副驾看板与就绪队列口径一致。
+    const occupancy = buildWipOccupancy({
+      missions: state.missions ?? [],
+      tasks: state.tasks ?? [],
+      instanceId,
+    });
     return toToolResult({
       ok: true,
       data: {
         instance_id: instanceId,
         ready: { count: confirmableReady(queue).length, items: confirmableReady(queue).map(missionItem) },
         running: { count: running.length, items: running.map(missionItem) },
+        // 在制占用明细（@since task_1797121255183_7）：count === in_progress；每条带占用理由与收尾通道。
+        wip_occupants: wipOccupantsSection(state, occupancy),
         // 待复核档（@since task_1797009318241_10）：done 只认显式关单，所以「活儿干完但还没拍板」
         // 这一档必须如实单列 —— 少了它，看板上就会把「没关单」读成「还没干完」。
         awaiting_review: { count: awaitingReview.length, items: awaitingReview.map(missionItem) },
@@ -663,6 +788,14 @@ export const copilotStatusTool: ToolSpec = {
         done: { count: done.length, items: done.map(missionItem) },
         in_progress: queue.inProgress,
         wip_limit: queue.limit,
+        // 在制口径说明（@since task_1797121255183_7）：与 stratix_mission_ready 同一份说明。
+        in_progress_basis: {
+          entity: 'mission',
+          counted_phases: [...occupancy.counted_phases],
+          source: 'world_state.missions',
+          instance: instanceId,
+          note: IN_PROGRESS_BASIS_NOTE,
+        },
         driver: driver ? {
           instance_id: driver.instanceId,
           driver: driver.driver,
