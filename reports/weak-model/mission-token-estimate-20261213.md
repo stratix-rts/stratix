@@ -239,3 +239,66 @@ Time:        169.218 s
 ### 相对 R2 头的 diff 状态
 
 相对 `1e95044d` 只有两处改动：补回上述漏提交的 22 行状态机测试，以及追加本「R3 收口记录」。`packages/task-engine/src/**`、`src/core/mission/**`、`src/app/services/worker-record.ts`、`src/stratix-gateway/mcp/context.ts` 与 `src/stratix-gateway/mcp/tools/mission.ts` 相对 R2 头的 diff 均为空；未修改禁止文件，未 push、开 PR、merge、调用 MCP 或写其他 worktree。
+
+### R4 复核确认
+
+执行角色：绘岚。任务工作区：`task_1797143435923_14`。R2 的实现与验证本已全绿，仅因派单合同漏列 SPEC 明确允许的 `packages/task-engine/tests` 而被误判越界；R4 在补列后的纯前缀合同下复核收口。
+
+开工现场原始输出：
+
+```text
+$ pwd
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797143435923_14/worktree
+$ git rev-parse --abbrev-ref HEAD
+stratix/task_1797143435923_14
+```
+
+开工时 `git status --short` 无输出，HEAD 为 `db60197b24c5f4349a4d921b1f58fd46213b4b6c`，R2 头 `1e95044d` 是其直接父提交。
+
+完整性核对：逐文件 diff `origin/master...HEAD` 后确认，拆单回执 token 预估在 `src/stratix-gateway/mcp/tools/mission.ts:838`，确认闸在 `src/core/mission/manager.ts:419` 与 `src/stratix-gateway/mcp/tools/mission.ts:1302`，自动重派上限在 `src/core/mission/manager.ts:585`；测试覆盖见 `src/stratix-gateway/mcp/tools/__tests__/mission-token-estimate.test.ts:87`、`src/stratix-gateway/mcp/tools/__tests__/mission-token-estimate.test.ts:207`、`packages/task-engine/tests/mission-machine.test.ts:92` 与 `src/app/services/__tests__/worker-record-token-estimate.test.ts:8`。三项功能与报告均在，无残缺，未改生产代码或测试代码。
+
+三道验证（R4 在 worktree 内亲跑，验收命令未使用重定向）：
+
+#### `npm run typecheck`
+
+```text
+> stratix@0.1.0 typecheck
+> npm run build:task-engine && tsc --noEmit
+
+
+> stratix@0.1.0 build:task-engine
+> npm --prefix packages/task-engine run build
+
+
+> @stratix/task-engine@0.1.0 build
+> tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
+
+[task-engine dist] 清单已写入 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797143435923_14/worktree/packages/task-engine/dist/build-manifest.json fingerprint=1bbabc57ae41d4c30ba2dcad294963d8bc80c123f4cf3f240fff8d7ef5f9d7c8 files=9
+```
+
+退出码 0。
+
+#### `npx jest --silent`（全量）
+
+原始输出中的相关 PASS 与末尾汇总如下：
+
+```text
+PASS packages/task-engine/tests/mission-machine.test.ts
+PASS src/stratix-gateway/mcp/tools/__tests__/mission-token-estimate.test.ts
+PASS src/app/services/__tests__/worker-record-token-estimate.test.ts
+
+Test Suites: 1 skipped, 710 passed, 710 of 711 total
+Tests:       19 skipped, 11629 passed, 11648 total
+Snapshots:   1 passed, 1 total
+Time:        183.861 s
+```
+
+退出码 0；未以定向测试代替全量。
+
+#### `git diff --check`
+
+```text
+命令执行成功，无输出，退出码 0。
+```
+
+相对 R2 头的 diff 状态：继承的 R3 快照仅补回 `packages/task-engine/tests/mission-machine.test.ts:92` 的 22 行状态机测试并追加报告；本次 R4 仅在本报告追加复核记录，生产代码与测试代码相对 R2 头均无新增改动。未修改禁止文件，未 push、开 PR、merge、调用 MCP 或写其他 worktree。
