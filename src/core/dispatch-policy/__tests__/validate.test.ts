@@ -10,6 +10,7 @@
  */
 
 import {
+  DISPATCH_POLICY_MAX_INSTANCES,
   DISPATCH_POLICY_MAX_ISSUES,
   DISPATCH_POLICY_MAX_POOLS,
   DISPATCH_POLICY_POOL_NAME_MAX_LENGTH,
@@ -649,5 +650,109 @@ describe('调度策略 · 校验', () => {
       policy.fanout = { maxDepth: 3, maxFanoutPerLevel: 8, byPool: { local: { maxDepth: 2 } } };
     }));
     expect(half).toContain('fanout.byPool.local.maxFanoutPerLevel 缺失');
+  });
+
+  it('missionWip 段（task_1797184030939_47，可选）：没写不出键（旧档照旧合法），写了整段验、值原样保留、键序固定且冻结', () => {
+    // 没写：规范化输出没有 missionWip 键 —— 旧的 dispatch-policy.json（无这一段）逐字合法。
+    const legacy = validatePolicy(samplePolicy());
+    expect(legacy.ok).toBe(true);
+    if (!legacy.ok) return;
+    expect(Object.keys(legacy.policy)).not.toContain('missionWip');
+
+    // 写了（全局上限 + 逐实例覆盖）：值原样保留，段内键序固定，顶层 missionWip 排在最后。
+    const withWip = patched((policy) => {
+      policy.missionWip = { byInstance: { wsp_sandbox: 6 }, limit: 4 };
+    });
+    const valid = validatePolicy(withWip);
+    expect(valid.ok).toBe(true);
+    if (!valid.ok) return;
+    const wipSection = valid.policy.missionWip;
+    expect(wipSection).toEqual({ limit: 4, byInstance: { wsp_sandbox: 6 } });
+    if (!wipSection) return;
+    expect(Object.keys(wipSection)).toEqual(['limit', 'byInstance']);
+    expect(Object.keys(valid.policy)[Object.keys(valid.policy).length - 1]).toBe('missionWip');
+    expect(Object.isFrozen(wipSection)).toBe(true);
+    expect(Object.isFrozen(wipSection.byInstance)).toBe(true);
+
+    // 显式 undefined 与没写一样：可选段不落键。
+    const absent = validatePolicy(patched((policy) => { policy.missionWip = undefined; }));
+    expect(absent.ok).toBe(true);
+    if (!absent.ok) return;
+    expect('missionWip' in absent.policy).toBe(false);
+  });
+
+  it('missionWip 段：写了就必须写全 limit（缺字段不补缺省 —— 不做半截覆盖）', () => {
+    const { errors, text } = expectInvalid(patched((policy) => {
+      policy.missionWip = { byInstance: { wsp_sandbox: 6 } };
+    }));
+    expect(errors[0].path).toBe('missionWip.limit');
+    expect(text).toContain('missionWip.limit 缺失');
+  });
+
+  it('missionWip 段：上限必须是 1..100 的整数；0 / 负数 / 超大 / 小数都拒绝，文案含字段名', () => {
+    const { text: zero } = expectInvalid(patched((policy) => { policy.missionWip = { limit: 0 }; }));
+    expect(zero).toBe('missionWip.limit 必须是正数（收到 0）');
+
+    const { text: negative } = expectInvalid(patched((policy) => { policy.missionWip = { limit: -1 }; }));
+    expect(negative).toBe('missionWip.limit 必须是正数（收到 -1）');
+
+    const { text: oversized } = expectInvalid(patched((policy) => { policy.missionWip = { limit: 101 }; }));
+    expect(oversized).toBe('missionWip.limit 不能超过 100（收到 101）');
+
+    const { text: fractional } = expectInvalid(patched((policy) => { policy.missionWip = { limit: 2.5 }; }));
+    expect(fractional).toBe('missionWip.limit 必须是正整数（收到 2.5）');
+
+    const { text: notNumber } = expectInvalid(patched((policy) => { policy.missionWip = { limit: 'four' }; }));
+    expect(notNumber).toBe('missionWip.limit 必须是数字（收到 字符串）');
+
+    // 段的形状不对：该是对象的给了数组。
+    const { text: notObject } = expectInvalid(patched((policy) => { policy.missionWip = [4]; }));
+    expect(notObject).toContain('missionWip 必须是对象（收到 数组）');
+  });
+
+  it('missionWip 段：未知字段整段拒绝，文案含字段名', () => {
+    const { errors, text } = expectInvalid(patched((policy) => {
+      policy.missionWip = { limit: 4, byKind: {} };
+    }));
+    expect(errors[0].path).toBe('missionWip.byKind');
+    expect(text).toContain('missionWip.byKind 不是已知字段（这一层只认：limit / byInstance）');
+  });
+
+  it('missionWip.byInstance：键是项目实例 id、值是 1..100 的整数；条数有上限', () => {
+    // 合法：逐实例覆盖，键按码点序。
+    const valid = validatePolicy(patched((policy) => {
+      policy.missionWip = { limit: 2, byInstance: { wsp_sandbox: 6, wsp_other: 3 } };
+    }));
+    expect(valid.ok).toBe(true);
+    if (!valid.ok) return;
+    expect(Object.keys(valid.policy.missionWip?.byInstance ?? {})).toEqual(['wsp_other', 'wsp_sandbox']);
+
+    // 逐实例的值同样要 1..100。
+    const { text: zero } = expectInvalid(patched((policy) => {
+      policy.missionWip = { limit: 2, byInstance: { wsp_sandbox: 0 } };
+    }));
+    expect(zero).toBe('missionWip.byInstance.wsp_sandbox 必须是正数（收到 0）');
+
+    const { text: oversized } = expectInvalid(patched((policy) => {
+      policy.missionWip = { limit: 2, byInstance: { wsp_sandbox: 101 } };
+    }));
+    expect(oversized).toBe('missionWip.byInstance.wsp_sandbox 不能超过 100（收到 101）');
+
+    // 键的形状：实例 id 只认字母 / 数字 / _ / -（1–64 位）。
+    const { errors, text } = expectInvalid(patched((policy) => {
+      policy.missionWip = { limit: 2, byInstance: { 'bad key': 4 } };
+    }));
+    expect(errors[0].path).toBe('missionWip.byInstance.bad key');
+    expect(text).toContain('missionWip.byInstance.bad key「bad key」不是合法的名字');
+
+    // 条数有上限（why：一段塞进成千上万个实例键，落盘与 diff 都要照单全收）。
+    const many = validatePolicy(patched((policy) => {
+      const byInstance: Record<string, number> = {};
+      for (let index = 0; index <= DISPATCH_POLICY_MAX_INSTANCES; index += 1) {
+        byInstance[`wsp_${index}`] = 4;
+      }
+      policy.missionWip = { limit: 2, byInstance };
+    }));
+    expect(many.ok).toBe(false);
   });
 });

@@ -102,6 +102,29 @@ export type DispatchPolicyTierFloor = Readonly<
   Record<DispatchPolicyDifficulty, readonly DispatchPolicyTier[]>
 >;
 
+/**
+ * 在制（mission WIP）上限段（task_1797184030939_47，**可选段**）：同一时刻一个项目实例里
+ * 允许多少条编组任务在制（confirmed / running 各占一个名额；pending / awaiting_review 不占）。
+ *
+ * why 落在调度策略里而不是代码里：调度泵决定「还有没有位置派活」只认在制上限这一份 ——
+ *   上限写死在代码里，副驾改不动，泵只能看着就绪队列里的活排队干等（活等在队列里，
+ *   不会自己变少）。落在策略里，改策略不用改代码、不用重启。
+ * why 逐实例：策略其余部分是「整个部署共用一份」，而在制名额是**每个项目实例各算各的**
+ *   （A 实例在制满了，不该把 B 实例也堵住）—— 于是这一段是策略里唯一按实例分列的地方。
+ */
+export interface DispatchPolicyMissionWip {
+  /**
+   * 全实例缺省的在制上限（正整数 1..MAX_MISSION_WIP_LIMIT）。
+   * 逐实例覆盖没提到的实例走它。
+   */
+  readonly limit: number;
+  /**
+   * 逐实例覆盖：项目实例 id → 该实例的在制上限（正整数 1..MAX_MISSION_WIP_LIMIT）。
+   * 键是项目实例 id（如 wsp_sandbox / wsp_1a2b3c4d）。
+   */
+  readonly byInstance?: Readonly<Record<string, number>>;
+}
+
 /** 调度策略全文（一份配置，整个部署共用；不按项目实例隔离）。 */
 export interface DispatchPolicy {
   /** 格式版本，现只有 1。 */
@@ -135,4 +158,12 @@ export interface DispatchPolicy {
    * （缺字段不补缺省的纪律只对「写了的段」生效 —— 不写的段走代码里的缺省上限）。
    */
   readonly fanout?: FanoutPolicyFanout;
+  /**
+   * 在制上限段（task_1797184030939_47，**可选段**）：全局 limit + 逐实例覆盖 byInstance。
+   * 不写 = 用缺省上限（DEFAULT_MISSION_WIP_LIMIT = 2，现行为不变）——
+   *   调度泵与 stratix_mission_ready 读的都是这一份，改它不用改代码、不用重启。
+   * why 可选而其余段必填：同 fanout —— 写这一段之前落盘的策略文件必须仍然合法
+   *   （缺字段不补缺省的纪律只对「写了的段」生效：不写的段走代码里的缺省上限）。
+   */
+  readonly missionWip?: DispatchPolicyMissionWip;
 }

@@ -12,6 +12,7 @@
 import {
   DISPATCH_POLICY_BUDGET_FIELDS,
   DISPATCH_POLICY_FANOUT_FIELDS,
+  DISPATCH_POLICY_MISSION_WIP_FIELDS,
   DISPATCH_POLICY_POOL_FIELDS,
   DISPATCH_POLICY_PRIORITY_FIELDS,
   DISPATCH_POLICY_RESERVE_FIELDS,
@@ -62,6 +63,7 @@ function fieldOrderFor(path: string): readonly string[] {
   if (path === 'priority') return DISPATCH_POLICY_PRIORITY_FIELDS;
   if (path === 'tierFloor') return DISPATCH_POLICY_TIER_FLOOR_FIELDS;
   if (path === 'fanout') return DISPATCH_POLICY_FANOUT_FIELDS;
+  if (path === 'missionWip') return DISPATCH_POLICY_MISSION_WIP_FIELDS;
   if (path.startsWith('pools.')) return DISPATCH_POLICY_POOL_FIELDS;
   if (path.startsWith('reserve.')) return DISPATCH_POLICY_RESERVE_FIELDS;
   if (path.startsWith('budgets.')) return DISPATCH_POLICY_BUDGET_FIELDS;

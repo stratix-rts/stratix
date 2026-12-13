@@ -70,6 +70,7 @@ export const dispatchPolicyGetTool: ToolSpec = {
     '何时用：和人商量池的用法之前先看现状；用 stratix_dispatch_policy_set 改完之后核对落盘的结果。',
     '何时不用：查某个 worker 的能力、并发、归属池不在这里。',
     '边界：只读。回执带 source —— file（落盘的那份）/ default（还没有策略文件，用的是不含任何池的缺省策略）/ degraded（策略文件坏了，降级用的缺省策略，problem 写明哪里不对：这时读到的不是你落盘的那份）。已经认领的任务不受策略变更影响。',
+    '在制上限段（missionWip，可选）：回执里的 policy 带这一段时，说明在制（mission WIP）上限被改过 —— stratix_mission_ready / stratix_copilot_status 不传 wip_limit 时就按它算容量；没有这一段 = 沿用缺省上限 2。',
     '鉴权：与 stratix_task_assign 同一把尺 —— 当前端点的 driver 必须是项目的活跃驱动者，否则 driver_not_active（不可重试；本工具没有 driver 入参，身份取端点的缺省 driver）。',
     '错误：driver_not_active / invalid_arguments / internal_error。',
   ].join('\n'),
@@ -107,6 +108,7 @@ export const dispatchPolicySetTool: ToolSpec = {
     '何时不用：只想看现在的策略用 stratix_dispatch_policy_get；改某个 worker 的并发或归属池不在这里。',
     '怎么用：先不带 confirm 发一次 —— 只校验并回 diff，回执标 policy_preview，什么都不写；diff 与预期一致后，带上 confirm=true 把同样的 policy 与 reason 再发一次才落盘（回执标 policy_applied）。',
     '边界：policy 是完整的新策略，不是补丁 —— 十一个必填字段都得给，不认识的字段拒绝；引用不存在的池、数字不是正数、priority.default 为空等一律不落盘，文案逐字段说明。previous_source 为 degraded 时 diff 是相对缺省策略算的（策略文件坏了），这次落盘会顺手把它修好。本工具只落盘与记审计，不派活：策略什么时候起作用取决于调度泵，已经认领的任务不受影响。',
+    '在制上限段（missionWip，可选）：{"limit": 4, "byInstance": {"wsp_sandbox": 6}} —— limit 是全实例缺省的在制上限（1..100），byInstance 按项目实例 id 逐个覆盖（1..100）。它是调度策略里唯一按实例分列的一段：改它不用改代码、不用重启，stratix_mission_ready / stratix_copilot_status 不传 wip_limit 时就按它算容量（泵侧照旧调工具，不用改）。不写这一段 = 沿用缺省上限 2（现行为不变）；写了就要写全 limit，byInstance 可选。',
     '鉴权：与 stratix_task_assign 同一把尺 —— 当前端点的 driver 必须是项目的活跃驱动者，否则 driver_not_active（不可重试；预览与落盘都要过；本工具没有 driver 入参，审计行的 actor 就是它）。',
     '错误：driver_not_active（当前端点不是项目的活跃驱动者，不可重试）/ invalid_arguments（参数形状不对 / reason 为空或超过 500 码点）/ dispatch_policy_invalid（策略内容不合规）/ internal_error（本进程没有调度策略服务，或写文件、记审计失败 —— 记不上审计时策略文件退回原样）。',
   ].join('\n'),
@@ -116,7 +118,7 @@ export const dispatchPolicySetTool: ToolSpec = {
       policy: {
         type: 'object',
         additionalProperties: true,
-        description: '完整的新策略（整份替换，不是补丁）。池名只认小写字母开头，其后小写字母 / 数字 / -（最长 40 位；worker 画像的 pool 要逐字对上它）。必填字段：version / pools / priority / reserve / claimGraceMs / balance / weights / budgets / unmatchedTimeoutMs / respectPoolHint / tierFloor。',
+        description: '完整的新策略（整份替换，不是补丁）。池名只认小写字母开头，其后小写字母 / 数字 / -（最长 40 位；worker 画像的 pool 要逐字对上它）。必填字段：version / pools / priority / reserve / claimGraceMs / balance / weights / budgets / unmatchedTimeoutMs / respectPoolHint / tierFloor。可选段：fanout（扇出闸）、missionWip（在制上限：{ limit: 1..100, byInstance?: { 项目实例 id: 1..100 } }；不写 = 缺省上限 2）。',
       },
       reason: {
         type: 'string',

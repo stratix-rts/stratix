@@ -119,6 +119,17 @@ export {
 export type { MissionPriority } from '@stratix/task-engine';
 
 /**
+ * @since task_1797184030939_47 在制（mission WIP）上限的**取值天花板**。
+ *
+ * why 是常量而不是各处的字面量：调度策略里的在制上限段（core/dispatch-policy 的 missionWip）
+ *   与 MCP 入参 stratix_mission_ready 的 wip_limit 共用同一把尺（0..100 / 1..100）——
+ *   两处各写一份数字，迟早一边放宽了另一边没收紧（策略能配出 999，入参只认 100，
+ *   副驾以为改成功了，泵却照旧按 2 车道派活）。
+ * why 放在 core/types.ts：core/types.ts 是唯一的契约面（hud / core / gateway 都只认这一份）。
+ */
+export const MAX_MISSION_WIP_LIMIT = 100;
+
+/**
  * @since v3.16 角色任务（task.assign 派发）条数上限（core/task 强制）。
  * 与 MAX_MISSIONS 同一理由：tasks 随 WorldState 全量广播，超限时先丢终态
  * （completed / failed）的旧任务，腾不出位置就拒绝新派（绝不静默挤掉在办任务）。
