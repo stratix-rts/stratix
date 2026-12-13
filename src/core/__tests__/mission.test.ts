@@ -885,8 +885,8 @@ describe('completeMission 父聚合验收门（@since task_201_02）', () => {
     return { store, manager, ids, finishChild, closeParent };
   }
 
-  test('有未完成子任务 → 拒绝 done，列出全部 incomplete ids（含 cancelled）', () => {
-    const { store, manager, ids, closeParent } = tree();
+  test('有未完成子任务 → 拒绝 done，列出全部未收尾 ids（@since task_1797194520324_7：cancelled 算已结算）', () => {
+    const { store, manager, ids, finishChild, closeParent } = tree();
     expect(store.getState().missions[0].phase).toBe('running');
 
     // a pending + b draft：两个都未完成
@@ -898,13 +898,19 @@ describe('completeMission 父聚合验收门（@since task_201_02）', () => {
     expect(notice!.text).toContain('子任务 a'); // 人能看懂：带标题
     expect(notice!.text).toContain('子任务 b');
 
-    // a cancelled 也算未完成（作废 ≠ 完成）
+    // a cancelled 也算已结算（@since task_1797194520324_7：叫停 = 合法终态，不再挡父门）；
+    // b 仍在办（draft）—— 挡门的只剩 b：通知如实点名 b、不把 cancelled 算进去。
     manager.cancelMission(ids.a);
     expect(closeParent(ids.parent)).toBeNull();
+    expect(store.getState().missions[0].phase).toBe('awaiting_review');
     // pushNotice 最新在前：filter 后取 [0] = 最近一次拒绝的通知
     notice = store.getState().notices.filter((n) => n.text.includes('聚合验收未过'))[0];
-    expect(notice!.text).toContain(ids.a);
-    expect(store.getState().missions[0].phase).toBe('awaiting_review');
+    expect(notice!.text).toContain(ids.b);
+    expect(notice!.text).not.toContain(ids.a);
+
+    // b 也收尾后（a=cancelled 已结算 + b=done）⇒ 父任务放行收尾（@since task_1797194520324_7）
+    finishChild(ids.b);
+    expect(closeParent(ids.parent)?.phase).toBe('done');
   });
 
   test('审计声明但 missions 缺失的 child 也阻塞父门（不"看不见就放行"）', () => {
