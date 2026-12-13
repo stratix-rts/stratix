@@ -618,7 +618,7 @@ export interface SelectionState {
 //   BooleanPreferenceKey + WorldState.settings + `settings.set` 命令，约定是
 //   「core 存一份、随 WorldState 广播、HUD 只渲染 + 发命令改」。
 //   **grep 实证（task_130 交付时）**：这四个字段**一个消费方都没有** ——
-//    ① core/runtime.ts 从未接线 `settings.set`（命令分发那一段一直是 TODO），
+//    ① core/runtime.ts 从未接线 `settings.set`（命令分发那一段始终没接），
 //       HUD 派发出去只会换来一条「未处理 command」；
 //    ② WorldState 是**进程内**状态 —— 刷新即回默认值，偏好要「刷新后仍保持」，
 //       真相必须落在本机持久层（localStorage）；
@@ -660,7 +660,7 @@ export const STRATIX_NAMETAGS_TOGGLE_KEY = 'stratix.unit.nametags';
  *   ① WorldState 是**进程内**状态 —— 刷新即回默认值。偏好要「刷新后仍保持」，
  *      真相必须落在本机持久层（localStorage），这是四个偏好行统一口径的根本原因；
  *   ② core/runtime.ts 从未接线 settings.set（store.setPreference 是 v3.5 就有的落库入口，
- *      但命令分发那一段一直是 TODO）—— HUD 派发出去只会让 core 报一条「未处理 command」，
+ *      但命令分发那一段始终没接）—— HUD 派发出去只会让 core 报一条「未处理 command」，
  *      界面等不到广播回来，看着就像"点不动"（死功能报告 #4）。
  *   ⇒ 偏好四行（通知 / 音效 / 上下文注入 / 单位名字）统一走 localStorage 直写，
  *     读写口径一致（'0' = 关，其余 = 开；读失败回落开）。
@@ -972,7 +972,8 @@ export interface CharacterView {
   readonly skinId?: string | null;
   /**
    * @since v3.7 外部会话 id（各家 CLI 的 session id 原样透传，见 docs/AGENT-MATRIX.md）。
-   * 未建立会话时为 null；由 core/agent-link / cli transport 侧回填（TODO(v3.x) 接链路）。
+   * 未建立会话时为 null；回填链路已落地：CLI 侧凭据落在 service 的 session_external_refs 表，
+   * 档案字段由 main-entry 的会话协调回写（兼容镜像，后写覆盖）。
    */
   readonly externalSessionId?: string | null;
   /**
@@ -1870,7 +1871,7 @@ export type HudCommand =
   /**
    * @since v3.6 已接线：core/runtime.ts 在收到本命令时调 core/character/manager.updatePersona，
    *   落库 + 失败转 Notice（source = 'core/character'）。合法性与 trim 由 persona.ts 校验。
-   *   之前 Phase 2 留 TODO（handler 未接），HUD 端能派发但走 onUnhandled。
+   *   （Phase 2 期间 handler 未接，HUD 端派发走 onUnhandled；v3.6 起不复。）
    */
   | { type: 'character.persona.update'; characterId: string; prompt: string }
   /**
@@ -1960,7 +1961,7 @@ export type HudCommand =
    *   （纯函数 applyCurrentScreen）落库 + 广播；HUD 侧 main-screen 据此切换 settings /
    *   character / main 三屏之一渲染。'chat' 由 core 解释为"打开聊天抽屉"，不进 currentScreen
    *   （抽屉仍由 chat-drawer 自治，HUD 仍可派发但无屏位切换效果）。
-   *   之前 Phase 2 留 TODO（handler 未接），HUD 端能派发但走 onUnhandled。
+   *   （Phase 2 期间 handler 未接，HUD 端派发走 onUnhandled；v3.6 起不复。）
    */
   | { type: 'ui.navigate'; screen: ScreenId }
   /**
