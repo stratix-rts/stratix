@@ -1026,7 +1026,7 @@ export function createNodeTaskWorkspaceLifecycle(
         ).violations;
       }
       // 路径规格里派生出来的目录可能在盘上与索引都不存在（如 reports/__tests__）——
-      // git add -A -- <pathspec> 对「未匹配任何文件」的规格直接 fatal，把整个收尾炸成
+      // git add -A -f -- <pathspec> 对「未匹配任何文件」的规格直接 fatal，把整个收尾炸成
       // 交付证据不完整（事故 task_1797125670821_4：305ef4c3 上首个真实收尾即中招）。
       // 先按「盘上存在或索引有登记」剪掉空规格；全部剪空则不 stage（范围外交接仍单列）。
       let scope: string[] | null = null;
@@ -1047,7 +1047,7 @@ export function createNodeTaskWorkspaceLifecycle(
           if (allowedPaths) {
             await runGit(directory, ['reset', '--'], gitOptions);
             if (scope && scope.length > 0) {
-              await runGit(directory, ['add', '-A', '--', ...scope], gitOptions);
+              await runGit(directory, ['add', '-A', '-f', '--', ...scope], gitOptions);
             }
           } else {
             await runGit(directory, ['add', '-A'], gitOptions);
