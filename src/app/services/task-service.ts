@@ -4268,11 +4268,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       await failTaskWithRescue(task, taskDeliveryFailureText(review), cwd, lease);
       return null;
     }
-    if (task.missionId && review && review.audit.changes.length === 0) {
+    if (review && review.audit.changes.length === 0 && task.workspace?.delivery?.allowEmptyDelivery !== true) {
       await failTaskWithRescue(
         task,
-        '零改动交付：相对基线没有非空合并 diff；报告要落在 reports/ 且至少保留一个非空提交，请重派补交交付物；' +
-          `审计：${review.auditPath}`,
+        '零改动交付：相对基线没有非空合并 diff；未声明 allowEmptyDelivery=true 时零交付一律失败，' +
+          `请补交交付物或显式允许空交付后重派；审计：${review.auditPath}`,
         cwd,
         lease,
       );

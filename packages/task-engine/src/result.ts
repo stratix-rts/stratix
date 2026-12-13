@@ -82,6 +82,8 @@ export interface TaskResultEnvelope<TEvaluation = unknown> {
   readonly driver: string | null;
   readonly status: TaskStatus;
   readonly failureCode: string | null;
+  readonly changedFileCount?: number;
+  readonly allowEmptyDelivery?: boolean;
   readonly workspace: TaskResultWorkspace | null;
   readonly changes: TaskResultChanges;
   readonly verification: TaskResultVerification;

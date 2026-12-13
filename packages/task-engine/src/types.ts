@@ -92,6 +92,7 @@ export interface TaskDeliveryContract {
   readonly allowedPaths: readonly string[];
   readonly forbiddenPaths: readonly string[];
   readonly verificationCommands: readonly string[];
+  readonly allowEmptyDelivery?: boolean;
 }
 
 export interface TaskWorkspaceSpec {

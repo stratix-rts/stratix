@@ -16,6 +16,17 @@ describe('G1 delivery contract', () => {
     });
   });
 
+  it('defaults empty delivery to rejected and preserves explicit true', () => {
+    const legacy = normalizeTaskDeliveryContract({
+      allowedPaths: ['src'], forbiddenPaths: [], verificationCommands: ['npm test'],
+    });
+    expect(legacy.allowEmptyDelivery ?? false).toBe(false);
+    expect(normalizeTaskDeliveryContract({ ...legacy, allowEmptyDelivery: false }))
+      .toMatchObject({ allowEmptyDelivery: false });
+    expect(normalizeTaskDeliveryContract({ ...legacy, allowEmptyDelivery: true }))
+      .toMatchObject({ allowEmptyDelivery: true });
+  });
+
   it('rejects empty contracts and commands', () => {
     expect(() => normalizeTaskDeliveryContract({
       allowedPaths: [], forbiddenPaths: [], verificationCommands: ['npm test'],

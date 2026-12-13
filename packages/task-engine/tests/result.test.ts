@@ -11,7 +11,7 @@ describe('task result envelope', () => {
   it('keeps the complete envelope field shape', () => {
     const envelope: TaskResultEnvelope<{ readonly reviewed: boolean }> = {
       taskId: 'task_1', characterId: 'character_1', instanceId: 'wsp_a', driver: 'test',
-      status: 'completed', failureCode: null, workspace: null,
+      status: 'completed', failureCode: null, changedFileCount: 0, allowEmptyDelivery: false, workspace: null,
       changes: EMPTY_TASK_RESULT_CHANGES,
       verification: { command: 'npm test', exitCode: 0, passed: 1, failed: 0, skipped: null, logPath: null },
       writeScope: null, g2: null,
