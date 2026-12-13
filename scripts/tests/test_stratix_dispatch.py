@@ -99,7 +99,7 @@ class DispatchTest(unittest.TestCase):
         server.respond("stratix_task_assign", {"task_id": "task_1"})
 
         code, _, _ = self.run_main([
-            "assign", "--instance", "wsp_1", "--character", "kimi",
+            "assign", "--instance", "wsp_1", "--character", "character_kimi",
             "--prompt-file", self.prompt_file(), "--idempotency-key", "stable-key",
             "--base-ref", "origin/master", "--branch", "feature/task-1",
             "--no-retain", "--origin", "agent", "--driver", "external:test",
@@ -116,7 +116,7 @@ class DispatchTest(unittest.TestCase):
         name, args = server.calls[1]
         self.assertEqual(name, "stratix_task_assign")
         self.assertEqual(args, {
-            "character": "kimi",
+            "character": "character_kimi",
             "prompt": "修复 schema",
             "workspace": {
                 "base_ref": "origin/master",
@@ -144,7 +144,7 @@ class DispatchTest(unittest.TestCase):
         })
 
         code, _, stderr = self.run_main([
-            "assign", "--instance", "wsp_1", "--character", "kimi",
+            "assign", "--instance", "wsp_1", "--character", "character_kimi",
             "--prompt-file", self.prompt_file(),
             "--allowed-path", "src/app", "--verification-command", "npm test",
         ], server)
@@ -165,7 +165,7 @@ class DispatchTest(unittest.TestCase):
         server.respond("stratix_task_result", {"task_id": "task_1", "status": "completed", "summary": "done"})
 
         code, stdout, _ = self.run_main([
-            "assign", "--instance", "wsp_1", "--character", "kimi",
+            "assign", "--instance", "wsp_1", "--character", "character_kimi",
             "--prompt-file", self.prompt_file(), "--wait",
             "--allowed-path", "src/app", "--verification-command", "npm test",
         ], server)
@@ -341,7 +341,7 @@ class DispatchTest(unittest.TestCase):
     def test_worktree_option_is_rejected(self):
         with self.assertRaises(SystemExit) as raised:
             dispatch.parser().parse_args([
-                "assign", "--instance", "wsp_1", "--character", "kimi",
+                "assign", "--instance", "wsp_1", "--character", "character_kimi",
                 "--prompt-file", "spec.md", "--worktree", "/old/path",
             ])
         self.assertEqual(raised.exception.code, 2)
@@ -350,7 +350,7 @@ class DispatchTest(unittest.TestCase):
 
     def assign_argv(self, *extra):
         return [
-            "assign", "--instance", "wsp_1", "--character", "kimi",
+            "assign", "--instance", "wsp_1", "--character", "character_kimi",
             "--prompt-file", self.prompt_file(),
             "--allowed-path", "src/app", "--verification-command", "npm test",
             *extra,
