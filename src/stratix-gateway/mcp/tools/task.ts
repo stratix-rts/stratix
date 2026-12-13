@@ -1308,9 +1308,37 @@ export const taskResultTool: ToolSpec = {
   },
 };
 
+/**
+ * 任务批量读口（账本口径）。
+ *
+ * ★ 为什么列表要**按副本收窄**（@since task_1797120258220_3，真机事故 mission_1797024263953_1）：
+ *   `stratix_task_list` 直读账本（`character_tasks` 表），而 `stratix_task_status` /
+ *   `stratix_task_cancel` 读的是**世界态**（`WorldState.tasks`）—— 两者是两份存储、两套过滤。
+ *   事故形状「列表含、状态查无」有两条来路：
+ *     ① **在办行不在世界态**（service 开机是大厅态，任务不进内存态）⇒ 已由**按需收编**修掉
+ *        （见 `findTaskForRead`）：有人问它时把它从账本装进世界态 ⇒ 查得到、撤得掉；
+ *     ② **副本口径不一致**（本条修的就是这一条）：账本读口缺省**不过滤副本**
+ *        （`instanceScopeCondition(undefined)` = 读全表），世界态读口只认**本端点服务的那本副本**
+ *        （收编按 `scopeOf(activeInstanceId)` 判归属）⇒ 别的副本的在办行**占着列表位却查不到、
+ *        撤不掉** —— 与事故同类的「可见但不可管理」幽灵条目。
+ *   ⇒ 修法 = 把列表的副本口径**对齐**世界态口径：缺省 = 本端点服务的那本副本
+ *     （大厅态 ⇒ 默认沙盒，与收编同一套归一）。这样列表给出的在办 id **都能**被 status 查、
+ *     被 cancel 收 —— 两条读口**同源**，而不是把 status 放宽成「查得到就行」。
+ *
+ * ★ 口径**不静默**（同一回执里说清）：
+ *   `data.read_scope` 给出本次实际生效的副本，以及本端点能不能查 / 收这些条目
+ *   （`status_reachable` / `cancel_reachable`）。显式传了别的 `instance` 时那本副本的条目
+ *   **不由本端点管**（收尾要去那本副本自己的端点）⇒ 如实标 false，不装作能管。
+ *   done/failed 视图是**历史账本**：历史不在世界态（既有口径）⇒ 完整结果读 `stratix_task_result`。
+ */
 export const taskListTool: ToolSpec = {
   name: 'stratix_task_list', domain: 'task', verb: 'list', order: 3.2, readOnly: true,
-  description: '按 view=active|done|failed 与可选 instance 读取批量结果信封；next_cursor 非空时原样传入继续翻页。',
+  description: [
+    '按 view=active|done|failed 与可选 instance 读取批量结果信封；next_cursor 非空时原样传入继续翻页。',
+    '副本口径：缺省只读**本端点服务的那本副本**（= 当前活跃副本；大厅态 = 默认沙盒）—— 与 stratix_task_status / stratix_task_cancel 同一本副本、同一批在办条目；',
+    '要读别的副本就显式传 instance（那本副本的条目不由本端点的 status/cancel 管，收尾去那本副本的端点）。',
+    '口径回执：data.read_scope 给出本次实际生效的副本与本端点能不能查 / 收这些条目；done/failed 是历史账本，完整结果用 stratix_task_result。',
+  ].join('\n'),
   inputSchema: {
     type: 'object', properties: {
       view: { type: 'string', enum: ['active', 'done', 'failed'], default: 'active' },
@@ -1329,14 +1357,36 @@ export const taskListTool: ToolSpec = {
     const instanceId = optionalString(args, 'instance');
     const driver = optionalString(args, 'driver');
     const cursor = optionalString(args, 'cursor');
+    // 本端点服务的那本副本（大厅态 ⇒ 默认沙盒）—— 与收编（adoptResidualTask）同一套归一口径。
+    const endpointScope = scopeOf(host.getWorldState().activeInstanceId);
+    // 缺省按本端点的副本收窄；显式传了 instance 就按调用方要的读（那本副本的条目本端点管不了，
+    //   下面的 read_scope 如实标出来）。
+    const effectiveInstance = instanceId ?? endpointScope;
     try {
       const page: TaskResultListPage = await taskResults(host).list({
         view, limit,
-        ...(instanceId ? { instanceId } : {}),
+        instanceId: effectiveInstance,
         ...(driver ? { driver } : {}),
         ...(cursor ? { cursor } : {}),
       });
-      return toToolResult({ ok: true, data: { tasks: page.tasks, next_cursor: page.nextCursor } });
+      // 口径说明（不静默）：本端点能不能查 / 收这些条目。
+      //   在办视图 + 副本口径一致 + 宿主挂了收编口 ⇒ 查得到、撤得掉（status / cancel 与列表同源）。
+      //   别的副本、或者历史视图（终态行不在世界态）⇒ 如实标 false。
+      const manageable = view === 'active'
+        && effectiveInstance === endpointScope
+        && host.adoptResidualTask !== undefined;
+      return toToolResult({
+        ok: true,
+        data: {
+          tasks: page.tasks,
+          next_cursor: page.nextCursor,
+          read_scope: {
+            instance: effectiveInstance,
+            status_reachable: manageable,
+            cancel_reachable: manageable,
+          },
+        },
+      });
     } catch (error) {
       if (error instanceof Error && error.message === 'bad cursor') {
         throw new McpToolError('invalid_arguments', 'cursor 无效或与当前 view/instance/driver 不匹配');
