@@ -426,3 +426,255 @@ describe('G2 node_modules 实目录门禁', () => {
     }
   }, 60_000);
 });
+
+/**
+ * 门禁失败归因（mission_1796730330096_11 · P2）：
+ *   1) stdout 被 64KB 截断时，failureSummary 仍含失败套件 / 用例 / 汇总行（提取自**完整**输出）；
+ *   2) 合同命令失败 ⇒ 同环境自动复跑一次：复跑绿 ⇒ 任务照常 completed，但两次结果都留档；
+ *   3) 复跑仍红 ⇒ failed，且 rerun 在审计里；
+ *   4) 确定性命令（内置空白检查 / 写范围判定）不参与复跑。
+ */
+
+interface AuditRecordWithExtras {
+  readonly kind?: string;
+  readonly locations?: readonly string[];
+  readonly exitCode?: number;
+  readonly timedOut?: boolean;
+  readonly stdout?: string;
+  readonly stderr?: string;
+  readonly stdoutTruncated?: boolean;
+  readonly stderrTruncated?: boolean;
+  readonly failureSummary?: {
+    readonly format: string;
+    readonly failedSuites: readonly string[];
+    readonly failedTests: readonly string[];
+    readonly summaryLines: readonly string[];
+    readonly tailLines: readonly string[];
+    readonly stderrTailLines: readonly string[];
+  };
+  readonly rerun?: {
+    readonly exitCode: number;
+    readonly timedOut: boolean;
+    readonly stdout: string;
+    readonly stderr: string;
+    readonly failureSummary?: { readonly format: string };
+  };
+}
+
+async function runReviewWithOptions(
+  fixture: FixtureRepo,
+  contract: {
+    readonly verificationCommands: readonly string[];
+    readonly allowedPaths: readonly string[];
+    readonly forbiddenPaths?: readonly string[];
+  },
+  taskId: string,
+  options: { readonly timeoutMs: number; readonly maxOutputChars?: number },
+) {
+  const auditPath = path.join(REPO_ROOT, 'tmp', 'task-artifacts', taskId, 'gates', 'delivery.json');
+  return createNodeTaskDeliveryReviewer({
+    timeoutMs: options.timeoutMs,
+    ...(options.maxOutputChars ? { maxOutputChars: options.maxOutputChars } : {}),
+  })({
+    taskId,
+    cwd: fixture.root,
+    baseCommit: fixture.baseCommit,
+    contract: {
+      allowedPaths: contract.allowedPaths,
+      forbiddenPaths: contract.forbiddenPaths ?? [],
+      verificationCommands: contract.verificationCommands,
+    },
+    auditPath,
+  });
+}
+
+/** 生成一条 jest 形态的假输出命令（`FAIL` 行 / `✕` 用例行 / `Tests`·`Test Suites` 汇总）。 */
+function fakeJestCommand(output: string, exitCode: number): string {
+  const code = `console.log(${JSON.stringify(output)});process.exit(${exitCode})`;
+  return `node -e ${JSON.stringify(code)}`;
+}
+
+/**
+ * 偶发红夹具命令：每次执行往计数器文件追加一个字节；
+ * 第 1 次退出 `firstExitCode`（红），第 2 次起退出 0（绿）。
+ */
+function flakyCommand(counterPath: string, firstExitCode: number): string {
+  const counter = JSON.stringify(counterPath);
+  const code = [
+    "const fs=require('fs');",
+    `fs.appendFileSync(${counter},'x');`,
+    `const n=fs.readFileSync(${counter},'utf8').length;`,
+    `process.exit(n>1?0:${firstExitCode});`,
+  ].join('');
+  return `node -e ${JSON.stringify(code)}`;
+}
+
+/** 恒红夹具命令：每次执行都往计数器追加一个字节并退出 `exitCode`。 */
+function alwaysRedCommand(counterPath: string, exitCode: number): string {
+  const counter = JSON.stringify(counterPath);
+  const code = [
+    "const fs=require('fs');",
+    `fs.appendFileSync(${counter},'x');`,
+    `process.exit(${exitCode});`,
+  ].join('');
+  return `node -e ${JSON.stringify(code)}`;
+}
+
+async function readCounter(counterPath: string): Promise<number> {
+  try {
+    return (await fs.readFile(counterPath, 'utf8')).length;
+  } catch {
+    return 0;
+  }
+}
+
+describe('门禁失败归因：结构化摘要 + 偶发红复跑留证', () => {
+  it('stdout 被截断时 failureSummary 仍含失败套件、用例清单与 Tests/Test Suites 汇总行', async () => {
+    const fixture = await makeFixtureRepo();
+    try {
+      const jestOutput = [
+        'x'.repeat(2000),
+        'FAIL src/app/__tests__/alpha.test.ts',
+        '  ✕ alpha 用例名 (3 ms)',
+        'FAIL src/app/__tests__/beta.test.ts',
+        '  ✕ beta 用例名 (1 ms)',
+        'Tests:       2 failed, 1 passed, 3 total',
+        'Test Suites: 2 failed, 1 passed, 3 total',
+      ].join('\n');
+
+      const review = await runReviewWithOptions(fixture, {
+        allowedPaths: ['src/app/services'],
+        verificationCommands: [fakeJestCommand(jestOutput, 1)],
+      }, 'task_failure_summary_truncated', { timeoutMs: 30_000, maxOutputChars: 800 });
+
+      expect(review.status).toBe('failed');
+      expect(review.failureCode).toBe('verification_failed');
+      const contractRecord = review.audit.verification[0] as AuditRecordWithExtras;
+      // 原样 stdout 字段确实被截断：FAIL 行与汇总行都被吃掉。
+      expect(contractRecord.stdoutTruncated).toBe(true);
+      expect(contractRecord.stdout).not.toContain('Test Suites:');
+      expect(contractRecord.stdout).not.toContain('alpha.test.ts');
+      // 但结构化摘要从**完整**输出里提取，仍带全套归因。
+      expect(contractRecord.failureSummary?.format).toBe('jest');
+      expect(contractRecord.failureSummary?.failedSuites).toEqual([
+        'src/app/__tests__/alpha.test.ts',
+        'src/app/__tests__/beta.test.ts',
+      ]);
+      expect(contractRecord.failureSummary?.failedTests).toEqual([
+        '✕ alpha 用例名 (3 ms)',
+        '✕ beta 用例名 (1 ms)',
+      ]);
+      expect(contractRecord.failureSummary?.summaryLines).toEqual([
+        'Tests:       2 failed, 1 passed, 3 total',
+        'Test Suites: 2 failed, 1 passed, 3 total',
+      ]);
+      // 摘要也随审计落盘（父会话读得到）。
+      const persisted = JSON.parse(await fs.readFile(review.auditPath, 'utf8')) as {
+        verification: AuditRecordWithExtras[];
+      };
+      expect(persisted.verification[0]?.failureSummary?.summaryLines).toContain(
+        'Test Suites: 2 failed, 1 passed, 3 total',
+      );
+    } finally {
+      await destroyFixtureRepo(fixture.root);
+    }
+  }, 60_000);
+
+  it('合同命令偶发红 ⇒ 自动复跑一次；复跑绿 ⇒ 任务照常 completed，两次结果都留档', async () => {
+    const fixture = await makeFixtureRepo();
+    const counterDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stratix-flaky-counter-'));
+    const counterPath = path.join(counterDir, 'counter');
+    try {
+      const review = await runReviewWithOptions(fixture, {
+        allowedPaths: ['src/app/services'],
+        verificationCommands: [flakyCommand(counterPath, 1)],
+      }, 'task_flaky_rerun_green', { timeoutMs: 30_000 });
+
+      // 复跑绿 ⇒ 门禁放行（任务照常 completed）。
+      expect(review.status).toBe('passed');
+      expect(review.failureCode).toBeNull();
+      // 复跑最多一次：命令总共跑了 2 次，不是无限重试。
+      expect(await readCounter(counterPath)).toBe(2);
+
+      const contractRecord = review.audit.verification[0] as AuditRecordWithExtras;
+      // 首跑红了（留证据），判定取第二次。
+      expect(contractRecord.exitCode).toBe(1);
+      expect(contractRecord.failureSummary).toBeDefined();
+      expect(contractRecord.rerun?.exitCode).toBe(0);
+      expect(contractRecord.rerun?.timedOut).toBe(false);
+
+      const persisted = JSON.parse(await fs.readFile(review.auditPath, 'utf8')) as {
+        verification: AuditRecordWithExtras[];
+      };
+      expect(persisted.verification[0]?.rerun?.exitCode).toBe(0);
+    } finally {
+      await fs.rm(counterDir, { recursive: true, force: true });
+      await destroyFixtureRepo(fixture.root);
+    }
+  }, 60_000);
+
+  it('复跑仍红 ⇒ failed，且 rerun 在审计里（两次都红都留证据）', async () => {
+    const fixture = await makeFixtureRepo();
+    const counterDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stratix-flaky-counter-'));
+    const counterPath = path.join(counterDir, 'counter');
+    try {
+      const review = await runReviewWithOptions(fixture, {
+        allowedPaths: ['src/app/services'],
+        verificationCommands: [alwaysRedCommand(counterPath, 1)],
+      }, 'task_flaky_rerun_red', { timeoutMs: 30_000 });
+
+      expect(review.status).toBe('failed');
+      expect(review.failureCode).toBe('verification_failed');
+      expect(await readCounter(counterPath)).toBe(2);
+
+      const contractRecord = review.audit.verification[0] as AuditRecordWithExtras;
+      expect(contractRecord.exitCode).toBe(1);
+      expect(contractRecord.rerun?.exitCode).toBe(1);
+      expect(contractRecord.rerun?.failureSummary).toBeDefined();
+
+      const persisted = JSON.parse(await fs.readFile(review.auditPath, 'utf8')) as {
+        verification: AuditRecordWithExtras[];
+      };
+      expect(persisted.verification[0]?.rerun?.exitCode).toBe(1);
+    } finally {
+      await fs.rm(counterDir, { recursive: true, force: true });
+      await destroyFixtureRepo(fixture.root);
+    }
+  }, 60_000);
+
+  it('确定性命令不参与复跑：内置空白检查红了也不复跑，通过的合同命令也不复跑', async () => {
+    const fixture = await makeFixtureRepo();
+    const counterDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stratix-flaky-counter-'));
+    const counterPath = path.join(counterDir, 'counter');
+    try {
+      // 提交内行尾空格 ⇒ 内置空白检查（确定性命令）红。
+      await fs.writeFile(
+        path.join(fixture.root, 'src/app/services/delivery-ping.ts'),
+        'export interface DeliveryPing { note?: string } \n',
+        'utf8',
+      );
+      git(fixture.root, ['add', '-A']);
+      git(fixture.root, ['commit', '-m', 'commit trailing whitespace']);
+
+      const review = await runReviewWithOptions(fixture, {
+        allowedPaths: ['src/app/services'],
+        verificationCommands: [flakyCommand(counterPath, 0)],
+      }, 'task_deterministic_no_rerun', { timeoutMs: 30_000 });
+
+      expect(review.status).toBe('failed');
+      expect(review.failureCode).toBe('verification_failed');
+      // 合同命令本身绿 ⇒ 只跑了一次（没有复跑）。
+      expect(await readCounter(counterPath)).toBe(1);
+      const [contractRecord, builtinRecord] = review.audit.verification as readonly AuditRecordWithExtras[];
+      expect(contractRecord.rerun).toBeUndefined();
+      // 内置空白检查是确定性命令 ⇒ 红了也不复跑（但仍有失败摘要可读）。
+      expect(builtinRecord?.kind).toBe('builtin-whitespace');
+      expect(builtinRecord?.exitCode).not.toBe(0);
+      expect(builtinRecord?.rerun).toBeUndefined();
+      expect(builtinRecord?.failureSummary?.tailLines.join('\n')).toContain('trailing whitespace');
+    } finally {
+      await fs.rm(counterDir, { recursive: true, force: true });
+      await destroyFixtureRepo(fixture.root);
+    }
+  }, 60_000);
+});

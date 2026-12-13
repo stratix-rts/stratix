@@ -19,15 +19,51 @@ import {
 import { resolveTaskExecutionEnv, type TaskExecutionEnvironment } from './task-execution-environment';
 
 /**
+ * 失败归因摘要（结构化）：从**完整**命令输出里提取，**不受 stdout/stderr 64KB 截断影响**
+ * （截断只作用于原样 stdout/stderr 字段）。
+ *
+ * jest 形态：`format: 'jest'` —— `failedSuites`（FAIL 行）、`failedTests`（✕ / ● 用例行）、
+ * `summaryLines`（Tests / Test Suites 汇总行）；
+ * 通用形态：`format: 'generic'` —— 退化成 `tailLines`（输出最后 N 行）与 `stderrTailLines`（stderr 尾部 N 行），
+ * 非 jest 命令同样有归因可读。
+ */
+export interface TaskDeliveryFailureSummary {
+  readonly format: 'jest' | 'generic';
+  readonly failedSuites: readonly string[];
+  readonly failedTests: readonly string[];
+  readonly summaryLines: readonly string[];
+  readonly tailLines: readonly string[];
+  readonly stderrTailLines: readonly string[];
+}
+
+/**
+ * 偶发红复跑的一次复跑结果：嵌在失败记录旁（`record.rerun`），
+ * 两次运行证据都留档，**任务判定取第二次**（复跑绿 ⇒ 任务照常 completed）。
+ */
+export interface TaskDeliveryVerificationRerun {
+  readonly exitCode: number;
+  readonly timedOut: boolean;
+  readonly durationMs: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly stdoutTruncated?: boolean;
+  readonly stderrTruncated?: boolean;
+  readonly failureSummary?: TaskDeliveryFailureSummary;
+}
+
+/**
  * 本地扩展（不改 packages/task-engine 里的 `TaskDeliveryVerificationRecord` —— 该目录不在本单允许写入范围）：
  * 合同验证记录不带 `kind`（缺省即 'contract'，向后兼容）；
  * 内置空白检查与类型耦合扫分别显式带 `kind: 'builtin-whitespace'` / `'type-coupling-sweep'`；
- * 写范围失败记录补 `logPath` 指向持久审计。
+ * 写范围失败记录补 `logPath` 指向持久审计；
+ * 失败记录补 `failureSummary`（结构化失败归因）与 `rerun`（偶发红复跑证据）。
  */
 type TaskDeliveryVerificationRecordWithKind = TaskDeliveryVerificationRecord & {
   readonly kind?: 'contract' | 'type-coupling-sweep' | 'builtin-whitespace';
   readonly locations?: readonly string[];
   readonly logPath?: string;
+  readonly failureSummary?: TaskDeliveryFailureSummary;
+  readonly rerun?: TaskDeliveryVerificationRerun;
 };
 
 /** 类型耦合扫在审计里的留痕字段；仅在「确有追加」或「扫描被放弃」时出现，空选择不写（形状不变）。 */
@@ -95,6 +131,95 @@ function boundedOutput(text: string, limit: number): { text: string; truncated: 
   };
 }
 
+// ── 失败归因摘要（结构化 · 从完整输出提取）──────────────────────────────────────────
+// 动机：门禁失败时 stdout/stderr 各被截到 ~64KB，jest 的 FAIL 行、失败用例名与
+// Tests/Test Suites 汇总行全被吃掉，父会话无法归因（偶发红更是无据可查）。
+// 这里的提取**只读完整输出**，与原样 stdout/stderr 字段的截断互不影响。
+
+const FAILURE_SUMMARY_MAX_ITEMS = 50;
+const FAILURE_SUMMARY_MAX_TAIL_LINES = 40;
+const FAILURE_SUMMARY_MAX_LINE_CHARS = 400;
+
+// jest 的彩色输出带 ANSI 转义；正则字面量里写控制字符会被 no-control-regex 拒 ⇒ 用构造式。
+const ANSI_COLOR = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
+const JEST_FAIL_LINE = /^\s*FAIL\s+(.+?)\s*$/;
+const JEST_SUMMARY_LINE = /^(Tests|Test Suites|Snapshots|Time):/;
+const JEST_FAILURE_BULLET = /^●\s+(.+)$/;
+const JEST_BULLET_NOISE = /^(Console|Test suite failed to run|Cannot log after tests are done)\b/;
+
+function stripAnsiCodes(text: string): string {
+  return text.replace(ANSI_COLOR, '');
+}
+
+function clampLine(line: string): string {
+  return line.length > FAILURE_SUMMARY_MAX_LINE_CHARS
+    ? `${line.slice(0, FAILURE_SUMMARY_MAX_LINE_CHARS)}…`
+    : line;
+}
+
+function tailLines(lines: readonly string[], limit: number): string[] {
+  const picked: string[] = [];
+  for (let index = lines.length - 1; index >= 0 && picked.length < limit; index -= 1) {
+    const trimmed = lines[index]!.trim();
+    if (trimmed.length > 0) picked.push(clampLine(trimmed));
+  }
+  return picked.reverse();
+}
+
+/**
+ * 从完整输出里提取结构化失败归因。jest 形态给全套件 / 用例 / 汇总；
+ * 非 jest 输出退化成尾部若干行（stderr 尾部与输出末尾），仍有归因可读。
+ *
+ * 单趟扫描：所有集合都有上限（套件 / 用例 / 汇总各 ≤ 50 条、尾部 ≤ 40 行），
+ * 输出再大也不会把摘要撑成无界对象。
+ */
+export function extractFailureSummary(stdout: string, stderr: string): TaskDeliveryFailureSummary {
+  const cleanStdout = stripAnsiCodes(stdout);
+  const cleanStderr = stripAnsiCodes(stderr);
+  const stdoutLines = cleanStdout.split('\n');
+  const stderrLines = cleanStderr.split('\n');
+  const lines = [...stdoutLines, ...stderrLines];
+
+  const failedSuites: string[] = [];
+  const seenSuites = new Set<string>();
+  const summaryLines: string[] = [];
+  const testCandidates: string[] = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const failMatch = JEST_FAIL_LINE.exec(line);
+    const suite = failMatch?.[1]?.replace(/\s*\(\d+(?:\.\d+)?\s*s\)\s*$/, '').trim();
+    if (suite && suite.length > 0 && !seenSuites.has(suite) && failedSuites.length < FAILURE_SUMMARY_MAX_ITEMS) {
+      seenSuites.add(suite);
+      failedSuites.push(suite);
+    }
+    if (summaryLines.length < FAILURE_SUMMARY_MAX_ITEMS && JEST_SUMMARY_LINE.test(trimmed)) {
+      summaryLines.push(trimmed);
+    }
+    if (testCandidates.length < FAILURE_SUMMARY_MAX_ITEMS) {
+      if (trimmed.includes('✕')) testCandidates.push(clampLine(trimmed));
+      else {
+        const bullet = JEST_FAILURE_BULLET.exec(trimmed);
+        const name = bullet?.[1]?.trim();
+        if (name && !JEST_BULLET_NOISE.test(name)) testCandidates.push(clampLine(`● ${name}`));
+      }
+    }
+  }
+
+  const jestLike = failedSuites.length > 0
+    || summaryLines.some((line) => line.startsWith('Tests:') || line.startsWith('Test Suites:'));
+
+  return {
+    format: jestLike ? 'jest' : 'generic',
+    failedSuites,
+    // 非 jest 输出里的 `●` / `✕` 只是巧合，不冒充失败用例清单。
+    failedTests: jestLike ? testCandidates : [],
+    summaryLines,
+    tailLines: tailLines(lines, FAILURE_SUMMARY_MAX_TAIL_LINES),
+    stderrTailLines: tailLines(stderrLines, FAILURE_SUMMARY_MAX_TAIL_LINES),
+  };
+}
+
 function runVerificationCommand(
   command: string,
   cwd: string,
@@ -119,6 +244,10 @@ function runVerificationCommand(
         : 0;
       const boundedStdout = boundedOutput(stdout, maxOutputChars);
       const boundedStderr = boundedOutput(stderr, maxOutputChars);
+      // 失败归因摘要取自**完整**输出（stdout/stderr 的截断不影响它）。
+      const failureSummary = exitCode !== 0 || timedOut
+        ? extractFailureSummary(stdout, stderr)
+        : undefined;
       resolve({
         command,
         cwd,
@@ -129,9 +258,53 @@ function runVerificationCommand(
         stderr: boundedStderr.text,
         ...(boundedStdout.truncated ? { stdoutTruncated: true } : {}),
         ...(boundedStderr.truncated ? { stderrTruncated: true } : {}),
+        ...(failureSummary ? { failureSummary } : {}),
       });
     });
   });
+}
+
+/** 一次复跑的证据（嵌在失败记录旁）：与首跑同形但去掉 kind / locations。 */
+function toRerunRecord(record: TaskDeliveryVerificationRecordWithKind): TaskDeliveryVerificationRerun {
+  return {
+    exitCode: record.exitCode,
+    timedOut: record.timedOut,
+    durationMs: record.durationMs,
+    stdout: record.stdout,
+    stderr: record.stderr,
+    ...(record.stdoutTruncated ? { stdoutTruncated: true } : {}),
+    ...(record.stderrTruncated ? { stderrTruncated: true } : {}),
+    ...(record.failureSummary ? { failureSummary: record.failureSummary } : {}),
+  };
+}
+
+/**
+ * 偶发红自动复跑一次：**同环境**（同 cwd / 同 env）复跑，最多一次，绝不无限重试。
+ *
+ * 只对**合同命令**（含类型耦合扫这种 jest 聚合命令）生效：
+ * 内置空白检查（`git diff --check`）是确定性命令，写范围判定压根不是命令 —— 两者都不参与复跑。
+ * 复跑结果嵌在首跑记录的 `rerun` 字段里（两次运行证据都留档），**任务判定取第二次**。
+ */
+async function runContractCommand(
+  command: string,
+  cwd: string,
+  env: ReturnType<typeof resolveTaskExecutionEnv>,
+  timeoutMs: number,
+  maxBuffer: number,
+  maxOutputChars: number,
+): Promise<TaskDeliveryVerificationRecordWithKind> {
+  const record = await runVerificationCommand(command, cwd, env, timeoutMs, maxBuffer, maxOutputChars);
+  if (record.exitCode === 0 && !record.timedOut) return record;
+  const rerun = await runVerificationCommand(command, cwd, env, timeoutMs, maxBuffer, maxOutputChars);
+  return { ...record, rerun: toRerunRecord(rerun) };
+}
+
+/** 判定口径：**取第二次**（有复跑就以复跑为准）。首跑红了、复跑绿 ⇒ 任务照常 completed。 */
+function effectiveVerificationOutcome(
+  record: TaskDeliveryVerificationRecordWithKind,
+): { exitCode: number; timedOut: boolean } {
+  if (record.rerun) return { exitCode: record.rerun.exitCode, timedOut: record.rerun.timedOut };
+  return { exitCode: record.exitCode, timedOut: record.timedOut };
 }
 
 const UNTRACKED_WHITESPACE_SKIP =
@@ -229,11 +402,13 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     }
 
     const verification: TaskDeliveryVerificationRecordWithKind[] = [];
+    const executionEnv = resolveTaskExecutionEnv(process.env, input.executionEnvironment);
     for (const command of contract.verificationCommands) {
-      verification.push(await runVerificationCommand(
+      // 合同命令失败 ⇒ 同环境自动复跑一次（偶发红留证；判定取第二次）。
+      verification.push(await runContractCommand(
         command,
         input.cwd,
-        resolveTaskExecutionEnv(process.env, input.executionEnvironment),
+        executionEnv,
         timeoutMs,
         maxBuffer,
         maxOutputChars,
@@ -273,7 +448,11 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     else if (nodeModulesRealDirectory && !nodeModulesExempt) failureCode = 'node_modules_real_directory';
     else if (
       contractRecordCount !== contract.verificationCommands.length ||
-      verification.some((record) => record.exitCode !== 0 || record.timedOut)
+      verification.some((record) => {
+        // 判定口径取第二次（复跑）：首跑红、复跑绿 ⇒ 不算失败。
+        const outcome = effectiveVerificationOutcome(record);
+        return outcome.exitCode !== 0 || outcome.timedOut;
+      })
     ) failureCode = 'verification_failed';
     else if (evidenceError) failureCode = 'delivery_evidence_incomplete';
 
@@ -297,7 +476,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       } else if (plan.suites.length > 0) {
         const suites = [...plan.suites];
         const command = `npx jest ${suites.join(' ')} --silent`;
-        const record = await runVerificationCommand(
+        const record = await runContractCommand(
           command,
           input.cwd,
           resolveTaskExecutionEnv(process.env, input.executionEnvironment),
@@ -312,7 +491,8 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
           truncated: plan.truncated,
           durationMs: plan.durationMs,
         };
-        if (record.exitCode !== 0 || record.timedOut) failureCode = 'verification_failed';
+        const sweepOutcome = effectiveVerificationOutcome(record);
+        if (sweepOutcome.exitCode !== 0 || sweepOutcome.timedOut) failureCode = 'verification_failed';
       }
     }
 
