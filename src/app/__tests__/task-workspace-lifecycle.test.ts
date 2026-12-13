@@ -43,6 +43,19 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' });
 }
 
+function contractVerification<T>(records: readonly T[]): T[] {
+  return records.filter((record) => {
+    const kind = (record as { kind?: string }).kind;
+    return kind === undefined || kind === 'contract';
+  });
+}
+
+function expectBuiltinWhitespace(records: readonly unknown[]): void {
+  expect(records.filter((record) => (record as { kind?: string }).kind === 'builtin-whitespace')).toEqual([
+    expect.objectContaining({ kind: 'builtin-whitespace', locations: expect.any(Array) }),
+  ]);
+}
+
 async function makeRepo(): Promise<string> {
   const repo = await tempDir('stratix-worktree-repo-');
   git(repo, 'init');
@@ -424,11 +437,13 @@ test('G2 合规精确文件与目录前缀通过，untracked 和真实验证输�
     status: 'passed', failureCode: null, baseCommit: entry.baseCommit,
     changes: ['new-dir/nested.txt', 'tracked.txt'],
     writeScope: { status: 'passed', violations: [] },
-    verification: [
-      { command: 'node -e "console.log(\'real stdout\'); console.error(\'real stderr\')"', cwd: entry.directory, exitCode: 0, timedOut: false, stdout: 'real stdout\n', stderr: 'real stderr\n' },
-      { exitCode: 0, timedOut: false },
-    ],
   });
+  const verification = entry.deliveryAudit?.verification ?? [];
+  expect(contractVerification(verification)).toMatchObject([
+    { command: 'node -e "console.log(\'real stdout\'); console.error(\'real stderr\')"', cwd: entry.directory, exitCode: 0, timedOut: false, stdout: 'real stdout\n', stderr: 'real stderr\n' },
+    { exitCode: 0, timedOut: false },
+  ]);
+  expectBuiltinWhitespace(verification);
   expect(entry.deliveryAudit?.verification[0]?.durationMs).toBeGreaterThanOrEqual(0);
   const persisted = JSON.parse(await readFile(entry.deliveryAudit!.auditPath, 'utf8')) as { status: string };
   expect(persisted.status).toBe('passed');
@@ -464,8 +479,10 @@ test('G2 forbidden 优先于 allowed，越界任务 failed、mission 不 done �
   expect(entry).toMatchObject({ outcome: 'failed', deliveryAudit: {
     status: 'failed', failureCode: 'write_scope_violation',
     writeScope: { status: 'failed', violations: ['tracked.txt'] },
-    verification: [{ exitCode: 0 }],
   } });
+  const verification = entry.deliveryAudit?.verification ?? [];
+  expect(contractVerification(verification)).toMatchObject([{ exitCode: 0 }]);
+  expectBuiltinWhitespace(verification);
   const audit = JSON.parse(await readFile(entry.deliveryAudit!.auditPath, 'utf8')) as {
     failureCode: string; changes: string[]; writeScope: { violations: string[] };
   };
@@ -504,8 +521,12 @@ test('G2 验证命令写入越界文件后，最终采集仍判定 write_scope_v
     status: 'failed', failureCode: 'write_scope_violation',
     changes: ['verification-only.txt'],
     writeScope: { status: 'failed', violations: ['verification-only.txt'] },
-    verification: [{ command: verificationCommand, exitCode: 0, timedOut: false }],
   } });
+  const verification = entry.deliveryAudit?.verification ?? [];
+  expect(contractVerification(verification)).toMatchObject([
+    { command: verificationCommand, exitCode: 0, timedOut: false },
+  ]);
+  expectBuiltinWhitespace(verification);
   const audit = JSON.parse(await readFile(entry.deliveryAudit!.auditPath, 'utf8')) as {
     failureCode: string; changes: string[]; writeScope: { violations: string[] };
   };
@@ -543,11 +564,13 @@ test('G2 真实验证非零退出即 failed，保留输出且绝不采用 worker
   const [entry] = await readTaskWorkspaceRegistry(dataDir);
   expect(entry.deliveryAudit).toMatchObject({
     status: 'failed', failureCode: 'verification_failed',
-    verification: [
-      { exitCode: 7, timedOut: false, stdout: 'before failure\n', stderr: 'deliberate failure\n' },
-      { exitCode: 0, stdout: 'still recorded\n' },
-    ],
   });
+  const verification = entry.deliveryAudit?.verification ?? [];
+  expect(contractVerification(verification)).toMatchObject([
+    { exitCode: 7, timedOut: false, stdout: 'before failure\n', stderr: 'deliberate failure\n' },
+    { exitCode: 0, stdout: 'still recorded\n' },
+  ]);
+  expectBuiltinWhitespace(verification);
 });
 
 test('gitignore 内 allowedPaths 改动形成自动 WIP，并命中回合提前结束检测', async () => {
