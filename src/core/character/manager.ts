@@ -16,8 +16,8 @@
  *
  * HudCommand 来源（@since v3.6 接线）：
  *   - `character.persona.update`（契约里自带的命令）：HUD 改角色提示词的**唯一**公开入口，
- *     由 core/runtime.ts 接线到 manager.updatePersona。本任务之前的 Phase 2 留 TODO，
- *     见 core/runtime.ts 的 handleCommand 'character.persona.update' case。
+ *     由 core/runtime.ts 接线到 manager.updatePersona（Phase 2 期间 handler 未接，
+ *     v3.6 起见 core/runtime.ts 的 handleCommand 'character.persona.update' case）。
  *   - 经验（grantExperience）：契约里**没有**对应的 HudCommand 位（per HUD 手动涨经验会变成假养成），
  *     故仍只作为 manager 的程序化入口暴露给 world/agent-link 的回报链路使用。
  *
