@@ -518,6 +518,24 @@ export interface McpHost {
   readonly adoptResidualTask?: (taskId: string) => ResidualAdoptionOutcome;
   /** Agent 任务结果信封/批量/等待读口；与 HTTP 共用同一服务实例。 */
   readonly taskResults?: TaskResultService;
+  /**
+   * **交付血统探针**（@since task_1797175679268_3）—— 已完成交付是否已并回基线的只读判定口
+   *   （git merge-base --is-ancestor <head> <base>，三态：true 已并回 / false 未并回 / null 判不了）。
+   *
+   * why 是**端口**：判定要真的跑 git（child_process），MCP 工具层零 fs / 零子进程
+   *   （协议层不认识执行环）—— 权威实现在 app/services/delivery-lineage-node.ts
+   *   的 `createGitDeliveryLineageProbeNode`（spawnSync + 超时 + 正结论缓存），组合根接线见
+   *   stratix-gateway/index.ts 的 mcpHost 构造。
+   *
+   * 契约：
+   *   - **只读** —— 探针不许 checkout / merge / push / 改任何引用；
+   *   - 同步签名（merge-base 毫秒级）；抛错一律按「判不了」处理，不往上炸；
+   *   - 判定的基线取**每条交付自己的** workspace.baseCommit（交付时分支的起点），
+   *     不是全局 master —— 调用方（stratix_unmerged_deliveries / needs_you 的 task_results 路）负责传对；
+   *   - 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 不挂这个键 ⇒ 未并回判定整路 not_available，
+   *     工具报 internal_error、needs_you 的 task_results 源如实 not_available（行为逐字不变）。
+   */
+  readonly deliveryLineage?: (headCommit: string, baseCommit: string) => boolean | null;
   /** 项目级单活跃驱动者；生产 gateway 与 core manager 注入同一实例。 */
   readonly drivers?: TaskDriverService;
   /**

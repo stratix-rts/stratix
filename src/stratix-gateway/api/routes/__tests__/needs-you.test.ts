@@ -202,6 +202,8 @@ describe('「需要你」收件箱读口：/api/needs-you（task_1796779191256_3
       requirement_gates: { status: 'available' },
       eval_loops: { status: 'available' },
       atlas_segments: { status: 'not_available', reason: expect.any(String) },
+      // 没接任务结果读口 / 血统探针 ⇒ 未并回一路如实 not_available（task_1797175679268_3）。
+      task_results: { status: 'not_available', reason: expect.any(String) },
     });
     // 纯读：没发命令、世界态没动。
     expect(dispatched).toEqual([]);
@@ -308,5 +310,86 @@ describe('「需要你」收件箱读口：/api/needs-you（task_1796779191256_3
     await request(app).delete('/api/needs-you').expect(404);
 
     expect(dispatched).toEqual([]);
+  });
+
+  // ---- async 化之后的两条新口径（task_1797175679268_3）：await 收整段 / 抛错收 500 ----
+
+  test('async 读口（task_1797175679268_3）：接了任务结果读口 + 探针 ⇒ 200 收整段（task_results available）', async () => {
+    const { host } = fixture(MISSIONS, 'project-a');
+    // 最小任务结果读口替身：done 视图给一条带工作区的完成信封；探针判「未并回」。
+    const wired = {
+      ...host,
+      taskResults: {
+        get: async () => null,
+        list: async () => ({
+          tasks: [
+            {
+              taskId: 'task-hang',
+              characterId: 'character-a',
+              instanceId: 'project-a',
+              driver: null,
+              status: 'completed',
+              failureCode: null,
+              workspace: { path: '/tmp/ws', branch: 'stratix/task-hang', baseCommit: 'base', headCommit: 'head', wipCommit: null },
+              changes: { files: [], untracked: [] },
+              verification: { command: null, exitCode: null, passed: null, failed: null, skipped: null, logPath: null },
+              artifacts: { reportPath: null, rescueDir: null, diffPath: null, sessionLogPath: null },
+              dependsOn: [],
+              blockedBy: null,
+              segments: [],
+              timing: { queuedAt: 0, startedAt: 0, completedAt: PINNED_NOW, durationMs: 0 },
+              goalTitle: '悬着的交付',
+            },
+          ],
+          nextCursor: null,
+        }),
+        wait: async () => null,
+      } as unknown as McpHost['taskResults'],
+      deliveryLineage: (head: string, base: string): boolean | null => head === 'head' && base === 'base' ? false : null,
+    } as NeedsYouReadHost;
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(PINNED_NOW);
+    try {
+      const response = await request(appOf(wired)).get('/api/needs-you').expect(200);
+
+      expect(response.body.success).toBe(true);
+      const section = response.body.data as NeedsYouSection;
+      // 第七类进了收件箱（与既有各路并存）：带任务号 / 分支 / 基线 / 完成时间。
+      const entry = section.items.find((item) => item.id === 'unmerged_delivery:task-hang');
+      expect(entry).toMatchObject({
+        kind: 'unmerged_delivery',
+        title: '悬着的交付',
+        branch: 'stratix/task-hang',
+        baseCommit: 'base',
+        ageUnknown: false,
+      });
+      expect(section.counts.unmerged_delivery).toBe(1);
+      expect(section.sources.task_results).toEqual({ status: 'available' });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test('读抛错 ⇒ 500 + internal-error（不吞成空收件箱，async 化后口径不变）', async () => {
+    const { host } = fixture(MISSIONS, 'project-a');
+    // 拼装里没有 try/catch 的口：需求门账本（listOpen 在两处直接读）——它一抛，readNeedsYou 整段 reject，
+    // 路由按 express 惯例回 500，而不是吞成「空收件箱」。
+    const broken = {
+      ...host,
+      requirementGates: {
+        register: () => null,
+        recordVerdict: () => null,
+        get: () => null,
+        listOpen: () => { throw new Error('门账本不可用'); },
+        lastWriteError: () => null,
+      },
+    } as NeedsYouReadHost;
+
+    const response = await request(appOf(broken)).get('/api/needs-you').expect(500);
+
+    expect(response.body).toMatchObject({
+      success: false,
+      code: 'internal-error',
+      error: expect.stringContaining('门账本不可用'),
+    });
   });
 });

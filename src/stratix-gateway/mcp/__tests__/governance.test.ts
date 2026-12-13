@@ -35,7 +35,7 @@ import { createCoreMcpHost } from '../context';
 import { McpToolError } from '../envelope';
 import { buildToolRegistry } from '../registry';
 import { DEFAULT_MCP_TOOLS } from '../server';
-import { copilotStatusTool, missionReadyTool, readCopilotEvents, readNeedsYou } from '../tools/governance';
+import { copilotStatusTool, missionReadyTool, readCopilotEvents, readNeedsYou, unmergedDeliveriesTool } from '../tools/governance';
 import type { McpHost, ToolSpec } from '../types';
 
 function mission(
@@ -555,7 +555,7 @@ describe('stratix_copilot_status · needs_you 段（mission_1796770596007_7 S2�
     readonly oldestWaitingMs: number | null;
     readonly generatedAt: number;
     readonly sources: Readonly<
-      Record<'world_state' | 'requirement_gates' | 'eval_loops' | 'atlas_segments', SourceStatus>
+      Record<'world_state' | 'requirement_gates' | 'eval_loops' | 'atlas_segments' | 'task_results', SourceStatus>
     >;
   }
 
@@ -676,6 +676,7 @@ describe('stratix_copilot_status · needs_you 段（mission_1796770596007_7 S2�
       eval_loop: 0,
       atlas_block: 0,
       task_question: 0,
+      unmerged_delivery: 0,
     });
     expect(needsYou.oldestWaitingMs).toBe(needsYou.generatedAt - 100);
     // 没接端口的宿主：三路如实报 not_available（world_state 恒 available）。
@@ -684,6 +685,7 @@ describe('stratix_copilot_status · needs_you 段（mission_1796770596007_7 S2�
       requirement_gates: { status: 'not_available', reason: expect.stringContaining('没有需求门账本') },
       eval_loops: { status: 'not_available', reason: expect.stringContaining('没有自循环读口') },
       atlas_segments: { status: 'not_available', reason: expect.stringContaining('Atlas 段没有列出端口') },
+      task_results: { status: 'not_available', reason: expect.stringContaining('没有任务结果读口') },
     });
     // 纯读投影：没发命令、世界态没动。
     expect(dispatched).toEqual([]);
@@ -753,6 +755,7 @@ describe('stratix_copilot_status · needs_you 段（mission_1796770596007_7 S2�
       eval_loop: 0,
       atlas_block: 0,
       task_question: 1,
+      unmerged_delivery: 0,
     });
     // 指向的工具真实存在（悬空指路 = agent 扑空）。
     const names = new Set(buildToolRegistry(DEFAULT_MCP_TOOLS).listTools().map((tool) => tool.name));
@@ -838,12 +841,14 @@ describe('stratix_copilot_status · needs_you 段（mission_1796770596007_7 S2�
       eval_loop: 2,
       atlas_block: 0,
       task_question: 0,
+      unmerged_delivery: 0,
     });
     expect(needsYou.sources).toEqual({
       world_state: { status: 'available' },
       requirement_gates: { status: 'available' },
       eval_loops: { status: 'available' },
       atlas_segments: { status: 'not_available', reason: expect.any(String) },
+      task_results: { status: 'not_available', reason: expect.stringContaining('没有任务结果读口') },
     });
     // 同一次调用里 requirement_gates 段与 needs_you 的需求门一路是同一个过滤结果。
     expect(data.requirement_gates).toMatchObject({
@@ -964,6 +969,7 @@ describe('stratix_copilot_status · needs_you 段（mission_1796770596007_7 S2�
       eval_loop: 0,
       atlas_block: 0,
       task_question: 0,
+      unmerged_delivery: 0,
     });
   });
 
@@ -1014,14 +1020,14 @@ describe('readNeedsYou：对外读口与 stratix_copilot_status 的 needs_you �
         host,
         { instance_id: 'project-b' },
       );
-      const section = readNeedsYou(host, 'project-b', now);
+      const section = await readNeedsYou(host, 'project-b', now);
 
       // 同一份拼装：逐字段相等（含 generatedAt —— 两边都是钉住的 now）。
       expect(section).toEqual(data.needs_you);
       expect(section.generatedAt).toBe(now);
       expect(data.needs_you.generatedAt).toBe(now);
       // now 缺省取 Date.now()：钉住时钟下与显式传 now 同一份。
-      expect(readNeedsYou(host, 'project-b')).toEqual(section);
+      expect(await readNeedsYou(host, 'project-b')).toEqual(section);
       // 按请求的副本过滤：只含 project-b 那条，活跃副本（project-a）的不入列。
       expect(section.items.map((item) => item.id)).toEqual(['mission_confirm:theirs']);
       expect(section.counts.mission_confirm).toBe(1);
@@ -1071,5 +1077,301 @@ describe('readCopilotEvents（SAC D11 ③：副驾事件包的只读读口）', 
     expect(section.source).toEqual({ status: 'unavailable', reason: '存档读不了' });
     expect(section.packets).toEqual([]);
     expect(section.returned).toBe(0);
+  });
+});
+
+// ============================================================================
+// 未并回交付（task_1797175679268_3）：needs_you 第七类 + stratix_unmerged_deliveries
+// 判据：git merge-base --is-ancestor <head> <base>（head/base 取每条信封自己的 workspace）；
+// 三态不猜：merged 不入列、unmerged 才入列、unknown（探针 null / 抛错 / 无资格）只报数。
+// ============================================================================
+
+describe('未并回交付（task_1797175679268_3）', () => {
+  /** 探针替身：按记录直接给结论；不在记录里的提交对抛错（模拟 git 摸不到）。 */
+  const probeOf = (verdicts: Record<string, boolean>): McpHost['deliveryLineage'] =>
+    (head: string, base: string): boolean | null => {
+      const key = `${head}→${base}`;
+      if (key in verdicts) return verdicts[key];
+      throw new Error(`git not available for ${key}`);
+    };
+
+  async function needsYouOfLocal(host: McpHost, args: Record<string, unknown>) {
+    const data = await call<{ needs_you: {
+      readonly items: NeedsYouItem[];
+      readonly counts: Record<NeedsYouKind, number>;
+      readonly sources: Record<string, { status: string; reason?: string }>;
+    } }>(copilotStatusTool, host, args);
+    return data.needs_you;
+  }
+
+  /** 完成信封：带工作区（分支 / 基线 / 末端提交）与完成时间。 */
+  function delivered(id: string, patch: Partial<TaskResultEnvelope> = {}): TaskResultEnvelope {
+    return {
+      ...resultEnvelope(task(id, { status: 'completed', endedAt: 1_700_000_000_000 })),
+      workspace: {
+        path: `/tmp/ws/${id}`,
+        branch: `stratix/${id}`,
+        baseCommit: `base-${id}`,
+        headCommit: `head-${id}`,
+        wipCommit: null,
+      },
+      timing: { queuedAt: 0, startedAt: 0, completedAt: 1_700_000_000_000, durationMs: 0 },
+      goalTitle: `修门槛（${id}）`,
+      ...patch,
+    };
+  }
+
+  describe('needs_you 第七类 unmerged_delivery', () => {
+    it('探针判成 unmerged ⇒ 入列（带任务号 / 分支 / 基线 / 完成时间，action 指向 stratix_unmerged_deliveries）；merged 不入列', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store, [
+        delivered('task-merged', { taskId: 'task-merged' }),
+        delivered('task-unmerged'),
+      ]);
+      // merged：head 是 base 的祖先；unmerged：不是。
+      const wired: McpHost = {
+        ...host,
+        deliveryLineage: probeOf({
+          'head-task-merged→base-task-merged': true,
+          'head-task-unmerged→base-task-unmerged': false,
+        }),
+      };
+
+      const needsYou = await needsYouOfLocal(wired, { instance_id: 'project-a' });
+
+      expect(needsYou.counts).toEqual({
+        task_approval: 0,
+        mission_confirm: 0,
+        requirement_gate: 0,
+        eval_loop: 0,
+        atlas_block: 0,
+        task_question: 0,
+        unmerged_delivery: 1,
+      });
+      expect(needsYou.items).toHaveLength(1);
+      expect(needsYou.items[0]).toMatchObject({
+        id: 'unmerged_delivery:task-unmerged',
+        kind: 'unmerged_delivery',
+        title: '修门槛（task-unmerged）',
+        branch: 'stratix/task-unmerged',
+        baseCommit: 'base-task-unmerged',
+        ageUnknown: false,
+        blockedKind: 'decision',
+        action: { tool: 'stratix_unmerged_deliveries', args: { task_id: 'task-unmerged' } },
+      });
+      // 判成 unmerged 才有源：task_results available（unknown=0）。
+      expect(needsYou.sources.task_results).toEqual({ status: 'available' });
+    });
+
+    it('探针判不了（null / 抛错 / 信封没记提交）⇒ 不入列、counts 不虚报，sources.task_results 如实报 unavailable（带条数）', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store, [
+        delivered('task-null', { workspace: { path: '/tmp', branch: 'b', baseCommit: 'base', headCommit: null, wipCommit: null } }),
+        // 探针会抛错的一对（替身按 key 查表，找不到就抛）。
+        delivered('task-throw', { workspace: { path: '/tmp', branch: 'b', baseCommit: 'base-x', headCommit: 'head-x', wipCommit: null } }),
+        // 没记提交 ⇒ 无资格，判不了。
+        delivered('task-nocommit', { workspace: null }),
+      ]);
+      const wired: McpHost = { ...host, deliveryLineage: probeOf({}) };
+
+      const needsYou = await needsYouOfLocal(wired, { instance_id: 'project-a' });
+
+      expect(needsYou.items).toHaveLength(0);
+      expect(needsYou.counts.unmerged_delivery).toBe(0);
+      expect(needsYou.sources.task_results).toEqual({
+        status: 'unavailable',
+        reason: expect.stringContaining('有 3 条已完成交付的并回状态判不了'),
+      });
+    });
+
+    it('宿主没接任务结果读口或探针 ⇒ 这一路如实 not_available，不冒充「没有未并回交付」', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store);
+
+      const needsYou = await needsYouOfLocal(host, { instance_id: 'project-a' });
+
+      expect(needsYou.items).toHaveLength(0);
+      expect(needsYou.counts.unmerged_delivery).toBe(0);
+      expect(needsYou.sources.task_results).toEqual({
+        status: 'not_available',
+        reason: expect.stringContaining('没有任务结果读口'),
+      });
+    });
+
+    it('别的副本的交付不进本实例的收件箱（inInstanceScope 过滤）；结果读口抛错 ⇒ unavailable（不吞错）', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store, [
+        delivered('task-other', { instanceId: 'project-b' }),
+      ]);
+      const wired: McpHost = {
+        ...host,
+        deliveryLineage: probeOf({ 'head-task-other→base-task-other': false }),
+      };
+      const scoped = await needsYouOfLocal(wired, { instance_id: 'project-a' });
+      expect(scoped.items).toHaveLength(0);
+      expect(scoped.sources.task_results).toEqual({ status: 'available' });
+
+      const brokenHost: McpHost = {
+        ...wired,
+        taskResults: { ...wired.taskResults!, list: async () => { throw new Error('结果库不可用'); } },
+      };
+      const failing = await needsYouOfLocal(brokenHost, { instance_id: 'project-a' });
+      expect(failing.items).toHaveLength(0);
+      expect(failing.sources.task_results).toEqual({
+        status: 'unavailable',
+        reason: '结果库不可用',
+      });
+    });
+  });
+
+  describe('stratix_unmerged_deliveries', () => {
+    interface UnmergedData {
+      readonly instance_id: string;
+      readonly items: ReadonlyArray<{
+        readonly task_id: string;
+        readonly title: string | null;
+        readonly branch: string | null;
+        readonly base_commit: string | null;
+        readonly head_commit: string | null;
+        readonly completed_at: number | null;
+        readonly verdict: 'unmerged';
+        readonly age_unknown: boolean;
+      }>;
+      readonly returned: number;
+      readonly unmerged_count: number;
+      readonly unknown_count: number;
+      readonly scanned_count: number;
+      readonly next_cursor?: string;
+    }
+
+    it('只列判成 unmerged 的（带任务号 / 分支 / 基线 / 完成时间）；merged / unknown 不列，unknown_count 如实报数', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store, [
+        delivered('task-a'),
+        delivered('task-b'),
+        delivered('task-c', { workspace: null }),
+      ]);
+      const wired: McpHost = {
+        ...host,
+        deliveryLineage: probeOf({
+          'head-task-a→base-task-a': false,
+          'head-task-b→base-task-b': true,
+        }),
+      };
+
+      const data = await call<UnmergedData>(unmergedDeliveriesTool, wired, { instance_id: 'project-a' });
+
+      expect(data.items.map((item) => item.task_id)).toEqual(['task-a']);
+      expect(data.items[0]).toEqual({
+        task_id: 'task-a',
+        title: '修门槛（task-a）',
+        branch: 'stratix/task-a',
+        base_commit: 'base-task-a',
+        head_commit: 'head-task-a',
+        completed_at: 1_700_000_000_000,
+        verdict: 'unmerged',
+        age_unknown: false,
+      });
+      expect(data.returned).toBe(1);
+      expect(data.unmerged_count).toBe(1);
+      expect(data.unknown_count).toBe(1);
+      expect(data.scanned_count).toBe(3);
+      expect(data.next_cursor).toBeUndefined();
+    });
+
+    it('分页：limit 截页 + next_cursor 续读不重不漏；游标按 (completed_at, task_id) 定位', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store, [
+        delivered('task-old', { timing: { queuedAt: 0, startedAt: 0, completedAt: 1_000, durationMs: 0 } }),
+        delivered('task-mid', { timing: { queuedAt: 0, startedAt: 0, completedAt: 2_000, durationMs: 0 } }),
+        delivered('task-new', { timing: { queuedAt: 0, startedAt: 0, completedAt: 3_000, durationMs: 0 } }),
+      ]);
+      const wired: McpHost = {
+        ...host,
+        deliveryLineage: probeOf({
+          'head-task-old→base-task-old': false,
+          'head-task-mid→base-task-mid': false,
+          'head-task-new→base-task-new': false,
+        }),
+      };
+
+      const page1 = await call<UnmergedData>(unmergedDeliveriesTool, wired, { instance_id: 'project-a', limit: 2 });
+      expect(page1.items.map((item) => item.task_id)).toEqual(['task-old', 'task-mid']);
+      expect(page1.unmerged_count).toBe(3);
+      expect(page1.next_cursor).toBeDefined();
+
+      const page2 = await call<UnmergedData>(unmergedDeliveriesTool, wired, {
+        instance_id: 'project-a',
+        limit: 2,
+        cursor: page1.next_cursor,
+      });
+      expect(page2.items.map((item) => item.task_id)).toEqual(['task-new']);
+      expect(page2.next_cursor).toBeUndefined();
+    });
+
+    it('时间窗 completed_after / completed_before 按完成时间过滤；没记完成时间的条目 age_unknown=true 且时间窗过滤时排除', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store, [
+        delivered('task-early', { timing: { queuedAt: 0, startedAt: 0, completedAt: 1_000, durationMs: 0 } }),
+        delivered('task-late', { timing: { queuedAt: 0, startedAt: 0, completedAt: 9_000, durationMs: 0 } }),
+        delivered('task-unknown-age', { timing: undefined, endedAt: null }),
+      ]);
+      const wired: McpHost = {
+        ...host,
+        deliveryLineage: probeOf({
+          'head-task-early→base-task-early': false,
+          'head-task-late→base-task-late': false,
+          'head-task-unknown-age→base-task-unknown-age': false,
+        }),
+      };
+
+      const windowed = await call<UnmergedData>(unmergedDeliveriesTool, wired, {
+        instance_id: 'project-a',
+        completed_after: 500,
+        completed_before: 5_000,
+      });
+      expect(windowed.items.map((item) => item.task_id)).toEqual(['task-early']);
+
+      const noWindow = await call<UnmergedData>(unmergedDeliveriesTool, wired, { instance_id: 'project-a' });
+      const aged = noWindow.items.find((item) => item.task_id === 'task-unknown-age');
+      expect(aged?.age_unknown).toBe(true);
+      expect(aged?.completed_at).toBeNull();
+    });
+
+    it('completed_after > completed_before ⇒ invalid_arguments；坏游标 ⇒ invalid_arguments（带 hint）', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store, [delivered('task-a')]);
+      const wired: McpHost = { ...host, deliveryLineage: probeOf({ 'head-task-a→base-task-a': false }) };
+
+      await expect(
+        call(unmergedDeliveriesTool, wired, { instance_id: 'project-a', completed_after: 10, completed_before: 5 }),
+      ).rejects.toMatchObject({ code: 'invalid_arguments' });
+
+      await expect(
+        call(unmergedDeliveriesTool, wired, { instance_id: 'project-a', cursor: 'not-a-cursor' }),
+      ).rejects.toMatchObject({ code: 'invalid_arguments', hint: expect.stringContaining('next_cursor') });
+    });
+
+    it('宿主未接读口或探针 ⇒ internal_error（不冒充空清单）；探针判不了的条数随窗口如实带出', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store, [delivered('task-a')]);
+
+      await expect(call(unmergedDeliveriesTool, host, { instance_id: 'project-a' }))
+        .rejects.toBeInstanceOf(McpToolError);
+
+      const noProbe: McpHost = { ...host, deliveryLineage: undefined };
+      await expect(call(unmergedDeliveriesTool, noProbe, { instance_id: 'project-a' }))
+        .rejects.toBeInstanceOf(McpToolError);
+    });
+
+    it('工具已按域聚拢注册在清单里（位次紧跟 stratix_task_wait，readOnly=true）', () => {
+      const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
+      const names = registry.listTools().map((tool) => tool.name);
+      expect(names.indexOf('stratix_unmerged_deliveries')).toBe(names.indexOf('stratix_task_wait') + 1);
+      const spec = registry.getTool('stratix_unmerged_deliveries');
+      expect(spec).toBeDefined();
+      expect(spec!.readOnly).toBe(true);
+      expect(spec!.errors).toEqual(['invalid_arguments', 'internal_error']);
+    });
   });
 });

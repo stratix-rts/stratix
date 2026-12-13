@@ -78,7 +78,19 @@ export function createNeedsYouRoutes(options: NeedsYouRoutesOptions): Router {
     // 缺省 / 空串 ⇒ 活跃副本（与 MCP 工具的 readInstanceId 同一句，不另写一版比较）。
     const instanceId = parsed.value ?? host.getWorldState().activeInstanceId ?? DEFAULT_INSTANCE_ID;
     // 每次读都是当下的一份快照（**不缓存**）：拼装与 MCP 工具走同一个函数。
-    res.json({ success: true, data: readNeedsYou(host, instanceId) });
+    // async（@since task_1797175679268_3）：未并回交付一路要翻任务结果的 done 视图（Promise 读口）——
+    // 读抛错按 express 惯例交给错误中间件，不在这里吞成「空收件箱」。
+    void readNeedsYou(host, instanceId)
+      .then((section) => {
+        res.json({ success: true, data: section });
+      })
+      .catch((error: unknown) => {
+        res.status(500).json({
+          success: false,
+          error: error instanceof Error ? error.message : String(error),
+          code: 'internal-error',
+        });
+      });
   });
 
   return router;

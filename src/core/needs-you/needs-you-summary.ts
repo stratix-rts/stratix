@@ -1,10 +1,13 @@
 /**
  * 文件职责：**「需要你」收件箱的纯读投影**（@since task_1796774501137_4，编组任务 mission_1796770596007_7 的 S1 切片）——
- *   把五路「在等人」的事项投影成同一份 NeedsYouSummary：是什么（kind）、哪类阻塞（blockedKind）、
+ *   把各路「在等人」的事项投影成同一份 NeedsYouSummary：是什么（kind）、哪类阻塞（blockedKind）、
  *   等了多久（since / waitingMs / ageUnknown）、该用哪条工具处理（action）。
  *   五路：任务待批准 / 编组待确认 / 需求门没过 / 自循环等副驾或等人 / Atlas 段被挡。
  *   SAC B04 追加第六路：拉取式任务的阻塞提问（task_question —— pipeline.stage = needs_copilot 的在办任务）。
- * 输入：NeedsYouInput —— 调用方给的结构化最小形状（五个只读列表 + 可选时钟 now）。
+ *   @since task_1797175679268_3 追加第七路：未并回交付（unmerged_delivery）—— 已完成但血统上
+ *   还没并回基线的任务交付等人裁决是否并回；判定本身在 delivery-lineage.ts（可注入探针），
+ *   本模块只把判成 unmerged 的条目画进收件箱。
+ * 输入：NeedsYouInput —— 调用方给的结构化最小形状（六个只读列表 + 可选时钟 now）。
  * 输出：NeedsYouSummary —— items（按等待时长降序、最多 20 条）、counts（全量）、oldestWaitingMs（全量）、generatedAt。
  * 禁止事项：
  *   1. 改任何状态机、新增状态词 —— 这里只读投影：不写 store、不发命令、不产生任何副作用；
@@ -39,14 +42,16 @@ import { buildEventPacket } from './event-packet';
  * 出参形状
  * ------------------------------------------------------------------ */
 
-/** 六类「在等人」的事项（task_question：SAC B04 追加 —— 拉取式任务的阻塞提问）。 */
+/** 六类「在等人」的事项（task_question：SAC B04 追加 —— 拉取式任务的阻塞提问）。
+ *  第七类 unmerged_delivery（@since task_1797175679268_3）：已完成但未并回基线的交付等人裁决是否并回。 */
 export type NeedsYouKind =
   | 'task_approval'
   | 'mission_confirm'
   | 'requirement_gate'
   | 'eval_loop'
   | 'atlas_block'
-  | 'task_question';
+  | 'task_question'
+  | 'unmerged_delivery';
 
 /** 阻塞类型只有三种：等批准（approval）/ 等回答（question）/ 等裁决（decision）。 */
 export type NeedsYouBlockedKind = 'approval' | 'question' | 'decision';
@@ -67,6 +72,10 @@ export interface NeedsYouItem {
   readonly characterId?: string;
   readonly missionId?: string;
   readonly taskId?: string;
+  /** 未并回交付（unmerged_delivery，@since task_1797175679268_3）独有：工作区分支名；其它路不出现键。 */
+  readonly branch?: string;
+  /** 未并回交付独有：基线提交；其它路不出现键。 */
+  readonly baseCommit?: string;
   /** 实体上已有的时间戳；没有 = null（不编造）。 */
   readonly since: number | null;
   /** now − since；since 为 null 时 null。 */
@@ -88,7 +97,7 @@ export interface NeedsYouSummary {
    * 把等得短的批准 / 提问挤出 items —— 收件箱最该让人看见的东西反而看不见。
    */
   readonly items: readonly NeedsYouItem[];
-  /** 按 kind 计数，统计的是**全量**（去重后、取舍前），不是 items 窗口里的那几条。六个键恒在。 */
+  /** 按 kind 计数，统计的是**全量**（去重后、取舍前），不是 items 窗口里的那几条。七个键恒在。 */
   readonly counts: Readonly<Record<NeedsYouKind, number>>;
   /** 全量里最大的 waitingMs；没有一条知道等了多久 = null。 */
   readonly oldestWaitingMs: number | null;
@@ -172,6 +181,28 @@ export interface NeedsYouAtlasSegmentInput {
   readonly since?: number | null;
 }
 
+/**
+ * 未并回交付的入参（@since task_1797175679268_3）。调用方只传**判定为 unmerged** 的记录：
+ *   并没并回的判定（merged / unmerged / unknown，可注入探针）住在 delivery-lineage.ts，
+ *   本模块不跑 git、不自己判 —— 谁拼装（gateway 的 readNeedsYou / MCP 工具）谁先判，判完把
+ *   unmerged 的喂进来。unknown / merged / 没资格判的都不入列（unknown 在 counts 里是 0
+ *   不表示没有，与其它路同款：拼装层用数据源状态如实说明）。
+ */
+export interface NeedsYouUnmergedDeliveryInput {
+  /** 任务 id（任务号）—— id 与 action 参数都指向它。 */
+  readonly id: string;
+  /** 展示用的标题；缺省给「未并回交付：任务 <id>」。 */
+  readonly title?: string | null;
+  /** 任务工作区分支名（血统上悬着的那条分支）；没有就不传（title/detail 不编造分支名）。 */
+  readonly branch?: string | null;
+  /** 基线提交（交付时分支的起点）；没有就不传。 */
+  readonly baseCommit?: string | null;
+  /** 完成时间（实体上已有的时间戳：timing.completedAt ?? endedAt）；没有就不传（⇒ ageUnknown）。 */
+  readonly since?: number | null;
+  /** 人话补充（拼装层想说的口径，如「判定基线 x）；缺省由本模块给一句）。 */
+  readonly detail?: string | null;
+}
+
 /** buildNeedsYouSummary 的入参。全部可选：缺省 / 空数组 / null 都按「没有」处理。 */
 export interface NeedsYouInput {
   readonly tasks?: readonly NeedsYouTaskInput[] | null;
@@ -179,6 +210,8 @@ export interface NeedsYouInput {
   readonly requirementGates?: readonly NeedsYouRequirementGateInput[] | null;
   readonly evalLoops?: readonly NeedsYouEvalLoopInput[] | null;
   readonly atlasSegments?: readonly NeedsYouAtlasSegmentInput[] | null;
+  /** 未并回交付（@since task_1797175679268_3）：调用方判完只喂 unmerged 的。 */
+  readonly unmergedDeliveries?: readonly NeedsYouUnmergedDeliveryInput[] | null;
   /** 可选时钟（毫秒时间戳）；缺省 Date.now()。 */
   readonly now?: number | null;
 }
@@ -208,6 +241,8 @@ export const NEEDS_YOU_WINDOW_BY_KIND: Readonly<Record<NeedsYouKind, number>> = 
   atlas_block: 4,
   // SAC B04：阻塞提问与待批准 / 需求门同属「等人拍板 / 等人回答」，不另设小上限。
   task_question: NEEDS_YOU_MAX_ITEMS,
+  // 未并回交付（@since task_1797175679268_3）：同属「等人裁决」，不另设小上限。
+  unmerged_delivery: NEEDS_YOU_MAX_ITEMS,
 });
 
 /** detail 里最多内联几条明细原文（问题 / 差距）；条数照实给，超出只列前几条。 */
@@ -216,6 +251,11 @@ const MAX_DETAIL_EXAMPLES = 3;
 const TASK_APPROVAL_DETAIL = '计划待批准：批准走 task.approve，驳回走 task.reject';
 
 const MISSION_CONFIRM_DETAIL = '待确认开工：确认或拒绝走 stratix_mission_confirm';
+
+/** 未并回交付的缺省 detail（@since task_1797175679268_3）—— 指向看清单与看详情的既有工具。 */
+const UNMERGED_DELIVERY_DETAIL =
+  '交付尚未并回基线（git merge-base 判定 off-master）：是否并回由人裁决；' +
+  '清单看 stratix_unmerged_deliveries，详情看 stratix_task_result';
 
 /** 阻塞提问进「需要你」的阶段词（DESIGN §8.3：blocked ↔ pipeline.stage = needs_copilot）。 */
 const TASK_QUESTION_STAGE = 'needs_copilot';
@@ -239,6 +279,10 @@ interface NeedsYouDraft {
   readonly characterId?: string;
   readonly missionId?: string;
   readonly taskId?: string;
+  /** 未并回交付的工作区分支名（@since task_1797175679268_3）；其它路没有这个字段。 */
+  readonly branch?: string;
+  /** 未并回交付的基线提交（@since task_1797175679268_3）；其它路没有这个字段。 */
+  readonly baseCommit?: string;
   readonly since: number | null;
   readonly action: NeedsYouAction;
   readonly detail: string;
@@ -472,6 +516,42 @@ function atlasSegmentDrafts(segments: readonly NeedsYouAtlasSegmentInput[] | nul
   return out;
 }
 
+/**
+ * 未并回交付一路（@since task_1797175679268_3）：已完成但血统上还没并回基线的任务交付，
+ * 在等人裁决「并，还是不并」—— 干活的活已经完了（status=completed），缺的是收尾的拍板。
+ *
+ * 判定不在本模块（core 不跑 git）：拼装层（gateway）用可注入探针把每条已完成交付判成
+ * merged / unmerged / unknown，**只把 unmerged 的喂进来**。分支 / 基线 / 完成时间都只取
+ * 调用方给的、实体上已有的字段，没有就不传 —— 不编造。blockedKind = decision（等人裁决），
+ * action 指向既有工具：清单看 stratix_unmerged_deliveries，详情看 stratix_task_result。
+ */
+function unmergedDeliveryDrafts(
+  deliveries: readonly NeedsYouUnmergedDeliveryInput[] | null | undefined,
+): NeedsYouDraft[] {
+  const out: NeedsYouDraft[] = [];
+  for (const delivery of asList(deliveries)) {
+    const id = textOf(delivery.id);
+    // 没有可用任务 id 就不入列：id 与 action 参数都无从指向。
+    if (id === undefined) continue;
+    const branch = textOf(delivery.branch);
+    const baseCommit = textOf(delivery.baseCommit);
+    const detail = textOf(delivery.detail);
+    out.push({
+      id: `unmerged_delivery:${id}`,
+      kind: 'unmerged_delivery',
+      blockedKind: 'decision',
+      title: textOf(delivery.title) ?? `未并回交付：任务 ${id}`,
+      taskId: id,
+      ...(branch === undefined ? {} : { branch }),
+      ...(baseCommit === undefined ? {} : { baseCommit }),
+      since: finiteOrNull(delivery.since),
+      action: { tool: 'stratix_unmerged_deliveries', args: { task_id: id } },
+      detail: detail ?? UNMERGED_DELIVERY_DETAIL,
+    });
+  }
+  return out;
+}
+
 /* ------------------------------------------------------------------ *
  * 合并、排序、出快照
  * ------------------------------------------------------------------ */
@@ -502,6 +582,7 @@ function pickWindow(sorted: readonly NeedsYouItem[]): NeedsYouItem[] {
     eval_loop: 0,
     atlas_block: 0,
     task_question: 0,
+    unmerged_delivery: 0,
   };
   const window: NeedsYouItem[] = [];
   for (const item of sorted) {
@@ -514,7 +595,7 @@ function pickWindow(sorted: readonly NeedsYouItem[]): NeedsYouItem[] {
 }
 
 function toItem(draft: NeedsYouDraft, now: number): NeedsYouItem {
-  const { characterId, missionId, taskId } = draft;
+  const { characterId, missionId, taskId, branch, baseCommit } = draft;
   return {
     id: draft.id,
     kind: draft.kind,
@@ -523,6 +604,8 @@ function toItem(draft: NeedsYouDraft, now: number): NeedsYouItem {
     ...(characterId === undefined ? {} : { characterId }),
     ...(missionId === undefined ? {} : { missionId }),
     ...(taskId === undefined ? {} : { taskId }),
+    ...(branch === undefined ? {} : { branch }),
+    ...(baseCommit === undefined ? {} : { baseCommit }),
     since: draft.since,
     waitingMs: draft.since === null ? null : now - draft.since,
     ageUnknown: draft.since === null,
@@ -532,7 +615,7 @@ function toItem(draft: NeedsYouDraft, now: number): NeedsYouItem {
 }
 
 /**
- * 把五路「在等人」的事项合成一份收件箱快照（纯函数、零 IO）。
+ * 把各路「在等人」的事项合成一份收件箱快照（纯函数、零 IO）。
  *
  * 规则：
  *   - `id = <kind>:<实体 id>`；重复 id 只留一条（since 取更早的，detail 与其余字段取先到的）；
@@ -562,6 +645,7 @@ export function buildNeedsYouSummary(input?: NeedsYouInput | null): NeedsYouSumm
   for (const draft of gateDrafts(source.requirementGates)) add(draft);
   for (const draft of evalLoopDrafts(source.evalLoops)) add(draft);
   for (const draft of atlasSegmentDrafts(source.atlasSegments)) add(draft);
+  for (const draft of unmergedDeliveryDrafts(source.unmergedDeliveries)) add(draft);
 
   const items: NeedsYouItem[] = [...draftsById.values()].map((draft) => toItem(draft, now)).sort(compareItems);
 
@@ -572,6 +656,7 @@ export function buildNeedsYouSummary(input?: NeedsYouInput | null): NeedsYouSumm
     eval_loop: 0,
     atlas_block: 0,
     task_question: 0,
+    unmerged_delivery: 0,
   };
   let oldestWaitingMs: number | null = null;
   for (const item of items) {

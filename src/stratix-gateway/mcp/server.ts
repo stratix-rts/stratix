@@ -23,7 +23,7 @@ import { contextAppendTool, contextCompactTool, contextGetTool } from './tools/c
 import { dispatchPolicyGetTool, dispatchPolicySetTool } from './tools/dispatch-policy';
 import { driverClaimTool, driverStatusTool } from './tools/driver';
 import { GOAL_MCP_TOOLS } from './tools/goal';
-import { copilotStatusTool, missionReadyTool } from './tools/governance';
+import { copilotStatusTool, missionReadyTool, unmergedDeliveriesTool } from './tools/governance';
 import { labelDefineTool } from './tools/labels';
 import { missionCreateTool, missionCancelTool, missionCompleteTool, missionCheckpointTool, missionConfirmTool, missionDecomposeTool, missionHaltTool, missionStatusTool } from './tools/mission';
 import { PROGRAM_MCP_TOOLS } from './tools/program';
@@ -104,6 +104,7 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   taskResultTool,
   taskListTool,
   taskWaitTool,
+  unmergedDeliveriesTool, // §2.55（task_1797175679268_3：未并回交付只读清单 —— task 域只读面，位次紧跟 task_wait）
   taskCancelTool, //       §2.4
   taskSteerTool, //        §2.44（mission_1797008960193_18 S3：运行中追加指令 —— 位次紧跟 cancel）
   taskApproveTool, //      §2.46（mission_1796679285548_11：批准待批准的执行计划 —— 位次紧跟 steer）

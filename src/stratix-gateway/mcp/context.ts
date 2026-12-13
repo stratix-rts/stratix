@@ -106,6 +106,16 @@ export interface CoreMcpHostOptions {
   readonly adoptResidualTask?: (taskId: string) => ResidualAdoptionOutcome;
   /** 同进程任务结果读口；stdio 等无 service 的宿主不挂。 */
   readonly taskResults?: TaskResultService;
+  /**
+   * **交付血统探针**（@since task_1797175679268_3）—— 接到 `host.deliveryLineage`：
+   *   已完成交付是否已并回基线的只读判定（stratix_unmerged_deliveries 工具与 needs_you 的
+   *   task_results 源共用同一实例——正结论缓存跨调用存活）。
+   *   生产实现 = app 层 `createGitDeliveryLineageProbeNode`（git merge-base + 超时 + 正结论缓存，
+   *   见 app/services/delivery-lineage-node.ts），组合根在 stratix-gateway/index.ts 的 mcpHost
+   *   构造处挂。缺省 = 不挂这个键 ⇒ 未并回判定整路缺席（工具 internal_error / needs_you 如实
+   *   not_available），宿主行为逐字不变。
+   */
+  readonly deliveryLineage?: (headCommit: string, baseCommit: string) => boolean | null;
   /** 编组 token 历史读口；缺省时由 taskResults + usage 账本组成，无法组成则降级 unknown。 */
   readonly missionTokenHistory?: MissionTokenHistoryPort['readMissionTokenHistory'];
   /** usage 账本目录；缺省与 gateway 一样走 resolveRuntimePaths()。 */
@@ -408,6 +418,10 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     // 残单收编口（@since task_1797086285215_18）：缺省不挂这个键 —— 没有账本通路的宿主
     //   保持旧口径（status / cancel 只认世界态里已有的任务）。
     ...(options.adoptResidualTask ? { adoptResidualTask: options.adoptResidualTask } : {}),
+    // 交付血统探针（@since task_1797175679268_3）：缺省不挂这个键 —— 没有执行环的宿主
+    //   保持旧口径（stratix_unmerged_deliveries 报 internal_error，needs_you 的 task_results
+    //   源如实 not_available，不冒充「没有未并回交付」）。
+    ...(options.deliveryLineage ? { deliveryLineage: options.deliveryLineage } : {}),
     // 受控停止端口（@since task_252）：缺省不挂这个键 —— 工具据此如实报"本进程没有执行环"。
     ...(options.stopTask ? { stopTask: options.stopTask } : {}),
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：

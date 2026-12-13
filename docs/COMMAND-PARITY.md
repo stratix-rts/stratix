@@ -103,6 +103,10 @@ env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PAR
 - 目前没有。K1 时唯一一条双向都缺的 `mission.complete`（关单）已由 K2 补上：`HudCommand.mission.complete` + MCP 工具 `stratix_mission_complete`（`docs/MCP-SPEC.md` §2.22），登记在上面的矩阵里（COVERED，计入共 48 条）。
 - 挂了 `mission_id` 的角色任务 completed 会把编组任务推进到 `awaiting_review`；父会话复核后再用 `stratix_mission_complete` 显式关单。没有挂角色任务的编组任务（纯文档单、人工推进的单）也走同一工具，两条路都由 core 的 `completeMission` 裁决（聚合验收门不因人工关单放宽）。
 
+## 不入矩阵的 MCP 侧只读工具
+
+矩阵只管 `HudCommand`（界面 → agent 方向）。MCP 面上还有**只读清单/查询类工具**没有对应的界面命令 —— 界面不走命令总线读这些（它直接读 HTTP 投影），所以它们不进上面的账本与矩阵（不占 COVERED/UI_ONLY/GAP 三态的任何一格），登记在 `docs/MCP-SPEC.md`。现有此类：`stratix_task_result` / `stratix_task_list` / `stratix_task_wait`（§2.52–§2.54）与 `stratix_unmerged_deliveries`（§2.55，task_1797175679268_3 —— 未并回交付只读清单，界面同源数据走 /api/needs-you 的第七类「未并回交付」）。
+
 ## 维护规则
 
 - GAP 补齐当天就把账本改成 `COVERED`（测试会红着提醒）。

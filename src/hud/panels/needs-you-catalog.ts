@@ -1,6 +1,6 @@
 /**
  * 文件职责：**「需要你」收件箱的纯视图模型派生**（@since task_1796779378078_5，编组任务 mission_1796770596007_7 的 S3b-1 切片）
- *   —— 把 HTTP 读口回的一份收件箱（core 的 NeedsYouSummary + 四路数据源状态）翻译成「一颗芯片 + 一块面板」
+ *   —— 把 HTTP 读口回的一份收件箱（core 的 NeedsYouSummary + 五路数据源状态）翻译成「一颗芯片 + 一块面板」
  *   要画的全部文案：数量、标题行、逐条的等待时长、读不到的数据源说明、新鲜度。
  * 输入：NeedsYouInboxData（读口的返回）+ now。
  * 输出：NeedsYouViewModel（零 DOM、零 IO，画法在 needs-you-inbox.ts）。
@@ -34,12 +34,14 @@ export type NeedsYouSourceView =
   | { readonly status: 'available' }
   | { readonly status: 'not_available' | 'unavailable'; readonly reason: string };
 
-/** 四路数据源逐路的在不在。world_state 恒 available（它就是本次调用的那份世界态）。 */
+/** 五路数据源逐路的在不在。world_state 恒 available（它就是本次调用的那份世界态）。 */
 export interface NeedsYouInboxSources {
   readonly world_state: { readonly status: 'available' };
   readonly requirement_gates: NeedsYouSourceView;
   readonly eval_loops: NeedsYouSourceView;
   readonly atlas_segments: NeedsYouSourceView;
+  /** 未并回交付一路的数据源（@since task_1797175679268_3）：任务结果读口 + 交付血统探针。 */
+  readonly task_results: NeedsYouSourceView;
 }
 
 /** HTTP 读口回的整段（= core 的 NeedsYouSummary + sources）。 */
@@ -56,7 +58,7 @@ export interface NeedsYouReadPort {
 // 词表（冻结：改文案只改这里）
 // ============================================================================
 
-/** 六类事项的人读名（task_question：SAC B04 追加 —— 拉取式任务的阻塞提问）。 */
+/** 七类事项的人读名（task_question：SAC B04 追加；unmerged_delivery：task_1797175679268_3 追加）。 */
 export const NEEDS_YOU_KIND_LABELS: Readonly<Record<NeedsYouKind, string>> = {
   task_approval: '任务待批准',
   mission_confirm: '编组待确认',
@@ -64,6 +66,7 @@ export const NEEDS_YOU_KIND_LABELS: Readonly<Record<NeedsYouKind, string>> = {
   eval_loop: '自循环等确认',
   atlas_block: '地图段被挡',
   task_question: '任务提问待回答',
+  unmerged_delivery: '未并回交付',
 };
 
 /** 三种阻塞类型的人读名。 */
@@ -81,6 +84,7 @@ export const NEEDS_YOU_SOURCE_LABELS: Readonly<Record<NeedsYouSourceKey, string>
   requirement_gates: '需求门',
   eval_loops: '自循环',
   atlas_segments: '地图段',
+  task_results: '任务结果',
 };
 
 /** 类别的固定顺序（计数行与计数和都按它走）。 */
@@ -91,6 +95,7 @@ const NEEDS_YOU_KIND_ORDER: readonly NeedsYouKind[] = [
   'eval_loop',
   'atlas_block',
   'task_question',
+  'unmerged_delivery',
 ];
 
 /** 数据源的固定顺序（说明行按它排）。 */
@@ -99,6 +104,7 @@ const NEEDS_YOU_SOURCE_ORDER: readonly NeedsYouSourceKey[] = [
   'requirement_gates',
   'eval_loops',
   'atlas_segments',
+  'task_results',
 ];
 
 /** 未知时长的原文 —— 不含任何数字。 */
@@ -437,7 +443,7 @@ export function buildNeedsYouViewModel(data: NeedsYouInboxData, options: { now: 
 export function buildNeedsYouError(message: string, last: NeedsYouInboxData | null, options: { now: number }): NeedsYouViewModel {
   const headline = `读不到：${textOf(message) ?? NEEDS_YOU_NO_REASON}`;
   const lastOk = shapeOk(last) ? last : null;
-  // 没有「上次成功」就不编数据源说明：什么都没读到，不等于四路都读不到。
+  // 没有「上次成功」就不编数据源说明：什么都没读到，不等于五路都读不到。
   const sourceNotes = lastOk === null ? [] : unreadableSources(lastOk.sources).map(sourceNoteOf);
   const freshness =
     lastOk === null

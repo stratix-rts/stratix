@@ -51,6 +51,7 @@ const ALL_AVAILABLE: NeedsYouInboxData['sources'] = {
   requirement_gates: { status: 'available' },
   eval_loops: { status: 'available' },
   atlas_segments: { status: 'available' },
+  task_results: { status: 'available' },
 };
 
 /** 一份两条的收件箱：一条等了 45 秒、一条不知道等了多久。mark 用来区分是哪一次读回来的。 */
@@ -82,7 +83,7 @@ function inboxData(mark = '甲'): NeedsYouInboxData {
     generatedAt,
     oldestWaitingMs: 45_000,
     items: [timedItem, unknownItem],
-    counts: { task_approval: 1, mission_confirm: 0, requirement_gate: 0, eval_loop: 0, atlas_block: 1, task_question: 0 },
+    counts: { task_approval: 1, mission_confirm: 0, requirement_gate: 0, eval_loop: 0, atlas_block: 1, task_question: 0, unmerged_delivery: 0 },
     sources: ALL_AVAILABLE,
   };
 }
@@ -91,7 +92,7 @@ function emptyInboxData(): NeedsYouInboxData {
   return {
     generatedAt: Date.now(),
     items: [],
-    counts: { task_approval: 0, mission_confirm: 0, requirement_gate: 0, eval_loop: 0, atlas_block: 0, task_question: 0 },
+    counts: { task_approval: 0, mission_confirm: 0, requirement_gate: 0, eval_loop: 0, atlas_block: 0, task_question: 0, unmerged_delivery: 0 },
     oldestWaitingMs: null,
     sources: ALL_AVAILABLE,
   };
