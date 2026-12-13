@@ -145,3 +145,48 @@ Time:        196.21 s
 - `reports/weak-model/mission-turn-end-not-delivery-20261213.md`（本报告）
 
 `task-result-node.ts`、`task-result.ts`、`openclaw.ts` 均只读未改；`delivery-gates.ts`、mission-machine、workspace lifecycle、task-delivery、integration pipeline、worker-record、gateway、HUD、world、scripts、docs 均未改。未 push、未开 PR、未 merge，未写主检出或其它 worktree，未碰运行实例，未调用 MCP。typecheck 生成的 dist 文件没有进入 git 状态，无遗留测试产物需清理。
+
+## 9. R2 收口记录（task_1797144792873_24）
+
+开工实测：
+
+```text
+$ pwd
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797144792873_24/worktree
+$ git rev-parse --abbrev-ref HEAD
+stratix/task_1797144792873_24
+```
+
+R1 两次失败均源于派单合同把 `**` 通配符交给纯前缀匹配器及运行中补授权不覆盖首收尾，交付物本身无缺陷；R2 已按纯前缀合同复核，R1 单提交 `4d50a300` 恰含上述 6 文件，三件功能与报告完整，无需补码。
+
+### 三道验证原始输出
+
+`npm run typecheck`（退出码 0）：
+
+```text
+> stratix@0.1.0 typecheck
+> npm run build:task-engine && tsc --noEmit
+
+> stratix@0.1.0 build:task-engine
+> npm --prefix packages/task-engine run build
+
+> @stratix/task-engine@0.1.0 build
+> tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
+
+[task-engine dist] 清单已写入 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797144792873_24/worktree/packages/task-engine/dist/build-manifest.json fingerprint=eb8318c394543c063924627e068bd89d5baeae71ded03739668988b03d33fcb2 files=9
+```
+
+`npx jest --silent`（亲自全量运行，退出码 0；原始末尾汇总）：
+
+```text
+Test Suites: 1 skipped, 709 passed, 709 of 710 total
+Tests:       19 skipped, 11626 passed, 11645 total
+Snapshots:   1 passed, 1 total
+Time:        177.136 s
+```
+
+`git diff --check`：退出码 0，无输出。
+
+### 相对 R1 头的 diff 状态
+
+验证前 `HEAD` 与 R1 头 `4d50a300` 完全一致，`git diff --exit-code 4d50a300..HEAD` 退出码 0、无输出，工作树干净。本节是 R2 唯一追加内容；相对 R1 头代码零改动，仅本报告新增「R2 收口记录」。未 push、未开 PR、未 merge，未写主检出或其它 worktree，未碰运行实例，未调用 MCP。
