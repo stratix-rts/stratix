@@ -3,6 +3,8 @@ import {
   taskFailureCode,
   taskResultTiming,
   taskVerificationCounts,
+  TURN_ENDED_WITHOUT_DELIVERY_FAILURE_CODE,
+  TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX,
   WORKSPACE_UNAVAILABLE_FAILURE_CODE,
   ZERO_CHANGE_FAILURE_CODE,
   type TaskResultEnvelope,
@@ -143,6 +145,29 @@ describe('task result envelope', () => {
     expect(taskFailureCode({ status: 'failed', output: 'other' })).toBe('task_failed');
     expect(taskFailureCode({ status: 'cancelled', output: '' })).toBe('cancelled');
     expect(taskFailureCode({ status: 'completed', output: 'done' })).toBeNull();
+  });
+
+  it('maps turn-ended delivery to its task-level code without changing verification_failed', () => {
+    expect(TURN_ENDED_WITHOUT_DELIVERY_FAILURE_CODE).toBe('turn_ended_without_delivery');
+    expect(TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX).toBe('回合提前结束');
+    expect(taskFailureCode({
+      status: 'failed',
+      output: '回合提前结束：worker 无提交无报告，CLI 正常回执\n交付验证失败：exit=1\n任务工作区已保留',
+    })).toBe('turn_ended_without_delivery');
+    expect(taskFailureCode({ status: 'failed', output: '交付验证失败：exit=1' }))
+      .toBe('verification_failed');
+  });
+
+  it('keeps the turn-ended prefix order-safe against every other prefix', () => {
+    const otherPrefixes = [
+      '零改动交付', '写范围越界', '交付验证失败', '交付证据不完整', '空闲超时', '输出预算耗尽',
+      'CLI 拉起失败', '隔离工作区创建失败', '执行超时', 'CLI 异常退出', 'CLI 报错',
+      'CLI 触发上游限流', '重启中断', '已中断',
+    ];
+    for (const prefix of otherPrefixes) {
+      expect(TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX.startsWith(prefix)).toBe(false);
+      expect(prefix.startsWith(TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX)).toBe(false);
+    }
   });
 
   // task_1797093090600_11 · S1：开机对账的中断原因要有自己的失败分类码。
