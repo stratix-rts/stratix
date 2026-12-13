@@ -64,7 +64,7 @@ describe('MCP 工具注册表', () => {
     expect(registry.listTools().map((tool) => tool.name)).toEqual(registered);
   });
 
-  it('工具面按清单位次返回（五十七件，顺序固定）', () => {
+  it('工具面按清单位次返回（五十八件，顺序固定）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     expect(registry.listTools().map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot', // §2.1
@@ -75,6 +75,7 @@ describe('MCP 工具注册表', () => {
       'stratix_task_result',
       'stratix_task_list',
       'stratix_task_wait',
+      'stratix_unmerged_deliveries', // §2.55（task_1797175679268_3：未并回交付只读清单，位次紧跟 task_wait）
       'stratix_task_cancel', //    §2.4
       'stratix_task_steer', //   §2.44（mission_1797008960193_18 S3：运行中追加指令）
       'stratix_task_approve', // §2.46（mission_1796679285548_11：批准待批准的执行计划）

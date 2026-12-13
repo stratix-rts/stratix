@@ -21,8 +21,13 @@ import {
   buildNeedsYouSummary,
   COPILOT_EVENTS_DEFAULT_LIMIT,
   type CopilotEventPacket,
+  type DeliveryLineageProbe,
+  type DeliveryLineageSubject,
+  hasDeliveryLineageSubject,
+  probeDeliveryLineage,
   type NeedsYouEvalLoopInput,
   type NeedsYouSummary,
+  type NeedsYouUnmergedDeliveryInput,
 } from '../../../core/needs-you';
 import { filterInstanceScope, inInstanceScope } from '../../../core/project/entity-scope';
 import {
@@ -36,8 +41,21 @@ import {
   type WorldState,
 } from '../../../core/types';
 import { optionalInteger, optionalString } from '../args';
-import { toToolResult } from '../envelope';
+import { McpToolError, ok, toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
+
+/**
+ * 选填有限数字（毫秒时间戳这类量）：args.ts 只给了整数口，时间窗要收任意毫秒时间戳
+ * （不强求整数）—— 本文件局部用，口径与 optionalInteger 同款（给了类型不对必须报）。
+ */
+function optionalNumber(args: Readonly<Record<string, unknown>>, key: string): number | undefined {
+  const value = args[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new McpToolError('invalid_arguments', `参数 ${key} 必须是有限数字`);
+  }
+  return value;
+}
 
 // 角色名回查（在制占用明细里的「承接角色」要给人话名字）—— 与 mission.ts 同款取法。
 import { characterName } from './common';
@@ -46,15 +64,19 @@ import { characterName } from './common';
 import { gateDependencyOptions } from './mission';
 
 /**
- * 「需要你」收件箱的**最小只读端口**（task_1796779191256_3）—— 拼装 `needs_you` 段只读这三个口：
- *   世界态（待批准任务 / pending 编组）、需求门账本、自循环读口（后两个缺省 = 宿主没接，如实报 not_available）。
+ * 「需要你」收件箱的**最小只读端口**（task_1796779191256_3）—— 拼装 `needs_you` 段只读这几个口：
+ *   世界态（待批准任务 / pending 编组）、需求门账本、自循环读口、任务结果读口 + 交付血统探针
+ *   （后两个 @since task_1797175679268_3：未并回交付一路 —— 两者缺省 = 宿主没接，如实报 not_available）。
  *
  * why 单独导出：界面**不能调 MCP**（那是给 agent 用的协议面），但必须读到与副驾**同一份**收件箱 ——
- *   HTTP 读口只拿这三个只读口就能走同一个拼装函数（readNeedsYou → needsYouSection），
+ *   HTTP 读口只拿这几个只读口就能走同一个拼装函数（readNeedsYou → needsYouSection），
  *   不必、也不该持有整个 McpHost（那上面挂着投递命令等写口，只读读口不该看得见）。
  * McpHost 在结构上就是它（多出的成员不碍事）：组合根把 mcpHost 直接传进来即可。
  */
-export type NeedsYouReadHost = Pick<McpHost, 'getWorldState' | 'requirementGates' | 'evalLoops'>;
+export type NeedsYouReadHost = Pick<
+  McpHost,
+  'getWorldState' | 'requirementGates' | 'evalLoops' | 'taskResults' | 'deliveryLineage'
+>;
 
 const MAX_WIP_LIMIT = 100;
 // 越界风险只聚合本副本最近 200 条终态结果信封，命中项按记录时间倒序最多返回 20 条。
@@ -545,13 +567,18 @@ function requirementGatesSection(scoped: ScopedRequirementGates | null): Require
   };
 }
 
-/** needs_you 的需求门 / 自循环两路的数据源状态：available / not_available（宿主没有读口）/ unavailable（读抛错，不吞）。 */
+/** needs_you 的数据源状态：available / not_available（宿主没有读口）/ unavailable（读抛错，不吞）。 */
 type NeedsYouSourceStatus =
-  | { readonly status: 'available' }
+  | { readonly status: 'available'; readonly reason?: never }
   | { readonly status: 'not_available'; readonly reason: string }
   | { readonly status: 'unavailable'; readonly reason: string };
 
-/** needs_you 段：`buildNeedsYouSummary` 的返回原样铺开，外加四路数据源逐路的在不在。 */
+/**
+ * needs_you 段：`buildNeedsYouSummary` 的返回原样铺开，外加五路数据源逐路的在不在。
+ * 第五路 task_results（@since task_1797175679268_3）：未并回交付一路的账本与探针——
+ * 宿主没接任务结果读口或探针 ⇒ not_available；逐条判定不出错，但 unknown 判定与翻页读失败
+ * 会在 reason 里如实给出（unavailable），不冒充「没有未并回交付」。
+ */
 /** needs_you 段的形状；随 readNeedsYou 一并导出（HTTP 读口原样回它，不另立一份）。 */
 export type NeedsYouSection = NeedsYouSummary & {
   readonly sources: {
@@ -559,12 +586,15 @@ export type NeedsYouSection = NeedsYouSummary & {
     readonly requirement_gates: NeedsYouSourceStatus;
     readonly eval_loops: NeedsYouSourceStatus;
     readonly atlas_segments: { readonly status: 'not_available'; readonly reason: string };
+    readonly task_results: NeedsYouSourceStatus;
   };
 };
 
 const EVAL_LOOPS_NOT_AVAILABLE_REASON = '本进程没有自循环读口（未接 service 的宿主）';
 const ATLAS_SEGMENTS_NOT_AVAILABLE_REASON =
   'Atlas 段没有列出端口（AtlasMcpHost 只有按 requestId 的 dispatchStatus），本路恒为空，不表示没有被挡的段';
+const TASK_RESULTS_NOT_AVAILABLE_REASON =
+  '本进程没有任务结果读口或交付血统探针（未接 service 的宿主），本路不做未并回判定';
 
 type EvalLoopSource =
   | { readonly status: 'available'; readonly loops: readonly NeedsYouEvalLoopInput[] }
@@ -616,23 +646,139 @@ function evalLoopInput(loop: EvalOptimizeLoopState, instanceId: string): NeedsYo
 }
 
 /**
+ * 未并回交付一路的扫描（@since task_1797175679268_3）—— **只读判定**：
+ *   翻 done 视图的任务结果（分页、有界），逐条用可注入的探针判血统
+ *   （git merge-base --is-ancestor <head> <base>，head/base 取每条信封自己的 workspace），
+ *   **只把判成 unmerged 的翻成收件箱入参**；merged 不在等人、unknown 判不了（不猜）——
+ *   两类都不入列，探针判不了多少条在返回值里如实带出（拼装层据此说明，不冒充「没有」）。
+ *
+ * 纪律：不合并、不 push、不改任何引用；探针缺省 ⇒ not_available（宿主没接 = 不做判定，
+ * 不是「没有未并回交付」）；翻页读抛错 ⇒ unavailable（不吞错）。
+ */
+const UNMERGED_DELIVERY_SCAN_LIMIT = 200;
+
+/** 未并回交付一路的单次扫描结果：三态 + 判成 unmerged 的入参 + 判定账目。 */
+interface UnmergedDeliveryScan {
+  readonly status: 'available' | 'not_available' | 'unavailable';
+  readonly reason?: string;
+  /** 判成 unmerged 的交付（收件箱入参，按信封原序）。 */
+  readonly deliveries: readonly NeedsYouUnmergedDeliveryInput[];
+  /** 本次窗口里扫到的已完成信封总数（含 merged / unknown）。 */
+  readonly scanned: number;
+  /** 判不了的条数（探针 null / 抛错 ⇒ unknown，含无资格不判的——两者都不冒充结论）。 */
+  readonly unknown: number;
+}
+
+const UNMERGED_DELIVERY_NOT_AVAILABLE_REASON =
+  '本进程没有任务结果读口或交付血统探针（未接 service 的宿主），本路不做未并回判定';
+
+/**
+ * 翻一页页 done 信封拼出有界窗口（与 readOutOfBoundsWindow 同款纪律：分页 + 上限 + 提前停）。
+ */
+async function readCompletedResultsWindow(
+  host: NeedsYouReadHost,
+  instanceId: string,
+  limit: number
+): Promise<readonly TaskResultEnvelope[]> {
+  const results: TaskResultEnvelope[] = [];
+  let cursor: string | undefined;
+  while (results.length < limit) {
+    const page = await host.taskResults!.list({
+      view: 'done',
+      instanceId,
+      limit: Math.min(TASK_RESULT_PAGE_LIMIT, limit - results.length),
+      ...(cursor ? { cursor } : {}),
+    });
+    results.push(...page.tasks);
+    if (!page.nextCursor || page.tasks.length === 0) break;
+    cursor = page.nextCursor;
+  }
+  return results.slice(0, limit);
+}
+
+/** 单条已完成信封的判定结论（判别联合：unknown 的条数要如实报账，入列与否单独说）。 */
+type JudgedDelivery =
+  | { readonly verdict: 'unmerged'; readonly entry: NeedsYouUnmergedDeliveryInput }
+  | { readonly verdict: 'unknown' }
+  | { readonly verdict: 'merged' };
+
+/** 单条已完成信封 → 未并回交付的判定；unmerged 才翻成收件箱入参（带分支 / 基线 / 完成时间）。 */
+function judgeDeliveryEnvelope(result: TaskResultEnvelope, probe: DeliveryLineageProbe): JudgedDelivery {
+  const head = result.workspace?.headCommit ?? null;
+  const base = result.workspace?.baseCommit ?? null;
+  const subject: DeliveryLineageSubject = { status: result.status, headCommit: head, baseCommit: base };
+  if (!hasDeliveryLineageSubject(subject)) return { verdict: 'unknown' };
+  const verdict = probeDeliveryLineage(subject, probe);
+  if (verdict !== 'unmerged') return { verdict };
+  return {
+    verdict: 'unmerged',
+    entry: {
+      id: result.taskId,
+      // goalTitle 是服务端从需求全文推导的标题；没有就让它落到缺省「未并回交付：任务 <id>」。
+      title: result.goalTitle ?? null,
+      branch: result.workspace?.branch ?? null,
+      baseCommit: base,
+      since: result.timing?.completedAt ?? result.endedAt ?? null,
+    },
+  };
+}
+
+/** 未并回交付一路的装配：窗口扫描 → 逐条判定 → 入参与账目。 */
+async function unmergedDeliveryScan(host: NeedsYouReadHost, instanceId: string): Promise<UnmergedDeliveryScan> {
+  if (!host.taskResults || !host.deliveryLineage) {
+    return {
+      status: 'not_available',
+      reason: UNMERGED_DELIVERY_NOT_AVAILABLE_REASON,
+      deliveries: [],
+      scanned: 0,
+      unknown: 0,
+    };
+  }
+  let windowResults: readonly TaskResultEnvelope[];
+  try {
+    windowResults = await readCompletedResultsWindow(host, instanceId, UNMERGED_DELIVERY_SCAN_LIMIT);
+  } catch (error) {
+    return {
+      status: 'unavailable',
+      reason: error instanceof Error ? error.message : String(error),
+      deliveries: [],
+      scanned: 0,
+      unknown: 0,
+    };
+  }
+  const probe = host.deliveryLineage;
+  const deliveries: NeedsYouUnmergedDeliveryInput[] = [];
+  let unknown = 0;
+  for (const result of windowResults) {
+    // 信封上的 instanceId 缺省归默认沙盒（COALESCE 口径）；别的副本的交付不进本实例的收件箱。
+    if (!inInstanceScope(result, instanceId)) continue;
+    const judged = judgeDeliveryEnvelope(result, probe);
+    if (judged.verdict === 'unmerged') deliveries.push(judged.entry);
+    if (judged.verdict === 'unknown') unknown += 1;
+  }
+  return { status: 'available', deliveries, scanned: windowResults.length, unknown };
+}
+
+/**
  * 「需要你」收件箱段（mission_1796770596007_7 S2）—— **纯读投影**：不改相位、不发命令；
  * 形状、去重、排序、截断都在 core/needs-you（buildNeedsYouSummary），这里只把真实实体翻成它的入参，
  * 并逐路如实报数据源在不在。
  * 时间不编造：since 只取实体上已有的时间戳 ——
  *   - 任务没有「进入 awaiting_approval 的时刻」⇒ 待批准任务一律不传 since（ageUnknown）；
  *   - pending 编组取 createdAt；需求门取 updatedAt ?? registeredAt；
- *   - 自循环 needs_driver 取 driverAction.requestedAt，其余取 updatedAt（见 evalLoopInput）。
+ *   - 自循环 needs_driver 取 driverAction.requestedAt，其余取 updatedAt（见 evalLoopInput）；
+ *   - 未并回交付取 timing.completedAt ?? endedAt（@since task_1797175679268_3）。
  * world_state 恒 available（世界态就是本次调用的那份快照）；Atlas 段没有列出端口 ⇒ 恒 not_available、恒为空。
+ * async 的唯一原因：未并回一路要翻任务结果的 done 视图（分页读口是 Promise）——其余各路仍是同步取。
  */
-function needsYouSection(context: {
+async function needsYouSection(context: {
   readonly host: NeedsYouReadHost;
   readonly state: WorldState;
   readonly instanceId: string;
   readonly blocked: MissionQueue['blocked'];
   readonly scopedGates: ScopedRequirementGates | null;
   readonly now: number;
-}): NeedsYouSection {
+}): Promise<NeedsYouSection> {
   const { host, state, instanceId, blocked, scopedGates, now } = context;
   // 被依赖挡住的 pending 编组：未满足依赖的标题（已不在名册的依赖没有标题 ⇒ 用 id）。
   const blockedBy = new Map(
@@ -642,6 +788,7 @@ function needsYouSection(context: {
     ]),
   );
   const evalLoops = evalLoopSource(host, instanceId);
+  const unmerged = await unmergedDeliveryScan(host, instanceId);
   const summary = buildNeedsYouSummary({
     tasks: filterInstanceScope(state.tasks ?? [], instanceId).map((task) => ({
       id: task.id,
@@ -676,6 +823,10 @@ function needsYouSection(context: {
       : {}),
     // 宿主没有自循环读口、或读抛错 ⇒ 这一路不传（sources 里如实报 not_available / unavailable）。
     ...(evalLoops.status === 'available' ? { evalLoops: evalLoops.loops } : {}),
+    // 未并回交付：判定成了才入列（unmerged）；探针判不了 / 没接 ⇒ 这一路不传，sources 里如实说明。
+    ...(unmerged.status === 'available' && unmerged.deliveries.length > 0
+      ? { unmergedDeliveries: unmerged.deliveries }
+      : {}),
     // Atlas 段没有列出端口：恒不传。
     atlasSegments: null,
     now,
@@ -691,6 +842,14 @@ function needsYouSection(context: {
         ? { status: 'available' }
         : { status: evalLoops.status, reason: evalLoops.reason },
       atlas_segments: { status: 'not_available', reason: ATLAS_SEGMENTS_NOT_AVAILABLE_REASON },
+      task_results: unmerged.status === 'available'
+        ? unmerged.unknown > 0
+          ? {
+              status: 'unavailable' as const,
+              reason: `有 ${unmerged.unknown} 条已完成交付的并回状态判不了（探针判不了 / 没记提交），未计入未并回清单`,
+            }
+          : { status: 'available' as const }
+        : { status: unmerged.status, reason: unmerged.reason ?? TASK_RESULTS_NOT_AVAILABLE_REASON },
     },
   };
 }
@@ -711,9 +870,9 @@ export const copilotStatusTool: ToolSpec = {
       '与收尾通道（先 stratix_task_cancel 收挂载任务，再 stratix_mission_cancel 撤编组任务）。',
     '缺口账本：gap_ledger 段给出本实例被拒最多的工具 / 错误码（Top 10）与最近样例；读不到时如实报 unavailable，不表示没有缺口。',
     '需求门：requirement_gates 段按实例过滤，只列本实例里还没通过的需求门（哪道门在等回答、哪道门打回了什么，带任务的标题与相位）；已收尾（done / cancelled）或已从战场移除的任务上的门计入 omitted_terminal，别的副本的门计入 omitted_other_instance；本进程没有账本时如实报 not_available，不表示没有门。',
-    '需要你（needs_you 段，只读投影）：在等人的事项清单 —— 任务待批准 / 编组待确认 / 需求门没过 / 自循环等副驾或等人 / 拉取式任务的阻塞提问；按已等待时长降序、不知道等了多久的排最后；窗口最多 20 条，其中编组待确认最多 8 条、地图段最多 4 条（积压的编组不把批准 / 提问挤出窗口），counts 按全量；每条带 blockedKind 与 action（处理它的工具名与参数）。',
+    '需要你（needs_you 段，只读投影）：在等人的事项清单 —— 任务待批准 / 编组待确认 / 需求门没过 / 自循环等副驾或等人 / 拉取式任务的阻塞提问 / 未并回交付（已完成但没并回基线，是否并回等人裁决，清单另见 stratix_unmerged_deliveries）；按已等待时长降序、不知道等了多久的排最后；窗口最多 20 条，其中编组待确认最多 8 条、地图段最多 4 条（积压的编组不把批准 / 提问挤出窗口），counts 按全量；每条带 blockedKind 与 action（处理它的工具名与参数）。',
     'needs_you 的时间口径：since 只取实体上已有的时间戳，没有就 ageUnknown=true、不编造（待批准任务没有「进入待批准」的时间戳，一律 ageUnknown）。',
-    'needs_you.sources 逐路如实报数据源在不在：not_available / unavailable 的那一路不计入 items，它在 counts 里是 0 不表示没有；Atlas 段一路恒为 not_available。告警类（命令被拒、driver_not_active、熔断 open）不是待办、不进这一段。',
+    'needs_you.sources 逐路如实报数据源在不在：not_available / unavailable 的那一路不计入 items，它在 counts 里是 0 不表示没有；Atlas 段一路恒为 not_available；task_results 一路（未并回交付）在探针判不了若干条时如实报 unavailable，判不了的条数不冒充结论。告警类（命令被拒、driver_not_active、熔断 open）不是待办、不进这一段。',
     '自循环 needs_driver 的那条先用 stratix_driver_claim 认领当前副本；确认本身走 service 的 HTTP 口（MCP 面没有对应工具）。',
     '超时风险由 running task 的 startedAt 与 timeoutMs 现算。越界风险聚合本副本最近 200 条终态任务结果信封：',
     'writeScope 未通过或有 violations，或 g2 存在且未通过，即为命中；按记录时间倒序最多列 20 条，out_of_bounds_total 是窗口内命中总数。',
@@ -815,7 +974,7 @@ export const copilotStatusTool: ToolSpec = {
         },
         gap_ledger: gapLedgerSection(host, instanceId, now),
         requirement_gates: requirementGatesSection(scopedGates),
-        needs_you: needsYouSection({ host, state, instanceId, blocked: queue.blocked, scopedGates, now }),
+        needs_you: await needsYouSection({ host, state, instanceId, blocked: queue.blocked, scopedGates, now }),
       },
     });
   },
@@ -825,6 +984,10 @@ export const copilotStatusTool: ToolSpec = {
  * 「需要你」收件箱的对外读口（task_1796779191256_3）—— **纯读**：不发命令、不改相位、不缓存。
  * 与 `stratix_copilot_status` 的 `needs_you` 段是**同一个拼装函数**（needsYouSection）：
  * 取世界态 → 就绪队列里被依赖挡住的 blocked 清单 → 需求门按副本过滤 → 成段。
+ *
+ * why async（@since task_1797175679268_3）：未并回交付一路要翻任务结果的 done 视图，
+ *   那个读口是 Promise（分页）—— 同一个拼装函数只有一个，别的两路（HTTP / MCP）都跟着 async；
+ *   同步时代「拿到的就是快照」的语义没变，只是多等一拍翻页。
  *
  * why 单独导出：界面不能调 MCP，但收件箱只能有一份真相 —— 界面读到的与副驾看到的若是两份拼装，
  *   迟早对不上（副驾说「有一条在等你」，界面上却是空的）。所以 HTTP 读口走这里；
@@ -836,7 +999,11 @@ export const copilotStatusTool: ToolSpec = {
  *   与 MCP 工具的 readInstanceId 同一句）由调用方做。
  * @param now        「现在」；缺省取调用那一刻的 Date.now()（每次调用各取一次，不缓存）。
  */
-export function readNeedsYou(host: NeedsYouReadHost, instanceId: string, now: number = Date.now()): NeedsYouSection {
+export async function readNeedsYou(
+  host: NeedsYouReadHost,
+  instanceId: string,
+  now: number = Date.now()
+): Promise<NeedsYouSection> {
   const state = host.getWorldState();
   // 在制上限用缺省值：它只影响就绪队列的 ready 段，这里只取 blocked 清单（与上限无关）。
   const queue = buildMissionQueue(
@@ -848,6 +1015,193 @@ export function readNeedsYou(host: NeedsYouReadHost, instanceId: string, now: nu
   const missionsById = new Map((state.missions ?? []).map((mission) => [mission.id, mission]));
   const scopedGates = scopedRequirementGates(host, missionsById, instanceId);
   return needsYouSection({ host, state, instanceId, blocked: queue.blocked, scopedGates, now });
+}
+
+/* ------------------------------------------------------------------ *
+ * 未并回交付的只读清单工具（@since task_1797175679268_3）
+ * ------------------------------------------------------------------ */
+
+/** 未并回交付的判据一条：git merge-base --is-ancestor <head> <base>（口径见 docs/UNMERGED-DELIVERY.md）。 */
+
+/** 默认与上限：默认 50、上限 200（并回判定是每条一次 git 探针，不给无界调用留口子）。 */
+const UNMERGED_DELIVERIES_DEFAULT_LIMIT = 50;
+const UNMERGED_DELIVERIES_MAX_LIMIT = 200;
+
+/** 单条未并回交付的出参形状（含判定结论；unknown 一律不出现在 items，只在 meta 里如实报数）。 */
+interface UnmergedDeliveryEntry {
+  readonly task_id: string;
+  readonly title: string | null;
+  readonly branch: string | null;
+  readonly base_commit: string | null;
+  readonly head_commit: string | null;
+  readonly completed_at: number | null;
+  readonly verdict: 'unmerged';
+  /** 完成时间缺失（信封没记 completedAt / endedAt）⇒ true，不编造时间。 */
+  readonly age_unknown: boolean;
+}
+
+const UNMERGED_DELIVERIES_NOT_AVAILABLE_REASON =
+  '本进程没有任务结果读口或交付血统探针（未接 service 的宿主），做不了并回判定';
+
+/**
+ * 判定 + 分页 + 时间窗的核心：翻 done 视图（单页上限沿用 TASK_RESULT_PAGE_LIMIT=100），
+ * 逐条判血统，**只收 unmerged**，再按时间窗过滤、按 completed_at 升序（最老的悬空排最前；
+ * 没记完成时间的排最后 —— 不编造时间）、截页。
+ *
+ * why 不在窗口扫描层做时间过滤：探针结果没有缓存穿透时间窗的意义（单进程内存账），
+ *   先判后滤能让「unknown 有几条」的账目覆盖整个窗口（含窗外的），meta 里如实报。
+ */
+async function collectUnmergedDeliveries(host: McpHost, options: {
+  readonly instanceId: string;
+  readonly since?: number;
+  readonly until?: number;
+}): Promise<{
+  readonly entries: readonly UnmergedDeliveryEntry[];
+  readonly scanned: number;
+  readonly unmergedTotal: number;
+  readonly unknown: number;
+}> {
+  const windowResults = await readCompletedResultsWindow(host, options.instanceId, UNMERGED_DELIVERY_SCAN_LIMIT);
+  const probe = host.deliveryLineage!;
+  const all: UnmergedDeliveryEntry[] = [];
+  let unknown = 0;
+  for (const result of windowResults) {
+    if (!inInstanceScope(result, options.instanceId)) continue;
+    const judged = judgeDeliveryEnvelope(result, probe);
+    if (judged.verdict !== 'unmerged') {
+      if (judged.verdict === 'unknown') unknown += 1;
+      continue;
+    }
+    const completedAt = result.timing?.completedAt ?? result.endedAt ?? null;
+    if (options.since !== undefined && (completedAt === null || completedAt < options.since)) continue;
+    if (options.until !== undefined && (completedAt === null || completedAt > options.until)) continue;
+    all.push({
+      task_id: result.taskId,
+      title: result.goalTitle ?? null,
+      branch: result.workspace?.branch ?? null,
+      base_commit: result.workspace?.baseCommit ?? null,
+      head_commit: result.workspace?.headCommit ?? null,
+      completed_at: completedAt,
+      verdict: 'unmerged',
+      age_unknown: completedAt === null,
+    });
+  }
+  // 最老的悬空排前面：越老越可能是父会话忘了收尾的，人看清单时先看它。
+  const sorted = [...all].sort((a, b) => (a.completed_at ?? Number.MAX_SAFE_INTEGER) - (b.completed_at ?? Number.MAX_SAFE_INTEGER));
+  return { entries: sorted, scanned: windowResults.length, unmergedTotal: all.length, unknown };
+}
+
+export const unmergedDeliveriesTool: ToolSpec = {
+  name: 'stratix_unmerged_deliveries',
+  domain: 'task',
+  verb: 'unmerged_deliveries',
+  order: 3.4,
+  readOnly: true,
+  errors: ['invalid_arguments', 'internal_error'],
+  description: [
+    '列出已完成但尚未并回基线的任务交付（未并回 = 交付提交不是交付时基线的祖先，git merge-base --is-ancestor 判定；只读判定，不合并、不推送）。',
+    '何时用：收尾盘点哪些任务的活儿干完了但分支还悬着没并回（如父会话复核后忘了合并）、或交付前确认当前副本没有悬空交付；何时不用：看单份任务的完整结果信封用 stratix_task_result，看是否已并回之外的收尾状态用 stratix_copilot_status。',
+    '边界：只读；按 instance_id 隔离；每条带任务号 / 标题 / 分支 / 基线与末端提交 / 完成时间与 verdict=unmerged；已并回的不列，探针判不了（基线不可达、git 不可用、信封没记提交）的也不列、只在 unknown_count 如实报数（不猜结论）；完成时间缺失的条目 age_unknown=true、排序时排最后（不编造时间）。',
+    '上限与分页：单次最多返回 200 条（缺省 50），扫描窗口最多翻 200 条已完成结果；返回带 next_cursor，非空则还有下一页，用返回的 cursor 原样续读；支持 completed_after / completed_before 按完成时间（毫秒时间戳）过滤；判成 unmerged 的总数见 unmerged_count。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      instance_id: {
+        type: 'string',
+        description: '项目实例 id（副本）；缺省用当前活跃副本',
+      },
+      limit: {
+        type: 'integer',
+        minimum: 1,
+        maximum: UNMERGED_DELIVERIES_MAX_LIMIT,
+        default: UNMERGED_DELIVERIES_DEFAULT_LIMIT,
+        description: '单页条数上限（1..200，缺省 50）',
+      },
+      cursor: {
+        type: 'string',
+        description: '分页游标：上一次回包的 next_cursor 原样传回',
+      },
+      completed_after: {
+        type: 'number',
+        description: '只列完成时间晚于该毫秒时间戳的（不含等于）',
+      },
+      completed_before: {
+        type: 'number',
+        description: '只列完成时间不晚于该毫秒时间戳的（含等于）',
+      },
+    },
+  },
+  async handler(args, host) {
+    const state = host.getWorldState();
+    const instanceId = readInstanceId(args, state);
+    const limit = optionalInteger(args, 'limit', { min: 1, max: UNMERGED_DELIVERIES_MAX_LIMIT })
+      ?? UNMERGED_DELIVERIES_DEFAULT_LIMIT;
+    const cursor = optionalString(args, 'cursor');
+    const completedAfter = optionalNumber(args, 'completed_after');
+    const completedBefore = optionalNumber(args, 'completed_before');
+    if (!host.taskResults || !host.deliveryLineage) {
+      throw new McpToolError('internal_error', UNMERGED_DELIVERIES_NOT_AVAILABLE_REASON, {
+        hint: '本进程未装配任务结果读口或交付血统探针；经 gateway HTTP 面的宿主才有（/api/needs-you 的 task_results 源同样会报 not_available）',
+      });
+    }
+    if (completedAfter !== undefined && completedBefore !== undefined && completedAfter > completedBefore) {
+      throw new McpToolError('invalid_arguments', 'completed_after 不能晚于 completed_before', {
+        hint: '时间窗为空：completed_after 要早于或等于 completed_before',
+      });
+    }
+    // 游标按「(completed_at, task_id)」编码：翻页期间窗口推进也不重不漏（探针无全局缓存键，不按索引翻）。
+    const decodedCursor = cursor === undefined ? null : decodeUnmergedCursor(cursor);
+    const collected = await collectUnmergedDeliveries(host, {
+      instanceId,
+      ...(completedAfter !== undefined ? { since: completedAfter } : {}),
+      ...(completedBefore !== undefined ? { until: completedBefore } : {}),
+    });
+    const start = decodedCursor
+      ? collected.entries.findIndex((entry) =>
+          entry.completed_at === decodedCursor.completedAt && entry.task_id === decodedCursor.taskId)
+      : 0;
+    const sliceStart = start < 0 ? collected.entries.length : start;
+    const page = collected.entries.slice(sliceStart, sliceStart + limit);
+    const next = collected.entries[sliceStart + limit];
+    return toToolResult(ok({
+      instance_id: instanceId,
+      items: page,
+      returned: page.length,
+      unmerged_count: collected.unmergedTotal,
+      unknown_count: collected.unknown,
+      scanned_count: collected.scanned,
+      ...(next ? { next_cursor: encodeUnmergedCursor(next) } : {}),
+    }));
+  },
+};
+
+/** 游标编码/解码：base64url 的 JSON（completed_at, task_id）—— 工具不缓存游标，编码自足。 */
+function encodeUnmergedCursor(entry: UnmergedDeliveryEntry): string {
+  return Buffer.from(
+    JSON.stringify({ completed_at: entry.completed_at, task_id: entry.task_id }),
+    'utf8'
+  ).toString('base64url');
+}
+
+function decodeUnmergedCursor(cursor: string): { readonly completedAt: number | null; readonly taskId: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+  } catch {
+    throw new McpToolError('invalid_arguments', 'cursor 不是本工具发出的游标', {
+      hint: '游标要原样传回上一次回包的 next_cursor，不要自己构造',
+    });
+  }
+  const record = parsed as { readonly completed_at?: unknown; readonly task_id?: unknown };
+  if (typeof record.task_id !== 'string' || record.task_id.length === 0
+    || (record.completed_at !== null && typeof record.completed_at !== 'number')) {
+    throw new McpToolError('invalid_arguments', 'cursor 的内容不是本工具发出的游标', {
+      hint: '游标要原样传回上一次回包的 next_cursor，不要自己构造',
+    });
+  }
+  return { completedAt: record.completed_at ?? null, taskId: record.task_id };
 }
 
 /* ------------------------------------------------------------------ *

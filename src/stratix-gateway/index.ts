@@ -23,6 +23,7 @@ import { ensureDirSync } from 'fs-extra';
 
 import { createAtlasInstanceService } from '../app/services/atlas-instance-service';
 import type { ChatTransportPort } from '../app/services/chat-service';
+import { createGitDeliveryLineageProbeNode } from '../app/services/delivery-lineage-node';
 import { createDispatchPolicyService } from '../app/services/dispatch-policy-service';
 import { gapRejectionOfCore } from '../app/services/gap-ledger-core-bridge';
 import { createGoalService } from '../app/services/goal-service';
@@ -626,9 +627,20 @@ export async function startGatewayService(
       };
     }
   };
+  // 交付血统探针（@since task_1797175679268_3）：未并回交付只读判定的生产实现 ——
+  //   git merge-base --is-ancestor（超时 + 正结论缓存），cwd 问 booted.resolveDispatchRoot
+  //   （与分支可用性探针同一个解析口：活跃实例的项目根，回落进程 cwd）。
+  //   公共端点与副驾端点**同一个探针实例**（正结论缓存跨调用存活）；探针只读，
+  //   探不出来（git 不在 / 基线不可达 / 超时）⇒ null ⇒ 判不了，不猜（needs_you 的
+  //   task_results 源与 stratix_unmerged_deliveries 都按如实说明，不冒充「没有」）。
+  const deliveryLineage = createGitDeliveryLineageProbeNode({
+    cwd: () => booted.resolveDispatchRoot(),
+    logger: (message) => console.warn(`[Stratix][gateway] ${message} —— 判不了的按 unknown 如实报，不猜`),
+  });
   const mcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,
+    deliveryLineage,
     drivers: booted.drivers,
     contextFile,
     // 参考图校验口（mission_1796617749404_46 S1）：公共端点与副驾端点同一把尺子。
@@ -674,6 +686,8 @@ export async function startGatewayService(
   const copilotMcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,
+    // 同一个探针实例（@since task_1797175679268_3）：正结论缓存跨两个端点存活。
+    deliveryLineage,
     drivers: booted.drivers,
     gapLedger,
     requirementGates,

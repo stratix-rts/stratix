@@ -40,7 +40,7 @@ const NOW = 1_700_000_000_000;
 const SECOND = 1_000;
 
 /** 五类计数全 0 的形状（键齐全，缺省也是 0 而不是没有键）。 */
-const EMPTY_COUNTS = { task_approval: 0, mission_confirm: 0, requirement_gate: 0, eval_loop: 0, atlas_block: 0, task_question: 0 };
+const EMPTY_COUNTS = { task_approval: 0, mission_confirm: 0, requirement_gate: 0, eval_loop: 0, atlas_block: 0, task_question: 0, unmerged_delivery: 0 };
 
 function idsOf(summary: NeedsYouSummary): string[] {
   return summary.items.map((item) => item.id);
@@ -324,6 +324,8 @@ describe('4b. 窗口按类别保底：积压的待确认编组不把批准 / 提
       atlas_block: 4,
       // SAC B04 追加的一路：阻塞提问与待批准同上限（20），不另设小上限。
       task_question: 20,
+      // 未并回交付（task_1797175679268_3）：与待批准同上限（20）。
+      unmerged_delivery: 20,
     });
     expect(Object.isFrozen(NEEDS_YOU_WINDOW_BY_KIND)).toBe(true);
   });
@@ -884,6 +886,7 @@ describe('14. task_question：阻塞提问挂起的在办 pull 任务（SAC B04�
       'mission_confirm',
       'atlas_block',
       'task_question',
+      'unmerged_delivery',
     ]);
     expect(NEEDS_YOU_WINDOW_BY_KIND.task_question).toBe(NEEDS_YOU_MAX_ITEMS);
   });
