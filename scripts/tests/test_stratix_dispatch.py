@@ -687,5 +687,64 @@ class DispatchTest(unittest.TestCase):
                 self.assertIn("128 码点", help_text)
 
 
+    # ── assign 透传 --allow-empty-delivery（空交付合同）──
+
+    def test_assign_passes_allow_empty_delivery_true(self):
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1"})
+
+        code, _, _ = self.run_main(self.assign_argv("--allow-empty-delivery"), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        # MCP schema 字段名逐字一致（src/stratix-gateway/mcp/tools/task.ts：allowEmptyDelivery）。
+        self.assertIs(args["allowEmptyDelivery"], True)
+
+    def test_assign_omits_allow_empty_delivery_key_by_default(self):
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1"})
+
+        code, _, _ = self.run_main(self.assign_argv(), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        # 缺省不发送 → 请求体里不出现 allowEmptyDelivery 键（MCP 侧缺省 false）。
+        self.assertNotIn("allowEmptyDelivery", args)
+
+    def test_allow_empty_delivery_changes_nothing_else_in_the_request_body(self):
+        with_flag = self.server()
+        with_flag.respond("stratix_driver_claim", {"changed": True})
+        with_flag.respond("stratix_task_assign", {"task_id": "task_1"})
+        code, _, _ = self.run_main(self.assign_argv("--allow-empty-delivery"), with_flag)
+        self.assertEqual(code, 0)
+
+        without_flag = self.server()
+        without_flag.respond("stratix_driver_claim", {"changed": True})
+        without_flag.respond("stratix_task_assign", {"task_id": "task_1"})
+        code, _, _ = self.run_main(self.assign_argv(), without_flag)
+        self.assertEqual(code, 0)
+
+        flagged_args = dict(with_flag.calls[1][1])
+        plain_args = dict(without_flag.calls[1][1])
+        self.assertIs(flagged_args.pop("allowEmptyDelivery"), True)
+        # 其余键逐字一致（不多不少）——缺省 payload 与现状逐字不变。
+        self.assertEqual(flagged_args, plain_args)
+
+    def test_allow_empty_delivery_help_documents_semantics_and_audience(self):
+        # 多种终端宽度下都要能看到 --allow-empty-delivery 与语义说明（help 按宽度折行）。
+        for columns in ("40", "60", "80", "120"):
+            with self.subTest(columns=columns):
+                with mock.patch.dict(os.environ, {"COLUMNS": columns}):
+                    help_text = dispatch.parser().format_help()
+                self.assertIn("--allow-empty-delivery", help_text)
+                self.assertIn("allowEmptyDelivery", help_text)
+                self.assertIn("零改动", help_text)
+                self.assertIn("只读调研", help_text)
+
+
 if __name__ == "__main__":
     unittest.main()
