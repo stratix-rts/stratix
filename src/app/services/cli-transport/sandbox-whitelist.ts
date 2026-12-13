@@ -14,7 +14,8 @@
  *      但**不放开主检出本身**（主检出的工作树文件始终只读））；
  *   ③ 任务执行数据/日志目录（`executionEnvironment` 给的那两个）；
  *   ④ `/tmp`；
- *   ⑤ 各通道 spawn 代码里**已经出现过**的包/工具缓存（HOME 下按精确路径逐个开洞）。
+ *   ⑤ 各通道 spawn 代码里**已经出现过**的包/工具缓存（HOME 下按精确路径逐个开洞）；
+ *   ⑤' **六通道各自的 HOME 状态目录**（见 {@link SANDBOX_CHANNEL_STATE_DIRS}）。
  * 其余一律只读：其它任务工作区、主检出、owner dev 检出、HOME 非白名单部分。
  *
  * 边界（本文件只做「算清单」；落地是 node-process.ts 的 bwrap 参数）：
@@ -110,6 +111,29 @@ function resolveWorkspaceNodeModules(workspacePath: string): string | undefined 
 }
 
 /**
+ * **六通道各自的 HOME 状态目录**（相对 HOME 的目录名）——
+ * 每个 CLI 起来后要在自己的状态根里落东西（会话 / 迁移锁 / 缓存），
+ * 那就是它**启动后的第一次写**。目录只读 ⇒ 第一次写就 EROFS ⇒ 该通道 spawn 即死。
+ *
+ * why 显式列成一张表（而不是散落在别处）：漏一个通道 ⇒ 那个通道 100% spawn 即死，
+ *   而症状只表现为「非 0 退出 + stderr 被截断」，极难定位（真机事故：minimax 通道漏了
+ *   `~/.minimax` ⇒ mcode 首次写 `~/.minimax/v2/migration/migration.lock` 撞 EROFS ⇒
+ *   2.3 秒 exit 4；见 reports/weak-model/task_1797185497045_59.md）。
+ *   声明式的一张表 + 守卫测试 = 「再漏一个」当场红。
+ *
+ * claude-code 那格是**缺省**目录名：`CLAUDE_CONFIG_DIR` 设了就以它为准
+ *   （见 {@link resolveClaudeConfigDir}）—— 那是 claude 自己读写的根。
+ */
+export const SANDBOX_CHANNEL_STATE_DIRS: Readonly<Record<SandboxRoChannel, string>> = Object.freeze({
+  'claude-code': '.claude',
+  codex: '.codex',
+  dsh: '.dsh',
+  kimi: '.kimi-code',
+  minimax: '.minimax',
+  openclaw: '.openclaw',
+});
+
+/**
  * 包/工具缓存（HOME 下按精确路径逐个开洞）—— 依据 = 各通道 spawn 代码里**已经出现过**的路径：
  *   - `~/.npm`：npx 拉包缓存（dsh 走 npx：adapters/dsh.ts:98、:389；minimax 走 npx：adapters/minimax.ts:84、:116）；
  *   - `~/.local/share/mise`：mise 装的 node 运行时（adapters/minimax.ts:3、:86；agent-detector.ts:284）；
@@ -117,17 +141,24 @@ function resolveWorkspaceNodeModules(workspacePath: string): string | undefined 
  *   - `~/.codex`：codex 配置与会话（docs/research/tencent-agent-memory-eval.md:122）；
  *   - `~/.kimi-code`：kimi 会话日志（kimi-session-log.ts:93）；
  *   - `~/.openclaw`：openclaw 配置与工作区（claude-transcript.ts:112；src/stratix-openclaw-adapter/test-connection.ts:12）；
- *   - `~/.dsh`：DSH_HOME（adapters/dsh.ts:16；manifest.ts:361）。
+ *   - `~/.dsh`：DSH_HOME（adapters/dsh.ts:16；manifest.ts:361）；
+ *   - `~/.minimax`：mcode（MiniMax 官方编码 agent）的应用状态根
+ *     （adapters/minimax.ts:3 的启动链；首次写 = `v2/migration/migration.lock`）。
+ *
+ * why `~/.minimax` 以前不在清单里（漏项）：六通道里**只有** minimax 的状态根没被收编 ——
+ *   其它五个（.claude/.codex/.dsh/.kimi-code/.openclaw）都在。
+ *   ⇒ minimax 通道的任务 spawn 一起来就撞只读根（EROFS），任务 2.3 秒即死。
  */
 function toolCacheDirs(homeDir: string, env?: Readonly<Record<string, string | undefined>>): string[] {
+  const claudeConfigDir = resolveClaudeConfigDir({ env: env ? { ...env } : {} });
+  const channelStateDirs = Object.entries(SANDBOX_CHANNEL_STATE_DIRS)
+    .filter(([kind]) => kind !== 'claude-code')
+    .map(([, name]) => path.join(homeDir, name));
   return [
     path.join(homeDir, '.npm'),
     path.join(homeDir, '.local', 'share', 'mise'),
-    resolveClaudeConfigDir({ env: env ? { ...env } : {} }),
-    path.join(homeDir, '.codex'),
-    path.join(homeDir, '.kimi-code'),
-    path.join(homeDir, '.openclaw'),
-    path.join(homeDir, '.dsh'),
+    claudeConfigDir,
+    ...channelStateDirs,
   ];
 }
 
