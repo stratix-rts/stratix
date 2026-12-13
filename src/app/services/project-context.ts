@@ -138,6 +138,14 @@ export interface ProjectRoleInput {
   /** 绑定的 agent 种类（白名单口径；未绑定 = 未绑定）。 */
   readonly agentKind?: string | null;
   /**
+   * 运行态绑定（agent_kind，世界态 / 库口径）—— **可选注入**（task_1797178257999_14）：
+   * 宿主持有运行态读口时传入；缺省 = 宿主未接 ⇒ 角色行按契约标签口径渲染（与既有行为逐字一致）。
+   * why 需要它：契约标签（bindings.agentKind）与运行态绑定会漂移（2026-12-12 执矩事故：
+   * 角色卡 / 角色列表写 codex，实绑 claude-code —— 派单按标签选通道、transport 按绑定跑，
+   * 不符即撞熔断）；不注入时角色列表行无法暴露这个分歧。注入由组合根做，本文件只定义渲染口径。
+   */
+  readonly runtimeAgentKind?: string | null;
+  /**
    * 仓库提供的 system prompt **建议片段**（源自 capabilities.systemPrompt）。
    * 降级为数据呈现（不进 system prompt 层）—— 权威 system prompt 只允许来自本地用户设置。
    */
@@ -267,6 +275,69 @@ export function sanitizeProjectPersona(persona: string | null | undefined): Proj
 }
 
 // ============================================================================
+// 通道标签一致性裁决（task_1797178257999_14 —— registry ↔ 角色列表行的同一口径）
+// ============================================================================
+
+/**
+ * 一致性裁决状态：
+ *   - consistent = 一致：运行态绑定与契约标签是同一通道；
+ *   - mismatch   = 不一致：两边不同 —— **暴露两边值**（字段暴露的就是 2026-12-12 执矩事故形态：
+ *                  标签写 codex、绑定是 claude-code；父会话按标签选通道、派单按绑定撞熔断）；
+ *   - unbound    = 无运行态绑定（agent_kind 为空）：没有通道可比；
+ *   - undeclared = 运行态有绑定但契约标签不可见（角色未挂契约角色、或读口未接）：
+ *                  如实报告，**不拿默认值冒充「一致」**（未接的读口不报成「空的」的同款纪律）。
+ */
+export type ChannelLabelConsistencyStatus = 'consistent' | 'mismatch' | 'unbound' | 'undeclared';
+
+/** 裁决结果：status + 两边值（null = 该边未给出 / 不可见）。 */
+export interface ChannelLabelConsistency {
+  readonly status: ChannelLabelConsistencyStatus;
+  /** 运行态绑定（agent_kind）。 */
+  readonly runtimeAgentKind: string | null;
+  /** 契约声明的通道标签（bindings.agentKind）。 */
+  readonly declaredAgentKind: string | null;
+}
+
+/**
+ * 通道标签一致性裁决 —— registry（stratix_registry）与角色列表行渲染**共用的唯一纯函数**：
+ * 两个口径面必须走同一份裁决，不许各留第二份实现（否则口径再次分叉）。
+ * 两边去空白后比较；字符串精确匹配（种类词表全小写，不做大小写折叠 —— 折叠会掩盖真实分歧）。
+ */
+export function describeChannelLabelConsistency(input: {
+  readonly runtimeAgentKind?: string | null;
+  readonly declaredAgentKind?: string | null;
+}): ChannelLabelConsistency {
+  const runtime = (input.runtimeAgentKind ?? '').trim();
+  const declared = (input.declaredAgentKind ?? '').trim();
+  if (runtime.length === 0) {
+    return { status: 'unbound', runtimeAgentKind: null, declaredAgentKind: declared.length > 0 ? declared : null };
+  }
+  if (declared.length === 0) {
+    return { status: 'undeclared', runtimeAgentKind: runtime, declaredAgentKind: null };
+  }
+  return runtime === declared
+    ? { status: 'consistent', runtimeAgentKind: runtime, declaredAgentKind: declared }
+    : { status: 'mismatch', runtimeAgentKind: runtime, declaredAgentKind: declared };
+}
+
+/**
+ * 角色行的通道不一致标注（无不一致 ⇒ 返回 ''）。
+ * 只在输入带了运行态绑定（runtimeAgentKind !== undefined）且裁决为 mismatch 时标注 ——
+ * 标注暴露两边值，派单方在行内直接看到分歧，不用自己对照两份清单。
+ * 运行值走 capRuntimeFact 截断（与 branch / rootPath 同口径：运行态事实只截断、不做注入降级）。
+ */
+function renderChannelMismatchMark(role: ProjectRoleInput): string {
+  if (role.runtimeAgentKind === undefined) return '';
+  const verdict = describeChannelLabelConsistency({
+    runtimeAgentKind: role.runtimeAgentKind,
+    declaredAgentKind: role.agentKind ?? null,
+  });
+  if (verdict.status !== 'mismatch') return '';
+  const runtime = capRuntimeFact(verdict.runtimeAgentKind, STRATIX_PROJECT_CONTEXT_MAX_NAME_CHARS);
+  return `【通道标签不一致：运行态绑定 ${runtime} —— 派单以运行态绑定为准】`;
+}
+
+// ============================================================================
 // builder（纯函数）
 // ============================================================================
 
@@ -320,7 +391,10 @@ function renderSections(input: ProjectContextInput): ProjectSection[] {
         role.systemPromptSuggestion,
         STRATIX_PROJECT_CONTEXT_MAX_SUGGESTION_CHARS
       );
-      const line = kind ? `- ${head}· ${kind}` : `- ${head}`;
+      // 通道标签一致性（task_1797178257999_14）：宿主注入运行态绑定时，口径不符的行
+      // 带标注暴露两边值 —— 契约标签不再默默吞掉分歧；未注入 ⇒ 标注为 ''，行与既有行为逐字一致。
+      const mismatchMark = renderChannelMismatchMark(role);
+      const line = kind ? `- ${head}· ${kind}${mismatchMark}` : `- ${head}${mismatchMark}`;
       return suggestion.text ? `${line}（仓库建议：${renderField(suggestion)}）` : line;
     });
     if (roles.length > shown.length) lines.push(`…等共 ${roles.length} 个角色`);
