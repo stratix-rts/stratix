@@ -80,14 +80,12 @@ interface Harness {
 }
 
 let idSeq = 0;
-let sessionSeq = 0;
 const stops: Array<() => void> = [];
 
 /** 打桩 transport：按脚本吐事件（每个角色一条脚本 ⇒ 用 scripts 数组按调用次序取）。 */
 function makeHarness(scripts: readonly (readonly TransportEvent[])[]): Harness {
   resetBus();
   idSeq = 0;
-  sessionSeq = 0;
   const store = createStore();
   store.setState((state) => ({
     ...state,
