@@ -2,7 +2,7 @@
  * 任务级 git worktree 的 Node 实现：task → workspace → branch。
  *
  * 主检出只被读取并用于 `git worktree add/remove`；所有 add/commit 都在租约目录执行。
- * 登记处 = <dataDir>/task-workspaces/registry.json；回收只删目录并把登记迁成 reclaimed，不删分支或条目。
+ * 登记处 = <dataDir>/task-workspaces/registry.json；GC 把登记迁成 reclaimed，终态回收剪掉已回收条目。
  */
 
 import { execFile } from 'child_process';
@@ -287,6 +287,37 @@ async function readRegistry(filePath: string): Promise<RegistryFile> {
   }
 }
 
+interface RegistryCacheEntry {
+  readonly signature: string;
+  readonly registry: Promise<RegistryFile>;
+}
+
+const registryCache = new Map<string, RegistryCacheEntry>();
+
+async function registrySignature(filePath: string): Promise<string> {
+  try {
+    const stat = await fs.stat(filePath);
+    return `${stat.mtimeMs}:${stat.size}`;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
+    throw error;
+  }
+}
+
+async function readCachedRegistry(filePath: string): Promise<RegistryFile> {
+  const signature = await registrySignature(filePath);
+  const cached = registryCache.get(filePath);
+  if (cached?.signature === signature) return cached.registry;
+  const registry = readRegistry(filePath);
+  registryCache.set(filePath, { signature, registry });
+  try {
+    return await registry;
+  } catch (error) {
+    if (registryCache.get(filePath)?.registry === registry) registryCache.delete(filePath);
+    throw error;
+  }
+}
+
 async function writeJsonAtomic(filePath: string, value: unknown): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const temporary = `${filePath}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
@@ -296,21 +327,18 @@ async function writeJsonAtomic(filePath: string, value: unknown): Promise<void> 
 
 async function writeRegistry(filePath: string, registry: RegistryFile): Promise<void> {
   await writeJsonAtomic(filePath, registry);
+  registryCache.delete(filePath);
 }
 
 /** 读取登记处（验收/排障共用，不需要理解 worktree 内部结构）。 */
 export async function readTaskWorkspaceRegistry(
   dataDir: string
 ): Promise<readonly TaskWorkspaceRegistryEntry[]> {
-  return (await readRegistry(path.join(dataDir, 'task-workspaces', 'registry.json'))).tasks;
+  return (await readCachedRegistry(path.join(dataDir, 'task-workspaces', 'registry.json'))).tasks;
 }
 
 /**
- * 写回一条登记条目（@since task_1797157995728_13：回收等旁路更新用）。
- *
- * why 单独导出：回收是**登记处之外的另一个写入方**（它改 state / reclaimedAt / branchDeleted），
- *   与生命周期内部的 updateEntry 走同一份「读-改-写 + 原子替换」写法 —— 两处各写一份
- *   就会出现两种落盘风格（一份临时文件 + rename、一份直写），崩了半截的登记处只有一种能被读回来。
+ * 写回一条登记条目；生命周期各写入方共用「读-改-写 + 原子替换」，并在落盘后失效读缓存。
  */
 export async function updateTaskWorkspaceRegistryEntry(
   dataDir: string,
@@ -320,6 +348,14 @@ export async function updateTaskWorkspaceRegistryEntry(
   const registry = await readRegistry(registryPath);
   const tasks = registry.tasks.filter((item) => item.taskId !== entry.taskId);
   tasks.push(entry);
+  await writeRegistry(registryPath, { version: 1, tasks });
+}
+
+export async function removeTaskWorkspaceRegistryEntry(dataDir: string, taskId: string): Promise<void> {
+  const registryPath = path.join(dataDir, 'task-workspaces', 'registry.json');
+  const registry = await readRegistry(registryPath);
+  const tasks = registry.tasks.filter((item) => item.taskId !== taskId);
+  if (tasks.length === registry.tasks.length) return;
   await writeRegistry(registryPath, { version: 1, tasks });
 }
 
@@ -780,8 +816,8 @@ function pickBranchOwner(
 /**
  * 这个分支还能不能被「接回」复用（@since task_1797157995728_13）。
  *
- * why 加这一条：终态回收会把**已合并进 base 的分支一并删掉**，登记条目随之迁成 reclaimed
- *   且 branchDeleted=true。旧口径（state === 'reclaimed' ⇒ 复用）会走
+ * why 加这一条：GC 会把已回收工作区迁成 reclaimed；历史终态回收也可能留下
+ *   branchDeleted=true 的 reclaimed 条目。旧口径（state === 'reclaimed' ⇒ 复用）会走
  *   `git worktree add <目录> <分支>` —— 分支已经不存在 ⇒ 必败（与「分支已存在时
  *   `worktree add -b` 必败」同款事故：创建相位秒败，任务落 failed）。
  *   故复用判据多一条：分支没被删（branchDeleted !== true）才接回。
