@@ -1042,8 +1042,8 @@ async function boot(): Promise<void> {
   //   锚点压过基地待命位。算法只有一份（world 侧），hud 不许 import world（LAW-1）
   //   ⇒ 组合根在这里把实现接给 hud 的回放控制器（形状见 hud/components/replay/replay-projection）。
   //
-  // 建筑锚点：用 world 那块对账板（MapBoard）的**同一份输入**（当前副本的 missions + tasks）
-  //   喂一块镜像板 ⇒ 投影出来的锚点与主画布上的建筑严丝合缝（小地图那块板同款口径）。
+  // 建筑锚点：回放条按自己的读取节奏对账当前副本的 missions + tasks。
+  //   它是独立消费者，不与小地图共享布局生命周期；本单保留其行为。
   const replayMapBoard = new MapBoard({ bounds: DEFAULT_WORLD_BOUNDS });
   /** 站位种子（读档给的站位）—— 投影侧的手动摆位来源（见下方 pinned 注）。 */
   let replayRestoredPositions: ReadonlyMap<string, Point> = new Map();
