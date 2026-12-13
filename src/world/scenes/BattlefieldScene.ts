@@ -163,7 +163,13 @@ import { SelectionBox } from '../objects/selection-box';
 import { SpeechBubbleBoard } from '../objects/speech-bubble';
 import { SpeechBubbleLayer } from '../objects/speech-bubble-layer';
 import { SpeechTrigger } from '../objects/speech-trigger';
-import { MapBoard, BUILDING_SIZE, type MapBuilding, type MapSyncResult } from '../objects/task-building';
+import {
+  MapBoard,
+  BUILDING_SIZE,
+  type MapBuilding,
+  type MapRegion,
+  type MapSyncResult,
+} from '../objects/task-building';
 import { TaskFxBoard, applyTaskFxEvent, fxKindForTaskPhase } from '../objects/task-fx';
 import { TaskFxLayer } from '../objects/task-fx-layer';
 import { UnitLayer } from '../objects/unit-layer';
@@ -210,6 +216,47 @@ interface ModifierBag {
 }
 
 /**
+ * 对账板几何（区域 / 建筑）—— 场景那块对账板**最近一次对账**的产物（只读）。
+ *
+ * why 单独成型（@since task_1797158869514_18，小地图共用主画布的 MapBoard）：
+ *   小地图与主画布必须共用**同一块**对账板 —— 两块板吃同一份输入各算一份布局，
+ *   「区域占格」就会错位（占格历史不同 ⇒ 同一个区域落在不同地块格）。
+ *   所以小地图不再自建第二块板，改读本型（场景板的对账产物）。
+ */
+export interface MapBoardGeometry {
+  /** 区域（= 编组任务）矩形 —— 与主画布上画的那批一模一样。 */
+  readonly regions: readonly MapRegion[];
+  /** 建筑（= 角色任务）位置与三态 —— 与主画布上画的那批一模一样。 */
+  readonly buildings: readonly MapBuilding[];
+}
+
+/**
+ * 对账板几何的**发布口**（组合根 ⇄ 战场）：场景每次对账后把产物交给组合根。
+ *
+ * why 要发布口而不是让组合根轮询：场景由 Phaser 实例化（构造器拿不到注入）⇒ 组合根
+ *   经 game.registry 把这个口递进来（同 WORLD_STATE_READ_KEY 的注入模式）。
+ * why 要推送而不是顺带读：组合根订阅状态通道的时机**早于**场景桥接层 ⇒ 顺带读会慢一拍
+ *   （小地图会拿上一帧的几何画 —— 那正是「忠实投影」要消灭的半帧画面）。
+ */
+export interface MapBoardGeometryPort {
+  /**
+   * 发布最新几何；null = 当前**没有**几何（场景刚复位 / 已停场）。
+   *
+   * why 用 null 而不是空数组：空数组与「对账过、确实没有任务」不可区分 ⇒
+   *   复位后的小地图会把「失效」当成「空战场」继续画（单位点 / 视口框照旧 —— 那是对的，
+   *   但地块与建筑必须跟着失效，否则留着上一场的残影）。
+   */
+  publish(geometry: MapBoardGeometry | null): void;
+}
+
+/**
+ * registry 键：组合根注入的**对账板几何发布口**（与其它注入源同一通道）。
+ * why 在 world 侧定这个键：场景由 Phaser 实例化 ⇒ 组合根与场景都要认同一个键，
+ *   键散在两处各写一份字符串迟早拼错（拼错 = 静默拿不到几何 = 小地图空着）。
+ */
+export const MAP_BOARD_GEOMETRY_PORT_KEY = 'stratix:map-board-geometry-port';
+
+/**
  * v3 唯一主场景：装配相机、单位渲染层、框选框与总线桥，并把指针交互转成 WorldEvent 发回 core。
  * 本类同时是总线桥的 WorldScenePort —— core 广播的 state 经桥接层回调 syncUnits / syncSelection。
  */
@@ -245,6 +292,19 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   private groundLayer!: GroundLayer;
   /** 地图对账板（@since v3.3，task_078）：core 任务状态 → 建筑/区域布局与跳变事件。 */
   private readonly mapBoard = new MapBoard({ bounds: DEFAULT_WORLD_BOUNDS });
+  /**
+   * 对账板最近一次对账的**产物**（只读读口）：小地图读它 ⇒ 战场主画布与小地图
+   * 共用这一块板参与布局（@since task_1797158869514_18：消除 main-entry 的镜像板）。
+   *
+   * why 场景自己也留一份：真相只有一块板（this.mapBoard）—— 这里存的是它**最近一次
+   *   对账的产物**（不是另一份布局状态）；null = 还没对账 / 已复位。
+   */
+  private mapBoardGeometry: MapBoardGeometry | null = null;
+  /**
+   * 对账板几何的发布口（组合根注入；缺省即没有 —— 那时小地图拿不到几何，也不炸）。
+   * why 走 registry 注入：场景由 Phaser 实例化，构造器拿不到注入（同 WORLD_STATE_READ_KEY）。
+   */
+  private mapBoardGeometryPort: MapBoardGeometryPort | null = null;
   /**
    * 首个非空任务区域的**一次性**取景闸门（@since v3.3，task_210_06 / R7）。
    * why 是对象而不是裸 bool：闸门本身带「peek / commit」语义（位姿算不出来就不消耗机会），
@@ -426,6 +486,28 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   }
 
   /**
+   * 对账板几何的**只读读口**（@since task_1797158869514_18）。
+   *
+   * why 是读口而不是快照字段：布局真相只有一块板（this.mapBoard）——
+   *   这里返回的是它最近一次对账的产物；null = 还没对账 / 刚复位（场景换副本 / 回大厅）。
+   * who 读：小地图（组合根经发布口拿到同一份产物，渲染口径与主画布严丝合缝）。
+   */
+  getMapBoardGeometry(): MapBoardGeometry | null {
+    return this.mapBoardGeometry;
+  }
+
+  /**
+   * 发布对账板几何（留一份在场景里供 {@link getMapBoardGeometry} 读，同时推给组合根）。
+   *
+   * why 既有留档又有推送：留档是**公开读口**（测试与按需读取），
+   *   推送是**通知面**（组合根不用轮询就知道几何变了 ⇒ 小地图不用等下一次状态广播）。
+   */
+  private publishMapBoardGeometry(geometry: MapBoardGeometry | null): void {
+    this.mapBoardGeometry = geometry;
+    this.mapBoardGeometryPort?.publish(geometry);
+  }
+
+  /**
    * 场景启动前的显式清理（@since v3.3，task_183 / M1-09）。
    *
    * why 必须显式清：Phaser 的 `scene.start` **不重建场景实例**（SceneManager 取已有实例，
@@ -468,6 +550,9 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.cancelReplayCameraTween();
     // 地图对账板：清区域占格 / nextSlot / 上次态 / 已点亮区域（M1-08 的对称析构）。
     this.mapBoard.reset();
+    // 对账板几何随之失效（@since task_1797158869514_18）：板复位了 ⇒ 没有几何可发 ⇒
+    //   小地图的地块与建筑跟着清空（两板同生共死的老规矩，现在只剩一块板 ⇒ 更容易守住）。
+    this.publishMapBoardGeometry(null);
     // 首个非空任务区域的取景闸门：复位（本次进场允许重新取景一次）。
     this.taskRegionFraming.reset();
     this.mapBuildings = [];
@@ -497,6 +582,12 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     //   但**重放**必须等表现层齐了才能做（见 create() 末尾的 refresh）。
     const readState = this.registry.get(WORLD_STATE_READ_KEY) as (() => WorldState) | undefined;
     this.bridge = createWorldBridge(this, { readState });
+
+    // 对账板几何的发布口（组合根注入；缺省即没有 ⇒ 小地图拿不到几何，但绝不炸）。
+    // why 现在接：几何要等第一次对账才有内容，此刻接与稍后接等价 ——
+    //   组合根（小地图）拿到口之后，场景每次对账都会推一份过来。
+    this.mapBoardGeometryPort =
+      (this.registry.get(MAP_BOARD_GEOMETRY_PORT_KEY) as MapBoardGeometryPort | undefined) ?? null;
 
     // 导演控制器（@since v3.3，task_081）：默认关闭，由 core 经 camera.director 事件开启。
     // 宿主把 Phaser 能力（补间 / 场景时钟 / 延时）注入 —— 编排逻辑本身零渲染依赖（可单测）。
@@ -709,6 +800,10 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     );
     const result = this.mapBoard.sync(missions, tasks);
     this.mapBuildings = result.buildings;
+    // 对账产物发出去（@since task_1797158869514_18）：小地图读**这一份**几何 ⇒
+    //   两边共用同一块板参与布局（不再有镜像板 ⇒ 不再有「占格错位」的可能）。
+    // why 发的就是这次 result 的 regions/buildings：主画布画的与发出去的是同一个对象。
+    this.publishMapBoardGeometry({ regions: result.regions, buildings: result.buildings });
     this.buildingLayer.sync(result);
     // 依赖接力光路（@since v3.3，task_210_02 / M1②）：同一份真实 missions/tasks +
     //   mapBoard 的真实区域 → 纯投影 → 光路层对账。不另造任务真相、不猜坐标
@@ -2110,6 +2205,9 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
 
   private onShutdown(): void {
     this.bridge.destroy();
+    // 对账板几何随之失效（@since task_1797158869514_18）：场景停了（回大厅）⇒ 主画布上
+    //   没有地块与建筑了 ⇒ 小地图也不许留着上一场的残影（推一份 null 即失效）。
+    this.publishMapBoardGeometry(null);
     this.unitLayer.destroy();
     // 单位联动层（task_092）：弧线的 Graphics + 补间、取景框的 Graphics + 标注 + 补间一并回收。
     this.focusLink.destroy();
