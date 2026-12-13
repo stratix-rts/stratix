@@ -46,8 +46,9 @@
  *   归属口径（缺省 ⇒ 默认沙盒）见 core/project/entity-scope.ts（唯一出处）。
  * @since task_201_02 **动态拆解接入**：decomposeMission 一次原子拆解（父子树 + 单位占用
  *   同一次 setState 落库，合同/DAG/物化规则全在 @stratix/task-engine，本文件只做接线）；
- *   completeMission 前置父聚合验收门（evaluateParentMissionCompletion）—— 有未 done 子任务
- *   （含 cancelled / 审计记录声明但缺失的 child）拒绝 done，新增 children-incomplete 拒绝码。
+ *   completeMission 前置父聚合验收门（@since task_1797194520324_7 起吃 machine.ts 的已结算
+ *   裁决版）—— 子任务未全部收尾拒绝 done（未终态的在办子任务 / 审计记录声明但缺失的 child），
+ *   **cancelled 算已结算**（合法终态，叫停 ≠ 还在办），新增 children-incomplete 拒绝码。
  * @since mission_1796617749310_16 R1 **关单守门端口**：completeMission 在相位守门之前先问
  *   options.completionGuard（由组合根注入；缺省 = 不设守门，行为与此前完全一致）——
  *   挂着需求门而门还没有通过的裁定的任务不许关单（requirement-gate-not-passed）。
@@ -103,7 +104,7 @@ import {
   collectNewlyUnlocked,
   createMission as createMissionView,
   dropSettledMissions,
-  evaluateParentMissionCompletion,
+  evaluateParentMissionCompletionWithSettlementRuling,
   findMissingDependencies,
   isTerminalPhase,
   materializeMissionDecomposition,
@@ -129,8 +130,10 @@ export type MissionRejectionCode =
    */
   | 'dependencies-unmet'
   /**
-   * @since task_201_02 父任务聚合验收未过：complete 时存在未 done 的子任务
-   * （含 cancelled、审计记录声明但缺失的 child）。附 incompleteChildIds 证据。
+   * @since task_201_02 父任务聚合验收未过：complete 时存在未收尾的子任务
+   * （未终态的在办子任务 / 审计记录声明但缺失的 child；@since task_1797194520324_7 起
+   * cancelled 算已结算、不再挡门 —— 已结算口径与 §2.57 双轨合成前提同一份）。
+   * 附 incompleteChildIds 证据（**原样证据口径**：可能含 cancelled —— 读回要如实，见 machine.ts）。
    */
   | 'children-incomplete'
   /**
@@ -173,8 +176,10 @@ type CommitResult =
       /** @since v3.39（task_078）依赖未满足时，缺哪几个依赖 id（仅 dependencies-unmet 非空）。 */
       readonly missing?: readonly string[];
       /**
-       * @since task_201_02 聚合验收未过时，全部未完成子任务 id（仅 children-incomplete 非空；
-       * 含审计记录声明但 missions 里缺失的 child id）。
+       * @since task_201_02 聚合验收未过时，全部未收尾子任务 id（仅 children-incomplete 非空；
+       * 含审计记录声明但 missions 里缺失的 child id）。@since task_1797194520324_7 起
+       * 关单裁决认 cancelled 为已结算，但这里的证据列表保持**原样口径**（可能含 cancelled
+       * —— 读回面要如实，与 machine.ts 的说明一致）。
        */
       readonly incomplete?: readonly string[];
       /** @since task_201_02 拆解被拒时的结构化 issue 列表（仅 decompose-rejected 非空）。 */
@@ -1109,7 +1114,8 @@ class Manager implements MissionManager {
           brief: buildDualTrackBrief(brief, track.label),
           priority: parent.priority,
           instanceId: parent.instanceId ?? scope,
-          // 父子关系挂上：父任务的收尾要等全部轨道 done（父聚合验收门的 legacy 口径按 parentId 判）。
+          // 父子关系挂上：父任务的收尾要等全部轨道进终态（@since task_1797194520324_7
+          // 聚合验收门认已结算 = done / cancelled；legacy 口径按 parentId 判）。
           parentId: parent.id,
         })
       );
@@ -1303,10 +1309,14 @@ class Manager implements MissionManager {
       // evaluateParentMissionCompletion 判定子任务是否全部收尾 —— 带拆解审计记录的父任务
       // 按记录权威判定（含跨副本子任务、记录声明但缺失的 child），无记录的 legacy 父任务
       // 按「同 instance + parentId」口径；无子任务的 mission 恒放行（既有行为不变）。
+      // @since task_1797194520324_7 换吃 machine.ts 的**已结算裁决版**：子任务进终态
+      // （done / cancelled）即视为已结算，不再挡父门 —— cancelled 是合法终态（叫停 ≠ 还在办），
+      // 与 §2.57 双轨合成前提同一份口径；此前「只剩 cancelled 挡门」会让已成功合成的双轨父任务
+      // 永远卡在 running 收不了尾。审计记录声明但 missions 里**缺失**的 child 仍挡门（不"看不见就放行"）。
       // 放在相位裁决**之后**：非法迁移（draft 上 complete 等）仍按 illegal-transition 说话，
       // 优先级不变；叫停（cancel）不守这道门 —— 收不了尾也得能撤。
       if (actions.some((action) => action.type === 'complete')) {
-        const decision = evaluateParentMissionCompletion(next, state.missions);
+        const decision = evaluateParentMissionCompletionWithSettlementRuling(next, state.missions);
         if (!decision.allowed) {
           outcome.code = 'children-incomplete';
           outcome.incomplete = decision.incompleteChildIds;

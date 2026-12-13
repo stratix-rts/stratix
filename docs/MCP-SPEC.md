@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.56）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.57）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -662,7 +662,7 @@ mission.create ──▶ mission.assign ──▶ mission.confirm(accept)
 
 **读回面（v1.8 补齐）**：单条模式回 `brief` 正文与 `checkpoints` 全量（`brief` 缺省时该字段不出现；`checkpoints` 恒为数组，未记账时为空数组；顺序即记账顺序，旧 → 新）。why 必须有这一面：经 MCP 写进去的契约与记账若读不回来，就成了"只写不读"的审计流 —— 调用方只能靠 create 回执里那句 `brief_fields`（只报段名）猜正文。`checkpoint_limit` 与 `stratix_mission_checkpoint` 回执里的 `checkpoint_limit` 同值（core 的 `MAX_MISSION_CHECKPOINTS` = 64，超限丢最旧；读面另兜一层尾截断，只回最新 64 条）。
 
-**父子审计读回面（v1.14 补齐，随 §2.21）**：`stratix_mission_decompose` 写进去的父子树同样要读得回来 —— 单条模式的 `decomposition`（core 原样审计记录）/ `children`（按记录顺序投影）与 `aggregation`（父聚合验收门的实时判定，**与 core `completeMission` 落库前守门是同一个函数** `evaluateParentMissionCompletion`，读回说 allowed 与 core 放行 complete 是同一份口径）。声明但缺失的 child 以 `missing:true` 可读：父任务卡在聚合门时，调用方必须能看见"是谁挡的"，不能"看不见就当没有"。
+**父子审计读回面（v1.14 补齐，随 §2.21）**：`stratix_mission_decompose` 写进去的父子树同样要读得回来 —— 单条模式的 `decomposition`（core 原样审计记录）/ `children`（按记录顺序投影）与 `aggregation`（父聚合验收门的实时判定，**与 core `completeMission` 落库前守门是同一个函数** `evaluateParentMissionCompletion`，读回说 allowed 与 core 放行 complete 是同一份口径；v1.57 起分两层 —— 读回 = **证据面**照实列、关单 = **裁决面**剔已结算，两份出处都在 `src/core/mission/machine.ts`，见 §2.22）。声明但缺失的 child 以 `missing:true` 可读：父任务卡在聚合门时，调用方必须能看见"是谁挡的"，不能"看不见就当没有"。
 
 ### 2.7 `stratix_chat_send`
 
@@ -1353,7 +1353,7 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 > 把一条**待复核**（awaiting_review）的编组任务（mission）显式关单 —— 相位变成 done。
 > **何时用**：这条编组任务的活儿已经做完，父会话复核（合并 / 发版验证）也过了 —— done 只认这一次显式关闭。
 > **何时不用**：还在跑的（running）—— 挂了 mission_id 的角色任务完成时把它带到 awaiting_review，那时再来关；还没开工（draft / pending / confirmed）—— 没得关；任务已收尾（done / cancelled）—— 终态不改写历史（回 mission_terminal）。
-> **边界**：只认 awaiting_review；父任务还有未 done 的子任务时聚合验收不过，core 会拒绝并回一条说明（illegal_transition，文案带 core 的原话）。
+> **边界**：只认 awaiting_review；父任务还有未收尾（未终态）的子任务时聚合验收不过，core 会拒绝并回一条说明（illegal_transition，文案带 core 的原话）。**已结算口径（v1.57）**：子任务进终态即视为已结算 —— `done` 与 **`cancelled`** 都不再挡关单；审计记录声明但 missions 里缺失的 child 仍挡（不"看不见就放行"）。
 > **需求门**：挂了需求门的编组任务，门没过就不放行 —— 需求澄清还有待答问题 / 需求对照被打回 / 裁定无法解析时拒绝关单，并说明差在哪、下一步怎么办（任务完成 ≠ 门通过）。
 > 常规路径仍然优先：给角色任务带上 mission_id，任务 completed 时编组任务落到 awaiting_review（待复核，不占在制名额），复核通过后用本工具显式关单。
 > **关单后仍可查（v1.53 补齐，task_1797182697845_38）**：关掉的那条编组任务**留在名册里可查**（done 相位）—— 名册容量挤位时丢的是**最早收尾**的终态单（不是刚关的这条），所以回执里的 `poll` 建议当场成立；它被挤出名册后（本副本再收尾 100 条编组任务）才回 `mission_not_found`。
@@ -1382,13 +1382,13 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
   "poll": { "tool": "stratix_mission_status", "args": { "mission_id": "mission_1796..._3" } } } }
 ```
 
-**映射**：`HudCommand.mission.complete`（mission_1796653799586_19 K2 新增）→ core 的 `mission.completeMission`（`src/core/mission/manager.ts`）。守门 = 终态机只认 `awaiting_review → done` + 父任务聚合验收门 `evaluateParentMissionCompletion` —— 与「挂了 mission_id 的角色任务 completed 自动收尾」是同一个函数，**不存在绕过聚合门的完成通道**（有未 done 的子任务时 `commit` 回 `children-incomplete`，manager 打一条 warn Notice、相位不变）。工具只发命令、回读状态，**不另写一套相位规则**。**回执自己核实**：命令之后回读 —— 相位真的变成 `done` 才算关单成功；没变 = core 拒绝了，把派发后新增的那条 warn Notice 原话带出去（`illegal_transition`），绝不把「命令后状态没变」当成功。
+**映射**：`HudCommand.mission.complete`（mission_1796653799586_19 K2 新增）→ core 的 `mission.completeMission`（`src/core/mission/manager.ts`）。守门 = 终态机只认 `awaiting_review → done` + 父任务聚合验收门 `evaluateParentMissionCompletion` —— 与「挂了 mission_id 的角色任务 completed 自动收尾」是同一个函数，**不存在绕过聚合门的完成通道**（有未收尾的子任务时 `commit` 回 `children-incomplete`，manager 打一条 warn Notice、相位不变）。**两层口径分工（v1.57）**：读回的 `aggregation` 是**证据面**（`incomplete_child_ids` 照包函数原样列出全部未 `done` 的子任务，含 `cancelled` —— 调用方要看见「是谁挡的」）；core 关单吃的是**裁决面**（子任务进终态 = 已结算，只剩已结算子任务时放行；缺失 child 仍挡）—— 证据与放行同一出处（`src/core/mission/machine.ts`），只是各取所需。工具只发命令、回读状态，**不另写一套相位规则**。**回执自己核实**：命令之后回读 —— 相位真的变成 `done` 才算关单成功；没变 = core 拒绝了，把派发后新增的那条 warn Notice 原话带出去（`illegal_transition`），绝不把「命令后状态没变」当成功。
 
 | 错误码 | 触发 |
 |--------|------|
 | `mission_not_found` | `mission_id` 不在世界态里（查出来的，不是判出来的） |
 | `mission_terminal` | 任务已是终态（`done` / `cancelled`）—— 历史不改写 |
-| `illegal_transition` | 任务不在待复核相位（`running` / `draft` / `pending` / `confirmed`），或父任务聚合验收未过（有未 done 的子任务）—— 文案带 core 的拒绝原话；或挂了需求门且门未过（v1.20，派发前拒绝，相位不变）—— 文案带门的类型与状态，`hint` 按状态给下一步 |
+| `illegal_transition` | 任务不在待复核相位（`running` / `draft` / `pending` / `confirmed`），或父任务聚合验收未过（有未收尾的在办子任务 / 缺失的 child；**cancelled 算已结算，不挡**）—— 文案带 core 的拒绝原话；或挂了需求门且门未过（v1.20，派发前拒绝，相位不变）—— 文案带门的类型与状态，`hint` 按状态给下一步 |
 | `invalid_arguments` | `mission_id` 缺失 / 非字符串 / 为空 |
 | `internal_error` | 任务在关单过程中从世界态消失（不应发生） |
 
@@ -3436,7 +3436,7 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 > **边界**：mission_id 必须指向既存、未收尾、且还没被双轨派生过的编组任务；tracks 2–3 条，每条 character_id（角色必须在册、且已绑定 agent 种类）+ label（本次派生内唯一，≤32 码点）；brief 是**共享**方案的四段合同（requirements / acceptance / deliverables / constraints，每段必填、≤500 码点）—— 四段是两条轨道的同一份需求，缺一段就不可比对。
 > **硬要求：不同轨道必须是不同 agentKind**（不同模型族）—— 同族两条轨道不是双轨，合成退化成「确认」而不是「对比」，一律拒（`dualtrack_rejected`）。角色没绑定 agent 种类同样拒（无从判互异）。
 > 每条轨道的 brief 会被 core 自动加上轨道标注（requirements 头部 `【双轨·<label>】`）与独立解题铁条（constraints 尾部「独立解题：禁止读取另一轨道的分支/工作区/结果」）—— 双轨的全部价值在于两份真独立的解法，铁条随合同派下去。
-> 轨道子任务落在 pending（待确认）—— **不擅自 confirm**；用 `stratix_mission_confirm` 分别放行。轨道角色没有战场单位时停在 draft 待指派。父任务的收尾要等全部轨道 done（聚合验收门）。
+> 轨道子任务落在 pending（待确认）—— **不擅自 confirm**；用 `stratix_mission_confirm` 分别放行。轨道角色没有战场单位时停在 draft 待指派。父任务的收尾要等全部轨道进终态（聚合验收门；v1.57 起已结算口径 = `done` / `cancelled` 都算收尾，见 §2.22）。
 > **错误**：`mission_not_found`（编组任务不存在）/ `invalid_arguments`（tracks 条数、字段形状、brief 四段不合法）/ `dualtrack_rejected`（轨道数越界、标签重复、角色不在册、agentKind 撞车、共享 brief 不全、父任务已收尾或已双轨过 —— 逐条理由见 `details.issues`）/ `mission_capacity_exceeded`（本副本编组任务数已满，可重试）/ `internal_error`（本进程没有编组任务写入面）。
 
 **inputSchema**
@@ -4076,6 +4076,7 @@ approved / completed / failed / cancelled / artifacts）此前**只走总线**�
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.57 | 2026-12-14 | **聚合验收门「已结算」口径统一（§2.22 / §2.56 措辞同步 · 不新增工具、不改任何工具的入参形状）**：真机现场（`mission_1797190633933_1`）—— 双轨父任务两条轨道一轨 `cancelled`、一轨 `done`，`stratix_dualtrack_synthesize` 已成功合成落盘（synthesis version 1），父任务却**永远收不了尾**：包内聚合门（`@stratix/task-engine` 的 `evaluateParentMissionCompletion`）把阻塞判据钉在 `phase !== 'done'`，`cancelled` 被当「未完成」—— 而 §2.57 的合成前提认 `isTerminalPhase`（`done` / `cancelled` 都是终态），同一份父子树两种冲突语义并存。本版统一：**子任务「已结算」= 进终态（`done` / `cancelled`）**，判据只有一份（包里的 `isTerminalPhase`）。**落点在 core 侧裁决层**（包函数 forbidden）：`src/core/mission/machine.ts` 新增 `evaluateParentMissionCompletionWithSettlementRuling`（包函数先跑拿完整证据列表 → 剔掉已结算子任务 → 只剩已结算时放行；缺失 child 仍挡，不"看不见就放行"的铁律不变），`src/core/mission/manager.ts` 关单守门换吃裁决版；**证据面口径不动** —— `stratix_mission_status` 读回的 `aggregation.incomplete_child_ids` 照包函数原样如实列（含 `cancelled`，调用方要看见「是谁挡的」）。§2.22 三处（边界句 / 映射句两层口径分工 / 错误表）、§2.56、§2.6 同步 | ⚠️ **行为变更**：「只剩 cancelled 子任务挡门」的双轨父任务（以及任何叫停过子任务的单）现在**可以关单了** —— 此前这类父任务永远卡在 `running` 收不了尾；⚠️ **读回形状不变**：`aggregation` 的字段与 `incomplete_child_ids` 证据列表逐字未动（照旧含 `cancelled`），只有关单裁决变了；全部子任务 `done` 的部署行为逐字不变；⚠️ 缺失 child 仍挡门（v1.14 铁律不变）；报告见 `reports/weak-model/task_1797194520324_7.md` |
 | v1.56 | 2026-12-14 | **方案双轨（§2.56 / §2.57 新增 · tools/list 五十八件 → 六十件）**：`stratix_mission_dualtrack`（§2.56，mission 域写面，排序位 5.6 —— **把同一份方案需求派给 2–3 个不同 agentKind 的角色独立解题**，一次原子落库）与 `stratix_dualtrack_synthesize`（§2.57，新开 `dualtrack` 域第一件，排序位 5.7 —— **合成记录落盘与审计**）。**core 侧**：新增 `src/core/mission/dualtrack.ts`（纯逻辑 + 双轨记录登记处，零 IO）+ `src/core/mission/manager.ts` 的 `dualTrackMission`（原子落库面）—— **轨道 agentKind 两两互异**（同模型族两条轨道不是双轨，一律拒，结构化 issue 形状照 `decompose-rejected`）、**原子回滚**（任一子任务建不出来 ⇒ 名册里一条都不多）、子任务 brief 自动加轨道标注（requirements 头部 `【双轨·<label>】`）+ 独立解题铁条（constraints 尾部「独立解题：禁止读取另一轨道的分支/工作区/结果」）、双轨元数据（轨道 + 两两配对的 twin 对 + 派生时刻）落在模块级登记处（跨重启的持久副本由合成工具落盘）。**MCP 侧**：合成记录写 `<dataDir>/dualtrack/<mission_id>/synthesis.json`（覆盖写、**version 每次递增**）+ `<dataDir>/dualtrack/<mission_id>/audit.jsonl`（**append-only**，每行带那一稿文件的 **sha256**）—— 合成记录的「历史」不在文件里、在账本里。**红线**：**语义合成是模型活** —— 工具只做确定性的事（校验前提 / 落盘 / 留痕），不做「谁对谁错」的判断；非双轨或轨道未终态 ⇒ 拒合成。**新增域** `dualtrack` 与两个新动词 `dualtrack` / `synthesize` 登记（§4.2）；**新增错误码** `dualtrack_rejected`（附录 A）；**新增文件面持久化** `<dataDir>/dualtrack/`；§3.1 投影表 / §3.4 读写分界同步 | ✅ 纯增量：既有五十八件工具的名字、参数、语义与缺省行为**均未变**；新工具插在 `stratix_mission_decompose` 与 `stratix_mission_status` 之间（既有工具之间的相对次序不变）；编组相位词表（MissionPhase）零改动 —— 双轨**不新增状态词**（轨道子任务沿用 `pending` → `running` → `done`）；⚠️ **新增文件面**（`<dataDir>/dualtrack/<mission_id>/`）：合成记录与审计账本不进 `WorldState`、不进 SQLite（同 §2.28 / §2.30 的文件面写工具那一类）；⚠️ **新错误码** `dualtrack_rejected`（不可重试）：入参形状对 ≠ 语义上能双轨 —— 同族轨道 / 轨道未终态都不是改参数能解决的，模型据此去换角色或等轨道收尾；⚠️ 双轨派生**不走 HudCommand**：走 core manager 的**窄口端口**（`McpHost.missionWriter`）—— `HudCommand` 的契约文件不在本单范围内；⚠️ **副驾白名单未开**这两件（副驾工具面是另一项裁决）；⚠️ 双轨元数据的跨重启副本**只在合成工具落盘时产生** —— 只派生不合成 ⇒ 没有落盘件（进程内登记处随进程重启消失）。报告见 `reports/weak-model/task_1797188373044_1.md` |
 | v1.55 | 2026-12-14 | **在制上限可配（不新增工具、不改任何工具的入参形状）**：调度策略新增**可选段** `missionWip` —— `{"limit": 4, "byInstance": {"wsp_sandbox": 6}}`（`limit` = 全实例缺省的在制上限 1..100；`byInstance` = 按项目实例 id 逐个覆盖 1..100，键只认字母 / 数字 / `_` / `-` 1–64 位，条数上限 64）；**不写这一段 = 沿用缺省上限 2（现行为不变）**，写这一段之前落盘的策略文件仍逐字合法（同 `fanout` 段的「可选段」先例：缺字段不补缺省的纪律只对写了的段生效）。**读侧**：`stratix_mission_ready` 与 `stratix_copilot_status` 在**缺省参数**下按策略值算在制与容量（口径：逐实例覆盖 → 全局 `limit` → 缺省 2，唯一实现 `core/dispatch-policy/mission-wip.ts` 的 `resolveMissionWipLimit`；本次调用显式传了 `wip_limit` 以入参为准，0..100）；两工具的 `ready` / `wip_occupants` / `wip_limit` 三个数字始终同口径（同一份队列 + 同一份策略）。**泵侧零改动**：调度泵照旧调 `stratix_mission_ready`（不传参）读 `capacity_available`，容量随策略变（owner 2026-12-12「并行 3-4 车道」的加速令因此可落地，改策略不用改代码、不用重启）；**落盘与审计链路复用**：`stratix_dispatch_policy_set`（整份替换 + 两段式 confirm + 只追加审计账本）零新增 —— 合法值经 `validatePolicy` 过闸后与既有段同路径落盘，非法值（0 / 负数 / 超大 / 小数 / 键形状不对）报既有码 `dispatch_policy_invalid` 且**一个字都不写**；**天花板 100 与 MCP 入参共用一把尺**（`core/types.ts` 的 `MAX_MISSION_WIP_LIMIT`）。§2.26 / §2.27 / §3.2 同步 | ✅ 纯增量：**工具面零变更**（工具数量 / 名字 / 次序 / inputSchema 形状 / 返回形状全不变；不新增错误码、不新增相位、不新增持久化面 —— 复用既有 `<dataDir>/dispatch-policy.json` 与审计账本）；⚠️ **行为变更**：部署里**配了 `missionWip` 段**时，`stratix_mission_ready` / `stratix_copilot_status` 的 `wip_limit` 与 `capacity_available` 会跟着策略走（此前恒为 2）；**没配这一段**的部署（含全部既有策略文件）行为逐字不变；⚠️ 整份替换的纪律对它一视同仁 —— 落盘一份不带 `missionWip` 的新策略 = 回落缺省 2（**不是**沿用原上限）；⚠️ 策略文件坏了 ⇒ 如实降级为缺省上限 2（不装作读到的是落盘那份）；⚠️ 没接策略端口的宿主（stdio 等）同样回落 2。报告见 `reports/weak-model/task_1797184030939_47.md` |
 | v1.54 | 2026-12-14 | **编组任务终态历史的保留期与淘汰顺序（§2.6 / §2.22 补齐 · 不新增工具、不改任何工具的入参与返回）**：真机证据（2026-12-14 00:54，实例 `wsp_sandbox`）—— `stratix_mission_complete` 关单成功后按回执里的 `poll` 建议调 `stratix_mission_status`，`mission_1796617749605_97`（创建于 12-07 12:29）与 `mission_1796696777398_10`（创建于 12-08 10:26）均回 `mission_not_found` ⇒ 关单回执的 poll 建议自打脸。根因：名册上限 `MAX_MISSIONS` = 100（每副本，广播体积铁律），腾位子时丢的是**最靠前的终态条**（`@stratix/task-engine` 的 `dropSettledMissions` 从头扫），而名册原本是**创建序** ⇒ 「创建得早、今天才关单」的旧单排在最前，**下一个建单就把它挤掉**。本版交付**淘汰顺序纠正 + 保留期文档化**：①core 侧「进终态即移尾」（`src/core/mission/manager.ts` 的 `commit`）—— 终态段因此按**收尾先后**排队，被挤掉的是**最早收尾**的那条，刚关的单留到最后一格（poll 建议当场成立）；②§2.6 写明保留期语义（在办的一条不丢 / 终态按收尾先后排队 / 早于保留期的历史被挤出后回 `mission_not_found`）与 `stratix_world_snapshot` 的 `missions` 段**同源同集**（可见集合一致）；③`stratix_mission_status` 的 `mission_not_found` 文案与 `hint` 点明「不在名册里（不存在，或已被名册容量淘汰）」与保留期口径，不让调用方猜 | ⚠️ **行为变更**（core 名册内部顺序）：进终态的那条编组任务从名册原位移到名册末尾 ⇒ ①**淘汰顺序**从「创建先后」纠正成「收尾先后」（本版的修复点：刚关的单不再被下一个建单挤掉）；②`stratix_world_snapshot` 的 `missions` 段顺序随之变化（在办在前、终态按收尾先后在后）—— **可见集合与条数不变**，只换顺序；③`stratix_mission_status` 列表模式**不受影响**（它按 `created_at` 倒序自己排）；④工具数量 / 名字 / 次序 / inputSchema / 返回形状**全不变**，不新增错误码、不新增相位 |
