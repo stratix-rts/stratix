@@ -214,25 +214,29 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     expect(taskQuestionTool.verb).toBe('question');
   });
 
-  it('错误码目录：持有校验两码 + goal 三码 + program 三码 + 扇出闸码按段序排在 internal_error 之前、task_scope_violation 仍是最后一个；retryable 如目录', () => {
+  it('错误码目录：持有校验两码 + goal 三码 + program 三码 + 双轨码 + 扇出闸码按段序排在 internal_error 之前、task_scope_violation 仍是最后一个；retryable 如目录', () => {
     const codes = Object.keys(MCP_ERROR_CATALOG);
     const internalAt = codes.indexOf('internal_error');
     // 段序（envelope.ts 的目录序，合并后，含 SAC W1 扇出闸码与 W4 program 三码）：
-    // B04 两码 → FIX5 wake 绑定码 → E15 goal 三码 → W4 program 三码 → fanout_blocked → internal_error → task_scope_violation 收尾。
-    expect(codes.indexOf('task_not_held')).toBe(internalAt - 10);
-    expect(codes.indexOf('claim_epoch_mismatch')).toBe(internalAt - 9);
-    expect(codes.indexOf('wake_receipt_mismatch')).toBe(internalAt - 8);
-    expect(codes.slice(internalAt - 7, internalAt - 4)).toEqual([
+    // B04 两码 → FIX5 wake 绑定码 → E15 goal 三码 → W4 program 三码 → 双轨码（v1.56）→ fanout_blocked → internal_error → task_scope_violation 收尾。
+    expect(codes.indexOf('task_not_held')).toBe(internalAt - 11);
+    expect(codes.indexOf('claim_epoch_mismatch')).toBe(internalAt - 10);
+    expect(codes.indexOf('wake_receipt_mismatch')).toBe(internalAt - 9);
+    expect(codes.slice(internalAt - 8, internalAt - 5)).toEqual([
       'goal_not_found',
       'goal_not_climbing',
       'goal_evidence_unreadable',
     ]);
-    // program 三码（SAC W4）：紧跟 goal 段之后、扇出闸码之前，离 internal_error 保持距离。
-    expect(codes.slice(internalAt - 4, internalAt - 1)).toEqual([
+    // program 三码（SAC W4）：紧跟 goal 段之后，离 internal_error 保持距离。
+    expect(codes.slice(internalAt - 5, internalAt - 2)).toEqual([
       'program_not_found',
       'program_not_climbing',
       'program_evidence_unreadable',
     ]);
+    // 双轨码（v1.56 · task_1797188373044_1）：排在 program 段之后、扇出闸码之前 ——
+    // 新码**不贴着 internal_error 插**（那会把「扇出闸码紧贴 internal_error」这条既有段序顶歪）。
+    expect(codes.indexOf('dualtrack_rejected')).toBe(internalAt - 2);
+    expect(MCP_ERROR_CATALOG.dualtrack_rejected).toMatchObject({ retryable: false });
     // 扇出闸码（SAC W1）紧贴 internal_error 之前，不可重试，details 点名五键。
     expect(codes.indexOf('fanout_blocked')).toBe(internalAt - 1);
     expect(MCP_ERROR_CATALOG.fanout_blocked).toMatchObject({ retryable: false });
