@@ -98,3 +98,74 @@ describe('prepareWorktreeIgnoredFiles 的 task-engine 解析软链', () => {
       .resolves.toBe('included\n');
   });
 });
+
+describe('prepareWorktreeIgnoredFiles 的 package-lock 软链闸', () => {
+  it('两侧 lockfile 字节一致时建立软链并报告 symlink', async () => {
+    const { sourceRoot, directory } = await makeTrees({ engine: false });
+    await fs.writeFile(path.join(sourceRoot, 'package-lock.json'), '{"lockfileVersion":3}\n');
+    await fs.writeFile(path.join(directory, 'package-lock.json'), '{"lockfileVersion":3}\n');
+    const dependencies: string[] = [];
+
+    await prepareWorktreeIgnoredFiles(sourceRoot, directory, () => undefined, (value) => dependencies.push(value));
+
+    expect((await fs.lstat(path.join(directory, 'node_modules'))).isSymbolicLink()).toBe(true);
+    expect(dependencies).toEqual(['symlink']);
+  });
+
+  it('lockfile 字节不一致时不建 node_modules，报告 exempt_real', async () => {
+    const { sourceRoot, directory } = await makeTrees({ engine: false });
+    await fs.writeFile(path.join(sourceRoot, 'package-lock.json'), '{"lockfileVersion":3}\n');
+    await fs.writeFile(path.join(directory, 'package-lock.json'), '{"lockfileVersion":2}\n');
+    const dependencies: string[] = [];
+
+    await prepareWorktreeIgnoredFiles(sourceRoot, directory, () => undefined, (value) => dependencies.push(value));
+
+    await expect(fs.lstat(path.join(directory, 'node_modules'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(dependencies).toEqual(['exempt_real']);
+  });
+
+  it('sourceRoot 缺 lockfile 时维持旧软链行为', async () => {
+    const { sourceRoot, directory } = await makeTrees({ engine: false });
+    await fs.writeFile(path.join(directory, 'package-lock.json'), '{"lockfileVersion":3}\n');
+    const dependencies: string[] = [];
+
+    await prepareWorktreeIgnoredFiles(sourceRoot, directory, () => undefined, (value) => dependencies.push(value));
+
+    expect((await fs.lstat(path.join(directory, 'node_modules'))).isSymbolicLink()).toBe(true);
+    expect(dependencies).toEqual(['symlink']);
+  });
+
+  it('目标 node_modules 已存在时保持原对象且不伪造软链登记', async () => {
+    const { sourceRoot, directory } = await makeTrees({ engine: false });
+    const target = path.join(directory, 'node_modules');
+    await fs.mkdir(target);
+    await fs.writeFile(path.join(target, 'local.txt'), 'local\n');
+    const before = await fs.lstat(target);
+    const dependencies: string[] = [];
+
+    await prepareWorktreeIgnoredFiles(sourceRoot, directory, () => undefined, (value) => dependencies.push(value));
+
+    expect((await fs.lstat(target)).ino).toBe(before.ino);
+    await expect(fs.readFile(path.join(target, 'local.txt'), 'utf8')).resolves.toBe('local\n');
+    expect(dependencies).toEqual([]);
+  });
+
+  it('lockfile 读取失败按不一致处理、留日志且不中断准备', async () => {
+    const { sourceRoot, directory } = await makeTrees({ engine: false });
+    await fs.mkdir(path.join(sourceRoot, 'package-lock.json'));
+    await fs.writeFile(path.join(directory, 'package-lock.json'), '{"lockfileVersion":3}\n');
+    const logs: string[] = [];
+    const dependencies: string[] = [];
+
+    await expect(prepareWorktreeIgnoredFiles(
+      sourceRoot,
+      directory,
+      (line) => logs.push(line),
+      (value) => dependencies.push(value),
+    )).resolves.toBeUndefined();
+
+    expect(logs.some((line) => line.includes('读取失败，按不一致处理'))).toBe(true);
+    expect(dependencies).toEqual(['exempt_real']);
+    await expect(fs.lstat(path.join(directory, 'node_modules'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});

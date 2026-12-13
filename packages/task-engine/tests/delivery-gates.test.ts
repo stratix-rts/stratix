@@ -3,6 +3,8 @@ import {
   normalizeRepoRelativePath,
   normalizeTaskDeliveryContract,
   supplementTaskAllowedPaths,
+  taskDeliveryFailureText,
+  type TaskDeliveryReview,
 } from '@stratix/task-engine';
 
 describe('G1 delivery contract', () => {
@@ -101,5 +103,37 @@ describe('G2 write scope audit', () => {
     expect(auditTaskWriteScope(['z.ts', 'a.ts', 'z.ts'], {
       allowedPaths: ['src'], forbiddenPaths: [],
     })).toMatchObject({ status: 'failed', violations: ['a.ts', 'z.ts'] });
+  });
+});
+
+describe('G2 node_modules failure code', () => {
+  it('formats the new failure with the audited real directory path', () => {
+    const review: TaskDeliveryReview = {
+      status: 'failed',
+      failureCode: 'node_modules_real_directory',
+      auditPath: '/tmp/delivery.json',
+      audit: {
+        version: 1,
+        taskId: 'task_node_modules',
+        status: 'failed',
+        failureCode: 'node_modules_real_directory',
+        baseCommit: 'base',
+        headCommit: 'head',
+        changes: [],
+        verificationCommands: ['true'],
+        verification: [],
+        writeScope: { status: 'passed', allowedPaths: ['src'], forbiddenPaths: [], violations: [] },
+        nodeModules: {
+          status: 'real_directory',
+          path: '/tmp/worktree/node_modules',
+          exemption: null,
+        },
+        auditPath: '/tmp/delivery.json',
+        startedAt: '2026-12-13T00:00:00.000Z',
+        endedAt: '2026-12-13T00:00:00.000Z',
+      },
+    };
+
+    expect(taskDeliveryFailureText(review)).toContain('依赖实目录未登记豁免：/tmp/worktree/node_modules');
   });
 });

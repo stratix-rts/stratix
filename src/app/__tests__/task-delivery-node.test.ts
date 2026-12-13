@@ -270,3 +270,66 @@ describe('G2 类型耦合扫（task-delivery-node 接线）', () => {
     }
   }, 300_000);
 });
+
+describe('G2 node_modules 实目录门禁', () => {
+  it('实目录且无豁免 ⇒ failed / node_modules_real_directory，审计点名路径', async () => {
+    const fixture = await makeFixtureRepo();
+    try {
+      await fs.rm(path.join(fixture.root, 'node_modules'));
+      await fs.mkdir(path.join(fixture.root, 'node_modules'));
+
+      const review = await runReview(fixture, {
+        allowedPaths: ['src/app', 'node_modules'],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      }, 'task_node_modules_real_rejected', 30_000);
+
+      expect(review.status).toBe('failed');
+      expect(review.failureCode).toBe('node_modules_real_directory');
+      expect(review.audit.nodeModules).toEqual({
+        status: 'real_directory',
+        path: path.join(fixture.root, 'node_modules'),
+        exemption: null,
+      });
+    } finally {
+      await destroyFixtureRepo(fixture.root);
+    }
+  }, 60_000);
+
+  it('实目录与写范围越界同时存在时，既有 write_scope_violation 优先', async () => {
+    const fixture = await makeFixtureRepo();
+    try {
+      await fs.rm(path.join(fixture.root, 'node_modules'));
+      await fs.mkdir(path.join(fixture.root, 'node_modules'));
+      await fs.writeFile(path.join(fixture.root, 'outside.txt'), 'outside\n');
+
+      const review = await runReview(fixture, {
+        allowedPaths: ['src/app', 'node_modules'],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      }, 'task_node_modules_scope_priority', 30_000);
+
+      expect(review.status).toBe('failed');
+      expect(review.failureCode).toBe('write_scope_violation');
+      expect(review.audit.writeScope.violations).toEqual(['outside.txt']);
+    } finally {
+      await destroyFixtureRepo(fixture.root);
+    }
+  }, 60_000);
+
+  it('node_modules 不存在时维持 passed', async () => {
+    const fixture = await makeFixtureRepo();
+    try {
+      await fs.rm(path.join(fixture.root, 'node_modules'));
+
+      const review = await runReview(fixture, {
+        allowedPaths: ['src/app', 'node_modules'],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      }, 'task_node_modules_missing_passed', 30_000);
+
+      expect(review.status).toBe('passed');
+      expect(review.failureCode).toBeNull();
+      expect(review.audit.nodeModules).toBeUndefined();
+    } finally {
+      await destroyFixtureRepo(fixture.root);
+    }
+  }, 60_000);
+});
