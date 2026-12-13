@@ -895,6 +895,10 @@ export function createNodeTaskWorkspaceLifecycle(
     let review: Promise<TaskWorkspaceDeliveryReview | null> | null = null;
     let settlement: Promise<TaskWorkspaceSettlement> | null = null;
     let postMortemReview: Promise<TaskWorkspaceDeliveryReview | null> | null = null;
+    const refreshCurrent = async (): Promise<void> => {
+      const registry = await readRegistry(registryPath);
+      current = registry.tasks.find((item) => item.taskId === current.taskId) ?? current;
+    };
     const withReferenceFiles = async (
       result: TaskDeliveryReview,
     ): Promise<TaskWorkspaceDeliveryReview> => {
@@ -914,6 +918,7 @@ export function createNodeTaskWorkspaceLifecycle(
       reviewDelivery: (): Promise<TaskWorkspaceDeliveryReview | null> => {
         if (!current.delivery) return Promise.resolve(null);
         review ??= mutate(async () => {
+          await refreshCurrent();
           const reviewed = await reviewDelivery({
             taskId: current.taskId,
             cwd: current.directory,
@@ -933,7 +938,10 @@ export function createNodeTaskWorkspaceLifecycle(
         return review;
       },
       settle: (settleInput: TaskWorkspaceSettleInput): Promise<TaskWorkspaceSettlement> => {
-        settlement ??= mutate(() => settle(current, lease, settleInput));
+        settlement ??= mutate(async () => {
+          await refreshCurrent();
+          return settle(current, lease, settleInput);
+        });
         return settlement;
       },
       /**
@@ -1003,7 +1011,7 @@ export function createNodeTaskWorkspaceLifecycle(
     let indexLockWaitMs = 0;
     try {
       // 只有托管目录允许自动 WIP commit；sourceRoot 永远不执行 add/commit。
-      const allowedPaths = input.allowedPaths ?? entry.delivery?.allowedPaths;
+      const allowedPaths = entry.delivery?.allowedPaths ?? input.allowedPaths;
       if (allowedPaths) {
         const [tracked, untracked, nodeModulesSymlink] = await Promise.all([
           runGit(directory, ['diff', '--name-only', '--no-renames', '-z', baseCommit, '--'], gitOptions),

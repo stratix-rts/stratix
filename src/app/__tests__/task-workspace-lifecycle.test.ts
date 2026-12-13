@@ -10,8 +10,9 @@ import { resetBus } from '../../core/bus';
 import { createSessionManager } from '../../core/session';
 import { createStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
-import type { CharacterView, DetectedAgent } from '../../core/types';
+import type { CharacterTask, CharacterView, DetectedAgent } from '../../core/types';
 import { createServiceTaskExecution } from '../../stratix-gateway/service/task-execution';
+import { createTaskPathAuthorizationService } from '../../stratix-gateway/service/task-path-authorization';
 import type { SpawnOptions, TransportEvent } from '../services/cli-transport/transport';
 import { createNodeTaskArtifactRescue } from '../services/task-artifact-rescue-node';
 import type { TaskPersistRecord, TaskTransportFactory } from '../services/task-service';
@@ -595,6 +596,94 @@ test('G2 审批续段与首轮共用同一交付门', async () => {  const repo 
   expect(h.settled[0]).toMatchObject({ status: 'failed' });
   expect(h.settled[0].output).toContain('写范围越界：tracked.txt');
   expect(h.store.getState().tasks?.[0]?.status).toBe('failed');
+});
+
+test('running 补授权后首次交付审计与收尾快照使用合并后合同', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-running-grant-data-');
+  const taskId = 'task_running_grant';
+  const workspace = {
+    baseRef: 'HEAD',
+    branch: 'agent/running-grant',
+    retain: true,
+    delivery: {
+      allowedPaths: ['tracked.txt'],
+      forbiddenPaths: [],
+      verificationCommands: ['node -e "process.exit(0)"'],
+    },
+  };
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+  });
+  const lease = await lifecycle.prepare({ taskId, sourceCwd: repo, workspace });
+  const task: CharacterTask = {
+    id: taskId,
+    characterId: 'ch-1',
+    prompt: '运行中补授权后首次收尾',
+    status: 'running',
+    createdAt: 1,
+    startedAt: 2,
+    endedAt: null,
+    output: '',
+    driver: 'external:mcp',
+    workspace,
+  };
+  const store = createStore({ tasks: [task] });
+  const authorization = createTaskPathAuthorizationService({
+    dataDir,
+    store,
+    persistTask: () => undefined,
+  });
+  await mkdir(path.join(lease.cwd, 'reports/weak-model'), { recursive: true });
+  await writeFile(path.join(lease.cwd, 'reports/weak-model/grant.md'), 'authorized\n', 'utf8');
+
+  const granted = await authorization.authorize({
+    taskId,
+    allowedPaths: ['reports/weak-model'],
+    reason: 'SPEC 漏授权报告目录',
+    by: 'external:mcp',
+  });
+  expect(granted).toMatchObject({
+    ok: true,
+    taskStatus: 'running',
+    addedPaths: ['reports/weak-model'],
+    g2: null,
+  });
+
+  const review = await lease.reviewDelivery();
+  expect(review).toMatchObject({
+    status: 'passed',
+    failureCode: null,
+    audit: {
+      changes: ['reports/weak-model/grant.md'],
+      writeScope: {
+        status: 'passed',
+        allowedPaths: ['tracked.txt', 'reports/weak-model'],
+        violations: [],
+      },
+    },
+  });
+  const audit = JSON.parse(await readFile(review!.auditPath, 'utf8')) as {
+    status: string;
+    writeScope: { allowedPaths: string[]; violations: string[] };
+  };
+  expect(audit).toMatchObject({
+    status: 'passed',
+    writeScope: {
+      allowedPaths: ['tracked.txt', 'reports/weak-model'],
+      violations: [],
+    },
+  });
+
+  const settlement = await lease.settle({
+    outcome: 'completed',
+    sessionLog: '',
+    allowedPaths: task.workspace!.delivery!.allowedPaths,
+  });
+  expect(settlement.outOfScopeFiles).toBeUndefined();
+  expect(git(lease.cwd, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').trim())
+    .toBe('reports/weak-model/grant.md');
 });
 
 test('task_249：从登记处恢复同一个 active 租约；恢复后的 settle / reviewDelivery 仍幂等，不新建第二套 worktree', async () => {
