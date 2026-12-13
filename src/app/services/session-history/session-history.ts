@@ -72,6 +72,39 @@ export interface SessionHistoryPort {
 /** service 的 HTTP 基址缺省值（本机 gateway 的 HTTP server，dev 下 PORT=7524）。 */
 export const DEFAULT_SESSION_HISTORY_BASE_URL = 'http://127.0.0.1:7524';
 
+export const SESSION_HISTORY_INITIAL_BACKOFF_MS = 1_000;
+export const SESSION_HISTORY_MAX_BACKOFF_MS = 60_000;
+export const SESSION_HISTORY_MAX_CONSECUTIVE_FAILURES = 8;
+
+export type SessionHistoryErrorCode = 'http' | 'backoff' | 'unavailable';
+
+export class SessionHistoryError extends Error {
+  readonly code: SessionHistoryErrorCode;
+  readonly status?: number;
+  readonly retryAfterMs?: number;
+
+  constructor(
+    message: string,
+    code: SessionHistoryErrorCode,
+    options: { readonly status?: number; readonly retryAfterMs?: number } = {},
+  ) {
+    super(message);
+    this.name = 'SessionHistoryError';
+    this.code = code;
+    this.status = options.status;
+    this.retryAfterMs = options.retryAfterMs;
+  }
+}
+
+/** 第 consecutiveFailures 次连续失败之后，下一次请求至少要等多久。 */
+export function sessionHistoryBackoffMs(consecutiveFailures: number): number {
+  const exponent = Math.max(0, Math.floor(consecutiveFailures) - 1);
+  return Math.min(
+    SESSION_HISTORY_MAX_BACKOFF_MS,
+    SESSION_HISTORY_INITIAL_BACKOFF_MS * 2 ** exponent,
+  );
+}
+
 /**
  * world-sync 端点 → service 的 HTTP 基址（ws://127.0.0.1:7524/ws/world-sync → http://127.0.0.1:7524）。
  * why 需要这层换算：远程模式下渲染层只知道 world-sync 的 ws 地址，
@@ -98,6 +131,10 @@ export interface SessionHistoryPortOptions {
   readonly chatHistory?: ChatHistoryApi | null;
   /** fetch 实现（单测注入假 fetch；缺省 = 全局 fetch）。 */
   readonly fetchImpl?: typeof fetch;
+  /** 退避时钟；缺省 Date.now。 */
+  readonly now?: () => number;
+  /** 连续失败多少次后把该会话标为不可用；缺省 8（先走完 1s 至 60s 退避曲线）。 */
+  readonly maxConsecutiveFailures?: number;
 }
 
 /** 角色名（角色对话的行署名）。 */
@@ -267,6 +304,16 @@ export function createSessionHistoryPort(options: SessionHistoryPortOptions = {}
   const baseUrl = (options.baseUrl ?? DEFAULT_SESSION_HISTORY_BASE_URL).replace(/\/+$/, '');
   const fetchImpl = options.fetchImpl ?? ((input: string, init?: RequestInit) => fetch(input, init));
   const chatHistory = options.chatHistory === undefined ? chatHistoryApi() : options.chatHistory;
+  const now = options.now ?? (() => Date.now());
+  const maxConsecutiveFailures = Math.max(
+    1,
+    Math.floor(options.maxConsecutiveFailures ?? SESSION_HISTORY_MAX_CONSECUTIVE_FAILURES),
+  );
+  const failures = new Map<string, {
+    readonly count: number;
+    readonly retryAt: number;
+    readonly unavailable: string | null;
+  }>();
 
   const port: {
     loadCharacterChat?: SessionHistoryPort['loadCharacterChat'];
@@ -301,29 +348,71 @@ export function createSessionHistoryPort(options: SessionHistoryPortOptions = {}
   }
 
   port.loadSessionEvents = async (sessionId, limit, before) => {
-    const url = new URL(
-      `${baseUrl}/api/storage/sessions/${encodeURIComponent(sessionId)}/events`
-    );
-    url.searchParams.set('limit', String(limit));
-    if (before !== undefined) url.searchParams.set('beforeSeq', before);
-    const response = await fetchImpl(url.toString(), { method: 'GET' });
-    if (!response.ok) throw new Error(`读取会话事件失败（HTTP ${response.status}）`);
-    const body = (await response.json()) as {
-      readonly success?: boolean;
-      readonly error?: string;
-      readonly data?: { readonly events?: readonly EventRow[] };
-    };
-    if (body.success === false) throw new Error(body.error || '读取会话事件失败');
-    const events = body.data?.events ?? [];
-    return events.map((event) =>
-      sessionEventToEntry({
-        sessionId: event.sessionId,
-        seq: event.seq,
-        type: event.type,
-        payload: event.payload,
-        createdAt: event.createdAt,
-      })
-    );
+    const previous = failures.get(sessionId);
+    if (previous?.unavailable) {
+      throw new SessionHistoryError(previous.unavailable, 'unavailable');
+    }
+    const retryAfterMs = (previous?.retryAt ?? 0) - now();
+    if (retryAfterMs > 0) {
+      throw new SessionHistoryError(
+        `读取会话事件失败，${retryAfterMs}ms 后重试`,
+        'backoff',
+        { retryAfterMs },
+      );
+    }
+
+    try {
+      const url = new URL(
+        `${baseUrl}/api/storage/sessions/${encodeURIComponent(sessionId)}/events`
+      );
+      url.searchParams.set('limit', String(limit));
+      if (before !== undefined) url.searchParams.set('beforeSeq', before);
+      const response = await fetchImpl(url.toString(), { method: 'GET' });
+      if (response.status === 404) {
+        const message = `会话 ${sessionId} 不存在，已停止读取（HTTP 404）`;
+        failures.set(sessionId, { count: 0, retryAt: 0, unavailable: message });
+        throw new SessionHistoryError(message, 'unavailable', { status: 404 });
+      }
+      if (!response.ok) {
+        throw new SessionHistoryError(
+          `读取会话事件失败（HTTP ${response.status}）`,
+          'http',
+          { status: response.status },
+        );
+      }
+      const body = (await response.json()) as {
+        readonly success?: boolean;
+        readonly error?: string;
+        readonly data?: { readonly events?: readonly EventRow[] };
+      };
+      if (body.success === false) throw new Error(body.error || '读取会话事件失败');
+      const events = body.data?.events ?? [];
+      failures.delete(sessionId);
+      return events.map((event) =>
+        sessionEventToEntry({
+          sessionId: event.sessionId,
+          seq: event.seq,
+          type: event.type,
+          payload: event.payload,
+          createdAt: event.createdAt,
+        })
+      );
+    } catch (error) {
+      if (error instanceof SessionHistoryError && error.code === 'unavailable') throw error;
+      const count = (previous?.count ?? 0) + 1;
+      const reason = error instanceof Error && error.message ? error.message : String(error);
+      if (count >= maxConsecutiveFailures) {
+        const message = `会话 ${sessionId} 连续 ${count} 次读取失败，已停止读取（${reason}）`;
+        failures.set(sessionId, { count, retryAt: 0, unavailable: message });
+        throw new SessionHistoryError(message, 'unavailable');
+      }
+      failures.set(sessionId, {
+        count,
+        retryAt: now() + sessionHistoryBackoffMs(count),
+        unavailable: null,
+      });
+      throw error;
+    }
   };
 
   return port;

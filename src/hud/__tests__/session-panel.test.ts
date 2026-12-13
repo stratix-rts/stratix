@@ -736,6 +736,53 @@ describe('历史抽屉：kind 路由（四路）', () => {
   });
 });
 
+describe('历史抽屉：失败熔断与渲染边界', () => {
+  test('unavailable → 明说会话不可用，不再提供会重复打 404 的重试钮', async () => {
+    const failure = Object.assign(new Error('会话不存在（HTTP 404）'), { code: 'unavailable' });
+    const history: SessionHistoryPort = {
+      loadSessionEvents: async () => { throw failure; },
+    };
+    const harness = mountPanel(history);
+    mounted.push(harness.unmount);
+    expand(harness.panel);
+    harness.emit(makeState({ sessions: [session({ id: 's-missing', kind: 'task_run' })] }));
+
+    harness.panel.expandSession('s-missing');
+    await flush();
+
+    expect(harness.panel.historyStatus).toBe('unavailable');
+    expect(textOf(harness.panel, 'drawer-note')).toContain('会话不可用');
+    expect(harness.panel.shadowRoot?.querySelector('[data-action="retry"]')).toBeNull();
+  });
+
+  test('200 条真实量级会话下，fetch 落地只替换抽屉，列表与筛选 DOM 保持不动', async () => {
+    const history: SessionHistoryPort = {
+      loadSessionEvents: async () => [entry({ id: 'e-1', text: '读取完成' })],
+    };
+    const harness = mountPanel(history);
+    mounted.push(harness.unmount);
+    expand(harness.panel);
+    const records = Array.from({ length: 200 }, (_, index) => session({
+      id: `s-${index}`,
+      kind: 'task_run',
+      title: `任务 ${index}`,
+      lastEventAt: 1_700_000_000_000 + index,
+    }));
+    harness.emit(makeState({ sessions: records }));
+    harness.panel.expandSession('s-150');
+
+    const filters = harness.panel.shadowRoot?.querySelector('[data-role="filters"]');
+    const list = harness.panel.shadowRoot?.querySelector('[data-role="rows"]');
+    const loadingDrawer = harness.panel.shadowRoot?.querySelector('[data-role="drawer"]');
+    await flush();
+
+    expect(harness.panel.shadowRoot?.querySelector('[data-role="filters"]')).toBe(filters);
+    expect(harness.panel.shadowRoot?.querySelector('[data-role="rows"]')).toBe(list);
+    expect(harness.panel.shadowRoot?.querySelector('[data-role="drawer"]')).not.toBe(loadingDrawer);
+    expect(textOf(harness.panel, 'entry-text')).toBe('读取完成');
+  });
+});
+
 describe('历史抽屉：展开后送进可视区（mission_1796734849055_11）', () => {
   /**
    * scrollIntoView 替身：jsdom 没实现它 —— 这里只记「谁被送、带什么入参」，不滚屏。
@@ -782,7 +829,7 @@ describe('历史抽屉：展开后送进可视区（mission_1796734849055_11）'
 
     await flush();
 
-    // 第二帧（读取完成）：整块 body-main 重画，抽屉是新节点、也更高 —— 再送一次才算完整进了可视区。
+    // 第二帧（读取完成）：抽屉分区重画成更高的新节点，列表不动；再送一次才算完整进了可视区。
     expect(sent).toHaveLength(2);
     expect(sent[1]).toBe(drawerOf(harness.panel));
     expect(sent[1]).not.toBe(sent[0]);
@@ -830,7 +877,7 @@ describe('历史抽屉：展开后送进可视区（mission_1796734849055_11）'
     }
   });
 
-  test('因状态广播触发的 refresh() 不滚：抽屉重画成新节点，但 scrollIntoView 不被调用', async () => {
+  test('因状态广播触发的 refresh() 不滚：行数据更新不重画抽屉，也不调用 scrollIntoView', async () => {
     const history: SessionHistoryPort = {
       loadSessionEvents: async () => [entry({ id: 'e-1', seq: 1 })],
     };
@@ -843,12 +890,13 @@ describe('历史抽屉：展开后送进可视区（mission_1796734849055_11）'
     expect(sent).toHaveLength(2);
     const before = drawerOf(harness.panel);
 
-    // 广播一份签名变了的世界状态（事件数 3 → 4 ⇒ 渲染签名变 ⇒ body-main 重画）。
+    // 行事件数变化只重画行列表；抽屉内容没变，DOM 节点必须保留。
     harness.emit(makeState({
       sessions: [session({ id: 's-peer', kind: 'peer_chat', eventCount: 4 })],
     }));
 
-    expect(drawerOf(harness.panel)).not.toBe(before); // 确实重画了（不是没刷新造成的假绿）
+    expect(drawerOf(harness.panel)).toBe(before);
+    expect(textOf(harness.panel, 'row-meta')).toContain('4 事件');
     expect(harness.panel.expandedSessionId).toBe('s-peer');
     expect(sent).toHaveLength(2);
   });

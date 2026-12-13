@@ -28,7 +28,7 @@
  * 空态语义（三档，别混）：
  *   - 一条会话都没有 → 引导文案（怎么才会有会话）；
  *   - 筛选档下没有 → 明说"该筛选下没有会话"（是筛选结果，不是没有会话）；
- *   - 历史读不到 → 分「未附着」与「读取失败」两档如实说明。
+ *   - 历史读不到 → 分「未附着」「不可用」与「读取失败」三档如实说明。
  */
 
 import type { HudCommand, SessionRecord, WorldState } from '../../core/types';
@@ -74,7 +74,7 @@ export interface SessionPanelDeps {
 }
 
 /** 历史抽屉的读态。 */
-export type SessionHistoryStatus = 'idle' | 'loading' | 'loaded' | 'error' | 'unattached';
+export type SessionHistoryStatus = 'idle' | 'loading' | 'loaded' | 'error' | 'unattached' | 'unavailable';
 
 /** 抽屉内部状态（一次只展开一条会话）。 */
 interface HistoryState {
@@ -153,7 +153,13 @@ export function defineSessionPanel(): typeof HTMLElement {
     private _historyToken = 0;
     private _unsubscribe: (() => void) | null = null;
     private _listenersBound = false;
-    private _lastSignature: string | null = null;
+    private _filtersSignature: string | null = null;
+    private _rowsSignature: string | null = null;
+    private _drawerSignature: string | null = null;
+    private _renderedState: WorldState | null = null;
+    private _renderedKindFilter: SessionKindFilter | null = null;
+    private _renderedExpandedId: string | null | undefined = undefined;
+    private _renderedVisibleSessions: readonly SessionRecord[] = [];
 
     // —— 属性面 ——
     get deps(): SessionPanelDeps | null { return this._deps; }
@@ -182,9 +188,8 @@ export function defineSessionPanel(): typeof HTMLElement {
       this.renderChrome();
       // 折叠态同时挂 host 属性（面板外也能看到；CSS 的 :host([collapsed]) 靠它生效）。
       this.toggleAttribute('collapsed', this._collapsed);
-      // 清签名强制首绘：挂载前 deps setter 那次 refresh 已把签名记下，
-      // 而那时还没有 shadowRoot —— 不清掉这次就会被判重跳过。
-      this._lastSignature = null;
+      // 挂载前没有 shadowRoot，分区签名必须重来一次才能首绘。
+      this.resetRenderCache();
       this.bindDeps();
       this.refresh();
     }
@@ -192,7 +197,7 @@ export function defineSessionPanel(): typeof HTMLElement {
     disconnectedCallback(): void {
       // 资源必须可清理：不退订的话，反复挂卸会把订阅堆成 O(n)。
       this.releaseDeps();
-      this._lastSignature = null;
+      this.resetRenderCache();
     }
 
     // —— 交互 ——
@@ -235,9 +240,6 @@ export function defineSessionPanel(): typeof HTMLElement {
     }
 
     refresh(): void {
-      const signature = this.renderSignature();
-      if (signature === this._lastSignature) return;
-      this._lastSignature = signature;
       this.render();
     }
 
@@ -267,7 +269,7 @@ export function defineSessionPanel(): typeof HTMLElement {
      *   peer_chat / task_run → 会话事件流（读取口）；
      *   mission_run → 任务单详情引用（WorldState 投影，不走 IO）；
      *   shell_link → 命令行消息投影（WorldState 投影，不走 IO）。
-     * 返回三档结果：读到了 / 未附着 / 读失败 —— 三者在抽屉里显示不同的文案，绝不混同。
+     * 返回四档结果：读到了 / 未附着 / 不可用 / 读失败 —— 各档文案与重试入口不混同。
      */
     private async readHistory(
       session: SessionRecord,
@@ -275,6 +277,7 @@ export function defineSessionPanel(): typeof HTMLElement {
     ): Promise<
       | { readonly kind: 'ok'; readonly entries: readonly SessionHistoryEntry[] }
       | { readonly kind: 'unattached'; readonly reason: string }
+      | { readonly kind: 'unavailable'; readonly reason: string }
       | { readonly kind: 'error'; readonly reason: string }
     > {
       const port = this._deps?.history;
@@ -301,7 +304,10 @@ export function defineSessionPanel(): typeof HTMLElement {
             return { kind: 'unattached', reason: '未知的会话种类，读不到历史' };
         }
       } catch (error: unknown) {
-        return { kind: 'error', reason: describeError(error) };
+        const unavailable =
+          typeof error === 'object' && error !== null &&
+          (error as { readonly code?: unknown }).code === 'unavailable';
+        return { kind: unavailable ? 'unavailable' : 'error', reason: describeError(error) };
       }
     }
 
@@ -351,13 +357,13 @@ export function defineSessionPanel(): typeof HTMLElement {
         repaint();
         return;
       }
-      if (result.kind === 'error') {
+      if (result.kind === 'error' || result.kind === 'unavailable') {
         this._history = {
           sessionId,
           entries: mode === 'earlier' ? previous?.entries ?? [] : [],
           cursor: mode === 'earlier' ? previous?.cursor ?? null : null,
           hasEarlier: mode === 'earlier' ? previous?.hasEarlier ?? false : false,
-          status: 'error',
+          status: result.kind === 'unavailable' ? 'unavailable' : 'error',
           error: result.reason,
         };
         repaint();
@@ -445,16 +451,39 @@ export function defineSessionPanel(): typeof HTMLElement {
     }
 
     // —— 渲染 ——
-    /** 渲染签名：会话摘要 + 筛选档 + 折叠态 + 展开项 + 抽屉状态。 */
-    private renderSignature(): string {
-      const sessions = this._state?.sessions ?? [];
-      const history = this._history;
-      const historyPart = history
-        ? `${history.sessionId}:${history.status}:${history.entries.length}:${history.cursor ?? ''}:${history.hasEarlier}`
-        : '-';
-      return `${sessions
-        .map((r) => `${r.id}:${r.kind}:${r.status}:${r.title}:${r.lastEventAt}:${r.eventCount}`)
-        .join('|')}#${this._kindFilter}#${this._collapsed ? 'c' : 'e'}#${this._expandedId ?? '-'}#${historyPart}`;
+    private resetRenderCache(): void {
+      this._filtersSignature = null;
+      this._rowsSignature = null;
+      this._drawerSignature = null;
+      this._renderedState = null;
+      this._renderedKindFilter = null;
+      this._renderedExpandedId = undefined;
+      this._renderedVisibleSessions = [];
+    }
+
+    private rowsRenderSignature(visible: readonly SessionRecord[], total: number): string {
+      return JSON.stringify({
+        total,
+        expandedId: this._expandedId,
+        rows: visible.map((record) => ({
+          id: record.id,
+          kind: record.kind,
+          status: record.status,
+          title: record.title,
+          createdAt: record.createdAt,
+          lastEventAt: record.lastEventAt,
+          eventCount: record.eventCount,
+        })),
+      });
+    }
+
+    private drawerRenderSignature(): string {
+      const session = this._expandedId ? this.sessionById(this._expandedId) : null;
+      return JSON.stringify({
+        expandedId: this._expandedId,
+        session: session ? { id: session.id, kind: session.kind, title: session.title } : null,
+        history: this._history,
+      });
     }
 
     private renderChrome(): void {
@@ -544,7 +573,7 @@ export function defineSessionPanel(): typeof HTMLElement {
             .body { opacity: 0; transform: translateY(-6px); }
           }
           .filters { display: flex; flex-wrap: wrap; gap: var(--srf-spacing-xs); }
-          .rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xxs); max-height: 16em; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--srf-border-strong) transparent; }
+          .rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xxs); max-height: 16em; overflow: auto; contain: layout paint; scrollbar-width: thin; scrollbar-color: var(--srf-border-strong) transparent; }
           .rows::-webkit-scrollbar { width: var(--srf-spacing-sm); }
           .rows::-webkit-scrollbar-thumb { background: var(--srf-border-strong); border-radius: var(--srf-radius-pill); }
           .row {
@@ -558,6 +587,8 @@ export function defineSessionPanel(): typeof HTMLElement {
             border-radius: var(--srf-radius);
             background: var(--srf-panel-elevated);
             border: var(--srf-border-width) solid transparent;
+            content-visibility: auto;
+            contain-intrinsic-size: auto 60px;
           }
           .row[data-expanded="true"] { border-color: var(--srf-accent); }
           .row-main {
@@ -704,34 +735,67 @@ export function defineSessionPanel(): typeof HTMLElement {
 
       const summary = root.querySelector('[data-role="summary"]');
       const collapseBtn = root.querySelector<HTMLButtonElement>('button[data-action="collapse"]');
-      if (collapseBtn) collapseBtn.textContent = this._collapsed ? '展开' : '收起';
+      const collapseText = this._collapsed ? '展开' : '收起';
+      if (collapseBtn && collapseBtn.textContent !== collapseText) collapseBtn.textContent = collapseText;
 
       const sessions = this._state?.sessions ?? [];
-      const visible = this.visibleSessions;
-      if (summary) {
-        summary.textContent =
-          this._state === null
-            ? '等待世界状态…'
-            : `${visible.length} / ${sessions.length} 条 · ${activeCount(sessions)} 进行中`;
-      }
+      const rowInputsChanged =
+        this._renderedState !== this._state ||
+        this._renderedKindFilter !== this._kindFilter ||
+        this._renderedExpandedId !== this._expandedId;
+      if (rowInputsChanged) this._renderedVisibleSessions = this.visibleSessions;
+      const visible = this._renderedVisibleSessions;
+      const summaryText = this._state === null
+        ? '等待世界状态…'
+        : `${visible.length} / ${sessions.length} 条 · ${activeCount(sessions)} 进行中`;
+      if (summary && summary.textContent !== summaryText) summary.textContent = summaryText;
 
-      const body = root.querySelector('[data-role="body"]');
-      if (!body) return;
       const main = root.querySelector<HTMLElement>('[data-role="body-main"]');
       if (!main) return;
-
       if (this._collapsed) {
-        main.innerHTML = ''; // 折叠时连 DOM 都不建（省内存，也不占布局）
+        main.innerHTML = '';
+        this.resetRenderCache();
         return;
       }
 
-      main.innerHTML = `
-        ${this.renderFilters()}
-        ${this.renderRows(visible, sessions.length)}
-        ${this.renderDrawer()}
-      `;
-      // 末行不能被切半行（④）：列表可见高度收到整行边界上。
-      this.fitRowsToWholeRows();
+      let filtersSlot = main.querySelector<HTMLElement>('[data-role="filters-slot"]');
+      let rowsSlot = main.querySelector<HTMLElement>('[data-role="rows-slot"]');
+      let drawerSlot = main.querySelector<HTMLElement>('[data-role="drawer-slot"]');
+      if (!filtersSlot || !rowsSlot || !drawerSlot) {
+        main.innerHTML = `
+          <div data-role="filters-slot"></div>
+          <div data-role="rows-slot"></div>
+          <div data-role="drawer-slot"></div>
+        `;
+        filtersSlot = main.querySelector<HTMLElement>('[data-role="filters-slot"]');
+        rowsSlot = main.querySelector<HTMLElement>('[data-role="rows-slot"]');
+        drawerSlot = main.querySelector<HTMLElement>('[data-role="drawer-slot"]');
+        this._filtersSignature = null;
+        this._rowsSignature = null;
+        this._drawerSignature = null;
+      }
+      if (!filtersSlot || !rowsSlot || !drawerSlot) return;
+
+      if (this._filtersSignature !== this._kindFilter) {
+        filtersSlot.innerHTML = this.renderFilters();
+        this._filtersSignature = this._kindFilter;
+      }
+      if (rowInputsChanged || this._rowsSignature === null) {
+        const rowsSignature = this.rowsRenderSignature(visible, sessions.length);
+        if (this._rowsSignature !== rowsSignature) {
+          rowsSlot.innerHTML = this.renderRows(visible, sessions.length);
+          this._rowsSignature = rowsSignature;
+          this.fitRowsToWholeRows();
+        }
+      }
+      this._renderedState = this._state;
+      this._renderedKindFilter = this._kindFilter;
+      this._renderedExpandedId = this._expandedId;
+      const drawerSignature = this.drawerRenderSignature();
+      if (this._drawerSignature !== drawerSignature) {
+        drawerSlot.innerHTML = this.renderDrawer();
+        this._drawerSignature = drawerSignature;
+      }
     }
 
     /**
@@ -836,6 +900,8 @@ export function defineSessionPanel(): typeof HTMLElement {
         bodyHtml = '<div class="drawer-note" data-role="drawer-note">读取中…</div>';
       } else if (history.status === 'unattached') {
         bodyHtml = `<div class="drawer-note" data-role="drawer-note">${escapeHtml(history.error ?? '历史记录暂时读不到（服务未接入）')}</div>`;
+      } else if (history.status === 'unavailable') {
+        bodyHtml = `<div class="drawer-note" data-role="drawer-note">会话不可用：${escapeHtml(history.error ?? '')}</div>`;
       } else if (history.status === 'error') {
         bodyHtml = `
           <div class="drawer-note" data-role="drawer-note">读取失败：${escapeHtml(history.error ?? '')}</div>
