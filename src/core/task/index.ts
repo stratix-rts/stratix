@@ -23,3 +23,5 @@ export * from './claim';
 export * from './wake-ticket';
 // @since SAC B04：拉取式任务的结局裁决（worker-result.ts，纯函数）—— 持有校验 / 回合结束不算交付 / 下一份 pipeline。
 export * from './worker-result';
+// @since task_1797177269497_6：排队原因的唯一判据（queue-reason.ts，纯函数）—— 出队守门与读口投影共用这一份。
+export * from './queue-reason';

@@ -236,6 +236,7 @@ import {
   pullCandidateExclusion,
   pullTaskTitle,
   selectPullCandidates,
+  taskQueueReasonOf,
   DEFAULT_QUESTION_TIMEOUT_MS,
   QUESTION_TIMEOUT,
   PIPELINE_STAGE_NEEDS_COPILOT,
@@ -248,6 +249,7 @@ import {
   type PullCandidateExcluded,
   type PullCandidateExclusion,
   type TaskManager,
+  type TaskQueueReasonResult,
   type WakeTicketRecord,
 } from '../../core/task';
 import type {
@@ -4967,14 +4969,41 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
+   * 出队守门给出的排队原因（@since task_1797177269497_6）。
+   *
+   * why 走**共用判据**：出队守门与读口投影（stratix_task_result 的 queueReason）必须对
+   *   「为什么还在排队」给同一个答案 —— 两边各判一次必然漂移（守门说「角色忙」、
+   *   读口说「未知」，副驾就只能靠猜）。判据在 core/task/queue-reason.ts（纯函数）；
+   *   本处只喂事实（进程内的执行位表 + 世界态快照）。
+   */
+  const queueHoldReasonOf = (task: CharacterTask): TaskQueueReasonResult => {
+    const state = deps.getState();
+    return taskQueueReasonOf({
+      subject: task,
+      tasks: state.tasks ?? [],
+      missions: state.missions ?? [],
+      activeInstanceId: state.activeInstanceId,
+      now: pullNow(),
+      // 执行位的权威事实在本进程（busy 表 = 每角色并发 1 的纪律表）。
+      busyCharacters: busy,
+    });
+  };
+
+  /**
    * 出队泵：每角色并发 1 —— busy 就不动；队列为空就收工。
    * 守门不通过 → failTask 直达 failed（事件回环会落库），继续泵下一条（队列不被一条死任务堵死）；
    * 已被取消/收尾 → 跳过继续泵（task_047：cancelled 绝不进 transport）。
    */
   const pump = (characterId: string): void => {
-    if (busy.has(characterId) || assignmentHolds.has(characterId)) return;
     const queue = queues.get(characterId);
     if (!queue || queue.length === 0) return;
+    const head = queue[0];
+    if (!head) return;
+    // 出队守门（@since task_1797177269497_6）：角色执行位被占就不出队（每角色并发 1）。
+    //   判据与读口投影共用一份（core/task/queue-reason.ts）—— 两边对「在等谁」必须同一个答案。
+    if (queueHoldReasonOf(head).reason === 'character_busy') return;
+    // 归属事务期间锁住出队（搬家的锁，不是排队原因 —— 判据里没有这一档）。
+    if (assignmentHolds.has(characterId)) return;
     const task = queue.shift();
     if (!task) return;
 
