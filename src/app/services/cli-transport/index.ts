@@ -130,6 +130,14 @@ export {
 export { createCliTransport, KILL_ESCALATION_DELAY_MS, type CliTransportDeps } from './runtime';
 
 export {
+  buildSpawnFailureReason,
+  MAX_SPAWN_FAILURE_BODY_CHARS,
+  MAX_SPAWN_FAILURE_EVIDENCE_CHARS,
+  SPAWN_FAILURE_EVIDENCE_THRESHOLD,
+  type SpawnFailureReasonInput,
+} from './spawn-failure-evidence';
+
+export {
   assembleSpawnEnv,
   resolveSpawnEnv,
   CLI_ENV_JSON_VAR,

@@ -76,6 +76,7 @@ import {
   type SandboxPolicy,
 } from './sandbox-whitelist';
 import { resolveSpawnEnv } from './spawn-env';
+import { buildSpawnFailureReason } from './spawn-failure-evidence';
 import {
   defaultChildProcessActivityProbe,
   defaultCwdProvider,
@@ -757,7 +758,10 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       }
 
       if (exitCode !== 0) {
-        const tail = stderrTail(stderrChunks.join('\n'));
+        // stderr 全文（**未经截断**）：失败诊断 / 退出码翻译仍拿旧的尾巴口径（逐字不变），
+        //   只有终局那条死因信封要首行 ⇒ 这里多留一份全文（@since task_1797188376878_3）。
+        const stderrText = stderrChunks.join('\n');
+        const tail = stderrTail(stderrText);
 
         // —— 失败后诊断（@since task_253）——
         //   位置：**stderr 限流采纳之后、nonzero_exit 之前** ⇒
@@ -797,9 +801,21 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           return;
         }
 
+        // —— 启动失败死因信封（@since task_1797188376878_3）——
+        //   **完整首行** + **stderr 尾部有界摘录**（≤ 2000 码点的证据窗）+ 时间戳 + 退出码。
+        //   why 不再直接塞尾巴：尾巴只有末尾，首行（CLI 起的头一句）会被丢掉；
+        //   更要紧的是 —— 短尾巴照样会被会话层按 200 码点拦腰截断（真机事故：
+        //   「CLI 异常退出：mise WARN …」只剩半句，真正的 EROFS 根因整段消失）。
+        //   信封里的留证行（`上游原文：`）让 core 认得这是留证类失败原因 ⇒ 走 2000 档。
+        //   短 stderr ⇒ 原样透传（逐字不变，见 spawn-failure-evidence.ts 的阈值口径）。
         yield {
           type: 'error',
-          message: tail.length > 0 ? tail : `${adapter.binary} 退出码 ${exitCode}`,
+          message: buildSpawnFailureReason({
+            binary: adapter.binary,
+            exitCode,
+            stderr: stderrText,
+            failedAt: Date.now(),
+          }),
           code: 'nonzero_exit',
         };
         return;
