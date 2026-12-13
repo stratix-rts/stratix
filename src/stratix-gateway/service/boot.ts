@@ -497,7 +497,10 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   };
   const provideProjectContext = createProjectContextProvider({
     load: createProjectContextLoader({
-      root: resolveDispatchRoot,
+      root: (characterId) => {
+        // 待分配任务的派单根可回落进程 cwd 供本地执行；项目契约块只随实例，不能读取这个偶然 cwd 的 `.stratix`。
+        return resolveDispatchInstanceId(characterId) ? resolveDispatchRoot(characterId) : undefined;
+      },
       branch: (characterId) => {
         const instanceId = resolveDispatchInstanceId(characterId);
         return instanceId ? instanceRegistry.get(instanceId)?.vcs?.branch ?? null : null;
