@@ -50,6 +50,7 @@ import {
   statusLabel,
   truncateTitle,
   visibleSessions,
+  wholeRowsVisibleHeightPx,
   type SessionHistoryEntry,
   type SessionHistoryPort,
   type SessionKindFilter,
@@ -729,6 +730,43 @@ export function defineSessionPanel(): typeof HTMLElement {
         ${this.renderRows(visible, sessions.length)}
         ${this.renderDrawer()}
       `;
+      // 末行不能被切半行（④）：列表可见高度收到整行边界上。
+      this.fitRowsToWholeRows();
+    }
+
+    /**
+     * 让会话列表的可见高度落在**整行**边界上（mission_1796679059484_7 / ④）。
+     *
+     * why：列表是滚动容器，容器底缘落在行与行之间时，最后一行会被从中间切开 ——
+     * 被切掉的正是那行「x 分钟前 · N 事件」（时间信息丢一半）。收到整行边界后，
+     * 末行要么整行可见、要么整行在折叠线以下，不会被切半。
+     *
+     * why 量出来而不是写死行数：行高随内容变（标题长短、有没有「已中断」提示行），
+     * 写死的行数只对某一种内容成立。
+     *
+     * why 先清掉内联值再量：预算取自 CSS 的 max-height；若拿上一轮写进去的内联值
+     * 当预算，列表会**逐轮缩水**（224 → 158 → 79 → 0）。清掉内联值再量 ⇒ 预算恒为
+     * CSS 的那一档。
+     *
+     * why 只量到第一行放不下为止：200 条会话全量测量 = 每次重绘 200 次布局读。
+     */
+    private fitRowsToWholeRows(): void {
+      const rows = this.shadowRoot?.querySelector<HTMLElement>('[data-role="rows"]');
+      if (!rows) return;
+      rows.style.maxHeight = ''; // 回到 CSS 的预算档（别把上一轮的内联值当预算）。
+      const style = getComputedStyle(rows);
+      const budget = Number.parseFloat(style.maxHeight);
+      if (!Number.isFinite(budget) || budget <= 0) return;
+      const gap = Number.parseFloat(style.rowGap) || 0;
+      const heights: number[] = [];
+      let total = 0;
+      for (const row of Array.from(rows.querySelectorAll<HTMLElement>('[data-role="row"]'))) {
+        const height = row.getBoundingClientRect().height;
+        heights.push(height);
+        total += height + (heights.length > 1 ? gap : 0);
+        if (total > budget) break; // 够不着预算就停（200 条全量测量太贵）。
+      }
+      rows.style.maxHeight = `${wholeRowsVisibleHeightPx(heights, gap, budget)}px`;
     }
 
     /** 筛选筹码行（全部 + 五种 kind）。 */

@@ -146,12 +146,31 @@ describe('主屏结构：底栏 → 贴底居中的控制岛', () => {
     // 同岛 = 两个槽位都在控制岛这一个盒子里。
     expect(island.contains(replaySlot as Node)).toBe(true);
     expect(island.contains(panelSlot as Node)).toBe(true);
-    // 上→下顺序：回放条先于命令条。
-    const children = Array.from(island.children);
+    // 上→下顺序：回放条先于命令条（都在岛身 .hud-bottom-bar-body 里竖排）。
+    const body = island.querySelector<HTMLElement>('.hud-bottom-bar-body');
+    expect(body).not.toBeNull();
+    const children = Array.from(body?.children ?? []);
     const replayIndex = children.findIndex((c) => c.classList.contains('hud-replay-slot'));
     const panelIndex = children.findIndex((c) => c.getAttribute('data-role') === 'command-panel');
     expect(replayIndex).toBeGreaterThanOrEqual(0);
     expect(panelIndex).toBeGreaterThan(replayIndex);
+    unmount();
+    host.remove();
+  });
+
+  test('岛的底色画在岛身上（内容比高度预算高时也不画在裸画布上）', () => {
+    // ②（mission_1796679059484_7）：内容高于 100px 预算时，flex 列会从顶部溢出岛框，
+    //   回放条（带文字）就被推到岛框之外 —— 画在裸画布上，单位精灵直接透上来压住那行字。
+    //   底色跟着内容走（岛身）才能杜绝这件事。
+    const { host, unmount } = mountScreen();
+    const island = host.querySelector<HTMLElement>('.hud-bottom-bar') as HTMLElement;
+    const body = island.querySelector<HTMLElement>('.hud-bottom-bar-body');
+    expect(body).not.toBeNull();
+    // 岛框本身只管定位（不画底色），底色 / 边框 / 圆角都在岛身上。
+    const islandCss = getComputedStyle(island);
+    expect(islandCss.backgroundColor).toBe('rgba(0, 0, 0, 0)');
+    const bodyCss = getComputedStyle(body as HTMLElement);
+    expect(bodyCss.backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
     unmount();
     host.remove();
   });

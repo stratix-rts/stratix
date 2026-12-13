@@ -58,6 +58,10 @@ export const MAIN_SCREEN_STYLE = `
        why 是让位变量而不是再写死一个 top 像素值：横幅的实高只有横幅组件自己知道，
        跟着它变才不会叠回去 —— 与模式状态条（--srf-mode-strip-h）同一套口径。 */
     --hud-banner-h: 0px;
+    /* 角标探出量（px）—— 角标挂在入口的右上角、故意探出这么多。
+       why 是变量：探出量与入口的让位量必须**成对**（角标探出多少，入口就让多少），
+       改一个忘了另一个 ⇒ 角标又被屏幕右缘切掉。 */
+    --hud-badge-overlap: 8px;
     color: var(--srf-text);
     font-family: var(--srf-font-ui);
     font-size: var(--srf-font-size-md);
@@ -462,8 +466,19 @@ export const MAIN_SCREEN_STYLE = `
     white-space: nowrap;
   }
   .hud-disclosure-bar { display: flex; justify-content: flex-end; pointer-events: auto; }
-  .hud-status-entry { position: relative; display: inline-flex; }
-  .hud-status-entry .hud-notice-badge { position: absolute; top: -8px; right: -8px; pointer-events: none; }
+  /* ① 态势角标不被屏幕右缘切掉（mission_1796679059484_7 / ①）：角标探出
+     --hud-badge-overlap，入口就把**同样的量**让出来 —— 角标的右缘因此永远落在披露条内，
+     而披露条的右缘 ≤ 视口右缘 ⇒ 宽屏（栏有 --hud-gap 余量）与窄屏（≤700px 容器：
+     栏贴视口边、角标整只探出去 8px 被切掉一半）都不再被切。
+     why 让位放在入口而不是改角标偏移：角标的「探出感」是设计的一部分（浮在按钮角上），
+     让位只挪按钮，不改角标的形状与相对位置。 */
+  .hud-status-entry { position: relative; display: inline-flex; margin-right: var(--hud-badge-overlap); }
+  .hud-status-entry .hud-notice-badge {
+    position: absolute;
+    top: calc(-1 * var(--hud-badge-overlap));
+    right: calc(-1 * var(--hud-badge-overlap));
+    pointer-events: none;
+  }
   /* 「需要你」收件箱（S3b-2，task_1796782912289_3）：披露条里「态势」左边的第二个入口 + 它正下方的一块槽位。
      why 槽位在流里（flex 列里占位、排在态势槽位之上）而不是浮层：跟态势总览同一口径 —— 打开时把下面的
        会话面板 / 日志抽屉往下挤，不盖住它们；收起时 [hidden] 整块不占位。
@@ -497,10 +512,23 @@ export const MAIN_SCREEN_STYLE = `
        .hud-status-slot[hidden] 的 (0,2,0) 与 .hud-status-slot 自己的 display。 */
   .hud-rail-right:has(.hud-needs-you-slot:not([hidden])) .hud-status-slot { display: none; }
   .hud-drawer-slot { flex: 0 0 auto; max-height: 45%; overflow: auto; }
-  .hud-session-slot { flex: 0 0 auto; max-height: 45%; overflow: auto; }
+  /* ③ 会话槽位：面板装得下时**不产生**外层滚动条（面板自己把可见高度收到整行边界上，
+     见 session-panel 的 fitRowsToWholeRows）—— 外层滚动条是原生亮色细条，画在面板右缘、
+     紧贴屏幕边，看着像误画的一条竖线。万一真溢出（视口极矮），外层滚动条也走 token 口径
+     （细、暗），不抢面板内容的注意力。 */
+  .hud-session-slot {
+    flex: 0 0 auto;
+    max-height: 45%;
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--srf-border-strong) transparent;
+  }
   /* 控制岛（Z4；@since v3.4）：贴底居中一块，内容自适应、高度封顶。
      why 不再是「通栏底栏」：通栏底栏在 720p 下高 245px（34% 视口高），中轴只剩 66%；
-     岛收成 56% 屏宽、约 60-90px 高之后，中轴在 720p 下回到 85% 以上。 */
+     岛收成 56% 屏宽、约 60-90px 高之后，中轴在 720p 下回到 85% 以上。
+     ②（mission_1796679059484_7）：岛框只管定位 / 宽度 / 高度封顶，**底色画在岛身**
+     （.hud-bottom-bar-body）上 —— 岛身按内容长，内容比 100px 封顶高时向上溢出岛框，
+     底色跟着一起长 ⇒ 画布（战场单位精灵）永远透不到岛的文字后面。 */
   .hud-bottom-bar {
     position: absolute;
     left: 50%;
@@ -514,7 +542,15 @@ export const MAIN_SCREEN_STYLE = `
     z-index: ${zVar('island')};
     box-sizing: border-box;
     display: flex;
-    /* 回放条在上、命令面板在下：岛内竖排（列方向 flex）—— 同岛上下分层。 */
+    /* 岛身贴底：内容比封顶高时向上长（不向下溢出视口）。 */
+    align-items: flex-end;
+    pointer-events: auto;
+  }
+  /* 岛身：底色 / 边框 / 圆角 + 竖排（回放条在上、命令面板在下）。 */
+  .hud-bottom-bar-body {
+    width: 100%;
+    box-sizing: border-box;
+    display: flex;
     flex-direction: column;
     align-items: stretch;
     justify-content: flex-end;
@@ -524,10 +560,9 @@ export const MAIN_SCREEN_STYLE = `
     border: var(--srf-border-width) solid var(--srf-border);
     border-radius: var(--srf-radius);
     box-shadow: var(--srf-shadow);
-    pointer-events: auto;
   }
   /* 命令面板槽位：整行铺满岛的宽度（面板本体在 strip 形态里自己排成 1 行）。 */
-  .hud-bottom-bar > .hud-surface { width: 100%; flex: 0 0 auto; min-height: 0; }
+  .hud-bottom-bar-body > .hud-surface { width: 100%; flex: 0 0 auto; min-height: 0; }
   /* 回放条槽位：自己接指针事件（岛内其余部分让位给画布）。
      底色 / 边框由岛统一提供 —— 槽位只管排版。
      why 热力条变矮：岛的高度预算是 100px（硬验收），且 720p 下中轴可用高度要 ≥85% ——
@@ -605,8 +640,9 @@ export const MAIN_SCREEN_STYLE = `
       );
     }
     /* 窄屏（容器宽 ≤700px）：岛退化成文档流里的一块（不再居中浮起，也不再 translate）。 */
-    .hud-bottom-bar { display: block; padding: var(--hud-gap); transform: none; }
-    .hud-bottom-bar > .hud-surface { width: auto; height: auto; overflow: visible; }
+    .hud-bottom-bar { display: block; transform: none; }
+    .hud-bottom-bar-body { width: auto; padding: var(--hud-gap); }
+    .hud-bottom-bar-body > .hud-surface { width: auto; height: auto; overflow: visible; }
   }
   /* task_239_02_01 R4：仅在真实全景的窄屏收起工作覆盖件；相机离开后原 DOM 自动恢复。
      顶栏、gateway/world-sync、战场空态、toast 与错误光晕均不在隐藏清单内。 */
