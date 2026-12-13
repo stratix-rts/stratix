@@ -29,6 +29,15 @@ export interface TaskWorkspacePrepareInput {
 export interface TaskWorkspaceSettleInput {
   readonly outcome: 'completed' | 'failed';
   readonly sessionLog: string;
+  /** 与 G2 使用同一份任务交付合同；缺省 = 老行为，收尾快照收全部改动。 */
+  readonly allowedPaths?: readonly string[];
+}
+
+export interface TaskWorkspaceWipSnapshotRecord {
+  /** 首次执行之后，因 index.lock 占用而重试的次数。 */
+  readonly indexLockRetries: number;
+  /** 重试前累计等待的毫秒数。 */
+  readonly indexLockWaitMs: number;
 }
 
 export interface TaskWorkspaceSettlement {
@@ -37,6 +46,10 @@ export interface TaskWorkspaceSettlement {
   readonly headCommit: string;
   readonly retained: boolean;
   readonly artifactDirectory: string | null;
+  /** 未进入自动 WIP 提交的范围外文件；仅非空时携带，不表示越界违规。 */
+  readonly outOfScopeFiles?: readonly string[];
+  /** 仅发生 index.lock 重试时携带。 */
+  readonly wipSnapshot?: TaskWorkspaceWipSnapshotRecord;
   readonly error?: string;
 }
 

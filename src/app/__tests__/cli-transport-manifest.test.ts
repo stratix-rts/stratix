@@ -123,7 +123,7 @@ describe('Adapter Manifest：七家内置同形投影', () => {
       expect(keys(manifest)).toEqual(shapeKeys);
       expect(keys(manifest.capabilities)).toEqual(capabilityKeys);
     }
-    // 合同字段齐：launch path / 安装来源 / 版本 / auth / 诊断 + 六项能力
+    // 合同字段齐：launch path / 安装来源 / 版本 / auth / 诊断 + 八项能力
     expect(shapeKeys).toEqual(
       [
         'auth',
@@ -138,7 +138,10 @@ describe('Adapter Manifest：七家内置同形投影', () => {
       ].sort()
     );
     expect(capabilityKeys).toEqual(
-      ['drivability', 'machineEvents', 'finalStructuredOutput', 'session', 'vision', 'model'].sort()
+      [
+        'drivability', 'machineEvents', 'finalStructuredOutput', 'session', 'vision', 'model',
+        'canCommit', 'deliveryMode',
+      ].sort()
     );
   });
 
@@ -494,6 +497,10 @@ describe('其余四家 Manifest：documented / unknown 不冒充 verified', () =
     // @since task_219：dsh 的模型归属证据补齐了（自声明路由 + 桩上游实测 ⇒ 请求体 model 与配置一致）
     //   ⇒ 由 unknown 升 verified（**唯一一处**因本单而改的既有断言；证据 = task-219 夹具）。
     expect(dsh.capabilities.model.status).toBe('verified');
+    expect(dsh.capabilities.canCommit).toMatchObject({ status: 'blocked', value: false });
+    expect(dsh.capabilities.deliveryMode).toMatchObject({ status: 'verified', value: 'snapshot-only' });
+    expect(dsh.capabilities.deliveryMode.note).toContain('不执行 git commit');
+    expect(manifestForKind('kimi').capabilities.deliveryMode.value).toBe('worker-commit-and-snapshot');
     expect(dsh.auth.status).toBe('unknown');
   });
 

@@ -137,8 +137,10 @@ test('G2 scope/verification/audit 在结果服务重新构造后仍从持久证�
   const review = await lease.reviewDelivery();
   expect(review?.status).toBe('passed');
   expect(review?.audit.headCommit).toBe(lease.baseCommit);
+  await writeFile(path.join(lease.cwd, 'handoff-only.md'), 'not part of the WIP snapshot\n', 'utf8');
   const settlement = await lease.settle({ outcome: 'completed', sessionLog: '{"type":"completed"}\n' });
   expect(settlement.headCommit).not.toBe(lease.baseCommit);
+  expect(settlement.outOfScopeFiles).toEqual(['handoff-only.md']);
 
   const db = new Database(path.join(dataDir, 'tasks.sqlite'));
   await db.initialize();
@@ -152,6 +154,7 @@ test('G2 scope/verification/audit 在结果服务重新构造后仍从持久证�
     'persisted verification\nTest Suites: 59 passed, 59 total\nTests:       833 passed, 833 total\n';
   expect(afterRestart).toMatchObject({
     status: 'completed', failureCode: null,
+    outOfScopeFiles: ['handoff-only.md'],
     writeScope: {
       status: 'passed', allowedPaths: ['tracked.txt', 'new-dir'],
       forbiddenPaths: ['new-dir/blocked.txt'], violations: [], auditPath: review!.auditPath,

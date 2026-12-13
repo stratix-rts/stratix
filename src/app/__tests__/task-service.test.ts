@@ -2482,6 +2482,38 @@ describe('任务工作区块（task_1796751133278_9）：派单信封带任务�
       return task as CharacterTask;
     };
 
+    test('dsh 实际派单明示仅快照交付且 settle 收到同一份 allowedPaths', async () => {
+      const lifecycle = makeFakeWorkspaceLifecycle();
+      const dshCharacter: CharacterView = { ...character, id: 'ch-dsh', agentKind: 'dsh' };
+      const h = makeHarness({
+        characters: [dshCharacter],
+        detected: [{ ...detectedClaude, kind: 'dsh' }],
+        scripts: [done],
+        workspaceLifecycle: lifecycle,
+        cwdProvider: () => '/tmp/project-root',
+      });
+      const allowedPaths = ['src/app/services', 'reports/weak-model'] as const;
+      const task = h.manager.assignTask({
+        characterId: dshCharacter.id,
+        prompt: '只改文件',
+        workspace: {
+          branch: fake.branch,
+          retain: true,
+          delivery: { allowedPaths, forbiddenPaths: [], verificationCommands: ['true'] },
+        },
+      })!;
+      await flush();
+
+      expect(h.calls[0]?.prompt).toContain('本通道仅快照交付：不要执行 git commit');
+      expect(h.calls[0]?.prompt).toContain('不要生成 bundle、HANDOFF 或临时 GIT_DIR');
+      expect(h.calls[0]?.prompt).not.toContain('必须 git commit');
+      expect(lifecycle.settled).toEqual([
+        expect.objectContaining({ outcome: 'completed', allowedPaths }),
+      ]);
+      expect(lifecycle.settled[0]?.allowedPaths).toBe(allowedPaths);
+      expect(task.workspace?.delivery?.allowedPaths).toBe(allowedPaths);
+    });
+
     test('任务声明了 workspace → 首发信封带租约的绝对路径、分支与任务号（= 同一份拼装）', async () => {
       const lifecycle = makeFakeWorkspaceLifecycle();
       const h = makeHarness({
@@ -3081,7 +3113,9 @@ describe('TeamPlan evaluation lane 生命周期', () => {
     expect(h.store.getState().tasks?.[0]).toMatchObject({
       status: 'failed', output: expect.stringContaining('needs_human：保留现场'),
     });
-    expect(lifecycle.settled).toEqual([{ outcome: 'failed', sessionLog: '' }]);
+    expect(lifecycle.settled).toEqual([
+      { outcome: 'failed', sessionLog: '', allowedPaths: ['src/app'] },
+    ]);
     expect(h.settled).toEqual([expect.objectContaining({ id: task.id, status: 'failed' })]);
     expect(h.persisted.filter((record) => record.id === task.id && record.status === 'failed')).toHaveLength(1);
     expect(h.calls).toHaveLength(0);

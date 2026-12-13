@@ -435,7 +435,9 @@ test('needs_human 由 persist 订阅驱动失败收尾，保留 evaluation 证�
     expect(task.status).toBe('failed');
     expect(task.output).toContain('controlled implementation failure');
     expect(harness.evaluations.getForTask(task.id)?.humanAction?.reason).toBe('implementation_failed');
-    expect(harness.workspaceSettlements).toEqual([{ outcome: 'failed', sessionLog: '' }]);
+    expect(harness.workspaceSettlements).toEqual([
+      { outcome: 'failed', sessionLog: '', allowedPaths: ['src/app'] },
+    ]);
     expect(harness.reviewed).toHaveLength(0);
     expect(harness.activeWorktrees.size).toBe(0);
     expect(harness.settledTasks).toEqual([expect.objectContaining({ id: task.id, status: 'failed' })]);
@@ -461,7 +463,9 @@ test('halted 同样经订阅 settle 为 CharacterTask failed，不遗留 active 
     await flush();
     expect(harness.store.getState().tasks?.[0]?.status).toBe('failed');
     expect(harness.store.getState().tasks?.[0]?.output).toContain('用户一键 halt');
-    expect(harness.workspaceSettlements).toEqual([{ outcome: 'failed', sessionLog: '' }]);
+    expect(harness.workspaceSettlements).toEqual([
+      { outcome: 'failed', sessionLog: '', allowedPaths: ['src/app'] },
+    ]);
     expect(harness.activeWorktrees.size).toBe(0);
     expect(harness.settledTasks).toHaveLength(1);
     expect(harness.ordinarySpawns).toHaveLength(0);
@@ -485,7 +489,9 @@ test.each(['write_scope_violation', 'verification_failed'] as const)('evaluation
     expect(task.status).toBe('failed');
     expect(task.output).toContain(deliveryFailure === 'write_scope_violation' ? '写范围越界' : '交付验证失败');
     expect(harness.reviewed).toEqual([task.id]);
-    expect(harness.workspaceSettlements).toEqual([{ outcome: 'failed', sessionLog: '' }]);
+    expect(harness.workspaceSettlements).toEqual([
+      { outcome: 'failed', sessionLog: '', allowedPaths: ['src/app'] },
+    ]);
     expect(harness.settledTasks).toEqual([expect.objectContaining({ id: task.id, status: 'failed' })]);
     expect(harness.activeWorktrees.size).toBe(0);
     expect(harness.ordinarySpawns).toHaveLength(0);
@@ -503,7 +509,9 @@ test('evaluation 启动失败走失败 rescue/settle，不留 running 或 active
     await flush();
     expect(harness.store.getState().tasks?.[0]).toMatchObject({ status: 'failed' });
     expect(harness.store.getState().tasks?.[0]?.output).toContain('evaluation 启动失败');
-    expect(harness.workspaceSettlements).toEqual([{ outcome: 'failed', sessionLog: '' }]);
+    expect(harness.workspaceSettlements).toEqual([
+      { outcome: 'failed', sessionLog: '', allowedPaths: ['src/app'] },
+    ]);
     expect(harness.activeWorktrees.size).toBe(0);
     expect(harness.evaluations.list()).toHaveLength(0);
     expect(harness.ordinarySpawns).toHaveLength(0);

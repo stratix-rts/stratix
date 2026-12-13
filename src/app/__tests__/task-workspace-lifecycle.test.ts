@@ -533,3 +533,85 @@ test('task_249：从登记处恢复同一个 active 租约；恢复后的 settle
   // 租约已收尾 ⇒ 再也恢复不回来（不会有人在已回收的目录上续段）
   expect(await restarted.restore!(ref)).toBeNull();
 });
+
+test('收尾快照只提交 allowedPaths，已暂存的范围外交接产物也保留在工作区并单列', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-scope-snapshot-data-');
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+  });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_scope_snapshot',
+    sourceCwd: repo,
+    workspace: {
+      branch: 'agent/scope-snapshot',
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'],
+        forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+  await writeFile(path.join(lease.cwd, 'tracked.txt'), 'in scope\n', 'utf8');
+  await writeFile(path.join(lease.cwd, 'task_222_r4_HANDOFF.md'), 'handoff only\n', 'utf8');
+  git(lease.cwd, 'add', 'task_222_r4_HANDOFF.md');
+
+  const settlement = await lease.settle({ outcome: 'completed', sessionLog: '' });
+
+  expect(settlement.error).toBeUndefined();
+  expect(settlement.outOfScopeFiles).toEqual(['task_222_r4_HANDOFF.md']);
+  expect(git(lease.cwd, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').trim())
+    .toBe('tracked.txt');
+  expect(git(lease.cwd, 'ls-files', '--', 'task_222_r4_HANDOFF.md')).toBe('');
+  await expect(readFile(path.join(lease.cwd, 'task_222_r4_HANDOFF.md'), 'utf8'))
+    .resolves.toBe('handoff only\n');
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({
+    taskId: 'task_scope_snapshot', outcome: 'completed',
+    outOfScopeFiles: ['task_222_r4_HANDOFF.md'],
+  });
+});
+
+test('index.lock 占用时有界重试，锁消失后 WIP 接在 worker 已有提交之后且记录等待', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-lock-retry-data-');
+  const lockObserved = deferred();
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+    logger: (line) => {
+      if (line.includes('收尾快照遇到 index.lock')) lockObserved.release();
+    },
+  });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_lock_retry', sourceCwd: repo,
+    workspace: { branch: 'agent/lock-retry', retain: true },
+  });
+  await writeFile(path.join(lease.cwd, 'tracked.txt'), 'worker committed\n', 'utf8');
+  git(lease.cwd, 'add', 'tracked.txt');
+  git(lease.cwd, 'commit', '-m', 'worker implementation');
+  const workerCommit = git(lease.cwd, 'rev-parse', 'HEAD').trim();
+  await writeFile(path.join(lease.cwd, 'wip.txt'), 'host snapshot\n', 'utf8');
+  const indexLock = path.resolve(lease.cwd, git(lease.cwd, 'rev-parse', '--git-path', 'index').trim());
+  await writeFile(`${indexLock}.lock`, 'held by another process\n', 'utf8');
+
+  const settling = lease.settle({ outcome: 'completed', sessionLog: '' });
+  await lockObserved.promise;
+  await rm(`${indexLock}.lock`, { force: true });
+  const settlement = await settling;
+
+  expect(settlement.error).toBeUndefined();
+  expect(settlement.wipSnapshot).toEqual({ indexLockRetries: 1, indexLockWaitMs: 500 });
+  expect(git(lease.cwd, 'rev-parse', 'HEAD^').trim()).toBe(workerCommit);
+  expect(git(lease.cwd, 'show', '--format=%s', '--no-patch', 'HEAD').trim())
+    .toBe('chore(stratix): WIP task_lock_retry');
+  expect(git(lease.cwd, 'show', '--format=%s', '--no-patch', 'HEAD^').trim())
+    .toBe('worker implementation');
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({
+    headCommit: settlement.headCommit,
+    wipSnapshot: { indexLockRetries: 1, indexLockWaitMs: 500 },
+  });
+});
