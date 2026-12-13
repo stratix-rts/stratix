@@ -13,6 +13,13 @@
  *   **后端偏好为真相源**（后端在 ⇒ 写后端、不写 localStorage；后端不在 ⇒ 保持旧的 localStorage 口径，
  *   逐字一致）。组件本身不认识后端协议，只认一个窄口（load / save），判定与接线在组合根
  *   （src/app/main/onboarding-tour-launch.ts + main-entry.ts）。
+ *
+ * @since task_1797203120291_23（窄屏聚光几何）：640×900 实测出三条几何口径 ——
+ *   ① 目标**不可达**（不在视口内 / 已折叠 / 没渲染）⇒ 先瞬时滚进视口；滚不动 ⇒
+ *      退成既有跳步口径（不挖洞 + 居中气泡 + **不开遮罩**）⇒ 绝不出现「目标在视口外仍开遮罩」；
+ *   ② 遮罩几何**按当前视口裁剪**（洞的四条边都夹在视口内）；
+ *   ③ 气泡夹回视口内、长词在气泡里换行（CSS overflow-wrap）。
+ *   桌面 1440×900：三个目标本来就完整在视口内 ⇒ 三条口径都不触发 ⇒ 行为逐字不变。
  */
 import type { OnboardingPreferenceSnapshot } from '../../../core/preferences';
 import { zVar } from '../../theme/layer-tokens';
@@ -27,6 +34,19 @@ export const ONBOARDING_TOUR_TAG = 'strat-onboarding-tour';
 export const ONBOARDING_TOUR_DONE_KEY = 'stratix.onboarding.tour.done';
 /** 走完 / 跳过时派发（冒泡 + composed，detail.skipped 区分两种收场）。 */
 export const ONBOARDING_TOUR_DONE_EVENT = 'strat-onboarding-tour-done';
+
+/** 聚光环相对目标盒的外扩留白（px）—— 洞比目标大一圈，边界看得清。 */
+const RING_PAD = 4;
+/** 气泡与视口边界 / 目标之间的最小留白（px）。 */
+const VIEWPORT_MARGIN = 12;
+/** 气泡的兜底尺寸（jsdom 里 offsetWidth/offsetHeight 恒为 0 —— 量不到时按这个算）。 */
+const BUBBLE_FALLBACK_W = 320;
+const BUBBLE_FALLBACK_H = 140;
+
+/** 把值夹进 [min, max]（min > max 时返回 min —— 调用方保证 min ≤ max）。 */
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(Math.max(value, min), Math.max(min, max));
+}
 
 /** 一步的词表。target 解析不到元素时 → 气泡居中显示，流程照走（不卡住用户）。 */
 export interface OnboardingTourStep {
@@ -59,7 +79,7 @@ const TOUR_STYLE = `
   .head { display: flex; align-items: baseline; gap: var(--srf-spacing-xs); }
   .title { font-size: var(--srf-font-size-body, var(--srf-font-size-md)); font-weight: var(--srf-font-weight-bold); }
   .count { margin-left: auto; color: var(--srf-text-muted); font-size: var(--srf-font-size-caption, var(--srf-font-size-xs)); }
-  .text { margin: var(--srf-spacing-xs) 0 0; color: var(--srf-text-muted); font-size: var(--srf-font-size-body, var(--srf-font-size-sm)); line-height: 1.6; }
+  .text { margin: var(--srf-spacing-xs) 0 0; color: var(--srf-text-muted); font-size: var(--srf-font-size-body, var(--srf-font-size-sm)); line-height: 1.6; overflow-wrap: break-word; }
   .foot { display: flex; gap: var(--srf-spacing-xs); margin-top: var(--srf-spacing-md); }
   button { appearance: none; cursor: pointer; padding: var(--srf-spacing-xs) var(--srf-spacing-md); border: var(--srf-border-width) solid var(--srf-border-strong); border-radius: var(--srf-radius); background: var(--srf-panel-overlay); color: var(--srf-text); font-family: inherit; font-size: var(--srf-font-size-body, var(--srf-font-size-sm)); }
   button:hover { border-color: var(--srf-accent); color: var(--srf-accent-hover); }
@@ -86,6 +106,8 @@ export class StratOnboardingTourElement extends HTMLElement {
   private _finished = false;
   /** ESC 监听挂在哪（ownerDocument —— 元素自己收不到未聚焦时的事件，见 bindGlobalListeners 注释）。 */
   private _keydownHost: Document | null = null;
+  /** layout() 重入守卫（layout 里可能触发滚动，滚动事件又会回调 layout）。 */
+  private _layingOut = false;
 
   connectedCallback(): void {
     if (this._ready) return;
@@ -112,6 +134,7 @@ export class StratOnboardingTourElement extends HTMLElement {
     this._keydownHost?.removeEventListener('keydown', this.onKeydown);
     this._keydownHost = null;
     window.removeEventListener('resize', this.onResize);
+    this.ownerDocument?.removeEventListener('scroll', this.onScroll, true);
   }
 
   /**
@@ -129,6 +152,10 @@ export class StratOnboardingTourElement extends HTMLElement {
     this._keydownHost = this.ownerDocument;
     this._keydownHost?.addEventListener('keydown', this.onKeydown);
     window.addEventListener('resize', this.onResize);
+    // 滚动也重摆位：引导自己会把目标滚进视口（窄屏口径），用户手动滚动也得跟上 ——
+    //   否则洞会留在旧位置（遮罩压错地方）。
+    // 挂在 document + capture：滚动事件不冒泡，只有 capture 才收得到内层容器的滚动。
+    this.ownerDocument?.addEventListener('scroll', this.onScroll, true);
   }
 
   private onKeydown = (ev: KeyboardEvent): void => {
@@ -139,6 +166,9 @@ export class StratOnboardingTourElement extends HTMLElement {
   };
 
   private onResize = (): void => this.layout();
+
+  /** 滚动 ⇒ 重摆位（洞跟着目标走）。 */
+  private onScroll = (): void => this.layout();
 
   /**
    * 读一次性标记（localStorage 旧键；本实例的兜底记忆只在存储不可用时生效）。
@@ -257,8 +287,32 @@ export class StratOnboardingTourElement extends HTMLElement {
     this.layout();
   }
 
-  /** 摆位：目标元素上挖洞（洞里照常可看可点），气泡贴在洞边（下方不够就上方）。 */
+  /**
+   * 摆位：目标元素上挖洞（洞里照常可看可点），气泡贴在洞边（下方不够就上方）。
+   *
+   * ★ 窄屏几何口径（@since task_1797203120291_23，640×900 headless Chromium 实测）：
+   *   三条规则缺一不可 ——
+   *   ① **目标不可达**（不在视口内 / 已折叠 / 没渲染）⇒ 先试着把它滚进视口；
+   *      滚不动 ⇒ 退成「不挖洞 + 居中气泡」（既有口径，流程不中断）。
+   *      绝不出现「目标在视口外仍开遮罩」—— 那是**整屏压暗 + 一个看不见的聚光环**。
+   *   ② **遮罩按当前视口裁剪**：洞的四条边都夹在视口内 ⇒ 四块遮罩加起来
+   *      恒等于「视口减去洞」，目标只露一半时洞也只挖到视口边界。
+   *   ③ **气泡不越出视口**：左右上下都夹回视口内；长词在气泡里换行（CSS overflow-wrap）。
+   *   桌面 1440×900：三个目标本来就完整在视口内 ⇒ 三条规则都不触发 ⇒ 行为逐字不变。
+   */
   private layout(): void {
+    // 重入守卫：layout() 里可能触发滚动，滚动事件又会回调 layout()。
+    if (this._layingOut) return;
+    this._layingOut = true;
+    try {
+      this.doLayout();
+    } finally {
+      this._layingOut = false;
+    }
+  }
+
+  /** layout() 的真身（重入守卫在 layout() 里）。 */
+  private doLayout(): void {
     const root = this.shadowRoot;
     const step = this.steps[this._index];
     if (!root || !step) return;
@@ -268,26 +322,32 @@ export class StratOnboardingTourElement extends HTMLElement {
       (side) => root.querySelector<HTMLElement>(`[data-role="veil-${side}"]`)
     );
     if (!bubble || !ring || veils.some((v) => !v)) return;
-    const rect = step.target()?.getBoundingClientRect();
-    if (!rect || rect.width <= 0 || rect.height <= 0) {
-      // 目标不在（还没渲染 / 被藏了）→ 不挖洞，气泡居中，流程不中断。
-      for (const veil of veils) veil!.style.display = 'none';
-      ring.style.display = 'none';
-      bubble.style.left = '50%';
-      bubble.style.top = '50%';
-      bubble.style.transform = 'translate(-50%, -50%)';
-      return;
-    }
-    // 洞 = 目标盒往外扩 4px；四块遮罩分别盖住洞的上 / 下 / 左 / 右。
-    // why 不用「超大 box-shadow 挖洞」：Chromium 画不出 spread 100vmax 的阴影（实测整片被丢弃，
-    // 画面看着像没有蒙层）—— 四块遮罩是确定画得出来的做法。
-    const pad = 4;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const x1 = Math.max(0, rect.left - pad);
-    const y1 = Math.max(0, rect.top - pad);
-    const x2 = Math.min(vw, rect.right + pad);
-    const y2 = Math.min(vh, rect.bottom + pad);
+    const target = step.target();
+    let rect = target?.getBoundingClientRect() ?? null;
+    if (!target || !rect || rect.width <= 0 || rect.height <= 0) {
+      // 目标不在（还没渲染 / 被藏了）→ 不挖洞，气泡居中，流程不中断。
+      this.centerBubble(bubble, vw, vh);
+      return;
+    }
+    // 目标没完整落在视口内（本断点不可达：排在流的下半截 / 被折叠 / 露一半）⇒
+    //   先试着把它滚进视口；滚不动（固定定位 / overflow:hidden 的容器）⇒ 退成居中气泡。
+    if (!this.fullyInsideViewport(rect, vw, vh)) {
+      this.scrollTargetIntoView(target);
+      rect = target.getBoundingClientRect();
+      if (!this.fullyInsideViewport(rect, vw, vh)) {
+        this.centerBubble(bubble, vw, vh);
+        return;
+      }
+    }
+    // 洞 = 目标盒往外扩 4px，**再按视口裁剪**；四块遮罩分别盖住洞的上 / 下 / 左 / 右。
+    // why 不用「超大 box-shadow 挖洞」：Chromium 画不出 spread 100vmax 的阴影（实测整片被丢弃，
+    //   画面看着像没有蒙层）—— 四块遮罩是确定画得出来的做法。
+    const x1 = clamp(rect.left - RING_PAD, 0, vw);
+    const y1 = clamp(rect.top - RING_PAD, 0, vh);
+    const x2 = clamp(rect.right + RING_PAD, 0, vw);
+    const y2 = clamp(rect.bottom + RING_PAD, 0, vh);
     const place = (el: HTMLElement, x: number, y: number, w: number, h: number): void => {
       el.style.display = 'block';
       el.style.left = `${x}px`;
@@ -304,11 +364,68 @@ export class StratOnboardingTourElement extends HTMLElement {
     ring.style.top = `${y1}px`;
     ring.style.width = `${Math.max(0, x2 - x1)}px`;
     ring.style.height = `${Math.max(0, y2 - y1)}px`;
-    const bubbleH = bubble.offsetHeight || 140;
-    const below = rect.bottom + 12;
+    // 气泡：贴在洞边（下方不够就上方），**再夹回视口内**（窄屏下洞贴边时不夹就会跑出屏幕）。
+    const bubbleW = bubble.offsetWidth || BUBBLE_FALLBACK_W;
+    const bubbleH = bubble.offsetHeight || BUBBLE_FALLBACK_H;
+    const below = rect.bottom + VIEWPORT_MARGIN;
+    const above = rect.top - VIEWPORT_MARGIN - bubbleH;
+    const top = clamp(
+      below + bubbleH <= vh ? below : above,
+      VIEWPORT_MARGIN,
+      Math.max(VIEWPORT_MARGIN, vh - bubbleH - VIEWPORT_MARGIN)
+    );
+    const left = clamp(
+      rect.left,
+      VIEWPORT_MARGIN,
+      Math.max(VIEWPORT_MARGIN, vw - bubbleW - VIEWPORT_MARGIN)
+    );
     bubble.style.transform = 'none';
-    bubble.style.top = `${below + bubbleH <= vh ? below : Math.max(12, rect.top - 12 - bubbleH)}px`;
-    bubble.style.left = `${Math.min(Math.max(12, rect.left), Math.max(12, vw - 332))}px`;
+    bubble.style.top = `${top}px`;
+    bubble.style.left = `${left}px`;
+  }
+
+  /**
+   * 退成「不挖洞 + 居中气泡」：遮罩与聚光环全收（**不整屏压暗**），气泡居中且不越出视口。
+   * 这是目标不可达时的既有口径（目标不在 → 不挖洞、气泡居中、流程不中断）。
+   */
+  private centerBubble(bubble: HTMLElement, vw: number, vh: number): void {
+    const root = this.shadowRoot;
+    for (const side of ['t', 'b', 'l', 'r'] as const) {
+      const veil = root?.querySelector<HTMLElement>(`[data-role="veil-${side}"]`);
+      if (veil) veil.style.display = 'none';
+    }
+    const ring = root?.querySelector<HTMLElement>('[data-role="ring"]');
+    if (ring) ring.style.display = 'none';
+    const bubbleW = bubble.offsetWidth || BUBBLE_FALLBACK_W;
+    const bubbleH = bubble.offsetHeight || BUBBLE_FALLBACK_H;
+    bubble.style.left = `${clamp(
+      vw / 2,
+      VIEWPORT_MARGIN,
+      Math.max(VIEWPORT_MARGIN, vw - bubbleW / 2 - VIEWPORT_MARGIN)
+    )}px`;
+    bubble.style.top = `${clamp(
+      vh / 2,
+      VIEWPORT_MARGIN,
+      Math.max(VIEWPORT_MARGIN, vh - bubbleH / 2 - VIEWPORT_MARGIN)
+    )}px`;
+    bubble.style.transform = 'translate(-50%, -50%)';
+  }
+
+  /** 目标盒是否**完整**落在视口内（露一半也不算 —— 半截目标没法当聚光洞）。 */
+  private fullyInsideViewport(rect: DOMRect, vw: number, vh: number): boolean {
+    return rect.top >= 0 && rect.left >= 0 && rect.bottom <= vh && rect.right <= vw;
+  }
+
+  /**
+   * 尽力把目标滚进视口（**瞬时**滚动，不做动画）。
+   * why 瞬时（behavior:'instant'）：平滑滚动是异步的 ⇒ 紧接着量到的还是旧坐标。
+   * why 静默失败：滚不动（固定定位 / overflow:hidden 的容器）不是错误 ⇒ 交给调用方按「不可达」处理。
+   */
+  private scrollTargetIntoView(target: Element): void {
+    if (typeof target.scrollIntoView !== 'function') return;
+    try {
+      target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    } catch { /* 滚不动 ⇒ 走「不可达」分支（居中气泡）。 */ }
   }
 }
 
