@@ -113,6 +113,8 @@ export interface AdapterManifest {
   readonly auth: ManifestValueField<string>;
   /** 探测诊断摘要（有界 + 脱敏；干净成功 = 空数组）。 */
   readonly probeDiagnostics: readonly string[];
+  /** 本部署执行该通道前必须存在且非空的环境变量名；只声明名字，不读取或输出凭据值。 */
+  readonly requiredEnv: readonly string[];
   /** 能力声明组。 */
   readonly capabilities: AdapterCapabilities;
 }
@@ -150,6 +152,7 @@ const PENDING_LOCAL_FACT_NOTE = '本机事实：由探测读回填充（withProb
 interface AdapterCapabilityEvidence {
   readonly auth: ManifestValueField<string>;
   readonly installSource: ManifestValueField<InstallSourceKind>;
+  readonly requiredEnv: readonly string[];
   readonly capabilities: AdapterCapabilities;
 }
 
@@ -186,6 +189,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
       evidence: [fixture('claude-stream-json-2.1.337-glm-5.3-flash.jsonl')],
     },
     installSource: { status: 'unknown', value: null, note: PENDING_LOCAL_FACT_NOTE },
+    requiredEnv: ['ANTHROPIC_API_KEY'],
     capabilities: {
       ...WORKER_COMMIT_DELIVERY_CAPABILITIES,
       drivability: {
@@ -236,6 +240,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
       evidence: [probe('vendors.kimi.auth_mode')],
     },
     installSource: { status: 'unknown', value: null, note: PENDING_LOCAL_FACT_NOTE },
+    requiredEnv: [],
     capabilities: {
       ...WORKER_COMMIT_DELIVERY_CAPABILITIES,
       drivability: {
@@ -278,6 +283,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
   codex: {
     auth: { status: 'unknown', value: null, note: `${AUTH_UNPROBED_NOTE}。task_217_01 未覆盖 codex，无认证线索。` },
     installSource: { status: 'unknown', value: null, note: PENDING_LOCAL_FACT_NOTE },
+    requiredEnv: ['NEWAPI_API_KEY'],
     capabilities: {
       ...WORKER_COMMIT_DELIVERY_CAPABILITIES,
       drivability: {
@@ -307,6 +313,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
   opencode: {
     auth: { status: 'unknown', value: null, note: `${AUTH_UNPROBED_NOTE}。task_217_01 未覆盖 opencode，无认证线索。` },
     installSource: { status: 'unknown', value: null, note: PENDING_LOCAL_FACT_NOTE },
+    requiredEnv: [],
     capabilities: {
       ...WORKER_COMMIT_DELIVERY_CAPABILITIES,
       drivability: {
@@ -340,6 +347,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
   openclaw: {
     auth: { status: 'unknown', value: null, note: `${AUTH_UNPROBED_NOTE}。task_217_01 仅经 OpenClaw 查 minimax-portal provider 元数据，未涉及 openclaw 自身认证探测。` },
     installSource: { status: 'unknown', value: null, note: PENDING_LOCAL_FACT_NOTE },
+    requiredEnv: [],
     capabilities: {
       ...WORKER_COMMIT_DELIVERY_CAPABILITIES,
       drivability: {
@@ -383,6 +391,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
       note: 'dsh 无本地安装：探测口径即运行器 npx（AGENT_DETECTION_TARGETS 探 npx / `npx --version`）；真实 launch 路径仍以探测读回为准。',
       evidence: [AGENT_MATRIX, DSH_TEST],
     },
+    requiredEnv: ['DEEPSEEK_API_KEY'],
     capabilities: {
       canCommit: {
         status: 'blocked',
@@ -440,6 +449,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
       note: 'mcode 无本地安装：运行链 = mise（挑 node 版本）+ npx（按需拉包）。探测口径 = which 定位启动器（mise），版本命令跑 mcode 本身（0.8.3）。真实 launch 路径仍以探测读回为准。',
       evidence: [probe('vendors.minimax.official_cli_discovery.mcode'), ADAPTERS_TEST],
     },
+    requiredEnv: [],
     capabilities: {
       ...WORKER_COMMIT_DELIVERY_CAPABILITIES,
       drivability: {
@@ -510,6 +520,7 @@ export function projectAdapterManifest(adapter: AdapterManifestSource): AdapterM
     version: { status: 'unknown', value: null, note: PENDING_LOCAL_FACT_NOTE },
     auth: evidence.auth,
     probeDiagnostics: [],
+    requiredEnv: evidence.requiredEnv,
     capabilities: evidence.capabilities,
   };
 }

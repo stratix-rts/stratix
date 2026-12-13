@@ -67,6 +67,9 @@
  *   本单只把「注定越界」的合同拦在它建单之前。
  *   派生 __tests__ 白名单（脚本层 assign 自动派生）同样参与本检查 —— 派生条目由
  *   scripts/stratix-dispatch.py 在本地判（MCP 侧不派生，见 requiredDelivery 注释）。
+ * @since mission_1797121748846_11 **通道凭据预检**：内置通道 manifest 的 requiredEnv
+ *   缺失或为空 ⇒ invalid_arguments / 零副作用；LoadCredential 在 service 启动时已导入
+ *   process.env，故这里只检查变量名对应的存在性，不读取凭据文件或值。
  */
 
 // 目标标题的码点上限 —— **单一来源**（@since task_271）：@stratix/task-engine 的
@@ -86,6 +89,11 @@ import path from 'path';
 
 import { dropSettledTasks, GOAL_TITLE_MAX } from '@stratix/task-engine';
 
+import {
+  DSH_MODEL_ENDPOINT_ENV_VAR,
+  parseDshModelEndpoint,
+} from '../../../app/services/cli-transport/dsh-endpoint';
+import { manifestForKind } from '../../../app/services/cli-transport/manifest';
 import { REFERENCE_FILE_FLAG_KINDS } from '../../../app/services/cli-transport/transport';
 import type { PersistedTaskRecord } from '../../../app/services/persistence/task-record-dao';
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
@@ -99,6 +107,7 @@ import {
   normalizeTaskDriver,
 } from '../../../core/task';
 import {
+  AGENT_KINDS,
   DEFAULT_TASK_IDLE_TIMEOUT_MS,
   DEFAULT_TASK_MAX_OUTPUT_EVENTS,
   DEFAULT_TASK_TIMEOUT_MS,
@@ -106,6 +115,8 @@ import {
   MAX_TASKS,
   MAX_TASK_PROMPT_LEN,
   MAX_TASK_SUMMARY_LEN,
+  type AgentKind,
+  type BuiltinAgentKind,
   type CharacterTask,
   type TaskWorkspaceSpec,
   type WorldState,
@@ -308,6 +319,21 @@ function findScopeConsistencyConflict(
  */
 function scopeConsistencyConflictMessage(conflict: ScopeConsistencyConflict): string {
   return `写范围合同自相矛盾：allowedPaths「${conflict.allowedPath}」被 forbiddenPaths「${conflict.forbiddenPath}」压住 —— 本次不派单`;
+}
+
+function requiredEnvForAssignment(
+  agentKind: AgentKind | null,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): readonly string[] {
+  if (agentKind === null || !(AGENT_KINDS as readonly AgentKind[]).includes(agentKind)) return [];
+  if (agentKind === 'dsh') {
+    const rawEndpoint = env[DSH_MODEL_ENDPOINT_ENV_VAR];
+    if (rawEndpoint !== undefined && rawEndpoint.trim().length > 0) {
+      const parsed = parseDshModelEndpoint(rawEndpoint);
+      if (parsed.ok) return [parsed.endpoint.apiKeyEnv];
+    }
+  }
+  return manifestForKind(agentKind as BuiltinAgentKind).requiredEnv;
 }
 
 function requiredDelivery(args: Readonly<Record<string, unknown>>) {
@@ -757,6 +783,7 @@ export const taskAssignTool: ToolSpec = {
     'workspace 必填并声明隔离工作区：base_ref 缺省 HEAD，branch 缺省 stratix/<task_id>；Stratix 创建 git worktree 并以其为 agent cwd。',
     'allowedPaths（非空）与 verificationCommands（非空）必填，forbiddenPaths 可缺省 []：它们是持久化交付合同，不是提示词建议。',
     '派单前写范围自洽预检：任一 allowedPaths 条目等于某条 forbiddenPaths、或落在其路径段前缀之下（src/a/b 压住 src/a/b/c，但不压住 src/a/bc），直接 invalid_arguments 零副作用拒收（不建单、不建工作区、不占角色），message 与 details 点名「哪一条 allowed 被哪一条 forbidden 压住」。forbidden 落在 allowed 之内（收窄写范围）不算矛盾，照旧受理。',
+    '派单前通道凭据预检：目标角色绑定的内置通道在 Adapter Manifest 声明的 requiredEnv 有任何缺失或空值，直接 invalid_arguments 零副作用拒收；message 点名通道与缺失变量，details 带 reason/agentKind/requiredEnv。dsh 配了合法自定义模型端点时按其 apiKeyEnv 检查；无凭据要求的通道与 custom 通道照旧受理。',
     '派单前静态预检默认开启：ESLint 验收命令若引用仓库 ignore 规则覆盖的路径，直接 invalid_arguments 零副作用拒收，并指出命令序号、路径与 ignore 规则。',
     'baselinePreflight=true 时另在 base_ref 对应的临时基线 worktree 串行实跑全部验收命令（每条上限 60 秒）；任一条非 0 或超时即零副作用拒收，回执带各条退出码；临时工作区与产物用后即清。缺省 false，不实跑。',
     'worker 返回 done 后，G2 会在 worktree 内真实逐条执行验证并审计 baseCommit 到当前工作区的已跟踪/untracked 文件；forbidden 优先，越界或验证失败均走 failed。',
@@ -1163,6 +1190,27 @@ export const taskAssignTool: ToolSpec = {
             rateLimitKind: breakerBlock.rateLimitKind,
           },
         }
+      );
+    }
+    // 凭据预检排在既有 referenceFiles / driver / 熔断守门之后，保持那些拒收的错误码与优先级不变。
+    const requiredEnv = requiredEnvForAssignment(agentKind);
+    const missingEnv = requiredEnv.filter((name) => {
+      const value = process.env[name];
+      return value === undefined || value.length === 0;
+    });
+    if (missingEnv.length > 0) {
+      throw new McpToolError(
+        'invalid_arguments',
+        `角色「${character?.name ?? characterId}」绑定的 CLI 通道「${agentKind}」缺少凭据环境变量：${missingEnv.join('、')} —— 本次不派单`,
+        {
+          retryable: false,
+          hint: '在 service 进程环境中配置缺失变量，或通过 systemd LoadCredential 导入后重启服务，再重新派单',
+          details: {
+            reason: 'missing_required_env',
+            agentKind,
+            requiredEnv: missingEnv,
+          },
+        },
       );
     }
     // ── 容量守门（@since task_277）：与 core 的 assignTask **同一把尺子** ──
