@@ -188,6 +188,48 @@ test('派单创建固定基点的 worktree，agent cwd 指向它；成功保留 
   expect(git(repo, 'status', '--porcelain')).toBe(mainStatus);
 });
 
+test('lockfile 不一致时登记本地实装豁免，G2 放行实目录并留下豁免依据', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-exempt-data-');
+  await writeFile(path.join(repo, 'package-lock.json'), '{"lockfileVersion":3}\n', 'utf8');
+  git(repo, 'add', 'package-lock.json');
+  git(repo, 'commit', '-m', 'add lockfile');
+  await writeFile(path.join(repo, 'package-lock.json'), '{"lockfileVersion":3,"changed":true}\n', 'utf8');
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+  });
+
+  const lease = await lifecycle.prepare({
+    taskId: 'task_node_modules_exempt',
+    sourceCwd: repo,
+    workspace: {
+      branch: 'agent/node-modules-exempt',
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'],
+        forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+
+  await expect(lstat(path.join(lease.cwd, 'node_modules'))).rejects.toMatchObject({ code: 'ENOENT' });
+  const [prepared] = await readTaskWorkspaceRegistry(dataDir);
+  expect(prepared).toMatchObject({ state: 'active', nodeModulesDependency: 'exempt_real' });
+
+  await mkdir(path.join(lease.cwd, 'node_modules'));
+  const review = await lease.reviewDelivery();
+  expect(review).toMatchObject({ status: 'passed', failureCode: null });
+  expect(review?.audit.nodeModules).toEqual({
+    status: 'real_directory',
+    path: path.join(lease.cwd, 'node_modules'),
+    exemption: 'exempt_real',
+  });
+  const [reviewed] = await readTaskWorkspaceRegistry(dataDir);
+  expect(reviewed.deliveryAudit?.nodeModules?.exemption).toBe('exempt_real');
+});
+
 test.each(['task-workspace', 'broken', 'missing'] as const)(
   'prepare 自愈共享引擎链（%s），且 worktree 内仍读本地引擎',
   async (scenario) => {

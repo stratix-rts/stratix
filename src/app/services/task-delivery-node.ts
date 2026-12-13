@@ -58,6 +58,7 @@ export interface NodeTaskDeliveryReviewInput {
   readonly contract: TaskDeliveryContract;
   readonly auditPath: string;
   readonly executionEnvironment?: TaskExecutionEnvironment;
+  readonly nodeModulesDependency?: 'symlink' | 'exempt_real';
 }
 
 const DEFAULT_TIMEOUT_MS = 15 * 60_000;
@@ -140,6 +141,15 @@ async function hasNodeModulesSymlink(cwd: string): Promise<boolean> {
   }
 }
 
+async function hasRealNodeModulesDirectory(cwd: string): Promise<boolean> {
+  try {
+    return !(await fs.lstat(path.join(cwd, 'node_modules'))).isSymbolicLink();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 async function atomicWriteJson(filePath: string, value: unknown): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const temporary = `${filePath}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
@@ -196,14 +206,17 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     let headCommit = '';
     let changes: string[] = [];
     let evidenceError: string | undefined;
+    let nodeModulesRealDirectory = false;
     try {
-      const [tracked, untracked, head, nodeModulesSymlink] = await Promise.all([
+      const [tracked, untracked, head, nodeModulesSymlink, realNodeModulesDirectory] = await Promise.all([
         git(input.cwd, ['diff', '--name-only', '--no-renames', '-z', input.baseCommit, '--'], maxBuffer),
         git(input.cwd, ['ls-files', '--others', '--exclude-standard', '-z'], maxBuffer),
         git(input.cwd, ['rev-parse', 'HEAD'], maxBuffer),
         hasNodeModulesSymlink(input.cwd),
+        hasRealNodeModulesDirectory(input.cwd),
       ]);
       headCommit = head.trim();
+      nodeModulesRealDirectory = realNodeModulesDirectory;
       const untrackedFiles = nulLines(untracked)
         .filter((file) => file !== 'node_modules' || !nodeModulesSymlink);
       changes = [...new Set([...nulLines(tracked), ...untrackedFiles])].sort();
@@ -213,8 +226,10 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     }
 
     const writeScope = auditTaskWriteScope(changes, contract);
+    const nodeModulesExempt = input.nodeModulesDependency === 'exempt_real';
     let failureCode: TaskDeliveryFailureCode | null = null;
     if (writeScope.status === 'failed') failureCode = 'write_scope_violation';
+    else if (nodeModulesRealDirectory && !nodeModulesExempt) failureCode = 'node_modules_real_directory';
     else if (
       verification.length !== contract.verificationCommands.length ||
       verification.some((record) => record.exitCode !== 0 || record.timedOut)
@@ -273,6 +288,13 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
         ? verification.map((record) => ({ ...record, logPath: input.auditPath }))
         : verification,
       writeScope,
+      ...(nodeModulesRealDirectory ? {
+        nodeModules: {
+          status: 'real_directory' as const,
+          path: path.join(input.cwd, 'node_modules'),
+          exemption: nodeModulesExempt ? 'exempt_real' as const : null,
+        },
+      } : {}),
       auditPath: input.auditPath,
       startedAt,
       endedAt: new Date().toISOString(),

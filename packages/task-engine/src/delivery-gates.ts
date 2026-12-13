@@ -3,6 +3,7 @@ import type { TaskDeliveryContract } from './types';
 export type TaskDeliveryFailureCode =
   | 'verification_failed'
   | 'write_scope_violation'
+  | 'node_modules_real_directory'
   | 'delivery_evidence_incomplete';
 
 export interface TaskDeliveryVerificationRecord {
@@ -24,6 +25,12 @@ export interface TaskDeliveryWriteScopeAudit {
   readonly violations: readonly string[];
 }
 
+export interface TaskDeliveryNodeModulesAudit {
+  readonly status: 'real_directory';
+  readonly path: string;
+  readonly exemption: 'exempt_real' | null;
+}
+
 export interface TaskDeliveryAudit {
   readonly version: 1;
   readonly taskId: string;
@@ -35,6 +42,7 @@ export interface TaskDeliveryAudit {
   readonly verificationCommands: readonly string[];
   readonly verification: readonly TaskDeliveryVerificationRecord[];
   readonly writeScope: TaskDeliveryWriteScopeAudit;
+  readonly nodeModules?: TaskDeliveryNodeModulesAudit;
   readonly auditPath: string;
   readonly startedAt: string;
   readonly endedAt: string;
@@ -141,6 +149,9 @@ export function taskDeliveryFailureText(review: TaskDeliveryReview): string {
   const suffix = `审计：${review.auditPath}`;
   if (review.failureCode === 'write_scope_violation') {
     return `写范围越界：${review.audit.writeScope.violations.join(', ') || '见审计'}；${suffix}`;
+  }
+  if (review.failureCode === 'node_modules_real_directory') {
+    return `依赖实目录未登记豁免：${review.audit.nodeModules?.path ?? 'node_modules'}；${suffix}`;
   }
   if (review.failureCode === 'verification_failed') {
     const failed = review.audit.verification

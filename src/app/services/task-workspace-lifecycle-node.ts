@@ -50,6 +50,7 @@ export type NodeTaskDeliveryReviewer = (
 ) => Promise<TaskDeliveryReview>;
 
 export type TaskWorkspaceRegistryState = 'active' | 'retained' | 'recycled' | 'reclaimed';
+export type TaskWorkspaceNodeModulesDependency = 'symlink' | 'exempt_real';
 
 export interface TaskWorkspaceRegistryEntry {
   readonly taskId: string;
@@ -58,6 +59,7 @@ export interface TaskWorkspaceRegistryEntry {
   readonly branch: string;
   readonly baseRef: string;
   readonly baseCommit: string;
+  readonly nodeModulesDependency?: TaskWorkspaceNodeModulesDependency;
   readonly retainRequested: boolean;
   readonly state: TaskWorkspaceRegistryState;
   readonly createdAt: string;
@@ -187,19 +189,50 @@ async function ensureSharedTaskEngineLink(
   logger(`[task-workspace] 共享 @stratix/task-engine 链已纠正：${previous} -> ${target}`);
 }
 
+async function packageLockfilesMatch(
+  sourceRoot: string,
+  directory: string,
+  logger: (line: string) => void,
+): Promise<boolean> {
+  let sourceLock: Buffer;
+  let baselineLock: Buffer;
+  try {
+    sourceLock = await fs.readFile(path.join(sourceRoot, 'package-lock.json'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    logger(`[task-workspace] sourceRoot package-lock.json 读取失败，按不一致处理：${describe(error)}`);
+    return false;
+  }
+  try {
+    baselineLock = await fs.readFile(path.join(directory, 'package-lock.json'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    logger(`[task-workspace] 基线 package-lock.json 读取失败，按不一致处理：${describe(error)}`);
+    return false;
+  }
+  return sourceLock.equals(baselineLock);
+}
+
 /** Claude Code 风格的依赖软链 + .worktreeinclude 小文件复制。 */
 export async function prepareWorktreeIgnoredFiles(
   sourceRoot: string,
   directory: string,
   logger: (line: string) => void = () => undefined,
+  onNodeModulesDependency: (dependency: TaskWorkspaceNodeModulesDependency) => void = () => undefined,
 ): Promise<void> {
   await ensureSharedTaskEngineLink(sourceRoot, logger);
 
   const sourceModules = path.join(sourceRoot, 'node_modules');
   const targetModules = path.join(directory, 'node_modules');
-  if (await pathExists(sourceModules)) {
+  if (!(await packageLockfilesMatch(sourceRoot, directory, logger))) {
+    logger('[task-workspace] package-lock.json 与基线不一致，跳过 node_modules 软链并登记本地实装豁免');
+    onNodeModulesDependency('exempt_real');
+  } else if (await pathExists(sourceModules)) {
     if (!(await pathExists(targetModules))) {
       await fs.symlink(await fs.realpath(sourceModules), targetModules, 'dir');
+      onNodeModulesDependency('symlink');
+    } else if (await isSymbolicLink(targetModules)) {
+      onNodeModulesDependency('symlink');
     }
   }
 
@@ -796,7 +829,13 @@ export function createNodeTaskWorkspaceLifecycle(
         await runGit(sourceRoot, ['worktree', 'add', '-b', branch, directory, baseCommit], gitOptions);
       }
       created = true;
-      await prepareWorktreeIgnoredFiles(sourceRoot, directory, (line) => options.logger?.(line));
+      let nodeModulesDependency: TaskWorkspaceNodeModulesDependency | undefined;
+      await prepareWorktreeIgnoredFiles(
+        sourceRoot,
+        directory,
+        (line) => options.logger?.(line),
+        (dependency) => { nodeModulesDependency = dependency; },
+      );
       const executionRoot = path.join(dataDir, 'task-workspaces', taskId, 'execution');
       const executionEnvironment = {
         dataDir: path.join(executionRoot, 'data'),
@@ -809,6 +848,7 @@ export function createNodeTaskWorkspaceLifecycle(
       const entry: TaskWorkspaceRegistryEntry = {
         taskId, sourceRoot, directory, branch, baseRef, baseCommit, retainRequested,
         state: 'active', createdAt: new Date().toISOString(),
+        ...(nodeModulesDependency ? { nodeModulesDependency } : {}),
         ...(input.workspace.delivery ? { delivery: input.workspace.delivery } : {}),
         ...(input.referenceFiles !== undefined ? { referenceFiles: [...input.referenceFiles] } : {}),
       };
@@ -881,6 +921,9 @@ export function createNodeTaskWorkspaceLifecycle(
             contract: current.delivery!,
             auditPath: path.join(dataDir, 'task-artifacts', current.taskId, 'delivery.json'),
             executionEnvironment,
+            ...(current.nodeModulesDependency
+              ? { nodeModulesDependency: current.nodeModulesDependency }
+              : {}),
           });
           const result = await withReferenceFiles(reviewed);
           current = { ...current, deliveryAudit: result.audit };
@@ -912,6 +955,9 @@ export function createNodeTaskWorkspaceLifecycle(
             contract: current.delivery!,
             auditPath: path.join(dataDir, 'task-artifacts', current.taskId, 'post-mortem.json'),
             executionEnvironment,
+            ...(current.nodeModulesDependency
+              ? { nodeModulesDependency: current.nodeModulesDependency }
+              : {}),
           });
           return withReferenceFiles(reviewed);
         });
