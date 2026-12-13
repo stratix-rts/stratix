@@ -151,3 +151,84 @@ PASS src/app/__tests__/task-workspace-lifecycle.test.ts (15.614 s)
 - `reports/weak-model/mission-node-modules-symlink-20261213.md`
 
 未改 `packages/task-engine/src/result.ts` 或其他禁止文件；未改 `task-service.ts`、persistence、gateway、HUD、world、scripts、docs。`npm run typecheck` 生成的 task-engine dist 为忽略构建产物，未进入 git diff。
+
+## 8. R2 收口记录
+
+任务：`task_1797144186903_21` / `mission_1797144174220_23`。开工实际目录与分支：
+
+```text
+$ pwd
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797144186903_21/worktree
+$ git rev-parse --abbrev-ref HEAD
+stratix/task_1797144186903_21
+```
+
+冤案经过一句话：R1 的 8 文件交付与三道验证本就完整全绿，G1 误判仅因派单合同把 `**` 通配符交给 `packages/task-engine/src/delivery-gates.ts:124-126` 的纯前缀匹配器，且运行中补授权无法改写首收尾租约的旧合同；本轮只做收口确认，不重做实现。
+
+### 交付物完整性
+
+开工时 `HEAD = 136a7ee0a78ad7e801082c6a32087e5b71b04779`，工作区干净；`git diff --name-status 136a7ee0...HEAD` 与 `git diff --stat 136a7ee0...HEAD` 均无输出。`origin/master...136a7ee0` 恰为 R1 清单中的 8 个文件，合计 445 行新增、3 行删除。
+
+- 软链闸在场：`src/app/services/task-workspace-lifecycle-node.ts:192-237` 比较 lockfile，不一致时跳过软链并报告 `exempt_real`。
+- G2 实目录失败码在场：`packages/task-engine/src/delivery-gates.ts:3-7` 定义 `node_modules_real_directory`，`src/app/services/task-delivery-node.ts:228-237` 对无豁免实目录判失败。
+- 豁免登记在场：`src/app/services/task-workspace-lifecycle-node.ts:52-63`、`:832-855` 登记并持久化依赖口径，`:914-963` 透传到 G2 与验尸门禁；`src/app/services/task-delivery-node.ts:291-297` 在交付审计中留下 `exempt_real` 依据。
+- 对应测试与本报告均在场；未发现残缺或真实缺陷，源码/测试零改动。
+
+### `npm run typecheck` 原始输出
+
+```text
+> stratix@0.1.0 typecheck
+> npm run build:task-engine && tsc --noEmit
+
+
+> stratix@0.1.0 build:task-engine
+> npm --prefix packages/task-engine run build
+
+
+> @stratix/task-engine@0.1.0 build
+> tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
+
+[task-engine dist] 清单已写入 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797144186903_21/worktree/packages/task-engine/dist/build-manifest.json fingerprint=31f08eaee391f8f6db7a3ebeb8092ac76e31bb73f79589d02fb2b774a8b13fbb files=9
+```
+
+退出码 0。
+
+### `npx jest --silent` 原始汇总输出
+
+```text
+Test Suites: 1 skipped, 708 passed, 708 of 709 total
+Tests:       19 skipped, 11628 passed, 11647 total
+Snapshots:   1 passed, 1 total
+Time:        170.83 s
+```
+
+退出码 0。本单相关原始通过行：
+
+```text
+PASS src/app/__tests__/task-workspace-lifecycle.test.ts (7.972 s)
+  ✓ lockfile 不一致时登记本地实装豁免，G2 放行实目录并留下豁免依据 (250 ms)
+PASS src/app/__tests__/task-delivery-node.test.ts (5.626 s)
+    ✓ 实目录且无豁免 ⇒ failed / node_modules_real_directory，审计点名路径 (189 ms)
+    ✓ 实目录与写范围越界同时存在时，既有 write_scope_violation 优先 (164 ms)
+    ✓ node_modules 不存在时维持 passed (179 ms)
+PASS src/app/__tests__/task-workspace-engine-link.test.ts
+    ✓ 两侧 lockfile 字节一致时建立软链并报告 symlink
+    ✓ lockfile 字节不一致时不建 node_modules，报告 exempt_real (1 ms)
+    ✓ sourceRoot 缺 lockfile 时维持旧软链行为 (1 ms)
+    ✓ 目标 node_modules 已存在时保持原对象且不伪造软链登记
+    ✓ lockfile 读取失败按不一致处理、留日志且不中断准备 (1 ms)
+PASS packages/task-engine/tests/delivery-gates.test.ts
+    ✓ formats the new failure with the audited real directory path
+```
+
+### `git diff --check` 原始输出
+
+```text
+（无输出）
+```
+
+退出码 0。
+
+### 相对 R1 头的最终 diff 状态
+
+本段是 R2 唯一改动；`git diff --name-only 136a7ee0` 仅列出 `reports/weak-model/mission-node-modules-symlink-20261213.md`，源码与测试相对 R1 头零改动。未 push、未开 PR、未 merge，未写主检出或其他 worktree。
