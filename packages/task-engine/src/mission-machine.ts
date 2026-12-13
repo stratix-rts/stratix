@@ -7,6 +7,8 @@ import {
   type MissionBrief,
   type MissionPhase,
   type MissionPriority,
+  type MissionTokenBudget,
+  type MissionTokenEstimate,
   type MissionView,
   type ProjectInstanceId,
 } from './types';
@@ -23,6 +25,9 @@ export interface MissionTransition {
 export type MissionAction =
   | { type: 'assign'; unitIds: readonly string[] }
   | { type: 'decide'; decision: ConfirmDecision }
+  | { type: 'retry-automatic'; limit: number }
+  | { type: 'retry-limit'; limit: number }
+  | { type: 'release-manual-review' }
   | { type: 'start' }
   /**
    * `settle` —— running → awaiting_review（@since task_1797009318241_10）。
@@ -165,6 +170,8 @@ export function createMission(input: {
   readonly priority?: MissionPriority;
   readonly instanceId?: ProjectInstanceId | null;
   readonly parentId?: string | null;
+  readonly tokenEstimate?: MissionTokenEstimate;
+  readonly tokenBudget?: MissionTokenBudget;
 }): MissionView {
   const unitIds = normalizeUnitIds(input.unitIds);
   const brief = normalizeBrief(input.brief);
@@ -184,6 +191,8 @@ export function createMission(input: {
     ...(input.parentId !== undefined && input.parentId !== null
       ? { parentId: input.parentId }
       : {}),
+    ...(input.tokenEstimate ? { tokenEstimate: input.tokenEstimate } : {}),
+    ...(input.tokenBudget ? { tokenBudget: input.tokenBudget } : {}),
   };
 }
 
@@ -209,6 +218,25 @@ export function applyMissionAction(current: MissionView, action: MissionAction):
     case 'start': {
       if (current.phase !== 'confirmed') return reject(current);
       return move(current, 'running');
+    }
+    case 'retry-automatic': {
+      if (current.phase !== 'awaiting_review' || current.manualReviewReason) return reject(current);
+      return move(current, 'running', {
+        automaticReassignCount: (current.automaticReassignCount ?? 0) + 1,
+        automaticReassignLimit: action.limit,
+      });
+    }
+    case 'retry-limit': {
+      if (current.phase !== 'awaiting_review') return reject(current);
+      return move(current, 'awaiting_review', {
+        automaticReassignLimit: action.limit,
+        manualReviewReason: 'automatic-reassign-limit',
+      });
+    }
+    case 'release-manual-review': {
+      if (current.phase !== 'awaiting_review'
+        || current.manualReviewReason !== 'automatic-reassign-limit') return reject(current);
+      return move(current, 'running', { manualReviewReason: undefined });
     }
     // running → awaiting_review（@since task_1797009318241_10）：任务完成回报只到「待复核」，
     // 关单留给父会话显式做（complete）。running 上直接 complete 是非法迁移 —— 空收尾关单的闸门。

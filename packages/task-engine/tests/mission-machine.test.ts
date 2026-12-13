@@ -89,6 +89,28 @@ describe('mission brief and state machine', () => {
     }
   });
 
+  it('models automatic reassignment limits without changing the review phase vocabulary', () => {
+    let current = missionAt('awaiting_review');
+    for (let index = 1; index <= 3; index += 1) {
+      const retried = applyMissionAction(current, { type: 'retry-automatic', limit: 3 });
+      expect(retried.next).toMatchObject({ phase: 'running', automaticReassignCount: index });
+      current = applyMissionAction(retried.next, { type: 'settle' }).next;
+    }
+    const limited = applyMissionAction(current, { type: 'retry-limit', limit: 3 });
+    expect(limited.next).toMatchObject({
+      phase: 'awaiting_review',
+      automaticReassignCount: 3,
+      automaticReassignLimit: 3,
+      manualReviewReason: 'automatic-reassign-limit',
+    });
+    expect(applyMissionAction(limited.next, { type: 'retry-automatic', limit: 3 }).error)
+      .toBe('illegal-transition');
+    const released = applyMissionAction(limited.next, { type: 'release-manual-review' });
+    expect(released.next.phase).toBe('running');
+    expect(released.next.manualReviewReason).toBeUndefined();
+    expect(released.next.automaticReassignCount).toBe(3);
+  });
+
   it('keeps reassignment, rejection and cancellation behavior unchanged', () => {
     const pending = missionAt('pending');
     expect(applyMissionAction(pending, { type: 'assign', unitIds: ['u2'] }).next.unitIds).toEqual(['u2']);

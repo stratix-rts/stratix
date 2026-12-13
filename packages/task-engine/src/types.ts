@@ -10,6 +10,8 @@ export const MAX_TASK_PLAN_LEN = 8_000;
 export const DEFAULT_INSTANCE_ID = 'wsp_sandbox';
 export const MIN_DECOMPOSITION_CHILDREN = 2;
 export const MAX_DECOMPOSITION_CHILDREN = 6;
+export const DEFAULT_MISSION_TOKEN_BUDGET_TOKENS = 200_000;
+export const DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT = 3;
 
 export type ProjectInstanceId = string;
 
@@ -24,7 +26,9 @@ export type ProjectInstanceId = string;
  * 相位语义（改 done 那一拍的事，其余相位不变）：
  *   draft → pending → confirmed → running → awaiting_review → done
  *   （running → awaiting_review 是任务完成回报；awaiting_review → running 是返修回路；
- *     awaiting_review → done 只有显式关单一条路；cancelled 可从任一在办相位进入。）
+ *     awaiting_review → done 只有显式关单一条路；cancelled 可从任一在办相位进入。
+ *     token 超阈值时 confirmed 会停到父会话再次显式确认；manualReviewReason 把
+ *     awaiting_review 进一步标识为自动重派超限后的人工评审。）
  */
 export const MISSION_PHASES = [
   'draft',
@@ -36,6 +40,23 @@ export const MISSION_PHASES = [
   'cancelled',
 ] as const;
 export type MissionPhase = (typeof MISSION_PHASES)[number];
+
+export type MissionTokenEstimateTier = 'unknown' | 'small' | 'medium' | 'large' | 'xlarge';
+
+export interface MissionTokenEstimate {
+  readonly tier: MissionTokenEstimateTier;
+  readonly kind: string;
+  readonly sampleCount: number;
+  readonly medianTokens: number | null;
+  readonly sourceMissionIds: readonly string[];
+  readonly reason: string | null;
+}
+
+export interface MissionTokenBudget {
+  readonly estimatedTotalTokens: number;
+  readonly thresholdTokens: number;
+  readonly unknownEstimates: number;
+}
 
 export interface MissionBrief {
   readonly requirements?: string;
@@ -76,6 +97,11 @@ export interface MissionView {
   readonly instanceId?: ProjectInstanceId | null;
   readonly parentId?: string | null;
   readonly decomposition?: MissionDecompositionRecord;
+  readonly tokenEstimate?: MissionTokenEstimate;
+  readonly tokenBudget?: MissionTokenBudget;
+  readonly automaticReassignCount?: number;
+  readonly automaticReassignLimit?: number;
+  readonly manualReviewReason?: 'automatic-reassign-limit';
 }
 
 export type ConfirmDecision = 'accept' | 'reject';

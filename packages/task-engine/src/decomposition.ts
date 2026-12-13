@@ -12,6 +12,8 @@ import {
   type MissionBrief,
   type MissionDecompositionRecord,
   type MissionPriority,
+  type MissionTokenBudget,
+  type MissionTokenEstimate,
   type MissionView,
   type ProjectInstanceId,
 } from './types';
@@ -82,6 +84,8 @@ export interface MissionDecompositionSpec {
   readonly priority?: MissionPriority;
   /** 缺省继承父任务 instanceId。 */
   readonly instanceId?: ProjectInstanceId | null;
+  readonly tokenEstimate?: MissionTokenEstimate;
+  readonly tokenBudget?: MissionTokenBudget;
 }
 
 export interface MissionDecompositionChild {
@@ -92,6 +96,8 @@ export interface MissionDecompositionChild {
   readonly dependsOnKeys: readonly string[];
   readonly priority?: MissionPriority;
   readonly instanceId?: ProjectInstanceId | null;
+  readonly tokenEstimate?: MissionTokenEstimate;
+  readonly tokenBudget?: MissionTokenBudget;
 }
 
 export interface MissionDecompositionPlan {
@@ -177,6 +183,8 @@ export function validateMissionDecomposition(
       ...(raw.instanceId !== undefined && raw.instanceId !== null
         ? { instanceId: raw.instanceId }
         : {}),
+      ...(raw.tokenEstimate ? { tokenEstimate: raw.tokenEstimate } : {}),
+      ...(raw.tokenBudget ? { tokenBudget: raw.tokenBudget } : {}),
     });
   }
 
@@ -327,6 +335,8 @@ export function materializeMissionDecomposition(input: {
       priority: child.priority ?? input.parent.priority,
       instanceId: child.instanceId ?? input.parent.instanceId,
       parentId: input.parent.id,
+      ...(child.tokenEstimate ? { tokenEstimate: child.tokenEstimate } : {}),
+      ...(child.tokenBudget ? { tokenBudget: child.tokenBudget } : {}),
     }),
   );
   const record: MissionDecompositionRecord = {

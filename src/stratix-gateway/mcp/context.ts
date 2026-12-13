@@ -18,13 +18,25 @@ import type { CapabilityStore } from '../../app/services/persistence/capability-
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
 import type { LabelStore } from '../../app/services/persistence/label-store';
 import { createSessionReader } from '../../app/services/persistence/session-reader';
-import { loadTaskByIdempotencyKey, type PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
+import {
+  loadTaskById,
+  loadTaskByIdempotencyKey,
+  type PersistedTaskRecord,
+} from '../../app/services/persistence/task-record-dao';
 import type { ResidualAdoptionOutcome } from '../../app/services/persistence/task-world-adoption';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
+import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import type { ReviewService } from '../../app/services/review-service';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '../../app/services/task-result';
+import {
+  associateMissionTokenHistory,
+  type MissionTokenHistoryPort,
+  type MissionTokenHistorySample,
+  type MissionTokenHistoryTask,
+} from '../../app/services/worker-record';
+import { createUsageLedger } from '../../app/services/usage-ledger-node';
 import type {
   PullClaimOutcome,
   PullClaimRequest,
@@ -94,6 +106,10 @@ export interface CoreMcpHostOptions {
   readonly adoptResidualTask?: (taskId: string) => ResidualAdoptionOutcome;
   /** 同进程任务结果读口；stdio 等无 service 的宿主不挂。 */
   readonly taskResults?: TaskResultService;
+  /** 编组 token 历史读口；缺省时由 taskResults + usage 账本组成，无法组成则降级 unknown。 */
+  readonly missionTokenHistory?: MissionTokenHistoryPort['readMissionTokenHistory'];
+  /** usage 账本目录；缺省与 gateway 一样走 resolveRuntimePaths()。 */
+  readonly dataDir?: string;
   readonly drivers?: TaskDriverService;
   readonly defaultDriver?: string;
   /**
@@ -294,6 +310,52 @@ export function readSessionsFromDatabase(): SessionReadPort {
  *     降级分支；状态面未附着这一层的如实报错由 world-sync 协议侧负责（docs/WORLD-SYNC.md §1.3）。
  *   本文件**只注不删**（铁律 7）：上面的「★ 拓扑前提」段保留为历史记录，待退役时连同本标记一起删。
  */
+export function createCoreMissionTokenHistoryReader(input: {
+  readonly store: CoreStore;
+  readonly taskResults: TaskResultService;
+  readonly dataDir: string;
+}): () => Promise<MissionTokenHistorySample[]> {
+  return async () => {
+    const db = getDatabase().getDatabase() as unknown as SqliteDatabaseLike;
+    const tasks = new Map<string, MissionTokenHistoryTask>();
+    for (const view of ['done', 'failed'] as const) {
+      let cursor: string | undefined;
+      while (tasks.size < 200) {
+        const page = await input.taskResults.list({
+          view,
+          limit: Math.min(100, 200 - tasks.size),
+          ...(cursor ? { cursor } : {}),
+        });
+        for (const result of page.tasks) {
+          const persisted = loadTaskById(db, result.taskId);
+          const current = (input.store.getState().tasks ?? []).find((task) => task.id === result.taskId);
+          const record = persisted ?? current;
+          const labels = record?.labels
+            ? [
+                record.labels.kind,
+                ...(record.labels.requires ?? []),
+                ...(record.labels.excludes ?? []),
+              ]
+            : [];
+          tasks.set(result.taskId, {
+            taskId: result.taskId,
+            missionId: record?.missionId,
+            endedAt: result.endedAt ?? record?.endedAt ?? null,
+            labels,
+          });
+        }
+        if (!page.nextCursor || page.tasks.length === 0) break;
+        cursor = page.nextCursor;
+      }
+    }
+    return associateMissionTokenHistory({
+      missions: input.store.getState().missions,
+      tasks: [...tasks.values()],
+      usage: createUsageLedger({ dataDir: input.dataDir }).readAll(),
+    });
+  };
+}
+
 export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
   const store = options.store ?? worldStore;
   const dispatch = options.dispatch ?? emitCommand;
@@ -310,8 +372,15 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
   const dispatchPolicy = options.dispatchPolicy;
   const labelStore = options.labelStore;
   const capabilityStore = options.capabilityStore;
+  const missionTokenHistory = options.missionTokenHistory ?? (taskResults
+    ? createCoreMissionTokenHistoryReader({
+        store,
+        taskResults,
+        dataDir: options.dataDir ?? resolveRuntimePaths().dataDir,
+      })
+    : undefined);
 
-  const host: McpHost = {
+  const host: McpHost & MissionTokenHistoryPort = {
     getWorldState: () => store.getState(),
     dispatchCommand: (command: HudCommand) => {
       dispatch(command);
@@ -323,6 +392,9 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
       return loadTaskByIdempotencyKey(db, key);
     },
     ...(taskResults ? { taskResults } : {}),
+    ...(missionTokenHistory
+      ? { readMissionTokenHistory: missionTokenHistory }
+      : {}),
     ...(options.drivers ? { drivers: options.drivers } : {}),
     ...(options.defaultDriver ? { defaultDriver: options.defaultDriver } : {}),
     // 在档角色回查（mission_1796650494948_11 R2）：没给就不挂这个键 —— 守门据此保持旧口径。

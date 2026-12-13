@@ -55,9 +55,13 @@
 //   @stratix/task-engine 的 mission-machine 里（可选参数，缺省 = 旧行为一字不变），
 //   「哪些依赖是门」只有需求门账本知道 —— 工具层从账本读出门依赖的 id / kind 喂进去。
 import {
+  DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT,
+  DEFAULT_MISSION_TOKEN_BUDGET_TOKENS,
   GATE_DEPENDENCY_NOT_PASSED,
   isTerminalTaskStatus,
   type MissionGateDependencyOptions,
+  type MissionTokenBudget,
+  type MissionTokenEstimate,
   type TaskStatus,
 } from '@stratix/task-engine';
 
@@ -104,6 +108,13 @@ import {
   type MissionView,
   type WorldState,
 } from '../../../core/types';
+import {
+  estimateMissionTokens,
+  missionTokenTier,
+  unknownMissionTokenEstimate,
+  type MissionTokenHistoryPort,
+  type MissionTokenHistorySample,
+} from '../../../app/services/worker-record';
 import {
   countCodePoints,
   optionalBoolean,
@@ -505,6 +516,7 @@ export const missionDecomposeTool: ToolSpec = {
     '需求门：children[i].gate 把子任务登记成需求门（requirement-clarify 需求澄清 / requirement-match 需求对照），由需求守门角色把关；门没过时这条编组任务不会被角色任务 completed 自动推进到待复核（awaiting_review），也不能用 stratix_mission_complete 人工关单。本进程没有需求门账本（stdio 等宿主）时带 gate 的拆解在派发前被拒。',
     '合同与 DAG 在派发命令前用 core 同一份纯函数预校验（不合法回 invalid_arguments，零副作用）；实际落库只经 mission.decompose 命令由 core 原子裁决 —— 子任务**没传 units ⇒ 继承父任务的 units 并落 pending**（与 priority / instance_id 的缺省继承同一口径；父任务自己没有单位时仍是 draft），显式 units: [] ⇒ 待指派草稿（draft），留给确实想先拆后点的调用方；**不擅自 confirm**，用 stratix_mission_confirm 放行、stratix_mission_cancel 撤掉。',
     '拆解后父任务带上拆解审计记录（decomposition），它的收尾要等全部子任务 done（父聚合验收门）；已拆解的父任务不再出现在 stratix_mission_ready 的就绪队列里（活已分给子任务，它只做聚合验收）。回执的 dependency_edges 方向：from = 依赖方子任务（被阻塞的一方），to = 它的前置子任务（要先完成的一方）。',
+    '每个子任务回执带 tokenEstimate（历史同类编组 token 中位数档、样本数与来源 mission_id；无读口或无同类样本为 unknown）。token_budget_threshold 缺省 200000，预估总量超阈值时首次 confirm 停在 confirmed 并返回确认指引，父会话再次显式 confirm 才开工；传 null 关闭确认闸。',
     '错误：mission_not_found（父任务不存在）/ mission_terminal（父任务已收尾）/ illegal_transition（父任务已拆解过，或 core 拒绝了这次拆解）/',
     'mission_capacity_exceeded（子任务归属副本的编组任务数已满，可重试）/ invalid_arguments（children 数量、key / title / brief / depends_on_keys / gate 的形状长度或取值非法，或依赖 DAG 不合法）/ internal_error（命令没人接管，未落地；或有子任务要挂需求门而本进程没有需求门账本）。',
   ].join('\n'),
@@ -605,6 +617,12 @@ export const missionDecomposeTool: ToolSpec = {
         description:
           '子任务计划（2–6 条，按输入顺序落库与返回）。数量下限 2 由运行期校验把关（非法即 invalid_arguments，零副作用）。',
       },
+      token_budget_threshold: {
+        type: ['integer', 'null'],
+        minimum: 1,
+        default: DEFAULT_MISSION_TOKEN_BUDGET_TOKENS,
+        description: '编组预估总 token 的确认阈值，缺省 200000；null = 不启用确认闸。',
+      },
     },
     required: ['mission_id', 'children'],
     additionalProperties: false,
@@ -618,12 +636,16 @@ export const missionDecomposeTool: ToolSpec = {
     'internal_error',
   ],
   readOnly: false,
-  handler: (args, host) => {
+  handler: async (args, host) => {
     // 顶层 / 嵌套未知字段拒绝（task_201_03 引入局部词表、task_201_06 收敛）：统一 schema 门
     //    （mcp/validation.ts，registry.ts 注册时包装）按本工具 inputSchema 递归执行
     //    additionalProperties: false —— 顶层、children 条目、children[i].brief 三层的未知字段
     //    都在 handler 之前拒收（invalid_arguments、零副作用），这里不再保留第二份词表。
     const missionId = requireString(args, 'mission_id');
+    const tokenBudgetThreshold = args.token_budget_threshold === null
+      ? null
+      : optionalInteger(args, 'token_budget_threshold', { min: 1 })
+        ?? DEFAULT_MISSION_TOKEN_BUDGET_TOKENS;
     // ① 入参形状：key / title / brief / 依赖列表的形状与长度在这里判，非法即
     //    invalid_arguments —— 此时一条命令都没发（零副作用），名册里不会多出任何东西。
     const children = readDecomposeChildren(args);
@@ -671,6 +693,41 @@ export const missionDecomposeTool: ToolSpec = {
       );
     }
 
+    const historyPort = host as McpHost & MissionTokenHistoryPort;
+    let history: readonly MissionTokenHistorySample[] = [];
+    let historyUnavailableReason: string | null = null;
+    if (!historyPort.readMissionTokenHistory) {
+      historyUnavailableReason = 'token-history-reader-unavailable';
+    } else {
+      try {
+        history = await historyPort.readMissionTokenHistory();
+      } catch {
+        historyUnavailableReason = 'token-history-read-failed';
+      }
+    }
+    const estimateByKey = new Map<string, MissionTokenEstimate>(
+      children.map((child) => [
+        child.spec.key,
+        historyUnavailableReason
+          ? unknownMissionTokenEstimate(child.spec.title, historyUnavailableReason)
+          : estimateMissionTokens(child.spec.title, history),
+      ])
+    );
+    const estimatedTotalTokens = children.reduce(
+      (sum, child) => sum + (estimateByKey.get(child.spec.key)?.medianTokens ?? 0),
+      0
+    );
+    const unknownEstimates = children.filter(
+      (child) => estimateByKey.get(child.spec.key)?.tier === 'unknown'
+    ).length;
+    const tokenBudget: MissionTokenBudget | undefined = tokenBudgetThreshold === null
+      ? undefined
+      : {
+          estimatedTotalTokens,
+          thresholdTokens: tokenBudgetThreshold,
+          unknownEstimates,
+        };
+
     // ③½ 需求门可用性（mission_1796617749310_16 R2）：有子任务要挂门而本进程没有需求门账本 ⇒ 派发前拒绝。
     //    why 必须在派发之前：拆解由 core 原子落库、登记门是另一步 —— 等拆完才发现没地方登记，
     //    留下的就是一棵挂不上门的树（门没登记 = 这条子任务完成后会照常推进到待复核，守门形同虚设）。
@@ -699,7 +756,11 @@ export const missionDecomposeTool: ToolSpec = {
     host.dispatchCommand({
       type: 'mission.decompose',
       missionId,
-      specs: children.map((child) => child.spec),
+      specs: children.map((child) => ({
+        ...child.spec,
+        tokenEstimate: estimateByKey.get(child.spec.key),
+        ...(tokenBudget ? { tokenBudget } : {}),
+      })),
     });
 
     const afterState = host.getWorldState();
@@ -782,6 +843,10 @@ export const missionDecomposeTool: ToolSpec = {
       depends_on: [...(child.dependsOn ?? [])],
       unit_ids: [...child.unitIds],
       instance_id: child.instanceId ?? null,
+      tokenEstimate: child.tokenEstimate ?? unknownMissionTokenEstimate(
+        child.title,
+        'token-estimate-not-materialized'
+      ),
       // 带门的条目多一个 gate 字段（没挂门的条目不出现这个键）。
       ...requirementGateField(gateByKey.get(childRecord.key)),
     }));
@@ -811,6 +876,12 @@ export const missionDecomposeTool: ToolSpec = {
         },
         dependency_edges: dependencyEdges,
         dropped_units: droppedUnits,
+        token_budget: {
+          tier: unknownEstimates > 0 ? 'unknown' : missionTokenTier(estimatedTotalTokens),
+          estimated_total_tokens: estimatedTotalTokens,
+          threshold_tokens: tokenBudgetThreshold,
+          unknown_estimates: unknownEstimates,
+        },
         // 需求门（R2）：本次登记成需求门的子任务（没有门时为空数组）。
         gates,
         poll: {
@@ -833,7 +904,7 @@ export const missionStatusTool: ToolSpec = {
     '何时用：查一条编组任务的进展与它下面的角色任务；回话前确认"这件事推进到哪了"。',
     '何时不用：查单个角色的任务 —— 用 stratix_task_status；查全场忙闲 —— 用 stratix_world_snapshot。',
     '边界：只读。列模式默认返回最近 20 条（limit 可调，上限 100），按创建时间倒序；被截断时 truncated=true。',
-    '相位词表：draft / pending / confirmed / running / awaiting_review（待复核）/ done / cancelled —— running 是活儿在干，awaiting_review 是活儿干完、等着父会话复核（任务完成回报只到这一相位），done 只认复核后的显式关闭（stratix_mission_complete）。',
+    '相位词表：draft / pending / confirmed（含 token 超阈值的显式等待确认）/ running / awaiting_review（待复核；manual_review_required=true 时为自动重派超限人工评审）/ done / cancelled。',
     '单条与列表都返回 priority（P0 最高，旧数据缺省 P2）与 depends_on（前置编组任务 id，完整保序；无依赖时为空数组）。',
     '单条模式附带该任务下的角色任务摘要（任务 id、承接角色、状态），并读回 brief（结构化正文）与 checkpoints（append-only 记账行，全量，上限 64 条）——',
     '写进去的契约、依赖与记账都读得回来，不必只靠 create 回执里那句"记了哪几段"猜正文。',
@@ -913,6 +984,14 @@ export const missionStatusTool: ToolSpec = {
             unit_count: mission.unitIds.length,
             created_at: mission.createdAt,
             depends_on: [...(mission.dependsOn ?? [])],
+            ...(mission.tokenEstimate ? { tokenEstimate: mission.tokenEstimate } : {}),
+            ...(mission.tokenBudget ? { token_budget: mission.tokenBudget } : {}),
+            automatic_reassign_count: mission.automaticReassignCount ?? 0,
+            automatic_reassign_limit: mission.automaticReassignLimit
+              ?? DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT,
+            manual_review_required: mission.phase === 'awaiting_review'
+              && mission.manualReviewReason === 'automatic-reassign-limit',
+            manual_review_reason: mission.manualReviewReason ?? null,
             units: mission.unitIds.map((unitId) => ({
               id: unitId,
               name: unitName(state, unitId),
@@ -1149,7 +1228,8 @@ export const missionConfirmTool: ToolSpec = {
     '本条**不放行**，确认被拒（回 illegal_transition，message 点名门那条的 id / 门种类 / 当前相位，',
     'details.gates 给结构化事实，hint 给出路：重派问初任务或新建门任务）。原样重试没用（retryable=false）。',
     '确认不派活：确认只是让编组任务开工，具体做什么仍要派带 mission_id 的角色任务。',
-    '错误：mission_not_found（任务不存在）/ illegal_transition（相位不对：draft 无编组可确认 / 已确认过）/',
+    'token 确认闸：拆单预估总量超阈值时首次调用不停在 pending，而停在 confirmed，错误 details.code=token_budget_confirmation_required 并带预估总量、阈值与确认入口；父会话再次调用本工具才放行。未超阈值或拆单传 token_budget_threshold=null 时行为不变。',
+    '错误：mission_not_found（任务不存在）/ illegal_transition（相位不对：draft 无编组可确认 / 已确认过 / token 超阈值待显式确认）/',
     'mission_terminal（任务已收尾）/ invalid_arguments（mission_id 为空）。',
   ].join('\n'),
   inputSchema: {
@@ -1221,7 +1301,10 @@ export const missionConfirmTool: ToolSpec = {
 
     // 确认生效 = 相位**从 pending 走到了 running**（比对前后两份状态，不靠猜）：
     // 若确认前后都是 running（任务本来就在跑），core 拒绝了这次 decide —— 那不是成功。
-    if (before.phase === 'pending' && after.phase === 'running') {
+    if (
+      (before.phase === 'pending' || before.phase === 'confirmed')
+      && after.phase === 'running'
+    ) {
       return toToolResult({
         ok: true,
         data: {
@@ -1244,6 +1327,30 @@ export const missionConfirmTool: ToolSpec = {
           },
         },
       });
+    }
+
+    if (after.phase === 'confirmed' && after.tokenBudget) {
+      const budget = after.tokenBudget;
+      throw new McpToolError(
+        'illegal_transition',
+        `编组任务「${after.title}」预估总 token ${budget?.estimatedTotalTokens ?? 0} 超过确认阈值 ${budget?.thresholdTokens ?? 0}，需要父会话显式确认`,
+        {
+          retryable: false,
+          hint: '父会话确认接受该 token 档后，用同一 mission_id 再调一次 stratix_mission_confirm 放行',
+          details: {
+            code: 'token_budget_confirmation_required',
+            mission_id: after.id,
+            phase: after.phase,
+            estimated_total_tokens: budget?.estimatedTotalTokens ?? 0,
+            threshold_tokens: budget?.thresholdTokens ?? 0,
+            unknown_estimates: budget?.unknownEstimates ?? 0,
+            confirm: {
+              tool: 'stratix_mission_confirm',
+              args: { mission_id: after.id },
+            },
+          },
+        }
+      );
     }
 
     // 没到 running：两种可能 —— ① 前置依赖未满足，core 守门拒绝（任务还在 pending，**不是失败**）；
