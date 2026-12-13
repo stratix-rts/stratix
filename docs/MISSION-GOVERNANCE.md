@@ -96,6 +96,7 @@
 4. **锁与孤儿锁接管**：锁带 session_id、孤儿检测、父子任务锁继承（`locks_manager.py:41-82`）。→ 多 agent 占用与接管；一律源码级移植进 @stratix/task-engine，不做运行时调用。
 5. **质量门不止测试**：文档、复杂度、命名、结构、测试五类检查并落盘报告（`quality_checker.py:166-356`）。→ 交付条件可扩展，不只"jest 绿"。
 6. **启动即对账**：`recover_task_list` 扫描需恢复任务并标 `needs_recovery`（`task_manager.py:1312-1529`）。→ 我们已有孤儿对账，应对齐其"需要恢复"的显式状态与呈现。
+   - **对账分流（mission_1797149277367_32，合并 45df48a9）**：开机只认 running/queued 两类孤儿——running 行证据齐全（session + 工作区 + restartResume 标记且在 24h 续接窗内）转 queued 交给既有泵续接，任一缺失落 failed，失败分类码 `reconciled_after_restart`（人话前缀「重启对账判死」+对账时刻+逐条死因，`src/app/services/persistence/instance-loader-node.ts` reconcileOrphanedTasks / restartResumeEvidenceGaps）；queued 行按角色没了 / 副本没了 / restartResume 超窗或不一致三分流，后者也归 `reconciled_after_restart` 并写证据缺口 meta。失败分类码表在 `packages/task-engine/src/result.ts` taskFailureCode。
 7. **依赖完成态归一**：`completed/success/finalized/done` 统一视为完成（`task_manager.py:928-945`）。→ 跨来源状态映射集中在引擎内，不散落各调用方。
 8. **自检体系**：`doctor.py`、`system_check.py`、`regression_test.py`。→ 引擎自带走查与回归入口，便于自动驾驶自检。
 
