@@ -7,13 +7,17 @@
  *   @since task_1797175679268_3 追加第七路：未并回交付（unmerged_delivery）—— 已完成但血统上
  *   还没并回基线的任务交付等人裁决是否并回；判定本身在 delivery-lineage.ts（可注入探针），
  *   本模块只把判成 unmerged 的条目画进收件箱。
- * 输入：NeedsYouInput —— 调用方给的结构化最小形状（六个只读列表 + 可选时钟 now）。
+ *   @since task_1797204510300_27 追加第八路：派单失配（unmatched）—— 排队超过时限仍无人可领的任务，
+ *   等人裁决怎么让它能被领（补画像 / 调池 / 改标签 / 拆任务）；清单由调度泵每拍写进进程内收件箱
+ *   （core/needs-you/unmatched-inbox.ts），本模块从那份清单读出、画成条目。
+ * 输入：NeedsYouInput —— 调用方给的结构化最小形状（七个只读列表 + 可选时钟 now）。
  * 输出：NeedsYouSummary —— items（按等待时长降序、最多 20 条）、counts（全量）、oldestWaitingMs（全量）、generatedAt。
  * 禁止事项：
  *   1. 改任何状态机、新增状态词 —— 这里只读投影：不写 store、不发命令、不产生任何副作用；
  *   2. 编造时间 —— 见下方「时间口径」；
- *   3. import app / gateway / hud / world / store、读文件 —— 零 IO、零全局状态；本模块唯一允许的「现在」
- *      是入参 now（缺省 Date.now()）；
+ *   3. import app / gateway / hud / world / store、读文件 —— 零 IO；本模块唯一允许的「现在」
+ *      是入参 now（缺省 Date.now()）；唯一的进程内共享是「派单失配」那份清单（写入方在泵侧，
+ *      见下方「入队路径」—— 其余各路仍是纯函数、零全局状态）；
  *   4. 把告警类（命令被拒、driver_not_active、熔断 open、blockedBy 本身）当成待办 ——
  *      blockedBy 只是 pending 编组 detail 里的一句说明，那条编组本人确实在等人；
  *   5. 新开工具 —— action.tool 只指向已有的工具名；task.approve / task.reject 在 MCP 侧还没有，
@@ -30,13 +34,27 @@
  *     - 自循环 EvalOptimizeLoopState：有 createdAt / updatedAt / endedAt；needs_driver 时
  *       driverAction.requestedAt 是「发出副驾确认请求」的时刻。都不保证等于「开始等人」的时刻。
  *     - Atlas 段 AtlasCopilotResultSegment：自身没有时间戳。
+ *     - 派单失配（unmatched）：泵给的是**任务的 createdAt**（入队时刻，实体上已有的时间戳）——
+ *       就是「这条任务进了队列多久」那个事实；给不了就不传（⇒ ageUnknown）。
  *
  * 分工：本模块（S1）只做纯函数；把真实实体映射成 NeedsYouInput、按实例过滤，是 S2 的事。
  * 内容拼装与副驾事件包（event-packet.ts，SAC D11）同层共用：task_question 一路的文案从
- * buildEventPacket 来，两处不再各写一份（文件内 questionDrafts 注）。
+ * buildEventPacket 来，两处不再各写一份（文件内 questionDrafts 注）；unmatched 一路同款（文件内
+ * unmatchedDrafts 注）。
+ *
+ * 入队路径（@since task_1797204510300_27）：本模块**保持纯读投影** —— 它不写 store、不发命令、
+ * 不改任何状态机；「派单失配」这一路的**写入方在泵侧**：调度泵
+ * （src/app/services/dispatch-pump-service.ts）每拍跑完 decide，把这一拍的 unmatched 清单整份写进
+ * 进程内收件箱（unmatched-inbox.ts），本模块从那份清单读出画成条目。
+ *   why 是「读进程内那份」而不是「装配层显式传」：装配层（gateway 的 needs_you 拼装，
+ *   src/stratix-gateway/mcp/tools/governance.ts）不在本单写范围；泵与 gateway 同进程
+ *   （组合根 src/stratix-gateway/service/stratix-service.ts 两者都在本进程），所以缺省读得到。
+ *   显式传 `unmatched`（含显式传 null）则完全以来入参为准 —— 单测与别的宿主都走显式口，
+ *   将来装配层接上以后，把缺省读去掉即可（本模块的其余行为不变）。
  */
 
 import { buildEventPacket } from './event-packet';
+import { processUnmatchedInbox, type UnmatchedInboxEntry } from './unmatched-inbox';
 
 /* ------------------------------------------------------------------ *
  * 出参形状
@@ -53,6 +71,24 @@ export type NeedsYouKind =
   | 'task_question'
   | 'unmerged_delivery';
 
+/**
+ * 收件箱条目实际能出的类别（八类 = 七类事项 + 派单失配 unmatched；@since task_1797204510300_27）。
+ *
+ * why 派单失配不并进 {@link NeedsYouKind}：HUD 的人读词表按 `Record<NeedsYouKind, string>` 穷举
+ * （src/hud/panels/needs-you-catalog.ts:62），类别键一动就打到那个文件 —— 它不在本单写范围。
+ * HUD 查词表是「查不到就原样带出」（labelOf），所以新类别在 HUD 上暂时显示 'unmatched' 原文；
+ * 中文标签的补齐是别的单的事（与 task.approve 同款：板上已立的缺口，不在本单补）。
+ */
+export type NeedsYouItemKind = NeedsYouKind | 'unmatched';
+
+/**
+ * 各类计数（@since task_1797204510300_27 起是「七类恒在 + 派单失配可有可无」）：
+ *   七类事项的键**恒在**（缺省 0，不缺键）；`unmatched` 这一键**只在有派单失配条目时出现**
+ *   （没有就不出键，不是 undefined）—— 这样既有七类的键集不变（下游按七类穷举的地方不受影响），
+ *   又不会漏计派单失配的条数。
+ */
+export type NeedsYouCounts = Readonly<Record<NeedsYouKind, number>> & { readonly unmatched?: number };
+
 /** 阻塞类型只有三种：等批准（approval）/ 等回答（question）/ 等裁决（decision）。 */
 export type NeedsYouBlockedKind = 'approval' | 'question' | 'decision';
 
@@ -66,7 +102,7 @@ export interface NeedsYouAction {
 export interface NeedsYouItem {
   /** `<kind>:<实体 id>`。 */
   readonly id: string;
-  readonly kind: NeedsYouKind;
+  readonly kind: NeedsYouItemKind;
   readonly blockedKind: NeedsYouBlockedKind;
   readonly title: string;
   readonly characterId?: string;
@@ -97,8 +133,9 @@ export interface NeedsYouSummary {
    * 把等得短的批准 / 提问挤出 items —— 收件箱最该让人看见的东西反而看不见。
    */
   readonly items: readonly NeedsYouItem[];
-  /** 按 kind 计数，统计的是**全量**（去重后、取舍前），不是 items 窗口里的那几条。七个键恒在。 */
-  readonly counts: Readonly<Record<NeedsYouKind, number>>;
+  /** 按 kind 计数，统计的是**全量**（去重后、取舍前），不是 items 窗口里的那几条。七类恒在；
+   *  `unmatched`（派单失配）只在有这类条目时出现（见 {@link NeedsYouCounts}）。 */
+  readonly counts: NeedsYouCounts;
   /** 全量里最大的 waitingMs；没有一条知道等了多久 = null。 */
   readonly oldestWaitingMs: number | null;
   /** 生成这份快照的「现在」（= 入参 now，缺省 Date.now()）。 */
@@ -203,6 +240,15 @@ export interface NeedsYouUnmergedDeliveryInput {
   readonly detail?: string | null;
 }
 
+/**
+ * 派单失配（unmatched）的入参（@since task_1797204510300_27）—— 与进程内收件箱里的一条同形状
+ * （unmatched-inbox.ts 的 UnmatchedInboxEntry）。调用方只传**当前**的失配清单：
+ *   - 缺省（不传 `unmatched`）⇒ 本模块读进程内那份清单（泵每拍写入，见 unmatched-inbox.ts）；
+ *   - 显式传 `null` ⇒ 明确没有（不读进程内那份）；显式传数组 ⇒ 完全以入参为准。
+ * 一条 = 一个任务 + 失配原因（UnmatchedReason 粗词）+ 挡住它的门 + 人话说明 + 排队起始时刻。
+ */
+export type NeedsYouUnmatchedInput = UnmatchedInboxEntry;
+
 /** buildNeedsYouSummary 的入参。全部可选：缺省 / 空数组 / null 都按「没有」处理。 */
 export interface NeedsYouInput {
   readonly tasks?: readonly NeedsYouTaskInput[] | null;
@@ -212,6 +258,11 @@ export interface NeedsYouInput {
   readonly atlasSegments?: readonly NeedsYouAtlasSegmentInput[] | null;
   /** 未并回交付（@since task_1797175679268_3）：调用方判完只喂 unmerged 的。 */
   readonly unmergedDeliveries?: readonly NeedsYouUnmergedDeliveryInput[] | null;
+  /**
+   * 派单失配（@since task_1797204510300_27）：缺省 = 读进程内那份清单（泵写的）；
+   * 显式传 null = 明确没有；显式传数组 = 完全以入参为准。
+   */
+  readonly unmatched?: readonly NeedsYouUnmatchedInput[] | null;
   /** 可选时钟（毫秒时间戳）；缺省 Date.now()。 */
   readonly now?: number | null;
 }
@@ -245,6 +296,15 @@ export const NEEDS_YOU_WINDOW_BY_KIND: Readonly<Record<NeedsYouKind, number>> = 
   unmerged_delivery: NEEDS_YOU_MAX_ITEMS,
 });
 
+/**
+ * 派单失配（unmatched）在窗口里最多取几条（@since task_1797204510300_27）—— 8 条，与待确认编组同口径。
+ *
+ * why 不并进 {@link NEEDS_YOU_WINDOW_BY_KIND}：那张表的**键集**是既有契约（七类，用例钉死：
+ * src/core/__tests__/needs-you-summary.test.ts:319 / :882），多一个键就打红既有门禁；
+ * 新类别的名字不进那张表，窗口上限走这一个数（取值口径与表里的同类一致）。
+ */
+export const NEEDS_YOU_UNMATCHED_WINDOW = 8;
+
 /** detail 里最多内联几条明细原文（问题 / 差距）；条数照实给，超出只列前几条。 */
 const MAX_DETAIL_EXAMPLES = 3;
 
@@ -273,7 +333,7 @@ const GATE_LABELS: Readonly<Record<string, string>> = {
 /** 一条待办在去重之前的草稿（since 合并完再算 waitingMs）。 */
 interface NeedsYouDraft {
   readonly id: string;
-  readonly kind: NeedsYouKind;
+  readonly kind: NeedsYouItemKind;
   readonly blockedKind: NeedsYouBlockedKind;
   readonly title: string;
   readonly characterId?: string;
@@ -552,6 +612,49 @@ function unmergedDeliveryDrafts(
   return out;
 }
 
+/**
+ * 派单失配一路（@since task_1797204510300_27）：排队超过时限仍无人可领的任务 ——
+ * 活儿本身不缺人，缺的是「能领它的那个 worker」（画像没登记 / 档位不够 / 池满了 / 互斥冲突……），
+ * 等人裁决怎么让它能被领（补画像 / 调池 / 改标签 / 拆任务）。
+ *
+ * 内容拼装走副驾事件包（与 task_question 同款）：title 与原因句从 buildEventPacket 的 unmatched 路来，
+ * 与泵每拍追加进 copilot-events.jsonl 的那一份**同一个拼装器** —— 两处不各写一份文案。
+ * 泵给的 detail（卡在哪一条规则）跟在原因句后面：原因句说「什么情况」，detail 说「哪一条不满足」。
+ *
+ * since = 任务入队的时刻（泵给的 createdAt —— 实体上已有的时间戳，不编造）；给不了就不给（⇒ ageUnknown）。
+ * blockedKind = decision（等人裁决）；action 指向既有工具 stratix_task_status（看这条任务）。
+ */
+function unmatchedDrafts(
+  entries: readonly NeedsYouUnmatchedInput[] | null | undefined,
+  now: number,
+): NeedsYouDraft[] {
+  const out: NeedsYouDraft[] = [];
+  for (const entry of asList(entries)) {
+    const id = textOf(entry.id);
+    // 没有可用任务 id 就不入列：id 与 action 参数都无从指向。
+    if (id === undefined) continue;
+    const reason = textOf(entry.reason) ?? 'unknown';
+    const packet = buildEventPacket(
+      { kind: 'unmatched', taskId: id, title: entry.title, unmatchedReason: reason },
+      now,
+    );
+    const detail = textOf(entry.detail);
+    const missionId = textOf(entry.missionId);
+    out.push({
+      id: `unmatched:${id}`,
+      kind: 'unmatched',
+      blockedKind: 'decision',
+      title: packet.title,
+      ...(missionId === undefined ? {} : { missionId }),
+      taskId: id,
+      since: finiteOrNull(entry.since),
+      action: { tool: 'stratix_task_status', args: { task_id: id } },
+      detail: detail === undefined ? packet.reason : `${packet.reason}：${detail}`,
+    });
+  }
+  return out;
+}
+
 /* ------------------------------------------------------------------ *
  * 合并、排序、出快照
  * ------------------------------------------------------------------ */
@@ -575,7 +678,7 @@ function compareItems(a: NeedsYouItem, b: NeedsYouItem): number {
  * 只管 items 的取舍；counts 与 oldestWaitingMs 由调用方按取舍前的全量算。
  */
 function pickWindow(sorted: readonly NeedsYouItem[]): NeedsYouItem[] {
-  const taken: Record<NeedsYouKind, number> = {
+  const taken: Record<NeedsYouItemKind, number> = {
     task_approval: 0,
     mission_confirm: 0,
     requirement_gate: 0,
@@ -583,11 +686,14 @@ function pickWindow(sorted: readonly NeedsYouItem[]): NeedsYouItem[] {
     atlas_block: 0,
     task_question: 0,
     unmerged_delivery: 0,
+    unmatched: 0,
   };
   const window: NeedsYouItem[] = [];
   for (const item of sorted) {
     if (window.length >= NEEDS_YOU_MAX_ITEMS) break;
-    if (taken[item.kind] >= NEEDS_YOU_WINDOW_BY_KIND[item.kind]) continue;
+    // 派单失配的类上限不在七类那张表里（键集是既有契约），走单独一个数。
+    const limit = item.kind === 'unmatched' ? NEEDS_YOU_UNMATCHED_WINDOW : NEEDS_YOU_WINDOW_BY_KIND[item.kind];
+    if (taken[item.kind] >= limit) continue;
     taken[item.kind] += 1;
     window.push(item);
   }
@@ -621,7 +727,8 @@ function toItem(draft: NeedsYouDraft, now: number): NeedsYouItem {
  *   - `id = <kind>:<实体 id>`；重复 id 只留一条（since 取更早的，detail 与其余字段取先到的）；
  *   - items 按 waitingMs 降序、ageUnknown 排最后（两组内部按 id 字典序），再按类别保底取舍到最多 20 条
  *     （每类上限见 NEEDS_YOU_WINDOW_BY_KIND；不回填 —— 某类只有它自己时，列最久的 8 条 + counts 已够）；
- *   - counts 与 oldestWaitingMs 按全量（去重后、取舍前）算；
+ *   - counts 与 oldestWaitingMs 按全量（去重后、取舍前）算；`counts.unmatched`（派单失配）只在有这类条目时出现；
+ *   - 派单失配一路：缺省读进程内那份清单（泵写的，见 unmatched-inbox.ts）；显式传 `unmatched` 则以来入参为准；
  *   - 入参缺省 / 空数组 / null 都按「没有」处理，不抛。
  *
  * 时间不编造：since 只能是调用方传进来的、实体上已有的时间戳，传不了就 ageUnknown=true（见文件头）。
@@ -646,6 +753,10 @@ export function buildNeedsYouSummary(input?: NeedsYouInput | null): NeedsYouSumm
   for (const draft of evalLoopDrafts(source.evalLoops)) add(draft);
   for (const draft of atlasSegmentDrafts(source.atlasSegments)) add(draft);
   for (const draft of unmergedDeliveryDrafts(source.unmergedDeliveries)) add(draft);
+  // 派单失配（@since task_1797204510300_27）：缺省读进程内那份清单（泵每拍写入）；
+  // 显式传 null = 明确没有；显式传数组 = 完全以来入参为准。
+  const unmatchedEntries = source.unmatched === undefined ? processUnmatchedInbox().list() : asList(source.unmatched);
+  for (const draft of unmatchedDrafts(unmatchedEntries, now)) add(draft);
 
   const items: NeedsYouItem[] = [...draftsById.values()].map((draft) => toItem(draft, now)).sort(compareItems);
 
@@ -658,9 +769,12 @@ export function buildNeedsYouSummary(input?: NeedsYouInput | null): NeedsYouSumm
     task_question: 0,
     unmerged_delivery: 0,
   };
+  // 派单失配的条数单独数（七类的键集不变；有这类条目时才给 counts 补上 'unmatched' 键）。
+  let unmatchedCount = 0;
   let oldestWaitingMs: number | null = null;
   for (const item of items) {
-    counts[item.kind] += 1;
+    if (item.kind === 'unmatched') unmatchedCount += 1;
+    else counts[item.kind] += 1;
     if (item.waitingMs !== null && (oldestWaitingMs === null || item.waitingMs > oldestWaitingMs)) {
       oldestWaitingMs = item.waitingMs;
     }
@@ -668,7 +782,7 @@ export function buildNeedsYouSummary(input?: NeedsYouInput | null): NeedsYouSumm
 
   return {
     items: pickWindow(items),
-    counts,
+    counts: unmatchedCount > 0 ? { ...counts, unmatched: unmatchedCount } : counts,
     oldestWaitingMs,
     generatedAt: now,
   };

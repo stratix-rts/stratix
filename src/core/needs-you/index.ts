@@ -24,3 +24,9 @@ export * from './delivery-lineage';
  * 与收件箱同层、同样纯函数零 IO；上层只认本出口。
  */
 export * from './event-packet';
+
+/**
+ * 派单失配（unmatched）清单的进程内收件箱（@since task_1797204510300_27）：
+ * 写入方在泵侧（调度泵每拍整份写入），读方是上面的「需要你」投影；上限有界、零落盘。
+ */
+export * from './unmatched-inbox';
