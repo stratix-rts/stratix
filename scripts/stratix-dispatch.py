@@ -3,7 +3,7 @@
 
 用法：
   stratix-dispatch.py status
-  stratix-dispatch.py assign --instance wsp_xxx --character kimi --prompt-file spec.md \
+  stratix-dispatch.py assign --instance wsp_xxx --character character_<id> --prompt-file spec.md \
       [--base-ref origin/master] [--branch BRANCH] [--no-retain] [--title TITLE] \
       [--mission-id ID] \
       --allowed-path PATH [--allowed-path PATH ...] \
@@ -11,6 +11,16 @@
       [--timeout-ms MS] [--wait] [--idle-timeout-ms MS] [--max-output-events N]
   stratix-dispatch.py result --task-id task_xxx
   stratix-dispatch.py result --task-id task_xxx --wait [--wait-timeout SEC]
+
+角色参数（仅 assign 生效）：
+  --character      须传 stratix_registry characters 里的角色 **id**（形如 character_<id>）；
+                   角色名不接受 —— 直接传名字会被 MCP 以 unknown_character 拒绝
+                   （2026-12-13 事故：按旧用法示例传 kimi 被拒，浪费派单轮次）。
+                   给了名字脚本会先调 stratix_registry（只读）做确定性解析：
+                   名字唯一命中 ⇒ 自动换成 id 再派单；不存在或同名多个 ⇒ 拒绝派单
+                   （exit 非 0，列出候选 id），不做静默猜测 —— 解析失败发生在
+                   driver_claim 之前，不占 driver、不建单不派活。
+                   character_ 前缀的值一律视为 id 直传，原样透传，不做二次查询。
 
 预算参数（仅 assign 生效；缺省不发送，保持公开默认）：
   --idle-timeout-ms   连续无输出判死阈值（毫秒），透传 MCP 的 idle_timeout_ms。
@@ -354,6 +364,82 @@ def discover(candidate_urls: list[str] | None = None) -> str:
     raise SystemExit("未发现运行中的 Stratix MCP（7724/7524/7624/7525/7625）")
 
 
+# --character 的角色 id 前缀：character_ 开头的值视为 id 直传（不做名字解析、不查 registry）。
+# 与 MCP 侧 character id 生成器（character_<时间戳>_<序号>）同一前缀形状。
+CHARACTER_ID_PREFIX = "character_"
+
+
+class CharacterResolutionError(Exception):
+    """--character 传了角色名且解析失败（不存在 / 重名）——拒绝派单，列出候选。"""
+
+    def __init__(self, message: str, candidates: list[tuple[str, str]]):
+        super().__init__(message)
+        # [(角色 id, 角色名)]：重名时给调用方点名全部同名候选，便于换 id 直传。
+        self.candidates = candidates
+
+
+def character_id_of(value: str) -> str | None:
+    """值是角色 id 形态（character_ 前缀）就原样返回（直传口径），否则 None。"""
+    text = str(value).strip()
+    if text.startswith(CHARACTER_ID_PREFIX) and len(text) > len(CHARACTER_ID_PREFIX):
+        return text
+    return None
+
+
+def fetch_registry_characters(base: str) -> list[dict]:
+    """读 stratix_registry 的 characters 名册（只读）。
+
+    registry 失败时不做静默猜测 —— 把错误如实抛给调用方（拒绝派单）。
+    """
+    try:
+        registry = call(base, "stratix_registry", {})
+    except (RuntimeError, OSError, ValueError) as error:
+        # registry 读不出（工具报错 / HTTP 故障 / JSON 异常）⇒ 不猜，如实拒绝派单。
+        raise CharacterResolutionError(
+            f"stratix_registry 调用失败，无法解析角色名：{error}", []) from error
+    characters = registry.get("characters") if isinstance(registry, dict) else None
+    if not isinstance(characters, list):
+        raise CharacterResolutionError(
+            f"stratix_registry 返回里没有 characters 名册，无法解析角色名"
+            f"（原始返回：{registry!r}）", [])
+    return characters
+
+
+def resolve_character(base: str, value: str) -> str:
+    """把 --character 的值解析成可派单的角色 id（确定性，不猜）。
+
+    两段口径（帮助文本与实际行为一致）：
+      1. **id 直传优先**：character_ 前缀的值视为 id，逐字透传，不做二次查询 ——
+         `--character character_xxx` 的既有行为零改动；
+      2. 其余值按**角色名**在 stratix_registry characters 里精确匹配（strip 后全等）：
+         唯一命中 ⇒ 返回该角色的 id；没有命中或同名多个 ⇒ 抛 CharacterResolutionError
+         （调用方拒绝派单、exit 非 0、列出同名候选），不静默猜测。
+    """
+    direct = character_id_of(value)
+    if direct is not None:
+        return direct
+    wanted = str(value).strip()
+    characters = fetch_registry_characters(base)
+    matches = [
+        (str(character.get("id", "")), str(character.get("name", "")))
+        for character in characters
+        if isinstance(character, dict) and str(character.get("name", "")).strip() == wanted
+    ]
+    if len(matches) == 1:
+        return matches[0][0]
+    if not matches:
+        roster = ", ".join(
+            f"{character.get('id')}（{character.get('name')}）"
+            for character in characters if isinstance(character, dict))
+        raise CharacterResolutionError(
+            f"角色名「{wanted}」不在 stratix_registry 名册里（角色名不接受，"
+            f"须用 id 直传）；当前名册：{roster or '（空）'}", [])
+    candidates = ", ".join(f"{cid}（{name}）" for cid, name in matches)
+    raise CharacterResolutionError(
+        f"角色名「{wanted}」在 stratix_registry 名册里有 {len(matches)} 个同名角色，"
+        f"请改用 id 直传。候选：{candidates}", matches)
+
+
 def task_id_of(value) -> str | None:
     if not isinstance(value, dict):
         return None
@@ -501,7 +587,11 @@ def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("cmd", choices=["status", "assign", "result"])
     ap.add_argument("--instance", help="项目实例 id，仅用于 driver_claim")
-    ap.add_argument("--character")
+    ap.add_argument("--character",
+                    help="角色 id（stratix_registry characters 里的 id，形如 character_<id>）；"
+                         "角色名不接受，给了名字会先调 stratix_registry 确定性解析："
+                         "唯一命中自动换 id，不存在/重名拒绝派单（exit 非 0，列出候选）；"
+                         "character_ 前缀视为 id 直传，原样透传")
     ap.add_argument("--prompt-file")
     ap.add_argument("--idempotency-key")
     ap.add_argument("--base-ref", default="origin/master")
@@ -613,6 +703,18 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "result":
         return run_result(base, a.task_id, a.wait, a.wait_timeout)
 
+    # --character 解析：名字 → id 的确定性换算发生在 driver_claim **之前** ——
+    # 解析失败（不存在 / 重名）保持零副作用拒绝形态：不 discover 之后的所有写侧
+    # 调用（不 driver_claim、不建单不派活），exit 非 0 如实报错。
+    # id 直传（character_ 前缀）在这里零查询、逐字透传 —— 既有行为不变。
+    try:
+        character = resolve_character(base, a.character)
+    except CharacterResolutionError as error:
+        print(f"--character 解析失败，未派单: {error}", file=sys.stderr)
+        return 1
+    if character != a.character:
+        print(f"# --character「{a.character}」解析为 id: {character}", file=sys.stderr)
+
     try:
         call(base, "stratix_driver_claim", {"instance": a.instance, "driver": a.driver})
     except Exception as error:
@@ -629,7 +731,7 @@ def main(argv: list[str] | None = None) -> int:
     # （显式/派生两份清单在上面自洽预检那一步已算好，这里直接复用。）
     allowed_paths = explicit_allowed_paths + derived_allowed_paths
     args = {
-        "character": a.character,
+        "character": character,
         "prompt": prompt,
         "workspace": workspace,
         "allowedPaths": allowed_paths,

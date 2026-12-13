@@ -86,7 +86,7 @@ def run_assign(allowed, forbidden=(), server=None):
     stdout, stderr = io.StringIO(), io.StringIO()
     spec_file = prompt_file()
     argv = [
-        "assign", "--instance", "wsp_1", "--character", "kimi",
+        "assign", "--instance", "wsp_1", "--character", "character_kimi",
         "--prompt-file", spec_file, "--driver", "external:test",
         "--verification-command", "npm test",
     ]
