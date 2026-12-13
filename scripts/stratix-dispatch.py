@@ -5,7 +5,7 @@
   stratix-dispatch.py status
   stratix-dispatch.py assign --instance wsp_xxx --character character_<id> --prompt-file spec.md \
       [--base-ref origin/master] [--branch BRANCH] [--no-retain] [--title TITLE] \
-      [--mission-id ID] \
+      [--mission-id ID] [--allow-empty-delivery] \
       --allowed-path PATH [--allowed-path PATH ...] \
       [--forbidden-path PATH ...] --verification-command CMD [--verification-command CMD ...] \
       [--timeout-ms MS] [--wait] [--idle-timeout-ms MS] [--max-output-events N]
@@ -51,6 +51,16 @@
                    缺省不发送 → 请求体里**不出现** mission_id 键。
                    空 id、含换行、超 128 码点在派单前直接拒绝（零副作用：不 discover、
                    不 driver_claim、不建单不派活）。
+
+空交付合同（仅 assign 生效；缺省不发送，保持公开默认）：
+  --allow-empty-delivery   允许零改动交付：透传 MCP 的 allowEmptyDelivery
+                           （布尔 store_true，给了即 true，无法撤回成 false）。
+                           缺省不发送 → MCP 侧缺省 false：相对基线没有非空合并 diff
+                           时任务 failed(zero_change)。
+                           适用：只读调研 / 验收类任务 —— 这类任务本来就预期零改动，
+                           显式给旗标后零改动才可 completed。
+                           有写产出的实现类任务**不要**给：留着 zero_change 门禁
+                           兜底「派了活却什么都没写」。
 
 写范围缺省（仅 assign 生效）：
   --allowed-path 每给一条，脚本额外派生一条「同目录树 __tests__」缺省白名单并入合同
@@ -629,6 +639,12 @@ def parser() -> argparse.ArgumentParser:
                          "任务 completed 时该编组任务自动收尾；"
                          "缺省不发送（请求体不出现 mission_id 键）；"
                          "空 id、含换行、超 128 码点在派单前直接拒绝（零副作用）")
+    ap.add_argument("--allow-empty-delivery", dest="allow_empty_delivery",
+                    action="store_true", default=False,
+                    help="允许零改动交付（透传 MCP 的 allowEmptyDelivery，布尔）；"
+                         "缺省 false：相对基线没有非空合并 diff 时任务 failed(zero_change)；"
+                         "只读调研/验收类任务显式给 true，零改动才可 completed；"
+                         "缺省不发送（请求体不出现 allowEmptyDelivery 键）")
     ap.add_argument("--origin", choices=["mcp", "agent", "script"], default="agent")
     ap.add_argument("--driver", default="external:xunji")
     ap.add_argument("--task-id")
@@ -759,6 +775,11 @@ def main(argv: list[str] | None = None) -> int:
     # 请求体里不出现 mission_id 键（脚本不替 MCP 判断这个 id 存不存在）。
     if a.mission_id is not None:
         args["mission_id"] = a.mission_id
+    # 空交付合同：只在调用方显式给旗标时透传（MCP schema 字段名 allowEmptyDelivery，
+    # camelCase 逐字一致 —— 见 src/stratix-gateway/mcp/tools/task.ts），缺省不发送 ——
+    # 请求体里不出现 allowEmptyDelivery 键（MCP 侧缺省 false，零改动判 failed(zero_change)）。
+    if a.allow_empty_delivery:
+        args["allowEmptyDelivery"] = True
     out = call(base, "stratix_task_assign", args)
     print_json(out)
     task_id = task_id_of(out)
