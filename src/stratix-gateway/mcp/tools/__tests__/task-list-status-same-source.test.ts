@@ -44,7 +44,7 @@ import type { McpHost } from '../../types';
 import { bootStratixService } from '../../../service/boot';
 import { createServiceStorage, type ServiceStorage } from '../../../service/storage';
 
-import { taskCancelTool, taskListTool, taskStatusTool } from '../task';
+import { taskCancelTool, taskListTool, taskResultTool, taskStatusTool } from '../task';
 import { worldSnapshotTool } from '../world';
 
 const T0 = 1_700_000_000_000;
@@ -220,7 +220,10 @@ describe('任务读口同源：list 与 status / cancel 读到同一批在办条
       expect(listed.ids).toContain(ZOMBIE_ID);
 
       const status = await callTool(taskStatusTool as never, { task_id: ZOMBIE_ID }, host);
-      expect(status).toMatchObject({ ok: true, data: { task_id: ZOMBIE_ID, status: 'queued' } });
+      expect(status).toMatchObject({
+        ok: true,
+        data: { task_id: ZOMBIE_ID, status: 'queued', from_store: true, failureCode: null },
+      });
 
       const cancel = await callTool(taskCancelTool as never, { task_id: ZOMBIE_ID }, host);
       expect(cancel).toMatchObject({ ok: true, data: { task_id: ZOMBIE_ID, status: 'cancelled' } });
@@ -278,7 +281,7 @@ describe('任务读口同源：list 与 status / cancel 读到同一批在办条
     }
   });
 
-  test('④ 历史口径不变：终态行是历史账本，不进世界态，如实标不可查', async () => {
+  test('④ 历史口径：终态行不进世界态，status 回库投影并标明来源', async () => {
     upsertTask(
       dbHandle(),
       taskRow({
@@ -301,7 +304,17 @@ describe('任务读口同源：list 与 status / cancel 读到同一批在办条
       expect(store.getState().tasks ?? []).toEqual([]);
 
       const status = await callTool(taskStatusTool as never, { task_id: 'task-old-done' }, host);
-      expect(status).toMatchObject({ ok: false, error: { code: 'task_not_found' } });
+      expect(status).toMatchObject({
+        ok: true,
+        data: {
+          task_id: 'task-old-done',
+          status: 'completed',
+          failureCode: null,
+          from_store: false,
+          output: '早就收工了',
+        },
+      });
+      expect(store.getState().tasks ?? []).toEqual([]);
     } finally {
       booted.stop();
     }
@@ -324,20 +337,19 @@ describe('任务读口同源：list 与 status / cancel 读到同一批在办条
         cancel_reachable: true,
       });
 
-      // 显式点名别的副本 ⇒ 如实标本端点管不了它（收尾去那本副本自己的端点）。
+      // 显式点名别的副本 ⇒ status 仍可按 id 回库读；cancel 必须由那本副本自己的端点收尾。
       const foreign = await list(host, { instance: OTHER_INSTANCE_ID });
       expect(foreign.scope).toEqual({
         instance: OTHER_INSTANCE_ID,
-        status_reachable: false,
+        status_reachable: true,
         cancel_reachable: false,
       });
 
-      // 历史视图（done）⇒ 终态行不在世界态 ⇒ 本端点的 status 不保证查得到
-      // （既有口径；完整结果读 stratix_task_result）。
+      // 历史视图同样可读库行；终态不装载、不可取消。
       const done = await list(host, { view: 'done' });
       expect(done.scope).toEqual({
         instance: DEFAULT_INSTANCE_ID,
-        status_reachable: false,
+        status_reachable: true,
         cancel_reachable: false,
       });
     } finally {

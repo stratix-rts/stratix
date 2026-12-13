@@ -91,7 +91,7 @@ import { accessSync, constants, existsSync, promises as fs, statSync } from 'fs'
 import os from 'os';
 import path from 'path';
 
-import { dropSettledTasks, GOAL_TITLE_MAX } from '@stratix/task-engine';
+import { dropSettledTasks, GOAL_TITLE_MAX, summarizeTaskOutput, taskFailureCode } from '@stratix/task-engine';
 
 import {
   DSH_MODEL_ENDPOINT_ENV_VAR,
@@ -99,7 +99,11 @@ import {
 } from '../../../app/services/cli-transport/dsh-endpoint';
 import { manifestForKind } from '../../../app/services/cli-transport/manifest';
 import { REFERENCE_FILE_FLAG_KINDS } from '../../../app/services/cli-transport/transport';
-import type { PersistedTaskRecord } from '../../../app/services/persistence/task-record-dao';
+import type { SqliteDatabaseLike } from '../../../app/services/persistence/game-save-dao';
+import {
+  loadTaskById,
+  type PersistedTaskRecord,
+} from '../../../app/services/persistence/task-record-dao';
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
 import type { TaskResultListPage, TaskWaitResult } from '../../../app/services/task-result';
 import { MAX_TASK_STEER_INSTRUCTION_LEN } from '../../../app/services/task-service';
@@ -110,6 +114,7 @@ import {
   MAX_TASK_DRIVER_LENGTH,
   normalizeTaskDriver,
 } from '../../../core/task';
+import { getDatabase } from '../../../stratix-database';
 import {
   AGENT_KINDS,
   DEFAULT_TASK_IDLE_TIMEOUT_MS,
@@ -1721,33 +1726,22 @@ export const taskResultTool: ToolSpec = {
 /**
  * 任务批量读口（账本口径）。
  *
- * ★ 为什么列表要**按副本收窄**（@since task_1797120258220_3，真机事故 mission_1797024263953_1）：
- *   `stratix_task_list` 直读账本（`character_tasks` 表），而 `stratix_task_status` /
- *   `stratix_task_cancel` 读的是**世界态**（`WorldState.tasks`）—— 两者是两份存储、两套过滤。
- *   事故形状「列表含、状态查无」有两条来路：
- *     ① **在办行不在世界态**（service 开机是大厅态，任务不进内存态）⇒ 已由**按需收编**修掉
- *        （见 `findTaskForRead`）：有人问它时把它从账本装进世界态 ⇒ 查得到、撤得掉；
- *     ② **副本口径不一致**（本条修的就是这一条）：账本读口缺省**不过滤副本**
- *        （`instanceScopeCondition(undefined)` = 读全表），世界态读口只认**本端点服务的那本副本**
- *        （收编按 `scopeOf(activeInstanceId)` 判归属）⇒ 别的副本的在办行**占着列表位却查不到、
- *        撤不掉** —— 与事故同类的「可见但不可管理」幽灵条目。
- *   ⇒ 修法 = 把列表的副本口径**对齐**世界态口径：缺省 = 本端点服务的那本副本
- *     （大厅态 ⇒ 默认沙盒，与收编同一套归一）。这样列表给出的在办 id **都能**被 status 查、
- *     被 cancel 收 —— 两条读口**同源**，而不是把 status 放宽成「查得到就行」。
+ *   `stratix_task_list` 直读账本（`character_tasks` 表）；`stratix_task_status` 先读世界态，
+ *   未命中再按 id 回读同一账本；`stratix_task_cancel` 仍只处理本副本世界态里的在办任务。
+ *   在办行不在世界态时由 `findTaskForRead` 按需收编，保证它能被继续执行或取消；
+ *   终态与其它副本的行不装载，status 以 `from_store=false` 投影库行。
  *
- * ★ 口径**不静默**（同一回执里说清）：
- *   `data.read_scope` 给出本次实际生效的副本，以及本端点能不能查 / 收这些条目
- *   （`status_reachable` / `cancel_reachable`）。显式传了别的 `instance` 时那本副本的条目
- *   **不由本端点管**（收尾要去那本副本自己的端点）⇒ 如实标 false，不装作能管。
- *   done/failed 视图是**历史账本**：历史不在世界态（既有口径）⇒ 完整结果读 `stratix_task_result`。
+ *   列表缺省按本端点副本收窄（大厅态 = 默认沙盒）；显式 `instance` 可读其它副本。
+ *   `data.read_scope` 分别说明 status 能否按 id 读取、cancel 能否在本端点收尾，
+ *   不把「可读」误写成「可取消」。
  */
 export const taskListTool: ToolSpec = {
   name: 'stratix_task_list', domain: 'task', verb: 'list', order: 3.2, readOnly: true,
   description: [
     '按 view=active|done|failed 与可选 instance 读取批量结果信封；next_cursor 非空时原样传入继续翻页。',
-    '副本口径：缺省只读**本端点服务的那本副本**（= 当前活跃副本；大厅态 = 默认沙盒）—— 与 stratix_task_status / stratix_task_cancel 同一本副本、同一批在办条目；',
-    '要读别的副本就显式传 instance（那本副本的条目不由本端点的 status/cancel 管，收尾去那本副本的端点）。',
-    '口径回执：data.read_scope 给出本次实际生效的副本与本端点能不能查 / 收这些条目；done/failed 是历史账本，完整结果用 stratix_task_result。',
+    '副本口径：缺省只读**本端点服务的那本副本**（= 当前活跃副本；大厅态 = 默认沙盒）—— 与 stratix_task_cancel 同一本副本、同一批在办条目；',
+    '要读别的副本就显式传 instance（status 可按 id 回库读取；cancel 仍只收本端点在办条目，收尾去那本副本的端点）。',
+    '口径回执：data.read_scope 给出本次实际生效的副本与本端点能不能查 / 收这些条目；完整结果用 stratix_task_result。',
   ].join('\n'),
   inputSchema: {
     type: 'object', properties: {
@@ -1779,10 +1773,9 @@ export const taskListTool: ToolSpec = {
         ...(driver ? { driver } : {}),
         ...(cursor ? { cursor } : {}),
       });
-      // 口径说明（不静默）：本端点能不能查 / 收这些条目。
-      //   在办视图 + 副本口径一致 + 宿主挂了收编口 ⇒ 查得到、撤得掉（status / cancel 与列表同源）。
-      //   别的副本、或者历史视图（终态行不在世界态）⇒ 如实标 false。
-      const manageable = view === 'active'
+      // 口径说明（不静默）：status 先查世界态、未命中再按 id 回库；cancel 仍只管本副本的在办条目。
+      const statusReadable = host.taskResults !== undefined;
+      const cancelReachable = view === 'active'
         && effectiveInstance === endpointScope
         && host.adoptResidualTask !== undefined;
       return toToolResult({
@@ -1792,8 +1785,8 @@ export const taskListTool: ToolSpec = {
           next_cursor: page.nextCursor,
           read_scope: {
             instance: effectiveInstance,
-            status_reachable: manageable,
-            cancel_reachable: manageable,
+            status_reachable: statusReadable,
+            cancel_reachable: cancelReachable,
           },
         },
       });
@@ -1855,6 +1848,18 @@ function findTaskForRead(host: McpHost, taskId: string): CharacterTask | undefin
   return (host.getWorldState().tasks ?? []).find((task) => task.id === taskId) ?? outcome.task;
 }
 
+function findPersistedTaskForRead(host: McpHost, taskId: string): PersistedTaskRecord | null {
+  if (!host.taskResults) return null;
+  try {
+    const db = getDatabase().getDatabase() as unknown as SqliteDatabaseLike;
+    return loadTaskById(db, taskId);
+  } catch (error) {
+    throw new McpToolError('internal_error', `任务「${taskId}」的持久化记录读取失败`, {
+      hint: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 export const taskStatusTool: ToolSpec = {
   name: 'stratix_task_status',
   domain: 'task',
@@ -1864,10 +1869,11 @@ export const taskStatusTool: ToolSpec = {
     '读取一条角色任务的当前状态与结果摘要。',
     '何时用：派单后查进展；任务回报完成时取结果。',
     '何时不用：只想知道"还有谁在忙" —— 用 stratix_world_snapshot；要取消或停止一条角色任务 —— 用 stratix_task_cancel。',
-    '边界：include_output=false（缺省）时 output 是摘要（core 侧 CharacterTask.output 本就只存摘要，上限 2000 码点）；',
+    '边界：优先读世界态；世界态没有该 id 时回读 SQLite 的 character_tasks 同一行，不改写、不装载任务。库行命中返回 from_store=false，store 命中返回 true；两处都没有（含 GC 已删除）才回 task_not_found。',
+    'include_output=false（缺省）时 output 是摘要（core 侧 CharacterTask.output 本就只存摘要，上限 2000 码点）；',
     'include_output=true 时取 SQLite 里的全文（可能很长，仅在确需原文时用；库里还没有这一条时回落摘要并把',
     'output_truncated 置为 true）。任务处于 awaiting_approval 时额外返回 plan（计划草稿，待用户裁决；此时任务不会自行继续）。',
-    '错误：task_not_found。',
+    '错误：task_not_found（store 与库行都不存在，含 GC 已删除）/ internal_error（库读失败）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -1884,27 +1890,34 @@ export const taskStatusTool: ToolSpec = {
     required: ['task_id'],
     additionalProperties: false,
   },
-  errors: ['task_not_found', 'invalid_arguments'],
+  errors: ['task_not_found', 'invalid_arguments', 'internal_error'],
   readOnly: true,
   handler: async (args, host) => {
     const taskId = requireString(args, 'task_id');
     const includeOutput = optionalBoolean(args, 'include_output', false);
 
-    const task = findTaskForRead(host, taskId);
+    const storeTask = findTaskForRead(host, taskId);
+    const persistedTask = storeTask ? null : findPersistedTaskForRead(host, taskId);
+    const task: CharacterTask | PersistedTaskRecord | undefined = storeTask ?? persistedTask ?? undefined;
     if (!task) {
       throw new McpToolError('task_not_found', `任务「${taskId}」不存在`, {
-        hint: '用 stratix_world_snapshot 确认任务 id',
+        hint: '用 stratix_world_snapshot 或 stratix_task_list 确认任务 id',
       });
     }
+    const fromStore = storeTask !== undefined;
     const state = host.getWorldState();
 
     const character = state.characters.find((c) => c.id === task.characterId);
-    const summary = task.output ?? '';
+    const summary = !fromStore && task.status === 'completed'
+      ? summarizeTaskOutput(task.output)
+      : task.output ?? '';
 
     let output = summary;
     let outputTruncated: boolean;
     if (includeOutput) {
-      const full = host.readTaskOutput ? await host.readTaskOutput(taskId) : null;
+      const full = fromStore
+        ? host.readTaskOutput ? await host.readTaskOutput(taskId) : null
+        : task.output;
       if (full !== null && full.length > 0) {
         output = full;
         outputTruncated = false;
@@ -1926,6 +1939,8 @@ export const taskStatusTool: ToolSpec = {
           name: character?.name ?? null,
         },
         status: task.status,
+        failureCode: taskFailureCode(task),
+        from_store: fromStore,
         mission_id: task.missionId ?? null,
         driver: task.driver ?? null,
         created_at: task.createdAt,
