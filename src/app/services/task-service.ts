@@ -1844,6 +1844,29 @@ export interface TaskServiceDeps {
   /** 单轮执行超时的服务级默认值；任务自身 timeoutMs 优先，缺省再回落 DEFAULT_TASK_TIMEOUT_MS。 */
   readonly timeoutMs?: number;
   /**
+   * 服务关停收掉在跑任务的等待上界（@since task_1797225421795_18）；缺省 SERVICE_STOP_DRAIN_TIMEOUT_MS。
+   * 只是测试旋钮（限界 0–10000ms，0 = 不给收尾留预算）：生产接线用缺省 —— gateway 的
+   *   强退预算是 10s，本服务的收尾预算必须小于它，不许调大。
+   */
+  readonly serviceStopDrainTimeoutMs?: number;
+  /**
+   * stop() 是否发起受控收尾（@since task_1797225421795_18；@since task_1797229384641_22 补注释）。
+   *
+   * ============ 两种语义的差别（这个旋钮就是这两种语义的开关）============
+   * **缺省 true = 生产语义「受控关停」**：stop() 关掉本进程**真有执行现场**的轮次
+   *   （abort ⇒ 杀进程树 ⇒ 远端中止 ⇒ 失败现场保存落库）；等待有界
+   *   （`serviceStopDrainTimeoutMs`，缺省 8s < gateway 的 10s 强退预算）。
+   *   排队中的任务与待批准的挂单**都不收** —— 它们没有进程可杀，而按既有契约本来就该
+   *   活过重启（排队活靠开机 requeueOnBoot；挂单靠 task_249 的跨重启可续办）。
+   *
+   * **false = 测试语义「进程崩溃模拟」**：没有受控收尾 —— 在跑的轮次不 abort、失败不落库，
+   *   服务直接退订、灯灭（旧的 stop() 行为，逐字不变）。
+   *   什么时候用：夹具要验的是「**进程被强杀**之后的世界」—— 例如旧实例立刻哑火、
+   *   挂单/在跑交给新实例兜底（task_249 的审批续段跨重启恢复那一族用例）。
+   *   生产接线**不得**传 false：真关停时没有收尾，在跑的进程会变孤儿。
+   */
+  readonly serviceStopDrainEnabled?: boolean;
+  /**
    * 阻塞提问的超时（@since SAC FIX2 · F-03）：拉取式任务停在 needs_copilot 等回答，自提问起过了这么久
    * 还没人回答 ⇒ 按失败收（question_timeout）。缺省（或给的值不是正的有限数）回落 DEFAULT_QUESTION_TIMEOUT_MS（4 小时）。
    */
@@ -1967,6 +1990,56 @@ export const TASK_STOPPED_REASON = '任务已被受控停止';
 
 /** 停止原因的长度上限（码点）—— 原因要进任务输出（落库 + 状态摘要），必须有界。 */
 export const MAX_TASK_STOP_REASON_LEN = 200;
+
+/**
+ * 服务关停时受控收掉在跑任务的等待上界（@since task_1797225421795_18）。
+ *
+ * why 是 8s：`src/stratix-gateway/index.ts` 的关停预算 `SHUTDOWN_TIMEOUT_MS = 10000`，
+ *   到界强退整个进程 —— 本服务的收尾若吃满 10s，gateway 的 runStep 根本等不到 stop() 返回，
+ *   落库就全丢了。留 2s 余量给同一关停链上的其它步骤（持久化 flush 等）。
+ */
+export const SERVICE_STOP_DRAIN_TIMEOUT_MS = 8000;
+
+/**
+ * 服务关停发起停止时的原因文案（@since task_1797225421795_18）。
+ *
+ * why 不是 `TASK_STOPPED_REASON`：这句会进任务的失败原因（审计痕迹），
+ *   要能一眼看出「不是 driver 叫停，是服务要关了」—— 失败原因以既有的
+ *   「已中断：」前缀包装（failureCode 仍是 aborted），这句做 detail。
+ */
+export const SERVICE_STOP_STOP_REASON = '服务关停，收掉在跑任务';
+
+/**
+ * 把一个 promise 限在一个预算内（**纯工具**，关停路径专用）。
+ *
+ * why 不用 Promise.race 直接丢原 promise：竞速不会取消输家，我们还要靠
+ *   `finally` 兜底继续收尾（杀进程树 / 保存现场 / 记「未能确认」的日志），
+ *   所以超时后**原 promise 照常跑完**，只是调用方不再等它。
+ */
+const withBudget = <T>(work: Promise<T>, budgetMs: number): Promise<T | null> =>
+  new Promise<T | null>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(null);
+    }, budgetMs);
+    void work.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        // 收尾自身的异常不外抛（关停不许被单条收尾炸断）；预算照常让出。
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(null);
+      },
+    );
+  });
 
 // ---- steer（mission_1796770596115_10 S2）：运行中追加指令 ----
 
@@ -4862,7 +4935,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         // 拉取式任务不归角色 FIFO（SAC A1；防御 —— 入队分支发的是 task.enqueued，到不了这里）。
         if (isPullTask(event.task)) return;
         if (!event.task.idempotencyKey?.startsWith(TEAM_PLAN_EVALUATION_TASK_PREFIX)) {
-          enqueue(event.task);
+          // 停服窗口不进队（@since task_1797225421795_18）：收尾窗口里订阅还开着（failed
+          //   的落库要靠它），但照旧入队的话，重启 start() 的全队列 pump 会把窗口里
+          //   新派的任务**当场消费掉** —— 破坏既有契约「stop 窗口里的新任务留 queued」。
+          //   与「晚订阅只漏事件不回放」同一口径：留 queued，恢复后由新派发触发泵。
+          if (started) enqueue(event.task);
         }
         return;
       // 拉取式任务入队（SAC A1）：只落快照 —— 它在池里等认领（claimPullTask），泵不出队。
@@ -4896,6 +4973,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         recordTimeline(event.task, 'approved', event.task.approvedAt ?? undefined);
         // task_049：批准 —— 落回 running 的快照，然后接手续段执行（同 session 续发）。
         persist(taskEventToRecord(event.task));
+        // @since task_1797229384641_22：停服窗口内**不接批准**。
+        //   why：受控收尾把退订（off()）排在收尾**之后** —— 这段窗口里本实例还订阅着总线。
+        //   若这里照常 resumeApprovedTask：旧实例会把挂单续发一次（transport 多跑一趟），
+        //   更糟的是它**先消费掉续段凭据**（consumeContinuationRecord）—— 重启后的新实例
+        //   就找不到记录了，挂单续发直接断（「恢复后没有可用 session」那一族失败）。
+        //   口径与「stop 之后本实例不再接新活」一致（started 闸）。
+        if (!started) return;
         resumeApprovedTask(event.task);
         return;
       case 'task.failed':
@@ -5103,6 +5187,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * 已被取消/收尾 → 跳过继续泵（task_047：cancelled 绝不进 transport）。
    */
   const pump = (characterId: string): void => {
+    // @since task_1797225421795_18：停服窗口内的泵闸（收尾协程里 releaseBusy/pump 照常触发，
+    //   若没有这道闸，runTask finally 的 pump 会把关停窗口里 enqueue 的任务**当场派出去**，
+    //   破坏既有契约「stop 窗口里的新任务留 queued」。恢复时 start() 的 `for (queues.keys()) pump`
+    //   不再需要第二道 started 判断 —— 派发权统一收口在泵里。
+    if (!started) return;
     const queue = queues.get(characterId);
     if (!queue || queue.length === 0) return;
     const head = queue[0];
@@ -5940,6 +6029,115 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
+   * 服务关停时的受控收尾（@since task_1797225421795_18）。
+   *
+   * why 经 stopTask：task_252 已经把「受理 → abort ⇒ 杀进程树 ⇒ 远端中止 ⇒ 失败现场保存
+   *   与落库」全链收在**一个**入口里 —— 关停只是换了**谁**来发起停止（driver → 服务关停），
+   *   不新增第二套停止路径，也不改状态机（终态仍是既有的 failed，failureCode 仍是 aborted）。
+   *   **只收「本进程真有执行现场」的**（@since task_1797229384641_22 修正）：排队中的任务与
+   *   待批准的挂单都**不收** —— 它们没有进程可杀，而按既有契约它们本来就该活过重启：
+   *   排队活靠开机 `requeueOnBoot()` 交还任务泵（stratix-gateway/service/stratix-service.ts），
+   *   挂单靠 task_249 的跨重启可续办（task-continuation-store.ts 文件头）。受控关停就是一次重启。
+   *
+   * 有界：总预算 `SERVICE_STOP_DRAIN_TIMEOUT_MS`。到界仍未收尾的任务**如实记日志**
+   *   （带任务 id 与当时的相位，含「未能确认中止」措辞），然后继续关停 —— 收尾协程
+   *   在后台照常跑完（race 不会取消输家），不卡进程退出。
+   *
+   * 时序红线：`off()`（退订 world 事件）必须排在等待**之后** —— task.failed 的
+   *   落库（persistTask）/ 回流（onTaskSettled）/ 时间线与审批挂单释放
+   *   （releaseAwaitingHold）全在 `handleEvent` 的订阅回调里，先退订就丢终态落库。
+   */
+  const drainActiveWorkForShutdown = async (): Promise<void> => {
+    const budgetMs = Math.max(
+      0,
+      Math.min(10000, deps.serviceStopDrainTimeoutMs ?? SERVICE_STOP_DRAIN_TIMEOUT_MS),
+    );
+    const startedAt = Date.now();
+    const deadline = startedAt + budgetMs;
+    const left = (): number => Math.max(0, deadline - Date.now());
+
+    // —— ① 在跑任务：逐条走既有受控停止入口（幂等：重复调用安全）——
+    //   activeRuns 是「本进程真有执行现场」的权威事实 —— 只有它才有**进程要杀**。
+    //   服务队列此刻先拍快照（② 用）：关停窗口里新派的任务不归这次关停收。
+    const drainQueuedSnapshot = [...queues.values()].flat();
+    const activeIds = [...activeRuns.values()].map((active) => active.taskId);
+    for (const taskId of activeIds) {
+      void stopTask(taskId, SERVICE_STOP_STOP_REASON);
+    }
+
+    // —— ①-b **待批准的挂单不在关停时收**（@since task_1797229384641_22 修正）——
+    //   why：挂单（awaiting_approval）**没有进程可杀** —— 它的计划轮那一轮 CLI 已经正常退出了，
+    //   要杀的东西不存在；stopTask 的 ④ 分支对它做的是「判失败 + 释放审批占位 + 消费续段记录」。
+    //   而「挂单要跨重启活下来」是 task_249 的**产品契约**（task-continuation-store.ts 文件头：
+    //   「P0-1 要求把这条续段做成**跨重启可续办**」）—— 受控关停**就是**一次重启：
+    //   在这里把挂单判死，等于每次发版都吃掉用户正等着批准的计划（用户看不到、也追不回）。
+    //   ⇒ 关停只收「本进程真有执行现场」的（①）与「排队中的」（②）；挂单原样留给重启后的水合。
+
+    // —— ② **排队中的任务不收**（@since task_1797229384641_22 修正）——
+    //   why：排队任务没有执行现场（没有进程要杀），而它**本来就该活过重启** ——
+    //   组合根开机就调 `taskService.requeueOnBoot()`（stratix-gateway/service/stratix-service.ts
+    //   「taskService.requeueOnBoot();」）把世界态里合法的 queued 任务交还任务泵开跑
+    //   （task_1796767995938_7 的设计：「开机把合法 queued 任务重新交给任务泵」）。
+    //   在关停时把它们 cancel 掉，等于**掐掉这条恢复路径**：用户派出去还没排上的活，
+    //   每次发版都静默消失。⇒ 关停只收「本进程真有执行现场」的（①）；排队任务原样留 queued。
+    //   这与「stop 窗口里的新任务留 queued」是同一口径：**排队活不归关停收**。
+    //   窗口内的出队也不会发生：started=false 已把 `enqueue` 的 `if (started) pump` 闸
+    //   与 pump 顶部的 `!started` 闸一起关上（双保险）。
+    if (drainQueuedSnapshot.length > 0) {
+      logger(
+        `[task-service] 服务关停：排队任务 ${drainQueuedSnapshot.length} 条不收（无执行现场，` +
+          `且开机由 requeueOnBoot 交还任务泵）—— 留 queued，重启后接着跑`,
+      );
+    }
+
+    // —— ③ 等在跑轮次完整收尾（active.done 由 runTask 的 finally 触发）——
+    const unfinished: string[] = [];
+    for (const characterId of [...activeRuns.keys()]) {
+      const active = activeRuns.get(characterId);
+      if (!active) continue;
+      const finished = (await withBudget(active.done, left())) !== null;
+      if (!finished) unfinished.push(active.taskId);
+    }
+    // 只等**这次真在收的**执行现场（① 发起的那几条）—— busy / 挂单占位不再等：
+    //   挂单是故意留下的（①-b），等它等于白等到预算耗尽（每次带挂单关停都拖满 8s）。
+    while (activeRuns.size > 0) {
+      if (Date.now() >= deadline) {
+        for (const characterId of activeRuns.keys()) {
+          const active = activeRuns.get(characterId);
+          if (active && !unfinished.includes(active.taskId)) unfinished.push(active.taskId);
+        }
+        break;
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+
+    // —— ④ 到界没收完的如实记账：记日志 + 继续关停（不卡进程退出）——
+    if (unfinished.length > 0) {
+      const phases = [...activeRuns.values()]
+        .filter((active) => unfinished.includes(active.taskId))
+        .map((active) => `${active.taskId}（本进程仍有执行现场）`);
+      if (phases.length > 0) {
+        logger(
+          `[task-service] 服务关停：等待 ${budgetMs}ms 内未能确认中止，继续关停 —— ` +
+            `任务 ${phases.join('、')} 未收尾；重启后按既有孤儿对账口径判 failed（未能确认中止）`,
+        );
+      }
+    }
+    // 挂单是**有意留下**的（①-b），不是「没收干净」—— 单独记一行，免得被误读成漏收。
+    const leftAwaiting = [...awaitingTasks.values()].map((entry) => entry.task.id);
+    if (leftAwaiting.length > 0) {
+      logger(
+        `[task-service] 服务关停：挂单 ${leftAwaiting.length} 条不在关停时收` +
+          `（task_249 契约：挂单跨重启可续办）—— 重启后由新实例水合，用户批准后继续`,
+      );
+    }
+    const elapsed = Date.now() - startedAt;
+    if (elapsed > 50) {
+      logger(`[task-service] 服务关停：在跑/挂起/排队任务收尾完成（耗时 ${elapsed}ms）`);
+    }
+  };
+
+  /**
    * 运行中追加一条指令（steer，mission_1796770596115_10 S2）。
    * 口径与 stopTask 对称：先查受理表（already-steering / stopping），再查相位，再要本进程的执行现场；
    * 受理 = 写审计 + 记受理表 + abort 当前轮；续轮由当前轮的 error{aborted} 分支接手（runSteerRound）。
@@ -6090,6 +6288,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   let stop: (() => void) | null = null;
+  // 收尾窗口里尚未退订的旧订阅（@since task_1797229384641_22）：stop() 把退订排在收尾之后，
+  //   而 stop 同步清 null 允许立刻 start() —— 若不等收尾就重启，新旧两条订阅会并存到收尾结束，
+  //   窗口里每个事件被处理两次（双落库/双回流，用例 ⑨ 钉住）。start() 时让旧订阅立刻退位。
+  let pendingStopOff: (() => void) | null = null;
 
   return {
     prepareEvaluationWorkspace,
@@ -6100,7 +6302,24 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     // 单测隔离靠 resetBus，不必为订阅口多开一层注入）。
     start: (): (() => void) => {
       if (stop) return stop;
+      // 收尾未完就重启（stop 后不等收尾立刻 start）：旧订阅这一拍退位 —— 事件交付全归这条
+      //   新订阅（handleEvent 是同一份实例闭包，收尾的终态落库/回流不丢）；退订有一次性闸，
+      //   旧收尾 finally 里再调是空操作（不会误摘新订阅，mitt 按引用摘条目）。
+      if (pendingStopOff) {
+        const staleOff = pendingStopOff;
+        pendingStopOff = null;
+        staleOff();
+      }
       const off = onWorldEvent(handleEvent);
+      // 退订只做一次（@since task_1797229384641_22）：mitt 的 off 按**函数引用**摘第一个匹配项 ——
+      //   收尾窗口里重启后，新订阅用的还是同一个 handleEvent 引用；旧退订若不设一次性闸，
+      //   收尾 finally 里再调一次会把**新订阅**摘掉（重启后的活收不了，用例 ⑨ 钉住）。
+      let offDone = false;
+      const offOnce = (): void => {
+        if (offDone) return;
+        offDone = true;
+        off();
+      };
       started = true;
       // @since task_249：订阅**之后**再水合（损坏记录要 failTask ⇒ 会发 task.failed 事件，
       //   没订阅就收不到落库/回流）。世界尚未恢复的宿主（service 进程开机时）这一拍扑空，
@@ -6112,12 +6331,38 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       // 硬超时兜底巡检（@since task_1797213020364_51）**不在此挂载**：它随执行现场起停
       //   （trackActiveRun 挂上 / 最后一条 finally 撤下）—— 只在有现场时才有存在意义，
       //   也让「stop 后不留定时器」的接线合同继续精确成立。
+      // 服务关停的受控收尾（@since task_1797225421795_18）：关泵闸与清定时器是同步动作，
+      //   收掉在跑任务要等 transport 杀树与失败落库 —— 等待内部化到 fire-and-forget
+      //   协程（stop() 的签名与返回时机不变，gateway 10s 强退预算里留足了 8s 收尾预算）。
+      //   时序红线：退订 off() 必须排在收尾**之后**（failed 的落库/回流全在 handleEvent 里），
+      //   所以顺序是：关泵闸 + 清定时器（同步）→ 发起受控收尾并等终态落库 → 退订。
       stop = () => {
-        started = false;
-        off();
+        if (!started) return; // 幂等：第二次 stop 什么都不做（既有合同：重复 stop 不抛、不重复收尾）
+        started = false; // 关出队闸（enqueue 里 `if (started) pump` + pump 顶部 `if (!started) return`）—— 收尾期间不再派出新轮次
+        // 巡检器的定时器**同步**清掉（@since task_1797229384641_22 修正）——
+        //   「stop 后不留定时器」是既有接线合同（task-service.test.ts 的巡检器用例、
+        //   stratix-gateway/service 的 F-06 用例都数着定时器个数）：清定时器与收尾无先后依赖，
+        //   放在同步段里 —— stop() 一返回，定时器就已经没了。
         stopPullLeaseSweeper();
         stopTimeoutReaperSweeper();
-        stop = null;
+        stop = null; // 同步清掉：允许紧接着 start() 重新起环（旧的 stop() 也是同步清的）
+        if (deps.serviceStopDrainEnabled === false) {
+          // 「进程崩溃模拟」语义（**只给测试夹具用**，见 TaskServiceDeps 上的注释）：
+          //   没有受控收尾 —— 在跑的轮次不 abort、失败不落库；服务直接退订、灯灭
+          //   （旧的 stop() 行为，逐字不变）。
+          off();
+          return;
+        }
+        // 受控收尾（生产语义）：关掉在跑的轮次（abort ⇒ 杀进程树 ⇒ 失败落库），
+        //   等待有界（8s < gateway 的 10s 强退预算）。只收「本进程真有执行现场」的：
+        //   排队中的与待批准的挂单**都不收**（无进程可杀；排队靠开机 requeueOnBoot 交还任务泵，
+        //   挂单靠 task_249 契约跨重启可续办）—— 详见 drainActiveWorkForShutdown 的 ①-b / ②。
+        pendingStopOff = offOnce; // start() 若在收尾结束前重启，由它先退这条旧订阅（防双订阅窗口）
+        void drainActiveWorkForShutdown().finally(() => {
+          if (pendingStopOff === offOnce) pendingStopOff = null;
+          // 退订排在收尾之后（failed 的落库/回流全在 handleEvent 里 —— 先退订就丢终态落库）。
+          offOnce();
+        });
       };
       return stop;
     },
