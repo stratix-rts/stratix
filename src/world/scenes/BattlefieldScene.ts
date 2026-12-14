@@ -84,7 +84,6 @@ import Phaser from 'phaser';
 import { countActiveTasks, pathTailOf } from '../../core/project/instance-display';
 import {
   createSpeechCopyPicker,
-  isSpeechStateKey,
   type SpeechCopyPicker,
   type SpeechKey,
 } from '../../core/theme/bubble-copy';
@@ -162,7 +161,13 @@ import { ReplayBoard, replayAnchorId, replayAvatarPosition } from '../objects/re
 import { SelectionBox } from '../objects/selection-box';
 import { SpeechBubbleBoard } from '../objects/speech-bubble';
 import { SpeechBubbleLayer } from '../objects/speech-bubble-layer';
-import { SpeechTrigger } from '../objects/speech-trigger';
+import {
+  SpeechTrigger,
+  snapshotTaskSpeechSignal,
+  taskSpeechActionFor,
+  taskSpeechSignalForKey,
+  type TaskSpeechSignal,
+} from '../objects/speech-trigger';
 import {
   MapBoard,
   BUILDING_SIZE,
@@ -173,6 +178,7 @@ import {
 import { TaskFxBoard, applyTaskFxEvent, fxKindForTaskPhase } from '../objects/task-fx';
 import { TaskFxLayer } from '../objects/task-fx-layer';
 import { UnitLayer } from '../objects/unit-layer';
+import type { UnitObject } from '../objects/unit-object';
 import { UnitRegistry, resolvePositionSeed } from '../objects/unit-registry';
 import { UNIT_SPRITE_SOURCE_KEY, type UnitSpriteSource } from '../objects/unit-sprite-source';
 import { CAMERA_METRICS, DAY_NIGHT_METRICS, DAY_NIGHT_TOKENS, REPLAY_METRICS, WORLD_PALETTE } from '../theme';
@@ -1132,6 +1138,10 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    *
    * 口径：只有 running 才算在干活（与 core 的 busy 派生一致）；completed 只在**跳变**时演庆祝
    *   （客户端不在场时收到的旧完成单不补演）；failed 驻留（❗ 挂着，与 task-fx 同款语义）。
+   *
+   * @since mission_1796617749529_82：本方法同时是**快照路任务气泡的触发点** ——
+   *   相位跳变 → 任务生命周期信号（objects/speech-trigger.ts 的 snapshotTaskSpeechSignal）
+   *   → 与事件路共用的那一份判断（applyTaskSpeechSignal）。
    */
   private syncUnitTaskPhases(tasks: readonly CharacterTask[]): void {
     /** 本轮仍在场、且认了角色的单位（离场的单位下次回来算新基线）。 */
@@ -1150,10 +1160,20 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       this.taskPhaseSeen.add(unit.id);
       if (transition === 'entered-completed') {
         this.unitLayer.triggerCompleted(unit.id);
-        // 完工口头禅（@since task_210_03_02 / R2）：快照路的完工跳变上也说那句口头禅
-        //   （角色声明了才有；没声明 ⇒ 快照路什么也不说 ——
-        //   快照路不新增任何通用事件池气泡，保持与合并前逐帧一致）。
-        this.speakCatchphraseOnComplete(unit.id, unit.characterId);
+      }
+      // 任务生命周期气泡（@since mission_1796617749529_82）：快照路的相位跳变 → 同一个信号
+      //   → 事件路与快照路共用的那一份判断（applyTaskSpeechSignal）。
+      // why 需要这一路：正式形态（远程模式）下**事件路是空的** —— gateway 下行白名单
+      //   （src/stratix-gateway/api/websocket/world-sync/protocol.ts 的 PUSHABLE_WORLD_EVENT_TYPES）
+      //   里没有 task.* ⇒ core 的 task.started / completed / failed 到不了视图壳
+      //   ⇒ 「派活 / 开工 / 完成 / 报错」的通用气泡一次都不出现。
+      // why 判断放在 objects/speech-trigger.ts（不在这里拄一份）：两条路共用一份口径 ——
+      //   拄两份 ⇒ 迟早漂移（口头禅只在事件路接就是这么漏的）。
+      // why 首帧不补说：seenBefore = false ⇒ 这是客户端的第一份快照 ⇒ 存量状态不当新事件播报
+      //   （与 snapshotGestureCueFor 同一把钥匙）。
+      const signal = snapshotTaskSpeechSignal(next, transition, seenBefore);
+      if (signal !== null) {
+        this.applyTaskSpeechSignal([unit], unit.characterId, signal);
       }
       // 人设个性动作（@since task_210_03_02 / R2）：快照路的手势闸门统一走
       //   snapshotGestureCueFor（敬礼=开工 / 转圈=完工 / 挠头=搞砸；
@@ -1179,8 +1199,10 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    *
    * why 事件路与快照路共用这一份判断：抄两份 ⇒ 两条路的口径迟早漂移
    *   （R1 的口头禅只在事件路接，远程模式下永远不出现 —— 就是这么漏的）。
-   * why 快照路不回落通用句池：快照路**不得新增任何通用事件池气泡**
-   *   （未声明人设的角色在快照路上的行为必须与合并前逐帧一致）。
+   * why 快照路**会**回落通用句池（@since mission_1796617749529_82）：
+   *   R2 的口径是「快照路不得新增任何通用事件池气泡」，现由本任务推翻 ——
+   *   远程模式（正式形态）下事件路是空的 ⇒ 通用气泡一次都不出现（真实缺陷）；
+   *   快照路与事件路必须**同句池**（否则两路看到的文案不是一套）。
    *
    * @returns 该单位是否说了口头禅（true = 说了；false = 没声明，什么也没做）
    */
@@ -1196,7 +1218,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   }
 
   /**
-   * 任务生命周期 → 说话气泡（@since v3.3，task_076；@since v3.3，task_219 / IX-06 改口径）。
+   * 任务生命周期 → 说话气泡（**事件路与快照路共用这一份判断**）。
    * 由桥接层转发 task.queued / started / completed / failed。事件带的是 characterId，
    * 战场认单位 —— 按 characterId 反查，命中的单位各自冒一句（句库见 core/theme/bubble-copy.ts）。
    * 频率规则（同屏 ≤3 / 同单位 5s 冷却）由气泡板裁决，本层只管「谁说」。
@@ -1205,19 +1227,65 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    *   **事件键**直接冒一句（完成 / 报错是瞬时事件，节流只会让它迟到）。
    *   状态键走触发链还有一个好处：「接了活」常常几百毫秒后就变成「开工了」——
    *   两句连着冒会互相打脸，触发链的沉降期会把前一句作废。
+   *
+   * @since mission_1796617749529_82：本方法只负责**把话语键归一成任务生命周期信号**，
+   *   真正「说什么 / 什么时候说」在 {@link applyTaskSpeechSignal}（事件路与快照路共用）。
    */
   syncTaskSpeech(task: CharacterTask, kind: SpeechKey): void {
     const units = this.units.list().filter((unit) => unit.characterId === task.characterId);
     if (units.length === 0) return;
+    const signal = taskSpeechSignalForKey(kind);
+    if (signal !== null) {
+      // 任务生命周期键 → 事件路与快照路共用的那一份判断。
+      this.applyTaskSpeechSignal(units, task.characterId, signal);
+      return;
+    }
+    // 非任务生命周期的键（'move' / 'select' / 'support'）：状态归零 + 直接走句池。
+    for (const unit of units) {
+      this.speechTrigger.setThinking(unit.id, false);
+      this.speechTrigger.setBusy(unit.id, false);
+      this.speechLayer.speak(unit.id, kind);
+    }
+    this.speechTrigger.noteActivity();
+  }
+
+  /**
+   * 任务生命周期信号 → 气泡（**事件路与快照路共用这一份** —— 唯一写口）。
+   *
+   * ★ why 两路共用一份（@since mission_1796617749529_82）：
+   *   正式形态（远程模式，main-entry 默认开）下 **事件路是空的** ——
+   *   gateway 下行白名单（src/stratix-gateway/api/websocket/world-sync/protocol.ts 的
+   *   PUSHABLE_WORLD_EVENT_TYPES）里没有 task.* ⇒ core 的 task.started / completed / failed
+   *   到不了视图壳 ⇒ 「派活 / 开工 / 完成 / 报错」的通用气泡一次都不出现。
+   *   快照路有这份数据（snapshot.state 里的 WorldState.tasks）⇒ 把「相邻快照的相位跳变」
+   *   归一成同一个生命周期信号，走**同一份**判断 ⇒ 两路的话、频率、文案池完全一致。
+   *   抄两份 ⇒ 两条路的口径迟早漂移（口头禅只在事件路接、远程模式下永远不出现 —— 就是这么漏的）。
+   *
+   * ★ 频率规则天然一致（不绕过）：
+   *   - 状态键（派活 / 开工）→ 喂 {@link SpeechTrigger}（沉降期 + 同状态节流都在那里）；
+   *   - 事件键（完成 / 报错）→ 走气泡板（同屏 ≤3 / 同单位 5s 冷却都在那里）；
+   *   两路用的是**同一块板**，节奏逐字一致。
+   *
+   * @param units 说话单位（事件路 = 该角色的全部单位；快照路 = 相位跳变的那个单位）
+   * @param characterId 角色 id（口头禅按角色取）
+   * @param signal 任务生命周期信号（口径在 objects/speech-trigger.ts）
+   */
+  private applyTaskSpeechSignal(
+    units: readonly UnitObject[],
+    characterId: string | null | undefined,
+    signal: TaskSpeechSignal,
+  ): void {
+    if (units.length === 0) return;
+    const action = taskSpeechActionFor(signal);
     // 口头禅那次已经记过活动了（@since task_210_03_02 / R2）⇒ 末尾不重复记。
     let activityNoted = false;
     for (const unit of units) {
-      if (kind === 'thinking') {
-        // 接了活还没开工 —— 状态由触发链持有，本层只喂信号。
-        this.speechTrigger.setThinking(unit.id, true);
-        continue;
-      }
-      if (kind === 'working') {
+      if (action.type === 'state') {
+        // 状态键：接了活还没开工 —— 状态由触发链持有，本层只喂信号。
+        if (action.state === 'thinking') {
+          this.speechTrigger.setThinking(unit.id, true);
+          continue;
+        }
         // 开工了 —— 「工作中」是 agent 自述口吻（状态池）。
         this.speechTrigger.setThinking(unit.id, false);
         this.speechTrigger.setBusy(unit.id, true);
@@ -1227,17 +1295,17 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       this.speechTrigger.setThinking(unit.id, false);
       this.speechTrigger.setBusy(unit.id, false);
       // 完工台词（@since task_210_03_02）：角色声明了口头禅 ⇒ 说自己的那句（显式文案气泡）；
-      //   没声明 ⇒ 照旧走通用事件池文案（speak(unit.id, kind)）。
+      //   没声明 ⇒ 照旧走通用事件池文案（speak(unit.id, action.key)）。
       // why 只有 'complete' 走口头禅：口头禅是「收工」的话，报错时说它不合情境。
       // why 走共享方法（@since task_210_03_02 / R2）：事件路与快照路同一份判断，不许抄两份。
-      if (kind === 'complete' && this.speakCatchphraseOnComplete(unit.id, task.characterId)) {
+      if (action.key === 'complete' && this.speakCatchphraseOnComplete(unit.id, characterId)) {
         activityNoted = true;
         continue;
       }
-      this.speechLayer.speak(unit.id, kind);
+      this.speechLayer.speak(unit.id, action.key);
     }
     // 事件气泡也是「有事发生」—— 闲置彩蛋的静默门槛看它。
-    if (!isSpeechStateKey(kind) && !activityNoted) this.speechTrigger.noteActivity();
+    if (action.type === 'event' && !activityNoted) this.speechTrigger.noteActivity();
   }
 
   /**

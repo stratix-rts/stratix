@@ -1,0 +1,30 @@
+{
+ "made": [
+  "AB-full-00-baseline.png",
+  "AB-clip-00-baseline.png",
+  "AB-full-01-started.png",
+  "AB-clip-01-started.png",
+  "AB-actor-01-started.png",
+  "AB-full-02-completed.png",
+  "AB-clip-02-completed.png",
+  "AB-actor-02-completed.png",
+  "AB-full-03-failed.png",
+  "AB-clip-03-failed.png",
+  "AB-actor-03-failed.png",
+  "AB-full-narrow-00-baseline.png",
+  "AB-clip-narrow-00-baseline.png",
+  "AB-canvas-narrow-00-baseline.png",
+  "AB-full-narrow-01-started.png",
+  "AB-clip-narrow-01-started.png",
+  "AB-canvas-narrow-01-started.png",
+  "AB-actor-narrow-01-started.png",
+  "AB-full-narrow-02-completed.png",
+  "AB-clip-narrow-02-completed.png",
+  "AB-canvas-narrow-02-completed.png",
+  "AB-actor-narrow-02-completed.png",
+  "AB-full-narrow-03-failed.png",
+  "AB-clip-narrow-03-failed.png",
+  "AB-canvas-narrow-03-failed.png",
+  "AB-actor-narrow-03-failed.png"
+ ]
+}
