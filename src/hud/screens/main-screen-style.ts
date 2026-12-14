@@ -606,6 +606,22 @@ export const MAIN_SCREEN_STYLE = `
       height: auto;
       max-height: none;
     }
+    /* narrow-rail 修复（mission_1796754020384_1）：上面那条把左栏一起「放平」了
+       （max-height: none）—— 「派任务」表单比视口高时，栏跟着内容长出视口，
+       全屏又没有滚动容器（document overflow hidden）⇒「派发 / 取消」与看板首行够不着
+       （640×1200 真机存证 reports/ui-ab/2026-12-14/narrow-rail/capture/）。
+       这里只给左栏补回高度约束（单选器写在组规则之后 ⇒ 同特异性后者胜）：
+         max-height = 容器高 − 顶栏下限 − 模式状态条让位 − 140px；
+         140px = 状态条缝 8 + 状态条实高 ~32 + 控制岛封顶 100（CONTROL_ISLAND_METRICS
+         .maxHeightPx，岛的 max-height 由 --hud-island-max-h 钉住，窄屏同样生效）——
+       栏的可用高度恒 ≤ 视口可用高；内容超高时**栏自己滚动**（overflow-y: auto），
+       与宽屏 .hud-rail-left 的口径一致（宽屏是 absolute + bottom + overflow: auto，
+       同一个「栏自己滚」语义；窄屏顶栏会换行、absolute 的 top 算不准顶栏下沿，
+       所以留在流里只补高度）。栏保持流内：岛跟在栏后正常排在视口内，不被挤出去。 */
+    .hud-rail-left {
+      max-height: calc(100% - var(--hud-topbar-h) - var(--srf-mode-strip-h, 0px) - 140px);
+      overflow-y: auto;
+    }
     /* 窄屏（R4）：状态条回到**真实流的顶部** —— 顶栏正下方的一块，**不是流的末尾**。
        why 不用绝对定位：窄屏顶栏会**换行**（--hud-topbar-h=40 只是下限，不是实高），
          绝对定位的顶位会压到顶栏第二行；跟着顶栏在流里 ⇒ 顶位永远在顶栏下沿之下。

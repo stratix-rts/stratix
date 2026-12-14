@@ -1,0 +1,2034 @@
+{
+  "mission": "mission_1796754020384_1",
+  "startedAt": "2026-12-14T05:44:28.374Z",
+  "finishedAt": "2026-12-14T05:44:48.632Z",
+  "labels": [
+    "a-baseline",
+    "b-candidate"
+  ],
+  "notes": [
+    "A = 基线（77f32a95，窄屏 @container 段把 .hud-rail-left 一起「放平」：position:static + max-height:none）；",
+    "B = 候选（本单 WIP d994ef22 捡回：窄屏给 .hud-rail-left 补 max-height: calc(100% - var(--hud-topbar-h) - var(--srf-mode-strip-h,0px) - 140px) + overflow-y:auto）。",
+    "两侧同数据面：同一台真 service（world-sync 7724 + /api/tasks 7724），两台 vite dev（基线 7746 / 候选 7745），同一份探测脚本。",
+    "命中判定：document.elementFromPoint → 逐层 shadowRoot.elementFromPoint 下钻，取**最深层**元素；",
+    "  它就是目标按钮（或目标的子孙）才记 hit=true —— 上轮探针用 ShadowRoot.elementsFromPoint（不存在）⇒ shadowTop 恒 null ⇒ 结论无效，本轮已修。",
+    "命中点取**可见交集**的中心（跨 shadow 边界求裁剪链）：元素被祖先裁掉时，几何中心可能落在裁切线外，",
+    "  那不是用户能点的地方（上轮探针正是在这里误判）。clipped=true 表示该行被裁切。",
+    "看板首行口径：本实例看板是 0 张任务卡（面板显示「0 条真实任务结果」）⇒ 唯一有数据的行是待办（编组任务）折叠区标题；",
+    "  宽屏下它被栏/槽裁出视口（boardRow=NULL，命中点在别处），窄屏修后它在栏内可见，滚进槽位即可命中。",
+    "可滚余量（maxScroll）= scrollHeight - clientHeight：窄屏修后，栏内多余高度落进 .hud-mission-slot（它 overflow:auto）⇒ 溢出部分有地方落脚。",
+    "已知遗留（本单禁改 src/hud/panels/task-board.ts）：看板内部「列标题」与「待办区」有叠放，",
+    "  窄屏 pipeline 态看板首行的命中点落在 span.column-summary 上 —— 属看板自身排版，不是左栏高度引入的。"
+  ],
+  "frames": {
+    "wide": {
+      "a": {
+        "detail": {
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 657,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "absolute",
+            "boxBottom": 709,
+            "boxHeight": 657
+          },
+          "slot": {
+            "clientHeight": 290,
+            "scrollHeight": 377,
+            "maxScroll": 87
+          },
+          "root": {
+            "clientHeight": 900,
+            "scrollHeight": 900,
+            "maxScroll": 0
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": false,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "top": 0,
+              "bottom": 0,
+              "left": 0,
+              "right": 0
+            },
+            "visibleRect": null,
+            "hitEl": null
+          },
+          "cancel": {
+            "hit": false,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "top": 0,
+              "bottom": 0,
+              "left": 0,
+              "right": 0
+            },
+            "visibleRect": null,
+            "hitEl": null
+          },
+          "boardRow": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 27,
+              "y": 511.9,
+              "width": 291,
+              "height": 42.2,
+              "top": 511.9,
+              "bottom": 554.1,
+              "left": 27,
+              "right": 318
+            },
+            "visibleRect": {
+              "top": 511.9,
+              "bottom": 554.1,
+              "left": 27,
+              "right": 318
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
+          }
+        },
+        "formOpen": {
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 1020,
+            "maxScroll": 363,
+            "overflowY": "auto",
+            "position": "absolute",
+            "boxBottom": 709,
+            "boxHeight": 657
+          },
+          "slot": {
+            "clientHeight": 0,
+            "scrollHeight": 377,
+            "maxScroll": 377
+          },
+          "root": {
+            "clientHeight": 900,
+            "scrollHeight": 900,
+            "maxScroll": 0
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 214,
+              "y": 661.5,
+              "width": 42,
+              "height": 27,
+              "top": 661.5,
+              "bottom": 688.5,
+              "left": 214,
+              "right": 256
+            },
+            "visibleRect": {
+              "top": 661.5,
+              "bottom": 688.5,
+              "left": 214,
+              "right": 256
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 264,
+              "y": 661.5,
+              "width": 42,
+              "height": 27,
+              "top": 661.5,
+              "bottom": 688.5,
+              "left": 264,
+              "right": 306
+            },
+            "visibleRect": {
+              "top": 661.5,
+              "bottom": 688.5,
+              "left": 264,
+              "right": 306
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": null
+        },
+        "pipeline": {
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 973,
+            "maxScroll": 316,
+            "overflowY": "auto",
+            "position": "absolute",
+            "boxBottom": 709,
+            "boxHeight": 657
+          },
+          "slot": {
+            "clientHeight": 0,
+            "scrollHeight": 377,
+            "maxScroll": 377
+          },
+          "root": {
+            "clientHeight": 900,
+            "scrollHeight": 900,
+            "maxScroll": 0
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 214,
+              "y": 674,
+              "width": 42,
+              "height": 27,
+              "top": 674,
+              "bottom": 701,
+              "left": 214,
+              "right": 256
+            },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 214,
+              "right": 256
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 264,
+              "y": 674,
+              "width": 42,
+              "height": 27,
+              "top": 674,
+              "bottom": 701,
+              "left": 264,
+              "right": 306
+            },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 264,
+              "right": 306
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": null
+        },
+        "scrolled": {
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 973,
+            "maxScroll": 316,
+            "overflowY": "auto",
+            "position": "absolute",
+            "boxBottom": 709,
+            "boxHeight": 657
+          },
+          "slot": {
+            "clientHeight": 0,
+            "scrollHeight": 377,
+            "maxScroll": 377
+          },
+          "root": {
+            "clientHeight": 900,
+            "scrollHeight": 900,
+            "maxScroll": 0
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 214,
+              "y": 674,
+              "width": 42,
+              "height": 27,
+              "top": 674,
+              "bottom": 701,
+              "left": 214,
+              "right": 256
+            },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 214,
+              "right": 256
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 264,
+              "y": 674,
+              "width": 42,
+              "height": 27,
+              "top": 674,
+              "bottom": 701,
+              "left": 264,
+              "right": 306
+            },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 264,
+              "right": 306
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": null
+        },
+        "boardScrolled": {
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 973,
+            "maxScroll": 316,
+            "overflowY": "auto",
+            "position": "absolute",
+            "boxBottom": 709,
+            "boxHeight": 657
+          },
+          "slot": {
+            "clientHeight": 0,
+            "scrollHeight": 377,
+            "maxScroll": 377
+          },
+          "root": {
+            "clientHeight": 900,
+            "scrollHeight": 900,
+            "maxScroll": 0
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 214,
+              "y": 647.7,
+              "width": 42,
+              "height": 27,
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 214,
+              "right": 256
+            },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 214,
+              "right": 256
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 264,
+              "y": 647.7,
+              "width": 42,
+              "height": 27,
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 264,
+              "right": 306
+            },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 264,
+              "right": 306
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": null
+        },
+        "boardInView": {
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 973,
+            "maxScroll": 316,
+            "overflowY": "auto",
+            "position": "absolute",
+            "boxBottom": 709,
+            "boxHeight": 657
+          },
+          "slot": {
+            "clientHeight": 0,
+            "scrollHeight": 377,
+            "maxScroll": 377
+          },
+          "root": {
+            "clientHeight": 900,
+            "scrollHeight": 900,
+            "maxScroll": 0
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 214,
+              "y": 647.7,
+              "width": 42,
+              "height": 27,
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 214,
+              "right": 256
+            },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 214,
+              "right": 256
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 264,
+              "y": 647.7,
+              "width": 42,
+              "height": 27,
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 264,
+              "right": 306
+            },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 264,
+              "right": 306
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": null
+        }
+      },
+      "b": {
+        "detail": {
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 657,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "absolute",
+            "boxBottom": 709,
+            "boxHeight": 657
+          },
+          "slot": {
+            "clientHeight": 290,
+            "scrollHeight": 377,
+            "maxScroll": 87
+          },
+          "root": {
+            "clientHeight": 900,
+            "scrollHeight": 900,
+            "maxScroll": 0
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": false,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "top": 0,
+              "bottom": 0,
+              "left": 0,
+              "right": 0
+            },
+            "visibleRect": null,
+            "hitEl": null
+          },
+          "cancel": {
+            "hit": false,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "top": 0,
+              "bottom": 0,
+              "left": 0,
+              "right": 0
+            },
+            "visibleRect": null,
+            "hitEl": null
+          },
+          "boardRow": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 27,
+              "y": 511.9,
+              "width": 291,
+              "height": 42.2,
+              "top": 511.9,
+              "bottom": 554.1,
+              "left": 27,
+              "right": 318
+            },
+            "visibleRect": {
+              "top": 511.9,
+              "bottom": 554.1,
+              "left": 27,
+              "right": 318
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
+          }
+        },
+        "formOpen": {
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 1020,
+            "maxScroll": 363,
+            "overflowY": "auto",
+            "position": "absolute",
+            "boxBottom": 709,
+            "boxHeight": 657
+          },
+          "slot": {
+            "clientHeight": 0,
+            "scrollHeight": 377,
+            "maxScroll": 377
+          },
+          "root": {
+            "clientHeight": 900,
+            "scrollHeight": 900,
+            "maxScroll": 0
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 214,
+              "y": 661.5,
+              "width": 42,
+              "height": 27,
+              "top": 661.5,
+              "bottom": 688.5,
+              "left": 214,
+              "right": 256
+            },
+            "visibleRect": {
+              "top": 661.5,
+              "bottom": 688.5,
+              "left": 214,
+              "right": 256
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 264,
+              "y": 661.5,
+              "width": 42,
+              "height": 27,
+              "top": 661.5,
+              "bottom": 688.5,
+              "left": 264,
+              "right": 306
+            },
+            "visibleRect": {
+              "top": 661.5,
+              "bottom": 688.5,
+              "left": 264,
+              "right": 306
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": null
+        },
+        "pipeline": {
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 973,
+            "maxScroll": 316,
+            "overflowY": "auto",
+            "position": "absolute",
+            "boxBottom": 709,
+            "boxHeight": 657
+          },
+          "slot": {
+            "clientHeight": 0,
+            "scrollHeight": 377,
+            "maxScroll": 377
+          },
+          "root": {
+            "clientHeight": 900,
+            "scrollHeight": 900,
+            "maxScroll": 0
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 214,
+              "y": 674,
+              "width": 42,
+              "height": 27,
+              "top": 674,
+              "bottom": 701,
+              "left": 214,
+              "right": 256
+            },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 214,
+              "right": 256
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 264,
+              "y": 674,
+              "width": 42,
+              "height": 27,
+              "top": 674,
+              "bottom": 701,
+              "left": 264,
+              "right": 306
+            },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 264,
+              "right": 306
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": null
+        },
+        "scrolled": {
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 973,
+            "maxScroll": 316,
+            "overflowY": "auto",
+            "position": "absolute",
+            "boxBottom": 709,
+            "boxHeight": 657
+          },
+          "slot": {
+            "clientHeight": 0,
+            "scrollHeight": 377,
+            "maxScroll": 377
+          },
+          "root": {
+            "clientHeight": 900,
+            "scrollHeight": 900,
+            "maxScroll": 0
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 214,
+              "y": 674,
+              "width": 42,
+              "height": 27,
+              "top": 674,
+              "bottom": 701,
+              "left": 214,
+              "right": 256
+            },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 214,
+              "right": 256
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 264,
+              "y": 674,
+              "width": 42,
+              "height": 27,
+              "top": 674,
+              "bottom": 701,
+              "left": 264,
+              "right": 306
+            },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 264,
+              "right": 306
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": null
+        },
+        "boardScrolled": {
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 973,
+            "maxScroll": 316,
+            "overflowY": "auto",
+            "position": "absolute",
+            "boxBottom": 709,
+            "boxHeight": 657
+          },
+          "slot": {
+            "clientHeight": 0,
+            "scrollHeight": 377,
+            "maxScroll": 377
+          },
+          "root": {
+            "clientHeight": 900,
+            "scrollHeight": 900,
+            "maxScroll": 0
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 214,
+              "y": 647.7,
+              "width": 42,
+              "height": 27,
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 214,
+              "right": 256
+            },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 214,
+              "right": 256
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 264,
+              "y": 647.7,
+              "width": 42,
+              "height": 27,
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 264,
+              "right": 306
+            },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 264,
+              "right": 306
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": null
+        },
+        "boardInView": {
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 973,
+            "maxScroll": 316,
+            "overflowY": "auto",
+            "position": "absolute",
+            "boxBottom": 709,
+            "boxHeight": 657
+          },
+          "slot": {
+            "clientHeight": 0,
+            "scrollHeight": 377,
+            "maxScroll": 377
+          },
+          "root": {
+            "clientHeight": 900,
+            "scrollHeight": 900,
+            "maxScroll": 0
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 214,
+              "y": 647.7,
+              "width": 42,
+              "height": 27,
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 214,
+              "right": 256
+            },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 214,
+              "right": 256
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 264,
+              "y": 647.7,
+              "width": 42,
+              "height": 27,
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 264,
+              "right": 306
+            },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 264,
+              "right": 306
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": null
+        }
+      }
+    },
+    "narrow": {
+      "a": {
+        "detail": {
+          "rail": {
+            "clientHeight": 678,
+            "scrollHeight": 678,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "static",
+            "boxBottom": 756.9,
+            "boxHeight": 678.3
+          },
+          "slot": {
+            "clientHeight": 377,
+            "scrollHeight": 377,
+            "maxScroll": 0
+          },
+          "root": {
+            "clientHeight": 1200,
+            "scrollHeight": 1306,
+            "maxScroll": 106
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": false,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "top": 0,
+              "bottom": 0,
+              "left": 0,
+              "right": 0
+            },
+            "visibleRect": null,
+            "hitEl": null
+          },
+          "cancel": {
+            "hit": false,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "top": 0,
+              "bottom": 0,
+              "left": 0,
+              "right": 0
+            },
+            "visibleRect": null,
+            "hitEl": null
+          },
+          "boardRow": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 15,
+              "y": 472.7,
+              "width": 611,
+              "height": 42.2,
+              "top": 472.7,
+              "bottom": 514.9,
+              "left": 15,
+              "right": 626
+            },
+            "visibleRect": {
+              "top": 472.7,
+              "bottom": 514.9,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
+          }
+        },
+        "formOpen": {
+          "rail": {
+            "clientHeight": 1214,
+            "scrollHeight": 1214,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "static",
+            "boxBottom": 1292.4,
+            "boxHeight": 1213.8
+          },
+          "slot": {
+            "clientHeight": 377,
+            "scrollHeight": 377,
+            "maxScroll": 0
+          },
+          "root": {
+            "clientHeight": 1200,
+            "scrollHeight": 1842,
+            "maxScroll": 642
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 522,
+              "y": 854.3,
+              "width": 42,
+              "height": 27,
+              "top": 854.3,
+              "bottom": 881.3,
+              "left": 522,
+              "right": 564
+            },
+            "visibleRect": {
+              "top": 854.3,
+              "bottom": 881.3,
+              "left": 522,
+              "right": 564
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 572,
+              "y": 854.3,
+              "width": 42,
+              "height": 27,
+              "top": 854.3,
+              "bottom": 881.3,
+              "left": 572,
+              "right": 614
+            },
+            "visibleRect": {
+              "top": 854.3,
+              "bottom": 881.3,
+              "left": 572,
+              "right": 614
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 15,
+              "y": 1008.3,
+              "width": 611,
+              "height": 42.2,
+              "top": 1008.3,
+              "bottom": 1050.5,
+              "left": 15,
+              "right": 626
+            },
+            "visibleRect": {
+              "top": 1008.3,
+              "bottom": 1050.5,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
+          }
+        },
+        "pipeline": {
+          "rail": {
+            "clientHeight": 1284,
+            "scrollHeight": 1284,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "static",
+            "boxBottom": 1362.6,
+            "boxHeight": 1284
+          },
+          "slot": {
+            "clientHeight": 377,
+            "scrollHeight": 377,
+            "maxScroll": 0
+          },
+          "root": {
+            "clientHeight": 1200,
+            "scrollHeight": 1912,
+            "maxScroll": 712
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 522,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 572,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 15,
+              "y": 1078.5,
+              "width": 611,
+              "height": 42.2,
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
+            },
+            "visibleRect": {
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
+          }
+        },
+        "scrolled": {
+          "rail": {
+            "clientHeight": 1284,
+            "scrollHeight": 1284,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "static",
+            "boxBottom": 1362.6,
+            "boxHeight": 1284
+          },
+          "slot": {
+            "clientHeight": 377,
+            "scrollHeight": 377,
+            "maxScroll": 0
+          },
+          "root": {
+            "clientHeight": 1200,
+            "scrollHeight": 1912,
+            "maxScroll": 712
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 522,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 572,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 15,
+              "y": 1078.5,
+              "width": 611,
+              "height": 42.2,
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
+            },
+            "visibleRect": {
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
+          }
+        },
+        "boardScrolled": {
+          "rail": {
+            "clientHeight": 1284,
+            "scrollHeight": 1284,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "static",
+            "boxBottom": 1362.6,
+            "boxHeight": 1284
+          },
+          "slot": {
+            "clientHeight": 377,
+            "scrollHeight": 377,
+            "maxScroll": 0
+          },
+          "root": {
+            "clientHeight": 1200,
+            "scrollHeight": 1912,
+            "maxScroll": 712
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 522,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 572,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 15,
+              "y": 1078.5,
+              "width": 611,
+              "height": 42.2,
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
+            },
+            "visibleRect": {
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
+          }
+        },
+        "boardInView": {
+          "rail": {
+            "clientHeight": 1284,
+            "scrollHeight": 1284,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "static",
+            "boxBottom": 1362.6,
+            "boxHeight": 1284
+          },
+          "slot": {
+            "clientHeight": 377,
+            "scrollHeight": 377,
+            "maxScroll": 0
+          },
+          "root": {
+            "clientHeight": 1200,
+            "scrollHeight": 1912,
+            "maxScroll": 712
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 522,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 572,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 15,
+              "y": 1078.5,
+              "width": 611,
+              "height": 42.2,
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
+            },
+            "visibleRect": {
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
+          }
+        }
+      },
+      "b": {
+        "detail": {
+          "rail": {
+            "clientHeight": 678,
+            "scrollHeight": 678,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "static",
+            "boxBottom": 756.9,
+            "boxHeight": 678.3
+          },
+          "slot": {
+            "clientHeight": 377,
+            "scrollHeight": 377,
+            "maxScroll": 0
+          },
+          "root": {
+            "clientHeight": 1200,
+            "scrollHeight": 1306,
+            "maxScroll": 106
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": false,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "top": 0,
+              "bottom": 0,
+              "left": 0,
+              "right": 0
+            },
+            "visibleRect": null,
+            "hitEl": null
+          },
+          "cancel": {
+            "hit": false,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "top": 0,
+              "bottom": 0,
+              "left": 0,
+              "right": 0
+            },
+            "visibleRect": null,
+            "hitEl": null
+          },
+          "boardRow": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 15,
+              "y": 472.7,
+              "width": 611,
+              "height": 42.2,
+              "top": 472.7,
+              "bottom": 514.9,
+              "left": 15,
+              "right": 626
+            },
+            "visibleRect": {
+              "top": 472.7,
+              "bottom": 514.9,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
+          }
+        },
+        "formOpen": {
+          "rail": {
+            "clientHeight": 1020,
+            "scrollHeight": 1020,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "static",
+            "boxBottom": 1098.6,
+            "boxHeight": 1020
+          },
+          "slot": {
+            "clientHeight": 183,
+            "scrollHeight": 377,
+            "maxScroll": 194
+          },
+          "root": {
+            "clientHeight": 1200,
+            "scrollHeight": 1648,
+            "maxScroll": 448
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 522,
+              "y": 854.3,
+              "width": 42,
+              "height": 27,
+              "top": 854.3,
+              "bottom": 881.3,
+              "left": 522,
+              "right": 564
+            },
+            "visibleRect": {
+              "top": 854.3,
+              "bottom": 881.3,
+              "left": 522,
+              "right": 564
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 572,
+              "y": 854.3,
+              "width": 42,
+              "height": 27,
+              "top": 854.3,
+              "bottom": 881.3,
+              "left": 572,
+              "right": 614
+            },
+            "visibleRect": {
+              "top": 854.3,
+              "bottom": 881.3,
+              "left": 572,
+              "right": 614
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 15,
+              "y": 1008.3,
+              "width": 611,
+              "height": 42.2,
+              "top": 1008.3,
+              "bottom": 1050.5,
+              "left": 15,
+              "right": 626
+            },
+            "visibleRect": {
+              "top": 1008.3,
+              "bottom": 1050.5,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
+          }
+        },
+        "pipeline": {
+          "rail": {
+            "clientHeight": 1020,
+            "scrollHeight": 1020,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "static",
+            "boxBottom": 1098.6,
+            "boxHeight": 1020
+          },
+          "slot": {
+            "clientHeight": 113,
+            "scrollHeight": 377,
+            "maxScroll": 264
+          },
+          "root": {
+            "clientHeight": 1200,
+            "scrollHeight": 1648,
+            "maxScroll": 448
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 522,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 572,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": true,
+            "rect": {
+              "x": 15,
+              "y": 1078.5,
+              "width": 611,
+              "height": 42.2,
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
+            },
+            "visibleRect": {
+              "top": 1078.5,
+              "bottom": 1098.6,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "span.column-summary",
+            "kind": "backlog-summary"
+          }
+        },
+        "scrolled": {
+          "rail": {
+            "clientHeight": 1020,
+            "scrollHeight": 1020,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "static",
+            "boxBottom": 1098.6,
+            "boxHeight": 1020
+          },
+          "slot": {
+            "clientHeight": 113,
+            "scrollHeight": 377,
+            "maxScroll": 264
+          },
+          "root": {
+            "clientHeight": 1200,
+            "scrollHeight": 1648,
+            "maxScroll": 448
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 522,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 572,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": true,
+            "rect": {
+              "x": 15,
+              "y": 1078.5,
+              "width": 611,
+              "height": 42.2,
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
+            },
+            "visibleRect": {
+              "top": 1078.5,
+              "bottom": 1098.6,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "span.column-summary",
+            "kind": "backlog-summary"
+          }
+        },
+        "boardScrolled": {
+          "rail": {
+            "clientHeight": 1020,
+            "scrollHeight": 1020,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "static",
+            "boxBottom": 1098.6,
+            "boxHeight": 1020
+          },
+          "slot": {
+            "clientHeight": 113,
+            "scrollHeight": 377,
+            "maxScroll": 264
+          },
+          "root": {
+            "clientHeight": 1200,
+            "scrollHeight": 1648,
+            "maxScroll": 448
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 522,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 572,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": true,
+            "rect": {
+              "x": 15,
+              "y": 1078.5,
+              "width": 611,
+              "height": 42.2,
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
+            },
+            "visibleRect": {
+              "top": 1078.5,
+              "bottom": 1098.6,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "span.column-summary",
+            "kind": "backlog-summary"
+          }
+        },
+        "boardInView": {
+          "rail": {
+            "clientHeight": 1020,
+            "scrollHeight": 1020,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "static",
+            "boxBottom": 1098.6,
+            "boxHeight": 1020
+          },
+          "slot": {
+            "clientHeight": 113,
+            "scrollHeight": 377,
+            "maxScroll": 264
+          },
+          "root": {
+            "clientHeight": 1200,
+            "scrollHeight": 1648,
+            "maxScroll": 448
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 522,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "hitEl": "button.action"
+          },
+          "cancel": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 572,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "hitEl": "button.action"
+          },
+          "boardRow": {
+            "hit": true,
+            "inViewport": true,
+            "clipped": false,
+            "rect": {
+              "x": 14,
+              "y": 985,
+              "width": 612,
+              "height": 24.8,
+              "top": 985,
+              "bottom": 1009.8,
+              "left": 14,
+              "right": 626
+            },
+            "visibleRect": {
+              "top": 985.5,
+              "bottom": 1009.8,
+              "left": 14,
+              "right": 626
+            },
+            "hitEl": "span.column-summary",
+            "kind": "column-summary"
+          }
+        }
+      }
+    }
+  },
+  "failures": []
+}
