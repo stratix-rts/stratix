@@ -50,6 +50,8 @@
  *
  * env 组装（@since v3.44，task_090）：spawn options 的 env 字段在这里**统一拼一次**
  *   （spawn-env.ts）—— STRATIX_CLI_ENV > 主进程代理类变量透传 > 调用方逐次 env。
+ *   其中夹一段**mise tracked-configs 开工预检**（@since task_1797267467672_83）：
+ *   目标目录不可写时注入 MISE_STATE_DIR（免跟踪）或直接带可读原因快速失败。
  *   why 在这层：这是唯一「所有 CLI 都会经过」的 spawn 口，各 adapter 零改动。
  *
  * cwd 供给（@since v3.44，task_165 / DESIGN-workspace §8 M0-01）：子进程工作目录由注入的
@@ -87,6 +89,7 @@ import {
   type SandboxPolicy,
 } from './sandbox-whitelist';
 import { resolveSpawnEnv } from './spawn-env';
+import { resolveMiseFallbackDirs } from './mise-tracked-configs';
 import { buildSpawnFailureReason } from './spawn-failure-evidence';
 import {
   defaultChildProcessActivityProbe,
@@ -318,9 +321,23 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     // 否则它的 WebFetch / curl 撞外网黑洞 → 空转重试零输出 → 120s 看门狗杀进程。
     // 口径（STRATIX_CLI_ENV > 主进程代理透传 > 调用方显式）见 spawn-env.ts 文件头；
     // 各 adapter 零改动 —— 注入点就在这层 spawn options 组装处。
-    const envAssembly = resolveSpawnEnv(effective.env);
-    for (const warning of envAssembly.warnings) logger(`[cli-transport] ${warning}`);
     const executionEnvironment = options.executionEnvironment;
+    const envAssembly = resolveSpawnEnv(effective.env, {
+      fallbackDirs: resolveMiseFallbackDirs(executionEnvironment),
+      // —— 预检只在**任务执行**路径启用（@since task_1797268523202_91）——
+      //   只读 HOME 是 worker / 任务环境的特征；普通聊天跑在用户自己的 HOME 下，
+      //   不该被改 env。口径与 runtime 既有的「任务执行 vs 普通聊天」分界一致。
+      preflight: executionEnvironment !== undefined,
+    });
+    for (const warning of envAssembly.warnings) logger(`[cli-transport] ${warning}`);
+    // —— 开工预检快速失败（@since task_1797267467672_83）——
+    //   mise 的 tracked-configs 目标目录不可写**且**没有可写备选 ⇒ 这里就带可读原因失败，
+    //   不拉起子进程（否则 CLI 会以 exit=1 + 一句 mise WARN 收场，根因被 stderr 截断吃掉）。
+    //   失败码沿用 spawn_failed（拉起失败那一档）；消息里直接写着「tracked-configs 目录不可写」。
+    if (envAssembly.blocked) {
+      yield { type: 'error', message: envAssembly.blocked.reason, code: 'spawn_failed' };
+      return;
+    }
     const env = executionEnvironment
       ? resolveTaskExecutionEnv(envAssembly.env, executionEnvironment)
       : envAssembly.env;
