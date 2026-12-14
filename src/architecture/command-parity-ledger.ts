@@ -57,6 +57,8 @@ export const COMMAND_PARITY_LEDGER: readonly ParityEntry[] = [
   { command: 'theme.set', status: 'UI_ONLY', reason: '本地外观偏好，不改变任何世界状态。' },
   { command: 'hud.layer.set', status: 'UI_ONLY', reason: 'HUD 图层显隐，纯表现层。' },
   { command: 'hud.layer.hold', status: 'UI_ONLY', reason: 'HUD 图层临时保持，纯表现层。' },
+  // @since v3.47（task_1797248631889_28）设置屏语言域：显示语言偏好，与 theme.set 同一口径。
+  { command: 'settings.locale', status: 'UI_ONLY', reason: '语言偏好：切换界面文案的显示语言，不改变任何世界状态。' },
   { command: 'selection.reset', status: 'UI_ONLY', reason: '清空框选是单位选择的视图态，本身不改世界。' },
   { command: 'link.open', status: 'UI_ONLY', reason: '打开外部会话连接要人在界面完成配对与授权。' },
   { command: 'link.resume', status: 'UI_ONLY', reason: '恢复外部会话连接由人发起（涉及人的会话）。' },
