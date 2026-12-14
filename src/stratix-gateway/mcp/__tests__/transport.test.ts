@@ -111,6 +111,7 @@ describe('MCP 传输层', () => {
       'stratix_chat_send',
       'stratix_mission_ready',
       'stratix_copilot_status',
+      'stratix_usage_list',
       'stratix_registry',
       'stratix_session_list',
       'stratix_session_get',

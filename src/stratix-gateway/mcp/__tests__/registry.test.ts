@@ -64,7 +64,7 @@ describe('MCP 工具注册表', () => {
     expect(registry.listTools().map((tool) => tool.name)).toEqual(registered);
   });
 
-  it('工具面按清单位次返回（六十二件，顺序固定）', () => {
+  it('工具面按清单位次返回（六十三件，顺序固定）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     expect(registry.listTools().map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot', // §2.1
@@ -94,6 +94,7 @@ describe('MCP 工具注册表', () => {
       'stratix_chat_send', //      §2.7
       'stratix_mission_ready',
       'stratix_copilot_status',
+      'stratix_usage_list', //     §2.60（task_1797240372891_3：usage 域新开 —— token 用量台账聚合，位次插在 copilot_status 与 registry 之间）
       'stratix_registry', //      §2.8
       'stratix_session_list', //   §2.10（session 域新开）
       'stratix_session_get', //    §2.11
@@ -236,7 +237,10 @@ describe('MCP 工具注册表', () => {
     );
     expect(names.indexOf('stratix_mission_ready')).toBe(names.indexOf('stratix_chat_send') + 1);
     expect(names.indexOf('stratix_copilot_status')).toBe(names.indexOf('stratix_mission_ready') + 1);
-    expect(names.indexOf('stratix_registry')).toBe(names.indexOf('stratix_copilot_status') + 1);
+    // v1.60：usage 域新开 —— stratix_usage_list 插在 copilot_status 与 registry 之间（排序位 10.3），
+    //   旧工具之间的相对次序不变（copilot_status 与 registry 相邻关系由 usage 隔一位）。
+    expect(names.indexOf('stratix_usage_list')).toBe(names.indexOf('stratix_copilot_status') + 1);
+    expect(names.indexOf('stratix_registry')).toBe(names.indexOf('stratix_usage_list') + 1);
   });
 
   it('没有显式排序位的工具排在有排序位的之后，仍按 name 码位序（兜底口径）', () => {

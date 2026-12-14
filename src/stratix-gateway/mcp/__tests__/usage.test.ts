@@ -1,0 +1,224 @@
+/**
+ * 文件职责：`stratix_usage_list`（SAC L2 · v1.60）的直调单测 —— 不经 schema 门、不建真服务，
+ *   host 用桩端口（readUsageLedger / taskResults），账目事件用内存夹具。
+ * 输入：内存事件 + 桩索引；输出：jest 断言（聚合口径 / 过滤 / 截断 / 错误映射）。
+ * 输入回执形状按信封 `structuredContent` 读（与 governance.test.ts 的 call 同款，本地内联一份）。
+ */
+
+import type { UsageEvent } from '../../../core/usage/usage-extract';
+import { usageListTool } from '../tools/usage';
+import type { McpHost } from '../types';
+import type { UsageLedgerPortEvents } from '../../../app/services/usage-reading';
+
+/** 基准时刻（本地 2026-12-14 12:00 —— day 过滤用例按本地日键取同一天）。 */
+const AT = new Date(2026, 11, 14, 12, 0, 0).getTime();
+
+/** 事件夹具（at 缺省基准时刻；tokens 可覆盖）。 */
+function event(patch: Partial<UsageEvent>): UsageEvent {
+  return {
+    taskId: 'task_1',
+    round: 1,
+    inputTokens: 100,
+    outputTokens: 20,
+    at: AT,
+    ...patch,
+  };
+}
+
+/** 桩读口：固定事件与索引。 */
+function readerHost(
+  events: readonly UsageEvent[],
+  taskIndex: UsageLedgerPortEvents['taskIndex'] = new Map(),
+): { host: McpHost } {
+  return {
+    host: {
+      getWorldState: () => {
+        throw new Error('夹具不允许走到世界态');
+      },
+      dispatchCommand: () => {
+        throw new Error('夹具不允许走到命令总线');
+      },
+      readUsageLedger: async () => ({ events, taskIndex }),
+    } as McpHost,
+  };
+}
+
+/** 直调 handler 并取成功信封的 data（ok 断言内联）。 */
+async function call(args: Record<string, unknown>, host: McpHost): Promise<Record<string, unknown>> {
+  const result = await usageListTool.handler(args, host);
+  const envelope = result.structuredContent as { ok: boolean; data: Record<string, unknown> };
+  expect(envelope.ok).toBe(true);
+  return envelope.data;
+}
+
+describe('stratix_usage_list：token 用量台账聚合（SAC L2 · v1.60）', () => {
+  test('总计 + 默认 instance 维分组：组键码位序、token 合计、缓存命中率（cachedRatioOf 口径）', async () => {
+    const index = new Map([
+      ['task_1', { characterId: 'ch-a', instanceId: 'wsp_a' }],
+      ['task_2', { characterId: 'ch-a', instanceId: 'wsp_a' }],
+      ['task_3', { characterId: 'ch-b', instanceId: null }],
+    ]);
+    const { host } = readerHost(
+      [
+        event({ taskId: 'task_1', inputTokens: 100, cachedTokens: 50, outputTokens: 20 }),
+        event({ taskId: 'task_2', inputTokens: 300, cachedTokens: 0, outputTokens: 60 }),
+        event({ taskId: 'task_3', inputTokens: 40, outputTokens: 10 }),
+      ],
+      index,
+    );
+
+    const data = await call({}, host);
+    expect(data.total).toEqual({
+      count: 3,
+      total_input: 440,
+      total_cached: 50,
+      total_output: 90,
+      cached_ratio: 50 / 490,
+    });
+    const groups = data.groups as {
+      returned: number;
+      total: number;
+      truncated: boolean;
+      items: Array<Record<string, unknown>>;
+    };
+    // 缺维（task_3 无 instance）如实归 '(unknown)'；组键码位序：'(unknown)' < 'wsp_a'。
+    expect(groups.items.map((item) => [item.kind, item.key])).toEqual([
+      ['instance', '(unknown)'],
+      ['instance', 'wsp_a'],
+    ]);
+    expect(groups.items[1]).toEqual({
+      kind: 'instance',
+      key: 'wsp_a',
+      count: 2,
+      total_input: 400,
+      total_cached: 50,
+      total_output: 80,
+      cached_ratio: 50 / 450,
+    });
+    expect(groups).toMatchObject({ returned: 2, total: 2, truncated: false });
+  });
+
+  test('group_by=character / task 维与 limit 截断（码位序截断，truncated 如实）', async () => {
+    const index = new Map([
+      ['task_1', { characterId: 'ch-b', instanceId: 'wsp_a' }],
+      ['task_2', { characterId: 'ch-a', instanceId: 'wsp_a' }],
+    ]);
+    const { host } = readerHost(
+      [
+        event({ taskId: 'task_1', inputTokens: 10, outputTokens: 1 }),
+        event({ taskId: 'task_2', inputTokens: 20, outputTokens: 2 }),
+      ],
+      index,
+    );
+
+    const byCharacter = await call({ group_by: 'character' }, host);
+    expect((byCharacter.groups as { items: unknown[] }).items).toEqual([
+      {
+        kind: 'character',
+        key: 'ch-a',
+        count: 1,
+        total_input: 20,
+        total_cached: 0,
+        total_output: 2,
+        cached_ratio: 0,
+      },
+      {
+        kind: 'character',
+        key: 'ch-b',
+        count: 1,
+        total_input: 10,
+        total_cached: 0,
+        total_output: 1,
+        cached_ratio: 0,
+      },
+    ]);
+
+    const byTask = await call({ group_by: 'task', limit: 1 }, host);
+    const groups = byTask.groups as { returned: number; total: number; truncated: boolean; items: Array<{ key: string }> };
+    expect(groups.total).toBe(2);
+    expect(groups.returned).toBe(1);
+    expect(groups.truncated).toBe(true);
+    // 码位序截断：task_1 在前。
+    expect(groups.items[0].key).toBe('task_1');
+  });
+
+  test('day / instance_id 过滤：day 按事件本地日键，instance 缺省归 wsp_sandbox 口径（COALESCE 双边归一）', async () => {
+    const otherDay = new Date(2026, 11, 13, 8, 0, 0).getTime();
+    const index = new Map([
+      ['task_1', { characterId: 'ch-a', instanceId: 'wsp_a' }],
+      ['task_2', { characterId: 'ch-a', instanceId: null }],
+      ['task_3', { characterId: 'ch-a', instanceId: 'wsp_b' }],
+    ]);
+    const { host } = readerHost(
+      [
+        event({ taskId: 'task_1', inputTokens: 10 }),
+        event({ taskId: 'task_2', inputTokens: 20 }),
+        event({ taskId: 'task_3', inputTokens: 40, at: otherDay }),
+      ],
+      index,
+    );
+
+    const dayFiltered = await call({ day: '2026-12-14' }, host);
+    expect((dayFiltered.total as { count: number }).count).toBe(2);
+    expect(dayFiltered.day).toBe('2026-12-14');
+
+    const instanceFiltered = await call({ instance_id: 'wsp_a' }, host);
+    // task_2 无归属 ⇒ 归 wsp_sandbox；instance_id=wsp_a 时被滤掉（wsp_b 那条已被 day 过滤掉）。
+    expect((instanceFiltered.total as { count: number }).count).toBe(1);
+
+    const sandbox = await call({ instance_id: 'wsp_sandbox' }, host);
+    expect((sandbox.total as { count: number }).count).toBe(1);
+    // COALESCE 口径由计数证明（null 归属 ≡ wsp_sandbox，两条查询各剩同一条）；
+    // 组键仍报账本原始维度：缺维如实 '(unknown)'，不因过滤改写归属。
+    expect((sandbox.groups as { items: Array<{ key: string }> }).items[0].key).toBe('(unknown)');
+  });
+
+  test('参数门：day 非日期键 / limit 越界 / group_by 词表外 → invalid_arguments', async () => {
+    const { host } = readerHost([], new Map());
+    for (const args of [
+      { day: '2026/12/14' },
+      { limit: 0 },
+      { limit: 101 },
+      { group_by: 'model' },
+    ]) {
+      await expect(usageListTool.handler(args, host)).rejects.toMatchObject({ code: 'invalid_arguments' });
+    }
+    // 合法边界不抛：limit=1 / limit=100 / group_by=task。
+    await call({ limit: 1 }, host);
+    await call({ limit: 100 }, host);
+    await call({ group_by: 'task' }, host);
+  });
+
+  test('端口未接 → internal_error；读口抛错 → internal_error（不回空报告）', async () => {
+    const bare: McpHost = {
+      getWorldState: () => {
+        throw new Error('夹具不允许走到世界态');
+      },
+      dispatchCommand: () => {
+        throw new Error('夹具不允许走到命令总线');
+      },
+    };
+    await expect(usageListTool.handler({}, bare)).rejects.toMatchObject({
+      code: 'internal_error',
+    });
+
+    const failing: McpHost = {
+      ...bare,
+      readUsageLedger: async () => {
+        throw new Error('账本炸了');
+      },
+    };
+    await expect(usageListTool.handler({}, failing)).rejects.toMatchObject({
+      code: 'internal_error',
+      message: expect.stringContaining('账本炸了'),
+    });
+  });
+
+  test('零事件：total 全 0、cached_ratio=0（不产 NaN）、groups 空 + 放宽过滤的查法引导', async () => {
+    const { host } = readerHost([], new Map());
+    const data = await call({}, host);
+    expect(data.total).toEqual({ count: 0, total_input: 0, total_cached: 0, total_output: 0, cached_ratio: 0 });
+    expect((data.groups as { items: unknown[] }).items).toEqual([]);
+    expect((data.next as { tool: string }).tool).toBe('stratix_usage_list');
+  });
+});

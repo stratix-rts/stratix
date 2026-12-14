@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.58）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.60）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -200,7 +200,7 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 
 **排序位 ≠ 本文档的条目号**：两者**不再逐一对应**，是两套编号。条目号按「只加不删」递增（新条目永远追加在末尾，如 §2.9）；排序位按**域聚拢**（`mission` 域的工具挨在一起）。新增工具时：条目号取当前最大条目号 +1，排序位插进自己域的位置 —— 既有工具之间的相对次序不变。
 
-**注册工具矩阵（61 件）**：下表由 `DEFAULT_MCP_TOOLS` 经 `buildToolRegistry` 的实际排序生成，`src/stratix-gateway/mcp/__tests__/registry.test.ts` 逐行钉住；不要手改。在仓库根目录运行以下命令，用输出替换标记之间的内容：
+**注册工具矩阵（63 件）**：下表由 `DEFAULT_MCP_TOOLS` 经 `buildToolRegistry` 的实际排序生成，`src/stratix-gateway/mcp/__tests__/registry.test.ts` 逐行钉住；不要手改。在仓库根目录运行以下命令，用输出替换标记之间的内容：
 
 ```bash
 npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'; import { buildToolRegistry } from './src/stratix-gateway/mcp/registry'; const tools = buildToolRegistry(DEFAULT_MCP_TOOLS).listTools(); console.log('| 位次 | MCP 工具 | 域 | 动作 | 排序位 | 读写 |'); console.log('|---:|---|---|---|---:|---|'); tools.forEach((tool, index) => console.log('| ' + (index + 1) + ' | \`' + tool.name + '\` | ' + (tool.domain ?? '—') + ' | ' + (tool.verb ?? '—') + ' | ' + (tool.order ?? '—') + ' | ' + (tool.readOnly ? '只读' : '写') + ' |'));"
@@ -236,42 +236,44 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
 | 25 | `stratix_chat_send` | chat | send | 10 | 写 |
 | 26 | `stratix_mission_ready` | mission | ready | 10.1 | 只读 |
 | 27 | `stratix_copilot_status` | copilot | status | 10.2 | 只读 |
-| 28 | `stratix_registry` | registry | list | 11 | 只读 |
-| 29 | `stratix_session_list` | session | list | 12 | 只读 |
-| 30 | `stratix_session_get` | session | get | 13 | 只读 |
-| 31 | `stratix_session_interrupt` | session | interrupt | 14 | 写 |
-| 32 | `stratix_session_resume` | session | resume | 15 | 写 |
-| 33 | `stratix_session_fork` | session | fork | 16 | 写 |
-| 34 | `stratix_character_create` | character | create | 17 | 写 |
-| 35 | `stratix_character_delete` | character | delete | 18 | 写 |
-| 36 | `stratix_character_edit` | character | edit | 19 | 写 |
-| 37 | `stratix_context_get` | context | get | 28.1 | 只读 |
-| 38 | `stratix_context_append` | context | append | 28.2 | 写 |
-| 39 | `stratix_context_compact` | context | compact | 28.3 | 写 |
-| 40 | `stratix_dispatch_policy_get` | dispatch_policy | get | 29.1 | 只读 |
-| 41 | `stratix_dispatch_policy_set` | dispatch_policy | set | 29.2 | 写 |
-| 42 | `stratix_label_define` | label | define | 29.3 | 写 |
-| 43 | `stratix_capability_get` | capability | get | 29.4 | 只读 |
-| 44 | `stratix_worker_profile_set` | worker | set | 29.5 | 写 |
-| 45 | `stratix_task_enqueue` | task | enqueue | 29.6 | 写 |
-| 46 | `stratix_task_claim` | task | claim | 29.7 | 写 |
-| 47 | `stratix_task_heartbeat` | task | heartbeat | 29.8 | 写 |
-| 48 | `stratix_task_complete` | task | complete | 29.9 | 写 |
-| 49 | `stratix_task_fail` | task | fail | 29.91 | 写 |
-| 50 | `stratix_task_question` | task | question | 29.92 | 写 |
-| 51 | `stratix_review_submit` | task | review | 29.93 | 写 |
-| 52 | `stratix_goal_get` | task | get | 29.94 | 只读 |
-| 53 | `stratix_goal_propose` | task | propose | 29.95 | 写 |
-| 54 | `stratix_goal_advance` | task | advance | 29.96 | 写 |
-| 55 | `stratix_program_create` | program | create | 29.97 | 写 |
-| 56 | `stratix_program_get` | program | get | 29.98 | 只读 |
-| 57 | `stratix_program_advance` | program | advance | 29.99 | 写 |
-| 58 | `stratix_camera_enter_overview` | camera | enter | 30 | 写 |
-| 59 | `stratix_camera_exit_overview` | camera | exit | 30.1 | 写 |
-| 60 | `stratix_camera_center` | camera | center | 30.2 | 写 |
-| 61 | `stratix_camera_focus_unit` | camera | focus | 30.3 | 写 |
-| 62 | `stratix_vision_describe` | vision | describe | 31 | 只读 |
+| 28 | `stratix_usage_list` | usage | list | 10.3 | 只读 |
+| 29 | `stratix_registry` | registry | list | 11 | 只读 |
+| 30 | `stratix_session_list` | session | list | 12 | 只读 |
+| 31 | `stratix_session_get` | session | get | 13 | 只读 |
+| 32 | `stratix_session_interrupt` | session | interrupt | 14 | 写 |
+| 33 | `stratix_session_resume` | session | resume | 15 | 写 |
+| 34 | `stratix_session_fork` | session | fork | 16 | 写 |
+| 35 | `stratix_character_create` | character | create | 17 | 写 |
+| 36 | `stratix_character_delete` | character | delete | 18 | 写 |
+| 37 | `stratix_character_edit` | character | edit | 19 | 写 |
+| 38 | `stratix_context_get` | context | get | 28.1 | 只读 |
+| 39 | `stratix_context_append` | context | append | 28.2 | 写 |
+| 40 | `stratix_context_compact` | context | compact | 28.3 | 写 |
+| 41 | `stratix_dispatch_policy_get` | dispatch_policy | get | 29.1 | 只读 |
+| 42 | `stratix_dispatch_policy_set` | dispatch_policy | set | 29.2 | 写 |
+| 43 | `stratix_label_define` | label | define | 29.3 | 写 |
+| 44 | `stratix_capability_get` | capability | get | 29.4 | 只读 |
+| 45 | `stratix_worker_profile_set` | worker | set | 29.5 | 写 |
+| 46 | `stratix_task_enqueue` | task | enqueue | 29.6 | 写 |
+| 47 | `stratix_task_claim` | task | claim | 29.7 | 写 |
+| 48 | `stratix_task_heartbeat` | task | heartbeat | 29.8 | 写 |
+| 49 | `stratix_task_complete` | task | complete | 29.9 | 写 |
+| 50 | `stratix_task_fail` | task | fail | 29.91 | 写 |
+| 51 | `stratix_task_question` | task | question | 29.92 | 写 |
+| 52 | `stratix_review_submit` | task | review | 29.93 | 写 |
+| 53 | `stratix_goal_get` | task | get | 29.94 | 只读 |
+| 54 | `stratix_goal_propose` | task | propose | 29.95 | 写 |
+| 55 | `stratix_goal_advance` | task | advance | 29.96 | 写 |
+| 56 | `stratix_program_create` | program | create | 29.97 | 写 |
+| 57 | `stratix_program_get` | program | get | 29.98 | 只读 |
+| 58 | `stratix_program_advance` | program | advance | 29.99 | 写 |
+| 59 | `stratix_camera_enter_overview` | camera | enter | 30 | 写 |
+| 60 | `stratix_camera_exit_overview` | camera | exit | 30.1 | 写 |
+| 61 | `stratix_camera_center` | camera | center | 30.2 | 写 |
+| 62 | `stratix_camera_focus_unit` | camera | focus | 30.3 | 写 |
+| 63 | `stratix_vision_describe` | vision | describe | 31 | 只读 |
 <!-- MCP-TOOL-MATRIX:END -->
+
 
 **返回信封**：统一信封，成功 `ok=true`；失败 `ok=false` 且 MCP 结果带 `isError=true`（业务失败），**协议级/参数级失败**走 JSON-RPC error（不设 `isError`）。完整定义见[附录 A](#附录-a返回信封与错误码总表)；传输层各类失败的具体错误码见 [§4.4 传输层错误信封](#44-mcp-server-的接入方式)。
 
@@ -3717,6 +3719,19 @@ scripts/stratix-dispatch.py assign \
 
 **副驾白名单**：本工具**在**副驾白名单内（`stratix_mission_update`）—— 副驾要批量调优先级就得能调。
 
+### 2.60 `stratix_usage_list`（v1.60 新增）
+
+> **何时用**：想知道「这几天 token 花在哪儿」—— 哪个实例 / 哪个角色 / 哪条任务用量最大、缓存命中怎么样；接了 mission token 预算之后想核对实际消耗。
+> **何时不用**：看编组任务的预估余额 —— 用 `stratix_copilot_status`（mission token 预算段）；看单条任务的结果与产出 —— 用 `stratix_task_result` / `stratix_task_status`。
+
+读取 **token 用量台账**（SAC L2 · usage 域第一件，排序位 10.3，插在 `stratix_copilot_status` 与 `stratix_registry` 之间，既有工具之间的相对次序不变）：总计 + 按实例 / 角色 / 任务的三维分组聚合，定位烧 token 的热点。**只回聚合，不回事件级明细**（事件行对模型没有再读的价值）；**token-only** —— 账目只记 token，本工具不碰 `costUsd`、不做任何成本换算。数据面是 `McpHost.readUsageLedger` 端口（权威实现 `src/app/services/usage-reading.ts` 的 `createUsageLedgerReader`：usage 账 `readAll` + 任务结果信封翻页 join 出 character / instance 维；生产装配见 context.ts 缺省组装 —— 有 taskResults 才装，与 missionTokenHistory 同款）；stdio 等无 service 宿主不挂这个键 ⇒ 工具如实报 `internal_error`，不回空报告冒充「没有用量」。
+
+**三维词表**（与 core 聚合的 model / day / pool 是两套口径）：`instance`（项目实例，缺维如实 `(unknown)`）/ `character`（角色）/ `task`（任务单，键 = taskId）。**过滤**：`day`（本地日期 `YYYY-MM-DD`，与账目文件名同键；不传 = 全部天）；`instance_id`（缺省归 `wsp_sandbox` 口径 —— 复用 core 的 COALESCE 双边归一；不传 = 全部实例；**组键仍报账本原始维度**，过滤归一不改写归属）。**截断**：组条目默认 20、上限 100，超额按组键**码位序**截断并带 `truncated`（组键排序稳定，顶部组就是用量最大的组）。聚合是纯函数（`summarizeUsageByDimensions`），cachedRatio 复用 core 的唯一定义（`cachedRatioOf`：命中 /（未命中输入 + 命中），零除 ⇒ 0，不产 NaN）。
+
+**错误**：`invalid_arguments`（`day` 不是 `YYYY-MM-DD` / `limit` 越界 / `group_by` 词表外）/ `internal_error`（本进程没有账目读口 —— 未接 `readUsageLedger` 端口，或账目读不出来）。
+
+**映射与落点**：工具 `src/stratix-gateway/mcp/tools/usage.ts`；聚合纯函数与读口 `src/app/services/usage-reading.ts`（SAC L2 —— 聚合零 IO，工具层直接复用）；账目写面在任务收尾链路（派单式走 wake-adapter 的 exec 信封逐行捕获，拉取式走 task-service 的 `onPullRoundUsage` 端口），两侧落同一份 `<dataDir>/usage/` 账，读侧只消费 —— 与派单记录的对账钉在 `src/app/__tests__/usage-reconciliation.test.ts`。**只读**：`readOnly=true`、零副作用、不新增错误码、不新增相位。
+
 ---
 
 ## 3. 一致性铁律
@@ -3897,7 +3912,7 @@ src/stratix-gateway/mcp/
 
 ### 4.2 域前缀与命名位
 
-**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`driver`（`_status` / `_claim`，项目级单活跃驱动者）、`task`（`_assign` / `_status` / `_result` / `_list` / `_wait` / `_unmerged_deliveries`（§2.55 —— 未并回交付只读清单，v1.53）/ `_cancel` / `_steer` / `_approve` / `_reject` 等，完整清单见 §2.0；`_steer` 见 §2.44 —— **运行中追加指令**：给一条正在跑的任务追加一条新指令，中止当前轮后续一轮，任务相位不变）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel` / `_complete`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 / §2.22 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的、人工关单；`_dualtrack`，§2.56 —— **双轨派生**：把同一份需求派给 2–3 个不同模型族的角色独立解题，一次原子落库）、`dualtrack`（`_synthesize`，§2.57 —— **合成记录落盘与审计**：把双轨两条轨道的对比结论固化成一份合成记录并追加一行 append-only 审计账本；**不做语义合成** —— 结论是调用方裁好的，工具只做确定性的事）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`context`（`_get` / `_append` / `_compact`，§2.23 / §2.24 / §2.25 —— 项目级上下文：读 / 追加 / 压缩）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、`dispatch_policy`（`_get` / `_set`，§2.26 / §2.27 —— 调度策略：读当前生效的策略 / 整份替换，先预览 diff、确认后落盘并记审计）、`label`（`_define`，§2.28 —— **受控标签词表**：加 / 移除 / 列，任务与画像的标签只能取自这份词表）、`capability`（`_get`，§2.29 —— **能力登记表读面**：列摘要 / 读全文）、`worker`（`_profile_set`，§2.30 —— **画像声明写面**：按 key 写能力档 / 模态 / 标签 / 池 / 并发 / 模板）、`camera`（`_enter_overview` / `_exit_overview` / `_center` / `_focus_unit`，§2.48–§2.51 —— **镜头面**：把镜头对到要看的地方；core 只转发同名 WorldEvent、世界层落位（**不持有相机状态** —— `WorldState` 里没有相机字段）、回执只报「命令已投递」；`unit` 域**仍空着** —— `unit.move` / `unit.select` 等留给次批 `mission_1796679285548_11`，本批不预占它）、`vision`（`_describe`，§2.58 —— **视觉面**：把白名单内的截图交给视觉模型看，回一段描述文本；**只读**、无副作用，且**不取代真看图** —— 描述是模型说的，不是已核对的事实）、无域（`stratix_registry`）。
+**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`driver`（`_status` / `_claim`，项目级单活跃驱动者）、`task`（`_assign` / `_status` / `_result` / `_list` / `_wait` / `_unmerged_deliveries`（§2.55 —— 未并回交付只读清单，v1.53）/ `_cancel` / `_steer` / `_approve` / `_reject` 等，完整清单见 §2.0；`_steer` 见 §2.44 —— **运行中追加指令**：给一条正在跑的任务追加一条新指令，中止当前轮后续一轮，任务相位不变）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel` / `_complete`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 / §2.22 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的、人工关单；`_dualtrack`，§2.56 —— **双轨派生**：把同一份需求派给 2–3 个不同模型族的角色独立解题，一次原子落库）、`dualtrack`（`_synthesize`，§2.57 —— **合成记录落盘与审计**：把双轨两条轨道的对比结论固化成一份合成记录并追加一行 append-only 审计账本；**不做语义合成** —— 结论是调用方裁好的，工具只做确定性的事）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`context`（`_get` / `_append` / `_compact`，§2.23 / §2.24 / §2.25 —— 项目级上下文：读 / 追加 / 压缩）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、`dispatch_policy`（`_get` / `_set`，§2.26 / §2.27 —— 调度策略：读当前生效的策略 / 整份替换，先预览 diff、确认后落盘并记审计）、`label`（`_define`，§2.28 —— **受控标签词表**：加 / 移除 / 列，任务与画像的标签只能取自这份词表）、`capability`（`_get`，§2.29 —— **能力登记表读面**：列摘要 / 读全文）、`worker`（`_profile_set`，§2.30 —— **画像声明写面**：按 key 写能力档 / 模态 / 标签 / 池 / 并发 / 模板）、`camera`（`_enter_overview` / `_exit_overview` / `_center` / `_focus_unit`，§2.48–§2.51 —— **镜头面**：把镜头对到要看的地方；core 只转发同名 WorldEvent、世界层落位（**不持有相机状态** —— `WorldState` 里没有相机字段）、回执只报「命令已投递」；`unit` 域**仍空着** —— `unit.move` / `unit.select` 等留给次批 `mission_1796679285548_11`，本批不预占它）、`vision`（`_describe`，§2.58 —— **视觉面**：把白名单内的截图交给视觉模型看，回一段描述文本；**只读**、无副作用，且**不取代真看图** —— 描述是模型说的，不是已核对的事实）、`usage`（`_list`，§2.60，v1.60 —— **token 用量台账聚合只读面**：总计 + 实例 / 角色 / 任务三维分组，只回聚合不回明细；动词取既有受控词表的 `list`，不新增扩展动词）、无域（`stratix_registry`）。
 
 **预留命名位**：
 
@@ -4216,6 +4231,7 @@ approved / completed / failed / cancelled / artifacts）此前**只走总线**�
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.60 | 2026-12-14 | **token 用量台账聚合（§2.60 新增 · tools/list 六十二件 → 六十三件）**：新工具 `stratix_usage_list`（§2.60，新开 `usage` 域第一件，排序位 10.3 —— 插在 `stratix_copilot_status` 与 `stratix_registry` 之间）—— 读 **token-only** 用量账：总计 + 实例 / 角色 / 任务三维分组聚合，定位烧 token 的热点；**只回聚合不回明细**、不碰 `costUsd`、不做成本换算。**数据面**：`McpHost.readUsageLedger` 端口（`src/app/services/usage-reading.ts`：账目 `readAll` + 任务结果信封翻页 join character / instance 维，翻页封顶 500；聚合 `summarizeUsageByDimensions` 是纯函数，组键**码位序**稳定排，缺维如实 `(unknown)` 不编造；cachedRatio 复用 core `cachedRatioOf`）。**写面**（既有两路，本版补齐拉取式一路）：派单式 wake-adapter 的信封捕获照旧；拉取式回合经 task-service 新端口 `onPullRoundUsage`（done / error 分支各报一次、信封没带 usage 不报、上报抛错只记日志）—— 两侧落同一份 `<dataDir>/usage/` 账，**对账钉在 `src/app/__tests__/usage-reconciliation.test.ts`**。过滤：`day`（本地 `YYYY-MM-DD`）与 `instance_id`（缺省归 `wsp_sandbox` 口径，COALESCE 双边归一；**组键仍报账本原始维度**）；截断：组条目默认 20、上限 100，码位序截断带 `truncated`。**新域** `usage` 登记（§4.2，动词取受控词表既有 `list`）；**新工具进副驾白名单**（copilot.ts） | ✅ 纯增量：既有六十二件工具的名字、参数、语义与缺省行为**均未变**；新工具 `readOnly=true`、errors ⊆ 既有码（`invalid_arguments` / `internal_error`）、零副作用；端口缺省不挂 ⇒ 无 service 宿主行为逐字不变（工具如实 `internal_error`，不回空报告）；⚠️ **新增只读端口** `McpHost.readUsageLedger`（生产装配 = context.ts 缺省组装，有 taskResults 才装，与 missionTokenHistory 同款）；⚠️ task-service 新增**可选**上报端口 `onPullRoundUsage`（缺省不接 = 不落账，拉取式回合行为逐字不变）；⚠️ tools/list 六十二 → 六十三（注册序变化是客户端提示词缓存的一部分 —— `registry.test.ts` / `bearer-auth.test.ts` 已同步钉住新序） |
 | v1.59 | 2026-12-14 | **编组任务标签与批量优先级（§2.59 新增 · tools/list 六十一件 → 六十二件）**：新工具 `stratix_mission_update`（§2.59，mission 域写面，排序位 6.5 —— **批量改编组任务的 `priority` 与 `labels`**）。**两个缺口**：① 标签词表早已存在（kind / lang / domain / skill 四个命名空间，能挂 worker 画像），但**任务本体没有 label 字段** —— UI 的任务聚合只能靠标题关键词 grep；② mission 的优先级**只在建单时定**，此前没有任何工具能改既有 mission 的 priority（批量调整不存在）。**落点**：`<dataDir>/mission-metadata.json`（文件面持久化，原子替换写，条数上限 512）—— **不走 `HudCommand`**（core 侧没有这条通道，且 `src/core/**` 不在本单写范围）；**相位仍在 core 世界态里**，本单只碰两个**非相位**字段（priority / labels）—— 编组相位词表（MissionPhase）零改动，不新增相位、不改任何迁移规则。**读面先合账本再回**：`stratix_mission_status`（§2.6）回显 `labels`，就绪队列（`stratix_mission_ready` / `stratix_copilot_status`）按**有效优先级**排序 ⇒ 改过的优先级真的进排序（不是只改了账本）。**`stratix_mission_create` 同步加可选 `labels`**（§2.5）：建档**之前**校验词表（不在词表 ⇒ `unknown_label`，这次调用一条都不建，零副作用）。域规则由 `@stratix/task-engine` 的 `applyMissionMetadata` 裁决（只碰 priority / labels、终态不改写）。测试三钉见 §2.59 与 `packages/task-engine/tests/mission-labels.test.ts` / `src/stratix-gateway/mcp/__tests__/mission-labels-update.test.ts` | ✅ 纯增量：既有六十一件工具的名字、参数、语义与缺省行为**均未变**；新工具插在 `stratix_mission_status` 与 `stratix_mission_checkpoint` 之间（既有工具之间的相对次序不变）；⚠️ **新增文件面**（`<dataDir>/mission-metadata.json`）：标签与改过的优先级不进 `WorldState`、不进 SQLite（同 §2.28 / §2.57 的文件面写工具那一类）—— 读面一律先合账本；⚠️ `stratix_mission_status` 的返回形状**变宽**：单条与列表模式多出 `labels` 字段（加字段、不改语义，既有字段逐字未动）；⚠️ `stratix_mission_create` 多出**可选**参数 `labels`（不传 = 行为逐字不变）；⚠️ **新建工具进副驾白名单**（副驾要批量调优先级就得能调）；不新增错误码（复用 `invalid_arguments` / `mission_not_found` / `mission_terminal` / `unknown_label` / `internal_error`）、不新增相位 |
 | v1.58 | 2026-12-14 | **§2.56 增补「轨道执行单派发」（纯文档 · 不新增工具、不改任何工具的入参与返回）**：真机实测（2026-12-14 04:29，`mission_1797194474411_8`）—— `stratix_mission_dualtrack` 派生 + `stratix_mission_confirm` 逐轨确认后，轨道子任务停在 `running` 但**没有任何执行体在跑**（confirm 不派活，同 §2.14 口径；派生本身也不派单），还需经 `scripts/stratix-dispatch.py assign --mission-id <轨道id>` 逐轨补派执行单（写范围 / 验收命令按轨道各自给，脚本不伪造缺省白名单），双轨才真正开工。本版在 §2.56 增补「轨道执行单派发」说明段（confirm 之后、执行之前的完整五步时序：**派生 → 逐轨确认 → 逐轨补派执行单 → 独立解题 → 合成**），description 边界句点明「confirm 只让轨道进入 running，不产生执行体」，返回示例的 `next.hint` 同步补这一步 | ✅ 纯文档：工具面零变更（工具数量 / 名字 / 次序 / inputSchema / 返回形状全不变），不新增错误码、不新增相位；返回示例仅 `next.hint` 提示文案更新（`next` 指向的工具与 args 不变 —— hint 是给调用方的人读文案，不属于机器可读契约形状）；报告见 `reports/weak-model/task_1797197932150_4.md` |
 | v1.57 | 2026-12-14 | **聚合验收门「已结算」口径统一（§2.22 / §2.56 措辞同步 · 不新增工具、不改任何工具的入参形状）**：真机现场（`mission_1797190633933_1`）—— 双轨父任务两条轨道一轨 `cancelled`、一轨 `done`，`stratix_dualtrack_synthesize` 已成功合成落盘（synthesis version 1），父任务却**永远收不了尾**：包内聚合门（`@stratix/task-engine` 的 `evaluateParentMissionCompletion`）把阻塞判据钉在 `phase !== 'done'`，`cancelled` 被当「未完成」—— 而 §2.57 的合成前提认 `isTerminalPhase`（`done` / `cancelled` 都是终态），同一份父子树两种冲突语义并存。本版统一：**子任务「已结算」= 进终态（`done` / `cancelled`）**，判据只有一份（包里的 `isTerminalPhase`）。**落点在 core 侧裁决层**（包函数 forbidden）：`src/core/mission/machine.ts` 新增 `evaluateParentMissionCompletionWithSettlementRuling`（包函数先跑拿完整证据列表 → 剔掉已结算子任务 → 只剩已结算时放行；缺失 child 仍挡，不"看不见就放行"的铁律不变），`src/core/mission/manager.ts` 关单守门换吃裁决版；**证据面口径不动** —— `stratix_mission_status` 读回的 `aggregation.incomplete_child_ids` 照包函数原样如实列（含 `cancelled`，调用方要看见「是谁挡的」）。§2.22 三处（边界句 / 映射句两层口径分工 / 错误表）、§2.56、§2.6 同步 | ⚠️ **行为变更**：「只剩 cancelled 子任务挡门」的双轨父任务（以及任何叫停过子任务的单）现在**可以关单了** —— 此前这类父任务永远卡在 `running` 收不了尾；⚠️ **读回形状不变**：`aggregation` 的字段与 `incomplete_child_ids` 证据列表逐字未动（照旧含 `cancelled`），只有关单裁决变了；全部子任务 `done` 的部署行为逐字不变；⚠️ 缺失 child 仍挡门（v1.14 铁律不变）；报告见 `reports/weak-model/task_1797194520324_7.md` |
