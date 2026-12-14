@@ -39,6 +39,7 @@ import type { HudBusAdapter } from '../bridge/bus-adapter';
 import { defineEmptyState, EMPTY_STATE_TAG } from '../components/empty-state/empty-state';
 import { ReadingColumn } from '../components/reading-column/reading-column';
 import type { ReadingMessage, ReadingRole } from '../components/reading-column/reading-logic';
+import { isNarrowViewport, onNarrowViewportChange } from '../layout/narrow-viewport';
 import { MOTION_REDUCED_CSS } from '../theme/motion-tokens';
 
 import {
@@ -235,6 +236,10 @@ export function defineSessionPanel(): typeof HTMLElement {
     private _renderedKindFilter: SessionKindFilter | null = null;
     private _renderedExpandedId: string | null | undefined = undefined;
     private _renderedVisibleSessions: readonly SessionRecord[] = [];
+    /** 窄屏判定（mission_1796617749565_88）：窄屏下面板默认折叠成一行，保住战场中央带。 */
+    private _narrow = false;
+    /** 窄屏断点监听（跨断点时自动折叠）；退订在 disconnectedCallback —— 不漏订阅。 */
+    private _narrowUnsub: (() => void) | null = null;
 
     // —— 属性面 ——
     get deps(): SessionPanelDeps | null { return this._deps; }
@@ -261,6 +266,9 @@ export function defineSessionPanel(): typeof HTMLElement {
       // 统一空态组件（task_136）：先注册再渲染（幂等，重复 define 不抛）。
       defineEmptyState();
       this.renderChrome();
+      // 窄屏（mission_1796617749565_88）：默认折叠成一行 —— 窄屏下会话面板与任务看板
+      //   在流里叠起来会把战场中心盖住（相机中心单位连头顶名牌都读不到）。
+      this.bindNarrowViewport();
       // 折叠态同时挂 host 属性（面板外也能看到；CSS 的 :host([collapsed]) 靠它生效）。
       this.toggleAttribute('collapsed', this._collapsed);
       // 挂载前没有 shadowRoot，分区签名必须重来一次才能首绘。
@@ -272,8 +280,28 @@ export function defineSessionPanel(): typeof HTMLElement {
     disconnectedCallback(): void {
       // 资源必须可清理：不退订的话，反复挂卸会把订阅堆成 O(n)。
       this.releaseDeps();
+      this._narrowUnsub?.();
+      this._narrowUnsub = null;
       this.resetRenderCache();
       this.destroyReadingColumn();
+    }
+
+    /**
+     * 窄屏断点：窄屏 ⇒ 面板折叠成一行（战场最小可见区的前提）。
+     * 宽屏不动 —— 1440 既有布局逐项不变。
+     */
+    private bindNarrowViewport(): void {
+      this._narrow = isNarrowViewport();
+      if (this._narrow) this._collapsed = true;
+      this.toggleAttribute('collapsed', this._collapsed);
+      if (this._narrowUnsub) return;
+      this._narrowUnsub = onNarrowViewportChange((narrow) => {
+        this._narrow = narrow;
+        if (!narrow) return;      // 变宽：不改用户的折叠意图
+        this._collapsed = true;   // 变窄：自动折叠（保战场可见）
+        this.toggleAttribute('collapsed', true);
+        this.refresh();
+      });
     }
 
     // —— 交互 ——
@@ -772,9 +800,9 @@ export function defineSessionPanel(): typeof HTMLElement {
           <div class="head">
             <span class="title">会话</span>
             <span class="summary" data-role="summary">等待世界状态…</span>
-            <button type="button" class="chip" data-action="collapse">展开</button>
+            <button type="button" class="chip" data-action="collapse" aria-expanded="true" aria-controls="session-panel-body">展开</button>
           </div>
-          <div class="body" data-role="body">
+          <div class="body" data-role="body" id="session-panel-body">
             <div class="body-main" data-role="body-main"></div>
           </div>
         </div>
@@ -827,8 +855,15 @@ export function defineSessionPanel(): typeof HTMLElement {
 
       const summary = root.querySelector('[data-role="summary"]');
       const collapseBtn = root.querySelector<HTMLButtonElement>('button[data-action="collapse"]');
-      const collapseText = this._collapsed ? '展开' : '收起';
-      if (collapseBtn && collapseBtn.textContent !== collapseText) collapseBtn.textContent = collapseText;
+      if (collapseBtn) {
+        const collapseText = this._collapsed ? '展开' : '收起';
+        if (collapseBtn.textContent !== collapseText) collapseBtn.textContent = collapseText;
+        // 折叠入口的展开态（可发现 + 读屏可读）：钮是原生 button ⇒ Tab 可达、Enter/Space 触发。
+        const expanded = String(!this._collapsed);
+        if (collapseBtn.getAttribute('aria-expanded') !== expanded) {
+          collapseBtn.setAttribute('aria-expanded', expanded);
+        }
+      }
 
       const sessions = this._state?.sessions ?? [];
       const rowInputsChanged =

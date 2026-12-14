@@ -1164,7 +1164,8 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
       .split('}')
       .filter((chunk) => chunk.includes('backlog'))
       .map((chunk) => chunk.slice(chunk.lastIndexOf('{') + 1));
-    expect(backlogRules).toHaveLength(26);
+    // 26 → 27：mission_1796617749565_88 追加了「折叠态隐藏待办区」这一条（:host([collapsed]) .backlog）。
+    expect(backlogRules).toHaveLength(27);
     expect(appended).toContain('.action[data-action="backlog-confirm"]:disabled { color: var(--srf-text-disabled); border-color: var(--srf-border); cursor: not-allowed; }');
     // K3：待办行限高内滚 —— 盒最高 240px，超出在盒内滚（同 .detail pre, .files 的口径）。
     const rowsAt = appended.indexOf('.backlog-rows {');

@@ -48,6 +48,12 @@ export const MAIN_SCREEN_STYLE = `
     --hud-island-inset: ${CONTROL_ISLAND_SIDE_INSET_PX}px;
     /* 右下角件（小地图）占高 —— 右竖栏的下边界按它让开。 */
     --hud-corner-stack-h: ${CONTROL_ISLAND_METRICS.cornerStackHeightPx}px;
+    /* 战场最小可见区（mission_1796617749565_88）：窄屏下中央带留给战场 ——
+       相机中心单位 + 头顶名字 / 等级 / 气泡都要读得到，任何面板都不得盖住这一段。
+       单位是 cqh（容器查询高单位）：取值基准 = 最近的大小容器（.hud-root 自己，
+       container-type: size）⇒ 真的是「视口高的百分之几」，不是「宽的百分之几」
+       （margin 百分比按宽度解析，用百分比会算错 —— 这里用 margin-top 所以必须 cqh）。 */
+    --hud-battle-min-h: 40cqh;
     /* 左下事件轨带高：信息层级开关已收进 ⋯，只为事件轨保留让位，
        不再为 hidden 的旧开关带预留 92px。仍沿用 task_146 的唯一事实源，避免左栏压事件轨。 */
     --hud-corner-band-h: ${HUD_OVERLAY_BAND_METRICS.cornerBandPx - HUD_OVERLAY_BAND_METRICS.layerSwitchBandPx}px;
@@ -670,6 +676,15 @@ export const MAIN_SCREEN_STYLE = `
     .hud-bottom-bar { display: block; transform: none; }
     .hud-bottom-bar-body { width: auto; padding: var(--hud-gap); }
     .hud-bottom-bar-body > .hud-surface { width: auto; height: auto; overflow: visible; }
+    /* 战场最小可见区（mission_1796617749565_88）：窄屏下在两栏之前留出一段**固定空带** ——
+       相机中心单位 + 头顶名牌落在这一段里，面板盖不到它。
+       why 预留带而不是给面板封顶：面板高度随内容变（角色详情会长、看板卡片会变多），
+       封顶只能保证「面板不把战场挤没」，预留带才能保证「中心那一段恒定是空的」。
+       why 加在左栏（流内第一块面板）而不是两栏各加：两栏是兄弟块，加一次即整段留白，
+       两栏各自加会把空带变成两段、中间反而漏出面板。
+       why 40cqh：900px 高 ⇒ 360px 空带（顶栏与状态条之下、控制岛之上）——
+       相机中心（视口中点）稳稳落在带内，头顶名牌（中心上方约 60px）也在带内。 */
+    .hud-rail-left { margin-top: var(--hud-battle-min-h); }
   }
   /* 宽屏右栏层位（task_1797229384787_24）：宽屏的右栏是 absolute 浮层（叠在战场之上），
      栏级层位在这里才有意义 —— panel 档（20）。只对「宽屏」生效：精确补集写成
