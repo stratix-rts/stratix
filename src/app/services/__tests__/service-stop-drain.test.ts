@@ -430,4 +430,38 @@ describe('服务关停受控收尾（task_1797225421795_18 · R2 修正 task_179
       jest.useRealTimers();
     }
   });
+
+  test('⑨ stop 后不等收尾立刻 start：无双订阅（一次 failed 只落库/回流一次）', async () => {
+    const h = makeHarness({
+      scripts: [
+        abortableScript(),
+        scripted({ type: 'done', exitCode: 0, text: '重启后的活干完了。', sessionId: null }),
+      ],
+    });
+    const task = h.manager.assignTask({ characterId: 'ch-1', prompt: '跑很久的活' });
+    expect(task).not.toBeNull();
+    await flush();
+    expect(taskOf(h, task!.id)?.status).toBe('running');
+
+    h.stop();
+    // **不**等收尾结束，同一拍就重启（start 在 stop 返回后可立即调用：stop 同步清 null）。
+    // 旧订阅此刻必须让位 —— 否则新旧两条并存到收尾结束，这个窗口里的每个事件被处理两次。
+    const stop2 = h.service.start();
+
+    await waitFor(() => taskOf(h, task!.id)?.status === 'failed', '在跑任务被收成 failed');
+    await flush();
+    // failed 事件落在「收尾未完 + 已重启」的窗口里：只允许处理一次
+    expect(h.persisted.filter((r) => r.id === task!.id && r.status === 'failed')).toHaveLength(1);
+    expect(h.settled.filter((r) => r.id === task!.id && r.status === 'failed')).toHaveLength(1);
+
+    // 重启后的新活照常跑、completed 恰好各一次（无双订阅残留）
+    const second = h.manager.assignTask({ characterId: 'ch-1', prompt: '重启后的活' });
+    expect(second).not.toBeNull();
+    await waitFor(() => taskOf(h, second!.id)?.status === 'completed', '重启后的活收尾');
+    await flush();
+    expect(h.calls).toHaveLength(2);
+    expect(h.persisted.filter((r) => r.id === second!.id && r.status === 'completed')).toHaveLength(1);
+    expect(h.settled.filter((r) => r.id === second!.id && r.status === 'completed')).toHaveLength(1);
+    stop2();
+  });
 });

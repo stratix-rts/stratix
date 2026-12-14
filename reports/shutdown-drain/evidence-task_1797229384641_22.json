@@ -1,10 +1,10 @@
 {
-  "dataDir": "/home/hotjp/.openclaw/workspace/.openclaw/tmp/stratix-shutdown-drain-bKaNxg",
+  "dataDir": "/home/hotjp/.openclaw/workspace/.openclaw/tmp/stratix-shutdown-drain-38nXiO",
   "checks": [
     {
       "name": "真子进程起来了",
       "ok": true,
-      "detail": "pid=210295 活着=true"
+      "detail": "pid=241723 活着=true"
     },
     {
       "name": "第二条在排队",
@@ -19,7 +19,7 @@
     {
       "name": "在跑任务的真子进程真的死了（killTree）",
       "ok": true,
-      "detail": "pid=210295 活着=false"
+      "detail": "pid=241723 活着=false"
     },
     {
       "name": "终态是既有六态的 failed",
@@ -76,13 +76,13 @@
     "phase1": {
       "runningTaskId": "task_1",
       "queuedTaskId": "task_3",
-      "childPid": 210295,
+      "childPid": 241723,
       "childAliveAfterStop": false,
       "runningStatus": "failed",
       "runningOutput": "已中断：服务关停，收掉在跑任务（调用被取消，已终止进程）",
       "queuedStatus": "queued",
       "stopReturnedMs": 1,
-      "recordsFile": "/home/hotjp/.openclaw/workspace/.openclaw/tmp/stratix-shutdown-drain-bKaNxg/task-records.jsonl"
+      "recordsFile": "/home/hotjp/.openclaw/workspace/.openclaw/tmp/stratix-shutdown-drain-38nXiO/task-records.jsonl"
     },
     "phase2": {
       "awaitingTaskId": "task_1",

@@ -6288,6 +6288,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   let stop: (() => void) | null = null;
+  // 收尾窗口里尚未退订的旧订阅（@since task_1797229384641_22）：stop() 把退订排在收尾之后，
+  //   而 stop 同步清 null 允许立刻 start() —— 若不等收尾就重启，新旧两条订阅会并存到收尾结束，
+  //   窗口里每个事件被处理两次（双落库/双回流，用例 ⑨ 钉住）。start() 时让旧订阅立刻退位。
+  let pendingStopOff: (() => void) | null = null;
 
   return {
     prepareEvaluationWorkspace,
@@ -6298,6 +6302,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     // 单测隔离靠 resetBus，不必为订阅口多开一层注入）。
     start: (): (() => void) => {
       if (stop) return stop;
+      // 收尾未完就重启（stop 后不等收尾立刻 start）：旧订阅这一拍退位 —— 事件交付全归这条
+      //   新订阅（handleEvent 是同一份实例闭包，收尾的终态落库/回流不丢）；旧收尾 finally 里的
+      //   off() 对已退订的条目是幂等空操作（mitt 的 off 找不到 handler 时不做任何事）。
+      if (pendingStopOff) {
+        const staleOff = pendingStopOff;
+        pendingStopOff = null;
+        staleOff();
+      }
       const off = onWorldEvent(handleEvent);
       started = true;
       // @since task_249：订阅**之后**再水合（损坏记录要 failTask ⇒ 会发 task.failed 事件，
@@ -6333,9 +6345,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           return;
         }
         // 受控收尾（生产语义）：关掉在跑的轮次（abort ⇒ 杀进程树 ⇒ 失败落库），
-        //   等待有界（8s < gateway 的 10s 强退预算）。关掉的是「本进程真有执行现场」的，
-        //   排队中的走 core 的 cancelTask；待批准的挂单**不收**（task_249 契约：跨重启可续办）。
+        //   等待有界（8s < gateway 的 10s 强退预算）。只收「本进程真有执行现场」的：
+        //   排队中的与待批准的挂单**都不收**（无进程可杀；排队靠开机 requeueOnBoot 交还任务泵，
+        //   挂单靠 task_249 契约跨重启可续办）—— 详见 drainActiveWorkForShutdown 的 ①-b / ②。
+        pendingStopOff = off; // start() 若在收尾结束前重启，由它先退这条旧订阅（防双订阅窗口）
         void drainActiveWorkForShutdown().finally(() => {
+          if (pendingStopOff === off) pendingStopOff = null;
           // 退订排在收尾之后（failed 的落库/回流全在 handleEvent 里 —— 先退订就丢终态落库）。
           off();
         });
