@@ -37,7 +37,7 @@
 | # | 动作 | 战场上的操作方式（该有） | 反馈（视觉 / 音效 / 角色 reaction） | 改的真实状态 | 现状 |
 |---|---|---|---|---|---|
 | 1 | **批准计划** | 点头顶黄色 ? 的单位 → 弹出计划卡 → 点「批准」 | ? 浮标换回工作环（src/world/objects/task-fx.ts:189、:267-270 已证实）；角色气泡从「思考中」池切到「工作中」池（src/core/theme/bubble-copy.ts:86-88） | task.approve → manager.approveTask：awaiting_approval → running，单位回 busy，task.approved 事件（src/core/runtime.ts:847-849；src/core/task/manager.ts:158、:402） | **已有，入口在 HUD**：agent-panel 的批准按钮（src/hud/panels/agent-panel.ts:589；命令构造 src/hud/panels/agent-catalog.ts:580-582）；task-board 的「去审批」只是**选中单位**（src/hud/panels/task-board.ts:334-338）——**战场里点 ? 不会弹出批准入口** |
-| 2 | **驳回计划** | 同上，点「驳回」 | ? 换红色 !（task-fx.ts:189-194、:270）；气泡走 error 池（bubble-copy.ts:74） | task.reject → manager.rejectTask：awaiting → failed(rejected)，单位回收 idle（src/core/runtime.ts:850-852；src/core/task/manager.ts:164、:413） | **已有，入口在 HUD**（src/hud/panels/agent-panel.ts:595；agent-catalog.ts:585-587） |
+| 2 | **驳回计划** | 同上，点「驳回」 | ? 保持待批；修订重提后可再批准 | task.reject → manager.rejectTask：保持 awaiting_approval 并写 rejectedAt，可重提且计数留痕 | **已有，入口在 HUD**（src/hud/panels/agent-panel.ts；agent-catalog.ts） |
 | 3 | **派单** | 选中单位 → 右键一块空地（或拖到建筑地基上）→ 弹出派单框（prompt + 承接人 + 预算三档） | 目标点涟漪 + 信号弹（BattlefieldScene.ts:1403-1405）；单位气泡「收到新任务，正在拆解」（bubble-copy.ts:86） | task.assign：characterId / prompt / targetCharacterId / missionId / timeoutMs / idleTimeoutMs / maxOutputEvents / idempotencyKey / driver / workspace（src/core/runtime.ts:823-836 全字段已证实） | **已有，入口在 HUD**（new-task-dialog + agent-panel 表单；承接人推荐纯函数 src/hud/panels/task-assign-catalog.ts，权重 idle 0.5 / specialty 0.3 / successRate 0.2）。**战场上没有派单入口** |
 | 4 | **取消排队任务** | 右键一块地基（queued）→ 「撤掉」 | 地基消失 / 单位回静息 | task.cancel → manager.cancelTask，**仅 queued 可取消**（src/core/runtime.ts:840-842；相位裁决在状态机，拒绝走 Notice） | **已有，入口在 HUD**（task-board.ts:315-318；canCancel = status==='queued'，task-board-catalog.ts:186-196） |
 | 5 | **重派（换人重跑）** | 把失败单位拖到另一个角色身上 | 红色 ! 换工作环；被拖到的角色冒「这个我来！」（bubble-copy.ts:88） | task.assign 用**原始 prompt** 新建任务（task-board.ts:328-332，注释明写「绝不能拿卡片截断文案伪造指令」） | **已有，入口在 HUD**，且**只能重派给同一角色**（buildTaskAssignCommand(card.result.characterId, prompt)）——**「换人」这个动作现在不存在** |
@@ -251,7 +251,7 @@
 | 动作 | 改的真实状态 | 命令 / 入口 | 现状 | 证据 |
 |---|---|---|---|---|
 | 批准计划 | task: awaiting_approval → running | task.approve | 已有（HUD） | src/core/runtime.ts:847；src/hud/panels/agent-panel.ts:589 |
-| 驳回计划 | task: awaiting → failed(rejected) | task.reject | 已有（HUD） | src/core/runtime.ts:850；src/hud/panels/agent-panel.ts:595 |
+| 驳回计划 | task: 保持 awaiting_approval，写 rejectedAt，可重提 | task.reject | 已有（HUD） | src/core/runtime.ts；src/hud/panels/agent-panel.ts |
 | 派单 | WorldState.tasks 新增 | task.assign | 已有（HUD） | src/core/runtime.ts:823-836 |
 | 取消排队任务 | task: queued → cancelled | task.cancel | 已有（HUD，仅 queued） | src/core/runtime.ts:840；src/hud/panels/task-board.ts:315 |
 | 重派 | 新 task（原始 prompt，同角色） | task.assign | 已有（HUD，仅同角色） | src/hud/panels/task-board.ts:328-332 |

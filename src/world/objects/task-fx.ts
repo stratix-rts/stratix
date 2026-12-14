@@ -28,7 +28,7 @@
  * ============ 审批门挂起浮标（@since v3.25，task_049）============
  * task.awaiting_approval → awaiting（黄色 ?，驻留到下一次状态变化）：plan-first 任务的计划
  * 轮结束、等用户裁决。与 failed 的 ! 同一驻留语义（不自动过期 —— 门开着就该一直问）；
- * 批准（task.approved → started 相位）盖回工作环，驳回（task.failed）换成 !。
+ * 批准（task.approved → started 相位）盖回工作环；驳回 / 重提保持 awaiting 问号。
  * why 单位此刻不 busy（挂起不算忙）：busy 派生永远画环的裁决不会盖住 ? —— 状态与表现天然对齐。
  *
  * @since v3.17（task_038）；v3.25（task_049）追加 awaiting 浮标（审批门）；

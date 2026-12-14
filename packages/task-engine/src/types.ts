@@ -220,6 +220,11 @@ export interface CharacterTask {
    */
   readonly kind?: string;
   /**
+   * 前置角色任务 id（task-214 契约增补⑧）：工序链只从真实依赖自下而上投影，
+   * 项目类型包不预置执行顺序。缺省 = 无前置依赖。
+   */
+  readonly dependsOn?: readonly string[];
+  /**
    * 批准时刻（task-214 契约增补②）：awaiting_approval → running 的迁移时刻（毫秒时间戳）。
    * null / 缺省 = 还没被批准过（老数据按缺省，不炸）。
    */
@@ -229,6 +234,13 @@ export interface CharacterTask {
    * null / 缺省 = 没被取消过（老数据按缺省，不炸）。
    */
   readonly cancelledAt?: number | null;
+  /**
+   * 最近一次计划驳回时刻（task-214 契约增补⑦）。驳回不是终态：任务保持
+   * awaiting_approval，可修订后重提；null / 缺省 = 从未驳回（老数据按缺省）。
+   */
+  readonly rejectedAt?: number | null;
+  /** 计划重提次数（task-214 契约增补⑦）；每次重提同时追加 resubmitted 时间线事件。 */
+  readonly resubmissionCount?: number;
   /**
    * 成果物清单（task-214 契约增补⑤）：**正式契约字段**（此前只有 DB 列，契约面没有）。
    * 缺省 = 无成果物（老数据按缺省，不炸）。
@@ -310,6 +322,8 @@ export const TASK_TIMELINE_EVENT_TYPES = [
   'started',
   'awaiting_approval',
   'approved',
+  'rejected',
+  'resubmitted',
   'completed',
   'failed',
   'cancelled',

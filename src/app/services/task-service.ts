@@ -87,9 +87,9 @@
  *     兑底，状态机不留无人驱动的 running；
  *     **重复 / 并发批准只续发一次**（continuingTasks 闸）；批准开始续段前**先消费持久记录**
  *     ⇒ 续段中途崩溃由既有 running 孤儿对账诚实收尾，不会二次续发；
- *   ⑤ 驳回（task.reject 命令 → manager.rejectTask → task.failed 事件）：与其它失败同面
- *     （落库 + 回流 + exp —— 计划轮也是跑过的产出，「做过就有收获」），同时释放占位的
- *     busy 并继续泵队列（task.failed 事件处理里查挂单表补释放 —— 服务外驱动的收尾也要放门）；
+ *   ⑤ 驳回（task.reject 命令 → manager.rejectTask → task.rejected 事件）：保持 awaiting_approval，
+ *     写 rejectedAt 并落时间线；不 settle、不发 exp、不释放审批占位。修订后 resubmitTask 重提，
+ *     task.resubmitted 另落一拍并递增计数；批准仍走上面的续段路径，外部 fail 才释放挂单。
  *   ⑥ 非 plan-first 任务即使输出碰巧含 PLAN_WAIT 也不走门（没有指令就没有协议义务 ——
  *     那只是普通文本，检测只对 plan-first 任务生效）。
  *
@@ -413,7 +413,7 @@ export function restartResumeMarkerOf(task: CharacterTask): RestartResumeMarker 
  * completed 的 output 是**全文**（调用方传全文覆盖事件里的摘要）。
  * artifacts（task_048）：completed 才携带 —— parseTaskArtifacts(全文) 的序列化成果物
  * （JSON 字符串）；缺省 = 无（非终态快照 / 解析不出）。
- * plan（task_049）：awaiting_approval / 被驳回的 failed 快照携带 —— 计划草稿全文
+ * plan（task_049）：awaiting_approval（含被驳回待重提）快照携带 —— 计划草稿全文
  * （已剥离标记行）；approved 后 completed 的记录也带（溯源：这单是按哪份计划做完的）。
  * 缺省 = 无（非 plan-first 任务）。
  */
@@ -445,6 +445,12 @@ export interface TaskPersistRecord {
    * 缺省 / null = 没被取消过。
    */
   readonly cancelledAt?: number | null;
+  /** 最近一次计划驳回时刻（task-214 契约增补⑦，`rejected_at` 列）。 */
+  readonly rejectedAt?: number | null;
+  /** 计划重提次数（task-214 契约增补⑦，`task_meta` JSON）。 */
+  readonly resubmissionCount?: number;
+  /** 前置角色任务 id（task-214 契约增补⑧，`task_meta` JSON）。 */
+  readonly dependsOn?: readonly string[];
   /** @since v3.36（task_076）：关联 mission；缺省 / null = 普通任务，不触发 mission 回报。 */
   readonly missionId?: string | null;
   /**
@@ -1643,6 +1649,9 @@ export function taskEventToRecord(task: CharacterTask): TaskPersistRecord {
     ...(task.kind !== undefined ? { kind: task.kind } : {}),
     ...(task.approvedAt !== undefined ? { approvedAt: task.approvedAt } : {}),
     ...(task.cancelledAt !== undefined ? { cancelledAt: task.cancelledAt } : {}),
+    ...(task.rejectedAt !== undefined ? { rejectedAt: task.rejectedAt } : {}),
+    ...(task.resubmissionCount !== undefined ? { resubmissionCount: task.resubmissionCount } : {}),
+    ...(task.dependsOn !== undefined ? { dependsOn: [...task.dependsOn] } : {}),
     // task-214 契约增补⑤：成果物清单进契约字段 ⇒ 这里序列化成落库口径（JSON 串）。
     ...(task.artifacts && serializeTaskArtifacts(task.artifacts).length > 0
       ? { artifacts: serializeTaskArtifacts(task.artifacts) }
@@ -5268,12 +5277,33 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         if (!started) return;
         resumeApprovedTask(event.task);
         return;
+      case 'task.rejected':
+        recordTimeline(event.task, 'rejected', event.task.rejectedAt ?? undefined);
+        persist({
+          ...taskEventToRecord(event.task),
+          output: event.task.plan ?? '',
+          plan: event.task.plan ?? '',
+        });
+        return;
+      case 'task.resubmitted':
+        recordTimeline(
+          event.task,
+          'resubmitted',
+          undefined,
+          JSON.stringify({ resubmissionCount: event.task.resubmissionCount ?? 0 })
+        );
+        persist({
+          ...taskEventToRecord(event.task),
+          output: event.task.plan ?? '',
+          plan: event.task.plan ?? '',
+        });
+        return;
       case 'task.failed':
         // started / failed 的 output 都很短（空串 / 失败原因），快照直接落库。
         // completed 不在这里落：全文在 runTask 手里，那边落（见文件头「落库口径」）。
         // failed 的终态副作用（回流回调 + exp）挂在这里（task_039）：见文件头「终态收尾」 ——
         //   服务内四条失败路径与外部直发的 task.failed 都恰好流经这里一次。
-        // task_049：若被收尾的是挂起中的任务（驳回 / 挂起期外部 fail），释放它占住的 busy
+        // task_049：若被收尾的是挂起中的任务（挂起期外部 fail），释放它占住的 busy
         //   并继续泵队列 —— 收尾路径在服务外（命令驱动），不能靠 runTask 的 finally。
         // 拉取式任务（SAC A1）：只落快照、清认领簿记、收工作区 —— 回流 / exp / 会话记账不接
         //   （显式 complete / fail 归后续切片，见文件头）。
@@ -5332,12 +5362,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
-   * 释放挂单占住的执行位（task_049，驳回 / 挂起期外部收尾共用）：删挂单 → 释放 busy → 继续泵。
+   * 释放挂单占住的执行位（task_049，挂起期外部收尾）：删挂单 → 释放 busy → 继续泵。
    * 挂起任务占位不占队列（它早已出队），这里不需要动 queues。
    *
-   * @since task_249：同时**消费持久续段记录**（驳回 / 外部收尾后记录必须消失，
-   *   否则重启后又被当成"还等着批准"续发一次）；恢复出来的挂单若带 worktree 租约引用，
-   *   收尾时把租约**从登记处找回再 settle**（与首轮同一条路）—— 否则那个 worktree
+   * @since task_249：同时**消费持久续段记录**（外部收尾后记录必须消失，
+   *   否则重启后又被当成"还等着批准"续发一次）；驳回不经过这里，记录必须保留供重提。
+   *   恢复出来的挂单若带 worktree 租约引用，收尾时把租约**从登记处找回再 settle**（与首轮同一条路）—— 否则那个 worktree
    *   会永远停在登记处的 active 状态（现场没保存、目录没回收）。
    */
   const releaseAwaitingHold = (task: CharacterTask): void => {

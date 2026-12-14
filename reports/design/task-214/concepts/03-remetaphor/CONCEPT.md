@@ -27,11 +27,11 @@
 
 ## 1. 题材 / 主题 / 世界观
 
-**题材**：深夜海港的**灯楼群**（lighthouse quarter）。**主题**：灯即信息。
+**题材**：中世纪小镇的**灯楼群**（lighthouse quarter）。**主题**：灯即信息。
 
 **世界观（自洽闭环）**：
 
-- **项目实例（一个目录）= 一座灯港**（= 一张地图）。【已证实】`ProjectInstanceId` / `DEFAULT_INSTANCE_ID='wsp_sandbox'`（`packages/task-engine/src/types.ts:10,14`）；「一个 instance = 一个目录 = 一张地图 = 一份运行态」是 DESIGN-project-map.md §1.1 的不变量（`docs/DESIGN-project-map.md:65`）。
+- **项目实例（一个目录）= 一座小镇**（= 一张地图）。【已证实】`ProjectInstanceId` / `DEFAULT_INSTANCE_ID='wsp_sandbox'`（`packages/task-engine/src/types.ts:10,14`）；「一个 instance = 一个目录 = 一张地图 = 一份运行态」是 DESIGN-project-map.md §1.1 的不变量（`docs/DESIGN-project-map.md:65`）。
 - **Mission（编组任务）= 一栋灯楼**。【已证实】`MapRegion.id = mission id`（`src/world/objects/task-building.ts:69`）。
 - **CharacterTask（角色任务）= 楼上的一扇窗**。【已证实】`MapBuilding.id = task id`（`task-building.ts:86`）。
 - **角色 = 夜班灯匠**（LPC 像素人，暖橙工装）。
@@ -39,7 +39,7 @@
 - **Mission 收工 = 塔顶灯塔点亮**，光柱成为夜空的航标。
 
 **一句话讲给新手**：
-> 「这是一座夜班灯港。每栋楼是一批活儿，楼上的每扇窗是一个人在干的活儿。窗亮着就是在干，闪琥珀色是在等你点头，冒红烟是炸了。整栋楼的灯全亮，楼顶的灯塔就会亮起来。」
+> 「这是一座夜班小镇。每栋楼是一批活儿，楼上的每扇窗是一个人在干的活儿。窗亮着就是在干，闪琥珀色是在等你点头，冒红烟是炸了。整栋楼的灯全亮，楼顶的灯塔就会亮起来。」
 
 **为什么选灯楼而不是「工厂 / 城市 / 星图」**：
 
@@ -145,7 +145,7 @@
 
 - **开灯（有事）**：窗光把楼体轮廓「勾」出来，楼脚有光斑，楼是**活的**。整栋楼在画面里「有重量」。
 - **关灯（没事）**：楼退成**剪影**，只剩檐口一线亮边 + 窗框暗线，地面无光斑。画面**静**。
-- **关键设计要求**：**「关灯」必须是美的**。现状的空画布是「什么都没有」；本方案的空态是「夜港上一排安静的剪影楼」——**空态不再是缺陷，而是世界观的一部分**。这正面回应 owner 的「人物全站在空白画布里」。
+- **关键设计要求**：**「关灯」必须是美的**。现状的空画布是「什么都没有」；本方案的空态是「小镇夜景上一排安静的剪影楼」——**空态不再是缺陷，而是世界观的一部分**。这正面回应 owner 的「人物全站在空白画布里」。
 
 ### 4.5 音效方向（零音频文件，沿用 WebAudio 合成）
 
@@ -169,10 +169,10 @@
 
 | core 类型 / 字段 | 视觉对象 | file:line | 状态 |
 |---|---|---|---|
-| `WORLD_BOUNDS` 3200×2400 | 灯港（地图） | `src/core/types.ts:170` | 已证实 |
-| `ProjectInstanceId` / `DEFAULT_INSTANCE_ID='wsp_sandbox'` | 一座灯港（= 一个目录 = 一张地图） | `packages/task-engine/src/types.ts:10,14` | 已证实 |
-| `WorldState.activeInstanceId` | 当前所在灯港（大厅态 = null） | `src/core/types.ts:1551` | 已证实 |
-| `ProjectInstanceView` | 灯港名牌（`instance-nameplate.ts`） | `src/world/objects/instance-nameplate.ts` | 已证实（文件存在） |
+| `WORLD_BOUNDS` 3200×2400 | 小镇（地图） | `src/core/types.ts:170` | 已证实 |
+| `ProjectInstanceId` / `DEFAULT_INSTANCE_ID='wsp_sandbox'` | 一座小镇（= 一个目录 = 一张地图） | `packages/task-engine/src/types.ts:10,14` | 已证实 |
+| `WorldState.activeInstanceId` | 当前所在小镇（大厅态 = null） | `src/core/types.ts:1551` | 已证实 |
+| `ProjectInstanceView` | 小镇名牌（`instance-nameplate.ts`） | `src/world/objects/instance-nameplate.ts` | 已证实（文件存在） |
 | `MissionView` | **一栋灯楼** | `packages/task-engine/src/types.ts:43` | 已证实 |
 | `MissionView.phase`（6 相） | **楼体 6 态**（见下表） | `packages/task-engine/src/types.ts:15` | 已证实（**现状只用了 `'done'` 一个**，见 `task-building.ts:251`） |
 | `MissionView.title` | 楼名牌浮字 | `task-building.ts:255` | 已证实 |
@@ -188,7 +188,7 @@
 | `CharacterTask.plan` + `TASK_PLAN_WAIT_MARKER` | 审批窗里的小旗 + 计划卷轴 | `packages/task-engine/src/types.ts:90`；`src/core/types.ts:414` | 已证实 |
 | `CharacterTask.workspace.branch` / `baseRef` | 窗台上的分支牌（分支名） | `packages/task-engine/src/types.ts:74-79` | 已证实 |
 | `CharacterTask.workspace.delivery.verificationCommands` | **验灯工序**（完工前的验证步骤） | `packages/task-engine/src/types.ts:68-72` | 已证实 |
-| `CharacterTask.instanceId` | 窗属于哪座灯港 | `packages/task-engine/src/types.ts:92` | 已证实 |
+| `CharacterTask.instanceId` | 窗属于哪座小镇 | `packages/task-engine/src/types.ts:92` | 已证实 |
 | `UnitView` / `UnitStatus`（idle/busy/offline/error） | 灯匠（单位） | `src/core/types.ts:223,258` | 已证实 |
 | `UnitView.appearance`（LPC 合成栈） | 灯匠形象 | `src/core/types.ts:283` | 已证实 |
 | `AgentKind`（7 家 + `custom:`） | **灯匠的工种徽记**（见 §6.1 A 层） | `src/core/types.ts:595-628` | 已证实 |
@@ -310,11 +310,11 @@
 
 | 装饰 | 服务什么体验 | 硬上限 |
 |---|---|---|
-| **海雾带** | 把楼脚「沉下去」，让楼体剪影浮起；夜港氛围 | **1 层**，alpha ≤ 0.10 |
+| **海雾带** | 把楼脚「沉下去」，让楼体剪影浮起；小镇夜景氛围 | **1 层**，alpha ≤ 0.10 |
 | **夜云** | 「天在动」的活气（现有 `cloud-layer.ts`） | 沿用现有参数（alpha 0.16，30–60s 一朵） |
 | **甲板石板斑点** | 地面质感，避免「空白画布」感 | 密度 ≤ 8%，每 32px 瓦片 ≤ 4 处 |
 | **边缘渐晕** | 聚焦中心（现有 `vignetteAlpha: 0.55`） | 1 层 |
-| **海面 / 天空分界带**（**mock 里缺失，见 §12**） | 让光柱有东西可穿；建立「港」的空间感 | 1 条，≤ 60px 高 |
+| **海面 / 天空分界带**（**mock 里缺失，见 §12**） | 让光柱有东西可穿；建立「小镇」的空间感 | 1 条，≤ 60px 高 |
 | **系缆桩（无平台的野地）** | 打破 35 格外的空旷 | **≤ 12 个** |
 
 **纯装饰总预算**：屏幕上不超过 **6 类**；全部在「设置 → 氛围」下可一键关（关掉后**信息型装饰一件不少**）。
@@ -427,7 +427,7 @@
 | **2** | **形状编码类型 / 颜色编码状态**，两个正交通道 | 现有两稿把类型和状态都塞进颜色，必然与 7 个语义色撞车 |
 | **3** | **Mission.phase 6 相全部投影**（楼体 6 态） | 现状只用了 `phase==='done'` 一个（`task-building.ts:251`） |
 | **4** | **零 core 改动即可落地**：`MapBuilding` 坐标 = 窗位，`BUILDING_SIZE=48` = 窗位边长，`4×3=12` 正好是 owner 说的「每区 12 任务」 | 现有两稿需要新尺寸体系 |
-| **5** | **空态是美的**：关灯的楼 = 夜港剪影，回应「人物站在空白画布里」 | 现状空画布是缺陷 |
+| **5** | **空态是美的**：关灯的楼 = 小镇夜景剪影，回应「人物站在空白画布里」 | 现状空画布是缺陷 |
 | **6** | **LOD 天然成立**：L0 只读 35 个汇总 + 塔灯光柱 | 现状 420 个对象在 0.6x 下全是噪点 |
 | **7** | **塔灯光柱 = 唯一的全屏竖直元素**，承担「已收工」的远景信号 | 无 |
 | **8** | **reduced-motion 零信息损失**（状态主编码是颜色+形状） | — |
@@ -492,7 +492,7 @@
 |---|---|---|---|---|
 | **D1** | **塔灯光柱几乎看不见** | 贯穿夜空的光柱，是本概念的签名 | `beam()` alpha 太低（6–46），且**画在楼之下被 R1 平台挡住** | 光柱改为**加色叠加在所有楼之上**；alpha 提到 60–90 |
 | **D2** | **楼体读成「墙板」不是「灯楼」** | 有剪影、有高度感的塔 | 楼 384×230 是**宽扁板**；楼体 `#29335e` 与甲板 `#141b38` 明度差太小 | 楼体收窄（宽 300）+ 拔高（越过平台顶）+ 檐口加 2px 亮边 `#8a99c4` |
-| **D3** | **没有天空 / 海面分界** | 光柱有东西可穿；建立「港」的空间感 | mock 只画了甲板 | 顶部加 60px 海面带 + 天际线；**已列入 §7.2 装饰清单** |
+| **D3** | **没有天空 / 海面分界** | 光柱有东西可穿；建立「小镇」的空间感 | mock 只画了甲板 | 顶部加 60px 海面带 + 天际线；**已列入 §7.2 装饰清单** |
 | **D4** | **窗只占立面很小比例**，9 个空窗位主导画面 | 窗是主角 | 48px 窗 / 96×80 间距 = 大量死墙 | 窗位放大到 **64px**（仍 < `BUILDING_SIZE` 的 1.5 倍），或楼体收窄让窗占比升到 50% |
 | **D5** | **awaiting 的窗台旗只有 12×8，几乎看不见** | 全场最响的信号 | 旗太小 | 旗放大到 **20×14**，加一圈琥珀 alpha 环；reduced-motion 下保留旗 |
 | **D6** | **失败烟雾只是一缕灰丝** | 明显「炸了」 | `SMOKE_PUFF_COUNT=3` 的团太小、颜色太灰 | 烟团半径 ×1.6，掺 30% `danger` 色 |
@@ -511,7 +511,7 @@
 | 题 | 答在 | 结论一句话 |
 |---|---|---|
 | **A. 能否做环境？怎么做？** | §2.2 / §10 | 能。**楼体 / 平台 / 甲板 / 光 = 代码程序化**（80% 像素、零许可）；**窗型 4 张 + 道具 11 件 = 素材**（自绘或 AI→像素化→修描边）。分层沿用现有 GroundLayer / 区域 / BuildingLayer / 氛围 / 特效五层 |
-| **B. 题材 / 主题 / 世界观** | §1 | 深夜灯港的灯楼群；灯即信息；项目实例 = 灯港，Mission = 灯楼，任务 = 窗，角色 = 夜班灯匠 |
+| **B. 题材 / 主题 / 世界观** | §1 | 深夜小镇的灯楼群；灯即信息；项目实例 = 小镇，Mission = 灯楼，任务 = 窗，角色 = 夜班灯匠 |
 | **C. 风格** | §2 | 3/4 俯视、1px `#080b1a` 描边、每材质 3 阶、无渐变、无抗锯齿；**沿用 LPC 角色不换**（换 = 重做合成器） |
 | **D. 颜色** | §3 | 七色语义色一字不改；类型不占色相；明度 角色 > 建筑 > 地面（窗光作为自发光例外） |
 | **E. 氛围** | §4 | **固定为夜**（否决昼夜）；海雾 1 层 + 夜云；窗光落地 + 塔灯光柱 + 渐晕；开灯 = 活，关灯 = 静而美 |

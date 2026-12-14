@@ -450,7 +450,7 @@ export class StratixDatabase {
       this.db.exec('ALTER TABLE character_tasks ADD COLUMN program_id TEXT');
       changed = true;
     }
-    // task-214 契约增补三列（kind / approved_at / cancelled_at）：可空、无 DEFAULT；纯加列，
+    // task-214 契约增补列（kind / approved_at / cancelled_at / rejected_at）：可空、无 DEFAULT；纯加列，
     //   不重建、不动 status CHECK、不占 schema 版本号（与 session_id 同款纪律）。
     if (!columns.has('kind')) {
       this.db.exec('ALTER TABLE character_tasks ADD COLUMN kind TEXT');
@@ -462,6 +462,10 @@ export class StratixDatabase {
     }
     if (!columns.has('cancelled_at')) {
       this.db.exec('ALTER TABLE character_tasks ADD COLUMN cancelled_at INTEGER');
+      changed = true;
+    }
+    if (!columns.has('rejected_at')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN rejected_at INTEGER');
       changed = true;
     }
     // 部分唯一索引：老行与未提供 key 的任务均为 NULL，可重复；同一 key 只允许一条。
@@ -526,7 +530,8 @@ export class StratixDatabase {
           -- task-214 契约增补：任务类型（kind，词表由项目类型包定义）/ 批准时刻 / 取消时刻
           kind TEXT,
           approved_at INTEGER,
-          cancelled_at INTEGER
+          cancelled_at INTEGER,
+          rejected_at INTEGER
         )
       `);
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_character_tasks_character ON character_tasks(character_id, created_at)');

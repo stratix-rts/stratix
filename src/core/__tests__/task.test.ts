@@ -778,11 +778,11 @@ describe('审批门状态机：running ↔ awaiting_approval → 终态', () => 
     }
   });
 
-  test('reject：awaiting_approval → failed（output 写死「计划被驳回」，plan 存档）', () => {
+  test('reject：保持 awaiting_approval（rejectedAt 落档，plan 存档，可重提）', () => {
     const awaiting = taskAt('awaiting_approval', { startedAt: 1500, plan: '计划全文' });
     const step = apply(awaiting, { type: 'reject', at: 3200 });
     expect(step.next).toEqual(
-      taskAt('failed', { startedAt: 1500, endedAt: 3200, output: '计划被驳回', plan: '计划全文' })
+      taskAt('awaiting_approval', { startedAt: 1500, rejectedAt: 3200, plan: '计划全文' })
     );
   });
 
@@ -803,13 +803,16 @@ describe('审批门状态机：running ↔ awaiting_approval → 终态', () => 
     expect(task).toMatchObject({ status: 'completed', output: 'done', plan: 'p' });
   });
 
-  test('全链：running → awaiting → reject → failed(rejected 语义)；终态后 approve/reject 都拒', () => {
+  test('全链：running → awaiting → reject → resubmit → approve → completed', () => {
     let task = apply(TASK, { type: 'start', at: 1 }).next;
     task = apply(task, { type: 'requestApproval', at: 2, plan: 'p' }).next;
     task = apply(task, { type: 'reject', at: 3 }).next;
-    expect(task).toMatchObject({ status: 'failed', output: '计划被驳回' });
-    expect(apply(task, { type: 'approve', at: 4 }).changed).toBe(false);
-    expect(apply(task, { type: 'reject', at: 4 }).changed).toBe(false);
+    expect(task).toMatchObject({ status: 'awaiting_approval', rejectedAt: 3 });
+    task = apply(task, { type: 'resubmit', at: 4, plan: 'p2' }).next;
+    expect(task).toMatchObject({ status: 'awaiting_approval', plan: 'p2', resubmissionCount: 1 });
+    task = apply(task, { type: 'approve', at: 5 }).next;
+    task = apply(task, { type: 'complete', at: 6, output: 'done' }).next;
+    expect(task).toMatchObject({ status: 'completed', output: 'done', resubmissionCount: 1 });
   });
 
   test('逃生口：awaiting_approval 可被 fail 直达（挂起期外部收尾走通用失败面）', () => {
@@ -885,7 +888,7 @@ describe('审批门 manager：requestApproval / approveTask / rejectTask', () =>
     off();
   });
 
-  test('rejectTask：failed(rejected) + 单位回收 idle + task.failed 事件；plan 存档可回看', () => {
+  test('rejectTask：保持 awaiting + rejectedAt + 单位 idle + task.rejected；plan 存档可重提', () => {
     resetBus();
     const { manager, store, task } = runningTask();
     manager.requestApproval(task.id, '被驳回的计划全文');
@@ -895,9 +898,13 @@ describe('审批门 manager：requestApproval / approveTask / rejectTask', () =>
     });
 
     const rejected = manager.rejectTask(task.id);
-    expect(rejected).toMatchObject({ status: 'failed', output: '计划被驳回', plan: '被驳回的计划全文' });
+    expect(rejected).toMatchObject({
+      status: 'awaiting_approval',
+      rejectedAt: expect.any(Number),
+      plan: '被驳回的计划全文',
+    });
     expect(store.getState().units[0].status).toBe('idle');
-    expect(events).toEqual(['task.failed']);
+    expect(events).toEqual(['task.rejected']);
     off();
   });
 
@@ -914,7 +921,7 @@ describe('审批门 manager：requestApproval / approveTask / rejectTask', () =>
 });
 
 describe('审批门命令闭环：task.approve / task.reject 经真 runtime 落地', () => {
-  test('emitCommand(task.approve) → awaiting → running；emitCommand(task.reject) → failed', () => {
+  test('emitCommand(task.approve) → running；emitCommand(task.reject) → awaiting + rejectedAt', () => {
     resetBus();
     const store = createStore();
     seedStore(store);
@@ -939,11 +946,15 @@ describe('审批门命令闭环：task.approve / task.reject 经真 runtime 落�
     // 再挂起一次走驳回分支
     task.requestApproval(assigned!.id, '计划二');
     emitCommand({ type: 'task.reject', taskId: assigned!.id });
-    expect(store.getState().tasks![0]).toMatchObject({ status: 'failed', output: '计划被驳回' });
+    expect(store.getState().tasks![0]).toMatchObject({
+      status: 'awaiting_approval',
+      rejectedAt: expect.any(Number),
+    });
 
-    // 相位不符的命令：状态不动（拒绝走 Notice，不改历史）
+    // 重提后批准，完成任务闭环
+    task.resubmitTask(assigned!.id, '修订计划');
     emitCommand({ type: 'task.approve', taskId: assigned!.id });
-    expect(store.getState().tasks![0].status).toBe('failed');
+    expect(store.getState().tasks![0]).toMatchObject({ status: 'running', resubmissionCount: 1 });
 
     stop2();
     stop();

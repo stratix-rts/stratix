@@ -144,6 +144,31 @@ describe('任务时间线：生命周期事件 ⇒ 一条事件落一条时间�
     expect(harness.entries.every((entry) => entry.characterId === 'ch-1')).toBe(true);
   });
 
+  test('rejected / resubmitted 各落一拍，重提计数进 payload，快照保持待批', () => {
+    const task = pullTask({ status: 'awaiting_approval', plan: '第一版' });
+    emitWorldEvent({
+      type: 'task.rejected',
+      task: { ...task, rejectedAt: 1_700_000_000_400 },
+    });
+    emitWorldEvent({
+      type: 'task.resubmitted',
+      task: { ...task, plan: '修订版', rejectedAt: 1_700_000_000_400, resubmissionCount: 1 },
+    });
+
+    expect(harness.entries.map((entry) => entry.type)).toEqual(['rejected', 'resubmitted']);
+    expect(harness.entries[0]?.at).toBe(1_700_000_000_400);
+    expect(harness.entries[1]?.payload).toBe('{"resubmissionCount":1}');
+    expect(harness.persisted.map((record) => record.status)).toEqual([
+      'awaiting_approval',
+      'awaiting_approval',
+    ]);
+    expect(harness.persisted[1]).toMatchObject({
+      rejectedAt: 1_700_000_000_400,
+      resubmissionCount: 1,
+      plan: '修订版',
+    });
+  });
+
   test('时刻取事件里的契约时刻（不是落库那一刻）', () => {
     const task = pullTask();
     emitWorldEvent({ type: 'task.queued', task });

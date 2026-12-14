@@ -120,6 +120,8 @@ function describe(event: WorldEvent): string {
     case 'task.cancelled':
     case 'task.awaiting_approval':
     case 'task.approved':
+    case 'task.rejected':
+    case 'task.resubmitted':
     case 'task.enqueued':
     case 'task.claimed':
       return `${event.type.padEnd(15)} ${event.task.characterId} :: ${event.task.prompt.slice(0, 20)}`;

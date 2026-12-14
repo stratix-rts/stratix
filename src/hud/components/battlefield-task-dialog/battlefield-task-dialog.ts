@@ -235,6 +235,7 @@ export function defineBattlefieldTaskDialog(): typeof HTMLElement {
           this._error = null;
           this.render();
         }
+        if (action === 'reject') this.close();
         this._deps.dispatch(command);
       });
     }
