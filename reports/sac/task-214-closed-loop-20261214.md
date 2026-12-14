@@ -1,20 +1,20 @@
-# task-214 六项定案、契约⑦⑧与假数据闭环证据（2026-12-14）
+# task-214 六项定案、契约⑦⑧与假数据闭环证据（2026-12-14，R3 终稿）
 
 ```text
 $ pwd
-/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797254457001_38/worktree
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797255319629_41/worktree
 $ git rev-parse --abbrev-ref HEAD
-stratix/task_1797254457001_38
+stratix/task_1797255319629_41
 ```
 
-角色：衡镜（kimi-code）。未切分支、未 push、未开 PR、未 merge。
+角色：衡镜（kimi-code / k3.1-pro，按派单自报；不伪造模型身份）。未切分支、未 push、未开 PR、未 merge。
 
 ## 1. WIP 导回与权威口径
 
-- 从 task_1797251350173_34 生成并应用 `/tmp/wip-34.patch`，无冲突。
-- 源工作区 `git status --porcelain` 共 40 路径：36 个已跟踪修改、4 个未跟踪新增。补丁应用后另复制 4 个未跟踪文件；两边状态清单 `diff` 为空，40 个文件逐个 `cmp` 一致。
-- 本工作区继续补缺后共 42 个变更文件：新增 `PLAY-LAYER.md` 语义扫尾与 `building-layer.test.ts` 渲染断言，并修正 runtime 的 `kind/dependsOn` 透传。
-- 权威来源：`OWNER-REVIEW-2026-12-14.md` §六～§十一。契约⑦为 rejected 状态机；契约⑧为真实 `dependsOn` 的自下而上投影；位置为状态的确定函数；当前状态视图不堆历史；世界观统一为「中世纪小镇」。既有 TaskStatus 六值未增加。
+- R3 在 `stratix/task_1797255319629_41` 执行 `git cherry-pick a017e585`。`docs/MCP-SPEC.md` 出现内容冲突，按派单「保留 WIP 全量」取 theirs 后手合继续，形成提交 `05c6b260`；提交统计为 42 文件、1068 行新增、244 行删除。
+- task_38 的原始导回链为：从 task_1797251350173_34 生成并应用 `/tmp/wip-34.patch`，再复制 4 个未跟踪文件；task_38 继续补缺后形成上述 42 文件遗产。
+- R3 逐文件对照 owner 亲阅的 `OWNER-REVIEW-2026-12-14.md` §一.3、§六、§九～§十一审计。契约⑦为 rejected 状态机；契约⑧为真实 `dependsOn` 的自下而上投影；位置为状态的确定函数；当前状态视图不堆历史；世界观统一为「中世纪小镇」。既有 TaskStatus 六值未增加。
+- R3 源码审计未发现契约⑦⑧、最小闭环、只展示当前、位置可预见性或改名扫尾的代码缺口，因此未扩大代码改动面；本轮补缺限于本报告的 R3 实证更新与逐文件差异/动作终稿，以及新增本任务 weak-model 报告。
 
 ## 2. 假数据闭环探针
 
@@ -73,52 +73,54 @@ exit=0
 
 14 套件覆盖：契约⑦⑧、假数据闭环、pose-projection、core task、战场审批、契约列、pull 字段、task-service、timeline、agent-panel、MCP 审批、task-fx、building-layer、task-building。未删除、skip 或放宽既有测试；新增窗光断言初次把玻璃底色误作点亮光而失败，随后只修正测试判据为 progress 色点亮原语，复跑通过。
 
-## 4. 逐文件符合性 / 差异
+## 4. R3 逐文件符合性 / 差异 / 补缺动作
 
-| 文件 | 对照定案的结论 |
-|---|---|
-| `docs/COMMAND-PARITY.md` | 符合⑦；批准/驳回命令口径改为待批可重提，不改命令名。 |
-| `docs/MCP-SPEC.md` | 符合⑦⑧；v1.61 记录 rejectedAt、重提计数、dependsOn、兼容性与回执变化。 |
-| `docs/UBIQUITOUS-LANGUAGE.md` | 符合§七～§十一；中世纪小镇、RPG 交互、依赖投影、当前态与位置即状态已入术语表。 |
-| `packages/task-engine/src/task-machine.ts` | 符合⑦⑧；reject 保持待批，resubmit 递增计数，createQueuedTask 归一 dependsOn。 |
-| `packages/task-engine/src/types.ts` | 符合⑦⑧；新增契约字段与 rejected/resubmitted 时间线词，TaskStatus 仍六值。 |
-| `packages/task-engine/tests/task-machine.test.ts` | 符合⑦；覆盖驳回、重提、终态拒绝，未放宽原断言。 |
-| `reports/design/task-214/concepts/03-remetaphor/CONCEPT.md` | 符合§八；只改世界观文档措辞，不改代码标识符。 |
-| `reports/design/task-214/concepts/COMPARISON.md` | 符合§八；旧港口称谓改为中世纪小镇，其余比较结论不动。 |
-| `reports/design/task-214/concepts/PLAY-LAYER.md` | 符合⑦；清除两处“驳回直达 failed”的过期描述。 |
-| `reports/design/task-214/concepts/SYNTHESIS.md` | 符合§六～§十一；六项定案、品类、当前态与位置原则集中落档。 |
-| `src/app/__tests__/battlefield-play-layer.e2e.test.ts` | 符合⑦及⑥；真实点击批准/驳回，批准计数 0→1，驳回保持待批。 |
-| `src/app/__tests__/persistence/task-contract-columns.test.ts` | 符合⑦⑧；rejected_at、重提计数、dependsOn 往返与老行缺省均有断言。 |
-| `src/app/__tests__/persistence/task-pull-fields.test.ts` | 符合⑦；两条建表路径的 rejected_at 列序一致。 |
-| `src/app/__tests__/task-service.test.ts` | 符合⑦；驳回不结算、不续泵、不释放续段记录，外部 fail 语义不动。 |
-| `src/app/__tests__/task-timeline-service.test.ts` | 符合⑦；rejected/resubmitted 各一拍，计数进 payload，快照保持待批。 |
-| `src/app/services/persistence/instance-loader-node.ts` | 符合⑦⑧；持久记录恢复 rejectedAt、resubmissionCount、dependsOn。 |
-| `src/app/services/persistence/task-record-dao.ts` | 符合⑦⑧；纯加 rejected_at 列，计数与依赖进 task_meta，全部显式 SELECT 已补列。 |
-| `src/app/services/persistence/task-timeline-dao.ts` | 符合⑦；事件词表注释同步，append-only 行为不改。 |
-| `src/app/services/task-service.ts` | 符合⑦⑧；新事件落快照/timeline，字段进持久记录，驳回不触发失败结算。 |
-| `src/core/__tests__/task.test.ts` | 符合⑦；状态机、manager、真 runtime 全链改为可重提口径。 |
-| `src/core/runtime.ts` | 符合①⑧；task.assign 现实际透传 kind/dependsOn，修复命令入口丢字段断点。 |
-| `src/core/task/manager.ts` | 符合⑦⑧；派发接依赖，reject/resubmit 发独立事件且不发 task.failed。 |
-| `src/core/types.ts` | 符合⑦⑧及§十一；命令、事件、ReplayBeat、UnitPose 契约同步，未新增任务相位。 |
-| `src/hud/__tests__/agent-panel.test.ts` | 符合⑦；批准卡消失、驳回后仍可处理待批计划。 |
-| `src/hud/components/battlefield-task-dialog/battlefield-task-dialog.ts` | 符合⑦；驳回后关闭当前弹窗，任务本体仍待批可重提。 |
-| `src/hud/panels/agent-panel.ts` | 符合⑦；仅更新驳回动作注释，命令通路不变。 |
-| `src/stratix-database/StratixDatabase.ts` | 符合⑦；新库/老库均补 rejected_at，可空且无 DEFAULT。 |
-| `src/stratix-gateway/mcp/__tests__/task-approval.test.ts` | 符合⑦；MCP 回执与 core rejectedAt 一致。 |
-| `src/stratix-gateway/mcp/tools/task.ts` | 符合⑦；reject 成功判据改为 rejectedAt 新增/更新，返回只增 rejected_at。 |
-| `src/world/__tests__/task-fx.test.ts` | 符合⑦；红色失败浮标只由外部 failed 触发，不再归因驳回。 |
-| `src/world/bridge/bus-adapter.ts` | 符合⑦⑩；rejected/resubmitted 投影当前待批表现，不渲染历史。 |
-| `src/world/dev/main.ts` | 符合⑦；开发事件描述覆盖两种新事件。 |
-| `src/world/objects/__tests__/building-layer.test.ts` | 符合⑧⑩；新增当前态无历史元素与真实窗光阻塞→点亮断言。 |
-| `src/world/objects/__tests__/pose-projection.test.ts` | 符合§十一；终态固定待命、idle，同输入位置/整图结果确定一致。 |
-| `src/world/objects/building-layer.ts` | 符合⑧⑩；stationLit=false 时实际窗光熄灭，依赖解除后按当前快照重画。 |
-| `src/world/objects/pose-projection.ts` | 符合⑦⑧⑪；复用精确任务相位，worldAt 投影窗色/工位，位置纯函数且禁随机漫游。 |
-| `src/world/objects/task-building.ts` | 符合⑧⑪；固定 kind→facility 多对一注册表，真实依赖决定 stationLit。 |
-| `src/world/objects/task-fx.ts` | 符合⑦；注释与驳回/重提保持 awaiting 问号的行为一致。 |
-| `src/app/__tests__/task-214-closed-loop.test.ts` | 符合⑥⑧⑩⑪；完整持久化回放、批准计数、窗色/工位/位置与双回放一致性均通过。 |
-| `src/core/__tests__/task-contract-seven-eight.test.ts` | 符合⑦⑧；补真 runtime 依赖透传、完整驳回重提链与 MapBoard 依赖门。 |
-| `src/world/objects/timeline-replay.ts` | 符合⑦⑩；timeline 转 ReplayBeat 保留精确六态与 kind，历史只供回放。 |
-| `reports/sac/task-214-closed-loop-20261214.md` | 本报告；记录当前工作区实证、逐文件结论与范围差异。 |
+下表覆盖 cherry-pick 提交的全部 42 文件。「无需补缺」表示 R3 已读该文件的变更面与相关调用/断言，未再改代码；不是只凭 task_38 旧报告背书。
+
+| 文件 | 对照定案的符合性 | R3 差异与补缺动作 |
+|---|---|---|
+| `docs/COMMAND-PARITY.md` | 符合⑦；批准/驳回命令口径为待批可重提，不改命令名。 | 无差异；无需补缺。 |
+| `docs/MCP-SPEC.md` | 符合⑦⑧；v1.61 记录 rejectedAt、重提计数、dependsOn、兼容性与回执变化。 | cherry-pick 冲突已按 WIP 全量手合；复核无需再补。 |
+| `docs/UBIQUITOUS-LANGUAGE.md` | 符合§七～§十一；中世纪小镇、RPG 交互、依赖投影、当前态与位置即状态已入术语表。 | 无差异；旧名仅以“弃用”说明保留，无需补缺。 |
+| `packages/task-engine/src/task-machine.ts` | 符合⑦⑧；reject 保持待批，resubmit 递增计数，createQueuedTask 归一 dependsOn。 | 无差异；无需补缺。 |
+| `packages/task-engine/src/types.ts` | 符合⑦⑧；契约字段与 rejected/resubmitted 时间线词齐全，TaskStatus 仍六值。 | 无差异；无需补缺。 |
+| `packages/task-engine/tests/task-machine.test.ts` | 符合⑦；覆盖驳回、重提、终态拒绝，未放宽原断言。 | 无差异；无需补缺。 |
+| `reports/design/task-214/concepts/03-remetaphor/CONCEPT.md` | 符合§八；只改世界观文档措辞，不改代码标识符。 | 无差异；改名扫描无残留，无需补缺。 |
+| `reports/design/task-214/concepts/COMPARISON.md` | 符合§八；旧港口称谓改为中世纪小镇，其余比较结论不动。 | 无差异；改名扫描无残留，无需补缺。 |
+| `reports/design/task-214/concepts/PLAY-LAYER.md` | 符合⑦；无“驳回直达 failed”的过期描述。 | 无差异；无需补缺。 |
+| `reports/design/task-214/concepts/SYNTHESIS.md` | 符合§六～§十一；六项定案、品类、当前态与位置原则集中落档。 | 无差异；无需补缺。 |
+| `src/app/__tests__/battlefield-play-layer.e2e.test.ts` | 符合⑦及§十一；真实点击批准/驳回，批准计数 0→1，驳回保持待批。 | 无差异；无需补缺。 |
+| `src/app/__tests__/persistence/task-contract-columns.test.ts` | 符合⑦⑧；rejected_at、重提计数、dependsOn 往返与老行缺省均有断言。 | 无差异；无需补缺。 |
+| `src/app/__tests__/persistence/task-pull-fields.test.ts` | 符合⑦；两条建表路径的 rejected_at 列序一致。 | 无差异；无需补缺。 |
+| `src/app/__tests__/task-service.test.ts` | 符合⑦；驳回不结算、不续泵、不释放续段记录，外部 fail 语义不动。 | 无差异；无需补缺。 |
+| `src/app/__tests__/task-timeline-service.test.ts` | 符合⑦；rejected/resubmitted 各一拍，计数进 payload，快照保持待批。 | 无差异；无需补缺。 |
+| `src/app/services/persistence/instance-loader-node.ts` | 符合⑦⑧；持久记录恢复 rejectedAt、resubmissionCount、dependsOn。 | 无差异；无需补缺。 |
+| `src/app/services/persistence/task-record-dao.ts` | 符合⑦⑧；纯加 rejected_at 列，计数与依赖进 task_meta，显式 SELECT 已补列。 | 无差异；无需补缺。 |
+| `src/app/services/persistence/task-timeline-dao.ts` | 符合⑦；事件词表注释同步，append-only 行为不改。 | 无差异；无需补缺。 |
+| `src/app/services/task-service.ts` | 符合⑦⑧；新事件落快照/timeline，字段进持久记录，驳回不触发失败结算。 | 无差异；无需补缺。 |
+| `src/core/__tests__/task.test.ts` | 符合⑦；状态机、manager、真 runtime 全链采用可重提口径。 | 无差异；无需补缺。 |
+| `src/core/runtime.ts` | 符合①⑧；task.assign 实际透传 kind/dependsOn。 | 无差异；无需补缺。 |
+| `src/core/task/manager.ts` | 符合⑦⑧；派发接依赖，reject/resubmit 发独立事件且不发 task.failed。 | 无差异；无需补缺。 |
+| `src/core/types.ts` | 符合⑦⑧及§十一；命令、事件、ReplayBeat、UnitPose 契约同步，未新增任务相位。 | 无差异；无需补缺。 |
+| `src/hud/__tests__/agent-panel.test.ts` | 符合⑦；批准卡消失、驳回后仍可处理待批计划。 | 无差异；无需补缺。 |
+| `src/hud/components/battlefield-task-dialog/battlefield-task-dialog.ts` | 符合⑦；驳回后关闭当前弹窗，任务本体仍待批可重提。 | 无差异；无需补缺。 |
+| `src/hud/panels/agent-panel.ts` | 符合⑦；驳回动作注释与命令通路一致。 | 无差异；无需补缺。 |
+| `src/stratix-database/StratixDatabase.ts` | 符合⑦；新库/老库均补 rejected_at，可空且无 DEFAULT。 | 无差异；无需补缺。 |
+| `src/stratix-gateway/mcp/__tests__/task-approval.test.ts` | 符合⑦；MCP 回执与 core rejectedAt 一致。 | 无差异；无需补缺。 |
+| `src/stratix-gateway/mcp/tools/task.ts` | 符合⑦；reject 成功判据为 rejectedAt 新增/更新，返回只增 rejected_at。 | 无差异；其余工具入参按 v1.61 明确不变，无需补缺。 |
+| `src/world/__tests__/task-fx.test.ts` | 符合⑦；红色失败浮标只由外部 failed 触发，不归因驳回。 | 无差异；无需补缺。 |
+| `src/world/bridge/bus-adapter.ts` | 符合⑦⑩；rejected/resubmitted 投影当前待批表现，不渲染历史。 | 无差异；无需补缺。 |
+| `src/world/dev/main.ts` | 符合⑦；开发事件描述覆盖两种新事件。 | 无差异；无需补缺。 |
+| `src/world/objects/__tests__/building-layer.test.ts` | 符合⑧⑩；有当前态无历史元素与真实窗光阻塞→点亮断言。 | 无差异；无需补缺。 |
+| `src/world/objects/__tests__/pose-projection.test.ts` | 符合§十一；终态固定待命、idle，同输入位置/整图结果确定一致。 | 无差异；无需补缺。 |
+| `src/world/objects/building-layer.ts` | 符合⑧⑩；stationLit=false 时实际窗光熄灭，依赖解除后按当前快照重画。 | 无差异；无需补缺。 |
+| `src/world/objects/pose-projection.ts` | 符合⑦⑧⑪；复用精确任务相位，worldAt 投影窗色/工位，位置纯函数且禁随机漫游。 | 无差异；无需补缺。 |
+| `src/world/objects/task-building.ts` | 符合⑧⑪；固定 kind→facility 多对一注册表，真实依赖决定 stationLit。 | 无差异；无需补缺。 |
+| `src/world/objects/task-fx.ts` | 符合⑦；注释与驳回/重提保持 awaiting 问号的行为一致。 | 无差异；无需补缺。 |
+| `src/app/__tests__/task-214-closed-loop.test.ts` | 符合⑥⑧⑩⑪；完整持久化回放、批准计数、窗色/工位/位置与双回放一致性断言真实存在。 | 无差异；R3 以全量 Jest 实跑复核，无需补缺。 |
+| `src/core/__tests__/task-contract-seven-eight.test.ts` | 符合⑦⑧；真 runtime 依赖透传、完整驳回重提链与 MapBoard 依赖门。 | 无差异；无需补缺。 |
+| `src/world/objects/timeline-replay.ts` | 符合⑦⑩；timeline 转 ReplayBeat 保留精确六态与 kind，历史只供回放。 | 无差异；无需补缺。 |
+| `reports/sac/task-214-closed-loop-20261214.md` | 本报告；记录 R3 工作区实证、42 文件结论与范围差异。 | 旧报告仍是 task_38 路径且未跑全量 Jest；R3 更新路径、cherry-pick 事实、逐文件差异/动作与本轮门禁。 |
 
 ## 5. 范围差异（不伪称额外实现）
 
