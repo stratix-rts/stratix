@@ -47,9 +47,10 @@
  *   全屏遮罩 + 居中确认面板 + ESC 关闭 + 点遮罩关闭（双关闭途径必齐，R4），
  *   确认框登记进遮挡栈（栈顶即当前模态，ESC 只关最上层那个 —— 不会连带把设置屏关掉）。
  *
- * 语言显示：只读。当前契约没有 locale 字段（core/types.ts 未定义语言域），
- * 本屏只如实显示"当前版本内置的语言"，不编造可切换的下拉 ——
- * TODO(v3.i18n): 语言落地后由 core 提供 settings.locale，此处改为可选并复用本屏同一落库路径。
+ * 语言（@since v3.47，task_1797248631889_28 —— TODO(v3.i18n) 兑现）：真相在 core。
+ *   语言行发 settings.locale 命令，core 落 WorldState.locale 并广播回来（持久化在 core 侧
+ *   经 localePersist 端口完成，本屏只发命令不落盘）；active 高亮与行文案跟广播走 ——
+ *   与皮肤高亮读主题控制器同一口径：本屏不自存第二份语言真相。
  *
  * 渲染策略（perf，与 command-panel / agent-panel / mission-confirm 同一口径）：
  *   core 每次状态变更都全量广播，本屏用 settingsSignature 判重 —— 只有偏好值变了才重绘，
@@ -63,11 +64,13 @@ import type {
   CopilotModelSnapshot,
   CopilotModelSource,
 } from '../../core/preferences';
+import { isLocale, LOCALES, localeLabel, normalizeLocale } from '../../core/locale';
 import {
   STRATIX_CONTEXT_TOGGLE_KEY,
   STRATIX_NAMETAGS_TOGGLE_KEY,
   STRATIX_NOTIFICATIONS_TOGGLE_KEY,
   type BuiltinAgentKind,
+  type LocaleId,
   type WorldState,
 } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
@@ -210,8 +213,21 @@ export const DANGER_ACTIONS: readonly DangerActionSpec[] = [
   },
 ];
 
-/** 语言只读展示值。TODO(v3.i18n)：语言域落地后由 core 提供，这里不再硬编码。 */
-export const LANGUAGE_LABEL = '简体中文';
+/**
+ * 语言行选项（@since v3.47，task_1797248631889_28）：core/locale 的 LOCALES 有序词表
+ *   投影成 {id, label}（显示名用 localeLabel —— 唯一事实源，本屏不再手写语言名）。
+ *   渲染与单测共用同一份；取代旧 LANGUAGE_LABEL 只读展示。
+ */
+export const LOCALE_OPTIONS: readonly { id: LocaleId; label: string }[] = LOCALES.map((id) => ({
+  id,
+  label: localeLabel(id),
+}));
+
+/** 语言行的行文案随语言域走（zh 稿 = 缺省语言；en 稿随 locale:'en' 广播切换）。 */
+const LANGUAGE_ROW_TEXT = {
+  zh: { label: '语言', hint: '界面与叙事文案的显示语言，立即生效' },
+  en: { label: 'Language', hint: 'Display language for UI and narration, applied immediately' },
+} as const;
 
 // ============================================================================
 // 派生模型（纯函数，可脱离 DOM 单测）
@@ -413,7 +429,9 @@ export function defineSettingsScreen(): typeof HTMLElement {
         .map((agent) => `${agent.kind}:${agent.installed}:${agent.status}`).join('|');
       // 「重看轻引导」行按回调在不在渲染（task_212_02）：adapter 换了（有 → 没有 / 没有 → 有）也要跟着重画。
       const replayTour = this._adapter?.onReplayOnboardingTour ? 1 : 0;
-      const key = `${settingsSignature(this._contextEnabled)}|${this.currentThemeId}|${this._copilotCurrent}:${this._copilotLoaded}:${this._copilotSaving}:${this._copilotNotice ?? ''}|${this._contextLoaded}:${this._contextSaving}:${this._contextNotice ?? ''}|${this._model.status}:${this._modelNotice ?? ''}|${detected}|${replayTour}`;
+      // 语言进 render key（@since v3.47）：settings.locale 广播后本屏必须重绘 —— 语言行
+      //   active 与行文案都随 locale 变。normalizeLocale 把「未落字段」与 'zh-CN' 归并同值。
+      const key = `${normalizeLocale(this._state?.locale)}|${settingsSignature(this._contextEnabled)}|${this.currentThemeId}|${this._copilotCurrent}:${this._copilotLoaded}:${this._copilotSaving}:${this._copilotNotice ?? ''}|${this._contextLoaded}:${this._contextSaving}:${this._contextNotice ?? ''}|${this._model.status}:${this._modelNotice ?? ''}|${detected}|${replayTour}`;
       if (key === this._lastRenderKey) return;
       this._lastRenderKey = key;
       this.renderBody();
@@ -814,6 +832,15 @@ export function defineSettingsScreen(): typeof HTMLElement {
       }
       if (ev.type !== 'click') return;
 
+      // 语言行（@since v3.47，task_1797248631889_28）：发 settings.locale —— 真相在 core。
+      //   重复点击当前语言不产生重绘：core 值没变不广播（store.setLocale 同引用口径）。
+      const langButton = target.closest<HTMLElement>('button[data-lang]');
+      if (langButton) {
+        const id = langButton.getAttribute('data-lang');
+        if (isLocale(id)) this.selectLocale(id);
+        return;
+      }
+
       const skin = target.closest<HTMLElement>('button[data-skin]');
       if (skin) {
         const id = skin.getAttribute('data-skin');
@@ -1199,15 +1226,37 @@ export function defineSettingsScreen(): typeof HTMLElement {
             </div>
             <div class="row-ctl">${skins}</div>
           </div>
-          <div class="row">
-            <div class="row-text">
-              <span class="row-label">语言</span>
-              <span class="row-hint">当前版本仅内置一种语言，多语言尚未落地</span>
-            </div>
-            <div class="row-ctl"><span class="readonly" data-role="language">${LANGUAGE_LABEL}</span></div>
-          </div>
+          ${this.renderLanguageRow()}
         </div>
       `;
+    }
+
+    /**
+     * 语言行（@since v3.47，task_1797248631889_28）：两枚语言按钮，文案随语言域走。
+     *   active 跟 core 广播走（normalizeLocale(this._state?.locale)，缺省回落 zh-CN）——
+     *   真相在 core，本屏不自存第二份（同皮肤高亮读主题控制器的口径）。
+     */
+    private renderLanguageRow(): string {
+      const active = normalizeLocale(this._state?.locale);
+      const t = active === 'en' ? LANGUAGE_ROW_TEXT.en : LANGUAGE_ROW_TEXT.zh;
+      const buttons = LOCALE_OPTIONS.map((option) => `
+              <button type="button" class="ctl" data-lang="${option.id}"
+                      data-active="${option.id === active}" aria-pressed="${option.id === active}">${escapeHtml(option.label)}</button>
+            `).join('');
+      return `
+          <div class="row" data-role="language-row">
+            <div class="row-text">
+              <span class="row-label">${escapeHtml(t.label)}</span>
+              <span class="row-hint">${escapeHtml(t.hint)}</span>
+            </div>
+            <div class="row-ctl">${buttons}</div>
+          </div>
+        `;
+    }
+
+    /** 语言切换（@since v3.47）：只发命令 —— 落库 / 广播 / 落盘都在 core（本屏零持久化）。 */
+    private selectLocale(locale: LocaleId): void {
+      this._adapter?.dispatch({ type: 'settings.locale', locale });
     }
 
     /**

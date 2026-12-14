@@ -1,0 +1,177 @@
+# 像素宪法（Pixel Constitution）—— 战场像素渲染的成文法
+
+> **状态**：v1（2026-12-14，task_1797262065908_56 落仓；代码常量已在
+> [src/core/theme/pixel-constitution.ts](../src/core/theme/pixel-constitution.ts)，本文是它的成文法）
+> **性质**：规范文档 —— 条款的机器可执行形态在 core 常量模块；world 侧门面在
+> [src/world/pixel-constitution.ts](../src/world/pixel-constitution.ts)
+> **权威口径**：[reports/design/task-214/concepts/SYNTHESIS.md](../reports/design/task-214/concepts/SYNTHESIS.md) §4
+> 「表现层基建」第 0 步（:38 像素宪法条、:56 第 0 步清单）；昼夜口径 D7
+> 「昼夜随系统 token 切换」（SYNTHESIS.md:71，owner 2026-12-07 拍板，取代早期「固定夜」提案）。
+> **术语**：按 [docs/UBIQUITOUS-LANGUAGE.md](UBIQUITOUS-LANGUAGE.md)；行号对齐分支
+> `stratix/task_1797262065908_56`（HEAD `6d132243`）。表文与实现不一致时以代码为准。
+
+---
+
+## 0. 病因：三种像素网格并存
+
+「特效不细腻」与「换帧撕裂」的共同根因是**三层像素网格各走各的**（SYNTHESIS.md:38）：
+
+1. **源网格** —— 素材是 64px 一格的 LPC 像素格（`sourceCellSize: 64`，
+   src/core/theme/pixel-constitution.ts:83）；
+2. **渲染器网格** —— 画布曾按设备像素比缩放 + 线性插值放大素材（糊）；
+3. **精灵网格** —— 单位精灵再乘一个非整数比（如 0.8），换一帧就跳。
+
+宪法的任务：把三层收成一条 —— **1 世界像素 = 1 源像素**，运行期只允许**整数比**缩放。
+
+---
+
+## 条款一：1 世界像素 = 1 源像素
+
+战场坐标系里 1 个世界像素对应素材的 1 个源像素（LPC 一格 64px 即 64 世界像素）。
+世界像素网格 = 源素材网格，不允许出现「源格 64px、世界格 51.2px」这类错位。
+
+- 常量锚点：`PIXEL_CONSTITUTION.sourceCellSize`
+  （src/core/theme/pixel-constitution.ts:75-84，:83 为 sourceCellSize 行）。
+- 烘焙语境锚点：素材按目标尺寸原生烘焙、层产物带烘焙缓存键
+  （src/world/appearance/building-composer.ts:1-24 头部注释「烘焙缓存键」段、
+  src/world/appearance/bake-cache-key.ts）。
+
+## 条款二：采样 —— pixelArt + roundPixels
+
+渲染器必须开纹理最近邻（`pixelArt: true`，像素素材不被线性插值糊掉）与
+显示位置取整（`roundPixels: true`，对象不落在半像素上 ⇒ 换帧不抖）。
+
+- 取值唯一事实源：`PIXEL_CONSTITUTION.pixelArt` / `.roundPixels`
+  （src/core/theme/pixel-constitution.ts:79、:81）。
+- 接线锚点（两处消费同一份取值，不许各写一个 true）：
+  - 战场入口：src/app/main/main-entry.ts:2278-2279；
+  - 形象预览：src/app/services/appearance-preview-game.ts:141-142。
+
+## 条款三：素材按目标尺寸原生烘焙
+
+尺寸变换在**烘焙期**完成（合成器出绘制指令、烘焙成层产物），**运行期不再变换**。
+换态只改可见层集合，没变的层原样复用缓存（增量更新路径）。
+
+- 锚点：src/world/appearance/building-composer.ts:16-24（「六态 = 哪几层可见，
+  不画六张整图」与烘焙缓存键说明）、src/world/appearance/building-bake-cache-key.ts。
+
+## 条款四：运行期只允许整数比缩放
+
+资产在世界里的缩放倍率只认**整数比白名单**五档：`1:3 / 1:2 / 1:1 / 2:1 / 3:1`
+（整数比 = 比例两端都是整数 ⇒ 采样是整块取整，不出半像素）。
+非整数比（如 0.8 = 4:5）**拒绝**，降级到**最近的**整数比（不是一律向下取 ——
+向下取会把单位缩得过小），降级结果带 `ok=false` + 理由，调用方打进控制台，不静默。
+
+- 白名单：`PIXEL_SCALE_TABLE` / `PIXEL_SCALE_ALLOWED`
+  （src/core/theme/pixel-constitution.ts:47-59）。
+- 校验与降级：`validatePixelScale` / `resolvePixelScale` / `isAllowedPixelScale`
+  （src/core/theme/pixel-constitution.ts:117、:131、:168）。
+- 措辞纪律：是「整数**比**」不是「整数」—— 1:2（倍率 0.5）也是整数比
+  （src/core/theme/pixel-constitution.ts:31-33 禁止事项第 2 条）。
+
+## 条款五：网格收敛规则
+
+三种网格并存收敛为一套网格规范：**以源网格（条款一）为唯一基准**。
+
+- 渲染器网格：采样开关收编进条款二的两个布尔，战场与预览共用同一份（条款二锚点）；
+- 精灵网格：资产缩放一律过条款四的白名单校验，非法值走降级；
+- 演出类缩放不属「资产缩放」（见条款六豁免），但**不得**借豁免之名常态化。
+
+## 条款六：已知豁免（如实记账，不假装没有）
+
+1. **表演缩放**（rig 的 squash-stretch / hover 放大）：作用在整具骨架（含矢量形体）上，
+   量级 ≤ 5%，是演出不是摆位；它会让像素精灵短暂非整数缩放 —— 这是**已知违例**，
+   不是本宪法认可的常态。
+   锚点：src/core/theme/pixel-constitution.ts:22-24（表演缩放豁免记账）；
+   表演度量锚点：`UNIT_ANIMATION_METRICS`（src/core/theme/visual-spec.ts:525 起）。
+2. **相机取景放大**：相机放大的是整个世界，不改变「素材像素 ↔ 世界坐标」对应关系；
+   但它让采样倍率非整数 —— 像素模式下靠最近邻 + roundPixels 保持稳定
+   （静止时恒定映射 ⇒ 不闪；只在缩放动画过程中有采样抖动）。
+   锚点：src/core/theme/pixel-constitution.ts:25-27；缩放区间
+   `CAMERA_METRICS.zoomMin/zoomMax`（src/core/theme/visual-spec.ts:732、:734，0.6–1.6）。
+
+## 条款七：窗光语义色表（昼/夜两套，随 DAY_NIGHT_TOKENS 切换）
+
+窗 = 角色任务，窗光 = 任务状态（SYNTHESIS §1 建筑合成器语境；
+src/world/appearance/building-composer.ts:65-69 的 `windowLights` / `litWindows` /
+`ownLight` 三字段即此语义的输入面）。
+
+**D7 权威口径：昼夜随系统 token 切换**（SYNTHESIS.md:71；owner 2026-12-07 拍板，
+取代早期「固定夜」提案 —— 编组 brief 里「D7 固定为夜」的括注按权威口径作废）。
+昼/夜两套都要写、都要能切换，不得只落一套。
+
+### 未点亮窗（玻璃底色，随昼夜 token）
+
+| 模式 | 色值 | 语义 | 锚点 |
+|---|---|---|---|
+| 昼 `day` | `#a9c0de` | 映天光的浅色玻璃（不点亮） | src/core/theme/visual-spec.ts:117-125（DAY_NIGHT_TOKENS.day.windowLight，:124 行） |
+| 夜 `night` | `#0e1226` | 未点亮的暗窗 | src/core/theme/visual-spec.ts:117-133（DAY_NIGHT_TOKENS.night.windowLight，:132 行） |
+
+### 点亮窗（四态语义色，昼/夜同一套）
+
+| 态 | 色值 | 语义 | 锚点 |
+|---|---|---|---|
+| `progress` | `#f0a020`（琥珀） | 推进 / 施工 / 待批 | src/core/theme/visual-spec.ts:151-156（WINDOW_LIGHT_COLORS）；色值源 :47-55（VISUAL_PALETTE.progress） |
+| `success` | `#2ecc71`（翠绿） | 完成 | 同上（WINDOW_LIGHT_COLORS.success ← VISUAL_PALETTE.success） |
+| `danger` | `#ff5470`（绯红） | 失败 | 同上（WINDOW_LIGHT_COLORS.danger ← VISUAL_PALETTE.danger） |
+| `cancelled` | `#94a3b8`（灰） | 取消（不做了） | src/core/theme/visual-spec.ts:79（NEUTRAL_GRAY，唯一事实源） |
+
+why 点亮窗四态复用同一批语义色、不另立色相：任务类型不占色相是 task-214 的硬约束
+（src/core/theme/visual-spec.ts:148-149 注释）。`failed` 与 `cancelled` 是两种结局：
+失败是「出了问题」（绯红），取消是「不做了」（灰），不许合并成一个布尔
+（src/core/theme/visual-spec.ts:139-141 注释）。
+
+### 昼夜切换的读口与过渡（world 侧）
+
+- 模式判定：`resolveTimeMode`（偏好优先，auto 按本地整点 6:00–19:00 为昼）
+  —— src/world/time-mode.ts:69；registry 键 `DAY_NIGHT_MODE_KEY` —— src/world/time-mode.ts:30；
+  读口 `readTimeMode`（无组合根退回按本地时间）—— src/world/time-mode.ts:79。
+- 边界与过渡度量：`DAY_NIGHT_METRICS`（入夜 19:00、过渡 900ms、12 档重绘、
+  reduced-motion 直切）—— src/core/theme/visual-spec.ts:167-181。
+- 插值：`interpolateTimeTokens`（走 core 的 `blendOver`，混色公式只此一份）
+  —— src/world/time-mode.ts:122；world 数字色换算门面 `WORLD_TIME_TOKENS` /
+  `toWorldTimeTokens` —— src/world/visual-spec.ts:83、:100。
+
+## 条款八：调色板纪律 —— 色值真相只在 core 一处
+
+七色语义调色板（`VISUAL_PALETTE`）与全部 token 的**唯一事实源**是
+src/core/theme/visual-spec.ts:47-55；world 侧只许**引用 + 换算**（门面），
+不许就地复制色值：
+
+- world 门面（数字色换算）：`WORLD_PALETTE` / `WORLD_TIME_TOKENS` /
+  `WORLD_WINDOW_LIGHT_COLORS` —— src/world/visual-spec.ts:57、:83、:91；
+- world 取色入口收敛：src/world/theme.ts:58-83（门面再导出）；
+- 反面教材（正面向例）：`DEFAULT_UNIT_COLOR` 从 core 的 `NEUTRAL_GRAY` 换算而来，
+  注释明写「两处各写一份 '#94a3b8' 就是两份色值真相」—— src/world/theme.ts:16-23。
+
+宪法常量模块 [src/world/pixel-constitution.ts](../src/world/pixel-constitution.ts)
+受同一条纪律约束：全部色值 import 自 core，本模块只做规格编排（昼/夜窗光表、
+整数比档引用），零色值字面量、零 phaser/hud import。
+
+---
+
+## 违宪示例（见到就是 bug）
+
+1. **就地抄色值**：在 world / hud 里写 `'#f0a020'` 字面量当窗光色，
+   而不是 import `WINDOW_LIGHT_COLORS.progress` —— 改一处另一处不变（条款八）。
+2. **非整数比缩放**：给资产 `setScale(0.8)` 不过 `validatePixelScale`，
+   画面回到半像素采样（条款四；0.8 的降级结果应是 1:1，src/core/theme/pixel-constitution.ts:131-166）。
+3. **关像素采样**：任何 Phaser 配置里自写 `pixelArt: false` 或第二份
+   `pixelArt/roundPixels` 取值 —— 取值只有 core 一处（条款二）。
+4. **运行期再缩放**：烘焙产物在运行期按容器尺寸二次 scale 到非整数比，
+   而不是按目标尺寸原生烘焙（条款三）。
+5. **只落夜间一套窗光**：拿「D7 固定为夜」当口径只写 night token ——
+   权威口径是昼夜随系统 token 切换，两套都写（条款七；SYNTHESIS.md:71）。
+6. **把窗光 failed/cancelled 合并**：一个布尔表达两种结局，窗子分不出
+   「停工」与「撤回」（条款七；src/core/theme/visual-spec.ts:139-141）。
+7. **把「整数比」写成「整数」**：白名单里塞进 0.5 却注释成「允许整数缩放」，
+   或反过来把 1:2 档当违宪拒掉（条款四措辞纪律；
+   src/core/theme/pixel-constitution.ts:31 禁止事项第 2 条）。
+
+---
+
+## 变更记录
+
+| 版本 | 日期 | 变更 |
+|------|------|------|
+| v1 | 2026-12-14 | 新建（task_1797262065908_56）：SYNTHESIS §4 第 0 步尾欠落仓 —— 八条条款 + 违宪示例 + 现状代码锚点；配套 world 侧常量门面 src/world/pixel-constitution.ts 与守卫测试 src/world/__tests__/pixel-constitution.test.ts |

@@ -21,7 +21,7 @@ agent 那一侧能用的只有 MCP 工具面（`src/stratix-gateway/mcp/tools/*.
 
 ## 现状
 
-COVERED 26 / UI_ONLY 16 / GAP 6（共 48 条 HudCommand，2026-12-12 实测：mission_1796679285548_11 首批 —— 通用叫停 / 审批 / 相机四条）
+COVERED 26 / UI_ONLY 17 / GAP 6（共 49 条 HudCommand，2026-12-12 实测：mission_1796679285548_11 首批 —— 通用叫停 / 审批 / 相机四条；@since v3.47 task_1797248631889_28 增 `settings.locale` → UI_ONLY 17）
 
 - 6 条 GAP 全部挂在后续编组任务 `mission_1796679285548_11`（次批：`unit.move` / `unit.group.assign` / `unit.group.recall` / `unit.select` / `pipeline.start` / `character.appearance.update`），补齐之前界面能做、agent 做不了的就是这 6 件。
 - 统计行由测试按账本现算并比对；账本一变，这一行与下面的矩阵表必须跟着变。
@@ -66,6 +66,7 @@ env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PAR
 | `theme.set` | UI_ONLY | — | — | 本地外观偏好，不改变任何世界状态。 |
 | `hud.layer.set` | UI_ONLY | — | — | HUD 图层显隐，纯表现层。 |
 | `hud.layer.hold` | UI_ONLY | — | — | HUD 图层临时保持，纯表现层。 |
+| `settings.locale` | UI_ONLY | — | — | 语言偏好：切换界面文案的显示语言，不改变任何世界状态。 |
 | `selection.reset` | UI_ONLY | — | — | 清空框选是单位选择的视图态，本身不改世界。 |
 | `link.open` | UI_ONLY | — | — | 打开外部会话连接要人在界面完成配对与授权。 |
 | `link.resume` | UI_ONLY | — | — | 恢复外部会话连接由人发起（涉及人的会话）。 |
