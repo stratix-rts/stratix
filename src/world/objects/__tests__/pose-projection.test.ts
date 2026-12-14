@@ -25,6 +25,7 @@ import {
   facilityStationPosition,
   sample60s,
   unitPoseAt,
+  unitPoseForTasks,
   worldAt,
   type FacilityGeometry,
   type FacilityOrientation,
@@ -299,6 +300,60 @@ describe('facilityStationPosition：设施内工位纯投影', () => {
     expect(worldAt(2_500, events, [], [building]).units[0]).toMatchObject(expected);
     const frames = sample60s(events, { from: 0, to: 2_000 }, { buildings: [building] });
     expect(frames[0].beats[1].pose).toEqual(expected);
+  });
+});
+
+describe('unitPoseForTasks：实时快照复用同一站位投影', () => {
+  const buildings = realBuildings();
+
+  test('无任务与终态空闲落广场 idle；运行中落既有设施工位', () => {
+    const idle = unitPoseForTasks('ch_idle', [], buildings);
+    expect(idle).toEqual({
+      ...baseStandbyPosition('ch_idle'),
+      source: 'projected',
+      phase: 'queued',
+      posture: 'idle',
+    });
+
+    const completed = unitPoseForTasks(
+      'ch_a',
+      [{ ...makeTask('t1', 'completed'), characterId: 'ch_a', endedAt: 2_000 }],
+      buildings,
+    );
+    expect(completed).toMatchObject({ ...baseStandbyPosition('ch_a'), phase: 'completed', posture: 'idle' });
+
+    const running = unitPoseForTasks(
+      'ch_a',
+      [{ ...makeTask('t1'), characterId: 'ch_a', startedAt: 1_000 }],
+      buildings,
+    );
+    const building = buildings.find((item) => item.id === 't1')!;
+    expect(running).toEqual({
+      ...facilityStationPosition(
+        { x: building.x, y: building.y, width: BUILDING_SIZE, height: BUILDING_SIZE },
+        building.facilityType,
+        building.kind,
+      ),
+      source: 'projected',
+      phase: 'running',
+      posture: 'work',
+    });
+    expect(unitPoseForTasks('ch_a', [{ ...makeTask('t1'), characterId: 'ch_a', startedAt: 1_000 }], buildings))
+      .toEqual(running);
+  });
+
+  test('当前任务从 t1 转到 t2 时，实时落位也只从旧设施转到新设施', () => {
+    const tasks: CharacterTask[] = [
+      { ...makeTask('t1', 'completed'), characterId: 'ch_a', startedAt: 1_000, endedAt: 2_000 },
+      { ...makeTask('t2'), characterId: 'ch_a', createdAt: 2_100, startedAt: 2_200 },
+    ];
+    const pose = unitPoseForTasks('ch_a', tasks, buildings);
+    const second = buildings.find((item) => item.id === 't2')!;
+    expect(pose).toMatchObject({ x: second.x, y: second.y, phase: 'running', posture: 'work' });
+    expect(pose).not.toMatchObject({
+      x: buildings.find((item) => item.id === 't1')!.x,
+      y: buildings.find((item) => item.id === 't1')!.y,
+    });
   });
 });
 

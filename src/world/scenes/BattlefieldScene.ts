@@ -157,7 +157,9 @@ import {
 } from '../objects/instance-nameplate';
 import { completionLineFor, gestureCueFor, snapshotGestureCueFor } from '../objects/personality-cue';
 import { canEnterProject, ProjectOverviewLayer } from '../objects/project-overview-layer';
-import { ReplayBoard, replayAnchorId, replayAvatarPosition } from '../objects/replay-board';import { ReplayLayer } from '../objects/replay-layer';
+import { unitPoseForTasks } from '../objects/pose-projection';
+import { ReplayBoard, replayAnchorId, replayAvatarPosition } from '../objects/replay-board';
+import { ReplayLayer } from '../objects/replay-layer';
 import { SelectionBox } from '../objects/selection-box';
 import { SpeechBubbleBoard } from '../objects/speech-bubble';
 import { SpeechBubbleLayer } from '../objects/speech-bubble-layer';
@@ -816,6 +818,9 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     //   （区域坐标是光路端点的唯一来源）。
     this.dependencyFlowLayer.sync(projectDependencyFlows(missions, tasks, result.regions));
     this.playTaskPointFx(result);
+    // 实时落位与回放共用同一投影：无任务 / 终态回广场，工作相位落设施工位；
+    // applyUnitPosition 只在投影坐标变化时启动转移补间，静止快照不会漫游。
+    this.syncUnitTaskPositions(tasks, result.buildings);
     // 动画八态（@since v3.8，task_141）：快照路的任务相位 → 单位基态。
     this.syncUnitTaskPhases(tasks);
     // 在办任务数（@since v3.3，task_187 / M1-13）：副本名牌第三行。
@@ -1127,6 +1132,21 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       }
     }
     this.taskFxLayer.sync();
+  }
+
+  /**
+   * 当前任务快照 → 实时单位落位。投影只输出目标点，移动表现仍走既有单位层：
+   * 同一目标幂等，不同设施目标才产生「在路上」的转移补间。
+   */
+  private syncUnitTaskPositions(
+    tasks: readonly CharacterTask[],
+    buildings: readonly MapBuilding[],
+  ): void {
+    for (const unit of this.units.list()) {
+      if (!unit.characterId) continue;
+      const pose = unitPoseForTasks(unit.characterId, tasks, buildings, DEFAULT_WORLD_BOUNDS);
+      this.unitLayer.applyUnitPosition(unit.id, pose.x, pose.y);
+    }
   }
 
   /**
