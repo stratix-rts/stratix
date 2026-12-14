@@ -137,7 +137,7 @@ describe('默认沙盒在 service 组合根的接线（task_181 / M1-07）', () 
  *     隔离工作区任务的未提交现场被保存到 task-artifacts（复用 task_163 的现场保存件）。
  */
 
-const T0 = 1_700_000_000_000;
+const T0 = Date.now();
 
 /**
  * 本组夹具的临时根**必须**落在真正的系统 `/tmp`，**不能**用 `os.tmpdir()`。

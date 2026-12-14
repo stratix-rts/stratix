@@ -41,7 +41,7 @@ import type { McpHost } from '../../mcp/types';
 import { bootStratixService } from '../boot';
 import { createServiceStorage, type ServiceStorage } from '../storage';
 
-const T0 = 1_700_000_000_000;
+const T0 = Date.now();
 const SYSTEM_TMP_ROOT = '/tmp';
 const noopLogger = (): void => { /* 测试里不往控制台喷 */ };
 
@@ -54,6 +54,7 @@ function taskRow(patch: Partial<PersistedTaskRecord> & { id: string }): Persiste
     prompt: '重启前就在排队的活',
     status: 'queued',
     output: '',
+    // 合法排队行必须在续接窗口内（task_1797235640313_48：无标记超窗的行会在开机对账收敛成 failed）。
     createdAt: T0 + 1_000,
     startedAt: null,
     endedAt: null,

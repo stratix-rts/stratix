@@ -51,7 +51,7 @@ import { createServiceStorage, type ServiceStorage } from '../storage';
 // 夹具
 // ============================================================================
 
-const T0 = 1_700_000_000_000;
+const T0 = Date.now();
 
 /**
  * 临时根落在真正的系统 `/tmp`，不用 `os.tmpdir()`（理由见 default-sandbox-boot.test.ts 的

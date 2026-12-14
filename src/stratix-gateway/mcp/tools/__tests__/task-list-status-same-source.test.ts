@@ -47,7 +47,7 @@ import { createServiceStorage, type ServiceStorage } from '../../../service/stor
 import { taskCancelTool, taskListTool, taskResultTool, taskStatusTool } from '../task';
 import { worldSnapshotTool } from '../world';
 
-const T0 = 1_700_000_000_000;
+const T0 = Date.now();
 const SYSTEM_TMP_ROOT = '/tmp';
 const noopLogger = (): void => { /* 测试里不往控制台喷 */ };
 

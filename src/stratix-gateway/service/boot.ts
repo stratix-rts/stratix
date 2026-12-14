@@ -956,6 +956,10 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   // 分工（@since task_1796767995938_7）：这里对账**只管作废**（角色 / 副本已不存在的排队任务）；
   //   角色与副本都在的 queued 任务是合法排队，由 `StratixService` 里的 `taskService.requeueOnBoot()`
   //   交还任务泵（开机一次 + 进副本装载后一次）—— 不该在这里落 failed，也不该永久停在 queued。
+  //   例外（@since task_1797235640313_48）：无续接标记（restartResume）且已超续接窗口
+  //   （RESTART_RESUME_WINDOW_MS）的行没有执行环会认领它（开机泵只接带标记的行），同样
+  //   在 `reconcileOrphanQueuedTasks` 里收敛落 failed —— 窗口内的新派单与带合法标记的行
+  //   照旧交还任务泵，不碰。
   const orphanQueuedReconcile: OrphanQueuedReconcileResult = (() => {
     try {
       if (!options.db) return { reconciled: 0, taskIds: [], reasons: [] };

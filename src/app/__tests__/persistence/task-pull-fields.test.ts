@@ -36,6 +36,7 @@ import { ensureGameSaveTables } from '../../services/persistence/game-save-dao';
 import {
   createSqliteInstanceDataSource,
   reconcileOrphanQueuedTasks,
+  RESTART_RESUME_WINDOW_MS,
   toCharacterTask,
 } from '../../services/persistence/instance-loader-node';
 import {
@@ -501,13 +502,30 @@ describe('character_tasks 拉取式任务字段（SAC A1，schema v19）', () =>
     }
   });
 
-  it('开机孤儿对账：排队中的 pull 任务没有角色是常态 ⇒ 不判孤儿；所属副本没了照旧落 failed', async () => {
+  it('开机孤儿对账：窗内 pull 行没有角色是常态 ⇒ 不判孤儿；超窗无标记的 pull 行照收敛；所属副本没了照旧落 failed', async () => {
     const { dir, file } = openTempDb();
     const db = new Database(file);
     try {
       await db.initialize();
       ensureCharacterTasksTable(db);
       upsertTask(db, taskEventToRecord(pullTask()));
+      // 窗口内的 pull 行：没有承接角色是常态，不判孤儿（一个不碰）。
+      upsertTask(
+        db,
+        taskEventToRecord(
+          pullTask({ id: 'task_pull_fresh', createdAt: RESTART_RESUME_WINDOW_MS + 60_000 })
+        )
+      );
+      // 超窗无标记的 pull 行（真机幽灵形状）：旧口径在此放行，现口径收敛落 failed。
+      upsertTask(
+        db,
+        taskEventToRecord(
+          pullTask({
+            id: 'task_pull_stale',
+            createdAt: 1,
+          })
+        )
+      );
       upsertTask(db, taskEventToRecord(pullTask({ id: 'task_pull_gone', instanceId: 'wsp_gone' })));
       upsertTask(db, legacyRecord({ characterId: 'char-gone' }));
 
@@ -515,15 +533,22 @@ describe('character_tasks 拉取式任务字段（SAC A1，schema v19）', () =>
       const sandbox = reconcileOrphanQueuedTasks(db, {
         characterExists: () => false,
         instanceExists: () => true,
+        now: () => RESTART_RESUME_WINDOW_MS + 120_000,
       });
-      expect(sandbox.taskIds).toEqual(['task_legacy']);
+      // 超窗无标记的 pull 行按 created_at 排在最前，随后是角色没了的 legacy 行。
+      expect(sandbox.taskIds).toEqual(['task_pull_stale', 'task_legacy']);
       expect(loadTaskById(db, 'task_pull_1')?.status).toBe('queued');
+      expect(loadTaskById(db, 'task_pull_fresh')?.status).toBe('queued');
+      // 超窗无标记的 pull 行没有执行环会认领它 ⇒ 收敛（死因写明）。
+      expect(loadTaskById(db, 'task_pull_stale')?.status).toBe('failed');
+      expect(loadTaskById(db, 'task_pull_stale')?.output).toContain('排队行缺续接标记且超过续接窗口');
 
       // 已删除的副本：里面的 pull 行也作废（副本没了就没有可认领的世界）。
       const gone = reconcileOrphanQueuedTasks(db, {
         instanceId: 'wsp_gone',
         characterExists: () => true,
         instanceExists: () => false,
+        now: () => RESTART_RESUME_WINDOW_MS + 120_000,
       });
       expect(gone.taskIds).toEqual(['task_pull_gone']);
       expect(loadTaskById(db, 'task_pull_gone')?.status).toBe('failed');
