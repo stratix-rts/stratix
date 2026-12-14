@@ -49,29 +49,35 @@ stratix/task_1797255319629_41
 - `src/app/__tests__/battlefield-play-layer.e2e.test.ts` 另以真实审批卡按钮验证战场批准数字变化：`{ "before": 0, "after": 1, "status": "running" }`。
 - `src/world/objects/__tests__/building-layer.test.ts` 直接断言当前任务只有一个显示节点、无历史进度元素，并验证阻塞解除后实际窗光重画。
 
-## 3. 本轮门禁（cpu-lock 串行）
+## 3. R3 门禁（cpu-lock 串行）
 
-Node `v23.11.1`、npm `10.9.2`；所有 Jest/tsc 均经 `/home/hotjp/.openclaw/workspace/tmp/sac/cpu-lock.sh` 串行执行。
+所有 Jest/tsc 均经 `/home/hotjp/.openclaw/workspace/tmp/sac/cpu-lock.sh` 串行执行。
 
 ```text
 $ npm run typecheck
+[cpu-lock] 结束 exit=0：npm run typecheck
+
+$ npx jest src/stratix-gateway/mcp/__tests__/registry.test.ts src/app/__tests__/task-214-closed-loop.test.ts src/core/__tests__/task-contract-seven-eight.test.ts --silent --maxWorkers=1
+Test Suites: 3 passed, 3 total
+Tests:       27 passed, 27 total
+Time:        3.079 s
 exit=0
 
-$ npx jest --runInBand <14 个受影响套件>
-Test Suites: 14 passed, 14 total
-Tests:       491 passed, 491 total
-exit=0
+$ npx jest --silent --maxWorkers=1
+Test Suites: 1 skipped, 778 passed, 778 of 779 total
+Tests:       19 skipped, 12223 passed, 12242 total
+Snapshots:   1 passed, 1 total
+Time:        236.979 s, estimated 378 s
+[cpu-lock] 结束 exit=0：npx jest --silent --maxWorkers=1
 
 $ npm --prefix packages/task-engine test -- --runInBand task-machine.test.ts
 Test Suites: 1 passed, 1 total
 Tests:       17 passed, 17 total
-exit=0
-
-$ git diff --check
+Time:        0.718 s
 exit=0
 ```
 
-14 套件覆盖：契约⑦⑧、假数据闭环、pose-projection、core task、战场审批、契约列、pull 字段、task-service、timeline、agent-panel、MCP 审批、task-fx、building-layer、task-building。未删除、skip 或放宽既有测试；新增窗光断言初次把玻璃底色误作点亮光而失败，随后只修正测试判据为 progress 色点亮原语，复跑通过。
+首轮全量曾实际跑出 `1 failed / 12222 passed`：唯一失败为 `docs/MCP-SPEC.md` 注册工具矩阵缺基线 `stratix_eval_confirm` 行。恢复基线全文并叠加 WIP 契约⑦⑧后，先以 registry + 闭环 + 契约⑦⑧定向 27 测试验证，再完成上述全量 0 失败复跑。未删除、skip 或放宽任何既有测试；汇总中的 1 个套件 / 19 个测试 skipped 为仓库原状。
 
 ## 4. R3 逐文件符合性 / 差异 / 补缺动作
 
@@ -126,4 +132,4 @@ exit=0
 
 - 容量、集火冷却、经验计数、街道回流/分叉/合并、第 0/1 步边界已写入设计/术语文档；本单没有新增玩法数值、任务相位或独立街道系统。
 - 包/配方版本随 timeline payload 持久化由假数据闭环验证；本单未新增包/配方注册表。artifacts 项目内目录与迁移完整性是设计定案，本单未改文件系统布局。
-- 未跑全量根 Jest；本报告只声称上述实际执行的 typecheck、14 个定向套件、task-machine 与 diff 检查全绿。
+- R3 已实跑全量根 Jest：778 套件通过、1 套件按仓库原状跳过，12223 测试通过、19 测试按仓库原状跳过，0 失败；闭环定向与 task-machine 补跑也均全绿。
