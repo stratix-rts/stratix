@@ -696,22 +696,27 @@ describe('task-service：按 kind 共享的限流熔断（task_246）', () => {
     await probe.entered;
     expect(harness.calls).toHaveLength(2); // 试通真的拉起了 CLI
 
-    // ③ 同 kind 的并发另一路（ch-2）：half-open 名额已占 → 快速失败，不创建进程。
+    // ③ 同 kind 的并发另一路（ch-2）：half-open 名额已占 → **不判死**（@since task_1797270673953_105）：
+    //    它原地等通道恢复 —— 进程不创建，这一单也不烧（mission_147 事故：白烧 + 连坐编组任务）。
     const concurrent = harness.assign('插队', 'ch-2');
     await tick();
     expect(harness.calls).toHaveLength(2);
-    expect(harness.statusOf(concurrent.id)?.status).toBe('failed');
-    expect(harness.statusOf(concurrent.id)?.output).toContain('试通');
+    expect(harness.statusOf(concurrent.id)?.status).not.toBe('failed');
+    expect(harness.statusOf(concurrent.id)?.status).toBe('running');
 
     // ④ 试通成功 → 通道恢复（closed）。
     probe.release();
     await tick();
     expect(harness.statusOf(probing.id)?.status).toBe('completed');
 
-    // ⑤ 恢复后：同 kind 的新任务正常拉起 CLI。
+    // ⑤ 恢复后：等着的那一路**自动续跑**，同 kind 的新任务照常拉起 CLI。
+    for (let i = 0; i < 20 && harness.statusOf(concurrent.id)?.status !== 'completed'; i += 1) {
+      await tick();
+    }
+    expect(harness.statusOf(concurrent.id)?.status).toBe('completed');
     const after = harness.assign('恢复后再跑');
     await tick();
-    expect(harness.calls).toHaveLength(3);
+    expect(harness.calls).toHaveLength(4);
     expect(harness.statusOf(after.id)?.status).toBe('completed');
   });
 
