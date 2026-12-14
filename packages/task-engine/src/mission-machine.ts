@@ -2,6 +2,7 @@ import {
   DEFAULT_INSTANCE_ID,
   MAX_MISSION_CHECKPOINTS,
   MAX_MISSION_DEPENDENCIES,
+  MAX_MISSION_LABELS,
   MAX_SELECTION_SIZE,
   type ConfirmDecision,
   type MissionBrief,
@@ -168,6 +169,7 @@ export function createMission(input: {
   readonly brief?: MissionBrief;
   readonly dependsOn?: readonly string[];
   readonly priority?: MissionPriority;
+  readonly labels?: readonly string[];
   readonly instanceId?: ProjectInstanceId | null;
   readonly parentId?: string | null;
   readonly tokenEstimate?: MissionTokenEstimate;
@@ -176,6 +178,7 @@ export function createMission(input: {
   const unitIds = normalizeUnitIds(input.unitIds);
   const brief = normalizeBrief(input.brief);
   const dependsOn = normalizeDependsOn(input.dependsOn, input.id);
+  const labels = normalizeLabels(input.labels);
   return {
     id: input.id,
     title: input.title,
@@ -183,6 +186,7 @@ export function createMission(input: {
     createdAt: input.createdAt,
     phase: unitIds.length > 0 ? 'pending' : 'draft',
     ...(input.priority ? { priority: input.priority } : {}),
+    ...(labels ? { labels } : {}),
     ...(brief ? { brief } : {}),
     ...(dependsOn ? { dependsOn } : {}),
     ...(input.instanceId !== undefined && input.instanceId !== null
@@ -193,6 +197,80 @@ export function createMission(input: {
       : {}),
     ...(input.tokenEstimate ? { tokenEstimate: input.tokenEstimate } : {}),
     ...(input.tokenBudget ? { tokenBudget: input.tokenBudget } : {}),
+  };
+}
+
+/**
+ * 任务级标签的归一（@since mission_1797126419047_14 R2）。
+ *
+ * why **不 trim 标签本体**：词表那一侧（core/labels 的 validateLabels）把「带空白的标签」
+ *   判成**不在词表里**（形式不合法），悄悄 trim 会把拼错的标签洗成另一个标签 ——
+ *   与 stratix_label_define / stratix_worker_profile_set 同一口径（labels 原样读入）。
+ * 这里只做三件不改变语义的事：丢空串、去重、截断到上限（上限有界：标签随任务进状态广播）。
+ */
+export function normalizeLabels(labels: readonly string[] | undefined): string[] | undefined {
+  if (!labels || labels.length === 0) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const label of labels) {
+    if (label.trim().length === 0) continue;
+    if (seen.has(label)) continue;
+    if (out.length >= MAX_MISSION_LABELS) break;
+    seen.add(label);
+    out.push(label);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+/** 编组任务的元数据补丁（只碰两个**非相位**字段：priority / labels）。 */
+export interface MissionMetadataPatch {
+  readonly priority?: MissionPriority;
+  readonly labels?: readonly string[];
+}
+
+/** 标签清单逐字比对（顺序也算 —— 标签是有序清单，不是集合）。 */
+function sameLabelList(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  if (a.length !== b.length) return false;
+  return a.every((label, index) => label === b[index]);
+}
+
+/**
+ * 改编组任务的**非相位字段**（@since mission_1797126419047_14 R2）—— priority / labels。
+ *
+ * why 与相位机分开：相位迁移由 applyMissionAction 裁决（唯一出处），这里**只**改两个
+ *   不参与相位判定的字段 —— 不新增相位、不改任何迁移规则（交付口径：只碰 priority / labels）。
+ * 终态（done / cancelled）不改写：与 renameMission 同一纪律 —— 终态历史不重写。
+ *
+ * @param patch.labels 给空数组 = 清空标签；不给 = 保持原样。
+ */
+export function applyMissionMetadata<
+  T extends {
+    readonly phase: MissionPhase;
+    readonly priority?: MissionPriority;
+    readonly labels?: readonly string[];
+  },
+>(
+  current: T,
+  patch: MissionMetadataPatch,
+): { readonly next: T; readonly changed: boolean; readonly error?: MissionErrorCode } {
+  if (isTerminalPhase(current.phase)) return { next: current, changed: false, error: 'illegal-transition' };
+  const priority = patch.priority ?? current.priority;
+  const nextLabels =
+    patch.labels === undefined
+      ? current.labels === undefined
+        ? undefined
+        : [...current.labels]
+      : [...(normalizeLabels(patch.labels) ?? [])];
+  const changed = priority !== current.priority || !sameLabelList(nextLabels, current.labels);
+  if (!changed) return { next: current, changed: false };
+  return {
+    next: {
+      ...current,
+      ...(priority !== undefined ? { priority } : {}),
+      ...(nextLabels !== undefined ? { labels: nextLabels } : {}),
+    },
+    changed: true,
   };
 }
 

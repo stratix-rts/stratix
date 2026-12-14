@@ -31,6 +31,9 @@ import {
   type NeedsYouUnmergedDeliveryInput,
 } from '../../../core/needs-you';
 import { filterInstanceScope, inInstanceScope } from '../../../core/project/entity-scope';
+// 编组任务元数据账本（@since mission_1797126419047_14 R2）：就绪队列要用**有效**优先级
+//   （改过的优先级不并进队列 = 批量调优先级只改了账本、排序还是旧值 —— 等于没生效）。
+import { mergeMissionMetadata, readMissionMetadataLedger } from './mission-metadata-store';
 import {
   DEFAULT_INSTANCE_ID,
   DEFAULT_MISSION_WIP_LIMIT,
@@ -311,7 +314,7 @@ export const missionReadyTool: ToolSpec = {
     const state = host.getWorldState();
     const instanceId = readInstanceId(args, state);
     const queue = buildMissionQueue(
-      state.missions,
+      mergeMissionMetadata(state.missions, readMissionMetadataLedger(host)),
       instanceId,
       readWipLimit(args, host, instanceId),
       gateDependencyOptions(host, state.missions ?? [])
@@ -930,7 +933,7 @@ export const copilotStatusTool: ToolSpec = {
     const state = host.getWorldState();
     const instanceId = readInstanceId(args, state);
     const queue = buildMissionQueue(
-      state.missions,
+      mergeMissionMetadata(state.missions, readMissionMetadataLedger(host)),
       instanceId,
       readWipLimit(args, host, instanceId),
       gateDependencyOptions(host, state.missions ?? [])
@@ -1041,7 +1044,7 @@ export async function readNeedsYou(
   const state = host.getWorldState();
   // 在制上限用缺省值：它只影响就绪队列的 ready 段，这里只取 blocked 清单（与上限无关）。
   const queue = buildMissionQueue(
-    state.missions,
+    mergeMissionMetadata(state.missions, readMissionMetadataLedger(host)),
     instanceId,
     DEFAULT_MISSION_WIP_LIMIT,
     gateDependencyOptions(host, state.missions ?? [])
