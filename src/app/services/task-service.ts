@@ -3811,11 +3811,22 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     // ②' 人设倾向排序（@since task_1797240350850_1，悬赏制）：**只改次序，不构成硬门槛** ——
     //     优先级仍是第一排序键；同一优先级内，倾向高的排前面。工程型照样能领创意单（排在后面），
     //     一条候选都不删。画像拿不到（worker id 对不上名册）⇒ 零倾向 ⇒ 次序与原排序逐字一致。
+    //     票面提示优先：票面次序是泵给这个 worker 的首选 → 备选（比倾向硬）—— 票面的照票面排在前面，
+    //     倾向只作用在其余候选之间（其余仍按原排名接在后面）。
+    const ticketHints = ticket?.taskHints ?? [];
+    const affinityRanked = rankPullCandidatesByAffinity(
+      rawSelection.candidates,
+      resolveWorkerAffinityProfile(state.characters, workerId),
+    );
+    const hintedCandidates = ticketHints
+      .map((taskId) => affinityRanked.find((task) => task.id === taskId))
+      .filter((task): task is (typeof affinityRanked)[number] => task !== undefined);
+    const hintedTaskIds = new Set(hintedCandidates.map((task) => task.id));
     const selection: typeof rawSelection = {
-      candidates: rankPullCandidatesByAffinity(
-        rawSelection.candidates,
-        resolveWorkerAffinityProfile(state.characters, workerId),
-      ),
+      candidates: [
+        ...hintedCandidates,
+        ...affinityRanked.filter((task) => !hintedTaskIds.has(task.id)),
+      ],
       excluded: rawSelection.excluded,
     };
     if (request.claim === false) {
@@ -3897,6 +3908,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       taskId: target.id,
       sessionId: claimSessionId,
       workerId,
+      // 在制（WIP）数的**权威口径是既有规则**（至多一条在办；等副驾 needs_copilot 的不占位）——
+      // 上面已判过；这里把同一个数交给锁台账，不让台账另算一套更严的口径把人挡在门外。
+      inFlight: inFlightPullTaskOf(workerId, state, boundTicket) ? 1 : 0,
     });
     if (!lockAcquire.granted) {
       logger(

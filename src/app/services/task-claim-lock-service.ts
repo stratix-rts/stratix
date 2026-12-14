@@ -67,6 +67,14 @@ export interface TaskClaimLockAcquireRequest {
   readonly parentTaskId?: string | null;
   /** 子任务 id（父任务认领时继承）。 */
   readonly childTaskIds?: readonly string[];
+  /**
+   * 在制（WIP）数 —— **调用方口径**（给了就以它为准）。
+   *
+   * why 是端口：认领入口的权威在制口径是既有规则（至多一条在办；等副驾 needs_copilot 的不占位），
+   * 台账自己数会把「等副驾」也算成在办 ⇒ 把本该能领的活挡在门外。不给 = 台账按自己的锁数算
+   * （独立使用台账时的兜底口径）。
+   */
+  readonly inFlight?: number;
 }
 
 export interface TaskClaimLockAcquireResult {
@@ -190,7 +198,10 @@ export function createTaskClaimLockService(
     const existing = locks.get(request.taskId) ?? null;
 
     // 在制上限先判：满了不接（不看是谁的锁 —— 满了就是满了）。
-    const wip = evaluateTaskWipLimit(inFlightOf(request.workerId, request.taskId), wipLimit);
+    const wip = evaluateTaskWipLimit(
+      request.inFlight ?? inFlightOf(request.workerId, request.taskId),
+      wipLimit,
+    );
     if (!wip.ok) {
       audit('reject_wip', request.taskId, request.sessionId, request.workerId, wip.reason);
       return {
