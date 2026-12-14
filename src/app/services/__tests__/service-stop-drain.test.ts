@@ -1,17 +1,38 @@
 /**
- * 单测：服务关停时受控收掉在跑任务（task_1797225421795_18）。
+ * 单测：服务关停时受控收掉**在跑**的任务（task_1797225421795_18；R2 修正 task_1797229384641_22）。
  *
  * 背景：gateway 关停链会调 service.stop() —— 关停不能只关泵闸清定时器就拍屁股走人，
- *   在跑的 CLI 进程、待批准的挂单、排队的任务都得走**既有受控停止入口**收干净；
+ *   **本进程真有执行现场**的轮次（跑着的 CLI 进程）得走**既有受控停止入口**收干净：
+ *   abort ⇒ 杀进程树 ⇒ 远端中止 ⇒ 失败现场保存落库；
  *   收尾要等 transport 杀树与失败落库，等待必须有上界（gateway 10s 强退预算里留余量），
  *   到界没收完的如实记日志并继续关停（不卡进程退出）。
  *
- * 覆盖三态 + 上界 + 重启恢复：
+ * ============ R2（task_1797229384641_22）对上一轮 WIP（fc12907d）的修正 ============
+ * ① **收尾范围收窄到「本进程真有执行现场」的**：排队中的任务与待批准的挂单**都不收**。
+ *    why：这两类都没有进程可杀，而按既有契约它们本来就该活过重启 ——
+ *      排队活：开机 `requeueOnBoot()` 交还任务泵（stratix-gateway/service/stratix-service.ts
+ *              「taskService.requeueOnBoot();」）；
+ *      挂单：  task_249 的跨重启可续办（task-continuation-store.ts 文件头：「P0-1 要求把这条
+ *              续段做成**跨重启可续办**」）。
+ *    受控关停**就是**一次重启 ⇒ 在关停时把它们判死/取消，等于每次发版都吃掉用户还没跑的活。
+ *    收窄后，既有「重启恢复」一族用例（审批续段跨重启恢复，task_249）恢复为绿 —— 它们验的正是
+ *    **生产重启路径**（stop() → start()），不是「崩溃模拟」。
+ * ② **stop() 同步清掉巡检器定时器**：上一轮把清定时器挪进了收尾协程的 finally ——
+ *    「stop 后不留定时器」是既有接线合同（定时器个数被两条既有用例数着：
+ *    task-service.test.ts 的巡检器用例、stratix-gateway/service 的 F-06 用例）。
+ * ③ **停服窗口内不接批准**：收尾把退订（off()）排在收尾之后，这段窗口本实例还订阅着总线；
+ *    照常续发会**双发**，更糟的是旧实例**先消费掉续段凭据**（consumeContinuationRecord）——
+ *    重启后的新实例随后找不到记录，挂单续发直接断。
+ *
+ * 覆盖三态 + 上界 + 重启恢复 + 测试旋钮：
  *   ① 在跑：stopTask（task_252 的唯一权威入口）→ failed（已中断：服务关停…），落库/回流各一次；
- *   ② 排队：core 的既有 cancelTask（服务侧不另立取消口径）→ cancelled；
- *   ③ 待批准：stopTask 的 awaiting 分支 → failed，审批占位释放；
+ *   ② 排队：**不收** —— 留 queued（开机由 requeueOnBoot 交还任务泵）；
+ *   ③ 待批准：**不收** —— 留 awaiting_approval（task_249 跨重启可续办），审批占位不释放；
  *   ④ 上界：收尾等不到 → 如实记日志、继续关停（不卡退出、不改状态装作已停）；
- *   ⑤ 重启恢复：stop 后 start 正常续服，无双订阅、无双落库。
+ *   ⑤ 缺省上界常量与关停原因（导出契约，gateway 接线依据）；
+ *   ⑥ stop 后 start 恢复服务：无双订阅、无双落库；
+ *   ⑦ 测试旋钮 `serviceStopDrainEnabled: false` = 崩溃模拟语义：在跑的**不**被收（不落 failed）；
+ *   ⑧ stop() 同步清掉巡检器定时器（stop 后不留定时器）。
  *
  * transport 全打桩（脚本化事件序列），core 侧真 store + 真 task manager —— 与
  * src/app/__tests__/task-service.test.ts 的 task_252 块同一夹具口径。
@@ -140,6 +161,11 @@ interface HarnessOptions {
   readonly logger?: (line: string) => void;
   /** 关停收尾的等待上界注入（only 测试旋钮）；缺省 = 服务缺省 8000ms。 */
   readonly drainTimeoutMs?: number;
+  /**
+   * 受控收尾开关（**only 测试旋钮**）：缺省 true = 生产语义「受控关停」；
+   * false = 「进程崩溃模拟」语义（没有受控收尾，旧的 stop() 行为逐字不变）。
+   */
+  readonly drainEnabled?: boolean;
 }
 
 interface Harness {
@@ -180,6 +206,9 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     ...(options.drainTimeoutMs !== undefined
       ? { serviceStopDrainTimeoutMs: options.drainTimeoutMs }
       : {}),
+    ...(options.drainEnabled !== undefined
+      ? { serviceStopDrainEnabled: options.drainEnabled }
+      : {}),
   });
   const stop = service.start();
   return { service, manager, store, calls, persisted, settled, stop };
@@ -194,6 +223,15 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** 等某个条件成立（收尾链里有真定时器 ⇒ 不能只靠微任务拍数）。 */
+async function waitFor(ok: () => boolean, what: string, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!ok()) {
+    if (Date.now() > deadline) throw new Error(`等待超时：${what}`);
+    await delay(5);
+  }
+}
+
 function taskOf(h: Harness, taskId: string): CharacterTask | undefined {
   return h.store.getState().tasks?.find((t) => t.id === taskId);
 }
@@ -202,7 +240,7 @@ function taskOf(h: Harness, taskId: string): CharacterTask | undefined {
 // 用例
 // ============================================================================
 
-describe('服务关停受控收尾（task_1797225421795_18）', () => {
+describe('服务关停受控收尾（task_1797225421795_18 · R2 修正 task_1797229384641_22）', () => {
   test('① 在跑任务：stop() 走既有受控停止 → failed（已中断：服务关停…），落库/回流各一次', async () => {
     const logs: string[] = [];
     const h = makeHarness({ scripts: [abortableScript()], logger: (line) => logs.push(line) });
@@ -212,6 +250,10 @@ describe('服务关停受控收尾（task_1797225421795_18）', () => {
     expect(taskOf(h, task!.id)?.status).toBe('running');
 
     h.stop();
+    await waitFor(
+      () => taskOf(h, task!.id)?.status === 'failed',
+      '在跑任务被收成 failed',
+    );
     await flush();
 
     // 终态：既有六态里的 failed；原因以「已中断：」开头（failureCode 仍是 aborted）且带关停原因
@@ -230,7 +272,7 @@ describe('服务关停受控收尾（task_1797225421795_18）', () => {
     expect(logs.some((line) => line.includes('未能确认中止'))).toBe(false);
   });
 
-  test('② 排队任务：走 core 的既有 cancelTask → cancelled（服务侧不另立取消口径）', async () => {
+  test('② 排队任务：**不收** —— 留 queued（无执行现场，且开机由 requeueOnBoot 交还任务泵）', async () => {
     const h = makeHarness({ scripts: [abortableScript()] });
     const running = h.manager.assignTask({ characterId: 'ch-1', prompt: '跑很久的活' });
     expect(running).not.toBeNull();
@@ -241,17 +283,21 @@ describe('服务关停受控收尾（task_1797225421795_18）', () => {
     expect(taskOf(h, queued!.id)?.status).toBe('queued');
 
     h.stop();
+    await waitFor(
+      () => taskOf(h, running!.id)?.status === 'failed',
+      '在跑的那条被收成 failed',
+    );
     await flush();
 
-    // 在跑的那条被收成 failed，排队的那条被取消（不是 failed —— 排队没有执行现场）
+    // 在跑的那条被收成 failed；排队的那条**不动** —— 它没有执行现场，
+    // 按既有契约它该活过重启（开机 requeueOnBoot 交还任务泵开跑）。
     expect(taskOf(h, running!.id)?.status).toBe('failed');
-    expect(taskOf(h, queued!.id)?.status).toBe('cancelled');
-    expect(taskOf(h, queued!.id)?.output).toContain('取消');
-    // 排队取消不产生服务侧的 failed 落库（走 core 的事件链，service 只出队）
-    expect(h.persisted.filter((r) => r.id === queued!.id && r.status === 'failed')).toHaveLength(0);
+    expect(taskOf(h, queued!.id)?.status).toBe('queued');
+    expect(h.persisted.filter((r) => r.id === queued!.id && r.status === 'cancelled')).toHaveLength(0);
+    expect(h.settled.filter((r) => r.id === queued!.id)).toHaveLength(0);
   });
 
-  test('③ 待批准挂单：stop() 走 awaiting 分支 → failed，审批占位释放', async () => {
+  test('③ 待批准挂单：**不收** —— 留 awaiting_approval（task_249 契约：挂单跨重启可续办）', async () => {
     const h = makeHarness({ characters: [planFirstCharacter], scripts: [scripted(
       { type: 'session', sessionId: 'plan-sess-7' },
       { type: 'message', text: '一、摸底。\n二、动手。\nPLAN_WAIT\n' },
@@ -266,16 +312,14 @@ describe('服务关停受控收尾（task_1797225421795_18）', () => {
     h.stop();
     await flush();
 
+    // 挂单原样留下：不被判死、不释放审批占位（重启后由新实例水合，用户批准后继续）
     const stored = taskOf(h, task!.id);
-    expect(stored?.status).toBe('failed');
-    expect(stored?.output).toContain('已中断：');
-    expect(stored?.output).toContain(SERVICE_STOP_STOP_REASON);
-    expect(taskFailureCode({ status: 'failed', output: stored!.output ?? '' })).toBe('aborted');
-    // 审批占位释放 → 角色不再 busy
-    expect(h.service.isBusy('ch-3')).toBe(false);
-    // 落库 / 回流各一次
-    expect(h.persisted.filter((r) => r.id === task!.id && r.status === 'failed')).toHaveLength(1);
-    expect(h.settled.filter((r) => r.id === task!.id && r.status === 'failed')).toHaveLength(1);
+    expect(stored?.status).toBe('awaiting_approval');
+    expect(stored?.output ?? '').not.toContain(SERVICE_STOP_STOP_REASON);
+    expect(h.service.isBusy('ch-3')).toBe(true);
+    // 没有 failed 落库 / 回流（挂单不是终态）
+    expect(h.persisted.filter((r) => r.id === task!.id && r.status === 'failed')).toHaveLength(0);
+    expect(h.settled.filter((r) => r.id === task!.id && r.status === 'failed')).toHaveLength(0);
   });
 
   test('④ 上界行为：收尾等不到 → 如实记日志并继续关停（不卡退出、不改状态装作已停）', async () => {
@@ -328,19 +372,62 @@ describe('服务关停受控收尾（task_1797225421795_18）', () => {
     expect(first).not.toBeNull();
     await flush();
     h.stop();
+    await waitFor(
+      () => taskOf(h, first!.id)?.status === 'failed',
+      '重启前在跑的活被收成 failed',
+    );
     await flush();
-    expect(taskOf(h, first!.id)?.status).toBe('failed');
 
     // 重启：恢复消费
     const stop2 = h.service.start();
     const second = h.manager.assignTask({ characterId: 'ch-1', prompt: '重启后的活' });
     expect(second).not.toBeNull();
-    await flush();
+    await waitFor(
+      () => taskOf(h, second!.id)?.status === 'completed',
+      '重启后的活收尾',
+    );
     expect(h.calls).toHaveLength(2);
-    expect(taskOf(h, second!.id)?.status).toBe('completed');
     // completed 只落一次库 / 回流一次（无双订阅的重复收尾）
     expect(h.persisted.filter((r) => r.id === second!.id && r.status === 'completed')).toHaveLength(1);
     expect(h.settled.filter((r) => r.id === second!.id && r.status === 'completed')).toHaveLength(1);
     stop2();
+  });
+
+  test('⑦ 测试旋钮 serviceStopDrainEnabled: false = 崩溃模拟语义：在跑的**不**被收', async () => {
+    const logs: string[] = [];
+    const h = makeHarness({
+      scripts: [abortableScript()],
+      logger: (line) => logs.push(line),
+      drainEnabled: false,
+    });
+    const task = h.manager.assignTask({ characterId: 'ch-1', prompt: '跑很久的活' });
+    expect(task).not.toBeNull();
+    await flush();
+    expect(taskOf(h, task!.id)?.status).toBe('running');
+
+    h.stop();
+    await flush();
+
+    // 崩溃模拟：没有受控收尾 —— 不 abort、不落 failed、不回流（旧 stop() 行为，逐字不变）
+    expect(taskOf(h, task!.id)?.status).toBe('running');
+    expect(h.persisted.filter((r) => r.id === task!.id && r.status === 'failed')).toHaveLength(0);
+    expect(h.settled.filter((r) => r.id === task!.id)).toHaveLength(0);
+    // 收尾相关的日志一条都没有（根本没发起收尾）
+    expect(logs.some((line) => line.includes('服务关停'))).toBe(false);
+  });
+
+  test('⑧ stop() 同步清掉巡检器定时器（既有接线合同：stop 后不留定时器）', () => {
+    jest.useFakeTimers();
+    try {
+      const h = makeHarness({ scripts: [abortableScript()] });
+      // 起环后有巡检器的定时器在跑
+      expect(jest.getTimerCount()).toBeGreaterThan(0);
+
+      h.stop();
+      // 同步段就清掉了 —— stop() 一返回，定时器已经没了
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
