@@ -45,6 +45,7 @@ import type {
   TaskStopOutcome,
 } from '../../app/services/task-service';
 import { createUsageLedger } from '../../app/services/usage-ledger-node';
+import { createUsageLedgerReader, type UsageLedgerReader } from '../../app/services/usage-reading';
 import {
   associateMissionTokenHistory,
   type MissionTokenHistoryPort,
@@ -119,6 +120,12 @@ export interface CoreMcpHostOptions {
   readonly deliveryLineage?: (headCommit: string, baseCommit: string) => boolean | null;
   /** 编组 token 历史读口；缺省时由 taskResults + usage 账本组成，无法组成则降级 unknown。 */
   readonly missionTokenHistory?: MissionTokenHistoryPort['readMissionTokenHistory'];
+  /**
+   * usage 账目读口（SAC L2 · v1.60）—— 接到 `host.readUsageLedger`：`stratix_usage_list` 的唯一数据面。
+   * 缺省时由 taskResults + usage 账本组成（有 taskResults 才装，与 missionTokenHistory 同款）；
+   * 组不成的宿主（stdio 等无 service）不挂这个键 ⇒ 工具如实报 internal_error，行为逐字不变。
+   */
+  readonly readUsageLedger?: UsageLedgerReader['readUsageLedger'];
   /** usage 账本目录；缺省与 gateway 一样走 resolveRuntimePaths()。 */
   readonly dataDir?: string;
   readonly drivers?: TaskDriverService;
@@ -390,6 +397,15 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
         dataDir: options.dataDir ?? resolveRuntimePaths().dataDir,
       })
     : undefined);
+  // usage 账目读口（SAC L2 · v1.60）：与 missionTokenHistory 同款缺省组装 —— 有 taskResults 才装
+  //   （信封翻页是 character / instance 维 join 的数据面），dataDir 缺省 resolveRuntimePaths()。
+  //   只读面：读口只消费既有账目（落账在任务收尾链路），不给就缺席（工具如实 internal_error）。
+  const readUsageLedger = options.readUsageLedger ?? (taskResults
+    ? createUsageLedgerReader({
+        dataDir: options.dataDir ?? resolveRuntimePaths().dataDir,
+        taskResults,
+      }).readUsageLedger
+    : undefined);
   // 编组任务写入面（方案双轨 · task_1797187170991_66）：用**同一份 store** 构造 core 的
   //   mission manager，把「双轨派生」这一个写入口交给工具面。
   // why 不让工具层自己写状态：写入语义、原子性（任一轨道建不出来就整体回滚）与单位占用纪律
@@ -414,6 +430,7 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(missionTokenHistory
       ? { readMissionTokenHistory: missionTokenHistory }
       : {}),
+    ...(readUsageLedger ? { readUsageLedger } : {}),
     ...(options.drivers ? { drivers: options.drivers } : {}),
     ...(options.defaultDriver ? { defaultDriver: options.defaultDriver } : {}),
     // 在档角色回查（mission_1796650494948_11 R2）：没给就不挂这个键 —— 守门据此保持旧口径。

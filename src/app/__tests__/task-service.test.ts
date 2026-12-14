@@ -50,7 +50,7 @@ import {
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import type { SpawnOptions, TransportEvent } from '../services/cli-transport/transport';
+import type { SpawnOptions, TransportEvent, TransportUsage } from '../services/cli-transport/transport';
 import { DEFAULT_EXP_WEIGHTS } from '../services/exp-config';
 import { createNodeTaskContinuationStore } from '../services/persistence/task-continuation-store-node';
 import {
@@ -142,7 +142,6 @@ interface SpawnRecord {
 }
 
 type Script = (record: SpawnRecord) => AsyncGenerator<TransportEvent>;
-
 function scripted(...events: TransportEvent[]): Script {
   return async function* script(): AsyncGenerator<TransportEvent> {
     for (const event of events) yield event;
@@ -176,8 +175,7 @@ function makeFactory(scripts: Script[]): { factory: TaskTransportFactory; calls:
       calls.push(record);
       const script = scripts[Math.min(index, scripts.length - 1)];
       index += 1;
-      const run = script(record);
-      return { [Symbol.asyncIterator]: () => run };
+      return script(record);
     },
   });
   return { factory, calls };
@@ -240,6 +238,8 @@ interface HarnessOptions {
   readonly now?: () => number;
   /** 严格落库口（SAC A1 认领用）；缺省不注入 ⇒ 认领退回尽力落一次。 */
   readonly persistTaskStrict?: (record: TaskPersistRecord) => void;
+  /** 拉取式回合 token 用量上报口（@since v1.60，SAC L2）：缺省不接（不落账）。 */
+  readonly onPullRoundUsage?: (event: import('../../core/usage/usage-extract').UsageEvent) => void;
   /** 唤醒票 secret 随机源（SAC A1；缺省用 Web Crypto，测试里换成确定性的）。 */
   readonly wakeTicketSecret?: () => string;
   /** 服务日志口（SAC FIX5 · R4-03：过期轮上报归档的轨迹断言用）；缺省静默。 */
@@ -259,6 +259,8 @@ interface Harness {
   readonly settled: TaskPersistRecord[];
   /** onTaskChunk 端口收到的 (characterId, chunk) 依次记录（task_046）。 */
   readonly chunks: Array<{ characterId: string; chunk: string }>;
+  /** onPullRoundUsage 端口收到的回合用量上报（v1.60 SAC L2：token-only 落账链路）。 */
+  readonly roundUsage: import('../../core/usage/usage-extract').UsageEvent[];
   /**
    * 会话事件（@since task_254_02：读「模型绑定未生效」那条 step 埋点）。
    * 没注入会话域时恒空数组（既有夹具行为不变）。
@@ -308,6 +310,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
         },
       })
     : null;
+  const roundUsageEvents: import('../../core/usage/usage-extract').UsageEvent[] = [];
   const service = createTaskService({
     getState: () => store.getState(),
     createTransport: factory,
@@ -344,6 +347,11 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     ...(options.wakeTicketSecret ? { wakeTicketSecret: options.wakeTicketSecret } : {}),
     ...(options.logger ? { logger: options.logger } : {}),
     ...(options.taskClaimCredentials ? { taskClaimCredentials: options.taskClaimCredentials } : {}),
+    // 回合用量记录器恒接（默认只记数组；额外给了观察口就再转发一次 —— 抛错由服务侧兜底）。
+    onPullRoundUsage: (event: import('../../core/usage/usage-extract').UsageEvent) => {
+      options.onPullRoundUsage?.(event);
+      roundUsageEvents.push(event);
+    },
   });
   const stop = service.start();
   harnessStops.push(stop);
@@ -355,6 +363,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     calls,
     persisted,
     settled,
+    roundUsage: roundUsageEvents,
     chunks,
     sessionEvents: (): SessionEvent[] => [...sessionEvents],
     setState: (patch) => store.setState((state) => ({ ...state, ...patch })),
@@ -5527,7 +5536,10 @@ describe('fencing 必选：报结局必须带对的认领 epoch（SAC FIX2 · F-
 
 describe('拉取式回合：transport 一结束就收尾（SAC FIX2 · F-05）', () => {
   const message = (text: string): TransportEvent => ({ type: 'message', text });
-  const done = (text: string): TransportEvent => ({ type: 'done', exitCode: 0, text, sessionId: null });
+  const done = (
+    text: string,
+    usage?: TransportUsage,
+  ): TransportEvent => ({ type: 'done', exitCode: 0, text, sessionId: null, ...(usage !== undefined ? { usage } : {}) });
   const taskOf = (h: PullHarness, taskId: string): CharacterTask => h.store.getState().tasks!.find((entry) => entry.id === taskId)!;
 
   test('worker 静默退出（只吐了文本、没报结局）⇒ 任务 failed + worker_exited_without_result + attempts + 1', async () => {
@@ -5642,6 +5654,74 @@ describe('拉取式回合：transport 一结束就收尾（SAC FIX2 · F-05）',
     // 第二轮：不再是 round_in_flight（上一轮结束即清）；提问还挂着 ⇒ 仍不判失败。
     expect(await h.service.runPullTaskRound({ taskId })).toMatchObject({ ok: true, round: { action: 'kept', reason: 'question_pending' } });
     expect(h.calls).toHaveLength(2);
+  });
+
+  test('回合上报 token 用量：done 带 usage ⇒ onPullRoundUsage 收到（taskId / round=认领次数 / tokens / at）', async () => {
+    const h = makePullHarness({
+      scripts: [
+        scripted(
+          message('干着'),
+          done('干完了', { input: 120, output: 40, total: 160 }),
+        ),
+      ],
+    });
+    const task = await claimedPull(h);
+    // 认领即计一次 attempts（task-machine 的 claim 语义）：回合上报的 round = 回合起跑前的 attempts
+    //   （上报发生在回合收尾裁决之前，收尾再 +1 —— 所以必须在起跑前捕获）。
+    const attemptsAtClaim = taskOf(h, task.id).pipeline?.attempts ?? 0;
+
+    expect(await h.service.runPullTaskRound({ taskId: task.id })).toMatchObject({
+      ok: true,
+      round: { action: 'failed', reason: 'worker_exited_without_result' },
+    });
+    // 上报口径与 wake-adapter 的 round 同源：回合起跑时点的认领次数（attempts 快照）。
+    expect(h.roundUsage).toEqual([
+      {
+        taskId: task.id,
+        round: attemptsAtClaim,
+        inputTokens: 120,
+        outputTokens: 40,
+        at: expect.any(Number),
+      },
+    ]);
+    // 不碰成本：上报里没有 costUsd（token-only 红线）。
+    expect(h.roundUsage[0]).not.toHaveProperty('costUsd');
+  });
+
+  test('回合上报 token 用量：error 事件同样上报；没带 usage ⇒ 不调上报口；上报口抛错 ⇒ 回合照常收尾', async () => {
+    // error 分支：带 usage 也收。
+    const errored = makePullHarness({
+      scripts: [scripted({ type: 'error', message: '上游炸了', code: 'timeout', usage: { input: 7, output: 3, total: 10 } })],
+    });
+    const erroredTask = await claimedPull(errored);
+    const erroredAttemptsBeforeRound = taskOf(errored, erroredTask.id).pipeline?.attempts ?? 0;
+    expect(await errored.service.runPullTaskRound({ taskId: erroredTask.id })).toMatchObject({
+      ok: true,
+      round: { action: 'failed' },
+    });
+    expect(errored.roundUsage).toEqual([
+      { taskId: erroredTask.id, round: erroredAttemptsBeforeRound, inputTokens: 7, outputTokens: 3, at: expect.any(Number) },
+    ]);
+
+    // done 不带 usage（CLI 没给）⇒ 不调上报口，回合照常收尾。
+    const bare = makePullHarness({ scripts: [scripted(message('做'), done('做完'))] });
+    const bareTask = await claimedPull(bare);
+    expect(await bare.service.runPullTaskRound({ taskId: bareTask.id })).toMatchObject({ ok: true });
+    expect(bare.roundUsage).toEqual([]);
+
+    // 上报口抛错只记日志：回合收尾（终态落库）不受影响。
+    const throwing = makePullHarness({
+      scripts: [scripted(done('交付文本', { input: 5, output: 5, total: 10 }))],
+      onPullRoundUsage: () => {
+        throw new Error('落账口炸了');
+      },
+    });
+    const thrownTask = await claimedPull(throwing);
+    expect(await throwing.service.runPullTaskRound({ taskId: thrownTask.id })).toMatchObject({
+      ok: true,
+      round: { action: 'failed', reason: 'worker_exited_without_result' },
+    });
+    expect(taskOf(throwing, thrownTask.id).status).toBe('failed');
   });
 
   test('同一条任务在本进程至多一轮在途：第二轮被拒且不重复 spawn；首轮结束后在途记录清掉', async () => {

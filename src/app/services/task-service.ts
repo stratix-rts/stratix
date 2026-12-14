@@ -314,6 +314,7 @@ import type {
   SpawnOptions,
   TransportErrorCode,
   TransportEvent,
+  TransportUsage,
 } from './cli-transport/transport';
 import { MODEL_FLAG_KINDS } from './cli-transport/transport';
 import type {
@@ -382,6 +383,7 @@ import type {
   WorkspaceLifecycleReclaimPort,
   WorkspaceLifecycleTrigger,
 } from './workspace-lifecycle-reclaim';
+import type { UsageEvent } from '../../core/usage/usage-extract';
 
 // ============================================================================
 // 端口与常量
@@ -1810,6 +1812,17 @@ export interface TaskServiceDeps {
   readonly deliveryLineageProbe?: MissionLineageProbe;
   /** 追加指令的审计口（steer S2，缺省不记）：每受理一条调一次；抛错只记日志。 */
   readonly onTaskSteer?: (entry: TaskSteerAuditEntry) => void;
+  /**
+   * **拉取式回合的 usage 落账口**（SAC L2 · v1.60；缺省不接 = 不落账，行为逐字不变）。
+   *
+   * why 是口而不是服务内直写账本：落盘目录（dataDir）归 service 进程管，执行环可能住在
+   *   渲染层 —— 与 persistTask / onTaskSettled 同一族 fire-and-forget 端口。
+   * 口径（与 wake-adapter 的 usage 捕获同款）：done / error 两分支各报一次（catch 分支是
+   *   本服务自身的故障，transport 没跑完整回合，不报）；round = pipeline.attempts（认领次数）；
+   *   event.usage 缺席 ⇒ 不报（不编造）；cachedTokens / pool / model 无源 ⇒ 如实省略。
+   * 上报口抛错只记日志：记账坏掉不能把回合收尾拖死。
+   */
+  readonly onPullRoundUsage?: (event: UsageEvent) => void;
   /**
    * 编组任务存在性读口（@since v3.8 / task_143；缺省 = 一律认为存在）。
    *
@@ -4341,6 +4354,27 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     }
     const lease = pullWorkspaces.get(taskId) ?? null;
     const cwd = lease?.cwd ?? resolveDispatchCwd(cwdProvider, logger, character.id);
+    // usage 落账（SAC L2 · v1.60）：回合结束处抽 transport 信封的 usage，报一次（fire-and-forget）。
+    //   信封没带 usage / 端口没接 ⇒ 不报（取不到不编造）；round 与 wake-adapter 同口径（认领次数）。
+    const reportRoundUsage = (usage: TransportUsage | undefined): void => {
+      const report = deps.onPullRoundUsage;
+      if (report === undefined || usage === undefined) return;
+      try {
+        report({
+          taskId,
+          round: task.pipeline?.attempts ?? 0,
+          inputTokens: usage.input,
+          outputTokens: usage.output,
+          at: Date.now(),
+        });
+      } catch (error) {
+        logger(
+          `[task-service] usage 落账上报失败（任务=${taskId}）：${
+            error instanceof Error ? error.message : String(error)
+          }`
+        );
+      }
+    };
     // 信封与派单式同一份拼装：角色设定 + 任务指令 +（有工作区时）【任务工作区】块 —— 路径由服务侧从租约里取。
     const prompt = buildTaskPrompt(
       character,
@@ -4411,11 +4445,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         }
         if (event.type === 'done') {
           if (event.sessionId !== null) rememberTaskSessionId(taskId, kind, event.sessionId);
+          reportRoundUsage(event.usage);
           recorder.outputTail(taskId, output);
           return end();
         }
         if (event.type === 'error') {
           // worker 进程出错退出：同样只是「回合结束」，不是结局 —— 照常交回合收尾裁决。
+          reportRoundUsage(event.usage);
           reportTransportError(kind, event.code);
           recorder.outputTail(taskId, output);
           logger(`[task-service] 拉取式回合出错结束（任务 ${taskId}）：${event.message}`);

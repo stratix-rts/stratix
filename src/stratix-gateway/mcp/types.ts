@@ -57,6 +57,7 @@ import type {
   TaskSteerOutcome,
   TaskStopOutcome,
 } from '../../app/services/task-service';
+import type { UsageLedgerReader } from '../../app/services/usage-reading';
 import type { LabelReferenceCount } from '../../core/labels';
 import type { MissionManager } from '../../core/mission';
 import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
@@ -696,6 +697,20 @@ export interface McpHost {
    *   也不假装「已经记上了」。
    */
   readonly dataDir?: string;
+  /**
+   * **usage 账目读口**（SAC L2 · v1.60）—— `stratix_usage_list` 的唯一数据面：读全部天的
+   * token 账目事件并 join 任务索引（character / instance 维）。
+   *
+   * why 是**端口**：账目文件落在 service 进程的 dataDir（`<dataDir>/usage/`），任务索引要经
+   * 任务结果服务翻页 —— 协议层与工具层零文件 IO、不直接 import DAO（与 readSessions 同款纪律）。
+   * 权威实现 = app/services/usage-reading.ts 的 `createUsageLedgerReader`（生产装配见 context.ts
+   * 的缺省组装：有 taskResults 才装，与 missionTokenHistory 同款）。
+   *
+   * 契约：**只读**（账目的写面在任务收尾链路，不在本端口）；读口对坏行 tolerant、不建目录；
+   * 抛错 ⇒ 工具如实报 internal_error（绝不回一个空报告假装「没有用量」）。
+   * 缺省 = 本进程没有账目读口（stdio 等宿主）⇒ 工具如实报 internal_error，行为逐字不变。
+   */
+  readonly readUsageLedger?: UsageLedgerReader['readUsageLedger'];
   /**
    * 调度策略服务（调度代码化设计 DESIGN §6：哪个池先领 / 强池留给谁 / 各池怎么分摊）——
    * stratix_dispatch_policy_get / _set 的端口。
