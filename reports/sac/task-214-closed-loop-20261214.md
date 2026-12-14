@@ -14,7 +14,7 @@ stratix/task_1797255319629_41
 - R3 在 `stratix/task_1797255319629_41` 执行 `git cherry-pick a017e585`。`docs/MCP-SPEC.md` 出现内容冲突，按派单「保留 WIP 全量」取 theirs 后手合继续，形成提交 `05c6b260`；提交统计为 42 文件、1068 行新增、244 行删除。
 - task_38 的原始导回链为：从 task_1797251350173_34 生成并应用 `/tmp/wip-34.patch`，再复制 4 个未跟踪文件；task_38 继续补缺后形成上述 42 文件遗产。
 - R3 逐文件对照 owner 亲阅的 `OWNER-REVIEW-2026-12-14.md` §一.3、§六、§九～§十一审计。契约⑦为 rejected 状态机；契约⑧为真实 `dependsOn` 的自下而上投影；位置为状态的确定函数；当前状态视图不堆历史；世界观统一为「中世纪小镇」。既有 TaskStatus 六值未增加。
-- R3 源码审计未发现契约⑦⑧、最小闭环、只展示当前、位置可预见性或改名扫尾的代码缺口，因此未扩大代码改动面；本轮补缺限于本报告的 R3 实证更新与逐文件差异/动作终稿，以及新增本任务 weak-model 报告。
+- R3 源码审计未发现契约⑦⑧、最小闭环、只展示当前、位置可预见性或改名扫尾的代码缺口，因此未扩大代码改动面。首轮全量 Jest 发现 cherry-pick 整取 WIP 文档时覆盖了基线 `stratix_eval_confirm` 文档面；已把基线全文与 WIP 契约⑦⑧增量重新手合，注册表定向测试复绿。其余补缺为本报告与新增本任务 weak-model 报告。
 
 ## 2. 假数据闭环探针
 
@@ -80,7 +80,7 @@ exit=0
 | 文件 | 对照定案的符合性 | R3 差异与补缺动作 |
 |---|---|---|
 | `docs/COMMAND-PARITY.md` | 符合⑦；批准/驳回命令口径为待批可重提，不改命令名。 | 无差异；无需补缺。 |
-| `docs/MCP-SPEC.md` | 符合⑦⑧；v1.61 记录 rejectedAt、重提计数、dependsOn、兼容性与回执变化。 | cherry-pick 冲突已按 WIP 全量手合；复核无需再补。 |
+| `docs/MCP-SPEC.md` | 符合⑦⑧；v1.61 记录 rejectedAt、重提计数、dependsOn、兼容性与回执变化。 | 差异：整取 WIP 时覆盖基线 eval_confirm 文档面；补缺：恢复基线全文并叠加契约⑦⑧增量，registry 测试复绿。 |
 | `docs/UBIQUITOUS-LANGUAGE.md` | 符合§七～§十一；中世纪小镇、RPG 交互、依赖投影、当前态与位置即状态已入术语表。 | 无差异；旧名仅以“弃用”说明保留，无需补缺。 |
 | `packages/task-engine/src/task-machine.ts` | 符合⑦⑧；reject 保持待批，resubmit 递增计数，createQueuedTask 归一 dependsOn。 | 无差异；无需补缺。 |
 | `packages/task-engine/src/types.ts` | 符合⑦⑧；契约字段与 rejected/resubmitted 时间线词齐全，TaskStatus 仍六值。 | 无差异；无需补缺。 |
