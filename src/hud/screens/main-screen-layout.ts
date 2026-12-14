@@ -96,6 +96,13 @@ export function renderMainScreenLayout(model: MainScreenLayoutModel): string {
               <span class="hud-notice-badge" data-role="status-badge" hidden>0</span>
             </div>
           </div>
+          <!-- 审批门清单（@since task_1797266284879_67 · mission_74）：战场级的**常驻**待批入口。
+               why 放右栏披露条之下：右栏是「要你处理的事」那一列（需要你 / 态势 / 会话 / 日志）——
+               待批任务正是这一列的内容；且它与左栏 agent-panel 里那张**单角色**审批卡
+               （只对选中角色生效）互补，不是同一件事的两个入口。
+               why 常驻（不藏在折叠里）：审批门是不限时的等待（core/types.ts:429-431），
+               玩家不该靠"先选中那个角色"才看得见有活等着裁决。 -->
+          <div class="hud-approval-slot hud-surface" data-role="approval-tray"></div>
           <div class="hud-needs-you-slot hud-surface" data-role="needs-you-inbox" hidden></div>
           <div class="hud-status-slot hud-surface" data-role="status-screen" hidden></div>
           <div class="hud-session-slot hud-surface" data-role="session-panel"></div>
