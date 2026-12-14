@@ -185,6 +185,33 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: false,
     hint: '按 details.tasks 的逐条原因处理（依赖未满足 / 写范围互斥 / 已不在排队）后再重新认领',
   },
+  // 自循环副驾确认五码（v1.61 · `stratix_eval_confirm`）：排在 internal_error 之前 ——
+  // 既不贴着 internal_error（那段序被 pull-result.test.ts 钉住），也不动 task_scope_violation 收尾。
+  eval_loop_not_found: {
+    message: '这个任务没有自循环',
+    retryable: false,
+    hint: '用 stratix_copilot_status 看这个任务有没有自循环；没有就别确认 —— 换一条任务',
+  },
+  eval_loop_not_confirmable: {
+    message: '这条自循环当前不接副驾确认',
+    retryable: false,
+    hint: '读 details.status 看它停在哪一步：只有 needs_driver（等副驾确认）才接确认，其余相位等它推进或改走人工',
+  },
+  eval_self_approval_forbidden: {
+    message: '实现者不能确认自己的自循环',
+    retryable: false,
+    hint: '换一位不是实现者的活跃副驾来确认；自循环的裁决权归副驾，不归实现者',
+  },
+  eval_decision_conflict: {
+    message: '并发确认在途，这次裁决没被受理',
+    retryable: true,
+    hint: '等上一项副驾决策落地（或自动副驾决策完成）后再确认一次；别换参数原样重试',
+  },
+  eval_decision_rejected: {
+    message: '服务层按同一套校验拒了这次裁决',
+    retryable: false,
+    hint: '读 details.reason 的拒因改：确认点不匹配 / 摘要空 / 预算耗尽 / 批准绑定失效各自有各的下一步',
+  },
   task_not_held: {
     message: '任务不在调用方持有的在办拉取式任务里',
     retryable: false,

@@ -79,7 +79,7 @@ describe('1. 形状：五类输入各一条', () => {
         since: NOW - 180 * SECOND,
       },
     ],
-    evalLoops: [{ id: 'loop-1', status: 'needs_driver', title: '自循环 A', instanceId: 'inst_1', since: NOW - 240 * SECOND }],
+    evalLoops: [{ id: 'loop-1', status: 'needs_driver', title: '自循环 A', instanceId: 'inst_1', taskId: 'task-loop-1', driverId: 'copilot-a', since: NOW - 240 * SECOND }],
     atlasSegments: [{ id: 'seg-1', title: 'Atlas 第一段', detail: '前段没收尾', since: NOW - 300 * SECOND }],
     now: NOW,
   });
@@ -141,7 +141,7 @@ describe('1. 形状：五类输入各一条', () => {
     });
   });
 
-  test('eval_loop（needs_driver）：action 带实例', () => {
+  test('eval_loop（needs_driver）：action 指向副驾确认工具，带任务 id 与副驾 id', () => {
     expect(itemOf(summary, 'eval_loop:loop-1')).toStrictEqual({
       id: 'eval_loop:loop-1',
       kind: 'eval_loop',
@@ -150,8 +150,8 @@ describe('1. 形状：五类输入各一条', () => {
       since: NOW - 240 * SECOND,
       waitingMs: 240 * SECOND,
       ageUnknown: false,
-      action: { tool: 'stratix_driver_claim', args: { instance_id: 'inst_1' } },
-      detail: '自循环等副驾处理（needs_driver）：走 stratix_driver_claim',
+      action: { tool: 'stratix_eval_confirm', args: { task_id: 'task-loop-1', driver_id: 'copilot-a' } },
+      detail: '自循环等副驾处理（needs_driver）：走 stratix_eval_confirm 给裁决',
     });
   });
 
@@ -510,15 +510,18 @@ describe('6. blockedKind 映射表（逐格）', () => {
     expect(itemOf(summary, id).blockedKind).toBe(blockedKind);
   });
 
-  test('action 指向：needs_driver ⇒ stratix_driver_claim；needs_human ⇒ stratix_copilot_status', () => {
+  test('action 指向：needs_driver ⇒ stratix_eval_confirm（带 task_id）；needs_human ⇒ stratix_copilot_status', () => {
     const summary = buildNeedsYouSummary({
       evalLoops: [
-        { id: 'loop-d', status: 'needs_driver' },
+        { id: 'loop-d', status: 'needs_driver', taskId: 'task-d', driverId: 'copilot-a' },
         { id: 'loop-h', status: 'needs_human' },
       ],
       now: NOW,
     });
-    expect(itemOf(summary, 'eval_loop:loop-d').action).toStrictEqual({ tool: 'stratix_driver_claim', args: {} });
+    expect(itemOf(summary, 'eval_loop:loop-d').action).toStrictEqual({
+      tool: 'stratix_eval_confirm',
+      args: { task_id: 'task-d', driver_id: 'copilot-a' },
+    });
     expect(itemOf(summary, 'eval_loop:loop-h').action).toStrictEqual({ tool: 'stratix_copilot_status', args: {} });
     expect(itemOf(summary, 'eval_loop:loop-h').detail).toBe('自循环等人工处理（needs_human）：详情看 stratix_copilot_status');
   });
@@ -612,16 +615,19 @@ describe('9. 可选键缺省就不出现', () => {
     expect(Object.keys(itemOf(summary, 'task_approval:t-1'))).toStrictEqual([...BASE_KEYS, 'taskId', ...TAIL_KEYS]);
   });
 
-  test('needs_driver 没给 instanceId ⇒ args 不带 instance_id 键；给了就带', () => {
+  test('needs_driver 没给 taskId ⇒ 退回只读入口（参数不许编）；给了 taskId ⇒ 指向确认工具', () => {
     const summary = buildNeedsYouSummary({
       evalLoops: [
         { id: 'loop-1', status: 'needs_driver' },
-        { id: 'loop-2', status: 'needs_driver', instanceId: 'inst_2' },
+        { id: 'loop-2', status: 'needs_driver', taskId: 'task-2', instanceId: 'inst_2' },
       ],
       now: NOW,
     });
-    expect(itemOf(summary, 'eval_loop:loop-1').action).toStrictEqual({ tool: 'stratix_driver_claim', args: {} });
-    expect(itemOf(summary, 'eval_loop:loop-2').action).toStrictEqual({ tool: 'stratix_driver_claim', args: { instance_id: 'inst_2' } });
+    expect(itemOf(summary, 'eval_loop:loop-1').action).toStrictEqual({ tool: 'stratix_copilot_status', args: {} });
+    expect(itemOf(summary, 'eval_loop:loop-2').action).toStrictEqual({
+      tool: 'stratix_eval_confirm',
+      args: { task_id: 'task-2' },
+    });
   });
 
   test('没给标题 ⇒ 用「类别 + id」兜底，不留空串', () => {

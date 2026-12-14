@@ -655,6 +655,8 @@ export async function startGatewayService(
     gapLedger,
     requirementGates,
     evalLoops: booted.evalLoops,
+    // 自循环裁决口（v1.61 · `stratix_eval_confirm`）：与 HTTP 确认口同一个 service 实例 —— 判定只有一套。
+    evalLoopDecisions: booted.evalLoops,
     // 作用域凭据端口（SAC A3）：中央 scope guard（mcp/scope-guard.ts）经它校验 Authorization 头里的 `st_…`。
     taskClaimCredentials,
     // 评审裁决口（SAC C08）：stratix_review_submit 的唯一落点（公共端点；副驾白名单不开它）。
@@ -692,6 +694,8 @@ export async function startGatewayService(
     gapLedger,
     requirementGates,
     evalLoops: booted.evalLoops,
+    // 自循环裁决口（v1.61 · `stratix_eval_confirm`）：与 HTTP 确认口同一个 service 实例 —— 判定只有一套。
+    evalLoopDecisions: booted.evalLoops,
     // 参考图校验口（mission_1796617749404_46 S1）：副驾端点与公共端点同一把尺子
     //   （副驾白名单里也有 stratix_task_assign —— 没有这个口，派单方在副驾端点给参考图会被
     //   误拒成「当前宿主不支持」，而宿主其实支持）。

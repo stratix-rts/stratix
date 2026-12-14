@@ -124,6 +124,7 @@ describe('工具面契约自洽', () => {
       'stratix_mission_status',
       'stratix_driver_claim',
       'stratix_copilot_status',
+      'stratix_eval_confirm',
     ].filter((name) => !TOOL_NAMES.has(name));
     expect(missing).toEqual([]);
   });
