@@ -70,6 +70,7 @@ import {
   type DshRunner,
 } from '../dsh-endpoint';
 import { ensureDshEndpointPatch } from '../dsh-endpoint-patch-node';
+import { resolveDshGlobalNodeBinDir } from '../dsh-node-runtime';
 import {
   classifyRateLimitKind,
   extractParenthesizedCodes,
@@ -131,6 +132,8 @@ export interface DshAdapterOptions {
    * why 可配：service 侧把它落在 `<dataDir>/dsh`（跟着数据目录走，便于运维查看与清理）。
    */
   readonly dshPatchDir?: string;
+  /** mise global node 的 bin 目录解析口；缺省读 installs/node/global，测试可注入固定目录。 */
+  readonly resolveGlobalNodeBinDir?: () => string;
 }
 
 
@@ -404,14 +407,23 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
     parseLine: parseDshLine,
     parseStderrLine: parseDshStderrLine,
     async prepare(spawnOptions: SpawnOptions): Promise<SpawnOptions> {
-      // 模型端点覆盖层（@since task_219）：本单**唯一**的 IO 点 ——
-      //   落盘在专门的 IO 模块里（纯解析留在 dsh-endpoint.ts，adapter 保持纯函数）。
-      //   写失败 ⇒ 抛出去 ⇒ runtime 报 error{code:'spawn_failed'}（准备阶段失败），绝不假成功。
+      // 模型端点覆盖层（@since task_219）与 mise global node 的 IO 都放在 prepare；
+      //   纯解析仍留在 dsh-endpoint.ts。失败 ⇒ runtime 报 error{code:'spawn_failed'}，绝不假成功。
       if (options.dshModelEndpoint) {
         await ensureDshEndpointPatch({ patchDir, endpoint: options.dshModelEndpoint });
       }
-      if (!options.env) return spawnOptions;
-      return { ...spawnOptions, env: { ...options.env, ...(spawnOptions.env ?? {}) } };
+      const env = { ...(options.env ?? {}), ...(spawnOptions.env ?? {}) };
+      if (spawnOptions.executionEnvironment !== undefined) {
+        // 任务 worktree 的 .mise.toml 可以钉住另一个 node；dsh 的包装脚本只认 mise global。
+        // global bin 必须排在任务 PATH 前面，同时保留原 PATH 供 npx / git 等其余工具解析。
+        const nodeBinDir = (options.resolveGlobalNodeBinDir ?? resolveDshGlobalNodeBinDir)();
+        const inheritedPath = env.PATH ?? process.env.PATH ?? '';
+        env.PATH = inheritedPath.length > 0
+          ? `${nodeBinDir}${path.delimiter}${inheritedPath}`
+          : nodeBinDir;
+      }
+      if (Object.keys(env).length === 0) return spawnOptions;
+      return { ...spawnOptions, env };
     },
   };
 }

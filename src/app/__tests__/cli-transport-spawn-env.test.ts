@@ -8,10 +8,16 @@
  *   4. runtime 接线 —— 组装结果真的进了 spawn options 的 env（假工厂观察得到）。
  */
 
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
 import {
   assembleSpawnEnv,
   createClaudeAdapter,
   createCliTransport,
+  createDshAdapter,
+  resolveDshGlobalNodeBinDir,
   CLI_ENV_JSON_VAR,
   PROXY_ENV_KEYS,
 } from '../services/cli-transport';
@@ -161,5 +167,50 @@ describe('runtime:env 组装进了 spawn options', () => {
 
     const env = fake.spawnOptions[0].env ?? {};
     expect(env.https_proxy).toBe('http://逐次:7890');
+  });
+
+  test('dsh 任务 PATH 被钉到 node 23 时仍以 mise global node 启动，其它通道 PATH 不变', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-dsh-global-node-'));
+    const installsDir = path.join(dataDir, 'installs', 'node');
+    const selectedBinDir = path.join(installsDir, '26.14.0', 'bin');
+    try {
+      fs.mkdirSync(selectedBinDir, { recursive: true });
+      fs.writeFileSync(path.join(selectedBinDir, 'node'), '');
+      fs.symlinkSync('./26.14.0', path.join(installsDir, 'global'));
+      expect(resolveDshGlobalNodeBinDir({ env: { MISE_DATA_DIR: dataDir } })).toBe(
+        fs.realpathSync(selectedBinDir),
+      );
+
+      const pinnedNode23 = '/mise/installs/node/23.11.1/bin';
+      const globalNode = fs.realpathSync(selectedBinDir);
+      const fake = createFakeProcessFactory({ stdout: [] });
+      const transport = createCliTransport(
+        createDshAdapter({ resolveGlobalNodeBinDir: () => globalNode }),
+        { factory: fake.factory },
+      );
+      const events = await collect(transport.spawn('列目录', {
+        env: { PATH: `${pinnedNode23}${path.delimiter}/usr/bin` },
+        executionEnvironment: {},
+      }));
+
+      const dshPath = fake.spawnOptions[0].env?.PATH ?? '';
+      expect(dshPath.split(path.delimiter)).toEqual([globalNode, pinnedNode23, '/usr/bin']);
+      expect(fake.calls[0].command).toBe('npx');
+      expect(events.at(-1)).toMatchObject({
+        type: 'done',
+        exitCode: 0,
+        silentExit: { pathValue: dshPath },
+      });
+
+      const other = createFakeProcessFactory({ stdout: [] });
+      const otherTransport = createCliTransport(createClaudeAdapter(), { factory: other.factory });
+      await collect(otherTransport.spawn('列目录', {
+        env: { PATH: `${pinnedNode23}${path.delimiter}/usr/bin` },
+        executionEnvironment: {},
+      }));
+      expect(other.spawnOptions[0].env?.PATH).toBe(`${pinnedNode23}${path.delimiter}/usr/bin`);
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 });
