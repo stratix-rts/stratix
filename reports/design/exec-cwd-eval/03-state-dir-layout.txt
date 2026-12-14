@@ -1,0 +1,4 @@
+--- cwd 目录树（找 exec 的状态目录落点）---
+d /tmp/openclaw-cwd2-AKRopL
+--- TMPDIR 目录树 ---
+d /tmp/openclaw-tmp2-RSw7Eu

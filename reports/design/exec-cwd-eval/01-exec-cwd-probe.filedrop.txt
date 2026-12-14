@@ -1,0 +1,9 @@
+--- 临时目录树 ---
+d /tmp/openclaw-cwd-probe-To5HA8
+d /tmp/openclaw-cwd-probe-To5HA8/.openclaw
+d /tmp/openclaw-cwd-probe-To5HA8/.openclaw/tmp
+f /tmp/openclaw-cwd-probe-To5HA8/beacon.txt
+f /tmp/openclaw-cwd-probe-To5HA8/cwd-probe.txt
+--- cwd-probe.txt 内容（若存在）---
+/tmp/openclaw-cwd-probe-To5HA8--- 主检出 / 家目录里的同名文件（若存在）---
+ls: 无法访问 '/home/hotjp/cwd-probe.txt': 没有那个文件或目录

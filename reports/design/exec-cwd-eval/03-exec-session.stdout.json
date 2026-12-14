@@ -1,0 +1,28 @@
+{
+  "ok": true,
+  "status": "ok",
+  "final": "{\"ok\":true}",
+  "payloads": [
+    {
+      "text": "{\"ok\":true}",
+      "mediaUrl": null
+    }
+  ],
+  "usage": {
+    "input": 4292,
+    "output": 28,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "total": 4320
+  },
+  "codeModeEngaged": false,
+  "assistantTurns": 1,
+  "bridgeCalls": {
+    "search": 0,
+    "describe": 0,
+    "call": 0
+  },
+  "model": "glm-5.3-flash",
+  "provider": "newapi",
+  "sessionId": "13d2cde7-56ff-4ba9-8aef-4697cb9b8176"
+}

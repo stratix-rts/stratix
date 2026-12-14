@@ -1,0 +1,55 @@
+{
+  "upstream": {
+    "dist": "/home/hotjp/.openclaw/tools/node-v24.22.1/lib/node_modules/openclaw/dist",
+    "catalogFile": "tool-catalog-Bd3m7MiS.mjs",
+    "packageVersion": "2026.12.1",
+    "policyExportName": "W"
+  },
+  "counts": {
+    "gatewayFullProfile": 1,
+    "execCodingProfile": 58,
+    "execCodingAfterDeny": 25,
+    "denyListSize": 42
+  },
+  "execCodingAfterDeny": [
+    "decision_evaluate",
+    "ls",
+    "read",
+    "write",
+    "edit",
+    "apply_patch",
+    "exec",
+    "web_search",
+    "web_fetch",
+    "x_search",
+    "memory_search",
+    "memory_get",
+    "personal_instructions",
+    "screen",
+    "theme",
+    "dashboard",
+    "terminal",
+    "portal",
+    "skill_library",
+    "skills_search",
+    "skills_read",
+    "view_image",
+    "image_generate",
+    "music_generate",
+    "video_generate"
+  ],
+  "denyEntriesNotInCodingProfile": [
+    "message",
+    "group:messaging",
+    "openclaw",
+    "cron",
+    "nodes",
+    "computer",
+    "group:ui",
+    "group:memory",
+    "group:web"
+  ],
+  "gatewayFullProfileList": [
+    "*"
+  ]
+}

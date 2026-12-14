@@ -1,0 +1,34 @@
+{
+  "tools": {
+    "profile": "coding",
+    "elevated": { "enabled": false },
+    "deny": [
+      "message", "group:messaging", "sessions_send", "conversations_send", "sessions_spawn", "sessions_yield",
+      "subagents", "sessions_list", "sessions_history", "sessions_search", "gateway", "openclaw", "plugins",
+      "cron", "automations", "nodes", "computer", "group:ui", "process", "secrets", "github_publish",
+      "github_identity_status", "bundle-mcp", "code_execution", "sessions", "sessions_create", "session_project",
+      "session_status", "conversations_list", "conversations_turn", "presence", "agents_wait", "group:memory",
+      "ask_user", "suggest_task", "dismiss_task", "create_goal", "update_goal", "get_goal", "progress_card",
+      "skill_workshop", "group:web"
+    ]
+  },
+  "agents": { "defaults": { "skills": [] } },
+  "plugins": {
+    "entries": {
+      "tavily": {
+        "config": {
+          "webSearch": {
+            "apiKey": { "source": "file", "provider": "newapi", "id": "value" }
+          }
+        }
+      }
+    }
+  },
+  "models": {
+    "providers": {
+      "kimi": {
+        "apiKey": { "source": "file", "provider": "newapi", "id": "value" }
+      }
+    }
+  }
+}

@@ -1,0 +1,1147 @@
+{
+  "runId": "d5fd1e48-e16e-4c61-ba6f-b05c3959e922",
+  "status": "ok",
+  "summary": "completed",
+  "result": {
+    "payloads": [
+      {
+        "text": "1) `pwd` → `/home/hotjp/.openclaw/workspace`\n2) web_search 存在，已调用，但返回错误：`provider_error: Search failed. Check this search provider's configuration and connection, or choose another provider.`（tavily provider 失败）\n3) sessions_list 存在，已调用：返回 count=94 个会话（hasMore=true，含 main、qwen-slow 子会话与大量 explicit/subagent 会话）\n实际可调用工具：agents_wait, apply_patch, dispatch_action, edit, exec, github_publish, ls, message, openclaw, process, read, session_project, sessions_yield, subagents, tool_describe, tool_search, write；另经 dispatch_action 可调本轮授予的延迟工具：skill_library, web_search, sessions_list",
+        "mediaUrl": null
+      }
+    ],
+    "meta": {
+      "durationMs": 17109,
+      "agentMeta": {
+        "sessionId": "dd51f806-230c-4e71-88b0-d092421f252b",
+        "sessionFile": "agent:main:explicit:dd51f806-230c-4e71-88b0-d092421f252b",
+        "provider": "newapi",
+        "model": "glm-5.3-flash",
+        "contextTokens": 1000000,
+        "contextTokensSource": "resolved",
+        "agentHarnessId": "openclaw",
+        "credentialSource": {
+          "kind": "direct",
+          "evidence": "provider-config",
+          "authorization": "declared"
+        },
+        "usage": {
+          "input": 42436,
+          "output": 1105,
+          "cacheRead": 65408,
+          "cacheWrite": 0,
+          "total": 108949,
+          "cost": {
+            "total": 0
+          }
+        },
+        "lastCallUsage": {
+          "input": 20152,
+          "output": 483,
+          "cacheRead": 22144,
+          "cacheWrite": 0,
+          "cost": {
+            "total": 0
+          },
+          "contextUsage": {
+            "state": "available",
+            "promptTokens": 42296,
+            "totalTokens": 42779
+          },
+          "total": 42779
+        },
+        "promptTokens": 42296,
+        "contextBudgetStatus": {
+          "schemaVersion": 1,
+          "source": "pre-prompt-estimate",
+          "updatedAt": 1797244611199,
+          "provider": "newapi",
+          "model": "glm-5.3-flash",
+          "route": "fits",
+          "shouldCompact": false,
+          "estimatedPromptTokens": 30751,
+          "contextTokenBudget": 1000000,
+          "promptBudgetBeforeReserve": 980000,
+          "reserveTokens": 20000,
+          "effectiveReserveTokens": 20000,
+          "remainingPromptBudgetTokens": 949249,
+          "overflowTokens": 0,
+          "toolResultReducibleChars": 0,
+          "messageCount": 0,
+          "unwindowedMessageCount": 0,
+          "sessionId": "dd51f806-230c-4e71-88b0-d092421f252b"
+        },
+        "codeModeEngaged": false,
+        "assistantTurns": 4,
+        "bridgeCalls": {
+          "search": 0,
+          "describe": 0,
+          "call": 2
+        },
+        "terminalReceipt": {
+          "runId": "d5fd1e48-e16e-4c61-ba6f-b05c3959e922",
+          "sessionId": "dd51f806-230c-4e71-88b0-d092421f252b",
+          "turnId": "d5fd1e48-e16e-4c61-ba6f-b05c3959e922",
+          "requested": {
+            "provider": "newapi",
+            "model": "glm-5.3-flash"
+          },
+          "effective": {
+            "provider": "newapi",
+            "model": "glm-5.3-flash",
+            "responseModel": "glm-5.3-flash"
+          },
+          "successfulToolNames": [
+            "exec",
+            "sessions_list",
+            "dispatch_action"
+          ],
+          "rerouted": false,
+          "terminalDisposition": "visible"
+        },
+        "costUsd": 0
+      },
+      "aborted": false,
+      "systemPromptReport": {
+        "source": "run",
+        "generatedAt": 1797244611114,
+        "sessionId": "dd51f806-230c-4e71-88b0-d092421f252b",
+        "sessionKey": "agent:main:explicit:dd51f806-230c-4e71-88b0-d092421f252b",
+        "provider": "newapi",
+        "model": "glm-5.3-flash",
+        "workspaceDir": "/home/hotjp/.openclaw/workspace",
+        "bootstrapMaxChars": 20000,
+        "bootstrapTotalMaxChars": 60000,
+        "bootstrapTruncation": {
+          "warningMode": "always",
+          "warningShown": false,
+          "truncatedFiles": 0,
+          "nearLimitFiles": 1,
+          "totalNearLimit": false
+        },
+        "sandbox": {
+          "mode": "off",
+          "sandboxed": false
+        },
+        "systemPrompt": {
+          "chars": 47868,
+          "hash": "8d3d4317d1073374db8335c933f7759fe27a71f3d3d35a03741fd37613656b2c",
+          "projectContextChars": 13591,
+          "nonProjectContextChars": 34277
+        },
+        "injectedWorkspaceFiles": [
+          {
+            "name": "AGENTS.md",
+            "path": "/home/hotjp/.openclaw/workspace/AGENTS.md",
+            "origin": {
+              "kind": "agent-workspace",
+              "rootPath": "/home/hotjp/.openclaw/workspace"
+            },
+            "missing": false,
+            "rawChars": 8327,
+            "injectedChars": 8327,
+            "truncated": false
+          },
+          {
+            "name": "SOUL.md",
+            "path": "/home/hotjp/.openclaw/workspace/SOUL.md",
+            "origin": {
+              "kind": "agent-workspace",
+              "rootPath": "/home/hotjp/.openclaw/workspace"
+            },
+            "missing": false,
+            "rawChars": 814,
+            "injectedChars": 814,
+            "truncated": false
+          },
+          {
+            "name": "IDENTITY.md",
+            "path": "/home/hotjp/.openclaw/workspace/IDENTITY.md",
+            "origin": {
+              "kind": "agent-workspace",
+              "rootPath": "/home/hotjp/.openclaw/workspace"
+            },
+            "missing": false,
+            "rawChars": 224,
+            "injectedChars": 224,
+            "truncated": false
+          },
+          {
+            "name": "USER.md",
+            "path": "/home/hotjp/.openclaw/workspace/USER.md",
+            "origin": {
+              "kind": "agent-workspace",
+              "rootPath": "/home/hotjp/.openclaw/workspace"
+            },
+            "missing": false,
+            "rawChars": 3778,
+            "injectedChars": 3778,
+            "truncated": false
+          }
+        ],
+        "skills": {
+          "promptChars": 5182,
+          "hash": "09c7dc69b6b41f3c15e4e36927fd2a58a0beb4122742ac5ca22caef60a983a82",
+          "entries": [
+            {
+              "name": "abstract-model-from-example",
+              "blockChars": 77
+            },
+            {
+              "name": "add-model-provider",
+              "blockChars": 67
+            },
+            {
+              "name": "agent-token-usage-audit",
+              "blockChars": 73
+            },
+            {
+              "name": "app-ui-screenshot-tour",
+              "blockChars": 72
+            },
+            {
+              "name": "automation-job-repair",
+              "blockChars": 71
+            },
+            {
+              "name": "browser-automation",
+              "blockChars": 68
+            },
+            {
+              "name": "canvas",
+              "blockChars": 56
+            },
+            {
+              "name": "chat-channel-setup",
+              "blockChars": 68
+            },
+            {
+              "name": "clawhub",
+              "blockChars": 57
+            },
+            {
+              "name": "cloud-image-bake",
+              "blockChars": 65
+            },
+            {
+              "name": "configure-channel",
+              "blockChars": 67
+            },
+            {
+              "name": "control-ui",
+              "blockChars": 60
+            },
+            {
+              "name": "crash-core-dump",
+              "blockChars": 65
+            },
+            {
+              "name": "create-blobster",
+              "blockChars": 65
+            },
+            {
+              "name": "create-template",
+              "blockChars": 65
+            },
+            {
+              "name": "creative-project",
+              "blockChars": 66
+            },
+            {
+              "name": "delegated-change-review",
+              "blockChars": 73
+            },
+            {
+              "name": "delivery-lineage-audit",
+              "blockChars": 72
+            },
+            {
+              "name": "desktop-app-install",
+              "blockChars": 69
+            },
+            {
+              "name": "desktop-open-url",
+              "blockChars": 65
+            },
+            {
+              "name": "diagnose-crash",
+              "blockChars": 64
+            },
+            {
+              "name": "diagnose-gateway",
+              "blockChars": 66
+            },
+            {
+              "name": "diagnosing-bugs",
+              "blockChars": 65
+            },
+            {
+              "name": "diagram-maker",
+              "blockChars": 63
+            },
+            {
+              "name": "display-wake-recovery",
+              "blockChars": 71
+            },
+            {
+              "name": "edithere-review-loop",
+              "blockChars": 70
+            },
+            {
+              "name": "fakeip-domain-triage",
+              "blockChars": 70
+            },
+            {
+              "name": "feishu-doc",
+              "blockChars": 60
+            },
+            {
+              "name": "feishu-drive",
+              "blockChars": 62
+            },
+            {
+              "name": "feishu-perm",
+              "blockChars": 61
+            },
+            {
+              "name": "feishu-wiki",
+              "blockChars": 61
+            },
+            {
+              "name": "gh-issues",
+              "blockChars": 59
+            },
+            {
+              "name": "git-ignore-staging",
+              "blockChars": 68
+            },
+            {
+              "name": "github",
+              "blockChars": 56
+            },
+            {
+              "name": "grilling",
+              "blockChars": 58
+            },
+            {
+              "name": "handoff",
+              "blockChars": 35
+            },
+            {
+              "name": "healthcheck",
+              "blockChars": 61
+            },
+            {
+              "name": "lra-task-pipeline",
+              "blockChars": 67
+            },
+            {
+              "name": "meme-maker",
+              "blockChars": 60
+            },
+            {
+              "name": "memory-provenance-recovery",
+              "blockChars": 76
+            },
+            {
+              "name": "milestone-readiness-report",
+              "blockChars": 76
+            },
+            {
+              "name": "model-capability-eval",
+              "blockChars": 71
+            },
+            {
+              "name": "model-provider-verify",
+              "blockChars": 71
+            },
+            {
+              "name": "node-connect",
+              "blockChars": 61
+            },
+            {
+              "name": "node-inspect-debugger",
+              "blockChars": 71
+            },
+            {
+              "name": "node-runtime-upgrade",
+              "blockChars": 70
+            },
+            {
+              "name": "notion",
+              "blockChars": 56
+            },
+            {
+              "name": "obsidian",
+              "blockChars": 58
+            },
+            {
+              "name": "omarchy",
+              "blockChars": 57
+            },
+            {
+              "name": "omarchy-app",
+              "blockChars": 61
+            },
+            {
+              "name": "parallel-agents-same-repo",
+              "blockChars": 75
+            },
+            {
+              "name": "pm-code-walkthrough",
+              "blockChars": 69
+            },
+            {
+              "name": "probe-only-dispatch",
+              "blockChars": 69
+            },
+            {
+              "name": "python-ci-version-triage",
+              "blockChars": 74
+            },
+            {
+              "name": "python-debugpy",
+              "blockChars": 64
+            },
+            {
+              "name": "reply-delivery-routing",
+              "blockChars": 72
+            },
+            {
+              "name": "sandbox-direct-probe",
+              "blockChars": 70
+            },
+            {
+              "name": "service-api-key-wiring",
+              "blockChars": 72
+            },
+            {
+              "name": "skill-creator",
+              "blockChars": 63
+            },
+            {
+              "name": "spike",
+              "blockChars": 55
+            },
+            {
+              "name": "stacked-pr-delivery",
+              "blockChars": 68
+            },
+            {
+              "name": "stratix-demand-listening",
+              "blockChars": 74
+            },
+            {
+              "name": "stratix-lan-demo-access",
+              "blockChars": 73
+            },
+            {
+              "name": "stratix-mcp-dispatch",
+              "blockChars": 70
+            },
+            {
+              "name": "stratix-worker-dispatch",
+              "blockChars": 73
+            },
+            {
+              "name": "subagent-dispatch",
+              "blockChars": 67
+            },
+            {
+              "name": "superwhisper",
+              "blockChars": 62
+            },
+            {
+              "name": "tavily",
+              "blockChars": 56
+            },
+            {
+              "name": "tdd",
+              "blockChars": 53
+            },
+            {
+              "name": "tmux",
+              "blockChars": 54
+            },
+            {
+              "name": "to-spec",
+              "blockChars": 57
+            },
+            {
+              "name": "ui-ab-screenshot-review",
+              "blockChars": 72
+            },
+            {
+              "name": "unwired-feature-hunt",
+              "blockChars": 69
+            },
+            {
+              "name": "user-research-mining",
+              "blockChars": 70
+            },
+            {
+              "name": "visualize",
+              "blockChars": 59
+            },
+            {
+              "name": "weather",
+              "blockChars": 57
+            }
+          ]
+        },
+        "tools": {
+          "listChars": 0,
+          "schemaChars": 17373,
+          "entries": [
+            {
+              "name": "ls",
+              "summaryChars": 192,
+              "summaryHash": "90bdd7a772f66ad236d45f18e28ee873b8c795fe219804f2c19074a867423e20",
+              "schemaChars": 254,
+              "schemaHash": "ebe8d6a85b7011ec7e0d43a759b3b53b1ce96e682f54a64312b10e89260e9af9",
+              "propertiesCount": 3,
+              "source": "openclaw",
+              "sourceName": "core"
+            },
+            {
+              "name": "read",
+              "summaryChars": 204,
+              "summaryHash": "9af395636d50f5922d62e70b91f9e16bcc5227d2976cb07f64f61a76d51a875a",
+              "schemaChars": 481,
+              "schemaHash": "b1b9b637dfe1dfade40f50c37cf840a298f1992b534cb9425b7470233a6b0cbb",
+              "propertiesCount": 5,
+              "source": "openclaw",
+              "sourceName": "core"
+            },
+            {
+              "name": "edit",
+              "summaryChars": 130,
+              "summaryHash": "4149500b1f6501ec6450e4c048bdb6844764dd4a888a10846726cbbc7256152e",
+              "schemaChars": 501,
+              "schemaHash": "adf3140833ca927b84c66c989d6833fdcbd9de011dd2ffc59f9a2c4d3c25f127",
+              "propertiesCount": 2,
+              "source": "openclaw",
+              "sourceName": "core"
+            },
+            {
+              "name": "write",
+              "summaryChars": 49,
+              "summaryHash": "f9ce3d8ac929a51498c03331b97c59bfaa2bb4d25580a5ddf0102e6a8e173aec",
+              "schemaChars": 191,
+              "schemaHash": "b61d2da23febf5fbda55e391526f36d283e9e9fb7f1a1dbadcf5c618a0632287",
+              "propertiesCount": 2,
+              "source": "openclaw",
+              "sourceName": "core"
+            },
+            {
+              "name": "apply_patch",
+              "summaryChars": 71,
+              "summaryHash": "5c1173efe93d080a386a23216bc3e58db2e0033eb3ddea697eb2439938b7cae4",
+              "schemaChars": 153,
+              "schemaHash": "05521268363ff4f191472c90d69ef08a503ba9acf1d2febc50b3ee68db32ab65",
+              "propertiesCount": 1,
+              "source": "openclaw",
+              "sourceName": "core"
+            },
+            {
+              "name": "exec",
+              "summaryChars": 1508,
+              "summaryHash": "4873fe23d89abef6948e4e45b0122038d572f267ff0805fb14d88c58cd888aff",
+              "schemaChars": 2007,
+              "schemaHash": "8c4711b1f3c321abe5757cd2b3439c833f461e235e99100fb744ed10a229ba80",
+              "propertiesCount": 14,
+              "source": "openclaw",
+              "sourceName": "core"
+            },
+            {
+              "name": "process",
+              "summaryChars": 858,
+              "summaryHash": "6e7908736e1134f50f31d87d0700942bb5280a352906d9b62327135c80d63983",
+              "schemaChars": 1164,
+              "schemaHash": "6cf3281369349e15ea532e644c8ec7f94c96fa6a4e3287272c8cfe90b0960516",
+              "propertiesCount": 12,
+              "source": "openclaw",
+              "sourceName": "core"
+            },
+            {
+              "name": "message",
+              "summaryChars": 222,
+              "summaryHash": "bff1b9daf400e6d47dbdc9c7ae697c8eedcb3c9a49a2aa6cbc024c15926829e9",
+              "schemaChars": 7818,
+              "schemaHash": "add7cc03ec5b40259ff71407e7a57578f5b552f3e16425efa4cd433250edbe7b",
+              "propertiesCount": 72,
+              "source": "openclaw",
+              "sourceName": "core"
+            },
+            {
+              "name": "github_publish",
+              "summaryChars": 6129,
+              "summaryHash": "6ba9d34a7a1d525412281ab5d17502ce1a6314b9289c06624f2c96b64059cc48",
+              "schemaChars": 965,
+              "schemaHash": "8b0f42d3ff5bc2ea15db6f31b6fb65e43d7ff298e18d4c1f16c43b7288cfcdd2",
+              "propertiesCount": 12,
+              "source": "openclaw",
+              "sourceName": "core"
+            },
+            {
+              "name": "session_project",
+              "summaryChars": 462,
+              "summaryHash": "c038a4e22d5f4a00b401b986bb3034b545b684cfb0a40869ccb11f60ba38c1f8",
+              "schemaChars": 220,
+              "schemaHash": "3f7885a1c18b0328a5010fbb5188259c9f2f56350c854577084fe8f3b4ddd998",
+              "propertiesCount": 3,
+              "source": "openclaw",
+              "sourceName": "core"
+            },
+            {
+              "name": "openclaw",
+              "summaryChars": 1352,
+              "summaryHash": "9c5fc21173fc33d6d1fe955bf803586652a4e7734627ece5a933f54b693a0410",
+              "schemaChars": 312,
+              "schemaHash": "133bbea117e2dbc56676670bc17097060061fad91e7db752621b638cf850c73f",
+              "propertiesCount": 3,
+              "source": "openclaw",
+              "sourceName": "core"
+            },
+            {
+              "name": "agents_wait",
+              "summaryChars": 202,
+              "summaryHash": "eedf035982c7c4b9b386ed87e932630b03bc6f07fcdf94709b287665c77c168d",
+              "schemaChars": 400,
+              "schemaHash": "2bd3b8d28debbb1012112e731288dc09fddca281521b24bb31684cf4f9936bec",
+              "propertiesCount": 3,
+              "source": "openclaw",
+              "sourceName": "core"
+            },
+            {
+              "name": "sessions_yield",
+              "summaryChars": 670,
+              "summaryHash": "7775d4bb7692b88eb863b0a8266815d4c5b95eb4cc37a031d09aec9f3a589fd0",
+              "schemaChars": 682,
+              "schemaHash": "cae7db7a0eacaa3c871725f74919a90b8422bd09a808d96d1dd2aa20ec7f3f88",
+              "propertiesCount": 3,
+              "source": "openclaw",
+              "sourceName": "core"
+            },
+            {
+              "name": "subagents",
+              "summaryChars": 159,
+              "summaryHash": "3a6c28bad09ee88cf3a09610ab7c234e5cbcf2b542ff6fe01a361b15baf6f927",
+              "schemaChars": 410,
+              "schemaHash": "ebca1dd5b1f3605ee2de9f2fd2b830195594fe0f04459ac3b014566b92cba590",
+              "propertiesCount": 5,
+              "source": "openclaw",
+              "sourceName": "core"
+            },
+            {
+              "name": "tool_search",
+              "summaryChars": 619,
+              "summaryHash": "93425456cfb96e4a260904e96b82136b2b53d37a805cc45c7ed8c39b7db94c40",
+              "schemaChars": 1139,
+              "schemaHash": "0a78304973631f66103ff3f0c767433fdc00fb89d629bd5b12d1ada29940d382",
+              "propertiesCount": 3,
+              "source": "openclaw",
+              "sourceName": "core"
+            },
+            {
+              "name": "tool_describe",
+              "summaryChars": 195,
+              "summaryHash": "315941ec801884bbab10e2c383a26d4ae3f0777c5afb566a550305f900669ca7",
+              "schemaChars": 466,
+              "schemaHash": "9462d46519dcafaf21e875401fe5fce3fa5fec8bcd201aaf004017fcb8f0343f",
+              "propertiesCount": 2,
+              "source": "openclaw",
+              "sourceName": "core"
+            },
+            {
+              "name": "dispatch_action",
+              "summaryChars": 224,
+              "summaryHash": "c59e06cc8e4a0ff016e69f0a753bb59dd09106ef05e44006bed6a5687eb2c48b",
+              "schemaChars": 210,
+              "schemaHash": "f48bfb0705c11b32ccbdfd456b791ce458604b1f51b1e31f61bc2d7b25ae07b9",
+              "propertiesCount": 2,
+              "source": "openclaw",
+              "sourceName": "core"
+            }
+          ],
+          "deferred": {
+            "entries": [
+              {
+                "name": "browser",
+                "source": "openclaw",
+                "sourceName": "browser",
+                "schemaChars": 4941
+              },
+              {
+                "name": "canvas",
+                "source": "openclaw",
+                "sourceName": "canvas",
+                "schemaChars": 398
+              },
+              {
+                "name": "agents_list",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 33
+              },
+              {
+                "name": "ask_user",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 2666
+              },
+              {
+                "name": "automations",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 12249
+              },
+              {
+                "name": "conversations_list",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 182
+              },
+              {
+                "name": "conversations_send",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 212
+              },
+              {
+                "name": "conversations_turn",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 274
+              },
+              {
+                "name": "create_goal",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 306
+              },
+              {
+                "name": "dashboard",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 2581
+              },
+              {
+                "name": "gateway",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 979
+              },
+              {
+                "name": "get_goal",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 33
+              },
+              {
+                "name": "github_identity_status",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 62
+              },
+              {
+                "name": "image_generate",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 2924
+              },
+              {
+                "name": "mobile_ui",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 2042
+              },
+              {
+                "name": "music_generate",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 1015
+              },
+              {
+                "name": "nodes",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 2977
+              },
+              {
+                "name": "pdf",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 472
+              },
+              {
+                "name": "plugins",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 947
+              },
+              {
+                "name": "portal",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 543
+              },
+              {
+                "name": "presence",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 1053
+              },
+              {
+                "name": "progress_card",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 401
+              },
+              {
+                "name": "secrets",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 1211
+              },
+              {
+                "name": "session_status",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 356
+              },
+              {
+                "name": "sessions",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 4987
+              },
+              {
+                "name": "sessions_create",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 819
+              },
+              {
+                "name": "sessions_history",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 927
+              },
+              {
+                "name": "sessions_list",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 1327
+              },
+              {
+                "name": "sessions_search",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 526
+              },
+              {
+                "name": "sessions_send",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 649
+              },
+              {
+                "name": "sessions_spawn",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 7555
+              },
+              {
+                "name": "skill_library",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 1414
+              },
+              {
+                "name": "skills_read",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 138
+              },
+              {
+                "name": "skills_search",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 162
+              },
+              {
+                "name": "terminal",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 419
+              },
+              {
+                "name": "theme",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 4957
+              },
+              {
+                "name": "transcripts",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 1099
+              },
+              {
+                "name": "tts",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 264
+              },
+              {
+                "name": "update_goal",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 207
+              },
+              {
+                "name": "video_generate",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 2014
+              },
+              {
+                "name": "view_image",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 386
+              },
+              {
+                "name": "web_fetch",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 317
+              },
+              {
+                "name": "web_search",
+                "source": "openclaw",
+                "sourceName": "core",
+                "schemaChars": 991
+              },
+              {
+                "name": "deep_research",
+                "source": "openclaw",
+                "sourceName": "deep-research",
+                "schemaChars": 1771
+              },
+              {
+                "name": "feishu_app_scopes",
+                "source": "openclaw",
+                "sourceName": "feishu",
+                "schemaChars": 33
+              },
+              {
+                "name": "feishu_bitable_create_app",
+                "source": "openclaw",
+                "sourceName": "feishu",
+                "schemaChars": 243
+              },
+              {
+                "name": "feishu_bitable_create_field",
+                "source": "openclaw",
+                "sourceName": "feishu",
+                "schemaChars": 980
+              },
+              {
+                "name": "feishu_bitable_create_record",
+                "source": "openclaw",
+                "sourceName": "feishu",
+                "schemaChars": 662
+              },
+              {
+                "name": "feishu_bitable_get_meta",
+                "source": "openclaw",
+                "sourceName": "feishu",
+                "schemaChars": 170
+              },
+              {
+                "name": "feishu_bitable_get_record",
+                "source": "openclaw",
+                "sourceName": "feishu",
+                "schemaChars": 390
+              },
+              {
+                "name": "feishu_bitable_list_fields",
+                "source": "openclaw",
+                "sourceName": "feishu",
+                "schemaChars": 310
+              },
+              {
+                "name": "feishu_bitable_list_records",
+                "source": "openclaw",
+                "sourceName": "feishu",
+                "schemaChars": 518
+              },
+              {
+                "name": "feishu_bitable_update_record",
+                "source": "openclaw",
+                "sourceName": "feishu",
+                "schemaChars": 740
+              },
+              {
+                "name": "feishu_doc",
+                "source": "openclaw",
+                "sourceName": "feishu",
+                "schemaChars": 2898
+              },
+              {
+                "name": "feishu_drive",
+                "source": "openclaw",
+                "sourceName": "feishu",
+                "schemaChars": 1195
+              },
+              {
+                "name": "feishu_wiki",
+                "source": "openclaw",
+                "sourceName": "feishu",
+                "schemaChars": 1326
+              },
+              {
+                "name": "dir_fetch",
+                "source": "openclaw",
+                "sourceName": "file-transfer",
+                "schemaChars": 639
+              },
+              {
+                "name": "dir_list",
+                "source": "openclaw",
+                "sourceName": "file-transfer",
+                "schemaChars": 724
+              },
+              {
+                "name": "file_fetch",
+                "source": "openclaw",
+                "sourceName": "file-transfer",
+                "schemaChars": 609
+              },
+              {
+                "name": "file_write",
+                "source": "openclaw",
+                "sourceName": "file-transfer",
+                "schemaChars": 1028
+              },
+              {
+                "name": "github_read",
+                "source": "openclaw",
+                "sourceName": "github",
+                "schemaChars": 321
+              },
+              {
+                "name": "github_search",
+                "source": "openclaw",
+                "sourceName": "github",
+                "schemaChars": 587
+              },
+              {
+                "name": "intent",
+                "source": "openclaw",
+                "sourceName": "memory-core",
+                "schemaChars": 641
+              },
+              {
+                "name": "memory_get",
+                "source": "openclaw",
+                "sourceName": "memory-core",
+                "schemaChars": 241
+              },
+              {
+                "name": "memory_search",
+                "source": "openclaw",
+                "sourceName": "memory-core",
+                "schemaChars": 250
+              },
+              {
+                "name": "node_inference",
+                "source": "openclaw",
+                "sourceName": "ollama",
+                "schemaChars": 646
+              },
+              {
+                "name": "skill_workshop",
+                "source": "openclaw",
+                "sourceName": "skill-workshop",
+                "schemaChars": 1062
+              },
+              {
+                "name": "talk_voice",
+                "source": "openclaw",
+                "sourceName": "talk-voice",
+                "schemaChars": 212
+              },
+              {
+                "name": "tavily_extract",
+                "source": "openclaw",
+                "sourceName": "tavily",
+                "schemaChars": 666
+              },
+              {
+                "name": "tavily_search",
+                "source": "openclaw",
+                "sourceName": "tavily",
+                "schemaChars": 1034
+              }
+            ],
+            "schemaChars": 87911
+          }
+        },
+        "currentTurn": {
+          "promptChars": 210,
+          "runtimeContextChars": 776,
+          "modelOnlyPromptChars": 0
+        }
+      },
+      "finalPromptText": "请按顺序做三件事，每件只回一行结果，不要改任何文件：\n1) 用 shell 执行 `pwd`，回显输出；\n2) 尝试调用 web_search 工具搜索 \"stratix\"，如果该工具在你的这一轮里不存在，就原样写出工具名与错误信息；\n3) 尝试调用 sessions_list 工具列出你的会话，如果该工具不存在，就原样写出工具名与错误信息。\n最后用一行列出「你这一轮实际能调用的工具名清单」（只列名字，用逗号分隔）。",
+      "finalAssistantVisibleText": "1) `pwd` → `/home/hotjp/.openclaw/workspace`\n2) web_search 存在，已调用，但返回错误：`provider_error: Search failed. Check this search provider's configuration and connection, or choose another provider.`（tavily provider 失败）\n3) sessions_list 存在，已调用：返回 count=94 个会话（hasMore=true，含 main、qwen-slow 子会话与大量 explicit/subagent 会话）\n实际可调用工具：agents_wait, apply_patch, dispatch_action, edit, exec, github_publish, ls, message, openclaw, process, read, session_project, sessions_yield, subagents, tool_describe, tool_search, write；另经 dispatch_action 可调本轮授予的延迟工具：skill_library, web_search, sessions_list",
+      "finalAssistantRawText": "1) `pwd` → `/home/hotjp/.openclaw/workspace`\n2) web_search 存在，已调用，但返回错误：`provider_error: Search failed. Check this search provider's configuration and connection, or choose another provider.`（tavily provider 失败）\n3) sessions_list 存在，已调用：返回 count=94 个会话（hasMore=true，含 main、qwen-slow 子会话与大量 explicit/subagent 会话）\n实际可调用工具：agents_wait, apply_patch, dispatch_action, edit, exec, github_publish, ls, message, openclaw, process, read, session_project, sessions_yield, subagents, tool_describe, tool_search, write；另经 dispatch_action 可调本轮授予的延迟工具：skill_library, web_search, sessions_list",
+      "replayInvalid": true,
+      "livenessState": "working",
+      "stopReason": "stop",
+      "completion": {
+        "stopReason": "stop",
+        "finishReason": "stop"
+      },
+      "terminalReply": {
+        "disposition": "visible",
+        "text": "1) `pwd` → `/home/hotjp/.openclaw/workspace`\n2) web_search 存在，已调用，但返回错误：`provider_error: Search failed. Check this search provider's configuration and connection, or choose another provider.`（tavily provider 失败）\n3) sessions_list 存在，已调用：返回 count=94 个会话（hasMore=true，含 main、qwen-slow 子会话与大量 explicit/subagent 会话）\n实际可调用工具：agents_wait, apply_patch, dispatch_action, edit, exec, github_publish, ls, message, openclaw, process, read, session_project, sessions_yield, subagents, tool_describe, tool_search, write；另经 dispatch_action 可调本轮授予的延迟工具：skill_library, web_search, sessions_list"
+      },
+      "terminalReplyExpectation": "result-required",
+      "executionTrace": {
+        "winnerProvider": "newapi",
+        "winnerModel": "glm-5.3-flash",
+        "attempts": [
+          {
+            "provider": "newapi",
+            "model": "glm-5.3-flash",
+            "result": "success",
+            "stage": "assistant"
+          }
+        ],
+        "fallbackUsed": false,
+        "runner": "embedded"
+      },
+      "requestShaping": {
+        "thinking": "high"
+      },
+      "toolSummary": {
+        "calls": 5,
+        "tools": [
+          "exec",
+          "web_search",
+          "dispatch_action",
+          "sessions_list"
+        ],
+        "failures": 2,
+        "unresolvedError": {
+          "toolName": "dispatch_action"
+        }
+      },
+      "finalAssistantMessageRawText": "1) `pwd` → `/home/hotjp/.openclaw/workspace`\n2) web_search 存在，已调用，但返回错误：`provider_error: Search failed. Check this search provider's configuration and connection, or choose another provider.`（tavily provider 失败）\n3) sessions_list 存在，已调用：返回 count=94 个会话（hasMore=true，含 main、qwen-slow 子会话与大量 explicit/subagent 会话）\n实际可调用工具：agents_wait, apply_patch, dispatch_action, edit, exec, github_publish, ls, message, openclaw, process, read, session_project, sessions_yield, subagents, tool_describe, tool_search, write；另经 dispatch_action 可调本轮授予的延迟工具：skill_library, web_search, sessions_list"
+    },
+    "sourceReplyDeliveryState": "missing"
+  }
+}

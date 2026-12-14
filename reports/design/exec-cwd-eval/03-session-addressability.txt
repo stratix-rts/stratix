@@ -1,0 +1,12 @@
+--- sessions.list 里是否出现 exec 的 sessionId ---
+NOT FOUND: 13d2cde7-56ff-4ba9-8aef-4697cb9b8176
+--- 对 exec sessionId 直接取会话 ---
+{
+  "ok": false,
+  "error": {
+    "type": "gateway_request_error",
+    "code": "INVALID_REQUEST",
+    "message": "key required",
+    "retryable": false
+  }
+}
