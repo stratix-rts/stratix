@@ -73,10 +73,14 @@
  *   (切换方向相反 ⇒ 必须互斥)。
  * @since task_201_02 追加 mission.decompose 命令接线:一次原子拆解(父任务 → 2..6 个子任务,
  *   同一 manager 实例、同一 store 直调;合同/物化/容量裁决全在 core/mission/manager.ts)。
+ * @since v3.52(mission_1797202241719_21)追加 cache.clear 命令接线:清 core/cache.ts 的
+ *   派生投影记忆表(条目清零 + 世代翻新)+ 写 WorldState.cacheWatermark 水位回执
+ *   + 同一次 setState 里回 info Notice(来源 core/cache);缓存层为空时零广播(幂等)。
  */
 
 import type { AgentLinkManager } from './agent-link';
 import { emitState, emitWorldEvent, onCommand, onWorldEvent, type Unsubscribe } from './bus';
+import { clearCache, cacheSize, CACHE_NOTICE_SOURCE } from './cache';
 import { clampShake, clampWorldPoint } from './camera';
 import { createCharacterManager, type CharacterManager } from './character';
 import { normalizeInfoLayer, isLayerTrigger } from './info-layer';
@@ -88,6 +92,7 @@ import { createTaskManager, type PipelineRunnerPort, type TaskManager } from './
 import {
   MAX_CONTROL_GROUP_SLOT,
   DEFAULT_INSTANCE_ID,
+  CACHE_WATERMARK_TTL_MS,
   MAX_NOTICES,
   MISSION_TITLE_PENDING,
   MIN_CONTROL_GROUP_SLOT,
@@ -393,7 +398,6 @@ function applyUnitMove(store: CoreStore, unitIds: readonly string[], x: number, 
  * agent 在线位接地（@since v3.30，task_054）。agent.online / agent.offline 事件的落点：
  * 把**该 kind 名下全部单位**的 online 位写掉（角色 → 单位经 characters.agentKind ↔
  * units.characterId 对账 —— 同 kind 多角色是一次事件批量置位，事件不携 id 列表）。
- *
  * 语义铁律（与 UnitView.online 的契约注一致）：
  *   - 缺省 / true = 在线 —— 所以「写 true」只对 online === false 的单位生效（幂等不广播），
  *     老档 / 未探测 / 没接健康监测的单位永远不会被误伤；
@@ -417,6 +421,41 @@ function applyAgentConnectivity(store: CoreStore, kind: AgentKind, online: boole
       return { ...unit, online };
     });
     return changed ? { ...state, units } : state;
+  });
+}
+
+/**
+ * cache.clear 的落点（@since v3.52，mission_1797202241719_21）—— 危险区「清理缓存」命令的
+ *   core 侧接线。一次 setState 里同时落三件事（一次用户操作一次广播）：
+ *   ① 清缓存层记忆表（core/cache.ts 的 clearCache：条目清零 + 世代翻新 —— 后续派生投影
+ *     前置校验 cache.has 全部落空，必然重算）；
+ *   ② 写 WorldState.cacheWatermark（水位回落事实：cleared = 清掉的条目数，TTL 见契约常量；
+ *     旧水印被新水印替换出快照 —— 同 notices 的 expiresAt 纪律：写入时清算，不开定时器）；
+ *   ③ 附一条 info Notice（危险动作要有结果反馈；文案如实报条目数，0 条也不谎称「清了 N 条」）。
+ * why 幂等提前返回：缓存层本来就是空的（条目数为 0）→ 什么都不清、状态一个字不改、
+ *   **零广播**（与 selection.reset 的「已经空了再清一次」同一纪律：重复动作不刷屏）。
+ */
+function applyCacheClear(store: CoreStore): void {
+  const before = cacheSize();
+  const cleared = clearCache();
+  if (cleared === 0 && before === 0) return; // 幂等：缓存层本来就是空的 → 零广播（与 store 约定一致）
+  store.setState((state) => {
+    const at = Date.now();
+    const notice: Notice = {
+      id: `cache-clear_${at}_${++controlGroupNoticeSeq}`,
+      level: 'info',
+      // cleared 与 before 同值（提前返回已挡住 0/0）；文案如实报条目数。
+      text: `已清理缓存（${cleared} 条派生记忆失效，下次访问重新计算）`,
+      createdAt: at,
+      expiresAt: at + NOTICE_TTL_MS,
+      source: CACHE_NOTICE_SOURCE,
+    };
+    const alive = state.notices.filter((item) => item.expiresAt > at);
+    return {
+      ...state,
+      notices: [notice, ...alive].slice(0, MAX_NOTICES),
+      cacheWatermark: { cleared, at, ttlUntil: at + CACHE_WATERMARK_TTL_MS },
+    };
   });
 }
 
@@ -722,6 +761,15 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
       //   why 不让 HUD 自己清:铁律是 hud 只发命令、不改 WorldState(否则 HUD 与 world 两侧状态会分叉)。
       case 'selection.reset':
         applySelectionReset(store);
+        return;
+      // @since v3.52(mission_1797202241719_21)危险区「清理缓存」:设置页确认框点「确认执行」
+      //   后发这条命令 → core 清掉缓存层(core/cache.ts)的记忆表 + 写水位回执 + 回 info Notice
+      //   (三件事同一次 setState,同 selection.reset 的「一次操作一次广播」纪律)。
+      //   可观察效果:① cacheWatermark 落进快照(水位回落,HUD 与测试看得见);② 后续派生投影
+      //   前置校验 cache.has 全部落空(必然重算);③ 通知中心多一条 core/cache 来源的结果反馈。
+      //   why core 清而不是 HUD 自己清:缓存层在 core 侧,HUD 只有命令一条路(铁律同上)。
+      case 'cache.clear':
+        applyCacheClear(store);
         return;
       // @since v3.21 右击移动(task_045):HUD 入口。编队终值广播见 applyUnitMove ——
       // 位置立即生效于状态(世界层 UnitObject),动画只是渲染过渡;落库链路由 unit.position 自动跟随。

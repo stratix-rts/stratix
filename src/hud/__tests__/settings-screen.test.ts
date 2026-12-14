@@ -220,7 +220,8 @@ describe('纯派生函数', () => {
     expect(DANGER_ACTIONS.map((a) => a.id)).toEqual(['selection.reset', 'cache.clear']);
     // 危险区：只有落地的命令给可点按钮（未落地 = 不呈现为可用）。
     expect(DANGER_ACTIONS.find((a) => a.id === 'selection.reset')?.implemented).toBe(true);
-    expect(DANGER_ACTIONS.find((a) => a.id === 'cache.clear')?.implemented).toBe(false);
+    // @since v3.52：cache.clear 在 core 侧落地（core/cache.ts + runtime 接线）→ 按钮可用。
+    expect(DANGER_ACTIONS.find((a) => a.id === 'cache.clear')?.implemented).toBe(true);
   });
 });
 
@@ -592,20 +593,29 @@ describe('危险区：弹窗二次确认', () => {
     expect(h.screen.shadowRoot?.querySelector('[data-group="danger"]')).not.toBeNull();
   });
 
-  test('清理缓存是已知 no-op → 按钮禁用且标注「未实现」，点了也不发命令', () => {
+  test('清理缓存已落地 → 可点按钮进确认流程，确认后发出 cache.clear 命令（@since v3.52）', () => {
     h = mountScreen();
     h.emit(h.store.getState());
 
     const row = h.screen.shadowRoot?.querySelector('[data-danger-row="cache.clear"]');
     expect(row).not.toBeNull();
-    expect(row?.textContent).toContain('未实现');
-    // 不呈现为可用的危险按钮：没有 data-danger（点了会进确认流程）
+    // 文案不再带「未实现」—— 命令在 core 侧真落地了。
+    expect(row?.textContent).not.toContain('未实现');
+    // 可点按钮：带 data-danger（点击会进确认流程，与 selection.reset 同一条路）。
     const button = row?.querySelector('button');
-    expect(button?.hasAttribute('data-danger')).toBe(false);
-    expect(button?.disabled).toBe(true);
-    button?.click();
+    expect(button?.hasAttribute('data-danger')).toBe(true);
+    expect(button?.disabled).toBe(false);
+
+    // 两步确认：点按钮 → 确认框开着（命令还没发）→ 点「确认执行」→ 命令发出、确认框关闭。
+    clickInScreen(h.screen, 'button[data-danger="cache.clear"]');
+    expect(confirmOpen()).toBe(true);
     expect(h.commands).toHaveLength(0);
+
+    clickInScreen(h.screen, 'button[data-danger-confirm="cache.clear"]');
     expect(confirmOpen()).toBe(false);
+    expect(h.commands).toEqual([{ type: 'cache.clear' } as unknown as HudCommand]);
+    // 设置屏不退出（不莫名退屏）。
+    expect(h.screen.isConnected).toBe(true);
   });
 });
 

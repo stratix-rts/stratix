@@ -67,6 +67,15 @@ export const MIN_CONTROL_GROUP_SLOT = 1;
 export const MAX_CONTROL_GROUP_SLOT = 9;
 
 /**
+ * @since v3.52（mission_1797202241719_21）缓存水位字段的**可观察窗口**（ms）。
+ * `cache.clear` 写下的 `WorldState.cacheWatermark`（缓存水位回落事实）带这个 TTL ——
+ * 过期即从状态里摘除（同 notices 的自动过期纪律），避免「3 秒前的一次清理」永远挂在
+ * 快照里跟着每帧广播（perf：广播数据必须有界且有寿命）。
+ * why 冻结在契约层：runtime 写口与消费方（HUD / 测试）共用同一份时长，不许各抄字面量。
+ */
+export const CACHE_WATERMARK_TTL_MS = 6000;
+
+/**
  * @since v3.1 外部 agent 会话数上限。core/agent-link 建立会话时硬性拒绝超额请求
  * （对齐 stratix-gateway 的 MAX_PROXIES=100 收紧到本地工作台量级）。
  */
@@ -1688,6 +1697,18 @@ export interface WorldState {
    * 体积天然有界：单个对象（ChatTarget），不存在增长问题（perf：广播数据必须有界）。
    */
   chatTarget?: ChatTarget;
+  /**
+   * @since v3.52（mission_1797202241719_21）缓存水位（缓存层 cache.ts 的可观察出口）。
+   * 真相在 core：`cache.clear` 命令 → core 清掉缓存层记忆表 → 把「水位回落事实」写这里
+   *   → state 广播（HUD / 测试据此看见「清了、清掉多少条」）；缓存层本体（条目表）不进
+   *   WorldState —— 它是模块内记忆，水印只是**清理动作的回执**。
+   * 语义：ttlUntil = 水印的过期时刻（Date.now() + CACHE_WATERMARK_TTL_MS），过期即由
+   *   runtime 从快照摘除（同 notices 自动过期纪律）；cleared = 本次清掉的条目数（0 = 本来
+   *   就是空的，幂等）。体积天然有界：单对象三字段，且带 TTL（perf：广播数据必须有界）。
+   * 刻意可选：与 settings / currentScreen 同理走可选增补 —— 契约增补不许打破既有
+   *   WorldState 构造点（core / hud 单测夹具）的编译；读取方缺省时按「无水位」处理。
+   */
+  cacheWatermark?: { cleared: number; at: number; ttlUntil: number };
 }
 
 // ============================================================================
@@ -2007,8 +2028,11 @@ export type HudCommand =
   | { type: 'selection.reset' }
   /**
    * @since v3.5 危险区：清理缓存。
-   *   TODO(v3.Phase2): core/runtime.ts 接线到持久化层 —— 本仓库当前还没有缓存层，
-   *   先把命令位占住，避免将来 HUD 与 core 各发明一套"清缓存"语义。
+   * @since v3.52（mission_1797202241719_21）core/runtime.ts 已接线：落点在 core/cache.ts
+   *   （core 侧派生只读投影的快照内记忆）—— 清掉整张记忆表（条目清零 + 世代翻新，后续
+   *   派生投影必然重算）+ 写 WorldState.cacheWatermark（水位回执，TTL 见契约常量）
+   *   + 回一条 info Notice（结果反馈，同一次广播）。缓存层本体不进 WorldState，
+   *   水印只是清理动作的回执；磁盘 / 进程外的缓存归 app 层（core 零 IO 铁律）。
    */
   | { type: 'cache.clear' }
   /**
