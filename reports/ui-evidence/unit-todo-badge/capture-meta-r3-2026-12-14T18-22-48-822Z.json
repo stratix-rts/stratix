@@ -1,0 +1,40 @@
+{
+  "capturedAt": "2026-12-14T18:22:52.126Z",
+  "hudUrl": "http://127.0.0.1:7723/",
+  "chromium": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "rafThrottleMs": 140,
+  "screenshotStrategy": {
+    "strategy": "captureSurface",
+    "file": "hud-r3-2026-12-14T18-22-48-822Z.png"
+  },
+  "selectionBefore": {
+    "unitIds": [
+      "unit_character_1796573681816_2"
+    ],
+    "previewUnitIds": [],
+    "revision": 3
+  },
+  "targetUnit": {
+    "id": "unit_character_1796573681816_2",
+    "name": "验枢",
+    "characterId": "character_1796573681816_2",
+    "status": "busy"
+  },
+  "targetUnitActiveTasks": [
+    {
+      "taskId": "task_1797271373430_111",
+      "status": "running",
+      "prompt": "# 轻引导e2e跟上后端真相源R2(mission_181)\n\n# SPEC：轻引导 e2e 跟上后端真相源——serv"
+    }
+  ],
+  "eligibleChars": [],
+  "badge": {
+    "error": "no-badge",
+    "detailText": "验枢 忙碌 任务轻引导 e2e 跟上后端真相源（R2 重派） · 进行中 成长验枢 · Lv.3 · EXP 430 队列轻引导e2e跟上后端真相源R2(mission_181) # SPEC：轻引导… 执行中 轻引导e2e跟上后端真相源R2(mission_181) # SPEC：轻引导… 能力 未评估 —— 运行时还没有能力评估结果：能力评估器尚未落地，单位档案里没有能力数据 聚焦 派任务 上下文：开 取消选择 对话开头或每次派任务时，自动附一次战场现状（它的档案、同场角色、近期任务、最近话题，合计最多 4000 字）。设置里的全局开关关掉时不附。"
+  },
+  "badgeDomReadable": false
+}
