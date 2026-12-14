@@ -24,7 +24,8 @@
  * @since task_1797009318241_10：completed 回报**不再直接关单** —— 走 core 的 settleMission
  *   把编组任务推到 awaiting_review（待复核）；done 只认父会话复核后的显式关闭
  *   （stratix_mission_complete）。需求门分支不动（门没过不落任何相位，门过了走 settle）。
- *   failed → cancelled 的中止语义不动（mission_1796617843257_126 的域）。
+ *   failed → cancelled 的中止语义不动（mission_1796617843257_126 的域）；唯一新增例外是
+ *   执行环已核对绿验尸与非空交付的崩溃类 failed，改落 awaiting_review 并标注，任务相位不变。
  *
  * @since task_1797084849002_14：failed 回报多一条**通道级瞬态**的例外 —— 失败原因里只剩 CC 的框架提示
  *   （`[claude-code:unrecognized_model] …`）⇒ 归因不足 ⇒ **不把编组任务打成 cancelled**（留在原相位），
@@ -41,8 +42,10 @@
  */
 
 import {
+  CLI_CRASH_BUT_GATES_GREEN,
   missionDispositionForTaskFailure,
   taskFailureCode,
+  type CliCrashButGatesGreen,
 } from '@stratix/task-engine';
 
 import {
@@ -70,6 +73,15 @@ export interface MissionReportInput {
    * 缺省按空文本裁决（没有裁定块 = malformed，解析不了不算通过）。
    */
   readonly output?: string;
+  /**
+   * 崩溃改判的**受信标注**（@since task_1797268131392_88）。
+   *
+   * what：`cli_crash_but_gates_green` —— 执行环已核对「CLI/transport 崩溃类失败 + 验尸真门禁绿
+   *   + 交付非空」，本次 failed 不由系统替父会话拍板中止编组。
+   * why 收成受信类型（不是任意 string）：外部文本不能伪造这个键 ——
+   *   只有执行环内部算出来的才能带上；缺省 = 没有标注 = 走既有连坐语义。
+   */
+  readonly failureReviewReason?: CliCrashButGatesGreen;
 }
 
 /**
@@ -275,10 +287,36 @@ export function settleMissionFromTaskReport(
   //   失败分类码 `workspace_unavailable`（工作区创建失败）⇒ 失败发生在干活之前，
   //   归因不是 worker ⇒ 编组任务留在原相位（可重派），检查点 + Notice 留痕。
   //   判据只有一份（missionDispositionForTaskFailure），其余分类码照旧中止。
+  //
+  // —— 崩溃改判（@since task_1797268131392_88）——
+  //   受信标注 `cli_crash_but_gates_green` 在位（执行环已核对：CLI/transport 崩溃类失败 +
+  //   验尸真门禁绿 + 交付非空）⇒ 任务**仍** failed，但编组**不**按连坐语义打成 cancelled，
+  //   改落既有 awaiting_review 相位等父会话复核（检查点写明改判原因）。
+  //   真门禁红与其余失败路径逐字不变（仍走下面的 cancelMission 连坐）。
   if (report.status === 'failed') {
     const failureCode = taskFailureCode({ status: 'failed', output: report.output ?? '' });
-    if (missionDispositionForTaskFailure(failureCode) === 'hold') {
+    const disposition = missionDispositionForTaskFailure(
+      failureCode,
+      report.failureReviewReason ?? null,
+    );
+    if (disposition === 'hold') {
       return holdMissionForInfrastructureFailure(deps, report);
+    }
+    if (disposition === 'awaiting_review') {
+      const settled = deps.mission.settleMission(missionId);
+      if (!settled) {
+        logger(
+          `[Stratix][service] 终态回报未落地：编组任务「${missionId}」当前相位不接受 failed 回报` +
+            `（任务 ${report.taskId}）`
+        );
+        return { kind: 'rejected', missionId, taskId: report.taskId, status: report.status };
+      }
+      deps.mission.checkpointMission(
+        missionId,
+        `任务 ${report.taskId}：${CLI_CRASH_BUT_GATES_GREEN}；CLI 崩溃但验尸门禁全绿且交付非空，` +
+          '任务保持 failed，编组待父会话复核',
+      );
+      return { kind: 'settled', missionId, phase: settled.phase };
     }
   }
 

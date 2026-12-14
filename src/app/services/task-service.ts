@@ -147,6 +147,10 @@
  *     completed→settleMission、failed→noteTaskFailure：追加失败检查点并保持 running）；
  *     workspace_unavailable / zero_change 走 hold 例外，编组任务留在原相位，并发
  *     source=app/task-service、带 missionId 的 Notice；普通任务不进入这条旁路。
+ *     @since task_1797268131392_88（崩溃改判）：CLI/transport 崩溃类失败若**验尸真门禁绿 +
+ *     交付非空**，任务**仍**落 failed（failed 取值不动），只多带一个受信标注
+ *     `cli_crash_but_gates_green` ⇒ 编组改落 awaiting_review，等父会话复核裁决；
+ *     真门禁红与其余失败路径逐字不变（mission 连坐 cancelled 语义不动）。
  *
  * ============ 会话域接线（@since v3.43，task_093 / v3.2a S3）============
  * 任务侧接入会话域，两种 kind，口径见 docs/SESSION-PLAN.md §2 接线表：
@@ -199,9 +203,12 @@
  */
 
 import {
+  CLI_CRASH_BUT_GATES_GREEN,
+  cliCrashReviewReason,
   missionDispositionForTaskFailure,
   taskFailureCode,
   TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX,
+  type CliCrashButGatesGreen,
   type SelfAuthoredTaskRecord,
   type TaskClaimLock,
 } from '@stratix/task-engine';
@@ -423,6 +430,17 @@ export interface TaskPersistRecord {
   readonly prompt: string;
   readonly status: TaskStatus;
   readonly output: string;
+  /**
+   * 崩溃改判的**受信标注**（@since task_1797268131392_88）。
+   *
+   * what：执行环核对验尸审计后写下的 `cli_crash_but_gates_green` —— 意思是
+   *   「这次 failed 是 CLI/transport 崩溃，但验尸门禁全绿且交付非空」。
+   * why 走任务记录而不是另立一份状态：编组处置需要它，而编组处置就在任务收尾这条既有路径上；
+   *   另立状态会造出第二份任务真相。
+   * why 标成受信类型（不是任意 string）：外部文本（worker 自述 / 回报载荷）**不能**伪造它 ——
+   *   只有执行环内部算出来的才能带上这个键。
+   */
+  readonly failureReviewReason?: CliCrashButGatesGreen;
   readonly createdAt: number;
   readonly startedAt: number | null;
   readonly endedAt: number | null;
@@ -4865,6 +4883,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * 成功时的摘要在**状态**里（core/task 的 summarizeTaskOutput 已把全文压成摘要），
    * 失败时的摘要是失败原因（事件里的 task.output）—— 都不搬全文（全文仍在 character_tasks 表）。
    */
+  /**
+   * 崩溃改判标注的**换乘表**（@since task_1797268131392_88）。
+   *
+   * why 需要它：验尸在 `failTaskWithRescue` 里跑（结算之前），而 `task.failed` 事件里
+   *   只有任务本身 —— 标注得从「谁在结算」传到「谁在处理终态事件」。
+   * why 用一次性换乘而不是写进任务状态：`manager.failTask` 的广播是**同步**的，
+   *   处理器取走即删（try/finally 双保险），不形成第二份任务真相、不落库、不跨任务残留。
+   */
+  const failureReviewReasons = new Map<string, CliCrashButGatesGreen>();
+
   const recordTaskSession = (record: TaskPersistRecord): void => {
     const completed = record.status === 'completed';
     recorder.finish({
@@ -4886,6 +4914,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    *   的现场多半是半成品，跑了也只是噪声。
    * why 要求现场保存提交非空（settlement.headCommit !== lease.baseCommit）：没有提交可验 ⇒ 不跑。
    * why 是旁路：验尸抛错**不许改写原失败原因** —— 只记一行日志，output 原样返回。
+   *
+   * @since task_1797268131392_88：返回体多带一个**受信改判标注**（`cli_crash_but_gates_green`）。
+   *   标注判据完全交给引擎（`cliCrashReviewReason`）：崩溃类 + 验尸真门禁绿 + 交付非空，
+   *   三条同时成立才有标注。**验尸本身仍不改任务终态** —— 任务照样 failed，
+   *   标注只是把「这次失败可能是收尾崩溃、货是真的」这件事带给上层，由上层决定编组落哪个相位。
+   *   绿验尸的交付同时进既有血统证据台账（`recordDeliveryEvidence`）—— 不另建交付清单。
    */
   const appendPostMortemNotice = async (
     task: CharacterTask,
@@ -4893,23 +4927,36 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     settlement: TaskWorkspaceSettlement | null,
     transportCode: TransportErrorCode | undefined,
     output: string,
-  ): Promise<string> => {
-    if (transportCode !== 'nonzero_exit' && transportCode !== 'cli_error') return output;
-    if (!settlement || settlement.error) return output;
-    if (settlement.headCommit === lease.baseCommit) return output;
-    if (!lease.postMortem) return output;
+  ): Promise<{
+    readonly output: string;
+    readonly failureReviewReason: CliCrashButGatesGreen | null;
+  }> => {
+    const unchanged = { output, failureReviewReason: null } as const;
+    if (transportCode !== 'nonzero_exit' && transportCode !== 'cli_error') return unchanged;
+    if (!settlement || settlement.error) return unchanged;
+    if (settlement.headCommit === lease.baseCommit) return unchanged;
+    if (!lease.postMortem) return unchanged;
     try {
       const review = await lease.postMortem();
       const audit = review?.audit;
-      if (!audit) return output;
+      if (!audit) return unchanged;
+      const failureReviewReason = cliCrashReviewReason(transportCode, audit);
+      if (failureReviewReason) recordDeliveryEvidence(task, review);
       const suffix = audit.failureCode ? `（${audit.failureCode}）` : '';
-      return appendTaskArtifactNotice(
-        output,
-        `验尸门禁（对现场保存提交 ${audit.headCommit.slice(0, 8)}）：${audit.status}${suffix}；见 ${audit.auditPath}`,
-      );
+      const reviewNotice = failureReviewReason
+        ? `；${CLI_CRASH_BUT_GATES_GREEN}，编组待父会话复核`
+        : '';
+      return {
+        output: appendTaskArtifactNotice(
+          output,
+          `验尸门禁（对现场保存提交 ${audit.headCommit.slice(0, 8)}）：${audit.status}${suffix}` +
+            `${reviewNotice}；见 ${audit.auditPath}`,
+        ),
+        failureReviewReason,
+      };
     } catch (error) {
       logger(`[task-service] 验尸门禁抛错（${task.id}）：${describe(error)}`);
-      return output;
+      return unchanged;
     }
   };
 
@@ -4955,6 +5002,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     //   拦腰截断（真机事故：detail 恰好 200 字符，evidence 整段丢失）。
     if (rateLimit) recorder.step(task.id, SESSION_RATE_LIMIT_EVIDENCE_STEP_LABEL, JSON.stringify(rateLimit));
     let output = reason;
+    // @since task_1797268131392_88：崩溃改判标注（cli_crash_but_gates_green）。
+    //   验尸在**结算之前**跑（见 appendPostMortemNotice），判据齐备与否都在这里定；
+    //   标注只在「崩溃类 + 真门禁绿 + 交付非空」三条同时成立时才有值，否则恒 null。
+    let failureReviewReason: CliCrashButGatesGreen | null = null;
     if (workspaceLease) {
       const settled = await settleTaskWorkspace(task, workspaceLease, 'failed', reason);
       output = settled.output;
@@ -4962,7 +5013,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         const earlyTurnReason = turnEndedWithoutDeliveryReason(deliveryReview, settled.settlement);
         if (earlyTurnReason) output = `${earlyTurnReason}\n${settled.output}`;
       }
-      output = await appendPostMortemNotice(task, workspaceLease, settled.settlement, transportCode, output);
+      const postMortem = await appendPostMortemNotice(
+        task, workspaceLease, settled.settlement, transportCode, output,
+      );
+      output = postMortem.output;
+      failureReviewReason = postMortem.failureReviewReason;
     } else if (deps.rescueTaskArtifacts && cwd) {
       try {
         recordTaskSession({
@@ -4983,7 +5038,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         logger(`[task-service] 工作区现场保存抛错（${task.id}）：${describe(error)}`);
       }
     }
-    manager.failTask(task.id, output);
+    // 标注只在 `manager.failTask` 的**同步广播**里换乘：task.failed 处理器取走即删，
+    //   不形成第二份任务状态，也不落成新的任务相位（任务仍是 failed）。
+    if (failureReviewReason) failureReviewReasons.set(task.id, failureReviewReason);
+    try {
+      manager.failTask(task.id, output);
+    } finally {
+      failureReviewReasons.delete(task.id);
+    }
     // 终态转换处的回收触发（failed）：验尸窗口内不抢删现场 —— 本次失败该验尸时标出来，
     // 由回收端口裁决「等验尸信息入库 / R2 决策落地后再删」。
     triggerWorkspaceReclaim(task, 'failed', {
@@ -5140,9 +5202,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       //   （分类码由 taskFailureCode 从失败输出的人话前缀推出）。
       // `hold` = 可重派失败（工作区创建失败 / 零改动交付）⇒ **不**走 onMissionSettled
       //   （onMissionSettled 的 failed 分支由组合根追加失败检查点）⇒ 编组任务留在原相位。
+      // `awaiting_review` = 受信崩溃标注已核对绿验尸与非空交付（@since task_1797268131392_88）
+      //   ⇒ 任务**仍** failed，编组复用 onMissionSettled 的 settle 路径，标注写进检查点，
+      //     等父会话复核裁决（不由系统替父会话拍板中止）。
       // 其余失败（worker 干砸了）⇒ mission_1796617843257_126：记检查点并保持 running。
       const failureCode = taskFailureCode({ status: record.status, output: record.output });
-      const disposition = missionDispositionForTaskFailure(failureCode);
+      const disposition = missionDispositionForTaskFailure(
+        failureCode,
+        record.failureReviewReason ?? null,
+      );
       const zeroChange = failureCode === 'zero_change';
       if (disposition === 'hold') {
         if (deps.onMissionInfrastructureFailure) {
@@ -5176,11 +5244,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             level: record.status === 'completed' ? 'info' : 'warn',
             text: record.status === 'completed'
               ? '角色任务已完成，已回报关联 mission'
-              : zeroChange
-                ? '角色任务零改动交付，落 failed —— 关联 mission **不收尾**（留在原相位，补交非空交付物后重派）'
-                : disposition === 'hold'
-                  ? '角色任务因基础设施相位失败（工作区创建失败）落 failed —— 关联 mission **不连带中止**（留在原相位，可重派）'
-                  : '角色任务失败，关联 mission 收到失败回报；running 相位追加检查点并保持 running，可返修重派',
+              : disposition === 'awaiting_review'
+                ? 'CLI 崩溃但验尸门禁全绿且交付非空：任务仍 failed，关联 mission 落 awaiting_review，待父会话复核（cli_crash_but_gates_green）'
+                : zeroChange
+                  ? '角色任务零改动交付，落 failed —— 关联 mission **不收尾**（留在原相位，补交非空交付物后重派）'
+                  : disposition === 'hold'
+                    ? '角色任务因基础设施相位失败（工作区创建失败）落 failed —— 关联 mission **不连带中止**（留在原相位，可重派）'
+                    : '角色任务失败，关联 mission 收到失败回报；running 相位追加检查点并保持 running，可返修重派',
             createdAt: at,
             expiresAt: at + NOTICE_TTL_MS,
             source: 'app/task-service',
@@ -5298,7 +5368,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           plan: event.task.plan ?? '',
         });
         return;
-      case 'task.failed':
+      case 'task.failed': {
         // started / failed 的 output 都很短（空串 / 失败原因），快照直接落库。
         // completed 不在这里落：全文在 runTask 手里，那边落（见文件头「落库口径」）。
         // failed 的终态副作用（回流回调 + exp）挂在这里（task_039）：见文件头「终态收尾」 ——
@@ -5317,9 +5387,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         if (awaitingTasks.has(event.task.id)) {
           releaseAwaitingHold(event.task);
         }
+        // @since task_1797268131392_88：崩溃改判标注从换乘表取走（取走即删，不跨任务残留）。
+        //   没有标注时 key 缺失 ⇒ 不给记录带这个键（记录形状与旧的一字不差）。
+        const failureReviewReason = failureReviewReasons.get(event.task.id) ?? null;
+        failureReviewReasons.delete(event.task.id);
         persist(taskEventToRecord(event.task));
-        settle(taskEventToRecord(event.task), 'task_failed');
+        settle({
+          ...taskEventToRecord(event.task),
+          ...(failureReviewReason ? { failureReviewReason } : {}),
+        }, 'task_failed');
         return;
+      }
       case 'task.cancelled':
         // task_047：cancelled 快照照常落库（审计可见），但**不算「跑过」** —— 不发 exp、
         // 不触发 onTaskSettled 回流（见文件头「取消的队列纪律」）。同时把它从待执行队列

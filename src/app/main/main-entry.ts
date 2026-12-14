@@ -106,6 +106,12 @@
 
 import Phaser from 'phaser';
 
+import {
+  CLI_CRASH_BUT_GATES_GREEN,
+  missionDispositionForTaskFailure,
+  taskFailureCode,
+} from '@stratix/task-engine';
+
 import { emitCommand, emitState, emitWorldEvent, onState, onWorldEvent } from '../../core/bus';
 import { createCharacterManager, CHARACTER_UNIT_ID_PREFIX } from '../../core/character';
 import { createMissionManager } from '../../core/mission';
@@ -2482,11 +2488,29 @@ async function boot(): Promise<void> {
       // task_076 / mission_1796617843257_126：completed 落 awaiting_review；failed 追加检查点并保持 running。
       // done 只认父会话复核后的显式关闭（stratix_mission_complete / mission.complete 命令），
       // 显式撤单仍走 mission.cancel / mission.remove。
+      // @since task_1797268131392_88（崩溃改判）：受信标注 `cli_crash_but_gates_green` 在位
+      //   （执行环已核对崩溃分类 + 绿验尸 + 非空交付）⇒ 任务仍 failed，编组改落 awaiting_review
+      //   等父会话复核；不落这个相位 ⇒ 其余失败逐字照旧（追加失败检查点并保持 running）。
       onMissionSettled: (record) => {
         if (!record.missionId) return;
         if (record.status === 'completed') missionManager.settleMission(record.missionId);
         else if (record.status === 'failed') {
-          missionManager.noteTaskFailure(record.missionId, record.id, record.output);
+          const disposition = missionDispositionForTaskFailure(
+            taskFailureCode(record),
+            record.failureReviewReason ?? null,
+          );
+          if (disposition === 'awaiting_review') {
+            const settled = missionManager.settleMission(record.missionId);
+            if (settled) {
+              missionManager.checkpointMission(
+                record.missionId,
+                `任务 ${record.id}：${CLI_CRASH_BUT_GATES_GREEN}；CLI 崩溃但验尸门禁全绿且交付非空，` +
+                  '任务保持 failed，编组待父会话复核',
+              );
+            }
+          } else {
+            missionManager.noteTaskFailure(record.missionId, record.id, record.output);
+          }
         }
       },
       // task_155：标题回写 —— worker 首轮回报给出标题 → 写回任务单（占位「生成中…」→ 生成值）。
