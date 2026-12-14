@@ -10,14 +10,14 @@
  *   3. 引用不存在的会话还照样注入 —— **如实报错**（见下方「不存在即报错」口径）；
  *   4. 抛异常 —— 解析失败是**用户输入问题**，不是程序故障：一律转成「ok=false + 人话原因」。
  *
- * ============ 读取口径（「摘要 + 近期原文」）============
- * 目标会话的近期内容按压缩读取路由的口径取：**有压缩摘要就带上摘要，没有就取最近若干条原文**。
+ * ============ 读取口径（「摘要 + 近期原文」—— core 压缩读取路由）============
+ * 目标会话的近期内容**接 core 压缩读取路由**取数：**有压缩摘要就带上摘要，
+ *   被折叠的原文跳过，只剩近期原文** —— 可见集由 core 裁决，本服务不自建口径。
  *
- * TODO(task_106 合入后接压缩路由）：core/session/compress.ts 的 routeSessionEvents
- *   是这条路由的**统一实现**（摘要盖住被折叠区间 → 返回「摘要 + 近期原文」）。
- *   本服务当前**自建**同一口径（读最近几页 → 找压缩摘要 → 取近期原文），
- *   因为 task_106 尚未合入；合入后把 readRecentEvents 换成 routeSessionEvents 即可，
- *   口径不变（上限常量也一并搬过去）。
+ * 接线（task_1797245012670_8）：core/session/compress.ts 的 readRoutedSessionEvents
+ *   是这条路由的**统一实现**（摘要盖住被折叠区间 → 返回「摘要 + 近期原文」）；
+ *   本服务**只消费**（core 本体不改）：把封顶读口（最多 SESSION_REFERENCE_MAX_PAGES 页、
+ *   页大小 SESSION_REFERENCE_PAGE_SIZE）交给路由，取它的 items 作注入素材。
  *
  * ============ 不存在即报错（不静默降级）============
  * 引用了不存在的会话 → **报错、不注入**。why 不"跳过它继续跑"：
@@ -30,20 +30,24 @@
 import {
   buildSessionReferenceBlock,
   parseSessionReferences,
+  readRoutedSessionEvents,
   SESSION_REFERENCE_MAX_TARGETS,
   SESSION_REFERENCE_PREFIX,
+  type SessionEventReadLike,
   type SessionReferenceSource,
 } from '../../core/session';
 import type { SessionEventView, SessionRecord } from '../../core/session/types';
 
 /**
  * 读一页事件的条数（与存储层 DAO 的单页上限同值 —— 一次要满，省得反复翻页）。
+ * 也是压缩路由结果的条数上限（core 按它取最后一段可见事件）。
  */
 export const SESSION_REFERENCE_PAGE_SIZE = 200;
 
 /**
- * 最多向前翻几页找压缩摘要（**有界**：读事件不许无界翻页 —— 长会话几千条事件，
- *   一口气读完会把主线程堵住；性能铁律：读也要有上限）。
+ * 最多读几页（**服务侧封顶**：core 路由的扫描停在覆盖边界 / 读尽头，
+ *   但"最多读几页"仍是本服务的预算 —— 超页给空页让路由停；
+ *   长会话几千条事件一口气读完会把主线程堵住，性能铁律：读也要有上限）。
  */
 export const SESSION_REFERENCE_MAX_PAGES = 3;
 
@@ -92,39 +96,30 @@ export function createSessionReferenceService(deps: SessionReferenceServiceDeps)
   const logger = deps.logger ?? ((): void => { /* 缺省静默 */ });
 
   /**
-   * 读目标会话的近期事件（**向前翻页找压缩摘要**，有界）。
+   * 经 **core 压缩读取路由**读目标会话的近期内容（「摘要 + 近期原文」）。
    *
-   * why 要向前翻：压缩摘要是**折叠那一刻**追加的事件，它可能落在"最近一页"之外
-   *   （长会话折叠过之后又聊了很久）。只看最后一页就找不到摘要 → 明明有摘要却只给原文。
-   * why 有界：最多 SESSION_REFERENCE_MAX_PAGES 页（翻完即止）—— 读也要有上限。
+   * why 走路由：折叠口径只有一份 —— 摘要盖住哪段、露哪条摘要，由 core 裁决
+   *   （本服务自建口径必然与它漂移）。服务侧只给一个**封顶读口**：
+   *   最多 SESSION_REFERENCE_MAX_PAGES 次读（超过给空页 → 路由自然停，最坏是少读不是无界），
+   *   读失败如实降级成"没有内容"（不编造，也不炸掉整条流程）。
    */
-  const readRecentEvents = (sessionId: string): readonly SessionEventView[] => {
-    const pages: SessionEventView[][] = [];
-    let beforeSeq: number | undefined;
-    for (let page = 0; page < SESSION_REFERENCE_MAX_PAGES; page += 1) {
-      let chunk: readonly SessionEventView[];
-      try {
-        chunk =
-          beforeSeq === undefined
-            ? deps.readSessionEvents(sessionId, { limit: SESSION_REFERENCE_PAGE_SIZE })
-            : deps.readSessionEvents(sessionId, {
-                beforeSeq,
-                limit: SESSION_REFERENCE_PAGE_SIZE,
-              });
-      } catch (error) {
-        // 读事件失败 = 拿不到这段上下文：如实降级成"没有内容"，不编造，也不炸掉整个流程。
-        logger(`[session-reference] 读会话事件失败（${sessionId}）：${describe(error)}`);
-        break;
-      }
-      if (chunk.length === 0) break;
-      pages.unshift([...chunk]);
-      const first = chunk[0]!.seq;
-      // 无进展护栏：读口若忽略游标会永远返回同一段 —— 停（最坏是少读，不是死循环）。
-      if (beforeSeq !== undefined && first >= beforeSeq) break;
-      if (chunk.length < SESSION_REFERENCE_PAGE_SIZE) break; // 这一页没读满 = 后面没有了
-      beforeSeq = first;
-    }
-    return pages.flat();
+  const readRoutedEvents = (sessionId: string): readonly SessionEventView[] => {
+    let calls = 0;
+    const read: SessionEventReadLike = {
+      readSessionEvents: (id, options) => {
+        calls += 1;
+        if (calls > SESSION_REFERENCE_MAX_PAGES) return [];
+        try {
+          return deps.readSessionEvents(id, options);
+        } catch (error) {
+          // 读事件失败 = 拿不到这段上下文：如实降级成"没有内容"，不编造，也不炸掉整个流程。
+          logger(`[session-reference] 读会话事件失败（${id}）：${describe(error)}`);
+          return [];
+        }
+      },
+    };
+    const route = readRoutedSessionEvents(read, sessionId, { limit: SESSION_REFERENCE_PAGE_SIZE });
+    return route.items;
   };
 
   return {
@@ -172,7 +167,7 @@ export function createSessionReferenceService(deps: SessionReferenceServiceDeps)
             reason: `引用的会话「${sessionId}」不存在`,
           };
         }
-        sources.push({ session, events: readRecentEvents(sessionId) });
+        sources.push({ session, events: readRoutedEvents(sessionId) });
       }
 
       const block = buildSessionReferenceBlock(sources);
