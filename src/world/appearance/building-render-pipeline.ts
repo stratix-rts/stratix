@@ -45,11 +45,13 @@ import { BUILDING_COMPOSER_VERSION } from './building-composer-version';
 import {
   BUILDING_LAYER_KEYS,
   BUILDING_PART_SPECS,
+  BUILDING_RECIPES,
   variantSpec,
   visibleLayersFor,
   type BuildingDrawOp,
   type BuildingLayerKey,
   type BuildingPartContext,
+  type BuildingRecipeId,
   type BuildingRecipeSpec,
   type BuildingVisualState,
 } from './building-part-registry';
@@ -240,7 +242,7 @@ export function renderBuildingSprite(request: BuildingSpriteRequest): BuildingSp
   const variant = variantSpec(recipe.variant);
   const mark = statusMarkFor(state);
   const syntheticRecipe: BuildingRecipeSpec = {
-    id: recipe.id,
+    id: codeRecipeIdForPlan(plan),
     label: `${recipe.kind} · ${recipe.variant}`,
     parts: plan.parts,
   };
@@ -391,6 +393,27 @@ function buildLayerOps(args: {
 /** 层键判定（只认登记册的六层）。 */
 function isBuildingLayerKey(value: string): value is BuildingLayerKey {
   return (BUILDING_LAYER_KEYS as readonly string[]).includes(value);
+}
+
+/**
+ * 把层计划折回**代码配方 id**（登记册里的 standard / landmark / yard 三形态）。
+ *
+ * why 需要折：部件上下文（BuildingPartContext.recipe）的类型是「代码内配方」，
+ *   而本管线吃的是「数据文件配方」。折得上的（层计划与某条代码配方逐层相同）
+ *   就用它；折不上的用 `standard` 占位。
+ *   ★ 诚实记账：**登记册里没有任何部件读 context.recipe**（部件只用 variant / 随机 /
+ *     窗光 / 颜色），所以这个字段只用于满足上下文类型，不影响长相 ——
+ *     真正决定「这层画哪个部件」的是层计划（parts），不是这个 id。
+ *
+ * @param plan 层计划。
+ */
+function codeRecipeIdForPlan(plan: BuildingLayerPlan): BuildingRecipeId {
+  const match = BUILDING_RECIPES.find((recipe) =>
+    BUILDING_LAYER_KEYS.every(
+      (layer) => recipe.parts[layer].join(',') === plan.parts[layer].join(',')
+    )
+  );
+  return match?.id ?? 'standard';
 }
 
 /** 画布原点（导出给调用方做坐标换算用；事实源在 building-sprite-raster）。 */
