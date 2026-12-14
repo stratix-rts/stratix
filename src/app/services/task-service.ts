@@ -202,8 +202,6 @@
  *   transport 一结束（done / error / 流结束 / 抛错）就调 endPullTaskRound —— 回合结束规则从此有调用方。
  */
 
-import path from 'path';
-
 import {
   CLI_CRASH_BUT_GATES_GREEN,
   cliCrashReviewReason,
@@ -1784,8 +1782,9 @@ export function silentExitFailureText(evidence: {
   readonly pathValue: string;
   readonly lifetimeMs: number;
 }): string {
-  const pathEntries = evidence.pathValue.split(path.delimiter).filter((entry) => entry.length > 0);
-  const pathTail = pathEntries.slice(-3).join(path.delimiter) || '<未设置>';
+  const pathDelimiter = process.platform === 'win32' ? ';' : ':';
+  const pathEntries = evidence.pathValue.split(pathDelimiter).filter((entry) => entry.length > 0);
+  const pathTail = pathEntries.slice(-3).join(pathDelimiter) || '<未设置>';
   return taskErrorText(
     'cli_error',
     `静默退出（exit=0，stdout=0B，stderr=0B，无会话事件）；` +
