@@ -94,6 +94,7 @@ import { buildSpawnFailureReason } from './spawn-failure-evidence';
 import {
   defaultChildProcessActivityProbe,
   defaultCwdProvider,
+  defaultWorkspaceGitActivityProbe,
   getRemoteStopHooks,
   stderrTail,
   type ChildProcessActivityProbe,
@@ -110,7 +111,10 @@ import {
   type TransportEvent,
   type TransportUsage,
   type TransportUsageFields,
+  type WorkspaceGitActivity,
+  type WorkspaceGitActivityProbe,
 } from './transport';
+import { isSameCommit } from './workspace-git-activity';
 
 /**
  * 终止后**有界**的 KILL 兜底延迟（ms）—— @since task_241。
@@ -226,6 +230,14 @@ export interface CliTransportDeps {
    * 生产装配传 {@link ./proc-activity.ts} 的 createProcChildProcessActivityProbe（Linux 本机）。
    */
   readonly childProcessActivityProbe?: ChildProcessActivityProbe;
+  /**
+   * 工作区 git 提交活性探测口（@since task_1797277180972_7）：空闲看门狗判死**之前**问一次
+   *   「挂载任务工作区的 HEAD 是不是已经不是派单基点了？」—— 是 ⇒ worker 在静默期里
+   *   **交付过成果**（git log 可证）⇒ 它在干活，不是在挂死 ⇒ 豁免顺延并重置静默窗。
+   * 缺省 = {@link defaultWorkspaceGitActivityProbe}（恒 null）⇒ 行为与本单之前逐字一致；
+   * 生产装配传 {@link ./workspace-git-activity.ts} 的 createWorkspaceGitActivityProbe。
+   */
+  readonly workspaceGitActivityProbe?: WorkspaceGitActivityProbe;
 }
 
 /**
@@ -277,6 +289,11 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
    *   空闲判定与之前逐字一致（增强缺席 = 零行为变更）。
    */
   const activityProbe = deps.childProcessActivityProbe ?? defaultChildProcessActivityProbe;
+  /**
+   * 工作区 git 提交活性探测口（@since task_1797277180972_7）：缺省恒「探测不到」⇒
+   *   空闲判定与本单之前逐字一致（增强缺席 = 零行为变更）。
+   */
+  const gitActivityProbe = deps.workspaceGitActivityProbe ?? defaultWorkspaceGitActivityProbe;
   /**
    * 死亡取证探针（@since task_1797237493981_51）—— 缺省 = 生产实现（读本机 /proc、cgroup、audit）。
    * why 装配在传输层：取证要的是**子进程自己的**环境事实，传输层才拿得到 pid。
@@ -584,6 +601,18 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     let lastOutputAt: number | null = null;
 
     /**
+     * 上次观察到的挂载工作区 HEAD（@since task_1797277801300_10，R3 增量活性）。
+     * null = 还没观察过；**首次**观察的锚 = 派单基点（派单原文的比对对象）。
+     */
+    let observedHead: string | null = null;
+
+    /**
+     * 是否已经观察到过「相对派单基点前移」的 HEAD（= 见过新提交）。
+     * 用来把「从没提交过（HEAD 一直等于基点）」与「提交过但已陈旧」分开。
+     */
+    let commitObserved = false;
+
+    /**
      * 空闲到点的**裁决**（@since task_1797063003098_3）：先问一次进程树快照，
      *   把「委派子代理后的静默等待」与「真挂死」分开 —— 只在确实**全静默**时才杀。
      *
@@ -632,6 +661,79 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           logger(`[cli-transport] 空闲看门狗回执钩子抛错（忽略，不改裁决）：${describe(error)}`);
         }
       };
+      /**
+       * —— git 提交活性（@since task_1797277180972_7）——
+       *   挂载任务的工作区段里带着**派单基点**（baseCommit）；判死**之前**读一次
+       *   git rev-parse HEAD —— head ≠ 基点 ⇒ worker 在静默期里**提交过成果**
+       *   ⇒ 它在干活，不是在挂死 ⇒ 豁免顺延，并把静默窗**重置**（换记账锚点）。
+       *
+       *   口径（门禁：**真静默必须按时杀**，本段绝不放宽）：
+       *   - 没有挂载工作区（普通聊天）/ 基点缺失 / 探测失败（非仓库、git 缺失、超时）
+       *     ⇒ 一律交 null ⇒ 下面照旧按既有口径判死（fail closed）；
+       *   - head == 基点 ⇒ **没有新提交** ⇒ 照旧判死（语义逐字不变）。
+       *   路径与基点都取自**挂载任务的工作区段**（options.workspace）—— 不猜、不自己解析。
+       */
+      const workspace = options.workspace ?? null;
+      if (workspace !== null) {
+        let gitActivity: WorkspaceGitActivity | null = null;
+        try {
+          gitActivity = gitActivityProbe({
+            workspacePath: workspace.path,
+            baseline: workspace.baseCommit,
+          });
+        } catch (error) {
+          logger(`[cli-transport] 工作区 git 活性探测失败（按原行为处理）：${describe(error)}`);
+        }
+        if (gitActivity !== null) {
+          // 增量活性的锚：上次观察到的 HEAD；**首次**观察的锚 = 派单基点（派单原文的比对对象）。
+          const anchor = observedHead ?? gitActivity.baseline;
+          // 「这段静默期里 HEAD 真的前移了」＝ 相对派单基点有过新提交，且相对上次观察又动了。
+          const advanced = gitActivity.hasNewCommit && !isSameCommit(gitActivity.head, anchor);
+          if (advanced) {
+            observedHead = gitActivity.head;
+            commitObserved = true;
+            const silenceMs = lastOutputAt === null ? 0 : Date.now() - lastOutputAt;
+            logger(
+              `[cli-transport] idle ${effective.idleTimeoutMs}ms 到点：任务工作区 ${workspace.path} ` +
+                `出现新提交（head ${gitActivity.head} ≠ 派单基点 ${gitActivity.baseline}）—— ` +
+                `worker 在静默期里交付了成果，豁免顺延并重置静默窗` +
+                `（本次静默 ${Math.round(silenceMs)}ms 归零，重新计时）`
+            );
+            // 回执**先**记：它报的是「裁决那一刻的静默时长」这个事实 ——
+            //   记完再换锚点；顺序反了回执会报 0，把「静默了多久」抹掉。
+            reportIdleCheck('exempt');
+            // 换记账锚点：静默累计归零（与输出活动同款口径）⇒ 下一次到点重新对账。
+            if (terminateReason === null && !processHasExited) lastOutputAt = Date.now();
+            restartIdleWindow();
+            return;
+          }
+          // HEAD 没动 ⇒ 这段静默期里**没有新提交**。
+          //   只有「上次那个提交还新鲜」（静默累计未撞豁免预算）才继续顺延 ——
+          //   预算到顶 ⇒ 那个提交已是陈旧证据 ⇒ 照旧判死
+          //   （真挂死不能靠「提交过一次」永远逃过看门狗 —— 那是 R2 静态比对的洞）。
+          const silenceMs = lastOutputAt === null ? 0 : Date.now() - lastOutputAt;
+          const silenceBudgetMs = idleWindowMs * IDLE_EXEMPTION_SILENCE_FACTOR;
+          if (commitObserved && gitActivity.hasNewCommit && silenceMs < silenceBudgetMs) {
+            logger(
+              `[cli-transport] idle ${effective.idleTimeoutMs}ms 到点：任务工作区 ${workspace.path} ` +
+                `的最新提交 ${gitActivity.head} 仍在新鲜期（累计静默 ${Math.round(silenceMs)}ms < 预算 ${silenceBudgetMs}ms）—— ` +
+                `worker 尚未停摆，豁免顺延（累计静默 ${Math.round(silenceMs)}ms / 预算 ${silenceBudgetMs}ms）`
+            );
+            reportIdleCheck('exempt');
+            restartIdleWindow();
+            return;
+          }
+          if (commitObserved) {
+            logger(
+              `[cli-transport] idle 豁免到顶：任务工作区 ${workspace.path} 的提交 ${gitActivity.head} ` +
+                `已陈旧（累计静默 ${Math.round(silenceMs)}ms ≥ 预算 ${silenceBudgetMs}ms，` +
+                `${IDLE_EXEMPTION_SILENCE_FACTOR} × idleTimeoutMs），按真静默收尸`
+            );
+          }
+          // 本次观察到的 HEAD 就是最新的锚（没动也一样 —— 锚要反映「最新已知提交」）。
+          observedHead = gitActivity.head;
+        }
+      }
       if (snapshot !== null && snapshot.rootAlive && snapshot.activeChildren > 0) {
         // 有活子进程的静默：按「当前时刻 − 最近一次输出」对账，撞上豁免预算即收尸
         // （@since task_1797208582527_41：顺延不再无界 —— 预算内放行，超出按真静默处理）。
