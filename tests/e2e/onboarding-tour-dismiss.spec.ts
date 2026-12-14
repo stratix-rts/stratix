@@ -7,11 +7,23 @@
  *   ③ ESC 关闭引导生效（焦点不在引导里也要生效）；
  *   ④ 二次打开不再现（既有持久化口径不破坏）。
  *
+ * ★ 拓扑分支（@since task_1797271373430_111 / mission_181）：轻引导（三步）的一次性标记
+ *   真相源在 task_212_02 之后是**后端偏好** —— 收场写不写 localStorage **取决于有没有 service**：
+ *     · service 拓扑 ⇒ 开跑前先 `PUT /api/preferences/onboarding {tourDone:false}` 复位，
+ *       收场断言读后端 `GET /api/preferences/onboarding` 的 `tourDone=true`；
+ *     · 非 service 拓扑 ⇒ 退回旧口径，收场断言仍看 localStorage 旧键。
+ *   拓扑怎么判、怎么复位，见 `tests/e2e/lib/onboarding-tour-topology.ts`。
+ *
  * 跑法：npx playwright test --config=tests/e2e/playwright.onboarding-tour.config.ts
  *   （该配置不挂 globalSetup —— 不会杀掉在跑的 7523 / 7524。）
  */
 
 import { expect, test, type Page } from '@playwright/test';
+import {
+  expectTourDoneRecorded,
+  prepareTourRun,
+  type TourTopology,
+} from './lib/onboarding-tour-topology';
 
 /**
  * 首启向导只在「名册为空」时出现 —— 而「连本地网关」是默认（@since v3.10，task_153），
@@ -21,16 +33,29 @@ import { expect, test, type Page } from '@playwright/test';
 const APP_URL = '/?stratix-remote=0';
 const SHOTS = 'reports/shots';
 const TOUR_TAG = 'strat-onboarding-tour';
-/** 一次性标记键（组件常量 —— 这里写字面量，避免 import 应用代码进 e2e）。 */
-const TOUR_DONE_KEY = 'stratix.onboarding.tour.done';
 
-/** 起页面（清 localStorage 模拟首开）+ 等主屏就位。 */
-async function boot(page: Page): Promise<void> {
+/**
+ * 起页面（清 localStorage 模拟首开）+ 等主屏就位。
+ *
+ * 返回当前拓扑（service / non-service）—— 收场断言按它选真相源。
+ * why 复位放在最前面：service 拓扑下后端标记跨次运行残留（上一条用例走完引导 ⇒
+ *   tourDone=true），不复位的话这条用例压根看不到引导（口径见 onboarding-tour-launch.ts）。
+ * why 要跳过首启向导：它与轻引导都是全屏浮层，叠着会互相挡 —— 首启向导在场时
+ *   轻引导的启动判定会一直等它退场（service 拓扑下它可能出现，非 service 拓扑下不出现）。
+ */
+async function boot(page: Page): Promise<TourTopology> {
+  const topology = await prepareTourRun(page);
   await page.goto(APP_URL);
   await page.waitForSelector('strat-command-panel', { timeout: 20_000 });
   await page.evaluate(() => window.localStorage.clear());
   await page.reload();
   await page.waitForSelector('strat-command-panel', { timeout: 20_000 });
+  const skip = page.locator('strat-onboarding-screen [data-action="skip"]');
+  if (await skip.count()) {
+    await skip.first().click();
+    await page.waitForTimeout(600);
+  }
+  return topology;
 }
 
 /** 浮层是否还在（DOM 里存在 = 还在；只看显示会漏掉「隐藏但仍占位」的壳）。 */
@@ -67,7 +92,7 @@ async function underlyingInteractive(page: Page): Promise<boolean> {
 
 test.describe('轻引导退场（task_152）', () => {
   test('点「跳过」→ 浮层当场消失 + 交互恢复 + 写标记', async ({ page }) => {
-    await boot(page);
+    const topology = await boot(page);
     await page.waitForSelector(`${TOUR_TAG}:not([hidden])`, { timeout: 25_000 });
     expect(await tourMounted(page)).toBe(true);
     await page.screenshot({ path: `${SHOTS}/onboarding-tour-r10-01-before-skip.png` });
@@ -80,14 +105,15 @@ test.describe('轻引导退场（task_152）', () => {
       { timeout: 3_000 }
     );
     expect(await tourMounted(page)).toBe(false);
-    expect(await page.evaluate((key) => window.localStorage.getItem(key), TOUR_DONE_KEY)).toBe('1');
+    // 收场标记落在哪：service 拓扑 ⇒ 后端偏好；非 service 拓扑 ⇒ localStorage 旧键。
+    await expectTourDoneRecorded(page, page.request, topology);
     // 退场后底层完全可交互。
     expect(await underlyingInteractive(page)).toBe(true);
     await page.screenshot({ path: `${SHOTS}/onboarding-tour-r10-02-after-skip.png` });
   });
 
   test('三步走完「完成」→ 同样当场退场', async ({ page }) => {
-    await boot(page);
+    const topology = await boot(page);
     await page.waitForSelector(`${TOUR_TAG}:not([hidden])`, { timeout: 25_000 });
     expect(await tourStep(page)).toEqual({ title: '先试试命令行', count: '1/3', next: '下一步' });
 
@@ -104,13 +130,14 @@ test.describe('轻引导退场（task_152）', () => {
       { timeout: 3_000 }
     );
     expect(await tourMounted(page)).toBe(false);
-    expect(await page.evaluate((key) => window.localStorage.getItem(key), TOUR_DONE_KEY)).toBe('1');
+    // 收场标记落在哪：service 拓扑 ⇒ 后端偏好；非 service 拓扑 ⇒ localStorage 旧键。
+    await expectTourDoneRecorded(page, page.request, topology);
     expect(await underlyingInteractive(page)).toBe(true);
     await page.screenshot({ path: `${SHOTS}/onboarding-tour-r10-04-after-complete.png` });
   });
 
   test('ESC 关闭引导生效（焦点不在引导里也关得掉）', async ({ page }) => {
-    await boot(page);
+    const topology = await boot(page);
     await page.waitForSelector(`${TOUR_TAG}:not([hidden])`, { timeout: 25_000 });
 
     // 焦点没落在引导里（用户只是看着它）—— 这正是之前 ESC 关不掉的原因。
@@ -123,7 +150,8 @@ test.describe('轻引导退场（task_152）', () => {
       { timeout: 3_000 }
     );
     expect(await tourMounted(page)).toBe(false);
-    expect(await page.evaluate((key) => window.localStorage.getItem(key), TOUR_DONE_KEY)).toBe('1');
+    // 收场标记落在哪：service 拓扑 ⇒ 后端偏好；非 service 拓扑 ⇒ localStorage 旧键。
+    await expectTourDoneRecorded(page, page.request, topology);
     expect(await underlyingInteractive(page)).toBe(true);
     await page.screenshot({ path: `${SHOTS}/onboarding-tour-r10-05-after-esc.png` });
   });

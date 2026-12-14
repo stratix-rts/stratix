@@ -6,11 +6,23 @@
  *   ② 声音图标 aria-pressed 随设置页开关真实翻转（开 / 关两张截图对比）；
  *   ③ 文案人话化（开发者词汇 grep 零命中 —— 断言跑在**真实渲染后的 DOM** 上）。
  *
+ * ★ 拓扑分支（@since task_1797271373430_111 / mission_181）：轻引导（三步）的一次性标记
+ *   真相源在 task_212_02 之后是**后端偏好** —— 收场写不写 localStorage **取决于有没有 service**：
+ *     · service 拓扑 ⇒ 开跑前先 `PUT /api/preferences/onboarding {tourDone:false}` 复位，
+ *       收场断言读后端 `GET /api/preferences/onboarding` 的 `tourDone=true`；
+ *     · 非 service 拓扑 ⇒ 退回旧口径，收场断言仍看 localStorage 旧键。
+ *   拓扑怎么判、怎么复位，见 `tests/e2e/lib/onboarding-tour-topology.ts`。
+ *
  * 跑法：npx playwright test --config=tests/e2e/playwright.onboarding-tour.config.ts
  *   （该配置不挂 globalSetup —— 不会杀掉在跑的 7523 / 7524。）
  */
 
 import { expect, test, type Page } from '@playwright/test';
+import {
+  expectTourDoneRecorded,
+  prepareTourRun,
+  type TourTopology,
+} from './lib/onboarding-tour-topology';
 
 /**
  * 首启向导只在「名册为空」时出现 —— 而「连本地网关」是默认（@since v3.10，task_153），
@@ -20,11 +32,16 @@ import { expect, test, type Page } from '@playwright/test';
 const APP_URL = '/?stratix-remote=0';
 const SHOTS = 'reports/shots';
 const TOUR_TAG = 'strat-onboarding-tour';
-/** 一次性标记键（组件常量 —— 这里写字面量，避免 import 应用代码进 e2e）。 */
-const TOUR_DONE_KEY = 'stratix.onboarding.tour.done';
 
-/** 起页面（可选清 localStorage 模拟首开）+ 跳过首启向导（重流程那套）+ 等主屏就位。 */
-async function boot(page: Page, fresh: boolean): Promise<void> {
+/**
+ * 起页面（可选清 localStorage 模拟首开）+ 跳过首启向导（重流程那套）+ 等主屏就位。
+ *
+ * 返回当前拓扑（service / non-service）—— 收场断言按它选真相源。
+ * why 复位放在最前面：service 拓扑下后端标记跨次运行残留（上一条用例走完引导 ⇒
+ *   tourDone=true），不复位的话这条用例压根看不到引导（口径见 onboarding-tour-launch.ts）。
+ */
+async function boot(page: Page, fresh: boolean): Promise<TourTopology> {
+  const topology = await prepareTourRun(page);
   await page.goto(APP_URL);
   await page.waitForSelector('strat-command-panel', { timeout: 20_000 });
   if (fresh) {
@@ -37,6 +54,7 @@ async function boot(page: Page, fresh: boolean): Promise<void> {
     await skip.first().click();
     await page.waitForTimeout(600);
   }
+  return topology;
 }
 
 /** 当前生效的皮肤（token 样式表：没被 disabled 的那张就是生效的那张）。 */
@@ -90,7 +108,7 @@ async function soundState(page: Page): Promise<{
 
 test.describe('轻引导 + 声音图标 + 开发者口径（task_139）', () => {
   test('首开三步引导真走通：1/3 → 2/3 → 3/3 → 完成；二次打开不再现', async ({ page }) => {
-    await boot(page, true);
+    const topology = await boot(page, true);
 
     await page.waitForSelector(`${TOUR_TAG}:not([hidden])`, { timeout: 25_000 });
     expect(await tourVisible(page)).toBe(true);
@@ -105,7 +123,8 @@ test.describe('轻引导 + 声音图标 + 开发者口径（task_139）', () => 
     await page.click(`${TOUR_TAG} [data-role="next"]`);
     await page.waitForTimeout(300);
     expect(await tourVisible(page)).toBe(false);
-    expect(await page.evaluate((key) => window.localStorage.getItem(key), TOUR_DONE_KEY)).toBe('1');
+    // 收场标记落在哪：service 拓扑 ⇒ 后端偏好；非 service 拓扑 ⇒ localStorage 旧键。
+    await expectTourDoneRecorded(page, page.request, topology);
 
     // 二次打开：不再出现。
     await page.reload();
@@ -115,13 +134,14 @@ test.describe('轻引导 + 声音图标 + 开发者口径（task_139）', () => 
   });
 
   test('跳过路径：点「跳过」即收起 + 写标记', async ({ page }) => {
-    await boot(page, true);
+    const topology = await boot(page, true);
     await page.waitForSelector(`${TOUR_TAG}:not([hidden])`, { timeout: 25_000 });
 
     await page.click(`${TOUR_TAG} [data-role="skip"]`);
     await page.waitForTimeout(300);
     expect(await tourVisible(page)).toBe(false);
-    expect(await page.evaluate((key) => window.localStorage.getItem(key), TOUR_DONE_KEY)).toBe('1');
+    // 收场标记落在哪：service 拓扑 ⇒ 后端偏好；非 service 拓扑 ⇒ localStorage 旧键。
+    await expectTourDoneRecorded(page, page.request, topology);
   });
 
   test('两皮肤截图（现代 / 像素）', async ({ page }) => {
