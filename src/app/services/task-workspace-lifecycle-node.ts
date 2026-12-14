@@ -377,6 +377,22 @@ export interface TaskWorkspaceGcOptions {
   readonly hasActiveLease?: (taskId: string) => boolean | Promise<boolean>;
   readonly now?: () => number;
   readonly logger?: (line: string) => void;
+  /**
+   * 只处理这些条目（@since task_1797234245337_42：阈值清扫降为兜底 —— 只扫生命周期回收漏网的）。
+   * 缺省 = 全部条目（既有口径不变）。
+   */
+  readonly onlyTaskIds?: readonly string[];
+  /**
+   * 保护条目（@since task_1797234245337_42）：验尸 / R2 窗口内的现场 —— 兜底清扫也不碰。
+   */
+  readonly protectTaskIds?: readonly string[];
+  /**
+   * 只按容量触发（@since task_1797234245337_42：阈值兜底口径）。
+   *
+   * why 单独一档：保留期清扫已由**生命周期回收**接管（终态转换处即时回收）——
+   *   兜底清扫只在「漏网 **且** 容量超阈值」时才删，避免与主路径重复动作。
+   */
+  readonly capacityOnly?: boolean;
 }
 
 export interface TaskWorkspaceGcDeletion {
@@ -400,7 +416,11 @@ export interface TaskWorkspaceGcSkip {
     | 'directory_missing'
     | 'within_retention_and_capacity'
     | 'delete_failed'
-    | 'registry_update_failed';
+    | 'registry_update_failed'
+    /** 本轮清扫范围之外（兜底清扫只扫漏网条目）。 */
+    | 'not_in_sweep_scope'
+    /** 保护窗内（验尸 / R2 未落地）—— 阈值兜底也不碰。 */
+    | 'protection_window';
   readonly detail?: string;
 }
 
@@ -567,6 +587,14 @@ export async function gcTaskWorkspaces(options: TaskWorkspaceGcOptions): Promise
       skipped.push(gcSkip(entry, 'already_reclaimed'));
       continue;
     }
+    if (options.onlyTaskIds && !options.onlyTaskIds.includes(entry.taskId)) {
+      skipped.push(gcSkip(entry, 'not_in_sweep_scope'));
+      continue;
+    }
+    if (options.protectTaskIds?.includes(entry.taskId)) {
+      skipped.push(gcSkip(entry, 'protection_window'));
+      continue;
+    }
 
     const fact = facts.get(entry);
     if (!managedWorkspaceDirectory(options.dataDir, entry)) {
@@ -607,11 +635,13 @@ export async function gcTaskWorkspaces(options: TaskWorkspaceGcOptions): Promise
       continue;
     }
 
-    if (!candidate.expired && totalBytes <= maxTotalBytes) {
+    // 兜底口径（capacityOnly）：只在容量超阈值时删 —— 保留期清扫由生命周期回收接管。
+    const capacityExceeded = totalBytes > maxTotalBytes;
+    if (options.capacityOnly ? !capacityExceeded : (!candidate.expired && !capacityExceeded)) {
       skipped.push(gcSkip(entry, 'within_retention_and_capacity'));
       continue;
     }
-    const reason = candidate.expired ? 'expired' : 'capacity';
+    const reason = options.capacityOnly ? 'capacity' : candidate.expired ? 'expired' : 'capacity';
     try {
       const latest = await readRegistry(registryPath);
       const current = latest.tasks.find((item) => item.taskId === entry.taskId);

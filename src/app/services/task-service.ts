@@ -363,6 +363,10 @@ import {
   type TaskWorkspaceSettlement,
   type TaskWorkspaceDeliveryReview,
 } from './task-workspace-lifecycle';
+import type {
+  WorkspaceLifecycleReclaimPort,
+  WorkspaceLifecycleTrigger,
+} from './workspace-lifecycle-reclaim';
 
 // ============================================================================
 // 端口与常量
@@ -1922,6 +1926,15 @@ export interface TaskServiceDeps {
   readonly rescueTaskArtifacts?: TaskArtifactRescue;
   /** 可选任务级 worktree 托管器；仅 task.workspace 非空时调用。 */
   readonly workspaceLifecycle?: TaskWorkspaceLifecycle;
+  /**
+   * 工作区生命周期回收端口（@since task_1797234245337_42 / mission_1797125675369_6；缺省 = 不回收）。
+   *
+   * why 挂在**终态转换处**而不是等阈值清扫：终态即回收是主路径（阈值清扫降为兜底，
+   *   只处理生命周期回收漏网的条目）。缺省 = 不接 ⇒ 行为与今天逐字节一致。
+   * 四个触发器：completed（编组收口后）/ failed（验尸与 R2 决策落地后）/ cancelled（即时）/
+   *   miss（失联 ⇒ 进对账名单，对账后才回收）。
+   */
+  readonly workspaceReclaim?: WorkspaceLifecycleReclaimPort;
   /** 日志口；缺省静默。 */
   readonly logger?: (line: string) => void;
   /**
@@ -2862,6 +2875,41 @@ export function createGitDeliveryLineageProbe(
 
 export function createTaskService(deps: TaskServiceDeps): TaskService {
   const logger = deps.logger ?? ((): void => { /* 缺省静默 */ });
+
+  /**
+   * 终态转换处的**工作区回收触发**（@since task_1797234245337_42 / mission_1797125675369_6）。
+   *
+   * why 是 fire-and-forget：回收是**旁路**（快照 + 删盘），不该绑架任务收尾 ——
+   *   失败只记日志，绝不改写任务终态（与 persistTask / onTaskSettled 同一纪律）。
+   * why 只在**有工作区**的任务上触发：没有工作区的任务不必去读登记处（省一次 IO）。
+   *
+   * 四个触发器（SPEC「修复」四条）：
+   *   - completed：编组收口（复核 / 合并完成）后由回收端口裁决；
+   *   - failed：验尸信息入库且 R2 决策落地后才回收（postMortemRequired 标出「本次失败该验尸」）；
+   *   - cancelled：即时回收；
+   *   - miss：失联 ⇒ 进对账名单（由跨重启对账那一单向本端口发起）。
+   */
+  const triggerWorkspaceReclaim = (
+    task: CharacterTask,
+    trigger: WorkspaceLifecycleTrigger,
+    options: { readonly postMortemRequired?: boolean } = {}
+  ): void => {
+    const port = deps.workspaceReclaim;
+    if (!port) return;
+    if (!task.workspace) return;
+    void port
+      .reclaimOnTerminal({
+        taskId: task.id,
+        trigger,
+        missionId: task.missionId ?? null,
+        ...(options.postMortemRequired !== undefined
+          ? { postMortemRequired: options.postMortemRequired }
+          : {}),
+      })
+      .catch((error: unknown) => {
+        logger(`[task-service] 工作区回收触发失败（${task.id}/${trigger}）：${describe(error)}`);
+      });
+  };
   const defaultTimeoutMs = deps.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
   /**
    * 任务的**有效硬超时**（@since task_1797213020364_51）—— 兜底巡检与 `executionOptionsFor`
@@ -3862,7 +3910,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         (result) => logger(`[task-service] ${taskWorkspaceSettlementNotice(lease, result)}`),
         (error: unknown) =>
           logger(`[task-service] 拉取任务工作区收尾抛错（${task.id}）：${describe(error)}`)
-      );
+      )
+      .then(() => {
+        triggerWorkspaceReclaim(
+          task,
+          task.status === 'completed' ? 'completed' : task.status === 'cancelled' ? 'cancelled' : 'failed'
+        );
+      });
   };
 
   // ---- 显式结局（SAC B04）：只对调用方持有的在办 pull 任务生效；裁决是纯函数（core/task/worker-result.ts）----
@@ -4736,6 +4790,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       }
     }
     manager.failTask(task.id, output);
+    // 终态转换处的回收触发（failed）：验尸窗口内不抢删现场 —— 本次失败该验尸时标出来，
+    // 由回收端口裁决「等验尸信息入库 / R2 决策落地后再删」。
+    triggerWorkspaceReclaim(task, 'failed', {
+      postMortemRequired: transportCode === 'nonzero_exit' || transportCode === 'cli_error',
+    });
   };
 
   /** 托管工作区在任务相位收尾前落 commit/diff/log，确保终态回调发生时现场已完整。 */
@@ -5062,6 +5121,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         taskSessionIds.delete(event.task.id); // steer S1：终态快照已落库，台账清掉
         steerRequests.delete(event.task.id); // steer S2：没被接手的追加指令作废
         dequeue(event.task);
+        // 终态转换处的回收触发（cancelled）：即时回收（先快照再删）。
+        triggerWorkspaceReclaim(event.task, 'cancelled');
         return;
       case 'task.completed':
         // task-214 契约增补④：完成是一拍（时间线的最后一拍）。
@@ -5072,6 +5133,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           settlePullTaskTerminal(event.task);
           return;
         }
+        // 终态转换处的回收触发（completed）：编组收口后由回收端口裁决是否立即回收。
+        triggerWorkspaceReclaim(event.task, 'completed');
         return;
       // 成果清单事件（task-214 契约增补⑤）：**只追加时间线**，不重复落任务快照 ——
       //   快照在完成路径已落过（带输出全文），这里再落一次会把全文截成 core 的摘要。
@@ -5103,7 +5166,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     if (entry?.workspaceLease) {
       void settleTaskWorkspace(task, entry.workspaceLease, 'failed', task.output)
         .catch(() => undefined) // settleTaskWorkspace 已兜底；这里绝不把 busy 永久占住。
-        .then(release);
+        .then(() => {
+          triggerWorkspaceReclaim(task, 'failed');
+          release();
+        });
       return;
     }
     if (entry?.workspaceLeaseRef) {
@@ -5114,7 +5180,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             : null
         )
         .catch(() => null) // 租约找不回来也照样释放占位（不能把角色吊在审批门后）
-        .then(release);
+        .then(() => {
+          triggerWorkspaceReclaim(task, 'failed');
+          release();
+        });
       return;
     }
     release();
