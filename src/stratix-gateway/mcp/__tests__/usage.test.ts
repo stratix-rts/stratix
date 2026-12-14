@@ -222,3 +222,149 @@ describe('stratix_usage_list：token 用量台账聚合（SAC L2 · v1.60）', (
     expect((data.next as { tool: string }).tool).toBe('stratix_usage_list');
   });
 });
+
+describe('stratix_usage_list：project 维 + 逐日序列（task_1797270333466_103 R2）', () => {
+  test('group_by=project：按逻辑项目分组；join 不上的维度如实归 (unknown)', async () => {
+    const index = new Map([
+      ['task_1', { characterId: 'ch-a', instanceId: 'wsp_a', projectId: 'spx_alpha' }],
+      ['task_2', { characterId: 'ch-a', instanceId: 'wsp_b', projectId: 'spx_beta' }],
+      // 实例在索引里但注册表查不到 projectId ⇒ 第二跳断 ⇒ (unknown)。
+      ['task_3', { characterId: 'ch-a', instanceId: 'wsp_c' }],
+    ]);
+    const { host } = readerHost(
+      [
+        event({ taskId: 'task_1', inputTokens: 10, outputTokens: 1 }),
+        event({ taskId: 'task_2', inputTokens: 20, outputTokens: 2 }),
+        event({ taskId: 'task_3', inputTokens: 40, outputTokens: 4 }),
+        // 任务不在索引里 ⇒ 第一跳断 ⇒ (unknown)。
+        event({ taskId: 'task_x', inputTokens: 80, outputTokens: 8 }),
+      ],
+      index,
+    );
+
+    const data = await call({ group_by: 'project' }, host);
+    const groups = data.groups as { items: Array<Record<string, unknown>> };
+    expect(groups.items.map((item) => [item.key, item.count, item.total_input])).toEqual([
+      ['(unknown)', 2, 120],
+      ['spx_alpha', 1, 10],
+      ['spx_beta', 1, 20],
+    ]);
+  });
+
+  test('series=true：多桶逐日序列（每桶 total + 按 group_by 维拆分）+ 断档日空桶', async () => {
+    const index = new Map([
+      ['task_1', { characterId: 'ch-a', instanceId: 'wsp_a', projectId: 'spx_alpha' }],
+      ['task_2', { characterId: 'ch-a', instanceId: 'wsp_a', projectId: 'spx_alpha' }],
+    ]);
+    const { host } = readerHost(
+      [
+        event({ taskId: 'task_1', inputTokens: 10, cachedTokens: 5, outputTokens: 1 }),
+        // 隔一天的一条（12-16）—— 中间的 12-15 是断档日。
+        event({
+          taskId: 'task_2',
+          inputTokens: 20,
+          outputTokens: 2,
+          at: new Date(2026, 11, 16, 12, 0, 0).getTime(),
+        }),
+      ],
+      index,
+    );
+
+    const data = await call({ series: true, group_by: 'project' }, host);
+    const series = data.series as {
+      returned: number;
+      total: number;
+      truncated: boolean;
+      items: Array<Record<string, unknown>>;
+    };
+    expect(series.total).toBe(3);
+    expect(series.returned).toBe(3);
+    expect(series.truncated).toBe(false);
+    expect(series.items.map((item) => item.day)).toEqual([
+      '2026-12-14',
+      '2026-12-15',
+      '2026-12-16',
+    ]);
+    expect(series.items[0]).toMatchObject({
+      day: '2026-12-14',
+      count: 1,
+      total_input: 10,
+      total_cached: 5,
+      total_output: 1,
+      cached_ratio: 5 / 15,
+    });
+    expect(
+      (series.items[0]?.groups as { items: Array<{ key: string }> }).items.map((item) => item.key),
+    ).toEqual(['spx_alpha']);
+    // 断档日 = 空桶（count 0 / 合计 0 / 组空）—— 不编造。
+    expect(series.items[1]).toMatchObject({
+      day: '2026-12-15',
+      count: 0,
+      total_input: 0,
+      total_cached: 0,
+      total_output: 0,
+      cached_ratio: 0,
+    });
+    expect((series.items[1]?.groups as { items: unknown[] }).items).toEqual([]);
+    // 序列是加法：总聚合仍在（既有语义不变）。
+    expect(data.total).toMatchObject({ count: 2, total_input: 30 });
+  });
+
+  test('days：显式点桶（没数据的天也给空桶）；limit 同时约束桶数并带 truncated', async () => {
+    const { host } = readerHost(
+      [
+        event({ taskId: 'task_1', inputTokens: 10, outputTokens: 1 }),
+        event({
+          taskId: 'task_2',
+          inputTokens: 20,
+          outputTokens: 2,
+          at: new Date(2026, 11, 16, 12, 0, 0).getTime(),
+        }),
+      ],
+      new Map(),
+    );
+
+    const explicit = await call(
+      { series: true, days: ['2026-12-14', '2026-12-15', '2026-12-16'] },
+      host,
+    );
+    const series = explicit.series as {
+      items: Array<Record<string, unknown>>;
+      returned: number;
+      total: number;
+      truncated: boolean;
+    };
+    expect(series.items.map((item) => [item.day, item.count])).toEqual([
+      ['2026-12-14', 1],
+      ['2026-12-15', 0],
+      ['2026-12-16', 1],
+    ]);
+    expect(series.total).toBe(3);
+    expect(series.returned).toBe(3);
+
+    // limit=1 ⇒ 桶数也受约束（超限保留最近的桶 + truncated 如实）。
+    const capped = await call({ series: true, limit: 1 }, host);
+    const cappedSeries = capped.series as {
+      items: Array<Record<string, unknown>>;
+      returned: number;
+      total: number;
+      truncated: boolean;
+    };
+    expect(cappedSeries.total).toBe(3);
+    expect(cappedSeries.returned).toBe(1);
+    expect(cappedSeries.truncated).toBe(true);
+    expect(cappedSeries.items[0]?.day).toBe('2026-12-16');
+  });
+
+  test('参数门：days 不是日期键 / days 没配 series → invalid_arguments（不悄悄忽略）', async () => {
+    const { host } = readerHost([], new Map());
+    await expect(
+      usageListTool.handler({ series: true, days: ['2026/12/14'] }, host),
+    ).rejects.toMatchObject({ code: 'invalid_arguments' });
+    await expect(
+      usageListTool.handler({ days: ['2026-12-14'] }, host),
+    ).rejects.toMatchObject({ code: 'invalid_arguments' });
+    // 合法组合不抛。
+    await call({ series: true, days: ['2026-12-14'] }, host);
+  });
+});

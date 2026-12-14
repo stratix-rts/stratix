@@ -1,49 +1,81 @@
 /**
  * 文件职责：`stratix_usage_list`（SAC L2 · v1.60）—— usage 域的工具组：外部 agent 由此读
- *   **token 用量台账**（谁 / 哪个实例 / 哪条任务花了多少 token），定位烧 token 的热点。
- * 输入：day? / limit? / instance_id? / group_by?（全可选）。
- * 输出：总计 + 三维分组（instance / character / task）—— **只回聚合**，不回事件级明细
- *   （明细在账目文件里，事件行带 taskId/round/tokens，对模型没有再读的价值）。
+ *   **token 用量台账**（谁 / 哪个实例 / 哪个项目 / 哪条任务花了多少 token），定位烧 token 的热点。
+ * 输入：day? / limit? / instance_id? / group_by? / series? / days?（全可选）。
+ * 输出：总计 + 维度分组（instance / character / task / project）+（series=true 时）逐日序列 ——
+ *   **只回聚合**，不回事件级明细（明细在账目文件里，事件行带 taskId/round/tokens，对模型没有再读的价值）。
  * 禁止事项：
- *   1. 回事件级明细 —— 聚合是唯一出口（limit 只作用于组条目，token-only 红线）；
+ *   1. 回事件级明细 —— 聚合是唯一出口（limit 只作用于组条目 / 序列桶，token-only 红线）；
  *   2. 碰 costUsd —— 账目只记 token（成本换算不是本工具的职责）；
  *   3. 自己开文件读账本 —— 账目落盘在 service 进程（`<dataDir>/usage/`），读面只经
  *      `host.readUsageLedger` 端口（与 readSessions 同款纪律）；
- *   4. 编造缺维 —— join 不上任务索引（stdio 等宿主 / 索引缺维）就如实归 `'(unknown)'`。
+ *   4. 编造缺维 —— join 不上任务索引（stdio 等宿主 / 索引缺维）就如实归 `'(unknown)'`；
+ *   5. 金额层 —— 只统计 token（owner 指令：Never 做费用/金额层、不校准价格）。
+ *
+ * @since task_1797270333466_103 R2：group_by 加 `project` 维（逻辑项目；两跳 join，
+ *   join 不上归 '(unknown)'）+ 新增逐日序列输出（series=true / days 显式点桶）。
  */
 
-import { McpToolError, toToolResult } from '../envelope';
-import type { ToolSpec } from '../types';
-import { optionalEnum, optionalInteger, optionalString } from '../args';
+import {
+  isUsageDayKey,
+  summarizeUsageByDay,
+  summarizeUsageByDimensions,
+  type UsageLedgerPortEvents,
+} from '../../../app/services/usage-reading';
+import { scopeOf } from '../../../core/project/entity-scope';
 import {
   USAGE_UNGROUPED_KEY,
   usageDayKey,
   type UsageEvent,
 } from '../../../core/usage/usage-extract';
-import {
-  summarizeUsageByDimensions,
-  type UsageLedgerPortEvents,
-} from '../../../app/services/usage-reading';
-import { scopeOf } from '../../../core/project/entity-scope';
+import { optionalBoolean, optionalEnum, optionalInteger, optionalString, optionalStringArray } from '../args';
+import { McpToolError, toToolResult } from '../envelope';
+import type { ToolSpec } from '../types';
 
 /** 组条目数上限（与 session_list 同款：默认 20、上限 100 —— 组再多也是截断，不无限吐）。 */
 const DEFAULT_GROUP_LIMIT = 20;
 const MAX_GROUP_LIMIT = 100;
 
-/** group_by 词表（三维）。 */
-const GROUP_BY_KINDS = ['instance', 'character', 'task'] as const;
+/** group_by 词表（四维 —— @since R2 加 project）。 */
+const GROUP_BY_KINDS = ['instance', 'character', 'task', 'project'] as const;
 type GroupByKind = (typeof GROUP_BY_KINDS)[number];
 
 /** day 参数的形状校验（YYYY-MM-DD；不是日期就 invalid_arguments —— 不悄悄当「没传」）。 */
 function requireDayKey(args: Readonly<Record<string, unknown>>): string | null {
   const day = optionalString(args, 'day');
   if (day === undefined) return null;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+  if (!isUsageDayKey(day)) {
     throw new McpToolError('invalid_arguments', `day 不是合法的日期键：${day}`, {
       hint: 'day 用本地日期 YYYY-MM-DD（如 2026-12-14）；不传 = 聚合全部天',
     });
   }
   return day;
+}
+
+/**
+ * days 参数（@since R2）：显式点的桶（日期键列表）—— 只在 series=true 时可用。
+ * 非法日期键 ⇒ invalid_arguments（不悄悄当「没传」）；给了 days 却没给 series ⇒ 也报
+ * （参数给了却被忽略是查不出错的一类坑 —— 与 args.ts 的同款纪律）。
+ */
+function requireSeriesDays(
+  args: Readonly<Record<string, unknown>>,
+  series: boolean,
+): string[] | undefined {
+  const days = optionalStringArray(args, 'days');
+  if (days === undefined) return undefined;
+  if (!series) {
+    throw new McpToolError('invalid_arguments', 'days 只能与 series=true 同用', {
+      hint: 'days 是逐日序列的桶清单；要逐日曲线就带上 series=true',
+    });
+  }
+  for (const day of days) {
+    if (!isUsageDayKey(day)) {
+      throw new McpToolError('invalid_arguments', `days 里不是合法的日期键：${day}`, {
+        hint: 'days 每一项都是本地日期 YYYY-MM-DD（如 2026-12-14）',
+      });
+    }
+  }
+  return days;
 }
 
 /** instance 维过滤（缺省 = 全部实例；给了就双边归一后比对 —— 复用 core 的 COALESCE 口径）。 */
@@ -86,15 +118,17 @@ export const usageListTool: ToolSpec = {
   //   插在 copilot_status（10.2）与 registry（11）之间，既有工具之间的相对次序不变。
   order: 10.3,
   description: [
-    '读取 token 用量台账（聚合）：总计 + 按实例 / 角色 / 任务的三维分组，定位烧 token 的热点。',
-    '何时用：想知道「这几天 token 花在哪儿」—— 哪个实例 / 哪个角色 / 哪条任务用量最大、缓存命中怎么样；',
-    '接了 mission token 预算之后想核对实际消耗。',
+    '读取 token 用量台账（聚合）：总计 + 按实例 / 角色 / 任务 / 项目的维度分组，定位烧 token 的热点。',
+    '何时用：想知道「这几天 token 花在哪儿」—— 哪个实例 / 哪个角色 / 哪个项目 / 哪条任务用量最大、缓存命中怎么样；',
+    '想看逐日曲线（哪天开始烧的）就加 series=true；接了 mission token 预算之后想核对实际消耗。',
     '何时不用：看编组任务的预估余额 —— 用 stratix_copilot_status（mission token 预算段）；',
     '看单条任务的结果与产出 —— 用 stratix_task_result / stratix_task_status。',
-    '边界：只读聚合，不回事件级明细；只记 token（不涉成本）；day 是本地日期 YYYY-MM-DD（不传 = 全部天），',
+    '边界：只读聚合，不回事件级明细；只记 token（不涉成本，不做金额换算）；day 是本地日期 YYYY-MM-DD（不传 = 全部天），',
     'instance_id 缺省按沙盒归一（wsp_sandbox），group_by 选定分组维（默认 instance），组条目默认 20、上限 100，',
     '超额按组键码位序截断并带 truncated；join 不上任务索引的维度如实归 (unknown)。',
-    '错误：invalid_arguments（day 不是 YYYY-MM-DD / limit 越界 / group_by 词表外）/ internal_error（本进程没有账目读口 —— 未接 readUsageLedger 端口，或账目读不出来）。',
+    'series=true 时多给一段逐日序列（每桶 = 一天的合计 + 该天按 group_by 维拆分；桶数同样受 limit 约束，超限保留最近的桶并带 truncated）；',
+    'days 可显式点桶（日期键列表，只能与 series=true 同用）—— 点到的没数据的天也给空桶（合计 0），不编造也不静默吞掉。',
+    '错误：invalid_arguments（day 不是 YYYY-MM-DD / days 不是 YYYY-MM-DD / days 没配 series / limit 越界 / group_by 词表外）/ internal_error（本进程没有账目读口 —— 未接 readUsageLedger 端口，或账目读不出来）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -109,7 +143,8 @@ export const usageListTool: ToolSpec = {
         minimum: 1,
         maximum: MAX_GROUP_LIMIT,
         default: DEFAULT_GROUP_LIMIT,
-        description: '每组最多返回几条组（默认 20，上限 100；超出截断并带 truncated）。',
+        description:
+          '每组最多返回几条组（默认 20，上限 100；超出截断并带 truncated）；series 模式下也是序列桶数上限。',
       },
       instance_id: {
         type: 'string',
@@ -120,7 +155,20 @@ export const usageListTool: ToolSpec = {
         type: 'string',
         enum: [...GROUP_BY_KINDS],
         default: 'instance',
-        description: '分组维：instance（默认）/ character（角色）/ task（任务单）。',
+        description:
+          '分组维：instance（默认）/ character（角色）/ task（任务单）/ project（逻辑项目）。',
+      },
+      series: {
+        type: 'boolean',
+        default: false,
+        description:
+          '要不要多给一段逐日序列（每桶 = 一天的合计 + 该天按 group_by 维拆分）；缺省 = 只要总聚合。',
+      },
+      days: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          '逐日序列的桶清单（本地日期 YYYY-MM-DD 列表）；只能与 series=true 同用。点到的没数据的天也给空桶。',
       },
     },
     additionalProperties: false,
@@ -133,6 +181,8 @@ export const usageListTool: ToolSpec = {
       optionalInteger(args, 'limit', { min: 1, max: MAX_GROUP_LIMIT }) ?? DEFAULT_GROUP_LIMIT;
     const instanceId = optionalString(args, 'instance_id');
     const groupBy = (optionalEnum(args, 'group_by', GROUP_BY_KINDS) ?? 'instance') as GroupByKind;
+    const series = optionalBoolean(args, 'series', false);
+    const days = requireSeriesDays(args, series);
 
     const readUsageLedger = host.readUsageLedger;
     if (!readUsageLedger) {
@@ -170,7 +220,8 @@ export const usageListTool: ToolSpec = {
       instanceId ?? null,
     );
     const events = scoped.map((entry) => entry.event);
-    const report = summarizeUsageByDimensions(events, joined.taskIndex);
+    // 只出被选中的那一维（既有三维逐字不变：缺省 group_by=instance 时结果与旧版一致）。
+    const report = summarizeUsageByDimensions(events, joined.taskIndex, { kinds: [groupBy] });
     const total = {
       count: report.count,
       total_input: report.totalInput,
@@ -180,6 +231,15 @@ export const usageListTool: ToolSpec = {
     };
     const groups = report.groups.filter((group) => group.kind === groupBy);
     const truncated = groups.length > limit;
+
+    // 逐日序列（@since R2）：桶 = 一天；桶内按同一 group_by 维拆分；桶数受 limit 约束。
+    const seriesReport = series
+      ? summarizeUsageByDay(events, joined.taskIndex, {
+          kinds: [groupBy],
+          ...(days !== undefined ? { days } : {}),
+          maxBuckets: limit,
+        })
+      : null;
 
     return toToolResult({
       ok: true,
@@ -195,16 +255,45 @@ export const usageListTool: ToolSpec = {
           unknown_key: USAGE_UNGROUPED_KEY,
           items: groups.slice(0, limit).map(groupItem),
         },
+        // 逐日序列（只在 series=true 时给；桶 = 一天，没数据的天是空桶，不编造）。
+        ...(seriesReport === null
+          ? {}
+          : {
+              series: {
+                returned: seriesReport.buckets.length,
+                total: seriesReport.totalBuckets,
+                truncated: seriesReport.truncated,
+                unknown_key: USAGE_UNGROUPED_KEY,
+                items: seriesReport.buckets.map((bucket) => {
+                  const bucketGroups = bucket.groups.filter((group) => group.kind === groupBy);
+                  return {
+                    day: bucket.day,
+                    count: bucket.count,
+                    total_input: bucket.totalInput,
+                    total_cached: bucket.totalCached,
+                    total_output: bucket.totalOutput,
+                    cached_ratio: bucket.cachedRatio,
+                    groups: {
+                      returned: Math.min(bucketGroups.length, limit),
+                      total: bucketGroups.length,
+                      truncated: bucketGroups.length > limit,
+                      items: bucketGroups.slice(0, limit).map(groupItem),
+                    },
+                  };
+                }),
+              },
+            }),
         // 查法引导：换维再看（组键码位序截断 —— 顶部组就是用量最大的组）。
         next:
           groups.length > 0
             ? {
                 tool: 'stratix_usage_list',
                 args: {
-                  group_by: groupBy === 'instance' ? 'character' : 'task',
+                  group_by: nextGroupBy(groupBy),
                   ...(day !== null ? { day } : {}),
+                  ...(series ? { series: true } : {}),
                 },
-                hint: '换一个分组维看同一份账目（instance → character → task）；截断时前几条就是用量最大的组',
+                hint: '换一个分组维看同一份账目（instance → character → task → project）；截断时前几条就是用量最大的组',
               }
             : {
                 tool: 'stratix_usage_list',
@@ -215,6 +304,20 @@ export const usageListTool: ToolSpec = {
     });
   },
 };
+
+/** 下一轮该看哪一维（instance → character → task → project 轮转 —— 换维查法引导）。 */
+function nextGroupBy(current: GroupByKind): GroupByKind {
+  switch (current) {
+    case 'instance':
+      return 'character';
+    case 'character':
+      return 'task';
+    case 'task':
+      return 'project';
+    default:
+      return 'instance';
+  }
+}
 
 /** 事件 → 本地日键（账目落账的归天口径 —— usageDayKey 同一份逻辑，本地时区 YYYY-MM-DD）。 */
 const usageDayKeyOf = (event: UsageEvent): string => usageDayKey(event.at);
