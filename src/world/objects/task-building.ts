@@ -45,8 +45,11 @@
  *   红线：页只是**同一批任务的排布切分**，不新增第二份任务真相（任务本身仍只有 core 一份）。
  */
 
+import { facilityTypeForKind, type FacilityType } from '../../core/facility-vocabulary';
 import type { WindowLightState } from '../../core/theme/visual-spec';
 import type { Bounds, CharacterTask, MissionView, Point } from '../../core/types';
+
+export { facilityTypeForKind, type FacilityType } from '../../core/facility-vocabulary';
 import type { BuildingVisualState } from '../appearance/building-part-registry';
 import {
   phaseKeyForTaskStatus,
@@ -111,27 +114,6 @@ export interface MapRegion {
   readonly cleared: boolean;
   /** 区域内建筑数。 */
   readonly buildingCount: number;
-}
-
-export type FacilityType = 'workshop' | 'library' | 'laboratory' | 'studio';
-
-/** 任务类型 → 设施的固定注册表；多 kind 可共用设施，未知类型回通用工坊。 */
-export function facilityTypeForKind(kind?: string): FacilityType {
-  switch (kind) {
-    case 'research':
-    case 'writing':
-    case 'teaching':
-      return 'library';
-    case 'test':
-    case 'testing':
-    case 'review':
-      return 'laboratory';
-    case 'design':
-    case 'art':
-      return 'studio';
-    default:
-      return 'workshop';
-  }
 }
 
 /** 下游工位是否可点亮：所有显式上游都存在且 completed；缺失绝不按完成处理。 */
