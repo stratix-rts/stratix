@@ -1,0 +1,13 @@
+{
+  "ok": false,
+  "status": "error",
+  "final": "",
+  "payloads": [],
+  "model": null,
+  "provider": null,
+  "sessionId": "70a769de-06e8-4ebd-a3cf-d11e71b44afc",
+  "error": {
+    "message": "agent: failed to resolve secrets from the active gateway snapshot (invalid secrets.resolve params: unknown target id \"plugins.entries.tavily.config.webSearch.apiKey\"). Local resolution also failed (agent: models.providers.kimi.apiKey is unresolved in the active runtime snapshot.). Check the configured secret sources and gateway access, then retry. | INVALID_REQUEST",
+    "kind": "exception"
+  }
+}
