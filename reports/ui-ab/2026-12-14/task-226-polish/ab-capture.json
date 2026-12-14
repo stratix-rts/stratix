@@ -1,0 +1,170 @@
+{
+  "task": "task_1797214550031_62",
+  "mission": "mission_1797213817812_65",
+  "title": "项目抽屉打磨：「项目」按钮归位品牌位右侧 + 残字/投影/读屏三修",
+  "capturedAt": {
+    "a": "2026-12-14T02:24:28.025Z",
+    "b": "2026-12-14T02:31:43.889Z"
+  },
+  "setup": {
+    "a": "修前 = 本 worktree 未改动时的代码（基线 03496fea 的 src/hud 部分），同一台 vite（root = 本 worktree，端口 7731）、同一台 service 7724。",
+    "b": "修后 = 同一 worktree 改完后的代码，同一台 vite、同一台 service —— 两版只差代码，数据 / 视口 / 后端一致。",
+    "probes": [
+      "残字探针：真实后端此刻左栏没有文字（无选中单位 / 无任务），不注入就没有复现条件 ⇒ 往左栏注入一行确定性长文（两侧同样注入）。",
+      "窄屏左栏可见性：总览态下 ≤720px 按既有 CSS 规则隐藏左栏（既有产品规则）⇒ 探针把 html[data-rts-overview] 置 false，复现规格描述的「640 窄屏左栏被面板切断」场景（两侧同样处理）。"
+    ]
+  },
+  "shots": [
+    "ab-1440x900-closed.png",
+    "ab-1440x900-open.png",
+    "ab-640x1200-closed.png",
+    "ab-640x1200-open.png"
+  ],
+  "rawFacts": [
+    "capture/a/facts-a.json",
+    "capture/b/facts-b.json"
+  ],
+  "checks": [
+    {
+      "name": "桌面 1440×900 · 「项目」按钮左缘 − 品牌位右缘 ≤ 24px",
+      "spec": "SPEC 1（按钮归位到品牌位右侧）",
+      "before": 1135.8,
+      "after": 16,
+      "pass": true
+    },
+    {
+      "name": "桌面 1440×900 · 顶栏元素顺序（品牌位 →「项目」→ 任务 → 胶囊 → 角色 → ⋯）",
+      "spec": "设计规格 §1.4 / §3.2",
+      "before": "[\"brand\",\"task\",\"capsule\",\"projects\",\"create-character\",\"overflow\"]",
+      "after": "[\"brand\",\"projects\",\"task\",\"capsule\",\"create-character\",\"overflow\"]",
+      "pass": true
+    },
+    {
+      "name": "桌面 1440×900 · 焦点顺序（品牌位 →「项目」→ 搜索框 → 胶囊 → 角色 → ⋯）",
+      "spec": "设计规格 §3.2 焦点顺序表",
+      "before": "[\"return-atlas\",\"focus-search-input\",\"project-drawer-toggle\",\"create-character\",\"overflow\"]",
+      "after": "[\"return-atlas\",\"project-drawer-toggle\",\"focus-search-input\",\"create-character\",\"overflow\"]",
+      "pass": true
+    },
+    {
+      "name": "桌面 1440×900 · 搜索框宽度 ≥ 180px",
+      "spec": "SPEC 1（窄屏第 1 行搜索框宽度）",
+      "before": 280,
+      "after": 280,
+      "pass": true
+    },
+    {
+      "name": "桌面 1440×900 · 遮罩存在且顶边在顶栏之下（不挡顶栏）",
+      "spec": "SPEC 3（遮罩在顶栏之下、抽屉之下）",
+      "before": "无遮罩",
+      "after": "{\"left\":0,\"top\":40,\"right\":1440,\"bottom\":900,\"width\":1440,\"height\":860}",
+      "pass": true
+    },
+    {
+      "name": "桌面 1440×900 · 残字区像素亮度跨度（文字可辨度）",
+      "spec": "SPEC 2（残字修复：修后不再露出）",
+      "before": 164,
+      "after": 44,
+      "pass": true
+    },
+    {
+      "name": "桌面 1440×900 · 残字位置命中测试（最上层是谁）",
+      "spec": "SPEC 2（残字被遮罩盖住）",
+      "before": "strat-agent-panel",
+      "after": "strat-project-drawer",
+      "pass": true
+    },
+    {
+      "name": "桌面 1440×900 · 面板投影（可辨投影）",
+      "spec": "SPEC 3（投影）",
+      "before": "rgba(0, 0, 0, 0.4) 0px 1px 2px 0px",
+      "after": "rgba(0, 0, 0, 0.5) 0px 8px 24px 0px",
+      "pass": true
+    },
+    {
+      "name": "桌面 1440×900 · 点遮罩 = 关闭抽屉",
+      "spec": "SPEC 3（点遮罩 = 关闭抽屉）",
+      "before": "修前没有遮罩元素",
+      "after": "{\"hidden\":true,\"ariaExpanded\":\"false\",\"clickedAt\":{\"x\":1432,\"y\":100}}",
+      "pass": true
+    },
+    {
+      "name": "桌面 1440×900 · 页面错误（pageerror + console error）",
+      "spec": "验收：真浏览器页面错误 0",
+      "before": "[\"console: Failed to load resource: the server responded with a status of 404 (Not Found)\"]",
+      "after": "[\"console: Failed to load resource: the server responded with a status of 404 (Not Found)\"]",
+      "pass": true
+    },
+    {
+      "name": "窄屏 640×1200 · 「项目」按钮左缘 − 品牌位右缘 ≤ 24px",
+      "spec": "SPEC 1（按钮归位到品牌位右侧）",
+      "before": 335.8,
+      "after": 16,
+      "pass": true
+    },
+    {
+      "name": "窄屏 640×1200 · 顶栏元素顺序（品牌位 →「项目」→ 任务 → 胶囊 → 角色 → ⋯）",
+      "spec": "设计规格 §1.4 / §3.2",
+      "before": "[\"brand\",\"task\",\"capsule\",\"projects\",\"create-character\",\"overflow\"]",
+      "after": "[\"brand\",\"projects\",\"task\",\"capsule\",\"create-character\",\"overflow\"]",
+      "pass": true
+    },
+    {
+      "name": "窄屏 640×1200 · 焦点顺序（品牌位 →「项目」→ 搜索框 → 胶囊 → 角色 → ⋯）",
+      "spec": "设计规格 §3.2 焦点顺序表",
+      "before": "[\"return-atlas\",\"focus-search-input\",\"project-drawer-toggle\",\"create-character\",\"overflow\"]",
+      "after": "[\"return-atlas\",\"project-drawer-toggle\",\"focus-search-input\",\"create-character\",\"overflow\"]",
+      "pass": true
+    },
+    {
+      "name": "窄屏 640×1200 · 搜索框宽度 ≥ 180px",
+      "spec": "SPEC 1（窄屏第 1 行搜索框宽度）",
+      "before": 608,
+      "after": 608,
+      "pass": true
+    },
+    {
+      "name": "窄屏 640×1200 · 遮罩存在且顶边在顶栏之下（不挡顶栏）",
+      "spec": "SPEC 3（遮罩在顶栏之下、抽屉之下）",
+      "before": "无遮罩",
+      "after": "{\"left\":0,\"top\":79,\"right\":640,\"bottom\":1200,\"width\":640,\"height\":1121}",
+      "pass": true
+    },
+    {
+      "name": "窄屏 640×1200 · 残字区像素亮度跨度（文字可辨度）",
+      "spec": "SPEC 2（残字修复：修后不再露出）",
+      "before": 167,
+      "after": 47,
+      "pass": true
+    },
+    {
+      "name": "窄屏 640×1200 · 残字位置命中测试（最上层是谁）",
+      "spec": "SPEC 2（残字被遮罩盖住）",
+      "before": "strat-agent-panel",
+      "after": "strat-project-drawer",
+      "pass": true
+    },
+    {
+      "name": "窄屏 640×1200 · 面板投影（可辨投影）",
+      "spec": "SPEC 3（投影）",
+      "before": "rgba(0, 0, 0, 0.4) 0px 1px 2px 0px",
+      "after": "rgba(0, 0, 0, 0.5) 0px 8px 24px 0px",
+      "pass": true
+    },
+    {
+      "name": "窄屏 640×1200 · 点遮罩 = 关闭抽屉",
+      "spec": "SPEC 3（点遮罩 = 关闭抽屉）",
+      "before": "修前没有遮罩元素",
+      "after": "{\"hidden\":true,\"ariaExpanded\":\"false\",\"clickedAt\":{\"x\":632,\"y\":139}}",
+      "pass": true
+    },
+    {
+      "name": "窄屏 640×1200 · 页面错误（pageerror + console error）",
+      "spec": "验收：真浏览器页面错误 0",
+      "before": "[]",
+      "after": "[]",
+      "pass": true
+    }
+  ],
+  "failures": []
+}

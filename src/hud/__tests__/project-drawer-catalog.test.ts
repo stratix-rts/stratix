@@ -237,12 +237,26 @@ describe('项目抽屉视图模型 · findAddedInstanceId', () => {
 });
 
 describe('项目抽屉视图模型 · projectRowAriaLabel', () => {
-  it('无异常：「<项目名>，<分支>，Agent N，活跃任务 N」', () => {
+  it('无异常：「<项目名>，<分支>，Agent N，活跃任务 N，待办 N」（设计规格 §3.2 指标读屏）', () => {
     const projection = projectionWith(
       input('alpha', [unit('a1', 'alpha'), unit('a2', 'alpha')], [task('t1', 'a1', 'alpha')]),
     );
     const [row] = buildProjectDrawerModel(projection, makeState(), [], false).rows;
-    expect(projectRowAriaLabel(row)).toBe('ALPHA，feat/alpha，Agent 2，活跃任务 1');
+    expect(projectRowAriaLabel(row)).toBe('ALPHA，feat/alpha，Agent 2，活跃任务 1，待办 0');
+  });
+
+  it('待办数 = 排队（queued）任务条数：与 activeTaskCount 同源切分（活跃 = 待办 + 在跑 + 待审批）', () => {
+    const projection = projectionWith(
+      input('alpha', [unit('a1', 'alpha')], [
+        { ...task('t1', 'a1', 'alpha'), status: 'queued' },
+        { ...task('t2', 'a1', 'alpha'), status: 'queued' },
+        task('t3', 'a1', 'alpha'),
+      ]),
+    );
+    const [row] = buildProjectDrawerModel(projection, makeState(), [], false).rows;
+    expect(row.queuedTaskCount).toBe(2);
+    expect(row.card.activeTaskCount).toBe(3);
+    expect(projectRowAriaLabel(row)).toBe('ALPHA，feat/alpha，Agent 1，活跃任务 3，待办 2');
   });
 
   it('有异常：追加「，<异常用、连接>」；读屏文案与状态点口径一致', () => {
@@ -250,7 +264,7 @@ describe('项目抽屉视图模型 · projectRowAriaLabel', () => {
       input('broken', [unit('b1', 'broken')], [], { directoryMissing: true, serviceError: true }),
     );
     const [row] = buildProjectDrawerModel(projection, makeState(), [], false).rows;
-    expect(projectRowAriaLabel(row)).toBe('BROKEN，feat/broken，Agent 1，活跃任务 0，目录丢失、服务异常');
+    expect(projectRowAriaLabel(row)).toBe('BROKEN，feat/broken，Agent 1，活跃任务 0，待办 0，目录丢失、服务异常');
     expect(row.statusColor).toBe('red');
   });
 });

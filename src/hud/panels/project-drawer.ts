@@ -39,6 +39,12 @@ import {
 } from './project-drawer-catalog';
 
 export const PROJECT_DRAWER_TAG = 'strat-project-drawer';
+/**
+ * 抽屉宿主的元素 id（@since task_1797214550031_62 · 项目抽屉打磨）。
+ * why 要它：设计规格 §3.2 要求顶栏「项目」按钮带 `aria-controls`（指向它控制的浮层）。
+ *   id 只在这一处定义，组合根与主屏都引它 ⇒ 两边不会各写一个字符串而对不上。
+ */
+export const PROJECT_DRAWER_ELEMENT_ID = 'strat-project-drawer';
 /** open 变化时派发（bubbles + composed），detail = { open: boolean }；顶栏按钮靠它同步 aria-expanded。 */
 export const PROJECT_DRAWER_OPEN_EVENT = 'stratix:project-drawer-open';
 
@@ -95,6 +101,9 @@ const PROJECT_DRAWER_STYLE = `
        模式状态条的高度由 --srf-mode-strip-h 让位）；盒子之外一律穿透，不挡顶栏与画布。 */
     position: absolute;
     top: calc(var(--project-drawer-top, ${TOPBAR_METRICS.heightPx + 8}px) + var(--srf-mode-strip-h, 0px));
+    /* 规格 §1.4 的那道固定缝（抽屉上沿 = 顶栏实测高 + 8px；--project-drawer-top 里已含这道缝）。
+       why 收成一个变量：遮罩要从**顶栏下沿**开始（见 .scrim），两边减的是同一道缝 ⇒ 只写一次。 */
+    --project-drawer-gap: 8px;
     z-index: ${zVar('overlay')};
     display: block;
     pointer-events: none;
@@ -109,6 +118,10 @@ const PROJECT_DRAWER_STYLE = `
   button, input, select { font: inherit; }
   .drawer {
     position: relative;
+    /* 面板内顶层（@since task_1797214550031_62）：抽屉面板必须压住遮罩（localBase）。
+       why 要显式给层位：遮罩与面板都在本组件的 shadow root 里，两者是同一个层叠上下文内的兄弟，
+       只靠 DOM 先后也能排开，但显式登记更稳（且符合刻度表纪律：层位只有一份）。 */
+    z-index: ${zVar('localMid')};
     width: min(360px, calc(100vw - 32px));
     max-height: calc(100vh - var(--project-drawer-top, ${TOPBAR_METRICS.heightPx + 8}px) - var(--srf-mode-strip-h, 0px) - 16px);
     margin-left: 16px;
@@ -120,7 +133,35 @@ const PROJECT_DRAWER_STYLE = `
     border: var(--srf-border-width) solid var(--srf-border);
     border-radius: var(--srf-radius);
     background: var(--srf-panel);
-    box-shadow: var(--srf-shadow);
+    /* 投影（@since task_1797214550031_62）：原先 --srf-shadow（0 1px 2px）只够当描边用 ——
+       层级读不出来（强模型看图 [可选] 6「投影弱」）。改用既有的 --srf-shadow-lg（0 8px 24px）：
+       层级靠**投影 + 遮罩**两层表达，不新造视觉语言（token 已有，不写裸阴影值）。 */
+    box-shadow: var(--srf-shadow-lg);
+  }
+  /* 遮罩（@since task_1797214550031_62 · 项目抽屉打磨）—— 抽屉打开时压暗顶栏以下的整屏。
+     why 需要它（一次解决两件事）：
+       ① 残字 —— 左栏被面板切断的文案，从 16px 缝隙与面板右缘露出半句残字
+          （640 窄屏面板占屏宽 56%，露出的是整行的后半句，更明显）；
+       ② 投影 —— 面板原先只有 1px 描边，层级读不出来；有了遮罩这层底，投影才有落点。
+     why 只用既有 token 与既有层位：底色 --srf-backdrop（与聊天抽屉的对侧压暗、弹窗壳遮罩同一个），
+       层位 zVar('localBase')（刻度表里那一档的注释原文就是「抽屉的对侧压暗层」）。
+     why 顶边 = **顶栏下沿**（--project-drawer-top 减去规格里那道 8px 的缝）：
+       遮罩**不盖顶栏**（规格：遮罩在顶栏之下、不挡顶栏）⇒ 品牌位与「项目」按钮照常可点；
+       同时也**不留裸带** —— 顶栏下沿与抽屉上沿之间那道 8px 若不盖，左栏第一行的上半截
+       （窄屏下它正落在那道缝里）照样露出半句残字。
+     why 固定定位：宿主盒只占抽屉自己那一条（absolute + 收缩宽度），遮罩要铺满视口 ⇒ fixed（视口基准）。
+     why pointer-events: auto：点遮罩 = 关抽屉（与既有「点外部关闭」同义）；
+       遮罩在抽屉宿主**内部**，document 上的「点外部关闭」判不出它（事件目标会被重定向到宿主）
+       ⇒ 关闭由组件自己处理（onClick 里第一件事就是它）。 */
+  .scrim {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: calc(var(--project-drawer-top, ${TOPBAR_METRICS.heightPx + 8}px) - var(--project-drawer-gap) + var(--srf-mode-strip-h, 0px));
+    background: var(--srf-backdrop);
+    z-index: ${zVar('localBase')};
+    pointer-events: auto;
   }
   .head, .foot { display: flex; align-items: center; gap: var(--srf-spacing-sm); }
   .head .title { flex: 1 1 auto; margin: 0; font-size: var(--srf-font-size-lg); }
@@ -189,6 +230,7 @@ const PROJECT_DRAWER_STYLE = `
 `;
 
 const PROJECT_DRAWER_TEMPLATE = `
+  <div class="scrim" data-role="project-drawer-scrim" aria-hidden="true"></div>
   <div class="drawer" role="dialog" aria-modal="false" aria-label="项目管理" tabindex="-1">
     <div class="head">
       <h2 class="title">项目</h2>
@@ -707,6 +749,13 @@ export function defineProjectDrawer(): typeof HTMLElement {
 
     private onClick = (event: Event): void => {
       const target = event.target as HTMLElement | null;
+      // 点遮罩 = 关抽屉（@since task_1797214550031_62）：遮罩在抽屉宿主内部，
+      //   document 上的「点外部关闭」看不见它（合成事件的目标会被重定向到宿主 ⇒ 判成「点在内部」）
+      //   ⇒ 关闭由组件自己收口，与既有「点外部关闭」同义。
+      if (target?.closest?.('[data-role="project-drawer-scrim"]')) {
+        this.setOpen(false);
+        return;
+      }
       const action = target?.closest<HTMLElement>('[data-action]');
       if (!action) return;
       const kind = action.dataset.action;
@@ -764,6 +813,8 @@ export function mountProjectDrawer(
 ): { readonly element: StratProjectDrawerElement; readonly unmount: () => void } {
   defineProjectDrawer();
   const drawer = document.createElement(PROJECT_DRAWER_TAG) as StratProjectDrawerElement;
+  // 元素 id（§3.2 的 aria-controls 指向它；id 的唯一定义处见 PROJECT_DRAWER_ELEMENT_ID）。
+  drawer.id = PROJECT_DRAWER_ELEMENT_ID;
   drawer.deps = deps;
   host.appendChild(drawer);
   return {

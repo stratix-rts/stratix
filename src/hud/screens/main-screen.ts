@@ -133,12 +133,21 @@ export const MAIN_SCREEN_TAG = 'strat-main-screen';
  * 6 位（@since task_226 / S6-2a，mission_1796687228840_16 —— Atlas 页下线）：
  *   projects  项目抽屉的触发按钮（纯图标钮）—— 添加项目 / 归档 / 待分配 Agent 收进项目抽屉后，
  *     这是它们在界面上唯一的入口，必须常驻；主屏只经 ProjectDrawerTogglePort 转两件事（点击 / 开合对账）。
+ *
+ * 位次（@since task_1797214550031_62 · 项目抽屉打磨 —— 归位到设计规格 §1.4 / §3.2）：
+ *   brand → **projects** → task → capsule → create-character → overflow
+ *   why projects 提到第 2 位：规格 §1.4 写「顶栏品牌位右侧新增按钮『项目』」，
+ *     §3.2 的焦点顺序表把它排在第 2 位（品牌位 → 项目 → 搜索 → 胶囊 → 角色 → ⋯）；
+ *     原实现把它放在右端动作区（触发点在屏幕最右、抽屉开在最左，相距约 1136px，没有指向关系）。
+ *   why 这张表要跟着改：单测按位清点 DOM 里的 [data-topbar-item] —— 位次变了，表就得变，
+ *     否则「清点」这一条护栏会在真机已经改对的情况下红掉。
+ *   注意：搜索框不在本表里（它没有 data-topbar-item），它的位置在 task 与 capsule 之间（§3.2 第 3 位）。
  */
 export const TOPBAR_ITEM_ROLES = Object.freeze([
   'brand',
+  'projects',
   'task',
   'capsule',
-  'projects',
   'create-character',
   'overflow',
 ] as const);

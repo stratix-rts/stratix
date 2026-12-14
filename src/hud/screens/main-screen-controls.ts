@@ -13,6 +13,8 @@ import {
   type RtsFocusSearchProject,
   type RtsFocusSearchTarget,
 } from '../components/rts-focus-search/rts-focus-search';
+// 抽屉宿主的元素 id（§3.2 的 aria-controls 指向它）—— 唯一定义处在 panels/project-drawer.ts。
+import { PROJECT_DRAWER_ELEMENT_ID } from '../panels/project-drawer';
 import {
   readSoundEnabled,
   readSoundVolume,
@@ -168,6 +170,42 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
       } else {
         rootEl.append(worldSyncStrip);
       }
+
+      /**
+       * 顶栏「项目」按钮归位（设计规格 §1.4 / §3.2 —— @since task_1797214550031_62 项目抽屉打磨）。
+       *
+       * why 搬：规格 §1.4 写「顶栏**品牌位右侧**新增按钮『项目』」、§3.2 把它排在**焦点顺序第 2 位**；
+       *   实现（task_226 / S6-2a）把它放进了**右端动作区**（与「+ 角色」「⋯」同簇）⇒
+       *   触发点在屏幕最右、抽屉开在最左，桌面相距约 1136px（真机实测，见 reports/ui-ab/2026-12-14/
+       *   task-226-polish/capture/a/facts-a.json 的 toggleGapPx）——两者之间没有指向关系
+       *   （强模型看图 [可选] 3）。
+       *
+       * 做法：**装配期换位** —— 把品牌位的下一个兄弟换成「项目」按钮。
+       * why 不是「搬节点」而是「换一个」：HUD 的按钮是自定义元素 `<strat-button>`，
+       *   它的 connectedCallback 每次都会 `attachShadow`（不幂等）⇒ 同一个元素再连一次 DOM
+       *   （搬节点 = 先断后连）会抛「Shadow root cannot be created on a host which already hosts
+       *   a shadow tree」⇒ 页面当场炸。克隆一个新元素（属性逐字带过去）再把旧的移除，
+       *   新元素首次连接 ⇒ attachShadow 正常。
+       * why 不改布局模板（main-screen-layout.ts）：本单的写范围不含那个文件；
+       *   归位逻辑与「按钮点了做什么」住在同一处（都在 controls 这一层），不散到两处。
+       * why DOM 顺序 = 焦点顺序：读屏与 Tab 走同一份顺序，改完顺序表（TOPBAR_ITEM_ROLES，
+       *   在 main-screen.ts）也跟着改，单测按位清点才对得上。
+       */
+      const brandEl = rootEl.querySelector<HTMLElement>('[data-topbar-item="brand"]');
+      const projectToggleEl = rootEl.querySelector<HTMLElement>('[data-role="project-drawer-toggle"]');
+      if (brandEl && projectToggleEl && brandEl.nextElementSibling !== projectToggleEl) {
+        // cloneNode 不带 shadow root（自定义元素会自己重建），属性逐字复制。
+        const moved = projectToggleEl.cloneNode(true) as HTMLElement;
+        brandEl.after(moved);
+        projectToggleEl.remove();
+      }
+      /**
+       * §3.2：项目按钮的可访问名除 aria-expanded 外还该带 aria-controls（指向它控制的浮层）。
+       * why 这里补：按钮是布局模板生成的静态壳，而它控制的抽屉由组合根挂载（id 的唯一定义处
+       *   在 panels/project-drawer.ts）⇒ 归位与 aria-controls 一起在本屏收口。
+       */
+      rootEl.querySelector('[data-role="project-drawer-toggle"]')
+        ?.setAttribute('aria-controls', PROJECT_DRAWER_ELEMENT_ID);
       /** 把某一态画出来（live ⇒ 收起状态条）。 */
       const syncWorldSyncStrip = (status: WorldSyncStatus): void => {
         const text = worldSyncStatusText(status);
