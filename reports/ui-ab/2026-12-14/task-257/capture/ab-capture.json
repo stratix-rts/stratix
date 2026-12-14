@@ -1,0 +1,1000 @@
+{
+ "startedAt": 1797211074670,
+ "labels": [
+  "a-baseline",
+  "b-candidate"
+ ],
+ "notes": [
+  "数据面：**只有 world-sync 快照**（夹具不下行任何 task.* 事件）—— 正式形态下事件路是空的。",
+  "同数据：A / B 两页连同一个夹具 ⇒ 同一时刻收到同一份快照。",
+  "A = 基线（基线提交 62661ff5，无本任务改动）；B = 候选（本任务工作区）。",
+  "窄屏（640×900）下产品的侧栏 HUD 覆盖整个视口（战场画布在 HUD 之下）—— 这是产品现状，",
+  "  故窄屏额外出一份「仅战场画布」帧（narrow-*-canvas.png，临时隐藏 HUD 覆盖层），",
+  "  两份都在，评审可自行取舍。",
+  "语义 verdict（气泡长什么样、位置对不对）留给父会话看图评审；本文件只留机器事实。",
+  "气泡按句池分类（pool 字段）：state:* = 状态池、event:* = 事件池、personality = 状态池的 20% 彩蛋替换、",
+  "  idle = 闲置彩蛋（全场静默 15s 后的闲话，**与任务气泡无关** —— 基线页因为没有任务气泡而更容易触发）。"
+ ],
+ "frames": {
+  "00-baseline": {
+   "a-baseline": {
+    "bubbles": [],
+    "units": [
+     {
+      "name": "拾薪",
+      "sx": 720,
+      "sy": 450,
+      "phase": "none"
+     },
+     {
+      "name": "执矩",
+      "sx": 624,
+      "sy": 450,
+      "phase": "none"
+     },
+     {
+      "name": "观澜",
+      "sx": 816,
+      "sy": 546,
+      "phase": "none"
+     },
+     {
+      "name": "衡宇",
+      "sx": 528,
+      "sy": 546,
+      "phase": "none"
+     }
+    ],
+    "phases": [
+     {
+      "name": "拾薪",
+      "phase": "none"
+     },
+     {
+      "name": "执矩",
+      "phase": "none"
+     },
+     {
+      "name": "观澜",
+      "phase": "none"
+     },
+     {
+      "name": "衡宇",
+      "phase": "none"
+     }
+    ],
+    "box": {
+     "x": 408,
+     "y": 300,
+     "width": 528,
+     "height": 326
+    },
+    "errors": [
+     "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+    ]
+   },
+   "b-candidate": {
+    "bubbles": [],
+    "units": [
+     {
+      "name": "拾薪",
+      "sx": 720,
+      "sy": 450,
+      "phase": "none"
+     },
+     {
+      "name": "执矩",
+      "sx": 624,
+      "sy": 450,
+      "phase": "none"
+     },
+     {
+      "name": "观澜",
+      "sx": 816,
+      "sy": 546,
+      "phase": "none"
+     },
+     {
+      "name": "衡宇",
+      "sx": 528,
+      "sy": 546,
+      "phase": "none"
+     }
+    ],
+    "phases": [
+     {
+      "name": "拾薪",
+      "phase": "none"
+     },
+     {
+      "name": "执矩",
+      "phase": "none"
+     },
+     {
+      "name": "观澜",
+      "phase": "none"
+     },
+     {
+      "name": "衡宇",
+      "phase": "none"
+     }
+    ],
+    "box": {
+     "x": 408,
+     "y": 300,
+     "width": 528,
+     "height": 326
+    },
+    "errors": [
+     "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+    ]
+   }
+  },
+  "01-started": {
+   "a-baseline": {
+    "bubbles": [],
+    "units": [
+     {
+      "name": "拾薪",
+      "sx": 720,
+      "sy": 450,
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "sx": 624,
+      "sy": 450,
+      "phase": "running"
+     },
+     {
+      "name": "观澜",
+      "sx": 816,
+      "sy": 546,
+      "phase": "running"
+     },
+     {
+      "name": "衡宇",
+      "sx": 528,
+      "sy": 546,
+      "phase": "none"
+     }
+    ],
+    "phases": [
+     {
+      "name": "拾薪",
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "phase": "running"
+     },
+     {
+      "name": "观澜",
+      "phase": "running"
+     },
+     {
+      "name": "衡宇",
+      "phase": "none"
+     }
+    ],
+    "box": {
+     "x": 408,
+     "y": 300,
+     "width": 528,
+     "height": 326
+    },
+    "errors": []
+   },
+   "b-candidate": {
+    "bubbles": [
+     {
+      "unitId": "unit_character_1796478825287_2",
+      "kind": null,
+      "text": "收到，开挖",
+      "ageMs": 2033.2000000000007,
+      "pool": "state:working"
+     },
+     {
+      "unitId": "unit_character_1796478825289_3",
+      "kind": null,
+      "text": "开工了",
+      "ageMs": 2033.2000000000007,
+      "pool": "state:working"
+     },
+     {
+      "unitId": "unit_character_1796484736671_1",
+      "kind": null,
+      "text": "看我的",
+      "ageMs": 2033.2000000000007,
+      "pool": "state:working"
+     }
+    ],
+    "units": [
+     {
+      "name": "拾薪",
+      "sx": 720,
+      "sy": 450,
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "sx": 624,
+      "sy": 450,
+      "phase": "running"
+     },
+     {
+      "name": "观澜",
+      "sx": 816,
+      "sy": 546,
+      "phase": "running"
+     },
+     {
+      "name": "衡宇",
+      "sx": 528,
+      "sy": 546,
+      "phase": "none"
+     }
+    ],
+    "phases": [
+     {
+      "name": "拾薪",
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "phase": "running"
+     },
+     {
+      "name": "观澜",
+      "phase": "running"
+     },
+     {
+      "name": "衡宇",
+      "phase": "none"
+     }
+    ],
+    "box": {
+     "x": 408,
+     "y": 300,
+     "width": 528,
+     "height": 326
+    },
+    "errors": []
+   }
+  },
+  "02-completed": {
+   "a-baseline": {
+    "bubbles": [],
+    "units": [
+     {
+      "name": "拾薪",
+      "sx": 720,
+      "sy": 450,
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "sx": 624,
+      "sy": 450,
+      "phase": "completed"
+     },
+     {
+      "name": "观澜",
+      "sx": 816,
+      "sy": 546,
+      "phase": "running"
+     },
+     {
+      "name": "衡宇",
+      "sx": 528,
+      "sy": 546,
+      "phase": "none"
+     }
+    ],
+    "phases": [
+     {
+      "name": "拾薪",
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "phase": "completed"
+     },
+     {
+      "name": "观澜",
+      "phase": "running"
+     },
+     {
+      "name": "衡宇",
+      "phase": "none"
+     }
+    ],
+    "box": {
+     "x": 408,
+     "y": 300,
+     "width": 528,
+     "height": 326
+    },
+    "errors": []
+   },
+   "b-candidate": {
+    "bubbles": [
+     {
+      "unitId": "unit_character_1796478825289_3",
+      "kind": "complete",
+      "text": "该单已结",
+      "ageMs": 1099.9000000000015,
+      "pool": "event:complete"
+     }
+    ],
+    "units": [
+     {
+      "name": "拾薪",
+      "sx": 720,
+      "sy": 450,
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "sx": 624,
+      "sy": 450,
+      "phase": "completed"
+     },
+     {
+      "name": "观澜",
+      "sx": 816,
+      "sy": 546,
+      "phase": "running"
+     },
+     {
+      "name": "衡宇",
+      "sx": 528,
+      "sy": 546,
+      "phase": "none"
+     }
+    ],
+    "phases": [
+     {
+      "name": "拾薪",
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "phase": "completed"
+     },
+     {
+      "name": "观澜",
+      "phase": "running"
+     },
+     {
+      "name": "衡宇",
+      "phase": "none"
+     }
+    ],
+    "box": {
+     "x": 408,
+     "y": 300,
+     "width": 528,
+     "height": 326
+    },
+    "errors": []
+   }
+  },
+  "03-failed": {
+   "a-baseline": {
+    "bubbles": [],
+    "units": [
+     {
+      "name": "拾薪",
+      "sx": 720,
+      "sy": 450,
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "sx": 624,
+      "sy": 450,
+      "phase": "none"
+     },
+     {
+      "name": "观澜",
+      "sx": 816,
+      "sy": 546,
+      "phase": "failed"
+     },
+     {
+      "name": "衡宇",
+      "sx": 528,
+      "sy": 546,
+      "phase": "none"
+     }
+    ],
+    "phases": [
+     {
+      "name": "拾薪",
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "phase": "none"
+     },
+     {
+      "name": "观澜",
+      "phase": "failed"
+     },
+     {
+      "name": "衡宇",
+      "phase": "none"
+     }
+    ],
+    "box": {
+     "x": 408,
+     "y": 300,
+     "width": 528,
+     "height": 326
+    },
+    "errors": []
+   },
+   "b-candidate": {
+    "bubbles": [
+     {
+      "unitId": "unit_character_1796484736671_1",
+      "kind": "error",
+      "text": "执行受阻",
+      "ageMs": 1133.300000000003,
+      "pool": "event:error"
+     }
+    ],
+    "units": [
+     {
+      "name": "拾薪",
+      "sx": 720,
+      "sy": 450,
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "sx": 624,
+      "sy": 450,
+      "phase": "none"
+     },
+     {
+      "name": "观澜",
+      "sx": 816,
+      "sy": 546,
+      "phase": "failed"
+     },
+     {
+      "name": "衡宇",
+      "sx": 528,
+      "sy": 546,
+      "phase": "none"
+     }
+    ],
+    "phases": [
+     {
+      "name": "拾薪",
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "phase": "none"
+     },
+     {
+      "name": "观澜",
+      "phase": "failed"
+     },
+     {
+      "name": "衡宇",
+      "phase": "none"
+     }
+    ],
+    "box": {
+     "x": 408,
+     "y": 300,
+     "width": 528,
+     "height": 326
+    },
+    "errors": [
+     "console: Access to fetch at 'http://127.0.0.1:7761/api/preferences/context' from origin 'http://127.0.0.1:7742' has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present on the requested resource.",
+     "console: Failed to load resource: net::ERR_FAILED"
+    ]
+   }
+  },
+  "narrow-00-baseline": {
+   "a-baseline": {
+    "bubbles": [],
+    "units": [
+     {
+      "name": "拾薪",
+      "sx": 320,
+      "sy": 450,
+      "phase": "none"
+     },
+     {
+      "name": "执矩",
+      "sx": 224,
+      "sy": 450,
+      "phase": "none"
+     },
+     {
+      "name": "观澜",
+      "sx": 416,
+      "sy": 546,
+      "phase": "none"
+     },
+     {
+      "name": "衡宇",
+      "sx": 128,
+      "sy": 546,
+      "phase": "none"
+     }
+    ],
+    "phases": [
+     {
+      "name": "拾薪",
+      "phase": "none"
+     },
+     {
+      "name": "执矩",
+      "phase": "none"
+     },
+     {
+      "name": "观澜",
+      "phase": "none"
+     },
+     {
+      "name": "衡宇",
+      "phase": "none"
+     }
+    ],
+    "box": {
+     "x": 8,
+     "y": 300,
+     "width": 528,
+     "height": 326
+    },
+    "errors": [
+     "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+    ]
+   },
+   "b-candidate": {
+    "bubbles": [],
+    "units": [
+     {
+      "name": "拾薪",
+      "sx": 320,
+      "sy": 450,
+      "phase": "none"
+     },
+     {
+      "name": "执矩",
+      "sx": 224,
+      "sy": 450,
+      "phase": "none"
+     },
+     {
+      "name": "观澜",
+      "sx": 416,
+      "sy": 546,
+      "phase": "none"
+     },
+     {
+      "name": "衡宇",
+      "sx": 128,
+      "sy": 546,
+      "phase": "none"
+     }
+    ],
+    "phases": [
+     {
+      "name": "拾薪",
+      "phase": "none"
+     },
+     {
+      "name": "执矩",
+      "phase": "none"
+     },
+     {
+      "name": "观澜",
+      "phase": "none"
+     },
+     {
+      "name": "衡宇",
+      "phase": "none"
+     }
+    ],
+    "box": {
+     "x": 8,
+     "y": 300,
+     "width": 528,
+     "height": 326
+    },
+    "errors": [
+     "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+    ]
+   }
+  },
+  "narrow-01-started": {
+   "a-baseline": {
+    "bubbles": [],
+    "units": [
+     {
+      "name": "拾薪",
+      "sx": 320,
+      "sy": 450,
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "sx": 224,
+      "sy": 450,
+      "phase": "running"
+     },
+     {
+      "name": "观澜",
+      "sx": 416,
+      "sy": 546,
+      "phase": "running"
+     },
+     {
+      "name": "衡宇",
+      "sx": 128,
+      "sy": 546,
+      "phase": "none"
+     }
+    ],
+    "phases": [
+     {
+      "name": "拾薪",
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "phase": "running"
+     },
+     {
+      "name": "观澜",
+      "phase": "running"
+     },
+     {
+      "name": "衡宇",
+      "phase": "none"
+     }
+    ],
+    "box": {
+     "x": 8,
+     "y": 300,
+     "width": 528,
+     "height": 326
+    },
+    "errors": []
+   },
+   "b-candidate": {
+    "bubbles": [
+     {
+      "unitId": "unit_character_1796478825287_2",
+      "kind": null,
+      "text": "又是元气满满的一天",
+      "ageMs": 1999.7999999999993,
+      "pool": "personality"
+     },
+     {
+      "unitId": "unit_character_1796478825289_3",
+      "kind": null,
+      "text": "收到，开挖",
+      "ageMs": 1999.7999999999993,
+      "pool": "state:working"
+     },
+     {
+      "unitId": "unit_character_1796484736671_1",
+      "kind": null,
+      "text": "开工了",
+      "ageMs": 1999.7999999999993,
+      "pool": "state:working"
+     }
+    ],
+    "units": [
+     {
+      "name": "拾薪",
+      "sx": 320,
+      "sy": 450,
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "sx": 224,
+      "sy": 450,
+      "phase": "running"
+     },
+     {
+      "name": "观澜",
+      "sx": 416,
+      "sy": 546,
+      "phase": "running"
+     },
+     {
+      "name": "衡宇",
+      "sx": 128,
+      "sy": 546,
+      "phase": "none"
+     }
+    ],
+    "phases": [
+     {
+      "name": "拾薪",
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "phase": "running"
+     },
+     {
+      "name": "观澜",
+      "phase": "running"
+     },
+     {
+      "name": "衡宇",
+      "phase": "none"
+     }
+    ],
+    "box": {
+     "x": 8,
+     "y": 300,
+     "width": 528,
+     "height": 326
+    },
+    "errors": []
+   }
+  },
+  "narrow-02-completed": {
+   "a-baseline": {
+    "bubbles": [],
+    "units": [
+     {
+      "name": "拾薪",
+      "sx": 320,
+      "sy": 450,
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "sx": 224,
+      "sy": 450,
+      "phase": "completed"
+     },
+     {
+      "name": "观澜",
+      "sx": 416,
+      "sy": 546,
+      "phase": "running"
+     },
+     {
+      "name": "衡宇",
+      "sx": 128,
+      "sy": 546,
+      "phase": "none"
+     }
+    ],
+    "phases": [
+     {
+      "name": "拾薪",
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "phase": "completed"
+     },
+     {
+      "name": "观澜",
+      "phase": "running"
+     },
+     {
+      "name": "衡宇",
+      "phase": "none"
+     }
+    ],
+    "box": {
+     "x": 8,
+     "y": 300,
+     "width": 528,
+     "height": 326
+    },
+    "errors": []
+   },
+   "b-candidate": {
+    "bubbles": [
+     {
+      "unitId": "unit_character_1796478825289_3",
+      "kind": "complete",
+      "text": "任务已归档",
+      "ageMs": 1033.2999999999993,
+      "pool": "event:complete"
+     }
+    ],
+    "units": [
+     {
+      "name": "拾薪",
+      "sx": 320,
+      "sy": 450,
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "sx": 224,
+      "sy": 450,
+      "phase": "completed"
+     },
+     {
+      "name": "观澜",
+      "sx": 416,
+      "sy": 546,
+      "phase": "running"
+     },
+     {
+      "name": "衡宇",
+      "sx": 128,
+      "sy": 546,
+      "phase": "none"
+     }
+    ],
+    "phases": [
+     {
+      "name": "拾薪",
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "phase": "completed"
+     },
+     {
+      "name": "观澜",
+      "phase": "running"
+     },
+     {
+      "name": "衡宇",
+      "phase": "none"
+     }
+    ],
+    "box": {
+     "x": 8,
+     "y": 300,
+     "width": 528,
+     "height": 326
+    },
+    "errors": []
+   }
+  },
+  "narrow-03-failed": {
+   "a-baseline": {
+    "bubbles": [
+     {
+      "unitId": "unit_character_1796696204478_1",
+      "kind": null,
+      "text": "右键地面 = 给选中编队下达移动指令",
+      "ageMs": 1366.5999999999985,
+      "pool": "idle"
+     }
+    ],
+    "units": [
+     {
+      "name": "拾薪",
+      "sx": 320,
+      "sy": 450,
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "sx": 224,
+      "sy": 450,
+      "phase": "none"
+     },
+     {
+      "name": "观澜",
+      "sx": 416,
+      "sy": 546,
+      "phase": "failed"
+     },
+     {
+      "name": "衡宇",
+      "sx": 128,
+      "sy": 546,
+      "phase": "none"
+     }
+    ],
+    "phases": [
+     {
+      "name": "拾薪",
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "phase": "none"
+     },
+     {
+      "name": "观澜",
+      "phase": "failed"
+     },
+     {
+      "name": "衡宇",
+      "phase": "none"
+     }
+    ],
+    "box": {
+     "x": 8,
+     "y": 300,
+     "width": 528,
+     "height": 326
+    },
+    "errors": []
+   },
+   "b-candidate": {
+    "bubbles": [
+     {
+      "unitId": "unit_character_1796484736671_1",
+      "kind": "error",
+      "text": "任务卡住了",
+      "ageMs": 1016.5999999999985,
+      "pool": "event:error"
+     }
+    ],
+    "units": [
+     {
+      "name": "拾薪",
+      "sx": 320,
+      "sy": 450,
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "sx": 224,
+      "sy": 450,
+      "phase": "none"
+     },
+     {
+      "name": "观澜",
+      "sx": 416,
+      "sy": 546,
+      "phase": "failed"
+     },
+     {
+      "name": "衡宇",
+      "sx": 128,
+      "sy": 546,
+      "phase": "none"
+     }
+    ],
+    "phases": [
+     {
+      "name": "拾薪",
+      "phase": "running"
+     },
+     {
+      "name": "执矩",
+      "phase": "none"
+     },
+     {
+      "name": "观澜",
+      "phase": "failed"
+     },
+     {
+      "name": "衡宇",
+      "phase": "none"
+     }
+    ],
+    "box": {
+     "x": 8,
+     "y": 300,
+     "width": 528,
+     "height": 326
+    },
+    "errors": []
+   }
+  },
+  "errors": {
+   "a-baseline": [],
+   "b-candidate": []
+  }
+ },
+ "failures": []
+}

@@ -6,6 +6,9 @@
  *     ③ 完工台词（口头禅优先，没声明则照旧走通用事件池文案）。
  *   外加**远程模式（正式形态）**的那一段（@since task_210_03_02 / R2）：
  *     ④ 只发 state 快照、不发 task.* 事件时，快照路也得把口头禅与个性动作演出来。
+ *   ⚠ 口径变更（@since mission_1796617749529_82）：R2 的「快照路不新增任何通用事件池气泡」
+ *     已作废 —— 远程模式（正式形态）下事件路是空的，通用气泡一次都不出现（真实缺陷）。
+ *     快照路现在与事件路**同句池**（派活 / 开工 / 完成 / 报错），本文件里相关的断言已同步。
  * 输入：真实 core/bus + 真实 createWorldBridge + 真 BattlefieldScene（私有表现层用假件替换）。
  * 输出：断言（无返回值）。
  * 禁止事项：
@@ -508,7 +511,7 @@ describe('远程模式快照路（只发 state 快照，不发 task.* 事件）'
     expect(speaks).toHaveLength(0);
   });
 
-  test('running → failed：挠头演一次（失败不冒气泡）', () => {
+  test('running → failed：挠头演一次 + 报错气泡冒一枚（通用句池）', () => {
     const { gestures, completed, texts, speaks } = createRemoteHarness([
       { id: 'u1', characterId: 'c1' },
     ]);
@@ -522,7 +525,10 @@ describe('远程模式快照路（只发 state 快照，不发 task.* 事件）'
     expect(gestures).toEqual([{ unitId: 'u1', kind: 'scratch' }]);
     expect(completed).toHaveLength(0);
     expect(texts).toHaveLength(0);
-    expect(speaks).toHaveLength(0);
+    // 报错气泡（@since mission_1796617749529_82）：快照路与事件路共用同一句池（error 池）。
+    //   此前的口径是「快照路不新增任何通用事件池气泡」—— 那是 task_210_03_02 / R2 的约束，
+    //   现由本任务推翻（远程模式下事件路是空的 ⇒ 通用气泡一次都不出现 ⇒ 真实缺陷）。
+    expect(speaks).toEqual([{ unitId: 'u1', kind: 'error' }]);
   });
 
   test('首次同步就是 running（客户端不在场）→ 不补演敬礼', () => {
@@ -607,7 +613,7 @@ describe('远程模式快照路（只发 state 快照，不发 task.* 事件）'
     expect(gestures).toEqual([{ unitId: 'u1', kind: 'salute' }]);
   });
 
-  test('未声明人设的角色走同样三段快照 → 不演手势、不冒泡（与合并前逐帧一致）', () => {
+  test('未声明人设的角色走同样三段快照 → 不演手势，但冒通用句池气泡（完成）', () => {
     const { gestures, completed, texts, speaks } = createRemoteHarness([
       { id: 'u1', characterId: 'c1' },
     ]);
@@ -620,7 +626,9 @@ describe('远程模式快照路（只发 state 快照，不发 task.* 事件）'
 
     expect(gestures).toHaveLength(0);
     expect(texts).toHaveLength(0);
-    expect(speaks).toHaveLength(0);
+    // 通用句池气泡（@since mission_1796617749529_82）：快照路与事件路同句池。
+    //   「没声明人设」只影响**口头禅**（不抽显式文案），不影响通用句池。
+    expect(speaks).toEqual([{ unitId: 'u1', kind: 'complete' }]);
     // 完成演出是既有行为（与人设无关）⇒ 照常。
     expect(completed).toEqual(['u1']);
   });

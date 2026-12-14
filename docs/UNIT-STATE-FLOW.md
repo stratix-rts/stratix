@@ -282,6 +282,26 @@ gateway sees: {"task_id":"task_1793766179018_41","status":"completed","output":"
   100ms 窗内连跳，只会看到最后一态）—— 这是 world-sync「无增量、全量覆盖」设计的固有代价（协议 §7.2 预留 `delta`）。
   **不为此改协议**：`delta` 是预留字段位，若将来真需要，应走协议版本升级流程。
 
+### 6.1 快照路补任务事件气泡（@since mission_1796617749529_82）
+
+上一条限制的**表现侧**后果已经收掉：远程模式下单位头顶的「派活 / 开工 / 完成 / 报错」通用气泡现在会出。
+**口径：做**（理由：数据齐、协议零改动、且不修就永远是缺陷）。
+
+| 项 | 口径 | 出处 |
+|----|------|------|
+| 缺陷根因 | 通用气泡只由 `BattlefieldScene.syncTaskSpeech` 触发，而它只由 world 通道的 `task.*` 事件喂（`src/world/bridge/bus-adapter.ts`）；正式形态下这条通道是空的 | `src/world/scenes/BattlefieldScene.ts`（`syncTaskSpeech`）|
+| 为什么事件路是空的 | gateway 下行白名单只放行 `unit.position` / `camera.*` 等，**没有 `task.*`** ⇒ core 的任务事件到不了视图壳 | `src/stratix-gateway/api/websocket/world-sync/protocol.ts`（`PUSHABLE_WORLD_EVENT_TYPES`）|
+| 快照路拿得到什么 | `snapshot.state.tasks[].status` + `characterId` **本来就在全量快照里**（§4.1 的覆盖矩阵）⇒ 不需要新字段、不需要改协议 | `docs/UNIT-STATE-FLOW.md` §4.1 |
+| 怎么派生「有事发生」 | 比较**相邻快照**的任务相位跳变（`taskPhaseView` → `TaskPhaseBoard.apply` 的迁移结果）—— 与既有的人设手势快照路（`snapshotGestureCueFor`）同一把钥匙 | `src/world/appearance/task-animation.ts`（`taskPhaseView` / `TaskPhaseBoard`）|
+| 「谁在什么时候说什么」在哪一份 | **一份**：`src/world/objects/speech-trigger.ts` 的任务生命周期信号（`taskSpeechSignalForKey` / `snapshotTaskSpeechSignal` / `taskSpeechActionFor`）⇒ 事件路与快照路归一到同一个信号，再走同一个 `applyTaskSpeechSignal` | `src/world/objects/speech-trigger.ts`；`src/world/scenes/BattlefieldScene.ts`（`applyTaskSpeechSignal`）|
+| 首帧不补说 | 快照路的相位跳变还要过**基线闸门**（该单位此前是否已被快照路同步过）—— 客户端第一份快照里的存量任务状态不当新事件播报 | `src/world/scenes/BattlefieldScene.ts`（`taskPhaseSeen` 基线）|
+| 频率规则不被绕过 | 派活 / 开工是**状态键** → 喂触发链（沉降期 1200ms + 同状态节流 15000ms）；完成 / 报错是**事件键** → 走气泡板（同屏 ≤3 / 同单位 5000ms 冷却）—— 两路用的是**同一块板** | `src/world/objects/speech-trigger.ts`（`SpeechTrigger`）；`src/world/objects/speech-bubble.ts`（`SpeechBubbleBoard`）|
+| 文案同池 | 两路都从 `core/theme/bubble-copy.ts` 的同一族句池抽（状态池 / 事件池）—— 快照路不另造文案 | `src/core/theme/bubble-copy.ts` |
+| 仍然存在的限制 | 相邻两份快照之间**连跳**多次相位（running→completed→failed 挤在一个广播窗内）仍会丢中间态 ⇒ 只看得到最后一态的气泡。**这是快照语义（无增量、全量覆盖）的固有代价，本任务不改协议** | 同上 §6 结构性限制 |
+
+> A/B 机器证据（真实浏览器、1440px / 640px、同数据）：`reports/ui-ab/2026-12-14/task-257/`。
+> 左边 = 基线（缺陷态：快照路不冒任务气泡），右边 = 候选（本任务）；`capture/ab-capture.json` 的 `failures: []`。
+
 ---
 
 ## 7. 结论与后续（决策项）

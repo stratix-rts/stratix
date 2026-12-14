@@ -4,6 +4,10 @@
  *   翻译成一句话，以及在全场静默时按克制的节奏抛一条闲置彩蛋。
  *   本文件**只做裁决**，不画气泡、不发总线事件（画的是 objects/speech-bubble-layer.ts，
  *   发事件的是 world/bridge/bus-adapter.ts）。
+ *   ★ 本文件同时是**任务生命周期气泡的唯一判断口径**（@since mission_1796617749529_82）：
+ *     事件路（core 的 task.* 事件）与快照路（相邻快照的 taskPhase 跳变）归一到同一个
+ *     「任务生命周期信号」，再由**同一份**映射（taskSpeechActionFor）决定说什么 ——
+ *     两条路不许各写一份判断（抄两份 ⇒ 口径迟早漂移）。
  * 输入：单位在场清单 + 每单位的状态信号（说话中 / 在忙 / 在思考）+ 时钟 + 随机源（都可注入）。
  * 输出：每次 tick 返回一组 SpeechTriggerEvent（unitId + text + 来源 + 状态键）。
  * 禁止事项：
@@ -26,8 +30,12 @@ import {
   createSpeechCopyPicker,
   type SpeechCopyMetrics,
   type SpeechCopyPicker,
+  type SpeechEventKey,
+  type SpeechKey,
   type SpeechStateKey,
 } from '../../core/theme/bubble-copy';
+import type { TaskPhaseTransition } from '../appearance/task-animation';
+import type { UnitTaskPhase } from '../appearance/unit-animation';
 
 /** 一次触发的来源。 */
 export type SpeechTriggerSource =
@@ -314,4 +322,135 @@ function resolveState(record: TriggerUnit): SpeechStateKey | null {
   if (record.busy) return 'working';
   if (record.thinking) return 'thinking';
   return null;
+}
+
+// ============================================================================
+// 任务生命周期 → 气泡（事件路 / 快照路共用这一份判断）
+// ============================================================================
+
+/**
+ * 任务生命周期信号（**事件路与快照路共用同一份语义**）。
+ *
+ * why 需要这一层归一：两条路拿到的原始事实形状不同 ——
+ *   事件路拿到的是「core 发了 task.started / completed / failed 事件」
+ *   （src/world/bridge/bus-adapter.ts 的 world 通道分支），
+ *   快照路拿到的是「相邻两份快照派生出的 taskPhase 变了」
+ *   （src/world/scenes/BattlefieldScene.ts 的 syncUnitTaskPhases）。
+ *   但两边**要说的那句话、走的那块频率板、落的那句文案**必须完全一致
+ *   ⇒ 先把两边归一到同一个信号词，再由**同一个判断**决定「谁、说什么、什么时候说」。
+ *
+ * why 不能各写一份：抄两份 ⇒ 两条路的口径迟早漂移
+ *   （口头禅只在事件路接、远程模式下永远不出现 —— 就是这么漏的）。
+ */
+export type TaskSpeechSignal =
+  /** 派活：任务落到人手上（agent 接了活还没开工）。 */
+  | 'queued'
+  /** 开工：任务在跑。 */
+  | 'started'
+  /** 完成：任务收工。 */
+  | 'completed'
+  /** 报错：任务卡住 / 失败。 */
+  | 'failed';
+
+/**
+ * 一次任务生命周期信号对应的「说什么」动作。
+ *
+ * - 'state'：状态键（thinking / working）—— 喂触发链，**由它裁决时机**
+ *   （沉降期 + 同状态节流 + 闲置彩蛋门槛都在触发链里）。
+ * - 'event'：事件键（complete / error）—— 瞬时事件，直接冒一句
+ *   （节流交给气泡板：同屏 ≤3 / 同单位 5s 冷却）。
+ */
+export type TaskSpeechAction =
+  | { readonly type: 'state'; readonly state: SpeechStateKey }
+  | { readonly type: 'event'; readonly key: SpeechEventKey };
+
+/** 任务生命周期信号 → 说什么（**唯一的映射口径**，两条路共用）。 */
+const TASK_SPEECH_ACTIONS: Readonly<Record<TaskSpeechSignal, TaskSpeechAction>> = Object.freeze({
+  queued: { type: 'state', state: 'thinking' },
+  started: { type: 'state', state: 'working' },
+  completed: { type: 'event', key: 'complete' },
+  failed: { type: 'event', key: 'error' },
+});
+
+/** 事件路的话语键 → 任务生命周期信号（非任务生命周期的键 → null）。 */
+const TASK_SPEECH_SIGNALS_BY_KEY: Readonly<Partial<Record<SpeechKey, TaskSpeechSignal>>> =
+  Object.freeze({
+    thinking: 'queued',
+    working: 'started',
+    complete: 'completed',
+    error: 'failed',
+  });
+
+/**
+ * 事件路：话语键 → 任务生命周期信号。
+ *
+ * @param kind 事件路带来的话语键（'thinking' / 'working' / 'complete' / 'error'）
+ * @returns 对应的生命周期信号；不是任务生命周期键（'move' / 'select' / 'support'）→ null
+ */
+export function taskSpeechSignalForKey(kind: SpeechKey): TaskSpeechSignal | null {
+  return TASK_SPEECH_SIGNALS_BY_KEY[kind] ?? null;
+}
+
+/**
+ * 任务生命周期信号 → 说什么（**唯一的映射口径**，两条路共用）。
+ *
+ * @param signal 任务生命周期信号
+ * @returns 该信号对应的气泡动作（状态键喂触发链 / 事件键直接冒）
+ */
+export function taskSpeechActionFor(signal: TaskSpeechSignal): TaskSpeechAction {
+  return TASK_SPEECH_ACTIONS[signal];
+}
+
+/**
+ * 快照路：任务相位跳变 → 任务生命周期信号（null = 本次不播报）。
+ *
+ * ★ 这一段是快照路的**唯一**判断口径（与事件路共用同一份「说什么」——
+ *   差别只在**怎么知道有事发生**：事件路有事件时刻，快照路只有「相位跳变 + 基线是否已建立」）。
+ *
+ * 判定：
+ *   - 'entered-queued' / 'entered-running' / 'entered-completed' / 'entered-failed'
+ *     ⇒ 相位真的跳变了（客户端在场时发生的）⇒ 对应信号；
+ *   - 'seeded'（此前没有相位记录）+ seenBefore = true
+ *     ⇒ 该单位此前**已被快照路同步过** ⇒ 这次冒出来的相位是客户端在场时接的活 ⇒ 播报；
+ *   - 'seeded' + seenBefore = false
+ *     ⇒ 这是客户端看到的**第一份**快照 ⇒ **不补说**（存量任务状态不当新事件播报）；
+ *   - 'unchanged' / 'cleared' ⇒ 没有新事件 ⇒ 不播报；
+ *   - 'entered-awaiting_approval' / 'entered-cancelled'
+ *     ⇒ 没有对应的通用句池 ⇒ 不播报（等裁决 / 被取消不是一句话的事）。
+ *
+ * why 与 snapshotGestureCueFor 同一把钥匙（task_210_03_02 / R2 立的基线）：
+ *   两条路对「客户端在场时发生的跳变」的认定口径必须一致 ——
+ *   否则会出现「手势演了但没说话」或「说话了但没手势」的半截表现。
+ *
+ * @param phase 本次落板后的单位相位
+ * @param transition 相位迁移结果（TaskPhaseBoard.apply 的返回值）
+ * @param seenBefore 该单位此前是否已被快照路同步过至少一次
+ * @returns 该播报的生命周期信号；不该播报 → null
+ */
+export function snapshotTaskSpeechSignal(
+  phase: UnitTaskPhase,
+  transition: TaskPhaseTransition,
+  seenBefore: boolean,
+): TaskSpeechSignal | null {
+  switch (transition) {
+    case 'entered-queued':
+      return 'queued';
+    case 'entered-running':
+      return 'started';
+    case 'entered-completed':
+      return 'completed';
+    case 'entered-failed':
+      return 'failed';
+    case 'seeded': {
+      // 首帧不补说：客户端的第一份快照里冒出来的相位是**存量状态**，不是新事件。
+      if (!seenBefore) return null;
+      if (phase === 'queued') return 'queued';
+      if (phase === 'running') return 'started';
+      if (phase === 'failed') return 'failed';
+      // 'completed' 不在名单里：快照路对「无前相位」的完成态本来就落 'none'（不补演庆祝）。
+      return null;
+    }
+    default:
+      return null;
+  }
 }
