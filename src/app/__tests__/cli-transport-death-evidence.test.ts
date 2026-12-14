@@ -49,7 +49,7 @@ function fakeProcRoot(): string {
 /** 死前输出的 12 行（真机形状：CLI 死前吐的最后几句）。 */
 const DEAD_OUTPUT_LINES = Array.from(
   { length: 12 },
-  (_, index) => `stdout: 第 ${index + 1} 句：正在收尾（mcode exec）`
+  (_, index) => `第 ${index + 1} 句：正在收尾（mcode exec）`
 );
 
 describe('死亡证据：信号名映射（退出码 ⇒ 信号名）', () => {
