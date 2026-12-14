@@ -472,6 +472,47 @@ export interface McpBranchAvailability {
   readonly reason: string | null;
 }
 
+/**
+ * 续 WIP 触点枚举探针的一次结果（@since task_1797257833770_50）。
+ *
+ * `touched` = 同一 baseCommit 上探到的全部触点文件（路径已排序去重）；
+ * `sources` = 每个触点来自哪一路（`branch:<名>` / `worktree:<任务目录名>`），排障用。
+ */
+export interface McpWipTouchedFiles {
+  /** true = 探到了（files 是真实结论，可能为空 = 真没有 WIP）；false = 判不了（看 reason）。 */
+  readonly available: boolean;
+  /** 人话原因（available=false 时给派单方看；探到了为 null）。 */
+  readonly reason: string | null;
+  /** 解析后的基点 commit（判不了为 null）。 */
+  readonly baseCommit: string | null;
+  /** 请求里的分支名（给了才带）。 */
+  readonly branch?: string;
+  /** 触点文件清单（repo-relative，排序去重；封顶 500，超出截断）。 */
+  readonly touched: readonly string[];
+  /**
+   * 探到的 untracked 文件清单（@since task_1797257833770_50 R1）—— 只枚举、**不进预检裁决**：
+   *   G2 的写范围裁决域是已跟踪改动（untracked 走豁免登记），把它们算进 foreign 会误杀
+   *   合法交付形态；这里如实带出供派单方自查（放行单的证据链同理）。
+   */
+  readonly untracked: readonly string[];
+  /** 触点数超过封顶被截断（差集结论仍有效，只是清单不全）。 */
+  readonly truncated: boolean;
+  /** 触点来源（`branch:<名>` / `worktree:<任务目录名>`；判不了为空）。 */
+  readonly sources: readonly string[];
+}
+
+/**
+ * 续 WIP 触点枚举探针的端口形状（@since task_1797257833770_50）——
+ * `host.wipTouchedFiles` 的类型；生产实现见 stratix-gateway/service/wip-touched-files.ts。
+ */
+export interface WipTouchedFilesProbe {
+  readonly probe: (input: {
+    readonly baseRef: string;
+    readonly branch?: string;
+    readonly characterId?: string;
+  }) => Promise<McpWipTouchedFiles>;
+}
+
 /** Atlas 全局 MCP 的窄服务面；实现复用 HTTP/Atlas 已有的同一批服务实例。 */
 export interface AtlasMcpHost {
   readonly projection: Pick<AtlasProjectionService, 'snapshot'>;
@@ -564,6 +605,25 @@ export interface McpHost {
     readonly branch: string;
     readonly characterId?: string;
   }) => Promise<McpBranchAvailability>;
+  /**
+   * **续 WIP 触点枚举探针**（@since task_1797257833770_50）—— 派单**受理前**的
+   * 「续 WIP 预检」用：同一 baseCommit 上已压着未提交（或已提交未合并）改动时，
+   * 把 `touched − allowedPaths` 的差集非空派单在受理前拒掉（零副作用），
+   * 逐文件点名缺失的放行项；显式 `allowForeign` 可放行但回执与警示都留痕。
+   *
+   * why 是端口：枚举要问 git（分支 diff / worktree 内 diff + ls-files）与工作区登记处
+   *   —— MCP 工具层零 fs / 零子进程（见本文件头纪律），问不到就不问。
+   *   权威实现见 stratix-gateway/service/wip-touched-files.ts，组合根接线见
+   *   src/stratix-gateway/index.ts。
+   *
+   * 契约：
+   *   - **只读** —— 探针不 checkout、不 stash、不 commit、不写登记处（受理前零副作用）;
+   *   - **fail-open** —— 探不出来（基点解析失败 / git 不在 / 登记处读不到）⇒ 回
+   *     `available: false` + 人话 reason（工具据此放行：后果仍由交付门禁 G2 兜住，
+   *     不能把整条派单链打死）；
+   *   - 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 不挂这个键 ⇒ 派单行为逐字不变。
+   */
+  readonly wipTouchedFiles?: WipTouchedFilesProbe;
   /**
    * **残单收编**（@since task_1797086285215_18）—— 把「账本里在办、世界态里没有」的任务行
    * 收编进世界态，让 `stratix_task_status` / `stratix_task_cancel` / `stratix_world_snapshot`
