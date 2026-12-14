@@ -1,3 +1,4 @@
+import { WORKSPACE_UNAVAILABLE_FAILURE_CODE, ZERO_CHANGE_FAILURE_CODE } from './result';
 import {
   DEFAULT_INSTANCE_ID,
   MAX_MISSION_CHECKPOINTS,
@@ -13,7 +14,6 @@ import {
   type MissionView,
   type ProjectInstanceId,
 } from './types';
-import { WORKSPACE_UNAVAILABLE_FAILURE_CODE, ZERO_CHANGE_FAILURE_CODE } from './result';
 
 export type MissionErrorCode = 'illegal-transition';
 
@@ -100,14 +100,19 @@ export const MISSION_BRIEF_FIELDS = ['requirements', 'acceptance', 'deliverables
  *   零改动交付则没有可复核的交付物，两者都不能推动编组收尾。连带 cancel 还会把同编组下**已完成待复核**的
  *   任务一并打死（真机事故 2026-12-12 22:5x：任务因 `git worktree add -b` 失败即落 failed，
  *   编组任务 mission_1797084794236_11 被连带打成 cancelled，而它下面的 R5 任务已完成待复核）。
+ * - `awaiting_review` —— **崩溃改判**（@since task_1797268131392_88）：仅在执行环已核对
+ *   「CLI/transport 崩溃类 + 验尸真门禁绿 + 交付非空」并写下受信标注 `cli_crash_but_gates_green`
+ *   时命中。任务**仍**如实落 failed（failed 取值不动），编组改落既有 `awaiting_review` 相位
+ *   等父会话复核裁决 —— 不由系统替父会话拍板中止，也不新增相位。
  *
  * why 分类码由 result.ts 的前缀表给出（人话前缀 → 机器码）：本函数**只读分类码**，
  * 不自己认人话、不自己判前缀 —— 判据只有一份（`taskFailureCode`）。
  *
  * why 相位词表不变：`hold` 不是新相位 —— 编组任务**不动**（留在原相位），只是**不**触发
- * 那条 failed → cancelled 的转移。检查点 / 审计由上层写（写明「基础设施相位失败，不连带 cancel」）。
+ * 那条 failed → cancelled 的转移。`awaiting_review` 也不是新相位 —— 它是编组相位机**既有**的
+ * 相位（正常完成回报也落它）。检查点 / 审计由上层写（写明「基础设施相位失败，不连带 cancel」）。
  */
-export type MissionTaskFailureDisposition = 'abort' | 'hold';
+export type MissionTaskFailureDisposition = 'abort' | 'hold' | 'awaiting_review';
 
 /**
  * 触发 `hold` 的失败分类码名单。
@@ -122,13 +127,116 @@ const HOLD_ON_TASK_FAILURE_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * 崩溃类失败的**受信改判标注**（@since task_1797268131392_88）。
+ *
+ * what 这个标注是什么：CLI/transport 崩溃 ⇒ 任务如实落 failed，但**交付门禁全绿且交付非空**
+ *   —— 也就是「崩溃发生在收尾环节，货是真的」。这种失败不该由系统替父会话拍板中止编组，
+ *   标注一记，编组改落 awaiting_review，等父会话复核裁决。
+ *
+ * why 标注走**任务记录**而不是派给上层：判据（崩溃分类 + 绿验尸 + 非空交付）在结算那一刻
+ *   才齐备，结算发生在执行环内部；上层只拿结论，不自己重算。
+ */
+export const CLI_CRASH_BUT_GATES_GREEN = 'cli_crash_but_gates_green' as const;
+export type CliCrashButGatesGreen = typeof CLI_CRASH_BUT_GATES_GREEN;
+
+/**
+ * **CLI/transport 崩溃类**失败分类码枚举（@since task_1797268131392_88）。
+ *
+ * 逐个列明依据（合同要求「枚举逐个列明写依据」）：
+ *
+ * - `nonzero_exit` —— CLI 进程**异常退出**（人话前缀「CLI 异常退出：」）。依据：进程非零退出是
+ *   进程层事件，**不是**交付门禁的结论；崩溃可能发生在 worker 提交与现场保存**之后**，
+ *   所以「崩了」与「门禁红」是两件独立的事，必须分别取证。
+ * - `cli_error` —— transport / 适配器**报错**（人话前缀「CLI 报错：」）。依据：同上 —— 适配器
+ *   侧异常与交付门禁无因果关系；同样可能在交付完成后才发生。
+ *
+ * 两者共有的入选理由：**它们正是既有 postMortem 触发面**（只有这两类失败才会跑验尸），
+ * 所以「崩溃类」与「可验尸」是同一集合 —— 枚举不必另造判据。
+ *
+ * **门禁语义类 failureCode 一律不进枚举**（合同硬要求）：
+ * `verification_failed` / `write_scope_violation` / `delivery_evidence_incomplete` /
+ * `node_modules_real_directory` 是**门禁红**，本身就是「不通过」的结论，再让「崩溃改判」
+ * 去覆盖它们等于绕过门禁；`zero_change` 是「没有交付物」；`spawn_failed` 是 CLI **没起来**
+ * （无进程可崩，且现场多半还没成形）；`timeout` / `idle_timeout` / `output_budget_exceeded`
+ * 是预算与时序语义，不是进程崩溃；`aborted` / `restart_interrupted` 是**人为/编排**中断；
+ * `rate_limited` 是上游限流；`workspace_unavailable` 是基础设施相位。
+ * 上述一律走既有处置，不进崩溃改判。
+ */
+export const CLI_CRASH_FAILURE_CODES: ReadonlySet<string> = new Set([
+  'nonzero_exit',
+  'cli_error',
+]);
+
+/**
+ * **门禁语义类**失败分类码（@since task_1797268131392_88）—— 崩溃改判**禁止**触碰的那一组。
+ *
+ * why 单列一份而不是只写在注释里：合同要求「门禁语义类 failureCode 一律不进枚举」，
+ * 而「一律不进」得**可验证** —— 单列成具名集合后，守卫测试能直接断言两组**互斥**，
+ * 将来有人往崩溃枚举里加码时，这条互斥断言会先红。
+ */
+export const GATE_SEMANTIC_FAILURE_CODES: ReadonlySet<string> = new Set([
+  'verification_failed',
+  'write_scope_violation',
+  'delivery_evidence_incomplete',
+  'node_modules_real_directory',
+]);
+
+/**
+ * 崩溃改判的**验尸证据**形状（@since task_1797268131392_88）。
+ *
+ * why 收窄成这三个字段：判据只需要「验尸结论 + 门禁码 + 改动清单」，
+ * 不需要 worker 自述、不需要读文本、更不需要第二份任务状态。
+ */
+export interface CliCrashPostMortemEvidence {
+  /** 验尸门禁结论：`passed` 才是「真门禁绿」。 */
+  readonly status: 'passed' | 'failed';
+  /** 门禁失败码；真门禁绿时恒为 null（防御性要求，见 `cliCrashReviewReason`）。 */
+  readonly failureCode?: string | null;
+  /** 改动清单（非空 ⇒ 交付非空）。 */
+  readonly changes: readonly string[];
+}
+
+/**
+ * 崩溃类失败 → 受信改判标注（@since task_1797268131392_88）。
+ *
+ * 三条判据**同时**成立才给标注：
+ *  ① failureCode 属 CLI/transport 崩溃类枚举；
+ *  ② postMortem 真门禁绿（`status === 'passed'` **且** `failureCode` 为空）；
+ *  ③ 交付非空（`changes.length > 0`）。
+ *
+ * why 要显式要求 `failureCode` 为空：`status` 与 `failureCode` 在类型上并不互相约束，
+ * 真门禁绿的定义应当显式写全，不靠「审计构造时恰好一致」的下游不变量兜底。
+ *
+ * @param failureCode 失败分类码（`taskFailureCode(...)` 的结果）。
+ * @param postMortem 验尸证据；null / 缺省 ⇒ 无标注（保守：没证据不改判）。
+ */
+export function cliCrashReviewReason(
+  failureCode: string | null,
+  postMortem: CliCrashPostMortemEvidence | null,
+): CliCrashButGatesGreen | null {
+  if (failureCode === null) return null;
+  if (!CLI_CRASH_FAILURE_CODES.has(failureCode)) return null;
+  if (!postMortem || postMortem.status !== 'passed') return null;
+  if (postMortem.failureCode !== null && postMortem.failureCode !== undefined) return null;
+  if (postMortem.changes.length === 0) return null;
+  return CLI_CRASH_BUT_GATES_GREEN;
+}
+
+/**
  * 编组任务对一次任务失败的处置（@since task_1797096446632_29）。
  *
  * @param failureCode 失败分类码（`taskFailureCode(...)` 的结果）；null / 未知码 ⇒ `abort`（既有口径）。
+ * @param failureReviewReason 执行环核对验尸审计后给出的受信标注；缺省保持旧行为。
  */
 export function missionDispositionForTaskFailure(
-  failureCode: string | null
+  failureCode: string | null,
+  failureReviewReason: string | null = null,
 ): MissionTaskFailureDisposition {
+  // 崩溃改判要**双重**确认：标注在位（执行环核过绿验尸 + 非空交付），
+  //   且这里独立复核分类码仍属崩溃类 —— 标注不该单方面决定编组相位。
+  if (failureReviewReason === CLI_CRASH_BUT_GATES_GREEN
+    && failureCode !== null
+    && CLI_CRASH_FAILURE_CODES.has(failureCode)) return 'awaiting_review';
   if (failureCode === null) return 'abort';
   return HOLD_ON_TASK_FAILURE_CODES.has(failureCode) ? 'hold' : 'abort';
 }

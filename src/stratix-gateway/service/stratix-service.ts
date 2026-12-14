@@ -607,6 +607,8 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
         : {}),
       // 编组任务收尾（task_076 语义，与渲染侧组合根 main-entry.ts 同一口径）：
       //   任务 completed → mission awaiting_review（待复核）；任务 failed → mission cancelled（中止语义）。
+      //   @since task_1797268131392_88：受信崩溃标注（`cli_crash_but_gates_green`）+ 绿验尸 +
+      //   非空交付是唯一的 failed → awaiting_review 例外；其余 failed 连坐语义不动。
       //   @since task_1797009318241_10：completed 不再直接关单（done 只认复核后的显式关闭）。
       // why 组合根兜底接线（而不是留给调用方）：service 进程持有 core runtime（真相唯一），
       //   没人接线的话 —— 任务在 service 里跑完了，mission 却永远停在 running。
@@ -644,6 +646,11 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
               missionId: record.missionId ?? null,
               // 输出全文：需求门裁定（围栏代码块）写在交付里，任务收尾据此解析。
               output: record.output,
+              // @since task_1797268131392_88：崩溃改判的受信标注透传（没有就不带这个键）。
+              //   标注是执行环内部算出来的，外部文本伪造不了 —— 类型收窄到受信字面量。
+              ...(record.failureReviewReason
+                ? { failureReviewReason: record.failureReviewReason }
+                : {}),
             }
           );
         }),
