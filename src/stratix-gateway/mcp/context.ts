@@ -13,6 +13,7 @@
 import type { ContextFileStore } from '../../app/services/context-file';
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
 import type { EvalOptimizeLoopReader } from '../../app/services/eval-optimize-loop';
+import type { EvalOptimizeDecisionPort } from './types';
 import type { GapLedger } from '../../app/services/gap-ledger';
 import type { CapabilityStore } from '../../app/services/persistence/capability-store';
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
@@ -174,6 +175,12 @@ export interface CoreMcpHostOptions {
    * 缺省 = 不挂这个键（与 requirementGates 同款）⇒ 副驾摘要如实报 not_available。
    */
   readonly evalLoops?: Pick<EvalOptimizeLoopReader, 'list'>;
+  /**
+   * 自循环裁决口（v1.61 · `stratix_eval_confirm` 的落点），透传到 `host.evalLoopDecisions`；
+   * 只有同进程 gateway（boot 了 service）装配。
+   * 缺省 = 不挂这个键 ⇒ 确认工具如实报 internal_error（绝不自己在 MCP 层写状态）。
+   */
+  readonly evalLoopDecisions?: EvalOptimizeDecisionPort;
   /**
    * 参考图校验口（mission_1796617749404_46 S1），透传到 `host.taskReferenceFiles`；
    * 生产实现 = `createNodeTaskReferenceFileProbe({ dataDir, ... })`（src/app/services/task-reference-files-node.ts）。
@@ -385,6 +392,8 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
   const gapLedger = options.gapLedger;
   const requirementGates = options.requirementGates;
   const evalLoops = options.evalLoops;
+  // 自循环裁决口（v1.61）：与 HTTP 确认口同一个 service 实例 —— 判定只有一套。
+  const evalLoopDecisions = options.evalLoopDecisions;
   const taskReferenceFiles = options.taskReferenceFiles;
   const taskResults = options.taskResults;
   const dispatchPolicy = options.dispatchPolicy;
@@ -463,6 +472,8 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(requirementGates ? { requirementGates } : {}),
     // 自循环读口（mission_1796770596007_7 S2）：没给就不挂这个键 —— needs_you 据此如实报 not_available。
     ...(evalLoops ? { evalLoops } : {}),
+    // 自循环裁决口（v1.61）：没给就不挂这个键 —— 确认工具据此如实报 internal_error。
+    ...(evalLoopDecisions ? { evalLoopDecisions } : {}),
     // 参考图校验口（mission_1796617749404_46 S1）：没给就不挂这个键 —— 派单给了参考图时
     //   工具据此如实拒收（fail-closed），绝不「不校验就放行」。
     ...(taskReferenceFiles ? { taskReferenceFiles } : {}),

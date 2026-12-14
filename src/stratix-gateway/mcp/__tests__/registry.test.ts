@@ -64,7 +64,7 @@ describe('MCP 工具注册表', () => {
     expect(registry.listTools().map((tool) => tool.name)).toEqual(registered);
   });
 
-  it('工具面按清单位次返回（六十三件，顺序固定）', () => {
+  it('工具面按清单位次返回（六十四件，顺序固定）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     expect(registry.listTools().map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot', // §2.1
@@ -130,6 +130,7 @@ describe('MCP 工具注册表', () => {
       'stratix_camera_center', //         §2.50（mission_1796679285548_11：镜头对到世界坐标）
       'stratix_camera_focus_unit', //     §2.51（mission_1796679285548_11：镜头对到某个单位）
       'stratix_vision_describe', //       §2.58（task_1797212020026_48：vision 域新开 —— 白名单内截图给视觉模型看）
+      'stratix_eval_confirm', //           §2.61（自循环 needs_driver 副驾确认 —— eval 域新开，位次排在末尾）
     ]);
   });
 

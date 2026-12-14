@@ -675,6 +675,10 @@ function evalLoopInput(loop: EvalOptimizeLoopState, instanceId: string): NeedsYo
     since: driverAction ? driverAction.requestedAt : loop.updatedAt,
     // 没有可读原因就不传：缺省句由 core/needs-you 给，这里不另写一份。
     ...(detail === undefined ? {} : { detail }),
+    // 确认工具的入参（v1.61 · `stratix_eval_confirm`）：任务 id + 这条自循环登记在案的副驾 id。
+    // 没登记副驾（needs_human 或老账本没记）就不给 driver_id —— action 的参数不许编。
+    taskId: loop.taskId,
+    driverId: driverAction?.driverId ?? null,
     // 认领目标 = **请求的副本 id**（不是 loop.instanceId）：老账本没记副本时，认领的就是当前这个副本。
     instanceId,
   };

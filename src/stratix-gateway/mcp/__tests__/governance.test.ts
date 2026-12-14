@@ -782,7 +782,7 @@ describe('stratix_copilot_status · needs_you 段（mission_1796770596007_7 S2�
           status: 'needs_driver',
           // updatedAt 故意晚于人工那条：since 必须取 driverAction.requestedAt（最近一次发出确认请求的时刻）。
           updatedAt: 990,
-          driverAction: { requestedAt: 800, summary: '等副驾确认合并' },
+          driverAction: { requestedAt: 800, summary: '等副驾确认合并', driverId: 'copilot-a' },
         }),
         loop({
           loopId: 'loop-human',
@@ -823,8 +823,8 @@ describe('stratix_copilot_status · needs_you 段（mission_1796770596007_7 S2�
       blockedKind: 'decision',
       title: '评估-优化自循环（任务 task-driver）',
       ageUnknown: false,
-      // 认领目标 = 请求的副本 id。
-      action: { tool: 'stratix_driver_claim', args: { instance_id: 'project-a' } },
+      // 确认工具的入参 = 任务 id + 这条自循环登记在案的副驾 id。
+      action: { tool: 'stratix_eval_confirm', args: { task_id: 'task-driver', driver_id: 'copilot-a' } },
       detail: '自循环等活跃副驾确认（needs_driver）：等副驾确认合并',
     });
     expect(needsYou.items[2]).toMatchObject({
@@ -866,7 +866,7 @@ describe('stratix_copilot_status · needs_you 段（mission_1796770596007_7 S2�
     );
     expect([...referenced].sort()).toEqual([
       'stratix_copilot_status',
-      'stratix_driver_claim',
+      'stratix_eval_confirm',
       'stratix_mission_status',
     ]);
     for (const name of referenced) expect(names.has(name)).toBe(true);
@@ -920,7 +920,7 @@ describe('stratix_copilot_status · needs_you 段（mission_1796770596007_7 S2�
     expect(needsYou.items[0]).toMatchObject({
       id: 'eval_loop:loop-legacy',
       since: 800,
-      action: { tool: 'stratix_driver_claim', args: { instance_id: DEFAULT_INSTANCE_ID } },
+      action: { tool: 'stratix_eval_confirm', args: { task_id: 'task-x' } },
     });
   });
 
