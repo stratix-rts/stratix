@@ -16,6 +16,7 @@
 import type { TaskResultEnvelope, TaskResultFile } from '../../app/services/task-result';
 import type { HudCommand, WorldState } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
+import { isNarrowViewport, onNarrowViewportChange } from '../layout/narrow-viewport';
 
 import { buildTaskAssignCommand, buildTaskCancelCommand } from './agent-catalog';
 import {
@@ -204,6 +205,10 @@ function renderBacklogRow(row: MissionBacklogRow, model: MissionBacklogModel): s
 }
 
 export interface StratTaskBoardElement extends HTMLElement {
+  /** 折叠态（窄屏下默认折叠：只留头栏一行）。 */
+  readonly collapsed: boolean;
+  /** 折叠 / 展开看板（用户意图；入口是头栏的折叠钮）。 */
+  toggleCollapsed(): void;
   readonly model: TaskBoardModel;
   readonly results: readonly TaskResultEnvelope[];
   readonly lastState: WorldState | null;
@@ -235,6 +240,12 @@ export function defineTaskBoard(): typeof HTMLElement {
     private _refreshPromise: Promise<void> | null = null;
     private _refreshAgain = false;
     private _generation = 0;
+    /** 折叠态（折叠时只留头栏一行 —— 窄屏保战场可见）。 */
+    private _collapsed = false;
+    /** 窄屏判定（mission_1796617749565_88）。 */
+    private _narrow = false;
+    /** 窄屏断点监听（跨断点时自动折叠）；退订在 disconnectedCallback —— 不漏订阅。 */
+    private _narrowUnsub: (() => void) | null = null;
 
     get model(): TaskBoardModel { return this._model; }
     get results(): readonly TaskResultEnvelope[] { return this._results; }
@@ -251,6 +262,9 @@ export function defineTaskBoard(): typeof HTMLElement {
     connectedCallback(): void {
       if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
       this.renderChrome();
+      // 窄屏（mission_1796617749565_88）：看板默认折叠成一行 —— 窄屏下看板卡片与
+      //   会话面板在流里叠起来会把战场中心盖住（相机中心单位连头顶名牌都读不到）。
+      this.bindNarrowViewport();
       this.bindAdapter();
       this.render();
       void this.refresh();
@@ -259,7 +273,36 @@ export function defineTaskBoard(): typeof HTMLElement {
     disconnectedCallback(): void {
       this._unsubscribe?.();
       this._unsubscribe = null;
+      this._narrowUnsub?.();
+      this._narrowUnsub = null;
       this._generation += 1;
+    }
+
+    get collapsed(): boolean { return this._collapsed; }
+
+    /** 折叠 / 展开看板（头栏折叠钮触发；折叠后只留头栏一行）。 */
+    toggleCollapsed(): void {
+      this._collapsed = !this._collapsed;
+      this.toggleAttribute('collapsed', this._collapsed);
+      this.render();
+    }
+
+    /**
+     * 窄屏断点：窄屏 ⇒ 看板折叠成一行；宽屏不动（1440 既有布局逐项不变）。
+     * why 变宽时不自动展开：用户的折叠意图不被窄屏判定推翻。
+     */
+    private bindNarrowViewport(): void {
+      this._narrow = isNarrowViewport();
+      if (this._narrow) this._collapsed = true;
+      this.toggleAttribute('collapsed', this._collapsed);
+      if (this._narrowUnsub) return;
+      this._narrowUnsub = onNarrowViewportChange((narrow) => {
+        this._narrow = narrow;
+        if (!narrow) return;
+        this._collapsed = true;
+        this.toggleAttribute('collapsed', true);
+        this.render();
+      });
     }
 
     async refresh(): Promise<void> {
@@ -561,11 +604,11 @@ export function defineTaskBoard(): typeof HTMLElement {
           .muted { color: var(--srf-text-muted); }
           .small { font-size: var(--srf-font-size-xs); }
           button { font: inherit; }
-          .refresh, .action {
+          .refresh, .action, .toggle {
             padding: var(--srf-spacing-xxs) var(--srf-spacing-xs); background: transparent; color: var(--srf-text);
             border: var(--srf-border-width) solid var(--srf-border-strong); border-radius: var(--srf-radius); cursor: pointer;
           }
-          .refresh:focus-visible, .action:focus-visible, summary:focus-visible, a:focus-visible {
+          .refresh:focus-visible, .action:focus-visible, .toggle:focus-visible, summary:focus-visible, a:focus-visible {
             outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: var(--srf-spacing-xxs);
           }
           .columns { display: grid; gap: var(--srf-spacing-sm); }
@@ -655,10 +698,21 @@ export function defineTaskBoard(): typeof HTMLElement {
           .backlog-foot:empty { display: none; }
           /* 四列的标题：与上面的待办区分开（这一块是角色任务）。 */
           .columns-caption { padding: 0 var(--srf-spacing-xxs); }
+          /* —— 折叠态（mission_1796617749565_88；只追加在既有规则之后）——
+             窄屏下看板折叠成一行（只留头栏），把战场中央带让出来；
+             折叠钮在宽屏隐藏（display:none）⇒ 1440 既有布局逐项不变（不占位、不换行）。 */
+          .toggle { display: none; }
+          :host([collapsed]) .backlog,
+          :host([collapsed]) .columns-caption,
+          :host([collapsed]) .columns { display: none; }
+          @container (max-width: 700px) {
+            .toggle { display: inline-flex; align-items: center; }
+          }
         </style>
         <section class="panel" part="panel" aria-label="任务看板">
           <header class="head">
             <span class="title">任务看板</span>
+            <button type="button" class="toggle" data-action="toggle-panel" aria-expanded="true" title="展开看板">展开看板</button>
             <button type="button" class="refresh" data-action="refresh">刷新</button>
           </header>
           <div class="small muted" data-role="summary"></div>
@@ -687,6 +741,7 @@ export function defineTaskBoard(): typeof HTMLElement {
             this.runBacklogAction(action, button);
             return;
           }
+          if (action === 'toggle-panel') { this.toggleCollapsed(); return; }
           if (action === 'refresh') void this.refresh();
           else this.runAction(action, button.getAttribute('data-task') ?? '', button);
           return;
@@ -713,6 +768,13 @@ export function defineTaskBoard(): typeof HTMLElement {
       const root = this.shadowRoot;
       if (!root) return;
       this._model = resolveTaskBoard(this._results, this._state);
+      const toggleBtn = root.querySelector<HTMLButtonElement>('button[data-action="toggle-panel"]');
+      if (toggleBtn) {
+        const label = this._collapsed ? '展开看板' : '收起看板';
+        if (toggleBtn.textContent !== label) toggleBtn.textContent = label;
+        toggleBtn.setAttribute('aria-expanded', String(!this._collapsed));
+        toggleBtn.setAttribute('title', label);
+      }
       const summary = root.querySelector('[data-role="summary"]');
       if (summary) summary.textContent = `${this._model.total} 条真实任务结果 · 状态只读，点卡片查看证据`;
       const feedback = root.querySelector('[data-role="feedback"]');
