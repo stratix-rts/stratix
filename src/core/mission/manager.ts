@@ -282,9 +282,10 @@ export interface MissionManager {
   removeMission(missionId: string): MissionView | null;
   /**
    * running → done：任务回报完成。
-   * **当前没有 HudCommand 能到达它**（契约里没有 mission.complete）：world 侧上报完成事件时调用，
-   * 或由 agent-link 的回报消息驱动（TODO(v3.x) 接回报链路）。先留出纯逻辑入口，
-   * 免得回报落地时再回头改状态机 —— 迁移规则早写在 machine.ts 并有单测兜着。
+   * 回报链路已落地（初版注释「没有命令能到达它」已成历史）：挂 mission_id 的角色任务
+   * completed 后自动把编组任务推到 awaiting_review，父会话复核后经
+   * stratix_mission_complete（→ mission.complete 命令 → runtime → 本入口）显式关单；
+   * world 侧上报完成事件仍直调本入口。迁移规则写在 machine.ts 并有单测兜着。
    *
    * @since task_1797009318241_10 相位守门改为**只认 awaiting_review**：done 只认复核后的显式关闭，
    *   running 上直接 complete 是非法迁移（空收尾关单的闸门）。

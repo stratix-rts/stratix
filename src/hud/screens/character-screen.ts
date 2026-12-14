@@ -17,7 +17,7 @@
  *   4. 本地改角色数值 —— 等级/经验只认 core 广播的 WorldState.characters，本屏一改就发命令等回广播；
  *   5. 渲染未经转义的用户数据 —— 角色名与提示词（persona）都是自由文本，一律走 escapeHtml；
  *   6. 泄漏监听器 / 定时器 —— disconnectedCallback 必须退订并清 timer（perf 硬约束）；
- *   7. 自己改 mount 接线 —— 本屏尚未被 main-screen 挂载（见文件末 TODO(v3.task_019)）。
+ *   7. 自己改 mount 接线 —— 挂载装配由 main-screen 统一负责（本屏只出工厂，不自改壳）。
  *
  * 经验增长动画钩子（占位，事件驱动）：
  *   本屏通过**前后两帧快照的经验差**观察到增长（gained > 0）后做两件事：
@@ -77,8 +77,8 @@
  *   两者派同一个 DOM 事件 `strat-character-create`（冒泡 + composed），由组合根接既有建档向导
  *   —— HUD 不发 HudCommand（与战场空态同一装配口径）。
  *
- * 挂载接线：TODO(v3.task_019) —— 本屏目前只提供 mountCharacterScreen 工厂，
- *   尚未接进 main-screen / hud-dev-entry（由 task_019 的屏位路由接线任务统一挂载，避免两个任务同时改同一处壳）。
+ * 挂载接线（已完成）：main-screen 经本屏的 mountCharacterScreen 工厂统一挂载；
+ *   屏位路由装配归壳侧负责，本屏不自改，避免两处同时改同一处壳。
  */
 
 // 纯函数 / 常量的跨层 import（与 onboarding-catalog 同一例外口径：core/character 的校验真相不另抄一份）。

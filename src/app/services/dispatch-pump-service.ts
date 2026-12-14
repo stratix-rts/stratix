@@ -9,6 +9,8 @@
  *   限流熔断器读口……全部可注入）。
  * 输出：DispatchPumpService —— start / stop / tick（手动触发一拍）/ snapshot（读口 `GET /api/dispatch/pump`
  *   的数据面）/ httpResponse（与框架无关的响应）。
+ *   副驾侧：每拍把这一拍的「派单失配」清单整份写进进程内收件箱（core/needs-you/unmatched-inbox.ts），
+ *   「需要你」投影从那儿读出、画成收件箱条目（@since task_1797204510300_27；needs-you 保持纯读投影）。
  * 禁止事项：
  *   1. 重复起 worker 进程 / 起不该起的 —— 缺省 wake 端口是**真唤醒 adapter**（SAC FIX4b · R3-01 起
  *      `STRATIX_DISPATCH_WAKE` 缺省开，SAC B05b 接的 src/app/services/wake-adapter.ts：openclaw 通道
@@ -26,7 +28,7 @@ import { randomUUID } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
-import { DEFAULT_CLAIM_LEASE_MS } from '@stratix/task-engine';
+import { DEFAULT_CLAIM_LEASE_MS, deriveGoalTitle } from '@stratix/task-engine';
 
 import type { CapabilityRecord } from '../../core/capability';
 import {
@@ -61,7 +63,9 @@ import {
   encodeCopilotEventPacket,
   latestCopilotEventPackets,
   parseCopilotEventPackets,
+  processUnmatchedInbox,
   type CopilotEventPacket,
+  type UnmatchedInbox,
 } from '../../core/needs-you';
 import { MAX_WAKE_TICKETS, type IssuedWakeTicket } from '../../core/task';
 import type { CharacterTask, MissionView, TaskLinkRecord } from '../../core/types';
@@ -214,6 +218,12 @@ export interface DispatchPumpSettings {
   readonly wakeStartupConfirmMs?: number;
   /** 事件外送口（缺省只进泵自己的事件环）。 */
   readonly onEvent?: (event: DispatchPumpEvent) => void;
+  /**
+   * 派单失配（unmatched）清单的进程内收件箱（@since task_1797204510300_27）——
+   * 缺省 = 进程内那一份（core/needs-you/unmatched-inbox.ts；needs-you 的「需要你」投影从那儿读）。
+   * 注入是为了让单测不碰进程内那份（产品路径走缺省）。
+   */
+  readonly unmatchedInbox?: UnmatchedInbox;
   /**
    * 各池本小时已花（键 = 池名；缺省不给数据 = 预算不设限）。
    * why 是端口：A2 的预算只有 `perHour` 上限，仓库里没有「谁花了多少」的记账 ⇒ 谁记账谁递进来。
@@ -591,6 +601,9 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
   // 副驾事件包存档（SAC D11 ③）：懒加载落盘件 —— 构造与每拍都不碰磁盘，第一条包写入时才读档。
   const copilotEvents =
     options.copilotEvents ?? createNodeCopilotEventArchive({ dataDir: options.dataDir, logger: warn });
+  // 派单失配清单的进程内收件箱（@since task_1797204510300_27）：写入方在泵侧，
+  // 读方是 needs-you 的「需要你」投影（core/needs-you/unmatched-inbox.ts）。
+  const unmatchedInbox = options.unmatchedInbox ?? processUnmatchedInbox();
   const readRegistry =
     options.ports.readRegistry ?? ((): readonly CapabilityRecord[] => capabilityStore?.load().records ?? []);
   const readBreaker = options.ports.rateLimitSnapshot ?? ((): PumpBreakerSnapshot => ({ channels: [], now: now() }));
@@ -723,6 +736,8 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
     try {
       const world = options.ports.getState();
       const tasks = world.tasks ?? EMPTY_TASKS;
+      // 任务表按 id 索引（派单失配条目要带任务上下文：标题 / 编组 / 入队时刻）。
+      const taskById = new Map<string, CharacterTask>(tasks.map((task) => [task.id, task]));
       const dispatchableTasks = tasks.filter((task) => {
         const delivery = task.workspace?.delivery;
         if (task.status !== 'queued' || !delivery) return true;
@@ -883,6 +898,33 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
       }
       if (unmatchedSeen.size > MAX_UNMATCHED_SEEN) unmatchedSeen.clear();
 
+      // 4.5 派单失配清单进「需要你」收件箱（@since task_1797204510300_27）：
+      //     写入方在泵侧（needs-you 保持纯读投影，不写 store、不改状态机）—— 每拍把这一拍的
+      //     unmatched 清单**整份**写进进程内收件箱，投影从那儿读出、画成收件箱条目。
+      //     整份替换 = 清单就是「当前」的事实：被领走的任务下一拍就不再出现；
+      //     同任务号重复产出不堆叠（一个任务一拍一条，投影那边再按 id 去重，与既有条目同一口径）。
+      unmatchedInbox.publish(
+        decision.unmatched.map((item) => {
+          const entity = taskById.get(item.taskId);
+          const prompt = entity?.prompt ?? '';
+          const title = prompt.trim() === '' ? undefined : `${deriveGoalTitle(prompt)}（${item.taskId}）`;
+          const missionId = entity?.missionId ?? undefined;
+          return {
+            id: item.taskId,
+            reason: item.reason,
+            ...(title === undefined ? {} : { title }),
+            ...(missionId === undefined ? {} : { missionId }),
+            blocks: [...item.blocks],
+            detail: item.detail,
+            queuedMs: item.queuedMs,
+            // 排队起始时刻 = 任务的 createdAt（实体上已有的时间戳，不编造）；
+            // 任务读不到时用「本拍时刻 − 排队时长」——同一个值的另一种写法。
+            since: entity?.createdAt ?? at - item.queuedMs,
+          };
+        }),
+        at,
+      );
+
       // 5. 各池的运行态带进下一拍；票据日志：过期的清掉，超上限时最老的让位（与 A1 票台满时的做法一致）。
       pools = decision.pools;
       workerWakeAt = decision.workerWakeAt;
@@ -962,6 +1004,8 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
       stopped = true;
       clearTimer?.();
       clearTimer = null;
+      // 泵停了 ⇒ 不再产出新的事实 ⇒ 进程内那份失配清单清空（不让人对着上一拍的旧清单做决定）。
+      unmatchedInbox.clear();
       // 有拍在跑：等它收尾再放租约（tick 的 finally 里放）。
       if (!ticking) releaseLease();
     },

@@ -680,7 +680,8 @@ function evalLoopInput(loop: EvalOptimizeLoopState, instanceId: string): NeedsYo
 /**
  * 未并回交付一路的扫描（@since task_1797175679268_3）—— **只读判定**：
  *   翻 done 视图的任务结果（分页、有界），逐条用可注入的探针判血统
- *   （git merge-base --is-ancestor <head> <base>，head/base 取每条信封自己的 workspace），
+ *   （git merge-base --is-ancestor <head> <当前基线 origin/master>；head 取信封 workspace.headCommit
+ *   —— 判据对照的是服务侧当前基线，信封里的交付时分叉点不参与判定，口径修正 task_1797202141806_16），
  *   **只把判成 unmerged 的翻成收件箱入参**；merged 不在等人、unknown 判不了（不猜）——
  *   两类都不入列，探针判不了多少条在返回值里如实带出（拼装层据此说明，不冒充「没有」）。
  *
@@ -1054,7 +1055,11 @@ export async function readNeedsYou(
  * 未并回交付的只读清单工具（@since task_1797175679268_3）
  * ------------------------------------------------------------------ */
 
-/** 未并回交付的判据一条：git merge-base --is-ancestor <head> <base>（口径见 docs/UNMERGED-DELIVERY.md）。 */
+/**
+ * 未并回交付的判据一条：git merge-base --is-ancestor <head> <当前基线 origin/master>
+ * （口径见 docs/UNMERGED-DELIVERY.md；口径修正 task_1797202141806_16 —— 基线从「信封里的交付时分叉点」
+ * 改成「服务侧当前基线」，旧口径恒判「未并回」）。
+ */
 
 /** 默认与上限：默认 50、上限 200（并回判定是每条一次 git 探针，不给无界调用留口子）。 */
 const UNMERGED_DELIVERIES_DEFAULT_LIMIT = 50;
@@ -1132,9 +1137,9 @@ export const unmergedDeliveriesTool: ToolSpec = {
   readOnly: true,
   errors: ['invalid_arguments', 'internal_error'],
   description: [
-    '列出已完成但尚未并回基线的任务交付（未并回 = 交付提交不是交付时基线的祖先，git merge-base --is-ancestor 判定；只读判定，不合并、不推送）。',
+    '列出已完成但尚未并回当前基线的任务交付（未并回 = 交付提交不是当前基线（origin/master）的祖先，git merge-base --is-ancestor 判定；只读判定，不合并、不推送）。',
     '何时用：收尾盘点哪些任务的活儿干完了但分支还悬着没并回（如父会话复核后忘了合并）、或交付前确认当前副本没有悬空交付；何时不用：看单份任务的完整结果信封用 stratix_task_result，看是否已并回之外的收尾状态用 stratix_copilot_status。',
-    '边界：只读；按 instance_id 隔离；每条带任务号 / 标题 / 分支 / 基线与末端提交 / 完成时间与 verdict=unmerged；已并回的不列，探针判不了（基线不可达、git 不可用、信封没记提交）的也不列、只在 unknown_count 如实报数（不猜结论）；完成时间缺失的条目 age_unknown=true、排序时排最后（不编造时间）。',
+    '边界：只读；按 instance_id 隔离；每条带任务号 / 标题 / 分支 / 交付时基线与末端提交 / 完成时间与 verdict=unmerged（判据对照的是服务侧当前基线 origin/master；条目里的 base_commit 是这条交付自己的分叉点，仅供定位分支）；已并回的不列，探针判不了（基线或提交不可达、git 不可用、信封没记提交）的也不列、只在 unknown_count 如实报数（不猜结论）；完成时间缺失的条目 age_unknown=true、排序时排最后（不编造时间）。',
     '上限与分页：单次最多返回 200 条（缺省 50），扫描窗口最多翻 200 条已完成结果；返回带 next_cursor，非空则还有下一页，用返回的 cursor 原样续读；支持 completed_after / completed_before 按完成时间（毫秒时间戳）过滤；判成 unmerged 的总数见 unmerged_count。',
   ].join('\n'),
   inputSchema: {

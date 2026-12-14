@@ -39,8 +39,10 @@ import { PULL_TASK_UNASSIGNED_CHARACTER_ID, type CharacterTask } from '../../cor
 import {
   COPILOT_EVENTS_FILE,
   buildEventPacket,
+  buildNeedsYouSummary,
   encodeCopilotEventPacket,
   parseCopilotEventPackets,
+  processUnmatchedInbox,
   type CopilotEventPacket,
 } from '../../core/needs-you';
 
@@ -1094,6 +1096,71 @@ describe('调度泵服务：unmatched（等太久仍无人可领）', () => {
     const again = await tickOf(h.service, T0 + 5 * INTERVAL);
     expect(again.unmatchedNew).toBe(1);
     expect(again.unmatched.map((item) => item.taskId)).toEqual(['hard']);
+  });
+});
+
+describe('调度泵服务：unmatched 清单进 needs-you 收件箱（投影接线）', () => {
+  let root: string;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-dispatch-pump-'));
+    // 进程内那份失配清单是跨用例的全局（产品路径就是它）：每个用例从干净状态起步。
+    processUnmatchedInbox().clear();
+  });
+  afterEach(() => {
+    processUnmatchedInbox().clear();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('泵产出 unmatched ⇒ 投影里出现对应条目；同一任务重复产出不堆叠', async () => {
+    const waited = 11 * 60_000;
+    const hard = task('hard', { difficulty: 'hard', createdAt: T0 - waited });
+    const h = harness({ dataDir: root, holderId: 'pump-a', tasks: [hard] });
+
+    // 一拍：这条任务排队太久没人能领 ⇒ 泵记下 unmatched。
+    const first = await tickOf(h.service, T0);
+    expect(first.unmatched.map((item) => item.taskId)).toEqual(['hard']);
+
+    // 收件箱里就是这一拍的当前清单（带任务上下文：入队时刻 / 标题 / 原因 / 挡下的门）。
+    expect(processUnmatchedInbox().list()).toEqual([
+      expect.objectContaining({
+        id: 'hard',
+        reason: 'tier',
+        since: T0 - waited,
+        queuedMs: waited,
+        blocks: ['tier_insufficient'],
+      }),
+    ]);
+    expect(processUnmatchedInbox().list()[0].title).toContain('（hard）');
+
+    // 投影里出现对应条目（kind=unmatched、人话文案、带任务上下文）。
+    const summary = buildNeedsYouSummary({ now: T0 });
+    expect(summary.items).toHaveLength(1);
+    expect(summary.items[0]).toMatchObject({
+      id: 'unmatched:hard',
+      kind: 'unmatched',
+      taskId: 'hard',
+      since: T0 - waited,
+      waitingMs: waited,
+      action: { tool: 'stratix_task_status', args: { task_id: 'hard' } },
+    });
+    expect(summary.items[0].detail).toContain('排队超过时限仍无人可领');
+    expect(summary.counts.unmatched).toBe(1);
+
+    // 下一拍还是同一条 ⇒ 收件箱里一份、投影里一条（不堆叠）。
+    h.setClock(T0 + INTERVAL);
+    const second = await tickOf(h.service, T0 + INTERVAL);
+    expect(second.unmatched.map((item) => item.taskId)).toEqual(['hard']);
+    expect(processUnmatchedInbox().list()).toHaveLength(1);
+    const again = buildNeedsYouSummary({ now: T0 + INTERVAL });
+    expect(again.items.filter((item) => item.kind === 'unmatched')).toHaveLength(1);
+    expect(again.counts.unmatched).toBe(1);
+
+    // 任务被领走（不再排队）⇒ 下一拍清单清空，收件箱里不再有它。
+    h.setTasks([]);
+    h.setClock(T0 + 2 * INTERVAL);
+    await tickOf(h.service, T0 + 2 * INTERVAL);
+    expect(processUnmatchedInbox().list()).toEqual([]);
+    expect(buildNeedsYouSummary({ now: T0 + 2 * INTERVAL }).items).toEqual([]);
   });
 });
 

@@ -26,10 +26,27 @@ const TITLE_BRACKET_MARKER = /^\[[A-Z][A-Z0-9_]{1,40}\]\s*/;
 const TITLE_SENTENCE_END = /[。！？!?]/;
 
 /**
+ * 行首 Markdown 标题记号（ATX heading）：一或多个 # 后接空白，或整行恰好只有 #（如 `###`）。
+ *
+ * why 单独认它（@since task_1797199111114_3，owner 2026-12-07 21:43 拍板口径）：
+ * stratix_task_assign 带 title 时落库形态是「# <标题> + 空行 + prompt 原文」，首行就是标题 ——
+ * 这种需求全文的首行走**逐字分支**：只剥行首 # 记号与首尾空白，句末标号、行内记号
+ * （> - * 数字. 、`[大写标签]`）一律保留，超长截断也不追加省略号（样式侧 CSS
+ * text-overflow 负责）；剥完为空（整行只有 #）时沿用下方回退分支，行为与现状一致。
+ */
+const TITLE_HEADING_MARKER = /^#{1,}\s/;
+const TITLE_HEADING_ONLY = /^#+$/;
+
+/**
  * 从需求全文推导卡片正面用的短标题（渐进披露：正面只放标题，全文放详情）。
  *
- * 规则按顺序：取第一条非空行 → 反复剥掉行首记号 → 在第一个句末标号之前截断 →
- * 超长按码位截到 max 并追加省略号 → 结果为空则回退到需求全文前 max 字 →
+ * 规则按顺序：取第一条非空行 →
+ * - 首行是 Markdown 标题（行首一或多个 # 后接空白，或整行只有 #）：逐字分支 ——
+ *   只剥行首 # 记号与首尾空白，不做句末标号截断、不剥其它行首记号；按码位超长截到
+ *   limit，**不追加**省略号；剥完为空则落到下方回退分支。
+ * - 否则（现行规则，一字不改）：反复剥掉行首记号 → 在第一个句末标号之前截断 →
+ *   超长按码位截到 max 并追加省略号 → 结果为空则回退到需求全文前 max 字。
+ *
  * 需求全文本身是空白就返回空串（绝不用空白当标题）。
  *
  * @param goal 需求全文（任务的原始 prompt）。
@@ -38,21 +55,31 @@ const TITLE_SENTENCE_END = /[。！？!?]/;
 export function deriveGoalTitle(goal: string, max: number = GOAL_TITLE_MAX): string {
   const limit = Number.isInteger(max) && max > 0 ? max : GOAL_TITLE_MAX;
   const line = goal.split('\n').find((item) => item.trim().length > 0)?.trim() ?? '';
-  let text = line;
-  let previous = '';
-  while (text !== previous) {
-    previous = text;
-    text = text.replace(TITLE_MARKER, '').replace(TITLE_BRACKET_MARKER, '').trim();
+  if (TITLE_HEADING_MARKER.test(line) || TITLE_HEADING_ONLY.test(line)) {
+    // Markdown 标题逐字分支：只剥行首 # 记号与空白，其余原样保留。
+    const heading = line.replace(/^#+\s*/, '').trim();
+    if (heading.length > 0) {
+      const chars = Array.from(heading);
+      return chars.length > limit ? chars.slice(0, limit).join('') : heading;
+    }
+    // 整行只有 # 记号（如 `###`）：剥完什么都不剩，落到下方回退分支，行为与现状一致。
+  } else {
+    let text = line;
+    let previous = '';
+    while (text !== previous) {
+      previous = text;
+      text = text.replace(TITLE_MARKER, '').replace(TITLE_BRACKET_MARKER, '').trim();
+    }
+    const sentenceEnd = text.search(TITLE_SENTENCE_END);
+    if (sentenceEnd >= 0) text = text.slice(0, sentenceEnd).trim();
+    if (text.length > 0) {
+      const chars = Array.from(text);
+      return chars.length > limit
+        ? `${chars.slice(0, limit).join('')}…`
+        : text;
+    }
   }
-  const sentenceEnd = text.search(TITLE_SENTENCE_END);
-  if (sentenceEnd >= 0) text = text.slice(0, sentenceEnd).trim();
-  if (text.length > 0) {
-    const chars = Array.from(text);
-    return chars.length > limit
-      ? `${chars.slice(0, limit).join('')}…`
-      : text;
-  }
-  // 剥完记号后什么都不剩（如正文只有一个 '-'）：回退到需求全文，绝不编造。
+  // 剥完记号后什么都不剩（如正文只有一个 '-'、标题行只有 '###'）：回退到需求全文，绝不编造。
   // 需求全文本身只有空白时没有可回退的标题 —— 如实给空串，不拿空白充数。
   if (goal.trim().length === 0) return '';
   const fallback = Array.from(goal);

@@ -1,23 +1,31 @@
 # 未并回交付（unmerged delivery）—— 只读判定与读面口径
 
-> @since task_1797175679268_3。术语照 docs/UBIQUITOUS-LANGUAGE.md（血统 / 读口 / 写范围 / 编组任务）；
+> @since task_1797175679268_3；判据口径修正 @since task_1797202141806_16，R3 复刻 @since task_1797205767669_33。
+> 术语照 docs/UBIQUITOUS-LANGUAGE.md（血统 / 读口 / 写范围 / 编组任务）；
 > 本文件是**口径说明**，不是规范 —— MCP 工具契约的权威描述在 docs/MCP-SPEC.md §2.55。
 
 ## 1. 判据
 
-一份**已完成任务**的交付是否已并回基线，判据单源：
+一份**已完成任务**的交付是否已并回当前基线，判据单源：
 
 ```bash
-git merge-base --is-ancestor <head> <base>
+git merge-base --is-ancestor <head> <当前基线 origin/master>
 ```
 
-退出码 **0** = head 已是 base 的祖先（已并回，merged）；**1** = 不是（未并回，unmerged）；
+退出码 **0** = head 已是当前基线的祖先（已并回，merged）；**1** = 不是（未并回，unmerged）；
 其它（128 等：基线或提交不可达 / git 不可用 / 超时）= **判不了（unknown）** —— 不猜。
 
 - `<head>` = 任务结果信封 `workspace.headCommit`（工作区分支末端提交）；
-- `<base>` = 信封 `workspace.baseCommit`（交付时分支的起点）—— **每条交付自己的基线**，
-  不拿 origin/master 一刀切（关单守门的血统探针在 app/services/task-service.ts，口径同源、基线钉死，本单不动它）；
-- 参照实现：`src/app/services/task-service.ts` 的 `createGitDeliveryLineageProbe`（禁改参照）。
+- `<当前基线>` = **服务侧当前基线 `origin/master`** —— 与同库先例
+  `src/app/services/task-service.ts` 的 `createGitDeliveryLineageProbe`（禁改参照）同款，
+  关单守门与本读口因此用同一把尺子；
+- **不是**信封里的 `workspace.baseCommit`（每条交付自己的**分叉点**）：交付分支从分叉点长出，
+  head 按构造恒是分叉点的**后代** ⇒ `--is-ancestor <head> <baseCommit>` 对任何有提交的交付
+  **恒为假** ⇒ 已并回的交付全被误报成「未并回」（2026-12-14 实测：最近 60 条真机交付里 33 条被误报）。
+  这是本单修掉的旧口径（task_1797202141806_16 之前）。
+
+> 信封里的 `workspace.baseCommit` 仍有价值：条目上的 `base_commit` / `baseCommit` 字段照旧带它，
+> 但它只是**这条交付自己的分叉点**（供人定位分支），不参与并回判定。
 
 ## 2. 判定三态与资格门槛
 
@@ -33,9 +41,11 @@ git merge-base --is-ancestor <head> <base>
 ## 3. Node 探针实现
 
 `src/app/services/delivery-lineage-node.ts` 的 `createGitDeliveryLineageProbeNode`：
-spawnSync + 5000ms 超时 + `windowsHide`，**正结论（已并回）缓存**（master 只往前走 ⇒ 单调有效），
+spawnSync + 5000ms 超时 + `windowsHide`，**正结论（已并回）缓存**（当前基线只往前走 ⇒ 单调有效），
 「未并回」不缓存（父会话合并后结论会翻）。`cwd` 可注入（gateway 组合根传仓库根），
-`runGit` 可注入（测试替身，不碰真仓）。
+`runGit` 可注入（测试替身，不碰真仓），`baselineRef` 可注入（缺省 `origin/master`；测试替身指向临时仓）。
+探针的**第二个入参**（信封里的交付时分叉点）照 core 的 `DeliveryLineageProbe` 契约收下，但**不参与判定**
+（拿它当基线就是 §1 记的那个恒假 bug）。
 
 ## 4. 收件箱一路（needs_you）
 
@@ -43,8 +53,8 @@ spawnSync + 5000ms 超时 + `windowsHide`，**正结论（已并回）缓存**�
 - **拼装层先判、core 只画**：gateway 的 `readNeedsYou` 把已完成的信封逐条判定，**只把 unmerged 的**
   喂给 `buildNeedsYouSummary` 的 `unmergedDeliveries` 入参；merged / unknown / 无资格不入列，
   unknown 与探针不可用在 `sources.task_results` 数据源状态里如实说明，不冒充「没有」。
-- 条目字段：任务号（taskId）、分支（branch）、基线（baseCommit）、完成时间（since = timing.completedAt ?? endedAt；
-  没有就 ageUnknown）。
+- 条目字段：任务号（taskId）、分支（branch）、交付时分叉点（baseCommit，仅供定位分支）、完成时间
+  （since = timing.completedAt ?? endedAt；没有就 ageUnknown）。
 
 ## 5. MCP 工具
 

@@ -153,3 +153,68 @@ $ git diff --stat origin/master..HEAD
    现有实现会**受理**该追加指令（`steerTask` 的校验面不看 `assignmentHolds`，`assignmentHolds` 只在
    `takeSteerRequest` 里把续轮丢掉）—— 该窗口行为本单**未改**（改它要动 `task-service.ts`，越界），
    记此以免误以为"拒收"覆盖了那个窗口。
+
+## R2 复验（task_1797010358491_14）
+
+### R1 判罚原因
+
+R1（task_1797004074788_1）交付的**代码本身没有错**，被判 `write_scope_violation` 的原因是**当单 SPEC 的
+写范围白名单漏了两个真实装配文件**：
+
+- `src/stratix-gateway/service/boot.ts` —— `ServiceBootOptions.onTaskSteer` 可选端口透传（+9/-1）
+- `src/stratix-gateway/service/task-execution.ts` —— `deps.onTaskSteer` 传进 `createTaskService`（+3）
+
+这两处正是 R1 报告第 4 节第 1 条自己记下的「装配层穿线」：gateway 的 TaskService 并不在 `index.ts` 装配，
+真实链路是 `index.ts → service/boot.ts → service/stratix-service.ts → service/task-execution.ts:createTaskService`。
+`task-execution.ts` 的 `createTaskService({...})` 是显式端口清单（不展开剩余键），`boot.ts` 的 `taskExecution` 是字面量
+—— 只改 `index.ts` 的话，注入的回调永远到不了 `task-service`，审计在生产里不会落盘。父会话已逐行复核这两处 diff：
+风格与既有 `goalRounds` 先例逐字一致、无夹带，是接线必需层。
+
+### 修订后的白名单（R2 本单 G1）
+
+允许改动 8 个文件（= R1 实际改动面，与下表一致）：
+
+| 文件 | 角色 |
+| --- | --- |
+| `src/app/services/persistence/task-steer-audit-node.ts` | 审计落盘（appendFileSync，一行一条 JSON） |
+| `src/app/__tests__/persistence/task-steer-audit-node.test.ts` | 落盘用例（resume / restart 各一条） |
+| `src/app/__tests__/task-service.test.ts` | 追加竞态 / 托管工作区用例（文末追加，不动既有） |
+| `src/app/__tests__/task-steer-real-process.test.ts` | 真进程 abort → 续轮用例 |
+| `src/stratix-gateway/index.ts` | 组合根注入 onTaskSteer |
+| `src/stratix-gateway/service/boot.ts` | ServiceBootOptions 透传（R2 白名单新增） |
+| `src/stratix-gateway/service/task-execution.ts` | task-execution 装配透传（R2 白名单新增） |
+| `reports/weak-model/mission_steer_s2b.md` | 本报告 |
+
+R2 本单**不做任何新的实现改动** —— 基点已含 R1 全部提交 `70669596`（`git show --stat HEAD` = 8 files changed,
+880 insertions(+), 1 deletion(-)，与派单信封的 +880/-1 逐字对得上）。R2 的活只是核对 + 跑验收 + 补本节。
+
+### 核对结果
+
+- `git log --oneline origin/master..HEAD` ⇒ 单提交 `70669596`，内容即 R1 提交（未重做、未改写）。
+- 8 个文件全部在位；`task-service.test.ts` 的 diff 是单 hunk `@@ -5630,3 +5630,146 @@` ⇒ 纯文末追加，既有用例未动。
+- `boot.ts` / `task-execution.ts` 两处 diff 与父会话复核口径一致（boot：新增可选端口声明 + `...(options.onTaskSteer ? {...} : {})`；
+  task-execution：`...(deps.onTaskSteer ? { onTaskSteer: deps.onTaskSteer } : {})`），均为可选端口缺省即不传 ⇒ 行为零变化。
+
+### R2 验收数字
+
+环境：`node -v` = `v23.11.1`（`env PATH="$(mise where node@23.11.1)/bin:$PATH"`，仓库钉版）。
+工作目录：`/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797010358491_14/worktree`，分支 `stratix/task_1797010358491_14`。
+
+| 验收命令 | 退出码 | 结果 |
+|------|--------|------|
+| `npm run typecheck` | 0 | 通过 |
+| `npm run typecheck:app` | 0 | 通过 |
+| `npm run typecheck:tests` | 0 | 通过 |
+| `npx eslint --max-warnings 0 src/app/services/persistence/task-steer-audit-node.ts src/stratix-gateway/index.ts src/stratix-gateway/service/boot.ts src/stratix-gateway/service/task-execution.ts` | 0 | 0 warning / 0 error |
+| `npx jest src/app/__tests__/task-service.test.ts src/app/__tests__/persistence src/app/__tests__/task-steer-real-process.test.ts --runInBand` | 0 | `Test Suites: 60 passed, 60 total` / `Tests: 707 passed, 707 total` / `Time: 19.524 s` |
+| `git diff --check` | 0 | 无空白错误 |
+
+jest 输出行（实测）：`Test Suites: 60 passed, 60 total` / `Tests: 707 passed, 707 total` / `Time: 19.524 s`。
+
+R2 的 eslint 命令按派单信封给的文件列表执行（**不含** `__tests__/` 下的测试文件）⇒ 退出码 0。
+R1 记的那条「合同命令含测试文件恒为 1」在 R2 已不成立（R2 白名单把 lint 范围收敛到可 lint 的 4 个源文件）。
+
+### R2 写范围
+
+R2 只改本报告（文末追加本节），其余一切未动：`git status --short` 交付前为空（提交后亦为空）。
+代码侧零改动 —— 基点 `70669596` 即最终实现。

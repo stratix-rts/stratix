@@ -835,6 +835,9 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
   const deleteCharacter = (characterId: string): void => {
     try {
       const result = deleteCharacterCascade(db, [characterId]);
+      // 返回即已落（task_1797199053322_1）：与 upsertCharacters 同一口径 —— 级联的手工事务
+      //   （BEGIN/COMMIT 走 db.exec）不会触发 adapter 的同步落盘，补同一原子手势收掉防抖窗。
+      (db as { saveAtomically?: () => void }).saveAtomically?.();
       logger(
         `[ServiceStorage] 角色 ${characterId} 已从落库侧清理（characters=${result.characters} exp_events=${result.expEvents} unit_positions=${result.unitPositions}）`
       );
@@ -875,6 +878,14 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
       }
       if (accepted.length === 0) return 0;
       upsertCharacterRecords(db, accepted);
+      // 返回即已落（task_1797199053322_1，真异步落盘的修复）：驱动是 sql.js 内存适配器
+      //   （sqlite-adapter.ts），每次 stmt.run 只 scheduleSave() 标脏 + 100ms 防抖落盘 ——
+      //   命令返回时内存库可见，磁盘文件却要等防抖窗（实测 ~103ms 可见，R3 观察到 105ms）。
+      //   「命令返回时库已落」承诺的是磁盘：这里照 `persistTaskStrict` 的同一手势补**原子落盘**
+      //   （saveAtomically：export → 临时文件 → rename，POSIX rename 原子替换，崩溃不留半截文件），
+      //   把防抖窗口从写穿路径上收掉。能力按可选处理（与 persistTaskStrict 同一口径）：
+      //   驱动没有这项能力 = 只写进了内存库。
+      (db as { saveAtomically?: () => void }).saveAtomically?.();
       return accepted.length;
     } catch (error: unknown) {
       logger(
