@@ -66,7 +66,7 @@ import {
   type TaskArtifactRescue,
 } from '../task-artifact-rescue';
 import { parseTaskArtifactsJson } from '../task-artifacts';
-import { TEAM_PLAN_EVALUATION_TASK_PREFIX, type RestartResumeMarker } from '../task-service';
+import type { RestartResumeMarker } from '../task-service';
 import type { TaskWorkspaceLeaseRef } from '../task-workspace-lifecycle';
 import {
   readTaskWorkspaceRegistry,
