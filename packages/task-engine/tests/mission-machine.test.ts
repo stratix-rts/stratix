@@ -12,6 +12,7 @@ import {
   isMissionUnlocked,
   isTerminalPhase,
   missionDispositionForTaskFailure,
+  missionBlocksTaskMount,
   normalizeBrief,
   normalizeDependsOn,
   renameMission,
@@ -218,5 +219,35 @@ describe('mission disposition on task failure', () => {
     expect(missionDispositionForTaskFailure(null)).toBe('abort');
     // 未知码不放行成 hold（fail-closed：只有名单里的码才 hold）。
     expect(missionDispositionForTaskFailure('workspace_unavailable_typo')).toBe('abort');
+  });
+});
+
+// mission_1796755167290_8（治理口径 B）：pending 编组任务不可被挂 mission_id 角色 ——
+// 校验前移、零副作用拒收；判据只有 missionBlocksTaskMount 一份，工具侧接线只调它。
+describe('pending mission blocks mission_id task mount', () => {
+  it('blocks the mount on an unconfirmed (pending) mission', () => {
+    // 事故形状（2026-12-09 02:38，master 1363a9c3）：mission_1796739446230_10 未 confirm
+    // 就被挂了收尾任务 task_1796754678899_10；任务 completed 后板上仍停在 pending。
+    expect(missionBlocksTaskMount('pending')).toBe(true);
+  });
+
+  it('keeps every legal mount path open (draft / confirmed / running / awaiting_review / terminal)', () => {
+    // running 挂载是常态；awaiting_review 挂载是返修回路（reopen）；draft 可先挂单再给名单；
+    // 终态挂载不归这道闸（存在性 / 终态另有各自的拒绝口径）。
+    for (const phase of [
+      'draft', 'confirmed', 'running', 'awaiting_review', 'done', 'cancelled',
+    ] as const) {
+      expect(missionBlocksTaskMount(phase)).toBe(false);
+    }
+  });
+
+  it('leaves the phase machine untouched: settle still rejects pending (no new edge, none removed)', () => {
+    // 口径 B 的契约底线：相位机迁移规则不新增不删除 —— pending 上 settle（任务完成回报）
+    // 仍是非法迁移，闸门拦在挂载之前，回报无路可走的局面从源头不存在。
+    const pending = missionAt('pending');
+    expect(applyMissionAction(pending, { type: 'settle' })).toMatchObject({
+      changed: false,
+      error: 'illegal-transition',
+    });
   });
 });

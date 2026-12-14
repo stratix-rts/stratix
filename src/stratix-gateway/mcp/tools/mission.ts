@@ -1590,6 +1590,7 @@ export const missionStatusTool: ToolSpec = {
     '保留期：名册每副本 100 条 —— **在办的一条不丢**，终态历史按**收尾先后**排队、最早收尾的先被挤出（挤位发生在建单 / 拆解时）。',
     '所以刚关单（done）的编组任务**立刻可查**，关单回执里的 poll 建议成立；被挤掉的是早已收尾的历史（查不到时回 mission_not_found）。',
     'stratix_world_snapshot 的 missions 段与本工具读的是同一份名册 ⇒ 可见集合一致（排序口径不同：本工具列表模式按创建时间倒序，snapshot 按名册序）。',
+    'pending（待确认）的编组任务接不了任务终态回报：相位机没有 pending ← completed 的迁移边 —— stratix_task_assign 对 pending 的 mission_id 直接拒收（illegal_transition / 零副作用），板上不会出现「挂过的任务 completed 了、编组还停在 pending」的挂单（治理口径见 docs/MISSION-GOVERNANCE.md §pending 编组任务不可被挂 mission_id 角色）。',
     '错误：mission_not_found / invalid_arguments。',
   ].join('\n'),
   inputSchema: {

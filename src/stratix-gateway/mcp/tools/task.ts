@@ -74,6 +74,18 @@
  *   模块确认不可导入 ⇒ invalid_arguments / 零副作用；探测限时且失败仅留痕放行。
  * @since task_1797136462659_4 **复合命令逐段探测**：&&、;、|| 在引号与转义之外切段，
  *   每段独立执行同一套预检；拒收文案与 details 点名段序号。
+ * @since mission_1796755167290_8 **pending 编组任务的挂载闸**：`stratix_task_assign`
+ *   带 mission_id 指向**未确认（phase=pending）**的编组任务时，在受理前直接拒收
+ *   （illegal_transition / 零副作用：不建单、不建工作区、不占角色、不起 CLI、不动编组相位）。
+ *   事故（2026-12-09 02:38，专用实例 master 1363a9c3）：`mission_1796739446230_10` 未 confirm
+ *   就被挂了带 mission_id 的收尾任务 `task_1796754678899_10`；该任务 completed 后
+ *   `stratix_mission_status` 仍 phase=pending（task_totals completed=1）—— 编组相位机没有
+ *   pending ← completed 的迁移边，回报无处可落，板上停在 pending 要人工 confirm 再人工 complete 才关单。
+ *   治理口径按 docs/MISSION-GOVERNANCE.md §「两条路径」判 B（校验前移、零副作用拒收）：
+ *   口径 A 需要给相位机新增 pending → done / pending → awaiting_review 的迁移边，
+ *   而相位机唯一出处 `applyMissionAction`（packages/task-engine/src/mission-machine.ts）的迁移规则
+ *   本单不得新增不删除 ⇒ B 是唯一不越契约的选项。确认即开工的合同不变：先 stratix_mission_confirm
+ *   （pending → confirmed → running），再挂 mission_id 派单。
  */
 
 // 目标标题的码点上限 —— **单一来源**（@since task_271）：@stratix/task-engine 的
@@ -91,7 +103,13 @@ import { accessSync, constants, existsSync, promises as fs, statSync } from 'fs'
 import os from 'os';
 import path from 'path';
 
-import { dropSettledTasks, GOAL_TITLE_MAX, summarizeTaskOutput, taskFailureCode } from '@stratix/task-engine';
+import {
+  dropSettledTasks,
+  GOAL_TITLE_MAX,
+  missionBlocksTaskMount,
+  summarizeTaskOutput,
+  taskFailureCode,
+} from '@stratix/task-engine';
 
 import {
   DSH_MODEL_ENDPOINT_ENV_VAR,
@@ -1135,6 +1153,7 @@ export const taskAssignTool: ToolSpec = {
     'worker 返回 done 后，G2 会在 worktree 内真实逐条执行验证并审计 baseCommit 到当前工作区的已跟踪/untracked 文件；forbidden 优先，越界或验证失败均走 failed。',
     'workspace.retain 缺省 true（保留目录）；false 会在自动 WIP commit、保存 commit/diff/log/交付审计后回收目录，分支与登记记录保留。',
     'mission_id 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务落到待复核（awaiting_review），父会话复核后用 stratix_mission_complete 显式关单；失败 → 按中止收尾（cancelled））。',
+    'mission_id 指向的编组任务必须已确认开工：phase=pending（建单给了名单但还没 stratix_mission_confirm）时挂载被拒（illegal_transition / 零副作用，details.reason=mission_pending_not_confirmed）—— 待确认的编组任务接不了任务终态回报，先 confirm（确认即开工）再派单。',
     'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）—— 编组任务不存在时一律拒收（mission_not_found），零副作用：不建单、不派活、不起 CLI。',
     'origin 是审计来源（合法取值 mcp / agent / script）：缺省记 mcp；由 agent 经 MCP 派单时必须显式传 origin="agent"（区分"人派的单"与"agent 派的单"）。',
     'idempotencyKey（别名 idempotency_key）是幂等派单键：重复提交返回同一 task_id，不再次入队或执行；回执可用 stratix_task_wait 等待终态。',
@@ -1143,7 +1162,7 @@ export const taskAssignTool: ToolSpec = {
     '角色在档但不在当前活跃副本的世界态里（有客户端切走了副本）→ character_not_in_active_instance（不可重试）：错误信封带 details（character_id / character_instance / active_instance）；',
     '让界面切回该角色所在的副本，不要换 id 重试。',
     '目标角色绑定的 CLI 通道正在熔断（上游限流 / 配额耗尽，冷却未过）→ **直接拒收**：错误信封带 details.retryAfterMs（冷却剩余毫秒）与 details.channel（可重试）—— 本次不建单、不起 CLI、不动编组任务相位；等冷却结束后再派单。',
-    '错误：unknown_character / character_not_in_active_instance / character_unbound / agent_not_installed / character_offline（可重试 —— 含通道熔断，details 带 retryAfterMs）/',
+    '错误：unknown_character / character_not_in_active_instance / character_unbound / agent_not_installed / character_offline（可重试 —— 含通道熔断，details 带 retryAfterMs）/ illegal_transition（mission_id 指向 pending 未确认的编组任务，details.reason=mission_pending_not_confirmed）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/ unsupported_kind（目标 CLI 不支持 referenceFiles，不可重试）/',
     `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、referenceFiles 非数组 / 空 / 超 ${MAX_REFERENCE_FILES} 个 / 路径不合法 / 不在允许目录 / 不是图片 / 超体积、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 mission_id 写成 camelCase 的 missionId，一律拒收不做静默兼容）。`,
   ].join('\n'),
@@ -1174,7 +1193,7 @@ export const taskAssignTool: ToolSpec = {
       mission_id: {
         type: ['string', 'null'],
         description:
-          '关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 普通派发。id 不存在 → mission_not_found（拒收，不建单）。键名必须逐字是 mission_id：camelCase 的 missionId 属未知字段，invalid_arguments 拒收。',
+          '关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 普通派发。id 不存在 → mission_not_found（拒收，不建单）；id 存在但还在 pending（未确认）→ illegal_transition（拒收，零副作用）—— 先 stratix_mission_confirm 再挂单。键名必须逐字是 mission_id：camelCase 的 missionId 属未知字段，invalid_arguments 拒收。',
       },
       timeout_ms: {
         type: 'integer',
@@ -1260,6 +1279,7 @@ export const taskAssignTool: ToolSpec = {
     'task_capacity_exceeded',
     'driver_not_active',
     'mission_not_found',
+    'illegal_transition',
     'internal_error',
   ],
   readOnly: false,
@@ -1476,6 +1496,31 @@ export const taskAssignTool: ToolSpec = {
           hint:
             'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）：先用 mission_create 建一条，或用 snapshot 查真实 id 后重试',
         });
+      }
+      // ── pending 编组任务的挂载闸（mission_1796755167290_8，治理口径 B）──
+      //   phase=pending（建单时给了名单、还没 stratix_mission_confirm）的编组任务**不可**
+      //   被 `stratix_task_assign` 挂 mission_id：任务真跑完 completed 时，相位机没有
+      //   pending ← 任务回报 的迁移边，回报无处可落 ⇒ 板上永远停在 pending（2026-12-09 事故）。
+      //   why 拒收码是 illegal_transition 不是 mission_not_found：编组任务**存在**，是
+      //   「这一步本来就不该做」（先 confirm 接单开工，再挂 mission_id 派单）——
+      //   与 mission_terminal / illegal_transition 的分档说法同一口径。
+      //   why 仍受理不带 mission_id 的普通派发：那是普通任务，与编组回报链路无关（行为逐字不变）。
+      //   判据只有一份：mission-blocks-task-mount（@stratix/task-engine），工具侧不另写相位判定。
+      if (missionBlocksTaskMount(mission.phase)) {
+        throw new McpToolError(
+          'illegal_transition',
+          `编组任务「${missionId}」还在待确认（pending）相位：先 stratix_mission_confirm 接单开工，` +
+            '才能往它上面挂带 mission_id 的角色任务',
+          {
+            retryable: false,
+            hint: '对这条 mission_id 调 stratix_mission_confirm（accept）后重派；确认即开工（pending → confirmed → running）',
+            details: {
+              reason: 'mission_pending_not_confirmed',
+              missionId,
+              missionPhase: mission.phase,
+            },
+          },
+        );
       }
       const uncovered = findUncoveredDeliverables(
         mission.brief?.deliverables,
