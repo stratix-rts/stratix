@@ -202,6 +202,8 @@ import {
   missionDispositionForTaskFailure,
   taskFailureCode,
   TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX,
+  type SelfAuthoredTaskRecord,
+  type TaskClaimLock,
 } from '@stratix/task-engine';
 
 import { emitWorldEvent, onWorldEvent } from '../../core/bus';
@@ -330,6 +332,10 @@ import {
   resolveProjectContextBlock,
   type ProjectContextSource,
 } from './project-context';
+import {
+  rankPullCandidatesByAffinity,
+  resolveWorkerAffinityProfile,
+} from './pull-affinity';
 import type {
   RateLimitBreakerPersistence,
   RateLimitBreakerSnapshot,
@@ -347,6 +353,15 @@ import {
 } from './task-artifact-rescue';
 import { parseTaskArtifacts, serializeTaskArtifacts } from './task-artifacts';
 import type { TaskClaimCredentialService } from './task-claim-credential';
+import {
+  createTaskClaimLockService,
+  type TaskClaimLockAuditEntry,
+} from './task-claim-lock-service';
+import {
+  createSelfAuthoredTaskService,
+  type SelfAuthoredTaskProposalInput,
+  type SelfAuthoredTaskProposalOutcome,
+} from './self-authored-task-service';
 import {
   TASK_CONTINUATION_VERSION,
   type TaskContinuationEntry,
@@ -2625,6 +2640,52 @@ export interface TaskService {
    */
   claimPullTask(request: PullClaimRequest): Promise<PullClaimOutcome>;
   /**
+   * **自造任务提案**（@since task_1797240350850_1）—— 受控通道的提案口。
+   *
+   * 门槛（判据只有一份，在 @stratix/task-engine 的 self-authored-task.ts）：
+   *   无 `parentGoalId` ⇒ 直接拒（自造任务必须长在别人目标上）；缺理由 / 证据 ⇒ 拒；
+   *   创建者自审自批 ⇒ 拒（提案口与确认口两处都拒）。
+   * 过了门槛 ⇒ 进副驾待确认队列（**未确认不执行** —— 认领口查 `canRun`）。
+   */
+  proposeSelfAuthoredTask(input: SelfAuthoredTaskProposalInput): SelfAuthoredTaskProposalOutcome;
+  /** 副驾确认一条自造任务提案（创建者自批被拒）。确认后它才可被执行。 */
+  confirmSelfAuthoredTask(
+    id: string,
+    reviewerId: string,
+  ): { readonly ok: boolean; readonly message: string; readonly record: SelfAuthoredTaskRecord | null };
+  /** 副驾驳回一条自造任务提案。 */
+  rejectSelfAuthoredTask(
+    id: string,
+    reviewerId: string,
+    reason?: string,
+  ): { readonly ok: boolean; readonly message: string; readonly record: SelfAuthoredTaskRecord | null };
+  /**
+   * 把自造任务提案绑到一条真实任务上（提案落成任务时调）—— 绑定后未确认就不执行。
+   */
+  bindSelfAuthoredTask(
+    id: string,
+    taskId: string,
+  ): { readonly ok: boolean; readonly message: string; readonly record: SelfAuthoredTaskRecord | null };
+  /** 自造任务待确认队列（副驾可见）。 */
+  listPendingSelfAuthoredTasks(): readonly SelfAuthoredTaskRecord[];
+  /**
+   * **认领锁的只读快照 + 审计**（@since task_1797240350850_1）—— 认领 / 收回都进审计。
+   */
+  claimLockSnapshot(limit?: number): {
+    readonly locks: readonly TaskClaimLock[];
+    readonly audit: readonly TaskClaimLockAuditEntry[];
+  };
+  /**
+   * **副驾收回一把认领锁**（@since task_1797240350850_1）—— 否决式收回：不管会话，直接收走并记审计。
+   *
+   * 边界：只收**锁**；任务相位仍走既有取消口（`stratix_task_cancel`）—— 本方法不越权改相位。
+   */
+  revokePullTaskClaim(
+    taskId: string,
+    reviewerId: string,
+    reason?: string,
+  ): { readonly ok: boolean; readonly message: string };
+  /**
    * 心跳续租（SAC A1）—— `stratix_task_heartbeat` 的权威实现。只认「认领持有中」的拉取式任务
    * （running 且认领记录未过期）；续租后的快照落库是 fire-and-forget（重启后 running 行本来就按
    * 孤儿对账落 failed，租约不需要同步落盘）。
@@ -3366,6 +3427,20 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
 
   /** 拉取式簿记的时钟（票的有效期 / 软预留 / 候选等待时长读它）。租约的到期与否由任务域自己的时钟裁决，两套不换算。 */
   const pullNow = deps.now ?? ((): number => Date.now());
+  /**
+   * 认领锁台账（@since task_1797240350850_1，悬赏制的原子认领）—— 进程内台账。
+   * 判据只有一份，在 @stratix/task-engine 的 claim-lock.ts（会话绑定 / 孤儿接管 / 父子继承，
+   * 语义移植自 LRA 的 locks_manager.py，只读参考）；IO 在 services/task-claim-lock-service.ts。
+   * 原子性来自本服务认领段的同步读-判-写（进门到提交之间没有 await），台账不落盘 ——
+   * 两个进程各写各的文件不会更安全，只会造出第二份真相。
+   */
+  const claimLocks = createTaskClaimLockService({ now: pullNow });
+  /**
+   * 自造任务台账（@since task_1797240350850_1，受控通道）—— 门槛判据在 @stratix/task-engine 的
+   *   self-authored-task.ts（无 parentGoalId 直接拒 / 缺理由证据拒 / 创建者不自审自批）；
+   *   IO 在 services/self-authored-task-service.ts。台账只管提案与闸，不碰任务相位。
+   */
+  const selfAuthoredTasks = createSelfAuthoredTaskService({ now: pullNow });
   /** 唤醒票台：每个服务实例一张，纯内存 —— 进程重启即清空（落盘后置，见文件头）。 */
   const wakeTickets = createWakeTicketTable({
     now: pullNow,
@@ -3729,10 +3804,31 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     const now = pullNow();
     const state = deps.getState();
     // ② 重读任务 + 重算候选与互斥（纯函数；软预留来自票台）。
-    const selection = selectPullCandidates(
+    const rawSelection = selectPullCandidates(
       pullCandidateContextOf(state, { now, workerId, holds: wakeTickets.listWakeTicketHolds() }),
       ticket?.taskHints ?? [],
     );
+    // ②' 人设倾向排序（@since task_1797240350850_1，悬赏制）：**只改次序，不构成硬门槛** ——
+    //     优先级仍是第一排序键；同一优先级内，倾向高的排前面。工程型照样能领创意单（排在后面），
+    //     一条候选都不删。画像拿不到（worker id 对不上名册）⇒ 零倾向 ⇒ 次序与原排序逐字一致。
+    //     票面提示优先：票面次序是泵给这个 worker 的首选 → 备选（比倾向硬）—— 票面的照票面排在前面，
+    //     倾向只作用在其余候选之间（其余仍按原排名接在后面）。
+    const ticketHints = ticket?.taskHints ?? [];
+    const affinityRanked = rankPullCandidatesByAffinity(
+      rawSelection.candidates,
+      resolveWorkerAffinityProfile(state.characters, workerId),
+    );
+    const hintedCandidates = ticketHints
+      .map((taskId) => affinityRanked.find((task) => task.id === taskId))
+      .filter((task): task is (typeof affinityRanked)[number] => task !== undefined);
+    const hintedTaskIds = new Set(hintedCandidates.map((task) => task.id));
+    const selection: typeof rawSelection = {
+      candidates: [
+        ...hintedCandidates,
+        ...affinityRanked.filter((task) => !hintedTaskIds.has(task.id)),
+      ],
+      excluded: rawSelection.excluded,
+    };
     if (request.claim === false) {
       return Promise.resolve({
         ok: true,
@@ -3794,8 +3890,44 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       });
     }
 
-    // ④ 读-判-写：一个同步段（到这里为止、直到 claimTask 返回都没有 await）。
-    const claim = manager.claimTask({
+    // ③' 自造任务闸（@since task_1797240350850_1）：未确认的自造任务**不执行**（任务留在池里等副驾确认）。
+    if (!selfAuthoredTasks.canRun(target.id)) {
+      return Promise.resolve({
+        ok: false,
+        code: 'task_not_claimable',
+        message: '这条自造任务还没被副驾确认，未确认的自造任务不执行',
+        next_candidate: null,
+      });
+    }
+
+    // ④ 认领锁（@since task_1797240350850_1）：同单双抢只有一把锁能成。
+    //    会话绑定：带票 ⇒ 票 id；无票 ⇒ worker 会话标识（`driver:<workerId>`）。
+    //    父锁在办 / 别人持有且心跳未过期 / 本 worker 在制已满 ⇒ 拒（任务原样留在池里）。
+    const claimSessionId = ticket?.id ?? `driver:${workerId}`;
+    const lockAcquire = claimLocks.acquire({
+      taskId: target.id,
+      sessionId: claimSessionId,
+      workerId,
+      // 在制（WIP）数的**权威口径是既有规则**（至多一条在办；等副驾 needs_copilot 的不占位）——
+      // 上面已判过；这里把同一个数交给锁台账，不让台账另算一套更严的口径把人挡在门外。
+      inFlight: inFlightPullTaskOf(workerId, state, boundTicket) ? 1 : 0,
+    });
+    if (!lockAcquire.granted) {
+      logger(
+        `[task-service] 认领被拒（任务 ${target.id} / worker ${workerId}）：${lockAcquire.decision.reason}`,
+      );
+      return Promise.resolve({
+        ok: false,
+        code: 'claim_conflict',
+        message: `认领被拒：${lockAcquire.decision.reason}`,
+        next_candidate: null,
+      });
+    }
+
+    // ⑤ 读-判-写：一个同步段（到这里为止、直到 claimTask 返回都没有 await）。
+    // 提交对象先抽出来：提交段抛错时要把锁还回去（锁泄漏 = 这条任务被别人永久挡在门外）。
+    // 类型显式标注（Parameters<...>[0]）：否则回调参数会掉成隐式 any。
+    const claimRequest: Parameters<typeof manager.claimTask>[0] = {
       taskId: target.id,
       workerId,
       leaseMs: request.leaseMs ?? DEFAULT_CLAIM_LEASE_MS,
@@ -3825,8 +3957,18 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           wakeTickets.consumeWakeTicket(ticketSecret, claimed.id, claimed.claim?.epoch);
         }
       },
-    });
+    };
+    let claim: ReturnType<typeof manager.claimTask>;
+    try {
+      claim = manager.claimTask(claimRequest);
+    } catch (error) {
+      // 提交段抛错 ⇒ 认领没提交 ⇒ 锁归还（审计里留一条释放记录）；异常照原样抛给调用方。
+      claimLocks.release(target.id, claimSessionId, '认领提交抛错：锁归还');
+      throw error;
+    }
     if (!claim.ok) {
+      // 认领没提交 ⇒ 锁要还回去（否则这把锁会一直占着这条任务）。审计里留一条释放记录。
+      claimLocks.release(target.id, claimSessionId, '认领未提交：锁归还');
       return Promise.resolve({
         ok: false,
         code: claim.code === 'persist-failed' ? 'persist_failed' : 'task_not_claimable',
@@ -3877,6 +4019,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     persist(taskEventToRecord(renewed));
     // 令牌与租约同寿（SAC FIX2 · F-02）：续租成功 ⇒ 同步把这枚作用域令牌续到「新租约 + 余量」。
     extendPullClaimScopeToken(renewed, leaseMs);
+    // 认领锁心跳（@since task_1797240350850_1）：锁的心跳与会话绑定同键；持有者由任务的认领记录担保。
+    const heldLock = claimLocks.getLock(taskId);
+    if (heldLock) claimLocks.heartbeat(taskId, heldLock.sessionId);
     return {
       ok: true,
       task_id: renewed.id,
@@ -3899,6 +4044,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     recordTaskSession(taskEventToRecord(task));
     const lease = pullWorkspaces.get(task.id) ?? null;
     releasePullBookkeeping(task.id);
+    // 认领锁释放（@since task_1797240350850_1）：任务收尾 ⇒ 锁还回去（审计里留一条释放记录）。
+    // 释放按锁自己的会话键走（持有者由任务的认领记录担保）—— 副驾收走过的锁不在台账里，这里也不管。
+    const settledLock = claimLocks.getLock(task.id);
+    if (settledLock) claimLocks.release(task.id, settledLock.sessionId, '任务收尾：锁释放');
     if (!lease) return;
     void lease
       .settle({
@@ -6536,6 +6685,43 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     // 拉取式任务（SAC A1）：一步认领 / 心跳续租 / 唤醒票台（见文件头「拉取式任务」一节）。
     claimPullTask,
     heartbeatPullTask,
+
+    // 任务悬赏认领（@since task_1797240350850_1）：认领锁 / 人设倾向 / 自造任务受控通道。
+    proposeSelfAuthoredTask: (input: SelfAuthoredTaskProposalInput): SelfAuthoredTaskProposalOutcome =>
+      selfAuthoredTasks.propose(input),
+    confirmSelfAuthoredTask: (
+      id: string,
+      reviewerId: string,
+    ): { readonly ok: boolean; readonly message: string; readonly record: SelfAuthoredTaskRecord | null } =>
+      selfAuthoredTasks.confirm(id, reviewerId),
+    rejectSelfAuthoredTask: (
+      id: string,
+      reviewerId: string,
+      reason?: string,
+    ): { readonly ok: boolean; readonly message: string; readonly record: SelfAuthoredTaskRecord | null } =>
+      selfAuthoredTasks.reject(id, reviewerId, reason),
+    bindSelfAuthoredTask: (
+      id: string,
+      taskId: string,
+    ): { readonly ok: boolean; readonly message: string; readonly record: SelfAuthoredTaskRecord | null } =>
+      selfAuthoredTasks.bindTask(id, taskId),
+    listPendingSelfAuthoredTasks: (): readonly SelfAuthoredTaskRecord[] => selfAuthoredTasks.listPending(),
+    claimLockSnapshot: (limit?: number): {
+      readonly locks: readonly TaskClaimLock[];
+      readonly audit: readonly TaskClaimLockAuditEntry[];
+    } => ({ locks: claimLocks.listLocks(), audit: claimLocks.audit(limit) }),
+    revokePullTaskClaim: (
+      taskId: string,
+      reviewerId: string,
+      reason = '副驾收回',
+    ): { readonly ok: boolean; readonly message: string } => {
+      const revoked = claimLocks.revoke(taskId, reviewerId, reason);
+      if (!revoked) {
+        return { ok: false, message: `任务 ${taskId} 上没有可收回的认领锁` };
+      }
+      logger(`[task-service] 副驾收回认领锁（任务 ${taskId} / 收回人 ${reviewerId}）：${reason}`);
+      return { ok: true, message: `已收回任务 ${taskId} 的认领锁：${reason}` };
+    },
     completePullTask,
     failPullTask,
     askPullTaskQuestion,
