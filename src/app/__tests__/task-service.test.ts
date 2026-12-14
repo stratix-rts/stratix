@@ -2486,6 +2486,30 @@ describe('任务工作区块（task_1796751133278_9）：派单信封带任务�
       return task as CharacterTask;
     };
 
+    test('git 活性信号源：租约的工作区段（path/branch/baseCommit）原样进 spawn options；没挂载工作区则不带', async () => {
+      const lifecycle = makeFakeWorkspaceLifecycle();
+      const h = makeHarness({
+        scripts: [done],
+        workspaceLifecycle: lifecycle,
+        cwdProvider: () => '/tmp/project-root',
+      });
+      declareWorkspace(h, '带工作区干活');
+      await flush();
+
+      // 租约三件套（cwd / branch / baseCommit）原样带下去 —— 路径与基点**同源**，配不错。
+      expect(h.calls[0].options?.workspace).toEqual({
+        path: '/tmp/fake-worktree',
+        branch: 'stratix/fake-task',
+        baseCommit: 'base-commit-1',
+      });
+
+      // 没声明工作区 ⇒ 没有租约 ⇒ 不带工作区段（看门狗不读 git，零行为变更）。
+      const h2 = makeHarness({ scripts: [done] });
+      assign(h2, '普通聊天');
+      await flush();
+      expect(h2.calls[0].options?.workspace ?? null).toBeNull();
+    });
+
     test('dsh 实际派单明示仅快照交付且 settle 收到同一份 allowedPaths', async () => {
       const lifecycle = makeFakeWorkspaceLifecycle();
       const dshCharacter: CharacterView = { ...character, id: 'ch-dsh', agentKind: 'dsh' };
