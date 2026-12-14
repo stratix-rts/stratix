@@ -59,6 +59,7 @@ import { createNodeTaskReferenceFileProbe } from '../app/services/task-reference
 import { createNodeTaskResultService } from '../app/services/task-result-node';
 import { taskEventToRecord, type TaskTransportFactory } from '../app/services/task-service';
 import { probeBranchAvailability } from '../app/services/task-workspace-lifecycle-node';
+import { createWipTouchedFilesProbeNode } from './service/wip-touched-files';
 import { createTeamPlanService } from '../app/services/team-plan';
 import { createTeamPlanExecutionService } from '../app/services/team-plan-execution';
 import { createWorkerContextHydrator } from '../app/services/worker-context-resolver';
@@ -637,6 +638,18 @@ export async function startGatewayService(
     cwd: () => booted.resolveDispatchRoot(),
     logger: (message) => console.warn(`[Stratix][gateway] ${message} —— 判不了的按 unknown 如实报，不猜`),
   });
+  // 续 WIP 触点探针（@since task_1797257833770_50）：派单受理前的「续 WIP 预检」生产实现 ——
+  //   枚举同一 baseCommit 上的未提交改动（登记处里目录还在的保留 worktree）与
+  //   已提交未合并改动（同名分支视角），cwd 问 booted.resolveDispatchRoot（与分支探针
+  //   同一个解析口），登记处读全局 dataDir（登记处是数据目录级、跨项目共享的那一本）。
+  //   公共端点与副驾端点**同一个探针实例**；探针只读（diff / ls-files / rev-parse），
+  //   探不出来（git 不在 / 基点不可达 / 登记处读不到）⇒ available=false ⇒ 工具放行
+  //   （后果由交付门禁 G2 兜住 —— 与分支探针同一纪律，不把派单链打死）。
+  const wipTouchedFiles = createWipTouchedFilesProbeNode({
+    repoCwd: () => booted.resolveDispatchRoot(),
+    dataDir: () => dataDir,
+    logger: (message) => console.warn(`[Stratix][gateway] ${message}`),
+  });
   const mcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,
@@ -677,6 +690,9 @@ export async function startGatewayService(
     // 分支可用性探针（@since task_1797096446632_29）：派单受理前的分支前置拒绝据此生效
     //   （指定分支已被占用 ⇒ 零副作用拒收）。公共端点与副驾端点同一把尺子。
     branchAvailability,
+    // 续 WIP 触点探针（@since task_1797257833770_50）：派单受理前的续 WIP 预检据此生效
+    //   （同 base 触点 − allowedPaths 差集非空 ⇒ 零副作用拒收）。公共端点与副驾端点同一把尺子。
+    wipTouchedFiles,
     ...(stopTask ? { stopTask } : {}),
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   公共端点挂上 —— 外部 driver 从这里给在跑的任务追加一条指令。
@@ -728,6 +744,9 @@ export async function startGatewayService(
     // 分支可用性探针（@since task_1797096446632_29）：派单受理前的分支前置拒绝据此生效
     //   （指定分支已被占用 ⇒ 零副作用拒收）。公共端点与副驾端点同一把尺子。
     branchAvailability,
+    // 续 WIP 触点探针（@since task_1797257833770_50）：副驾端点与公共端点同一把尺子
+    //   （副驾白名单里也有 stratix_task_assign —— 不挂这个键 ⇒ 副驾端点的续 WIP 预检缺席）。
+    wipTouchedFiles,
     ...(stopTask ? { stopTask } : {}),
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   副驾端点一并挂上（与 stopTask 同款）—— 数据面保持同一份，将来开白名单不必再补接线。

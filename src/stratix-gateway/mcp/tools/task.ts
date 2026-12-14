@@ -67,6 +67,22 @@
  *   本单只把「注定越界」的合同拦在它建单之前。
  *   派生 __tests__ 白名单（脚本层 assign 自动派生）同样参与本检查 —— 派生条目由
  *   scripts/stratix-dispatch.py 在本地判（MCP 侧不派生，见 requiredDelivery 注释）。
+ * @since task_1797257833770_50 **续 WIP 派单预检**：同一 baseCommit 上已压着未提交改动
+ *   （登记处里目录还在的保留 worktree）或已提交未合并改动（同名分支视角）时，把
+ *   `touched − allowedPaths` 的差集非空派单在**受理前**拒掉（invalid_arguments / 零副作用：
+ *   不建单、不建工作区、不占角色、不起 CLI），message 与 details **逐文件**点名落在合同外的
+ *   触点。事故（2026-12-13/14，task_1797254457001_38 等）：task_1797251350173_34 的保留
+ *   worktree 压着 36 个未提交文件（base 同 737c8d2b），派单 prompt 引导 worker 把 WIP
+ *   patch 导入自己的新 worktree ⇒ 42 个改动里 4 个落在 allowedPaths 之外（reports/sac/…、
+ *   stratix-database、gateway 测试件等），交付在 G2 被判越界 ⇒ 任务注定 failed。
+ *   新托管 worktree 永远从 baseCommit **干净建出**，assign 时刻自身零改动 ⇒ 唯一结构化
+ *   抓手就是探针枚举出的「同 base 既有 WIP」（service/wip-touched-files.ts，只读：diff /
+ *   ls-files / rev-parse，零写入零引用变更；探不出来 fail-open 放行，后果仍由 G2 兜住）。
+ *   显式 `allowForeign`（别名 `allow_foreign`，双别名同给必须一致）**只豁免本预检**：
+ *   放行单照派，console.warn 警示留痕、回执 `wipPreflight` 记 `allowed_foreign` + 越界清单
+ *   —— **G2 的事后审计语义一字不动**，交付时仍按同一份合同逐文件判越界。
+ *   探针缺席 / 判不了 / touched 为空 / 全部触点都在合同内时，本预检不说话，回执不带
+ *   `wipPreflight` 键 —— 纯新工单与无 WIP 场景的回执形状逐字不变。
  * @since mission_1797121748846_11 **通道凭据预检**：内置通道 manifest 的 requiredEnv
  *   缺失或为空 ⇒ invalid_arguments / 零副作用；LoadCredential 在 service 启动时已导入
  *   process.env，故这里只检查变量名对应的存在性，不读取凭据文件或值。
@@ -106,6 +122,7 @@ import path from 'path';
 import {
   dropSettledTasks,
   GOAL_TITLE_MAX,
+  auditTaskWriteScope,
   missionBlocksTaskMount,
   summarizeTaskOutput,
   taskFailureCode,
@@ -1151,6 +1168,8 @@ export const taskAssignTool: ToolSpec = {
     '派单前验收命令环境预检：逐条检查首词可执行文件是否在 PATH；复合命令按 &&、;、|| 在单双引号与转义之外切段，逐段执行同一检查。Python -m 形态另有单段最长 10 秒、总计最长 30 秒的模块可导入性探测。确认缺失即 invalid_arguments 零副作用拒收，复合命令点名段序号且 details 带 segmentIndex；超时或探测失败仅记 skipped 日志，不误拒。',
     'baselinePreflight=true 时另在 base_ref 对应的临时基线 worktree 串行实跑全部验收命令（每条上限 60 秒）；任一条非 0 或超时即零副作用拒收，回执带各条退出码；临时工作区与产物用后即清。缺省 false，不实跑。',
     'worker 返回 done 后，G2 会在 worktree 内真实逐条执行验证并审计 baseCommit 到当前工作区的已跟踪/untracked 文件；forbidden 优先，越界或验证失败均走 failed。',
+    '派单前续 WIP 预检：受理时若探到同一 baseCommit 上已压着未提交改动（登记处里目录还在的保留 worktree）或已提交未合并改动（同名分支视角），逐文件比对本次 allowedPaths；有任何触点落在合同之外即 invalid_arguments 零副作用拒收（不建单、不建工作区、不占角色、不起 CLI），details 逐文件点名越界触点 —— 这些文件不在合同内，worker 无法交付它们，派了就是注定越界的废单。探针缺席 / 判不了（基点不可达、git 不在）/ 无 WIP / 触点全部在合同内 ⇒ 行为与回执形状逐字不变。',
+    'allowForeign（别名 allow_foreign，双别名同给必须一致，缺省 false）只豁免本预检：显式 true 时越界触点存在也放行派单，但 console.warn 警示留痕、回执 wipPreflight 记 allowed_foreign 与越界清单；交付门禁 G2 的事后审计语义一字不动 —— 允许写入 ≠ 允许交付，越界文件在交付时仍判 write_scope_violation。缺省 false 时本参数不改变任何既有行为。',
     'workspace.retain 缺省 true（保留目录）；false 会在自动 WIP commit、保存 commit/diff/log/交付审计后回收目录，分支与登记记录保留。',
     'mission_id 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务落到待复核（awaiting_review），父会话复核后用 stratix_mission_complete 显式关单；失败 → 按中止收尾（cancelled））。',
     'mission_id 指向的编组任务必须已确认开工：phase=pending（建单给了名单但还没 stratix_mission_confirm）时挂载被拒（illegal_transition / 零副作用，details.reason=mission_pending_not_confirmed）—— 待确认的编组任务接不了任务终态回报，先 confirm（确认即开工）再派单。',
@@ -1254,6 +1273,16 @@ export const taskAssignTool: ToolSpec = {
         type: 'boolean',
         default: false,
         description: '显式 true 时在 base_ref 对应的临时基线 worktree 串行实跑全部 verificationCommands（每条 60 秒上限）；任一非 0 或超时即 invalid_arguments 零副作用拒收，details.results 带各条退出码。缺省 false，不实跑。',
+      },
+      allowForeign: {
+        type: 'boolean',
+        default: false,
+        description: '显式 true 时豁免「续 WIP 派单预检」：同 base 已压着落在 allowedPaths 之外的未提交/未合并改动也照派（console.warn 留痕、回执 wipPreflight 记 allowed_foreign）。只豁免本预检 —— 交付门禁 G2 仍按同一份合同判越界（越界文件照样 write_scope_violation）。缺省 false。',
+      },
+      allow_foreign: {
+        type: 'boolean',
+        default: false,
+        description: 'allowForeign 的 snake_case 别名；两者同时给出时必须一致，否则 invalid_arguments 拒收。',
       },
       origin: {
         type: 'string',
@@ -1644,6 +1673,102 @@ export const taskAssignTool: ToolSpec = {
       });
     }
 
+    // ── 续 WIP 派单预检（@since task_1797257833770_50）：受理前零副作用拦截「注定越界」的合同 ──
+    //   why 在分支前置校验**之前**：分支占用的单子本来就要拒，两个都触发时先报 WIP 越界
+    //   （排除 WIP 因素后 branch 误占还可能换分支重派 —— 顺序只影响 message，不影响裁决）。
+    //   why 是 here 而不是 app 层：合同（allowedPaths / baseRef / branch）是本工具的入参，
+    //   app 层拿不到；门禁 G2 的事后判定语义**一字不动**（@stratix/task-engine 同一份
+    //   auditTaskWriteScope，这里只读它的结论来拒单，不改它的裁决）。
+    //   why 探针缺席 / 抛错 / 判不了时放行：没有 WIP 真相可问的宿主（stdio 等）照旧受理；
+    //   探不出来的**后果**由 G2 兜住（越界照样 failed）—— 与分支探针同一纪律：fail-open，
+    //   不把派单链打死。触点为空 / 全在合同内 ⇒ 本段不说话（回执不带 wipPreflight 键）。
+    const allowForeignCamel = optionalBoolean(args, 'allowForeign', false);
+    const allowForeignSnake = optionalBoolean(args, 'allow_foreign', false);
+    // 冲突判定只看**显式给出**的键（缺省 false 不算「给过 false」—— 只给一键时，
+    //   另一键的缺省不该参与比较；两键都显式给出才要求一致）。
+    const camelGiven = args.allowForeign !== undefined && args.allowForeign !== null;
+    const snakeGiven = args.allow_foreign !== undefined && args.allow_foreign !== null;
+    if (camelGiven && snakeGiven && allowForeignCamel !== allowForeignSnake) {
+      throw new McpToolError('invalid_arguments', 'allowForeign 与 allow_foreign 同时给出时必须一致');
+    }
+    const allowForeign = allowForeignCamel || allowForeignSnake;
+    let wipPreflight:
+      | {
+          readonly status: 'covered' | 'allowed_foreign';
+          readonly touchedCount: number;
+          readonly foreign: readonly string[];
+          readonly untrackedCount: number;
+          readonly truncated: boolean;
+          readonly baseCommit: string | null;
+          readonly branch: string | null;
+        }
+      | null = null;
+    if (host.wipTouchedFiles) {
+      let probe: Awaited<ReturnType<NonNullable<McpHost['wipTouchedFiles']>['probe']>> | null = null;
+      try {
+        probe = await host.wipTouchedFiles.probe({
+          baseRef: workspace.baseRef ?? 'HEAD',
+          ...(workspace.branch !== undefined ? { branch: workspace.branch } : {}),
+          characterId,
+        });
+      } catch {
+        probe = null;
+      }
+      if (probe?.available) {
+        // 与 G2 交付审计**同一把尺子**（@stratix/task-engine 的 auditTaskWriteScope）：
+        //   touched 里落在 allowedPaths 之外的文件，worker 交付不了（G2 判 write_scope_violation）
+        //   ⇒ 现在派也是废单，受理前点名拒掉。
+        const audit = auditTaskWriteScope(probe.touched, {
+          allowedPaths: workspace.delivery.allowedPaths ?? [],
+          forbiddenPaths: workspace.delivery.forbiddenPaths ?? [],
+        });
+        const foreign = audit.violations ?? [];
+        if (foreign.length > 0 && !allowForeign) {
+          throw new McpToolError(
+            'invalid_arguments',
+            `续 WIP 预检：工作区已压着 ${probe.touched.length} 个文件的未提交/未合并改动，` +
+              `其中 ${foreign.length} 个落在本单 allowedPaths 之外（${foreign.slice(0, 5).join('、')}` +
+              `${foreign.length > 5 ? ' 等' : ''}）—— 本次不派单`,
+            {
+              retryable: false,
+              hint:
+                '这些文件不在本单写范围内，worker 交付不了它们（交付时 G2 判 write_scope_violation）。' +
+                '要么把缺失路径补进 allowedPaths 后重派，要么显式传 allowForeign=true（或 allow_foreign）放行 —— ' +
+                '放行只豁免本预检，G2 的事后审计仍按同一份合同判越界',
+              details: {
+                reason: 'wip_touched_outside_allowed',
+                baseCommit: probe.baseCommit,
+                branch: workspace.branch ?? null,
+                touchedCount: probe.touched.length,
+                truncated: probe.truncated,
+                foreign,
+                allowedPaths: workspace.delivery.allowedPaths ?? [],
+              },
+            }
+          );
+        }
+        if (foreign.length > 0 && allowForeign) {
+          // 警示留痕（合同面）：显式放行 ≠ 交付也放行 —— G2 仍会判越界（auditTaskWriteScope 语义未动）。
+          console.warn(
+            `[Stratix][gateway] 续WIP预检显式放行：${foreign.length} 个同 base 触点落在本单 allowedPaths 之外` +
+              `（${foreign.slice(0, 5).join('、')}${foreign.length > 5 ? ' 等' : ''}）—— ` +
+              '本次派单继续，但交付时 G2 仍按同一份合同判 write_scope_violation'
+          );
+        }
+        if (foreign.length > 0 || probe.touched.length > 0) {
+          wipPreflight = {
+            status: foreign.length > 0 ? 'allowed_foreign' : 'covered',
+            touchedCount: probe.touched.length,
+            foreign,
+            untrackedCount: probe.untracked.length,
+            truncated: probe.truncated,
+            baseCommit: probe.baseCommit,
+            branch: workspace.branch ?? null,
+          };
+        }
+      }
+    }
+
     // ── 分支前置校验（@since task_1797096446632_29）：指定分支已存在 ⇒ 零副作用拒收 ──
     //   why 必须在**受理前**拦：工作区创建（`git worktree add -b`）在分支已存在时**必败**
     //   —— 受理后才炸 = 任务秒失败（worker 一步都没跑）+ 编组任务被连带取消
@@ -1738,9 +1863,12 @@ export const taskAssignTool: ToolSpec = {
       );
     }
 
+    // 回执证据（@since task_1797257833770_50）：预检说话时才挂 wipPreflight 键 ——
+    //   无探针 / 判不了 / 真没有 WIP 的回执形状与旧版**逐字不变**。
+    const receipt = assignmentReceipt(created, host.getWorldState(), origin, false, title);
     return toToolResult({
       ok: true,
-      data: assignmentReceipt(created, host.getWorldState(), origin, false, title),
+      data: wipPreflight ? { ...receipt, wipPreflight } : receipt,
     });
   },
 };

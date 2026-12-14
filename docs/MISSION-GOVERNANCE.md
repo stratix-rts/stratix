@@ -84,6 +84,54 @@
   开这个参数需要动 `src/stratix-gateway/mcp/tools/mission.ts`（加 `allow_off_master` 布尔参数）
   与 `src/core/runtime.ts`（把命令里的该字段透传给 `completeMission`）—— 属合同外文件，需另立一单。
 
+## 续 WIP 派单预检（task_1797257833770_50）
+
+**事故**（2026-12-13/14，task_1797254457001_38 等）：task_1797251350173_34 的保留
+worktree 压着 36 个未提交文件（base 同 737c8d2b）；随后同 base 派新单，派单 prompt
+引导 worker 把 WIP patch 导入自己的 worktree ⇒ 42 个改动里 4 个落在派单合同
+allowedPaths 之外（reports/sac/…、src/stratix-database/StratixDatabase.ts、
+gateway 测试件、task.ts 本身），交付在 G2 被判 write_scope_violation ⇒ 任务注定
+failed。此前另一单（task_1797248631889_28）跨目录改文件没报全，缺的恰是合同外文件
+—— 同族根因：**同 base 既有 WIP 从未被派单闸看见**。
+
+**为什么闸只能装在派单（assign）时刻**：新托管 worktree 永远从 baseCommit **干净建出**，
+受理那一刻任务自身零改动；此刻唯一结构化抓手就是「同一 baseCommit 上已压着的改动」——
+登记处里 baseCommit 相同、目录还在的既有 worktree（active / retained 都算）的未提交
+diff，加上同名分支视角下已提交未合并的 WIP commit。
+
+**规则**：派单受理时探针枚举同 base 触点（只读：`git diff --name-only`、
+`git ls-files --others`、`git rev-parse`，零写入零引用变更），与本次 allowedPaths 逐文件
+比对（**与 G2 同一把尺子**：`@stratix/task-engine` 的 `auditTaskWriteScope`）。差集非空 ⇒
+invalid_arguments **零副作用拒收**（不建单、不建工作区、不占角色、不起 CLI），
+details 逐文件点名越界触点。判据落在 `src/stratix-gateway/mcp/tools/task.ts` 的受理前
+守门段（容量守门之后、分支前置校验之前）；生产探针在
+`src/stratix-gateway/service/wip-touched-files.ts`，经组合根挂到两份 MCP 端点
+（公共 / 副驾同一把尺子）。
+
+**`allowForeign`（别名 `allow_foreign`）的语义**：显式 true **只豁免本预检** —— 放行单
+照派，console.warn 警示留痕，回执 `wipPreflight` 记 `allowed_foreign` + 越界清单。
+**它不豁免 G2/R2**：交付时仍按同一份合同逐文件判越界（越界文件照样
+write_scope_violation）—— 允许写入 ≠ 允许交付；这与 §逃生门 `allow_off_master`
+的口径一致（显式强关口 + 审计留痕，不放宽下游裁决）。双别名同给必须一致，否则拒收。
+
+**证据输出**：预检说话时（放行且触点非空）回执挂 `wipPreflight`：
+`status`（covered / allowed_foreign）、`touchedCount`、`foreign`（越界清单），
+`untrackedCount` 如实带出。探针缺席 / 判不了（基点不可达、git 不在）/ 无 WIP /
+触点全在合同内 ⇒ 回执**不带** `wipPreflight` 键 —— 行为与形状逐字不变。
+
+**fail-open**：探不出来（基点解析不出 commit、git 不可用、登记处读不到）⇒ 放行，
+后果由交付门禁 G2 兜住 —— 与分支前置校验同一纪律：受理前闸不把派单链打死。
+
+**已知边界**：
+- **纯 patch 导入不可见**：worker 把 WIP 以 patch 文件形式带进自己 worktree（不经
+  登记处 worktree、不落同名分支）时，探针枚举不到 —— 本闸挡不住该形态，如实承认；
+  兜底仍是 G2 的事后审计（任务 failed，损失是「废单跑完才失败」，不是「越界悄悄落库」）。
+- **裁决域 = 已跟踪改动**：G2 的写范围裁决域是已跟踪文件（untracked 走豁免登记），
+  探针把 untracked **只枚举不裁决**（`untrackedCount` 留痕）—— 把它们算进 foreign 会
+  误杀合法交付形态。
+- 触点清单封顶 500（超出截断，`truncated=true`，差集结论仍有效）；
+  探针的 git 调用 10s 超时，与分支探针同值。
+
 ## 已知边界
 
 - **证据台账是进程内的**（`MissionDeliveryLineageLedger`，有界：64 条编组任务 × 每单 64 条证据，
