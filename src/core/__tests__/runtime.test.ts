@@ -7,14 +7,26 @@
  */
 
 import { emitCommand, emitWorldEvent, onState, onWorldEvent, resetBus, type Unsubscribe } from '../bus';
+import { cacheEpochNow, cacheHas, cacheRemember, cacheSize, clearCache, projectionKey } from '../cache';
 import { createMissionManager } from '../mission';
 import type { MissionDecompositionSpec } from '../mission/machine';
 import { createCoreRuntime, type CoreRuntime, type UnhandledChannel } from '../runtime';
 import { createStore, type CoreStore } from '../store';
 import { MISSION_TITLE_PENDING } from '../types';
-import type { UnitView, WorldEvent, WorldState } from '../types';
+import type { CharacterTask, UnitView, WorldEvent, WorldState } from '../types';
 
 const NO_MODS = { shift: false, ctrl: false, meta: false, alt: false };
+
+const TASK = (id: string, status: CharacterTask['status']): CharacterTask => ({
+  id,
+  characterId: 'c1',
+  prompt: 'p',
+  status,
+  createdAt: 1,
+  startedAt: null,
+  endedAt: null,
+  output: '',
+});
 
 const UNITS: UnitView[] = [
   { id: 'u1', name: 'Neo', status: 'idle', missionId: null, power: 3 },
@@ -1223,5 +1235,90 @@ describe('HudCommand mission.decompose：命令 → manager → 同一 store', (
     expect(phaseOf(childA)).toBe('cancelled');
 
     expect(unhandled).toHaveLength(0);
+  });
+});
+
+// ============================================================================
+// 危险区「清理缓存」（@since v3.52，mission_1797202241719_21）：cache.clear 接线
+// ============================================================================
+
+describe('HudCommand cache.clear：清缓存层 + 写水位回执 + 回反馈（一次广播）', () => {
+  test('命令生效：缓存层条目清零、cacheWatermark 落快照、info Notice 回执', () => {
+    const { store, states, stop } = harness();
+    cleanups.push(stop);
+
+    // 先登记两条派生记忆（模拟缓存层已有内容），清完必须一个不剩。
+    cacheRemember('projection:test-a');
+    cacheRemember('projection:test-b');
+    const beforeEpoch = cacheEpochNow();
+
+    emitCommand({ type: 'cache.clear' });
+
+    // ① 缓存层真被清了：条目清零 + 世代翻新（旧键一律视为未算，后续派生必然重算）。
+    expect(cacheSize()).toBe(0);
+    expect(cacheHas('projection:test-a')).toBe(false);
+    expect(cacheEpochNow()).toBe(beforeEpoch + 1);
+
+    // ② 水位回执落进快照（HUD / 测试据此看见「清了、清掉多少条」）。
+    const watermark = store.getState().cacheWatermark;
+    expect(watermark).toBeDefined();
+    expect(watermark?.cleared).toBe(2);
+    expect(watermark?.ttlUntil).toBeGreaterThan(watermark?.at ?? 0);
+
+    // ③ 反馈落在同一次广播里（一次操作一次广播：Notice 与水印同帧可见）。
+    expect(states).toHaveLength(1);
+    const notice = states[0].notices[0];
+    expect(notice.level).toBe('info');
+    expect(notice.source).toBe('core/cache');
+    expect(notice.text).toContain('2');
+    expect(notice.text).toContain('失效');
+  });
+
+  test('空缓存清理：幂等零广播；有内容时回执如实报条目数', () => {
+    const { store, states, stop } = harness();
+    cleanups.push(stop);
+
+    // 缓存层本来是空的：清理不广播（幂等提前返回 —— 状态没变就不打）。
+    emitCommand({ type: 'cache.clear' });
+    expect(states).toHaveLength(0);
+    expect(store.getState().cacheWatermark).toBeUndefined();
+
+    // 登记一条后再清：这次有东西可清 → 广播，回执如实报 1 条。
+    cacheRemember('projection:only-one');
+    emitCommand({ type: 'cache.clear' });
+    expect(states).toHaveLength(1);
+    expect(store.getState().cacheWatermark?.cleared).toBe(1);
+    expect(states[0].notices[0].text).toContain('1');
+
+    // 第二次：缓存层没有新增内容 → **零广播**（幂等，与 selection.reset 同纪律）。
+    const before = states.length;
+    emitCommand({ type: 'cache.clear' });
+    expect(states).toHaveLength(before);
+  });
+
+  test('不再报「未处理 command」（此前这条命令在 core 侧没人接）', () => {
+    const { unhandled, stop } = harness();
+    cleanups.push(stop);
+
+    emitCommand({ type: 'cache.clear' });
+
+    expect(unhandled.filter((item) => item.type === 'cache.clear')).toHaveLength(0);
+    expect(unhandled).toHaveLength(0);
+  });
+
+  test('清理后派生投影重算可观察：登记过的键必须重新登记（cacheHas 落空）', () => {
+    const { stop } = harness();
+    cleanups.push(stop);
+
+    const key = projectionKey([TASK('t1', 'queued')], [{ id: 'u1' }]);
+    cacheRemember(key);
+    expect(cacheHas(key)).toBe(true);
+
+    emitCommand({ type: 'cache.clear' });
+
+    // 命令清掉了缓存层：消费方下次走 compute（前置校验落空），旧的「已算过」不再有效。
+    expect(cacheHas(key)).toBe(false);
+    cacheRemember(key); // 重算路径：重新登记 → 重新命中
+    expect(cacheHas(key)).toBe(true);
   });
 });

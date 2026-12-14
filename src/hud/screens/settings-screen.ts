@@ -204,9 +204,9 @@ export const DANGER_ACTIONS: readonly DangerActionSpec[] = [
   {
     id: 'cache.clear',
     label: '清理缓存',
-    buttonLabel: '清理缓存（未实现）',
-    hint: '缓存层尚未落地 —— 该命令目前没有实际处理，故不提供可点按钮。',
-    implemented: false,
+    buttonLabel: '清理缓存',
+    hint: '清空 core 侧派生只读投影的记忆表（战场快照投影等下次访问重新计算），不影响任务、角色与战场单位数据。',
+    implemented: true,
   },
 ];
 
@@ -1292,6 +1292,8 @@ export function defineSettingsScreen(): typeof HTMLElement {
       const rows = DANGER_ACTIONS.map((action) => {
         // 未落地的命令不给可点按钮（@since v3.6，task_116）：假按钮禁令 ——
         //   一个点了没反应的按钮比没有按钮更糟。行还在，说明白它为什么不能点。
+        // @since v3.52（mission_1797202241719_21）：两条危险动作都已落地（cache.clear 在
+        //   core/cache.ts + runtime 接线），本分支只剩防御位 —— 词表再进未落地项时按老规矩禁用。
         const ctl = action.implemented
           ? `<button type="button" class="ctl" data-danger="${action.id}">${action.buttonLabel}</button>`
           : `<button type="button" class="ctl" disabled
