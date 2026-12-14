@@ -5993,3 +5993,236 @@ describe('托管工作区收尾：交付证据完整性对内置与耦合扫追�
     expect(task.output).toContain('交付证据不完整');
   });
 });
+
+// ============================================================================
+// steer(resume) 的 idle 门禁（@since task_1797232279463_33）
+// ============================================================================
+
+/**
+ * 背景（真机事故 2026-12-14 14:38–15:05，task_1797229384787_24）：
+ *   steer(resume) 拉起的续轮零输出 27 分钟不被 idle 看门狗收尸，任务一直 running。
+ *   读源码 + journal 取证结论：
+ *   ① resume 续轮**与首发轮同源**受 idle 门禁管 —— 两者都经 `executionOptionsFor(task)`
+ *      （src/app/services/task-service.ts:2862）拿到同一个 `idleTimeoutMs`（本块钉住）；
+ *   ② 看门狗失效的真因在**传输层的豁免判据**（沙箱形态假阳性），已由
+ *      src/app/services/cli-transport/proc-activity.ts 修掉（NSpid 末位 = 1 认命名空间 init）。
+ *   本块钉住服务层的终局契约：续轮判死 ⇒ 任务 failed（failureCode=idle_timeout）、
+ *   车道释放、工作区保留供打捞；续轮正常输出 ⇒ 不误杀。
+ * ============================================================================
+ */
+describe('steer(resume)：续轮与首发同等受 idle 门禁管（task_1797232279463_33）', () => {
+  test('① 续轮零输出被判 idle_timeout：任务 failed（failureCode=idle_timeout）+ 车道释放', async () => {
+    const stuck = gated(
+      [{ type: 'session', sessionId: 'sess-idle' }, { type: 'message', text: '第一轮在做' }],
+      [{ type: 'error', code: 'aborted', message: 'aborted' }]
+    );
+    const h = makeHarness({
+      scripts: [
+        stuck.script,
+        scripted({ type: 'error', code: 'idle_timeout', message: '连续 180000ms 无输出，已终止进程' }),
+      ],
+    });
+    const task = h.manager.assignTask({
+      characterId: 'ch-1',
+      prompt: '原始任务',
+      idleTimeoutMs: 180_000,
+    });
+    expect(task).not.toBeNull();
+    await flush();
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'running' });
+
+    const outcome = await h.service.steerTask(task!.id, '节奏提醒', 'xunji');
+    expect(outcome).toMatchObject({ ok: true, mode: 'resume' });
+    stuck.release();
+    await flush();
+
+    // 续轮与首发轮拿到**同一个** idle 窗口（resume 不是豁免面）。
+    expect(h.calls).toHaveLength(2);
+    expect(h.calls[0].options?.idleTimeoutMs).toBe(180_000);
+    expect(h.calls[1].options?.idleTimeoutMs).toBe(180_000);
+
+    // 终局：任务判失败，死因是 idle_timeout（不是 cli_error / aborted）。
+    const failed = h.store.getState().tasks![0];
+    expect(failed.status).toBe('failed');
+    expect(failed.output).toContain('空闲超时');
+    expect(h.persisted.some((record) => record.status === 'failed')).toBe(true);
+
+    // 车道释放：下一条能接着开跑（续轮判死不占死位）。
+    const before = h.calls.length;
+    assign(h, '下一条');
+    await flush();
+    expect(h.calls.length).toBeGreaterThan(before);
+  });
+
+  test('② 续轮正常输出不被误杀：任务 completed，全程无 failed 落库', async () => {
+    const stuck = gated(
+      [{ type: 'session', sessionId: 'sess-ok' }, { type: 'message', text: '第一轮在做' }],
+      [{ type: 'error', code: 'aborted', message: 'aborted' }]
+    );
+    const h = makeHarness({
+      scripts: [
+        stuck.script,
+        scripted(
+          { type: 'message', text: '续轮做完了' },
+          { type: 'done', exitCode: 0, text: '续轮做完了', sessionId: 'sess-ok' }
+        ),
+      ],
+    });
+    const task = h.manager.assignTask({
+      characterId: 'ch-1',
+      prompt: '原始任务',
+      idleTimeoutMs: 180_000,
+    });
+    expect(task).not.toBeNull();
+    await flush();
+
+    await h.service.steerTask(task!.id, '改成往东', 'xunji');
+    stuck.release();
+    await flush();
+
+    expect(h.calls[1].options?.idleTimeoutMs).toBe(180_000);
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'completed', output: '续轮做完了' });
+    expect(h.persisted.map((record) => record.status)).not.toContain('failed');
+  });
+});
+
+// ============================================================================
+// 静默期可观测（@since task_1797232279463_33）
+// ============================================================================
+
+/**
+ * 背景（真机事故 2026-12-14 14:38–15:05，task_1797229384787_24）：
+ *   resume 续轮 27 分钟**零会话事件** ⇒ 运维在会话面分不清「worker 在干活」与「worker 挂死」，
+ *   判成挂死后又补了一轮 steer（真机两次续轮，第二次 12 分钟后正常完成）。
+ * 修法（服务层 + 传输层）：
+ *   ① worker 有输出 ⇒ 会话面记一条「输出活动」step（节流 60s，见 OUTPUT_ACTIVITY_EVENT_INTERVAL_MS）；
+ *   ② 空闲看门狗每次到点 ⇒ 会话面记一条「空闲看门狗检查」step（静默时长 / 主进程死活 /
+ *      活跃子进程数 / 裁决）。
+ * 本块钉住这两条在**首发轮与续轮**都落会话事件（resume 不是观测盲区）。
+ */
+describe('静默期可观测：输出活动 + 空闲看门狗检查落会话事件（task_1797232279463_33）', () => {
+  /** 取会话面里的 step 埋点（label + detail）。 */
+  const steps = (
+    events: readonly SessionEvent[],
+    label: string
+  ): Array<{ readonly label: string; readonly detail?: string }> =>
+    events.filter((event) => event.type === 'step').map((event) => event.payload).filter(
+      (payload) => payload.label === label
+    );
+
+  /** 在 spawn 期间回调看门狗回执钩子（模拟传输层到点裁决）。 */
+  const withIdleCheck = (
+    action: 'exempt' | 'kill',
+    silenceMs: number
+  ): Script =>
+    async function* script(record: SpawnRecord): AsyncGenerator<TransportEvent> {
+      record.options?.onIdleCheck?.({
+        pid: 4242,
+        silenceMs,
+        rootAlive: true,
+        activeChildren: action === 'exempt' ? 1 : 0,
+        action,
+      });
+      yield { type: 'message', text: 'worker 在推进' };
+      yield { type: 'done', exitCode: 0, text: '干完了', sessionId: null };
+    };
+
+  test('① 短任务：会话事件序列与改动前逐字一致（既有钉子不被本改动打破）', async () => {
+    const h = makeHarness({
+      withSessions: true,
+      scripts: [withIdleCheck('kill', 180_000)],
+    });
+    assign(h, '干一条活');
+    await flush();
+
+    // 「输出活动」埋点只服务于**长跑**任务（起步窗口 60s 内不记）⇒ 短任务的事件序列不变。
+    expect(steps(h.sessionEvents(), '输出活动')).toHaveLength(0);
+    // 看门狗回执仍然落（它只在看门狗真到点时才发生）。
+    expect(steps(h.sessionEvents(), '空闲看门狗检查')).toHaveLength(1);
+  });
+
+  test('② 长跑任务：worker 持续有输出 ⇒ 会话面有「输出活动」（带累计字数）', async () => {
+    const base = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(base);
+    let release: () => void = () => { /* 占位 */ };
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const script: Script = async function* script(): AsyncGenerator<TransportEvent> {
+      yield { type: 'message', text: 'worker 在推进' };
+      await gate;
+      clock.mockReturnValue(base + 120_000); // 假装又跑了两分钟
+      yield { type: 'message', text: '还在推进' };
+      yield { type: 'done', exitCode: 0, text: '干完了', sessionId: null };
+    };
+    const h = makeHarness({ withSessions: true, scripts: [script] });
+    assign(h, '干一条长活');
+    await flush();
+    release();
+    await flush();
+    clock.mockRestore();
+
+    const activity = steps(h.sessionEvents(), '输出活动');
+    expect(activity.length).toBeGreaterThan(0);
+    expect(activity[0]!.detail).toContain('累计输出');
+  });
+
+  test('③ 看门狗到点 ⇒ 会话面有「空闲看门狗检查」（静默时长 + 裁决）', async () => {
+    const h = makeHarness({
+      withSessions: true,
+      scripts: [withIdleCheck('kill', 180_000)],
+    });
+    assign(h, '干一条活');
+    await flush();
+
+    const events = h.sessionEvents();
+    const idle = steps(events, '空闲看门狗检查');
+    expect(idle).toHaveLength(1);
+    expect(idle[0]!.detail).toContain('静默 180000ms');
+    expect(idle[0]!.detail).toContain('判死 idle_timeout');
+
+    // 观测事件排在终态之前（会话面能看出「先有活动、后收尾」）。
+    const types = events.map((event) => event.type);
+    expect(types.indexOf('step')).toBeLessThan(types.lastIndexOf('completed'));
+  });
+
+  test('④ 豁免顺延的裁决也如实记（不夸大也不漏记）', async () => {
+    const h = makeHarness({
+      withSessions: true,
+      scripts: [withIdleCheck('exempt', 120_000)],
+    });
+    assign(h, '干一条活');
+    await flush();
+
+    const idle = steps(h.sessionEvents(), '空闲看门狗检查');
+    expect(idle).toHaveLength(1);
+    expect(idle[0]!.detail).toContain('豁免顺延');
+    expect(idle[0]!.detail).toContain('活跃子进程 1');
+  });
+
+  test('⑤ 续轮（resume）同样接上看门狗回执：resume 不是观测盲区', async () => {
+    const stuck = gated(
+      [{ type: 'session', sessionId: 'sess-obs' }, { type: 'message', text: '第一轮在做' }],
+      [{ type: 'error', code: 'aborted', message: 'aborted' }]
+    );
+    const h = makeHarness({
+      withSessions: true,
+      scripts: [stuck.script, withIdleCheck('kill', 180_000)],
+    });
+    const task = h.manager.assignTask({
+      characterId: 'ch-1',
+      prompt: '原始任务',
+      idleTimeoutMs: 180_000,
+    });
+    expect(task).not.toBeNull();
+    await flush();
+
+    await h.service.steerTask(task!.id, '节奏提醒', 'xunji');
+    stuck.release();
+    await flush();
+
+    // 续轮那一轮也带了看门狗回执钩子（传输层到点时能上报）。
+    expect(typeof h.calls[1].options?.onIdleCheck).toBe('function');
+    expect(steps(h.sessionEvents(), '空闲看门狗检查').length).toBeGreaterThanOrEqual(1);
+  });
+});

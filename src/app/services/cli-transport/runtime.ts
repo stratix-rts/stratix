@@ -489,6 +489,27 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           logger(`[cli-transport] 子进程活跃探测失败（按真静默处理）：${describe(error)}`);
         }
       }
+      /**
+       * 把这次裁决**回执**给上层（@since task_1797232279463_33）——
+       *   上层把它记成会话事件 ⇒ 静默期在会话面可见（不再「干着活看起来像挂死」）。
+       * why 吞掉异常：观测钩子坏了绝不能把看门狗带崩（裁决已经定了，钩子只是旁路）。
+       */
+      const reportIdleCheck = (action: 'exempt' | 'kill'): void => {
+        const hook = effective.onIdleCheck;
+        if (hook === undefined) return;
+        const silenceMs = lastOutputAt === null ? 0 : Date.now() - lastOutputAt;
+        try {
+          hook({
+            pid,
+            silenceMs,
+            rootAlive: snapshot?.rootAlive ?? false,
+            activeChildren: snapshot?.activeChildren ?? 0,
+            action,
+          });
+        } catch (error) {
+          logger(`[cli-transport] 空闲看门狗回执钩子抛错（忽略，不改裁决）：${describe(error)}`);
+        }
+      };
       if (snapshot !== null && snapshot.rootAlive && snapshot.activeChildren > 0) {
         // 有活子进程的静默：按「当前时刻 − 最近一次输出」对账，撞上豁免预算即收尸
         // （@since task_1797208582527_41：顺延不再无界 —— 预算内放行，超出按真静默处理）。
@@ -501,6 +522,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
               `（${IDLE_EXEMPTION_SILENCE_FACTOR} × idleTimeoutMs），` +
               `仍有 ${snapshot.activeChildren} 个活跃子进程但不再顺延，按真静默收尸`
           );
+          reportIdleCheck('kill');
           terminate('idle_timeout');
           return;
         }
@@ -509,9 +531,11 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
             `${snapshot.activeChildren} 个活跃子进程（子代理还在干活），顺延等待 ` +
             `（累计静默 ${Math.round(silenceMs)}ms / 预算 ${silenceBudgetMs}ms）`
         );
+        reportIdleCheck('exempt');
         restartIdleWindow();
         return;
       }
+      reportIdleCheck('kill');
       terminate('idle_timeout');
     };
 

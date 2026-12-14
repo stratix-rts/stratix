@@ -22,7 +22,7 @@ import {
   createProcChildProcessActivityProbe,
   PROC_ROOT,
 } from '../proc-activity';
-import type { ChildProcessActivityProbe } from '../transport';
+import type { ChildProcessActivityProbe, IdleCheckInfo } from '../transport';
 import { collect, createFakeProcessFactory } from '../../../__tests__/helpers/fake-process';
 
 function delay(ms: number): Promise<void> {
@@ -191,5 +191,74 @@ describe('proc-activity：/proc 进程树快照（真实实现）', () => {
     await waitFor(() => probe(process.pid)?.activeChildren === 0, 2000);
     expect(probe(process.pid)?.activeChildren).toBe(0);
     expect(PROC_ROOT).toBe('/proc');
+  });
+});
+
+// ============================================================================
+// 空闲看门狗的取证回执（@since task_1797232279463_33）
+// ============================================================================
+
+/**
+ * why 需要（真机事故 2026-12-14 14:38–15:05，task_1797229384787_24）：
+ *   看门狗的裁决此前只落在传输层日志行里 —— 任务会话面（task_run session）**看不到**它
+ *   ⇒ 运维在会话面只看得到「零会话事件」，分不清「worker 在等子代理」与「worker 挂死」
+ *   ⇒ 干着活看起来像挂死。
+ * 口径：**只报事实，不改裁决** —— 钩子抛错被 runtime 吞掉（观测坏了绝不能把看门狗带崩）。
+ */
+describe('runtime：空闲看门狗的取证回执钩子 onIdleCheck（task_1797232279463_33）', () => {
+  test('豁免顺延 ⇒ 回执 action=exempt，带静默时长与活跃子进程数', async () => {
+    const probe: ChildProcessActivityProbe = () => ({ rootAlive: true, activeChildren: 1 });
+    const fake = createFakeProcessFactory({ autoClose: false, pid: 424245 });
+    const transport = createCliTransport(createClaudeAdapter(), {
+      factory: fake.factory,
+      childProcessActivityProbe: probe,
+    });
+    const receipts: IdleCheckInfo[] = [];
+    const pumping = collect(
+      transport.spawn('等子代理', {
+        timeoutMs: 5_000,
+        idleTimeoutMs: 25,
+        onIdleCheck: (info) => receipts.push(info),
+      })
+    );
+    await waitFor(() => receipts.length >= 1);
+
+    expect(receipts[0]).toMatchObject({
+      pid: 424245,
+      rootAlive: true,
+      activeChildren: 1,
+      action: 'exempt',
+    });
+    // 静默时长 = 看门狗的计时基准（距最近一次输出活动）。
+    expect(receipts[0]!.silenceMs).toBeGreaterThanOrEqual(25);
+
+    fake.pushStdout(JSON.stringify({ type: 'result', is_error: false }));
+    fake.close(0);
+    await pumping;
+  });
+
+  test('真静默判死 ⇒ 回执 action=kill；钩子抛错**不改裁决**（照杀）', async () => {
+    const probe: ChildProcessActivityProbe = () => ({ rootAlive: true, activeChildren: 0 });
+    const fake = createFakeProcessFactory({ autoClose: false, pid: 424246 });
+    const transport = createCliTransport(createClaudeAdapter(), {
+      factory: fake.factory,
+      childProcessActivityProbe: probe,
+    });
+    const receipts: IdleCheckInfo[] = [];
+    const events = await collect(
+      transport.spawn('真挂死', {
+        timeoutMs: 5_000,
+        idleTimeoutMs: 25,
+        onIdleCheck: (info) => {
+          receipts.push(info);
+          throw new Error('观测钩子坏了');
+        },
+      })
+    );
+
+    expect(receipts[0]).toMatchObject({ action: 'kill', rootAlive: true, activeChildren: 0 });
+    // 钩子抛错不许改裁决：仍然照杀。
+    expect(fake.kills).toEqual(['SIGTERM']);
+    expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
   });
 });

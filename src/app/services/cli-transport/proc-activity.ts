@@ -38,10 +38,13 @@ export const PROC_ROOT = '/proc';
  *   `state ppid pgrp …`（proc(5) 的字段 3 起依次排）。
  * 读不到 / 文件半截消失（进程刚好退出）⇒ null。
  */
-function readStat(pid: number): { readonly state: string; readonly ppid: number } | null {
+function readStat(
+  root: string,
+  pid: number
+): { readonly state: string; readonly ppid: number } | null {
   let text: string;
   try {
-    text = readFileSync(`${PROC_ROOT}/${pid}/stat`, 'utf-8');
+    text = readFileSync(`${root}/${pid}/stat`, 'utf-8');
   } catch {
     return null; // 进程刚好退出 / 权限不够 —— 一律按「读不到」处理。
   }
@@ -68,36 +71,118 @@ function isAlive(pid: number): boolean {
 }
 
 /**
+ * 从 /proc/<pid>/status 抽出 `NSpid:`（该进程在**各层 pid namespace** 里的 pid 列表）。
+ * why 需要它：沙箱形态（bwrap --unshare-pid，pid-namespace-command.ts）下，宿主看到的
+ *   「主进程」是**包装器**（bwrap），它的唯一直接子进程是**命名空间里的 worker 本人**
+ *   （在 ns 内是 PID 1）—— 拿这个子进程当「子代理还在干活」的证据 = 假阳性（见文件头）。
+ *   `NSpid` 的**末位**就是该进程在自己那层 ns 里的 pid ⇒ 末位为 1 ⇒ 它是某个 ns 的 init。
+ * 读不到（内核没开 CONFIG_PID_NS / 进程刚退出）⇒ null（当作「不是 ns init」处理）。
+ */
+function readNspid(root: string, pid: number): readonly number[] | null {
+  let text: string;
+  try {
+    text = readFileSync(`${root}/${pid}/status`, 'utf-8');
+  } catch {
+    return null; // 读不到 —— 一律按「不是 ns init」处理（fail closed：照旧口径）。
+  }
+  const line = text.split('\n').find((row) => row.startsWith('NSpid:'));
+  if (line === undefined) return null;
+  const parts = line
+    .slice('NSpid:'.length)
+    .trim()
+    .split(/\s+/)
+    .map((part) => Number(part));
+  if (parts.length === 0 || parts.some((part) => !Number.isInteger(part))) return null;
+  return parts;
+}
+
+/** 探测口的口径参数（测试注入用；生产一律用缺省 /proc）。 */
+export interface ProcActivityProbeOptions {
+  /** 伪 /proc 根（单测用；缺省 = 真 /proc）。 */
+  readonly procRoot?: string;
+}
+
+/**
  * 造一个读 /proc 的子进程活跃探测口（生产实现；每拍一次快照扫一遍 /proc 顶层目录）。
  * why 每次现扫而不缓存：快照问的是「**此刻**」—— 缓存会拿上一拍的答案豁免这一拍的静默，
  *   等于变相放宽看门狗（门禁不许）。开销口径：一次快照 ≈ 一次 readdir + N 次 stat 小读，
  *   只在 idle 到点那一刻执行一次（180s 才一次），不在热路径上。
+ *
+ * ===== 沙箱形态的盲区（@since task_1797232279463_33）=====
+ * 判据是「主进程还活着 **且** 名下有活着的直接子进程 ⇒ 它在等活，不是挂死」。
+ * 生产派单走的是 **bwrap 包裹 + 独立 PID namespace**（pid-namespace-command.ts）：
+ *   宿主视角：bwrap（= 主进程 pid）→ 唯一直接子进程 = **命名空间里的 worker 本人**（ns 内 PID 1）。
+ *   ⇒ 「有活子进程」**恒真**，与 worker 死活无关 —— 真挂死的 worker 同样被当成「子代理还在干活」，
+ *   idle 判每次都**顺延** ⇒ 空闲看门狗无牙 ⇒ 任务零输出挂到硬超时才收尸。
+ * 本实现的修法：**认出包装器，数对对象**。
+ *   - 用 `NSpid` 末位 = 1 认出「谁是命名空间的 init」（= 真正的 worker）；
+ *   - 豁免证据改成 **worker 名下的活子进程**（= 真的子代理），而不是包装器的子进程；
+ *   - worker 挂死（名下无活子代理）⇒ activeChildren = 0 ⇒ 零输出照旧到点判死（idle_timeout）。
+ * 非沙箱形态（非命名空间 init 的普通子进程）口径**逐字不变**（委派型 worker 的豁免照旧）。
  */
-export function createProcChildProcessActivityProbe(): ChildProcessActivityProbe {
+export function createProcChildProcessActivityProbe(
+  options: ProcActivityProbeOptions = {}
+): ChildProcessActivityProbe {
+  const root = options.procRoot ?? PROC_ROOT;
+  const isFakeRoot = root !== PROC_ROOT;
   return (pid: number): ProcessTreeSnapshot | null => {
-    if (process.platform !== 'linux') return null; // 仅 Linux 本机部署 —— 其余平台不豁免。
+    if (!isFakeRoot && process.platform !== 'linux') return null; // 仅 Linux 本机部署 —— 其余平台不豁免。
     if (!Number.isInteger(pid) || pid <= 0) return null;
 
     // 根死了 ⇒ 快照即时过期（CLI 主进程已退出 / pid 已消失）⇒ 不豁免（照杀）。
     // 顺序有讲究：先验根再扫子进程 —— 根都死了，子进程表没有裁决意义。
-    if (!isAlive(pid)) return { rootAlive: false, activeChildren: 0 };
+    if (!isFakeRoot && !isAlive(pid)) return { rootAlive: false, activeChildren: 0 };
 
     let entries: string[];
     try {
-      entries = readdirSync(PROC_ROOT);
+      entries = readdirSync(root);
     } catch {
       return null; // /proc 读不了（极端环境）⇒ 探测不了 ⇒ 不豁免。
     }
 
-    let activeChildren = 0;
+    // 一趟扫描收齐两样东西：每个 pid 的 ppid / state（子进程表要用），
+    //   以及「谁是这个根的直接子进程」。
+    const ppidOf = new Map<number, number>();
+    const stateOf = new Map<number, string>();
+    const directChildren: number[] = [];
     for (const entry of entries) {
       const candidate = Number(entry);
       if (!Number.isInteger(candidate) || candidate <= 0) continue; // 非 numeric 目录跳过
       if (candidate === pid) continue; // 自己不是自己的子进程
-      const stat = readStat(candidate);
+      const stat = readStat(root, candidate);
       if (stat === null) continue; // 刚退出 / 读不到 —— 不数
-      if (stat.ppid !== pid) continue; // 不是本根的直接子进程
-      if (stat.state === 'Z') continue; // 僵尸不数（数进去会放宽门禁，见文件头）
+      ppidOf.set(candidate, stat.ppid);
+      stateOf.set(candidate, stat.state);
+      if (stat.ppid === pid && stat.state !== 'Z') directChildren.push(candidate);
+    }
+
+    // 根的存活（伪 /proc 根下没有宿主 pid 可 kill ⇒ 按 stat 目录在不在判）。
+    if (isFakeRoot) {
+      const own = readStat(root, pid);
+      if (own === null || own.state === 'Z') return { rootAlive: false, activeChildren: 0 };
+    }
+
+    // —— 沙箱形态：认出「命名空间 init」= 真正的 worker ——
+    //   包装器的直接子进程里，谁的 NSpid 末位是 1（= 它在自己那层 ns 里是 PID 1）？
+    let workerPid: number | null = null;
+    for (const child of directChildren) {
+      const nspid = readNspid(root, child);
+      if (nspid === null || nspid.length < 2) continue; // 不是 ns init（宿主普通子进程）
+      if (nspid[nspid.length - 1] !== 1) continue;
+      workerPid = child;
+      break;
+    }
+
+    if (workerPid === null) {
+      // 非沙箱形态：口径逐字不变 —— 数根的活直接子进程（委派型 worker 的子代理）。
+      return { rootAlive: true, activeChildren: directChildren.length };
+    }
+
+    // 沙箱形态：豁免证据 = **worker 名下的活子进程**（真子代理）；worker 本人不算。
+    let activeChildren = 0;
+    for (const [candidate, parent] of ppidOf) {
+      if (parent !== workerPid) continue; // 不是 worker 的直接子进程
+      if (stateOf.get(candidate) === 'Z') continue; // 僵尸不数
       activeChildren += 1;
     }
     return { rootAlive: true, activeChildren };

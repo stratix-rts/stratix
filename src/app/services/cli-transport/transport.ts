@@ -385,6 +385,18 @@ export interface SpawnOptions {
    */
   readonly maxOutputEvents?: number;
   /**
+   * 空闲看门狗**到点时的取证回执**（@since task_1797232279463_33）。
+   *
+   * why 需要它：看门狗的裁决此前只落在传输层的日志行里（`logger`）——
+   *   任务会话（task_run session）**看不到**它 ⇒ 运维在会话面只看得到「零会话事件」，
+   *   分不清「worker 在等子代理」与「worker 挂死」⇒ 干着活看起来像挂死（事故
+   *   task_1797229384787_24：resume 续轮 27 分钟零会话事件）。
+   *   把裁决回执上送，上层就能把它记成会话事件 ⇒ 静默期可观测。
+   *
+   * 口径：**只报事实，不改裁决** —— 钩子抛错被 runtime 吞掉（绝不因观测把看门狗带崩）。
+   */
+  readonly onIdleCheck?: (info: IdleCheckInfo) => void;
+  /**
    * 工作目录（缺省 = 继承当前进程 cwd）。
    *
    * @since v3.44，task_165：工作目录的**供给方**已抽成端口 `CwdProvider` ——
@@ -418,6 +430,28 @@ export interface SpawnOptions {
    * 不改写路径，也不把图片降级成 prompt 文本。支持映射的种类见 REFERENCE_FILE_FLAG_KINDS。
    */
   readonly referenceFiles?: readonly string[];
+}
+
+// ============================================================================
+// 空闲看门狗的取证回执（@since task_1797232279463_33）
+// ============================================================================
+
+/**
+ * 空闲看门狗到点时的一次**取证快照**（@since task_1797232279463_33）。
+ *
+ * 字段口径：
+ *   - `pid`：被看的主进程 pid（拉起即失败 / 桩句柄没带 ⇒ undefined）；
+ *   - `silenceMs`：距最近一次输出活动的静默时长（ms）—— **看门狗的计时基准**；
+ *   - `rootAlive`：主进程此刻是否还活着；
+ *   - `activeChildren`：主进程名下**活的直接子进程**数（沙箱形态下 = 真 worker 名下的子代理）；
+ *   - `action`：看门狗的裁决 —— `exempt` = 有活子代理 ⇒ 豁免顺延；`kill` = 真静默 ⇒ 判死。
+ */
+export interface IdleCheckInfo {
+  readonly pid: number | undefined;
+  readonly silenceMs: number;
+  readonly rootAlive: boolean;
+  readonly activeChildren: number;
+  readonly action: 'exempt' | 'kill';
 }
 
 // ============================================================================

@@ -307,6 +307,7 @@ import {
   resolveQuotaRecovery,
 } from './cli-transport/rate-limit-breaker';
 import type {
+  IdleCheckInfo,
   RateLimitKind,
   SpawnOptions,
   TransportErrorCode,
@@ -517,6 +518,23 @@ const ERROR_LABELS: Readonly<Record<TransportErrorCode, string>> = {
   cli_error: 'CLI 报错',
   rate_limited: 'CLI 触发上游限流',
 };
+
+/**
+ * 「输出活动」会话埋点的最小间隔（ms）—— @since task_1797232279463_33。
+ *
+ * why 需要：worker 的 stdout / stderr **不落会话事件** —— 会话面（task_run session）
+ *   此前只有 task_started / step / output_tail / completed / failed 五类，
+ *   而 `message` 事件只进任务输出缓冲与实时 tail 视图 ⇒ **干着活的 worker 在会话面看过去像挂死**
+ *   （真机事故 2026-12-14 14:38–15:05，task_1797229384787_24：resume 续轮 27 分钟零会话事件，
+ *   运维只能靠 session.log 判断，判成「挂死」）。
+ * why 是 60s：一条会话的事件数有上限（DEFAULT_TASK_EVENT_CAP = 50）——
+ *   每秒一条会把上限吃光（后续 step 埋点全被挤掉）；每分钟一条足够回答「还活着吗 / 在推进吗」。
+ * why 不按字数记：字数多不代表在推进（worker 可以反复刷同一段），按**时间**节流才看得出节奏。
+ * why 起步窗口内不记（同一个 60s）：短任务（毫秒级跑完）不需要「活着」的证据 ——
+ *   它的会话事件序列与本改动前**逐字一致**（既有钉子 src/app/__tests__/task-session-events.test.ts
+ *   与 src/stratix-gateway/service/__tests__/session-wiring.test.ts 都钉死了成功路径的事件序列）。
+ */
+const OUTPUT_ACTIVITY_EVENT_INTERVAL_MS = 60_000;
 
 // ============================================================================
 // 上游限流熔断器（@since task_246）
@@ -4149,15 +4167,39 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       const transport = transportFor(kind, taskId);
       recorder.begin({ taskId, characterId: task.characterId, prompt: task.prompt });
       recorder.step(taskId, '拉取式回合开始', `agent=${kind} worker=${claim.workerId} epoch=${claimEpoch}`);
+      /**
+       * 输出活动上会话面 + 看门狗裁决回执（@since task_1797232279463_33）——
+       *   与派单式首发/续轮同口径（拉取式回合此前同样「干着活看起来像挂死」）。
+       */
+      let lastOutputActivityAt = Date.now();
+      const roundStartedAt = lastOutputActivityAt;
+      const onIdleCheck = (info: IdleCheckInfo): void => {
+        recorder.step(
+          taskId,
+          '空闲看门狗检查',
+          `静默 ${Math.round(info.silenceMs)}ms；主进程${info.rootAlive ? '仍活' : '已死'}` +
+            `；活跃子进程 ${info.activeChildren}` +
+            `；裁决 ${info.action === 'kill' ? '判死 idle_timeout' : '豁免顺延'}`
+        );
+      };
       for await (const event of transport.spawn(prompt, {
         sessionId: null,
         ...executionOptionsFor(task),
+        onIdleCheck,
         cwd,
         executionEnvironment: lease?.executionEnvironment ?? {},
         referenceFiles: task.referenceFiles,
       })) {
         if (event.type === 'message') {
           output += event.text;
+          const now = Date.now();
+          if (
+            now - roundStartedAt >= OUTPUT_ACTIVITY_EVENT_INTERVAL_MS &&
+            now - lastOutputActivityAt >= OUTPUT_ACTIVITY_EVENT_INTERVAL_MS
+          ) {
+            lastOutputActivityAt = now;
+            recorder.step(taskId, '输出活动', `累计输出 ${output.length} 字`);
+          }
           continue;
         }
         if (event.type === 'session') {
@@ -5452,6 +5494,38 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     );
 
     /**
+     * 记一条「输出活动」会话埋点（@since task_1797232279463_33）——
+     *   why：worker 的 stdout / stderr 此前**不落会话事件** ⇒ 干着活看起来像挂死（见常量注释）。
+     *   口径：**按时间节流**（每 OUTPUT_ACTIVITY_EVENT_INTERVAL_MS 最多一条）+ 累计字数；
+     *   **起步窗口内不记**（短任务的事件序列与改动前逐字一致）。
+     */
+    const runStartedAt = Date.now();
+    let lastOutputActivityAt = runStartedAt;
+    const noteOutputActivity = (accumulated: string): void => {
+      const now = Date.now();
+      if (now - runStartedAt < OUTPUT_ACTIVITY_EVENT_INTERVAL_MS) return;
+      if (now - lastOutputActivityAt < OUTPUT_ACTIVITY_EVENT_INTERVAL_MS) return;
+      lastOutputActivityAt = now;
+      recorder.step(task.id, '输出活动', `累计输出 ${accumulated.length} 字`);
+    };
+
+    /**
+     * 空闲看门狗的裁决回执 → 记成会话事件（@since task_1797232279463_33）——
+     *   why：看门狗此前只往传输层日志写一行，任务会话面看不到 ⇒ 静默期不可观测。
+     *   口径：**只报事实**（静默时长 / 主进程死活 / 活跃子进程数 / 裁决），
+     *   裁决本身仍归传输层（这里不改、不放宽容忍）。
+     */
+    const onIdleCheck = (info: IdleCheckInfo): void => {
+      recorder.step(
+        task.id,
+        '空闲看门狗检查',
+        `静默 ${Math.round(info.silenceMs)}ms；主进程${info.rootAlive ? '仍活' : '已死'}` +
+          `；活跃子进程 ${info.activeChildren}` +
+          `；裁决 ${info.action === 'kill' ? '判死 idle_timeout' : '豁免顺延'}`
+      );
+    };
+
+    /**
      * steer 续轮（steer S2）：当前轮被「追加指令」中止后，在**同一作用域**续一轮 ——
      * 租约 / cwd / 首发拼装都在手；托管工作区只在续轮收尾时 settle 一次（中止的那一轮不算失败）。
      */
@@ -5469,6 +5543,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           sessionId: steer.mode === 'resume' ? (taskSessionIds.get(task.id) ?? null) : null,
           signal: round.controller.signal,
           ...executionOptionsFor(task),
+          onIdleCheck,
           cwd,
           executionEnvironment: workspaceLease?.executionEnvironment ?? {},
           model: character.model ?? null,
@@ -5477,6 +5552,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           if (event.type === 'message') {
             roundOutput += event.text;
             emitChunk(task.characterId, event.text);
+            noteOutputActivity(roundOutput); // 输出活动上会话面（@since task_1797232279463_33）
             applyGeneratedTitle(roundOutput); // 标题回写与首轮同一口径（续轮往往是第一份完整回报）
             continue;
           }
@@ -5570,6 +5646,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         sessionId: restartResume?.sessionId ?? null,
         signal: activeRuns.get(task.characterId)?.controller.signal,
         ...executionOptionsFor(task),
+        onIdleCheck,
         cwd,
         executionEnvironment: workspaceLease?.executionEnvironment ?? {},
         // 角色级模型绑定（@since task_254_02）：承接角色的档案模型**原样**交给 adapter
@@ -5582,6 +5659,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         if (event.type === 'message') {
           output += event.text;
           emitChunk(task.characterId, event.text); // 实时 tail 视图（task_046）：原序转发，不拦流
+          noteOutputActivity(output); // 输出活动上会话面（@since task_1797232279463_33）
           applyGeneratedTitle(output); // 标题回写（task_155）：首行一完整就写回，不必等任务跑完
           continue;
         }
