@@ -3,6 +3,7 @@
  *   派单受理前探到同 base 已压着未提交/未合并改动时：
  *   - 触点全部落在 allowedPaths 内 ⇒ 放行，回执带 wipPreflight（status=covered）证据；
  *   - 有触点落在合同外 ⇒ invalid_arguments **零副作用拒收**，逐文件点名；
+ *   - 他单 worktree 的越界 WIP 不阻断不同角色新单；同角色续用工作区仍拒收；
  *   - 显式 allowForeign（或 allow_foreign）⇒ 放行 + console.warn 警示留痕，
  *     回执 wipPreflight 记 allowed_foreign + 越界清单（G2 事后审计语义不动）；
  *   - 探针缺席 / 判不了（available=false）⇒ 行为与回执形状逐字不变（不带 wipPreflight 键）。
@@ -74,6 +75,31 @@ function probeOf(
   };
 }
 
+async function registryWorktree(taskId: string): Promise<{ readonly dataDir: string; readonly worktree: string }> {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'wip-scope-preflight-'));
+  const worktree = path.join(dataDir, taskId, 'worktree');
+  await fs.mkdir(worktree, { recursive: true });
+  await fs.mkdir(path.join(dataDir, 'task-workspaces'), { recursive: true });
+  await fs.writeFile(
+    path.join(dataDir, 'task-workspaces', 'registry.json'),
+    JSON.stringify({
+      version: 1,
+      tasks: [{
+        taskId,
+        sourceRoot: dataDir,
+        directory: worktree,
+        branch: `stratix/${taskId}`,
+        baseRef: 'HEAD',
+        baseCommit: 'BASE',
+        retainRequested: true,
+        state: 'retained',
+        createdAt: '2026-12-15T00:00:00.000Z',
+      }],
+    })
+  );
+  return { dataDir, worktree };
+}
+
 async function assignCall(host: McpHost, args: Record<string, unknown>) {
   return taskAssignTool.handler(
     {
@@ -141,6 +167,75 @@ describe('续 WIP 派单预检（task_1797257833770_50）', () => {
     );
     // 没放行就不该出现放行警示。
     expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('他单 worktree 带越界 WIP + 不同角色新单 ⇒ 不枚举、放行', async () => {
+    const { dataDir, worktree } = await registryWorktree('task_other');
+    let otherWorktreeEnumerated = false;
+    try {
+      const wipTouchedFiles = createWipTouchedFilesProbeNode({
+        repoCwd: () => dataDir,
+        dataDir: () => dataDir,
+        resolveTaskCharacterId: (taskId) => taskId === 'task_other' ? 'ch_other' : undefined,
+        gitRunner: (args, cwd) => {
+          if (args[0] === 'rev-parse' && args[2] === '--end-of-options') {
+            return { status: 0, stdout: 'BASE\n' };
+          }
+          if (cwd === worktree) {
+            otherWorktreeEnumerated = true;
+            return { status: 0, stdout: 'docs/other-task-wip.md\0' };
+          }
+          return { status: 1, stdout: '' };
+        },
+      });
+      const host = createCoreMcpHost({ store, dispatch: emitCommand, wipTouchedFiles });
+
+      const result = await assignCall(host, { character: 'ch_kimi', prompt: '不同角色的新独立工作区' });
+
+      const data = (result.structuredContent as { ok: boolean; data: Record<string, unknown> }).data;
+      expect(data.task_id).toBeTruthy();
+      expect(data).not.toHaveProperty('wipPreflight');
+      expect(otherWorktreeEnumerated).toBe(false);
+      expect(store.getState().tasks ?? []).toHaveLength(1);
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('同角色续用工作区带越界 WIP ⇒ 仍拒单且零副作用', async () => {
+    const { dataDir, worktree } = await registryWorktree('task_same_role');
+    let ownWorktreeEnumerated = false;
+    try {
+      const wipTouchedFiles = createWipTouchedFilesProbeNode({
+        repoCwd: () => dataDir,
+        dataDir: () => dataDir,
+        resolveTaskCharacterId: (taskId) => taskId === 'task_same_role' ? 'ch_kimi' : undefined,
+        gitRunner: (args, cwd) => {
+          if (args[0] === 'rev-parse' && args[2] === '--end-of-options') {
+            return { status: 0, stdout: 'BASE\n' };
+          }
+          if (args[0] === 'diff' && cwd === worktree) {
+            ownWorktreeEnumerated = true;
+            return { status: 0, stdout: 'docs/same-role-wip.md\0' };
+          }
+          if (args[0] === 'ls-files' && cwd === worktree) return { status: 0, stdout: '' };
+          return { status: 1, stdout: '' };
+        },
+      });
+      const host = createCoreMcpHost({ store, dispatch: emitCommand, wipTouchedFiles });
+
+      const thrown = await rejection({ host, rest: {} });
+
+      expect(thrown.code).toBe('invalid_arguments');
+      expect(thrown.details?.reason).toBe('wip_touched_outside_allowed');
+      expect(thrown.details?.foreign).toEqual(['docs/same-role-wip.md']);
+      expect(ownWorktreeEnumerated).toBe(true);
+      expect(store.getState().tasks ?? []).toEqual([]);
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
   });
 
   it('触点全部在合同内 ⇒ 放行，回执带 wipPreflight（covered）证据', async () => {

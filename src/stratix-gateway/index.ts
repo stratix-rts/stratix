@@ -639,15 +639,18 @@ export async function startGatewayService(
     logger: (message) => console.warn(`[Stratix][gateway] ${message} —— 判不了的按 unknown 如实报，不猜`),
   });
   // 续 WIP 触点探针（@since task_1797257833770_50）：派单受理前的「续 WIP 预检」生产实现 ——
-  //   枚举同一 baseCommit 上的未提交改动（登记处里目录还在的保留 worktree）与
+  //   枚举同一 baseCommit 上本角色续用范围的未提交改动（登记处里目录还在的保留 worktree）与
   //   已提交未合并改动（同名分支视角），cwd 问 booted.resolveDispatchRoot（与分支探针
-  //   同一个解析口），登记处读全局 dataDir（登记处是数据目录级、跨项目共享的那一本）。
+  //   同一个解析口），登记处读全局 dataDir；条目归属复用世界态 / SQLite 任务记录，不新增状态。
   //   公共端点与副驾端点**同一个探针实例**；探针只读（diff / ls-files / rev-parse），
   //   探不出来（git 不在 / 基点不可达 / 登记处读不到）⇒ available=false ⇒ 工具放行
   //   （后果由交付门禁 G2 兜住 —— 与分支探针同一纪律，不把派单链打死）。
   const wipTouchedFiles = createWipTouchedFilesProbeNode({
     repoCwd: () => booted.resolveDispatchRoot(),
     dataDir: () => dataDir,
+    resolveTaskCharacterId: (taskId) =>
+      service.store.getState().tasks?.find((task) => task.id === taskId)?.characterId
+      ?? loadTaskById(db.getDatabase() as unknown as SqliteDatabaseLike, taskId)?.characterId,
     logger: (message) => console.warn(`[Stratix][gateway] ${message}`),
   });
   const mcpHost = createCoreMcpHost({
@@ -691,7 +694,7 @@ export async function startGatewayService(
     //   （指定分支已被占用 ⇒ 零副作用拒收）。公共端点与副驾端点同一把尺子。
     branchAvailability,
     // 续 WIP 触点探针（@since task_1797257833770_50）：派单受理前的续 WIP 预检据此生效
-    //   （同 base 触点 − allowedPaths 差集非空 ⇒ 零副作用拒收）。公共端点与副驾端点同一把尺子。
+    //   （本角色续用范围的同 base 触点 − allowedPaths 差集非空 ⇒ 零副作用拒收）。公共端点与副驾端点同一把尺子。
     wipTouchedFiles,
     ...(stopTask ? { stopTask } : {}),
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：

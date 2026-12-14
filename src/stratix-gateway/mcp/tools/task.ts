@@ -67,8 +67,8 @@
  *   本单只把「注定越界」的合同拦在它建单之前。
  *   派生 __tests__ 白名单（脚本层 assign 自动派生）同样参与本检查 —— 派生条目由
  *   scripts/stratix-dispatch.py 在本地判（MCP 侧不派生，见 requiredDelivery 注释）。
- * @since task_1797257833770_50 **续 WIP 派单预检**：同一 baseCommit 上已压着未提交改动
- *   （登记处里目录还在的保留 worktree）或已提交未合并改动（同名分支视角）时，把
+ * @since task_1797257833770_50 **续 WIP 派单预检**：本角色续用范围的同一 baseCommit 上已压着
+ *   未提交改动（登记处里目录还在的保留 worktree）或已提交未合并改动（同名分支视角）时，把
  *   `touched − allowedPaths` 的差集非空派单在**受理前**拒掉（invalid_arguments / 零副作用：
  *   不建单、不建工作区、不占角色、不起 CLI），message 与 details **逐文件**点名落在合同外的
  *   触点。事故（2026-12-13/14，task_1797254457001_38 等）：task_1797251350173_34 的保留
@@ -1674,6 +1674,7 @@ export const taskAssignTool: ToolSpec = {
     }
 
     // ── 续 WIP 派单预检（@since task_1797257833770_50）：受理前零副作用拦截「注定越界」的合同 ──
+    //   作用域仅限本角色会续用的工作区；他单独立 worktree 不进本单 diff，不由本预检阻断。
     //   why 在分支前置校验**之前**：分支占用的单子本来就要拒，两个都触发时先报 WIP 越界
     //   （排除 WIP 因素后 branch 误占还可能换分支重派 —— 顺序只影响 message，不影响裁决）。
     //   why 是 here 而不是 app 层：合同（allowedPaths / baseRef / branch）是本工具的入参，
