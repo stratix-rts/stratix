@@ -1,0 +1,998 @@
+{
+  "side": "b",
+  "base": "http://127.0.0.1:7731",
+  "capturedAt": "2026-12-14T02:31:43.889Z",
+  "lenses": {
+    "1440x900": {
+      "errors": [
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+      ],
+      "httpFailures": [],
+      "overviewFix": "false",
+      "closed": {
+        "viewport": [
+          1440,
+          900
+        ],
+        "overviewAttr": "false",
+        "topbarItems": [
+          "brand",
+          "projects",
+          "task",
+          "capsule",
+          "create-character",
+          "overflow"
+        ],
+        "focusOrder": [
+          {
+            "host": "return-atlas",
+            "tag": "button",
+            "disabled": false
+          },
+          {
+            "host": "project-drawer-toggle",
+            "tag": "button",
+            "disabled": false
+          },
+          {
+            "host": "focus-search-input",
+            "tag": "input",
+            "disabled": false
+          },
+          {
+            "host": "create-character",
+            "tag": "button",
+            "disabled": false
+          },
+          {
+            "host": "overflow",
+            "tag": "button",
+            "disabled": false
+          }
+        ],
+        "brand": {
+          "left": 16,
+          "top": 11,
+          "right": 124.8,
+          "bottom": 28,
+          "width": 108.8,
+          "height": 17
+        },
+        "toggle": {
+          "left": 140.8,
+          "top": 7.6,
+          "right": 180.6,
+          "bottom": 31.4,
+          "width": 39.8,
+          "height": 23.8,
+          "ariaExpanded": "false",
+          "ariaControls": "strat-project-drawer"
+        },
+        "toggleGapPx": 16,
+        "searchWidth": {
+          "left": 888.4,
+          "top": 6.1,
+          "right": 1168.4,
+          "bottom": 32.9,
+          "width": 280,
+          "height": 26.8
+        },
+        "capsule": {
+          "left": 1218.6,
+          "top": 7.5,
+          "right": 1292.4,
+          "bottom": 31.5,
+          "width": 73.8,
+          "height": 24
+        },
+        "drawerHost": {
+          "hidden": true,
+          "id": "strat-project-drawer",
+          "box": {
+            "left": 0,
+            "top": 0,
+            "right": 0,
+            "bottom": 0,
+            "width": 0,
+            "height": 0
+          },
+          "pointerEvents": "none"
+        },
+        "panel": {
+          "left": 0,
+          "top": 0,
+          "right": 0,
+          "bottom": 0,
+          "width": 0,
+          "height": 0
+        },
+        "panelShadow": "rgba(0, 0, 0, 0.5) 0px 8px 24px 0px",
+        "scrim": {
+          "box": {
+            "left": 0,
+            "top": 0,
+            "right": 0,
+            "bottom": 0,
+            "width": 0,
+            "height": 0
+          },
+          "background": "rgba(9, 11, 16, 0.72)",
+          "zIndex": "0",
+          "pointerEvents": "auto"
+        },
+        "rail": {
+          "left": 12,
+          "top": 52,
+          "right": 332,
+          "bottom": 709,
+          "width": 320,
+          "height": 657
+        },
+        "probe": {
+          "left": 12,
+          "top": 52,
+          "right": 332,
+          "bottom": 70.2,
+          "width": 320,
+          "height": 18.2
+        },
+        "exposed": {
+          "gap": {
+            "x": 12,
+            "width": 0,
+            "y": 52,
+            "height": 18.2
+          },
+          "tail": {
+            "x": 12,
+            "width": 320,
+            "y": 52,
+            "height": 18.2
+          }
+        },
+        "residual": [
+          {
+            "text": "残字探针这一行很长很长很长很长很长很长很长很长很",
+            "gapWidth": 0,
+            "tailWidth": 320,
+            "rect": {
+              "left": 12,
+              "top": 52,
+              "right": 332,
+              "bottom": 70.2,
+              "width": 320,
+              "height": 18.2
+            }
+          }
+        ],
+        "brandHit": "brand",
+        "scrollWidth": 1440,
+        "pixels": {
+          "width": 320,
+          "height": 18,
+          "min": 56,
+          "max": 233,
+          "p05": 60,
+          "p95": 220,
+          "spread": 160
+        },
+        "pixelsRegion": {
+          "where": "tail",
+          "x": 12,
+          "y": 52,
+          "width": 320,
+          "height": 18.2
+        }
+      },
+      "open": {
+        "viewport": [
+          1440,
+          900
+        ],
+        "overviewAttr": "false",
+        "topbarItems": [
+          "brand",
+          "projects",
+          "task",
+          "capsule",
+          "create-character",
+          "overflow"
+        ],
+        "focusOrder": [
+          {
+            "host": "return-atlas",
+            "tag": "button",
+            "disabled": false
+          },
+          {
+            "host": "project-drawer-toggle",
+            "tag": "button",
+            "disabled": false
+          },
+          {
+            "host": "focus-search-input",
+            "tag": "input",
+            "disabled": false
+          },
+          {
+            "host": "create-character",
+            "tag": "button",
+            "disabled": false
+          },
+          {
+            "host": "overflow",
+            "tag": "button",
+            "disabled": false
+          }
+        ],
+        "brand": {
+          "left": 16,
+          "top": 11,
+          "right": 124.8,
+          "bottom": 28,
+          "width": 108.8,
+          "height": 17
+        },
+        "toggle": {
+          "left": 140.8,
+          "top": 7.6,
+          "right": 180.6,
+          "bottom": 31.4,
+          "width": 39.8,
+          "height": 23.8,
+          "ariaExpanded": "true",
+          "ariaControls": "strat-project-drawer"
+        },
+        "toggleGapPx": 16,
+        "searchWidth": {
+          "left": 888.4,
+          "top": 6.1,
+          "right": 1168.4,
+          "bottom": 32.9,
+          "width": 280,
+          "height": 26.8
+        },
+        "capsule": {
+          "left": 1218.6,
+          "top": 7.5,
+          "right": 1292.4,
+          "bottom": 31.5,
+          "width": 73.8,
+          "height": 24
+        },
+        "drawerHost": {
+          "hidden": false,
+          "id": "strat-project-drawer",
+          "box": {
+            "left": 0,
+            "top": 48,
+            "right": 376,
+            "bottom": 373.7,
+            "width": 376,
+            "height": 325.7
+          },
+          "pointerEvents": "none"
+        },
+        "panel": {
+          "left": 16,
+          "top": 48,
+          "right": 376,
+          "bottom": 373.7,
+          "width": 360,
+          "height": 325.7
+        },
+        "panelShadow": "rgba(0, 0, 0, 0.5) 0px 8px 24px 0px",
+        "scrim": {
+          "box": {
+            "left": 0,
+            "top": 40,
+            "right": 1440,
+            "bottom": 900,
+            "width": 1440,
+            "height": 860
+          },
+          "background": "rgba(9, 11, 16, 0.72)",
+          "zIndex": "0",
+          "pointerEvents": "auto"
+        },
+        "rail": {
+          "left": 12,
+          "top": 52,
+          "right": 332,
+          "bottom": 709,
+          "width": 320,
+          "height": 657
+        },
+        "probe": null,
+        "exposed": null,
+        "residual": [],
+        "brandHit": "brand",
+        "scrollWidth": 1440
+      },
+      "residual": {
+        "viewport": [
+          1440,
+          900
+        ],
+        "overviewAttr": "false",
+        "topbarItems": [
+          "brand",
+          "projects",
+          "task",
+          "capsule",
+          "create-character",
+          "overflow"
+        ],
+        "focusOrder": [
+          {
+            "host": "return-atlas",
+            "tag": "button",
+            "disabled": false
+          },
+          {
+            "host": "project-drawer-toggle",
+            "tag": "button",
+            "disabled": false
+          },
+          {
+            "host": "focus-search-input",
+            "tag": "input",
+            "disabled": false
+          },
+          {
+            "host": "create-character",
+            "tag": "button",
+            "disabled": false
+          },
+          {
+            "host": "overflow",
+            "tag": "button",
+            "disabled": false
+          }
+        ],
+        "brand": {
+          "left": 16,
+          "top": 11,
+          "right": 124.8,
+          "bottom": 28,
+          "width": 108.8,
+          "height": 17
+        },
+        "toggle": {
+          "left": 140.8,
+          "top": 7.6,
+          "right": 180.6,
+          "bottom": 31.4,
+          "width": 39.8,
+          "height": 23.8,
+          "ariaExpanded": "true",
+          "ariaControls": "strat-project-drawer"
+        },
+        "toggleGapPx": 16,
+        "searchWidth": {
+          "left": 888.4,
+          "top": 6.1,
+          "right": 1168.4,
+          "bottom": 32.9,
+          "width": 280,
+          "height": 26.8
+        },
+        "capsule": {
+          "left": 1218.6,
+          "top": 7.5,
+          "right": 1292.4,
+          "bottom": 31.5,
+          "width": 73.8,
+          "height": 24
+        },
+        "drawerHost": {
+          "hidden": false,
+          "id": "strat-project-drawer",
+          "box": {
+            "left": 0,
+            "top": 48,
+            "right": 376,
+            "bottom": 373.7,
+            "width": 376,
+            "height": 325.7
+          },
+          "pointerEvents": "none"
+        },
+        "panel": {
+          "left": 16,
+          "top": 48,
+          "right": 376,
+          "bottom": 373.7,
+          "width": 360,
+          "height": 325.7
+        },
+        "panelShadow": "rgba(0, 0, 0, 0.5) 0px 8px 24px 0px",
+        "scrim": {
+          "box": {
+            "left": 0,
+            "top": 40,
+            "right": 1440,
+            "bottom": 900,
+            "width": 1440,
+            "height": 860
+          },
+          "background": "rgba(9, 11, 16, 0.72)",
+          "zIndex": "0",
+          "pointerEvents": "auto"
+        },
+        "rail": {
+          "left": 12,
+          "top": 52,
+          "right": 332,
+          "bottom": 709,
+          "width": 320,
+          "height": 657
+        },
+        "probe": {
+          "left": 12,
+          "top": 52,
+          "right": 332,
+          "bottom": 70.2,
+          "width": 320,
+          "height": 18.2
+        },
+        "exposed": {
+          "gap": {
+            "x": 12,
+            "width": 4,
+            "y": 52,
+            "height": 18.2
+          },
+          "tail": {
+            "x": 376,
+            "width": 0,
+            "y": 52,
+            "height": 18.2
+          }
+        },
+        "residual": [
+          {
+            "text": "残字探针这一行很长很长很长很长很长很长很长很长很",
+            "gapWidth": 4,
+            "tailWidth": 0,
+            "rect": {
+              "left": 12,
+              "top": 52,
+              "right": 332,
+              "bottom": 70.2,
+              "width": 320,
+              "height": 18.2
+            }
+          }
+        ],
+        "brandHit": "brand",
+        "scrollWidth": 1440,
+        "pixels": {
+          "width": 4,
+          "height": 18,
+          "min": 18,
+          "max": 65,
+          "p05": 19,
+          "p95": 63,
+          "spread": 44
+        },
+        "pixelsRegion": {
+          "where": "gap",
+          "x": 12,
+          "y": 52,
+          "width": 4,
+          "height": 18.2
+        },
+        "hitAtGap": {
+          "x": 12,
+          "y": 88,
+          "tag": "strat-project-drawer",
+          "role": null
+        }
+      },
+      "scrimClick": {
+        "hidden": true,
+        "ariaExpanded": "false",
+        "clickedAt": {
+          "x": 1432,
+          "y": 100
+        }
+      }
+    },
+    "640x1200": {
+      "errors": [],
+      "httpFailures": [],
+      "overviewFix": "false",
+      "closed": {
+        "viewport": [
+          640,
+          1200
+        ],
+        "overviewAttr": "false",
+        "topbarItems": [
+          "brand",
+          "projects",
+          "task",
+          "capsule",
+          "create-character",
+          "overflow"
+        ],
+        "focusOrder": [
+          {
+            "host": "return-atlas",
+            "tag": "button",
+            "disabled": false
+          },
+          {
+            "host": "project-drawer-toggle",
+            "tag": "button",
+            "disabled": false
+          },
+          {
+            "host": "focus-search-input",
+            "tag": "input",
+            "disabled": false
+          },
+          {
+            "host": "create-character",
+            "tag": "button",
+            "disabled": false
+          },
+          {
+            "host": "overflow",
+            "tag": "button",
+            "disabled": false
+          }
+        ],
+        "brand": {
+          "left": 16,
+          "top": 8.9,
+          "right": 124.8,
+          "bottom": 25.9,
+          "width": 108.8,
+          "height": 17
+        },
+        "toggle": {
+          "left": 140.8,
+          "top": 5.5,
+          "right": 180.6,
+          "bottom": 29.3,
+          "width": 39.8,
+          "height": 23.8,
+          "ariaExpanded": "false",
+          "ariaControls": "strat-project-drawer"
+        },
+        "toggleGapPx": 16,
+        "searchWidth": {
+          "left": 16,
+          "top": 46.8,
+          "right": 624,
+          "bottom": 73.6,
+          "width": 608,
+          "height": 26.8
+        },
+        "capsule": {
+          "left": 418.6,
+          "top": 5.4,
+          "right": 492.4,
+          "bottom": 29.4,
+          "width": 73.8,
+          "height": 24
+        },
+        "drawerHost": {
+          "hidden": true,
+          "id": "strat-project-drawer",
+          "box": {
+            "left": 0,
+            "top": 0,
+            "right": 0,
+            "bottom": 0,
+            "width": 0,
+            "height": 0
+          },
+          "pointerEvents": "none"
+        },
+        "panel": {
+          "left": 0,
+          "top": 0,
+          "right": 0,
+          "bottom": 0,
+          "width": 0,
+          "height": 0
+        },
+        "panelShadow": "rgba(0, 0, 0, 0.5) 0px 8px 24px 0px",
+        "scrim": {
+          "box": {
+            "left": 0,
+            "top": 0,
+            "right": 0,
+            "bottom": 0,
+            "width": 0,
+            "height": 0
+          },
+          "background": "rgba(9, 11, 16, 0.72)",
+          "zIndex": "0",
+          "pointerEvents": "auto"
+        },
+        "rail": {
+          "left": 0,
+          "top": 78.6,
+          "right": 640,
+          "bottom": 623.3,
+          "width": 640,
+          "height": 544.7
+        },
+        "probe": {
+          "left": 0,
+          "top": 78.6,
+          "right": 640,
+          "bottom": 96.8,
+          "width": 640,
+          "height": 18.2
+        },
+        "exposed": {
+          "gap": {
+            "x": 0,
+            "width": 0,
+            "y": 78.6,
+            "height": 18.2
+          },
+          "tail": {
+            "x": 0,
+            "width": 640,
+            "y": 78.6,
+            "height": 18.2
+          }
+        },
+        "residual": [
+          {
+            "text": "残字探针这一行很长很长很长很长很长很长很长很长很",
+            "gapWidth": 0,
+            "tailWidth": 640,
+            "rect": {
+              "left": 0,
+              "top": 78.6,
+              "right": 640,
+              "bottom": 96.8,
+              "width": 640,
+              "height": 18.2
+            }
+          }
+        ],
+        "brandHit": "brand",
+        "scrollWidth": 640,
+        "pixels": {
+          "width": 640,
+          "height": 18,
+          "min": 41,
+          "max": 233,
+          "p05": 54,
+          "p95": 220,
+          "spread": 166
+        },
+        "pixelsRegion": {
+          "where": "tail",
+          "x": 0,
+          "y": 78.6,
+          "width": 640,
+          "height": 18.2
+        }
+      },
+      "open": {
+        "viewport": [
+          640,
+          1200
+        ],
+        "overviewAttr": "false",
+        "topbarItems": [
+          "brand",
+          "projects",
+          "task",
+          "capsule",
+          "create-character",
+          "overflow"
+        ],
+        "focusOrder": [
+          {
+            "host": "return-atlas",
+            "tag": "button",
+            "disabled": false
+          },
+          {
+            "host": "project-drawer-toggle",
+            "tag": "button",
+            "disabled": false
+          },
+          {
+            "host": "focus-search-input",
+            "tag": "input",
+            "disabled": false
+          },
+          {
+            "host": "create-character",
+            "tag": "button",
+            "disabled": false
+          },
+          {
+            "host": "overflow",
+            "tag": "button",
+            "disabled": false
+          }
+        ],
+        "brand": {
+          "left": 16,
+          "top": 8.9,
+          "right": 124.8,
+          "bottom": 25.9,
+          "width": 108.8,
+          "height": 17
+        },
+        "toggle": {
+          "left": 140.8,
+          "top": 5.5,
+          "right": 180.6,
+          "bottom": 29.3,
+          "width": 39.8,
+          "height": 23.8,
+          "ariaExpanded": "true",
+          "ariaControls": "strat-project-drawer"
+        },
+        "toggleGapPx": 16,
+        "searchWidth": {
+          "left": 16,
+          "top": 46.8,
+          "right": 624,
+          "bottom": 73.6,
+          "width": 608,
+          "height": 26.8
+        },
+        "capsule": {
+          "left": 418.6,
+          "top": 5.4,
+          "right": 492.4,
+          "bottom": 29.4,
+          "width": 73.8,
+          "height": 24
+        },
+        "drawerHost": {
+          "hidden": false,
+          "id": "strat-project-drawer",
+          "box": {
+            "left": 0,
+            "top": 87,
+            "right": 376,
+            "bottom": 412.7,
+            "width": 376,
+            "height": 325.7
+          },
+          "pointerEvents": "none"
+        },
+        "panel": {
+          "left": 16,
+          "top": 87,
+          "right": 376,
+          "bottom": 412.7,
+          "width": 360,
+          "height": 325.7
+        },
+        "panelShadow": "rgba(0, 0, 0, 0.5) 0px 8px 24px 0px",
+        "scrim": {
+          "box": {
+            "left": 0,
+            "top": 79,
+            "right": 640,
+            "bottom": 1200,
+            "width": 640,
+            "height": 1121
+          },
+          "background": "rgba(9, 11, 16, 0.72)",
+          "zIndex": "0",
+          "pointerEvents": "auto"
+        },
+        "rail": {
+          "left": 0,
+          "top": 78.6,
+          "right": 640,
+          "bottom": 605.1,
+          "width": 640,
+          "height": 526.5
+        },
+        "probe": null,
+        "exposed": null,
+        "residual": [],
+        "brandHit": "brand",
+        "scrollWidth": 640
+      },
+      "residual": {
+        "viewport": [
+          640,
+          1200
+        ],
+        "overviewAttr": "false",
+        "topbarItems": [
+          "brand",
+          "projects",
+          "task",
+          "capsule",
+          "create-character",
+          "overflow"
+        ],
+        "focusOrder": [
+          {
+            "host": "return-atlas",
+            "tag": "button",
+            "disabled": false
+          },
+          {
+            "host": "project-drawer-toggle",
+            "tag": "button",
+            "disabled": false
+          },
+          {
+            "host": "focus-search-input",
+            "tag": "input",
+            "disabled": false
+          },
+          {
+            "host": "create-character",
+            "tag": "button",
+            "disabled": false
+          },
+          {
+            "host": "overflow",
+            "tag": "button",
+            "disabled": false
+          }
+        ],
+        "brand": {
+          "left": 16,
+          "top": 8.9,
+          "right": 124.8,
+          "bottom": 25.9,
+          "width": 108.8,
+          "height": 17
+        },
+        "toggle": {
+          "left": 140.8,
+          "top": 5.5,
+          "right": 180.6,
+          "bottom": 29.3,
+          "width": 39.8,
+          "height": 23.8,
+          "ariaExpanded": "true",
+          "ariaControls": "strat-project-drawer"
+        },
+        "toggleGapPx": 16,
+        "searchWidth": {
+          "left": 16,
+          "top": 46.8,
+          "right": 624,
+          "bottom": 73.6,
+          "width": 608,
+          "height": 26.8
+        },
+        "capsule": {
+          "left": 418.6,
+          "top": 5.4,
+          "right": 492.4,
+          "bottom": 29.4,
+          "width": 73.8,
+          "height": 24
+        },
+        "drawerHost": {
+          "hidden": false,
+          "id": "strat-project-drawer",
+          "box": {
+            "left": 0,
+            "top": 87,
+            "right": 376,
+            "bottom": 412.7,
+            "width": 376,
+            "height": 325.7
+          },
+          "pointerEvents": "none"
+        },
+        "panel": {
+          "left": 16,
+          "top": 87,
+          "right": 376,
+          "bottom": 412.7,
+          "width": 360,
+          "height": 325.7
+        },
+        "panelShadow": "rgba(0, 0, 0, 0.5) 0px 8px 24px 0px",
+        "scrim": {
+          "box": {
+            "left": 0,
+            "top": 79,
+            "right": 640,
+            "bottom": 1200,
+            "width": 640,
+            "height": 1121
+          },
+          "background": "rgba(9, 11, 16, 0.72)",
+          "zIndex": "0",
+          "pointerEvents": "auto"
+        },
+        "rail": {
+          "left": 0,
+          "top": 78.6,
+          "right": 640,
+          "bottom": 623.3,
+          "width": 640,
+          "height": 544.7
+        },
+        "probe": {
+          "left": 0,
+          "top": 78.6,
+          "right": 640,
+          "bottom": 96.8,
+          "width": 640,
+          "height": 18.2
+        },
+        "exposed": {
+          "gap": {
+            "x": 0,
+            "width": 16,
+            "y": 78.6,
+            "height": 18.2
+          },
+          "tail": {
+            "x": 376,
+            "width": 264,
+            "y": 78.6,
+            "height": 18.2
+          }
+        },
+        "residual": [
+          {
+            "text": "残字探针这一行很长很长很长很长很长很长很长很长很",
+            "gapWidth": 16,
+            "tailWidth": 264,
+            "rect": {
+              "left": 0,
+              "top": 78.6,
+              "right": 640,
+              "bottom": 96.8,
+              "width": 640,
+              "height": 18.2
+            }
+          }
+        ],
+        "brandHit": "brand",
+        "scrollWidth": 640,
+        "pixels": {
+          "width": 264,
+          "height": 18,
+          "min": 19,
+          "max": 73,
+          "p05": 23,
+          "p95": 70,
+          "spread": 47
+        },
+        "pixelsRegion": {
+          "where": "tail",
+          "x": 376,
+          "y": 78.6,
+          "width": 264,
+          "height": 18.2
+        },
+        "hitAtGap": {
+          "x": 12,
+          "y": 127,
+          "tag": "strat-project-drawer",
+          "role": null
+        }
+      },
+      "scrimClick": {
+        "hidden": true,
+        "ariaExpanded": "false",
+        "clickedAt": {
+          "x": 632,
+          "y": 139
+        }
+      }
+    }
+  },
+  "failures": []
+}

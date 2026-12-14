@@ -1741,13 +1741,13 @@ describe('顶栏「项目」按钮与项目抽屉开关端口（task_226 / S6-2a
     };
   }
 
-  test('按钮占一个顶栏元素位（capsule 之后、create-character 之前）；可访问名「项目管理」，aria-expanded 初值 false', () => {
+  test('按钮占一个顶栏元素位（**品牌位右侧**、task 之前 —— task_1797214550031_62 归位到设计规格 §1.4 / §3.2）；可访问名「项目管理」，aria-expanded 初值 false', () => {
     const h = mountHarness(makeState({ activeInstanceId: 'wsp_alpha' }), { projectDrawer: fakeProjectDrawer().port });
     const items = Array.from(h.host.querySelectorAll<HTMLElement>('[data-topbar-item]'));
     expect(items.map((el) => el.getAttribute('data-topbar-item'))).toEqual([...TOPBAR_ITEM_ROLES]);
-    expect([...TOPBAR_ITEM_ROLES]).toEqual(['brand', 'task', 'capsule', 'projects', 'create-character', 'overflow']);
+    expect([...TOPBAR_ITEM_ROLES]).toEqual(['brand', 'projects', 'task', 'capsule', 'create-character', 'overflow']);
     const toggle = h.host.querySelector<HTMLElement>('[data-role="project-drawer-toggle"]');
-    expect(toggle).toBe(items[3]);
+    expect(toggle).toBe(items[1]);
     expect(toggle?.getAttribute('aria-label')).toBe('项目管理');
     expect(toggle?.getAttribute('title')).toBe('项目管理');
     expect(toggle?.getAttribute('aria-expanded')).toBe('false');

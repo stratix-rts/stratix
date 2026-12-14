@@ -45,6 +45,16 @@ export interface ProjectDrawerRow {
   readonly enterDisabled: boolean;
   /** 同 Atlas：默认沙盒不出归档按钮。 */
   readonly canArchive: boolean;
+  /**
+   * 该项目的「待办 / 排队」任务数（@since task_1797214550031_62 · 项目抽屉打磨）。
+   * 来源：`AtlasInstanceSummary.queuedTaskCount`（core 投影口径：status === 'queued' 的任务条数，
+   *   与 activeTaskCount 同源切分 —— activeTaskCount = queued + running + awaiting_approval）。
+   * why 行模型要带着它：设计规格 §3.2「指标读屏」要求抽屉行 aria-label 汇总
+   *   「<项目名>，<分支>，Agent N，活跃任务 N，**待办 N**，<异常列表>」——
+   *   而 AtlasCardModel（atlas-catalog.ts）只带了 activeTaskCount，没有待办这一相。
+   * 缺省 0：投影里读不到该实例时不编造非零数（同 AtlasProjection 的 own 口径：实体没读到就是 0）。
+   */
+  readonly queuedTaskCount: number;
 }
 
 export interface ProjectDrawerModel {
@@ -57,7 +67,12 @@ export interface ProjectDrawerModel {
   readonly moveTargets: readonly { readonly instanceId: string; readonly projectName: string }[];
 }
 
-function buildRow(card: AtlasCardModel, state: WorldState | null, drivers: readonly ProjectDriverState[]): ProjectDrawerRow {
+function buildRow(
+  card: AtlasCardModel,
+  state: WorldState | null,
+  drivers: readonly ProjectDriverState[],
+  queuedTaskCount: number,
+): ProjectDrawerRow {
   const isCurrent = state !== null && state.activeInstanceId === card.instanceId;
   const external = drivers.find(
     (item) => item.instanceId === card.instanceId && item.driver !== DEFAULT_TASK_DRIVER,
@@ -71,6 +86,7 @@ function buildRow(card: AtlasCardModel, state: WorldState | null, drivers: reado
     enterLabel: card.archived ? '已收起' : isCurrent ? '当前' : '进入',
     enterDisabled: !card.enterable || isCurrent,
     canArchive: !card.sandbox,
+    queuedTaskCount,
   };
 }
 
@@ -81,10 +97,16 @@ export function buildProjectDrawerModel(
   showArchived: boolean,
 ): ProjectDrawerModel {
   const view = resolveAtlasViewModel(projection, state, showArchived);
+  // 待办数从投影的实例摘要取（AtlasCardModel 不带这一相，见 ProjectDrawerRow.queuedTaskCount）。
+  const queuedByInstance = new Map<string, number>();
+  for (const summary of projection?.instances ?? []) {
+    queuedByInstance.set(summary.instanceId, summary.queuedTaskCount);
+  }
+  const queuedOf = (instanceId: string): number => queuedByInstance.get(instanceId) ?? 0;
   return {
     view,
-    rows: view.cards.map((card) => buildRow(card, state, drivers)),
-    archivedRows: view.archivedCards.map((card) => buildRow(card, state, drivers)),
+    rows: view.cards.map((card) => buildRow(card, state, drivers, queuedOf(card.instanceId))),
+    archivedRows: view.archivedCards.map((card) => buildRow(card, state, drivers, queuedOf(card.instanceId))),
     moveTargets: view.cards
       .filter((card) => card.enterable)
       .map((card) => ({ instanceId: card.instanceId, projectName: card.projectName })),
@@ -101,9 +123,14 @@ export function findAddedInstanceId(before: readonly string[], after: readonly s
   return added.length === 1 ? added[0] ?? null : null;
 }
 
-/** 抽屉行的读屏文案：「<项目名>，<分支>，Agent N，活跃任务 N」+（有异常时追加「，<异常用、连接>」）。 */
+/**
+ * 抽屉行的读屏文案：「<项目名>，<分支>，Agent N，活跃任务 N，待办 N」+（有异常时追加「，<异常用、连接>」）。
+ * why 加「待办 N」（@since task_1797214550031_62 · 项目抽屉打磨）：设计规格 §3.2「指标读屏」行写死
+ *   「<项目名>，<分支>，Agent N，活跃任务 N，待办 N，<异常列表>」——原实现少了「待办」这一相
+ *   （读屏用户听不出排队量）；待办数取 ProjectDrawerRow.queuedTaskCount（投影同源切分）。
+ */
 export function projectRowAriaLabel(row: ProjectDrawerRow): string {
   const card = row.card;
-  const base = `${card.projectName}，${card.branch}，Agent ${card.units.length}，活跃任务 ${card.activeTaskCount}`;
+  const base = `${card.projectName}，${card.branch}，Agent ${card.units.length}，活跃任务 ${card.activeTaskCount}，待办 ${row.queuedTaskCount}`;
   return card.anomalyLabels.length > 0 ? `${base}，${card.anomalyLabels.join('、')}` : base;
 }

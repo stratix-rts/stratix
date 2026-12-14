@@ -289,7 +289,7 @@ describe('项目抽屉组件 · 结构与渲染', () => {
 
     const alpha = rowOf(h.drawer, 'alpha');
     expect(alpha.dataset.active).toBe('true');
-    expect(alpha.getAttribute('aria-label')).toBe('ALPHA，feat/alpha，Agent 1，活跃任务 1');
+    expect(alpha.getAttribute('aria-label')).toBe('ALPHA，feat/alpha，Agent 1，活跃任务 1，待办 0');
     expect(q(alpha, 'project-name')?.textContent).toBe('ALPHA');
     expect(q(alpha, 'project-name')?.getAttribute('title')).toBe('ALPHA');
     expect(q(alpha, 'branch')?.textContent).toBe('feat/alpha');
