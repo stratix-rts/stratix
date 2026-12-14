@@ -45,6 +45,33 @@
 任务级守卫会打死正常流（验收探针自己的分支从不并回 master）——
 所以判据只问**编组收尾**，且只问「交付是否已并入 master」这一件事。
 
+## pending 编组任务不可被挂 mission_id 角色（mission_1796755167290_8，口径 B）
+
+**事故**（2026-12-09 02:38，专用实例 master 1363a9c3）：`mission_1796739446230_10` 未先
+`stratix_mission_confirm` 就被挂了带 `mission_id` 的收尾任务 `task_1796754678899_10`；
+该任务 completed 后 `stratix_mission_status` 仍 `phase=pending`（task_totals completed=1）。
+同批先确认过的两条都自动进了待复核。结果：板上停在 pending，要人工 confirm 再人工 complete 才关单。
+
+**口径落定：B（校验前移、零副作用拒收）**。判 B 不判 A 的依据：
+
+- 相位机唯一出处 `applyMissionAction`（`packages/task-engine/src/mission-machine.ts`）的迁移规则
+  **不新增不删除**是本库的契约纪律；口径 A（pending 的编组任务在挂任务 completed 时有确定去向）
+  必须给相位机新增 `pending → done` 或 `pending → awaiting_review` 的迁移边 —— 两者都越契约；
+- 本文件的既有口径（§两条路径）只对 **running** 的编组任务生效：
+  自动收尾的落点是「最后一条挂 `mission_id` 的角色任务 completed ⇒ `awaiting_review`」，
+  而 `settle` 动作只从 running 出发 —— 未确认（pending）的编组任务**不在**这条路径的输入域里；
+  给它补去向属于新语义，不是既有 settle 语义的延伸；
+- 口径 B 零副作用：`stratix_task_assign` 带未确认的 mission_id 时**受理前**直接拒收
+  （`illegal_transition`，details 带 `reason=mission_pending_not_confirmed`）——
+  编组任务仍 pending、没有任何任务被建出来、一次 CLI 都不起。
+
+**接线**：闸门在 `stratix_task_assign` 的受理前守门段（`src/stratix-gateway/mcp/tools/task.ts`），
+判据只有一份 —— `missionBlocksTaskMount`（`packages/task-engine/src/mission-machine.ts`，纯函数，
+只拦 `pending`；`awaiting_review` 的挂载是返修回路，`draft` 可先挂单再给名单，都不拦）。
+
+**合法次序**：先 `stratix_mission_confirm`（accept ⇒ 接单即开工，pending → confirmed → running），
+再挂 `mission_id` 派单；此后才适用本文件的收尾口径。
+
 ## 逃生门
 
 `allow_off_master` 是**显式**的强关口（不是默认值）：带它关单 ⇒ 强制关单，但**审计留痕**

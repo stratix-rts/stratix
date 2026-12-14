@@ -133,6 +133,28 @@ export function missionDispositionForTaskFailure(
   return HOLD_ON_TASK_FAILURE_CODES.has(failureCode) ? 'hold' : 'abort';
 }
 
+/**
+ * pending 编组任务的**角色任务挂载闸**（mission_1796755167290_8，治理口径 B）。
+ *
+ * why 挂不上去：相位机没有 pending ← 任务终态回报 的迁移边 ——
+ *   未确认（pending）的编组任务被挂了带 mission_id 的角色任务后，该任务跑完 completed，
+ *   回报无处可落（`settle` 只认 running）⇒ 板上永远停在 pending
+ *   （真机事故 2026-12-09 02:38，专用实例 master 1363a9c3：mission_1796739446230_10 未 confirm
+ *   就被挂了收尾任务 task_1796754678899_10；任务 completed 后 phase 仍 pending）。
+ *   治理口径按 docs/MISSION-GOVERNANCE.md §「两条路径」判 B：口径 A 要给 `applyMissionAction`
+ *   新增 pending → done / pending → awaiting_review 的迁移边（契约禁止）⇒ B（校验前移、零副作用拒收）。
+ *
+ * why 判 pending 而不判「非 running」：确认即开工（confirm accept ⇒ running），
+ *   awaiting_review 上的挂载是**返修回路**（reopen，MCP 工具说明与治理文档都认它）——
+ *   那条合法路径不能被这道闸误伤；draft 同理可挂（`stratix_mission_assign` 先给名单再挂单）。
+ *   所以这道闸**只**拦 pending —— 其余相位照旧。
+ *
+ * 纯函数：只读相位词表，不写状态；写入面（闸门的接线）在 stratix-gateway 的 stratix_task_assign。
+ */
+export function missionBlocksTaskMount(phase: MissionPhase): boolean {
+  return phase === 'pending';
+}
+
 export function normalizeBrief(brief: MissionBrief | undefined): MissionBrief | undefined {
   if (!brief) return undefined;
   const next: { -readonly [K in keyof MissionBrief]?: string } = {};
