@@ -341,6 +341,27 @@ export function resolveMiseFallbackDirs(
   if (typeof dataDir === 'string' && dataDir.length > 0) {
     dirs.push(path.join(dataDir, MISE_TASK_STATE_DIR_NAME));
   }
-  dirs.push(path.join(os.tmpdir(), MISE_HOST_STATE_DIR_NAME));
+  dirs.push(path.join(resolveTmpDir(), MISE_HOST_STATE_DIR_NAME));
   return dirs;
+}
+
+/**
+ * 宿主临时目录 —— **与本进程 env 同源**（不直接调 `os.tmpdir()`）。
+ *
+ * why 不直接调 `os.tmpdir()`：`os.tmpdir()` 读的是**原生** `process.env`，
+ *   而本模块看到的 `process.env` 未必是同一份（隔离的 vm context 会给每个
+ *   执行单元一份**克隆**的 env：模块与测试共享那一份，而原生模块读的是宿主那一份）。
+ *   两份真相 ⇒ 探到的目录与实际注入的目录可能不是同一个 ⇒ **预检判错地方**
+ *   （表现为「以为 tmp 不可写、其实可写」或反过来 ⇒ 快速失败该触发时没触发，
+ *   或者不该 relocate 时白白把 mise 状态目录挪走）。
+ *   口径：`TMPDIR` 优先（与 `os.tmpdir()` 优先级链的首位一致），未设才回落 `os.tmpdir()`。
+ *   why 回落仍安全：`os.tmpdir()` 自己也是先读 `TMPDIR`/`TMP`/`TEMP`、缺省 `/tmp`
+ *   ⇒ 两者在真实进程里**等价**，生产行为逐字不变。
+ */
+function resolveTmpDir(): string {
+  const env: Record<string, string | undefined> =
+    typeof process !== 'undefined' && process.env ? process.env : {};
+  const tmp = env.TMPDIR;
+  if (typeof tmp === 'string' && tmp.trim().length > 0) return tmp.trim();
+  return os.tmpdir();
 }

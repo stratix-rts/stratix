@@ -324,6 +324,10 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     const executionEnvironment = options.executionEnvironment;
     const envAssembly = resolveSpawnEnv(effective.env, {
       fallbackDirs: resolveMiseFallbackDirs(executionEnvironment),
+      // —— 预检只在**任务执行**路径启用（@since task_1797268523202_91）——
+      //   只读 HOME 是 worker / 任务环境的特征；普通聊天跑在用户自己的 HOME 下，
+      //   不该被改 env。口径与 runtime 既有的「任务执行 vs 普通聊天」分界一致。
+      preflight: executionEnvironment !== undefined,
     });
     for (const warning of envAssembly.warnings) logger(`[cli-transport] ${warning}`);
     // —— 开工预检快速失败（@since task_1797267467672_83）——

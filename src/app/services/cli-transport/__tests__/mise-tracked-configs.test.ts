@@ -18,6 +18,7 @@ import path from 'path';
 import { assembleSpawnEnv, resolveSpawnEnv } from '../spawn-env';
 import {
   preflightMiseTrackedConfigs,
+  resolveMiseFallbackDirs,
   MISE_STATE_DIR_ENV_VAR,
 } from '../mise-tracked-configs';
 import { preflightMiseTrackedConfigs as preflightFromIndex } from '../index';
@@ -96,7 +97,7 @@ describe('mise tracked-configs：免跟踪注入（键名 + 值）', () => {
     const fallback = path.join(tempRoot('stratix-mise-fallback-'), 'state');
 
     const assembly = withCleanMiseEnv(() =>
-      resolveSpawnEnv(undefined, { homeDir: home, fallbackDirs: [fallback] })
+      resolveSpawnEnv(undefined, { homeDir: home, fallbackDirs: [fallback], preflight: true })
     );
 
     // 键名与值都断言（不是「有个 env 就行」）。
@@ -164,8 +165,6 @@ describe('mise tracked-configs：不可写 ⇒ 快速失败且原因可读', () 
         })
       );
 
-      // eslint-disable-next-line no-console
-      console.log('DEBUG events=', JSON.stringify(events));
       const failure = events.find((event) => event.type === 'error');
       expect(failure).toBeDefined();
       if (failure?.type !== 'error') throw new Error('没有 error 事件');
@@ -209,7 +208,7 @@ describe('mise tracked-configs：可写 ⇒ 放行、组装不变', () => {
     const { home } = fakeHome(true);
 
     const assembly = withCleanMiseEnv(() =>
-      resolveSpawnEnv(undefined, { homeDir: home, fallbackDirs: [] })
+      resolveSpawnEnv(undefined, { homeDir: home, fallbackDirs: [], preflight: true })
     );
 
     expect(assembly.env[MISE_STATE_DIR_ENV_VAR]).toBeUndefined();
@@ -221,11 +220,35 @@ describe('mise tracked-configs：可写 ⇒ 放行、组装不变', () => {
     const { home } = fakeHome(true);
 
     const withHome = withCleanMiseEnv(() =>
-      resolveSpawnEnv(undefined, { homeDir: home, fallbackDirs: [] })
+      resolveSpawnEnv(undefined, { homeDir: home, fallbackDirs: [], preflight: true })
     );
-    const withoutHome = withCleanMiseEnv(() => resolveSpawnEnv(undefined, { fallbackDirs: [] }));
+    const withoutHome = withCleanMiseEnv(() =>
+      resolveSpawnEnv(undefined, { fallbackDirs: [], preflight: true })
+    );
 
     expect(withHome.env).toEqual(withoutHome.env);
+  });
+});
+
+// ============================================================================
+// 备选候选与本进程 env 同源（tmp 兜底不与 os.tmpdir() 分叉）
+// ============================================================================
+
+describe('mise tracked-configs：备选候选与本进程 env 同源', () => {
+  test('tmp 兜底候选跟随 process.env.TMPDIR（不另开一份 env 真相）', () => {
+    // why 需要这条守护：备选候选若走 os.tmpdir()（读**原生** env），它与本模块
+    //   看到的 process.env 未必是同一份 ⇒ 预检探到的目录与实际注入的目录可能不同源
+    //   ⇒ 「以为不可写」/「以为可写」都会发生。口径：TMPDIR 优先，缺省才回落 os.tmpdir()。
+    const saved = process.env.TMPDIR;
+    const tmp = path.join(tempRoot('stratix-mise-tmpdir-'), 'tmp');
+    process.env.TMPDIR = tmp;
+    try {
+      const dirs = resolveMiseFallbackDirs();
+      expect(dirs[dirs.length - 1]).toBe(path.join(tmp, 'stratix-mise-state'));
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
+    }
   });
 });
 

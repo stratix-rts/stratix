@@ -89,18 +89,13 @@ export interface SpawnEnvAssembly {
 /**
  * 组装 spawn env（纯函数）。
  *
- * 口径见文件头「优先级」：extra > STRATIX_CLI_ENV > 主进程代理透传 > 不注入。
+ * 口径见文件头「优先级」：mise 免跟踪（第 0 级，正确性闸）> extra > STRATIX_CLI_ENV
+ *   > 主进程代理透传 > 不注入。
  * @param sources 三处来源（都可注入，便于单测）
  */
 export function assembleSpawnEnv(sources: SpawnEnvSources = {}): SpawnEnvAssembly {
   const warnings: string[] = [];
   const env: Record<string, string> = {};
-
-  // —— 第 0 级：mise tracked-configs 免跟踪注入（正确性闸，赢过下面所有来源）——
-  for (const [key, value] of Object.entries(sources.miseRemediation ?? {})) {
-    if (typeof value !== 'string' || value.length === 0) continue;
-    env[key] = value;
-  }
 
   // —— 第 3 级：主进程代理类变量（白名单三个键）——
   const hostEnv = sources.hostEnv ?? {};
@@ -140,9 +135,19 @@ export function assembleSpawnEnv(sources: SpawnEnvSources = {}): SpawnEnvAssembl
     }
   }
 
-  // —— 第 1 级：调用方逐次显式 env（最具体，赢过上面两级）——
+  // —— 第 1 级：调用方逐次显式 env（最具体，赢过第 2/3 级）——
   for (const [key, value] of Object.entries(sources.extra ?? {})) {
     if (typeof value !== 'string') continue;
+    env[key] = value;
+  }
+
+  // —— 第 0 级：mise tracked-configs 免跟踪注入（正确性闸，**赢过上面所有来源**）——
+  //   why 必须**最后**落笔：本文件的优先级口径是「数字小 = 赢」⇒ 第 0 级要压过第 1 级。
+  //   若把它写在前面，就会被第 1 级（调用方逐次 env）覆盖 ⇒ 「用户显式配了一个只读的
+  //   MISE_STATE_DIR」会把 EROFS 原样带回来 —— 正是本单要堵的洞。
+  //   影响面只有本级自带的键（当前只有 MISE_STATE_DIR）⇒ 其它键的优先级逐字不变。
+  for (const [key, value] of Object.entries(sources.miseRemediation ?? {})) {
+    if (typeof value !== 'string' || value.length === 0) continue;
     env[key] = value;
   }
 
@@ -155,6 +160,21 @@ export interface ResolveSpawnEnvOptions {
   readonly fallbackDirs?: readonly string[] | undefined;
   /** 主目录覆盖（测试用；缺省 os.homedir()）。 */
   readonly homeDir?: string | undefined;
+  /**
+   * 是否启用 **mise tracked-configs 开工预检**（@since task_1797268523202_91）。
+   *
+   * 缺省 = **不启用**（纯 env 组装，行为与 task_090 逐字一致）。
+   *
+   * why 缺省不启用：预检在「目标目录不可写」时会**注入 MISE_STATE_DIR**（改子进程环境）
+   *   —— 这是**任务执行环境**才该做的强动作，口径与 runtime 既有的
+   *   「任务执行（带 executionEnvironment）vs 普通聊天」分界一致（见 runtime.ts 的
+   *   resolveCwd 段与 executionEnvironment 字段）：
+   *   只读 HOME 是 **worker / 任务**环境的特征，普通聊天跑在用户自己的 HOME 下，不需要。
+   *   缺省就开 ⇒ 普通聊天也会被塞进一个额外 env 键 ⇒ 破坏既有「子进程 env 逐字一致」
+   *   的契约（openclaw 通道的 env 合并用例即如此）。
+   *   ⇒ 生产路径由 runtime 显式开启（见 runtime.ts 的 resolveSpawnEnv 调用处）。
+   */
+  readonly preflight?: boolean | undefined;
 }
 
 /**
@@ -177,6 +197,11 @@ export function resolveSpawnEnv(
     jsonEnv: processEnv[CLI_ENV_JSON_VAR],
   };
   const base = assembleSpawnEnv(sources);
+
+  // —— 开工预检：**缺省不启用**（@since task_1797268523202_91）——
+  //   口径见 ResolveSpawnEnvOptions.preflight：预检会改子进程 env（注入 MISE_STATE_DIR），
+  //   属任务执行环境的强动作 ⇒ 只在调用方显式开启时才做。
+  if (options.preflight !== true) return base;
 
   // —— 开工预检 + 免跟踪注入（@since task_1797267467672_83）——
   //   mise 每次加载 .mise.toml 都要在**状态目录**里建一条 tracked-configs 软链；
