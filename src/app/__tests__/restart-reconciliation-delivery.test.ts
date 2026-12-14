@@ -131,6 +131,42 @@ describe('跨重启对账分流与死因信封', () => {
     expect(loadTaskById(db, 'running-expired')?.output).toContain('超过续接窗口');
   });
 
+  test('无续接标记且超窗的 queued 行：角色副本都在也落 failed（死因写明缺标记）', () => {
+    // 真机幽灵形状（task_1797235640313_48）：拉取式排队单、默认沙盒、无 restartResume 标记、
+    //   入队时刻远超续接窗口 ⇒ 开机泵永远不接、旧口径无条件放行 ⇒ 滞留成幽灵。
+    upsertTask(
+      db,
+      task('queued-stale-no-marker', 'queued', {
+        characterId: 'pool:unclaimed',
+        source: 'pull',
+        createdAt: NOW - RESTART_RESUME_WINDOW_MS - 1,
+      })
+    );
+    // 对照组：窗内无标记的新派单照旧放行（它走自己的执行环）。
+    upsertTask(db, task('queued-fresh-no-marker', 'queued'));
+
+    const queued = reconcileOrphanQueuedTasks(db, {
+      characterExists: (characterId) => characterId === 'ch-alive',
+      instanceExists: () => true,
+      now: () => NOW,
+    });
+
+    expect(queued.reconciled).toBe(1);
+    expect(queued.reasons).toEqual([
+      { taskId: 'queued-stale-no-marker', reason: 'restart_unresumable' },
+    ]);
+    const record = loadTaskById(db, 'queued-stale-no-marker');
+    expect(record).toMatchObject({ status: 'failed', endedAt: NOW });
+    expect(record?.output).toContain(new Date(NOW).toISOString());
+    expect(record?.output).toContain('排队行缺续接标记且超过续接窗口');
+    expect(taskFailureCode({ status: 'failed', output: record?.output ?? '' }))
+      .toBe('reconciled_after_restart');
+    expect(loadTaskById(db, 'queued-fresh-no-marker')).toMatchObject({
+      status: 'queued',
+      endedAt: null,
+    });
+  });
+
   test('死亡任务结果信封携带类型化 failureCode 与一行死因摘要', async () => {
     upsertTask(db, task('running-dead', 'running', { sessionId: null }));
     await reconcileOrphanedTasks(db, { now: () => NOW });

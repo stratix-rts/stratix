@@ -668,11 +668,22 @@ export interface OrphanQueuedReconcileResult {
  * why 必须做（task_255）：启动对账只收 running 行 ⇒ 幽灵排队任务永远没人管 ——
  *   角色的行已删、副本已删 ⇒ 永远不会有执行环来认领它 ⇒ 它永远停在 queued。
  *
+ * why 还要收敛「无续接标记且超窗」的行（@since task_1797235640313_48）：角色与副本都在、
+ *   但任务没有 restartResume 标记时，旧口径无条件放行 ⇒ 拉取式排队单 / 名册漂移行 /
+ *   名额挤掉的行滞留成幽灵（真机样本 task_1796958702164_4：active 列表长期可见、
+ *   状态查无、滞留超 24h）。现口径：`对账时刻 - createdAt` 已超 RESTART_RESUME_WINDOW_MS
+ *   且无标记 ⇒ 落 failed（死因=排队行缺续接标记且超过续接窗口）；窗内的行与带合法标记的
+ *   行照旧不碰。
+ *
  * 禁止事项（与 running 对账同款口径）：
  *   1. 碰 running / awaiting_approval / completed / failed / cancelled —— **只认 queued**；
  *   2. 新增状态词 —— 复用既有 failed 终态，原因写进 output；
  *   3. 重新入队 / 自动重跑 —— 派发条件（角色/副本）已经不成立，重跑也是白跑；
  *   4. 改写归属 —— `instance_id` **原样保留**（落库不改写归属，与 running 对账一致）。
+ *   5. 保留「永远排不完」的排队行（@since task_1797235640313_48）—— 角色 / 副本都健在、
+ *      但**没有续接标记**（restartResume）且已超 RESTART_RESUME_WINDOW_MS 的 queued 行
+ *      不会有执行环来认领（开机泵只接带标记的行），同样在此收敛落 failed；
+ *      窗口内的行照旧放行（它走自己的执行环），带合法标记的行照旧交还开机泵。
  *
  * 幂等：第二次调用 reconciled = 0（已落 failed 的行不再是 queued）。
  * 同步：本单没有现场保存 ⇒ 整个对账是同步的（调用方在同一个同步块里就能看到终态）。
@@ -720,6 +731,39 @@ export function reconcileOrphanQueuedTasks(
         output = `${ORPHAN_QUEUED_NO_INSTANCE_REASON}；对账时刻=${new Date(endedAt).toISOString()}（副本 ${owner}）`;
       } else {
         const sessionId = typeof task.sessionId === 'string' ? task.sessionId.trim() : '';
+        // 无续接标记且已超窗口的行（task_1797235640313_48）：开机泵只接带 restartResume
+        //   标记的行（见 restartResumeEvidenceGaps 对 raw === undefined 的放行），这类行
+        //   永远没人认领 ⇒ 按「不可续接」收敛落 failed；窗口内的新派单照旧放行
+        //   （它走自己的执行环），评估任务（team-plan-eval 前缀）跨重启没有续跑通道，
+        //   同样不豁免 —— 豁免只会把死单保成幽灵。
+        const hasResumeMarker =
+          readTaskMeta(db, task.id)[RESTART_RESUME_TASK_META_KEY] !== undefined;
+        const pastResumeWindow = endedAt - task.createdAt > RESTART_RESUME_WINDOW_MS;
+        if (!hasResumeMarker && pastResumeWindow) {
+          reason = 'restart_unresumable';
+          output = reconciliationFailureReason(endedAt, ['排队行缺续接标记且超过续接窗口']);
+          const staleQueued: PersistedTaskRecord = { ...task, status: 'failed', output, endedAt };
+          upsertTask(db, staleQueued);
+          updateTaskMeta(db, task.id, (meta) => {
+            delete meta[RESTART_RESUME_TASK_META_KEY];
+            meta[RESTART_EVIDENCE_GAP_TASK_META_KEY] = {
+              interruptedAt: endedAt,
+              missingEvidence: ['queued 行缺续接标记'],
+              note: output,
+            };
+            return meta;
+          });
+          try {
+            options.syncLedger?.(staleQueued);
+          } catch (error) {
+            options.logger?.(
+              `[orphan-queued-reconcile] 账本投影同步失败（${task.id}）：${error instanceof Error ? error.message : String(error)}`
+            );
+          }
+          taskIds.push(task.id);
+          reasons.push({ taskId: task.id, reason });
+          continue;
+        }
         const gaps = restartResumeEvidenceGaps(db, task, sessionId, endedAt, true);
         if (gaps.length === 0) continue; // 可交还既有开机泵的合法 queued 行不碰。
         reason = 'restart_unresumable';

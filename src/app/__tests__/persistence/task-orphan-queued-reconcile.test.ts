@@ -26,11 +26,14 @@ import {
   ORPHAN_QUEUED_NO_CHARACTER_REASON,
   ORPHAN_QUEUED_NO_INSTANCE_REASON,
   reconcileOrphanQueuedTasks,
+  RESTART_RESUME_TASK_META_KEY,
+  RESTART_RESUME_WINDOW_MS,
 } from '../../services/persistence/instance-loader-node';
 import {
   countTerminalTasks,
   ensureCharacterTasksTable,
   listTaskPage,
+  loadInFlightTasks,
   loadTaskById,
   upsertTask,
   type PersistedTaskRecord,
@@ -223,6 +226,157 @@ describe('character_tasks 孤儿 queued 启动对账（task_255）', () => {
     expect(second.reasons).toEqual([]);
     // 终态时间不被第二次调用改写。
     expect(loadTaskById(db, 'task-198-live-a')?.endedAt).toBe(NOW);
+  });
+
+  // ===== 无续接标记且超窗的收敛（task_1797235640313_48）=====
+
+  test('无标记超窗：角色副本都在的 queued 行落 failed（pull 形状也收敛），死因写明缺标记', () => {
+    // 派单式：角色 / 副本都健在，但排队太久且没有 restartResume 标记 ⇒ 没有执行环会认领。
+    upsertTask(
+      db,
+      task({
+        id: 'task-stale-dispatch',
+        characterId: 'char-alive',
+        instanceId: 'wsp_other',
+        createdAt: NOW - RESTART_RESUME_WINDOW_MS - 1,
+      })
+    );
+    // 拉取式（真机样本 task_1796958702164_4 的形状）：占位承接人不参与「角色没了」判据，
+    //   旧口径在这里无条件放行 —— 现在超窗无标记同样收敛。
+    upsertTask(
+      db,
+      task({
+        id: 'task-stale-pull',
+        characterId: 'pool:unclaimed',
+        source: 'pull',
+        createdAt: NOW - RESTART_RESUME_WINDOW_MS - 1,
+      })
+    );
+
+    const result = reconcileOrphanQueuedTasks(db, {
+      characterExists: (characterId) => characterId === 'char-alive',
+      instanceExists: (instanceId) => instanceId === 'wsp_other',
+      now: () => NOW,
+    });
+
+    expect(result.reconciled).toBe(2);
+    expect(result.reasons).toEqual([
+      { taskId: 'task-stale-dispatch', reason: 'restart_unresumable' },
+      { taskId: 'task-stale-pull', reason: 'restart_unresumable' },
+    ]);
+    for (const id of ['task-stale-dispatch', 'task-stale-pull']) {
+      const row = loadTaskById(db, id);
+      expect(row?.status).toBe('failed');
+      expect(row?.endedAt).toBe(NOW);
+      expect(row?.output).toContain('排队行缺续接标记且超过续接窗口');
+      expect(row?.output).toContain(new Date(NOW).toISOString());
+    }
+    // 终态随行写明证据缺口 meta（与 running 对账的不可续接分流同款）。
+    expect(loadTaskById(db, 'task-stale-pull')).toMatchObject({
+      status: 'failed',
+      endedAt: NOW,
+    });
+  });
+
+  test('无标记超窗：带 marker 且证据齐全的行不碰，窗内无标记的新派单也不碰', () => {
+    // 带合法标记（会话一致、未超窗）⇒ 可交还开机泵的行，照旧一个不碰。
+    upsertTask(
+      db,
+      task({ id: 'task-marker-live', characterId: 'char-alive', sessionId: 'session-live' })
+    );
+    db.prepare('UPDATE character_tasks SET task_meta = ? WHERE id = ?').run(
+      JSON.stringify({
+        [RESTART_RESUME_TASK_META_KEY]: {
+          sessionId: 'session-live',
+          interruptedAt: NOW - 1_000,
+        },
+      }),
+      'task-marker-live',
+    );
+    // 窗口内无标记：它走自己的执行环（active 列表里的新派单），不判死。
+    upsertTask(
+      db,
+      task({ id: 'task-fresh-no-marker', characterId: 'char-alive', instanceId: 'wsp_other' })
+    );
+
+    const result = reconcileOrphanQueuedTasks(db, {
+      characterExists: (characterId) => characterId === 'char-alive',
+      instanceExists: (instanceId) => instanceId === 'wsp_other',
+      now: () => NOW,
+    });
+
+    expect(result.reconciled).toBe(0);
+    expect(result.taskIds).toEqual([]);
+    expect(loadTaskById(db, 'task-marker-live')?.status).toBe('queued');
+    expect(loadTaskById(db, 'task-fresh-no-marker')?.status).toBe('queued');
+    expect(loadTaskById(db, 'task-fresh-no-marker')?.endedAt).toBeNull();
+  });
+
+  test('幂等二跑：无标记超窗收敛后不再是 queued ⇒ 第二次 reconciled = 0', () => {
+    upsertTask(
+      db,
+      task({
+        id: 'task-stale-once',
+        characterId: 'char-alive',
+        instanceId: 'wsp_other',
+        createdAt: NOW - RESTART_RESUME_WINDOW_MS - 1,
+      })
+    );
+
+    const first = reconcileOrphanQueuedTasks(db, {
+      characterExists: () => true,
+      instanceExists: () => true,
+      now: () => NOW,
+    });
+    expect(first.reconciled).toBe(1);
+
+    const second = reconcileOrphanQueuedTasks(db, {
+      characterExists: () => true,
+      instanceExists: () => true,
+      now: () => NOW + 5_000,
+    });
+    expect(second.reconciled).toBe(0);
+    expect(second.taskIds).toEqual([]);
+    expect(second.reasons).toEqual([]);
+    expect(loadTaskById(db, 'task-stale-once')?.endedAt).toBe(NOW);
+  });
+
+  test('读口一致：无标记超窗行从 active 视图消失、进 failed 视图，装载读口也不再返回它', () => {
+    upsertTask(
+      db,
+      task({
+        id: 'task-stale-ghost',
+        characterId: 'char-alive',
+        instanceId: 'wsp_other',
+        source: 'pull',
+        createdAt: NOW - RESTART_RESUME_WINDOW_MS - 1,
+      })
+    );
+    // 对照组：窗内健康行必须继续留在 active 视图与装载读口。
+    upsertTask(
+      db,
+      task({ id: 'task-fresh-keep', characterId: 'char-alive', instanceId: 'wsp_other' })
+    );
+
+    reconcileOrphanQueuedTasks(db, {
+      characterExists: () => true,
+      instanceExists: () => true,
+      now: () => NOW,
+    });
+
+    const active = listTaskPage(db, { view: 'active', limit: 100 }).tasks.map((row) => row.id);
+    expect(active).not.toContain('task-stale-ghost');
+    expect(active).toContain('task-fresh-keep');
+
+    const failed = listTaskPage(db, { view: 'failed', limit: 100 }).tasks;
+    const failedById = new Map(failed.map((row) => [row.id, row]));
+    expect(failedById.get('task-stale-ghost')?.output).toContain('排队行缺续接标记且超过续接窗口');
+    expect(failedById.get('task-stale-ghost')?.endedAt).toBe(NOW);
+
+    // 装载读口（loadInFlightTasks 同走在办优先口径的取行）不再把这条行装进世界态。
+    const loaded = loadInFlightTasks(db, { instanceId: 'wsp_other', includePull: true });
+    expect(loaded.map((row) => row.id)).not.toContain('task-stale-ghost');
+    expect(loaded.map((row) => row.id)).toContain('task-fresh-keep');
   });
 
   test('读口一致：对账后 active 视图不再含这些 id，failed 视图含它们与原因', () => {

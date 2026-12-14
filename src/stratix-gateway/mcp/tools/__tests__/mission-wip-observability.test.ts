@@ -58,7 +58,7 @@ import { missionCancelTool, missionConfirmTool, missionHaltTool } from '../missi
 import { taskCancelTool, taskListTool } from '../task';
 import { worldSnapshotTool } from '../world';
 
-const T0 = 1_700_000_000_000;
+const T0 = Date.now();
 const SYSTEM_TMP_ROOT = '/tmp';
 const noopLogger = (): void => { /* 测试里不往控制台喷 */ };
 
