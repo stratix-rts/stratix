@@ -19,6 +19,7 @@ import type { Bounds, Point } from '../../core/types';
 import { CAMERA_METRICS } from '../theme';
 
 import {
+  boundsCenter,
   DEFAULT_WORLD_BOUNDS,
   DEFAULT_ZOOM,
   DEFAULT_ZOOM_LIMITS,
@@ -74,12 +75,8 @@ export function overviewPose(
   const fitWidth = bounds.width > 0 ? viewport.width / bounds.width : 1;
   const fitHeight = bounds.height > 0 ? viewport.height / bounds.height : 1;
   const zoom = clampZoom(Math.min(fitWidth, fitHeight), hardLimits);
-  const center = clampCameraCenter(
-    { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 },
-    zoom,
-    viewport,
-    bounds
-  );
+  // 中心 = boundsCenter：全景中心与开局机位、首批单位落位起点共用同一个点（task_1797244944220_6）。
+  const center = clampCameraCenter(boundsCenter(bounds), zoom, viewport, bounds);
   return { center, zoom };
 }
 

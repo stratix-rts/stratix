@@ -18,6 +18,7 @@
 import type { Bounds, Point } from '../../core/types';
 
 import {
+  boundsCenter,
   DEFAULT_WORLD_BOUNDS,
   DEFAULT_ZOOM,
   DEFAULT_ZOOM_LIMITS,
@@ -78,10 +79,8 @@ export class CameraController {
     const initial: CameraPose =
       options.initial ??
       ({
-        center: {
-          x: this.worldBounds.x + this.worldBounds.width / 2,
-          y: this.worldBounds.y + this.worldBounds.height / 2,
-        },
+        // 开局机位中心 = boundsCenter（与首批单位落位网格原点同一份事实，task_1797244944220_6）。
+        center: boundsCenter(this.worldBounds),
         zoom: DEFAULT_ZOOM,
       } satisfies CameraPose);
 

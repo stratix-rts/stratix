@@ -29,7 +29,7 @@ import { createThemeController, defaultThemeStorage } from '../../hud/theme/them
 import defaultCss from '../../hud/theme/tokens-default.css?inline';
 import pixelCss from '../../hud/theme/tokens-pixel.css?inline';
 import { defineStratButton } from '../../hud/widgets/strat-button';
-import { BattlefieldScene, BATTLEFIELD_SCENE_KEY } from '../../world/scenes/BattlefieldScene';
+import { BattlefieldScene } from '../../world/scenes/BattlefieldScene';
 
 import { createHelloLoopPanel } from './hello-loop-panel';
 
@@ -49,24 +49,11 @@ const SEED_UNITS: UnitView[] = [
 const LOG_MAX_LINES = 12;
 
 /**
- * dev-only 摆位：把镜头对准单位的落位区（世界坐标，战场左上角一带）。
- * why 需要它：单位位置由 world 自治并从战场左上角落位（world/objects/unit-registry.ts），
- * 而场景的开局机位是战场正中（world/camera），两者相差一千多世界像素 ——
- * 不摆位的话闭环虽然在跑，但点亮的单位在画面外，演示等于没跑。
- * 已知缺口（TODO(v3.Phase2)）："首批单位自动入镜 / 落位起点与开局机位对齐"应由 world 侧收口，
- * 届时删掉本函数即可，dev 页不用动。
+ * 首批单位落位与开局机位的对齐已由 world 侧收口（task_1797244944220_6，v3 Phase 2）：
+ *   落位网格原点 = boundsCenter = 开局机位中心（world/objects/unit-registry.ts ×
+ *   world/camera/camera-math.ts 同一份事实），场景初始全景位姿天然把首批单位装进画面
+ *   ⇒ 本页不再有任何 dev-only 摆位（原摆位函数与取景框常量已删，TODO 缺口标记一并清除）。
  */
-const DEMO_VIEW_AREA = { width: 1000, height: 760 };
-
-function frameDemoView(game: Phaser.Game): void {
-  const scene = game.scene.getScene(BATTLEFIELD_SCENE_KEY);
-  if (!scene) return;
-  const zoom = Math.min(game.scale.width / DEMO_VIEW_AREA.width, game.scale.height / DEMO_VIEW_AREA.height);
-  const camera = scene.cameras.main;
-  // 顺序要紧：先对中再缩放 —— Phaser 的 setZoom 会保持相机中点，先缩放会把中点算错
-  camera.centerOn(DEMO_VIEW_AREA.width / 2, DEMO_VIEW_AREA.height / 2);
-  camera.setZoom(zoom);
-}
 
 function must<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -147,12 +134,8 @@ function boot(): void {
    */
   game.events.once(Phaser.Core.Events.POST_RENDER, () => {
     worldStore.patch({ units: SEED_UNITS });
-    frameDemoView(game);
     push(`core 播种 ${SEED_UNITS.length} 个单位并广播 state`);
   });
-
-  // 窗口尺寸变化时场景会按自己的位姿重新钳制镜头，这里再摆一次位，保证单位仍在画面里
-  game.scale.on(Phaser.Scale.Events.RESIZE, () => frameDemoView(game));
 
   renderLog();
 

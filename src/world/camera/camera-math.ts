@@ -52,6 +52,18 @@ export const DEFAULT_ZOOM = 1;
 export const DEFAULT_WORLD_BOUNDS: Bounds = WORLD_BOUNDS;
 
 /**
+ * 战场中心（世界坐标）—— **唯一事实**（@since task_1797244944220_6，v3 Phase 2 收口）。
+ *
+ * why 抽出这一个函数：开局机位的中心（overviewPose / CameraController 默认初态）
+ *   与首批单位的落位网格原点（objects/unit-registry 的 nextSpawnPosition）必须是
+ *   **同一个点** —— 过去两处各自内联 `bounds.x + bounds.width / 2`，数值碰巧一致但
+ *   契约无出处，谁改谁漂。「落位起点 × 机位」的对齐就钉在这个函数上。
+ */
+export function boundsCenter(bounds: Bounds = DEFAULT_WORLD_BOUNDS): Point {
+  return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+}
+
+/**
  * 修正 limits：非有限值兜底，并保证 0 < minZoom <= maxZoom。
  * why：钳制公式对非法输入没有任何容错，配置写错时宁可收敛到一个可用区间，也不要让相机失控。
  */
