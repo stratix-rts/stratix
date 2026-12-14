@@ -1,0 +1,458 @@
+{
+ "startedAt": 1797236837941,
+ "labels": [
+  "a-baseline",
+  "b-candidate"
+ ],
+ "notes": [
+  "A 帧 = git archive b0fafa6f（R1 基线，--hud-battle-min-h: 40cqh）；B 帧 = git archive HEAD（本 worktree 提交）。",
+  "同数据：两页连同一个 world-sync 夹具（7851）⇒ 同一时刻收到同一份快照。",
+  "素材：两棵导出树都不含 assets/spritesheets（1.3G，.gitignore 排除）⇒ 单位走占位形体；两侧一致。",
+  "面板判定口径：命中链里出现 strat-agent-panel / strat-task-board / strat-session-panel / .hud-rail-* / .hud-topbar / .hud-bottom-bar 即算「被 HUD 盖住」。"
+ ],
+ "frames": {
+  "narrow-640x900": {
+   "a-baseline": {
+    "viewport": {
+     "w": 640,
+     "h": 900
+    },
+    "container": {
+     "h": 900,
+     "w": 640
+    },
+    "containerType": "size",
+    "battleMinH": "40cqh",
+    "spriteHalfH": "",
+    "mid": [
+     "strat-agent-panel",
+     "div[agent-panel]",
+     "canvas",
+     "div",
+     "div",
+     "body"
+    ],
+    "midUp": [
+     "canvas",
+     "div",
+     "div",
+     "body",
+     "html"
+    ],
+    "midDown": [
+     "strat-agent-panel",
+     "div[agent-panel]",
+     "canvas",
+     "div",
+     "div",
+     "body"
+    ],
+    "plate": [
+     "canvas",
+     "div",
+     "div",
+     "body",
+     "html"
+    ],
+    "rects": {
+     "topbar": {
+      "top": 0,
+      "bottom": 79,
+      "left": 0,
+      "right": 640,
+      "h": 79
+     },
+     "railLeft": {
+      "top": 439,
+      "bottom": 685,
+      "left": 0,
+      "right": 640,
+      "h": 246
+     },
+     "railRight": {
+      "top": 685,
+      "bottom": 841,
+      "left": 0,
+      "right": 640,
+      "h": 156
+     },
+     "bottomBar": {
+      "top": 841,
+      "bottom": 985,
+      "left": 0,
+      "right": 640,
+      "h": 144
+     },
+     "agentPanel": {
+      "top": 439,
+      "bottom": 588,
+      "left": 0,
+      "right": 640,
+      "h": 149
+     },
+     "taskBoard": {
+      "top": 588,
+      "bottom": 685,
+      "left": 0,
+      "right": 640,
+      "h": 97
+     },
+     "sessionPanel": {
+      "top": 724,
+      "bottom": 777,
+      "left": 0,
+      "right": 640,
+      "h": 53
+     },
+     "hudRoot": {
+      "top": 0,
+      "bottom": 900,
+      "left": 0,
+      "right": 640,
+      "h": 900
+     }
+    },
+    "panelSelectors": [
+     "strat-agent-panel",
+     "strat-task-board",
+     "strat-session-panel",
+     "strat-mission-confirm",
+     ".hud-rail-left",
+     ".hud-rail-right",
+     ".hud-topbar",
+     ".hud-bottom-bar"
+    ]
+   },
+   "b-candidate": {
+    "viewport": {
+     "w": 640,
+     "h": 900
+    },
+    "container": {
+     "h": 900,
+     "w": 640
+    },
+    "containerType": "size",
+    "battleMinH": "calc(50cqh + 51.2px)",
+    "spriteHalfH": "51.2px",
+    "mid": [
+     "canvas",
+     "div",
+     "div",
+     "body",
+     "html"
+    ],
+    "midUp": [
+     "canvas",
+     "div",
+     "div",
+     "body",
+     "html"
+    ],
+    "midDown": [
+     "canvas",
+     "div",
+     "div",
+     "body",
+     "html"
+    ],
+    "plate": [
+     "canvas",
+     "div",
+     "div",
+     "body",
+     "html"
+    ],
+    "rects": {
+     "topbar": {
+      "top": 0,
+      "bottom": 79,
+      "left": 0,
+      "right": 640,
+      "h": 79
+     },
+     "railLeft": {
+      "top": 580,
+      "bottom": 826,
+      "left": 0,
+      "right": 640,
+      "h": 246
+     },
+     "railRight": {
+      "top": 826,
+      "bottom": 982,
+      "left": 0,
+      "right": 640,
+      "h": 156
+     },
+     "bottomBar": {
+      "top": 982,
+      "bottom": 1126,
+      "left": 0,
+      "right": 640,
+      "h": 144
+     },
+     "agentPanel": {
+      "top": 580,
+      "bottom": 729,
+      "left": 0,
+      "right": 640,
+      "h": 149
+     },
+     "taskBoard": {
+      "top": 729,
+      "bottom": 826,
+      "left": 0,
+      "right": 640,
+      "h": 97
+     },
+     "sessionPanel": {
+      "top": 865,
+      "bottom": 918,
+      "left": 0,
+      "right": 640,
+      "h": 53
+     },
+     "hudRoot": {
+      "top": 0,
+      "bottom": 900,
+      "left": 0,
+      "right": 640,
+      "h": 900
+     }
+    },
+    "panelSelectors": [
+     "strat-agent-panel",
+     "strat-task-board",
+     "strat-session-panel",
+     "strat-mission-confirm",
+     ".hud-rail-left",
+     ".hud-rail-right",
+     ".hud-topbar",
+     ".hud-bottom-bar"
+    ]
+   }
+  },
+  "wide-1440x900": {
+   "a-baseline": {
+    "viewport": {
+     "w": 1440,
+     "h": 900
+    },
+    "container": {
+     "h": 900,
+     "w": 1440
+    },
+    "containerType": "size",
+    "battleMinH": "40cqh",
+    "spriteHalfH": "",
+    "mid": [
+     "canvas",
+     "div",
+     "div",
+     "body",
+     "html"
+    ],
+    "midUp": [
+     "canvas",
+     "div",
+     "div",
+     "body",
+     "html"
+    ],
+    "midDown": [
+     "canvas",
+     "div",
+     "div",
+     "body",
+     "html"
+    ],
+    "plate": [
+     "canvas",
+     "div",
+     "div",
+     "body",
+     "html"
+    ],
+    "rects": {
+     "topbar": {
+      "top": 0,
+      "bottom": 40,
+      "left": 0,
+      "right": 1440,
+      "h": 40
+     },
+     "railLeft": {
+      "top": 52,
+      "bottom": 709,
+      "left": 12,
+      "right": 332,
+      "h": 657
+     },
+     "railRight": {
+      "top": 52,
+      "bottom": 730,
+      "left": 1068,
+      "right": 1428,
+      "h": 678
+     },
+     "bottomBar": {
+      "top": 800,
+      "bottom": 900,
+      "left": 317,
+      "right": 1123,
+      "h": 100
+     },
+     "agentPanel": {
+      "top": 52,
+      "bottom": 201,
+      "left": 12,
+      "right": 332,
+      "h": 149
+     },
+     "taskBoard": {
+      "top": 201,
+      "bottom": 839,
+      "left": 12,
+      "right": 332,
+      "h": 638
+     },
+     "sessionPanel": {
+      "top": 91,
+      "bottom": 314,
+      "left": 1068,
+      "right": 1428,
+      "h": 223
+     },
+     "hudRoot": {
+      "top": 0,
+      "bottom": 900,
+      "left": 0,
+      "right": 1440,
+      "h": 900
+     }
+    },
+    "panelSelectors": [
+     "strat-agent-panel",
+     "strat-task-board",
+     "strat-session-panel",
+     "strat-mission-confirm",
+     ".hud-rail-left",
+     ".hud-rail-right",
+     ".hud-topbar",
+     ".hud-bottom-bar"
+    ]
+   },
+   "b-candidate": {
+    "viewport": {
+     "w": 1440,
+     "h": 900
+    },
+    "container": {
+     "h": 900,
+     "w": 1440
+    },
+    "containerType": "size",
+    "battleMinH": "calc(50cqh + 51.2px)",
+    "spriteHalfH": "51.2px",
+    "mid": [
+     "canvas",
+     "div",
+     "div",
+     "body",
+     "html"
+    ],
+    "midUp": [
+     "canvas",
+     "div",
+     "div",
+     "body",
+     "html"
+    ],
+    "midDown": [
+     "canvas",
+     "div",
+     "div",
+     "body",
+     "html"
+    ],
+    "plate": [
+     "canvas",
+     "div",
+     "div",
+     "body",
+     "html"
+    ],
+    "rects": {
+     "topbar": {
+      "top": 0,
+      "bottom": 40,
+      "left": 0,
+      "right": 1440,
+      "h": 40
+     },
+     "railLeft": {
+      "top": 52,
+      "bottom": 709,
+      "left": 12,
+      "right": 332,
+      "h": 657
+     },
+     "railRight": {
+      "top": 52,
+      "bottom": 730,
+      "left": 1068,
+      "right": 1428,
+      "h": 678
+     },
+     "bottomBar": {
+      "top": 800,
+      "bottom": 900,
+      "left": 317,
+      "right": 1123,
+      "h": 100
+     },
+     "agentPanel": {
+      "top": 52,
+      "bottom": 201,
+      "left": 12,
+      "right": 332,
+      "h": 149
+     },
+     "taskBoard": {
+      "top": 201,
+      "bottom": 579,
+      "left": 12,
+      "right": 332,
+      "h": 377
+     },
+     "sessionPanel": {
+      "top": 91,
+      "bottom": 314,
+      "left": 1068,
+      "right": 1428,
+      "h": 223
+     },
+     "hudRoot": {
+      "top": 0,
+      "bottom": 900,
+      "left": 0,
+      "right": 1440,
+      "h": 900
+     }
+    },
+    "panelSelectors": [
+     "strat-agent-panel",
+     "strat-task-board",
+     "strat-session-panel",
+     "strat-mission-confirm",
+     ".hud-rail-left",
+     ".hud-rail-right",
+     ".hud-topbar",
+     ".hud-bottom-bar"
+    ]
+   }
+  }
+ },
+ "failures": []
+}
