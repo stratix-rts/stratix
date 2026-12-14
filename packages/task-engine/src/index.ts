@@ -8,3 +8,6 @@ export * from './result';
 export * from './goal-title';
 export * from './mission-duplicate';
 export * from './workspace-reclaim';
+export * from './claim-lock';
+export * from './persona-affinity';
+export * from './self-authored-task';
