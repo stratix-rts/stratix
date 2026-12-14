@@ -8,6 +8,9 @@
  *   ④ 点击会话行展开**历史抽屉**：按 kind 路由到对应读取器
  *      （character_chat → 角色对话历史 / peer_chat·task_run → 会话事件流 /
  *        mission_run → 任务单详情引用 / shell_link → 命令行消息投影），滚动到顶加载更早一页；
+ *      抽屉里的历史经**阅读列**渲染（@since v3.9 组件接进抽屉，task_1797217288789_5）：
+ *        消息分野 / 连续分组 / 跨分钟时间线 / markdown（代码块与表格）/ 长会话窗口化 /
+ *        滚动记忆 —— 数据仍来自**同一条真读口**（不新增数据面、不做第二份会话状态）；
  *      展开后把抽屉送进可视区（只挂在展开动作的处理路径上，收起 / 切筛选 / 广播刷新不滚，
  *      mission_1796734849055_11）；
  *      抽屉里每条**会话事件**旁有「从这里分叉」钮（@since v3.48，task_102）→
@@ -34,6 +37,8 @@
 import type { HudCommand, SessionRecord, WorldState } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
 import { defineEmptyState, EMPTY_STATE_TAG } from '../components/empty-state/empty-state';
+import { ReadingColumn } from '../components/reading-column/reading-column';
+import type { ReadingMessage, ReadingRole } from '../components/reading-column/reading-logic';
 import { MOTION_REDUCED_CSS } from '../theme/motion-tokens';
 
 import {
@@ -134,6 +139,74 @@ function describeError(error: unknown): string {
 }
 
 /**
+ * 读取口产出的**显示名** → 阅读列的视觉身份。
+ *
+ * why 按显示名映射而不是按会话种类：读取口（app 层）已经把会话事件翻译成了人话
+ *   （"建立" / "轮次" / "中断" / "发言"…），面板拿到的是**名字**，不是身份枚举 ——
+ *   名字到身份的对应是**呈现判断**，归 hud 决定。
+ * why 词表之外一律按 agent（发言侧）：认不出来的名字不作猜（不编一个身份出来）。
+ */
+const USER_AUTHOR_LABELS: ReadonlySet<string> = new Set(['我', '用户']);
+const SYSTEM_AUTHOR_LABELS: ReadonlySet<string> = new Set([
+  '系统',
+  '建立',
+  '轮次',
+  '中断',
+  '恢复',
+  '收尾',
+  '开工',
+  '步骤',
+  '完成',
+  '失败',
+  '压缩',
+]);
+
+/**
+ * 显示名 → 阅读列身份（用户 / agent / 系统）。
+ * @param author 读取口给的显示名（如"我" / "阿尔法" / "轮次"）。
+ */
+export function historyAuthorRole(author: string): ReadingRole {
+  if (USER_AUTHOR_LABELS.has(author)) return 'user';
+  if (SYSTEM_AUTHOR_LABELS.has(author)) return 'system';
+  return 'agent';
+}
+
+/**
+ * 历史条目 → 阅读列消息（纯函数 —— 不碰 DOM、可单测）。
+ *
+ * why 不新增数据面：输入就是抽屉里已有的那批条目（**同一条真读口**读出来的），
+ *   这里只做"条目 → 读面消息"的形状翻译，**不建第二份会话状态**。
+ * why 分叉钮挂成行内动作：阅读列只画钮、裁决在别处（动作名与载荷原样交给宿主）。
+ */
+export function historyEntriesToReadingMessages(
+  entries: readonly SessionHistoryEntry[],
+  options: { readonly sessionId: string; readonly forkable: boolean },
+): ReadingMessage[] {
+  return entries.map((entry) => ({
+    id: entry.id,
+    role: historyAuthorRole(entry.author),
+    author: entry.author,
+    text: entry.text,
+    at: entry.at,
+    tone: entry.tone,
+    // 分叉入口（@since v3.48，task_102）：只在"这条会话可分叉 + 这条条目带 seq"时出现 ——
+    //   角色对话那路的条目没有 seq（分叉复制不到东西，给了就是"点了必被拒"）。
+    action:
+      options.forkable && entry.seq !== undefined
+        ? {
+            label: '从这里分叉',
+            action: 'fork',
+            title: '以这条事件为终点另起一条会话',
+            attrs: {
+              'data-session': options.sessionId,
+              'data-at-seq': String(entry.seq),
+            },
+          }
+        : undefined,
+  }));
+}
+
+/**
  * 工厂：注册 `<strat-session-panel>`。
  * 幂等（与 defineLogDrawer / defineCommandPanel 同约定）：重复 register 返回已注册构造器。
  */
@@ -149,6 +222,8 @@ export function defineSessionPanel(): typeof HTMLElement {
     private _collapsed = true;
     private _expandedId: string | null = null;
     private _history: HistoryState | null = null;
+    /** 抽屉里的阅读列实例（重画 / 收起 / 卸载时必须拆 —— 监听器会漏）。 */
+    private _readingColumn: ReadingColumn | null = null;
     /** 竞态守卫：切会话后，旧请求的结果必须丢弃（否则会把上一条会话的历史画到新会话下）。 */
     private _historyToken = 0;
     private _unsubscribe: (() => void) | null = null;
@@ -198,6 +273,7 @@ export function defineSessionPanel(): typeof HTMLElement {
       // 资源必须可清理：不退订的话，反复挂卸会把订阅堆成 O(n)。
       this.releaseDeps();
       this.resetRenderCache();
+      this.destroyReadingColumn();
     }
 
     // —— 交互 ——
@@ -405,14 +481,31 @@ export function defineSessionPanel(): typeof HTMLElement {
       const history = this._history;
       if (!history || !history.hasEarlier || history.status === 'loading') return;
       if (!history.cursor) return;
-      const body = this.shadowRoot?.querySelector<HTMLElement>('[data-role="drawer-body"]');
+      const body = this.drawerScrollElement();
       const prevHeight = body?.scrollHeight ?? 0;
       const prevTop = body?.scrollTop ?? 0;
       void this.loadHistoryPage(history.sessionId, history.cursor, 'earlier').then(() => {
         // 前插后把视口锚回原处（否则新内容一进来就把用户顶走）。
-        const after = this.shadowRoot?.querySelector<HTMLElement>('[data-role="drawer-body"]');
+        const after = this.drawerScrollElement();
         if (after) after.scrollTop = Math.max(0, after.scrollHeight - prevHeight + prevTop);
       });
+    }
+
+    /**
+     * 抽屉里的**滚动容器**（前插锚点用）。
+     *
+     * why 是阅读列的列表而不是抽屉体：抽屉里的历史现在由阅读列渲染，
+     *   滚动条长在阅读列自己的列表上（.rc-list）—— 抽屉体只当外壳
+     *   （双滚动条 = 两个滚动区域抢同一段内容，用户永远对不齐位置）。
+     * why 保留抽屉体作兑底：阅读列没挂上时（空历史 / 读取中）不让锚点算错。
+     */
+    private drawerScrollElement(): HTMLElement | null {
+      const root = this.shadowRoot;
+      if (!root) return null;
+      return (
+        root.querySelector<HTMLElement>('[data-role="rc-list"]') ??
+        root.querySelector<HTMLElement>('[data-role="drawer-body"]')
+      );
     }
 
     /** 中断一条会话：发 session.interrupt 命令（裁决在 core/session 的状态机里）。 */
@@ -459,6 +552,7 @@ export function defineSessionPanel(): typeof HTMLElement {
       this._renderedKindFilter = null;
       this._renderedExpandedId = undefined;
       this._renderedVisibleSessions = [];
+      this.destroyReadingColumn();
     }
 
     private rowsRenderSignature(visible: readonly SessionRecord[], total: number): string {
@@ -547,15 +641,6 @@ export function defineSessionPanel(): typeof HTMLElement {
           button.chip:active { background: var(--srf-panel); }
           button.chip:focus-visible { outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: var(--srf-spacing-xxs); }
           button.chip[aria-pressed="true"] { color: var(--srf-accent); border-color: var(--srf-accent); }
-          /* 分叉钮（@since v3.48）：行内小钮，靠右贴边（entry-head 是 flex 行）。 */
-          button.chip.fork {
-            margin-left: auto;
-            align-self: center;
-            padding: var(--srf-spacing-xxs) var(--srf-spacing-xs);
-            font-size: var(--srf-font-size-caption);
-            color: var(--srf-accent);
-            border-color: var(--srf-accent);
-          }
           .body {
             display: grid;
             grid-template-columns: minmax(0, 1fr);
@@ -659,20 +744,16 @@ export function defineSessionPanel(): typeof HTMLElement {
           }
           .drawer-head { display: flex; align-items: center; gap: var(--srf-spacing-xs); min-width: 0; }
           .drawer-title { flex: 1 1 0; min-width: 0; font-size: var(--srf-font-size-body); font-weight: var(--srf-font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-          .drawer-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xxs); max-height: 14em; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--srf-border-strong) transparent; }
-          .drawer-body::-webkit-scrollbar { width: var(--srf-spacing-sm); }
-          .drawer-body::-webkit-scrollbar-thumb { background: var(--srf-border-strong); border-radius: var(--srf-radius-pill); }
-          .entry { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xxs); padding: var(--srf-spacing-xxs); border-radius: var(--srf-radius); background: var(--srf-panel); }
-          .entry-head { display: flex; gap: var(--srf-spacing-xs); align-items: baseline; min-width: 0; }
-          /* 署名可缩可截（min-width:0 + ellipsis）—— 事件流里署名可能很长，
-             不截的话会把「从这里分叉」钮挤出抽屉（横向溢出）。 */
-          .entry-author { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--srf-font-size-caption); font-weight: var(--srf-font-weight-semibold); }
-          .entry-time { flex: none; color: var(--srf-text-disabled); font-size: var(--srf-font-size-caption); font-family: var(--srf-font-mono); }
-          /* 正文换行口径：长 URL / 长标识符也要断行（anywhere）——
-             否则一行不换行的正文会把抽屉横向撑破。 */
-          .entry-text { min-width: 0; font-size: var(--srf-font-size-caption); white-space: pre-wrap; overflow-wrap: anywhere; }
-          .entry[data-tone="warn"] .entry-text { color: var(--srf-warn); }
-          .entry[data-tone="error"] .entry-text { color: var(--srf-danger); }
+          /* 抽屉体：现在只是**外壳** —— 滚动条长在阅读列自己的列表上（.rc-list）。
+             why 不再自己滚：双滚动条（抽屉体一个 + 阅读列一个）会让用户永远对不齐位置。
+             why min-width: 0：抽屉体是网格轨道，不给 0 就可能被内容的 min-width 顶宽。 */
+          .drawer-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xxs); min-width: 0; }
+          /* 阅读列宿主（内容由 ReadingColumn 挂进来；.rc-* 样式由阅读列自己注入）。 */
+          .drawer-reading { min-width: 0; }
+          /* 阅读列自己滚：上限沿用抽屉原来的 14em 预算（抽屉高度不因历史变长而变）。
+             why 要覆盖：.rc-list 缺省是 flex: 1 1 auto（高度由父级定）——
+             这里给一个确定的上限，它才成为滚动容器（滚动到顶 = 加载更早一页）。 */
+          .drawer-reading .rc-list { max-height: 14em; }
           .drawer-note { color: var(--srf-text-muted); font-size: var(--srf-font-size-caption); text-align: center; padding: var(--srf-spacing-xs); }
         ${MOTION_REDUCED_CSS}
         </style>
@@ -793,8 +874,11 @@ export function defineSessionPanel(): typeof HTMLElement {
       this._renderedExpandedId = this._expandedId;
       const drawerSignature = this.drawerRenderSignature();
       if (this._drawerSignature !== drawerSignature) {
+        // 旧列先拆（宿主即将被替换 —— 不拆就会漏监听器）。
+        this.destroyReadingColumn();
         drawerSlot.innerHTML = this.renderDrawer();
         this._drawerSignature = drawerSignature;
+        this.mountReadingColumn();
       }
     }
 
@@ -886,6 +970,51 @@ export function defineSessionPanel(): typeof HTMLElement {
       `;
     }
 
+    /**
+     * 把抽屉里的历史接进**阅读列**（task_1797217288789_5）。
+     *
+     * why 是阅读列而不是自己拼 DOM：消息分野 / 连续分组 / 跨分钟时间线 /
+     *   markdown（代码块与表格）/ 长会话窗口化 / 滚动记忆 —— 这些能力已经在
+     *   `src/hud/components/reading-column/` 里（原先零引用，现接进抽屉）。
+     * why data-role 沿用 entry / entry-text / entry-author / entry-time：
+     *   抽屉的既有断言（与外部读口）认这些名字 —— **渲染换了，契约没换**。
+     * why 滚动记忆的 contextKey 带 sessionId：每条会话各记各的位置
+     *   （记忆表本身限 5 条 —— 容量纪律）。
+     * why onReachTop 接翻页：阅读列滚到顶 = 到头了（与抽屉既有口径一致）。
+     */
+    private mountReadingColumn(): void {
+      const host = this.shadowRoot?.querySelector<HTMLElement>('[data-role="drawer-reading"]');
+      const session = this._expandedId ? this.sessionById(this._expandedId) : null;
+      const history = this._history;
+      this.destroyReadingColumn();
+      if (!host || !session || !history || history.entries.length === 0) return;
+      const column = new ReadingColumn(host, {
+        contextKey: `drawer:${session.id}`,
+        memoryScope: 'session-panel',
+        markdown: true,
+        messageRole: 'entry',
+        textRole: 'entry-text',
+        authorRole: 'entry-author',
+        timeRole: 'entry-time',
+        badgeRole: 'entry-badge',
+        separatorRole: 'entry-separator',
+        onReachTop: () => this.loadEarlier(),
+      });
+      column.setMessages(
+        historyEntriesToReadingMessages(history.entries, {
+          sessionId: session.id,
+          forkable: canFork(session),
+        }),
+      );
+      this._readingColumn = column;
+    }
+
+    /** 拆掉阅读列（重画 / 收起 / 卸载时必须调 —— 监听器会漏）。 */
+    private destroyReadingColumn(): void {
+      this._readingColumn?.destroy();
+      this._readingColumn = null;
+    }
+
     /** 历史抽屉（展开某条会话时才有）。 */
     private renderDrawer(): string {
       const sessionId = this._expandedId;
@@ -896,7 +1025,13 @@ export function defineSessionPanel(): typeof HTMLElement {
       const title = `${kindLabel(session.kind)}：${session.title}`;
 
       let bodyHtml = '';
-      if (!history || history.status === 'idle' || history.status === 'loading') {
+      if (
+        !history ||
+        history.status === 'idle' ||
+        // 读取中且**还没读到东西** → 读取态提示；已读到东西（翻页中）→ 下面那个分支
+        //   继续渲染已读内容（别把用户眼前的内容抽走）。
+        (history.status === 'loading' && history.entries.length === 0)
+      ) {
         bodyHtml = '<div class="drawer-note" data-role="drawer-note">读取中…</div>';
       } else if (history.status === 'unattached') {
         bodyHtml = `<div class="drawer-note" data-role="drawer-note">${escapeHtml(history.error ?? '历史记录暂时读不到（服务未接入）')}</div>`;
@@ -910,32 +1045,21 @@ export function defineSessionPanel(): typeof HTMLElement {
       } else if (history.entries.length === 0) {
         bodyHtml = '<div class="drawer-note" data-role="drawer-note">没有可读的历史记录</div>';
       } else {
-        // 分叉入口（@since v3.48，task_102）：每条**会话事件**旁一个「从这里分叉」钮，
-        //   atSeq = 该事件的 seq。按钮只在"这条会话可分叉 + 这条条目带 seq"时出现 ——
-        //   角色对话那路的条目没有 seq（它的历史不在会话事件流里，分叉复制不到东西）。
-        const forkable = canFork(session);
-        const entries = history.entries
-          .map((entry) => {
-            const forkBtn =
-              forkable && entry.seq !== undefined
-                ? `<button type="button" class="chip fork" data-action="fork" data-session="${escapeHtml(session.id)}" data-at-seq="${escapeHtml(String(entry.seq))}" title="以这条事件为终点另起一条会话">从这里分叉</button>`
-                : '';
-            return `
-              <div class="entry" data-role="entry" data-entry="${escapeHtml(entry.id)}" data-tone="${escapeHtml(entry.tone)}">
-                <div class="entry-head">
-                  <span class="entry-author" data-role="entry-author">${escapeHtml(entry.author)}</span>
-                  <span class="entry-time" data-role="entry-time">${escapeHtml(formatRelativeTime(entry.at, Date.now()))}</span>
-                  ${forkBtn}
-                </div>
-                <div class="entry-text" data-role="entry-text">${escapeHtml(entry.text)}</div>
-              </div>
-            `;
-          })
-          .join('');
+        // 历史正文由**阅读列**渲染（消息分野 / 连续分组 / 跨分钟时间线 / markdown /
+        //   长会话窗口化 / 滚动记忆）—— 这里只给一个宿主容器，内容由 mountReadingColumn 挂进去。
+        // why 分叉入口进阅读列的行内动作：阅读列只画钮、裁决在别处；
+        //   atSeq 与 sessionId 随按钮的 data-* 走，**沿用面板既有的事件委托**（动作不丢）。
+        const host = '<div class="drawer-reading" data-role="drawer-reading"></div>';
         const more = history.hasEarlier
           ? '<div class="drawer-foot"><button type="button" class="chip" data-action="load-earlier">加载更早</button></div>'
           : '<div class="drawer-note" data-role="drawer-end">没有更早的记录了</div>';
-        bodyHtml = `<div class="drawer-body" data-role="drawer-body">${entries}</div>${more}`;
+        // 翻页中（读更早的一页）：已读到的内容**留着**（别把用户眼前的内容抽走），
+        //   只在下面补一条提示 —— 旧实现整块换成“读取中…”，会把用户的阅读位置洗掉。
+        const loadingNote =
+          history.status === 'loading'
+            ? '<div class="drawer-note" data-role="drawer-note">读取更早的历史…</div>'
+            : '';
+        bodyHtml = `<div class="drawer-body" data-role="drawer-body">${host}</div>${loadingNote}${more}`;
       }
 
       return `
