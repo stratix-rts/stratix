@@ -115,6 +115,23 @@ export const KILL_ESCALATION_DELAY_MS = 2000;
 export const PROCESS_EXIT_DRAIN_TIMEOUT_MS = 250;
 
 /**
+ * 有活子进程时的**累计静默宽限**系数 —— 豁免最长延续到「初始窗口 × IDLE_EXEMPTION_SILENCE_FACTOR」
+ * （按本进程内累计静默时长计，一次输出活动就归零），@since task_1797208582527_41。
+ *
+ * why 需要上界：豁免顺延是 `noteOutputActivity()` 的**整窗重启**（无输出的静默本身不重置它），
+ *   探测又永远看到 jest 这类常驻 worker ⇒ 顺延无界，`idle_timeout_ms` 名存实亡（事故 _29：
+ *   静默 60 分钟靠 wall-clock 才收尸）。这条预算把「有活子进程的静默等待」钉进有界区间，
+ *   超出即按真静默收尸 —— 杀的能力从不让渡，只是给健康子代理留够干活时间。
+ *
+ * why 是 4：静态口径的**最小安全值** —— idle-child-activity 合约①以 30ms 窗口抽查 90ms 静默
+ *   （3 个整窗的顺延都必须放行），预算 < 4 × 窗口会在第 4 个整窗到点时误杀。真机口径：
+ *   dsh 类 CLI 在长推理间隙里保持本地 worker 活着是**健康形态**，4 个整窗 ≈ 12 分钟
+ *   （core 缺省窗口 180s = DEFAULT_TASK_IDLE_TIMEOUT_MS，src/core/types.ts）的宽限
+ *   远大于任何已知的子代理静默间隔，又远小于 1 小时的 wall-clock 上限。
+ */
+export const IDLE_EXEMPTION_SILENCE_FACTOR = 4;
+
+/**
  * 失败后诊断钩子的**有界等待**（ms）—— @since task_253。
  *
  * why 需要上界：诊断钩子背后是**真实的文件 IO**（读 CLI 自己的会话日志）——
@@ -437,6 +454,14 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     let extendExitDrain: () => void = () => { /* 主进程退出前没有排干计时 */ };
 
     /**
+     * 最近一次输出活动的时刻（ms）—— 豁免预算的记账锚点（@since task_1797208582527_41）。
+     * 连续静默 = 当前时刻 − 它；**只有真实输出活动能清账**（顺延路径不走 noteOutputActivity，
+     * 所以顺延窗口的整窗重启不会把静默清零）。null = 尚未记账（初始 noteOutputActivity
+     * 会立即落一个时刻，故到点裁决时不会是 null）。
+     */
+    let lastOutputAt: number | null = null;
+
+    /**
      * 空闲到点的**裁决**（@since task_1797063003098_3）：先问一次进程树快照，
      *   把「委派子代理后的静默等待」与「真挂死」分开 —— 只在确实**全静默**时才杀。
      *
@@ -450,6 +475,9 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     const onIdleDeadline = (): void => {
       idleTimer = undefined;
       const pid = currentPid();
+      // 有效 idle 窗口：回调只会被「窗口为正」时挂上的定时器触发；防御性窄化（effective 属性
+      //   不收窄，且下面 extendExitDrain/顺延路径还要复用同一个数）。
+      const idleWindowMs = effective.idleTimeoutMs ?? 0;
       // 没有 pid（拉起即失败 / 桩句柄没带）⇒ 无法取证 ⇒ 按「真静默」照杀 —— 门禁绝不放宽。
       // 探测口**抛错**同样按「无法取证」照杀（fail closed）：探测是增强不是依赖，
       //   它坏了绝不能把「真挂死」放跑；只记一行日志，不让异常炸出定时器回调。
@@ -462,17 +490,33 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         }
       }
       if (snapshot !== null && snapshot.rootAlive && snapshot.activeChildren > 0) {
+        // 有活子进程的静默：按「当前时刻 − 最近一次输出」对账，撞上豁免预算即收尸
+        // （@since task_1797208582527_41：顺延不再无界 —— 预算内放行，超出按真静默处理）。
+        const silenceMs = lastOutputAt === null ? 0 : Date.now() - lastOutputAt;
+        const silenceBudgetMs = idleWindowMs * IDLE_EXEMPTION_SILENCE_FACTOR;
+        if (silenceMs >= silenceBudgetMs) {
+          logger(
+            `[cli-transport] idle 豁免到顶：主进程 ${pid} 静默累计 ` +
+              `${Math.round(silenceMs)}ms ≥ 预算 ${silenceBudgetMs}ms` +
+              `（${IDLE_EXEMPTION_SILENCE_FACTOR} × idleTimeoutMs），` +
+              `仍有 ${snapshot.activeChildren} 个活跃子进程但不再顺延，按真静默收尸`
+          );
+          terminate('idle_timeout');
+          return;
+        }
         logger(
           `[cli-transport] idle ${effective.idleTimeoutMs}ms 到点：主进程 ${pid} 仍有 ` +
-            `${snapshot.activeChildren} 个活跃子进程（子代理还在干活），顺延等待`
+            `${snapshot.activeChildren} 个活跃子进程（子代理还在干活），顺延等待 ` +
+            `（累计静默 ${Math.round(silenceMs)}ms / 预算 ${silenceBudgetMs}ms）`
         );
-        noteOutputActivity();
+        restartIdleWindow();
         return;
       }
       terminate('idle_timeout');
     };
 
-    const noteOutputActivity = (): void => {
+    /** 只重启 idle 定时窗，**不动**静默记账（豁免顺延专用；输出活动走 noteOutputActivity）。 */
+    const restartIdleWindow = (): void => {
       if (idleTimer !== undefined) clearTimeout(idleTimer);
       idleTimer = undefined;
       extendExitDrain();
@@ -485,7 +529,14 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         idleTimer = setTimeout(onIdleDeadline, effective.idleTimeoutMs);
       }
     };
+
+    const noteOutputActivity = (): void => {
+      // 输出活动 = 静默的终点：先把上一段静默关账，再重启计时窗（@since task_1797208582527_41）。
+      if (terminateReason === null && !processHasExited) lastOutputAt = Date.now();
+      restartIdleWindow();
+    };
     // 首 token 也受 idle 看门狗保护；缺省 / 非正数不装 timer ⇒ 未传参数时行为不变。
+    // 初始这一下同时落了第一个记账锚点（lastOutputAt 从 null 变为有值）。
     noteOutputActivity();
 
     let outputEventCount = 0;

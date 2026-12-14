@@ -1853,6 +1853,13 @@ export interface TaskServiceDeps {
   /** 输出事件预算的服务级默认值；任务自身值优先。缺省 undefined = 不限。 */
   readonly maxOutputEvents?: number;
   /**
+   * 硬超时兜底巡检周期（@since task_1797217288472_1 收尾）。缺省 =
+   *   `TASK_TIMEOUT_REAPER_SWEEP_INTERVAL_MS`（真机 5s，行为不变）；单测注入 200ms
+   *   把「到点 → settle ≤ 一个巡检周期」的断言压进 jest 预算。≤ 0 / 非有限数回落缺省
+   *   （不许 0 间隔空转 —— 定时器是共享资源，perf 硬约束）。
+   */
+  readonly timeoutReaperSweepIntervalMs?: number;
+  /**
    * 限流熔断器参数（@since task_246；缺省 = 走默认参数）。
    *
    * 口径：熔断器**默认启用**（不改既有行为 —— 只有真的收到结构化 429 才会开闸）；
@@ -2350,6 +2357,37 @@ export type PullRoundRunOutcome =
 
 /** 租约扫描间隔：到期处理最多晚一趟（认领 / 心跳入口还会顺带扫一遍）。 */
 export const PULL_LEASE_SWEEP_INTERVAL_MS = 60_000;
+
+/**
+ * 硬超时到点结算的**兜底巡检间隔**（@since task_1797213020364_51）。
+ *
+ * why 需要兜底：任务的超时终止链（runtime 定时器 → abort → 杀树 → error 事件 → settle）
+ *   每一环都有界，但**环与环的衔接**没有总账 —— 真机事故（task_1797213020364_51 / R1）：
+ *   3600s 任务 08:15:10 到点，08:29 才 settle，迟到 ~14 分钟。逐环节算上界（杀升级 2s +
+ *   排干顺延 + 远端 stop 8s + 诊断 2s）凑不出 14 分钟 ⇒ 迟到发生在「事件迟迟不被消费 /
+ *   收尾链某段被拖住」这类无总账的缝隙里。
+ *
+ * 口径：**不另立收尾路径** —— 巡检只发现「deadline 已过、仍 running、本进程确有执行现场」
+ *   的任务，然后交给**既有停止链**（abort ⇒ runtime 杀树 ⇒ error 事件 ⇒ failTaskWithRescue
+ *   ⇒ task.failed 事件 ⇒ settle）。终态码、失败文案、落库与回流全部走老路；状态机零改动。
+ *
+ * why 5s：R1 的迟到量级是分钟 ⇒ 巡检周期必须远小于它才有意义；又不能太密（空转成本）。
+ *   语义上界 = 「到点后至多一个巡检周期内补发停止」—— 5s 是显式选定的账，不是恰好值。
+ */
+export const TASK_TIMEOUT_REAPER_SWEEP_INTERVAL_MS = 5_000;
+
+/**
+ * 兜底巡检周期的**运行时解析**（@since task_1797217288472_1 收尾）：deps 注入值必须
+ *   是正的有限数才采纳（单测注入小周期把延迟上界压进 jest 预算），否则回落缺省 5s。
+ *   缺一个守卫的话，0 / 负数会让 `setInterval` 变成 0ms 空转定时器（CPU 发烧）。
+ */
+const resolveTimeoutReaperSweepIntervalMs = (asked: number | undefined): number =>
+  asked !== undefined && Number.isFinite(asked) && asked > 0
+    ? asked
+    : TASK_TIMEOUT_REAPER_SWEEP_INTERVAL_MS;
+
+/** 兜底收尸的 abort 原因（进会话审计；不冒充用户停止 —— 不写停止受理表）。 */
+export const TASK_TIMEOUT_REAP_REASON = '硬超时到点仍未结算，兜底巡检强制收尾';
 /**
  * 作用域令牌比租约多活的余量（SAC FIX2 · F-02「令牌与租约同寿」）：令牌有效期 ≥ 当前租约 + 这段余量 ——
  * 租约到点前后有一点时钟 / 调用延迟时，worker 报结局的那一次调用不会先被 scope guard 以「令牌过期」挡掉。
@@ -2734,6 +2772,15 @@ export function createGitDeliveryLineageProbe(
 export function createTaskService(deps: TaskServiceDeps): TaskService {
   const logger = deps.logger ?? ((): void => { /* 缺省静默 */ });
   const defaultTimeoutMs = deps.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
+  /**
+   * 任务的**有效硬超时**（@since task_1797213020364_51）—— 兜底巡检与 `executionOptionsFor`
+   *   共用的同一份账：缺省任务覆盖 `defaultTimeoutMs`，0 / 负数 / 非有限 = 无硬超时（Infinity，
+   *   巡检对它永不收尸）。与 transport 实际拿到的 `timeoutMs` 同源，兜底不会早于 runtime 到点。
+   */
+  const effectiveDeadlineMs = (task: CharacterTask): number => {
+    const timeoutMs = task.timeoutMs ?? defaultTimeoutMs;
+    return Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : Number.POSITIVE_INFINITY;
+  };
   const askedTimeoutMs = deps.questionTimeoutMs;
   const questionTimeoutMs =
     askedTimeoutMs !== undefined && Number.isFinite(askedTimeoutMs) && askedTimeoutMs > 0
@@ -3195,6 +3242,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     readonly outcome: Promise<PullClaimOutcome>;
   }>();
   let leaseSweeper: ReturnType<typeof setInterval> | null = null;
+  /**
+   * 硬超时兜底巡检器（@since task_1797213020364_51）：随执行现场起停（第一条现场挂上、
+   *   最后一条 finally 撤下；stop() 兜底清）。unref —— 与租约巡检器同一纪律（定时器不吊住进程）。
+   */
+  let timeoutReaperSweeper: ReturnType<typeof setInterval> | null = null;
+  /** 兜底巡检的实际周期（构造期解析一次）：deps 注入正的有限数才采纳，否则回落 5s。 */
+  const timeoutReaperSweepIntervalMs = resolveTimeoutReaperSweepIntervalMs(
+    deps.timeoutReaperSweepIntervalMs
+  );
 
   /** 清掉一条拉取式任务的认领簿记（任务离开 running：终态 / 租约过期）。按票缓存的结果不动 —— 重放仍回同一份。 */
   const releasePullBookkeeping = (taskId: string): void => {
@@ -4071,6 +4127,58 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   const stopPullLeaseSweeper = (): void => {
     if (leaseSweeper) clearInterval(leaseSweeper);
     leaseSweeper = null;
+  };
+
+  /**
+   * 硬超时兜底巡检（@since task_1797213020364_51）：到点未结算的 running 任务，
+   *   至多一个巡检周期内被**既有停止链**补杀。
+   *
+   * 门槛四条（缺一不收）：
+   *   1. `status === 'running'` 且 `startedAt` 在 —— 相位与计时都成立；
+   *   2. `Date.now() - startedAt >= effectiveDeadlineMs` —— 真到点了
+   *     （含 runtime 侧 +2s 的杀升级余量，掐秒时不误收「定时器还没响」的现场）；
+   *   3. `activeRuns.get(characterId)` 挂着**同一任务** —— 只收**本进程**有执行现场的
+   *     （没有就闭嘴：那是重启后「running 行没有执行环」的旧账，task_243 的收敛口径，
+   *     归 requeueOnBoot / 对账，不归本巡检 —— 收尸绝不越过进程边界）；
+   *   4. 没有已受理的停止 —— 停止链已在跑，重复 abort 就是冒充。
+   *
+   * 收尸动作 = `recordStopRequest` + `controller.abort(TASK_TIMEOUT_REAP_REASON)`：
+   *   与 stopTask ⑤ 同一拍，下游整链照旧（runtime 杀树 → error 事件 → failTaskWithRescue
+   *   → task.failed → settle）。终态码仍是 timeout（runtime 先到点时的原有裁决）或
+   *   aborted（兜底先动时的如实记录）—— 状态机零改动。
+   *
+   * failTask 幂等（core transition 拒收终态改写）+ 事件处理 `settle()` 本身幂等
+   *   ⇒ 兜底与正常超时收尾竞态时**后到的 no-op**，绝不重复 settle。
+   */
+  const reapTimedOutTasks = (): void => {
+    const tasks = deps.getState().tasks ?? [];
+    const now = Date.now();
+    for (const task of tasks) {
+      if (task.status !== 'running') continue;
+      if (typeof task.startedAt !== 'number') continue;
+      if (stopRequestOf(task.id)) continue;
+      const run = activeRuns.get(task.characterId);
+      if (!run || run.taskId !== task.id) continue;
+      const deadline = effectiveDeadlineMs(task);
+      if (now - task.startedAt < deadline) continue;
+      logger(
+        `[task-service] 硬超时兜底收尸（${task.id}）：到点 ${Math.round((now - task.startedAt - deadline) / 1000)}s ` +
+          `仍未结算，补发停止（巡检周期 ${timeoutReaperSweepIntervalMs}ms 内兜住）`
+      );
+      recordStopRequest(task.id, TASK_TIMEOUT_REAP_REASON, 'running');
+      run.controller.abort(TASK_TIMEOUT_REAP_REASON);
+    }
+  };
+
+  const startTimeoutReaperSweeper = (): void => {
+    if (timeoutReaperSweeper) return;
+    timeoutReaperSweeper = setInterval(reapTimedOutTasks, timeoutReaperSweepIntervalMs);
+    (timeoutReaperSweeper as unknown as { unref?: () => void }).unref?.();
+  };
+
+  const stopTimeoutReaperSweeper = (): void => {
+    if (timeoutReaperSweeper) clearInterval(timeoutReaperSweeper);
+    timeoutReaperSweeper = null;
   };
 
   /** 只记台账（steer S1）：自定义 agent（kind = `custom:<id>`）没有 session 语义 ⇒ 不记（库里恒 NULL）。 */
@@ -5123,7 +5231,18 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       finish,
     };
     activeRuns.set(task.characterId, entry);
+    // 硬超时兜底巡检是**随执行现场起停**的：第一条现场挂上、最后一条撤下（task_1797213020364_51）。
+    // why 惰性：巡检只作用于「本进程有执行现场」的 running —— 无现场时定时器纯空转，
+    //   还会让「stop 后不留定时器」这类既有接线合同多出一个假定时器。
+    startTimeoutReaperSweeper();
     return entry;
+  };
+
+  /** 最后一条执行现场撤下后把兜底巡检器也撤下（有现场时不动作 —— 幂等）。 */
+  const stopTimeoutReaperSweeperIfIdle = (): void => {
+    if (activeRuns.size > 0 || !timeoutReaperSweeper) return;
+    clearInterval(timeoutReaperSweeper);
+    timeoutReaperSweeper = null;
   };
 
   /** 包装 actual run：无论成功、失败或 abort，都先解除 active 句柄再唤醒停止方。 */
@@ -5137,6 +5256,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       return await runTaskInner(task, character, kind);
     } finally {
       activeRuns.delete(task.characterId);
+      stopTimeoutReaperSweeperIfIdle();
       active.finish();
     }
   };
@@ -5319,6 +5439,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         );
       } finally {
         activeRuns.delete(task.characterId);
+        stopTimeoutReaperSweeperIfIdle();
         round.finish();
       }
       return 'settled';
@@ -5485,6 +5606,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       await runContinuationInner(entry);
     } finally {
       activeRuns.delete(entry.task.characterId);
+      stopTimeoutReaperSweeperIfIdle();
       active.finish();
     }
   };
@@ -5987,10 +6109,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       for (const characterId of queues.keys()) pump(characterId);
       // 拉取式任务的租约巡检（SAC A1）：到期的只标过期并递增 epoch；stop 时清定时器。
       startPullLeaseSweeper();
+      // 硬超时兜底巡检（@since task_1797213020364_51）**不在此挂载**：它随执行现场起停
+      //   （trackActiveRun 挂上 / 最后一条 finally 撤下）—— 只在有现场时才有存在意义，
+      //   也让「stop 后不留定时器」的接线合同继续精确成立。
       stop = () => {
         started = false;
         off();
         stopPullLeaseSweeper();
+        stopTimeoutReaperSweeper();
         stop = null;
       };
       return stop;
