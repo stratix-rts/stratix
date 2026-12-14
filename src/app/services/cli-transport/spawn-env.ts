@@ -9,8 +9,10 @@
  *      CLI 自身的配置（内部开关 / 凭据 / 路径），也是本单的验收项（grep 验证）；
  *      自动透传只走白名单里的**代理类**变量；
  *   2. 在这里 import child_process —— 本文件是纯逻辑，进程生命周期归 runtime；
- *   3. 引入新依赖 —— 只用 JSON.parse；
- *   4. 读业务配置 —— 这里只管 env 拼装，不管「这个 agent 要不要代理」。
+ *   3. 引入新依赖 —— 只用 JSON.parse;
+ *   4. 读业务配置 —— 这里只管 env 拼装，不管「这个 agent 要不要代理」；
+ *   5. 在这里做 fs 探测 —— 可写性探针归 mise-tracked-configs.ts
+ *      （本文件只**拼** env；探针结论由那个模块给，见 resolveSpawnEnv）。
  *
  * ============ 为什么需要这一层（task_090 的根因）============
  * 互聊拉起的 claude CLI 拿不到代理 env → 它的 WebFetch / curl 撞外网黑洞 →
@@ -19,6 +21,9 @@
  * 所有 CLI（claude / codex / kimi / opencode / openclaw / dsh）自动带上。
  *
  * ============ 优先级（高 → 低）============
+ *   0. **mise tracked-configs 免跟踪注入**（@since task_1797267467672_83）—— 见
+ *      mise-tracked-configs.ts：它是**正确性闸**不是偏好 ⇒ 赢过下面所有来源
+ *      （否则「用户显式配了一个只读的 MISE_STATE_DIR」会把 EROFS 原样带回来）；
  *   1. 调用方逐次显式 env（SpawnOptions.env）—— 最具体的一级，是 API 契约面；
  *   2. STRATIX_CLI_ENV（JSON 串，如 {"https_proxy":"http://127.0.0.1:7890"}）——
  *      用户显式指定的全局配置，键不限（用户自己负责不污染 CLI 配置）；
@@ -34,6 +39,8 @@
  *
  * @since v3.44（task_090）
  */
+
+import { preflightMiseTrackedConfigs } from './mise-tracked-configs';
 
 /** STRATIX_CLI_ENV：用户配置 CLI 附加环境变量的环境变量名（值 = JSON 对象串）。 */
 export const CLI_ENV_JSON_VAR = 'STRATIX_CLI_ENV';
@@ -55,6 +62,13 @@ export interface SpawnEnvSources {
   readonly hostEnv?: Readonly<Record<string, string | undefined>> | undefined;
   /** STRATIX_CLI_ENV 的原始串（缺省取主进程 env 里的同名变量）。 */
   readonly jsonEnv?: string | undefined;
+  /**
+   * **mise tracked-configs 免跟踪注入项**（@since task_1797267467672_83）——
+   *   键名与值由 mise-tracked-configs.ts 的预检结论给出（当前只有 `MISE_STATE_DIR`）。
+   *   这是**第 0 级**（最高）：它是正确性闸 —— 目标目录不可写时必须赢过任何用户配置，
+   *   否则 EROFS 会被原样带回来。
+   */
+  readonly miseRemediation?: Readonly<Record<string, string>> | undefined;
 }
 
 /** env 组装结果：注入用的 env + 配置告警。 */
@@ -63,12 +77,20 @@ export interface SpawnEnvAssembly {
   readonly env: Readonly<Record<string, string>>;
   /** 配置写错时的告警（调用方负责转成日志 —— 本模块不碰 logger）。 */
   readonly warnings: readonly string[];
+  /**
+   * **开工预检的快速失败结论**（@since task_1797267467672_83）——
+   *   存在 = mise 的 tracked-configs 目标目录不可写**且**没有可写备选 ⇒
+   *   调用方必须在 spawn **之前**带这个可读原因快速失败（不吞成一般错误）。
+   *   不存在 = 预检放行（要么本来就可写，要么已注入免跟踪配置）。
+   */
+  readonly blocked?: { readonly reason: string } | undefined;
 }
 
 /**
  * 组装 spawn env（纯函数）。
  *
- * 口径见文件头「优先级」：extra > STRATIX_CLI_ENV > 主进程代理透传 > 不注入。
+ * 口径见文件头「优先级」：mise 免跟踪（第 0 级，正确性闸）> extra > STRATIX_CLI_ENV
+ *   > 主进程代理透传 > 不注入。
  * @param sources 三处来源（都可注入，便于单测）
  */
 export function assembleSpawnEnv(sources: SpawnEnvSources = {}): SpawnEnvAssembly {
@@ -113,27 +135,94 @@ export function assembleSpawnEnv(sources: SpawnEnvSources = {}): SpawnEnvAssembl
     }
   }
 
-  // —— 第 1 级：调用方逐次显式 env（最具体，赢过上面两级）——
+  // —— 第 1 级：调用方逐次显式 env（最具体，赢过第 2/3 级）——
   for (const [key, value] of Object.entries(sources.extra ?? {})) {
     if (typeof value !== 'string') continue;
+    env[key] = value;
+  }
+
+  // —— 第 0 级：mise tracked-configs 免跟踪注入（正确性闸，**赢过上面所有来源**）——
+  //   why 必须**最后**落笔：本文件的优先级口径是「数字小 = 赢」⇒ 第 0 级要压过第 1 级。
+  //   若把它写在前面，就会被第 1 级（调用方逐次 env）覆盖 ⇒ 「用户显式配了一个只读的
+  //   MISE_STATE_DIR」会把 EROFS 原样带回来 —— 正是本单要堵的洞。
+  //   影响面只有本级自带的键（当前只有 MISE_STATE_DIR）⇒ 其它键的优先级逐字不变。
+  for (const [key, value] of Object.entries(sources.miseRemediation ?? {})) {
+    if (typeof value !== 'string' || value.length === 0) continue;
     env[key] = value;
   }
 
   return { env, warnings };
 }
 
+/** 生产路径（resolveSpawnEnv）的额外口径。 */
+export interface ResolveSpawnEnvOptions {
+  /** 可写的**备选** mise 状态目录候选（按优先级；为空 ⇒ 不可写即 blocked）。 */
+  readonly fallbackDirs?: readonly string[] | undefined;
+  /** 主目录覆盖（测试用；缺省 os.homedir()）。 */
+  readonly homeDir?: string | undefined;
+  /**
+   * 是否启用 **mise tracked-configs 开工预检**（@since task_1797268523202_91）。
+   *
+   * 缺省 = **不启用**（纯 env 组装，行为与 task_090 逐字一致）。
+   *
+   * why 缺省不启用：预检在「目标目录不可写」时会**注入 MISE_STATE_DIR**（改子进程环境）
+   *   —— 这是**任务执行环境**才该做的强动作，口径与 runtime 既有的
+   *   「任务执行（带 executionEnvironment）vs 普通聊天」分界一致（见 runtime.ts 的
+   *   resolveCwd 段与 executionEnvironment 字段）：
+   *   只读 HOME 是 **worker / 任务**环境的特征，普通聊天跑在用户自己的 HOME 下，不需要。
+   *   缺省就开 ⇒ 普通聊天也会被塞进一个额外 env 键 ⇒ 破坏既有「子进程 env 逐字一致」
+   *   的契约（openclaw 通道的 env 合并用例即如此）。
+   *   ⇒ 生产路径由 runtime 显式开启（见 runtime.ts 的 resolveSpawnEnv 调用处）。
+   */
+  readonly preflight?: boolean | undefined;
+}
+
 /**
  * 按**当前进程**的真实环境组装 spawn env（生产路径用这个）。
+ *
  * @param extra 调用方逐次显式给的 env（最高优先）
+ * @param options 生产路径的额外口径（预检备选目录 / 主目录覆盖）
  */
-export function resolveSpawnEnv(extra?: Readonly<Record<string, string>>): SpawnEnvAssembly {
+export function resolveSpawnEnv(
+  extra?: Readonly<Record<string, string>>,
+  options: ResolveSpawnEnvOptions = {}
+): SpawnEnvAssembly {
   // why 防御式读 process.env：渲染层 bundle 里 process.env 被 vite define 替换成空对象
   //   （见 vite.config.ts），本函数在那里的结果就是「不注入」——不崩、不假装有代理。
   const processEnv: Record<string, string | undefined> =
     typeof process !== 'undefined' && process.env ? process.env : {};
-  return assembleSpawnEnv({
+  const sources: SpawnEnvSources = {
     extra,
     hostEnv: processEnv,
     jsonEnv: processEnv[CLI_ENV_JSON_VAR],
+  };
+  const base = assembleSpawnEnv(sources);
+
+  // —— 开工预检：**缺省不启用**（@since task_1797268523202_91）——
+  //   口径见 ResolveSpawnEnvOptions.preflight：预检会改子进程 env（注入 MISE_STATE_DIR），
+  //   属任务执行环境的强动作 ⇒ 只在调用方显式开启时才做。
+  if (options.preflight !== true) return base;
+
+  // —— 开工预检 + 免跟踪注入（@since task_1797267467672_83）——
+  //   mise 每次加载 .mise.toml 都要在**状态目录**里建一条 tracked-configs 软链；
+  //   目标目录不可写（只读 HOME）⇒ 这条链必然建不出来 ⇒ worker CLI 撞 EROFS。
+  //   口径：可写 ⇒ 零开销通过（**不注入**，缺省行为逐字不变）；
+  //        不可写 + 有可写备选 ⇒ 注入 MISE_STATE_DIR=<备选>（免跟踪）；
+  //        不可写 + 无备选 ⇒ blocked（调用方在 spawn **前**快速失败，带可读原因）。
+  //   why 用「组装后的 env」探：状态目录可能来自调用方 env / STRATIX_CLI_ENV ⇒ 探错地方等于没探。
+  const preflight = preflightMiseTrackedConfigs({
+    env: { ...processEnv, ...base.env },
+    homeDir: options.homeDir,
+    fallbackDirs: options.fallbackDirs ?? [],
   });
+  if (preflight.kind === 'ok') return base;
+  if (preflight.kind === 'blocked') {
+    return {
+      env: base.env,
+      warnings: [...base.warnings, preflight.reason],
+      blocked: { reason: preflight.reason },
+    };
+  }
+  const assembled = assembleSpawnEnv({ ...sources, miseRemediation: preflight.env });
+  return { env: assembled.env, warnings: [...base.warnings, preflight.reason] };
 }
