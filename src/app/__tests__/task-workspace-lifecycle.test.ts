@@ -2,7 +2,7 @@
 
 import { execFileSync } from 'child_process';
 import { existsSync } from 'fs';
-import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile } from 'fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, symlink, unlink, writeFile } from 'fs/promises';
 import os from 'os';
 import path from 'path';
 
@@ -242,6 +242,94 @@ test('lockfile 不一致时登记本地实装豁免，G2 放行实目录并留�
   });
   const [reviewed] = await readTaskWorkspaceRegistry(dataDir);
   expect(reviewed.deliveryAudit?.nodeModules?.exemption).toBe('exempt_real');
+});
+
+test('本地 overlay 形态的实目录 ⇒ 复核前取证登记豁免，G2 放行（事故单同款形态不再冤死）', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-overlay-data-');
+  const logs: string[] = [];
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+    logger: (line) => logs.push(line),
+  });
+
+  const lease = await lifecycle.prepare({
+    taskId: 'task_node_modules_overlay',
+    sourceCwd: repo,
+    workspace: {
+      branch: 'agent/node-modules-overlay',
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'],
+        forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+
+  // 事故形态（task_1797268131392_88 / task_1797271373430_111）：顶层 node_modules 由软链改成实目录，
+  // 顶层条目逐个软链回共享，@stratix/task-engine 指向工作区自己的 packages/task-engine。
+  const sharedModules = await realpath(path.join(repo, 'node_modules'));
+  const modulesDir = path.join(lease.cwd, 'node_modules');
+  await unlink(modulesDir);
+  await mkdir(modulesDir, { recursive: true });
+  for (const entry of await readdir(sharedModules)) {
+    if (entry === '@stratix') continue;
+    await symlink(path.join(sharedModules, entry), path.join(modulesDir, entry));
+  }
+  await mkdir(path.join(modulesDir, '@stratix'), { recursive: true });
+  await symlink(
+    path.join(lease.cwd, 'packages', 'task-engine'),
+    path.join(modulesDir, '@stratix', 'task-engine'),
+    'dir',
+  );
+
+  const review = await lease.reviewDelivery();
+  expect(review).toMatchObject({ status: 'passed', failureCode: null });
+  expect(review?.audit.nodeModules).toEqual({
+    status: 'real_directory',
+    path: modulesDir,
+    exemption: 'exempt_real',
+  });
+  const [reviewed] = await readTaskWorkspaceRegistry(dataDir);
+  expect(reviewed.nodeModulesDependency).toBe('exempt_real');
+  expect(logs.some((line) => line.includes('取证为本地 overlay'))).toBe(true);
+});
+
+test('本地实装形态的实目录（含真实文件）⇒ 照旧拒收，登记处不登记豁免', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-real-install-data-');
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+  });
+
+  const lease = await lifecycle.prepare({
+    taskId: 'task_node_modules_real_install',
+    sourceCwd: repo,
+    workspace: {
+      branch: 'agent/node-modules-real-install',
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'],
+        forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+
+  // 本地实装：实目录里有**真实文件**（依赖集已与共享那份分叉）⇒ 门禁必须照旧拒。
+  const modulesDir = path.join(lease.cwd, 'node_modules');
+  await unlink(modulesDir);
+  await mkdir(path.join(modulesDir, 'react'), { recursive: true });
+  await writeFile(path.join(modulesDir, 'react', 'index.js'), 'module.exports = {};\n', 'utf8');
+
+  const review = await lease.reviewDelivery();
+  expect(review).toMatchObject({ status: 'failed', failureCode: 'node_modules_real_directory' });
+  expect(review?.audit.nodeModules?.exemption).toBeNull();
+  const [reviewed] = await readTaskWorkspaceRegistry(dataDir);
+  expect(reviewed.nodeModulesDependency).toBe('symlink');
 });
 
 test.each(['task-workspace', 'broken', 'missing'] as const)(

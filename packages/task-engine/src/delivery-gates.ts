@@ -101,12 +101,26 @@ export function normalizeTaskDeliveryContract(contract: TaskDeliveryContract): T
   if (verificationCommands.some((command) => command.length === 0)) {
     throw new Error('verificationCommands 不能包含空命令');
   }
+  // 依赖形态登记只认两个词表值：拼错的登记值必须当场拒收（不能默默当成「已豁免」，
+  // 也不能默默当成「未登记」—— 后者会让派单方以为豁免生效了）。
+  if (
+    contract.nodeModulesDependency !== undefined &&
+    contract.nodeModulesDependency !== 'symlink' &&
+    contract.nodeModulesDependency !== 'exempt_real'
+  ) {
+    throw new Error(
+      `nodeModulesDependency 只允许 'symlink' 或 'exempt_real'：${String(contract.nodeModulesDependency)}`
+    );
+  }
   return {
     allowedPaths,
     forbiddenPaths,
     verificationCommands,
     ...(contract.allowEmptyDelivery !== undefined
       ? { allowEmptyDelivery: contract.allowEmptyDelivery }
+      : {}),
+    ...(contract.nodeModulesDependency !== undefined
+      ? { nodeModulesDependency: contract.nodeModulesDependency }
       : {}),
   };
 }

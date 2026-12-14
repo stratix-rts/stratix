@@ -441,7 +441,12 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     verification.push(await runCommittedWhitespaceCheck(input, timeoutMs, maxBuffer, maxOutputChars));
 
     const writeScope = auditTaskWriteScope(changes, contract);
-    const nodeModulesExempt = input.nodeModulesDependency === 'exempt_real';
+    // 豁免两条来源（@since task_1797274250204_3）：
+    //   ① 工作区登记处登记的依赖形态（input.nodeModulesDependency，既有口径，零变更）；
+    //   ② 交付合同自带的豁免登记（contract.nodeModulesDependency，任务合同可带豁免登记）。
+    // 两条都是「登记过的豁免」；都缺省时沿用既有判定：实目录 ⇒ 拒收。
+    const nodeModulesExempt = input.nodeModulesDependency === 'exempt_real'
+      || contract.nodeModulesDependency === 'exempt_real';
     const contractRecordCount = verification.filter((record) => !record.kind || record.kind === 'contract').length;
     let failureCode: TaskDeliveryFailureCode | null = null;
     if (writeScope.status === 'failed') failureCode = 'write_scope_violation';

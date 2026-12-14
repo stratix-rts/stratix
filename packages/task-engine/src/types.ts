@@ -127,11 +127,34 @@ export type TaskStatus =
   | 'failed'
   | 'cancelled';
 
+/**
+ * 依赖目录形态登记（@since task_1797274250204_3）—— 交付合同自带的**豁免登记**。
+ *
+ * why 落在合同上而不是只落在工作区登记处：工作区登记处（registry.json）由**派单方**在
+ * 派单前就能写好的只有合同本身；合同是「谁派、派什么、允许什么」的唯一载体，
+ * 把「本任务允许本地实目录依赖」写进合同 ⇒ 派单方一句话就能登记豁免，
+ * 不需要另一条需要运维/父会话手工改登记处的旁路。
+ *
+ * 词表：
+ * - 'symlink' —— 正常形态：工作区 node_modules 是指向共享依赖的软链（等价于缺省）。
+ * - 'exempt_real' —— 本任务**已登记**豁免：node_modules 允许是本地实目录（真实 npm 实装
+ *   或本地 overlay 物化），G2 不再因「依赖实目录未登记豁免」拒收。
+ *
+ * 缺省（undefined）= 未登记 = 沿用既有判定：实目录且无豁免 ⇒ 拒收（行为零变更）。
+ */
+export type TaskNodeModulesDependency = 'symlink' | 'exempt_real';
+
 export interface TaskDeliveryContract {
   readonly allowedPaths: readonly string[];
   readonly forbiddenPaths: readonly string[];
   readonly verificationCommands: readonly string[];
   readonly allowEmptyDelivery?: boolean;
+  /**
+   * 依赖目录形态的**豁免登记**（@since task_1797274250204_3）。
+   *
+   * 缺省 = 未登记 ⇒ 实目录依赖照旧拒收；显式 'exempt_real' ⇒ 该任务已获豁免。
+   */
+  readonly nodeModulesDependency?: TaskNodeModulesDependency;
 }
 
 export interface TaskWorkspaceSpec {

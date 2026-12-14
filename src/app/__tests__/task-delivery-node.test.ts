@@ -91,7 +91,12 @@ async function runReview(fixture: FixtureRepo, contract: {
   readonly verificationCommands: readonly string[];
   readonly allowedPaths: readonly string[];
   readonly forbiddenPaths?: readonly string[];
-}, taskId: string, timeoutMs: number) {
+  /** 交付合同自带的依赖形态豁免登记（@since task_1797274250204_3）。 */
+  readonly nodeModulesDependency?: 'symlink' | 'exempt_real';
+}, taskId: string, timeoutMs: number, reviewInput?: {
+  /** 工作区登记处登记的依赖形态（既有口径）。 */
+  readonly nodeModulesDependency?: 'symlink' | 'exempt_real';
+}) {
   // 审计文件与 G2 现场同构：写在工作区**外**（仓库 dataDir 布局 task-artifacts/<taskId>/gates/），
   // 否则 untracked 的审计文件本身会触发 write_scope_violation（与 task-post-mortem 夹具同一做法）。
   const auditPath = path.join(REPO_ROOT, 'tmp', 'task-artifacts', taskId, 'gates', 'delivery.json');
@@ -103,8 +108,14 @@ async function runReview(fixture: FixtureRepo, contract: {
       allowedPaths: contract.allowedPaths,
       forbiddenPaths: contract.forbiddenPaths ?? [],
       verificationCommands: contract.verificationCommands,
+      ...(contract.nodeModulesDependency !== undefined
+        ? { nodeModulesDependency: contract.nodeModulesDependency }
+        : {}),
     },
     auditPath,
+    ...(reviewInput?.nodeModulesDependency !== undefined
+      ? { nodeModulesDependency: reviewInput.nodeModulesDependency }
+      : {}),
   });
 }
 
@@ -417,6 +428,68 @@ describe('G2 node_modules 实目录门禁', () => {
         allowedPaths: ['src/app', 'node_modules'],
         verificationCommands: ['node -e "process.exit(0)"'],
       }, 'task_node_modules_missing_passed', 30_000);
+
+      expect(review.status).toBe('passed');
+      expect(review.failureCode).toBeNull();
+      expect(review.audit.nodeModules).toBeUndefined();
+    } finally {
+      await destroyFixtureRepo(fixture.root);
+    }
+  }, 60_000);
+
+  it('实目录 + 交付合同自带豁免登记 ⇒ 放行（合同即豁免登记）', async () => {
+    const fixture = await makeFixtureRepo();
+    try {
+      await fs.rm(path.join(fixture.root, 'node_modules'));
+      await fs.mkdir(path.join(fixture.root, 'node_modules'));
+
+      const review = await runReview(fixture, {
+        allowedPaths: ['src/app', 'node_modules'],
+        verificationCommands: ['node -e "process.exit(0)"'],
+        nodeModulesDependency: 'exempt_real',
+      }, 'task_node_modules_contract_exempt', 30_000);
+
+      expect(review.status).toBe('passed');
+      expect(review.failureCode).toBeNull();
+      expect(review.audit.nodeModules).toEqual({
+        status: 'real_directory',
+        path: path.join(fixture.root, 'node_modules'),
+        exemption: 'exempt_real',
+      });
+    } finally {
+      await destroyFixtureRepo(fixture.root);
+    }
+  }, 60_000);
+
+  it('实目录 + 工作区登记处豁免 ⇒ 放行（既有口径不变）', async () => {
+    const fixture = await makeFixtureRepo();
+    try {
+      await fs.rm(path.join(fixture.root, 'node_modules'));
+      await fs.mkdir(path.join(fixture.root, 'node_modules'));
+
+      const review = await runReview(fixture, {
+        allowedPaths: ['src/app', 'node_modules'],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      }, 'task_node_modules_registry_exempt', 30_000, { nodeModulesDependency: 'exempt_real' });
+
+      expect(review.status).toBe('passed');
+      expect(review.failureCode).toBeNull();
+      expect(review.audit.nodeModules?.exemption).toBe('exempt_real');
+    } finally {
+      await destroyFixtureRepo(fixture.root);
+    }
+  }, 60_000);
+
+  it('正常软链形态 ⇒ 审计不出现 node_modules 字段，行为逐字不变', async () => {
+    const fixture = await makeFixtureRepo();
+    try {
+      // 夹具默认把 node_modules 软链到仓库依赖（正常形态）。
+      expect((await fs.lstat(path.join(fixture.root, 'node_modules'))).isSymbolicLink()).toBe(true);
+
+      const review = await runReview(fixture, {
+        allowedPaths: ['src/app', 'node_modules'],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      }, 'task_node_modules_symlink_unchanged', 30_000);
 
       expect(review.status).toBe('passed');
       expect(review.failureCode).toBeNull();

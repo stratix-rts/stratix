@@ -68,6 +68,38 @@ describe('prepareWorktreeIgnoredFiles 的 task-engine 解析软链', () => {
     expect((await fs.lstat(path.join(directory, 'node_modules'))).isSymbolicLink()).toBe(true);
   });
 
+  it('链已指向别处（主检出）⇒ 纠正回本 worktree 自己的引擎，别家包不受影响', async () => {
+    const { sourceRoot, directory } = await makeTrees();
+    const foreignPackage = await tempDir('stratix-engine-link-foreign-');
+    await fs.writeFile(path.join(foreignPackage, 'package.json'), '{"name":"foreign-engine"}\n', 'utf8');
+    await fs.mkdir(path.join(directory, 'src', 'node_modules', '@stratix'), { recursive: true });
+    await fs.symlink(foreignPackage, engineLink(directory), 'dir');
+    const logs: string[] = [];
+
+    await prepareWorktreeIgnoredFiles(sourceRoot, directory, (line) => logs.push(line));
+
+    await expect(fs.realpath(engineLink(directory))).resolves.toBe(
+      await fs.realpath(path.join(directory, 'packages', 'task-engine')),
+    );
+    await expect(fs.readlink(engineLink(directory))).resolves.toBe('../../../packages/task-engine');
+    // 纠正只摘链本身，不动它原来指向的目录。
+    await expect(fs.readFile(path.join(foreignPackage, 'package.json'), 'utf8'))
+      .resolves.toBe('{"name":"foreign-engine"}\n');
+    expect(logs.some((line) => line.includes('已纠正') && line.includes('工作区自有引擎'))).toBe(true);
+  });
+
+  it('新工作区的 @stratix/task-engine 解析落在本 worktree 包内（tsc/node 同口径）', async () => {
+    const { sourceRoot, directory } = await makeTrees();
+
+    await prepareWorktreeIgnoredFiles(sourceRoot, directory);
+
+    // node/tsc 的 node_modules 解析：从 src/** 下的导入者出发逐级向上找 node_modules/@stratix/task-engine。
+    const resolved = require.resolve('@stratix/task-engine/package.json', {
+      paths: [path.join(directory, 'src')],
+    });
+    expect(resolved).toBe(path.join(directory, 'packages', 'task-engine', 'package.json'));
+  });
+
   it('连跑两次保留同一条软链并重复复制 .worktreeinclude，结果一致', async () => {
     const { sourceRoot, directory } = await makeTrees();
     await fs.writeFile(path.join(sourceRoot, '.worktreeinclude'), '.env\n', 'utf8');
