@@ -5,6 +5,7 @@
  */
 import type { HudBusAdapter } from '../bridge/bus-adapter';
 import type { GatewayLinkPort } from '../bridge/gateway-link-port';
+import { mountBattlefieldApprovalTray } from '../components/battlefield-approval-tray/battlefield-approval-tray';
 import { mountDayReplay } from '../components/replay/day-replay';
 import type { ReplayController } from '../components/replay/replay-controller';
 import { mountAgentPanel, type AgentPanelDeps } from '../panels/agent-panel';
@@ -74,6 +75,22 @@ export function mountMainScreenPanels(
       const replayHost = rootEl.querySelector<HTMLElement>('[data-role="replay"]');
       const unmountReplay = replayHost
         ? mountDayReplay(replayHost, { controller: options.replayController })
+        : null;
+
+      // 审批门清单（@since task_1797266284879_67 · mission_74）：战场级**常驻**待批入口。
+      // 与 Agent 侧栏共用同一个 adapter（dispatch + subscribe 两条能力都是既有的）——
+      // 命令走 core 既有 task.approve / task.reject，协议零新增。
+      // 为什么不放进 agent-panel：那块只对**选中角色**生效（单角色、只一张卡），
+      //   而战场级的待批清单要一屏看全 —— 两者互补，不是同一件事的两个入口。
+      const approvalHost = rootEl.querySelector<HTMLElement>('[data-role="approval-tray"]');
+      const unmountApprovalTray = approvalHost
+        ? mountBattlefieldApprovalTray(
+            {
+              dispatch: (command) => adapter.dispatch(command),
+              subscribe: (handler) => adapter.subscribe(handler),
+            },
+            approvalHost,
+          )
         : null;
 
       // Agent 侧栏：选中单位的业务态。与命令面板共用同一个 adapter —— 两条派发通道合成一条；
@@ -159,6 +176,7 @@ export function mountMainScreenPanels(
           unmountStatus?.();
           // 组件回的是句柄（unmount + refresh），与回放条同一口径。
           unmountNeedsYou?.unmount();
+          unmountApprovalTray?.unmount();
           unmountAgentPanel?.();
           unmountTaskBoard?.();
           unmountPanel?.();

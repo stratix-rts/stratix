@@ -397,6 +397,17 @@ export const MAIN_SCREEN_STYLE = `
   }
   .hud-rail-left-agent { flex: 0 0 auto; }
   .hud-mission-slot { flex: 1 1 auto; min-height: 0; overflow: auto; }
+  /* 审批门清单槽位（@since task_1797266284879_67 · mission_74）：战场级**常驻**待批入口（挂在右栏）。
+     why 藏起时用 :has() 判空：.hud-rail-right 是 flex 列且有 gap —— 一个空槽位照样吃一条缝，
+     会在"没有待批任务"时凭空多出一道空隙。组件自己带 hidden（0 条 ⇒ 整块不画）。
+     why 高度封顶 + 自己滚：待批条数上界是 core 的 MAX_TASKS(=100)，不封顶会把右栏挤没
+     （右栏下边界还要给小地图让位，见 .hud-rail-right 的 bottom）。 */
+  .hud-approval-slot {
+    flex: 0 0 auto;
+    max-height: 30vh;
+    overflow: auto;
+  }
+  .hud-approval-slot:not(:has(> :not([hidden]))) { display: none; }
   .hud-rail-right {
     position: absolute;
     right: var(--hud-gap);
