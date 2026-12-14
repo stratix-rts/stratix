@@ -1776,6 +1776,23 @@ export function taskErrorText(code: TransportErrorCode, message: string): string
   return `${ERROR_LABELS[code]}：${message}`;
 }
 
+/** exit 0 且双路零输出、零会话事件的失败原因；保留定位启动运行时所需的三类证据。 */
+export function silentExitFailureText(evidence: {
+  readonly cwd: string | null;
+  readonly pathValue: string;
+  readonly lifetimeMs: number;
+}): string {
+  const pathDelimiter = process.platform === 'win32' ? ';' : ':';
+  const pathEntries = evidence.pathValue.split(pathDelimiter).filter((entry) => entry.length > 0);
+  const pathTail = pathEntries.slice(-3).join(pathDelimiter) || '<未设置>';
+  return taskErrorText(
+    'cli_error',
+    `静默退出（exit=0，stdout=0B，stderr=0B，无会话事件）；` +
+      `cwd=${evidence.cwd ?? '<未设置>'}；PATH尾部=${pathTail}；` +
+      `存活时长=${Math.max(0, Math.round(evidence.lifetimeMs))}ms`,
+  );
+}
+
 /** 事件快照 → 落库记录（completed 之外的相位直接用快照；output 即失败原因/空串）。 */
 export function taskEventToRecord(task: CharacterTask): TaskPersistRecord {
   return {
@@ -5954,6 +5971,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     // steer S1（mission_1796770596115_10）：常规任务也记 —— 所有任务的会话 id 都落库（rememberTaskSessionId）。
     const restartResume = restartResumeMarkerOf(task);
     let sessionId: string | null = restartResume?.sessionId ?? null;
+    let sawSessionEvent = false;
     const sourceCwd = resolveDispatchCwd(cwdProvider, logger, character.id);
     let workspaceLease: TaskWorkspaceLease | null = null;
     if (restartResume?.workspaceLeaseRef) {
@@ -6051,6 +6069,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       // 续轮要有自己的执行现场（首轮的 AbortSignal 已经 abort 了）。
       const round = trackActiveRun(task);
       let roundOutput = '';
+      let roundSawSessionEvent = false;
       try {
         const transport = transportFor(kind, task.id);
         recorder.step(task.id, '追加指令后续一轮', `mode=${steer.mode}`);
@@ -6074,10 +6093,24 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             continue;
           }
           if (event.type === 'session') {
+            roundSawSessionEvent = true;
             rememberTaskSessionId(task.id, kind, event.sessionId);
             continue;
           }
           if (event.type === 'done') {
+            if (event.silentExit && !roundSawSessionEvent) {
+              reportTransportError(kind, 'cli_error');
+              recorder.outputTail(task.id, roundOutput);
+              await failTaskWithRescue(
+                task,
+                silentExitFailureText(event.silentExit),
+                cwd,
+                workspaceLease,
+                undefined,
+                'cli_error',
+              );
+              return 'settled';
+            }
             if (event.sessionId !== null) rememberTaskSessionId(task.id, kind, event.sessionId);
             applyGeneratedTitle(roundOutput, true); // 收尾前把生成标题落上去（终态不再改写）
             let fullText = roundOutput.length > 0 ? roundOutput : '（任务完成，无文本输出）';
@@ -6196,11 +6229,25 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         }
         if (event.type === 'session') {
           // steer S1：所有任务都记下 worker 会话 id 并落库（task_049 的 plan-first 续发仍从这里取）。
+          sawSessionEvent = true;
           sessionId = event.sessionId;
           rememberTaskSessionId(task.id, kind, event.sessionId);
           continue;
         }
         if (event.type === 'done') {
+          if (event.silentExit && !sawSessionEvent) {
+            reportTransportError(kind, 'cli_error');
+            recorder.outputTail(task.id, output);
+            await failTaskWithRescue(
+              task,
+              silentExitFailureText(event.silentExit),
+              cwd,
+              workspaceLease,
+              undefined,
+              'cli_error',
+            );
+            return 'settled';
+          }
           // done 带了会话 id 就以它为准；没带 ⇒ 保留 session 事件记下的那个。
           if (event.sessionId !== null) {
             sessionId = event.sessionId;
@@ -6351,6 +6398,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             }
           );
     let output = '';
+    let sawSessionEvent = false;
     const cwd = lease?.cwd ?? resolveDispatchCwd(cwdProvider, logger, character.id);
     try {
       const transport = transportFor(kind, task.id);
@@ -6376,7 +6424,21 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           emitChunk(task.characterId, event.text);
           continue;
         }
+        if (event.type === 'session') sawSessionEvent = true;
         if (event.type === 'done') {
+          if (event.silentExit && !sawSessionEvent) {
+            reportTransportError(kind, 'cli_error');
+            recorder.outputTail(task.id, output);
+            await failTaskWithRescue(
+              task,
+              silentExitFailureText(event.silentExit),
+              cwd,
+              lease,
+              undefined,
+              'cli_error',
+            );
+            return;
+          }
           if (event.sessionId !== null) rememberTaskSessionId(task.id, kind, event.sessionId); // steer S1
           let fullText = output.length > 0 ? output : '（任务完成，无文本输出）';
           // 会话埋点（@since v3.46，task_105）：输出尾部（尾 500 字）—— 记在收尾之前。

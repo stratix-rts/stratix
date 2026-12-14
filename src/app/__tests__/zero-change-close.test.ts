@@ -3,6 +3,7 @@ import { createMissionManager } from '../../core/mission';
 import { createStore, type CoreStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
 import type { CharacterView, DetectedAgent, WorldState } from '../../core/types';
+import type { TransportEvent } from '../services/cli-transport';
 import type { TaskDeliveryReview } from '../services/task-delivery';
 import { taskFailureCode } from '../services/task-result';
 import {
@@ -44,6 +45,7 @@ async function flush(): Promise<void> {
 interface HarnessOptions {
   readonly headCommit: string;
   readonly changes: readonly string[];
+  readonly events?: readonly TransportEvent[];
 }
 
 function makeHarness(options: HarnessOptions) {
@@ -67,10 +69,13 @@ function makeHarness(options: HarnessOptions) {
   const missionReports: TaskPersistRecord[] = [];
   const heldReports: TaskPersistRecord[] = [];
   const workspaceSettlements: TaskWorkspaceSettleInput[] = [];
+  const defaultEvents: readonly TransportEvent[] = [
+    { type: 'message', text: '执行完毕' },
+    { type: 'done', exitCode: 0, text: '执行完毕', sessionId: null },
+  ];
   const createTransport: TaskTransportFactory = () => ({
     spawn: async function* spawn() {
-      yield { type: 'message' as const, text: '执行完毕' };
-      yield { type: 'done' as const, exitCode: 0, text: '执行完毕', sessionId: null };
+      yield* options.events ?? defaultEvents;
     },
   });
   const workspaceLifecycle: TaskWorkspaceLifecycle = {
@@ -194,6 +199,42 @@ describe('挂单任务的零改动 completed 不得触发编组收尾', () => {
       expect(h.heldReports.map((record) => record.id)).toEqual([task.id]);
       expect(h.workspaceSettlements.map((input) => input.outcome)).toEqual(['failed']);
       expect(h.settled.at(-1)).toMatchObject({ id: task.id, status: 'failed' });
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('exit 0 + 零会话事件 + 双路零字节 ⇒ cli_error，并带 cwd/PATH 尾部/存活时长', async () => {
+    const h = makeHarness({
+      headCommit: BASE_COMMIT,
+      changes: [],
+      events: [{
+        type: 'done',
+        exitCode: 0,
+        text: null,
+        sessionId: null,
+        silentExit: {
+          cwd: '/tmp/task-worktree',
+          pathValue: '/usr/bin:/mise/node/23.11.1/bin:/mise/node/26.14.0/bin:/bin',
+          lifetimeMs: 42,
+        },
+      }],
+    });
+    try {
+      const task = assignWorkspaceTask(h.manager, MISSION_ID);
+      await flush();
+
+      const stored = h.store.getState().tasks?.find((item) => item.id === task.id);
+      expect(stored?.status).toBe('failed');
+      expect(stored?.output).toContain('CLI 报错：静默退出（exit=0，stdout=0B，stderr=0B，无会话事件）');
+      expect(stored?.output).toContain('cwd=/tmp/task-worktree');
+      expect(stored?.output).toContain('PATH尾部=/mise/node/23.11.1/bin:/mise/node/26.14.0/bin:/bin');
+      expect(stored?.output).toContain('存活时长=42ms');
+      expect(stored?.output).not.toContain('零改动交付');
+      expect(taskFailureCode({ status: 'failed', output: stored?.output ?? '' })).toBe('cli_error');
+      expect(h.heldReports).toHaveLength(0);
+      expect(h.missionReports.map((record) => record.status)).toEqual(['failed']);
+      expect(h.workspaceSettlements.map((input) => input.outcome)).toEqual(['failed']);
     } finally {
       h.stop();
     }

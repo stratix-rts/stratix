@@ -294,6 +294,12 @@ export type TransportEvent =
       readonly exitCode: number;
       readonly text: string | null;
       readonly sessionId: string | null;
+      /** dsh exit 0 且 stdout/stderr 都为零字节时的进程证据；其它完成事件不带。 */
+      readonly silentExit?: {
+        readonly cwd: string | null;
+        readonly pathValue: string;
+        readonly lifetimeMs: number;
+      };
     } & TransportUsageFields)
   /**
    * 失败。
