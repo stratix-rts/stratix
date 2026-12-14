@@ -64,7 +64,7 @@ describe('MCP 工具注册表', () => {
     expect(registry.listTools().map((tool) => tool.name)).toEqual(registered);
   });
 
-  it('工具面按清单位次返回（六十一件，顺序固定）', () => {
+  it('工具面按清单位次返回（六十二件，顺序固定）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     expect(registry.listTools().map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot', // §2.1
@@ -85,6 +85,7 @@ describe('MCP 工具注册表', () => {
       'stratix_mission_dualtrack', //   §2.56（task_1797187170991_66：方案双轨派生 —— 位次紧跟 decompose）
       'stratix_dualtrack_synthesize', // §2.57（task_1797187170991_66：合成记录落盘与审计 —— 位次紧跟 dualtrack）
       'stratix_mission_status', // §2.6
+      'stratix_mission_update', // §2.59（mission_1797126419047_14 R2：批量改 priority / labels —— 位次紧跟 status）
       'stratix_mission_checkpoint', // §2.9（位次插在 mission 域内）
       'stratix_mission_confirm', //  §2.14（mission 域写面：放行待确认的编组任务）
       'stratix_mission_cancel', //   §2.15（mission 域写面：撤掉没开工的编组任务）
@@ -214,8 +215,13 @@ describe('MCP 工具注册表', () => {
   it('新工具插在 mission_status 之后、registry 之前（mission 域聚拢，既有工具相对次序不变）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     const names = registry.listTools().map((tool) => tool.name);
-    expect(names.indexOf('stratix_mission_checkpoint')).toBe(
+    // 批量改 priority / labels 的新工具（§2.59）插在 status 之后 —— mission 域聚拢，
+    //   既有工具的相对次序不变（checkpoint 仍在 status 之后、registry 之前）。
+    expect(names.indexOf('stratix_mission_update')).toBe(
       names.indexOf('stratix_mission_status') + 1
+    );
+    expect(names.indexOf('stratix_mission_checkpoint')).toBe(
+      names.indexOf('stratix_mission_update') + 1
     );
     expect(names.indexOf('stratix_mission_checkpoint')).toBeLessThan(
       names.indexOf('stratix_registry')

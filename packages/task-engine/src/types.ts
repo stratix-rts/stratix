@@ -1,6 +1,11 @@
 export const MAX_SELECTION_SIZE = 256;
 export const MAX_MISSION_CHECKPOINTS = 64;
 export const MAX_MISSION_DEPENDENCIES = 32;
+/**
+ * 一条编组任务最多挂多少个标签（@since mission_1797126419047_14 R2）。
+ * why 要有上限：标签随任务进 WorldState 全量广播，无界标签能把一次广播撑爆。
+ */
+export const MAX_MISSION_LABELS = 16;
 export const MISSION_PRIORITIES = ['P0', 'P1', 'P2', 'P3'] as const;
 export type MissionPriority = (typeof MISSION_PRIORITIES)[number];
 export const DEFAULT_MISSION_PRIORITY: MissionPriority = 'P2';
@@ -94,6 +99,14 @@ export interface MissionView {
   readonly checkpoints?: readonly MissionCheckpoint[];
   readonly dependsOn?: readonly string[];
   readonly priority?: MissionPriority;
+  /**
+   * 任务级标签（@since mission_1797126419047_14 R2）—— 受控词表里的 `<命名空间>:<名字>`
+   * （四个命名空间 kind / lang / domain / skill；词表由 stratix_label_define 维护）。
+   *
+   * why 此前没有：标签只挂在 worker 画像上，任务本体的聚合只能靠标题关键词 grep。
+   * 缺省 = 没挂标签（与其余可选字段同一口径：缺省即无键）。
+   */
+  readonly labels?: readonly string[];
   readonly instanceId?: ProjectInstanceId | null;
   readonly parentId?: string | null;
   readonly decomposition?: MissionDecompositionRecord;

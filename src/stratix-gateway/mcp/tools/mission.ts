@@ -66,12 +66,14 @@
 //   @stratix/task-engine 的 mission-machine 里（可选参数，缺省 = 旧行为一字不变），
 //   「哪些依赖是门」只有需求门账本知道 —— 工具层从账本读出门依赖的 id / kind 喂进去。
 import {
+  applyMissionMetadata,
   DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT,
   DEFAULT_MISSION_DUPLICATE_THRESHOLD,
   DEFAULT_MISSION_TOKEN_BUDGET_TOKENS,
   findMissionDuplicates,
   GATE_DEPENDENCY_NOT_PASSED,
   isTerminalTaskStatus,
+  MAX_MISSION_LABELS,
   type MissionDuplicateDeliveredTask,
   type MissionGateDependencyOptions,
   type MissionTokenBudget,
@@ -88,6 +90,9 @@ import {
   type RequirementGateLedger,
   type RequirementGateStatus,
 } from '../../../app/services/requirement-gate';
+// 标签词表校验（@since mission_1797126419047_14 R2）：任务级标签必须在受控词表里 ——
+//   用词表模块的**同一份** validateLabels（与 stratix_worker_profile_set / stratix_task_enqueue 同口径）。
+import { validateLabels } from '../../../core/labels';
 // ★ 从 core/mission 的**统一出口**取（core/mission/index.ts 的铁律：上层只认出口，不跨层 import 子文件）。
 //   reconcileAssignedUnits 是 core 建档时的**名单对账口径**（去重、剔未知单位、截断）——
 //   先验后建要用**同一份**口径判"有效名单是不是空的"，另写一份必然漂移。
@@ -155,6 +160,15 @@ import { McpToolError, toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
 
 import { characterName } from './common';
+// 编组任务元数据账本（@since mission_1797126419047_14 R2）：priority / labels 的唯一落点
+//   （文件面，不进 WorldState、不走状态机 —— 见 mission-metadata-store.ts 的文件头）。
+import {
+  mergeMissionMetadata,
+  readMissionMetadataLedger,
+  requireDataDir,
+  writeMissionMetadata,
+  type MissionMetadataEntry,
+} from './mission-metadata-store';
 
 /**
  * 任务标题的码点上限（MCP 侧自设）。
@@ -246,8 +260,10 @@ export const missionCreateTool: ToolSpec = {
     '建单前查重：对照本副本的在途编组任务与 taskResults 最近终态任务；命中时回执带 duplicate_suspect.candidates',
     '（id / title / phase / 命中词组依据），只提示、不拦截，创建照常成功。duplicate_check_threshold 缺省 4，',
     '标题词组每个 2 分、需求词组每个 1 分；传 null 关闭查重。taskResults 未挂或读取失败时只对照在途编组任务。',
-    '错误：invalid_arguments（title 为空或超长 / brief 段名非法或超长 / depends_on 超 32 条）/',
-    'mission_capacity_exceeded（可重试）/ illegal_transition。',
+    'labels 是可选的任务级标签（受控词表里的 <命名空间>:<名字>，四个命名空间 kind / lang / domain / skill；上限 ' + MAX_MISSION_LABELS + ' 个）：',
+    '不在词表里 ⇒ unknown_label（先 stratix_label_define action=list 看有哪些）；标签让 UI 能按标签聚合任务，不用再 grep 标题。',
+    '错误：invalid_arguments（title 为空或超长 / brief 段名非法或超长 / depends_on 超 32 条 / labels 不是数组或超上限）/',
+    'unknown_label（标签不在受控词表里）/ mission_capacity_exceeded（可重试）/ illegal_transition。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -310,6 +326,13 @@ export const missionCreateTool: ToolSpec = {
         description:
           '前置编组任务 id 列表（上限 32）。前置未收尾时本任务不被允许确认（core 守门）。',
       },
+      labels: {
+        type: 'array',
+        items: { type: 'string', minLength: 1, maxLength: 100 },
+        maxItems: MAX_MISSION_LABELS,
+        description:
+          `任务级标签（可选）：受控词表里的 <命名空间>:<名字>（kind / lang / domain / skill 四种命名空间）。上限 ${MAX_MISSION_LABELS} 个；不在词表里 ⇒ unknown_label。`,
+      },
       duplicate_check_threshold: {
         type: ['integer', 'null'],
         minimum: 1,
@@ -343,6 +366,8 @@ export const missionCreateTool: ToolSpec = {
     const priority = optionalEnum(args, 'priority', MISSION_PRIORITIES) ?? DEFAULT_MISSION_PRIORITY;
     const brief = readBrief(args);
     const dependsOn = readDependsOn(args);
+    // 标签在建档**之前**校验：不在词表里 ⇒ 直接拒收（这次调用一条编组任务都不建 —— 零副作用）。
+    const labels = readMissionLabels(args, host);
     const duplicateCheckThreshold = args.duplicate_check_threshold === null
       ? null
       : optionalInteger(args, 'duplicate_check_threshold', { min: 1 })
@@ -496,6 +521,13 @@ export const missionCreateTool: ToolSpec = {
       );
     }
 
+    // 标签落元数据账本（@since mission_1797126419047_14 R2）：编组任务的标签**没有 core 侧通道**
+    //   （mission.create 命令只带 priority / brief / dependsOn），所以走工具层的文件面账本。
+    //   why 不碰相位：标签是**非相位**字段，改它不该惊动状态机。
+    if (labels && labels.length > 0) {
+      writeMissionMetadata(requireDataDir(host), { [mission.id]: { labels: [...labels] } });
+    }
+
     // dropped_units：请求的去重名单 − core 实际采纳的名单（core 静默剔除了不存在的单位）。
     const droppedUnits = countUnique(requestedUnits) - mission.unitIds.length;
 
@@ -515,6 +547,8 @@ export const missionCreateTool: ToolSpec = {
         })),
         dropped_units: droppedUnits,
         created_at: mission.createdAt,
+        // 标签回显（建单带了就回 —— 与 status 的读回面一致）。
+        ...(labels && labels.length > 0 ? { labels: [...labels] } : {}),
         // brief 只回"记了哪几段"（段名列表）—— 正文是调用方刚发来的，原样回灌是浪费上下文（§1.4）。
         ...(mission.brief ? { brief_fields: Object.keys(mission.brief) } : {}),
         // depends_on 回**core 实际记下的**那一份（归一后：去重 / 丢自依赖 / 截断到 32）。
@@ -1546,6 +1580,7 @@ export const missionStatusTool: ToolSpec = {
     '边界：只读。列模式默认返回最近 20 条（limit 可调，上限 100），按创建时间倒序；被截断时 truncated=true。',
     '相位词表：draft / pending / confirmed（含 token 超阈值的显式等待确认）/ running / awaiting_review（待复核；manual_review_required=true 时为自动重派超限人工评审）/ done / cancelled。',
     '单条与列表都返回 priority（P0 最高，旧数据缺省 P2）与 depends_on（前置编组任务 id，完整保序；无依赖时为空数组）。',
+    'labels（任务级标签，受控词表里的 <命名空间>:<名字>）也一并回显 —— 建单带过的、后来用 stratix_mission_update 改过的都读得回来；没挂标签时是空数组。',
     '单条模式附带该任务下的角色任务摘要（任务 id、承接角色、状态），并读回 brief（结构化正文）与 checkpoints（append-only 记账行，全量，上限 64 条）——',
     '写进去的契约、依赖与记账都读得回来，不必只靠 create 回执里那句"记了哪几段"猜正文。',
     '单条模式同时是父子关系的**审计读回面**（task_201_03）：拆解过的父任务回 parent_id（作为子任务时）/',
@@ -1582,9 +1617,13 @@ export const missionStatusTool: ToolSpec = {
 
     const state = host.getWorldState();
     const missions = state.missions ?? [];
+    // 有效值 = 世界态 ⊕ 元数据账本（@since mission_1797126419047_14 R2）：
+    //   改过的 priority 与挂上的 labels 在账本里 —— 读面**先合账本再回**，
+    //   否则 status 会把改过的优先级报成建单时的旧值（调用方据此判断就绪顺序会被带偏）。
+    const effective = mergeMissionMetadata(missions, readMissionMetadataLedger(host));
 
     if (missionId) {
-      const mission = missions.find((item) => item.id === missionId);
+      const mission = effective.find((item) => item.id === missionId);
       if (!mission) {
         throw new McpToolError('mission_not_found', `编组任务「${missionId}」不在名册里`, {
           hint:
@@ -1627,6 +1666,9 @@ export const missionStatusTool: ToolSpec = {
             title: mission.title,
             phase: mission.phase,
             priority: missionPriorityOf(mission),
+            // 任务级标签（@since mission_1797126419047_14 R2）：建单带过的、后来改过的都读得回来；
+            //   没挂标签时是空数组（缺省即无键，不缺席 —— 调用方不必判存在性）。
+            labels: [...(mission.labels ?? [])],
             unit_count: mission.unitIds.length,
             created_at: mission.createdAt,
             depends_on: [...(mission.dependsOn ?? [])],
@@ -1691,7 +1733,7 @@ export const missionStatusTool: ToolSpec = {
     }
 
     // 列模式：按创建时间倒序（同一毫秒内保持既有顺序 —— 排序稳定，不让同刻条目乱跳）。
-    const ordered = [...missions].sort((a, b) => b.createdAt - a.createdAt);
+    const ordered = [...effective].sort((a, b) => b.createdAt - a.createdAt);
     const total = ordered.length;
     const items = ordered.slice(0, limit);
     return toToolResult({
@@ -1712,6 +1754,8 @@ export const missionStatusTool: ToolSpec = {
               title: mission.title,
               phase: mission.phase,
               priority: missionPriorityOf(mission),
+              // 任务级标签（与单条模式同一口径；没挂标签时是空数组）。
+              labels: [...(mission.labels ?? [])],
               unit_count: mission.unitIds.length,
               created_at: mission.createdAt,
               depends_on: [...(mission.dependsOn ?? [])],
@@ -1721,6 +1765,243 @@ export const missionStatusTool: ToolSpec = {
           }),
         },
         limit,
+      },
+    });
+  },
+};
+
+/**
+ * 批量改编组任务的条数上限（@since mission_1797126419047_14 R2）。
+ * why 要有上限：一次改几十条时回执与写盘成本都上去了，且一次调用把几十条单子一起改容易误伤。
+ */
+const MAX_MISSION_UPDATE_BATCH = 64;
+
+/**
+ * 读任务级标签（形状 → 词表**两段**校验）。
+ *
+ * why 先形状后词表：形状不对是入参问题（invalid_arguments），不在词表里是词表问题（unknown_label）——
+ *   与 stratix_task_enqueue / stratix_worker_profile_set 同一口径（两件事，两个错误码，别混）。
+ * why 不 trim 标签本体：带空白的标签是「形式不合法」，洗白它会把拼错的标签变成另一个标签。
+ */
+function readMissionLabels(args: Readonly<Record<string, unknown>>, host: McpHost): string[] | undefined {
+  const value = args.labels;
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) {
+    throw new McpToolError('invalid_arguments', '参数 labels 必须是字符串数组');
+  }
+  if (value.length > MAX_MISSION_LABELS) {
+    throw new McpToolError('invalid_arguments', `参数 labels 超过 ${MAX_MISSION_LABELS} 条上限`, {
+      hint: '标签挂在任务上是为了聚合 —— 挑最贴切的那几个',
+    });
+  }
+  const labels = value.map((item: unknown, index: number) => {
+    if (typeof item !== 'string' || item.trim().length === 0) {
+      throw new McpToolError('invalid_arguments', `参数 labels[${index}] 必须是非空字符串`);
+    }
+    return item;
+  });
+  const store = host.labelStore;
+  if (!store) {
+    throw new McpToolError('internal_error', '本进程没有标签词表存储（未接 dataDir 的宿主）', {
+      hint: '标签必须在受控词表里；改走与 service 同进程的 HTTP /mcp 端点',
+    });
+  }
+  const validation = validateLabels(store.load(), labels);
+  if (!validation.valid) {
+    throw new McpToolError('unknown_label', `标签不在受控词表里：${validation.unknown.join('、')}`, {
+      details: { unknown: [...validation.unknown] },
+      hint: '先 stratix_label_define（action=list）看现有标签；要用的标签不在词表里就先 add（action=add）',
+    });
+  }
+  return labels;
+}
+
+/**
+ * 读要改的编组任务 id 列表（去重、保序；形状不对直接拒）。
+ * why 去重：同一个 id 传两次不该改两次（回执里也不该出现两条同一条的单子）。
+ */
+function readMissionIds(args: Readonly<Record<string, unknown>>): string[] {
+  const value = args.mission_ids;
+  if (value === undefined || value === null) {
+    throw new McpToolError('invalid_arguments', '参数 mission_ids 缺失', {
+      hint: '补齐 mission_ids（要改哪几条就传哪几条的 id；支持批量）',
+    });
+  }
+  if (!Array.isArray(value)) {
+    throw new McpToolError('invalid_arguments', '参数 mission_ids 必须是字符串数组');
+  }
+  if (value.length === 0) {
+    throw new McpToolError('invalid_arguments', '参数 mission_ids 不能为空', {
+      hint: '要改哪几条就传哪几条的 id；不传 = 不知道改谁',
+    });
+  }
+  if (value.length > MAX_MISSION_UPDATE_BATCH) {
+    throw new McpToolError('invalid_arguments', `参数 mission_ids 超过 ${MAX_MISSION_UPDATE_BATCH} 条上限`, {
+      hint: '分批改 —— 一次改太多回执也超出上下文预算',
+    });
+  }
+  const ids: string[] = [];
+  for (const [index, item] of value.entries()) {
+    if (typeof item !== 'string' || item.trim().length === 0) {
+      throw new McpToolError('invalid_arguments', `参数 mission_ids[${index}] 必须是非空字符串`);
+    }
+    const id = item.trim();
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+/**
+ * `stratix_mission_update` —— 改既有编组任务（mission）的**两个非相位字段**：
+ *   priority（P0–P3）与 labels（受控词表里的 <命名空间>:<名字>），支持一次改多条（批量）。
+ *
+ * why 独立成工具（而不是塞进 status / create）：状态机铁律是「一个工具只对应一个状态迁移或一个只读查询」
+ *   （MCP-SPEC §1.1）—— 这里是第三个动作：改元数据（**不动相位**），既不是查询也不是建单。
+ *
+ * why 落文件面账本而不是改世界态：编组任务的 priority / labels **没有 core 侧通道**
+ *   （`mission.create` 命令只带 priority / brief / dependsOn；core 的任务域写入面在本单写范围之外）
+ *   —— 工具层另开一条文件面（与标签词表、能力登记表、双轨合成记录同一类，见 §2.29 / §2.57）。
+ *   相位一个字都不动：改优先级与标签**不是**相位迁移（相位仍由 core 的状态机裁决）。
+ *
+ * why 整批要么全成要么全不成：批量调优先级最怕「改了一半」—— 调用方拿到回执会以为全改成了。
+ */
+export const missionUpdateTool: ToolSpec = {
+  name: 'stratix_mission_update',
+  domain: 'mission',
+  verb: 'update',
+  order: 6.5,
+  description: [
+    '改既有编组任务（mission）的优先级与/或任务级标签，支持一次改多条（批量）。',
+    '何时用：某几条编组任务的优先级定错了（要批量提上来 / 压下去）；要给任务打标签，让 UI 能按标签聚合任务（不用再 grep 标题）。',
+    '何时不用：建单时就想定好 —— 用 stratix_mission_create 的 priority / labels 参数；只查 —— 用 stratix_mission_status；改指派名单 —— 用 stratix_mission_confirm。',
+    '边界：只碰两个**非相位**字段（priority / labels）—— **相位一个字都不改**（收尾照旧走 stratix_mission_complete / stratix_mission_cancel）；',
+    `priority 只能是 P0/P1/P2/P3（P0 最高）；labels 是**替换**语义（传什么就是什么，传空数组 = 清空标签），标签必须在受控词表里（上限 ${MAX_MISSION_LABELS} 个）；`,
+    '整批要么全成要么全不成（有一条不在名册 / 已收尾 / 标签不合法 ⇒ 一条都不改，账本一个字都不动）。',
+    '落点是 <dataDir>/mission-metadata.json（不进 WorldState、不走状态机）—— 改完用 stratix_mission_status 读回，用 stratix_mission_ready 看新的就绪排序。',
+    '错误：invalid_arguments（mission_ids 缺失 / 为空 / priority 不在 P0–P3 / labels 不是数组或超上限 / 两个都没给）/ mission_not_found（id 不在名册里）/ mission_terminal（已收尾，终态不改写）/ unknown_label（标签不在受控词表里）/ internal_error（本进程没有数据目录，或账本读不出来）。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      mission_ids: {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        minItems: 1,
+        maxItems: MAX_MISSION_UPDATE_BATCH,
+        description: `要改的编组任务 id 列表（批量；上限 ${MAX_MISSION_UPDATE_BATCH} 条；重复的 id 只算一条）。`,
+      },
+      priority: {
+        type: 'string',
+        enum: [...MISSION_PRIORITIES],
+        description: '新的优先级：P0 最高、P3 最低。**不传 = 不改优先级**。',
+      },
+      labels: {
+        type: 'array',
+        items: { type: 'string', minLength: 1, maxLength: 100 },
+        maxItems: MAX_MISSION_LABELS,
+        description:
+          `新的标签清单（**替换**语义：传什么就是什么；传空数组 = 清空标签）。上限 ${MAX_MISSION_LABELS} 个；不在受控词表里 ⇒ unknown_label。`,
+      },
+    },
+    required: ['mission_ids'],
+    additionalProperties: false,
+  },
+  errors: [
+    'invalid_arguments',
+    'mission_not_found',
+    'mission_terminal',
+    'unknown_label',
+    'internal_error',
+  ],
+  readOnly: false,
+  handler: (args, host) => {
+    const missionIds = readMissionIds(args);
+    const priority = optionalEnum(args, 'priority', MISSION_PRIORITIES);
+    const labels = readMissionLabels(args, host);
+    if (priority === undefined && labels === undefined) {
+      throw new McpToolError(
+        'invalid_arguments',
+        'priority 与 labels 至少给一个（都不给 = 没有要改的字段）',
+        { hint: '改优先级传 priority（P0/P1/P2/P3）；改标签传 labels（词表内的 <命名空间>:<名字>）' }
+      );
+    }
+    const dataDir = requireDataDir(host);
+    const state = host.getWorldState();
+    const missions = state.missions ?? [];
+    const byId = new Map(missions.map((mission) => [mission.id, mission]));
+    const ledger = readMissionMetadataLedger(host);
+
+    // 整批先全判一遍：任何一条不合法 ⇒ 整批不落盘（账本一个字都不动）。
+    const targets = missionIds.map((id) => {
+      const mission = byId.get(id);
+      if (!mission) {
+        throw new McpToolError('mission_not_found', `编组任务「${id}」不在名册里`, {
+          hint:
+            '用 stratix_mission_status 的列表模式确认 id；名册每副本只留 100 条 —— 在办的一条不丢，终态历史按收尾先后排队、最早收尾的先被挤出',
+        });
+      }
+      return mission;
+    });
+
+    const updates: Record<string, Omit<MissionMetadataEntry, 'updatedAt'>> = {};
+    const updated: Array<{
+      id: string;
+      title: string;
+      phase: string;
+      priority: string;
+      labels: string[];
+    }> = [];
+    for (const mission of targets) {
+      const patch = {
+        ...(priority !== undefined ? { priority } : {}),
+        ...(labels !== undefined ? { labels } : {}),
+      };
+      // 域规则仍由包纯函数裁决（只碰两个非相位字段；终态拒收）。
+      const step = applyMissionMetadata(mission, patch);
+      if (step.error) {
+        throw new McpToolError(
+          'mission_terminal',
+          `编组任务「${mission.id}」已收尾（${mission.phase}），终态不改写`,
+          { hint: '终态历史不重写（与改名同一纪律）—— 要改的是还在办的那几条' }
+        );
+      }
+      const previous = ledger.missions[mission.id];
+      const effectivePriority = priority ?? previous?.priority ?? mission.priority;
+      const effectiveLabels = labels ?? previous?.labels ?? mission.labels ?? [];
+      const entry: Omit<MissionMetadataEntry, 'updatedAt'> = {
+        ...(effectivePriority !== undefined ? { priority: effectivePriority } : {}),
+        ...(labels !== undefined || effectiveLabels.length > 0
+          ? { labels: [...effectiveLabels] }
+          : {}),
+      };
+      updates[mission.id] = entry;
+      updated.push({
+        id: mission.id,
+        title: mission.title,
+        phase: mission.phase,
+        priority: effectivePriority ?? DEFAULT_MISSION_PRIORITY,
+        labels: [...effectiveLabels],
+      });
+    }
+
+    writeMissionMetadata(dataDir, updates);
+
+    return toToolResult({
+      ok: true,
+      data: {
+        updated_count: updated.length,
+        updated,
+        priority: priority ?? null,
+        labels: labels ?? null,
+        poll: {
+          tool: 'stratix_mission_status',
+          args: { mission_id: updated[0]?.id ?? missionIds[0] },
+        },
+        next: {
+          tool: 'stratix_mission_ready',
+          args: {},
+          hint: '优先级改了之后用就绪队列看新的排序（改过的优先级真的进排序）',
+        },
       },
     });
   },

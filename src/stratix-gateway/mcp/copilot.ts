@@ -29,6 +29,8 @@ export const ATLAS_COPILOT_MCP_TOOL_NAMES: readonly string[] = [
   'stratix_mission_create',
   'stratix_mission_decompose',
   'stratix_mission_status',
+  // 批量改编组任务的优先级与标签（mission_1797126419047_14 R2）。
+  'stratix_mission_update',
   'stratix_mission_checkpoint',
   'stratix_mission_confirm',
   'stratix_mission_cancel',
