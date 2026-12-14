@@ -23,16 +23,16 @@
  */
 
 import {
+  PIXEL_CONSTITUTION,
+  PIXEL_SCALE_ALLOWED,
+  PIXEL_SCALE_TABLE,
+} from '../core/theme/pixel-constitution';
+import {
   DAY_NIGHT_TOKENS,
   WINDOW_LIGHT_COLORS,
   type TimeMode,
   type WindowLightState,
 } from '../core/theme/visual-spec';
-import {
-  PIXEL_CONSTITUTION,
-  PIXEL_SCALE_ALLOWED,
-  PIXEL_SCALE_TABLE,
-} from '../core/theme/pixel-constitution';
 
 // ---------------------------------------------------------------------------
 // 再导出：world 侧消费者只认本门面；下列全部是**引用**（同一份对象/同一批函数），
