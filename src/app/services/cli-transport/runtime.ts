@@ -68,6 +68,17 @@
 
 import { resolveTaskExecutionEnv, type TaskExecutionEnvironment } from '../task-execution-environment';
 
+import {
+  createDeathEvidenceProbe,
+  createDeathOutputBuffer,
+  determineDeathSource,
+  signalNameForExitCode,
+  signalNumberForName,
+  type AgentKillRecord,
+  type DeathEvidence,
+  type DeathEvidenceProbe,
+  type DeathFacts,
+} from './death-evidence';
 import { parseSandboxRoSwitch, SANDBOX_RO_ENV_VAR } from './pid-namespace-command';
 import {
   buildSandboxWhitelist,
@@ -192,6 +203,13 @@ export interface CliTransportDeps {
   /** 日志回调；缺省不打日志（单测里静默，真机调试时接 console）。 */
   readonly logger?: (line: string) => void;
   /**
+   * 死亡取证探针（@since task_1797237493981_51）—— 信号死亡时用来判「谁杀的」
+   *   （自身发信号 / OOM / 沙箱撤场 / 外部信号 / 查不到）。
+   * 缺省 = 生产实现（读 /proc、cgroup、Linux audit）；单测可注入伪实现。
+   * 探针坏了**不许**把失败路径搞炸：取证失败 ⇒ 来源写 unknown（**不编造**）。
+   */
+  readonly deathEvidenceProbe?: DeathEvidenceProbe;
+  /**
    * 失败后诊断钩子的**有界等待**（ms）—— @since task_253。
    * 缺省 {@link FAILURE_DIAGNOSIS_TIMEOUT_MS}；单测可注入小值（「钩子永不 resolve」那条用例）。
    * @since mission_1796622577507_9：重试通知诊断（`diagnoseRetry`）共用同一个值（没有另开一个旋钮）。
@@ -256,6 +274,11 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
    *   空闲判定与之前逐字一致（增强缺席 = 零行为变更）。
    */
   const activityProbe = deps.childProcessActivityProbe ?? defaultChildProcessActivityProbe;
+  /**
+   * 死亡取证探针（@since task_1797237493981_51）—— 缺省 = 生产实现（读本机 /proc、cgroup、audit）。
+   * why 装配在传输层：取证要的是**子进程自己的**环境事实，传输层才拿得到 pid。
+   */
+  const deathProbe = deps.deathEvidenceProbe ?? createDeathEvidenceProbe();
 
   /**
    * 解析子进程工作目录（@since v3.44，task_165 / DESIGN-workspace §8 M0-01）。
@@ -336,6 +359,78 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       yield { type: 'error', message: `拉起 ${adapter.binary} 失败：${describe(error)}`, code: 'spawn_failed' };
       return;
     }
+
+    // —— 死亡取证（@since task_1797237493981_51）——
+    //   基线必须在进程**还活着**的时候采（死后 /proc 就没了）：cgroup 计数 + mount namespace。
+    const deathBaseline = deathProbe.captureBaseline(handle.pid);
+    /** 死前最后 N 条输出（stdout + stderr）的环形缓冲 —— 有界，不许无限增长。 */
+    const deathOutput = createDeathOutputBuffer();
+    /** 本进程发出的 kill 账本 —— 「谁杀的」的第一顺位证据。 */
+    const agentKills: AgentKillRecord[] = [];
+
+    /**
+     * 采集**死亡证据**（@since task_1797237493981_51）—— 信号死亡时的那一份。
+     *
+     * 口径：
+     *   - 退出码**不是**信号型（且 exit 事件没带信号）⇒ 返回 null ⇒ 既有死因信封**逐字不变**
+     *     （普通非 0 退出的失败归类与截断口径都不受影响）；
+     *   - 信号死亡 ⇒ 带上四要素：信号名 / 来源判定 / 存活时长 / 死前输出；
+     *   - 取证探针抛错 ⇒ 按「查不到」处理（来源写 unknown，**不编造**）。
+     */
+    const collectDeathEvidence = async (exitCode: number): Promise<DeathEvidence | null> => {
+      const detail =
+        handle.exitDetail === undefined ? null : await handle.exitDetail.catch(() => null);
+      let signal: string | null;
+      if (detail !== null) {
+        if (detail.signal !== null) {
+          // exit 事件带了信号 ⇒ **确实是被信号杀死的**。
+          signal = detail.signal;
+        } else {
+          // exit 事件只带退出码 ⇒ 进程是**自己退的**（哪怕退出码是 143 那种信号型数字）
+          //   ⇒ 不是信号死亡 ⇒ 既有死因信封逐字不变（失败归类不受影响）。
+          return null;
+        }
+      } else {
+        // 句柄没带退出细节 ⇒ 按 POSIX 惯例从退出码反查信号名（128+N ⇒ 信号名；查不到 ⇒ null）。
+        signal = signalNameForExitCode(exitCode);
+      }
+      if (signal === null) return null;
+      const until = Date.now();
+      let facts: DeathFacts;
+      try {
+        facts = deathProbe.collectDeathFacts(deathBaseline, {
+          pid: handle.pid,
+          signal,
+          signalNumber: signalNumberForName(signal),
+          since: startedAt,
+          until,
+        });
+      } catch (error) {
+        facts = {
+          oomKillCount: null,
+          oomKillDelta: null,
+          mountNsAlive: null,
+          killEvent: null,
+          notes: [`取证探针失败：${describe(error)}`],
+        };
+      }
+      // 「自己发的 kill」：只看**信号相同且落在死亡前 5 秒内**的那一笔（更早的 kill 不是死因）。
+      const recentAgentKill =
+        [...agentKills].reverse().find((kill) => kill.signal === signal && until - kill.at <= 5_000) ??
+        null;
+      return {
+        exitCode,
+        signal,
+        source: determineDeathSource({
+          signal,
+          agentKill: recentAgentKill,
+          baseline: deathBaseline,
+          facts,
+        }),
+        lifetimeMs: until - startedAt,
+        lastOutput: deathOutput.lines(),
+      };
+    };
 
     // —— 状态 ——
     /**
@@ -419,7 +514,16 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
      *   立刻杀树（不让 CLI 把内部剩余重试跑完），那条路径不走 terminate，
      *   但同样需要 TERM + 有界 KILL 兜底，不能只发一个软信号。
      */
-    const killTree = (): void => {
+    /**
+     * 记一笔「本进程发出的 kill」（@since task_1797237493981_51）——
+     *   这是「信号来源 = 自身发信号」的唯一**可查**依据（发送方 pid / 进程名 / 触发原因）。
+     */
+    const recordAgentKill = (signal: string, initiator: string): void => {
+      agentKills.push({ signal, at: Date.now(), targetPid: handle.pid, initiator });
+    };
+
+    const killTree = (initiator: string): void => {
+      recordAgentKill('SIGTERM', initiator);
       try {
         handle.killTree('SIGTERM');
       } catch (error) {
@@ -427,6 +531,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       }
       // 兜底：TERM 之后边界仍未退出 ⇒ 强杀（只针对本任务的边界）。
       killTimer = setTimeout(() => {
+        recordAgentKill('SIGKILL', `${initiator}·KILL 兜底`);
         try {
           handle.killTree('SIGKILL');
         } catch (error) {
@@ -439,7 +544,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       // 第一原因胜出：wall-clock、idle、取消可能同一拍落地，后到的不能改写失败分类。
       if (terminateReason !== null) return;
       terminateReason = reason;
-      killTree();
+      killTree(reason);
     };
 
     const onAbort = (): void => terminate('aborted');
@@ -604,6 +709,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
             `[cli-transport] ${adapter.kind} 进程退出：exitCode=${code}；` +
               `${PROCESS_EXIT_DRAIN_TIMEOUT_MS}ms 无 stdio 活动且仍未排干，强杀残留进程树`
           );
+          recordAgentKill('SIGKILL', 'stdio 排干超时·残留进程树');
           try {
             handle.killTree('SIGKILL');
           } catch (error) {
@@ -638,6 +744,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     const stderrPump = (async (): Promise<void> => {
       for await (const line of handle.stderr) {
         extendExitDrain();
+        deathOutput.push(line, 'stderr'); // 死前输出（@since task_1797237493981_51）
         if (stderrSize >= 64 * 1024) continue; // stderr 也要有界（perf：数据不许无限增长）
         stderrChunks.push(line);
         stderrSize += line.length + 1;
@@ -672,7 +779,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         if (event.type === 'error' && event.code === 'rate_limited') {
           rateLimited = true;
           failed = true;
-          killTree();
+          killTree('rate_limited');
           yield event;
           return; // 本批到此为止（后面的事件不再上送）
         }
@@ -687,6 +794,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         for await (const line of stdoutLines) {
           if (line.trim().length === 0) continue;
           noteOutputActivity();
+          deathOutput.push(line, 'stdout'); // 死前输出（@since task_1797237493981_51）
           // —— 重试通知诊断（@since mission_1796622577507_9）——
           //   只在 jsonl 模式（逐行才有「通知」这一说）、只对 isRetryNotice 判真的行、每行至多一次。
           //   采纳的只可能是 error{rate_limited, quota_exhausted} ⇒ 与结构化限流同一条终局路径
@@ -715,6 +823,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         const chunks: string[] = [];
         for await (const line of stdoutLines) {
           if (line.trim().length > 0) noteOutputActivity();
+          deathOutput.push(line, 'stdout'); // 死前输出（@since task_1797237493981_51）
           chunks.push(line);
         }
         const whole = chunks.join('\n').trim();
@@ -890,6 +999,10 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
             exitCode,
             stderr: stderrText,
             failedAt: Date.now(),
+            // —— 死亡证据（@since task_1797237493981_51）——
+            //   信号死亡 ⇒ 带四要素（信号名 / 来源判定 / 存活时长 / 死前输出）；
+            //   普通非 0 退出 ⇒ null ⇒ 既有信封**逐字不变**。
+            death: await collectDeathEvidence(exitCode),
           }),
           code: 'nonzero_exit',
         };

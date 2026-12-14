@@ -138,6 +138,34 @@ export {
 } from './spawn-failure-evidence';
 
 export {
+  createAuditKillEventSource,
+  createDeathEvidenceProbe,
+  createDeathOutputBuffer,
+  determineDeathSource,
+  formatDeathEvidenceLine,
+  formatDeathOutputLines,
+  formatDeathSource,
+  formatLifetime,
+  signalNameForExitCode,
+  signalNumberForName,
+  DEATH_EVIDENCE_LABEL,
+  DEATH_OUTPUT_LABEL,
+  MAX_DEATH_EVIDENCE_LINE_CHARS,
+  MAX_DEATH_OUTPUT_LINE_CHARS,
+  MAX_DEATH_OUTPUT_LINES,
+  type AgentKillRecord,
+  type DeathBaseline,
+  type DeathEvidence,
+  type DeathEvidenceProbe,
+  type DeathFacts,
+  type DeathKillEvent,
+  type DeathKillEventSource,
+  type DeathKillQuery,
+  type DeathQuery,
+  type DeathSignalSource,
+} from './death-evidence';
+
+export {
   assembleSpawnEnv,
   resolveSpawnEnv,
   CLI_ENV_JSON_VAR,
@@ -157,6 +185,7 @@ export {
   MAX_STDERR_TAIL,
   type ChildProcessActivityProbe,
   type CliAdapter,
+  type CliExitDetail,
   type CliOutputMode,
   type CliProcessHandle,
   type CliTransport,

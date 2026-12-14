@@ -7,6 +7,8 @@
  *   2. 用它替代真机验证 —— 真机往返另有专门的测试（claude 真跑）。
  */
 
+import { constants as osConstants } from 'os';
+
 import type { CliProcessHandle, ProcessFactory } from '../../services/cli-transport/transport';
 
 /** 可推可结束的异步行流。 */
@@ -77,6 +79,13 @@ export interface FakeProcessFactoryOptions {
    */
   readonly autoClose?: boolean;
   /**
+   * 桩句柄的**死亡信号**（@since task_1797237493981_51）。
+   * 传了 ⇒ 句柄带 `exitDetail`（{ code: null, signal }），退出码按 POSIX 惯例落成
+   *   `128 + signum`（143 = SIGTERM）—— 复刻真机「被信号杀死」的形状。
+   * 缺省 = 普通退出（exitDetail 的 signal 为 null）。
+   */
+  readonly exitSignal?: NodeJS.Signals;
+  /**
    * 桩句柄上报的主进程 pid（@since task_1797063003098_3）。
    * 缺省不带（undefined）—— 与「拉起即失败」的形状一致；空闲看门狗的
    * 「子进程活跃豁免」用例传一个正整数进来。
@@ -110,6 +119,12 @@ export interface FakeProcessFactory {
   close(exitCode?: number): void;
 }
 
+/** 信号名 ⇒ POSIX 惯例的退出码（128 + signum）。 */
+function exitCodeForSignal(signal: NodeJS.Signals): number {
+  const number = osConstants.signals[signal];
+  return typeof number === 'number' ? 128 + number : 143;
+}
+
 /** 造一个假 ProcessFactory。 */
 export function createFakeProcessFactory(
   options: FakeProcessFactoryOptions = {}
@@ -120,15 +135,28 @@ export function createFakeProcessFactory(
   const stdout = createPushableStream();
   const stderr = createPushableStream();
   let resolveExit: (code: number) => void = () => { /* 占位 */ };
+  let resolveExitDetail: (detail: { code: number | null; signal: NodeJS.Signals | null }) => void =
+    () => { /* 占位 */ };
   let settled = false;
   const exit = new Promise<number>((resolve) => {
     resolveExit = resolve;
   });
+  // —— 退出细节（@since task_1797237493981_51）—— 进程真的退出时才 settle。
+  const exitDetail = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+    (resolve) => {
+      resolveExitDetail = resolve;
+    }
+  );
 
   const settle = (code: number): void => {
     if (settled) return;
     settled = true;
     resolveExit(code);
+    resolveExitDetail(
+      options.exitSignal !== undefined
+        ? { code: null, signal: options.exitSignal }
+        : { code, signal: null }
+    );
   };
 
   const factory: ProcessFactory = (command, args, spawnOpts) => {
@@ -142,13 +170,15 @@ export function createFakeProcessFactory(
       stdout: stdout.stream,
       stderr: stderr.stream,
       exit,
+      // —— 退出细节（@since task_1797237493981_51）—— 复刻真机「被信号杀死」的形状。
+      exitDetail,
       ...(options.pid !== undefined ? { pid: options.pid } : {}),
       killTree: (signal?: NodeJS.Signals): void => {
         kills.push(signal);
         // 真实实现里 killTree 会让进程退出 → stdout 结束、退出码落地。
         stdout.end();
         stderr.end();
-        settle(143);
+        settle(signal === undefined ? 143 : exitCodeForSignal(signal));
       },
     };
 
@@ -157,7 +187,7 @@ export function createFakeProcessFactory(
       for (const line of options.stderr ?? []) stderr.push(line);
       stdout.end();
       stderr.end();
-      settle(options.exitCode ?? 0);
+      settle(options.exitCode ?? (options.exitSignal !== undefined ? exitCodeForSignal(options.exitSignal) : 0));
     }
 
     return handle;

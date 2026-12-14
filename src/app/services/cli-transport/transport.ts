@@ -514,6 +514,21 @@ export interface CliRetryContext {
 // ============================================================================
 
 /**
+ * 子进程退出的**细节**（@since task_1797237493981_51）—— 退出码 + **信号名**。
+ *
+ * why 需要它：既有句柄只交退出码（`exit: Promise<number>`）—— 信号死亡被折成
+ *   `128 + signum`（143 = SIGTERM）⇒ **信号名在端口边界就丢了**，
+ *   死因信封只能写「exit=143」，事后完全查不出「谁杀的、是不是被杀」。
+ *   本单把 exit 事件的原始 (code, signal) 带回来，死因取证才有信号名可用。
+ */
+export interface CliExitDetail {
+  /** 退出码（被信号杀死时为 null）。 */
+  readonly code: number | null;
+  /** 杀死它的信号名（正常退出时为 null）。 */
+  readonly signal: NodeJS.Signals | null;
+}
+
+/**
  * 一次子进程运行的句柄。
  * why 抽象成「行」而不是「字节流」：各 adapter 关心的是**逐行**的 JSONL / 文本，
  *   在这里切行一次，各家就不用各写一遍切行（含半行缓冲的处理）。
@@ -525,6 +540,13 @@ export interface CliProcessHandle {
   readonly stderr: AsyncIterable<string>;
   /** 主进程退出码（在进程 exit 时 settle，不等待后代继承的 stdio 关闭）。 */
   readonly exit: Promise<number>;
+  /**
+   * 主进程退出的**细节**（@since task_1797237493981_51）：退出码 + **信号名**。
+   *
+   * why 可选：拿它是**增强**不是**依赖** —— 假工厂 / 拉起即失败的句柄没有它 ⇒ undefined，
+   *   死亡取证回落到「按退出码 128+N 反查信号名」（POSIX 惯例），查不到就写 unknown（**不编造**）。
+   */
+  readonly exitDetail?: Promise<CliExitDetail>;
   /**
    * 本轮 CLI **主进程**的 pid（@since task_1797063003098_3）。
    *
