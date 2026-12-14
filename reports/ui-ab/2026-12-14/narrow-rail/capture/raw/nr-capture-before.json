@@ -1,0 +1,650 @@
+{
+  "capturedAt": "2026-12-14T04:56:42.054Z",
+  "label": "before",
+  "base": "http://127.0.0.1:7746",
+  "service": "shared-7724",
+  "lenses": {
+    "wide": {
+      "states": {
+        "detail": {
+          "viewport": {
+            "w": 1440,
+            "h": 900
+          },
+          "railBox": {
+            "x": 12,
+            "y": 52,
+            "width": 320,
+            "height": 657,
+            "bottom": 709,
+            "right": 332
+          },
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 657,
+            "scrollTop": 0,
+            "overflowY": "auto",
+            "position": "absolute"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": null,
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": true
+            }
+          },
+          "cancel": {
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": null,
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": true
+            }
+          },
+          "boardRow": null,
+          "occluder": null,
+          "boardDiag": {
+            "slotChildren": 1,
+            "slotRect": {
+              "y": 419,
+              "h": 290
+            }
+          },
+          "formHidden": true
+        },
+        "formOpen": {
+          "dispatchClick": true,
+          "viewport": {
+            "w": 1440,
+            "h": 900
+          },
+          "railBox": {
+            "x": 12,
+            "y": 52,
+            "width": 320,
+            "height": 657,
+            "bottom": 709,
+            "right": 332
+          },
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 1020,
+            "scrollTop": 350,
+            "overflowY": "auto",
+            "position": "absolute"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "rect": {
+              "x": 213.96875,
+              "y": 661.46875,
+              "width": 42.015625,
+              "height": 27,
+              "bottom": 688.46875,
+              "right": 255.984375
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 234.9765625,
+              "cy": 674.96875,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": null,
+              "lightOnHost": true,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "cancel": {
+            "rect": {
+              "x": 263.984375,
+              "y": 661.46875,
+              "width": 42.015625,
+              "height": 27,
+              "bottom": 688.46875,
+              "right": 306
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 284.9921875,
+              "cy": 674.96875,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": null,
+              "lightOnHost": true,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "boardRow": null,
+          "occluder": "strat-agent-panel",
+          "boardDiag": {
+            "slotChildren": 1,
+            "slotRect": {
+              "y": 722,
+              "h": 0
+            }
+          },
+          "formHidden": false
+        },
+        "pipeline": {
+          "dispatchClick": true,
+          "viewport": {
+            "w": 1440,
+            "h": 900
+          },
+          "railBox": {
+            "x": 12,
+            "y": 52,
+            "width": 320,
+            "height": 657,
+            "bottom": 709,
+            "right": 332
+          },
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 763,
+            "scrollTop": 106,
+            "overflowY": "auto",
+            "position": "absolute"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "rect": {
+              "x": 213.96875,
+              "y": 647.703125,
+              "width": 42.015625,
+              "height": 27,
+              "bottom": 674.703125,
+              "right": 255.984375
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 234.9765625,
+              "cy": 661.203125,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": null,
+              "lightOnHost": true,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "cancel": {
+            "rect": {
+              "x": 263.984375,
+              "y": 647.703125,
+              "width": 42.015625,
+              "height": 27,
+              "bottom": 674.703125,
+              "right": 306
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 284.9921875,
+              "cy": 661.203125,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": null,
+              "lightOnHost": true,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "boardRow": null,
+          "occluder": "strat-agent-panel",
+          "boardDiag": {
+            "slotChildren": 1,
+            "slotRect": {
+              "y": 709,
+              "h": 0
+            }
+          },
+          "formHidden": false
+        },
+        "scrolled": {
+          "railScroll": {
+            "ok": true,
+            "before": 106,
+            "after": 85,
+            "max": 106
+          },
+          "viewport": {
+            "w": 1440,
+            "h": 900
+          },
+          "railBox": {
+            "x": 12,
+            "y": 52,
+            "width": 320,
+            "height": 657,
+            "bottom": 709,
+            "right": 332
+          },
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 763,
+            "scrollTop": 85,
+            "overflowY": "auto",
+            "position": "absolute"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "rect": {
+              "x": 213.96875,
+              "y": 668.703125,
+              "width": 42.015625,
+              "height": 27,
+              "bottom": 695.703125,
+              "right": 255.984375
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 234.9765625,
+              "cy": 682.203125,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": null,
+              "lightOnHost": true,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "cancel": {
+            "rect": {
+              "x": 263.984375,
+              "y": 668.703125,
+              "width": 42.015625,
+              "height": 27,
+              "bottom": 695.703125,
+              "right": 306
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 284.9921875,
+              "cy": 682.203125,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": null,
+              "lightOnHost": true,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "boardRow": null,
+          "occluder": "strat-agent-panel",
+          "boardDiag": {
+            "slotChildren": 1,
+            "slotRect": {
+              "y": 730,
+              "h": 0
+            }
+          },
+          "formHidden": false
+        }
+      },
+      "errors": []
+    },
+    "narrow": {
+      "states": {
+        "detail": {
+          "viewport": {
+            "w": 640,
+            "h": 1200
+          },
+          "railBox": {
+            "x": 0,
+            "y": 78.59375,
+            "width": 640,
+            "height": 678.28125,
+            "bottom": 756.875,
+            "right": 640
+          },
+          "rail": {
+            "clientHeight": 678,
+            "scrollHeight": 678,
+            "scrollTop": 0,
+            "overflowY": "auto",
+            "position": "static"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": null,
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": true
+            }
+          },
+          "cancel": {
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": null,
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": true
+            }
+          },
+          "boardRow": null,
+          "occluder": null,
+          "boardDiag": {
+            "slotChildren": 1,
+            "slotRect": {
+              "y": 380,
+              "h": 377
+            }
+          },
+          "formHidden": true
+        },
+        "formOpen": {
+          "dispatchClick": true,
+          "viewport": {
+            "w": 640,
+            "h": 1200
+          },
+          "railBox": {
+            "x": 0,
+            "y": 78.59375,
+            "width": 640,
+            "height": 1213.828125,
+            "bottom": 1292.421875,
+            "right": 640
+          },
+          "rail": {
+            "clientHeight": 1214,
+            "scrollHeight": 1214,
+            "scrollTop": 0,
+            "overflowY": "auto",
+            "position": "static"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "rect": {
+              "x": 521.96875,
+              "y": 854.28125,
+              "width": 42.015625,
+              "height": 27,
+              "bottom": 881.28125,
+              "right": 563.984375
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 542.9765625,
+              "cy": 867.78125,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": null,
+              "lightOnHost": true,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "cancel": {
+            "rect": {
+              "x": 571.984375,
+              "y": 854.28125,
+              "width": 42.015625,
+              "height": 27,
+              "bottom": 881.28125,
+              "right": 614
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 592.9921875,
+              "cy": 867.78125,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": null,
+              "lightOnHost": true,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "boardRow": null,
+          "occluder": "strat-agent-panel",
+          "boardDiag": {
+            "slotChildren": 1,
+            "slotRect": {
+              "y": 915,
+              "h": 377
+            }
+          },
+          "formHidden": false
+        },
+        "pipeline": {
+          "dispatchClick": true,
+          "viewport": {
+            "w": 640,
+            "h": 1200
+          },
+          "railBox": {
+            "x": 0,
+            "y": 78.59375,
+            "width": 640,
+            "height": 1074.0625,
+            "bottom": 1152.65625,
+            "right": 640
+          },
+          "rail": {
+            "clientHeight": 1074,
+            "scrollHeight": 1074,
+            "scrollTop": 0,
+            "overflowY": "auto",
+            "position": "static"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "rect": {
+              "x": 521.96875,
+              "y": 714.515625,
+              "width": 42.015625,
+              "height": 27,
+              "bottom": 741.515625,
+              "right": 563.984375
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 542.9765625,
+              "cy": 728.015625,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": null,
+              "lightOnHost": true,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "cancel": {
+            "rect": {
+              "x": 571.984375,
+              "y": 714.515625,
+              "width": 42.015625,
+              "height": 27,
+              "bottom": 741.515625,
+              "right": 614
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 592.9921875,
+              "cy": 728.015625,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": null,
+              "lightOnHost": true,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "boardRow": null,
+          "occluder": "strat-agent-panel",
+          "boardDiag": {
+            "slotChildren": 1,
+            "slotRect": {
+              "y": 776,
+              "h": 377
+            }
+          },
+          "formHidden": false
+        },
+        "scrolled": {
+          "railScroll": {
+            "ok": true,
+            "before": 0,
+            "after": 0,
+            "max": 0
+          },
+          "viewport": {
+            "w": 640,
+            "h": 1200
+          },
+          "railBox": {
+            "x": 0,
+            "y": 78.59375,
+            "width": 640,
+            "height": 1074.0625,
+            "bottom": 1152.65625,
+            "right": 640
+          },
+          "rail": {
+            "clientHeight": 1074,
+            "scrollHeight": 1074,
+            "scrollTop": 0,
+            "overflowY": "auto",
+            "position": "static"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "submit": {
+            "rect": {
+              "x": 521.96875,
+              "y": 714.515625,
+              "width": 42.015625,
+              "height": 27,
+              "bottom": 741.515625,
+              "right": 563.984375
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 542.9765625,
+              "cy": 728.015625,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": null,
+              "lightOnHost": true,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "cancel": {
+            "rect": {
+              "x": 571.984375,
+              "y": 714.515625,
+              "width": 42.015625,
+              "height": 27,
+              "bottom": 741.515625,
+              "right": 614
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 592.9921875,
+              "cy": 728.015625,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": null,
+              "lightOnHost": true,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "boardRow": null,
+          "occluder": "strat-agent-panel",
+          "boardDiag": {
+            "slotChildren": 1,
+            "slotRect": {
+              "y": 776,
+              "h": 377
+            }
+          },
+          "formHidden": false
+        }
+      },
+      "errors": []
+    }
+  }
+}
