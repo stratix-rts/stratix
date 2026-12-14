@@ -116,6 +116,12 @@ export {
 } from './proc-activity';
 
 export {
+  createWorkspaceGitActivityProbe,
+  WORKSPACE_GIT_TIMEOUT_MS,
+  type WorkspaceGitRunner,
+} from './workspace-git-activity';
+
+export {
   buildPidNamespaceInvocation,
   readHostPidNamespace,
   PID_NAMESPACE_BWRAP_ARGS,
@@ -211,6 +217,10 @@ export {
   type SpawnOptions,
   type TransportErrorCode,
   type TransportEvent,
+  type TaskWorkspaceSegment,
+  type WorkspaceGitActivity,
+  type WorkspaceGitActivityProbe,
+  type WorkspaceGitRunResult,
 } from './transport';
 
 import type { AgentKind } from '../../../core/types';
@@ -225,7 +235,9 @@ import type {
   CliTransport,
   CwdProvider,
   ProcessFactory,
+  WorkspaceGitActivityProbe,
 } from './transport';
+import { createWorkspaceGitActivityProbe } from './workspace-git-activity';
 
 /** 一站式造 transport 的依赖面（子进程工厂 / 工作目录供给口 / 日志口）。 */
 export interface TransportDeps {
@@ -244,6 +256,13 @@ export interface TransportDeps {
    *   单测注入假快照。缺省与生产路径都**不改变**空闲看门狗的门禁口径（真静默仍到点杀）。
    */
   readonly childProcessActivityProbe?: ChildProcessActivityProbe;
+  /**
+   * 工作区 git 提交活性探测口（@since task_1797277180972_7）：缺省 = 生产实现
+   *   {@link createWorkspaceGitActivityProbe}（只读 rev-parse HEAD，不写工作区）；
+   *   单测注入假探针。缺省与生产路径都**不改变**空闲看门狗的门禁口径
+   *   （没有新提交时真静默仍到点杀）。
+   */
+  readonly workspaceGitActivityProbe?: WorkspaceGitActivityProbe;
 }
 
 /**
@@ -264,6 +283,7 @@ export function createTransportFor(
     cwdProvider: deps.cwdProvider,
     logger: deps.logger,
     childProcessActivityProbe: deps.childProcessActivityProbe ?? createProcChildProcessActivityProbe(),
+    workspaceGitActivityProbe: deps.workspaceGitActivityProbe ?? createWorkspaceGitActivityProbe(),
   });
 }
 
@@ -283,5 +303,6 @@ export function createTransportForCustomAgent(
     cwdProvider: deps.cwdProvider,
     logger: deps.logger,
     childProcessActivityProbe: deps.childProcessActivityProbe ?? createProcChildProcessActivityProbe(),
+    workspaceGitActivityProbe: deps.workspaceGitActivityProbe ?? createWorkspaceGitActivityProbe(),
   });
 }

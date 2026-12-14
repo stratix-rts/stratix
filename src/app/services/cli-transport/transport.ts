@@ -430,6 +430,39 @@ export interface SpawnOptions {
    * 不改写路径，也不把图片降级成 prompt 文本。支持映射的种类见 REFERENCE_FILE_FLAG_KINDS。
    */
   readonly referenceFiles?: readonly string[];
+  /**
+   * 挂载任务的工作区段（@since task_1797277180972_7）——
+   *   任务 worktree 的绝对路径 / 分支 / **派单基点提交**。
+   *
+   * why 需要它：空闲看门狗此前只统计**输出事件** ⇒ worker 在静默窗里
+   *   **正常提交了成果**（git log 可证）也会被按「真静默」判死 idle_timeout
+   *   （事故 task_1797262065908_56 / task_1797267488127_85 两单实证）。
+   *   有了基点提交，看门狗才能在判死**之前**问一句 git：
+   *   「HEAD 是不是已经不是派单时的那个提交了？」—— 是 ⇒ 它在干活，不是在挂死。
+   *
+   * 口径：缺省 / null = **没有挂载工作区**（普通聊天）⇒ 看门狗不读 git，
+   *   行为与本字段引入前**逐字一致**（增强缺席 = 零行为变更）。
+   *   本段由上层从**挂载任务的工作区租约**（TaskWorkspaceLease）原样带下来 ——
+   *   传输层不猜路径、不自己解析基点。
+   */
+  readonly workspace?: TaskWorkspaceSegment | null;
+}
+
+/**
+ * 挂载任务的工作区段（@since task_1797277180972_7）——
+ *   worktree 绝对路径 + 分支 + **派单基点提交**。
+ *
+ * why 是**结构**而不是两个散字段：路径与基点必须**同源**（都出自同一份租约）——
+ *   配错的「路径 A + 基点 B」会让看门狗拿别处的基点比 A 的 HEAD ⇒ 误判活性。
+ *   合成一段传递 ⇒ 配不错。
+ */
+export interface TaskWorkspaceSegment {
+  /** 任务 worktree 的绝对路径。 */
+  readonly path: string;
+  /** worktree 当前分支。 */
+  readonly branch: string;
+  /** 派单基点提交（worktree 建出时的 HEAD）。 */
+  readonly baseCommit: string;
 }
 
 // ============================================================================
@@ -629,6 +662,58 @@ export const defaultChildProcessActivityProbe: ChildProcessActivityProbe = (): P
   rootAlive: false,
   activeChildren: 0,
 });
+
+// ============================================================================
+// 工作区 git 提交活性探测口（@since task_1797277180972_7）
+// ============================================================================
+
+/**
+ * 工作区 git 的一次**活性事实**（@since task_1797277180972_7）。
+ *
+ * 字段口径：
+ *   - workspacePath：被读的那个 worktree（绝对路径）；
+ *   - head：此刻的 HEAD 提交（git rev-parse HEAD 的输出）；
+ *   - baseline：派单基点提交（建 worktree 时的那一个）；
+ *   - hasNewCommit：head 与 baseline **不是同一个提交** ⇒ 静默期里 worker 交付过成果。
+ */
+export interface WorkspaceGitActivity {
+  readonly workspacePath: string;
+  readonly head: string;
+  readonly baseline: string;
+  readonly hasNewCommit: boolean;
+}
+
+/**
+ * 工作区 git 运行口的一次结果（status = null ⇒ 没跑成 / 被杀 / git 不可用）。
+ * 形状与 gateway 侧 WipGitRunner 同族（真实现用 spawnSync）。
+ */
+export interface WorkspaceGitRunResult {
+  readonly status: number | null;
+  readonly stdout: string;
+}
+
+/**
+ * 工作区 git 提交活性探测口（@since task_1797277180972_7）：
+ *   给定工作区路径与派单基点，回答「HEAD 是不是已经不是基点了」。
+ *
+ * 口径（**只报事实，不改裁决**）：
+ *   - 探测不了（非仓库 / git 缺失 / 超时 / 目录不存在）⇒ **null**（= 没有活性证据）；
+ *   - hasNewCommit = true ⇒ worker 在静默期里**提交过东西** ⇒ 它在干活。
+ *
+ * 缺省实现 = {@link defaultWorkspaceGitActivityProbe}（恒 null）⇒
+ *   不装这个依赖时看门狗**照旧判死**（增强缺席 = 零行为变更，门禁绝不放宽）。
+ * 生产实现见 {@link ./workspace-git-activity.ts}（只读 rev-parse，不写工作区）。
+ */
+export type WorkspaceGitActivityProbe = (input: {
+  readonly workspacePath: string;
+  readonly baseline: string;
+}) => WorkspaceGitActivity | null;
+
+/**
+ * 缺省工作区 git 活性探测实现：恒交回 null（= 探测不到 = 没有活性证据）。
+ * why 单独导出：让「缺省行为」有**唯一一份真相**（与 {@link defaultChildProcessActivityProbe} 同款纪律）。
+ */
+export const defaultWorkspaceGitActivityProbe: WorkspaceGitActivityProbe = () => null;
 
 // ============================================================================
 // cwd 供给端口（注入点 —— @since v3.44，task_165 / docs/DESIGN-workspace.md §8 M0-01）

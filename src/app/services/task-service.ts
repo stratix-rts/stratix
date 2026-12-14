@@ -392,6 +392,20 @@ import type {
 } from './workspace-lifecycle-reclaim';
 import type { UsageEvent } from '../../core/usage/usage-extract';
 
+/**
+ * 挂载任务的工作区段（@since task_1797277180972_7）——
+ *   空闲看门狗的 **git 提交活性**信号源：worktree 绝对路径 + 分支 + 派单基点提交。
+ *
+ * why 从**租约**取而不是从 cwd 猜：基点提交只存在于租约里（TaskWorkspaceLease.baseCommit），
+ *   而 cwd 可能是活跃实例的项目根（owner dev 检出）—— 拿它当基点会把「主检出前进了一格」
+ *   误读成「worker 交付了成果」⇒ 白白豁免一次看门狗。路径与基点**同源**（同一份租约）⇒ 配不错。
+ * 没有挂载工作区 ⇒ null ⇒ 看门狗不读 git（行为与本单引入前逐字一致）。
+ */
+function workspaceSegmentOf(lease: TaskWorkspaceLease | null): SpawnOptions['workspace'] {
+  if (lease === null) return null;
+  return { path: lease.cwd, branch: lease.branch, baseCommit: lease.baseCommit };
+}
+
 // ============================================================================
 // 端口与常量
 // ============================================================================
@@ -4589,6 +4603,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         onIdleCheck,
         cwd,
         executionEnvironment: lease?.executionEnvironment ?? {},
+        // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
+        workspace: workspaceSegmentOf(lease ?? null),
         referenceFiles: task.referenceFiles,
       })) {
         if (event.type === 'message') {
@@ -6045,6 +6061,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           onIdleCheck,
           cwd,
           executionEnvironment: workspaceLease?.executionEnvironment ?? {},
+          // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
+          workspace: workspaceSegmentOf(workspaceLease),
           model: character.model ?? null,
           referenceFiles: task.referenceFiles,
         })) {
@@ -6160,6 +6178,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         onIdleCheck,
         cwd,
         executionEnvironment: workspaceLease?.executionEnvironment ?? {},
+        // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
+        workspace: workspaceSegmentOf(workspaceLease),
         // 角色级模型绑定（@since task_254_02）：承接角色的档案模型**原样**交给 adapter
         //   映射成各家 CLI 旗标（传输层不解释、不校验）。
         //   缺省 = 不指定（`null` ⇒ adapter 一个旗标都不加，CLI 用自己的默认模型）。
@@ -6343,6 +6363,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 同 runTask 一口径。
         cwd,
         executionEnvironment: lease?.executionEnvironment ?? {},
+        // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
+        workspace: workspaceSegmentOf(lease ?? null),
         // 角色级模型绑定（@since task_254_02）：**同首次执行一口径** ——
         //   续段执行用同一个承接角色的档案模型（一条任务从头到尾一个模型）。
         //   ⚠️ 「模型绑定未生效」埋点**只在首次执行发**（每条任务最多一条），续段这一处不发。
