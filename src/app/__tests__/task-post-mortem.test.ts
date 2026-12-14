@@ -24,6 +24,7 @@ import os from 'os';
 import path from 'path';
 
 import { resetBus } from '../../core/bus';
+import { createMissionManager } from '../../core/mission';
 import { createStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
 import type { CharacterView, DetectedAgent } from '../../core/types';
@@ -45,6 +46,7 @@ import {
 } from '../services/persistence/task-record-dao';
 import { createNodeTaskResultService } from '../services/task-result-node';
 import { createTaskService, type TaskTransportFactory } from '../services/task-service';
+import { settleMissionFromTaskReport } from '../../stratix-gateway/service/mission-report';
 import type { TaskWorkspaceLease, TaskWorkspaceLifecycle } from '../services/task-workspace-lifecycle';
 import {
   createNodeTaskWorkspaceLifecycle,
@@ -105,6 +107,8 @@ function fakeAudit(options: {
   readonly headCommit?: string;
   readonly status?: 'passed' | 'failed';
   readonly failureCode?: TaskDeliveryFailureCode | null;
+  /** 改动清单（交付非空与否就看它）。 */
+  readonly changes?: readonly string[];
 }): TaskDeliveryAudit {
   return {
     version: 1,
@@ -113,7 +117,7 @@ function fakeAudit(options: {
     failureCode: options.failureCode ?? null,
     baseCommit: BASE_COMMIT,
     headCommit: options.headCommit ?? HEAD_COMMIT,
-    changes: ['src/app/example.ts'],
+    changes: options.changes ?? ['src/app/example.ts'],
     verificationCommands: ['npm test'],
     verification: [{
       command: 'npm test', cwd: '/tmp/fake-worktree', exitCode: 0, timedOut: false,
@@ -126,8 +130,16 @@ function fakeAudit(options: {
   };
 }
 
-function fakeReview(auditPath: string, headCommit = HEAD_COMMIT): TaskDeliveryReview {
-  const audit = fakeAudit({ auditPath, headCommit });
+function fakeReview(
+  auditPath: string,
+  headCommit = HEAD_COMMIT,
+  outcome: {
+    readonly status?: 'passed' | 'failed';
+    readonly failureCode?: TaskDeliveryFailureCode | null;
+    readonly changes?: readonly string[];
+  } = {},
+): TaskDeliveryReview {
+  const audit = fakeAudit({ auditPath, headCommit, ...outcome });
   return { status: audit.status, failureCode: audit.failureCode, auditPath, audit };
 }
 
@@ -165,22 +177,35 @@ interface ServiceRun {
   readonly status: string;
   readonly output: string;
   readonly logs: string[];
+  /** 编组任务当前相位；没带编组任务时为 null。 */
+  readonly missionPhase: string | null;
+  /** 编组任务的检查点备注（复核时看得到改判原因）。 */
+  readonly missionNotes: readonly string[];
 }
 
 /** 起一条真服务（transport 打桩），派一条带 worktree 的任务，等它落到终态。 */
 async function runTaskToTerminal(options: {
   readonly events: readonly import('../services/cli-transport/transport').TransportEvent[];
   readonly lifecycle: TaskWorkspaceLifecycle;
+  /** 给了就把任务挂到这条编组任务上，并按网关口径接线 onMissionSettled。 */
+  readonly missionId?: string;
 }): Promise<ServiceRun> {
   resetBus();
   idSeq = 0;
   const store = createStore();
   store.setState((state) => ({
-    ...state, characters: [character], detectedAgents: [detected], units: [],
+    ...state,
+    characters: [character],
+    detectedAgents: [detected],
+    units: [],
+    missions: options.missionId
+      ? [{ id: options.missionId, title: '验尸改判', phase: 'running', unitIds: [], createdAt: 1 }]
+      : [],
   }));
   const manager = createTaskManager({
     store, now: () => 1234, createId: (prefix) => `${prefix}_${++idSeq}`,
   });
+  const missionManager = createMissionManager({ store, now: () => 1234 });
   const logs: string[] = [];
   const factory: TaskTransportFactory = () => ({
     spawn: () => ({
@@ -196,11 +221,28 @@ async function runTaskToTerminal(options: {
     logger: (line) => logs.push(line),
     workspaceLifecycle: options.lifecycle,
     cwdProvider: () => '/tmp/project-root',
+    // 网关口径接线（与 src/stratix-gateway/service/stratix-service.ts 同一形状）。
+    onMissionSettled: (record) => {
+      settleMissionFromTaskReport(
+        { store, mission: missionManager },
+        {
+          taskId: record.id,
+          status: record.status,
+          missionId: record.missionId ?? null,
+          output: record.output,
+          ...(record.failureReviewReason
+            ? { failureReviewReason: record.failureReviewReason }
+            : {}),
+        },
+      );
+    },
   });
   stops.push(service.start());
   const task = manager.assignTask({
-    characterId: 'ch-1', prompt: '把登录模块重构了',
+    characterId: 'ch-1',
+    prompt: '把登录模块重构了',
     workspace: { branch: 'stratix/fake-task', retain: true },
+    ...(options.missionId ? { missionId: options.missionId } : {}),
   });
   if (!task) throw new Error('派单失败');
   await waitFor(
@@ -210,7 +252,14 @@ async function runTaskToTerminal(options: {
     '任务落终态'
   );
   const stored = store.getState().tasks?.find((item) => item.id === task.id);
-  return { status: stored?.status ?? '', output: stored?.output ?? '', logs };
+  const mission = store.getState().missions.find((item) => item.id === options.missionId);
+  return {
+    status: stored?.status ?? '',
+    output: stored?.output ?? '',
+    logs,
+    missionPhase: mission?.phase ?? null,
+    missionNotes: (mission?.checkpoints ?? []).map((checkpoint) => checkpoint.note),
+  };
 }
 
 describe('D1｜task-service 的验尸门禁触发面', () => {
@@ -228,6 +277,104 @@ describe('D1｜task-service 的验尸门禁触发面', () => {
     expect(run.output).toContain('/tmp/fake-artifacts/post-mortem.json');
     // 终态没被改写：仍是失败（不是 completed）。
     expect(run.output).toContain('CLI 异常退出：重复输出被网关拦下');
+  });
+
+  // ── 崩溃改判（@since task_1797268131392_88）────────────────────────────
+  // 判据：CLI/transport 崩溃类失败 + 验尸真门禁绿 + 交付非空
+  //   ⇒ 任务**仍** failed，编组落 awaiting_review 等父会话复核（不替父会话拍板中止）。
+  test('崩溃 + 绿验尸 + 非空交付 ⇒ 任务仍 failed，编组落 awaiting_review 并留改判标注', async () => {
+    const run = await runTaskToTerminal({
+      events: [{ type: 'error', message: 'CLI 收尾时崩溃', code: 'nonzero_exit' }],
+      lifecycle: makeFakeLifecycle({
+        baseCommit: BASE_COMMIT,
+        headCommit: HEAD_COMMIT,
+        postMortem: async () => fakeReview('/tmp/fake-artifacts/post-mortem.json'),
+      }),
+      missionId: 'mission_pm_green',
+    });
+
+    // 任务终态不动：仍是 failed（failed 取值零变更）。
+    expect(run.status).toBe('failed');
+    expect(run.output).toContain('CLI 异常退出：CLI 收尾时崩溃');
+    // 标注在案（输出里可见）。
+    expect(run.output).toContain('cli_crash_but_gates_green');
+    // 编组落 awaiting_review（不是 cancelled）—— 等父会话复核裁决。
+    expect(run.missionPhase).toBe('awaiting_review');
+    // 检查点写明改判原因（复核时看得到）。
+    expect(run.missionNotes).toHaveLength(1);
+    expect(run.missionNotes[0]).toContain('cli_crash_but_gates_green');
+  });
+
+  test('崩溃 + 真门禁红 ⇒ 任务仍 failed，编组仍 cancelled，不写改判标注', async () => {
+    const run = await runTaskToTerminal({
+      events: [{ type: 'error', message: 'CLI 收尾时崩溃', code: 'nonzero_exit' }],
+      lifecycle: makeFakeLifecycle({
+        baseCommit: BASE_COMMIT,
+        headCommit: HEAD_COMMIT,
+        postMortem: async () => fakeReview(
+          '/tmp/fake-artifacts/post-mortem.json',
+          HEAD_COMMIT,
+          { status: 'failed', failureCode: 'verification_failed' },
+        ),
+      }),
+      missionId: 'mission_pm_red',
+    });
+
+    expect(run.status).toBe('failed');
+    expect(run.output).not.toContain('cli_crash_but_gates_green');
+    // 真门禁红 ⇒ 连坐语义不动：编组仍 cancelled。
+    expect(run.missionPhase).toBe('cancelled');
+    expect(run.missionNotes).toHaveLength(0);
+  });
+
+  test('崩溃 + 绿验尸但**交付为空** ⇒ 无标注，编组仍 cancelled', async () => {
+    const run = await runTaskToTerminal({
+      events: [{ type: 'error', message: 'CLI 收尾时崩溃', code: 'nonzero_exit' }],
+      lifecycle: makeFakeLifecycle({
+        baseCommit: BASE_COMMIT,
+        headCommit: HEAD_COMMIT,
+        postMortem: async () => fakeReview(
+          '/tmp/fake-artifacts/post-mortem.json',
+          HEAD_COMMIT,
+          { changes: [] },
+        ),
+      }),
+      missionId: 'mission_pm_empty',
+    });
+
+    expect(run.status).toBe('failed');
+    expect(run.output).not.toContain('cli_crash_but_gates_green');
+    expect(run.missionPhase).toBe('cancelled');
+  });
+
+  test('崩溃 + 没有验尸口 ⇒ 无标注，编组仍 cancelled（没证据不改判）', async () => {
+    const run = await runTaskToTerminal({
+      events: [{ type: 'error', message: 'CLI 收尾时崩溃', code: 'nonzero_exit' }],
+      lifecycle: makeFakeLifecycle({
+        baseCommit: BASE_COMMIT,
+        headCommit: HEAD_COMMIT,
+        postMortem: null,
+      }),
+      missionId: 'mission_pm_nogate',
+    });
+
+    expect(run.status).toBe('failed');
+    expect(run.output).not.toContain('cli_crash_but_gates_green');
+    expect(run.missionPhase).toBe('cancelled');
+  });
+
+  test('非崩溃类失败（限流）⇒ 压根不跑验尸，编组仍 cancelled', async () => {
+    const postMortem = jest.fn(async () => fakeReview('/tmp/fake-artifacts/post-mortem.json'));
+    const run = await runTaskToTerminal({
+      events: [{ type: 'error', message: '上游限流', code: 'rate_limited' }],
+      lifecycle: makeFakeLifecycle({ baseCommit: BASE_COMMIT, headCommit: HEAD_COMMIT, postMortem }),
+      missionId: 'mission_pm_rate',
+    });
+
+    expect(postMortem).not.toHaveBeenCalled();
+    expect(run.status).toBe('failed');
+    expect(run.output).not.toContain('cli_crash_but_gates_green');
+    expect(run.missionPhase).toBe('cancelled');
   });
 
   test('现场保存提交为空（headCommit === baseCommit）⇒ 不跑验尸；输出与「没有验尸口」时逐字相同', async () => {

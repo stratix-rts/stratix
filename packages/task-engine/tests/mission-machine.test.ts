@@ -1,9 +1,13 @@
 import {
+  CLI_CRASH_BUT_GATES_GREEN,
+  CLI_CRASH_FAILURE_CODES,
+  GATE_SEMANTIC_FAILURE_CODES,
   MAX_MISSION_CHECKPOINTS,
   MAX_MISSION_DEPENDENCIES,
   appendMissionCheckpoint,
   applyMissionAction,
   canRemoveMission,
+  cliCrashReviewReason,
   collectNewlyUnlocked,
   createMission,
   dropSettledMissions,
@@ -219,6 +223,74 @@ describe('mission disposition on task failure', () => {
     expect(missionDispositionForTaskFailure(null)).toBe('abort');
     // 未知码不放行成 hold（fail-closed：只有名单里的码才 hold）。
     expect(missionDispositionForTaskFailure('workspace_unavailable_typo')).toBe('abort');
+  });
+});
+
+// task_1797268131392_88：崩溃类绿验尸改判（cli_crash_but_gates_green）——
+//   唯一判据在引擎侧：崩溃类分类码 + 验尸真门禁绿 + 交付非空 ⇒ 受信标注 ⇒ 处置 awaiting_review。
+describe('cli crash adjudication on green post-mortem', () => {
+  const greenPostMortem = {
+    status: 'passed' as const, failureCode: null, changes: ['src/feature.ts'],
+  };
+
+  it('pins the crash enum to exactly the two transport crash codes', () => {
+    // 逐个列明依据（合同要求）：nonzero_exit = CLI 进程异常退出；cli_error = transport/适配器报错。
+    // 两者正是既有 postMortem 触发面 —— 崩溃类与「可验尸」是同一集合。
+    expect([...CLI_CRASH_FAILURE_CODES].sort()).toEqual(['cli_error', 'nonzero_exit']);
+  });
+
+  it('keeps gate-semantic failure codes out of the crash enum', () => {
+    // 合同硬要求：门禁语义类 failureCode 一律不进崩溃枚举（否则等于用崩溃改判覆盖门禁红）。
+    for (const code of GATE_SEMANTIC_FAILURE_CODES) {
+      expect(CLI_CRASH_FAILURE_CODES.has(code)).toBe(false);
+    }
+    // 两组互斥（将来有人往崩溃枚举里加码时，这条断言会先红）。
+    for (const code of CLI_CRASH_FAILURE_CODES) {
+      expect(GATE_SEMANTIC_FAILURE_CODES.has(code)).toBe(false);
+    }
+  });
+
+  it('grants the trusted annotation only for crash + green post-mortem + non-empty delivery', () => {
+    expect(cliCrashReviewReason('nonzero_exit', greenPostMortem)).toBe(CLI_CRASH_BUT_GATES_GREEN);
+    expect(cliCrashReviewReason('cli_error', greenPostMortem)).toBe(CLI_CRASH_BUT_GATES_GREEN);
+  });
+
+  it('refuses the annotation for gate-semantic codes and other failure paths', () => {
+    // 门禁语义类：真门禁红是「不通过」的结论，崩溃改判不许覆盖它。
+    for (const code of GATE_SEMANTIC_FAILURE_CODES) {
+      expect(cliCrashReviewReason(code, greenPostMortem)).toBeNull();
+    }
+    // 门禁红（status failed）⇒ 无标注。
+    expect(cliCrashReviewReason('nonzero_exit', { ...greenPostMortem, status: 'failed' }))
+      .toBeNull();
+    // 红门禁带码：status 过了但 failureCode 非空 ⇒ 仍然不算「真门禁绿」（显式判全，不靠下游不变量）。
+    expect(cliCrashReviewReason('nonzero_exit', { ...greenPostMortem, failureCode: 'verification_failed' }))
+      .toBeNull();
+    // 空交付 ⇒ 无交付物可复核 ⇒ 无标注。
+    expect(cliCrashReviewReason('nonzero_exit', { ...greenPostMortem, changes: [] })).toBeNull();
+    // 没有验尸证据 ⇒ 保守不改判。
+    expect(cliCrashReviewReason('nonzero_exit', null)).toBeNull();
+    // 未知 / 空分类码 ⇒ 无标注。
+    expect(cliCrashReviewReason(null, greenPostMortem)).toBeNull();
+    expect(cliCrashReviewReason('task_failed', greenPostMortem)).toBeNull();
+  });
+
+  it('routes only trusted crash annotations to awaiting_review', () => {
+    for (const code of ['nonzero_exit', 'cli_error']) {
+      expect(missionDispositionForTaskFailure(code, CLI_CRASH_BUT_GATES_GREEN)).toBe('awaiting_review');
+    }
+    // 门禁语义类即便带标注也不改判（标注不该单方面决定编组相位）。
+    for (const code of GATE_SEMANTIC_FAILURE_CODES) {
+      expect(missionDispositionForTaskFailure(code, CLI_CRASH_BUT_GATES_GREEN)).not.toBe('awaiting_review');
+    }
+    // 其余失败路径逐字照旧（无标注 ⇒ abort / hold）。
+    expect(missionDispositionForTaskFailure('nonzero_exit')).toBe('abort');
+    expect(missionDispositionForTaskFailure('cli_error')).toBe('abort');
+    expect(missionDispositionForTaskFailure('zero_change', CLI_CRASH_BUT_GATES_GREEN)).toBe('hold');
+    expect(missionDispositionForTaskFailure('workspace_unavailable', CLI_CRASH_BUT_GATES_GREEN)).toBe('hold');
+    // 伪造的标注值（不是受信字面量）不放行。
+    expect(missionDispositionForTaskFailure('nonzero_exit', 'crash')).toBe('abort');
+    expect(missionDispositionForTaskFailure('nonzero_exit', '')).toBe('abort');
   });
 });
 
