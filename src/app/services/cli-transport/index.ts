@@ -53,6 +53,10 @@ export {
   type DshWireApi,
 } from './dsh-endpoint';
 export {
+  resolveDshGlobalNodeBinDir,
+  type DshGlobalNodeRuntimeInput,
+} from './dsh-node-runtime';
+export {
   createKimiAdapter,
   parseKimiOutput,
   parseKimiStderrLine,

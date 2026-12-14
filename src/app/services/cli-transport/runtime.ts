@@ -858,10 +858,13 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     //   退出码为 0 时成功就是成功，绝不翻成限流。
     const stderrChunks: string[] = [];
     let stderrSize = 0;
+    let sawStdoutOutput = false;
+    let sawStderrOutput = false;
     const stderrSessions: TransportEvent[] = [];
     const stderrRateLimits: StderrRateLimitEvent[] = [];
     const stderrPump = (async (): Promise<void> => {
       for await (const line of handle.stderr) {
+        sawStderrOutput = true;
         extendExitDrain();
         deathOutput.push(line, 'stderr'); // 死前输出（@since task_1797237493981_51）
         if (stderrSize >= 64 * 1024) continue; // stderr 也要有界（perf：数据不许无限增长）
@@ -911,6 +914,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     try {
       if (adapter.outputMode === 'jsonl') {
         for await (const line of stdoutLines) {
+          sawStdoutOutput = true;
           if (line.trim().length === 0) continue;
           noteOutputActivity();
           deathOutput.push(line, 'stdout'); // 死前输出（@since task_1797237493981_51）
@@ -941,6 +945,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         //   而 pretty-print 的 JSON 逐行解必然失败（每行都不是完整 JSON）。
         const chunks: string[] = [];
         for await (const line of stdoutLines) {
+          sawStdoutOutput = true;
           if (line.trim().length > 0) noteOutputActivity();
           deathOutput.push(line, 'stdout'); // 死前输出（@since task_1797237493981_51）
           chunks.push(line);
@@ -1129,7 +1134,21 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       }
 
       if (failed) return; // 已经报过错（CLI 自报）—— 不再补 done
-      yield { type: 'done', exitCode, text: lastText, sessionId, ...usageFields() };
+      const silentExit = adapter.kind === 'dsh' && exitCode === 0 && !sawStdoutOutput && !sawStderrOutput
+        ? {
+            cwd: spawnCwd ?? null,
+            pathValue: env.PATH ?? process.env.PATH ?? '',
+            lifetimeMs: Math.max(0, Date.now() - startedAt),
+          }
+        : undefined;
+      yield {
+        type: 'done',
+        exitCode,
+        text: lastText,
+        sessionId,
+        ...(silentExit ? { silentExit } : {}),
+        ...usageFields(),
+      };
     } finally {
       if (timer !== undefined) clearTimeout(timer);
       if (idleTimer !== undefined) clearTimeout(idleTimer);
