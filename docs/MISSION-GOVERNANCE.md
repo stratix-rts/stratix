@@ -146,3 +146,14 @@ task_209 验收据此补一条：**注入摘要与可展开的只读查询口必
 - 评审视觉产出必须**真的看图**（A/B 拼图），不许只读文字方案下结论。
 - 模型清单定期刷新，保持"最新最好"；新模型接入先跑同题对比再扩大使用范围。
 - 当前可用：minimax-portal/MiniMax-M4、kimi/k3.1-pro；GPT/Gemini/Claude 官方待 owner 补 Key。
+
+## 13. 工作区生命周期：终态即回收，阈值清扫降为兜底（2026-12-14 task_1797234245337_42 合并 1bb613be）
+
+回收时点由**任务生命周期**驱动，不再等 50G 阈值。四个触发器挂在任务状态机的终态转换处：
+① **completed 且编组收口**（复核 / 合并完成）⇒ 立即回收；② **failed** ⇒ **验尸信息入库且 R2 决策落地后**才回收（不在验尸 / R2 窗口内抢删现场）；③ **cancelled** ⇒ 即时回收；④ **miss / 失联**（driver 心跳超时判孤儿）⇒ 进**对账名单**（`<dataDir>/task-workspaces/reconciliation.json`，登记处可见），对账后才回收，不做永久滞留。
+
+口径三条：**快照先于删除**（报告 / diff / 日志 / 结果信封快照进 `task-artifacts/<taskId>/`，删盘后读口照样返回完整信封）；**幂等**（已回收的再次触发直接跳过，不报错）；**在途永不清**（running 有租约 / queued 的工作区一律不动；显式 retain 永不被回收）。
+
+阈值清扫（50G 批量 GC）**降为兜底**：只在生命周期回收**漏网**（终态事件没赶上 / 进程重启）**且容量超阈值**时补刀，且不碰保护窗内（编组未收口 / 验尸未入库 / R2 未落地 / 失联未对账）的现场 —— 保留期清扫已由生命周期回收接管。
+
+判据在 `src/app/services/workspace-lifecycle-reclaim.ts`（`decideWorkspaceLifecycleReclaim`，纯函数无 IO）；事实与执行在 `src/app/services/workspace-lifecycle-reclaim-node.ts`（`createNodeWorkspaceLifecycleReclaim`）；挂接点在 `src/app/services/task-service.ts`（`triggerWorkspaceReclaim` + `TaskServiceDeps.workspaceReclaim`）。工作区台账落账复用 `src/app/services/workspace-lifecycle-ledger-node.ts` 的 `ledgerWorkspaceDestroyed`。
