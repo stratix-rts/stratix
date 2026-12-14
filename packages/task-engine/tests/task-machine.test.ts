@@ -72,7 +72,7 @@ describe('task machine', () => {
     }
   });
 
-  it('supports the existing approval loop and rejection archive', () => {
+  it('supports approval, rejection and resubmission without a terminal rejection state', () => {
     const awaiting = applyTaskAction(taskAt('running'), {
       type: 'requestApproval', at: 2, plan: 'plan',
     }).next;
@@ -80,7 +80,13 @@ describe('task machine', () => {
     const approved = applyTaskAction(awaiting, { type: 'approve', at: 3 });
     expect(approved.next).toMatchObject({ status: 'running', plan: 'plan' });
     const rejected = applyTaskAction(awaiting, { type: 'reject', at: 4 });
-    expect(rejected.next).toMatchObject({ status: 'failed', output: '计划被驳回', plan: 'plan' });
+    expect(rejected.next).toMatchObject({
+      status: 'awaiting_approval', rejectedAt: 4, output: '', plan: 'plan',
+    });
+    const resubmitted = applyTaskAction(rejected.next, { type: 'resubmit', at: 5, plan: 'plan-v2' });
+    expect(resubmitted.next).toMatchObject({
+      status: 'awaiting_approval', plan: 'plan-v2', rejectedAt: 4, resubmissionCount: 1,
+    });
   });
 
   it('rejects every action on all terminal states', () => {
@@ -88,7 +94,7 @@ describe('task machine', () => {
       { type: 'start', at: 2 }, { type: 'complete', at: 2, output: 'x' },
       { type: 'fail', at: 2, reason: 'x' }, { type: 'cancel', at: 2 },
       { type: 'requestApproval', at: 2, plan: 'x' }, { type: 'approve', at: 2 },
-      { type: 'reject', at: 2 },
+      { type: 'reject', at: 2 }, { type: 'resubmit', at: 2, plan: 'x' },
     ];
     for (const status of ['completed', 'failed', 'cancelled'] as const) {
       const current = taskAt(status);

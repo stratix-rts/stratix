@@ -25,7 +25,11 @@ import type {
 import type { AtlasProjectionService } from '../../app/services/atlas-projection-service';
 import type { ContextFileStore } from '../../app/services/context-file';
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
-import type { EvalOptimizeLoopReader } from '../../app/services/eval-optimize-loop';
+import type {
+  EvalOptimizeDriverDecision,
+  EvalOptimizeLoopReader,
+  EvalOptimizeLoopState,
+} from '../../app/services/eval-optimize-loop';
 import type { GapLedger, GapRejectionInput } from '../../app/services/gap-ledger';
 import type { GoalService } from '../../app/services/goal-service';
 import type {
@@ -353,6 +357,22 @@ export type McpErrorCode =
    * 失败信封带 details（reason = 拒因码 / issues = 逐条结构化事实）。
    */
   | 'dualtrack_rejected'
+  /**
+   * 自循环副驾确认的五码（v1.61 · `stratix_eval_confirm`，docs/MCP-SPEC.md §2.61 / 附录 A）。
+   * why 分开而不是并成一个「确认失败」：五者要给模型**不同的下一步** ——
+   *   eval_loop_not_found = 这个任务根本没有自循环（换一条任务）；
+   *   eval_loop_not_confirmable = 自循环停在了别的相位（读 details.status 再决定要不要确认）；
+   *   eval_self_approval_forbidden = 实现者本人要确认自己的自循环（换一位副驾来确认）；
+   *   eval_decision_conflict = 并发确认在途（等一等再确认，可重试）；
+   *   eval_decision_rejected = 服务层按同一套校验拒了这次裁决（确认点不匹配 / 摘要空 /
+   *     预算耗尽 / 批准绑定失效 —— 读 details.reason 改）。
+   * 失败信封带 details（status / reason / implementer_id / commit 对）。
+   */
+  | 'eval_loop_not_found'
+  | 'eval_loop_not_confirmable'
+  | 'eval_self_approval_forbidden'
+  | 'eval_decision_conflict'
+  | 'eval_decision_rejected'
   | 'internal_error'
   /**
    * 中央 scope guard 拒绝（SAC A3 · DESIGN §10）：带作用域令牌的调用越出了它绑定的那一个任务 ——
@@ -463,6 +483,26 @@ export interface AtlasMcpHost {
   getJointDebug(orchestrationId: string): AtlasJointDebugState | null;
   listJointDebug(): readonly AtlasJointDebugMapEntry[];
   runIntegration(input: IntegrationPipelineInput): Promise<IntegrationPipelineReport>;
+}
+
+/**
+ * 自循环裁决口（v1.61 · `stratix_eval_confirm` 的数据面端口）。
+ *
+ * why 只有两个方法：工具需要的只有「读这条任务的自循环现在什么状态」与
+ * 「提交一次副驾裁决」—— 裁决本身（含判定、确认点匹配、headCommit 绑定、并发闸、预算闸）
+ * 全在 service 侧，端口只透传，不在 MCP 层复刻一份。
+ *
+ * `decideForTask` 与 HTTP 确认口 `POST /api/tasks/:taskId/evaluation/confirmation`
+ * 用的是**同一个 service 方法** ⇒ 两个入口的判定口径天然一致（不是两份实现凑巧一样）。
+ */
+export interface EvalOptimizeDecisionPort {
+  /** 读：这条任务的自循环当前状态；没有 ⇒ null。 */
+  readonly getForTask: (taskId: string) => EvalOptimizeLoopState | null;
+  /** 写：提交一次副驾裁决；没有这条任务的自循环 ⇒ null（其余拒因由 service 抛）。 */
+  readonly decideForTask: (
+    taskId: string,
+    decision: EvalOptimizeDriverDecision
+  ) => Promise<EvalOptimizeLoopState | null>;
 }
 
 /**
@@ -662,6 +702,21 @@ export interface McpHost {
    * 只取 `list`：这一段只读 —— 不确认、不停自循环。
    */
   readonly evalLoops?: Pick<EvalOptimizeLoopReader, 'list'>;
+  /**
+   * 自循环**裁决口**（v1.61 · `stratix_eval_confirm` 的唯一落点）：
+   * 读一条任务的自循环当前状态 + 提交一次副驾裁决。
+   *
+   * why 与 `evalLoops`（只读 list）分成两个键：needs_you 那一路**只读**，
+   * 而裁决是写面 —— 混在一个键里，工具层就会拿到「能读也能写」的一整个 service，
+   * 读的工具也可能顺手改状态。分开挂，两条路各自的权限一眼可见。
+   *
+   * 生产实现 = `booted.evalLoops`（同一个 `EvalOptimizeLoopService` 实例 ——
+   * 与 HTTP 确认口 `POST /api/tasks/:taskId/evaluation/confirmation` 用的是同一份 service），
+   * 所以判定、确认点匹配、headCommit 绑定、并发闸、预算闸**只有一套**。
+   * 缺省 = 宿主没接 service（stdio 等）⇒ 工具如实报 internal_error，
+   * 绝不「自己在 MCP 层写状态」—— 那会绕开 service 的裁决与审计。
+   */
+  readonly evalLoopDecisions?: EvalOptimizeDecisionPort;
   /** Atlas 全局投影与编排；stdio 等未接 service 的宿主不提供，工具如实报错。 */
   readonly atlas?: AtlasMcpHost;
   /**

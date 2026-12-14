@@ -428,9 +428,9 @@ export { MAX_DECOMPOSITION_CHILDREN } from '@stratix/task-engine';
  *   cancelled 与 completed / failed 同为终态：任何动作都判非法（不改写历史）。
  *   @since v3.25（task_049）增 awaiting_approval（任务审批门）：plan-first 人设的任务在
  *   running 中产出计划后挂起等待用户裁决，**仅 running 可挂起、仅 awaiting_approval 可
- *   approve（回 running 续执行）/ reject（直达 failed，reason=rejected）**。awaiting
+ *   approve（回 running 续执行）/ reject（保持 awaiting_approval 并写 rejectedAt，可重提）**。awaiting
  *   不是终态、不限时（挂多久都行，驱动在 app 层 task-service 的内存挂单表）；它也不可
- *   被 cancel（驳回才是它的出口）。
+ *   被 cancel（驳回或外部 fail 才是它的出口）。
  * **失败不自动重试**：重新派发是用户的显式动作（038 起的派发表单 / 047 的失败重派按钮）。
  */
 export type { TaskStatus };
@@ -541,7 +541,9 @@ export type {
  *   ① kind：任务类型（词表由**项目类型包**定义 —— core 不持有那份词表，只带过字符串）；
  *   ② approvedAt / cancelledAt：批准 / 取消时刻（老数据缺省 = null，不炸）；
  *   ⑤ artifacts：成果物清单（正式契约字段 —— 此前只有 DB 列）；
- *   ④ task_timeline：append-only、按天分区的时间线条目与事件类型词表。
+ *   ④ task_timeline：append-only、按天分区的时间线条目与事件类型词表；
+ *   ⑦ rejectedAt / resubmissionCount：驳回保持待批，可重提并留痕；
+ *   ⑧ dependsOn：角色任务真实前置依赖，工序链自下而上投影。
  */
 export type {
   TaskArtifactFile,
@@ -2123,6 +2125,10 @@ export type HudCommand =
        *   core 不做文件系统 IO（LAW-2）。
        */
       referenceFiles?: readonly string[];
+      /** 任务类型（task-214 契约增补①）；词表由项目类型包定义，core 只带过。 */
+      kind?: string;
+      /** 前置角色任务 id（task-214 契约增补⑧）；工序链由真实依赖投影。 */
+      dependsOn?: readonly string[];
       createMission?: {
         /** 任务单标题；缺省 / 空 = 占位「生成中…」（由 Agent 首轮回报生成）。 */
         readonly title?: string;
@@ -2169,10 +2175,10 @@ export type HudCommand =
    */
   | { type: 'task.approve'; taskId: string }
   /**
-   * @since v3.25（task_049）计划驳回：把一条 **awaiting_approval** 任务直达 failed
-   * （reason=rejected，状态机写死 output=「计划被驳回」，计划留在 task.plan 存档）。
+   * @since v3.25（task_049）计划驳回；task-214 契约增补⑦改为：保持 awaiting_approval，
+   * 写 rejectedAt 并发 task.rejected，计划留在 task.plan，可修订后经 manager.resubmitTask 重提。
    * 仅 awaiting_approval 生效。与 cancel 分开两条命令：驳回是「看过计划后说不行」的显式
-   * 裁决，不是「排错了队」的取消；语义、终态与 UI 入口都不同。
+   * 裁决，不是「排错了队」的取消；语义与 UI 入口都不同，且不再是终态。
    */
   | { type: 'task.reject'; taskId: string }
   /**
@@ -2339,6 +2345,10 @@ export interface ReplayBeat {
   readonly characterId?: string;
   /** 关联任务 id（reset 之外都有）。 */
   readonly taskId?: string;
+  /** 时间线回放时的精确任务相位；缺省按 kind 的四拍映射（旧回放兼容）。 */
+  readonly taskStatus?: TaskStatus;
+  /** 任务类型快照；设施映射只认该字段，不从 label/prompt 猜。 */
+  readonly taskKind?: string;
   /** 短句（步骤标签 / 任务摘要截断）—— 供跑马灯与气泡取用。 */
   readonly label?: string;
   /**
@@ -2382,6 +2392,8 @@ export interface UnitPose {
   readonly source: UnitPoseSource;
   /** 相位（TaskStatus 六值）。 */
   readonly phase: TaskStatus;
+  /** 姿态语义：设施工作 / 待批 / 固定落位空闲；不使用随机漫游。 */
+  readonly posture?: 'work' | 'awaiting' | 'idle';
 }
 
 /** 带角色的站位（整图快照里的一条）。 */
@@ -2558,6 +2570,10 @@ export type WorldEvent =
    * 世界桥把它按 started 相位转发（单位重新画工作环）。
    */
   | { type: 'task.approved'; task: CharacterTask }
+  /** task-214 契约增补⑦：驳回保持待批，快照携带 rejectedAt；不触发终态回流或经验。 */
+  | { type: 'task.rejected'; task: CharacterTask }
+  /** task-214 契约增补⑦：修订计划重提，快照携带 resubmissionCount；时间线同名落一拍。 */
+  | { type: 'task.resubmitted'; task: CharacterTask }
   /**
    * @since SAC A1 拉取式任务的两条生命周期事件（照 task.queued 的先例登记：发出方是 core/task，
    * 携带迁移后的任务快照）。runtime 的 handleWorldEvent 对一切 task.* 显式接地（不进 onUnhandled）。

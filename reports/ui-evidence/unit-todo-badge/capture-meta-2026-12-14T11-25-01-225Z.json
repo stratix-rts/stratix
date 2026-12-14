@@ -1,0 +1,34 @@
+{
+  "capturedAt": "2026-12-14T11:25:18.677Z",
+  "hudUrl": "http://127.0.0.1:7723/",
+  "viewport": "1440x900",
+  "chromium": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+  "unit": {
+    "id": "unit_character_1796624114448_2",
+    "name": "试锋",
+    "characterId": "character_1796624114448_2",
+    "status": "busy"
+  },
+  "unitOwnTasks": [
+    {
+      "id": "task_1797244256407_1",
+      "characterId": "character_1796624114448_2",
+      "status": "completed",
+      "prompt": "# 用量台账token-only R2续WIP修到全绿\n\n# SPEC：用量台账 token-only（R2 返修）——"
+    },
+    {
+      "id": "task_1797244944220_6",
+      "characterId": "character_1796624114448_2",
+      "status": "running",
+      "prompt": "# hello-loop首批单位落位与开局机位对齐\n\n# SPEC：hello-loop 首批单位落位起点与开局机位对齐"
+    },
+    {
+      "id": "task_1797245012670_8",
+      "characterId": "character_1796624114448_2",
+      "status": "queued",
+      "prompt": "# 会话引用近期内容接core压缩路由\n\n# SPEC：session-reference @会话引用近期内容切到 co"
+    }
+  ],
+  "badge": null,
+  "stateCaptured": true
+}

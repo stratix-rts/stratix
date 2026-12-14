@@ -62,6 +62,7 @@ interface ApprovalData {
   previous_status: string;
   approved?: boolean;
   rejected?: boolean;
+  rejected_at?: number | null;
   note: string;
   poll: { tool: string; args: Record<string, unknown> };
 }
@@ -108,16 +109,18 @@ describe('stratix_task_approve / stratix_task_reject（mission_1796679285548_11�
     expect(task?.status).toBe('running');
   });
 
-  it('驳回：待批准 → failed（失败原因写死为「计划被驳回」，计划原文留在 task.plan）', async () => {
+  it('驳回：保持待批准并写 rejectedAt（计划原文留在 task.plan，可重提）', async () => {
     const host = makeHost();
     const data = await call(taskRejectTool, host, { task_id: 'task_1' });
 
     expect(data.rejected).toBe(true);
     expect(data.previous_status).toBe('awaiting_approval');
-    expect(data.status).toBe('failed');
+    expect(data.status).toBe('awaiting_approval');
+    expect(data.rejected_at).toEqual(expect.any(Number));
 
     const task = (store.getState().tasks ?? []).find((item) => item.id === 'task_1');
-    expect(task?.status).toBe('failed');
+    expect(task?.status).toBe('awaiting_approval');
+    expect(task?.rejectedAt).toBe(data.rejected_at);
     expect(task?.plan).toBe('一、先摸底\n二、再动手');
   });
 

@@ -113,6 +113,34 @@ export interface MapRegion {
   readonly buildingCount: number;
 }
 
+export type FacilityType = 'workshop' | 'library' | 'laboratory' | 'studio';
+
+/** 任务类型 → 设施的固定注册表；多 kind 可共用设施，未知类型回通用工坊。 */
+export function facilityTypeForKind(kind?: string): FacilityType {
+  switch (kind) {
+    case 'research':
+    case 'writing':
+    case 'teaching':
+      return 'library';
+    case 'test':
+    case 'testing':
+    case 'review':
+      return 'laboratory';
+    case 'design':
+    case 'art':
+      return 'studio';
+    default:
+      return 'workshop';
+  }
+}
+
+/** 下游工位是否可点亮：所有显式上游都存在且 completed；缺失绝不按完成处理。 */
+export function taskStationLit(task: CharacterTask, tasks: readonly CharacterTask[]): boolean {
+  return (task.dependsOn ?? []).every((dependencyId) =>
+    tasks.some((candidate) => candidate.id === dependencyId && candidate.status === 'completed')
+  );
+}
+
 /** 一栋建筑（= 一条角色任务）的表现模型。 */
 export interface MapBuilding {
   /** 建筑 id（= task id）。 */
@@ -155,6 +183,12 @@ export interface MapBuilding {
    *   分不出「失败」与「取消」—— 合成稿里这两种窗光不同（绯红 vs 灰）。
    */
   readonly windowLight: WindowLightState;
+  /** 任务类型与设施语义（设施类型 × kind 的确定映射）。 */
+  readonly kind?: string;
+  readonly facilityType?: FacilityType;
+  /** 真实前置任务声明与当前工位点亮结果（MapBoard 必定投影）。 */
+  readonly dependsOn?: readonly string[];
+  readonly stationLit?: boolean;
 }
 
 /** 一次对账的产物：当前全貌 + 本次新发生的跳变事件。 */
@@ -257,7 +291,11 @@ export function buildingSmokes(task: CharacterTask): boolean {
  *   而琥珀在合成稿里本就是「推进 / 待批」这一档（含待批），归一档不新增语义。
  */
 export function windowLightStateFor(task: CharacterTask): WindowLightState {
-  switch (task.status) {
+  return windowLightStateForPhase(buildingPhaseFor(task));
+}
+
+export function windowLightStateForPhase(phase: TaskPhaseKey): WindowLightState {
+  switch (phase) {
     case 'completed':
       return 'success';
     case 'failed':
@@ -572,7 +610,8 @@ export class MapBoard {
               index - range.from,
               range.to - range.from,
               plan.columns,
-              plan.pageRows
+              plan.pageRows,
+              taskStationLit(regionTasks[index]!, tasks)
             )
           );
         }
@@ -725,7 +764,8 @@ export class MapBoard {
     index: number,
     siblingCount: number,
     columns: number,
-    pageRows: number
+    pageRows: number,
+    stationLit: boolean
   ): MapBuilding {
     const column = index % columns;
     const row = Math.floor(index / columns);
@@ -750,6 +790,10 @@ export class MapBoard {
       failed: buildingFailed(task),
       cancelled: buildingCancelled(task),
       windowLight: windowLightStateFor(task),
+      ...(task.kind !== undefined ? { kind: task.kind } : {}),
+      facilityType: facilityTypeForKind(task.kind),
+      ...(task.dependsOn !== undefined ? { dependsOn: [...task.dependsOn] } : {}),
+      stationLit,
     };
   }
 }

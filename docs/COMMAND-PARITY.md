@@ -125,7 +125,7 @@ env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PAR
 ## 后续
 
 - **通用的叫停已补齐**（mission_1796679285548_11 首批）：`stratix_mission_halt` 派 core 既有的 `mission.cancel`，任意非终态相位（draft / pending / running / awaiting_review）→ `cancelled` 留终态墓碑 —— 与界面顶栏「停止任务」同一个动作。`stratix_mission_cancel` 的语义**一个字没动**（它仍是「撤掉没开工的」+ 两条窄口：需求门放弃出口 / 挂载结清释放口）。账本的 `mission.cancel` 行按本批要求指向新工具 `stratix_mission_halt`。
-- **审批已补齐**：`stratix_task_approve` / `stratix_task_reject` 派 core 既有的 `task.approve` / `task.reject`（awaiting_approval → running / failed）。
+- **审批已补齐**：`stratix_task_approve` / `stratix_task_reject` 派 core 既有的 `task.approve` / `task.reject`；批准回 running，驳回保持 awaiting_approval 并写 rejectedAt，可重提。
 - **相机四条已补齐**：`stratix_camera_enter_overview` / `stratix_camera_exit_overview` / `stratix_camera_center` / `stratix_camera_focus_unit` 派 core 既有的 `camera.overview` / `camera.exit-overview` / `camera.center` / `unit.focus`（core 转发同名 WorldEvent，世界层落位）。
 - **方案双轨两件已交付**（v1.56，task_1797188373044_1）：`stratix_mission_dualtrack` / `stratix_dualtrack_synthesize`（§2.56 / §2.57）—— 界面侧没有对应命令、也不派 `HudCommand`，按矩阵口径**不入矩阵**（理由见上面「不入矩阵的 MCP 侧工具」一节）。
 - **剩下的 6 条 GAP**（`unit.move` / `unit.group.assign` / `unit.group.recall` / `unit.select` / `pipeline.start` / `character.appearance.update`）仍在 `mission_1796679285548_11` 的次批里。

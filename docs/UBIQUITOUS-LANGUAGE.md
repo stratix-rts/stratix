@@ -1,6 +1,6 @@
 # 统一语言（Ubiquitous Language）—— Stratix 派单术语表
 
-> **状态**：术语口径说明（v1.0，2026-12-14，task_1797197932150_4 新建）　**性质**：口径文档（不含实现代码）
+> **状态**：术语口径说明（v1.1，2026-12-14，task_1797254457001_38 收尾 task-214 定案）　**性质**：口径文档（不含实现代码）
 > **用途**：派单票面长期要求「术语按 docs/UBIQUITOUS-LANGUAGE.md」—— 此前该文件在仓库不存在
 > （先例：[docs/deprecations/agent-panel-group-mode.md:83](deprecations/agent-panel-group-mode.md)、
 > [reports/weak-model/character-naming-20261213.md:170](../reports/weak-model/character-naming-20261213.md)），
@@ -121,8 +121,34 @@
 
 ---
 
-## 6. 变更
+## 6. 中世纪小镇与任务投影（task-214）
+
+**中世纪小镇** — 统一世界观名，弃用「夜班工匠港」；完整叙事为「中世纪小镇：与工匠伙伴对话的经营剧」。项目 = 小镇，Mission = 街区，设施 = 工作地点，窗 / 工位 = 角色任务。品类是**实时舞台 × RPG 交互语法**，产品名「指挥台」不变。
+出处：reports/design/task-214/concepts/SYNTHESIS.md:7、reports/design/task-214/concepts/SYNTHESIS.md:106。
+
+**依赖投影（dependsOn）** — 角色任务的真实前置任务 id 集；工序链自下而上由它生成，项目类型包不预置顺序。所有上游都存在且 `completed` 才点亮下游工位，缺失不按完成处理。
+出处：packages/task-engine/src/types.ts:222、packages/task-engine/src/task-machine.ts:120、src/world/objects/task-building.ts:127。
+
+**驳回（rejected）** — 对待批计划的显式否决，不是任务失败：保持 `awaiting_approval`，写 `rejectedAt` 并发 `task.rejected`，不触发失败结算。
+出处：packages/task-engine/src/task-machine.ts:196、src/core/task/manager.ts:806、src/app/services/task-service.ts:5290。
+
+**重提（resubmitted）** — 驳回后提交修订计划的动作；仍保持待批，`resubmissionCount` 递增，并作为独立时间线事件留痕。
+出处：packages/task-engine/src/task-machine.ts:200、src/core/task/manager.ts:819、src/app/services/task-service.ts:5300。
+
+**位置即状态** — `unitPoseAt` 的确定性承诺：设施类型 × 任务 `kind` 决定工作落位；running / awaiting 才在设施内，空闲与终态回固定待命位并用 idle 姿态，禁止随机漫游。`worldAt(t)` 对历史使用同一函数。
+出处：src/world/objects/task-building.ts:116、src/world/objects/pose-projection.ts:251、reports/design/task-214/concepts/SYNTHESIS.md:120。
+
+**当前状态视图** — 小镇只渲染当前状态；历史进度不在地图堆叠，只能经 `worldAt(t)` 回放或右侧账本查看。
+出处：reports/design/task-214/concepts/SYNTHESIS.md:120、src/world/objects/pose-projection.ts:302。
+
+**六项定案的容量与玩法口径** — 超 6 环节走排队工位复用槽位；一窗 = 一工位；35 区每项目各一套；`kind → facility` 允许多对一。集火只消耗角色自身冷却；经验仅作事件计数展示；街道支持回流、分叉与合并。
+出处：reports/design/task-214/concepts/SYNTHESIS.md:110、src/world/objects/task-building.ts:116。
+
+---
+
+## 7. 变更
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| v1.1 | 2026-12-14 | task-214 六项定案：统一「中世纪小镇」与品类术语，补 dependsOn / rejected / resubmitted / 位置即状态 / 当前状态视图及容量玩法口径 |
 | v1.0 | 2026-12-14 | 新建（task_1797197932150_4）：从 src/core/types.ts 文件头、docs/design/2026-12-12-quota-mission-semantics.md、docs/UNMERGED-DELIVERY.md 提炼 27 个词条，每个词条注明出处（file:line） |

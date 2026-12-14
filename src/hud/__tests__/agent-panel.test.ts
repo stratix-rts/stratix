@@ -980,7 +980,7 @@ describe('审批卡：条件渲染与命令派发（task_049）', () => {
     expect(harness.commands.at(-1)).toEqual({ type: 'task.reject', taskId: 't2' });
   });
 
-  test('相位翻转卡即消失：批准回 running / 驳回成 failed 都不再有审批卡', () => {
+  test('批准回 running 卡消失；驳回保持待批，审批卡仍在', () => {
     const { panel, harness } = mountPanel();
     mounted.push(harness.unmount);
 
@@ -990,11 +990,11 @@ describe('审批卡：条件渲染与命令派发（task_049）', () => {
     harness.emit(selectedWithTasks([taskOf('t3', 'running', { plan: 'p' })]));
     expect(panel.shadowRoot?.querySelector('[data-role="approval-card"]')).toBeNull();
 
-    // 驳回路径同理：failed 后队列里还有这条（带已失败徽标），但审批卡没了
     harness.emit(selectedWithTasks([taskOf('t4', 'awaiting_approval', { plan: 'p' })]));
-    harness.emit(selectedWithTasks([taskOf('t4', 'failed', { output: '计划被驳回', plan: 'p' })]));
-    expect(panel.shadowRoot?.querySelector('[data-role="approval-card"]')).toBeNull();
-    expect(panel.shadowRoot?.querySelector('.task-item[data-task="t4"] .task-badge')?.textContent).toContain('已失败');
+    harness.emit(selectedWithTasks([
+      taskOf('t4', 'awaiting_approval', { rejectedAt: 123, plan: 'p' }),
+    ]));
+    expect(panel.shadowRoot?.querySelector('[data-role="approval-card"]')).not.toBeNull();
   });
 
   test('无 awaiting 任务（或未选单位）→ 不渲染审批卡；计划里的 HTML 转义后展示', () => {

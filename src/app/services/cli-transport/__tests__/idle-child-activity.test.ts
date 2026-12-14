@@ -37,6 +37,21 @@ async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void
   }
 }
 
+/**
+ * 微任务冲刷：把 promise 链推到下一个「真正在等外部事件」的挂起点。
+ * why 不用 delay / waitFor：假定时器开着时它们背后的 setTimeout 永远不来；
+ *   而 promise 的微任务不被假定时器接管 —— 空转几圈必到 factory / 事件泵就位，
+ *   全程不碰真实时钟（负载抖动修复：确定性时序的配套口）。
+ */
+async function spinUntil(predicate: () => boolean, maxSpins = 500): Promise<void> {
+  for (let i = 0; i < maxSpins && !predicate(); i++) await Promise.resolve();
+  if (!predicate()) throw new Error('spinUntil：微任务冲刷后仍未就绪');
+}
+
+afterEach(() => {
+  jest.useRealTimers(); // 假定时器不外泄：/proc 真实探测那组用例依赖真时钟
+});
+
 describe('runtime：空闲看门狗的子进程活跃豁免（task_1797063003098_3）', () => {
   test('主进程静默但子进程活跃：超过 idle 阈值也不杀，顺延等待（合同路径①）', async () => {
     // 根活着、名下挂着 1 个「子代理」子进程 —— 快照每次都这么答。
@@ -47,11 +62,15 @@ describe('runtime：空闲看门狗的子进程活跃豁免（task_1797063003098
       childProcessActivityProbe: probe,
     });
 
+    // 确定性时序（负载抖动修复）：假定时器接管 idle 看门狗的 setTimeout ——
+    //   判定周期由测试推进，不再与真实时钟赛跑，高负载下的取数漂移抢不了跑。
+    // 断言语义逐字保留：90ms 静默（> 30ms 阈值）内零 kill；出声 + 退出 ⇒ done 收尾。
+    jest.useFakeTimers();
     const pumping = collect(transport.spawn('等子代理回报', { timeoutMs: 5_000, idleTimeoutMs: 30 }));
-    await waitFor(() => fake.calls.length === 1);
+    await spinUntil(() => fake.calls.length === 1);
 
     // 静默横跨多个 idle 周期（90ms >> 30ms）：每一次到点都被快照豁免、顺延。
-    await delay(90);
+    await jest.advanceTimersByTimeAsync(90);
     expect(fake.kills).toEqual([]); // 一次都没杀
 
     // 子进程退干净 + 主进程出声 ⇒ 正常收尾，仍然是 done 不是 idle_timeout。
@@ -116,14 +135,18 @@ describe('runtime：空闲看门狗的子进程活跃豁免（task_1797063003098
       childProcessActivityProbe: probe,
     });
 
+    // 确定性时序（负载抖动修复）：同合同路径① —— 看门狗的判定周期由假时钟推进，
+    //   「顺延两拍放行 → 子进程归零后下一拍必杀」不再取决于真实调度快慢。
+    jest.useFakeTimers();
     const pumping = collect(transport.spawn('子代理收工', { timeoutMs: 5_000, idleTimeoutMs: 30 }));
-    await waitFor(() => fake.calls.length === 1);
+    await spinUntil(() => fake.calls.length === 1);
 
-    await delay(70); // 前两个周期有子进程 ⇒ 顺延
+    await jest.advanceTimersByTimeAsync(70); // 前两个周期有子进程 ⇒ 顺延
     expect(fake.kills).toEqual([]);
 
     children = 0; // 子代理全部退出，主进程继续静默
-    await waitFor(() => fake.kills.length > 0, 2000); // 下一个周期必须杀
+    await jest.advanceTimersByTimeAsync(30); // 下一个周期必须杀
+    expect(fake.kills).toEqual(['SIGTERM']);
     const events = await pumping;
 
     expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
@@ -214,6 +237,9 @@ describe('runtime：空闲看门狗的取证回执钩子 onIdleCheck（task_1797
       childProcessActivityProbe: probe,
     });
     const receipts: IdleCheckInfo[] = [];
+    // 确定性时序（负载抖动修复）：首个判定周期由假时钟推进到点 ——
+    //   回执的内容与顺序不再看真实调度脸色（30ms 窗口在重负载下会被取数漂移挤爆）。
+    jest.useFakeTimers();
     const pumping = collect(
       transport.spawn('等子代理', {
         timeoutMs: 5_000,
@@ -221,7 +247,10 @@ describe('runtime：空闲看门狗的取证回执钩子 onIdleCheck（task_1797
         onIdleCheck: (info) => receipts.push(info),
       })
     );
-    await waitFor(() => receipts.length >= 1);
+    await spinUntil(() => fake.calls.length === 1);
+    await jest.advanceTimersByTimeAsync(25); // 首个 idle 周期到点
+
+    expect(receipts).toHaveLength(1); // 恰好一次到点裁决（预算 4 × 25ms 未到顶）
 
     expect(receipts[0]).toMatchObject({
       pid: 424245,

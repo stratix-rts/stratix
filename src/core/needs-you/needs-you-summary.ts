@@ -206,6 +206,16 @@ export interface NeedsYouEvalLoopInput {
   readonly since?: number | null;
   /** needs_driver 的认领目标；没给就不带 `instance_id` 键。 */
   readonly instanceId?: string | null;
+  /**
+   * 这条自循环所属的任务 id（v1.61）—— `stratix_eval_confirm` 的入参。
+   * 没有它就不指向确认工具（只给得出详情入口）—— action 的参数不许编。
+   */
+  readonly taskId?: string | null;
+  /**
+   * 这条自循环登记在案的副驾 id（v1.61）—— `stratix_eval_confirm` 的 driver_id 入参。
+   * 没有它就不带这个键（工具会自己核当前活跃副驾）。
+   */
+  readonly driverId?: string | null;
 }
 
 /** Atlas 段入参。调用方只传**被挡住**的段（本模块不判挡没挡）。 */
@@ -531,6 +541,27 @@ function gateDrafts(gates: readonly NeedsYouRequirementGateInput[] | null | unde
   return out;
 }
 
+/**
+ * needs_driver 自循环的行动入口（v1.61）—— 指向 `stratix_eval_confirm`（自循环副驾确认 MCP 工具）。
+ *
+ * why 不再指 `stratix_driver_claim`（mission_1796770596007_7 S2 报告偏差 2 的成因）：
+ *   那时确认只能走 HTTP 口，MCP 侧没有对应工具，action 只能退到「先接管副驾」那一步。
+ *   现在确认口有了 MCP 工具（`stratix_eval_confirm`，§2.61），action 直接指向它 ——
+ *   参数只给**入参里真有的**（task_id / driver_id），缺 task_id 就退回只读的详情入口，
+ *   不编参数。
+ */
+function evalLoopConfirmAction(loop: NeedsYouEvalLoopInput): { tool: string; args: Record<string, unknown> } {
+  const taskId = textOf(loop.taskId);
+  if (taskId === undefined) {
+    return { tool: 'stratix_copilot_status', args: {} };
+  }
+  const driverId = textOf(loop.driverId);
+  return {
+    tool: 'stratix_eval_confirm',
+    args: driverId === undefined ? { task_id: taskId } : { task_id: taskId, driver_id: driverId },
+  };
+}
+
 function evalLoopDrafts(evalLoops: readonly NeedsYouEvalLoopInput[] | null | undefined): NeedsYouDraft[] {
   const out: NeedsYouDraft[] = [];
   for (const loop of asList(evalLoops)) {
@@ -538,7 +569,6 @@ function evalLoopDrafts(evalLoops: readonly NeedsYouEvalLoopInput[] | null | und
     const id = textOf(loop.id);
     if (id === undefined) continue;
     const needsDriver = loop.status === 'needs_driver';
-    const instanceId = textOf(loop.instanceId);
     out.push({
       id: `eval_loop:${id}`,
       kind: 'eval_loop',
@@ -546,12 +576,12 @@ function evalLoopDrafts(evalLoops: readonly NeedsYouEvalLoopInput[] | null | und
       title: textOf(loop.title) ?? `自循环 ${id}`,
       since: finiteOrNull(loop.since),
       action: needsDriver
-        ? { tool: 'stratix_driver_claim', args: instanceId === undefined ? {} : { instance_id: instanceId } }
+        ? evalLoopConfirmAction(loop)
         : { tool: 'stratix_copilot_status', args: {} },
       detail:
         textOf(loop.detail) ??
         (needsDriver
-          ? '自循环等副驾处理（needs_driver）：走 stratix_driver_claim'
+          ? '自循环等副驾处理（needs_driver）：走 stratix_eval_confirm 给裁决'
           : '自循环等人工处理（needs_human）：详情看 stratix_copilot_status'),
     });
   }

@@ -113,9 +113,17 @@ test('端到端：点击待审批单位弹出计划卡，批准后任务真实�
   expect(h.dialog.opened).toBe(true);
   expect(h.dialog.getAttribute('data-mode')).toBe('approval');
   expect(h.dialog.shadowRoot?.querySelector('[data-role="plan"]')?.textContent).toContain('最小改动');
+  const approvedCount = () => (h.store.getState().tasks ?? []).filter((item) => item.approvedAt != null).length;
+  expect(approvedCount()).toBe(0);
   click(h.dialog, 'approve');
   expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('running');
+  expect(approvedCount()).toBe(1);
   expect(h.dialog.opened).toBe(false);
+  console.log('[task214-battlefield-approval]', JSON.stringify({
+    before: 0,
+    after: approvedCount(),
+    status: h.store.getState().tasks?.find((item) => item.id === task.id)?.status,
+  }));
 });
 
 test('审批卡手动关闭后，同一任务的后续广播不会重新弹出', () => {
@@ -130,7 +138,7 @@ test('审批卡手动关闭后，同一任务的后续广播不会重新弹出',
   expect(h.dialog.opened).toBe(false);
 });
 
-test('端到端：点击待审批单位弹出计划卡，驳回后任务真实 failed(rejected)', () => {
+test('端到端：点击待审批单位弹出计划卡，驳回后保持待批并写 rejectedAt', () => {
   const h = coreHarness();
   const task = awaitingTask(h);
 
@@ -138,8 +146,8 @@ test('端到端：点击待审批单位弹出计划卡，驳回后任务真实 f
   click(h.dialog, 'reject');
 
   expect(h.store.getState().tasks?.find((item) => item.id === task.id)).toMatchObject({
-    status: 'failed',
-    output: '计划被驳回',
+    status: 'awaiting_approval',
+    rejectedAt: expect.any(Number),
   });
   expect(h.dialog.opened).toBe(false);
 });

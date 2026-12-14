@@ -169,6 +169,9 @@ export function toCharacterTask(record: PersistedTaskRecord): CharacterTask {
     ...(record.kind !== undefined ? { kind: record.kind } : {}),
     ...(record.approvedAt !== undefined ? { approvedAt: record.approvedAt } : {}),
     ...(record.cancelledAt !== undefined ? { cancelledAt: record.cancelledAt } : {}),
+    ...(record.rejectedAt !== undefined ? { rejectedAt: record.rejectedAt } : {}),
+    ...(record.resubmissionCount !== undefined ? { resubmissionCount: record.resubmissionCount } : {}),
+    ...(record.dependsOn !== undefined ? { dependsOn: [...record.dependsOn] } : {}),
     // 成果物清单（task-214 契约增补⑤）：库里存的是 JSON 串，契约面是结构化对象 ——
     //   这里解析（宽容：坏 JSON / 老行 ⇒ 不带这个键，读口按「无成果物」处理）。
     ...(record.artifacts && parseTaskArtifactsJson(record.artifacts)

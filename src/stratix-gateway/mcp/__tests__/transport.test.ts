@@ -147,6 +147,7 @@ describe('MCP 传输层', () => {
       'stratix_camera_center',
       'stratix_camera_focus_unit',
       'stratix_vision_describe',
+      'stratix_eval_confirm', // v1.61（自循环 needs_driver 副驾确认）
     ]);
   });
 

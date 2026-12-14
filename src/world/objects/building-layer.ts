@@ -569,19 +569,25 @@ export class BuildingLayer {
       seed,
       state: visualState,
       windowLights,
-      litWindows: complete ? Math.min(litWindows, windowLights.length) : windowLights.length,
+      litWindows: building.stationLit === false
+        ? 0
+        : complete
+          ? Math.min(litWindows, windowLights.length)
+          : windowLights.length,
       ownLight: building.windowLight,
       wallColor: this.timeTokens.wall,
       roofColor: this.timeTokens.roof,
       glassColor: this.timeTokens.windowLight,
       windowAlpha:
-        this.timeMode === 'night'
-          ? 1
-          : building.failed || building.cancelled
-            ? 0.8
-            : complete || visualState === 'construction'
+        building.stationLit === false
+          ? 0
+          : this.timeMode === 'night'
+            ? 1
+            : building.failed || building.cancelled
               ? 0.8
-              : 0.45,
+              : complete || visualState === 'construction'
+                ? 0.8
+                : 0.45,
     };
   }
 

@@ -296,7 +296,7 @@ describe('审批门浮标：setAwaiting 与相位落地（task_049）', () => {
     // 批准 → 桥接层折算 started 相位 → 工作环盖掉问号
     applyTaskFxEvent(board, units, makeTask('ch-a'), 'started');
     expect(board.markerFor('u-a')?.kind).toBe('working');
-    // 驳回 → failed 相位 → ! 盖掉问号
+    // 外部失败 → failed 相位 → ! 盖掉问号
     applyTaskFxEvent(board, units, makeTask('ch-a'), 'awaiting_approval');
     applyTaskFxEvent(board, units, makeTask('ch-a'), 'failed');
     expect(board.markerFor('u-a')?.kind).toBe('failed');
