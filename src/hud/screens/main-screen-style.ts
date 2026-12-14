@@ -10,6 +10,10 @@ import {
   HUD_OVERLAY_BAND_METRICS,
   TOPBAR_METRICS,
 } from '../../core/theme/visual-spec';
+import {
+  BATTLE_RESERVE_VIEWPORT_FRACTION,
+  BATTLE_UNIT_SPRITE_HALF_H_PX,
+} from '../layout/battle-reserve';
 import { zVar } from '../theme/layer-tokens';
 import { MOTION_REDUCED_CSS } from '../theme/motion-tokens';
 import { TRUNCATE_CSS } from '../theme/type-scale';
@@ -48,12 +52,22 @@ export const MAIN_SCREEN_STYLE = `
     --hud-island-inset: ${CONTROL_ISLAND_SIDE_INSET_PX}px;
     /* 右下角件（小地图）占高 —— 右竖栏的下边界按它让开。 */
     --hud-corner-stack-h: ${CONTROL_ISLAND_METRICS.cornerStackHeightPx}px;
-    /* 战场最小可见区（mission_1796617749565_88）：窄屏下中央带留给战场 ——
-       相机中心单位 + 头顶名字 / 等级 / 气泡都要读得到，任何面板都不得盖住这一段。
+    /* 战场最小可见区（mission_1796617749565_88；R2 重算：mission_1797235389754_46）：
+       窄屏下中央带留给战场 —— 相机中心单位 + 头顶名字 / 等级 / 气泡都要读得到，
+       任何面板都不得盖住这一段。
        单位是 cqh（容器查询高单位）：取值基准 = 最近的大小容器（.hud-root 自己，
        container-type: size）⇒ 真的是「视口高的百分之几」，不是「宽的百分之几」
-       （margin 百分比按宽度解析，用百分比会算错 —— 这里用 margin-top 所以必须 cqh）。 */
-    --hud-battle-min-h: 40cqh;
+       （margin 百分比按宽度解析，用百分比会算错 —— 这里用 margin-top 所以必须 cqh）。
+       ★ R2 重算（公式与刻度在 src/hud/layout/battle-reserve.ts，测试按同一公式复算）：
+         预留带 = 视口中点（容器高的 50%）+ 单位精灵半高（51.2px = 64 × 1 ÷ 2 × 相机最大缩放 1.6）。
+         why R1 的 40cqh 不够：640×900 真机实测顶栏实高 79px + 360px 空带 = 439px
+         < 视口中点 450px ⇒ 面板顶缘压住中点 11px，跟随单位**本体**躲在面板后
+         （名牌 / 等级 / 气泡可见、本体不可见）。R2 把中点那一段整体让出来。
+         why 单位半高取「相机最大缩放」档：滚轮可以放到 1.6x，那时单位在屏幕上最大 ——
+         按 1x 算会漏算最坏档，面板又会压回单位身上。
+         刻度定义在基态（只是刻度），**用法只在窄屏容器查询里** ⇒ 宽屏逐项不变。 */
+    --hud-battle-sprite-half-h: ${BATTLE_UNIT_SPRITE_HALF_H_PX}px;
+    --hud-battle-min-h: calc(${BATTLE_RESERVE_VIEWPORT_FRACTION * 100}cqh + var(--hud-battle-sprite-half-h));
     /* 左下事件轨带高：信息层级开关已收进 ⋯，只为事件轨保留让位，
        不再为 hidden 的旧开关带预留 92px。仍沿用 task_146 的唯一事实源，避免左栏压事件轨。 */
     --hud-corner-band-h: ${HUD_OVERLAY_BAND_METRICS.cornerBandPx - HUD_OVERLAY_BAND_METRICS.layerSwitchBandPx}px;
@@ -676,14 +690,16 @@ export const MAIN_SCREEN_STYLE = `
     .hud-bottom-bar { display: block; transform: none; }
     .hud-bottom-bar-body { width: auto; padding: var(--hud-gap); }
     .hud-bottom-bar-body > .hud-surface { width: auto; height: auto; overflow: visible; }
-    /* 战场最小可见区（mission_1796617749565_88）：窄屏下在两栏之前留出一段**固定空带** ——
-       相机中心单位 + 头顶名牌落在这一段里，面板盖不到它。
+    /* 战场最小可见区（mission_1796617749565_88；R2 重算：mission_1797235389754_46）：
+       窄屏下在两栏之前留出一段**固定空带** —— 相机中心单位 + 头顶名牌落在这一段里，面板盖不到它。
        why 预留带而不是给面板封顶：面板高度随内容变（角色详情会长、看板卡片会变多），
        封顶只能保证「面板不把战场挤没」，预留带才能保证「中心那一段恒定是空的」。
        why 加在左栏（流内第一块面板）而不是两栏各加：两栏是兄弟块，加一次即整段留白，
        两栏各自加会把空带变成两段、中间反而漏出面板。
-       why 40cqh：900px 高 ⇒ 360px 空带（顶栏与状态条之下、控制岛之上）——
-       相机中心（视口中点）稳稳落在带内，头顶名牌（中心上方约 60px）也在带内。 */
+       why 这个高度：预留带 = 视口中点（容器高的 50%）+ 单位精灵半高（--hud-battle-sprite-half-h）
+       ⇒ 面板顶缘 = 顶栏实高 + 预留带 ≥ 顶栏 + 视口中点 + 单位本体半高
+       —— 相机把跟随单位放在视口中点（world 侧无 HUD 让位口），本体从中点向下展开半高，
+       面板顶缘必须落在本体下沿之下。公式见 src/hud/layout/battle-reserve.ts。 */
     .hud-rail-left { margin-top: var(--hud-battle-min-h); }
   }
   /* 宽屏右栏层位（task_1797229384787_24）：宽屏的右栏是 absolute 浮层（叠在战场之上），
