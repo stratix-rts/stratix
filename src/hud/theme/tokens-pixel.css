@@ -7,9 +7,9 @@
  *   @since v3.8（task_134）：像素风「字骨落地」—— 字体栈首位换成**内嵌的 Fusion Pixel**
  *     （缝合像素字体，OFL 许可 = 可商用，资产在 assets/fonts/），并把扫描线/网格压回「氛围档」。
  * 输入：无（纯 CSS 自定义属性）。
- * 输出：`:root` 上挂的全部 `--srf-*` token；键集合与其它皮肤完全一致（见 skin-tokens 单测）。
+ * 输出：`:root` 上挂的全部 `--srf-*` token；共享键与其它皮肤一致，另附 pixel 强态文字辅助别名（见 skin-tokens 单测）。
  * 禁止事项：
- *   1. 少定义或多名一个 token —— 皮肤之间的键集合必须严格一致，否则组件会拿到空值；
+ *   1. 共享键少定义或多名一个 —— 皮肤之间的共享键集合必须严格一致，否则组件会拿到空值；
  *   2. 写组件级选择器 —— 本文件仍只发 token；
  *   3. 引入**网络**字体（CDN / 外链）—— 字体一律走仓库内资产（assets/fonts/），
  *      离线可加载、许可可追溯；内嵌字体的 @font-face 由 hud/theme/pixel-font.ts 在运行时拼进本表源。
@@ -33,8 +33,17 @@
   --srf-border: #8fa2e8;
   --srf-border-strong: #b9c6ff;
 
+  /* —— 颜色：交互表面（实色 tint 绑定 panel）—— */
+  --srf-field: var(--srf-bg);
+  --srf-selected: color-mix(in srgb, var(--srf-border-strong) 34%, var(--srf-panel));
+  --srf-hover: color-mix(in srgb, var(--srf-border-strong) 19%, var(--srf-panel));
+  --srf-hover-strong: color-mix(in srgb, var(--srf-border-strong) 27%, var(--srf-panel));
+  --srf-tint: color-mix(in srgb, var(--srf-accent) 10%, var(--srf-panel));
+  --srf-ring: var(--srf-accent);
+
   --srf-text: #ffffff;
   --srf-text-muted: #ccd4f2;
+  --srf-text-muted-state: var(--srf-text);
   --srf-text-disabled: #8b95c6;
 
   --srf-accent: #ffd45e;
@@ -72,7 +81,6 @@
   /* —— 悬浮层：像素风同样需要半透明底（RTS 覆盖层），不透明面板会盖住战场 —— */
   --srf-panel-overlay: rgba(51, 64, 110, 0.95);
   --srf-panel-elevated-overlay: rgba(67, 81, 136, 0.96);
-
   /* —— 渲染：像素化（图像 + canvas 都生效） —— */
   --srf-image-rendering: pixelated;
   /* 扫描线强度：v3.6 起这个 token 一直没人消费（扫描线画不出来），
@@ -85,4 +93,11 @@
   /* 步进感：像素风不做缓动，用 steps() 跳变（现代皮是 160ms ease-out）。 */
   --srf-transition: 120ms steps(2, end);
   --srf-backdrop: rgba(23, 27, 51, 0.9);
+}
+
+.hud-surface {
+  --srf-selected: color-mix(in srgb, var(--srf-border-strong) 34%, var(--srf-panel));
+  --srf-hover: color-mix(in srgb, var(--srf-border-strong) 19%, var(--srf-panel));
+  --srf-hover-strong: color-mix(in srgb, var(--srf-border-strong) 27%, var(--srf-panel));
+  --srf-tint: color-mix(in srgb, var(--srf-accent) 10%, var(--srf-panel));
 }

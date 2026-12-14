@@ -1,0 +1,164 @@
+[
+  {
+    "name": "battle-report-default-completed.png",
+    "samples": {
+      "bg": "#0f1116",
+      "panel": "#181c25",
+      "border": "#6fcf97",
+      "corner": "#6fcf97",
+      "divider": "#6fcf97",
+      "gridA": "#212a3b",
+      "gridB": "#212a3b"
+    },
+    "titleAccent": 1472,
+    "statusAccent": 941,
+    "grayscale": null,
+    "smallText": null,
+    "pass": true
+  },
+  {
+    "name": "battle-report-default-cancelled.png",
+    "samples": {
+      "bg": "#0f1116",
+      "panel": "#181c25",
+      "border": "#9aa3b2",
+      "corner": "#9aa3b2",
+      "divider": "#9aa3b2",
+      "gridA": "#212a3b",
+      "gridB": "#212a3b"
+    },
+    "titleAccent": 1472,
+    "statusAccent": 948,
+    "grayscale": null,
+    "smallText": null,
+    "pass": true
+  },
+  {
+    "name": "battle-report-default-failed.png",
+    "samples": {
+      "bg": "#0f1116",
+      "panel": "#181c25",
+      "border": "#e06c75",
+      "corner": "#e06c75",
+      "divider": "#e06c75",
+      "gridA": "#212a3b",
+      "gridB": "#212a3b"
+    },
+    "titleAccent": 1472,
+    "statusAccent": 657,
+    "grayscale": null,
+    "smallText": null,
+    "pass": true
+  },
+  {
+    "name": "battle-report-pixel-completed.png",
+    "samples": {
+      "bg": "#171b33",
+      "panel": "#33406e",
+      "border": "#6ef0a0",
+      "corner": "#6ef0a0",
+      "divider": "#6ef0a0",
+      "gridA": "#474f6c",
+      "gridB": "#474f6c"
+    },
+    "titleAccent": 1472,
+    "statusAccent": 941,
+    "grayscale": null,
+    "smallText": null,
+    "pass": true
+  },
+  {
+    "name": "battle-report-pixel-cancelled.png",
+    "samples": {
+      "bg": "#171b33",
+      "panel": "#33406e",
+      "border": "#ccd4f2",
+      "corner": "#ccd4f2",
+      "divider": "#ccd4f2",
+      "gridA": "#474f6c",
+      "gridB": "#474f6c"
+    },
+    "titleAccent": 1472,
+    "statusAccent": 948,
+    "grayscale": null,
+    "smallText": null,
+    "pass": true
+  },
+  {
+    "name": "battle-report-pixel-failed.png",
+    "samples": {
+      "bg": "#171b33",
+      "panel": "#33406e",
+      "border": "#ff6b7a",
+      "corner": "#ff6b7a",
+      "divider": "#ff6b7a",
+      "gridA": "#474f6c",
+      "gridB": "#474f6c"
+    },
+    "titleAccent": 1472,
+    "statusAccent": 657,
+    "grayscale": null,
+    "smallText": {
+      "failureCode": {
+        "danger": 0,
+        "white": 416
+      },
+      "footer": {
+        "danger": 0,
+        "white": 364
+      }
+    },
+    "pass": true
+  },
+  {
+    "name": "battle-report-mono-completed.png",
+    "samples": {
+      "bg": "#101010",
+      "panel": "#171717",
+      "border": "#bcbcbc",
+      "corner": "#bcbcbc",
+      "divider": "#bcbcbc",
+      "gridA": "#2a2a2a",
+      "gridB": "#2a2a2a"
+    },
+    "titleAccent": 1472,
+    "statusAccent": 941,
+    "grayscale": true,
+    "smallText": null,
+    "pass": true
+  },
+  {
+    "name": "battle-report-mono-cancelled.png",
+    "samples": {
+      "bg": "#101010",
+      "panel": "#171717",
+      "border": "#a5a5a5",
+      "corner": "#a5a5a5",
+      "divider": "#a5a5a5",
+      "gridA": "#2a2a2a",
+      "gridB": "#2a2a2a"
+    },
+    "titleAccent": 1472,
+    "statusAccent": 948,
+    "grayscale": true,
+    "smallText": null,
+    "pass": true
+  },
+  {
+    "name": "battle-report-mono-failed.png",
+    "samples": {
+      "bg": "#101010",
+      "panel": "#171717",
+      "border": "#f5f5f5",
+      "corner": "#f5f5f5",
+      "divider": "#f5f5f5",
+      "gridA": "#2a2a2a",
+      "gridB": "#2a2a2a"
+    },
+    "titleAccent": 1472,
+    "statusAccent": 657,
+    "grayscale": true,
+    "smallText": null,
+    "pass": true
+  }
+]

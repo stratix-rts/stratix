@@ -3,6 +3,14 @@
  * PNG 使用浏览器原生 Canvas，不引入截图服务或新的运行时依赖。
  */
 
+import { contrastRatio } from '../../../core/theme/visual-spec';
+import {
+  resolveSrfToken,
+  srfColorToHex,
+  tintSolid,
+  type SrfColor,
+} from '../../theme/surface-tokens';
+
 import {
   demoTaskDurationMs,
   demoTaskTitle,
@@ -123,10 +131,43 @@ function wrapCanvasText(
   return lines;
 }
 
+export interface BattleReportColors {
+  readonly accent: string;
+  readonly smallAccent: string;
+  readonly bg: string;
+  readonly panel: string;
+  readonly text: string;
+  readonly muted: string;
+  readonly grid: string;
+}
+
+export function battleReportColors(
+  status: BattleReportModel['status'],
+  resolve: (name: string) => SrfColor = resolveSrfToken,
+): BattleReportColors {
+  const panelColor = resolve('--srf-panel');
+  const panel = srfColorToHex(panelColor);
+  const text = srfColorToHex(resolve('--srf-text'));
+  const accentToken = status === 'completed'
+    ? '--srf-success'
+    : status === 'cancelled' ? '--srf-text-muted' : '--srf-danger';
+  const accent = srfColorToHex(resolve(accentToken));
+  return {
+    accent,
+    smallAccent: contrastRatio(accent, panel) >= 4.5 ? accent : text,
+    bg: srfColorToHex(resolve('--srf-bg')),
+    panel,
+    text,
+    muted: srfColorToHex(resolve('--srf-text-muted')),
+    grid: tintSolid(panelColor, resolve('--srf-tint')),
+  };
+}
+
 /** 绘制一张 960×540 PNG 画布；返回值便于 DOM 预览与导出共用。 */
 export function drawBattleReport(
   canvas: HTMLCanvasElement,
   model: BattleReportModel,
+  colors: BattleReportColors = battleReportColors(model.status),
 ): HTMLCanvasElement {
   canvas.width = BATTLE_REPORT_WIDTH;
   canvas.height = BATTLE_REPORT_HEIGHT;
@@ -134,12 +175,7 @@ export function drawBattleReport(
   if (!context) throw new Error('当前浏览器不支持 Canvas 2D，无法导出战报卡');
   context.imageSmoothingEnabled = false;
 
-  const success = model.status === 'completed';
-  const accent = success ? '#68d391' : model.status === 'cancelled' ? '#a0aec0' : '#fc8181';
-  const bg = '#10151f';
-  const panel = '#182231';
-  const text = '#edf2f7';
-  const muted = '#a0aec0';
+  const { accent, smallAccent, bg, panel, text, muted, grid } = colors;
   context.fillStyle = bg;
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.fillStyle = panel;
@@ -152,7 +188,7 @@ export function drawBattleReport(
     context.fillRect(x - 4, y - 4, 16, 16);
   }
   // 像素网格只作底纹，不承载任何虚构数据。
-  context.fillStyle = '#223047';
+  context.fillStyle = grid;
   for (let x = 48; x < 920; x += 32) context.fillRect(x, 486, 2, 2);
   for (let y = 54; y < 490; y += 32) context.fillRect(904, y, 2, 2);
 
@@ -195,7 +231,7 @@ export function drawBattleReport(
   value({ text: formatBattleReportDuration(model.durationMs) }, 150, 408);
   if (model.failureCode) {
     label('失败码', 360, 408);
-    value({ text: model.failureCode, color: accent }, 460, 408);
+    value({ text: model.failureCode, color: smallAccent }, 460, 408);
   }
 
   context.fillStyle = muted;
@@ -204,7 +240,7 @@ export function drawBattleReport(
   context.textAlign = 'right';
   context.fillText(`INSTANCE ${model.instanceId ?? '未记录'}`, 900, 462);
   context.textAlign = 'left';
-  context.fillStyle = accent;
+  context.fillStyle = smallAccent;
   context.font = `14px ${mono}`;
   context.fillText('真实结果信封 + task_run 会话事件 · 无演示假数据', 56, 492);
   return canvas;
@@ -217,8 +253,9 @@ export function battleReportFilename(model: BattleReportModel): string {
 export async function battleReportPngBlob(
   model: BattleReportModel,
   canvas: HTMLCanvasElement,
+  colors?: BattleReportColors,
 ): Promise<Blob> {
-  drawBattleReport(canvas, model);
+  drawBattleReport(canvas, model, colors);
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((blob) => {
       if (blob) resolve(blob);

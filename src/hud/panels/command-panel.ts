@@ -915,7 +915,7 @@ export function defineCommandPanel(): typeof HTMLElement {
             width: 100%;
             box-sizing: border-box;
             padding: var(--srf-spacing-sm);
-            background: var(--srf-bg);
+            background: var(--srf-field);
             color: var(--srf-text);
             border: var(--srf-border-width) solid var(--srf-border);
             border-radius: var(--srf-radius);
@@ -924,7 +924,7 @@ export function defineCommandPanel(): typeof HTMLElement {
             transition: border-color var(--srf-motion-hover), box-shadow var(--srf-motion-hover);
           }
           input:hover { border-color: var(--srf-border-strong); }
-          input:focus-visible { outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: var(--srf-spacing-xxs); }
+          input:focus-visible { outline: var(--srf-border-width) solid var(--srf-ring); outline-offset: var(--srf-spacing-xxs); }
           /* —— 任务条（@since v3.11，task_155：只读的在办任务条）——
              发起流程里不再有标题编辑环节 —— 标题是 **Agent 生成的**，用户只管看。
              所以这条从「发起前确认条」变成「在办任务条」：显示当前在办任务单的
@@ -968,7 +968,7 @@ export function defineCommandPanel(): typeof HTMLElement {
             /* 纵向内边距压到 xs(4px)：控制岛的高度预算是 100px（硬验收），
                收起态这一行必须只占一行的高度（21+8+2 = 31px）。 */
             padding: var(--srf-spacing-xs) var(--srf-spacing-sm);
-            background: var(--srf-bg);
+            background: var(--srf-field);
             color: var(--srf-text);
             border: var(--srf-border-width) solid var(--srf-border);
             border-radius: var(--srf-radius);
@@ -986,11 +986,9 @@ export function defineCommandPanel(): typeof HTMLElement {
           textarea.composer::placeholder { color: var(--srf-text-muted); }
           textarea.composer:focus {
             border-color: var(--srf-accent);
-            outline: none;
-            /* 微光晕：描边之外再加一层柔光，聚焦时这块区域在余光里也认得出来。 */
-            box-shadow:
-              0 0 0 2px color-mix(in srgb, var(--srf-accent) 45%, transparent),
-              0 0 16px color-mix(in srgb, var(--srf-accent) 30%, transparent);
+            outline: var(--srf-border-width) solid var(--srf-ring);
+            outline-offset: var(--srf-spacing-xxs);
+            box-shadow: 0 0 16px color-mix(in srgb, var(--srf-ring) 30%, transparent);
           }
           /* 降级动效：系统要「少动」时，composer 不做过渡（只留静态描边）。 */
           @media (prefers-reduced-motion: reduce) {
@@ -1035,12 +1033,30 @@ export function defineCommandPanel(): typeof HTMLElement {
           }
           button.command:hover:not(:disabled) {
             border-color: var(--srf-border-strong);
-            background: var(--srf-panel);
+            background: var(--srf-hover);
             transform: translateX(2px);
           }
-          button.command:active:not(:disabled) { border-color: var(--srf-accent); }
-          button.command:focus-visible { outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: var(--srf-spacing-xxs); }
+          button.command:active:not(:disabled) {
+            border-color: var(--srf-accent);
+            background: var(--srf-hover-strong);
+          }
+          button.command:focus-visible { outline: var(--srf-border-width) solid var(--srf-ring); outline-offset: var(--srf-spacing-xxs); }
           button.command[data-primary="true"]:not(:disabled) { border-color: var(--srf-accent); color: var(--srf-accent); }
+          button.command[data-selected="true"]:not(:disabled) {
+            background: var(--srf-selected);
+            border-color: var(--srf-accent);
+            color: var(--srf-text);
+          }
+          button.command[data-selected="true"]:hover:not(:disabled),
+          button.command[data-selected="true"]:active:not(:disabled) {
+            background: var(--srf-selected);
+            border-color: var(--srf-accent-hover);
+            transform: none;
+          }
+          button.command[data-selected="true"] .cmd-hint,
+          button.command:active:not(:disabled) .cmd-hint {
+            color: var(--srf-text-muted-state, var(--srf-text-muted));
+          }
           button.command:disabled { color: var(--srf-text-disabled); cursor: not-allowed; opacity: 0.65; }
           .cmd-label { font-weight: var(--srf-font-weight-semibold); }
           .cmd-hint { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
