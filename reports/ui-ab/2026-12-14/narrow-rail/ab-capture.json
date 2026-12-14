@@ -1,7 +1,7 @@
 {
   "mission": "mission_1796754020384_1",
-  "startedAt": "2026-12-14T05:35:48.447Z",
-  "finishedAt": "2026-12-14T05:36:53.137Z",
+  "startedAt": "2026-12-14T05:44:28.374Z",
+  "finishedAt": "2026-12-14T05:44:48.632Z",
   "labels": [
     "a-baseline",
     "b-candidate"
@@ -12,9 +12,13 @@
     "两侧同数据面：同一台真 service（world-sync 7724 + /api/tasks 7724），两台 vite dev（基线 7746 / 候选 7745），同一份探测脚本。",
     "命中判定：document.elementFromPoint → 逐层 shadowRoot.elementFromPoint 下钻，取**最深层**元素；",
     "  它就是目标按钮（或目标的子孙）才记 hit=true —— 上轮探针用 ShadowRoot.elementsFromPoint（不存在）⇒ shadowTop 恒 null ⇒ 结论无效，本轮已修。",
-    "看板首行：本实例看板是 0 张任务卡（面板显示「0 条真实任务结果」）⇒ 唯一有数据的行是待办（编组任务）折叠区里的 .card.backlog-row；",
-    "  该行被看板自己的「角色任务」caption 叠住（命中点落在 div.small / div.head），**修前修后一致** —— 是看板内部叠放，不是左栏高度引入的。",
-    "可滚余量（maxScroll）= scrollHeight - clientHeight：窄屏修后，栏内多余高度落进 .hud-mission-slot（它 overflow:auto）⇒ 看板下方内容有地方落脚。"
+    "命中点取**可见交集**的中心（跨 shadow 边界求裁剪链）：元素被祖先裁掉时，几何中心可能落在裁切线外，",
+    "  那不是用户能点的地方（上轮探针正是在这里误判）。clipped=true 表示该行被裁切。",
+    "看板首行口径：本实例看板是 0 张任务卡（面板显示「0 条真实任务结果」）⇒ 唯一有数据的行是待办（编组任务）折叠区标题；",
+    "  宽屏下它被栏/槽裁出视口（boardRow=NULL，命中点在别处），窄屏修后它在栏内可见，滚进槽位即可命中。",
+    "可滚余量（maxScroll）= scrollHeight - clientHeight：窄屏修后，栏内多余高度落进 .hud-mission-slot（它 overflow:auto）⇒ 溢出部分有地方落脚。",
+    "已知遗留（本单禁改 src/hud/panels/task-board.ts）：看板内部「列标题」与「待办区」有叠放，",
+    "  窄屏 pipeline 态看板首行的命中点落在 span.column-summary 上 —— 属看板自身排版，不是左栏高度引入的。"
   ],
   "frames": {
     "wide": {
@@ -48,6 +52,7 @@
           "submit": {
             "hit": false,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 0,
               "y": 0,
@@ -58,11 +63,13 @@
               "left": 0,
               "right": 0
             },
+            "visibleRect": null,
             "hitEl": null
           },
           "cancel": {
             "hit": false,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 0,
               "y": 0,
@@ -73,23 +80,31 @@
               "left": 0,
               "right": 0
             },
+            "visibleRect": null,
             "hitEl": null
           },
           "boardRow": {
-            "hit": false,
+            "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
-              "x": 31,
-              "y": 558.1,
-              "width": 283,
-              "height": 52.2,
-              "top": 558.1,
-              "bottom": 610.3,
-              "left": 31,
-              "right": 314
+              "x": 27,
+              "y": 511.9,
+              "width": 291,
+              "height": 42.2,
+              "top": 511.9,
+              "bottom": 554.1,
+              "left": 27,
+              "right": 318
             },
-            "hitEl": "div.small",
-            "kind": "backlog-row"
+            "visibleRect": {
+              "top": 511.9,
+              "bottom": 554.1,
+              "left": 27,
+              "right": 318
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
           }
         },
         "formOpen": {
@@ -121,6 +136,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 214,
               "y": 661.5,
@@ -131,11 +147,18 @@
               "left": 214,
               "right": 256
             },
+            "visibleRect": {
+              "top": 661.5,
+              "bottom": 688.5,
+              "left": 214,
+              "right": 256
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 264,
               "y": 661.5,
@@ -146,24 +169,15 @@
               "left": 264,
               "right": 306
             },
+            "visibleRect": {
+              "top": 661.5,
+              "bottom": 688.5,
+              "left": 264,
+              "right": 306
+            },
             "hitEl": "button.action"
           },
-          "boardRow": {
-            "hit": false,
-            "inViewport": false,
-            "rect": {
-              "x": 31,
-              "y": 861.6,
-              "width": 283,
-              "height": 52.2,
-              "top": 861.6,
-              "bottom": 913.8,
-              "left": 31,
-              "right": 314
-            },
-            "hitEl": "canvas",
-            "kind": "backlog-row"
-          }
+          "boardRow": null
         },
         "pipeline": {
           "rail": {
@@ -194,6 +208,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 214,
               "y": 674,
@@ -204,11 +219,18 @@
               "left": 214,
               "right": 256
             },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 214,
+              "right": 256
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 264,
               "y": 674,
@@ -219,24 +241,15 @@
               "left": 264,
               "right": 306
             },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 264,
+              "right": 306
+            },
             "hitEl": "button.action"
           },
-          "boardRow": {
-            "hit": false,
-            "inViewport": false,
-            "rect": {
-              "x": 31,
-              "y": 1057.8,
-              "width": 283,
-              "height": 52.2,
-              "top": 1057.8,
-              "bottom": 1110,
-              "left": 31,
-              "right": 314
-            },
-            "hitEl": null,
-            "kind": "backlog-row"
-          }
+          "boardRow": null
         },
         "scrolled": {
           "rail": {
@@ -267,6 +280,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 214,
               "y": 674,
@@ -277,11 +291,18 @@
               "left": 214,
               "right": 256
             },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 214,
+              "right": 256
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 264,
               "y": 674,
@@ -292,24 +313,15 @@
               "left": 264,
               "right": 306
             },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 264,
+              "right": 306
+            },
             "hitEl": "button.action"
           },
-          "boardRow": {
-            "hit": false,
-            "inViewport": false,
-            "rect": {
-              "x": 31,
-              "y": 1025.8,
-              "width": 283,
-              "height": 52.2,
-              "top": 1025.8,
-              "bottom": 1078,
-              "left": 31,
-              "right": 314
-            },
-            "hitEl": null,
-            "kind": "backlog-row"
-          }
+          "boardRow": null
         },
         "boardScrolled": {
           "rail": {
@@ -340,6 +352,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 214,
               "y": 647.7,
@@ -350,11 +363,18 @@
               "left": 214,
               "right": 256
             },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 214,
+              "right": 256
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 264,
               "y": 647.7,
@@ -365,24 +385,15 @@
               "left": 264,
               "right": 306
             },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 264,
+              "right": 306
+            },
             "hitEl": "button.action"
           },
-          "boardRow": {
-            "hit": false,
-            "inViewport": false,
-            "rect": {
-              "x": 31,
-              "y": 847.8,
-              "width": 283,
-              "height": 52.2,
-              "top": 847.8,
-              "bottom": 900,
-              "left": 31,
-              "right": 314
-            },
-            "hitEl": "canvas",
-            "kind": "backlog-row"
-          }
+          "boardRow": null
         },
         "boardInView": {
           "rail": {
@@ -413,6 +424,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 214,
               "y": 647.7,
@@ -423,11 +435,18 @@
               "left": 214,
               "right": 256
             },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 214,
+              "right": 256
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 264,
               "y": 647.7,
@@ -438,24 +457,15 @@
               "left": 264,
               "right": 306
             },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 264,
+              "right": 306
+            },
             "hitEl": "button.action"
           },
-          "boardRow": {
-            "hit": false,
-            "inViewport": true,
-            "rect": {
-              "x": 31,
-              "y": 708.8,
-              "width": 283,
-              "height": 52.2,
-              "top": 708.8,
-              "bottom": 761,
-              "left": 31,
-              "right": 314
-            },
-            "hitEl": "canvas",
-            "kind": "backlog-row"
-          }
+          "boardRow": null
         }
       },
       "b": {
@@ -488,6 +498,7 @@
           "submit": {
             "hit": false,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 0,
               "y": 0,
@@ -498,11 +509,13 @@
               "left": 0,
               "right": 0
             },
+            "visibleRect": null,
             "hitEl": null
           },
           "cancel": {
             "hit": false,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 0,
               "y": 0,
@@ -513,23 +526,31 @@
               "left": 0,
               "right": 0
             },
+            "visibleRect": null,
             "hitEl": null
           },
           "boardRow": {
-            "hit": false,
+            "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
-              "x": 31,
-              "y": 558.1,
-              "width": 283,
-              "height": 52.2,
-              "top": 558.1,
-              "bottom": 610.3,
-              "left": 31,
-              "right": 314
+              "x": 27,
+              "y": 511.9,
+              "width": 291,
+              "height": 42.2,
+              "top": 511.9,
+              "bottom": 554.1,
+              "left": 27,
+              "right": 318
             },
-            "hitEl": "div.small",
-            "kind": "backlog-row"
+            "visibleRect": {
+              "top": 511.9,
+              "bottom": 554.1,
+              "left": 27,
+              "right": 318
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
           }
         },
         "formOpen": {
@@ -561,6 +582,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 214,
               "y": 661.5,
@@ -571,11 +593,18 @@
               "left": 214,
               "right": 256
             },
+            "visibleRect": {
+              "top": 661.5,
+              "bottom": 688.5,
+              "left": 214,
+              "right": 256
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 264,
               "y": 661.5,
@@ -586,24 +615,15 @@
               "left": 264,
               "right": 306
             },
+            "visibleRect": {
+              "top": 661.5,
+              "bottom": 688.5,
+              "left": 264,
+              "right": 306
+            },
             "hitEl": "button.action"
           },
-          "boardRow": {
-            "hit": false,
-            "inViewport": false,
-            "rect": {
-              "x": 31,
-              "y": 861.6,
-              "width": 283,
-              "height": 52.2,
-              "top": 861.6,
-              "bottom": 913.8,
-              "left": 31,
-              "right": 314
-            },
-            "hitEl": "canvas",
-            "kind": "backlog-row"
-          }
+          "boardRow": null
         },
         "pipeline": {
           "rail": {
@@ -634,6 +654,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 214,
               "y": 674,
@@ -644,11 +665,18 @@
               "left": 214,
               "right": 256
             },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 214,
+              "right": 256
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 264,
               "y": 674,
@@ -659,24 +687,15 @@
               "left": 264,
               "right": 306
             },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 264,
+              "right": 306
+            },
             "hitEl": "button.action"
           },
-          "boardRow": {
-            "hit": false,
-            "inViewport": false,
-            "rect": {
-              "x": 31,
-              "y": 1057.8,
-              "width": 283,
-              "height": 52.2,
-              "top": 1057.8,
-              "bottom": 1110,
-              "left": 31,
-              "right": 314
-            },
-            "hitEl": null,
-            "kind": "backlog-row"
-          }
+          "boardRow": null
         },
         "scrolled": {
           "rail": {
@@ -707,6 +726,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 214,
               "y": 674,
@@ -717,11 +737,18 @@
               "left": 214,
               "right": 256
             },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 214,
+              "right": 256
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 264,
               "y": 674,
@@ -732,24 +759,15 @@
               "left": 264,
               "right": 306
             },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 264,
+              "right": 306
+            },
             "hitEl": "button.action"
           },
-          "boardRow": {
-            "hit": false,
-            "inViewport": false,
-            "rect": {
-              "x": 31,
-              "y": 1025.8,
-              "width": 283,
-              "height": 52.2,
-              "top": 1025.8,
-              "bottom": 1078,
-              "left": 31,
-              "right": 314
-            },
-            "hitEl": null,
-            "kind": "backlog-row"
-          }
+          "boardRow": null
         },
         "boardScrolled": {
           "rail": {
@@ -780,6 +798,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 214,
               "y": 647.7,
@@ -790,11 +809,18 @@
               "left": 214,
               "right": 256
             },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 214,
+              "right": 256
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 264,
               "y": 647.7,
@@ -805,24 +831,15 @@
               "left": 264,
               "right": 306
             },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 264,
+              "right": 306
+            },
             "hitEl": "button.action"
           },
-          "boardRow": {
-            "hit": false,
-            "inViewport": false,
-            "rect": {
-              "x": 31,
-              "y": 847.8,
-              "width": 283,
-              "height": 52.2,
-              "top": 847.8,
-              "bottom": 900,
-              "left": 31,
-              "right": 314
-            },
-            "hitEl": "canvas",
-            "kind": "backlog-row"
-          }
+          "boardRow": null
         },
         "boardInView": {
           "rail": {
@@ -853,6 +870,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 214,
               "y": 647.7,
@@ -863,11 +881,18 @@
               "left": 214,
               "right": 256
             },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 214,
+              "right": 256
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 264,
               "y": 647.7,
@@ -878,24 +903,15 @@
               "left": 264,
               "right": 306
             },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 264,
+              "right": 306
+            },
             "hitEl": "button.action"
           },
-          "boardRow": {
-            "hit": false,
-            "inViewport": true,
-            "rect": {
-              "x": 31,
-              "y": 708.8,
-              "width": 283,
-              "height": 52.2,
-              "top": 708.8,
-              "bottom": 761,
-              "left": 31,
-              "right": 314
-            },
-            "hitEl": "canvas",
-            "kind": "backlog-row"
-          }
+          "boardRow": null
         }
       }
     },
@@ -930,6 +946,7 @@
           "submit": {
             "hit": false,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 0,
               "y": 0,
@@ -940,11 +957,13 @@
               "left": 0,
               "right": 0
             },
+            "visibleRect": null,
             "hitEl": null
           },
           "cancel": {
             "hit": false,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 0,
               "y": 0,
@@ -955,23 +974,31 @@
               "left": 0,
               "right": 0
             },
+            "visibleRect": null,
             "hitEl": null
           },
           "boardRow": {
-            "hit": false,
+            "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
-              "x": 19,
-              "y": 518.9,
-              "width": 603,
-              "height": 52.2,
-              "top": 518.9,
-              "bottom": 571.1,
-              "left": 19,
-              "right": 622
+              "x": 15,
+              "y": 472.7,
+              "width": 611,
+              "height": 42.2,
+              "top": 472.7,
+              "bottom": 514.9,
+              "left": 15,
+              "right": 626
             },
-            "hitEl": "div.small",
-            "kind": "backlog-row"
+            "visibleRect": {
+              "top": 472.7,
+              "bottom": 514.9,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
           }
         },
         "formOpen": {
@@ -1003,6 +1030,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 522,
               "y": 854.3,
@@ -1013,11 +1041,18 @@
               "left": 522,
               "right": 564
             },
+            "visibleRect": {
+              "top": 854.3,
+              "bottom": 881.3,
+              "left": 522,
+              "right": 564
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 572,
               "y": 854.3,
@@ -1028,23 +1063,36 @@
               "left": 572,
               "right": 614
             },
+            "visibleRect": {
+              "top": 854.3,
+              "bottom": 881.3,
+              "left": 572,
+              "right": 614
+            },
             "hitEl": "button.action"
           },
           "boardRow": {
-            "hit": false,
+            "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
-              "x": 19,
-              "y": 1054.5,
-              "width": 603,
-              "height": 52.2,
-              "top": 1054.5,
-              "bottom": 1106.6,
-              "left": 19,
-              "right": 622
+              "x": 15,
+              "y": 1008.3,
+              "width": 611,
+              "height": 42.2,
+              "top": 1008.3,
+              "bottom": 1050.5,
+              "left": 15,
+              "right": 626
             },
-            "hitEl": "div.small",
-            "kind": "backlog-row"
+            "visibleRect": {
+              "top": 1008.3,
+              "bottom": 1050.5,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
           }
         },
         "pipeline": {
@@ -1076,6 +1124,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 522,
               "y": 924.5,
@@ -1086,11 +1135,18 @@
               "left": 522,
               "right": 564
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 572,
               "y": 924.5,
@@ -1101,23 +1157,36 @@
               "left": 572,
               "right": 614
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
             "hitEl": "button.action"
           },
           "boardRow": {
-            "hit": false,
+            "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
-              "x": 19,
-              "y": 1124.7,
-              "width": 603,
-              "height": 52.2,
-              "top": 1124.7,
-              "bottom": 1176.8,
-              "left": 19,
-              "right": 622
+              "x": 15,
+              "y": 1078.5,
+              "width": 611,
+              "height": 42.2,
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
             },
-            "hitEl": "div.small",
-            "kind": "backlog-row"
+            "visibleRect": {
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
           }
         },
         "scrolled": {
@@ -1149,6 +1218,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 522,
               "y": 924.5,
@@ -1159,11 +1229,18 @@
               "left": 522,
               "right": 564
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 572,
               "y": 924.5,
@@ -1174,23 +1251,36 @@
               "left": 572,
               "right": 614
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
             "hitEl": "button.action"
           },
           "boardRow": {
-            "hit": false,
+            "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
-              "x": 19,
-              "y": 1124.7,
-              "width": 603,
-              "height": 52.2,
-              "top": 1124.7,
-              "bottom": 1176.8,
-              "left": 19,
-              "right": 622
+              "x": 15,
+              "y": 1078.5,
+              "width": 611,
+              "height": 42.2,
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
             },
-            "hitEl": "div.small",
-            "kind": "backlog-row"
+            "visibleRect": {
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
           }
         },
         "boardScrolled": {
@@ -1222,6 +1312,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 522,
               "y": 924.5,
@@ -1232,11 +1323,18 @@
               "left": 522,
               "right": 564
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 572,
               "y": 924.5,
@@ -1247,23 +1345,36 @@
               "left": 572,
               "right": 614
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
             "hitEl": "button.action"
           },
           "boardRow": {
-            "hit": false,
+            "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
-              "x": 19,
-              "y": 1124.7,
-              "width": 603,
-              "height": 52.2,
-              "top": 1124.7,
-              "bottom": 1176.8,
-              "left": 19,
-              "right": 622
+              "x": 15,
+              "y": 1078.5,
+              "width": 611,
+              "height": 42.2,
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
             },
-            "hitEl": "div.small",
-            "kind": "backlog-row"
+            "visibleRect": {
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
           }
         },
         "boardInView": {
@@ -1295,6 +1406,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 522,
               "y": 924.5,
@@ -1305,11 +1417,18 @@
               "left": 522,
               "right": 564
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 572,
               "y": 924.5,
@@ -1320,23 +1439,36 @@
               "left": 572,
               "right": 614
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
             "hitEl": "button.action"
           },
           "boardRow": {
-            "hit": false,
+            "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
-              "x": 19,
-              "y": 1124.7,
-              "width": 603,
-              "height": 52.2,
-              "top": 1124.7,
-              "bottom": 1176.8,
-              "left": 19,
-              "right": 622
+              "x": 15,
+              "y": 1078.5,
+              "width": 611,
+              "height": 42.2,
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
             },
-            "hitEl": "div.small",
-            "kind": "backlog-row"
+            "visibleRect": {
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
           }
         }
       },
@@ -1370,6 +1502,7 @@
           "submit": {
             "hit": false,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 0,
               "y": 0,
@@ -1380,11 +1513,13 @@
               "left": 0,
               "right": 0
             },
+            "visibleRect": null,
             "hitEl": null
           },
           "cancel": {
             "hit": false,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 0,
               "y": 0,
@@ -1395,23 +1530,31 @@
               "left": 0,
               "right": 0
             },
+            "visibleRect": null,
             "hitEl": null
           },
           "boardRow": {
-            "hit": false,
+            "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
-              "x": 19,
-              "y": 518.9,
-              "width": 603,
-              "height": 52.2,
-              "top": 518.9,
-              "bottom": 571.1,
-              "left": 19,
-              "right": 622
+              "x": 15,
+              "y": 472.7,
+              "width": 611,
+              "height": 42.2,
+              "top": 472.7,
+              "bottom": 514.9,
+              "left": 15,
+              "right": 626
             },
-            "hitEl": "div.small",
-            "kind": "backlog-row"
+            "visibleRect": {
+              "top": 472.7,
+              "bottom": 514.9,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
           }
         },
         "formOpen": {
@@ -1443,6 +1586,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 522,
               "y": 854.3,
@@ -1453,11 +1597,18 @@
               "left": 522,
               "right": 564
             },
+            "visibleRect": {
+              "top": 854.3,
+              "bottom": 881.3,
+              "left": 522,
+              "right": 564
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 572,
               "y": 854.3,
@@ -1468,23 +1619,36 @@
               "left": 572,
               "right": 614
             },
+            "visibleRect": {
+              "top": 854.3,
+              "bottom": 881.3,
+              "left": 572,
+              "right": 614
+            },
             "hitEl": "button.action"
           },
           "boardRow": {
-            "hit": false,
+            "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
-              "x": 19,
-              "y": 1054.5,
-              "width": 603,
-              "height": 52.2,
-              "top": 1054.5,
-              "bottom": 1106.6,
-              "left": 19,
-              "right": 622
+              "x": 15,
+              "y": 1008.3,
+              "width": 611,
+              "height": 42.2,
+              "top": 1008.3,
+              "bottom": 1050.5,
+              "left": 15,
+              "right": 626
             },
-            "hitEl": "div.small",
-            "kind": "backlog-row"
+            "visibleRect": {
+              "top": 1008.3,
+              "bottom": 1050.5,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "summary.backlog-summary",
+            "kind": "backlog-summary"
           }
         },
         "pipeline": {
@@ -1516,6 +1680,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 522,
               "y": 924.5,
@@ -1526,11 +1691,18 @@
               "left": 522,
               "right": 564
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 572,
               "y": 924.5,
@@ -1541,23 +1713,36 @@
               "left": 572,
               "right": 614
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
             "hitEl": "button.action"
           },
           "boardRow": {
-            "hit": false,
+            "hit": true,
             "inViewport": true,
+            "clipped": true,
             "rect": {
-              "x": 19,
-              "y": 1124.7,
-              "width": 603,
-              "height": 52.2,
-              "top": 1124.7,
-              "bottom": 1176.8,
-              "left": 19,
-              "right": 622
+              "x": 15,
+              "y": 1078.5,
+              "width": 611,
+              "height": 42.2,
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
             },
-            "hitEl": "div.head",
-            "kind": "backlog-row"
+            "visibleRect": {
+              "top": 1078.5,
+              "bottom": 1098.6,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "span.column-summary",
+            "kind": "backlog-summary"
           }
         },
         "scrolled": {
@@ -1589,6 +1774,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 522,
               "y": 924.5,
@@ -1599,11 +1785,18 @@
               "left": 522,
               "right": 564
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 572,
               "y": 924.5,
@@ -1614,23 +1807,36 @@
               "left": 572,
               "right": 614
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
             "hitEl": "button.action"
           },
           "boardRow": {
-            "hit": false,
+            "hit": true,
             "inViewport": true,
+            "clipped": true,
             "rect": {
-              "x": 19,
-              "y": 1124.7,
-              "width": 603,
-              "height": 52.2,
-              "top": 1124.7,
-              "bottom": 1176.8,
-              "left": 19,
-              "right": 622
+              "x": 15,
+              "y": 1078.5,
+              "width": 611,
+              "height": 42.2,
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
             },
-            "hitEl": "div.head",
-            "kind": "backlog-row"
+            "visibleRect": {
+              "top": 1078.5,
+              "bottom": 1098.6,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "span.column-summary",
+            "kind": "backlog-summary"
           }
         },
         "boardScrolled": {
@@ -1662,6 +1868,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 522,
               "y": 924.5,
@@ -1672,11 +1879,18 @@
               "left": 522,
               "right": 564
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 572,
               "y": 924.5,
@@ -1687,23 +1901,36 @@
               "left": 572,
               "right": 614
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
             "hitEl": "button.action"
           },
           "boardRow": {
-            "hit": false,
+            "hit": true,
             "inViewport": true,
+            "clipped": true,
             "rect": {
-              "x": 19,
-              "y": 1124.7,
-              "width": 603,
-              "height": 52.2,
-              "top": 1124.7,
-              "bottom": 1176.8,
-              "left": 19,
-              "right": 622
+              "x": 15,
+              "y": 1078.5,
+              "width": 611,
+              "height": 42.2,
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
             },
-            "hitEl": "div.head",
-            "kind": "backlog-row"
+            "visibleRect": {
+              "top": 1078.5,
+              "bottom": 1098.6,
+              "left": 15,
+              "right": 626
+            },
+            "hitEl": "span.column-summary",
+            "kind": "backlog-summary"
           }
         },
         "boardInView": {
@@ -1735,6 +1962,7 @@
           "submit": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 522,
               "y": 924.5,
@@ -1745,11 +1973,18 @@
               "left": 522,
               "right": 564
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
             "hitEl": "button.action"
           },
           "cancel": {
             "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
               "x": 572,
               "y": 924.5,
@@ -1760,23 +1995,36 @@
               "left": 572,
               "right": 614
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
             "hitEl": "button.action"
           },
           "boardRow": {
-            "hit": false,
+            "hit": true,
             "inViewport": true,
+            "clipped": false,
             "rect": {
-              "x": 19,
-              "y": 985.7,
-              "width": 603,
-              "height": 52.2,
-              "top": 985.7,
-              "bottom": 1037.8,
-              "left": 19,
-              "right": 622
+              "x": 14,
+              "y": 985,
+              "width": 612,
+              "height": 24.8,
+              "top": 985,
+              "bottom": 1009.8,
+              "left": 14,
+              "right": 626
             },
-            "hitEl": "div.small",
-            "kind": "backlog-row"
+            "visibleRect": {
+              "top": 985.5,
+              "bottom": 1009.8,
+              "left": 14,
+              "right": 626
+            },
+            "hitEl": "span.column-summary",
+            "kind": "column-summary"
           }
         }
       }

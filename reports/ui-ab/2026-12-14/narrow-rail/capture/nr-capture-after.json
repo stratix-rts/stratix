@@ -1,5 +1,5 @@
 {
-  "capturedAt": "2026-12-14T05:36:53.137Z",
+  "capturedAt": "2026-12-14T05:44:48.632Z",
   "label": "after",
   "base": "http://127.0.0.1:7745",
   "service": "shared-7724",
@@ -83,6 +83,8 @@
               "left": 0,
               "right": 0
             },
+            "visibleRect": null,
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 0,
@@ -104,6 +106,8 @@
               "left": 0,
               "right": 0
             },
+            "visibleRect": null,
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 0,
@@ -116,26 +120,39 @@
           "boardRow": {
             "label": "看板首行",
             "rect": {
-              "x": 31,
-              "y": 558.1,
-              "width": 283,
-              "height": 52.2,
-              "top": 558.1,
-              "bottom": 610.3,
-              "left": 31,
-              "right": 314
+              "x": 27,
+              "y": 511.9,
+              "width": 291,
+              "height": 42.2,
+              "top": 511.9,
+              "bottom": 554.1,
+              "left": 27,
+              "right": 318
             },
+            "visibleRect": {
+              "top": 511.9,
+              "bottom": 554.1,
+              "left": 27,
+              "right": 318
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 172.5,
-              "cy": 584.2
+              "cy": 533
             },
-            "hit": false,
-            "hitEl": "div.small",
-            "hitText": "角色任务"
+            "hit": true,
+            "hitEl": "summary.backlog-summary",
+            "hitText": "待办（编组任务）29在制"
           },
-          "boardRowKind": "backlog-row",
-          "boardRowCount": 10,
+          "boardRowKind": "backlog-summary",
+          "boardRowCount": 5,
+          "boardVisibleRect": {
+            "top": 511.9,
+            "bottom": 554.1,
+            "left": 27,
+            "right": 318
+          },
           "boardDiag": {
             "hasBoardHost": true,
             "cards": 0,
@@ -222,6 +239,13 @@
               "left": 214,
               "right": 256
             },
+            "visibleRect": {
+              "top": 661.5,
+              "bottom": 688.5,
+              "left": 214,
+              "right": 256
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 235,
@@ -243,6 +267,13 @@
               "left": 264,
               "right": 306
             },
+            "visibleRect": {
+              "top": 661.5,
+              "bottom": 688.5,
+              "left": 264,
+              "right": 306
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 285,
@@ -252,29 +283,10 @@
             "hitEl": "button.action",
             "hitText": "取消"
           },
-          "boardRow": {
-            "label": "看板首行",
-            "rect": {
-              "x": 31,
-              "y": 861.6,
-              "width": 283,
-              "height": 52.2,
-              "top": 861.6,
-              "bottom": 913.8,
-              "left": 31,
-              "right": 314
-            },
-            "inViewport": false,
-            "center": {
-              "cx": 172.5,
-              "cy": 887.7
-            },
-            "hit": false,
-            "hitEl": "canvas",
-            "hitText": ""
-          },
-          "boardRowKind": "backlog-row",
-          "boardRowCount": 10,
+          "boardRow": null,
+          "boardRowKind": null,
+          "boardRowCount": 5,
+          "boardVisibleRect": null,
           "boardDiag": {
             "hasBoardHost": true,
             "cards": 0,
@@ -362,6 +374,13 @@
               "left": 214,
               "right": 256
             },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 214,
+              "right": 256
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 235,
@@ -383,6 +402,13 @@
               "left": 264,
               "right": 306
             },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 264,
+              "right": 306
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 285,
@@ -392,29 +418,10 @@
             "hitEl": "button.action",
             "hitText": "取消"
           },
-          "boardRow": {
-            "label": "看板首行",
-            "rect": {
-              "x": 31,
-              "y": 1057.8,
-              "width": 283,
-              "height": 52.2,
-              "top": 1057.8,
-              "bottom": 1110,
-              "left": 31,
-              "right": 314
-            },
-            "inViewport": false,
-            "center": {
-              "cx": 172.5,
-              "cy": 1083.9
-            },
-            "hit": false,
-            "hitEl": null,
-            "hitText": null
-          },
-          "boardRowKind": "backlog-row",
-          "boardRowCount": 10,
+          "boardRow": null,
+          "boardRowKind": null,
+          "boardRowCount": 5,
+          "boardVisibleRect": null,
           "boardDiag": {
             "hasBoardHost": true,
             "cards": 0,
@@ -507,6 +514,13 @@
               "left": 214,
               "right": 256
             },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 214,
+              "right": 256
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 235,
@@ -528,6 +542,13 @@
               "left": 264,
               "right": 306
             },
+            "visibleRect": {
+              "top": 674,
+              "bottom": 701,
+              "left": 264,
+              "right": 306
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 285,
@@ -537,29 +558,10 @@
             "hitEl": "button.action",
             "hitText": "取消"
           },
-          "boardRow": {
-            "label": "看板首行",
-            "rect": {
-              "x": 31,
-              "y": 1025.8,
-              "width": 283,
-              "height": 52.2,
-              "top": 1025.8,
-              "bottom": 1078,
-              "left": 31,
-              "right": 314
-            },
-            "inViewport": false,
-            "center": {
-              "cx": 172.5,
-              "cy": 1051.9
-            },
-            "hit": false,
-            "hitEl": null,
-            "hitText": null
-          },
-          "boardRowKind": "backlog-row",
-          "boardRowCount": 10,
+          "boardRow": null,
+          "boardRowKind": null,
+          "boardRowCount": 5,
+          "boardVisibleRect": null,
           "boardDiag": {
             "hasBoardHost": true,
             "cards": 0,
@@ -652,6 +654,13 @@
               "left": 214,
               "right": 256
             },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 214,
+              "right": 256
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 235,
@@ -673,6 +682,13 @@
               "left": 264,
               "right": 306
             },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 264,
+              "right": 306
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 285,
@@ -682,29 +698,10 @@
             "hitEl": "button.action",
             "hitText": "取消"
           },
-          "boardRow": {
-            "label": "看板首行",
-            "rect": {
-              "x": 31,
-              "y": 847.8,
-              "width": 283,
-              "height": 52.2,
-              "top": 847.8,
-              "bottom": 900,
-              "left": 31,
-              "right": 314
-            },
-            "inViewport": false,
-            "center": {
-              "cx": 172.5,
-              "cy": 873.9
-            },
-            "hit": false,
-            "hitEl": "canvas",
-            "hitText": ""
-          },
-          "boardRowKind": "backlog-row",
-          "boardRowCount": 10,
+          "boardRow": null,
+          "boardRowKind": null,
+          "boardRowCount": 5,
+          "boardVisibleRect": null,
           "boardDiag": {
             "hasBoardHost": true,
             "cards": 0,
@@ -717,7 +714,7 @@
           "slotScroll": {
             "ok": true,
             "before": 0,
-            "after": 139,
+            "after": 177,
             "max": 377,
             "note": "slot-scrolled"
           },
@@ -757,7 +754,7 @@
             "overflowY": "auto"
           },
           "slot": {
-            "scrollTop": 139,
+            "scrollTop": 177,
             "scrollHeight": 377,
             "clientHeight": 0,
             "maxScroll": 377,
@@ -797,6 +794,13 @@
               "left": 214,
               "right": 256
             },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 214,
+              "right": 256
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 235,
@@ -818,6 +822,13 @@
               "left": 264,
               "right": 306
             },
+            "visibleRect": {
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 264,
+              "right": 306
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 285,
@@ -827,29 +838,10 @@
             "hitEl": "button.action",
             "hitText": "取消"
           },
-          "boardRow": {
-            "label": "看板首行",
-            "rect": {
-              "x": 31,
-              "y": 708.8,
-              "width": 283,
-              "height": 52.2,
-              "top": 708.8,
-              "bottom": 761,
-              "left": 31,
-              "right": 314
-            },
-            "inViewport": true,
-            "center": {
-              "cx": 172.5,
-              "cy": 734.9
-            },
-            "hit": false,
-            "hitEl": "canvas",
-            "hitText": ""
-          },
-          "boardRowKind": "backlog-row",
-          "boardRowCount": 10,
+          "boardRow": null,
+          "boardRowKind": null,
+          "boardRowCount": 5,
+          "boardVisibleRect": null,
           "boardDiag": {
             "hasBoardHost": true,
             "cards": 0,
@@ -940,6 +932,8 @@
               "left": 0,
               "right": 0
             },
+            "visibleRect": null,
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 0,
@@ -961,6 +955,8 @@
               "left": 0,
               "right": 0
             },
+            "visibleRect": null,
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 0,
@@ -973,26 +969,39 @@
           "boardRow": {
             "label": "看板首行",
             "rect": {
-              "x": 19,
-              "y": 518.9,
-              "width": 603,
-              "height": 52.2,
-              "top": 518.9,
-              "bottom": 571.1,
-              "left": 19,
-              "right": 622
+              "x": 15,
+              "y": 472.7,
+              "width": 611,
+              "height": 42.2,
+              "top": 472.7,
+              "bottom": 514.9,
+              "left": 15,
+              "right": 626
             },
+            "visibleRect": {
+              "top": 472.7,
+              "bottom": 514.9,
+              "left": 15,
+              "right": 626
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 320.5,
-              "cy": 545
+              "cy": 493.8
             },
-            "hit": false,
-            "hitEl": "div.small",
-            "hitText": "角色任务"
+            "hit": true,
+            "hitEl": "summary.backlog-summary",
+            "hitText": "待办（编组任务）29在制"
           },
-          "boardRowKind": "backlog-row",
-          "boardRowCount": 10,
+          "boardRowKind": "backlog-summary",
+          "boardRowCount": 5,
+          "boardVisibleRect": {
+            "top": 472.7,
+            "bottom": 514.9,
+            "left": 15,
+            "right": 626
+          },
           "boardDiag": {
             "hasBoardHost": true,
             "cards": 0,
@@ -1079,6 +1088,13 @@
               "left": 522,
               "right": 564
             },
+            "visibleRect": {
+              "top": 854.3,
+              "bottom": 881.3,
+              "left": 522,
+              "right": 564
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 543,
@@ -1100,6 +1116,13 @@
               "left": 572,
               "right": 614
             },
+            "visibleRect": {
+              "top": 854.3,
+              "bottom": 881.3,
+              "left": 572,
+              "right": 614
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 593,
@@ -1112,26 +1135,39 @@
           "boardRow": {
             "label": "看板首行",
             "rect": {
-              "x": 19,
-              "y": 1054.5,
-              "width": 603,
-              "height": 52.2,
-              "top": 1054.5,
-              "bottom": 1106.6,
-              "left": 19,
-              "right": 622
+              "x": 15,
+              "y": 1008.3,
+              "width": 611,
+              "height": 42.2,
+              "top": 1008.3,
+              "bottom": 1050.5,
+              "left": 15,
+              "right": 626
             },
+            "visibleRect": {
+              "top": 1008.3,
+              "bottom": 1050.5,
+              "left": 15,
+              "right": 626
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 320.5,
-              "cy": 1080.5
+              "cy": 1029.4
             },
-            "hit": false,
-            "hitEl": "div.small",
-            "hitText": "角色任务"
+            "hit": true,
+            "hitEl": "summary.backlog-summary",
+            "hitText": "待办（编组任务）29在制"
           },
-          "boardRowKind": "backlog-row",
-          "boardRowCount": 10,
+          "boardRowKind": "backlog-summary",
+          "boardRowCount": 5,
+          "boardVisibleRect": {
+            "top": 1008.3,
+            "bottom": 1050.5,
+            "left": 15,
+            "right": 626
+          },
           "boardDiag": {
             "hasBoardHost": true,
             "cards": 0,
@@ -1219,6 +1255,13 @@
               "left": 522,
               "right": 564
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 543,
@@ -1240,6 +1283,13 @@
               "left": 572,
               "right": 614
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 593,
@@ -1252,26 +1302,39 @@
           "boardRow": {
             "label": "看板首行",
             "rect": {
-              "x": 19,
-              "y": 1124.7,
-              "width": 603,
-              "height": 52.2,
-              "top": 1124.7,
-              "bottom": 1176.8,
-              "left": 19,
-              "right": 622
+              "x": 15,
+              "y": 1078.5,
+              "width": 611,
+              "height": 42.2,
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
             },
+            "visibleRect": {
+              "top": 1078.5,
+              "bottom": 1098.6,
+              "left": 15,
+              "right": 626
+            },
+            "clipped": true,
             "inViewport": true,
             "center": {
               "cx": 320.5,
-              "cy": 1150.8
+              "cy": 1088.5
             },
-            "hit": false,
-            "hitEl": "div.head",
-            "hitText": "会话\n         "
+            "hit": true,
+            "hitEl": "span.column-summary",
+            "hitText": "待办（编组任务）29"
           },
-          "boardRowKind": "backlog-row",
-          "boardRowCount": 10,
+          "boardRowKind": "backlog-summary",
+          "boardRowCount": 5,
+          "boardVisibleRect": {
+            "top": 1078.5,
+            "bottom": 1098.6,
+            "left": 15,
+            "right": 626
+          },
           "boardDiag": {
             "hasBoardHost": true,
             "cards": 0,
@@ -1364,6 +1427,13 @@
               "left": 522,
               "right": 564
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 543,
@@ -1385,6 +1455,13 @@
               "left": 572,
               "right": 614
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 593,
@@ -1397,26 +1474,39 @@
           "boardRow": {
             "label": "看板首行",
             "rect": {
-              "x": 19,
-              "y": 1124.7,
-              "width": 603,
-              "height": 52.2,
-              "top": 1124.7,
-              "bottom": 1176.8,
-              "left": 19,
-              "right": 622
+              "x": 15,
+              "y": 1078.5,
+              "width": 611,
+              "height": 42.2,
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
             },
+            "visibleRect": {
+              "top": 1078.5,
+              "bottom": 1098.6,
+              "left": 15,
+              "right": 626
+            },
+            "clipped": true,
             "inViewport": true,
             "center": {
               "cx": 320.5,
-              "cy": 1150.8
+              "cy": 1088.5
             },
-            "hit": false,
-            "hitEl": "div.head",
-            "hitText": "会话\n         "
+            "hit": true,
+            "hitEl": "span.column-summary",
+            "hitText": "待办（编组任务）29"
           },
-          "boardRowKind": "backlog-row",
-          "boardRowCount": 10,
+          "boardRowKind": "backlog-summary",
+          "boardRowCount": 5,
+          "boardVisibleRect": {
+            "top": 1078.5,
+            "bottom": 1098.6,
+            "left": 15,
+            "right": 626
+          },
           "boardDiag": {
             "hasBoardHost": true,
             "cards": 0,
@@ -1509,6 +1599,13 @@
               "left": 522,
               "right": 564
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 543,
@@ -1530,6 +1627,13 @@
               "left": 572,
               "right": 614
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 593,
@@ -1542,26 +1646,39 @@
           "boardRow": {
             "label": "看板首行",
             "rect": {
-              "x": 19,
-              "y": 1124.7,
-              "width": 603,
-              "height": 52.2,
-              "top": 1124.7,
-              "bottom": 1176.8,
-              "left": 19,
-              "right": 622
+              "x": 15,
+              "y": 1078.5,
+              "width": 611,
+              "height": 42.2,
+              "top": 1078.5,
+              "bottom": 1120.7,
+              "left": 15,
+              "right": 626
             },
+            "visibleRect": {
+              "top": 1078.5,
+              "bottom": 1098.6,
+              "left": 15,
+              "right": 626
+            },
+            "clipped": true,
             "inViewport": true,
             "center": {
               "cx": 320.5,
-              "cy": 1150.8
+              "cy": 1088.5
             },
-            "hit": false,
-            "hitEl": "div.head",
-            "hitText": "会话\n         "
+            "hit": true,
+            "hitEl": "span.column-summary",
+            "hitText": "待办（编组任务）29"
           },
-          "boardRowKind": "backlog-row",
-          "boardRowCount": 10,
+          "boardRowKind": "backlog-summary",
+          "boardRowCount": 5,
+          "boardVisibleRect": {
+            "top": 1078.5,
+            "bottom": 1098.6,
+            "left": 15,
+            "right": 626
+          },
           "boardDiag": {
             "hasBoardHost": true,
             "cards": 0,
@@ -1574,7 +1691,7 @@
           "slotScroll": {
             "ok": true,
             "before": 0,
-            "after": 139,
+            "after": 177,
             "max": 264,
             "note": "slot-scrolled"
           },
@@ -1614,7 +1731,7 @@
             "overflowY": "auto"
           },
           "slot": {
-            "scrollTop": 139,
+            "scrollTop": 177,
             "scrollHeight": 377,
             "clientHeight": 113,
             "maxScroll": 264,
@@ -1654,6 +1771,13 @@
               "left": 522,
               "right": 564
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 543,
@@ -1675,6 +1799,13 @@
               "left": 572,
               "right": 614
             },
+            "visibleRect": {
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
               "cx": 593,
@@ -1687,26 +1818,39 @@
           "boardRow": {
             "label": "看板首行",
             "rect": {
-              "x": 19,
-              "y": 985.7,
-              "width": 603,
-              "height": 52.2,
-              "top": 985.7,
-              "bottom": 1037.8,
-              "left": 19,
-              "right": 622
+              "x": 14,
+              "y": 985,
+              "width": 612,
+              "height": 24.8,
+              "top": 985,
+              "bottom": 1009.8,
+              "left": 14,
+              "right": 626
             },
+            "visibleRect": {
+              "top": 985.5,
+              "bottom": 1009.8,
+              "left": 14,
+              "right": 626
+            },
+            "clipped": false,
             "inViewport": true,
             "center": {
-              "cx": 320.5,
-              "cy": 1011.8
+              "cx": 320,
+              "cy": 997.7
             },
-            "hit": false,
-            "hitEl": "div.small",
-            "hitText": "角色任务"
+            "hit": true,
+            "hitEl": "span.column-summary",
+            "hitText": "待完成0"
           },
-          "boardRowKind": "backlog-row",
-          "boardRowCount": 10,
+          "boardRowKind": "column-summary",
+          "boardRowCount": 5,
+          "boardVisibleRect": {
+            "top": 985.5,
+            "bottom": 1009.8,
+            "left": 14,
+            "right": 626
+          },
           "boardDiag": {
             "hasBoardHost": true,
             "cards": 0,

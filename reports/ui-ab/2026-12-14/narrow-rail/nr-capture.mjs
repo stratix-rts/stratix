@@ -146,14 +146,20 @@ const PROBE = () => {
   const readBtn = (el, label) => {
     if (!el) return null;
     const r = el.getBoundingClientRect();
-    const cx = r.x + r.width / 2;
-    const cy = r.y + r.height / 2;
-    const inViewport = r.top >= 0 && r.bottom <= vp.h && r.left >= 0 && r.right <= vp.w;
-    const hitEl = (r.width > 0 && r.height > 0) ? deepestAt(cx, cy) : null;
+    const vis = visibleRect(el);
+    // 命中点取**可见交集**的中心：元素可能被祖先裁切（几何中心落在裁切线外 ⇒ 那不是用户能点的地方）。
+    const cx = vis ? (vis.left + vis.right) / 2 : r.x + r.width / 2;
+    const cy = vis ? (vis.top + vis.bottom) / 2 : r.y + r.height / 2;
+    const inViewport = vis
+      ? vis.top >= 0 && vis.bottom <= vp.h && vis.left >= 0 && vis.right <= vp.w
+      : (r.top >= 0 && r.bottom <= vp.h && r.left >= 0 && r.right <= vp.w);
+    const hitEl = (vis && vis.right > vis.left && vis.bottom > vis.top) ? deepestAt(cx, cy) : null;
     const hit = !!hitEl && (hitEl === el || el.contains(hitEl) || hitEl.contains(el));
     return {
       label,
       rect: rectOf(el),
+      visibleRect: vis ? { top: Math.round(vis.top * 10) / 10, bottom: Math.round(vis.bottom * 10) / 10, left: Math.round(vis.left * 10) / 10, right: Math.round(vis.right * 10) / 10 } : null,
+      clipped: vis ? (vis.bottom - vis.top < r.height - 0.5 || vis.right - vis.left < r.width - 0.5) : false,
       inViewport,
       center: { cx: Math.round(cx * 10) / 10, cy: Math.round(cy * 10) / 10 },
       hit,
@@ -178,11 +184,13 @@ const PROBE = () => {
   const boardCandidates = boardSr
     ? [...boardSr.querySelectorAll('details.card--row > summary.row, details.card > summary, details.column > summary, details.backlog > summary')]
     : [];
-  /** 元素可见交集：与每个裁剪祖先（overflow != visible）的矩形求交。 */
+  /** 元素可见交集：与所有裁剪祖先（overflow != visible）的矩形求交。
+   *  why 要跨 shadow 边界：祖先链在影子根处断掉（parentElement 为 null），
+   *  得用 getRootNode().host 接着往上走（影子宿主 .hud-mission-slot 才是真正裁切的那一层）。 */
   const visibleRect = (el) => {
     const r = el.getBoundingClientRect();
     let box = { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
-    for (let a = el.parentElement; a; a = a.parentElement) {
+    for (let a = el.parentElement ?? el.getRootNode()?.host ?? null; a; a = a.parentElement ?? a.getRootNode()?.host ?? null) {
       const cs = getComputedStyle(a);
       if (cs.overflowY === 'visible' && cs.overflowX === 'visible') continue;
       const ar = a.getBoundingClientRect();
