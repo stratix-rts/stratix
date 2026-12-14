@@ -1384,15 +1384,15 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     retryAfterMs?: number,
     rateLimit?: RateLimitSettleInfo
   ): RateLimitSettleResult => {
-    const result = persistence
-      ? (() => {
-          const state = stateFor(kind);
-          const before = fingerprintOf(state);
-          const settled = settleInner(kind, generation, outcome, retryAfterMs, rateLimit);
-          if (settled.applied && fingerprintOf(state) !== before) persist();
-          return settled;
-        })()
-      : settleInner(kind, generation, outcome, retryAfterMs, rateLimit);
+    let result: RateLimitSettleResult;
+    if (persistence) {
+      const state = stateFor(kind);
+      const before = fingerprintOf(state);
+      result = settleInner(kind, generation, outcome, retryAfterMs, rateLimit);
+      if (result.applied && fingerprintOf(state) !== before) persist();
+    } else {
+      result = settleInner(kind, generation, outcome, retryAfterMs, rateLimit);
+    }
     // @since task_1797270673953_105：结算就是「通道状态变了」的信号 ⇒ 唤醒在等这一路的那些路
     //   （试通 done ⇒ 通道关闭 ⇒ 等着的那一路立刻能准入；试通又 429 ⇒ 通道重开 ⇒ 它们继续等冷却）。
     notifyChannelWaiters(kind);
