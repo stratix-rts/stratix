@@ -737,6 +737,17 @@ export interface RateLimitAdmission {
    *   「普通限流（等几十秒）」—— 上层展示与审计都靠它。
    */
   readonly rateLimitKind?: RateLimitKind;
+  /**
+   * 拒绝的**原因分类**（@since task_1797270673953_105）——
+   *   `cooldown`（冷却期内：上游仍在限流）/ `probe_busy`（half-open 试通名额已被占）。
+   *
+   * why 要分类：两种拒绝的**后续动作不同** ——
+   *   `cooldown` 是「上游明确在限流」（新来的任务照既有语义快速失败：这是上游的答复，调用方自己重试）；
+   *   `probe_busy` 是「有一路正在试通，通道马上就要恢复」
+   *   （这一路**原地等待**即可 —— 烧掉它是白烧：进程压根没拉起，单子却被判死，
+   *     编组任务跟着连坐，见 mission_147 事故）。
+   */
+  readonly blockedBy?: 'cooldown' | 'probe_busy';
 }
 
 /** 终局口径：done（成功）/ rate_limited（限流）/ failed（其它失败）。 */
@@ -792,6 +803,21 @@ export interface RateLimitBreaker {
   ): RateLimitSettleResult;
   /** 观察口。 */
   stateOf(kind: AgentKind): RateLimitChannelView;
+  /**
+   * 等通道恢复（@since task_1797270673953_105）——
+   *   **半开试通名额被占**时的那一路：原地等，等试通结算、通道恢复后**自动续跑**。
+   *
+   * why 要这个口（mission_147 事故）：half-open 期间同通道的并发另一路，
+   *   今天被判死（failed）⇒ **零工作**（进程压根没拉起）却把编组任务连坐掉。
+   *   这一路的正确归宿是「等」—— 通道一恢复它就该跑，而不是白死一次。
+   *
+   * 口径：返回**准入通过**的那份 admission（调用方照常拉起进程）；
+   *   调用方被中止 ⇒ 返回 `null`（调用方按既有收尾口径处理，不静默挂死）。
+   */
+  waitForAdmission(
+    kind: AgentKind,
+    options?: { readonly signal?: AbortSignal }
+  ): Promise<RateLimitAdmission | null>;
   /**
    * 观察口：**通道清单**（@since task_264）—— 已经建出来的那些通道。
    *
@@ -1132,6 +1158,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
           generation: state.generation,
           message: `「${labelFor(kind)}」触发上游限流（429），通道熔断中（剩余约 ${Math.ceil(remaining / 1000)} 秒）`,
           retryAfterMs: remaining,
+          blockedBy: 'cooldown',
           ...(state.lastKind !== undefined ? { rateLimitKind: state.lastKind } : {}),
         };
       }
@@ -1152,11 +1179,88 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
         generation: state.generation,
         message: `「${labelFor(kind)}」正在试通（half-open），同通道的并发任务快速失败`,
         retryAfterMs: baseCooldownMs,
+        blockedBy: 'probe_busy',
         ...(state.lastKind !== undefined ? { rateLimitKind: state.lastKind } : {}),
       };
     }
 
     return { allowed: true, generation: state.generation };
+  };
+
+  /**
+   * 等通道恢复的**订阅表**（@since task_1797270673953_105）——
+   *   通道键 → 在等这一路的唤醒回调集合。
+   *
+   * why 是订阅而不是纯轮询：试通那一路**结算**（done / rate_limited / failed）就是恢复的信号 ——
+   *   熔断器是唯一知道「这条通道的状态变了」的地方 ⇒ 它一改就唤醒在等的那些路
+   *   （冷却到期没有事件可订阅 —— 过期是惰性判的 —— 那一段靠轮询兜底，见 {@link waitForChannelChange}）。
+   */
+  const channelWaiters = new Map<string, Set<() => void>>();
+
+  /** 唤醒这条通道上的等待者（通道状态变了）。 */
+  const notifyChannelWaiters = (kind: AgentKind): void => {
+    const key = groupChannel.get(kind) ?? kind;
+    const waiters = channelWaiters.get(key);
+    if (!waiters) return;
+    channelWaiters.delete(key);
+    for (const wake of waiters) wake();
+  };
+
+  /**
+   * 等一次「通道状态变化 / 轮询到期 / 被中止」（@since task_1797270673953_105）。
+   *
+   * @returns 通道变了或轮询到期 ⇒ `true`（继续问准入）；被中止 ⇒ `false`（调用方收尾）。
+   */
+  const waitForChannelChange = (
+    kind: AgentKind,
+    delayMs: number,
+    signal?: AbortSignal
+  ): Promise<boolean> =>
+    new Promise<boolean>((resolve) => {
+      const key = groupChannel.get(kind) ?? kind;
+      let settled = false;
+      const waiters = channelWaiters.get(key) ?? new Set<() => void>();
+      channelWaiters.set(key, waiters);
+      const cleanup = (): void => {
+        clearTimeout(timer);
+        waiters.delete(wake);
+        signal?.removeEventListener('abort', onAbort);
+      };
+      const finish = (woken: boolean): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(woken);
+      };
+      const wake = (): void => finish(true);
+      const onAbort = (): void => finish(false);
+      const timer = setTimeout(() => finish(true), delayMs);
+      waiters.add(wake);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      if (signal?.aborted) finish(false);
+    });
+
+  /**
+   * 等通道恢复（@since task_1797270673953_105）—— 见 {@link RateLimitBreaker.waitForAdmission}。
+   *
+   * 口径：循环问准入 —— 通了就交出去；没通就等（通道变化靠订阅、冷却到期靠轮询）。
+   *   被中止 ⇒ `null`（调用方自己收尾，不挂死）。
+   */
+  const waitForAdmission = async (
+    kind: AgentKind,
+    options?: { readonly signal?: AbortSignal }
+  ): Promise<RateLimitAdmission | null> => {
+    const signal = options?.signal;
+    for (;;) {
+      if (signal?.aborted) return null;
+      const admission = admit(kind);
+      if (admission.allowed) return admission;
+      // 轮询兜底：冷却到期没有事件可订阅（熔断器惰性判过期）⇒ 按剩余冷却定期再问一次。
+      //   上限 250ms（不热轮询）；下限 25ms（冷却已过期时很快就能再问一次）。
+      const delay = Math.min(Math.max(admission.retryAfterMs ?? 0, 25), 250);
+      const woken = await waitForChannelChange(kind, delay, signal);
+      if (!woken) return null;
+    }
   };
 
   const settleInner = (
@@ -1280,11 +1384,18 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     retryAfterMs?: number,
     rateLimit?: RateLimitSettleInfo
   ): RateLimitSettleResult => {
-    if (!persistence) return settleInner(kind, generation, outcome, retryAfterMs, rateLimit);
-    const state = stateFor(kind);
-    const before = fingerprintOf(state);
-    const result = settleInner(kind, generation, outcome, retryAfterMs, rateLimit);
-    if (result.applied && fingerprintOf(state) !== before) persist();
+    const result = persistence
+      ? (() => {
+          const state = stateFor(kind);
+          const before = fingerprintOf(state);
+          const settled = settleInner(kind, generation, outcome, retryAfterMs, rateLimit);
+          if (settled.applied && fingerprintOf(state) !== before) persist();
+          return settled;
+        })()
+      : settleInner(kind, generation, outcome, retryAfterMs, rateLimit);
+    // @since task_1797270673953_105：结算就是「通道状态变了」的信号 ⇒ 唤醒在等这一路的那些路
+    //   （试通 done ⇒ 通道关闭 ⇒ 等着的那一路立刻能准入；试通又 429 ⇒ 通道重开 ⇒ 它们继续等冷却）。
+    notifyChannelWaiters(kind);
     return result;
   };
 
@@ -1332,7 +1443,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
   const quotaGroups = (): readonly (readonly AgentKind[])[] =>
     parsedQuotaGroups.map((group) => [...group]);
 
-  return { admit, settle, stateOf, list, quotaGroups };
+  return { admit, settle, stateOf, list, quotaGroups, waitForAdmission };
 }
 
 /**
@@ -3253,6 +3364,18 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     readonly onAdmitted?: () => void;
     /** 熔断快速失败 —— 进程**没有**拉起（这时记「未拉起进程（熔断快速失败）」）。 */
     readonly onFastFail?: (admission: RateLimitAdmission) => void;
+    /**
+     * 熔断**暂挂**（@since task_1797270673953_105）——
+     *   半开试通名额被占 ⇒ 这一路**原地等**通道恢复（进程仍然没拉起，但它不会被判死）。
+     */
+    readonly onDefer?: (admission: RateLimitAdmission) => void;
+    /**
+     * 允许「半开试通名额被占」时**原地等待**（@since task_1797270673953_105）。
+     *
+     * why 是开关而不是默认行为：**冷却期内**（上游明确在限流）的快速失败是既有语义，
+     *   逐字不动；只有「试通位被占」这一种（通道马上就要恢复）才值得等。
+     */
+    readonly waitForProbeSlot?: boolean;
   }
 
   /**
@@ -3276,7 +3399,21 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     hooks?: BreakerSpawnHooks
   ): TaskTransportPort => ({
     async *spawn(prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> {
-      const admission = breaker.admit(kind);
+      let admission = breaker.admit(kind);
+      if (!admission.allowed && admission.blockedBy === 'probe_busy' && hooks?.waitForProbeSlot) {
+        // @since task_1797270673953_105：**半开试通位被占** ⇒ 这一路原地等，不烧单。
+        //   why：进程压根没拉起（零工作），判死就是白死 —— 而判死会让编组任务连坐
+        //   （mission_147 事故：4 单并发 assign，1 路占住试通位，另外 3 路被快速失败，
+        //   三张编组任务跟着完蛋）。等通道恢复后**自动续跑**才是对的归宿。
+        //   口径：等 ⇒ 拿到准入（照常拉起进程）；等不到（被中止）⇒ 落回快速失败（不挂死）。
+        hooks?.onDefer?.(admission);
+        logger(`[task-service] ${kind} 熔断试通位被占，等待放行：${admission.message ?? ''}`);
+        logRateLimit(`[task-service] 熔断暂挂（等待试通位） kind=${kind} 任务=${taskId}`);
+        const resumed = await breaker.waitForAdmission(kind, { signal: options?.signal });
+        if (resumed) {
+          admission = resumed;
+        }
+      }
       if (!admission.allowed) {
         // 冷却期内 / half-open 名额已被占：**不碰真实 transport**（绝不创建 CLI 进程）。
         // 会话留痕（@since task_1797157995870_15）：这条任务**没开工** ⇒ 如实告诉调用方。
@@ -6001,6 +6138,18 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             `agent=${kind}；${admission.message ?? '上游限流，通道已熔断'}`
           );
         },
+        // @since task_1797270673953_105：半开试通位被占 ⇒ **原地等**（不判死、不连坐编组任务）。
+        //   会话里如实记这一条（进程同样没拉起，但它没死 —— 等通道恢复后自动续跑）。
+        onDefer: (admission) => {
+          recorder.step(
+            task.id,
+            '未拉起进程（熔断试通位占用，等待放行）',
+            `agent=${kind}；${admission.message ?? '通道正在试通，等待放行'}`
+          );
+        },
+        // 只有**首发**这一路等（派单口径：half-open 期间的 assign 不再烧单）；
+        //   冷却期内的快速失败、pull / 续段路径的既有语义**逐字不动**。
+        waitForProbeSlot: true,
       });
       // 常规首发仍是新会话；仅开机对账写入 restartResume 标记的任务按落库 session 续接。
       // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 取活跃实例的项目根；M0 下为 undefined。
