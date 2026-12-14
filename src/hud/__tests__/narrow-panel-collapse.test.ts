@@ -127,7 +127,11 @@ describe('窄屏面板折叠（mission_1796617749565_88）', () => {
   });
 
   it('战场最小可见区：预留带只写在窄屏容器查询里（宽屏布局逐项不变）', () => {
-    expect(MAIN_SCREEN_STYLE).toContain('--hud-battle-min-h: 40cqh;');
+    // R2（mission_1797235389754_46）：刻度改成「视口中点 + 单位精灵半高」的公式
+    // （src/hud/layout/battle-reserve.ts），R1 的 40cqh 盖不住 640×900 的视口中点。
+    expect(MAIN_SCREEN_STYLE).toContain(
+      '--hud-battle-min-h: calc(50cqh + var(--hud-battle-sprite-half-h));',
+    );
     const narrowStart = MAIN_SCREEN_STYLE.indexOf('@container (max-width: 700px)');
     expect(narrowStart).toBeGreaterThan(-1);
     const narrowBlock = MAIN_SCREEN_STYLE.slice(narrowStart);
