@@ -285,16 +285,23 @@ for (const [name, run] of strategies) {
 try { await evaluate(`(() => { window.__rafStop = true; return true; })()`, sessionId, 3000); } catch { /* ignore */ }
 await sleep(800);
 
-/* ⑥ 还原采样前的全局选择集（净状态零变化） */
+/* ⑥ 还原全局选择集（净状态零变化）
+ *    默认还原成采样前那一组；若传 FORCE_SELECT=<unitId> 则强制选回该单位 ——
+ *    用于「本轮调试跑把全局选择集挪走了」时把它归位。
+ */
 const prevSel = state.selection?.unitIds || [];
-if (selectSent && prevSel.length && prevSel[0] !== unit.id) {
+const forceSel = process.env.FORCE_SELECT || '';
+const restoreTo = forceSel ? [forceSel] : prevSel;
+if (selectSent && restoreTo.length && restoreTo[0] !== unit.id) {
   try {
     await evaluate(`(() => {
-      window.__srfApp.emitCommand({ type: 'unit.select', unitIds: ${JSON.stringify(prevSel)}, mode: 'set' });
+      window.__srfApp.emitCommand({ type: 'unit.select', unitIds: ${JSON.stringify(restoreTo)}, mode: 'set' });
       return 'ok';
     })()`, sessionId, 4000);
-    log('已还原采样前的选择集：', JSON.stringify(prevSel));
+    log('已还原选择集 →', JSON.stringify(restoreTo));
   } catch (e) { log('还原选择集失败：', e.message); }
+} else {
+  log('选择集无需还原（当前即是目标态）');
 }
 
 const meta = {
