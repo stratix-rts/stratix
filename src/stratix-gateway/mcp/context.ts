@@ -67,7 +67,7 @@ import type {
   TaskPathAuthorizationOutcome,
 } from '../service/task-path-authorization';
 
-import type { GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, ProgramMcpPort, TaskReferenceFileProbe } from './types';
+import type { GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, ProgramMcpPort, TaskReferenceFileProbe, WipTouchedFilesProbe } from './types';
 
 
 export interface CoreMcpHostOptions {
@@ -101,6 +101,14 @@ export interface CoreMcpHostOptions {
     readonly branch: string;
     readonly characterId?: string;
   }) => Promise<McpBranchAvailability>;
+  /**
+   * **续 WIP 触点枚举探针**（@since task_1797257833770_50）—— 接到 `host.wipTouchedFiles`：
+   * 派单**受理前**据此做「续 WIP 预检」（同一 baseCommit 上 `touched − allowedPaths`
+   * 差集非空 ⇒ 零副作用拒收；显式 allowForeign 放行并留痕）。
+   * 生产实现 = stratix-gateway/service/wip-touched-files.ts（git + 工作区登记处的只读探针）。
+   * 缺省 = 不挂这个键 ⇒ 派单行为逐字不变（没有执行环 / 没有 git 的宿主）。
+   */
+  readonly wipTouchedFiles?: WipTouchedFilesProbe;
   /**
    * 残单收编口（@since task_1797086285215_18）—— 接到 `host.adoptResidualTask`：
    * 把「账本里在办、世界态里没有」的行收编进世界态（三口径对齐用）。
@@ -450,6 +458,10 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     // 分支可用性探针（@since task_1797096446632_29）：派单受理前的分支前置校验据此生效
     //   （指定分支已被占用 ⇒ 零副作用拒收）；没给就不挂这个键 —— 派单行为逐字不变。
     ...(options.branchAvailability ? { branchAvailability: options.branchAvailability } : {}),
+    // 续 WIP 触点探针（@since task_1797257833770_50）：派单受理前的续 WIP 预检据此生效
+    //   （同一 baseCommit 上 touched − allowedPaths 差集非空 ⇒ 零副作用拒收）；
+    //   没给就不挂这个键 —— 派单行为逐字不变。
+    ...(options.wipTouchedFiles ? { wipTouchedFiles: options.wipTouchedFiles } : {}),
     // 残单收编口（@since task_1797086285215_18）：缺省不挂这个键 —— 没有账本通路的宿主
     //   保持旧口径（status / cancel 只认世界态里已有的任务）。
     ...(options.adoptResidualTask ? { adoptResidualTask: options.adoptResidualTask } : {}),
