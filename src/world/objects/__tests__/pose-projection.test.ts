@@ -17,14 +17,17 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import type { CharacterTask, MissionView, ReplayBeat } from '../../../core/types';
-import { MapBoard, type MapBuilding } from '../task-building';
+import type { CharacterTask, MissionView, Point, ReplayBeat } from '../../../core/types';
+import { BUILDING_SIZE, MapBoard, type FacilityType, type MapBuilding } from '../task-building';
 import {
   POSE_SAMPLE_GRID_MS,
   baseStandbyPosition,
+  facilityStationPosition,
   sample60s,
   unitPoseAt,
   worldAt,
+  type FacilityGeometry,
+  type FacilityOrientation,
   type ManualPlacement,
 } from '../pose-projection';
 import { StratixDatabase } from '../../../stratix-database/StratixDatabase';
@@ -158,6 +161,96 @@ describe('unitPoseAt：pinned 优先 + 投影随事件变化', () => {
     ];
     const pose = unitPoseAt('ch_a', 700, events, [], buildings);
     expect(pose.phase).toBe('queued');
+  });
+});
+
+describe('facilityStationPosition：设施内工位纯投影', () => {
+  const geometry: FacilityGeometry = { x: 100, y: 200, width: 80, height: 40 };
+  const cases: readonly (readonly [FacilityType, string, Point])[] = [
+    ['workshop', 'general', { x: 100, y: 200 }],
+    ['library', 'research', { x: 80, y: 190 }],
+    ['library', 'writing', { x: 100, y: 190 }],
+    ['library', 'teaching', { x: 120, y: 190 }],
+    ['laboratory', 'test', { x: 80, y: 210 }],
+    ['laboratory', 'testing', { x: 80, y: 210 }],
+    ['laboratory', 'review', { x: 100, y: 210 }],
+    ['studio', 'design', { x: 120, y: 210 }],
+    ['studio', 'art', { x: 120, y: 200 }],
+  ];
+
+  test.each(cases)('%s × %s 逐例钉死坐标且重复调用一致', (facilityType, kind, expected) => {
+    const first = facilityStationPosition(geometry, facilityType, kind);
+    expect(first).toEqual(expected);
+    expect(facilityStationPosition(geometry, facilityType, kind)).toEqual(first);
+    expect(geometry).toEqual({ x: 100, y: 200, width: 80, height: 40 });
+  });
+
+  test.each([
+    [0, { x: 80, y: 190 }],
+    [90, { x: 110, y: 180 }],
+    [180, { x: 120, y: 210 }],
+    [270, { x: 90, y: 220 }],
+  ] as readonly (readonly [FacilityOrientation, Point])[])(
+    '朝向 %i° 旋转同一个局部工位',
+    (orientation, expected) => {
+      expect(facilityStationPosition({ ...geometry, orientation }, 'library', 'research'))
+        .toEqual(expected);
+    }
+  );
+
+  test.each([
+    ['library', 'not-a-kind'],
+    ['workshop', 'research'],
+    ['castle', 'research'],
+    [undefined, 'research'],
+    [undefined, undefined],
+  ])('非法或缺省组合 %s × %s 回设施中心', (facilityType, kind) => {
+    expect(() => facilityStationPosition(geometry, facilityType, kind)).not.toThrow();
+    expect(facilityStationPosition(geometry, facilityType, kind)).toEqual({ x: 100, y: 200 });
+  });
+
+  test('unitPoseAt、worldAt 与回放采样消费同一个工位函数', () => {
+    const anchor = realBuildings().find((item) => item.id === 't1')!;
+    const building: MapBuilding = { ...anchor, kind: 'research', facilityType: 'library' };
+    const expected = facilityStationPosition(
+      { x: building.x, y: building.y, width: BUILDING_SIZE, height: BUILDING_SIZE },
+      'library',
+      'research'
+    );
+    const pose = unitPoseAt('ch_a', 1_500, EVENTS, [], [building]);
+    expect(pose).toMatchObject(expected);
+    expect(worldAt(1_500, EVENTS, [], [building]).units[0]).toMatchObject(expected);
+    const frames = sample60s(EVENTS, { from: 0, to: 1_000 }, { buildings: [building] });
+    expect(frames[0].beats[0].pose).toMatchObject(expected);
+  });
+
+  test('awaiting_approval 保持建筑坐标，实时与回放都不落工位', () => {
+    const anchor = realBuildings().find((item) => item.id === 't1')!;
+    const building: MapBuilding = { ...anchor, kind: 'research', facilityType: 'library' };
+    const events: readonly ReplayBeat[] = [
+      { at: 1_000, kind: 'spawn', characterId: 'ch_a', taskId: 't1' },
+      {
+        at: 2_000,
+        kind: 'work',
+        characterId: 'ch_a',
+        taskId: 't1',
+        taskStatus: 'awaiting_approval',
+      },
+    ];
+    const expected = {
+      x: building.x,
+      y: building.y,
+      source: 'projected',
+      phase: 'awaiting_approval',
+      posture: 'awaiting',
+    } as const;
+
+    const pose = unitPoseAt('ch_a', 2_500, events, [], [building]);
+    expect(pose).toEqual(expected);
+    expect(unitPoseAt('ch_a', 2_500, events, [], [building])).toEqual(pose);
+    expect(worldAt(2_500, events, [], [building]).units[0]).toMatchObject(expected);
+    const frames = sample60s(events, { from: 0, to: 2_000 }, { buildings: [building] });
+    expect(frames[0].beats[1].pose).toEqual(expected);
   });
 });
 
