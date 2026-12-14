@@ -650,7 +650,12 @@ export function defineSessionPanel(): typeof HTMLElement {
                why 用 allow-discrete + @starting-style：display:none 会掐断过渡，
                改成离散过渡后收起能播完淡出、展开能播淡入（纯 CSS，无 JS 计时器）。 */
             opacity: 1;
-            transform: translateY(0);
+            /* 基态不写 transform（task_1797229384787_24）：恒等的 translateY(0) 计算出来也是
+               matrix(...) ⇒ 非 none ⇒ .body 永久自成 stacking context，把历史抽屉
+               （.drawer，overlay 档 45）困在面板局部上下文里，窄屏下压不过 fixed 的
+               角件小地图（sticky 档 40）。收起/展开的位移过渡不受影响 —— 从
+               translateY(-6px)（@starting-style / 折叠态）到 none 照常插值；
+               过渡进行中的 200ms 里短暂成栈无碍（那时抽屉本来就是收着的）。 */
             transition: opacity var(--srf-motion-panel), transform var(--srf-motion-panel), display var(--srf-motion-panel) allow-discrete;
           }
           :host([collapsed]) .body { display: none; opacity: 0; transform: translateY(-6px); }
@@ -741,6 +746,12 @@ export function defineSessionPanel(): typeof HTMLElement {
             border: var(--srf-border-width) solid var(--srf-border);
             border-radius: var(--srf-radius);
             background: var(--srf-panel-elevated);
+            /* 焦点浮层档（overlay）：窄屏（container query ≤700px）下抽屉在面板文档流里，
+               压不过 fixed 的角件小地图（sticky 档 40）——抽屉展开时要盖住它（语义见
+               theme/layer-tokens.ts：overlay 档 = 焦点浮层，压住角件）。position:relative
+               让 z-index 在本面板内生效，不抬高整条面板。 */
+            position: relative;
+            z-index: var(--srf-z-overlay, 45);
           }
           .drawer-head { display: flex; align-items: center; gap: var(--srf-spacing-xs); min-width: 0; }
           .drawer-title { flex: 1 1 0; min-width: 0; font-size: var(--srf-font-size-body); font-weight: var(--srf-font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

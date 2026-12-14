@@ -1,0 +1,831 @@
+{
+ "label": "b",
+ "startedAt": 1797232501157,
+ "vitePort": 7747,
+ "servicePort": 7724,
+ "viewport": {
+  "narrow": "640x900",
+  "wide": "1440x900"
+ },
+ "notes": [
+  "数据面：真服务（world-sync 127.0.0.1:7724）+ 真前端 vite 127.0.0.1:7747（非默认端口）。",
+  "会话样本由页内 fetch 拦截供长会话（只拦会话事件 REST 路径，其余放行 —— 面板走真读口）。",
+  "取证口径：抽屉关/开两态 × strat-minimap / [data-role=drawer] 的 getBoundingClientRect +",
+  "  getComputedStyle + 宿主链（穿 shadow root）+ 抽屉首段消息右缘点的 elementsFromPoint。",
+  "机器判定：窄屏抽屉打开时小地图矩形与抽屉矩形相交 = fail；elementsFromPoint 命中链出现 strat-minimap = fail；",
+  "  宽屏回归：小地图仍可见、层位事实不变。"
+ ],
+ "frames": {
+  "narrow": {
+   "opened": {
+    "panelFound": true,
+    "drawerOpen": true,
+    "minimap": {
+     "present": true,
+     "rect": {
+      "x": 422,
+      "y": 742,
+      "width": 202,
+      "height": 142
+     },
+     "computedStyle": {
+      "position": "fixed",
+      "zIndex": "40",
+      "right": "16px",
+      "bottom": "16px"
+     },
+     "hostChain": [
+      {
+       "tag": "strat-minimap",
+       "rect": {
+        "x": 422,
+        "y": 742,
+        "width": 202,
+        "height": 142
+       },
+       "position": "fixed",
+       "zIndex": "40",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "id": "hud-root",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 640,
+        "height": 900
+       },
+       "position": "absolute",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "id": "hud-side",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 640,
+        "height": 900
+       },
+       "position": "absolute",
+       "zIndex": "10",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "id": "app",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 640,
+        "height": 900
+       },
+       "position": "relative",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "body",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 640,
+        "height": 900
+       },
+       "position": "static",
+       "zIndex": "auto",
+       "containerType": "normal"
+      }
+     ]
+    },
+    "drawer": {
+     "rect": {
+      "x": 13,
+      "y": 615.9,
+      "width": 614,
+      "height": 284
+     },
+     "firstText": null,
+     "hostChain": [
+      {
+       "tag": "div",
+       "cls": "drawer",
+       "rect": {
+        "x": 13,
+        "y": 615.9,
+        "width": 614,
+        "height": 284
+       },
+       "position": "relative",
+       "zIndex": "45",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "rect": {
+        "x": 13,
+        "y": 615.9,
+        "width": 614,
+        "height": 284
+       },
+       "position": "static",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "cls": "body-main",
+       "rect": {
+        "x": 13,
+        "y": 374.9,
+        "width": 614,
+        "height": 525
+       },
+       "position": "static",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "cls": "body",
+       "rect": {
+        "x": 13,
+        "y": 374.9,
+        "width": 614,
+        "height": 525
+       },
+       "position": "static",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "cls": "panel",
+       "part": "panel",
+       "rect": {
+        "x": 0,
+        "y": 326.9,
+        "width": 640,
+        "height": 586
+       },
+       "position": "static",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "strat-session-panel",
+       "rect": {
+        "x": 0,
+        "y": 326.9,
+        "width": 640,
+        "height": 586
+       },
+       "position": "static",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "cls": "hud-session-slot hud-surface",
+       "rect": {
+        "x": 0,
+        "y": 326.9,
+        "width": 640,
+        "height": 586
+       },
+       "position": "static",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "cls": "hud-rail-right",
+       "rect": {
+        "x": 0,
+        "y": 288.1,
+        "width": 640,
+        "height": 688.8
+       },
+       "position": "static",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "cls": "hud-root",
+       "part": "root",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 640,
+        "height": 900
+       },
+       "position": "relative",
+       "zIndex": "auto",
+       "containerType": "size"
+      },
+      {
+       "tag": "div",
+       "id": "hud-root",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 640,
+        "height": 900
+       },
+       "position": "absolute",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "id": "hud-side",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 640,
+        "height": 900
+       },
+       "position": "absolute",
+       "zIndex": "10",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "id": "app",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 640,
+        "height": 900
+       },
+       "position": "relative",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "body",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 640,
+        "height": 900
+       },
+       "position": "static",
+       "zIndex": "auto",
+       "containerType": "normal"
+      }
+     ]
+    },
+    "occlusion": {
+     "point": {
+      "x": 523,
+      "y": 813
+     },
+     "pointKind": "overlap-center",
+     "stack": [
+      {
+       "tag": "strat-session-panel",
+       "zIndex": "auto",
+       "position": "static",
+       "inMinimapTree": false,
+       "inDrawerTree": false
+      },
+      {
+       "tag": "strat-minimap",
+       "zIndex": "40",
+       "position": "fixed",
+       "inMinimapTree": true,
+       "inDrawerTree": false
+      },
+      {
+       "tag": "strat-session-panel",
+       "zIndex": "auto",
+       "position": "static",
+       "inMinimapTree": false,
+       "inDrawerTree": false
+      },
+      {
+       "tag": "div",
+       "cls": "hud-session-slot hud-surface",
+       "zIndex": "auto",
+       "position": "static",
+       "inMinimapTree": false,
+       "inDrawerTree": false
+      },
+      {
+       "tag": "canvas",
+       "zIndex": "auto",
+       "position": "static",
+       "inMinimapTree": false,
+       "inDrawerTree": false
+      },
+      {
+       "tag": "div",
+       "id": "battlefield",
+       "zIndex": "0",
+       "position": "absolute",
+       "inMinimapTree": false,
+       "inDrawerTree": false
+      },
+      {
+       "tag": "div",
+       "id": "app",
+       "zIndex": "auto",
+       "position": "relative",
+       "inMinimapTree": false,
+       "inDrawerTree": false
+      },
+      {
+       "tag": "body",
+       "zIndex": "auto",
+       "position": "static",
+       "inMinimapTree": false,
+       "inDrawerTree": false
+      }
+     ]
+    },
+    "overlaps": {
+     "drawerVsMinimap": true
+    }
+   },
+   "closed": {
+    "panelFound": true,
+    "drawerOpen": false,
+    "minimap": {
+     "present": true,
+     "rect": {
+      "x": 422,
+      "y": 742,
+      "width": 202,
+      "height": 142
+     },
+     "computedStyle": {
+      "position": "fixed",
+      "zIndex": "40",
+      "right": "16px",
+      "bottom": "16px"
+     },
+     "hostChain": [
+      {
+       "tag": "strat-minimap",
+       "rect": {
+        "x": 422,
+        "y": 742,
+        "width": 202,
+        "height": 142
+       },
+       "position": "fixed",
+       "zIndex": "40",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "id": "hud-root",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 640,
+        "height": 900
+       },
+       "position": "absolute",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "id": "hud-side",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 640,
+        "height": 900
+       },
+       "position": "absolute",
+       "zIndex": "10",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "id": "app",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 640,
+        "height": 900
+       },
+       "position": "relative",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "body",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 640,
+        "height": 900
+       },
+       "position": "static",
+       "zIndex": "auto",
+       "containerType": "normal"
+      }
+     ]
+    },
+    "drawer": {
+     "rect": null,
+     "firstText": null,
+     "hostChain": []
+    },
+    "occlusion": {
+     "point": null,
+     "pointKind": null,
+     "stack": null
+    },
+    "overlaps": {
+     "drawerVsMinimap": false
+    }
+   },
+   "errors": [
+    "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ]
+  },
+  "wide": {
+   "opened": {
+    "panelFound": true,
+    "drawerOpen": true,
+    "minimap": {
+     "present": true,
+     "rect": {
+      "x": 1222,
+      "y": 742,
+      "width": 202,
+      "height": 142
+     },
+     "computedStyle": {
+      "position": "fixed",
+      "zIndex": "40",
+      "right": "16px",
+      "bottom": "16px"
+     },
+     "hostChain": [
+      {
+       "tag": "strat-minimap",
+       "rect": {
+        "x": 1222,
+        "y": 742,
+        "width": 202,
+        "height": 142
+       },
+       "position": "fixed",
+       "zIndex": "40",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "id": "hud-root",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900
+       },
+       "position": "absolute",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "id": "hud-side",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900
+       },
+       "position": "absolute",
+       "zIndex": "10",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "id": "app",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900
+       },
+       "position": "relative",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "body",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900
+       },
+       "position": "static",
+       "zIndex": "auto",
+       "containerType": "normal"
+      }
+     ]
+    },
+    "drawer": {
+     "rect": {
+      "x": 1081,
+      "y": 111.8,
+      "width": 334,
+      "height": 284
+     },
+     "firstText": null,
+     "hostChain": [
+      {
+       "tag": "div",
+       "cls": "drawer",
+       "rect": {
+        "x": 1081,
+        "y": 111.8,
+        "width": 334,
+        "height": 284
+       },
+       "position": "relative",
+       "zIndex": "45",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "rect": {
+        "x": 1081,
+        "y": 111.8,
+        "width": 334,
+        "height": 284
+       },
+       "position": "static",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "cls": "body-main",
+       "rect": {
+        "x": 1081,
+        "y": -129.2,
+        "width": 334,
+        "height": 525
+       },
+       "position": "static",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "cls": "body",
+       "rect": {
+        "x": 1081,
+        "y": -129.2,
+        "width": 334,
+        "height": 525
+       },
+       "position": "static",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "cls": "panel",
+       "part": "panel",
+       "rect": {
+        "x": 1068,
+        "y": -177.2,
+        "width": 360,
+        "height": 586
+       },
+       "position": "static",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "strat-session-panel",
+       "rect": {
+        "x": 1068,
+        "y": -177.2,
+        "width": 360,
+        "height": 586
+       },
+       "position": "static",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "cls": "hud-session-slot hud-surface",
+       "rect": {
+        "x": 1068,
+        "y": 90.8,
+        "width": 360,
+        "height": 305.1
+       },
+       "position": "static",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "cls": "hud-rail-right",
+       "rect": {
+        "x": 1068,
+        "y": 52,
+        "width": 360,
+        "height": 678
+       },
+       "position": "absolute",
+       "zIndex": "20",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "cls": "hud-root",
+       "part": "root",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900
+       },
+       "position": "relative",
+       "zIndex": "auto",
+       "containerType": "size"
+      },
+      {
+       "tag": "div",
+       "id": "hud-root",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900
+       },
+       "position": "absolute",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "id": "hud-side",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900
+       },
+       "position": "absolute",
+       "zIndex": "10",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "id": "app",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900
+       },
+       "position": "relative",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "body",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900
+       },
+       "position": "static",
+       "zIndex": "auto",
+       "containerType": "normal"
+      }
+     ]
+    },
+    "occlusion": {
+     "point": null,
+     "pointKind": null,
+     "stack": null
+    },
+    "overlaps": {
+     "drawerVsMinimap": false
+    }
+   },
+   "closed": {
+    "panelFound": true,
+    "drawerOpen": false,
+    "minimap": {
+     "present": true,
+     "rect": {
+      "x": 1222,
+      "y": 742,
+      "width": 202,
+      "height": 142
+     },
+     "computedStyle": {
+      "position": "fixed",
+      "zIndex": "40",
+      "right": "16px",
+      "bottom": "16px"
+     },
+     "hostChain": [
+      {
+       "tag": "strat-minimap",
+       "rect": {
+        "x": 1222,
+        "y": 742,
+        "width": 202,
+        "height": 142
+       },
+       "position": "fixed",
+       "zIndex": "40",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "id": "hud-root",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900
+       },
+       "position": "absolute",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "id": "hud-side",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900
+       },
+       "position": "absolute",
+       "zIndex": "10",
+       "containerType": "normal"
+      },
+      {
+       "tag": "div",
+       "id": "app",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900
+       },
+       "position": "relative",
+       "zIndex": "auto",
+       "containerType": "normal"
+      },
+      {
+       "tag": "body",
+       "rect": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900
+       },
+       "position": "static",
+       "zIndex": "auto",
+       "containerType": "normal"
+      }
+     ]
+    },
+    "drawer": {
+     "rect": null,
+     "firstText": null,
+     "hostChain": []
+    },
+    "occlusion": {
+     "point": null,
+     "pointKind": null,
+     "stack": null
+    },
+    "overlaps": {
+     "drawerVsMinimap": false
+    }
+   },
+   "errors": [
+    "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ]
+  }
+ },
+ "failures": [],
+ "finishedAt": 1797232518120
+}

@@ -385,7 +385,9 @@ export const MAIN_SCREEN_STYLE = `
     /* 右下角是小地图（200×120 + 标题栏）—— 右栏的下边界按它的高度让开。 */
     bottom: calc(var(--hud-corner-stack-h) + var(--hud-gap));
     width: min(360px, 30vw);
-    z-index: ${zVar('panel')};
+    /* 栏级层位不写在基态（task_1797229384787_24）：z-index 只对宽屏的 absolute 布局有意义，
+       挪进下面的宽屏容器块（见「宽屏右栏层位」注释）—— 窄屏 static 流内若保留 panel 档，
+       栏会自成 stacking context，把会话历史抽屉（overlay 45）困在 z=20 局部上下文里。 */
     display: flex;
     flex-direction: column;
     gap: var(--hud-gap);
@@ -606,6 +608,15 @@ export const MAIN_SCREEN_STYLE = `
       height: auto;
       max-height: none;
     }
+    /* 窄屏（≤700px）右栏不设栏级层位（task_1797229384787_24）：上面组规则把栏退成
+       static 流内，若保留宽屏的 panel 档 z-index，栏的父容器（.hud-root）是布局容器，
+       子元素的 z 不受 static 限制照常生效 ⇒ 栏自成 stacking context，把会话历史抽屉
+       （session-panel .drawer，overlay 档 45）困在 z=20 的局部上下文里，抽屉展开时
+       整体压不过 fixed 的角件小地图（sticky 档 40），消息右缘被盖住
+       （取证 reports/ui-ab/2026-12-14/minimap-drawer/capture/）。
+       why 不是把整条右栏抬到 overlay 档：栏内面板有不透明底，整栏抬 45 会把小地图
+       整个盖掉 = 变相卸载角件。基态本就不写栏级 z（见 .hud-rail-right 基态注释），
+       宽屏由下方宽屏容器块恢复。 */
     /* narrow-rail 修复（mission_1796754020384_1）：上面那条把左栏一起「放平」了
        （max-height: none）—— 「派任务」表单比视口高时，栏跟着内容长出视口，
        全屏又没有滚动容器（document overflow hidden）⇒「派发 / 取消」与看板首行够不着
@@ -659,6 +670,17 @@ export const MAIN_SCREEN_STYLE = `
     .hud-bottom-bar { display: block; transform: none; }
     .hud-bottom-bar-body { width: auto; padding: var(--hud-gap); }
     .hud-bottom-bar-body > .hud-surface { width: auto; height: auto; overflow: visible; }
+  }
+  /* 宽屏右栏层位（task_1797229384787_24）：宽屏的右栏是 absolute 浮层（叠在战场之上），
+     栏级层位在这里才有意义 —— panel 档（20）。只对「宽屏」生效：精确补集写成
+     not (max-width: 700px)，与上面窄屏块互斥、无断档；窄屏 static 流内不设栏级 z，
+     会话历史抽屉（overlay 档 45）不被困在栏级局部上下文里（见窄屏块内注释）。
+     why 放容器块而不留基态：基态一旦带 z，窄屏退 static 后它照常生效（栏父级是
+     布局容器）—— 正是抽屉被困的根因。 */
+  @container not (max-width: 700px) {
+    .hud-rail-right {
+      z-index: ${zVar('panel')};
+    }
   }
   /* task_239_02_01 R4：仅在真实全景的窄屏收起工作覆盖件；相机离开后原 DOM 自动恢复。
      顶栏、gateway/world-sync、战场空态、toast 与错误光晕均不在隐藏清单内。 */
