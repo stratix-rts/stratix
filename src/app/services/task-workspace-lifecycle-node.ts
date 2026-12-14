@@ -7,6 +7,7 @@
 
 import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
+import type { Dirent, Stats } from 'fs';
 import path from 'path';
 
 import type { TaskDeliveryContract, TaskStatus } from '../../core/types';
@@ -226,6 +227,172 @@ async function packageLockfilesMatch(
   return sourceLock.equals(baselineLock);
 }
 
+/**
+ * 工作区自有引擎软链的**确保 + 修复**（@since task_1797274250204_3）。
+ *
+ * why 需要它：工作区顶层 `node_modules` 是指向共享检出的软链（形态不变），共享检出里的
+ * `@stratix/task-engine` 又指向**共享检出自己**的 packages/task-engine —— 那是**别家的陈旧 dist**。
+ * 工作区真正能自己说了算的入口是 `src/node_modules/@stratix/task-engine`：src/** 下的导入者
+ * （全部业务代码）先命中它，于是 tsc 读到的是工作区自己的引擎，而不是别家的。
+ *
+ * 既有实现只在「链缺失」时建链，链存在但**指向别处**（主检出、别的 worktree、被模板复制
+ * 过来的绝对链）时原样留着 ⇒ tsc 读别家引擎。本函数把这一类**纠正**回工作区自己的包。
+ *
+ * 相对链（`../../../packages/task-engine`）是刻意选的：绝对链在目录被复制/搬走后会指向原处，
+ * 相对链跟着目录走。正常形态（链已指向自家引擎）零变更 —— 只查不建。
+ */
+const ENGINE_LINK_RELATIVE_TARGET = '../../../packages/task-engine';
+
+async function ensureWorktreeTaskEngineLink(
+  directory: string,
+  logger: (line: string) => void,
+): Promise<void> {
+  const enginePackage = path.join(directory, 'packages', 'task-engine');
+  if (!(await pathExists(enginePackage))) return;
+  const engineLink = path.join(directory, 'src', 'node_modules', '@stratix', 'task-engine');
+
+  let resolved: string | null = null;
+  try {
+    resolved = await fs.realpath(engineLink);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ELOOP') throw error;
+    resolved = null;
+  }
+  const expected = await fs.realpath(enginePackage);
+  if (resolved === expected) return;
+
+  await fs.mkdir(path.dirname(engineLink), { recursive: true });
+  const existing = await fs.lstat(engineLink).catch(() => null);
+  if (existing) {
+    // 软链只摘链本身（不碰它的目标目录）；真目录才递归删。
+    if (existing.isSymbolicLink()) await fs.unlink(engineLink);
+    else await fs.rm(engineLink, { recursive: true, force: true });
+  }
+  await fs.symlink(ENGINE_LINK_RELATIVE_TARGET, engineLink, 'dir');
+  const nowResolved = await fs.realpath(engineLink);
+  if (nowResolved !== expected) {
+    throw new Error(
+      `工作区 @stratix/task-engine 软链指向异常：期望 ${expected}，实得 ${nowResolved}`
+    );
+  }
+  logger(
+    `[task-workspace] 工作区 @stratix/task-engine 软链已${resolved ? '纠正' : '建立'}：`
+    + `${resolved ?? '<缺失>'} -> ${ENGINE_LINK_RELATIVE_TARGET}（工作区自有引擎）`
+  );
+}
+
+/**
+ * 依赖目录形态取证（@since task_1797274250204_3）—— 只读，不改任何东西。
+ *
+ * 四种形态：
+ * - 'symlink' —— 正常形态：node_modules 是软链（指向共享依赖）。
+ * - 'absent' —— 没有 node_modules（软链闸因锁文件不一致而跳过软链的既有形态）。
+ * - 'overlay' —— **本地 overlay**：node_modules 是实目录，但内容仍是共享依赖的物化
+ *   （顶层以下只有软链，没有真实文件），且 `@stratix/task-engine` 指向**工作区自己的**引擎包。
+ * - 'real_directory' —— 本地实装形态（npm install 之类）：实目录里有真实文件，依赖集已与共享那份分叉。
+ *
+ * why 区分 overlay 与 real_directory：门禁要拦的是**依赖集分叉**（本地实装会让门禁跑的
+ * 依赖与共享那份不是同一套，结论不可比），而不是「node_modules 是目录」这件事本身。
+ * 事故单（task_1797268131392_88 / task_1797271373430_111）就是 overlay 形态被当成实装形态误杀。
+ */
+export type WorktreeNodeModulesForm = 'symlink' | 'absent' | 'overlay' | 'real_directory';
+
+/** overlay 取证的扫描预算：软链农场条目多（~700），但每层都不跟随软链 ⇒ 遍历很浅。 */
+const OVERLAY_SCAN_MAX_ENTRIES = 5000;
+
+async function hasOnlyLinkedPackages(modulesDirectory: string): Promise<boolean> {
+  let budget = OVERLAY_SCAN_MAX_ENTRIES;
+  const stack: { readonly directory: string; readonly depth: number }[] = [
+    { directory: modulesDirectory, depth: 0 },
+  ];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    let entries: Dirent[];
+    try {
+      entries = await fs.readdir(current.directory, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const entry of entries) {
+      budget -= 1;
+      if (budget < 0) return false;
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        // 顶层（含 @scope 容器）允许是真目录；再往下的真目录 = 本地实装的包内容。
+        if (current.depth === 0) {
+          stack.push({ directory: path.join(current.directory, entry.name), depth: current.depth + 1 });
+          continue;
+        }
+        return false;
+      }
+      // 顶层真实文件（npm 写的 .package-lock.json 之类）放行；更深的真实文件 = 本地实装。
+      if (current.depth > 0) return false;
+    }
+  }
+  return true;
+}
+
+async function isWorkspaceOwnEngineLink(cwd: string): Promise<boolean> {
+  const ownPackage = path.join(cwd, 'packages', 'task-engine');
+  if (!(await pathExists(ownPackage))) return false;
+  const link = path.join(cwd, 'node_modules', '@stratix', 'task-engine');
+  try {
+    if (!(await fs.lstat(link)).isSymbolicLink()) return false;
+    return await fs.realpath(link) === await fs.realpath(ownPackage);
+  } catch {
+    return false;
+  }
+}
+
+export async function classifyWorktreeNodeModules(cwd: string): Promise<WorktreeNodeModulesForm> {
+  const modulesDirectory = path.join(cwd, 'node_modules');
+  let stat: Stats;
+  try {
+    stat = await fs.lstat(modulesDirectory);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'absent';
+    throw error;
+  }
+  if (stat.isSymbolicLink()) return 'symlink';
+  if (!stat.isDirectory()) return 'real_directory';
+  const entries = await fs.readdir(modulesDirectory).catch(() => [] as string[]);
+  if (entries.length === 0) return 'real_directory';
+  if (!(await hasOnlyLinkedPackages(modulesDirectory))) return 'real_directory';
+  if (!(await isWorkspaceOwnEngineLink(cwd))) return 'real_directory';
+  return 'overlay';
+}
+
+/**
+ * 依赖形态的**豁免登记**（@since task_1797274250204_3）—— 交付复核前把豁免写进登记处。
+ *
+ * 三条来源，任一为真即视为「已登记豁免」：
+ *   ① 登记处已登记 'exempt_real'（既有口径：锁文件不一致 ⇒ 本地实装豁免）；
+ *   ② 交付合同自带豁免登记（contract.nodeModulesDependency === 'exempt_real'）；
+ *   ③ 现场取证为 overlay 形态（依赖集仍是共享那份的物化）⇒ 本次**登记**豁免。
+ *
+ * why ③ 可以自动登记：overlay 与正常软链形态**依赖集相同**（顶层以下全是软链），
+ * 门禁跑的依赖与共享那份一致 ⇒ 结论可比；门禁真正要拦的是依赖集分叉的本地实装，
+ * 那一种取证结果是 'real_directory' ⇒ 照旧拒收（既有行为零变更）。
+ */
+async function resolveNodeModulesDependency(
+  cwd: string,
+  registered: TaskWorkspaceNodeModulesDependency | undefined,
+  contractExempt: boolean,
+  logger: (line: string) => void,
+): Promise<TaskWorkspaceNodeModulesDependency | undefined> {
+  if (registered === 'exempt_real' || contractExempt) return 'exempt_real';
+  const form = await classifyWorktreeNodeModules(cwd);
+  if (form === 'overlay') {
+    logger(
+      `[task-workspace] 依赖实目录取证为本地 overlay（依赖集仍是共享那份、引擎指向工作区自有），登记豁免：`
+      + `${path.join(cwd, 'node_modules')}`
+    );
+    return 'exempt_real';
+  }
+  return registered;
+}
+
 /** Claude Code 风格的依赖软链 + .worktreeinclude 小文件复制。 */
 export async function prepareWorktreeIgnoredFiles(
   sourceRoot: string,
@@ -249,12 +416,7 @@ export async function prepareWorktreeIgnoredFiles(
     }
   }
 
-  const enginePackage = path.join(directory, 'packages', 'task-engine');
-  const engineLink = path.join(directory, 'src', 'node_modules', '@stratix', 'task-engine');
-  if (await pathExists(enginePackage) && !(await pathExists(engineLink))) {
-    await fs.mkdir(path.dirname(engineLink), { recursive: true });
-    await fs.symlink('../../../packages/task-engine', engineLink, 'dir');
-  }
+  await ensureWorktreeTaskEngineLink(directory, logger);
 
   const includeFile = path.join(sourceRoot, '.worktreeinclude');
   if (!(await pathExists(includeFile))) return;
@@ -1031,6 +1193,26 @@ export function createNodeTaskWorkspaceLifecycle(
       await writeJsonAtomic(result.auditPath, audit);
       return { ...result, audit };
     };
+    /**
+     * 交付复核前的**豁免登记**（@since task_1797274250204_3）。
+     *
+     * why 在复核前做：门禁判「实目录未登记豁免」时，豁免必须**已经在登记处/合同里**，
+     * 否则整单被拒（事故单 task_1797268131392_88 / task_1797271373430_111 就是这么冤死的）。
+     * 现场取证（overlay 形态）与合同自带登记都在这一步落进登记处 ⇒ 复核与验尸读同一份口径。
+     */
+    const resolveDependency = async (): Promise<TaskWorkspaceNodeModulesDependency | undefined> => {
+      const dependency = await resolveNodeModulesDependency(
+        current.directory,
+        current.nodeModulesDependency,
+        current.delivery?.nodeModulesDependency === 'exempt_real',
+        (line) => options.logger?.(line),
+      );
+      if (dependency !== current.nodeModulesDependency) {
+        current = { ...current, nodeModulesDependency: dependency };
+        await updateEntry(current);
+      }
+      return dependency;
+    };
     const lease: TaskWorkspaceLease = {
       cwd: current.directory,
       branch: current.branch,
@@ -1040,6 +1222,7 @@ export function createNodeTaskWorkspaceLifecycle(
         if (!current.delivery) return Promise.resolve(null);
         review ??= mutate(async () => {
           await refreshCurrent();
+          const dependency = await resolveDependency();
           const reviewed = await reviewDelivery({
             taskId: current.taskId,
             cwd: current.directory,
@@ -1047,8 +1230,8 @@ export function createNodeTaskWorkspaceLifecycle(
             contract: current.delivery!,
             auditPath: path.join(dataDir, 'task-artifacts', current.taskId, 'delivery.json'),
             executionEnvironment,
-            ...(current.nodeModulesDependency
-              ? { nodeModulesDependency: current.nodeModulesDependency }
+            ...(dependency
+              ? { nodeModulesDependency: dependency }
               : {}),
           });
           const result = await withReferenceFiles(reviewed);
@@ -1077,6 +1260,7 @@ export function createNodeTaskWorkspaceLifecycle(
         postMortemReview ??= mutate(async () => {
           // 工作区已回收（retain=false）⇒ 没有现场保存提交可审。
           if (!(await pathExists(current.directory))) return null;
+          const dependency = await resolveDependency();
           const reviewed = await reviewDelivery({
             taskId: current.taskId,
             cwd: current.directory,
@@ -1084,8 +1268,8 @@ export function createNodeTaskWorkspaceLifecycle(
             contract: current.delivery!,
             auditPath: path.join(dataDir, 'task-artifacts', current.taskId, 'post-mortem.json'),
             executionEnvironment,
-            ...(current.nodeModulesDependency
-              ? { nodeModulesDependency: current.nodeModulesDependency }
+            ...(dependency
+              ? { nodeModulesDependency: dependency }
               : {}),
           });
           return withReferenceFiles(reviewed);
