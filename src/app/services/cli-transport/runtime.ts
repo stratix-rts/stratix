@@ -68,15 +68,6 @@
 
 import { resolveTaskExecutionEnv, type TaskExecutionEnvironment } from '../task-execution-environment';
 
-import { parseSandboxRoSwitch, SANDBOX_RO_ENV_VAR } from './pid-namespace-command';
-import {
-  buildSandboxWhitelist,
-  isSandboxRoChannel,
-  resolveTaskWorkspacePath,
-  type SandboxPolicy,
-} from './sandbox-whitelist';
-import { resolveSpawnEnv } from './spawn-env';
-import { buildSpawnFailureReason } from './spawn-failure-evidence';
 import {
   createDeathEvidenceProbe,
   createDeathOutputBuffer,
@@ -88,6 +79,15 @@ import {
   type DeathEvidenceProbe,
   type DeathFacts,
 } from './death-evidence';
+import { parseSandboxRoSwitch, SANDBOX_RO_ENV_VAR } from './pid-namespace-command';
+import {
+  buildSandboxWhitelist,
+  isSandboxRoChannel,
+  resolveTaskWorkspacePath,
+  type SandboxPolicy,
+} from './sandbox-whitelist';
+import { resolveSpawnEnv } from './spawn-env';
+import { buildSpawnFailureReason } from './spawn-failure-evidence';
 import {
   defaultChildProcessActivityProbe,
   defaultCwdProvider,
@@ -380,8 +380,20 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     const collectDeathEvidence = async (exitCode: number): Promise<DeathEvidence | null> => {
       const detail =
         handle.exitDetail === undefined ? null : await handle.exitDetail.catch(() => null);
-      // 信号名：优先取 exit 事件的原始信号；句柄没带 ⇒ 按 POSIX 惯例从退出码反查（查不到 ⇒ null）。
-      const signal = detail?.signal ?? signalNameForExitCode(exitCode);
+      let signal: string | null;
+      if (detail !== null) {
+        if (detail.signal !== null) {
+          // exit 事件带了信号 ⇒ **确实是被信号杀死的**。
+          signal = detail.signal;
+        } else {
+          // exit 事件只带退出码 ⇒ 进程是**自己退的**（哪怕退出码是 143 那种信号型数字）
+          //   ⇒ 不是信号死亡 ⇒ 既有死因信封逐字不变（失败归类不受影响）。
+          return null;
+        }
+      } else {
+        // 句柄没带退出细节 ⇒ 按 POSIX 惯例从退出码反查信号名（128+N ⇒ 信号名；查不到 ⇒ null）。
+        signal = signalNameForExitCode(exitCode);
+      }
       if (signal === null) return null;
       const until = Date.now();
       let facts: DeathFacts;
