@@ -16,14 +16,6 @@
  *   join 不上归 '(unknown)'）+ 新增逐日序列输出（series=true / days 显式点桶）。
  */
 
-import { McpToolError, toToolResult } from '../envelope';
-import type { ToolSpec } from '../types';
-import { optionalBoolean, optionalEnum, optionalInteger, optionalString, optionalStringArray } from '../args';
-import {
-  USAGE_UNGROUPED_KEY,
-  usageDayKey,
-  type UsageEvent,
-} from '../../../core/usage/usage-extract';
 import {
   isUsageDayKey,
   summarizeUsageByDay,
@@ -31,6 +23,14 @@ import {
   type UsageLedgerPortEvents,
 } from '../../../app/services/usage-reading';
 import { scopeOf } from '../../../core/project/entity-scope';
+import {
+  USAGE_UNGROUPED_KEY,
+  usageDayKey,
+  type UsageEvent,
+} from '../../../core/usage/usage-extract';
+import { optionalBoolean, optionalEnum, optionalInteger, optionalString, optionalStringArray } from '../args';
+import { McpToolError, toToolResult } from '../envelope';
+import type { ToolSpec } from '../types';
 
 /** 组条目数上限（与 session_list 同款：默认 20、上限 100 —— 组再多也是截断，不无限吐）。 */
 const DEFAULT_GROUP_LIMIT = 20;
