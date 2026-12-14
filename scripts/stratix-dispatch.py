@@ -88,6 +88,28 @@
   两处的判定规则与点名文案负有**同步义务**（改一处必须同步另一处）。
   门禁的 forbidden 优先语义不改 —— 本单只拦「注定越界」的合同。
 
+派单前写范围预检 A / B（仅 assign 生效；本单 task_1797205777337_35）：
+  预检 A（引用覆盖）：合同文本（prompt / SPEC / 编组任务 brief 的 requirements 与
+  constraints）里被「删除 / 移除 / 重命名 / 改名 …」点名的**标识符**，在 base_ref 的
+  **只读导出树**（git grep <sha>，不建工作区、不 checkout）上的全部**代码引用文件**，
+  必须落在 allowedPaths（显式 + 派生 __tests__）之内；否则派单前拒派（退出码 2），
+  逐条点名「哪个标识符、哪几个引用文件没被覆盖」。
+  动机：2026-12-08 事故（task_1796730398081_15）里合同点名删 toggle-demo-session
+  宿主动作且「不留死代码」，写范围漏了登记处 src/hud/screens/main-screen.ts ——
+  worker 读源码后发现「不越界」做不到。
+  预检 B（constraints 覆盖）：编组任务 brief.constraints 与合同文本的 **allowed 段**
+  里可解析的仓库路径条目（含「X/**」「<目录> 下 X 相关测试」「两者 __tests__」等写法
+  里能落到具体路径的部分），凡不在合同 allowedPaths（含派生集合）之内 ⇒ 派单前拒派
+  （退出码 2），逐条点名漏了哪条。
+  动机：2026-12-14 两起事故 —— task_1797202187842_18（SPEC 文字允许「src/hud 下
+  onboarding 相关测试」，合同只有派生的 src/hud/components/__tests__）与
+  task_1797202141806_16（R2 重派漏列 src/app/services/__tests__）—— 两次都让好交付
+  被 G2 判 write_scope_violation 而作废。
+  两个预检的共同口径：**识别不出 ⇒ 放行 + 打警告**（fail-open 于解析）；
+  **识别得出且确实越界 ⇒ 拒派**（fail-closed 于可识别违规）；绝不静默。
+  预检 A 挂在本地校验入口（discover 之前，零 MCP 调用）；预检 B 挂在 --mission-id
+  预检段（只读 mission_status + 纯函数判定，在 driver_claim 之前）—— 两处都不建单不派活。
+
 等待语义（assign 与 result 复用同一个 wait_until_terminal 实现）：
   --wait           先用 stratix_task_wait 循环等待任务进入终态，拿到终态后
                    再调用 stratix_task_result 打印真实结果。
@@ -105,6 +127,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.request
@@ -327,6 +350,458 @@ def scope_consistency_conflict_message(allowed: str, forbidden: str) -> str:
     """
     return (f"写范围合同自相矛盾：allowedPaths「{allowed}」被 "
             f"forbiddenPaths「{forbidden}」压住 —— 本次不派单")
+
+
+# ============================================================================
+# 派单前写范围预检 A / B（本单 task_1797205777337_35 · mission_1796731777738_12）
+# ============================================================================
+#
+# 三起真实冤杀（SPEC 背景，逐条对应下面两个预检）：
+#   ① 2026-12-08 task_1796730398081_15：合同点名删 toggle-demo-session 宿主动作
+#      且「不留死代码」，写范围漏了登记处 src/hud/screens/main-screen.ts ——
+#      worker 读源码后发现「不越界」做不到（要么留死代码，要么越界）。
+#   ② 2026-12-14 task_1797202187842_18：SPEC 文字允许「src/hud 下 onboarding 相关测试」，
+#      worker 写进 src/hud/__tests__/onboarding-tour-narrow-geometry.test.ts，
+#      合同只有派生的 src/hud/components/__tests__ ⇒ 整单 write_scope_violation 作废。
+#   ③ 2026-12-14 task_1797202141806_16：R1 合同显式列 src/app/services/__tests__，
+#      R2 重派漏列；worker 按仓库惯例把测试放 src/app/services/__tests__/
+#      delivery-lineage-node.test.ts ⇒ 453 行交付作废。
+#
+# 两个预检的共同口径：
+#   - 识别不出 ⇒ **放行 + 打警告**（fail-open 于解析）；
+#   - 识别得出且确实越界 ⇒ **派单前拒收**（fail-closed 于可识别违规），逐条点名；
+#   - 绝不静默：跳过 / 失败 / 放行的每一条都要在 stderr 上留痕。
+
+# --- 预检 A 的规则表 -------------------------------------------------------
+#
+# 规则表 A1：合同文本里「点名要删除或改名的标识符」的识别规则。
+#   每条 = (规则 id, 类别, 触发词正则)。remove / rename 两类对后果没有区别：
+#   都要求「该标识符在基线上的全部引用处都落在写范围内」。
+IDENTIFIER_TARGET_RULES = (
+    ("remove-verb", "remove",
+     r"(?:删除|删掉|删去|删|移除|去掉|清除|清掉|摘掉|摘除|砍掉|干掉|消掉|撤掉|下线|废止|废弃|remove|delete|drop|retire)"),
+    ("rename-verb", "rename",
+     r"(?:重命名|改名|更名为|改叫|rename)"),
+)
+
+# 规则表 A2：否定前缀 —— 「不要删除 X」「不得移除 X」不是删除意图，不当目标。
+IDENTIFIER_NEGATION_TAILS = (
+    "不", "不要", "不该", "不能", "不须", "禁止", "不得", "严禁", "切勿", "勿",
+    "无需", "不必", "不用", "不再", "别", "非",
+)
+
+# 规则表 A3：标识符词形 —— 只认「像代码符号」的词。
+#   分隔符（_ - .）/ 内部数字 / 驼峰（首字母之后有大写）三类算代码符号。
+#   why 不全认：合同里「删除死代码」「移除旧实现」会带出普通英文词，拿它们去
+#   grep 基线会命中成千上万个文件 ⇒ 把大量合法合同判死（新的冤杀）。
+#   宁可漏检（放行 + 警告），不可误杀。
+IDENTIFIER_TOKEN_PATTERN = r"[A-Za-z0-9_][A-Za-z0-9_.\-]*"
+
+# 规则表 A4：引用扫描排除项 —— 散文里的提及不算「代码引用」。
+#   why：仓内文档（docs/**、reports/**）几乎会提到任何被删的标识符；把散文当引用
+#   会把大量合法合同判死。排除项一律打警告，不静默。
+REFERENCE_SCAN_EXCLUDES = (
+    ("markdown", re.compile(r"\.mdx?$", re.IGNORECASE)),
+    ("plain-text", re.compile(r"\.txt$", re.IGNORECASE)),
+    ("lockfile", re.compile(
+        r"(?:^|/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|Cargo\.lock)$")),
+)
+
+# 规则表 A5：git 调用上限（超时 / 退出码语义）。
+GIT_COMMAND_TIMEOUT_SECONDS = 60
+
+
+def _looks_like_code_identifier(token: str) -> bool:
+    """一个词像不像代码标识符（规则表 A3）。
+
+    口径：长度 ≥ 4，且含分隔符（_ - .）/ 内部数字 / 首字母之后有大写。
+    「toggle-demo-session」「onboardingTour」「src2」算；「dead」「test」「code」不算。
+    """
+    if len(token) < 4 or token.isdigit():
+        return False
+    if any(character in token for character in "_-."):
+        return True
+    if any(character.isdigit() for character in token):
+        return True
+    return any(character.isupper() for character in token[1:])
+
+
+def find_identifier_targets(text: str) -> list[tuple[str, str, str]]:
+    """从合同文本里挑出「点名要删除或改名的标识符」（规则表 A1/A2/A3）。
+
+    返回 [(规则 id, 类别, 标识符)]，保序去重。识别不出就返回空表（下游 fail-open）。
+    """
+    targets: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    if not isinstance(text, str) or not text:
+        return targets
+    for rule_id, kind, verb_pattern in IDENTIFIER_TARGET_RULES:
+        for match in re.finditer(verb_pattern, text):
+            start, end = match.span()
+            prefix = re.sub(r"\s+", "", text[max(0, start - 8):start])
+            if any(prefix.endswith(tail) for tail in IDENTIFIER_NEGATION_TAILS):
+                continue  # 「不要删除 X」不是删除意图。
+            tail = text[end:end + 64]
+            capture = re.match(
+                r"[^A-Za-z0-9]{0,8}?(" + IDENTIFIER_TOKEN_PATTERN + r")", tail)
+            if capture is None:
+                continue
+            token = capture.group(1)
+            after = tail[capture.end(1):capture.end(1) + 1]
+            if after == "/":
+                continue  # 路径不是标识符（「删除 src/hud/foo.ts」）。
+            if not _looks_like_code_identifier(token):
+                continue
+            if token in seen:
+                continue
+            seen.add(token)
+            targets.append((rule_id, kind, token))
+    return targets
+
+
+def _run_git(repo_root: str, argv: list[str]) -> tuple[int, str, str]:
+    """在给定仓根跑一条 git 命令，回报 (退出码, stdout, stderr)。"""
+    try:
+        completed = subprocess.run(
+            ["git", "-C", repo_root, *argv],
+            capture_output=True, text=True, check=False,
+            timeout=GIT_COMMAND_TIMEOUT_SECONDS)
+    except (OSError, subprocess.SubprocessError) as error:
+        return 1, "", f"git 调用失败：{error}"
+    return completed.returncode, completed.stdout, completed.stderr
+
+
+def resolve_repo_root(explicit: str | None = None) -> tuple[str | None, str]:
+    """定位派单基线所在的 git 仓根；定位不到 ⇒ (None, 原因) ⇒ 预检 fail-open。"""
+    candidates: list[str] = []
+    if explicit:
+        candidates.append(explicit)
+    env_root = os.environ.get("STRATIX_DISPATCH_REPO_ROOT")
+    if env_root:
+        candidates.append(env_root)
+    candidates.append(os.getcwd())
+    for candidate in candidates:
+        code, out, _ = _run_git(candidate, ["rev-parse", "--show-toplevel"])
+        if code == 0 and out.strip():
+            return out.strip(), ""
+    return None, "定位不到 git 仓根（cwd 与 STRATIX_DISPATCH_REPO_ROOT 都不在仓内）"
+
+
+def resolve_base_commit(repo_root: str, base_ref: str) -> tuple[str | None, str]:
+    """把 base_ref 解析成提交 sha（只读解析，不 checkout）。"""
+    code, out, err = _run_git(repo_root, ["rev-parse", "--verify", f"{base_ref}^{{commit}}"])
+    if code != 0 or not out.strip():
+        detail = err.strip() or out.strip() or f"git rev-parse exit {code}"
+        return None, f"基线 {base_ref} 解析不出提交（{detail}）"
+    return out.strip().splitlines()[0].strip(), ""
+
+
+def scan_identifier_references(repo_root: str, commit: str,
+                              identifier: str) -> tuple[list[str] | None, str]:
+    """在基线的**只读导出树**上 grep 标识符，回报引用它的文件清单。
+
+    只读导出树 = `git grep <sha>`：不建工作区、不 checkout、不改仓库状态。
+    失败 ⇒ (None, 原因) ⇒ 预检 fail-open（放行 + 警告）。
+    """
+    code, out, err = _run_git(
+        repo_root, ["grep", "-l", "-I", "-F", "-e", identifier, commit, "--"])
+    if code not in (0, 1):
+        return None, f"git grep exit {code}（{err.strip() or out.strip()}）"
+    files: list[str] = []
+    for line in out.splitlines():
+        path = line.strip()
+        if not path:
+            continue
+        # `git grep <tree>` 的输出前缀是 `<tree-ish>:` —— 只取路径部分。
+        if ":" in path:
+            path = path.split(":", 1)[1]
+        if path:
+            files.append(path)
+    return files, ""
+
+
+def _reference_scan_exclusion(path: str) -> str | None:
+    """这条引用是否被规则表 A4 排除；排除时返回排除项名字（否则 None）。"""
+    for name, pattern in REFERENCE_SCAN_EXCLUDES:
+        if pattern.search(path):
+            return name
+    return None
+
+
+def _path_covered_by(path: str, normalized_allowed: list[str]) -> bool:
+    """文件是否落在写范围内（口径与门禁 G2 一致：相等或路径段前缀之下）。"""
+    for allowed in normalized_allowed:
+        if path == allowed or path.startswith(allowed + "/"):
+            return True
+    return False
+
+
+def find_uncovered_reference_files(reference_files: list[str],
+                                    allowed_paths: list[str]) -> list[str]:
+    """引用文件里没被写范围覆盖的那些（口径与门禁 G2 一致）。"""
+    normalized_allowed = [
+        normalized for entry in allowed_paths
+        if (normalized := _normalize_scope_entry(entry))
+    ]
+    return sorted(path for path in reference_files
+                  if not _path_covered_by(path, normalized_allowed))
+
+
+def precheck_reference_coverage(texts: list[str], allowed_paths: list[str],
+                                base_ref: str,
+                                repo_root: str | None = None) -> tuple[list[str], list[str]]:
+    """预检 A：合同点名的删除/改名标识符 ⇒ 基线引用处必须都在写范围内。
+
+    texts 是合同文本（prompt / SPEC / 编组任务 brief 的 requirements 与 constraints）。
+    返回 (violations, warnings)：
+      - violations 非空 ⇒ 派单前拒收（逐条点名：哪个标识符、哪几个引用文件没被覆盖）；
+      - 只有 warnings ⇒ 放行（识别不了的部分），但绝不静默（警告进 stderr）。
+    """
+    violations: list[str] = []
+    warnings: list[str] = []
+    targets: list[tuple[str, str, str]] = []
+    seen_targets: set[str] = set()
+    for text in texts:
+        for target in find_identifier_targets(text):
+            if target[2] in seen_targets:
+                continue
+            seen_targets.add(target[2])
+            targets.append(target)
+    if not targets:
+        return violations, warnings
+    root, reason = resolve_repo_root(repo_root)
+    if root is None:
+        return [], [f"预检 A 跳过：{reason}（fail-open 放行）"]
+    commit, reason = resolve_base_commit(root, base_ref)
+    if commit is None:
+        return [], [f"预检 A 跳过：{reason}（fail-open 放行）"]
+    for rule_id, kind, identifier in targets:
+        files, reason = scan_identifier_references(root, commit, identifier)
+        if files is None:
+            warnings.append(
+                f"预检 A：标识符「{identifier}」的引用扫描失败（{reason}）—— 放行（fail-open）")
+            continue
+        excluded: list[str] = []
+        candidates: list[str] = []
+        for path in files:
+            skipped = _reference_scan_exclusion(path)
+            if skipped is not None:
+                excluded.append(f"{path}（{skipped}）")
+                continue
+            candidates.append(path)
+        if excluded:
+            warnings.append(
+                f"预检 A：标识符「{identifier}」在散文类文件里的提及未计入代码引用："
+                f"{'、'.join(excluded)}")
+        uncovered = find_uncovered_reference_files(candidates, allowed_paths)
+        if uncovered:
+            violations.append(
+                f"标识符「{identifier}」（{kind} · 规则 {rule_id}）在基线 {base_ref} 上的引用处"
+                f"不在写范围内：{'、'.join(uncovered)}")
+    return violations, warnings
+
+
+def reference_scope_violation_message(violations: list[str]) -> str:
+    """预检 A 的拒收文案（逐条点名）。"""
+    entries = "；".join(violations)
+    return (f"合同点名的删除/改名标识符在基线上的引用处不在写范围内：{entries} "
+            f"—— 把这些文件补进 allowedPaths 后再派单；本次不派单")
+
+
+# --- 预检 B 的规则表 -------------------------------------------------------
+#
+# 规则表 B1：constraints / prompt 文本里「allowed 段」的段首键。
+#   只认字面 allowed / allowedPath(s)（大小写不敏感）—— 中文「允许」在合同散文里
+#   到处都有（「SPEC 文字允许…」），拿它当段首会把背景叙述误当写范围清单。
+CONSTRAINT_ALLOWED_KEY_PATTERN = re.compile(
+    r"(?i)(?<![A-Za-z0-9_])(allowed|allowedPaths?)(?![A-Za-z0-9_])\s*[：:=＝]")
+CONSTRAINT_FORBIDDEN_KEY_PATTERN = re.compile(
+    r"(?i)(?<![A-Za-z0-9_])(forbidden|forbiddenPaths?)(?![A-Za-z0-9_])\s*[：:=＝]")
+
+# 规则表 B2：从 allowed 段里解析「可落到具体路径」的条目。
+#   每条 = (规则 id, 正则)。解析不出来的写法一律跳过并打警告（fail-open 于解析）。
+CONSTRAINT_PATH_RULES = (
+    # B2-1 字面仓库路径（含 X/** 通配 —— 落成目录前缀）。
+    ("literal-path", re.compile(
+        r"(?<![A-Za-z0-9_.\-/])(?P<path>[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-*]+)+)")),
+    # B2-2 「<目录> 下 <主题> 相关测试」⇒ <目录>/__tests__。
+    #    末尾的 (?![A-Za-z0-9_]) 是必需的：否则「__tests__」里的 "test" 会被当成
+    #    「测试」二字匹配上，把已有的 __tests__ 目录又派生一层。
+    ("dir-scoped-tests", re.compile(
+        r"(?<![A-Za-z0-9_.\-/])(?P<dir>[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)+)"
+        r"\s*(?:下|底下|下面的|下的|里面|内|中|里)?\s*"
+        r"(?:[A-Za-z0-9_.\-]+\s*)?(?:相关|对应|相应的)?\s*"
+        r"(?:测试|用例|测试文件|test|tests|spec)(?![A-Za-z0-9_])")),
+    # B2-3 「两者 __tests__」⇒ 前文提到的每个目录各派生一条 <目录>/__tests__。
+    ("both-scoped-tests", re.compile(
+        r"(?:两者|二者|两个|两者都|both)\s+(?P<suffix>[A-Za-z0-9_.\-/]+)")),
+)
+
+
+def _constraint_allowed_segments(text: str) -> list[str]:
+    """切出文本里每个 allowed 键后面的段落。
+
+    段尾取最早者：下一个 forbidden 键、空行、Markdown 标题、同级列表项、文本末尾。
+    why 这么收窄：allowed 键后面的散文往往还包含别的路径（术语表、背景叙述），
+    把它们当成写范围授权 ⇒ 又一次冤杀。只取「清单本身」这一段。
+    """
+    segments: list[str] = []
+    if not isinstance(text, str) or not text:
+        return segments
+    lines = text.split("\n")
+    for index, line in enumerate(lines):
+        match = CONSTRAINT_ALLOWED_KEY_PATTERN.search(line)
+        if match is None:
+            continue
+        indent = len(line) - len(line.lstrip())
+        first = line[match.end():]
+        forbidden = CONSTRAINT_FORBIDDEN_KEY_PATTERN.search(first)
+        if forbidden is not None:
+            first = first[:forbidden.start()]
+        collected = [first]
+        for follow in lines[index + 1:]:
+            stripped = follow.strip()
+            if not stripped or stripped.startswith("#"):
+                break
+            follow_indent = len(follow) - len(follow.lstrip())
+            if re.match(r"^\s*(?:[-*+]|\d+[.)])\s", follow) and follow_indent <= indent:
+                break
+            forbidden = CONSTRAINT_FORBIDDEN_KEY_PATTERN.search(follow)
+            if forbidden is not None:
+                collected.append(follow[:forbidden.start()])
+                break
+            collected.append(follow)
+        segments.append("\n".join(collected))
+    return segments
+
+
+def _normalize_constraint_path(raw: str) -> str | None:
+    """把一条解析出来的路径归一成 repo-relative 前缀；认不出返回 None。"""
+    text = str(raw).strip().rstrip("；;，,、。 \t")
+    if text.endswith("/**"):
+        text = text[:-3]
+    normalized = _normalize_scope_entry(text)
+    if not normalized or not _is_valid_scope_entry(normalized):
+        return None
+    return normalized
+
+
+def _join_scope(directory: str, suffix: str) -> str | None:
+    """把 <目录> 与 <后缀> 拼成一条 repo-relative 前缀。"""
+    cleaned = str(suffix).strip().strip("/")
+    if not cleaned:
+        return None
+    candidate = f"{directory}/{cleaned}"
+    return _normalize_constraint_path(candidate)
+
+
+def extract_constraint_paths(text: str) -> tuple[list[str], list[str]]:
+    """从 allowed 段里解析出可落到具体路径的条目（规则表 B1/B2）。
+
+    返回 (路径清单, 警告清单)：
+      - 路径清单里每条都是**归一后**的 repo-relative 前缀；
+      - 解析不出来的写法（认不出目录、认不出指代对象）进警告清单，不静默。
+    """
+    paths: list[str] = []
+    warnings: list[str] = []
+    seen: set[str] = set()
+    for segment in _constraint_allowed_segments(text):
+        literal_dirs: list[str] = []
+        for rule_id, pattern in CONSTRAINT_PATH_RULES:
+            for match in pattern.finditer(segment):
+                if rule_id == "literal-path":
+                    candidate = _normalize_constraint_path(match.group("path"))
+                    if candidate is None:
+                        continue
+                    literal_dirs.append(candidate)
+                elif rule_id == "dir-scoped-tests":
+                    directory = _normalize_constraint_path(match.group("dir"))
+                    if directory is None:
+                        continue
+                    if _looks_like_file_entry(directory.rsplit("/", 1)[-1]):
+                        # 「<文件> 相关测试」不是目录级授权 —— 只当字面路径处理。
+                        continue
+                    candidate = _join_scope(directory, TEST_SCOPE_DIR_NAME)
+                else:  # both-scoped-tests
+                    directories = [
+                        directory for directory in literal_dirs
+                        if not _looks_like_file_entry(directory.rsplit("/", 1)[-1])
+                    ]
+                    if not directories:
+                        warnings.append(
+                            f"预检 B：allowed 段里的「{match.group(0).strip()}」指代不明 —— "
+                            f"跳过（fail-open 放行）")
+                        continue
+                    for directory in directories:
+                        candidate = _join_scope(directory, match.group("suffix"))
+                        if candidate and candidate not in seen:
+                            seen.add(candidate)
+                            paths.append(candidate)
+                    continue
+                if candidate and candidate not in seen:
+                    seen.add(candidate)
+                    paths.append(candidate)
+    return paths, warnings
+
+
+def _paths_comparable(left: str, right: str) -> bool:
+    """两条路径是否落在同一目录树上（相等 / 一方是另一方的祖先）。"""
+    return (left == right
+            or left.startswith(right + "/")
+            or right.startswith(left + "/"))
+
+
+def find_uncovered_constraint_paths(constraint_paths: list[str],
+                                    allowed_paths: list[str]) -> list[str]:
+    """allowed 段授权的路径里，与合同写范围**不可比**的那些（即漏列）。
+
+    口径：不可比 = 两条路径不在同一目录树上 —— worker 照 allowed 段去写，
+    G2 一定判 write_scope_violation。可比（含「合同只列了其中某个具体文件」这种
+    收窄）一律放行：宁可漏检也不冤杀。
+    """
+    normalized_allowed = [
+        normalized for entry in allowed_paths
+        if _is_valid_scope_entry(normalized := _normalize_scope_entry(entry))
+    ]
+    uncovered: list[str] = []
+    for path in constraint_paths:
+        if not any(_paths_comparable(path, allowed) for allowed in normalized_allowed):
+            uncovered.append(path)
+    return uncovered
+
+
+def precheck_constraint_coverage(texts: list[str],
+                                 allowed_paths: list[str]) -> tuple[list[str], list[str]]:
+    """预检 B：allowed 段授权的路径必须都在合同的写范围（含派生集合）之内。
+
+    返回 (violations, warnings)：
+      - violations 非空 ⇒ 派单前拒收，逐条点名漏了哪条；
+      - 只有 warnings ⇒ 放行（识别不了的部分），但绝不静默。
+    """
+    violations: list[str] = []
+    warnings: list[str] = []
+    paths: list[str] = []
+    seen: set[str] = set()
+    for text in texts:
+        extracted, extracted_warnings = extract_constraint_paths(text)
+        warnings.extend(extracted_warnings)
+        for path in extracted:
+            if path not in seen:
+                seen.add(path)
+                paths.append(path)
+    uncovered = find_uncovered_constraint_paths(paths, allowed_paths)
+    if uncovered:
+        violations.append(
+            f"allowed 段授权了 {'、'.join(f'「{entry}」' for entry in uncovered)}，"
+            f"但它不在合同的 allowedPaths（含派生 __tests__ 集合）之内")
+    return violations, warnings
+
+
+def constraint_scope_violation_message(violations: list[str]) -> str:
+    """预检 B 的拒收文案（逐条点名漏了哪条）。"""
+    entries = "；".join(violations)
+    return (f"编组任务 constraints / 合同文本的 allowed 段授权了合同写范围之外的路径："
+            f"{entries} —— worker 照做必被 G2 判 write_scope_violation；本次不派单")
 
 
 _DELIVERABLE_PATH_TOKEN = re.compile(
@@ -685,6 +1160,10 @@ def parser() -> argparse.ArgumentParser:
                          "把任务挂在这条编组任务上（id 须来自 stratix_mission_create 回执）；"
                          "给了就 trim 后原样透传给 MCP 的 mission_id，"
                          "任务 completed 时该编组任务自动收尾；"
+                         "assign 前先经 stratix_mission_status 读 brief："
+                         "deliverables 的交付路径须被 allowedPaths 覆盖，"
+                         "constraints/合同文本的 allowed 段授权的路径也须被覆盖"
+                         "（两处漏列即本地拒派，退出码 2）；"
                          "缺省不发送（请求体不出现 mission_id 键）；"
                          "空 id、含换行、超 128 码点在派单前直接拒绝（零副作用）")
     ap.add_argument("--allow-empty-delivery", dest="allow_empty_delivery",
@@ -721,6 +1200,7 @@ def main(argv: list[str] | None = None) -> int:
     # 预算参数门禁：必须在 discover / driver_claim 之前拒收，保证零副作用
     # （不建单、不派活、不占 driver）。0 是合法值 —— 由 MCP 展开成推荐默认，
     # 脚本不自行展开（权威门禁留在 MCP 侧）。
+    prompt = ""
     if a.cmd != "assign":
         for flag, value in (("--idle-timeout-ms", a.idle_timeout_ms),
                             ("--max-output-events", a.max_output_events),
@@ -750,6 +1230,24 @@ def main(argv: list[str] | None = None) -> int:
             explicit_allowed_paths + derived_allowed_paths, a.forbidden_path)
         if conflict is not None:
             ap.error(scope_consistency_conflict_message(*conflict))
+        # 派单前预检 A：合同点名的删除/改名标识符 ⇒ 基线上的引用处必须都在写范围内。
+        # 位置：本地校验入口（discover 之前）⇒ 零副作用（不发 MCP 请求、不占 driver）。
+        # 合同文本（prompt / SPEC）要在这里读 —— 读取从 driver_claim **之后**提到
+        # 预检之前：不做文本预检就拿不到合同文本，而提前读顺便把「读不到 prompt」
+        # 从「占了 driver 才报错」变成零副作用的干净报错。
+        try:
+            with open(a.prompt_file, encoding="utf-8") as prompt_file:
+                prompt = prompt_file.read()
+        except OSError as error:
+            print(f"读不到 prompt 文件 {a.prompt_file}: {error}", file=sys.stderr)
+            return 2
+        reference_violations, reference_warnings = precheck_reference_coverage(
+            [prompt], explicit_allowed_paths + derived_allowed_paths, a.base_ref)
+        for warning in reference_warnings:
+            print(warning, file=sys.stderr)
+        if reference_violations:
+            print(reference_scope_violation_message(reference_violations), file=sys.stderr)
+            return 2
 
     base = discover()
     print(f"# MCP: {base}", file=sys.stderr)
@@ -784,6 +1282,31 @@ def main(argv: list[str] | None = None) -> int:
         if uncovered:
             print(deliverable_scope_violation_message(uncovered), file=sys.stderr)
             return 2
+        # 派单前预检 B：allowed 段授权的路径必须都在合同的写范围（含派生集合）之内。
+        # 位置：--mission-id 预检段（在 driver_claim **之前**）⇒ 零副作用（只读的
+        # mission_status + 纯函数判定，不建单不派活）。约束文本取两份：编组任务的
+        # brief.constraints 与合同文本（prompt）—— worker 读到的就是这两份。
+        constraints = brief.get("constraints") if isinstance(brief, dict) else None
+        requirements = brief.get("requirements") if isinstance(brief, dict) else None
+        # 预检 A 也扫编组任务的 brief（requirements / constraints）—— worker 看到的
+        # 需求正文与约束段同样会点名「要删/要改名的标识符」，那份文本漏列的登记处
+        # 同样会让 worker 不越界做不到。
+        brief_violations, brief_warnings = precheck_reference_coverage(
+            [text for text in (requirements, constraints) if isinstance(text, str)],
+            explicit_allowed_paths + derived_allowed_paths, a.base_ref)
+        for warning in brief_warnings:
+            print(warning, file=sys.stderr)
+        if brief_violations:
+            print(reference_scope_violation_message(brief_violations), file=sys.stderr)
+            return 2
+        constraint_violations, constraint_warnings = precheck_constraint_coverage(
+            [text for text in (constraints, prompt) if isinstance(text, str)],
+            explicit_allowed_paths + derived_allowed_paths)
+        for warning in constraint_warnings:
+            print(warning, file=sys.stderr)
+        if constraint_violations:
+            print(constraint_scope_violation_message(constraint_violations), file=sys.stderr)
+            return 2
 
     # --character 解析：名字 → id 的确定性换算发生在 driver_claim **之前** ——
     # 解析失败（不存在 / 重名）保持零副作用拒绝形态：不 discover 之后的所有写侧
@@ -803,8 +1326,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"driver_claim 失败，未继续派单: {error}", file=sys.stderr)
         return 1
 
-    with open(a.prompt_file, encoding="utf-8") as prompt_file:
-        prompt = prompt_file.read()
+    # 合同文本已在预检段读过（提前到 driver_claim 之前）—— 这里直接复用。
     workspace = {"base_ref": a.base_ref, "retain": a.retain}
     if a.branch:
         workspace["branch"] = a.branch
