@@ -16,7 +16,7 @@
  */
 
 import { DEFAULT_INSTANCE_ID, type Bounds, type Point, type ProjectInstanceId, type UnitView } from '../../core/types';
-import { DEFAULT_WORLD_BOUNDS } from '../camera/camera-math';
+import { boundsCenter, DEFAULT_WORLD_BOUNDS } from '../camera/camera-math';
 
 import { UNIT_HIT_RADIUS, UnitObject } from './unit-object';
 
@@ -311,8 +311,12 @@ export class UnitRegistry {
 
   /**
    * 网格落位：**以战场中心为轴左右交替铺开**（0, -1, +1, -2, +2 …），每两个单位换一行。
-   * why 从中心铺（@since v3.9，task_026）：默认镜头就对着战场中心，
-   *   新单位若落在左上角，用户建完角色在画面上什么也看不到（"角色进战场"等于没发生）。
+   * why 从中心铺（@since v3.9，task_026）：开局机位（camera 的 sceneInitialPose /
+   *   CameraController 默认初态）正对着战场中心，新单位若落在左上角，
+   *   用户建完角色在画面上什么也看不到（"角色进战场"等于没发生）。
+   * why 原点走 boundsCenter（@since task_1797244944220_6，v3 Phase 2 收口）：
+   *   落位网格原点与开局机位中心必须是**同一个点** —— 数值上同取 boundsCenter(战场边界)，
+   *   契约上同出一处，谁改谁漂的口子已收死（首批单位不摆位即在画面内，dev 页不再摆位）。
    * why 左右交替而不是单向向右铺：单向铺会把后来的单位全推到右半边，
    *   而默认镜头的右半边正好压着 HUD 右栏（半透明面板）—— 角色的皮肤色被压暗，看不出染没染上。
    * why 回绕：宁可与已有单位重叠，也不能让新单位落在战场之外（那样既看不见也点不到）。
@@ -340,10 +344,11 @@ export class UnitRegistry {
     const col = (((centerCol + direction * distance) % columns) + columns) % columns;
     const row = (centerRow + layer) % rows;
 
-    // 网格原点对齐战场中心（默认镜头正对着它）→ 新单位一出现就在画面里。
+    // 网格原点 = boundsCenter = 开局机位中心（同一份事实）→ 新单位一出现就在画面里。
+    const center = boundsCenter(this.worldBounds);
     return {
-      x: this.worldBounds.x + this.worldBounds.width / 2 + (col - centerCol) * SPAWN_GAP,
-      y: this.worldBounds.y + this.worldBounds.height / 2 + (row - centerRow) * SPAWN_GAP,
+      x: center.x + (col - centerCol) * SPAWN_GAP,
+      y: center.y + (row - centerRow) * SPAWN_GAP,
     };
   }
 }
