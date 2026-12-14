@@ -25,7 +25,8 @@
  *      （本模块 node 单测直接跑）。
  *   5. 数据由**调用方喂进来**（本模块不读库、不读表）。
  *
- * ============ 三个入口 ============
+ * ============ 四个入口 ============
+ *   facilityStationPosition(geometry, facilityType, kind?)                 —— 设施内工位坐标；
  *   unitPoseAt(characterId, t, dayEvents, manualPlacements, buildings?) —— 一个角色在 t 时刻的站位；
  *   worldAt(t, dayEvents, manualPlacements, buildings?)                    —— 整图快照（谁在哪 + 建筑态）；
  *   sample60s(dayEvents, window, options?)                                —— 60 秒网格采样（压缩规则见下）。
@@ -33,6 +34,7 @@
  * @since mission_1796651148231_9。
  */
 
+import { stationSemanticsFor } from '../../core/facility-vocabulary';
 import type { WindowLightState } from '../../core/theme/visual-spec';
 import type {
   Bounds,
@@ -49,6 +51,7 @@ import { DEFAULT_WORLD_BOUNDS } from '../camera/camera-math';
 
 import { stableHash } from './replay-board';
 import {
+  BUILDING_SIZE,
   windowLightStateForPhase,
   type BuildingState,
   type FacilityType,
@@ -128,6 +131,55 @@ const STANDBY_COLUMNS = 8;
 
 /** 待命位与待命位之间的间距（px）。 */
 const STANDBY_SPACING = 56;
+
+/** 设施朝向（顺时针角度）；缺省 0 表示局部坐标的右、下与世界坐标一致。 */
+export type FacilityOrientation = 0 | 90 | 180 | 270;
+
+/** 设施中心、占地与朝向；工位偏移按占地比例计算。 */
+export interface FacilityGeometry {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly orientation?: FacilityOrientation;
+}
+
+/** 工位语义 → 设施局部归一化偏移；kind 与设施的对应关系只由 core 词表裁决。 */
+const STATION_LOCAL_OFFSETS: Readonly<Record<string, Point>> = {
+  施工工位: { x: 0, y: 0 },
+  调研工位: { x: -0.25, y: -0.25 },
+  写作工位: { x: 0, y: -0.25 },
+  教学工位: { x: 0.25, y: -0.25 },
+  测试工位: { x: -0.25, y: 0.25 },
+  评审工位: { x: 0, y: 0.25 },
+  设计工位: { x: 0.25, y: 0.25 },
+  美术工位: { x: 0.25, y: 0 },
+};
+
+/**
+ * 设施 × kind → 设施内工位世界坐标（纯投影）。
+ * 非法组合沿用 core 词表的施工工位缺省；未知工位语义也回设施中心，不抛错、不落库。
+ */
+export function facilityStationPosition(
+  geometry: FacilityGeometry,
+  facilityType: string | undefined,
+  kind?: string
+): Point {
+  const semantics = stationSemanticsFor(facilityType, kind);
+  const offset = STATION_LOCAL_OFFSETS[semantics.station] ?? STATION_LOCAL_OFFSETS.施工工位!;
+  const localX = offset.x * geometry.width;
+  const localY = offset.y * geometry.height;
+  switch (geometry.orientation ?? 0) {
+    case 90:
+      return { x: geometry.x - localY, y: geometry.y + localX };
+    case 180:
+      return { x: geometry.x - localX, y: geometry.y - localY };
+    case 270:
+      return { x: geometry.x + localY, y: geometry.y - localX };
+    default:
+      return { x: geometry.x + localX, y: geometry.y + localY };
+  }
+}
 
 /**
  * 拍（ReplayBeatKind）→ 任务相位（TaskStatus 六值）。
@@ -242,7 +294,8 @@ function pinnedPlacementOf(
  *
  * 仲裁口径（SPEC 的铁律）：
  *   1. **pinned 优先** —— 用户手动摆位压过投影（`source='pinned'`）；
- *   2. 否则**投影** —— 角色被派到哪座设施/工位，就站那座建筑的锚点（`source='projected'`）；
+ *   2. 否则**投影** —— running 落设施内对应工位，awaiting_approval 保持建筑锚点
+ *      （`source='projected'`）；
  *   3. 事件缺省 ⇒ **基地待命位**（同角色永远同一格）。
  *
  * why pinned 只压**位置**不压相位：手动摆位说的是「他站哪」，不是「他在干什么」——
@@ -274,7 +327,22 @@ export function unitPoseAt(
     const dispatch = lastDispatchBeat(characterId, t, dayEvents);
     if (dispatch?.taskId) {
       const building = buildings.find((item) => item.id === dispatch.taskId);
-      if (building) return { x: building.x, y: building.y, source: 'projected', phase, posture };
+      if (building) {
+        if (phase === 'awaiting_approval') {
+          return { x: building.x, y: building.y, source: 'projected', phase, posture };
+        }
+        const station = facilityStationPosition(
+          {
+            x: building.x,
+            y: building.y,
+            width: BUILDING_SIZE,
+            height: BUILDING_SIZE,
+          },
+          building.facilityType,
+          building.kind
+        );
+        return { x: station.x, y: station.y, source: 'projected', phase, posture };
+      }
     }
   }
   const standby = baseStandbyPosition(characterId, bounds);
