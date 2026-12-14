@@ -16,6 +16,7 @@
  * 输出：两条 POST 路由（挂载点 /api/storage，与读路由同前缀、不同路径）：
  *   ① POST /api/storage/chat —— 落一条对话消息（character_chat_messages 表）；
  *   ② POST /api/storage/exp-events —— 落一条经验事件（exp_events 表）。
+ *   （另有 POST /tasks、/task-timeline、/manual-placements 三条 —— 同属写半边。）
  *
  * 禁止事项：
  *   1. 在这里写 SQL —— 本文件只**调存储件的写口**（DAO 与建表归 storage.ts）；
@@ -35,9 +36,9 @@ import { Router, type Request, type Response } from 'express';
 
 import type { ChatPersistInput } from '../../app/services/persistence/chat-history';
 import type { PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
-import { isTaskTimelineEventType, type TaskTimelineEntry } from '../../core/types';
+import { isTaskTimelineEventType, type ManualPlacementRecord, type TaskTimelineEntry } from '../../core/types';
 
-import { guardChatMessage, guardExpEvent, guardTaskRecord } from './storage';
+import { guardChatMessage, guardExpEvent, guardManualPlacement, guardTaskRecord } from './storage';
 import type { StratixExpEventInsert } from './stratix-service';
 
 /**
@@ -57,6 +58,11 @@ export interface StorageWritePort {
    * why 单独一个口：时间线是事件流，任务快照是当前态 —— 两件事两种语义。
    */
   readonly persistTimeline: (entry: TaskTimelineEntry) => void;
+  /**
+   * 落一条手动摆位（manual_placements 表；@since mission_102）。
+   * why 单独一个口：摆位是**事实**（用户把谁摆在哪），与投影算出来的位置是两回事。
+   */
+  readonly persistManualPlacement: (placement: ManualPlacementRecord) => void;
 }
 
 /** 经验事件的理由词表（与表 CHECK 约束一致；坏词一律 400，不静默塞别的）。 */
@@ -257,6 +263,52 @@ export function createStorageWriteRoutes(port: StorageWritePort | null): Router 
       res.status(500).json({
         success: false,
         error: error instanceof Error ? error.message : 'failed to persist task timeline entry',
+      });
+    }
+  });
+
+  /**
+   * POST /manual-placements —— 落一条手动摆位（manual_placements 表）。
+   *
+   * 载荷：{ scope, targetId, x, y, at? }
+   *   scope    —— 'unit'（角色站位）或 'building'（建筑站位）；词表外 ⇒ 400；
+   *   targetId —— 角色 id 或建筑 id（= task id）；
+   *   x / y    —— 世界坐标（必须是有限数）；
+   *   at       —— 摆位时刻（缺省时由 service 侧盖章 —— 唯一写者定事实的时刻）。
+   *
+   * why pinned 不收：能进这张表的就是**手动**摆位（用户显式决定）⇒ 落库即 pinned=1。
+   *   让客户端自己声明 pinned 只会给出一条「手动摆的位但 pinned=0」的自相矛盾行。
+   */
+  router.post('/manual-placements', (req: Request, res: Response): void => {
+    if (!port) {
+      res.status(503).json({ success: false, error: 'storage not attached' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const placement: ManualPlacementRecord = {
+      scope: String(body.scope ?? '') as ManualPlacementRecord['scope'],
+      targetId: String(body.targetId ?? ''),
+      x: typeof body.x === 'number' ? body.x : Number.NaN,
+      y: typeof body.y === 'number' ? body.y : Number.NaN,
+      pinned: true,
+      // 时刻缺省时由唯一写者盖章（跨进程时钟不掺进事实）。
+      at: typeof body.at === 'number' && Number.isFinite(body.at) ? body.at : Date.now(),
+    };
+    const problem = guardManualPlacement(placement);
+    if (problem) {
+      res.status(400).json({ success: false, error: problem });
+      return;
+    }
+    try {
+      port.persistManualPlacement(placement);
+      res.json({
+        success: true,
+        data: { scope: placement.scope, targetId: placement.targetId },
+      });
+    } catch (error: unknown) {
+      res.status(500).json({
+        success: false,
+        error: error instanceof Error ? error.message : 'failed to persist manual placement',
       });
     }
   });

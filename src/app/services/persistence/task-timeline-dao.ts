@@ -185,6 +185,95 @@ export function loadTaskTimelineForTask(
 }
 
 /**
+ * 全量读取口的一页（@since mission_102「worldAt(t) 读取口：timeline+pinned」）。
+ *
+ * why 带 total / truncated：全量读口的价值在于「**读得全**」——
+ *   调用方得知道「库里一共多少条」与「这一页之后还有没有」，
+ *   否则「有上限」就变成了「悄悄丢了数据」（读者以为那就是全部）。
+ */
+export interface TaskTimelinePage {
+  /** 这一页的条目（按 at 升序、同刻按 seq 升序 —— seq 是落盘顺序）。 */
+  readonly entries: readonly TaskTimelineEntry[];
+  /** 库里的总条数（**含**词表外的行 —— 那是库里真实存在的行数）。 */
+  readonly total: number;
+  /** 本页跳过的条数（offset）。 */
+  readonly offset: number;
+  /** 本页实际生效的条数上限（超硬上限会被钳位）。 */
+  readonly limit: number;
+  /** 还有没有没读出来的（true ⇒ 这一页被截断了，不是全部）。 */
+  readonly truncated: boolean;
+}
+
+/** 全量读口的缺省条数上限（与既有读口同口径：500）。 */
+export const TASK_TIMELINE_DEFAULT_LIMIT = 500;
+
+/** 全量读口的**硬上限**：给再大的 limit 也只吐这么多条（数据不许无限增长）。 */
+export const TASK_TIMELINE_MAX_LIMIT = 1000;
+
+/**
+ * **全量读取口**：跨天、跨任务读整条事件流（按 at 升序、同刻按 seq 升序）。
+ *
+ * why 需要它：既有的两个读口都是**按范围圈小**的（某一天 / 某一条任务），
+ *   而回放投影要的是「这一段时间的全部事件」⇒ 圈小会漏事件（漏一拍 = 画面少一段）。
+ *
+ * 分页口径（沿用既有 DAO 的纪律：读面有界、顺序稳定）：
+ *   - 缺省一页 500 条；调用方给的 limit 超过硬上限（1000）⇒ **按硬上限截断**（不无限吐）；
+ *   - offset 跳过前 N 条（分页用）；越界/非法值一律归零；
+ *   - 排序固定（at ASC, seq ASC）⇒ 同输入同输出（页与页之间不会错位、不会重）。
+ *
+ * @param db 数据库连接。
+ * @param options.limit  一页的条数上限（缺省 500；上限 1000）。
+ * @param options.offset 跳过的条数（缺省 0）。
+ */
+export function loadTaskTimelineAll(
+  db: SqliteDatabaseLike,
+  options: { readonly limit?: number; readonly offset?: number } = {}
+): TaskTimelinePage {
+  const limit = clampTimelineLimit(options.limit);
+  const offset = Math.max(0, Math.trunc(options.offset ?? 0));
+  const rows = db
+    .prepare(
+      `SELECT task_id, character_id, event_type, at, day, payload
+         FROM ${TASK_TIMELINE_TABLE}
+        ORDER BY at ASC, seq ASC
+        LIMIT ? OFFSET ?`
+    )
+    .all(limit, offset) as Array<Record<string, unknown>>;
+  const entries = rows
+    .map(toTimelineEntry)
+    .filter((entry): entry is TaskTimelineEntry => entry !== null);
+  const total = countTaskTimelineEntries(db);
+  return {
+    entries,
+    total,
+    offset,
+    limit,
+    // 判据用「库里总条数」而不是「读到的条数」：词表外的行也被读掉了，
+    //   但它们仍是库里的行（读者要知道自己没读全）。
+    truncated: offset + rows.length < total,
+  };
+}
+
+/**
+ * 库里一共多少条时间线条目（含词表外的行 —— 那是真实存在的行数）。
+ * why 单独一个口：全量读口要报「还有没有没读出来的」，得先知道总数。
+ */
+export function countTaskTimelineEntries(db: SqliteDatabaseLike): number {
+  const row = db
+    .prepare(`SELECT COUNT(*) AS n FROM ${TASK_TIMELINE_TABLE}`)
+    .get() as { n?: unknown } | undefined;
+  return Number(row?.n ?? 0);
+}
+
+/** 全量读口 limit 的钳位（超硬上限 ⇒ 截断；非法值 ⇒ 落缺省）。 */
+function clampTimelineLimit(limit: number | undefined): number {
+  if (typeof limit !== 'number' || !Number.isFinite(limit)) return TASK_TIMELINE_DEFAULT_LIMIT;
+  const truncated = Math.trunc(limit);
+  if (truncated <= 0) return TASK_TIMELINE_DEFAULT_LIMIT;
+  return Math.min(truncated, TASK_TIMELINE_MAX_LIMIT);
+}
+
+/**
  * SQLite 行 → 时间线条目（读口**不抛**：词表外的 event_type 整条丢掉 ——
  * 手改过的库不该让读回放的人整个炸掉；也**不静默改成别的合法类型** —— 那是在编造）。
  *
