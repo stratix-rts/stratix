@@ -10,6 +10,7 @@
  */
 
 import { resolveInfoLayer } from './info-layer';
+import { DEFAULT_LOCALE, isLocale, normalizeLocale } from './locale';
 import {
   MAX_CHARACTERS,
   MAX_MISSIONS,
@@ -21,6 +22,7 @@ import {
   type DetectedAgent,
   type InfoLayer,
   type LayerTrigger,
+  type LocaleId,
   type MissionView,
   type Notice,
   type ScreenId,
@@ -102,6 +104,15 @@ export interface CoreStore {
    *   重复扫描出同样结果时不该把两侧无谓地重渲染一遍）。
    */
   setDetectedAgents(agents: readonly DetectedAgent[]): WorldState;
+  /**
+   * @since v3.47（task_1797248631889_28）写 HUD 界面语言（WorldState.locale 的落库入口）。
+   * 语义：**单值替换** —— 语言是「当前选了哪个」，没有快照/增量的分别。
+   * 校验在调用侧（runtime 的 isLocale）；这里再过一道 normalizeLocale 是防**直接调用**
+   *   store 的路径（如 app 层启动回灌）塞进词表外的值 —— 落库口是词表的最后一道闸。
+   * 无实质变化就**原样返回同一引用** → 不广播（与 setDetectedAgents / setCurrentScreen
+   *   同一口径：重复点击当前语言不该把两侧无谓地重渲染一遍）。
+   */
+  setLocale(locale: LocaleId): WorldState;
   /**
    * @since v3.3（task_214 / IX-03）写「单独聊天框的目标」（WorldState.chatTarget 的落库入口）。
    * 语义：双击画布上的 agent ⇒ core 裁决出该单位关联的角色 ⇒ 写这里 ⇒ HUD 聊天抽屉订阅后开框。
@@ -356,6 +367,15 @@ export function createStore(initial?: Partial<WorldState>): CoreStore {
       const current = state.detectedAgents ?? [];
       if (sameDetectedAgents(current, agents)) return state;
       return notify({ ...state, detectedAgents: [...agents] });
+    },
+
+    // @since v3.47（task_1797248631889_28）界面语言：单值替换；值没变就不广播（同上口径）。
+    //   落库前过 normalizeLocale（isLocale 词表闸）：runtime 已校验过，但 store 可能被
+    //   app 层直接调用（启动回灌），落库口兜底 —— 词表外的值落进去就是第二个真相源。
+    setLocale: (locale) => {
+      const next = normalizeLocale(locale);
+      if ((state.locale ?? DEFAULT_LOCALE) === next) return state;
+      return notify({ ...state, locale: next });
     },
 
     // @since v3.3（task_214 / IX-03）单独聊天框目标：每次触发 nonce +1 ⇒ 必广播。

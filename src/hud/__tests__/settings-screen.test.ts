@@ -18,6 +18,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { resetBus } from '../../core/bus';
+import { DEFAULT_LOCALE } from '../../core/locale';
 import { createStore } from '../../core/store';
 import type { HudCommand, UnitView, WorldState } from '../../core/types';
 import { createHudBusAdapter } from '../bridge/bus-adapter';
@@ -34,7 +35,7 @@ import { createMainScreen } from '../screens/main-screen';
 import {
   DANGER_ACTIONS,
   DANGER_CONFIRM_OCCLUSION_ID,
-  LANGUAGE_LABEL,
+  LOCALE_OPTIONS,
   PREFERENCE_ROWS,
   SETTINGS_SCREEN_TAG,
   mountSettingsScreen,
@@ -240,12 +241,54 @@ describe('设置屏：挂载与渲染', () => {
     expect(root?.querySelector('button[data-skin="pixel"]')).not.toBeNull();
   });
 
-  test('语言只读展示（当前契约无 locale 字段，不给假的下拉）', () => {
+  test('语言行渲染两枚按钮（词表序 zh-CN → en），active 跟 core 广播走', () => {
     h = mountScreen();
     h.emit(h.store.getState());
-    expect(screenText(h.screen, '[data-role="language"]')).toBe(LANGUAGE_LABEL);
-    // 只读：没有可点的语言控件
-    expect(h.screen.shadowRoot?.querySelector('button[data-lang]')).toBeNull();
+    const zh = h.screen.shadowRoot?.querySelector('button[data-lang="zh-CN"]');
+    const en = h.screen.shadowRoot?.querySelector('button[data-lang="en"]');
+    expect(zh).not.toBeNull();
+    expect(en).not.toBeNull();
+    // 夹具不含 locale → 缺省 zh-CN（core/locale 的 DEFAULT_LOCALE 回落口径）
+    expect(zh?.getAttribute('data-active')).toBe('true');
+    expect(en?.getAttribute('data-active')).toBe('false');
+    // 行文案接语言域：缺省中文稿
+    expect(screenText(h.screen, '[data-role="language-row"] .row-label')).toBe('语言');
+  });
+
+  test('点击语言按钮 → dispatch settings.locale（载荷即按钮语言，不发别的命令）', () => {
+    h = mountScreen();
+    h.emit(h.store.getState());
+    clickInScreen(h.screen, 'button[data-lang="en"]');
+    expect(h.commands).toEqual([{ type: 'settings.locale', locale: 'en' }]);
+  });
+
+  test('core 广播 locale:"en" → active 翻转 + 行文案切英文（真相在 core，本屏不自存）', () => {
+    h = mountScreen({ locale: 'en' });
+    h.emit(h.store.getState());
+    expect(h.screen.shadowRoot?.querySelector('button[data-lang="en"]')?.getAttribute('data-active'))
+      .toBe('true');
+    expect(h.screen.shadowRoot?.querySelector('button[data-lang="zh-CN"]')?.getAttribute('data-active'))
+      .toBe('false');
+    expect(screenText(h.screen, '[data-role="language-row"] .row-label')).toBe('Language');
+    expect(screenText(h.screen, '[data-role="language-row"] .row-hint'))
+      .toBe('Display language for UI and narration, applied immediately');
+  });
+
+  test('语言切换随广播重绘：zh-CN 广播后 active 回到中文按钮（render key 含 locale）', () => {
+    h = mountScreen({ locale: 'en' });
+    h.emit(h.store.getState());
+    clickInScreen(h.screen, 'button[data-lang="zh-CN"]');
+    expect(h.commands).toEqual([{ type: 'settings.locale', locale: 'zh-CN' }]);
+    // 模拟 core 落库后广播（真实链路里由 store.setLocale 完成）
+    h.emit({ ...h.store.getState(), locale: 'zh-CN' });
+    expect(h.screen.shadowRoot?.querySelector('button[data-lang="zh-CN"]')?.getAttribute('data-active'))
+      .toBe('true');
+    expect(screenText(h.screen, '[data-role="language-row"] .row-label')).toBe('语言');
+  });
+
+  test('语言选项与显示名来自 core/locale（本屏不再手写语言名）', () => {
+    expect(LOCALE_OPTIONS.map((o) => o.id)).toEqual([DEFAULT_LOCALE, 'en']);
+    expect(LOCALE_OPTIONS.map((o) => o.label)).toEqual(['简体中文', 'English']);
   });
 
   test('偏好开关按本机持久层的值渲染（开/关）', () => {
