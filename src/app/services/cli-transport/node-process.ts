@@ -28,7 +28,7 @@ import { resolveTaskExecutionEnv } from '../task-execution-environment';
 
 import { buildPidNamespaceInvocation, readHostPidNamespace } from './pid-namespace-command';
 import { buildSandboxHint, SANDBOX_HINT_ENV_VAR } from './sandbox-whitelist';
-import type { CliProcessHandle, ProcessFactory } from './transport';
+import type { CliExitDetail, CliProcessHandle, ProcessFactory } from './transport';
 
 export interface NodeProcessFactoryOptions {
   /** 工作目录；缺省继承当前进程。 */
@@ -156,6 +156,21 @@ export function createNodeProcessFactory(options: NodeProcessFactoryOptions = {}
       // 不听 close：后代继承 stdout/stderr 时 close 会等管道，进程其实已经死了。
     });
 
+    // —— 退出细节（@since task_1797237493981_51）——
+    //   exit 只交退出码（信号被折成 128+signum）⇒ 信号名在端口边界就丢了 ⇒
+    //   死因信封查不出「是被 SIGTERM 杀的，还是自己退的」。这里把 exit 事件的
+    //   原始 (code, signal) 带回来（**只增不改**：exit 的语义逐字不变）。
+    const exitDetail = new Promise<CliExitDetail>((resolve) => {
+      child.once('exit', (code, signal) => {
+        resolve({
+          code: typeof code === 'number' ? code : null,
+          signal: signal ?? null,
+        });
+      });
+      // spawn error（ENOENT 等）：没有信号可言 ⇒ 交 null 信号（**不编造**）。
+      child.once('error', () => resolve({ code: null, signal: null }));
+    });
+
     const stderrStream = lineIterator(child.stderr);
 
     const handle: CliProcessHandle = {
@@ -167,6 +182,7 @@ export function createNodeProcessFactory(options: NodeProcessFactoryOptions = {}
         },
       },
       exit,
+      exitDetail,
       // 主进程 pid（@since task_1797063003098_3）：空闲看门狗的「子进程活跃豁免」要拿它
       //   当进程树快照的根。spawn 尚未成功（pid 还没发下来）时如实 undefined ——
       //   豁免自动退化，行为与本单之前逐字一致。
