@@ -129,14 +129,16 @@ R2 的元数据 `capture-meta-2026-12-14T11-25-01-225Z.json` 记的是 `badge: n
 HUD 自己的世界态快照同样是 40+ 条任务里 **running 3 / completed 19 / failed 19**，零 queued。
 ⇒ 每名角色恰好 1 条在办，`waiting` 恒为 0 ⇒ **徽标窗口在本轮 45 分钟内没有出现**。
 
-**守候式采集器（`watch-and-capture.mjs`）全程累计统计**（日志 `/tmp/watch-cap.log`）：
+**守候式采集器（`watch-and-capture.mjs`）全程累计统计**（日志 `/tmp/watch-cap.log`、`/tmp/watch-cap2.log`）：
 
 ```
-轮询总次数：376 次（1.5s 一次，覆盖 ~598s）
+轮询总次数：960 次（两轮守候：598s + 720s，1.2–1.5s 一次）
 命中次数  ：0 次（无任何一次出现「同一 characterId 在办 ≥2 条」）
-在办规模分布：在办 1 条 × 54 次 ｜ 在办 2 条 × 188 次 ｜ 在办 3 条 × 134 次
+在办规模分布：在办 1 条 × 638 次 ｜ 在办 2 条 × 188 次 ｜ 在办 3 条 × 134 次
 出现过的在办任务 id（全部 running，从未 queued / awaiting_approval）：
   task_1797271373430_111、task_1797271684415_113、task_1797272497602_119
+第二轮（收尾前再守 720s）更冷：584 次轮询全部是「在办 1 条」，末尾
+「守候超时：窗口未出现」。
 ```
 
 即：三条任务**始终分属三个不同角色**，在办数涨到 3 也只是「三个角色各一条」，
@@ -255,7 +257,10 @@ break;
   注意 capture5 内置的还原步骤排在截图之后、必然超时，故单独拆脚本趁主线程还活着时发。
 - **改动只落在 `reports/` 内**：业务代码零改动（`git diff --name-only 2c02677e..HEAD` 只出
   `reports/ui-evidence/unit-todo-badge/` 下文件）。
-- **收尾清场**：守候式采集器（后台任务）已停；`pgrep -af chromium` 无残留渲染进程。
+- **收尾清场**：守候式采集器（后台任务）已停（两轮共 960 次轮询 / 0 命中）；
+  `pgrep -af 'chromium|watch-and-capture|capture5'` 无残留进程。
+  收尾只读复核全局选择集：`{"unitIds":["unit_character_1796624114448_2"],"previewUnitIds":[],"revision":4}`
+  → 选中角色 `试锋`，与 R2 采样时**逐字相同**（第二轮守候全程未触发 capture5，故未再产生选择集改动）。
 - 未 push / 未开 PR / 未 merge；未写主检出；未切分支。
 
 ---
