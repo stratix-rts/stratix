@@ -1,0 +1,28 @@
+{
+  "taskId": "task_1797288696915_24",
+  "sourceTaskId": "task_1797287014854_12",
+  "sourceCommit": "afc6823a55a44fa167b36a5526c882e25d861ca4",
+  "implementationMatchesSource": true,
+  "layout": "left=before, right=after; native-resolution RGB composition",
+  "images": [
+    {
+      "output": "ab-1440.png",
+      "width": 2880,
+      "height": 900,
+      "before": "before-1440.png",
+      "after": "after-1440.png",
+      "sha256": "eb43d39496e2b35c5750b21ce7605b8700613b817555e2cf058a26bbb814eeab"
+    },
+    {
+      "output": "ab-640.png",
+      "width": 1280,
+      "height": 900,
+      "before": "before-640.png",
+      "after": "after-640.png",
+      "sha256": "9a6cca213528c7498138e1d3b667422c66f24037e8b05a36ca9f6ff66f1f9b34"
+    }
+  ],
+  "interactionEvidence": "interaction-evidence.json",
+  "battleReportSamples": "battle-report-samples.json",
+  "visualReview": "ab-1440.png, ab-640.png, battle-report-contact.png and state-board-pixel.png read back in R3"
+}

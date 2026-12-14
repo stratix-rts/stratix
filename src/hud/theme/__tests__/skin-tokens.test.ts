@@ -1,6 +1,6 @@
 /**
  * 单测：HUD 皮肤库的 token 齐全性（hud/theme/tokens-*.css）。
- * 覆盖：每套皮肤的 CSS 变量键集合完全一致、每个 token 有值、徽标色存在、像素风保留像素变体位。
+ * 覆盖：每套皮肤的 46 个共享 CSS 变量一致、pixel 强态辅助别名唯一、每个 token 有值、徽标色存在、像素风保留像素变体位。
  * 依赖：fs 直读样式表（jest 不配 css transform）。
  *
  * @since v3.9（task_026）：「注册表里的 accent ↔ 样式表里的 --srf-badge-accent 同值」这条断言
@@ -12,7 +12,7 @@ import { SKINS } from '../../../core/theme/skin-registry';
 import { parseTokenCss, readTokenCss, tokenCssExists } from './css-token-parser';
 
 /**
- * 规范 token 清单：所有皮肤必须提供**这 40 个**变量，不多不少。
+ * 规范 token 清单：所有皮肤必须提供**这 46 个**变量；pixel 另有一个强态次要文字辅助别名。
  * why 写死清单而不是「跟 default 比」：default 也是被检对象之一，写死才能发现「大家一起少一个」。
  */
 const CANONICAL_TOKENS: readonly string[] = [
@@ -22,6 +22,12 @@ const CANONICAL_TOKENS: readonly string[] = [
   '--srf-panel-elevated',
   '--srf-border',
   '--srf-border-strong',
+  '--srf-field',
+  '--srf-selected',
+  '--srf-hover',
+  '--srf-hover-strong',
+  '--srf-tint',
+  '--srf-ring',
   // 文本
   '--srf-text',
   '--srf-text-muted',
@@ -75,9 +81,12 @@ describe('皮肤 token 集：键集合一致性', () => {
     expect(tokenCssExists(file)).toBe(true);
   });
 
-  test.each(SKIN_CASES)('皮肤 %s 的键集合与规范清单完全一致（不多不少）', (_id, file) => {
+  test.each(SKIN_CASES)('皮肤 %s 的键集合与规范清单完全一致（pixel 仅多强态辅助别名）', (id, file) => {
     const actual = [...parseTokenCss(readTokenCss(file)).keys()].sort();
-    expect(actual).toEqual(SORTED_CANONICAL);
+    const expected = id === 'pixel'
+      ? [...SORTED_CANONICAL, '--srf-text-muted-state'].sort()
+      : SORTED_CANONICAL;
+    expect(actual).toEqual(expected);
   });
 
   test.each(SKIN_CASES)('皮肤 %s 的每个 token 都有非空值', (_id, file) => {
@@ -102,9 +111,11 @@ describe('皮肤 token 集：键集合一致性', () => {
   });
 });
 
-describe('皮肤之间的键集合一致', () => {
-  test('所有皮肤的键集合两两相同', () => {
-    const keySets = SKINS.map((skin) => [...parseTokenCss(readTokenCss(skin.file)).keys()].sort().join(','));
+describe('皮肤之间的共享键集合一致', () => {
+  test('所有皮肤的 46 个共享键两两相同，强态辅助别名只属于 pixel', () => {
+    const keySets = SKINS.map((skin) => [...parseTokenCss(readTokenCss(skin.file)).keys()]
+      .filter((key) => key !== '--srf-text-muted-state')
+      .sort().join(','));
     expect(new Set(keySets).size).toBe(1);
   });
 });

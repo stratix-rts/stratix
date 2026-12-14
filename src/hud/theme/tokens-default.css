@@ -19,6 +19,14 @@
   --srf-border: #2a313d;
   --srf-border-strong: #3a4252;
 
+  /* —— 颜色：交互表面（派生值以审定 oracle 为门禁）—— */
+  --srf-field: var(--srf-bg);
+  --srf-selected: color-mix(in srgb, var(--srf-accent) 21%, var(--srf-panel));
+  --srf-hover: color-mix(in srgb, var(--srf-border-strong) 40%, var(--srf-panel));
+  --srf-hover-strong: color-mix(in srgb, var(--srf-accent) 16%, var(--srf-panel));
+  --srf-tint: color-mix(in srgb, var(--srf-accent) 10%, transparent);
+  --srf-ring: var(--srf-accent);
+
   /* —— 颜色：文本 —— */
   --srf-text: #e6e9ef;
   --srf-text-muted: #9aa3b2;
@@ -35,7 +43,7 @@
   --srf-badge-accent: #7fb3ff;
 
   /* —— 字体 —— */
-  --srf-font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --srf-font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
   --srf-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --srf-font-size-xs: 11px;
   --srf-font-size-sm: 12px;
@@ -71,4 +79,10 @@
      why 需要 alpha 时扩展 token 而不是写死颜色：两套皮肤各给一份，切换皮肤即整体换色。 */
   --srf-panel-overlay: rgba(24, 28, 37, 0.88);
   --srf-panel-elevated-overlay: rgba(32, 38, 47, 0.92);
+}
+
+.hud-surface {
+  --srf-selected: color-mix(in srgb, var(--srf-accent) 21%, var(--srf-panel));
+  --srf-hover: color-mix(in srgb, var(--srf-border-strong) 40%, var(--srf-panel));
+  --srf-hover-strong: color-mix(in srgb, var(--srf-accent) 16%, var(--srf-panel));
 }

@@ -2,9 +2,9 @@
  * 文件职责：HUD「海洋」皮肤 —— 一整套独立的 token 变体。
  *   来源：「hud 皮肤库扩展」。
  * 输入：无（纯 CSS 自定义属性）。
- * 输出：`:root` 上挂的全部 `--srf-*` token —— 键集合与 tokens-default.css 完全一致（见 skin-tokens 单测）。
+ * 输出：`:root` 上挂的全部 `--srf-*` token —— 共享键集合与 tokens-default.css 一致（见 skin-tokens 单测）。
  * 禁止事项：
- *   1. 少定义或多名一个 token —— 皮肤之间的键集合必须严格一致，否则组件会拿到空值；
+ *   1. 共享键少定义或多名一个 —— 皮肤之间的共享键集合必须严格一致，否则组件会拿到空值；
  *   2. 选择器超过一层或写具体组件样式 —— 本文件只发 token；
  *   3. 引入字体文件 / 远程资源 —— 字体栈走通用 family。
  */
@@ -16,6 +16,14 @@
   --srf-panel-elevated: #142437;
   --srf-border: #1d3149;
   --srf-border-strong: #2b4a6b;
+
+  /* —— 颜色：交互表面（派生值以审定 oracle 为门禁）—— */
+  --srf-field: var(--srf-bg);
+  --srf-selected: color-mix(in srgb, var(--srf-accent) 26%, var(--srf-panel));
+  --srf-hover: color-mix(in srgb, var(--srf-border-strong) 40%, var(--srf-panel));
+  --srf-hover-strong: color-mix(in srgb, var(--srf-accent) 18%, var(--srf-panel));
+  --srf-tint: color-mix(in srgb, var(--srf-accent) 10%, transparent);
+  --srf-ring: var(--srf-accent);
 
   /* —— 颜色：文本 —— */
   --srf-text: #e2eef8;
@@ -33,7 +41,7 @@
   --srf-badge-accent: #38bdf8;
 
   /* —— 字体 —— */
-  --srf-font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --srf-font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
   --srf-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --srf-font-size-xs: 11px;
   --srf-font-size-sm: 12px;
@@ -65,4 +73,10 @@
   /* —— 悬浮层（RTS 覆盖层专用）—— */
   --srf-panel-overlay: rgba(14, 26, 41, 0.88);
   --srf-panel-elevated-overlay: rgba(20, 36, 55, 0.92);
+}
+
+.hud-surface {
+  --srf-selected: color-mix(in srgb, var(--srf-accent) 26%, var(--srf-panel));
+  --srf-hover: color-mix(in srgb, var(--srf-border-strong) 40%, var(--srf-panel));
+  --srf-hover-strong: color-mix(in srgb, var(--srf-accent) 18%, var(--srf-panel));
 }

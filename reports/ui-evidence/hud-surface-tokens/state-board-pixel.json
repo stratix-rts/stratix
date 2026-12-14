@@ -1,0 +1,42 @@
+[
+  {
+    "row": 0,
+    "background": "rgba(0, 0, 0, 0)",
+    "border": "rgba(0, 0, 0, 0)",
+    "width": "2px",
+    "outline": "rgb(255, 255, 255)",
+    "offset": "0px"
+  },
+  {
+    "row": 1,
+    "background": "color(srgb 0.299843 0.350824 0.539412)",
+    "border": "rgba(0, 0, 0, 0)",
+    "width": "2px",
+    "outline": "rgb(255, 255, 255)",
+    "offset": "0px"
+  },
+  {
+    "row": 2,
+    "background": "color(srgb 0.378667 0.429647 0.624706)",
+    "border": "rgb(255, 212, 94)",
+    "width": "2px",
+    "outline": "rgb(255, 255, 255)",
+    "offset": "0px"
+  },
+  {
+    "row": 3,
+    "background": "color(srgb 0.378667 0.429647 0.624706)",
+    "border": "rgb(255, 212, 94)",
+    "width": "2px",
+    "outline": "rgb(255, 212, 94)",
+    "offset": "2px"
+  },
+  {
+    "row": 4,
+    "background": "color(srgb 0.378667 0.429647 0.624706)",
+    "border": "rgb(255, 231, 147)",
+    "width": "2px",
+    "outline": "rgb(255, 255, 255)",
+    "offset": "0px"
+  }
+]
