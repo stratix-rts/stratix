@@ -3911,7 +3911,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     }
 
     // ⑤ 读-判-写：一个同步段（到这里为止、直到 claimTask 返回都没有 await）。
-    const claim = manager.claimTask({
+    // 提交对象先抽出来：提交段抛错时要把锁还回去（锁泄漏 = 这条任务被别人永久挡在门外）。
+    // 类型显式标注（Parameters<...>[0]）：否则回调参数会掉成隐式 any。
+    const claimRequest: Parameters<typeof manager.claimTask>[0] = {
       taskId: target.id,
       workerId,
       leaseMs: request.leaseMs ?? DEFAULT_CLAIM_LEASE_MS,
@@ -3941,7 +3943,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           wakeTickets.consumeWakeTicket(ticketSecret, claimed.id, claimed.claim?.epoch);
         }
       },
-    });
+    };
+    let claim: ReturnType<typeof manager.claimTask>;
+    try {
+      claim = manager.claimTask(claimRequest);
+    } catch (error) {
+      // 提交段抛错 ⇒ 认领没提交 ⇒ 锁归还（审计里留一条释放记录）；异常照原样抛给调用方。
+      claimLocks.release(target.id, claimSessionId, '认领提交抛错：锁归还');
+      throw error;
+    }
     if (!claim.ok) {
       // 认领没提交 ⇒ 锁要还回去（否则这把锁会一直占着这条任务）。审计里留一条释放记录。
       claimLocks.release(target.id, claimSessionId, '认领未提交：锁归还');
