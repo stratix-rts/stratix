@@ -200,7 +200,7 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 
 **排序位 ≠ 本文档的条目号**：两者**不再逐一对应**，是两套编号。条目号按「只加不删」递增（新条目永远追加在末尾，如 §2.9）；排序位按**域聚拢**（`mission` 域的工具挨在一起）。新增工具时：条目号取当前最大条目号 +1，排序位插进自己域的位置 —— 既有工具之间的相对次序不变。
 
-**注册工具矩阵（60 件）**：下表由 `DEFAULT_MCP_TOOLS` 经 `buildToolRegistry` 的实际排序生成，`src/stratix-gateway/mcp/__tests__/registry.test.ts` 逐行钉住；不要手改。在仓库根目录运行以下命令，用输出替换标记之间的内容：
+**注册工具矩阵（61 件）**：下表由 `DEFAULT_MCP_TOOLS` 经 `buildToolRegistry` 的实际排序生成，`src/stratix-gateway/mcp/__tests__/registry.test.ts` 逐行钉住；不要手改。在仓库根目录运行以下命令，用输出替换标记之间的内容：
 
 ```bash
 npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'; import { buildToolRegistry } from './src/stratix-gateway/mcp/registry'; const tools = buildToolRegistry(DEFAULT_MCP_TOOLS).listTools(); console.log('| 位次 | MCP 工具 | 域 | 动作 | 排序位 | 读写 |'); console.log('|---:|---|---|---|---:|---|'); tools.forEach((tool, index) => console.log('| ' + (index + 1) + ' | \`' + tool.name + '\` | ' + (tool.domain ?? '—') + ' | ' + (tool.verb ?? '—') + ' | ' + (tool.order ?? '—') + ' | ' + (tool.readOnly ? '只读' : '写') + ' |'));"
@@ -269,6 +269,7 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
 | 58 | `stratix_camera_exit_overview` | camera | exit | 30.1 | 写 |
 | 59 | `stratix_camera_center` | camera | center | 30.2 | 写 |
 | 60 | `stratix_camera_focus_unit` | camera | focus | 30.3 | 写 |
+| 61 | `stratix_vision_describe` | vision | describe | 31 | 只读 |
 <!-- MCP-TOOL-MATRIX:END -->
 
 **返回信封**：统一信封，成功 `ok=true`；失败 `ok=false` 且 MCP 结果带 `isError=true`（业务失败），**协议级/参数级失败**走 JSON-RPC error（不设 `isError`）。完整定义见[附录 A](#附录-a返回信封与错误码总表)；传输层各类失败的具体错误码见 [§4.4 传输层错误信封](#44-mcp-server-的接入方式)。
@@ -3595,6 +3596,66 @@ scripts/stratix-dispatch.py assign \
 
 **映射**：前提判定 = core 的 `checkDualTrackSynthesisReady`（与任何别的读口**同一份**答案 —— 「能不能合成」是确定性的事实，不该有两个口径）；落盘 = `McpHost.dataDir` 下的 `src/stratix-gateway/mcp/dualtrack-store.ts`（**覆盖写 + 版本递增 + append-only 审计 + sha256** 四条口径都在这一处实现）。**不走状态机**：合成记录与审计账本都不进 `WorldState`、不进 SQLite（同 §2.28 / §2.30 的文件面写工具那一类）。`mission_id` 拼路径前**必过形状白名单**（字母 / 数字 / `.` / `_` / `-`，≤128 字符，不得含 `..`）—— 防目录穿越。
 
+### 2.58 `stratix_vision_describe`（v1.61 新增）
+
+> **排序位**：第 61 位（排序位 31，新开 `vision` 域的第一件，排在相机域 30.x 之后）。
+> **新增工具**（task_1797212020026_48，mission_1796617749504_76）：**受限白名单内的截图给视觉模型看** —— 让任意模型借一只「眼睛」问一张真帧一个具体问题。
+
+**description**
+
+> 让视觉模型看一张**受限白名单内**的截图，回答一个具体问题，回一段描述文本（设计评审时当「另一双眼睛」用）。
+> **何时用**：手上有一张真帧（`reports/` 下的 A/B 帧、评审证据图），想先问一嘴具体问题（「左下角那排按钮写的什么」「画面里有几个单位、各自头顶标记是什么」）；或要给弱模型补一条画面事实。
+> **何时不用**：要看的是**世界态 / 任务 / 角色**这类结构化事实 —— 用 `stratix_world_snapshot` / `stratix_task_status` / `stratix_registry`；要**动手改界面** —— 截图看不出交互，本工具只描述、不评价、不建议改法；要找某张特定的图 —— 本工具不搜目录，先把路径给它。
+> **边界**：只读、无副作用（不写文件、不改状态、不派单）。图片路径必须落在仓库的 `reports` / `workspace` 目录（或 env 里显式配置的额外根）内，**越界回 `invalid_arguments`**（校验用 realpath + 真前缀比较，软链接与 `..` 一并挡住）；单图上限 8MB；只认 png / jpg / webp / gif / bmp（按**魔数**判，不信扩展名）。网关不可达 / 本机没凭据 / 上游报错 ⇒ 回 `internal_error`（`details.reason` 写明是哪一种：`no_credentials` / `gateway_unreachable` / `upstream_error` / `bad_response`），**不会**反复重试。
+> **本工具不取代真看图**：`description` 是**模型说的**，不是已核对的事实 —— 评审结论仍需真看图证据（人 / 父会话自己看同一张图再落笔）。
+> **错误**：`invalid_arguments`（`image_path` / `question` 缺失或为空；路径越界 / 不是图片 / 太大）、`internal_error`（网关或凭据问题）。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "image_path": {
+      "type": "string", "minLength": 1,
+      "description": "图片路径。相对路径按**仓库根**解析（如 reports/ui-ab/…/AB-full-01-settled-950ms.png）；绝对路径必须落在白名单目录内。不接受目录、不接受非图片。"
+    },
+    "question": {
+      "type": "string", "minLength": 1,
+      "description": "要问的问题（中文即可）。问得具体些：「画面里有几个单位、各自头顶标记是什么」优于「描述一下」。"
+    },
+    "model": {
+      "type": "string", "minLength": 1,
+      "description": "可选：覆盖默认视觉模型名（默认取 SX_VISION_LLM_MODEL，缺省 glm-5.4）。"
+    }
+  },
+  "required": ["image_path", "question"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "description": "画面里有 2 个单位，头顶各挂一个圆形标记。",
+  "model": "glm-5.4",
+  "source": "new-api",
+  "endpoint": "http://127.0.0.1:3000/v1/chat/completions",
+  "image": { "path": "reports/ui-ab/…/AB-full-01-settled-950ms.png", "bytes": 274343, "mime_type": "image/png" },
+  "usage": { "prompt_tokens": 4804, "completion_tokens": 94, "total_tokens": 4898 },
+  "note": "本工具是「另一双眼睛」：description 是视觉模型对截图的描述，不是已核对的事实；评审结论仍需真看图证据（人 / 父会话自己看同一张图再落笔）。" } }
+```
+
+`model` 是**网关回显的名字** —— 不是本机独立确认过的上游身份（渠道别名会让「网关叫它 glm-5.4」与「上游确实是 GLM」是两件事，诚实口径见 [reports/weak-model/glm-vision-probe-20261214.md](../reports/weak-model/glm-vision-probe-20261214.md)）。`endpoint` 只回端点，不回显任何凭据。
+
+**映射**：读盘（白名单 / 魔数 / 字节上限）与网关调用（凭据 / 超时 / 错误码翻译）都在 app 层服务 `src/app/services/vision-describe-service.ts`（`createVisionDescribeService`）；工具层只做入参翻译与信封翻译（路径类失败 → `invalid_arguments`，服务类失败 → `internal_error` + `details.reason`）。端点与凭据从 env / 本机既有配置读（`SX_VISION_LLM_URL` / `SX_VISION_LLM_KEY` / `SX_VISION_LLM_KEY_FILE` / `SX_VISION_LLM_MODEL`）—— **凭据不落仓库**；服务只发**一次**请求，不自动重试。
+
+**未验证项 / 已知缺口**：
+
+- **组合根接线未做** —— `McpHost.visionDescribe` 端口已加（`src/stratix-gateway/mcp/types.ts`），但组合根（`src/stratix-gateway/index.ts`）不在本单写范围内，未注入服务；工具层在宿主没注入时按 env / 本机配置惰性造一份**同款语义**的服务（造不出凭据就如实回 `internal_error` / `no_credentials`）。后续单把组合根接线补上即可，行为不变。
+- **上游身份未独立确认** —— 见上：`model` 是网关回显名。实测记录见 [reports/weak-model/glm-vision-probe-20261214.md](../reports/weak-model/glm-vision-probe-20261214.md)。
+
 ---
 
 ## 3. 一致性铁律
@@ -3775,7 +3836,7 @@ src/stratix-gateway/mcp/
 
 ### 4.2 域前缀与命名位
 
-**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`driver`（`_status` / `_claim`，项目级单活跃驱动者）、`task`（`_assign` / `_status` / `_result` / `_list` / `_wait` / `_unmerged_deliveries`（§2.55 —— 未并回交付只读清单，v1.53）/ `_cancel` / `_steer` / `_approve` / `_reject` 等，完整清单见 §2.0；`_steer` 见 §2.44 —— **运行中追加指令**：给一条正在跑的任务追加一条新指令，中止当前轮后续一轮，任务相位不变）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel` / `_complete`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 / §2.22 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的、人工关单；`_dualtrack`，§2.56 —— **双轨派生**：把同一份需求派给 2–3 个不同模型族的角色独立解题，一次原子落库）、`dualtrack`（`_synthesize`，§2.57 —— **合成记录落盘与审计**：把双轨两条轨道的对比结论固化成一份合成记录并追加一行 append-only 审计账本；**不做语义合成** —— 结论是调用方裁好的，工具只做确定性的事）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`context`（`_get` / `_append` / `_compact`，§2.23 / §2.24 / §2.25 —— 项目级上下文：读 / 追加 / 压缩）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、`dispatch_policy`（`_get` / `_set`，§2.26 / §2.27 —— 调度策略：读当前生效的策略 / 整份替换，先预览 diff、确认后落盘并记审计）、`label`（`_define`，§2.28 —— **受控标签词表**：加 / 移除 / 列，任务与画像的标签只能取自这份词表）、`capability`（`_get`，§2.29 —— **能力登记表读面**：列摘要 / 读全文）、`worker`（`_profile_set`，§2.30 —— **画像声明写面**：按 key 写能力档 / 模态 / 标签 / 池 / 并发 / 模板）、`camera`（`_enter_overview` / `_exit_overview` / `_center` / `_focus_unit`，§2.48–§2.51 —— **镜头面**：把镜头对到要看的地方；core 只转发同名 WorldEvent、世界层落位（**不持有相机状态** —— `WorldState` 里没有相机字段）、回执只报「命令已投递」；`unit` 域**仍空着** —— `unit.move` / `unit.select` 等留给次批 `mission_1796679285548_11`，本批不预占它）、无域（`stratix_registry`）。
+**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`driver`（`_status` / `_claim`，项目级单活跃驱动者）、`task`（`_assign` / `_status` / `_result` / `_list` / `_wait` / `_unmerged_deliveries`（§2.55 —— 未并回交付只读清单，v1.53）/ `_cancel` / `_steer` / `_approve` / `_reject` 等，完整清单见 §2.0；`_steer` 见 §2.44 —— **运行中追加指令**：给一条正在跑的任务追加一条新指令，中止当前轮后续一轮，任务相位不变）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel` / `_complete`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 / §2.22 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的、人工关单；`_dualtrack`，§2.56 —— **双轨派生**：把同一份需求派给 2–3 个不同模型族的角色独立解题，一次原子落库）、`dualtrack`（`_synthesize`，§2.57 —— **合成记录落盘与审计**：把双轨两条轨道的对比结论固化成一份合成记录并追加一行 append-only 审计账本；**不做语义合成** —— 结论是调用方裁好的，工具只做确定性的事）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`context`（`_get` / `_append` / `_compact`，§2.23 / §2.24 / §2.25 —— 项目级上下文：读 / 追加 / 压缩）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、`dispatch_policy`（`_get` / `_set`，§2.26 / §2.27 —— 调度策略：读当前生效的策略 / 整份替换，先预览 diff、确认后落盘并记审计）、`label`（`_define`，§2.28 —— **受控标签词表**：加 / 移除 / 列，任务与画像的标签只能取自这份词表）、`capability`（`_get`，§2.29 —— **能力登记表读面**：列摘要 / 读全文）、`worker`（`_profile_set`，§2.30 —— **画像声明写面**：按 key 写能力档 / 模态 / 标签 / 池 / 并发 / 模板）、`camera`（`_enter_overview` / `_exit_overview` / `_center` / `_focus_unit`，§2.48–§2.51 —— **镜头面**：把镜头对到要看的地方；core 只转发同名 WorldEvent、世界层落位（**不持有相机状态** —— `WorldState` 里没有相机字段）、回执只报「命令已投递」；`unit` 域**仍空着** —— `unit.move` / `unit.select` 等留给次批 `mission_1796679285548_11`，本批不预占它）、`vision`（`_describe`，§2.58 —— **视觉面**：把白名单内的截图交给视觉模型看，回一段描述文本；**只读**、无副作用，且**不取代真看图** —— 描述是模型说的，不是已核对的事实）、无域（`stratix_registry`）。
 
 **预留命名位**：
 
@@ -3788,6 +3849,8 @@ src/stratix-gateway/mcp/
 > **已转正（原预留位）**：`stratix_mission_confirm` —— 原为 `mission` 域的预留命名位（"人工确认编组任务（第一期确认权留给 UI）"）；**v1.9 起已实现**（§2.14），预留位转正，命名位按 §4.2 的"预留 ≠ 已实现"规矩撤销占用。
 
 **动作词受控表**：新增工具优先取自 `list` / `get` / `create` / `update` / `assign` / `send` / `cancel` / `start` / `status` / `snapshot` / `search` / `claim`。确需新动词时先在本节登记再用 —— 动词词表膨胀会让"同类工具"失去可预测性。
+
+**已登记的扩展动词**：`describe`（`stratix_vision_describe`，§2.58 —— 让视觉模型看一张受限白名单内的截图，回答一个具体问题）。登记理由：它与 `get` / `snapshot` **都不是同一件事** —— `get` 读的是**结构化事实**（账本 / 世界态 / 会话），本工具读的是**一张图**，而这份读的边界是一整套独立纪律（白名单目录、realpath 防逃逸、魔数判型、字节上限）；`snapshot` 是「把某个东西拍平成一张快照」，方向正好相反（它是**从状态生成图**，本工具是**从图取描述**）。用 `get` 硬套会让模型以为可以拿它读任意文件，而文件面必须被白名单管住。
 
 **已登记的扩展动词**：`checkpoint`（`stratix_mission_checkpoint`，§2.9）—— 在一条编组任务上追加一条 append-only 记账行（不改相位）。登记理由：它是"写一条记账"这一个动作，与 `create`（立任务）、`assign`（派活）都不是同一件事；不登记就得用 `update` 硬套，而 `update` 的语义是"改字段"，会把"只追加不改写"的记账语义说糊。
 

@@ -16,6 +16,7 @@ import { McpToolError, toToolResult } from './envelope';
 import { buildToolRegistry, type ToolRegistry } from './registry';
 import { applyTaskScopeDefaults, resolveMcpPrincipal, taskScopeRejection } from './scope-guard';
 import { CAMERA_MCP_TOOLS } from './tools/camera';
+import { VISION_MCP_TOOLS } from './tools/vision';
 import { capabilityGetTool, workerProfileSetTool } from './tools/capability';
 import { characterCreateTool, characterDeleteTool, characterEditTool } from './tools/character';
 import { chatSendTool } from './tools/chat';
@@ -68,7 +69,7 @@ export const JSON_RPC_ERRORS = {
 export interface McpServerOptions {
   /** 数据面端口（读世界态 / 投命令 / 读全文输出 / 读会话 / 跑一轮对话）。 */
   readonly host: McpHost;
-  /** 工具注册表；缺省 = 全套五十七件工具（按清单位次注册）。 */
+  /** 工具注册表；缺省 = 全套六十一件工具（按清单位次注册）。 */
   readonly registry?: ToolRegistry;
   /** serverInfo（握手应答里回给 client）。 */
   readonly serverInfo?: { readonly name: string; readonly version: string };
@@ -86,7 +87,7 @@ export interface McpServer {
 }
 
 /**
- * 工具面（五十七件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
+ * 工具面（六十一件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
  *
  * why 注册序 = 清单序：tools/list 的顺序是**客户端提示词缓存**的一部分，抖动会让缓存失效。
  * 顺序写在每件工具自己的 `order` 字段里（= 工具在清单里的位次），注册表按它排序；
@@ -149,6 +150,7 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   ...GOAL_MCP_TOOLS, //    §2.38–§2.40（SAC E15 goal 爬山：get 只读 / propose 只提案 / advance 推进一轮）
   ...PROGRAM_MCP_TOOLS, // §2.41–§2.43（SAC W4 program 编组：create 建档 / get 只读 / advance 聚合推进）
   ...CAMERA_MCP_TOOLS, //   §2.48–§2.51（mission_1796679285548_11：相机域新开 —— 总览进出 / 对中 / 聚焦单位）
+  ...VISION_MCP_TOOLS, //   §2.58（task_1797212020026_48：vision 域新开 —— 白名单内截图给视觉模型看，位次排在相机域之后）
 ];
 
 function success(id: JsonRpcId, result: unknown): JsonRpcResponse {
@@ -485,7 +487,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 }
 
 /**
- * 装配默认 server（五十七件工具 + 调用方给的数据面端口）。
+ * 装配默认 server（六十一件工具 + 调用方给的数据面端口）。
  * host 由组合根注入（生产 = context.ts 的 createCoreMcpHost；单测 = 隔离的 store / dispatcher）。
  */
 export function createDefaultMcpServer(host: McpHost): McpServer {
