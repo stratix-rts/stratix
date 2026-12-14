@@ -58,7 +58,7 @@ const ARTIFACT_STATUS = 'status.txt';
 const ARTIFACT_SESSION_LOG = 'session.log';
 const ARTIFACT_ENVELOPE = 'envelope.json';
 
-type GitOptions = { readonly timeoutMs: number; readonly maxBuffer: number };
+export type GitOptions = { readonly timeoutMs: number; readonly maxBuffer: number };
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -90,7 +90,7 @@ async function pathExists(target: string): Promise<boolean> {
 }
 
 /** 一个源检出（仓库）的事实快照。 */
-interface RepoFacts {
+export interface RepoFacts {
   /** 本地分支名全集。 */
   readonly branches: ReadonlySet<string>;
   /** base 键（baseRef 或 baseCommit）→ 解析出的提交号。 */
@@ -128,7 +128,7 @@ function parseWorktreeBranches(text: string): Map<string, string> {
  *   按仓库一次性问「有哪些分支」「哪些已合并进 base」「谁挂着 worktree」，
  *   三个 git 调用服务整批条目（性能硬约束：IO 不随条目数线性放大）。
  */
-async function collectRepoFacts(
+export async function collectRepoFacts(
   sourceRoot: string,
   baseKeys: readonly string[],
   gitOptions: GitOptions
@@ -377,7 +377,7 @@ function executionLogDirectory(options: TaskWorkspaceReclaimOptions, taskId: str
  *   补齐后读口（stratix_task_result / stratix_task_list）读的是 task-artifacts 下的快照，
  *   与工作区在不在盘上无关。
  */
-async function captureArtifacts(
+export async function captureTaskWorkspaceArtifacts(
   entry: TaskWorkspaceRegistryEntry,
   options: TaskWorkspaceReclaimOptions,
   gitOptions: GitOptions
@@ -437,7 +437,7 @@ async function captureArtifacts(
 }
 
 /** 删工作区：先走 git（顺带清掉 worktree 元数据），失败再退到 rm + prune。 */
-async function removeWorkspace(
+export async function removeWorkspace(
   entry: TaskWorkspaceRegistryEntry,
   dataDir: string,
   gitOptions: GitOptions,
@@ -459,7 +459,7 @@ async function removeWorkspace(
 }
 
 /** 删分支：先 `git branch -d`（安全删），失败再 `-D`（合并与否我们已自己判过）。 */
-async function deleteBranch(
+export async function deleteBranch(
   entry: TaskWorkspaceRegistryEntry,
   gitOptions: GitOptions,
   logger: (line: string) => void
@@ -473,7 +473,7 @@ async function deleteBranch(
 }
 
 /** 分支是否还被别的活工作区占着（删分支前的最后一道闸）。 */
-async function branchHeldByOtherWorkspace(
+export async function branchHeldByOtherWorkspace(
   entry: TaskWorkspaceRegistryEntry,
   gitOptions: GitOptions
 ): Promise<boolean> {
@@ -521,7 +521,7 @@ export async function executeTaskWorkspaceReclaim(
     try {
       // ① 现场保全（必须在删盘之前）。
       if (item.action !== 'delete_branch' && await pathExists(entry.directory)) {
-        const artifacts = await captureArtifacts(entry, options, gitOptions);
+        const artifacts = await captureTaskWorkspaceArtifacts(entry, options, gitOptions);
         artifactDirectoryValue = artifacts.directory;
         captured.push(...artifacts.captured);
       }
