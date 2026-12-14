@@ -695,7 +695,12 @@ describe('历史抽屉：kind 路由（四路）', () => {
 
     harness.panel.expandSession('s-peer');
     await flush();
-    expect(entries(harness.panel)).toHaveLength(50);
+    // 抽屉正文现在经**阅读列**渲染：长列表会被窗口化（只铺可视区 + 缓冲）——
+    //   DOM 条数 ≠ 数据条数。数据完整性断言打在 panel.historyEntries 上，
+    //   DOM 断言只钉「窗口化确实生效 + 有内容」。
+    expect(harness.panel.historyEntries).toHaveLength(50);
+    expect(entries(harness.panel).length).toBeGreaterThan(0);
+    expect(entries(harness.panel).length).toBeLessThan(50);
     expect(harness.panel.shadowRoot?.querySelector('[data-action="load-earlier"]')).not.toBeNull();
 
     click(harness.panel, '[data-action="load-earlier"]');
@@ -703,7 +708,8 @@ describe('历史抽屉：kind 路由（四路）', () => {
 
     expect(calls.length).toBe(2);
     expect(calls[1].before).toBe('100'); // 最早一条的游标
-    expect(entries(harness.panel)).toHaveLength(100);
+    expect(harness.panel.historyEntries).toHaveLength(100);
+    expect(entries(harness.panel).length).toBeGreaterThan(0);
   });
 
   test('换一条会话 → 抽屉内容跟着换（旧的异步结果不串台）', async () => {
@@ -949,12 +955,14 @@ describe('历史抽屉：展开后送进可视区（mission_1796734849055_11）'
 
     click(harness.panel, '[data-action="retry"]');
     await flush();
-    expect(entries(harness.panel)).toHaveLength(50);
+    expect(harness.panel.historyEntries).toHaveLength(50);
+    expect(entries(harness.panel).length).toBeGreaterThan(0);
     expect(sent).toHaveLength(2);
 
     click(harness.panel, '[data-action="load-earlier"]');
     await flush();
-    expect(entries(harness.panel)).toHaveLength(100);
+    expect(harness.panel.historyEntries).toHaveLength(100);
+    expect(entries(harness.panel).length).toBeGreaterThan(0);
     expect(sent).toHaveLength(2);
   });
 

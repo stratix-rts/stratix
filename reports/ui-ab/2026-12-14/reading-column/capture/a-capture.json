@@ -1,0 +1,160 @@
+{
+ "label": "a",
+ "startedAt": 1797218868032,
+ "servicePort": 7724,
+ "vitePort": 7743,
+ "notes": [
+  "数据面：真服务（world-sync + 会话事件 REST，127.0.0.1:7724）—— A / B 连同一台。",
+  "长会话样本（220 条事件，含 markdown 代码块与表格）由页内 fetch 拦截供给：",
+  "  只拦会话事件这一条 REST 路径，其余放行 —— 面板仍走自己的 SessionHistoryPort（真读口）。",
+  "A = 基线（纯文本行）；B = 候选（阅读列渲染）。两版同一条会话、同一份样本。",
+  "语义 verdict（好不好看）留给父会话看拼图；本文件只留机器事实。"
+ ],
+ "frames": {
+  "wide": {
+   "sessionId": "session_task_run_1797217288608_3",
+   "facts": {
+    "panel": {
+     "clientWidth": 360,
+     "scrollWidth": 360,
+     "clientHeight": 578,
+     "scrollHeight": 578,
+     "rect": {
+      "x": 1068,
+      "y": -169,
+      "width": 360,
+      "height": 578
+     }
+    },
+    "panelParent": {
+     "clientWidth": 360,
+     "scrollWidth": 360,
+     "clientHeight": 305,
+     "scrollHeight": 578,
+     "rect": {
+      "x": 1068,
+      "y": 91,
+      "width": 360,
+      "height": 305
+     }
+    },
+    "drawer": {
+     "clientWidth": 332,
+     "scrollWidth": 332,
+     "clientHeight": 274,
+     "scrollHeight": 274,
+     "rect": {
+      "x": 1081,
+      "y": 120,
+      "width": 334,
+      "height": 276
+     }
+    },
+    "drawerBody": {
+     "clientWidth": 316,
+     "scrollWidth": 316,
+     "clientHeight": 196,
+     "scrollHeight": 25302,
+     "rect": {
+      "x": 1090,
+      "y": 160,
+      "width": 316,
+      "height": 196
+     }
+    },
+    "readingList": null,
+    "panelOverflowX": false,
+    "drawerOverflowX": false,
+    "entriesInDom": 220,
+    "codeBlocks": 0,
+    "tables": 0,
+    "mdClass": 0,
+    "legacyEntryText": 220,
+    "readingHost": false
+   },
+   "probeMs": 13,
+   "clip": {
+    "x": 1068,
+    "y": 0,
+    "width": 360,
+    "height": 578
+   },
+   "errors": [
+    "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ]
+  },
+  "narrow": {
+   "sessionId": "session_task_run_1797217288608_3",
+   "facts": {
+    "panel": {
+     "clientWidth": 640,
+     "scrollWidth": 640,
+     "clientHeight": 578,
+     "scrollHeight": 578,
+     "rect": {
+      "x": 0,
+      "y": 335,
+      "width": 640,
+      "height": 578
+     }
+    },
+    "panelParent": {
+     "clientWidth": 640,
+     "scrollWidth": 640,
+     "clientHeight": 578,
+     "scrollHeight": 578,
+     "rect": {
+      "x": 0,
+      "y": 335,
+      "width": 640,
+      "height": 578
+     }
+    },
+    "drawer": {
+     "clientWidth": 612,
+     "scrollWidth": 612,
+     "clientHeight": 274,
+     "scrollHeight": 274,
+     "rect": {
+      "x": 13,
+      "y": 624,
+      "width": 614,
+      "height": 276
+     }
+    },
+    "drawerBody": {
+     "clientWidth": 596,
+     "scrollWidth": 596,
+     "clientHeight": 196,
+     "scrollHeight": 17706,
+     "rect": {
+      "x": 22,
+      "y": 664,
+      "width": 596,
+      "height": 196
+     }
+    },
+    "readingList": null,
+    "panelOverflowX": false,
+    "drawerOverflowX": false,
+    "entriesInDom": 220,
+    "codeBlocks": 0,
+    "tables": 0,
+    "mdClass": 0,
+    "legacyEntryText": 220,
+    "readingHost": false
+   },
+   "clip": {
+    "x": 0,
+    "y": 334,
+    "width": 640,
+    "height": 566
+   },
+   "errors": [
+    "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ]
+  }
+ },
+ "failures": [],
+ "sessionId": "session_task_run_1797217288608_3"
+}
