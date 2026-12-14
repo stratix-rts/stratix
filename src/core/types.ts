@@ -1289,6 +1289,15 @@ export type InfoLayer = 'L1' | 'L2' | 'L3';
  */
 export type LayerTrigger = 'milestone' | 'replay' | 'director';
 
+/**
+ * 语言标识（@since v3.47，task_1797248631889_28 i18n core）—— HUD 界面语言的词表。
+ *   zh-CN 简体中文（存量文案的手写语言，也是缺省回落）；en English（i18n 首个扩展语言）。
+ * why 词表放 core/types：语言要进 WorldState（真相在 core、广播回两侧，总线铁律），
+ *   契约类型必须长在契约文件里；运行时词表 / 归一化在 core/locale.ts（唯一事实源）。
+ * 体积天然有界：固定两值（不是数组），不存在增长问题（perf：广播数据必须有界）。
+ */
+export type LocaleId = 'zh-CN' | 'en';
+
 // ============================================================================
 // ★ 项目实体（@since v3.3 / task_175 / M1-01 —— 切副本期起点）
 //   身份分层照 DESIGN-project-map.md §1.2：project（逻辑）/ instance（物理）。
@@ -1666,6 +1675,18 @@ export interface WorldState {
    */
   layerHolds?: readonly LayerTrigger[];
   /**
+   * @since v3.47（task_1797248631889_28）HUD 界面语言（settings.locale 命令写入）。
+   * 真相在 core：设置屏语言行发 `settings.locale` 命令 → core 写这里 → 广播回两侧
+   *   （HUD 据此重绘语言行与接了语言域的文案；world 侧日后接语言域时也读这份广播）。
+   * 刻意可选：与 infoLayer / directorEnabled 同理走可选增补 —— 契约增补不许打破既有
+   *   WorldState 构造点（core / hud 单测夹具）的编译；读取方缺省时按 DEFAULT_LOCALE
+   *   （'zh-CN'）处理，回落口径冻结在 core/locale.ts（唯一事实源）。
+   * 体积天然有界：单词表两值（不是数组），不存在增长问题（perf：广播数据必须有界）。
+   * 持久化：core 只落状态 + 广播 + 经 CoreRuntimeOptions.localePersist 端口回调；
+   *   localStorage 的真实读写由 app 层组合根注入（core 零 IO 铁律）。
+   */
+  locale?: LocaleId;
+  /**
    * @since v3.3（task_175 / M1-01）逻辑项目清单。
    * 刻意可选：契约增补不许打破既有 WorldState 构造点（core / hud 单测夹具）的编译；
    *   读取方缺省时按「空清单」处理。
@@ -1996,6 +2017,18 @@ export type HudCommand =
    *   的 case 'theme.set'）—— 皮肤是每客户端本地的展示偏好，不进 WorldState、不广播。
    */
   | { type: 'theme.set'; themeId: 'default' | 'pixel' }
+  /**
+   * @since v3.47（task_1797248631889_28）切 HUD 界面语言（词表两值：zh-CN / en）。
+   * 发出方：HUD 侧设置屏的语言行（button[data-lang]）。
+   * 接线：core/runtime.ts 收到本命令 → isLocale 校验（非法值静默忽略，同 hud.layer.set
+   *   口径：显示偏好不该让命令失败）→ store.setLocale 落 WorldState.locale → 广播回两侧；
+   *   落库后再经 CoreRuntimeOptions.localePersist 端口回调（core 零 IO，持久化实现在 app 层
+   *   组合根注入；未注入端口时状态照常生效，只是不落盘）。
+   * why 进 WorldState 而不像 theme.set 那样「HUD 本地消费」：语言文案将来要被 world 侧
+   *   叙事（任务描述 / 角色台词）复用 —— 那类消费方与 HUD 零直接调用（总线铁律），
+   *   唯一合法通道是 core 的 state 广播。
+   */
+  | { type: 'settings.locale'; locale: LocaleId }
   /**
    * @since v3.4（task_096）切 HUD 信息层级（三档：L1 常驻 / L2 事件 / L3 沉浸）。
    * 发出方：HUD 侧的三档开关（本任务交付的演示开关；后续任务接真实触发源 ——

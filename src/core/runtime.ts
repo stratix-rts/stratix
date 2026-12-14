@@ -84,6 +84,7 @@ import { clearCache, cacheSize, CACHE_NOTICE_SOURCE } from './cache';
 import { clampShake, clampWorldPoint } from './camera';
 import { createCharacterManager, type CharacterManager } from './character';
 import { normalizeInfoLayer, isLayerTrigger } from './info-layer';
+import { isLocale } from './locale';
 import { createMissionManager, type MissionManager } from './mission';
 import { createSessionManager, type SessionManager } from './session';
 import type { CoreStore } from './store';
@@ -102,6 +103,7 @@ import {
   type HudCommand,
   type InstanceInspection,
   type InstanceLoaderPort,
+  type LocaleId,
   type Notice,
   type NoticeLevel,
   type PortFailureReason,
@@ -199,6 +201,15 @@ export interface CoreRuntimeOptions {
    * 未注入时命令按未落地处理（onUnhandled）—— **不假装恢复成功**。
    */
   readonly sessionResume?: SessionResumePort;
+  /**
+   * 语言偏好持久化端口（@since v3.47，task_1797248631889_28 i18n core）。
+   * why 是**端口**而不是 core 直写 localStorage：core 零 IO 铁律不许碰本机存储 ——
+   *   写侧实现（localStorage.setItem）由 app 层组合根注入，core 只在 settings.locale
+   *   落库成功后回调「该记哪个值」。键名冻结在 core/locale.ts 的
+   *   STRATIX_LOCALE_STORAGE_KEY（写侧与日后启动回灌的读侧共用同一常量，键名不漂）。
+   * 未注入端口时：语言切换照常落库 + 广播，只是不落盘 —— 会话内生效（不假装持久化成功）。
+   */
+  readonly localePersist?: (locale: LocaleId) => void;
   /**
    * 运行中追加指令端口（@since mission_1797008960193_18 S3）。
    * why 是**端口**而不是 core 直调 manager：追加指令要中止当前轮并接一轮（resume / restart）——
@@ -661,6 +672,9 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
   const pipeline = options.pipeline;
   // @since v3.47(task_101 / v3.2b-B2)会话恢复端口:只持引用不构造(见 options.sessionResume 注释)。
   const sessionResume = options.sessionResume;
+  // @since v3.47(task_1797248631889_28)语言偏好持久化端口:只持引用不构造(core 零 IO,
+  //   localStorage 实现在 app 层组合根注入,见 options.localePersist 注释)。
+  const localePersist = options.localePersist;
   // @since mission_1797008960193_18 S3 运行中追加指令端口:只持引用不构造(见 options.taskSteer 注释)。
   //   core 零 IO:中止当前轮并接一轮由 app 层 task-service 做,core 只调形状。
   const taskSteer = options.taskSteer;
@@ -1122,6 +1136,31 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
       case 'hud.layer.hold':
         if (!isLayerTrigger(command.trigger)) return;
         store.setLayerHold(command.trigger, command.active === true);
+        return;
+      // @since v3.47（task_1797248631889_28）界面语言切换（settings.locale 接线）:
+      //   设置屏语言行发这条命令 → core 落 WorldState.locale → 广播回两侧。
+      //   与 theme.set 的分工:语言将来要被 world 侧叙事消费（任务描述 / 角色台词）,
+      //   那类消费方与 HUD 零直接调用（总线铁律）—— 真相必须进 core 状态广播,
+      //   不能像皮肤那样留在每客户端的 HUD 本地。
+      //   非法词表值静默忽略（显示偏好不该让命令失败 —— 与 hud.layer.set 口径一致）;
+      //   落库后经 localePersist 端口回调（core 零 IO,持久化实现在 app 层注入;
+      //   端口缺席 = 只会话内生效,不假装持久化成功）。端口异常吞掉不打断广播回路
+      //   （命令总线是同步的 —— 与 session manager 的 persistRecord 同一态度）。
+      case 'settings.locale':
+        if (!isLocale(command.locale)) return;
+        {
+          // why 引用对比而不是比 locale 值：store 对「值没变」返回同一引用（不广播）——
+          //   重复点击当前语言不该既不广播又去写一遍盘（no-op 就全程 no-op）。
+          const before = store.getState();
+          const after = store.setLocale(command.locale);
+          if (after !== before) {
+            try {
+              localePersist?.(command.locale);
+            } catch {
+              /* 持久化失败不打断语言回路（注入件自己记日志）。 */
+            }
+          }
+        }
         return;
       default:
         if (isAgentLinkCommand(command)) return; // agent-link 已订阅处理
