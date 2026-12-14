@@ -450,7 +450,14 @@ export function createNodeWorkspaceLifecycleReclaim(
       const status = await Promise.resolve(options.getTaskStatus(entry.taskId)).catch(() => null);
       if (status === null || status === undefined) continue;
       if (!TERMINAL_STATUSES.has(status)) continue;
-      const outcome = await reclaimOnTerminal({ taskId: entry.taskId, trigger: triggerOfStatus(status) });
+      const trigger = triggerOfStatus(status);
+      const outcome = await reclaimOnTerminal({
+        taskId: entry.taskId,
+        trigger,
+        // 补刀口径：失败条目**保守**按「该验尸」处理 —— 验尸信息没落盘就不删现场
+        //   （主路径已在失败收尾时判过该不该验尸；补刀拿不到那个信号 ⇒ 取严）。
+        postMortemRequired: trigger === 'failed',
+      });
       if (outcome.reclaimed) lifecycleReclaimed.push(outcome);
     }
     // ② 阈值兜底：只处理**生命周期回收没清掉**的漏网条目，且只在容量超阈值时删。
@@ -464,7 +471,13 @@ export function createNodeWorkspaceLifecycleReclaim(
           ? gathered.status
           : 'failed'
       );
-      const decision = decideWorkspaceLifecycleReclaim(await factsOf(gathered, { taskId: entry.taskId, trigger }));
+      const decision = decideWorkspaceLifecycleReclaim(
+        await factsOf(gathered, {
+          taskId: entry.taskId,
+          trigger,
+          postMortemRequired: trigger === 'failed',
+        })
+      );
       // 判据说「延后」（编组未收口 / 验尸 / R2 窗口内）⇒ 阈值兜底也不碰现场。
       if (decision.action === 'defer' || decision.action === 'reconcile') {
         protectedIds.push(entry.taskId);
