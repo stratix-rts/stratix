@@ -170,9 +170,24 @@ export {
   resolveSpawnEnv,
   CLI_ENV_JSON_VAR,
   PROXY_ENV_KEYS,
+  type ResolveSpawnEnvOptions,
   type SpawnEnvAssembly,
   type SpawnEnvSources,
 } from './spawn-env';
+
+export {
+  isWritableDirectory,
+  preflightMiseTrackedConfigs,
+  probeMiseTrackedConfigs,
+  resolveMiseFallbackDirs,
+  resolveMiseStateDir,
+  resolveMiseTrackedConfigsDir,
+  MISE_STATE_DIR_ENV_VAR,
+  MISE_TRACKED_CONFIGS_DIR_NAME,
+  type MisePreflightInput,
+  type MiseTrackedConfigsPreflight,
+  type MiseTrackedConfigsProbe,
+} from './mise-tracked-configs';
 
 export {
   asArray,
