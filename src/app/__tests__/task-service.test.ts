@@ -6127,7 +6127,47 @@ describe('静默期可观测：输出活动 + 空闲看门狗检查落会话事�
       yield { type: 'done', exitCode: 0, text: '干完了', sessionId: null };
     };
 
-  test('① 首发轮：worker 有输出 ⇒ 会话面有「输出活动」；看门狗到点 ⇒ 有「空闲看门狗检查」', async () => {
+  test('① 短任务：会话事件序列与改动前逐字一致（既有钉子不被本改动打破）', async () => {
+    const h = makeHarness({
+      withSessions: true,
+      scripts: [withIdleCheck('kill', 180_000)],
+    });
+    assign(h, '干一条活');
+    await flush();
+
+    // 「输出活动」埋点只服务于**长跑**任务（起步窗口 60s 内不记）⇒ 短任务的事件序列不变。
+    expect(steps(h.sessionEvents(), '输出活动')).toHaveLength(0);
+    // 看门狗回执仍然落（它只在看门狗真到点时才发生）。
+    expect(steps(h.sessionEvents(), '空闲看门狗检查')).toHaveLength(1);
+  });
+
+  test('② 长跑任务：worker 持续有输出 ⇒ 会话面有「输出活动」（带累计字数）', async () => {
+    const base = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(base);
+    let release: () => void = () => { /* 占位 */ };
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const script: Script = async function* script(): AsyncGenerator<TransportEvent> {
+      yield { type: 'message', text: 'worker 在推进' };
+      await gate;
+      clock.mockReturnValue(base + 120_000); // 假装又跑了两分钟
+      yield { type: 'message', text: '还在推进' };
+      yield { type: 'done', exitCode: 0, text: '干完了', sessionId: null };
+    };
+    const h = makeHarness({ withSessions: true, scripts: [script] });
+    assign(h, '干一条长活');
+    await flush();
+    release();
+    await flush();
+    clock.mockRestore();
+
+    const activity = steps(h.sessionEvents(), '输出活动');
+    expect(activity.length).toBeGreaterThan(0);
+    expect(activity[0]!.detail).toContain('累计输出');
+  });
+
+  test('③ 看门狗到点 ⇒ 会话面有「空闲看门狗检查」（静默时长 + 裁决）', async () => {
     const h = makeHarness({
       withSessions: true,
       scripts: [withIdleCheck('kill', 180_000)],
@@ -6136,10 +6176,6 @@ describe('静默期可观测：输出活动 + 空闲看门狗检查落会话事�
     await flush();
 
     const events = h.sessionEvents();
-    const activity = steps(events, '输出活动');
-    expect(activity.length).toBeGreaterThan(0);
-    expect(activity[0]!.detail).toContain('累计输出');
-
     const idle = steps(events, '空闲看门狗检查');
     expect(idle).toHaveLength(1);
     expect(idle[0]!.detail).toContain('静默 180000ms');
@@ -6150,7 +6186,7 @@ describe('静默期可观测：输出活动 + 空闲看门狗检查落会话事�
     expect(types.indexOf('step')).toBeLessThan(types.lastIndexOf('completed'));
   });
 
-  test('② 豁免顺延的裁决也如实记（不夸大也不漏记）', async () => {
+  test('④ 豁免顺延的裁决也如实记（不夸大也不漏记）', async () => {
     const h = makeHarness({
       withSessions: true,
       scripts: [withIdleCheck('exempt', 120_000)],
@@ -6164,7 +6200,7 @@ describe('静默期可观测：输出活动 + 空闲看门狗检查落会话事�
     expect(idle[0]!.detail).toContain('活跃子进程 1');
   });
 
-  test('③ 续轮（resume）同样落这两条埋点：resume 不是观测盲区', async () => {
+  test('⑤ 续轮（resume）同样接上看门狗回执：resume 不是观测盲区', async () => {
     const stuck = gated(
       [{ type: 'session', sessionId: 'sess-obs' }, { type: 'message', text: '第一轮在做' }],
       [{ type: 'error', code: 'aborted', message: 'aborted' }]
@@ -6187,8 +6223,6 @@ describe('静默期可观测：输出活动 + 空闲看门狗检查落会话事�
 
     // 续轮那一轮也带了看门狗回执钩子（传输层到点时能上报）。
     expect(typeof h.calls[1].options?.onIdleCheck).toBe('function');
-    const idle = steps(h.sessionEvents(), '空闲看门狗检查');
-    expect(idle.length).toBeGreaterThanOrEqual(1);
-    expect(steps(h.sessionEvents(), '输出活动').length).toBeGreaterThan(0);
+    expect(steps(h.sessionEvents(), '空闲看门狗检查').length).toBeGreaterThanOrEqual(1);
   });
 });

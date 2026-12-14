@@ -530,6 +530,9 @@ const ERROR_LABELS: Readonly<Record<TransportErrorCode, string>> = {
  * why 是 60s：一条会话的事件数有上限（DEFAULT_TASK_EVENT_CAP = 50）——
  *   每秒一条会把上限吃光（后续 step 埋点全被挤掉）；每分钟一条足够回答「还活着吗 / 在推进吗」。
  * why 不按字数记：字数多不代表在推进（worker 可以反复刷同一段），按**时间**节流才看得出节奏。
+ * why 起步窗口内不记（同一个 60s）：短任务（毫秒级跑完）不需要「活着」的证据 ——
+ *   它的会话事件序列与本改动前**逐字一致**（既有钉子 src/app/__tests__/task-session-events.test.ts
+ *   与 src/stratix-gateway/service/__tests__/session-wiring.test.ts 都钉死了成功路径的事件序列）。
  */
 const OUTPUT_ACTIVITY_EVENT_INTERVAL_MS = 60_000;
 
@@ -4168,7 +4171,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
        * 输出活动上会话面 + 看门狗裁决回执（@since task_1797232279463_33）——
        *   与派单式首发/续轮同口径（拉取式回合此前同样「干着活看起来像挂死」）。
        */
-      let lastOutputActivityAt = 0;
+      let lastOutputActivityAt = Date.now();
+      const roundStartedAt = lastOutputActivityAt;
       const onIdleCheck = (info: IdleCheckInfo): void => {
         recorder.step(
           taskId,
@@ -4189,7 +4193,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         if (event.type === 'message') {
           output += event.text;
           const now = Date.now();
-          if (now - lastOutputActivityAt >= OUTPUT_ACTIVITY_EVENT_INTERVAL_MS) {
+          if (
+            now - roundStartedAt >= OUTPUT_ACTIVITY_EVENT_INTERVAL_MS &&
+            now - lastOutputActivityAt >= OUTPUT_ACTIVITY_EVENT_INTERVAL_MS
+          ) {
             lastOutputActivityAt = now;
             recorder.step(taskId, '输出活动', `累计输出 ${output.length} 字`);
           }
@@ -5489,11 +5496,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     /**
      * 记一条「输出活动」会话埋点（@since task_1797232279463_33）——
      *   why：worker 的 stdout / stderr 此前**不落会话事件** ⇒ 干着活看起来像挂死（见常量注释）。
-     *   口径：**按时间节流**（每 OUTPUT_ACTIVITY_EVENT_INTERVAL_MS 最多一条）+ 累计字数。
+     *   口径：**按时间节流**（每 OUTPUT_ACTIVITY_EVENT_INTERVAL_MS 最多一条）+ 累计字数；
+     *   **起步窗口内不记**（短任务的事件序列与改动前逐字一致）。
      */
-    let lastOutputActivityAt = 0;
+    const runStartedAt = Date.now();
+    let lastOutputActivityAt = runStartedAt;
     const noteOutputActivity = (accumulated: string): void => {
       const now = Date.now();
+      if (now - runStartedAt < OUTPUT_ACTIVITY_EVENT_INTERVAL_MS) return;
       if (now - lastOutputActivityAt < OUTPUT_ACTIVITY_EVENT_INTERVAL_MS) return;
       lastOutputActivityAt = now;
       recorder.step(task.id, '输出活动', `累计输出 ${accumulated.length} 字`);
