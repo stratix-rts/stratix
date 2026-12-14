@@ -3,6 +3,7 @@
  *
  * 这里只负责把 slot 与依赖接到既有面板工厂；顶栏事件和屏位路由留在各自模块。
  */
+import type { WorldState } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
 import type { GatewayLinkPort } from '../bridge/gateway-link-port';
 import { mountBattlefieldApprovalTray } from '../components/battlefield-approval-tray/battlefield-approval-tray';
@@ -45,6 +46,15 @@ export interface MainScreenPanelMounts {
   readonly sessionPanelEl: StratSessionPanelElement | null;
   readonly drawerEl: StratLogDrawerElement | null;
   readonly unmount: () => void;
+}
+
+function currentAgentPanelState(state: WorldState): WorldState {
+  if (!state.tasks) return state;
+  return {
+    ...state,
+    tasks: state.tasks.filter((task) =>
+      task.status === 'queued' || task.status === 'running' || task.status === 'awaiting_approval'),
+  };
 }
 
 /** 挂载主屏常驻面板；返回公开元素句柄与一个幂等装配入口使用的统一卸载闭包。 */
@@ -93,19 +103,15 @@ export function mountMainScreenPanels(
           )
         : null;
 
-      // Agent 侧栏：选中单位的业务态。与命令面板共用同一个 adapter —— 两条派发通道合成一条；
-      // task_050：可选的历史统计提供口一并注入（派发推荐「交给谁」选择器用）；
-      // task_051：可选的流水线实时读数口一并注入（发起后的流水线卡片用）。
+      // Agent 侧栏：选中单位的当前业务态。§十要求终态历史只进回放或右侧账本/面板，
+      // 因此只在主屏装配边界过滤单位卡输入；core 快照与历史读取口不改。
       const agentHost = rootEl.querySelector<HTMLElement>('[data-role="agent-panel"]');
-      const agentDeps: AgentPanelDeps =
-        options.taskStats || options.pipelines
-          ? {
-              dispatch: (command) => adapter.dispatch(command),
-              subscribe: (handler) => adapter.subscribe(handler),
-              taskStats: options.taskStats,
-              pipelines: options.pipelines,
-            }
-          : adapter;
+      const agentDeps: AgentPanelDeps = {
+        dispatch: (command) => adapter.dispatch(command),
+        subscribe: (handler) => adapter.subscribe((state) => handler(currentAgentPanelState(state))),
+        ...(options.taskStats ? { taskStats: options.taskStats } : {}),
+        ...(options.pipelines ? { pipelines: options.pipelines } : {}),
+      };
       const unmountAgentPanel = agentHost ? mountAgentPanel(agentDeps, agentHost) : null;
 
       // task_185：原任务确认区升级为结果信封驱动的四列看板。core 写动作仍与
