@@ -1,6 +1,6 @@
 /**
  * 文件职责：**续 WIP 派单预检的触点枚举探针**（@since task_1797257833770_50）——
- *   派单受理前回答一个问题：「同一 baseCommit 上还压着哪些未提交改动？」
+ *   派单受理前回答一个问题：「本角色续用范围的同一 baseCommit 上还压着哪些未提交改动？」
  *
  * 事故实证（2026-12-13/14，task_1797254457001_38 等）：
  *   - task_1797251350173_34 的保留 worktree 压着 36 个未提交文件（base=737c8d2b）；
@@ -14,9 +14,9 @@
  * 判据（fail-open 三态，照 probeBranchAvailability 的先例）：
  *   1. baseRef 解析不出 commit / git 不可用 ⇒ `available:false`（探针失败），派单门放行；
  *   2. 分支存在 ⇒ `git diff --name-only --no-renames base..branch`（已提交但有未合并 WIP 的形态）；
- *   3. 工作区登记处里 baseCommit 相同、目录还在的条目 ⇒ 逐个
+ *   3. 工作区登记处里 baseCommit 相同、属于本角色续用范围、目录还在的条目 ⇒ 逐个
  *      `git -C <目录> diff --name-only <baseCommit> --` + `ls-files --others --exclude-standard`
- *      （跟踪改动 + untracked）。
+ *      （跟踪改动 + untracked）；其他角色的独立任务工作区不枚举。
  *   三路并集 = touched；单路失败只留日志不炸整体（探不到的那一路如实缺席）。
  *
  * 禁止事项：**只读** —— 不 checkout、不 stash、不 commit、不写登记处、不建引用；
@@ -59,6 +59,8 @@ export interface WipTouchedFilesOptions {
   readonly repoCwd: () => string;
   /** 工作区登记处所在的数据目录（读 task-workspaces/registry.json 用）。 */
   readonly dataDir: () => string;
+  /** 登记任务的角色归属；有 characterId 时只枚举同角色条目，查不到归属则跳过。 */
+  readonly resolveTaskCharacterId?: (taskId: string) => string | undefined;
   /** 测试注入的 git 运行替身（不给 = 真 spawnSync）。 */
   readonly gitRunner?: WipGitRunner;
   /** 结构化日志（探针失败留痕用；缺省静默）。 */
@@ -173,12 +175,16 @@ export function createWipTouchedFilesProbeNode(options: WipTouchedFilesOptions):
       }
     }
 
-    // ── 第 2 路：登记处里 baseCommit 相同、目录还在的条目（保留 worktree 的未提交改动）──
+    // ── 第 2 路：本角色续用范围内 baseCommit 相同、目录还在的条目（保留 worktree 的未提交改动）──
     try {
       const registry = await readTaskWorkspaceRegistry(options.dataDir());
       const candidates = registry
         .slice(-REGISTRY_SCAN_CAP)
-        .filter((entry) => entry.baseCommit === resolvedBase && entry.directory)
+        .filter((entry) => {
+          if (entry.baseCommit !== resolvedBase || !entry.directory) return false;
+          if (!input.characterId) return true;
+          return options.resolveTaskCharacterId?.(entry.taskId) === input.characterId;
+        })
         .map((entry) => entry.directory);
       for (const directory of candidates) {
         if (!(await pathExists(directory))) continue;
