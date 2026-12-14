@@ -125,6 +125,7 @@ function createHarness(units: readonly { id: string; characterId: string }[]) {
       return phases.apply(unitId, phase, clock.now, taskId);
     },
     hasTaskPhase: (unitId: string) => phases.has(unitId),
+    applyUnitPosition: () => {},
     triggerCompleted: () => {},
     triggerGesture: () => {},
     sync: () => {

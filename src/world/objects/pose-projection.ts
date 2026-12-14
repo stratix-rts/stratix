@@ -39,6 +39,7 @@ import type { WindowLightState } from '../../core/theme/visual-spec';
 import type {
   Bounds,
   CharacterPose,
+  CharacterTask,
   Point,
   ReplayBeat,
   ReplayBeatKind,
@@ -47,6 +48,7 @@ import type {
   UnitPose,
 } from '../../core/types';
 import { phaseSpec, type TaskPhaseKey } from '../appearance/phase-animation';
+import { taskPhaseView } from '../appearance/task-animation';
 import { DEFAULT_WORLD_BOUNDS } from '../camera/camera-math';
 
 import { stableHash } from './replay-board';
@@ -347,6 +349,38 @@ export function unitPoseAt(
   }
   const standby = baseStandbyPosition(characterId, bounds);
   return { x: standby.x, y: standby.y, source: 'projected', phase, posture };
+}
+
+/**
+ * 实时任务快照 → 当前站位。只负责把任务清单归一成一拍，再交给 {@link unitPoseAt}；
+ * 设施坐标、广场位与姿态仍由同一个投影裁决，实时路径不另存布局规则。
+ */
+export function unitPoseForTasks(
+  characterId: string,
+  tasks: readonly CharacterTask[],
+  buildings: readonly MapBuilding[] = [],
+  bounds: Bounds = DEFAULT_WORLD_BOUNDS
+): UnitPose {
+  const view = taskPhaseView(tasks, characterId);
+  const task = view.taskId ? tasks.find((item) => item.id === view.taskId) : undefined;
+  if (!task) return unitPoseAt(characterId, 0, [], [], buildings, bounds);
+
+  const at = task.endedAt ?? task.startedAt ?? task.createdAt;
+  const kind: ReplayBeatKind = task.status === 'completed'
+    ? 'done'
+    : task.status === 'failed'
+      ? 'error'
+      : task.status === 'queued'
+        ? 'spawn'
+        : 'work';
+  const beat: ReplayBeat = {
+    at,
+    kind,
+    characterId,
+    taskId: task.id,
+    taskStatus: task.status,
+  };
+  return unitPoseAt(characterId, at, [beat], [], buildings, bounds);
 }
 
 /** 该任务在 t 时刻的相位（有事件按事件；没事件沿用建筑板给的相位）。 */

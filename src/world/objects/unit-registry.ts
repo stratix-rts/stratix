@@ -260,7 +260,7 @@ export class UnitRegistry {
         continue;
       }
       // 新单位没有坐标可继承（core 不持有位置）：有持久化记录的按记录恢复（@since v3.12，task_033），
-      // 没记录的由世界层按网格分配落位（沿用现有随机落位逻辑，语义不变）
+      // 没记录的由世界层按确定网格分配落位；这里只负责出生落位，不在空闲时随机漫游。
       const restored = this.restoredPositions?.get(view.id);
       this.objects.set(view.id, new UnitObject(view, restored ?? this.nextSpawnPosition()));
       added.push(view.id);
