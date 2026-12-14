@@ -6303,14 +6303,23 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     start: (): (() => void) => {
       if (stop) return stop;
       // 收尾未完就重启（stop 后不等收尾立刻 start）：旧订阅这一拍退位 —— 事件交付全归这条
-      //   新订阅（handleEvent 是同一份实例闭包，收尾的终态落库/回流不丢）；旧收尾 finally 里的
-      //   off() 对已退订的条目是幂等空操作（mitt 的 off 找不到 handler 时不做任何事）。
+      //   新订阅（handleEvent 是同一份实例闭包，收尾的终态落库/回流不丢）；退订有一次性闸，
+      //   旧收尾 finally 里再调是空操作（不会误摘新订阅，mitt 按引用摘条目）。
       if (pendingStopOff) {
         const staleOff = pendingStopOff;
         pendingStopOff = null;
         staleOff();
       }
       const off = onWorldEvent(handleEvent);
+      // 退订只做一次（@since task_1797229384641_22）：mitt 的 off 按**函数引用**摘第一个匹配项 ——
+      //   收尾窗口里重启后，新订阅用的还是同一个 handleEvent 引用；旧退订若不设一次性闸，
+      //   收尾 finally 里再调一次会把**新订阅**摘掉（重启后的活收不了，用例 ⑨ 钉住）。
+      let offDone = false;
+      const offOnce = (): void => {
+        if (offDone) return;
+        offDone = true;
+        off();
+      };
       started = true;
       // @since task_249：订阅**之后**再水合（损坏记录要 failTask ⇒ 会发 task.failed 事件，
       //   没订阅就收不到落库/回流）。世界尚未恢复的宿主（service 进程开机时）这一拍扑空，
@@ -6348,11 +6357,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   等待有界（8s < gateway 的 10s 强退预算）。只收「本进程真有执行现场」的：
         //   排队中的与待批准的挂单**都不收**（无进程可杀；排队靠开机 requeueOnBoot 交还任务泵，
         //   挂单靠 task_249 契约跨重启可续办）—— 详见 drainActiveWorkForShutdown 的 ①-b / ②。
-        pendingStopOff = off; // start() 若在收尾结束前重启，由它先退这条旧订阅（防双订阅窗口）
+        pendingStopOff = offOnce; // start() 若在收尾结束前重启，由它先退这条旧订阅（防双订阅窗口）
         void drainActiveWorkForShutdown().finally(() => {
-          if (pendingStopOff === off) pendingStopOff = null;
+          if (pendingStopOff === offOnce) pendingStopOff = null;
           // 退订排在收尾之后（failed 的落库/回流全在 handleEvent 里 —— 先退订就丢终态落库）。
-          off();
+          offOnce();
         });
       };
       return stop;

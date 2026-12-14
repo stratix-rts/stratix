@@ -30,9 +30,10 @@
  *   ③ 待批准：**不收** —— 留 awaiting_approval（task_249 跨重启可续办），审批占位不释放；
  *   ④ 上界：收尾等不到 → 如实记日志、继续关停（不卡退出、不改状态装作已停）；
  *   ⑤ 缺省上界常量与关停原因（导出契约，gateway 接线依据）；
- *   ⑥ stop 后 start 恢复服务：无双订阅、无双落库；
+ *   ⑥ stop 后 start 恢复服务：无双订阅、无双落库（等收尾完再重启）；
  *   ⑦ 测试旋钮 `serviceStopDrainEnabled: false` = 崩溃模拟语义：在跑的**不**被收（不落 failed）；
- *   ⑧ stop() 同步清掉巡检器定时器（stop 后不留定时器）。
+ *   ⑧ stop() 同步清掉巡检器定时器（stop 后不留定时器）；
+ *   ⑨ stop 后**不等收尾**立刻 start：无双订阅（一次 failed 只落库/回流一次，收尾窗口里旧订阅让位）。
  *
  * transport 全打桩（脚本化事件序列），core 侧真 store + 真 task manager —— 与
  * src/app/__tests__/task-service.test.ts 的 task_252 块同一夹具口径。
