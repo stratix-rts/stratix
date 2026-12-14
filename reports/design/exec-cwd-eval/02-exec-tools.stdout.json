@@ -1,0 +1,40 @@
+{
+  "ok": true,
+  "status": "ok",
+  "final": "1) `pwd` 输出：`/tmp/openclaw-tools-probe-XodB6N`\n2) `web_search` 调用失败，原样错误信息：`{\"status\":\"error\",\"tool\":\"dispatch_action\",\"error\":\"Unknown tool id: web_search. Did you mean: github_read, github_search? Use tool_search to find a tool, tool_describe to inspect it, then dispatch_action with the exact id or name.\"}`\n3) `sessions_list` 调用失败，原样错误信息：`{\"status\":\"error\",\"tool\":\"dispatch_action\",\"error\":\"Unknown tool id: sessions_list. Did you mean: intent, ls? Use tool_search to find a tool, tool_describe to inspect it, then dispatch_action with the exact id or name.\"}`\n4) 本轮实际可调用工具：apply_patch, dispatch_action, edit, exec, ls, read, tool_describe, tool_search, write（另有延迟工具 github_read, github_search, intent, view_image，须经 dispatch_action 间接调用）\n\n（未改任何文件。）",
+  "payloads": [
+    {
+      "text": "1) `pwd` 输出：`/tmp/openclaw-tools-probe-XodB6N`\n2) `web_search` 调用失败，原样错误信息：`{\"status\":\"error\",\"tool\":\"dispatch_action\",\"error\":\"Unknown tool id: web_search. Did you mean: github_read, github_search? Use tool_search to find a tool, tool_describe to inspect it, then dispatch_action with the exact id or name.\"}`\n3) `sessions_list` 调用失败，原样错误信息：`{\"status\":\"error\",\"tool\":\"dispatch_action\",\"error\":\"Unknown tool id: sessions_list. Did you mean: intent, ls? Use tool_search to find a tool, tool_describe to inspect it, then dispatch_action with the exact id or name.\"}`\n4) 本轮实际可调用工具：apply_patch, dispatch_action, edit, exec, ls, read, tool_describe, tool_search, write（另有延迟工具 github_read, github_search, intent, view_image，须经 dispatch_action 间接调用）\n\n（未改任何文件。）",
+      "mediaUrl": null
+    }
+  ],
+  "usage": {
+    "input": 10090,
+    "output": 862,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "total": 10952
+  },
+  "codeModeEngaged": false,
+  "assistantTurns": 2,
+  "bridgeCalls": {
+    "search": 2,
+    "describe": 0,
+    "call": 0
+  },
+  "toolSummary": {
+    "calls": 4,
+    "tools": [
+      "dispatch_action",
+      "tool_search",
+      "exec"
+    ],
+    "failures": 2,
+    "unresolvedError": {
+      "toolName": "dispatch_action"
+    }
+  },
+  "model": "glm-5.3-flash",
+  "provider": "newapi",
+  "sessionId": "c9fafb28-6fd4-442d-8e52-36045589450b"
+}

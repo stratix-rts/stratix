@@ -16,6 +16,14 @@ echo "PROBE_TMP=$PROBE_TMP"
 
 echo "beacon" > "$PROBE_TMP/beacon.txt"
 
+# 环境前置（探针 01/02/03 都需要，记在这里便于复现）：
+#   a) 必须与网关跑在**同一个 PID 命名空间**（否则读环境配置时报 GatewayLockNamespaceError）；
+#      本脚本由 `systemd-run --user` 拉起（用户态 systemd 在宿主 PID ns）。
+#   b) 环境配置里有两处**解析不了的密钥引用**（tavily 插件的 apiKey、kimi provider 的 apiKey），
+#      exec 启动时会整体失败 ⇒ 用 --config-override 把这两处改指到能解析的 file 型密钥源。
+#      这是**只作用于本次 exec 的内存覆盖**，不写盘、不改网关配置。
+OVERRIDE="$(cat "$(dirname "${BASH_SOURCE[0]}")/probe-override-secrets.json")"
+
 PROMPT='你是探针 worker，只做两件事，不要改任何其它文件：
 (1) 用 shell 执行 `pwd`，把输出的**原样文本**记下来；
 (2) 用文件写入工具在你**当前的默认工作目录**创建文件 `cwd-probe.txt`，内容就写那行 pwd 输出。
@@ -26,6 +34,7 @@ START=$(date +%s)
 timeout 300 openclaw agent exec \
   --cwd "$PROBE_TMP" \
   --model newapi/glm-5.3-flash \
+  --config-override "$OVERRIDE" \
   --json \
   -- "$PROMPT" \
   > "$OUT_DIR/01-exec-cwd-probe.stdout.json" 2> "$OUT_DIR/01-exec-cwd-probe.stderr.log"

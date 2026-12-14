@@ -1,13 +1,36 @@
 {
-  "ok": false,
-  "status": "error",
-  "final": "",
-  "payloads": [],
-  "model": null,
-  "provider": null,
-  "sessionId": "70a769de-06e8-4ebd-a3cf-d11e71b44afc",
-  "error": {
-    "message": "agent: failed to resolve secrets from the active gateway snapshot (invalid secrets.resolve params: unknown target id \"plugins.entries.tavily.config.webSearch.apiKey\"). Local resolution also failed (agent: models.providers.kimi.apiKey is unresolved in the active runtime snapshot.). Check the configured secret sources and gateway access, then retry. | INVALID_REQUEST",
-    "kind": "exception"
-  }
+  "ok": true,
+  "status": "ok",
+  "final": "{\"pwd\":\"/tmp/openclaw-cwd-probe-To5HA8\",\"wrote\":\"/tmp/openclaw-cwd-probe-To5HA8/cwd-probe.txt\"}",
+  "payloads": [
+    {
+      "text": "{\"pwd\":\"/tmp/openclaw-cwd-probe-To5HA8\",\"wrote\":\"/tmp/openclaw-cwd-probe-To5HA8/cwd-probe.txt\"}",
+      "mediaUrl": null
+    }
+  ],
+  "usage": {
+    "input": 11954,
+    "output": 154,
+    "cacheRead": 23552,
+    "cacheWrite": 0,
+    "total": 35660
+  },
+  "codeModeEngaged": false,
+  "assistantTurns": 3,
+  "bridgeCalls": {
+    "search": 0,
+    "describe": 0,
+    "call": 0
+  },
+  "toolSummary": {
+    "calls": 2,
+    "tools": [
+      "exec",
+      "write"
+    ],
+    "failures": 0
+  },
+  "model": "glm-5.3-flash",
+  "provider": "newapi",
+  "sessionId": "c3e18e63-5143-4930-9c5a-6d764f56f2a7"
 }
