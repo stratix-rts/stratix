@@ -183,6 +183,50 @@ describe('service 侧写 API（/api/storage 的写半边）', () => {
     expect(await response.json()).toMatchObject({ success: false });
   });
 
+  it('POST /manual-placements → 落一条手动摆位（读回的就是写进去的那条）', async () => {
+    const response = await fetch(`${baseUrl}/manual-placements`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        scope: 'unit',
+        targetId: 'char-pinned',
+        x: 111,
+        y: 222,
+        at: 1700000000000,
+      }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ success: true });
+
+    const placements = storage.loadManualPlacements({ scope: 'unit' });
+    const written = placements.find((item) => item.targetId === 'char-pinned');
+    expect(written).toMatchObject({ x: 111, y: 222, pinned: true, at: 1700000000000 });
+  });
+
+  it('POST /manual-placements 词表外的 scope → 400 且**没写进库**', async () => {
+    const before = storage.loadManualPlacements().length;
+    const response = await fetch(`${baseUrl}/manual-placements`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ scope: 'not_a_scope', targetId: 'char-bad', x: 1, y: 2 }),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ success: false });
+    expect(storage.loadManualPlacements().length).toBe(before);
+  });
+
+  it('POST /manual-placements 坏坐标 → 400（NaN 坐标落库 = 角色放丢）', async () => {
+    const before = storage.loadManualPlacements().length;
+    const response = await fetch(`${baseUrl}/manual-placements`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ scope: 'building', targetId: 'task-bad', x: '左', y: 2 }),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ success: false });
+    expect(storage.loadManualPlacements().length).toBe(before);
+  });
+
   it('存储未附着 → 503（如实说没接上，不假装写成功）', async () => {
     const app = express();
     app.use(express.json());

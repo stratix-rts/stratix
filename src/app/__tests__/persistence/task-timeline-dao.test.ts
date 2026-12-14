@@ -23,9 +23,12 @@ import type { SqliteDatabaseLike } from '../../services/persistence/game-save-da
 import {
   appendTaskTimelineEntries,
   appendTaskTimelineEntry,
+  countTaskTimelineEntries,
   ensureTaskTimelineTable,
+  loadTaskTimelineAll,
   loadTaskTimelineDay,
   loadTaskTimelineForTask,
+  TASK_TIMELINE_MAX_LIMIT,
   TASK_TIMELINE_TABLE,
 } from '../../services/persistence/task-timeline-dao';
 
@@ -174,6 +177,113 @@ describe('task_timeline：按天分区', () => {
       const entries = loadTaskTimelineDay(db, taskTimelineDay(at));
       expect(entries).toHaveLength(1);
       expect(entries[0]?.day).toBe(taskTimelineDay(at));
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('task_timeline：全量读取口（mission_102 · 跨天跨任务）', () => {
+  test('全量读回 ⇒ 按 at 升序、同刻按 seq 升序（跨天跨任务都在）', async () => {
+    const db = await openDb();
+    try {
+      ensureTaskTimelineTable(db);
+      const day1 = taskTimelineDay(1_700_000_000_000, 0);
+      const day2 = taskTimelineDay(1_708_608_000_000, 0);
+      appendTaskTimelineEntry(db, entryOf({ taskId: 't2', type: 'queued', at: 2_000, day: day1 }));
+      appendTaskTimelineEntry(db, entryOf({ taskId: 't1', type: 'completed', at: 1_000, day: day2 }));
+      appendTaskTimelineEntry(db, entryOf({ taskId: 't3', type: 'started', at: 3_000, day: day1 }));
+
+      const page = loadTaskTimelineAll(db);
+      expect(page.entries.map((entry) => entry.taskId)).toEqual(['t1', 't2', 't3']);
+      expect(page.entries.map((entry) => entry.at)).toEqual([1_000, 2_000, 3_000]);
+      expect(page.total).toBe(3);
+      expect(page.truncated).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('同一毫秒的两条 ⇒ 靠 seq 分先后（落盘序）', async () => {
+    const db = await openDb();
+    try {
+      ensureTaskTimelineTable(db);
+      appendTaskTimelineEntries(db, [
+        entryOf({ taskId: 't1', type: 'awaiting_approval', at: 5_000 }),
+        entryOf({ taskId: 't1', type: 'approved', at: 5_000 }),
+      ]);
+      const page = loadTaskTimelineAll(db);
+      expect(page.entries.map((entry) => entry.type)).toEqual(['awaiting_approval', 'approved']);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('超限 ⇒ 截断且如实报 truncated（不悄悄丢数据）', async () => {
+    const db = await openDb();
+    try {
+      ensureTaskTimelineTable(db);
+      for (let i = 0; i < 5; i += 1) {
+        appendTaskTimelineEntry(db, entryOf({ taskId: 't1', type: 'queued', at: 1_000 + i }));
+      }
+      const page = loadTaskTimelineAll(db, { limit: 2 });
+      expect(page.entries).toHaveLength(2);
+      expect(page.total).toBe(5);
+      expect(page.truncated).toBe(true);
+      expect(page.limit).toBe(2);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('limit 给再大也按硬上限截断（数据不许无限吐）', async () => {
+    const db = await openDb();
+    try {
+      ensureTaskTimelineTable(db);
+      for (let i = 0; i < 3; i += 1) {
+        appendTaskTimelineEntry(db, entryOf({ taskId: 't1', type: 'queued', at: 1_000 + i }));
+      }
+      const page = loadTaskTimelineAll(db, { limit: 999_999 });
+      expect(page.limit).toBe(TASK_TIMELINE_MAX_LIMIT);
+      expect(page.entries).toHaveLength(3);
+      expect(page.truncated).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('offset 分页 ⇒ 页与页不重不漏（顺序固定）', async () => {
+    const db = await openDb();
+    try {
+      ensureTaskTimelineTable(db);
+      for (let i = 0; i < 5; i += 1) {
+        appendTaskTimelineEntry(db, entryOf({ taskId: 't1', type: 'queued', at: 1_000 + i }));
+      }
+      const first = loadTaskTimelineAll(db, { limit: 2, offset: 0 });
+      const second = loadTaskTimelineAll(db, { limit: 2, offset: 2 });
+      const third = loadTaskTimelineAll(db, { limit: 2, offset: 4 });
+      expect(first.entries.map((entry) => entry.at)).toEqual([1_000, 1_001]);
+      expect(second.entries.map((entry) => entry.at)).toEqual([1_002, 1_003]);
+      expect(third.entries.map((entry) => entry.at)).toEqual([1_004]);
+      expect(third.truncated).toBe(false);
+      expect(first.truncated).toBe(true);
+      expect(second.truncated).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('词表外的行计入 total 但不计入 entries（读口不编造类型）', async () => {
+    const db = await openDb();
+    try {
+      ensureTaskTimelineTable(db);
+      appendTaskTimelineEntry(db, entryOf({ taskId: 't1', type: 'queued', at: 1_000 }));
+      db.prepare(`INSERT INTO ${TASK_TIMELINE_TABLE} (task_id, character_id, event_type, at, day, payload) VALUES (?, ?, ?, ?, ?, ?)`)
+        .run('t1', 'ch_1', 'not_a_real_type', 2_000, '2023-11-14', '');
+      const page = loadTaskTimelineAll(db);
+      expect(page.entries).toHaveLength(1);
+      expect(page.total).toBe(2);
+      expect(countTaskTimelineEntries(db)).toBe(2);
     } finally {
       db.close();
     }

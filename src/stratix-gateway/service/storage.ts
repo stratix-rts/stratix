@@ -86,6 +86,13 @@ import {
 } from '../../app/services/persistence/game-save-dao';
 import type { InstanceReadOptions } from '../../app/services/persistence/instance-scope';
 import {
+  ensureManualPlacementsTable,
+  loadManualPlacements,
+  MANUAL_PLACEMENT_SCOPES,
+  upsertManualPlacements,
+  type PersistedManualPlacement,
+} from '../../app/services/persistence/manual-placement-dao';
+import {
   ensureSessionsTable,
   listSessionRecords,
   upsertSessionRecord,
@@ -118,7 +125,7 @@ import {
 // 落库行 → 投影输入行的映射只认 core（同一真相，防两处口径漂移）。
 import { ledgerTaskRowFromRecord } from '../../core/ledger/ledger-projection';
 import { MAX_EXTERNAL_SESSION_ID_LEN } from '../../core/types';
-import type { TaskTimelineEntry } from '../../core/types';
+import type { ManualPlacementRecord, ProjectInstanceId, TaskTimelineEntry } from '../../core/types';
 import { getDatabase, initializeDatabase } from '../../stratix-database';
 
 import type { StratixExpEventInsert } from './stratix-service';
@@ -177,6 +184,24 @@ export interface ServiceStorage {
    *   两件事、两张表、两种语义，合成一个口就得让落库方替时间线决定「这条要不要记」。
    */
   readonly persistTimeline: (entry: TaskTimelineEntry) => void;
+  /**
+   * 落一条**手动摆位**（manual_placements 表；@since mission_102）。
+   *
+   * why 单独一个口：手动摆位是**事实**（用户把谁摆在哪），
+   *   与投影算出来的位置是两种东西（后者不落库 —— 落库就是第二份状态）。
+   *   摆位落库才谈得上「回放复现那一刻他被摆在哪」。
+   */
+  readonly persistManualPlacement: (placement: ManualPlacementRecord) => void;
+  /**
+   * 读手动摆位（@since mission_102；读口有界，缺省一页 500 条）。
+   * options.scope 给了 ⇒ 只读该作用域；options.instanceId 给了 ⇒ 只读该副本。
+   */
+  readonly loadManualPlacements: (options?: {
+    readonly scope?: ManualPlacementRecord['scope'];
+    readonly instanceId?: ProjectInstanceId;
+    readonly limit?: number;
+    readonly offset?: number;
+  }) => readonly PersistedManualPlacement[];
   /** 读任务输出全文；库里没有（或 output 为空）返回 null —— 绝不编造。 */
   readonly readTaskOutput: (taskId: string) => string | null;
   /** 读某角色最近 limit 条对话（时间正序；从旧到新）。 */
@@ -498,8 +523,32 @@ export function guardExpEvent(insert: StratixExpEventInsert): GuardResult {
  * why 单独成函数：MCP 侧（同进程直读，见 mcp/context.ts）与读 API 两条路共用同一句 SQL，
  *   不各写一份（改一处必须同步另一处的漂移是真实事故源）。
  */
-export function readTaskOutputFromDb(db: SqliteDatabaseLike, taskId: string): string | null {
-  const row = db
+/**
+ * 手动摆位的形状守卫（@since mission_102）。
+ *
+ * why 词表外的 scope 一律拒：摆位作用域只有 unit / building 两种，
+ *   塞第三种就是在编造一个不存在的摆位（读口会把它整条丢掉 ⇒ 静默丢数据）。
+ * why 坐标必须是有限数：NaN / Infinity 落进库里就是一条「站位在宇宙尽头」的行，
+ *   投影读出来会把角色放丢。
+ *
+ * @returns 形状问题的说明；null = 形状没问题。
+ */
+export function guardManualPlacement(placement: ManualPlacementRecord): GuardResult {
+  const scope = String(placement?.scope ?? '');
+  if (!MANUAL_PLACEMENT_SCOPES.includes(scope as ManualPlacementRecord['scope'])) {
+    return `未知的摆位作用域：${scope || '(空)'}`;
+  }
+  const targetId = String(placement?.targetId ?? '');
+  if (targetId.length === 0) return '摆位缺少目标 id';
+  if (targetId.length > MAX_CHARACTER_ID_LEN) return `摆位目标 id 过长（上限 ${MAX_CHARACTER_ID_LEN}）`;
+  if (!Number.isFinite(placement?.x) || !Number.isFinite(placement?.y)) {
+    return '摆位坐标必须是有限数';
+  }
+  if (!Number.isFinite(placement?.at)) return '摆位缺少合法的时刻';
+  return null;
+}
+
+export function readTaskOutputFromDb(db: SqliteDatabaseLike, taskId: string): string | null {  const row = db
     .prepare('SELECT output FROM character_tasks WHERE id = ?')
     .get(taskId) as { output?: string } | undefined;
   const output = row?.output;
@@ -535,6 +584,8 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
   ensureSessionEventsTable(db);
   // 任务时间线就位（幂等，task-214 契约增补④）：task_timeline（append-only、按天分区）。
   ensureTaskTimelineTable(db);
+  // 手动摆位就位（幂等，mission_102）：manual_placements（用户手动摆的位 ⇒ 压过投影）。
+  ensureManualPlacementsTable(db);
 
   // ===== 任务账本投影（SAC 域一 L1）=====
   // 显式注入优先（测试打桩）；缺省 dataDir 给了就起（<dataDir>/ledger）；false = 显式关。
@@ -594,6 +645,44 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
           error instanceof Error ? error.message : String(error)
         }`
       );
+    }
+  };
+
+  // 手动摆位落库（@since mission_102）：upsert（同一目标再摆一次 = 覆盖坐标）。
+  //   坏形状拒入且只记一行警告（与 persistTask 同一纪律 —— 不假装写成功）。
+  const persistManualPlacement = (placement: ManualPlacementRecord): void => {
+    try {
+      const problem = guardManualPlacement(placement);
+      if (problem) {
+        logger(
+          `[ServiceStorage] 手动摆位落库被拒（${placement?.targetId ?? 'unknown'}）：${problem}`
+        );
+        return;
+      }
+      ensureManualPlacementsTable(db);
+      upsertManualPlacements(db, [placement]);
+    } catch (error: unknown) {
+      logger(
+        `[ServiceStorage] 手动摆位落库失败（${placement?.targetId ?? 'unknown'}）：${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    }
+  };
+
+  // 手动摆位读口（@since mission_102）：读面有界（DAO 侧钳位），失败按「空」处理
+  //   （读失败不打断调用方 —— 与本文件既有读口同一口径）。
+  const readManualPlacements = (options: {
+    readonly scope?: ManualPlacementRecord['scope'];
+    readonly instanceId?: ProjectInstanceId;
+    readonly limit?: number;
+    readonly offset?: number;
+  } = {}): readonly PersistedManualPlacement[] => {
+    try {
+      return loadManualPlacements(db, options);
+    } catch (error: unknown) {
+      logger(`[ServiceStorage] 手动摆位读取失败：${error instanceof Error ? error.message : String(error)}`);
+      return [];
     }
   };
 
@@ -906,6 +995,9 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
     persistExpEvent,
     // 时间线追加（task-214 契约增补④）：append-only、按天分区。
     persistTimeline,
+    // 手动摆位（mission_102）：落库 = 事实；读口喂 worldAt(t) 的投影输入。
+    persistManualPlacement,
+    loadManualPlacements: readManualPlacements,
     readTaskOutput,
     loadChatMessages: readChatMessages,
     loadEarlierChatMessages: readEarlierChatMessages,

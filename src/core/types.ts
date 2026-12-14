@@ -2403,6 +2403,46 @@ export interface CharacterPose extends UnitPose {
 }
 
 /**
+ * 手动摆位的**作用域**（@since mission_102「worldAt(t) 读取口：timeline+pinned」）。
+ *   unit     —— 角色站位（手动摆的角色 ⇒ 压过设施锚点投影）；
+ *   building —— 建筑站位（手动摆的建筑 ⇒ 压过任务派发算出来的锚点）。
+ * why 只是一条词表：摆位有几种对象，本契约只认这两种 —— 别的一律按「不认识」处理，
+ *   不静默塞进 unit（那是在编造一个不存在的摆位）。
+ */
+export type ManualPlacementScope = 'unit' | 'building';
+
+/**
+ * 一条**手动摆位**（跨进程契约形状：service 写口落库 ⇄ 投影读口读回）。
+ *
+ * why 摆位要单独成为一份契约（@since mission_102）：
+ *   位置有**两个来源** —— 投影（算出来的）与手动（用户显式摆的）。
+ *   投影是纯函数、随时间变；手动摆位是**事实**，必须落库才能回放（刷新一次不能丢一次）。
+ *   本形状是那份事实的跨层契约（app 落库 → world 投影读它）。
+ *
+ * why `pinned` 恒为 true：能进这张表的就是**手动**摆位（用户显式决定）⇒
+ *   仲裁时**压过**投影（手动 > 自动，见 world/objects/pose-projection）。
+ *   列仍留着：读口不靠「表名」推断语义，读出来的行自带标记（与 unit_positions.pinned 同款口径）。
+ */
+export interface ManualPlacementRecord {
+  /** 摆位作用域（unit / building）。 */
+  readonly scope: ManualPlacementScope;
+  /**
+   * 摆位目标 id。
+   *   scope='unit'     ⇒ 角色 id（character_id）；
+   *   scope='building' ⇒ 建筑 id（= task id，与 MapBuilding.id 同口径）。
+   */
+  readonly targetId: string;
+  /** 世界坐标 x。 */
+  readonly x: number;
+  /** 世界坐标 y。 */
+  readonly y: number;
+  /** 手动摆位标记（恒为 true —— 只有手动摆位才进这张表）。 */
+  readonly pinned: boolean;
+  /** 摆位时刻（ms）—— 事实的时刻，落库即定。 */
+  readonly at: number;
+}
+
+/**
  * 整图快照的一刻（@since mission_1796651148231_9）—— worldAt(t) 的投影结果。
  * 谁在哪、在干什么 —— 回放与实时都只读它，不另存一份位置。
  */
