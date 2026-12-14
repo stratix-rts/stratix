@@ -1,6 +1,6 @@
 /**
  * 文件职责：**单位站位 / 整图快照的纯投影**（mission_1796651148231_9）。
- *   设计依据：reports/design/task-214/concepts/SYNTHESIS.md §1–2（夜班工匠港：
+ *   设计依据：reports/design/task-214/concepts/SYNTHESIS.md §1–2（中世纪小镇：
  *   设施 = 工作地点、任务 = 工位、窗光 = 状态）。
  *
  * ============ 这份文件要解决什么 ============
@@ -33,6 +33,7 @@
  * @since mission_1796651148231_9。
  */
 
+import type { WindowLightState } from '../../core/theme/visual-spec';
 import type {
   Bounds,
   CharacterPose,
@@ -47,7 +48,12 @@ import { phaseSpec, type TaskPhaseKey } from '../appearance/phase-animation';
 import { DEFAULT_WORLD_BOUNDS } from '../camera/camera-math';
 
 import { stableHash } from './replay-board';
-import type { BuildingState, MapBuilding } from './task-building';
+import {
+  windowLightStateForPhase,
+  type BuildingState,
+  type FacilityType,
+  type MapBuilding,
+} from './task-building';
 
 /**
  * 手动摆位（unit_positions 里 pinned=1 的行）。
@@ -87,6 +93,11 @@ export interface BuildingPose {
   readonly phase: TaskPhaseKey;
   /** 那一刻的建筑三态（地基 / 施工 / 完工）。 */
   readonly state: BuildingState;
+  readonly windowLight: WindowLightState;
+  readonly stationLit: boolean;
+  readonly dependsOn?: readonly string[];
+  readonly kind?: string;
+  readonly facilityType?: FacilityType;
 }
 
 /** 整图快照（worldAt(t)）。 */
@@ -136,6 +147,11 @@ export function phaseForBeatKind(kind: ReplayBeatKind): TaskStatus {
       // 'reset' 是控制流不是内容 ⇒ 没有相位（待命）。
       return 'queued';
   }
+}
+
+/** 这一拍的精确相位；时间线携带 taskStatus，旧四拍回放按 kind 映射。 */
+function phaseForBeat(beat: ReplayBeat): TaskStatus {
+  return beat.taskStatus ?? phaseForBeatKind(beat.kind);
 }
 
 /** 这一拍算不算「内容拍」（reset 是控制流、控制拍不产生相位）。 */
@@ -248,19 +264,21 @@ export function unitPoseAt(
   bounds: Bounds = DEFAULT_WORLD_BOUNDS
 ): UnitPose {
   const beat = lastContentBeat(characterId, t, dayEvents);
-  const phase: TaskStatus = beat ? phaseForBeatKind(beat.kind) : 'queued';
+  const phase: TaskStatus = beat ? phaseForBeat(beat) : 'queued';
+  const posture = phase === 'running' ? 'work' : phase === 'awaiting_approval' ? 'awaiting' : 'idle';
 
   const pinned = pinnedPlacementOf(characterId, manualPlacements);
-  if (pinned) return { x: pinned.x, y: pinned.y, source: 'pinned', phase };
+  if (pinned) return { x: pinned.x, y: pinned.y, source: 'pinned', phase, posture };
 
-  const dispatch = lastDispatchBeat(characterId, t, dayEvents);
-  if (dispatch?.taskId) {
-    const building = buildings.find((item) => item.id === dispatch.taskId);
-    // 建筑锚点 = 场景里同一套建筑落位（MapBuilding.x/y）—— 不另画一份布局。
-    if (building) return { x: building.x, y: building.y, source: 'projected', phase };
+  if (phase === 'running' || phase === 'awaiting_approval') {
+    const dispatch = lastDispatchBeat(characterId, t, dayEvents);
+    if (dispatch?.taskId) {
+      const building = buildings.find((item) => item.id === dispatch.taskId);
+      if (building) return { x: building.x, y: building.y, source: 'projected', phase, posture };
+    }
   }
   const standby = baseStandbyPosition(characterId, bounds);
-  return { x: standby.x, y: standby.y, source: 'projected', phase };
+  return { x: standby.x, y: standby.y, source: 'projected', phase, posture };
 }
 
 /** 该任务在 t 时刻的相位（有事件按事件；没事件沿用建筑板给的相位）。 */
@@ -278,7 +296,20 @@ function buildingPhaseAt(
     if (best === null || beat.at >= best.at) best = beat;
   }
   if (!best) return fallback;
-  return phaseForBeatKind(best.kind);
+  return phaseForBeat(best);
+}
+
+function stationLitAt(
+  building: MapBuilding,
+  t: number,
+  dayEvents: readonly ReplayBeat[],
+  buildings: readonly MapBuilding[]
+): boolean {
+  return (building.dependsOn ?? []).every((dependencyId) => {
+    const upstream = buildings.find((candidate) => candidate.id === dependencyId);
+    return upstream !== undefined
+      && buildingPhaseAt(dependencyId, t, dayEvents, upstream.phase) === 'completed';
+  });
 }
 
 /**
@@ -323,6 +354,11 @@ export function worldAt(
       phase,
       // 建筑三态走六相位规格表（唯一事实源）—— 不另写一份 status → state 的映射。
       state: phaseSpec(phase).building,
+      windowLight: windowLightStateForPhase(phase),
+      stationLit: stationLitAt(building, t, dayEvents, buildings),
+      ...(building.dependsOn !== undefined ? { dependsOn: [...building.dependsOn] } : {}),
+      ...(building.kind !== undefined ? { kind: building.kind } : {}),
+      facilityType: building.facilityType,
     };
   });
 
@@ -357,7 +393,7 @@ function applyBeatToState(
   if (!characterId) return;
   const previous = state.get(characterId);
   state.set(characterId, {
-    phase: phaseForBeatKind(beat.kind),
+    phase: phaseForBeat(beat),
     taskId: isDispatchBeat(beat) ? beat.taskId ?? null : previous?.taskId ?? null,
   });
 }

@@ -951,6 +951,8 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
           idempotencyKey: command.idempotencyKey,
           driver: command.driver,
           workspace: command.workspace,
+          kind: command.kind,
+          dependsOn: command.dependsOn,
           // @since SAC A1:拉取式入队字段原样透传(source = 'pull' 时 manager 走入队分支,
           //   发 task.enqueued;缺省 = 派单式,这些键全是 undefined,旧调用方逐字不变)。
           source: command.source,
@@ -979,8 +981,8 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
         return;
       // @since v3.25 任务审批门(task_049):批准 / 驳回同口径直调 manager。相位裁决
       // (仅 awaiting_approval 可批准或驳回)在状态机;批准后的续执行驱动在 app 层
-      // task-service(它听 task.approved 事件接手 —— core 零 IO);驳回走 task.failed
-      // 既有事件面(落库 / 回流 / exp)。UI 的批准 / 驳回按钮只对 awaiting 任务渲染(049)。
+      // task-service(它听 task.approved 事件接手 —— core 零 IO);驳回写 rejectedAt 并保持待批，
+      // 由 task.rejected 事件落盘，不走 task.failed。
       case 'task.approve':
         task.approveTask(command.taskId);
         return;

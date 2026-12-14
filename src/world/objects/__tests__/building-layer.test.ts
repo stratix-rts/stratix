@@ -963,4 +963,34 @@ describe('建筑合成器：六层增量接线与 mission 窗位表', () => {
       expect(node?.layers.openings.primitives).toHaveLength(WINDOW_COUNT);
     }
   });
+
+  test('当前状态视图只保留当前任务节点，不渲染历史进度元素', () => {
+    const { scene, texts, containers, delayedTimers } = makeScene();
+    const layer = new BuildingLayer(scene);
+    layer.sync(makeSyncResult([makeBuilding('current', 'building')]));
+    layer.sync(makeSyncResult([makeBuilding('current', 'done')]));
+
+    expect(peek(layer).buildings.size).toBe(1);
+    expect(peek(layer).buildings.get('current')?.building.phase).toBe('completed');
+    expect(containers).toHaveLength(1);
+    expect(texts.map((item) => item.text)).toEqual(['?']);
+    expect(delayedTimers).toHaveLength(0);
+  });
+
+  test('下游工位从阻塞到可点亮时，实际窗光同步重画', () => {
+    const { scene } = makeScene();
+    const layer = new BuildingLayer(scene);
+    layer.sync(makeSyncResult([{ ...makeBuilding('dependent', 'building'), stationLit: false }]));
+    const node = peek(layer).buildings.get('dependent')!;
+    expect(node.litWindows).toBe(0);
+    expect(node.layers.openings.primitives.some((primitive) =>
+      primitive.color === WORLD_PALETTE.progress && primitive.alpha > 0
+    )).toBe(false);
+
+    layer.sync(makeSyncResult([{ ...makeBuilding('dependent', 'building'), stationLit: true }]));
+
+    expect(node.layers.openings.primitives.some((primitive) =>
+      primitive.color === WORLD_PALETTE.progress && primitive.alpha > 0
+    )).toBe(true);
+  });
 });

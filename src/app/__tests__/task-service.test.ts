@@ -1549,7 +1549,7 @@ describe('审批门全链（plan-first：挂起 → 批准 → 同 session 续�
     expect(h.calls.map((call) => call.options?.maxOutputEvents)).toEqual([10_000, 10_000]);
   });
 
-  test('驳回 → failed(rejected)：output 写死、计划存档、占位释放 + 队列续泵', async () => {
+  test('驳回 → 保持待批并写 rejectedAt：占位与续段记录保留、不结算不续泵', async () => {
     const h = makeHarness({
       characters: [planFirstCharacter],
       scripts: [planRoundScript(), scripted({ type: 'done', exitCode: 0, text: '下一件事完成。', sessionId: null })],
@@ -1562,22 +1562,19 @@ describe('审批门全链（plan-first：挂起 → 批准 → 同 session 续�
     h.manager.rejectTask(task.id);
     await flush();
 
-    // 驳回落位：failed + 计划存档（task.plan 随失败快照留在库里可回看）
     const stored = h.store.getState().tasks!.find((t) => t.id === task.id)!;
-    expect(stored).toMatchObject({ status: 'failed', output: '计划被驳回' });
+    expect(stored).toMatchObject({ status: 'awaiting_approval', rejectedAt: expect.any(Number) });
     expect(stored.plan).toBe('一、摸底。\n二、动手。');
-    const failedRecord = h.persisted.filter((r) => r.id === task.id).at(-1)!;
-    expect(failedRecord).toMatchObject({ status: 'failed', output: '计划被驳回' });
-    expect(failedRecord.plan).toBe('一、摸底。\n二、动手。');
+    const rejectedRecord = h.persisted.filter((r) => r.id === task.id).at(-1)!;
+    expect(rejectedRecord).toMatchObject({
+      status: 'awaiting_approval',
+      output: '一、摸底。\n二、动手。',
+      rejectedAt: expect.any(Number),
+    });
+    expect(rejectedRecord.plan).toBe('一、摸底。\n二、动手。');
 
-    // settle 走 task_failed（计划轮也是跑过的产出，「做过就有收获」）；只看本任务的回流
-    //（驳回释放占位后下一条已接力完成，也各有一条 —— FIFO 不因审批门停摆）
-    const mine = h.settled.filter((r) => r.id === task.id);
-    expect(mine).toHaveLength(1);
-    expect(mine[0]).toMatchObject({ status: 'failed', output: '计划被驳回' });
-
-    // 占位释放：排队的下一条已开跑
-    expect(h.calls).toHaveLength(2);
+    expect(h.settled.filter((r) => r.id === task.id)).toHaveLength(0);
+    expect(h.calls).toHaveLength(1);
     expect(second).not.toBeNull();
   });
 
@@ -1884,7 +1881,7 @@ describe('审批续段跨重启恢复（task_249）：挂单不再随进程一�
     expect(h.store.getState().tasks!.find((t) => t.id === task.id)?.status).toBe('completed');
   });
 
-  test('驳回：只收尾一次，续段记录随之消失', async () => {
+  test('驳回：续段记录与占位保留，不结算；后续任务不抢跑', async () => {
     const store = makeMemoryContinuationStore();
     const h = makeHarness({
       characters: [planFirstCharacter],
@@ -1895,23 +1892,21 @@ describe('审批续段跨重启恢复（task_249）：挂单不再随进程一�
     await flush();
     expect(store.records.has(task.id)).toBe(true);
 
-    // 占位期间排一条同角色任务（驳回后它才该接力开跑）
     const queued = h.manager.assignTask({ characterId: 'ch-3', prompt: '下一件事' });
     await flush();
-    expect(h.calls).toHaveLength(1); // 占位期间不抢跑
+    expect(h.calls).toHaveLength(1);
 
     h.manager.rejectTask(task.id);
     await flush();
 
-    // 记录被消费（驳回后不再"等着批准"）
-    expect(store.records.has(task.id)).toBe(false);
-    // 终态恰好一次
-    const failures = h.settled.filter((r) => r.id === task.id);
-    expect(failures).toHaveLength(1);
-    expect(failures[0]).toMatchObject({ status: 'failed', output: '计划被驳回' });
-    // 占位释放 ⇒ 排队的下一条已开跑（一次）
-    expect(h.calls).toHaveLength(2);
-    expect(h.store.getState().tasks!.find((t) => t.id === queued!.id)?.status).toBe('completed');
+    expect(store.records.has(task.id)).toBe(true);
+    expect(h.settled.filter((r) => r.id === task.id)).toHaveLength(0);
+    expect(h.calls).toHaveLength(1);
+    expect(h.store.getState().tasks!.find((t) => t.id === task.id)).toMatchObject({
+      status: 'awaiting_approval',
+      rejectedAt: expect.any(Number),
+    });
+    expect(h.store.getState().tasks!.find((t) => t.id === queued!.id)?.status).toBe('queued');
   });
 
   test('归属移动强制停止挂起任务：只收尾一次、记录随之消失', async () => {

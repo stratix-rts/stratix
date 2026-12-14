@@ -695,7 +695,7 @@ export function defineAgentPanel(): typeof HTMLElement {
               return;
             }
             case 'task-reject': {
-              // 计划驳回（task_049）：failed(rejected) 收尾，计划留在库里存档。
+              // 计划驳回（契约⑦）：保持待批并写 rejectedAt，可修订后重提。
               const rejectCommand = buildTaskRejectCommand(host.getAttribute('data-task'));
               if (rejectCommand && this._adapter) this._adapter.dispatch(rejectCommand);
               return;

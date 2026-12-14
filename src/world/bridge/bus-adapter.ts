@@ -585,6 +585,8 @@ export function createWorldBridge(
       // 审批门（task_049）：挂起画 ?（黄色问号，驻留到裁决）；批准折算成 started 相位 ——
       // 批准是同一段执行的续段，表现上回到工作环（场景不需要新的相位词）。
       case 'task.awaiting_approval':
+      case 'task.rejected':
+      case 'task.resubmitted':
         if (!inScope(event.task.instanceId)) break;
         port.syncTaskEvent?.(event.task, 'awaiting_approval');
         break;

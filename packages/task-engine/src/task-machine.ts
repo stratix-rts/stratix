@@ -1,3 +1,4 @@
+import { normalizeDependsOn } from './mission-machine';
 import {
   MAX_TASK_PLAN_LEN,
   MAX_TASK_SUMMARY_LEN,
@@ -33,6 +34,7 @@ export type TaskAction =
   | { type: 'requestApproval'; at: number; plan: string }
   | { type: 'approve'; at: number }
   | { type: 'reject'; at: number }
+  | { type: 'resubmit'; at: number; plan: string }
   /**
    * 拉取式认领（SAC A1）：queued → running，并在**同一次迁移**里写入认领记录（claim）、
    * 流水线阶段（pipeline）与承接角色（带了才改写 characterId）。
@@ -114,7 +116,10 @@ export function createQueuedTask(input: {
    * 缺省 = 不带这个键（老数据 / 老调用方逐字不变；读口按 resolveTaskKind 归一）。
    */
   readonly kind?: string;
+  /** 前置角色任务 id（task-214 契约增补⑧）；归一去重、去自依赖，不推断顺序。 */
+  readonly dependsOn?: readonly string[];
 }): CharacterTask {
+  const dependsOn = normalizeDependsOn(input.dependsOn, input.id);
   return {
     id: input.id,
     characterId: input.characterId,
@@ -148,6 +153,7 @@ export function createQueuedTask(input: {
     ...(input.reviewOf !== undefined ? { reviewOf: input.reviewOf } : {}),
     // 任务类型（task-214 契约增补①）：给了才带这个键（缺省 = 无键，与其余可空字段同款）。
     ...(input.kind !== undefined ? { kind: input.kind } : {}),
+    ...(dependsOn !== undefined ? { dependsOn } : {}),
   };
 }
 
@@ -186,7 +192,14 @@ export function applyTaskAction(current: CharacterTask, action: TaskAction): Tas
     }
     case 'reject': {
       if (current.status !== 'awaiting_approval') return reject(current);
-      return move(current, 'failed', { endedAt: action.at, output: '计划被驳回' });
+      return move(current, 'awaiting_approval', { rejectedAt: action.at });
+    }
+    case 'resubmit': {
+      if (current.status !== 'awaiting_approval' || current.rejectedAt == null) return reject(current);
+      return move(current, 'awaiting_approval', {
+        plan: capTaskPlan(action.plan),
+        resubmissionCount: (current.resubmissionCount ?? 0) + 1,
+      });
     }
     case 'cancel': {
       if (current.status !== 'queued') return reject(current);

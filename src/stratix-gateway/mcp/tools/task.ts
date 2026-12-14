@@ -2554,10 +2554,10 @@ export const taskSteerTool: ToolSpec = {
  *   `task.approve` / `task.reject` 命令。外部 agent 手上只有 MCP 这条路 ⇒ 计划挂起来等人点按钮时，
  *   agent 只能干等（对等账本 GAP：task.approve / task.reject）。
  * why 批准 / 驳回分成两件工具而不是一件带 decision 的工具：§1.1「一个工具只做一个动作」——
- *   「看过计划说行」与「看过计划说不行」是两个动作、两个后果（一个回 running 续执行，一个直达
- *   failed），合成一件带枚举参数的工具会让模型在"我到底批没批"上分不清。
+ *   「看过计划说行」与「看过计划说不行」是两个动作、两个后果（一个回 running 续执行，一个保持
+ *   awaiting_approval 并写 rejectedAt），合成一件带枚举参数的工具会让模型在"我到底批没批"上分不清。
  * why 落点是 core 既有命令：core 的 task.approve / task.reject 已经是完整的状态机迁移
- *   （awaiting_approval → running / failed），app 层 task-service 听 `task.approved` 事件接手续执行
+ *   （awaiting_approval → running / awaiting_approval（驳回写 rejectedAt）），app 层 task-service 听 `task.approved` 事件接手续执行
  *   —— 工具侧**不**另写一套相位规则，也不自己续执行。
  */
 export const taskApproveTool: ToolSpec = {
@@ -2569,7 +2569,7 @@ export const taskApproveTool: ToolSpec = {
     '批准一条**待批准**的角色任务的执行计划 —— 放行它继续执行（与界面 agent 面板的「批准」同一个动作）。',
     '何时用：角色提交了执行计划（任务停在 awaiting_approval），计划看着没问题，放它开工；',
     '外部 agent 接手一条挂起等批准的任务（此前只有界面能点，agent 只能干等）。',
-    '何时不用：计划不对 —— 用 stratix_task_reject（驳回直达 failed，不留半截执行）；',
+    '何时不用：计划不对 —— 用 stratix_task_reject（驳回保持 awaiting_approval，可修订后重提）；',
     '任务还没提交计划（queued / running）—— 没有可批的计划（回 illegal_transition）；',
     '要停一条在跑的任务 —— 用 stratix_task_cancel；要追加指令 —— 用 stratix_task_steer。',
     '边界：只认 awaiting_approval 相位（core 的状态机裁决，工具不另写一套）；批准 = 任务回 running 续执行',
@@ -2645,8 +2645,8 @@ export const taskApproveTool: ToolSpec = {
 /**
  * 计划驳回 —— 计划不对时说不行（与界面 agent 面板的「驳回」同一个动作）。
  *
- * 与取消分开：驳回是「看过计划后说不行」的显式裁决（awaiting_approval → failed，reason=rejected），
- * 不是「排错了队」的取消（task.cancel）；语义、终态与界面入口都不同（core 的两条命令）。
+ * 与取消分开：驳回是「看过计划后说不行」的显式裁决（保持 awaiting_approval 并写 rejectedAt），
+ * 不是「排错了队」的取消（task.cancel）；可修订后重提，不进入终态。
  */
 export const taskRejectTool: ToolSpec = {
   name: 'stratix_task_reject',
@@ -2654,14 +2654,14 @@ export const taskRejectTool: ToolSpec = {
   verb: 'reject',
   order: 4.3,
   description: [
-    '驳回一条**待批准**的角色任务的执行计划 —— 计划不对，说不行，任务直达 failed（与界面 agent 面板的「驳回」同一个动作）。',
+    '驳回一条**待批准**的角色任务的执行计划 —— 计划不对，说不行，任务保持 awaiting_approval（与界面 agent 面板的「驳回」同一个动作）。',
     '何时用：角色提交了执行计划（任务停在 awaiting_approval），计划跑偏 / 不合要求，别让它开工；',
     '外部 agent 接手一条挂起等批准的计划（此前只有界面能点，agent 只能干等）。',
     '何时不用：计划没问题 —— 用 stratix_task_approve；',
     '任务还没提交计划（queued / running）—— 没有可驳的计划（回 illegal_transition）；',
     '要撤掉一条排队的任务 —— 用 stratix_task_cancel（那是撤单，不是裁决计划）。',
     '边界：只认 awaiting_approval 相位（core 的状态机裁决，工具不另写一套）；',
-    '驳回 = 任务直达 failed（失败原因写死为「计划被驳回」，计划原文留在 task.plan 存档里）；',
+    '驳回 = 任务保持 awaiting_approval 并写 rejectedAt（计划原文留在 task.plan，可修订后重提）；',
     '驳回需要当前副本的**活跃 driver 身份**（driver_not_active）与副本归属（不在当前副本的任务按 task_not_found 拒）。',
     '错误：task_not_found（任务不存在 / 不在当前副本）/ illegal_transition（任务不在待批准相位）/',
     'driver_not_active / invalid_arguments / internal_error（本进程没有 core 运行时接管这条命令）。',
@@ -2690,6 +2690,8 @@ export const taskRejectTool: ToolSpec = {
   readOnly: false,
   handler: async (args, host) => {
     const { taskId, previousStatus } = guardTaskApproval(args, host, 'reject');
+    const previousRejectedAt = (host.getWorldState().tasks ?? [])
+      .find((task) => task.id === taskId)?.rejectedAt ?? null;
 
     host.dispatchCommand({ type: 'task.reject', taskId });
 
@@ -2699,10 +2701,17 @@ export const taskRejectTool: ToolSpec = {
         hint: '查服务端日志确认 core 运行时是否异常',
       });
     }
-    if (after.status === 'awaiting_approval') {
+    if (after.status === 'awaiting_approval' && after.rejectedAt == null) {
       throw new McpToolError(
         'internal_error',
-        '驳回未落地：任务仍在待批准相位（本进程没有 core 运行时接管这条命令）',
+        '驳回未落地：任务没有 rejectedAt（本进程没有 core 运行时接管这条命令）',
+        { hint: '确认 Stratix 运行时在本进程已启动后再驳回' }
+      );
+    }
+    if (after.status === 'awaiting_approval' && after.rejectedAt === previousRejectedAt) {
+      throw new McpToolError(
+        'internal_error',
+        '驳回未落地：rejectedAt 未更新（本进程没有 core 运行时接管这条命令）',
         { hint: '确认 Stratix 运行时在本进程已启动后再驳回' }
       );
     }
@@ -2713,10 +2722,8 @@ export const taskRejectTool: ToolSpec = {
         status: after.status,
         previous_status: previousStatus,
         rejected: true,
-        note:
-          after.status === 'failed'
-            ? '计划已驳回：任务直达 failed（失败原因写死为「计划被驳回」，计划原文留在 task.plan 里）。'
-            : `计划已驳回：任务已离开待批准相位（当前 ${after.status} 相位）—— 驳回动作由 core 状态机裁决。`,
+        rejected_at: after.rejectedAt ?? null,
+        note: '计划已驳回：任务保持 awaiting_approval，可修订后重提；rejectedAt 与重提计数进入时间线。',
         poll: {
           tool: 'stratix_task_status',
           args: { task_id: after.id },

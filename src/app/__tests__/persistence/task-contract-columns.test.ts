@@ -188,4 +188,38 @@ describe('character_tasks 的 kind / approved_at / cancelled_at 三列', () => {
       db.close();
     }
   });
+
+  it('契约⑦⑧往返：rejected_at 独立列，重提计数与 dependsOn 进 task_meta', async () => {
+    const db = await openStratix(dataDir);
+    try {
+      const raw = db.getDatabase();
+      upsertTask(raw, {
+        ...seedRecord('task_reject'),
+        status: 'awaiting_approval',
+        rejectedAt: 1800,
+        resubmissionCount: 2,
+        dependsOn: ['task_upstream'],
+      });
+      const loaded = loadTaskById(raw, 'task_reject')!;
+      expect(loaded).toMatchObject({
+        rejectedAt: 1800,
+        resubmissionCount: 2,
+        dependsOn: ['task_upstream'],
+      });
+      expect(toCharacterTask(loaded)).toMatchObject({
+        status: 'awaiting_approval',
+        rejectedAt: 1800,
+        resubmissionCount: 2,
+        dependsOn: ['task_upstream'],
+      });
+
+      upsertTask(raw, seedRecord('task_without_new_fields'));
+      const legacy = loadTaskById(raw, 'task_without_new_fields')!;
+      expect(legacy).not.toHaveProperty('rejectedAt');
+      expect(legacy).not.toHaveProperty('resubmissionCount');
+      expect(legacy).not.toHaveProperty('dependsOn');
+    } finally {
+      db.close();
+    }
+  });
 });

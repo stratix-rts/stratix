@@ -4,7 +4,7 @@
  *
  * ============ 为什么要有这张表 ============
  * 现状：任务生命周期事件（task.queued / started / completed / failed / cancelled /
- *   awaiting_approval / approved）**只走总线**——发出去就没了。落库的只有「任务行」
+ *   awaiting_approval / approved / rejected / resubmitted）**只走总线**——发出去就没了。落库的只有「任务行」
  *   （character_tasks 的最新快照），于是「这单中间发生过什么」**查不到**：
  *   - 批准过没有？取消过没有？挂起过没有？—— 行里只剩终态；
  *   - 回放只有 4 类节拍（spawn / work / done / error），中间那些拍全丢了。

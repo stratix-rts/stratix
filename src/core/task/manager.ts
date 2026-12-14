@@ -213,6 +213,8 @@ export interface TaskManager {
      * 缺省 = 不带这个键（老调用方逐字不变；读口按 resolveTaskKind 归一）。
      */
     readonly kind?: string;
+    /** 前置角色任务 id（task-214 契约增补⑧）；只声明真实依赖，不承接包预置顺序。 */
+    readonly dependsOn?: readonly string[];
   }): CharacterTask | null;
   /** queued → running：开工（app 层 task-service 出队后调用）。 */
   startTask(taskId: string): CharacterTask | null;
@@ -244,11 +246,12 @@ export interface TaskManager {
    */
   approveTask(taskId: string): CharacterTask | null;
   /**
-   * awaiting_approval → failed：计划驳回（@since v3.25，task_049，task.reject 命令的
-   * 落点；reason=rejected，output=「计划被驳回」写死在状态机，计划留在 task.plan）。
-   * 成功后发 task.failed（与其它失败同面：落库 + 回流 + exp）。返 null = 相位不允许 / 不存在。
+   * awaiting_approval → awaiting_approval：计划驳回（task-214 契约增补⑦）。
+   * 写 rejectedAt 并发 task.rejected；不进入 failed、不释放审批挂单，可修订后重提。
    */
   rejectTask(taskId: string): CharacterTask | null;
+  /** 驳回后的计划重提：更新计划、递增 resubmissionCount，并发 task.resubmitted。 */
+  resubmitTask(taskId: string, plan: string): CharacterTask | null;
   /**
    * 拉取式认领（@since SAC A1，DESIGN §9.2）：queued + source=pull → running，同一次迁移写入
    * 认领记录 claim{ workerId, epoch, leaseUntil, wakeTicketId }。**读-判-写在一次 setState 里**：
@@ -370,6 +373,8 @@ class Manager implements TaskManager {
      * 缺省 = 不带这个键（老调用方逐字不变；读口按 resolveTaskKind 归一）。
      */
     readonly kind?: string;
+    /** 前置角色任务 id（task-214 契约增补⑧）；只声明真实依赖，不承接包预置顺序。 */
+    readonly dependsOn?: readonly string[];
   }): CharacterTask | null {
     const prompt = input.prompt.trim();
     const driver = normalizeTaskDriver(input.driver ?? DEFAULT_TASK_DRIVER);
@@ -453,6 +458,7 @@ class Manager implements TaskManager {
         instanceId: target.instanceId !== undefined ? target.instanceId : scope,
         // 任务类型（task-214 契约增补①）：原样带过（给了才带这个键）。
         kind: input.kind,
+        dependsOn: input.dependsOn,
       });
       outcome.task = task;
       const tasks = [...mergeScopedTrim(state.tasks ?? [], scoped, kept), task];
@@ -560,6 +566,7 @@ class Manager implements TaskManager {
         pipeline: input.pipeline ?? { stage: 'queued', attempts: 0 },
         // 任务类型（task-214 契约增补①）：原样带过（给了才带这个键）。
         kind: input.kind,
+        dependsOn: input.dependsOn,
       });
       outcome.task = task;
       const tasks = [...mergeScopedTrim(current.tasks ?? [], scoped, kept), task];
@@ -787,17 +794,28 @@ class Manager implements TaskManager {
   }
 
   /**
-   * 计划驳回（@since v3.25，task_049）：awaiting → failed（reason=rejected 语义写死在
-   * 状态机）。事件面与其它失败完全一致（task.failed）：落库 / 回流 / exp 都走既有管道。
+   * 计划驳回（task-214 契约增补⑦）：保持 awaiting_approval，记录 rejectedAt。
+   * 驳回不是任务失败，不发 task.failed，也不触发终态回流。
    */
   rejectTask(taskId: string): CharacterTask | null {
     const task = this.transition(taskId, { type: 'reject', at: this.now() }, {
-      event: 'task.failed',
+      event: 'task.rejected',
       syncWorking: false,
       notice: (task, character) =>
-        this.notify('warn', `「${character?.name ?? task.characterId}」的计划被驳回，任务未执行`),
+        this.notify('warn', `「${character?.name ?? task.characterId}」的计划被驳回，可修订后重提`),
     });
     if (!task) this.reportRejection('task.reject', this.taskTransitionRejectionCode(taskId), taskId);
+    return task;
+  }
+
+  resubmitTask(taskId: string, plan: string): CharacterTask | null {
+    const task = this.transition(taskId, { type: 'resubmit', at: this.now(), plan }, {
+      event: 'task.resubmitted',
+      syncWorking: false,
+      notice: (task, character) =>
+        this.notify('info', `「${character?.name ?? task.characterId}」已重提执行计划，等待批准`),
+    });
+    if (!task) this.reportRejection('task.resubmit', this.taskTransitionRejectionCode(taskId), taskId);
     return task;
   }
 
@@ -815,7 +833,9 @@ class Manager implements TaskManager {
         | 'task.completed'
         | 'task.failed'
         | 'task.awaiting_approval'
-        | 'task.approved';
+        | 'task.approved'
+        | 'task.rejected'
+        | 'task.resubmitted';
       readonly syncWorking: boolean;
       readonly notice?: (task: CharacterTask, character: CharacterView | undefined) => void;
     }

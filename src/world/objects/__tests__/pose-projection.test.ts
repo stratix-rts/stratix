@@ -82,6 +82,7 @@ describe('unitPoseAt：pinned 优先 + 投影随事件变化', () => {
       y: baseStandbyPosition('ch_a').y,
       source: 'projected',
       phase: 'queued',
+      posture: 'idle',
     });
   });
 
@@ -94,10 +95,14 @@ describe('unitPoseAt：pinned 优先 + 投影随事件变化', () => {
     expect(pose.y).toBe(anchor?.y);
   });
 
-  test('完工之后 ⇒ 相位走 completed，位置仍在那座设施上', () => {
+  test('完工之后 ⇒ 回固定待命位并保持 idle 姿态（位置即状态，不随机漫游）', () => {
     const pose = unitPoseAt('ch_a', 3_500, EVENTS, [], buildings);
     expect(pose.phase).toBe('completed');
-    expect(pose.x).toBe(anchor?.x);
+    expect(pose.posture).toBe('idle');
+    expect(pose).toMatchObject({
+      x: baseStandbyPosition('ch_a').x,
+      y: baseStandbyPosition('ch_a').y,
+    });
   });
 
   test('出错之后 ⇒ 相位走 failed', () => {
