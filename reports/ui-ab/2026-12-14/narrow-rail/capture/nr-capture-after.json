@@ -1,0 +1,1722 @@
+{
+  "capturedAt": "2026-12-14T05:36:53.137Z",
+  "label": "after",
+  "base": "http://127.0.0.1:7745",
+  "service": "shared-7724",
+  "lenses": {
+    "wide": {
+      "states": {
+        "detail": {
+          "viewport": {
+            "w": 1440,
+            "h": 900
+          },
+          "railBox": {
+            "x": 12,
+            "y": 52,
+            "width": 320,
+            "height": 657,
+            "top": 52,
+            "bottom": 709,
+            "left": 12,
+            "right": 332
+          },
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 657,
+            "scrollTop": 0,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "absolute"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "root": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "maxScroll": 0,
+            "overflowY": "auto"
+          },
+          "slot": {
+            "scrollTop": 0,
+            "scrollHeight": 377,
+            "clientHeight": 290,
+            "maxScroll": 87,
+            "overflowY": "auto",
+            "rect": {
+              "x": 12,
+              "y": 418.9,
+              "width": 320,
+              "height": 290.1,
+              "top": 418.9,
+              "bottom": 709,
+              "left": 12,
+              "right": 332
+            }
+          },
+          "island": {
+            "rect": {
+              "x": 316.8,
+              "y": 800,
+              "width": 806.4,
+              "height": 100,
+              "top": 800,
+              "bottom": 900,
+              "left": 316.8,
+              "right": 1123.2
+            }
+          },
+          "submit": {
+            "label": "派发",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "top": 0,
+              "bottom": 0,
+              "left": 0,
+              "right": 0
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 0,
+              "cy": 0
+            },
+            "hit": false,
+            "hitEl": null,
+            "hitText": null
+          },
+          "cancel": {
+            "label": "取消",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "top": 0,
+              "bottom": 0,
+              "left": 0,
+              "right": 0
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 0,
+              "cy": 0
+            },
+            "hit": false,
+            "hitEl": null,
+            "hitText": null
+          },
+          "boardRow": {
+            "label": "看板首行",
+            "rect": {
+              "x": 31,
+              "y": 558.1,
+              "width": 283,
+              "height": 52.2,
+              "top": 558.1,
+              "bottom": 610.3,
+              "left": 31,
+              "right": 314
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 172.5,
+              "cy": 584.2
+            },
+            "hit": false,
+            "hitEl": "div.small",
+            "hitText": "角色任务"
+          },
+          "boardRowKind": "backlog-row",
+          "boardRowCount": 10,
+          "boardDiag": {
+            "hasBoardHost": true,
+            "cards": 0,
+            "backlogRows": 10,
+            "slotChildren": 1
+          },
+          "formHidden": true
+        },
+        "formOpen": {
+          "dispatchClick": true,
+          "viewport": {
+            "w": 1440,
+            "h": 900
+          },
+          "railBox": {
+            "x": 12,
+            "y": 52,
+            "width": 320,
+            "height": 657,
+            "top": 52,
+            "bottom": 709,
+            "left": 12,
+            "right": 332
+          },
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 1020,
+            "scrollTop": 350,
+            "maxScroll": 363,
+            "overflowY": "auto",
+            "position": "absolute"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "root": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "maxScroll": 0,
+            "overflowY": "auto"
+          },
+          "slot": {
+            "scrollTop": 0,
+            "scrollHeight": 377,
+            "clientHeight": 0,
+            "maxScroll": 377,
+            "overflowY": "auto",
+            "rect": {
+              "x": 12,
+              "y": 722.5,
+              "width": 320,
+              "height": 0,
+              "top": 722.5,
+              "bottom": 722.5,
+              "left": 12,
+              "right": 332
+            }
+          },
+          "island": {
+            "rect": {
+              "x": 316.8,
+              "y": 800,
+              "width": 806.4,
+              "height": 100,
+              "top": 800,
+              "bottom": 900,
+              "left": 316.8,
+              "right": 1123.2
+            }
+          },
+          "submit": {
+            "label": "派发",
+            "rect": {
+              "x": 214,
+              "y": 661.5,
+              "width": 42,
+              "height": 27,
+              "top": 661.5,
+              "bottom": 688.5,
+              "left": 214,
+              "right": 256
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 235,
+              "cy": 675
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "派发"
+          },
+          "cancel": {
+            "label": "取消",
+            "rect": {
+              "x": 264,
+              "y": 661.5,
+              "width": 42,
+              "height": 27,
+              "top": 661.5,
+              "bottom": 688.5,
+              "left": 264,
+              "right": 306
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 285,
+              "cy": 675
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "取消"
+          },
+          "boardRow": {
+            "label": "看板首行",
+            "rect": {
+              "x": 31,
+              "y": 861.6,
+              "width": 283,
+              "height": 52.2,
+              "top": 861.6,
+              "bottom": 913.8,
+              "left": 31,
+              "right": 314
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 172.5,
+              "cy": 887.7
+            },
+            "hit": false,
+            "hitEl": "canvas",
+            "hitText": ""
+          },
+          "boardRowKind": "backlog-row",
+          "boardRowCount": 10,
+          "boardDiag": {
+            "hasBoardHost": true,
+            "cards": 0,
+            "backlogRows": 10,
+            "slotChildren": 1
+          },
+          "formHidden": false
+        },
+        "pipeline": {
+          "dispatchClick": true,
+          "customClicked": true,
+          "viewport": {
+            "w": 1440,
+            "h": 900
+          },
+          "railBox": {
+            "x": 12,
+            "y": 52,
+            "width": 320,
+            "height": 657,
+            "top": 52,
+            "bottom": 709,
+            "left": 12,
+            "right": 332
+          },
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 973,
+            "scrollTop": 106,
+            "maxScroll": 316,
+            "overflowY": "auto",
+            "position": "absolute"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "root": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "maxScroll": 0,
+            "overflowY": "auto"
+          },
+          "slot": {
+            "scrollTop": 0,
+            "scrollHeight": 377,
+            "clientHeight": 0,
+            "maxScroll": 377,
+            "overflowY": "auto",
+            "rect": {
+              "x": 12,
+              "y": 918.7,
+              "width": 320,
+              "height": 0,
+              "top": 918.7,
+              "bottom": 918.7,
+              "left": 12,
+              "right": 332
+            }
+          },
+          "island": {
+            "rect": {
+              "x": 316.8,
+              "y": 800,
+              "width": 806.4,
+              "height": 100,
+              "top": 800,
+              "bottom": 900,
+              "left": 316.8,
+              "right": 1123.2
+            }
+          },
+          "submit": {
+            "label": "派发",
+            "rect": {
+              "x": 214,
+              "y": 674,
+              "width": 42,
+              "height": 27,
+              "top": 674,
+              "bottom": 701,
+              "left": 214,
+              "right": 256
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 235,
+              "cy": 687.5
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "派发"
+          },
+          "cancel": {
+            "label": "取消",
+            "rect": {
+              "x": 264,
+              "y": 674,
+              "width": 42,
+              "height": 27,
+              "top": 674,
+              "bottom": 701,
+              "left": 264,
+              "right": 306
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 285,
+              "cy": 687.5
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "取消"
+          },
+          "boardRow": {
+            "label": "看板首行",
+            "rect": {
+              "x": 31,
+              "y": 1057.8,
+              "width": 283,
+              "height": 52.2,
+              "top": 1057.8,
+              "bottom": 1110,
+              "left": 31,
+              "right": 314
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 172.5,
+              "cy": 1083.9
+            },
+            "hit": false,
+            "hitEl": null,
+            "hitText": null
+          },
+          "boardRowKind": "backlog-row",
+          "boardRowCount": 10,
+          "boardDiag": {
+            "hasBoardHost": true,
+            "cards": 0,
+            "backlogRows": 10,
+            "slotChildren": 1
+          },
+          "formHidden": false
+        },
+        "scrolled": {
+          "railScroll": {
+            "ok": true,
+            "before": 106,
+            "after": 138,
+            "max": 316,
+            "note": "scrolled"
+          },
+          "viewport": {
+            "w": 1440,
+            "h": 900
+          },
+          "railBox": {
+            "x": 12,
+            "y": 52,
+            "width": 320,
+            "height": 657,
+            "top": 52,
+            "bottom": 709,
+            "left": 12,
+            "right": 332
+          },
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 973,
+            "scrollTop": 138,
+            "maxScroll": 316,
+            "overflowY": "auto",
+            "position": "absolute"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "root": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "maxScroll": 0,
+            "overflowY": "auto"
+          },
+          "slot": {
+            "scrollTop": 0,
+            "scrollHeight": 377,
+            "clientHeight": 0,
+            "maxScroll": 377,
+            "overflowY": "auto",
+            "rect": {
+              "x": 12,
+              "y": 886.7,
+              "width": 320,
+              "height": 0,
+              "top": 886.7,
+              "bottom": 886.7,
+              "left": 12,
+              "right": 332
+            }
+          },
+          "island": {
+            "rect": {
+              "x": 316.8,
+              "y": 800,
+              "width": 806.4,
+              "height": 100,
+              "top": 800,
+              "bottom": 900,
+              "left": 316.8,
+              "right": 1123.2
+            }
+          },
+          "submit": {
+            "label": "派发",
+            "rect": {
+              "x": 214,
+              "y": 674,
+              "width": 42,
+              "height": 27,
+              "top": 674,
+              "bottom": 701,
+              "left": 214,
+              "right": 256
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 235,
+              "cy": 687.5
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "派发"
+          },
+          "cancel": {
+            "label": "取消",
+            "rect": {
+              "x": 264,
+              "y": 674,
+              "width": 42,
+              "height": 27,
+              "top": 674,
+              "bottom": 701,
+              "left": 264,
+              "right": 306
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 285,
+              "cy": 687.5
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "取消"
+          },
+          "boardRow": {
+            "label": "看板首行",
+            "rect": {
+              "x": 31,
+              "y": 1025.8,
+              "width": 283,
+              "height": 52.2,
+              "top": 1025.8,
+              "bottom": 1078,
+              "left": 31,
+              "right": 314
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 172.5,
+              "cy": 1051.9
+            },
+            "hit": false,
+            "hitEl": null,
+            "hitText": null
+          },
+          "boardRowKind": "backlog-row",
+          "boardRowCount": 10,
+          "boardDiag": {
+            "hasBoardHost": true,
+            "cards": 0,
+            "backlogRows": 10,
+            "slotChildren": 1
+          },
+          "formHidden": false
+        },
+        "boardScrolled": {
+          "railScroll": {
+            "ok": true,
+            "before": 138,
+            "after": 316,
+            "max": 316,
+            "note": "scrolled"
+          },
+          "viewport": {
+            "w": 1440,
+            "h": 900
+          },
+          "railBox": {
+            "x": 12,
+            "y": 52,
+            "width": 320,
+            "height": 657,
+            "top": 52,
+            "bottom": 709,
+            "left": 12,
+            "right": 332
+          },
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 973,
+            "scrollTop": 316,
+            "maxScroll": 316,
+            "overflowY": "auto",
+            "position": "absolute"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "root": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "maxScroll": 0,
+            "overflowY": "auto"
+          },
+          "slot": {
+            "scrollTop": 0,
+            "scrollHeight": 377,
+            "clientHeight": 0,
+            "maxScroll": 377,
+            "overflowY": "auto",
+            "rect": {
+              "x": 12,
+              "y": 708.7,
+              "width": 320,
+              "height": 0,
+              "top": 708.7,
+              "bottom": 708.7,
+              "left": 12,
+              "right": 332
+            }
+          },
+          "island": {
+            "rect": {
+              "x": 316.8,
+              "y": 800,
+              "width": 806.4,
+              "height": 100,
+              "top": 800,
+              "bottom": 900,
+              "left": 316.8,
+              "right": 1123.2
+            }
+          },
+          "submit": {
+            "label": "派发",
+            "rect": {
+              "x": 214,
+              "y": 647.7,
+              "width": 42,
+              "height": 27,
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 214,
+              "right": 256
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 235,
+              "cy": 661.2
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "派发"
+          },
+          "cancel": {
+            "label": "取消",
+            "rect": {
+              "x": 264,
+              "y": 647.7,
+              "width": 42,
+              "height": 27,
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 264,
+              "right": 306
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 285,
+              "cy": 661.2
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "取消"
+          },
+          "boardRow": {
+            "label": "看板首行",
+            "rect": {
+              "x": 31,
+              "y": 847.8,
+              "width": 283,
+              "height": 52.2,
+              "top": 847.8,
+              "bottom": 900,
+              "left": 31,
+              "right": 314
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 172.5,
+              "cy": 873.9
+            },
+            "hit": false,
+            "hitEl": "canvas",
+            "hitText": ""
+          },
+          "boardRowKind": "backlog-row",
+          "boardRowCount": 10,
+          "boardDiag": {
+            "hasBoardHost": true,
+            "cards": 0,
+            "backlogRows": 10,
+            "slotChildren": 1
+          },
+          "formHidden": false
+        },
+        "boardInView": {
+          "slotScroll": {
+            "ok": true,
+            "before": 0,
+            "after": 139,
+            "max": 377,
+            "note": "slot-scrolled"
+          },
+          "viewport": {
+            "w": 1440,
+            "h": 900
+          },
+          "railBox": {
+            "x": 12,
+            "y": 52,
+            "width": 320,
+            "height": 657,
+            "top": 52,
+            "bottom": 709,
+            "left": 12,
+            "right": 332
+          },
+          "rail": {
+            "clientHeight": 657,
+            "scrollHeight": 973,
+            "scrollTop": 316,
+            "maxScroll": 316,
+            "overflowY": "auto",
+            "position": "absolute"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "overflowY": "hidden"
+          },
+          "root": {
+            "scrollTop": 0,
+            "scrollHeight": 900,
+            "clientHeight": 900,
+            "maxScroll": 0,
+            "overflowY": "auto"
+          },
+          "slot": {
+            "scrollTop": 139,
+            "scrollHeight": 377,
+            "clientHeight": 0,
+            "maxScroll": 377,
+            "overflowY": "auto",
+            "rect": {
+              "x": 12,
+              "y": 708.7,
+              "width": 320,
+              "height": 0,
+              "top": 708.7,
+              "bottom": 708.7,
+              "left": 12,
+              "right": 332
+            }
+          },
+          "island": {
+            "rect": {
+              "x": 316.8,
+              "y": 800,
+              "width": 806.4,
+              "height": 100,
+              "top": 800,
+              "bottom": 900,
+              "left": 316.8,
+              "right": 1123.2
+            }
+          },
+          "submit": {
+            "label": "派发",
+            "rect": {
+              "x": 214,
+              "y": 647.7,
+              "width": 42,
+              "height": 27,
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 214,
+              "right": 256
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 235,
+              "cy": 661.2
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "派发"
+          },
+          "cancel": {
+            "label": "取消",
+            "rect": {
+              "x": 264,
+              "y": 647.7,
+              "width": 42,
+              "height": 27,
+              "top": 647.7,
+              "bottom": 674.7,
+              "left": 264,
+              "right": 306
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 285,
+              "cy": 661.2
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "取消"
+          },
+          "boardRow": {
+            "label": "看板首行",
+            "rect": {
+              "x": 31,
+              "y": 708.8,
+              "width": 283,
+              "height": 52.2,
+              "top": 708.8,
+              "bottom": 761,
+              "left": 31,
+              "right": 314
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 172.5,
+              "cy": 734.9
+            },
+            "hit": false,
+            "hitEl": "canvas",
+            "hitText": ""
+          },
+          "boardRowKind": "backlog-row",
+          "boardRowCount": 10,
+          "boardDiag": {
+            "hasBoardHost": true,
+            "cards": 0,
+            "backlogRows": 10,
+            "slotChildren": 1
+          },
+          "formHidden": false
+        }
+      },
+      "errors": []
+    },
+    "narrow": {
+      "states": {
+        "detail": {
+          "viewport": {
+            "w": 640,
+            "h": 1200
+          },
+          "railBox": {
+            "x": 0,
+            "y": 78.6,
+            "width": 640,
+            "height": 678.3,
+            "top": 78.6,
+            "bottom": 756.9,
+            "left": 0,
+            "right": 640
+          },
+          "rail": {
+            "clientHeight": 678,
+            "scrollHeight": 678,
+            "scrollTop": 0,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "static"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "root": {
+            "scrollTop": 0,
+            "scrollHeight": 1306,
+            "clientHeight": 1200,
+            "maxScroll": 106,
+            "overflowY": "auto"
+          },
+          "slot": {
+            "scrollTop": 0,
+            "scrollHeight": 377,
+            "clientHeight": 377,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "rect": {
+              "x": 0,
+              "y": 379.7,
+              "width": 640,
+              "height": 377.1,
+              "top": 379.7,
+              "bottom": 756.9,
+              "left": 0,
+              "right": 640
+            }
+          },
+          "island": {
+            "rect": {
+              "x": 0,
+              "y": 1161.7,
+              "width": 640,
+              "height": 144.4,
+              "top": 1161.7,
+              "bottom": 1306.1,
+              "left": 0,
+              "right": 640
+            }
+          },
+          "submit": {
+            "label": "派发",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "top": 0,
+              "bottom": 0,
+              "left": 0,
+              "right": 0
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 0,
+              "cy": 0
+            },
+            "hit": false,
+            "hitEl": null,
+            "hitText": null
+          },
+          "cancel": {
+            "label": "取消",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "top": 0,
+              "bottom": 0,
+              "left": 0,
+              "right": 0
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 0,
+              "cy": 0
+            },
+            "hit": false,
+            "hitEl": null,
+            "hitText": null
+          },
+          "boardRow": {
+            "label": "看板首行",
+            "rect": {
+              "x": 19,
+              "y": 518.9,
+              "width": 603,
+              "height": 52.2,
+              "top": 518.9,
+              "bottom": 571.1,
+              "left": 19,
+              "right": 622
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 320.5,
+              "cy": 545
+            },
+            "hit": false,
+            "hitEl": "div.small",
+            "hitText": "角色任务"
+          },
+          "boardRowKind": "backlog-row",
+          "boardRowCount": 10,
+          "boardDiag": {
+            "hasBoardHost": true,
+            "cards": 0,
+            "backlogRows": 10,
+            "slotChildren": 1
+          },
+          "formHidden": true
+        },
+        "formOpen": {
+          "dispatchClick": true,
+          "viewport": {
+            "w": 640,
+            "h": 1200
+          },
+          "railBox": {
+            "x": 0,
+            "y": 78.6,
+            "width": 640,
+            "height": 1020,
+            "top": 78.6,
+            "bottom": 1098.6,
+            "left": 0,
+            "right": 640
+          },
+          "rail": {
+            "clientHeight": 1020,
+            "scrollHeight": 1020,
+            "scrollTop": 0,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "static"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "root": {
+            "scrollTop": 0,
+            "scrollHeight": 1648,
+            "clientHeight": 1200,
+            "maxScroll": 448,
+            "overflowY": "auto"
+          },
+          "slot": {
+            "scrollTop": 0,
+            "scrollHeight": 377,
+            "clientHeight": 183,
+            "maxScroll": 194,
+            "overflowY": "auto",
+            "rect": {
+              "x": 0,
+              "y": 915.3,
+              "width": 640,
+              "height": 183.3,
+              "top": 915.3,
+              "bottom": 1098.6,
+              "left": 0,
+              "right": 640
+            }
+          },
+          "island": {
+            "rect": {
+              "x": 0,
+              "y": 1503.4,
+              "width": 640,
+              "height": 144.4,
+              "top": 1503.4,
+              "bottom": 1647.8,
+              "left": 0,
+              "right": 640
+            }
+          },
+          "submit": {
+            "label": "派发",
+            "rect": {
+              "x": 522,
+              "y": 854.3,
+              "width": 42,
+              "height": 27,
+              "top": 854.3,
+              "bottom": 881.3,
+              "left": 522,
+              "right": 564
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 543,
+              "cy": 867.8
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "派发"
+          },
+          "cancel": {
+            "label": "取消",
+            "rect": {
+              "x": 572,
+              "y": 854.3,
+              "width": 42,
+              "height": 27,
+              "top": 854.3,
+              "bottom": 881.3,
+              "left": 572,
+              "right": 614
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 593,
+              "cy": 867.8
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "取消"
+          },
+          "boardRow": {
+            "label": "看板首行",
+            "rect": {
+              "x": 19,
+              "y": 1054.5,
+              "width": 603,
+              "height": 52.2,
+              "top": 1054.5,
+              "bottom": 1106.6,
+              "left": 19,
+              "right": 622
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 320.5,
+              "cy": 1080.5
+            },
+            "hit": false,
+            "hitEl": "div.small",
+            "hitText": "角色任务"
+          },
+          "boardRowKind": "backlog-row",
+          "boardRowCount": 10,
+          "boardDiag": {
+            "hasBoardHost": true,
+            "cards": 0,
+            "backlogRows": 10,
+            "slotChildren": 1
+          },
+          "formHidden": false
+        },
+        "pipeline": {
+          "dispatchClick": true,
+          "customClicked": true,
+          "viewport": {
+            "w": 640,
+            "h": 1200
+          },
+          "railBox": {
+            "x": 0,
+            "y": 78.6,
+            "width": 640,
+            "height": 1020,
+            "top": 78.6,
+            "bottom": 1098.6,
+            "left": 0,
+            "right": 640
+          },
+          "rail": {
+            "clientHeight": 1020,
+            "scrollHeight": 1020,
+            "scrollTop": 0,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "static"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "root": {
+            "scrollTop": 0,
+            "scrollHeight": 1648,
+            "clientHeight": 1200,
+            "maxScroll": 448,
+            "overflowY": "auto"
+          },
+          "slot": {
+            "scrollTop": 0,
+            "scrollHeight": 377,
+            "clientHeight": 113,
+            "maxScroll": 264,
+            "overflowY": "auto",
+            "rect": {
+              "x": 0,
+              "y": 985.5,
+              "width": 640,
+              "height": 113.1,
+              "top": 985.5,
+              "bottom": 1098.6,
+              "left": 0,
+              "right": 640
+            }
+          },
+          "island": {
+            "rect": {
+              "x": 0,
+              "y": 1503.4,
+              "width": 640,
+              "height": 144.4,
+              "top": 1503.4,
+              "bottom": 1647.8,
+              "left": 0,
+              "right": 640
+            }
+          },
+          "submit": {
+            "label": "派发",
+            "rect": {
+              "x": 522,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 543,
+              "cy": 938
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "派发"
+          },
+          "cancel": {
+            "label": "取消",
+            "rect": {
+              "x": 572,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 593,
+              "cy": 938
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "取消"
+          },
+          "boardRow": {
+            "label": "看板首行",
+            "rect": {
+              "x": 19,
+              "y": 1124.7,
+              "width": 603,
+              "height": 52.2,
+              "top": 1124.7,
+              "bottom": 1176.8,
+              "left": 19,
+              "right": 622
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 320.5,
+              "cy": 1150.8
+            },
+            "hit": false,
+            "hitEl": "div.head",
+            "hitText": "会话\n         "
+          },
+          "boardRowKind": "backlog-row",
+          "boardRowCount": 10,
+          "boardDiag": {
+            "hasBoardHost": true,
+            "cards": 0,
+            "backlogRows": 10,
+            "slotChildren": 1
+          },
+          "formHidden": false
+        },
+        "scrolled": {
+          "railScroll": {
+            "ok": true,
+            "before": 0,
+            "after": 0,
+            "max": 0,
+            "note": "no-scroll-room"
+          },
+          "viewport": {
+            "w": 640,
+            "h": 1200
+          },
+          "railBox": {
+            "x": 0,
+            "y": 78.6,
+            "width": 640,
+            "height": 1020,
+            "top": 78.6,
+            "bottom": 1098.6,
+            "left": 0,
+            "right": 640
+          },
+          "rail": {
+            "clientHeight": 1020,
+            "scrollHeight": 1020,
+            "scrollTop": 0,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "static"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "root": {
+            "scrollTop": 0,
+            "scrollHeight": 1648,
+            "clientHeight": 1200,
+            "maxScroll": 448,
+            "overflowY": "auto"
+          },
+          "slot": {
+            "scrollTop": 0,
+            "scrollHeight": 377,
+            "clientHeight": 113,
+            "maxScroll": 264,
+            "overflowY": "auto",
+            "rect": {
+              "x": 0,
+              "y": 985.5,
+              "width": 640,
+              "height": 113.1,
+              "top": 985.5,
+              "bottom": 1098.6,
+              "left": 0,
+              "right": 640
+            }
+          },
+          "island": {
+            "rect": {
+              "x": 0,
+              "y": 1503.4,
+              "width": 640,
+              "height": 144.4,
+              "top": 1503.4,
+              "bottom": 1647.8,
+              "left": 0,
+              "right": 640
+            }
+          },
+          "submit": {
+            "label": "派发",
+            "rect": {
+              "x": 522,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 543,
+              "cy": 938
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "派发"
+          },
+          "cancel": {
+            "label": "取消",
+            "rect": {
+              "x": 572,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 593,
+              "cy": 938
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "取消"
+          },
+          "boardRow": {
+            "label": "看板首行",
+            "rect": {
+              "x": 19,
+              "y": 1124.7,
+              "width": 603,
+              "height": 52.2,
+              "top": 1124.7,
+              "bottom": 1176.8,
+              "left": 19,
+              "right": 622
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 320.5,
+              "cy": 1150.8
+            },
+            "hit": false,
+            "hitEl": "div.head",
+            "hitText": "会话\n         "
+          },
+          "boardRowKind": "backlog-row",
+          "boardRowCount": 10,
+          "boardDiag": {
+            "hasBoardHost": true,
+            "cards": 0,
+            "backlogRows": 10,
+            "slotChildren": 1
+          },
+          "formHidden": false
+        },
+        "boardScrolled": {
+          "railScroll": {
+            "ok": true,
+            "before": 0,
+            "after": 0,
+            "max": 0,
+            "note": "no-scroll-room"
+          },
+          "viewport": {
+            "w": 640,
+            "h": 1200
+          },
+          "railBox": {
+            "x": 0,
+            "y": 78.6,
+            "width": 640,
+            "height": 1020,
+            "top": 78.6,
+            "bottom": 1098.6,
+            "left": 0,
+            "right": 640
+          },
+          "rail": {
+            "clientHeight": 1020,
+            "scrollHeight": 1020,
+            "scrollTop": 0,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "static"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "root": {
+            "scrollTop": 0,
+            "scrollHeight": 1648,
+            "clientHeight": 1200,
+            "maxScroll": 448,
+            "overflowY": "auto"
+          },
+          "slot": {
+            "scrollTop": 0,
+            "scrollHeight": 377,
+            "clientHeight": 113,
+            "maxScroll": 264,
+            "overflowY": "auto",
+            "rect": {
+              "x": 0,
+              "y": 985.5,
+              "width": 640,
+              "height": 113.1,
+              "top": 985.5,
+              "bottom": 1098.6,
+              "left": 0,
+              "right": 640
+            }
+          },
+          "island": {
+            "rect": {
+              "x": 0,
+              "y": 1503.4,
+              "width": 640,
+              "height": 144.4,
+              "top": 1503.4,
+              "bottom": 1647.8,
+              "left": 0,
+              "right": 640
+            }
+          },
+          "submit": {
+            "label": "派发",
+            "rect": {
+              "x": 522,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 543,
+              "cy": 938
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "派发"
+          },
+          "cancel": {
+            "label": "取消",
+            "rect": {
+              "x": 572,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 593,
+              "cy": 938
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "取消"
+          },
+          "boardRow": {
+            "label": "看板首行",
+            "rect": {
+              "x": 19,
+              "y": 1124.7,
+              "width": 603,
+              "height": 52.2,
+              "top": 1124.7,
+              "bottom": 1176.8,
+              "left": 19,
+              "right": 622
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 320.5,
+              "cy": 1150.8
+            },
+            "hit": false,
+            "hitEl": "div.head",
+            "hitText": "会话\n         "
+          },
+          "boardRowKind": "backlog-row",
+          "boardRowCount": 10,
+          "boardDiag": {
+            "hasBoardHost": true,
+            "cards": 0,
+            "backlogRows": 10,
+            "slotChildren": 1
+          },
+          "formHidden": false
+        },
+        "boardInView": {
+          "slotScroll": {
+            "ok": true,
+            "before": 0,
+            "after": 139,
+            "max": 264,
+            "note": "slot-scrolled"
+          },
+          "viewport": {
+            "w": 640,
+            "h": 1200
+          },
+          "railBox": {
+            "x": 0,
+            "y": 78.6,
+            "width": 640,
+            "height": 1020,
+            "top": 78.6,
+            "bottom": 1098.6,
+            "left": 0,
+            "right": 640
+          },
+          "rail": {
+            "clientHeight": 1020,
+            "scrollHeight": 1020,
+            "scrollTop": 0,
+            "maxScroll": 0,
+            "overflowY": "auto",
+            "position": "static"
+          },
+          "document": {
+            "scrollTop": 0,
+            "scrollHeight": 1200,
+            "clientHeight": 1200,
+            "overflowY": "hidden"
+          },
+          "root": {
+            "scrollTop": 0,
+            "scrollHeight": 1648,
+            "clientHeight": 1200,
+            "maxScroll": 448,
+            "overflowY": "auto"
+          },
+          "slot": {
+            "scrollTop": 139,
+            "scrollHeight": 377,
+            "clientHeight": 113,
+            "maxScroll": 264,
+            "overflowY": "auto",
+            "rect": {
+              "x": 0,
+              "y": 985.5,
+              "width": 640,
+              "height": 113.1,
+              "top": 985.5,
+              "bottom": 1098.6,
+              "left": 0,
+              "right": 640
+            }
+          },
+          "island": {
+            "rect": {
+              "x": 0,
+              "y": 1503.4,
+              "width": 640,
+              "height": 144.4,
+              "top": 1503.4,
+              "bottom": 1647.8,
+              "left": 0,
+              "right": 640
+            }
+          },
+          "submit": {
+            "label": "派发",
+            "rect": {
+              "x": 522,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 522,
+              "right": 564
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 543,
+              "cy": 938
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "派发"
+          },
+          "cancel": {
+            "label": "取消",
+            "rect": {
+              "x": 572,
+              "y": 924.5,
+              "width": 42,
+              "height": 27,
+              "top": 924.5,
+              "bottom": 951.5,
+              "left": 572,
+              "right": 614
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 593,
+              "cy": 938
+            },
+            "hit": true,
+            "hitEl": "button.action",
+            "hitText": "取消"
+          },
+          "boardRow": {
+            "label": "看板首行",
+            "rect": {
+              "x": 19,
+              "y": 985.7,
+              "width": 603,
+              "height": 52.2,
+              "top": 985.7,
+              "bottom": 1037.8,
+              "left": 19,
+              "right": 622
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 320.5,
+              "cy": 1011.8
+            },
+            "hit": false,
+            "hitEl": "div.small",
+            "hitText": "角色任务"
+          },
+          "boardRowKind": "backlog-row",
+          "boardRowCount": 10,
+          "boardDiag": {
+            "hasBoardHost": true,
+            "cards": 0,
+            "backlogRows": 10,
+            "slotChildren": 1
+          },
+          "formHidden": false
+        }
+      },
+      "errors": []
+    }
+  }
+}

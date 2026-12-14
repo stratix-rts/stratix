@@ -6,8 +6,12 @@
  * 用法：node nr-dev.mjs <root> <port> <ws://127.0.0.1:7724/ws/world-sync>
  */
 import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const require = createRequire('/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797221265946_12/worktree/package.json');
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+// 仓库根 = capture/ 上溯四层（reports/ui-ab/2026-12-14/narrow-rail/capture → 根）。
+const require = createRequire(path.join(path.resolve(HERE, '../../../../..'), 'package.json'));
 const { createServer } = require('vite');
 
 const [root, portArg, wsArg] = process.argv.slice(2);
