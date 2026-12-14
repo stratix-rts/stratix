@@ -1082,7 +1082,8 @@ describe('readCopilotEvents（SAC D11 ③：副驾事件包的只读读口）', 
 
 // ============================================================================
 // 未并回交付（task_1797175679268_3）：needs_you 第七类 + stratix_unmerged_deliveries
-// 判据：git merge-base --is-ancestor <head> <base>（head/base 取每条信封自己的 workspace）；
+// 判据：git merge-base --is-ancestor <head> <当前基线 origin/master>（对照服务侧当前基线；
+// 信封里的交付时分叉点不参与判定 —— 旧口径拿它当基线恒判「未并回」，task_1797202141806_16 修掉）；
 // 三态不猜：merged 不入列、unmerged 才入列、unknown（探针 null / 抛错 / 无资格）只报数。
 // ============================================================================
 
