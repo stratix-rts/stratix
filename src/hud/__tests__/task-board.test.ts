@@ -470,6 +470,26 @@ describe('任务看板组件', () => {
     expect(css).not.toContain('flex-wrap: nowrap');
   });
 
+  test('样式合同（R2 mission_1797217185263_4）：面板底下不透明——区段缝隙不得透出战场画布', async () => {
+    harness = await mountHarness([envelope('done', 'completed')]);
+    const css = harness.panel.shadowRoot!.querySelector('style')?.textContent ?? '';
+    const panelRule = (() => {
+      const match = /\.panel\s*\{([\s\S]*?)\}/.exec(css);
+      return match?.[1] ?? '';
+    })();
+    expect(panelRule).not.toBe('');
+    // 主屏里 --srf-panel 是 overlay 版（main-screen-style.ts 把 .hud-surface 的 --srf-panel
+    // 改写成 --srf-panel-overlay = rgba(24,28,37,0.88)）⇒ 单层只有 88% 不透明，
+    // 区段之间的 grid 缝会混进 12% 的战场画布颜色（真机实测见 reports/ui-ab/2026-12-14/board-gap）。
+    // 口径：两层同色 + 一层不透明底（--srf-bg）⇒ 等效 100% 不透明，颜色仍等于面板底色。
+    expect(panelRule).toMatch(/background-color:\s*var\(--srf-bg\)/);
+    expect(panelRule.match(/linear-gradient\(\s*var\(--srf-panel\)\s*,\s*var\(--srf-panel\)\s*\)/g) ?? []).toHaveLength(2);
+    // 不许留下单层 shorthand：它会把 background-image 一起清掉，退回 88% 透底。
+    expect(panelRule).not.toMatch(/background:\s*var\(--srf-panel\)/);
+    // 底色必须是**不透明** token，不能拿带透明度的面板色当底（--srf-bg 在 8 套皮肤里都是不透明 hex）。
+    expect(panelRule).not.toMatch(/background-color:[^;]*var\(--srf-panel\)/);
+  });
+
   test('展开已完成卡片：详情补齐事实段、标识段与需求全文', async () => {
     const results = [envelope('done', 'completed')];
     harness = await mountHarness(results);
