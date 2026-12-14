@@ -39,6 +39,7 @@ import type { ResidualAdoptionOutcome } from '../../app/services/persistence/tas
 import type { ProgramService } from '../../app/services/program-service';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import type { ReviewService } from '../../app/services/review-service';
+import type { VisionDescribeService } from '../../app/services/vision-describe-service';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '../../app/services/task-result';
@@ -798,6 +799,18 @@ export interface McpHost {
    * 契约：append 是 fire-and-forget（调用方 void + 兜底 catch，写失败不改变回执）。
    */
   readonly copilotEvents?: { readonly append: (packet: CopilotEventPacket) => Promise<void> };
+  /**
+   * 视觉理解只读口（@since task_1797212020026_48，mission_1796617749504_76）——
+   * `stratix_vision_describe` 的唯一落点：读一张**白名单内**的图片 → 问视觉模型一个具体问题 → 回描述文本。
+   *
+   * why 是端口：读盘（白名单校验、魔数、字节上限）与网关调用（凭据、超时、错误码翻译）
+   *   都在 app 层服务里 —— 协议层与工具层不认识文件系统，也不该知道网关长什么样。
+   * 权威实现 = app/services/vision-describe-service.ts 的 `createVisionDescribeService`。
+   *
+   * 缺省 = 宿主没注入这个口（stdio 等）⇒ 工具层用同款语义惰性造一份（按 env / 本机配置），
+   *   造不出凭据就如实回 internal_error（no_credentials），绝不回一句编出来的描述。
+   */
+  readonly visionDescribe?: VisionDescribeService;
 }
 
 /**
