@@ -3,8 +3,13 @@ import type { OcclusionController } from '../../layers/occlusion';
 import {
   buildTaskApproveCommand,
   buildTaskRejectCommand,
-  buildTaskRetryCommand,
 } from '../../panels/agent-catalog';
+import {
+  evaluateFocusFireCommand,
+  focusFireCooldownRegistry,
+  type FocusFireCooldownRegistry,
+  type FocusFireCommandOutcome,
+} from '../../panels/focus-fire-cooldown';
 import { zVar } from '../../theme/layer-tokens';
 
 export const BATTLEFIELD_TASK_DIALOG_TAG = 'strat-battlefield-task-dialog';
@@ -14,6 +19,12 @@ export interface BattlefieldTaskDialogDeps {
   readonly dispatch: (command: HudCommand) => void;
   readonly subscribe: (handler: (state: WorldState) => void) => () => void;
   readonly occlusion?: OcclusionController | null;
+  /**
+   * 集火冷却登记表（角色自身冷却，§九-⑤）。
+   * why 可注入：默认用模块级单例（确认卡与命令构造链共用同一份冷却状态）；
+   *   测试注一个假时钟的实例 ⇒ 不必真等冷却过期。
+   */
+  readonly cooldown?: FocusFireCooldownRegistry;
 }
 
 type DialogMode = 'approval' | 'retry';
@@ -40,6 +51,10 @@ export function defineBattlefieldTaskDialog(): typeof HTMLElement {
     private _error: string | null = null;
     private _dismissedApprovalTaskId: string | null = null;
     private _approvalSelectionUnitId: string | null = null;
+    /** 最近一次收到的 WorldState —— 任务→角色的归属只从这里读（core 真相，不由 UI 猜）。 */
+    private _state: WorldState | null = null;
+    /** 集火闸门的最近结论（放行/拒绝 + 理由）—— 确认卡的读数与命令下发共用它。 */
+    private _focusFire: FocusFireCommandOutcome | null = null;
 
     set deps(value: BattlefieldTaskDialogDeps | null) {
       this._deps = value;
@@ -68,6 +83,8 @@ export function defineBattlefieldTaskDialog(): typeof HTMLElement {
       this._task = task;
       this._pending = false;
       this._result = null;
+      // 冷却闸门先判一次：冷却期内**卡也拒**（按钮禁用 + 理由可见），不静默吞。
+      this._focusFire = this.evaluateFocusFire();
       this._error = null;
       this.syncOpen();
       this.render();
@@ -95,12 +112,15 @@ export function defineBattlefieldTaskDialog(): typeof HTMLElement {
       this._pending = false;
       this._result = null;
       this._error = null;
+      this._focusFire = null;
       this.syncOpen();
     }
 
     private bind(): void {
       if (!this.isConnected || !this._deps || this._unsubscribe) return;
       this._unsubscribe = this._deps.subscribe((state) => {
+        // 真相先存：角色归属（task.characterId）只从 WorldState 读，冷却按角色各自计。
+        this._state = state;
         const selectedUnitId = state.selection.unitIds.length === 1 ? state.selection.unitIds[0]! : null;
         if (selectedUnitId !== this._approvalSelectionUnitId) {
           this._approvalSelectionUnitId = selectedUnitId;
@@ -150,17 +170,38 @@ export function defineBattlefieldTaskDialog(): typeof HTMLElement {
       if (node) node.textContent = value;
     }
 
+    /**
+     * 集火闸门判定（纯函数调用 + 冷却表）：确认卡开卡时判一次、点「确认追加一轮」时再判一次。
+     *
+     * why 两次都判：开卡时判是给玩家看「能不能点」；点时判是防时序（开卡后冷却才开始/结束）。
+     * 两处读的是同一份冷却表 ⇒ 卡上显示与实际放行永远一致。
+     */
+    private evaluateFocusFire(): FocusFireCommandOutcome {
+      const cooldown = this._deps?.cooldown ?? focusFireCooldownRegistry;
+      return evaluateFocusFireCommand({
+        taskId: this._task?.id ?? null,
+        worldState: this._state,
+        fallbackTask: this._task,
+        now: cooldown.now(),
+        cooldownState: cooldown.state,
+      });
+    }
+
     private render(): void {
       const task = this._task;
       if (!task) return;
       const approval = this._mode === 'approval';
+      // 冷却读数每次渲染现算（剩余秒数随时间变，写死会停在开卡那一刻）。
+      const cooling = !approval ? this.evaluateFocusFire() : null;
+      const coolingActive = cooling && !cooling.allowed && cooling.code === 'cooldown_active' ? cooling : null;
+      const remainingSeconds = coolingActive ? Math.ceil(coolingActive.remainingMs / 1000) : 0;
       this.text('title', approval ? '计划待审批' : '集火 · 追加一轮尝试');
       this.text('summary', task.prompt);
       this.text('plan', approval ? task.plan ?? '' : task.output || '任务已卡住，可请求当前活跃副驾追加一轮真实尝试。');
       this.text('result', this._result
         ? `确认已生效 · 当前第 ${this._result.currentAttempt} 轮 / 上限 ${this._result.maxAttempts} 轮 · 确认记录 ${this._result.confirmationCount} 条 · 状态 ${this._result.status}`
         : '');
-      this.text('error', this._error ?? '');
+      this.text('error', this._error ?? (coolingActive ? coolingActive.reason : ''));
       const approve = this.shadowRoot?.querySelector<HTMLButtonElement>('[data-action="approve"]');
       const reject = this.shadowRoot?.querySelector<HTMLButtonElement>('[data-action="reject"]');
       const retry = this.shadowRoot?.querySelector<HTMLButtonElement>('[data-action="retry"]');
@@ -168,8 +209,13 @@ export function defineBattlefieldTaskDialog(): typeof HTMLElement {
       if (reject) reject.hidden = !approval;
       if (retry) {
         retry.hidden = approval || this._result !== null;
-        retry.disabled = this._pending;
-        retry.textContent = this._pending ? '等待真实确认…' : '确认追加一轮';
+        // 冷却期内按钮禁用 —— 拒绝要在卡上看得见（§九-⑤：加一轮 = 消耗角色自身冷却）。
+        retry.disabled = this._pending || coolingActive !== null;
+        retry.textContent = this._pending
+          ? '等待真实确认…'
+          : coolingActive !== null
+            ? `冷却中 · 剩余 ${remainingSeconds}s`
+            : '确认追加一轮';
       }
     }
 
@@ -222,18 +268,33 @@ export function defineBattlefieldTaskDialog(): typeof HTMLElement {
           this.close();
           return;
         }
-        const command = action === 'approve'
-          ? buildTaskApproveCommand(this._task.id)
-          : action === 'reject'
-            ? buildTaskRejectCommand(this._task.id)
-            : action === 'retry'
-              ? buildTaskRetryCommand(this._task.id)
-              : null;
+        let command: HudCommand | null = null;
+        if (action === 'approve') {
+          command = buildTaskApproveCommand(this._task.id);
+        } else if (action === 'reject') {
+          command = buildTaskRejectCommand(this._task.id);
+        } else if (action === 'retry') {
+          // 集火闸门：冷却期内拒绝，理由上卡（不静默吞）；期外才构造并下发命令。
+          const decision = this.evaluateFocusFire();
+          this._focusFire = decision;
+          if (!decision.allowed) {
+            this._pending = false;
+            this._error = decision.reason;
+            this.render();
+            return;
+          }
+          command = decision.command;
+        }
         if (!command) return;
         if (action === 'retry') {
           this._pending = true;
           this._error = null;
           this.render();
+          // 确认提交 ⇒ 消耗该角色冷却（§九-⑤：加一轮 = 消耗角色自身冷却，无全局数值）。
+          // why 提交即计、不等 core 回执：回执要等真实追加尝试跑完，而闸门要防的是「连点」。
+          //   提交是玩家的显式动作 = 成本的产生时刻；core 后续拒绝（任务已不 failed）不退还冷却。
+          const cooldown = this._deps?.cooldown ?? focusFireCooldownRegistry;
+          if (this._focusFire?.allowed) cooldown.start(this._focusFire.characterId);
         }
         if (action === 'reject') this.close();
         this._deps.dispatch(command);
