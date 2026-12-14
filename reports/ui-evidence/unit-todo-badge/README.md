@@ -40,6 +40,7 @@ R3 是 `task_1797246927565_18` 的返修（前两轮因通道限流 / 连坐失�
 | `capture-meta-r3-2026-12-14T18-22-48-822Z.json` | **本轮现场元数据**（徽标 DOM 查询结果 + 截图策略 + 目标角色在办任务） |
 | `hud-r3-2026-12-14T18-22-48-822Z.png` | 本轮整屏截图（1440×900 原始分辨率，**画面里无徽标**，理由见 §3） |
 | `capture-meta-r3-2026-12-14T18-17-54-161Z.json` / `hud-r3-2026-12-14T18-17-54-161Z.png` | 本轮第一跑（走 screencast 兜底才出图，见 §4.2 的失败证据） |
+| `capture-meta-r3-2026-12-14T18-31-23-077Z.json` / `hud-r3-2026-12-14T18-31-23-077Z.png` | 本轮第三跑（`captureSurface` 直出图 2.5s），同样 `no-badge` |
 
 ---
 
@@ -69,6 +70,8 @@ R3 是 `task_1797246927565_18` 的返修（前两轮因通道限流 / 连坐失�
 本轮实测复核（`capture-meta-r3-2026-12-14T18-22-48-822Z.json` 的 `badge` 字段）：
 定点查询走到 `[data-role="detail"]` 并读出了完整的「队列」行文本，
 但 `.queue-badge` 不存在（`{"error": "no-badge", ...}`）—— 与上面两条代码完全吻合。
+第三跑（`capture-meta-r3-2026-12-14T18-31-23-077Z.json`）结论一致：`eligibleChars: []`、
+`badge: {"error":"no-badge", ...}`、`badgeDomReadable: false`。
 
 **仓库里已有的 R2 样本（当前唯一一份徽标真图）**：
 `hud-before-select-2026-12-14T11-25-01-225Z.png`，1440×900 原始分辨率，
@@ -115,6 +118,25 @@ R2 的元数据 `capture-meta-2026-12-14T11-25-01-225Z.json` 记的是 `badge: n
 真机全局规模（`stratix_world_snapshot`）：18 个角色、4 条 running、**0 条 queued、0 条 awaiting_approval**。
 HUD 自己的世界态快照同样是 40+ 条任务里 **running 3 / completed 19 / failed 19**，零 queued。
 ⇒ 每名角色恰好 1 条在办，`waiting` 恒为 0 ⇒ **徽标窗口在本轮 45 分钟内没有出现**。
+
+**守候式采集器（`watch-and-capture.mjs`）全程累计统计**（日志 `/tmp/watch-cap.log`）：
+
+```
+轮询总次数：376 次（1.5s 一次，覆盖 ~598s）
+命中次数  ：0 次（无任何一次出现「同一 characterId 在办 ≥2 条」）
+在办规模分布：在办 1 条 × 54 次 ｜ 在办 2 条 × 188 次 ｜ 在办 3 条 × 134 次
+出现过的在办任务 id（全部 running，从未 queued / awaiting_approval）：
+  task_1797271373430_111、task_1797271684415_113、task_1797272497602_119
+```
+
+即：三条任务**始终分属三个不同角色**，在办数涨到 3 也只是「三个角色各一条」，
+`waiting` 对每个角色都还是 `1 − 1 = 0`。收尾时再补一次只读轮询同样未命中：
+
+```
+[+0.1s] 未命中（在办 1 条 / 1 个角色）｜running:task_1797271684415_113
+[+8.2s] 轮询超时，未出现「同一角色 ≥2 在办」的窗口
+__MISS__
+```
 
 **为什么窗口很难自然出现**：每角色并发 1（`task-service.ts:5589`），任务派发走角色 FIFO，
 派到忙角色上才会排队。而本实例 18 个角色里只有 2–4 个在忙，
@@ -169,6 +191,23 @@ Error: 页面里找不到 queue-badge
 即：**徽标 DOM 查询（2.3s）与整屏截图（2.5s）现在都能稳定拿到**，
 链路本身已经不再是瓶颈 —— 剩下的唯一前提就是 §2 那个「≥2 在办」的窗口。
 
+### 4.1.1 给「窗口真来了」那一刻做的两处加固（本轮收尾）
+
+窗口一旦打开，守候式采集器会在同一轮里自动起 `capture5.mjs`，而那时主线程存活期只有 ~3.5s，
+不容试错。故收尾时又加了两处：
+
+1. **`FIND_BADGE` 加 shadowRoot 内兜底**：`[data-role="detail"]` 里找不到时，
+   再在**面板自己的 shadowRoot** 内早退式找一次 `.queue-badge` / `[data-role="queue-badge"]`。
+   仍然**不扫全文档** —— v4 的 `document.querySelectorAll('*')` 全量走查正是超时根因。
+2. **查询循环不再重试 `no-badge`**：`no-badge` 是**语义正确**（`waiting = 0` ⇒ 徽标元素根本不生成），
+   不是查询失败，重试只会白白烧掉那 3.5s。现在只有真超时才重试。
+
+```js
+// no-badge 是**语义正确**（waiting=0 ⇒ 徽标不渲染），不是查询失败 ⇒ 不必重试。
+log('徽标查询返回：', JSON.stringify(badge));
+break;
+```
+
 ### 4.2 仍有的坑（如实记）
 
 - **HUD 渲染进程会被真机事件流压死**：加载后约 3.5s 起，`Runtime.evaluate`（连
@@ -200,9 +239,13 @@ Error: 页面里找不到 queue-badge
   唯一发过的写命令是 HUD 自带的瞬态 `unit.select`（选中单位）。
 - **净状态零变化**：本轮调试跑把**全局选择集**从 R2 采样时的 试锋（`unit_character_1796624114448_2`）
   挪到了 验枢；已用 `_restore-selection.mjs` 归位回 试锋（选择集 revision 3 → 4，读回确认）。
+  **收尾时再独立读了一次活库**（只读页面快照，不发任何命令）：
+  `{"unitIds":["unit_character_1796624114448_2"],"previewUnitIds":[],"revision":4}` → 选中角色名 `试锋`，
+  与 R2 采样时的选择集**逐字相同** ⇒ 本轮对运行中实例的净状态变化为零。
   注意 capture5 内置的还原步骤排在截图之后、必然超时，故单独拆脚本趁主线程还活着时发。
 - **改动只落在 `reports/` 内**：业务代码零改动（`git diff --name-only 2c02677e..HEAD` 只出
   `reports/ui-evidence/unit-todo-badge/` 下文件）。
+- **收尾清场**：守候式采集器（后台任务）已停；`pgrep -af chromium` 无残留渲染进程。
 - 未 push / 未开 PR / 未 merge；未写主检出；未切分支。
 
 ---
