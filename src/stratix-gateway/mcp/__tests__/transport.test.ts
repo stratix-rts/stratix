@@ -101,6 +101,8 @@ describe('MCP 传输层', () => {
       'stratix_mission_dualtrack', //      task_1797188373044_1（位次紧跟 decompose）
       'stratix_dualtrack_synthesize', //  task_1797188373044_1（位次紧跟 dualtrack）
       'stratix_mission_status',
+      // 批量改编组任务的优先级与标签（mission_1797126419047_14 R2）。
+      'stratix_mission_update',
       'stratix_mission_checkpoint',
       'stratix_mission_confirm',
       'stratix_mission_cancel',
