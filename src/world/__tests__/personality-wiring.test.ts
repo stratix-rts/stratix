@@ -206,6 +206,7 @@ function createSceneHarness(units: readonly { id: string; characterId: string }[
       return phases.apply(unitId, phase, 0, taskId);
     },
     hasTaskPhase: (unitId: string) => phases.has(unitId),
+    applyUnitPosition: () => {},
     triggerCompleted: (unitId: string) => {
       completed.push(unitId);
     },

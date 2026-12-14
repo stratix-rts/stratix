@@ -25,6 +25,7 @@ import {
   facilityStationPosition,
   sample60s,
   unitPoseAt,
+  unitPoseForTasks,
   worldAt,
   type FacilityGeometry,
   type FacilityOrientation,
@@ -164,6 +165,54 @@ describe('unitPoseAt：pinned 优先 + 投影随事件变化', () => {
   });
 });
 
+describe('空闲视觉语言：禁随机漫游（mission_94）', () => {
+  const buildings = realBuildings();
+
+  test('无任务与完工空闲跨时刻逐字同位，保持 idle，且不消费随机源', () => {
+    const random = jest.spyOn(Math, 'random');
+    try {
+      const emptyAt = (at: number) => unitPoseAt('ch_idle', at, [], [], buildings);
+      expect(emptyAt(60_000)).toEqual(emptyAt(0));
+      expect(emptyAt(60_000)).toMatchObject({
+        ...baseStandbyPosition('ch_idle'),
+        source: 'projected',
+        phase: 'queued',
+        posture: 'idle',
+      });
+
+      const completedAt = (at: number) => unitPoseAt('ch_a', at, EVENTS, [], buildings);
+      expect(completedAt(120_000)).toEqual(completedAt(3_500));
+      expect(completedAt(3_500)).toMatchObject({
+        ...baseStandbyPosition('ch_a'),
+        source: 'projected',
+        phase: 'completed',
+        posture: 'idle',
+      });
+      expect(random).not.toHaveBeenCalled();
+    } finally {
+      random.mockRestore();
+    }
+  });
+
+  test('「在路上」只由设施转移驱动：新派发把同一角色从旧工位投到新工位', () => {
+    const first = buildings.find((item) => item.id === 't1');
+    const second = buildings.find((item) => item.id === 't2');
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    const events: readonly ReplayBeat[] = [
+      { at: 1_000, kind: 'work', characterId: 'ch_a', taskId: 't1', taskStatus: 'running' },
+      { at: 2_000, kind: 'work', characterId: 'ch_a', taskId: 't2', taskStatus: 'running' },
+    ];
+    const before = unitPoseAt('ch_a', 1_500, events, [], buildings);
+    const after = unitPoseAt('ch_a', 2_500, events, [], buildings);
+
+    expect(before).toMatchObject({ x: first?.x, y: first?.y, phase: 'running', posture: 'work' });
+    expect(after).toMatchObject({ x: second?.x, y: second?.y, phase: 'running', posture: 'work' });
+    expect(after).not.toMatchObject({ x: before.x, y: before.y });
+    expect(unitPoseAt('ch_a', 2_500, events, [], buildings)).toEqual(after);
+  });
+});
+
 describe('facilityStationPosition：设施内工位纯投影', () => {
   const geometry: FacilityGeometry = { x: 100, y: 200, width: 80, height: 40 };
   const cases: readonly (readonly [FacilityType, string, Point])[] = [
@@ -251,6 +300,60 @@ describe('facilityStationPosition：设施内工位纯投影', () => {
     expect(worldAt(2_500, events, [], [building]).units[0]).toMatchObject(expected);
     const frames = sample60s(events, { from: 0, to: 2_000 }, { buildings: [building] });
     expect(frames[0].beats[1].pose).toEqual(expected);
+  });
+});
+
+describe('unitPoseForTasks：实时快照复用同一站位投影', () => {
+  const buildings = realBuildings();
+
+  test('无任务与终态空闲落广场 idle；运行中落既有设施工位', () => {
+    const idle = unitPoseForTasks('ch_idle', [], buildings);
+    expect(idle).toEqual({
+      ...baseStandbyPosition('ch_idle'),
+      source: 'projected',
+      phase: 'queued',
+      posture: 'idle',
+    });
+
+    const completed = unitPoseForTasks(
+      'ch_a',
+      [{ ...makeTask('t1', 'completed'), characterId: 'ch_a', endedAt: 2_000 }],
+      buildings,
+    );
+    expect(completed).toMatchObject({ ...baseStandbyPosition('ch_a'), phase: 'completed', posture: 'idle' });
+
+    const running = unitPoseForTasks(
+      'ch_a',
+      [{ ...makeTask('t1'), characterId: 'ch_a', startedAt: 1_000 }],
+      buildings,
+    );
+    const building = buildings.find((item) => item.id === 't1')!;
+    expect(running).toEqual({
+      ...facilityStationPosition(
+        { x: building.x, y: building.y, width: BUILDING_SIZE, height: BUILDING_SIZE },
+        building.facilityType,
+        building.kind,
+      ),
+      source: 'projected',
+      phase: 'running',
+      posture: 'work',
+    });
+    expect(unitPoseForTasks('ch_a', [{ ...makeTask('t1'), characterId: 'ch_a', startedAt: 1_000 }], buildings))
+      .toEqual(running);
+  });
+
+  test('当前任务从 t1 转到 t2 时，实时落位也只从旧设施转到新设施', () => {
+    const tasks: CharacterTask[] = [
+      { ...makeTask('t1', 'completed'), characterId: 'ch_a', startedAt: 1_000, endedAt: 2_000 },
+      { ...makeTask('t2'), characterId: 'ch_a', createdAt: 2_100, startedAt: 2_200 },
+    ];
+    const pose = unitPoseForTasks('ch_a', tasks, buildings);
+    const second = buildings.find((item) => item.id === 't2')!;
+    expect(pose).toMatchObject({ x: second.x, y: second.y, phase: 'running', posture: 'work' });
+    expect(pose).not.toMatchObject({
+      x: buildings.find((item) => item.id === 't1')!.x,
+      y: buildings.find((item) => item.id === 't1')!.y,
+    });
   });
 });
 
