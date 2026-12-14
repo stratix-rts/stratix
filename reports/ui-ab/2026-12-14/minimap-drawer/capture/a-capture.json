@@ -1,0 +1,21 @@
+{
+ "label": "a",
+ "startedAt": 1797231858149,
+ "vitePort": 7747,
+ "servicePort": 7724,
+ "viewport": {
+  "narrow": "640x900",
+  "wide": "1440x900"
+ },
+ "notes": [
+  "数据面：真服务（world-sync 127.0.0.1:7724）+ 真前端 vite 127.0.0.1:7747（非默认端口）。",
+  "会话样本由页内 fetch 拦截供长会话（只拦会话事件 REST 路径，其余放行 —— 面板走真读口）。",
+  "取证口径：抽屉关/开两态 × strat-minimap / [data-role=drawer] 的 getBoundingClientRect +",
+  "  getComputedStyle + 宿主链（穿 shadow root）+ 抽屉首段消息右缘点的 elementsFromPoint。",
+  "机器判定：窄屏抽屉打开时小地图矩形与抽屉矩形相交 = fail；elementsFromPoint 命中链出现 strat-minimap = fail；",
+  "  宽屏回归：小地图仍可见、层位事实不变。"
+ ],
+ "frames": {},
+ "failures": [],
+ "finishedAt": 1797231858149
+}
