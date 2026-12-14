@@ -535,7 +535,22 @@ export function defineTaskBoard(): typeof HTMLElement {
           * { box-sizing: border-box; }
           .panel {
             display: grid; gap: var(--srf-spacing-sm); padding: var(--srf-spacing-md);
-            background: var(--srf-panel); color: var(--srf-text);
+            /* R2（mission_1797217185263_4）：面板底下必须**不透明**，否则区段之间的 grid 缝
+               会透出战场画布。why：主屏里 --srf-panel 是 overlay 版 —— main-screen-style.ts
+               把 .hud-surface 的 --srf-panel 改写成 --srf-panel-overlay（rgba(24,28,37,0.88)），
+               单层只有 88% 不透明。真机实测（reports/ui-ab/2026-12-14/board-gap/ab-capture-a.json）：
+               缝里那像素 = (28,33,47) = 0.88·(24,28,37) + 0.12·画布(61,64,116)，残差 1 ⇒
+               缝里确实混进了 12% 的战场画布颜色（MiniMax-M4 点名的就是它）。
+               why 叠**两层**同色而不是一层：两层 = 1-(1-0.88)² = 98.56%，仍差 1.44% 透底；
+               两层同色 + 一层不透明底（--srf-bg）⇒ 等效 100%，而颜色仍等于面板底色
+               （0.9856·(24,28,37) + 0.0144·(15,17,22) ≈ (24,28,37)）。
+               why 用 token 不写死色值：--srf-bg 在 8 套皮肤里都是不透明底色，切皮肤自动跟随。
+               只动本组件自己的 <style>，不改共享 theme、不改信息架构、不改看板交互。 */
+            background-color: var(--srf-bg);
+            background-image:
+              linear-gradient(var(--srf-panel), var(--srf-panel)),
+              linear-gradient(var(--srf-panel), var(--srf-panel));
+            color: var(--srf-text);
             border: var(--srf-outer-border-width, var(--srf-border-width)) solid var(--srf-border);
             border-radius: var(--srf-radius); box-shadow: var(--srf-double-shadow, var(--srf-shadow));
             font-family: var(--srf-font-ui); font-size: var(--srf-font-size-sm); line-height: var(--srf-line-height);
