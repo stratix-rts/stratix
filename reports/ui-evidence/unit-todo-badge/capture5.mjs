@@ -202,7 +202,14 @@ const FIND_BADGE = `(() => {
   if (!root) return { error: 'no-panel-shadow' };
   const detail = root.querySelector('[data-role="detail"]');
   if (!detail) return { error: 'no-detail' };
-  const el = detail.querySelector('.queue-badge') || detail.querySelector('[data-role="queue-badge"]');
+  // 定点：徽标在 detail 内的队列行上（agent-panel.ts:1237 的 span.queue-badge）。
+  let el = detail.querySelector('.queue-badge') || detail.querySelector('[data-role="queue-badge"]');
+  // 兜底：detail 内没找到时，在**面板自己的 shadowRoot** 内早退式找（不扫全文档 ——
+  // v4 的 document.querySelectorAll('*') 全量走查正是超时根因）。
+  if (!el) {
+    const hit = root.querySelector('.queue-badge') || root.querySelector('[data-role="queue-badge"]');
+    if (hit) el = hit;
+  }
   if (!el) return { error: 'no-badge', detailText: (detail.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 300) };
   const r = el.getBoundingClientRect();
   const body = root.querySelector('[data-role="body"]');
@@ -219,6 +226,7 @@ for (let i = 0; i < 4; i += 1) {
   try {
     badge = await evaluate(FIND_BADGE, sessionId, 2500);
     if (badge && !badge.error) { log('徽标读数 →', badge.badgeText, JSON.stringify(badge.badgeRect)); break; }
+    // no-badge 是**语义正确**（waiting=0 ⇒ 徽标不渲染），不是查询失败 ⇒ 不必重试。
     log('徽标查询返回：', JSON.stringify(badge));
     break;
   } catch (e) {
