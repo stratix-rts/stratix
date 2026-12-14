@@ -77,6 +77,16 @@ type TaskDeliveryAuditWithTypeCouplingSweep = TaskDeliveryAudit & {
   };
 };
 
+/**
+ * 通道工具产物目录排除在审计里的留痕字段；仅在「确有排除」时出现，空排除不写（形状不变，同 typeCouplingSweep）。
+ *
+ * why 必须留痕：排除是「枚举折叠产物的豁免」，父会话复核交付时得看得见排除了什么，
+ * 否则豁免就成了静默吞证据（.git-shadow 误伤案 · mission_1797264638403_134）。
+ */
+type TaskDeliveryAuditWithToolArtifactExclusions = TaskDeliveryAudit & {
+  readonly toolArtifactExclusions?: readonly string[];
+};
+
 interface ProcessError extends Error {
   readonly code?: number | string | null;
   readonly killed?: boolean;
@@ -121,6 +131,53 @@ function git(cwd: string, args: readonly string[], maxBuffer: number): Promise<s
 
 function nulLines(text: string): string[] {
   return text.split('\0').filter((item) => item.length > 0);
+}
+
+// ── 通道工具产物目录排除（.git-shadow 误伤案 · mission_1797264638403_134 R1）──────────
+//
+// 枚举机理（task_1797258412245_52 取证 + 本地 git 实测复验）：`git ls-files --others` 对
+// **普通目录逐文件枚举**，对**内嵌 `.git` 的目录折叠成单条「名/」带尾斜杠条目**——
+// git 不进入嵌入式仓库内部枚举其文件。通道工具产物（如 dsh 通道快照机制留下的
+// `.git-shadow/`，内嵌一个真 `.git`）恰好落进这个折叠形状，被写范围审计判成「可疑提交」，
+// 干净交付被冤死。识别特征是「目录内嵌 .git」，**不认任何具体目录名**。
+
+const TOOL_ARTIFACT_DIR_ENTRY = /\/$/;
+
+/** 目录内嵌 `.git`（`.git` 目录本身，不是同名普通文件）⇒ 判工具产物目录。 */
+async function directoryEmbedsGit(dirAbsPath: string): Promise<boolean> {
+  try {
+    return (await fs.lstat(path.join(dirAbsPath, '.git'))).isDirectory();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+/**
+ * 从「未跟踪文件枚举」里剔除通道工具产物目录（内嵌 `.git` 的目录折叠条目）。
+ *
+ * 只认**两个特征同时成立**的条目：
+ *   ① 尾斜杠「名/」—— git 对内嵌 `.git` 目录的折叠枚举形状（普通目录不会折叠出这种条目）；
+ *   ② 目录内真嵌一个 `.git` 目录 —— 工具产物目录的本质特征（嵌普通仓库而非业务文件）。
+ * 任一不成立（含同名模式但目录里没有 `.git` 的业务目录）一律**原样保留**，不放松越界判定：
+ * 业务文件越界照旧必须被抓，既有 failureCode 语义全保留。
+ *
+ * 返回 `excluded`：确有排除时给出被排除条目（审计留痕）；无排除时为空数组。
+ */
+async function excludeToolArtifactDirectories(
+  untrackedFiles: readonly string[],
+  cwd: string,
+): Promise<{ readonly files: readonly string[]; readonly excluded: readonly string[] }> {
+  const excluded: string[] = [];
+  const kept: string[] = [];
+  for (const entry of untrackedFiles) {
+    if (TOOL_ARTIFACT_DIR_ENTRY.test(entry) && await directoryEmbedsGit(path.join(cwd, entry))) {
+      excluded.push(entry);
+      continue;
+    }
+    kept.push(entry);
+  }
+  return { files: kept, excluded };
 }
 
 function boundedOutput(text: string, limit: number): { text: string; truncated: boolean } {
@@ -420,6 +477,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     let changes: string[] = [];
     let evidenceError: string | undefined;
     let nodeModulesRealDirectory = false;
+    let toolArtifactExclusions: readonly string[] = [];
     try {
       const [tracked, untracked, head, nodeModulesSymlink, realNodeModulesDirectory] = await Promise.all([
         git(input.cwd, ['diff', '--name-only', '--no-renames', '-z', input.baseCommit, '--'], maxBuffer),
@@ -430,9 +488,14 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       ]);
       headCommit = head.trim();
       nodeModulesRealDirectory = realNodeModulesDirectory;
-      const untrackedFiles = nulLines(untracked)
+      const untrackedCandidates = nulLines(untracked)
         .filter((file) => file !== 'node_modules' || !nodeModulesSymlink);
-      changes = [...new Set([...nulLines(tracked), ...untrackedFiles])].sort();
+      // 通道工具产物目录排除（.git-shadow 误伤案 · R1）落在枚举点本体：
+      // git 对内嵌 .git 的目录折叠成单条「名/」条目，工具产物目录恰好落进这个形状；
+      // 只有「折叠条目 + 目录内真嵌 .git」两特征同时成立才排除，业务文件越界判定不受影响。
+      const untrackedFiles = await excludeToolArtifactDirectories(untrackedCandidates, input.cwd);
+      toolArtifactExclusions = untrackedFiles.excluded;
+      changes = [...new Set([...nulLines(tracked), ...untrackedFiles.files])].sort();
       if (!baseCommit || !headCommit) throw new Error('base/head commit 缺失');
     } catch (error) {
       evidenceError = `无法采集 base/head/changes：${describe(error)}`;
@@ -468,6 +531,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     // 它的记录带 kind: 'type-coupling-sweep'，父会话据此与合同命令区分。
     let typeCouplingSweep: TaskDeliveryAuditWithTypeCouplingSweep['typeCouplingSweep'];
     if (failureCode === null) {
+      // 耦合扫吃的是已过滤的 changes（工具产物目录不在其中 ⇒ 不会为它们找测试套件）。
       const plan = await planTypeCouplingSweep(changes, input.cwd);
       if (isTypeCouplingSweepSkipped(plan)) {
         // 扫描超预算 / 读目录异常：如实留痕 skipped，不判失败（任务口径：放弃追加 ≠ 失败）。
@@ -501,7 +565,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       }
     }
 
-    const audit: TaskDeliveryAuditWithTypeCouplingSweep = {
+    const audit: TaskDeliveryAuditWithTypeCouplingSweep & TaskDeliveryAuditWithToolArtifactExclusions = {
       version: 1,
       taskId: input.taskId,
       status: failureCode ? 'failed' : 'passed',
@@ -521,6 +585,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
           exemption: nodeModulesExempt ? 'exempt_real' as const : null,
         },
       } : {}),
+      ...(toolArtifactExclusions.length > 0 ? { toolArtifactExclusions } : {}),
       auditPath: input.auditPath,
       startedAt,
       endedAt: new Date().toISOString(),

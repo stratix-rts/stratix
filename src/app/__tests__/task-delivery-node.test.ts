@@ -751,3 +751,101 @@ describe('门禁失败归因：结构化摘要 + 偶发红复跑留证', () => {
     }
   }, 60_000);
 });
+
+/**
+ * 通道工具产物目录排除（.git-shadow 误伤案 · mission_1797264638403_134）：
+ * 枚举机理（task_1797258412245_52 取证 + 本地 git 实测复验）：`git ls-files --others` 对普通目录
+ * 逐文件枚举，对内嵌 `.git` 的目录折叠成单条「名/」带尾斜杠条目。dsh 通道快照机制留下的
+ * `.git-shadow/`（内嵌一个真 `.git`）恰好落进这个折叠形状，被写范围审计判成「可疑提交」冤死干净交付。
+ * 守卫口径：
+ *   ① 内嵌 .git 的工具产物目录折叠条目不计入 changes、不触发判罚（审计留痕 toolArtifactExclusions）；
+ *   ② 同名模式不误伤：业务目录里无 .git 的同名普通子目录照旧逐文件枚举、越界照旧判罚；
+ *   ③ 写范围外的普通业务文件越界语义不变（既有 failureCode 全保留）。
+ */
+describe('通道工具产物目录排除（.git-shadow 误伤案）', () => {
+  it('内嵌 .git 的工具产物目录折叠条目 ⇒ 不计入 changes、不触发判罚，审计留痕排除清单', async () => {
+    const fixture = await makeFixtureRepo();
+    try {
+      // 模拟 dsh 通道工具产物：worktree 里出现内嵌**真仓库**的 .git-shadow 目录。
+      // why 真 git init：git 只对「内嵌合法仓库」的目录折叠成单条「名/」条目；
+      // 手搓的假 .git（只有 HEAD 文件）不构成仓库，git 会照常逐文件枚举其内部（语义是普通文件）。
+      git(fixture.root, ['init', '-q', '--', '.git-shadow']);
+      await fs.writeFile(path.join(fixture.root, '.git-shadow', 'workspace.json'), '{}\n', 'utf8');
+
+      const review = await runReview(fixture, {
+        allowedPaths: ['src/app/services'],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      }, 'task_tool_artifact_shadow_excluded', 30_000);
+
+      // git 确实把它折叠成单条「名/」条目（枚举机理成立，排除才有意义）。
+      expect(git(fixture.root, ['ls-files', '--others', '--exclude-standard'])).toContain('.git-shadow/');
+      // 干净交付放行：折叠条目被排除，不判 write_scope_violation。
+      expect(review.status).toBe('passed');
+      expect(review.failureCode).toBeNull();
+      expect(review.audit.writeScope.status).toBe('passed');
+      expect(review.audit.changes).toEqual([]);
+      // 排除必须留痕（父会话复核时看得见豁免了什么）。
+      expect((review.audit as { toolArtifactExclusions?: readonly string[] }).toolArtifactExclusions)
+        .toEqual(['.git-shadow/']);
+    } finally {
+      await destroyFixtureRepo(fixture.root);
+    }
+  }, 60_000);
+
+  it('同名模式不误伤：业务目录里无 .git 的同名普通子目录照旧逐文件枚举、越界照旧判罚', async () => {
+    const fixture = await makeFixtureRepo();
+    try {
+      // 无 .git 的同名普通目录：git 逐文件枚举它内部的文件（不会折叠成「名/」）。
+      await fs.mkdir(path.join(fixture.root, '.git-shadow'), { recursive: true });
+      await fs.writeFile(path.join(fixture.root, '.git-shadow', 'notes.md'), 'plain dir\n', 'utf8');
+      // 写范围外再放一个普通业务文件，确认越界判定语义没有被排除逻辑放松。
+      await fs.writeFile(path.join(fixture.root, 'outside.txt'), 'outside\n', 'utf8');
+
+      const review = await runReview(fixture, {
+        allowedPaths: ['src/app/services'],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      }, 'task_tool_artifact_plain_shadow_caught', 30_000);
+
+      // 无 .git ⇒ 不折叠 ⇒ 枚举出逐文件条目，排除逻辑不碰它（探针与生产枚举同一条命令，无 --directory）。
+      expect(git(fixture.root, ['ls-files', '--others', '--exclude-standard']))
+        .toContain('.git-shadow/notes.md');
+      expect(review.status).toBe('failed');
+      expect(review.failureCode).toBe('write_scope_violation');
+      expect(review.audit.writeScope.violations).toEqual(
+        expect.arrayContaining(['.git-shadow/notes.md', 'outside.txt']),
+      );
+      // 确有排除才写字段：这次零排除 ⇒ 审计不出现 toolArtifactExclusions（形状不变）。
+      expect(Object.keys(review.audit).some((key) => key === 'toolArtifactExclusions')).toBe(false);
+    } finally {
+      await destroyFixtureRepo(fixture.root);
+    }
+  }, 60_000);
+
+  it('排除判据以「内嵌 .git」为准而非目录名：任意名字的内嵌仓库目录都被排除，业务交付不受影响', async () => {
+    const fixture = await makeFixtureRepo();
+    try {
+      // 反向守卫：内嵌真仓库的目录即使不叫 .git-shadow 也排除（识别特征是内嵌 .git，不是名字）。
+      git(fixture.root, ['init', '-q', '--', 'snapshots']);
+      await fs.writeFile(path.join(fixture.root, 'snapshots', 'payload.json'), '{}\n', 'utf8');
+      // 写范围内放一个普通业务改动，确认正常交付不受排除逻辑影响。
+      // why 显式路径提交：git add -A 会试图把无提交的内嵌仓库当 gitlink 索引而报错，
+      // 真实 worker 提交的也是具名文件，与生产形态一致。
+      await fs.writeFile(path.join(fixture.root, 'src/app/services/standalone.ts'), 'export const ok = 1;\n', 'utf8');
+      git(fixture.root, ['add', '--', 'src/app/services/standalone.ts']);
+      git(fixture.root, ['commit', '-m', 'business change']);
+
+      const review = await runReview(fixture, {
+        allowedPaths: ['src/app/services'],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      }, 'task_tool_artifact_any_name_embedded_git', 30_000);
+
+      expect(review.status).toBe('passed');
+      expect(review.failureCode).toBeNull();
+      expect(review.audit.changes).toEqual(['src/app/services/standalone.ts']);
+      expect((review.audit as { toolArtifactExclusions?: readonly string[] }).toolArtifactExclusions)
+        .toEqual(['snapshots/']);
+    } finally {
+      await destroyFixtureRepo(fixture.root);
+    }
+  }, 60_000);
+});
