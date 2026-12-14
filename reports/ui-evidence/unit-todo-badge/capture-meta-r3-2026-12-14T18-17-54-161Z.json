@@ -1,0 +1,37 @@
+{
+  "capturedAt": "2026-12-14T18:19:39.272Z",
+  "hudUrl": "http://127.0.0.1:7723/",
+  "chromium": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "rafThrottleMs": 140,
+  "screenshotStrategy": {
+    "strategy": "screencast",
+    "file": "hud-r3-2026-12-14T18-17-54-161Z.png"
+  },
+  "selectionBefore": {
+    "unitIds": [
+      "unit_character_1796484736673_3"
+    ],
+    "previewUnitIds": [],
+    "revision": 2
+  },
+  "targetUnit": {
+    "id": "unit_character_1796573681816_2",
+    "name": "验枢",
+    "characterId": "character_1796573681816_2",
+    "status": "busy"
+  },
+  "targetUnitActiveTasks": [
+    {
+      "taskId": "task_1797271373430_111",
+      "status": "running",
+      "prompt": "# 轻引导e2e跟上后端真相源R2(mission_181)\n\n# SPEC：轻引导 e2e 跟上后端真相源——serv"
+    }
+  ],
+  "eligibleChars": [],
+  "badge": null,
+  "badgeDomReadable": false
+}
