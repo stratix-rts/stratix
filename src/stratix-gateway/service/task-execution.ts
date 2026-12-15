@@ -145,8 +145,9 @@ function unsupportedTransport(kind: AgentKind): TaskTransportPort {
  * 自定义 agent（`custom:<id>`）：其 adapter 要按**注册行模板**动态构造（注册行在主进程 DB 里，
  *   归 A3 存储归一 / A4 gateway 接线），本单不接 —— 如实返回一条失败 transport（原因不失真）。
  *
- * PID namespace 隔离（@since task_244_02）：service worker 拉起的 CLI **默认**关进独立
+ * PID namespace 隔离（@since task_244_02）：Linux service worker 拉起的 CLI **默认**关进独立
  *   PID namespace（bwrap 包裹 + 内层守卫自检）—— 真实工厂显式带 `pidNamespace: true`。
+ *   非 Linux 由工厂记录可见降级说明并直跑原 CLI。
  *   注入的 fake transport（`deps.createTransport`）不受影响：那是另一条路，本函数不碰。
  *
  * 进程回收边界（@since task_241）：本文件的 `pidNamespace: true` 同时也是**任务级回收边界** ——

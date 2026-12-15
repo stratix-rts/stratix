@@ -210,8 +210,8 @@ export interface DispatchPumpSettings {
    */
   readonly env?: Readonly<Record<string, string | undefined>>;
   /**
-   * 真唤醒用的子进程工厂（SAC B05b；缺省 = bwrap PID namespace 包裹的直接 spawn ——
-   * 与执行环同一回收边界）。开关关或显式给了 `wake` 时不起作用。
+   * 真唤醒用的子进程工厂（SAC B05b；缺省 = Linux bwrap PID namespace 包裹的直接 spawn，
+   * 非 Linux 可见降级直跑 —— 与执行环同一回收边界）。开关关或显式给了 `wake` 时不起作用。
    */
   readonly wakeProcessFactory?: ProcessFactory;
   /** 真唤醒的启动确认窗口毫秒（SAC B05b；缺省 1000）。 */

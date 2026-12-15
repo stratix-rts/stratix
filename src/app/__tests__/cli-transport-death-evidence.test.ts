@@ -61,6 +61,30 @@ describe('死亡证据：信号名映射（退出码 ⇒ 信号名）', () => {
   });
 });
 
+describe('死亡证据：非 Linux 平台', () => {
+  test('darwin 不读真实 /proc/cgroup，明确返回无 Linux 证据', () => {
+    const probe = createDeathEvidenceProbe({ platform: 'darwin' });
+    const baseline = probe.captureBaseline(CLI_PID);
+    expect(baseline).toEqual({
+      pid: CLI_PID,
+      cgroupPath: null,
+      oomKillCount: null,
+      mountNs: null,
+      ownMountNs: null,
+      sandboxed: false,
+    });
+    const facts = probe.collectDeathFacts(baseline, {
+      pid: CLI_PID,
+      signal: 'SIGTERM',
+      signalNumber: 15,
+      since: 1,
+      until: 2,
+    });
+    expect(facts.notes.join('\n')).toContain('darwin');
+    expect(facts.notes.join('\n')).toContain('Linux');
+  });
+});
+
 describe('死亡证据：信号死亡的四要素（端到端）', () => {
   test('被 SIGTERM 杀死 ⇒ 信号名 / 来源判定 / 存活时长 / 死前输出（≥10 条）齐全', async () => {
     const procRoot = fakeProcRoot();

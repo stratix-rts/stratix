@@ -158,6 +158,7 @@ function rig(
     readonly now?: () => number;
     /** RETAIN_TTL_MS 覆盖（E16 TTL 用例）。 */
     readonly retainTtlMs?: number;
+    readonly platform?: NodeJS.Platform;
   } = {}
 ): Rig {
   const dataDir = tempDir();
@@ -177,6 +178,7 @@ function rig(
     ...(patch.onProcessExit !== undefined ? { onProcessExit: patch.onProcessExit } : {}),
     ...(patch.now !== undefined ? { now: patch.now } : {}),
     ...(patch.retainTtlMs !== undefined ? { retainTtlMs: patch.retainTtlMs } : {}),
+    ...(patch.platform !== undefined ? { platform: patch.platform } : {}),
   });
   return { dataDir, spawns, wake, logLines, tasks };
 }
@@ -427,6 +429,8 @@ describe('真唤醒 adapter：纯函数', () => {
 // ============================================================================
 
 describe('真唤醒 adapter：沙箱收紧（SAC B06b · STRATIX_SANDBOX_RO）', () => {
+  // 真实宿主 namespace 只存在于 Linux；darwin 非包裹路径在下面单独断言。
+  const linuxTest = process.platform === 'linux' ? test : test.skip;
   afterEach(() => {
     for (const dir of rigRoots.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
   });
@@ -439,7 +443,7 @@ describe('真唤醒 adapter：沙箱收紧（SAC B06b · STRATIX_SANDBOX_RO）',
     return { command: args[commandIndex] as string, args: [...args.slice(commandIndex + 1)] };
   }
 
-  test('缺省开（没设 STRATIX_SANDBOX_RO）：整个 exec 形态进 bwrap，根是只读的', async () => {
+  linuxTest('缺省开（没设 STRATIX_SANDBOX_RO）：整个 exec 形态进 bwrap，根是只读的', async () => {
     const rigS = rig({ env: {} });
     await rigS.wake(plan('task_a'), TICKET);
 
@@ -461,7 +465,7 @@ describe('真唤醒 adapter：沙箱收紧（SAC B06b · STRATIX_SANDBOX_RO）',
     );
   });
 
-  test('可写白名单逐项：任务 worktree + <dataDir>/tmp + /tmp（git 目录没有就不给）', async () => {
+  linuxTest('可写白名单逐项：任务 worktree + <dataDir>/tmp + /tmp（git 目录没有就不给）', async () => {
     const rigS = rig({ env: {} });
     await rigS.wake(plan('task_a'), TICKET);
 
@@ -481,6 +485,19 @@ describe('真唤醒 adapter：沙箱收紧（SAC B06b · STRATIX_SANDBOX_RO）',
       expect(spawn.args[spawn.args.indexOf(dir) + 1]).toBe(dir);
       expect(index).toBeGreaterThanOrEqual(0);
     });
+  });
+
+  test('darwin 沙箱不可用：直接唤醒原 CLI，并留下可见降级说明', async () => {
+    const rigS = rig({ env: {}, platform: 'darwin' });
+    await rigS.wake(plan('task_a'), TICKET);
+
+    const spawn = rigS.spawns[0];
+    expect(spawn.command).toBe('openclaw');
+    const prompt = spawn.args[spawn.args.length - 1];
+    expect(spawn.args).toEqual(
+      buildOpenclawExecArgs(prompt, { cwd: taskWorktreePath(rigS.dataDir, 'task_a'), model: 'mini' })
+    );
+    expect(rigS.logLines.join('\n')).toContain('已降级');
   });
 
   test('开关关（STRATIX_SANDBOX_RO=0）：argv 与旧形态逐字一致（不裹 bwrap）', async () => {

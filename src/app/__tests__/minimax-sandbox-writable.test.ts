@@ -46,6 +46,7 @@ import {
   SANDBOX_RO_CHANNELS,
   type SandboxRoChannel,
 } from '../services/cli-transport/sandbox-whitelist';
+import { detectSandboxAvailability } from '../services/cli-transport/sandbox-availability';
 import { createTransportFor, type CliProcessHandle, type ProcessFactory } from '../services/cli-transport';
 import { collect } from './helpers/fake-process';
 
@@ -122,7 +123,7 @@ function isWritableDir(dir: string): boolean {
 
 /** 本机有没有 bwrap（环境探测；没有 ⇒ 真沙箱那组 skip）。 */
 function bwrapAvailable(): boolean {
-  return spawnSync('bwrap', ['--version'], { encoding: 'utf-8' }).status === 0;
+  return detectSandboxAvailability().available;
 }
 
 /** mcode（MiniMax 官方编码 agent）的应用状态根。 */
@@ -221,7 +222,7 @@ describe('minimax 通道沙箱可写面：任务 spawn 的首次写路径', () =
       env: {},
     });
 
-    const invocation = buildPidNamespaceInvocation('/bin/sh', ['-c', 'true'], readHostPidNamespace(), {
+    const invocation = buildPidNamespaceInvocation('/bin/sh', ['-c', 'true'], 'pid:[1]', {
       roRoot: true,
       writableDirs: writable,
     });

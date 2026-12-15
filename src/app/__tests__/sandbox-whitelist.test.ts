@@ -38,6 +38,7 @@ import {
   SANDBOX_HINT_ENV_VAR,
   SANDBOX_RO_CHANNELS,
 } from '../services/cli-transport/sandbox-whitelist';
+import { detectSandboxAvailability } from '../services/cli-transport/sandbox-availability';
 import { resolveSpawnEnv } from '../services/cli-transport/spawn-env';
 import { collect } from './helpers/fake-process';
 
@@ -78,8 +79,7 @@ function outsideTmpDir(prefix: string): string {
 
 /** 本机有没有 bwrap（环境探测；没有 ⇒ 真沙箱那组 skip）。 */
 function bwrapAvailable(): boolean {
-  const result = spawnSync('bwrap', ['--version'], { encoding: 'utf-8' });
-  return result.status === 0;
+  return detectSandboxAvailability().available;
 }
 
 /** 造一个任务工作区布局（真机同形：`<root>/task-workspaces/<id>/{worktree,execution/data,execution/logs}`）。 */
