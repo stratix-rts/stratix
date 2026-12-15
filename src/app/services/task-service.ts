@@ -227,6 +227,8 @@ import {
   // 限流留证 step 的标签（core/session 是唯一出处：标签与「这类留证要留多长」是同一份约定）。
   SESSION_RATE_LIMIT_EVIDENCE_STEP_LABEL,
   type SessionManager,
+  type SessionEventReadPort,
+  type SessionEventView,
   type SessionTitleService,
 } from '../../core/session';
 import {
@@ -323,7 +325,7 @@ import type {
   TransportEvent,
   TransportUsage,
 } from './cli-transport/transport';
-import { MODEL_FLAG_KINDS } from './cli-transport/transport';
+import { DEATH_SOURCE_CHAIN_LABEL, MODEL_FLAG_KINDS } from './cli-transport/transport';
 import type {
   DeliveryGateOutcome,
   DeliveryGatePipelineInput,
@@ -1913,9 +1915,23 @@ export interface TaskServiceDeps {
    * @since v3.30（task_054）类型面增 units：离线守门要查在线位（guardTaskCharacter）。
    * @since SAC A1 类型面增 missions / activeInstanceId（可选）：认领的候选与互斥按副本口径算，
    *   依赖过滤要读编组任务名册。组合根与测试注入的都是完整 getState，零改动兼容。
+   * @since task_1797343931564_13（R7）类型面增 sessions（可选）：死因回放（deathSourceReplay）
+   *   要按 refId 找任务的 task_run 会话。WorldState.sessions 本就可选（老快照没有），
+   *   加法兼容 —— 老快照 / 裁剪态 ⇒ 如实回「没有留证」。
    */
   readonly getState: () => Pick<WorldState, 'characters' | 'detectedAgents' | 'tasks' | 'units'> &
-    Partial<Pick<WorldState, 'missions' | 'activeInstanceId'>>;
+    Partial<Pick<WorldState, 'missions' | 'activeInstanceId' | 'sessions'>>;
+  /**
+   * 会话**事件流**读取口（可选，@since task_1797343931564_13 · R7）——
+   *   `deathSourceReplay(taskId)` 按它读 task_run 会话里的死亡来源链 step。
+   *
+   * why 是窄口而不是复用 `sessions`（写面）：回放是**只读**动作，逼调用方为了读
+   *   塞一份会话写入面（SessionManager）会把写权撒给不需要它的宿主；
+   *   形状 = core 的 {@link SessionEventReadPort.readSessionEvents}（组合根传
+   *   `sessionEventLog.read.readSessionEvents` 即可，单测传内存事件源）。
+   * 缺省 = 不接 ⇒ `deathSourceReplay` 如实回「没有留证」（**不编造**）。
+   */
+  readonly sessionEventReader?: SessionEventReadPort['readSessionEvents'];
   /** Atlas 全局派单的持久化名册只读口；缺省保持原守门行为。 */
   readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
   /** transport 工厂（生产：复用 chat-transport-bridge 的 IPC 工厂；单测：打桩）。 */
@@ -2704,6 +2720,37 @@ export const TEAM_PLAN_EVALUATION_TASK_PREFIX = 'team-plan-evaluation:';
  */
 const REQUEUE_ON_BOOT_LOG_MAX_IDS = 20;
 
+/**
+ * 死因回放的结果面（@since task_1797343931564_13 · R7）—— `deathSourceReplay(taskId)` 的返回。
+ *
+ * 口径：
+ *   - `events`：该 task_run 会话里全部「死亡来源链」step 事件（seq 正序，载荷原样）——
+ *     一单可以死不止一次（重试 / steer 续轮），每次死亡一条，**回放按序全给**；
+ *   - `chain`：末条链的 detail 原文（≤ 200 码点的一行 JSON，形状见 runtime 的
+ *     `formatDeathSourceChain`）—— R7 起带 `cat`（四类死因收口）/ `at` / `lo` 三件；
+ *     一条链都没有 ⇒ null（**不编造**）。
+ */
+export interface TaskDeathSourceReplay {
+  readonly events: readonly SessionEventView[];
+  readonly chain: string | null;
+}
+
+/**
+ * 从会话事件流里捞「死亡来源链」step（@since task_1797343931564_13 · R7）。
+ * why 抽函数：判定面（type==='step' && payload.label===DEATH_SOURCE_CHAIN_LABEL）只有一份
+ *   —— 埋点侧（recorder.step(taskId, DEATH_SOURCE_CHAIN_LABEL, …)）与回放侧共用同一个词表，
+ *   标签漂移会在编译期炸出来（两处 import 同一个常量）。
+ */
+const readDeathChainEvents = (
+  readSessionEvents: SessionEventReadPort['readSessionEvents'],
+  sessionId: string
+): SessionEventView[] =>
+  readSessionEvents(sessionId, { limit: Number.MAX_SAFE_INTEGER }).filter((event) => {
+    if (event.type !== 'step') return false;
+    const payload = event.payload as { readonly label?: unknown } | null;
+    return payload !== null && typeof payload === 'object' && payload.label === DEATH_SOURCE_CHAIN_LABEL;
+  });
+
 export interface TaskService {
   /** 为 TeamPlan 的真实 CharacterTask 准备并保留同一隔离租约；不迁移相位、不启动普通 implementer。 */
   prepareEvaluationWorkspace(taskId: string): Promise<TaskWorkspaceLease>;
@@ -2804,6 +2851,22 @@ export interface TaskService {
    *   - **没有通道 = `[]`**：没建过的通道不编（宁可空着，也不假装有一条通的）。
    */
   rateLimitSnapshot(): TaskRateLimitSnapshot;
+
+  /**
+   * **按 taskId 回放死因**（@since task_1797343931564_13 · R7）—— 死亡来源链的只读取证口。
+   *
+   * 口径：
+   *   - 从世界态的 `sessions` 里找 `refId === taskId && kind === 'task_run'` 的会话
+   *     （refId 的语义就是「task_run → taskId」，core 的 SessionRecord 契约）；
+   *   - 经 `deps.sessionEventReader` 读事件流 → 过滤「死亡来源链」step（标签单一来源）；
+   *   - `events` 按序全给（一单可死多次），`chain` 取末条 detail（没有 ⇒ null，不编造）；
+   *   - **读口缺席 / 会话不在 / 没有链 step** ⇒ 空结果（events: [], chain: null）——
+   *     「没有留证」与「留证为空」是同一句话，不区分、不编造。
+   *
+   * why 不走 `deps.sessions`（写面）：回放是只读动作，宿主不该为了读塞一份会话写入面；
+   *   组合根传 `sessionEventLog.read.readSessionEvents`（与 @会话引用同一份读口）。
+   */
+  deathSourceReplay(taskId: string): TaskDeathSourceReplay;
 
   /**
    * **拉取式任务的认领入口**（SAC A1，DESIGN §9.2）—— `stratix_task_claim` 的权威实现。
@@ -4650,6 +4713,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           // worker 进程出错退出：同样只是「回合结束」，不是结局 —— 照常交回合收尾裁决。
           reportRoundUsage(event.usage);
           reportTransportError(kind, event.code);
+          // —— R5 留证（task_1797332800898_54）：拉取式回合的死亡来源链同样进会话 step ——
+          //   拉取式不经 failTaskWithRescue，埋点必须落在这里才不漏。
+          if (event.deathChain !== undefined) {
+            recorder.step(taskId, DEATH_SOURCE_CHAIN_LABEL, event.deathChain);
+          }
           recorder.outputTail(taskId, output);
           logger(`[task-service] 拉取式回合出错结束（任务 ${taskId}）：${event.message}`);
           return end();
@@ -6128,6 +6196,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             const next = takeSteerRequest(task.id, event, task.characterId);
             if (next) return runSteerRound(next, roundOutput);
             reportTransportError(kind, event.code);
+            // —— R5 留证（task_1797332800898_54）：死亡来源链进会话 step ——
+            //   与 task_268 限流留证同型：独立通道、失败原因正文逐字不变；
+            //   链文本在传输层已收口 ≤ 200 码点（core step detail 上限），这里原样落盘。
+            if (event.deathChain !== undefined) {
+              recorder.step(task.id, DEATH_SOURCE_CHAIN_LABEL, event.deathChain);
+            }
             recorder.outputTail(task.id, roundOutput);
             await failTaskWithRescue(
               task,
@@ -6306,6 +6380,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           // 失败不自动重试（规格⑤）：failed 即终态；事件回环落 failed 快照（output=原因）。
           // task_054：exit 异常（非用户中断）旁路上报健康监测（审计 unhealthy）。
           reportTransportError(kind, event.code);
+          // —— R5 留证（task_1797332800898_54）：死亡来源链进会话 step（同续轮口径）——
+          if (event.deathChain !== undefined) {
+            recorder.step(task.id, DEATH_SOURCE_CHAIN_LABEL, event.deathChain);
+          }
           // 会话埋点（@since v3.46，task_105）：失败前已产出的部分输出留个尾巴（失败也有产出）。
           recorder.outputTail(task.id, output);
           await failTaskWithRescue(
@@ -6454,6 +6532,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         if (event.type === 'error') {
           // task_054：审批续段的 exit 异常同样上报健康审计（与 runTask 同一口径）。
           reportTransportError(kind, event.code);
+          // —— R5 留证（task_1797332800898_54）：死亡来源链进会话 step（同首发口径）——
+          if (event.deathChain !== undefined) {
+            recorder.step(task.id, DEATH_SOURCE_CHAIN_LABEL, event.deathChain);
+          }
           // 会话埋点（@since v3.46，task_105）：失败前的部分输出留个尾巴。
           recorder.outputTail(task.id, output);
           await failTaskWithRescue(
@@ -7058,6 +7140,33 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
 
     // 限流熔断的只读快照（@since task_264）：读口（HTTP / 调试）唯一的数据面。
     rateLimitSnapshot,
+
+    // 死因回放（@since task_1797343931564_13 · R7）：按 taskId 读 task_run 会话里的死亡来源链。
+    deathSourceReplay: (taskId: string): TaskDeathSourceReplay => {
+      const readSessionEvents = deps.sessionEventReader;
+      if (!readSessionEvents) return { events: [], chain: null }; // 读口缺席：没有留证可读（不编造）
+      const session = deps
+        .getState()
+        .sessions?.find((item) => item.refId === taskId && item.kind === 'task_run');
+      if (!session) return { events: [], chain: null }; // 没有 task_run 会话 = 任务没跑过留证埋点
+      let events: SessionEventView[];
+      try {
+        events = readDeathChainEvents(readSessionEvents, session.id);
+      } catch (error) {
+        // 读口炸了不许绑架回放面：按「没有留证」如实回（与 persistTask 的旁路纪律同一口径）。
+        logger(`[task-service] 死因回放读事件流失败（${taskId}）：${describe(error)}`);
+        return { events: [], chain: null };
+      }
+      const last = events.at(-1);
+      const chain =
+        last !== undefined && typeof last.payload === 'object' && last.payload !== null
+          ? ((last.payload as { readonly detail?: unknown }).detail ?? null)
+          : null;
+      return {
+        events,
+        chain: typeof chain === 'string' && chain.length > 0 ? chain : null,
+      };
+    },
 
     // 拉取式任务（SAC A1）：一步认领 / 心跳续租 / 唤醒票台（见文件头「拉取式任务」一节）。
     claimPullTask,

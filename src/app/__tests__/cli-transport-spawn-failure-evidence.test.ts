@@ -132,7 +132,10 @@ describe('启动失败死因信封：截断口径（task_1797188376878_3）', ()
 
     const events = await collect(transport.spawn('你好'));
 
-    expect(events).toEqual([{ type: 'error', message: 'boom', code: 'nonzero_exit' }]);
+    // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=crash_exit 一行），正文仍逐字不变。
+    expect(events).toEqual([
+      { type: 'error', message: 'boom', code: 'nonzero_exit', deathChain: expect.any(String) },
+    ]);
     // 短 ⇒ 不补窗（补窗只会多一层包装文案，还会打乱「只剩框架提示 ⇒ 通道级瞬态」的归类）。
     expect(SPAWN_FAILURE_EVIDENCE_THRESHOLD).toBe(200);
   });
@@ -143,7 +146,9 @@ describe('启动失败死因信封：截断口径（task_1797188376878_3）', ()
 
     const events = await collect(transport.spawn('你好'));
 
-    expect(events).toEqual([{ type: 'error', message: 'mise 退出码 4', code: 'nonzero_exit' }]);
+    expect(events).toEqual([
+      { type: 'error', message: 'mise 退出码 4', code: 'nonzero_exit', deathChain: expect.any(String) },
+    ]);
   });
 });
 

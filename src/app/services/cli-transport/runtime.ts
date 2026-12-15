@@ -68,9 +68,12 @@
  * @since v3.8（task_023）
  */
 
+import { readFileSync } from 'fs';
+
 import { resolveTaskExecutionEnv, type TaskExecutionEnvironment } from '../task-execution-environment';
 
 import {
+  agentSenderProcessName,
   createDeathEvidenceProbe,
   createDeathOutputBuffer,
   determineDeathSource,
@@ -80,6 +83,7 @@ import {
   type DeathEvidence,
   type DeathEvidenceProbe,
   type DeathFacts,
+  type DeathSignalSource,
 } from './death-evidence';
 import { parseSandboxRoSwitch, SANDBOX_RO_ENV_VAR } from './pid-namespace-command';
 import {
@@ -92,6 +96,7 @@ import { resolveSpawnEnv } from './spawn-env';
 import { resolveMiseFallbackDirs } from './mise-tracked-configs';
 import { buildSpawnFailureReason } from './spawn-failure-evidence';
 import {
+  DEATH_SOURCE_CHAIN_LABEL,
   defaultChildProcessActivityProbe,
   defaultCwdProvider,
   defaultWorkspaceGitActivityProbe,
@@ -115,6 +120,452 @@ import {
   type WorkspaceGitActivityProbe,
 } from './transport';
 import { isSameCommit } from './workspace-git-activity';
+
+// —— 词汇表常量的单一来源在 transport.ts（R5 · task_1797332800898_54）——
+//   消费方（task-service 埋点 / death-source-replay 回放）只许 import 词汇表层，
+//   不许 import 传输实现文件 —— 所以标签常量搬进 transport.ts，这里转口保持 R2 出口不变。
+export { DEATH_SOURCE_CHAIN_LABEL };
+
+// ============================================================================
+// 词汇：死亡来源链（@since task_1797326206263_30，R2 返修）
+// ============================================================================
+
+/**
+ * **死亡来源链** —— 「谁杀了这个 worker」的结构化留证。
+ *
+ * why 要有它（真机事故 2026-12-15 14:12，task_1797314995267_8，openclaw 通道）：
+ *   worker 存活 2m18s 被 SIGTERM 杀死（exit=143）、死前输出 0 条，
+ *   死亡证据只写「来源=unknown（kill 事件不可查）」——
+ *   派单方无法回答「谁杀的」（driver 超时？系统 OOM？别的进程误杀？），只能猜。
+ *
+ * 本模块补的正是那一条链：**四路来源逐路实查**
+ *   （systemd journal / dmesg / cgroup events / driver 自身超时记录），
+ *   对上一路就写明「谁杀的」（发送方 pid + 进程名）；
+ *   一路都对不上 ⇒ 结构化写「试过哪几路、各路结果」（**不编造**）。
+ *
+ * 边界（与合同一致）：
+ *   1. **一次性取证** —— 只在进程退出的那一拍查一次，不挂后台轮询、不留常驻守护；
+ *   2. **有界** —— 链文本 ≤ {@link MAX_DEATH_SOURCE_CHAIN_CHARS}；
+ *   3. **不改既有失败归类** —— 链走**独立通道**（error 事件的 evidence 字段 → 会话 step 事件），
+ *      失败原因正文逐字不变（既有死因信封的 2000 档预算不许被挤掉）。
+ */
+
+/** 来源路的标识（四路必查 + 一路加分：audit）。 */
+export type DeathSourcePath = 'journal' | 'dmesg' | 'cgroup' | 'driver' | 'audit';
+
+/** 一路来源的查证结果。 */
+export interface DeathPathResult {
+  /** 这一路的标识。 */
+  readonly path: DeathSourcePath;
+  /** true = 这一路对上了（谁杀的 / 什么杀的）。 */
+  readonly hit: boolean;
+  /** 短码（进结构化链）：hit / miss / na（不可查）。 */
+  readonly code: 'hit' | 'miss' | 'na';
+  /** 人话（进失败原因的「已排查」列表）：对上什么 / 为什么没对上。 */
+  readonly detail: string;
+  /** 这一路对上的**发送方 pid**（journal 行的前缀里就有：`systemd[1]:` ⇒ pid=1）。 */
+  readonly senderPid?: number | null;
+  /** 这一路对上的**发送方进程名**。 */
+  readonly senderName?: string | null;
+}
+
+/** driver 侧计时器在死亡时刻的状态（谁在看着这个 worker、有没有动手）。 */
+export interface DeathTimerState {
+  /** idle 看门狗是否**已武装**（装了计时器）。 */
+  readonly idleArmed: boolean;
+  /** idle 看门狗是否**已触发**（到过点）。 */
+  readonly idleFired: boolean;
+  /** idle 窗口（ms）；未武装 ⇒ null。 */
+  readonly idleWindowMs: number | null;
+  /** 死亡时刻的静默时长（ms）；没有输出活动锚点 ⇒ null。 */
+  readonly silenceMs: number | null;
+  /** wall-clock 超时计时器是否已武装。 */
+  readonly wallClockArmed: boolean;
+  /** wall-clock 超时计时器是否已触发。 */
+  readonly wallClockFired: boolean;
+  /**
+   * 终止原因（aborted / timeout / idle_timeout / output_budget_exceeded / rate_limited）；没有 ⇒ null。
+   * rate_limited 是 R5 补的一档：结构化限流终局不走 terminate()，但同样是「driver 动手」的语义。
+   */
+  readonly terminateReason: string | null;
+}
+
+/**
+ * 一次死亡取证的全部产出（@since task_1797332800898_54 · R5）。
+ *
+ * why 拆成四件而不是只交信封：死因信封（{@link DeathEvidence}）只覆盖信号死亡那一档，
+ *   而死亡来源链还需要 signal / facts / source 三件原料 —— 探针只该调**一次**
+ *   （取证有成本，两处各调一遍既慢又可能拿到不一致的事实）。
+ */
+interface DeathGathering {
+  /** 死因信封里的死亡证据（信号死亡才有；否则 null ⇒ 信封逐字不变）。 */
+  readonly evidence: DeathEvidence | null;
+  /** 死亡时的信号名（非信号死亡 ⇒ null）。 */
+  readonly signal: string | null;
+  /** 死亡时刻查到的事实（非信号死亡 ⇒ null —— 探针没调）。 */
+  readonly facts: DeathFacts | null;
+  /** 来源判定（信号死亡才有；链组装用）。 */
+  readonly source: DeathSignalSource | null;
+}
+
+/**
+ * 死因收口分类（@since task_1797343931564_13 · R7）—— 四类死因枚举：
+ *   - sigterm_kill：**外部强杀**（信号死亡，且账本里没有本进程发的同信号 kill）；
+ *   - idle_timeout：driver 终止路径杀的（取消 / 硬超时 / 空闲看门狗 / 输出预算，主断 idle）；
+ *   - quota_death：额度耗尽（结构化限流杀树 / stderr 或失败诊断采纳的限流终局）；
+ *   - crash_exit：其余非零退出（进程自己死的，失败而终）。
+ * why 首因胜出：一单可以既被 idle 杀过又撞过额度，链只认**死亡那一刻**的判定
+ *   （与 terminateReason 首因胜出同一口径），后续类别不覆盖。
+ */
+export type DeathCategory = 'sigterm_kill' | 'idle_timeout' | 'quota_death' | 'crash_exit';
+
+/** 死亡来源链（结构化 —— 一次死亡的全部可查事实）。 */
+export interface DeathSourceChain {
+  /**
+   * 死因分类（@since task_1797343931564_13 · R7）—— 四类收口（见 {@link DeathCategory}）。
+   * why 结构化在链上而不是只在事件 code 上：链是死因回放的唯一结构化载体
+   *   （error 事件的 code 只有终止路径给 idle_timeout，其余三类都要从链上认）。
+   */
+  readonly deathCategory: DeathCategory;
+  /** 死亡时刻（epoch ms）—— 链组装那一刻即死亡取证时刻。 */
+  readonly at: number;
+  /**
+   * 最后一条死前输出（`stdout: …` / `stderr: …` 原样一行；一条都没有 ⇒ null）。
+   * why 只留最后一条：链的预算只有 200 码点，尾部数组放不下 ——
+   *   全量输出尾部已在死因信封（death.lastOutput）里，这里只取「最后说了什么」。
+   */
+  readonly lastOutputEvent: string | null;
+  /** 信号名（SIGTERM 等）；不是信号死亡 ⇒ null。 */
+  readonly signal: string | null;
+  /** 信号编号（15 / 9 …）；查不到 ⇒ null。 */
+  readonly signalNumber: number | null;
+  /** 退出码（信号死亡时是 128+signum）。 */
+  readonly exitCode: number | null;
+  /** 发送方 pid；查不到 ⇒ null。 */
+  readonly senderPid: number | null;
+  /** 发送方进程名；查不到 ⇒ null。 */
+  readonly senderName: string | null;
+  /** 发送方是哪一路对上的（audit / journal / driver / self）。 */
+  readonly senderVia: string | null;
+  /** 逐路查证结果。 */
+  readonly paths: readonly DeathPathResult[];
+  /** driver 侧计时器状态。 */
+  readonly timers: DeathTimerState;
+}
+
+/** 死亡来源链的文本上限（码点）—— 会话 step 的 detail 上限是 200（core 的 MAX_SESSION_TASK_SUMMARY_LEN）。 */
+export const MAX_DEATH_SOURCE_CHAIN_CHARS = 200;
+
+/** 死亡来源链在会话里的 step 标签：单一来源在 transport.ts，这里只转口（R5 迁移）。 */
+
+/** 死亡来源链在 error 事件 evidence 字段里的前缀（@since task_1797326206263_30）。 */
+export const DEATH_SOURCE_CHAIN_MARKER = '死亡来源链：';
+
+/**
+ * 死亡来源链 → 一行结构化 JSON（≤ {@link MAX_DEATH_SOURCE_CHAIN_CHARS} 码点）。
+ *
+ * why 要有界：这份 JSON 落在会话 step 事件的 detail 上（core 按 200 码点收口），
+ *   超了就被拦腰截断（限流留证那档事故就是这么丢的）⇒ 这里**先按优先级瘦身**，
+ *   保证落在预算内的是**还能用的**那份（信号号 / 发送方 / 各路结果 / 计时器）。
+ */
+export function formatDeathSourceChain(chain: DeathSourceChain): string {
+  const paths: Record<string, string> = {};
+  for (const item of chain.paths) paths[item.path] = item.code;
+  // 计时器用紧凑码（0=未武装 / a=已武装未触发 / f=已触发）：200 码点预算里
+  //   这几个码点要让给 lo（死前最后一条输出）—— 人话版仍在 deathSourceChainNotes。
+  const timers =
+    `idle=${chain.timers.idleArmed ? (chain.timers.idleFired ? 'f' : 'a') : '0'}` +
+    `;wall=${chain.timers.wallClockArmed ? (chain.timers.wallClockFired ? 'f' : 'a') : '0'}` +
+    `;reason=${chain.timers.terminateReason ?? 'none'}`;
+  const sender =
+    chain.senderPid === null
+      ? null
+      : `pid=${chain.senderPid}${chain.senderName === null ? '' : ` ${chain.senderName}`}`;
+  const category = chain.deathCategory;
+  const at = chain.at;
+  const lo = chain.lastOutputEvent;
+  const exit = chain.exitCode;
+  // 逐级瘦身（每级再丢一件，命中预算即回）：发送方 → via → 信号名（sig 可反推）→
+  //   lo（死前最后一条输出）→ sig；兜底只剩 exit + cat + at + paths + timers。
+  // why exit 排第一且**永不瘦身**：SPEC 五要素要退出码，而链 step 是它的唯一结构化载体 ——
+  //   信号死亡能从 128+N 反推，普通非 0 退出（exit=1 / 2 …）推不出来，丢了就真没了。
+  //   exit=null 也有语义（结构化限流：进程还没死，退出码未知）⇒ 同样不剥。
+  // why 先剥空值键：`"key":null` 是纯预算税（每空字段 ~13 码点）——
+  //   不剥的话一级候选永远塞不进 200 预算，lo 就永远轮不上场（R7 首要目的落空）。
+  const slim = (fields: Record<string, unknown>): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(fields)) {
+      if (key === 'exit' || (value !== null && value !== undefined)) out[key] = value;
+    }
+    return out;
+  };
+  const candidates: readonly Record<string, unknown>[] = [
+    slim({ exit, cat: category, at, sig: chain.signalNumber, name: chain.signal, lo, sender, via: chain.senderVia, paths, timers }),
+    slim({ exit, cat: category, at, sig: chain.signalNumber, name: chain.signal, lo, via: chain.senderVia, paths, timers }),
+    slim({ exit, cat: category, at, sig: chain.signalNumber, name: chain.signal, lo, paths, timers }),
+    slim({ exit, cat: category, at, sig: chain.signalNumber, lo, paths, timers }),
+    slim({ exit, cat: category, at, sig: chain.signalNumber, paths, timers }),
+    slim({ exit, cat: category, at, paths, timers }),
+  ];
+  for (const candidate of candidates) {
+    const text = JSON.stringify(candidate);
+    if (text.length <= MAX_DEATH_SOURCE_CHAIN_CHARS) return text;
+  }
+  return JSON.stringify({ exit, cat: category, at, paths, timers });
+}
+
+/**
+ * 死亡来源链 → 失败原因「已排查」列表（进 {@link DeathFacts.notes}）。
+ *
+ * why 只放**探针没覆盖**的三路（journal / dmesg / driver 账本）+ 计时器状态：
+ *   cgroup 与 audit 两路探针自己已经写过（notes 里已有），不重复占那 240 码点的预算。
+ */
+export function deathSourceChainNotes(chain: DeathSourceChain): readonly string[] {
+  const notes: string[] = [];
+  for (const item of chain.paths) {
+    if (item.path === 'cgroup' || item.path === 'audit') continue;
+    notes.push(`${item.path}:${item.detail}`);
+  }
+  notes.push(`计时器:${describeDeathTimers(chain.timers)}`);
+  return notes;
+}
+
+/**
+ * 死因收口判定（@since task_1797343931564_13 · R7）—— 四类枚举的**唯一判定点**。
+ *
+ * 口径（按序判，命中即回 —— 首因胜出，调用方不许覆盖）：
+ *   ① 结构化限流（`rateLimited`）或 stderr / 失败诊断采纳的限流终局（`rateLimitedAdopted`）
+ *      ⇒ quota_death（额度 429：结构化杀树时进程还没死，采纳终局时进程已死 —— 两条路同一类）；
+ *   ② 终止路径（terminateReason：取消 / 硬超时 / 空闲看门狗 / 输出预算）⇒ idle_timeout
+ *      （killTree 是本进程发的 ⇒ 不是外部强杀；四类里主断 idle —— 合同的②类）；
+ *   ③ 其余信号死亡 ⇒ sigterm_kill（**外部强杀**：账本里没有本进程发的同信号 kill
+ *      ——driver 命中的 kill 都带终止原因，已被②收走）；
+ *   ④ 其余非零退出 ⇒ crash_exit（进程自己死的；exit 为 null 只发生在①的同步链上，
+ *      走不到这里，防御性按 crash_exit 如实收）。
+ */
+export function classifyDeathCategory(input: {
+  readonly rateLimited: boolean;
+  readonly rateLimitedAdopted: boolean;
+  readonly terminateReason: string | null;
+  readonly signal: string | null;
+}): DeathCategory {
+  if (input.rateLimited || input.rateLimitedAdopted) return 'quota_death';
+  if (input.terminateReason !== null) return 'idle_timeout';
+  if (input.signal !== null) return 'sigterm_kill';
+  return 'crash_exit';
+}
+
+/** driver 侧计时器的人话（进「已排查」列表）。 */
+export function describeDeathTimers(timers: DeathTimerState): string {
+  const idle = timers.idleArmed
+    ? timers.idleFired
+      ? 'idle已触发'
+      : 'idle已武装未触发'
+    : 'idle未武装';
+  const wall = timers.wallClockArmed
+    ? timers.wallClockFired
+      ? 'wall已触发'
+      : 'wall已武装未触发'
+    : 'wall未武装';
+  const silence = timers.silenceMs === null ? '静默未知' : `静默${Math.round(timers.silenceMs / 1000)}s`;
+  return `${idle};${wall};${silence};原因=${timers.terminateReason ?? 'none'}`;
+}
+
+// ============================================================================
+// 端口：死亡来源探针（journal / dmesg 两路）
+// ============================================================================
+
+/** 一路探针的输入（受害 pid + 存活窗口）。 */
+export interface DeathSourceProbeQuery {
+  /** 受害进程 pid；拿不到 ⇒ 这一路无从查起（按「不可查」处理）。 */
+  readonly pid: number | undefined;
+  /** 存活窗口起点（epoch ms）。 */
+  readonly since: number;
+  /** 死亡时刻（epoch ms）。 */
+  readonly until: number;
+}
+
+/**
+ * 死亡来源探针（journal / dmesg 两路；单测可注入假实现）。
+ *
+ * why 是端口不是写死：这两路要**拉外部命令**（journalctl / dmesg）——
+ *   单测里拉真命令既慢又不稳（还得装 systemd）⇒ 注入假实现，
+ *   生产实现见 {@link createLogDeathSourceProbe}。
+ */
+export interface DeathSourceProbe {
+  /** systemd journal 那一路。 */
+  probeJournal(query: DeathSourceProbeQuery): Promise<DeathPathResult>;
+  /** 内核环形缓冲（dmesg）那一路。 */
+  probeDmesg(query: DeathSourceProbeQuery): Promise<DeathPathResult>;
+}
+
+/** 日志命令的**有界等待**（ms）—— 取证不许把失败收尾拖死。 */
+export const DEATH_LOG_PROBE_TIMEOUT_MS = 2000;
+
+/** 日志命令读到的最大行数（perf：数据不许无界增长）。 */
+export const DEATH_LOG_PROBE_MAX_LINES = 400;
+
+/** 一行日志摘录的长度上限（码点）。 */
+export const DEATH_LOG_PROBE_LINE_CHARS = 160;
+
+/** 「这一行是不是在讲受害进程被杀掉」—— 命中词。 */
+const DEATH_LOG_HIT_PATTERN = /kill|oom|out of memory|signal|sigterm|sigkill|fatal|panic/i;
+
+/** journal 行的前缀（`短精确` 输出）：`2026-12-15 14:12:33.123456 host systemd[1]: 消息`。 */
+const JOURNAL_LINE_PATTERN = /^\S+ \S+ (?<proc>[^\s\[]+)\[(?<pid>\d+)\]: (?<msg>.*)$/;
+
+/**
+ * 造**真实**的死亡来源探针（拉 journalctl / dmesg 两条命令）。
+ *
+ * why 走**注入的 ProcessFactory** 而不是 child_process：本文件的铁律是
+ *   「子进程一律走注入的 ProcessFactory」（transport.ts 的禁止事项②）——
+ *   取证命令也不例外（单测注入的假工厂照样能测这条路径）。
+ *
+ * 口径：
+ *   - 命令**有界**：超时（默认 2s）即杀树收掉，读到的行数有上限（perf）；
+ *   - 命令**坏了不炸**：拉不起来 / 权限不够 / 没装 ⇒ 按「不可查」处理（**不编造**）；
+ *   - 命中判定：**受害 pid 出现在行里**且**行里在讲 kill/oom/signal** ⇒ 命中。
+ */
+export function createLogDeathSourceProbe(
+  factory: ProcessFactory,
+  options: { readonly timeoutMs?: number; readonly maxLines?: number } = {}
+): DeathSourceProbe {
+  const timeoutMs = options.timeoutMs ?? DEATH_LOG_PROBE_TIMEOUT_MS;
+  const maxLines = options.maxLines ?? DEATH_LOG_PROBE_MAX_LINES;
+
+  /** 拉一条日志命令（有界），交回它的 stdout 行。 */
+  const runLogCommand = async (
+    command: string,
+    args: readonly string[]
+  ): Promise<{ readonly ok: boolean; readonly lines: readonly string[]; readonly error: string | null }> => {
+    let handle: CliProcessHandle;
+    try {
+      handle = factory(command, args, {});
+    } catch (error) {
+      return { ok: false, lines: [], error: describe(error) };
+    }
+    const lines: string[] = [];
+    const pump = (async (): Promise<void> => {
+      for await (const line of handle.stdout) {
+        if (lines.length >= maxLines) break;
+        lines.push(line);
+      }
+    })();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), timeoutMs);
+    });
+    const outcome = await Promise.race([pump.then(() => 'done' as const), timeout]);
+    if (timer !== undefined) clearTimeout(timer);
+    if (outcome === 'timeout') {
+      // 取证命令不听话 ⇒ 强杀收掉（不许它把失败收尾拖住）。
+      try {
+        handle.killTree('SIGKILL');
+      } catch {
+        // 杀不掉也不该把取证带崩（取证是增强，不是依赖）。
+      }
+      return { ok: false, lines, error: `命令超时（${timeoutMs}ms）` };
+    }
+    const errorLines: string[] = [];
+    for await (const line of handle.stderr) {
+      if (errorLines.length >= 3) break;
+      errorLines.push(line);
+    }
+    return {
+      ok: true,
+      lines,
+      error: errorLines.length > 0 ? errorLines.join(' / ').slice(0, DEATH_LOG_PROBE_LINE_CHARS) : null,
+    };
+  };
+
+  /** 在一行里找「受害 pid + kill 语义」的命中，并顺手取出发送方（journal 行的前缀）。 */
+  const scanLines = (
+    path: DeathSourcePath,
+    lines: readonly string[],
+    pid: number | undefined,
+    error: string | null
+  ): DeathPathResult => {
+    if (pid === undefined) {
+      return { path, hit: false, code: 'na', detail: '拿不到受害 pid' };
+    }
+    const pidToken = String(pid);
+    for (const line of lines) {
+      if (!line.includes(pidToken)) continue;
+      if (!DEATH_LOG_HIT_PATTERN.test(line)) continue;
+      const matched = JOURNAL_LINE_PATTERN.exec(line);
+      const senderPid = matched?.groups?.['pid'] !== undefined ? Number(matched.groups['pid']) : null;
+      const senderName = matched?.groups?.['proc'] ?? null;
+      const excerpt = line.length <= DEATH_LOG_PROBE_LINE_CHARS ? line : `${line.slice(0, DEATH_LOG_PROBE_LINE_CHARS)}…`;
+      return {
+        path,
+        hit: true,
+        code: 'hit',
+        detail: excerpt,
+        senderPid,
+        senderName,
+      };
+    }
+    return {
+      path,
+      hit: false,
+      code: 'miss',
+      detail: error === null ? '窗口内无相关记录' : `窗口内无相关记录（${error}）`,
+    };
+  };
+
+  const since = (from: number): string => `@${Math.floor(from / 1000)}`;
+  const until = (to: number): string => `@${Math.floor(to / 1000)}`;
+
+  return {
+    async probeJournal(query: DeathSourceProbeQuery): Promise<DeathPathResult> {
+      if (query.pid === undefined) {
+        return { path: 'journal', hit: false, code: 'na', detail: '拿不到受害 pid' };
+      }
+      const result = await runLogCommand('journalctl', [
+        '--no-pager',
+        '-q',
+        '--output=short-precise',
+        '--since',
+        since(query.since),
+        '--until',
+        until(query.until),
+      ]);
+      if (!result.ok && result.lines.length === 0) {
+        return { path: 'journal', hit: false, code: 'na', detail: result.error ?? 'journalctl 不可用' };
+      }
+      return scanLines('journal', result.lines, query.pid, result.error);
+    },
+
+    async probeDmesg(query: DeathSourceProbeQuery): Promise<DeathPathResult> {
+      if (query.pid === undefined) {
+        return { path: 'dmesg', hit: false, code: 'na', detail: '拿不到受害 pid' };
+      }
+      const result = await runLogCommand('dmesg', [
+        '--time-format',
+        'iso',
+        '--since',
+        since(query.since),
+        '--until',
+        until(query.until),
+      ]);
+      if (!result.ok && result.lines.length === 0) {
+        return { path: 'dmesg', hit: false, code: 'na', detail: result.error ?? 'dmesg 不可用' };
+      }
+      return scanLines('dmesg', result.lines, query.pid, result.error);
+    },
+  };
+}
+
+/** 读 /proc/<pid>/comm（发送方进程名；加分项，不强制 —— 读不到就如实写「读不到」）。 */
+function readProcessComm(pid: number): string | null {
+  try {
+    const text = readFileSync(`/proc/${pid}/comm`, 'utf-8').trim();
+    return text.length > 0 ? text : null;
+  } catch {
+    return null; // 进程已退出 / 没权限 —— 一律按「读不到」处理。
+  }
+}
+
 
 /**
  * 终止后**有界**的 KILL 兜底延迟（ms）—— @since task_241。
@@ -217,6 +668,13 @@ export interface CliTransportDeps {
    */
   readonly deathEvidenceProbe?: DeathEvidenceProbe;
   /**
+   * 死亡来源探针（@since task_1797326206263_30）—— systemd journal / dmesg 两路的实查。
+   * 缺省 = 生产实现（经**注入的 ProcessFactory** 拉 journalctl / dmesg，有界 2s）；
+   * 单测可注入假实现（不拉真命令）。
+   * 探针坏了**不许**把失败路径搞炸：查不到 ⇒ 如实写「不可查」（**不编造**）。
+   */
+  readonly deathSourceProbe?: DeathSourceProbe;
+  /**
    * 失败后诊断钩子的**有界等待**（ms）—— @since task_253。
    * 缺省 {@link FAILURE_DIAGNOSIS_TIMEOUT_MS}；单测可注入小值（「钩子永不 resolve」那条用例）。
    * @since mission_1796622577507_9：重试通知诊断（`diagnoseRetry`）共用同一个值（没有另开一个旋钮）。
@@ -299,6 +757,11 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
    * why 装配在传输层：取证要的是**子进程自己的**环境事实，传输层才拿得到 pid。
    */
   const deathProbe = deps.deathEvidenceProbe ?? createDeathEvidenceProbe();
+  /**
+   * 死亡来源探针（@since task_1797326206263_30）—— 缺省 = 生产实现。
+   * why 装配在传输层：取证要的是**子进程自己的**环境事实（pid / 存活窗口），传输层才拿得到。
+   */
+  const deathSourceProbe = deps.deathSourceProbe ?? createLogDeathSourceProbe(deps.factory);
 
   /**
    * 解析子进程工作目录（@since v3.44，task_165 / DESIGN-workspace §8 M0-01）。
@@ -406,12 +869,16 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
      * 采集**死亡证据**（@since task_1797237493981_51）—— 信号死亡时的那一份。
      *
      * 口径：
-     *   - 退出码**不是**信号型（且 exit 事件没带信号）⇒ 返回 null ⇒ 既有死因信封**逐字不变**
+     *   - 退出码**不是**信号型（且 exit 事件没带信号）⇒ evidence 为 null ⇒ 既有死因信封**逐字不变**
      *     （普通非 0 退出的失败归类与截断口径都不受影响）；
      *   - 信号死亡 ⇒ 带上四要素：信号名 / 来源判定 / 存活时长 / 死前输出；
      *   - 取证探针抛错 ⇒ 按「查不到」处理（来源写 unknown，**不编造**）。
+     *
+     * R5（task_1797332800898_54）：产出从「信封或 null」扩成 {@link DeathGathering} ——
+     *   信封逐字不变（.evidence 仍是原来那份），另带 signal / facts / source 三件原料
+     *   给死亡来源链组装用；探针只调一次（两处各调会慢且事实可能不一致）。
      */
-    const collectDeathEvidence = async (exitCode: number): Promise<DeathEvidence | null> => {
+    const collectDeathEvidence = async (exitCode: number): Promise<DeathGathering> => {
       const detail =
         handle.exitDetail === undefined ? null : await handle.exitDetail.catch(() => null);
       let signal: string | null;
@@ -422,13 +889,13 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         } else {
           // exit 事件只带退出码 ⇒ 进程是**自己退的**（哪怕退出码是 143 那种信号型数字）
           //   ⇒ 不是信号死亡 ⇒ 既有死因信封逐字不变（失败归类不受影响）。
-          return null;
+          return { evidence: null, signal: null, facts: null, source: null };
         }
       } else {
         // 句柄没带退出细节 ⇒ 按 POSIX 惯例从退出码反查信号名（128+N ⇒ 信号名；查不到 ⇒ null）。
         signal = signalNameForExitCode(exitCode);
       }
-      if (signal === null) return null;
+      if (signal === null) return { evidence: null, signal: null, facts: null, source: null };
       const until = Date.now();
       let facts: DeathFacts;
       try {
@@ -452,19 +919,235 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       const recentAgentKill =
         [...agentKills].reverse().find((kill) => kill.signal === signal && until - kill.at <= 5_000) ??
         null;
-      return {
-        exitCode,
+      const source = determineDeathSource({
         signal,
-        source: determineDeathSource({
+        agentKill: recentAgentKill,
+        baseline: deathBaseline,
+        facts,
+      });
+      return {
+        evidence: {
+          exitCode,
           signal,
-          agentKill: recentAgentKill,
-          baseline: deathBaseline,
-          facts,
-        }),
-        lifetimeMs: until - startedAt,
-        lastOutput: deathOutput.lines(),
+          source,
+          lifetimeMs: until - startedAt,
+          lastOutput: deathOutput.lines(),
+        },
+        signal,
+        facts,
+        source,
       };
     };
+
+    /**
+     * driver 侧计时器状态的当下读数（@since task_1797332800898_54 · R5）。
+     * why 读标志而不是读定时器句柄：终止路径上定时器已被 clearTimeout 置 undefined，
+     *   链组装时看句柄永远是「未武装」—— 标志（idleEverArmed / idleTimerFired /
+     *   wallClockArmed / wallClockFired）才是死亡时刻状态的可靠账本。
+     */
+    const currentTimerState = (reasonOverride?: string | null): DeathTimerState => ({
+      idleArmed: idleEverArmed,
+      idleFired: idleTimerFired,
+      idleWindowMs: effective.idleTimeoutMs ?? null,
+      silenceMs: lastOutputAt === null ? null : Date.now() - lastOutputAt,
+      wallClockArmed,
+      wallClockFired,
+      terminateReason: reasonOverride ?? terminateReason,
+    });
+
+    /**
+     * 组装死亡来源链（@since task_1797332800898_54 · R5）。
+     *
+     * 五要素的落位：失败码在 error 事件的 code 上；退出码 / 死前输出尾部在死因信封里；
+     *   通道（adapter.kind）任务侧自知；**kill 来源**是本链的职责 ——
+     *   逐路判定（driver / cgroup / audit / journal / dmesg）+ 计时器状态 + 发送方。
+     *
+     * 口径：
+     *   - driver：来源判定为 agent-kill（本进程发的 kill）⇒ hit；否则 miss（账本没对上）。
+     *   - cgroup：存活窗口内 oom_kill 增量 > 0 ⇒ hit。
+     *   - audit：kill 事件可查 ⇒ hit（发送方 = 事件里的发送方）。
+     *   - journal / dmesg：**只在「信号死亡且非本进程 kill」时实探**（有界等待是探针自己的事，
+     *     默认 2s）；driver 命中 / 非信号死亡 / pid 未知 ⇒ na（不探 —— 探测是给外部死因用的，
+     *     driver 命中再去探 journal 只会添噪）。
+     *   - 探针抛错 ⇒ na（**不编造**）。
+     */
+    const assembleDeathChain = async (input: {
+      readonly exitCode: number | null;
+      readonly signal: string | null;
+      readonly facts: DeathFacts | null;
+      readonly source: DeathSignalSource | null;
+      /** 终止原因覆盖（结构化限流终局等）；缺省读 terminateReason。 */
+      readonly reasonOverride?: string | null;
+      /**
+       * stderr / 失败诊断**采纳的限流终局**（@since task_1797343931564_13 · R7）。
+       * why 单独一个入参：采纳点在 assembleDeathChain 调用**之前** yield 的那批
+       *   （stderr 限流与诊断采纳的 error 事件），终止原因 / 结构化限流标志都盖不住它
+       *   —— 不带这个入参，额度死亡的类别会被误收进 crash_exit。
+       */
+      readonly rateLimitedAdopted?: boolean;
+    }): Promise<DeathSourceChain> => {
+      const until = Date.now();
+      const paths: DeathPathResult[] = [];
+
+      // —— driver 路：是不是自己杀的 ——
+      if (input.source?.kind === 'agent-kill') {
+        paths.push({
+          path: 'driver',
+          hit: true,
+          code: 'hit',
+          detail: `本进程发出的 kill（${input.source.initiator}）`,
+          senderPid: input.source.senderPid,
+          senderName: input.source.senderName,
+        });
+      } else {
+        paths.push({
+          path: 'driver',
+          hit: false,
+          code: 'miss',
+          detail: '账本里没有本进程发的同信号 kill',
+        });
+      }
+
+      // —— cgroup 路：是不是 OOM 杀的 ——
+      const oomDelta = input.facts?.oomKillDelta ?? null;
+      if (oomDelta !== null && oomDelta > 0) {
+        paths.push({ path: 'cgroup', hit: true, code: 'hit', detail: `oom_kill +${oomDelta}` });
+      } else {
+        paths.push({
+          path: 'cgroup',
+          hit: false,
+          code: input.facts === null ? 'na' : 'miss',
+          detail:
+            input.facts === null
+              ? '未查（非信号死亡，探针没调）'
+              : '存活窗口内 oom_kill 计数无增长',
+        });
+      }
+
+      // —— audit 路：kill 事件可不可查 ——
+      const killEvent = input.facts?.killEvent ?? null;
+      if (killEvent !== null) {
+        paths.push({
+          path: 'audit',
+          hit: true,
+          code: 'hit',
+          detail: `kill 事件：发送方 ${killEvent.senderName}（pid=${killEvent.senderPid}）`,
+          senderPid: killEvent.senderPid,
+          senderName: killEvent.senderName,
+        });
+      } else {
+        paths.push({
+          path: 'audit',
+          hit: false,
+          code: input.facts === null ? 'na' : 'miss',
+          detail:
+            input.facts === null
+              ? '未查（非信号死亡，探针没调）'
+              : 'kill 事件不可查（audit 读不到或无记录）',
+        });
+      }
+
+      // —— journal / dmesg 路：外部死因判定（只在「信号死亡且非本进程 kill」时实探）——
+      const naPath = (path: 'journal' | 'dmesg', detail: string): DeathPathResult => ({
+        path,
+        hit: false,
+        code: 'na',
+        detail,
+      });
+      const probeExternal =
+        input.signal !== null &&
+        input.source !== null &&
+        input.source.kind !== 'agent-kill' &&
+        handle.pid !== undefined;
+      if (!probeExternal) {
+        const why =
+          input.signal === null
+            ? '未查（非信号死亡）'
+            : input.source?.kind === 'agent-kill'
+              ? '未查（本进程发的 kill，driver 路已命中）'
+              : '未查（pid 未知，无从查起）';
+        paths.push(naPath('journal', why), naPath('dmesg', why));
+      } else {
+        const probeQuery = { pid: handle.pid as number, since: startedAt, until };
+        const [journal, dmesg] = await Promise.all([
+          deathSourceProbe.probeJournal(probeQuery).catch(() => naPath('journal', '探针失败（不可查）')),
+          deathSourceProbe.probeDmesg(probeQuery).catch(() => naPath('dmesg', '探针失败（不可查）')),
+        ]);
+        paths.push(journal, dmesg);
+      }
+
+      // —— 发送方提取：driver 优先，其次 audit，再次 journal ——
+      let senderPid: number | null = null;
+      let senderName: string | null = null;
+      let senderVia: string | null = null;
+      const driver = paths.find((p) => p.path === 'driver' && p.hit);
+      const audited = paths.find((p) => p.path === 'audit' && p.hit);
+      const journaled = paths.find((p) => p.path === 'journal' && p.hit);
+      if (driver !== undefined) {
+        senderPid = driver.senderPid ?? null;
+        senderName = driver.senderName ?? null;
+        senderVia = 'driver';
+      } else if (audited !== undefined) {
+        senderPid = audited.senderPid ?? null;
+        senderName = audited.senderName ?? null;
+        senderVia = 'audit';
+      } else if (journaled !== undefined) {
+        senderPid = journaled.senderPid ?? null;
+        senderName = journaled.senderName ?? null;
+        senderVia = 'journal';
+      }
+
+      // —— 死因收口三件（@since task_1797343931564_13 · R7）——
+      //   category 按「死亡那一刻」的判定首因胜出；at 取链组装时刻（即死亡取证时刻）；
+      //   lo 取死前输出的最后一条（一条都没有 ⇒ null，不编造）。
+      const deathCategory = classifyDeathCategory({
+        rateLimited,
+        rateLimitedAdopted: input.rateLimitedAdopted ?? false,
+        terminateReason: input.reasonOverride ?? terminateReason,
+        signal: input.signal,
+      });
+      const lastLines = deathOutput.lines();
+      const lastOutputEvent = lastLines.length > 0 ? (lastLines.at(-1) as string) : null;
+      return {
+        deathCategory,
+        at: until,
+        lastOutputEvent,
+        signal: input.signal,
+        signalNumber: signalNumberForName(input.signal),
+        exitCode: input.exitCode,
+        senderPid,
+        senderName,
+        senderVia,
+        paths,
+        timers: currentTimerState(input.reasonOverride),
+      };
+    };
+
+    /**
+     * 结构化限流终局的链（@since task_1797332800898_54 · R5）—— **同步组装**：
+     *   pumpEvents 是同步 generator，yield 那一刻进程**刚被杀树还没死** ⇒
+     *   退出码未知（null，如实）、信号未知（null）、发送方已知（本进程发了
+     *   killTree('rate_limited')）⇒ driver 路 hit，其余路 na（进程还没死，无从查）。
+     */
+    const assembleRateLimitChain = (): DeathSourceChain => ({
+      deathCategory: 'quota_death',
+      at: Date.now(),
+      lastOutputEvent: null,
+      signal: null,
+      signalNumber: null,
+      exitCode: null,
+      senderPid: process.pid,
+      senderName: agentSenderProcessName(),
+      senderVia: 'driver',
+      paths: [
+        { path: 'driver', hit: true, code: 'hit', detail: '限流触发，本进程杀树' },
+        { path: 'cgroup', hit: false, code: 'na', detail: '未查（进程尚未死亡）' },
+        { path: 'audit', hit: false, code: 'na', detail: '未查（进程尚未死亡）' },
+        { path: 'journal', hit: false, code: 'na', detail: '未查（进程尚未死亡）' },
+        { path: 'dmesg', hit: false, code: 'na', detail: '未查（进程尚未死亡）' },
+      ],
+      timers: currentTimerState('rate_limited'),
+    });
 
     // —— 状态 ——
     /**
@@ -473,6 +1156,13 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
      * 超时后进程非 0 退出，若先判「非 0 退出」就会把超时误报成 CLI 失败）。
      */
     let terminateReason: 'aborted' | 'timeout' | 'idle_timeout' | 'output_budget_exceeded' | null = null;
+    /**
+     * idle 看门狗的「曾武装 / 已触发」账本（@since task_1797332800898_54 · R5）。
+     * why 要另记账本：终止路径上定时器已被 clearTimeout 置 undefined，
+     *   链组装时看句柄永远是「未武装」—— 标志才是死亡时刻状态的可靠账本。
+     */
+    let idleEverArmed = false;
+    let idleTimerFired = false;
     let lastText: string | null = null;
     let sessionId: string | null = effective.sessionId ?? null;
     /**
@@ -584,8 +1274,15 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     const onAbort = (): void => terminate('aborted');
 
     let timer: ReturnType<typeof setTimeout> | undefined;
+    /** wall-clock 超时计时器的「曾武装 / 已触发」账本（R5 死亡来源链用，口径同 idle）。 */
+    let wallClockArmed = false;
+    let wallClockFired = false;
     if (effective.timeoutMs !== undefined && effective.timeoutMs > 0) {
-      timer = setTimeout(() => terminate('timeout'), effective.timeoutMs);
+      wallClockArmed = true;
+      timer = setTimeout(() => {
+        wallClockFired = true;
+        terminate('timeout');
+      }, effective.timeoutMs);
     }
 
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -625,6 +1322,8 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
      */
     const onIdleDeadline = (): void => {
       idleTimer = undefined;
+      // 到点即「已触发」—— 无论最终裁决是杀还是豁免顺延（R5 死亡来源链的计时器状态）。
+      idleTimerFired = true;
       const pid = currentPid();
       // 有效 idle 窗口：回调只会被「窗口为正」时挂上的定时器触发；防御性窄化（effective 属性
       //   不收窄，且下面 extendExitDrain/顺延路径还要复用同一个数）。
@@ -774,6 +1473,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         effective.idleTimeoutMs !== undefined &&
         effective.idleTimeoutMs > 0
       ) {
+        idleEverArmed = true;
         idleTimer = setTimeout(onIdleDeadline, effective.idleTimeoutMs);
       }
     };
@@ -902,7 +1602,10 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           rateLimited = true;
           failed = true;
           killTree('rate_limited');
-          yield event;
+          // —— R5 留证：限流终局也带死亡来源链 ——
+          //   deathChain 是**独立字段**：事件正文（message / evidence / 限流四件套）逐字不变，
+          //   上层不认识这个字段时原样忽略（旧消费方零影响）。
+          yield { ...event, deathChain: formatDeathSourceChain(assembleRateLimitChain()) };
           return; // 本批到此为止（后面的事件不再上送）
         }
         if (!admitOutputEvent()) continue;
@@ -1001,6 +1704,19 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       if (rateLimited) return;
 
       if (terminateReason) {
+        // —— R5 留证：终止路径（取消 / 超时 / idle / 输出预算）也带死亡来源链 ——
+        //   killTree 是本进程发的 ⇒ driver 路命中 ⇒ 不探 journal（探测只给外部死因用）。
+        //   退出码已可用（processExit 已 await）；竞态下进程可能先自己退了
+        //   ⇒ signal / facts 可能为空，链如实组装（不编造）。
+        const death = await collectDeathEvidence(exitCode);
+        const deathChain = formatDeathSourceChain(
+          await assembleDeathChain({
+            exitCode,
+            signal: death.signal,
+            facts: death.facts,
+            source: death.source,
+          })
+        );
         const message =
           terminateReason === 'timeout'
             ? '调用超时，已终止进程'
@@ -1013,7 +1729,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         //   只对**成对提供**中止钩子的 adapter 生效；没有钩子的 adapter 这条 error **逐字不变**。
         const stopHooks = getRemoteStopHooks(adapter);
         if (!stopHooks) {
-          yield { type: 'error', message, code: terminateReason };
+          yield { type: 'error', message, code: terminateReason, deathChain };
           return;
         }
         let note: string;
@@ -1037,18 +1753,32 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           // 「已终止进程」说的是本地 CLI 进程（只是网关的客户端）—— 文案必须说准是谁被终止了。
           message: `${message.replace('已终止进程', '已终止本地 CLI 进程')}；${note}`,
           code: terminateReason,
+          deathChain,
         };
         return;
       }
 
       if (stdioDrainTimedOut) {
         failed = true;
+        // —— R5 留证：stdio 排干超时终局也带死亡来源链（同终止路径口径）——
+        const death = await collectDeathEvidence(exitCode);
+        const deathChain = formatDeathSourceChain(
+          await assembleDeathChain({
+            exitCode,
+            signal: death.signal,
+            facts: death.facts,
+            source: death.source,
+            // stderr 限流被采纳 = 额度死亡（R7）：类别收 quota_death，不落 crash_exit。
+            rateLimitedAdopted: true,
+          })
+        );
         yield {
           type: 'error',
           message:
             `${adapter.binary} 退出码 ${exitCode}；退出后 ` +
             `${PROCESS_EXIT_DRAIN_TIMEOUT_MS}ms stdio 仍未排干，已强杀残留进程树`,
           code: exitCode === 0 ? 'cli_error' : 'nonzero_exit',
+          deathChain,
         };
         return;
       }
@@ -1061,7 +1791,19 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       //   退出码为 0 ⇒ **绝不**看 stderrRateLimits（成功就是成功，不许翻成限流）。
       if (exitCode !== 0 && stderrRateLimits.length > 0) {
         failed = true;
-        yield stderrRateLimits[0];
+        // —— R5 留证：stderr 限流采纳终局也带死亡来源链 ——
+        //   此时进程已退出：信号死亡且非本进程 kill ⇒ 实探 journal/dmesg；否则如实 na。
+        const death = await collectDeathEvidence(exitCode);
+        const deathChain = formatDeathSourceChain(
+          await assembleDeathChain({
+            exitCode,
+            signal: death.signal,
+            facts: death.facts,
+            source: death.source,
+          })
+        );
+        // deathChain 是独立字段：限流事件正文（含 task_268 的 evidence）逐字不变。
+        yield { ...stderrRateLimits[0], deathChain };
         return;
       }
 
@@ -1094,7 +1836,19 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           // 只采纳 `error{rate_limited}`：采纳后它就是终局（取代 nonzero_exit，不补 done）。
           if (diagnosed && diagnosed.type === 'error' && diagnosed.code === 'rate_limited') {
             failed = true;
-            yield diagnosed;
+            // —— R5 留证：诊断采纳的限流终局同 stderr 限流口径（进程已退出）——
+            const death = await collectDeathEvidence(exitCode);
+            const deathChain = formatDeathSourceChain(
+              await assembleDeathChain({
+                exitCode,
+                signal: death.signal,
+                facts: death.facts,
+                source: death.source,
+                // 失败诊断采纳的限流终局 = 额度死亡（R7）：同 stderr 限流口径。
+                rateLimitedAdopted: true,
+              })
+            );
+            yield { ...diagnosed, deathChain };
             return;
           }
         }
@@ -1116,6 +1870,17 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         //   「CLI 异常退出：mise WARN …」只剩半句，真正的 EROFS 根因整段消失）。
         //   信封里的留证行（`上游原文：`）让 core 认得这是留证类失败原因 ⇒ 走 2000 档。
         //   短 stderr ⇒ 原样透传（逐字不变，见 spawn-failure-evidence.ts 的阈值口径）。
+        // —— R5 留证：nonzero_exit 终局也带死亡来源链 ——
+        //   取证只调一次（.evidence 进信封、signal/facts/source 进链），信封逐字不变。
+        const death = await collectDeathEvidence(exitCode);
+        const deathChain = formatDeathSourceChain(
+          await assembleDeathChain({
+            exitCode,
+            signal: death.signal,
+            facts: death.facts,
+            source: death.source,
+          })
+        );
         yield {
           type: 'error',
           message: buildSpawnFailureReason({
@@ -1126,9 +1891,10 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
             // —— 死亡证据（@since task_1797237493981_51）——
             //   信号死亡 ⇒ 带四要素（信号名 / 来源判定 / 存活时长 / 死前输出）；
             //   普通非 0 退出 ⇒ null ⇒ 既有信封**逐字不变**。
-            death: await collectDeathEvidence(exitCode),
+            death: death.evidence,
           }),
           code: 'nonzero_exit',
+          deathChain,
         };
         return;
       }

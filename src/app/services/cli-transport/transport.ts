@@ -250,6 +250,18 @@ export type TransportErrorCode =
   | 'rate_limited';
 
 /**
+ * **死亡来源链**在会话 step 事件里的标签（@since task_1797332800898_54 · R5）。
+ *
+ * why 放词汇表（transport.ts）而不是 runtime.ts：消费方（task-service 的埋点、
+ *   death-source-replay 的回放查询）都只认「纯类型 + 纯函数」的词汇表层 ——
+ *   上层不许 import 传输实现文件（task-service 文件头纪律①）。runtime 从这里转口，
+ *   单一来源、零漂移。
+ * why 是常量而不是散字符串：埋点侧与回放侧必须认**同一个**标签（两边各写一份字面量
+ *   必然漂移 —— 漂移了回放就查无此单，跟没留证一个样）。
+ */
+export const DEATH_SOURCE_CHAIN_LABEL = '死亡来源链';
+
+/**
  * 一轮对话的 token 用量（@since B06a，mission_sac）。
  * 三个计数都来自 CLI 自报（`openclaw agent exec --json` 信封顶层的 `usage`）——
  * 传输层**只搬运不估算**：CLI 没给、或给得不完整，事件上就没有这个字段。
@@ -319,6 +331,16 @@ export type TransportEvent =
    *   - 可选：上游没给可留的内容就没有这个字段（旧适配器 / 旧 fixture 逐字不变）；
    *   - 只在 `code === 'rate_limited'` 时有意义；
    *   - 长度封顶 {@link RATE_LIMIT_EVIDENCE_MAX_CHARS}，且**不含凭据**（见 buildRateLimitEvidence）。
+   *
+   * deathChain（@since task_1797332800898_54 · R5）：**死亡来源链**的结构化留证
+   *   （一行 JSON ≤ 200 码点，形状见 runtime 的 `formatDeathSourceChain`）。
+   *   - 只在**进程死亡的失败终局**上可能有值（非零退出 / 信号死亡 / 终止路径 /
+   *     结构化限流杀树）；成功、spawn 失败（进程没起来）等不带这个字段；
+   *   - 走**独立通道**：失败原因正文（message）逐字不变，上层不认识这个字段时
+   *     原样忽略（旧消费方零影响）—— 认识的消费方把它记成会话 step
+   *     （标签 = {@link DEATH_SOURCE_CHAIN_LABEL}），死因按 task id 可回放；
+   *   - 与 evidence 分开两个字段：evidence 是「上游说了什么」（限流语境），
+   *     deathChain 是「谁杀的 / 怎么死的」（死亡语境）—— 限流终局两者可以并存。
    */
   | ({
       readonly type: 'error';
@@ -328,6 +350,7 @@ export type TransportEvent =
       readonly rateLimitKind?: RateLimitKind;
       readonly resetAt?: number;
       readonly evidence?: string;
+      readonly deathChain?: string;
     } & TransportUsageFields);
 
 // ============================================================================

@@ -628,7 +628,10 @@ describe('runtime：终止后收掉远端执行体（内存替身）', () => {
         timeoutMs: 20,
       })
     );
-    expect(timeoutEvents).toEqual([{ type: 'error', message: '调用超时，已终止进程', code: 'timeout' }]);
+    // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=idle_timeout 一行），正文照旧原样透传。
+    expect(timeoutEvents).toEqual([
+      { type: 'error', message: '调用超时，已终止进程', code: 'timeout', deathChain: expect.stringContaining('"cat":"idle_timeout"') },
+    ]);
 
     // idle 超时。
     const idleFake = createFakeProcessFactory({ autoClose: false });
@@ -639,7 +642,8 @@ describe('runtime：终止后收掉远端执行体（内存替身）', () => {
       })
     );
     expect(idleEvents).toEqual([
-      { type: 'error', message: '连续 20ms 无输出，已终止进程', code: 'idle_timeout' },
+      // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=idle_timeout 一行），正文照旧原样透传。
+      { type: 'error', message: '连续 20ms 无输出，已终止进程', code: 'idle_timeout', deathChain: expect.stringContaining('"cat":"idle_timeout"') },
     ]);
 
     // 输出预算。
@@ -656,6 +660,8 @@ describe('runtime：终止后收掉远端执行体（内存替身）', () => {
       type: 'error',
       message: '输出事件数超过预算 2，已终止进程',
       code: 'output_budget_exceeded',
+      // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=idle_timeout 一行），正文照旧原样透传。
+      deathChain: expect.stringContaining('"cat":"idle_timeout"'),
     });
 
     // 取消。
@@ -669,7 +675,10 @@ describe('runtime：终止后收掉远端执行体（内存替身）', () => {
     await waitFor(() => abortFake.calls.length === 1);
     controller.abort();
     const abortEvents = await pumping;
-    expect(abortEvents).toEqual([{ type: 'error', message: '调用被取消，已终止进程', code: 'aborted' }]);
+    // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=idle_timeout 一行），正文照旧原样透传。
+    expect(abortEvents).toEqual([
+      { type: 'error', message: '调用被取消，已终止进程', code: 'aborted', deathChain: expect.stringContaining('"cat":"idle_timeout"') },
+    ]);
 
     // 四条路径都只拉起过主命令这一个进程。
     for (const fake of [timeoutFake, idleFake, budgetFake, abortFake]) {
@@ -694,6 +703,8 @@ describe('runtime：终止后收掉远端执行体（内存替身）', () => {
       type: 'error',
       message: `调用超时，已终止本地 CLI 进程；${CONFIRMED_NOTE}`,
       code: 'timeout',
+      // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=idle_timeout 一行），正文照旧原样透传。
+      deathChain: expect.stringContaining('"cat":"idle_timeout"'),
     });
     expect(timeoutFake.calls[1]?.args).toEqual(['stop', 'sid-timeout']);
 
@@ -712,6 +723,8 @@ describe('runtime：终止后收掉远端执行体（内存替身）', () => {
       type: 'error',
       message: `连续 37ms 无输出，已终止本地 CLI 进程；${CONFIRMED_NOTE}`,
       code: 'idle_timeout',
+      // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=idle_timeout 一行），正文照旧原样透传。
+      deathChain: expect.stringContaining('"cat":"idle_timeout"'),
     });
     expect(idleFake.calls[1]?.args).toEqual(['stop', 'sid-idle']);
 
@@ -731,6 +744,8 @@ describe('runtime：终止后收掉远端执行体（内存替身）', () => {
       type: 'error',
       message: `输出事件数超过预算 2，已终止本地 CLI 进程；${CONFIRMED_NOTE}`,
       code: 'output_budget_exceeded',
+      // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=idle_timeout 一行），正文照旧原样透传。
+      deathChain: expect.stringContaining('"cat":"idle_timeout"'),
     });
     expect(budgetFake.calls[1]?.args).toEqual(['stop', 'sid-budget']);
 
@@ -750,6 +765,8 @@ describe('runtime：终止后收掉远端执行体（内存替身）', () => {
       type: 'error',
       message: `调用被取消，已终止本地 CLI 进程；${CONFIRMED_NOTE}`,
       code: 'aborted',
+      // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=idle_timeout 一行），正文照旧原样透传。
+      deathChain: expect.stringContaining('"cat":"idle_timeout"'),
     });
     expect(abortFake.calls[1]?.args).toEqual(['stop', 'sid-abort']);
   });
