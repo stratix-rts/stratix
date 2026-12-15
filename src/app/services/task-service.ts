@@ -379,6 +379,12 @@ import {
   type TaskContinuationStore,
 } from './task-continuation-store';
 import { taskDeliveryFailureText } from './task-delivery';
+import {
+  planDeliveryRedelivery,
+  TASK_DELIVERY_GIVE_UP_STEP_LABEL,
+  TASK_DELIVERY_QUEUED_STEP_LABEL,
+  TaskDeliveryQueueWait,
+} from './task-delivery-queue';
 import { createTaskSessionRecorder } from './task-session-recorder';
 import {
   taskWorkspaceSettlementNotice,
@@ -6127,6 +6133,29 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     };
 
     /**
+     * 可中止的等待（投递层排队退避用，steer-race-queue R4）。
+     * why 自己写：文件里没有第二处需要「睡但随时能被叫醒」的等待；睡满 / 被叫醒都以
+     *   false/true 区分 —— 被叫醒（stop / 再追加 / 硬超时兜底 abort 了 signal）⇒
+     *   排队现场放弃重投，让既有收尾链接手。定时器在两条出路上都清掉（不留悬挂 handle）。
+     */
+    const abortableSleep = (ms: number, signal: AbortSignal): Promise<boolean> =>
+      new Promise<boolean>((resolve) => {
+        if (signal.aborted) {
+          resolve(false);
+          return;
+        }
+        const timer = setTimeout(() => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(true);
+        }, ms);
+        const onAbort = (): void => {
+          clearTimeout(timer);
+          resolve(false);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+
+    /**
      * steer 续轮（steer S2）：当前轮被「追加指令」中止后，在**同一作用域**续一轮 ——
      * 租约 / cwd / 首发拼装都在手；托管工作区只在续轮收尾时 settle 一次（中止的那一轮不算失败）。
      */
@@ -6138,81 +6167,143 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       const round = trackActiveRun(task);
       let roundOutput = '';
       let roundSawSessionEvent = false;
+      // 投递层排队簿记（steer-race-queue R4）：busy 拒绝 ⇒ 有界退避后**同一作用域重投同一条
+      // 指令**；null = 还没进过排队（首投）。
+      let wait: TaskDeliveryQueueWait | null = null;
       try {
         const transport = transportFor(kind, task.id);
         recorder.step(task.id, '追加指令后续一轮', `mode=${steer.mode}`);
-        for await (const event of transport.spawn(roundPrompt, {
-          sessionId: steer.mode === 'resume' ? (taskSessionIds.get(task.id) ?? null) : null,
-          signal: round.controller.signal,
-          ...executionOptionsFor(task),
-          onIdleCheck,
-          cwd,
-          executionEnvironment: workspaceLease?.executionEnvironment ?? {},
-          // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
-          workspace: workspaceSegmentOf(workspaceLease),
-          model: character.model ?? null,
-          referenceFiles: task.referenceFiles,
-        })) {
-          if (event.type === 'message') {
-            roundOutput += event.text;
-            emitChunk(task.characterId, event.text);
-            noteOutputActivity(roundOutput); // 输出活动上会话面（@since task_1797232279463_33）
-            applyGeneratedTitle(roundOutput); // 标题回写与首轮同一口径（续轮往往是第一份完整回报）
-            continue;
-          }
-          if (event.type === 'session') {
-            roundSawSessionEvent = true;
-            rememberTaskSessionId(task.id, kind, event.sessionId);
-            continue;
-          }
-          if (event.type === 'done') {
-            if (event.silentExit && !roundSawSessionEvent) {
-              reportTransportError(kind, 'cli_error');
+        // 重投环（有界）：busy 判定命中或已在排队现场 ⇒ 按模块节奏退避后重投；窗口耗尽或
+        // 等待中被 abort ⇒ 跳出（耗尽退回受理表 / abort 走既有收尾）。其余路径全部 return。
+        redelivery: for (;;) {
+          let redeliverRequested = false;
+          for await (const event of transport.spawn(roundPrompt, {
+            sessionId: steer.mode === 'resume' ? (taskSessionIds.get(task.id) ?? null) : null,
+            signal: round.controller.signal,
+            ...executionOptionsFor(task),
+            onIdleCheck,
+            cwd,
+            executionEnvironment: workspaceLease?.executionEnvironment ?? {},
+            // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
+            workspace: workspaceSegmentOf(workspaceLease),
+            model: character.model ?? null,
+            referenceFiles: task.referenceFiles,
+          })) {
+            if (event.type === 'message') {
+              roundOutput += event.text;
+              emitChunk(task.characterId, event.text);
+              noteOutputActivity(roundOutput); // 输出活动上会话面（@since task_1797232279463_33）
+              applyGeneratedTitle(roundOutput); // 标题回写与首轮同一口径（续轮往往是第一份完整回报）
+              continue;
+            }
+            if (event.type === 'session') {
+              roundSawSessionEvent = true;
+              rememberTaskSessionId(task.id, kind, event.sessionId);
+              continue;
+            }
+            if (event.type === 'done') {
+              if (event.silentExit && !roundSawSessionEvent) {
+                reportTransportError(kind, 'cli_error');
+                recorder.outputTail(task.id, roundOutput);
+                await failTaskWithRescue(
+                  task,
+                  silentExitFailureText(event.silentExit),
+                  cwd,
+                  workspaceLease,
+                  undefined,
+                  'cli_error',
+                );
+                return 'settled';
+              }
+              if (event.sessionId !== null) rememberTaskSessionId(task.id, kind, event.sessionId);
+              applyGeneratedTitle(roundOutput, true); // 收尾前把生成标题落上去（终态不再改写）
+              let fullText = roundOutput.length > 0 ? roundOutput : '（任务完成，无文本输出）';
+              recorder.outputTail(task.id, roundOutput);
+              if (workspaceLease) {
+                const settledOutput = await settleCompletedTaskWorkspace(task, workspaceLease, fullText, cwd);
+                if (settledOutput === null) return 'settled';
+                fullText = settledOutput;
+              }
+              completeTaskAndSettle(task, fullText, roundOutput);
+              return 'settled';
+            }
+            if (event.type === 'error') {
+              // 续轮里又被追加指令 ⇒ 再续一轮（同一时刻仍只有一条在途）。
+              const next = takeSteerRequest(task.id, event, task.characterId);
+              if (next) return runSteerRound(next, roundOutput);
+              // —— 投递层排队语义（steer-race-queue R4，事故 task_1797355588435_1）——
+              // busy 指纹命中（或已在排队现场）⇒ 不判死：按模块节奏有界退避后重投同一条指令。
+              const plan = planDeliveryRedelivery(wait, event);
+              if (plan.redeliver) {
+                if (wait === null) {
+                  wait = new TaskDeliveryQueueWait();
+                  recorder.step(task.id, TASK_DELIVERY_QUEUED_STEP_LABEL, `code=${event.code}`);
+                }
+                if (!wait.hasBudget) {
+                  // 窗口耗尽：指令退回受理表（同 mode 原样入表）待下一拍重投，**绝不判死** ——
+                  // 任务保持 running，不进失败收尾；下一拍 = 既有 steer 接手链再起的续轮。
+                  // 受理表里已有更新的请求（等待期间被再追加）时让位，不覆盖。
+                  recorder.step(task.id, TASK_DELIVERY_GIVE_UP_STEP_LABEL, `attempts=${wait.attemptCount}`);
+                  if (!steerRequests.has(task.id) && !stopRequestOf(task.id)) {
+                    steerRequests.set(task.id, steer);
+                  }
+                  return 'settled';
+                }
+                const woke = await abortableSleep(wait.nextDelay(), round.controller.signal);
+                if (!woke) {
+                  // 等待被 abort（stop / 再追加 / 硬超时兜底）：排队现场放弃，按既有 aborted
+                  // 链收口 —— 先让再追加的请求接手（与 error{aborted} 事件到达同一处置），
+                  // 没有就按 aborted 收尾（stop 原因进失败文案，既有口径逐字）。
+                  const nextAfterWake = takeSteerRequest(task.id, { code: 'aborted' }, task.characterId);
+                  if (nextAfterWake) return runSteerRound(nextAfterWake, roundOutput);
+                  reportTransportError(kind, 'aborted');
+                  recorder.outputTail(task.id, roundOutput);
+                  await failTaskWithRescue(
+                    task,
+                    transportFailureText(task.id, { code: 'aborted', message: event.message }),
+                    cwd,
+                    workspaceLease,
+                    undefined,
+                    'aborted',
+                  );
+                  return 'settled';
+                }
+                if (!wait.hasBudget) {
+                  // 预算约束投递动作：第 12 次退避醒来后窗口已关 ⇒ 不再向 CLI 投下一次，
+                  // 就地按耗尽收口（指令退回受理表，任务保持 running）。spawn 总数 = 首投 + 12 重投。
+                  recorder.step(task.id, TASK_DELIVERY_GIVE_UP_STEP_LABEL, `attempts=${wait.attemptCount}`);
+                  if (!steerRequests.has(task.id) && !stopRequestOf(task.id)) {
+                    steerRequests.set(task.id, steer);
+                  }
+                  return 'settled';
+                }
+                redeliverRequested = true;
+                break; // 跳出 for-await ⇒ 重投同一条指令（同 prompt / 同 sessionId 语义）
+              }
+              reportTransportError(kind, event.code);
+              // —— R5 留证（task_1797332800898_54）：死亡来源链进会话 step ——
+              //   与 task_268 限流留证同型：独立通道、失败原因正文逐字不变；
+              //   链文本在传输层已收口 ≤ 200 码点（core step detail 上限），这里原样落盘。
+              if (event.deathChain !== undefined) {
+                recorder.step(task.id, DEATH_SOURCE_CHAIN_LABEL, event.deathChain);
+              }
               recorder.outputTail(task.id, roundOutput);
               await failTaskWithRescue(
                 task,
-                silentExitFailureText(event.silentExit),
+                transportFailureText(task.id, event),
                 cwd,
                 workspaceLease,
-                undefined,
-                'cli_error',
+                rateLimitFailureOf(event),
+                event.code,
               );
               return 'settled';
             }
-            if (event.sessionId !== null) rememberTaskSessionId(task.id, kind, event.sessionId);
-            applyGeneratedTitle(roundOutput, true); // 收尾前把生成标题落上去（终态不再改写）
-            let fullText = roundOutput.length > 0 ? roundOutput : '（任务完成，无文本输出）';
-            recorder.outputTail(task.id, roundOutput);
-            if (workspaceLease) {
-              const settledOutput = await settleCompletedTaskWorkspace(task, workspaceLease, fullText, cwd);
-              if (settledOutput === null) return 'settled';
-              fullText = settledOutput;
-            }
-            completeTaskAndSettle(task, fullText, roundOutput);
-            return 'settled';
+            // 其它事件种类（工具回执等）：任务结果只收 message 文本，原样忽略。
           }
-          if (event.type === 'error') {
-            // 续轮里又被追加指令 ⇒ 再续一轮（同一时刻仍只有一条在途）。
-            const next = takeSteerRequest(task.id, event, task.characterId);
-            if (next) return runSteerRound(next, roundOutput);
-            reportTransportError(kind, event.code);
-            // —— R5 留证（task_1797332800898_54）：死亡来源链进会话 step ——
-            //   与 task_268 限流留证同型：独立通道、失败原因正文逐字不变；
-            //   链文本在传输层已收口 ≤ 200 码点（core step detail 上限），这里原样落盘。
-            if (event.deathChain !== undefined) {
-              recorder.step(task.id, DEATH_SOURCE_CHAIN_LABEL, event.deathChain);
-            }
-            recorder.outputTail(task.id, roundOutput);
-            await failTaskWithRescue(
-              task,
-              transportFailureText(task.id, event),
-              cwd,
-              workspaceLease,
-              rateLimitFailureOf(event),
-              event.code,
-            );
-            return 'settled';
-          }
+          // for-await 流尽只可能发生在重投裁决路径（busy 跳出）⇒ 回环重投；
+          // 防御性兜底（流尽且没裁决）照既有口径收尾。
+          if (redeliverRequested) continue redelivery;
+          break redelivery;
         }
         recorder.outputTail(task.id, roundOutput);
         await failTaskWithRescue(task, 'transport 事件流异常结束（无 done 事件）', cwd, workspaceLease);

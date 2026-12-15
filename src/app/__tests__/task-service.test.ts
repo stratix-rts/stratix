@@ -3663,6 +3663,141 @@ describe('steer（S2）：运行中追加指令，中止当前轮后续一轮', 
     expect(h.calls[1].prompt).toContain('b'.repeat(2000));
     expect(h.calls[1].prompt).not.toContain('a'.repeat(500));
   });
+
+  // ==========================================================================
+  // 投递层排队语义（steer-race-queue R4，事故 task_1797355588435_1）：
+  //   busy 拒绝 ⇒ 有界退避后同一作用域重投同一条指令，不判死；
+  //   窗口耗尽 ⇒ 指令退回受理表、任务保持 running；等待中被 stop 叫醒 ⇒ 照旧收尾。
+  // ==========================================================================
+
+  test('busy 拒绝 ⇒ 命中排队重投：同 session 再投一次后完成，全程不 failed', async () => {
+    jest.useFakeTimers({ now: 1234, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      const stuck = gated(
+        [{ type: 'session', sessionId: 'sess-a' }, { type: 'message', text: '第一轮做到一半' }],
+        [{ type: 'error', code: 'aborted', message: 'aborted' }]
+      );
+      const h = makeHarness({
+        withSessions: true,
+        scripts: [
+          stuck.script,
+          // 续轮首投被 CLI 以 busy 指纹拒（事故现场：mcode exec resume 撞上活跃 Turn）。
+          scripted({ type: 'error', code: 'nonzero_exit', message: 'Session already has an active Turn. Use queue send to deliver the message after it.' }),
+          // 重投成功（等待窗口内活跃 Turn 结算完毕）。
+          scripted(
+            { type: 'message', text: '按追加指令做完了' },
+            { type: 'done', exitCode: 0, text: '按追加指令做完了', sessionId: 'sess-a' }
+          ),
+        ],
+      });
+      const task = assign(h, '原始任务');
+      await flush();
+      const outcome = await h.service.steerTask(task.id, '改成往东', 'xunji');
+      expect(outcome).toMatchObject({ ok: true, mode: 'resume' });
+      stuck.release();
+      await flush(100);
+      // 首次退避 1s 用假定时器推进 ⇒ 重投（活跃 Turn 已结算）⇒ 正常完成。
+      jest.advanceTimersByTime(1_000);
+      await flush(100);
+
+      // ① 恰好一次重投（calls[1]=首投被拒，calls[2]=重投成功）；同一 session 语义不漂移。
+      expect(h.calls).toHaveLength(3);
+      expect(h.calls[2].options?.sessionId).toBe('sess-a');
+      expect(h.calls[2].prompt).toBe(h.calls[1].prompt);
+      // ② 全程不 failed：任务走到 completed，落库链没有 failed 记录。
+      expect(h.store.getState().tasks![0]).toMatchObject({ status: 'completed', output: '按追加指令做完了' });
+      expect(h.persisted.map((r) => r.status)).not.toContain('failed');
+      // ③ 排队留证埋点恰好一条：进入等待队列（recorder.step 落的 step 事件）。
+      const queued = h
+        .sessionEvents()
+        .filter((event) => event.type === 'step' && event.payload.label === '追加指令进入等待队列');
+      expect(queued).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+      await flush(50);
+    }
+  });
+
+  test('busy 重投窗口耗尽 ⇒ 指令退回受理表，任务保持 running、不进 failed 收尾', async () => {
+    jest.useFakeTimers({ now: 1234, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      const stuck = gated(
+        [{ type: 'session', sessionId: 'sess-a' }, { type: 'message', text: '第一轮做到一半' }],
+        [{ type: 'error', code: 'aborted', message: 'aborted' }]
+      );
+      const h = makeHarness({
+        scripts: [
+          stuck.script,
+          // 工厂脚本用尽后复用最后一个 ⇒ 每次重投都再被 busy 拒 ⇒ 12 次窗口全部耗尽。
+          scripted({ type: 'error', code: 'nonzero_exit', message: 'Session already has an active Turn. Use queue send to deliver the message after it.' }),
+        ],
+      });
+      const task = assign(h, '原始任务');
+      await flush();
+      await h.service.steerTask(task.id, '改成往东', 'xunji');
+      stuck.release();
+      // 12 次退避（1s→8s 封顶）小步推进：每步 2s + 微任务轮转 ⇒ 每个重试定时器
+      //   注册后才被下一步推到（一次推 77s 会跳过尚未注册的后续定时器）。
+      //   总推进 80s ≥ 77s 窗口；600s 硬超时兜底远未触达。
+      for (let step = 0; step < 42; step += 1) {
+        jest.advanceTimersByTime(2_000);
+        await flush(50);
+      }
+
+      // ① 不判死：任务保持 running，落库链无 failed。
+      expect(h.store.getState().tasks![0]).toMatchObject({ status: 'running' });
+      expect(h.persisted.map((r) => r.status)).not.toContain('failed');
+      // ② spawn 数有界（防无界时钟）：首投 + 12 次重投 = 13 次。
+      expect(h.calls).toHaveLength(13);
+      // ③ 受理表回填（行为面）：再追加被「already-steering」拒 —— 退回的指令占着受理表。
+      expect(await h.service.steerTask(task.id, '再追加', 'xunji')).toMatchObject({ ok: false, code: 'already-steering' });
+    } finally {
+      jest.useRealTimers();
+      await flush(50);
+    }
+  });
+
+  test('busy 等待中被停止叫醒 ⇒ 放弃排队、按既有 aborted 链收尾（不重投）', async () => {
+    jest.useFakeTimers({ now: 1234, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      const stuck = gated(
+        [{ type: 'session', sessionId: 'sess-a' }, { type: 'message', text: '第一轮做到一半' }],
+        [{ type: 'error', code: 'aborted', message: 'aborted' }]
+      );
+      const h = makeHarness({
+        scripts: [
+          stuck.script,
+          scripted({ type: 'error', code: 'nonzero_exit', message: 'Session already has an active Turn. Use queue send to deliver the message after it.' }),
+          // 排队被叫醒后不该再有任何 spawn —— 这个脚本若被消耗，断言 ① 就会爆。
+          scripted({ type: 'done', exitCode: 0, text: '不该跑到这里', sessionId: 'sess-a' }),
+        ],
+      });
+      const task = assign(h, '原始任务');
+      await flush();
+      await h.service.steerTask(task.id, '改成往东', 'xunji');
+      stuck.release();
+      await flush(100);
+      // 假定时器推进 0.5s < 1s 首次退避 ⇒ 进程停在 abortableSleep 里，此刻受理停止。
+      jest.advanceTimersByTime(500);
+      await flush(100);
+      expect(await h.service.stopTask(task.id, '人叫停')).toMatchObject({ ok: true, previousStatus: 'running' });
+      await flush(200);
+      jest.advanceTimersByTime(600);
+      await flush(200);
+
+      // ① 重投从未发生：calls 恒为 2（首轮 + 被拒首投），「不该跑到这里」未消耗。
+      expect(h.calls).toHaveLength(2);
+      // ② 既有 aborted 链收尾：失败文案带停止原因（既有口径逐字），落库形状不变。
+      expect(h.store.getState().tasks![0]).toMatchObject({ status: 'failed' });
+      expect(h.store.getState().tasks![0]!.output).toContain('人叫停');
+      // 落库链有 steer 受理时的 running 快照（既有行为），只钉没有漏 failed、恰好一条 failed。
+      expect(h.persisted.map((r) => r.status)).not.toContain('completed');
+      expect(h.persisted.filter((r) => r.status === 'failed')).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+      await flush(50);
+    }
+  });
 });
 
 // ============================================================================
