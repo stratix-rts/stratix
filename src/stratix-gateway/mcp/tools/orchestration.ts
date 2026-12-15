@@ -1,0 +1,780 @@
+/**
+ * 文件职责：编排原语四件 MCP 工具（@since task_1797327504494_37 · v1.64）——
+ *   `stratix_task_events`（终态事件非阻塞清单）/ `stratix_delivery_merge`（门禁证据齐了才并回）、
+ *   `stratix_release_deploy`（重启本实例 + health.commit 核对）、`stratix_escalate_report`
+ *   （事件向副驾 / 人类通道的受控投递 + 留痕）。
+ * 输入：调用方参数（task_ids / instance / cursor / limit / task_id / expected_commit / event /
+ *   level / context）与 host 端口（taskResults / mergeDelivery / releaseDeploy / dataDir）。
+ * 输出：统一信封回执（ok.data）或 McpToolError（失败信封）。
+ * 禁止事项：
+ *   1. 新增错误码 —— 附录 A 总表是关死的（§5.4：实现与规范同单），本单复用既有码，
+ *      新语义走 message + hint + details 说清楚；
+ *   2. 在工具层另写门禁判据 —— 门禁证据核对只**读**信封里的现成结论（g2 / verification），
+ *      不重新跑 typecheck / jest（那是 G2 门禁自己的事，重跑就把工具变成门禁的平行宇宙）；
+ *   3. 合并 / 发版失败的现场不清洗 —— 错误信封如实带死因与现场，不自动重试、不静默回滚
+ *      （failed_is_truth）；
+ *   4. 审计不记就不算落账 —— discard 同款纪律（审计 append-only ≤500 行滚动、进程内 promise
+ *      链串行化）；git 合并 / 发版这类**不可回退**的世界动作（动作已发生）只补记不拦；
+ *      纯落盘写口（escalate）仍守「账本先写、审计记不上⇒账本回退」；
+ *   5. 不预置 DAG 模板 / 角色流水线 —— 本单只给编排原语，怎么串是调用方（DAG runner）的事。
+ *
+ * @since task_1797327504494_37
+ */
+
+import { promises as fs } from 'fs';
+import path from 'path';
+
+import { inInstanceScope } from '../../../core/project/entity-scope';
+import { DEFAULT_EXTERNAL_TASK_DRIVER } from '../../../core/task';
+import { DEFAULT_INSTANCE_ID } from '../../../core/types';
+import {
+  countCodePoints,
+  optionalInteger,
+  optionalString,
+  optionalStringArray,
+  requireString,
+} from '../args';
+import { McpToolError, ok, toToolResult } from '../envelope';
+import { authorizeDriver } from './pull';
+import type { McpHost, ToolSpec } from '../types';
+
+/** 合并审计账本文件名（`<dataDir>/` 下；append-only，500 行滚动）。 */
+export const DELIVERY_MERGES_AUDIT_FILE_NAME = 'delivery-merges-audit.jsonl';
+/** 发版审计账本文件名（`<dataDir>/` 下；append-only，500 行滚动）。 */
+export const RELEASE_DEPLOYS_AUDIT_FILE_NAME = 'release-deploys-audit.jsonl';
+/** 升级台账文件名（`<dataDir>/` 下；append-only，500 行滚动）。 */
+export const ESCALATIONS_LEDGER_FILE_NAME = 'escalations.jsonl';
+/** 升级审计账本文件名（`<dataDir>/` 下；append-only，500 行滚动）。 */
+export const ESCALATIONS_AUDIT_FILE_NAME = 'escalations-audit.jsonl';
+
+/** 审计账本滚动上限行数（与 discard 审计同口径）。 */
+export const ORCHESTRATION_AUDIT_MAX_LINES = 500;
+/** 事件清单单页上限（与 task_list 同口径）。 */
+const MAX_TASK_EVENTS_LIMIT = 100;
+const DEFAULT_TASK_EVENTS_LIMIT = 20;
+/** 升级 context 的码点上限（契约里的长度上限一律按码点算）。 */
+export const MAX_ESCALATION_CONTEXT_CODE_POINTS = 500;
+
+/** 合并审计的一行（jsonl；世界动作已发生后补记，审计记不上不拦动作）。 */
+export interface DeliveryMergeAuditLine {
+  readonly kind: 'delivery_merge';
+  readonly at: number;
+  /** 调用方自称（driver 身份；审计留痕，不构成信任）。 */
+  readonly actor: string;
+  readonly taskId: string;
+  readonly branch: string;
+  readonly baseCommit: string;
+  readonly mergeCommit: string | null;
+  readonly outcome: 'merged' | 'already_merged' | 'dirty_tree' | 'failed';
+}
+
+/** 发版审计的一行（jsonl；世界动作已发生后补记，审计记不上不拦动作）。 */
+export interface ReleaseDeployAuditLine {
+  readonly kind: 'release_deploy';
+  readonly at: number;
+  readonly actor: string;
+  readonly expectedCommit: string | null;
+  readonly observedCommit: string | null;
+  readonly restarted: boolean;
+  readonly outcome: 'deployed' | 'verify_only' | 'failed';
+}
+
+/** 升级台账的一行（jsonl）。 */
+export interface EscalationLedgerLine {
+  readonly kind: 'escalation';
+  readonly at: number;
+  /** 投递通道（copilot = 副驾事件档案 / human = 人类通道台账）。 */
+  readonly level: 'copilot' | 'human';
+  readonly event: string;
+  readonly taskId: string | null;
+  readonly context: string | null;
+  /** 调用方自称（driver 身份）。 */
+  readonly by: string;
+  /** 人类通道的投递落点（`<dataDir>/` 下相对路径）；copilot 级 = null。 */
+  readonly deliveredTo: string | null;
+}
+
+/** 升级审计的一行（jsonl；与台账行同刻同一笔动作）。 */
+export interface EscalationAuditLine {
+  readonly kind: 'escalation_audit';
+  readonly at: number;
+  readonly actor: string;
+  readonly level: 'copilot' | 'human';
+  readonly event: string;
+  readonly taskId: string | null;
+  /** delivered = 台账与落点都写成了；ledger_failed = 审计记不上（账本已回退）。 */
+  readonly outcome: 'delivered' | 'ledger_failed';
+}
+
+type JsonRecord = Record<string, unknown>;
+
+/** driver 身份（调用方自称；审计留痕）。 */
+function callerDriver(host: McpHost): string {
+  return host.defaultDriver ?? DEFAULT_EXTERNAL_TASK_DRIVER;
+}
+
+/** 端口缺席的统一说法（与 discard 的 host.dataDir / taskResults 同款 hint）。 */
+function requirePort<T>(
+  port: T | undefined,
+  name: string,
+  whyMissing: string,
+): T {
+  if (!port) {
+    throw new McpToolError('internal_error', `本进程没有${name}（${whyMissing}）`, {
+      hint: '走与 service 同进程的 HTTP /mcp 端点',
+    });
+  }
+  return port;
+}
+
+/**
+ * 审计账本的统一追加口（discard 的 appendDeliveryDiscardAudit 同款纪律）：
+ * append-only、500 行滚动（没滚动 = 纯 appendFile 常态路径 O(1)；滚动 = 整档重写保尾）。
+ */
+async function appendAuditLine(
+  dataDir: string,
+  fileName: string,
+  line: DeliveryMergeAuditLine | ReleaseDeployAuditLine | EscalationAuditLine,
+): Promise<void> {
+  const target = path.join(dataDir, fileName);
+  let existing = '';
+  try {
+    existing = await fs.readFile(target, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const lines = existing.split('\n').filter((item) => item.trim().length > 0);
+  const next = [...lines, JSON.stringify(line)];
+  const kept = next.length > ORCHESTRATION_AUDIT_MAX_LINES
+    ? next.slice(next.length - ORCHESTRATION_AUDIT_MAX_LINES)
+    : next;
+  if (kept.length === lines.length + 1) {
+    // 没触发滚动：纯追加一行（常态路径 O(1) 写，不整档重写）。
+    await fs.appendFile(target, `${JSON.stringify(line)}\n`, { encoding: 'utf8', flag: 'a' });
+    return;
+  }
+  await fs.writeFile(target, `${kept.join('\n')}\n`, { encoding: 'utf8' });
+}
+
+/** 读既有台账行（jsonl → 对象数组；缺文件 = 空数组；坏行抛错 —— 不拿空账本覆盖坏数据）。 */
+async function readLedgerLines(dataDir: string, fileName: string): Promise<JsonRecord[]> {
+  let existing = '';
+  try {
+    existing = await fs.readFile(path.join(dataDir, fileName), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return [];
+  }
+  return existing.split('\n').filter((item) => item.trim().length > 0).map((line) => {
+    const parsed: unknown = JSON.parse(line);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`${fileName} 里有一行不是 JSON 对象`);
+    }
+    return parsed as JsonRecord;
+  });
+}
+
+/** 整档重写台账（同目录临时文件 + rename —— 避免半截文件）。 */
+async function writeLedgerLines(
+  dataDir: string,
+  fileName: string,
+  lines: readonly JsonRecord[],
+): Promise<void> {
+  const target = path.join(dataDir, fileName);
+  const temporary = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  const bytes = Buffer.from(`${lines.map((line) => JSON.stringify(line)).join('\n')}\n`, 'utf8');
+  await fs.writeFile(temporary, bytes, { flag: 'wx' });
+  await fs.rename(temporary, target);
+}
+
+/** 进程内串行化链（合并 / 发版 / 升级各一条 —— 同一时刻只有一个写盘 / git 动作在跑）。 */
+function serializer<Args extends unknown[], R>(
+  body: (...args: Args) => Promise<R>,
+): (...args: Args) => Promise<R> {
+  let chain: Promise<unknown> = Promise.resolve();
+  return (...args: Args) => {
+    const run = chain.then(() => body(...args));
+    chain = run.then(() => undefined, () => undefined);
+    return run;
+  };
+}
+
+/* ══════════════════ §1 stratix_task_events ══════════════════ */
+
+/** task_events 的自编游标（base64url(json)；keyset = [endedAt, taskId]）。 */
+interface TaskEventsCursor {
+  readonly e: number;
+  readonly id: string;
+}
+
+function encodeTaskEventsCursor(cursor: TaskEventsCursor): string {
+  return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
+}
+
+function decodeTaskEventsCursor(raw: string): TaskEventsCursor {
+  let value: unknown;
+  try {
+    value = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+  } catch {
+    throw new Error('bad cursor');
+  }
+  if (!value || typeof value !== 'object') throw new Error('bad cursor');
+  const cursor = value as { e?: unknown; id?: unknown };
+  if (
+    typeof cursor.e !== 'number' || !Number.isSafeInteger(cursor.e) || cursor.e < 0
+    || typeof cursor.id !== 'string' || cursor.id.length === 0
+  ) {
+    throw new Error('bad cursor');
+  }
+  return { e: cursor.e, id: cursor.id };
+}
+
+/** 终态事件条目（信封的收尾面投影；形状与 task_list 的条目同源）。 */
+interface TaskEventEntry {
+  readonly taskId: string;
+  readonly endedAt: number;
+  readonly entry: JsonRecord;
+}
+
+/**
+ * 终态事件的归并：done（completed）与 failed（failed + cancelled）各自走服务里的 keyset
+ * 翻页（每页内部按 activity 降序），按 [endedAt, taskId] 全局降序归并，从游标（若有）之后
+ * 截一页。游标自编（**不透传**服务的内部游标 —— 那是单视图 keyset，跨视图合并不成立）；
+ * 服务侧的单视图游标在模块内续着（进程内状态，几字节；两个视图都耗尽 ⇒ next_cursor=null，
+ * 调用方不带 cursor 重新起一轮扫 —— 新收尾的任务从新一轮可见）。
+ */
+const serviceViewCursors = new Map<'done' | 'failed', string | null>();
+
+async function collectTaskEvents(
+  host: McpHost,
+  filter: { readonly instanceId?: string; readonly limit: number; readonly cursor?: TaskEventsCursor },
+): Promise<{ events: readonly JsonRecord[]; nextCursor: string | null }> {
+  const taskResults = requirePort(host.taskResults, '任务结果读口', '未接 service 的宿主');
+  const endedAtOf = (envelope: { endedAt?: number | null; timing?: { completedAt?: number | null } | null }): number =>
+    envelope.endedAt ?? envelope.timing?.completedAt ?? 0;
+  const batchLimit = Math.max(filter.limit * 2, 20);
+
+  const pull = async (
+    view: 'done' | 'failed',
+    innerCursor?: string,
+  ): Promise<{ envelopes: readonly Awaited<ReturnType<typeof taskResults.get>>[]; next: string | null }> => {
+    const page = await taskResults.list({
+      view,
+      ...(filter.instanceId !== undefined ? { instanceId: filter.instanceId } : {}),
+      limit: batchLimit,
+      ...(innerCursor ? { cursor: innerCursor } : {}),
+    });
+    return { envelopes: page.tasks, next: page.nextCursor };
+  };
+
+  const pool: TaskEventEntry[] = [];
+  let liveViews = 0;
+  for (const view of ['done', 'failed'] as const) {
+    // 上一轮已耗尽的视图不再重扫（重扫会把已服务的条目再端上来 —— 不重不漏靠这个）。
+    if (serviceViewCursors.get(view) === null) continue;
+    const stored = serviceViewCursors.get(view);
+    const pulled = await pull(view, stored ?? undefined);
+    serviceViewCursors.set(view, pulled.next);
+    if (pulled.next !== null) liveViews += 1;
+    for (const envelope of pulled.envelopes) {
+      // 端口的条目允许 null（信封恰好被清走的竞态如实为空）—— 跳过，不编造条目。
+      if (!envelope) continue;
+      pool.push({
+        taskId: envelope.taskId,
+        endedAt: endedAtOf(envelope),
+        entry: {
+          task_id: envelope.taskId,
+          character_id: envelope.characterId,
+          instance_id: envelope.instanceId,
+          driver: envelope.driver,
+          status: envelope.status,
+          failure_code: envelope.failureCode,
+          reason: envelope.reason,
+          title: envelope.goalTitle,
+          created_at: envelope.createdAt,
+          started_at: envelope.startedAt,
+          ended_at: envelope.endedAt,
+          duration_ms: envelope.timing?.durationMs,
+          workspace: envelope.workspace,
+        },
+      });
+    }
+  }
+
+  const sorted = pool.slice().sort((a, b) => {
+    if (b.endedAt !== a.endedAt) return b.endedAt - a.endedAt;
+    return a.taskId < b.taskId ? -1 : (a.taskId > b.taskId ? 1 : 0);
+  });
+
+  const cursor = filter.cursor;
+  const start = cursor
+    ? sorted.findIndex((item) => item.endedAt < cursor.e
+      || (item.endedAt === cursor.e && item.taskId > cursor.id))
+    : 0;
+  const window = start < 0 ? [] : sorted.slice(start);
+
+  const page = window.slice(0, filter.limit);
+  const exhausted = window.length <= filter.limit && liveViews === 0;
+  const last = page[page.length - 1];
+  return {
+    events: page.map((item) => item.entry),
+    nextCursor: exhausted || !last ? null : encodeTaskEventsCursor({ e: last.endedAt, id: last.taskId }),
+  };
+}
+
+export const taskEventsTool: ToolSpec = {
+  name: 'stratix_task_events',
+  domain: 'task',
+  verb: 'events',
+  order: 3.45,
+  readOnly: true,
+  errors: ['invalid_arguments', 'internal_error'],
+  description: [
+    '终态任务事件的非阻塞清单（对照 stratix_task_wait 的阻塞等单件）：completed / failed / cancelled 三种终态的信封摘要按结束时刻降序翻页，立即返回、绝不等待 —— 编排器要「现在有哪些单子收尾了」时用它，不要挂住等下一单。',
+    '何时用：编排循环每轮开头扫一次收尾面（谁完成了 / 谁失败了），决定推进还是升级；何时不用：等某一条特定任务出结果（那是 stratix_task_wait 的活），或在办任务的进度（那是 stratix_task_list view=active 的活）。',
+    '怎么用：可选 task_ids 过滤（给了就只回这些 id 里有终态的，顺序仍按结束时刻降序，全都不在终态就是空页）；可选 instance 切副本（缺省 = 本端点服务的那本）；next_cursor 非空时原样传回继续翻页（游标是跨 completed/failed/cancelled 统一的 [ended_at, task_id] keyset）。',
+    '边界：只读 —— 不改相位、不回执、不触发收尾链；条目是信封的收尾面投影（task_id / 状态 / 失败码 / reason / 起止时刻 / workspace 摘要），完整结果仍走 stratix_task_result 单条读口。',
+    '错误：invalid_arguments（limit 越界 / cursor 无效或与过滤条件不匹配）/ internal_error（本进程没有任务结果读口 —— stdio 等宿主）。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      task_ids: {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        description: '可选：只看这些任务 id 里有终态的（其余忽略；不给 = 全部终态任务）',
+      },
+      instance: { type: 'string', description: '可选：切到指定项目实例读（缺省 = 本端点服务的那本副本）' },
+      cursor: { type: 'string', description: '翻页游标（上一页回执里的 next_cursor 原样传回）' },
+      limit: { type: 'integer', minimum: 1, maximum: MAX_TASK_EVENTS_LIMIT, default: DEFAULT_TASK_EVENTS_LIMIT },
+    },
+    required: [],
+  },
+  async handler(args, host) {
+    const limit = optionalInteger(args, 'limit', { min: 1, max: MAX_TASK_EVENTS_LIMIT })
+      ?? DEFAULT_TASK_EVENTS_LIMIT;
+    const instanceId = optionalString(args, 'instance');
+    const taskIds = optionalStringArray(args, 'task_ids');
+    const cursorRaw = optionalString(args, 'cursor');
+    let cursor: TaskEventsCursor | undefined;
+    if (cursorRaw !== undefined) {
+      try {
+        cursor = decodeTaskEventsCursor(cursorRaw);
+      } catch {
+        throw new McpToolError('invalid_arguments', 'cursor 无效或与当前过滤条件不匹配', {
+          hint: '只回传上一页 next_cursor 原样的值；要重读就省略 cursor',
+        });
+      }
+    }
+    const { events, nextCursor } = await collectTaskEvents(host, {
+      ...(instanceId !== undefined ? { instanceId } : {}),
+      limit,
+      ...(cursor !== undefined ? { cursor } : {}),
+    });
+    const wanted = taskIds !== undefined ? new Set(taskIds) : null;
+    return toToolResult(ok({
+      events: wanted ? events.filter((event) => wanted.has(String(event.task_id))) : events,
+      next_cursor: nextCursor,
+      read_scope: {
+        instance: instanceId ?? host.getWorldState().activeInstanceId ?? DEFAULT_INSTANCE_ID,
+        reachable: host.taskResults !== undefined,
+      },
+    }));
+  },
+};
+
+/* ══════════════════ §2 stratix_delivery_merge ══════════════════ */
+
+/**
+ * 门禁证据核对：g2 段就是 G2 门禁**自己**的结论（status + verification 逐条 exitCode），
+ * 工具只读它 —— 有 g2：status='passed' 且 verification 至少一条 exitCode=0；没有 g2：回落
+ * 信封 verification.exitCode===0（老信封）。证据不足 = illegal_transition（不重新跑门禁）。
+ */
+function judgeGateEvidence(envelope: JsonRecord): { passed: boolean; why: string | null } {
+  const g2 = envelope.g2 as JsonRecord | null | undefined;
+  if (g2 && typeof g2 === 'object') {
+    if (g2.status !== 'passed') {
+      return { passed: false, why: `G2 门禁结论 ${String(g2.status)}` };
+    }
+    const verification = Array.isArray(g2.verification) ? g2.verification as JsonRecord[] : [];
+    if (verification.length === 0 || !verification.some((item) => item.exitCode === 0)) {
+      return { passed: false, why: 'G2 门禁结论 passed 但 verification 里没有一条 exitCode=0 的证据' };
+    }
+    return { passed: true, why: null };
+  }
+  const verification = envelope.verification as JsonRecord | null | undefined;
+  if (verification && typeof verification === 'object' && verification.exitCode === 0) {
+    return { passed: true, why: null };
+  }
+  return { passed: false, why: '信封里没有 G2 门禁段（g2 缺失或未通过），也没有 exitCode=0 的验证证据' };
+}
+
+async function recordMergeAudit(
+  host: McpHost,
+  line: DeliveryMergeAuditLine,
+): Promise<void> {
+  if (!host.dataDir) return;
+  try {
+    await appendAuditLine(host.dataDir, DELIVERY_MERGES_AUDIT_FILE_NAME, line);
+  } catch (error) {
+    // 合并 / 合并失败都是**已发生**的 git 世界动作（回退不了）—— 审计缺记只告警不拦动作
+    //   （与 discard「先写后审计、审计败回退」相反侧的固有不对应性，文件头 §4 已写明）。
+    console.warn(`[Stratix][gateway] 交付合并审计记不上（${error instanceof Error ? error.message : String(error)}）—— git 动作不回退`);
+  }
+}
+
+const serializedMerge = serializer(async (
+  host: McpHost,
+  envelope: JsonRecord,
+  taskId: string,
+): Promise<ReturnType<typeof toToolResult>> => {
+  const mergePort = requirePort(host.mergeDelivery, '合并端口', '未接执行环的宿主');
+  const workspace = envelope.workspace as JsonRecord | null | undefined;
+  const branch = typeof workspace?.branch === 'string' && workspace.branch.length > 0 ? workspace.branch : null;
+  const baseCommit = typeof workspace?.baseCommit === 'string' && workspace.baseCommit.length > 0 ? workspace.baseCommit : null;
+  if (!branch || !baseCommit) {
+    throw new McpToolError('illegal_transition', `任务 ${taskId} 的信封里没有可判定的分支与基线提交（workspace 段缺失）`, {
+      hint: '用 stratix_task_result 看这条任务的 workspace 段；没有 workspace 就没有「并回」可言',
+    });
+  }
+  const gate = judgeGateEvidence(envelope);
+  if (!gate.passed) {
+    throw new McpToolError('illegal_transition', `任务 ${taskId} 没过交付门禁 —— 不给并回（${gate.why}）`, {
+      hint: '先让交付门禁过（typecheck / jest 有 exitCode=0 的证据），再回来并',
+    });
+  }
+  const actor = callerDriver(host);
+  const receipt = await mergePort({ branch, baseCommit });
+  await recordMergeAudit(host, {
+    kind: 'delivery_merge',
+    at: Date.now(),
+    actor,
+    taskId,
+    branch,
+    baseCommit,
+    mergeCommit: receipt.outcome === 'merged' ? receipt.mergeCommit : null,
+    outcome: receipt.outcome,
+  });
+  if (receipt.outcome === 'failed') {
+    throw new McpToolError('illegal_transition', `任务 ${taskId} 的合并失败：${receipt.detail ?? '未知死因'}`, {
+      retryable: false,
+      hint: '现场已保留（绝不自动 reset / stash / checkout）；人工接手后重试',
+      details: {
+        task_id: taskId,
+        branch,
+        base_commit: baseCommit,
+        ...(receipt.scene ? { scene: receipt.scene } : {}),
+      },
+    });
+  }
+  return toToolResult(ok({
+    task_id: taskId,
+    status: receipt.outcome,
+    branch,
+    base_commit: baseCommit,
+    merge_commit: receipt.mergeCommit,
+    detail: receipt.detail,
+    scene: receipt.scene,
+    audit_file: DELIVERY_MERGES_AUDIT_FILE_NAME,
+    poll: { tool: 'stratix_task_result', args: { task_id: taskId } },
+  }));
+});
+
+export const deliveryMergeTool: ToolSpec = {
+  name: 'stratix_delivery_merge',
+  domain: 'task',
+  verb: 'merge',
+  order: 3.55,
+  readOnly: false,
+  errors: ['invalid_arguments', 'task_not_found', 'illegal_transition', 'driver_not_active', 'internal_error'],
+  description: [
+    '把一条已交付任务的分支并回基线（git merge --no-ff）：先核对信封里的 G2 门禁证据（status=passed 且 verification 有 exitCode=0 的记录），过了才真正动手 —— 证据不足就拒收，绝不并没验过的交付。',
+    '何时用：任务 completed、交付门禁已过、要把成果收进主线时（编排链的收尾步）；何时不用：任务还在跑或刚失败（先 stratix_task_result 看证据）、门禁证据缺失或未过（那是 illegal_transition，要先补验）、或只是想看并没并回（用 stratix_unmerged_deliveries 只读清单）。',
+    '怎么用：task_id 必填；working tree 不干净（有未提交改动）会回 status=dirty_tree 拒收 —— 先处理现场再来；已并回回 status=already_merged（幂等回执，动作不重发）。',
+    '边界：只在 working tree 干净时动手 —— 绝不 stash / checkout / reset 别人的现场；不 push、不改引用、不重写历史；合并失败的现场（冲突 / 未合并路径）原样保留，错误信封带 detail + scene（现场目录），人工接手后重试；同一时刻只放一个合并进仓（进程内串行化）。',
+    '鉴权：与 stratix_task_assign 同一把尺 —— 当前端点的 driver 必须是本项目的活跃 driver，否则 driver_not_active；任务信封不在当前副本作用域（instance 对不上）按 task_not_found 拒收。',
+    '错误：driver_not_active（当前端点不是活跃 driver）/ task_not_found（没有这条任务，或它不在当前副本作用域）/ illegal_transition（任务没跑完 / 门禁证据不足 / 信封缺 workspace / 合并失败 —— 现场保留）/ invalid_arguments（task_id 缺失）/ internal_error（本进程没有合并端口或任务结果读口 —— stdio 等宿主）。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      task_id: { type: 'string', minLength: 1, description: '要并回的交付的任务号（stratix_unmerged_deliveries 清单里的 task_id）' },
+      instance: { type: 'string', description: '可选：切到指定项目实例的作用域（缺省 = 本端点服务的那本副本）' },
+    },
+    required: ['task_id'],
+  },
+  async handler(args, host) {
+    authorizeDriver(host, callerDriver(host));
+    const taskId = requireString(args, 'task_id');
+    const taskResults = requirePort(host.taskResults, '任务结果读口', '未接 service 的宿主');
+    const envelope = await taskResults.get(taskId);
+    if (!envelope) {
+      throw new McpToolError('task_not_found', `任务 ${taskId} 不存在（或没有结果信封）`, {
+        hint: '用 stratix_unmerged_deliveries 查清单里的 task_id',
+      });
+    }
+    const instanceId = optionalString(args, 'instance');
+    if (!inInstanceScope(envelope, instanceId ?? null)) {
+      throw new McpToolError('task_not_found', `任务 ${taskId} 不在当前副本作用域 —— 没有可合并的交付`, {
+        hint: '切到那条交付所属的副本再并；本工具不跨副本动手',
+      });
+    }
+    if (envelope.status !== 'completed') {
+      throw new McpToolError('illegal_transition', `任务 ${taskId} 还没跑完（当前状态 ${envelope.status}）—— 交付还没成形`, {
+        hint: '等它到 completed 再并；失败交付走 stratix_task_discard_delivery',
+      });
+    }
+    return serializedMerge(host, envelope as JsonRecord, taskId);
+  },
+};
+
+/* ══════════════════ §3 stratix_release_deploy ══════════════════ */
+
+const serializedDeploy = serializer(async (
+  host: McpHost,
+  expectedCommit: string | undefined,
+): Promise<ReturnType<typeof toToolResult>> => {
+  const deployPort = requirePort(host.releaseDeploy, '发版端口', '未接执行环的宿主');
+  const actor = callerDriver(host);
+  const receipt = await deployPort({
+    ...(expectedCommit !== undefined ? { expectedCommit } : {}),
+    actor,
+    projectRoot: process.cwd(),
+  });
+  if (host.dataDir) {
+    try {
+      await appendAuditLine(host.dataDir, RELEASE_DEPLOYS_AUDIT_FILE_NAME, {
+        kind: 'release_deploy',
+        at: Date.now(),
+        actor,
+        expectedCommit: expectedCommit ?? null,
+        observedCommit: receipt.observedCommit ?? null,
+        restarted: receipt.restarted,
+        outcome: receipt.outcome,
+      });
+    } catch (error) {
+      // 重启通道 / 核对都是**已发生**的世界动作（回退不了）—— 审计缺记只告警不拦（文件头 §4）。
+      console.warn(`[Stratix][gateway] 发版审计记不上（${error instanceof Error ? error.message : String(error)}）—— 发版动作不回退`);
+    }
+  }
+  if (receipt.outcome === 'failed') {
+    throw new McpToolError('internal_error', `发版没成：${receipt.detail ?? '未知死因'}`, {
+      retryable: false,
+      hint: receipt.restarted
+        ? '重启通道已发、核对没过 —— 现场保留，人工核对后重试或用进程管理器重启'
+        : '重启通道没发出去 —— 用你的进程管理器重启（如 npm run dev:stop 后 npm run dev），再回来核对',
+      details: {
+        restarted: receipt.restarted,
+        observed_commit: receipt.observedCommit,
+        ...(expectedCommit !== undefined ? { expected_commit: expectedCommit } : {}),
+        ...(receipt.detail ? { detail: receipt.detail } : {}),
+      },
+    });
+  }
+  return toToolResult(ok({
+    status: receipt.outcome,
+    restarted: receipt.restarted,
+    observed_commit: receipt.observedCommit,
+    commit_matched: receipt.commitMatched,
+    elapsed_ms: receipt.elapsedMs,
+    ...(receipt.detail ? { detail: receipt.detail } : {}),
+    audit_file: RELEASE_DEPLOYS_AUDIT_FILE_NAME,
+  }));
+});
+
+export const releaseDeployTool: ToolSpec = {
+  name: 'stratix_release_deploy',
+  domain: 'release',
+  verb: 'deploy',
+  order: 33,
+  readOnly: false,
+  errors: ['invalid_arguments', 'illegal_transition', 'driver_not_active', 'internal_error'],
+  description: [
+    '把当前运行中的实例推成一次「发版」：重启通道（读显式注册的 pid 登记文件；**自己的 pid 永不杀** —— 重启自己不可能）→ health.commit 固定预算核对 → 结构化回执；核对失败现场保留、绝不自动回滚。',
+    '何时用：编排链的终步 —— 任务交付都并回了，要把运行中的实例切到新提交上并留下核对回执；何时不用：只想看现在跑的是哪个提交（GET /api/health 就有，不用发版）、或没把握这次改动能健康起得来（先在别处验证）。',
+    '怎么用：expected_commit 可选（给了就必须核对上才算 deployed；不给 = 核对可达性）；instance 可选（缺省 = 本实例；**别的实例本原语不覆盖** —— 每本副本走自己的端点，跨实例批量是编排器的事）；健康实例只回 status=verify_only（幂等：健康实例绝不杀；要真重启先在进程管理器里停掉它）。',
+    '边界：重启通道只走显式注册的 pid 登记文件（scripts/dev.mjs 的 dev-processes.json）；health 不可达且没有登记文件就如实报 failed（绝不自作主张 SIGKILL 别的进程或猜 pid）；SIGTERM 是唯一信号（预算内没退完就如实报，不升级信号）；pid 登记文件属于别的仓根也不动；health 轮询固定预算（缺省 10s/500ms），拿到 commit 才比对。',
+    '鉴权：与 stratix_task_assign 同一把尺 —— 当前端点的 driver 必须是本项目的活跃 driver，否则 driver_not_active。',
+    '错误：driver_not_active（当前端点不是活跃 driver）/ illegal_transition（instance 不是本端点服务的副本 —— 本原语不跨实例动手）/ internal_error（通道缺席 / health 不可达 / commit 核对不一致 / 本进程没有发版端口 —— 回执 details 带 restarted / observed_commit）。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      instance: { type: 'string', description: '可选：目标实例 id（缺省 = 本实例；别的实例本原语不覆盖）' },
+      expected_commit: { type: 'string', description: '可选：期望的运行中提交（40 位或短 SHA；给了就必须核对上）' },
+    },
+    required: [],
+  },
+  async handler(args, host) {
+    authorizeDriver(host, callerDriver(host));
+    const expectedCommit = optionalString(args, 'expected_commit');
+    const instance = optionalString(args, 'instance');
+    if (instance !== undefined) {
+      const endpointScope = host.getWorldState().activeInstanceId ?? DEFAULT_INSTANCE_ID;
+      if (instance !== endpointScope) {
+        throw new McpToolError('illegal_transition', `实例 ${instance} 的发版不归本端点管 —— 本原语只覆盖本端点服务的副本（每本副本走自己的 /mcp 端点；跨实例批量是编排器的事）`, {
+          hint: '切到那本副本的 /mcp 端点再发，或由编排器逐实例调用',
+        });
+      }
+    }
+    return serializedDeploy(host, expectedCommit);
+  },
+};
+
+/* ══════════════════ §4 stratix_escalate_report ══════════════════ */
+
+/**
+ * 升级台账 + 审计的一致性写口（discard 的 markDeliveryDiscard 同款纪律）：
+ * 账本先写、审计后记；审计记不上 ⇒ **账本回退**（把刚追加的那行撤掉，历史行不受影响）
+ * 并抛 internal_error —— 投递没落账就不算投出去（不静默吞掉）。
+ */
+const serializedEscalate = serializer(async (
+  host: McpHost,
+  input: {
+    readonly event: string;
+    readonly level: 'copilot' | 'human';
+    readonly taskId: string | null;
+    readonly context: string | null;
+    readonly by: string;
+  },
+): Promise<ReturnType<typeof toToolResult>> => {
+  const dataDir = requirePort(host.dataDir, '落盘目录', '未接 dataDir 的宿主');
+  const at = Date.now();
+  const deliveredTo = input.level === 'human'
+    ? path.join('escalations', 'human', `${at}-${input.event}.jsonl`)
+    : null;
+
+  const ledgerLine: JsonRecord = {
+    kind: 'escalation',
+    at,
+    level: input.level,
+    event: input.event,
+    task_id: input.taskId,
+    context: input.context,
+    by: input.by,
+    ...(deliveredTo !== null ? { delivered_to: deliveredTo } : {}),
+  };
+  const auditLine: EscalationAuditLine = {
+    kind: 'escalation_audit',
+    at,
+    actor: input.by,
+    level: input.level,
+    event: input.event,
+    taskId: input.taskId,
+    outcome: 'delivered',
+  };
+
+  const previous = await readLedgerLines(dataDir, ESCALATIONS_LEDGER_FILE_NAME);
+  try {
+    await writeLedgerLines(
+      dataDir,
+      ESCALATIONS_LEDGER_FILE_NAME,
+      [...previous, ledgerLine].slice(-ORCHESTRATION_AUDIT_MAX_LINES),
+    );
+  } catch (error) {
+    // 台账首写都没成 ⇒ 投递没落账（与审计失败同一句话 —— 不算投出去，不静默吞）。
+    throw new McpToolError('internal_error', `升级投递落盘失败：${error instanceof Error ? error.message : String(error)}`, {
+      hint: '查 service 进程日志确认 dataDir 是否可读写',
+    });
+  }
+  try {
+    await appendAuditLine(dataDir, ESCALATIONS_AUDIT_FILE_NAME, auditLine);
+    if (deliveredTo !== null) {
+      // 人类通道的投递落点：一行 jsonl（台账行的同形状落点文件）—— 有「投到哪了」可指。
+      const target = path.join(dataDir, deliveredTo);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.appendFile(target, `${JSON.stringify(ledgerLine)}\n`, { encoding: 'utf8', flag: 'a' });
+    }
+  } catch (error) {
+    // 审计记不上 ⇒ 账本回退（把刚追加的那行撤掉；历史行不受影响 —— discard 同款）。
+    try {
+      await writeLedgerLines(dataDir, ESCALATIONS_LEDGER_FILE_NAME, previous.slice(-ORCHESTRATION_AUDIT_MAX_LINES));
+    } catch { /* 回退也失败：失败审计如实喊一声（下面），不再静默吞 */ }
+    try {
+      await appendAuditLine(dataDir, ESCALATIONS_AUDIT_FILE_NAME, {
+        kind: 'escalation_audit',
+        at,
+        actor: input.by,
+        level: input.level,
+        event: input.event,
+        taskId: input.taskId,
+        outcome: 'ledger_failed',
+      });
+    } catch { /* 连失败审计都记不上：没有第三落点，只能靠进程日志 */ }
+    throw new McpToolError('internal_error', `升级投递落盘失败：${error instanceof Error ? error.message : String(error)}`, {
+      hint: '查 service 进程日志确认 dataDir 是否可读写；账本回退已做（历史行不受影响）',
+    });
+  }
+  return toToolResult(ok({
+    status: 'delivered',
+    level: input.level,
+    event: input.event,
+    task_id: input.taskId,
+    delivered_to: deliveredTo,
+    escalation_file: ESCALATIONS_LEDGER_FILE_NAME,
+    audit_file: ESCALATIONS_AUDIT_FILE_NAME,
+    at,
+    by: input.by,
+  }));
+});
+
+export const escalateReportTool: ToolSpec = {
+  name: 'stratix_escalate_report',
+  domain: 'escalate',
+  verb: 'report',
+  order: 34,
+  readOnly: false,
+  errors: ['invalid_arguments', 'driver_not_active', 'internal_error'],
+  description: [
+    '把一条编排事件按 level 投递出去并留痕：level=copilot 走副驾事件档案的追加口（copilot-events.jsonl 同一面，事件包 append 是 fire-and-forget），level=human 落人类通道台账（escalations.jsonl + escalations/human/ 落点文件）；回执带台账 / 审计文件名与落点，可追溯。',
+    '何时用：编排循环里判出「要升级」的事件（任务反复失败 / 门禁不过 / 发版核对不一致 / 依赖死锁）；何时不用：日常进度汇报（那是事件档案自己的事，不走这个口）—— 分级**规则**（哪类事件该升到哪级）不在本工具里，它属于编排策略（调用方自己判）。',
+    '怎么用：event 必填（一个机器可读的短标识，如 verification_loop_failed）；level 必填（copilot / human）；task_id 可选（升级归属的任务号）；context 可选（面向人的一句话死因，≤500 码点，逐字落台账）。',
+    '边界：只做**投递动作与留痕** —— 不做重试策略、不做分级规则、不阻塞调用方（投递失败如实报 internal_error，账本回退，不静默吞掉）；level=copilot 时事件包只记档案（扇出给副驾是档案口的既有语义），level=human 时另落一份人类可读的落点文件。',
+    '鉴权：与 stratix_task_assign 同一把尺 —— 当前端点的 driver 必须是本项目的活跃 driver，否则 driver_not_active。',
+    '错误：driver_not_active（当前端点不是活跃 driver）/ invalid_arguments（event / level 缺失或形状不对 / context 超长）/ internal_error（本进程没有落盘目录，或写台账 / 审计失败 —— 账本已回退）。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      event: { type: 'string', minLength: 1, maxLength: 120, description: '机器可读的事件短标识（如 verification_loop_failed）' },
+      level: { type: 'string', enum: ['copilot', 'human'], description: '投递通道：copilot = 副驾事件档案；human = 人类通道台账 + 落点文件' },
+      task_id: { type: 'string', description: '可选：升级归属的任务号' },
+      context: { type: 'string', maxLength: MAX_ESCALATION_CONTEXT_CODE_POINTS, description: `可选：面向人的一句话死因（≤${MAX_ESCALATION_CONTEXT_CODE_POINTS} 码点，逐字落台账）` },
+    },
+    required: ['event', 'level'],
+  },
+  async handler(args, host) {
+    authorizeDriver(host, callerDriver(host));
+    const event = requireString(args, 'event');
+    const level = optionalString(args, 'level');
+    if (level !== 'copilot' && level !== 'human') {
+      throw new McpToolError('invalid_arguments', 'level 只能是 copilot / human');
+    }
+    const taskId = optionalString(args, 'task_id') ?? null;
+    const contextRaw = optionalString(args, 'context');
+    if (contextRaw !== undefined && countCodePoints(contextRaw) > MAX_ESCALATION_CONTEXT_CODE_POINTS) {
+      throw new McpToolError('invalid_arguments', `context 超过 ${MAX_ESCALATION_CONTEXT_CODE_POINTS} 码点上限`, {
+        hint: '把死因压短后重试（context 会逐字落台账）',
+      });
+    }
+    return serializedEscalate(host, {
+      event,
+      level,
+      taskId,
+      context: contextRaw ?? null,
+      by: callerDriver(host),
+    });
+  },
+};
+
+/** 四件原语的清单序（server.ts 的 DEFAULT_MCP_TOOLS 按 order 排）。 */
+export const ORCHESTRATION_MCP_TOOLS: readonly ToolSpec[] = [
+  taskEventsTool,
+  deliveryMergeTool,
+  releaseDeployTool,
+  escalateReportTool,
+];

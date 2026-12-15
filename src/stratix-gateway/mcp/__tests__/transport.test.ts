@@ -92,7 +92,9 @@ describe('MCP 传输层', () => {
       'stratix_task_list',
       'stratix_task_wait',
       'stratix_unmerged_deliveries', // task_1797175679268_3（位次紧跟 task_wait）
-      'stratix_task_discard_delivery', // task_1797304699299_13（位次紧跟 unmerged_deliveries）
+      'stratix_task_events', // task_1797332795253_52（位次 3.45，紧跟 unmerged_deliveries）
+      'stratix_task_discard_delivery', // task_1797304699299_13（位次 3.5）
+      'stratix_delivery_merge', // task_1797332795253_52（位次 3.55，紧跟 discard_delivery）
       'stratix_task_cancel',
       'stratix_task_steer',
       'stratix_task_approve', // mission_1796679285548_11
@@ -149,6 +151,8 @@ describe('MCP 传输层', () => {
       'stratix_camera_focus_unit',
       'stratix_vision_describe',
       'stratix_eval_confirm', // v1.61（自循环 needs_driver 副驾确认）
+      'stratix_release_deploy', // task_1797332795253_52（v1.64 · release 域新开，排序位 33）
+      'stratix_escalate_report', // task_1797332795253_52（v1.64 · escalate 域新开，排序位 34）
     ]);
   });
 

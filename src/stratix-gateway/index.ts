@@ -26,6 +26,8 @@ import { ensureDirSync } from 'fs-extra';
 import { createAtlasInstanceService } from '../app/services/atlas-instance-service';
 import type { ChatTransportPort } from '../app/services/chat-service';
 import { createGitDeliveryLineageProbeNode } from '../app/services/delivery-lineage-node';
+import { createDeliveryMergeNode } from './service/delivery-merge-node';
+import { createReleaseDeployNode } from './service/release-deploy-node';
 import { createDispatchPolicyService } from '../app/services/dispatch-policy-service';
 import { gapRejectionOfCore } from '../app/services/gap-ledger-core-bridge';
 import { createGoalService } from '../app/services/goal-service';
@@ -690,6 +692,27 @@ export async function startGatewayService(
       ?? loadTaskById(db.getDatabase() as unknown as SqliteDatabaseLike, taskId)?.characterId,
     logger: (message) => console.warn(`[Stratix][gateway] ${message}`),
   });
+  // 交付并回口（@since task_1797332795253_52 · v1.64）：stratix_delivery_merge 的生产实现 ——
+  //   git merge --no-ff（超时 15s + 现场只保留不清洗），cwd 问 booted.resolveDispatchRoot
+  //   （与分支探针 / 血统探针同一个解析口：活跃实例的项目根）。
+  //   公共端点与副驾端点**同一个实例**（动作口无共享态 —— 串行化归 MCP 工具层的 promise 链）。
+  const mergeDeliveryNode = createDeliveryMergeNode({
+    cwd: () => booted.resolveDispatchRoot(),
+  });
+  // 端口窄口：host.mergeDelivery 只要「给分支与基线 → 回执」，node 的 isMerged 读口不进 host
+  //   （那是 stratix_unmerged_deliveries 既有探针的职责 —— 血统判定只有一份）。
+  const mergeDelivery = (input: { readonly branch: string; readonly baseCommit: string }) =>
+    mergeDeliveryNode.merge(input);
+  // 发版部署口（@since task_1797332795253_52 · v1.64）：stratix_release_deploy 的生产实现 ——
+  //   重启通道（读显式登记的 dev-processes.json，自己的 pid 永不杀）+ health.commit 预算核对。
+  //   ownPid = 本网关进程；pid 登记文件走缺省口径（XDG state 目录，与 scripts/runtime-paths.mjs
+  //   的 stateDir 同一份）。公共端点与副驾端点**同一个实例**。
+  const releaseDeployNode = createReleaseDeployNode({
+    ownPid: process.pid,
+  });
+  // 端口窄口：host.releaseDeploy 只要「给期望提交 → 回执」（actor / projectRoot 由工具层带）。
+  const releaseDeploy = (input: { readonly expectedCommit?: string; readonly actor: string; readonly projectRoot: string }) =>
+    releaseDeployNode.deploy(input);
   const mcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,
@@ -737,6 +760,11 @@ export async function startGatewayService(
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   公共端点挂上 —— 外部 driver 从这里给在跑的任务追加一条指令。
     ...(steerTask ? { steerTask } : {}),
+    // 编排原语两件执行面（task_1797332795253_52 · v1.64）：stratix_delivery_merge /
+    //   stratix_release_deploy 的落点 —— 公共端点与副驾端点同一个实例（编排循环在副驾端点
+    //   走收尾三步；公共端点留同一把尺子给外部 driver）。
+    mergeDelivery,
+    releaseDeploy,
     authorizeTaskPaths: (input) => taskPathAuthorization.authorize(input),
     ...(pullClaims ? pullClaims : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
@@ -791,6 +819,10 @@ export async function startGatewayService(
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   副驾端点一并挂上（与 stopTask 同款）—— 数据面保持同一份，将来开白名单不必再补接线。
     ...(steerTask ? { steerTask } : {}),
+    // 编排原语两件执行面（task_1797332795253_52 · v1.64）：与公共端点同一个实例 ——
+    //   副驾白名单里这四件编排工具已开，收尾三步（并回 → 发版 → 升级上报）在副驾端点走。
+    mergeDelivery,
+    releaseDeploy,
     authorizeTaskPaths: (input) => taskPathAuthorization.authorize(input),
     ...(pullClaims ? pullClaims : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
