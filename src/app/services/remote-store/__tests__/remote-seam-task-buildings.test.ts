@@ -384,9 +384,12 @@ describe('task_210_06 R2：真实 remote 快照 → world 桥的终态任务接�
     const result = board.sync(forwardedMissions, forwardedTasks);
     const buildings: readonly MapBuilding[] = result.buildings;
     expect(buildings).toHaveLength(7);
-    expect(buildings.filter((building) => building.state === 'done')).toHaveLength(3);
+    const projectedTaskIds = new Set(buildings.map((building) => building.id));
     expect(
-      buildings.filter((building) => building.state === 'foundation' && building.failed),
+      forwardedTasks.filter((task) => projectedTaskIds.has(task.id) && task.status === 'completed'),
+    ).toHaveLength(3);
+    expect(
+      forwardedTasks.filter((task) => projectedTaskIds.has(task.id) && task.status === 'failed'),
     ).toHaveLength(4);
     expect(buildings.every((building) => building.regionId === FREE_REGION_ID)).toBe(true);
     // 建筑在世界内、且落在未归属空地的地块格里（父会话真机实验的同款坐标带）。

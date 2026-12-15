@@ -64,7 +64,7 @@ function entry(
   };
 }
 
-test('假数据闭环：timeline → worldAt → 窗色/工位/位置/批准计数；同事件集两次回放逐字节一致', async () => {
+test('假数据闭环：timeline → worldAt → 静态设施/工位/位置/批准计数；同事件集两次回放逐字节一致', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'task-214-closed-loop-'));
   const db = new Database(path.join(dir, 'timeline.sqlite'));
   try {
@@ -100,26 +100,40 @@ test('假数据闭环：timeline → worldAt → 窗色/工位/位置/批准计�
       taskOf('research', 'ch_research', 'research'),
       taskOf('build', 'ch_build', 'development', ['research']),
     ]).buildings;
+    const researchStation = buildings.find((item) => item.id === 'research')!;
+    const buildStationBefore = buildings.find((item) => item.id === 'build')!;
 
     const before = worldAt(BASE + 550, beats, [], buildings);
-    const researchBefore = before.buildings.find((item) => item.id === 'research')!;
-    const buildBefore = before.buildings.find((item) => item.id === 'build')!;
-    expect(researchBefore).toMatchObject({ phase: 'awaiting_approval', windowLight: 'progress', facilityType: 'library' });
-    expect(buildBefore).toMatchObject({ phase: 'running', windowLight: 'progress', stationLit: false, facilityType: 'workshop' });
+    const researchBefore = before.buildings.find((item) => item.facilityType === 'library')!;
+    const buildBefore = before.buildings.find((item) => item.facilityType === 'workshop')!;
+    expect(researchBefore).toMatchObject({ facilityType: 'library' });
+    expect(buildBefore).toMatchObject({ facilityType: 'workshop' });
+    expect(before.buildings.every((item) =>
+      !('phase' in item) && !('windowLight' in item) && !('stationLit' in item)
+    )).toBe(true);
+    expect(buildStationBefore).toMatchObject({ stationLit: false, facilityType: 'workshop' });
     const researchUnitBefore = before.units.find((item) => item.characterId === 'ch_research')!;
     expect(researchUnitBefore).toMatchObject({
-      x: researchBefore.x,
-      y: researchBefore.y,
+      x: researchStation.x,
+      y: researchStation.y,
       phase: 'awaiting_approval',
       posture: 'awaiting',
     });
+    expect(before.units.find((item) => item.characterId === 'ch_build')).toMatchObject({
+      phase: 'running',
+      posture: 'work',
+    });
 
     const after = worldAt(BASE + 750, beats, [], buildings);
-    const researchAfter = after.buildings.find((item) => item.id === 'research')!;
-    const buildAfter = after.buildings.find((item) => item.id === 'build')!;
-    expect(researchAfter).toMatchObject({ phase: 'completed', windowLight: 'success' });
+    const researchAfter = after.buildings.find((item) => item.facilityType === 'library')!;
+    expect(researchAfter).toEqual(researchBefore);
+    const researchUnitAfter = after.units.find((item) => item.characterId === 'ch_research')!;
+    expect(researchUnitAfter).toMatchObject({ phase: 'completed', posture: 'idle' });
+    const buildAfter = new MapBoard().sync([], [
+      { ...taskOf('research', 'ch_research', 'research'), status: 'completed', endedAt: BASE + 700 },
+      taskOf('build', 'ch_build', 'development', ['research']),
+    ]).buildings.find((item) => item.id === 'build')!;
     expect(buildAfter.stationLit).toBe(true);
-    expect(after.units.find((item) => item.characterId === 'ch_research')?.posture).toBe('idle');
 
     const replayOnce = Buffer.from(JSON.stringify(after));
     const replayTwice = Buffer.from(JSON.stringify(worldAt(BASE + 750, beats, [], buildings)));
