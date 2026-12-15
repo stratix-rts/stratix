@@ -36,6 +36,11 @@ import {
   type ManualPlacement,
   type WorldSnapshot,
 } from './pose-projection';
+import {
+  resolveTimelineVersion,
+  timelineVersionAt,
+  type TimelineVersionAt,
+} from './replay-priority';
 import type { MapBuilding } from './task-building';
 
 interface TimelineProjectionPayload {
@@ -120,6 +125,12 @@ export interface ReplayProjectionInput {
   readonly manualPlacements: readonly ManualPlacement[];
   /** 建筑锚点（已并入手动摆过的建筑坐标）。 */
   readonly buildings: readonly MapBuilding[];
+  /**
+   * 版本旁路（@since task_1797294485098_1 · R3；可选 —— 空时间线不挂，保持旧形状）。
+   *   与节拍**并行**的旁路结构：节拍形状一个字段都不加（taskTimelineToReplayBeats
+   *   的输出口径不变 —— 既有 `toEqual(taskTimelineToReplayBeats(...))` 守卫不吃惊）。
+   */
+  readonly versions?: readonly TimelineVersionAt[];
 }
 
 /** 组装投影输入所需的原料。 */
@@ -141,6 +152,8 @@ export interface ReplayProjectionSource {
  *      「手动压自动」的裁决只在 pose-projection 一处，这里不另判）；
  *   ③ 建筑摆位 = scope='building' 的手动摆位**覆盖**同名建筑的锚点坐标
  *      （用户把建筑摆哪 ⇒ 建筑就在哪；没摆过的建筑照旧用锚点）。
+ *   ④ 版本旁路（R3）= 每条时间线事件的版本解析（事件带了按事件；旧事件回退
+ *      当前事实源）—— 与节拍并行的旁路，节拍形状一个字段都不加。
  */
 export function buildReplayProjectionInput(
   source: ReplayProjectionSource
@@ -166,10 +179,14 @@ export function buildReplayProjectionInput(
     const override = buildingOverrides.get(building.id);
     return override ? { ...building, x: override.x, y: override.y } : building;
   });
+  const versions = source.entries.length > 0
+    ? source.entries.map((entry) => ({ at: entry.at, ...resolveTimelineVersion(entry) }))
+    : undefined;
   return {
     beats: taskTimelineToReplayBeats(source.entries),
     manualPlacements,
     buildings,
+    ...(versions ? { versions } : {}),
   };
 }
 
@@ -188,7 +205,17 @@ export function worldAtFromTimeline(
   input: ReplayProjectionInput,
   bounds?: Bounds
 ): WorldSnapshot {
-  return bounds === undefined
+  // 版本三档（R3）：t 时刻的版本（事件档 ≤t 最后一条 / 快照兜底流首 / 双缺省不挂）。
+  const version = timelineVersionAt(input.versions, t);
+  const snapshot = bounds === undefined
     ? worldAt(t, input.beats, input.manualPlacements, input.buildings)
     : worldAt(t, input.beats, input.manualPlacements, input.buildings, bounds);
+  return version === undefined
+    ? snapshot
+    : {
+        ...snapshot,
+        packageVersion: version.packageVersion,
+        recipeVersion: version.recipeVersion,
+        versionSource: version.versionSource,
+      };
 }

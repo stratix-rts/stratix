@@ -283,6 +283,8 @@ import {
   type ManualPlacement,
 } from '../../world/objects/pose-projection';
 import { BUILDING_SIZE, MapBoard, type MapBuilding } from '../../world/objects/task-building';
+// 时间线版本盖章（task-214 §10-2 · R3）：包/配方版本号随事件落库 —— 合并口径只有 world 这一份。
+import { withTimelineVersionFields } from '../../world/objects/replay-priority';
 // 站位投影（@since mission_1796651148231_9）：回放化身站哪 = 投影（手动摆位 > 设施锚点 > 基地待命位）。
 //   算法只有一份（world 侧）；hud 不许 import world（LAW-1）⇒ 组合根把实现接给 hud 的回放控制器。
 // 站位种子键（@since v3.3，task_185 / M1-11）：**按副本分区** —— 旧全局键只用于一次性迁移，迁完即删。
@@ -2479,9 +2481,12 @@ async function boot(): Promise<void> {
       //   落盘后「这单挂过没 / 批准过没 / 取消过没」才查得到（回放也不再只有 4 类节拍）。
       //   写归 service（铁律 6：SQLite 只由 service 进程写）；失败只记日志，不绑架任务回路。
       persistTimeline: (entry) => {
-        void appendServiceTimeline(entry, { baseUrl: serviceBaseUrl }).then((result) => {
+        // 包/配方版本随事件落库（task-214 §10-2）：写侧统一经 world 的盖章助手
+        //   （既有 payload 键一个不丢）；旧事件读侧自会回退当前版本。
+        const stamped = withTimelineVersionFields(entry);
+        void appendServiceTimeline(stamped, { baseUrl: serviceBaseUrl }).then((result) => {
           if (!result.ok) {
-            console.warn(`[TaskTimeline] 时间线追加被拒（${entry.taskId}/${entry.type}）：${result.error ?? 'unknown'}`);
+            console.warn(`[TaskTimeline] 时间线追加被拒（${stamped.taskId}/${stamped.type}）：${result.error ?? 'unknown'}`);
           }
         });
       },
