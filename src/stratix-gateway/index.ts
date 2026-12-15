@@ -6,13 +6,15 @@
  * - 嵌入式模式：在 Electron 内部运行，仅本地访问
  *
  * 启动序列（前后端分离 A4 / task_080）：**先挂活体健康路由，再 boot service，最后挂业务路由**——
- *   ① GET /api/health（不依赖 SQLite 与业务服务，body 用 booted 区分启动相位）；
+ *   ① GET /api/health（不依赖 SQLite 与业务服务，body 用 booted 区分启动相位，
+ *     version / commit 随响应携带运行身份 —— 发版验收探针不再被迫改走 git log 核验）；
  *   ② SQLite 初始化 + 存储件（A3）；
  *   ③ boot service（A1 组合根 + A2 执行环 + A3 存储 + 世界态恢复 + agent 探测）；
  *   ④ 挂业务路由（含 /mcp —— 其数据面指向**本进程** service 的那份 core store）。
  *   boot 失败即进程退出：半启动的 gateway（业务路由已挂但大脑没醒）比不启动更糟。
  */
 
+import fs from 'fs';
 import http from 'http';
 import path from 'path';
 
@@ -193,6 +195,30 @@ let defaultApp: express.Application | null = null;
 let defaultServer: http.Server | null = null;
 
 /**
+ * 本进程 package.json 的 version 字段（活体健康路由的 version 字段事实源）。
+ *
+ * why fs.readFileSync 自 __dirname 向上解析，不用 require / 静态 import：
+ *   - 静态 import JSON：解析失败会打断模块加载 —— 活体健康信封属启动最前段
+ *     （先于一切服务装配），元数据缺失必须**降级成 'unknown'**（探针不许 5xx）；
+ *   - require('../package.json')：tsx 直跑（dev 与测试的启动姿势）下不可靠，
+ *     真机探针已复现 version="unknown"。readFileSync 失败可就地兜住成降级值。
+ *   - src/stratix-gateway 与 dist/stratix-gateway **向上两级**同落仓根：
+ *     dev（tsx 直跑 ts）与生产（dist js）同一套解析。
+ */
+function captureRuntimePackageVersion(): string {
+  try {
+    const packageJson = JSON.parse(
+      fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8')
+    ) as { version?: unknown };
+    return typeof packageJson.version === 'string' && packageJson.version.length > 0
+      ? packageJson.version
+      : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/**
  * 启动 Gateway 服务
  * 
  * @param options 服务配置
@@ -208,6 +234,10 @@ export async function startGatewayService(
   //   把凭据备好（agent 探测、任务执行环启动时环境已齐）。位置不许再往后挪。
   importSystemdCredentials();
   const runtimeIdentity = captureRuntimeIdentity();
+  // 活体健康路由的运行身份字段（version / commit）：启动时一次性捕获，构造路由时闭包注入 ——
+  //   请求热路径只读闭包，不跑 git、不读盘；发版验收探针据此在 boot 前段核验运行版本，
+  //   不再被迫改走 git log。
+  const runtimePackageVersion = captureRuntimePackageVersion();
   // task_238：启动时一次性核对 task-engine 构建指纹（与 runtime identity 同语义 ——
   // 证据 = 本进程启动时磁盘上真实参与加载的那份包）。stale / 缺 manifest 时这里只如实记录，
   // 硬拦截发生在 /health 的 build.taskEngine 字段与发布后核实门（fresh!==true 即 fail）。
@@ -238,7 +268,14 @@ export async function startGatewayService(
   // 创建 Express 应用
   const app = express();
   let serviceBooted = false;
-  app.use(createHealthRoutes({ isBooted: () => serviceBooted }));
+  // 活体健康路由（启动序列 ①，src/stratix-gateway/service/health-routes.ts）：先于 SQLite 初始化
+  //   与 bootStratixService 挂载，位于 CORS / 业务路由之前 —— 端口开始监听的那一刻起
+  //   GET /api/health 就必须 200（健康路由注册先于 listen，监听与注册之间零时序缺口）。
+  app.use(createHealthRoutes({
+    isBooted: () => serviceBooted,
+    version: () => runtimePackageVersion,
+    commit: () => runtimeIdentity.commit,
+  }));
   // StatusSync（老的状态同步 WS）的端口：与 vite proxy 的 /ws → ws://127.0.0.1:7525 对齐。
   const WS_PORT = parseInt(process.env.WS_PORT || '7525', 10);
   const TEXTURES_DIR = path.join(dataDir, 'textures');
