@@ -17,7 +17,7 @@
  *   手工位给**素材/形制升级**用，源码哈希给**合成逻辑升级**用。
  */
 
-export const BUILDING_COMPOSER_VERSION = 'r1-c6208f72';
+export const BUILDING_COMPOSER_VERSION = 'r1-20733341';
 
 /**
  * 参与源码哈希的建筑合成器源码文件（相对本目录，顺序固定）。

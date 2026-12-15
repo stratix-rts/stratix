@@ -49,8 +49,6 @@ import {
   MOVE_RIPPLE_STYLE,
   QUEUED_BADGE_STYLE,
   TASK_FX_STYLE,
-  cardFlipScaleX,
-  cardFlipShowsFront,
   expGainLabel,
   flowDashSegments,
   flowFadeAlpha,
@@ -512,68 +510,6 @@ export class TaskFxLayer {
     this.scene.time.delayedCall(INTERACTION_FX_METRICS.command.rippleGapMs, () => {
       if (this.destroyed) return;
       this.ripple(x, y, style);
-    });
-  }
-
-  /**
-   * 任务被认领时的 3D 翻卡：背面灰 → 正面亮色 + 图标（DEMO-PLAN §4）。
-   * 一次性演出：翻面 → 停留 → 淡出（认领的"啪"一下，看完不留残影）。
-   */
-  flipCard(x: number, y: number): void {
-    if (this.destroyed) return;
-    const metrics = INTERACTION_FX_METRICS.cardFlip;
-    const graphics = this.scene.add.graphics();
-    const container = this.scene.add.container(x, y, [graphics]);
-    container.setDepth(COMMAND_FX_DEPTH.world);
-    const state = { progress: 0 };
-
-    const draw = (): void => {
-      const front = cardFlipShowsFront(state.progress);
-      graphics.clear();
-      // 卡片本体（本地坐标：中心为锚）。
-      const width = this.interactionStyle.cardWidthPx;
-      const height = this.interactionStyle.cardHeightPx;
-      graphics.fillStyle(
-        front ? this.interactionStyle.cardFrontColor : this.interactionStyle.cardBackColor,
-        1
-      );
-      graphics.fillRoundedRect(-width / 2, -height / 2, width, height, 6);
-      if (front) {
-        // 正面图标：一把小锤（"有人开工了"）—— 用图形画，不用 emoji（emoji 不受颜色控制）。
-        graphics.fillStyle(this.interactionStyle.cardIconColor, 1);
-        graphics.fillRoundedRect(-7, -12, 14, 5, 2); // 锤头
-        graphics.fillRoundedRect(-1.6, -8, 3.2, 15, 1.4); // 锤柄
-      } else {
-        // 背面：一条暗色横线（未认领的"空卡"感）。
-        graphics.fillStyle(this.interactionStyle.cardIconColor, 0.35);
-        graphics.fillRoundedRect(-width / 4, -2, width / 2, 3, 1.5);
-      }
-    };
-
-    draw();
-    this.scene.tweens.add({
-      targets: state,
-      progress: 1,
-      duration: metrics.durationMs,
-      ease: 'Cubic.easeInOut',
-      onUpdate: () => {
-        // 3D 假翻转：横向缩放 |cos(πp)|（1 → 侧棱 → 1），过半换面。
-        container.setScale(cardFlipScaleX(state.progress), 1);
-        draw();
-      },
-      onComplete: () => {
-        // 停留一会儿再淡出（翻完立刻消失会像闪屏）。
-        this.scene.tweens.add({
-          targets: container,
-          alpha: 0,
-          delay: metrics.holdMs,
-          duration: 250,
-          ease: 'Cubic.In',
-          onComplete: () => {
-            container.destroy();
-          },
-        });
-      },
     });
   }
 

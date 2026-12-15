@@ -258,8 +258,9 @@ describe('task_210_06 R3：remote 场景态重放（延迟 + 副本守卫）', (
     const result = new MapBoard({ bounds: WORLD_BOUNDS }).sync(missions, tasks);
     const buildings: readonly MapBuilding[] = result.buildings;
     expect(buildings).toHaveLength(7);
-    expect(buildings.filter((building) => building.state === 'done')).toHaveLength(3);
-    expect(buildings.filter((building) => building.state === 'foundation' && building.failed)).toHaveLength(4);
+    const projectedTaskIds = new Set(buildings.map((building) => building.id));
+    expect(tasks.filter((task) => projectedTaskIds.has(task.id) && task.status === 'completed')).toHaveLength(3);
+    expect(tasks.filter((task) => projectedTaskIds.has(task.id) && task.status === 'failed')).toHaveLength(4);
     expect(buildings.every((building) => building.regionId === FREE_REGION_ID)).toBe(true);
 
     // ⑧ 补发语义：只发一次、发的就是 worldStore 现读态（不新建数据 —— 同一引用）。

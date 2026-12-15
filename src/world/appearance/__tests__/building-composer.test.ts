@@ -1,5 +1,3 @@
-import type { WindowLightState } from '../../../core/theme/visual-spec';
-import { WORLD_WINDOW_LIGHT_COLORS } from '../../theme';
 import {
   BuildingComposer,
   compositionBytes,
@@ -9,9 +7,9 @@ import {
 import {
   BUILDING_LAYER_KEYS,
   BUILDING_MAX_SLOTS,
+  recipeSpec,
   variantSpec,
   type BuildingDrawOp,
-  type BuildingVisualState,
 } from '../building-part-registry';
 
 function makeSpec(over: Partial<BuildingComposeSpec> = {}): BuildingComposeSpec {
@@ -20,10 +18,6 @@ function makeSpec(over: Partial<BuildingComposeSpec> = {}): BuildingComposeSpec 
     variant: 'tower',
     recipe: 'landmark',
     seed: 0x12345678,
-    state: 'complete',
-    windowLights: ['progress', 'success', 'danger', 'cancelled'],
-    litWindows: 4,
-    ownLight: 'success',
     wallColor: 0x39415a,
     roofColor: 0x1e1b2e,
     glassColor: 0x0e1226,
@@ -63,77 +57,64 @@ describe('BuildingComposer：确定性种子与烘焙缓存', () => {
   });
 });
 
-describe('BuildingComposer：六态只改可见层集合', () => {
-  test('六态切换复用未变层，只有可见性或状态件内容进入 changedLayers', () => {
+describe('BuildingComposer：配方只改可见层与相关部件', () => {
+  test('切换配方可见层时复用未变层，只有可见性或部件内容进入 changedLayers', () => {
     const composer = new BuildingComposer();
-    let composition = composer.compose(makeSpec({ state: 'foundation' }));
-    const transitions: Array<[BuildingVisualState, string[]]> = [
-      ['construction', ['accessory']],
-      ['complete', ['wall', 'roof', 'accessory']],
-      ['damaged', ['wall', 'roof', 'status']],
-      ['abandoned', ['status']],
-      ['hidden', ['base', 'openings', 'status']],
+    const standard = recipeSpec('standard').parts;
+    let composition = composer.compose(makeSpec({ parts: standard }));
+    const transitions: Array<[BuildingComposeSpec['parts'], string[]]> = [
+      [{ ...standard, wall: [], roof: [], accessory: ['accessory.scaffold'] }, ['wall', 'roof', 'accessory']],
+      [{ ...standard, wall: [], roof: [] }, ['accessory']],
+      [{ ...standard, wall: [], openings: [], roof: [] }, ['openings']],
     ];
 
-    for (const [state, expectedChanged] of transitions) {
+    for (const [parts, expectedChanged] of transitions) {
       const previous = composition;
-      const update = composer.updateState(previous, { state });
+      const update = composer.updateState(previous, { parts });
       expect(update.changedLayers).toEqual(expectedChanged);
       for (const layer of BUILDING_LAYER_KEYS) {
-        const contentMayChange =
-          layer === 'status' && ['damaged', 'abandoned', 'hidden'].includes(state);
-        if (!contentMayChange) {
+        if (!expectedChanged.includes(layer)) {
           expect(update.composition.layers[layer]).toBe(previous.layers[layer]);
         }
       }
       composition = update.composition;
     }
-    expect(composition.visibleLayers).toEqual([]);
+    expect(composition.visibleLayers).toEqual(['base']);
   });
 
-  test('只改窗色时墙、基座、屋顶等无关层原样复用', () => {
+  test('只改环境窗色时墙、基座等无关层原样复用', () => {
     const composer = new BuildingComposer();
     const before = composer.compose(makeSpec());
-    const update = composer.updateState(before, {
-      windowLights: ['cancelled', 'danger', 'success', 'progress'],
-    });
+    const update = composer.updateState(before, { glassColor: 0xf0a020 });
 
-    expect(update.changedLayers).toEqual(['openings']);
+    expect(update.changedLayers).toEqual(['openings', 'roof']);
     expect(update.composition.layers.openings).not.toBe(before.layers.openings);
+    expect(update.composition.layers.wall).toBe(before.layers.wall);
+    expect(update.composition.layers.base).toBe(before.layers.base);
   });
 });
 
-describe('BuildingComposer：窗数与四色像素采样', () => {
-  test.each([0, 1, 4, 8])('任务数 %i ⇒ 窗数 min(任务数, 6)', (taskCount) => {
-    const lights = Array.from({ length: taskCount }, () => 'progress' as const);
-    const composition = new BuildingComposer().compose(
-      makeSpec({ windowLights: lights, litWindows: lights.length })
-    );
+describe('BuildingComposer：固定窗位与环境色像素采样', () => {
+  test.each([0, 1, 4, 8])('历史任务数 %i 不再是合成输入，窗数固定为 6', (taskCount) => {
+    const composition = new BuildingComposer().compose(makeSpec({ seed: taskCount }));
 
-    expect(composition.layers.openings.ops).toHaveLength(
-      Math.min(taskCount, BUILDING_MAX_SLOTS)
-    );
+    expect(composition.layers.openings.ops).toHaveLength(BUILDING_MAX_SLOTS);
   });
 
-  test('48×48 原生像素画布上四窗色两两可辨，最小 RGB 欧氏色距 > 100', () => {
+  test('48×48 原生像素画布上六扇窗均为同一环境色', () => {
     const composition = new BuildingComposer().compose(makeSpec());
     const raster = rasterize48(composition);
     const geometry = variantSpec('tower');
-    const samples = composition.spec.windowLights.map((state, index) => {
+    const samples = Array.from({ length: BUILDING_MAX_SLOTS }, (_, index) => {
       const column = index % geometry.windowColumns.length;
       const row = Math.floor(index / geometry.windowColumns.length);
       const x = geometry.windowColumns[column] + 24 + geometry.windowSize / 2;
       const y = geometry.windowFirstRowY + row * geometry.windowRowStep + 36 + geometry.windowSize / 2;
-      const actual = raster.sample(x, y);
-      expect(actual).toEqual(rgb(WORLD_WINDOW_LIGHT_COLORS[state]));
-      return actual;
+      return raster.sample(x, y);
     });
 
-    const distances = pairwiseDistances(samples);
-    expect(Math.min(...distances.map((entry) => entry.distance))).toBeGreaterThan(100);
-    expect(distances.map((entry) => Math.round(entry.distance * 100) / 100)).toEqual([
-      214.79, 111.36, 177.7, 241.0, 130.87, 151.24,
-    ]);
+    expect(samples).toEqual(Array.from({ length: BUILDING_MAX_SLOTS }, () => rgb(0x0e1226)));
+    expect(new Set(samples.map((sample) => sample.join(','))).size).toBe(1);
   });
 });
 
@@ -207,24 +188,4 @@ function rasterize48(composition: BuildingComposition): Raster48 {
 
 function rgb(color: number): [number, number, number] {
   return [(color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff];
-}
-
-function pairwiseDistances(samples: readonly [number, number, number][]): Array<{
-  left: WindowLightState;
-  right: WindowLightState;
-  distance: number;
-}> {
-  const states: WindowLightState[] = ['progress', 'success', 'danger', 'cancelled'];
-  const result: Array<{ left: WindowLightState; right: WindowLightState; distance: number }> = [];
-  for (let left = 0; left < samples.length; left += 1) {
-    for (let right = left + 1; right < samples.length; right += 1) {
-      const distance = Math.hypot(
-        samples[left][0] - samples[right][0],
-        samples[left][1] - samples[right][1],
-        samples[left][2] - samples[right][2]
-      );
-      result.push({ left: states[left], right: states[right], distance });
-    }
-  }
-  return result;
 }

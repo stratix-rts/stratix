@@ -1,34 +1,23 @@
 /**
- * 文件职责：**建筑部件登记**（建筑合成器的部件表）—— 六层 × 六态 × 变体 × 配方。
- *   方案来源：reports/design/task-214/concepts/SYNTHESIS.md §1
- *     （「建筑合成器照搬人物合成器（character-composer.ts / part-registry.ts / bake-cache-key.ts）：
- *       六层（基座 / 墙体 / 门窗 / 屋顶 / 附属物 / 状态件）× 变体 × 配方 × 确定性种子 × 烘焙缓存；
- *       六态 = 哪几层可见，不画六张整图」）
- *     + 03-remetaphor/CONCEPT.md §5.1（Mission.phase → 楼体六态）。
+ * 文件职责：**静态设施部件登记**（建筑合成器的部件表）—— 六层 × 变体 × 配方。
+ *   依据 OWNER-REVIEW-2026-12-14.md §二十三：设施外观由包配方决定，
+ *   任务相位不决定可见层、窗色、施工件或状态记号。
  * 输入：无（常量表 + 纯函数）。
- * 输出：层序表 / 六态的可见层集合 / 变体（设施类型）表 / 配方（部件组合）表 / 部件目录。
+ * 输出：层序表 / 变体（设施类型）表 / 配方（部件组合）表 / 部件目录。
  * 禁止事项：
  *   1. import phaser —— 登记册是**纯数据**；绘制由合成器出「绘制指令」，渲染层落笔
  *      （world 层零 DOM，也零渲染引擎依赖）；
  *   2. 存素材路径 —— 建筑部件全部**程序化占位**（纯代码绘制），不引外部素材；
- *   3. 在这里判任务状态 —— 六态是**表现层**的投影，任务真相在 core
- *      （投影见 objects/task-building.ts 的 buildingVisualStateFor）。
+ *   3. 在这里判任务状态 —— 登记册只描述静态设施部件，不接收任务相位。
  *
- * ★ 六层（SPEC 点名的六层，一层不少）：
- *   base 基座 · wall 墙体 · openings 门窗 · roof 屋顶 · accessory 附属物 · status 状态件。
- *
- * ★ 六态 = 哪几层可见（SYNTHESIS §1 的原话「不画六张整图」）：
- *   地基 / 施工中 / 完工 / 受损 / 废弃 / 隐藏 —— 每态给一张**可见层集合**，
- *   切态只改这张集合，层的产物原样复用（见 building-composer.ts 的增量更新路径）。
+ * ★ 六层（base / wall / openings / roof / accessory / status）只定义叠放次序；
+ *   实际可见层完全由配方的部件清单决定，空层不显示。
  *
  * ★ 变体 × 配方 × 种子 各管一段（照搬人物合成器的「部位 × 变体 × 随机化」三段式）：
  *   变体（variant）= **设施类型**（图书馆 / 机房 / 实验室 / 画室 / 广场 / 仓库）→ 决定**几何**；
  *   配方（recipe）= **部件组合**（这一层用哪些部件）→ 决定**长相**；
  *   种子（seed）  = 确定性随机 → 决定**细节**（测量桩、屋檐齿数、天线高度…）。
  */
-
-import type { WindowLightState } from '../../core/theme/visual-spec';
-import { WORLD_WINDOW_LIGHT_COLORS } from '../theme';
 
 /**
  * 建筑层键（六层）。
@@ -38,31 +27,16 @@ import { WORLD_WINDOW_LIGHT_COLORS } from '../theme';
 export type BuildingLayerKey =
   /** 基座：地块台面（框线 + 四角角块 + 围挡）。 */
   | 'base'
-  /** 墙体：楼身实体（完工态才有；施工态是脚手架，属附属物）。 */
+  /** 墙体：楼身实体。 */
   | 'wall'
-  /** 门窗：窗阵（一扇窗 = 一个任务，窗色 = 任务状态）。 */
+  /** 门窗：固定窗阵，颜色只随昼夜环境色变化。 */
   | 'openings'
-  /** 屋顶：屋顶帽 + 天线 + 完工塔灯。 */
+  /** 屋顶：屋顶帽、天线与环境色塔灯。 */
   | 'roof'
-  /** 附属物：施工设施（脚手架 + 斜撑 + 顶杆）。 */
+  /** 附属物：配方选择的静态附属设施。 */
   | 'accessory'
-  /** 状态件：态的记号（受损 = 绯红叉，废弃 = 灰斜杠）。 */
+  /** 状态件：可选静态记号层；默认配方为空。 */
   | 'status';
-
-/** 建筑六态（= 哪几层可见）。 */
-export type BuildingVisualState =
-  /** 地基：还没动工（框 + 暗窗）。 */
-  | 'foundation'
-  /** 施工中：脚手架 + 吊臂在转。 */
-  | 'construction'
-  /** 完工：楼身 + 屋顶帽 + 逐扇亮窗。 */
-  | 'complete'
-  /** 受损：绯红叉 + 出烟。 */
-  | 'damaged'
-  /** 废弃：灰斜杠 + 不冒烟。 */
-  | 'abandoned'
-  /** 隐藏：不画（可见层集合为空）。 */
-  | 'hidden';
 
 /**
  * 绘制指令（合成器产物 → 渲染层落笔）。
@@ -127,8 +101,8 @@ export interface BuildingLayerSpec {
 /**
  * 六层的层序表（叠放次序 = 基座 → 墙体 → 门窗 → 屋顶 → 附属物 → 状态件）。
  *
- * why 状态件排最后：记号（叉 / 斜杠）压在最上面才看得见；
- *   附属物排在屋顶之上：吊臂与脚手架是施工设施，压在楼身之上才对。
+ * why 状态件排最后：配方若选择静态记号，应压在最上面才看得见；
+ *   附属物排在屋顶之上，保持既有六层叠放契约。
  */
 export const BUILDING_LAYERS: readonly BuildingLayerSpec[] = Object.freeze([
   { key: 'base', label: '基座', z: 0 },
@@ -144,98 +118,12 @@ export const BUILDING_LAYER_KEYS: readonly BuildingLayerKey[] = Object.freeze(
   BUILDING_LAYERS.map((layer) => layer.key)
 );
 
-/** 六态的一项（= 可见层集合 + 语义注记）。 */
-export interface BuildingStateSpec {
-  /** 态键。 */
-  readonly key: BuildingVisualState;
-  /** 态的中文名。 */
-  readonly label: string;
-  /** 该态**可见的层**（六态 = 这张集合，不画六张整图）。 */
-  readonly visibleLayers: readonly BuildingLayerKey[];
-  /** 语义注记（为什么是这几层）。 */
-  readonly note: string;
+/** 配方实际使用的层就是可见层；空层不占显示节点。 */
+export function visibleLayersForRecipe(
+  parts: Readonly<Record<BuildingLayerKey, readonly string[]>>
+): readonly BuildingLayerKey[] {
+  return BUILDING_LAYER_KEYS.filter((layer) => parts[layer].length > 0);
 }
-
-/**
- * 六态的可见层集合。
- *
- * ★ why 这张表是「六态」的唯一真相（SYNTHESIS §1：「六态 = 哪几层可见」）：
- *   - 地基：只有地块与暗窗（没动工，没有楼身）；
- *   - 施工中：地块 + 窗 + 施工设施（脚手架；吊臂是演出动画件，由渲染层单独驱动）；
- *   - 完工：地块 + 楼身 + 窗 + 屋顶（塔灯在屋顶层，全部亮窗后才亮）；
- *   - 受损 / 废弃：地块 + 窗 + 状态记号（叉 / 斜杠），**不出楼身**（工地停了）；
- *   - 隐藏：空集合（一层都不画）。
- */
-export const BUILDING_STATES: readonly BuildingStateSpec[] = Object.freeze<readonly BuildingStateSpec[]>([
-  {
-    key: 'foundation',
-    label: '地基',
-    visibleLayers: Object.freeze(['base', 'openings']),
-    note: '还没动工：只有地块框与暗窗（待办的窗是暗的，读得出「还没开工」）。',
-  },
-  {
-    key: 'construction',
-    label: '施工中',
-    visibleLayers: Object.freeze(['base', 'openings', 'accessory']),
-    note: '在施工：脚手架与顶杆（附属物层）压在楼身该在的位置上，窗是推进档的琥珀。',
-  },
-  {
-    key: 'complete',
-    label: '完工',
-    visibleLayers: Object.freeze(['base', 'wall', 'openings', 'roof']),
-    note: '已完工：楼身（墙体）+ 屋顶帽与塔灯（屋顶），窗逐扇点亮。',
-  },
-  {
-    key: 'damaged',
-    label: '受损',
-    visibleLayers: Object.freeze(['base', 'openings', 'status']),
-    note: '出了问题：绯红叉（状态件）+ 冒烟（渲染层的烟雾画布），楼身不画。',
-  },
-  {
-    key: 'abandoned',
-    label: '废弃',
-    visibleLayers: Object.freeze(['base', 'openings', 'status']),
-    note: '不做了：灰斜杠（状态件），**不冒烟**（取消不是出了问题）。',
-  },
-  {
-    key: 'hidden',
-    label: '隐藏',
-    visibleLayers: Object.freeze([]),
-    note: '不参与绘制：可见层集合为空（当前世界里没有触发源，留给「任务被撤回」这类场景）。',
-  },
-]);
-
-/** 态键 → 规格。 */
-export const BUILDING_STATE_SPECS: Readonly<Record<BuildingVisualState, BuildingStateSpec>> =
-  Object.freeze(
-    Object.fromEntries(BUILDING_STATES.map((state) => [state.key, state])) as Record<
-      BuildingVisualState,
-      BuildingStateSpec
-    >
-  );
-
-/**
- * 取某态的可见层集合。
- *
- * @param state 建筑态。
- */
-export function visibleLayersFor(state: BuildingVisualState): readonly BuildingLayerKey[] {
-  return BUILDING_STATE_SPECS[state].visibleLayers;
-}
-
-/**
- * 状态记号（状态件层的内容）。
- *
- * why 单独一个记号枚举：记号是「态」唯一的**内容**差异 ——
- *   其余五层的产物在切态时原样复用（缓存命中），只有记号随态改（记号本身就是态的投影）。
- */
-export type BuildingStatusMark =
-  /** 无记号。 */
-  | 'none'
-  /** 绯红叉（受损）。 */
-  | 'cross'
-  /** 灰斜杠（废弃）。 */
-  | 'slash';
 
 /** 设施变体（类型）。 */
 export type BuildingVariantId =
@@ -357,7 +245,7 @@ export function variantSpec(id: BuildingVariantId): BuildingVariantSpec {
 
 /** 合成配方（= 每层用哪些部件）。 */
 export type BuildingRecipeId =
-  /** 标准：地块 + 楼身 + 窗 + 屋顶帽 + 脚手架。 */
+  /** 标准：地块 + 楼身 + 窗 + 屋顶帽。 */
   | 'standard'
   /** 地标：加围挡与天线（街区里的地标楼）。 */
   | 'landmark'
@@ -384,7 +272,7 @@ export const BUILDING_RECIPES: readonly BuildingRecipeSpec[] = Object.freeze([
       wall: Object.freeze(['wall.shell']),
       openings: Object.freeze(['openings.grid']),
       roof: Object.freeze(['roof.cap']),
-      accessory: Object.freeze(['accessory.scaffold']),
+      accessory: Object.freeze([]),
       status: Object.freeze([]),
     }),
   },
@@ -396,7 +284,7 @@ export const BUILDING_RECIPES: readonly BuildingRecipeSpec[] = Object.freeze([
       wall: Object.freeze(['wall.shell']),
       openings: Object.freeze(['openings.grid']),
       roof: Object.freeze(['roof.cap', 'roof.antenna']),
-      accessory: Object.freeze(['accessory.scaffold']),
+      accessory: Object.freeze([]),
       status: Object.freeze([]),
     }),
   },
@@ -408,7 +296,7 @@ export const BUILDING_RECIPES: readonly BuildingRecipeSpec[] = Object.freeze([
       wall: Object.freeze(['wall.shell']),
       openings: Object.freeze(['openings.grid']),
       roof: Object.freeze(['roof.cap']),
-      accessory: Object.freeze(['accessory.scaffold']),
+      accessory: Object.freeze([]),
       status: Object.freeze([]),
     }),
   },
@@ -433,11 +321,9 @@ export function recipeSpec(id: BuildingRecipeId): BuildingRecipeSpec {
 }
 
 /**
- * 窗位上限（一栋设施的工序槽上限）。
+ * 窗位上限（一栋设施固定绘制六扇环境色窗）。
  *
- * why 6：SYNTHESIS §1「每街区固定工序槽 ≤ 6，35 区 → 210 栋封顶」——
- *   槽位有上限，任务再多也只点亮前 6 扇（多出来的任务在 R4 里没有窗位可显，
- *   这是**已知简化**，写在交付报告里，不假装没有）。
+ * why 6：沿用既有 48px 设施几何与工序槽上限，任务数量不再决定窗数或窗色。
  */
 export const BUILDING_MAX_SLOTS = 6;
 
@@ -454,22 +340,12 @@ export interface BuildingPartContext {
   readonly recipe: BuildingRecipeSpec;
   /** 确定性随机源（同一种子恒定产出同一串数）。 */
   readonly random: () => number;
-  /** 各窗的光（窗 = 任务，光 = 任务状态）。 */
-  readonly windowLights: readonly WindowLightState[];
-  /** 已点亮的窗数（逐窗点亮进度）。 */
-  readonly litWindows: number;
-  /** 本栋自己的窗光（塔灯与「这扇是我的」用）。 */
-  readonly ownLight: WindowLightState;
   /** 墙色（昼夜 token 的 wall）。 */
   readonly wallColor: number;
   /** 顶色（昼夜 token 的 roof）。 */
   readonly roofColor: number;
-  /** 窗玻璃底色（昼夜 token的 windowLight）。 */
+  /** 窗玻璃与屋顶灯的环境色（只随昼夜 token 变化）。 */
   readonly glassColor: number;
-  /** 点亮窗的透明度。 */
-  readonly windowAlpha: number;
-  /** 状态记号。 */
-  readonly mark: BuildingStatusMark;
 }
 
 /** 部件目录的一项（= 一个程序化占位部件）。 */
@@ -591,23 +467,17 @@ export const BUILDING_PARTS: readonly BuildingPart[] = Object.freeze([
     draw: (context) => {
       const variant = context.variant;
       const ops: BuildingDrawOp[] = [];
-      const count = Math.min(context.windowLights.length, BUILDING_MAX_SLOTS);
-      for (let index = 0; index < count; index += 1) {
+      for (let index = 0; index < BUILDING_MAX_SLOTS; index += 1) {
         const column = index % variant.windowColumns.length;
         const row = Math.floor(index / variant.windowColumns.length);
-        const x = variant.windowColumns[column];
-        const y = variant.windowFirstRowY + row * variant.windowRowStep;
-        const lit = index < context.litWindows;
         ops.push({
           kind: 'fillRect',
-          x,
-          y,
+          x: variant.windowColumns[column],
+          y: variant.windowFirstRowY + row * variant.windowRowStep,
           width: variant.windowSize,
           height: variant.windowSize,
-          color: lit
-            ? WORLD_WINDOW_LIGHT_COLORS[context.windowLights[index]]
-            : context.glassColor,
-          alpha: lit ? context.windowAlpha : 0.5,
+          color: context.glassColor,
+          alpha: 1,
         });
       }
       return ops;
@@ -630,20 +500,14 @@ export const BUILDING_PARTS: readonly BuildingPart[] = Object.freeze([
           alpha: 1,
         },
       ];
-      // 塔灯：窗全亮后才亮（收尾的仪式感）。
-      if (
-        context.windowLights.length > 0 &&
-        context.litWindows >= Math.min(context.windowLights.length, BUILDING_MAX_SLOTS)
-      ) {
-        ops.push({
-          kind: 'fillCircle',
-          x: 0,
-          y: variant.lampY,
-          radius: variant.lampRadius,
-          color: WORLD_WINDOW_LIGHT_COLORS[context.ownLight],
-          alpha: 1,
-        });
-      }
+      ops.push({
+        kind: 'fillCircle',
+        x: 0,
+        y: variant.lampY,
+        radius: variant.lampRadius,
+        color: context.glassColor,
+        alpha: 1,
+      });
       return ops;
     },
   },

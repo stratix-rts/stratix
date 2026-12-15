@@ -4,9 +4,9 @@
  *   方案来源：mission_98 任务书「①管线」；上游锚点：
  *     - 配方输入：building-recipe-schema.ts（BuildingRecipeData + 纯函数校验器）；
  *     - 部件表：building-part-registry.ts（BUILDING_PARTS 的程序化 draw()，不存素材路径）；
- *     - 绘制指令与编码：building-composer.ts（createRandom / encodeOps / statusMarkFor）；
+ *     - 绘制指令与编码：building-composer.ts（createRandom / encodeOps）；
  *     - 像素宪法常量：src/world/pixel-constitution.ts（WORLD_PIXEL_GRID）。
- * 输入：一份**未经信任**的配方数据 + 渲染参数（态 / 昼夜 / 窗光 / 种子）。
+ * 输入：一份**未经信任**的配方数据 + 渲染参数（昼夜 / 种子）。
  * 输出：sprite 产物（内存态：像素缓冲 + 规范字节 + 产物键）；文件态由
  *   building-sprite-png.ts 编成 PNG 字节（落盘由调用方做）。
  * 禁止事项：
@@ -22,15 +22,11 @@
  *   BuildingRecipeData.assets 是「素材相对路径引用」（schema 层只判形态，不探存在性）。
  *   本管线把这份清单当作**逐层的部件清单**读：路径形如 `<层>/<部件>.png`
  *   （如 `base/base.plot.png` → 层 `base` 用部件 `base.plot`）。
- *   ★ 管线**不读这些文件**（不引外部素材、不碰文件系统）—— 部件一律由
- *     building-part-registry 的 draw() 程序化画出；路径只是「这层用哪个部件」的声明。
- *
- * ★ 六态 = 哪几层可见（沿用 building-part-registry 的唯一真相）：
- *   本管线按态取可见层集合，只把可见层的指令落成像素；不可见层照样合成并记字节
- *   （切态时可复用），但**不画**。
+ *   管线不读这些文件；部件一律由 building-part-registry 的 draw() 程序化画出。
+ *   可见层只由配方非空部件层决定，任务相位不是渲染输入。
  */
 
-import type { TimeMode, WindowLightState } from '../../core/theme/visual-spec';
+import type { TimeMode } from '../../core/theme/visual-spec';
 import { WORLD_TIME_TOKENS } from '../theme';
 
 import { sanitizeKeySegment, textFingerprint } from './bake-cache-key';
@@ -38,8 +34,6 @@ import {
   createRandom,
   encodeOps,
   facilitySeed,
-  statusMarkFor,
-  statusMarkOps,
 } from './building-composer';
 import { BUILDING_COMPOSER_VERSION } from './building-composer-version';
 import {
@@ -47,13 +41,12 @@ import {
   BUILDING_PART_SPECS,
   BUILDING_RECIPES,
   variantSpec,
-  visibleLayersFor,
+  visibleLayersForRecipe,
   type BuildingDrawOp,
   type BuildingLayerKey,
   type BuildingPartContext,
   type BuildingRecipeId,
   type BuildingRecipeSpec,
-  type BuildingVisualState,
 } from './building-part-registry';
 import {
   validateBuildingRecipe,
@@ -73,16 +66,8 @@ import {
 export interface BuildingSpriteRequest {
   /** 未经信任的配方数据（数据文件里的一条配方）。 */
   readonly recipe: unknown;
-  /** 建筑态（缺省 `complete`）—— 决定哪几层可见。 */
-  readonly state?: BuildingVisualState;
-  /** 昼夜模式（缺省 `day`）—— 决定墙 / 顶 / 玻璃底色。 */
+  /** 昼夜模式（缺省 `day`）—— 决定墙 / 顶 / 玻璃环境色。 */
   readonly mode?: TimeMode;
-  /** 各窗的光（窗 = 任务，光 = 任务状态）。 */
-  readonly windowLights?: readonly WindowLightState[];
-  /** 已点亮的窗数（缺省 = 窗数，即全亮）。 */
-  readonly litWindows?: number;
-  /** 本栋自己的窗光（塔灯用；缺省 `progress`）。 */
-  readonly ownLight?: WindowLightState;
   /** 确定性种子（缺省 = 由配方 id 摊出来的种子）。 */
   readonly seed?: number;
 }
@@ -111,7 +96,7 @@ export interface BuildingSpriteArtifact {
   readonly pixels: Uint8Array;
   /** 规范字节（= 像素缓冲）—— 确定性的凭据。 */
   readonly bytes: Uint8Array;
-  /** 可见层集合（态决定）。 */
+  /** 可见层集合（由配方部件决定）。 */
   readonly visibleLayers: readonly BuildingLayerKey[];
   /** 六层的产物（不可见层也产出，便于切态复用）。 */
   readonly layers: readonly BuildingSpriteLayerArtifact[];
@@ -231,16 +216,11 @@ export function renderBuildingSprite(request: BuildingSpriteRequest): BuildingSp
   }
   const plan = planResult.plan;
 
-  const state = request.state ?? 'complete';
   const mode = request.mode ?? 'day';
-  const windowLights = request.windowLights ?? [];
-  const litWindows = request.litWindows ?? windowLights.length;
-  const ownLight = request.ownLight ?? 'progress';
   const seed = request.seed ?? facilitySeed(recipe.id);
 
   const tokens = WORLD_TIME_TOKENS[mode];
   const variant = variantSpec(recipe.variant);
-  const mark = statusMarkFor(state);
   const syntheticRecipe: BuildingRecipeSpec = {
     id: codeRecipeIdForPlan(plan),
     label: `${recipe.kind} · ${recipe.variant}`,
@@ -254,27 +234,22 @@ export function renderBuildingSprite(request: BuildingSpriteRequest): BuildingSp
       plan,
       variant,
       syntheticRecipe,
-      state,
-      windowLights,
-      litWindows,
-      ownLight,
       wallColor: tokens.wall,
       roofColor: tokens.roof,
       glassColor: tokens.windowLight,
       seed,
-      mark,
     });
     return { layer, ops, bytes: encodeOps(ops) };
   });
 
-  const visibleLayers = visibleLayersFor(state);
+  const visibleLayers = visibleLayersForRecipe(plan.parts);
   const visibleOps = layers
     .filter((entry) => visibleLayers.includes(entry.layer))
     .flatMap((entry) => entry.ops);
   const canvas = rasterizeBuildingOps(visibleOps, BUILDING_SPRITE_SIZE, BUILDING_SPRITE_SIZE);
 
   const artifact: BuildingSpriteArtifact = {
-    key: buildingSpriteKey({ recipe, plan, state, mode, windowLights, litWindows, ownLight, seed }),
+    key: buildingSpriteKey({ recipe, plan, mode, seed }),
     recipe,
     width: canvas.width,
     height: canvas.height,
@@ -294,11 +269,7 @@ export function renderBuildingSprite(request: BuildingSpriteRequest): BuildingSp
 interface BuildingSpriteKeyInput {
   readonly recipe: BuildingRecipeData;
   readonly plan: BuildingLayerPlan;
-  readonly state: BuildingVisualState;
   readonly mode: TimeMode;
-  readonly windowLights: readonly WindowLightState[];
-  readonly litWindows: number;
-  readonly ownLight: WindowLightState;
   readonly seed: number;
 }
 
@@ -318,11 +289,7 @@ export function buildingSpriteCanonicalForm(input: BuildingSpriteKeyInput): stri
     `variant=${input.recipe.variant}`,
     `kind=${input.recipe.kind}`,
     `parts=${partLines.join('|')}`,
-    `state=${input.state}`,
     `mode=${input.mode}`,
-    `lights=${input.windowLights.join(',')}`,
-    `lit=${input.litWindows}`,
-    `own=${input.ownLight}`,
     `seed=${input.seed}`,
     `composer=${BUILDING_COMPOSER_VERSION}`,
   ].join('\n');
@@ -353,33 +320,19 @@ function buildLayerOps(args: {
   readonly plan: BuildingLayerPlan;
   readonly variant: ReturnType<typeof variantSpec>;
   readonly syntheticRecipe: BuildingRecipeSpec;
-  readonly state: BuildingVisualState;
-  readonly windowLights: readonly WindowLightState[];
-  readonly litWindows: number;
-  readonly ownLight: WindowLightState;
   readonly wallColor: number;
   readonly roofColor: number;
   readonly glassColor: number;
   readonly seed: number;
-  readonly mark: ReturnType<typeof statusMarkFor>;
 }): readonly BuildingDrawOp[] {
-  // 状态件层只画态记号（与合成器同一口径：记号就是态的投影）。
-  if (args.layer === 'status') {
-    return statusMarkOps(args.mark);
-  }
   const context: BuildingPartContext = {
     variant: args.variant,
     recipe: args.syntheticRecipe,
     // 每层一条独立的随机流（与合成器同一套种子口径：facilityId|seed|layer）。
     random: createRandom(facilitySeed(`${args.recipe.id}|${args.seed}|${args.layer}`)),
-    windowLights: args.windowLights,
-    litWindows: args.litWindows,
-    ownLight: args.ownLight,
     wallColor: args.wallColor,
     roofColor: args.roofColor,
     glassColor: args.glassColor,
-    windowAlpha: 1,
-    mark: args.mark,
   };
   const ops: BuildingDrawOp[] = [];
   for (const partId of args.plan.parts[args.layer]) {

@@ -1,4 +1,4 @@
-import { WORLD_WINDOW_LIGHT_COLORS } from '../../theme';
+import { WORLD_TIME_TOKENS } from '../../theme';
 import { WORLD_PIXEL_GRID } from '../../pixel-constitution';
 import {
   renderBuildingSprite,
@@ -18,11 +18,7 @@ const LIBRARY = BUILDING_SAMPLE_RECIPES[0]!;
 function request(over: Partial<BuildingSpriteRequest> = {}): BuildingSpriteRequest {
   return {
     recipe: LIBRARY,
-    state: 'complete',
     mode: 'day',
-    windowLights: ['progress', 'success', 'danger', 'cancelled'],
-    litWindows: 4,
-    ownLight: 'success',
     ...over,
   };
 }
@@ -83,23 +79,26 @@ describe('建筑渲染管线：配方 → 部件 → 像素 → 产物', () => {
     expect(plan.plan.parts.accessory).toEqual([]);
   });
 
-  test('窗光四态在像素上两两可辨（颜色原样落在格子里）', () => {
+  test('窗阵使用统一环境色，不承载四种任务状态', () => {
     const artifact = renderOk();
-    // 塔楼形制的窗位：两列（-14 / 6），首行 y = -30，窗宽 8px。
-    const positions: Array<[number, number, number]> = [
-      [-14, -30, WORLD_WINDOW_LIGHT_COLORS.progress],
-      [6, -30, WORLD_WINDOW_LIGHT_COLORS.success],
-      [-14, -14, WORLD_WINDOW_LIGHT_COLORS.danger],
-      [6, -14, WORLD_WINDOW_LIGHT_COLORS.cancelled],
+    const positions: Array<[number, number]> = [
+      [-14, -30], [6, -30], [-14, -14], [6, -14], [-14, 2], [6, 2],
     ];
-    for (const [x, y, color] of positions) {
+    for (const [x, y] of positions) {
       const [r, g, b] = pixelAt(
         artifact,
         x + BUILDING_SPRITE_ORIGIN.x + 2,
         y + BUILDING_SPRITE_ORIGIN.y + 2
       );
-      expect([r, g, b]).toEqual(rgb(color));
+      expect([r, g, b]).toEqual(rgb(WORLD_TIME_TOKENS.day.windowLight));
     }
+    const night = renderOk({ mode: 'night' });
+    const [r, g, b] = pixelAt(
+      night,
+      -14 + BUILDING_SPRITE_ORIGIN.x + 2,
+      -30 + BUILDING_SPRITE_ORIGIN.y + 2
+    );
+    expect([r, g, b]).not.toEqual(rgb(WORLD_TIME_TOKENS.day.windowLight));
   });
 });
 
@@ -226,30 +225,34 @@ describe('建筑渲染管线：像素宪法常量约束', () => {
   });
 });
 
-describe('建筑渲染管线：六态只画可见层', () => {
-  test('施工中不画楼身与屋顶（只有地块/窗/脚手架）', () => {
+describe('建筑渲染管线：可见层只由配方决定', () => {
+  test('配方只含地块、窗与脚手架时，不画楼身与屋顶', () => {
     const artifact = renderOk({
-      state: 'construction',
-      windowLights: ['progress'],
-      litWindows: 1,
+      recipe: {
+        ...LIBRARY,
+        assets: [
+          { path: 'base/base.plot.png' },
+          { path: 'openings/openings.grid.png' },
+          { path: 'accessory/accessory.scaffold.png' },
+        ],
+      },
     });
 
     expect(artifact.visibleLayers).toEqual(['base', 'openings', 'accessory']);
-    expect(artifact.layers.find((entry) => entry.layer === 'wall')!.ops.length).toBeGreaterThan(
-      0
-    );
-    // 画出来的像素里没有屋顶帽那条横带（屋顶层不可见 ⇒ 楼身也没有）。
+    expect(artifact.layers.find((entry) => entry.layer === 'wall')!.ops).toEqual([]);
+    expect(artifact.layers.find((entry) => entry.layer === 'roof')!.ops).toEqual([]);
     const roofRow = BUILDING_SPRITE_ORIGIN.y - 48;
     const [r, g, b, a] = pixelAt(artifact, BUILDING_SPRITE_ORIGIN.x, roofRow);
     expect(a).toBe(0);
     expect([r, g, b]).toEqual([0, 0, 0]);
   });
 
-  test('隐藏态画布全透明', () => {
-    const artifact = renderOk({ state: 'hidden' });
-    expect(artifact.visibleLayers).toEqual([]);
-    for (let index = 3; index < artifact.pixels.length; index += 4) {
-      expect(artifact.pixels[index]).toBe(0);
-    }
+  test('请求没有隐藏态或任务相位入口，同配方始终产出同一可见层', () => {
+    const first = renderOk();
+    const second = renderOk();
+    expect(request()).not.toHaveProperty('state');
+    expect(request()).not.toHaveProperty('windowLights');
+    expect(second.visibleLayers).toEqual(first.visibleLayers);
+    expect(second.bytes).toEqual(first.bytes);
   });
 });

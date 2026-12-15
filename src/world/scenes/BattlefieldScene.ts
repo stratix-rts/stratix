@@ -174,6 +174,7 @@ import {
   MapBoard,
   BUILDING_SIZE,
   type MapBuilding,
+  type MapFacility,
   type MapRegion,
   type MapSyncResult,
 } from '../objects/task-building';
@@ -240,8 +241,8 @@ interface ModifierBag {
 export interface MapBoardGeometry {
   /** 区域（= 编组任务）矩形 —— 与主画布上画的那批一模一样。 */
   readonly regions: readonly MapRegion[];
-  /** 建筑（= 角色任务）位置与三态 —— 与主画布上画的那批一模一样。 */
-  readonly buildings: readonly MapBuilding[];
+  /** 去重后的静态设施 —— 与主画布和小地图共用，不含任务相位。 */
+  readonly facilities: readonly MapFacility[];
 }
 
 /**
@@ -828,13 +829,12 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     // 对账产物发出去（@since task_1797158869514_18）：小地图读**这一份**几何 ⇒
     //   两边共用同一块板参与布局（不再有镜像板 ⇒ 不再有「占格错位」的可能）。
     // why 发的就是这次 result 的 regions/buildings：主画布画的与发出去的是同一个对象。
-    this.publishMapBoardGeometry({ regions: result.regions, buildings: result.buildings });
+    this.publishMapBoardGeometry({ regions: result.regions, facilities: result.facilities });
     this.buildingLayer.sync(result);
     // 依赖接力光路（@since v3.3，task_210_02 / M1②）：同一份真实 missions/tasks +
     //   mapBoard 的真实区域 → 纯投影 → 光路层对账。不另造任务真相、不猜坐标
     //   （区域坐标是光路端点的唯一来源）。
     this.dependencyFlowLayer.sync(projectDependencyFlows(missions, tasks, result.regions));
-    this.playTaskPointFx(result);
     // 实时落位与回放共用同一投影：无任务 / 终态回广场，工作相位落设施工位；
     // applyUnitPosition 只在投影坐标变化时启动转移补间，静止快照不会漫游。
     this.syncUnitTaskPositions(tasks, result.buildings);
@@ -978,36 +978,6 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   private personalityOf(characterId: string | null | undefined): PersonalityProfile | undefined {
     if (!characterId) return undefined;
     return this.personalities.get(characterId);
-  }
-
-  /**
-   * 任务点的演出（@since v3.3，task_077 / DEMO-PLAN §4）：
-   *   - 任务被**认领**（地基 → 施工）→ 3D 翻卡（背面灰 → 正面亮色 + 图标）；
-   *   - 任务**完成**（→ 完工）→ 插旗（旗杆升起 + 旗面 Back.Out 弹性展开，旗子驻留）。
-   * why 挂在状态同步上：认领 / 完成都是**状态跳变**，而跳变正是 MapBoard 的产物
-   *   （它记着上次的相位）—— 场景不自己比对状态，只把跳变翻译成演出。
-   */
-  private playTaskPointFx(result: MapSyncResult): void {
-    if (result.claimedBuildingIds.length === 0 && result.completedBuildingIds.length === 0) return;
-    const byId = new Map(result.buildings.map((building) => [building.id, building]));
-
-    for (const id of result.claimedBuildingIds) {
-      const building = byId.get(id);
-      if (!building) continue;
-      // 卡片浮在建筑上方（卡片比楼小，叠在楼上会糊在一起）。
-      this.taskFxLayer.flipCard(building.x, building.y - BUILDING_SIZE);
-      this.bridge.soundCue('claim');
-    }
-
-    for (const id of result.completedBuildingIds) {
-      const building = byId.get(id);
-      if (!building) continue;
-      // 旗子插在建筑脚下（旗杆从地面升起）。
-      this.taskFxLayer.raiseFlag(id, building.x, building.y + BUILDING_SIZE / 2);
-      // 庆祝特效（task_161）：任务建筑完工 —— 彩带落在楼顶。
-      this.fxRouter.play('celebrate', building.x, building.y - BUILDING_SIZE);
-      this.bridge.soundCue('complete');
-    }
   }
 
   /** 空状态提示：居中置于世界中心，首单位接入即隐藏（零假数据，不是种子单位）。 */

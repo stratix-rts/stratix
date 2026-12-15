@@ -3,9 +3,9 @@
  *
  * 钉死三件事：
  *   ① core 的 TaskStatus 六值 ↔ 相位 key 六值**一一对应且同名**（phaseKeyForTaskStatus）；
- *   ② 每个相位的角色侧 LPC 行 / 叠加件 / 建筑侧三态 / 冒烟 / 记号
- *      都落在 phase-animation.ts 的唯一事实源里（phaseSpec）；
- *   ③ 六相位的表现**互不相同**（否则画面上分不开 = 本单要治的病）。
+ *   ② 每个相位的角色侧 LPC 行与头顶叠加件都落在 phase-animation.ts 的
+ *      唯一事实源里（phaseSpec）；D1 后建筑不再承接任务相位；
+ *   ③ 六相位的角色表现按姿态与叠加件可辨，建筑输出不含相位字段。
  */
 
 import type { TaskStatus } from '../../../core/types';
@@ -61,43 +61,34 @@ describe('六相位表现规格', () => {
     expect(phaseSpec('cancelled').overlay).toBe('cancelled');
   });
 
-  test('相位 → 建筑侧三态 / 记号 / 冒烟：失败与取消分得开', () => {
-    // 排队 = 还没动工（地基）。
-    expect(phaseSpec('queued').building).toBe('foundation');
-    // 推进中 = 施工中。
-    expect(phaseSpec('running').building).toBe('building');
-    // 待裁决 = 工程暂停（仍是施工态，但挂待批牌）。
-    expect(phaseSpec('awaiting_approval').building).toBe('building');
-    expect(phaseSpec('awaiting_approval').buildingMark).toBe('pending');
-    // 完工。
-    expect(phaseSpec('completed').building).toBe('done');
-    // 失败 = 回到地基 + 叉 + 冒烟。
-    expect(phaseSpec('failed').building).toBe('foundation');
-    expect(phaseSpec('failed').buildingMark).toBe('cross');
-    expect(phaseSpec('failed').smoke).toBe(true);
-    // 取消 = 回到地基 + 斜杠 + **不冒烟**（不做了 ≠ 出问题）。
-    expect(phaseSpec('cancelled').building).toBe('foundation');
-    expect(phaseSpec('cancelled').buildingMark).toBe('slash');
-    expect(phaseSpec('cancelled').smoke).toBe(false);
-    // 只有失败冒烟。
+  test('相位规格不再携带建筑三态、建筑记号或冒烟字段', () => {
     for (const key of TASK_PHASE_KEYS) {
-      if (key === 'failed') continue;
-      expect(phaseSpec(key).smoke).toBe(false);
+      expect(phaseSpec(key)).not.toHaveProperty('building');
+      expect(phaseSpec(key)).not.toHaveProperty('buildingMark');
+      expect(phaseSpec(key)).not.toHaveProperty('smoke');
     }
   });
 
-  test('六相位的建筑记号互不混淆（none / pending / cross / slash 四种读法不同）', () => {
-    const marks = TASK_PHASE_KEYS.map((key) => phaseSpec(key).buildingMark);
-    expect(marks).toEqual(['none', 'none', 'pending', 'none', 'cross', 'slash']);
-    // 叉与斜杠是两个不同读法（此前两者都是叉 + 烟）。
-    expect(phaseSpec('failed').buildingMark).not.toBe(phaseSpec('cancelled').buildingMark);
+  test('失败与取消仍在单位姿态和叠加件上分开', () => {
+    expect(phaseSpec('failed').lpcRow).toBe('hurt');
+    expect(phaseSpec('failed').overlay).toBe('none');
+    expect(phaseSpec('cancelled').lpcRow).toBe('sit');
+    expect(phaseSpec('cancelled').overlay).toBe('cancelled');
   });
 
-  test('六相位的（行, 叠加件, 建筑态, 记号）组合互不相同 —— 画面上能分开', () => {
+  test('六相位只按单位（行, 叠加件）组合表达，不再拼接建筑态', () => {
     const combos = TASK_PHASE_KEYS.map((key) => {
       const spec = phaseSpec(key);
-      return `${spec.lpcRow}|${spec.overlay}|${spec.building}|${spec.buildingMark}|${spec.smoke}`;
+      return `${spec.lpcRow}|${spec.overlay}`;
     });
-    expect(new Set(combos).size).toBe(TASK_PHASE_KEYS.length);
+    expect(combos).toEqual([
+      'idle|pending',
+      'idle|none',
+      'emote|question',
+      'idle|none',
+      'hurt|none',
+      'sit|cancelled',
+    ]);
+    expect(new Set(combos).size).toBe(5);
   });
 });

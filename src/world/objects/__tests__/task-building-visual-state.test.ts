@@ -1,5 +1,5 @@
 import type { CharacterTask } from '../../../core/types';
-import { MapBoard, buildingVisualStateFor } from '../task-building';
+import { MapBoard } from '../task-building';
 
 function task(status: CharacterTask['status']): CharacterTask {
   return {
@@ -15,22 +15,25 @@ function task(status: CharacterTask['status']): CharacterTask {
   };
 }
 
-describe('任务相位 → 建筑合成器六态纯投影', () => {
+describe('任务相位不再进入建筑合成器状态', () => {
   test.each([
-    ['queued', 'foundation'],
-    ['running', 'construction'],
-    ['awaiting_approval', 'construction'],
-    ['completed', 'complete'],
-    ['failed', 'damaged'],
-    ['cancelled', 'abandoned'],
-  ] as const)('%s ⇒ %s', (status, visualState) => {
-    expect(buildingVisualStateFor(task(status))).toBe(visualState);
+    ['queued'], ['running'], ['awaiting_approval'], ['completed'], ['failed'], ['cancelled'],
+  ] as const)('%s 不产生任何建筑视觉状态字段', (status) => {
+    const result = new MapBoard().sync([], [task(status)]);
+    expect(result.facilities).toHaveLength(1);
+    expect(result.facilities[0]).toEqual({
+      id: 'stratix:region:unassigned:facility:workshop',
+      regionId: 'stratix:region:unassigned',
+      x: result.buildings[0].x,
+      y: result.buildings[0].y,
+      facilityType: 'workshop',
+    });
   });
 
-  test('MapBoard 只携带投影字段，不为 hidden 编造任务状态', () => {
+  test('历史任务与当前任务混排也只产生去重后的设施', () => {
     const result = new MapBoard().sync([], [task('queued'), task('completed')]);
-    const byId = new Map(result.buildings.map((building) => [building.id, building]));
-    expect(byId.get('task-queued')?.visualState).toBe('foundation');
-    expect(byId.get('task-completed')?.visualState).toBe('complete');
+    expect(result.buildings).toHaveLength(2);
+    expect(result.facilities).toHaveLength(1);
+    for (const building of result.buildings) expect(building).not.toHaveProperty('visualState');
   });
 });

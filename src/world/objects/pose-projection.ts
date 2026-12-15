@@ -28,14 +28,13 @@
  * ============ 四个入口 ============
  *   facilityStationPosition(geometry, facilityType, kind?)                 —— 设施内工位坐标；
  *   unitPoseAt(characterId, t, dayEvents, manualPlacements, buildings?) —— 一个角色在 t 时刻的站位；
- *   worldAt(t, dayEvents, manualPlacements, buildings?)                    —— 整图快照（谁在哪 + 建筑态）；
+ *   worldAt(t, dayEvents, manualPlacements, buildings?)                    —— 整图快照（单位相位 + 静态设施）；
  *   sample60s(dayEvents, window, options?)                                —— 60 秒网格采样（压缩规则见下）。
  *
  * @since mission_1796651148231_9。
  */
 
-import { stationSemanticsFor } from '../../core/facility-vocabulary';
-import type { WindowLightState } from '../../core/theme/visual-spec';
+import { facilityTypeForKind, stationSemanticsFor } from '../../core/facility-vocabulary';
 import type {
   Bounds,
   CharacterPose,
@@ -47,22 +46,18 @@ import type {
   TaskStatus,
   UnitPose,
 } from '../../core/types';
-import { phaseSpec, type TaskPhaseKey } from '../appearance/phase-animation';
 import { taskPhaseView } from '../appearance/task-animation';
 import { DEFAULT_WORLD_BOUNDS } from '../camera/camera-math';
 
 import { stableHash } from './replay-board';
 import {
   resolveByPriority,
-  type ReplayPriorityResolution,
-  type ReplayPrioritySource,
   type ReplayVersionSource,
   type TimelineVersionAt,
 } from './replay-priority';
 import {
   BUILDING_SIZE,
-  windowLightStateForPhase,
-  type BuildingState,
+  facilityIdFor,
   type FacilityType,
   type MapBuilding,
 } from './task-building';
@@ -93,27 +88,12 @@ export interface PoseWindow {
   readonly to: number;
 }
 
-/** 整图快照里的一座建筑（锚点 + 相位 + 建筑三态）。 */
+/** 整图快照里的静态设施；任务相位只属于单位，不进入建筑输出。 */
 export interface BuildingPose {
-  /** 建筑 id（= task id）。 */
   readonly id: string;
-  /** 建筑中心 x（锚点）。 */
   readonly x: number;
-  /** 建筑中心 y（锚点）。 */
   readonly y: number;
-  /** 那一刻的相位（六相位）。 */
-  readonly phase: TaskPhaseKey;
-  /** 那一刻的建筑三态（地基 / 施工 / 完工）。 */
-  readonly state: BuildingState;
-  readonly windowLight: WindowLightState;
-  readonly stationLit: boolean;
-  readonly dependsOn?: readonly string[];
-  readonly kind?: string;
-  readonly facilityType?: FacilityType;
-  // 版本/优先级旁路（@since task_1797294485098_1 · R3）：**可字段化**的盖章 ——
-  //   调用方没给版本时这些字段缺席，快照保持旧形状（toEqual / 浅比较守卫不吃惊）。
-  /** 相位来自哪一档（事件 > 快照兜底 > 双缺省底 —— 证据字段，裁决归 replay-priority）。 */
-  readonly phaseSource?: ReplayPrioritySource;
+  readonly facilityType: FacilityType;
   /** 包版本号（事件带了按事件；旧时间点回退当前事实源）。 */
   readonly packageVersion?: string;
   /** 配方版本号（同上）。 */
@@ -410,56 +390,12 @@ export function unitPoseForTasks(
 }
 
 /**
- * 该任务在 t 时刻的相位仲裁结果（**值 + 档位一起给**）：
- * 有事件按事件（`event`）；没事件沿用建筑板给的相位（`snapshot`）；
- * 板也没给 ⇒ 双缺省底「排队中」（`fallback-default`）。
- *
- * why 返回整个 resolution 而不是只返回值：{@link BuildingPose.phaseSource} 要如实标注
- *   这份相位来自哪一档 —— R4 修正：此前 worldAt 在外层又包了一层 resolveByPriority，
- *   把本函数的返回值当「事件档」再仲裁一次 ⇒ 无事件时档位被误标成 `event`。
- *   仲裁只发生一次，档位原样透出（表驱动测试钉住三档各自可见）。
- */
-function buildingPhaseAt(
-  taskId: string,
-  t: number,
-  dayEvents: readonly ReplayBeat[],
-  fallback: TaskPhaseKey
-): ReplayPriorityResolution<TaskPhaseKey> {
-  let best: ReplayBeat | null = null;
-  for (const beat of dayEvents) {
-    if (beat.at > t) continue;
-    if (!isContentBeat(beat)) continue;
-    if (beat.taskId !== taskId) continue;
-    if (best === null || beat.at >= best.at) best = beat;
-  }
-  // 三档优先级（R3）：事件相位 > 快照兜底（建筑板给的相位）> 双缺省底「排队中」。
-  return resolveByPriority<TaskPhaseKey>({
-    event: best ? phaseForBeat(best) : null,
-    snapshot: fallback,
-    fallback: 'queued',
-  });
-}
-
-function stationLitAt(
-  building: MapBuilding,
-  t: number,
-  dayEvents: readonly ReplayBeat[],
-  buildings: readonly MapBuilding[]
-): boolean {
-  return (building.dependsOn ?? []).every((dependencyId) => {
-    const upstream = buildings.find((candidate) => candidate.id === dependencyId);
-    return upstream !== undefined
-      && buildingPhaseAt(dependencyId, t, dayEvents, upstream.phase).value === 'completed';
-  });
-}
-
-/**
  * **整图快照**（纯投影）：某一刻的全局状态 —— 谁在哪、在干什么 + 每座建筑到哪一步了。
  *
  * @param t 那一刻（真实时刻，ms）。
  * @param dayEvents 当天的回放节拍集。
  * @param manualPlacements 手动摆位（pinned 行）。
- * @param buildings 建筑锚点与相位（MapBuilding[]）。
+ * @param buildings 任务工位锚点（MapBuilding[]）；输出按区域与设施类型去重。
  * @param bounds 战场边界（待命位按它摆）。
  * @param version 版本旁路（R3；给了才盖章 packageVersion/recipeVersion/versionSource ——
  *   不给 ⇒ 快照保持旧形状，既有逐字节口径不受影响）。
@@ -489,28 +425,22 @@ export function worldAt(
       return { characterId, ...pose };
     });
 
-  const buildingPoses: BuildingPose[] = buildings.map((building) => {
-    // 三档优先级（R3/R4）：仲裁只在 buildingPhaseAt 一处发生（事件 > 板相位 > 「排队中」），
-    //   值与档位一起透出 —— phaseSource 如实标注，不再被外层二次仲裁盖成 event。
-    const phaseResolution = buildingPhaseAt(building.id, t, dayEvents, building.phase);
-    const phase = phaseResolution.value;
-    return {
-      id: building.id,
+  const seenFacilities = new Set<string>();
+  const buildingPoses: BuildingPose[] = [];
+  for (const building of buildings) {
+    const facilityType = building.facilityType ?? facilityTypeForKind(building.kind);
+    const id = facilityIdFor(building.regionId, facilityType);
+    if (seenFacilities.has(id)) continue;
+    seenFacilities.add(id);
+    buildingPoses.push({
+      id,
       x: building.x,
       y: building.y,
-      phase,
-      // 建筑三态走六相位规格表（唯一事实源）—— 不另写一份 status → state 的映射。
-      state: phaseSpec(phase).building,
-      windowLight: windowLightStateForPhase(phase),
-      stationLit: stationLitAt(building, t, dayEvents, buildings),
-      ...(building.dependsOn !== undefined ? { dependsOn: [...building.dependsOn] } : {}),
-      ...(building.kind !== undefined ? { kind: building.kind } : {}),
-      facilityType: building.facilityType,
-      phaseSource: phaseResolution.source,
+      facilityType,
       ...(version?.packageVersion !== undefined ? { packageVersion: version.packageVersion } : {}),
       ...(version?.recipeVersion !== undefined ? { recipeVersion: version.recipeVersion } : {}),
-    };
-  });
+    });
+  }
 
   return {
     at: t,

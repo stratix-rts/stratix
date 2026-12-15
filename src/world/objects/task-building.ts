@@ -3,23 +3,25 @@
  *   方案来源：docs/DEMO-PLAN.md §5「地图：新大陆隐喻」——
  *   「任务 = 地块上的建筑。完成一片区域 → 点亮为『街区』」。
  * 输入：core/types 的 MissionView[]（编组任务）+ CharacterTask[]（角色任务），只读。
- * 输出：MapBoard（对账板）—— sync() 给出区域、建筑、**本次同步新发生的完成/点亮事件**。
+ * 输出：MapBoard（对账板）—— sync() 给出区域、任务工位锚点、去重静态设施与区域点亮事件。
  * 禁止事项：
  *   1. import phaser —— 本文件是纯逻辑，画出来是 objects/building-layer.ts 的事（node 单测直接引本文件）；
  *   2. import hud / app / vue / legacy —— 铁律：world 只认识 core/types；
  *   3. 持有第二份任务真相 —— 相位真相在 core（WorldState.missions / WorldState.tasks），
- *      本板只保存「上次同步时的相位」用于**识别状态跳变**（跳变才有动画，静态重绘不需要）；
+ *      本板只保存区域点亮历史用于识别一次性区域过渡；
  *   4. 自己判定业务真相（任务该不该完成）—— 完成与否由 core 的任务状态机说了算，
- *      本文件只把 core 的 status 翻译成「地基 / 施工 / 完工」三种建筑态。
+ *      任务相位只用于区域点亮与工位依赖判定，不进入设施外观。
  *
  * ============ 隐喻落到 v3 契约上的对应关系（v2 的「域」已退役，这里给出可落地的替代）============
  *   DEMO-PLAN 原文：项目 = 岛屿，域 = 区域，任务 = 建筑。
+ *   D1 后最后一环拆成「任务 = 工位锚点；区域 × 设施类型 = 静态设施」：
  *   v3 的 core 契约里没有「域/项目」（Zone 已在 v3 重构中退役，见 REFACTOR_PLAN_V3 §4），
  *   剩下的两级实体正好一一对应：
  *     - **区域（街区）= MissionView**（编组任务）：有标题（区域名浮字用 mission.title）、
  *       有相位（phase='done' 即整片区域收工）、有归属（unitIds）。
- *     - **建筑 = CharacterTask**（角色任务）：有 status（queued/running/completed/failed），
- *       正好对应三态：地基 → 施工 → 完工。
+ *     - **工位锚点 = CharacterTask**（角色任务）：保留任务 id、kind、依赖与落位坐标，
+ *       供单位站位与选择高亮使用；status 不再生成建筑三态。
+ *     - **静态设施 = 区域 × facilityType**：同区域同设施类型只出现一次，外观由包配方决定。
  *   一条角色任务用 missionId 挂在 mission 上（core/types 的 CharacterTask.missionId，
  *   task_076 加的字段）——这就是「楼在街区里」的归属关系；没挂 mission 的普通派发
  *   落进一块固定的「未归属任务」空地（FREE_REGION_*），不假装它属于某个区域。
@@ -46,26 +48,10 @@
  */
 
 import { facilityTypeForKind, type FacilityType } from '../../core/facility-vocabulary';
-import type { WindowLightState } from '../../core/theme/visual-spec';
 import type { Bounds, CharacterTask, MissionView, Point } from '../../core/types';
 
 export { facilityTypeForKind, type FacilityType } from '../../core/facility-vocabulary';
-import type { BuildingVisualState } from '../appearance/building-part-registry';
-import {
-  phaseKeyForTaskStatus,
-  phaseSpec,
-  type TaskPhaseKey,
-} from '../appearance/phase-animation';
 import { DEFAULT_WORLD_BOUNDS } from '../camera/camera-math';
-
-/** 建筑的三态（DEMO-PLAN §5「任务建筑三态」）。 */
-export type BuildingState =
-  /** 地基：灰描边空框（还没动工）。 */
-  | 'foundation'
-  /** 施工中：脚手架 + 小吊臂左右摆。 */
-  | 'building'
-  /** 完成：实心小塔 + 窗户逐个点亮。 */
-  | 'done';
 
 /**
  * 地块格列数（区域占位网格）。
@@ -89,9 +75,8 @@ export const BUILDING_SIZE = 48;
  */
 const BUILDING_MIN_GAP = 4;
 /**
- * 建筑头顶的净空（px）：渲染层把施工吊臂、状态记号（?）、烟都画在建筑**上方**
- *   （building-layer.ts 的 PHASE_MARK_Y = -BUILDING_SIZE/2 - 20，烟更高）——
- *   纵向排布必须给它留位，否则上一行的楼会压住下一行的记号（状态就不可辨了，违背 owner 的「大数据量下状态仍可辨」）。
+ * 建筑头顶的净空（px）：设施屋顶、天线与选择高亮可能超出 48px 占地，
+ * 纵向排布保留既有间距，避免相邻行的轮廓粘连。
  */
 const BUILDING_HEAD_CLEARANCE = 24;
 /** 未挂 mission 的普通派发所占的空地区域 id。 */
@@ -123,48 +108,13 @@ export function taskStationLit(task: CharacterTask, tasks: readonly CharacterTas
   );
 }
 
-/** 一栋建筑（= 一条角色任务）的表现模型。 */
+/** 一条角色任务的设施工位锚点；只供单位落位，不是建筑渲染模型。 */
 export interface MapBuilding {
-  /** 建筑 id（= task id）。 */
+  /** 任务 id（单位投影据此找到当前任务的工位）。 */
   readonly id: string;
-  /** 所属区域 id。 */
   readonly regionId: string;
-  /** 建筑中心（世界坐标）。 */
   readonly x: number;
   readonly y: number;
-  /** 建筑态。 */
-  readonly state: BuildingState;
-  /** 建筑合成器六态（MapBoard 必定投影；可选仅为兼容旧结构化夹具）。 */
-  readonly visualState?: BuildingVisualState;
-  /**
-   * 任务相位（**六相位**，@since mission_1796651148231_6）。
-   *
-   * why 要带这一维：建筑三态只分得出「地基 / 施工 / 完工」，
-   *   分不出「推进中」与「等裁决」、也分不出「失败」与「取消」——
-   *   而这两种结局在画面上必须分得开（叉 + 烟 vs 斜杠 + 不冒烟）。
-   */
-  readonly phase: TaskPhaseKey;
-  /**
-   * 是否为**失败**工地（表现上给一圈绯红提示 + 出烟，仍是「地基」态）。
-   *
-   * @since task-214 契约增补③：本字段**只认 failed**（此前它把 failed 与 cancelled 并成一个
-   *   布尔 —— 表现层因此分不出「出了问题」与「不做了」）。取消另看 {@link cancelled}。
-   * @since mission_1796651148231_6：画面区分的主口径改走 {@link phase}（六相位规格表），
-   *   布尔位保留给渲染层的跳变比较（queued↔cancelled 同 state 同 failed 位 ⇒ 必须比 cancelled 才重画）。
-   */
-  readonly failed: boolean;
-  /**
-   * 是否为**取消**工地（表现上给一圈灰色提示，仍是「地基」态，**不出烟** —— 取消不是出了问题）。
-   *
-   * @since task-214 契约增补③：与 {@link failed} 拆开的那一半。
-   */
-  readonly cancelled: boolean;
-  /**
-   * 窗光四态（渲染层据此点窗：夜里按状态点亮，白天只有玻璃底色）。
-   * why 带上这一维：建筑三态只分得出「地基 / 施工 / 完工」，
-   *   分不出「失败」与「取消」—— 合成稿里这两种窗光不同（绯红 vs 灰）。
-   */
-  readonly windowLight: WindowLightState;
   /** 任务类型与设施语义（设施类型 × kind 的确定映射）。 */
   readonly kind?: string;
   readonly facilityType?: FacilityType;
@@ -173,120 +123,27 @@ export interface MapBuilding {
   readonly stationLit?: boolean;
 }
 
-/** 一次对账的产物：当前全貌 + 本次新发生的跳变事件。 */
+/** 一栋静态设施；同区域同设施类型只出现一次，不含任何任务相位。 */
+export interface MapFacility {
+  readonly id: string;
+  readonly regionId: string;
+  readonly x: number;
+  readonly y: number;
+  readonly facilityType: FacilityType;
+}
+
+/** 设施 id 的唯一生成口；任务锚点可经它找到所属设施用于选择高亮。 */
+export function facilityIdFor(regionId: string, facilityType: FacilityType): string {
+  return `${regionId}:facility:${facilityType}`;
+}
+
+/** 一次对账的产物：任务工位锚点 + 去重后的静态设施 + 区域跳变。 */
 export interface MapSyncResult {
   readonly regions: readonly MapRegion[];
   readonly buildings: readonly MapBuilding[];
-  /** 本次同步中「刚变成完工」的建筑 id（渲染层据此逐窗点亮）。 */
-  readonly completedBuildingIds: readonly string[];
-  /** 本次同步中「刚被认领」的建筑 id（task_077：渲染层据此 3D 翻卡）。 */
-  readonly claimedBuildingIds: readonly string[];
-  /** 本次同步中「刚点亮」的区域 id（渲染层据此做一次性过渡）。 */
+  readonly facilities: readonly MapFacility[];
+  /** 本次同步中「刚点亮」的区域 id（区域过渡，不是建筑任务状态）。 */
   readonly clearedRegionIds: readonly string[];
-}
-
-/**
- * 角色任务状态 → 建筑态。
- *   queued            → 地基（还没动工）
- *   running           → 施工中
- *   awaiting_approval → 施工中（等裁决，工期未停 —— 与 core 的「非终态」口径一致）
- *   completed         → 完工
- *   failed/cancelled  → 地基（工地停了；failed 给红提示、cancelled 给灰提示 —— task-214 契约增补③拆开）
- *
- * @since mission_1796651148231_6：三态的映射改从**六相位规格表**取
- *   （appearance/phase-animation.ts）—— 建筑侧与角色侧共用同一份相位口径。
- */
-export function buildingStateFor(task: CharacterTask): BuildingState {
-  return phaseSpec(phaseKeyForTaskStatus(task.status)).building;
-}
-
-/**
- * 角色任务状态 → 任务相位（六相位）。
- * @param task 角色任务。
- */
-export function buildingPhaseFor(task: CharacterTask): TaskPhaseKey {
-  return phaseKeyForTaskStatus(task.status);
-}
-
-/** 任务 → 建筑合成器六态。 */
-export function buildingVisualStateFor(task: CharacterTask): BuildingVisualState {
-  return buildingVisualStateForPhase(buildingPhaseFor(task));
-}
-
-/** 相位 → 六态；隐藏态由渲染方显式选择，core 不伪造第七种任务状态。 */
-export function buildingVisualStateForPhase(phase: TaskPhaseKey): BuildingVisualState {
-  switch (phase) {
-    case 'running':
-    case 'awaiting_approval':
-      return 'construction';
-    case 'completed':
-      return 'complete';
-    case 'failed':
-      return 'damaged';
-    case 'cancelled':
-      return 'abandoned';
-    default:
-      return 'foundation';
-  }
-}
-
-/**
- * 失败工地（仍是地基态，另作红色提示）。
- *
- * @since task-214 契约增补③：**只认 failed**（此前把 cancelled 也算进来 ——
- *   表现层据此分不出「出了问题」与「不做了」）。取消那一半见 {@link buildingCancelled}。
- */
-export function buildingFailed(task: CharacterTask): boolean {
-  return task.status === 'failed';
-}
-
-/**
- * 取消工地（仍是地基态，另作灰色提示）。
- *
- * @since task-214 契约增补③：与 {@link buildingFailed} 拆开的那一半 ——
- *   取消是「不做了」，不是「出了问题」；窗光已分四态（灰 = 取消），这里把布尔位也分开。
- */
-export function buildingCancelled(task: CharacterTask): boolean {
-  return task.status === 'cancelled';
-}
-
-/**
- * 只有**失败**才冒烟（@since mission_1796651148231_6）。
- *
- * why 把「取消」摘出去：取消是「不做了」，失败是「出了问题」——
- *   两者都冒烟 ⇒ 画面上分不出这两种结局（此前正是如此）。
- *   取消另有记号（斜杠，灰色）。
- */
-export function buildingSmokes(task: CharacterTask): boolean {
-  return phaseSpec(phaseKeyForTaskStatus(task.status)).smoke;
-}
-
-/**
- * 任务状态 → **窗光四态**（task-214 §1：窗的光 = 状态）。
- *
- *   琥珀（progress）= 推进 / 待批 · 翠绿（success）= 完成 · 绯红（danger）= 失败 · 灰（cancelled）= 取消
- *
- * why 与 buildingFailed 分开：失败与取消是两种结局 —— 失败是「出了问题」，
- *   取消是「不做了」。buildingFailed 把两者并成一个布尔（工地停了），
- *   但窗光要分得清这两种光，故另立一个四态映射。
- * why queued 也归 progress：还没开工的工地窗子是暗的，读不出「待办」；
- *   而琥珀在合成稿里本就是「推进 / 待批」这一档（含待批），归一档不新增语义。
- */
-export function windowLightStateFor(task: CharacterTask): WindowLightState {
-  return windowLightStateForPhase(buildingPhaseFor(task));
-}
-
-export function windowLightStateForPhase(phase: TaskPhaseKey): WindowLightState {
-  switch (phase) {
-    case 'completed':
-      return 'success';
-    case 'failed':
-      return 'danger';
-    case 'cancelled':
-      return 'cancelled';
-    default:
-      return 'progress';
-  }
 }
 
 /**
@@ -436,8 +293,6 @@ export class MapBoard {
   private readonly cellIndexByGrid: readonly (readonly number[])[];
   /** 区域 id → 占用的地块格序号（保证区域位置不随新增任务漂移）。 */
   private readonly regionSlots = new Map<string, number>();
-  /** 上次同步时的建筑态（用来识别「刚完工」）。 */
-  private readonly lastStates = new Map<string, BuildingState>();
   /** 已点亮的区域（用来识别「刚点亮」，点亮只做一次性过渡）。 */
   private readonly clearedRegions = new Set<string>();
   /**
@@ -517,6 +372,7 @@ export class MapBoard {
 
     const regions: MapRegion[] = [];
     const buildings: MapBuilding[] = [];
+    const facilities: MapFacility[] = [];
 
     for (const regionId of orderedRegionIds) {
       const slot = slotsByRegion.get(regionId)!;
@@ -599,10 +455,23 @@ export class MapBoard {
         }
       }
       buildings.push(...regionBuildings);
+      const regionFacilityTypes = new Set<FacilityType>();
+      for (const building of regionBuildings) {
+        const facilityType = building.facilityType ?? facilityTypeForKind(building.kind);
+        if (regionFacilityTypes.has(facilityType)) continue;
+        regionFacilityTypes.add(facilityType);
+        facilities.push({
+          id: facilityIdFor(regionId, facilityType),
+          regionId,
+          x: building.x,
+          y: building.y,
+          facilityType,
+        });
+      }
 
       const mission = missionById.get(regionId);
       const allDone =
-        regionBuildings.length > 0 && regionBuildings.every((building) => building.state === 'done');
+        regionTasks.length > 0 && regionTasks.every((task) => task.status === 'completed');
       // 区域点亮的两个口径（任一成立即点亮）：
       //   ① mission 收工（core 的 phase='done' —— 区域整体完工的权威信号）；
       //   ② 区域内每栋建筑都完工（core 尚未翻转 mission 相位时的等价表现）。
@@ -621,30 +490,6 @@ export class MapBoard {
       });
     }
 
-    // 跳变识别：建筑刚完工 / 刚被认领 / 区域刚点亮。
-    const completedBuildingIds: string[] = [];
-    const claimedBuildingIds: string[] = [];
-    const liveIds = new Set<string>();
-    for (const building of buildings) {
-      liveIds.add(building.id);
-      const previous = this.lastStates.get(building.id);
-      if (building.state === 'done' && previous !== 'done') completedBuildingIds.push(building.id);
-      // 认领（task_077）：从「地基」跳到「施工」= 有人接单了 → 翻卡演出。
-      // why 要求 previous 存在：首次对账看到的就是施工中的任务（早于本次会话开工），
-      //   那不是"刚刚被认领"，不该翻卡（否则每次进场满屏翻卡）。
-      if (
-        building.state === 'building' &&
-        previous !== undefined &&
-        previous !== 'building'
-      ) {
-        claimedBuildingIds.push(building.id);
-      }
-      this.lastStates.set(building.id, building.state);
-    }
-    for (const id of Array.from(this.lastStates.keys())) {
-      if (!liveIds.has(id)) this.lastStates.delete(id);
-    }
-
     const clearedRegionIds: string[] = [];
     for (const region of regions) {
       if (region.cleared && !this.clearedRegions.has(region.id)) clearedRegionIds.push(region.id);
@@ -652,21 +497,20 @@ export class MapBoard {
       else this.clearedRegions.delete(region.id);
     }
 
-    return { regions, buildings, completedBuildingIds, claimedBuildingIds, clearedRegionIds };
+    return { regions, buildings, facilities, clearedRegionIds };
   }
 
   /**
    * 析构：把四份表现态清回「刚 new 出来」的样子。
    * why 需要显式析构（对称于 dsh 的 `ctx.effect` / disposer —— 注册即 effect，卸载自动逆序回收）：
    *   Phaser 的 `scene.start` 不重建场景实例 ⇒ 同一个 board 会跨副本复用。
-   *   残留的后果：槽位不回收 ⇒ 新副本的区域排到旧格子后面；lastStates 残留 ⇒ 本来就完工的
-   *   任务被误判成「刚完工」（多演一次动画）；clearedRegions 残留 ⇒ 点亮过渡被吞掉。
+   *   残留的后果：槽位不回收 ⇒ 新副本的区域排到旧格子后面；clearedRegions 残留 ⇒
+   *   区域点亮过渡被吞掉。
    *   不靠「场景被重建」侥幸回收 —— 析构必须是对称的、显式的。
    */
   reset(): void {
     this.regionSlots.clear();
     this.pageCells.clear();
-    this.lastStates.clear();
     this.clearedRegions.clear();
     this.nextSlot = 0;
   }
@@ -729,7 +573,7 @@ export class MapBoard {
   }
 
   /**
-   * 任务 → 建筑：页内位次 → 页内坐标；相位 → 三态。
+   * 任务 → 工位锚点：页内位次 → 页内坐标；任务相位不进入返回值。
    *
    * why 入参收窄到「页内」：旧口径的 usedRows 按**区域内总任务数**算
    *   （ceil(总任务数 / 4)），单区域超过 12 个任务时第 4 行起越过页底，
@@ -766,12 +610,6 @@ export class MapBoard {
       regionId,
       x: regionX + spacingX * (column + 0.5),
       y: blockTop + spacingY * (row + 0.5),
-      state: buildingStateFor(task),
-      visualState: buildingVisualStateFor(task),
-      phase: buildingPhaseFor(task),
-      failed: buildingFailed(task),
-      cancelled: buildingCancelled(task),
-      windowLight: windowLightStateFor(task),
       ...(task.kind !== undefined ? { kind: task.kind } : {}),
       facilityType: facilityTypeForKind(task.kind),
       ...(task.dependsOn !== undefined ? { dependsOn: [...task.dependsOn] } : {}),

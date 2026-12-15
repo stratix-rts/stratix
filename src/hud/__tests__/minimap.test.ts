@@ -656,27 +656,24 @@ describe('组件：任务地块 / 任务建筑 / 选中环 / 相位环', () => {
     ]);
   });
 
-  test('任务建筑：四态着色（地基暗灰 / 施工琥珀 / 完工翠绿 / 失败绯红）', () => {
+  test('静态设施：统一使用装饰色，任务相位不进入设施填色', () => {
     const { el } = host();
-    jest.clearAllMocks(); // 首绘不计入
+    jest.clearAllMocks();
     el.setScene(
       scene({
         buildings: [
-          { id: 'b1', x: 100, y: 100, size: 48, state: 'foundation', failed: false },
-          { id: 'b2', x: 200, y: 100, size: 48, state: 'building', failed: false },
-          { id: 'b3', x: 300, y: 100, size: 48, state: 'done', failed: false },
-          { id: 'b4', x: 400, y: 100, size: 48, state: 'foundation', failed: true },
+          { id: 'b1', x: 100, y: 100, size: 48 },
+          { id: 'b2', x: 200, y: 100, size: 48 },
+          { id: 'b3', x: 300, y: 100, size: 48 },
+          { id: 'b4', x: 400, y: 100, size: 48 },
         ],
       })
     );
     expect(el.buildingCount).toBe(4);
     expect(ctx.fillRect).toHaveBeenCalledTimes(4);
-    expect(ctx.fillRects.slice(-4)).toEqual([
-      rgba('#5a6373', MINIMAP_METRICS.buildingFillAlpha), // 地基 = 暗灰（--srf-text-disabled 回落值）
-      rgba(VISUAL_PALETTE.progress, MINIMAP_METRICS.buildingFillAlpha), // 施工 = 琥珀
-      rgba(VISUAL_PALETTE.success, MINIMAP_METRICS.buildingFillAlpha), // 完工 = 翠绿
-      rgba(VISUAL_PALETTE.danger, MINIMAP_METRICS.buildingFillAlpha), // 失败 = 绯红
-    ]);
+    expect(ctx.fillRects.slice(-4)).toEqual(
+      Array.from({ length: 4 }, () => rgba(VISUAL_PALETTE.accent, MINIMAP_METRICS.buildingFillAlpha))
+    );
   });
 
   test('单位选中环 + 任务相位环：两圈描边，光点的填充色不受影响', () => {
@@ -755,7 +752,7 @@ describe('共享场景 MapBoard：只有场景板参与小地图布局', () => {
       /booting\.registry\.set\(MAP_BOARD_GEOMETRY_PORT_KEY, mapBoardGeometryPort\)/
     );
     expect(mainSource).toMatch(/regions: geometry \? geometry\.regions : \[\]/);
-    expect(mainSource).toMatch(/geometry\.buildings\.map\(\(building\)/);
+    expect(mainSource).toMatch(/geometry\.facilities\.map\(\(facility\)/);
     expect(mainSource).toMatch(
       /event\.type === 'project.changed'[\s\S]*?minimapBoardGeometry = null;[\s\S]*?syncMinimapScene\(\);/
     );

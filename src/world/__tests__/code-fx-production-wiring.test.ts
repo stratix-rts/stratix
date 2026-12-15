@@ -56,9 +56,9 @@ describe('BattlefieldScene：代码路由接线', () => {
   });
 
   test('所有特效触点都走 router（没有旁路直播 sheet 的漏口）', () => {
-    // 七个触点：下场 / 上场 / 庆祝 / 报错 / 升级 / 编队指令 / 派单提交。
+    // D1 后建筑完成特效移除；其余六个单位 / 交互触点仍必须全部走 router。
     const plays = battlefield.match(/this\.fxRouter\.play\(/g) ?? [];
-    expect(plays).toHaveLength(7);
+    expect(plays).toHaveLength(6);
     // 直播 sheet 的入口只有 router 装配时的那一处（其它地方都经 router）。
     const direct = battlefield.match(/this\.taskFxLayer\.playFx\(/g) ?? [];
     expect(direct).toHaveLength(1);

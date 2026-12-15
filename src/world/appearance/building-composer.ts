@@ -2,42 +2,35 @@
  * 文件职责：**建筑合成器** —— 把部件按层叠成一栋设施（SYNTHESIS §1 的「建筑合成器」）。
  *   方案来源：reports/design/task-214/concepts/SYNTHESIS.md §1
  *     （照搬人物合成器：character-composer.ts / part-registry.ts / bake-cache-key.ts）。
- * 输入：一栋设施的**配置**（变体 × 配方 × 确定性种子 × 六态 × 窗位表）。
- * 输出：六层的绘制指令（每层一份产物）+ 可见层集合 + 烘焙缓存键。
+ * 输入：一栋设施的**配置**（变体 × 配方 × 确定性种子 × 昼夜环境色）。
+ * 输出：六层的绘制指令（每层一份产物）+ 配方可见层集合 + 烘焙缓存键。
  * 禁止事项：
  *   1. import phaser / 碰 DOM —— 合成器只出**绘制指令**（纯数据），
  *      落笔是渲染层（objects/building-layer.ts）的活；
- *   2. 判任务状态 —— 态由调用方从 core 的相位投影而来，合成器只认「态」；
- *   3. 无上限缓存 —— 层产物进 LRU（上限见 MAX_LAYER_CACHE_SIZE），换设施/换态时能回收；
- *   4. 用 Math.random —— 同一种子必须逐字节复现（单测钉住），随机一律走种子流。
+ *   2. 接收任务状态 —— 设施外观只由包配方、环境色与稳定种子决定；
+ *   3. 无上限缓存 —— 层产物进 LRU（上限见 MAX_LAYER_CACHE_SIZE）；
+ *   4. 用 Math.random —— 同一种子必须逐字节复现，随机一律走种子流。
  *
- * ★ 六层 × 六态的关系（SYNTHESIS §1：「六态 = 哪几层可见，不画六张整图」）：
- *   六层各烘焙一份产物；切态只改**可见层集合**，没变的层**原样复用**（缓存命中，
- *   连重新合成都不做）—— 这就是增量更新路径（updateState）。
+ * ★ 六层与配方的关系：六层各烘焙一份产物；配方决定哪些层可见及使用哪些部件。
+ *   更新配方或环境色时，未变层原样复用（见 updateState）。
  *
  * ★ 烘焙缓存键（与人物侧同一套 key 规则）：设施 id + 变体×配方×种子指纹 + 合成器版本号
  *   —— 见 building-bake-cache-key.ts。
  */
 
-import type { WindowLightState } from '../../core/theme/visual-spec';
-import { WORLD_WINDOW_LIGHT_COLORS } from '../theme';
-
 import { textFingerprint } from './bake-cache-key';
 import { buildingBakeKey, buildingLayerKey } from './building-bake-cache-key';
 import {
   BUILDING_LAYER_KEYS,
-  BUILDING_MAX_SLOTS,
   BUILDING_PART_SPECS,
   BUILDING_RECIPES,
   BUILDING_VARIANTS,
-  visibleLayersFor,
+  visibleLayersForRecipe,
   type BuildingDrawOp,
   type BuildingLayerKey,
   type BuildingRecipeId,
-  type BuildingStatusMark,
   type BuildingVariantId,
   type BuildingVariantSpec,
-  type BuildingVisualState,
 } from './building-part-registry';
 
 /**
@@ -51,7 +44,7 @@ export const MAX_LAYER_CACHE_SIZE = 320;
 
 /** 合成配置（一栋设施的全部输入）。 */
 export interface BuildingComposeSpec {
-  /** 设施标识（= 建筑 id = 任务 id；缓存键第一要素）。 */
+  /** 设施标识（区域 × 设施类型的稳定 id；缓存键第一要素）。 */
   readonly facilityId: string;
   /** 变体（设施类型 → 几何）。 */
   readonly variant: BuildingVariantId;
@@ -59,22 +52,16 @@ export interface BuildingComposeSpec {
   readonly recipe: BuildingRecipeId;
   /** 确定性种子（同种子 ⇒ 同像素）。 */
   readonly seed: number;
-  /** 六态（= 哪几层可见）。 */
-  readonly state: BuildingVisualState;
-  /** 各窗的光（窗 = 任务，光 = 任务状态）。 */
-  readonly windowLights: readonly WindowLightState[];
-  /** 已点亮的窗数（逐窗点亮进度）。 */
-  readonly litWindows: number;
-  /** 本栋自己的窗光（塔灯用）。 */
-  readonly ownLight: WindowLightState;
+  /** 包配方解析后的逐层部件；缺省使用代码内默认配方。 */
+  readonly parts?: Readonly<Record<BuildingLayerKey, readonly string[]>>;
+  /** 包配方身份与版本签名；参与缓存键，缺省为空。 */
+  readonly recipeSignature?: string;
   /** 墙色（昼夜 token 的 wall）。 */
   readonly wallColor: number;
   /** 顶色（昼夜 token的 roof）。 */
   readonly roofColor: number;
-  /** 窗玻璃底色（昼夜 token 的 windowLight）。 */
+  /** 窗玻璃与屋顶灯的环境色（昼夜 token 的 windowLight）。 */
   readonly glassColor: number;
-  /** 点亮窗的透明度（夜间 1；缺省也为 1，便于纯像素烘焙）。 */
-  readonly windowAlpha?: number;
 }
 
 /** 一层的产物（绘制指令 + 规范编码）。 */
@@ -93,7 +80,7 @@ export interface BuildingComposition {
   readonly key: string;
   /** 本次合成用的配置（增量更新时复用）。 */
   readonly spec: BuildingComposeSpec;
-  /** 可见层集合（六态 → 哪几层可见）。 */
+  /** 可见层集合（配方非空部件层）。 */
   readonly visibleLayers: readonly BuildingLayerKey[];
   /** 六层的产物（不可见层也产出，便于切态时直接复用）。 */
   readonly layers: Readonly<Record<BuildingLayerKey, BuildingLayerArtifact>>;
@@ -142,28 +129,27 @@ export class BuildingComposer {
    */
   compose(spec: BuildingComposeSpec): BuildingComposition {
     const key = buildingBakeKey(spec);
-    const mark = statusMarkFor(spec.state);
     const layers = {} as Record<BuildingLayerKey, BuildingLayerArtifact>;
     for (const layer of BUILDING_LAYER_KEYS) {
-      layers[layer] = this.composeLayer(spec, layer, mark);
+      layers[layer] = this.composeLayer(spec, layer);
     }
     return {
       key,
       spec,
-      visibleLayers: visibleLayersFor(spec.state),
+      visibleLayers: visibleLayersForRecipe(this.partsFor(spec)),
       layers,
     };
   }
 
   /**
-   * 切态（**增量更新路径**）。
+   * 更新配置（**增量更新路径**）。
    *
    * what 换：只重算**参数变了**的层；其余层从缓存命中、产物**原样复用**
    *   （同一实例 —— 没重新合成，更没重画）。
    * what 报告：changedLayers = 可见性变了 ∪ 内容重算了的层。
    *
    * @param composition 上一份产物。
-   * @param patch 要改的配置片段（态 / 窗光 / 点亮数…）。
+   * @param patch 要改的配置片段（配方 / 部件 / 环境色…）。
    */
   updateState(
     composition: BuildingComposition,
@@ -186,14 +172,12 @@ export class BuildingComposer {
    *
    * @param spec 配置。
    * @param layer 层键。
-   * @param mark 状态记号（只有状态件层用它）。
    */
   private composeLayer(
     spec: BuildingComposeSpec,
-    layer: BuildingLayerKey,
-    mark: BuildingStatusMark
+    layer: BuildingLayerKey
   ): BuildingLayerArtifact {
-    const flavor = layerFlavor(spec, layer, mark);
+    const flavor = layerFlavor(spec, layer);
     const cacheKey = `${buildingLayerKey(spec, layer)}__${textFingerprint(flavor)}`;
     const cached = this.cache.get(cacheKey);
     if (cached) {
@@ -203,7 +187,7 @@ export class BuildingComposer {
       return cached;
     }
 
-    const ops = this.buildLayerOps(spec, layer, mark);
+    const ops = this.buildLayerOps(spec, layer);
     const artifact: BuildingLayerArtifact = { layer, ops, bytes: encodeOps(ops) };
     this.cache.set(cacheKey, artifact);
     while (this.cache.size > this.maxCacheSize) {
@@ -219,156 +203,70 @@ export class BuildingComposer {
    *
    * @param spec 配置。
    * @param layer 层键。
-   * @param mark 状态记号。
    */
   private buildLayerOps(
     spec: BuildingComposeSpec,
-    layer: BuildingLayerKey,
-    mark: BuildingStatusMark
+    layer: BuildingLayerKey
   ): readonly BuildingDrawOp[] {
     const ops: BuildingDrawOp[] = [];
-
-    if (layer === 'status') {
-      ops.push(...statusMarkOps(mark));
-      return ops;
-    }
-
-    const recipe = BUILDING_RECIPES.find((entry) => entry.id === spec.recipe);
-    const partIds = recipe?.parts[layer] ?? [];
-    for (const partId of partIds) {
+    const recipe = BUILDING_RECIPES.find((entry) => entry.id === spec.recipe) ?? BUILDING_RECIPES[0];
+    for (const partId of this.partsFor(spec)[layer]) {
       const part = BUILDING_PART_SPECS[partId];
       if (!part) continue;
       ops.push(
         ...part.draw({
           variant: variantSpecOf(spec.variant),
-          recipe: recipe ?? BUILDING_RECIPES[0],
+          recipe,
           random: createRandom(seedForLayer(spec.facilityId, spec.seed, layer)),
-          windowLights: spec.windowLights.slice(0, BUILDING_MAX_SLOTS),
-          litWindows: spec.litWindows,
-          ownLight: spec.ownLight,
           wallColor: spec.wallColor,
           roofColor: spec.roofColor,
           glassColor: spec.glassColor,
-          windowAlpha: spec.windowAlpha ?? 1,
-          mark,
         })
       );
     }
     return ops;
   }
-}
 
-/**
- * 态 → 状态记号（状态件层的内容）。
- *
- * why 记号随态：记号**就是**态的投影（受损 = 绯红叉，废弃 = 灰斜杠）——
- *   其余五层的产物在切态时原样复用，只有这一层重算。
- *
- * @param state 建筑态。
- */
-export function statusMarkFor(state: BuildingVisualState): BuildingStatusMark {
-  switch (state) {
-    case 'damaged':
-      return 'cross';
-    case 'abandoned':
-      return 'slash';
-    default:
-      return 'none';
+  private partsFor(
+    spec: BuildingComposeSpec
+  ): Readonly<Record<BuildingLayerKey, readonly string[]>> {
+    return spec.parts ?? BUILDING_RECIPES.find((entry) => entry.id === spec.recipe)?.parts
+      ?? BUILDING_RECIPES[0].parts;
   }
-}
-
-/**
- * 状态记号的绘制指令（叉 = 两笔，斜杠 = 一笔）。
- *
- * @param mark 记号。
- */
-export function statusMarkOps(mark: BuildingStatusMark): readonly BuildingDrawOp[] {
-  const half = 24;
-  if (mark === 'cross') {
-    return [
-      {
-        kind: 'line',
-        x1: -half + 8,
-        y1: -half + 8,
-        x2: half - 8,
-        y2: half - 8,
-        color: WORLD_WINDOW_LIGHT_COLORS.danger,
-        alpha: 0.9,
-        lineWidth: 2,
-      },
-      {
-        kind: 'line',
-        x1: half - 8,
-        y1: -half + 8,
-        x2: -half + 8,
-        y2: half - 8,
-        color: WORLD_WINDOW_LIGHT_COLORS.danger,
-        alpha: 0.9,
-        lineWidth: 2,
-      },
-    ];
-  }
-  if (mark === 'slash') {
-    return [
-      {
-        kind: 'line',
-        x1: -half + 8,
-        y1: half - 8,
-        x2: half - 8,
-        y2: -half + 8,
-        color: WORLD_WINDOW_LIGHT_COLORS.cancelled,
-        alpha: 0.9,
-        lineWidth: 2,
-      },
-    ];
-  }
-  return [];
 }
 
 /**
  * 层的参数指纹（缓存键的第四段）。
  *
- * why 逐层算：各层依赖不同（墙吃墙色、窗吃窗光与点亮数…），
- *   把无关参数塞进指纹会让「只改了窗光」也把墙层作废（缓存命中不了，增量路径就废了）。
+ * why 逐层算：各层依赖不同（墙吃墙色、门窗与屋顶灯吃环境玻璃色…），
+ *   把无关参数塞进指纹会让只改门窗环境色时连墙层也作废。
  *
  * @param spec 配置。
  * @param layer 层键。
- * @param mark 状态记号。
  */
 export function layerFlavor(
   spec: BuildingComposeSpec,
-  layer: BuildingLayerKey,
-  mark: BuildingStatusMark
+  layer: BuildingLayerKey
 ): string {
+  const parts = spec.parts ?? BUILDING_RECIPES.find((entry) => entry.id === spec.recipe)?.parts
+    ?? BUILDING_RECIPES[0].parts;
+  const partFlavor = parts[layer].join(',');
   switch (layer) {
     case 'wall':
-      return `wall=${spec.wallColor}`;
+      return `parts=${partFlavor}|wall=${spec.wallColor}`;
     case 'openings':
-      return [
-        `lights=${spec.windowLights.join(',')}`,
-        `lit=${spec.litWindows}`,
-        `glass=${spec.glassColor}`,
-        `alpha=${spec.windowAlpha ?? 1}`,
-      ].join('|');
+      return `parts=${partFlavor}|glass=${spec.glassColor}`;
     case 'roof':
-      return [
-        `roof=${spec.roofColor}`,
-        `lit=${spec.litWindows}`,
-        `count=${Math.min(spec.windowLights.length, BUILDING_MAX_SLOTS)}`,
-        `own=${spec.ownLight}`,
-      ].join('|');
-    case 'status':
-      return `mark=${mark}`;
+      return `parts=${partFlavor}|roof=${spec.roofColor}|glass=${spec.glassColor}`;
     default:
-      return 'plain';
+      return `parts=${partFlavor}`;
   }
 }
 
 /**
  * 设施的确定性种子（由设施 id 摊出来）。
  *
- * why 由 id 摊：同一条任务在每次对账里都要合成出**同一栋楼**（不能每次刷新都换一栋）；
- *   而不同任务要长得不一样（街区里一排一模一样的方块 = 原型感）。
+ * why 由 id 摊：同一设施在每次对账里都要合成出同一外观，不同设施可稳定散开细节。
  *
  * @param facilityId 设施标识。
  */

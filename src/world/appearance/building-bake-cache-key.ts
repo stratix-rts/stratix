@@ -28,7 +28,7 @@ import type { BuildingRecipeId, BuildingVariantId } from './building-part-regist
  * 缓存键输入（三要素）。
  */
 export interface BuildingBakeKeyInput {
-  /** 设施标识（= 建筑 id = 任务 id）。 */
+  /** 设施标识（区域 × 设施类型的稳定 id）。 */
   readonly facilityId: string;
   /** 变体（设施类型 → 几何）。 */
   readonly variant: BuildingVariantId;
@@ -36,6 +36,8 @@ export interface BuildingBakeKeyInput {
   readonly recipe: BuildingRecipeId;
   /** 确定性种子（同种子 ⇒ 同像素）。 */
   readonly seed: number;
+  /** 包配方身份与版本签名（有包配方时必给）。 */
+  readonly recipeSignature?: string;
   /** 合成器版本号（缺省 = 当前 BUILDING_COMPOSER_VERSION）。 */
   readonly composerVersion?: string;
 }
@@ -50,6 +52,7 @@ export function buildingCanonicalForm(input: BuildingBakeKeyInput): string {
   return [
     `variant=${input.variant}`,
     `recipe=${input.recipe}`,
+    `recipeSignature=${input.recipeSignature ?? ''}`,
     `seed=${input.seed}`,
   ].join('\n');
 }
@@ -81,8 +84,8 @@ export function buildingBakeKey(input: BuildingBakeKeyInput): string {
 /**
  * 层键（缓存键的第四段用：层是独立产物，各层各有一份缓存）。
  *
- * why 层也要进键：六层各自烘焙（切态只改可见层集合），层的产物按
- *   「设施 + 外观 + 版本 + 层」分别缓存 —— 否则切态就得重烘全部六层（就没法增量了）。
+ * why 层也要进键：六层各自烘焙，层的产物按
+ *   「设施 + 外观 + 版本 + 层」分别缓存，更新配方或环境色时未变层可直接复用。
  */
 export function buildingLayerKey(input: BuildingBakeKeyInput, layer: string): string {
   return `${buildingBakeKey(input)}__${sanitizeKeySegment(layer)}`;
