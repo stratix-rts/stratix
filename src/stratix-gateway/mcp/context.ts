@@ -75,7 +75,7 @@ import type {
   TaskPathAuthorizationOutcome,
 } from '../service/task-path-authorization';
 
-import type { EvalOptimizeDecisionPort , GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, ProgramMcpPort, TaskReferenceFileProbe, WipTouchedFilesProbe } from './types';
+import type { EvalOptimizeDecisionPort , GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, MissionLineageReevaluator, ProgramMcpPort, TaskReferenceFileProbe, WipTouchedFilesProbe } from './types';
 
 
 
@@ -136,6 +136,16 @@ export interface CoreMcpHostOptions {
    *   not_available），宿主行为逐字不变。
    */
   readonly deliveryLineage?: (headCommit: string, baseCommit: string) => boolean | null;
+  /**
+   * **交付血统重评口**（@since mission_1797347877314_48 · R3）—— 接到 `host.missionLineageReevaluator`：
+   *   待复核态里「唯一未过检查点是交付不在 master 血统」的编组任务，在读路径上重新问一遍血统，
+   *   已并回 ⇒ 受控推进 awaiting_review → done。
+   *
+   *   生产实现 = 组合根给的 core mission manager 窄口（src/stratix-gateway/index.ts 挂 service.mission ——
+   *   与 stratix_mission_complete 走的是同一条相位机与同一道门）。
+   *   缺省 = 不挂这个键 ⇒ 血统重评整路缺席（读路径行为与此前逐字不变）。
+   */
+  readonly missionLineageReevaluator?: MissionLineageReevaluator;
   /** 编组 token 历史读口；缺省时由 taskResults + usage 账本组成，无法组成则降级 unknown。 */
   readonly missionTokenHistory?: MissionTokenHistoryPort['readMissionTokenHistory'];
   /**
@@ -560,6 +570,11 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     //   保持旧口径（stratix_unmerged_deliveries 报 internal_error，needs_you 的 task_results
     //   源如实 not_available，不冒充「没有未并回交付」）。
     ...(options.deliveryLineage ? { deliveryLineage: options.deliveryLineage } : {}),
+    // 交付血统重评口（@since mission_1797347877314_48 · R3）：缺省不挂这个键 —— 没有执行环 /
+    //   没有 service 的宿主读路径行为与此前逐字不变（不自动关单，也不报错）。
+    ...(options.missionLineageReevaluator
+      ? { missionLineageReevaluator: options.missionLineageReevaluator }
+      : {}),
     // 受控停止端口（@since task_252）：缺省不挂这个键 —— 工具据此如实报"本进程没有执行环"。
     ...(options.stopTask ? { stopTask: options.stopTask } : {}),
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：

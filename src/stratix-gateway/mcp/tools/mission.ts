@@ -121,6 +121,7 @@ import {
   type DualTrackTrackSpec,
   type MissionDecompositionIssue,
   type MissionDualTrackRecord,
+  type MissionLineageReevaluationResult,
 } from '../../../core/mission';
 // 实体副本归属的唯一出处（core 建单与裁剪用的是同一份）：容量上限是每副本的，先按当前副本过滤。
 import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
@@ -1602,6 +1603,55 @@ export const dualTrackSynthesizeTool: ToolSpec = {
   },
 };
 
+/**
+ * **血统惰性重评**（@since mission_1797347877314_48 · R3）—— 在「有人看板」这一刻，
+ * 给待复核态里**卡在血统检查点上**的编组任务重新问一遍交付血统：
+ *   已并回 master ⇒ 受控推进 awaiting_review → done（等价一次 stratix_mission_complete ——
+ *   判定口径、四道门与留痕全在 core 的 mission manager 里，工具层只负责挑时机）。
+ *
+ * why 挑「读状态」这一刻（而不是 stratix_delivery_merge 的回调）：血统探针的基线是
+ *   `origin/master` —— 交付**推上远端**之后结论才会翻；而 stratix_delivery_merge 只做
+ *   **本地**合并（不 push）⇒ 回调那一刻探针仍判「未并回」（判据没翻，白跑一趟）。
+ *   推完之后第一个可观测的动作就是父会话查状态（手动关单原本也发生在这一刻）——
+ *   所以重评放在这里，时机正好落在「该关单」的那个点上。
+ *
+ * why 有条数上限：重评要真跑 git 探针（每条交付一次 merge-base）——
+ *   一次看板调用最多重评 N 条（其余留给下一次看板），不许把读路径变成 IO 热点。
+ */
+const MAX_LINEAGE_REEVALUATIONS_PER_STATUS_CALL = 8;
+
+/** 触发时机的留痕串（写进关单那次的检查点 —— 事后能追「谁在什么时候关的单」）。 */
+const LINEAGE_REEVALUATION_TRIGGER = 'stratix_mission_status 读面（血统惰性重评）';
+
+function reevaluateLineageOnStatusRead(
+  host: McpHost,
+  missions: readonly MissionView[],
+  missionId: string | null
+): Map<string, MissionLineageReevaluationResult> {
+  // 没有这个口 ⇒ 整路缺席（行为与此前逐字不变：不自动关单，也不报错）。
+  const port = host.missionLineageReevaluator;
+  const outcomes = new Map<string, MissionLineageReevaluationResult>();
+  if (!port) return outcomes;
+  const ordered = missionId
+    ? missions.filter((mission) => mission.id === missionId)
+    : [...missions].sort((a, b) => b.createdAt - a.createdAt);
+  let evaluated = 0;
+  for (const mission of ordered) {
+    if (evaluated >= MAX_LINEAGE_REEVALUATIONS_PER_STATUS_CALL) break;
+    if (mission.phase !== 'awaiting_review') continue;
+    let outcome: MissionLineageReevaluationResult;
+    try {
+      outcome = port.reevaluateDeliveryLineage(mission.id, { trigger: LINEAGE_REEVALUATION_TRIGGER });
+    } catch {
+      // 重评炸了 ⇒ 跳过这一条（读面不许因为重评失败而失败 —— 看板照常出）。
+      continue;
+    }
+    outcomes.set(mission.id, outcome);
+    if (outcome.evaluated) evaluated += 1;
+  }
+  return outcomes;
+}
+
 export const missionStatusTool: ToolSpec = {
   name: 'stratix_mission_status',
   domain: 'mission',
@@ -1611,7 +1661,9 @@ export const missionStatusTool: ToolSpec = {
     '读取编组任务（mission）的状态；带 mission_id 读单条，不带则列出最近的编组任务。',
     '何时用：查一条编组任务的进展与它下面的角色任务；回话前确认"这件事推进到哪了"。',
     '何时不用：查单个角色的任务 —— 用 stratix_task_status；查全场忙闲 —— 用 stratix_world_snapshot。',
-    '边界：只读。列模式默认返回最近 20 条（limit 可调，上限 100），按创建时间倒序；被截断时 truncated=true。',
+    '边界：只读 —— **唯一例外是血统惰性重评**（@since mission_1797347877314_48）：待复核态里「唯一未过检查点是交付不在 master 血统」的编组任务，会在这次查询里重新问一遍血统；已并回 master 就受控关单（等价一次 stratix_mission_complete，检查点留痕）。其它门没过（需求门 / 人工评审）或血统仍未并回 ⇒ 行为完全不变。',
+    'R4 起两处口径：① 自动关单的前提是「编组任务名下**全部角色任务已结算**」—— 名下还有活儿在跑就不关单；② 单条模式的回执带 lineage_reevaluation（重评结局码）—— 证据不足（分支未合并 / push 未知）时如实报中间态，相位仍是 awaiting_review（不新造相位）。',
+    '列模式默认返回最近 20 条（limit 可调，上限 100），按创建时间倒序；被截断时 truncated=true。',
     '相位词表：draft / pending / confirmed（含 token 超阈值的显式等待确认）/ running / awaiting_review（待复核；manual_review_required=true 时为自动重派超限人工评审）/ done / cancelled。',
     '单条与列表都返回 priority（P0 最高，旧数据缺省 P2）与 depends_on（前置编组任务 id，完整保序；无依赖时为空数组）。',
     'labels（任务级标签，受控词表里的 <命名空间>:<名字>）也一并回显 —— 建单带过的、后来用 stratix_mission_update 改过的都读得回来；没挂标签时是空数组。',
@@ -1650,6 +1702,14 @@ export const missionStatusTool: ToolSpec = {
     const missionId = optionalStringOrNull(args, 'mission_id') ?? null;
     const limit = optionalInteger(args, 'limit', { min: 1, max: MAX_LIMIT }) ?? DEFAULT_LIMIT;
 
+    // 血统惰性重评（@since mission_1797347877314_48 · R3）：先重评再读状态 ——
+    //   回执要反映重评后的相位（自动关单的那条任务在这里就是 done 了）。
+    const lineageOutcomes = reevaluateLineageOnStatusRead(
+      host,
+      host.getWorldState().missions ?? [],
+      missionId
+    );
+
     const state = host.getWorldState();
     const missions = state.missions ?? [];
     // 有效值 = 世界态 ⊕ 元数据账本（@since mission_1797126419047_14 R2）：
@@ -1668,6 +1728,8 @@ export const missionStatusTool: ToolSpec = {
         });
       }
       const tasks = (state.tasks ?? []).filter((task) => task.missionId === mission.id);
+      // 本轮血统重评的结局（R4）：读路径如实报中间态用的那一份。
+      const lineageOutcome = lineageOutcomes.get(mission.id);
       // checkpoints 全量（core 上限 64 条、超限丢最旧）—— 这里再兜一层尾截断，
       // why：读面是"给人看的那一份"，万一状态里出现了超量条目，只回最新的 64 条，
       // 不把一份无界的数组塞进模型上下文（状态广播的体积纪律，docs/PERFORMANCE_GUIDELINES.md）。
@@ -1751,6 +1813,21 @@ export const missionStatusTool: ToolSpec = {
               reason: aggregation.reason,
               incomplete_child_ids: [...aggregation.incompleteChildIds],
             },
+            // 血统惰性重评的结局（R4）—— 读路径**如实报中间态**：证据不足（分支未合并 / push 未知）
+            //   时不关单，这里报出重评结局码（沿用 core 的既有取值，不新造相位），
+            //   调用方据此知道「还差一次合并」而不是「这条单没人管」。
+            //   取值见 core/mission/reevaluation.ts 的 MissionLineageReevaluationCode；
+            //   本轮没跑重评（无重评口 / 相位不是待复核）⇒ 不出现这个键（缺省即无键）。
+            ...(lineageOutcome
+              ? {
+                  lineage_reevaluation: {
+                    code: lineageOutcome.code,
+                    closed: lineageOutcome.closed,
+                    evaluated: lineageOutcome.evaluated,
+                    detail: lineageOutcome.detail,
+                  },
+                }
+              : {}),
           },
           tasks: tasks.map((task) => ({
             id: task.id,

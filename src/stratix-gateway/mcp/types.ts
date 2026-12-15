@@ -89,6 +89,19 @@ export type { GapRejectionInput };
  */
 export type DualTrackMissionWriter = Pick<MissionManager, 'dualTrackMission'>;
 
+/**
+ * **交付血统重评口**（@since mission_1797347877314_48 · R3）—— core 的 mission manager 窄口
+ * （只有 `reevaluateDeliveryLineage` 一个方法）。
+ *
+ * why 窄口：判定口径（四道门 + 一次受控推进）、留痕与节流全在 core 的 manager 里 ——
+ *   工具层只负责「在哪个时机问一次」与把结果如实说出来，不自己判血统。
+ *
+ * 语义：待复核态里「唯一未过检查点是交付不在 master 血统」的编组任务，重新跑一遍血统探针；
+ *   已并回 ⇒ 受控推进 awaiting_review → done（等价一次 stratix_mission_complete：
+ *   同一条相位机、同一道需求门、同一道血统门 —— 门禁不被绕过）。
+ */
+export type MissionLineageReevaluator = Pick<MissionManager, 'reevaluateDeliveryLineage'>;
+
 /** JSON-RPC 2.0 的请求 id。缺省（无 id）= 通知，按协议不回响应。 */
 export type JsonRpcId = string | number | null;
 
@@ -873,6 +886,15 @@ export interface McpHost {
    *   （那会绕开 core 的原子写与 Notice 口径 —— §3.1 投影而非新功能层）。
    */
   readonly missionWriter?: DualTrackMissionWriter;
+  /**
+   * **交付血统重评口**（@since mission_1797347877314_48 · R3）—— 待复核态里「唯一未过检查点是
+   * 交付不在 master 血统」的编组任务，在可观测时机（读路径惰性重评）重新跑血统探针；
+   * 已并回 ⇒ 受控推进 awaiting_review → done（等价一次 stratix_mission_complete）。
+   *
+   * 生产实现 = service 进程持有的 core mission manager（与 stratix_mission_complete 同一条相位机）。
+   * 缺省 = 不挂这个键 ⇒ 血统重评整路缺席（读路径行为与此前逐字不变，宿主逐字不变）。
+   */
+  readonly missionLineageReevaluator?: MissionLineageReevaluator;
   /**
    * **落盘目录**（dataDir）—— 文件面工具（方案双轨的合成记录 / 审计账本）的唯一落点。
    *

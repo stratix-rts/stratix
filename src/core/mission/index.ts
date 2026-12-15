@@ -14,4 +14,5 @@ export * from './lineage';
 export * from './machine';
 export * from './manager';
 export * from './queue';
+export * from './reevaluation';
 export * from './wip';
