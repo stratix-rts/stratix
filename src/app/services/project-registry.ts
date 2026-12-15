@@ -152,6 +152,19 @@ export interface ProjectRegistryOptions {
    * 抛错 ⇒ 本次登记**整体回滚**（注册表文件回写旧内容）—— 半登记的项目比没登记更糟。
    */
   readonly mirror?: ProjectRegistryMirror;
+  /**
+   * **默认角色的物化口**（项目模型里的「默认角色」字段）——
+   * 把项目的默认角色物化成该项目名下的角色档案（契约 → 运行层，单向）。
+   *
+   * why 需要：项目登记之后要能**立刻派单** —— 新项目名下还没有任何角色，
+   *   而「默认角色」就是项目自带的那批角色（owner 定案的项目模型字段之一）。
+   *   物化实现复用既有的 roster 物化器（`materializeRosterCharacters`），
+   *   本单只提供「从项目 id + 角色 id 清单」到它的桥。
+   *
+   * 抛错 ⇒ 本次登记**整体回滚**（同 mirror 的口径：半登记的项目比没登记更难查）。
+   * 缺省 = 不挂这个键 ⇒ 默认角色不物化（登记照常成功，只是项目里还没有角色）。
+   */
+  readonly materializeRoles?: (projectId: string, roles: readonly string[]) => void;
   /** 时钟（缺省 = 真实时钟；测试可注入假时钟）。 */
   readonly now?: () => Date;
   /** 日志口。 */
@@ -318,6 +331,27 @@ export function createProjectRegistryService(options: ProjectRegistryOptions): P
           code: 'persistence',
           error: `项目登记回滚：兼容别名层同步失败（${message}）`,
           hint: '查实例清单（workspaces.json）是否可读写',
+        };
+      }
+    }
+    // 默认角色物化（项目模型字段）：项目登记后项目名下就有自己的角色，可直接派单。
+    if (options.materializeRoles && after.defaultRoles && after.defaultRoles.length > 0) {
+      try {
+        options.materializeRoles(after.projectId, after.defaultRoles);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        try {
+          options.source.save(previous);
+        } catch (rollbackError) {
+          logger(
+            `[project-registry] 回滚失败（${action} ${projectId}）：${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`,
+          );
+        }
+        return {
+          ok: false,
+          code: 'persistence',
+          error: `项目登记回滚：默认角色物化失败（${message}）`,
+          hint: '查任务库是否可读写',
         };
       }
     }

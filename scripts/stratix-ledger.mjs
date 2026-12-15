@@ -168,15 +168,29 @@ function dataDirOf(args) {
 // （引擎的 service 模块挂着 DAO 依赖链，本脚本不能 import，这里按同一把尺复制）
 // ============================================================================
 
-const DEFAULT_PROJECT = 'default';
+// @since task_1797345040499_19：**项目**是规范名（缺省项目 = `stratix`；旧 `wsp_sandbox`
+//   迁移映射到它）。分域目录在 `ledger/projects/<projectId>/` 下。
+const DEFAULT_PROJECT = 'stratix';
+const PROJECTS_DIR_NAME = 'projects';
 const ORPHANED_DIR_NAME = 'orphaned';
 
-function projectDirName(project) {
+/** 旧实例 id → 规范项目 id（与引擎侧 canonicalProjectId 同口径）。 */
+const LEGACY_PROJECT_MAP = { wsp_sandbox: DEFAULT_PROJECT, wsp_demo: DEFAULT_PROJECT };
+
+function canonicalProjectId(project) {
   if (typeof project !== 'string') return DEFAULT_PROJECT;
   const trimmed = project.trim();
   if (trimmed.length === 0) return DEFAULT_PROJECT;
-  const safe = trimmed.replace(/[^A-Za-z0-9._-]/g, '_');
-  return safe === '.' || safe === '..' ? '_' : safe;
+  if (LEGACY_PROJECT_MAP[trimmed]) return LEGACY_PROJECT_MAP[trimmed];
+  if (trimmed.startsWith('wsp_')) return DEFAULT_PROJECT;
+  return trimmed;
+}
+
+function projectDirName(project) {
+  const canonical = canonicalProjectId(project);
+  const safe = canonical.replace(/[^A-Za-z0-9._-]/g, '_');
+  const dirName = safe === '.' || safe === '..' ? '_' : safe;
+  return path.join(PROJECTS_DIR_NAME, dirName);
 }
 
 function tasksDirOf(dataDir, project) {

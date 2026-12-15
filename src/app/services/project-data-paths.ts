@@ -88,6 +88,26 @@ export function projectIdWasRenamed(rawId: string | null | undefined): boolean {
   return canonicalProjectId(trimmed) !== trimmed;
 }
 
+/**
+ * 规范项目 id → 兼容别名层里的**实例 id**（读库那一侧要用的值）。
+ *
+ * why 需要这张表：迁移期项目 `stratix` 在库里的归属维度仍是旧实例 id `wsp_sandbox`
+ *   （数据库行不改写 —— schema 在 `src/stratix-database`，行归属由既有写路径决定）。
+ *   新登记的项目 id **就是**它的实例 id（约定见 project-registry.ts 的 ProjectRegistryMirror），
+ *   所以这张表只有迁移期那一条。
+ */
+export const LEGACY_PROJECT_INSTANCE_MAP: Readonly<Record<string, string>> = Object.freeze({
+  [DEFAULT_PROJECT_ID]: 'wsp_sandbox',
+});
+
+/** 规范项目 id → 兼容别名层的实例 id（新项目 = 自身）。 */
+export function canonicalInstanceId(projectId: string | null | undefined): string {
+  if (typeof projectId !== 'string') return LEGACY_PROJECT_INSTANCE_MAP[DEFAULT_PROJECT_ID];
+  const trimmed = projectId.trim();
+  if (trimmed.length === 0) return LEGACY_PROJECT_INSTANCE_MAP[DEFAULT_PROJECT_ID];
+  return LEGACY_PROJECT_INSTANCE_MAP[trimmed] ?? trimmed;
+}
+
 /** 项目数据根：`<dataDir>/projects/<projectId>`。 */
 export function projectDataDir(dataDir: string, projectId: string): string {
   return path.join(dataDir, 'projects', projectDirName(projectId));

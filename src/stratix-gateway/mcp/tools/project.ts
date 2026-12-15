@@ -28,6 +28,9 @@ import { McpToolError, toToolResult } from '../envelope';
 import { optionalBoolean, optionalObject, optionalString, optionalStringArray, requireString } from '../args';
 import type { McpHost, ToolSpec } from '../types';
 
+import { aggregateByProject, type ProjectAggregateEntry } from '../../../app/services/project-aggregate';
+import { LEGACY_PROJECT_ID_MAP } from '../../../app/services/project-data-paths';
+
 import { SCOPE_TOKEN_ARG_PROPERTY } from './pull';
 
 /** 注册表端口（MCP 工具层零 fs —— 注册表由宿主注入）。 */
@@ -180,7 +183,10 @@ export const projectListTool: ToolSpec = {
     '何时用：派单前确认目标项目 id；查某个仓库有没有被纳管；看项目是否被归档。',
     '何时不用：查项目里正在跑哪些任务 —— 用 stratix_task_list（带 project 过滤）；登记新项目 —— 用 stratix_project_register。',
     '边界：只读。缺省列全部项目（含已归档，status 字段区分）；给 project_id 则只列那一个（不存在 = 空数组，不编造）。' +
-    '检出路径是本进程自己登记的（不是用户输入的任意路径）。清单按 project_id 字典序稳定排序。',
+    '检出路径是本进程自己登记的（不是用户输入的任意路径）。清单按 project_id 字典序稳定排序。' +
+    'tasks 段是**聚合读口**（按项目维度的在办 / 就绪 / 终态计数 + 至多若干条在办摘要）：' +
+    '一次调用就能看清「每个项目各自在办多少」—— 两个项目同时派活时，副驾靠这一段分辨。' +
+    '读不到聚合面（宿主没接任务库读口）时 tasks 段为 null，**不拿空表冒充「都没有在办」**。',
     '错误：invalid_arguments（project_id 形状非法的参数）/ internal_error（注册表读不出来）。',
   ].join('\n'),
   inputSchema: {
@@ -193,17 +199,44 @@ export const projectListTool: ToolSpec = {
   },
   errors: ['invalid_arguments', 'internal_error'],
   readOnly: true,
-  handler: (args, host) => {
+  handler: async (args, host) => {
     const registry = registryOf(host);
     const projectId = optionalString(args, 'project_id');
     const all = registry.list();
     const projects = projectId === undefined ? all : all.filter((item) => item.projectId === projectId);
+    // 聚合读口：按项目维度的任务面（读不到就是 null —— 不拿空表冒充「都没有在办」）。
+    let projectTasks: readonly ProjectAggregateEntry[] | null = null;
+    if (host.taskResults?.aggregate) {
+      const snapshot = await host.taskResults.aggregate({ limit: 100 });
+      projectTasks = aggregateByProject(snapshot.instances);
+    }
     return toToolResult({
       ok: true,
       data: {
         projects: projects.map(projectView),
         total: projects.length,
         total_registered: all.length,
+        // 聚合读口（按项目分组）：每个项目一段，计数合并它名下所有实例别名。
+        projects_tasks: projectTasks
+          ? projectTasks.map((item) => ({
+              project_id: item.projectId,
+              instance_ids: [...item.instanceIds],
+              in_flight: item.inFlight,
+              ready: item.ready,
+              terminal: item.terminal,
+              tasks: item.tasks.map((task) => ({
+                task_id: task.taskId,
+                character_id: task.characterId,
+                status: task.status,
+                title: task.title,
+              })),
+            }))
+          : null,
+        aggregate_readable: projectTasks !== null,
+        // 迁移映射读口（@since task_1797345040499_19）：旧 wsp 前缀 → 项目 id 的一次性映射 ——
+        //   「老副本 id 现在算哪个项目」有一份可查的答案（不用猜、也不用问人）。
+        legacy_instance_map: { ...LEGACY_PROJECT_ID_MAP },
+        retired_instance_ids: ['wsp_demo'],
       },
     });
   },

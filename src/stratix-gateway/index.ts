@@ -71,6 +71,10 @@ import {
   createNodeProjectRegistrySource,
   inspectNodeCheckout,
 } from '../app/services/project-registry-node';
+import {
+  createProjectRoleMaterializer,
+  type ProjectRoleMaterializer,
+} from '../app/services/project-role-materializer';
 import { createReviewService } from '../app/services/review-service';
 import { resolveRuntimePaths } from '../app/services/runtime-paths';
 import { createNodeTaskClaimCredentialService } from '../app/services/task-claim-credential';
@@ -353,6 +357,7 @@ export async function startGatewayService(
   //   落盘 = `<dataDir>/project-registry.json`（原子写）+ `<dataDir>/project-registry-audit.jsonl`（append-only）。
   //   why 放在组合根：注册表是**进程里唯一一份**（MCP 项目域四件 / 派单根解析 / 兼容别名层共用）。
   let publishRegisteredProjects: (() => void) | undefined;
+  let materializeProjectRoles: ProjectRoleMaterializer | undefined;
   const projectRegistry: ProjectRegistryService = createProjectRegistryService({
     source: createNodeProjectRegistrySource(dataDir, (line) => console.log(line)),
     inspectCheckout: inspectNodeCheckout,
@@ -377,6 +382,9 @@ export async function startGatewayService(
         publishRegisteredProjects?.();
       },
     },
+    // 默认角色物化（项目模型字段）：项目登记后名下就有自己的角色，可直接派单。
+    //   装配在 boot 之后（要 service.store 才能把角色发布进实体镜像）⇒ 用可变引用接上。
+    materializeRoles: (projectId, roles) => materializeProjectRoles?.(projectId, roles),
   });
   // 编排链的**实例维度**接线（@since v3.3，task_206 / M2-09）：agent 的工作目录 =
   //   **实例注册表查到的 path**（不再由调用方自带 projectPath —— 该链路已退役）。
@@ -522,6 +530,12 @@ export async function startGatewayService(
   publishRegisteredProjects = (): void => {
     publishProjectInstances(service.store, instanceRegistry);
   };
+  // 默认角色物化口（要 service.store —— 物化完把角色发布进该项目的实体镜像）。
+  materializeProjectRoles = createProjectRoleMaterializer({
+    db: db.getDatabase() as unknown as SqliteDatabaseLike,
+    store: service.store,
+    logger: (line) => console.log(line),
+  });
   // 旧 wsp 前缀迁移映射的一次性落地（@since task_1797345040499_19）：
   //   `wsp_sandbox`（默认沙盒）→ 项目 `stratix`，检出 = 进程 cwd 快照（即宿主自身的仓库）。
   //   幂等：已登记过就不动（补登记 / 改检出路径都不覆盖 —— 那是 update 的活）。
