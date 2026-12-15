@@ -160,7 +160,7 @@ describe('MCP 工具面 · 项目级上下文文件', () => {
   it('对空实例压缩 → invalid_arguments', async () => {
     const host = makeHost(createNodeContextFileStore({ dataDir }));
     const result = await call(host, 'stratix_context_compact', {
-      instance_id: 'wsp_empty',
+      instanceId: 'wsp_empty',
       content: '没什么可压的',
       source: 'autopilot',
     });

@@ -85,8 +85,15 @@ export function scopeTokenFromAuthorization(authorization: string | undefined): 
 /**
  * 工具入参里承载作用域令牌的键（SAC B05b）：没有头载体能力的 worker 用它随每次调用携带令牌。
  * 与 `Authorization` 头同一校验、同一口径；头里有令牌时入参这份被忽略（头优先）。
+ *
+ * 两个拼写都认：`scopeToken`（**对外**方言：参数方言层统一成驼峰，tools/list 广播的就是它）
+ * 与 `scope_token`（工具实现内部口径）。why 两个都认：守门跑在 schema 门**之前**，
+ *   而 schema 门会拒未声明的键 —— 只认一个拼写时，另一个拼写的令牌会被守门当成「没带令牌」
+ *   而落到 legacy 全权路径（提权）。认两个拼写不等于「放行下划线拼写」：schema 门照旧拒它。
  */
 export const SCOPE_TOKEN_ARG_KEY = 'scope_token';
+/** 对外方言拼写（驼峰；tools/list 广播的键名）。 */
+export const SCOPE_TOKEN_ARG_KEY_CAMEL = 'scopeToken';
 
 /**
  * 从工具入参里取出作用域令牌（SAC B05b 新增的第二种载体）。
@@ -97,9 +104,13 @@ export const SCOPE_TOKEN_ARG_KEY = 'scope_token';
  * 不看前缀：入参这份照抄头载体的「判据偏严」精神 —— 说了要带令牌就按令牌处理。
  */
 export function scopeTokenFromCallArgs(args: Readonly<Record<string, unknown>> | undefined): string | null {
-  if (!args || !Object.prototype.hasOwnProperty.call(args, SCOPE_TOKEN_ARG_KEY)) return null;
-  const value = args[SCOPE_TOKEN_ARG_KEY];
-  return typeof value === 'string' ? value : '';
+  if (!args) return null;
+  for (const key of [SCOPE_TOKEN_ARG_KEY_CAMEL, SCOPE_TOKEN_ARG_KEY]) {
+    if (!Object.prototype.hasOwnProperty.call(args, key)) continue;
+    const value = args[key];
+    return typeof value === 'string' ? value : '';
+  }
+  return null;
 }
 
 /** 凭据是否以作用域令牌前缀开头（大小写不敏感）；比前缀短的凭据一律不算。 */
@@ -326,20 +337,53 @@ const CLAIM_EPOCH_DEFAULT_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * 把 principal 带来的缺省值补进入参（SAC FIX2 · F-04）：principal 为 task、工具是结局三件、
- * 入参**没带** `claim_epoch` ⇒ 补上令牌绑定的 epoch（fencing 必选：认领回执里的 claim_epoch 就是签令牌时的那个）。
- * 入参自己带了 `claim_epoch` ⇒ 原样交出去（对不对由持有校验判：令牌 epoch 与入参不一致时不会因此放行）。
+ * 把 principal 带来的缺省值补进入参（SAC FIX2 · F-04 + mcp-interface-layering-r1）：
+ *   ① principal 为 task、工具按任务寻址（白名单里 requiresTaskId 的那些）、入参**没带**任务键
+ *      ⇒ 补上令牌绑定的那条任务 id（**能从上下文推导 ⇒ 不再必填**）；
+ *   ② principal 为 task、工具是结局三件、入参**没带** `claimEpoch` ⇒ 补上令牌绑定的 epoch
+ *      （fencing 必选：认领回执里的 claim_epoch 就是签令牌时的那个）。
+ * 入参自己带了 ⇒ 原样交出去（对不对由持有校验判：令牌 epoch 与入参不一致时不会因此放行）。
  * legacy / invalid_scope_token、以及别的工具 ⇒ 入参原样返回（同一个引用，行为逐字不变）。
  * 只做缺省这一件事，不改写调用方给的任何值。
+ *
+ * why 补的键是**驼峰**（对外方言）：这些入参随后要过 schema 门（执行的是驼峰 schema），
+ *   补下划线键会被门当成未知字段拒掉。驼峰键由方言层转回内部键后再进工具实现。
  */
 export function applyTaskScopeDefaults(
   principal: McpPrincipal,
   toolName: string,
   args: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> {
-  if (principal.kind !== 'task' || !CLAIM_EPOCH_DEFAULT_TOOLS.has(toolName)) return args;
-  if (ownValue(args, 'claim_epoch') !== undefined) return args;
-  return { ...args, claim_epoch: principal.epoch };
+  if (principal.kind !== 'task') return args;
+  const next: Record<string, unknown> = { ...args };
+  let changed = false;
+
+  // ① 按任务寻址的工具：任务键可由上下文推导（令牌绑定的那一条）。
+  const entry = TASK_SCOPE_WHITELIST_BY_NAME.get(toolName);
+  if (entry?.requiresTaskId && !hasTaskIdArg(args)) {
+    next[TASK_ID_ARG_KEY_CAMEL] = principal.taskId;
+    changed = true;
+  }
+
+  // ② 结局三件：epoch 缺省补令牌绑定的那个。
+  if (
+    CLAIM_EPOCH_DEFAULT_TOOLS.has(toolName)
+    && ownValue(args, 'claimEpoch') === undefined
+    && ownValue(args, 'claim_epoch') === undefined
+  ) {
+    next.claimEpoch = principal.epoch;
+    changed = true;
+  }
+
+  return changed ? next : args;
+}
+
+/** 对外方言的任务键（驼峰；tools/list 广播的键名）。 */
+export const TASK_ID_ARG_KEY_CAMEL = 'taskId';
+
+/** 入参里有没有带任务键（两个拼写都认：驼峰 = 对外口径，下划线 = 内部口径）。 */
+function hasTaskIdArg(args: Readonly<Record<string, unknown>>): boolean {
+  return TASK_ID_KEYS.some((key) => Object.prototype.hasOwnProperty.call(args, key));
 }
 
 /** 新错误码 `task_scope_violation`（附录 A；登记在 envelope.ts 的 MCP_ERROR_CATALOG）。 */

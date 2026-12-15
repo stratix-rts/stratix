@@ -308,7 +308,7 @@ describe('stratix_task_complete：交付回执', () => {
     expect(envelope).toEqual({
       ok: true,
       data: {
-        task_id: TASK,
+        taskId: TASK,
         status: 'completed',
         stage: 'delivered',
         commit: 'abc1234',
@@ -325,7 +325,7 @@ describe('stratix_task_complete：交付回执', () => {
   it('没给 commit ⇒ 回执 commit = null（不编造）；空白的 commit 当没给', async () => {
     const { host, ports } = stubHost();
     const envelope = await callTool(serverOf(host), 'stratix_task_complete', {
-      task_id: TASK, summary: '做完了', commit: '   ', ...HELD,
+      taskId: TASK, summary: '做完了', commit: '   ', ...HELD,
     });
     expect(envelope.data?.commit).toBeNull();
     expect(ports.complete[0]).not.toHaveProperty('commit');
@@ -334,7 +334,7 @@ describe('stratix_task_complete：交付回执', () => {
   it('带票 ⇒ 身份来自票，不问 driver；回执原样带回端口给的 identity', async () => {
     const { host, ports } = stubHost({
       complete: (request) => ({
-        ok: true, task_id: request.taskId, status: 'completed', stage: 'delivered', commit: null,
+        ok: true, taskId: request.taskId, status: 'completed', stage: 'delivered', commit: null,
         claim_epoch: 3, identity: 'wake_ticket',
       }),
     });
@@ -354,7 +354,7 @@ describe('stratix_task_fail：失败回执', () => {
     expect(envelope).toEqual({
       ok: true,
       data: {
-        task_id: TASK,
+        taskId: TASK,
         status: 'failed',
         reason_code: 'environment',
         claim_epoch: 1,
@@ -402,7 +402,7 @@ describe('stratix_task_question：提问回执', () => {
   it('非阻塞：回执不带 needs_you，提醒回合结束前必须显式报结局；任务相位不动', async () => {
     const { host, ports } = stubHost();
     const envelope = await callTool(serverOf(host), 'stratix_task_question', {
-      task_id: TASK, question: '日志放哪？', blocking: false, ...HELD,
+      taskId: TASK, question: '日志放哪？', blocking: false, ...HELD,
     });
     expect(envelope.data).toMatchObject({ status: 'running', stage: 'implementing', blocking: false, event: 'task.question_asked' });
     expect(envelope.data).not.toHaveProperty('needs_you');
@@ -456,7 +456,7 @@ describe('worker 协议：拒绝面的映射（三件同一张表）', () => {
       name: '租约过期（epoch 已递增）',
       failure: { ok: false, code: 'claim_epoch_mismatch', message: '租约已过期', status: 'running' },
       code: 'claim_epoch_mismatch',
-      details: { task_id: TASK, status: 'running' },
+      details: { taskId: TASK, status: 'running' },
     },
     {
       name: '票换来的不是这条任务',
@@ -499,8 +499,8 @@ describe('worker 协议：身份与 claim 同一把尺', () => {
   it('既没有票也没有 worker_id ⇒ invalid_arguments，不碰结局口', async () => {
     const { host, ports } = stubHost();
     for (const [name, args] of [
-      ['stratix_task_complete', { task_id: TASK, summary: '做完了' }],
-      ['stratix_task_fail', { task_id: TASK, reason_code: 'other', detail: '不干了' }],
+      ['stratix_task_complete', { taskId: TASK, summary: '做完了' }],
+      ['stratix_task_fail', { taskId: TASK, reason_code: 'other', detail: '不干了' }],
       ['stratix_task_question', { task_id: TASK, question: '问一下', blocking: false }],
     ] as const) {
       const error = await failureOf(serverOf(host), name, args);

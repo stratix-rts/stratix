@@ -328,7 +328,7 @@ describe('failed 终态的交付废弃出路（task_1797320297060_32）', () => 
     try {
       const host = discardHost(fixture.dataDir, [failedEnvelope('task_failed')]);
 
-      const data = await discardCall(host, { task_id: 'task_failed', reason: REASON });
+      const data = await discardCall(host, { taskId: 'task_failed', reason: REASON });
 
       expect(data.task_id).toBe('task_failed');
       expect(data.status).toBe('discarded');
@@ -358,7 +358,7 @@ describe('failed 终态的交付废弃出路（task_1797320297060_32）', () => 
       expect(audit).toHaveLength(1);
       expect(audit[0]).toMatchObject({
         actor: ACTIVE_DRIVER,
-        task_id: 'task_failed',
+        taskId: 'task_failed',
         reason: REASON,
         outcome: 'discarded',
       });
@@ -373,7 +373,7 @@ describe('failed 终态的交付废弃出路（task_1797320297060_32）', () => 
     try {
       const host = discardHost(fixture.dataDir, [failedEnvelope('task_failed')]);
 
-      const thrown = await discardError(host, { task_id: 'task_failed', reason: REASON });
+      const thrown = await discardError(host, { taskId: 'task_failed', reason: REASON });
 
       expect(thrown).toBeInstanceOf(McpToolError);
       expect(thrown.code).toBe('illegal_transition');
@@ -409,7 +409,7 @@ describe('failed 终态的交付废弃出路（task_1797320297060_32）', () => 
 
       // 废弃那条失败交付（真写账本）。
       const discarded = await discardCall(discardHost(fixture.dataDir, [failedEnvelope('task_failed')]), {
-        task_id: 'task_failed',
+        taskId: 'task_failed',
         reason: REASON,
       });
       expect(discarded.status).toBe('discarded');
@@ -455,7 +455,7 @@ describe('failed 终态的交付废弃出路（task_1797320297060_32）', () => 
 
       // 废弃那条失败交付。
       await discardCall(discardHost(fixture.dataDir, [failedEnvelope('task_failed')]), {
-        task_id: 'task_failed',
+        taskId: 'task_failed',
         reason: REASON,
       });
 
@@ -490,7 +490,7 @@ describe('failed 终态的交付废弃出路（task_1797320297060_32）', () => 
       ]);
 
       for (const taskId of ['task_running', 'task_queued', 'task_cancelled']) {
-        const thrown = await discardError(host, { task_id: taskId, reason: REASON });
+        const thrown = await discardError(host, { taskId: taskId, reason: REASON });
         expect(thrown.code).toBe('illegal_transition');
         expect(String(thrown.message)).toContain('还没跑完');
       }

@@ -346,7 +346,7 @@ describe('MCP 工具面 · 能力登记表', () => {
             },
             modalities: {
               vision: { native: true, via_tool: null, granted: null, probe: null },
-              image_gen: { native: false, via_tool: 'image_generate', granted: true, probe: null },
+              imageGen: { native: false, via_tool: 'image_generate', granted: true, probe: null },
             },
             modalities_supported: ['vision', 'image_gen'],
             labels: ['kind:tests'],
@@ -665,7 +665,7 @@ describe('MCP 工具面 · 能力登记表', () => {
         competence: { code: 'unknown', docs: 'unknown', ui: 'simple', analysis: 'unknown' },
         evidence: { evaluated_at: null, stale: false, prior: {}, record: {} },
         modalities: {
-          image_gen: { native: false, via_tool: 'image_generate', granted: true, probe: null },
+          imageGen: { native: false, via_tool: 'image_generate', granted: true, probe: null },
           browser: { native: false, via_tool: 'browser_use', granted: true, probe: null },
         },
         modalities_supported: ['image_gen', 'browser'],

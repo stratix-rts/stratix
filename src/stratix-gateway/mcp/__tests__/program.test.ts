@@ -208,9 +208,9 @@ describe('program 三件：端口缺失与 invalid_arguments', () => {
   it('programService 未挂 ⇒ 三件都如实报 internal_error（不假装建档 / 查到 / 推进）', async () => {
     const server = serverOf(stubHost(undefined));
     for (const [name, args] of [
-      ['stratix_program_create', { goal_text: '把目标收敛' }],
-      ['stratix_program_get', { program_id: 'program_1' }],
-      ['stratix_program_advance', { program_id: 'program_1' }],
+      ['stratix_program_create', { goalText: '把目标收敛' }],
+      ['stratix_program_get', { programId: 'program_1' }],
+      ['stratix_program_advance', { programId: 'program_1' }],
     ] as const) {
       const error = await failureOf(server, name, args);
       expect(error.code).toBe('internal_error');
@@ -225,14 +225,14 @@ describe('program 三件：端口缺失与 invalid_arguments', () => {
     expect((await failureOf(server, 'stratix_program_get', {})).code).toBe('invalid_arguments');
     expect((await failureOf(server, 'stratix_program_advance', {})).code).toBe('invalid_arguments');
     expect(
-      (await failureOf(server, 'stratix_program_advance', { program_id: 'p', no_such_key: 1 })).code
+      (await failureOf(server, 'stratix_program_advance', { programId: 'p', no_such_key: 1 })).code
     ).toBe('invalid_arguments');
     // max_rounds 越界（0 / 超 50）在 schema 门就被拦，打不到服务。
     expect(
-      (await failureOf(server, 'stratix_program_create', { goal_text: 'x', max_rounds: 0 })).code
+      (await failureOf(server, 'stratix_program_create', { goalText: 'x', maxRounds: 0 })).code
     ).toBe('invalid_arguments');
     expect(
-      (await failureOf(server, 'stratix_program_create', { goal_text: 'x', max_rounds: 51 })).code
+      (await failureOf(server, 'stratix_program_create', { goalText: 'x', maxRounds: 51 })).code
     ).toBe('invalid_arguments');
     expect(service.calls.create).toEqual([]); // 参数门在替身之前，没打到服务
   });
@@ -246,12 +246,12 @@ describe('stratix_program_create', () => {
   it('参数透传（max_rounds 缺省 ⇒ null）+ 回执 program 蛇形视图 + next 说明', async () => {
     const service = stubProgramService();
     const server = serverOf(stubHost(service));
-    const envelope = await callTool(server, 'stratix_program_create', { goal_text: '把 W4 的目标治理 v2 落地' });
+    const envelope = await callTool(server, 'stratix_program_create', { goalText: '把 W4 的目标治理 v2 落地' });
     expect(envelope.ok).toBe(true);
     expect(envelope.data).toEqual({
       program: {
         id: 'program_1',
-        goal_text: '把 W4 的目标治理 v2 落地',
+        goalText: '把 W4 的目标治理 v2 落地',
         goal_version: 1,
         goal_phase: 'climbing',
         max_rounds: 5,
@@ -274,7 +274,7 @@ describe('stratix_program_get', () => {
   it('只读快照：program 蛇形视图 + 叶子列表（无分叶子不带 score 键）+ 轨迹尾 + trail_file', async () => {
     const service = stubProgramService();
     const server = serverOf(stubHost(service));
-    const envelope = await callTool(server, 'stratix_program_get', { program_id: 'program_1' });
+    const envelope = await callTool(server, 'stratix_program_get', { programId: 'program_1' });
     expect(envelope.ok).toBe(true);
     expect(envelope.data).toEqual({
       program_id: 'program_1',
@@ -304,7 +304,7 @@ describe('stratix_program_get', () => {
       describe: { ok: false, code: 'program_not_found', message: 'program program_x 不存在' },
     });
     const server = serverOf(stubHost(service));
-    const error = await failureOf(server, 'stratix_program_get', { program_id: 'program_x' });
+    const error = await failureOf(server, 'stratix_program_get', { programId: 'program_x' });
     expect(error.code).toBe('program_not_found');
     expect(error.retryable).toBe(false);
     expect(error.details).toBeUndefined();
@@ -315,7 +315,7 @@ describe('stratix_program_advance', () => {
   it('ref 透传（缺省不传）+ 成功回执 action / score / program 蛇形视图 / leaf_summary', async () => {
     const service = stubProgramService();
     const server = serverOf(stubHost(service));
-    const envelope = await callTool(server, 'stratix_program_advance', { program_id: 'program_1' });
+    const envelope = await callTool(server, 'stratix_program_advance', { programId: 'program_1' });
     expect(envelope.ok).toBe(true);
     expect(envelope.data).toEqual({
       program_id: 'program_1',
@@ -338,7 +338,7 @@ describe('stratix_program_advance', () => {
     expect(service.calls.advance).toEqual([{ programId: 'program_1', humanReviewRef: null }]);
 
     await callTool(server, 'stratix_program_advance', {
-      program_id: 'program_1',
+      programId: 'program_1',
       human_review_ref: '/data/review/signoff.json',
     });
     expect(service.calls.advance[1]).toEqual({
@@ -352,7 +352,7 @@ describe('stratix_program_advance', () => {
       advance: { ok: false, code: 'program_not_climbing', message: '不在推进', phase: 'stalled' },
     });
     const server = serverOf(stubHost(service));
-    const error = await failureOf(server, 'stratix_program_advance', { program_id: 'program_1' });
+    const error = await failureOf(server, 'stratix_program_advance', { programId: 'program_1' });
     expect(error.code).toBe('program_not_climbing');
     expect(error.retryable).toBe(false);
     expect(error.details).toEqual({ phase: 'stalled' });
@@ -365,7 +365,7 @@ describe('stratix_program_advance', () => {
     });
     const server = serverOf(stubHost(service));
     const error = await failureOf(server, 'stratix_program_advance', {
-      program_id: 'program_1',
+      programId: 'program_1',
       human_review_ref: ref,
     });
     expect(error.code).toBe('program_evidence_unreadable');
@@ -378,7 +378,7 @@ describe('stratix_program_advance', () => {
       advance: { ok: false, code: 'program_not_found', message: 'program program_x 不存在' },
     });
     const server = serverOf(stubHost(service));
-    const error = await failureOf(server, 'stratix_program_advance', { program_id: 'program_x' });
+    const error = await failureOf(server, 'stratix_program_advance', { programId: 'program_x' });
     expect(error.code).toBe('program_not_found');
     expect(error.retryable).toBe(false);
   });

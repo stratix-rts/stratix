@@ -610,7 +610,7 @@ describe('scope guard · 令牌第二种载体：工具入参 scope_token（SAC 
     const token = rig.credentials
       .issueTaskClaimCredential({ taskId: TASK, workerId: WORKER, epoch: 1, ttlMs: TTL })
       .token;
-    const outcome = await call(rig.server, 'stratix_task_heartbeat', { task_id: TASK, scope_token: token });
+    const outcome = await call(rig.server, 'stratix_task_heartbeat', { taskId: TASK, scopeToken: token });
     expect(outcome.envelope.ok).toBe(true);
     expect(rig.calls).toHaveLength(1);
     expect(rig.calls[0]).toMatchObject({ task_id: TASK, scope_token: token });
@@ -633,18 +633,18 @@ describe('scope guard · 令牌第二种载体：工具入参 scope_token（SAC 
       .token;
     // 假令牌（没签发过）：guard 拒，进缺口账本的口径与头载体一致。
     const bogus = await call(rig.server, 'stratix_task_heartbeat', {
-      task_id: TASK,
+      taskId: TASK,
       scope_token: 'st_deadbeef.deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
     });
     expect(bogus.envelope.error?.code).toBe(TASK_SCOPE_VIOLATION_CODE);
     expect(rig.calls).toHaveLength(0);
     // 过期令牌：同一把尺。
     rig.clock.now = T0 + TTL;
-    const expired = await call(rig.server, 'stratix_task_heartbeat', { task_id: TASK, scope_token: token });
+    const expired = await call(rig.server, 'stratix_task_heartbeat', { taskId: TASK, scope_token: token });
     expect(expired.envelope.error?.code).toBe(TASK_SCOPE_VIOLATION_CODE);
     expect(rig.calls).toHaveLength(0);
     // 对照组：无头无参（legacy）的同一调用照常放行 —— 入参载体不影响 legacy 判定。
-    const legacy = await call(rig.server, 'stratix_task_heartbeat', { task_id: TASK });
+    const legacy = await call(rig.server, 'stratix_task_heartbeat', { taskId: TASK });
     expect(legacy.envelope.ok).toBe(true);
     expect(rig.calls).toHaveLength(1);
   });
@@ -793,8 +793,8 @@ describe('scope guard · 白名单判定矩阵 evaluateTaskScope（纯函数）'
 describe('scope guard · tools/call 入口（协议层 handlePayload）', () => {
   it('允许：令牌绑定 TASK ⇒ 查它的状态 / 结果，读名册 —— 走的是真实工具', async () => {
     const r = rig();
-    const status = await call(r.server, 'stratix_task_status', { task_id: TASK }, bearer(r.token));
-    expect(status.envelope).toMatchObject({ ok: true, data: { task_id: TASK, status: 'running' } });
+    const status = await call(r.server, 'stratix_task_status', { taskId: TASK }, bearer(r.token));
+    expect(status.envelope).toMatchObject({ ok: true, data: { taskId: TASK, status: 'running' } });
 
     // 结果信封（TaskResultEnvelope）里任务键是驼峰 taskId —— 与入参的 task_id 不是一回事。
     const result = await call(r.server, 'stratix_task_result', { task_id: TASK }, bearer(r.token));
@@ -877,18 +877,18 @@ describe('scope guard · tools/call 入口（协议层 handlePayload）', () => 
     const r = rig({ withStubs: false });
     // claim:true / 不传 claim（缺省就是认领）：守门先拒 —— 真实 handler 没机会跑
     // （它本会报 invalid_arguments「需要唤醒票」或 internal_error「认领口未接入」，都不是这个码）。
-    for (const args of [{ claim: true, worker_id: WORKER }, {}]) {
+    for (const args of [{ claim: true, workerId: WORKER }, {}]) {
       const outcome = await call(r.server, 'stratix_task_claim', args, bearer(r.token));
       expectScopeViolation(outcome, /claim:false/);
     }
     // claim:false（只看候选）：守门放行 ⇒ 落到真实 handler —— 本夹具没接认领口 ⇒ 如实回 internal_error。
     const candidates = await call(
-      r.server, 'stratix_task_claim', { claim: false, limit: 3, worker_id: WORKER }, bearer(r.token),
+      r.server, 'stratix_task_claim', { claim: false, limit: 3, workerId: WORKER }, bearer(r.token),
     );
     expect(candidates.envelope).toMatchObject({ ok: false, error: { code: 'internal_error', message: '认领口未接入本进程' } });
     // 续租按 task_id 寻址：别人的任务拒在入口，自己的放行到真实 handler（续租口没接 ⇒ internal_error）。
     expectScopeViolation(
-      await call(r.server, 'stratix_task_heartbeat', { task_id: OTHER_TASK }, bearer(r.token)), /task_id/,
+      await call(r.server, 'stratix_task_heartbeat', { taskId: OTHER_TASK }, bearer(r.token)), /task_id/,
     );
     const renewed = await call(r.server, 'stratix_task_heartbeat', { task_id: TASK }, bearer(r.token));
     expect(renewed.envelope).toMatchObject({ ok: false, error: { code: 'internal_error', message: '续租口未接入本进程' } });
@@ -906,7 +906,7 @@ describe('scope guard · tools/call 入口（协议层 handlePayload）', () => 
   it('过期 ⇒ 拒（文案说「已过期」），令牌过期不会反而拿到 legacy 的全权', async () => {
     const r = rig();
     r.clock.now = T0 + TTL;
-    const outcome = await call(r.server, 'stratix_task_status', { task_id: TASK }, bearer(r.token));
+    const outcome = await call(r.server, 'stratix_task_status', { taskId: TASK }, bearer(r.token));
     const error = expectScopeViolation(outcome, /已过期/);
     expect(error.message).toContain(TASK);
     expect(error.hint).toContain('向编排者报告');
@@ -918,11 +918,11 @@ describe('scope guard · tools/call 入口（协议层 handlePayload）', () => 
   it('已吊销 ⇒ 拒（文案说「已吊销」）', async () => {
     const r = rig();
     expect(r.credentials.revokeTaskClaimCredential(TASK)).toBe(1);
-    const outcome = await call(r.server, 'stratix_task_status', { task_id: TASK }, bearer(r.token));
+    const outcome = await call(r.server, 'stratix_task_status', { taskId: TASK }, bearer(r.token));
     const error = expectScopeViolation(outcome, /已吊销/);
     expect(error.message).toContain(TASK);
     // 别的任务的令牌不受这枚吊销的影响。
-    const other = await call(r.server, 'stratix_task_status', { task_id: OTHER_TASK }, bearer(r.otherToken));
+    const other = await call(r.server, 'stratix_task_status', { taskId: OTHER_TASK }, bearer(r.otherToken));
     expect(other.envelope).toMatchObject({ ok: true, data: { task_id: OTHER_TASK } });
   });
 
@@ -970,9 +970,9 @@ describe('scope guard · tools/call 入口（协议层 handlePayload）', () => 
   it('宿主没接凭据口 ⇒ st_ 令牌一律拒（校验不了就不放行）；不带令牌的调用照常', async () => {
     const r = rig({ withCredentials: false });
     expect('taskClaimCredentials' in r.host).toBe(false);
-    const rejected = await call(r.server, 'stratix_task_status', { task_id: TASK }, bearer(r.token));
+    const rejected = await call(r.server, 'stratix_task_status', { taskId: TASK }, bearer(r.token));
     expectScopeViolation(rejected, /校验/);
-    const legacy = await call(r.server, 'stratix_task_status', { task_id: TASK });
+    const legacy = await call(r.server, 'stratix_task_status', { taskId: TASK });
     expect(legacy.envelope).toMatchObject({ ok: true, data: { task_id: TASK } });
   });
 
@@ -982,7 +982,7 @@ describe('scope guard · tools/call 入口（协议层 handlePayload）', () => 
     const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1796829625000);
     try {
       const cases: Array<{ readonly name: string; readonly args: Readonly<Record<string, unknown>> }> = [
-        { name: 'stratix_task_status', args: { task_id: OTHER_TASK } },
+        { name: 'stratix_task_status', args: { taskId: OTHER_TASK } },
         { name: 'stratix_world_snapshot', args: {} },
         { name: 'stratix_registry', args: {} },
         { name: 'stratix_task_status', args: {} },

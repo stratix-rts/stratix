@@ -8,11 +8,14 @@
  *   2. 在这里装配工具 —— 工具面只有一处（server.ts 的 DEFAULT_MCP_TOOLS + registry），
  *      本文件只负责"选传输 + 起服务"；
  *   3. 另起一份世界态 —— 本进程复用 core 的 worldStore 单例（context.ts），不自建真相源。
+ *
+ * 工具面（mcp-interface-layering-r1）：stdio 入口是 **worker 入口** —— 拉起它的是 worker，
+ *   挂的是 worker 视图（worker.ts 的白名单），不是全套。主面在 /mcp，副驾面在 /mcp/copilot。
  */
 
 import { createCoreMcpHost } from '../context';
-import { createDefaultMcpServer } from '../server';
 import { startStdioMcpServer } from '../transport/stdio';
+import { createWorkerMcpServer } from '../worker';
 
 /** 读 `--transport <值>` 形式的参数（缺省 stdio）。 */
 function readTransportArg(argv: readonly string[]): string {
@@ -31,9 +34,9 @@ function main(): void {
     process.exit(2);
   }
 
-  const server = createDefaultMcpServer(createCoreMcpHost());
+  const server = createWorkerMcpServer(createCoreMcpHost());
   const handle = startStdioMcpServer(server);
-  process.stderr.write('[mcp] Stratix MCP server 已启动（stdio）\n');
+  process.stderr.write('[mcp] Stratix MCP server 已启动（stdio · worker 视图）\n');
 
   const shutdown = (): void => {
     handle.close();

@@ -227,7 +227,7 @@ describe('stratix_review_submit：收下回执', () => {
   it('approve + 空 findings：照常收下（findings_count 0）；没带 claim_epoch 就不带 fencing 入参', async () => {
     const { host, service } = stubHost();
     const envelope = await callTool(serverOf(host), 'stratix_review_submit', {
-      task_id: TASK,
+      taskId: TASK,
       decision: 'approve',
       findings: [],
       worker_id: WORKER,
@@ -274,7 +274,7 @@ describe('stratix_review_submit：invalid_arguments（裁决结构与身份）',
   it('既没有 worker_id 也没有 scope_token ⇒ invalid_arguments（身份是裁决提交的门槛）', async () => {
     const { host, service } = stubHost();
     const error = await failureOf(serverOf(host), 'stratix_review_submit', {
-      task_id: TASK,
+      taskId: TASK,
       decision: 'approve',
       findings: [],
     });
@@ -312,7 +312,7 @@ describe('stratix_review_submit：失败面映射', () => {
       SUBMIT_ARGS,
     );
     expect(epoch.code).toBe('claim_epoch_mismatch');
-    expect(epoch.details).toMatchObject({ task_id: TASK, status: 'running' });
+    expect(epoch.details).toMatchObject({ taskId: TASK, status: 'running' });
   });
 
   it('task_not_held：details 带 reason（非持有者不泄露归属）；not_review_task 归 invalid_arguments', async () => {
@@ -341,7 +341,7 @@ describe('stratix_review_submit：失败面映射', () => {
       SUBMIT_ARGS,
     );
     expect(notReview.code).toBe('invalid_arguments');
-    expect(notReview.details).toMatchObject({ task_id: TASK, status: 'running' });
+    expect(notReview.details).toMatchObject({ taskId: TASK, status: 'running' });
   });
 
   it('评审口缺失（stdio 等宿主）⇒ internal_error，绝不假装收下', async () => {
@@ -377,7 +377,7 @@ describe('stratix_review_submit：scope_token 身份路', () => {
   it('令牌绑定本任务：不带 worker_id / claim_epoch ⇒ 身份与 epoch 取自令牌，不走 driver 授权', async () => {
     const { server, service, token } = tokenRig(TASK, 7);
     const envelope = await callTool(server, 'stratix_review_submit', {
-      task_id: TASK,
+      taskId: TASK,
       decision: 'approve',
       findings: [],
       scope_token: token,

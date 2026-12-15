@@ -145,7 +145,7 @@ describe('MCP 工具面 · 编组任务标签与批量优先级', () => {
     expect(created.ok).toBe(true);
     expect(created.data?.labels).toEqual(['kind:feature', 'domain:mcp']);
 
-    const read = await status(host, { mission_id: created.data?.mission_id });
+    const read = await status(host, { missionId: created.data?.mission_id });
     expect(read.ok).toBe(true);
     expect(read.data?.mission?.labels).toEqual(['kind:feature', 'domain:mcp']);
 
@@ -156,9 +156,9 @@ describe('MCP 工具面 · 编组任务标签与批量优先级', () => {
 
   it('钉二：stratix_mission_update 批量改多单 priority 生效（读回 + 就绪队列排序真的变了）', async () => {
     const host = makeHost();
-    const first = await create(host, { title: '批量甲', units: ['unit_kimi'], auto_confirm: false });
-    const second = await create(host, { title: '批量乙', units: ['unit_codex'], auto_confirm: false });
-    const third = await create(host, { title: '批量丙', units: ['unit_kimi'], auto_confirm: false });
+    const first = await create(host, { title: '批量甲', units: ['unit_kimi'], autoConfirm: false });
+    const second = await create(host, { title: '批量乙', units: ['unit_codex'], autoConfirm: false });
+    const third = await create(host, { title: '批量丙', units: ['unit_kimi'], autoConfirm: false });
     const firstId = first.data!.mission_id!;
     const secondId = second.data!.mission_id!;
     const thirdId = third.data!.mission_id!;
@@ -168,7 +168,7 @@ describe('MCP 工具面 · 编组任务标签与批量优先级', () => {
     expect(before.data?.items?.map((item) => item.id)).toEqual([firstId, secondId, thirdId]);
 
     const updated = await update(host, {
-      mission_ids: [thirdId, firstId],
+      missionIds: [thirdId, firstId],
       priority: 'P0',
     });
     expect(updated.ok).toBe(true);
@@ -177,9 +177,9 @@ describe('MCP 工具面 · 编组任务标签与批量优先级', () => {
     expect(updated.data?.updated?.every((item) => item.priority === 'P0')).toBe(true);
 
     // 读回一致：两条都是 P0，没改的那条仍是 P2。
-    expect((await status(host, { mission_id: thirdId })).data?.mission?.priority).toBe('P0');
-    expect((await status(host, { mission_id: firstId })).data?.mission?.priority).toBe('P0');
-    expect((await status(host, { mission_id: secondId })).data?.mission?.priority).toBe('P2');
+    expect((await status(host, { missionId: thirdId })).data?.mission?.priority).toBe('P0');
+    expect((await status(host, { missionId: firstId })).data?.mission?.priority).toBe('P0');
+    expect((await status(host, { missionId: secondId })).data?.mission?.priority).toBe('P2');
 
     // 生效的另一半：就绪队列的排序真的按新优先级变了 —— 两条 P0（甲、丙）排到 P2 的乙前面；
     // 两条 P0 之间按创建时间（甲更早）。改之前乙在丙前面。
@@ -190,19 +190,19 @@ describe('MCP 工具面 · 编组任务标签与批量优先级', () => {
 
   it('钉三：非法标签（词表外 / 命名空间错）拒收，且整批不落盘', async () => {
     const host = makeHost();
-    const created = await create(host, { title: '非法标签试验', units: ['unit_kimi'], auto_confirm: false });
+    const created = await create(host, { title: '非法标签试验', units: ['unit_kimi'], autoConfirm: false });
     const missionId = created.data!.mission_id!;
 
-    const unknownLabel = await update(host, { mission_ids: [missionId], labels: ['kind:does-not-exist'] });
+    const unknownLabel = await update(host, { missionIds: [missionId], labels: ['kind:does-not-exist'] });
     expect(unknownLabel.ok).toBe(false);
     expect(unknownLabel.error?.code).toBe('unknown_label');
 
-    const wrongNamespace = await update(host, { mission_ids: [missionId], labels: ['bogus:thing'] });
+    const wrongNamespace = await update(host, { missionIds: [missionId], labels: ['bogus:thing'] });
     expect(wrongNamespace.ok).toBe(false);
     expect(wrongNamespace.error?.code).toBe('unknown_label');
 
     // 被拒的两批都没落盘：标签仍是空的，优先级仍是缺省 P2。
-    const read = await status(host, { mission_id: missionId });
+    const read = await status(host, { missionId: missionId });
     expect(read.data?.mission?.labels).toEqual([]);
     expect(read.data?.mission?.priority).toBe('P2');
   });
@@ -223,31 +223,31 @@ describe('MCP 工具面 · 编组任务标签与批量优先级', () => {
 
   it('批量里有一条不在名册 ⇒ 整批拒收（mission_not_found），已改的那条也不落盘', async () => {
     const host = makeHost();
-    const created = await create(host, { title: '原子性试验', units: ['unit_kimi'], auto_confirm: false });
+    const created = await create(host, { title: '原子性试验', units: ['unit_kimi'], autoConfirm: false });
     const missionId = created.data!.mission_id!;
 
     const rejected = await update(host, {
-      mission_ids: [missionId, 'mission_not_exists_1'],
+      missionIds: [missionId, 'mission_not_exists_1'],
       priority: 'P0',
     });
     expect(rejected.ok).toBe(false);
     expect(rejected.error?.code).toBe('mission_not_found');
-    expect((await status(host, { mission_id: missionId })).data?.mission?.priority).toBe('P2');
+    expect((await status(host, { missionId: missionId })).data?.mission?.priority).toBe('P2');
   });
 
   it('两个字段都不给 ⇒ invalid_arguments（没有要改的东西不改）', async () => {
     const host = makeHost();
-    const created = await create(host, { title: '空改试验', units: ['unit_kimi'], auto_confirm: false });
-    const rejected = await update(host, { mission_ids: [created.data!.mission_id!] });
+    const created = await create(host, { title: '空改试验', units: ['unit_kimi'], autoConfirm: false });
+    const rejected = await update(host, { missionIds: [created.data!.mission_id!] });
     expect(rejected.ok).toBe(false);
     expect(rejected.error?.code).toBe('invalid_arguments');
   });
 
   it('非法 priority ⇒ invalid_arguments（复用既有信封错误码口径）', async () => {
     const host = makeHost();
-    const created = await create(host, { title: '优先级试验', units: ['unit_kimi'], auto_confirm: false });
+    const created = await create(host, { title: '优先级试验', units: ['unit_kimi'], autoConfirm: false });
     const rejected = await update(host, {
-      mission_ids: [created.data!.mission_id!],
+      missionIds: [created.data!.mission_id!],
       priority: 'P9',
     });
     expect(rejected.ok).toBe(false);
@@ -265,7 +265,7 @@ describe('MCP 工具面 · 编组任务标签与批量优先级', () => {
         mission.id === missionId ? { ...mission, phase: 'done' as const } : mission
       ),
     }));
-    const rejected = await update(host, { mission_ids: [missionId], priority: 'P0' });
+    const rejected = await update(host, { missionIds: [missionId], priority: 'P0' });
     expect(rejected.ok).toBe(false);
     expect(rejected.error?.code).toBe('mission_terminal');
   });

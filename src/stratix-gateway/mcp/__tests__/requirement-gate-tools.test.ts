@@ -262,7 +262,7 @@ describe('stratix_mission_decompose · children[i].gate（需求门登记）', (
     const direct = await toolError(
       missionDecomposeTool,
       host,
-      { mission_id: parentId, children: [okChild('a', { gate: 'requirement-clarive' }), okChild('b')] }
+      { missionId: parentId, children: [okChild('a', { gate: 'requirement-clarive' }), okChild('b')] }
     );
     expect(direct.code).toBe('invalid_arguments');
     expect(direct.message).toContain('children[0].gate');

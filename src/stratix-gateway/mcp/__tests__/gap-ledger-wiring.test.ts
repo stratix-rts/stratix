@@ -96,7 +96,7 @@ describe('缺口账本 · MCP 拒绝口（mission_1796653799589_22 K2）', () =>
   it('工具抛 McpToolError ⇒ 记一条（面 mcp / 工具名 / 错误码 / 入参），回执照常', async () => {
     const { ledger, recorded } = recordingLedger();
     const host = makeHost({ gapLedger: ledger });
-    const result = await call(host, { name: 'stratix_mission_status', arguments: { mission_id: 'mission_nope' } });
+    const result = await call(host, { name: 'stratix_mission_status', arguments: { missionId: 'mission_nope' } });
 
     expect(result?.isError).toBe(true);
     expect((result?.structuredContent as { error: { code: string } }).error.code).toBe('mission_not_found');
@@ -168,7 +168,7 @@ describe('缺口账本 · MCP 拒绝口（mission_1796653799589_22 K2）', () =>
       jsonrpc: '2.0',
       id: 2,
       method: 'tools/call',
-      params: { name: 'stratix_mission_status', arguments: { mission_id: 'mission_nope' } },
+      params: { name: 'stratix_mission_status', arguments: { missionId: 'mission_nope' } },
     });
     expect(bareResponse).not.toBeNull();
   });

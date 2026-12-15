@@ -732,18 +732,18 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
       { name: 'delivery.forbiddenPaths 含 .git', args: enqueueArgs({ delivery: { allowedPaths: ['src'], forbiddenPaths: ['.git'], verificationCommands: ['npm test'] } }) },
       { name: 'delivery.allowedPaths 不是数组', args: enqueueArgs({ delivery: { allowedPaths: 'src', verificationCommands: ['npm test'] } }) },
       { name: 'base_ref 是选项形态', args: enqueueArgs({ base_ref: '--force' }) },
-      { name: 'base_ref 含空白', args: enqueueArgs({ base_ref: 'origin master' }) },
-      { name: 'base_ref 为空串', args: enqueueArgs({ base_ref: '' }) },
-      { name: 'timeout_ms 低于下限', args: enqueueArgs({ timeout_ms: 999 }) },
-      { name: 'timeout_ms 超上限', args: enqueueArgs({ timeout_ms: 3_600_001 }) },
-      { name: 'timeout_ms 不是整数', args: enqueueArgs({ timeout_ms: '1000' }) },
-      { name: 'idle_timeout_ms 为负', args: enqueueArgs({ idle_timeout_ms: -1 }) },
-      { name: 'idle_timeout_ms 超上限', args: enqueueArgs({ idle_timeout_ms: 3_600_001 }) },
+      { name: 'base_ref 含空白', args: enqueueArgs({ baseRef: 'origin master' }) },
+      { name: 'base_ref 为空串', args: enqueueArgs({ baseRef: '' }) },
+      { name: 'timeout_ms 低于下限', args: enqueueArgs({ timeoutMs: 999 }) },
+      { name: 'timeout_ms 超上限', args: enqueueArgs({ timeoutMs: 3_600_001 }) },
+      { name: 'timeout_ms 不是整数', args: enqueueArgs({ timeoutMs: '1000' }) },
+      { name: 'idle_timeout_ms 为负', args: enqueueArgs({ idleTimeoutMs: -1 }) },
+      { name: 'idle_timeout_ms 超上限', args: enqueueArgs({ idleTimeoutMs: 3_600_001 }) },
       { name: 'family 词表外', args: enqueueArgs({ family: 'testing' }) },
       { name: 'difficulty 词表外', args: enqueueArgs({ difficulty: 'expert' }) },
       { name: 'risk 词表外', args: enqueueArgs({ risk: 'severe' }) },
       { name: 'priority 词表外', args: enqueueArgs({ priority: 'P9' }) },
-      { name: 'mission_id 类型错', args: enqueueArgs({ mission_id: 7 }) },
+      { name: 'mission_id 类型错', args: enqueueArgs({ missionId: 7 }) },
       { name: '顶层未知字段', args: enqueueArgs({ unexpected: true }) },
     ];
 
@@ -898,7 +898,7 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
   it('mission_id 指向不存在的编组任务 ⇒ mission_not_found（零副作用）；存在时挂到任务上', async () => {
     const h = makeHarness();
 
-    const error = await failureOf(h.server, 'stratix_task_enqueue', enqueueArgs({ mission_id: 'mission_ghost' }));
+    const error = await failureOf(h.server, 'stratix_task_enqueue', enqueueArgs({ missionId: 'mission_ghost' }));
     expect(error).toMatchObject({ code: 'mission_not_found', retryable: false });
     expect(error.hint).toContain('stratix_mission_create');
     expect(h.store.getState().tasks ?? []).toEqual([]);
@@ -907,7 +907,7 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
       ...state,
       missions: [{ id: 'mission-1', title: '迁移任务行', phase: 'running', unitIds: [], createdAt: BASE }],
     }));
-    const data = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ mission_id: 'mission-1' }));
+    const data = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ missionId: 'mission-1' }));
     expect(data.mission_id).toBe('mission-1');
     expect(coreTask(h, String(data.task_id)).missionId).toBe('mission-1');
   });
@@ -1040,7 +1040,7 @@ describe('stratix_task_enqueue：扇出闸（SAC W1）', () => {
     }));
 
     // grand 在第 2 层（= 上限），新任务会到第 3 层 —— 拦。
-    const error = await failureOf(h.server, 'stratix_task_enqueue', enqueueArgs({ mission_id: 'grand' }));
+    const error = await failureOf(h.server, 'stratix_task_enqueue', enqueueArgs({ missionId: 'grand' }));
     expect(error).toMatchObject({ code: 'fanout_blocked', retryable: false });
     expect(error.message).toContain('深度超上限');
     expect(error.details).toEqual({
@@ -1071,8 +1071,8 @@ describe('stratix_task_enqueue：扇出闸（SAC W1）', () => {
     seedQueued(h, { missionId: 'root' });
 
     // 活跃兄弟 1 条 = 上限 - 1 ⇒ 放行（放行后恰 2 条）。
-    const first = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ mission_id: 'root' }));
-    expect(first).toMatchObject({ mission_id: 'root' });
+    const first = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ missionId: 'root' }));
+    expect(first).toMatchObject({ missionId: 'root' });
     expect(events).toHaveLength(0);
 
     // 活跃兄弟 2 条 = 上限 ⇒ 第二条拦。
@@ -1123,7 +1123,7 @@ describe('stratix_task_enqueue：扇出闸（SAC W1）', () => {
     }));
 
     // l4 在第 4 层，新任务会到第 5 层 > 缺省 3 —— 没写 fanout 段（连策略面都没挂）也拦。
-    const error = await failureOf(h.server, 'stratix_task_enqueue', enqueueArgs({ mission_id: 'l4' }));
+    const error = await failureOf(h.server, 'stratix_task_enqueue', enqueueArgs({ missionId: 'l4' }));
     expect(error.code).toBe('fanout_blocked');
     expect(error.details).toMatchObject({ reason: 'depth', limit: 3, depth_of_parent: 4 });
     // 拦在先拒（零副作用）：没建单。
@@ -1138,7 +1138,7 @@ describe('stratix_task_enqueue：扇出闸（SAC W1）', () => {
     }));
 
     // l2 在第 2 层，新任务恰落第 3 层 = 缺省上限 ⇒ 放行。
-    const data = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ mission_id: 'l2' }));
+    const data = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ missionId: 'l2' }));
     expect(data).toMatchObject({ mission_id: 'l2' });
   });
 
@@ -1161,10 +1161,10 @@ describe('stratix_task_enqueue：扇出闸（SAC W1）', () => {
     });
     h.store.setState((state) => ({ ...state, missions: [mission('root'), mission('child', 'root')] }));
 
-    const error = await failureOf(h.server, 'stratix_task_enqueue', enqueueArgs({ mission_id: 'child' }));
+    const error = await failureOf(h.server, 'stratix_task_enqueue', enqueueArgs({ missionId: 'child' }));
     expect(error).toMatchObject({ code: 'fanout_blocked', retryable: false });
     // 重算按落地后的状态：child 在第 1 层 > core 拦时用的上限 1 —— details 与 core 的判定一致。
-    expect(error.details).toMatchObject({ mission_id: 'child', reason: 'depth', limit: 1, depth_of_parent: 1 });
+    expect(error.details).toMatchObject({ missionId: 'child', reason: 'depth', limit: 1, depth_of_parent: 1 });
     expect(h.store.getState().tasks ?? []).toEqual([]);
     expect(events).toHaveLength(1);
     expect(events[0].context).toMatchObject({ fanoutReason: 'depth', fanoutLimit: 1 });
@@ -1179,7 +1179,7 @@ describe('stratix_task_enqueue：扇出闸（SAC W1）', () => {
     });
     h.store.setState((state) => ({ ...state, missions: [mission('root')] }));
 
-    const data = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ mission_id: 'root' }));
+    const data = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ missionId: 'root' }));
     expect(data).toMatchObject({ mission_id: 'root' });
     expect(h.store.getState().tasks).toHaveLength(1);
     expect(events).toEqual([]);
@@ -1316,7 +1316,7 @@ describe('stratix_task_claim：认领（claim:true）', () => {
       delivery: WORKSPACE_DELIVERY,
     }));
 
-    const data = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+    const data = await successData(h.server, 'stratix_task_claim', { workerId: 'worker-a' });
 
     const specText = '# 给任务行加 source 列\n\n给 character_tasks 加 source / priority / task_meta 三列，并补一条迁移测试。';
     expect(data).toEqual({
@@ -1351,7 +1351,7 @@ describe('stratix_task_claim：认领（claim:true）', () => {
     const h = makeHarness();
     const seeded = seedQueued(h);
 
-    const data = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+    const data = await successData(h.server, 'stratix_task_claim', { workerId: 'worker-a' });
 
     expect(data).toEqual({
       task_id: seeded.id,
@@ -1384,7 +1384,7 @@ describe('stratix_task_claim：认领（claim:true）', () => {
     const enqueued = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ driver: 'someone:else' }));
     const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [String(enqueued.task_id)] });
 
-    const data = await successData(h.server, 'stratix_task_claim', { wake_ticket: ticket.secret });
+    const data = await successData(h.server, 'stratix_task_claim', { wakeTicket: ticket.secret });
 
     expect(data).toMatchObject({
       task_id: enqueued.task_id,
@@ -1409,16 +1409,16 @@ describe('stratix_task_claim：认领（claim:true）', () => {
     await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ title: '第二条' }));
     const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [String(first.task_id)] });
 
-    const claimed = await successData(h.server, 'stratix_task_claim', { wake_ticket: ticket.secret });
+    const claimed = await successData(h.server, 'stratix_task_claim', { wakeTicket: ticket.secret });
     h.time.tick(5_000);
-    const replayed = await successData(h.server, 'stratix_task_claim', { wake_ticket: ticket.secret });
+    const replayed = await successData(h.server, 'stratix_task_claim', { wakeTicket: ticket.secret });
     expect(replayed).toEqual(claimed);
     // 票与 worker_id 一起给、是同一个 worker ⇒ 也回同一份。
-    expect(await successData(h.server, 'stratix_task_claim', { wake_ticket: ticket.secret, worker_id: 'worker-a' })).toEqual(claimed);
+    expect(await successData(h.server, 'stratix_task_claim', { wakeTicket: ticket.secret, workerId: 'worker-a' })).toEqual(claimed);
     // 没有票、自报同一个 worker ⇒ 回它在办的那一条，不去领第二条。
     // 回的是**同一份回执**（与 task-service 的同一 worker 幂等同一语义）：identity 标的是这条认领
     // 当时凭的凭据（票），不随这次调用的凭据改写 —— 「直接回那条」。
-    const sameWorker = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+    const sameWorker = await successData(h.server, 'stratix_task_claim', { workerId: 'worker-a' });
     expect(sameWorker).toEqual(claimed);
 
     // 只认领了一次：epoch 仍是 1，第二条还在池里排队。
@@ -1430,9 +1430,9 @@ describe('stratix_task_claim：认领（claim:true）', () => {
   it('重复调用被状态机拒绝：同一条任务别的 worker 再来 ⇒ no_claimable_task，持有者不变', async () => {
     const h = makeHarness({ workspace: true });
     const enqueued = await successData(h.server, 'stratix_task_enqueue', enqueueArgs());
-    await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+    await successData(h.server, 'stratix_task_claim', { workerId: 'worker-a' });
 
-    const error = await failureOf(h.server, 'stratix_task_claim', { worker_id: 'worker-b' });
+    const error = await failureOf(h.server, 'stratix_task_claim', { workerId: 'worker-b' });
 
     expect(error.code).toBe('no_claimable_task');
     expect(error.retryable).toBe(true);
@@ -1448,7 +1448,7 @@ describe('stratix_task_claim：认领（claim:true）', () => {
     const enqueued = await successData(h.server, 'stratix_task_enqueue', enqueueArgs());
 
     const responses = await Promise.all(
-      Array.from({ length: 50 }, (_, index) => call(h.server, 'stratix_task_claim', { worker_id: `worker-${index}` }))
+      Array.from({ length: 50 }, (_, index) => call(h.server, 'stratix_task_claim', { workerId: `worker-${index}` }))
     );
     const envelopes = responses.map((response) => envelopeOf(h.server, 'stratix_task_claim', response));
     const won = envelopes.filter((envelope) => envelope.ok);
@@ -1479,7 +1479,7 @@ describe('stratix_task_claim：认领（claim:true）', () => {
     const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [taskId] });
 
     for (const [name, args] of [
-      ['票未知', { wake_ticket: 'not-a-ticket' }],
+      ['票未知', { wakeTicket: 'not-a-ticket' }],
       ['票与 worker_id 不是同一个 worker', { wake_ticket: ticket.secret, worker_id: 'worker-b' }],
     ] as const) {
       const error = await failureOf(h.server, 'stratix_task_claim', args);
@@ -1509,9 +1509,9 @@ describe('stratix_task_claim：认领（claim:true）', () => {
     const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [String(stolen.task_id)] });
     // 软预留到点，别的 worker 把票面首选领走。
     h.time.tick(WAKE_TICKET_HOLD_MS);
-    await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-b' });
+    await successData(h.server, 'stratix_task_claim', { workerId: 'worker-b' });
 
-    const error = await failureOf(h.server, 'stratix_task_claim', { wake_ticket: ticket.secret });
+    const error = await failureOf(h.server, 'stratix_task_claim', { wakeTicket: ticket.secret });
 
     expect(error).toEqual({
       code: 'claim_conflict',
@@ -1539,10 +1539,10 @@ describe('stratix_task_claim：认领（claim:true）', () => {
         { id: 'mission-locked', title: '等前置', phase: 'running', unitIds: [], createdAt: BASE + 1, dependsOn: ['mission-gate'] },
       ],
     }));
-    const locked = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ mission_id: 'mission-locked' }));
+    const locked = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ missionId: 'mission-locked' }));
     const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [String(locked.task_id)] });
 
-    const error = await failureOf(h.server, 'stratix_task_claim', { wake_ticket: ticket.secret });
+    const error = await failureOf(h.server, 'stratix_task_claim', { wakeTicket: ticket.secret });
 
     expect(error).toEqual({
       code: 'task_not_claimable',
@@ -1567,7 +1567,7 @@ describe('stratix_task_claim：claim:false 只看候选（带 returned / total /
     const urgent = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ title: 'P0', priority: 'P0' }));
     await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ title: '又一条' }));
 
-    const data = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a', claim: false, limit: 2 });
+    const data = await successData(h.server, 'stratix_task_claim', { workerId: 'worker-a', claim: false, limit: 2 });
 
     expect(data).toEqual({
       claim: false,
@@ -1583,9 +1583,9 @@ describe('stratix_task_claim：claim:false 只看候选（带 returned / total /
     expect(slow.status).toBe('queued');
 
     // 不给 limit = 1 条；给够 = 不截断。
-    const one = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a', claim: false });
+    const one = await successData(h.server, 'stratix_task_claim', { workerId: 'worker-a', claim: false });
     expect(one).toMatchObject({ returned: 1, total: 4, truncated: true });
-    const all = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a', claim: false, limit: 3 });
+    const all = await successData(h.server, 'stratix_task_claim', { workerId: 'worker-a', claim: false, limit: 3 });
     expect(all).toMatchObject({ returned: 3, total: 4, truncated: true });
     expect(h.store.getState().tasks?.map((task) => task.status)).toEqual(['queued', 'queued', 'queued', 'queued']);
   });
@@ -1596,10 +1596,10 @@ describe('stratix_task_claim：claim:false 只看候选（带 returned / total /
     const first = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ title: '先到', delivery: delivery(['src/app/services']) }));
     const overlap = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ title: '写范围撞车', delivery: delivery(['src/app/services/task-service.ts']) }));
     const disjoint = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ title: '各写各的', delivery: delivery(['docs/']) }));
-    await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a', driver: DRIVER });
+    await successData(h.server, 'stratix_task_claim', { workerId: 'worker-a', driver: DRIVER });
     expect(first.task_id).toBeTruthy();
 
-    const peek = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-b', claim: false, limit: 3 });
+    const peek = await successData(h.server, 'stratix_task_claim', { workerId: 'worker-b', claim: false, limit: 3 });
 
     // 在办的那条不在候选也不在 excluded；撞车的被互斥排除；只剩各写各的那条。
     expect(peek).toEqual({
@@ -1618,7 +1618,7 @@ describe('stratix_task_claim：没有可领的 / 入参 / 鉴权', () => {
   it('池是空的 ⇒ no_claimable_task（details.reason = no_candidates）', async () => {
     const h = makeHarness();
 
-    const error = await failureOf(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+    const error = await failureOf(h.server, 'stratix_task_claim', { workerId: 'worker-a' });
 
     expect(error).toEqual({
       code: 'no_claimable_task',
@@ -1634,7 +1634,7 @@ describe('stratix_task_claim：没有可领的 / 入参 / 鉴权', () => {
     const enqueued = await successData(h.server, 'stratix_task_enqueue', enqueueArgs());
     h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [String(enqueued.task_id)] });
 
-    const error = await failureOf(h.server, 'stratix_task_claim', { worker_id: 'worker-b' });
+    const error = await failureOf(h.server, 'stratix_task_claim', { workerId: 'worker-b' });
 
     expect(error).toEqual({
       code: 'no_claimable_task',
@@ -1675,13 +1675,13 @@ describe('stratix_task_claim：没有可领的 / 入参 / 鉴权', () => {
     await successData(h.server, 'stratix_task_enqueue', enqueueArgs());
 
     for (const [name, args] of [
-      ['limit 低于下限', { worker_id: 'worker-a', claim: false, limit: 0 }],
-      ['limit 超上限', { worker_id: 'worker-a', claim: false, limit: 4 }],
-      ['limit 不是整数', { worker_id: 'worker-a', claim: false, limit: 1.5 }],
-      ['claim 不是布尔', { worker_id: 'worker-a', claim: 'no' }],
-      ['wake_ticket 不是字符串', { wake_ticket: 123 }],
-      ['未知字段', { worker_id: 'worker-a', task_id: 'x' }],
-      ['worker_id 含空白', { worker_id: 'two words' }],
+      ['limit 低于下限', { workerId: 'worker-a', claim: false, limit: 0 }],
+      ['limit 超上限', { workerId: 'worker-a', claim: false, limit: 4 }],
+      ['limit 不是整数', { workerId: 'worker-a', claim: false, limit: 1.5 }],
+      ['claim 不是布尔', { workerId: 'worker-a', claim: 'no' }],
+      ['wake_ticket 不是字符串', { wakeTicket: 123 }],
+      ['未知字段', { workerId: 'worker-a', taskId: 'x' }],
+      ['worker_id 含空白', { workerId: 'two words' }],
       ['worker_id 含控制字符', { worker_id: 'worker\u0007a' }],
     ] as const) {
       const error = await failureOf(h.server, 'stratix_task_claim', args);
@@ -1695,13 +1695,13 @@ describe('stratix_task_claim：没有可领的 / 入参 / 鉴权', () => {
     const h = makeHarness({ activeDriver: 'someone:else', workspace: true });
     const enqueued = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ driver: 'someone:else' }));
 
-    const error = await failureOf(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+    const error = await failureOf(h.server, 'stratix_task_claim', { workerId: 'worker-a' });
     expect(error.code).toBe('driver_not_active');
     expect(error.retryable).toBe(false);
     expect(error.hint).toContain('stratix_driver_claim');
     expect(coreTask(h, String(enqueued.task_id)).status).toBe('queued');
 
-    const data = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a', driver: 'someone:else' });
+    const data = await successData(h.server, 'stratix_task_claim', { workerId: 'worker-a', driver: 'someone:else' });
     expect(data).toMatchObject({ task_id: enqueued.task_id, identity: 'driver-fallback' });
   });
 });
@@ -1710,7 +1710,7 @@ describe('stratix_task_claim：执行环缺件 / 落库失败 ⇒ internal_error
   it('认领口没接入本进程（stdio 等没有执行环的宿主）⇒ internal_error', async () => {
     const host = createCoreMcpHost({ store: makeStore(), dispatch: () => undefined });
 
-    const error = await failureOf(createDefaultMcpServer(host), 'stratix_task_claim', { worker_id: 'worker-a' });
+    const error = await failureOf(createDefaultMcpServer(host), 'stratix_task_claim', { workerId: 'worker-a' });
 
     expect(error).toMatchObject({ code: 'internal_error', retryable: true });
     expect(error.message).toBe('认领口未接入本进程');
@@ -1720,7 +1720,7 @@ describe('stratix_task_claim：执行环缺件 / 落库失败 ⇒ internal_error
     const h = makeHarness();
     const enqueued = await successData(h.server, 'stratix_task_enqueue', enqueueArgs());
 
-    const error = await failureOf(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+    const error = await failureOf(h.server, 'stratix_task_claim', { workerId: 'worker-a' });
 
     expect(error.code).toBe('internal_error');
     expect(error.message).toBe('任务声明了隔离工作区，但当前执行环没有项目根或 worktree 托管器');
@@ -1737,7 +1737,7 @@ describe('stratix_task_claim：执行环缺件 / 落库失败 ⇒ internal_error
     });
     const enqueued = await successData(h.server, 'stratix_task_enqueue', enqueueArgs());
 
-    const error = await failureOf(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+    const error = await failureOf(h.server, 'stratix_task_claim', { workerId: 'worker-a' });
 
     expect(error.code).toBe('internal_error');
     expect(error.message).toContain('disk full');
@@ -1752,7 +1752,7 @@ describe('stratix_task_claim：执行环缺件 / 落库失败 ⇒ internal_error
     if (!h.workspace) throw new Error('夹具前置不成立：没挂 worktree 托管器');
     h.workspace.prepareMode = 'throw';
 
-    const error = await failureOf(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+    const error = await failureOf(h.server, 'stratix_task_claim', { workerId: 'worker-a' });
 
     expect(error.code).toBe('internal_error');
     expect(error.message).toBe('隔离工作区创建失败：git worktree add 失败');
@@ -1784,7 +1784,7 @@ describe('stratix_task_claim：执行环缺件 / 落库失败 ⇒ internal_error
           return outcome;
         },
       };
-      const error = await failureOf(createDefaultMcpServer(host), 'stratix_task_claim', { worker_id: 'worker-a' });
+      const error = await failureOf(createDefaultMcpServer(host), 'stratix_task_claim', { workerId: 'worker-a' });
 
       expect(error.code).toBe(expectedCode);
       expect(error.retryable).toBe(retryable);
@@ -1831,7 +1831,7 @@ describe('stratix_task_heartbeat：续租', () => {
   /** 入队 + 认领，返回任务 id（夹具挂 worktree 托管器：认领要有执行环才提交）。 */
   async function claimedTaskId(h: PullHarness): Promise<string> {
     const enqueued = await successData(h.server, 'stratix_task_enqueue', enqueueArgs());
-    const claimed = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+    const claimed = await successData(h.server, 'stratix_task_claim', { workerId: 'worker-a' });
     expect(claimed.task_id).toBe(enqueued.task_id);
     return String(enqueued.task_id);
   }
@@ -1841,7 +1841,7 @@ describe('stratix_task_heartbeat：续租', () => {
     const taskId = await claimedTaskId(h);
     h.time.tick(10 * 60_000);
 
-    const data = await successData(h.server, 'stratix_task_heartbeat', { task_id: taskId });
+    const data = await successData(h.server, 'stratix_task_heartbeat', { taskId: taskId });
 
     expect(data).toEqual({
       task_id: taskId,
@@ -1867,13 +1867,13 @@ describe('stratix_task_heartbeat：续租', () => {
     // 连续两次都在到期之前：每次都从「现在」起重新计一个周期。
     for (const step of [14, 14]) {
       h.time.tick(step * 60_000);
-      const data = await successData(h.server, 'stratix_task_heartbeat', { task_id: taskId });
+      const data = await successData(h.server, 'stratix_task_heartbeat', { taskId: taskId });
       expect(data.lease_until).toBe(h.time.at() + DEFAULT_CLAIM_LEASE_MS);
       expect(data.claim_epoch).toBe(1);
     }
 
     h.time.tick(DEFAULT_CLAIM_LEASE_MS + 1);
-    const error = await failureOf(h.server, 'stratix_task_heartbeat', { task_id: taskId });
+    const error = await failureOf(h.server, 'stratix_task_heartbeat', { taskId: taskId });
 
     expect(error.code).toBe('task_not_claimable');
     expect(error.retryable).toBe(false);
@@ -1888,7 +1888,7 @@ describe('stratix_task_heartbeat：续租', () => {
     const h = makeHarness();
     const enqueued = await successData(h.server, 'stratix_task_enqueue', enqueueArgs());
 
-    const error = await failureOf(h.server, 'stratix_task_heartbeat', { task_id: enqueued.task_id });
+    const error = await failureOf(h.server, 'stratix_task_heartbeat', { taskId: enqueued.task_id });
 
     expect(error).toMatchObject({ code: 'task_not_claimable', retryable: false });
     expect(error.message).toContain('queued');
@@ -1898,7 +1898,7 @@ describe('stratix_task_heartbeat：续租', () => {
   it('任务不存在 ⇒ task_not_found（不可重试）', async () => {
     const h = makeHarness();
 
-    const error = await failureOf(h.server, 'stratix_task_heartbeat', { task_id: 'task_ghost' });
+    const error = await failureOf(h.server, 'stratix_task_heartbeat', { taskId: 'task_ghost' });
 
     expect(error).toMatchObject({ code: 'task_not_found', retryable: false });
     expect(error.hint).toBe(MCP_ERROR_CATALOG.task_not_found.hint);
@@ -1909,9 +1909,9 @@ describe('stratix_task_heartbeat：续租', () => {
 
     for (const [name, args] of [
       ['缺 task_id', {}],
-      ['task_id 全空白', { task_id: '   ' }],
-      ['task_id 类型错', { task_id: 7 }],
-      ['未知字段', { task_id: 'task_x', worker_id: 'worker-a' }],
+      ['task_id 全空白', { taskId: '   ' }],
+      ['task_id 类型错', { taskId: 7 }],
+      ['未知字段', { taskId: 'task_x', workerId: 'worker-a' }],
     ] as const) {
       const error = await failureOf(h.server, 'stratix_task_heartbeat', args);
       expect(error.code).toBe('invalid_arguments');
@@ -1922,7 +1922,7 @@ describe('stratix_task_heartbeat：续租', () => {
   it('续租口没接入本进程 ⇒ internal_error', async () => {
     const host = createCoreMcpHost({ store: makeStore(), dispatch: () => undefined });
 
-    const error = await failureOf(createDefaultMcpServer(host), 'stratix_task_heartbeat', { task_id: 'task_x' });
+    const error = await failureOf(createDefaultMcpServer(host), 'stratix_task_heartbeat', { taskId: 'task_x' });
 
     expect(error).toMatchObject({ code: 'internal_error', retryable: true });
     expect(error.message).toBe('续租口未接入本进程');
@@ -1981,7 +1981,7 @@ describe('stratix_task_claim · 作用域令牌（SAC A3 × A1 接线）', () =>
     const h = await makeScopedHarness();
     const seeded = seedQueued(h);
 
-    const data = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+    const data = await successData(h.server, 'stratix_task_claim', { workerId: 'worker-a' });
 
     const token = data.scope_token;
     expect(typeof token).toBe('string');
@@ -2015,12 +2015,12 @@ describe('stratix_task_claim · 作用域令牌（SAC A3 × A1 接线）', () =>
     const seeded = seedQueued(h);
     const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [seeded.id] });
 
-    const first = await successData(h.server, 'stratix_task_claim', { wake_ticket: ticket.secret });
+    const first = await successData(h.server, 'stratix_task_claim', { wakeTicket: ticket.secret });
     expect(h.registry.load()).toHaveLength(1);
-    const replay = await successData(h.server, 'stratix_task_claim', { wake_ticket: ticket.secret });
+    const replay = await successData(h.server, 'stratix_task_claim', { wakeTicket: ticket.secret });
     expect(replay).toEqual(first);
     // 不带票、自报同一个 worker：回的是那条在办任务，令牌还是同一枚（不另签）。
-    const sameWorker = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+    const sameWorker = await successData(h.server, 'stratix_task_claim', { workerId: 'worker-a' });
     expect(sameWorker).toMatchObject({ task_id: seeded.id, scope_token: first.scope_token });
     expect(h.registry.load()).toHaveLength(1);
   });
@@ -2028,12 +2028,12 @@ describe('stratix_task_claim · 作用域令牌（SAC A3 × A1 接线）', () =>
   it('认领失败不签发：没有可领的 / 票无效 ⇒ 登记表为空；租约过期后旧令牌在余量内仍有效、余量过后才过期，也不补签', async () => {
     const h = await makeScopedHarness();
 
-    expect((await failureOf(h.server, 'stratix_task_claim', { worker_id: 'worker-a' })).code).toBe('no_claimable_task');
-    expect((await failureOf(h.server, 'stratix_task_claim', { wake_ticket: 'no-such-ticket' })).code).toBe('wake_ticket_invalid');
+    expect((await failureOf(h.server, 'stratix_task_claim', { workerId: 'worker-a' })).code).toBe('no_claimable_task');
+    expect((await failureOf(h.server, 'stratix_task_claim', { wakeTicket: 'no-such-ticket' })).code).toBe('wake_ticket_invalid');
     expect(h.registry.load()).toEqual([]);
 
     const seeded = seedQueued(h);
-    const claimed = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+    const claimed = await successData(h.server, 'stratix_task_claim', { workerId: 'worker-a' });
     expect(claimed.task_id).toBe(seeded.id);
     expect(h.registry.load()).toHaveLength(1);
 
@@ -2042,11 +2042,11 @@ describe('stratix_task_claim · 作用域令牌（SAC A3 × A1 接线）', () =>
     h.time.tick(DEFAULT_CLAIM_LEASE_MS + 1);
     h.credentialClock.now = h.time.at();
     expect(h.credentials?.verifyTaskClaimCredential(String(claimed.scope_token))).toMatchObject({ ok: true });
-    expect((await failureOf(h.server, 'stratix_task_claim', { worker_id: 'worker-a' })).code).toBe('no_claimable_task');
+    expect((await failureOf(h.server, 'stratix_task_claim', { workerId: 'worker-a' })).code).toBe('no_claimable_task');
     h.time.tick(PULL_SCOPE_TOKEN_LEASE_GRACE_MS);
     h.credentialClock.now = h.time.at();
     expect(h.credentials?.verifyTaskClaimCredential(String(claimed.scope_token))).toMatchObject({ ok: false, reason: 'expired' });
-    expect((await failureOf(h.server, 'stratix_task_claim', { worker_id: 'worker-a' })).code).toBe('no_claimable_task');
+    expect((await failureOf(h.server, 'stratix_task_claim', { workerId: 'worker-a' })).code).toBe('no_claimable_task');
     expect(h.registry.load()).toHaveLength(1);
   });
 
@@ -2054,13 +2054,13 @@ describe('stratix_task_claim · 作用域令牌（SAC A3 × A1 接线）', () =>
     const h = await makeScopedHarness();
     const mine = seedQueued(h);
     const other = seedQueued(h);
-    const data = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+    const data = await successData(h.server, 'stratix_task_claim', { workerId: 'worker-a' });
     expect(data.task_id).toBe(mine.id);
     const token = String(data.scope_token);
     const auth = `Bearer ${token}`;
 
     // 放行：白名单里的工具 + task_id 等于令牌绑定的任务。
-    const status = envelopeOf(h.server, 'stratix_task_status', await call(h.server, 'stratix_task_status', { task_id: mine.id }, auth));
+    const status = envelopeOf(h.server, 'stratix_task_status', await call(h.server, 'stratix_task_status', { taskId: mine.id }, auth));
     expect(status).toMatchObject({ ok: true, data: { task_id: mine.id, status: 'running' } });
 
     // 被拒：不在作用域白名单里的工具（legacy 才调得到）。
@@ -2090,18 +2090,18 @@ describe('stratix_task_claim · 作用域令牌（SAC A3 × A1 接线）', () =>
   it('令牌以 scope_token 入参随调用携带也能走通只读工具（SAC FIX5 · R3-03 半边收口）：status / registry 不再撞 schema 门', async () => {
     const h = await makeScopedHarness();
     const mine = seedQueued(h);
-    const data = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+    const data = await successData(h.server, 'stratix_task_claim', { workerId: 'worker-a' });
     const token = String(data.scope_token);
 
     // 修前（R3 实测 E4-C）：stratix_task_status / stratix_registry 的入参 schema 没声明 scope_token
     //（additionalProperties:false）⇒ invalid_arguments「参数 scope_token 不是已知字段」——
     // worker 认领后第一步查状态就被逼着把令牌摘掉，R3-03 的安全面原地归零。
     // 修后：白名单里已实现的只读工具都声明了这个键，入参载体与 Authorization 头同一校验（头优先）。
-    const status = envelopeOf(h.server, 'stratix_task_status', await call(h.server, 'stratix_task_status', { task_id: mine.id, scope_token: token }));
+    const status = envelopeOf(h.server, 'stratix_task_status', await call(h.server, 'stratix_task_status', { taskId: mine.id, scopeToken: token }));
     expect(status).toMatchObject({ ok: true, data: { task_id: mine.id, status: 'running' } });
 
     // registry 是白名单里不按任务寻址的一件（requiresTaskId:false）：带令牌查询名册放行。
-    const registry = envelopeOf(h.server, 'stratix_registry', await call(h.server, 'stratix_registry', { scope_token: token }));
+    const registry = envelopeOf(h.server, 'stratix_registry', await call(h.server, 'stratix_registry', { scopeToken: token }));
     expect(registry.ok).toBe(true);
 
     // 对照（守门仍拦越界）：带令牌调白名单外的工具，入参载体同样被拒（不是 schema 门，是中央守门）。
