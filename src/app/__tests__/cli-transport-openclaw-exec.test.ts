@@ -920,7 +920,10 @@ describe('exec 形态 × runtime（内存替身）', () => {
     controller.abort();
     const events = await pumping;
 
-    expect(events).toEqual([{ type: 'error', message: '调用被取消，已终止进程', code: 'aborted' }]);
+    // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=idle_timeout 一行），正文照旧原样透传。
+    expect(events).toEqual([
+      { type: 'error', message: '调用被取消，已终止进程', code: 'aborted', deathChain: expect.stringContaining('"cat":"idle_timeout"') },
+    ]);
     expect(fake.calls).toHaveLength(1);
     expect(fake.calls[0]?.args.slice(0, 2)).toEqual(['agent', 'exec']);
     expect(fake.kills).toEqual(['SIGTERM']);
@@ -928,7 +931,10 @@ describe('exec 形态 × runtime（内存替身）', () => {
 
   test('超时：同样只杀树、不拉第二条命令；文案是「调用超时，已终止进程」', async () => {
     const { events, fake } = await spawnExec({ timeoutMs: 20 }, {}, { autoClose: false });
-    expect(events).toEqual([{ type: 'error', message: '调用超时，已终止进程', code: 'timeout' }]);
+    // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=idle_timeout 一行），正文照旧原样透传。
+    expect(events).toEqual([
+      { type: 'error', message: '调用超时，已终止进程', code: 'timeout', deathChain: expect.stringContaining('"cat":"idle_timeout"') },
+    ]);
     expect(fake.calls).toHaveLength(1);
     expect(fake.kills).toEqual(['SIGTERM']);
   });
@@ -950,7 +956,10 @@ describe('exec 形态 × runtime（内存替身）', () => {
 
   test('退出码 1 ⇒ 照旧 nonzero_exit（退出码翻译不揽一般失败）', async () => {
     const { events } = await spawnExec({}, {}, { stderr: ['something broke'], exitCode: 1 });
-    expect(events).toEqual([{ type: 'error', message: 'something broke', code: 'nonzero_exit' }]);
+    // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=crash_exit 一行），正文照旧原样透传。
+    expect(events).toEqual([
+      { type: 'error', message: 'something broke', code: 'nonzero_exit', deathChain: expect.stringContaining('"cat":"crash_exit"') },
+    ]);
   });
 
   test('信封自报超时 + 退出码 2 ⇒ 先上送的是信封那条 timeout（上层只消费第一条 error）', async () => {
@@ -1041,7 +1050,10 @@ describe('parseExitCode 钩子的 runtime 契约', () => {
         factory: createFakeProcessFactory({ stderr: ['boom'], exitCode: 1 }).factory,
       }).spawn('你好', {})
     );
-    expect(events).toEqual([{ type: 'error', message: 'boom', code: 'nonzero_exit' }]);
+    // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=crash_exit 一行），正文照旧原样透传。
+    expect(events).toEqual([
+      { type: 'error', message: 'boom', code: 'nonzero_exit', deathChain: expect.stringContaining('"cat":"crash_exit"') },
+    ]);
   });
 
   test('交回的不是 error（如 message）⇒ 不上送它、回落 nonzero_exit（不编造结论）', async () => {
@@ -1050,7 +1062,10 @@ describe('parseExitCode 钩子的 runtime 契约', () => {
         factory: createFakeProcessFactory({ stderr: ['boom'], exitCode: 1 }).factory,
       }).spawn('你好', {})
     );
-    expect(events).toEqual([{ type: 'error', message: 'boom', code: 'nonzero_exit' }]);
+    // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=crash_exit 一行），正文照旧原样透传。
+    expect(events).toEqual([
+      { type: 'error', message: 'boom', code: 'nonzero_exit', deathChain: expect.stringContaining('"cat":"crash_exit"') },
+    ]);
   });
 
   test('钩子抛错 ⇒ 一行日志 + 回落 nonzero_exit（不让整轮对话炸掉）', async () => {
@@ -1063,7 +1078,10 @@ describe('parseExitCode 钩子的 runtime 契约', () => {
         { factory: createFakeProcessFactory({ stderr: ['boom'], exitCode: 1 }).factory, logger: (line) => lines.push(line) }
       ).spawn('你好', {})
     );
-    expect(events).toEqual([{ type: 'error', message: 'boom', code: 'nonzero_exit' }]);
+    // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=crash_exit 一行），正文照旧原样透传。
+    expect(events).toEqual([
+      { type: 'error', message: 'boom', code: 'nonzero_exit', deathChain: expect.stringContaining('"cat":"crash_exit"') },
+    ]);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toBe('[cli-transport] openclaw 退出码翻译失败：boom');
   });
@@ -1093,7 +1111,10 @@ describe('parseExitCode 钩子的 runtime 契约', () => {
         timeoutMs: 20,
       })
     );
-    expect(timedOut).toEqual([{ type: 'error', message: '调用超时，已终止进程', code: 'timeout' }]);
+    // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=idle_timeout 一行），正文照旧原样透传。
+    expect(timedOut).toEqual([
+      { type: 'error', message: '调用超时，已终止进程', code: 'timeout', deathChain: expect.stringContaining('"cat":"idle_timeout"') },
+    ]);
 
     const controller = new AbortController();
     const fake = createFakeProcessFactory({ autoClose: false });
@@ -1102,7 +1123,9 @@ describe('parseExitCode 钩子的 runtime 契约', () => {
     );
     await waitFor(() => fake.calls.length === 1);
     controller.abort();
-    expect(await pumping).toEqual([{ type: 'error', message: '调用被取消，已终止进程', code: 'aborted' }]);
+    expect(await pumping).toEqual([
+      { type: 'error', message: '调用被取消，已终止进程', code: 'aborted', deathChain: expect.stringContaining('"cat":"idle_timeout"') },
+    ]);
     expect(calls).toEqual([]);
   });
 
@@ -1112,7 +1135,10 @@ describe('parseExitCode 钩子的 runtime 契约', () => {
         factory: createFakeProcessFactory({ stderr: ['boom'], exitCode: 2 }).factory,
       }).spawn('你好', {})
     );
-    expect(events).toEqual([{ type: 'error', message: 'boom', code: 'nonzero_exit' }]);
+    // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=crash_exit 一行），正文照旧原样透传。
+    expect(events).toEqual([
+      { type: 'error', message: 'boom', code: 'nonzero_exit', deathChain: expect.stringContaining('"cat":"crash_exit"') },
+    ]);
   });
 });
 
@@ -1286,7 +1312,10 @@ describe('exec 形态 × runtime（真进程）', () => {
       controller.abort();
       const events = await pumping;
 
-      expect(events).toEqual([{ type: 'error', message: '调用被取消，已终止进程', code: 'aborted' }]);
+      // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=idle_timeout 一行），正文照旧原样透传。
+      expect(events).toEqual([
+        { type: 'error', message: '调用被取消，已终止进程', code: 'aborted', deathChain: expect.stringContaining('"cat":"idle_timeout"') },
+      ]);
       // 只拉过主命令这一条（没有 chat.abort）。
       expect(readInvocations(env.FAKE_OPENCLAW_ARGV_FILE)).toHaveLength(1);
       // 没有残留进程。

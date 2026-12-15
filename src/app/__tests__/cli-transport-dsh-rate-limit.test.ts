@@ -288,7 +288,8 @@ describe('dsh runtime：上游 429 归一后被当终局', () => {
     const events = await pumping;
 
     expect(events.map((event) => event.type)).toEqual(['session', 'error']);
-    expect(events[1]).toEqual(QUOTA_EVENT);
+    // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=quota_death 一行），正文照旧原样透传。
+    expect(events[1]).toEqual({ ...QUOTA_EVENT, deathChain: expect.stringContaining('"cat":"quota_death"') });
     expect(events.some((event) => event.type === 'done')).toBe(false);
     // runtime 的既有行为：结构化限流 ⇒ 立刻杀树（SIGTERM），不让 CLI 跑完剩余重试。
     expect(fake.kills).toEqual(['SIGTERM']);
