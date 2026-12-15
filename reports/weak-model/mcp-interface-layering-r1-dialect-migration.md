@@ -21,8 +21,13 @@
 | `reason_code` / `pool_hint` / `goal_text` / `gate_result_ref` | `reasonCode` / `poolHint` / `goalText` / `gateResultRef` |
 | `auto_confirm` / `image_gen` / `via_tool` / `max_rounds` | `autoConfirm` / `imageGen` / `viaTool` / `maxRounds` |
 
-**返回值（回执 / 信封）的字段名不变**（仍是 `task_id` / `base_ref` 这类下划线形状）——
+**返回值（回执 / 信封）的字段名基本不变**（仍是 `task_id` / `base_ref` 这类下划线形状）——
 本单统一的是**入参**方言；回执字段名是既有契约的一部分，不在本次改名面里。
+
+**唯一例外：作用域令牌 `scopeToken`**（认领回执 `stratix_task_claim` 的回执字段）。
+它既是**回执字段**、又是后续调用的**入参** —— 同拼写才能被 agent 逐字复制回下一次调用
+（写成 `scope_token` 的话，agent 照抄回执就会递一个 schema 门不认的键名）。
+所以认领回执里是 `scopeToken`（旧的 `scope_token` 字段已不再出现），调用时也是 `scopeToken`。
 
 ### 双别名已下线
 
@@ -78,3 +83,6 @@ worker 视图可见：`stratix_task_enqueue` / `_claim` / `_heartbeat` / `_statu
 4. **断言 poll 回显**：改成带 `debug: true` 调用，或断言该键不存在。
 5. **作用域令牌用例**：令牌绑定的任务键可不传；`applyTaskScopeDefaults` 现在补的是**驼峰**键
    （`taskId` / `claimEpoch`）。
+6. **读认领回执里令牌的代码**：`data.scope_token` → `data.scopeToken`（回执字段已改同拼写）。
+7. **`stratix_usage_list` 的 `days`**：形状归一后 `days` 自带逐日序列语义 —— 不再必须配 `series=true`
+   （「days 没配 series」这个错误码没有了；其余行为逐字不变）。
