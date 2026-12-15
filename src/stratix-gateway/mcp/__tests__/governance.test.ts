@@ -1237,11 +1237,14 @@ describe('未并回交付（task_1797175679268_3）', () => {
         readonly completed_at: number | null;
         readonly verdict: 'unmerged';
         readonly age_unknown: boolean;
+        readonly discarded: boolean;
       }>;
       readonly returned: number;
       readonly unmerged_count: number;
+      readonly discarded_count: number;
       readonly unknown_count: number;
       readonly scanned_count: number;
+      readonly discard_ledger_state: string;
       readonly next_cursor?: string;
     }
 
@@ -1272,9 +1275,12 @@ describe('未并回交付（task_1797175679268_3）', () => {
         completed_at: 1_700_000_000_000,
         verdict: 'unmerged',
         age_unknown: false,
+        // 废弃状态位（@since task_1797304699299_13）：没废弃过 = false（不是「没这个键」）。
+        discarded: false,
       });
       expect(data.returned).toBe(1);
       expect(data.unmerged_count).toBe(1);
+      expect(data.discarded_count).toBe(0);
       expect(data.unknown_count).toBe(1);
       expect(data.scanned_count).toBe(3);
       expect(data.next_cursor).toBeUndefined();
