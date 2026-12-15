@@ -261,12 +261,48 @@ export function assertToolInputMatchesSchema(spec: ToolSpec, args: unknown): voi
     //   缺 by 的下一发不用再补一次才知道 instruction 与 allowed_paths 互斥。
     //   首因 hint（缺什么/哪个键不认识）在前，契约在后：两层信息各自完整，不互相顶替。
     const contract = spec.argumentContract ? `；${spec.argumentContract}` : '';
+    // argumentHints（mission_1797351184284_76）：违约落在哪个参数上，就只补那个参数的补充说明 ——
+    //   units 传了对象数组 ⇒ 补"须为 unit_character_ 前缀的战场单位 id，可用 stratix_registry 查"；
+    //   别的参数的错不捎上这句（各说各的，别把一个参数的规矩糊到另一个参数头上）。
+    const paramHint = argumentHintFor(spec, violation.path);
     throw new McpToolError('invalid_arguments', violation.message, {
-      hint: [violation.hint ?? `对照工具 inputSchema 修正 ${violation.path} 后重试`, contract]
+      hint: [
+        violation.hint ?? `对照工具 inputSchema 修正 ${violation.path} 后重试`,
+        paramHint,
+        contract,
+      ]
         .filter(Boolean)
         .join(''),
     });
   }
+}
+
+/**
+ * 取出违约路径所属的**顶层参数名**（'units[0]' / 'arguments.units[0]' ⇒ 'units'；'arguments' ⇒ ''）。
+ * why 要剥到顶层：spec 上的 argumentHints 以顶层参数名为键 —— 嵌套参数（brief.requirements）
+ *   也归它那一层的顶层键管（brief 的规矩挂在 brief 上，不挂在 requirements 上）。
+ * why 两种前缀都认：顶层属性的路径在 validateAgainstSchema 里被归一成了**不带 'arguments.' 的**
+ *   形状（'units' / 'units[0]'），而嵌套层才带前缀。
+ */
+function topLevelArgumentName(path: string): string {
+  if (path === 'arguments') return '';
+  const rest = path.startsWith('arguments.') ? path.slice('arguments.'.length) : path;
+  if (rest.length === 0) return '';
+  const stop = rest.search(/[.[]/);
+  return stop === -1 ? rest : rest.slice(0, stop);
+}
+
+/**
+ * 逐参数提示（ToolSpec.argumentHints）：违约路径落在该参数上时返回它的补充说明，否则空串。
+ * why 空串而不是 undefined：拼 hint 的地方用 filter(Boolean) 过滤，空串直接不进信封。
+ */
+function argumentHintFor(spec: ToolSpec, path: string): string {
+  const hints = spec.argumentHints;
+  if (!hints) return '';
+  const name = topLevelArgumentName(path);
+  if (name.length === 0) return '';
+  const text = hints[name];
+  return text ? `；${text}` : '';
 }
 
 /**
