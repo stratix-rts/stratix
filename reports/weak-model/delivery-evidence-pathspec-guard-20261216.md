@@ -97,6 +97,19 @@ if (stageableUpdates.length > 0) {
 
 **唯一差集**：*盘上存在、但索引不登记*（`git rm --cached` 未提交；或已提交删除后又在盘上重建）。SPEC 的这一腿在 `add -u` 上**不可实现** —— `add -u` 只认索引里的文件，对这类路径同样 fatal（实测：`致命错误：路径规格 'f.txt' 未匹配任何 Git 已知文件`，exit 128）。这类路径本质是**未跟踪**内容：它由 `newFiles`（`ls-files --others --exclude-standard`）这条腿用 `git add --` 入册（**显式清单、不 -f**，被 ignore 覆盖的照旧不进册），成果与 SPEC 说的「照常入册」一致。因此本实现把它判给 `add --` 腿，而不是硬塞进 `add -u` —— 顺带堵掉同一根因的第二个变体（否则「已提交删除 + 盘上重建」会重新炸一次收尾）。
 
+实测（已提交删除 + 盘上重建）：
+
+```
+$ git diff --name-only -z $BASE -- src        # 对 base 求差：重建路径照样被列进来
+src/f.txt
+$ git ls-files --others --exclude-standard -z -- src   # 未跟踪 ⇒ 归 newFiles 腿
+src/f.txt
+$ git ls-files -z -- src                      # 索引不登记 ⇒ 不进 add -u（否则 fatal）
+(end)
+$ git add -- src/f.txt && git diff --cached --name-status
+A	src/f.txt                                 # 照常入册（add -- 腿）
+```
+
 ### 3.2 未动的部分（SPEC 第 2 条）
 
 `newFiles`（`ls-files --others`）口径不动；scope 剪枝（盘上存在或索引登记）不动；显式清单不 `-f`、index.lock 有界重试、staged 判定与 WIP 提交全部不动。
