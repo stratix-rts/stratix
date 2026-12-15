@@ -39,8 +39,8 @@
  *   - 浏览器指针输入（按下 / 移动 / 松开 / 滚轮）+ 键盘 ESC（@since v3.3，task_079：回全景；
  *     @since v3.3 task_217 / IX-04：ESC 的归属链 = 仪式 > 输入焦点 > 画布 ——
  *     聊天框里打字时画布让路，见 keyboard-priority.ts）。
- * 输出：把交互转成 WorldEvent（unit.click / selection.box / unit.move / unit.focus-fire / camera.moved /
- *   camera.viewmode），经桥接层发回 core。
+ * 输出：业务交互转成 WorldEvent（unit.click / selection.box / unit.move / unit.focus-fire / camera.moved /
+ *   camera.viewmode），经桥接层发回 core；派单开框与提交 cue 走纯 UI DOM 事件，不写 core 状态。
  * 镜头编排（@since v3.3，task_079）：拖拽平移带**橡皮筋回弹**（拉出边界 → 松手弹回）；
  *   滚轮缩放夹在 0.6-1.6x；双击单位 = 跟随镜头（再双击解除）；ESC = 两态切换
  *   （@since task_224 / S2a：总览态回战场、战场态回全景；此前恒为回全景）
@@ -50,13 +50,13 @@
  *   右击移动惯例，判定参数自 v2 MovementSystem / FormationSystem 考古）：
  *   - 框选闭环：拖拽中本地预览命中（弱色圈，不经总线），松手把命中 id 补在 selection.box
  *     事件上（core 无坐标算不出命中）；拖空框 / 点空地 = 清空选择；Shift 拖 = 加选；
- *   - 右击移动：右键短按（位移 < DRAG_THRESHOLD_PX）= 对选中编队发 unit.move（目标点涟漪反馈），
+ *   - 右键短按（位移 < DRAG_THRESHOLD_PX）：单选中命中空地 = 打开派单框；多选编队 = 发 unit.move；
  *     右键拖远仍归平移；无选中 = 纯无操作；中键始终纯平移。
  * 精灵特效触点（@since v3.3，task_161）：本场景是首批特效的**接线处**，播什么由语义 kind 决定：
  *   - 任务完成 → celebrate（彩带）；任务报错 → error（冲击爆闪）—— 走 task.* 事件；
  *   - 单位上场 → spawn（传送门）；单位退场 → despawn（消散）—— 走 state 通道的单位对账；
  *   - 任务建筑完工 → celebrate（彩带落在楼顶）—— 走 state 通道的任务全景；
- *   - 指令下达 → command（信号弹）—— 走右键移动指令；
+ *   - 指令下达 → command（信号弹）—— 走编队移动或派单框提交；
  *   - 角色升级 → levelUp（治疗光环）—— 走 level.up 事件。
  *   素材是 pixelfx 导出的 sheet（PNG + JSON），运行时只走 Phaser 纹理帧动画，零新增依赖。
  *   素材由**独立场景**（scenes/fx-asset-scene.ts）并行预载 —— 本场景不 preload：
@@ -193,6 +193,12 @@ import {
 import { toWorldTimeTokens } from '../visual-spec';
 
 export const BATTLEFIELD_SCENE_KEY = 'battlefield';
+export const BATTLEFIELD_DISPATCH_OPEN_EVENT = 'stratix:battlefield-dispatch-open';
+export const BATTLEFIELD_DISPATCH_SUBMITTED_EVENT = 'stratix:battlefield-dispatch-submitted';
+
+interface BattlefieldDispatchDetail extends Point {
+  readonly unitId: string;
+}
 
 /**
  * 战场底色 / 边界（@since v3.3，task_110）—— 全部取自唯一事实源
@@ -469,7 +475,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   private dragStartWorld: Point = { x: 0, y: 0 };
   private draggedFar = false;
   private cameraFlushScheduled = false;
-  /** 平移起手的键（task_045）：右键短按 = 移动指令候选；中键纯平移。 */
+  /** 平移起手的键：右键短按 = 派单 / 移动候选；中键纯平移。 */
   private panButton: 'right' | 'middle' | null = null;
   /** 框选拖拽中的本地预览命中（task_045）：null = 当前没有拖拽。 */
   private boxPreviewIds: readonly string[] | null = null;
@@ -478,6 +484,14 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    * 覆盖，与 core 广播严格一致（拖拽中的预览不算选中）。
    */
   private selectedUnitIds: readonly string[] = [];
+
+  private readonly onDispatchSubmitted = (event: Event): void => {
+    const detail = (event as CustomEvent<Partial<BattlefieldDispatchDetail>>).detail;
+    if (!Number.isFinite(detail?.x) || !Number.isFinite(detail?.y)) return;
+    this.taskFxLayer.doubleRipple(detail.x!, detail.y!);
+    this.fxRouter.play('command', detail.x!, detail.y!);
+    this.bridge.soundCue('command');
+  };
 
   constructor() {
     super(BATTLEFIELD_SCENE_KEY);
@@ -733,6 +747,9 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     //   首帧取景之后，后续 refresh / project.changed / POST_RENDER 都不再动相机。
     this.bridge.refresh?.();
 
+    if (typeof window !== 'undefined') {
+      window.addEventListener(BATTLEFIELD_DISPATCH_SUBMITTED_EVENT, this.onDispatchSubmitted);
+    }
     this.input.on('pointerdown', this.onPointerDown, this);
     this.input.on('pointermove', this.onPointerMove, this);
     this.input.on('pointerup', this.onPointerUp, this);
@@ -1641,7 +1658,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     // 仪式在演 ⇒ 这次点击用来跳过仪式（不吃掉的话会顺手选中单位）。
     if (this.consumeCeremonyInput()) return;
     // 右键 / 中键拖拽 = 平移候选；左键留给框选与点击。
-    // 右键在 pointerup 才分流（task_045）：短按 = 移动指令（对选中编队），拖远 = 平移。
+    // 右键在 pointerup 才分流：短按 = 单选中派单 / 编队移动，拖远 = 平移。
     if (pointer.rightButtonDown() || pointer.middleButtonDown()) {
       this.dragMode = 'pan';
       this.panButton = pointer.rightButtonDown() ? 'right' : 'middle';
@@ -1721,7 +1738,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       this.bridge.flushCamera();
       // 橡皮筋回弹（@since v3.3，task_079）：松手后越界位移弹回边界内。
       this.releaseRubberBand();
-      // 右键短按（没拖成平移）= 移动指令：选中编队 → 目标点（task_045）。
+      // 右键短按（没拖成平移）：单选中空地 = 派单框；多选编队 = 移动指令。
       // 无选中 = 纯无操作（不硬凑聚焦）；中键短按 = 无操作。
       if (this.panButton === 'right' && !this.draggedFar) this.issueMoveCommand(pointer);
       this.panButton = null;
@@ -1796,7 +1813,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   }
 
   /**
-   * 右键短按 → unit.move（task_045）+ 下达指令的特效（task_077 / DEMO-PLAN §4）：
+   * 右键短按：单选中空地打开派单框；编队移动沿用 unit.move（task_045）与指令特效：
    *   ① 每个选中单位脚下到目标点拉**流动虚线**（青→目标色渐变，800ms 后淡出）；
    *   ② 目标点**双重涟漪**（两圈先后 300ms 扩散）；
    *   ③ 单位头顶冒一句「移动指令已下达」类气泡（@since v3.3，task_219 / IX-06：从
@@ -1812,12 +1829,21 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   }
 
   /**
-   * 下达移动指令（世界坐标目标点）—— 右键短按与外部调用共用这一条路径。
+   * 处理右键目标点（世界坐标）—— 单选中派单与编队移动共用这一个分流入口。
    *
-   * why 拆成两个方法：「目标点从哪来」（指针换算）与「指令怎么发」（选中集 → 流线 / 气泡 /
-   *   涟漪 / 信号弹 / unit.move）是两件事 —— 拆开后 dev 验收页可以按世界坐标发起同一条指令，
+   * why 拆成两个方法：「目标点从哪来」（指针换算）与「目标点怎么处理」（派单 / 集火 / 编队移动）
+   *   是两件事 —— 拆开后 dev 验收页可以按世界坐标发起同一条指令，
    *   走的仍是生产路径（不另起一条"给特效用"的捷径）。
    */
+  openDispatchDialog(target: Point): void {
+    const unitId = this.selectedUnitIds.length === 1 ? this.selectedUnitIds[0] : null;
+    if (!unitId || typeof window === 'undefined') return;
+    window.dispatchEvent(new CustomEvent<BattlefieldDispatchDetail>(
+      BATTLEFIELD_DISPATCH_OPEN_EVENT,
+      { detail: { unitId, x: target.x, y: target.y } },
+    ));
+  }
+
   issueMoveCommandAt(target: Point): void {
     const hit = this.unitLayer.hitTest(target.x, target.y);
     if (hit?.characterId && this.failedTaskCharacterIds.has(hit.characterId)) {
@@ -1825,6 +1851,10 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       return;
     }
     if (this.selectedUnitIds.length === 0) return;
+    if (!hit && this.selectedUnitIds.length === 1) {
+      this.openDispatchDialog(target);
+      return;
+    }
 
     for (const unitId of this.selectedUnitIds) {
       const unit = this.units.get(unitId);
@@ -2292,6 +2322,9 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   }
 
   private onShutdown(): void {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(BATTLEFIELD_DISPATCH_SUBMITTED_EVENT, this.onDispatchSubmitted);
+    }
     this.bridge.destroy();
     // 对账板几何随之失效（@since task_1797158869514_18）：场景停了（回大厅）⇒ 主画布上
     //   没有地块与建筑了 ⇒ 小地图也不许留着上一场的残影（推一份 null 即失效）。

@@ -145,6 +145,8 @@ interface SceneInternals {
   speechPicker: SpeechCopyPicker;
   selectedUnitIds: readonly string[];
   failedTaskCharacterIds: Set<string>;
+  openDispatchDialog: jest.Mock;
+  onDispatchSubmitted(event: Event): void;
   units: {
     sync: (units: readonly UnitView[]) => unknown;
     get: (id: string) => { position: { x: number; y: number } } | undefined;
@@ -251,6 +253,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
   internals.speechLayer = { speak: jest.fn() };
   internals.speechPicker = createSpeechCopyPicker({ random: () => 0 });
   internals.selectedUnitIds = [];
+  internals.openDispatchDialog = jest.fn();
   internals.units.sync([
     { id: 'u1', name: 'u1', status: 'idle', missionId: null, power: 1 },
     { id: 'u2', name: 'u2', status: 'idle', missionId: null, power: 1 },
@@ -447,34 +450,63 @@ describe('矩阵 P3 × O3 · O4 · 建筑 / 名牌 ≡ 空白', () => {
 // P4 / P5 / P6 · 右键短按 / 右键拖拽 / 中键
 // ============================================================================
 
-describe('矩阵 P4 × O2 · 右键短按命中空白 ⇒ 对选中编队下达移动指令', () => {
-  test('P4×O2：无选中时右键短按 ⇒ 无操作（不发 unit.move）', () => {
+describe('矩阵 P4 × O2 · 右键短按命中空白 ⇒ 单选中派单 / 多选编队移动', () => {
+  test('P4×O2：无选中时右键短按 ⇒ 无操作（不开派单框、不发 unit.move）', () => {
     const h = makeHarness();
 
     h.click({ x: 400, y: 400, right: true });
 
+    expect(h.internals.openDispatchDialog).not.toHaveBeenCalled();
     expect(h.bridge.unitMove).not.toHaveBeenCalled();
   });
 
-  test('P4×O2：有选中时右键短按 ⇒ 对选中编队发 unit.move（目标点 = 指针世界坐标）', () => {
+  test('P4×O2：单选中右键空地 ⇒ 打开派单框，不发 unit.move 或移动气泡', () => {
+    const h = makeHarness();
+    h.select(['u1']);
+
+    h.click({ x: 400, y: 400, right: true });
+
+    expect(h.internals.openDispatchDialog).toHaveBeenCalledTimes(1);
+    expect(h.internals.openDispatchDialog).toHaveBeenCalledWith({ x: 400, y: 400 });
+    expect(h.bridge.unitMove).not.toHaveBeenCalled();
+    expect(h.bridge.unitBubble).not.toHaveBeenCalled();
+    expect(h.internals.taskFxLayer.commandFlow).not.toHaveBeenCalled();
+  });
+
+  test('P4×O2：框选多选后右键短按 ⇒ 仍对编队发 unit.move（回归钉子）', () => {
     const h = makeHarness();
     h.select(['u1', 'u2']);
 
     h.click({ x: 400, y: 400, right: true });
 
+    expect(h.internals.openDispatchDialog).not.toHaveBeenCalled();
     expect(h.bridge.unitMove).toHaveBeenCalledTimes(1);
     expect(h.bridge.unitMove).toHaveBeenCalledWith(['u1', 'u2'], 400, 400);
   });
 
-  test('P4×O2：气泡走「移动指令池」（IX-06：不再是固定一句「收到」）', () => {
+  test('P4×O2：编队移动气泡走「移动指令池」（IX-06：不再是固定一句「收到」）', () => {
     const h = makeHarness();
-    h.select(['u1']);
+    h.select(['u1', 'u2']);
 
     h.click({ x: 400, y: 400, right: true });
 
     const text = h.bridge.unitBubble.mock.calls[0][1] as string;
     expect(SPEECH_EVENT_POOLS.move).toContain(text);
     expect(SPEECH_EVENT_POOLS.move).not.toContain('收到');
+  });
+
+  test('派单框提交 ⇒ 只播目标点涟漪与信号弹，不补发 unit.move', () => {
+    const h = makeHarness();
+    h.select(['u1']);
+
+    h.internals.onDispatchSubmitted({
+      detail: { unitId: 'u1', x: 400, y: 400 },
+    } as unknown as Event);
+
+    expect(h.internals.taskFxLayer.doubleRipple).toHaveBeenCalledWith(400, 400);
+    expect(h.internals.fxRouter.play).toHaveBeenCalledWith('command', 400, 400);
+    expect(h.bridge.soundCue).toHaveBeenCalledWith('command');
+    expect(h.bridge.unitMove).not.toHaveBeenCalled();
   });
 });
 
@@ -493,9 +525,9 @@ describe('矩阵 P4 × O1 · 右键短按命中「卡住」的单位 ⇒ 真实�
     expect(h.internals.taskFxLayer.footPulse).not.toHaveBeenCalled();
   });
 
-  test('P4×O1：未命中卡住单位 ⇒ 仍是移动指令池', () => {
+  test('P4×O1：编队右键未命中卡住单位 ⇒ 仍是移动指令池', () => {
     const h = makeHarness();
-    h.select(['u1']);
+    h.select(['u1', 'u2']);
 
     h.click({ x: 400, y: 400, right: true });
 
@@ -517,7 +549,7 @@ describe('矩阵 P5 · 右键拖拽 ⇒ 平移（不是移动指令）', () => {
 
   test('消解规则 C-08：右键短按与右键拖拽按 4px 阈值分流', () => {
     const h = makeHarness();
-    h.select(['u1']);
+    h.select(['u1', 'u2']);
 
     // 位移 3px（< 4px）⇒ 仍是短按 ⇒ 发移动指令
     h.drag({ x: 500, y: 500, right: true }, { x: 503, y: 500, right: true });
