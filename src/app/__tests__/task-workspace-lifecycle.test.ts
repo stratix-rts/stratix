@@ -1118,3 +1118,181 @@ test('WIP 快照剥离 .gitignore 覆盖路径：软链/散文件不进册，正
     .resolves.toBe('ignored stray\n');
   expect((await lstat(engineLink)).isSymbolicLink()).toBe(true);
 });
+
+/**
+ * 收尾证据收集的 pathspec 空匹配守卫（事故 task_1797352807368_57，2026-12-16 01:05）。
+ *
+ * 事故形状：worker 按增量纪律把含删除的改动全部提交（收尾时树净、head=worker commit），
+ * 收尾快照的 `diff --name-only <base> -- <scope>` 对 base 求差 ⇒ **已提交的删除路径**也在
+ * trackedUpdates 里；`git add -u -- <该路径>` 对「盘上没有、索引里也没有」的 pathspec 直接
+ * fatal（致命错误：路径规格 '…' 未匹配任何文件）⇒ 收尾 catch ⇒ 工作区转保留 ⇒ 任务判
+ * failed(delivery_evidence_incomplete) ⇒ 编组任务被连带 cancelled。
+ *
+ * 四象限各一例：① 已提交的删除路径 ② 未提交的删除 ③ 已提交的修改 ④ 未跟踪新文件。
+ */
+test('象限①：改动已提交且含删除路径（复现事故形状）⇒ 收尾成功、证据齐、任务不再误判', async () => {
+  const repo = await makeRepo();
+  // 事故形状的前提：base 里就有这些文件，worker 随后把其中一个提交删除。
+  await mkdir(path.join(repo, 'src/core/task/__tests__'), { recursive: true });
+  await writeFile(path.join(repo, 'src/core/task/__tests__/queue-reason.test.ts'), 'base\n', 'utf8');
+  await writeFile(path.join(repo, 'src/core/task/keep.ts'), 'base keep\n', 'utf8');
+  git(repo, 'add', 'src/core/task');
+  git(repo, 'commit', '-m', 'base has task tests');
+  const dataDir = await tempDir('stratix-worktree-pathspec-guard-data-');
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+  });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_pathspec_guard',
+    sourceCwd: repo,
+    workspace: {
+      branch: 'agent/pathspec-guard',
+      retain: true,
+      delivery: {
+        allowedPaths: ['src/core/task', 'tracked.txt'],
+        forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+  // worker：删一个文件（提交删除）+ 改一个文件（提交修改），收尾时树净。
+  git(lease.cwd, 'rm', '-q', 'src/core/task/__tests__/queue-reason.test.ts');
+  await writeFile(path.join(lease.cwd, 'src/core/task/keep.ts'), 'worker keep\n', 'utf8');
+  git(lease.cwd, 'add', 'src/core/task/keep.ts');
+  git(lease.cwd, 'commit', '-m', 'worker moved task tests');
+  const workerCommit = git(lease.cwd, 'rev-parse', 'HEAD').trim();
+  // 树净（宿主搭的 node_modules 软链不算改动）。
+  expect(git(lease.cwd, 'status', '--porcelain')
+    .split('\n').filter((line) => line.length > 0 && !line.includes('node_modules'))).toEqual([]);
+
+  // 先过 G2 交付门（事故链里正是这一步之后收尾炸掉，任务被判 failed）。
+  const review = await lease.reviewDelivery();
+  expect(review).toMatchObject({ status: 'passed', failureCode: null });
+
+  const settlement = await lease.settle({ outcome: 'completed', sessionLog: '' });
+
+  // 修后：不再有 pathspec fatal ⇒ 收尾成功、证据齐、任务不被误判为 failed。
+  expect(settlement.error).toBeUndefined();
+  expect(settlement.artifactDirectory).toBeTruthy();
+  expect(settlement.outOfScopeFiles).toBeUndefined();
+  expect(settlement.headCommit).toBe(workerCommit); // 无多余 WIP（改动已全部提交）
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({
+    taskId: 'task_pathspec_guard', state: 'retained', outcome: 'completed', headCommit: workerCommit,
+  });
+  expect(entry.error).toBeUndefined();
+  await expect(readFile(path.join(settlement.artifactDirectory!, 'commit.txt'), 'utf8'))
+    .resolves.toContain(workerCommit);
+});
+
+test('象限②：删除未提交（盘上没有、索引还在）⇒ WIP 提交里确实 stage 了删除', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-pathspec-guard-delete-data-');
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+  });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_pathspec_guard_delete',
+    sourceCwd: repo,
+    workspace: {
+      branch: 'agent/pathspec-guard-delete',
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'],
+        forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+  // 只删盘上的文件，索引里还登记着 ⇒ 未提交的删除。
+  await rm(path.join(lease.cwd, 'tracked.txt'));
+  expect(git(lease.cwd, 'ls-files', '--', 'tracked.txt')).toBe('tracked.txt\n');
+
+  const settlement = await lease.settle({ outcome: 'completed', sessionLog: '' });
+
+  expect(settlement.error).toBeUndefined();
+  expect(settlement.headCommit).not.toBe(lease.baseCommit);
+  // add -u 是把删除 stage 进 WIP 的唯一途径 ⇒ WIP 提交里必须有这条删除。
+  expect(git(lease.cwd, 'diff-tree', '--no-commit-id', '--name-status', '-r', 'HEAD').trim())
+    .toBe('D\ttracked.txt');
+  expect(git(lease.cwd, 'ls-files', '--', 'tracked.txt')).toBe('');
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({
+    taskId: 'task_pathspec_guard_delete', state: 'retained', outcome: 'completed',
+  });
+});
+
+test('象限③：修改已提交、路径仍在 ⇒ 收尾成功、无多余 WIP', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-pathspec-guard-commit-data-');
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+  });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_pathspec_guard_commit',
+    sourceCwd: repo,
+    workspace: {
+      branch: 'agent/pathspec-guard-commit',
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'],
+        forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+  await writeFile(path.join(lease.cwd, 'tracked.txt'), 'worker committed\n', 'utf8');
+  git(lease.cwd, 'add', 'tracked.txt');
+  git(lease.cwd, 'commit', '-m', 'worker implementation');
+  const workerCommit = git(lease.cwd, 'rev-parse', 'HEAD').trim();
+
+  const settlement = await lease.settle({ outcome: 'completed', sessionLog: '' });
+
+  expect(settlement.error).toBeUndefined();
+  expect(settlement.headCommit).toBe(workerCommit); // 改动已提交 ⇒ 不该再补一笔 WIP
+  expect(git(lease.cwd, 'rev-list', '--count', 'HEAD').trim()).toBe('2'); // base + worker commit
+  expect(git(lease.cwd, 'status', '--porcelain')
+    .split('\n').filter((line) => line.length > 0 && !line.includes('node_modules'))).toEqual([]);
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({
+    taskId: 'task_pathspec_guard_commit', state: 'retained', outcome: 'completed',
+  });
+});
+
+test('象限④：未跟踪新文件 ⇒ 照常 add 入册（回归钉子）', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-pathspec-guard-new-data-');
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+  });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_pathspec_guard_new',
+    sourceCwd: repo,
+    workspace: {
+      branch: 'agent/pathspec-guard-new',
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt', 'notes'],
+        forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+  await mkdir(path.join(lease.cwd, 'notes'), { recursive: true });
+  await writeFile(path.join(lease.cwd, 'notes/new.md'), 'legit delivery\n', 'utf8');
+
+  const settlement = await lease.settle({ outcome: 'completed', sessionLog: '' });
+
+  expect(settlement.error).toBeUndefined();
+  expect(settlement.headCommit).not.toBe(lease.baseCommit);
+  expect(git(lease.cwd, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').trim())
+    .toBe('notes/new.md');
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({
+    taskId: 'task_pathspec_guard_new', state: 'retained', outcome: 'completed',
+  });
+});
