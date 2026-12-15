@@ -1812,14 +1812,14 @@ describe('stratix_mission_decompose：非法入参与 core 拒绝', () => {
     const server = createDefaultMcpServer(countingHost);
 
     const unknownArgs: Array<{ args: Record<string, unknown>; expectField: string }> = [
-      // 顶层未知字段。
-      { args: { mission_id: parentId, children: [okChild('a'), okChild('b')], foo: 1 }, expectField: 'foo' },
+      // 顶层未知字段（入参按驼峰拼写：missionId）。
+      { args: { missionId: parentId, children: [okChild('a'), okChild('b')], foo: 1 }, expectField: 'foo' },
       // 条目未知字段。
-      { args: { mission_id: parentId, children: [{ ...okChild('a'), extra: 1 }, okChild('b')] }, expectField: 'children[0].extra' },
+      { args: { missionId: parentId, children: [{ ...okChild('a'), extra: 1 }, okChild('b')] }, expectField: 'children[0].extra' },
       // brief 未知段（三层嵌套的 additionalProperties:false 递归执行）。
       {
         args: {
-          mission_id: parentId,
+          missionId: parentId,
           children: [
             {
               key: 'a',

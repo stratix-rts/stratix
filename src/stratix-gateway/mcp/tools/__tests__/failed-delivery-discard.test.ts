@@ -358,7 +358,8 @@ describe('failed 终态的交付废弃出路（task_1797320297060_32）', () => 
       expect(audit).toHaveLength(1);
       expect(audit[0]).toMatchObject({
         actor: ACTIVE_DRIVER,
-        taskId: 'task_failed',
+        // 审计行是落盘的账本事实（字段名不在入参方言面里）：仍是下划线形状。
+        task_id: 'task_failed',
         reason: REASON,
         outcome: 'discarded',
       });

@@ -163,16 +163,17 @@ describe('MCP 工具面 · 调度策略', () => {
 
   it('get：还没有策略文件 ⇒ 缺省策略 + source=default；落盘后 ⇒ 文件里那份 + source=file', async () => {
     const host = makeHost({ service: makeService() });
+    // compact 投影：null 字段整键丢掉 —— healthy 时 problem=null ⇒ 回执里没有 problem 键。
     expect(envelopeOf(await call(host, GET, {}))).toEqual({
       ok: true,
-      data: { policy: defaultPolicy(), source: 'default', problem: null, audit_file: DISPATCH_POLICY_AUDIT_FILE_NAME },
+      data: { policy: defaultPolicy(), source: 'default', audit_file: DISPATCH_POLICY_AUDIT_FILE_NAME },
     });
 
     await call(host, SET, { policy: policyWithPools(), reason: REASON, confirm: true });
     const after = envelopeOf(await call(host, GET, {}));
     expect(after.data?.source).toBe('file');
     expect(after.data?.policy).toEqual(policyWithPools());
-    expect(after.data?.problem).toBeNull();
+    expect(after.data).not.toHaveProperty('problem');
   });
 
   it('get：策略文件坏了 ⇒ 如实回 source=degraded 与原因，不装作是正常的缺省策略', async () => {
@@ -191,13 +192,13 @@ describe('MCP 工具面 · 调度策略', () => {
     const { data } = envelopeOf(result);
     expect(data?.status).toBe('policy_preview');
     expect(data?.previous_source).toBe('default');
-    expect(data?.problem).toBeNull();
+    expect(data).not.toHaveProperty('problem');
     expect((data?.diff as Array<{ readonly path: string }>).map((change) => change.path)).toEqual([
       'pools.glm', 'pools.local', 'priority.default', 'priority.byKind.review',
       'balance', 'weights.glm', 'weights.local',
     ]);
-    // 预览回执里没有「已落盘」才有的字段。
-    expect(Object.keys(data ?? {}).sort()).toEqual(['diff', 'previous_source', 'problem', 'status']);
+    // 预览回执里没有「已落盘」才有的字段（compact 投影下 null 的 problem 也没有）。
+    expect(Object.keys(data ?? {}).sort()).toEqual(['diff', 'previous_source', 'status']);
 
     // 明写 confirm=false 与不写 confirm 是一回事。
     const explicit = envelopeOf(await call(host, SET, { policy: policyWithPools(), reason: REASON, confirm: false }));
@@ -218,7 +219,6 @@ describe('MCP 工具面 · 调度策略', () => {
       status: 'policy_applied',
       diff: preview?.diff,
       previous_source: 'default',
-      problem: null,
       actor: 'ui-copilot',
       audit_file: DISPATCH_POLICY_AUDIT_FILE_NAME,
     });
@@ -363,7 +363,7 @@ describe('MCP 工具面 · 调度策略', () => {
 
     expect(envelopeOf(await call(host, GET, {}))).toEqual({
       ok: true,
-      data: { policy: defaultPolicy(), source: 'default', problem: null, audit_file: DISPATCH_POLICY_AUDIT_FILE_NAME },
+      data: { policy: defaultPolicy(), source: 'default', audit_file: DISPATCH_POLICY_AUDIT_FILE_NAME },
     });
     const applied = envelopeOf(await call(host, SET, { policy: policyWithPools(), reason: REASON, confirm: true }));
     expect(applied.error).toBeUndefined();

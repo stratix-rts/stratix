@@ -258,11 +258,11 @@ describe('stratix_mission_decompose · children[i].gate（需求门登记）', (
     const parentId = await createParent(makeHost({ requirementGates: gates }));
     const missionsBefore = store.getState().missions;
 
-    // 直接调 handler：读取器按账本模块的同一份词表判。
+    // 直接调 handler（绕过方言层 —— 实现内部读的就是下划线口径的键）：读取器按账本模块的同一份词表判。
     const direct = await toolError(
       missionDecomposeTool,
       host,
-      { missionId: parentId, children: [okChild('a', { gate: 'requirement-clarive' }), okChild('b')] }
+      { mission_id: parentId, children: [okChild('a', { gate: 'requirement-clarive' }), okChild('b')] }
     );
     expect(direct.code).toBe('invalid_arguments');
     expect(direct.message).toContain('children[0].gate');
@@ -276,9 +276,9 @@ describe('stratix_mission_decompose · children[i].gate（需求门登记）', (
     expect(nonString.code).toBe('invalid_arguments');
     expect(nonString.message).toContain('children[1].gate');
 
-    // 经 server 分发路径：统一 schema 门在 handler 之前拒收（enum）。
+    // 经 server 分发路径：统一 schema 门在 handler 之前拒收（enum）—— 入参按驼峰拼写。
     const gated = await decomposeThroughSchemaGate(host, {
-      mission_id: parentId,
+      missionId: parentId,
       children: [okChild('a', { gate: 'requirement-clarify ' }), okChild('b')],
     });
     expect(gated.ok).toBe(false);

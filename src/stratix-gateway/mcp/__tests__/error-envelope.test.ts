@@ -541,12 +541,13 @@ describe('McpToolError / fail：可选 details 是信封一等字段（mission_1
           content?: { text: string }[];
         };
       };
+      // 协议层默认 compact 投影：null 字段整键丢掉 —— details.active_instance 是 null ⇒ 这个键不在。
       const expected = {
         code: CODE,
         message: '角色在档，但被换出',
         retryable: base.retryable,
         hint: base.hint,
-        details,
+        details: { character_id: 'ch_swp', character_instance: 'wsp_uc_swapped' },
       };
       expect(body.result?.isError).toBe(true);
       expect(body.result?.structuredContent?.error).toEqual(expected);

@@ -241,7 +241,8 @@ describe('受控废弃标记口 · stratix_task_discard_delivery', () => {
     expect(audit).toHaveLength(1);
     expect(audit[0]).toMatchObject({
       actor: ACTIVE_DRIVER,
-      taskId: 'task-a',
+      // 审计行是落盘的账本事实（字段名不在入参方言面里）：仍是下划线形状。
+      task_id: 'task-a',
       reason: REASON,
       outcome: 'discarded',
     });

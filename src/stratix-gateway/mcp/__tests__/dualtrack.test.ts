@@ -73,14 +73,15 @@ afterEach(() => {
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
-/** 经注册表调用（带上运行期 schema 门）。 */
+/** 经注册表调用（带上运行期 schema 门与参数方言层：入参按驼峰拼写）。 */
 async function call(
   tool: typeof missionDualTrackTool | typeof dualTrackSynthesizeTool,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  callHost: McpHost = host
 ): Promise<ToolCallResult> {
   const registry = buildToolRegistry([tool]);
   const gated = registry.getTool(tool.name)!;
-  return gated.handler(args, host);
+  return gated.handler(args, callHost);
 }
 
 /** 取失败信封里的错误码（失败时抛 McpToolError）。 */
@@ -186,7 +187,7 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
       dispatchCommand: () => undefined,
     };
     await expect(
-      missionDualTrackTool.handler({ missionId: parent.id, tracks: TRACKS, brief: BRIEF }, bare)
+      call(missionDualTrackTool, { missionId: parent.id, tracks: TRACKS, brief: BRIEF }, bare)
     ).rejects.toMatchObject({ code: 'internal_error' });
   });
 
@@ -202,7 +203,7 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
       ],
       decision: '采纳架构师的分层方案',
       dissent: '实现者主张用缓存',
-      made_by: '副驾',
+      madeBy: '副驾',
     });
     const data = (result.structuredContent as { ok: boolean; data: Record<string, unknown> }).data as {
       version: number;

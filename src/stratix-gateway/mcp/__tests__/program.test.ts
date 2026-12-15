@@ -251,7 +251,8 @@ describe('stratix_program_create', () => {
     expect(envelope.data).toEqual({
       program: {
         id: 'program_1',
-        goalText: '把 W4 的目标治理 v2 落地',
+        // 回执字段名不变（蛇形视图）：只有**入参**方言改成驼峰。
+        goal_text: '把 W4 的目标治理 v2 落地',
         goal_version: 1,
         goal_phase: 'climbing',
         max_rounds: 5,
@@ -265,7 +266,7 @@ describe('stratix_program_create', () => {
     });
     expect(service.calls.create).toEqual([{ goalText: '把 W4 的目标治理 v2 落地', maxRounds: null }]);
 
-    await callTool(server, 'stratix_program_create', { goal_text: 'x', max_rounds: 3 });
+    await callTool(server, 'stratix_program_create', { goalText: 'x', maxRounds: 3 });
     expect(service.calls.create[1]).toEqual({ goalText: 'x', maxRounds: 3 });
   });
 });
@@ -339,7 +340,7 @@ describe('stratix_program_advance', () => {
 
     await callTool(server, 'stratix_program_advance', {
       programId: 'program_1',
-      human_review_ref: '/data/review/signoff.json',
+      humanReviewRef: '/data/review/signoff.json',
     });
     expect(service.calls.advance[1]).toEqual({
       programId: 'program_1',
@@ -366,7 +367,7 @@ describe('stratix_program_advance', () => {
     const server = serverOf(stubHost(service));
     const error = await failureOf(server, 'stratix_program_advance', {
       programId: 'program_1',
-      human_review_ref: ref,
+      humanReviewRef: ref,
     });
     expect(error.code).toBe('program_evidence_unreadable');
     expect(error.retryable).toBe(true);

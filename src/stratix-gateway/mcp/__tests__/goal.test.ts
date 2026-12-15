@@ -225,7 +225,8 @@ describe('stratix_goal_get', () => {
   it('只读快照：goal 的 snake_case 视图 + 轨迹尾 + pending_proposals + trail_file', async () => {
     const service = stubGoalService();
     const server = serverOf(stubHost(service));
-    const envelope = await callTool(server, 'stratix_goal_get', { taskId: 'task_g' });
+    // debug: true = 取全量投影（轨迹尾里的 verdict = null 在）；缺省投影会把 null 字段整键丢掉。
+    const envelope = await callTool(server, 'stratix_goal_get', { taskId: 'task_g', debug: true });
     expect(envelope.ok).toBe(true);
     expect(envelope.data).toEqual({
       task_id: 'task_g',
@@ -287,7 +288,7 @@ describe('stratix_goal_propose', () => {
     const server = serverOf(stubHost(service));
     const error = await failureOf(server, 'stratix_goal_propose', {
       taskId: 'task_g',
-      proposed_text: 'x',
+      proposedText: 'x',
     });
     expect(error.code).toBe('goal_not_climbing');
     expect(error.details).toEqual({ phase: 'converged' });
@@ -300,7 +301,7 @@ describe('stratix_goal_advance', () => {
     const server = serverOf(stubHost(service));
     const envelope = await callTool(server, 'stratix_goal_advance', {
       taskId: 'task_g',
-      gate_result_ref: '/data/task-artifacts/task_g/gates/gates.json',
+      gateResultRef: '/data/task-artifacts/task_g/gates/gates.json',
     });
     expect(envelope.ok).toBe(true);
     expect(envelope.data).toEqual({
@@ -326,7 +327,7 @@ describe('stratix_goal_advance', () => {
     await callTool(server, 'stratix_goal_advance', {
       taskId: 'task_g',
       gateResultRef: '/data/gates.json',
-      review_verdict_ref: '/data/verdict.json',
+      reviewVerdictRef: '/data/verdict.json',
     });
     expect(service.calls.advance[1]?.refs).toEqual({
       gateResultRef: '/data/gates.json',
@@ -356,7 +357,7 @@ describe('stratix_goal_advance', () => {
     const server = serverOf(stubHost(service));
     const error = await failureOf(server, 'stratix_goal_advance', {
       taskId: 'task_x',
-      gate_result_ref: '/data/gates.json',
+      gateResultRef: '/data/gates.json',
     });
     expect(error.code).toBe('goal_not_found');
     expect(error.retryable).toBe(false);

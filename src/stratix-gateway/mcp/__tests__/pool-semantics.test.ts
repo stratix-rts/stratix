@@ -289,7 +289,8 @@ describe('档位判定只有一份实现（A2 缺省 tierFloor × A0 tierCovers 
       expect([...policy.tierFloor[difficulty]]).toEqual(
         COMPETENCE_TIERS.filter((tier) => tierCovers(tier, difficulty))
       );
-      expect(policy.tierFloor[difficulty]).toBe(DEFAULT_TIER_FLOOR[difficulty]);
+      // 回出来的就是缺省表那份内容（引用相等不再是事实：协议层的投影与方言改写会重建对象）。
+      expect(policy.tierFloor[difficulty]).toEqual(DEFAULT_TIER_FLOOR[difficulty]);
       for (const tier of COMPETENCE_TIERS) {
         // B05 的匹配泵：tierCovers 说够 ⇒ 放行；说不够 ⇒ 报 tier_insufficient。
         expect(verdictOf(policy, difficulty, tier)).toBe(tierCovers(tier, difficulty) ? 'ok' : 'tier_insufficient');

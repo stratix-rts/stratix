@@ -145,6 +145,7 @@ import {
   optionalEnum,
   optionalInteger,
   optionalObject,
+  optionalString,
   optionalStringArray,
   optionalStringOrNull,
   requireString,
@@ -1818,15 +1819,23 @@ function readMissionLabels(args: Readonly<Record<string, unknown>>, host: McpHos
 }
 
 /**
- * 读要改的编组任务 id 列表（去重、保序；形状不对直接拒）。
+ * 读要改的编组任务 id 列表（单条 `mission_id` 或批量 `mission_ids`；去重、保序；形状不对直接拒）。
  * why 去重：同一个 id 传两次不该改两次（回执里也不该出现两条同一条的单子）。
+ *
+ * why 单条与批量都收（@since mcp-interface-layering-r1）：**能力与 stratix_mission_create 对齐** ——
+ *   建单是单条寻址（给一条 mission_id），改单条却得把 id 包进数组（"同一件事两种写法"）。
+ *   现在两条都给：改一条给 mission_id，批量给 mission_ids（两个都给 = 合并去重）。
  */
 function readMissionIds(args: Readonly<Record<string, unknown>>): string[] {
+  const single = optionalString(args, 'mission_id');
   const value = args.mission_ids;
   if (value === undefined || value === null) {
-    throw new McpToolError('invalid_arguments', '参数 mission_ids 缺失', {
-      hint: '补齐 mission_ids（要改哪几条就传哪几条的 id；支持批量）',
-    });
+    if (single === undefined) {
+      throw new McpToolError('invalid_arguments', '参数 mission_id / mission_ids 缺失', {
+        hint: `补齐 mission_id（改一条）或 mission_ids（批量改；上限 ${MAX_MISSION_UPDATE_BATCH} 条）`,
+      });
+    }
+    return [single];
   }
   if (!Array.isArray(value)) {
     throw new McpToolError('invalid_arguments', '参数 mission_ids 必须是字符串数组');
@@ -1842,12 +1851,15 @@ function readMissionIds(args: Readonly<Record<string, unknown>>): string[] {
     });
   }
   const ids: string[] = [];
+  const push = (id: string): void => {
+    if (!ids.includes(id)) ids.push(id);
+  };
+  if (single !== undefined) push(single);
   for (const [index, item] of value.entries()) {
     if (typeof item !== 'string' || item.trim().length === 0) {
       throw new McpToolError('invalid_arguments', `参数 mission_ids[${index}] 必须是非空字符串`);
     }
-    const id = item.trim();
-    if (!ids.includes(id)) ids.push(id);
+    push(item.trim());
   }
   return ids;
 }
@@ -1879,11 +1891,19 @@ export const missionUpdateTool: ToolSpec = {
     `priority 只能是 P0/P1/P2/P3（P0 最高）；labels 是**替换**语义（传什么就是什么，传空数组 = 清空标签），标签必须在受控词表里（上限 ${MAX_MISSION_LABELS} 个）；`,
     '整批要么全成要么全不成（有一条不在名册 / 已收尾 / 标签不合法 ⇒ 一条都不改，账本一个字都不动）。',
     '落点是 <dataDir>/mission-metadata.json（不进 WorldState、不走状态机）—— 改完用 stratix_mission_status 读回，用 stratix_mission_ready 看新的就绪排序。',
-    '错误：invalid_arguments（mission_ids 缺失 / 为空 / priority 不在 P0–P3 / labels 不是数组或超上限 / 两个都没给）/ mission_not_found（id 不在名册里）/ mission_terminal（已收尾，终态不改写）/ unknown_label（标签不在受控词表里）/ internal_error（本进程没有数据目录，或账本读不出来）。',
+    '寻址：改一条给 mission_id，批量给 mission_ids（与 stratix_mission_create 的单条寻址对齐；两个都给 = 合并去重）。',
+    '错误：invalid_arguments（mission_id 与 mission_ids 都缺失 / mission_ids 为空 / priority 不在 P0–P3 / labels 不是数组或超上限 / 两个都没给）/ mission_not_found（id 不在名册里）/ mission_terminal（已收尾，终态不改写）/ unknown_label（标签不在受控词表里）/ internal_error（本进程没有数据目录，或账本读不出来）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
     properties: {
+      mission_id: {
+        type: 'string',
+        minLength: 1,
+        description:
+          '要改的那**一条**编组任务 id（与 stratix_mission_create 的寻址方式对齐：建单给一条，改单条也给一条）；'
+          + '要一次改多条就用 mission_ids。',
+      },
       mission_ids: {
         type: 'array',
         items: { type: 'string', minLength: 1 },
@@ -1901,10 +1921,12 @@ export const missionUpdateTool: ToolSpec = {
         items: { type: 'string', minLength: 1, maxLength: 100 },
         maxItems: MAX_MISSION_LABELS,
         description:
-          `新的标签清单（**替换**语义：传什么就是什么；传空数组 = 清空标签）。上限 ${MAX_MISSION_LABELS} 个；不在受控词表里 ⇒ unknown_label。`,
+          `新的标签清单（**替换**语义：传什么就是什么；传空数组 = 清空标签）。`
+          + `与 stratix_mission_create 的 labels 同一词表：受控词表里的 <命名空间>:<名字>（kind / lang / domain / skill 四种命名空间）；`
+          + `上限 ${MAX_MISSION_LABELS} 个；不在词表里 ⇒ unknown_label。`,
       },
     },
-    required: ['mission_ids'],
+    required: [],
     additionalProperties: false,
   },
   errors: [
@@ -2478,6 +2500,7 @@ export const missionCancelTool: ToolSpec = {
     '（需要留痕就派一条带 mission_id 的角色任务，别指望编组任务的记账行当历史）。',
     '错误：mission_not_found（任务不存在）/ illegal_transition（已开工且名下还有在跑 / 待批准的挂载任务，撤不掉；或叫停没被 core 落地）/ mission_terminal（任务已收尾）/',
     'invalid_arguments（mission_id 为空）。',
+    '取消原因走 reason 入参（一句话，回执带出 ⇒ 审计可见）；编组任务本体没有失败原因字段（core 契约不动）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -2486,6 +2509,14 @@ export const missionCancelTool: ToolSpec = {
         type: 'string',
         minLength: 1,
         description: '编组任务 id（见 stratix_mission_status）。',
+      },
+      reason: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 200,
+        description:
+          '取消原因（一句话）：回执带出 ⇒ 审计可见；缺省 = 不带原因。'
+          + '编组任务本体没有失败原因字段（core 契约不变），要留痕用 stratix_mission_checkpoint 记一行。',
       },
     },
     required: ['mission_id'],
@@ -2501,6 +2532,9 @@ export const missionCancelTool: ToolSpec = {
   readOnly: false,
   handler: (args, host) => {
     const missionId = requireString(args, 'mission_id');
+    // 取消原因：审计可见的一行事实（回执带出）。core 的 mission.cancel / mission.remove 不带原因字段
+    //   （core 契约不动），要留痕得另记一行 checkpoint —— 这里只保证"回执里看得见为什么撤"。
+    const reason = optionalString(args, 'reason');
 
     // 一次快照读两样：名册（存在性 / 相位）与挂载任务（受控释放口的结清判据）。
     // 存在性是**查**出来的（不是判出来的）：不在状态里就是 not-found。
@@ -2573,6 +2607,7 @@ export const missionCancelTool: ToolSpec = {
           title: before.title,
           previous_phase: before.phase,
           removed: true,
+          ...(reason !== undefined ? { reason } : {}),
           units_released: before.unitIds.length,
           note: '这条编组任务已从战场移除（world_snapshot 里不再出现），它占用的单位已释放。',
           poll: {
@@ -2594,6 +2629,7 @@ export const missionCancelTool: ToolSpec = {
             title: after.title,
             previous_phase: before.phase,
             abandoned: true,
+            ...(reason !== undefined ? { reason } : {}),
             gate: { kind: gate.kind, status: gate.status },
             note: '这是需求门卡住时的放弃出口：编组任务已叫停（running → cancelled，留墓碑），门仍在需求门账本里。',
             poll: {
@@ -2612,6 +2648,7 @@ export const missionCancelTool: ToolSpec = {
           previous_phase: before.phase,
           abandoned: true,
           released: true,
+          ...(reason !== undefined ? { reason } : {}),
           mounted_tasks: { total: mounted.total, active: 0 },
           ...(gate ? { gate: { kind: gate.kind, status: gate.status } } : {}),
           note:

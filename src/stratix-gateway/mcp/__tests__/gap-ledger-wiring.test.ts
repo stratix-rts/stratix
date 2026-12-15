@@ -105,7 +105,8 @@ describe('缺口账本 · MCP 拒绝口（mission_1796653799589_22 K2）', () =>
       surface: 'mcp',
       tool: 'stratix_mission_status',
       code: 'mission_not_found',
-      args: { mission_id: 'mission_nope' },
+      // 账本记的是**调用方原样给的入参**（对外方言 = 驼峰）。
+      args: { missionId: 'mission_nope' },
     });
   });
 

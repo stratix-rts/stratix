@@ -72,12 +72,17 @@ const MODEL = 'newapi/qwen4-35b-a3b';
 
 const ALL_UNKNOWN = { code: 'unknown', docs: 'unknown', ui: 'unknown', analysis: 'unknown' };
 
-/** 一次把六个字段都给上的 patch（新建用）。 */
+/**
+ * 一次把六个字段都给上的 patch（新建用）。
+ *
+ * 入参走**驼峰方言**（广播 schema 里的键名）：模态名 image_gen ⇒ imageGen，
+ * 工具名键 via_tool ⇒ viaTool（下划线拼写不再被接受 —— schema 门按 additionalProperties:false 拒收）。
+ */
 const FULL_PATCH = {
   competence: { code: 'medium' },
   modalities: {
     vision: { native: true, probe: 'probe-48 @ 2026-12-09 通过' },
-    image_gen: { native: false, via_tool: 'image_generate', granted: true },
+    imageGen: { native: false, viaTool: 'image_generate', granted: true },
   },
   labels: ['kind:tests'],
   pool: 'local',
@@ -244,9 +249,10 @@ describe('MCP 工具面 · 能力登记表', () => {
       expect(spec?.errors).toEqual(['invalid_arguments', 'capability_not_found', 'internal_error']);
     });
 
-    it('inputSchema：可选的 key（1..200 码点的字符串）+ 可选的 scope_token 入参载体（SAC FIX5 · R3-03 半边），封闭对象', async () => {
+    it('inputSchema：可选的 key（1..200 码点的字符串）+ 可选的 scopeToken 入参载体（SAC FIX5 · R3-03 半边）+ debug 开关，封闭对象', async () => {
       const schema = (await listedTool('stratix_capability_get')).inputSchema as SchemaNode;
-      expect(Object.keys(schema.properties ?? {})).toEqual(['key', 'scope_token']);
+      // 广播的 schema 是驼峰方言（scopeToken），外加每件工具都有的 debug 投影开关。
+      expect(Object.keys(schema.properties ?? {})).toEqual(['key', 'scopeToken', 'debug']);
       expect(schema.required).toBeUndefined();
       expect(schema.additionalProperties).toBe(false);
       expect(schema.properties?.key).toEqual({
@@ -255,7 +261,7 @@ describe('MCP 工具面 · 能力登记表', () => {
         maxLength: CAPABILITY_KEY_MAX_LENGTH,
         description: expect.any(String),
       });
-      expect(schema.properties?.scope_token).toMatchObject({ type: 'string', minLength: 1 });
+      expect(schema.properties?.scopeToken).toMatchObject({ type: 'string', minLength: 1 });
     });
 
     it('description 带四段式（何时用 / 何时不用 / 边界 / 错误）', async () => {
@@ -313,7 +319,7 @@ describe('MCP 工具面 · 能力登记表', () => {
         ],
       });
 
-      const result = await call(makeHost(), 'stratix_capability_get', { key: KEY });
+      const result = await call(makeHost(), 'stratix_capability_get', { key: KEY, debug: true });
       expect(result.isError).toBeUndefined();
       expect(envelopeOf(result)).toEqual({
         ok: true,
@@ -346,7 +352,7 @@ describe('MCP 工具面 · 能力登记表', () => {
             },
             modalities: {
               vision: { native: true, via_tool: null, granted: null, probe: null },
-              imageGen: { native: false, via_tool: 'image_generate', granted: true, probe: null },
+              image_gen: { native: false, via_tool: 'image_generate', granted: true, probe: null },
             },
             modalities_supported: ['vision', 'image_gen'],
             labels: ['kind:tests'],
@@ -364,7 +370,7 @@ describe('MCP 工具面 · 能力登记表', () => {
       await call(makeHost(), 'stratix_worker_profile_set', { key: OTHER_KEY, patch: { pool: 'plan-b' } });
       await call(makeHost(), 'stratix_worker_profile_set', { key: KEY, patch: FULL_PATCH });
 
-      const result = await call(makeHost(), 'stratix_capability_get', {});
+      const result = await call(makeHost(), 'stratix_capability_get', { debug: true });
       expect(envelopeOf(result)).toEqual({
         ok: true,
         data: {
@@ -402,7 +408,7 @@ describe('MCP 工具面 · 能力登记表', () => {
           }),
         ],
       });
-      const result = await call(makeHost(), 'stratix_capability_get', { key: KEY });
+      const result = await call(makeHost(), 'stratix_capability_get', { key: KEY, debug: true });
       expect(envelopeOf(result).data).toEqual({
         record: {
           key: KEY,
@@ -467,7 +473,8 @@ describe('MCP 工具面 · 能力登记表', () => {
       expect(schema.type).toBe('object');
       expect(schema.required).toEqual(['key', 'patch']);
       expect(schema.additionalProperties).toBe(false);
-      expect(Object.keys(schema.properties ?? {})).toEqual(['key', 'patch']);
+      // 广播的 schema 是驼峰方言，外加每件工具都有的 debug 投影开关。
+      expect(Object.keys(schema.properties ?? {})).toEqual(['key', 'patch', 'debug']);
 
       const patch = schema.properties?.patch as SchemaNode;
       expect(patch.type).toBe('object');
@@ -495,14 +502,16 @@ describe('MCP 工具面 · 能力登记表', () => {
         expect(competence.properties?.[family].enum).toEqual([...COMPETENCE_TIERS, null]);
       }
 
-      // 模态：起始六项，逐项声明；声明里的键是线上的 via_tool。
+      // 模态：起始六项，逐项声明；声明里的键是线上的 viaTool（广播 schema 是驼峰方言）。
       const modalities = fields.modalities as SchemaNode;
-      expect(Object.keys(modalities.properties ?? {})).toEqual([...MODALITIES]);
+      expect(Object.keys(modalities.properties ?? {})).toEqual([
+        'vision', 'imageGen', 'videoGen', 'audioGen', 'browser', 'computerUse',
+      ]);
       expect(modalities.additionalProperties).toBe(false);
       const vision = modalities.properties?.vision as SchemaNode;
       expect(vision.type).toEqual(['object', 'null']);
       expect(vision.required).toEqual(['native']);
-      expect(Object.keys(vision.properties ?? {})).toEqual(['native', 'via_tool', 'granted', 'probe']);
+      expect(Object.keys(vision.properties ?? {})).toEqual(['native', 'viaTool', 'granted', 'probe']);
 
       expect(fields.labels.maxItems).toBe(MAX_LABELS_PER_RECORD);
       expect(fields.pool.type).toEqual(['string', 'null']);
@@ -552,7 +561,7 @@ describe('MCP 工具面 · 能力登记表', () => {
 
   describe('stratix_worker_profile_set · 受理回执与落盘', () => {
     it('新键：created=true，changed 列全，record 是摘要，poll 指向读全文；落盘', async () => {
-      const result = await call(makeHost(), 'stratix_worker_profile_set', { key: KEY, patch: FULL_PATCH });
+      const result = await call(makeHost(), 'stratix_worker_profile_set', { key: KEY, patch: FULL_PATCH, debug: true });
       expect(result.isError).toBeUndefined();
       expect(envelopeOf(result)).toEqual({
         ok: true,
@@ -573,7 +582,7 @@ describe('MCP 工具面 · 能力登记表', () => {
     });
 
     it('只给一个字段也能新建：其余字段是 unknown / 空，可选字段回 null', async () => {
-      const result = await call(makeHost(), 'stratix_worker_profile_set', { key: KEY, patch: { labels: ['lang:ts'] } });
+      const result = await call(makeHost(), 'stratix_worker_profile_set', { key: KEY, patch: { labels: ['lang:ts'] }, debug: true });
       expect(envelopeOf(result).data).toEqual({
         key: KEY,
         created: true,
@@ -597,7 +606,7 @@ describe('MCP 工具面 · 能力登记表', () => {
     it('落盘往返：换一份 store 实例（= 重启）经 stratix_capability_get 读回同一条全文', async () => {
       await call(makeHost(), 'stratix_worker_profile_set', { key: KEY, patch: FULL_PATCH });
 
-      const reread = await call(makeHost(), 'stratix_capability_get', { key: KEY });
+      const reread = await call(makeHost(), 'stratix_capability_get', { key: KEY, debug: true });
       expect(envelopeOf(reread).data).toEqual({ record: FULL_RECORD });
     });
 
@@ -613,12 +622,14 @@ describe('MCP 工具面 · 能力登记表', () => {
     });
 
     it('按 poll 回读：回执里的 poll 就是一次合法的 stratix_capability_get 调用', async () => {
+      // debug: true = 取全量投影（poll 回显在）；缺省投影把 poll 整键丢掉。
       const receipt = envelopeOf(
-        await call(makeHost(), 'stratix_worker_profile_set', { key: KEY, patch: FULL_PATCH })
+        await call(makeHost(), 'stratix_worker_profile_set', { key: KEY, patch: FULL_PATCH, debug: true })
       );
       const poll = receipt.data?.poll as { tool: string; args: Record<string, unknown> };
       expect(poll.tool).toBe('stratix_capability_get');
-      const reread = await call(makeHost(), poll.tool, poll.args);
+      // poll.args 照抄就能调通（键名是对外方言）；debug 是每件工具都有的可选投影开关。
+      const reread = await call(makeHost(), poll.tool, { ...poll.args, debug: true });
       expect(envelopeOf(reread).data).toEqual({ record: FULL_RECORD });
     });
   });
@@ -631,12 +642,13 @@ describe('MCP 工具面 · 能力登记表', () => {
         key: KEY,
         patch: {
           competence: { code: null, ui: 'simple' },
-          modalities: { vision: null, browser: { native: false, via_tool: 'browser_use', granted: true } },
+          modalities: { vision: null, browser: { native: false, viaTool: 'browser_use', granted: true } },
           labels: ['lang:ts', 'kind:docs', 'lang:ts'],
           pool: null,
           concurrency: 3,
           templates: { charter: null, playbooks: { 'kind:tests': null, 'kind:docs': '按文档清单逐项核对' } },
         },
+        debug: true,
       });
       expect(envelopeOf(result).data).toEqual({
         key: KEY,
@@ -657,7 +669,7 @@ describe('MCP 工具面 · 能力登记表', () => {
         poll: { tool: 'stratix_capability_get', args: { key: KEY } },
       });
 
-      const full = envelopeOf(await call(makeHost(), 'stratix_capability_get', { key: KEY })).data?.record;
+      const full = envelopeOf(await call(makeHost(), 'stratix_capability_get', { key: KEY, debug: true })).data?.record;
       expect(full).toEqual({
         key: KEY,
         runtime: RUNTIME,
@@ -665,7 +677,7 @@ describe('MCP 工具面 · 能力登记表', () => {
         competence: { code: 'unknown', docs: 'unknown', ui: 'simple', analysis: 'unknown' },
         evidence: { evaluated_at: null, stale: false, prior: {}, record: {} },
         modalities: {
-          imageGen: { native: false, via_tool: 'image_generate', granted: true, probe: null },
+          image_gen: { native: false, via_tool: 'image_generate', granted: true, probe: null },
           browser: { native: false, via_tool: 'browser_use', granted: true, probe: null },
         },
         modalities_supported: ['image_gen', 'browser'],
@@ -895,7 +907,7 @@ describe('MCP 工具面 · 能力登记表', () => {
       ['competence 是空对象', { key: KEY, patch: { competence: {} } }],
       ['不认识的模态', { key: KEY, patch: { modalities: { telepathy: { native: true } } } }],
       ['模态声明缺 native', { key: KEY, patch: { modalities: { vision: { granted: true } } } }],
-      ['模态声明的键写成领域格式', { key: KEY, patch: { modalities: { vision: { native: false, viaTool: 'x' } } } }],
+      ['模态声明的键写成下划线拼写（对外只认驼峰）', { key: KEY, patch: { modalities: { vision: { native: false, via_tool: 'x' } } } }],
       ['模态声明是空对象', { key: KEY, patch: { modalities: {} } }],
       ['标签不是字符串数组', { key: KEY, patch: { labels: 'kind:tests' } }],
       ['标签超过上限', { key: KEY, patch: { labels: Array.from({ length: MAX_LABELS_PER_RECORD + 1 }, () => 'kind:tests') } }],
@@ -915,16 +927,17 @@ describe('MCP 工具面 · 能力登记表', () => {
       await expectRejected(args);
     });
 
-    it('core 的拒绝话里写的是领域格式 viaTool：回给调用方时 hint 点明线上键名是 via_tool', async () => {
+    it('core 的拒绝话里写的是领域格式 viaTool：回给调用方时 hint 点明线上键名是 viaTool（对外方言）', async () => {
       // schema 门放得过去（是字符串），core 判「空串不是工具名」。
       const result = await call(makeHost(), 'stratix_worker_profile_set', {
         key: KEY,
-        patch: { modalities: { vision: { native: false, via_tool: '', granted: true } } },
+        patch: { modalities: { vision: { native: false, viaTool: '', granted: true } } },
       });
       expect(result.isError).toBe(true);
       const error = envelopeOf(result).error;
       expect(error?.code).toBe('invalid_arguments');
-      expect(error?.hint).toContain('via_tool');
+      // 错误文案里的键名按对外方言说（调用方拼的是驼峰键）。
+      expect(error?.hint).toContain('viaTool');
       expect(fs.existsSync(target)).toBe(false);
     });
 
@@ -1023,7 +1036,7 @@ describe('MCP 工具面 · 能力登记表', () => {
       const file = readRegistryFile();
       expect(file.version).toBe(1);
       expect(file.records.map((record) => record.key)).toEqual([KEY]);
-      const reread = await call(makeHost(), 'stratix_capability_get', { key: KEY });
+      const reread = await call(makeHost(), 'stratix_capability_get', { key: KEY, debug: true });
       expect(envelopeOf(reread).data).toEqual({ record: FULL_RECORD });
     });
 

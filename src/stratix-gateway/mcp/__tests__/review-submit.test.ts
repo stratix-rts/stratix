@@ -119,13 +119,14 @@ async function failureOf(
   return envelope.error;
 }
 
+// 入参方言：对外只认驼峰（tools/list 广播的 schema 就是驼峰；下划线拼写会被 schema 门拒）。
 const SUBMIT_ARGS = {
-  task_id: TASK,
+  taskId: TASK,
   decision: 'request_changes',
   findings: [{ file: 'src/a.ts', line: 12, severity: 'blocker', note: '登录态没清' }],
   note: '总体要改',
-  worker_id: WORKER,
-  claim_epoch: 2,
+  workerId: WORKER,
+  claimEpoch: 2,
 };
 
 // ============================================================================
@@ -176,19 +177,41 @@ describe('stratix_review_submit：登记与 inputSchema（契约面）', () => {
     expect(reviewSubmitTool.description).toContain('错误：');
   });
 
-  it('必填 = task_id / decision / findings；**不声明 wake_ticket**（评审服务收不了票）；每个入参都有说明', () => {
+  it('广播给调用方的入参是驼峰（taskId / workerId / claimEpoch / scopeToken）+ debug；下划线拼写不在广播面里', () => {
+    const broadcast = buildToolRegistry([reviewSubmitTool]).listTools()[0].inputSchema as {
+      type?: string;
+      additionalProperties?: boolean;
+      properties?: Record<string, { description?: string; enum?: string[] }>;
+      required?: string[];
+    };
+    expect(broadcast.type).toBe('object');
+    expect(broadcast.additionalProperties).toBe(false);
+    expect(Object.keys(broadcast.properties ?? {}).sort()).toEqual([
+      'claimEpoch',
+      'debug',
+      'decision',
+      'driver',
+      'findings',
+      'note',
+      'scopeToken',
+      'taskId',
+      'workerId',
+    ]);
+    // 必填最小化：任务键可由作用域令牌推导 ⇒ 不再必填（其余两件必填）。
+    expect([...(broadcast.required ?? [])].sort()).toEqual(['decision', 'findings']);
+    expect(broadcast.properties?.decision?.enum).toEqual(['approve', 'request_changes']);
+    for (const property of Object.values(broadcast.properties ?? {})) expect(property.description).toBeTruthy();
+  });
+
+  it('裁决结构：findings 条目必填 note + severity、条目不许多余字段；**不声明 wake_ticket**（评审服务收不了票）', () => {
     const schema = reviewSubmitTool.inputSchema;
     expect(schema.type).toBe('object');
     expect(schema.additionalProperties).toBe(false);
-    expect([...(schema.required ?? [])].sort()).toEqual(['decision', 'findings', 'task_id']);
-    expect(Object.keys(schema.properties ?? {}).sort()).toEqual(
-      ['claim_epoch', 'decision', 'driver', 'findings', 'note', 'scope_token', 'task_id', 'worker_id']
-    );
-    expect(schema.properties?.decision?.enum).toEqual(['approve', 'request_changes']);
+    // wake_ticket：评审服务收不了票 ⇒ 入参面里没有它。
+    expect(Object.keys(schema.properties ?? {})).not.toContain('wake_ticket');
     const finding = schema.properties?.findings?.items as { required?: string[]; additionalProperties?: boolean };
     expect([...(finding.required ?? [])].sort()).toEqual(['note', 'severity']);
     expect(finding.additionalProperties).toBe(false);
-    for (const property of Object.values(schema.properties ?? {})) expect(property.description).toBeTruthy();
   });
 });
 
@@ -230,7 +253,7 @@ describe('stratix_review_submit：收下回执', () => {
       taskId: TASK,
       decision: 'approve',
       findings: [],
-      worker_id: WORKER,
+      workerId: WORKER,
     });
     expect(envelope).toMatchObject({ ok: true, data: { decision: 'approve', findings_count: 0 } });
     expect(service.submits[0]).toEqual({ taskId: TASK, decision: 'approve', findings: [], workerId: WORKER });
@@ -312,7 +335,8 @@ describe('stratix_review_submit：失败面映射', () => {
       SUBMIT_ARGS,
     );
     expect(epoch.code).toBe('claim_epoch_mismatch');
-    expect(epoch.details).toMatchObject({ taskId: TASK, status: 'running' });
+    // 回执 / details 的字段名是既有契约（仍是下划线形状）—— 只有**入参**方言改了驼峰。
+    expect(epoch.details).toMatchObject({ task_id: TASK, status: 'running' });
   });
 
   it('task_not_held：details 带 reason（非持有者不泄露归属）；not_review_task 归 invalid_arguments', async () => {
@@ -341,7 +365,7 @@ describe('stratix_review_submit：失败面映射', () => {
       SUBMIT_ARGS,
     );
     expect(notReview.code).toBe('invalid_arguments');
-    expect(notReview.details).toMatchObject({ taskId: TASK, status: 'running' });
+    expect(notReview.details).toMatchObject({ task_id: TASK, status: 'running' });
   });
 
   it('评审口缺失（stdio 等宿主）⇒ internal_error，绝不假装收下', async () => {
@@ -380,7 +404,7 @@ describe('stratix_review_submit：scope_token 身份路', () => {
       taskId: TASK,
       decision: 'approve',
       findings: [],
-      scope_token: token,
+      scopeToken: token,
     });
     expect(envelope).toMatchObject({ ok: true, data: { decision: 'approve', reviewer: WORKER } });
     expect(service.submits).toEqual([{ taskId: TASK, decision: 'approve', findings: [], workerId: WORKER, claimEpoch: 7 }]);
@@ -389,10 +413,10 @@ describe('stratix_review_submit：scope_token 身份路', () => {
   it('令牌绑定别的任务：中央守门先拒（task_scope_violation），评审口零执行', async () => {
     const { server, service, token } = tokenRig('task_other', 7);
     const error = await failureOf(server, 'stratix_review_submit', {
-      task_id: TASK,
+      taskId: TASK,
       decision: 'approve',
       findings: [],
-      scope_token: token,
+      scopeToken: token,
     });
     expect(error.code).toBe('task_scope_violation');
     expect(service.submits).toEqual([]);

@@ -21,7 +21,7 @@
  */
 
 import { McpToolError } from './envelope';
-import type { JsonSchemaObject, JsonSchemaProperty, ToolSpec } from './types';
+import type { JsonSchemaObject, JsonSchemaProperty, ToolCallResult, ToolSpec } from './types';
 
 /** 全量投影开关的入参键（对内 camelCase，对外也 camelCase —— 它本来就不是下划线键）。 */
 export const DEBUG_ARG_KEY = 'debug';
@@ -169,7 +169,7 @@ export function planDialect(
 }
 
 /**
- * 给 ToolSpec 包上方言层（schema 驼峰化 + handler 内部转译 + 错误文案改写）。
+ * 给 ToolSpec 包上方言层（schema 驼峰化 + handler 内部转译 + 错误文案改写 + 下一跳参数改写）。
  *
  * why handler 的转译在**门之后**：schema 门执行的是**广播出去的那份驼峰 schema** ——
  *   调用方必须按驼峰拼写来；转译只发生在门放行之后，进业务实现时键已经回到内部口径。
@@ -177,13 +177,20 @@ export function planDialect(
  * why 错误文案也要改写：工具实现读的是内部键，报错时说的也是内部键（"参数 task_id 缺失"）——
  *   调用方传的是驼峰键，听到的却是下划线键，它会以为传错了名字。改写只动**词元**，
  *   句式与错误码一字不动（机器读的那部分不许变）。
+ *
+ * why 回执里的「下一跳参数」也要改写：`poll` / `next` 段里的 `args` 是**下一次调用的入参**
+ *   （照抄它就得能调通）—— 里面留内部键 = agent 照抄下划线拼写 = 被 schema 门拒。
  */
 export function withDialect(spec: ToolSpec, snakeKeys?: ReadonlySet<string>): ToolSpec {
   const plan = planDialect(spec, snakeKeys);
   const inner = spec.handler;
+  // 全局反查表（内部键 → 对外驼峰）：错误文案与「下一跳参数」里出现的键可能属于**别的**工具
+  //   （poll 段的 args 是下一次调用的入参，那次调用的是另一个工具）—— 所以这里用全局词表，
+  //   而不是本工具自己的键表。
   const inverse = new Map<string, string>();
-  for (const [camel, internal] of plan.keyMap) {
-    if (camel !== internal) inverse.set(internal, camel);
+  for (const key of snakeKeys ?? new Set<string>()) {
+    const camel = toCamelCaseKey(key);
+    if (camel !== key) inverse.set(key, camel);
   }
   const rewriteError = (error: unknown): unknown => {
     if (!(error instanceof McpToolError)) return error;
@@ -198,13 +205,77 @@ export function withDialect(spec: ToolSpec, snakeKeys?: ReadonlySet<string>): To
     description: rewriteDescriptionTokens(spec.description, snakeKeys ?? new Set()),
     inputSchema: plan.schema,
     handler: async (args, host) => {
+      let result: ToolCallResult;
       try {
-        return await inner(plan.toInternal(args), host);
+        result = await inner(plan.toInternal(args), host);
       } catch (error) {
         throw rewriteError(error);
       }
+      return rewriteCallArgs(result, inverse);
     },
   };
+}
+
+/**
+ * 把回执里「下一跳调用」的参数改成对外方言（camelCase）。
+ *
+ * 认的是形状：`{ tool: 字符串, args: 对象 }` —— poll / next 两段都是这个形状。
+ * args 里没在映射表里的键原样保留（那些键不是本工具的入参 —— 下一跳是**别的**工具的入参，
+ * 那个工具的键名以它自己的广播 schema 为准）。
+ */
+export function rewriteCallArgs(
+  result: ToolCallResult,
+  inverse: ReadonlyMap<string, string>,
+): ToolCallResult {
+  if (inverse.size === 0) return result;
+  const rewriteValue = (value: unknown, depth = 0): unknown => {
+    if (depth > 12) return value;
+    if (Array.isArray(value)) return value.map((item) => rewriteValue(item, depth + 1));
+    if (typeof value !== 'object' || value === null) return value;
+    const record = value as Readonly<Record<string, unknown>>;
+    const isCallShape =
+      typeof record.tool === 'string' && typeof record.args === 'object' && record.args !== null;
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(record)) {
+      if (isCallShape && key === 'args') {
+        out[key] = rewriteArgsObject(item as Readonly<Record<string, unknown>>, inverse);
+        continue;
+      }
+      out[key] = rewriteValue(item, depth + 1);
+    }
+    return out;
+  };
+  const structured = result.structuredContent;
+  const nextStructured =
+    typeof structured === 'object' && structured !== null
+      ? (rewriteValue(structured) as ToolCallResult['structuredContent'])
+      : structured;
+  return {
+    ...result,
+    content: result.content.map((block) => {
+      if (block.type !== 'text') return block;
+      try {
+        const parsed: unknown = JSON.parse(block.text);
+        if (typeof parsed !== 'object' || parsed === null) return block;
+        return { ...block, text: JSON.stringify(rewriteValue(parsed)) };
+      } catch {
+        return block;
+      }
+    }),
+    ...(nextStructured === undefined ? {} : { structuredContent: nextStructured }),
+  };
+}
+
+/** 一份调用参数对象的键改名（内部键 → 对外驼峰）。 */
+function rewriteArgsObject(
+  args: Readonly<Record<string, unknown>>,
+  inverse: ReadonlyMap<string, string>,
+): Readonly<Record<string, unknown>> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(args)) {
+    out[inverse.get(key) ?? key] = value;
+  }
+  return out;
 }
 
 /** 把错误文案里的内部键名换成驼峰（只换整词；工具名与输出字段名不在表内，不动）。 */
