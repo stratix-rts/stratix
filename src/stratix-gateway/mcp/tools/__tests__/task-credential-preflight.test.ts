@@ -162,6 +162,9 @@ describe('派单前通道凭据预检', () => {
       'queued_at',
       'status',
       'task_id',
+      // task_1797313713300_6：本夹具派单未显式传 timeout_ms ⇒ 受理回执新带 timeout_default_warning
+      //   （缺省超时误杀防御）。键入列本身是这条特性的合法同步点 —— 断言机制（精确清单）不动。
+      'timeout_default_warning',
       'timeout_ms',
       'title',
       'wait',

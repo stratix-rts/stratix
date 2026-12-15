@@ -232,6 +232,28 @@ const ORIGIN_VALUES = ['mcp', 'agent', 'script'] as const;
 /** 缺省来源：经 MCP 进来的派单一律记 mcp。 */
 const DEFAULT_ORIGIN = 'mcp';
 
+/**
+ * 缺省超时的回执警告文案（task_1797313713300_6 误杀防御，方案 b）：
+ * assign 请求**未显式传 timeout_ms** 时，受理回执带 `timeout_default_warning`、
+ * stratix_task_status 的任务详情带同名同文案字段 —— 显式传值（含 600000 本身）时零警告
+ * （连键都不带，回执形状与旧版逐字不变）。
+ * why 是警告不是改值：DEFAULT_TASK_TIMEOUT_MS 的数值被持久化读取归一钉住
+ *   （task-record-dao.ts 读口 —— 历史 NULL 老行的生效值会跟着变），且有既有测试钉死
+ *   600000（task-timeout.test / task.test / pull.test）；上限 MAX_TASK_TIMEOUT_MS（3600000）
+ *   的调整超出本单文件域（SPEC §5 停手条款）→ 只把风险说出口，不擅动数值。
+ */
+const TIMEOUT_DEFAULT_WARNING =
+  '本任务未显式传 timeout_ms，将用 600000 缺省；沙箱真实任务建议显式传 1800000 或更高。';
+
+/**
+ * 这条任务的缺省超时警告（task_1797313713300_6·b）：判据单源 —— 任务**自身**没带
+ * timeoutMs（undefined = 派单时未显式传）才警告。受理回执、幂等重放、status 任务详情
+ * 三处共用同一函数，不在回显层各写一份判据（防漂移）。
+ */
+function timeoutWarningFor(task: CharacterTask | PersistedTaskRecord): string | null {
+  return task.timeoutMs === undefined ? TIMEOUT_DEFAULT_WARNING : null;
+}
+
 type Origin = (typeof ORIGIN_VALUES)[number];
 
 function assignmentReceipt(
@@ -240,6 +262,7 @@ function assignmentReceipt(
   origin: Origin,
   replay: boolean,
   title: string | null,
+  timeoutWarning: string | null = null,
 ) {
   const character = state.characters.find((item) => item.id === task.characterId);
   const workspace = 'workspace' in task ? task.workspace : undefined;
@@ -255,6 +278,9 @@ function assignmentReceipt(
     idempotency_key: task.idempotencyKey ?? null,
     idempotent_replay: replay,
     timeout_ms: task.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS,
+    // 缺省超时警告（task_1797313713300_6·b）：只在**未显式传** timeout_ms 时说话；
+    //   显式传值时本键不存在 —— 回执形状与旧版逐字不变（零变化钉子）。
+    ...(timeoutWarning ? { timeout_default_warning: timeoutWarning } : {}),
     idle_timeout_ms: task.idleTimeoutMs ?? null,
     max_output_events: task.maxOutputEvents ?? null,
     workspace: workspace ? {
@@ -1174,8 +1200,9 @@ export const taskAssignTool: ToolSpec = {
     '不给时 prompt 逐字节不变，标题由 prompt 首句推导（首句是"你是 Stratix worker…"这类套话时，看板上的标题就会长得都一样）。',
     '何时用：需要某个角色干一件具体的事（写代码、查资料、审阅）。',
     '何时不用：只问一句话或要一次讨论 —— 用 stratix_chat_send（⚠ 本部署暂不可用，见其描述：对话只在应用内的聊天抽屉里发生）；要编组多人协同 —— 用 stratix_mission_create。',
-    '边界：每个角色串行执行（并发 1），入队即返回、不等执行完。timeout_ms 是这条任务每轮 CLI 执行的超时（缺省 600000，上限 3600000），',
-    '首轮与计划批准后的续段都按该值计时，超时判失败；回执回显这条任务的实际生效值。',
+    '边界：每个角色串行执行（并发 1），入队即返回、不等执行完。timeout_ms 是这条任务每轮 CLI 执行的超时，',
+    '首轮与计划批准后的续段都按该值计时，超时判失败；缺省 600000（⚠ 沙箱真实任务请显式传 ≥1800000，否则大概率超时误杀），上限 3600000；',
+    '回执回显这条任务的实际生效值，未显式传 timeout_ms 时受理回执与 stratix_task_status 任务详情另带 timeout_default_warning 说明（显式传值时零警告）。',
     'idle_timeout_ms 是连续无输出判死阈值：缺省不启用（保持旧行为）；传 0 启用推荐默认 180000ms，正整数表示自定义阈值。',
     'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；超额以 output_budget_exceeded 失败。',
     'workspace 必填并声明隔离工作区：base_ref 缺省 HEAD，branch 缺省 stratix/<task_id>；Stratix 创建 git worktree 并以其为 agent cwd。',
@@ -1238,7 +1265,8 @@ export const taskAssignTool: ToolSpec = {
         minimum: 1000,
         maximum: MAX_TASK_TIMEOUT_MS,
         default: DEFAULT_TASK_TIMEOUT_MS,
-        description: '这条任务每轮 CLI 执行的超时（毫秒），首轮与续段都生效；缺省 600000，上限 3600000。',
+        description:
+          '这条任务每轮 CLI 执行的超时（毫秒），首轮与续段都生效；缺省 600000（⚠ 沙箱真实任务请显式传 ≥1800000，否则大概率超时误杀），上限 3600000。',
       },
       idle_timeout_ms: {
         type: 'integer',
@@ -1524,7 +1552,8 @@ export const taskAssignTool: ToolSpec = {
           ok: true,
           // 幂等重放：title 回显**本次调用**给的值（重放时调用方一般带同样的 title；
           // 没带就如实回 null —— 回执只说本次调用说了什么，不替既有任务编标题）。
-          data: assignmentReceipt(existing, host.getWorldState(), origin, true, title),
+          data: assignmentReceipt(existing, host.getWorldState(), origin, true, title,
+            timeoutWarningFor(existing)),
         });
       }
     }
@@ -1897,7 +1926,8 @@ export const taskAssignTool: ToolSpec = {
 
     // 回执证据（@since task_1797257833770_50）：预检说话时才挂 wipPreflight 键 ——
     //   无探针 / 判不了 / 真没有 WIP 的回执形状与旧版**逐字不变**。
-    const receipt = assignmentReceipt(created, host.getWorldState(), origin, false, title);
+    const receipt = assignmentReceipt(created, host.getWorldState(), origin, false, title,
+      timeoutWarningFor(created));
     return toToolResult({
       ok: true,
       data: wipPreflight ? { ...receipt, wipPreflight } : receipt,
@@ -2116,6 +2146,8 @@ export const taskStatusTool: ToolSpec = {
       });
     }
     const fromStore = storeTask !== undefined;
+    // 缺省超时警告（task_1797313713300_6·b）：任务详情与受理回执同一函数、同一结论。
+    const timeoutDefaultWarning = timeoutWarningFor(task);
     const state = host.getWorldState();
 
     const character = state.characters.find((c) => c.id === task.characterId);
@@ -2154,6 +2186,8 @@ export const taskStatusTool: ToolSpec = {
         from_store: fromStore,
         mission_id: task.missionId ?? null,
         driver: task.driver ?? null,
+        // 未显式传 timeout_ms 时才带（b 方案）：与受理回执的 timeout_default_warning 同名同文案。
+        ...(timeoutDefaultWarning ? { timeout_default_warning: timeoutDefaultWarning } : {}),
         created_at: task.createdAt,
         started_at: task.startedAt,
         ended_at: task.endedAt,
