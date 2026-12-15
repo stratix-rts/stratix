@@ -180,9 +180,28 @@ import type { McpHost, ToolSpec } from '../types';
 
 import { breakerGateBlock } from './breaker-gate';
 import { CHARACTER_NOT_IN_ACTIVE_INSTANCE, guardCharacter } from './common';
+// 交付废弃账本读口（@since task_1797304699299_13）：续 WIP 预检要问「哪些交付已被宣告废弃」——
+//   已废弃的交付留下的工作区不再计入越界触点（账本本体与标记口在 governance.ts）。
+import { readDeliveryDiscards } from './governance';
 // 派单在途挂载占位（task_1797043642850_4）：受理即占位，堵「assign 在途 × mission_cancel 误判结清」的竞态窗口。
 import { beginInFlightPlacement, endInFlightPlacement } from './mission';
 import { SCOPE_TOKEN_ARG_PROPERTY } from './pull';
+
+/**
+ * 已废弃交付的任务号清单（@since task_1797304699299_13）—— 供续 WIP 预检跳过它们的工作区。
+ *
+ * why fail-open：账本读不出来（没落盘目录 / 文件坏了）⇒ 按「没废弃过」处理 ——
+ *   既有预检语义逐字不变（宁可多拒一次，也不悄悄放过越界触点）。
+ */
+async function readDiscardedTaskIds(host: McpHost): Promise<readonly string[]> {
+  if (!host.dataDir) return [];
+  try {
+    const view = await readDeliveryDiscards(host.dataDir);
+    return [...view.records.keys()];
+  } catch {
+    return [];
+  }
+}
 
 /** 单任务超时的合法上限（60 分钟）；下限保持 1000ms。 */
 const MAX_TASK_TIMEOUT_MS = 3_600_000;
@@ -1683,6 +1702,8 @@ export const taskAssignTool: ToolSpec = {
     //   why 探针缺席 / 抛错 / 判不了时放行：没有 WIP 真相可问的宿主（stdio 等）照旧受理；
     //   探不出来的**后果**由 G2 兜住（越界照样 failed）—— 与分支探针同一纪律：fail-open，
     //   不把派单链打死。触点为空 / 全在合同内 ⇒ 本段不说话（回执不带 wipPreflight 键）。
+    //   废弃跳过（@since task_1797304699299_13）：已宣告废弃的交付留下的工作区不再计入触点 ——
+    //   死掉的交付不该永远把下一单挡在预检门外；未标记的照旧计入（既有语义逐字不变）。
     const allowForeignCamel = optionalBoolean(args, 'allowForeign', false);
     const allowForeignSnake = optionalBoolean(args, 'allow_foreign', false);
     // 冲突判定只看**显式给出**的键（缺省 false 不算「给过 false」—— 只给一键时，
@@ -1702,15 +1723,22 @@ export const taskAssignTool: ToolSpec = {
           readonly truncated: boolean;
           readonly baseCommit: string | null;
           readonly branch: string | null;
+          /** 因「已废弃交付」而被跳过的登记处工作区条数（@since task_1797304699299_13）。 */
+          readonly discardedSkipped: number;
         }
       | null = null;
     if (host.wipTouchedFiles) {
       let probe: Awaited<ReturnType<NonNullable<McpHost['wipTouchedFiles']>['probe']>> | null = null;
       try {
+        // 废弃跳过（@since task_1797304699299_13）：已宣告废弃的交付留下的工作区不再枚举
+        //   —— 它们压着的改动是死掉的交付的遗留物，不该继续把下一单挡在预检门外。
+        //   账本读不出来 ⇒ 按「没废弃过」处理（fail-open，既有语义逐字不变）。
+        const discardedTaskIds = await readDiscardedTaskIds(host);
         probe = await host.wipTouchedFiles.probe({
           baseRef: workspace.baseRef ?? 'HEAD',
           ...(workspace.branch !== undefined ? { branch: workspace.branch } : {}),
           characterId,
+          ...(discardedTaskIds.length > 0 ? { discardedTaskIds } : {}),
         });
       } catch {
         probe = null;
@@ -1756,7 +1784,9 @@ export const taskAssignTool: ToolSpec = {
               '本次派单继续，但交付时 G2 仍按同一份合同判 write_scope_violation'
           );
         }
-        if (foreign.length > 0 || probe.touched.length > 0) {
+        // 触点为空 / 全在合同内 ⇒ 本段不说话（回执不带 wipPreflight 键）；
+        //   但「有工作区因已废弃交付被跳过」是要说的（跳了几条）—— 回执里如实带出来。
+        if (foreign.length > 0 || probe.touched.length > 0 || (probe.discardedSkipped ?? 0) > 0) {
           wipPreflight = {
             status: foreign.length > 0 ? 'allowed_foreign' : 'covered',
             touchedCount: probe.touched.length,
@@ -1765,6 +1795,7 @@ export const taskAssignTool: ToolSpec = {
             truncated: probe.truncated,
             baseCommit: probe.baseCommit,
             branch: workspace.branch ?? null,
+            discardedSkipped: probe.discardedSkipped ?? 0,
           };
         }
       }

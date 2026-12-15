@@ -75,7 +75,10 @@ function probeOf(
   };
 }
 
-async function registryWorktree(taskId: string): Promise<{ readonly dataDir: string; readonly worktree: string }> {
+async function registryWorktree(
+  taskId: string,
+  options: { readonly discarded?: boolean } = {}
+): Promise<{ readonly dataDir: string; readonly worktree: string }> {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'wip-scope-preflight-'));
   const worktree = path.join(dataDir, taskId, 'worktree');
   await fs.mkdir(worktree, { recursive: true });
@@ -97,6 +100,24 @@ async function registryWorktree(taskId: string): Promise<{ readonly dataDir: str
       }],
     })
   );
+  if (options.discarded) {
+    // 废弃标记账本（@since task_1797304699299_13）：这条交付已被宣告废弃。
+    await fs.writeFile(
+      path.join(dataDir, 'delivery-discards.json'),
+      JSON.stringify({
+        version: 1,
+        savedAt: 1_700_000_000_000,
+        discards: {
+          [taskId]: {
+            task_id: taskId,
+            at: 1_700_000_000_000,
+            by: 'external:mcp',
+            reason: '探针单，结论作废',
+          },
+        },
+      })
+    );
+  }
   return { dataDir, worktree };
 }
 
@@ -339,6 +360,112 @@ describe('续 WIP 派单预检（task_1797257833770_50）', () => {
     expect(failData.task_id).toBeTruthy();
     expect(failData).not.toHaveProperty('wipPreflight');
   });
+
+  // ── 废弃跳过（@since task_1797304699299_13）：已废弃交付的工作区不再计入越界触点 ──
+  it('同 base 的保留工作区属于**已废弃交付** ⇒ 不枚举、不拒单（遗留改动不再挡下一单）', async () => {
+    const { dataDir, worktree } = await registryWorktree('task_discarded', { discarded: true });
+    let discardedWorktreeEnumerated = false;
+    try {
+      const wipTouchedFiles = createWipTouchedFilesProbeNode({
+        repoCwd: () => dataDir,
+        dataDir: () => dataDir,
+        resolveTaskCharacterId: (taskId) => (taskId === 'task_discarded' ? 'ch_kimi' : undefined),
+        gitRunner: (args, cwd) => {
+          if (args[0] === 'rev-parse' && args[2] === '--end-of-options') {
+            return { status: 0, stdout: 'BASE\n' };
+          }
+          if (cwd === worktree) {
+            discardedWorktreeEnumerated = true;
+            return { status: 0, stdout: 'docs/dead-delivery-wip.md\0' };
+          }
+          return { status: 1, stdout: '' };
+        },
+      });
+      // host 的 dataDir 指向同一份账本 —— 派单门据此知道「哪条交付已被废弃」。
+      const host = createCoreMcpHost({ store, dispatch: emitCommand, wipTouchedFiles, dataDir });
+
+      const result = await assignCall(host, { character: 'ch_kimi', prompt: '废弃交付不再挡路' });
+
+      const data = (result.structuredContent as { ok: boolean; data: Record<string, unknown> }).data;
+      expect(data.task_id).toBeTruthy();
+      // 已废弃的工作区一个字节都没被枚举 ⇒ 没有越界触点 ⇒ 不拒单。
+      expect(discardedWorktreeEnumerated).toBe(false);
+      // 跳过了几条要如实说（回执带 wipPreflight，discardedSkipped=1）。
+      const wip = data.wipPreflight as Record<string, unknown>;
+      expect(wip.status).toBe('covered');
+      expect(wip.touchedCount).toBe(0);
+      expect(wip.discardedSkipped).toBe(1);
+      expect(store.getState().tasks ?? []).toHaveLength(1);
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('未标记的同 base 工作区 ⇒ 仍拒单（既有语义逐字不变：只有废弃标记才跳过）', async () => {
+    const { dataDir, worktree } = await registryWorktree('task_alive');
+    let aliveWorktreeEnumerated = false;
+    try {
+      const wipTouchedFiles = createWipTouchedFilesProbeNode({
+        repoCwd: () => dataDir,
+        dataDir: () => dataDir,
+        resolveTaskCharacterId: (taskId) => (taskId === 'task_alive' ? 'ch_kimi' : undefined),
+        gitRunner: (args, cwd) => {
+          if (args[0] === 'rev-parse' && args[2] === '--end-of-options') {
+            return { status: 0, stdout: 'BASE\n' };
+          }
+          if (args[0] === 'diff' && cwd === worktree) {
+            aliveWorktreeEnumerated = true;
+            return { status: 0, stdout: 'docs/alive-delivery-wip.md\0' };
+          }
+          if (args[0] === 'ls-files' && cwd === worktree) return { status: 0, stdout: '' };
+          return { status: 1, stdout: '' };
+        },
+      });
+      const host = createCoreMcpHost({ store, dispatch: emitCommand, wipTouchedFiles, dataDir });
+
+      const thrown = await rejection({ host, rest: {} });
+
+      expect(thrown.code).toBe('invalid_arguments');
+      expect(thrown.details?.reason).toBe('wip_touched_outside_allowed');
+      expect(thrown.details?.foreign).toEqual(['docs/alive-delivery-wip.md']);
+      expect(aliveWorktreeEnumerated).toBe(true);
+      expect(store.getState().tasks ?? []).toEqual([]);
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('派单门把废弃清单交给探针（discardedTaskIds）；探针据此跳过并如实报跳过条数', async () => {
+    const { dataDir, worktree } = await registryWorktree('task_discarded', { discarded: true });
+    try {
+      const seen: Array<readonly string[] | undefined> = [];
+      const wipTouchedFiles = createWipTouchedFilesProbeNode({
+        repoCwd: () => dataDir,
+        dataDir: () => dataDir,
+        gitRunner: (args, cwd) => {
+          if (args[0] === 'rev-parse' && args[2] === '--end-of-options') {
+            return { status: 0, stdout: 'BASE\n' };
+          }
+          if (cwd === worktree) return { status: 0, stdout: 'docs/dead-delivery-wip.md\0' };
+          return { status: 1, stdout: '' };
+        },
+      });
+      const spying: WipTouchedFilesProbe = {
+        probe: async (input) => {
+          seen.push(input.discardedTaskIds);
+          return wipTouchedFiles.probe(input);
+        },
+      };
+      const host = createCoreMcpHost({ store, dispatch: emitCommand, wipTouchedFiles: spying, dataDir });
+
+      await assignCall(host, { character: 'ch_kimi', prompt: '废弃清单传给探针' });
+
+      expect(seen[0]).toEqual(['task_discarded']);
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('WIP 触点枚举探针（service/wip-touched-files）', () => {
@@ -421,6 +548,55 @@ describe('WIP 触点枚举探针（service/wip-touched-files）', () => {
     expect(result.reason).toContain('判不了');
     expect(result.baseCommit).toBeNull();
     expect(result.touched).toEqual([]);
+  });
+
+  it('已废弃交付的工作区不枚举（discardedTaskIds），跳过条数如实报出', async () => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'wip-probe-discarded-'));
+    try {
+      const alive = path.join(dataDir, 'wt_alive');
+      const dead = path.join(dataDir, 'wt_dead');
+      await fs.mkdir(alive, { recursive: true });
+      await fs.mkdir(dead, { recursive: true });
+      await fs.mkdir(path.join(dataDir, 'task-workspaces'), { recursive: true });
+      await fs.writeFile(
+        path.join(dataDir, 'task-workspaces', 'registry.json'),
+        JSON.stringify({
+          version: 1,
+          tasks: [
+            { taskId: 'task_alive', sourceRoot: dataDir, directory: alive, branch: 'stratix/task_alive', baseRef: 'HEAD', baseCommit: 'BASE', retainRequested: true, state: 'retained', createdAt: '2026-12-15T00:00:00.000Z' },
+            { taskId: 'task_dead', sourceRoot: dataDir, directory: dead, branch: 'stratix/task_dead', baseRef: 'HEAD', baseCommit: 'BASE', retainRequested: true, state: 'retained', createdAt: '2026-12-15T00:00:00.000Z' },
+          ],
+        })
+      );
+
+      const probe = createWipTouchedFilesProbeNode({
+        repoCwd: () => dataDir,
+        dataDir: () => dataDir,
+        gitRunner: (args, cwd) => {
+          if (args[0] === 'rev-parse' && args[2] === '--end-of-options') {
+            return { status: 0, stdout: 'BASE\n' };
+          }
+          if (args[0] === 'diff' && cwd === alive) {
+            return { status: 0, stdout: 'docs/alive-wip.md\0' };
+          }
+          if (args[0] === 'diff' && cwd === dead) {
+            return { status: 0, stdout: 'docs/dead-wip.md\0' };
+          }
+          if (args[0] === 'ls-files') return { status: 0, stdout: '' };
+          return { status: 1, stdout: '' };
+        },
+      });
+
+      const result = await probe.probe({ baseRef: 'HEAD', discardedTaskIds: ['task_dead'] });
+
+      expect(result.available).toBe(true);
+      // 废弃交付的工作区触点不进清单；活着的照旧进。
+      expect(result.touched).toEqual(['docs/alive-wip.md']);
+      expect(result.discardedSkipped).toBe(1);
+      expect(result.sources.join(' ')).not.toContain('wt_dead');
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
   });
 
   it('触点封顶 500：超出截断并置 truncated', async () => {

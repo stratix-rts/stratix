@@ -92,6 +92,7 @@ describe('MCP 传输层', () => {
       'stratix_task_list',
       'stratix_task_wait',
       'stratix_unmerged_deliveries', // task_1797175679268_3（位次紧跟 task_wait）
+      'stratix_task_discard_delivery', // task_1797304699299_13（位次紧跟 unmerged_deliveries）
       'stratix_task_cancel',
       'stratix_task_steer',
       'stratix_task_approve', // mission_1796679285548_11

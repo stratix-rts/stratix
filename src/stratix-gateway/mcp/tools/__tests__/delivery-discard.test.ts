@@ -1,0 +1,330 @@
+/**
+ * 文件职责：**交付废弃标记口**（task_1797304699299_13）的回归 ——
+ *   受控标记（stratix_task_discard_delivery）与它的读口 / 账本 / 审计：
+ *   - 归属闸：当前端点不是活跃 driver ⇒ driver_not_active，且**一个文件都不落**；
+ *   - 任务不存在 ⇒ task_not_found；没跑完 / 已并回 ⇒ illegal_transition（没有可废弃的东西）；
+ *   - 标记成功 ⇒ 账本落盘 + 审计一行（who / when / task_id / reason）；
+ *   - 重复标记 ⇒ 幂等回执（already_discarded / changed=false），历史标记不改，审计另记一行；
+ *   - 读口（stratix_unmerged_deliveries）如实显示 discarded 状态位 —— 废弃了也照列，不冒充消失；
+ *   - 账本有界（超上限淘汰最旧的），审计滚动有界。
+ * 输入：真 core store（世界态）+ 真任务结果读口替身 + 真落盘目录（临时目录）。
+ * 输出：jest 断言。
+ * 禁止事项：
+ *   1. 不打桩落盘 —— 「写了什么、写了没写、写了能不能回退」只有真文件验得住；
+ *   2. 不断言"没抛" —— 每类失败都要断言错误码；
+ *   3. 不动既有测试 —— 本文件只管本单新增的面。
+ */
+
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
+import { createTaskDriverService } from '../../../../app/services/task-driver';
+import type { TaskResultEnvelope, TaskResultService } from '../../../../app/services/task-result';
+import { createStore, type CoreStore } from '../../../../core/store';
+import { DEFAULT_INSTANCE_ID } from '../../../../core/types';
+import { createCoreMcpHost } from '../../context';
+import { McpToolError } from '../../envelope';
+import { buildToolRegistry } from '../../registry';
+import type { McpHost } from '../../types';
+import {
+  DELIVERY_DISCARD_AUDIT_FILE_NAME,
+  DELIVERY_DISCARDS_FILE_NAME,
+  MAX_DELIVERY_DISCARDS,
+  deliveryDiscardTool,
+  unmergedDeliveriesTool,
+} from '../governance';
+
+const INSTANCE = 'project-a';
+const ACTIVE_DRIVER = 'xunji';
+const OTHER_DRIVER = 'someone-else';
+const REASON = '探针单，结论作废';
+
+interface DiscardData {
+  readonly task_id: string;
+  readonly status: 'discarded' | 'already_discarded';
+  readonly changed: boolean;
+  readonly verdict: 'unmerged' | 'unknown';
+  readonly reason: string;
+  readonly by: string;
+  readonly at: number;
+  readonly ledger_file: string;
+  readonly audit_file: string;
+  readonly poll: { readonly tool: string; readonly args: Record<string, unknown> };
+}
+
+/** 工具注册表（走 schema 门 —— 与生产同一道包装）。 */
+const registry = buildToolRegistry([deliveryDiscardTool]);
+
+function envelope(id: string, patch: Partial<TaskResultEnvelope> = {}): TaskResultEnvelope {
+  return {
+    taskId: id,
+    characterId: 'ch_a',
+    instanceId: INSTANCE,
+    driver: ACTIVE_DRIVER,
+    status: 'completed',
+    failureCode: null,
+    workspace: {
+      path: `/tmp/ws/${id}`,
+      branch: `stratix/${id}`,
+      baseCommit: `base-${id}`,
+      headCommit: `head-${id}`,
+      wipCommit: null,
+    },
+    changes: { files: [], untracked: [] },
+    verification: { command: null, exitCode: null, passed: null, failed: null, skipped: null, logPath: null },
+    artifacts: { reportPath: null, rescueDir: null, diffPath: null, sessionLogPath: null },
+    dependsOn: [],
+    blockedBy: null,
+    segments: [],
+    createdAt: 100,
+    startedAt: 200,
+    endedAt: 1_700_000_000_000,
+    timing: { queuedAt: 0, startedAt: 0, completedAt: 1_700_000_000_000, durationMs: 0 },
+    goalTitle: `探针（${id}）`,
+    ...patch,
+  } as TaskResultEnvelope;
+}
+
+interface HostOptions {
+  readonly dataDir: string;
+  readonly results?: readonly TaskResultEnvelope[];
+  readonly defaultDriver?: string;
+  readonly activeDriver?: string;
+  /** 并回判定：true = 已并回；false = 未并回；null = 判不了。 */
+  readonly merged?: boolean | null;
+  readonly withDrivers?: boolean;
+}
+
+function makeHost(options: HostOptions): McpHost {
+  const store: CoreStore = createStore({ activeInstanceId: INSTANCE });
+  const results = options.results ?? [];
+  const taskResults: TaskResultService = {
+    get: async (taskId) => results.find((item) => item.taskId === taskId) ?? null,
+    list: async (filter) => {
+      const offset = filter.cursor ? Number.parseInt(filter.cursor, 10) : 0;
+      const tasks = filter.view === 'done' ? results.slice(offset, offset + (filter.limit ?? 20)) : [];
+      const nextOffset = offset + tasks.length;
+      return {
+        tasks,
+        nextCursor: filter.view === 'done' && nextOffset < results.length ? String(nextOffset) : null,
+      };
+    },
+    wait: async () => null,
+  };
+  const drivers = createTaskDriverService();
+  drivers.claim(INSTANCE, options.activeDriver ?? ACTIVE_DRIVER);
+  const merged = options.merged ?? false;
+  return {
+    ...createCoreMcpHost({
+      store,
+      dispatch: () => undefined,
+      dataDir: options.dataDir,
+      ...(options.withDrivers === false ? {} : { drivers }),
+      defaultDriver: options.defaultDriver ?? ACTIVE_DRIVER,
+    }),
+    taskResults,
+    deliveryLineage: () => merged,
+  };
+}
+
+async function discardCall(host: McpHost, args: Record<string, unknown>): Promise<DiscardData> {
+  const tool = registry.getTool(deliveryDiscardTool.name)!;
+  const result = await tool.handler(args, host);
+  const structured = result.structuredContent as { ok: boolean; data: DiscardData };
+  return structured.data;
+}
+
+async function discardError(host: McpHost, args: Record<string, unknown>): Promise<McpToolError> {
+  try {
+    await discardCall(host, args);
+  } catch (error) {
+    return error as McpToolError;
+  }
+  throw new Error('预期废弃标记被拒，但受理成功了');
+}
+
+function readLedger(dataDir: string): { readonly discards: Record<string, { readonly task_id: string; readonly at: number; readonly by: string; readonly reason: string }> } {
+  return JSON.parse(fs.readFileSync(path.join(dataDir, DELIVERY_DISCARDS_FILE_NAME), 'utf8'));
+}
+
+function readAudit(dataDir: string): Array<Record<string, unknown>> {
+  return fs
+    .readFileSync(path.join(dataDir, DELIVERY_DISCARD_AUDIT_FILE_NAME), 'utf8')
+    .split('\n')
+    .filter((line) => line.trim().length > 0)
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+let dataDir: string;
+
+beforeEach(() => {
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-delivery-discard-'));
+});
+
+afterEach(() => {
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+describe('受控废弃标记口 · stratix_task_discard_delivery', () => {
+  it('归属闸：当前端点不是活跃 driver ⇒ driver_not_active，且账本与审计都不出现', async () => {
+    const host = makeHost({
+      dataDir,
+      results: [envelope('task-a')],
+      defaultDriver: OTHER_DRIVER,
+      activeDriver: ACTIVE_DRIVER,
+    });
+
+    const thrown = await discardError(host, { task_id: 'task-a', reason: REASON });
+
+    expect(thrown).toBeInstanceOf(McpToolError);
+    expect(thrown.code).toBe('driver_not_active');
+    expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARDS_FILE_NAME))).toBe(false);
+    expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARD_AUDIT_FILE_NAME))).toBe(false);
+  });
+
+  it('任务不存在 ⇒ task_not_found（明确说没有可废弃的交付）', async () => {
+    const host = makeHost({ dataDir, results: [] });
+
+    const thrown = await discardError(host, { task_id: 'task-missing', reason: REASON });
+
+    expect(thrown.code).toBe('task_not_found');
+    expect(String(thrown.message)).toContain('task-missing');
+    expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARDS_FILE_NAME))).toBe(false);
+  });
+
+  it('交付已并回基线 ⇒ illegal_transition（没有可废弃的东西），什么都不落', async () => {
+    const host = makeHost({ dataDir, results: [envelope('task-a')], merged: true });
+
+    const thrown = await discardError(host, { task_id: 'task-a', reason: REASON });
+
+    expect(thrown.code).toBe('illegal_transition');
+    expect(String(thrown.message)).toContain('已并回');
+    expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARDS_FILE_NAME))).toBe(false);
+  });
+
+  it('任务还没跑完 ⇒ illegal_transition（交付还没成形）', async () => {
+    const host = makeHost({
+      dataDir,
+      results: [envelope('task-a', { status: 'running' })],
+    });
+
+    const thrown = await discardError(host, { task_id: 'task-a', reason: REASON });
+
+    expect(thrown.code).toBe('illegal_transition');
+    expect(String(thrown.message)).toContain('还没跑完');
+  });
+
+  it('标记成功：账本落盘 + 审计一行（who / when / task_id / reason），回执带受理信息与查法', async () => {
+    const host = makeHost({ dataDir, results: [envelope('task-a')] });
+
+    const data = await discardCall(host, { task_id: 'task-a', reason: REASON });
+
+    expect(data.task_id).toBe('task-a');
+    expect(data.status).toBe('discarded');
+    expect(data.changed).toBe(true);
+    expect(data.verdict).toBe('unmerged');
+    expect(data.by).toBe(ACTIVE_DRIVER);
+    expect(data.reason).toBe(REASON);
+    expect(typeof data.at).toBe('number');
+    expect(data.ledger_file).toBe(DELIVERY_DISCARDS_FILE_NAME);
+    expect(data.audit_file).toBe(DELIVERY_DISCARD_AUDIT_FILE_NAME);
+    expect(data.poll.tool).toBe('stratix_unmerged_deliveries');
+
+    const ledger = readLedger(dataDir);
+    expect(ledger.discards['task-a']).toMatchObject({
+      task_id: 'task-a',
+      by: ACTIVE_DRIVER,
+      reason: REASON,
+    });
+    const audit = readAudit(dataDir);
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({
+      actor: ACTIVE_DRIVER,
+      task_id: 'task-a',
+      reason: REASON,
+      outcome: 'discarded',
+    });
+    expect(typeof audit[0]?.at).toBe('number');
+  });
+
+  it('重复标记 ⇒ 幂等回执（already_discarded / changed=false）：历史标记不改，审计另记一行', async () => {
+    const host = makeHost({ dataDir, results: [envelope('task-a')] });
+
+    const first = await discardCall(host, { task_id: 'task-a', reason: REASON });
+    const second = await discardCall(host, { task_id: 'task-a', reason: '换个说法再标一次' });
+
+    expect(first.status).toBe('discarded');
+    expect(second.status).toBe('already_discarded');
+    expect(second.changed).toBe(false);
+    // 历史不改：时刻、归属、理由都是第一次那一份。
+    expect(second.at).toBe(first.at);
+    expect(second.by).toBe(first.by);
+    expect(second.reason).toBe(REASON);
+    const ledger = readLedger(dataDir);
+    expect(ledger.discards['task-a']?.reason).toBe(REASON);
+    // 审计两行：一次真标记、一次重复标记（追得到谁又标了一次）。
+    const audit = readAudit(dataDir);
+    expect(audit.map((line) => line.outcome)).toEqual(['discarded', 'already_discarded']);
+  });
+
+  it('入参形状不对（缺 reason / 未知字段）⇒ invalid_arguments，什么都不落', async () => {
+    const host = makeHost({ dataDir, results: [envelope('task-a')] });
+
+    const missing = await discardError(host, { task_id: 'task-a' });
+    expect(missing.code).toBe('invalid_arguments');
+    expect(String(missing.message)).toContain('reason');
+
+    const unknown = await discardError(host, { task_id: 'task-a', reason: REASON, force: true });
+    expect(unknown.code).toBe('invalid_arguments');
+
+    expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARDS_FILE_NAME))).toBe(false);
+  });
+
+  it('读口如实显示：废弃了也照列，带 discarded 状态位与废弃详情；未废弃的条 discarded=false', async () => {
+    const results = [envelope('task-dead'), envelope('task-alive')];
+    const host = makeHost({ dataDir, results });
+    await discardCall(host, { task_id: 'task-dead', reason: REASON });
+
+    const listed = await unmergedDeliveriesTool.handler({ instance_id: INSTANCE }, host);
+    const data = (listed.structuredContent as {
+      ok: boolean;
+      data: {
+        readonly items: ReadonlyArray<{
+          readonly task_id: string;
+          readonly discarded: boolean;
+          readonly discard?: { readonly by: string; readonly at: number; readonly reason: string };
+        }>;
+        readonly discarded_count: number;
+        readonly unmerged_count: number;
+        readonly discard_ledger_state: string;
+      };
+    }).data;
+
+    expect(data.items.map((item) => item.task_id).sort()).toEqual(['task-alive', 'task-dead']);
+    const dead = data.items.find((item) => item.task_id === 'task-dead');
+    expect(dead?.discarded).toBe(true);
+    expect(dead?.discard).toMatchObject({ by: ACTIVE_DRIVER, reason: REASON });
+    const alive = data.items.find((item) => item.task_id === 'task-alive');
+    expect(alive?.discarded).toBe(false);
+    expect(alive?.discard).toBeUndefined();
+    expect(data.discarded_count).toBe(1);
+    expect(data.unmerged_count).toBe(2);
+    expect(data.discard_ledger_state).toBe('ok');
+  });
+
+  it('账本有界：条数超上限按标记时刻淘汰最旧的（不无限长）', async () => {
+    const results = Array.from({ length: MAX_DELIVERY_DISCARDS + 5 }, (_, index) => envelope(`task-${index}`));
+    const host = makeHost({ dataDir, results });
+    for (const item of results) {
+      await discardCall(host, { task_id: item.taskId, reason: REASON });
+    }
+
+    const ledger = readLedger(dataDir);
+    const kept = Object.keys(ledger.discards);
+    expect(kept.length).toBe(MAX_DELIVERY_DISCARDS);
+    // 淘汰的是**最早**标记的那几条（后标的不该被踢）。
+    expect(kept).not.toContain('task-0');
+    expect(kept).toContain(`task-${MAX_DELIVERY_DISCARDS + 4}`);
+  });
+});
