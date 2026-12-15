@@ -812,10 +812,23 @@ export async function startGatewayService(
   // 端口窄口：host.releaseDeploy 只要「给期望提交 → 回执」（actor / projectRoot 由工具层带）。
   const releaseDeploy = (input: { readonly expectedCommit?: string; readonly actor: string; readonly projectRoot: string }) =>
     releaseDeployNode.deploy(input);
+  // 交付血统重评口（@since mission_1797347877314_48 · R3）：待复核态里「唯一未过检查点是交付血统」的
+  //   编组任务，在读路径（stratix_mission_status）上重新问一遍血统 —— 已并回就受控关单。
+  //   落点是 service 进程持有的 core mission manager（与 stratix_mission_complete 同一条相位机、
+  //   同一道需求门、同一道血统门 —— 门禁不被绕过，只是同一道门跑两次）。
+  //   公共端点与副驾端点**同一个实例**（副驾白名单里也有 stratix_mission_status —— 同一把尺子）。
+  const missionLineageReevaluator = {
+    reevaluateDeliveryLineage: (
+      missionId: string,
+      reevaluateOptions: { readonly trigger?: string }
+    ) => service.mission.reevaluateDeliveryLineage(missionId, reevaluateOptions),
+  };
   const mcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,
     deliveryLineage,
+    // 交付血统重评口（@since mission_1797347877314_48 · R3）：公共端点与副驾端点同一个实例。
+    missionLineageReevaluator,
     drivers: booted.drivers,
     contextFile,
     // 参考图校验口（mission_1796617749404_46 S1）：公共端点与副驾端点同一把尺子。
@@ -876,6 +889,8 @@ export async function startGatewayService(
     taskResults,
     // 同一个探针实例（@since task_1797175679268_3）：正结论缓存跨两个端点存活。
     deliveryLineage,
+    // 交付血统重评口（@since mission_1797347877314_48 · R3）：副驾端点与公共端点同一个实例。
+    missionLineageReevaluator,
     drivers: booted.drivers,
     gapLedger,
     requirementGates,

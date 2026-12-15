@@ -64,6 +64,20 @@
 
 import { DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT } from '@stratix/task-engine';
 
+/**
+ * 血统重评的默认冷却（@since mission_1797347877314_48 · R3）：同一条编组任务两次重评的最小间隔。
+ *
+ * why 30 秒：读路径（有人看板）可能高频触发，而重评要真跑 git 探针 ——
+ *   30 秒足够让「父会话推完 master 后查板」这一轮命中，也把重复探针的次数压到最低。
+ */
+const DEFAULT_LINEAGE_REEVALUATION_COOLDOWN_MS = 30_000;
+
+/**
+ * 血统重评节流表的容量上限（@since mission_1797347877314_48 · R3）。
+ * why 有界：条目是历史 missionId —— 名册挤位后 id 不再出现，但表里还留着 ⇒ 超出按最旧淘汰。
+ */
+const MAX_LINEAGE_REEVALUATION_ENTRIES = 256;
+
 import type { CommandRejectionPort } from '../command-rejection';
 import { filterInstanceScope, mergeScopedTrim, scopeOf } from '../project/entity-scope';
 import { worldStore, type CoreStore } from '../store';
@@ -93,7 +107,10 @@ import {
 } from './dualtrack';
 import {
   describeLineageViolation,
+  findBlockingCheckpointNote,
   getMissionDeliveryLineageGuard,
+  isMissionLineageCheckpointNote,
+  MISSION_LINEAGE_CHECKPOINT_PREFIX,
   type MissionDeliveryLineageGuard,
   type MissionLineageVerdict,
 } from './lineage';
@@ -116,6 +133,14 @@ import {
   type MissionDecompositionIssue,
   type MissionDecompositionSpec,
 } from './machine';
+import {
+  decideLineageProbeOutcome,
+  describeMergedLineageCommits,
+  findUnsettledMissionTasks,
+  isLineageReevaluationThrottled,
+  type MissionLineageReevaluationCode,
+  type MissionLineageReevaluationResult,
+} from './reevaluation';
 
 /** 命令/调用被拒的机器可读原因。 */
 export type MissionRejectionCode =
@@ -241,7 +266,20 @@ export interface MissionManagerOptions {
   readonly deliveryLineageGuard?: MissionDeliveryLineageGuard;
   /** 同一编组任务的自动重派上限；缺省 3。手动父会话 reopen 不读这个配置。 */
   readonly maxAutomaticReassignments?: number;
+  /**
+   * **血统重评的冷却毫秒**（@since mission_1797347877314_48 · R3）：同一条编组任务两次重评的最小间隔。
+   *
+   * why 要冷却：重评要真跑 git 探针（`git merge-base --is-ancestor`，每条交付一次），
+   *   而重评的触发点是**读路径**（有人看板）—— 不节流的话，父会话每 10 秒查一次板
+   *   就是每 10 秒重跑一遍探针（读路径不许变成 IO 热点，docs/PERFORMANCE_GUIDELINES.md）。
+   *
+   * 缺省 30_000（30 秒）；0 = 不节流（单测与「刚推完就查板」的快路径用）。
+   */
+  readonly lineageReevaluationCooldownMs?: number;
 }
+
+/* 血统重评的结局码与结果类型住在 ./reevaluation（判据表模块）——
+ *   R4 起判据表是**纯函数单源**：manager 只取事实、跑动作，判定口径不写在动作里。 */
 
 /** 关单守门的结论：ok=true 放行；ok=false 连同给人看的 detail 一起拒绝（码目前只有需求门一种）。 */
 export type MissionCompletionGuardResult =
@@ -307,6 +345,32 @@ export interface MissionManager {
    * 关单只走 completeMission（显式）。
    */
   settleMission(missionId: string): MissionView | null;
+  /**
+   * **血统重评**（@since mission_1797347877314_48 · R3）—— 待复核态的编组任务若「唯一未过的检查点」
+   * 是「交付不在 master 血统」，就在一个可观测时机（读路径惰性重评）**重新跑一遍血统探针**：
+   *   探针说已并回 ⇒ 受控推进 awaiting_review → done（等价一次 stratix_mission_complete：
+   *   同一条相位机、同一道需求门、同一道血统门）。
+   *
+   * why 需要它（实证 mission_1797332780639_117，2026-12-15，砌墨 R3）：交付任务 completed 那一刻
+   *   编组任务落 awaiting_review 并记一条「交付不在 master 血统」的检查点；父会话随后合并 push
+   *   进 master，但**没有任何时机自动重评** ⇒ 这条单永远停在待复核，只能人工 stratix_mission_complete。
+   *
+   * why 只认「唯一未过检查点是血统」：别的门没过（需求门 / 人工评审 / 角色任务失败）时自动关单
+   *   就是绕过门禁 —— 那些情形本方法**一个字节都不改**（closed=false，相位原样不动）。
+   *
+   * @since mission_1797356576012_7 · R4 补两道门与审计：
+   *   ① **结算门**：名下全部角色任务已结算（进终态）才谈得上自动关单 ——
+   *      `settle` 迁移不看名下任务（第一个角色任务 completed 就落 awaiting_review），
+   *      那时兄弟任务可能还在跑 ⇒ 自动关单会把在跑的活一起关掉；
+   *   ② **审计**：自动关单那次的检查点写明「任务 id ↔ commit」（哪笔合并关掉了哪条编组，
+   *      可审计、可查询）；判据表（哪道门挡、给哪个结局码）在 ./reevaluation（纯函数）。
+   *
+   * @param trigger 触发时机（如 'mission_status 读面'）—— 原样写进关单那次的检查点留痕。
+   */
+  reevaluateDeliveryLineage(
+    missionId: string,
+    options?: { readonly trigger?: string }
+  ): MissionLineageReevaluationResult;
   /**
    * 角色任务失败检查点（@since mission_1796617843257_126）：仅 running 编组任务可记账，
    * 追加含角色任务 id 与失败原因的检查点，编组任务保持 running。
@@ -448,6 +512,14 @@ class Manager implements MissionManager {
   private readonly completionGuard?: MissionCompletionGuard;
   private readonly deliveryLineageGuard?: MissionDeliveryLineageGuard;
   private readonly maxAutomaticReassignments: number;
+  private readonly lineageReevaluationCooldownMs: number;
+  /**
+   * 血统重评的节流表（missionId → 上次重评时刻）。
+   *
+   * why 有界：条目随编组任务数增长，而名册本身有上限（MAX_MISSIONS）——
+   *   但历史 id 会一直留在表里 ⇒ 超过阈值按插入序淘汰最旧的（与台账同一纪律：内存有界）。
+   */
+  private readonly lineageReevaluationAt = new Map<string, number>();
   private seq = 0;
 
   constructor(options: MissionManagerOptions = {}) {
@@ -460,6 +532,10 @@ class Manager implements MissionManager {
     this.deliveryLineageGuard = options.deliveryLineageGuard;
     this.maxAutomaticReassignments = options.maxAutomaticReassignments
       ?? DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT;
+    this.lineageReevaluationCooldownMs = Math.max(
+      0,
+      options.lineageReevaluationCooldownMs ?? DEFAULT_LINEAGE_REEVALUATION_COOLDOWN_MS
+    );
   }
 
   createMission(input: {
@@ -751,8 +827,163 @@ class Manager implements MissionManager {
     const summary = verdict.violations.map(describeLineageViolation).join('；');
     this.checkpointMission(
       missionId,
-      `交付血统检查：${summary}（关单前须先合并进 master；纯报告交付豁免）`
+      `${MISSION_LINEAGE_CHECKPOINT_PREFIX}${summary}（关单前须先合并进 master；纯报告交付豁免）`
     );
+  }
+
+  /**
+   * **血统重评**（@since mission_1797347877314_48 · R3）—— 见 MissionManager 接口上的注释。
+   *
+   * 实现是五道门 + 一次受控推进（顺序即代价从低到高）：
+   *   ① 相位门：只重评待复核（awaiting_review）态的编组任务 —— 其它相位一个字都不碰；
+   *   ② 血统门：这条任务得**有**血统检查点（不是卡在血统上的任务不自动推进：
+   *      它在等别的东西 —— 人工复核 / 发版验证 —— 自动关单等于替父会话做决定）；
+   *   ③ **结算门（R4）**：名下**全部角色任务已结算**（进终态）才谈得上自动关单 ——
+   *      `settle` 迁移不看名下任务（每有一个角色任务 completed 就落一次 awaiting_review）
+   *      ⇒ 相位已是 awaiting_review 时兄弟任务可能还在跑：那批活儿的交付连证据都还没有；
+   *   ④ 其它门：没有别的未过检查点（需求门 / 人工评审 / 角色任务失败 / 基础设施失败……）——
+   *      需求门另外问一次关单守门端口（同一道门，fail closed），人工评审看 manualReviewReason；
+   *   ⑤ 探针：重新问一遍血统守门 —— 越线（still-off-master）或判不了（probe-unknown）
+   *      一律**维持待复核**（不猜、不误关）。
+   *
+   * 判定口径（哪一道门挡、给哪个结局码）全在 ./reevaluation 的**判据表**里（纯函数）——
+   *   本方法只做三件事：取事实、跑动作、留痕。
+   *
+   * 全过 ⇒ 先留痕（检查点写明「血统重评自动关单 + 触发时机 + 任务 id ↔ commit」），
+   *   再走 completeMission 受控推进 —— 相位机与两道门在里面**再跑一遍**
+   *   （守门不被绕过；只是同一道门跑两次）。
+   */
+  reevaluateDeliveryLineage(
+    missionId: string,
+    options: { readonly trigger?: string } = {}
+  ): MissionLineageReevaluationResult {
+    const trigger = options.trigger?.trim() || 'unknown';
+    const done = (
+      code: MissionLineageReevaluationCode,
+      closed: boolean,
+      evaluated: boolean,
+      detail: string | null
+    ): MissionLineageReevaluationResult => ({
+      missionId,
+      code,
+      closed,
+      trigger,
+      evaluated,
+      detail,
+    });
+
+    const current = this.store.getState().missions.find((item) => item.id === missionId);
+    if (!current) return done('not-found', false, false, '编组任务不存在');
+    // ① 相位门
+    if (current.phase !== 'awaiting_review') {
+      return done('not-awaiting-review', false, false, `当前相位是 ${current.phase}（只重评待复核态）`);
+    }
+    const checkpoints = current.checkpoints ?? [];
+    // ② 血统门：没有血统检查点 ⇒ 这条任务不是卡在血统上。
+    if (!checkpoints.some((checkpoint) => isMissionLineageCheckpointNote(checkpoint.note))) {
+      return done(
+        'no-lineage-checkpoint',
+        false,
+        false,
+        '没有「交付不在 master 血统」的血统检查点（不是卡在血统上的任务）'
+      );
+    }
+    // ③ 结算门（R4）：名下全部角色任务已结算才谈得上自动关单 ——
+    //   `settle` 迁移不看名下任务（每有一个角色任务 completed 就落一次 awaiting_review）⇒
+    //   相位已是 awaiting_review 时，兄弟任务可能还在跑：那批活儿的交付连证据都还没有。
+    const unsettled = findUnsettledMissionTasks(this.store.getState().tasks ?? [], missionId);
+    if (unsettled.length > 0) {
+      return done(
+        'tasks-not-settled',
+        false,
+        false,
+        `名下还有 ${unsettled.length} 条角色任务没结算（${unsettled.join('、')}）—— 活儿没干完不许关单`
+      );
+    }
+    // ④ 其它未过检查点（需求门 / 人工评审 / 角色任务失败 / 基础设施失败……）⇒ 行为完全不变。
+    const blocking = findBlockingCheckpointNote(checkpoints);
+    if (blocking) {
+      return done('other-checkpoint-open', false, false, `${blocking.label}：${blocking.note}`);
+    }
+    if (current.manualReviewReason) {
+      return done(
+        'other-checkpoint-open',
+        false,
+        false,
+        `人工评审待办（${current.manualReviewReason}）`
+      );
+    }
+    // 需求门：问**同一道**关单守门端口（fail closed —— 判不出就是没过）。
+    if (this.completionGuard) {
+      let guard: MissionCompletionGuardResult;
+      try {
+        guard = this.completionGuard(current);
+      } catch (error) {
+        guard = {
+          ok: false,
+          code: 'requirement-gate-not-passed',
+          detail: `守门判定出错：${error instanceof Error ? error.message : String(error)}`,
+        };
+      }
+      if (!guard.ok) {
+        return done('other-checkpoint-open', false, false, guard.detail);
+      }
+    }
+    // 冷却：读路径高频，重评要真跑 git —— 冷却期内不重跑（不碰 git）。
+    const now = this.now();
+    const last = this.lineageReevaluationAt.get(missionId);
+    if (isLineageReevaluationThrottled(now, last, this.lineageReevaluationCooldownMs)) {
+      return done(
+        'throttled',
+        false,
+        false,
+        `冷却期内（${now - (last ?? now)}ms < ${this.lineageReevaluationCooldownMs}ms）`
+      );
+    }
+    this.rememberLineageReevaluation(missionId, now);
+    // ⑤ 探针：重新问一遍血统（探针不缓存「未并回」的结论 ⇒ 每次重评都是新判）。
+    const verdict = this.evaluateDeliveryLineage(current);
+    // 探针结论 → 终局（判据表里的纯函数）：越线 / 判不了 ⇒ 维持待复核（不猜、不误关）；
+    //   没有守门（verdict 为 null）同样落在判据表里 —— 判不了就不判。
+    const outcome = decideLineageProbeOutcome(verdict);
+    if (!outcome.closable) {
+      return done(outcome.code, false, true, outcome.detail);
+    }
+    // 全过 ⇒ 留痕 + 受控推进（completeMission 里相位机与两道门会再跑一遍）。
+    //
+    // 留痕里带「任务 id ↔ commit」（R4）：SPEC 口径要求「哪笔合并关掉了哪条编组」
+    // 可审计、可查询 —— 光写一句「复核通过」查不出是哪笔变更关的单。
+    // 记的是交付自己的末端提交（已是 origin/master 的祖先）⇒ 事后可复算
+    // （`git merge-base --is-ancestor <commit> origin/master` 仍成立）。
+    const merged = describeMergedLineageCommits(outcome.mergedCommits);
+    this.checkpointMission(
+      missionId,
+      `血统重评自动关单（触发时机：${trigger}）：交付血统复核通过（已并回 master 血统）` +
+        (merged.length > 0 ? `（${merged}）` : '') +
+        '，推进 awaiting_review → done'
+    );
+    const closed = this.completeMission(missionId);
+    if (closed?.phase === 'done') {
+      return done('auto-closed', true, true, '血统重评通过，已受控关单（awaiting_review → done）');
+    }
+    // 关单那一刻被守门拒了（相位没变）—— 追一条纠正留痕（此时仍是非终态，检查点写得上去）。
+    this.checkpointMission(
+      missionId,
+      `血统重评未能自动关单（触发时机：${trigger}）：关单被守门拒绝，相位仍为 awaiting_review`
+    );
+    return done('close-rejected', false, true, '关单被守门拒绝（相位原样不动）');
+  }
+
+  /**
+   * 血统重评的节流记账（@since mission_1797347877314_48 · R3）：超出容量按最旧淘汰（内存有界）。
+   */
+  private rememberLineageReevaluation(missionId: string, at: number): void {
+    this.lineageReevaluationAt.set(missionId, at);
+    while (this.lineageReevaluationAt.size > MAX_LINEAGE_REEVALUATION_ENTRIES) {
+      const oldest = this.lineageReevaluationAt.keys().next();
+      if (oldest.done) break;
+      this.lineageReevaluationAt.delete(oldest.value);
+    }
   }
 
   noteTaskFailure(missionId: string, taskId: string, reason: string): MissionView | null {

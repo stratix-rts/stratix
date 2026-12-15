@@ -21,7 +21,7 @@
  * @since mission_1797133068050_9
  */
 
-import type { MissionView } from '../types';
+import type { MissionCheckpoint, MissionView } from '../types';
 
 /** 报告目录前缀：落在它下面的交付**不算代码改动**（报告分支从不合并是设计事实）。 */
 export const MISSION_REPORTS_PATH_PREFIX = 'reports/';
@@ -68,6 +68,22 @@ export interface MissionLineageViolation {
   readonly changedFiles: readonly string[];
 }
 
+/**
+ * 一条**已并回 master 血统**的交付（@since mission_1797356576012_7 · R4）——
+ *   审计证据源：「哪笔合并关掉了哪条编组」要能事后查得到。
+ *
+ * why 记交付的**末端提交**而不是 master 上的合并提交号：git 不直接暴露「哪个 merge 提交并了它」
+ *   （squash / rebase / 直推 master 都没有独立的合并提交可指）—— 判据能稳定拿到的锚点只有一个：
+ *   **交付自己的 head commit**（探针判它是 `origin/master` 的祖先）。记它 ⇒ 事后可复算：
+ *   `git merge-base --is-ancestor <commit> origin/master` 仍成立 ⇒ 这笔变更确实落在 master 血统上。
+ */
+export interface MissionLineageOnMaster {
+  /** 交付这条的角色任务 id（审计要能追到单）。 */
+  readonly taskId: string;
+  /** 交付的末端提交（已并回 master 血统 ⇒ 它是 origin/master 的祖先）。 */
+  readonly commit: string;
+}
+
 /** 血统判定的结论。 */
 export interface MissionLineageVerdict {
   /** true = 没有越线的代码交付（可以关单）。 */
@@ -76,6 +92,14 @@ export interface MissionLineageVerdict {
   readonly violations: readonly MissionLineageViolation[];
   /** 跳过原因（没有交付证据 / 探针判不了）—— 留痕用，让人知道「哪些没查」。 */
   readonly skipped: readonly string[];
+  /**
+   * **已并回 master 血统**的交付清单（@since mission_1797356576012_7 · R4）——
+   *   审计证据源：自动关单那刻把它写进检查点 ⇒ 「missionId ↔ merge commit」可审计、可查询。
+   *
+   * why 与 violations 互补而不是重复：violations 是「**还没**并回」的那批（判据翻之前留下的越线清单），
+   *   这一份是「**已经**并回」的那批（判据翻之后留下的落地凭据）—— 自动关单要落的正是后者。
+   */
+  readonly onMaster: readonly MissionLineageOnMaster[];
 }
 
 /**
@@ -130,6 +154,9 @@ export function evaluateMissionDeliveryLineage(
 ): MissionLineageVerdict {
   const violations: MissionLineageViolation[] = [];
   const skipped: string[] = [];
+  // 已并回 master 血统的交付（@since mission_1797356576012_7 · R4）：审计证据源 ——
+  //   自动关单那刻写进检查点 ⇒ 「missionId ↔ merge commit」可审计、可查询。
+  const onMaster: MissionLineageOnMaster[] = [];
 
   for (const item of evidence) {
     const commit = item.headCommit.trim();
@@ -144,7 +171,11 @@ export function evaluateMissionDeliveryLineage(
       // 探针炸了 = 判不了 ⇒ 跳过（不误杀）。理由进 skipped 留痕。
       result = 'unknown';
     }
-    if (result === 'ancestor') continue;
+    if (result === 'ancestor') {
+      // 已并回 master 血统 ⇒ 记下「哪个任务的那笔提交」并回去了（审计证据源，R4）。
+      onMaster.push({ taskId: item.taskId, commit });
+      continue;
+    }
     if (result === 'unknown') {
       skipped.push(`任务 ${item.taskId}：commit ${commit} 判不了（origin/master 缺失或 git 不可用，跳过）`);
       continue;
@@ -162,7 +193,7 @@ export function evaluateMissionDeliveryLineage(
     violations.push({ taskId: item.taskId, commit, changedFiles: codeFiles });
   }
 
-  return { ok: violations.length === 0, violations, skipped };
+  return { ok: violations.length === 0, violations, skipped, onMaster };
 }
 
 /** 空结论（没有要判的交付 ⇒ 放行）。 */
@@ -170,7 +201,118 @@ export const EMPTY_LINEAGE_VERDICT: MissionLineageVerdict = {
   ok: true,
   violations: [],
   skipped: [],
+  onMaster: [],
 };
+
+/* ── 血统检查点的标记与「未过检查点」判定（@since mission_1797347877314_48 · R3）────────
+ *
+ * why 需要标记：检查点的形状只有 `{ at, note }` 两个字段（core 契约见 packages/task-engine），
+ *   没有结构化的门标识 ⇒ 只能靠**行首标记**认「哪一条检查点记的是血统」。
+ *   标记写在**写侧与读侧共用的一份**地方（本文件）：改了写侧忘了改读侧 ⇒
+ *   重评路径认不出自己写的检查点 ⇒ 静默失效（最难查的一类 bug）。
+ */
+
+/**
+ * 自动收尾路径留的血统检查点行首（写侧用；读侧认的是下面那份标记表）。
+ *
+ * why 单独一个常量：写侧（manager 的 noteDeliveryLineageOnSettle）直接用它拼检查点 ——
+ *   写与读共用一份标记 ⇒ 改了文案不会把读侧认成别的检查点（静默失效的经典成因）。
+ */
+export const MISSION_LINEAGE_CHECKPOINT_PREFIX = '交付血统检查：';
+
+/**
+ * 血统检查点的行首标记（写侧与读侧共用一份）。
+ *
+ * 四条分别对应：① 自动收尾时留的越线点名（manager 的 noteDeliveryLineageOnSettle）；
+ * ② 关单被拒时留的越线点名（noteDeliveryLineage）；③ 血统重评自动关单的留痕；
+ * ④ 血统重评关单被守门拒时的留痕。
+ *
+ * @since mission_1797356576012_7 · R4 修正：R3 写的第三条是「交付血统重评」，
+ *   而写侧留痕的原文是「血统重评自动关单…」/「血统重评未能自动关单…」—— 两边对不上
+ *   ⇒ 读侧认不出自己写的检查点。本文件头说的正是「改了写侧忘了改读侧 ⇒ 静默失效」，
+ *   这里按写侧原文对齐（判定口径不变：命中的还是同一批血统留痕）。
+ */
+export const MISSION_LINEAGE_CHECKPOINT_MARKERS: readonly string[] = [
+  MISSION_LINEAGE_CHECKPOINT_PREFIX,
+  '交付血统越线',
+  '血统重评自动关单',
+  '血统重评未能自动关单',
+];
+
+/**
+ * 这条检查点是不是「血统检查点」—— 即这条编组任务曾因「交付不在 master 血统上」被点名。
+ *
+ * why 有这个判据：自动关单只认「**唯一未过检查点是血统**」的那些任务
+ * （见 manager.ts 的 reevaluateDeliveryLineage）—— 没有这条血统检查点，
+ * 说明这条任务根本不是卡在血统上（它在等别的东西：人工复核 / 发版验证），不该被自动推进。
+ */
+export function isMissionLineageCheckpointNote(note: string): boolean {
+  const value = note.trim();
+  return MISSION_LINEAGE_CHECKPOINT_MARKERS.some((marker) => value.startsWith(marker));
+}
+
+/**
+ * 挡着自动关单的一条「未过检查点」（命中了就是一条；没命中返回 null）。
+ *
+ * label = 挡住的是什么（人话，留痕用）；note = 检查点原文。
+ */
+export interface MissionBlockingCheckpoint {
+  /** 这条检查点挡住的是什么（人话）。 */
+  readonly label: string;
+  /** 检查点原文。 */
+  readonly note: string;
+}
+
+/**
+ * 「未过检查点」的判定规则（@since mission_1797347877314_48 · R3）。
+ *
+ * why 要这份规则：自动关单的准入是「唯一未过检查点是血统」——
+ *   撞上下面任何一条（需求门没裁定 / 角色任务失败没人处理 / 基础设施失败 / 零改动交付 /
+ *   人工评审待办）都说明**还有一道门没过** ⇒ 自动关单就是绕过门禁 ⇒ 一律**行为完全不变**。
+ *
+ * why 靠行首标记而不是结构化字段：检查点的形状只有 `{ at, note }`（core 契约不扩字段）。
+ *   规则表集中在这里（不散在调用点）—— 改一处就够，且每条都能指回它的写侧。
+ */
+const BLOCKING_CHECKPOINT_RULES: readonly {
+  readonly label: string;
+  readonly matches: (note: string) => boolean;
+}[] = [
+  // 需求门（requirement-gate.ts 的 decideRequirementGate 写的 checkpointNote）。
+  { label: '需求门未过', matches: (note) => note.startsWith('[需求门') },
+  // 角色任务失败检查点（core/mission/machine.ts 的 noteMissionTaskFailure）。
+  {
+    label: '角色任务失败未处理',
+    matches: (note) => note.startsWith('角色任务 ') && note.includes('失败：'),
+  },
+  // 基础设施相位失败（stratix-gateway/service/mission-report.ts 的 holdMissionForInfrastructureFailure）。
+  { label: '基础设施相位失败未处理', matches: (note) => note.includes('基础设施相位失败') },
+  // 零改动交付（同一处的 zero_change 分支）。
+  { label: '零改动交付未处理', matches: (note) => note.startsWith('零改动交付') },
+  // 人工评审待办（自动重派超限 ⇒ 转人工评审；manager 的 reopenMission）。
+  {
+    label: '人工评审待办',
+    matches: (note) => note.includes('转人工评审') || note.includes('自动重派已达上限'),
+  },
+];
+
+/**
+ * 找出挡着自动关单的那条「未过检查点」（没有 ⇒ null）。
+ *
+ * why 只报**第一条**：命中即停（不枚举）—— 调用方要的是「能不能自动关单」这个布尔，
+ *   多报几条只是在留痕里加噪音。
+ */
+export function findBlockingCheckpointNote(
+  checkpoints: readonly MissionCheckpoint[]
+): MissionBlockingCheckpoint | null {
+  for (const checkpoint of checkpoints) {
+    const note = checkpoint.note.trim();
+    if (note.length === 0) continue;
+    for (const rule of BLOCKING_CHECKPOINT_RULES) {
+      if (rule.matches(note)) return { label: rule.label, note };
+    }
+  }
+  return null;
+}
 
 /* ── 默认守门登记处（组合根注入用）────────────────────────────────────────────
  *
