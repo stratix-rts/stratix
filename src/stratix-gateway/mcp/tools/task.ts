@@ -170,6 +170,7 @@ import { getDatabase } from '../../../stratix-database';
 import {
   countCodePoints,
   optionalBoolean,
+  optionalEnum,
   optionalInteger,
   optionalObject,
   optionalString,
@@ -571,6 +572,41 @@ interface BaselineProcessError extends Error {
 
 const BASELINE_COMMAND_TIMEOUT_MS = 60_000;
 const BASELINE_COMMAND_MAX_BUFFER = 16 * 1024 * 1024;
+/**
+ * baselinePreflight 三档取值（mission_1797349682683_64 · baseline-preflight-default-fast）：
+ * fast 只预跑快速档命令、all 全部预跑（旧 true 语义）、off 完全不跑（旧 false 语义）；
+ * 缺省 fast —— typecheck / eslint 这类秒级命令不该等人工显式开启才受基线保护。
+ */
+const BASELINE_PREFLIGHT_MODES = ['fast', 'all', 'off'] as const;
+type BaselinePreflightMode = (typeof BASELINE_PREFLIGHT_MODES)[number];
+const DEFAULT_BASELINE_PREFLIGHT_MODE: BaselinePreflightMode = 'fast';
+/**
+ * 快速档前缀表：trim 后按「首段精确匹配」判定（确定性，不搞启发式）。表里的每一项都是
+ * 命令的**整词前缀**——`npm run typecheck` 必须整词命中，`npm run typecheck:clean` 这类
+ * 只共享了前缀字符的命令不算快速档（脚本名词表是开放的，:clean 是不是秒级没法静态担保）。
+ * 待跑段（typecheck 类是剩余参数，eslint 类是文件清单）以空白与命令首段隔开；
+ * `tsc` / `eslint` 裸命令（不带参数）也按快速档算。
+ */
+const FAST_BASELINE_COMMAND_PREFIXES: readonly { readonly kind: 'typecheck' | 'eslint'; readonly prefix: string }[] = [
+  { kind: 'typecheck', prefix: 'npm run typecheck' },
+  { kind: 'typecheck', prefix: 'tsc' },
+  { kind: 'typecheck', prefix: 'npx tsc' },
+  { kind: 'eslint', prefix: 'npx eslint' },
+  { kind: 'eslint', prefix: 'eslint' },
+];
+
+/**
+ * 快速档判定：trim 后逐项与 FAST_BASELINE_COMMAND_PREFIXES 精确匹配。
+ * 命中判据 = 命令整段等于表项，或表项后紧跟空白（整词前缀，不吞 `typecheck:clean`）；
+ * 复合命令（`x && y`）整段参与匹配，首段之外的部分不单独判 —— 判不了就不算快速档。
+ */
+export function isFastBaselineCommand(command: string): boolean {
+  const trimmed = command.trim();
+  return FAST_BASELINE_COMMAND_PREFIXES.some(({ prefix }) =>
+    trimmed === prefix || trimmed.startsWith(`${prefix} `) || trimmed.startsWith(`${prefix}\t`)
+  );
+}
+
 const SHELL_OPERATORS = new Set([';', '&', '&&', '|', '||']);
 const ESLINT_VALUE_OPTIONS = new Set([
   '-c', '--config', '-f', '--format', '-o', '--output-file', '--parser', '--parser-options',
@@ -1165,9 +1201,17 @@ async function runBaselinePreflight(
   }
 }
 
+/**
+ * baselinePreflight 的执行口径（mission_1797349682683_64 · baseline-preflight-default-fast）：
+ * fast 档只把「快速档前缀表」判中的命令送进基线 worktree 实跑，其余命令跳过（不实跑、
+ * 不算失败、不进回执 details.results）；all / off 与旧 boolean 语义逐字一致。
+ * 被跳过的命令在派单完成后照旧由 G2 交付门禁在任务 worktree 内真实执行 —— 预检跳过
+ * ≠ 验收放水。60 秒限时与拒派回执形状（invalid_arguments +
+ * details.reason=baseline_verification_failed）不变。
+ */
 async function preflightVerificationCommands(
   commands: readonly string[],
-  baselinePreflight: boolean,
+  baselinePreflight: BaselinePreflightMode,
   baseRef: string,
 ): Promise<void> {
   const baselineRoot = process.cwd();
@@ -1202,7 +1246,10 @@ async function preflightVerificationCommands(
   // 普通命令不做额外 await：保留幂等回查前既有的单一让点与在途挂载竞态边界。
   const environmentProbe = preflightVerificationEnvironment(commands);
   if (environmentProbe) await environmentProbe;
-  if (baselinePreflight) await runBaselinePreflight(commands, baseRef);
+  if (baselinePreflight === 'off') return;
+  const preflightCommands =
+    baselinePreflight === 'all' ? commands : commands.filter(isFastBaselineCommand);
+  if (preflightCommands.length > 0) await runBaselinePreflight(preflightCommands, baseRef);
 }
 
 export const taskAssignTool: ToolSpec = {
@@ -1228,7 +1275,7 @@ export const taskAssignTool: ToolSpec = {
     '派单前通道凭据预检：目标角色绑定的内置通道在 Adapter Manifest 声明的 requiredEnv 有任何缺失或空值，直接 invalid_arguments 零副作用拒收；message 点名通道与缺失变量，details 带 reason/agentKind/requiredEnv。dsh 配了合法自定义模型端点时按其 apiKeyEnv 检查；无凭据要求的通道与 custom 通道照旧受理。',
     '派单前静态预检默认开启：ESLint 验收命令若引用仓库 ignore 规则覆盖的路径，直接 invalid_arguments 零副作用拒收，并指出命令序号、路径与 ignore 规则。',
     '派单前验收命令环境预检：逐条检查首词可执行文件是否在 PATH；复合命令按 &&、;、|| 在单双引号与转义之外切段，逐段执行同一检查。Python -m 形态另有单段最长 10 秒、总计最长 30 秒的模块可导入性探测。确认缺失即 invalid_arguments 零副作用拒收，复合命令点名段序号且 details 带 segmentIndex；超时或探测失败仅记 skipped 日志，不误拒。',
-    'baselinePreflight=true 时另在 base_ref 对应的临时基线 worktree 串行实跑全部验收命令（每条上限 60 秒）；任一条非 0 或超时即零副作用拒收，回执带各条退出码；临时工作区与产物用后即清。缺省 false，不实跑。',
+    'baselinePreflight 是基线预检档位（fast / all / off，缺省 fast）：fast 只在 base_ref 对应的临时基线 worktree 串行实跑快速档命令（npm run typecheck / tsc / npx tsc / npx eslint / eslint 整词前缀，确定性前缀表判定），jest / npm test / build 这类长套件跳过不实跑；all 全部实跑（旧 true 语义，长套件场景显式选它）；off 完全不跑（旧 false 语义）。实跑的每条上限 60 秒，任一条非 0 或超时即零副作用拒收，回执带各条退出码；临时工作区与产物用后即清。true / false 旧拼写不收（invalid_arguments，键名逐字纪律同样适用于取值）。',
     'worker 返回 done 后，G2 会在 worktree 内真实逐条执行验证并审计 baseCommit 到当前工作区的已跟踪/untracked 文件；forbidden 优先，越界或验证失败均走 failed。',
     '派单前续 WIP 预检：受理时若探到同一 baseCommit 上已压着未提交改动（登记处里目录还在的保留 worktree）或已提交未合并改动（同名分支视角），逐文件比对本次 allowedPaths；有任何触点落在合同之外即 invalid_arguments 零副作用拒收（不建单、不建工作区、不占角色、不起 CLI），details 逐文件点名越界触点 —— 这些文件不在合同内，worker 无法交付它们，派了就是注定越界的废单。探针缺席 / 判不了（基点不可达、git 不在）/ 无 WIP / 触点全部在合同内 ⇒ 行为与回执形状逐字不变。',
     'allowForeign（缺省 false）只豁免本预检：显式 true 时越界触点存在也放行派单，但 console.warn 警示留痕、回执 wipPreflight 记 allowed_foreign 与越界清单；交付门禁 G2 的事后审计语义一字不动 —— 允许写入 ≠ 允许交付，越界文件在交付时仍判 write_scope_violation。缺省 false 时本参数不改变任何既有行为。',
@@ -1334,9 +1381,10 @@ export const taskAssignTool: ToolSpec = {
         description: '是否允许零改动交付。缺省 false：相对基线没有非空合并 diff 时任务 failed(zero_change)；只读调研/验收任务应显式传 true，零改动才可 completed。',
       },
       baselinePreflight: {
-        type: 'boolean',
-        default: false,
-        description: '显式 true 时在 base_ref 对应的临时基线 worktree 串行实跑全部 verificationCommands（每条 60 秒上限）；任一非 0 或超时即 invalid_arguments 零副作用拒收，details.results 带各条退出码。缺省 false，不实跑。',
+        type: 'string',
+        enum: [...BASELINE_PREFLIGHT_MODES],
+        default: DEFAULT_BASELINE_PREFLIGHT_MODE,
+        description: '基线预检档位：fast（缺省）只在临时基线 worktree 实跑快速档命令（npm run typecheck / tsc / npx tsc / npx eslint / eslint 整词前缀，每条 60 秒上限），jest / npm test 等长套件跳过不实跑；all 全部实跑（长套件场景显式选它）；off 完全不跑。任一实跑命令非 0 或超时即 invalid_arguments 零副作用拒收，details.results 带各条退出码。true / false 旧拼写拒收。',
       },
       allowForeign: {
         type: 'boolean',
@@ -1412,7 +1460,8 @@ export const taskAssignTool: ToolSpec = {
       });
     }
     const workspace = { ...workspaceValue, delivery: requiredDelivery(args) };
-    const baselinePreflight = optionalBoolean(args, 'baselinePreflight', false);
+    const baselinePreflight =
+      optionalEnum(args, 'baselinePreflight', BASELINE_PREFLIGHT_MODES) ?? DEFAULT_BASELINE_PREFLIGHT_MODE;
     await preflightVerificationCommands(
       workspace.delivery?.verificationCommands ?? [],
       baselinePreflight,
