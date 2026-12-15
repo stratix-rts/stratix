@@ -1,24 +1,12 @@
 /**
- * 单测：**窗光四态**（world/objects/task-building.ts + core 的窗光色表）。
- *   任务：mission_1796651148230_5「夜里窗光按任务状态点窗」。
- * 覆盖：
- *   ① 任务状态 → 窗光四态（琥珀=推进/待批，翠绿=完成，绯红=失败，灰=取消）；
- *   ② 对账板把窗光四态带进建筑模型（渲染层据此点窗）；
- *   ③ 四态的颜色复用语义色（任务类型不占色相），取消态用仓内既有中性灰；
- *   ④ 失败与取消分得开（老实现把两者并成一个 failed 布尔）。
+ * D1 后设施窗光只随昼夜环境色变化；任务四色仍保留在 core 词表，但不进入建筑模型。
  *
  * @jest-environment node
  */
 
 import { NEUTRAL_GRAY, VISUAL_PALETTE, type WindowLightState } from '../../../core/theme/visual-spec';
 import type { CharacterTask, MissionView } from '../../../core/types';
-
-import {
-  MapBoard,
-  buildingCancelled,
-  buildingFailed,
-  windowLightStateFor,
-} from '../task-building';
+import { MapBoard } from '../task-building';
 
 function makeTask(
   id: string,
@@ -42,62 +30,61 @@ function makeMission(id: string): MissionView {
   return { id, title: `区域 ${id}`, phase: 'running', unitIds: [], createdAt: 1 };
 }
 
-describe('任务状态 → 窗光四态', () => {
-  test('推进 / 待批 → 琥珀（progress）', () => {
-    expect(windowLightStateFor(makeTask('t1', 'queued'))).toBe('progress');
-    expect(windowLightStateFor(makeTask('t2', 'running'))).toBe('progress');
-    expect(windowLightStateFor(makeTask('t3', 'awaiting_approval'))).toBe('progress');
+describe('任务状态不再映射为建筑窗光', () => {
+  test('推进与待批任务共用静态设施，不携带 progress 窗光字段', () => {
+    const result = new MapBoard().sync([], [
+      makeTask('t1', 'queued'), makeTask('t2', 'running'), makeTask('t3', 'awaiting_approval'),
+    ]);
+    expect(result.facilities).toHaveLength(1);
+    expect(result.facilities[0]).not.toHaveProperty('windowLight');
+    for (const building of result.buildings) expect(building).not.toHaveProperty('windowLight');
   });
 
-  test('完成 → 翠绿（success）；失败 → 绯红（danger）；取消 → 灰（cancelled）', () => {
-    expect(windowLightStateFor(makeTask('t4', 'completed'))).toBe('success');
-    expect(windowLightStateFor(makeTask('t5', 'failed'))).toBe('danger');
-    expect(windowLightStateFor(makeTask('t6', 'cancelled'))).toBe('cancelled');
+  test('完成、失败、取消不映射为 success / danger / cancelled 建筑窗光', () => {
+    const result = new MapBoard().sync([], [
+      makeTask('t4', 'completed'), makeTask('t5', 'failed'), makeTask('t6', 'cancelled'),
+    ]);
+    expect(result.facilities).toHaveLength(1);
+    expect(Object.keys(result.facilities[0])).toEqual(['id', 'regionId', 'x', 'y', 'facilityType']);
   });
 
-  test('失败与取消**分得开**（老实现并成一个 failed 布尔，窗光就分不出两种结局）', () => {
-    const failed = windowLightStateFor(makeTask('t7', 'failed'));
-    const cancelled = windowLightStateFor(makeTask('t8', 'cancelled'));
-    expect(failed).not.toBe(cancelled);
-    // 「工地停了」这件事两者都成立（停工标记照旧），但**失败位与取消位分开**
-    // （task-214 契约增补③：表现层分得出「出了问题」与「不做了」）。
-    expect(buildingFailed(makeTask('t7', 'failed'))).toBe(true);
-    expect(buildingCancelled(makeTask('t7', 'failed'))).toBe(false);
-    expect(buildingFailed(makeTask('t8', 'cancelled'))).toBe(false);
-    expect(buildingCancelled(makeTask('t8', 'cancelled'))).toBe(true);
+  test('失败与取消在建筑侧不再靠布尔位或窗色区分，设施身份保持一致', () => {
+    const board = new MapBoard();
+    const failed = board.sync([], [makeTask('t7', 'failed')]);
+    const cancelled = board.sync([], [makeTask('t7', 'cancelled')]);
+    expect(cancelled.facilities).toEqual(failed.facilities);
+    expect(cancelled.buildings[0]).toEqual(failed.buildings[0]);
   });
 });
 
-describe('对账板：窗光四态进建筑模型', () => {
-  test('每栋建筑都带自己的窗光四态', () => {
-    const board = new MapBoard();
-    const result = board.sync(
+describe('对账板：窗光字段退出建筑模型', () => {
+  test('多种任务状态混排只产生去重设施，锚点与设施都无 windowLight', () => {
+    const result = new MapBoard().sync(
       [makeMission('m1')],
       [
-        makeTask('t1', 'running', 'm1'),
-        makeTask('t2', 'completed', 'm1'),
-        makeTask('t3', 'failed', 'm1'),
-        makeTask('t4', 'cancelled', 'm1'),
+        makeTask('t1', 'running', 'm1'), makeTask('t2', 'completed', 'm1'),
+        makeTask('t3', 'failed', 'm1'), makeTask('t4', 'cancelled', 'm1'),
       ]
     );
-    const byId = new Map(result.buildings.map((building) => [building.id, building]));
-    expect(byId.get('t1')?.windowLight).toBe('progress');
-    expect(byId.get('t2')?.windowLight).toBe('success');
-    expect(byId.get('t3')?.windowLight).toBe('danger');
-    expect(byId.get('t4')?.windowLight).toBe('cancelled');
+    expect(result.facilities).toHaveLength(1);
+    for (const building of result.buildings) expect(building).not.toHaveProperty('windowLight');
+    expect(result.facilities[0]).not.toHaveProperty('windowLight');
   });
 
-  test('状态跳变时窗光跟着跳（渲染层据此改窗色）', () => {
+  test('状态跳变时设施与工位几何不跳，区域点亮仍按任务完成事实工作', () => {
     const board = new MapBoard();
-    board.sync([makeMission('m1')], [makeTask('t1', 'running', 'm1')]);
+    const running = board.sync([makeMission('m1')], [makeTask('t1', 'running', 'm1')]);
     const done = board.sync([makeMission('m1')], [makeTask('t1', 'completed', 'm1')]);
-    expect(done.buildings[0].windowLight).toBe('success');
+    expect(done.facilities).toEqual(running.facilities);
+    expect(done.buildings[0]).toEqual(running.buildings[0]);
+    expect(done.clearedRegionIds).toEqual(['m1']);
     const failed = board.sync([makeMission('m1')], [makeTask('t1', 'failed', 'm1')]);
-    expect(failed.buildings[0].windowLight).toBe('danger');
+    expect(failed.facilities).toEqual(running.facilities);
+    expect(failed.clearedRegionIds).toEqual([]);
   });
 });
 
-describe('四态的颜色：复用语义色（任务类型不占色相）', () => {
+describe('四态颜色词表：core 语义保持原样', () => {
   test('三态复用语义色，取消态用仓内既有中性灰', () => {
     const expected: Record<WindowLightState, string> = {
       progress: VISUAL_PALETTE.progress,
@@ -109,7 +96,6 @@ describe('四态的颜色：复用语义色（任务类型不占色相）', () =
     expect(expected.success).toBe(VISUAL_PALETTE.success);
     expect(expected.danger).toBe(VISUAL_PALETTE.danger);
     expect(expected.cancelled).toBe(NEUTRAL_GRAY);
-    // 四态是四种**看得出来的**光（不是同一色换名字）。
     expect(new Set(Object.values(expected)).size).toBe(4);
   });
 });

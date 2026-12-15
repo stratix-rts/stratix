@@ -141,17 +141,21 @@ describe('unitPoseAt：pinned 优先 + 投影随事件变化', () => {
     expect(worldAt(1_500, EVENTS, PINNED, buildings)).toEqual(worldAt(1_500, EVENTS, PINNED, buildings));
   });
 
-  test('worldAt：整图快照给出在场角色与建筑相位', () => {
+  test('worldAt：整图快照给出去重静态设施，相位只属于单位', () => {
     const snapshot = worldAt(2_500, EVENTS, [], buildings);
     expect(snapshot.at).toBe(2_500);
     expect(snapshot.units.map((unit) => unit.characterId)).toEqual(['ch_a']);
     expect(snapshot.units[0].phase).toBe('running');
-    const t1 = snapshot.buildings.find((item) => item.id === 't1');
-    expect(t1?.phase).toBe('running');
-    expect(t1?.state).toBe('building');
-    // 完工事件之后 ⇒ 建筑转完工。
+    expect(snapshot.buildings).toHaveLength(1);
+    expect(snapshot.buildings[0]).toMatchObject({
+      id: 'stratix:region:unassigned:facility:workshop',
+      facilityType: 'workshop',
+    });
+    expect(snapshot.buildings[0]).not.toHaveProperty('phase');
+    expect(snapshot.buildings[0]).not.toHaveProperty('state');
     const later = worldAt(3_500, EVENTS, [], buildings);
-    expect(later.buildings.find((item) => item.id === 't1')?.state).toBe('done');
+    expect(later.buildings).toEqual(snapshot.buildings);
+    expect(later.units[0].phase).toBe('completed');
   });
 
   test('控制拍与 reset 不参与投影（它们是控制流，不是内容）', () => {

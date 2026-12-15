@@ -36,7 +36,7 @@ jest.mock('phaser', () => {
 });
 
 import type { CharacterTask, MissionView, Point, UnitView } from '../../core/types';
-import { MapBoard, type BuildingState, type MapSyncResult } from '../objects/task-building';
+import { MapBoard, type MapSyncResult } from '../objects/task-building';
 import { ReplayBoard } from '../objects/replay-board';
 import { TaskFxBoard } from '../objects/task-fx';
 import { UnitRegistry } from '../objects/unit-registry';
@@ -56,7 +56,6 @@ interface UnitRegistryInternals {
 interface MapBoardInternals {
   nextSlot: number;
   regionSlots: Map<string, number>;
-  lastStates: Map<string, BuildingState>;
   clearedRegions: Set<string>;
 }
 
@@ -137,9 +136,8 @@ describe('BattlefieldScene.init()：切副本前的显式清理（M1-09）', () 
     expect(fxInternals(boards.taskFx).markers.size).toBe(0);
     expect(boards.replayBoard.list()).toHaveLength(0);
 
-    // 槽位表 / 上次态 / 已点亮区域一并清空（M1-08 的对称析构被真正用上）
+    // 槽位表与已点亮区域一并清空；建筑相位历史已随 D1 移除。
     expect(mapInternals(boards.mapBoard).regionSlots.size).toBe(0);
-    expect(mapInternals(boards.mapBoard).lastStates.size).toBe(0);
     expect(mapInternals(boards.mapBoard).clearedRegions.size).toBe(0);
     // 恢复站位与落位游标也归零（否则新副本的单位会接着旧副本的站位排）
     expect(unitInternals(boards.units).restoredPositions).toBeUndefined();
@@ -169,7 +167,7 @@ describe('BattlefieldScene.init()：切副本前的显式清理（M1-09）', () 
 
     const geometry = scene.getMapBoardGeometry();
     expect(geometry?.regions).toBe(rendered[0]?.regions);
-    expect(geometry?.buildings).toBe(rendered[0]?.buildings);
+    expect(geometry?.facilities).toBe(rendered[0]?.facilities);
     expect(published).toEqual([geometry]);
 
     scene.init();

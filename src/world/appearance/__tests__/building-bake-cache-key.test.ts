@@ -23,7 +23,9 @@ describe('建筑烘焙缓存键', () => {
       BUILDING_COMPOSER_VERSION,
     ]);
     expect(buildingLayerKey(BASE, 'wall')).toBe(`${key}__wall`);
-    expect(buildingCanonicalForm(BASE)).toBe('variant=tower\nrecipe=standard\nseed=42');
+    expect(buildingCanonicalForm(BASE)).toBe(
+      'variant=tower\nrecipe=standard\nrecipeSignature=\nseed=42'
+    );
   });
 
   test.each([
