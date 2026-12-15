@@ -28,7 +28,7 @@ import { countCodePoints, requireString, truncateText } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
 import type { ToolSpec } from '../types';
 
-import { CHARACTER_NOT_IN_ACTIVE_INSTANCE, guardCharacter } from './common';
+import { CHARACTER_NOT_IN_ACTIVE_INSTANCE, guardCharacter, readCharacterWorldState } from './common';
 
 /** 发言内容的码点上限（schema 同值）。 */
 const MAX_MESSAGE_LEN = 8000;
@@ -124,7 +124,9 @@ export const chatSendTool: ToolSpec = {
     // ── 角色守门（与派单同一份口径：在档 / 绑了 agent / CLI 已检出 / 不离线）──
     //    findCharacterRecord（mission_1796650494948_11 R2）：store 里没有时回查在档角色 ——
     //    「在档但被换出活跃副本」与「不存在」分开报；两档都是拒绝，不放宽守门。
-    const character = guardCharacter(host.getWorldState(), characterId, 'chat', host.findCharacterRecord);
+    // ★ 路线 B（task_1797315546311_14）：守门读**角色归属副本**那份（缺省沙盒）——
+    //   界面切副本 / 退大厅不再把名册读空（对话不再回 unknown_character / character_not_in_active_instance）。
+    const character = guardCharacter(readCharacterWorldState(host, characterId), characterId, 'chat', host.findCharacterRecord);
 
     // ── 委托给持有 chat-service 的那一侧跑这一轮 ──
     const outcome = await sendChatRound(character.id, messageRaw);

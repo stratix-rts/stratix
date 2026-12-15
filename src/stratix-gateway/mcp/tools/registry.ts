@@ -17,7 +17,7 @@ import type { WorldState } from '../../../core/types';
 import { toToolResult } from '../envelope';
 import type { ToolSpec } from '../types';
 
-import { characterOnline } from './common';
+import { characterOnline, readWorldState } from './common';
 import { SCOPE_TOKEN_ARG_PROPERTY } from './pull';
 
 export const registryTool: ToolSpec = {
@@ -36,8 +36,9 @@ export const registryTool: ToolSpec = {
     'consistent=一致 / mismatch=不一致并暴露两边值 / unbound=无运行态绑定 / undeclared=契约标签不可见 ——',
     '运行态绑定是派单通道的唯一权威；契约标签读口未接时如实报 undeclared/unbound，不冒充一致）、',
     'units（战场单位：id、名字、关联角色、忙闲）。**不含**角色人设全文与外部会话凭据。列表按 id 字典序稳定排序。',
-    'active_instance_id 是当前活跃副本（大厅态为 null）：名册只列活跃副本世界态里的角色 —— 名册里没有、但角色确实在档的，是它所在的副本被切走了',
-    '（派单 / 对话会得到 character_not_in_active_instance，让界面切回该角色所在的副本）。',
+    '名册列的是**驾驶面那本副本**（缺省默认沙盒 wsp_sandbox —— 界面切副本 / 退大厅不再改这份名册）：不在这一本里的角色不在这份名册里；',
+    '派单 / 对话按**角色归属副本**取数（角色在哪本就按哪本判，缺省沙盒），所以名册里没有的角色也可能仍能派单 —— 换个 id 试，或直接派。',
+    'active_instance_id 是界面当前所在的副本（大厅态为 null）—— 进程级事实，不随名册口径变。',
     '错误：internal_error。',
   ].join('\n'),
   inputSchema: {
@@ -49,7 +50,7 @@ export const registryTool: ToolSpec = {
   errors: ['internal_error'],
   readOnly: true,
   handler: (_args, host) => {
-    const state = host.getWorldState();
+    const state = readWorldState(host);
 
     const agents = [...(state.detectedAgents ?? [])].sort((a, b) =>
       a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0

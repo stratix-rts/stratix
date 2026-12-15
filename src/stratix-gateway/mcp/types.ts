@@ -67,7 +67,7 @@ import type { MissionManager } from '../../core/mission';
 import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
 import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot';
 import type { SessionReadPort } from '../../core/session/types';
-import type { CharacterView, HudCommand, WorldState } from '../../core/types';
+import type { CharacterView, HudCommand, ProjectInstanceId, WorldState } from '../../core/types';
 import type {
   TaskPathAuthorizationInput,
   TaskPathAuthorizationOutcome,
@@ -584,6 +584,19 @@ export interface EvalOptimizeDecisionPort {
 export interface McpHost {
   /** 只读：当前世界态快照（WorldState 投影）。 */
   readonly getWorldState: () => WorldState;
+  /**
+   * 只读：**按副本**读世界态（@since task_1797315546311_14 · 路线 B）。
+   *
+   * why 是端口：`getWorldState` 给的是「store 当前装的那本副本」—— 界面一切副本 / 一退大厅，
+   *   store 就整份替换（instance-loader 的 `replaceEntities`），驾驶面（MCP 工具只读 store 的那一侧）
+   *   于是把别的副本的实体换没了（2026-12-07 真机事故：派单回 unknown_character）。
+   *   owner 拍板的路线 B：驾驶面**按副本显式取数、缺省默认沙盒**（`wsp_sandbox`），
+   *   界面切副本 / 退大厅不再影响驾驶面读数；界面投影语义不变。
+   *
+   * 缺省 = 宿主没有按副本取数的通路（夹具 / stdio 等）⇒ 不挂这个键 ⇒ 工具层回落到
+   *   `getWorldState()`（行为逐字不变）。生产实现见 context.ts（app 层各副本实体镜像）。
+   */
+  readonly getWorldStateForInstance?: (instanceId: ProjectInstanceId) => WorldState;
   /** 写：投递一条 HudCommand 到 core 总线（由 core runtime 裁决与落库）。 */
   readonly dispatchCommand: (command: HudCommand) => void;
   /** 只读：取任务输出**全文**（SQLite 投影）；取不到返回 null（此时回摘要）。 */

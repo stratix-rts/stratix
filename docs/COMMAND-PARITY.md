@@ -86,6 +86,17 @@ env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PAR
 | `pipeline.start` | GAP | — | mission_1796679285548_11 | 启动一条流水线，MCP 无工具。 |
 | `character.appearance.update` | GAP | — | mission_1796679285548_11 | 改角色外观；stratix_character_edit 不含外观。 |
 
+## `project.enter` / `project.exit` 的读数口径（@since task_1797315546311_14 · 路线 B）
+
+上面两条 UI_ONLY 的裁决（账本原文：**MCP 不持有「当前项目」视图态，各工具显式传 instance**）本轮**落到代码里**了 —— 账本与矩阵表两行原文不变（裁决本身没变，只是从「约定」变成「实现」）。
+
+- **事故背景**（`reports/weak-model/mission_unknown_character_root_cause.md`）：core 的状态层纪律是「一份 store 一次只装一个副本的实体」—— `project.enter` / `project.exit` 走 `store.replaceEntities(...)` 整份替换；界面一切副本 / 一退大厅，MCP 驾驶面（只读 store 的那一侧）就把**别的副本的实体**换没了（2026-12-07 真机事故：`stratix_task_assign` 连续回 `unknown_character`）。
+- **本轮的裁决（owner 拍板两次）**：**驾驶面按副本显式取数，缺省默认沙盒 `wsp_sandbox`** —— 界面切副本 / 退大厅**不再影响驾驶面读数**；界面投影语义不变（界面停在别的副本时仍然只看到那个副本的实体）。
+- **落点**：`McpHost` 新增只读端口 `getWorldStateForInstance(instanceId)`（生产实现 = app 层「各副本实体镜像」，见 `src/app/services/persistence/instance-loader-mirror.ts`）；工具层经 `src/stratix-gateway/mcp/tools/common.ts` 的 `readWorldState(host, instanceId)` 取数。
+- **各工具的缺省**：`stratix_registry`（名册）与 `stratix_world_snapshot`（战场快照）缺省读**沙盒那份**；角色守门（派单 / 对话）读**角色归属副本**那份（角色在活 store 里就在活 store 那本，否则回落到驾驶面那份，缺省沙盒）；`stratix_context_*` 的 `instance_id` 缺省 = 沙盒（显式传别的副本照旧）；**各工具的入参契约一个字没改**（没有新增必填参数）。
+- **仍然只读界面那一份的**（本轮刻意不改，各有理由）：写后回读与差分基准（写落在 store 当前装的那本副本里，回读必须读同一处）、作用域判据（驱动权归属 / 交付归属 / 端点作用域 —— 错误信封里的 `active_instance` 逐字不变）、界面投影本身。
+- **仍未修的另一半（需升级）**：读数已经按副本分层，**写路径仍跟着界面当前装的那本副本**（core 的 `assignTask` 用 `target.instanceId ?? scopeOf(state.activeInstanceId)`）；彻底修好需要 instance 存储模型级的改动（超出读数层）。详见 `reports/weak-model/task_1797315546311_14.md` §6。
+
 ## 新增命令怎么登记
 
 三步，缺一步测试就红：
