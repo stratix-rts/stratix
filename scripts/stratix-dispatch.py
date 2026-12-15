@@ -1027,7 +1027,7 @@ def wait_until_terminal(base: str, task_id: str, overall_timeout: float | None =
                 raise TimeoutError(f"等待任务 {task_id} 超过 {overall_timeout} 秒")
             timeout_ms = min(timeout_ms, remaining_ms)
         waited = call(base, "stratix_task_wait", {
-            "task_id": task_id,
+            "taskId": task_id,
             "timeout": timeout_ms,
         }, timeout=timeout_ms / 1000 + 5)
         if on_wait is not None:
@@ -1070,7 +1070,7 @@ def run_result(base: str, task_id: str, wait: bool, wait_timeout: float | None) 
     """
     if not wait:
         try:
-            envelope = call(base, "stratix_task_result", {"task_id": task_id})
+            envelope = call(base, "stratix_task_result", {"taskId": task_id})
         except Exception as error:
             print(f"读取任务 {task_id} 结果失败: {error}", file=sys.stderr)
             return 1
@@ -1089,7 +1089,7 @@ def run_result(base: str, task_id: str, wait: bool, wait_timeout: float | None) 
     except TimeoutError as error:
         payload = {
             "timed_out": True,
-            "task_id": task_id,
+            "taskId": task_id,
             "error": str(error),
         }
         if last_waited:
@@ -1103,7 +1103,7 @@ def run_result(base: str, task_id: str, wait: bool, wait_timeout: float | None) 
 
     print(f"等待到终态: {json.dumps(waited, ensure_ascii=False)}", file=sys.stderr)
     try:
-        final = call(base, "stratix_task_result", {"task_id": task_id})
+        final = call(base, "stratix_task_result", {"taskId": task_id})
     except Exception as error:
         print(f"读取任务 {task_id} 结果失败: {error}", file=sys.stderr)
         return 1
@@ -1394,7 +1394,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         waited = wait_until_terminal(base, task_id, a.wait_timeout)
         print_json(waited)
-        final = call(base, "stratix_task_result", {"task_id": task_id})
+        final = call(base, "stratix_task_result", {"taskId": task_id})
         print_json(final)
     return 0
 

@@ -2820,7 +2820,7 @@ export const taskCancelTool: ToolSpec = {
  *   抄两份必漂移；tools/list 的 description 引用同一口径。
  */
 const STEER_ARGUMENT_CONTRACT =
-  '本工具参数契约（一次列全）：必填 task_id、by。' +
+  '本工具参数契约（一次列全）：必填 taskId、by。' +
   'instruction 与 allowed_paths+reason 二选一，不可同时给出。' +
   `普通追加 = instruction（trim 后 1..${MAX_TASK_STEER_INSTRUCTION_LEN} 码点）；` +
   '补授权 = allowed_paths（非空 repo-relative 路径数组，禁绝对路径、..、反斜杠、.git）+ reason（1..2000 码点，写进授权审计）。' +
@@ -2834,7 +2834,7 @@ export const taskSteerTool: ToolSpec = {
   argumentContract: STEER_ARGUMENT_CONTRACT,
   description: [
     '给任务追加一条指令，或为 G2 写范围合同增补 allowed_paths。',
-    '必填 task_id、by；instruction 与 allowed_paths+reason 二选一不可同给 —— 写错时 invalid_arguments 的 hint 会一次性带全参数契约，照它改一轮就能对，不用试错。',
+    '必填 taskId、by；instruction 与 allowed_paths+reason 二选一不可同给 —— 写错时 invalid_arguments 的 hint 会一次性带全参数契约，照它改一轮就能对，不用试错。',
     '普通追加（instruction）：中止当前那一轮，按新指令再跑一轮（同会话续一轮 resume / 重发原合同 restart），任务全程仍是 running。',
     '补授权（allowed_paths + reason）：只增量合并允许写入的 repo-relative 路径，不删除既有条目、不修改 forbiddenPaths；落授权审计。已有 G2 审计时，在同一 worktree 重跑全部 verificationCommands 与写范围门禁。',
     '何时用：运行中改口径用 instruction；SPEC 漏授权导致或可能导致 write_scope_violation 时用 allowed_paths。',

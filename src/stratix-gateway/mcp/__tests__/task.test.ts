@@ -3106,7 +3106,7 @@ describe('stratix_task_steer：invalid_arguments 一次性带全参数契约（m
         + `键名逐字按 tools/list 广播的 schema 写（拼写变体不做静默兼容）；${contractOf()}`,
       );
       // 契约里必须同时说清必填与互斥 —— 三轮试错的另两问都在第一发答完。
-      expect(contractOf()).toContain('必填 task_id、by');
+      expect(contractOf()).toContain('必填 taskId、by');
       expect(contractOf()).toContain('不可同时给出');
     }
   });
@@ -3140,7 +3140,7 @@ describe('stratix_task_steer：invalid_arguments 一次性带全参数契约（m
   });
 
   it('契约与 tools/list description 同口径：description 明写必填与二选一', () => {
-    expect(taskSteerTool.description).toContain('必填 task_id、by');
+    expect(taskSteerTool.description).toContain('必填 taskId、by');
     expect(taskSteerTool.description).toContain('二选一不可同给');
   });
 });
