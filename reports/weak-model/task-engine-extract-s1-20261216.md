@@ -203,26 +203,45 @@ $ npx eslint src/core/task/queue-reason.ts src/core/task/worker-result.ts --max-
 
 ## 6. 写范围核对
 
-本单 diff（`git diff master --stat`）共 8 个文件，全部落在派单允许的范围内：
+本单 diff（对**派单基线** `fe195e98` 取的 `git diff fe195e98 --stat`）共 9 个文件，
+全部落在派单允许的范围内：
 
 ```
 packages/task-engine/src/index.ts                       |   6 +
 packages/task-engine/src/pull-task.ts                   |  18 +
 packages/task-engine/src/queue-reason.ts                | 243 +++++++++++
-packages/task-engine/src/worker-result.ts               | 428 +++++++++++++++++++
+packages/task-engine/src/worker-result.ts               | 431 +++++++++++++++++++
 packages/task-engine/tests/queue-reason.test.ts         | 145 ++++++-
 packages/task-engine/tests/worker-result.test.ts        | 111 ++++++-
+reports/weak-model/task-engine-extract-s1-20261216.md   | 231 ++++++++++
 src/core/task/queue-reason.ts                           | 244 ++---------
 src/core/task/worker-result.ts                          | 463 +------------------
-8 files changed, 1017 insertions(+), 641 deletions(-)
+9 files changed, 1251 insertions(+), 641 deletions(-)
 ```
 
-外加本报告 `reports/weak-model/task-engine-extract-s1-20261216.md`。
+（两个测试文件是 `git mv` 迁移，故 diff 里显示为 rename + 增删。）
+
 **未动**：`src/core/task/manager.ts` / `claim.ts` / `pipeline.ts` / `wake-ticket.ts` / `driver.ts` /
 `index.ts`、`src/core/mission/**`、`src/stratix-gateway/**`、`src/app/**`、`src/hud/**`、`src/world/**`、
 `docs/**`、主检出（未 push / 未开 PR / 未 merge）。
 
-## 7. 父会话需要注意的两件事
+## 7. 与新 master 的合并兼容性（父会话合并前已预演）
+
+派单基线是 `fe195e98`；动手期间 master 已前进到 `b848fc1b`（MCP 接口分层 R1，只动
+`src/stratix-gateway/**` 与 `docs/**`，**未碰** `packages/task-engine` 与 `src/core/task`）。
+本单在工作区里做了一次**预演合并**（`git merge --no-commit --no-ff master`，无冲突）并实测：
+
+```
+$ npm run typecheck            → EXIT 0（合并态）
+$ npx jest packages/task-engine src/core/task src/app/services src/stratix-gateway/mcp --silent
+Test Suites: 114 passed, 114 total
+Tests:       1653 passed, 1653 total
+```
+
+预演已 `git merge --abort` 回滚 —— 本分支仍是 3 个提交、树干净，**未提交任何合并**，
+合并动作留给父会话。
+
+## 8. 父会话需要注意的两件事
 
 1. **复验环境**：工作区的 `src/node_modules/@stratix/task-engine` 是指向本包的软链（工作区脚手架建的），
    `tsc` 靠它解析包；主检出里没有这个软链（主检出自解析到自己的 `packages/task-engine`）。
