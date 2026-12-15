@@ -143,7 +143,10 @@ import { aggregateByProject } from '../../../app/services/project-aggregate';
 import { canonicalInstanceId, canonicalProjectId } from '../../../app/services/project-data-paths';
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
 import type { TaskResultListPage, TaskWaitResult } from '../../../app/services/task-result';
-import { MAX_TASK_STEER_INSTRUCTION_LEN } from '../../../app/services/task-service';
+import {
+  MAX_TASK_STEER_INSTRUCTION_LEN,
+  type SteerDeliveryOutcome,
+} from '../../../app/services/task-service';
 import { prepareWorktreeIgnoredFiles } from '../../../app/services/task-workspace-lifecycle-node';
 import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
 import {
@@ -2531,6 +2534,37 @@ const TERMINAL_TASK_STATUSES: readonly string[] = ['completed', 'failed', 'cance
  * why 有界而不是无限等：CLI 可能吞掉 SIGTERM（虽有 KILL 兜底，但兜底本身也可能失败）；
  *   等不到就如实回**观测到的**相位（不假装成功、也不假装失败）。
  */
+/** steer 回执投递结局的有界等待（task_1797364262794_1）：读口是**非阻塞快照** —— 受理了
+ * 但投递还没走到裁决时如实回 null，所以这里按 50ms 一拍轮询，上限 = 投递重投窗口总预算
+ * （1s→2s→4s→8s 封顶 × 12 次 = 79s）+ 续轮起步时延与余量 —— 最慢的 bounced（第 13 次
+ * 投递被拒后收口）也赶得上进回执（bounced 档的退回原因 + 重投指引是回执契约的一部分，
+ * 窗口短了它就永远传不出去）。宿主没接读口 ⇒ **不等**，直接 null。等待只挂这一条回执，执行环照跑不受
+ * 影响；窗口耗尽 null = 这次没话，不是失败。 */
+const STEER_DELIVERY_OUTCOME_WAIT_MS = 85_000;
+const STEER_DELIVERY_OUTCOME_POLL_MS = 50;
+
+/** 有界轮询：delivered / bounced 是**最终档**，先到先回；queued 只是中间态（窗口稍后
+ * 会收口成 delivered / bounced），记下但继续等 —— 见到 queued 就收手的话，bounced 的
+ * 退回原因 + 重投指引永远进不了回执。到点还没等来最终档 ⇒ 交还快照里见过的 queued
+ * （确实进过队列、最终档没来 —— 例如任务随后被停）；没见过任何档 ⇒ null。读口是
+ * 非阻塞快照、无副作用，多读几拍不消耗它。 */
+async function waitForSteerDeliveryOutcome(
+  read: () => Promise<SteerDeliveryOutcome | null>,
+): Promise<SteerDeliveryOutcome | null> {
+  const deadline = Date.now() + STEER_DELIVERY_OUTCOME_WAIT_MS;
+  let sawQueued = false;
+  for (;;) {
+    const outcome = await read();
+    if (outcome === 'delivered' || outcome === 'bounced') return outcome;
+    if (outcome === 'queued') sawQueued = true;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return sawQueued ? 'queued' : null;
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, Math.min(STEER_DELIVERY_OUTCOME_POLL_MS, remaining));
+    });
+  }
+}
+
 async function waitForTerminalStatus(
   host: McpHost,
   taskId: string,
@@ -2996,22 +3030,44 @@ export const taskSteerTool: ToolSpec = {
       });
     }
 
-    return toToolResult({
-      ok: true,
-      data: {
-        taskId: outcome.taskId,
-        /** resume = 中止当前轮后同会话续一轮；restart = 没有会话 id，重发原合同并带追加指令。 */
-        mode: outcome.mode,
-        /** 受理时刻（ms）。 */
-        at: Date.now(),
-        /** 追加指令的码点数。 */
-        instructionChars: countCodePoints(instruction),
-        poll: {
-          tool: 'stratix_task_status',
-          args: { task_id: outcome.taskId },
-        },
+    // 投递结局读口（task_1797364262794_1）：受理是同步的，投递要等被中止的首轮退出、续轮
+    // 真正向 CLI 投出去才知道 —— 非阻塞快照 + 有界轮询（85s 上限 / 50ms 一拍，上限盖过
+    // 投递重投窗口 79s），等**最终档**（delivered / bounced）收口；宿主没接读口 ⇒
+    // **不等**，如实 null（绝不造默认值）。等待只挂这一条回执，执行环照跑不受影响；
+    // null（窗口耗尽也没等到任何档）= 这次没话，不是失败。
+    const deliveryOutcome = host.steerDeliveryOutcome
+      ? await waitForSteerDeliveryOutcome(() => host.steerDeliveryOutcome!(taskId))
+      : null;
+    const data: Record<string, unknown> = {
+      taskId: outcome.taskId,
+      /** resume = 中止当前轮后同会话续一轮；restart = 没有会话 id，重发原合同并带追加指令。 */
+      mode: outcome.mode,
+      /** 受理时刻（ms）。 */
+      at: Date.now(),
+      /** 追加指令的码点数。 */
+      instructionChars: countCodePoints(instruction),
+      /**
+       * 投递结局（task_1797364262794_1，可空）：delivered = 续轮投递 CLI 真接了；
+       * queued = 进了 busy 重投等待队列、回执窗口收口时最终档还没来（例如任务随后
+       * 被停 / 失败，投递没有最终下文）；bounced = 窗口耗尽、指令退回受理表（details
+       * 带退回原因与重投指引）。null = 无结局可报 —— 宿主没接投递结局读口，或窗口
+       * 耗尽也没走到任何一档。
+       */
+      deliveryOutcome,
+      poll: {
+        tool: 'stratix_task_status',
+        args: { task_id: outcome.taskId },
       },
-    });
+    };
+    if (deliveryOutcome === 'bounced') {
+      // SPEC：bounced 时回执 data 附退回原因 + 重投指引（下一拍重投 / 改用 chat_send 直递）。
+      data.details = {
+        code: 'delivery-bounced',
+        reason: '续轮投递被 busy 指纹反复拒绝，重投窗口耗尽，指令已退回受理表',
+        redeliveryHint: '任务仍是 running：下一拍再发一次 stratix_task_steer 即可重投；或改用 stratix_chat_send 直接把话递给角色。',
+      };
+    }
+    return toToolResult({ ok: true, data });
   },
 };
 

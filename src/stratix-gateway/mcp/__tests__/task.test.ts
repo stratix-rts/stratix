@@ -2444,6 +2444,8 @@ describe('stratix_task_steer：运行中追加指令（mission_1797008960193_18 
     readonly host: McpHost;
     readonly store: CoreStore;
     readonly manager: ReturnType<typeof createTaskManager>;
+    /** 执行环服务（task_1797364262794_1）：投递结局读口的真身，排队中途叫停要用。 */
+    readonly taskService: ReturnType<typeof createTaskService>;
     stop(): void;
   }
 
@@ -2464,6 +2466,13 @@ describe('stratix_task_steer：运行中追加指令（mission_1797008960193_18 
      * - `'plan'`：吐计划后 PLAN_WAIT（⇒ 任务挂 awaiting_approval）。
      */
     readonly round?: 'hang' | 'done' | 'plan';
+    /**
+     * 续轮（追加指令之后每一轮）的事件脚本（task_1797364262794_1）：给了就照单吐
+     * （每次重投同一份），吐完挂到被 abort —— 用来造 busy 拒绝 / 窗口耗尽的投递现场。
+     */
+    readonly roundScript?: TransportEvent[];
+    /** 是否给 host 挂投递结局读口（缺省挂上，与生产组合根同款；false ⇒ 回执如实 null）。 */
+    readonly withOutcomeReader?: boolean;
   } = {}): SteerHarness {
     const character = {
       id: 'ch_kimi',
@@ -2481,14 +2490,15 @@ describe('stratix_task_steer：运行中追加指令（mission_1797008960193_18 
     const runtime = createCoreRuntime({ store });
     const stopRuntime = runtime.start();
     const manager = createTaskManager({ store });
+    // 投递现场（task_1797364262794_1）：第几次投递（1 = 首轮，2+ = 续轮重投）。
+    let roundCount = 0;
     const taskService = createTaskService({
       getState: () => store.getState(),
       taskManager: manager,
       createTransport: () => ({
         spawn: (_prompt: string, spawnOptions?: SpawnOptions): AsyncIterable<TransportEvent> => ({
           async *[Symbol.asyncIterator](): AsyncIterator<TransportEvent> {
-            // 通道在运行中回报会话 id ⇒ 续轮可 resume（无会话 id 时是 restart）。
-            if (options.sessionId) yield { type: 'session', sessionId: options.sessionId };
+            roundCount += 1;
             if (options.round === 'done') {
               yield { type: 'message', text: '干完了' };
               yield { type: 'done', exitCode: 0, text: '干完了', sessionId: null };
@@ -2500,6 +2510,25 @@ describe('stratix_task_steer：运行中追加指令（mission_1797008960193_18 
               yield { type: 'done', exitCode: 0, text: '一、摸底。\nPLAN_WAIT\n', sessionId: null };
               return;
             }
+            if (options.roundScript && roundCount > 1) {
+              // 指定脚本：每次投递（含重投）都照单吐一遍，吐完挂到被 abort（与 hang 同收尾）。
+              yield* options.roundScript;
+              const signal = spawnOptions?.signal;
+              if (!signal) return;
+              await new Promise<void>((resolve) => {
+                if (signal.aborted) {
+                  resolve();
+                  return;
+                }
+                signal.addEventListener('abort', () => resolve(), { once: true });
+              });
+              yield { type: 'error', message: '调用被取消，已终止进程', code: 'aborted' };
+              return;
+            }
+            // 通道在运行中回报会话 id ⇒ 续轮可 resume（无会话 id 时是 restart）。
+            //   放在 roundScript 分支之后：脚本接管续轮现场时由脚本全权代言（busy 现场
+            //   不该先报会话 id —— session 一到就 settle delivered，会盖掉排队事实）。
+            if (options.sessionId) yield { type: 'session', sessionId: options.sessionId };
             yield { type: 'message', text: '开工了' };
             const signal = spawnOptions?.signal;
             if (!signal) return;
@@ -2527,11 +2556,17 @@ describe('stratix_task_steer：运行中追加指令（mission_1797008960193_18 
       }),
       steerTask: (taskId: string, instruction: string, by: string) =>
         taskService.steerTask(taskId, instruction, by),
+      // 投递结局读口（task_1797364262794_1）：缺省挂上（生产组合根同款——数据面 = 执行环
+      //   TaskService 的同名读口）；显式关掉 ⇒ 工具回执 deliveryOutcome 如实 null。
+      ...(options.withOutcomeReader === false
+        ? {}
+        : { steerDeliveryOutcome: (taskId: string) => taskService.steerDeliveryOutcome(taskId) }),
     };
     return {
       host,
       store,
       manager,
+      taskService,
       stop: () => {
         stopService();
         stopRuntime();
@@ -2549,6 +2584,10 @@ describe('stratix_task_steer：运行中追加指令（mission_1797008960193_18 
     readonly mode: 'resume' | 'restart';
     readonly at: number;
     readonly instructionChars: number;
+    /** 投递结局（可空）：delivered / queued / bounced；null = 无结局可报。 */
+    readonly deliveryOutcome?: 'delivered' | 'queued' | 'bounced' | null;
+    /** 既有轮询指引（逐字不动）。 */
+    readonly poll: { readonly tool: string; readonly args: { readonly task_id: string } };
   }
 
   async function callSteer(
@@ -2591,6 +2630,17 @@ describe('stratix_task_steer：运行中追加指令（mission_1797008960193_18 
       expect(data.mode).toBe('resume');
       expect(data.instructionChars).toBe('改成往东走'.length);
       expect(data.at).toBeGreaterThan(0);
+      // 既有字段逐字不动（task_1797364262794_1）：字段集 = 原五件 + 新增 deliveryOutcome
+      //   （poll 是既有轮询指引，本就有）—— 不许夹带别的键。
+      expect(Object.keys(data).sort()).toEqual([
+        'at',
+        'deliveryOutcome',
+        'instructionChars',
+        'mode',
+        'poll',
+        'taskId',
+      ]);
+      expect(data.poll).toEqual({ tool: 'stratix_task_status', args: { task_id: task!.id } });
       // 相位不变：全程 running（不新增状态词）。
       expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
     } finally {
@@ -2854,6 +2904,140 @@ describe('stratix_task_steer：运行中追加指令（mission_1797008960193_18 
     const server = createAtlasCopilotMcpServer(host);
     expect(server).toBeDefined();
   });
+
+// ============================================================================
+// 回执投递结局（task_1797364262794_1）：stratix_task_steer 受理回执带 deliveryOutcome
+//   （delivered / queued / bounced / null）—— 数据面 = 执行环 TaskService 的同名读口
+//   （受理登记 → 续轮投递现场落账），工具层有界轮询（4s / 50ms）等它说话。
+//   host 没接读口 ⇒ 不等待、如实 null；bounced 时回执附退回原因 + 重投指引。
+// ============================================================================
+
+describe('stratix_task_steer 回执投递结局（task_1797364262794_1）', () => {
+  const STEER_DRIVER = DEFAULT_EXTERNAL_TASK_DRIVER;
+  /** busy 指纹（首投必被拒的那句，投递队列模块同款）。 */
+  const BUSY_TEXT = 'Session already has an active Turn. Use queue send to deliver the message after it.';
+
+  it('delivered：续轮 CLI 真接了（吐文本）⇒ 回执 deliveryOutcome = delivered', async () => {
+    jest.useFakeTimers({ now: 1234, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    const h = makeSteerHarness({
+      sessionId: 'sess-a',
+      roundScript: [{ type: 'message', text: '追加指令收到，这就办' }],
+    });
+    try {
+      const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+      await flush();
+      // 回执挂在轮询里；假时钟喂它的 50ms 轮询拍（真实微任务照跑：中止首轮 → 续轮投递）。
+      const receipt = callSteer(h.host, {
+        task_id: task!.id,
+        instruction: '改成往东走',
+        by: STEER_DRIVER,
+      });
+      for (let i = 0; i < 40; i += 1) {
+        await flush(30);
+        jest.advanceTimersByTime(100);
+        await flush(30);
+      }
+      const data = await receipt;
+      expect(data.deliveryOutcome).toBe('delivered');
+    } finally {
+      jest.useRealTimers();
+      h.stop();
+    }
+  }, 20_000);
+
+  it('queued：进 busy 等待队列后任务被停 ⇒ 最终档不会来 ⇒ 回执如实回 queued', async () => {
+    jest.useFakeTimers({ now: 1234, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    const h = makeSteerHarness({
+      sessionId: 'sess-a',
+      // 脚本照单全吐 ⇒ 12 次重投每次都再被 busy 拒；排队中途把任务停掉，
+      //   投递没有最终下文（bounced 不发生）⇒ 回执窗口收口交还 queued。
+      roundScript: [{ type: 'error', message: BUSY_TEXT, code: 'nonzero_exit' }],
+    });
+    try {
+      const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+      await flush();
+      const receipt = callSteer(h.host, {
+        task_id: task!.id,
+        instruction: '改成往东走',
+        by: STEER_DRIVER,
+      });
+      // 与 app 层 R4 同手法：2s 小步 × 45 ≥ 80s 回执窗口（也不跳过尚未注册的退避定时器）；
+      //   第 3 拍（~6s）把任务停掉 —— 排队现场被 abort，投递从此没有最终下文。
+      for (let i = 0; i < 45; i += 1) {
+        if (i === 3) await h.taskService.stopTask(task!.id, 'queued 回执口径：排队中途叫停');
+        await flush(30);
+        jest.advanceTimersByTime(2_000);
+        await flush(30);
+      }
+      const data = await receipt;
+      expect(data.deliveryOutcome).toBe('queued');
+      // queued 是中间态兜底：不附 bounced 的退回诊断。
+      expect((data as unknown as { details?: unknown }).details).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+      h.stop();
+    }
+  }, 20_000);
+
+  it('bounced：重投窗口耗尽、指令退回受理表 ⇒ 回执带 bounced + 退回原因 + 重投指引', async () => {
+    jest.useFakeTimers({ now: 1234, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    const h = makeSteerHarness({
+      sessionId: 'sess-a',
+      // 脚本照单全吐 ⇒ 12 次重投每次都再被 busy 拒 ⇒ 窗口（1s→2s→4s→8s 封顶，约 77s）耗尽。
+      roundScript: [{ type: 'error', message: BUSY_TEXT, code: 'nonzero_exit' }],
+    });
+    try {
+      const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+      await flush();
+      // 回执挂在轮询里（结局未定 = null，读口无副作用，轮询空转无害）；
+      //   下面的假时钟推进同时喂它的 50ms 轮询与投递队列的退避定时器。
+      const receipt = callSteer(h.host, {
+        task_id: task!.id,
+        instruction: '改成往东走',
+        by: STEER_DRIVER,
+      });
+      // 与 app 层 R4 同手法：2s 小步 × 45 ≥ 77s 窗口，不跳过尚未注册的退避定时器。
+      for (let i = 0; i < 45; i += 1) {
+        await flush(30);
+        jest.advanceTimersByTime(2_000);
+        await flush(30);
+      }
+      const data = await receipt;
+      expect(data.deliveryOutcome).toBe('bounced');
+      // SPEC：bounced 时回执 data 附退回原因 + 重投指引（下一拍重投 / 改用 chat_send）。
+      const details = (data as unknown as { details?: { code?: string; reason?: string; redeliveryHint?: string } }).details;
+      expect(details?.code).toBe('delivery-bounced');
+      expect(details?.reason).toContain('窗口耗尽');
+      expect(details?.redeliveryHint).toContain('stratix_task_steer');
+      expect(details?.redeliveryHint).toContain('stratix_chat_send');
+      // 任务保持 running（绝不判死）；spawn 总数有界 = 首投 + 12 次重投（防无界时钟）。
+      expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+    } finally {
+      jest.useRealTimers();
+      h.stop();
+    }
+  }, 60_000);
+
+  it('host 没接读口 ⇒ 不等待、回执 deliveryOutcome 如实 null（可空字段，不造默认值）', async () => {
+    const h = makeSteerHarness({
+      sessionId: 'sess-a',
+      withOutcomeReader: false,
+      roundScript: [{ type: 'message', text: '追加指令收到' }],
+    });
+    try {
+      const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+      await flush();
+      const data = await callSteer(h.host, {
+        task_id: task!.id,
+        instruction: '改成往东走',
+        by: STEER_DRIVER,
+      });
+      expect(data.deliveryOutcome).toBeNull();
+    } finally {
+      h.stop();
+    }
+  }, 20_000);
+});
 });
 
 // ============================================================================
