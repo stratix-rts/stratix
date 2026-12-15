@@ -28,6 +28,7 @@ import type { ChatTransportPort } from '../app/services/chat-service';
 import { createGitDeliveryLineageProbeNode } from '../app/services/delivery-lineage-node';
 import { createDeliveryMergeNode } from './service/delivery-merge-node';
 import { createReleaseDeployNode } from './service/release-deploy-node';
+import { createEscalationChainService } from './service/escalation-chain';
 import { createDispatchPolicyService } from '../app/services/dispatch-policy-service';
 import { gapRejectionOfCore } from '../app/services/gap-ledger-core-bridge';
 import { createGoalService } from '../app/services/goal-service';
@@ -84,6 +85,7 @@ import agentTaskRoutes from './api/routes/agentTask';
 import { createAtlasRoutes } from './api/routes/atlas';
 import commandRoutes, { setStatusSyncService as setCommandStatusSyncService } from './api/routes/command';
 import { createCopilotEventsRoutes } from './api/routes/copilot-events';
+import { createEscalationChainRoutes } from './api/routes/escalation-chain';
 import { createDriverRoutes } from './api/routes/drivers';
 import lraRoutes from './api/routes/lra';
 import { createNeedsYouRoutes } from './api/routes/needs-you';
@@ -393,6 +395,17 @@ export async function startGatewayService(
   // why boot 之前建：goalService 的泵钩子要随 bootStratixService 的 options 穿进执行环
   //   （与 taskClaimCredentials 同一条穿线路径）。
   const copilotEventsArchive = createCopilotEventsArchive(dataDir);
+  // 分级投递服务（task_1797343942365_15 · R3 返修）：三级升级链（一级规则自愈 / 二级升级副驾 /
+  //   三级直报人类）的 service 层投递口 —— 归级规则表数据驱动，每级每次投递落台账
+  //   （<dataDir>/escalation-chain-deliveries.jsonl），GET /api/escalation-chain/deliveries 读同一份。
+  //   二级投递用**同一个** copilotEventsArchive 实例（不另起档案 —— 文件是真相，只有一份）；
+  //   三级落点走既有落点面（escalations/human/，与 escalate_report 的落点同目录同形状）。
+  //   why boot 之前建：读口路由与（后续的）进程内调用方都要拿到同一个实例。
+  const escalationChain = createEscalationChainService({
+    dataDir,
+    copilotEvents: copilotEventsArchive,
+    logger: (line) => console.warn(line),
+  });
   // goal 服务（SAC E15）：store 用 worldStore 单例 —— bootStratixService 的 store 也是它
   //   （gateway 不传 options.store ⇒ boot.ts: `options.store ?? worldStore`），两处同一份世界态。
   //   落库与 task-service / review-service 同一张表、同一个 serviceStorage.persistTask。
@@ -863,6 +876,9 @@ export async function startGatewayService(
   // 副驾事件档案的只读读口（SAC D11 ③ / E15）：与 <dataDir>/copilot-events.jsonl 同一份事件流
   //   （五路「叫副驾」的出口 + goal 爬山的四个状态变化）。
   app.use('/api/copilot-events', createCopilotEventsRoutes({ archive: copilotEventsArchive }));
+  // 分级投递台账的只读读口（task_1797343942365_15 · R3）：与
+  //   <dataDir>/escalation-chain-deliveries.jsonl 同一份投递台账（三级升级链每级每次投递可查）。
+  app.use('/api/escalation-chain', createEscalationChainRoutes({ service: escalationChain }));
   // task_211_01：一句话建队 —— 草稿团队计划的生成与读回。上下文读本进程的两份真相：
   //   characters/units 来自 service 持有的 core store；活跃 driver 来自 booted.drivers 注册表
   //   （未显式接管时即内置副驾 ui-copilot —— 它是真实确认者，不是 null）。生成零 dispatch。
