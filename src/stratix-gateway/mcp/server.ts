@@ -24,7 +24,7 @@ import { contextAppendTool, contextCompactTool, contextGetTool } from './tools/c
 import { dispatchPolicyGetTool, dispatchPolicySetTool } from './tools/dispatch-policy';
 import { driverClaimTool, driverStatusTool } from './tools/driver';
 import { GOAL_MCP_TOOLS } from './tools/goal';
-import { copilotStatusTool, missionReadyTool, unmergedDeliveriesTool } from './tools/governance';
+import { copilotStatusTool, deliveryDiscardTool, missionReadyTool, unmergedDeliveriesTool } from './tools/governance';
 import { evalConfirmTool } from './tools/eval';
 import { labelDefineTool } from './tools/labels';
 import { missionCreateTool, missionCancelTool, missionCompleteTool, missionCheckpointTool, missionConfirmTool, missionDecomposeTool, missionDualTrackTool, missionHaltTool, missionStatusTool, missionUpdateTool, dualTrackSynthesizeTool } from './tools/mission';
@@ -71,7 +71,7 @@ export const JSON_RPC_ERRORS = {
 export interface McpServerOptions {
   /** 数据面端口（读世界态 / 投命令 / 读全文输出 / 读会话 / 跑一轮对话）。 */
   readonly host: McpHost;
-  /** 工具注册表；缺省 = 全套六十四件工具（按清单位次注册）。 */
+  /** 工具注册表；缺省 = 全套六十五件工具（按清单位次注册）。 */
   readonly registry?: ToolRegistry;
   /** serverInfo（握手应答里回给 client）。 */
   readonly serverInfo?: { readonly name: string; readonly version: string };
@@ -89,7 +89,7 @@ export interface McpServer {
 }
 
 /**
- * 工具面（六十四件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
+ * 工具面（六十五件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
  *
  * why 注册序 = 清单序：tools/list 的顺序是**客户端提示词缓存**的一部分，抖动会让缓存失效。
  * 顺序写在每件工具自己的 `order` 字段里（= 工具在清单里的位次），注册表按它排序；
@@ -108,6 +108,7 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   taskListTool,
   taskWaitTool,
   unmergedDeliveriesTool, // §2.55（task_1797175679268_3：未并回交付只读清单 —— task 域只读面，位次紧跟 task_wait）
+  deliveryDiscardTool, //    §2.62（task_1797304699299_13：交付废弃受控标记口 —— task 域写面，位次紧跟 unmerged_deliveries）
   taskCancelTool, //       §2.4
   taskSteerTool, //        §2.44（mission_1797008960193_18 S3：运行中追加指令 —— 位次紧跟 cancel）
   taskApproveTool, //      §2.46（mission_1796679285548_11：批准待批准的执行计划 —— 位次紧跟 steer）
@@ -492,7 +493,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 }
 
 /**
- * 装配默认 server（六十四件工具 + 调用方给的数据面端口）。
+ * 装配默认 server（六十五件工具 + 调用方给的数据面端口）。
  * host 由组合根注入（生产 = context.ts 的 createCoreMcpHost；单测 = 隔离的 store / dispatcher）。
  */
 export function createDefaultMcpServer(host: McpHost): McpServer {
