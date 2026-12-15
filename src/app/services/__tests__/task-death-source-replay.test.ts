@@ -324,3 +324,85 @@ describe('deathSourceReplay：死因回放读口（task_1797343931564_13 · R7�
     expect(broken.logs.some((line) => line.includes('死因回放'))).toBe(true);
   });
 });
+
+// ============================================================================
+// 3. 200 码点预算钉子（R8 · task_1797347812071_24）—— 超长 detail 必须被拦腰截断
+// ============================================================================
+
+describe('200 码点预算：超长 detail 的拦腰截断（task_1797347812071_24 · R8）', () => {
+  /**
+   * 钉子 A（transport 层）：sigterm 死前输出一条 **300 码点超长行** ⇒
+   *   - 环形缓冲先把单行压到 ≤72 码点（death-evidence 的 MAX_DEATH_OUTPUT_LINE_CHARS）；
+   *   - `lo` 进链后整行 JSON **仍 ≤ 200 码点**（lo 装不下就被瘦身阶梯整体剥掉，不硬塞）；
+   *   - 死前原文的**全量尾部**仍在 error 事件的死亡证据信封里（`lastOutput`，链丢不等于全丢）。
+   */
+  test('sigterm_kill：死前输出 300 码点超长行 ⇒ lo 被剥除、链 ≤200、全量尾部在死亡证据信封', async () => {
+    // 300 码点全 ASCII（length === 码点数，断言口径简单）。
+    const longLine = '血'.repeat(0) + 'x'.repeat(300);
+    expect([...longLine].length).toBe(300);
+    const fake = createFakeProcessFactory({ stdout: [longLine], exitSignal: 'SIGTERM' });
+    const events = await collect(buildTransport(fake).spawn('跑一个任务'));
+
+    const chain = deathChainOf(events);
+    expect([...chain].length).toBeLessThanOrEqual(200);
+    const parsed = JSON.parse(chain) as Record<string, unknown>;
+    expect(parsed.cat).toBe('sigterm_kill');
+    // 链里没有 lo：300 码点的死前行即使截到 72 也装不进 200 预算 ⇒ 瘦身阶梯把它剥掉。
+    expect(parsed.lo).toBeUndefined();
+    // 但死前原文没有丢：全量尾部折进死亡证据信封的「死前输出」段（超长行截断 + 标明）。
+    const error = events.find((event) => event.type === 'error') as { message?: string };
+    expect(error.message).toContain('死亡证据');
+    expect(error.message).toContain('死前输出');
+    expect(error.message).toContain('…（本行超长，已截）');
+    // 截断后的那条带 stream 标签的单行 ≤ 72（MAX_DEATH_OUTPUT_LINE_CHARS）+ 标签 + 省略标记。
+    const tailLine = (error.message ?? '')
+      .split('\n')
+      .find((line) => line.includes('stdout: ') && line.includes('…（本行超长，已截）'));
+    expect(tailLine).toBeDefined();
+    // 行 = 序号前缀（≤5）+ 'stdout: '（8）+ 截到 72 的原文 + 省略标记（10）。
+    expect([...(tailLine as string)].length).toBeLessThanOrEqual(5 + 8 + 72 + 10);
+  });
+
+  /**
+   * 钉子 B（core 层兜底）：链 JSON 之外的**任意**超长 detail 落「死亡来源链」step ⇒
+   *   core 的 machine 按 200 码点 capText 拦腰截断（保留前 199 码点 + '…'）——
+   *   回放读口读到的永远 ≤ 200，超预算的尾巴不会穿透到会话账本。
+   */
+  test('core 兜底：超长 detail 落链 step ⇒ 按 200 码点拦腰截断，回放读到的 ≤200', () => {
+    resetBus();
+    const store = createStore();
+    store.setState((state) => ({ ...state, characters: [], detectedAgents: [], units: [] }));
+    const eventLog = createSessionEventLog();
+    const sessions = createSessionManager({ store, persist: eventLog.persist, read: eventLog.read });
+    const created = sessions.createSession({
+      kind: 'task_run',
+      participants: [],
+      refId: 'task_超长钉子',
+      title: '预算钉子',
+    });
+    expect(created).not.toBeNull();
+    const sessionId = (created as NonNullable<typeof created>).id;
+    const overlong = 'y'.repeat(500);
+    const appended = sessions.appendEvent(sessionId, {
+      type: 'step',
+      payload: { label: DEATH_SOURCE_CHAIN_LABEL, detail: overlong },
+    });
+    expect(appended).not.toBeNull();
+    const payload = (appended as NonNullable<typeof appended>).payload as {
+      label?: string;
+      detail?: string;
+    };
+    expect([...payload.detail as string].length).toBe(200);
+    expect(payload.detail?.endsWith('…')).toBe(true);
+    // 回放读口读同一份账本：读到的 detail 就是截断后的那份（尾巴没穿透）。
+    const events = eventLog.read.readSessionEvents(sessionId, { limit: Number.MAX_SAFE_INTEGER });
+    const chainEvents = events.filter((event) => {
+      if (event.type !== 'step') return false;
+      const p = event.payload as { readonly label?: unknown };
+      return typeof p === 'object' && p !== null && p.label === DEATH_SOURCE_CHAIN_LABEL;
+    });
+    expect(chainEvents).toHaveLength(1);
+    expect((chainEvents[0]?.payload as { detail?: string }).detail).toBe(payload.detail);
+    expect([...(chainEvents[0]?.payload as { detail?: string }).detail as string].length).toBeLessThanOrEqual(200);
+  });
+});
