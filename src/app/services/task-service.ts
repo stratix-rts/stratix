@@ -2293,6 +2293,14 @@ const withBudget = <T>(work: Promise<T>, budgetMs: number): Promise<T | null> =>
 
 // ---- steer（mission_1796770596115_10 S2）：运行中追加指令 ----
 
+/** 追加指令的投递结局（task_1797364262794_1）：只对 steer 续轮的投递成立。
+ * - `delivered`：续轮首投（或重投）后 CLI 真接了 —— 现场出现过 message / session / done。
+ * - `queued`：首投被 busy 指纹拒，进了投递等待队列（有界退避重投窗口开着）。
+ * - `bounced`：重投窗口耗尽，指令退回受理表，等下一拍重投或改走 chat_send。
+ * 只描述**投递层**的结局；任务相位（running / 终态）看 stratix_task_status，不混进这个词表。
+ */
+export type SteerDeliveryOutcome = 'delivered' | 'queued' | 'bounced';
+
 /** 追加指令的受理结果（与 TaskStopOutcome 同一设计口径：失败面装进 code，不抛）。 */
 export type TaskSteerOutcome =
   | {
@@ -2848,6 +2856,15 @@ export interface TaskService {
    * 没有就重发原合同并带上追加指令；状态全程保持 running。只认 running 且本进程有执行现场的任务。
    */
   steerTask(taskId: string, instruction: string, by: string): Promise<TaskSteerOutcome>;
+  /**
+   * steer 投递结局读口（task_1797364262794_1）—— 消费最近一次受理追加指令的**投递层**结局
+   * （**非阻塞快照**，立即回、不挂起；`queued` 是投递中间态，最终以 delivered / bounced 为准）：
+   * `delivered`（CLI 真接了）/ `queued`（busy 被拒、进有界重投等待队列）/ `bounced`
+   * （重投窗口耗尽、指令退回受理表）。null = **无结局可报**：没受理过 / 受理了但还没走到
+   * 投递裁决 / 结局刚被上一次读走（读即消费，一次只报一次）/ 问晚了（终态已清）。只描述投递层，
+   * 任务相位看 WorldState / stratix_task_status；宿主没接这个读口时工具回执如实带 null。
+   */
+  steerDeliveryOutcome(taskId: string): Promise<SteerDeliveryOutcome | null>;
   /**
    * **限流熔断的只读快照**（@since task_264）—— 读口（HTTP / 调试）唯一的数据面。
    *
@@ -3621,6 +3638,71 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     readonly mode: 'resume' | 'restart';
   }
   const steerRequests = new Map<string, SteerRequest>();
+
+  /** steer 投递结局台账（task_1797364262794_1）：受理成功时登记「结局未定」，投递层三档
+   * 结局各自落账；读口 `steerDeliveryOutcome` 非阻塞快照、读即消费。null = 无结局可报
+   * （受理后还没走到投递裁决 / 问晚了）—— 读口如实回 null，**绝不造默认值**（不假装
+   * 投过 / 排过 / 退过）。
+   */
+  type SteerDeliveryLedgerEntry = {
+    /** null = 结局未定（受理了、还没走到投递裁决）；三档之一 = 投递层已定。 */
+    outcome: SteerDeliveryOutcome | null;
+    /** 已被读口读走一次（读即消费：同档不重报）。queued 被读走不删条目 —— 重投窗口
+     * 稍后收口成 delivered / bounced 时还得落账；queued→最终档覆盖时复位。 */
+    consumed: boolean;
+  };
+  const steerDeliveryOutcomes = new Map<string, SteerDeliveryLedgerEntry>();
+  /** 台账上界（性能纪律）：长期进程里「结算了但没人来读」的旧账靠这条兜底淘汰。 */
+  const MAX_STEER_DELIVERY_LEDGER = 128;
+  /** 登记一条投递结局台账：同任务旧的按无结局结案清掉（不积历史），换新受理从头来。 */
+  const openSteerDeliveryOutcome = (taskId: string): void => {
+    if (steerDeliveryOutcomes.size >= MAX_STEER_DELIVERY_LEDGER && !steerDeliveryOutcomes.has(taskId)) {
+      // 先收最老的「已结算没人读」（读口该来早来来了）；全是未定的才收最老未定（有界等待的
+      // 读者最多等到超时 null —— 128 条未读的极端压力下，如实降级好过无界增长）。
+      let evicted = false;
+      for (const [id, entry] of steerDeliveryOutcomes) {
+        if (entry.outcome !== null) {
+          steerDeliveryOutcomes.delete(id);
+          evicted = true;
+          break;
+        }
+      }
+      if (!evicted) {
+        const oldest = steerDeliveryOutcomes.keys().next().value;
+        if (oldest !== undefined) steerDeliveryOutcomes.delete(oldest);
+      }
+    }
+    steerDeliveryOutcomes.set(taskId, { outcome: null, consumed: false });
+  };
+  /** 三档落账：queued（等待中）可被 delivered / bounced 覆盖 —— queued 只是投递层的
+   * 中间态，这条指令的**最终**结局以窗口收口为准；最终档先到定身，不再改写。 */
+  const settleSteerDeliveryOutcome = (taskId: string, outcome: SteerDeliveryOutcome): void => {
+    const entry = steerDeliveryOutcomes.get(taskId);
+    if (!entry || (entry.outcome !== null && entry.outcome !== 'queued')) return;
+    entry.outcome = outcome;
+    if (outcome !== 'queued') entry.consumed = false;
+  };
+  /** 清账（任务终态 / stopTask）：只收「结局未定」的（受理了但没走到投递裁决，任务都终态了
+   * 就不会再有结局）；**已结算未读的照留** —— 工具回执读者在任务终态**之后**才来问，不能把
+   * 它的答案提前收走（读即消费后自然离场；无人读的旧账由台账上界兜底淘汰）。 */
+  const dropSteerDeliveryOutcome = (taskId: string): void => {
+    const entry = steerDeliveryOutcomes.get(taskId);
+    if (entry && entry.outcome === null) steerDeliveryOutcomes.delete(taskId);
+  };
+
+  /** steer 投递结局读口（task_1797364262794_1）：消费最近一次受理的投递结局（**非阻塞**
+   * 快照）。返回值：三档结局之一；null = 无结局可报 —— 三种情况都如实回 null：
+   * - 没受理过（无登记）；
+   * - 受理了但投递还没走到裁决（结局未定）；
+   * - 结局刚被上一次读走（**读即消费**：一次受理的结局只报一次，不重复报）。
+   * **不造默认值**：投递层没说话就是没说话，不假装 delivered。
+   */
+  const steerDeliveryOutcome = (taskId: string): Promise<SteerDeliveryOutcome | null> => {
+    const entry = steerDeliveryOutcomes.get(taskId);
+    if (!entry || entry.outcome === null || entry.consumed) return Promise.resolve(null);
+    entry.consumed = true;
+    return Promise.resolve(entry.outcome);
+  };
 
   /**
    * 这条 error{aborted} 是不是「追加指令」造成的：是就取走受理记录，不是返回 null。
@@ -5429,6 +5511,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     taskSessionIds.delete(record.id);
     // steer S2：任务已终态 ⇒ 没被接手的追加指令作废（否则这条任务永远回 already-steering）。
     steerRequests.delete(record.id);
+    // steer 投递结局（task_1797364262794_1）：任务终态 ⇒ 未被读走的结局按 null 结案
+    // （读口竞争失败 = 无结局可报，如实 null —— 回执字段本来就允许可空）。
+    dropSteerDeliveryOutcome(record.id);
     // 会话域记账（@since v3.43，task_093）：任务到终态 → task_run 会话；有带单则连带 mission_run。
     recordTaskSession(record);
     if (record.missionId) recordMissionSession(record);
@@ -5657,6 +5742,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         persist(taskEventToRecord(event.task));
         taskSessionIds.delete(event.task.id); // steer S1：终态快照已落库，台账清掉
         steerRequests.delete(event.task.id); // steer S2：没被接手的追加指令作废
+        dropSteerDeliveryOutcome(event.task.id); // steer 投递结局：终态 ⇒ 未读走的按 null 结案
         dequeue(event.task);
         // 终态转换处的回收触发（cancelled）：即时回收（先快照再删）。
         triggerWorkspaceReclaim(event.task, 'cancelled');
@@ -6190,6 +6276,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             referenceFiles: task.referenceFiles,
           })) {
             if (event.type === 'message') {
+              // 投递结局（task_1797364262794_1）：CLI 真接了这条指令（吐文本）⇒ delivered。
+              settleSteerDeliveryOutcome(task.id, 'delivered');
               roundOutput += event.text;
               emitChunk(task.characterId, event.text);
               noteOutputActivity(roundOutput); // 输出活动上会话面（@since task_1797232279463_33）
@@ -6198,6 +6286,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             }
             if (event.type === 'session') {
               roundSawSessionEvent = true;
+              // 投递结局（task_1797364262794_1）：CLI 真接了（回报会话 id）⇒ delivered。
+              settleSteerDeliveryOutcome(task.id, 'delivered');
               rememberTaskSessionId(task.id, kind, event.sessionId);
               continue;
             }
@@ -6238,12 +6328,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                 if (wait === null) {
                   wait = new TaskDeliveryQueueWait();
                   recorder.step(task.id, TASK_DELIVERY_QUEUED_STEP_LABEL, `code=${event.code}`);
+                  // 投递结局（task_1797364262794_1）：首投被 busy 拒、进等待队列 ⇒ queued。
+                  settleSteerDeliveryOutcome(task.id, 'queued');
                 }
                 if (!wait.hasBudget) {
                   // 窗口耗尽：指令退回受理表（同 mode 原样入表）待下一拍重投，**绝不判死** ——
                   // 任务保持 running，不进失败收尾；下一拍 = 既有 steer 接手链再起的续轮。
                   // 受理表里已有更新的请求（等待期间被再追加）时让位，不覆盖。
                   recorder.step(task.id, TASK_DELIVERY_GIVE_UP_STEP_LABEL, `attempts=${wait.attemptCount}`);
+                  // 投递结局（task_1797364262794_1）：重投窗口耗尽、退回受理表 ⇒ bounced。
+                  settleSteerDeliveryOutcome(task.id, 'bounced');
                   if (!steerRequests.has(task.id) && !stopRequestOf(task.id)) {
                     steerRequests.set(task.id, steer);
                   }
@@ -6272,6 +6366,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                   // 预算约束投递动作：第 12 次退避醒来后窗口已关 ⇒ 不再向 CLI 投下一次，
                   // 就地按耗尽收口（指令退回受理表，任务保持 running）。spawn 总数 = 首投 + 12 重投。
                   recorder.step(task.id, TASK_DELIVERY_GIVE_UP_STEP_LABEL, `attempts=${wait.attemptCount}`);
+                  // 投递结局（task_1797364262794_1）：预算关窗、退回受理表 ⇒ bounced。
+                  settleSteerDeliveryOutcome(task.id, 'bounced');
                   if (!steerRequests.has(task.id) && !stopRequestOf(task.id)) {
                     steerRequests.set(task.id, steer);
                   }
@@ -6862,6 +6958,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       };
     }
     recordStopRequest(taskId, reason, 'running');
+    // 投递结局清账（task_1797364262794_1）：停止已受理 ⇒ 在途追加指令的结局不再有意义，
+    // 未被读走的按 null 结案（读口如实回 null，不假装投过）。
+    dropSteerDeliveryOutcome(taskId);
     // ⑥ 发起停止：abort ⇒ transport 杀进程树 ⇒ 流以 error{aborted} 收尾 ⇒ 既有失败收尾。
     active.controller.abort(reason);
     return {
@@ -7037,6 +7136,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     const mode = taskSessionIds.has(taskId) ? 'resume' : 'restart';
     const request: SteerRequest = { instruction, by, at: Date.now(), mode };
     steerRequests.set(taskId, request);
+    // 投递结局登记（task_1797364262794_1）：受理即登记 deferred，结局由续轮投递现场异步
+    // 落账（runSteerRound 三档）—— 受理回执不阻塞，读口 `steerDeliveryOutcome` 问了才取。
+    openSteerDeliveryOutcome(taskId);
     if (deps.onTaskSteer) {
       try {
         deps.onTaskSteer({ taskId, characterId: task.characterId, who: by, instruction, at: request.at, mode });
@@ -7224,6 +7326,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     // 受控停止（@since task_252）：外部 driver 停止在跑 / 待批准任务的唯一入口。
     stopTask,
     steerTask,
+
+    // steer 投递结局读口（task_1797364262794_1）：受理登记 → 续轮投递现场落账 → 这里消费。
+    steerDeliveryOutcome,
 
     // 对账转 queued 的定向交接与既有开机全量交还共用同一条入队路径。
     requeueTask,

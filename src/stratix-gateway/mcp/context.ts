@@ -52,6 +52,7 @@ import type {
   TaskRateLimitSnapshot,
   TaskSteerOutcome,
   TaskStopOutcome,
+  SteerDeliveryOutcome,
 } from '../../app/services/task-service';
 import { createUsageLedger } from '../../app/services/usage-ledger-node';
 import { createUsageLedgerReader, type UsageLedgerReader } from '../../app/services/usage-reading';
@@ -175,6 +176,12 @@ export interface CoreMcpHostOptions {
    *   internal_error，绝不「改个状态就算追加过了」（那会让 worker 拿着旧口径继续跑）。
    */
   readonly steerTask?: (taskId: string, instruction: string, by: string) => Promise<TaskSteerOutcome>;
+  /**
+   * steer 投递结局读口（task_1797364262794_1）—— `stratix_task_steer` 受理回执
+   * `deliveryOutcome` 字段的数据面。生产实现 = app 层 TaskService 的同名读口（受理登记 →
+   * 续轮投递现场落账 → 消费）。缺省不挂这个键 ⇒ 工具回执 `deliveryOutcome` 如实 null。
+   */
+  readonly steerDeliveryOutcome?: (taskId: string) => Promise<SteerDeliveryOutcome | null>;
   /**
    * 交付并回口（@since task_1797332795253_52 · v1.64）—— `stratix_delivery_merge` 的执行面。
    *
@@ -581,6 +588,9 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     //   缺省不挂这个键 —— 工具据此如实报"本进程没有任务执行环"（internal_error），
     //   绝不假装追加成功。
     ...(options.steerTask ? { steerTask: options.steerTask } : {}),
+    // steer 投递结局读口（task_1797364262794_1）：缺省不挂这个键 —— 宿主没接 ⇒ 工具回执
+    //   deliveryOutcome 如实 null（可空字段，绝不造默认值假装投过）。
+    ...(options.steerDeliveryOutcome ? { steerDeliveryOutcome: options.steerDeliveryOutcome } : {}),
     // 交付并回口（task_1797332795253_52 · v1.64）：缺省不挂这个键 —— 没有执行环的宿主
     //   保持旧口径（stratix_delivery_merge 报 internal_error，绝不假装并了）。
     ...(options.mergeDelivery ? { mergeDelivery: options.mergeDelivery } : {}),

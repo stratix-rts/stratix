@@ -45,6 +45,7 @@ import type { ProgramService } from '../../app/services/program-service';
 import type { ProjectRegistryService } from '../../app/services/project-registry';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import type { ReviewService } from '../../app/services/review-service';
+import type { SteerDeliveryOutcome } from '../../app/services/task-service';
 import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/delivery-merge-node';
 import type { ReleaseDeployReceipt } from '../../stratix-gateway/service/release-deploy-node';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
@@ -770,6 +771,13 @@ export interface McpHost {
    * 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 工具如实报 internal_error，绝不假装追加成功。
    */
   readonly steerTask?: (taskId: string, instruction: string, by: string) => Promise<TaskSteerOutcome>;
+  /**
+   * steer 投递结局读口（task_1797364262794_1）—— `stratix_task_steer` 受理回执的
+   * `deliveryOutcome` 字段数据面。权威实现 = app 层 TaskService 的同名读口（受理登记 →
+   * 续轮投递现场落账 → 这里消费，见 task-service.ts）。缺省 = 宿主没接 ⇒ **不挂这个键**，
+   * 工具回执 `deliveryOutcome` 如实 null（可空字段本来就允许 —— 绝不造默认值假装投过）。
+   */
+  readonly steerDeliveryOutcome?: (taskId: string) => Promise<SteerDeliveryOutcome | null>;
   /** G2 写范围补授权与同一工作区复验口；权威实现见 service/task-path-authorization.ts。 */
   readonly authorizeTaskPaths?: (
     input: TaskPathAuthorizationInput,

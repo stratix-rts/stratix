@@ -3798,6 +3798,156 @@ describe('steer（S2）：运行中追加指令，中止当前轮后续一轮', 
       await flush(50);
     }
   });
+
+  // ==========================================================================
+  // 投递结局读口（task_1797364262794_1）：受理登记 → 续轮投递现场三档落账 → 读口消费。
+  //   delivered = CLI 真接了（message / session 证据）；queued = busy 被拒进等待队列；
+  //   bounced = 重投窗口耗尽退回受理表；null = 无结局可报（不造默认值）。
+  // ==========================================================================
+
+  test('投递结局 delivered：续轮 CLI 真接了（吐文本）⇒ 读口回 delivered、消费一次即 null', async () => {
+    jest.useFakeTimers({ now: 1234, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      const stuck = gated(
+        [{ type: 'session', sessionId: 'sess-a' }, { type: 'message', text: '第一轮做到一半' }],
+        [{ type: 'error', code: 'aborted', message: 'aborted' }]
+      );
+      const h = makeHarness({
+        withSessions: true,
+        scripts: [
+          stuck.script,
+          // 续轮首投被 busy 拒（进等待队列）→ 退避后重投成功（CLI 真接了）。
+          scripted({ type: 'error', code: 'nonzero_exit', message: 'Session already has an active Turn. Use queue send to deliver the message after it.' }),
+          scripted(
+            { type: 'message', text: '按追加指令做完了' },
+            { type: 'done', exitCode: 0, text: '按追加指令做完了', sessionId: 'sess-a' }
+          ),
+        ],
+      });
+      const task = assign(h, '原始任务');
+      await flush();
+      await h.service.steerTask(task.id, '改成往东', 'xunji');
+      stuck.release();
+      await flush(100);
+      jest.advanceTimersByTime(1_000);
+      await flush(100);
+
+      // ① 读口回 delivered（读即消费：再读 = null，同一结局只报一次）。
+      await expect(h.service.steerDeliveryOutcome(task.id)).resolves.toBe('delivered');
+      await expect(h.service.steerDeliveryOutcome(task.id)).resolves.toBeNull();
+      // ② 与投递现场一致：calls[2] = 退避后的重投，任务最终 completed。
+      expect(h.calls).toHaveLength(3);
+      expect(h.store.getState().tasks![0]).toMatchObject({ status: 'completed' });
+    } finally {
+      jest.useRealTimers();
+      await flush(50);
+    }
+  });
+
+  test('投递结局 queued：首投被 busy 拒进等待队列 ⇒ 读口回 queued、与排队 step 留痕一致', async () => {
+    jest.useFakeTimers({ now: 1234, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      const stuck = gated(
+        [{ type: 'session', sessionId: 'sess-a' }, { type: 'message', text: '第一轮做到一半' }],
+        [{ type: 'error', code: 'aborted', message: 'aborted' }]
+      );
+      const h = makeHarness({
+        withSessions: true,
+        scripts: [
+          stuck.script,
+          scripted({ type: 'error', code: 'nonzero_exit', message: 'Session already has an active Turn. Use queue send to deliver the message after it.' }),
+        ],
+      });
+      const task = assign(h, '原始任务');
+      await flush();
+      await h.service.steerTask(task.id, '改成往东', 'xunji');
+      stuck.release();
+      await flush(100);
+
+      // ① busy 拒绝当场落账：读口回 queued，且排队 step 留痕恰好一条（两处同一现场）；
+      //    读即消费 ⇒ 再读 = null。
+      await expect(h.service.steerDeliveryOutcome(task.id)).resolves.toBe('queued');
+      const queuedSteps = h
+        .sessionEvents()
+        .filter((event) => event.type === 'step')
+        .map((event) => event.payload)
+        .filter((payload) => payload.label === '追加指令进入等待队列');
+      expect(queuedSteps).toHaveLength(1);
+      // ② 读走即清账：再读 = null。
+      await expect(h.service.steerDeliveryOutcome(task.id)).resolves.toBeNull();
+    } finally {
+      jest.useRealTimers();
+      await flush(50);
+    }
+  });
+
+  test('投递结局 bounced：重投窗口耗尽退回受理表 ⇒ 读口回 bounced、与退回 step 留痕一致', async () => {
+    jest.useFakeTimers({ now: 1234, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      const stuck = gated(
+        [{ type: 'session', sessionId: 'sess-a' }, { type: 'message', text: '第一轮做到一半' }],
+        [{ type: 'error', code: 'aborted', message: 'aborted' }]
+      );
+      const h = makeHarness({
+        withSessions: true,
+        scripts: [
+          stuck.script,
+          scripted({ type: 'error', code: 'nonzero_exit', message: 'Session already has an active Turn. Use queue send to deliver the message after it.' }),
+        ],
+      });
+      const task = assign(h, '原始任务');
+      await flush();
+      await h.service.steerTask(task.id, '改成往东', 'xunji');
+      stuck.release();
+      // 12 次退避小步推进（与 R4 同手法：2s × 42 ≥ 77s 窗口，不跳未注册定时器）。
+      for (let step = 0; step < 42; step += 1) {
+        jest.advanceTimersByTime(2_000);
+        await flush(50);
+      }
+
+      // ① 读口回 bounced，退回 step 留痕恰好一条（两处同一现场）；任务保持 running；
+      //    读即消费 ⇒ 再读 = null。
+      await expect(h.service.steerDeliveryOutcome(task.id)).resolves.toBe('bounced');
+      const giveUpSteps = h
+        .sessionEvents()
+        .filter((event) => event.type === 'step')
+        .map((event) => event.payload)
+        .filter((payload) => payload.label === '追加指令重投窗口耗尽');
+      expect(giveUpSteps).toHaveLength(1);
+      expect(h.store.getState().tasks![0]).toMatchObject({ status: 'running' });
+      // ② 读走即清账；受理表里退回的指令占位（already-steering，R4 既有行为钉）。
+      await expect(h.service.steerDeliveryOutcome(task.id)).resolves.toBeNull();
+      expect(await h.service.steerTask(task.id, '再追加', 'xunji')).toMatchObject({ ok: false, code: 'already-steering' });
+    } finally {
+      jest.useRealTimers();
+      await flush(50);
+    }
+  });
+
+  test('投递结局 null：没受理过 / 受理了但没走到投递裁决 / 续轮无三档证据点 ⇒ 都如实 null', async () => {
+    const first = gated([], [{ type: 'error', code: 'aborted', message: 'aborted' }]);
+    const h = makeHarness({
+      scripts: [
+        first.script,
+        // 续轮直接 done（无 message / session / busy）⇒ 没有三档证据点 ⇒ 无结局可报。
+        scripted({ type: 'done', exitCode: 0, text: '直接完成', sessionId: null }),
+      ],
+    });
+    const task = assign(h, '原始任务');
+    await flush();
+    // ① 没受理过追加指令 ⇒ 无登记，null。
+    await expect(h.service.steerDeliveryOutcome(task.id)).resolves.toBeNull();
+    // ② 受理了但投递还没走到裁决（登记已挂、结局未定）⇒ null，且不消费登记。
+    expect(await h.service.steerTask(task.id, '改成往东', 'xunji')).toMatchObject({ ok: true });
+    // ② 受理了但投递还没走到裁决（结局未定）⇒ 非阻塞快照如实 null、不挂起。
+    await expect(h.service.steerDeliveryOutcome(task.id)).resolves.toBeNull();
+    first.release();
+    await flush();
+    // ③ 续轮直接完成（无三档证据点）⇒ 仍无结局可报；任务 completed、落库链无 failed。
+    await expect(h.service.steerDeliveryOutcome(task.id)).resolves.toBeNull();
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'completed' });
+    expect(h.persisted.map((r) => r.status)).not.toContain('failed');
+  });
 });
 
 // ============================================================================

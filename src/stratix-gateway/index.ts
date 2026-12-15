@@ -648,6 +648,17 @@ export async function startGatewayService(
     ? (taskId: string, instruction: string, by: string) => service.taskService!.steerTask(taskId, instruction, by)
     : undefined;
   /**
+   * steer 投递结局读口（task_1797364262794_1）—— `stratix_task_steer` 受理回执
+   * `deliveryOutcome` 字段的数据面：delivered（续轮投递 CLI 真接了）/ queued（busy 被拒、
+   * 进有界重投等待队列）/ bounced（窗口耗尽、指令退回受理表）。
+   * why 接的是**执行环**（app 层 task-service）：投递结局由续轮投递现场落账（runSteerRound
+   *   三档），只有握着受理登记与投递裁决的它说得准。没接执行环的宿主 ⇒ 不挂这个键 ⇒
+   *   工具回执 deliveryOutcome 如实 null（可空字段，绝不造默认值）。与 steerTask 同纪律。
+   */
+  const steerDeliveryOutcome = service.taskService
+    ? (taskId: string) => service.taskService!.steerDeliveryOutcome(taskId)
+    : undefined;
+  /**
    * 拉取式认领 / 续租口（SAC A1）—— 与 stopTask 同款：接的是**执行环**（app 层 task-service）。
    *   认领的读-判-写与同步落库、认领后准备隔离工作区、租约续期，都只有它做得成。
    *   没接执行环的宿主 ⇒ 不挂这两个键 ⇒ stratix_task_claim / stratix_task_heartbeat 如实报
@@ -872,6 +883,9 @@ export async function startGatewayService(
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   公共端点挂上 —— 外部 driver 从这里给在跑的任务追加一条指令。
     ...(steerTask ? { steerTask } : {}),
+    // steer 投递结局读口（task_1797364262794_1）：与 steerTask 同接执行环 —— 回执
+    //   deliveryOutcome 字段的数据面；没接执行环的宿主不挂这个键 ⇒ 回执如实 null。
+    ...(steerDeliveryOutcome ? { steerDeliveryOutcome } : {}),
     // 编排原语两件执行面（task_1797332795253_52 · v1.64）：stratix_delivery_merge /
     //   stratix_release_deploy 的落点 —— 公共端点与副驾端点同一个实例（编排循环在副驾端点
     //   走收尾三步；公共端点留同一把尺子给外部 driver）。
@@ -936,6 +950,9 @@ export async function startGatewayService(
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   副驾端点一并挂上（与 stopTask 同款）—— 数据面保持同一份，将来开白名单不必再补接线。
     ...(steerTask ? { steerTask } : {}),
+    // steer 投递结局读口（task_1797364262794_1）：与 steerTask 同接执行环 —— 回执
+    //   deliveryOutcome 字段的数据面；没接执行环的宿主不挂这个键 ⇒ 回执如实 null。
+    ...(steerDeliveryOutcome ? { steerDeliveryOutcome } : {}),
     // 编排原语两件执行面（task_1797332795253_52 · v1.64）：与公共端点同一个实例 ——
     //   副驾白名单里这四件编排工具已开，收尾三步（并回 → 发版 → 升级上报）在副驾端点走。
     mergeDelivery,
