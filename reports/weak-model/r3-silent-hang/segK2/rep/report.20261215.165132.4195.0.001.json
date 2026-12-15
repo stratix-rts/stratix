@@ -1,0 +1,926 @@
+
+{
+  "header": {
+    "reportVersion": 5,
+    "event": "SIGUSR2",
+    "trigger": "Signal",
+    "filename": "report.20261215.165132.4195.0.001.json",
+    "dumpEventTime": "2026-12-15T16:51:32Z",
+    "dumpEventTimeStamp": "1797324692671",
+    "processId": 4195,
+    "threadId": 0,
+    "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797322410138_6/worktree",
+    "commandLine": [
+      "node",
+      "--report-on-signal",
+      "--report-signal=SIGUSR2",
+      "--report-directory=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797322410138_6/worktree/reports/weak-model/r3-silent-hang/segK2/rep",
+      "node_modules/jest/bin/jest.js",
+      "--silent",
+      "--roots",
+      "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797322410138_6/worktree/reports/weak-model/r3-silent-hang/segK2",
+      "--runInBand",
+      "--testPathPattern",
+      "b-leak"
+    ],
+    "nodejsVersion": "v23.11.1",
+    "glibcVersionRuntime": "2.44",
+    "glibcVersionCompiler": "2.28",
+    "wordSize": 64,
+    "arch": "x64",
+    "platform": "linux",
+    "componentVersions": {
+      "acorn": "8.14.1",
+      "ada": "3.2.1",
+      "amaro": "0.4.1",
+      "ares": "1.34.5",
+      "brotli": "1.1.0",
+      "cjs_module_lexer": "2.1.0",
+      "cldr": "46.0",
+      "icu": "76.1",
+      "llhttp": "9.2.1",
+      "modules": "131",
+      "napi": "10",
+      "nbytes": "0.1.1",
+      "ncrypto": "0.0.1",
+      "nghttp2": "1.64.0",
+      "node": "23.11.1",
+      "openssl": "3.0.16",
+      "simdjson": "3.12.2",
+      "simdutf": "6.0.3",
+      "sqlite": "3.49.1",
+      "tz": "2025a",
+      "undici": "6.21.2",
+      "unicode": "16.0",
+      "uv": "1.50.0",
+      "uvwasi": "0.0.21",
+      "v8": "12.9.202.28-node.14",
+      "zlib": "1.3.0.1-motley-788cb3c",
+      "zstd": "1.5.6"
+    },
+    "release": {
+      "name": "node",
+      "headersUrl": "https://nodejs.org/download/release/v23.11.1/node-v23.11.1-headers.tar.gz",
+      "sourceUrl": "https://nodejs.org/download/release/v23.11.1/node-v23.11.1.tar.gz"
+    },
+    "osName": "Linux",
+    "osRelease": "7.2.15-4-omarchy",
+    "osVersion": "#1 SMP PREEMPT_DYNAMIC Sun, 22 Nov 2026 15:33:45 +0000",
+    "osMachine": "x86_64",
+    "cpus": [
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 1508,
+        "user": 41545000,
+        "nice": 82230,
+        "sys": 7722470,
+        "idle": 1038619520,
+        "irq": 2357940
+      },
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 1096,
+        "user": 38949740,
+        "nice": 48420,
+        "sys": 4309800,
+        "idle": 1059004280,
+        "irq": 735720
+      },
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 400,
+        "user": 52227470,
+        "nice": 119990,
+        "sys": 9796170,
+        "idle": 1034828450,
+        "irq": 2763670
+      },
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 400,
+        "user": 39403740,
+        "nice": 41590,
+        "sys": 4326030,
+        "idle": 1059191480,
+        "irq": 702700
+      },
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 400,
+        "user": 95576670,
+        "nice": 173740,
+        "sys": 18471730,
+        "idle": 980653260,
+        "irq": 3788340
+      },
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 400,
+        "user": 78449930,
+        "nice": 110150,
+        "sys": 9505170,
+        "idle": 1014484300,
+        "irq": 1228960
+      },
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 400,
+        "user": 102003150,
+        "nice": 189100,
+        "sys": 19263010,
+        "idle": 974577830,
+        "irq": 3837700
+      },
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 3568,
+        "user": 73189850,
+        "nice": 79930,
+        "sys": 8606950,
+        "idle": 1021075340,
+        "irq": 1129630
+      },
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 556,
+        "user": 65494350,
+        "nice": 152430,
+        "sys": 12069500,
+        "idle": 1021440400,
+        "irq": 3173470
+      },
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 400,
+        "user": 31042210,
+        "nice": 38420,
+        "sys": 3559890,
+        "idle": 1068426400,
+        "irq": 567310
+      },
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 1976,
+        "user": 63850680,
+        "nice": 154740,
+        "sys": 11149490,
+        "idle": 1025215410,
+        "irq": 2657210
+      },
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 400,
+        "user": 32383000,
+        "nice": 36770,
+        "sys": 3585070,
+        "idle": 1067748570,
+        "irq": 526300
+      },
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 3499,
+        "user": 43434850,
+        "nice": 115970,
+        "sys": 9950600,
+        "idle": 1047349490,
+        "irq": 2509770
+      },
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 3271,
+        "user": 39793990,
+        "nice": 91570,
+        "sys": 8496270,
+        "idle": 1054507190,
+        "irq": 3063350
+      },
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 400,
+        "user": 37352260,
+        "nice": 75440,
+        "sys": 7641940,
+        "idle": 1058472960,
+        "irq": 2064000
+      },
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 400,
+        "user": 35364000,
+        "nice": 64540,
+        "sys": 7013350,
+        "idle": 1061316250,
+        "irq": 1639840
+      },
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 2167,
+        "user": 36226700,
+        "nice": 68570,
+        "sys": 8170380,
+        "idle": 1059325030,
+        "irq": 1490240
+      },
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 2846,
+        "user": 35195330,
+        "nice": 66970,
+        "sys": 8171030,
+        "idle": 1060553780,
+        "irq": 1598990
+      },
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 3503,
+        "user": 34776640,
+        "nice": 62230,
+        "sys": 7827230,
+        "idle": 1061510590,
+        "irq": 1224920
+      },
+      {
+        "model": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "speed": 400,
+        "user": 34802450,
+        "nice": 60160,
+        "sys": 7715820,
+        "idle": 1061915780,
+        "irq": 1137480
+      }
+    ],
+    "networkInterfaces": [
+      {
+        "name": "lo",
+        "internal": true,
+        "mac": "00:00:00:00:00:00",
+        "address": "127.0.0.1",
+        "netmask": "255.0.0.0",
+        "family": "IPv4"
+      },
+      {
+        "name": "enp88s0",
+        "internal": false,
+        "mac": "b0:25:aa:4f:c7:41",
+        "address": "192.168.31.19",
+        "netmask": "255.255.255.0",
+        "family": "IPv4"
+      },
+      {
+        "name": "Meta",
+        "internal": false,
+        "mac": "00:00:00:00:00:00",
+        "address": "198.18.0.1",
+        "netmask": "255.255.255.252",
+        "family": "IPv4"
+      },
+      {
+        "name": "docker0",
+        "internal": false,
+        "mac": "fa:61:2f:f9:17:51",
+        "address": "172.17.0.1",
+        "netmask": "255.255.0.0",
+        "family": "IPv4"
+      },
+      {
+        "name": "lo",
+        "internal": true,
+        "mac": "00:00:00:00:00:00",
+        "address": "::1",
+        "netmask": "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        "family": "IPv6",
+        "scopeid": 0
+      },
+      {
+        "name": "enp88s0",
+        "internal": false,
+        "mac": "b0:25:aa:4f:c7:41",
+        "address": "fe80::346f:f8cb:128d:9ebf",
+        "netmask": "ffff:ffff:ffff:ffff::",
+        "family": "IPv6",
+        "scopeid": 2
+      },
+      {
+        "name": "Meta",
+        "internal": false,
+        "mac": "00:00:00:00:00:00",
+        "address": "fe80::f5c6:1934:acf2:7208",
+        "netmask": "ffff:ffff:ffff:ffff::",
+        "family": "IPv6",
+        "scopeid": 4
+      },
+      {
+        "name": "docker0",
+        "internal": false,
+        "mac": "fa:61:2f:f9:17:51",
+        "address": "fe80::f861:2fff:fef9:1751",
+        "netmask": "ffff:ffff:ffff:ffff::",
+        "family": "IPv6",
+        "scopeid": 5
+      },
+      {
+        "name": "veth5042bb0",
+        "internal": false,
+        "mac": "c2:78:8a:0d:1e:8c",
+        "address": "fe80::c078:8aff:fe0d:1e8c",
+        "netmask": "ffff:ffff:ffff:ffff::",
+        "family": "IPv6",
+        "scopeid": 18
+      }
+    ],
+    "host": "omarchy"
+  },
+  "javascriptStack": {
+    "message": "",
+    "errorProperties": {
+    }
+  },
+  "javascriptHeap": {
+    "totalMemory": 703447040,
+    "executableMemory": 8126464,
+    "totalCommittedMemory": 703455232,
+    "availableMemory": 3666189760,
+    "totalGlobalHandlesMemory": 16512,
+    "usedGlobalHandlesMemory": 11616,
+    "usedMemory": 678348856,
+    "memoryLimit": 4345298944,
+    "mallocedMemory": 1073256,
+    "externalMemory": 4915710,
+    "peakMallocedMemory": 20005512,
+    "nativeContextCount": 2,
+    "detachedContextCount": 0,
+    "doesZapGarbage": 0,
+    "heapSpaces": {
+      "read_only_space": {
+        "memorySize": 0,
+        "committedMemory": 0,
+        "capacity": 0,
+        "used": 0,
+        "available": 0
+      },
+      "new_space": {
+        "memorySize": 33554432,
+        "committedMemory": 33554432,
+        "capacity": 16776192,
+        "used": 10859616,
+        "available": 5916576
+      },
+      "old_space": {
+        "memorySize": 611577856,
+        "committedMemory": 611581952,
+        "capacity": 611295336,
+        "used": 610690936,
+        "available": 604400
+      },
+      "code_space": {
+        "memorySize": 8126464,
+        "committedMemory": 8126464,
+        "capacity": 8125472,
+        "used": 7240640,
+        "available": 884832
+      },
+      "shared_space": {
+        "memorySize": 0,
+        "committedMemory": 0,
+        "capacity": 0,
+        "used": 0,
+        "available": 0
+      },
+      "trusted_space": {
+        "memorySize": 9695232,
+        "committedMemory": 9699328,
+        "capacity": 9690872,
+        "used": 9168720,
+        "available": 522152
+      },
+      "shared_trusted_space": {
+        "memorySize": 0,
+        "committedMemory": 0,
+        "capacity": 0,
+        "used": 0,
+        "available": 0
+      },
+      "new_large_object_space": {
+        "memorySize": 368640,
+        "committedMemory": 368640,
+        "capacity": 16777216,
+        "used": 367320,
+        "available": 16409896
+      },
+      "large_object_space": {
+        "memorySize": 39669760,
+        "committedMemory": 39669760,
+        "capacity": 39573144,
+        "used": 39573144,
+        "available": 0
+      },
+      "code_large_object_space": {
+        "memorySize": 0,
+        "committedMemory": 0,
+        "capacity": 0,
+        "used": 0,
+        "available": 0
+      },
+      "shared_large_object_space": {
+        "memorySize": 0,
+        "committedMemory": 0,
+        "capacity": 0,
+        "used": 0,
+        "available": 0
+      },
+      "shared_trusted_large_object_space": {
+        "memorySize": 0,
+        "committedMemory": 0,
+        "capacity": 0,
+        "used": 0,
+        "available": 0
+      },
+      "trusted_large_object_space": {
+        "memorySize": 454656,
+        "committedMemory": 454656,
+        "capacity": 448480,
+        "used": 448480,
+        "available": 0
+      }
+    }
+  },
+  "nativeStack": [
+    {
+      "pc": "0x00000000010c213b",
+      "symbol": "node::TriggerNodeReport(v8::Isolate*, node::Environment*, char const*, char const*, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, v8::Local<v8::Value>) [node]"
+    },
+    {
+      "pc": "0x00000000010c2947",
+      "symbol": "node::TriggerNodeReport(node::Environment*, char const*, char const*, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, v8::Local<v8::Value>) [node]"
+    },
+    {
+      "pc": "0x00000000010c649c",
+      "symbol": "node::report::WriteReport(v8::FunctionCallbackInfo<v8::Value> const&) [node]"
+    },
+    {
+      "pc": "0x00007f4b075cf186",
+      "symbol": ""
+    }
+  ],
+  "resourceUsage": {
+    "free_memory": 38993371136,
+    "total_memory": 66961264640,
+    "rss": 829235200,
+    "constrained_memory": 18446744073709551615,
+    "available_memory": 38993371136,
+    "userCpuSeconds": 5.27823,
+    "kernelCpuSeconds": 0.477257,
+    "cpuConsumptionPercent": 38.3699,
+    "userCpuConsumptionPercent": 35.1882,
+    "kernelCpuConsumptionPercent": 3.18171,
+    "maxRss": 829235200,
+    "pageFaults": {
+      "IORequired": 0,
+      "IONotRequired": 190621
+    },
+    "fsActivity": {
+      "reads": 0,
+      "writes": 88
+    }
+  },
+  "uvthreadResourceUsage": {
+    "userCpuSeconds": 2.54502,
+    "kernelCpuSeconds": 0.226784,
+    "cpuConsumptionPercent": 18.4787,
+    "userCpuConsumptionPercent": 16.9668,
+    "kernelCpuConsumptionPercent": 1.51189,
+    "fsActivity": {
+      "reads": 0,
+      "writes": 88
+    }
+  },
+  "libuv": [
+    {
+      "type": "async",
+      "is_active": true,
+      "is_referenced": false,
+      "address": "0x000000002d651b20"
+    },
+    {
+      "type": "async",
+      "is_active": true,
+      "is_referenced": false,
+      "address": "0x0000000006a9c580"
+    },
+    {
+      "type": "timer",
+      "is_active": true,
+      "is_referenced": false,
+      "address": "0x000000002d6d30e0",
+      "repeat": 0,
+      "firesInMsFromNow": 2811,
+      "expired": false
+    },
+    {
+      "type": "check",
+      "is_active": true,
+      "is_referenced": false,
+      "address": "0x000000002d6d3178"
+    },
+    {
+      "type": "idle",
+      "is_active": false,
+      "is_referenced": true,
+      "address": "0x000000002d6d31f0"
+    },
+    {
+      "type": "prepare",
+      "is_active": true,
+      "is_referenced": false,
+      "address": "0x000000002d6d3268"
+    },
+    {
+      "type": "check",
+      "is_active": true,
+      "is_referenced": false,
+      "address": "0x000000002d6d32e0"
+    },
+    {
+      "type": "async",
+      "is_active": true,
+      "is_referenced": false,
+      "address": "0x000000002d6d3358"
+    },
+    {
+      "type": "signal",
+      "is_active": true,
+      "is_referenced": false,
+      "address": "0x000000002d6f4530",
+      "signum": 12,
+      "signal": "SIGUSR2"
+    },
+    {
+      "type": "pipe",
+      "is_active": true,
+      "is_referenced": true,
+      "address": "0x000000002d6effb8",
+      "localEndpoint": null,
+      "remoteEndpoint": null,
+      "sendBufferSize": 212992,
+      "recvBufferSize": 212992,
+      "fd": 21,
+      "writeQueueSize": 0,
+      "readable": true,
+      "writable": true
+    },
+    {
+      "type": "pipe",
+      "is_active": true,
+      "is_referenced": true,
+      "address": "0x000000002d6b61a8",
+      "localEndpoint": null,
+      "remoteEndpoint": null,
+      "sendBufferSize": 212992,
+      "recvBufferSize": 212992,
+      "fd": 23,
+      "writeQueueSize": 0,
+      "readable": true,
+      "writable": true
+    },
+    {
+      "type": "process",
+      "is_active": true,
+      "is_referenced": true,
+      "address": "0x000000002d8009f0",
+      "pid": 4208
+    },
+    {
+      "type": "timer",
+      "is_active": true,
+      "is_referenced": false,
+      "address": "0x000000002dc1b8d8",
+      "repeat": 0,
+      "firesInMsFromNow": 1363,
+      "expired": false
+    },
+    {
+      "type": "loop",
+      "is_active": true,
+      "address": "0x0000000006ab08c0",
+      "loopIdleTimeSeconds": 5.43579
+    }
+  ],
+  "workers": [
+  ],
+  "environmentVariables": {
+    "SHELL": "/usr/bin/bash",
+    "npm_command": "run",
+    "COREPACK_ENABLE_AUTO_PIN": "0",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "MiniMax-M3.1-Flash",
+    "GUM_WRITE_CURSOR_BACKGROUND": "#2d353b",
+    "QT_ACCESSIBILITY": "1",
+    "npm_config_userconfig": "/home/hotjp/.npmrc",
+    "GUM_FILTER_HEADER_FOREGROUND": "#d3c6aa",
+    "HYPRLAND_CMD": "Hyprland --watchdog-fd 4",
+    "XDG_CONFIG_DIRS": "/etc/xdg",
+    "npm_config_cache": "/home/hotjp/.npm",
+    "CLAUDE_CODE_CHILD_SESSION": "1",
+    "GUM_FILE_FILE_SIZE_FOREGROUND": "#475258",
+    "XDG_SESSION_PATH": "/org/freedesktop/DisplayManager/Session0",
+    "XDG_MENU_PREFIX": "hyprland-",
+    "GUM_SPIN_SPINNER_BACKGROUND": "#2d353b",
+    "GUM_CONFIRM_PROMPT_FOREGROUND": "#7fbbb3",
+    "__MISE_ACTIVE_WRAPPERS": "[\"claude\"]",
+    "BACKGROUND": "#2d353b",
+    "XDG_BACKEND": "wayland",
+    "GUM_FILE_FILE_BACKGROUND": "#2d353b",
+    "GUM_FILTER_SELECTED_PREFIX_FOREGROUND": "#d3c6aa",
+    "AI_AGENT": "claude-code_2-1-347_agent",
+    "GUM_FILTER_CURSOR_TEXT_FOREGROUND": "#d3c6aa",
+    "GUM_LOG_VALUE_BACKGROUND": "#2d353b",
+    "CLAUDE_CODE_SESSION_ID": "46a00b47-cdfc-482a-bf25-70bf1adf1ddc",
+    "GUM_CHOOSE_ITEM_BACKGROUND": "#2d353b",
+    "NODE": "/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node",
+    "VSSCRIPT_PATH": "/usr/lib/python3.14/site-packages/vapoursynth/libvsscript.so",
+    "BORDER_BACKGROUND": "#2d353b",
+    "OMARCHY_STARTUP_CURSOR_SESSION": "efb50993780079460b0cbed1363e2166a2de1d9f_1796219140_1622263090",
+    "GUM_FILE_SELECTED_BACKGROUND": "#3d484d",
+    "STRATIX_DSH_RUNNER": "local",
+    "CLAUDE_PID": "2",
+    "ANTHROPIC_API_KEY": "sk-cp-RoPFThCxbKCkoA-O6V8SmL8xLD8dqC1mwL11sAutso2F-MpsPSfOuCaKCoiozms4GnyJSwApuH4SLEFSrTtPoddwIoJN7JrsBGQ7MjWoQrOfX22ewTPf-AI",
+    "XDG_DATA_HOME": "/home/hotjp/.local/share",
+    "npm_package_engines_npm": ">=10.9.0 <11",
+    "GUM_WRITE_PLACEHOLDER_FOREGROUND": "#475258",
+    "CREDENTIALS_DIRECTORY": "/run/user/1000/credentials/stratix-autopilot.service",
+    "GUM_CONFIRM_SELECTED_BACKGROUND": "#3d484d",
+    "STRATIX_DSH_MODEL_ENDPOINT": "{\"provider\":\"stratix-newapi\",\"displayName\":\"newapi-glm\",\"api\":\"openai-completions\",\"baseURL\":\"http://127.0.0.1:3000/v1\",\"model\":\"glm-5.3-flash\",\"apiKeyEnv\":\"STRATIX_DSH_API_KEY\",\"contextWindow\":200000,\"maxTokens\":32000}",
+    "INPUT_METHOD": "fcitx",
+    "GUM_LOG_TIME_FOREGROUND": "#475258",
+    "CLAUDE_EFFORT": "high",
+    "GUM_FILTER_PROMPT_FOREGROUND": "#7fbbb3",
+    "XCOMPOSEFILE": "/home/hotjp/.XCompose",
+    "XDG_CONFIG_HOME": "/home/hotjp/.config",
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "262144",
+    "GUM_INPUT_PLACEHOLDER_FOREGROUND": "#475258",
+    "OMARCHY_PATH": "/usr/share/omarchy",
+    "XCURSOR_PATH": "~/.local/share/icons:~/.icons:/usr/share/icons:/usr/share/pixmaps",
+    "GUM_FILE_SYMLINK_BACKGROUND": "#2d353b",
+    "GUM_PAGER_MATCH_HIGH_BACKGROUND": "#2d353b",
+    "MEMORY_PRESSURE_WRITE": "c29tZSAyMDAwMDAgMjAwMDAwMAA=",
+    "GUM_FILE_DIRECTORY_FOREGROUND": "#d3c6aa",
+    "GUM_FILE_PERMISSIONS_BACKGROUND": "#2d353b",
+    "COLOR": "0",
+    "npm_config_local_prefix": "/home/hotjp/Work/stratix-autopilot",
+    "XMODIFIERS": "@im=fcitx",
+    "GUM_WRITE_LINE_NUMBER_BACKGROUND": "#2d353b",
+    "BORDER_FOREGROUND": "#7fbbb3",
+    "DESKTOP_SESSION": "omarchy",
+    "ELECTRON_OZONE_PLATFORM_HINT": "wayland",
+    "OMARCHY_STARTUP_CURSOR_THEME": "default",
+    "NO_AT_BRIDGE": "0",
+    "GUM_WRITE_CURSOR_LINE_FOREGROUND": "#d3c6aa",
+    "XCURSOR_SIZE": "24",
+    "npm_config_globalconfig": "/home/hotjp/.local/share/mise/installs/node/23.11.1/etc/npmrc",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "GUM_CHOOSE_SELECTED_FOREGROUND": "#d3c6aa",
+    "EDITOR": "omarchy-launch-editor --inline",
+    "GUM_LOG_KEY_FOREGROUND": "#d3c6aa",
+    "GUM_LOG_PREFIX_FOREGROUND": "#d3c6aa",
+    "STRATIX_SANDBOX_HINT": "STRATIX_SANDBOX_HINT：根文件系统只读（--ro-bind / /），仅下列路径可写：/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797322410138_6/worktree、/home/hotjp/Work/stratix-autopilot/node_modules、/home/hotjp/Work/stratix/.git/worktrees/worktree208、/home/hotjp/Work/stratix/.git、/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797322410138_6/execution/data、/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797322410138_6/execution/logs、/tmp、/home/hotjp/.npm、/home/hotjp/.local/share/mise、/home/hotjp/.claude、/home/hotjp/.codex、/home/hotjp/.dsh、/home/hotjp/.kimi-code、/home/hotjp/.minimax、/home/hotjp/.openclaw。EROFS = 越界写入被拒（只读根）—— 请改到上述白名单路径内再写；HOME 其余部分、其它任务工作区、主检出与 owner dev 检出均为只读。",
+    "GOBIN": "/home/hotjp/.local/share/mise/installs/go/1.27.4/bin",
+    "XDG_SEAT": "seat0",
+    "GUM_FILE_FILE_FOREGROUND": "#d3c6aa",
+    "PWD": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797322410138_6/worktree",
+    "GUM_FILTER_MATCH_FOREGROUND": "#7fbbb3",
+    "STRATIX_DSH_API_KEY": "yjKKwQmulXxMfcd3DXFbX2pby5NjHDWpCxDYWY1BEggjtX2i",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL": "MiniMax-M3.1-Flash",
+    "LOGNAME": "hotjp",
+    "XDG_SESSION_DESKTOP": "Hyprland",
+    "GUM_SPIN_TITLE_FOREGROUND": "#d3c6aa",
+    "QT_QPA_PLATFORMTHEME": "gtk3",
+    "XDG_SESSION_TYPE": "wayland",
+    "GUM_WRITE_CURSOR_LINE_NUMBER_BACKGROUND": "#2d353b",
+    "GUM_FILE_CURSOR_FOREGROUND": "#d3c6aa",
+    "GUM_INPUT_HEADER_FOREGROUND": "#d3c6aa",
+    "GUM_FILE_SYMLINK_FOREGROUND": "#d3c6aa",
+    "GUM_PAGER_MATCH_HIGH_FOREGROUND": "#7fbbb3",
+    "GUM_FILTER_UNSELECTED_PREFIX_BACKGROUND": "#2d353b",
+    "npm_config_init_module": "/home/hotjp/.npm-init.js",
+    "GUM_FILTER_SELECTED_BACKGROUND": "#3d484d",
+    "SYSTEMD_EXEC_PID": "263113",
+    "GUM_FILTER_PLACEHOLDER_FOREGROUND": "#475258",
+    "NoDefaultCurrentDirectoryInExePath": "1",
+    "CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT": "1",
+    "GUM_FILE_CURSOR_BACKGROUND": "#2d353b",
+    "GUM_PAGER_LINE_NUMBER_FOREGROUND": "#475258",
+    "TERMINAL": "xdg-terminal-exec",
+    "STRATIX_RATE_LIMIT_QUOTA_GROUPS": "claude-code+minimax",
+    "CLAUDECODE": "1",
+    "GUM_FILE_HEADER_BACKGROUND": "#2d353b",
+    "MOTD_SHOWN": "pam",
+    "HOME": "/home/hotjp",
+    "GUM_WRITE_LINE_NUMBER_FOREGROUND": "#475258",
+    "GUM_PAGER_MATCH_FOREGROUND": "#7fbbb3",
+    "LANG": "zh_CN.UTF-8",
+    "OMARCHY_AGENT_CLAUDE_HOME": "",
+    "CLAUDE_CODE_CHILD_NOTES_DIR": "/tmp/claude-1000/-home-hotjp-Work-stratix-autopilot-data-task-workspaces-task-1797322410138-6-worktree/46a00b47-cdfc-482a-bf25-70bf1adf1ddc/started",
+    "_JAVA_AWT_WM_NONREPARENTING": "1",
+    "XDG_CURRENT_DESKTOP": "Hyprland",
+    "STRATIX_LOG_DIR": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797322410138_6/execution/logs",
+    "GUM_TABLE_HEADER_FOREGROUND": "#d3c6aa",
+    "npm_package_version": "0.1.0",
+    "CLAUDE_CODE_SESSION_ATTENDED": "0",
+    "GUM_INPUT_CURSOR_FOREGROUND": "#d3c6aa",
+    "GUM_CHOOSE_HEADER_FOREGROUND": "#d3c6aa",
+    "GUM_PAGER_BACKGROUND": "#2d353b",
+    "GUM_FILTER_CURSOR_TEXT_BACKGROUND": "#2d353b",
+    "MEMORY_PRESSURE_WATCH": "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/stratix-autopilot.service/memory.pressure",
+    "WAYLAND_DISPLAY": "wayland-1",
+    "GUM_FILTER_HEADER_BACKGROUND": "#2d353b",
+    "__MISE_DIFF": "eAFqWVjGtDg/J6VhcV5qedNSd38nT7+b7kk5idmpxlbJySnJpmmGBpaWZimJRkZJRiYWSRZpRskmpuapxolGaRZpBhZGxskmhqYWSZYGacmmFsmJhslJhobJhimmpkmJy9z9g/z9Q+DmmVmaGiQbGpokm1kYWxibGxqmphokJVkmGlmmGRmam6aZmhsmGicamRpZWJoZplompSQbmlgYGxkZG5sYpCamJi8pSCzJuMMgdNNcPyM/N1U/I78kq0BfLyc/OTFHvzgjsShVPzezOFU/M6+4JDEnp1g/Lz8lVd/IWM/QUM9QPykz76YXkRrTU3Mz8zJ1k3My9XMSS1KLS8BGxefmp5TmpBbr64HMMiHWrHx9Qz0jcz0TsAssiNRVUFmSkZ8Hsx1kXzCROhNzC/QN9Az0DM0tzY0sjSxMLXTTDSyTk0xTKfBEck5iaUoq1DlEh39yfkpqBVQT2PemRPohOb8gMye/BKr1pg+x2opKizOgmvSTQZx4Qz0DPYN4n8y80or4CguzeDOTm67EmlZaVJxfpJuYnpoHc4m+HiiB6SZl5hXf9CbSmHS4i9Iz4o30DA3M9Azic8AOSsxNMYMkCyNiDSvKz4Z68GY4kXryCnJ1U1JTC4pTU7N1EzN1U4oz9A30jPUMdIuS9YywJApiUxrIYFA+yU2sAJkLim2o27AYGkmCawHLzc/PK87ILwGZmp2Zm6mL32gPIo3OL0jNw2+SC5EmFZanwvMmqJBBLRmsiTSltAwWXIhkBQBt+Agf",
+    "GUM_PAGER_HELP_BACKGROUND": "#2d353b",
+    "GUM_INPUT_HEADER_BACKGROUND": "#2d353b",
+    "GUM_WRITE_CURSOR_LINE_NUMBER_FOREGROUND": "#475258",
+    "GUM_TABLE_CELL_BACKGROUND": "#2d353b",
+    "GUM_CHOOSE_HEADER_BACKGROUND": "#2d353b",
+    "XDG_SEAT_PATH": "/org/freedesktop/DisplayManager/Seat0",
+    "GUM_PAGER_FOREGROUND": "#d3c6aa",
+    "GUM_INPUT_CURSOR_BACKGROUND": "#2d353b",
+    "INVOCATION_ID": "1c199ce7619f4b038946ffdd1b676dfc",
+    "ANTHROPIC_BASE_URL": "https://api.minimaxi.com/anthropic",
+    "GUM_PAGER_LINE_NUMBER_BACKGROUND": "#2d353b",
+    "MANAGERPID": "1156",
+    "GOROOT": "/home/hotjp/.local/share/mise/installs/go/1.27.4",
+    "STRATIX_DATA_DIR": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797322410138_6/execution/data",
+    "GUM_LOG_MESSAGE_BACKGROUND": "#2d353b",
+    "GUM_CHOOSE_SELECTED_BACKGROUND": "#3d484d",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "262144",
+    "INIT_CWD": "/home/hotjp/Work/stratix-autopilot",
+    "__MISE_SHIM": "1",
+    "GUM_LOG_TIME_BACKGROUND": "#2d353b",
+    "QT_QPA_PLATFORM": "wayland;xcb",
+    "UWSM_WAIT_VARNAMES": "HYPRLAND_INSTANCE_SIGNATURE",
+    "XDG_CACHE_HOME": "/home/hotjp/.cache",
+    "npm_lifecycle_script": "node scripts/start-gateway-verified.mjs",
+    "GUM_FILTER_INDICATOR_FOREGROUND": "#7fbbb3",
+    "GUM_WRITE_BASE_BACKGROUND": "#2d353b",
+    "SDL_IM_MODULE": "fcitx",
+    "npm_config_npm_version": "11.19.1",
+    "GUM_LOG_LEVEL_FOREGROUND": "#7fbbb3",
+    "GUM_WRITE_HEADER_FOREGROUND": "#d3c6aa",
+    "GUM_CHOOSE_ITEM_FOREGROUND": "#d3c6aa",
+    "XDG_SESSION_CLASS": "user",
+    "GUM_SPIN_TITLE_BACKGROUND": "#2d353b",
+    "GUM_FILTER_PLACEHOLDER_BACKGROUND": "#2d353b",
+    "npm_package_name": "stratix",
+    "GUM_INPUT_PLACEHOLDER_BACKGROUND": "#2d353b",
+    "GUM_WRITE_PROMPT_BACKGROUND": "#2d353b",
+    "npm_config_prefix": "/home/hotjp/.local/share/mise/installs/node/23.11.1",
+    "USER": "hotjp",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "MiniMax-M3.1-Flash",
+    "GUM_FILTER_MATCH_BACKGROUND": "#2d353b",
+    "OZONE_PLATFORM": "wayland",
+    "CLAUDE_CODE_EFFORT_LEVEL": "high",
+    "GUM_INPUT_PROMPT_FOREGROUND": "#7fbbb3",
+    "GUM_FILTER_PROMPT_BACKGROUND": "#2d353b",
+    "GUM_CHOOSE_CURSOR_FOREGROUND": "#7fbbb3",
+    "GUM_PAGER_MATCH_BACKGROUND": "#2d353b",
+    "HYPRLAND_INSTANCE_SIGNATURE": "efb50993780079460b0cbed1363e2166a2de1d9f_1796219140_1622263090",
+    "GUM_LOG_KEY_BACKGROUND": "#2d353b",
+    "FOREGROUND": "#d3c6aa",
+    "GUM_FILTER_SELECTED_PREFIX_BACKGROUND": "#3d484d",
+    "GUM_FILE_DIRECTORY_BACKGROUND": "#2d353b",
+    "DISPLAY": ":0",
+    "npm_lifecycle_event": "start:verified",
+    "GUM_WRITE_PROMPT_FOREGROUND": "#d3c6aa",
+    "SHLVL": "0",
+    "GUM_PAGER_HELP_FOREGROUND": "#475258",
+    "MOZ_ENABLE_WAYLAND": "1",
+    "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS": "0",
+    "GIT_EDITOR": "true",
+    "GUM_CHOOSE_CURSOR_BACKGROUND": "#2d353b",
+    "STANDALONE_MODE": "true",
+    "QT_IM_MODULE": "fcitx",
+    "ANTHROPIC_MODEL": "MiniMax-M3.1-Flash",
+    "XDG_VTNR": "1",
+    "GUM_INPUT_PROMPT_BACKGROUND": "#2d353b",
+    "GUM_TABLE_SELECTED_FOREGROUND": "#d3c6aa",
+    "XDG_SESSION_ID": "2",
+    "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1",
+    "DATA_DIR": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797322410138_6/execution/data",
+    "MANAGERPIDFDID": "37000",
+    "GUM_FILTER_TEXT_FOREGROUND": "#d3c6aa",
+    "npm_config_user_agent": "npm/11.19.1 node/v23.11.1 linux x64 workspaces/false",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "MiniMax-M3.1-Flash",
+    "XDG_STATE_HOME": "/home/hotjp/.local/state",
+    "npm_execpath": "/home/hotjp/.openclaw/tools/node-v24.22.1/lib/node_modules/npm/bin/npm-cli.js",
+    "XDG_RUNTIME_DIR": "/run/user/1000",
+    "ANTHROPIC_AUTH_TOKEN": "sk-cp-RoPFThCxbKCkoA-O6V8SmL8xLD8dqC1mwL11sAutso2F-MpsPSfOuCaKCoiozms4GnyJSwApuH4SLEFSrTtPoddwIoJN7JrsBGQ7MjWoQrOfX22ewTPf-AI",
+    "GUM_WRITE_CURSOR_FOREGROUND": "#d3c6aa",
+    "GUM_TABLE_HEADER_BACKGROUND": "#2d353b",
+    "CLAUDE_CODE_ENTRYPOINT": "sdk-cli",
+    "DEBUGINFOD_URLS": "https://debuginfod.archlinux.org ",
+    "GUM_FILE_FILE_SIZE_BACKGROUND": "#2d353b",
+    "API_TIMEOUT_MS": "3000000",
+    "npm_package_json": "/home/hotjp/Work/stratix-autopilot/package.json",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "MiniMax-M3.1-Flash",
+    "GUM_LOG_VALUE_FOREGROUND": "#d3c6aa",
+    "GUM_TABLE_CELL_FOREGROUND": "#d3c6aa",
+    "GUM_LOG_SEPARATOR_FOREGROUND": "#475258",
+    "GUM_FILTER_INDICATOR_BACKGROUND": "#2d353b",
+    "GUM_LOG_LEVEL_BACKGROUND": "#2d353b",
+    "GUM_WRITE_HEADER_BACKGROUND": "#2d353b",
+    "GUM_WRITE_BASE_FOREGROUND": "#d3c6aa",
+    "GUM_FILTER_SELECTED_FOREGROUND": "#d3c6aa",
+    "JOURNAL_STREAM": "10:86083319",
+    "XCURSOR_THEME": "default",
+    "XDG_DATA_DIRS": "/usr/local/share:/usr/share",
+    "GUM_CONFIRM_PROMPT_BACKGROUND": "#2d353b",
+    "GDK_BACKEND": "wayland,x11,*",
+    "GUM_WRITE_END_OF_BUFFER_FOREGROUND": "#475258",
+    "CLAUDE_CODE_EXECPATH": "/home/hotjp/.local/share/mise/installs/claude/2.1.347/claude",
+    "npm_config_allow_scripts": "",
+    "npm_config_noproxy": "",
+    "PATH": "/home/hotjp/.claude/rm-guard/f07badcb6e5f669cfc7825e0edd8b77d:/home/hotjp/.local/share/mise/command-wrappers/bin:/home/hotjp/Work/stratix-autopilot/node_modules/.bin:/home/hotjp/Work/node_modules/.bin:/home/hotjp/node_modules/.bin:/home/node_modules/.bin:/node_modules/.bin:/home/hotjp/.openclaw/tools/node-v24.22.1/lib/node_modules/npm/node_modules/@npmcli/run-script/lib/node-gyp-bin:/usr/share/omarchy/bin:/home/hotjp/.local/share/mise/installs/node/23.11.1/bin:/home/hotjp/.local/share/mise/installs/gemini-cli/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/go/1.27.4/bin:/home/hotjp/.local/share/mise/installs/python/latest/bin:/home/hotjp/.local/share/mise/installs/amp/0.0.1797292858-g09cb5e/node_modules/.bin:/home/hotjp/.local/share/mise/installs/claude/latest:/home/hotjp/.local/share/mise/installs/codex/latest/bin:/home/hotjp/.local/share/mise/installs/copilot/latest:/home/hotjp/.local/share/mise/installs/crush/latest/crush_1.0.0_Linux_x86_64:/home/hotjp/.local/share/mise/installs/cursor-agent/latest/.mise-bins:/home/hotjp/.local/share/mise/installs/gh/latest/gh_2.106.0_linux_amd64/bin:/home/hotjp/.local/share/mise/installs/grok/latest:/home/hotjp/.local/share/mise/installs/npm-deepseek-ai-dsh/0.3.0-rc.2/node_modules/.bin:/home/hotjp/.local/share/mise/installs/npm-minimax-ai-code/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/npm-moonshot-ai-kimi-code/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/opencode/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/qwen/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/uv/latest/.mise-bins:/home/hotjp/.local/share/mise/shims:/usr/local/sbin:/usr/local/bin:/usr/bin:/home/hotjp/.local/bin:/usr/bin/site_perl:/usr/bin/vendor_perl:/usr/bin/core_perl",
+    "GUM_WRITE_END_OF_BUFFER_BACKGROUND": "#2d353b",
+    "GUM_SPIN_SPINNER_FOREGROUND": "#7fbbb3",
+    "GDK_SCALE": "1",
+    "npm_config_node_gyp": "/home/hotjp/.openclaw/tools/node-v24.22.1/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js",
+    "ANTHROPIC_SMALL_FAST_MODEL": "MiniMax-M3.1-Flash",
+    "GUM_TABLE_SELECTED_BACKGROUND": "#3d484d",
+    "GUM_FILTER_UNSELECTED_PREFIX_FOREGROUND": "#475258",
+    "GUM_FILE_PERMISSIONS_FOREGROUND": "#475258",
+    "GUM_FILE_HEADER_FOREGROUND": "#d3c6aa",
+    "GUM_WRITE_CURSOR_LINE_BACKGROUND": "#3d484d",
+    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+    "npm_config_global_prefix": "/home/hotjp/.local/share/mise/installs/node/23.11.1",
+    "GUM_FILTER_TEXT_BACKGROUND": "#2d353b",
+    "MAIL": "/var/spool/mail/hotjp",
+    "GUM_CONFIRM_UNSELECTED_FOREGROUND": "#d3c6aa",
+    "GUM_TABLE_BORDER_FOREGROUND": "#475258",
+    "UWSM_FINALIZE_VARNAMES": "HYPRLAND_INSTANCE_SIGNATURE HYPRLAND_CMD HYPRCURSOR_THEME HYPRCURSOR_SIZE XCURSOR_SIZE XCURSOR_THEME",
+    "GUM_WRITE_PLACEHOLDER_BACKGROUND": "#2d353b",
+    "GUM_CONFIRM_UNSELECTED_BACKGROUND": "#2d353b",
+    "GUM_TABLE_BORDER_BACKGROUND": "#2d353b",
+    "GUM_LOG_MESSAGE_FOREGROUND": "#d3c6aa",
+    "GUM_LOG_PREFIX_BACKGROUND": "#2d353b",
+    "GUM_FILE_SELECTED_FOREGROUND": "#d3c6aa",
+    "npm_node_execpath": "/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node",
+    "GUM_LOG_SEPARATOR_BACKGROUND": "#2d353b",
+    "OLDPWD": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797322410138_6/worktree",
+    "GUM_CONFIRM_SELECTED_FOREGROUND": "#d3c6aa",
+    "HYPRCURSOR_SIZE": "24",
+    "npm_package_engines_node": ">=23.11.0 <24",
+    "_": "/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node",
+    "NODE_ENV": "test",
+    "TS_JEST": "1",
+    "JEST_WORKER_ID": "1"
+  },
+  "userLimits": {
+    "core_file_size_blocks": {
+      "soft": "unlimited",
+      "hard": "unlimited"
+    },
+    "data_seg_size_bytes": {
+      "soft": "unlimited",
+      "hard": "unlimited"
+    },
+    "file_size_blocks": {
+      "soft": "unlimited",
+      "hard": "unlimited"
+    },
+    "max_locked_memory_bytes": {
+      "soft": 8388608,
+      "hard": 8388608
+    },
+    "max_memory_size_bytes": {
+      "soft": "unlimited",
+      "hard": "unlimited"
+    },
+    "open_files": {
+      "soft": 524288,
+      "hard": 524288
+    },
+    "stack_size_bytes": {
+      "soft": 8388608,
+      "hard": "unlimited"
+    },
+    "cpu_time_seconds": {
+      "soft": "unlimited",
+      "hard": "unlimited"
+    },
+    "max_user_processes": {
+      "soft": 255258,
+      "hard": 255258
+    },
+    "virtual_memory_bytes": {
+      "soft": "unlimited",
+      "hard": "unlimited"
+    }
+  },
+  "sharedObjects": [
+    "linux-vdso.so.1",
+    "/usr/lib/libdl.so.2",
+    "/usr/lib/libstdc++.so.6",
+    "/usr/lib/libm.so.6",
+    "/usr/lib/libgcc_s.so.1",
+    "/usr/lib/libpthread.so.0",
+    "/usr/lib/libc.so.6",
+    "/lib64/ld-linux-x86-64.so.2"
+  ]
+}
