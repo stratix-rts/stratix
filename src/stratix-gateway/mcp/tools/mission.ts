@@ -169,6 +169,8 @@ import {
   writeMissionMetadata,
   type MissionMetadataEntry,
 } from './mission-metadata-store';
+// units 入参解析（mission_1797351184284_76）：角色 id → 战场单位 id 的确定性映射 + 明确拒绝。
+import { resolveUnitsArgument } from './unit-roster';
 
 /**
  * 任务标题的码点上限（MCP 侧自设）。
@@ -245,7 +247,11 @@ export const missionCreateTool: ToolSpec = {
     '何时用：需要多个角色协同完成一件事（一个写代码、一个审阅、一个出文档）。',
     '何时不用：只派一个人 —— 用 stratix_task_assign；只想查现有编组任务 —— 用 stratix_mission_status；',
     '任务已经建好、只是卡在待确认 —— 用 stratix_mission_confirm 放行；建错了要撤掉 —— 用 stratix_mission_cancel。',
-    '边界：units 是战场单位 id 列表（可空；空 = 草稿任务，不会自己开工）。单位 id 不存在时**静默剔除**并在',
+    '边界：units 是战场单位 id 列表（可空；空 = 草稿任务，不会自己开工）。战场单位 id 是 unit_character_ 前缀',
+    '（用 stratix_registry 查 units 段）；传**角色 id**（character_ 前缀）也能建 —— 名册里唯一命中就自动映射成',
+    '它的战场单位（回执的 units_mapped 记下这次映射），解析不到或匹配到多个则**明确拒绝**并列出候选 id',
+    '（不再静默落一条没人能确认的草稿）。形状既不像单位 id 也不像角色 id ⇒ invalid_arguments。',
+    '单位 id 不存在时**静默剔除**并在',
     'dropped_units 里报数（不猜、不报错）。auto_confirm=false 时任务停在 pending 待确认 —— 用',
     'stratix_mission_confirm 放行开工、用 stratix_mission_cancel 撤掉（core 口径：confirm 只认 pending）。',
     'auto_confirm=true 时若有效名单为空（units 为空或单位 id 全不存在），任务接不了单 —— **不建档**（零副作用：',
@@ -278,7 +284,9 @@ export const missionCreateTool: ToolSpec = {
         type: 'array',
         items: { type: 'string' },
         maxItems: MAX_SELECTION_SIZE,
-        description: '指派的战场单位 id 列表。上限 256（MAX_SELECTION_SIZE）。',
+        description:
+          '指派的战场单位 id 列表（unit_character_ 前缀；用 stratix_registry 查 units 段）。' +
+          '上限 256（MAX_SELECTION_SIZE）。传 character_ 前缀的**角色 id**也行：名册里唯一命中就自动映射成它的战场单位。',
       },
       auto_confirm: {
         type: 'boolean',
@@ -345,6 +353,13 @@ export const missionCreateTool: ToolSpec = {
   },
   errors: ['invalid_arguments', 'mission_capacity_exceeded', 'illegal_transition', 'internal_error'],
   readOnly: false,
+  // 逐参数提示（mission_1797351184284_76）：units 传了对象数组这类**形状错**在 schema 门就被拒
+  //   （到不了 handler），hint 里必须自带"该传什么"——否则派单方只看到"必须是字符串"，再烧一轮。
+  argumentHints: {
+    units:
+      'units 的每一项都须为 unit_character_ 前缀的战场单位 id，可用 stratix_registry 查（查 units 段）；' +
+      '传 character_ 前缀的角色 id 也会自动映射成它的战场单位',
+  },
   handler: async (args, host) => {
     const title = requireString(args, 'title');
     if (countCodePoints(title) > MAX_MISSION_TITLE_LEN) {
@@ -374,6 +389,13 @@ export const missionCreateTool: ToolSpec = {
         ?? DEFAULT_MISSION_DUPLICATE_THRESHOLD;
 
     const state = host.getWorldState();
+    // ── units 入参解析（mission_1797351184284_76）──
+    //   why 放在容量守门**之前**：形状/映射错是"入参不对"，比"名册满了"更该先说；
+    //   两条都是**建档之前**的判定 ⇒ 失败零副作用（名册里一条都不多）。
+    //   解析口径见 tools/unit-roster.ts：角色 id（character_ 前缀）唯一命中 ⇒ 映射成它的战场单位；
+    //   解析不到 / 匹配到多个 ⇒ 明确拒绝并列出候选 id（不再静默落一条没人能确认的草稿）。
+    const resolvedUnits = resolveUnitsArgument(state, requestedUnits);
+    const assignedUnitIds = resolvedUnits.unitIds.slice();
     // ── 容量守门：与 core 的 createMission **同一把尺子**（照 task.ts 的 task_277 修法）──
     // why 口径必须与 core 一致（事故：2026-12-08 20:59，自动驾驶专用实例立不了单）：
     //   容量是「**在办编组任务**」的上限，不是「历史条数」的上限。终态历史由 core 在建单时
@@ -404,13 +426,13 @@ export const missionCreateTool: ToolSpec = {
     //    前置到建档前 → 失败**零副作用**：名册里一条都不多。
     if (autoConfirm) {
       const effectiveUnits = reconcileAssignedUnits(
-        requestedUnits,
+        assignedUnitIds,
         state.units.map((unit) => unit.id)
       );
       if (effectiveUnits.length === 0) {
         throw new McpToolError(
           'illegal_transition',
-          `编组任务「${title}」没能建成：${describeEmptyRoster(requestedUnits)} —— ` +
+          `编组任务「${title}」没能建成：${describeEmptyRoster(assignedUnitIds)} —— ` +
             `建了也接不了单（本次调用没有建出任何编组任务）`,
           {
             hint:
@@ -443,7 +465,7 @@ export const missionCreateTool: ToolSpec = {
     host.dispatchCommand({
       type: 'mission.create',
       title,
-      unitIds: requestedUnits,
+      unitIds: assignedUnitIds,
       priority,
       ...(brief ? { brief } : {}),
       ...(dependsOn ? { dependsOn } : {}),
@@ -529,7 +551,7 @@ export const missionCreateTool: ToolSpec = {
     }
 
     // dropped_units：请求的去重名单 − core 实际采纳的名单（core 静默剔除了不存在的单位）。
-    const droppedUnits = countUnique(requestedUnits) - mission.unitIds.length;
+    const droppedUnits = countUnique(assignedUnitIds) - mission.unitIds.length;
 
     return toToolResult({
       ok: true,
@@ -546,6 +568,17 @@ export const missionCreateTool: ToolSpec = {
           name: unitName(finalState, unitId),
         })),
         dropped_units: droppedUnits,
+        // 映射说明（审计面，mission_1797351184284_76）：传了角色 id、工具把它映射成战场单位时，
+        //   逐条记下"给了什么 → 映射成什么 → 对应哪个角色"—— 事后查"这条单到底派给了谁"不用猜。
+        //   没发生映射就不出这个键（与既有回执同款口径：没发生的事不占位）。
+        ...(resolvedUnits.mapped.length > 0 ? {
+          units_mapped: resolvedUnits.mapped.map((mapping) => ({
+            from: mapping.from,
+            to: mapping.to,
+            character_id: mapping.character_id,
+            character_name: mapping.character_name,
+          })),
+        } : {}),
         created_at: mission.createdAt,
         // 标签回显（建单带了就回 —— 与 status 的读回面一致）。
         ...(labels && labels.length > 0 ? { labels: [...labels] } : {}),

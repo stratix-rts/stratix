@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.65）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.66）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -560,9 +560,10 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
 > 新建一条编组任务（mission）并指派给一组战场单位；默认一次性完成"建任务 → 指派 → 接单开工"，直接进入 `running`。
 > **何时用**：需要多个角色协同完成一件事（一个写代码、一个审阅、一个出文档）。
 > **何时不用**：只派一个人 —— 用 `stratix_task_assign`；只想查现有编组任务 —— 用 `stratix_mission_status`；任务已经建好、只是卡在待确认 —— 用 `stratix_mission_confirm` 放行；建错了要撤掉 —— 用 `stratix_mission_cancel`。
-> **边界**：`units` 是战场单位 id 列表（可空；空 = 草稿任务，不会自己开工）。单位 id 不存在时**静默剔除**并在 `dropped_units` 里报数（不猜、不报错）。`auto_confirm=false` 时任务停在 `pending` 待确认 —— 用 `stratix_mission_confirm` 放行开工、用 `stratix_mission_cancel` 撤掉（core 口径：`confirm` 只认 `pending`）。`auto_confirm=true` 时若有效名单为空（`units` 为空或单位 id 全不存在），任务接不了单 —— **不建档**（零副作用：名册里不留孤儿草稿），回 `illegal_transition` 并说明为什么没建成；建档后才暴露的失败一律回滚撤下，错误里带 `mission_id` 供调用方收尾。编组任务上限 100 条，超限拒绝新建。
+> **边界**：`units` 是战场单位 id 列表（可空；空 = 草稿任务，不会自己开工）。战场单位 id 是 `unit_character_` 前缀（用 `stratix_registry` 查 `units` 段）；传**角色 id**（`character_` 前缀）也能建 —— 名册里**唯一**命中就自动映射成它的战场单位（回执的 `units_mapped` 记下这次映射），**解析不到 / 匹配到多个 ⇒ 明确拒绝**并列出候选 id（不再静默落一条没人能确认的草稿）；形状既不像单位 id 也不像角色 id ⇒ `invalid_arguments`（hint 指名该传什么）。单位 id 不存在时**静默剔除**并在 `dropped_units` 里报数（不猜、不报错）。`auto_confirm=false` 时任务停在 `pending` 待确认 —— 用 `stratix_mission_confirm` 放行开工、用 `stratix_mission_cancel` 撤掉（core 口径：`confirm` 只认 `pending`）。`auto_confirm=true` 时若有效名单为空（`units` 为空或单位 id 全不存在），任务接不了单 —— **不建档**（零副作用：名册里不留孤儿草稿），回 `illegal_transition` 并说明为什么没建成；建档后才暴露的失败一律回滚撤下，错误里带 `mission_id` 供调用方收尾。编组任务上限 100 条，超限拒绝新建。
+> **units 的解析口径**（`src/stratix-gateway/mcp/tools/unit-roster.ts`，mission_1797351184284_76）：名册里真实存在的单位 id 原样用；`character_` 前缀当**角色 id** 解析（精确 id 命中 ⇒ 唯一；否则按角色名 / id 前缀匹配，一个都没匹配上 ⇒ 解析不到，匹配到多个 ⇒ 不唯一）；`unit_` 前缀当战场单位 id（战场上没有的按既有口径静默剔除）；其它形状 ⇒ 拒绝。**只做映射与拒绝，不建档** —— 失败零副作用。
 > **正文与依赖**：`brief` 是这条任务的结构化正文契约（`requirements` 需求 / `acceptance` 验收标准 / `deliverables` 交付物 / `constraints` 约束），四段皆可选，**只记不校验**（不会自动写进派单 prompt）。`depends_on` 是前置编组任务 id 列表（上限 32）：**带依赖的编组会在依赖满足前拒绝 `confirm`** —— 任务停在 `pending`，回执的 `blocked_by_dependencies` 报出还差哪几个前置（这是**正常结果**，不是失败：任务已建成，只是还不能开工）。
-> **错误**：`invalid_arguments`（title 为空或超长 / brief 段名非法或超长 / `depends_on` 超 32 条）/ `mission_capacity_exceeded`（可重试；容量口径与 core 同一把尺子：上限按**每副本**只数**在办**编组任务 —— 终态历史（done / cancelled）不算满，由 core 在建单时先丢终态腾位；全是在办任务、腾不出位置才拒）/ `illegal_transition`。
+> **错误**：`invalid_arguments`（title 为空或超长 / brief 段名非法或超长 / `depends_on` 超 32 条 / `units` 条目形状不对或角色 id 解析不到、匹配到多个）/ `mission_capacity_exceeded`（可重试；容量口径与 core 同一把尺子：上限按**每副本**只数**在办**编组任务 —— 终态历史（done / cancelled）不算满，由 core 在建单时先丢终态腾位；全是在办任务、腾不出位置才拒）/ `illegal_transition`。
 
 **inputSchema**
 
@@ -571,7 +572,7 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
   "type": "object",
   "properties": {
     "title": { "type": "string", "minLength": 1, "maxLength": 200, "description": "任务标题。core 只校验非空，200 码点上限是 MCP 侧自设（防超长标题进状态广播）。" },
-    "units": { "type": "array", "items": { "type": "string" }, "maxItems": 256, "description": "指派的战场单位 id 列表。上限 256（MAX_SELECTION_SIZE）。" },
+    "units": { "type": "array", "items": { "type": "string" }, "maxItems": 256, "description": "指派的战场单位 id 列表（unit_character_ 前缀；用 stratix_registry 查 units 段）。上限 256（MAX_SELECTION_SIZE）。传 character_ 前缀的**角色 id**也行：名册里唯一命中就自动映射成它的战场单位。" },
     "auto_confirm": { "type": "boolean", "default": true, "description": "true = 内部完成建任务→指派→接单开工（落到 running）；false = 停在 pending 待确认（用 stratix_mission_confirm 放行）。" },
     "brief": {
       "type": "object",
@@ -605,6 +606,21 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
   "next": { "tool": "stratix_task_assign", "args": { "mission_id": "mission_1753..._1" }, "hint": "派具体任务时带上 mission_id，任务终态会自动回报到这条编组任务" },
   "poll": { "tool": "stratix_mission_status", "args": { "mission_id": "mission_1753..._1" } } } }
 ```
+
+**返回（成功 · 传了角色 id，发生映射）**
+
+```json
+{ "ok": true, "data": {
+  "mission_id": "mission_1753..._3", "title": "重构路由层", "phase": "running", "auto_confirm_applied": true,
+  "units": [ { "id": "unit_character_1753..._1", "name": "砚青" } ],
+  "dropped_units": 0,
+  "units_mapped": [ { "from": "character_1753..._1", "to": "unit_character_1753..._1", "character_id": "character_1753..._1", "character_name": "砚青" } ],
+  "created_at": 1754000000000,
+  "next": { "tool": "stratix_task_assign", "args": { "mission_id": "mission_1753..._3" }, "hint": "派具体任务时带上 mission_id，任务终态会自动回报到这条编组任务" },
+  "poll": { "tool": "stratix_mission_status", "args": { "mission_id": "mission_1753..._3" } } } }
+```
+
+- `units_mapped` 是**审计说明**（mission_1797351184284_76）：调用方给了角色 id、工具把它映射成战场单位时，逐条记下"给了什么 → 映射成什么 → 对应哪个角色"—— 事后查"这条单到底派给了谁"不用猜。**没发生映射就不出这个键**。
 
 **返回（成功 · 依赖未满足，`confirm` 被 core 拒绝）**
 
@@ -4419,6 +4435,7 @@ src/stratix-gateway/mcp/
 | 长度按码点 | `minLength` / `maxLength` 按 Unicode 码点计数（与各 handler 的既有口径同一把尺），不是 UTF-16 code unit |
 | 有界校验 | 递归深度固定上界（现实现 8 层，现役最深 3 层），只报告**首个**错误；零 npm 依赖、零 IO、纯函数 |
 | 入口归一 | 非 object 的 `tools/call arguments` 先按协议归一为 `{}` 再过门（缺 `required` 报 `invalid_arguments`，不崩） |
+| 逐参数提示 | `ToolSpec.argumentHints`（可选，键 = 顶层参数名）：违约路径落在那个参数上时，把该参数的补充说明**追加到错误 hint**（如 `stratix_mission_create` 的 `units` 传了对象数组 ⇒ 补「须为 `unit_character_` 前缀的战场单位 id，可用 `stratix_registry` 查」）；别参数的错不捎上这句 —— 形状不对的入参到不了 handler，提示素材只能挂在 spec 上 |
 
 契约纪律：不得为绕开门拒收而改工具的公开 schema；`task_assign` 的 `idempotencyKey` / `idempotency_key` 双别名是既有公开合同（两个字段都在 schema 里），不受"拼写变体不静默兼容"影响。工具**不得**再自备第二份字段词表来拒未知字段（历史局部词表已于 v1.15 收敛进统一门）—— handler 内只保留 schema 不覆盖的领域校验（DAG / 数量 / 依赖 / 状态机）。
 
@@ -4765,6 +4782,7 @@ approved / completed / failed / cancelled / artifacts）此前**只走总线**�
 
 | 版本 | 日期 | 变更 | 兼容性 |
 | --- | --- | --- | --- |
+| v1.66 | 2026-12-16 | **mission_create 的 units 校验提示与 character→unit 映射（§2.5 增补 · tools/list 件数不变）**（task_1797351203022_50 · mission_1797351184284_76 · units-hint-r2）：① **units 条目形状与前缀的提示**：`units` 里传了对象数组（schema 门在 handler 之前拒收）时，错误 hint 不再只说「必须是字符串」，而是写明「须为 `unit_character_` 前缀的战场单位 id，可用 `stratix_registry` 查」—— 新增 `ToolSpec.argumentHints`（键 = 顶层参数名，值 = 该参数专属的补充说明；schema 门只往**违约落在那个参数上**的错误 hint 里追加，别参数的错不捎上）；② **角色 id → 战场单位 id 的确定性映射**（新文件 `src/stratix-gateway/mcp/tools/unit-roster.ts`）：`units` 里出现 `character_` 前缀的**角色 id**时，名册里**唯一**命中就自动映射成它的战场单位（`unit_character_<同一尾号>`），回执新增 `units_mapped` 逐条记下「给了什么 → 映射成什么 → 对应哪个角色」（审计面；没发生映射就不出这个键）；**解析不到 / 匹配到多个 ⇒ 明确拒绝**并列出候选 id（`details.candidates`）—— 不再静默落一条没人能确认的草稿（`stratix_mission_update` 只认 mission_ids / priority / labels，改不了 units，只能整单 cancel 重立）；③ 形状既不像单位 id 也不像角色 id 的条目 ⇒ `invalid_arguments`（hint 指名该传什么）。**既有口径不动**：`unit_` 前缀且战场上没有的单位 id 仍按 core 既有口径**静默剔除**并在 `dropped_units` 里报数 | ⚠️ **行为变更（收紧）**：`stratix_mission_create` 的 `units` 里**形状不对的条目从「静默剔除」改为「明确拒绝」**（`unit_` 前缀的单位 id 静默剔除的口径不变）；传角色 id 从「静默落 draft」改为「自动映射 / 明确拒绝」；工具面**零变更**（工具名 / 入参名 / `tools/list` 顺序 / 错误码总表均未动 —— 复用 `invalid_arguments`，不新增码）；**新文件面**：无（映射说明只进回执，不落盘）；**不改 `stratix_mission_update` 的字段白名单**（给 draft 补 units 是另一个缺口，不在本单）。报告见 `reports/weak-model/units-hint-r2-20261215.md` |
 | v1.65 | 2026-12-15 | **项目注册原语（§2.67–§2.70 新增 · tools/list 六十九件 → 七十三件）**（task_1797345040499_19 · project-register-r1）：新工具四件，把「项目（Project）」变成一等概念 —— ① `stratix_project_register`（§2.67，project 域新开，排序位 1.3）：把一个本机 git 检出**纳管成项目**并绑定仓库检出路径（派单 worktree 的基址）；注册校验三条（检出必须是 git 仓 / 检出路径不与其它项目重叠（按路径段比，不按字符串前缀）/ 项目 id 形状合法）—— 校验不过**零副作用拒收**（注册表与审计都不写）。② `stratix_project_list`（§2.68，排序位 1.4）：项目清单 + **项目维度聚合读口**（`projects_tasks`：在办/就绪/终态计数与至多 5 条在办摘要；宿主没接任务库读口时该段为 `null`、`aggregate_readable=false` —— 不拿空表冒充「都没有在办」）+ **迁移映射读口**（`legacy_id_map`：旧 id（迁移期的内部兼容别名）→ 项目 id 的一次性映射，`wsp_sandbox`→`stratix`，`wsp_demo` 退役）。③ `stratix_project_update`（§2.69，排序位 1.5）：只改给了的字段；改检出路径时**重跑注册校验**，校验不过零副作用拒收。④ `stratix_project_archive`（§2.70，排序位 1.6）：只切 `active ⇄ archived`，**绝不删**检出目录/账本/任务/工作区。**四件全开给副驾**（ATLAS_COPILOT_MCP_TOOL_NAMES）。**落盘**（均在 `<dataDir>/`）：`project-registry.json`（原子写 tmp+rename）+ `project-registry-audit.jsonl`（append-only）。**未新增错误码**（`invalid_arguments` / `internal_error` 全在附录 A 总表内） | ✅ 纯增量：既有六十九件工具的名字、参数、语义与缺省行为均未变；新工具按排序位插入（既有工具之间的相对次序不变）；⚠️ **tools/list 六十九 → 七十三**（注册序变化是客户端提示词缓存的一部分 —— `registry.test.ts` / `bearer-auth.test.ts` / `transport.test.ts` / `character-edit.test.ts` 已同步钉住新序与新件数）；⚠️ **新读口**：`stratix_project_list` 返回 `projects_tasks` / `aggregate_readable` / `legacy_id_map` / `retired_legacy_ids`（新形状）；⚠️ **宿主端口新增一个可选挂载**：`McpHost.projectRegistry`（缺省不挂，stdio 等宿主上四件工具如实回 `internal_error`，与既有可选端口同一口径） |
 | v1.64 | 2026-12-15 | **编排原语集（§2.63–§2.66 新增 · tools/list 六十五件 → 六十九件）**（task_1797332795253_52）：新工具四件，补齐编排循环「收尾三步」的工具面 —— ① `stratix_task_events`（§2.63，task 域只读面，排序位 3.45，插在 `stratix_unmerged_deliveries` 与 `stratix_task_discard_delivery` 之间）：completed / failed / cancelled 三种终态的信封摘要按结束时刻降序翻页，立即返回、绝不等待（等单是 `stratix_task_wait` 的活）；游标跨终态统一 `[ended_at, task_id]` keyset。② `stratix_delivery_merge`（§2.64，task 域写面，排序位 3.55，插在 `stratix_task_discard_delivery` 与 `stratix_task_cancel` 之间）：把已完成任务的交付分支并回基线（merge --no-ff / --ff-only 可选）—— 门禁只读信封证据不重跑（g2.status=passed 且 verification 至少一条 exitCode=0，老信封回落 verification.exitCode=0）；证据不足 `illegal_transition`；合并失败现场保留、绝不回退也不重试。③ `stratix_release_deploy`（§2.65，release 域新开，排序位 33）：重启通道（读 dev-processes.json 显式登记，自己的 pid 永不杀）→ health.commit 固定预算核对 → 结构化回执；核对失败现场保留、绝不自动回滚；健康实例只回 `status=verify_only`（幂等，绝不杀）。④ `stratix_escalate_report`（§2.66，escalate 域新开，排序位 34）：编排循环的升级上报受控投递 —— `level=copilot` 写副驾事件档案 / `level=human` 写人类通道台账并落盘待领文件；账本先写、审计后记，审计记不上账本回退（投递没落账就不算投出去）。**四件全开给副驾**（ATLAS_COPILOT_MCP_TOOL_NAMES）。**落盘**（均在 `<dataDir>/`，≤500 行滚动 jsonl）：`delivery-merges-audit.jsonl` / `release-deploys-audit.jsonl` / `escalations.jsonl`（台账）/ `escalations-audit.jsonl`。**归属闸**：merge / deploy 与 `stratix_task_assign` 同一把尺（`authorizeDriver`）—— 不是活跃 driver ⇒ `driver_not_active`。**未新增错误码**（`invalid_arguments` / `illegal_transition` / `driver_not_active` / `internal_error` 全在附录 A 总表内） | ✅ 纯增量：既有六十五件工具的名字、参数、语义与缺省行为均未变；新工具按排序位插入（既有工具之间的相对次序不变）；⚠️ **tools/list 六十五 → 六十九**（注册序变化是客户端提示词缓存的一部分 —— `registry.test.ts` / `bearer-auth.test.ts` 已同步钉住新序与新件数）；⚠️ **新读口**：`stratix_task_events` 返回 `events[]` / `next_cursor` / `read_scope`（新形状）；⚠️ **宿主端口新增两个可选挂载**：`McpHost.mergeDelivery` / `McpHost.releaseDeploy`（缺省不挂，stdio 等宿主上四件工具如实回 `internal_error`，与既有可选端口同一口径） |
 | v1.63 | 2026-12-15 | **多实例统一调度面（N 实例）**（task_1797322410195_8 · mission_1797235013353_49）—— **三块纯增量，工具件数不变（tools/list 仍六十五件）**：① **写路径参数化**（§2.2）：`stratix_task_assign` 新增可选入参 `instance`（string，minLength 1）—— 显式给出 = 本次派单要落在**哪本项目副本**：按那一本副本取名册、判容量（每副本口径）、判驱动权，并要求承接角色**确实归属**那一本 —— 不是 ⇒ `invalid_arguments` **零副作用**拒收（`details.reason=character_instance_mismatch`，details 带 `requested_instance` / `character_instance` / `character_id`）；**不给 = 沿用既有口径**（按角色归属副本解析），行为与回执**逐字不变**（回执里没有 `instance_id` 这个键，显式给了才有）。空串按参数错误拒收（空串 ≠ 缺省）。落点仍由 core 的规则说了算（`target.instanceId ?? scopeOf(state.activeInstanceId)`，`src/core/task/manager.ts`）—— **不改 core 契约**。② **跨实例聚合视图**（§2.53）：`stratix_task_list` 的 `view` 枚举扩一个 `aggregate`（既有三档 `active` / `done` / `failed` 逐字不变）—— 按副本分组给三档计数（在办 / 就绪 / 终态）+ 每本副本至多 5 条任务摘要 + 末尾合计 `totals`；给 `instance` 只看那一本、给 `driver` 只数该来源；**不翻页**（带 `cursor` ⇒ `invalid_arguments`）；读口 = `McpHost.taskResults.aggregate`（app 层 `task-result-node.ts`，从任务库按副本分组数 —— 跨副本的任务面只存在于库里）；宿主没挂这个口 ⇒ 如实 `internal_error`。**未新增工具**（§4.3 的新工具流程不适用）。③ **跨实例的池错峰先拒**（§2.31）：`stratix_task_enqueue` 在受理前多一道闸 —— **点名了池**（`pool_hint` 非空）且这个池的**跨实例在办合计 ≥ 它在策略里的并发上限**、且此刻**还有别的副本**占着这个池 ⇒ 本条不入队（`task_capacity_exceeded` + `details.reason=pool_staggered`，带 `pool` / `in_flight` / `other_in_flight` / `capacity`，可重试）。判据只有一份（`src/app/services/dispatch-instance-stagger.ts`）；没点名池不猜不拦（fail-open）；**只有本副本占着这个池时照旧放行**（既有单副本语义逐字不变 —— core 的 `pool_full` 在派活时判，本闸不碰它）。**未新增错误码**（`invalid_arguments` / `task_capacity_exceeded` / `internal_error` 全在附录 A 总表内） | ✅ 纯增量：**工具件数不变**（六十五件）、既有工具的名字 / 参数 / 语义 / 缺省行为均未变；⚠️ **参数面新增**：`stratix_task_assign` 多一个可选 `instance`、`stratix_task_list` 的 `view` 多一个枚举值 `aggregate` —— 严格形状校验的客户端需跟随（两者都是**可选** / **新增**取值，不影响既有调用）；⚠️ **读口载荷新增**：`view=aggregate` 返回 `view` / `instances[]` / `totals` / `read_scope`（新形状，与既有三档 view 的 `tasks[]` / `next_cursor` 不同 —— 聚合视图是一张分组表，不是一页信封）；⚠️ **入队面新增一种拒收**：`task_capacity_exceeded` 多一个 `details.reason=pool_staggered`（可重试，只在**多副本**且点名了池时可能出现；单副本部署的行为逐字不变） |

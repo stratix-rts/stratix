@@ -209,6 +209,20 @@ export interface ToolSpec {
    */
   readonly argumentContract?: string;
   /**
+   * 逐参数的入参提示（可选，mission_1797351184284_76）：键 = 顶层参数名，值 = 该参数
+   * 违约时追加到错误 hint 的补充说明（如 units 传了对象数组 ⇒ 补一句"须为
+   * unit_character_ 前缀的战场单位 id，可用 stratix_registry 查"）。
+   *
+   * why 单独一档而不并进 argumentContract：argumentContract 是**整件工具**的参数清单
+   *   （每次 invalid_arguments 都带全量清单）；本字段是**某个参数专属**的补充 ——
+   *   只在违约路径落在该参数上时追加（units[0] 不是字符串 ⇒ 只补 units 那一句，
+   *   title 缺失不捎上单位 id 的规矩）。
+   * why 需要它：schema 门（assertToolInputMatchesSchema）抛的 invalid_arguments 发生在
+   *   handler **之前**（形状不对的参数根本到不了 handler），handler 自己无法给这类错误
+   *   补 hint —— 提示素材必须挂在 spec 上，由统一校验出口拼装。
+   */
+  readonly argumentHints?: Readonly<Record<string, string>>;
+  /**
    * 工具清单里的排序位（= 工具在 tools/list 里的位次，如 world_snapshot = 1、registry = 9）。
    *
    * why 显式数据而不是「按注册顺序」：注册顺序是**作者视角**（谁在哪个文件里先写的），
