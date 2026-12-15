@@ -285,6 +285,9 @@ describe('stratix_task_assign / stratix_task_status', () => {
     const data = await callAssign(host, {
       character: 'ch_kimi', prompt: '合规合同', workspace: { base_ref: 'HEAD' },
       allowedPaths: ['src/app', 'scripts/tool.py'], forbiddenPaths: ['src/app/forbidden.ts'],
+      // baselinePreflight 缺省 fast 会对 npm run typecheck 起临时基线 worktree 实跑；
+      // 本用例钉的是合同落库形状（不涉预检语义），显式 off 保持用例聚焦。
+      baselinePreflight: 'off',
       verificationCommands: ['npm test', 'npm run typecheck'],
     });
     expect(data.workspace).toMatchObject({
