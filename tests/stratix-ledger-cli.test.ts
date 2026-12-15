@@ -152,8 +152,9 @@ function run(
   };
 }
 
-function ledgerFile(dataDir: string, taskId: string, project = 'default'): string {
-  return path.join(dataDir, 'ledger', project, 'tasks', `${taskId}.md`);
+function ledgerFile(dataDir: string, taskId: string, project = 'stratix'): string {
+  // 分域目录在 `ledger/projects/<projectId>/` 下（缺省项目 = stratix；旧 wsp 前缀迁移映射到它）。
+  return path.join(dataDir, 'ledger', 'projects', project, 'tasks', `${taskId}.md`);
 }
 
 // node 23 原生类型剥离首载 + sql.js wasm 初始化较慢，放宽到 45s/用例。
@@ -237,11 +238,11 @@ describe('stratix-ledger CLI（人工救场口）', () => {
     run(['rebuild'], fx.dataDir);
     const snapshot = (): string =>
       fs
-        .readdirSync(path.join(fx.ledgerDir, 'default', 'tasks'))
+        .readdirSync(path.join(fx.ledgerDir, 'projects', 'stratix', 'tasks'))
         .sort()
         .map(
           (name) =>
-            `${name}\n${fs.readFileSync(path.join(fx.ledgerDir, 'default', 'tasks', name), 'utf8')}`
+            `${name}\n${fs.readFileSync(path.join(fx.ledgerDir, 'projects', 'stratix', 'tasks', name), 'utf8')}`
         )
         .join('\n---\n');
     const first = snapshot();
@@ -309,7 +310,7 @@ describe('stratix-ledger CLI（人工救场口）', () => {
     // 陈旧：pid 是一个已退出的进程 ⇒ 残留。
     const dead = spawnSync('true');
     const stalePid = dead.pid ?? 0;
-    fs.mkdirSync(path.join(fx.ledgerDir, 'default', 'tasks'), { recursive: true });
+    fs.mkdirSync(path.join(fx.ledgerDir, 'projects', 'stratix', 'tasks'), { recursive: true });
     const sentinel = path.join(fx.ledgerDir, '.rebuilding');
     fs.writeFileSync(sentinel, `2026-12-09T00:00:00.000Z pid=${stalePid}\n`);
     const healed = run(['verify'], fx.dataDir);
@@ -423,7 +424,7 @@ describe('stratix-ledger CLI（人工救场口）', () => {
       })
     );
     upsertTask(like, record('task_b1', { instanceId: 'proj_b' as never, createdAt: 1_700_000_000_030 }));
-    upsertTask(like, record('task_d1', { createdAt: 1_700_000_000_040 })); // NULL instance_id → default 域
+    upsertTask(like, record('task_d1', { createdAt: 1_700_000_000_040 })); // NULL instance_id → 缺省项目域（stratix）
     db.save();
     return { dataDir, ledgerDir: path.join(dataDir, 'ledger'), closeDb: () => db.close(true) };
   }
@@ -439,10 +440,10 @@ describe('stratix-ledger CLI（人工救场口）', () => {
       expect(fs.existsSync(ledgerFile(pfx.dataDir, 'task_a1', 'proj_a'))).toBe(true);
       expect(fs.existsSync(ledgerFile(pfx.dataDir, 'task_a2', 'proj_a'))).toBe(true);
       expect(fs.existsSync(ledgerFile(pfx.dataDir, 'task_b1', 'proj_a'))).toBe(false);
-      const rbD = run(['rebuild'], pfx.dataDir); // 缺省 = default 域
+      const rbD = run(['rebuild'], pfx.dataDir); // 缺省 = 项目 stratix 域
       expect(rbD.status).toBe(0);
       expect(rbD.stdout).toContain('rebuilt 1 task(s)');
-      expect(rbD.stdout).toContain('project=default');
+      expect(rbD.stdout).toContain('project=stratix');
       expect(fs.existsSync(ledgerFile(pfx.dataDir, 'task_d1'))).toBe(true);
 
       // list：按域列。
@@ -455,7 +456,7 @@ describe('stratix-ledger CLI（人工救场口）', () => {
       expect(listD.stdout.trim().split('\n')).toHaveLength(1);
       expect(listD.stdout).toContain('task_d1');
 
-      // show：域隔离 —— proj_a 域里有，default 域里 show 同一 id 必须不存在。
+      // show：域隔离 —— proj_a 域里有，缺省项目域里 show 同一 id 必须不存在。
       const showA = run(['show', 'task_a1', '--project', 'proj_a'], pfx.dataDir);
       expect(showA.status).toBe(0);
       expect(showA.stdout).toContain('# task_a1');
@@ -486,8 +487,8 @@ describe('stratix-ledger CLI（人工救场口）', () => {
     }
   });
 
-  it('W3 迁移：CLI 入口自动搬旧 ledger/tasks/ → default 域（幂等跑两次）', () => {
-    // 造旧布局（先于任何命令）：旧目录里有投影，无 default 域目录。
+  it('W3 迁移：CLI 入口自动搬旧 ledger/tasks/ → 缺省项目域（幂等跑两次）', () => {
+    // 造旧布局（先于任何命令）：旧目录里有投影，无项目域目录。
     fs.mkdirSync(path.join(fx.ledgerDir, 'tasks'), { recursive: true });
     fs.writeFileSync(path.join(fx.ledgerDir, 'tasks', 'task_legacy.md'), '# task_legacy 旧布局\n');
     const first = run(['list'], fx.dataDir);

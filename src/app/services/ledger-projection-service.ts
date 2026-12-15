@@ -186,7 +186,7 @@ function atomicWriteFileSync(file: string, content: string): void {
 }
 
 // ============================================================================
-// 旧单目录布局迁移（W3 交付四：`ledger/tasks/` → `ledger/default/tasks/`，幂等）
+// 旧单目录布局迁移（W3 交付四：`ledger/tasks/` → `ledger/projects/stratix/tasks/`，幂等）
 // ============================================================================
 
 /**
@@ -591,7 +591,9 @@ export function createLedgerProjectionService(
           seenByDomain.set(domain, seen);
         }
         seen.add(row.id);
-        fs.mkdirSync(ledgerDomainTasksDir(ledgerDir, domain), { recursive: true });
+        // domain 已经是**相对 ledgerDir 的路径段**（`projects/<projectId>`）——
+        //   不能再过一遍 ledgerDomainTasksDir（那会二次套 `projects/` 段）。
+        fs.mkdirSync(path.join(ledgerDir, domain, 'tasks'), { recursive: true });
         const content = composeLedgerFile(row, readExistingNotes(row.id, project));
         atomicWriteFileSync(taskFileOf(row.id, project), content);
       });

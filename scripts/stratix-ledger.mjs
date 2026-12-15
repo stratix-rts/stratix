@@ -202,7 +202,7 @@ function sentinelPathOf(dataDir) {
 }
 
 // ---------------------------------------------------------------------------
-// 旧单目录布局迁移（W3 交付四）：ledger/tasks/ → ledger/default/tasks/，幂等。
+// 旧单目录布局迁移（W3 交付四）：ledger/tasks/ → ledger/projects/stratix/tasks/，幂等。
 //   与引擎侧 migrateLegacyLedgerLayout 同一套语义（整目录 rename 优先；双目录并存 = 逐文件
 //   搬 + 撞名隔离进 orphaned/；空壳撤除）。入口先迁移动再干活 —— 救场 CLI 独立跑也自带迁移。
 // ---------------------------------------------------------------------------
@@ -653,6 +653,8 @@ async function cmdRebuild(args, dataDir) {
   const orphanedDir = path.join(ledgerDir, 'orphaned');
   const sentinel = sentinelPathOf(dataDir);
   const domain = projectDirName(args.project);
+  // 回执里报**项目 id**（规范名），不报目录段（目录段带 `projects/` 根段，人读不直观）。
+  const projectLabel = canonicalProjectId(args.project);
   const db = await openReadonlyDb(dataDir);
   preflightSchema(db); // W5 预检：缺列在 mkdir / 落哨兵 / 首条查询之前就拦（exit 1，人话文案）
   try {
@@ -727,7 +729,7 @@ async function cmdRebuild(args, dataDir) {
     }
     fs.unlinkSync(sentinel);
     process.stdout.write(
-      `rebuilt ${written} task(s) into ${tasksDir}（project=${domain}；清除孤儿 ${removedOrphans} 个`
+      `rebuilt ${written} task(s) into ${tasksDir}（project=${projectLabel}；清除孤儿 ${removedOrphans} 个`
         + `${skippedNewer > 0 ? `；跳过比快照新的投影 ${skippedNewer} 个` : ''}`
         + `；快照 mtime=${toIso(db.snapshotMtimeMs)}）\n`
     );
