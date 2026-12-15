@@ -279,8 +279,11 @@ describe('死亡证据：口径不回退（普通非 0 退出的既有信封逐�
 
     const events = await collect(transport.spawn('你好'));
 
-    // 逐字不变（既有归类 —— 「只剩框架提示 ⇒ 通道级瞬态」—— 不受影响）。
-    expect(events).toEqual([{ type: 'error', message: 'boom', code: 'nonzero_exit' }]);
+    // 逐字不变（既有归类 —— 「只剩框架提示 ⇒ 通道级瞬态」—— 不受影响）；
+    // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=crash_exit 一行），正文照旧原样透传。
+    expect(events).toEqual([
+      { type: 'error', message: 'boom', code: 'nonzero_exit', deathChain: expect.any(String) },
+    ]);
     rmSync(procRoot, { recursive: true, force: true });
   });
 

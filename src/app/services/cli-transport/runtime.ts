@@ -208,8 +208,33 @@ interface DeathGathering {
   readonly source: DeathSignalSource | null;
 }
 
+/**
+ * 死因收口分类（@since task_1797343931564_13 · R7）—— 四类死因枚举：
+ *   - sigterm_kill：**外部强杀**（信号死亡，且账本里没有本进程发的同信号 kill）；
+ *   - idle_timeout：driver 终止路径杀的（取消 / 硬超时 / 空闲看门狗 / 输出预算，主断 idle）；
+ *   - quota_death：额度耗尽（结构化限流杀树 / stderr 或失败诊断采纳的限流终局）；
+ *   - crash_exit：其余非零退出（进程自己死的，失败而终）。
+ * why 首因胜出：一单可以既被 idle 杀过又撞过额度，链只认**死亡那一刻**的判定
+ *   （与 terminateReason 首因胜出同一口径），后续类别不覆盖。
+ */
+export type DeathCategory = 'sigterm_kill' | 'idle_timeout' | 'quota_death' | 'crash_exit';
+
 /** 死亡来源链（结构化 —— 一次死亡的全部可查事实）。 */
 export interface DeathSourceChain {
+  /**
+   * 死因分类（@since task_1797343931564_13 · R7）—— 四类收口（见 {@link DeathCategory}）。
+   * why 结构化在链上而不是只在事件 code 上：链是死因回放的唯一结构化载体
+   *   （error 事件的 code 只有终止路径给 idle_timeout，其余三类都要从链上认）。
+   */
+  readonly deathCategory: DeathCategory;
+  /** 死亡时刻（epoch ms）—— 链组装那一刻即死亡取证时刻。 */
+  readonly at: number;
+  /**
+   * 最后一条死前输出（`stdout: …` / `stderr: …` 原样一行；一条都没有 ⇒ null）。
+   * why 只留最后一条：链的预算只有 200 码点，尾部数组放不下 ——
+   *   全量输出尾部已在死因信封（death.lastOutput）里，这里只取「最后说了什么」。
+   */
+  readonly lastOutputEvent: string | null;
   /** 信号名（SIGTERM 等）；不是信号死亡 ⇒ null。 */
   readonly signal: string | null;
   /** 信号编号（15 / 9 …）；查不到 ⇒ null。 */
@@ -246,30 +271,47 @@ export const DEATH_SOURCE_CHAIN_MARKER = '死亡来源链：';
 export function formatDeathSourceChain(chain: DeathSourceChain): string {
   const paths: Record<string, string> = {};
   for (const item of chain.paths) paths[item.path] = item.code;
+  // 计时器用紧凑码（0=未武装 / a=已武装未触发 / f=已触发）：200 码点预算里
+  //   这几个码点要让给 lo（死前最后一条输出）—— 人话版仍在 deathSourceChainNotes。
   const timers =
-    `idle=${chain.timers.idleArmed ? (chain.timers.idleFired ? 'fired' : 'armed') : 'off'}` +
-    `;wall=${chain.timers.wallClockArmed ? (chain.timers.wallClockFired ? 'fired' : 'armed') : 'off'}` +
+    `idle=${chain.timers.idleArmed ? (chain.timers.idleFired ? 'f' : 'a') : '0'}` +
+    `;wall=${chain.timers.wallClockArmed ? (chain.timers.wallClockFired ? 'f' : 'a') : '0'}` +
     `;reason=${chain.timers.terminateReason ?? 'none'}`;
   const sender =
     chain.senderPid === null
       ? null
       : `pid=${chain.senderPid}${chain.senderName === null ? '' : ` ${chain.senderName}`}`;
-  // 逐级瘦身：先丢 via，再丢发送方，最后只剩退出码 + 信号号 + 各路结果 + 计时器。
+  const category = chain.deathCategory;
+  const at = chain.at;
+  const lo = chain.lastOutputEvent;
+  const exit = chain.exitCode;
+  // 逐级瘦身（每级再丢一件，命中预算即回）：发送方 → via → 信号名（sig 可反推）→
+  //   lo（死前最后一条输出）→ sig；兜底只剩 exit + cat + at + paths + timers。
   // why exit 排第一且**永不瘦身**：SPEC 五要素要退出码，而链 step 是它的唯一结构化载体 ——
   //   信号死亡能从 128+N 反推，普通非 0 退出（exit=1 / 2 …）推不出来，丢了就真没了。
-  const exit = chain.exitCode;
+  //   exit=null 也有语义（结构化限流：进程还没死，退出码未知）⇒ 同样不剥。
+  // why 先剥空值键：`"key":null` 是纯预算税（每空字段 ~13 码点）——
+  //   不剥的话一级候选永远塞不进 200 预算，lo 就永远轮不上场（R7 首要目的落空）。
+  const slim = (fields: Record<string, unknown>): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(fields)) {
+      if (key === 'exit' || (value !== null && value !== undefined)) out[key] = value;
+    }
+    return out;
+  };
   const candidates: readonly Record<string, unknown>[] = [
-    { exit, sig: chain.signalNumber, name: chain.signal, sender, via: chain.senderVia, paths, timers },
-    { exit, sig: chain.signalNumber, name: chain.signal, sender, paths, timers },
-    { exit, sig: chain.signalNumber, name: chain.signal, paths, timers },
-    { exit, sig: chain.signalNumber, paths, timers },
-    { exit, paths, timers },
+    slim({ exit, cat: category, at, sig: chain.signalNumber, name: chain.signal, lo, sender, via: chain.senderVia, paths, timers }),
+    slim({ exit, cat: category, at, sig: chain.signalNumber, name: chain.signal, lo, via: chain.senderVia, paths, timers }),
+    slim({ exit, cat: category, at, sig: chain.signalNumber, name: chain.signal, lo, paths, timers }),
+    slim({ exit, cat: category, at, sig: chain.signalNumber, lo, paths, timers }),
+    slim({ exit, cat: category, at, sig: chain.signalNumber, paths, timers }),
+    slim({ exit, cat: category, at, paths, timers }),
   ];
   for (const candidate of candidates) {
     const text = JSON.stringify(candidate);
     if (text.length <= MAX_DEATH_SOURCE_CHAIN_CHARS) return text;
   }
-  return JSON.stringify({ exit, paths, timers });
+  return JSON.stringify({ exit, cat: category, at, paths, timers });
 }
 
 /**
@@ -286,6 +328,31 @@ export function deathSourceChainNotes(chain: DeathSourceChain): readonly string[
   }
   notes.push(`计时器:${describeDeathTimers(chain.timers)}`);
   return notes;
+}
+
+/**
+ * 死因收口判定（@since task_1797343931564_13 · R7）—— 四类枚举的**唯一判定点**。
+ *
+ * 口径（按序判，命中即回 —— 首因胜出，调用方不许覆盖）：
+ *   ① 结构化限流（`rateLimited`）或 stderr / 失败诊断采纳的限流终局（`rateLimitedAdopted`）
+ *      ⇒ quota_death（额度 429：结构化杀树时进程还没死，采纳终局时进程已死 —— 两条路同一类）；
+ *   ② 终止路径（terminateReason：取消 / 硬超时 / 空闲看门狗 / 输出预算）⇒ idle_timeout
+ *      （killTree 是本进程发的 ⇒ 不是外部强杀；四类里主断 idle —— 合同的②类）；
+ *   ③ 其余信号死亡 ⇒ sigterm_kill（**外部强杀**：账本里没有本进程发的同信号 kill
+ *      ——driver 命中的 kill 都带终止原因，已被②收走）；
+ *   ④ 其余非零退出 ⇒ crash_exit（进程自己死的；exit 为 null 只发生在①的同步链上，
+ *      走不到这里，防御性按 crash_exit 如实收）。
+ */
+export function classifyDeathCategory(input: {
+  readonly rateLimited: boolean;
+  readonly rateLimitedAdopted: boolean;
+  readonly terminateReason: string | null;
+  readonly signal: string | null;
+}): DeathCategory {
+  if (input.rateLimited || input.rateLimitedAdopted) return 'quota_death';
+  if (input.terminateReason !== null) return 'idle_timeout';
+  if (input.signal !== null) return 'sigterm_kill';
+  return 'crash_exit';
 }
 
 /** driver 侧计时器的人话（进「已排查」列表）。 */
@@ -911,6 +978,13 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       readonly source: DeathSignalSource | null;
       /** 终止原因覆盖（结构化限流终局等）；缺省读 terminateReason。 */
       readonly reasonOverride?: string | null;
+      /**
+       * stderr / 失败诊断**采纳的限流终局**（@since task_1797343931564_13 · R7）。
+       * why 单独一个入参：采纳点在 assembleDeathChain 调用**之前** yield 的那批
+       *   （stderr 限流与诊断采纳的 error 事件），终止原因 / 结构化限流标志都盖不住它
+       *   —— 不带这个入参，额度死亡的类别会被误收进 crash_exit。
+       */
+      readonly rateLimitedAdopted?: boolean;
     }): Promise<DeathSourceChain> => {
       const until = Date.now();
       const paths: DeathPathResult[] = [];
@@ -1023,7 +1097,21 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         senderVia = 'journal';
       }
 
+      // —— 死因收口三件（@since task_1797343931564_13 · R7）——
+      //   category 按「死亡那一刻」的判定首因胜出；at 取链组装时刻（即死亡取证时刻）；
+      //   lo 取死前输出的最后一条（一条都没有 ⇒ null，不编造）。
+      const deathCategory = classifyDeathCategory({
+        rateLimited,
+        rateLimitedAdopted: input.rateLimitedAdopted ?? false,
+        terminateReason: input.reasonOverride ?? terminateReason,
+        signal: input.signal,
+      });
+      const lastLines = deathOutput.lines();
+      const lastOutputEvent = lastLines.length > 0 ? (lastLines.at(-1) as string) : null;
       return {
+        deathCategory,
+        at: until,
+        lastOutputEvent,
         signal: input.signal,
         signalNumber: signalNumberForName(input.signal),
         exitCode: input.exitCode,
@@ -1042,6 +1130,9 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
      *   killTree('rate_limited')）⇒ driver 路 hit，其余路 na（进程还没死，无从查）。
      */
     const assembleRateLimitChain = (): DeathSourceChain => ({
+      deathCategory: 'quota_death',
+      at: Date.now(),
+      lastOutputEvent: null,
       signal: null,
       signalNumber: null,
       exitCode: null,
@@ -1677,6 +1768,8 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
             signal: death.signal,
             facts: death.facts,
             source: death.source,
+            // stderr 限流被采纳 = 额度死亡（R7）：类别收 quota_death，不落 crash_exit。
+            rateLimitedAdopted: true,
           })
         );
         yield {
@@ -1751,6 +1844,8 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
                 signal: death.signal,
                 facts: death.facts,
                 source: death.source,
+                // 失败诊断采纳的限流终局 = 额度死亡（R7）：同 stderr 限流口径。
+                rateLimitedAdopted: true,
               })
             );
             yield { ...diagnosed, deathChain };

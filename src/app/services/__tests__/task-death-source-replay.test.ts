@@ -1,0 +1,326 @@
+/**
+ * 单测：死亡来源链的四类死因收口与死因回放读口（task_1797343931564_13 · R7）。
+ *
+ * R7 在 R5/R6 的链骨架上收口两件事：
+ *   ① runtime 的链带 `cat`（四类死因：sigterm_kill / idle_timeout / quota_death / crash_exit）、
+ *      `at`（死亡时刻）、`lo`（死前最后一条输出），整行 JSON 压在 200 码点预算内
+ *      （链 step 的 detail 上限 = core 的收口，超了就被拦腰截断）；
+ *   ② task-service 增 `deathSourceReplay(taskId)`：按 taskId 读 task_run 会话里的
+ *      「死亡来源链」step（读口缺席 / 会话缺席 / 读口抛错 ⇒ 如实回空，不编造）。
+ *
+ * 四类死因各有钉子（全部走假进程夹具，不 mock 被测逻辑）：
+ *   - sigterm_kill：外部信号杀（exitSignal 路径）；
+ *   - idle_timeout：idle 看门狗杀树（真定时器钉子，照 idle-child-activity 的范式）；
+ *   - quota_death：结构化限流（api_error/429 + quota_exhausted）同步终局；
+ *   - crash_exit：普通非零退出（无信号、无限流）。
+ *
+ * ⚠️ 证据边界：signal 死亡会触发死亡取证与逐路查证 —— 注入恒空探针防真 journalctl / auditctl；
+ *   idle / quota 路径按实现语义不触碰探针（非信号死亡不取证；driver 路已命中不再外查）。
+ */
+
+import { resetBus } from '../../../core/bus';
+import { createSessionManager } from '../../../core/session';
+import { createStore } from '../../../core/store';
+import { createTaskManager } from '../../../core/task';
+import type { CharacterTask, CharacterView, DetectedAgent } from '../../../core/types';
+import { createClaudeAdapter } from '../cli-transport/adapters/claude';
+import type {
+  DeathBaseline,
+  DeathEvidenceProbe,
+  DeathFacts,
+} from '../cli-transport/death-evidence';
+import {
+  createCliTransport,
+  type DeathPathResult,
+  type DeathSourceProbe,
+} from '../cli-transport/runtime';
+import {
+  DEATH_SOURCE_CHAIN_LABEL,
+  type SpawnOptions,
+  type TransportEvent,
+} from '../cli-transport/transport';
+import { createSessionEventLog } from '../session-event-log';
+import { createTaskService } from '../task-service';
+
+import { collect, createFakeProcessFactory } from '../../__tests__/helpers/fake-process';
+
+// ============================================================================
+// 夹具
+// ============================================================================
+
+/** 结构化限流行（最小构造）：status 429 + quota_exhausted ⇒ runtime 只认这一种为额度死亡。 */
+const QUOTA_LINE =
+  '{"type":"system","subtype":"api_error","error":{"status":429,"type":"quota_exhausted","message":"额度用完"},"session_id":"00000000-0000-4000-8000-0000000000a1"}';
+
+/** 一个 claude-code 角色。 */
+const character: CharacterView = {
+  id: 'ch-death-replay',
+  name: '试锋',
+  persona: '按任务原文做事，做完只回一个词。',
+  level: 2,
+  experience: 0,
+  agentKind: 'claude-code',
+  skinId: null,
+  externalSessionId: null,
+};
+
+/** claude 的探测记录（出队守门要认它是「已安装的 agent」）。 */
+const detectedClaude: DetectedAgent = {
+  kind: 'claude-code',
+  tier: 'T1',
+  installed: true,
+  status: 'installed',
+  version: '2.1.337',
+  path: '/usr/local/bin/claude',
+};
+
+/** 恒空查证探针（防真 journalctl / auditctl）：单测里逐路结果一律 na。 */
+const naSourceProbe = (): DeathSourceProbe => ({
+  probeJournal: async (): Promise<DeathPathResult> => ({
+    path: 'journal',
+    hit: false,
+    code: 'na',
+    detail: '未查（单测注入）',
+  }),
+  probeDmesg: async (): Promise<DeathPathResult> => ({
+    path: 'dmesg',
+    hit: false,
+    code: 'na',
+    detail: '未查（单测注入）',
+  }),
+});
+
+/** 恒空取证探针：信号死亡的取证面（OOM 计数 / mount ns / kill 事件）一律查不到。 */
+const nullEvidenceProbe: DeathEvidenceProbe = {
+  captureBaseline: (pid: number): DeathBaseline => ({
+    pid,
+    cgroupPath: null,
+    oomKillCount: null,
+    mountNs: null,
+    ownMountNs: null,
+    sandboxed: false,
+  }),
+  collectDeathFacts: (): DeathFacts => ({
+    oomKillCount: null,
+    oomKillDelta: null,
+    mountNsAlive: null,
+    killEvent: null,
+    notes: [],
+  }),
+};
+
+/** 真 transport（runtime + 真 claude adapter）吃假进程，注入恒空探针。 */
+const buildTransport = (fake: ReturnType<typeof createFakeProcessFactory>) =>
+  createCliTransport(createClaudeAdapter(), {
+    factory: fake.factory,
+    deathEvidenceProbe: nullEvidenceProbe,
+    deathSourceProbe: naSourceProbe(),
+  });
+
+/** 终局 error 事件必须带独立 deathChain 字段；返回链 JSON 原文。 */
+const deathChainOf = (events: readonly TransportEvent[]): string => {
+  const error = events.find((event) => event.type === 'error');
+  expect(error).toBeDefined();
+  const chain = (error as { readonly deathChain?: unknown }).deathChain;
+  expect(typeof chain).toBe('string');
+  return chain as string;
+};
+
+/** 轮询直到条件成立（超时抛错）。 */
+async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('等待条件超时');
+}
+
+// ============================================================================
+// 1. 四类死因的链钉子（transport 层）
+// ============================================================================
+
+describe('死亡来源链：四类死因收口（task_1797343931564_13 · R7）', () => {
+  test('sigterm_kill：外部信号杀 ⇒ cat=sigterm_kill、sig=15、exit=143、信封含死亡证据', async () => {
+    const fake = createFakeProcessFactory({ stdout: ['工作日志：干到一半'], exitSignal: 'SIGTERM' });
+    const events = await collect(buildTransport(fake).spawn('跑一个任务'));
+
+    const chain = deathChainOf(events);
+    expect([...chain].length).toBeLessThanOrEqual(200);
+    const parsed = JSON.parse(chain) as Record<string, unknown>;
+    expect(parsed.cat).toBe('sigterm_kill');
+    expect(parsed.sig).toBe(15);
+    expect(parsed.exit).toBe(143);
+    expect(typeof parsed.at).toBe('number');
+    const error = events.find((event) => event.type === 'error') as { message?: string };
+    expect(error.message).toContain('死亡证据');
+  });
+
+  test('sigterm_kill：死前输出短到塞得进预算 ⇒ lo（最后一条输出）随链保留', async () => {
+    const fake = createFakeProcessFactory({ stdout: ['干'], exitSignal: 'SIGTERM' });
+    const events = await collect(buildTransport(fake).spawn('跑一个任务'));
+
+    const parsed = JSON.parse(deathChainOf(events)) as Record<string, unknown>;
+    expect(parsed.cat).toBe('sigterm_kill');
+    expect(parsed.lo).toBe('stdout: 干');
+  });
+
+  test('idle_timeout：idle 看门狗杀树 ⇒ cat=idle_timeout、exit=143、timers 记已触发与原因', async () => {
+    const fake = createFakeProcessFactory({ autoClose: false, pid: 424244 });
+    const events = await collect(buildTransport(fake).spawn('真挂死', { timeoutMs: 5000, idleTimeoutMs: 25 }));
+
+    expect(fake.kills).toEqual(['SIGTERM']);
+    const error = events.find((event) => event.type === 'error') as {
+      code?: string;
+      message?: string;
+    };
+    expect(error.code).toBe('idle_timeout');
+    expect(error.message).toBe('连续 25ms 无输出，已终止进程');
+
+    const chain = (error as { readonly deathChain?: unknown }).deathChain;
+    expect(typeof chain).toBe('string');
+    expect([...(chain as string)].length).toBeLessThanOrEqual(200);
+    const parsed = JSON.parse(chain as string) as Record<string, unknown>;
+    expect(parsed.cat).toBe('idle_timeout');
+    expect(parsed.exit).toBe(143);
+    expect(parsed.timers).toBe('idle=f;wall=a;reason=idle_timeout');
+  });
+
+  test('quota_death：结构化限流 ⇒ 同步终局、cat=quota_death、driver 路命中、正文带 quota_exhausted', async () => {
+    const fake = createFakeProcessFactory({ stdout: [QUOTA_LINE], exitCode: 1 });
+    const events = await collect(buildTransport(fake).spawn('跑一个任务'));
+
+    const error = events.find((event) => event.type === 'error') as {
+      code?: string;
+      rateLimitKind?: string;
+      message?: string;
+      deathChain?: string;
+    };
+    expect(error.code).toBe('rate_limited');
+    expect(error.rateLimitKind).toBe('quota_exhausted');
+    expect(error.message).toBe('额度用完');
+    // 同步终局：杀树即收，不再等进程退出 ⇒ 后面没有 done。
+    expect(events.some((event) => event.type === 'done')).toBe(false);
+
+    expect(typeof error.deathChain).toBe('string');
+    const chain = error.deathChain as string;
+    expect([...chain].length).toBeLessThanOrEqual(200);
+    const parsed = JSON.parse(chain) as Record<string, unknown>;
+    expect(parsed.cat).toBe('quota_death');
+    // 进程还没死：退出码未知（null ⇒ 键不上链），发送方 = 本 driver 进程。
+    expect(parsed.exit ?? null).toBeNull();
+    expect(parsed.via).toBe('driver');
+    const paths = parsed.paths as Record<string, string>;
+    expect(paths.driver).toBe('hit');
+    expect(paths.cgroup).toBe('na');
+    expect(String(parsed.timers)).toContain('reason=rate_limited');
+  });
+
+  test('crash_exit：无信号无非零限流的普通失败 ⇒ cat=crash_exit、exit=1、原因正文逐字', async () => {
+    const fake = createFakeProcessFactory({ stdout: [], stderr: [], exitCode: 1 });
+    const events = await collect(buildTransport(fake).spawn('跑一个任务'));
+
+    const error = events.find((event) => event.type === 'error') as {
+      code?: string;
+      message?: string;
+      deathChain?: string;
+    };
+    expect(error.code).toBe('nonzero_exit');
+    expect(error.message).toBe('claude 退出码 1');
+
+    expect(typeof error.deathChain).toBe('string');
+    const chain = error.deathChain as string;
+    expect([...chain].length).toBeLessThanOrEqual(200);
+    const parsed = JSON.parse(chain) as Record<string, unknown>;
+    expect(parsed.cat).toBe('crash_exit');
+    expect(parsed.exit).toBe(1);
+    expect(parsed.sig ?? null).toBeNull();
+  });
+});
+
+// ============================================================================
+// 2. 死因回放读口（task-service 层）
+// ============================================================================
+
+describe('deathSourceReplay：死因回放读口（task_1797343931564_13 · R7）', () => {
+  test('配额死亡落会话 step ⇒ 按 taskId 回放链；读口缺席 / 会话缺席 / 读口抛错 ⇒ 如实回空', async () => {
+    resetBus();
+    const store = createStore();
+    store.setState((state) => ({
+      ...state,
+      characters: [character],
+      detectedAgents: [detectedClaude],
+      units: [],
+    }));
+    let idSeq = 0;
+    const manager = createTaskManager({
+      store,
+      now: () => 1234,
+      createId: (prefix) => `${prefix}_${++idSeq}`,
+    });
+    const fake = createFakeProcessFactory({ stdout: [QUOTA_LINE], exitCode: 1 });
+    const eventLog = createSessionEventLog();
+
+    /** 死因回放事件口的读面（与任务会话同一个事件账本）。 */
+    const wire = (reader?: typeof eventLog.read.readSessionEvents) => {
+      const events: TransportEvent[] = [];
+      const logs: string[] = [];
+      const real = buildTransport(fake);
+      const service = createTaskService({
+        getState: () => store.getState(),
+        createTransport: () => ({
+          spawn: (prompt: string, options?: SpawnOptions) => {
+            async function* pipe(): AsyncGenerator<TransportEvent> {
+              for await (const event of real.spawn(prompt, options)) {
+                events.push(event);
+                yield event;
+              }
+            }
+            return pipe();
+          },
+        }),
+        taskManager: manager,
+        persistTask: () => undefined,
+        sessions: createSessionManager({ store, persist: eventLog.persist, read: eventLog.read }),
+        ...(reader ? { sessionEventReader: reader } : {}),
+        logger: (line) => logs.push(line),
+        rateLimitBreaker: { now: () => 5_000_000, baseCooldownMs: 1_000, maxCooldownMs: 8_000 },
+      });
+      service.start();
+      return { service, events, logs };
+    };
+
+    const main = wire(eventLog.read.readSessionEvents);
+    const task = manager.assignTask({ characterId: character.id, prompt: '跑一个任务' });
+    expect(task).not.toBeNull();
+    const taskId = (task as CharacterTask).id;
+    await waitFor(
+      () => store.getState().tasks?.find((item) => item.id === taskId)?.status === 'failed'
+    );
+
+    // ① 回放：恰好一条「死亡来源链」step，chain = 末条 detail，cat 是结构化限流的额度死亡。
+    const replay = main.service.deathSourceReplay(taskId);
+    expect(replay.events).toHaveLength(1);
+    expect(replay.events[0]?.type).toBe('step');
+    const payload = replay.events[0]?.payload as { label?: string; detail?: string };
+    expect(payload.label).toBe(DEATH_SOURCE_CHAIN_LABEL);
+    expect(replay.chain).toBe(payload.detail);
+    expect([...(replay.chain as string)].length).toBeLessThanOrEqual(200);
+    const parsed = JSON.parse(replay.chain as string) as Record<string, unknown>;
+    expect(parsed.cat).toBe('quota_death');
+
+    // ② 查一个不存在的 taskId ⇒ 没有 task_run 会话 = 没跑过留证埋点 ⇒ 如实回空（不编造）。
+    expect(main.service.deathSourceReplay('task_不存在的单')).toEqual({ events: [], chain: null });
+
+    // ③ 读口缺席（组合根没接事件账本）⇒ 如实回空，而不是拿会话流硬凑。
+    const noReader = wire();
+    expect(noReader.service.deathSourceReplay(taskId)).toEqual({ events: [], chain: null });
+
+    // ④ 读口抛错 ⇒ 不绑架回放面：按「没有留证」如实回，旁路日志留痕。
+    const broken = wire(() => {
+      throw new Error('读口炸了');
+    });
+    expect(broken.service.deathSourceReplay(taskId)).toEqual({ events: [], chain: null });
+    expect(broken.logs.some((line) => line.includes('死因回放'))).toBe(true);
+  });
+});

@@ -777,7 +777,11 @@ describe('runtime：重试诊断的采纳口径（mission_1796622577507_9 重试
 
     const events = await pumping;
 
-    expect(events).toEqual([{ type: 'session', sessionId: SESSION_ID }, QUOTA_EVENT]);
+    // R7 起 runtime 对采纳的限流终局补挂 quota_death 链（mock 钩子只给事件正文，链由 runtime 组装）。
+    expect(events).toEqual([
+      { type: 'session', sessionId: SESSION_ID },
+      { ...QUOTA_EVENT, deathChain: expect.any(String) },
+    ]);
     expect(fake.kills).toEqual(['SIGTERM']);
     expect(parseLine).not.toHaveBeenCalledWith(API_RETRY_NOTICE);
     expect(parseLine).not.toHaveBeenCalledWith(ASSISTANT_LINE);
@@ -994,7 +998,10 @@ describe('runtime：重试诊断的采纳口径（mission_1796622577507_9 重试
     fake.pushStdout(API_RETRY_NOTICE);
 
     const events = await pumping;
-    expect(events).toEqual([{ type: 'session', sessionId: SESSION_ID }, QUOTA_EVENT]);
+    expect(events).toEqual([
+      { type: 'session', sessionId: SESSION_ID },
+      { ...QUOTA_EVENT, deathChain: expect.any(String) },
+    ]);
     expect(diagnoseRetry).toHaveBeenCalledTimes(1);
   });
 
