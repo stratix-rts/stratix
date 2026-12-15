@@ -335,7 +335,7 @@ export interface BootedStratixService {
    * why 要交出来：派单受理前的**分支前置校验**要问「这个角色的任务工作区会建在哪个仓库里」——
    *   判据必须与执行环同一把尺子（执行环的 cwdProvider 就是它，见 taskExecution.cwdProvider）。
    */
-  readonly resolveDispatchRoot: (characterId?: string) => string;
+  readonly resolveDispatchRoot: (characterId?: string, instanceId?: string) => string;
   /** 项目级单活跃驱动者；无 dataDir 时使用进程内存实现，守门语义不变。 */
   readonly drivers: TaskDriverService;
   /**
@@ -515,17 +515,23 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
    * why 项目 id 从实例 id 推：既有系统的归属维度是 `instanceId`（core 契约，本单禁改），
    *   而项目 id **同时**就是一个实例 id（约定见 project-registry.ts 的 ProjectRegistryMirror）⇒
    *   `canonicalProjectId` 这一步把旧 `wsp_*` 映射到 `stratix`（旧 wsp 前缀迁移映射）。
+   *
+   * why 任务自带的项目维度优先（@since task_1797345040499_19 · 现场验证补缺）：
+   *   角色档案的归属可以是 null（待分配）⇒ 只看角色会一路退回进程 cwd；
+   *   而派单时调用方已经显式指定了项目 ⇒ 任务行的 `instanceId` 才是这次派发的项目真相源。
    */
-  const resolveDispatchRoot = (characterId?: string): string => {
-    const instanceId = resolveDispatchInstanceId(characterId);
-    if (instanceId) {
-      const projectId = canonicalProjectId(instanceId);
+  const resolveDispatchRoot = (characterId?: string, instanceId?: string): string => {
+    // 任务自带的项目维度优先：派单时调用方显式指定了项目（`instance` 参数），
+    // 而角色档案可能还没分配归属（instance_id = null = 待分配）⇒ 只看角色会退回进程 cwd。
+    const target = instanceId ?? resolveDispatchInstanceId(characterId);
+    if (target) {
+      const projectId = canonicalProjectId(target);
       const registered = options.projectRegistry?.get(projectId);
       if (registered && registered.status === 'active' && registered.checkoutPath) {
         return registered.checkoutPath;
       }
     }
-    return (instanceId ? resolveInstanceRoot(instanceId) : undefined) ?? nodeProcessCwd();
+    return (target ? resolveInstanceRoot(target) : undefined) ?? nodeProcessCwd();
   };
   const provideProjectContext = createProjectContextProvider({
     load: createProjectContextLoader({

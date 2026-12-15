@@ -235,8 +235,8 @@ export const projectListTool: ToolSpec = {
         aggregate_readable: projectTasks !== null,
         // 迁移映射读口（@since task_1797345040499_19）：旧 wsp 前缀 → 项目 id 的一次性映射 ——
         //   「老副本 id 现在算哪个项目」有一份可查的答案（不用猜、也不用问人）。
-        legacy_instance_map: { ...LEGACY_PROJECT_ID_MAP },
-        retired_instance_ids: ['wsp_demo'],
+        legacy_id_map: { ...LEGACY_PROJECT_ID_MAP },
+        retired_legacy_ids: ['wsp_demo'],
       },
     });
   },

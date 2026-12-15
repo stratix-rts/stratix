@@ -4087,7 +4087,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     // ③ 工作区前提（提交之前先看，同步）：声明了工作区合同的任务要有项目根与托管器才领 ——
     //    缺件就不认领（任务原样留在池里，不因环境缺件被判失败），如实回错。
     const sourceCwd = target.workspace
-      ? resolveDispatchCwd(cwdProvider, logger, target.characterId)
+      ? resolveDispatchCwd(cwdProvider, logger, target.characterId, target.instanceId ?? undefined)
       : undefined;
     if (target.workspace && (!deps.workspaceLifecycle || !sourceCwd)) {
       return Promise.resolve({
@@ -5972,7 +5972,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     const restartResume = restartResumeMarkerOf(task);
     let sessionId: string | null = restartResume?.sessionId ?? null;
     let sawSessionEvent = false;
-    const sourceCwd = resolveDispatchCwd(cwdProvider, logger, character.id);
+    const sourceCwd = resolveDispatchCwd(cwdProvider, logger, character.id, task.instanceId ?? undefined);
     let workspaceLease: TaskWorkspaceLease | null = null;
     if (restartResume?.workspaceLeaseRef) {
       const restored = await restoreTaskWorkspaceLease(restartResume.workspaceLeaseRef);
@@ -6664,7 +6664,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         manager.failTask(taskId, failure);
       } else {
         // 无托管工作区：走既有失败现场保存口（cwd 里的产物要留下）。
-        const cwd = resolveDispatchCwd(cwdProvider, logger, task.characterId);
+        const cwd = resolveDispatchCwd(cwdProvider, logger, task.characterId, task.instanceId ?? undefined);
         await failTaskWithRescue(task, failure, cwd);
       }
       return {
@@ -6892,7 +6892,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       }
       if (!task.workspace) throw new Error(`任务 ${taskId} 未声明隔离工作区`);
       if (!deps.workspaceLifecycle) throw new Error('当前执行环没有 worktree 托管器');
-      const sourceCwd = resolveDispatchCwd(cwdProvider, logger, task.characterId);
+      const sourceCwd = resolveDispatchCwd(cwdProvider, logger, task.characterId, task.instanceId ?? undefined);
       if (!sourceCwd) throw new Error('当前执行环没有项目根，无法准备隔离工作区');
       const lease = await deps.workspaceLifecycle.prepare({
         taskId: task.id,

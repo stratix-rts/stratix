@@ -176,8 +176,8 @@ describe('项目注册原语：MCP 四件', () => {
   it('迁移映射读口在清单里可查（旧副本 id 现在算哪个项目）', async () => {
     const host = makeHost();
     const listed = await callTool(projectListTool, {}, host);
-    expect(listed.legacy_instance_map).toEqual({ wsp_sandbox: 'stratix', wsp_demo: 'stratix' });
-    expect(listed.retired_instance_ids).toEqual(['wsp_demo']);
+    expect(listed.legacy_id_map).toEqual({ wsp_sandbox: 'stratix', wsp_demo: 'stratix' });
+    expect(listed.retired_legacy_ids).toEqual(['wsp_demo']);
   });
 
   it('检出不是 git 仓 ⇒ invalid_arguments（零副作用：清单仍是空）', async () => {

@@ -7,7 +7,9 @@
  *      也不是服务进程的 cwd）—— 这正是「退役派单根回落进程 cwd」那一步；
  *   ② 角色属于默认沙盒（项目 stratix，没登记）⇒ 派单根逐字不变（实例清单的 path）；
  *   ③ 项目已归档 ⇒ 不再拿它的检出当派单根（回落既有口径）；
- *   ④ 注册表里没有的项目 ⇒ 回落既有口径（行为不变，不装作有）。
+ *   ④ 注册表里没有的项目 ⇒ 回落既有口径（行为不变，不装作有）；
+ *   ⑤ 角色还没分配归属（instance_id = null）但**任务自带项目维度** ⇒ 派单根按**任务**
+ *      的项目解析（现场验证补出来的缺：只看角色会退回进程 cwd ⇒ 代码落错仓）。
  *
  * 夹具：真 SQLite（生产同款适配器）+ 真 `bootStratixService` + **真 git 检出**
  *   （`git init` 出来的空仓 —— 注册校验要求检出是 git 仓，用真 git 才验得出这条）；
@@ -216,6 +218,34 @@ describe('派单根按项目解析（project-register-r1）', () => {
     const booted = boot();
     try {
       expect(booted.resolveDispatchRoot(materialized.created[0])).toBe(process.cwd());
+    } finally {
+      booted.stop();
+    }
+  });
+
+  it('角色未分配归属 + 任务自带项目维度 ⇒ 派单根 = 该项目注册表登记的检出路径', () => {
+    // 角色档案的归属是 null（待分配）—— 现场验证补出来的缺：
+    //   派单时调用方已经显式指定了项目（任务的 instanceId），角色却还没分配归属
+    //   ⇒ 只看角色会一路退回「实例清单 / 进程 cwd」，代码就落错仓了。
+    const now = Date.now();
+    db()
+      .prepare(
+        `INSERT INTO characters
+           (id, name, kind, persona, level, exp, skin_id, created_at, updated_at, instance_id, role_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
+      )
+      .run('ch-unassigned', '未归属工人', 'claude-code', '待分配', 1, 0, 'default', now, now);
+
+    const booted = boot();
+    try {
+      // 没有任务维度 ⇒ 既有口径（角色未归属 + 大厅态无活跃副本 ⇒ 回落进程 cwd）。
+      expect(booted.resolveDispatchRoot('ch-unassigned')).toBe(process.cwd());
+      // 任务自带项目维度（项目 lra）⇒ 派单根 = 注册表登记的检出路径。
+      expect(booted.resolveDispatchRoot('ch-unassigned', 'lra')).toBe(lraCheckout);
+      // 任务维度指向**没登记**的项目 ⇒ 回落既有口径（实例清单的 path），不装作有。
+      expect(booted.resolveDispatchRoot('ch-unassigned', 'wsp_other')).toBe(
+        path.join(root, 'other-path'),
+      );
     } finally {
       booted.stop();
     }

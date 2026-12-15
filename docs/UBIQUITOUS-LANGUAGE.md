@@ -1,6 +1,6 @@
 # 统一语言（Ubiquitous Language）—— Stratix 派单术语表
 
-> **状态**：术语口径说明（v1.1，2026-12-14，task_1797254457001_38 收尾 task-214 定案）　**性质**：口径文档（不含实现代码）
+> **状态**：术语口径说明（v1.2，2026-12-15，task_1797345040499_19 project-register-r1 补项目域）　**性质**：口径文档（不含实现代码）
 > **用途**：派单票面长期要求「术语按 docs/UBIQUITOUS-LANGUAGE.md」—— 此前该文件在仓库不存在
 > （先例：[docs/deprecations/agent-panel-group-mode.md:83](deprecations/agent-panel-group-mode.md)、
 > [reports/weak-model/character-naming-20261213.md:170](../reports/weak-model/character-naming-20261213.md)），
@@ -146,9 +146,51 @@
 
 ---
 
-## 7. 变更
+## 7. 项目域（Project）
+
+> **术语裁定（owner 2026-12-15 21:43）**：概念规范名一律是「**项目（Project）**」。
+> 「**实例**（instance / wsp）」是**迁移期的内部兼容别名** —— 对外表面（工具面 / 文档 / 界面 /
+> 编排话术）**不出现「实例」**；代码里的 `instanceId` / `wsp_*` 保留为内部兼容层（数据库归属维度
+> 与历史数据不改写），读口一律经映射表归到项目 id。
+
+**项目（Project）** — 一个受管单元：仓库检出路径 + 数据目录 + 车道策略 + 类型包 + 默认角色。
+一个服务进程可同时管 N 个项目（不再「一项目一进程」）。
+出处：src/app/services/project-registry.ts:48、docs/MCP-SPEC.md §2.67（v1.65 新增）。
+
+**项目 id** — 项目的规范标识（小写字母 / 数字 / `_` / `-`，字母或数字开头，1–64 位）；
+**同时**是迁移期内部的实例 id（新登记的项目占用新 id）。
+出处：src/app/services/project-data-paths.ts:59、src/app/services/project-registry.ts:210。
+
+**旧 id（兼容别名）** — 迁移期的内部兼容别名：`wsp_sandbox`（默认沙盒）→ 项目 `stratix`；
+`wsp_demo` 已退役（归 `stratix`、不留独立分域）；其余 `wsp_*` → `stratix`。
+映射表是**只读读口**（幂等）：对外表面只报项目 id。
+出处：src/app/services/project-data-paths.ts:53、docs/MCP-SPEC.md §2.68（`legacy_id_map` 段）。
+
+**项目注册表** — 项目的登记处：`<dataDir>/project-registry.json`（原子写）+
+审计 `<dataDir>/project-registry-audit.jsonl`（append-only）。
+出处：src/app/services/project-data-paths.ts:132、src/app/services/project-registry-node.ts:36。
+
+**项目数据根** — `<dataDir>/projects/<projectId>/`：任务工作区与任务产物各占一块分域
+（`task-workspaces/` / `task-artifacts/`）。
+出处：src/app/services/project-data-paths.ts:112。
+
+**账本分域** — 账本投影按项目分域：`<dataDir>/ledger/projects/<projectId>/tasks/<taskId>.md`。
+出处：src/app/services/ledger-projection-service.ts:134。
+
+**派单根** — 任务工作区的**基址**：按**项目注册表**解析（项目登记的检出路径）——
+退役「派单根回落进程 cwd」那一步；未登记 / 已归档的项目回落既有口径（实例清单 → 进程 cwd）。
+出处：src/stratix-gateway/service/boot.ts:519。
+
+**注册校验** — 项目登记的三条硬校验：检出必须是 git 仓 / 检出路径不与其它项目重叠（按**路径段**比，
+不是字符串前缀）/ 项目 id 形状合法；校验不过**零副作用拒收**（注册表与审计一个字都不改）。
+出处：src/app/services/project-registry.ts:388、docs/MCP-SPEC.md §2.67。
+
+---
+
+## 8. 变更
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| v1.2 | 2026-12-15 | 项目域（project-register-r1）：登记「项目（Project）」为规范名，标注「实例（instance / wsp）」为迁移期内部兼容别名（对外表面禁用）；补项目 id / 旧 id 映射 / 项目注册表 / 项目数据根 / 账本分域 / 派单根 / 注册校验七个词条 |
 | v1.1 | 2026-12-14 | task-214 六项定案：统一「中世纪小镇」与品类术语，补 dependsOn / rejected / resubmitted / 位置即状态 / 当前状态视图及容量玩法口径 |
 | v1.0 | 2026-12-14 | 新建（task_1797197932150_4）：从 src/core/types.ts 文件头、docs/design/2026-12-12-quota-mission-semantics.md、docs/UNMERGED-DELIVERY.md 提炼 27 个词条，每个词条注明出处（file:line） |
