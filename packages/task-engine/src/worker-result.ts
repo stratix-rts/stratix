@@ -274,8 +274,11 @@ export function workerRoundEndOutput(outputTail: string, budget: number = WORKER
   if (room === 0) return header;
   // 每个码点至多 2 个 UTF-16 单元 ⇒ 要的那段尾部一定落在最后 room×2 个单元里：
   // 调用方把整段输出（可能上百万字）交进来，也只按码点拆末尾这一小截，不整段展开。
-  const window = outputTail.length > room * 2 ? outputTail.slice(-(room * 2)) : outputTail;
-  const tail = Array.from(window).slice(-room).join('');
+  // why 局部变量改了名（原名取自「浏览器窗口」的英文单词）：包内的架构边界守卫
+  // （src/architecture/__tests__/task-engine-boundary.test.ts）按**源码文本**禁止浏览器层词汇
+  // —— 包内不许出现那些词，注释与局部变量名都算在内。只是改名，行为逐字不变。
+  const segment = outputTail.length > room * 2 ? outputTail.slice(-(room * 2)) : outputTail;
+  const tail = Array.from(segment).slice(-room).join('');
   return `${header}${tail}`;
 }
 
