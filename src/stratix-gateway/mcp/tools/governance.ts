@@ -1,3 +1,7 @@
+import { randomUUID } from 'crypto';
+import { promises as fs } from 'fs';
+import path from 'path';
+
 import { deriveGoalTitle } from '@stratix/task-engine';
 
 import type { EvalOptimizeLoopState } from '../../../app/services/eval-optimize-loop';
@@ -31,9 +35,7 @@ import {
   type NeedsYouUnmergedDeliveryInput,
 } from '../../../core/needs-you';
 import { filterInstanceScope, inInstanceScope } from '../../../core/project/entity-scope';
-// 编组任务元数据账本（@since mission_1797126419047_14 R2）：就绪队列要用**有效**优先级
-//   （改过的优先级不并进队列 = 批量调优先级只改了账本、排序还是旧值 —— 等于没生效）。
-import { mergeMissionMetadata, readMissionMetadataLedger } from './mission-metadata-store';
+import { DEFAULT_EXTERNAL_TASK_DRIVER } from '../../../core/task';
 import {
   DEFAULT_INSTANCE_ID,
   DEFAULT_MISSION_WIP_LIMIT,
@@ -45,9 +47,20 @@ import {
   type ProjectInstanceId,
   type WorldState,
 } from '../../../core/types';
-import { optionalInteger, optionalString } from '../args';
+import { countCodePoints, optionalInteger, optionalString, requireString } from '../args';
 import { McpToolError, ok, toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
+
+// 角色名回查（在制占用明细里的「承接角色」要给人话名字）—— 与 mission.ts 同款取法。
+import { characterName } from './common';
+// 需求门依赖的判定信息（task_1797091811197_5）：就绪队列要认门 —— 门没过的那条**不算 ready**
+//   （门真相在需求门账本里；mission.ts 从账本读出门依赖的 id / kind）。
+import { gateDependencyOptions } from './mission';
+// 编组任务元数据账本（@since mission_1797126419047_14 R2）：就绪队列要用**有效**优先级
+//   （改过的优先级不并进队列 = 批量调优先级只改了账本、排序还是旧值 —— 等于没生效）。
+import { mergeMissionMetadata, readMissionMetadataLedger } from './mission-metadata-store';
+// 活跃 driver 判定（@since task_1797304699299_13 废弃标记口用）：判法只此一份（pull.ts 导出）。
+import { authorizeDriver } from './pull';
 
 /**
  * 选填有限数字（毫秒时间戳这类量）：args.ts 只给了整数口，时间窗要收任意毫秒时间戳
@@ -61,12 +74,6 @@ function optionalNumber(args: Readonly<Record<string, unknown>>, key: string): n
   }
   return value;
 }
-
-// 角色名回查（在制占用明细里的「承接角色」要给人话名字）—— 与 mission.ts 同款取法。
-import { characterName } from './common';
-// 需求门依赖的判定信息（task_1797091811197_5）：就绪队列要认门 —— 门没过的那条**不算 ready**
-//   （门真相在需求门账本里；mission.ts 从账本读出门依赖的 id / kind）。
-import { gateDependencyOptions } from './mission';
 
 /**
  * 「需要你」收件箱的**最小只读端口**（task_1796779191256_3）—— 拼装 `needs_you` 段只读这几个口：
@@ -1083,6 +1090,14 @@ interface UnmergedDeliveryEntry {
   readonly verdict: 'unmerged';
   /** 完成时间缺失（信封没记 completedAt / endedAt）⇒ true，不编造时间。 */
   readonly age_unknown: boolean;
+  /**
+   * 这条交付是否已被宣告废弃（@since task_1797304699299_13）。
+   * why 废弃了也照列：废弃是「不并回、也不挡下一单」的治理决定，**不是**「没这回事」——
+   *   悄悄从清单里除名就是冒充消失；照列 + 带状态位才是如实显示。
+   */
+  readonly discarded: boolean;
+  /** 废弃详情（废弃了才有：谁、什么时候、为什么）。 */
+  readonly discard?: { readonly by: string; readonly at: number; readonly reason: string };
 }
 
 const UNMERGED_DELIVERIES_NOT_AVAILABLE_REASON =
@@ -1100,11 +1115,14 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
   readonly instanceId: string;
   readonly since?: number;
   readonly until?: number;
+  /** 已废弃交付的标记（@since task_1797304699299_13）：用来给条目打 discarded 状态位。 */
+  readonly discards: ReadonlyMap<string, DeliveryDiscardRecord>;
 }): Promise<{
   readonly entries: readonly UnmergedDeliveryEntry[];
   readonly scanned: number;
   readonly unmergedTotal: number;
   readonly unknown: number;
+  readonly discardedTotal: number;
 }> {
   const windowResults = await readCompletedResultsWindow(host, options.instanceId, UNMERGED_DELIVERY_SCAN_LIMIT);
   const probe = host.deliveryLineage!;
@@ -1120,6 +1138,7 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
     const completedAt = result.timing?.completedAt ?? result.endedAt ?? null;
     if (options.since !== undefined && (completedAt === null || completedAt < options.since)) continue;
     if (options.until !== undefined && (completedAt === null || completedAt > options.until)) continue;
+    const discard = options.discards.get(result.taskId);
     all.push({
       task_id: result.taskId,
       title: result.goalTitle ?? null,
@@ -1129,11 +1148,19 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
       completed_at: completedAt,
       verdict: 'unmerged',
       age_unknown: completedAt === null,
+      discarded: discard !== undefined,
+      ...(discard ? { discard: { by: discard.by, at: discard.at, reason: discard.reason } } : {}),
     });
   }
   // 最老的悬空排前面：越老越可能是父会话忘了收尾的，人看清单时先看它。
   const sorted = [...all].sort((a, b) => (a.completed_at ?? Number.MAX_SAFE_INTEGER) - (b.completed_at ?? Number.MAX_SAFE_INTEGER));
-  return { entries: sorted, scanned: windowResults.length, unmergedTotal: all.length, unknown };
+  return {
+    entries: sorted,
+    scanned: windowResults.length,
+    unmergedTotal: all.length,
+    unknown,
+    discardedTotal: all.filter((entry) => entry.discarded).length,
+  };
 }
 
 export const unmergedDeliveriesTool: ToolSpec = {
@@ -1146,7 +1173,7 @@ export const unmergedDeliveriesTool: ToolSpec = {
   description: [
     '列出已完成但尚未并回当前基线的任务交付（未并回 = 交付提交不是当前基线（origin/master）的祖先，git merge-base --is-ancestor 判定；只读判定，不合并、不推送）。',
     '何时用：收尾盘点哪些任务的活儿干完了但分支还悬着没并回（如父会话复核后忘了合并）、或交付前确认当前副本没有悬空交付；何时不用：看单份任务的完整结果信封用 stratix_task_result，看是否已并回之外的收尾状态用 stratix_copilot_status。',
-    '边界：只读；按 instance_id 隔离；每条带任务号 / 标题 / 分支 / 交付时基线与末端提交 / 完成时间与 verdict=unmerged（判据对照的是服务侧当前基线 origin/master；条目里的 base_commit 是这条交付自己的分叉点，仅供定位分支）；已并回的不列，探针判不了（基线或提交不可达、git 不可用、信封没记提交）的也不列、只在 unknown_count 如实报数（不猜结论）；完成时间缺失的条目 age_unknown=true、排序时排最后（不编造时间）。',
+    '边界：只读；按 instance_id 隔离；每条带任务号 / 标题 / 分支 / 交付时基线与末端提交 / 完成时间与 verdict=unmerged（判据对照的是服务侧当前基线 origin/master；条目里的 base_commit 是这条交付自己的分叉点，仅供定位分支）；已并回的不列，探针判不了（基线或提交不可达、git 不可用、信封没记提交）的也不列、只在 unknown_count 如实报数（不猜结论）；完成时间缺失的条目 age_unknown=true、排序时排最后（不编造时间）；已被宣告废弃的交付**照列**并带 discarded=true（外加 discard 段：谁、什么时候、为什么）—— 废弃不是「没这回事」，清单不冒充它消失（discarded_count 如实报数；账本状态见 discard_ledger_state）。',
     '上限与分页：单次最多返回 200 条（缺省 50），扫描窗口最多翻 200 条已完成结果；返回带 next_cursor，非空则还有下一页，用返回的 cursor 原样续读；支持 completed_after / completed_before 按完成时间（毫秒时间戳）过滤；判成 unmerged 的总数见 unmerged_count。',
   ].join('\n'),
   inputSchema: {
@@ -1198,10 +1225,16 @@ export const unmergedDeliveriesTool: ToolSpec = {
     }
     // 游标按「(completed_at, task_id)」编码：翻页期间窗口推进也不重不漏（探针无全局缓存键，不按索引翻）。
     const decodedCursor = cursor === undefined ? null : decodeUnmergedCursor(cursor);
+    // 废弃标记读口（@since task_1797304699299_13）：读不到就按「没有废弃过」处理（fail-open），
+    //   并把账本状态如实报出来（degraded / unavailable 不冒充「一条都没废弃」）。
+    const discards = host.dataDir
+      ? await readDeliveryDiscards(host.dataDir)
+      : { state: 'unavailable' as const, records: new Map<string, DeliveryDiscardRecord>() };
     const collected = await collectUnmergedDeliveries(host, {
       instanceId,
       ...(completedAfter !== undefined ? { since: completedAfter } : {}),
       ...(completedBefore !== undefined ? { until: completedBefore } : {}),
+      discards: discards.records,
     });
     const start = decodedCursor
       ? collected.entries.findIndex((entry) =>
@@ -1215,8 +1248,12 @@ export const unmergedDeliveriesTool: ToolSpec = {
       items: page,
       returned: page.length,
       unmerged_count: collected.unmergedTotal,
+      discarded_count: collected.discardedTotal,
       unknown_count: collected.unknown,
       scanned_count: collected.scanned,
+      // 废弃账本状态：ok = 读到了；missing = 还没有账本（没废弃过）；degraded = 文件坏了；
+      //   unavailable = 本进程没有落盘目录。
+      discard_ledger_state: discards.state,
       ...(next ? { next_cursor: encodeUnmergedCursor(next) } : {}),
     }));
   },
@@ -1305,3 +1342,426 @@ export function readCopilotEvents(
   }
   return { source: { status: 'available' }, limit, returned: packets.length, packets };
 }
+
+/* ------------------------------------------------------------------ *
+ * 交付废弃标记（@since task_1797304699299_13）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 交付废弃账本 —— 「这条交付作废了」的唯一落点。
+ *
+ * 落点：`<dataDir>/delivery-discards.json`（权威集合，有界）+ `<dataDir>/delivery-discards-audit.jsonl`
+ *   （append-only 审计账本；行数封顶滚动 —— 与 copilot-events.jsonl 同纪律）。
+ *
+ * why 落在 dataDir 而不是 core 世界态：废弃**不是相位**（不改任务状态机、不改世界态），
+ *   它是「这份交付不再计入收尾盘点、也不再挡住下一单派单」的**文件面**决定 ——
+ *   与调度策略文件面 / 标签词表 / 双轨合成记录同一类（core 零 IO 铁律）。
+ *
+ * why 单独一份账本而不是塞进 task-artifacts/<id>/delivery.json 旁：delivery.json 是**交付产物**
+ *   （谁交付的、验没验过），废弃标记是**收尾治理决定**（谁宣告作废、为什么）—— 两者生命周期不同
+ *   （产物一次写完，治理决定可追加），混在一份文件里会让「产物」被「决定」改写。
+ *
+ * why 集合与审计分两个文件：集合要**有界**（谁被废弃了 —— 读口与续 WIP 预检都问它），
+ *   审计要**可追**（每次标记动作一行：谁、什么时候、哪条任务、为什么）—— 审计滚动掉的历史不该
+ *   把「现在还废弃着」的判定一起滚掉。
+ */
+
+/** 废弃集合文件名（相对 dataDir）。 */
+export const DELIVERY_DISCARDS_FILE_NAME = 'delivery-discards.json';
+/** 废弃审计账本文件名（相对 dataDir；append-only，超上限滚动只留最近若干行）。 */
+export const DELIVERY_DISCARD_AUDIT_FILE_NAME = 'delivery-discards-audit.jsonl';
+/** 废弃集合条数上限（超了按标记时刻淘汰最旧的 —— 有界，不无限长）。 */
+export const MAX_DELIVERY_DISCARDS = 256;
+/** 审计账本行数上限（同 copilot-events.jsonl：超了整档重写、只留最近若干行）。 */
+export const MAX_DELIVERY_DISCARD_AUDIT_LINES = 500;
+/** reason 的码点上限（契约里的长度上限一律按码点算）。 */
+export const MAX_DELIVERY_DISCARD_REASON_CODE_POINTS = 500;
+
+/** 一条废弃标记（谁、什么时候、哪条任务、为什么）。 */
+export interface DeliveryDiscardRecord {
+  readonly task_id: string;
+  /** 标记时刻（毫秒时间戳）。 */
+  readonly at: number;
+  /** 归属 driver（审计的 who —— 必须是当时的活跃 driver）。 */
+  readonly by: string;
+  /** 废弃理由（逐字落审计，不洗不截）。 */
+  readonly reason: string;
+}
+
+/** 废弃集合账本（文件内容）。 */
+export interface DeliveryDiscardsLedger {
+  readonly version: number;
+  readonly savedAt: number;
+  readonly discards: Readonly<Record<string, DeliveryDiscardRecord>>;
+}
+
+/** 读口视图：state 如实说「有没有 / 读不读得动」。 */
+export interface DeliveryDiscardsView {
+  /**
+   * ok = 账本读到了；missing = 还没有账本文件（= 什么都没废弃）；degraded = 文件坏了（按空集处理）；
+   * unavailable = 本进程没有落盘目录（没地方可读）。
+   */
+  readonly state: 'ok' | 'missing' | 'degraded' | 'unavailable';
+  readonly records: ReadonlyMap<string, DeliveryDiscardRecord>;
+}
+
+/** 空账本（文件不存在时用 —— 缺省即没废弃过任何交付，不是「读到了空账本」的假象）。 */
+export function emptyDeliveryDiscardsLedger(): DeliveryDiscardsLedger {
+  return { version: 1, savedAt: 0, discards: {} };
+}
+
+/** 废弃集合的绝对路径（dataDir 归宿主管，工具层只拼路径）。 */
+export function deliveryDiscardsPath(dataDir: string): string {
+  return path.join(dataDir, DELIVERY_DISCARDS_FILE_NAME);
+}
+
+/** 废弃审计账本的绝对路径。 */
+export function deliveryDiscardAuditPath(dataDir: string): string {
+  return path.join(dataDir, DELIVERY_DISCARD_AUDIT_FILE_NAME);
+}
+
+/**
+ * 解析废弃集合正文；**坏文件抛错**（写面不许悄悄覆盖坏数据 ——
+ *   与 mission-metadata-store 同款纪律：账本坏了要人来看，不许当空账本重写）。
+ */
+export function parseDeliveryDiscardsLedger(raw: string): DeliveryDiscardsLedger {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error(`废弃账本 ${DELIVERY_DISCARDS_FILE_NAME} 不是合法 JSON`);
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`废弃账本 ${DELIVERY_DISCARDS_FILE_NAME} 的结构不对`);
+  }
+  const record = parsed as {
+    readonly version?: unknown;
+    readonly savedAt?: unknown;
+    readonly discards?: unknown;
+  };
+  if (record.discards === undefined || typeof record.discards !== 'object' || record.discards === null || Array.isArray(record.discards)) {
+    throw new Error(`废弃账本 ${DELIVERY_DISCARDS_FILE_NAME} 缺 discards 段`);
+  }
+  const discards: Record<string, DeliveryDiscardRecord> = {};
+  for (const [taskId, value] of Object.entries(record.discards as Record<string, unknown>)) {
+    if (typeof value !== 'object' || value === null) {
+      throw new Error(`废弃账本 ${DELIVERY_DISCARDS_FILE_NAME} 里 ${taskId} 的记录不是对象`);
+    }
+    const item = value as {
+      readonly task_id?: unknown;
+      readonly at?: unknown;
+      readonly by?: unknown;
+      readonly reason?: unknown;
+    };
+    if (typeof item.task_id !== 'string' || typeof item.at !== 'number' || !Number.isFinite(item.at)
+      || typeof item.by !== 'string' || typeof item.reason !== 'string') {
+      throw new Error(`废弃账本 ${DELIVERY_DISCARDS_FILE_NAME} 里 ${taskId} 的记录字段不对`);
+    }
+    discards[taskId] = { task_id: item.task_id, at: item.at, by: item.by, reason: item.reason };
+  }
+  return {
+    version: typeof record.version === 'number' ? record.version : 1,
+    savedAt: typeof record.savedAt === 'number' ? record.savedAt : 0,
+    discards,
+  };
+}
+
+/**
+ * 读废弃集合（**只读**）。三种状态如实分开：
+ *   ok = 读到了；missing = 文件还没有（= 没废弃过）；degraded = 文件坏了（按空集处理，
+ *   fail-open —— 读口继续可用，预检按「没废弃过」处理 = 既有语义，坏文件本身由写面报错拦着）。
+ */
+export async function readDeliveryDiscards(dataDir: string): Promise<DeliveryDiscardsView> {
+  let raw: string;
+  try {
+    raw = await fs.readFile(deliveryDiscardsPath(dataDir), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { state: 'missing', records: new Map() };
+    }
+    // 读不动（权限 / 目录坏）⇒ degraded：按空集继续，不冒充「读到了空账本」。
+    return { state: 'degraded', records: new Map() };
+  }
+  try {
+    const ledger = parseDeliveryDiscardsLedger(raw);
+    return { state: 'ok', records: new Map(Object.entries(ledger.discards)) };
+  } catch {
+    return { state: 'degraded', records: new Map() };
+  }
+}
+
+/** 标记动作的结果（重复标记 = 幂等回执，不改历史）。 */
+export interface DeliveryDiscardMarkResult {
+  /** discarded = 本次真的标记了；already_discarded = 之前已标记（幂等，历史不改）。 */
+  readonly status: 'discarded' | 'already_discarded';
+  readonly record: DeliveryDiscardRecord;
+  readonly changed: boolean;
+}
+
+/** 审计行（append-only；谁、什么时候、哪条任务、为什么、结果）。 */
+interface DeliveryDiscardAuditLine {
+  readonly at: number;
+  readonly actor: string;
+  readonly task_id: string;
+  readonly reason: string;
+  readonly outcome: 'discarded' | 'already_discarded';
+}
+
+/**
+ * 进程内串行化：标记是「读-改-写账本 + 追加审计」三步，并发标记会互相踩尾
+ *   （同 copilot-events 档案的纪律：promise 链串起来，失败不断链）。
+ */
+let discardWriteTail: Promise<unknown> = Promise.resolve();
+
+/** 追加一行审计；超上限整档重写只留最近若干行（append 式 + 有界）。 */
+async function appendDeliveryDiscardAudit(dataDir: string, line: DeliveryDiscardAuditLine): Promise<void> {
+  const auditPath = deliveryDiscardAuditPath(dataDir);
+  let existing = '';
+  try {
+    existing = await fs.readFile(auditPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const lines = existing.split('\n').filter((item) => item.trim().length > 0);
+  const next = [...lines, JSON.stringify(line)];
+  const kept = next.length > MAX_DELIVERY_DISCARD_AUDIT_LINES
+    ? next.slice(next.length - MAX_DELIVERY_DISCARD_AUDIT_LINES)
+    : next;
+  if (kept.length === lines.length + 1) {
+    // 没触发滚动：纯追加一行（常态路径 O(1) 写，不整档重写）。
+    await fs.appendFile(auditPath, `${JSON.stringify(line)}\n`, { encoding: 'utf8', flag: 'a' });
+    return;
+  }
+  await fs.writeFile(auditPath, `${kept.join('\n')}\n`, { encoding: 'utf8' });
+}
+
+/** 原子替换账本（同目录临时文件 + rename —— 调度策略服务同款，避免半截文件）。 */
+async function writeDeliveryDiscardsLedger(dataDir: string, ledger: DeliveryDiscardsLedger): Promise<void> {
+  const target = deliveryDiscardsPath(dataDir);
+  const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
+  const bytes = Buffer.from(`${JSON.stringify(ledger, null, 2)}\n`, 'utf8');
+  await fs.writeFile(temporary, bytes, { flag: 'wx' });
+  await fs.rename(temporary, target);
+}
+
+/**
+ * 标记一条交付为「废弃」（受控写口）。
+ *
+ * 幂等：已废弃的再标一次 ⇒ 返回 already_discarded 回执、**不改历史**（原标记的
+ *   时刻 / 归属 / 理由原样保留），审计另记一行 outcome=already_discarded（追得到谁又标了一次）。
+ *
+ * 审计与账本的一致性：先写账本再记审计；审计记不上 ⇒ **账本退回原样**并抛错
+ *   （同调度策略服务的纪律：记不上审计就不算落过账）。
+ */
+export async function markDeliveryDiscard(input: {
+  readonly dataDir: string;
+  readonly taskId: string;
+  readonly reason: string;
+  readonly by: string;
+  readonly at?: number;
+}): Promise<DeliveryDiscardMarkResult> {
+  const at = input.at ?? Date.now();
+  const run = async (): Promise<DeliveryDiscardMarkResult> => {
+    const target = deliveryDiscardsPath(input.dataDir);
+    let previousRaw: string | null = null;
+    let ledger: DeliveryDiscardsLedger;
+    try {
+      previousRaw = await fs.readFile(target, 'utf8');
+      ledger = parseDeliveryDiscardsLedger(previousRaw);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        // 账本坏了 ⇒ 拒写（不许拿空账本覆盖掉坏数据）；错误码由调用方翻成 internal_error。
+        throw error;
+      }
+      ledger = emptyDeliveryDiscardsLedger();
+    }
+    const existing = ledger.discards[input.taskId];
+    if (existing) {
+      await appendDeliveryDiscardAudit(input.dataDir, {
+        at,
+        actor: input.by,
+        task_id: input.taskId,
+        reason: input.reason,
+        outcome: 'already_discarded',
+      });
+      return { status: 'already_discarded', record: existing, changed: false };
+    }
+    const record: DeliveryDiscardRecord = {
+      task_id: input.taskId,
+      at,
+      by: input.by,
+      reason: input.reason,
+    };
+    const merged: Record<string, DeliveryDiscardRecord> = { ...ledger.discards, [input.taskId]: record };
+    // 有界：超上限按标记时刻淘汰最旧的（新的留、旧的走）。
+    const entries = Object.values(merged);
+    const doomed = entries.length > MAX_DELIVERY_DISCARDS
+      ? new Set(
+          [...entries]
+            .sort((a, b) => a.at - b.at)
+            .slice(0, entries.length - MAX_DELIVERY_DISCARDS)
+            .map((item) => item.task_id)
+        )
+      : new Set<string>();
+    const next: DeliveryDiscardsLedger = {
+      version: 1,
+      savedAt: at,
+      discards: Object.fromEntries(Object.entries(merged).filter(([taskId]) => !doomed.has(taskId))),
+    };
+    await writeDeliveryDiscardsLedger(input.dataDir, next);
+    try {
+      await appendDeliveryDiscardAudit(input.dataDir, {
+        at,
+        actor: input.by,
+        task_id: input.taskId,
+        reason: input.reason,
+        outcome: 'discarded',
+      });
+    } catch (error) {
+      // 审计记不上 ⇒ 账本退回原样（没落过账就不算废弃成功）。
+      if (previousRaw === null) {
+        await fs.rm(target, { force: true });
+      } else {
+        await fs.writeFile(target, previousRaw, { encoding: 'utf8' });
+      }
+      throw error;
+    }
+    return { status: 'discarded', record, changed: true };
+  };
+  discardWriteTail = discardWriteTail.then(run, run);
+  return discardWriteTail.then((result) => result as DeliveryDiscardMarkResult);
+}
+
+/** 调用方身份：与调度策略两件同一口径（端点的缺省 driver；公共端点 external:mcp）。 */
+function discardCallerDriver(host: McpHost): string {
+  return host.defaultDriver ?? DEFAULT_EXTERNAL_TASK_DRIVER;
+}
+
+/**
+ * 受控标记口（`stratix_task_discard_delivery`）—— 把一条**已完成但还没并回**的交付宣告作废。
+ *
+ * 为什么要这个口：交付做完却不并回（探针单 / 半成品 / 与主线冲突的方案）时，
+ *   下一单同 base 的派单会被它的遗留改动挡住（续 WIP 预检判越界）——
+ *   父会话只能手工删工作区删分支（2026-12-15 实证）。这个口把「宣告作废」变成**留痕**的动作。
+ *
+ * 归属闸：与 stratix_task_assign / stratix_dispatch_policy_set 同一把尺 ——
+ *   当前端点的 driver 必须是本项目的活跃 driver，否则 driver_not_active。
+ */
+export const deliveryDiscardTool: ToolSpec = {
+  name: 'stratix_task_discard_delivery',
+  domain: 'task',
+  verb: 'discard',
+  order: 3.5,
+  readOnly: false,
+  errors: ['invalid_arguments', 'task_not_found', 'illegal_transition', 'driver_not_active', 'internal_error'],
+  description: [
+    '把一条已完成、尚未并回基线的任务交付宣告作废（废弃标记）：写一行废弃账本 + 一行审计（谁、什么时候、哪条任务、为什么），并让后续续 WIP 派单预检不再把这份交付留下的未提交改动算成越界触点。',
+    '何时用：探针单 / 半成品 / 与主线冲突的方案交付完却没并回，且它压着的改动正挡着下一单派单（续 WIP 预检判 wip_touched_outside_allowed）—— 先宣告作废，下一单才派得出去；何时不用：交付没问题只是还没并回（照常并回）；已并回的没有可废弃的东西（本工具拒收）。',
+    '怎么用：带上 task_id 与 reason（reason 必填、逐字落审计）；重复标记同一条任务是幂等的 —— 回执 status=already_discarded、历史标记（时刻 / 归属 / 理由）不改，审计另记一行。',
+    '边界：只作废「交付」这一层 —— 不改任务相位、不合并、不推送、不删工作区也不删分支（那些是并回收尾面的事）；判据是「这条交付现在还没并回基线」，判不了（探针缺席 / 提交不可达）时按「未判成已并回」处理并在回执里如实标 verdict=unknown。',
+    '鉴权：与 stratix_task_assign 同一把尺 —— 当前端点的 driver 必须是本项目的活跃 driver，否则 driver_not_active（不可重试；本工具没有 driver 入参，审计里的归属就是它）。',
+    '错误：driver_not_active（当前端点不是本项目的活跃 driver，不可重试）/ task_not_found（没有这条任务或它没有已完成的交付）/ illegal_transition（这条任务还没跑完，或它的交付已并回基线 —— 没有可废弃的东西）/ invalid_arguments（参数形状不对：task_id / reason 缺失或 reason 超长）/ internal_error（本进程没有 dataDir / 任务结果读口 / 血统探针，或写账本记审计失败）。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      task_id: {
+        type: 'string',
+        minLength: 1,
+        description: '要废弃的交付的任务号（stratix_unmerged_deliveries 清单里的 task_id）',
+      },
+      reason: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_DELIVERY_DISCARD_REASON_CODE_POINTS,
+        description: `废弃理由（必填；逐字落审计账本；上限 ${MAX_DELIVERY_DISCARD_REASON_CODE_POINTS} 码点）`,
+      },
+    },
+    required: ['task_id', 'reason'],
+  },
+  async handler(args, host) {
+    // 先鉴权、后干活（与调度策略两件同款：零副作用的先拒）。
+    authorizeDriver(host, discardCallerDriver(host));
+    const taskId = requireString(args, 'task_id');
+    const reason = requireString(args, 'reason');
+    if (countCodePoints(reason) > MAX_DELIVERY_DISCARD_REASON_CODE_POINTS) {
+      throw new McpToolError(
+        'invalid_arguments',
+        `reason 超过 ${MAX_DELIVERY_DISCARD_REASON_CODE_POINTS} 码点上限`,
+        { hint: '把理由压短后重试（理由会逐字落审计账本）' }
+      );
+    }
+    if (!host.dataDir) {
+      throw new McpToolError('internal_error', '本进程没有落盘目录（未接 dataDir 的宿主），废弃标记无处可落', {
+        hint: '走与 service 同进程的 HTTP /mcp 端点；这不是「标记失败没关系」',
+      });
+    }
+    if (!host.taskResults) {
+      throw new McpToolError('internal_error', '本进程没有任务结果读口（未接 service 的宿主），查不了这条交付', {
+        hint: '走与 service 同进程的 HTTP /mcp 端点',
+      });
+    }
+    if (!host.deliveryLineage) {
+      throw new McpToolError('internal_error', '本进程没有交付血统探针（未接执行环的宿主），判不了这条交付并没并回', {
+        hint: '走与 service 同进程的 HTTP /mcp 端点；判不了不等于已并回，但也别拿它当并回了',
+      });
+    }
+    const envelope = await host.taskResults.get(taskId);
+    if (!envelope) {
+      throw new McpToolError('task_not_found', `任务 ${taskId} 不存在（或没有结果信封）—— 没有可废弃的交付`, {
+        hint: '用 stratix_unmerged_deliveries 查清单里的 task_id',
+      });
+    }
+    const state = host.getWorldState();
+    const instanceId = readInstanceId(args, state);
+    if (!inInstanceScope(envelope, instanceId)) {
+      throw new McpToolError('task_not_found', `任务 ${taskId} 的交付不在当前副本（${instanceId}）—— 没有可废弃的交付`, {
+        hint: '切到那条交付所属的副本再标；本工具不跨副本动手',
+      });
+    }
+    if (envelope.status !== 'completed') {
+      throw new McpToolError(
+        'illegal_transition',
+        `任务 ${taskId} 还没跑完（当前状态 ${envelope.status}）—— 交付还没成形，没有可废弃的东西`,
+        { hint: '等它跑到终态再决定并回还是废弃' }
+      );
+    }
+    // 并回判定：已并回 ⇒ 没有可废弃的东西（拒收）；判不了 ⇒ 照标，回执里如实标 verdict=unknown。
+    const judged = judgeDeliveryEnvelope(envelope, host.deliveryLineage);
+    if (judged.verdict === 'merged') {
+      throw new McpToolError(
+        'illegal_transition',
+        `任务 ${taskId} 的交付已并回当前基线 —— 没有可废弃的东西`,
+        { hint: '已并回的交付本来就不进未并回清单；要撤的是还没并回、准备丢弃的那条' }
+      );
+    }
+    const verdict = judged.verdict === 'unmerged' ? 'unmerged' : 'unknown';
+    const by = discardCallerDriver(host);
+    let marked: DeliveryDiscardMarkResult;
+    try {
+      marked = await markDeliveryDiscard({
+        dataDir: host.dataDir,
+        taskId,
+        reason,
+        by,
+      });
+    } catch (error) {
+      throw new McpToolError('internal_error', `废弃标记落盘失败：${error instanceof Error ? error.message : String(error)}`, {
+        hint: '查 service 进程日志确认 dataDir 是否可读写；账本坏了会整体拒写（不拿空账本覆盖坏数据）',
+      });
+    }
+    return toToolResult(ok({
+      task_id: taskId,
+      status: marked.status,
+      changed: marked.changed,
+      verdict,
+      reason: marked.record.reason,
+      by: marked.record.by,
+      at: marked.record.at,
+      ledger_file: DELIVERY_DISCARDS_FILE_NAME,
+      audit_file: DELIVERY_DISCARD_AUDIT_FILE_NAME,
+      poll: { tool: 'stratix_unmerged_deliveries', args: { instance_id: instanceId } },
+    }));
+  },
+};

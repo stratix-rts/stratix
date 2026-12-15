@@ -43,7 +43,6 @@ import type { ResidualAdoptionOutcome } from '../../app/services/persistence/tas
 import type { ProgramService } from '../../app/services/program-service';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import type { ReviewService } from '../../app/services/review-service';
-import type { VisionDescribeService } from '../../app/services/vision-describe-service';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '../../app/services/task-result';
@@ -62,6 +61,7 @@ import type {
   TaskStopOutcome,
 } from '../../app/services/task-service';
 import type { UsageLedgerReader } from '../../app/services/usage-reading';
+import type { VisionDescribeService } from '../../app/services/vision-describe-service';
 import type { LabelReferenceCount } from '../../core/labels';
 import type { MissionManager } from '../../core/mission';
 import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
@@ -510,6 +510,12 @@ export interface McpWipTouchedFiles {
   readonly truncated: boolean;
   /** 触点来源（`branch:<名>` / `worktree:<任务目录名>`；判不了为空）。 */
   readonly sources: readonly string[];
+  /**
+   * 因「该交付已被废弃」而**跳过**的登记处工作区条数（@since task_1797304699299_13）——
+   *   跳过的那些工作区压着的改动不进 touched（续 WIP 预检不再把它们算成越界触点）。
+   * 缺省 = 0（没给废弃集合 / 没有工作区被跳过）。
+   */
+  readonly discardedSkipped?: number;
 }
 
 /**
@@ -521,6 +527,17 @@ export interface WipTouchedFilesProbe {
     readonly baseRef: string;
     readonly branch?: string;
     readonly characterId?: string;
+    /**
+     * **已废弃交付的任务号集合**（@since task_1797304699299_13）—— 这些任务在登记处留下的
+     *   工作区**不再枚举**：它们压着的改动是「已经宣告废弃的交付」的遗留物，
+     *   不该继续当成本单同 base 的越界触点（续 WIP 预检据此跳过）。
+     *
+     * why 由调用方给而不是探针自己读：探针是**只读**的（不改任何状态），
+     *   「谁被废弃了」是**治理决定**（账本在 dataDir，由受控标记口写）——
+     *   探针自己偷偷读账本会把「判定」塞进「枚举」，口径就散在两处了。
+     * 缺省 = 不跳过（既有语义逐字不变）。
+     */
+    readonly discardedTaskIds?: readonly string[];
   }) => Promise<McpWipTouchedFiles>;
 }
 

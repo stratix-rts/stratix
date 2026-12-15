@@ -19,6 +19,12 @@
  *      （跟踪改动 + untracked）；其他角色的独立任务工作区不枚举。
  *   三路并集 = touched；单路失败只留日志不炸整体（探不到的那一路如实缺席）。
  *
+ * 废弃跳过（@since task_1797304699299_13）：调用方给出**已废弃交付的任务号集合**
+ *   （`probe({ discardedTaskIds })`）⇒ 这些任务在登记处留下的工作区**不再枚举**
+ *   （它们压着的改动不再计入越界触点）；未标记的照旧枚举，既有语义逐字不变。
+ *   why 集合由调用方给：探针只负责枚举，「谁被废弃」是治理决定（账本在 dataDir，
+ *   由受控标记口写）—— 判定不许散进枚举口径里。
+ *
  * 禁止事项：**只读** —— 不 checkout、不 stash、不 commit、不写登记处、不建引用；
  *   文件集封顶（超限截断并置 truncated，防超大 WIP 撑爆回执）；零 child_process 的宿主
  *   不引本模块（本文件是 Node 侧模块，与 delivery-lineage-node 同族）。
@@ -126,12 +132,16 @@ export function createWipTouchedFilesProbeNode(options: WipTouchedFilesOptions):
     readonly baseRef: string;
     readonly branch?: string;
     readonly characterId?: string;
+    readonly discardedTaskIds?: readonly string[];
   }): Promise<McpWipTouchedFiles> => {
     const repoCwd = options.repoCwd();
     const sources: string[] = [];
     const collected = new Set<string>();
     const untrackedFiles = new Set<string>();
     let truncated = false;
+    // 已废弃交付的工作区（@since task_1797304699299_13）：它们压着的改动不再计入触点。
+    const discarded = new Set(input.discardedTaskIds ?? []);
+    let discardedSkipped = 0;
 
     const capOverflow = (paths: readonly string[]): boolean => {
       let overflow = false;
@@ -185,6 +195,15 @@ export function createWipTouchedFilesProbeNode(options: WipTouchedFilesOptions):
           if (!input.characterId) return true;
           return options.resolveTaskCharacterId?.(entry.taskId) === input.characterId;
         })
+        // 已废弃交付的工作区不再枚举（@since task_1797304699299_13）：
+        //   那条交付已经宣告废弃，它留下的未提交改动是**遗留物**，不该继续当成本单
+        //   同 base 的越界触点（否则下一单永远被死掉的交付挡住 —— 2026-12-15 探针单实证）。
+        //   未标记的照旧枚举（既有语义逐字不变）。
+        .filter((entry) => {
+          if (!discarded.has(entry.taskId)) return true;
+          discardedSkipped += 1;
+          return false;
+        })
         .map((entry) => entry.directory);
       for (const directory of candidates) {
         if (!(await pathExists(directory))) continue;
@@ -225,6 +244,7 @@ export function createWipTouchedFilesProbeNode(options: WipTouchedFilesOptions):
       untracked: [...untrackedFiles].sort(),
       truncated,
       sources,
+      discardedSkipped,
     };
   };
   return { probe };
