@@ -1358,18 +1358,33 @@ export function createNodeTaskWorkspaceLifecycle(
           if (allowedPaths) {
             await runGit(directory, ['reset', '--'], gitOptions);
             if (scope && scope.length > 0) {
-              const [trackedChanges, untrackedOthers] = await Promise.all([
+              const [trackedChanges, untrackedOthers, indexedPaths] = await Promise.all([
                 runGit(directory, [
                   'diff', '--name-only', '--no-renames', '-z', baseCommit, '--', ...scope,
                 ], gitOptions),
                 runGit(directory, [
                   'ls-files', '--others', '--exclude-standard', '-z', '--', ...scope,
                 ], gitOptions),
+                runGit(directory, ['ls-files', '-z', '--', ...scope], gitOptions),
               ]);
               const trackedUpdates = nullSeparatedPaths(trackedChanges);
               const newFiles = nullSeparatedPaths(untrackedOthers);
-              if (trackedUpdates.length > 0) {
-                await runGit(directory, ['add', '-u', '--', ...trackedUpdates], gitOptions);
+              // 逐路径过滤（事故 task_1797352807368_57，2026-12-16 01:05）：
+              // 上面的 diff 是**对 base 求差**，因此已提交的删除路径（改动已进提交 ⇒ 工作树与索引
+              // 都无此路径）也落在 trackedUpdates 里；而 `git add -u -- <该路径>` 对「git 不认的
+              // 路径规格」直接 fatal（致命错误：路径规格 '…' 未匹配任何文件）⇒ 收尾 catch ⇒
+              // 工作区转保留 ⇒ 任务判 failed(delivery_evidence_incomplete) ⇒ 编组任务连带 cancelled
+              // —— 活干完被基础设施判死。过滤口径（与上面的 scope 剪枝同尺：盘上存在或索引登记
+              // 才算数）：
+              //   · 索引仍登记 ⇒ 保留：未提交的修改照常入册；**未提交的删除**也只有 add -u 能把它
+              //     stage 进 WIP（工作树已无此路径，只有索引还认它）。
+              //   · 索引不登记 ⇒ 剪掉：已提交的删除。盘上还在的那类是「已提交删除后又在盘上重建」
+              //     的未跟踪内容，add -u 对索引不认的路径同样 fatal，它归 newFiles 的 `add --`
+              //     腿入册（ls-files --others 天然收录它），成果与「照常入册」一致。
+              const indexed = new Set(nullSeparatedPaths(indexedPaths));
+              const stageableUpdates = trackedUpdates.filter((p) => indexed.has(p));
+              if (stageableUpdates.length > 0) {
+                await runGit(directory, ['add', '-u', '--', ...stageableUpdates], gitOptions);
               }
               if (newFiles.length > 0) {
                 await runGit(directory, ['add', '--', ...newFiles], gitOptions);
