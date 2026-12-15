@@ -4,7 +4,7 @@
 - 角色：观澜（Lv.6 · EXP 2010 · claude-code）
 - 编组任务：mission_1797340958036_13（unit：观澜）
 - 基线：master @ `6d2c7935`
-- 本分支：`stratix/task_1797345040499_19`
+- 本分支：`stratix/task_1797345040499_19` → **R2 续作：`autopilot/project-register-r2`**（见 §8）
 - 状态：**已交付**（开工即先落盘本文件，随后随做随补 §2–§7）
 
 ## 0. 现场快照（开工时）
@@ -182,3 +182,90 @@ d2f57c00 feat(stratix): 项目注册原语 R1 第四段（派单根路由用例 
 - **H. 首轮全量 jest 撞架构铁律 LAW-5（已修）**：全量首轮 1 挂 —— `architecture-laws.test.ts` 判 `src/app/services/project-registry.ts:37 ProjectStatus` 违反「契约名单一事实源」：**core 已有同名契约** `ProjectStatus`（src/core/types.ts，**实例级**状态 active/idle/archived/missing），本单在注册表里另写了一份同名但不同义（项目登记状态 active/archived）⇒ 撞名。
   修法：注册表那份改名 `ProjectRegistrationStatus`（并注明 why 不叫 `ProjectStatus`：同名 ≠ 同义的两份定义），复跑架构套件与全量 jest 全绿。
   **教训**（与本仓既有教训同款）：新增契约名先 grep core 有没有同名；撞名报错的位置指向**我的文件**，但病根是「名字撞了既有契约」。
+
+---
+
+# R2 返修段（project-register-r2 · 续完 R1 收口）
+
+- 日期：2026-12-15
+- 角色：观澜（Lv.6 · EXP 2020 · claude-code）
+- 派单：mission_1797348417789_51（task_1797348503136_29）
+- 基线：`3c5e3492`（= `stratix/task_1797345040499_19` 分支 tip：R1 六段提交 + WIP 保全）
+- 本分支：`autopilot/project-register-r2`
+- 性质：**收口验证**，不是重做。R1 六段已复核过，本段不改业务语义。
+
+## 8. R2 现场快照
+
+```
+$ pwd
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797348503136_29/worktree
+$ git rev-parse --abbrev-ref HEAD
+autopilot/project-register-r2
+$ git log --oneline -1
+3c5e3492 chore(stratix): WIP task_1797345040499_19（观澜 R1 收口中断保存：registry 微调+战报）
+```
+
+## 9. 改名与换分支
+
+| 项 | R1 现场 | R2 现场 |
+|----|---------|---------|
+| 分支 | `stratix/task_1797345040499_19` | **`autopilot/project-register-r2`**（从 `3c5e3492` 起，未改写历史） |
+| 契约名 | `src/app/services/project-registry.ts` 自造 `ProjectStatus`（active/archived） | 改名 **`ProjectRegistrationStatus`**（`3c5e3492` 已落，R2 复核确认） |
+| 改名原因 | —— | core 契约已有同名 `ProjectStatus`（`src/core/types.ts:1343`，**实例级** active/idle/archived/missing）⇒ 撞架构铁律 LAW-5「契约名在仓库内不得有第二处独立定义」；同名 ≠ 同义的两份定义 |
+| 全仓残留 | —— | `grep 'ProjectStatus'` 只命中 core 契约本身 + core 侧消费者 + 无关历史文档；**注册表这份已无残留**，架构套件 LAW-5 复跑 0 违规 |
+
+## 10. 改动范围核对（越界即报告）
+
+`git log --oneline origin/master..HEAD` = 7 提交；`git diff --name-only origin/master...HEAD` = 33 文件。
+
+按禁改清单逐条扫（`src/core/`、`src/hud/`、`src/world/`、`src/app/services/persistence/`、`packages/`）：**零命中** —— 越界清单干净。
+
+改动落点分布（与派单给的允许面一致）：
+
+| 落点 | 文件数 | 说明 |
+|------|-------|------|
+| `src/app/services/**` | 13（实现 8 + 本目录 `__tests__/` 4 + `src/app/__tests__/` 1） | 注册表 / 数据分域 / 聚合读口 / 派单供给口 |
+| `src/stratix-gateway/mcp/**` | 11（实现 6：`context` / `copilot` / `server` / `types` + `tools/` 2 + `__tests__/` 5） | 项目域四件工具 + 注册 + 副驾白名单 + 上下文端口 |
+| `src/stratix-gateway/service/**` | 3（`boot.ts` 1 + `__tests__/` 2） | 派单根按项目解析 |
+| `src/stratix-gateway/index.ts` | 1 | 组合根装配（注册表单例 + 兼容别名层 + 角色物化） |
+| `docs/**` | 2 | `MCP-SPEC.md`（§2.67–§2.70 + 件数/清单改期）、`UBIQUITOUS-LANGUAGE.md` §7 |
+| `reports/**` | 1 | 本文件 |
+| `scripts/` + `tests/` | 2 | `stratix-ledger.mjs`（账本分域 CLI 路径）+ 其用例（同目录，不在 `__tests__/`） |
+| **合计** | **33** | 与 `git diff --name-only origin/master...HEAD` 行数一致 |
+
+> 注：`src/stratix-gateway/index.ts`、`scripts/stratix-ledger.mjs`、`tests/stratix-ledger-cli.test.ts` 三处落在派单列举的六个目录之外，但**都不在禁改清单**内，且是 R1 已复核过的既有改动（分别落在第一/二/三段提交里）—— R2 不动它们，也不算越界。
+
+## 11. R2 验证证据
+
+| 门禁 | 命令 | 结果 |
+|------|------|------|
+| **合同门禁 ①** 类型检查 | `npm run typecheck` | **exit 0**，0 个 `error TS`（含 task-engine 重建：dist 清单 14 文件，fingerprint `dcde963f…`） |
+| **合同门禁 ②** 定向单测 | `npx jest src/stratix-gateway src/app/services --silent` | **exit 0** —— **144 套件 / 1772 用例 / 0 失败**（23.6s） |
+| 架构铁律（合同② 的路径过滤不含 `src/architecture`，故单跑） | `npx jest src/architecture --silent` | **exit 0** —— 5 套件 / 34 用例 / 0 失败；**LAW-5 = 0 违规**（改名后专项复核） |
+| 全量单测 | `npx jest --silent --maxWorkers=4` | **exit 0** —— **821 套件通过 / 1 跳过 / 12842 用例（19 跳过）/ 0 失败**（134.8s） |
+| lint（只 lint 本单改动文件，不列 `__tests__/` / `scripts/` / `tests/`） | `npx eslint --cache --max-warnings 200 <16 个改动源文件>` | HEAD **17 处** `import/order`；同命令在 `origin/master` 基线检出上跑 = **19 处**，且 HEAD 的 17 处**是基线 19 处的子集**（master 另有 2 处 `escalation-chain` 相关，HEAD 已不存在）⇒ **本单净增 lint 错误 = 0** |
+
+**归因结论**：本轮验证**零失败** —— 既没有本分支引入的失败，也没有既有失败（挂 = 0）。故 R2 的「收口微调 a) 验证暴露的失败修复」**无单可修**；实际改动只有 b) 本报告 R2 段。**业务代码一行未动**（R1 六段语义原样保留）。
+
+### 11.1 lint 基线比对怎么做的（可复现）
+
+在同一仓另起一个 detached worktree 检出 `origin/master`，软链本 worktree 的 `node_modules`，对**同一组 5 个文件**跑同一条 eslint 命令（`--format json` 后逐条抽 `file :: ruleId :: message` 做集合比对），比完即删临时 worktree（`git worktree remove --force`，已确认 `/tmp/stratix-master-lint` 不复存在、`git worktree list` 无残留）。
+
+## 12. 卡死经过（一句话）
+
+R1 第六段之后的**收尾段输出涓流卡死**，worker 在 idle 纪律下被判停，其现场由 `3c5e3492`（WIP 保存：registry 改名 + 本文件补 §7）保全 —— 本段即从那个 tip 起续做，**未重做 R1 六段**。
+
+## 13. R2 交付清单
+
+| # | 项 | 状态 |
+|---|----|------|
+| 1 | 改动范围核对（禁改清单零命中 + 落点分布） | ✅ §10 |
+| 2 | `npm run typecheck` = 0 失败 | ✅ §11 |
+| 3 | `npx jest src/stratix-gateway src/app/services --silent` = 0 失败 | ✅ §11 |
+| 4 | 补跑架构套件（LAW-5 改名后复核）= 0 违规 | ✅ §11 |
+| 5 | 补跑全量 jest = 0 失败 | ✅ §11 |
+| 6 | lint 基线比对 = 本单净增 0 | ✅ §11 |
+| 7 | 战报补 R2 段（改名 / 换分支 / 验证证据 / 卡死一句话） | ✅ §8–§13（本节） |
+| 8 | 提交到 `autopilot/project-register-r2` | ✅（本段单独一笔提交） |
+
+**R2 未做（且不做）**：不 push、不开 PR、不 merge、不写主检出（`/home/hotjp/Work/stratix`）；不动 `src/core` / `src/hud` / `src/world` / `src/app/services/persistence` / `packages`；不改 R1 六段的业务语义；**不重新设计**（R1 §7-B 记的 `task-workspaces/` / `task-artifacts/` 未按项目分层这一缺口，本段只记账不动手 —— 它要改禁改文件 `src/app/services/persistence/instance-loader-node.ts` 的三段推导，越界）。
