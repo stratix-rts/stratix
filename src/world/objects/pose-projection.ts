@@ -28,7 +28,7 @@
  * ============ 四个入口 ============
  *   facilityStationPosition(geometry, facilityType, kind?)                 —— 设施内工位坐标；
  *   unitPoseAt(characterId, t, dayEvents, manualPlacements, buildings?) —— 一个角色在 t 时刻的站位；
- *   worldAt(t, dayEvents, manualPlacements, buildings?)                    —— 整图快照（谁在哪 + 建筑态）；
+ *   worldAt(t, dayEvents, manualPlacements, buildings?)                    —— 整图快照（单位相位 + 静态设施）；
  *   sample60s(dayEvents, window, options?)                                —— 60 秒网格采样（压缩规则见下）。
  *
  * @since mission_1796651148231_9。
@@ -395,7 +395,7 @@ export function unitPoseForTasks(
  * @param t 那一刻（真实时刻，ms）。
  * @param dayEvents 当天的回放节拍集。
  * @param manualPlacements 手动摆位（pinned 行）。
- * @param buildings 建筑锚点与相位（MapBuilding[]）。
+ * @param buildings 任务工位锚点（MapBuilding[]）；输出按区域与设施类型去重。
  * @param bounds 战场边界（待命位按它摆）。
  * @param version 版本旁路（R3；给了才盖章 packageVersion/recipeVersion/versionSource ——
  *   不给 ⇒ 快照保持旧形状，既有逐字节口径不受影响）。

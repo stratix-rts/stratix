@@ -8,15 +8,10 @@
  *   1. import phaser —— 登记册是**纯数据**；绘制由合成器出「绘制指令」，渲染层落笔
  *      （world 层零 DOM，也零渲染引擎依赖）；
  *   2. 存素材路径 —— 建筑部件全部**程序化占位**（纯代码绘制），不引外部素材；
- *   3. 在这里判任务状态 —— 六态是**表现层**的投影，任务真相在 core
- *      （投影见 objects/task-building.ts 的 buildingVisualStateFor）。
+ *   3. 在这里判任务状态 —— 登记册只描述静态设施部件，不接收任务相位。
  *
- * ★ 六层（SPEC 点名的六层，一层不少）：
- *   base 基座 · wall 墙体 · openings 门窗 · roof 屋顶 · accessory 附属物 · status 状态件。
- *
- * ★ 六态 = 哪几层可见（SYNTHESIS §1 的原话「不画六张整图」）：
- *   地基 / 施工中 / 完工 / 受损 / 废弃 / 隐藏 —— 每态给一张**可见层集合**，
- *   切态只改这张集合，层的产物原样复用（见 building-composer.ts 的增量更新路径）。
+ * ★ 六层（base / wall / openings / roof / accessory / status）只定义叠放次序；
+ *   实际可见层完全由配方的部件清单决定，空层不显示。
  *
  * ★ 变体 × 配方 × 种子 各管一段（照搬人物合成器的「部位 × 变体 × 随机化」三段式）：
  *   变体（variant）= **设施类型**（图书馆 / 机房 / 实验室 / 画室 / 广场 / 仓库）→ 决定**几何**；
@@ -32,15 +27,15 @@
 export type BuildingLayerKey =
   /** 基座：地块台面（框线 + 四角角块 + 围挡）。 */
   | 'base'
-  /** 墙体：楼身实体（完工态才有；施工态是脚手架，属附属物）。 */
+  /** 墙体：楼身实体。 */
   | 'wall'
-  /** 门窗：窗阵（一扇窗 = 一个任务，窗色 = 任务状态）。 */
+  /** 门窗：固定窗阵，颜色只随昼夜环境色变化。 */
   | 'openings'
-  /** 屋顶：屋顶帽 + 天线 + 完工塔灯。 */
+  /** 屋顶：屋顶帽、天线与环境色塔灯。 */
   | 'roof'
-  /** 附属物：施工设施（脚手架 + 斜撑 + 顶杆）。 */
+  /** 附属物：配方选择的静态附属设施。 */
   | 'accessory'
-  /** 状态件：态的记号（受损 = 绯红叉，废弃 = 灰斜杠）。 */
+  /** 状态件：可选静态记号层；默认配方为空。 */
   | 'status';
 
 /**
@@ -106,8 +101,8 @@ export interface BuildingLayerSpec {
 /**
  * 六层的层序表（叠放次序 = 基座 → 墙体 → 门窗 → 屋顶 → 附属物 → 状态件）。
  *
- * why 状态件排最后：记号（叉 / 斜杠）压在最上面才看得见；
- *   附属物排在屋顶之上：吊臂与脚手架是施工设施，压在楼身之上才对。
+ * why 状态件排最后：配方若选择静态记号，应压在最上面才看得见；
+ *   附属物排在屋顶之上，保持既有六层叠放契约。
  */
 export const BUILDING_LAYERS: readonly BuildingLayerSpec[] = Object.freeze([
   { key: 'base', label: '基座', z: 0 },
@@ -250,7 +245,7 @@ export function variantSpec(id: BuildingVariantId): BuildingVariantSpec {
 
 /** 合成配方（= 每层用哪些部件）。 */
 export type BuildingRecipeId =
-  /** 标准：地块 + 楼身 + 窗 + 屋顶帽 + 脚手架。 */
+  /** 标准：地块 + 楼身 + 窗 + 屋顶帽。 */
   | 'standard'
   /** 地标：加围挡与天线（街区里的地标楼）。 */
   | 'landmark'
@@ -326,11 +321,9 @@ export function recipeSpec(id: BuildingRecipeId): BuildingRecipeSpec {
 }
 
 /**
- * 窗位上限（一栋设施的工序槽上限）。
+ * 窗位上限（一栋设施固定绘制六扇环境色窗）。
  *
- * why 6：SYNTHESIS §1「每街区固定工序槽 ≤ 6，35 区 → 210 栋封顶」——
- *   槽位有上限，任务再多也只点亮前 6 扇（多出来的任务在 R4 里没有窗位可显，
- *   这是**已知简化**，写在交付报告里，不假装没有）。
+ * why 6：沿用既有 48px 设施几何与工序槽上限，任务数量不再决定窗数或窗色。
  */
 export const BUILDING_MAX_SLOTS = 6;
 

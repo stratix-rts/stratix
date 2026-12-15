@@ -3,23 +3,25 @@
  *   方案来源：docs/DEMO-PLAN.md §5「地图：新大陆隐喻」——
  *   「任务 = 地块上的建筑。完成一片区域 → 点亮为『街区』」。
  * 输入：core/types 的 MissionView[]（编组任务）+ CharacterTask[]（角色任务），只读。
- * 输出：MapBoard（对账板）—— sync() 给出区域、建筑、**本次同步新发生的完成/点亮事件**。
+ * 输出：MapBoard（对账板）—— sync() 给出区域、任务工位锚点、去重静态设施与区域点亮事件。
  * 禁止事项：
  *   1. import phaser —— 本文件是纯逻辑，画出来是 objects/building-layer.ts 的事（node 单测直接引本文件）；
  *   2. import hud / app / vue / legacy —— 铁律：world 只认识 core/types；
  *   3. 持有第二份任务真相 —— 相位真相在 core（WorldState.missions / WorldState.tasks），
- *      本板只保存「上次同步时的相位」用于**识别状态跳变**（跳变才有动画，静态重绘不需要）；
+ *      本板只保存区域点亮历史用于识别一次性区域过渡；
  *   4. 自己判定业务真相（任务该不该完成）—— 完成与否由 core 的任务状态机说了算，
- *      本文件只把 core 的 status 翻译成「地基 / 施工 / 完工」三种建筑态。
+ *      任务相位只用于区域点亮与工位依赖判定，不进入设施外观。
  *
  * ============ 隐喻落到 v3 契约上的对应关系（v2 的「域」已退役，这里给出可落地的替代）============
  *   DEMO-PLAN 原文：项目 = 岛屿，域 = 区域，任务 = 建筑。
+ *   D1 后最后一环拆成「任务 = 工位锚点；区域 × 设施类型 = 静态设施」：
  *   v3 的 core 契约里没有「域/项目」（Zone 已在 v3 重构中退役，见 REFACTOR_PLAN_V3 §4），
  *   剩下的两级实体正好一一对应：
  *     - **区域（街区）= MissionView**（编组任务）：有标题（区域名浮字用 mission.title）、
  *       有相位（phase='done' 即整片区域收工）、有归属（unitIds）。
- *     - **建筑 = CharacterTask**（角色任务）：有 status（queued/running/completed/failed），
- *       正好对应三态：地基 → 施工 → 完工。
+ *     - **工位锚点 = CharacterTask**（角色任务）：保留任务 id、kind、依赖与落位坐标，
+ *       供单位站位与选择高亮使用；status 不再生成建筑三态。
+ *     - **静态设施 = 区域 × facilityType**：同区域同设施类型只出现一次，外观由包配方决定。
  *   一条角色任务用 missionId 挂在 mission 上（core/types 的 CharacterTask.missionId，
  *   task_076 加的字段）——这就是「楼在街区里」的归属关系；没挂 mission 的普通派发
  *   落进一块固定的「未归属任务」空地（FREE_REGION_*），不假装它属于某个区域。
@@ -73,9 +75,8 @@ export const BUILDING_SIZE = 48;
  */
 const BUILDING_MIN_GAP = 4;
 /**
- * 建筑头顶的净空（px）：渲染层把施工吊臂、状态记号（?）、烟都画在建筑**上方**
- *   （building-layer.ts 的 PHASE_MARK_Y = -BUILDING_SIZE/2 - 20，烟更高）——
- *   纵向排布必须给它留位，否则上一行的楼会压住下一行的记号（状态就不可辨了，违背 owner 的「大数据量下状态仍可辨」）。
+ * 建筑头顶的净空（px）：设施屋顶、天线与选择高亮可能超出 48px 占地，
+ * 纵向排布保留既有间距，避免相邻行的轮廓粘连。
  */
 const BUILDING_HEAD_CLEARANCE = 24;
 /** 未挂 mission 的普通派发所占的空地区域 id。 */
@@ -503,8 +504,8 @@ export class MapBoard {
    * 析构：把四份表现态清回「刚 new 出来」的样子。
    * why 需要显式析构（对称于 dsh 的 `ctx.effect` / disposer —— 注册即 effect，卸载自动逆序回收）：
    *   Phaser 的 `scene.start` 不重建场景实例 ⇒ 同一个 board 会跨副本复用。
-   *   残留的后果：槽位不回收 ⇒ 新副本的区域排到旧格子后面；lastStates 残留 ⇒ 本来就完工的
-   *   任务被误判成「刚完工」（多演一次动画）；clearedRegions 残留 ⇒ 点亮过渡被吞掉。
+   *   残留的后果：槽位不回收 ⇒ 新副本的区域排到旧格子后面；clearedRegions 残留 ⇒
+   *   区域点亮过渡被吞掉。
    *   不靠「场景被重建」侥幸回收 —— 析构必须是对称的、显式的。
    */
   reset(): void {
@@ -572,7 +573,7 @@ export class MapBoard {
   }
 
   /**
-   * 任务 → 建筑：页内位次 → 页内坐标；相位 → 三态。
+   * 任务 → 工位锚点：页内位次 → 页内坐标；任务相位不进入返回值。
    *
    * why 入参收窄到「页内」：旧口径的 usedRows 按**区域内总任务数**算
    *   （ceil(总任务数 / 4)），单区域超过 12 个任务时第 4 行起越过页底，

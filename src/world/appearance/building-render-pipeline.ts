@@ -4,9 +4,9 @@
  *   方案来源：mission_98 任务书「①管线」；上游锚点：
  *     - 配方输入：building-recipe-schema.ts（BuildingRecipeData + 纯函数校验器）；
  *     - 部件表：building-part-registry.ts（BUILDING_PARTS 的程序化 draw()，不存素材路径）；
- *     - 绘制指令与编码：building-composer.ts（createRandom / encodeOps / statusMarkFor）；
+ *     - 绘制指令与编码：building-composer.ts（createRandom / encodeOps）；
  *     - 像素宪法常量：src/world/pixel-constitution.ts（WORLD_PIXEL_GRID）。
- * 输入：一份**未经信任**的配方数据 + 渲染参数（态 / 昼夜 / 窗光 / 种子）。
+ * 输入：一份**未经信任**的配方数据 + 渲染参数（昼夜 / 种子）。
  * 输出：sprite 产物（内存态：像素缓冲 + 规范字节 + 产物键）；文件态由
  *   building-sprite-png.ts 编成 PNG 字节（落盘由调用方做）。
  * 禁止事项：
@@ -22,12 +22,8 @@
  *   BuildingRecipeData.assets 是「素材相对路径引用」（schema 层只判形态，不探存在性）。
  *   本管线把这份清单当作**逐层的部件清单**读：路径形如 `<层>/<部件>.png`
  *   （如 `base/base.plot.png` → 层 `base` 用部件 `base.plot`）。
- *   ★ 管线**不读这些文件**（不引外部素材、不碰文件系统）—— 部件一律由
- *     building-part-registry 的 draw() 程序化画出；路径只是「这层用哪个部件」的声明。
- *
- * ★ 六态 = 哪几层可见（沿用 building-part-registry 的唯一真相）：
- *   本管线按态取可见层集合，只把可见层的指令落成像素；不可见层照样合成并记字节
- *   （切态时可复用），但**不画**。
+ *   管线不读这些文件；部件一律由 building-part-registry 的 draw() 程序化画出。
+ *   可见层只由配方非空部件层决定，任务相位不是渲染输入。
  */
 
 import type { TimeMode } from '../../core/theme/visual-spec';
@@ -100,7 +96,7 @@ export interface BuildingSpriteArtifact {
   readonly pixels: Uint8Array;
   /** 规范字节（= 像素缓冲）—— 确定性的凭据。 */
   readonly bytes: Uint8Array;
-  /** 可见层集合（态决定）。 */
+  /** 可见层集合（由配方部件决定）。 */
   readonly visibleLayers: readonly BuildingLayerKey[];
   /** 六层的产物（不可见层也产出，便于切态复用）。 */
   readonly layers: readonly BuildingSpriteLayerArtifact[];

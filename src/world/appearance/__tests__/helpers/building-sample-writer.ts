@@ -22,7 +22,7 @@ import { encodeBuildingSpritePng } from '../../building-sprite-png';
 import type { BuildingSpriteRequest } from '../../building-render-pipeline';
 import { BUILDING_SAMPLE_RECIPES } from './building-sample-recipes';
 
-/** 样例渲染参数（每条配方各自的态 / 昼夜 / 窗光）。 */
+/** 样例渲染参数（每条配方各自的昼夜环境色）。 */
 interface SampleRender {
   readonly recipeId: string;
   readonly fileSuffix: string;
@@ -33,47 +33,23 @@ interface SampleRender {
 export const BUILDING_SAMPLE_RENDERS: readonly SampleRender[] = Object.freeze([
   {
     recipeId: 'sample-library-tower',
-    fileSuffix: 'complete-day',
-    request: {
-      state: 'complete',
-      mode: 'day',
-      windowLights: ['progress', 'success', 'danger', 'cancelled'],
-      litWindows: 4,
-      ownLight: 'success',
-    },
+    fileSuffix: 'static-day',
+    request: { mode: 'day' },
   },
   {
     recipeId: 'sample-workshop-hall',
-    fileSuffix: 'complete-day',
-    request: {
-      state: 'complete',
-      mode: 'day',
-      windowLights: ['progress', 'progress', 'success'],
-      litWindows: 3,
-      ownLight: 'progress',
-    },
+    fileSuffix: 'static-day',
+    request: { mode: 'day' },
   },
   {
     recipeId: 'sample-laboratory-annex',
-    fileSuffix: 'complete-day',
-    request: {
-      state: 'complete',
-      mode: 'day',
-      windowLights: ['success'],
-      litWindows: 1,
-      ownLight: 'success',
-    },
+    fileSuffix: 'static-day',
+    request: { mode: 'day' },
   },
   {
     recipeId: 'sample-studio-landmark',
-    fileSuffix: 'construction-night',
-    request: {
-      state: 'construction',
-      mode: 'night',
-      windowLights: ['progress', 'cancelled'],
-      litWindows: 1,
-      ownLight: 'progress',
-    },
+    fileSuffix: 'static-night',
+    request: { mode: 'night' },
   },
 ]);
 

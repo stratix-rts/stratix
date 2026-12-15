@@ -28,7 +28,7 @@ import type { BuildingRecipeId, BuildingVariantId } from './building-part-regist
  * 缓存键输入（三要素）。
  */
 export interface BuildingBakeKeyInput {
-  /** 设施标识（= 建筑 id = 任务 id）。 */
+  /** 设施标识（区域 × 设施类型的稳定 id）。 */
   readonly facilityId: string;
   /** 变体（设施类型 → 几何）。 */
   readonly variant: BuildingVariantId;
@@ -84,8 +84,8 @@ export function buildingBakeKey(input: BuildingBakeKeyInput): string {
 /**
  * 层键（缓存键的第四段用：层是独立产物，各层各有一份缓存）。
  *
- * why 层也要进键：六层各自烘焙（切态只改可见层集合），层的产物按
- *   「设施 + 外观 + 版本 + 层」分别缓存 —— 否则切态就得重烘全部六层（就没法增量了）。
+ * why 层也要进键：六层各自烘焙，层的产物按
+ *   「设施 + 外观 + 版本 + 层」分别缓存，更新配方或环境色时未变层可直接复用。
  */
 export function buildingLayerKey(input: BuildingBakeKeyInput, layer: string): string {
   return `${buildingBakeKey(input)}__${sanitizeKeySegment(layer)}`;
