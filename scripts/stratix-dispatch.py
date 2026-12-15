@@ -1269,7 +1269,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.mission_id is not None:
         try:
             mission_status = call(base, "stratix_mission_status", {
-                "mission_id": a.mission_id,
+                "missionId": a.mission_id,
             })
         except Exception as error:
             print(f"stratix_mission_status 读取失败，未派单: {error}", file=sys.stderr)
@@ -1362,7 +1362,7 @@ def main(argv: list[str] | None = None) -> int:
     # 编组任务 id：只在调用方显式提供时透传（trim 后的原值），缺省不发送 ——
     # 请求体里不出现 mission_id 键（脚本不替 MCP 判断这个 id 存不存在）。
     if a.mission_id is not None:
-        args["mission_id"] = a.mission_id
+        args["missionId"] = a.mission_id
     # 空交付合同：只在调用方显式给旗标时透传（MCP schema 字段名 allowEmptyDelivery，
     # camelCase 逐字一致 —— 见 src/stratix-gateway/mcp/tools/task.ts），缺省不发送 ——
     # 请求体里不出现 allowEmptyDelivery 键（MCP 侧缺省 false，零改动判 failed(zero_change)）。
