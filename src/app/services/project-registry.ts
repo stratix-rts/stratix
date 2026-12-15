@@ -33,8 +33,15 @@ import {
   pathsOverlap,
 } from './project-data-paths';
 
-/** 项目状态：`active` 在册；`archived` 归档（不删数据，只收起）。 */
-export type ProjectStatus = 'active' | 'archived';
+/**
+ * 项目登记状态：`active` 在册；`archived` 归档（不删数据，只收起）。
+ *
+ * why 不叫 `ProjectStatus`：core 契约里已有同名 `ProjectStatus`（**实例级**状态：
+ *   active / idle / archived / missing，见 src/core/types.ts）⇒ 架构铁律 LAW-5
+ *   「契约名在仓库内不得有第二处独立定义」会判本单违规（同名 ≠ 同义的两份定义）。
+ *   本单这份是**项目登记**的状态（两值），故另起名（登记 = 注册表里的一行）。
+ */
+export type ProjectRegistrationStatus = 'active' | 'archived';
 
 /** 车道策略（项目内并发与标签的约束；缺省 = 不额外约束）。 */
 export interface ProjectLanePolicy {
@@ -61,7 +68,7 @@ export interface ProjectRegistration {
   /** 默认角色 id 列表（该项目默认承接的角色）。 */
   readonly defaultRoles?: readonly string[];
   /** 项目状态。 */
-  readonly status: ProjectStatus;
+  readonly status: ProjectRegistrationStatus;
   /** 创建时刻（ISO）。 */
   readonly createdAt: string;
   /** 最近更新时刻（ISO）。 */
