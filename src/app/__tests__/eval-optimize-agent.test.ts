@@ -299,9 +299,9 @@ test('task_209：分层上下文按序注入实现者 prompt，摘要与只读�
   expect(implementerPrompt).toContain('taskId=task_ctx');
   // 摘要不是唯一信息通道：既有只读查询口 + 真实 id 同时出现在 prompt。
   expect(implementerPrompt).toContain('stratix_mission_status');
-  expect(implementerPrompt).toContain('"mission_id":"parent-1"');
-  expect(implementerPrompt).toContain('"task_id":"sib-1"');
-  expect(implementerPrompt).toContain('"task_id":"task_ctx"');
+  expect(implementerPrompt).toContain('"missionId":"parent-1"');
+  expect(implementerPrompt).toContain('"taskId":"sib-1"');
+  expect(implementerPrompt).toContain('"taskId":"task_ctx"');
   // reviewer prompt 不注入 worker 上下文，保持独立复核。
   expect(reviewerPrompt).not.toContain('PROJECT-GOAL-XYZ');
   expect(reviewerPrompt).not.toContain('分层上下文');

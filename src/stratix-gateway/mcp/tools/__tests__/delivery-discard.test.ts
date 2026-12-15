@@ -175,7 +175,7 @@ describe('受控废弃标记口 · stratix_task_discard_delivery', () => {
       activeDriver: ACTIVE_DRIVER,
     });
 
-    const thrown = await discardError(host, { task_id: 'task-a', reason: REASON });
+    const thrown = await discardError(host, { taskId: 'task-a', reason: REASON });
 
     expect(thrown).toBeInstanceOf(McpToolError);
     expect(thrown.code).toBe('driver_not_active');
@@ -186,7 +186,7 @@ describe('受控废弃标记口 · stratix_task_discard_delivery', () => {
   it('任务不存在 ⇒ task_not_found（明确说没有可废弃的交付）', async () => {
     const host = makeHost({ dataDir, results: [] });
 
-    const thrown = await discardError(host, { task_id: 'task-missing', reason: REASON });
+    const thrown = await discardError(host, { taskId: 'task-missing', reason: REASON });
 
     expect(thrown.code).toBe('task_not_found');
     expect(String(thrown.message)).toContain('task-missing');
@@ -196,7 +196,7 @@ describe('受控废弃标记口 · stratix_task_discard_delivery', () => {
   it('交付已并回基线 ⇒ illegal_transition（没有可废弃的东西），什么都不落', async () => {
     const host = makeHost({ dataDir, results: [envelope('task-a')], merged: true });
 
-    const thrown = await discardError(host, { task_id: 'task-a', reason: REASON });
+    const thrown = await discardError(host, { taskId: 'task-a', reason: REASON });
 
     expect(thrown.code).toBe('illegal_transition');
     expect(String(thrown.message)).toContain('已并回');
@@ -209,7 +209,7 @@ describe('受控废弃标记口 · stratix_task_discard_delivery', () => {
       results: [envelope('task-a', { status: 'running' })],
     });
 
-    const thrown = await discardError(host, { task_id: 'task-a', reason: REASON });
+    const thrown = await discardError(host, { taskId: 'task-a', reason: REASON });
 
     expect(thrown.code).toBe('illegal_transition');
     expect(String(thrown.message)).toContain('还没跑完');
@@ -218,7 +218,7 @@ describe('受控废弃标记口 · stratix_task_discard_delivery', () => {
   it('标记成功：账本落盘 + 审计一行（who / when / task_id / reason），回执带受理信息与查法', async () => {
     const host = makeHost({ dataDir, results: [envelope('task-a')] });
 
-    const data = await discardCall(host, { task_id: 'task-a', reason: REASON });
+    const data = await discardCall(host, { taskId: 'task-a', reason: REASON });
 
     expect(data.task_id).toBe('task-a');
     expect(data.status).toBe('discarded');
@@ -241,6 +241,7 @@ describe('受控废弃标记口 · stratix_task_discard_delivery', () => {
     expect(audit).toHaveLength(1);
     expect(audit[0]).toMatchObject({
       actor: ACTIVE_DRIVER,
+      // 审计行是落盘的账本事实（字段名不在入参方言面里）：仍是下划线形状。
       task_id: 'task-a',
       reason: REASON,
       outcome: 'discarded',
@@ -251,8 +252,8 @@ describe('受控废弃标记口 · stratix_task_discard_delivery', () => {
   it('重复标记 ⇒ 幂等回执（already_discarded / changed=false）：历史标记不改，审计另记一行', async () => {
     const host = makeHost({ dataDir, results: [envelope('task-a')] });
 
-    const first = await discardCall(host, { task_id: 'task-a', reason: REASON });
-    const second = await discardCall(host, { task_id: 'task-a', reason: '换个说法再标一次' });
+    const first = await discardCall(host, { taskId: 'task-a', reason: REASON });
+    const second = await discardCall(host, { taskId: 'task-a', reason: '换个说法再标一次' });
 
     expect(first.status).toBe('discarded');
     expect(second.status).toBe('already_discarded');
@@ -271,11 +272,11 @@ describe('受控废弃标记口 · stratix_task_discard_delivery', () => {
   it('入参形状不对（缺 reason / 未知字段）⇒ invalid_arguments，什么都不落', async () => {
     const host = makeHost({ dataDir, results: [envelope('task-a')] });
 
-    const missing = await discardError(host, { task_id: 'task-a' });
+    const missing = await discardError(host, { taskId: 'task-a' });
     expect(missing.code).toBe('invalid_arguments');
     expect(String(missing.message)).toContain('reason');
 
-    const unknown = await discardError(host, { task_id: 'task-a', reason: REASON, force: true });
+    const unknown = await discardError(host, { taskId: 'task-a', reason: REASON, force: true });
     expect(unknown.code).toBe('invalid_arguments');
 
     expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARDS_FILE_NAME))).toBe(false);
@@ -284,7 +285,7 @@ describe('受控废弃标记口 · stratix_task_discard_delivery', () => {
   it('读口如实显示：废弃了也照列，带 discarded 状态位与废弃详情；未废弃的条 discarded=false', async () => {
     const results = [envelope('task-dead'), envelope('task-alive')];
     const host = makeHost({ dataDir, results });
-    await discardCall(host, { task_id: 'task-dead', reason: REASON });
+    await discardCall(host, { taskId: 'task-dead', reason: REASON });
 
     const listed = await unmergedDeliveriesTool.handler({ instance_id: INSTANCE }, host);
     const data = (listed.structuredContent as {
@@ -317,7 +318,7 @@ describe('受控废弃标记口 · stratix_task_discard_delivery', () => {
     const results = Array.from({ length: MAX_DELIVERY_DISCARDS + 5 }, (_, index) => envelope(`task-${index}`));
     const host = makeHost({ dataDir, results });
     for (const item of results) {
-      await discardCall(host, { task_id: item.taskId, reason: REASON });
+      await discardCall(host, { taskId: item.taskId, reason: REASON });
     }
 
     const ledger = readLedger(dataDir);

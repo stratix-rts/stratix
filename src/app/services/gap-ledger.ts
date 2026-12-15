@@ -47,6 +47,18 @@ const VALUE_ALLOWLIST: ReadonlySet<string> = new Set([
   'timeout_ms',
   'idle_timeout_ms',
   'wait_timeout_sec',
+  // 驼峰那一份：MCP 对外参数方言已统一为 camelCase（mcp-interface-layering-r1）——
+  //   账本要认得「入参原样进账」的那些键，否则拒收事实里最有用的一格（是哪个 id 被拒）会退化成形状。
+  'characterId',
+  'targetCharacterId',
+  'missionId',
+  'parentId',
+  'taskId',
+  'sessionId',
+  'instanceId',
+  'wipLimit',
+  'timeoutMs',
+  'idleTimeoutMs',
 ]);
 
 export type GapArgValue = string | number | boolean | null;

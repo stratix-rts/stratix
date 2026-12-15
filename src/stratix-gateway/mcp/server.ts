@@ -12,20 +12,21 @@
  *      JSON-RPC -32603（业务失败只有工具主动抛的 McpToolError 才算数）。
  */
 
+import { compactToolResult } from './compact';
+import { DEBUG_ARG_KEY } from './dialect';
 import { McpToolError, toToolResult } from './envelope';
 import { buildToolRegistry, type ToolRegistry } from './registry';
 import { applyTaskScopeDefaults, resolveMcpPrincipal, taskScopeRejection } from './scope-guard';
 import { CAMERA_MCP_TOOLS } from './tools/camera';
-import { VISION_MCP_TOOLS } from './tools/vision';
 import { capabilityGetTool, workerProfileSetTool } from './tools/capability';
 import { characterCreateTool, characterDeleteTool, characterEditTool } from './tools/character';
 import { chatSendTool } from './tools/chat';
 import { contextAppendTool, contextCompactTool, contextGetTool } from './tools/context-file';
 import { dispatchPolicyGetTool, dispatchPolicySetTool } from './tools/dispatch-policy';
 import { driverClaimTool, driverStatusTool } from './tools/driver';
+import { evalConfirmTool } from './tools/eval';
 import { GOAL_MCP_TOOLS } from './tools/goal';
 import { copilotStatusTool, deliveryDiscardTool, missionReadyTool, unmergedDeliveriesTool } from './tools/governance';
-import { evalConfirmTool } from './tools/eval';
 import { labelDefineTool } from './tools/labels';
 import { missionCreateTool, missionCancelTool, missionCompleteTool, missionCheckpointTool, missionConfirmTool, missionDecomposeTool, missionDualTrackTool, missionHaltTool, missionStatusTool, missionUpdateTool, dualTrackSynthesizeTool } from './tools/mission';
 import { deliveryMergeTool, escalateReportTool, releaseDeployTool, taskEventsTool } from './tools/orchestration';
@@ -44,6 +45,7 @@ import { registryTool } from './tools/registry';
 import { sessionGetTool, sessionInterruptTool, sessionListTool, sessionResumeTool, sessionForkTool } from './tools/session';
 import { taskApproveTool, taskAssignTool, taskCancelTool, taskListTool, taskRejectTool, taskResultTool, taskStatusTool, taskSteerTool, taskWaitTool } from './tools/task';
 import { usageListTool } from './tools/usage';
+import { VISION_MCP_TOOLS } from './tools/vision';
 import { worldSnapshotTool } from './tools/world';
 import type {
   GapRejectionInput,
@@ -181,6 +183,16 @@ function asArgsRecord(value: unknown): Readonly<Record<string, unknown>> | undef
 function failureCodeOf(result: ToolCallResult): string {
   const envelope = result.structuredContent as { error?: { code?: unknown } } | undefined;
   return typeof envelope?.error?.code === 'string' ? envelope.error.code : 'unknown';
+}
+
+/**
+ * 这次调用要不要**全量**投影（`debug: true`）。
+ *
+ * why 看的是入参里的 `debug` 键（对外方言 = 驼峰；它本来就带 debug 开关，广播在每件工具的 schema 里）：
+ *   缺省 = compact 投影（去掉 null 字段、poll 回显与冗余派生字段）；传 true = 原样全量。
+ */
+function debugRequested(args: Readonly<Record<string, unknown>>): boolean {
+  return args[DEBUG_ARG_KEY] === true;
 }
 
 /**
@@ -408,15 +420,20 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           options.host.taskClaimCredentials,
           toolArgs,
         );
-        const scopeRejection = taskScopeRejection(principal, params.name, toolArgs);
+        // ── 上下文可推导的缺省值先补上（任务键 / claim epoch）──
+        // why 补在守门**之前**：作用域令牌已经绑定了「这是哪一条任务」，按任务寻址的工具
+        //   因此不必再把任务键当必填（必填最小化）；守门看到的是补全后的入参 ——
+        //   少了这一步，它会把"可推导"误判成"没带任务键"而拒。
+        const scopedArgs = applyTaskScopeDefaults(principal, params.name, toolArgs);
+        const scopeRejection = taskScopeRejection(principal, params.name, scopedArgs);
         if (scopeRejection) {
           recordGap(options.host, {
             surface: 'mcp',
             tool: params.name,
             code: scopeRejection.code,
-            args: toolArgs,
+            args: scopedArgs,
           });
-          return respond(toToolResult(scopeRejection.toEnvelope()));
+          return respond(compactToolResult(toToolResult(scopeRejection.toEnvelope())));
         }
         const tool = registry.getTool(params.name);
         if (!tool) {
@@ -434,18 +451,20 @@ export function createMcpServer(options: McpServerOptions): McpServer {
               });
         }
         try {
-          // 结局三件没带 claim_epoch 时，用作用域令牌绑定的 epoch 补上（SAC FIX2 · F-04：fencing 必选）。
-          const result = await tool.handler(applyTaskScopeDefaults(principal, params.name, toolArgs), options.host);
+          const result = await tool.handler(scopedArgs, options.host);
           if (result.isError === true) {
             // 工具自己返回的失败信封（没抛错的那种）同样入账。
-            recordGap(options.host, { surface: 'mcp', tool: params.name, code: failureCodeOf(result), args: toolArgs });
+            recordGap(options.host, { surface: 'mcp', tool: params.name, code: failureCodeOf(result), args: scopedArgs });
           }
-          return respond(result);
+          // ── 返回投影（mcp-interface-layering-r1）：默认 compact，`debug: true` 取全量 ──
+          // why 在协议层统一做：逐工具各写一套投影 ⇒ 73 份口径、必然漂移；
+          //   协议层一处投影 ⇒ 所有视图（主面 / 副驾面 / worker 面）拿到的都是同一个形状。
+          return respond(debugRequested(scopedArgs) ? result : compactToolResult(result));
         } catch (error) {
           if (error instanceof McpToolError) {
             recordGap(options.host, { surface: 'mcp', tool: params.name, code: error.code, args: toolArgs });
             // 工具层失败 = 业务失败：走信封 + isError（不进 JSON-RPC error 层）。
-            return respond(toToolResult(error.toEnvelope()));
+            return respond(compactToolResult(toToolResult(error.toEnvelope())));
           }
           // 未捕获异常（工具没主动抛 McpToolError 的那种崩溃）→ 协议层 -32603。
           // why 不套 internal_error 信封：那个码是工具**主动判定**的内部失败（端口未接、

@@ -148,7 +148,7 @@ CopilotEventPacket = {
 ```
 1. GET /api/copilot-events        ← 刚发生了什么（事件包，最新的在前）
 2. stratix_copilot_status          ← 现在谁卡在谁身上（needs_you 六路 + 调度/门禁/会话现场）
-3. stratix_task_status { task_id } ← 单条任务的完整现场（phase / pipeline.stage / question / claim）
+3. stratix_task_status { taskId } ← 单条任务的完整现场（phase / pipeline.stage / question / claim）
 4. 动手（§1.4 / §3 / §4 / §5 的对应处置）
 ```
 
@@ -184,17 +184,17 @@ CopilotEventPacket = {
 
 ### 3.2 循环：goal_get → 看山 → goal_propose → goal_advance
 
-**① `stratix_goal_get { task_id }` —— 看山。** 纯只读。返回：
+**① `stratix_goal_get { taskId }` —— 看山。** 纯只读。返回：
 
 - `goal`：文本与 `version`、`phase`、`round` / `max_rounds`（缺省 5）、`best_score`；
 - `trail_tail`：轨迹文件最近几行（每轮一条：`round / goalVersion / score / verdict / accepted / at`）；
 - `pending_proposals`：暂存里等消费的提案数；
-- `trail_file`：`<dataDir>/task-artifacts/<task_id>/goal-trail.jsonl`（没跑过轮 = tail 空，是常态不是错）。
+- `trail_file`：`<dataDir>/task-artifacts/<taskId>/goal-trail.jsonl`（没跑过轮 = tail 空，是常态不是错）。
 
 看山要回答的两个问题：**山爬到哪了**（phase / round / best_score）和**为什么没爬动**
 （trail 里连续 reject-keep = 干活轮没变好；`goal_not_climbing` = 已经终态，先看是 converged 还是 stalled）。
 
-**② `stratix_goal_propose { task_id, proposed_text, rationale? }` —— 提案改山（只提案，不采纳）。**
+**② `stratix_goal_propose { taskId, proposedText, rationale? }` —— 提案改山（只提案，不采纳）。**
 
 - 什么时候提案：干完一轮发现**goal 文本本身**该改（方向要收窄 / 验收要改写）。
   goal 没问题、只是这轮没干好 ⇒ **不要**提案，下一轮照原文爬。
@@ -203,11 +203,11 @@ CopilotEventPacket = {
   平分、更差、门禁红一律保留原文。**采纳权在状态机**，rationale 只给人看、不进分数。
 - 终态 goal（converged / stalled / aborted）提案报 `goal_not_climbing`（details.phase）—— 没有轮次可消费。
 
-**③ `stratix_goal_advance { task_id, gate_result_ref, review_verdict_ref? }` —— 推进一轮（交证据打分）。**
+**③ `stratix_goal_advance { taskId, gateResultRef, reviewVerdictRef? }` —— 推进一轮（交证据打分）。**
 
-- 证据：`gate_result_ref` **必给** —— 这条任务自己的 `gates.json`
-  （交付门禁落盘在 `<dataDir>/task-artifacts/<task_id>/gates/`，顶层要有布尔 `passed`）；
-  `review_verdict_ref` 可选 —— C08 verdict JSON（`{ decision, findings, note? }`）。
+- 证据：`gateResultRef` **必给** —— 这条任务自己的 `gates.json`
+  （交付门禁落盘在 `<dataDir>/task-artifacts/<taskId>/gates/`，顶层要有布尔 `passed`）；
+  `reviewVerdictRef` 可选 —— C08 verdict JSON（`{ decision, findings, note? }`）。
   读不了 / 形状不对 ⇒ `goal_evidence_unreadable`（details.ref，换有效证据重试）。
 - 打分口径（`src/core/goal/score.ts`，唯一实现）：
 
@@ -358,12 +358,12 @@ node scripts/sac-conflict-contracts.mjs validate      # 校验表 schema + 合�
 | `findings` | ≤ 32 条；每条 `severity` + `note`（必填），`file` / `line` 可选。severity 语义：**blocker = 不改不能过；major = 应当改；minor = 可改可不改**。note ≤ 600 码点，写清在哪、什么问题、为什么 |
 | `note` | 总体意见 ≤ 2000 码点；request_changes 时排在 findings 前给被评审任务 worker 看 |
 | 生效时机 | submit 只做持有校验 + 结构归一 + **暂存**（挂评审任务的认领上，有界 64、满丢最旧）；评审任务**收尾交付**时才驱动被评审任务 —— 别提前假设裁决已生效 |
-| 身份 | 两路：自报 `worker_id`（driver 授权）+ `claim_epoch`，或作用域令牌（`scope_token` 入参，令牌绑定的 epoch 缺省补入）。**不声明 wake_ticket** —— 票绑定在实现者任务的认领上 |
+| 身份 | 两路：自报 `workerId`（driver 授权）+ `claimEpoch`，或作用域令牌（`scopeToken` 入参，令牌绑定的 epoch 缺省补入）。**不声明 wakeTicket** —— 票绑定在实现者任务的认领上 |
 | 降级通道 | 没调 submit 也可以：交付摘要结尾放一份 `{"decision":...,"findings":[...]}` 的 JSON，服务读回解析（围栏 / 裸对象都收、last-valid-wins）；**解析不出不猜文本** ⇒ needs_copilot |
 | 与 goal 的耦合 | request_changes 的 findings 就是 §3 打分表里的负分项（blocker −25 / major −12 / minor −3）—— 评审写 severity 时想清楚：它既驱动返修，也压爬山分数 |
 
 错误码速查：`task_not_held`（不在办 / 别人名下）/ `claim_epoch_mismatch`（租约过期 epoch 已递增，重新认领后再报）/
-`task_not_found` / `driver_not_active`（自报 worker_id 且 driver 不活跃）/ `invalid_arguments`（结构不合法，
+`task_not_found` / `driver_not_active`（自报 workerId 且 driver 不活跃）/ `invalid_arguments`（结构不合法，
 含「不是 kind=review 任务」）。
 
 ---
@@ -372,23 +372,23 @@ node scripts/sac-conflict-contracts.mjs validate      # 校验表 schema + 合�
 
 ### Q1（令牌）：副驾需要作用域令牌（st_…）吗？见到的各种 token 怎么分？
 
-不需要。`st_…` 作用域令牌是给 **worker** 的：认领成功时签发（回执 `scope_token`），把调用约束到
+不需要。`st_…` 作用域令牌是给 **worker** 的：认领成功时签发（回执 `scopeToken`），把调用约束到
 「那一个任务 + 作用域白名单十件」。副驾在 `/mcp/copilot` 上的约束是**服务端白名单**，不用令牌。
 三条边界值得记：
 
-- 两种载体同一校验、**头优先**（`Authorization: Bearer st_…` > 入参 `scope_token`）；校验不过一律拒，
+- 两种载体同一校验、**头优先**（`Authorization: Bearer st_…` > 入参 `scopeToken`）；校验不过一律拒，
   **不退回无令牌的全权路径**（否则令牌过期反而权限变大）。
 - 令牌有效期 = 租约时长 + 5 分钟余量；心跳续租同步续令牌（只延不缩）；epoch 换代时旧令牌一并吊销。
 - 端点鉴权 token（A34，`STRATIX_MCP_TOKEN`）是**另一回事**：配了端点 token 的部署里 worker 的
   `Bearer st_…` 头会被传输层 401 —— worker 要么改带端点 token（对 scope guard 算 legacy），
-  要么换入参 `scope_token` 载体。**端点 token 不要用 `st_` 前缀**（那是作用域令牌的保留形状，撞了必拒）。
+  要么换入参 `scopeToken` 载体。**端点 token 不要用 `st_` 前缀**（那是作用域令牌的保留形状，撞了必拒）。
 
 ### Q2（租约）：任务显示 running 但 worker 早没声了，租约怎么算？
 
 三层口径：
 
 - **在办任务**靠 `stratix_task_heartbeat` 续租；租约过期由巡检按过期收，认领记录标过期、
-  `claim_epoch` +1，任务重新可领。旧 worker 迟到的交付 / 失败 / 提问 / 裁决全部被 epoch fencing 拒掉
+  `claimEpoch` +1，任务重新可领。旧 worker 迟到的交付 / 失败 / 提问 / 裁决全部被 epoch fencing 拒掉
   （`claim_epoch_mismatch`）—— 这是特性不是 bug：挡旧回合晚到的结局误伤新 worker。
 - **停在 `needs_copilot` 的阻塞提问**是例外：**不计租约**（巡检豁免，认领与 epoch 保持有效）——
   但提问自 `askedAt` 起有 **4 小时超时**（`questionTimeoutMs`），没人回答按失败收（`question_timeout`）。

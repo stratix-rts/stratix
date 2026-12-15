@@ -167,6 +167,7 @@ describe('MCP 工具面 · stratix_label_define', () => {
       const result = await call(host, 'stratix_label_define', {
         action: 'add',
         labels: ['domain:scheduler', 'kind:refactor'],
+        debug: true, // poll 回显在 compact 投影里被丢掉：要断言它就取全量投影。
       });
       const envelope = envelopeOf(result);
       expect(result.isError).toBeUndefined();

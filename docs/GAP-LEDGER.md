@@ -19,7 +19,7 @@
 | `tool` | MCP：工具名（**未知工具 = 请求里写的名字** —— 这是需求的直接证据）；HUD：命令类型（如 `mission.confirm`） |
 | `code` | 错误码：MCP 附录 A 的码 / `unknown_tool` / `missing_tool_name` / core 的拒绝码 |
 | `shape` | 关键参数形状：入参名的排序列表（**只有名字**） |
-| `args` | 只有白名单字段的值：`character_id` / `target_character_id` / `mission_id` / `parent_id` / `task_id` / `session_id` / `instance_id` / `driver` / `origin` / `decision` / `priority` / `kind` / `action` / `mode` / `wip_limit` / `limit` / `timeout_ms` / `idle_timeout_ms` / `wait_timeout_sec` |
+| `args` | 只有白名单字段的值：`character_id` / `target_character_id` / `mission_id` / `parent_id` / `task_id` / `session_id` / `instance_id` / `driver` / `origin` / `decision` / `priority` / `kind` / `action` / `mode` / `wip_limit` / `limit` / `timeout_ms` / `idle_timeout_ms` / `wait_timeout_sec`，以及**驼峰那一份**（MCP 对外参数方言已统一 camelCase）：`characterId` / `targetCharacterId` / `missionId` / `parentId` / `taskId` / `sessionId` / `instanceId` / `wipLimit` / `timeoutMs` / `idleTimeoutMs` |
 | `instance_id` | 入参显式给了才有，没给记 `null`（不猜） |
 
 聚合键 = `surface | tool | code | shape`；每个键留最近 3 条样例；Top N 按 `count` 降序 → `last_seen_at` 降序 → 键升序。

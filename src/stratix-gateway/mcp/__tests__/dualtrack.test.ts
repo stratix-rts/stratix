@@ -46,8 +46,8 @@ const BRIEF = {
 };
 
 const TRACKS = [
-  { character_id: 'ch_kimi', label: '架构师' },
-  { character_id: 'ch_codex', label: '实现者' },
+  { characterId: 'ch_kimi', label: '架构师' },
+  { characterId: 'ch_codex', label: '实现者' },
 ];
 
 let dataDir: string;
@@ -73,14 +73,15 @@ afterEach(() => {
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
-/** 经注册表调用（带上运行期 schema 门）。 */
+/** 经注册表调用（带上运行期 schema 门与参数方言层：入参按驼峰拼写）。 */
 async function call(
   tool: typeof missionDualTrackTool | typeof dualTrackSynthesizeTool,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  callHost: McpHost = host
 ): Promise<ToolCallResult> {
   const registry = buildToolRegistry([tool]);
   const gated = registry.getTool(tool.name)!;
-  return gated.handler(args, host);
+  return gated.handler(args, callHost);
 }
 
 /** 取失败信封里的错误码（失败时抛 McpToolError）。 */
@@ -96,7 +97,7 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
     // 顶层未知字段。
     await expect(
       call(missionDualTrackTool, {
-        mission_id: parent.id,
+        missionId: parent.id,
         tracks: TRACKS,
         brief: BRIEF,
         神秘字段: 1,
@@ -106,7 +107,7 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
     // 轨道条目未知字段。
     await expect(
       call(missionDualTrackTool, {
-        mission_id: parent.id,
+        missionId: parent.id,
         tracks: [{ ...TRACKS[0], 神秘字段: 1 }, TRACKS[1]],
         brief: BRIEF,
       })
@@ -114,13 +115,13 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
 
     // 轨道条数不足 2。
     await expect(
-      call(missionDualTrackTool, { mission_id: parent.id, tracks: [TRACKS[0]], brief: BRIEF })
+      call(missionDualTrackTool, { missionId: parent.id, tracks: [TRACKS[0]], brief: BRIEF })
     ).rejects.toMatchObject({ code: 'invalid_arguments' });
 
     // brief 缺一段。
     await expect(
       call(missionDualTrackTool, {
-        mission_id: parent.id,
+        missionId: parent.id,
         tracks: TRACKS,
         brief: { requirements: 'x', acceptance: 'y', deliverables: 'z' },
       })
@@ -132,7 +133,7 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
 
   it('② 派生成功：回执带两条轨道（任务 id / agent 族）与 twin 对', async () => {
     const result = await call(missionDualTrackTool, {
-      mission_id: parent.id,
+      missionId: parent.id,
       tracks: TRACKS,
       brief: BRIEF,
     });
@@ -156,7 +157,7 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
     // mission_id 形状合法但不存在 ⇒ mission_not_found（形状非法是另一回事，见 ②sext）。
     await expect(
       call(missionDualTrackTool, {
-        mission_id: 'mission_1760000000000_99',
+        missionId: 'mission_1760000000000_99',
         tracks: TRACKS,
         brief: BRIEF,
       })
@@ -165,10 +166,10 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
     let caught: McpToolError | null = null;
     try {
       await call(missionDualTrackTool, {
-        mission_id: parent.id,
+        missionId: parent.id,
         tracks: [
-          { character_id: 'ch_kimi', label: '架构师' },
-          { character_id: 'ch_kimi2', label: '实现者' },
+          { characterId: 'ch_kimi', label: '架构师' },
+          { characterId: 'ch_kimi2', label: '实现者' },
         ],
         brief: BRIEF,
       });
@@ -186,7 +187,7 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
       dispatchCommand: () => undefined,
     };
     await expect(
-      missionDualTrackTool.handler({ mission_id: parent.id, tracks: TRACKS, brief: BRIEF }, bare)
+      call(missionDualTrackTool, { missionId: parent.id, tracks: TRACKS, brief: BRIEF }, bare)
     ).rejects.toMatchObject({ code: 'internal_error' });
   });
 
@@ -195,14 +196,14 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
     finishTracks(derived.taskIds);
 
     const result = await call(dualTrackSynthesizeTool, {
-      mission_id: parent.id,
+      missionId: parent.id,
       sections: [
-        { topic: '分层方式', adopted: true, source_track: '架构师', reason: '更贴合现状' },
+        { topic: '分层方式', adopted: true, sourceTrack: '架构师', reason: '更贴合现状' },
         { topic: '会话存储', adopted: false, reason: '两侧都不合适，另议' },
       ],
       decision: '采纳架构师的分层方案',
       dissent: '实现者主张用缓存',
-      made_by: '副驾',
+      madeBy: '副驾',
     });
     const data = (result.structuredContent as { ok: boolean; data: Record<string, unknown> }).data as {
       version: number;
@@ -265,16 +266,16 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
     finishTracks(derived.taskIds);
 
     const first = (await call(dualTrackSynthesizeTool, {
-      mission_id: parent.id,
-      sections: [{ topic: '分层方式', adopted: true, source_track: '架构师', reason: '更贴合现状' }],
+      missionId: parent.id,
+      sections: [{ topic: '分层方式', adopted: true, sourceTrack: '架构师', reason: '更贴合现状' }],
       decision: '第一稿',
     })).structuredContent as { data: { version: number; synthesis_path: string; audit_path: string } };
 
     const second = (await call(dualTrackSynthesizeTool, {
-      mission_id: parent.id,
+      missionId: parent.id,
       sections: [
-        { topic: '分层方式', adopted: true, source_track: '架构师', reason: '更贴合现状' },
-        { topic: '会话存储', adopted: true, source_track: '实现者', reason: '缓存更省事' },
+        { topic: '分层方式', adopted: true, sourceTrack: '架构师', reason: '更贴合现状' },
+        { topic: '会话存储', adopted: true, sourceTrack: '实现者', reason: '缓存更省事' },
       ],
       decision: '第二稿',
     })).structuredContent as {
@@ -307,12 +308,12 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
     );
   });
 
-  it('②quater 合成被拒：不是双轨 / 轨道未终态 / source_track 不是真实轨道', async () => {
+  it('②quater 合成被拒：不是双轨 / 轨道未终态 / sourceTrack 不是真实轨道', async () => {
     // 不是双轨派生的任务。
     await expect(
       call(dualTrackSynthesizeTool, {
-        mission_id: parent.id,
-        sections: [{ topic: 'x', adopted: true, source_track: '架构师', reason: 'y' }],
+        missionId: parent.id,
+        sections: [{ topic: 'x', adopted: true, sourceTrack: '架构师', reason: 'y' }],
         decision: '总裁决',
       })
     ).rejects.toMatchObject({ code: 'dualtrack_rejected' });
@@ -321,18 +322,18 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
     const derived = await derive();
     await expect(
       call(dualTrackSynthesizeTool, {
-        mission_id: parent.id,
-        sections: [{ topic: 'x', adopted: true, source_track: '架构师', reason: 'y' }],
+        missionId: parent.id,
+        sections: [{ topic: 'x', adopted: true, sourceTrack: '架构师', reason: 'y' }],
         decision: '总裁决',
       })
     ).rejects.toMatchObject({ code: 'dualtrack_rejected' });
 
-    // 轨道终态了，但 source_track 不是真实轨道标签。
+    // 轨道终态了，但 sourceTrack 不是真实轨道标签。
     finishTracks(derived.taskIds);
     await expect(
       call(dualTrackSynthesizeTool, {
-        mission_id: parent.id,
-        sections: [{ topic: 'x', adopted: true, source_track: '不存在的轨道', reason: 'y' }],
+        missionId: parent.id,
+        sections: [{ topic: 'x', adopted: true, sourceTrack: '不存在的轨道', reason: 'y' }],
         decision: '总裁决',
       })
     ).rejects.toMatchObject({ code: 'invalid_arguments' });
@@ -343,7 +344,7 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
     finishTracks(derived.taskIds);
     await expect(
       call(dualTrackSynthesizeTool, {
-        mission_id: parent.id,
+        missionId: parent.id,
         sections: [{ topic: 'x', adopted: true, reason: 'y' }],
         decision: '总裁决',
       })
@@ -353,7 +354,7 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
   it('②sext 合成落盘目录拼不出（mission_id 形状非法）⇒ invalid_arguments（防目录穿越）', async () => {
     await expect(
       call(dualTrackSynthesizeTool, {
-        mission_id: '../../etc/passwd',
+        missionId: '../../etc/passwd',
         sections: [{ topic: 'x', adopted: false, reason: 'y' }],
         decision: '总裁决',
       })
@@ -364,7 +365,7 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
 /** 先派生一次双轨，回执里的两条轨道子任务 id。 */
 async function derive(): Promise<{ taskIds: string[] }> {
   const result = await call(missionDualTrackTool, {
-    mission_id: parent.id,
+    missionId: parent.id,
     tracks: TRACKS,
     brief: BRIEF,
   });

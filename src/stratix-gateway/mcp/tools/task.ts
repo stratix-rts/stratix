@@ -78,7 +78,7 @@
  *   新托管 worktree 永远从 baseCommit **干净建出**，assign 时刻自身零改动 ⇒ 唯一结构化
  *   抓手就是探针枚举出的「同 base 既有 WIP」（service/wip-touched-files.ts，只读：diff /
  *   ls-files / rev-parse，零写入零引用变更；探不出来 fail-open 放行，后果仍由 G2 兜住）。
- *   显式 `allowForeign`（别名 `allow_foreign`，双别名同给必须一致）**只豁免本预检**：
+ *   显式 `allowForeign`（**只这一种拼写**）**只豁免本预检**：
  *   放行单照派，console.warn 警示留痕、回执 `wipPreflight` 记 `allowed_foreign` + 越界清单
  *   —— **G2 的事后审计语义一字不动**，交付时仍按同一份合同逐文件判越界。
  *   探针缺席 / 判不了 / touched 为空 / 全部触点都在合同内时，本预检不说话，回执不带
@@ -1231,13 +1231,13 @@ export const taskAssignTool: ToolSpec = {
     'baselinePreflight=true 时另在 base_ref 对应的临时基线 worktree 串行实跑全部验收命令（每条上限 60 秒）；任一条非 0 或超时即零副作用拒收，回执带各条退出码；临时工作区与产物用后即清。缺省 false，不实跑。',
     'worker 返回 done 后，G2 会在 worktree 内真实逐条执行验证并审计 baseCommit 到当前工作区的已跟踪/untracked 文件；forbidden 优先，越界或验证失败均走 failed。',
     '派单前续 WIP 预检：受理时若探到同一 baseCommit 上已压着未提交改动（登记处里目录还在的保留 worktree）或已提交未合并改动（同名分支视角），逐文件比对本次 allowedPaths；有任何触点落在合同之外即 invalid_arguments 零副作用拒收（不建单、不建工作区、不占角色、不起 CLI），details 逐文件点名越界触点 —— 这些文件不在合同内，worker 无法交付它们，派了就是注定越界的废单。探针缺席 / 判不了（基点不可达、git 不在）/ 无 WIP / 触点全部在合同内 ⇒ 行为与回执形状逐字不变。',
-    'allowForeign（别名 allow_foreign，双别名同给必须一致，缺省 false）只豁免本预检：显式 true 时越界触点存在也放行派单，但 console.warn 警示留痕、回执 wipPreflight 记 allowed_foreign 与越界清单；交付门禁 G2 的事后审计语义一字不动 —— 允许写入 ≠ 允许交付，越界文件在交付时仍判 write_scope_violation。缺省 false 时本参数不改变任何既有行为。',
+    'allowForeign（缺省 false）只豁免本预检：显式 true 时越界触点存在也放行派单，但 console.warn 警示留痕、回执 wipPreflight 记 allowed_foreign 与越界清单；交付门禁 G2 的事后审计语义一字不动 —— 允许写入 ≠ 允许交付，越界文件在交付时仍判 write_scope_violation。缺省 false 时本参数不改变任何既有行为。',
     'workspace.retain 缺省 true（保留目录）；false 会在自动 WIP commit、保存 commit/diff/log/交付审计后回收目录，分支与登记记录保留。',
     'mission_id 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务落到待复核（awaiting_review），父会话复核后用 stratix_mission_complete 显式关单；失败 → 按中止收尾（cancelled））。',
     'mission_id 指向的编组任务必须已确认开工：phase=pending（建单给了名单但还没 stratix_mission_confirm）时挂载被拒（illegal_transition / 零副作用，details.reason=mission_pending_not_confirmed）—— 待确认的编组任务接不了任务终态回报，先 confirm（确认即开工）再派单。',
     'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）—— 编组任务不存在时一律拒收（mission_not_found），零副作用：不建单、不派活、不起 CLI。',
     'origin 是审计来源（合法取值 mcp / agent / script）：缺省记 mcp；由 agent 经 MCP 派单时必须显式传 origin="agent"（区分"人派的单"与"agent 派的单"）。',
-    'idempotencyKey（别名 idempotency_key）是幂等派单键：重复提交返回同一 task_id，不再次入队或执行；回执可用 stratix_task_wait 等待终态。',
+    'idempotencyKey 是幂等派单键：重复提交返回同一 task_id，不再次入队或执行；回执可用 stratix_task_wait 等待终态。',
     `referenceFiles 是可选的参考图数组（最多 ${MAX_REFERENCE_FILES} 个本地图片的**绝对路径**）：派单前逐条校验 —— 只接受数据目录下的 task-artifacts/ 与 textures/ 两处允许目录里的现存图片（png / jpg / jpeg / webp），单文件 ≤ 10 MB、合计 ≤ 50 MB；不合法一律 invalid_arguments **零副作用拒收**（不建单、不派活、不起 CLI）。当前仅 minimax（mcode）支持图像透传，其它 CLI 通道带图一律 unsupported_kind 零副作用拒收；不要改用文本路径冒充看图。不给时行为与旧版逐字不变。`,
     'driver 是派单来源与项目活跃驱动者标识；外部 agent 先用 stratix_driver_claim 显式接管，再携同一 driver 派单。非活跃 driver 返回 driver_not_active。',
     'instance 是本次派单要落在哪本项目副本（写路径参数化，@since task_1797322410195_8）：显式给出时按那一本副本取名册、判容量、判驱动权，并要求承接角色确实归属那一本 —— 不是 ⇒ invalid_arguments 零副作用拒收（details.reason=character_instance_mismatch：派下去会落在别的副本）。不给 = 沿用既有口径（按角色归属副本解析），行为与回执逐字不变。',
@@ -1246,7 +1246,7 @@ export const taskAssignTool: ToolSpec = {
     '目标角色绑定的 CLI 通道正在熔断（上游限流 / 配额耗尽，冷却未过）→ **直接拒收**：错误信封带 details.retryAfterMs（冷却剩余毫秒）与 details.channel（可重试）—— 本次不建单、不起 CLI、不动编组任务相位；等冷却结束后再派单。',
     '错误：unknown_character / character_not_in_active_instance / character_unbound / agent_not_installed / character_offline（可重试 —— 含通道熔断，details 带 retryAfterMs）/ illegal_transition（mission_id 指向 pending 未确认的编组任务，details.reason=mission_pending_not_confirmed）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/ unsupported_kind（目标 CLI 不支持 referenceFiles，不可重试）/',
-    `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、referenceFiles 非数组 / 空 / 超 ${MAX_REFERENCE_FILES} 个 / 路径不合法 / 不在允许目录 / 不是图片 / 超体积、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 mission_id 写成 camelCase 的 missionId，一律拒收不做静默兼容）。`,
+    `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、referenceFiles 非数组 / 空 / 超 ${MAX_REFERENCE_FILES} 个 / 路径不合法 / 不在允许目录 / 不是图片 / 超体积、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 missionId 写成下划线拼写的 mission_id，一律拒收不做静默兼容）。`,
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -1275,7 +1275,7 @@ export const taskAssignTool: ToolSpec = {
       mission_id: {
         type: ['string', 'null'],
         description:
-          '关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 普通派发。id 不存在 → mission_not_found（拒收，不建单）；id 存在但还在 pending（未确认）→ illegal_transition（拒收，零副作用）—— 先 stratix_mission_confirm 再挂单。键名必须逐字是 mission_id：camelCase 的 missionId 属未知字段，invalid_arguments 拒收。',
+          '关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 普通派发。id 不存在 → mission_not_found（拒收，不建单）；id 存在但还在 pending（未确认）→ illegal_transition（拒收，零副作用）—— 先 stratix_mission_confirm 再挂单。键名必须逐字是 missionId：下划线拼写的 mission_id 属未知字段，invalid_arguments 拒收。',
       },
       timeout_ms: {
         type: 'integer',
@@ -1343,11 +1343,6 @@ export const taskAssignTool: ToolSpec = {
         default: false,
         description: '显式 true 时豁免「续 WIP 派单预检」：同 base 已压着落在 allowedPaths 之外的未提交/未合并改动也照派（console.warn 留痕、回执 wipPreflight 记 allowed_foreign）。只豁免本预检 —— 交付门禁 G2 仍按同一份合同判越界（越界文件照样 write_scope_violation）。缺省 false。',
       },
-      allow_foreign: {
-        type: 'boolean',
-        default: false,
-        description: 'allowForeign 的 snake_case 别名；两者同时给出时必须一致，否则 invalid_arguments 拒收。',
-      },
       origin: {
         type: 'string',
         enum: [...ORIGIN_VALUES],
@@ -1356,7 +1351,6 @@ export const taskAssignTool: ToolSpec = {
           '审计来源（取值 mcp / agent / script；ui 不接受）。缺省按调用通道记为 mcp；agent 经 MCP 派单必须显式传 agent。',
       },
       idempotencyKey: { type: 'string', minLength: 1, maxLength: 200, description: '幂等派单键；同键重复提交返回首次任务。' },
-      idempotency_key: { type: 'string', minLength: 1, maxLength: 200, description: 'idempotencyKey 的 snake_case 别名。' },
       instance: {
         type: 'string',
         minLength: 1,
@@ -1424,12 +1418,7 @@ export const taskAssignTool: ToolSpec = {
       baselinePreflight,
       workspace.baseRef ?? 'HEAD',
     );
-    const camelKey = optionalString(args, 'idempotencyKey');
-    const snakeKey = optionalString(args, 'idempotency_key');
-    if (camelKey && snakeKey && camelKey !== snakeKey) {
-      throw new McpToolError('invalid_arguments', 'idempotencyKey 与 idempotency_key 同时给出时必须一致');
-    }
-    const idempotencyKey = camelKey ?? snakeKey;
+    const idempotencyKey = optionalString(args, 'idempotencyKey');
     if (idempotencyKey && idempotencyKey.length > 200) {
       throw new McpToolError('invalid_arguments', 'idempotencyKey 不能超过 200 字符');
     }
@@ -1822,16 +1811,7 @@ export const taskAssignTool: ToolSpec = {
     //   不把派单链打死。触点为空 / 全在合同内 ⇒ 本段不说话（回执不带 wipPreflight 键）。
     //   废弃跳过（@since task_1797304699299_13）：已宣告废弃的交付留下的工作区不再计入触点 ——
     //   死掉的交付不该永远把下一单挡在预检门外；未标记的照旧计入（既有语义逐字不变）。
-    const allowForeignCamel = optionalBoolean(args, 'allowForeign', false);
-    const allowForeignSnake = optionalBoolean(args, 'allow_foreign', false);
-    // 冲突判定只看**显式给出**的键（缺省 false 不算「给过 false」—— 只给一键时，
-    //   另一键的缺省不该参与比较；两键都显式给出才要求一致）。
-    const camelGiven = args.allowForeign !== undefined && args.allowForeign !== null;
-    const snakeGiven = args.allow_foreign !== undefined && args.allow_foreign !== null;
-    if (camelGiven && snakeGiven && allowForeignCamel !== allowForeignSnake) {
-      throw new McpToolError('invalid_arguments', 'allowForeign 与 allow_foreign 同时给出时必须一致');
-    }
-    const allowForeign = allowForeignCamel || allowForeignSnake;
+    const allowForeign = optionalBoolean(args, 'allowForeign', false);
     let wipPreflight:
       | {
           readonly status: 'covered' | 'allowed_foreign';
@@ -1880,7 +1860,7 @@ export const taskAssignTool: ToolSpec = {
               retryable: false,
               hint:
                 '这些文件不在本单写范围内，worker 交付不了它们（交付时 G2 判 write_scope_violation）。' +
-                '要么把缺失路径补进 allowedPaths 后重派，要么显式传 allowForeign=true（或 allow_foreign）放行 —— ' +
+                '要么把缺失路径补进 allowedPaths 后重派，要么显式传 allowForeign=true 放行 —— ' +
                 '放行只豁免本预检，G2 的事后审计仍按同一份合同判越界',
               details: {
                 reason: 'wip_touched_outside_allowed',
@@ -2045,7 +2025,19 @@ export const taskResultTool: ToolSpec = {
     '失败任务另有 postMortem 段（对现场保存提交跑的验尸门禁，与 g2 同形；没跑则为 null）。',
   ].join('\n'),
   // scope_token 入参载体（SAC FIX5 · R3-03 半边）：带作用域令牌的 worker 查结果不再撞 schema 门。
-  inputSchema: { type: 'object', properties: { task_id: { type: 'string' }, scope_token: SCOPE_TOKEN_ARG_PROPERTY }, required: ['task_id'], additionalProperties: false },
+  inputSchema: {
+    type: 'object',
+    properties: {
+      task_id: {
+        type: 'string',
+        description:
+          '任务 id；缺省 = 作用域令牌绑定的那一条（带 scope_token / Authorization: Bearer 时可省 —— 那是「能从上下文推导」的字段）。',
+      },
+      scope_token: SCOPE_TOKEN_ARG_PROPERTY,
+    },
+    required: [],
+    additionalProperties: false,
+  },
   errors: ['invalid_arguments', 'task_not_found', 'internal_error'],
   handler: async (args, host) => {
     const taskId = requireString(args, 'task_id');
@@ -2325,7 +2317,11 @@ export const taskStatusTool: ToolSpec = {
   inputSchema: {
     type: 'object',
     properties: {
-      task_id: { type: 'string', description: '任务 id（派单回执里给的那个）。' },
+      task_id: {
+        type: 'string',
+        description:
+          '任务 id；缺省 = 作用域令牌绑定的那一条（带 scope_token / Authorization: Bearer 时可省 —— 那是「能从上下文推导」的字段）。',
+      },
       include_output: {
         type: 'boolean',
         default: false,
@@ -2334,7 +2330,7 @@ export const taskStatusTool: ToolSpec = {
       // scope_token 入参载体（SAC FIX5 · R3-03 半边）：带作用域令牌的 worker 查状态不再撞 schema 门。
       scope_token: SCOPE_TOKEN_ARG_PROPERTY,
     },
-    required: ['task_id'],
+    required: [],
     additionalProperties: false,
   },
   errors: ['task_not_found', 'invalid_arguments', 'internal_error'],

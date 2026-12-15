@@ -194,9 +194,9 @@ describe('goal 三件：端口缺失与 invalid_arguments', () => {
   it('goalService 未挂 ⇒ 三件都如实报 internal_error（不假装查到 / 提交 / 推进）', async () => {
     const server = serverOf(stubHost(undefined));
     for (const [name, args] of [
-      ['stratix_goal_get', { task_id: 'task_g' }],
-      ['stratix_goal_propose', { task_id: 'task_g', proposed_text: 'x' }],
-      ['stratix_goal_advance', { task_id: 'task_g', gate_result_ref: '/tmp/gates.json' }],
+      ['stratix_goal_get', { taskId: 'task_g' }],
+      ['stratix_goal_propose', { taskId: 'task_g', proposedText: 'x' }],
+      ['stratix_goal_advance', { taskId: 'task_g', gateResultRef: '/tmp/gates.json' }],
     ] as const) {
       const error = await failureOf(server, name, args);
       expect(error.code).toBe('internal_error');
@@ -209,9 +209,9 @@ describe('goal 三件：端口缺失与 invalid_arguments', () => {
     const service = stubGoalService();
     const server = serverOf(stubHost(service));
     expect((await failureOf(server, 'stratix_goal_get', {})).code).toBe('invalid_arguments');
-    expect((await failureOf(server, 'stratix_goal_propose', { task_id: 'task_g' })).code).toBe('invalid_arguments');
+    expect((await failureOf(server, 'stratix_goal_propose', { taskId: 'task_g' })).code).toBe('invalid_arguments');
     expect(
-      (await failureOf(server, 'stratix_goal_advance', { task_id: 'task_g' })).code
+      (await failureOf(server, 'stratix_goal_advance', { taskId: 'task_g' })).code
     ).toBe('invalid_arguments');
     expect(service.calls.describe).toEqual([]); // 参数门在替身之前，没打到服务。
   });
@@ -225,7 +225,8 @@ describe('stratix_goal_get', () => {
   it('只读快照：goal 的 snake_case 视图 + 轨迹尾 + pending_proposals + trail_file', async () => {
     const service = stubGoalService();
     const server = serverOf(stubHost(service));
-    const envelope = await callTool(server, 'stratix_goal_get', { task_id: 'task_g' });
+    // debug: true = 取全量投影（轨迹尾里的 verdict = null 在）；缺省投影会把 null 字段整键丢掉。
+    const envelope = await callTool(server, 'stratix_goal_get', { taskId: 'task_g', debug: true });
     expect(envelope.ok).toBe(true);
     expect(envelope.data).toEqual({
       task_id: 'task_g',
@@ -251,7 +252,7 @@ describe('stratix_goal_get', () => {
       describe: { ok: false, code: 'goal_not_found', message: '任务 task_g 不存在或没有 goal' },
     });
     const server = serverOf(stubHost(service));
-    const error = await failureOf(server, 'stratix_goal_get', { task_id: 'task_g' });
+    const error = await failureOf(server, 'stratix_goal_get', { taskId: 'task_g' });
     expect(error.code).toBe('goal_not_found');
     expect(error.retryable).toBe(false);
     expect(error.details).toBeUndefined();
@@ -262,15 +263,15 @@ describe('stratix_goal_propose', () => {
   it('参数透传（rationale 缺省 ⇒ null）+ 回执带 against_version 与 next 说明', async () => {
     const service = stubGoalService();
     const server = serverOf(stubHost(service));
-    const envelope = await callTool(server, 'stratix_goal_propose', { task_id: 'task_g', proposed_text: '收窄范围' });
+    const envelope = await callTool(server, 'stratix_goal_propose', { taskId: 'task_g', proposedText: '收窄范围' });
     expect(envelope.ok).toBe(true);
     expect(envelope.data).toMatchObject({ task_id: 'task_g', against_version: 2 });
     expect(String(envelope.data?.next)).toContain('只提案，未采纳');
     expect(service.calls.propose).toEqual([{ taskId: 'task_g', proposedText: '收窄范围', rationale: null }]);
 
     await callTool(server, 'stratix_goal_propose', {
-      task_id: 'task_g',
-      proposed_text: '收窄范围',
+      taskId: 'task_g',
+      proposedText: '收窄范围',
       rationale: '验收太宽',
     });
     expect(service.calls.propose[1]).toEqual({
@@ -286,8 +287,8 @@ describe('stratix_goal_propose', () => {
     });
     const server = serverOf(stubHost(service));
     const error = await failureOf(server, 'stratix_goal_propose', {
-      task_id: 'task_g',
-      proposed_text: 'x',
+      taskId: 'task_g',
+      proposedText: 'x',
     });
     expect(error.code).toBe('goal_not_climbing');
     expect(error.details).toEqual({ phase: 'converged' });
@@ -299,8 +300,8 @@ describe('stratix_goal_advance', () => {
     const service = stubGoalService();
     const server = serverOf(stubHost(service));
     const envelope = await callTool(server, 'stratix_goal_advance', {
-      task_id: 'task_g',
-      gate_result_ref: '/data/task-artifacts/task_g/gates/gates.json',
+      taskId: 'task_g',
+      gateResultRef: '/data/task-artifacts/task_g/gates/gates.json',
     });
     expect(envelope.ok).toBe(true);
     expect(envelope.data).toEqual({
@@ -324,9 +325,9 @@ describe('stratix_goal_advance', () => {
     ]);
 
     await callTool(server, 'stratix_goal_advance', {
-      task_id: 'task_g',
-      gate_result_ref: '/data/gates.json',
-      review_verdict_ref: '/data/verdict.json',
+      taskId: 'task_g',
+      gateResultRef: '/data/gates.json',
+      reviewVerdictRef: '/data/verdict.json',
     });
     expect(service.calls.advance[1]?.refs).toEqual({
       gateResultRef: '/data/gates.json',
@@ -341,8 +342,8 @@ describe('stratix_goal_advance', () => {
     });
     const server = serverOf(stubHost(service));
     const error = await failureOf(server, 'stratix_goal_advance', {
-      task_id: 'task_g',
-      gate_result_ref: ref,
+      taskId: 'task_g',
+      gateResultRef: ref,
     });
     expect(error.code).toBe('goal_evidence_unreadable');
     expect(error.retryable).toBe(true);
@@ -355,8 +356,8 @@ describe('stratix_goal_advance', () => {
     });
     const server = serverOf(stubHost(service));
     const error = await failureOf(server, 'stratix_goal_advance', {
-      task_id: 'task_x',
-      gate_result_ref: '/data/gates.json',
+      taskId: 'task_x',
+      gateResultRef: '/data/gates.json',
     });
     expect(error.code).toBe('goal_not_found');
     expect(error.retryable).toBe(false);

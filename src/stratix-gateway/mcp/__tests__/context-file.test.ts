@@ -92,7 +92,7 @@ describe('MCP 工具面 · 项目级上下文文件', () => {
     expect(envelope.data?.instance_id).toBe(INSTANCE);
   });
 
-  it('追加成功：回执带追加的那一行、line_count=1、warning 为 null', async () => {
+  it('追加成功：回执带追加的那一行、line_count=1、warning 整键丢掉（compact 投影）', async () => {
     const host = makeHost(createNodeContextFileStore({ dataDir }));
     const result = await call(host, 'stratix_context_append', {
       text: '下一轮从 X 接',
@@ -104,7 +104,8 @@ describe('MCP 工具面 · 项目级上下文文件', () => {
       /^- \d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z \[autopilot\] 下一轮从 X 接$/
     );
     expect(envelope.data?.line_count).toBe(1);
-    expect(envelope.data?.warning).toBeNull();
+    // compact 投影：null 字段整键丢掉（不是留一个 null）。
+    expect(envelope.data).not.toHaveProperty('warning');
   });
 
   it('追加被拒：空行 / 多行 / 来源标记非法都是 invalid_arguments', async () => {
@@ -160,7 +161,7 @@ describe('MCP 工具面 · 项目级上下文文件', () => {
   it('对空实例压缩 → invalid_arguments', async () => {
     const host = makeHost(createNodeContextFileStore({ dataDir }));
     const result = await call(host, 'stratix_context_compact', {
-      instance_id: 'wsp_empty',
+      instanceId: 'wsp_empty',
       content: '没什么可压的',
       source: 'autopilot',
     });

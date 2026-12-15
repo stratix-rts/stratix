@@ -356,15 +356,15 @@ describe('stratix_usage_list：project 维 + 逐日序列（task_1797270333466_1
     expect(cappedSeries.items[0]?.day).toBe('2026-12-16');
   });
 
-  test('参数门：days 不是日期键 / days 没配 series → invalid_arguments（不悄悄忽略）', async () => {
+  test('参数门：days 不是日期键 → invalid_arguments（不悄悄忽略）；days 自带序列语义（不必配 series）', async () => {
     const { host } = readerHost([], new Map());
     await expect(
       usageListTool.handler({ series: true, days: ['2026/12/14'] }, host),
     ).rejects.toMatchObject({ code: 'invalid_arguments' });
-    await expect(
-      usageListTool.handler({ days: ['2026-12-14'] }, host),
-    ).rejects.toMatchObject({ code: 'invalid_arguments' });
-    // 合法组合不抛。
+    // day/series 形状归一：给了桶清单就等于要逐日序列 —— 不再要求「必须配 series=true」。
+    const implied = await call({ days: ['2026-12-14'] }, host);
+    expect(implied).toHaveProperty('series');
+    // 合法组合照旧不抛。
     await call({ series: true, days: ['2026-12-14'] }, host);
   });
 });

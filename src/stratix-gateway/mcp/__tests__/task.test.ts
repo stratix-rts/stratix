@@ -681,8 +681,9 @@ describe('stratix_task_assign / stratix_task_status', () => {
 
   // ── 顶层未知字段运行期拒收（task_201_05 事故回归；task_201_06 起改经统一 schema 门验证：
   //    词表检查已从 handler 收敛到注册表的统一门，测试必须从统一入口进来才打得着那道门）──
-  it('未知字段 missionId → 统一门 invalid_arguments，零副作用（事故原样复现：mission 不动、不建单）', async () => {
-    // 事故现场：编组任务在跑，调用方把 mission_id 手滑成 camelCase 的 missionId。
+  it('未知字段 mission_id → 统一门 invalid_arguments，零副作用（事故原样复现：mission 不动、不建单）', async () => {
+    // 事故现场：编组任务在跑，调用方把驼峰关联键手滑成下划线的 mission_id。
+    // （方言硬切换后反过来：驼峰是唯一拼写，下划线拼写进不来。）
     const withMission = makeStore({
       missions: [
         { id: 'mission_live_1', title: '在跑的编组', phase: 'running', unitIds: [], createdAt: 1 },
@@ -694,14 +695,14 @@ describe('stratix_task_assign / stratix_task_status', () => {
       const host = createCoreMcpHost({ store: withMission, dispatch: emitCommand });
       const envelope = await callAssignViaGate(host, {
         character: 'ch_kimi',
-        prompt: '手滑传了 camelCase 关联键',
-        missionId: 'mission_live_1',
+        prompt: '手滑传了 snake_case 关联键',
+        mission_id: 'mission_live_1',
       });
       expect(envelope).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
       const failure = (envelope as { ok: false; error: { code: string; message: string; hint: string } }).error;
-      expect(failure.message).toContain('missionId');
-      // 话术要把调用方引回正确的键（mission_id 在合法词表里），不是一句干巴巴的"参数错了"。
-      expect(failure.hint).toContain('mission_id');
+      expect(failure.message).toContain('mission_id');
+      // 话术要把调用方引回正确的键（missionId 在合法词表里），不是一句干巴巴的"参数错了"。
+      expect(failure.hint).toContain('missionId');
       // 零副作用铁律：一条单都没建（不建任务 = 不派 CLI），mission 原样未动。
       expect(withMission.getState().tasks ?? []).toEqual([]);
       expect(withMission.getState().missions?.[0]).toMatchObject({
@@ -713,12 +714,13 @@ describe('stratix_task_assign / stratix_task_status', () => {
     }
   });
 
-  it('其余未知字段（含 camelCase 变体家族）经统一门一律 invalid_arguments，不做静默兼容', async () => {
+  it('其余未知字段（含下划线旧拼写家族）经统一门一律 invalid_arguments，不做静默兼容', async () => {
     const host = makeHost();
+    // 方言硬切换后：驼峰拼写是合法键，下划线旧拼写才是「不认识的键」。
     for (const unknownKey of [
-      'timeoutMs',
-      'idleTimeoutMs',
-      'maxOutputEvents',
+      'timeout_ms',
+      'idle_timeout_ms',
+      'max_output_events',
       'allowedpaths',
       'missionID',
       'foo',
@@ -733,24 +735,24 @@ describe('stratix_task_assign / stratix_task_status', () => {
     expect(store.getState().tasks ?? []).toEqual([]);
   });
 
-  it('统一 schema 门不拦合法调用：全字段与 idempotencyKey / idempotency_key 双别名经同一门放行（task_201_06）', async () => {
+  it('统一 schema 门不拦合法调用：全字段与 idempotencyKey 经同一门放行；下划线旧拼写 idempotency_key 被拒（task_201_06 · mcp-interface-layering-r1）', async () => {
     // 幂等键走内存查重：显式给空持久层（与既有幂等用例同做法），隔离测试不碰 SQLite。
     const host = makeHost({ findTaskByIdempotencyKey: async () => null });
     const fullFields = {
       character: 'ch_kimi',
       prompt: '统一门放行的全字段合同',
-      mission_id: null,
-      timeout_ms: 1_100_000,
-      idle_timeout_ms: 90_000,
-      max_output_events: 300,
-      workspace: { base_ref: 'HEAD', branch: 'stratix/gate', retain: true },
+      missionId: null,
+      timeoutMs: 1_100_000,
+      idleTimeoutMs: 90_000,
+      maxOutputEvents: 300,
+      workspace: { baseRef: 'HEAD', branch: 'stratix/gate', retain: true },
       allowedPaths: ['src/app'],
       forbiddenPaths: [],
       verificationCommands: ['npm test'],
       origin: 'agent',
       driver: 'driver_gate',
     };
-    // camelCase 幂等键路径（显式双别名合同的一侧 —— 与 missionId 手滑不同类，不得误伤）。
+    // 驼峰幂等键（唯一拼写 —— 与 missionId 手滑不同类，不得误伤）。
     const viaCamel = await callAssignViaGate(host, { ...fullFields, idempotencyKey: 'req-gate-camel' });
     expect(viaCamel.ok).toBe(true);
     expect((viaCamel as { data: AssignData }).data).toMatchObject({
@@ -759,14 +761,11 @@ describe('stratix_task_assign / stratix_task_status', () => {
       idempotency_key: 'req-gate-camel',
       driver: 'driver_gate',
     });
-    // snake_case 别名路径。
+    // 下划线旧拼写：别名已下线 ⇒ 统一门当未知字段拒收（零副作用）。
     const viaSnake = await callAssignViaGate(host, { ...fullFields, idempotency_key: 'req-gate-snake' });
-    expect(viaSnake.ok).toBe(true);
-    expect((viaSnake as { data: AssignData }).data).toMatchObject({
-      status: 'queued',
-      idempotency_key: 'req-gate-snake',
-    });
-    expect(store.getState().tasks ?? []).toHaveLength(2);
+    expect(viaSnake).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+    expect((viaSnake as { error: { message: string } }).error.message).toContain('idempotency_key');
+    expect(store.getState().tasks ?? []).toHaveLength(1);
   });
 
   it('合法全字段一次传入 → 全部生效落地（白名单不漏任何真实字段）', async () => {
@@ -784,7 +783,7 @@ describe('stratix_task_assign / stratix_task_status', () => {
       forbiddenPaths: ['src/app/secret.ts'],
       verificationCommands: ['npm test'],
       origin: 'agent',
-      idempotency_key: 'req-full-fields-1', // snake_case 别名路径（camelCase 路径由幂等用例覆盖）
+      idempotencyKey: 'req-full-fields-1', // 直调 handler 走的是实现内部键（幂等键内部口径就是驼峰）
       driver: 'driver_alpha',
     });
     expect(data).toMatchObject({
@@ -1399,11 +1398,11 @@ describe('stratix_task_assign / stratix_task_status', () => {
       character: 'ch_kimi',
       prompt: body,
       title: '门放行的标题',
-      mission_id: null,
-      timeout_ms: 1_100_000,
-      idle_timeout_ms: 90_000,
-      max_output_events: 300,
-      workspace: { base_ref: 'HEAD', branch: 'stratix/gate-title', retain: true },
+      missionId: null,
+      timeoutMs: 1_100_000,
+      idleTimeoutMs: 90_000,
+      maxOutputEvents: 300,
+      workspace: { baseRef: 'HEAD', branch: 'stratix/gate-title', retain: true },
       allowedPaths: ['src/app'],
       forbiddenPaths: [],
       verificationCommands: ['npm test'],
@@ -2090,7 +2089,7 @@ describe('stratix_task_assign：在档但被换出活跃副本 ⇒ character_not
     expect(dispatched).toEqual([]);
   });
 
-  it('大厅态（活跃副本为 null）：message 写「大厅」，details.active_instance 保持 null', async () => {
+  it('大厅态（活跃副本为 null）：message 写「大厅」；details 里的 null 字段在 compact 投影下整键丢掉', async () => {
     const { host, dispatched } = makeGateHost(
       { resolveCharacter: (characterId) => (characterId === 'ch_swp' ? swapped : undefined) },
       { activeInstanceId: null }
@@ -2103,11 +2102,13 @@ describe('stratix_task_assign：在档但被换出活跃副本 ⇒ character_not
       '角色「ch_swp」在档，但不在当前活跃副本的世界态里（活跃副本：大厅；角色归属：wsp_uc_swapped）'
       + '—— 世界态跟着界面进入的副本走，有客户端切走了副本'
     );
+    // compact 投影（mcp-interface-layering-r1）：null 字段整键丢掉 —— active_instance = null
+    //   在回执里没有这个键（「没有活跃副本」这件事由 message 里的「大厅」说清）。
     expect(error.details).toEqual({
       character_id: 'ch_swp',
       character_instance: 'wsp_uc_swapped',
-      active_instance: null,
     });
+    expect(error.details).not.toHaveProperty('active_instance');
     expect(dispatched).toEqual([]);
   });
 
@@ -2147,11 +2148,12 @@ describe('stratix_task_assign：在档但被换出活跃副本 ⇒ character_not
 // ============================================================================
 
 describe('stratix_task_status / stratix_task_result · scope_token 入参声明（SAC FIX5 · R3-03 半边）', () => {
-  it('inputSchema：两件工具都收可选的 scope_token（B05b 同一形状），task_id 必填不变', () => {
+  it('inputSchema：两件工具都收可选的 scope_token（B05b 同一形状）；task_id 不再必填（带作用域令牌时可省）', () => {
     for (const spec of [taskStatusTool, taskResultTool]) {
       const schema = spec.inputSchema as { properties?: Record<string, unknown>; required?: readonly string[]; additionalProperties?: boolean };
       expect(schema.properties?.scope_token).toMatchObject({ type: 'string', minLength: 1 });
-      expect(schema.required).toEqual(['task_id']);
+      // 必填最小化（mcp-interface-layering-r1）：带作用域令牌时 task_id 能从上下文推导 ⇒ 不再必填。
+      expect(schema.required ?? []).toEqual([]);
       expect(schema.additionalProperties).toBe(false);
     }
   });

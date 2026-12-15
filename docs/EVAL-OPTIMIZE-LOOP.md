@@ -28,9 +28,9 @@
 
 **摘要与可展开的只读查询口必须同时存在**（渐进披露）。实现者 prompt 末尾列出既有 Stratix 只读 MCP 通道与真实 id（不是新写的工具）：
 
-- 父任务全文：`stratix_mission_status {"mission_id":"<父任务id>"}`
-- 兄弟 diff/结果信封（workspace、changes、artifacts）：`stratix_task_result {"task_id":"<兄弟task id>"}`（逐个兄弟一条）
-- 本任务结果信封（evaluation/artifacts/sessionLogPath，返修轮含上轮失败日志）：`stratix_task_result {"task_id":"<当前task id>"}`（返修轮必须出现）
+- 父任务全文：`stratix_mission_status {"missionId":"<父任务id>"}`
+- 兄弟 diff/结果信封（workspace、changes、artifacts）：`stratix_task_result {"taskId":"<兄弟task id>"}`（逐个兄弟一条）
+- 本任务结果信封（evaluation/artifacts/sessionLogPath，返修轮含上轮失败日志）：`stratix_task_result {"taskId":"<当前task id>"}`（返修轮必须出现）
 
 某层没有父/兄弟时对应摘要段与展开口可省略；老持久化 state 缺 `workerContext` / `implementation.sessionId` 字段时按 null 兼容读取。
 

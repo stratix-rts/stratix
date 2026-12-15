@@ -159,7 +159,7 @@ export function isWorkerContextShape(value: unknown): boolean {
 
 export interface WorkerContextQueryDescriptor {
   readonly tool: 'stratix_mission_status' | 'stratix_task_result';
-  /** 真实 MCP 参数名：stratix_mission_status 用 mission_id，stratix_task_result 用 task_id。 */
+  /** 真实 MCP 参数名（对外方言 = camelCase）：stratix_mission_status 用 missionId，stratix_task_result 用 taskId。 */
   readonly args: Readonly<Record<string, string>>;
   readonly purpose: string;
 }
@@ -176,20 +176,20 @@ export function buildWorkerContextQueryDescriptors(
   if (context.parentTask) {
     descriptors.push({
       tool: 'stratix_mission_status',
-      args: { mission_id: context.parentTask.taskId },
+      args: { missionId: context.parentTask.taskId },
       purpose: '父任务全文（目标/合同/状态）',
     });
   }
   for (const sibling of context.completedSiblings ?? []) {
     descriptors.push({
       tool: 'stratix_task_result',
-      args: { task_id: sibling.taskId },
+      args: { taskId: sibling.taskId },
       purpose: '该已完成兄弟任务的结果信封（workspace、changes、artifacts）',
     });
   }
   descriptors.push({
     tool: 'stratix_task_result',
-    args: { task_id: currentTaskId },
+    args: { taskId: currentTaskId },
     purpose: '当前任务结果信封（evaluation/artifacts/sessionLogPath；返修轮含上轮失败日志与验证输出）',
   });
   return descriptors;

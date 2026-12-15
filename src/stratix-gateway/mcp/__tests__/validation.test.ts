@@ -118,13 +118,22 @@ describe('统一运行期 schema 门 · 全 roster 未知字段拒收（task_201
 });
 
 describe('统一运行期 schema 门 · tools/list 与运行期同一真相', () => {
-  it('registry 与 tools/list 广播的 inputSchema 与运行期校验的是同一个对象（同一引用，不是两份拷贝）', async () => {
+  it('注册表统一包方言层：tools/list 广播的是**驼峰化后的新对象**（不是工具原始 schema 的引用）；广播与运行期校验是同一个对象', async () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     for (const spec of DEFAULT_MCP_TOOLS) {
-      expect(registry.getTool(spec.name)?.inputSchema).toBe(spec.inputSchema);
+      const registered = registry.getTool(spec.name);
+      expect(registered).toBeDefined();
+      // 方言层产出**新对象**：工具原始 schema 原样不动（注册项是契约，不被就地改写）。
+      expect(registered?.inputSchema).not.toBe(spec.inputSchema);
+      const properties = Object.keys(
+        (registered?.inputSchema as { properties?: Record<string, unknown> }).properties ?? {},
+      );
+      // 广播面是驼峰：入参键不带下划线，且每件工具都有 debug 开关（全量投影）。
+      expect(properties.filter((key) => key.includes('_'))).toEqual([]);
+      expect(properties).toContain('debug');
     }
 
-    const server = createDefaultMcpServer(emptyHost());
+    const server = createMcpServer({ host: emptyHost(), registry });
     const response = (await server.handlePayload({
       jsonrpc: '2.0',
       id: 'list',
@@ -133,9 +142,8 @@ describe('统一运行期 schema 门 · tools/list 与运行期同一真相', ()
     const tools = (response.result as { tools: Array<{ name: string; inputSchema: unknown }> }).tools;
     expect(tools).toHaveLength(DEFAULT_MCP_TOOLS.length);
     for (const tool of tools) {
-      const original = DEFAULT_MCP_TOOLS.find((spec) => spec.name === tool.name);
-      expect(original).toBeDefined();
-      expect(tool.inputSchema).toBe(original?.inputSchema);
+      // 广播的就是注册表里那一份（同一引用）—— 运行期 schema 门执行的也是它。
+      expect(tool.inputSchema).toBe(registry.getTool(tool.name)?.inputSchema);
     }
   });
 
@@ -169,6 +177,10 @@ describe('统一运行期 schema 门 · tools/list 与运行期同一真相', ()
 /**
  * schema 子集矩阵工具：properties 覆盖 type / enum / 上下界 / 长度 / 数组 / nullable / 嵌套封闭对象 /
  * 自由对象；required 两个；顶层 additionalProperties: false。
+ *
+ * why 这里写的是**内部口径**（下划线）：它是工具实现自己的 schema；注册表在入库前统一包一层
+ *   方言层（驼峰化 + 入参转译）⇒ 广播给调用方的是驼峰，调用方必须按驼峰传参，
+ *   handler 收到的仍是下划线口径（转译回去的那一份）。
  */
 const MATRIX_TOOL: ToolSpec = {
   name: 'stratix_test_matrix',
@@ -217,15 +229,16 @@ describe('统一运行期 schema 门 · schema 子集矩阵', () => {
     });
   });
 
+  // 调用方按**驼峰**传参（tools/list 广播的 schema 就是驼峰；下划线拼写会被门当成未知字段拒掉）。
   const validBase = (): Record<string, unknown> => ({
-    required_string: 'ab',
+    requiredString: 'ab',
     nested: { inner: 'x' },
   });
 
   it('required 缺失：逐个点名（undefined 值与缺键同判）', async () => {
     const envelope = failureEnvelope(await callTool(server, 'stratix_test_matrix', {}));
     expect(envelope.error.code).toBe('invalid_arguments');
-    expect(envelope.error.message).toContain('required_string');
+    expect(envelope.error.message).toContain('requiredString');
     expect(envelope.error.message).toContain('缺失');
     expect(spy).not.toHaveBeenCalled();
   });
@@ -243,13 +256,13 @@ describe('统一运行期 schema 门 · schema 子集矩阵', () => {
 
   it('类型矩阵：string / integer / number / boolean / array / object / null', async () => {
     const cases: Array<Record<string, unknown>> = [
-      { ...validBase(), required_string: 5 }, // string ← number
-      { ...validBase(), bounded_int: 1.5 }, // integer ← 小数
-      { ...validBase(), plain_number: 'x' }, // number ← string
+      { ...validBase(), requiredString: 5 }, // string ← number
+      { ...validBase(), boundedInt: 1.5 }, // integer ← 小数
+      { ...validBase(), plainNumber: 'x' }, // number ← string
       { ...validBase(), flag: 'yes' }, // boolean ← string
       { ...validBase(), tags: 'x' }, // array ← string
       { ...validBase(), nested: 'x' }, // object ← string
-      { ...validBase(), strict_string: null }, // 显式 null 落在纯 string 上 → 拒（null 合法性由 type 决定）
+      { ...validBase(), strictString: null }, // 显式 null 落在纯 string 上 → 拒（null 合法性由 type 决定）
     ];
     const expected: string[] = [
       '必须是字符串',
@@ -269,12 +282,12 @@ describe('统一运行期 schema 门 · schema 子集矩阵', () => {
 
   it('nullable：type:[string,null] 收显式 null；联合之外的类型仍拒', async () => {
     spy.mockClear();
-    const pass = await callTool(server, 'stratix_test_matrix', { ...validBase(), nullable_id: null });
+    const pass = await callTool(server, 'stratix_test_matrix', { ...validBase(), nullableId: null });
     expect(pass.isError).toBeUndefined();
     expect(spy).toHaveBeenCalledTimes(1);
 
     const reject = failureEnvelope(
-      await callTool(server, 'stratix_test_matrix', { ...validBase(), nullable_id: 5 })
+      await callTool(server, 'stratix_test_matrix', { ...validBase(), nullableId: 5 })
     );
     expect(reject.error.message).toContain('必须是字符串或null');
     expect(spy).toHaveBeenCalledTimes(1);
@@ -283,10 +296,10 @@ describe('统一运行期 schema 门 · schema 子集矩阵', () => {
   it('enum / 上下界 / 字符串码点长度 / 数组条数与条目', async () => {
     const cases: Array<{ args: Record<string, unknown>; expectMessage: string }> = [
       { args: { ...validBase(), pick: 'c' }, expectMessage: '只能是：a / b' },
-      { args: { ...validBase(), bounded_int: 0 }, expectMessage: '不能小于 1' },
-      { args: { ...validBase(), bounded_int: 11 }, expectMessage: '不能大于 10' },
-      { args: { ...validBase(), required_string: 'a' }, expectMessage: '长度不能少于 2 码点' },
-      { args: { ...validBase(), required_string: 'abcdef' }, expectMessage: '超过 5 码点上限' },
+      { args: { ...validBase(), boundedInt: 0 }, expectMessage: '不能小于 1' },
+      { args: { ...validBase(), boundedInt: 11 }, expectMessage: '不能大于 10' },
+      { args: { ...validBase(), requiredString: 'a' }, expectMessage: '长度不能少于 2 码点' },
+      { args: { ...validBase(), requiredString: 'abcdef' }, expectMessage: '超过 5 码点上限' },
       { args: { ...validBase(), tags: ['a', 'b', 'c', 'd'] }, expectMessage: '超过 3 条上限' },
       { args: { ...validBase(), tags: ['ok', ''] }, expectMessage: 'tags[1]' },
     ];
@@ -299,21 +312,22 @@ describe('统一运行期 schema 门 · schema 子集矩阵', () => {
 
   it('enum 含 null 才收 null：门对 null 与其它取值一视同仁（与客户端侧校验器同口径）', async () => {
     // enum 写了 null ⇒ 显式 null 过门（与不传这个键是两回事：不传是缺席，传 null 是一个取值）。
-    const pass = await callTool(server, 'stratix_test_matrix', { ...validBase(), nullable_pick: null });
+    const pass = await callTool(server, 'stratix_test_matrix', { ...validBase(), nullablePick: null });
     expect(pass.isError).toBeUndefined();
+    // 门放行后，方言层把驼峰键转译回内部口径 ⇒ handler 收到的是 nullable_pick。
     expect(spy).toHaveBeenCalledWith(expect.objectContaining({ nullable_pick: null }), expect.anything());
 
     // enum 没写 null ⇒ 即使 type 允许 null 也拒；文案列的是 enum 里的取值（不含 null）。
     const rejected = failureEnvelope(
-      await callTool(server, 'stratix_test_matrix', { ...validBase(), nullable_strict: null })
+      await callTool(server, 'stratix_test_matrix', { ...validBase(), nullableStrict: null })
     );
     expect(rejected.error.code).toBe('invalid_arguments');
-    expect(rejected.error.message).toContain('nullable_strict 只能是：x / y');
+    expect(rejected.error.message).toContain('nullableStrict 只能是：x / y');
     // enum 里的 null 在文案里写成 null（不是空串）。
-    const outside = failureEnvelope(await callTool(server, 'stratix_test_matrix', { ...validBase(), nullable_pick: 'c' }));
+    const outside = failureEnvelope(await callTool(server, 'stratix_test_matrix', { ...validBase(), nullablePick: 'c' }));
     expect(outside.error.message).toContain('只能是：a / b / null');
     // 联合之外的类型照旧由 type 判拒。
-    const typed = failureEnvelope(await callTool(server, 'stratix_test_matrix', { ...validBase(), nullable_pick: 5 }));
+    const typed = failureEnvelope(await callTool(server, 'stratix_test_matrix', { ...validBase(), nullablePick: 5 }));
     expect(typed.error.message).toContain('必须是字符串');
   });
 
@@ -340,7 +354,7 @@ describe('统一运行期 schema 门 · schema 子集矩阵', () => {
   it('additionalProperties:true 的显式自由对象不误伤（Atlas 自由 input 合同）', async () => {
     const pass = await callTool(server, 'stratix_test_matrix', {
       ...validBase(),
-      free_form: { anything: [1, 2, 3], deep: { unknown_key: null }, __weird__: true },
+      freeForm: { anything: [1, 2, 3], deep: { unknown_key: null }, __weird__: true },
     });
     expect(pass.isError).toBeUndefined();
     expect(spy).toHaveBeenCalledTimes(1);
@@ -351,7 +365,7 @@ describe('统一运行期 schema 门 · schema 子集矩阵', () => {
     //（>5 越界）—— spy 被调用即证明长度按码点算，与 handler 侧口径一致。
     const pass = await callTool(server, 'stratix_test_matrix', {
       ...validBase(),
-      required_string: '𠮷𠮷𠮷',
+      requiredString: '𠮷𠮷𠮷',
     });
     expect(pass.isError).toBeUndefined();
     expect(spy).toHaveBeenCalledTimes(1);
@@ -362,10 +376,10 @@ describe('统一运行期 schema 门 · schema 子集矩阵', () => {
     const guarded = registry.getTool('stratix_test_matrix');
     expect(guarded).toBeDefined();
     await expect(
-      guarded!.handler({ required_string: undefined, nested: { inner: 'x' } }, emptyHost())
+      guarded!.handler({ requiredString: undefined, nested: { inner: 'x' } }, emptyHost())
     ).rejects.toMatchObject({
       code: 'invalid_arguments',
-      message: expect.stringContaining('required_string'),
+      message: expect.stringContaining('requiredString'),
     });
   });
 });

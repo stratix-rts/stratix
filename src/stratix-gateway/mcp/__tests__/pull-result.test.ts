@@ -164,10 +164,10 @@ async function failureOf(
   return envelope.error;
 }
 
-const HELD = { worker_id: WORKER };
-const COMPLETE_ARGS = { task_id: TASK, summary: '登录页做完，42 条用例全过', commit: 'abc1234', ...HELD };
-const FAIL_ARGS = { task_id: TASK, reason_code: 'environment', detail: 'node 起不来', ...HELD };
-const QUESTION_ARGS = { task_id: TASK, question: '用哪个分支？', blocking: true, assumption: '先feat-login', ...HELD };
+const HELD = { workerId: WORKER };
+const COMPLETE_ARGS = { taskId: TASK, summary: '登录页做完，42 条用例全过', commit: 'abc1234', ...HELD };
+const FAIL_ARGS = { taskId: TASK, reasonCode: 'environment', detail: 'node 起不来', ...HELD };
+const QUESTION_ARGS = { taskId: TASK, question: '用哪个分支？', blocking: true, assumption: '先feat-login', ...HELD };
 
 // ============================================================================
 // 契约面
@@ -259,22 +259,23 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     }
   });
 
-  it('complete：必填 = task_id / summary；commit 可给；不收未知字段；每个入参都有说明', () => {
+  it('complete：必填 = summary（task_id 带作用域令牌时可省）；commit 可给；不收未知字段；每个入参都有说明', () => {
     const schema = taskCompleteTool.inputSchema;
     expect(schema.type).toBe('object');
     expect(schema.additionalProperties).toBe(false);
-    expect([...(schema.required ?? [])].sort()).toEqual(['summary', 'task_id']);
+    // task_id 不再必填：带作用域令牌时由协议层补上令牌绑定的那一条（能从上下文推导 ⇒ 不再必填）。
+    expect([...(schema.required ?? [])].sort()).toEqual(['summary']);
     expect(Object.keys(schema.properties ?? {}).sort()).toEqual(
       ['claim_epoch', 'commit', 'driver', 'scope_token', 'summary', 'task_id', 'wake_ticket', 'worker_id']
     );
     for (const property of Object.values(schema.properties ?? {})) expect(property.description).toBeTruthy();
   });
 
-  it('fail：必填 = task_id / reason_code / detail；原因枚举正好是 SPEC 点名的五个', () => {
+  it('fail：必填 = reason_code / detail（task_id 带作用域令牌时可省）；原因枚举正好是 SPEC 点名的五个', () => {
     const schema = taskFailTool.inputSchema;
     expect(schema.type).toBe('object');
     expect(schema.additionalProperties).toBe(false);
-    expect([...(schema.required ?? [])].sort()).toEqual(['detail', 'reason_code', 'task_id']);
+    expect([...(schema.required ?? [])].sort()).toEqual(['detail', 'reason_code']);
     expect(Object.keys(schema.properties ?? {}).sort()).toEqual(
       ['claim_epoch', 'detail', 'driver', 'reason_code', 'scope_token', 'task_id', 'wake_ticket', 'worker_id']
     );
@@ -282,11 +283,11 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     for (const property of Object.values(schema.properties ?? {})) expect(property.description).toBeTruthy();
   });
 
-  it('question：必填 = task_id / question / blocking（阻塞与否不设缺省）；assumption 可给', () => {
+  it('question：必填 = question / blocking（task_id 带作用域令牌时可省；阻塞与否不设缺省）；assumption 可给', () => {
     const schema = taskQuestionTool.inputSchema;
     expect(schema.type).toBe('object');
     expect(schema.additionalProperties).toBe(false);
-    expect([...(schema.required ?? [])].sort()).toEqual(['blocking', 'question', 'task_id']);
+    expect([...(schema.required ?? [])].sort()).toEqual(['blocking', 'question']);
     expect(Object.keys(schema.properties ?? {}).sort()).toEqual(
       ['assumption', 'blocking', 'claim_epoch', 'driver', 'question', 'scope_token', 'task_id', 'wake_ticket', 'worker_id']
     );
@@ -308,13 +309,15 @@ describe('stratix_task_complete：交付回执', () => {
     expect(envelope).toEqual({
       ok: true,
       data: {
+        // 回执字段名不变（仍是下划线口径的 task_id）—— 回执不在本次改名面里。
         task_id: TASK,
         status: 'completed',
         stage: 'delivered',
         commit: 'abc1234',
         claim_epoch: 1,
         identity: 'driver-fallback',
-        result: { tool: 'stratix_task_result', args: { task_id: TASK } },
+        // 「下一跳」的入参按对外方言给（照抄就能调通）：args 里是驼峰键。
+        result: { tool: 'stratix_task_result', args: { taskId: TASK } },
       },
     });
     expect(ports.complete).toEqual([{ taskId: TASK, summary: '登录页做完，42 条用例全过', commit: 'abc1234', workerId: WORKER }]);
@@ -322,26 +325,30 @@ describe('stratix_task_complete：交付回执', () => {
     expect(ports.authorizeCalls).toEqual(['external:mcp']);
   });
 
-  it('没给 commit ⇒ 回执 commit = null（不编造）；空白的 commit 当没给', async () => {
+  it('没给 commit ⇒ 回执不带 commit（不编造）；空白的 commit 当没给', async () => {
     const { host, ports } = stubHost();
     const envelope = await callTool(serverOf(host), 'stratix_task_complete', {
-      task_id: TASK, summary: '做完了', commit: '   ', ...HELD,
+      taskId: TASK, summary: '做完了', commit: '   ', ...HELD,
     });
-    expect(envelope.data?.commit).toBeNull();
+    // compact 投影：null 字段整键丢掉 ⇒ 没编造提交号就是「回执里没有 commit 这个键」。
+    expect(envelope.data).not.toHaveProperty('commit');
     expect(ports.complete[0]).not.toHaveProperty('commit');
   });
 
   it('带票 ⇒ 身份来自票，不问 driver；回执原样带回端口给的 identity', async () => {
     const { host, ports } = stubHost({
       complete: (request) => ({
+        // 结局口的结局面是 **app/services 的契约**（字段名不变，仍是 task_id）—— 不随 MCP 入参方言改。
         ok: true, task_id: request.taskId, status: 'completed', stage: 'delivered', commit: null,
         claim_epoch: 3, identity: 'wake_ticket',
       }),
     });
     const envelope = await callTool(serverOf(host), 'stratix_task_complete', {
-      task_id: TASK, summary: '做完了', wake_ticket: 'secret-1',
+      taskId: TASK, summary: '做完了', wakeTicket: 'secret-1',
     });
-    expect(envelope.data).toMatchObject({ commit: null, claim_epoch: 3, identity: 'wake_ticket' });
+    // compact 投影：null 字段整键丢掉（没编造提交号 ⇒ 回执里没有 commit 这个键）。
+    expect(envelope.data).not.toHaveProperty('commit');
+    expect(envelope.data).toMatchObject({ claim_epoch: 3, identity: 'wake_ticket' });
     expect(ports.complete[0]).toEqual({ taskId: TASK, summary: '做完了', wakeTicket: 'secret-1' });
     expect(ports.authorizeCalls).toEqual([]);
   });
@@ -359,7 +366,8 @@ describe('stratix_task_fail：失败回执', () => {
         reason_code: 'environment',
         claim_epoch: 1,
         identity: 'driver-fallback',
-        status_check: { tool: 'stratix_task_status', args: { task_id: TASK } },
+        // 「下一跳」的入参按对外方言给（照抄就能调通）：args 里是驼峰键。
+        status_check: { tool: 'stratix_task_status', args: { taskId: TASK } },
       },
     });
     expect(ports.fail).toEqual([
@@ -369,7 +377,7 @@ describe('stratix_task_fail：失败回执', () => {
 
   it('原因码不在枚举里 ⇒ invalid_arguments（不落到别的码），结局口零调用', async () => {
     const { host, ports } = stubHost();
-    const error = await failureOf(serverOf(host), 'stratix_task_fail', { ...FAIL_ARGS, reason_code: 'gave_up' });
+    const error = await failureOf(serverOf(host), 'stratix_task_fail', { ...FAIL_ARGS, reasonCode: 'gave_up' });
     expect(error.code).toBe('invalid_arguments');
     expect(error.message).toContain('spec_unclear');
     expect(ports.fail).toEqual([]);
@@ -402,7 +410,7 @@ describe('stratix_task_question：提问回执', () => {
   it('非阻塞：回执不带 needs_you，提醒回合结束前必须显式报结局；任务相位不动', async () => {
     const { host, ports } = stubHost();
     const envelope = await callTool(serverOf(host), 'stratix_task_question', {
-      task_id: TASK, question: '日志放哪？', blocking: false, ...HELD,
+      taskId: TASK, question: '日志放哪？', blocking: false, ...HELD,
     });
     expect(envelope.data).toMatchObject({ status: 'running', stage: 'implementing', blocking: false, event: 'task.question_asked' });
     expect(envelope.data).not.toHaveProperty('needs_you');
@@ -414,7 +422,7 @@ describe('stratix_task_question：提问回执', () => {
     const { host, ports } = stubHost();
     for (const blocking of [undefined, 'true', 1, null]) {
       const error = await failureOf(serverOf(host), 'stratix_task_question', {
-        task_id: TASK, question: '用哪个分支？', blocking, ...HELD,
+        taskId: TASK, question: '用哪个分支？', blocking, ...HELD,
       });
       expect(error.code).toBe('invalid_arguments');
     }
@@ -499,13 +507,14 @@ describe('worker 协议：身份与 claim 同一把尺', () => {
   it('既没有票也没有 worker_id ⇒ invalid_arguments，不碰结局口', async () => {
     const { host, ports } = stubHost();
     for (const [name, args] of [
-      ['stratix_task_complete', { task_id: TASK, summary: '做完了' }],
-      ['stratix_task_fail', { task_id: TASK, reason_code: 'other', detail: '不干了' }],
-      ['stratix_task_question', { task_id: TASK, question: '问一下', blocking: false }],
+      ['stratix_task_complete', { taskId: TASK, summary: '做完了' }],
+      ['stratix_task_fail', { taskId: TASK, reasonCode: 'other', detail: '不干了' }],
+      ['stratix_task_question', { taskId: TASK, question: '问一下', blocking: false }],
     ] as const) {
       const error = await failureOf(serverOf(host), name, args);
       expect(error.code).toBe('invalid_arguments');
-      expect(error.message).toContain('wake_ticket');
+      // 错误文案里的键名按对外方言说（调用方拼的是驼峰键）。
+      expect(error.message).toContain('wakeTicket');
     }
     expect([ports.complete, ports.fail, ports.question]).toEqual([[], [], []]);
   });
@@ -519,7 +528,7 @@ describe('worker 协议：身份与 claim 同一把尺', () => {
 
   it('带票时不问 driver（哪怕 driver 没接管）', async () => {
     const { host, ports } = stubHost({ driverRejection: 'driver 不是本项目活跃驱动者' });
-    const envelope = await callTool(serverOf(host), 'stratix_task_fail', { ...FAIL_ARGS, worker_id: undefined, wake_ticket: 'secret-1' });
+    const envelope = await callTool(serverOf(host), 'stratix_task_fail', { ...FAIL_ARGS, workerId: undefined, wakeTicket: 'secret-1' });
     expect(envelope.ok).toBe(true);
     expect(ports.authorizeCalls).toEqual([]);
   });
@@ -545,9 +554,9 @@ describe('worker 协议：身份与 claim 同一把尺', () => {
   it('claim_epoch（可选的 fencing 入参，三件同款）：给了 ⇒ 原样交给结局口；不给 ⇒ 请求里没有这个键', async () => {
     const { host, ports } = stubHost();
     const server = serverOf(host);
-    await callTool(server, 'stratix_task_complete', { ...COMPLETE_ARGS, claim_epoch: 3 });
-    await callTool(server, 'stratix_task_fail', { ...FAIL_ARGS, claim_epoch: 3, worker_id: undefined, wake_ticket: 'secret-1' });
-    await callTool(server, 'stratix_task_question', { ...QUESTION_ARGS, claim_epoch: 3 });
+    await callTool(server, 'stratix_task_complete', { ...COMPLETE_ARGS, claimEpoch: 3 });
+    await callTool(server, 'stratix_task_fail', { ...FAIL_ARGS, claimEpoch: 3, workerId: undefined, wakeTicket: 'secret-1' });
+    await callTool(server, 'stratix_task_question', { ...QUESTION_ARGS, claimEpoch: 3 });
     expect(ports.complete[0]).toMatchObject({ taskId: TASK, workerId: WORKER, claimEpoch: 3 });
     expect(ports.fail[0]).toMatchObject({ taskId: TASK, wakeTicket: 'secret-1', claimEpoch: 3 });
     expect(ports.question[0]).toMatchObject({ taskId: TASK, workerId: WORKER, claimEpoch: 3 });
@@ -559,9 +568,9 @@ describe('worker 协议：身份与 claim 同一把尺', () => {
     const { host, ports } = stubHost();
     const server = serverOf(host);
     for (const claimEpoch of [0, -1, 1.5, '3', true, null, Number.MAX_SAFE_INTEGER + 1]) {
-      const error = await failureOf(server, 'stratix_task_complete', { ...COMPLETE_ARGS, claim_epoch: claimEpoch });
+      const error = await failureOf(server, 'stratix_task_complete', { ...COMPLETE_ARGS, claimEpoch });
       expect(error.code).toBe('invalid_arguments');
-      expect(error.message).toContain('claim_epoch');
+      expect(error.message).toContain('claimEpoch');
     }
     expect([ports.complete, ports.fail, ports.question]).toEqual([[], [], []]);
     // schema 上也写明是 ≥ 1 的整数（客户端在发请求前就能拦）。
@@ -630,9 +639,9 @@ describe('worker 协议：带作用域令牌时 task_id 必须等于令牌绑定
   it('令牌绑定 TASK：给别的任务报结局 ⇒ task_scope_violation，结局口零执行', async () => {
     const { server, ports, bearer } = tokenRig();
     for (const [name, args] of [
-      ['stratix_task_complete', { ...COMPLETE_ARGS, task_id: OTHER_TASK }],
-      ['stratix_task_fail', { ...FAIL_ARGS, task_id: OTHER_TASK }],
-      ['stratix_task_question', { ...QUESTION_ARGS, task_id: OTHER_TASK }],
+      ['stratix_task_complete', { ...COMPLETE_ARGS, taskId: OTHER_TASK }],
+      ['stratix_task_fail', { ...FAIL_ARGS, taskId: OTHER_TASK }],
+      ['stratix_task_question', { ...QUESTION_ARGS, taskId: OTHER_TASK }],
     ] as const) {
       const error = await failureOf(server, name, args, bearer);
       expect(error.code).toBe(TASK_SCOPE_VIOLATION_CODE);
@@ -641,13 +650,16 @@ describe('worker 协议：带作用域令牌时 task_id 必须等于令牌绑定
     expect([ports.complete, ports.fail, ports.question]).toEqual([[], [], []]);
   });
 
-  it('令牌绑定 TASK：没带 task_id / 带驼峰别名指向别的任务 ⇒ 同样拒', async () => {
+  it('令牌绑定 TASK：没带 taskId ⇒ 协议层补上令牌绑定的那条（放行）；带别的任务 ⇒ 拒', async () => {
     const { server, ports, bearer } = tokenRig();
-    const missing = await failureOf(server, 'stratix_task_complete', { summary: '做完了', ...HELD }, bearer);
-    expect(missing.code).toBe(TASK_SCOPE_VIOLATION_CODE);
+    // 必填最小化：任务键能从上下文推导（令牌绑定了是哪一条）⇒ 协议层先补上，再守门。
+    const filled = await callTool(server, 'stratix_task_complete', { summary: '做完了', ...HELD }, bearer);
+    expect(filled.ok).toBe(true);
+    expect(ports.complete[0]).toMatchObject({ taskId: TASK });
+    // 显式指向别的任务 ⇒ 与令牌绑定的那条不符 ⇒ 拒，结局口零执行。
     const aliased = await failureOf(server, 'stratix_task_complete', { ...COMPLETE_ARGS, taskId: OTHER_TASK }, bearer);
     expect(aliased.code).toBe(TASK_SCOPE_VIOLATION_CODE);
-    expect(ports.complete).toEqual([]);
+    expect(ports.complete).toHaveLength(1);
   });
 
   it('令牌绑定 TASK：对它自己报结局 ⇒ 守门放行，到真实的结局口', async () => {
@@ -677,7 +689,7 @@ describe('worker 协议：带作用域令牌时 task_id 必须等于令牌绑定
     expect(scoped.ports.fail[0]).toMatchObject({ taskId: TASK, claimEpoch: 7 });
     expect(scoped.ports.question[0]).toMatchObject({ taskId: TASK, claimEpoch: 7 });
     // 带票的调用同样补（票与令牌 epoch 由服务层的持有校验比对，这里只验入参被补上）。
-    expect((await callTool(server, 'stratix_task_fail', { ...FAIL_ARGS, wake_ticket: 'ticket-1' }, bearer)).ok).toBe(true);
+    expect((await callTool(server, 'stratix_task_fail', { ...FAIL_ARGS, wakeTicket: 'ticket-1' }, bearer)).ok).toBe(true);
     expect(scoped.ports.fail[1]).toMatchObject({ taskId: TASK, wakeTicket: 'ticket-1', claimEpoch: 7 });
   });
 
@@ -691,7 +703,7 @@ describe('worker 协议：带作用域令牌时 task_id 必须等于令牌绑定
     const server = serverOf({ ...host, taskClaimCredentials: credentials });
 
     // 带了（哪怕与令牌的 epoch 不同）⇒ 原样交给结局口，对不对由持有校验判。
-    expect((await callTool(server, 'stratix_task_complete', { ...COMPLETE_ARGS, claim_epoch: 3 }, `Bearer ${token}`)).ok).toBe(true);
+    expect((await callTool(server, 'stratix_task_complete', { ...COMPLETE_ARGS, claimEpoch: 3 }, `Bearer ${token}`)).ok).toBe(true);
     expect(ports.complete[0]).toMatchObject({ taskId: TASK, claimEpoch: 3 });
     // legacy（没带令牌）⇒ 不注入：请求里没有这个键（与此前逐字一致）。
     expect((await callTool(server, 'stratix_task_fail', FAIL_ARGS)).ok).toBe(true);

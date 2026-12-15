@@ -582,7 +582,7 @@ describe('model 的 schema 契约（task_254_01）', () => {
       const createTooLong = await gatedError('stratix_character_create', { name: '超长', model: 'x'.repeat(121) }, host);
       expect(createTooLong.code).toBe('invalid_arguments');
       expect(createTooLong.message).toContain('120');
-      const editTooLong = await gatedError('stratix_character_edit', { character_id: '不存在', model: 'x'.repeat(121) }, host);
+      const editTooLong = await gatedError('stratix_character_edit', { characterId: '不存在', model: 'x'.repeat(121) }, host);
       expect(editTooLong.code).toBe('invalid_arguments');
       expect(editTooLong.message).toContain('120');
 
@@ -603,7 +603,7 @@ describe('model 的 schema 契约（task_254_01）', () => {
       dispatched.length = 0;
 
       const result = await gatedTool('stratix_character_edit').handler(
-        { character_id: created.character_id, model: null },
+        { characterId: created.character_id, model: null },
         host
       );
       const envelope = result.structuredContent as { ok: boolean; data: EditModelData };
@@ -629,7 +629,7 @@ describe('model 的 schema 契约（task_254_01）', () => {
       expect(createVariant.code).toBe('invalid_arguments');
       expect(createVariant.message).toContain('modelId');
 
-      const editVariant = await gatedError('stratix_character_edit', { character_id: '不在档', model_id: 'glm-5.4' }, host);
+      const editVariant = await gatedError('stratix_character_edit', { characterId: '不在档', model_id: 'glm-5.4' }, host);
       expect(editVariant).toBeInstanceOf(McpToolError);
       expect(editVariant.code).toBe('invalid_arguments');
       expect(editVariant.message).toContain('model_id');

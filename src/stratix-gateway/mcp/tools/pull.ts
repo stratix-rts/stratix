@@ -926,11 +926,16 @@ export const taskClaimTool: ToolSpec = {
     if (!outcome.ok) throwClaimFailure(outcome);
 
     if (outcome.receipt) {
-      const { task_id: taskId } = outcome.receipt;
+      const { task_id: taskId, scope_token: scopeToken, ...receiptRest } = outcome.receipt;
       return toToolResult({
         ok: true,
         data: {
-          ...outcome.receipt,
+          ...receiptRest,
+          task_id: taskId,
+          // 回喂字段与入参同拼写（方言层口径）：作用域令牌既是这份回执的字段、又是后续调用的**入参**
+          //   （scopeToken）—— 同一拼写 ⇒ agent 可以逐字复制回下一次调用；写成下划线拼写的话，
+          //   照抄回执的 agent 会把下划线键递进来，被 schema 门拒（additionalProperties:false）。
+          scopeToken: scopeToken ?? null,
           poll: { tool: 'stratix_task_status', args: { task_id: taskId } },
           heartbeat: { tool: 'stratix_task_heartbeat', args: { task_id: taskId } },
         },
@@ -971,11 +976,11 @@ export const taskHeartbeatTool: ToolSpec = {
       task_id: {
         type: 'string',
         minLength: 1,
-        description: '要续租的任务 id（stratix_task_claim 回执里的 task_id）。',
+        description: '要续租的任务 id（stratix_task_claim 回执里的 task_id）；缺省 = 作用域令牌绑定的那一条（带 scope_token / Authorization: Bearer 时可省 —— 那是「能从上下文推导」的字段）。',
       },
       scope_token: SCOPE_TOKEN_ARG_PROPERTY,
     },
-    required: ['task_id'],
+    required: [],
     additionalProperties: false,
   },
   errors: ['invalid_arguments', 'task_not_found', 'task_not_claimable', 'internal_error'],
@@ -1195,7 +1200,7 @@ export const taskCompleteTool: ToolSpec = {
       task_id: {
         type: 'string',
         minLength: 1,
-        description: '要交付的任务 id（stratix_task_claim 回执里的 task_id）。',
+        description: '要交付的任务 id（stratix_task_claim 回执里的 task_id）；缺省 = 作用域令牌绑定的那一条（带 scope_token / Authorization: Bearer 时可省 —— 那是「能从上下文推导」的字段）。',
       },
       summary: {
         type: 'string',
@@ -1211,7 +1216,7 @@ export const taskCompleteTool: ToolSpec = {
       },
       ...RESULT_IDENTITY_PROPERTIES,
     },
-    required: ['task_id', 'summary'],
+    required: ['summary'],
     additionalProperties: false,
   },
   errors: RESULT_ERRORS,
@@ -1269,7 +1274,7 @@ export const taskFailTool: ToolSpec = {
       task_id: {
         type: 'string',
         minLength: 1,
-        description: '要报失败的任务 id（stratix_task_claim 回执里的 task_id）。',
+        description: '要报失败的任务 id（stratix_task_claim 回执里的 task_id）；缺省 = 作用域令牌绑定的那一条（带 scope_token / Authorization: Bearer 时可省 —— 那是「能从上下文推导」的字段）。',
       },
       reason_code: {
         type: 'string',
@@ -1285,7 +1290,7 @@ export const taskFailTool: ToolSpec = {
       },
       ...RESULT_IDENTITY_PROPERTIES,
     },
-    required: ['task_id', 'reason_code', 'detail'],
+    required: ['reason_code', 'detail'],
     additionalProperties: false,
   },
   errors: RESULT_ERRORS,
@@ -1346,7 +1351,7 @@ export const taskQuestionTool: ToolSpec = {
       task_id: {
         type: 'string',
         minLength: 1,
-        description: '要提问的任务 id（stratix_task_claim 回执里的 task_id）。',
+        description: '要提问的任务 id（stratix_task_claim 回执里的 task_id）；缺省 = 作用域令牌绑定的那一条（带 scope_token / Authorization: Bearer 时可省 —— 那是「能从上下文推导」的字段）。',
       },
       question: {
         type: 'string',
@@ -1366,7 +1371,7 @@ export const taskQuestionTool: ToolSpec = {
       },
       ...RESULT_IDENTITY_PROPERTIES,
     },
-    required: ['task_id', 'question', 'blocking'],
+    required: ['question', 'blocking'],
     additionalProperties: false,
   },
   errors: RESULT_ERRORS,
@@ -1508,7 +1513,7 @@ export const reviewSubmitTool: ToolSpec = {
       task_id: {
         type: 'string',
         minLength: 1,
-        description: '评审任务的 id（stratix_task_claim 认领 kind=review 任务回执里的 task_id）。',
+        description: '评审任务的 id（stratix_task_claim 认领 kind=review 任务回执里的 task_id）；缺省 = 作用域令牌绑定的那一条（带 scope_token / Authorization: Bearer 时可省 —— 那是「能从上下文推导」的字段）。',
       },
       decision: {
         type: 'string',
@@ -1552,7 +1557,7 @@ export const reviewSubmitTool: ToolSpec = {
       },
       ...REVIEW_IDENTITY_PROPERTIES,
     },
-    required: ['task_id', 'decision', 'findings'],
+    required: ['decision', 'findings'],
     additionalProperties: false,
   },
   errors: REVIEW_SUBMIT_ERRORS,

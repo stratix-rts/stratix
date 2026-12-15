@@ -53,21 +53,20 @@ function requireDayKey(args: Readonly<Record<string, unknown>>): string | null {
 }
 
 /**
- * days 参数（@since R2）：显式点的桶（日期键列表）—— 只在 series=true 时可用。
- * 非法日期键 ⇒ invalid_arguments（不悄悄当「没传」）；给了 days 却没给 series ⇒ 也报
- * （参数给了却被忽略是查不出错的一类坑 —— 与 args.ts 的同款纪律）。
+ * days 参数（@since R2）：显式点的桶（日期键列表）。
+ *
+ * why 不再要求「必须配 series=true」（mcp-interface-layering-r1 的 day/series 形状归一）：
+ *   `days` 本身就是「要逐日序列」的意思 —— 给了桶清单却因为没配 series 被拒，
+ *   等于让调用方把同一个意思说两遍；说两遍就有一遍说错的时候（参数给了却被忽略是查不出错的一类坑）。
+ *   归一后的口径：**日期只有两种形状** —— `day`（单日过滤，字符串）与 `days`（桶清单，数组），
+ *   两者都归到同一个日键词表（YYYY-MM-DD）；`days` 自带逐日序列语义。
+ * 非法日期键 ⇒ invalid_arguments（不悄悄当「没传」）。
  */
-function requireSeriesDays(
+function explicitSeriesDays(
   args: Readonly<Record<string, unknown>>,
-  series: boolean,
 ): string[] | undefined {
   const days = optionalStringArray(args, 'days');
   if (days === undefined) return undefined;
-  if (!series) {
-    throw new McpToolError('invalid_arguments', 'days 只能与 series=true 同用', {
-      hint: 'days 是逐日序列的桶清单；要逐日曲线就带上 series=true',
-    });
-  }
   for (const day of days) {
     if (!isUsageDayKey(day)) {
       throw new McpToolError('invalid_arguments', `days 里不是合法的日期键：${day}`, {
@@ -127,8 +126,8 @@ export const usageListTool: ToolSpec = {
     'instance_id 缺省按沙盒归一（wsp_sandbox），group_by 选定分组维（默认 instance），组条目默认 20、上限 100，',
     '超额按组键码位序截断并带 truncated；join 不上任务索引的维度如实归 (unknown)。',
     'series=true 时多给一段逐日序列（每桶 = 一天的合计 + 该天按 group_by 维拆分；桶数同样受 limit 约束，超限保留最近的桶并带 truncated）；',
-    'days 可显式点桶（日期键列表，只能与 series=true 同用）—— 点到的没数据的天也给空桶（合计 0），不编造也不静默吞掉。',
-    '错误：invalid_arguments（day 不是 YYYY-MM-DD / days 不是 YYYY-MM-DD / days 没配 series / limit 越界 / group_by 词表外）/ internal_error（本进程没有账目读口 —— 未接 readUsageLedger 端口，或账目读不出来）。',
+    'days 可显式点桶（日期键列表）—— 给了它就等于要逐日序列，不必再配 series=true（day/series 形状归一）；点到的没数据的天也给空桶（合计 0），不编造也不静默吞掉。',
+    '错误：invalid_arguments（day 不是 YYYY-MM-DD / days 不是 YYYY-MM-DD / limit 越界 / group_by 词表外）/ internal_error（本进程没有账目读口 —— 未接 readUsageLedger 端口，或账目读不出来）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -168,7 +167,7 @@ export const usageListTool: ToolSpec = {
         type: 'array',
         items: { type: 'string' },
         description:
-          '逐日序列的桶清单（本地日期 YYYY-MM-DD 列表）；只能与 series=true 同用。点到的没数据的天也给空桶。',
+          '逐日序列的桶清单（本地日期 YYYY-MM-DD 列表）；给了它就等于要逐日序列（不必再带 series=true）。点到的没数据的天也给空桶。',
       },
     },
     additionalProperties: false,
@@ -181,8 +180,9 @@ export const usageListTool: ToolSpec = {
       optionalInteger(args, 'limit', { min: 1, max: MAX_GROUP_LIMIT }) ?? DEFAULT_GROUP_LIMIT;
     const instanceId = optionalString(args, 'instance_id');
     const groupBy = (optionalEnum(args, 'group_by', GROUP_BY_KINDS) ?? 'instance') as GroupByKind;
-    const series = optionalBoolean(args, 'series', false);
-    const days = requireSeriesDays(args, series);
+    const days = explicitSeriesDays(args);
+    // days 自带逐日序列语义（day/series 形状归一）：给了桶清单就等于要序列，不必再配 series=true。
+    const series = optionalBoolean(args, 'series', false) || days !== undefined;
 
     const readUsageLedger = host.readUsageLedger;
     if (!readUsageLedger) {

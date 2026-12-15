@@ -19,6 +19,7 @@
  *      / registerTool 进来 —— 在这里包一次，所有入口共享同一道门，没有第二处分发。）
  */
 
+import { collectSnakeArgKeys, withDialect } from './dialect';
 import type { ToolSpec } from './types';
 import { withSchemaValidationGate } from './validation';
 
@@ -62,19 +63,22 @@ function compareBySpec(a: ToolSpec, b: ToolSpec): number {
  * why 是工厂而不是全局单例：单测要能各持一张干净表（工具注册是**全局副作用**，
  * 共享单例会让「上一个用例注册的工具」漏进下一个用例的清单）。
  *
- * registerTool 在入库前用 withSchemaValidationGate 包装 handler（task_201_06 统一 schema 门）：
+ * registerTool 在入库前先用 withDialect 包一层（参数方言层：schema 驼峰化 + 入参转译，
+ * mcp-interface-layering-r1），再用 withSchemaValidationGate 包装 handler（task_201_06 统一 schema 门）：
  * 入参不合 inputSchema 时 invalid_arguments 拒收、业务 handler 零执行。包装对象是浅拷贝 ——
- * 调用方手里的原 ToolSpec 原样不动，inputSchema 与 name / description / order 等字段
- * 按同一引用/同值透传（listTools 的顺序与内容因此不受包装影响）。
+ * 调用方手里的原 ToolSpec 原样不动，name / description / order 等字段按同值透传
+ * （inputSchema 是**新对象**：广播出去的是驼峰化后的那一份，与运行期执行的是同一个对象）。
+ *
+ * @param snakeKeys 全工具入参键并集（描述文本改写用；缺省 = 各工具只改写自己提到的键）。
  */
-export function createToolRegistry(): ToolRegistry {
+export function createToolRegistry(snakeKeys?: ReadonlySet<string>): ToolRegistry {
   const tools = new Map<string, ToolSpec>();
 
   const registerTool = (spec: ToolSpec): ToolSpec => {
     if (tools.has(spec.name)) {
       throw new Error(`MCP 工具重名：${spec.name}（工具名必须全局唯一）`);
     }
-    const guarded = withSchemaValidationGate(spec);
+    const guarded = withSchemaValidationGate(withDialect(spec, snakeKeys));
     tools.set(spec.name, guarded);
     return guarded;
   };
@@ -95,7 +99,8 @@ export function createToolRegistry(): ToolRegistry {
  * （提示词缓存要稳定）。契约只承诺「返回顺序稳定且由工具自己的 order 字段决定」。
  */
 export function buildToolRegistry(specs: readonly ToolSpec[]): ToolRegistry {
-  const registry = createToolRegistry();
+  // 全工具入参键并集先算出来（描述文本改写用：提到别的工具的参数名也统一成驼峰）。
+  const registry = createToolRegistry(collectSnakeArgKeys(specs));
   for (const spec of specs) registry.registerTool(spec);
   return registry;
 }
