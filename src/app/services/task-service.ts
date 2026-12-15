@@ -323,7 +323,7 @@ import type {
   TransportEvent,
   TransportUsage,
 } from './cli-transport/transport';
-import { MODEL_FLAG_KINDS } from './cli-transport/transport';
+import { DEATH_SOURCE_CHAIN_LABEL, MODEL_FLAG_KINDS } from './cli-transport/transport';
 import type {
   DeliveryGateOutcome,
   DeliveryGatePipelineInput,
@@ -4650,6 +4650,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           // worker 进程出错退出：同样只是「回合结束」，不是结局 —— 照常交回合收尾裁决。
           reportRoundUsage(event.usage);
           reportTransportError(kind, event.code);
+          // —— R5 留证（task_1797332800898_54）：拉取式回合的死亡来源链同样进会话 step ——
+          //   拉取式不经 failTaskWithRescue，埋点必须落在这里才不漏。
+          if (event.deathChain !== undefined) {
+            recorder.step(taskId, DEATH_SOURCE_CHAIN_LABEL, event.deathChain);
+          }
           recorder.outputTail(taskId, output);
           logger(`[task-service] 拉取式回合出错结束（任务 ${taskId}）：${event.message}`);
           return end();
@@ -6128,6 +6133,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             const next = takeSteerRequest(task.id, event, task.characterId);
             if (next) return runSteerRound(next, roundOutput);
             reportTransportError(kind, event.code);
+            // —— R5 留证（task_1797332800898_54）：死亡来源链进会话 step ——
+            //   与 task_268 限流留证同型：独立通道、失败原因正文逐字不变；
+            //   链文本在传输层已收口 ≤ 200 码点（core step detail 上限），这里原样落盘。
+            if (event.deathChain !== undefined) {
+              recorder.step(task.id, DEATH_SOURCE_CHAIN_LABEL, event.deathChain);
+            }
             recorder.outputTail(task.id, roundOutput);
             await failTaskWithRescue(
               task,
@@ -6306,6 +6317,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           // 失败不自动重试（规格⑤）：failed 即终态；事件回环落 failed 快照（output=原因）。
           // task_054：exit 异常（非用户中断）旁路上报健康监测（审计 unhealthy）。
           reportTransportError(kind, event.code);
+          // —— R5 留证（task_1797332800898_54）：死亡来源链进会话 step（同续轮口径）——
+          if (event.deathChain !== undefined) {
+            recorder.step(task.id, DEATH_SOURCE_CHAIN_LABEL, event.deathChain);
+          }
           // 会话埋点（@since v3.46，task_105）：失败前已产出的部分输出留个尾巴（失败也有产出）。
           recorder.outputTail(task.id, output);
           await failTaskWithRescue(
@@ -6454,6 +6469,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         if (event.type === 'error') {
           // task_054：审批续段的 exit 异常同样上报健康审计（与 runTask 同一口径）。
           reportTransportError(kind, event.code);
+          // —— R5 留证（task_1797332800898_54）：死亡来源链进会话 step（同首发口径）——
+          if (event.deathChain !== undefined) {
+            recorder.step(task.id, DEATH_SOURCE_CHAIN_LABEL, event.deathChain);
+          }
           // 会话埋点（@since v3.46，task_105）：失败前的部分输出留个尾巴。
           recorder.outputTail(task.id, output);
           await failTaskWithRescue(
