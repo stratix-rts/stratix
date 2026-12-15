@@ -246,9 +246,9 @@ test('task_209 R2：HTTP 服务端水合 —— 调用方伪造/空摘要被忽�
     expect(implementerPrompt).toContain('src/real-sibling.ts');
     expect(implementerPrompt).not.toContain('FAKE-PARENT-TITLE');
     expect(implementerPrompt).not.toContain('FAKE-SIB-DELIVERY');
-    expect(implementerPrompt).toContain('"mission_id":"mission-parent"');
-    expect(implementerPrompt).toContain('"task_id":"sib-ok"');
-    expect(implementerPrompt).toContain('"task_id":"task_hydrate"');
+    expect(implementerPrompt).toContain('"missionId":"mission-parent"');
+    expect(implementerPrompt).toContain('"taskId":"sib-ok"');
+    expect(implementerPrompt).toContain('"taskId":"task_hydrate"');
     const implementCalls = prompts.filter((prompt) => !prompt.includes('你是独立复核者')).length;
 
     // 父 mission 缺失 → 400 显式拒绝，实现器不启动。
