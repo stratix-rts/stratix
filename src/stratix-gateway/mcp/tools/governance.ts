@@ -1638,11 +1638,66 @@ function discardCallerDriver(host: McpHost): string {
 }
 
 /**
- * 受控标记口（`stratix_task_discard_delivery`）—— 把一条**已完成但还没并回**的交付宣告作废。
+ * 失败现场文件名（`task-artifacts/<taskId>/` 下）—— 「现场已落盘」的判据
+ * （@since task_1797320297060_32）。
+ *
+ * why 这两个：delivery.json = 交付门禁的写范围审计（死因 + 越界清单 + 验没验过），
+ *   workspace.diff = 工作区改动快照（保留工作区被回收后仍可追）。任一在盘上 ⇒ 现场留住了。
+ */
+const FAILURE_SCENE_FILE_NAMES = ['delivery.json', 'workspace.diff'] as const;
+
+/**
+ * 失败现场是否已落盘（@since task_1797320297060_32）。
+ *
+ * 判据：`task-artifacts/<taskId>/` 下有 delivery.json 或 workspace.diff 任一份。
+ *   落点规则与 app 层同一份（task-workspace-reclaim-node / delivery-gate-service 都落在
+ *   `<dataDir>/task-artifacts/<taskId>`）；信封自带的 rescueDir 优先（登记处记了别的位置时听它的）。
+ *
+ * why failed 废弃要卡这道门：工作区一回收，失败现场就只剩这几个文件 —— 没有它们，
+ *   「宣告作废」等于把失败证据扔了（连死因都追不回来）。所以拿不到现场就**不收**，
+ *   hint 指路先落证，而不是默默标了当没事发生。
+ */
+async function failureSceneOnDisk(
+  dataDir: string,
+  taskId: string,
+  envelope: TaskResultEnvelope
+): Promise<{
+  readonly present: boolean;
+  readonly directory: string | null;
+  readonly files: readonly string[];
+}> {
+  const candidates = [
+    envelope.artifacts?.rescueDir ?? null,
+    path.join(dataDir, 'task-artifacts', taskId),
+  ].filter((item): item is string => typeof item === 'string' && item.length > 0);
+  for (const directory of candidates) {
+    const files: string[] = [];
+    for (const name of FAILURE_SCENE_FILE_NAMES) {
+      try {
+        const stat = await fs.stat(path.join(directory, name));
+        if (stat.isFile()) files.push(name);
+      } catch {
+        // 这份文件不在盘上 —— 换下一个候选目录。
+      }
+    }
+    if (files.length > 0) return { present: true, directory, files };
+  }
+  return { present: false, directory: null, files: [] };
+}
+
+/**
+ * 受控标记口（`stratix_task_discard_delivery`）—— 把一条**已完成但还没并回**、
+ * 或**已失败**的交付宣告作废。
  *
  * 为什么要这个口：交付做完却不并回（探针单 / 半成品 / 与主线冲突的方案）时，
  *   下一单同 base 的派单会被它的遗留改动挡住（续 WIP 预检判越界）——
  *   父会话只能手工删工作区删分支（2026-12-15 实证）。这个口把「宣告作废」变成**留痕**的动作。
+ *
+ * failed 也收（@since task_1797320297060_32）：失败交付同样留着一份**保留工作区**，
+ *   同样压着同 base 的下一单 —— 但它连这个口都进不去（completed 之外一律 illegal_transition
+ *   「还没跑完」），父会话只剩「派单方 allowForeign=true 硬豁免」一条路（2026-12-15 两次实证）。
+ *   前提是**失败现场已落盘**（拿不到 ⇒ 仍拒，hint 指路先落证）：工作区一回收现场就没了，
+ *   没有现场就不许宣告作废（不许把失败证据扔了还装作收尾干净）。
  *
  * 归属闸：与 stratix_task_assign / stratix_dispatch_policy_set 同一把尺 ——
  *   当前端点的 driver 必须是本项目的活跃 driver，否则 driver_not_active。
@@ -1655,12 +1710,12 @@ export const deliveryDiscardTool: ToolSpec = {
   readOnly: false,
   errors: ['invalid_arguments', 'task_not_found', 'illegal_transition', 'driver_not_active', 'internal_error'],
   description: [
-    '把一条已完成、尚未并回基线的任务交付宣告作废（废弃标记）：写一行废弃账本 + 一行审计（谁、什么时候、哪条任务、为什么），并让后续续 WIP 派单预检不再把这份交付留下的未提交改动算成越界触点。',
-    '何时用：探针单 / 半成品 / 与主线冲突的方案交付完却没并回，且它压着的改动正挡着下一单派单（续 WIP 预检判 wip_touched_outside_allowed）—— 先宣告作废，下一单才派得出去；何时不用：交付没问题只是还没并回（照常并回）；已并回的没有可废弃的东西（本工具拒收）。',
+    '把一条已完成（尚未并回基线）或已失败的任务交付宣告作废（废弃标记）：写一行废弃账本 + 一行审计（谁、什么时候、哪条任务、为什么），并让后续续 WIP 派单预检不再把这份交付留下的未提交改动算成越界触点。',
+    '何时用：探针单 / 半成品 / 与主线冲突的方案交付完却没并回，且它压着的改动正挡着下一单派单（续 WIP 预检判 wip_touched_outside_allowed）—— 先宣告作废，下一单才派得出去；失败交付同理（它也留着一份保留工作区、也挡着下一单）；何时不用：交付没问题只是还没并回（照常并回）；已并回的没有可废弃的东西（本工具拒收）。',
     '怎么用：带上 task_id 与 reason（reason 必填、逐字落审计）；重复标记同一条任务是幂等的 —— 回执 status=already_discarded、历史标记（时刻 / 归属 / 理由）不改，审计另记一行。',
-    '边界：只作废「交付」这一层 —— 不改任务相位、不合并、不推送、不删工作区也不删分支（那些是并回收尾面的事）；判据是「这条交付现在还没并回基线」，判不了（探针缺席 / 提交不可达）时按「未判成已并回」处理并在回执里如实标 verdict=unknown。',
+    '边界：只作废「交付」这一层 —— 不改任务相位、不合并、不推送、不删工作区也不删分支（那些是并回收尾面的事）；判据是「这条交付现在还没并回基线」，判不了（探针缺席 / 提交不可达）时按「未判成已并回」处理并在回执里如实标 verdict=unknown；废弃失败交付的前提是失败现场已落盘（task-artifacts/<task_id>/ 下 delivery.json 或 workspace.diff 任一份在盘上），拿不到就拒收并指路先落证。',
     '鉴权：与 stratix_task_assign 同一把尺 —— 当前端点的 driver 必须是本项目的活跃 driver，否则 driver_not_active（不可重试；本工具没有 driver 入参，审计里的归属就是它）。',
-    '错误：driver_not_active（当前端点不是本项目的活跃 driver，不可重试）/ task_not_found（没有这条任务或它没有已完成的交付）/ illegal_transition（这条任务还没跑完，或它的交付已并回基线 —— 没有可废弃的东西）/ invalid_arguments（参数形状不对：task_id / reason 缺失或 reason 超长）/ internal_error（本进程没有 dataDir / 任务结果读口 / 血统探针，或写账本记审计失败）。',
+    '错误：driver_not_active（当前端点不是本项目的活跃 driver，不可重试）/ task_not_found（没有这条任务或它没有可废弃的交付）/ illegal_transition（这条任务还没跑完，或它失败了但失败现场还没落盘，或它的交付已并回基线 —— 没有可废弃的东西）/ invalid_arguments（参数形状不对：task_id / reason 缺失或 reason 超长）/ internal_error（本进程没有 dataDir / 任务结果读口 / 血统探针，或写账本记审计失败）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -1721,11 +1776,31 @@ export const deliveryDiscardTool: ToolSpec = {
       });
     }
     if (envelope.status !== 'completed') {
-      throw new McpToolError(
-        'illegal_transition',
-        `任务 ${taskId} 还没跑完（当前状态 ${envelope.status}）—— 交付还没成形，没有可废弃的东西`,
-        { hint: '等它跑到终态再决定并回还是废弃' }
-      );
+      // failed 终态（@since task_1797320297060_32）：失败交付也留着一份**保留工作区**，
+      //   同样压着同 base 的下一单（续 WIP 预检判 wip_touched_outside_allowed）——
+      //   但它连这个口都进不去（completed 之外一律「还没跑完」），父会话只剩 allowForeign 硬豁免。
+      //   主路：failed 收进来，前提是**失败现场已落盘**（拿不到 ⇒ 仍拒，hint 指路先落证）。
+      if (envelope.status === 'failed') {
+        const scene = await failureSceneOnDisk(host.dataDir, taskId, envelope);
+        if (!scene.present) {
+          throw new McpToolError(
+            'illegal_transition',
+            `任务 ${taskId} 的失败现场还没落盘 —— 没有可废弃的东西`,
+            {
+              hint:
+                '先落证：把失败现场留痕到 task-artifacts/<task_id>/（delivery.json 或 workspace.diff 任一份），' +
+                '再标废弃 —— 工作区一回收现场就只剩这些文件了；没有它们，宣告作废等于把失败证据扔了',
+            }
+          );
+        }
+      } else {
+        // running / queued / awaiting_approval / cancelled：逐字不变（等它跑到终态再决定）。
+        throw new McpToolError(
+          'illegal_transition',
+          `任务 ${taskId} 还没跑完（当前状态 ${envelope.status}）—— 交付还没成形，没有可废弃的东西`,
+          { hint: '等它跑到终态再决定并回还是废弃' }
+        );
+      }
     }
     // 并回判定：已并回 ⇒ 没有可废弃的东西（拒收）；判不了 ⇒ 照标，回执里如实标 verdict=unknown。
     const judged = judgeDeliveryEnvelope(envelope, host.deliveryLineage);
@@ -1762,6 +1837,12 @@ export const deliveryDiscardTool: ToolSpec = {
       ledger_file: DELIVERY_DISCARDS_FILE_NAME,
       audit_file: DELIVERY_DISCARD_AUDIT_FILE_NAME,
       poll: { tool: 'stratix_unmerged_deliveries', args: { instance_id: instanceId } },
+      // 废弃的是一条**失败**交付时多带一句说明（@since task_1797320297060_32）：
+      //   completed 的回执形状逐字不变（这个键只在 failed 分支出现）。
+      //   why 要说：status=discarded 说的是「废弃动作的结果」，不是任务相位 ——
+      //   父会话看回执要能一眼分出「废弃了一条失败交付」（它的条目不会进未并回清单：
+      //   那份清单只扫已完成交付）。
+      ...(envelope.status === 'failed' ? { task_status: 'failed' } : {}),
     }));
   },
 };
