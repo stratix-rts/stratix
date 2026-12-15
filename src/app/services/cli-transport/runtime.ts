@@ -584,6 +584,30 @@ export const KILL_ESCALATION_DELAY_MS = 2000;
 export const PROCESS_EXIT_DRAIN_TIMEOUT_MS = 250;
 
 /**
+ * 有界等待「进程真正退出」的宽限上界（ms）—— @since task_1797371362163_5。
+ *
+ * why 需要：killTree → exit 事件的通路本身是有界的（TERM → 2s KILL 兜底），但
+ *   runtime 的主循环里有两处**无界** await 这条通路 ——
+ *   ① `linesUntilProcessExit` 的 race 把 `processExit` 的 promise 当裁决依据，而
+ *   ② 主循环收尾处 `await processExit`。
+ *   exit 事件若因 any reason 未按时 settle（探针已证「监听器晚注册会错过 exit 事件」
+ *   这类实现缺陷；生产形态 probe11 已证正常注册时 ~1ms 触发），主循环就永不收尾，
+ *   终局 error（timeout / idle_timeout / aborted）永不产出 —— 上层任务面呈现的正是
+ *   「idle/硬超时双双失效、任务永久 running」的 1797068296346_27 事故形态。
+ * 取值口径：与 KILL_ESCALATION_DELAY_MS 同量级（杀树最迟 2s 收掉进程），再放宽到 4s ——
+ *   正常路径 exit 在毫秒级 settle，宽限只给「死得慢」的极端形态兜底；再长就纯属拖任务面。
+ */
+export const PROCESS_EXIT_SETTLE_GRACE_MS = 4000;
+
+/**
+ * 死亡取证等 exitDetail 的有界上界（ms）—— @since task_1797371362163_5。
+ * why 需要：collectDeathEvidence 会 await exitDetail；exit 事件不 settle 的同一形态下
+ *   它也不 settle ⇒ 终局 error 在取证处二次卡死。正常路径 exitDetail 毫秒级 settle，
+ *   到点没拿到就按「句柄没带退出细节」的既有回落口径处理（退出码反查 / null，不编造）。
+ */
+export const DEATH_EVIDENCE_EXIT_DETAIL_TIMEOUT_MS = 1000;
+
+/**
  * 有活子进程时的**累计静默宽限**系数 —— 豁免最长延续到「初始窗口 × IDLE_EXEMPTION_SILENCE_FACTOR」
  * （按本进程内累计静默时长计，一次输出活动就归零），@since task_1797208582527_41。
  *
@@ -880,7 +904,12 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
      */
     const collectDeathEvidence = async (exitCode: number): Promise<DeathGathering> => {
       const detail =
-        handle.exitDetail === undefined ? null : await handle.exitDetail.catch(() => null);
+        handle.exitDetail === undefined
+          ? null
+          : await Promise.race([
+              handle.exitDetail.catch(() => null),
+              delay(DEATH_EVIDENCE_EXIT_DETAIL_TIMEOUT_MS).then(() => null),
+            ]);
       let signal: string | null;
       if (detail !== null) {
         if (detail.signal !== null) {
@@ -1246,7 +1275,11 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       agentKills.push({ signal, at: Date.now(), targetPid: handle.pid, initiator });
     };
 
+    /** 最近一次杀树的发起方标签（死因链 / 结算宽限日志引用）：terminate 的 reason 即发起方。 */
+    let lastKillInitiator: string | null = null;
+
     const killTree = (initiator: string): void => {
+      lastKillInitiator = initiator;
       recordAgentKill('SIGTERM', initiator);
       try {
         handle.killTree('SIGTERM');
@@ -1262,11 +1295,35 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           logger(`[cli-transport] killTree(SIGKILL) 失败：${describe(error)}`);
         }
       }, KILL_ESCALATION_DELAY_MS);
+      // 杀树已发出 ⇒ 从这一刻起 exit 事件必须在宽限内 settle；武装点统一放在这里
+      //   （terminate 四类 + 结构化限流直杀全覆盖；进程已退出时早退，既有路径零改动）。
+      armExitSettleGrace();
     };
 
     const terminate = (reason: 'aborted' | 'timeout' | 'idle_timeout' | 'output_budget_exceeded'): void => {
       // 第一原因胜出：wall-clock、idle、取消可能同一拍落地，后到的不能改写失败分类。
       if (terminateReason !== null) return;
+      // —— 硬超时分类闭环（@since task_1797371362163_5）——
+      //   外层巡检在 deadline 已过之后才送达的 abort，只是 wall-clock 的**执行者**：
+      //   到点这个事实早已成立（本进程的 timer 因事件循环拥堵迟到没抢到首拍）。
+      //   此刻仍按 aborted 分类会让终态落成「已中断」，把超时事故伪装成人为取消
+      //   （真实事故 1797343931564_13：failed 文案「已中断：…兜底巡检强制收尾」）。
+      //   ⇒ deadline 已过 ⇒ 改按首因 timeout 收尾；deadline 未到（人为取消）照旧 aborted。
+      if (
+        reason === 'aborted' &&
+        wallClockArmed &&
+        !wallClockFired &&
+        effective.timeoutMs !== undefined &&
+        effective.timeoutMs > 0 &&
+        Date.now() - startedAt >= effective.timeoutMs
+      ) {
+        wallClockFired = true;
+        logger(
+          `[cli-transport] ${adapter.kind} abort 送达时 wall-clock ${effective.timeoutMs}ms 已过点 ` +
+            `（存活 ${Date.now() - startedAt}ms）：按首因 timeout 收尾（abort 只是到点的执行者）`
+        );
+        reason = 'timeout';
+      }
       terminateReason = reason;
       killTree(reason);
     };
@@ -1288,6 +1345,48 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     let processHasExited = false;
     let extendExitDrain: () => void = () => { /* 主进程退出前没有排干计时 */ };
+
+    // —— 结算有界宽限（@since task_1797371362163_5）——
+    //   killTree 的「进程真正退出」通路（exit 事件）若因任何原因不 settle（探针已证
+    //   「监听器晚注册会错过 exit 事件」这类实现缺陷；正常注册时毫秒级触发），主循环的
+    //   三处 await（stdout 退出裁决 race / `await processExit` / stderr 排干 race）
+    //   会全部悬死 ⇒ 终局 error（timeout / idle_timeout / aborted）永不产出。
+    //   terminate 时武装一次宽限：到点 exit 仍未 settle ⇒ 补 KILL、按已终止进程强制结算，
+    //   把三条 await 一并放行。正常路径 processExit 在毫秒级 settle 并把宽限定时器清掉
+    //   ⇒ 这套机制对既有行为零影响。
+    let settleGraceTimer: ReturnType<typeof setTimeout> | undefined;
+    let notifyForceSettle: (code: number) => void = () => { /* 占位 */ };
+    const forceSettleCode = new Promise<number>((resolve) => {
+      notifyForceSettle = resolve;
+    });
+    const forceSettleDrained = forceSettleCode.then(() => undefined);
+    const armExitSettleGrace = (): void => {
+      if (processHasExited) return; // 进程已退出：没有悬挂风险，不武装（既有路径零改动）。
+      settleGraceTimer = setTimeout(() => {
+        if (processHasExited || (terminateReason === null && !rateLimited)) return;
+        if (timer !== undefined) clearTimeout(timer);
+        if (idleTimer !== undefined) clearTimeout(idleTimer);
+        timer = undefined;
+        idleTimer = undefined;
+        // 退出码记 143（SIGTERM 的 POSIX 惯例码）：与 agentKills 账本里的 SIGKILL 一致
+        //   用「信号型死亡码」，终态翻译面照既有口径落「信号死亡」而不是编一个普通码。
+        const code = 143;
+        const signal = signalNameForExitCode(code) ?? 'SIGTERM';
+        logger(
+          `[cli-transport] ${adapter.kind} killTree（${lastKillInitiator ?? terminateReason}）后 ` +
+            `${PROCESS_EXIT_SETTLE_GRACE_MS}ms exit 事件仍未 settle：按已终止进程强制结算` +
+            `（退出码记 ${code}，信号名记 ${signal}），补发 KILL 后收尾`
+        );
+        recordAgentKill('SIGKILL', '结算宽限·exit 未 settle 强制收尾');
+        try {
+          handle.killTree('SIGKILL');
+        } catch (error) {
+          logger(`[cli-transport] 结算宽限兜底 killTree 失败：${describe(error)}`);
+        }
+        notifyForceSettle(code);
+        notifyExitDrainTimeout(); // stderr 排干 race 一并放行（正常路径由 extendExitDrain 触发）。
+      }, PROCESS_EXIT_SETTLE_GRACE_MS);
+    };
 
     /**
      * 最近一次输出活动的时刻（ms）—— 豁免预算的记账锚点（@since task_1797208582527_41）。
@@ -1518,8 +1617,10 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       processHasExited = true;
       if (timer !== undefined) clearTimeout(timer);
       if (idleTimer !== undefined) clearTimeout(idleTimer);
+      if (settleGraceTimer !== undefined) clearTimeout(settleGraceTimer);
       timer = undefined;
       idleTimer = undefined;
+      settleGraceTimer = undefined;
       extendExitDrain = () => {
         if (exitDrainTimer !== undefined) clearTimeout(exitDrainTimer);
         exitDrainTimer = setTimeout(() => {
@@ -1540,7 +1641,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       extendExitDrain();
       return code;
     });
-    const stdoutLines = linesUntilProcessExit(handle.stdout, processExit, exitDrainTimeout);
+    const stdoutLines = linesUntilProcessExit(handle.stdout, processExit, exitDrainTimeout, forceSettleDrained);
 
     // stderr 单独收着：CLI 把日志写 stderr 是常态，只有在**失败**时才是有用信息。
     //
@@ -1678,7 +1779,10 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         }
       }
 
-      const exitCode = await processExit;
+      // —— 结算有界宽限（@since task_1797371362163_5）——
+      // 结算宽限到点时 forceSettleCode 落地（-1）—— 只发生在「终止后 exit 不 settle」的
+      //   形态；正常路径 processExit 照旧赢下 race，取值逐字不变。
+      const exitCode = await Promise.race([processExit, forceSettleCode]);
       if (idleTimer !== undefined) clearTimeout(idleTimer);
       idleTimer = undefined;
       // 主进程退出不等于 stdio 已 EOF：后代可能继承并占住管道。正常路径排干 stderr；
@@ -1947,6 +2051,11 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
 const STDOUT_PROCESS_EXITED = Symbol('stdout-process-exited');
 const STDOUT_DRAIN_TIMED_OUT = Symbol('stdout-drain-timed-out');
 
+/** 到点 resolve 的定时 promise（结算宽限用）；不携带取消语义 —— race 输掉后放任其到点，无泄漏。 */
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
  * 逐行读 stdout，同时盯住主进程退出。退出后保留同一个 pending next 继续排干，
  * 不另发 next（否则竞速输掉的那次读取会吞掉一行）；排干到点则结束并交收尾报错。
@@ -1954,7 +2063,8 @@ const STDOUT_DRAIN_TIMED_OUT = Symbol('stdout-drain-timed-out');
 async function* linesUntilProcessExit(
   lines: AsyncIterable<string>,
   processExit: Promise<number>,
-  drainTimeout: Promise<void>
+  drainTimeout: Promise<void>,
+  forceSettle: Promise<void>
 ): AsyncGenerator<string> {
   const iterator = lines[Symbol.asyncIterator]();
   let exited = false;
@@ -1964,7 +2074,7 @@ async function* linesUntilProcessExit(
       pending,
       exited
         ? drainTimeout.then(() => STDOUT_DRAIN_TIMED_OUT)
-        : processExit.then(() => STDOUT_PROCESS_EXITED),
+        : Promise.race([processExit, forceSettle]).then(() => STDOUT_PROCESS_EXITED),
     ]);
     if (result === STDOUT_PROCESS_EXITED) {
       exited = true;

@@ -3495,6 +3495,46 @@ describe('worker 会话 id 记账（steer S1）：所有任务都记下并随快
 // ============================================================================
 
 describe('steer（S2）：运行中追加指令，中止当前轮后续一轮', () => {
+  test('续轮换新进程：重 spawn 后按轮重走（执行开始留痕 + 同 session 续一轮）', async () => {
+    const stuck = gated(
+      [{ type: 'session', sessionId: 'sess-a' }, { type: 'message', text: '第一轮做到一半' }],
+      [{ type: 'error', code: 'aborted', message: 'aborted' }]
+    );
+    const h = makeHarness({
+      withSessions: true,
+      scripts: [
+        stuck.script,
+        scripted(
+          { type: 'message', text: '按追加指令做完了' },
+          { type: 'done', exitCode: 0, text: '按追加指令做完了', sessionId: 'sess-a' }
+        ),
+      ],
+    });
+    const task = assign(h, '原始任务');
+    await flush();
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'running' });
+
+    const outcome = await h.service.steerTask(task.id, '改成往东', 'xunji');
+    expect(outcome).toEqual({ ok: true, taskId: task.id, status: 'running', mode: 'resume' });
+    stuck.release();
+    await flush();
+
+    // 续轮是**新的 spawn**（换新进程写事件）：idle / wall-clock 按轮计时随本轮重新武装。
+    expect(h.calls).toHaveLength(2);
+    expect(h.calls[1].options?.sessionId).toBe('sess-a');
+    // 换轮留痕：连续两条「执行开始」step（首轮 + 续轮各一条），续轮 detail 标明续轮身份。
+    const starts = h
+      .sessionEvents()
+      .filter((event) => event.type === 'step')
+      .map((event) => event.payload)
+      .filter((payload) => payload.label === '执行开始');
+    expect(starts).toHaveLength(2);
+    expect(starts[1]!.detail).toContain('追加指令续轮');
+    expect(starts[1]!.detail).toContain('mode=resume');
+    // 全程不 failed。
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'completed', output: '按追加指令做完了' });
+  });
+
   test('有会话 id ⇒ resume：同 session 续一轮、只发追加指令、全程不 failed', async () => {
     const stuck = gated(
       [{ type: 'session', sessionId: 'sess-a' }, { type: 'message', text: '第一轮做到一半' }],

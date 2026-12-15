@@ -6258,6 +6258,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       let wait: TaskDeliveryQueueWait | null = null;
       try {
         const transport = transportFor(kind, task.id);
+        // 续轮换新进程（@since task_1797371362163_5）：续轮是**新的 spawn** ⇒ idle / wall-clock
+        //   都按轮计时、随本轮 spawn 重新武装（mission-governance 口径）。沿用首轮的
+        //   「执行开始」事件名留痕，会话面读「执行开始 → … → 执行开始」即知换轮边界 ——
+        //   否则换轮进程毫无开工痕迹（6258 缺口）。
+        recorder.step(task.id, '执行开始', `agent=${kind}；追加指令续轮 mode=${steer.mode}`);
         recorder.step(task.id, '追加指令后续一轮', `mode=${steer.mode}`);
         // 重投环（有界）：busy 判定命中或已在排队现场 ⇒ 按模块节奏退避后重投；窗口耗尽或
         // 等待中被 abort ⇒ 跳出（耗尽退回受理表 / abort 走既有收尾）。其余路径全部 return。
@@ -6665,6 +6670,20 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     let output = '';
     let sawSessionEvent = false;
     const cwd = lease?.cwd ?? resolveDispatchCwd(cwdProvider, logger, character.id);
+    /**
+     * 空闲看门狗裁决回执（@since task_1797371362163_5）：审批续段此前**不带** onIdleCheck
+     *   （6258 缺口）⇒ 续段静默死时任务面没有「空闲看门狗检查」留痕（裁决本身不受影响
+     *   —— 传输层一直按 null 回执口径工作）。口径与 6205 完全一致：只报事实，裁决归传输层。
+     */
+    const onIdleCheck = (info: IdleCheckInfo): void => {
+      recorder.step(
+        task.id,
+        '空闲看门狗检查',
+        `静默 ${Math.round(info.silenceMs)}ms；主进程${info.rootAlive ? '仍活' : '已死'}` +
+          `；活跃子进程 ${info.activeChildren}` +
+          `；裁决 ${info.action === 'kill' ? '判死 idle_timeout' : '豁免顺延'}`
+      );
+    };
     try {
       const transport = transportFor(kind, task.id);
       // 会话埋点（@since v3.46，task_105）：关键节点三 —— 计划已批准，续段执行。
@@ -6673,6 +6692,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         sessionId,
         signal: activeRuns.get(task.characterId)?.controller.signal,
         ...executionOptionsFor(task),
+        onIdleCheck,
         // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 同 runTask 一口径。
         cwd,
         executionEnvironment: lease?.executionEnvironment ?? {},
