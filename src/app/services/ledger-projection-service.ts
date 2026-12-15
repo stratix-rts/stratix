@@ -47,13 +47,13 @@ import {
   type LedgerTaskRow,
 } from '../../core/ledger/ledger-projection';
 
-import { canonicalProjectId } from './project-data-paths';
 import type { SqliteDatabaseLike } from './persistence/game-save-dao';
 import {
   listTaskPage,
   type TaskPageFilter,
   type TaskResultView,
 } from './persistence/task-record-dao';
+import { canonicalProjectId } from './project-data-paths';
 
 // ============================================================================
 // 形状（导出供单测断言与 CLI 对齐口径）

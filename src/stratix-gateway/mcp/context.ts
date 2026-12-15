@@ -24,7 +24,6 @@ import {
   readInstanceWorldState,
 } from '../../app/services/persistence/instance-loader-mirror';
 import type { LabelStore } from '../../app/services/persistence/label-store';
-import type { ProjectRegistryService } from '../../app/services/project-registry';
 import { createSessionReader } from '../../app/services/persistence/session-reader';
 import {
   listInFlightTasksAcrossInstances,
@@ -33,6 +32,7 @@ import {
   type PersistedTaskRecord,
 } from '../../app/services/persistence/task-record-dao';
 import type { ResidualAdoptionOutcome } from '../../app/services/persistence/task-world-adoption';
+import type { ProjectRegistryService } from '../../app/services/project-registry';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import type { ReviewService } from '../../app/services/review-service';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';

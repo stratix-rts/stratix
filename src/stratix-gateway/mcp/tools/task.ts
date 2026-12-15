@@ -139,13 +139,13 @@ import {
   loadTaskById,
   type PersistedTaskRecord,
 } from '../../../app/services/persistence/task-record-dao';
+import { aggregateByProject } from '../../../app/services/project-aggregate';
+import { canonicalInstanceId, canonicalProjectId } from '../../../app/services/project-data-paths';
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
 import type { TaskResultListPage, TaskWaitResult } from '../../../app/services/task-result';
 import { MAX_TASK_STEER_INSTRUCTION_LEN } from '../../../app/services/task-service';
 import { prepareWorktreeIgnoredFiles } from '../../../app/services/task-workspace-lifecycle-node';
 import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
-import { canonicalInstanceId, canonicalProjectId } from '../../../app/services/project-data-paths';
-import { aggregateByProject } from '../../../app/services/project-aggregate';
 import {
   DEFAULT_EXTERNAL_TASK_DRIVER,
   MAX_TASK_DRIVER_LENGTH,

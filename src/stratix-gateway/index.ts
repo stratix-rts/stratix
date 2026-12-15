@@ -24,10 +24,6 @@ import express, { json as expressJson, static as expressStatic } from 'express';
 import { ensureDirSync } from 'fs-extra';
 
 import { createAtlasInstanceService } from '../app/services/atlas-instance-service';
-import {
-  DEFAULT_INSTANCE_ID,
-  type ProjectInstanceView,
-} from '../core/types';
 import type { ChatTransportPort } from '../app/services/chat-service';
 import { createGitDeliveryLineageProbeNode } from '../app/services/delivery-lineage-node';
 import { createDeliveryMergeNode } from './service/delivery-merge-node';
@@ -90,6 +86,10 @@ import { emitCommand, emitWorldEvent, onWorldEvent } from '../core/bus';
 import { resolveFanoutLimits } from '../core/dispatch';
 import { worldStore } from '../core/store';
 import { DEFAULT_EXTERNAL_TASK_DRIVER, DEFAULT_TASK_DRIVER } from '../core/task';
+import {
+  DEFAULT_INSTANCE_ID,
+  type ProjectInstanceView,
+} from '../core/types';
 import { OpenClawConnectionStore } from '../stratix-data-store/OpenClawConnectionStore';
 import { initializeDatabase } from '../stratix-database';
 import { createNocoDBService, type NocoDBServiceOptions } from '../stratix-nocodb';
@@ -356,8 +356,12 @@ export async function startGatewayService(
   //   一个服务进程管 N 个项目 —— 每个项目登记一个 git 检出路径，派单 worktree 以它为基址。
   //   落盘 = `<dataDir>/project-registry.json`（原子写）+ `<dataDir>/project-registry-audit.jsonl`（append-only）。
   //   why 放在组合根：注册表是**进程里唯一一份**（MCP 项目域四件 / 派单根解析 / 兼容别名层共用）。
-  let publishRegisteredProjects: (() => void) | undefined;
-  let materializeProjectRoles: ProjectRoleMaterializer | undefined;
+  //   两个挂载点都要等 boot 之后才有（要 service.store）⇒ 用一个可变挂载盒接着
+  //   （为什么不用裸 let：赋值点在声明之后 ⇒ prefer-const 会判它「只赋一次」）。
+  const projectHooks: {
+    publishRegisteredProjects?: () => void;
+    materializeProjectRoles?: ProjectRoleMaterializer;
+  } = {};
   const projectRegistry: ProjectRegistryService = createProjectRegistryService({
     source: createNodeProjectRegistrySource(dataDir, (line) => console.log(line)),
     inspectCheckout: inspectNodeCheckout,
@@ -379,12 +383,12 @@ export async function startGatewayService(
         };
         instanceRegistry.upsert(view);
         atlasWorkspaceStore.save(instanceRegistry.list().filter((item) => item.instanceId !== DEFAULT_INSTANCE_ID));
-        publishRegisteredProjects?.();
+        projectHooks.publishRegisteredProjects?.();
       },
     },
     // 默认角色物化（项目模型字段）：项目登记后名下就有自己的角色，可直接派单。
     //   装配在 boot 之后（要 service.store 才能把角色发布进实体镜像）⇒ 用可变引用接上。
-    materializeRoles: (projectId, roles) => materializeProjectRoles?.(projectId, roles),
+    materializeRoles: (projectId, roles) => projectHooks.materializeProjectRoles?.(projectId, roles),
   });
   // 编排链的**实例维度**接线（@since v3.3，task_206 / M2-09）：agent 的工作目录 =
   //   **实例注册表查到的 path**（不再由调用方自带 projectPath —— 该链路已退役）。
@@ -527,11 +531,11 @@ export async function startGatewayService(
   serviceBooted = true;
   const service = booted.service;
   // 项目登记变更后把「项目 → 实例清单」这条同步广播到世界态（别名层变了，世界态要跟上）。
-  publishRegisteredProjects = (): void => {
+  projectHooks.publishRegisteredProjects = (): void => {
     publishProjectInstances(service.store, instanceRegistry);
   };
   // 默认角色物化口（要 service.store —— 物化完把角色发布进该项目的实体镜像）。
-  materializeProjectRoles = createProjectRoleMaterializer({
+  projectHooks.materializeProjectRoles = createProjectRoleMaterializer({
     db: db.getDatabase() as unknown as SqliteDatabaseLike,
     store: service.store,
     logger: (line) => console.log(line),

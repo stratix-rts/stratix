@@ -87,8 +87,6 @@ import {
   type EvalOptimizeReconcileEntry,
 } from '../../app/services/eval-optimize-loop';
 import type { GoalPumpHooks } from '../../app/services/goal-service';
-import { canonicalProjectId } from '../../app/services/project-data-paths';
-import type { ProjectRegistryService } from '../../app/services/project-registry';
 import type { IntegrationPipeline } from '../../app/services/integration-pipeline';
 import { createNodeIntegrationPipeline } from '../../app/services/integration-pipeline-node';
 import { createSqliteAgentAssignmentStore } from '../../app/services/persistence/agent-assignment-dao';
@@ -150,6 +148,8 @@ import {
 } from '../../app/services/persistence/task-world-adoption';
 import { createProjectContextProvider } from '../../app/services/project-context';
 import { createProjectContextLoader } from '../../app/services/project-context-loader';
+import { canonicalProjectId } from '../../app/services/project-data-paths';
+import type { ProjectRegistryService } from '../../app/services/project-registry';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import { createResumePumpHandoff } from '../../app/services/resume-pump-handoff';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';

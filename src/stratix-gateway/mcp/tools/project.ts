@@ -24,12 +24,11 @@
  * @since task_1797345040499_19（project-register-r1）
  */
 
-import { McpToolError, toToolResult } from '../envelope';
-import { optionalBoolean, optionalObject, optionalString, optionalStringArray, requireString } from '../args';
-import type { McpHost, ToolSpec } from '../types';
-
 import { aggregateByProject, type ProjectAggregateEntry } from '../../../app/services/project-aggregate';
 import { LEGACY_PROJECT_ID_MAP } from '../../../app/services/project-data-paths';
+import { optionalBoolean, optionalObject, optionalString, optionalStringArray, requireString } from '../args';
+import { McpToolError, toToolResult } from '../envelope';
+import type { McpHost, ToolSpec } from '../types';
 
 import { SCOPE_TOKEN_ARG_PROPERTY } from './pull';
 
