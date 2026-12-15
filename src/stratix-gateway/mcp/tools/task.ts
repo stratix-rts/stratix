@@ -154,7 +154,6 @@ import {
   DEFAULT_TASK_IDLE_TIMEOUT_MS,
   DEFAULT_TASK_MAX_OUTPUT_EVENTS,
   DEFAULT_TASK_TIMEOUT_MS,
-  DEFAULT_INSTANCE_ID,
   MAX_TASKS,
   MAX_TASK_PROMPT_LEN,
   MAX_TASK_SUMMARY_LEN,
@@ -179,7 +178,13 @@ import { McpToolError, toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
 
 import { breakerGateBlock } from './breaker-gate';
-import { CHARACTER_NOT_IN_ACTIVE_INSTANCE, guardCharacter } from './common';
+import {
+  CHARACTER_NOT_IN_ACTIVE_INSTANCE,
+  guardCharacter,
+  readCharacterWorldState,
+  readWorldState,
+  resolveCharacterInstance,
+} from './common';
 // 交付废弃账本读口（@since task_1797304699299_13）：续 WIP 预检要问「哪些交付已被宣告废弃」——
 //   已废弃的交付留下的工作区不再计入越界触点（账本本体与标记口在 governance.ts）。
 import { readDeliveryDiscards } from './governance';
@@ -1552,7 +1557,7 @@ export const taskAssignTool: ToolSpec = {
           ok: true,
           // 幂等重放：title 回显**本次调用**给的值（重放时调用方一般带同样的 title；
           // 没带就如实回 null —— 回执只说本次调用说了什么，不替既有任务编标题）。
-          data: assignmentReceipt(existing, host.getWorldState(), origin, true, title,
+          data: assignmentReceipt(existing, readCharacterWorldState(host, existing.characterId), origin, true, title,
             timeoutWarningFor(existing)),
         });
       }
@@ -1619,8 +1624,14 @@ export const taskAssignTool: ToolSpec = {
     // ── 前置守门（与 app 层 guardTaskCharacter 同一份判定口径；app 层出队时仍会再守一次）──
     //   findCharacterRecord（mission_1796650494948_11 R2）：store 里没有时回查在档角色 ——
     //   「在档但被换出活跃副本」与「不存在」分开报；两档都是拒绝，不放宽守门。
-    guardCharacter(state, characterId, 'assign', host.findCharacterRecord);
-    const character = state.characters.find((item) => item.id === characterId);
+    // ★ 路线 B（task_1797315546311_14）：守门读**角色归属副本**那份（按副本取数，缺省沙盒）——
+    //   界面切副本 / 退大厅不再把名册读空（2026-12-07 事故正面：派单不再回 unknown_character）。
+    //   归属解析口径见 common.resolveCharacterInstance（先认活 store，再认驾驶面那份）。
+    //   其余前置判据（幂等键、mission 在档、容量）仍读活 store：它们必须与 core 写路径同一把尺。
+    const characterInstance = resolveCharacterInstance(host, characterId);
+    const drivingState = readWorldState(host, characterInstance);
+    guardCharacter(drivingState, characterId, 'assign', host.findCharacterRecord);
+    const character = drivingState.characters.find((item) => item.id === characterId);
     const agentKind = character?.agentKind ?? null;
     // referenceFiles 能力预检：与 S1 路径校验同属受理前守门，必须先于 dispatchCommand。
     // 不支持的通道明确拒收；绝不让 buildArgs 静默忽略图片，也不把路径改写成文本提示。
@@ -1641,7 +1652,9 @@ export const taskAssignTool: ToolSpec = {
         }
       );
     }
-    const instanceId = character?.instanceId ?? state.activeInstanceId ?? DEFAULT_INSTANCE_ID;
+    // driver 作用域 = **角色归属副本**（缺省沙盒）—— 不再跟着界面当前装的那本副本走：
+    //   界面切副本 / 退大厅不该把「这个副本的 driver 是不是活跃」的判定改掉（路线 B 的读数分层）。
+    const instanceId = character?.instanceId ?? characterInstance;
     const driverRejection = host.drivers?.authorize(instanceId, driver);
     if (driverRejection) {
       throw new McpToolError('driver_not_active', driverRejection, {
@@ -1874,7 +1887,10 @@ export const taskAssignTool: ToolSpec = {
     }
 
     // ── 派单：只发 core 命令，落库与相位由 core 状态机裁决 ──
-    const before = new Set((state.tasks ?? []).map((task) => task.id));
+    // 差分基准读**活 store**（写后回读也读活 store）：写落在 store 当前装的那本副本里，
+    // 差分的前后两端必须读同一处，否则会把「已落地」误报成「未落地」（路线 B 的读数分层：
+    // 驾驶面读数按副本，写后核对按落点 —— 见报告考据清单）。
+    const before = new Set((host.getWorldState().tasks ?? []).map((task) => task.id));
     // 派单**前**的 Notice 快照：core 的拒收走 Notice（同步落库，回执据此分辨
     //   「命令没人接管」与「core 拒收」—— 两者排查方向完全不同）。
     // 快照是**有界**的：只认这次派单之后新增的 Notice，几分钟前的旧 Notice 不算这次的。
@@ -1926,7 +1942,7 @@ export const taskAssignTool: ToolSpec = {
 
     // 回执证据（@since task_1797257833770_50）：预检说话时才挂 wipPreflight 键 ——
     //   无探针 / 判不了 / 真没有 WIP 的回执形状与旧版**逐字不变**。
-    const receipt = assignmentReceipt(created, host.getWorldState(), origin, false, title,
+    const receipt = assignmentReceipt(created, readCharacterWorldState(host, created.characterId), origin, false, title,
       timeoutWarningFor(created));
     return toToolResult({
       ok: true,
@@ -2148,7 +2164,9 @@ export const taskStatusTool: ToolSpec = {
     const fromStore = storeTask !== undefined;
     // 缺省超时警告（task_1797313713300_6·b）：任务详情与受理回执同一函数、同一结论。
     const timeoutDefaultWarning = timeoutWarningFor(task);
-    const state = host.getWorldState();
+    // 角色名取**角色归属副本**那份读数（路线 B：读数按副本，归属由 common.resolveCharacterInstance 解析）——
+    // 界面切副本 / 退大厅不再让回执里的角色名读空（它跟着界面的活 store 走）。
+    const state = readCharacterWorldState(host, task.characterId);
 
     const character = state.characters.find((c) => c.id === task.characterId);
     const summary = !fromStore && task.status === 'completed'

@@ -13,10 +13,13 @@
 import type { ContextFileStore } from '../../app/services/context-file';
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
 import type { EvalOptimizeLoopReader } from '../../app/services/eval-optimize-loop';
-import type { EvalOptimizeDecisionPort } from './types';
 import type { GapLedger } from '../../app/services/gap-ledger';
 import type { CapabilityStore } from '../../app/services/persistence/capability-store';
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
+import {
+  ensureInstanceMirror,
+  readInstanceWorldState,
+} from '../../app/services/persistence/instance-loader-mirror';
 import type { LabelStore } from '../../app/services/persistence/label-store';
 import { createSessionReader } from '../../app/services/persistence/session-reader';
 import {
@@ -59,7 +62,7 @@ import { createMissionManager } from '../../core/mission';
 import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
 import type { SessionReadPort } from '../../core/session/types';
 import { worldStore, type CoreStore } from '../../core/store';
-import type { CharacterView, HudCommand } from '../../core/types';
+import type { CharacterView, HudCommand, ProjectInstanceId } from '../../core/types';
 import { getDatabase } from '../../stratix-database';
 import { readTaskOutputFromDb } from '../service/storage';
 import type {
@@ -67,7 +70,8 @@ import type {
   TaskPathAuthorizationOutcome,
 } from '../service/task-path-authorization';
 
-import type { GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, ProgramMcpPort, TaskReferenceFileProbe, WipTouchedFilesProbe } from './types';
+import type { EvalOptimizeDecisionPort , GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, ProgramMcpPort, TaskReferenceFileProbe, WipTouchedFilesProbe } from './types';
+
 
 
 export interface CoreMcpHostOptions {
@@ -391,6 +395,9 @@ export function createCoreMissionTokenHistoryReader(input: {
 
 export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
   const store = options.store ?? worldStore;
+  // 各副本的实体镜像（task_1797315546311_14 · 路线 B）：按副本取数要有地方可取 ——
+  // 组合根装 loader 时也会装（幂等），这里再兜一次（stdio 等没有 loader 的宿主）。
+  ensureInstanceMirror(store);
   const dispatch = options.dispatch ?? emitCommand;
   const readOutput = options.readTaskOutput ?? readTaskOutputFromDatabase;
   const sendChatRound = options.sendChatRound;
@@ -434,6 +441,11 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
 
   const host: McpHost & MissionTokenHistoryPort = {
     getWorldState: () => store.getState(),
+    // 按副本读世界态（@since task_1797315546311_14 · 路线 B）：驾驶面按副本显式取数，
+    // 缺省默认沙盒；界面切副本 / 退大厅不再把驾驶面读空。实现 = app 层的各副本实体镜像
+    // （活动副本直接给活 store ⇒ 零漂移）。
+    getWorldStateForInstance: (instanceId: ProjectInstanceId) =>
+      readInstanceWorldState(store, instanceId),
     dispatchCommand: (command: HudCommand) => {
       dispatch(command);
     },

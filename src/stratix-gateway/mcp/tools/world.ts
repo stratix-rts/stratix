@@ -28,7 +28,7 @@ import {
 import { McpToolError, toToolResult } from '../envelope';
 import type { ToolSpec } from '../types';
 
-import { characterOnline } from './common';
+import { characterOnline, readWorldState } from './common';
 
 /** 快照可返回的全部段（与 spec §2.1 的 filters.domains 词表一致；schema 枚举同步自这张表）。 */
 const DOMAINS = ['units', 'missions', 'tasks', 'characters', 'notices'] as const;
@@ -196,6 +196,7 @@ export const worldSnapshotTool: ToolSpec = {
     'filters.domains 含 notices 时返回拒因/事件通知投影（level/text/source/created_at/expires_at），',
     '只含未过期项（expiresAt 已过期的自动滤除，source 缺省回 null）；notices 不在缺省四段里，要显式指定。',
     '不返回角色人设全文与任务输出全文。错误：invalid_arguments（过滤器取值非法）。',
+    '读的是**驾驶面那本副本**（缺省默认沙盒 wsp_sandbox）的现状：界面切副本 / 退大厅不再改这份快照（notices 段是进程级通知，不分副本）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -253,7 +254,7 @@ export const worldSnapshotTool: ToolSpec = {
   readOnly: true,
   handler: (args, host) => {
     const filters = readFilters(args);
-    const state = host.getWorldState();
+    const state = readWorldState(host);
 
     const data: Record<string, unknown> = { taken_at: Date.now() };
     const totals: Record<string, number> = {};

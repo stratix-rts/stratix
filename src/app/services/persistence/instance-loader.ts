@@ -36,6 +36,8 @@ import {
   type ProjectInstanceView,
 } from '../../../core/types';
 
+import { ensureInstanceMirror, publishInstanceEntities } from './instance-loader-mirror';
+
 // ============================================================================
 // 端口两侧的依赖（都是**窄接口** —— 实现方可以换，端口形状不变）
 // ============================================================================
@@ -215,6 +217,10 @@ function inspectRegistered(registry: InstanceRegistry, pathExists: (path: string
  */
 export function createInstanceLoader(options: InstanceLoaderOptions): InstanceLoaderPort {
   const { store, registry, source, pathExists } = options;
+  // 各副本的实体镜像（task_1797315546311_14 · 路线 B）：本 store 换副本时整份替换，
+  // 镜像负责把「换走的那本副本的实体」留一份给按副本取数的读数层（MCP 驾驶面）。
+  // 装在组合根必经的这条路上 ⇒ 开机那一刻起镜像就在（不靠读数层来不早到晚地补）。
+  ensureInstanceMirror(store);
 
   const inspect = (instanceId: ProjectInstanceId): InstanceInspection =>
     instanceId === DEFAULT_INSTANCE_ID
@@ -243,6 +249,9 @@ export function createInstanceLoader(options: InstanceLoaderOptions): InstanceLo
     } catch {
       return { ok: false, reason: 'load-failed' };
     }
+    // 这本副本的权威快照显式 publish 给各副本镜像（task_1797315546311_14 · 路线 B）：
+    // 切进**空副本**时订阅回调看不出「这是整份替换」，镜像里那本副本会留着上次的旧内容。
+    publishInstanceEntities(store, instanceId, snapshot);
     return { ok: true };
   };
 

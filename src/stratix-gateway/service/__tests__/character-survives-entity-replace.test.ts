@@ -16,10 +16,13 @@
  *      （mission_228 S2：五条写命令同步落 characters 表）。事故版本 `3a8f4bb3` 没有写穿 ⇒
  *      新角色只活在 store 与防抖快照里，替换之后读不回来 ⇒ 这条在 `3a8f4bb3` 上红。
  *   ② **在档但被换出活跃副本 ⇒ 自解释错误码**（R2，task_1796761030598_19 改钉；上一轮是「现状断言
- *      （未修的缺口）」）：停在别的副本期间，本副本角色对角色守门是 character_not_in_active_instance
- *      （不再是 unknown_character）—— 守门照旧拒绝，但拒绝的理由说对了：角色在档，只是世界态跟着
- *      HUD 的活跃副本走、被整份替换换出。⚠️ 名册跟着活跃副本走这件事本身**没有修**（改不改由 owner
- *      另行拍板）；「切回本副本后恢复」的断言留着。
+ *      （未修的缺口）」）：停在别的副本期间，**store（界面投影）里**本副本角色对角色守门是
+ *      character_not_in_active_instance（不再是 unknown_character）—— 守门照旧拒绝，但拒绝的理由
+ *      说对：角色在档，只是 store 跟着 HUD 的活跃副本走、被整份替换换出。
+ *      ★ **路线 B 之后（task_1797315546311_14 · mission_1797313734725_10，owner 拍板两次）**：
+ *      MCP 驾驶面**按副本显式取数、缺省默认沙盒** —— 驾驶面读的那一份名册**不再被界面切副本换空**
+ *      （本用例新增断言：驾驶面那份读数里，沙盒角色仍过得了守门）。
+ *      「切回本副本后恢复」的断言留着（store 侧的事实没变）。
  *   ③ **副本切换日志**（R2）：activeInstanceId 每变一次，logger 收到一行（替换前后的角色数 / 在办任务数）。
  */
 
@@ -29,6 +32,7 @@ import * as path from 'path';
 
 import { ensureGameSaveTables } from '../../../app/services/persistence/game-save-dao';
 import { createInMemoryInstanceRegistry } from '../../../app/services/persistence/instance-loader';
+import { readInstanceWorldState } from '../../../app/services/persistence/instance-loader-mirror';
 import { emitCommand, resetBus } from '../../../core/bus';
 import { createStore, type CoreStore } from '../../../core/store';
 import { DEFAULT_INSTANCE_ID, type CharacterView, type WorldState } from '../../../core/types';
@@ -257,6 +261,15 @@ describe('整份替换之后角色守门读 characters 不丢角色（mission_17
       expect(error.hint).toBe(
         '让界面切回该角色所在的副本，或重启服务（开机会从快照与库整份恢复名册）；不要换 id 重试'
       );
+
+      // ★ 路线 B（task_1797315546311_14）：**驾驶面按副本取数**（缺省默认沙盒）——
+      //   界面停在别的副本期间，驾驶面读的那一份名册**仍是沙盒的**（不再被整份替换换空）：
+      //   角色守门过得了「在名册里」这一关（停在下一关：CLI 未检出 —— 夹具 detectAgents: false）。
+      const drivingGate = (characterId: string) =>
+        gateCode(readInstanceWorldState(store, DEFAULT_INSTANCE_ID), characterId, booted.resolveCharacter);
+      expect(drivingGate('ch-snap')).toBe('agent_not_installed');
+      // 界面投影那份照旧只看到活跃副本（投影语义不变）。
+      expect(store.getState().characters.some((c) => c.id === 'ch-snap')).toBe(false);
 
       // 切回本副本 ⇒ 又能过（「间歇性」的另一半：不是角色没了，是这一轮替换没带上它）。
       await enter(store, DEFAULT_INSTANCE_ID);

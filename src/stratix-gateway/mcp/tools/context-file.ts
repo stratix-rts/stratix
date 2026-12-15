@@ -17,12 +17,14 @@ import {
   type ContextFileSnapshot,
   type ContextFileStore,
 } from '../../../app/services/context-file';
-import { DEFAULT_INSTANCE_ID, type WorldState } from '../../../core/types';
+import { DEFAULT_INSTANCE_ID } from '../../../core/types';
 import { optionalString, requireString } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
 
-const INSTANCE_ID_DESCRIPTION = '项目实例 id；缺省为当前活跃实例，无活跃实例时为默认沙盒。';
+const INSTANCE_ID_DESCRIPTION =
+  '项目实例 id；缺省为**默认沙盒**（wsp_sandbox）—— 驾驶面按副本显式取数，界面切副本 / 退大厅不再改这份默认值；' +
+  '要读写别的副本就显式传 instance_id。';
 const SOURCE_DESCRIPTION = '来源标记：谁写的（如 autopilot / copilot / 角色名）；1–32 位小写字母、数字、_ . : -。';
 
 function contextStore(host: McpHost): ContextFileStore {
@@ -34,8 +36,15 @@ function contextStore(host: McpHost): ContextFileStore {
   return host.contextFile;
 }
 
-function resolveInstanceId(args: Readonly<Record<string, unknown>>, state: WorldState): string {
-  return optionalString(args, 'instance_id') ?? state.activeInstanceId ?? DEFAULT_INSTANCE_ID;
+/**
+ * 这次读写的是**哪本副本**的上下文文件。
+ *
+ * ★ 路线 B（task_1797315546311_14）：缺省 = **默认沙盒**，不再取界面当前所在的副本 ——
+ *   MCP 驾驶面按副本显式取数（docs/COMMAND-PARITY.md 的 project.enter / exit 裁决：
+ *   MCP 不持有「当前项目」视图态）。要读写别的副本就显式传 instance_id（入参契约未变）。
+ */
+function resolveInstanceId(args: Readonly<Record<string, unknown>>): string {
+  return optionalString(args, 'instance_id') ?? DEFAULT_INSTANCE_ID;
 }
 
 /** 把存储层的分类错误翻译成 MCP 错误码；其它异常原样抛出（崩溃不冒充业务失败）。 */
@@ -94,7 +103,7 @@ export const contextGetTool: ToolSpec = {
   readOnly: true,
   handler: (args, host) => {
     const store = contextStore(host);
-    const instanceId = resolveInstanceId(args, host.getWorldState());
+    const instanceId = resolveInstanceId(args);
     const snapshot = runContext(() => store.read(instanceId));
     return toToolResult({ ok: true, data: snapshotData(snapshot) });
   },
@@ -132,7 +141,7 @@ export const contextAppendTool: ToolSpec = {
     const store = contextStore(host);
     const text = requireString(args, 'text');
     const source = requireString(args, 'source');
-    const instanceId = resolveInstanceId(args, host.getWorldState());
+    const instanceId = resolveInstanceId(args);
     const snapshot = runContext(() => store.append(instanceId, { text, source, at: Date.now() }));
     const lines = snapshot.content.split('\n').filter((line) => line.length > 0);
     return toToolResult({
@@ -179,7 +188,7 @@ export const contextCompactTool: ToolSpec = {
     const store = contextStore(host);
     const content = requireString(args, 'content');
     const source = requireString(args, 'source');
-    const instanceId = resolveInstanceId(args, host.getWorldState());
+    const instanceId = resolveInstanceId(args);
     const previous = runContext(() => store.read(instanceId));
     const snapshot = runContext(() => store.compact(instanceId, { text: content, source, at: Date.now() }));
     return toToolResult({
