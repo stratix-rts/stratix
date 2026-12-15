@@ -54,6 +54,7 @@ import { DEFAULT_WORLD_BOUNDS } from '../camera/camera-math';
 import { stableHash } from './replay-board';
 import {
   resolveByPriority,
+  type ReplayPriorityResolution,
   type ReplayPrioritySource,
   type ReplayVersionSource,
   type TimelineVersionAt,
@@ -408,13 +409,22 @@ export function unitPoseForTasks(
   return unitPoseAt(characterId, at, [beat], [], buildings, bounds);
 }
 
-/** 该任务在 t 时刻的相位（有事件按事件；没事件沿用建筑板给的相位）。 */
+/**
+ * 该任务在 t 时刻的相位仲裁结果（**值 + 档位一起给**）：
+ * 有事件按事件（`event`）；没事件沿用建筑板给的相位（`snapshot`）；
+ * 板也没给 ⇒ 双缺省底「排队中」（`fallback-default`）。
+ *
+ * why 返回整个 resolution 而不是只返回值：{@link BuildingPose.phaseSource} 要如实标注
+ *   这份相位来自哪一档 —— R4 修正：此前 worldAt 在外层又包了一层 resolveByPriority，
+ *   把本函数的返回值当「事件档」再仲裁一次 ⇒ 无事件时档位被误标成 `event`。
+ *   仲裁只发生一次，档位原样透出（表驱动测试钉住三档各自可见）。
+ */
 function buildingPhaseAt(
   taskId: string,
   t: number,
   dayEvents: readonly ReplayBeat[],
   fallback: TaskPhaseKey
-): TaskPhaseKey {
+): ReplayPriorityResolution<TaskPhaseKey> {
   let best: ReplayBeat | null = null;
   for (const beat of dayEvents) {
     if (beat.at > t) continue;
@@ -427,7 +437,7 @@ function buildingPhaseAt(
     event: best ? phaseForBeat(best) : null,
     snapshot: fallback,
     fallback: 'queued',
-  }).value;
+  });
 }
 
 function stationLitAt(
@@ -439,7 +449,7 @@ function stationLitAt(
   return (building.dependsOn ?? []).every((dependencyId) => {
     const upstream = buildings.find((candidate) => candidate.id === dependencyId);
     return upstream !== undefined
-      && buildingPhaseAt(dependencyId, t, dayEvents, upstream.phase) === 'completed';
+      && buildingPhaseAt(dependencyId, t, dayEvents, upstream.phase).value === 'completed';
   });
 }
 
@@ -480,12 +490,9 @@ export function worldAt(
     });
 
   const buildingPoses: BuildingPose[] = buildings.map((building) => {
-    // 三档优先级（R3）：事件相位 > 快照兜底（建筑板给的相位）> 双缺省底「排队中」。
-    const phaseResolution = resolveByPriority<TaskPhaseKey>({
-      event: buildingPhaseAt(building.id, t, dayEvents, building.phase),
-      snapshot: building.phase,
-      fallback: 'queued',
-    });
+    // 三档优先级（R3/R4）：仲裁只在 buildingPhaseAt 一处发生（事件 > 板相位 > 「排队中」），
+    //   值与档位一起透出 —— phaseSource 如实标注，不再被外层二次仲裁盖成 event。
+    const phaseResolution = buildingPhaseAt(building.id, t, dayEvents, building.phase);
     const phase = phaseResolution.value;
     return {
       id: building.id,

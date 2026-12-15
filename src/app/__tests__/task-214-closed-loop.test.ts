@@ -12,8 +12,13 @@ import {
   loadTaskTimelineDay,
 } from '../services/persistence/task-timeline-dao';
 import { worldAt } from '../../world/objects/pose-projection';
+import { currentTimelineVersion } from '../../world/objects/replay-priority';
 import { MapBoard } from '../../world/objects/task-building';
-import { taskTimelineToReplayBeats } from '../../world/objects/timeline-replay';
+import {
+  buildReplayProjectionInput,
+  taskTimelineToReplayBeats,
+  worldAtFromTimeline,
+} from '../../world/objects/timeline-replay';
 
 const BASE = 1_700_000_000_000;
 const DAY = taskTimelineDay(BASE, 0);
@@ -140,6 +145,52 @@ test('假数据闭环：timeline → worldAt → 窗色/工位/位置/批准计�
       replayBytes: replayOnce.length,
       replayByteIdentical: true,
     }));
+  } finally {
+    db.close(true);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('旧数据兼容闭环：存量无版本行（R3 之前落库）经真实 DAO 往返 ⇒ 回退当前事实源；混合流按 t 各归各档', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'task-214-legacy-version-'));
+  const db = new Database(path.join(dir, 'timeline-legacy.sqlite'));
+  try {
+    await db.initialize();
+    ensureTaskTimelineTable(db);
+    // ① 存量行：payload 无版本键（旧事件形状；DAO 存什么读回什么，不代盖章）。
+    appendTaskTimelineEntries(db, [
+      entry('research', 'ch_research', 'queued', 100, 'research'),
+      entry('research', 'ch_research', 'started', 200),
+      entry('research', 'ch_research', 'completed', 300),
+    ]);
+    const legacy = loadTaskTimelineDay(db, DAY);
+    expect(legacy).toHaveLength(3);
+    const legacyInput = buildReplayProjectionInput({ entries: legacy });
+    const legacySnapshot = worldAtFromTimeline(BASE + 300, legacyInput);
+    // 旧事件 ⇒ 回退当前事实源并标注 fallback-current（读侧口径只有 replay-priority 一份）。
+    expect(legacySnapshot).toMatchObject({ ...currentTimelineVersion(), versionSource: 'fallback-current' });
+    // 逐条旧事件同样回退当前（versions 旁路的每一条都标注 fallback-current）。
+    for (const version of legacyInput.versions ?? []) {
+      expect(version).toEqual({ at: version.at, ...currentTimelineVersion() });
+    }
+
+    // ② 混合流：前段无版本（旧事件）+ 后段带版本（新写口盖章后的形状）⇒ 各归各档。
+    appendTaskTimelineEntries(db, [
+      entry('build', 'ch_build', 'queued', 400, 'development', { packageVersion: 'pack-v9', recipeVersion: 'recipe-v9' }),
+    ]);
+    const mixed = loadTaskTimelineDay(db, DAY);
+    const mixedInput = buildReplayProjectionInput({ entries: mixed });
+    // t=350：≤t 的最后一条是无版本旧事件 ⇒ 回退当前（fallback-current）。
+    expect(worldAtFromTimeline(BASE + 350, mixedInput))
+      .toMatchObject({ ...currentTimelineVersion(), versionSource: 'fallback-current' });
+    // t=400：版本事件生效 ⇒ 按事件渲染（versionSource=event，值原样、不被当前版本覆盖）。
+    expect(worldAtFromTimeline(BASE + 400, mixedInput))
+      .toMatchObject({ packageVersion: 'pack-v9', recipeVersion: 'recipe-v9', versionSource: 'event' });
+
+    // ③ 同事件集两次回放一致（版本旁路也钉进一致性口径）。
+    const once = Buffer.from(JSON.stringify(worldAtFromTimeline(BASE + 350, mixedInput)));
+    const twice = Buffer.from(JSON.stringify(worldAtFromTimeline(BASE + 350, mixedInput)));
+    expect(once.equals(twice)).toBe(true);
   } finally {
     db.close(true);
     fs.rmSync(dir, { recursive: true, force: true });

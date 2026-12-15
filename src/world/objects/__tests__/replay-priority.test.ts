@@ -186,13 +186,17 @@ describe('timelineVersionAt：t 时刻的版本（三档）', () => {
   ] as const;
 
   test('① 事件档：≤ t 的最后一条版本生效', () => {
-    expect(timelineVersionAt(versions, 999)).toEqual(versions[0]); // ② 快照兜底：t 早于流首 ⇒ 流首条目
     expect(timelineVersionAt(versions, 1_000)).toEqual(versions[0]);
     expect(timelineVersionAt(versions, 4_999)).toEqual(versions[0]);
     expect(timelineVersionAt(versions, 5_000)).toEqual(versions[1]);
     expect(timelineVersionAt(versions, 9_999)).toEqual(versions[1]);
   });
 
+  test('② 快照兜底档：t 早于流首 ⇒ 用流首条目的版本，来源重标 fallback-current', () => {
+    // 事件还没发生（没有任何 ≤ t 的版本条目）⇒ 时间线快照隐含的起流版本兜底：
+    //   版本值取流首条目（不编造未来版本），来源如实标注「回退」。
+    expect(timelineVersionAt(versions, 999)).toEqual({ ...versions[0], versionSource: 'fallback-current' });
+  });
   test('③ 双缺省底：版本条目集为空 ⇒ undefined（快照保持旧形状）', () => {
     expect(timelineVersionAt([], 1_000)).toBeUndefined();
     expect(timelineVersionAt(undefined, 1_000)).toBeUndefined();
