@@ -1327,7 +1327,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     # 合同文本已在预检段读过（提前到 driver_claim 之前）—— 这里直接复用。
-    workspace = {"base_ref": a.base_ref, "retain": a.retain}
+    workspace = {"baseRef": a.base_ref, "retain": a.retain}
     if a.branch:
         workspace["branch"] = a.branch
     # 写范围缺省：显式条目原样保留（既有行为零改动），再并入派生出来的
@@ -1347,14 +1347,14 @@ def main(argv: list[str] | None = None) -> int:
     if a.idempotency_key:
         args["idempotencyKey"] = a.idempotency_key
     if a.timeout_ms is not None:
-        args["timeout_ms"] = a.timeout_ms
+        args["timeoutMs"] = a.timeout_ms
     # 预算参数：只在调用方显式提供时透传（snake_case 原样交给 MCP），
     # 缺省不发送 —— 保持公开默认 idle_timeout_ms=null / max_output_events=null。
     # 0 也原样透传：MCP 负责把 0 展开成推荐默认，脚本不自行展开。
     if a.idle_timeout_ms is not None:
-        args["idle_timeout_ms"] = a.idle_timeout_ms
+        args["idleTimeoutMs"] = a.idle_timeout_ms
     if a.max_output_events is not None:
-        args["max_output_events"] = a.max_output_events
+        args["maxOutputEvents"] = a.max_output_events
     # 目标标题：只在调用方显式提供时透传（trim 后的原值），缺省不发送 ——
     # 请求体里不出现 title 键，标题由需求全文首句推导。
     if a.title is not None:
