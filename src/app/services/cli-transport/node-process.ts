@@ -27,6 +27,10 @@ import type { Readable } from 'stream';
 import { resolveTaskExecutionEnv } from '../task-execution-environment';
 
 import { buildPidNamespaceInvocation, readHostPidNamespace } from './pid-namespace-command';
+import {
+  detectSandboxAvailability,
+  sandboxDegradationMessage,
+} from './sandbox-availability';
 import { buildSandboxHint, SANDBOX_HINT_ENV_VAR } from './sandbox-whitelist';
 import type { CliExitDetail, CliProcessHandle, ProcessFactory } from './transport';
 
@@ -37,12 +41,14 @@ export interface NodeProcessFactoryOptions {
   readonly env?: Readonly<Record<string, string>>;
   /** 平台覆盖（测试用；缺省取当前进程平台）。 */
   readonly platform?: NodeJS.Platform;
+  /** 沙箱降级日志；缺省写 console.warn，让非 Linux 的直跑路径可见。 */
+  readonly logger?: (line: string) => void;
   /**
    * 把子进程关进**独立 PID namespace**（bwrap 包裹 + 内层守卫自检）。
    * @since task_244_02。
    * 缺省 false —— 行为与本单之前逐字节一致。
-   * true 时**失败一律 fail closed**：非 Linux / 读不到宿主 ns / bwrap 缺失 /
-   *   ns 建立失败 —— 一律拒绝执行，**绝不退回「宿主直跑原命令」**。
+   * Linux 要求 bwrap 可用，读不到宿主 ns / 隔离建立失败仍 fail closed；
+   * 非 Linux 沙箱不可用，记录可见降级说明后直接启动原命令。
    */
   readonly pidNamespace?: boolean;
 }
@@ -77,6 +83,10 @@ function lineIterator(stream: NodeJS.ReadableStream): AsyncIterable<string> {
 export function createNodeProcessFactory(options: NodeProcessFactoryOptions = {}): ProcessFactory {
   const platform = options.platform ?? process.platform;
   const env = options.env ? { ...process.env, ...options.env } : process.env;
+  const sandboxAvailability = options.pidNamespace
+    ? detectSandboxAvailability({ platform })
+    : null;
+  let degradationLogged = false;
 
   return (command, args, spawnOptions) => {
     let effectiveCommand = command;
@@ -94,14 +104,18 @@ export function createNodeProcessFactory(options: NodeProcessFactoryOptions = {}
     // why 不在更早的位置包：那样 command 会变成 bwrap，demo 的「只允许 claude」裁决会误伤。
     let spawnCommand = effectiveCommand;
     let spawnArgs: readonly string[] = [...args];
-    if (options.pidNamespace) {
-      // fail closed：以下任一情况都**拒绝执行**，绝不退回「宿主直跑原命令」。
-      if (platform !== 'linux') {
-        throw new Error(
-          `PID namespace 隔离仅支持 Linux（当前平台：${platform}），已拒绝启动外部 CLI`
+    if (options.pidNamespace && sandboxAvailability?.available === false) {
+      if (platform === 'linux') {
+        throw new Error(`${sandboxAvailability.reason ?? '沙箱不可用'}，已拒绝启动外部 CLI`);
+      }
+      if (!degradationLogged) {
+        degradationLogged = true;
+        (options.logger ?? console.warn)(
+          `[cli-transport] ${sandboxDegradationMessage(sandboxAvailability)}`
         );
       }
-      // —— 只读收口（R2 · @since task_1797095522556_21）——
+    }
+    if (sandboxAvailability?.available) {
       //   给了沙箱策略 ⇒ 根改成只读（--ro-bind / /）+ 白名单逐个开洞（--bind 源 目标）。
       //   没给 ⇒ 参数与本单之前逐字一致（--bind / /，根可写）。
       //   why 白名单由上层算：路径口径（任务工作区 / git 目录 / 缓存）属于传输层语义，

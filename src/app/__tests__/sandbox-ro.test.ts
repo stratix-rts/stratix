@@ -35,10 +35,16 @@ import {
   GATE_ENV_WHITELIST,
 } from '../services/delivery-gate-service';
 import { createNodeProcessFactory } from '../services/cli-transport';
+import {
+  detectSandboxAvailability,
+} from '../services/cli-transport/sandbox-availability';
 import { SANDBOX_HINT_ENV_VAR } from '../services/cli-transport/sandbox-whitelist';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const childProcessModule = require('child_process') as typeof import('child_process');
+
+// 这些用例会读取真实 /proc/self/ns/pid；纯构造器与白名单合同不做平台跳过。
+const linuxTest = process.platform === 'linux' ? test : test.skip;
 
 /** 临时根落在真正的系统 `/tmp`。 */
 const SYSTEM_TMP_ROOT = '/tmp';
@@ -74,8 +80,7 @@ function boundDirs(args: readonly string[]): string[] {
 
 /** 本机有没有 bwrap（环境探测；没有 ⇒ 冒烟那组 skip）。 */
 function bwrapAvailable(): boolean {
-  const result = spawnSync('bwrap', ['--version'], { encoding: 'utf-8' });
-  return result.status === 0;
+  return detectSandboxAvailability().available;
 }
 
 // ============================================================================
@@ -343,7 +348,7 @@ describe('沙箱收紧：真工厂落参（只读收口 R2）', () => {
     for (const dir of roots.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  test('给了沙箱策略 ⇒ 根只读（--ro-bind / /）+ 白名单逐个开洞 + env 里有拒写提示', () => {
+  linuxTest('给了沙箱策略 ⇒ 根只读（--ro-bind / /）+ 白名单逐个开洞 + env 里有拒写提示', () => {
     const worktree = tempDir('stratix-sandbox-factory-');
     const factory = createNodeProcessFactory({ pidNamespace: true });
 
@@ -365,7 +370,7 @@ describe('沙箱收紧：真工厂落参（只读收口 R2）', () => {
     expect(env[SANDBOX_HINT_ENV_VAR]).toContain(worktree);
   });
 
-  test('没给沙箱策略 ⇒ 参数与本单之前逐字一致（整根可写、env 里没有提示）', () => {
+  linuxTest('没给沙箱策略 ⇒ 参数与本单之前逐字一致（整根可写、env 里没有提示）', () => {
     const worktree = tempDir('stratix-sandbox-factory-off-');
     const inheritedHint = process.env[SANDBOX_HINT_ENV_VAR];
     delete process.env[SANDBOX_HINT_ENV_VAR];
@@ -433,7 +438,7 @@ describe('沙箱收紧：门禁执行器（SAC B06b · REVIEW3 R3-04）', () => 
     for (const dir of roots.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  test('开关开（缺省）：命令经 bwrap 构造器进沙箱，env 只剩白名单 + 命令自带注入', async () => {
+  linuxTest('开关开（缺省）：命令经 bwrap 构造器进沙箱，env 只剩白名单 + 命令自带注入', async () => {
     const dataDir = tempDir('stratix-sandbox-gate-');
     const worktree = path.join(dataDir, 'task-workspaces', 't1', 'worktree');
     fs.mkdirSync(worktree, { recursive: true });
@@ -465,6 +470,28 @@ describe('沙箱收紧：门禁执行器（SAC B06b · REVIEW3 R3-04）', () => 
     // TMPDIR 钉在 <dataDir>/tmp（那也在可写白名单里；跟宿主那个不一定在白名单里的值走会撞只读根）。
     expect(env.TMPDIR).toBe(path.join(dataDir, 'tmp'));
     expect(fs.existsSync(env.TMPDIR)).toBe(true);
+  });
+
+  test('darwin 沙箱不可用：门禁记录降级说明并直接执行 bash，不读宿主 namespace', async () => {
+    const dataDir = tempDir('stratix-sandbox-gate-darwin-');
+    const worktree = path.join(dataDir, 'worktree');
+    fs.mkdirSync(worktree, { recursive: true });
+    const lines: string[] = [];
+    const runner = createGateCommandRunner({
+      dataDir,
+      platform: 'darwin',
+      env: { PATH: '/usr/bin', SECRET_TOKEN: 'not-in-gate-env' },
+      logger: (line) => lines.push(line),
+    });
+
+    await runner({ command: 'npm test', cwd: worktree, timeoutMs: 5_000 });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.command).toBe('bash');
+    expect(calls[0]?.args).toEqual(['-lc', 'npm test']);
+    expect(lines.join('\n')).toContain('已降级');
+    const env = calls[0]?.options.env as Record<string, string | undefined>;
+    expect(env.SECRET_TOKEN).toBeUndefined();
   });
 
   test('开关关（STRATIX_SANDBOX_RO=0）：不进沙箱、env 仍是全量（旧形态）', async () => {

@@ -1,6 +1,7 @@
 /**
  * 文件职责：service worker 默认 **PID namespace 隔离**（task_244_02）的纯合同单测 ——
- *   参数顺序 / 原 argv 不丢不改 / cwd·env 透传 / demo 先替换再包裹 / 不支持时 fail closed。
+ *   参数顺序 / 原 argv 不丢不改 / cwd·env 透传 / demo 先替换再包裹 / Linux 不支持时 fail closed /
+ *   非 Linux 可见降级直跑。
  * 输入：无（自足单测；spawn 打桩，只观察「spawn 收到了什么」）。
  * 输出：jest 断言。
  * 禁止事项：
@@ -38,6 +39,9 @@ import {
  */
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const childProcessModule = require('child_process') as typeof import('child_process');
+
+// Linux 专属实现测试：macOS 没有 /proc/self/ns/pid；纯 argv 合同仍在上方跨平台运行。
+const linuxIt = process.platform === 'linux' ? it : it.skip;
 
 // ============================================================================
 // 夹具
@@ -171,7 +175,7 @@ describe('PID namespace 包裹（工厂行为 · spawn 打桩）', () => {
     expect(calls[0]?.args).toEqual(['--print']);
   });
 
-  it('开隔离：spawn 的是 bwrap，原命令与原 argv 原样塞在守卫后面', () => {
+  linuxIt('开隔离：spawn 的是 bwrap，原命令与原 argv 原样塞在守卫后面', () => {
     const factory = createNodeProcessFactory({ pidNamespace: true });
     factory('claude', ['--print', 'hi'], {});
 
@@ -184,7 +188,7 @@ describe('PID namespace 包裹（工厂行为 · spawn 打桩）', () => {
     expect(inner).toEqual({ command: 'claude', args: ['--print', 'hi'] });
   });
 
-  it('cwd / env 原样透传（包裹不改它们）', () => {
+  linuxIt('cwd / env 原样透传（包裹不改它们）', () => {
     const factory = createNodeProcessFactory({ pidNamespace: true });
     factory('claude', [], { cwd: '/tmp', env: { STRATIX_TEST_ENV: 'yes' } });
 
@@ -193,7 +197,7 @@ describe('PID namespace 包裹（工厂行为 · spawn 打桩）', () => {
     expect(env.STRATIX_TEST_ENV).toBe('yes');
   });
 
-  it('demo 模式：先替换成离线 CLI，再包裹（内层命令是离线 CLI，不是 claude）', () => {
+  linuxIt('demo 模式：先替换成离线 CLI，再包裹（内层命令是离线 CLI，不是 claude）', () => {
     const previousDemo = process.env.STRATIX_DEMO;
     const previousCli = process.env.STRATIX_DEMO_CLI;
     process.env.STRATIX_DEMO = '1';
@@ -234,11 +238,29 @@ describe('PID namespace 包裹（工厂行为 · spawn 打桩）', () => {
     }
   });
 
-  it('不支持的平台 fail closed：抛错，且一次都没 spawn', () => {
-    const factory = createNodeProcessFactory({ pidNamespace: true, platform: 'win32' });
+  it('darwin 沙箱不可用：记录降级说明，spawn 原命令且不读宿主 namespace', () => {
+    const previousHint = process.env.STRATIX_SANDBOX_HINT;
+    delete process.env.STRATIX_SANDBOX_HINT;
+    try {
+      const lines: string[] = [];
+      const factory = createNodeProcessFactory({
+        pidNamespace: true,
+        platform: 'darwin',
+        logger: (line) => lines.push(line),
+      });
+      factory('claude', ['--print'], { sandbox: { writableDirs: ['/tmp'] } });
 
-    expect(() => factory('claude', [], {})).toThrow('仅支持 Linux');
-    expect(calls).toHaveLength(0);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.command).toBe('claude');
+      expect(calls[0]?.args).toEqual(['--print']);
+      expect(lines.join('\n')).toContain('已降级');
+      expect(lines.join('\n')).toContain('PID namespace');
+      const env = calls[0]?.options.env as Record<string, string | undefined>;
+      expect(env.STRATIX_SANDBOX_HINT).toBeUndefined();
+    } finally {
+      if (previousHint === undefined) delete process.env.STRATIX_SANDBOX_HINT;
+      else process.env.STRATIX_SANDBOX_HINT = previousHint;
+    }
   });
 });
 
@@ -247,7 +269,7 @@ describe('PID namespace 包裹（工厂行为 · spawn 打桩）', () => {
 // ============================================================================
 
 describe('PID namespace 包裹（fail closed · 真 spawn）', () => {
-  it('bwrap 缺失 ⇒ 非零退出，且原命令**没有**被直跑（不留退路）', async () => {
+  linuxIt('bwrap 缺失 ⇒ 非零退出，且原命令**没有**被直跑（不留退路）', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-pidns-'));
     const marker = path.join(directory, 'ran.txt');
     const fakeCli = path.join(directory, 'fake-cli');
@@ -269,7 +291,7 @@ describe('PID namespace 包裹（fail closed · 真 spawn）', () => {
     }
   });
 
-  (process.platform === 'win32' ? it.skip : it)(
+  linuxIt(
     '内层守卫：ns inode 相同 ⇒ 拒绝 exec 原命令（非零退出）',
     () => {
       const hostNamespace = readlinkSync('/proc/self/ns/pid');
@@ -284,7 +306,7 @@ describe('PID namespace 包裹（fail closed · 真 spawn）', () => {
     }
   );
 
-  (process.platform === 'win32' ? it.skip : it)(
+  linuxIt(
     '内层守卫：ns inode 不同 ⇒ 放行原命令与原 argv',
     () => {
       const result = spawnSync(

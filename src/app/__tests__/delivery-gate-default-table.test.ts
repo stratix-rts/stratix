@@ -30,6 +30,7 @@ import {
   type GateGitRunner,
 } from '../services/delivery-gate-service';
 import { readHostPidNamespace } from '../services/cli-transport/pid-namespace-command';
+import { detectSandboxAvailability } from '../services/cli-transport/sandbox-availability';
 import type { TaskWorkspaceRegistryEntry } from '../services/task-workspace-lifecycle-node';
 
 let dataDir = '';
@@ -225,7 +226,10 @@ describe('md-links（缺省命令串，真跑）', () => {
   });
 });
 
-describe('R3-04：门禁命令进沙箱（缺省执行口，真 bwrap）', () => {
+// 真 namespace 行为只在 Linux + bwrap 可用时验证；macOS 降级路径不伪造 /proc 证据。
+const describeIfSandbox = detectSandboxAvailability().available ? describe : describe.skip;
+
+describeIfSandbox('R3-04：门禁命令进沙箱（缺省执行口，真 bwrap）', () => {
   it('命令在独立 PID/UTS/IPC namespace 里跑，env 只有白名单 + SAC_*，TMPDIR 钉数据目录', async () => {
     const tmpDir = path.join(dataDir, 'tmp');
     await fs.mkdir(tmpDir, { recursive: true });

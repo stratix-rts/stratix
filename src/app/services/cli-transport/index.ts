@@ -126,6 +126,14 @@ export {
 } from './workspace-git-activity';
 
 export {
+  detectSandboxAvailability,
+  probeBwrapAvailability,
+  sandboxDegradationMessage,
+  type SandboxAvailability,
+  type SandboxAvailabilityOptions,
+} from './sandbox-availability';
+
+export {
   buildPidNamespaceInvocation,
   readHostPidNamespace,
   PID_NAMESPACE_BWRAP_ARGS,

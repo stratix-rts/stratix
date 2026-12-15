@@ -53,6 +53,9 @@ jest.mock('child_process', (): unknown => {
 
 const spawnMock = spawn as unknown as jest.Mock;
 
+// Linux 专属：本组同时读取真实 /proc/self/ns/pid；darwin 降级由 sandbox-ro.test.ts 覆盖。
+const describeIfLinux = process.platform === 'linux' ? describe : describe.skip;
+
 let dataDir = '';
 
 beforeEach(async () => {
@@ -108,7 +111,7 @@ function sandboxTask(taskId: string): CharacterTask {
   };
 }
 
-describe('R3-04：缺省门禁执行口的 argv 与 env 白名单（mock spawn 抓真实入参）', () => {
+describeIfLinux('R3-04：缺省门禁执行口的 argv 与 env 白名单（mock spawn 抓真实入参）', () => {
   it('每条门禁命令都是 bwrap 包裹形状（pid-namespace 构造器原样）+ env 只有白名单 + SAC_*', async () => {
     const taskId = 'task_sandbox';
     const directory = await setupWorkspace(taskId);

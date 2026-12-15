@@ -95,7 +95,8 @@ jest.mock('../../app/services/persistence/custom-agent-dao', () => ({
 // 用例
 // ============================================================================
 
-describe('Electron chat:run 的 PID namespace 隔离（真机端到端 · throwaway /bin/sh）', () => {
+// Linux + bwrap 专属真机合同；macOS 无 /proc/pid namespace，降级行为由工厂单测覆盖。
+describeIfBwrap('Electron chat:run 的 PID namespace 隔离（真机端到端 · throwaway /bin/sh）', () => {
   let workspace: string;
 
   beforeAll(() => {

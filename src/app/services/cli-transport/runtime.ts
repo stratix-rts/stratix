@@ -370,8 +370,8 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     const buildOptions: SpawnOptions = spawnCwd === undefined ? effective : { ...effective, cwd: spawnCwd };
     const startedAt = Date.now();
     // —— 只读收口（R2 · @since task_1797095522556_21）——
-    //   六通道的**任务** spawn 缺省把根收紧成只读 + 白名单开洞；
-    //   沙箱开关（STRATIX_SANDBOX_RO，缺省开）与 wake-adapter / delivery-gate-service 同一口径。
+    //   Linux 六通道的**任务** spawn 缺省把根收紧成只读 + 白名单开洞；
+    //   非 Linux 由真实工厂记录降级并直跑。开关与 wake-adapter / delivery-gate-service 同一口径。
     const sandboxSwitch = parseSandboxRoSwitch(process.env[SANDBOX_RO_ENV_VAR]);
     if (sandboxSwitch.error !== undefined) logger(`[cli-transport] ${sandboxSwitch.error}`);
     const sandbox = sandboxSwitch.enabled

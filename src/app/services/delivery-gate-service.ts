@@ -22,10 +22,11 @@
  *
  * ============ 门禁命令的沙箱（SAC B06b · REVIEW3 R3-04）============
  *   门禁跑的是 **worker 写的代码**：以前它在沙箱外跑，还带着网关进程的**完整环境变量**
- *   （凭据、令牌、内部地址全在里头）。现在每条命令都经 **同一 bwrap 构造器**
+ *   （凭据、令牌、内部地址全在里头）。Linux 上每条命令都经 **同一 bwrap 构造器**
  *   （cli-transport/pid-namespace-command.ts）进沙箱：只读根 + 最小可写集
  *   （工作区 + `<dataDir>/tmp` + `/tmp` + 工作区的 git 目录），env 收敛到白名单
  *   （PATH / HOME / LANG / TMPDIR + 命令自带的 SAC_* 注入）。
+ *   非 Linux 没有 bwrap/PID namespace，记录可见降级说明后直接执行；证据中的 wrapper 如实记 unavailable。
  *   开关：`STRATIX_SANDBOX_RO=1` 缺省开；`=0` 回退旧形态（沙箱外 + 全量 env）。
  *
  * @since SAC C07（门禁执行器、保护路径、返修轮）；沙箱形态：@since SAC B06b。
@@ -69,6 +70,10 @@ import {
   readHostPidNamespace,
   SANDBOX_RO_ENV_VAR,
 } from './cli-transport/pid-namespace-command';
+import {
+  detectSandboxAvailability,
+  sandboxDegradationMessage,
+} from './cli-transport/sandbox-availability';
 import type {
   DeliveryGateOutcome,
   DeliveryGatePipelineInput,
@@ -155,6 +160,8 @@ export interface GateCommandRunnerOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   /** 日志口（只记开关裁决，不回显环境变量的值）。 */
   readonly logger?: (line: string) => void;
+  /** 平台覆盖（测试用；缺省取当前进程平台）。 */
+  readonly platform?: NodeJS.Platform;
 }
 
 /** 门禁命令的环境变量（白名单 + 命令自带注入；沙箱形态下**不再**继承网关的全量 env）。 */
@@ -190,15 +197,27 @@ export function createGateCommandRunner(options: GateCommandRunnerOptions): Gate
     logger(`[delivery-gate] ${parsed.error}`);
   }
   const sandboxOn = options.sandbox ?? parsed.enabled;
+  const sandboxAvailability = sandboxOn
+    ? detectSandboxAvailability({ platform: options.platform })
+    : null;
+  if (sandboxAvailability?.available === false && sandboxAvailability.platform !== 'linux') {
+    logger(`[delivery-gate] ${sandboxDegradationMessage(sandboxAvailability)}`);
+  }
   return async (request) => {
     let spawnCommand = 'bash';
     let spawnArgs: readonly string[] = ['-lc', request.command];
-    if (sandboxOn) {
+    if (sandboxOn && sandboxAvailability?.available === false && sandboxAvailability.platform === 'linux') {
+      return {
+        exit: null,
+        timedOut: false,
+        output: `沙箱建立失败（fail closed，不回退宿主直跑）：${sandboxAvailability.reason ?? 'bwrap 不可用'}`,
+      };
+    }
+    if (sandboxAvailability?.available) {
       // TMPDIR 的落点必须在白名单里，而白名单只给**已存在**的目录 ⇒ 先把它建出来。
       await fs.mkdir(path.join(options.dataDir, 'tmp'), { recursive: true });
       // 白名单：任务工作区（门禁的 cwd）+ `<dataDir>/tmp` + `/tmp` + 工作区的 git 目录。
-      // 沙箱建立不起来（非 Linux / 读不到宿主 ns / bwrap 缺失）⇒ fail closed：
-      // 门禁跑的是 worker 刚写出来的代码，宁可判失败也不能放出去裸跑（R3-04 / FIX4a）。
+      // Linux 上读不到宿主 ns 仍 fail closed；非 Linux 已在上方选择可见降级。
       try {
         const invocation = buildPidNamespaceInvocation(spawnCommand, spawnArgs, readHostPidNamespace(), {
           roRoot: true,
@@ -511,6 +530,7 @@ export async function runDeliveryGatePipeline(
       return { name: gate.name, file };
     })
   );
+  const sandboxEvidence = detectSandboxAvailability();
   const evidence = {
     version: 1,
     taskId: task.id,
@@ -530,7 +550,10 @@ export async function runDeliveryGatePipeline(
       SAC_CHANGED_FILES_FILE: changedFilesPath,
     },
     sandbox: {
-      wrapper: 'bwrap-pid-namespace',
+      wrapper: sandboxEvidence.available ? 'bwrap-pid-namespace' : 'unavailable',
+      ...(sandboxEvidence.available
+        ? {}
+        : { degradation: sandboxDegradationMessage(sandboxEvidence) }),
       tmpDir: gateTmpDir,
       envWhitelist: [...GATE_ENV_WHITELIST],
     },

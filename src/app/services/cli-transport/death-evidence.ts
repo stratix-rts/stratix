@@ -480,9 +480,9 @@ export function createDeathEvidenceProbe(
 
   return {
     captureBaseline(pid: number | undefined): DeathBaseline {
-      if (pid === undefined) {
+      if (pid === undefined || (platform !== 'linux' && !isFakeProc)) {
         return {
-          pid: undefined,
+          pid,
           cgroupPath: null,
           oomKillCount: null,
           mountNs: null,
@@ -505,6 +505,15 @@ export function createDeathEvidenceProbe(
     },
 
     collectDeathFacts(baseline: DeathBaseline, query: DeathQuery): DeathFacts {
+      if (platform !== 'linux' && !isFakeProc) {
+        return {
+          oomKillCount: null,
+          oomKillDelta: null,
+          mountNsAlive: null,
+          killEvent: null,
+          notes: [`当前平台 ${platform} 不提供 Linux /proc、cgroup 与 audit 死亡证据`],
+        };
+      }
       const notes: string[] = [];
       let oomKillCount: number | null = null;
       let oomKillDelta: number | null = null;

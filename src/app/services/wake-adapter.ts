@@ -7,7 +7,8 @@
  *   `buildOpenclawExecArgs` 拼 —— exec 是 wake 自己的参数，不读 STRATIX_OPENCLAW_EXEC 的
  *   service 级开关：那口开关管的是既有执行环的形态，两者语义不同）。
  * 输入：WakePlan + IssuedWakeTicket + 数据目录（worktree / tmp 的确定性落点）+ 任务读口 +
- *   进程工厂（缺省 = bwrap PID namespace 包裹的组合根真工厂；单测注入假 shim）。
+ *   进程工厂（缺省 = Linux bwrap PID namespace 包裹的组合根真工厂；非 Linux 留可见降级说明后直跑；
+ *   单测注入假 shim）。
  * 输出：wake 函数 —— 成功回 `{ channel }`（泵据此记 `task.wake_spawned`）；通道不支持 / 任务缺失 /
  *   同一计划已在跑 / 重试一次仍失败 ⇒ 抛错（泵撤票、记 `task.wake_failed`、下一拍重排）。
  * 禁止事项：
@@ -18,8 +19,8 @@
  *      （SAC FIX4b · R3-02），组合根拿它代没留结局的 worker 收尾；
  *   2. 重复唤醒 —— 同一 `taskId|workerId` 不起第二个进程（在跑登记，进程退出移除；表有界）；
  *   3. 把票的 secret 写进日志 / 事件 / 错误文案 —— secret 只进 prompt（票是凭据：只进不出）；
- *   4. 绕开 ProcessFactory 起进程 —— bwrap 包裹 + `--cwd` 钉任务 worktree + `TMPDIR` 钉数据目录
- *      是本切片的执行边界；注入的假 shim 除外（那是测试替身，不是生产路径）。
+ *   4. 绕开 ProcessFactory 起进程 —— Linux bwrap 包裹（非 Linux 可见降级直跑）+ `--cwd` 钉任务
+ *      worktree + `TMPDIR` 钉数据目录是本切片的执行边界；注入的假 shim 除外（测试替身）。
  *   5. 自己发明沙箱 —— 只读根 + 最小可写集的形状由 cli-transport/pid-namespace-command.ts
  *      的构造器说了算（SAC B06b），这里只负责把「这次唤醒的白名单」交给它；
  *   6. 开关 off 时改变任何行为 —— 会话复用（SAC E14/E16）的决策 / 登记 / 决策日志只在
@@ -59,6 +60,10 @@ import {
   readHostPidNamespace,
   SANDBOX_RO_ENV_VAR,
 } from './cli-transport/pid-namespace-command';
+import {
+  detectSandboxAvailability,
+  sandboxDegradationMessage,
+} from './cli-transport/sandbox-availability';
 import type { ProcessFactory } from './cli-transport/transport';
 
 /** 开工 prompt 的码点上限（SPEC：≤ 4000 字）。 */
@@ -318,6 +323,8 @@ export interface WakeAdapterOptions {
   readonly now?: () => number;
   /** 日志口（只记元数据，不含票密钥）。 */
   readonly logger?: (line: string) => void;
+  /** 平台覆盖（测试用；缺省取当前进程平台）。 */
+  readonly platform?: NodeJS.Platform;
   /**
    * 环境变量来源（缺省 `process.env`）—— 只读 `STRATIX_SANDBOX_RO` 与 `STRATIX_SESSION_REUSE`。
    * why 单独给一个口子：泵的 env 注入口没往这里传（dispatch-pump-service 不在本切片写范围），
@@ -394,6 +401,12 @@ export function createWakeAdapter(
     logger(`[wake-adapter] ${sandboxSwitch.error}`);
   }
   const sandboxEnabled = sandboxSwitch.enabled;
+  const sandboxAvailability = sandboxEnabled
+    ? detectSandboxAvailability({ platform: options.platform })
+    : null;
+  if (sandboxAvailability?.available === false && sandboxAvailability.platform !== 'linux') {
+    logger(`[wake-adapter] ${sandboxDegradationMessage(sandboxAvailability)}`);
+  }
   // ---- 会话复用开关（SAC E14/E16）：缺省 on；显式 `=0` 时连登记与决策都不跑，spawn 形态与旧版逐字节一致。 ----
   const sessionReuseSwitch = parseSessionReuseSwitch(env[SESSION_REUSE_ENV_VAR]);
   if (sessionReuseSwitch.error !== undefined) {
@@ -577,12 +590,18 @@ export function createWakeAdapter(
     let spawnCommand = command;
     let spawnArgv: readonly string[] = execArgs;
     if (sandboxEnabled) {
-      const invocation = buildPidNamespaceInvocation(command, execArgs, readHostPidNamespace(), {
-        roRoot: true,
-        writableDirs: defaultSandboxWritableDirs({ worktreePath, dataDir: options.dataDir }),
-      });
-      spawnCommand = invocation.command;
-      spawnArgv = invocation.args;
+      if (!sandboxAvailability?.available) {
+        if (sandboxAvailability?.platform === 'linux') {
+          throw new Error(`${sandboxAvailability.reason ?? '沙箱不可用'}，已拒绝启动 worker`);
+        }
+      } else {
+        const invocation = buildPidNamespaceInvocation(command, execArgs, readHostPidNamespace(), {
+          roRoot: true,
+          writableDirs: defaultSandboxWritableDirs({ worktreePath, dataDir: options.dataDir }),
+        });
+        spawnCommand = invocation.command;
+        spawnArgv = invocation.args;
+      }
     }
     const handle = options.factory(spawnCommand, spawnArgv, {
       cwd: worktreePath,

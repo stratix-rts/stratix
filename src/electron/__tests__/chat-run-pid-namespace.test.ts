@@ -166,7 +166,7 @@ describe('Electron 主进程 chat:run 的 PID namespace 装配（task_244_03）'
     expect(customDeps?.factory).toBe(sentinelFactory);
   });
 
-  it('隔离失败时不得静默改走「宿主直跑」路径（本单只保证装配形状；fail closed 由 node-process 承担）', async () => {
+  it('两条路径都只用显式隔离工厂（平台选择与降级由 node-process 承担）', async () => {
     // 装配面只允许出现一种形状的工厂调用：显式 { pidNamespace: true }，没有第二个（缺省）工厂。
     await chatRunHandler()({}, { runId: 'run-builtin-3', kind: 'claude-code', prompt: 'hi' });
     await new Promise((resolve) => setImmediate(resolve));

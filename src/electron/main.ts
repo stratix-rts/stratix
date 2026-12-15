@@ -854,8 +854,8 @@ export function setupIPC() {
         // PID namespace 隔离（@since task_244_03）：Electron 主进程拉起的**真实外部 CLI**
         //   与 service worker（src/stratix-gateway/service/task-execution.ts:125）走**同一份合同** ——
         //   cli-transport/pid-namespace-command.ts 的 bwrap 包裹 + 内层守卫自检（参数只此一份，不复制）。
-        //   fail closed：非 Linux / 宿主 ns 读不到 / bwrap 缺失 / ns 建立失败 ⇒ **拒绝执行**，
-        //   绝不退回「宿主直跑原命令」；失败经 transport 的 error 事件回渲染层（不是白屏）。
+        //   Linux：宿主 ns 读不到 / bwrap 缺失 / ns 建立失败 ⇒ 拒绝执行（fail closed）。
+        //   非 Linux：沙箱不可用，工厂记录可见降级说明后直接启动原 CLI；错误仍经 transport 回渲染层。
         //   why 在这里造工厂（而不是让 transport 用缺省工厂）：缺省工厂 = 宿主直跑，
         //   本路径必须显式 opt-in，与 service worker 口径一致。
         //   demo / 离线替身语义不变：STRATIX_DEMO 的命令替换发生在工厂内部（node-process.ts），
