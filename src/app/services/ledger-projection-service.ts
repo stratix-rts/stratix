@@ -324,20 +324,25 @@ export function migrateLegacyLedgerDomains(
       }
     }
     // 目标域已在（上次迁移被打断 / 目标域已有写入）：逐文件搬 + 撞名隔离。
+    //   旧分域的**投影文件在 `tasks/` 里**（`<ledgerDir>/<domain>/tasks/*.md`）——
+    //   搬的是那一层，不是域目录根（域目录根下只有 tasks/ 一个子目录）。
     let moved = 0;
     let quarantined = 0;
+    const sourceTasks = path.join(source, 'tasks');
+    const targetTasks = path.join(target, 'tasks');
     let files: fs.Dirent[];
     try {
-      files = fs.readdirSync(source, { withFileTypes: true });
+      files = fs.readdirSync(sourceTasks, { withFileTypes: true });
     } catch {
       continue;
     }
     for (const child of files) {
       if (!child.isFile()) continue;
-      const from = path.join(source, child.name);
+      const from = path.join(sourceTasks, child.name);
       try {
-        const to = path.join(target, child.name);
+        const to = path.join(targetTasks, child.name);
         if (!fs.existsSync(to)) {
+          fs.mkdirSync(targetTasks, { recursive: true });
           fs.renameSync(from, to);
           moved += 1;
           continue;
@@ -353,6 +358,7 @@ export function migrateLegacyLedgerDomains(
       }
     }
     try {
+      if (fs.readdirSync(sourceTasks).length === 0) fs.rmdirSync(sourceTasks);
       if (fs.readdirSync(source).length === 0) fs.rmdirSync(source);
     } catch {
       /* 读不动 / 删不动就留着，不影响服务 */
