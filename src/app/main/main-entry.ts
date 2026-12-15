@@ -130,6 +130,7 @@ import { createHudBusAdapter } from '../../hud/bridge/bus-adapter';
 // 装在 hud-root（画布之上的一层）：按钮要走 HUD 侧的既有能力（向导建档 / 命令行），
 // world 侧没有这条通道（world 只发 WorldEvent）—— 明确不在 world 侧做按钮。
 import { mountBattlefieldEmpty } from '../../hud/components/battlefield-empty/battlefield-empty';
+import { mountBattlefieldDispatchDialog } from '../../hud/components/battlefield-dispatch-dialog/battlefield-dispatch-dialog';
 import { mountBattlefieldTaskDialog } from '../../hud/components/battlefield-task-dialog/battlefield-task-dialog';
 import { mountCharacterChatDrawer, CHARACTER_CHAT_DRAWER_TAG, type StratCharacterChatDrawerElement } from '../../hud/components/chat-drawer/chat-drawer';
 // ⌘K 命令面板（@since v3.9，task_150）：全应用键盘可达 —— 命令定义在共享注册表
@@ -1552,6 +1553,14 @@ async function boot(): Promise<void> {
     },
     hudSide,
   );
+  const { unmount: unmountBattlefieldDispatchDialog } = mountBattlefieldDispatchDialog(
+    {
+      dispatch: (command) => adapter.dispatch(command),
+      subscribe: (handler) => adapter.subscribe(handler),
+      occlusion: occlusionController,
+    },
+    hudSide,
+  );
   const stopBattlefieldTaskEvents = onWorldEvent((event) => {
     if (event.type === 'task.retry.requested') battlefieldTaskDialog.openRetry(event.task);
     else if (event.type === 'task.retry.succeeded') battlefieldTaskDialog.completeRetry(event.result);
@@ -2700,6 +2709,7 @@ async function boot(): Promise<void> {
       unmountNewTaskDialog();
       stopBattlefieldTaskEvents();
       unmountBattlefieldTaskDialog();
+      unmountBattlefieldDispatchDialog();
       stopAgentDetection();
       // 远程 store（task_083）：退订快照广播 + 关连接 + 停重连定时器（资源必须可清理）。
       stopRemoteFeed?.();
