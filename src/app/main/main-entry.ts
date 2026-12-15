@@ -2111,13 +2111,11 @@ async function boot(): Promise<void> {
       }),
       regions: geometry ? geometry.regions : [],
       buildings: geometry
-        ? geometry.buildings.map((building) => ({
-            id: building.id,
-            x: building.x,
-            y: building.y,
+        ? geometry.facilities.map((facility) => ({
+            id: facility.id,
+            x: facility.x,
+            y: facility.y,
             size: BUILDING_SIZE,
-            state: building.state,
-            failed: building.failed,
           }))
         : [],
       viewport: minimapViewportRect(),

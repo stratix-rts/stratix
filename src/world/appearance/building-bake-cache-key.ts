@@ -36,6 +36,8 @@ export interface BuildingBakeKeyInput {
   readonly recipe: BuildingRecipeId;
   /** 确定性种子（同种子 ⇒ 同像素）。 */
   readonly seed: number;
+  /** 包配方身份与版本签名（有包配方时必给）。 */
+  readonly recipeSignature?: string;
   /** 合成器版本号（缺省 = 当前 BUILDING_COMPOSER_VERSION）。 */
   readonly composerVersion?: string;
 }
@@ -50,6 +52,7 @@ export function buildingCanonicalForm(input: BuildingBakeKeyInput): string {
   return [
     `variant=${input.variant}`,
     `recipe=${input.recipe}`,
+    `recipeSignature=${input.recipeSignature ?? ''}`,
     `seed=${input.seed}`,
   ].join('\n');
 }

@@ -19,25 +19,19 @@
  *   —— 见 building-bake-cache-key.ts。
  */
 
-import type { WindowLightState } from '../../core/theme/visual-spec';
-import { WORLD_WINDOW_LIGHT_COLORS } from '../theme';
-
 import { textFingerprint } from './bake-cache-key';
 import { buildingBakeKey, buildingLayerKey } from './building-bake-cache-key';
 import {
   BUILDING_LAYER_KEYS,
-  BUILDING_MAX_SLOTS,
   BUILDING_PART_SPECS,
   BUILDING_RECIPES,
   BUILDING_VARIANTS,
-  visibleLayersFor,
+  visibleLayersForRecipe,
   type BuildingDrawOp,
   type BuildingLayerKey,
   type BuildingRecipeId,
-  type BuildingStatusMark,
   type BuildingVariantId,
   type BuildingVariantSpec,
-  type BuildingVisualState,
 } from './building-part-registry';
 
 /**
@@ -59,22 +53,16 @@ export interface BuildingComposeSpec {
   readonly recipe: BuildingRecipeId;
   /** 确定性种子（同种子 ⇒ 同像素）。 */
   readonly seed: number;
-  /** 六态（= 哪几层可见）。 */
-  readonly state: BuildingVisualState;
-  /** 各窗的光（窗 = 任务，光 = 任务状态）。 */
-  readonly windowLights: readonly WindowLightState[];
-  /** 已点亮的窗数（逐窗点亮进度）。 */
-  readonly litWindows: number;
-  /** 本栋自己的窗光（塔灯用）。 */
-  readonly ownLight: WindowLightState;
+  /** 包配方解析后的逐层部件；缺省使用代码内默认配方。 */
+  readonly parts?: Readonly<Record<BuildingLayerKey, readonly string[]>>;
+  /** 包配方身份与版本签名；参与缓存键，缺省为空。 */
+  readonly recipeSignature?: string;
   /** 墙色（昼夜 token 的 wall）。 */
   readonly wallColor: number;
   /** 顶色（昼夜 token的 roof）。 */
   readonly roofColor: number;
-  /** 窗玻璃底色（昼夜 token 的 windowLight）。 */
+  /** 窗玻璃与屋顶灯的环境色（昼夜 token 的 windowLight）。 */
   readonly glassColor: number;
-  /** 点亮窗的透明度（夜间 1；缺省也为 1，便于纯像素烘焙）。 */
-  readonly windowAlpha?: number;
 }
 
 /** 一层的产物（绘制指令 + 规范编码）。 */
@@ -142,15 +130,14 @@ export class BuildingComposer {
    */
   compose(spec: BuildingComposeSpec): BuildingComposition {
     const key = buildingBakeKey(spec);
-    const mark = statusMarkFor(spec.state);
     const layers = {} as Record<BuildingLayerKey, BuildingLayerArtifact>;
     for (const layer of BUILDING_LAYER_KEYS) {
-      layers[layer] = this.composeLayer(spec, layer, mark);
+      layers[layer] = this.composeLayer(spec, layer);
     }
     return {
       key,
       spec,
-      visibleLayers: visibleLayersFor(spec.state),
+      visibleLayers: visibleLayersForRecipe(this.partsFor(spec)),
       layers,
     };
   }
@@ -190,10 +177,9 @@ export class BuildingComposer {
    */
   private composeLayer(
     spec: BuildingComposeSpec,
-    layer: BuildingLayerKey,
-    mark: BuildingStatusMark
+    layer: BuildingLayerKey
   ): BuildingLayerArtifact {
-    const flavor = layerFlavor(spec, layer, mark);
+    const flavor = layerFlavor(spec, layer);
     const cacheKey = `${buildingLayerKey(spec, layer)}__${textFingerprint(flavor)}`;
     const cached = this.cache.get(cacheKey);
     if (cached) {
@@ -203,7 +189,7 @@ export class BuildingComposer {
       return cached;
     }
 
-    const ops = this.buildLayerOps(spec, layer, mark);
+    const ops = this.buildLayerOps(spec, layer);
     const artifact: BuildingLayerArtifact = { layer, ops, bytes: encodeOps(ops) };
     this.cache.set(cacheKey, artifact);
     while (this.cache.size > this.maxCacheSize) {
@@ -223,106 +209,33 @@ export class BuildingComposer {
    */
   private buildLayerOps(
     spec: BuildingComposeSpec,
-    layer: BuildingLayerKey,
-    mark: BuildingStatusMark
+    layer: BuildingLayerKey
   ): readonly BuildingDrawOp[] {
     const ops: BuildingDrawOp[] = [];
-
-    if (layer === 'status') {
-      ops.push(...statusMarkOps(mark));
-      return ops;
-    }
-
-    const recipe = BUILDING_RECIPES.find((entry) => entry.id === spec.recipe);
-    const partIds = recipe?.parts[layer] ?? [];
-    for (const partId of partIds) {
+    const recipe = BUILDING_RECIPES.find((entry) => entry.id === spec.recipe) ?? BUILDING_RECIPES[0];
+    for (const partId of this.partsFor(spec)[layer]) {
       const part = BUILDING_PART_SPECS[partId];
       if (!part) continue;
       ops.push(
         ...part.draw({
           variant: variantSpecOf(spec.variant),
-          recipe: recipe ?? BUILDING_RECIPES[0],
+          recipe,
           random: createRandom(seedForLayer(spec.facilityId, spec.seed, layer)),
-          windowLights: spec.windowLights.slice(0, BUILDING_MAX_SLOTS),
-          litWindows: spec.litWindows,
-          ownLight: spec.ownLight,
           wallColor: spec.wallColor,
           roofColor: spec.roofColor,
           glassColor: spec.glassColor,
-          windowAlpha: spec.windowAlpha ?? 1,
-          mark,
         })
       );
     }
     return ops;
   }
-}
 
-/**
- * 态 → 状态记号（状态件层的内容）。
- *
- * why 记号随态：记号**就是**态的投影（受损 = 绯红叉，废弃 = 灰斜杠）——
- *   其余五层的产物在切态时原样复用，只有这一层重算。
- *
- * @param state 建筑态。
- */
-export function statusMarkFor(state: BuildingVisualState): BuildingStatusMark {
-  switch (state) {
-    case 'damaged':
-      return 'cross';
-    case 'abandoned':
-      return 'slash';
-    default:
-      return 'none';
+  private partsFor(
+    spec: BuildingComposeSpec
+  ): Readonly<Record<BuildingLayerKey, readonly string[]>> {
+    return spec.parts ?? BUILDING_RECIPES.find((entry) => entry.id === spec.recipe)?.parts
+      ?? BUILDING_RECIPES[0].parts;
   }
-}
-
-/**
- * 状态记号的绘制指令（叉 = 两笔，斜杠 = 一笔）。
- *
- * @param mark 记号。
- */
-export function statusMarkOps(mark: BuildingStatusMark): readonly BuildingDrawOp[] {
-  const half = 24;
-  if (mark === 'cross') {
-    return [
-      {
-        kind: 'line',
-        x1: -half + 8,
-        y1: -half + 8,
-        x2: half - 8,
-        y2: half - 8,
-        color: WORLD_WINDOW_LIGHT_COLORS.danger,
-        alpha: 0.9,
-        lineWidth: 2,
-      },
-      {
-        kind: 'line',
-        x1: half - 8,
-        y1: -half + 8,
-        x2: -half + 8,
-        y2: half - 8,
-        color: WORLD_WINDOW_LIGHT_COLORS.danger,
-        alpha: 0.9,
-        lineWidth: 2,
-      },
-    ];
-  }
-  if (mark === 'slash') {
-    return [
-      {
-        kind: 'line',
-        x1: -half + 8,
-        y1: half - 8,
-        x2: half - 8,
-        y2: -half + 8,
-        color: WORLD_WINDOW_LIGHT_COLORS.cancelled,
-        alpha: 0.9,
-        lineWidth: 2,
-      },
-    ];
-  }
-  return [];
 }
 
 /**
@@ -337,30 +250,20 @@ export function statusMarkOps(mark: BuildingStatusMark): readonly BuildingDrawOp
  */
 export function layerFlavor(
   spec: BuildingComposeSpec,
-  layer: BuildingLayerKey,
-  mark: BuildingStatusMark
+  layer: BuildingLayerKey
 ): string {
+  const parts = spec.parts ?? BUILDING_RECIPES.find((entry) => entry.id === spec.recipe)?.parts
+    ?? BUILDING_RECIPES[0].parts;
+  const partFlavor = parts[layer].join(',');
   switch (layer) {
     case 'wall':
-      return `wall=${spec.wallColor}`;
+      return `parts=${partFlavor}|wall=${spec.wallColor}`;
     case 'openings':
-      return [
-        `lights=${spec.windowLights.join(',')}`,
-        `lit=${spec.litWindows}`,
-        `glass=${spec.glassColor}`,
-        `alpha=${spec.windowAlpha ?? 1}`,
-      ].join('|');
+      return `parts=${partFlavor}|glass=${spec.glassColor}`;
     case 'roof':
-      return [
-        `roof=${spec.roofColor}`,
-        `lit=${spec.litWindows}`,
-        `count=${Math.min(spec.windowLights.length, BUILDING_MAX_SLOTS)}`,
-        `own=${spec.ownLight}`,
-      ].join('|');
-    case 'status':
-      return `mark=${mark}`;
+      return `parts=${partFlavor}|roof=${spec.roofColor}|glass=${spec.glassColor}`;
     default:
-      return 'plain';
+      return `parts=${partFlavor}`;
   }
 }
 

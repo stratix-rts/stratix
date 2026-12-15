@@ -57,7 +57,6 @@ import { MOTION_REDUCED_CSS } from '../../theme/motion-tokens';
 import {
   EMPTY_MINIMAP_SCENE,
   sameMinimapScene,
-  type MinimapBuilding,
   type MinimapScene,
   type MinimapTaskPhase,
   type MinimapUnit,
@@ -67,7 +66,6 @@ import {
 // 这里转出去一份，调用方（组合根 / 单测）仍从本模块取类型。
 export type {
   MinimapBuilding,
-  MinimapBuildingState,
   MinimapRegion,
   MinimapScene,
   MinimapTaskPhase,
@@ -498,35 +496,18 @@ export function defineStratMinimap(): typeof HTMLElement {
       }
     }
 
-    /**
-     * 任务建筑（= 角色任务）：一个小方块，按建筑态着色。
-     *   地基（排队中）= 暗灰 / 施工 = 琥珀 / 完工 = 翠绿 / 失败 = 绯红。
-     * why 失败单独给红块：主画布里失败工地给的是红圈提示，小地图缩到 2px 画不出圈，
-     *   只能靠颜色区分（红块 = 这摊活儿砸了）。
-     */
+    /** 静态设施统一使用装饰色；任务相位只画在单位点的相位环上。 */
     private drawBuildings(ctx: CanvasRenderingContext2D, size: MinimapSize): void {
       const { scale } = fitParams(size);
+      const color = this.token('--srf-visual-accent', VISUAL_PALETTE.accent);
       for (const building of this._scene.buildings) {
         const at = worldToMinimap({ x: building.x, y: building.y }, size);
         const side = Math.max(
           MINIMAP_METRICS.buildingMinSizePx,
           building.size * scale - MINIMAP_METRICS.buildingGapPx
         );
-        ctx.fillStyle = hexToRgba(this.buildingColor(building), MINIMAP_METRICS.buildingFillAlpha);
+        ctx.fillStyle = hexToRgba(color, MINIMAP_METRICS.buildingFillAlpha);
         ctx.fillRect(at.x - side / 2, at.y - side / 2, side, side);
-      }
-    }
-
-    /** 建筑态 → 色（与主画布的建筑三态同语义；失败态压过建筑态）。 */
-    private buildingColor(building: MinimapBuilding): string {
-      if (building.failed) return this.token('--srf-visual-danger', VISUAL_PALETTE.danger);
-      switch (building.state) {
-        case 'building':
-          return this.token('--srf-visual-progress', VISUAL_PALETTE.progress);
-        case 'done':
-          return this.token('--srf-visual-success', VISUAL_PALETTE.success);
-        default:
-          return this.token('--srf-text-disabled', FALLBACK_DISABLED);
       }
     }
 

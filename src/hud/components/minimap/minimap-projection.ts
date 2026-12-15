@@ -46,13 +46,6 @@ export type MinimapTaskPhase =
   | 'failed'
   | 'cancelled';
 
-/**
- * 任务建筑三态（与 world 的 BuildingState 同词表：地基 / 施工 / 完工）。
- * why 镜像而不另立：主画布的建筑层用这三个词区分「派了没 / 干到哪 / 干完了」，
- *   小地图换一套词就等于换了一套业务语义。
- */
-export type MinimapBuildingState = 'foundation' | 'building' | 'done';
-
 /** 小地图上的单位点（世界坐标）。 */
 export interface MinimapUnit {
   readonly id: string;
@@ -68,18 +61,12 @@ export interface MinimapUnit {
   readonly phase?: MinimapTaskPhase;
 }
 
-/** 小地图上的任务建筑（= 一条角色任务）。 */
+/** 小地图上的静态设施（按区域 × 设施类型去重）。 */
 export interface MinimapBuilding {
   readonly id: string;
-  /** 建筑中心（世界坐标）。 */
   readonly x: number;
   readonly y: number;
-  /** 建筑边长（世界坐标 px）—— 缩到画布上按它算方块大小。 */
   readonly size: number;
-  /** 建筑态（地基 / 施工 / 完工）。 */
-  readonly state: MinimapBuildingState;
-  /** 是否是失败 / 取消的工地（主画布给红圈提示，小地图给红块）。 */
-  readonly failed: boolean;
 }
 
 /** 小地图上的任务地块（= 一个编组任务）。 */
@@ -206,9 +193,7 @@ function sameBuildings(a: readonly MinimapBuilding[], b: readonly MinimapBuildin
       building.id === other.id &&
       building.x === other.x &&
       building.y === other.y &&
-      building.size === other.size &&
-      building.state === other.state &&
-      building.failed === other.failed
+      building.size === other.size
     );
   });
 }
