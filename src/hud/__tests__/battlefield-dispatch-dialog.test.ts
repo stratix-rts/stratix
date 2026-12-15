@@ -2,16 +2,6 @@
  * @jest-environment jsdom
  */
 
-jest.mock('phaser', () => {
-  class Scene {
-    constructor(_config?: unknown) {}
-  }
-  return {
-    __esModule: true,
-    default: { Scene, Scenes: { Events: { SHUTDOWN: 'shutdown' } } },
-  };
-});
-
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -21,7 +11,6 @@ import { createCoreRuntime } from '../../core/runtime';
 import { createStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
 import type { HudCommand, WorldState } from '../../core/types';
-import { BattlefieldScene } from '../../world/scenes/BattlefieldScene';
 import * as agentCatalog from '../panels/agent-catalog';
 import { createOcclusionController, type OcclusionController } from '../layers/occlusion';
 import {
@@ -110,6 +99,10 @@ function action(element: StratBattlefieldDispatchDialogElement, name: string): H
   return node;
 }
 
+function emitOpenRequest(detail: { unitId: string; x: number; y: number }): void {
+  window.dispatchEvent(new CustomEvent(BATTLEFIELD_DISPATCH_OPEN_EVENT, { detail }));
+}
+
 beforeEach(() => {
   document.body.innerHTML = '';
   jest.restoreAllMocks();
@@ -120,12 +113,10 @@ afterEach(() => {
   resetBus();
 });
 
-test('真实 BattlefieldScene 开框事件 → 已挂载派单框打开，坐标与单位来自手势', () => {
+test('同形状开框事件 → 已挂载派单框打开，坐标与单位来自手势', () => {
   const h = mount();
-  const scene = new BattlefieldScene();
-  (scene as unknown as { selectedUnitIds: readonly string[] }).selectedUnitIds = ['u1'];
 
-  scene.openDispatchDialog({ x: 432, y: 288 });
+  emitOpenRequest({ unitId: 'u1', x: 432, y: 288 });
 
   expect(h.element.opened).toBe(true);
   expect(h.element.shadowRoot?.querySelector('[data-role="subject"]')?.textContent).toContain('绘岚');
@@ -162,7 +153,7 @@ test('提交走 buildTaskAssignCommand 同源构造，手动承接人与充裕�
   window.addEventListener(BATTLEFIELD_DISPATCH_SUBMITTED_EVENT, (event) => {
     submitted.push((event as CustomEvent).detail);
   }, { once: true });
-  h.element.open({ unitId: 'u1', x: 400, y: 400 });
+  emitOpenRequest({ unitId: 'u1', x: 400, y: 400 });
   prompt(h.element).value = '  补齐派单交互测试  ';
   h.element.shadowRoot?.querySelector<HTMLButtonElement>('[data-character-id="c2"]')?.click();
   h.element.shadowRoot?.querySelector<HTMLButtonElement>('[data-budget-id="generous"]')?.click();
@@ -293,9 +284,7 @@ test('真实 core 闭环：派单框提交后 WorldState.tasks 新增 queued 任
   );
   try {
     emitCommand({ type: 'unit.select', unitIds: [unit.id], mode: 'set' });
-    const scene = new BattlefieldScene();
-    (scene as unknown as { selectedUnitIds: readonly string[] }).selectedUnitIds = [unit.id];
-    scene.openDispatchDialog({ x: 512, y: 320 });
+    emitOpenRequest({ unitId: unit.id, x: 512, y: 320 });
     prompt(element).value = '验证真实派单闭环';
 
     action(element, 'submit').click();
