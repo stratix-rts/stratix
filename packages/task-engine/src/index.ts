@@ -11,3 +11,9 @@ export * from './workspace-reclaim';
 export * from './claim-lock';
 export * from './persona-affinity';
 export * from './self-authored-task';
+// @since task-engine-extract-s1：拉取式判据（core/task/claim.ts 的 isPullTask 原样迁入）。
+export * from './pull-task';
+// @since task-engine-extract-s1：排队原因的唯一判据（core/task/queue-reason.ts 原样迁入）。
+export * from './queue-reason';
+// @since task-engine-extract-s1：拉取式任务的结局裁决（core/task/worker-result.ts 原样迁入）。
+export * from './worker-result';
