@@ -166,6 +166,12 @@ export { MAX_TASK_SUMMARY_LEN } from '@stratix/task-engine';
 /**
  * @since v3.50（task-timeout）角色任务单轮执行的缺省超时（10 分钟）。
  * 任务自身未指定时由 app 层服务默认值接手，最终回落到这里；持久化老行的 NULL 也按此值读取。
+ * ⚠️ 误杀警觉（task_1797313713300_6，2026-12-15 真机三单连死考据）：沙箱真实任务（读治理文档 +
+ *   读源码 + 考据 + 落码 + jest）单轮轻松超 10 分钟，600s 缺省与主力负载脱节 —— 派单方未显式
+ *   传 timeout_ms 的任务大概率被这个缺省误杀，任务失败还会把父编组任务连带打成 cancelled。
+ *   防御落在提示层不改数值：MCP 回执/任务详情的 timeout_default_warning（tools/task.ts）。
+ *   why 不直接提到 1800000：DAO 读取归一把历史 NULL 老行的生效值钉在同一常量上
+ *   （persistence/task-record-dao.ts 读口），改数值 = 连坐改写历史行语义，风险大于收益。
  */
 export const DEFAULT_TASK_TIMEOUT_MS = 600_000;
 
