@@ -92,13 +92,6 @@ import {
 } from '../../../app/services/requirement-gate';
 // 标签词表校验（@since mission_1797126419047_14 R2）：任务级标签必须在受控词表里 ——
 //   用词表模块的**同一份** validateLabels（与 stratix_worker_profile_set / stratix_task_enqueue 同口径）。
-import { validateLabels } from '../../../core/labels';
-// ★ 从 core/mission 的**统一出口**取（core/mission/index.ts 的铁律：上层只认出口，不跨层 import 子文件）。
-//   reconcileAssignedUnits 是 core 建档时的**名单对账口径**（去重、剔未知单位、截断）——
-//   先验后建要用**同一份**口径判"有效名单是不是空的"，另写一份必然漂移。
-// ★ dropSettledMissions 同样从这个出口取（与 task.ts 取 dropSettledTasks 同一个源头）：编组域「什么算终态」
-//   只有 @stratix/task-engine 那一份定义，core/mission 的 machine.ts 原样转出 —— 容量守门与 core 的
-//   createMission 用**同一个函数**腾位子，不在这里另写一份终态判定（抄一份必然漂移：core 丢终态、工具不丢）。
 import {
   estimateMissionTokens,
   missionTokenTier,
@@ -106,6 +99,13 @@ import {
   type MissionTokenHistoryPort,
   type MissionTokenHistorySample,
 } from '../../../app/services/worker-record';
+import { validateLabels } from '../../../core/labels';
+// ★ 从 core/mission 的**统一出口**取（core/mission/index.ts 的铁律：上层只认出口，不跨层 import 子文件）。
+//   reconcileAssignedUnits 是 core 建档时的**名单对账口径**（去重、剔未知单位、截断）——
+//   先验后建要用**同一份**口径判"有效名单是不是空的"，另写一份必然漂移。
+// ★ dropSettledMissions 同样从这个出口取（与 task.ts 取 dropSettledTasks 同一个源头）：编组域「什么算终态」
+//   只有 @stratix/task-engine 那一份定义，core/mission 的 machine.ts 原样转出 —— 容量守门与 core 的
+//   createMission 用**同一个函数**腾位子，不在这里另写一份终态判定（抄一份必然漂移：core 丢终态、工具不丢）。
 import {
   checkDualTrackSynthesisReady,
   DUALTRACK_LABEL_MAX_CODE_POINTS,
