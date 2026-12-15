@@ -1354,7 +1354,7 @@ describe('stratix_task_claim：认领（claim:true）', () => {
       spec: { text: specText, version: 1 },
       delivery: WORKSPACE_DELIVERY,
       verification_commands: ['npm run typecheck', 'npm test -- src/app'],
-      scope_token: null,
+      scopeToken: null,
       claim_epoch: 1,
       lease_until: h.time.at() + DEFAULT_CLAIM_LEASE_MS,
       poll: { tool: 'stratix_task_status', args: { taskId: enqueued.task_id } },
@@ -1388,7 +1388,7 @@ describe('stratix_task_claim：认领（claim:true）', () => {
       spec: { text: seeded.prompt, version: 1 },
       delivery: null,
       verification_commands: [],
-      scope_token: null,
+      scopeToken: null,
       claim_epoch: 1,
       lease_until: h.time.at() + DEFAULT_CLAIM_LEASE_MS,
       poll: { tool: 'stratix_task_status', args: { taskId: seeded.id } },
@@ -1417,7 +1417,7 @@ describe('stratix_task_claim：认领（claim:true）', () => {
       task_id: enqueued.task_id,
       identity: 'wake_ticket',
       worker_id: 'worker-a',
-      scope_token: null,
+      scopeToken: null,
       claim_epoch: 1,
     });
     expect(coreTask(h, String(enqueued.task_id)).claim).toMatchObject({
@@ -2012,7 +2012,7 @@ describe('stratix_task_claim · 作用域令牌（SAC A3 × A1 接线）', () =>
 
     const data = await successData(h.server, 'stratix_task_claim', { workerId: 'worker-a' });
 
-    const token = data.scope_token;
+    const token = data.scopeToken;
     expect(typeof token).toBe('string');
     expect(token).toMatch(/^st_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u);
     expect(data).toMatchObject({
@@ -2050,7 +2050,7 @@ describe('stratix_task_claim · 作用域令牌（SAC A3 × A1 接线）', () =>
     expect(replay).toEqual(first);
     // 不带票、自报同一个 worker：回的是那条在办任务，令牌还是同一枚（不另签）。
     const sameWorker = await successData(h.server, 'stratix_task_claim', { workerId: 'worker-a' });
-    expect(sameWorker).toMatchObject({ task_id: seeded.id, scope_token: first.scope_token });
+    expect(sameWorker).toMatchObject({ task_id: seeded.id, scopeToken: first.scopeToken });
     expect(h.registry.load()).toHaveLength(1);
   });
 
@@ -2070,11 +2070,11 @@ describe('stratix_task_claim · 作用域令牌（SAC A3 × A1 接线）', () =>
     // 已过期的认领不再回执（worker-a 这时没有可领的），也没有新签发。
     h.time.tick(DEFAULT_CLAIM_LEASE_MS + 1);
     h.credentialClock.now = h.time.at();
-    expect(h.credentials?.verifyTaskClaimCredential(String(claimed.scope_token))).toMatchObject({ ok: true });
+    expect(h.credentials?.verifyTaskClaimCredential(String(claimed.scopeToken))).toMatchObject({ ok: true });
     expect((await failureOf(h.server, 'stratix_task_claim', { workerId: 'worker-a' })).code).toBe('no_claimable_task');
     h.time.tick(PULL_SCOPE_TOKEN_LEASE_GRACE_MS);
     h.credentialClock.now = h.time.at();
-    expect(h.credentials?.verifyTaskClaimCredential(String(claimed.scope_token))).toMatchObject({ ok: false, reason: 'expired' });
+    expect(h.credentials?.verifyTaskClaimCredential(String(claimed.scopeToken))).toMatchObject({ ok: false, reason: 'expired' });
     expect((await failureOf(h.server, 'stratix_task_claim', { workerId: 'worker-a' })).code).toBe('no_claimable_task');
     expect(h.registry.load()).toHaveLength(1);
   });
@@ -2085,7 +2085,7 @@ describe('stratix_task_claim · 作用域令牌（SAC A3 × A1 接线）', () =>
     const other = seedQueued(h);
     const data = await successData(h.server, 'stratix_task_claim', { workerId: 'worker-a' });
     expect(data.task_id).toBe(mine.id);
-    const token = String(data.scope_token);
+    const token = String(data.scopeToken);
     const auth = `Bearer ${token}`;
 
     // 放行：白名单里的工具 + task_id 等于令牌绑定的任务。
@@ -2120,7 +2120,7 @@ describe('stratix_task_claim · 作用域令牌（SAC A3 × A1 接线）', () =>
     const h = await makeScopedHarness();
     const mine = seedQueued(h);
     const data = await successData(h.server, 'stratix_task_claim', { workerId: 'worker-a' });
-    const token = String(data.scope_token);
+    const token = String(data.scopeToken);
 
     // 修前（R3 实测 E4-C）：stratix_task_status / stratix_registry 的入参 schema 没声明 scope_token
     //（additionalProperties:false）⇒ invalid_arguments「参数 scope_token 不是已知字段」——

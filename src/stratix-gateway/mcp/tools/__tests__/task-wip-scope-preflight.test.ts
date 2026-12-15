@@ -313,7 +313,7 @@ describe('续 WIP 派单预检（task_1797257833770_50）', () => {
     expect(warnText).toContain('G2');
   });
 
-  it('snake 别名 allow_foreign 等价生效；双别名冲突 ⇒ invalid_arguments', async () => {
+  it('snake 拼写 allow_foreign 不再被认（硬切换：只 allowForeign 一种拼写）—— handler 不认它，schema 里也没有这个键', async () => {
     const snakeHost = createCoreMcpHost({
       store,
       dispatch: emitCommand,
@@ -321,23 +321,20 @@ describe('续 WIP 派单预检（task_1797257833770_50）', () => {
         probe: (async () => probeOf({ touched: ['docs/handoff-note.md'] })) as unknown as WipTouchedFilesProbe['probe'],
       },
     });
-    const result = await assignCall(snakeHost, {
-      character: 'ch_kimi',
-      prompt: 'snake 别名放行',
-      allow_foreign: true,
-    });
-    const snakeData = (result.structuredContent as { ok: boolean; data: Record<string, unknown> }).data;
-    expect((snakeData.wipPreflight as Record<string, unknown>).status).toBe('allowed_foreign');
-
-    const conflict = await rejection({
+    // handler 层：snake 拼写**不生效** ⇒ 越界触点照样拒派（不再有「等价生效」这回事）。
+    const rejected = await rejection({
       host: snakeHost,
-      rest: { allowForeign: true, allow_foreign: false },
+      rest: { allow_foreign: true },
     });
-    expect(conflict).toBeInstanceOf(McpToolError);
-    expect(conflict.code).toBe('invalid_arguments');
-    expect(String(conflict.message)).toContain('一致');
-    // 冲突拒收零副作用：不新增第二单（本用例前半段 snake 放行已建的那条仍在）。
-    expect(store.getState().tasks ?? []).toHaveLength(1);
+    expect(rejected).toBeInstanceOf(McpToolError);
+    expect(rejected.code).toBe('invalid_arguments');
+    expect(String(rejected.message)).toContain('续 WIP 预检');
+    // 契约层：广播出去的 schema 里只有驼峰那一种拼写（下划线拼写不存在 ⇒ 不会被静默兼容）。
+    const properties = Object.keys(taskAssignTool.inputSchema.properties ?? {});
+    expect(properties).toContain('allowForeign');
+    expect(properties).not.toContain('allow_foreign');
+    // 零副作用：这条被拒的单没有建。
+    expect(store.getState().tasks ?? []).toHaveLength(0);
   });
 
   it('探针缺席 / 判不了（available=false）⇒ 行为逐字不变（回执不带 wipPreflight 键）', async () => {

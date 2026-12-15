@@ -171,11 +171,11 @@ describe('assign 缺省 timeout 误杀防御：回执警告（方案 b）', () =
       findTaskByIdempotencyKey: async (key: string) => seen.get(key) ?? null,
     });
 
-    const replayDefault = await callAssign(host, { prompt: '重放缺省', idempotency_key: 'replay-default-key' });
+    const replayDefault = await callAssign(host, { prompt: '重放缺省', idempotencyKey: 'replay-default-key' });
     expect(replayDefault.idempotent_replay).toBe(true);
     expect(replayDefault.timeout_default_warning).toBe(EXPECTED_WARNING);
 
-    const replayExplicit = await callAssign(host, { prompt: '重放显式', idempotency_key: 'replay-explicit-key' });
+    const replayExplicit = await callAssign(host, { prompt: '重放显式', idempotencyKey: 'replay-explicit-key' });
     expect(replayExplicit.idempotent_replay).toBe(true);
     expect('timeout_default_warning' in replayExplicit).toBe(false);
   });

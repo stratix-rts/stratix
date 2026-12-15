@@ -46,8 +46,8 @@ const BRIEF = {
 };
 
 const TRACKS = [
-  { character_id: 'ch_kimi', label: '架构师' },
-  { character_id: 'ch_codex', label: '实现者' },
+  { characterId: 'ch_kimi', label: '架构师' },
+  { characterId: 'ch_codex', label: '实现者' },
 ];
 
 let dataDir: string;
@@ -168,8 +168,8 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
       await call(missionDualTrackTool, {
         missionId: parent.id,
         tracks: [
-          { character_id: 'ch_kimi', label: '架构师' },
-          { character_id: 'ch_kimi2', label: '实现者' },
+          { characterId: 'ch_kimi', label: '架构师' },
+          { characterId: 'ch_kimi2', label: '实现者' },
         ],
         brief: BRIEF,
       });
@@ -198,7 +198,7 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
     const result = await call(dualTrackSynthesizeTool, {
       missionId: parent.id,
       sections: [
-        { topic: '分层方式', adopted: true, source_track: '架构师', reason: '更贴合现状' },
+        { topic: '分层方式', adopted: true, sourceTrack: '架构师', reason: '更贴合现状' },
         { topic: '会话存储', adopted: false, reason: '两侧都不合适，另议' },
       ],
       decision: '采纳架构师的分层方案',
@@ -267,15 +267,15 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
 
     const first = (await call(dualTrackSynthesizeTool, {
       missionId: parent.id,
-      sections: [{ topic: '分层方式', adopted: true, source_track: '架构师', reason: '更贴合现状' }],
+      sections: [{ topic: '分层方式', adopted: true, sourceTrack: '架构师', reason: '更贴合现状' }],
       decision: '第一稿',
     })).structuredContent as { data: { version: number; synthesis_path: string; audit_path: string } };
 
     const second = (await call(dualTrackSynthesizeTool, {
       missionId: parent.id,
       sections: [
-        { topic: '分层方式', adopted: true, source_track: '架构师', reason: '更贴合现状' },
-        { topic: '会话存储', adopted: true, source_track: '实现者', reason: '缓存更省事' },
+        { topic: '分层方式', adopted: true, sourceTrack: '架构师', reason: '更贴合现状' },
+        { topic: '会话存储', adopted: true, sourceTrack: '实现者', reason: '缓存更省事' },
       ],
       decision: '第二稿',
     })).structuredContent as {
@@ -308,12 +308,12 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
     );
   });
 
-  it('②quater 合成被拒：不是双轨 / 轨道未终态 / source_track 不是真实轨道', async () => {
+  it('②quater 合成被拒：不是双轨 / 轨道未终态 / sourceTrack 不是真实轨道', async () => {
     // 不是双轨派生的任务。
     await expect(
       call(dualTrackSynthesizeTool, {
         missionId: parent.id,
-        sections: [{ topic: 'x', adopted: true, source_track: '架构师', reason: 'y' }],
+        sections: [{ topic: 'x', adopted: true, sourceTrack: '架构师', reason: 'y' }],
         decision: '总裁决',
       })
     ).rejects.toMatchObject({ code: 'dualtrack_rejected' });
@@ -323,17 +323,17 @@ describe('方案双轨 · MCP 工具面（task_1797187170991_66）', () => {
     await expect(
       call(dualTrackSynthesizeTool, {
         missionId: parent.id,
-        sections: [{ topic: 'x', adopted: true, source_track: '架构师', reason: 'y' }],
+        sections: [{ topic: 'x', adopted: true, sourceTrack: '架构师', reason: 'y' }],
         decision: '总裁决',
       })
     ).rejects.toMatchObject({ code: 'dualtrack_rejected' });
 
-    // 轨道终态了，但 source_track 不是真实轨道标签。
+    // 轨道终态了，但 sourceTrack 不是真实轨道标签。
     finishTracks(derived.taskIds);
     await expect(
       call(dualTrackSynthesizeTool, {
         missionId: parent.id,
-        sections: [{ topic: 'x', adopted: true, source_track: '不存在的轨道', reason: 'y' }],
+        sections: [{ topic: 'x', adopted: true, sourceTrack: '不存在的轨道', reason: 'y' }],
         decision: '总裁决',
       })
     ).rejects.toMatchObject({ code: 'invalid_arguments' });

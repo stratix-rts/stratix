@@ -99,6 +99,9 @@ function camelizeNode(
     ...(properties === undefined ? {} : { properties: next }),
     ...(required === undefined ? {} : { required }),
     ...(description === undefined ? {} : { description }),
+    // 数组元素的**对象字段**也要驼峰化（children[].instance_id / tracks[].character_id …）——
+    //   漏了这一层 = 广播出去的 schema 里还留着下划线拼写，agent 照着 schema 拼键就会撞 schema 门。
+    ...(node.items === undefined ? {} : { items: camelizeNode(node.items, map, snakeKeys) }),
   };
   return camelized;
 }

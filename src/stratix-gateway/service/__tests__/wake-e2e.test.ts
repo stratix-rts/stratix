@@ -4,7 +4,7 @@
  *   STRATIX_DISPATCH_WAKE=1 的真 wake adapter）+ 同一枚凭据服务实例挂上真 MCP server 的中央守门。
  *   泵签票 → wake adapter 按 B06a exec 形态起 worker（进程工厂注入假 shim：只记录、不跑真二进制）
  *   → shim 从开工 prompt 里取出票密钥（凭据投递即唤醒）→ worker 用它走 tools/call
- *   stratix_task_claim 认领（拿回 scope_token）→ 带 scope_token 入参 stratix_task_complete 交付放行；
+ *   stratix_task_claim 认领（拿回 scopeToken）→ 带 scopeToken 入参 stratix_task_complete 交付放行；
  *   伪令牌被守门拒（task_scope_violation）、任务不受影响。显式 STRATIX_DISPATCH_WAKE=0 ⇒ 零进程、
  *   事件环与旧行为逐字一致（FIX4b · R3-01 起缺省=开，所以「关」必须显式注入）。
  * 输入：真临时数据目录 + 真登记表 / 策略落盘 + 假 shim 进程工厂 + 真 MCP 协议路径（schema 门 + 信封）。
@@ -252,7 +252,7 @@ describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
     else process.env.STRATIX_SANDBOX_RO = previousSandboxRo;
   });
 
-  test('泵签票 → shim 收到开工 prompt → 票密钥经 MCP 认领换 scope_token → 入参令牌交付放行；伪令牌被守门拒', async () => {
+  test('泵签票 → shim 收到开工 prompt → 票密钥经 MCP 认领换 scopeToken → 入参令牌交付放行；伪令牌被守门拒', async () => {
     rigR = rig(true);
     const { root, service, spawns, events, lines, server } = rigR;
     seedPool(root);
@@ -290,28 +290,28 @@ describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
     expect(prompt).toContain('拉取式任务');
     expect(prompt).toContain(worktreePath);
     expect(prompt).toContain('stratix_task_claim');
-    expect(prompt).toContain('scope_token');
-    // 令牌投递闭环（FIX4b · R3-03）：开工 prompt 明确说了「报结局只带 scope_token 就能收尾」。
-    expect(prompt).toContain('报结局只带 scope_token 就能收尾');
+    expect(prompt).toContain('scopeToken');
+    // 令牌投递闭环（FIX4b · R3-03）：开工 prompt 明确说了「报结局只带 scopeToken 就能收尾」。
+    expect(prompt).toContain('报结局只带 scopeToken 就能收尾');
     expect(prompt).toContain('stratix_task_complete');
     for (const line of lines) expect(line).not.toContain(ticketSecret);
 
     // worker 侧第一步：拿票密钥走真协议认领（没有 Authorization 头 —— 无头 worker 的常态）。
-    const claim = await successData(server, 'stratix_task_claim', { wake_ticket: ticketSecret, claim: true });
+    const claim = await successData(server, 'stratix_task_claim', { wakeTicket: ticketSecret, claim: true });
     expect(claim.task_id).toBe(queued.id);
     expect(claim.worker_id).toBe('openclaw+mini#0');
-    const scopeToken = claim.scope_token;
+    const scopeToken = claim.scopeToken;
     expect(typeof scopeToken).toBe('string');
     expect(String(scopeToken).startsWith('st_')).toBe(true);
     expect(service.store.getState().tasks?.find((item) => item.id === queued.id)).toMatchObject({ status: 'running' });
 
     // 令牌投递闭环（FIX4b · R3-03）：结局工具**只带令牌**也能收尾 —— 非阻塞提问（第二件结局工具），
-    // 没带 wake_ticket / worker_id / Authorization 头，凭 scope_token 入参认身份；任务继续在办。
+    // 没带 wakeTicket / workerId / Authorization 头，凭 scopeToken 入参认身份；任务继续在办。
     const asked = await successData(server, 'stratix_task_question', {
-      task_id: queued.id,
+      taskId: queued.id,
       question: '拿不准错误码放哪个段，先按相对位置钉住继续干',
       blocking: false,
-      scope_token: scopeToken,
+      scopeToken: scopeToken,
     });
     expect(asked).toMatchObject({
       task_id: queued.id,
@@ -322,9 +322,9 @@ describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
 
     // 伪令牌在守门就被拒（task_scope_violation、isError 信封），任务不受影响。
     const forged = await call(server, 'stratix_task_complete', {
-      task_id: queued.id,
+      taskId: queued.id,
       summary: '伪造令牌想蒙混交付',
-      scope_token: `${String(scopeToken)}x`,
+      scopeToken: `${String(scopeToken)}x`,
     });
     expect(forged.ok).toBe(false);
     expect(forged.isError).toBe(true);
@@ -333,7 +333,7 @@ describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
 
     // worker 侧最后一步：真令牌以入参交付（没有头载体 —— 第二种载体放行），任务收尾成 completed。
     const summary = '改完了，测试全绿';
-    await successData(server, 'stratix_task_complete', { task_id: queued.id, summary, scope_token: scopeToken });
+    await successData(server, 'stratix_task_complete', { taskId: queued.id, summary, scopeToken: scopeToken });
     expect(service.store.getState().tasks?.find((item) => item.id === queued.id)).toMatchObject({
       status: 'completed',
       output: summary,
@@ -358,7 +358,7 @@ describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
     ]);
   });
 
-  test('开关缺省（进程环境未设）⇒ 组合根走真唤醒（FIX4b · R3-01）：起 shim → 票认领 → scope_token 交付', async () => {
+  test('开关缺省（进程环境未设）⇒ 组合根走真唤醒（FIX4b · R3-01）：起 shim → 票认领 → scopeToken 交付', async () => {
     const previous = process.env[DISPATCH_WAKE_ENV_VAR];
     delete process.env[DISPATCH_WAKE_ENV_VAR];
     try {
@@ -377,17 +377,17 @@ describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
       expect(spawns[0].command).toBe('openclaw');
       expect(events.some((event) => event.type === 'task.wake_spawned')).toBe(true);
 
-      // 走完闭环：票密钥认领 → 真 scope_token 入参交付（缺省路径与显式 1 的协议面完全一致）。
+      // 走完闭环：票密钥认领 → 真 scopeToken 入参交付（缺省路径与显式 1 的协议面完全一致）。
       const prompt = spawns[0].args[spawns[0].args.length - 1];
       const match = /（密钥 ([^）]+)）/.exec(prompt);
       if (match === null) throw new Error('夹具前置不成立：prompt 里没有票密钥段');
-      const claim = await successData(server, 'stratix_task_claim', { wake_ticket: match[1], claim: true });
-      const scopeToken = claim.scope_token;
-      if (typeof scopeToken !== 'string') throw new Error('夹具前置不成立：认领回执没带 scope_token');
+      const claim = await successData(server, 'stratix_task_claim', { wakeTicket: match[1], claim: true });
+      const scopeToken = claim.scopeToken;
+      if (typeof scopeToken !== 'string') throw new Error('夹具前置不成立：认领回执没带 scopeToken');
       await successData(server, 'stratix_task_complete', {
-        task_id: queued.id,
+        taskId: queued.id,
         summary: '缺省开关下的令牌交付',
-        scope_token: scopeToken,
+        scopeToken: scopeToken,
       });
       expect(service.store.getState().tasks?.find((item) => item.id === queued.id)).toMatchObject({ status: 'completed' });
     } finally {
@@ -411,7 +411,7 @@ describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
     const match = /（密钥 ([^）]+)）/.exec(prompt);
     if (match === null) throw new Error('夹具前置不成立：prompt 里没有票密钥段');
     // worker 先认领（真实次序：开工前先认领），然后进程自己退出（没调 complete / fail）。
-    const claim = await successData(server, 'stratix_task_claim', { wake_ticket: match[1], claim: true });
+    const claim = await successData(server, 'stratix_task_claim', { wakeTicket: match[1], claim: true });
     expect(service.store.getState().tasks?.find((item) => item.id === queued.id)).toMatchObject({
       status: 'running',
       pipeline: { attempts: 1 },
@@ -439,15 +439,15 @@ describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
     // 第一拍：唤醒 → worker 认领 → 阻塞提问（needs_copilot：仍 running、认领还在，泵的槽位已为它腾出）
     await pump.tick();
     await until(() => spawns.length > 0, '等第一次唤醒');
-    const claim1 = await successData(server, 'stratix_task_claim', { wake_ticket: promptSecret(spawns[0]), claim: true });
+    const claim1 = await successData(server, 'stratix_task_claim', { wakeTicket: promptSecret(spawns[0]), claim: true });
     expect(claim1.task_id).toBe(first.id);
-    const scopeToken1 = claim1.scope_token;
-    if (typeof scopeToken1 !== 'string') throw new Error('夹具前置不成立：认领回执没带 scope_token');
+    const scopeToken1 = claim1.scopeToken;
+    if (typeof scopeToken1 !== 'string') throw new Error('夹具前置不成立：认领回执没带 scopeToken');
     await successData(server, 'stratix_task_question', {
-      task_id: first.id,
+      taskId: first.id,
       question: '等副驾拍板基点分支',
       blocking: true,
-      scope_token: scopeToken1,
+      scopeToken: scopeToken1,
     });
     expect(service.store.getState().tasks?.find((item) => item.id === first.id)).toMatchObject({
       status: 'running',
@@ -462,7 +462,7 @@ describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
 
     // 反例断言（评审 §3.1 验收）：带第二张票认领 ⇒ 回执是新任务；旧任务的回执顶不掉它。
     // 修前的病：认领入口把 needs_copilot 算在办 ⇒ 短路回旧任务回执，新任务永远领不到。
-    const claim2 = await successData(server, 'stratix_task_claim', { wake_ticket: secret2, claim: true });
+    const claim2 = await successData(server, 'stratix_task_claim', { wakeTicket: secret2, claim: true });
     expect(claim2.task_id).toBe(second.id);
     // 旧任务原样：仍在 needs_copilot 等回答，没被第二张票碰过
     expect(service.store.getState().tasks?.find((item) => item.id === first.id)).toMatchObject({
