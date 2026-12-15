@@ -64,7 +64,7 @@ describe('MCP 工具注册表', () => {
     expect(registry.listTools().map((tool) => tool.name)).toEqual(registered);
   });
 
-  it('工具面按清单位次返回（六十五件，顺序固定）', () => {
+  it('工具面按清单位次返回（六十九件，顺序固定）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     expect(registry.listTools().map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot', // §2.1
@@ -76,7 +76,9 @@ describe('MCP 工具注册表', () => {
       'stratix_task_list',
       'stratix_task_wait',
       'stratix_unmerged_deliveries', // §2.55（task_1797175679268_3：未并回交付只读清单，位次紧跟 task_wait）
+      'stratix_task_events', //        §2.63（task_1797332795253_52：终态事件非阻塞清单，排序位 3.45 紧跟 unmerged_deliveries）
       'stratix_task_discard_delivery', // §2.62（task_1797304699299_13：交付废弃受控标记口，位次紧跟 unmerged_deliveries）
+      'stratix_delivery_merge', //      §2.64（task_1797332795253_52：交付并回动作口，排序位 3.55 紧跟 discard）
       'stratix_task_cancel', //    §2.4
       'stratix_task_steer', //   §2.44（mission_1797008960193_18 S3：运行中追加指令）
       'stratix_task_approve', // §2.46（mission_1796679285548_11：批准待批准的执行计划）
@@ -132,6 +134,8 @@ describe('MCP 工具注册表', () => {
       'stratix_camera_focus_unit', //     §2.51（mission_1796679285548_11：镜头对到某个单位）
       'stratix_vision_describe', //       §2.58（task_1797212020026_48：vision 域新开 —— 白名单内截图给视觉模型看）
       'stratix_eval_confirm', //           §2.61（自循环 needs_driver 副驾确认 —— eval 域新开，位次排在末尾）
+      'stratix_release_deploy', //         §2.65（task_1797332795253_52：release 域新开 —— 发版动作口，排序位 33）
+      'stratix_escalate_report', //        §2.66（task_1797332795253_52：escalate 域新开 —— 升级上报受控投递，排序位 34）
     ]);
   });
 

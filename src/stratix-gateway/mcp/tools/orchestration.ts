@@ -250,14 +250,14 @@ async function collectTaskEvents(
   filter: { readonly instanceId?: string; readonly limit: number; readonly cursor?: TaskEventsCursor },
 ): Promise<{ events: readonly JsonRecord[]; nextCursor: string | null }> {
   const taskResults = requirePort(host.taskResults, '任务结果读口', '未接 service 的宿主');
-  const endedAtOf = (envelope: { endedAt?: number; timing?: { completedAt?: number } | null }): number =>
+  const endedAtOf = (envelope: { endedAt?: number | null; timing?: { completedAt?: number | null } | null }): number =>
     envelope.endedAt ?? envelope.timing?.completedAt ?? 0;
   const batchLimit = Math.max(filter.limit * 2, 20);
 
   const pull = async (
     view: 'done' | 'failed',
     innerCursor?: string,
-  ): Promise<{ envelopes: Awaited<ReturnType<typeof taskResults.get>>[]; next: string | null }> => {
+  ): Promise<{ envelopes: readonly Awaited<ReturnType<typeof taskResults.get>>[]; next: string | null }> => {
     const page = await taskResults.list({
       view,
       ...(filter.instanceId !== undefined ? { instanceId: filter.instanceId } : {}),
@@ -277,6 +277,8 @@ async function collectTaskEvents(
     serviceViewCursors.set(view, pulled.next);
     if (pulled.next !== null) liveViews += 1;
     for (const envelope of pulled.envelopes) {
+      // 端口的条目允许 null（信封恰好被清走的竞态如实为空）—— 跳过，不编造条目。
+      if (!envelope) continue;
       pool.push({
         taskId: envelope.taskId,
         endedAt: endedAtOf(envelope),
@@ -297,7 +299,6 @@ async function collectTaskEvents(
         },
       });
     }
-    if (pulled.next !== null) live.push({ view, cursor: pulled.next });
   }
 
   const sorted = pool.slice().sort((a, b) => {
@@ -667,11 +668,18 @@ const serializedEscalate = serializer(async (
   };
 
   const previous = await readLedgerLines(dataDir, ESCALATIONS_LEDGER_FILE_NAME);
-  await writeLedgerLines(
-    dataDir,
-    ESCALATIONS_LEDGER_FILE_NAME,
-    [...previous, ledgerLine].slice(-ORCHESTRATION_AUDIT_MAX_LINES),
-  );
+  try {
+    await writeLedgerLines(
+      dataDir,
+      ESCALATIONS_LEDGER_FILE_NAME,
+      [...previous, ledgerLine].slice(-ORCHESTRATION_AUDIT_MAX_LINES),
+    );
+  } catch (error) {
+    // 台账首写都没成 ⇒ 投递没落账（与审计失败同一句话 —— 不算投出去，不静默吞）。
+    throw new McpToolError('internal_error', `升级投递落盘失败：${error instanceof Error ? error.message : String(error)}`, {
+      hint: '查 service 进程日志确认 dataDir 是否可读写',
+    });
+  }
   try {
     await appendAuditLine(dataDir, ESCALATIONS_AUDIT_FILE_NAME, auditLine);
     if (deliveredTo !== null) {

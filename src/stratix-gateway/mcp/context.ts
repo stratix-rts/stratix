@@ -11,6 +11,8 @@
  */
 
 import type { ContextFileStore } from '../../app/services/context-file';
+import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/delivery-merge-node';
+import type { ReleaseDeployReceipt } from '../../stratix-gateway/service/release-deploy-node';
 import type { PoolUsageTaskFact } from '../../app/services/dispatch-instance-stagger';
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
 import type { EvalOptimizeLoopReader } from '../../app/services/eval-optimize-loop';
@@ -162,6 +164,30 @@ export interface CoreMcpHostOptions {
    *   internal_error，绝不「改个状态就算追加过了」（那会让 worker 拿着旧口径继续跑）。
    */
   readonly steerTask?: (taskId: string, instruction: string, by: string) => Promise<TaskSteerOutcome>;
+  /**
+   * 交付并回口（@since task_1797332795253_52 · v1.64）—— `stratix_delivery_merge` 的执行面。
+   *
+   * 生产实现 = `createDeliveryMergeNode({ cwd: () => booted.resolveDispatchRoot() })`
+   *   （stratix-gateway/index.ts 组合根接线，公共端点与副驾端点同一个实例）。
+   * 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 不挂这个键 ⇒ 工具如实报 internal_error，
+   * 绝不假装并了。
+   */
+  readonly mergeDelivery?: (input: {
+    readonly branch: string;
+    readonly baseCommit: string;
+  }) => Promise<DeliveryMergeReceipt>;
+  /**
+   * 发版部署口（@since task_1797332795253_52 · v1.64）—— `stratix_release_deploy` 的执行面。
+   *
+   * 生产实现 = `createReleaseDeployNode({ ownPid: process.pid })`（pid 登记文件走缺省口径，
+   *   与 scripts/runtime-paths.mjs 的 stateDir 一致 —— dev-processes.json 同一份）。
+   * 缺省 = 本进程没有执行环 ⇒ 不挂这个键 ⇒ 工具如实报 internal_error，绝不假装发过版。
+   */
+  readonly releaseDeploy?: (input: {
+    readonly expectedCommit?: string;
+    readonly actor: string;
+    readonly projectRoot: string;
+  }) => Promise<ReleaseDeployReceipt>;
   /** G2 写范围补授权与同一工作区复验口；缺省不挂时工具如实报 internal_error。 */
   readonly authorizeTaskPaths?: (
     input: TaskPathAuthorizationInput,
@@ -532,6 +558,12 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     //   缺省不挂这个键 —— 工具据此如实报"本进程没有任务执行环"（internal_error），
     //   绝不假装追加成功。
     ...(options.steerTask ? { steerTask: options.steerTask } : {}),
+    // 交付并回口（task_1797332795253_52 · v1.64）：缺省不挂这个键 —— 没有执行环的宿主
+    //   保持旧口径（stratix_delivery_merge 报 internal_error，绝不假装并了）。
+    ...(options.mergeDelivery ? { mergeDelivery: options.mergeDelivery } : {}),
+    // 发版部署口（task_1797332795253_52 · v1.64）：缺省不挂这个键 —— 没有执行环的宿主
+    //   保持旧口径（stratix_release_deploy 报 internal_error，绝不假装发过版）。
+    ...(options.releaseDeploy ? { releaseDeploy: options.releaseDeploy } : {}),
     ...(options.authorizeTaskPaths ? { authorizeTaskPaths: options.authorizeTaskPaths } : {}),
     // 会话读口：默认同进程直读 SQLite（会话历史本体不进广播 —— 见 readSessionsFromDatabase）。
     readSessions,

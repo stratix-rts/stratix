@@ -1,0 +1,507 @@
+/**
+ * 文件职责：编排原语四件的单测（task_1797332795253_52 · v1.64）——
+ *   `stratix_task_events` / `stratix_delivery_merge` / `stratix_release_deploy` / `stratix_escalate_report`。
+ * 输入：隔离的 fake McpHost（taskResults / mergeDelivery / releaseDeploy / dataDir / defaultDriver）
+ *   + 临时 dataDir（真实落盘断言审计与台账）。
+ * 输出：jest 断言。
+ * 禁止事项：
+ *   1. 不打桩 git —— 合并 / 发版的**世界动作**由端口 fake 承担（它的回执形状就是契约）；
+ *      工具层的职责（门禁证据判定、信封映射、审计落账、现场保留语义）逐条断言；
+ *   2. 不在测试里另写「门禁过了没有」的规则 —— 判据只有工具里那一份（judgeGateEvidence）。
+ */
+
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import {
+  DELIVERY_MERGES_AUDIT_FILE_NAME,
+  ESCALATIONS_AUDIT_FILE_NAME,
+  ESCALATIONS_LEDGER_FILE_NAME,
+  deliveryMergeTool,
+  escalateReportTool,
+  releaseDeployTool,
+  taskEventsTool,
+} from '../tools/orchestration';
+import { McpToolError } from '../envelope';
+import type { TaskResultEnvelope } from '../../../app/services/task-result';
+import type { DeliveryMergeReceipt } from '../../service/delivery-merge-node';
+import type { ReleaseDeployReceipt } from '../../service/release-deploy-node';
+import type { McpHost } from '../types';
+
+/** 组一份最小信封（只给工具层读的字段；其余缺省）。 */
+function makeEnvelope(patch: Partial<TaskResultEnvelope> = {}): TaskResultEnvelope {
+  return {
+    taskId: 'task_1',
+    status: 'completed',
+    characterId: 'ch_kimi',
+    instanceId: 'wsp_sandbox',
+    driver: 'atlas-copilot',
+    goalTitle: '把收尾三步走通',
+    createdAt: 1000,
+    startedAt: 1100,
+    endedAt: 1200,
+    timing: { durationMs: 100, completedAt: 1200 },
+    workspace: {
+      path: '/tmp/wsp/task_1',
+      branch: 'autopilot/task_1',
+      baseCommit: 'a'.repeat(40),
+      headCommit: 'b'.repeat(40),
+      wipCommit: null,
+    },
+    ...patch,
+  } as TaskResultEnvelope;
+}
+
+/** 给信封挂一段「过了」的 G2 门禁证据（status=passed + verification 至少一条 exitCode=0）。 */
+function withPassedG2(envelope: TaskResultEnvelope): TaskResultEnvelope {
+  return {
+    ...envelope,
+    g2: {
+      status: 'passed',
+      failureCode: null,
+      baseCommit: 'a'.repeat(40),
+      headCommit: 'b'.repeat(40),
+      changes: [],
+      verification: [{ command: 'npm run typecheck', exitCode: 0, passed: true, failed: 0, skipped: 0, logPath: '/tmp/log' }],
+      auditPath: '/tmp/g2-audit',
+    },
+  } as unknown as TaskResultEnvelope;
+}
+
+interface JsonlRow {
+  [key: string]: unknown;
+}
+
+/**
+ * task_events 的服务视图游标是**模块内进程态**（orchestration.ts 的 serviceViewCursors）——
+ * 每个用例换一份新模块实例，互不串账（真实服务里它本来就活在进程内，测试隔离同理）。
+ */
+function loadFreshTaskEventsTool(): typeof taskEventsTool {
+  let fresh: typeof taskEventsTool | undefined;
+  jest.isolateModules(() => {
+    fresh = require('../tools/orchestration').taskEventsTool as typeof taskEventsTool;
+  });
+  return fresh as typeof taskEventsTool;
+}
+
+function readJsonl(dataDir: string, fileName: string): JsonlRow[] {
+  return readFileSync(path.join(dataDir, fileName), 'utf8')
+    .split('\n')
+    .filter((line) => line.trim().length > 0)
+    .map((line) => JSON.parse(line) as JsonlRow);
+}
+
+function makeHost(patch: Partial<McpHost> = {}): McpHost {
+  return {
+    getWorldState: () => ({
+      units: [],
+      missions: [],
+      selection: { unitIds: [], previewUnitIds: [], revision: 0 },
+      characters: [],
+      notices: [],
+      links: [],
+      messages: [],
+      tasks: [],
+      activeInstanceId: 'wsp_sandbox',
+    }),
+    taskResults: {
+      wait: async () => null,
+      get: async () => null,
+      list: async () => ({ tasks: [], nextCursor: null }),
+    },
+    dataDir: mkdtempSync(path.join(tmpdir(), 'stratix-orchestration-test-')),
+    defaultDriver: 'atlas-copilot',
+    ...patch,
+  } as McpHost;
+}
+
+async function callData(
+  tool: typeof taskEventsTool | typeof deliveryMergeTool | typeof releaseDeployTool | typeof escalateReportTool,
+  host: McpHost,
+  args: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const result = (await tool.handler(args, host)) as {
+    structuredContent: { ok: boolean; data: Record<string, unknown> };
+  };
+  expect(result.structuredContent.ok).toBe(true);
+  return result.structuredContent.data;
+}
+
+afterEach(() => {
+  rmSync(path.join(tmpdir(), 'stratix-orchestration-test-'), { recursive: true, force: true });
+});
+
+describe('stratix_task_events（§2.63 · 只读清单）', () => {
+  it('归并 done 与 failed 两视图、按结束时刻降序返回终态摘要', async () => {
+    const taskEventsTool = loadFreshTaskEventsTool();
+    const doneEnvelope = makeEnvelope({ taskId: 'task_done', status: 'completed', endedAt: 2000 });
+    const failedEnvelope = makeEnvelope({
+      taskId: 'task_fail',
+      status: 'failed',
+      failureCode: 'model_error',
+      reason: '模型通道超时',
+      endedAt: 3000,
+    });
+    const host = makeHost({
+      taskResults: {
+        wait: async () => null,
+        get: async () => null,
+        list: async (filter: { view?: string }) =>
+          filter.view === 'done'
+            ? { tasks: [doneEnvelope], nextCursor: null }
+            : { tasks: [failedEnvelope], nextCursor: null },
+      },
+    });
+    const data = await callData(taskEventsTool, host, {});
+    expect(data.events).toEqual([
+      expect.objectContaining({ task_id: 'task_fail', status: 'failed', failure_code: 'model_error', ended_at: 3000 }),
+      expect.objectContaining({ task_id: 'task_done', status: 'completed', ended_at: 2000 }),
+    ]);
+    expect(data.read_scope).toEqual({ instance: 'wsp_sandbox', reachable: true });
+  });
+
+  it('task_ids 过滤：只留清单里的 id，顺序仍按结束时刻降序', async () => {
+    const taskEventsTool = loadFreshTaskEventsTool();
+    const host = makeHost({
+      taskResults: {
+        wait: async () => null,
+        get: async () => null,
+        list: async (filter: { view?: string }) =>
+          filter.view === 'done'
+            ? {
+              tasks: [makeEnvelope({ taskId: 'task_a', endedAt: 1000 }), makeEnvelope({ taskId: 'task_b', endedAt: 2000 })],
+              nextCursor: null,
+            }
+            : { tasks: [], nextCursor: null },
+      },
+    });
+    const data = await callData(taskEventsTool, host, { task_ids: ['task_a'] });
+    expect((data.events as Record<string, unknown>[]).map((event) => event.task_id)).toEqual(['task_a']);
+  });
+
+  it('host 没挂任务结果读口 ⇒ internal_error（stdio 宿主如实报，不编空清单）', async () => {
+    const host = makeHost({ taskResults: undefined });
+    await expect(taskEventsTool.handler({}, host)).rejects.toMatchObject({
+      code: 'internal_error',
+    });
+  });
+});
+
+describe('stratix_delivery_merge（§2.64 · 并回动作口）', () => {
+  it('门禁证据齐 + 端口回 merged ⇒ 真合并，回执带 merge_commit，审计落一行 outcome=merged', async () => {
+    const receipts: DeliveryMergeReceipt[] = [
+      {
+        outcome: 'merged',
+        mergeCommit: 'c'.repeat(40),
+        branch: 'autopilot/task_1',
+        baseCommit: 'a'.repeat(40),
+        detail: null,
+        scene: null,
+      },
+    ];
+    const host = makeHost({
+      taskResults: {
+        wait: async () => null,
+        get: async () => withPassedG2(makeEnvelope()),
+        list: async () => ({ tasks: [], nextCursor: null }),
+      },
+      mergeDelivery: async () => receipts.shift() as DeliveryMergeReceipt,
+    });
+    const data = await callData(deliveryMergeTool, host, { task_id: 'task_1' });
+    expect(data).toEqual(expect.objectContaining({
+      task_id: 'task_1',
+      status: 'merged',
+      branch: 'autopilot/task_1',
+      merge_commit: 'c'.repeat(40),
+      audit_file: DELIVERY_MERGES_AUDIT_FILE_NAME,
+    }));
+    const audit = readJsonl(host.dataDir as string, DELIVERY_MERGES_AUDIT_FILE_NAME);
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toEqual(expect.objectContaining({
+      kind: 'delivery_merge',
+      taskId: 'task_1',
+      branch: 'autopilot/task_1',
+      mergeCommit: 'c'.repeat(40),
+      outcome: 'merged',
+    }));
+  });
+
+  it('G2 证据不足（g2.status=failed）⇒ illegal_transition 拒收，零 git 动作、零审计', async () => {
+    let mergeCalls = 0;
+    const host = makeHost({
+      taskResults: {
+        wait: async () => null,
+        get: async () =>
+          ({
+            ...makeEnvelope(),
+            g2: {
+              status: 'failed',
+              failureCode: 'verification_failed',
+              baseCommit: 'a'.repeat(40),
+              headCommit: 'b'.repeat(40),
+              changes: [],
+              verification: [{ command: 'npm test', exitCode: 1, passed: false, failed: 1, skipped: 0, logPath: '/tmp/log' }],
+              auditPath: '/tmp/g2-audit',
+            },
+          }) as unknown as TaskResultEnvelope,
+        list: async () => ({ tasks: [], nextCursor: null }),
+      },
+      mergeDelivery: async () => {
+        mergeCalls += 1;
+        throw new Error('不该动手');
+      },
+    });
+    await expect(deliveryMergeTool.handler({ task_id: 'task_1' }, host)).rejects.toMatchObject({
+      code: 'illegal_transition',
+    });
+    expect(mergeCalls).toBe(0);
+    // 零审计：拒收路径连审计文件都不落（没动手就没账）。
+    expect(existsSync(path.join(host.dataDir as string, DELIVERY_MERGES_AUDIT_FILE_NAME))).toBe(false);
+  });
+
+  it('合并失败（端口回 failed + scene）⇒ illegal_transition 且 details 带现场，审计记 outcome=failed（现场保留语义）', async () => {
+    const host = makeHost({
+      taskResults: {
+        wait: async () => null,
+        get: async () => withPassedG2(makeEnvelope()),
+        list: async () => ({ tasks: [], nextCursor: null }),
+      },
+      mergeDelivery: async (): Promise<DeliveryMergeReceipt> => ({
+        outcome: 'failed',
+        mergeCommit: null,
+        branch: 'autopilot/task_1',
+        baseCommit: 'a'.repeat(40),
+        detail: 'conflict in src/foo.ts',
+        scene: '/tmp/scene/task_1',
+      }),
+    });
+    await expect(deliveryMergeTool.handler({ task_id: 'task_1' }, host)).rejects.toMatchObject({
+      code: 'illegal_transition',
+      retryable: false,
+      details: expect.objectContaining({ task_id: 'task_1', branch: 'autopilot/task_1', scene: '/tmp/scene/task_1' }),
+    });
+    const audit = readJsonl(host.dataDir as string, DELIVERY_MERGES_AUDIT_FILE_NAME);
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toEqual(expect.objectContaining({ outcome: 'failed', mergeCommit: null }));
+  });
+
+  it('任务不在当前副本作用域 ⇒ task_not_found；还没跑完 ⇒ illegal_transition（先查归属再查相位）', async () => {
+    const host = makeHost({
+      taskResults: {
+        wait: async () => null,
+        get: async () => makeEnvelope({ instanceId: 'wsp_elsewhere' }),
+        list: async () => ({ tasks: [], nextCursor: null }),
+      },
+      mergeDelivery: async () => {
+        throw new Error('不该动手');
+      },
+    });
+    await expect(deliveryMergeTool.handler({ task_id: 'task_1' }, host)).rejects.toMatchObject({
+      code: 'task_not_found',
+    });
+    const scopedHost = makeHost({
+      taskResults: {
+        wait: async () => null,
+        get: async () => makeEnvelope({ status: 'running' }),
+        list: async () => ({ tasks: [], nextCursor: null }),
+      },
+      mergeDelivery: async () => {
+        throw new Error('不该动手');
+      },
+    });
+    await expect(deliveryMergeTool.handler({ task_id: 'task_1' }, scopedHost)).rejects.toMatchObject({
+      code: 'illegal_transition',
+    });
+  });
+
+  it('host 没挂合并端口 ⇒ internal_error（hint 指向 HTTP /mcp 端点）', async () => {
+    const host = makeHost({
+      taskResults: {
+        wait: async () => null,
+        get: async () => withPassedG2(makeEnvelope()),
+        list: async () => ({ tasks: [], nextCursor: null }),
+      },
+      mergeDelivery: undefined,
+    });
+    let caught: unknown = null;
+    try {
+      await deliveryMergeTool.handler({ task_id: 'task_1' }, host);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(McpToolError);
+    expect((caught as McpToolError).code).toBe('internal_error');
+    expect((caught as McpToolError).hint).toContain('/mcp');
+  });
+});
+
+describe('stratix_release_deploy（§2.65 · 发版动作口）', () => {
+  it('端口回 deployed + commit 核对上 ⇒ 回执带 observed_commit，审计落一行 outcome=deployed', async () => {
+    const host = makeHost({
+      releaseDeploy: async (): Promise<ReleaseDeployReceipt> => ({
+        outcome: 'deployed',
+        restarted: true,
+        observedCommit: 'd'.repeat(40),
+        commitMatched: true,
+        elapsedMs: 2100,
+        detail: null,
+      }),
+    });
+    const data = await callData(releaseDeployTool, host, { expected_commit: 'd'.repeat(40) });
+    expect(data).toEqual(expect.objectContaining({
+      status: 'deployed',
+      restarted: true,
+      observed_commit: 'd'.repeat(40),
+      commit_matched: true,
+      audit_file: 'release-deploys-audit.jsonl',
+    }));
+    const audit = readJsonl(host.dataDir as string, 'release-deploys-audit.jsonl');
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toEqual(expect.objectContaining({
+      kind: 'release_deploy',
+      expectedCommit: 'd'.repeat(40),
+      observedCommit: 'd'.repeat(40),
+      restarted: true,
+      outcome: 'deployed',
+    }));
+  });
+
+  it('端口回 verify_only（实例本来就健康）⇒ 幂等回执，审计 outcome=verify_only', async () => {
+    const host = makeHost({
+      releaseDeploy: async (): Promise<ReleaseDeployReceipt> => ({
+        outcome: 'verify_only',
+        restarted: false,
+        observedCommit: 'e'.repeat(40),
+        commitMatched: null,
+        elapsedMs: 12,
+        detail: null,
+      }),
+    });
+    const data = await callData(releaseDeployTool, host, {});
+    expect(data).toEqual(expect.objectContaining({ status: 'verify_only', restarted: false }));
+    expect(readJsonl(host.dataDir as string, 'release-deploys-audit.jsonl')[0]).toEqual(
+      expect.objectContaining({ outcome: 'verify_only', restarted: false }),
+    );
+  });
+
+  it('核对失败（端口回 failed）⇒ internal_error + retryable=false，details 带现场；instance 不归本端点 ⇒ illegal_transition', async () => {
+    const host = makeHost({
+      releaseDeploy: async (): Promise<ReleaseDeployReceipt> => ({
+        outcome: 'failed',
+        restarted: true,
+        observedCommit: null,
+        commitMatched: null,
+        elapsedMs: 10000,
+        detail: 'health 不可达',
+      }),
+    });
+    await expect(releaseDeployTool.handler({ expected_commit: 'f'.repeat(40) }, host)).rejects.toMatchObject({
+      code: 'internal_error',
+      retryable: false,
+      details: expect.objectContaining({ restarted: true, observed_commit: null, expected_commit: 'f'.repeat(40) }),
+    });
+    const scopedHost = makeHost({
+      getWorldState: () => ({
+        units: [],
+        missions: [],
+        selection: { unitIds: [], previewUnitIds: [], revision: 0 },
+        characters: [],
+        notices: [],
+        links: [],
+        messages: [],
+        tasks: [],
+        activeInstanceId: 'wsp_sandbox',
+      }),
+    });
+    await expect(releaseDeployTool.handler({ instance: 'wsp_elsewhere' }, scopedHost)).rejects.toMatchObject({
+      code: 'illegal_transition',
+    });
+  });
+
+  it('host 没挂发版端口 ⇒ internal_error（stdio 宿主如实报）', async () => {
+    const host = makeHost({ releaseDeploy: undefined });
+    await expect(releaseDeployTool.handler({}, host)).rejects.toMatchObject({ code: 'internal_error' });
+  });
+});
+
+describe('stratix_escalate_report（§2.66 · 升级上报）', () => {
+  it('level=human ⇒ 台账 + 审计 + 落点文件三落，回执带 delivered_to', async () => {
+    const host = makeHost();
+    const data = await callData(escalateReportTool, host, {
+      event: 'verification_loop_failed',
+      level: 'human',
+      task_id: 'task_1',
+      context: '门禁连续三轮不过',
+    });
+    expect(data).toEqual(expect.objectContaining({
+      status: 'delivered',
+      level: 'human',
+      event: 'verification_loop_failed',
+      escalation_file: ESCALATIONS_LEDGER_FILE_NAME,
+      audit_file: ESCALATIONS_AUDIT_FILE_NAME,
+    }));
+    const ledger = readJsonl(host.dataDir as string, ESCALATIONS_LEDGER_FILE_NAME);
+    const audit = readJsonl(host.dataDir as string, ESCALATIONS_AUDIT_FILE_NAME);
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0]).toEqual(expect.objectContaining({
+      kind: 'escalation',
+      level: 'human',
+      event: 'verification_loop_failed',
+      task_id: 'task_1',
+      context: '门禁连续三轮不过',
+      by: 'atlas-copilot',
+    }));
+    expect(String(ledger[0].delivered_to)).toContain('escalations/human/');
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toEqual(expect.objectContaining({ kind: 'escalation_audit', outcome: 'delivered' }));
+    // 落点文件：台账行同形状，落在 escalations/human/ 下。
+    const deliveredTo = String(ledger[0].delivered_to);
+    const landing = readJsonl(host.dataDir as string, deliveredTo);
+    expect(landing).toHaveLength(1);
+    expect(landing[0]).toEqual(expect.objectContaining({ kind: 'escalation', event: 'verification_loop_failed' }));
+  });
+
+  it('level=copilot ⇒ 只记台账与审计，无落点文件（delivered_to=null）', async () => {
+    const host = makeHost();
+    const data = await callData(escalateReportTool, host, { event: 'dependency_deadlock', level: 'copilot' });
+    expect(data).toEqual(expect.objectContaining({ status: 'delivered', level: 'copilot', delivered_to: null }));
+    expect(readJsonl(host.dataDir as string, ESCALATIONS_LEDGER_FILE_NAME)).toHaveLength(1);
+    expect(readJsonl(host.dataDir as string, ESCALATIONS_AUDIT_FILE_NAME)).toHaveLength(1);
+  });
+
+  it('审计写不上 ⇒ internal_error 且台账回退（历史行不受影响 —— 投递没落账就不算投出去）', async () => {
+    const host = makeHost();
+    // 先落一行历史台账（模拟既有投递）。
+    writeFileSync(
+      path.join(host.dataDir as string, ESCALATIONS_LEDGER_FILE_NAME),
+      `${JSON.stringify({ kind: 'escalation', at: 1, level: 'copilot', event: 'old', task_id: null, context: null, by: 'x' })}\n`,
+      'utf8',
+    );
+    // 把 audit 文件顶成目录 ⇒ appendAuditLine 必败（EISDIR）。
+    const auditPath = path.join(host.dataDir as string, ESCALATIONS_AUDIT_FILE_NAME);
+    rmSync(auditPath, { force: true });
+    mkdirSync(path.dirname(auditPath), { recursive: true });
+    mkdirSync(auditPath);
+    await expect(escalateReportTool.handler({ event: 'fresh', level: 'human' }, host)).rejects.toMatchObject({
+      code: 'internal_error',
+    });
+    // 账本回退：历史行还在，新行没进。
+    const ledger = readJsonl(host.dataDir as string, ESCALATIONS_LEDGER_FILE_NAME);
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0]).toEqual(expect.objectContaining({ event: 'old' }));
+  });
+
+  it('台账首写失败 ⇒ internal_error（结构化信封，不是裸 Error）', async () => {
+    const host = makeHost({ dataDir: path.join(tmpdir(), 'stratix-orchestration-missing-', 'no-such-dir') });
+    await expect(escalateReportTool.handler({ event: 'x', level: 'human' }, host)).rejects.toMatchObject({
+      code: 'internal_error',
+    });
+  });
+
+  it('level 非法 ⇒ invalid_arguments', async () => {
+    const host = makeHost();
+    await expect(
+      escalateReportTool.handler({ event: 'x', level: 'boss' }, host),
+    ).rejects.toMatchObject({ code: 'invalid_arguments' });
+  });
+});

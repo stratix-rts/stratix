@@ -74,6 +74,13 @@ export const ATLAS_COPILOT_MCP_TOOL_NAMES: readonly string[] = [
   'stratix_program_create',
   'stratix_program_get',
   'stratix_program_advance',
+  // 编排原语四件（task_1797332795253_52 · v1.64）：终态事件清单只读、交付并回、发版部署、
+  // 升级上报 —— 副驾是编排循环的持有者，收尾三步（并回 → 发版 → 升级上报）全在副驾端点走。
+  // 顺序 = 注册表里的排序位（3.45 / 3.55 / 33 / 34）。
+  'stratix_task_events',
+  'stratix_delivery_merge',
+  'stratix_release_deploy',
+  'stratix_escalate_report',
 ];
 
 /** 专用端点在服务端裁掉未授权工具；即使客户端配置被改，也不能越界调用。 */

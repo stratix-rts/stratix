@@ -28,6 +28,7 @@ import { copilotStatusTool, deliveryDiscardTool, missionReadyTool, unmergedDeliv
 import { evalConfirmTool } from './tools/eval';
 import { labelDefineTool } from './tools/labels';
 import { missionCreateTool, missionCancelTool, missionCompleteTool, missionCheckpointTool, missionConfirmTool, missionDecomposeTool, missionDualTrackTool, missionHaltTool, missionStatusTool, missionUpdateTool, dualTrackSynthesizeTool } from './tools/mission';
+import { deliveryMergeTool, escalateReportTool, releaseDeployTool, taskEventsTool } from './tools/orchestration';
 import { PROGRAM_MCP_TOOLS } from './tools/program';
 import {
   taskClaimTool,
@@ -71,7 +72,7 @@ export const JSON_RPC_ERRORS = {
 export interface McpServerOptions {
   /** 数据面端口（读世界态 / 投命令 / 读全文输出 / 读会话 / 跑一轮对话）。 */
   readonly host: McpHost;
-  /** 工具注册表；缺省 = 全套六十五件工具（按清单位次注册）。 */
+  /** 工具注册表；缺省 = 全套六十九件工具（按清单位次注册）。 */
   readonly registry?: ToolRegistry;
   /** serverInfo（握手应答里回给 client）。 */
   readonly serverInfo?: { readonly name: string; readonly version: string };
@@ -89,7 +90,7 @@ export interface McpServer {
 }
 
 /**
- * 工具面（六十五件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
+ * 工具面（六十九件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
  *
  * why 注册序 = 清单序：tools/list 的顺序是**客户端提示词缓存**的一部分，抖动会让缓存失效。
  * 顺序写在每件工具自己的 `order` 字段里（= 工具在清单里的位次），注册表按它排序；
@@ -108,7 +109,9 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   taskListTool,
   taskWaitTool,
   unmergedDeliveriesTool, // §2.55（task_1797175679268_3：未并回交付只读清单 —— task 域只读面，位次紧跟 task_wait）
+  taskEventsTool, //        §2.63（task_1797332795253_52：终态事件非阻塞清单 —— task 域只读面，排序位 3.45 紧跟 unmerged_deliveries）
   deliveryDiscardTool, //    §2.62（task_1797304699299_13：交付废弃受控标记口 —— task 域写面，位次紧跟 unmerged_deliveries）
+  deliveryMergeTool, //      §2.64（task_1797332795253_52：交付并回动作口 —— task 域写面，排序位 3.55 紧跟 discard）
   taskCancelTool, //       §2.4
   taskSteerTool, //        §2.44（mission_1797008960193_18 S3：运行中追加指令 —— 位次紧跟 cancel）
   taskApproveTool, //      §2.46（mission_1796679285548_11：批准待批准的执行计划 —— 位次紧跟 steer）
@@ -157,6 +160,8 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   ...CAMERA_MCP_TOOLS, //   §2.48–§2.51（mission_1796679285548_11：相机域新开 —— 总览进出 / 对中 / 聚焦单位）
   ...VISION_MCP_TOOLS, //   §2.58（task_1797212020026_48：vision 域新开 —— 白名单内截图给视觉模型看，位次排在相机域之后）
   evalConfirmTool, //       §2.61（自循环 needs_driver 副驾确认 —— eval 域新开，位次排在末尾）
+  releaseDeployTool, //     §2.65（task_1797332795253_52：release 域新开 —— 发版动作口，排序位 33 排在末段）
+  escalateReportTool, //    §2.66（task_1797332795253_52：escalate 域新开 —— 升级上报受控投递，排序位 34 排在末尾）
 ];
 
 function success(id: JsonRpcId, result: unknown): JsonRpcResponse {
@@ -493,7 +498,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 }
 
 /**
- * 装配默认 server（六十五件工具 + 调用方给的数据面端口）。
+ * 装配默认 server（六十九件工具 + 调用方给的数据面端口）。
  * host 由组合根注入（生产 = context.ts 的 createCoreMcpHost；单测 = 隔离的 store / dispatcher）。
  */
 export function createDefaultMcpServer(host: McpHost): McpServer {
