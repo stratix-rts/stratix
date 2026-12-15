@@ -61,6 +61,7 @@
  */
 
 import {
+  DEFAULT_INSTANCE_ID,
   DEFAULT_TASK_TIMEOUT_MS,
   MISSION_PRIORITIES,
   PULL_TASK_UNASSIGNED_CHARACTER_ID,
@@ -968,6 +969,131 @@ export function listTaskPage(db: SqliteDatabaseLike, filter: TaskPageFilter): Ta
       ? { activityAt: Number(last.activity_at), id: String(last.id) }
       : null,
   };
+}
+
+// ============================================================================
+// 跨副本聚合（@since task_1797322410195_8 · mission_1797235013353_49）
+// 「N 实例统一调度面」的数据面：按项目实例分组数任务（一条 SQL，不把整库搬进内存）。
+// ============================================================================
+
+/** 一个项目实例上的任务三档计数。 */
+export interface TaskInstanceCounts {
+  /** 项目实例 id（COALESCE 归一后的：旧行 instance_id IS NULL ⇒ 默认沙盒）。 */
+  readonly instanceId: string;
+  /** 在办（running / awaiting_approval）—— 此刻正占着资源的那批。 */
+  readonly inFlight: number;
+  /** 就绪（queued）—— 排着队等被领的那批。 */
+  readonly ready: number;
+  /** 终态（completed / failed / cancelled）—— 历史沉淀。 */
+  readonly terminal: number;
+}
+
+/**
+ * 按项目实例分组的任务计数（一条 GROUP BY，不把整库任务读进内存再数）。
+ *
+ * why 不在内存里数：任务库是**无界增长**的（每条派单一行，历史全留）——
+ *   读进内存再 filter = 把整库搬进进程（perf 红线），且副本一多就成倍放大。
+ *
+ * 副本口径：COALESCE(instance_id, 'wsp_sandbox') —— 与 instance-scope.ts 同一把尺子
+ *   （旧行归默认沙盒，老数据照常看得见，不会「切副本后集体消失」）。
+ *
+ * 三档口径与既有读口一致：active 视图 = queued / running / awaiting_approval；
+ *   done = completed；failed = failed + cancelled（见 listTaskPage 的 statuses）。
+ *
+ * why GROUP BY 1（按输出列序号分组）而不是 GROUP BY instance_id：按**原列**分组会把
+ *   「instance_id IS NULL 的旧行」与「instance_id = 'wsp_sandbox' 的新行」分成两组，
+ *   两组 SELECT 出来又都叫 wsp_sandbox ⇒ 计数被拆成两半（取第一条就少算）。
+ *   按 COALESCE 后的输出列分组才是同一本副本的一行。
+ */
+export function countTasksByInstance(
+  db: SqliteDatabaseLike,
+  driver?: string
+): readonly TaskInstanceCounts[] {
+  const rows = db
+    .prepare(
+      `SELECT COALESCE(instance_id, ?) AS instance_id,
+              SUM(CASE WHEN status IN ('running', 'awaiting_approval') THEN 1 ELSE 0 END) AS in_flight,
+              SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS ready,
+              SUM(CASE WHEN status IN ('completed', 'failed', 'cancelled') THEN 1 ELSE 0 END) AS terminal
+       FROM ${CHARACTER_TASKS_TABLE}
+       ${driver === undefined ? '' : 'WHERE driver = ?'}
+       GROUP BY 1`
+    )
+    .all(...(driver === undefined ? [DEFAULT_INSTANCE_ID] : [DEFAULT_INSTANCE_ID, driver])) as Array<
+    Record<string, unknown>
+  >;
+  return rows
+    .map((row) => ({
+      instanceId: String(row.instance_id ?? DEFAULT_INSTANCE_ID),
+      inFlight: Number(row.in_flight ?? 0),
+      ready: Number(row.ready ?? 0),
+      terminal: Number(row.terminal ?? 0),
+    }))
+    .sort((left, right) => (left.instanceId < right.instanceId ? -1 : left.instanceId > right.instanceId ? 1 : 0));
+}
+
+/**
+ * 跨副本的**在办**任务（running / awaiting_approval）—— 池错峰判据的数据源
+ * （@since task_1797322410195_8 · mission_1797235013353_49）。
+ *
+ * why 单独一个读口：错峰判据要的是「**每个池**此刻被几本副本占着」，
+ *   而 listTaskPage 是「一页信封」（单副本 / 翻页）—— 形状与用法都不同。
+ *
+ * why 有上限：在办集合理论上无界（部署里同时在跑多少条取决于配置），
+ *   读口必须封顶（perf：读出来的量必须有界）。超出部分不报错 —— 判据按「看到的算」
+ *   走（宁可少算也不误杀），且这条读口只喂**先拒**判据，不参与落库。
+ */
+export function listInFlightTasksAcrossInstances(
+  db: SqliteDatabaseLike,
+  limit: number
+): readonly PersistedTaskRecord[] {
+  const bounded = Math.max(1, Math.min(limit, 500));
+  const rows = db
+    .prepare(
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id, kind, approved_at, cancelled_at, rejected_at
+       FROM ${CHARACTER_TASKS_TABLE}
+       WHERE status IN ('running', 'awaiting_approval')
+       ORDER BY COALESCE(ended_at, started_at, created_at) DESC, id DESC
+       LIMIT ?`
+    )
+    .all(bounded) as Array<Record<string, unknown>>;
+  return rows.map(toPersistedTaskRecord);
+}
+
+/**
+ * 聚合视图要的那几条任务（**在办 + 就绪**，跨副本，按最近活动倒序）。
+ *
+ * why 只取在办 / 就绪：终态那批在聚合视图里只报计数（明细走 stratix_task_list 的
+ *   done / failed 视图 + instance 过滤）—— 聚合视图是「现在谁在忙、谁在等」的调度面，
+ *   不是历史流水（带全量历史会把回执撑爆，也拖慢每次调用）。
+ *
+ * why 有上限：调用方给的 limit 是**总量**上限（不是每副本）—— 副本数会变，
+ *   总量封顶才能保证回执体积有界（perf：广播/回执体积必须有界）。
+ */
+export function listActiveTasksAcrossInstances(
+  db: SqliteDatabaseLike,
+  limit: number,
+  driver?: string
+): readonly PersistedTaskRecord[] {
+  const bounded = Math.max(1, Math.min(limit, 500));
+  const activity = 'COALESCE(ended_at, started_at, created_at)';
+  const conditions = ["status IN ('queued', 'running', 'awaiting_approval')"];
+  const params: unknown[] = [];
+  if (driver !== undefined) {
+    conditions.push('driver = ?');
+    params.push(driver);
+  }
+  const rows = db
+    .prepare(
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id, kind, approved_at, cancelled_at, rejected_at,
+              ${activity} AS activity_at
+       FROM ${CHARACTER_TASKS_TABLE}
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY ${activity} DESC, id DESC
+       LIMIT ?`
+    )
+    .all(...params, bounded) as Array<Record<string, unknown>>;
+  return rows.map(toPersistedTaskRecord);
 }
 
 /**

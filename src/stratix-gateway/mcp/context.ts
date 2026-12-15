@@ -11,6 +11,7 @@
  */
 
 import type { ContextFileStore } from '../../app/services/context-file';
+import type { PoolUsageTaskFact } from '../../app/services/dispatch-instance-stagger';
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
 import type { EvalOptimizeLoopReader } from '../../app/services/eval-optimize-loop';
 import type { GapLedger } from '../../app/services/gap-ledger';
@@ -23,6 +24,7 @@ import {
 import type { LabelStore } from '../../app/services/persistence/label-store';
 import { createSessionReader } from '../../app/services/persistence/session-reader';
 import {
+  listInFlightTasksAcrossInstances,
   loadTaskById,
   loadTaskByIdempotencyKey,
   type PersistedTaskRecord,
@@ -62,7 +64,7 @@ import { createMissionManager } from '../../core/mission';
 import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
 import type { SessionReadPort } from '../../core/session/types';
 import { worldStore, type CoreStore } from '../../core/store';
-import type { CharacterView, HudCommand, ProjectInstanceId } from '../../core/types';
+import { DEFAULT_INSTANCE_ID, type CharacterView, type HudCommand, type ProjectInstanceId } from '../../core/types';
 import { getDatabase } from '../../stratix-database';
 import { readTaskOutputFromDb } from '../service/storage';
 import type {
@@ -261,6 +263,15 @@ export interface CoreMcpHostOptions {
   readonly programService?: ProgramMcpPort;
   /** 标签词表校验口（SAC A1），透传到 `host.labelValidator`；生产实现见 service/label-ports.ts，没给 = 工具只查形状。 */
   readonly labelValidator?: (label: string) => boolean;
+  /**
+   * **跨实例的在办任务事实读口**（@since task_1797322410195_8 · mission_1797235013353_49）——
+   * 透传到 `host.taskPoolUsage`：「同一池的多实例任务错峰」判据的**唯一数据源**
+   * （副本 + 池提示 + 相位；判据本身在 app/services/dispatch-instance-stagger.ts）。
+   *
+   * 生产实现 = 同进程直读 SQLite（readCrossInstancePoolUsage；读不到就回空表 ⇒ fail-open）。
+   * 缺省 = 仍挂生产实现（同上）；给出来 = 换一个事实来源（夹具 / 别的宿主）。
+   */
+  readonly taskPoolUsage?: () => readonly PoolUsageTaskFact[];
 }
 
 /**
@@ -286,6 +297,36 @@ export function readTaskOutputFromDatabase(taskId: string): string | null {
   } catch {
     // 库未初始化 / 表不存在 / 查询失败 —— 一律按「没有全文」处理，不让读失败打断工具调用。
     return null;
+  }
+}
+
+/**
+ * 池错峰判据一次最多读多少条在办事实（@since task_1797322410195_8）。
+ *
+ * why 要封顶：在办集合理论上无界 —— 读出来的量必须有界（perf 纪律）。
+ */
+export const MAX_POOL_USAGE_FACTS = 500;
+
+/**
+ * 跨实例的在办任务事实（@since task_1797322410195_8 · mission_1797235013353_49）——
+ * 「同一池的多实例任务错峰」判据的数据源。
+ *
+ * why 从库里读而不是从世界态里读：世界态一次只装**一本副本**的实体（状态层纪律）
+ *   ⇒ 跨副本的账只能从持久层数（库里每条任务都带 instance_id，历史全留）。
+ *
+ * why 读不到就回空表（而不是抛错）：判不了就不判 —— 受理前的闸不把调度链打死
+ *   （fail-open，与分支探针 / 续 WIP 探针同一纪律）；真超发由 core 的池级裁决兜。
+ */
+export function readCrossInstancePoolUsage(): readonly PoolUsageTaskFact[] {
+  try {
+    const db = getDatabase().getDatabase() as unknown as SqliteDatabaseLike;
+    return listInFlightTasksAcrossInstances(db, MAX_POOL_USAGE_FACTS).map((record) => ({
+      instanceId: record.instanceId ?? DEFAULT_INSTANCE_ID,
+      ...(record.poolHint ? { poolHint: record.poolHint } : {}),
+      status: record.status,
+    }));
+  } catch {
+    return [];
   }
 }
 
@@ -446,6 +487,10 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     // （活动副本直接给活 store ⇒ 零漂移）。
     getWorldStateForInstance: (instanceId: ProjectInstanceId) =>
       readInstanceWorldState(store, instanceId),
+    // 跨实例的在办任务事实（@since task_1797322410195_8）：「同一池的多实例任务错峰」判据的数据源。
+    //   缺省挂上（读不到就回空表 ⇒ 判不了就不判，fail-open）—— 不挂这个键会让工具层
+    //   永远判不出错峰，副本一多就把共享配额超发。
+    taskPoolUsage: options.taskPoolUsage ?? readCrossInstancePoolUsage,
     dispatchCommand: (command: HudCommand) => {
       dispatch(command);
     },

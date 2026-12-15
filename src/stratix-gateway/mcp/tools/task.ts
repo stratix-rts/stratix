@@ -151,6 +151,7 @@ import {
 } from '../../../core/task';
 import {
   AGENT_KINDS,
+  DEFAULT_INSTANCE_ID,
   DEFAULT_TASK_IDLE_TIMEOUT_MS,
   DEFAULT_TASK_MAX_OUTPUT_EVENTS,
   DEFAULT_TASK_TIMEOUT_MS,
@@ -183,7 +184,7 @@ import {
   guardCharacter,
   readCharacterWorldState,
   readWorldState,
-  resolveCharacterInstance,
+  resolveCharacterInstanceOrNull,
 } from './common';
 // 交付废弃账本读口（@since task_1797304699299_13）：续 WIP 预检要问「哪些交付已被宣告废弃」——
 //   已废弃的交付留下的工作区不再计入越界触点（账本本体与标记口在 governance.ts）。
@@ -268,6 +269,13 @@ function assignmentReceipt(
   replay: boolean,
   title: string | null,
   timeoutWarning: string | null = null,
+  /**
+   * 本次派单**显式指定**的项目副本（写路径参数化，@since task_1797322410195_8）。
+   *
+   * why 只在显式指定时带这个键：没传 instance 的调用方拿到的回执必须与旧版**逐字相同**
+   *   （「只增不破」：回执形状是既有契约的一部分）。
+   */
+  requestedInstance: string | null = null,
 ) {
   const character = state.characters.find((item) => item.id === task.characterId);
   const workspace = 'workspace' in task ? task.workspace : undefined;
@@ -275,6 +283,7 @@ function assignmentReceipt(
     task_id: task.id,
     character: { id: task.characterId, name: character?.name ?? null, agent_kind: character?.agentKind ?? null },
     status: task.status,
+    ...(requestedInstance !== null ? { instance_id: requestedInstance } : {}),
     /** 派单方给的目标标题（trim 后）；没给为 null（标题由需求全文首句推导）。 */
     title,
     mission_id: task.missionId ?? null,
@@ -1229,6 +1238,7 @@ export const taskAssignTool: ToolSpec = {
     'idempotencyKey（别名 idempotency_key）是幂等派单键：重复提交返回同一 task_id，不再次入队或执行；回执可用 stratix_task_wait 等待终态。',
     `referenceFiles 是可选的参考图数组（最多 ${MAX_REFERENCE_FILES} 个本地图片的**绝对路径**）：派单前逐条校验 —— 只接受数据目录下的 task-artifacts/ 与 textures/ 两处允许目录里的现存图片（png / jpg / jpeg / webp），单文件 ≤ 10 MB、合计 ≤ 50 MB；不合法一律 invalid_arguments **零副作用拒收**（不建单、不派活、不起 CLI）。当前仅 minimax（mcode）支持图像透传，其它 CLI 通道带图一律 unsupported_kind 零副作用拒收；不要改用文本路径冒充看图。不给时行为与旧版逐字不变。`,
     'driver 是派单来源与项目活跃驱动者标识；外部 agent 先用 stratix_driver_claim 显式接管，再携同一 driver 派单。非活跃 driver 返回 driver_not_active。',
+    'instance 是本次派单要落在哪本项目副本（写路径参数化，@since task_1797322410195_8）：显式给出时按那一本副本取名册、判容量、判驱动权，并要求承接角色确实归属那一本 —— 不是 ⇒ invalid_arguments 零副作用拒收（details.reason=character_instance_mismatch：派下去会落在别的副本）。不给 = 沿用既有口径（按角色归属副本解析），行为与回执逐字不变。',
     '角色在档但不在当前活跃副本的世界态里（有客户端切走了副本）→ character_not_in_active_instance（不可重试）：错误信封带 details（character_id / character_instance / active_instance）；',
     '让界面切回该角色所在的副本，不要换 id 重试。',
     '目标角色绑定的 CLI 通道正在熔断（上游限流 / 配额耗尽，冷却未过）→ **直接拒收**：错误信封带 details.retryAfterMs（冷却剩余毫秒）与 details.channel（可重试）—— 本次不建单、不起 CLI、不动编组任务相位；等冷却结束后再派单。',
@@ -1345,6 +1355,12 @@ export const taskAssignTool: ToolSpec = {
       },
       idempotencyKey: { type: 'string', minLength: 1, maxLength: 200, description: '幂等派单键；同键重复提交返回首次任务。' },
       idempotency_key: { type: 'string', minLength: 1, maxLength: 200, description: 'idempotencyKey 的 snake_case 别名。' },
+      instance: {
+        type: 'string',
+        minLength: 1,
+        description:
+          '可选：本次派单要落在哪本项目副本（项目实例 id，如 wsp_sandbox）。显式给出时按那一本副本取名册、判容量、判驱动权，并要求承接角色确实归属那一本（不是 ⇒ invalid_arguments 零副作用拒收：派下去会落在别的副本）。不给 = 沿用既有口径（按角色归属副本解析），行为逐字不变。',
+      },
       driver: { type: 'string', minLength: 1, maxLength: 100, description: '项目活跃驱动者标识；缺省使用当前 MCP 端点身份。' },
     },
     required: ['character', 'prompt', 'workspace', 'allowedPaths', 'verificationCommands'],
@@ -1419,6 +1435,27 @@ export const taskAssignTool: ToolSpec = {
       ?? host.defaultDriver
       ?? DEFAULT_EXTERNAL_TASK_DRIVER);
     if (!driver) throw new McpToolError('invalid_arguments', 'driver 不能含空白或控制字符，且最长 100 字');
+
+    // ── instance（写路径参数化，@since task_1797322410195_8 · mission_1797235013353_49）──
+    //   显式给出 = 本次派单要落在哪本项目副本；不给 = 沿用既有口径（按角色归属副本解析）。
+    // why 空串不算缺省：空串是「我明明指定了副本」的一次失手 —— 当缺省处理会让这条单
+    //   悄悄按角色归属派出去（落点与调用方以为的不一样）。空串按参数错误拒收（零副作用）。
+    const requestedInstanceRaw = args.instance;
+    let requestedInstance: string | undefined;
+    if (requestedInstanceRaw !== undefined && requestedInstanceRaw !== null) {
+      if (typeof requestedInstanceRaw !== 'string') {
+        throw new McpToolError('invalid_arguments', '参数 instance 必须是字符串');
+      }
+      const trimmedInstance = requestedInstanceRaw.trim();
+      if (trimmedInstance.length === 0) {
+        throw new McpToolError('invalid_arguments', '参数 instance 不能是空串', {
+          hint: '不给这个键 = 按角色归属副本派单；给了就必须是真实的项目实例 id',
+        });
+      }
+      requestedInstance = trimmedInstance;
+    }
+    // 副本归一走 core 的 COALESCE 口径（scopeOf）：缺省 / null ⇒ 默认沙盒。
+    const explicitInstance = requestedInstance === undefined ? null : scopeOf(requestedInstance);
 
     // origin：显式值必须在合法取值集内（mcp / agent / script）；缺省 = mcp。
     const originRaw = optionalString(args, 'origin');
@@ -1558,7 +1595,7 @@ export const taskAssignTool: ToolSpec = {
           // 幂等重放：title 回显**本次调用**给的值（重放时调用方一般带同样的 title；
           // 没带就如实回 null —— 回执只说本次调用说了什么，不替既有任务编标题）。
           data: assignmentReceipt(existing, readCharacterWorldState(host, existing.characterId), origin, true, title,
-            timeoutWarningFor(existing)),
+            timeoutWarningFor(existing), explicitInstance),
         });
       }
     }
@@ -1628,7 +1665,42 @@ export const taskAssignTool: ToolSpec = {
     //   界面切副本 / 退大厅不再把名册读空（2026-12-07 事故正面：派单不再回 unknown_character）。
     //   归属解析口径见 common.resolveCharacterInstance（先认活 store，再认驾驶面那份）。
     //   其余前置判据（幂等键、mission 在档、容量）仍读活 store：它们必须与 core 写路径同一把尺。
-    const characterInstance = resolveCharacterInstance(host, characterId);
+    //
+    // ★ 写路径参数化（@since task_1797322410195_8 · mission_1797235013353_49）：显式 instance 时
+    //   目标副本由**调用方**说了算（缺省那一份仍按角色归属副本解析 —— 既有口径逐字不变）。
+    //
+    // why 落点校验放在守门**之前**：守门读的是「请求的那本副本」的世界态 ——
+    //   角色不在那儿时守门先报 unknown_character（说的是「没这个角色」），
+    //   而真相是「这个角色在**别的**副本，你要派错地方了」—— 两件事、两条修法。
+    //   先比归属、再守门 ⇒ 报出来的原因与事实一致。
+    //
+    // why 归属解析用 resolveCharacterInstanceOrNull（查不到就是查不到）：查不到角色时
+    //   拿「缺省沙盒」当归属去比，会把 unknown_character 误报成副本不匹配。
+    const characterHome = resolveCharacterInstanceOrNull(host, characterId);
+    // 落点校验：core 给任务盖的归属是
+    //   `target.instanceId !== undefined ? target.instanceId : scopeOf(state.activeInstanceId)`
+    //   （src/core/task/manager.ts:458 —— core 契约已够用，本单**不改 core**）。
+    //   显式要的副本与角色归属不一致 ⇒ 零副作用拒收：
+    //   派下去落在别的副本 = 写路径失真（比拒单糟：单子已经在别的副本跑起来了）。
+    if (explicitInstance !== null && characterHome !== null && characterHome !== explicitInstance) {
+      throw new McpToolError(
+        'invalid_arguments',
+        `承接角色「${characterId}」归属副本「${characterHome}」，这次要派到「${explicitInstance}」—— 本次不派单`,
+        {
+          retryable: false,
+          hint:
+            '把 instance 改成承接角色真正归属的那本副本，或换一个属于该副本的角色；' +
+            '派到别的副本去等于这条单不在你以为的地方跑',
+          details: {
+            reason: 'character_instance_mismatch',
+            requested_instance: explicitInstance,
+            character_instance: characterHome,
+            character_id: characterId,
+          },
+        }
+      );
+    }
+    const characterInstance = explicitInstance ?? (characterHome ?? DEFAULT_INSTANCE_ID);
     const drivingState = readWorldState(host, characterInstance);
     guardCharacter(drivingState, characterId, 'assign', host.findCharacterRecord);
     const character = drivingState.characters.find((item) => item.id === characterId);
@@ -1654,7 +1726,8 @@ export const taskAssignTool: ToolSpec = {
     }
     // driver 作用域 = **角色归属副本**（缺省沙盒）—— 不再跟着界面当前装的那本副本走：
     //   界面切副本 / 退大厅不该把「这个副本的 driver 是不是活跃」的判定改掉（路线 B 的读数分层）。
-    const instanceId = character?.instanceId ?? characterInstance;
+    //   显式 instance 时 = 那一本副本（写路径参数化：驱动权跟着「这条单要落在哪本」走）。
+    const instanceId = explicitInstance ?? (character?.instanceId ?? characterInstance);
     const driverRejection = host.drivers?.authorize(instanceId, driver);
     if (driverRejection) {
       throw new McpToolError('driver_not_active', driverRejection, {
@@ -1725,7 +1798,8 @@ export const taskAssignTool: ToolSpec = {
     //   dropSettledTasks(scoped, MAX_TASKS - 1) → kept.length >= MAX_TASKS 才算真满了），
     //   「什么算终态」不在这里另写一份（那份定义在 @stratix/task-engine）。
     //   副本口径：上限是**每副本**的 —— 别的副本的任务不占本副本的位子（design §1.4 B4a）。
-    const capacityScope = scopeOf(state.activeInstanceId);
+    //   显式 instance 时按那一本副本计（写路径参数化：容量跟「这条单要落在哪本」走）。
+    const capacityScope = explicitInstance ?? scopeOf(state.activeInstanceId);
     const scopedTasks = filterInstanceScope(state.tasks ?? [], capacityScope);
     const keptTasks = dropSettledTasks(scopedTasks, MAX_TASKS - 1);
     if (keptTasks.length >= MAX_TASKS) {
@@ -1943,7 +2017,7 @@ export const taskAssignTool: ToolSpec = {
     // 回执证据（@since task_1797257833770_50）：预检说话时才挂 wipPreflight 键 ——
     //   无探针 / 判不了 / 真没有 WIP 的回执形状与旧版**逐字不变**。
     const receipt = assignmentReceipt(created, readCharacterWorldState(host, created.characterId), origin, false, title,
-      timeoutWarningFor(created));
+      timeoutWarningFor(created), explicitInstance);
     return toToolResult({
       ok: true,
       data: wipPreflight ? { ...receipt, wipPreflight } : receipt,
@@ -1994,15 +2068,16 @@ export const taskResultTool: ToolSpec = {
 export const taskListTool: ToolSpec = {
   name: 'stratix_task_list', domain: 'task', verb: 'list', order: 3.2, readOnly: true,
   description: [
-    '按 view=active|done|failed 与可选 instance 读取批量结果信封；next_cursor 非空时原样传入继续翻页。',
+    '按 view=active|done|failed|aggregate 与可选 instance 读取批量结果信封；next_cursor 非空时原样传入继续翻页。',
     '副本口径：缺省只读**本端点服务的那本副本**（= 当前活跃副本；大厅态 = 默认沙盒）—— 与 stratix_task_cancel 同一本副本、同一批在办条目；',
     '要读别的副本就显式传 instance（status 可按 id 回库读取；cancel 仍只收本端点在办条目，收尾去那本副本的端点）。',
     '排队中的条目（status=queued）带排队原因：queueReason（character_busy=角色执行位被占，会自动出队；dependency_not_ready=依赖没满足；instance_not_ready=副本未进入；unknown=没人会来出队它）、blockingTaskId（占着执行位的那条任务）、queueWaitMs（已等待毫秒）、missingDependencyIds / missingInstanceId（缺什么）—— 不用猜这条在等谁。',
     '口径回执：data.read_scope 给出本次实际生效的副本与本端点能不能查 / 收这些条目；完整结果用 stratix_task_result。',
+    'view=aggregate（跨实例聚合视图，@since task_1797322410195_8）：**一次看全部项目副本**的任务面 —— 按实例分组给在办（running / awaiting_approval）、就绪（queued）、终态（completed / failed / cancelled）三档计数，每本副本再带至多 5 条在办 / 就绪任务的摘要（task_id / 角色 / 状态 / 标题 / 编组 id / 起止时刻），末尾给一份合计。给 instance 则只看那一本（totals 随之只算那一本）；给 driver 则只数该来源发起的任务。aggregate 视图不翻页（cursor 不适用 —— 它不是一页信封，是一张分组表；明细走 view=active/done/failed + instance）。',
   ].join('\n'),
   inputSchema: {
     type: 'object', properties: {
-      view: { type: 'string', enum: ['active', 'done', 'failed'], default: 'active' },
+      view: { type: 'string', enum: ['active', 'done', 'failed', 'aggregate'], default: 'active' },
       instance: { type: 'string' }, cursor: { type: 'string' },
       driver: { type: 'string', description: '可选：只读指定来源发起的任务。' },
       limit: { type: 'integer', minimum: 1, maximum: 100, default: 20 },
@@ -2011,8 +2086,8 @@ export const taskListTool: ToolSpec = {
   errors: ['invalid_arguments', 'internal_error'],
   handler: async (args, host) => {
     const view = optionalString(args, 'view') ?? 'active';
-    if (view !== 'active' && view !== 'done' && view !== 'failed') {
-      throw new McpToolError('invalid_arguments', 'view 只能是 active / done / failed');
+    if (view !== 'active' && view !== 'done' && view !== 'failed' && view !== 'aggregate') {
+      throw new McpToolError('invalid_arguments', 'view 只能是 active / done / failed / aggregate');
     }
     const limit = optionalInteger(args, 'limit', { min: 1, max: 100 }) ?? 20;
     const instanceId = optionalString(args, 'instance');
@@ -2023,6 +2098,64 @@ export const taskListTool: ToolSpec = {
     // 缺省按本端点的副本收窄；显式传了 instance 就按调用方要的读（那本副本的条目本端点管不了，
     //   下面的 read_scope 如实标出来）。
     const effectiveInstance = instanceId ?? endpointScope;
+    // ── 跨实例聚合视图（@since task_1797322410195_8）：一次看全部副本 ──
+    //   why 单独一条路：其余三个 view 读的是「一页信封」（单副本 + keyset 翻页），
+    //   聚合视图是「一张按副本分组的表」—— 形状与翻页语义都不同，塞进同一份分页协议会拧巴。
+    if (view === 'aggregate') {
+      if (cursor !== undefined) {
+        throw new McpToolError('invalid_arguments', 'view=aggregate 不支持 cursor', {
+          hint: '聚合视图是一张分组表（不翻页）；要明细用 view=active / done / failed + instance + cursor',
+        });
+      }
+      const aggregate = host.taskResults?.aggregate;
+      if (!aggregate) {
+        throw new McpToolError('internal_error', '本进程没有跨副本聚合读口', {
+          hint: '聚合视图需要与 service 同进程的 /mcp 端点（有任务库读口）；换端点重试',
+        });
+      }
+      const snapshot = await aggregate({
+        limit,
+        ...(driver ? { driver } : {}),
+      });
+      const instances = instanceId === undefined
+        ? snapshot.instances
+        : snapshot.instances.filter((item) => item.instanceId === scopeOf(instanceId));
+      return toToolResult({
+        ok: true,
+        data: {
+          view: 'aggregate',
+          instances: instances.map((item) => ({
+            instance_id: item.instanceId,
+            title: item.title,
+            in_flight: item.inFlight,
+            ready: item.ready,
+            terminal: item.terminal,
+            tasks: item.tasks.map((task) => ({
+              task_id: task.taskId,
+              character_id: task.characterId,
+              status: task.status,
+              mission_id: task.missionId,
+              title: task.title,
+              created_at: task.createdAt,
+              started_at: task.startedAt,
+              ended_at: task.endedAt,
+            })),
+          })),
+          totals: {
+            instances: instances.length,
+            in_flight: instances.reduce((sum, item) => sum + item.inFlight, 0),
+            ready: instances.reduce((sum, item) => sum + item.ready, 0),
+            terminal: instances.reduce((sum, item) => sum + item.terminal, 0),
+          },
+          read_scope: {
+            // 聚合视图是**跨副本**的 ⇒ 这一格是 null（没有「本次读的那本副本」）。
+            instance: null,
+            status_reachable: host.taskResults !== undefined,
+            cancel_reachable: false,
+          },
+        },
+      });
+    }
     try {
       const page: TaskResultListPage = await taskResults(host).list({
         view, limit,

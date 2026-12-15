@@ -132,6 +132,89 @@ write_scope_violation）—— 允许写入 ≠ 允许交付；这与 §逃生�
 - 触点清单封顶 500（超出截断，`truncated=true`，差集结论仍有效）；
   探针的 git 调用 10s 超时，与分支探针同值。
 
+## MULTI-INSTANCE-DRIVING（多副本统一调度面）
+
+> 本节管的是「**一个驾驶面同时看多本项目副本**」这件事：怎么看（聚合视图）、
+> 怎么派（写路径参数化）、怎么不把共享配额烧穿（资源策略）。
+> 判据与实现：`src/app/services/dispatch-instance-stagger.ts`（池错峰判据，纯函数）、
+> `src/stratix-gateway/mcp/tools/task.ts`（`instance` 参数与 `view=aggregate`）、
+> `src/app/services/task-result-node.ts`（跨副本聚合读口）。
+> 契约面：`docs/MCP-SPEC.md` v1.63（§2.2 / §2.31 / §2.53）。
+
+### 双副本接管模型
+
+**一份 store 一次只装一本副本的实体**（core 状态层纪律，`src/core/project/entity-scope.ts`
+的 `scopeOf` 是唯一归一口径）。因此「多副本」在 Stratix 里不是「一个进程同时装 N 本副本」，
+而是三种形态并存：
+
+| 形态 | 谁在写 | 读面 |
+|------|--------|------|
+| **单端点切副本**（默认） | 写侧跟着**界面当前所在的那本副本**走 | 驾驶面按副本显式取数（路线 B：缺省沙盒，界面切副本不影响读数） |
+| **多端点各管一本** | 每本副本有自己的 service / MCP 端点 | 同一份任务库 ⇒ 聚合视图一次看全 |
+| **副驾接管** | `stratix_driver_claim` 显式接管某本副本的编排权 | 驱动权是**副本级**的，接管不写历史任务的 driver |
+
+**写侧的缺省行为逐字不变**：不给副本时，任务仍落在「承接角色所属的那本副本」
+（core 的 `target.instanceId ?? scopeOf(state.activeInstanceId)`，
+`src/core/task/manager.ts`）—— 本节**不改 core 契约**，只把这条落点**显式化 + 可校验**。
+
+**写路径参数化**：`stratix_task_assign` 的可选入参 `instance`。
+显式给出 = 本次派单要落在哪本副本：按那一本取名册、判容量（每副本口径）、判驱动权，
+并要求承接角色**确实归属**那一本 —— 不是 ⇒ `invalid_arguments` **零副作用**拒收
+（`details.reason=character_instance_mismatch`）。
+**不给 = 沿用既有口径**，行为与回执逐字不变（回执里没有 `instance_id` 这个键）。
+
+### 聚合视图（一次看全部副本）
+
+`stratix_task_list` 的 `view=aggregate`（与 `active` / `done` / `failed` 三档并列）：
+
+- **按副本分组**给三档计数：在办（running / awaiting_approval）、就绪（queued）、
+  终态（completed / failed / cancelled）；
+- 每本副本再带**至多 5 条**在办 / 就绪任务的摘要（task_id / 角色 / 状态 / 标题 / 编组 id / 起止时刻）；
+- 末尾给一份合计（`totals`）；给 `instance` 只看那一本、给 `driver` 只数该来源；
+- **它不翻页**（`cursor` 不适用 —— 它是一张分组表，不是一页信封；带 `cursor` 回 `invalid_arguments`）。
+
+**数据面在任务库**（`character_tasks` 表）：跨副本的任务面**只存在于库里** ——
+世界态一次只装一本副本的实体（`src/app/services/persistence/instance-loader-mirror.ts`
+的各副本镜像是「按副本取数」的去处，不是任务面的真相）。
+副本归属按 `COALESCE(instance_id, 'wsp_sandbox')` 归一（旧行归默认沙盒，老数据照常看得见）。
+
+### 资源策略（同一池的多实例任务错峰）
+
+**池** = 一组共用上游配额的模型通道；它的并发额度（`DispatchPolicyPool.concurrency`）
+与配额 / 退避 / 熔断都是**整份部署共用**的既有事实（`src/core/dispatch-policy/types.ts`）。
+
+★ **缺口**：core 的调度泵算「这个池此刻在办几个」时用的是**当前副本**的任务
+（`src/core/dispatch/pump.ts`）⇒ 副本一多，同一个池的额度被**按副本各算一份**（超发 N 倍）。
+
+**本节的判据**（唯一出处：`src/app/services/dispatch-instance-stagger.ts`，纯函数、零 IO、零时钟）：
+
+> **这个池的跨实例在办合计 ≥ 它在策略里的并发上限，且此刻还有「别的副本」占着这个池
+> ⇒ 错峰（这条先不加活，等一等）。**
+
+- **在既有单池错峰机制的数据模型上扩 instance 维度**（池 + concurrency + 在办任务），
+  不另起炉灶：`≥` 的口径与 core 的 `pool_full` 一致（`src/core/dispatch/match.ts`）；
+- **只有本副本占着这个池时照旧放行** —— 那是既有单副本语义（core 在**派活时**判 `pool_full`、
+  任务照排队），本闸不碰它 ⇒ **单副本部署的行为逐字不变**；
+- **只认点了名的池**（`pool_hint` 非空）：没点名就不知道它会去哪个池 ⇒ 不猜、不拦（fail-open）；
+- **落点是受理前的先拒**（`stratix_task_enqueue`）：可重试的 `task_capacity_exceeded`
+  + `details.reason=pool_staggered`（带 `pool` / `in_flight` / `other_in_flight` / `capacity`），
+  零副作用（不建单）。
+
+### 已知边界
+
+- **写侧的落点仍由 core 说了算**：`instance` 是**显式声明 + 校验**，不是「换个副本就能写进去」——
+  core 的任务管理器只认**活 store**（一次只装一本副本的实体）⇒ 想往**别的**副本派单，
+  得先让那本副本成为当前端点服务的副本（切副本 / 各自的端点）。
+- **派活侧的跨实例超发未根治**：本闸拦的是**受理**；在饱和之前入队的排队任务，
+  仍可能被各副本的泵同时派出去（core 泵数的是本副本）⇒ 跨实例超发在派活侧仍未根治
+  （`src/core/**` 是禁改区，彻底修需要 core 的泵按跨实例口径算 `inFlight`）。
+- **任务落在哪个池是估计值**：点名了池就用它，没点名按策略的缺省首选池算（实际派活会顺延）——
+  判据按「宁可多算、别把超发当没发生」取向（宁可多挡一次，也不放行一次真实的超发）。
+- **聚合视图是调度面，不是历史流水**：每本副本至多 5 条摘要；完整明细走
+  `view=active|done|failed` + `instance`（那三档仍按单副本 + keyset 翻页）。
+- **聚合读口缺席时如实报**：没有跨副本聚合读口的宿主（如 stdio 独立端点）回 `internal_error`，
+  不装作有跨副本的读面。
+
 ## 已知边界
 
 - **证据台账是进程内的**（`MissionDeliveryLineageLedger`，有界：64 条编组任务 × 每单 64 条证据，

@@ -24,6 +24,7 @@ import type {
 } from '../../app/services/atlas-joint-debug-service';
 import type { AtlasProjectionService } from '../../app/services/atlas-projection-service';
 import type { ContextFileStore } from '../../app/services/context-file';
+import type { PoolUsageTaskFact } from '../../app/services/dispatch-instance-stagger';
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
 import type {
   EvalOptimizeDriverDecision,
@@ -597,6 +598,17 @@ export interface McpHost {
    *   `getWorldState()`（行为逐字不变）。生产实现见 context.ts（app 层各副本实体镜像）。
    */
   readonly getWorldStateForInstance?: (instanceId: ProjectInstanceId) => WorldState;
+  /**
+   * 只读：**跨实例**的在办任务事实（@since task_1797322410195_8 · mission_1797235013353_49）——
+   * 「同一池的多实例任务错峰」判据的数据源。
+   *
+   * why 是端口：世界态一次只装**一本副本**的实体（状态层纪律）⇒ 跨副本的账只能从
+   *   持久层读（任务库里有 instance_id 列 + 历史全留）。工具层不碰数据库 ⇒ 走端口。
+   *
+   * 缺省 = 宿主没有任务库读口（stdio 等）⇒ 不挂这个键 ⇒ 错峰判据**判不了就不判**
+   *   （fail-open：受理前的闸不把调度链打死；后果由 core 的池级裁决兜）。
+   */
+  readonly taskPoolUsage?: () => readonly PoolUsageTaskFact[];
   /** 写：投递一条 HudCommand 到 core 总线（由 core runtime 裁决与落库）。 */
   readonly dispatchCommand: (command: HudCommand) => void;
   /** 只读：取任务输出**全文**（SQLite 投影）；取不到返回 null（此时回摘要）。 */

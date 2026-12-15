@@ -29,6 +29,11 @@
 // 任务域的终态口径与标题上限只有包里那一份（与 tools/task.ts 同源）—— 这里不另抄。
 import { dropSettledTasks, GOAL_TITLE_MAX, MAX_TASK_SUMMARY_LEN } from '@stratix/task-engine';
 
+import {
+  crossInstancePoolUsage,
+  staggerVerdict,
+  taskPoolOf,
+} from '../../../app/services/dispatch-instance-stagger';
 import type { ReviewSubmitOutcome } from '../../../app/services/review-service';
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
 import type {
@@ -646,6 +651,45 @@ export const taskEnqueueTool: ToolSpec = {
       throw new McpToolError('task_capacity_exceeded', `任务队列已满（上限 ${MAX_TASKS}）`, {
         hint: '等在办任务收尾后重试',
       });
+    }
+
+    // ── 跨实例的池错峰先拒（@since task_1797322410195_8 · mission_1797235013353_49）──
+    //   池 = 一组共用上游配额的模型通道；它的并发额度是**整个部署共用**的。
+    //   而 core 的调度泵算「这个池此刻在办几个」时数的是**当前副本**的活
+    //   （src/core/dispatch/pump.ts:909-913）⇒ 副本一多，同一个池的额度被按副本各算一份
+    //   ⇒ 超发共享配额（本单要补的缺口）。这里按**跨实例**口径先拒：
+    //   池的跨实例在办已达它在策略里的并发上限 ⇒ 本条先不入队（错峰：等这一波收尾）。
+    //   可重试（task_capacity_exceeded，details.reason=pool_staggered）。
+    //   why 只在**点了名**的池上生效：没点名就不知道它会去哪个池 ⇒ 不猜、不拦（fail-open）。
+    //   why 单副本部署逐字不变：判据要求「还有别的副本占着这个池」才算争用（见判据模块），
+    //     只有本副本占着 ⇒ 那是既有语义（core 的 pool_full 在派活时判），本闸不碰。
+    //   why 判据只有一份：app/services/dispatch-instance-stagger.ts（跨实例口径的唯一出处）。
+    const poolPolicy = host.dispatchPolicy?.get().policy;
+    if (poolPolicy && poolHint !== undefined && poolHint.length > 0 && host.taskPoolUsage) {
+      const usage = crossInstancePoolUsage(host.taskPoolUsage(), poolPolicy);
+      const verdict = staggerVerdict(
+        usage,
+        poolPolicy,
+        taskPoolOf({ poolHint }, poolPolicy),
+        scopeOf(state.activeInstanceId)
+      );
+      if (!verdict.ok) {
+        throw new McpToolError(
+          'task_capacity_exceeded',
+          verdict.detail ?? '该池的并发额度已满 —— 本次不入队',
+          {
+            retryable: true,
+            hint: '同一池的多实例任务错峰：等这一波收尾后再入队，或换一个池（pool_hint）',
+            details: {
+              reason: 'pool_staggered',
+              pool: verdict.pool,
+              in_flight: verdict.inFlight,
+              other_in_flight: verdict.otherInFlight,
+              capacity: verdict.capacity,
+            },
+          }
+        );
+      }
     }
 
     // ── 入队：只发 core 命令，建单与相位由 core 状态机裁决 ──
