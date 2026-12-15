@@ -31,6 +31,7 @@ import { createCoreMcpHost, type CoreMcpHostOptions } from '../context';
 import { countCodePoints } from '../args';
 import { McpToolError, type McpEnvelope } from '../envelope';
 import { createDefaultMcpServer } from '../server';
+import { assertToolInputMatchesSchema } from '../validation';
 import {
   taskAssignTool,
   taskCancelTool,
@@ -2883,5 +2884,74 @@ describe('createCoreMcpHost 组装断言：steerTask 键挂 / 不挂（mission_1
     expect(wired.authorizeTaskPaths).toBe(authorizeTaskPaths);
     const bare = createCoreMcpHost({ store, dispatch: emitCommand });
     expect('authorizeTaskPaths' in bare).toBe(false);
+  });
+});
+
+// ============================================================================
+// argumentContract（mission_1797294524849_7）：每一次 invalid_arguments 都带全量参数契约 ——
+//   实证（2026-12-15 08:1x）：传 message（未知字段）、缺 by、instruction 与 allowed_paths
+//   同给三连拒，hint 每次只说一条，派单方试错三轮才对。三个场景逐字钉住：
+//   前两发发生在 schema 门（assertToolInputMatchesSchema，handler 不可见），第三发在 handler。
+// ============================================================================
+
+describe('stratix_task_steer：invalid_arguments 一次性带全参数契约（mission_1797294524849_7）', () => {
+  /** 契约全文与 task.ts 的 STEER_ARGUMENT_CONTRACT 同源（经 spec.argumentContract 透传）。 */
+  const contractOf = () => {
+    if (!taskSteerTool.argumentContract) throw new Error('taskSteerTool 必须声明 argumentContract');
+    return taskSteerTool.argumentContract;
+  };
+
+  it('场景一：字段名写错（message ≠ instruction）→ 未知字段 hint + 全量契约同发', () => {
+    expect(() => assertToolInputMatchesSchema(taskSteerTool, { task_id: 't1', message: '改口径' }))
+      .toThrow(McpToolError);
+    try {
+      assertToolInputMatchesSchema(taskSteerTool, { task_id: 't1', message: '改口径' });
+      throw new Error('应当拒收');
+    } catch (error) {
+      const err = error as McpToolError;
+      expect(err.code).toBe('invalid_arguments');
+      expect(err.message).toBe('参数 message 不是已知字段');
+      // 逐字断言：首因（这一层只收哪些键）在前、契约全文在后 —— 同一条 hint 里不用二次请求。
+      expect(err.hint).toBe(
+        `本工具这一层只接受这些参数：task_id / instruction / allowed_paths / reason / by；`
+        + `键名逐字按 tools/list 广播的 schema 写（拼写变体不做静默兼容）；${contractOf()}`,
+      );
+      // 契约里必须同时说清必填与互斥 —— 三轮试错的另两问都在第一发答完。
+      expect(contractOf()).toContain('必填 task_id、by');
+      expect(contractOf()).toContain('不可同时给出');
+    }
+  });
+
+  it('场景二：缺必填 by → 缺失 hint + 全量契约同发', () => {
+    try {
+      assertToolInputMatchesSchema(taskSteerTool, { task_id: 't1', instruction: '改口径' });
+      throw new Error('应当拒收');
+    } catch (error) {
+      const err = error as McpToolError;
+      expect(err.code).toBe('invalid_arguments');
+      expect(err.message).toBe('参数 by 缺失');
+      expect(err.hint).toBe(`补齐必填参数 by 后重试；${contractOf()}`);
+    }
+  });
+
+  it('场景三：instruction 与 allowed_paths 同给 → handler 拒收带全量契约（不再只说互斥）', async () => {
+    const host = { getWorldState: () => { throw new Error('互斥检查在碰世界态之前，不该读到这里'); } };
+    try {
+      await taskSteerTool.handler(
+        { task_id: 't1', by: 'external:test', instruction: '改口径', allowed_paths: ['src/a'], reason: '补授权' },
+        host as unknown as McpHost,
+      );
+      throw new Error('应当拒收');
+    } catch (error) {
+      const err = error as McpToolError;
+      expect(err.code).toBe('invalid_arguments');
+      expect(err.message).toBe('instruction 与 allowed_paths 不能同时给出');
+      expect(err.hint).toBe(contractOf());
+    }
+  });
+
+  it('契约与 tools/list description 同口径：description 明写必填与二选一', () => {
+    expect(taskSteerTool.description).toContain('必填 task_id、by');
+    expect(taskSteerTool.description).toContain('二选一不可同给');
   });
 });

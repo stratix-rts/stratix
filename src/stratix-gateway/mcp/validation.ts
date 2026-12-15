@@ -257,8 +257,14 @@ export function validateAgainstSchema(
 export function assertToolInputMatchesSchema(spec: ToolSpec, args: unknown): void {
   const violation = validateAgainstSchema(args, spec.inputSchema, 'arguments', 0);
   if (violation) {
+    // argumentContract（mission_1797294524849_7）：spec 带了全量参数契约就一次性列给调用方 ——
+    //   缺 by 的下一发不用再补一次才知道 instruction 与 allowed_paths 互斥。
+    //   首因 hint（缺什么/哪个键不认识）在前，契约在后：两层信息各自完整，不互相顶替。
+    const contract = spec.argumentContract ? `；${spec.argumentContract}` : '';
     throw new McpToolError('invalid_arguments', violation.message, {
-      hint: violation.hint ?? `对照工具 inputSchema 修正 ${violation.path} 后重试`,
+      hint: [violation.hint ?? `对照工具 inputSchema 修正 ${violation.path} 后重试`, contract]
+        .filter(Boolean)
+        .join(''),
     });
   }
 }
