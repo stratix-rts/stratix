@@ -1,5 +1,5 @@
 /**
- * 排队原因判据（core/task/queue-reason.ts）的单测 —— task_1797177269497_6。
+ * 排队原因判据（packages/task-engine/src/queue-reason.ts）的单测 —— task_1797177269497_6。
  *
  * 守的是四个原因各自的闸：
  *   ① 角色执行位被占（每角色并发 1）—— 说得出**占着谁**；
@@ -7,15 +7,18 @@
  *   ③ 依赖未满足（拉取式的认领闸）—— 说得出**缺哪条依赖**；
  *   ④ 归因不出来且从未出队、滞留超阈值 —— unknown（没人会来出队它）。
  * 外加「刚排上、暂无可归因」= null 与已等待毫秒随时钟增长这两条口径。
+ *
+ * @since task-engine-extract-s1 自 core/task/__tests__/queue-reason.test.ts 迁入本包
+ *   （判据逐字迁移，用例随之迁移并补边界缺口）。
  */
 
-import type { MissionView } from '../../types';
+import type { MissionView } from '../src/types';
 
 import {
   QUEUE_REASON_UNKNOWN_THRESHOLD_MS,
   taskQueueReasonOf,
   type TaskQueueSubject,
-} from '../queue-reason';
+} from '../src/queue-reason';
 
 const NOW = 1_700_000_000_000;
 
@@ -43,7 +46,7 @@ function mission(patch: Partial<MissionView> & Pick<MissionView, 'id'>): Mission
   };
 }
 
-describe('排队原因判据（core/task/queue-reason.ts）', () => {
+describe('排队原因判据（packages/task-engine/src/queue-reason.ts）', () => {
   it('① 角色执行位被占 ⇒ character_busy，且说得出占着谁', () => {
     const result = taskQueueReasonOf({
       subject: subject(),
@@ -265,5 +268,139 @@ describe('排队原因判据（core/task/queue-reason.ts）', () => {
     });
 
     expect(result.queueWaitMs).toBe(0);
+  });
+});
+
+/**
+ * @since task-engine-extract-s1 迁包时补的边界用例（逐分支对照原实现补缺口）。
+ */
+describe('排队原因判据：迁包边界（词表逐字 / 阈值边界 / 归一口径）', () => {
+  it('滞留阈值就是 10 分钟（600_000 ms），不多不少', () => {
+    expect(QUEUE_REASON_UNKNOWN_THRESHOLD_MS).toBe(600_000);
+  });
+
+  it('阈值边界：恰好等于阈值不算 unknown（严格大于才算），多一毫秒才算', () => {
+    const atThreshold = taskQueueReasonOf({
+      subject: subject({ createdAt: NOW - QUEUE_REASON_UNKNOWN_THRESHOLD_MS }),
+      tasks: [subject({ createdAt: NOW - QUEUE_REASON_UNKNOWN_THRESHOLD_MS })],
+      missions: [],
+      activeInstanceId: 'wsp_sandbox',
+      now: NOW,
+    });
+    expect(atThreshold.queueWaitMs).toBe(QUEUE_REASON_UNKNOWN_THRESHOLD_MS);
+    expect(atThreshold.reason).toBeNull();
+
+    const overThreshold = taskQueueReasonOf({
+      subject: subject({ createdAt: NOW - QUEUE_REASON_UNKNOWN_THRESHOLD_MS - 1 }),
+      tasks: [],
+      missions: [],
+      activeInstanceId: 'wsp_sandbox',
+      now: NOW,
+    });
+    expect(overThreshold.queueWaitMs).toBe(QUEUE_REASON_UNKNOWN_THRESHOLD_MS + 1);
+    expect(overThreshold.reason).toBe('unknown');
+  });
+
+  it('四个原因词逐字不变，且判据只会给出这四个（不多不少）', () => {
+    const reasons = new Set<string>();
+    // ① character_busy
+    reasons.add(
+      taskQueueReasonOf({
+        subject: subject(),
+        tasks: [subject(), subject({ id: 'task_occupying', status: 'running' })],
+        missions: [],
+        activeInstanceId: 'wsp_sandbox',
+        now: NOW,
+      }).reason ?? '',
+    );
+    // ② instance_not_ready
+    reasons.add(
+      taskQueueReasonOf({
+        subject: subject({ instanceId: 'wsp_other' }),
+        tasks: [],
+        missions: [],
+        activeInstanceId: 'wsp_sandbox',
+        now: NOW,
+      }).reason ?? '',
+    );
+    // ③ dependency_not_ready
+    reasons.add(
+      taskQueueReasonOf({
+        subject: subject({ source: 'pull', missionId: 'mission_1' }),
+        tasks: [],
+        missions: [mission({ id: 'mission_1', dependsOn: ['mission_0'] }), mission({ id: 'mission_0', phase: 'pending' })],
+        activeInstanceId: 'wsp_sandbox',
+        now: NOW,
+      }).reason ?? '',
+    );
+    // ④ unknown
+    reasons.add(
+      taskQueueReasonOf({
+        subject: subject({ createdAt: NOW - QUEUE_REASON_UNKNOWN_THRESHOLD_MS - 1 }),
+        tasks: [],
+        missions: [],
+        activeInstanceId: 'wsp_sandbox',
+        now: NOW,
+      }).reason ?? '',
+    );
+
+    expect([...reasons].sort()).toEqual([
+      'character_busy',
+      'dependency_not_ready',
+      'instance_not_ready',
+      'unknown',
+    ]);
+  });
+
+  it('副本归属按 COALESCE 归一：缺省 / null 的任务行都算默认沙盒，与大厅态端点同本副本', () => {
+    for (const instanceId of [undefined, null] as const) {
+      const result = taskQueueReasonOf({
+        subject: subject({ instanceId }),
+        tasks: [],
+        missions: [],
+        activeInstanceId: null,
+        now: NOW,
+      });
+      expect(result.reason).toBeNull();
+      expect(result.missingInstanceId).toBeNull();
+    }
+  });
+
+  it('执行位事实表缺省才从世界态推导；给了空表就是「不忙」（空表说了算）', () => {
+    const occupying = subject({ id: 'task_occupying', status: 'running' });
+    // 缺省 ⇒ 按 tasks 推导 ⇒ busy。
+    expect(
+      taskQueueReasonOf({
+        subject: subject(),
+        tasks: [subject(), occupying],
+        missions: [],
+        activeInstanceId: 'wsp_sandbox',
+        now: NOW,
+      }).reason,
+    ).toBe('character_busy');
+    // 显式空表 ⇒ 不忙（进程内纪律表是权威：此刻没有角色占着）。
+    const byTable = taskQueueReasonOf({
+      subject: subject(),
+      tasks: [subject(), occupying],
+      missions: [],
+      activeInstanceId: 'wsp_sandbox',
+      now: NOW,
+      busyCharacters: new Set<string>(),
+    });
+    expect(byTable.reason).toBeNull();
+    expect(byTable.blockingTaskId).toBeNull();
+  });
+
+  it('拉取式任务没有承接角色 ⇒ 不吃「角色忙」那一档（占位 characterId 不算占位）', () => {
+    const result = taskQueueReasonOf({
+      subject: subject({ source: 'pull' }),
+      tasks: [subject({ source: 'pull' }), subject({ id: 'task_occupying', source: 'pull', status: 'running' })],
+      missions: [],
+      activeInstanceId: 'wsp_sandbox',
+      now: NOW,
+    });
+
+    expect(result.reason).toBeNull();
+    expect(result.blockingTaskId).toBeNull();
   });
 });

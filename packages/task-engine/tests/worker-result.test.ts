@@ -1,9 +1,12 @@
 /**
- * 单测：拉取式任务的结局裁决（core/task/worker-result.ts，SAC B04）—— 纯函数，不起 store、不碰总线。
+ * 单测：拉取式任务的结局裁决（packages/task-engine/src/worker-result.ts，SAC B04）—— 纯函数，不起 store、不碰总线。
  * 覆盖（SPEC 验收点名）：持有校验的拒绝（不存在 / 不归调用方 / 租约过期 / epoch 对不上 / 不带 epoch，SAC FIX2 · F-04）/
  *   显式 complete / fail / question 落 pipeline /
  *   回合结束无结果 ⇒ worker_exited_without_result（push 任务不受影响、阻塞提问挂起时不判失败）/
  *   回合结束的 fencing（带了这一轮的认领 epoch 时：已被重新认领 ⇒ 不动）。
+ *
+ * @since task-engine-extract-s1 自 core/task/__tests__/worker-result.test.ts 迁入本包
+ *   （裁决逐字迁移，用例随之迁移并补边界缺口）。
  */
 
 import {
@@ -15,6 +18,8 @@ import {
   isPullRoundCurrent,
   isPullTaskFailReasonCode,
   PULL_TASK_FAIL_REASON_CODES,
+  PIPELINE_STAGE_DELIVERED,
+  PIPELINE_STAGE_NEEDS_COPILOT,
   pipelineAfterDelivery,
   pipelineAfterFail,
   pipelineAfterQuestion,
@@ -25,13 +30,15 @@ import {
   WORKER_RESULT_OUTPUT_TAIL_CODE_POINTS,
   workerRoundEndOutput,
   type PullTaskFailReasonCode,
-} from '../worker-result';
-import { createQueuedTask } from '../machine';
+  type PullTaskHoldVerdict,
+} from '../src/worker-result';
+import { createQueuedTask } from '../src/task-machine';
 import {
+  MAX_TASK_SUMMARY_LEN,
   PULL_TASK_UNASSIGNED_CHARACTER_ID,
   type CharacterTask,
   type TaskClaim,
-} from '../../types';
+} from '../src/types';
 
 const NOW = 5_000_000;
 
@@ -417,5 +424,101 @@ describe('worker-result：阻塞提问超时（SAC FIX2 · F-03）', () => {
       lastError: 'question_timeout',
     });
     expect(pipelineAfterQuestionTimeout(undefined)).toEqual({ stage: 'queued', attempts: 1, lastError: 'question_timeout' });
+  });
+});
+
+/**
+ * @since task-engine-extract-s1 迁包时补的边界用例（逐分支对照原实现补缺口）：
+ *   错误码字符串逐字 / 枚举成员完整性 / 拒绝原因齐全 / 阶段词与预算逐字。
+ */
+describe('worker-result：迁包边界（错误码逐字 / 枚举完整 / 拒绝原因齐全）', () => {
+  const holder = { taskId: 'task-1', workerId: 'worker-a', claimEpoch: 1 };
+
+  it('失败码 / 阶段词 / 原因码逐字不变（MCP 侧原样透出，动了就串协议）', () => {
+    expect(PIPELINE_STAGE_DELIVERED).toBe('delivered');
+    expect(PIPELINE_STAGE_NEEDS_COPILOT).toBe('needs_copilot');
+    expect(WORKER_EXITED_WITHOUT_RESULT).toBe('worker_exited_without_result');
+    expect(QUESTION_TIMEOUT).toBe('question_timeout');
+  });
+
+  it('失败原因枚举冻结：五个成员、次序不变、逐字', () => {
+    expect(Object.isFrozen(PULL_TASK_FAIL_REASON_CODES)).toBe(true);
+    expect([...PULL_TASK_FAIL_REASON_CODES]).toEqual([
+      'spec_unclear',
+      'cannot_reproduce',
+      'out_of_scope_blocked',
+      'environment',
+      'other',
+    ]);
+  });
+
+  it('输出尾部预算 = 任务摘要上限（2000 码点）—— 尾部不会被摘要截掉', () => {
+    expect(MAX_TASK_SUMMARY_LEN).toBe(2_000);
+    expect(WORKER_RESULT_OUTPUT_TAIL_CODE_POINTS).toBe(MAX_TASK_SUMMARY_LEN);
+  });
+
+  it('持有校验的三个失败码逐字：task_not_found / task_not_held / claim_epoch_mismatch', () => {
+    expect(adjudicatePullTaskHolder(null, holder)).toMatchObject({ ok: false, code: 'task_not_found' });
+    expect(adjudicatePullTaskHolder(heldTask({ source: 'push', status: 'running', claim: claim() }), holder)).toMatchObject({
+      ok: false,
+      code: 'task_not_held',
+    });
+    expect(adjudicatePullTaskHolder(heldTask({ status: 'running', claim: claim({ epoch: 9 }) }), holder)).toMatchObject({
+      ok: false,
+      code: 'claim_epoch_mismatch',
+    });
+  });
+
+  it('task_not_held 的四个具体原因齐全：not_pull / not_running / no_claim / other_worker', () => {
+    /** 拒判时给出的具体原因（通过时没有这一项）。 */
+    const reasonOf = (verdict: PullTaskHoldVerdict): string | undefined =>
+      verdict.ok ? undefined : verdict.reason;
+
+    const noClaim = heldTask({ status: 'running' });
+    delete (noClaim as { claim?: unknown }).claim;
+
+    const reasons = new Set<string>();
+    reasons.add(String(reasonOf(adjudicatePullTaskHolder(heldTask({ source: 'push', status: 'running', claim: claim() }), holder))));
+    reasons.add(String(reasonOf(adjudicatePullTaskHolder(heldTask({ status: 'queued', claim: claim() }), holder))));
+    reasons.add(String(reasonOf(adjudicatePullTaskHolder(noClaim, holder))));
+    reasons.add(String(reasonOf(adjudicatePullTaskHolder(heldTask({ status: 'running', claim: claim() }), { ...holder, workerId: 'worker-b' }))));
+
+    expect([...reasons].sort()).toEqual(['no_claim', 'not_pull', 'not_running', 'other_worker']);
+  });
+
+  it('租约过期与 epoch 对不上：两条消息的关键词逐字保留（MCP 侧原样透出）', () => {
+    expect(
+      adjudicatePullTaskHolder(heldTask({ status: 'running', claim: claim({ epoch: 2, expiredAt: NOW }) }), holder),
+    ).toMatchObject({ ok: false, code: 'claim_epoch_mismatch', message: expect.stringContaining('租约已过期') });
+    expect(adjudicatePullTaskHolder(heldTask({ status: 'running', claim: claim() }), { ...holder, claimEpoch: 7 })).toMatchObject({
+      ok: false,
+      code: 'claim_epoch_mismatch',
+      message: expect.stringContaining('旧 epoch 的调用一律作废'),
+    });
+  });
+
+  it('回合结束裁决的五个「不动」理由齐全：task_not_found / not_pull / already_settled / stale_round / question_pending', () => {
+    const reasons = new Set<string>();
+    const collect = (verdict: ReturnType<typeof adjudicateWorkerRoundEnd>): void => {
+      if (verdict.action === 'none') reasons.add(verdict.reason);
+    };
+    collect(adjudicateWorkerRoundEnd(null, ''));
+    collect(adjudicateWorkerRoundEnd(heldTask({ source: 'push', status: 'running' }), ''));
+    collect(adjudicateWorkerRoundEnd(heldTask({ status: 'completed', claim: claim() }), ''));
+    collect(adjudicateWorkerRoundEnd(heldTask({ status: 'running', claim: claim({ workerId: 'worker-b', epoch: 3 }) }), '', { claimEpoch: 1 }));
+    collect(
+      adjudicateWorkerRoundEnd(
+        heldTask({ status: 'running', claim: claim(), pipeline: { stage: 'needs_copilot', attempts: 1 } }),
+        '',
+      ),
+    );
+
+    expect([...reasons].sort()).toEqual([
+      'already_settled',
+      'not_pull',
+      'question_pending',
+      'stale_round',
+      'task_not_found',
+    ]);
   });
 });
