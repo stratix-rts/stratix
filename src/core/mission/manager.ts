@@ -185,7 +185,16 @@ export type MissionRejectionCode =
    * agentKind 相同（同模型族不算双轨）/ 共享 brief 四段不全 / 父任务终态 / 已双轨过 /
    * 子任务 id 冲突 —— 结构化 issue 列表（形状照 decompose-rejected）。
    */
-  | 'dualtrack-rejected';
+  | 'dualtrack-rejected'
+  /**
+   * @since mission_1797317009199_101 确认撤回被拒：编组任务名下还有未结算的挂载任务
+   * （running / queued 等非终态角色任务）—— 决定可以收回，**已开工的活儿不跟着回退**。
+   * why 是独立码（不是 illegal-transition）：illegal-transition 说的是「相位不对，这一步
+   *   本来就不该做」；这里是「相位对，但名下有活儿」—— 两句话给人的下一步不同：
+   *   前者去看相位，后者先把挂载任务逐条收尾（或叫停）再回来撤。
+   * 未结算清单（任务 id + 状态）随 Notice 一起给到人，一条通知列全，不留半句。
+   */
+  | 'withdraw-mount-not-settled';
 
 type CommitResult =
   | {
@@ -318,6 +327,23 @@ export interface MissionManager {
    * 返回 null = 没撤掉（任务不存在 / 已确认 / 在跑 / 终态 —— 判据见 machine.ts 的 canRemoveMission）。
    */
   removeMission(missionId: string): MissionView | null;
+  /**
+   * 确认撤回（@since mission_1797317009199_101）：confirmed → pending 的受控回退 ——
+   *   收回「已确认、还没开工」的决定，任务回到待确认（可再次 confirm）。
+   *
+   * 两道守门（工具不另写一套）：
+   *   - 相位合法性：@stratix/task-engine 的相位机只认 confirmed（其余相位回 illegal-transition）；
+   *   - 挂载守门：名下有未结算的挂载角色任务（running / queued / awaiting_approval 等非终态）
+   *     时拒绝（withdraw-mount-not-settled）—— 决定可以收回，已开工的活儿不跟着回退。
+   *
+   * why 与 cancelMission / removeMission 分开：cancel 是叫停（→ cancelled 留墓碑，不可逆）、
+   *   remove 是撤掉（从世界态消失），本动作是**可逆**回退 —— 任务不消失、不进终态、
+   *   回到 pending 等下一次确认。迁移后的挂载守门在 manager 层做：相位机不知道 tasks。
+   *
+   * @returns 撤回后的 MissionView（pending 相位）；null = 没撤成（任务不存在 / 相位不对 /
+   *   名下有未结算挂载 —— 拒绝原因已播 Notice 并上报结构化拒绝）。
+   */
+  withdrawMissionConfirmation(missionId: string): MissionView | null;
   /**
    * running → done：任务回报完成。
    * 回报链路已落地（初版注释「没有命令能到达它」已成历史）：挂 mission_id 的角色任务
@@ -634,6 +660,60 @@ class Manager implements MissionManager {
       'mission.cancel',
       missionId
     );
+  }
+
+  /**
+   * 确认撤回（@since mission_1797317009199_101）：confirmed → pending。
+   *
+   * 守门顺序：不存在 / 相位不对 → 名下挂载（新码 withdraw-mount-not-settled）→ 放行。
+   * 挂载判据单源 findUnsettledMissionTasks（isTerminalTaskStatus，与受控释放口同口径）——
+   * 不另抄一份「什么算没结清」。
+   *
+   * why 挂载守门在 manager 不在相位机：相位机不知道 tasks，只管相位合法性；
+   * 单一裁决点不变 —— manager 也不另写一套相位规则，放行后只发一条 withdraw-confirm 动作。
+   */
+  withdrawMissionConfirmation(missionId: string): MissionView | null {
+    const current = this.store.getState().missions.find((item) => item.id === missionId);
+    if (!current || current.phase !== 'confirmed') {
+      // 与 removeMission 同一纪律：不存在的不打扰（调用方自己查），在办的把话说清。
+      this.reportRejection(
+        'mission.withdraw-confirm',
+        current ? 'illegal-transition' : 'not-found',
+        missionId
+      );
+      if (current) {
+        this.notify('warn', `任务「${current.title}」不在已确认相位（当前 ${current.phase}），没有可撤回的确认`);
+      }
+      return null;
+    }
+    const tasks = this.store.getState().tasks ?? [];
+    const unsettled = findUnsettledMissionTasks(tasks, missionId);
+    if (unsettled.length > 0) {
+      // 拒绝并报清单：决定可以收回，但名下还有活儿没收尾 —— 一条通知列全，不留半句。
+      const summary = unsettled
+        .map((id) => {
+          const task = tasks.find((item) => item.id === id);
+          return task ? `${task.id}（${task.status}）` : id;
+        })
+        .join('、');
+      this.notify(
+        'warn',
+        `任务「${current.title}」不能撤回确认：名下还有 ${unsettled.length} 条未结算的挂载任务（${summary}）—— 先收尾或叫停它们再撤`
+      );
+      this.reportRejection('mission.withdraw-confirm', 'withdraw-mount-not-settled', missionId);
+      return null;
+    }
+    const mission = this.finish(
+      this.commit(missionId, [{ type: 'withdraw-confirm' }]),
+      undefined,
+      'mission.withdraw-confirm',
+      missionId
+    );
+    if (mission) {
+      // 非终态可记账：留一条检查点痕迹（checkpointMission 静默记账，不发 Notice）。
+      this.checkpointMission(missionId, '已撤回确认（confirmed → pending，可再次确认）');
+    }
+    return mission;
   }
 
   /**
@@ -1810,6 +1890,9 @@ function rejectionText(code: MissionRejectionCode, maxMissions: number): string 
     case 'delivery-off-master':
       // 具体哪几条越线由 noteDeliveryLineage 单独播报（任务 id ↔ commit），这里只兜底。
       return '交付血统未过：编组任务里有含代码改动的交付不在 master 血统上，不能关单';
+    case 'withdraw-mount-not-settled':
+      // 具体哪几条挂载由 withdrawMissionConfirmation 单独播报（任务 id + 状态），这里只兜底。
+      return '确认撤回未过：编组任务名下还有未结算的挂载任务，先收尾或叫停它们再撤';
   }
 }
 

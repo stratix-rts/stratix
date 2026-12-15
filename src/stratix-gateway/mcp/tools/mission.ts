@@ -1,13 +1,14 @@
 /**
  * 文件职责：`stratix_mission_create`（建编组任务）、`stratix_mission_decompose`（一次拆解成子任务树）、
  *   `stratix_mission_status`（查编组任务）、`stratix_mission_checkpoint`（记检查点）、
- *   `stratix_mission_confirm`（确认并开工）、`stratix_mission_cancel`（撤掉没开工的编组任务；
+ *   `stratix_mission_confirm`（确认并开工）、`stratix_mission_withdraw`（确认撤回 confirmed → pending）、
+ *   `stratix_mission_cancel`（撤掉没开工的编组任务；
  *   需求门卡住的 running 任务经它放弃）、`stratix_mission_complete`（复核后显式关单）、
- *   `stratix_mission_halt`（通用叫停）—— 战场编组域的八个工具。
+ *   `stratix_mission_halt`（通用叫停）—— 战场编组域的九个工具。
  * 输入：create = title / units / auto_confirm / brief / depends_on；
  *      decompose = mission_id / children（key / title / units / priority / instance_id / brief / depends_on_keys）；
  *      status = mission_id（缺省即列表）/ limit；checkpoint = mission_id / note；
- *      confirm / cancel / complete / halt = mission_id。
+ *      confirm / withdraw / cancel / complete / halt = mission_id。
  * 输出：受理回执（标识 + 相位 + 查法 poll）或编组任务与其名下角色任务的摘要。
  * 禁止事项：
  *   1. 绕过 core 总线直接写状态 —— 建任务只发 HudCommand.mission.*，由 core 状态机裁决；
@@ -46,6 +47,10 @@
  *   `stratix_mission_create` 的前置守门原先数 `state.missions` 的**全量长度**（终态历史也算），到上限就直接拒
  *   —— 命令根本发不到 core；而 core 的 createMission 是先丢终态历史腾位、全是非终态才拒。
  *   现在判定积木与 core 逐条同源：按当前副本过滤 → dropSettledMissions → kept.length >= MAX_MISSIONS 才算真满。`stratix_mission_decompose` 不受影响（它没有前置容量守门，容量一直由 core 裁决）。
+ * @since mission_1797317009199_101 **确认撤回**：新增 `stratix_mission_withdraw` ——
+ *   confirmed → pending 的**受控回退**（与 cancel「撤掉」/ halt「叫停」都不同：它是可逆的相位回退，
+ *   不留墓碑、不消失，回到 pending 可再次 confirm）。零挂载才放行：名下有未结算挂载任务时
+ *   core 拒绝（withdraw-mount-not-settled）—— 已开工的活儿不跟着回退。
  * @since task_1797182697845_38 **终态历史的淘汰顺序纠正 + 保留期文档化**：真机证据（2026-12-14 00:54）
  *   —— `stratix_mission_complete` 关单成功后按回执建议调 `stratix_mission_status`，
  *   mission_1796617749605_97（创建于 12-07 12:29）与 mission_1796696777398_10（创建于 12-08 10:26）
@@ -2783,6 +2788,145 @@ export const missionCancelTool: ToolSpec = {
         : `编组任务「${title}」当前是 ${phase} 相位，只有还没开工的任务（draft / pending）能撤掉`,
       { hint: cancelRejectionHint(phase) }
     );
+  },
+};
+
+/**
+ * `stratix_mission_withdraw` —— **确认撤回**：confirmed → pending 的受控回退
+ * （mission_1797317009199_101；core 新增 HudCommand `mission.withdraw-confirm`）。
+ *
+ * why 另起一件工具、不并进 cancel / halt：三个动作各说各的事 ——
+ *   - stratix_mission_cancel = **撤掉**（core 的 mission.remove，只认从未开工的 draft / pending，
+ *     撤掉后任务从世界态消失、不留墓碑）；
+ *   - stratix_mission_halt = **叫停**（任意非终态 → cancelled，留终态墓碑，不可逆）；
+ *   - stratix_mission_withdraw = **撤回确认**（只认 confirmed → pending）—— 它是**可逆的相位回退**：
+ *     决定收回去，但任务还在名册里、不进终态，想开工再 stratix_mission_confirm 一次即可。
+ *   混进任何一件都会让「撤掉 / 叫停 / 撤回」在模型侧分不清（回执形状也各不相同）。
+ *
+ * why 零挂载才放行：confirmed 相位上「已确认」只是决定，名下不该有活儿在跑；真有未结算的
+ *   挂载任务（running / queued / awaiting_approval 等非终态角色任务）说明活儿已开工 ——
+ *   决定可以收回，**活儿不跟着回退**。这道守门在 core 的 manager 里
+ *   （findUnsettledMissionTasks，判据单源 isTerminalTaskStatus），工具不另写一套；
+ *   相位合法性（只认 confirmed）在 @stratix/task-engine 的相位机 —— 同样不另写一套。
+ *
+ * why 不设 driver 闸：与 mission 域既有工具（create / confirm / cancel / complete / halt）同一口径。
+ */
+export const missionWithdrawTool: ToolSpec = {
+  name: 'stratix_mission_withdraw',
+  domain: 'mission',
+  verb: 'withdraw',
+  // 排序位 8.5：紧挨 confirm（8）之后、cancel（9）之前 —— 「确认 → 撤回确认 → 撤掉 → 叫停」
+  //   的生命周期动作按语义距离聚拢（tools/list 位次 = 提示词缓存的一部分，别乱挪）。
+  order: 8.5,
+  description: [
+    '**撤回确认**一条编组任务（mission）：confirmed → pending 的受控回退 —— 收回「已确认、还没开工」的决定，任务回到待确认（可再次确认）。',
+    '何时用：确认之后反悔了、条件还没备齐、想先把这条退回待确认清单 —— 但还不想把它从名册里撤掉或叫停。',
+    '何时不用：还没确认过（draft / pending）—— 没有可撤回的确认（回 illegal_transition）；',
+    '名下还有未结算的挂载任务（running / queued 等非终态角色任务）—— 已开工的活儿不跟着回退，core 拒绝并报清单（回 illegal_transition，details.mounted_tasks 列出还差哪几条）；',
+    '想让它从名册里消失 —— 用 stratix_mission_cancel（撤掉）；想留痕收尾 —— 用 stratix_mission_halt（叫停）。',
+    '边界：只认 confirmed 相位；回退**可逆** —— 任务不消失、不进终态、不释放单位占用，回到 pending 后用 stratix_mission_confirm 可再次确认；',
+    '回执里的 mounted_tasks 是撤回那一刻名下挂载任务的快照（零挂载时全为 0）；',
+    '本工具只发 core 的 mission.withdraw-confirm 命令，**不**另写一套相位或守门规则。',
+    '错误：mission_not_found（任务不存在）/ mission_terminal（任务已收尾）/',
+    'illegal_transition（相位不对或名下有未结算挂载，core 没有落地撤回）/ invalid_arguments（mission_id 为空）/',
+    'internal_error（撤回过程中编组任务从名册消失）。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      mission_id: {
+        type: 'string',
+        minLength: 1,
+        description: '编组任务 id（见 stratix_mission_status）。',
+      },
+    },
+    required: ['mission_id'],
+    additionalProperties: false,
+  },
+  errors: [
+    'mission_not_found',
+    'mission_terminal',
+    'illegal_transition',
+    'invalid_arguments',
+    'internal_error',
+  ],
+  readOnly: false,
+  handler: async (args, host) => {
+    const missionId = requireString(args, 'mission_id');
+
+    // 一次快照读两样：名册（存在性 / 相位）与挂载任务（回执如实报「撤回那一刻名下有什么」）。
+    const world = host.getWorldState();
+    const before = (world.missions ?? []).find((item) => item.id === missionId);
+    if (!before) {
+      throw new McpToolError('mission_not_found', `编组任务「${missionId}」不存在`, {
+        hint: '用 stratix_mission_status 列出编组任务，确认 id',
+      });
+    }
+    // 终态拒绝：历史不改写（core 的终态铁律）。
+    if (isTerminalPhase(before.phase)) {
+      throw new McpToolError(
+        'mission_terminal',
+        `编组任务「${before.title}」已收尾（${before.phase} 相位），不能撤回确认`,
+        { hint: '终态任务不改写历史；要继续就新建一条编组任务' }
+      );
+    }
+
+    // 挂载快照（撤回前取 —— 回执报的是「撤回那一刻」的名下状态，不是撤回之后）。
+    const mounted = mountedTaskState(world, missionId);
+
+    // 只发命令：能不能成由 core 裁决（相位机只认 confirmed；名下挂载守门在 manager）。
+    host.dispatchCommand({ type: 'mission.withdraw-confirm', missionId });
+
+    const after = (host.getWorldState().missions ?? []).find((item) => item.id === missionId);
+    if (!after) {
+      throw new McpToolError('internal_error', '编组任务在撤回过程中从名册里消失了（不应发生）', {
+        hint: '查服务端日志确认 core 运行时是否异常',
+      });
+    }
+    if (after.phase !== 'pending' || before.phase !== 'confirmed') {
+      // core 静默拒绝了（相位不对 / 名下有未结算挂载）：不假装成功，如实报相位没动。
+      // why 连 before 一起核对：输入停在 pending 时 core 拒绝后相位仍是 pending ——
+      // 只看「after 是不是 pending」会把这次拒绝误报成撤回成功（回读核对要**比对前后**，
+      // 与 stratix_mission_confirm 的「pending → running 才算生效」同一纪律）。
+      throw new McpToolError(
+        'illegal_transition',
+        after.phase === 'confirmed'
+          ? `编组任务「${after.title}」没能撤回：core 没有落地这次撤回（仍为 confirmed —— 名下可能还有未结算的挂载任务，先收尾或叫停它们再撤）`
+          : `编组任务「${after.title}」没能撤回：相位是 ${after.phase}，撤回只认 confirmed`,
+        {
+          hint: after.phase === 'confirmed'
+            ? '先用 stratix_task_list 或 stratix_mission_status 看名下挂载任务，收尾或逐条叫停后再撤'
+            : '先查 stratix_mission_status 看当前相位',
+          details: {
+            mounted_tasks: {
+              total: mounted.total,
+              active: mounted.active.map((item) => ({ id: item.id, status: item.status })),
+            },
+          },
+        }
+      );
+    }
+    return toToolResult({
+      ok: true,
+      data: {
+        mission_id: after.id,
+        title: after.title,
+        previous_phase: before.phase,
+        phase: after.phase,
+        withdrawn: true,
+        mounted_tasks: {
+          total: mounted.total,
+          active: mounted.active.map((item) => ({ id: item.id, status: item.status })),
+        },
+        note: mounted.active.length > 0
+          ? `确认已撤回（confirmed → pending）；名下还有 ${mounted.active.length} 条挂载任务没撤成（${describeActiveMountedTasks(mounted.active)}）—— 已开工的活儿不跟着回退。`
+          : '确认已撤回（confirmed → pending）；名下挂载任务已全部收尾，可用 stratix_mission_confirm 再次确认。',
+        poll: {
+          tool: 'stratix_mission_status',
+          args: { mission_id: after.id },
+        },
+      },
+    });
   },
 };
 

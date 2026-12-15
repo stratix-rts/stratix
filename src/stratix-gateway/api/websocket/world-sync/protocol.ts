@@ -489,6 +489,8 @@ const HUD_COMMAND_TYPE_FLAGS: Readonly<Record<HudCommand['type'], true>> = {
   'mission.complete': true,
   // @since v3.6(task_120):撤掉一条从未开工的编组任务(core/mission/machine.ts 的 canRemoveMission 守门)。
   'mission.remove': true,
+  // @since mission_1797317009199_101:确认撤回(confirmed → pending 的受控回退)。
+  'mission.withdraw-confirm': true,
   'mission.checkpoint': true,
   'character.persona.update': true,
   'character.appearance.update': true,

@@ -15,6 +15,9 @@ const WRITE_COMMANDS: ReadonlySet<HudCommand['type']> = new Set([
   'mission.cancel',
   'mission.complete',
   'mission.remove',
+  // @since mission_1797317009199_101 确认撤回(confirmed → pending):写相位 —— 演示模式下一律拦截,
+  //   与 mission.cancel / mission.remove 同一口径。
+  'mission.withdraw-confirm',
   'mission.checkpoint',
   'character.persona.update',
   'character.appearance.update',
