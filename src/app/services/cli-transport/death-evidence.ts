@@ -618,6 +618,16 @@ export function determineDeathSource(input: DeathSourceInput): DeathSignalSource
   return { kind: 'unknown', ruledOut: input.facts.notes };
 }
 
+/**
+ * 本进程名对外出口（@since task_1797332800898_54 · R5）—— 死亡来源链的 **driver 路**
+ *   发送方进程名用它（链是结构化留证，发送方身份是五要素之一）。
+ * why 走导出包装而不是直接导 processName：那个名字是取证文本的内部词汇，
+ *   对外出口另起一个名字，以后内部改名不会连带把外部契约一起改了。
+ */
+export function agentSenderProcessName(): string {
+  return processName();
+}
+
 /** 本进程名（取证文本里用来指认发送方）。 */
 function processName(): string {
   try {
