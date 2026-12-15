@@ -28,7 +28,7 @@ import { evalConfirmTool } from './tools/eval';
 import { GOAL_MCP_TOOLS } from './tools/goal';
 import { copilotStatusTool, deliveryDiscardTool, missionReadyTool, unmergedDeliveriesTool } from './tools/governance';
 import { labelDefineTool } from './tools/labels';
-import { missionCreateTool, missionCancelTool, missionCompleteTool, missionCheckpointTool, missionConfirmTool, missionDecomposeTool, missionDualTrackTool, missionHaltTool, missionStatusTool, missionUpdateTool, dualTrackSynthesizeTool } from './tools/mission';
+import { missionCreateTool, missionCancelTool, missionCompleteTool, missionCheckpointTool, missionConfirmTool, missionDecomposeTool, missionDualTrackTool, missionHaltTool, missionStatusTool, missionUpdateTool, missionWithdrawTool, dualTrackSynthesizeTool } from './tools/mission';
 import { deliveryMergeTool, escalateReportTool, releaseDeployTool, taskEventsTool } from './tools/orchestration';
 import { PROGRAM_MCP_TOOLS } from './tools/program';
 import { PROJECT_MCP_TOOLS } from './tools/project';
@@ -128,6 +128,7 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   missionUpdateTool, //     §2.59（mission 域写面：改 priority / labels，支持批量 —— 位次插在 status 与 checkpoint 之间）
   missionCheckpointTool, // §2.9（位次插在 mission 域内）
   missionConfirmTool, //   §2.14（mission 域写面：放行一条待确认的编组任务）
+  missionWithdrawTool, //  §2.71（mission 域写面：确认撤回 confirmed → pending，mission_1797317009199_101）
   missionCancelTool, //    §2.15（mission 域写面：撤掉一条没开工的编组任务）
   missionCompleteTool, //  §2.22（mission 域写面：人工关单 running → done）
   missionHaltTool, //      §2.45（mission_1796679285548_11：通用叫停 —— 任意非终态 → cancelled 留墓碑）

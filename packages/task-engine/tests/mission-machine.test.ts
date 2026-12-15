@@ -323,3 +323,39 @@ describe('pending mission blocks mission_id task mount', () => {
     });
   });
 });
+
+// mission_1797317009199_101（确认撤回）：confirmed → pending 的受控回退 —— 相位机只认 confirmed，
+// 「名下有没有未结算的挂载任务」这道守门在 manager 层（相位机不知道 tasks）。
+describe('withdraw-confirm rewinds confirmed -> pending', () => {
+  it('moves confirmed back to pending (no new phase value, reversible edge)', () => {
+    const confirmed = missionAt('confirmed');
+    const step = applyMissionAction(confirmed, { type: 'withdraw-confirm' });
+    expect(step.changed).toBe(true);
+    expect(step.error).toBeUndefined();
+    // 落点必须是既有 pending 相位 —— 词表一个字没加。
+    expect(step.next.phase).toBe('pending');
+    // 其余字段原样保留（回退不是重置：检查点 / 预算 / 标签都还在）。
+    expect(step.next.id).toBe(confirmed.id);
+    expect(step.next.unitIds).toEqual(confirmed.unitIds);
+  });
+
+  it('rejects withdraw-confirm everywhere except confirmed (no new edge, none removed)', () => {
+    for (const phase of ['draft', 'pending', 'running', 'awaiting_review', 'done', 'cancelled'] as const) {
+      expect(applyMissionAction(missionAt(phase), { type: 'withdraw-confirm' })).toMatchObject({
+        changed: false,
+        error: 'illegal-transition',
+      });
+    }
+  });
+
+  it('keeps the machine reversible: pending -> confirm -> withdraw -> confirm again', () => {
+    // 可逆性：撤回不进终态、不留墓碑 —— 回到 pending 后同一个决定可以再做一遍。
+    const pending = missionAt('pending');
+    const confirmed = applyMissionAction(pending, { type: 'decide', decision: 'accept' }).next;
+    expect(confirmed.phase).toBe('confirmed');
+    const rewound = applyMissionAction(confirmed, { type: 'withdraw-confirm' }).next;
+    expect(rewound.phase).toBe('pending');
+    const again = applyMissionAction(rewound, { type: 'decide', decision: 'accept' }).next;
+    expect(again.phase).toBe('confirmed');
+  });
+});

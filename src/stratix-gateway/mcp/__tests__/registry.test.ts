@@ -64,7 +64,7 @@ describe('MCP 工具注册表', () => {
     expect(registry.listTools().map((tool) => tool.name)).toEqual(registered);
   });
 
-  it('工具面按清单位次返回（七十三件，顺序固定）', () => {
+  it('工具面按清单位次返回（七十四件，顺序固定）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     expect(registry.listTools().map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot', // §2.1
@@ -95,6 +95,7 @@ describe('MCP 工具注册表', () => {
       'stratix_mission_update', // §2.59（mission_1797126419047_14 R2：批量改 priority / labels —— 位次紧跟 status）
       'stratix_mission_checkpoint', // §2.9（位次插在 mission 域内）
       'stratix_mission_confirm', //  §2.14（mission 域写面：放行待确认的编组任务）
+      'stratix_mission_withdraw', // §2.71（mission_1797317009199_101：确认撤回 confirmed → pending —— 排序位 8.5 紧跟 confirm）
       'stratix_mission_cancel', //   §2.15（mission 域写面：撤掉没开工的编组任务）
       'stratix_mission_complete',
       'stratix_mission_halt', //  §2.45（mission_1796679285548_11：通用叫停 —— 任意非终态 → cancelled 留墓碑）

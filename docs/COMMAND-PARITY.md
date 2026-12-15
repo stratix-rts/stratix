@@ -21,7 +21,7 @@ agent 那一侧能用的只有 MCP 工具面（`src/stratix-gateway/mcp/tools/*.
 
 ## 现状
 
-COVERED 26 / UI_ONLY 17 / GAP 6（共 49 条 HudCommand，2026-12-12 实测：mission_1796679285548_11 首批 —— 通用叫停 / 审批 / 相机四条；@since v3.47 task_1797248631889_28 增 `settings.locale` → UI_ONLY 17）
+COVERED 27 / UI_ONLY 17 / GAP 6（共 50 条 HudCommand，2026-12-12 实测：mission_1796679285548_11 首批 —— 通用叫停 / 审批 / 相机四条；@since v3.47 task_1797248631889_28 增 `settings.locale` → UI_ONLY 17；mission_1797317009199_101 增 `mission.withdraw-confirm` → COVERED 27）
 
 - 6 条 GAP 全部挂在后续编组任务 `mission_1796679285548_11`（次批：`unit.move` / `unit.group.assign` / `unit.group.recall` / `unit.select` / `pipeline.start` / `character.appearance.update`），补齐之前界面能做、agent 做不了的就是这 6 件。
 - 统计行由测试按账本现算并比对；账本一变，这一行与下面的矩阵表必须跟着变。
@@ -44,6 +44,7 @@ env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PAR
 | `mission.checkpoint` | COVERED | `stratix_mission_checkpoint` | — | — |
 | `mission.decompose` | COVERED | `stratix_mission_decompose` | — | — |
 | `mission.complete` | COVERED | `stratix_mission_complete` | — | — |
+| `mission.withdraw-confirm` | COVERED | `stratix_mission_withdraw` | — | — |
 | `character.create` | COVERED | `stratix_character_create` | — | — |
 | `character.delete` | COVERED | `stratix_character_delete` | — | — |
 | `character.name.update` | COVERED | `stratix_character_edit` | — | — |

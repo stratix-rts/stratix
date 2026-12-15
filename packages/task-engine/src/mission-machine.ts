@@ -44,7 +44,18 @@ export type MissionAction =
    */
   | { type: 'reopen' }
   | { type: 'complete' }
-  | { type: 'cancel' };
+  | { type: 'cancel' }
+  /**
+   * `withdraw-confirm` —— confirmed → pending（@since mission_1797317009199_101）。
+   * why 是受控回退而不是新相位：confirmed 与 pending 都是**既有**相位词，本动作
+   *   不往词表里加任何字 —— 只是把「已确认、还没开工」的决定收回去。
+   * why 相位机只管相位合法性（confirmed 才收得回）：「名下有没有未结算的挂载任务」
+   *   属于任务账，相位机不知道 tasks —— 这道守门由 core/mission/manager.ts
+   *   （findUnsettledMissionTasks）做，单一裁决点不变。
+   * why 不与 cancel 混：cancel 是叫停（→ cancelled 留墓碑，不可逆），本动作是
+   *   **可逆**回退（回 pending 可再次 confirm，不产生终态历史）。
+   */
+  | { type: 'withdraw-confirm' };
 
 /** 终态只有 done / cancelled —— `awaiting_review` 是**在办**相位（等父会话复核，不是 worker 的活在制）。 */
 const TERMINAL_PHASES: readonly MissionPhase[] = ['done', 'cancelled'];
@@ -461,6 +472,15 @@ export function applyMissionAction(current: MissionView, action: MissionAction):
       // 只认 awaiting_review（@since task_1797009318241_10）：done 只认**复核后的显式关闭**。
       if (current.phase !== 'awaiting_review') return reject(current);
       return move(current, 'done');
+    }
+    // confirmed → pending（@since mission_1797317009199_101）：受控回退 —— 收回「已确认」的
+    //   决定，任务回到待确认（可再次 confirm，不产生终态）。只认 confirmed：其它相位的回退
+    //   是非法迁移（pending 上本来就没确认过；running 背后有活儿，回退属于叫停 / 撤掉的领地）。
+    //   「名下有没有未结算的挂载任务」这道守门在 manager 层（findUnsettledMissionTasks）——
+    //   相位机不知道 tasks，只管相位合法性（manager 不另写一套相位规则）。
+    case 'withdraw-confirm': {
+      if (current.phase !== 'confirmed') return reject(current);
+      return move(current, 'pending');
     }
     case 'cancel': {
       return move(current, 'cancelled');

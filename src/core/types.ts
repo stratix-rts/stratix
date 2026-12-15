@@ -1893,6 +1893,21 @@ export type HudCommand =
    */
   | { type: 'mission.remove'; missionId: string }
   /**
+   * @since mission_1797317009199_101 **确认撤回**：confirmed → pending 的受控回退 ——
+   *   收回「已确认、还没开工」的决定，任务回到待确认（可再次确认）。
+   *
+   * 与 cancel / remove 的分工（三个动作不是一回事，别混用）：
+   *   - mission.cancel = **叫停**：任意非终态 → 'cancelled'，留终态墓碑（不可逆）；
+   *   - mission.remove = **撤掉**：只认从未开工的任务（draft / pending），从世界态移除、不留墓碑；
+   *   - mission.withdraw-confirm = **撤回确认**：只认 confirmed，回 'pending' ——
+   *     决定收回但任务还在（不消失、不进终态），想开工再确认一次即可。
+   *
+   * 两道守门都在 core（工具不另写一套）：相位合法性在 @stratix/task-engine 的相位机
+   * （只认 confirmed）；「名下有没有未结算的挂载任务」在 core/mission/manager.ts
+   * （有 running / queued 等未结算挂载时拒绝 —— 已开工的活儿不跟着回退）。
+   */
+  | { type: 'mission.withdraw-confirm'; missionId: string }
+  /**
    * @since v3.38（task_077）任务检查点记账：往任务上追加一条 { at, note }。
    * 语义：
    *   - 任意**非终态**相位都可记（draft / pending / confirmed / running）；
