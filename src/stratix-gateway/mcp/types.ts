@@ -44,6 +44,8 @@ import type { ResidualAdoptionOutcome } from '../../app/services/persistence/tas
 import type { ProgramService } from '../../app/services/program-service';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import type { ReviewService } from '../../app/services/review-service';
+import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/delivery-merge-node';
+import type { ReleaseDeployReceipt } from '../../stratix-gateway/service/release-deploy-node';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '../../app/services/task-result';
@@ -994,6 +996,55 @@ export interface McpHost {
    *   造不出凭据就如实回 internal_error（no_credentials），绝不回一句编出来的描述。
    */
   readonly visionDescribe?: VisionDescribeService;
+  /**
+   * 交付合并口（@since task_1797327504494_37，v1.64）—— `stratix_delivery_merge` 的唯一落点：
+   *   门禁证据核对通过后，对交付分支跑 `git merge --no-ff` 并回基线（fail-closed：working tree
+   *   不干净就停手；失败**保留现场**，绝不 stash / checkout / reset）。
+   *
+   * why 是端口：合并要真的跑 git（child_process）+ 认 working tree 现场，MCP 工具层零 fs /
+   *   零子进程（协议层不认识执行环）—— 权威实现在 stratix-gateway/service/delivery-merge-node.ts
+   *   的 `createDeliveryMergeNode`（spawnSync + 超时 + 可注入 runner），组合根接线见
+   *   stratix-gateway/index.ts 的 mcpHost 构造。
+   *
+   * 契约：
+   *   - **串行化归工具层** —— 同一 git 仓的合并动作在工具层经进程内 promise 链串行（同一时刻
+   *     只有一个合并在跑），端口实现本身无锁无共享态；
+   *   - 实现对「合并失败的现场」**只保留不清洗** —— 回执带 outcome='failed' + detail（死因
+   *     摘要）+ scene（现场目录），不抛错；工具层据此转 illegal_transition（failed_is_truth）；
+   *   - 审计（delivery-merges-audit.jsonl）由工具层照 discard 审计同一套纪律记（先动作后审计、
+   *     append-only ≤ 500 行滚动）；
+   *   - 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 不挂这个键 ⇒ 工具如实报 internal_error
+   *     （hint「走与 service 同进程的 HTTP /mcp 端点」），绝不假装并了。
+   */
+  readonly mergeDelivery?: (input: {
+    readonly branch: string;
+    readonly baseCommit: string;
+  }) => Promise<DeliveryMergeReceipt>;
+  /**
+   * 发版部署口（@since task_1797327504494_37，v1.64）—— `stratix_release_deploy` 的唯一落点：
+   *   重启本实例（走显式注册的 pid 登记通道；**自己的 pid 永不杀**——重启自己不可能）+
+   *   health.commit 固定预算核对 + 结构化回执；核对失败**保留现场**（实例停在用户停下的地方）。
+   *
+   * why 是端口：重启要真的发进程通道（spawn）+ 轮询 health（fetch），MCP 工具层零子进程 /
+   *   零网络 —— 权威实现在 stratix-gateway/service/release-deploy-node.ts 的
+   *   `createReleaseDeployNode`（ownPid 必传 + 可注入 runner / fetchFn），组合根接线见
+   *   stratix-gateway/index.ts 的 mcpHost 构造。
+   *
+   * 契约：
+   *   - **幂等动作端**（再发一次就把没接住的核对补上；健康且提交已核对通过⇒ 通道不重发），
+   *     **不是**「每次都把进程杀了重启」；
+   *   - 回执三态可读：restarted（通道发没发出去）/ observedCommit（health 核对到的运行中
+   *     提交）/ commitMatched（与期望比对；没给期望或没观察到 = null）—— 失败时
+   *     detail 是面向人的一句话死因，不抛错；
+   *   - 审计（release-deploys-audit.jsonl）由工具层照 discard 审计同一套纪律记；
+   *   - 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 不挂这个键 ⇒ 工具如实报 internal_error
+   *     （hint「走与 service 同进程的 HTTP /mcp 端点」），绝不假装发过版。
+   */
+  readonly releaseDeploy?: (input: {
+    readonly expectedCommit?: string;
+    readonly actor: string;
+    readonly projectRoot: string;
+  }) => Promise<ReleaseDeployReceipt>;
 }
 
 /**
