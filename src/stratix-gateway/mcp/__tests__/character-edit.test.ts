@@ -333,7 +333,7 @@ describe('stratix_character_edit', () => {
 
   it('工具进 tools/list（69 件）且带四段式说明', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
-    expect(registry.size).toBe(69);
+    expect(registry.size).toBe(73);
     const tool = registry.getTool('stratix_character_edit');
     expect(tool).toBeDefined();
     expect(tool?.description).toContain('何时用：');

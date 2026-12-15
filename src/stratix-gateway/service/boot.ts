@@ -87,6 +87,8 @@ import {
   type EvalOptimizeReconcileEntry,
 } from '../../app/services/eval-optimize-loop';
 import type { GoalPumpHooks } from '../../app/services/goal-service';
+import { canonicalProjectId } from '../../app/services/project-data-paths';
+import type { ProjectRegistryService } from '../../app/services/project-registry';
 import type { IntegrationPipeline } from '../../app/services/integration-pipeline';
 import { createNodeIntegrationPipeline } from '../../app/services/integration-pipeline-node';
 import { createSqliteAgentAssignmentStore } from '../../app/services/persistence/agent-assignment-dao';
@@ -266,6 +268,15 @@ export interface ServiceBootOptions {
    *   缺省 = 自己造一份（默认沙盒 + 进程 cwd 快照）—— 单测与嵌入式用法走这条。
    */
   readonly instanceRegistry?: InstanceRegistry;
+  /**
+   * 项目注册表（@since task_1797345040499_19 · project-register-r1）——
+   * **派单根**按项目查检出路径的依据（退役「派单根回落进程 cwd」旧机制）。
+   *
+   * why 是端口：注册表是 app 层的落盘件（`<dataDir>/project-registry.json`），
+   *   boot 这一层只问「这个项目落在哪个仓」—— 一份口径。
+   * 缺省 = 本进程没有注册表 ⇒ 派单根回落既有口径（实例清单 → 进程 cwd），行为逐字不变。
+   */
+  readonly projectRegistry?: ProjectRegistryService;
 }
 
 /** 启动产物：一个可停的 service。 */
@@ -491,8 +502,29 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     // null 是显式「待分配」，不能用 ?? 回落到旧活跃项目；只有老档案的 undefined 才走旧口径。
     return character.instanceId === undefined ? state.activeInstanceId : character.instanceId;
   };
+  /**
+   * 派单根（**唯一取值点**）—— @since task_1797345040499_19 · project-register-r1。
+   *
+   * 取值顺序（新的在前）：
+   *   ① **项目注册表**：角色的实例 → 规范项目 id → 注册表里的检出路径。
+   *      这是「退役派单根回落进程 cwd」的那一步：派单落哪个仓由**项目登记**说了算，
+   *      不再由服务进程启动目录说了算 ⇒ 一个服务进程能同时管多个仓库。
+   *   ② 实例清单（迁移期的内部兼容别名层）：旧 `wsp_*` 实例的 path。
+   *   ③ 进程 cwd（最后的回落 —— 没有任何登记时的既有行为，逐字不变）。
+   *
+   * why 项目 id 从实例 id 推：既有系统的归属维度是 `instanceId`（core 契约，本单禁改），
+   *   而项目 id **同时**就是一个实例 id（约定见 project-registry.ts 的 ProjectRegistryMirror）⇒
+   *   `canonicalProjectId` 这一步把旧 `wsp_*` 映射到 `stratix`（旧 wsp 前缀迁移映射）。
+   */
   const resolveDispatchRoot = (characterId?: string): string => {
     const instanceId = resolveDispatchInstanceId(characterId);
+    if (instanceId) {
+      const projectId = canonicalProjectId(instanceId);
+      const registered = options.projectRegistry?.get(projectId);
+      if (registered && registered.status === 'active' && registered.checkoutPath) {
+        return registered.checkoutPath;
+      }
+    }
     return (instanceId ? resolveInstanceRoot(instanceId) : undefined) ?? nodeProcessCwd();
   };
   const provideProjectContext = createProjectContextProvider({

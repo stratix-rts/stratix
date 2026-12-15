@@ -64,12 +64,16 @@ describe('MCP 工具注册表', () => {
     expect(registry.listTools().map((tool) => tool.name)).toEqual(registered);
   });
 
-  it('工具面按清单位次返回（六十九件，顺序固定）', () => {
+  it('工具面按清单位次返回（七十三件，顺序固定）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     expect(registry.listTools().map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot', // §2.1
       'stratix_driver_status',
       'stratix_driver_claim',
+      'stratix_project_register', // 项目域（task_1797345040499_19：注册一个项目 = 纳管一个 git 检出）
+      'stratix_project_list',
+      'stratix_project_update',
+      'stratix_project_archive',
       'stratix_task_assign', //    §2.2
       'stratix_task_status', //    §2.3
       'stratix_task_result',
