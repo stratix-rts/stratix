@@ -176,6 +176,11 @@ import {
 import { ATLAS_COPILOT_MCP_TOOL_NAMES } from '../mcp/copilot';
 
 import { startAgentDetection, type ServiceAgentDetection } from './agent-detection';
+import {
+  createRetainedWorkspaceReclaimer,
+  isTerminalTaskStatus,
+  type RetainedWorkspaceReclaimReport,
+} from './retained-workspace-reclaim';
 import type { ServiceStorage } from './storage';
 import { createStratixService, type StratixService } from './stratix-service';
 import { createNodeCliTransportFactory } from './task-execution';
@@ -277,6 +282,29 @@ export interface ServiceBootOptions {
    * 缺省 = 本进程没有注册表 ⇒ 派单根回落既有口径（实例清单 → 进程 cwd），行为逐字不变。
    */
   readonly projectRegistry?: ProjectRegistryService;
+  /**
+   * 保留工作区回收（终态 + 证据齐 ⇒ 回收）的调度参数（@since task_1797351233862_52）。
+   *
+   * why 是参数而不是硬开关：开机跑一次 + 周期清扫是**产品路径**（保留目录只进不出的根因），
+   *   但节奏（周期多长、静默期多宽、单轮上限多少）属于运维口径 ⇒ 交给组合根。
+   * 缺省 = 开机跑一次 + 每 30 分钟一次；`intervalMs: 0` ⇒ 只在开机跑一次；
+   * `enabled: false` ⇒ 完全不跑（嵌入式 / 单测用）。
+   */
+  readonly retainedWorkspaceReclaim?: {
+    readonly enabled?: boolean;
+    readonly intervalMs?: number;
+    /** 静默期（收尾后多久才回收；缺省 30 分钟）。 */
+    readonly graceMs?: number;
+    /** 单轮回收上限（缺省 200）。 */
+    readonly limit?: number;
+    /** 只列清单不删（排障用）。 */
+    readonly dryRun?: boolean;
+    /**
+     * 是否认「显式 retain ⇒ 永不动」这条既有契约（缺省 = 认）。
+     * 关掉它 ⇒ 显式 retain:true 的工作区也按「终态 + 证据齐」回收。
+     */
+    readonly honorExplicitRetain?: boolean;
+  };
 }
 
 /** 启动产物：一个可停的 service。 */
@@ -369,6 +397,14 @@ export interface BootedStratixService {
    *   交出它 ⇒ 调用方能证明「启动时真的对账了、对了哪几条」，而不是只看到一个方法存在。
    */
   readonly evalLoopReconcile: readonly EvalOptimizeReconcileEntry[];
+  /**
+   * 开机那一轮保留工作区回收的结果（@since task_1797351233862_52）。
+   *
+   * why 交出它：回收是**异步**的（扫盘 + 删目录）⇒ 调用方要能等到「这一轮收完」再断言
+   *   （目录真的没了、审计真的落了行），而不是只看到一个方法存在。
+   * 语义：无数据目录 / 机制被关 ⇒ null（压根没这件事，不用「0 回收」冒充做过）。
+   */
+  readonly workspaceReclaim: Promise<RetainedWorkspaceReclaimReport | null> | null;
   /** 收干净：停探测 → 退 service（执行环 / 养成回路 / runtime 依次退订）。幂等。 */
   stop(): void;
 }
@@ -1078,6 +1114,60 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         })
     : null;
 
+  // ===== ②-b-2 保留工作区回收（终态 + 证据齐 ⇒ 回收；@since task_1797351233862_52）=====
+  // why 是「开机 + 周期清扫」而不是「终态落账时即时回收」：证据（task-artifacts/<id>/）
+  //   是收尾那一刻写的 —— 即时回收必须和收尾抢跑（同一拍里谁先谁后不可控）；
+  //   清扫天然发生在收尾之后 ⇒「先留证后清理」的顺序由时间差保证，不由调用顺序保证。
+  // why 回收失败不挡 boot：回收是 housekeeping，不是启动义务（与孤儿对账同口径）。
+  const reclaimSchedule = options.retainedWorkspaceReclaim ?? {};
+  const workspaceReclaimer = options.dataDir && reclaimSchedule.enabled !== false
+    ? createRetainedWorkspaceReclaimer({
+        dataDir: options.dataDir,
+        // 任务事实：**运行期世界态 + 任务账本两侧并集**（两侧都要看 ——
+        //   只看一侧会漏判「账本说完成、世界态还在办」这类漂移）。
+        getTaskFacts: (taskId) => {
+          const state = store.getState();
+          const worldTask = state.tasks?.find((task) => task.id === taskId);
+          const ledgerTask = options.db ? loadTaskById(options.db, taskId) : null;
+          const worldStatus = worldTask?.status ?? null;
+          const ledgerStatus = ledgerTask?.status ?? null;
+          // 任一侧说「在办」⇒ 以在办为准（宁可漏删不可误删）；两侧都说终态才算终态。
+          const status = worldStatus === null
+            ? ledgerStatus
+            : ledgerStatus === null
+              ? worldStatus
+              : !isTerminalTaskStatus(worldStatus)
+                ? worldStatus
+                : !isTerminalTaskStatus(ledgerStatus)
+                  ? ledgerStatus
+                  : worldStatus;
+          // 编组相位：查不到 = null（查不到 ≠ 还在办 ⇒ 不拿它当拦路虎）。
+          const missionId = worldTask?.missionId ?? ledgerTask?.missionId ?? null;
+          const mission = missionId === null
+            ? undefined
+            : state.missions.find((item) => item.id === missionId);
+          return { status, missionPhase: mission?.phase ?? null };
+        },
+        logger,
+        ...(reclaimSchedule.intervalMs !== undefined
+          ? { intervalMs: reclaimSchedule.intervalMs }
+          : {}),
+        ...(reclaimSchedule.graceMs !== undefined ? { graceMs: reclaimSchedule.graceMs } : {}),
+        ...(reclaimSchedule.limit !== undefined ? { limit: reclaimSchedule.limit } : {}),
+        ...(reclaimSchedule.dryRun !== undefined ? { dryRun: reclaimSchedule.dryRun } : {}),
+        ...(reclaimSchedule.honorExplicitRetain !== undefined
+          ? { honorExplicitRetain: reclaimSchedule.honorExplicitRetain }
+          : {}),
+      })
+    : null;
+  const workspaceReclaim: Promise<RetainedWorkspaceReclaimReport | null> | null = workspaceReclaimer
+    ? workspaceReclaimer.sweep().catch((error: unknown) => {
+        logger(`[service] 保留工作区回收失败（不影响服务启动）：${describe(error)}`);
+        return null;
+      })
+    : null;
+  workspaceReclaimer?.start();
+
   // ===== ③ 落盘件（task_133）：状态变化防抖落盘；stop 时落最后一次 =====
   const persister: WorldPersister | null = options.snapshotPath
     ? createWorldPersister({ store: service.store, filePath: options.snapshotPath, logger })
@@ -1096,6 +1186,8 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
+    // 回收器的周期定时器随服务一起退（不留悬垂定时器）。
+    workspaceReclaimer?.stop();
     stopInstanceSwitchLog();
     detection?.stop();
     // 先落盘再退 service：退订 runtime 之后 store 不再变化，此刻的快照就是最后的真相。
@@ -1115,6 +1207,6 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     //   要问「这个角色的任务工作区会建在哪个仓库里」—— 判据必须与执行环同一把尺子
     //   （执行环的 cwdProvider 就是它，见上面 taskExecution.cwdProvider）。
     resolveDispatchRoot,
-    orphanReconcile, orphanQueuedReconcile, evalLoopReconcile, stop,
+    orphanReconcile, orphanQueuedReconcile, evalLoopReconcile, workspaceReclaim, stop,
   };
 }
