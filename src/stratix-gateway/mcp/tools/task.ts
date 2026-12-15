@@ -2460,13 +2460,29 @@ export const taskCancelTool: ToolSpec = {
  *
  * why 不新增状态词：普通 steer 全程 `running`；补授权复验也不改写任务相位或原失败历史。
  */
+
+/**
+ * 全量参数契约（mission_1797294524849_7）：本工具每一发 invalid_arguments 都把它带全 ——
+ * 必填、互斥、上限一次列清，派单方不再为一条例行纠偏试错三轮（实测 08:1x 三连拒）。
+ * why 单独常量：schema 门（未知字段 / 必填缺失）与 handler（互斥 / 越界）两条出口都要同一份全文，
+ *   抄两份必漂移；tools/list 的 description 引用同一口径。
+ */
+const STEER_ARGUMENT_CONTRACT =
+  '本工具参数契约（一次列全）：必填 task_id、by。' +
+  'instruction 与 allowed_paths+reason 二选一，不可同时给出。' +
+  `普通追加 = instruction（trim 后 1..${MAX_TASK_STEER_INSTRUCTION_LEN} 码点）；` +
+  '补授权 = allowed_paths（非空 repo-relative 路径数组，禁绝对路径、..、反斜杠、.git）+ reason（1..2000 码点，写进授权审计）。' +
+  'by = 追加者标识，不含空白与控制字符，最长 100 字（如 external:mcp）。';
+
 export const taskSteerTool: ToolSpec = {
   name: 'stratix_task_steer',
   domain: 'task',
   verb: 'steer',
   order: 4.1,
+  argumentContract: STEER_ARGUMENT_CONTRACT,
   description: [
     '给任务追加一条指令，或为 G2 写范围合同增补 allowed_paths。',
+    '必填 task_id、by；instruction 与 allowed_paths+reason 二选一不可同给 —— 写错时 invalid_arguments 的 hint 会一次性带全参数契约，照它改一轮就能对，不用试错。',
     '普通追加（instruction）：中止当前那一轮，按新指令再跑一轮（同会话续一轮 resume / 重发原合同 restart），任务全程仍是 running。',
     '补授权（allowed_paths + reason）：只增量合并允许写入的 repo-relative 路径，不删除既有条目、不修改 forbiddenPaths；落授权审计。已有 G2 审计时，在同一 worktree 重跑全部 verificationCommands 与写范围门禁。',
     '何时用：运行中改口径用 instruction；SPEC 漏授权导致或可能导致 write_scope_violation 时用 allowed_paths。',
@@ -2525,14 +2541,20 @@ export const taskSteerTool: ToolSpec = {
     let reason: string | undefined;
     if (pathAuthorization) {
       if (args.instruction !== undefined) {
-        throw new McpToolError('invalid_arguments', 'instruction 与 allowed_paths 不能同时给出');
+        throw new McpToolError('invalid_arguments', 'instruction 与 allowed_paths 不能同时给出', {
+          hint: STEER_ARGUMENT_CONTRACT,
+        });
       }
       if (!additionalPaths || additionalPaths.length === 0) {
-        throw new McpToolError('invalid_arguments', 'allowed_paths 必须是非空 repo-relative 路径数组');
+        throw new McpToolError('invalid_arguments', 'allowed_paths 必须是非空 repo-relative 路径数组', {
+          hint: STEER_ARGUMENT_CONTRACT,
+        });
       }
       reason = requireString(args, 'reason');
       if (countCodePoints(reason) > 2000) {
-        throw new McpToolError('invalid_arguments', '补授权理由最长 2000 码点');
+        throw new McpToolError('invalid_arguments', '补授权理由最长 2000 码点', {
+          hint: STEER_ARGUMENT_CONTRACT,
+        });
       }
     }
     const instruction = pathAuthorization ? '' : requireString(args, 'instruction');
@@ -2549,7 +2571,7 @@ export const taskSteerTool: ToolSpec = {
     const driver = normalizeTaskDriver(by);
     if (!driver) {
       throw new McpToolError('invalid_arguments', 'by 不能含空白或控制字符，且最长 100 字', {
-        hint: 'by 写不含空白的短标识（如 external:mcp）',
+        hint: STEER_ARGUMENT_CONTRACT,
       });
     }
 
@@ -2601,7 +2623,7 @@ export const taskSteerTool: ToolSpec = {
         }
         if (outcome.code === 'invalid-paths') {
           throw new McpToolError('invalid_arguments', outcome.message, {
-            hint: '路径只接受非空 repo-relative POSIX 文件/目录前缀；禁止绝对路径、..、反斜杠和 .git',
+            hint: `路径只接受非空 repo-relative POSIX 文件/目录前缀；禁止绝对路径、..、反斜杠和 .git。${STEER_ARGUMENT_CONTRACT}`,
           });
         }
         throw new McpToolError('task_not_steerable', outcome.message, {

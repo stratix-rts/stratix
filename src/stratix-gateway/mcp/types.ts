@@ -194,6 +194,17 @@ export interface ToolSpec {
   /** 是否只读（只读工具可被客户端缓存、可并发调用）。 */
   readonly readOnly: boolean;
   /**
+   * 参数契约一句话（可选，mission_1797294524849_7）：写给 argument 错误的调用方看的全量清单 ——
+   * 必填参数、互斥约束、合法取值一次列全，不让派单方为一条例行纠偏试错三轮。
+   *
+   * why 放 ToolSpec 而不是各 handler 手拼：schema 门（assertToolInputMatchesSchema）抛的
+   *   invalid_arguments 发生在 handler 之前（未知字段 / 必填缺失到不了 handler），handler
+   *   自己无法给这类错误补 hint —— 契约必须挂在 spec 上、由统一校验出口拼装。
+   * why 只拼进错误 hint、不进 tools/list 广播：广播面只收 name/description/inputSchema，
+   *   这个字段是错误文案素材，不是接口形状；tools/list 的参数边界说明仍写 description。
+   */
+  readonly argumentContract?: string;
+  /**
    * 工具清单里的排序位（= 工具在 tools/list 里的位次，如 world_snapshot = 1、registry = 9）。
    *
    * why 显式数据而不是「按注册顺序」：注册顺序是**作者视角**（谁在哪个文件里先写的），
