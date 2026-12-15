@@ -53,6 +53,21 @@ export function readWorldState(
  *   三层同源，不在这里另写一份）。
  */
 export function resolveCharacterInstance(host: McpHost, characterId: string): ProjectInstanceId {
+  return resolveCharacterInstanceOrNull(host, characterId) ?? DEFAULT_INSTANCE_ID;
+}
+
+/**
+ * 同上，但**分得清「查到了」与「查不到」**（@since task_1797322410195_8 · mission_1797235013353_49）。
+ *
+ * why 要这一档：写路径参数化要问「这个角色到底归属哪本副本」——
+ *   查不到角色时**不能**拿「缺省沙盒」当归属去比（「角色不存在」与「角色在沙盒」是两件事，
+ *   混起来会把 unknown_character 误报成 character_instance_mismatch）。查不到就回 null，
+ *   由守门自己报「未找到角色」。
+ */
+export function resolveCharacterInstanceOrNull(
+  host: McpHost,
+  characterId: string
+): ProjectInstanceId | null {
   const live = host.getWorldState();
   const inLive = live.characters.find((item) => item.id === characterId);
   if (inLive) return scopeOf(inLive.instanceId ?? live.activeInstanceId);
@@ -61,7 +76,7 @@ export function resolveCharacterInstance(host: McpHost, characterId: string): Pr
   if (inDriving) return scopeOf(inDriving.instanceId);
   const record = host.findCharacterRecord?.(characterId);
   if (record) return scopeOf(record.instanceId);
-  return DEFAULT_INSTANCE_ID;
+  return null;
 }
 
 /**

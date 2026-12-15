@@ -9,7 +9,7 @@ import { deriveGoalTitle, taskResultTiming } from '@stratix/task-engine';
 import type { CoreStore } from '../../core/store';
 import { taskQueueReasonOf, type TaskQueueReasonResult } from '../../core/task';
 import { isTerminalTaskStatus } from '../../core/task/machine';
-import type { CharacterTask } from '../../core/types';
+import { DEFAULT_INSTANCE_ID, type CharacterTask } from '../../core/types';
 
 import type { AtlasCopilotService } from './atlas-copilot-service';
 import type { AtlasJointDebugService, AtlasJointDebugState, AtlasJointDebugStage } from './atlas-joint-debug-service';
@@ -17,7 +17,9 @@ import type { EvalOptimizeLoopReader } from './eval-optimize-loop';
 import { projectTaskResultEvaluation } from './eval-optimize-loop';
 import type { SqliteDatabaseLike } from './persistence/game-save-dao';
 import {
+  countTasksByInstance,
   countTerminalTasks,
+  listActiveTasksAcrossInstances,
   listTaskPage,
   loadTaskById,
   type PersistedTaskRecord,
@@ -31,6 +33,9 @@ import {
   EMPTY_TASK_RESULT_CHANGES,
   taskFailureCode,
   taskVerificationCounts,
+  type TaskAggregateSummary,
+  type TaskInstanceAggregate,
+  type TaskInstanceAggregateEntry,
   type TaskResultChanges,
   type TaskResultEnvelope,
   type TaskResultFile,
@@ -56,6 +61,15 @@ export interface NodeTaskResultServiceOptions {
 type TaskResultRecord = PersistedTaskRecord & {
   readonly referenceFiles?: readonly string[];
 };
+
+/**
+ * 聚合视图里**每个实例**最多带几条任务摘要（@since task_1797322410195_8）。
+ *
+ * why 要封顶：副本数会变（人加副本）—— 不封顶的话回执体积随副本数线性膨胀，
+ *   而聚合视图是**每次调用都要看**的调度面（perf：回执体积必须有界）。
+ * 超出部分不报错、不截断计数 —— 只是摘要里少列几条（计数与明细读口仍在）。
+ */
+const MAX_AGGREGATE_TASKS_PER_INSTANCE = 5;
 
 type NodeTaskResultEnvelope = TaskResultEnvelope & {
   readonly outOfScopeFiles?: readonly string[];
@@ -493,6 +507,70 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       } catch {
         return null;
       }
+    },
+
+    /**
+     * 跨副本聚合视图（@since task_1797322410195_8 · mission_1797235013353_49）：
+     * 按项目实例分组，给在办 / 就绪 / 终态三档计数 + 在办任务摘要。
+     *
+     * why 计数与摘要在**库里**取（不在世界态里数）：世界态一次只装一本副本的实体
+     *   （状态层纪律）⇒ 跨副本的账只能从持久层数（库里有 instance_id 列 + 历史全留）。
+     *
+     * why 实例清单 = 库里出现过的 ∪ 世界态登记的：登记了但一条任务都没有的那本副本
+     *   也要出现在调度面上（副驾要知道「这本现在空着」）—— 只报有任务的那几本会骗人。
+     */
+    async aggregate(filter): Promise<TaskInstanceAggregate> {
+      const limit = Math.max(1, Math.min(filter?.limit ?? 50, 200));
+      const driver = filter?.driver;
+      const counts = countTasksByInstance(options.db, driver);
+      const active = listActiveTasksAcrossInstances(options.db, limit, driver);
+      const summaries = new Map<string, TaskAggregateSummary[]>();
+      for (const record of active) {
+        // 副本归属：行上的 instance_id 为 NULL（旧行）⇒ 默认沙盒（COALESCE 口径，与落库层同一把尺子）。
+        const instanceId = record.instanceId ?? DEFAULT_INSTANCE_ID;
+        const bucket = summaries.get(instanceId) ?? [];
+        if (bucket.length >= MAX_AGGREGATE_TASKS_PER_INSTANCE) continue;
+        bucket.push({
+          taskId: record.id,
+          characterId: record.characterId,
+          status: record.status,
+          missionId: record.missionId ?? null,
+          title: record.prompt.trim().length > 0 ? deriveGoalTitle(record.prompt) : null,
+          createdAt: record.createdAt ?? null,
+          startedAt: record.startedAt ?? null,
+          endedAt: record.endedAt ?? null,
+        });
+        summaries.set(instanceId, bucket);
+      }
+      // 大厅登记的实例清单（世界态的注册表投影）—— 空的也要列出来。
+      const titles = new Map<string, string>();
+      for (const instance of options.store.getState().projectInstances ?? []) {
+        titles.set(instance.instanceId, instance.title);
+      }
+      const instanceIds = new Set<string>(counts.map((item) => item.instanceId));
+      for (const instanceId of titles.keys()) instanceIds.add(instanceId);
+      const instances: TaskInstanceAggregateEntry[] = [...instanceIds]
+        .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+        .map((instanceId) => {
+          const count = counts.find((item) => item.instanceId === instanceId);
+          return {
+            instanceId,
+            title: titles.get(instanceId) ?? null,
+            inFlight: count?.inFlight ?? 0,
+            ready: count?.ready ?? 0,
+            terminal: count?.terminal ?? 0,
+            tasks: summaries.get(instanceId) ?? [],
+          };
+        });
+      return {
+        instances,
+        totals: {
+          instances: instances.length,
+          inFlight: instances.reduce((sum, item) => sum + item.inFlight, 0),
+          ready: instances.reduce((sum, item) => sum + item.ready, 0),
+          terminal: instances.reduce((sum, item) => sum + item.terminal, 0),
+        },
+      };
     },
 
     async list(filter): Promise<TaskResultListPage> {
