@@ -127,6 +127,8 @@ import { ledgerTaskRowFromRecord } from '../../core/ledger/ledger-projection';
 import { MAX_EXTERNAL_SESSION_ID_LEN } from '../../core/types';
 import type { ManualPlacementRecord, ProjectInstanceId, TaskTimelineEntry } from '../../core/types';
 import { getDatabase, initializeDatabase } from '../../stratix-database';
+// 时间线版本盖章（task-214 §10-2 · R3）：包/配方版本号随事件落库 —— 与 app 侧写口共用同一份合并实现。
+import { withTimelineVersionFields } from '../../world/objects/replay-priority';
 
 import type { StratixExpEventInsert } from './stratix-service';
 
@@ -638,7 +640,8 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
   //   失败只记日志：时间线漏一条不该让任务收尾失败（与 persistTask 的 best-effort 同一纪律）。
   const persistTimeline = (entry: TaskTimelineEntry): void => {
     try {
-      appendTaskTimelineEntry(db, entry);
+      // 包/配方版本随事件落库（task-214 §10-2）：写侧统一盖章（既有 payload 键一个不丢）。
+      appendTaskTimelineEntry(db, withTimelineVersionFields(entry));
     } catch (error: unknown) {
       logger(
         `[ServiceStorage] 时间线追加失败（${entry?.taskId ?? 'unknown'}/${entry?.type ?? 'unknown'}）：${

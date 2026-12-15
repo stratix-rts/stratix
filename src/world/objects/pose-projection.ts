@@ -53,6 +53,13 @@ import { DEFAULT_WORLD_BOUNDS } from '../camera/camera-math';
 
 import { stableHash } from './replay-board';
 import {
+  resolveByPriority,
+  type ReplayPriorityResolution,
+  type ReplayPrioritySource,
+  type ReplayVersionSource,
+  type TimelineVersionAt,
+} from './replay-priority';
+import {
   BUILDING_SIZE,
   windowLightStateForPhase,
   type BuildingState,
@@ -103,6 +110,14 @@ export interface BuildingPose {
   readonly dependsOn?: readonly string[];
   readonly kind?: string;
   readonly facilityType?: FacilityType;
+  // 版本/优先级旁路（@since task_1797294485098_1 · R3）：**可字段化**的盖章 ——
+  //   调用方没给版本时这些字段缺席，快照保持旧形状（toEqual / 浅比较守卫不吃惊）。
+  /** 相位来自哪一档（事件 > 快照兜底 > 双缺省底 —— 证据字段，裁决归 replay-priority）。 */
+  readonly phaseSource?: ReplayPrioritySource;
+  /** 包版本号（事件带了按事件；旧时间点回退当前事实源）。 */
+  readonly packageVersion?: string;
+  /** 配方版本号（同上）。 */
+  readonly recipeVersion?: string;
 }
 
 /** 整图快照（worldAt(t)）。 */
@@ -113,6 +128,12 @@ export interface WorldSnapshot {
   readonly units: readonly CharacterPose[];
   /** 建筑（按传入顺序）。 */
   readonly buildings: readonly BuildingPose[];
+  /** 包版本号（t 时刻生效的；版本旁路没挂 ⇒ 字段缺席，快照保持旧形状）。 */
+  readonly packageVersion?: string;
+  /** 配方版本号（同上）。 */
+  readonly recipeVersion?: string;
+  /** 版本来自哪一档（事件带了按事件 / 旧时间点回退当前事实源）。 */
+  readonly versionSource?: ReplayVersionSource;
 }
 
 /** 采样帧的可选上下文（带了就给帧里的节拍补上站位投影）。 */
@@ -319,7 +340,12 @@ export function unitPoseAt(
   bounds: Bounds = DEFAULT_WORLD_BOUNDS
 ): UnitPose {
   const beat = lastContentBeat(characterId, t, dayEvents);
-  const phase: TaskStatus = beat ? phaseForBeat(beat) : 'queued';
+  // 三档优先级（task_1797294485098_1 · R3）：事件相位 > 快照兜底 > 双缺省底「排队中」。
+  //   收敛在 replay-priority 的同一个仲裁口 —— 实时与回放共用这一份（不另立口径）。
+  const phase = resolveByPriority<TaskStatus>({
+    event: beat ? phaseForBeat(beat) : null,
+    fallback: 'queued',
+  }).value;
   const posture = phase === 'running' ? 'work' : phase === 'awaiting_approval' ? 'awaiting' : 'idle';
 
   const pinned = pinnedPlacementOf(characterId, manualPlacements);
@@ -383,13 +409,22 @@ export function unitPoseForTasks(
   return unitPoseAt(characterId, at, [beat], [], buildings, bounds);
 }
 
-/** 该任务在 t 时刻的相位（有事件按事件；没事件沿用建筑板给的相位）。 */
+/**
+ * 该任务在 t 时刻的相位仲裁结果（**值 + 档位一起给**）：
+ * 有事件按事件（`event`）；没事件沿用建筑板给的相位（`snapshot`）；
+ * 板也没给 ⇒ 双缺省底「排队中」（`fallback-default`）。
+ *
+ * why 返回整个 resolution 而不是只返回值：{@link BuildingPose.phaseSource} 要如实标注
+ *   这份相位来自哪一档 —— R4 修正：此前 worldAt 在外层又包了一层 resolveByPriority，
+ *   把本函数的返回值当「事件档」再仲裁一次 ⇒ 无事件时档位被误标成 `event`。
+ *   仲裁只发生一次，档位原样透出（表驱动测试钉住三档各自可见）。
+ */
 function buildingPhaseAt(
   taskId: string,
   t: number,
   dayEvents: readonly ReplayBeat[],
   fallback: TaskPhaseKey
-): TaskPhaseKey {
+): ReplayPriorityResolution<TaskPhaseKey> {
   let best: ReplayBeat | null = null;
   for (const beat of dayEvents) {
     if (beat.at > t) continue;
@@ -397,8 +432,12 @@ function buildingPhaseAt(
     if (beat.taskId !== taskId) continue;
     if (best === null || beat.at >= best.at) best = beat;
   }
-  if (!best) return fallback;
-  return phaseForBeat(best);
+  // 三档优先级（R3）：事件相位 > 快照兜底（建筑板给的相位）> 双缺省底「排队中」。
+  return resolveByPriority<TaskPhaseKey>({
+    event: best ? phaseForBeat(best) : null,
+    snapshot: fallback,
+    fallback: 'queued',
+  });
 }
 
 function stationLitAt(
@@ -410,7 +449,7 @@ function stationLitAt(
   return (building.dependsOn ?? []).every((dependencyId) => {
     const upstream = buildings.find((candidate) => candidate.id === dependencyId);
     return upstream !== undefined
-      && buildingPhaseAt(dependencyId, t, dayEvents, upstream.phase) === 'completed';
+      && buildingPhaseAt(dependencyId, t, dayEvents, upstream.phase).value === 'completed';
   });
 }
 
@@ -422,13 +461,16 @@ function stationLitAt(
  * @param manualPlacements 手动摆位（pinned 行）。
  * @param buildings 建筑锚点与相位（MapBuilding[]）。
  * @param bounds 战场边界（待命位按它摆）。
+ * @param version 版本旁路（R3；给了才盖章 packageVersion/recipeVersion/versionSource ——
+ *   不给 ⇒ 快照保持旧形状，既有逐字节口径不受影响）。
  */
 export function worldAt(
   t: number,
   dayEvents: readonly ReplayBeat[],
   manualPlacements: readonly ManualPlacement[] = [],
   buildings: readonly MapBuilding[] = [],
-  bounds: Bounds = DEFAULT_WORLD_BOUNDS
+  bounds: Bounds = DEFAULT_WORLD_BOUNDS,
+  version?: TimelineVersionAt
 ): WorldSnapshot {
   const characters = new Set<string>();
   for (const beat of dayEvents) {
@@ -448,7 +490,10 @@ export function worldAt(
     });
 
   const buildingPoses: BuildingPose[] = buildings.map((building) => {
-    const phase = buildingPhaseAt(building.id, t, dayEvents, building.phase);
+    // 三档优先级（R3/R4）：仲裁只在 buildingPhaseAt 一处发生（事件 > 板相位 > 「排队中」），
+    //   值与档位一起透出 —— phaseSource 如实标注，不再被外层二次仲裁盖成 event。
+    const phaseResolution = buildingPhaseAt(building.id, t, dayEvents, building.phase);
+    const phase = phaseResolution.value;
     return {
       id: building.id,
       x: building.x,
@@ -461,10 +506,20 @@ export function worldAt(
       ...(building.dependsOn !== undefined ? { dependsOn: [...building.dependsOn] } : {}),
       ...(building.kind !== undefined ? { kind: building.kind } : {}),
       facilityType: building.facilityType,
+      phaseSource: phaseResolution.source,
+      ...(version?.packageVersion !== undefined ? { packageVersion: version.packageVersion } : {}),
+      ...(version?.recipeVersion !== undefined ? { recipeVersion: version.recipeVersion } : {}),
     };
   });
 
-  return { at: t, units, buildings: buildingPoses };
+  return {
+    at: t,
+    units,
+    buildings: buildingPoses,
+    ...(version?.packageVersion !== undefined ? { packageVersion: version.packageVersion } : {}),
+    ...(version?.recipeVersion !== undefined ? { recipeVersion: version.recipeVersion } : {}),
+    ...(version?.versionSource !== undefined ? { versionSource: version.versionSource } : {}),
+  };
 }
 
 /** 采样用的角色状态（压缩判据：相位 + 当前派发落在哪张单子上）。 */
