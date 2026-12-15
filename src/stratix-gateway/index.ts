@@ -40,7 +40,10 @@ import {
 import { createNodeCapabilityStore } from '../app/services/persistence/capability-store';
 import { createNodeContextFileStore } from '../app/services/persistence/context-file-node';
 import { createCopilotEventsArchive } from '../app/services/persistence/copilot-events-archive-node';
-import { createInstanceRegistryWithDefaultSandbox } from '../app/services/persistence/default-sandbox';
+import {
+  createInstanceRegistryWithDefaultSandbox,
+  publishProjectInstances,
+} from '../app/services/persistence/default-sandbox';
 import {
   nodeProcessCwd,
   nodeProcessGitBranch,
@@ -57,6 +60,18 @@ import { createSessionEventArchiver } from '../app/services/persistence/session-
 import { loadTaskById } from '../app/services/persistence/task-record-dao';
 import { createNodeTaskSteerAudit } from '../app/services/persistence/task-steer-audit-node';
 import { createProgramService } from '../app/services/program-service';
+import {
+  createProjectRegistryService,
+  type ProjectRegistryService,
+} from '../app/services/project-registry';
+import {
+  createNodeProjectRegistrySource,
+  inspectNodeCheckout,
+} from '../app/services/project-registry-node';
+import {
+  createProjectRoleMaterializer,
+  type ProjectRoleMaterializer,
+} from '../app/services/project-role-materializer';
 import { createReviewService } from '../app/services/review-service';
 import { resolveRuntimePaths } from '../app/services/runtime-paths';
 import { createNodeTaskClaimCredentialService } from '../app/services/task-claim-credential';
@@ -72,6 +87,10 @@ import { emitCommand, emitWorldEvent, onWorldEvent } from '../core/bus';
 import { resolveFanoutLimits } from '../core/dispatch';
 import { worldStore } from '../core/store';
 import { DEFAULT_EXTERNAL_TASK_DRIVER, DEFAULT_TASK_DRIVER } from '../core/task';
+import {
+  DEFAULT_INSTANCE_ID,
+  type ProjectInstanceView,
+} from '../core/types';
 import { OpenClawConnectionStore } from '../stratix-data-store/OpenClawConnectionStore';
 import { initializeDatabase } from '../stratix-database';
 import { createNocoDBService, type NocoDBServiceOptions } from '../stratix-nocodb';
@@ -335,6 +354,44 @@ export async function startGatewayService(
     branch: nodeProcessGitBranch(),
     views: atlasWorkspaceStore.load(),
   });
+  // 项目注册表（@since task_1797345040499_19 · project-register-r1）：**项目 = 一等概念**。
+  //   一个服务进程管 N 个项目 —— 每个项目登记一个 git 检出路径，派单 worktree 以它为基址。
+  //   落盘 = `<dataDir>/project-registry.json`（原子写）+ `<dataDir>/project-registry-audit.jsonl`（append-only）。
+  //   why 放在组合根：注册表是**进程里唯一一份**（MCP 项目域四件 / 派单根解析 / 兼容别名层共用）。
+  //   两个挂载点都要等 boot 之后才有（要 service.store）⇒ 用一个可变挂载盒接着
+  //   （为什么不用裸 let：赋值点在声明之后 ⇒ prefer-const 会判它「只赋一次」）。
+  const projectHooks: {
+    publishRegisteredProjects?: () => void;
+    materializeProjectRoles?: ProjectRoleMaterializer;
+  } = {};
+  const projectRegistry: ProjectRegistryService = createProjectRegistryService({
+    source: createNodeProjectRegistrySource(dataDir, (line) => console.log(line)),
+    inspectCheckout: inspectNodeCheckout,
+    // 兼容别名层同步（迁移期保留）：项目 id **同时**是一个实例 id ——
+    //   `instanceId` 是既有系统里任务 / 角色 / 会话 / 世界态的归属维度（core 契约本单禁改），
+    //   项目要能被那个维度认出来，就得在实例清单里也有一条 id = 项目 id 的记录。
+    //   同步失败 ⇒ 注册表整体回滚（project-registry.ts 的 commit 负责回滚）。
+    mirror: {
+      syncProject: (project) => {
+        const view: ProjectInstanceView = {
+          instanceId: project.projectId,
+          projectId: project.projectId,
+          path: project.checkoutPath,
+          title: project.name,
+          lastOpenedAt: 0,
+          pinned: false,
+          archived: project.status === 'archived',
+          status: project.status === 'archived' ? 'archived' : 'idle',
+        };
+        instanceRegistry.upsert(view);
+        atlasWorkspaceStore.save(instanceRegistry.list().filter((item) => item.instanceId !== DEFAULT_INSTANCE_ID));
+        projectHooks.publishRegisteredProjects?.();
+      },
+    },
+    // 默认角色物化（项目模型字段）：项目登记后名下就有自己的角色，可直接派单。
+    //   装配在 boot 之后（要 service.store 才能把角色发布进实体镜像）⇒ 用可变引用接上。
+    materializeRoles: (projectId, roles) => projectHooks.materializeProjectRoles?.(projectId, roles),
+  });
   // 编排链的**实例维度**接线（@since v3.3，task_206 / M2-09）：agent 的工作目录 =
   //   **实例注册表查到的 path**（不再由调用方自带 projectPath —— 该链路已退役）。
   //   与 cli-transport 的 `SpawnOptions.cwd` 同源 ⇒ `instance.path` 是唯一事实源
@@ -458,6 +515,9 @@ export async function startGatewayService(
         db: db.getDatabase() as unknown as SqliteDatabaseLike,
         snapshotPath,
         instanceRegistry,
+        // 项目注册表（@since task_1797345040499_19）：派单根按项目查检出路径 ——
+        //   退役「派单根回落服务进程 cwd」旧机制 ⇒ 一个服务进程能同时管多个仓库。
+        projectRegistry,
         // 界面命令拒绝口（mission_1796653799589_22 K3）：core 只上报结构化事实，映射成账本码在组合根。
         onCommandRejected: (rejection) => {
           gapLedger.record(gapRejectionOfCore(rejection));
@@ -483,6 +543,32 @@ export async function startGatewayService(
   })();
   serviceBooted = true;
   const service = booted.service;
+  // 项目登记变更后把「项目 → 实例清单」这条同步广播到世界态（别名层变了，世界态要跟上）。
+  projectHooks.publishRegisteredProjects = (): void => {
+    publishProjectInstances(service.store, instanceRegistry);
+  };
+  // 默认角色物化口（要 service.store —— 物化完把角色发布进该项目的实体镜像）。
+  projectHooks.materializeProjectRoles = createProjectRoleMaterializer({
+    db: db.getDatabase() as unknown as SqliteDatabaseLike,
+    store: service.store,
+    logger: (line) => console.log(line),
+  });
+  // 旧 wsp 前缀迁移映射的一次性落地（@since task_1797345040499_19）：
+  //   `wsp_sandbox`（默认沙盒）→ 项目 `stratix`，检出 = 进程 cwd 快照（即宿主自身的仓库）。
+  //   幂等：已登记过就不动（补登记 / 改检出路径都不覆盖 —— 那是 update 的活）。
+  //   why 在 boot 之后做：别名层同步要往世界态广播（service.store 这时才拿到）。
+  if (!projectRegistry.get('stratix')) {
+    const migrated = projectRegistry.register({
+      projectId: 'stratix',
+      name: 'Stratix 宿主',
+      checkoutPath: nodeProcessCwd(),
+    });
+    if (migrated.ok) {
+      console.log(`[project] 旧 wsp_sandbox 已迁移为项目 stratix（检出 ${migrated.project.checkoutPath}）`);
+    } else {
+      console.warn(`[project] 默认项目 stratix 迁移未完成：${migrated.error}`);
+    }
+  }
   const atlasInstances = createAtlasInstanceService({
     registry: instanceRegistry,
     store: service.store,
@@ -781,6 +867,9 @@ export async function startGatewayService(
     authorizeTaskPaths: (input) => taskPathAuthorization.authorize(input),
     ...(pullClaims ? pullClaims : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
+    // 项目注册表（@since task_1797345040499_19）：项目域四件工具的落点。
+    //   公共端点与副驾端点**同一个实例** —— 同一把尺子（副驾要能纳管新仓库）。
+    projectRegistry,
   });
   const copilotMcpHost = createCoreMcpHost({
     store: service.store,
@@ -839,6 +928,9 @@ export async function startGatewayService(
     authorizeTaskPaths: (input) => taskPathAuthorization.authorize(input),
     ...(pullClaims ? pullClaims : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
+    // 项目注册表（@since task_1797345040499_19）：副驾端点与公共端点同一个实例 ——
+    //   副驾要能纳管新仓库（register）、查清单（list）、改配置（update）、收起项目（archive）。
+    projectRegistry,
   });
   // /mcp 端点鉴权（A34，可选 Bearer token）：显式入参优先，环境变量 STRATIX_MCP_TOKEN 后备
   //   （systemd 凭据导入的环境同样生效 —— 凭据只走环境，不落配置文件明文）。

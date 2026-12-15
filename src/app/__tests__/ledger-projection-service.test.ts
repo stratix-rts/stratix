@@ -111,16 +111,16 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
     it('原子写：文件落位、无 tmp 残留', () => {
       const { service, ledgerDir, warns } = fx;
       service.syncTask(taskRow('task_s1', { phase: 'running' }));
-      const file = path.join(ledgerDir, 'default', 'tasks', 'task_s1.md');
+      const file = path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_s1.md');
       expect(fs.existsSync(file)).toBe(true);
       expect(fs.readFileSync(file, 'utf8')).toBe(composeLedgerFile(taskRow('task_s1', { phase: 'running' }), null));
-      expect(fs.readdirSync(path.join(ledgerDir, 'default', 'tasks')).filter((n) => n.includes('.tmp-'))).toEqual([]);
+      expect(fs.readdirSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks')).filter((n) => n.includes('.tmp-'))).toEqual([]);
       expect(warns).toEqual([]);
     });
 
     it('notes 保留：人工备注在重渲染后原样存续', () => {
       const { service, ledgerDir } = fx;
-      const file = path.join(ledgerDir, 'default', 'tasks', 'task_s2.md');
+      const file = path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_s2.md');
       service.syncTask(taskRow('task_s2'));
       fs.writeFileSync(file, appendLedgerNote(fs.readFileSync(file, 'utf8'), '人工救场记录'));
       // 相位变化后重同步 —— notes 必须还在。
@@ -148,7 +148,7 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
 
     it('重同步幂等：同输入两次写，文件逐字节同', () => {
       const { service, ledgerDir } = fx;
-      const file = path.join(ledgerDir, 'default', 'tasks', 'task_s3.md');
+      const file = path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_s3.md');
       service.syncTask(taskRow('task_s3'));
       const first = fs.readFileSync(file, 'utf8');
       service.syncTask(taskRow('task_s3'));
@@ -166,8 +166,8 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
       expect(report.written).toBe(2);
       expect(report.removedOrphans).toBe(0);
       expect(fs.existsSync(path.join(ledgerDir, LEDGER_REBUILD_SENTINEL))).toBe(false);
-      expect(fs.existsSync(path.join(ledgerDir, 'default', 'tasks', 'task_r1.md'))).toBe(true);
-      expect(fs.existsSync(path.join(ledgerDir, 'default', 'tasks', 'task_r2.md'))).toBe(true);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_r1.md'))).toBe(true);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_r2.md'))).toBe(true);
     });
 
     it('幂等：两次 rebuild 逐字节同（含 notes 保留）', async () => {
@@ -175,17 +175,17 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
       upsertTask(db as never, makeRecord('task_r3'));
       flush();
       await service.rebuildAll();
-      const file = path.join(ledgerDir, 'default', 'tasks', 'task_r3.md');
+      const file = path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_r3.md');
       fs.writeFileSync(file, appendLedgerNote(fs.readFileSync(file, 'utf8'), '备注一'));
       await service.rebuildAll();
-      const snapshotA = fs.readdirSync(path.join(ledgerDir, 'default', 'tasks')).sort().map((name) => ({
+      const snapshotA = fs.readdirSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks')).sort().map((name) => ({
         name,
-        content: fs.readFileSync(path.join(ledgerDir, 'default', 'tasks', name), 'utf8'),
+        content: fs.readFileSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', name), 'utf8'),
       }));
       await service.rebuildAll();
-      const snapshotB = fs.readdirSync(path.join(ledgerDir, 'default', 'tasks')).sort().map((name) => ({
+      const snapshotB = fs.readdirSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks')).sort().map((name) => ({
         name,
-        content: fs.readFileSync(path.join(ledgerDir, 'default', 'tasks', name), 'utf8'),
+        content: fs.readFileSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', name), 'utf8'),
       }));
       expect(snapshotB).toEqual(snapshotA);
       expect(snapshotA[0].content).toContain('备注一');
@@ -196,7 +196,7 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
       upsertTask(db as never, makeRecord('task_r4'));
       flush();
       // 模拟上次中断：哨兵留着。
-      fs.mkdirSync(path.join(ledgerDir, 'default', 'tasks'), { recursive: true });
+      fs.mkdirSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks'), { recursive: true });
       fs.writeFileSync(path.join(ledgerDir, LEDGER_REBUILD_SENTINEL), '上次没跑完');
       const report = await service.rebuildAll();
       expect(report.written).toBe(1);
@@ -209,10 +209,10 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
       flush();
       await service.rebuildAll();
       // 造一个孤儿：投影目录里塞一个库里没有的 id。
-      fs.writeFileSync(path.join(ledgerDir, 'default', 'tasks', 'task_gone.md'), '# task_gone 幽灵\n');
+      fs.writeFileSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_gone.md'), '# task_gone 幽灵\n');
       const report = await service.rebuildAll();
       expect(report.removedOrphans).toBe(1);
-      expect(fs.existsSync(path.join(ledgerDir, 'default', 'tasks', 'task_gone.md'))).toBe(false);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_gone.md'))).toBe(false);
       expect(warns.some((line) => line.includes('task_gone'))).toBe(true);
     });
 
@@ -222,15 +222,15 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
       flush();
       // 手动落哨兵模拟重建进行中（SAC FIX6 · L1-M2 起：带持有者 pid 的才是「活重建」；
       //   无 pid 的哨兵是旧格式残留，会被自愈清掉 —— 那条语义由下面的自愈组覆盖）。
-      fs.mkdirSync(path.join(ledgerDir, 'default', 'tasks'), { recursive: true });
+      fs.mkdirSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks'), { recursive: true });
       fs.writeFileSync(path.join(ledgerDir, LEDGER_REBUILD_SENTINEL), `重建中 pid=${process.pid}\n`);
       service.syncTask(taskRow('task_r7', { phase: 'running' }));
-      expect(fs.existsSync(path.join(ledgerDir, 'default', 'tasks', 'task_r7.md'))).toBe(false);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_r7.md'))).toBe(false);
       expect(warns.some((line) => line.includes('task_r7'))).toBe(true);
       // 重建收尾后恢复同步。
       await service.rebuildAll();
       service.syncTask(taskRow('task_r7', { phase: 'running' }));
-      expect(fs.existsSync(path.join(ledgerDir, 'default', 'tasks', 'task_r7.md'))).toBe(true);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_r7.md'))).toBe(true);
     });
   });
 
@@ -246,7 +246,7 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
 
     it('syncTask 遇持有进程已死的哨兵：清掉 + 告警 + 同步恢复（修前是永久跳过）', () => {
       const { service, ledgerDir, warns } = fx;
-      fs.mkdirSync(path.join(ledgerDir, 'default', 'tasks'), { recursive: true });
+      fs.mkdirSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks'), { recursive: true });
       fs.writeFileSync(
         path.join(ledgerDir, LEDGER_REBUILD_SENTINEL),
         `2026-12-09T00:00:00.000Z pid=${deadPid()}\n`
@@ -254,23 +254,23 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
       service.syncTask(taskRow('task_h1', { phase: 'failed' }));
       // 哨兵被清理；被跳过的投影恢复写出（修前 syncTask 见哨兵就 return，文件永远不出来）。
       expect(fs.existsSync(path.join(ledgerDir, LEDGER_REBUILD_SENTINEL))).toBe(false);
-      expect(fs.existsSync(path.join(ledgerDir, 'default', 'tasks', 'task_h1.md'))).toBe(true);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_h1.md'))).toBe(true);
       expect(warns.some((line) => line.includes('清理陈旧重建哨兵'))).toBe(true);
     });
 
     it('无 pid 的旧格式哨兵 = 必残留：自愈同款处理', () => {
       const { service, ledgerDir, warns } = fx;
-      fs.mkdirSync(path.join(ledgerDir, 'default', 'tasks'), { recursive: true });
+      fs.mkdirSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks'), { recursive: true });
       fs.writeFileSync(path.join(ledgerDir, LEDGER_REBUILD_SENTINEL), '2026-12-09T00:00:00.000Z\n');
       service.syncTask(taskRow('task_h2'));
       expect(fs.existsSync(path.join(ledgerDir, LEDGER_REBUILD_SENTINEL))).toBe(false);
-      expect(fs.existsSync(path.join(ledgerDir, 'default', 'tasks', 'task_h2.md'))).toBe(true);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_h2.md'))).toBe(true);
       expect(warns.some((line) => line.includes('pid=无'))).toBe(true);
     });
 
     it('服务创建（引擎启动）清残留：带着陈旧哨兵上线前先清掉', async () => {
       const { ledgerDir, warns } = fx;
-      fs.mkdirSync(path.join(ledgerDir, 'default', 'tasks'), { recursive: true });
+      fs.mkdirSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks'), { recursive: true });
       fs.writeFileSync(
         path.join(ledgerDir, LEDGER_REBUILD_SENTINEL),
         `2026-12-09T00:00:00.000Z pid=${deadPid()}\n`
@@ -287,14 +287,14 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
       const { spawn } = await import('child_process');
       const holder = spawn('sleep', ['30']);
       try {
-        fs.mkdirSync(path.join(ledgerDir, 'default', 'tasks'), { recursive: true });
+        fs.mkdirSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks'), { recursive: true });
         const sentinel = path.join(ledgerDir, LEDGER_REBUILD_SENTINEL);
         fs.writeFileSync(sentinel, `2026-12-09T00:00:00.000Z pid=${holder.pid ?? 0}\n`);
         const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
         fs.utimesSync(sentinel, twoHoursAgo, twoHoursAgo);
         service.syncTask(taskRow('task_h3'));
         expect(fs.existsSync(sentinel)).toBe(false);
-        expect(fs.existsSync(path.join(ledgerDir, 'default', 'tasks', 'task_h3.md'))).toBe(true);
+        expect(fs.existsSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_h3.md'))).toBe(true);
         expect(warns.some((line) => line.includes('清理陈旧重建哨兵'))).toBe(true);
       } finally {
         holder.kill();
@@ -303,7 +303,7 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
 
     it('自己的重建（pid = 自己）即使 mtime 很老也不自愈：本进程 rebuildAll 的中断痕迹按合同保留', () => {
       const { service, ledgerDir, warns } = fx;
-      fs.mkdirSync(path.join(ledgerDir, 'default', 'tasks'), { recursive: true });
+      fs.mkdirSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks'), { recursive: true });
       const sentinel = path.join(ledgerDir, LEDGER_REBUILD_SENTINEL);
       fs.writeFileSync(sentinel, `2026-12-09T00:00:00.000Z pid=${process.pid}\n`);
       const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
@@ -311,17 +311,17 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
       service.syncTask(taskRow('task_h5'));
       // 同进程的哨兵是「上次 rebuildAll 失败留下的痕迹」（重跑安全的显式标记）⇒ 不清，只跳过。
       expect(fs.existsSync(sentinel)).toBe(true);
-      expect(fs.existsSync(path.join(ledgerDir, 'default', 'tasks', 'task_h5.md'))).toBe(false);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_h5.md'))).toBe(false);
       expect(warns.some((line) => line.includes('清理陈旧重建哨兵'))).toBe(false);
     });
 
     it('活哨兵（本进程重建中，pid = 自己、新鲜 mtime）⇒ 照旧跳过、不动哨兵', () => {
       const { service, ledgerDir, warns } = fx;
-      fs.mkdirSync(path.join(ledgerDir, 'default', 'tasks'), { recursive: true });
+      fs.mkdirSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks'), { recursive: true });
       const sentinel = path.join(ledgerDir, LEDGER_REBUILD_SENTINEL);
       fs.writeFileSync(sentinel, `重建中 pid=${process.pid}\n`);
       service.syncTask(taskRow('task_h4'));
-      expect(fs.existsSync(path.join(ledgerDir, 'default', 'tasks', 'task_h4.md'))).toBe(false);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_h4.md'))).toBe(false);
       expect(fs.existsSync(sentinel)).toBe(true);
       expect(warns.some((line) => line.includes('重建进行中'))).toBe(true);
       expect(warns.some((line) => line.includes('清理陈旧重建哨兵'))).toBe(false);
@@ -345,7 +345,7 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
       upsertTask(db as never, makeRecord('task_v2'));
       flush();
       await service.rebuildAll();
-      const file = path.join(ledgerDir, 'default', 'tasks', 'task_v2.md');
+      const file = path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_v2.md');
       // notes 追加不算漂移（投影层资产在期望值里）。
       fs.writeFileSync(file, appendLedgerNote(fs.readFileSync(file, 'utf8'), '手写备注'));
       expect((await service.verifyAll()).ok).toBe(true);
@@ -353,7 +353,7 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
       fs.writeFileSync(file, `人为漂移行\n${fs.readFileSync(file, 'utf8')}`);
       const report = await service.verifyAll();
       expect(report.ok).toBe(false);
-      expect(report.drift).toEqual([{ taskId: 'task_v2', project: 'default', kind: 'mismatch' }]);
+      expect(report.drift).toEqual([{ taskId: 'task_v2', project: 'projects/stratix', kind: 'mismatch' }]);
     });
 
     it('missing 与 orphan 都进漂移清单', async () => {
@@ -362,13 +362,13 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
       flush();
       await service.rebuildAll();
       // missing：删掉库里有任务的投影。
-      fs.unlinkSync(path.join(ledgerDir, 'default', 'tasks', 'task_v3.md'));
+      fs.unlinkSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_v3.md'));
       // orphan：塞一个库里没有的。
-      fs.writeFileSync(path.join(ledgerDir, 'default', 'tasks', 'task_v4.md'), '# task_v4 幽灵\n- phase: queued\n');
+      fs.writeFileSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_v4.md'), '# task_v4 幽灵\n- phase: queued\n');
       const report = await service.verifyAll();
       expect(report.ok).toBe(false);
-      expect(report.drift).toContainEqual({ taskId: 'task_v3', project: 'default', kind: 'missing' });
-      expect(report.drift).toContainEqual({ taskId: 'task_v4', project: 'default', kind: 'orphan' });
+      expect(report.drift).toContainEqual({ taskId: 'task_v3', project: 'projects/stratix', kind: 'missing' });
+      expect(report.drift).toContainEqual({ taskId: 'task_v4', project: 'projects/stratix', kind: 'orphan' });
     });
   });
 
@@ -380,7 +380,7 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
       logger: (line: string) => warns.push(line),
     });
     service.syncTask(taskRow('task_nodb')); // syncTask 不依赖库，照常可用
-    expect(fs.existsSync(path.join(dataDir, 'ledger', 'default', 'tasks', 'task_nodb.md'))).toBe(true);
+    expect(fs.existsSync(path.join(dataDir, 'ledger', 'projects', 'stratix', 'tasks', 'task_nodb.md'))).toBe(true);
     await expect(service.rebuildAll()).rejects.toThrow('库句柄');
     await expect(service.verifyAll()).rejects.toThrow('库句柄');
     fs.rmSync(dataDir, { recursive: true, force: true });
@@ -390,29 +390,33 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
 
   describe('W3 分域路径计算', () => {
     it('目录名安全化：缺省 default、白名单外字符换 _、纯路径元字符不逃逸', () => {
-      expect(ledgerProjectDirName(undefined)).toBe('default');
-      expect(ledgerProjectDirName(null)).toBe('default');
-      expect(ledgerProjectDirName('')).toBe('default');
-      expect(ledgerProjectDirName('   ')).toBe('default');
-      expect(ledgerProjectDirName('proj_a')).toBe('proj_a');
-      expect(ledgerProjectDirName('proj/a:b')).toBe('proj_a_b');
-      expect(ledgerProjectDirName('.')).toBe('_');
-      expect(ledgerProjectDirName('..')).toBe('_');
+      expect(ledgerProjectDirName(undefined)).toBe(path.join('projects', 'stratix'));
+      expect(ledgerProjectDirName(null)).toBe(path.join('projects', 'stratix'));
+      expect(ledgerProjectDirName('')).toBe(path.join('projects', 'stratix'));
+      expect(ledgerProjectDirName('   ')).toBe(path.join('projects', 'stratix'));
+      expect(ledgerProjectDirName('proj_a')).toBe(path.join('projects', 'proj_a'));
+      expect(ledgerProjectDirName('proj/a:b')).toBe(path.join('projects', 'proj_a_b'));
+      expect(ledgerProjectDirName('.')).toBe(path.join('projects', '_'));
+      expect(ledgerProjectDirName('..')).toBe(path.join('projects', '_'));
+      // 旧 wsp 前缀归一到项目 id（迁移映射读口）：wsp_sandbox → 项目 stratix。
+      expect(ledgerProjectDirName('wsp_sandbox')).toBe(path.join('projects', 'stratix'));
       expect(ledgerDomainTasksDir('/data/ledger', 'proj_a')).toBe(
-        path.join('/data/ledger', 'proj_a', 'tasks')
+        path.join('/data/ledger', 'projects', 'proj_a', 'tasks')
       );
-      expect(ledgerDomainTasksDir('/data/ledger')).toBe(path.join('/data/ledger', 'default', 'tasks'));
+      expect(ledgerDomainTasksDir('/data/ledger')).toBe(
+        path.join('/data/ledger', 'projects', 'stratix', 'tasks')
+      );
     });
 
     it('syncTask 按 instanceId 分域落位；不带 instanceId 落 default（storage 传 undefined 同款）', () => {
       const { service, ledgerDir } = fx;
       service.syncTask(taskRow('task_w1'), 'proj_a');
       service.syncTask(taskRow('task_w2'), undefined);
-      expect(fs.existsSync(path.join(ledgerDir, 'proj_a', 'tasks', 'task_w1.md'))).toBe(true);
-      expect(fs.existsSync(path.join(ledgerDir, 'default', 'tasks', 'task_w2.md'))).toBe(true);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'proj_a', 'tasks', 'task_w1.md'))).toBe(true);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_w2.md'))).toBe(true);
       // 互不串：default 域目录里没有 proj_a 的文件，反之亦然。
-      expect(fs.existsSync(path.join(ledgerDir, 'proj_a', 'tasks', 'task_w2.md'))).toBe(false);
-      expect(fs.existsSync(path.join(ledgerDir, 'default', 'tasks', 'task_w1.md'))).toBe(false);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'proj_a', 'tasks', 'task_w2.md'))).toBe(false);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_w1.md'))).toBe(false);
     });
   });
 
@@ -425,25 +429,25 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
       flush();
       const report = await service.rebuildAll();
       expect(report.written).toBe(3);
-      expect(fs.existsSync(path.join(ledgerDir, 'proj_a', 'tasks', 'task_pa.md'))).toBe(true);
-      expect(fs.existsSync(path.join(ledgerDir, 'proj_b', 'tasks', 'task_pb.md'))).toBe(true);
-      expect(fs.existsSync(path.join(ledgerDir, 'default', 'tasks', 'task_pd.md'))).toBe(true);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'proj_a', 'tasks', 'task_pa.md'))).toBe(true);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'proj_b', 'tasks', 'task_pb.md'))).toBe(true);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_pd.md'))).toBe(true);
       // B 域搞出两类漂移（missing + orphan）——A 域的 verify 一律不看，照常 ok。
-      fs.unlinkSync(path.join(ledgerDir, 'proj_b', 'tasks', 'task_pb.md'));
-      fs.writeFileSync(path.join(ledgerDir, 'proj_b', 'tasks', 'task_ghost.md'), '# task_ghost 幽灵\n');
+      fs.unlinkSync(path.join(ledgerDir, 'projects', 'proj_b', 'tasks', 'task_pb.md'));
+      fs.writeFileSync(path.join(ledgerDir, 'projects', 'proj_b', 'tasks', 'task_ghost.md'), '# task_ghost 幽灵\n');
       const scoped = await service.verifyAll({ project: 'proj_a' });
       expect(scoped.ok).toBe(true);
       expect(scoped.checked).toBe(1);
       // 全域 verify 才把 B 域的漂移按域点名（报告带 project 段）。
       const all = await service.verifyAll();
       expect(all.ok).toBe(false);
-      expect(all.drift).toContainEqual({ taskId: 'task_pb', project: 'proj_b', kind: 'missing' });
-      expect(all.drift).toContainEqual({ taskId: 'task_ghost', project: 'proj_b', kind: 'orphan' });
+      expect(all.drift).toContainEqual({ taskId: 'task_pb', project: 'projects/proj_b', kind: 'missing' });
+      expect(all.drift).toContainEqual({ taskId: 'task_ghost', project: 'projects/proj_b', kind: 'orphan' });
       // scoped rebuild 同口径只动本域：B 域的幽灵/缺失原样保留（A 域 rebuild 不碰 B 域文件）。
       const rb = await service.rebuildAll({ project: 'proj_a' });
       expect(rb.written).toBe(1);
-      expect(fs.existsSync(path.join(ledgerDir, 'proj_b', 'tasks', 'task_ghost.md'))).toBe(true);
-      expect(fs.existsSync(path.join(ledgerDir, 'proj_b', 'tasks', 'task_pb.md'))).toBe(false);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'proj_b', 'tasks', 'task_ghost.md'))).toBe(true);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'proj_b', 'tasks', 'task_pb.md'))).toBe(false);
     });
 
     it('孤儿按域清扫：全域 rebuild 清各域幽灵；orphaned/ 隔离区绝不当域扫', async () => {
@@ -452,15 +456,15 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
       flush();
       await service.rebuildAll();
       // default 域此刻无行无目录：手工立一个域目录塞幽灵（磁盘上现存域 = 孤儿清扫的枚举面）。
-      fs.mkdirSync(path.join(ledgerDir, 'default', 'tasks'), { recursive: true });
-      fs.writeFileSync(path.join(ledgerDir, 'proj_o', 'tasks', 'task_gone_o.md'), 'x\n');
-      fs.writeFileSync(path.join(ledgerDir, 'default', 'tasks', 'task_gone_d.md'), 'x\n');
+      fs.mkdirSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks'), { recursive: true });
+      fs.writeFileSync(path.join(ledgerDir, 'projects', 'proj_o', 'tasks', 'task_gone_o.md'), 'x\n');
+      fs.writeFileSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_gone_d.md'), 'x\n');
       fs.mkdirSync(path.join(ledgerDir, 'orphaned'), { recursive: true });
       fs.writeFileSync(path.join(ledgerDir, 'orphaned', 'task_kept.md'), '隔离区不动\n');
       const report = await service.rebuildAll();
       expect(report.removedOrphans).toBe(2);
-      expect(fs.existsSync(path.join(ledgerDir, 'proj_o', 'tasks', 'task_gone_o.md'))).toBe(false);
-      expect(fs.existsSync(path.join(ledgerDir, 'default', 'tasks', 'task_gone_d.md'))).toBe(false);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'proj_o', 'tasks', 'task_gone_o.md'))).toBe(false);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_gone_d.md'))).toBe(false);
       expect(fs.existsSync(path.join(ledgerDir, 'orphaned', 'task_kept.md'))).toBe(true);
       expect(warns.some((line) => line.includes('proj_o/task_gone_o'))).toBe(true);
     });
@@ -474,7 +478,7 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
       fs.writeFileSync(path.join(ledgerDir, 'tasks', 'task_old.md'), '# task_old 旧布局\n');
       const warns: string[] = [];
       createLedgerProjectionService({ ledgerDir, logger: (line) => warns.push(line) });
-      expect(fs.readFileSync(path.join(ledgerDir, 'default', 'tasks', 'task_old.md'), 'utf8')).toContain(
+      expect(fs.readFileSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_old.md'), 'utf8')).toContain(
         'task_old 旧布局'
       );
       expect(fs.existsSync(path.join(ledgerDir, 'tasks'))).toBe(false);
@@ -483,7 +487,7 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
       const warns2: string[] = [];
       migrateLegacyLedgerLayout(ledgerDir, (line) => warns2.push(line));
       createLedgerProjectionService({ ledgerDir, logger: (line) => warns2.push(line) });
-      expect(fs.readFileSync(path.join(ledgerDir, 'default', 'tasks', 'task_old.md'), 'utf8')).toContain(
+      expect(fs.readFileSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_old.md'), 'utf8')).toContain(
         'task_old 旧布局'
       );
       expect(warns2.some((line) => line.includes('旧单目录布局已迁移'))).toBe(false);
@@ -496,16 +500,16 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
       fs.mkdirSync(path.join(ledgerDir, 'tasks'), { recursive: true });
       fs.writeFileSync(path.join(ledgerDir, 'tasks', 'task_m1.md'), '# task_m1 旧布局\n');
       fs.writeFileSync(path.join(ledgerDir, 'tasks', 'task_dup.md'), '# task_dup 旧副本\n');
-      fs.mkdirSync(path.join(ledgerDir, 'default', 'tasks'), { recursive: true });
-      fs.writeFileSync(path.join(ledgerDir, 'default', 'tasks', 'task_dup.md'), '# task_dup 新域权威\n');
+      fs.mkdirSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks'), { recursive: true });
+      fs.writeFileSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_dup.md'), '# task_dup 新域权威\n');
       const warns: string[] = [];
       createLedgerProjectionService({ ledgerDir, logger: (line) => warns.push(line) });
       // 不撞名：照常搬进 default 域。
-      expect(fs.readFileSync(path.join(ledgerDir, 'default', 'tasks', 'task_m1.md'), 'utf8')).toContain(
+      expect(fs.readFileSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_m1.md'), 'utf8')).toContain(
         'task_m1 旧布局'
       );
       // 撞名：default 域那份原样保留（权威写路径的产物），旧副本隔离可人工恢复 —— 不删任何数据。
-      expect(fs.readFileSync(path.join(ledgerDir, 'default', 'tasks', 'task_dup.md'), 'utf8')).toContain(
+      expect(fs.readFileSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_dup.md'), 'utf8')).toContain(
         '新域权威'
       );
       expect(fs.readFileSync(path.join(ledgerDir, 'orphaned', 'task_dup.md'), 'utf8')).toContain('旧副本');
@@ -523,8 +527,8 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
         logger: () => {},
       });
       service.syncTask(taskRow('task_new'));
-      expect(fs.existsSync(path.join(ledgerDir, 'default', 'tasks', 'task_new.md'))).toBe(true);
-      expect(fs.existsSync(path.join(ledgerDir, 'default', 'tasks', 'task_leg.md'))).toBe(true);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_new.md'))).toBe(true);
+      expect(fs.existsSync(path.join(ledgerDir, 'projects', 'stratix', 'tasks', 'task_leg.md'))).toBe(true);
       fs.rmSync(dataDir, { recursive: true, force: true });
     });
   });

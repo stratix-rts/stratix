@@ -139,6 +139,8 @@ import {
   loadTaskById,
   type PersistedTaskRecord,
 } from '../../../app/services/persistence/task-record-dao';
+import { aggregateByProject } from '../../../app/services/project-aggregate';
+import { canonicalInstanceId, canonicalProjectId } from '../../../app/services/project-data-paths';
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
 import type { TaskResultListPage, TaskWaitResult } from '../../../app/services/task-result';
 import { MAX_TASK_STEER_INSTRUCTION_LEN } from '../../../app/services/task-service';
@@ -2079,6 +2081,12 @@ export const taskListTool: ToolSpec = {
     type: 'object', properties: {
       view: { type: 'string', enum: ['active', 'done', 'failed', 'aggregate'], default: 'active' },
       instance: { type: 'string' }, cursor: { type: 'string' },
+      project: {
+        type: 'string',
+        description:
+          '可选：只读这个**项目**（Project）的条目（规范口径；project_id）。给 project 等于按项目过滤 —— ' +
+          '项目是规范名，instance 只是迁移期的内部兼容别名（旧 wsp_ 前缀自动映射到项目 stratix）。',
+      },
       driver: { type: 'string', description: '可选：只读指定来源发起的任务。' },
       limit: { type: 'integer', minimum: 1, maximum: 100, default: 20 },
     }, additionalProperties: false,
@@ -2091,13 +2099,31 @@ export const taskListTool: ToolSpec = {
     }
     const limit = optionalInteger(args, 'limit', { min: 1, max: 100 }) ?? 20;
     const instanceId = optionalString(args, 'instance');
+    // 项目口径（@since task_1797345040499_19）：`project` 是规范名（项目 id），
+    //   `instance` 是迁移期的内部兼容别名。两个都给了 ⇒ 必须指向同一个项目，否则拒收
+    //   （给两个矛盾的过滤条件 = 读到空集还以为是「没有任务」）。
+    const projectId = optionalString(args, 'project');
     const driver = optionalString(args, 'driver');
     const cursor = optionalString(args, 'cursor');
     // 本端点服务的那本副本（大厅态 ⇒ 默认沙盒）—— 与收编（adoptResidualTask）同一套归一口径。
     const endpointScope = scopeOf(host.getWorldState().activeInstanceId);
     // 缺省按本端点的副本收窄；显式传了 instance 就按调用方要的读（那本副本的条目本端点管不了，
     //   下面的 read_scope 如实标出来）。
-    const effectiveInstance = instanceId ?? endpointScope;
+    // 项目口径（@since task_1797345040499_19）：`project` 是规范名（项目 id），
+    //   `instance` 是迁移期的内部兼容别名。给 project ⇒ 读那一**项目**的条目
+    //   （读库那一侧用它的兼容别名实例 id —— 新项目 id 本身就是实例 id）。
+    //   两个都给了却指向不同项目 ⇒ 零副作用拒收（矛盾过滤条件读出来会是空集，
+    //   副驾会误判成「那个项目没有任务」）。
+    if (projectId !== undefined && instanceId !== undefined
+        && canonicalProjectId(projectId) !== canonicalProjectId(instanceId)) {
+      throw new McpToolError('invalid_arguments',
+        `project「${projectId}」与 instance「${instanceId}」指向的不是同一个项目`, {
+          hint: 'project 是规范名、instance 是兼容别名 —— 两者指向同一项目时只给一个就行',
+        });
+    }
+    const effectiveInstance = projectId !== undefined
+      ? canonicalInstanceId(projectId)
+      : instanceId ?? endpointScope;
     // ── 跨实例聚合视图（@since task_1797322410195_8）：一次看全部副本 ──
     //   why 单独一条路：其余三个 view 读的是「一页信封」（单副本 + keyset 翻页），
     //   聚合视图是「一张按副本分组的表」—— 形状与翻页语义都不同，塞进同一份分页协议会拧巴。
@@ -2117,13 +2143,44 @@ export const taskListTool: ToolSpec = {
         limit,
         ...(driver ? { driver } : {}),
       });
-      const instances = instanceId === undefined
+      const instances = instanceId === undefined && projectId === undefined
         ? snapshot.instances
-        : snapshot.instances.filter((item) => item.instanceId === scopeOf(instanceId));
+        : snapshot.instances.filter((item) => (
+            projectId !== undefined
+              ? canonicalProjectId(item.instanceId) === canonicalProjectId(projectId)
+              : item.instanceId === scopeOf(instanceId)
+          ));
+      // 项目维度聚合（@since task_1797345040499_19）：`instances` 段按**实例别名**分组（兼容期口径，逐字不变），
+      //   `projects` 段按**项目**归并 —— 一个项目一个分组，组内列出它的实例别名与合并后的计数。
+      //   why 两段都在：副驾要按项目看（规范口径），老调用方仍按实例看（兼容口径不破坏）。
+      const projects = aggregateByProject(instances);
       return toToolResult({
         ok: true,
         data: {
           view: 'aggregate',
+          projects: projects.map((item) => ({
+            project_id: item.projectId,
+            instance_ids: [...item.instanceIds],
+            in_flight: item.inFlight,
+            ready: item.ready,
+            terminal: item.terminal,
+            tasks: item.tasks.map((task) => ({
+              task_id: task.taskId,
+              character_id: task.characterId,
+              status: task.status,
+              mission_id: task.missionId,
+              title: task.title,
+              created_at: task.createdAt,
+              started_at: task.startedAt,
+              ended_at: task.endedAt,
+            })),
+          })),
+          project_totals: {
+            projects: projects.length,
+            in_flight: projects.reduce((sum, item) => sum + item.inFlight, 0),
+            ready: projects.reduce((sum, item) => sum + item.ready, 0),
+            terminal: projects.reduce((sum, item) => sum + item.terminal, 0),
+          },
           instances: instances.map((item) => ({
             instance_id: item.instanceId,
             title: item.title,

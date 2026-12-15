@@ -81,6 +81,13 @@ export const ATLAS_COPILOT_MCP_TOOL_NAMES: readonly string[] = [
   'stratix_delivery_merge',
   'stratix_release_deploy',
   'stratix_escalate_report',
+  // 项目域四件（task_1797345040499_19 · v1.65）：项目 = 一等概念 —— 副驾要能纳管新仓库
+  // （register）、查项目清单（list）、改项目字段（update）、收起项目（archive）。
+  // 顺序 = 注册表里的排序位（1.3 / 1.4 / 1.5 / 1.6）。
+  'stratix_project_register',
+  'stratix_project_list',
+  'stratix_project_update',
+  'stratix_project_archive',
 ];
 
 /** 专用端点在服务端裁掉未授权工具；即使客户端配置被改，也不能越界调用。 */

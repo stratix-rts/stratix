@@ -35,8 +35,14 @@
  *
  * 参数可选是为了保留 task_166 的无参实现：旧供给口仍按活跃实例解析；Atlas 移动接入后，
  * 组合根用 characterId 查角色的当前 instanceId，不能再只看活跃实例。
+ *
+ * @since task_1797345040499_19（project-register-r1）第二个参数 `instanceId`：
+ *   **任务自带的项目维度**（任务行的 `instanceId`）。角色的归属维度是「角色档案」，
+ *   任务的归属维度是「任务行」—— 派单时调用方显式指定了项目（`instance` 参数），
+ *   而角色档案可能还没分配归属（`instance_id` 为 null = 待分配）⇒ 只看角色会退回
+ *   进程 cwd（= 退役中的旧派单根）。带上任务的项目维度 ⇒ 工作区基点落在**注册检出**上。
  */
-export type DispatchCwdProvider = (characterId?: string) => string | undefined;
+export type DispatchCwdProvider = (characterId?: string, instanceId?: string) => string | undefined;
 
 /**
  * 缺省派发 cwd 供给实现：恒返回 `undefined`（= 继承当前进程 cwd）。
@@ -53,15 +59,18 @@ export const defaultDispatchCwdProvider: DispatchCwdProvider = (): string | unde
  *
  * @param provider cwd 供给口。
  * @param logger 日志口（缺省静默）；供给口抛错时记一条。
+ * @param characterId 承接角色 id（缺省 = 按活跃实例解析）。
+ * @param instanceId 任务自带的项目维度（缺省 = 只按角色解析）。
  * @returns 工作目录绝对路径；给不出 / 供给口抛错 ⇒ undefined。
  */
 export function resolveDispatchCwd(
   provider: DispatchCwdProvider,
   logger?: (line: string) => void,
-  characterId?: string
+  characterId?: string,
+  instanceId?: string
 ): string | undefined {
   try {
-    return provider(characterId);
+    return provider(characterId, instanceId);
   } catch (error) {
     logger?.(`[dispatch-cwd] cwdProvider 失败：${describe(error)}`);
     return undefined;

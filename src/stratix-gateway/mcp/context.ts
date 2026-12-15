@@ -32,6 +32,7 @@ import {
   type PersistedTaskRecord,
 } from '../../app/services/persistence/task-record-dao';
 import type { ResidualAdoptionOutcome } from '../../app/services/persistence/task-world-adoption';
+import type { ProjectRegistryService } from '../../app/services/project-registry';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import type { ReviewService } from '../../app/services/review-service';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
@@ -250,6 +251,13 @@ export interface CoreMcpHostOptions {
   readonly labelStore?: LabelStore;
   /** 能力登记表存储（调度代码化 A0）；只有接了 dataDir 的 gateway 装配。 */
   readonly capabilityStore?: CapabilityStore;
+  /**
+   * 项目注册表（@since task_1797345040499_19 · project-register-r1），透传到 `host.projectRegistry`：
+   * 项目域四件工具（register / list / update / archive）的唯一落点。
+   * 生产实现 = app 层 `createProjectRegistryService`（注册表文件 + 校验 + 审计）。
+   * 缺省 = 不挂这个键 ⇒ 工具如实报 internal_error，绝不回一份空清单冒充「真没有项目」。
+   */
+  readonly projectRegistry?: ProjectRegistryService;
   /** 标签引用计数（调度代码化 A0）；生产实现见 service/label-ports.ts；缺省不挂这个键（工具用恒回 0 的缺省实现）。 */
   readonly countLabelReferences?: (label: string) => LabelReferenceCount;
   /**
@@ -587,6 +595,9 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     // 调度配置存储（调度代码化 A0）：没给就不挂这两个键 —— 三件工具据此如实报 internal_error。
     ...(labelStore ? { labelStore } : {}),
     ...(capabilityStore ? { capabilityStore } : {}),
+    // 项目注册表（@since task_1797345040499_19）：项目域四件工具的唯一落点。
+    //   缺省不挂这个键 ⇒ 工具如实报 internal_error（绝不回空清单冒充「真没有项目」）。
+    ...(options.projectRegistry ? { projectRegistry: options.projectRegistry } : {}),
     ...(options.countLabelReferences ? { countLabelReferences: options.countLabelReferences } : {}),
     // 拉取式认领 / 续租口（SAC A1）：没给就不挂这两个键 —— 工具据此如实报"本进程没有执行环"。
     ...(options.claimPullTask ? { claimPullTask: options.claimPullTask } : {}),

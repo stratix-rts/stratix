@@ -148,6 +148,8 @@ import {
 } from '../../app/services/persistence/task-world-adoption';
 import { createProjectContextProvider } from '../../app/services/project-context';
 import { createProjectContextLoader } from '../../app/services/project-context-loader';
+import { canonicalProjectId } from '../../app/services/project-data-paths';
+import type { ProjectRegistryService } from '../../app/services/project-registry';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import { createResumePumpHandoff } from '../../app/services/resume-pump-handoff';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
@@ -266,6 +268,15 @@ export interface ServiceBootOptions {
    *   缺省 = 自己造一份（默认沙盒 + 进程 cwd 快照）—— 单测与嵌入式用法走这条。
    */
   readonly instanceRegistry?: InstanceRegistry;
+  /**
+   * 项目注册表（@since task_1797345040499_19 · project-register-r1）——
+   * **派单根**按项目查检出路径的依据（退役「派单根回落进程 cwd」旧机制）。
+   *
+   * why 是端口：注册表是 app 层的落盘件（`<dataDir>/project-registry.json`），
+   *   boot 这一层只问「这个项目落在哪个仓」—— 一份口径。
+   * 缺省 = 本进程没有注册表 ⇒ 派单根回落既有口径（实例清单 → 进程 cwd），行为逐字不变。
+   */
+  readonly projectRegistry?: ProjectRegistryService;
 }
 
 /** 启动产物：一个可停的 service。 */
@@ -324,7 +335,7 @@ export interface BootedStratixService {
    * why 要交出来：派单受理前的**分支前置校验**要问「这个角色的任务工作区会建在哪个仓库里」——
    *   判据必须与执行环同一把尺子（执行环的 cwdProvider 就是它，见 taskExecution.cwdProvider）。
    */
-  readonly resolveDispatchRoot: (characterId?: string) => string;
+  readonly resolveDispatchRoot: (characterId?: string, instanceId?: string) => string;
   /** 项目级单活跃驱动者；无 dataDir 时使用进程内存实现，守门语义不变。 */
   readonly drivers: TaskDriverService;
   /**
@@ -491,9 +502,36 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     // null 是显式「待分配」，不能用 ?? 回落到旧活跃项目；只有老档案的 undefined 才走旧口径。
     return character.instanceId === undefined ? state.activeInstanceId : character.instanceId;
   };
-  const resolveDispatchRoot = (characterId?: string): string => {
-    const instanceId = resolveDispatchInstanceId(characterId);
-    return (instanceId ? resolveInstanceRoot(instanceId) : undefined) ?? nodeProcessCwd();
+  /**
+   * 派单根（**唯一取值点**）—— @since task_1797345040499_19 · project-register-r1。
+   *
+   * 取值顺序（新的在前）：
+   *   ① **项目注册表**：角色的实例 → 规范项目 id → 注册表里的检出路径。
+   *      这是「退役派单根回落进程 cwd」的那一步：派单落哪个仓由**项目登记**说了算，
+   *      不再由服务进程启动目录说了算 ⇒ 一个服务进程能同时管多个仓库。
+   *   ② 实例清单（迁移期的内部兼容别名层）：旧 `wsp_*` 实例的 path。
+   *   ③ 进程 cwd（最后的回落 —— 没有任何登记时的既有行为，逐字不变）。
+   *
+   * why 项目 id 从实例 id 推：既有系统的归属维度是 `instanceId`（core 契约，本单禁改），
+   *   而项目 id **同时**就是一个实例 id（约定见 project-registry.ts 的 ProjectRegistryMirror）⇒
+   *   `canonicalProjectId` 这一步把旧 `wsp_*` 映射到 `stratix`（旧 wsp 前缀迁移映射）。
+   *
+   * why 任务自带的项目维度优先（@since task_1797345040499_19 · 现场验证补缺）：
+   *   角色档案的归属可以是 null（待分配）⇒ 只看角色会一路退回进程 cwd；
+   *   而派单时调用方已经显式指定了项目 ⇒ 任务行的 `instanceId` 才是这次派发的项目真相源。
+   */
+  const resolveDispatchRoot = (characterId?: string, instanceId?: string): string => {
+    // 任务自带的项目维度优先：派单时调用方显式指定了项目（`instance` 参数），
+    // 而角色档案可能还没分配归属（instance_id = null = 待分配）⇒ 只看角色会退回进程 cwd。
+    const target = instanceId ?? resolveDispatchInstanceId(characterId);
+    if (target) {
+      const projectId = canonicalProjectId(target);
+      const registered = options.projectRegistry?.get(projectId);
+      if (registered && registered.status === 'active' && registered.checkoutPath) {
+        return registered.checkoutPath;
+      }
+    }
+    return (target ? resolveInstanceRoot(target) : undefined) ?? nodeProcessCwd();
   };
   const provideProjectContext = createProjectContextProvider({
     load: createProjectContextLoader({

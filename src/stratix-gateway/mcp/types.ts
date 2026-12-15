@@ -42,6 +42,7 @@ import type { LabelStore } from '../../app/services/persistence/label-store';
 import type { PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
 import type { ResidualAdoptionOutcome } from '../../app/services/persistence/task-world-adoption';
 import type { ProgramService } from '../../app/services/program-service';
+import type { ProjectRegistryService } from '../../app/services/project-registry';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import type { ReviewService } from '../../app/services/review-service';
 import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/delivery-merge-node';
@@ -958,6 +959,18 @@ export interface McpHost {
    * 缺省 = 本进程没有评审服务（stdio 等宿主）⇒ 工具如实报 internal_error，绝不假装收下裁决。
    */
   readonly reviewService?: ReviewService;
+  /**
+   * **项目注册表**（@since task_1797345040499_19 · project-register-r1）——
+   * `stratix_project_register` / `_list` / `_update` / `_archive` 的唯一落点。
+   *
+   * why 是端口：注册表落盘在 service 进程的 dataDir（`<dataDir>/project-registry.json`），
+   *   协议层与工具层不认识文件系统；注册校验（检出必须是 git 仓、路径不与其它项目重叠）
+   *   与审计在 app 层那一份里做（见 app/services/project-registry.ts）。
+   *
+   * 缺省 = 本进程没有注册表（stdio 等宿主）⇒ 工具如实报 internal_error，
+   *   绝不回一份「项目列表为空」冒充「真没有项目」。
+   */
+  readonly projectRegistry?: ProjectRegistryService;
   /**
    * goal 爬山循环服务（SAC E15）—— `stratix_goal_get` / `stratix_goal_propose` / `stratix_goal_advance`
    * 的唯一落点：get 只读；propose 只提案不采纳（暂存 latest-wins）；advance 读证据文件

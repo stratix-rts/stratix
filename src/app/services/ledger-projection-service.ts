@@ -53,6 +53,7 @@ import {
   type TaskPageFilter,
   type TaskResultView,
 } from './persistence/task-record-dao';
+import { canonicalProjectId } from './project-data-paths';
 
 // ============================================================================
 // 形状（导出供单测断言与 CLI 对齐口径）
@@ -104,24 +105,37 @@ function sentinelContent(nowMs: number): string {
 // 分域路径层（W3：投影按 project 分目录；只动路径，渲染契约原样）
 // ============================================================================
 
-/** 缺省分域名（合同：project 取任务行的 instanceId，缺省 `default`；旧单目录迁移的落点）。 */
-export const LEDGER_DEFAULT_PROJECT = 'default';
+/**
+ * 缺省分域名（@since task_1797345040499_19：**项目**是规范名 —— 缺省项目 = `stratix`）。
+ *
+ * why 从 `default` 改成 `stratix`：owner 2026-12-15 21:43 定案「概念规范名一律叫项目」，
+ *   且旧 `wsp_sandbox`（默认沙盒）明确迁移映射为项目 `stratix` —— 分域名也该是同一个名字，
+ *   免得账本里出现第三套叫法（`default` / `wsp_sandbox` / `stratix`）。
+ */
+export const LEDGER_DEFAULT_PROJECT = 'stratix';
+
+/** 分域根段名（分域目录统一挂在 `ledger/projects/<projectId>/` 下）。 */
+export const LEDGER_PROJECTS_DIR_NAME = 'projects';
 
 /** CLI 隔离区的目录名（W3 之前就有；分域目录枚举时排除，绝不当域扫）。 */
 const ORPHANED_DIR_NAME = 'orphaned';
 
 /**
- * project 段的目录名：安全化（同 ledgerTaskFileName 的字符白名单）+ 逃逸防护。
- * 空缺（undefined / null / 空白串）= 缺省域 `default`；白名单外字符换 `_`；
- *   `.` / `..` 这类纯路径元字符不能当目录名（会逃出 ledgerDir），落 `_`。
+ * project 段的目录名：**`projects/<projectId>`**（@since task_1797345040499_19）。
+ *
+ * 三步：
+ *   ① **归一到项目 id**：`canonicalProjectId`（旧 `wsp_sandbox` → `stratix`；
+ *      其余 `wsp_*` → `stratix`）—— 这一步就是「旧 wsp 前缀 → projects/<id>/ 迁移映射」的读口；
+ *   ② 安全化（同 ledgerTaskFileName 的字符白名单）+ 逃逸防护（`.` / `..` 落 `_`）；
+ *   ③ 挂到 `projects/` 根段下（分域目录与旁门目录同层会互相扫到 ⇒ 单独一层）。
+ *
  * 引擎侧唯一权威（CLI 的救场脚本不能 import 本文件 —— DAO 依赖链），CLI 侧按同口径复制。
  */
 export function ledgerProjectDirName(project?: string | null): string {
-  if (typeof project !== 'string') return LEDGER_DEFAULT_PROJECT;
-  const trimmed = project.trim();
-  if (trimmed.length === 0) return LEDGER_DEFAULT_PROJECT;
-  const safe = trimmed.replace(/[^A-Za-z0-9._-]/g, '_');
-  return safe === '.' || safe === '..' ? '_' : safe;
+  const canonical = canonicalProjectId(project);
+  const safe = canonical.replace(/[^A-Za-z0-9._-]/g, '_');
+  const dirName = safe === '.' || safe === '..' ? '_' : safe;
+  return path.join(LEDGER_PROJECTS_DIR_NAME, dirName);
 }
 
 /** 某分域的 tasks 目录（`<ledgerDir>/<project|default>/tasks`）。 */
@@ -172,7 +186,7 @@ function atomicWriteFileSync(file: string, content: string): void {
 }
 
 // ============================================================================
-// 旧单目录布局迁移（W3 交付四：`ledger/tasks/` → `ledger/default/tasks/`，幂等）
+// 旧单目录布局迁移（W3 交付四：`ledger/tasks/` → `ledger/projects/stratix/tasks/`，幂等）
 // ============================================================================
 
 /**
@@ -254,6 +268,110 @@ export function migrateLegacyLedgerLayout(
   }
 }
 
+/**
+ * 旧分域目录 → `ledger/projects/<projectId>/` 的一次性迁移（@since task_1797345040499_19）。
+ *
+ * 迁什么：迁移期账本的分域名是**实例 id**（`wsp_sandbox` / `wsp_xxxxxxxx`），
+ *   落在 `<ledgerDir>/<instanceId>/tasks/`。现在分域名是**项目 id**，落在
+ *   `<ledgerDir>/projects/<projectId>/tasks/` ⇒ 旧目录要整体搬一次。
+ * 怎么搬：
+ *   ① 旧目录不存在 ⇒ 已迁移 / 全新部署（幂等短路）；
+ *   ② 目标域目录不在 ⇒ **整目录 rename**（同盘原子，一次搬完）；
+ *   ③ 两者并存 ⇒ 逐文件搬；撞名的旧副本隔离进 `ledger/orphaned/`
+ *      （不删任何数据 —— 谁新谁旧现场无法裁决，留痕给人）。
+ *
+ * 映射口径 = `canonicalProjectId`（旧 wsp 前缀迁移映射：`wsp_sandbox` → `stratix`）。
+ *   旧域 `default` 也映射到 `stratix`（它是迁移前的「缺省沙盒」域名，与 `wsp_sandbox` 同一物）。
+ *
+ * @param ledgerDir 账本根目录。
+ * @param logger 日志口。
+ */
+export function migrateLegacyLedgerDomains(
+  ledgerDir: string,
+  logger: (line: string) => void
+): void {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(ledgerDir, { withFileTypes: true });
+  } catch {
+    return; // 账本目录不在（全新部署）—— 幂等短路
+  }
+  const orphanedDir = path.join(ledgerDir, ORPHANED_DIR_NAME);
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const name = entry.name;
+    // 新布局的根段 / 旁门目录 / 旧单目录（那份由 migrateLegacyLedgerLayout 单独处理）—— 都不是旧分域。
+    if (name === LEDGER_PROJECTS_DIR_NAME || name === ORPHANED_DIR_NAME || name === 'tasks') continue;
+    // 旧域 `default` = 迁移前的缺省沙盒域（与 `wsp_sandbox` 同一物）⇒ 映射到项目 `stratix`。
+    const canonical = name === 'default' ? LEDGER_DEFAULT_PROJECT : canonicalProjectId(name);
+    const target = path.join(ledgerDir, LEDGER_PROJECTS_DIR_NAME, canonical);
+    const source = path.join(ledgerDir, name);
+    if (source === target) continue;
+    if (!fs.existsSync(target)) {
+      try {
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.renameSync(source, target);
+        logger(
+          `[LedgerProjection] 旧分域已迁移：ledger/${name}/ → ledger/${LEDGER_PROJECTS_DIR_NAME}/${canonical}/`
+        );
+        continue;
+      } catch (error: unknown) {
+        logger(
+          `[LedgerProjection] 旧分域迁移失败（不挡服务；可重跑，rebuild 也能兜底）：`
+            + `${error instanceof Error ? error.message : String(error)}`
+        );
+        continue;
+      }
+    }
+    // 目标域已在（上次迁移被打断 / 目标域已有写入）：逐文件搬 + 撞名隔离。
+    //   旧分域的**投影文件在 `tasks/` 里**（`<ledgerDir>/<domain>/tasks/*.md`）——
+    //   搬的是那一层，不是域目录根（域目录根下只有 tasks/ 一个子目录）。
+    let moved = 0;
+    let quarantined = 0;
+    const sourceTasks = path.join(source, 'tasks');
+    const targetTasks = path.join(target, 'tasks');
+    let files: fs.Dirent[];
+    try {
+      files = fs.readdirSync(sourceTasks, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const child of files) {
+      if (!child.isFile()) continue;
+      const from = path.join(sourceTasks, child.name);
+      try {
+        const to = path.join(targetTasks, child.name);
+        if (!fs.existsSync(to)) {
+          fs.mkdirSync(targetTasks, { recursive: true });
+          fs.renameSync(from, to);
+          moved += 1;
+          continue;
+        }
+        fs.mkdirSync(orphanedDir, { recursive: true });
+        fs.renameSync(from, path.join(orphanedDir, child.name));
+        quarantined += 1;
+      } catch (error: unknown) {
+        logger(
+          `[LedgerProjection] 旧分域单项迁移失败（${child.name}，残留项下轮再迁）：`
+            + `${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
+    try {
+      if (fs.readdirSync(sourceTasks).length === 0) fs.rmdirSync(sourceTasks);
+      if (fs.readdirSync(source).length === 0) fs.rmdirSync(source);
+    } catch {
+      /* 读不动 / 删不动就留着，不影响服务 */
+    }
+    if (moved > 0 || quarantined > 0) {
+      logger(
+        `[LedgerProjection] 旧分域断点续迁完成（${name} → ${canonical}）：`
+          + `搬 ${moved} 项、隔离撞名 ${quarantined} 项`
+      );
+    }
+  }
+}
+
 export function createLedgerProjectionService(
   options: LedgerProjectionServiceOptions
 ): LedgerProjectionService {
@@ -272,6 +390,9 @@ export function createLedgerProjectionService(
 
   // ===== 旧布局迁移（W3 交付四，先于一切投影 IO：引擎启动即搬）=====
   migrateLegacyLedgerLayout(ledgerDir, logger);
+  // 旧 wsp 前缀分域 → `ledger/projects/<projectId>/`（@since task_1797345040499_19）——
+  //   一次性完成，幂等；跑在旧单目录迁移之后（单目录那份先落进 projects/stratix/）。
+  migrateLegacyLedgerDomains(ledgerDir, logger);
 
   // ===== 陈旧哨兵自愈（SAC FIX6 · L1-M2）=====
 
@@ -422,17 +543,24 @@ export function createLedgerProjectionService(
     return ids;
   };
 
-  /** 磁盘上现存的分域名（ledgerDir 一级目录；排除 CLI 隔离区 orphaned —— 那不是域）。 */
+  /**
+   * 磁盘上现存的分域名（@since task_1797345040499_19：分域在 `ledger/projects/<projectId>/` 下）。
+   *
+   * why 枚举 `projects/` 一层而不是 ledgerDir 一层：域目录搬进 `projects/` 之后，
+   *   ledgerDir 一级只剩 `projects/`（根段）与 `orphaned/`（CLI 隔离区，不是域）——
+   *   按旧口径枚举会把 `projects` 当成一个域来扫（扫不到任何 .md，空转一轮）。
+   * 返回值是**相对 ledgerDir 的路径段**（`projects/<projectId>`），与 `ledgerProjectDirName` 同口径。
+   */
   const domainDirNames = (): string[] => {
     let entries: fs.Dirent[] = [];
     try {
-      entries = fs.readdirSync(ledgerDir, { withFileTypes: true });
+      entries = fs.readdirSync(path.join(ledgerDir, LEDGER_PROJECTS_DIR_NAME), { withFileTypes: true });
     } catch {
       return [];
     }
     const names: string[] = [];
     for (const entry of entries) {
-      if (entry.isDirectory() && entry.name !== ORPHANED_DIR_NAME) names.push(entry.name);
+      if (entry.isDirectory()) names.push(path.join(LEDGER_PROJECTS_DIR_NAME, entry.name));
     }
     return names;
   };
@@ -469,7 +597,9 @@ export function createLedgerProjectionService(
           seenByDomain.set(domain, seen);
         }
         seen.add(row.id);
-        fs.mkdirSync(ledgerDomainTasksDir(ledgerDir, domain), { recursive: true });
+        // domain 已经是**相对 ledgerDir 的路径段**（`projects/<projectId>`）——
+        //   不能再过一遍 ledgerDomainTasksDir（那会二次套 `projects/` 段）。
+        fs.mkdirSync(path.join(ledgerDir, domain, 'tasks'), { recursive: true });
         const content = composeLedgerFile(row, readExistingNotes(row.id, project));
         atomicWriteFileSync(taskFileOf(row.id, project), content);
       });

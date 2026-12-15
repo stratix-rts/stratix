@@ -86,6 +86,10 @@ describe('MCP 传输层', () => {
       'stratix_world_snapshot',
       'stratix_driver_status',
       'stratix_driver_claim',
+      'stratix_project_register', // task_1797345040499_19（项目域四件：register / list / update / archive）
+      'stratix_project_list',
+      'stratix_project_update',
+      'stratix_project_archive',
       'stratix_task_assign',
       'stratix_task_status',
       'stratix_task_result',
