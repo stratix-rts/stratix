@@ -115,9 +115,16 @@ export {
 } from './node-process';
 
 export {
+  classifyChildActivity,
   createProcChildProcessActivityProbe,
   PROC_ROOT,
 } from './proc-activity';
+
+export {
+  reapProcessTree,
+  type ReapOptions,
+  type ReapReport,
+} from './proc-reaper';
 
 export {
   createWorkspaceGitActivityProbe,
@@ -145,7 +152,13 @@ export {
   type PidNamespaceInvocation,
 } from './pid-namespace-command';
 
-export { createCliTransport, KILL_ESCALATION_DELAY_MS, type CliTransportDeps } from './runtime';
+export {
+  createCliTransport,
+  IDLE_EXEMPTION_MAX_CONSECUTIVE,
+  IDLE_EXEMPTION_MAX_DEFERRAL_FACTOR,
+  KILL_ESCALATION_DELAY_MS,
+  type CliTransportDeps,
+} from './runtime';
 
 export {
   buildSpawnFailureReason,

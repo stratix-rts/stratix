@@ -27,6 +27,7 @@
 import type { AgentKind } from '../../../core/types';
 import type { TaskExecutionEnvironment } from '../task-execution-environment';
 
+import type { ReapReport } from './proc-reaper';
 import type { SandboxPolicy } from './sandbox-whitelist';
 
 /** 本目录支持的 CLI agent 种类（与 core 的 AgentKind 同词表 —— T1 五家）。 */
@@ -475,6 +476,15 @@ export interface SpawnOptions {
    *   传输层不猜路径、不自己解析基点。
    */
   readonly workspace?: TaskWorkspaceSegment | null;
+  /**
+   * 进程树**收割回执**钩子（@since task_1797427668153_26）——
+   *   判死路径收完进程树后，把收割结果（收了多少、是否零残留、是否升级 KILL）交给上层。
+   *
+   * why 不进 error 事件的顶层：**判死回执的顶层形状是冻结契约**（失败码词表 /
+   *   顶层字段都不许动）⇒ 收割计数只能走**旁路钩子 + 日志行**。
+   * why 可选：钩子坏了绝不能改裁决（runtime 会吞掉它的异常）。
+   */
+  readonly onProcessReaped?: (report: ReapReport) => void;
 }
 
 /**
@@ -626,6 +636,21 @@ export interface CliProcessHandle {
    *   只 kill 直接子进程会留下孤儿进程继续跑（perf 硬约束：资源必须可回收）。
    */
   killTree(signal?: NodeJS.Signals): void;
+  /**
+   * **收割整棵进程树并确认零残留**（@since task_1797427668153_26）。
+   *
+   * why 需要它（真机证据：G2 canary task_1797417852282_1 —— 判死后 `sleep 600`
+   *   残留 pid 2620262，只能靠父会话手工 kill）：`kill(-pgid)` 只打得到**同一个**
+   *   进程组；派单走 bwrap + 独立 PID namespace 时，命名空间里的 worker 自成组 ⇒
+   *   组信号打不到它的后代。本口按 /proc 的 ppid 树**逐个点名**收割，并轮询确认。
+   *
+   * why 可选：拿它是**增强**不是**依赖** —— 假工厂 / 拉起即失败的句柄没有它 ⇒
+   *   收割缺席时结算口径与改动前逐字一致。
+   *
+   * 调用契约（**顺序有讲究**）：必须在**任何 kill 之前**调用 —— 根进程一死，
+   *   它的子孙会被 init 收养（ppid 变 1），名单就抓不到了。
+   */
+  reapTree?(): Promise<ReapReport>;
 }
 
 /** 子进程工厂：真实实现走 child_process，单测注入假工厂。 */
@@ -666,6 +691,36 @@ export interface ProcessTreeSnapshot {
    * 大于 0 = 主进程还有正在干活的子进程（如子代理 CLI）⇒ 静默不算真静默。
    */
   readonly activeChildren: number;
+  /**
+   * **产出型**子进程个数（@since task_1797427668153_26 · 活性分级）。
+   *
+   * 与 `activeChildren` 的差别：挂起型子进程（`sleep` / `wait` / `pause` 一类，
+   *   或零 CPU 时间的纯延时进程）**不算活性证据** —— 它们只是「主进程还醒着而已」，
+   *   不代表「有人在干活」。本字段 = 扣掉挂起型之后的活跃子进程数，
+   *   **空闲看门狗的豁免判据用它**。
+   *
+   * why 可选（而不是必填）：分级是**增强** —— 拿不到分级信息的老探测口 / 老夹具
+   *   交 `undefined` ⇒ 看门狗沿用既有口径（`activeChildren`），既有守卫逐字不变。
+   * 生产探测口（proc-activity.ts）恒产出本字段。
+   */
+  readonly productiveChildren?: number;
+  /**
+   * **挂起型**子进程个数（@since task_1797427668153_26 · 活性分级）。
+   * 仅作留证 / 运维可见（「为什么这次没豁免」），不参与裁决。
+   */
+  readonly suspendedChildren?: number;
+}
+
+/**
+ * 活性探测的**上下文**（@since task_1797427668153_26）——
+ *   探测口据此把「零 CPU 时间的纯延时进程」判出来（判据需要「这进程已经静置多久」）。
+ * 可选 ⇒ 拿不到上下文时探测口只按「可执行名 / cmdline 词表」分级。
+ */
+export interface ActivityProbeContext {
+  /**
+   * 当前空闲窗口（ms）—— 零 CPU 时间的子进程「已静置 ≥ 一个空闲窗口」才判为纯延时。
+   */
+  readonly idleWindowMs?: number;
 }
 
 /**
@@ -680,7 +735,10 @@ export interface ProcessTreeSnapshot {
  *   不装这个依赖时空闲判定与之前逐字一致 —— **增强缺席不改变任何既有行为**。
  * 生产实现见 {@link ./proc-activity.ts}（Linux 本机部署，读 `/proc`，不引第三方包）。
  */
-export type ChildProcessActivityProbe = (pid: number) => ProcessTreeSnapshot | null;
+export type ChildProcessActivityProbe = (
+  pid: number,
+  context?: ActivityProbeContext
+) => ProcessTreeSnapshot | null;
 
 /**
  * 缺省子进程活跃探测实现：恒交回「无子进程」的快照（= 不豁免）。

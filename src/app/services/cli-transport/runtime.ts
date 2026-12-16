@@ -86,6 +86,7 @@ import {
   type DeathSignalSource,
 } from './death-evidence';
 import { parseSandboxRoSwitch, SANDBOX_RO_ENV_VAR } from './pid-namespace-command';
+import type { ReapReport } from './proc-reaper';
 import {
   buildSandboxWhitelist,
   isSandboxRoChannel,
@@ -623,6 +624,32 @@ export const DEATH_EVIDENCE_EXIT_DETAIL_TIMEOUT_MS = 1000;
  *   远大于任何已知的子代理静默间隔，又远小于 1 小时的 wall-clock 上限。
  */
 export const IDLE_EXEMPTION_SILENCE_FACTOR = 4;
+
+/**
+ * 豁免顺延的**连续次数上限**（@since task_1797427668153_26 · R2 返修）——
+ *   连续豁免到第 3 次时**强收**（不再顺延）。
+ *
+ * why 需要：G2 canary（task_1797417852282_1）实测 90s 预期实跑 364s ——
+ *   `sleep 600` 被当成「活着的子代理」，看门狗每拍都顺延，一路顺延到静默预算顶才判死。
+ *   活性分级（挂起型子进程不算证据）已经把这条根因掐掉；这条上限是**第二道闸**：
+ *   万一还有别的形态能骗过分级，也不许无限顺延。
+ *
+ * why 只在**分级快照**上生效（`productiveChildren` 缺席 ⇒ 沿用既有口径）：
+ *   既有守卫（idle-child-activity 合约①）钉的是「3 个整窗的顺延必须放行」，
+ *   改这条口径就得改既有断言 —— 而既有断言是**冻结**的（派单边界写死）。
+ *   生产探测口恒产出分级字段 ⇒ 上限恒生效。
+ */
+export const IDLE_EXEMPTION_MAX_CONSECUTIVE = 2;
+
+/**
+ * 豁免顺延的**总时长上限**系数（@since task_1797427668153_26 · R2 返修）——
+ *   顺延总时长 > 初始窗口 × 本系数 ⇒ 强收。
+ *
+ * 与 {@link IDLE_EXEMPTION_MAX_CONSECUTIVE} **同时**生效，取先到的那条（更严者）：
+ *   两条在「窗口 W、连续顺延」下同时到顶（第 3 次到点时：连续次数 = 2 已满、顺延总时长 = 2W 已满）
+ *   ⇒ 实测口径等价于「最多顺延 2 次、第 3 个整窗强收」。
+ */
+export const IDLE_EXEMPTION_MAX_DEFERRAL_FACTOR = 2;
 
 /**
  * 失败后诊断钩子的**有界等待**（ms）—— @since task_253。
@@ -1278,9 +1305,33 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     /** 最近一次杀树的发起方标签（死因链 / 结算宽限日志引用）：terminate 的 reason 即发起方。 */
     let lastKillInitiator: string | null = null;
 
+    /**
+     * 进程树**收割**的 promise（@since task_1797427668153_26 · R2 返修）——
+     *   收割器在**发信号之前**抓齐子孙名单，再逐个点名收，最后轮询确认零残留。
+     * why 要单独一条路：killTree 只发**组信号**；bwrap + 独立 PID namespace 形态下，
+     *   命名空间里的 worker 自成一组 ⇒ 组信号打不到它的后代（G2 canary task_1797417852282_1
+     *   实测：判死后 `sleep 600` 残留 pid 2620262，只能靠父会话手工 kill）。
+     * null = 没挂上收割器（假工厂 / 拉起即失败）⇒ 结算口径与改动前逐字一致。
+     */
+    let reapPromise: Promise<ReapReport | null> | null = null;
+
     const killTree = (initiator: string): void => {
       lastKillInitiator = initiator;
       recordAgentKill('SIGTERM', initiator);
+      // —— 先取证再杀（@since task_1797427668153_26）——
+      //   顺序有讲究：收割器必须在**任何 kill 之前**把子孙名单抓齐 ——
+      //   根进程一死，它的子孙会被 init 收养（ppid 变 1），名单就再也抓不到了。
+      //   reapTree 内部在第一个 await 之前同步完成取证 ⇒ 调用顺序即保证。
+      if (handle.reapTree !== undefined && reapPromise === null) {
+        try {
+          reapPromise = handle.reapTree().catch((error: unknown) => {
+            logger(`[cli-transport] 进程树收割失败：${describe(error)}`);
+            return null;
+          });
+        } catch (error) {
+          logger(`[cli-transport] 进程树收割启动失败：${describe(error)}`);
+        }
+      }
       try {
         handle.killTree('SIGTERM');
       } catch (error) {
@@ -1298,6 +1349,33 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       // 杀树已发出 ⇒ 从这一刻起 exit 事件必须在宽限内 settle；武装点统一放在这里
       //   （terminate 四类 + 结构化限流直杀全覆盖；进程已退出时早退，既有路径零改动）。
       armExitSettleGrace();
+    };
+
+    /**
+     * 收割结算（@since task_1797427668153_26 · R2 返修）——
+     *   等收割器回报「零残留」再结算判死回执（**先收干净，再下结论**）。
+     * why 不把计数塞进 error 事件的顶层：判死回执的**顶层形状是冻结契约**
+     *   （失败码词表 / 顶层字段都不许动）⇒ 收割计数走**日志行 + 可选钩子**。
+     */
+    const settleReap = async (): Promise<ReapReport | null> => {
+      if (reapPromise === null) return null;
+      const report = await reapPromise;
+      if (report === null) return null;
+      logger(
+        `[cli-transport] 进程树收割结算：根 pid ${report.rootPid}，` +
+          `子孙 ${report.descendants} 个，发出信号 ${report.signalled} 个 / 组 ${report.groupsSignalled} 个，` +
+          `${report.escalated ? '已升级 SIGKILL，' : ''}残留 ${report.survivors} 个` +
+          `（耗时 ${report.waitedMs}ms，零残留=${report.zeroResidue ? '是' : '否'}）`
+      );
+      const hook = effective.onProcessReaped;
+      if (hook !== undefined) {
+        try {
+          hook(report);
+        } catch (error) {
+          logger(`[cli-transport] 收割回执钩子抛错（忽略，不改裁决）：${describe(error)}`);
+        }
+      }
+      return report;
     };
 
     const terminate = (reason: 'aborted' | 'timeout' | 'idle_timeout' | 'output_budget_exceeded'): void => {
@@ -1397,6 +1475,21 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     let lastOutputAt: number | null = null;
 
     /**
+     * **连续豁免次数**（@since task_1797427668153_26 · R2 返修）——
+     *   连续豁免到 {@link IDLE_EXEMPTION_MAX_CONSECUTIVE} 次后，下一次到点**强收**。
+     * 何时归零：worker 有**输出活动**（noteOutputActivity）或**提交了成果**（git 活性路径）
+     *   —— 这两种都是「它还活着」的正面证据 ⇒ 连续性被打断，计数从头来。
+     */
+    let idleExemptStreak = 0;
+
+    /**
+     * **顺延起点**（@since task_1797427668153_26 · R2 返修）——
+     *   第一拍豁免的时刻；顺延总时长 = 现在 − 它（上限 = 窗口 × {@link IDLE_EXEMPTION_MAX_DEFERRAL_FACTOR}）。
+     * 何时归零：同 {@link idleExemptStreak}（输出活动 / 新提交）。
+     */
+    let idleDeferralStartedAt: number | null = null;
+
+    /**
      * 上次观察到的挂载工作区 HEAD（@since task_1797277801300_10，R3 增量活性）。
      * null = 还没观察过；**首次**观察的锚 = 派单基点（派单原文的比对对象）。
      */
@@ -1433,11 +1526,17 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       let snapshot: ReturnType<ChildProcessActivityProbe> = null;
       if (pid !== undefined) {
         try {
-          snapshot = activityProbe(pid);
+          // 把空闲窗口递给探测口（@since task_1797427668153_26）：判「零 CPU 时间的纯延时
+          //   进程」需要「这进程已经静置多久」—— 探测口据此分级（挂起型不算活性证据）。
+          snapshot = activityProbe(pid, { idleWindowMs });
         } catch (error) {
           logger(`[cli-transport] 子进程活跃探测失败（按真静默处理）：${describe(error)}`);
         }
       }
+      // —— 活性分级（@since task_1797427668153_26）——
+      //   `productiveChildren` 缺席（老探测口 / 老夹具）⇒ 沿用既有口径（activeChildren）。
+      const graded = snapshot?.productiveChildren !== undefined;
+      const evidenceChildren = snapshot?.productiveChildren ?? snapshot?.activeChildren ?? 0;
       /**
        * 把这次裁决**回执**给上层（@since task_1797232279463_33）——
        *   上层把它记成会话事件 ⇒ 静默期在会话面可见（不再「干着活看起来像挂死」）。
@@ -1452,7 +1551,10 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
             pid,
             silenceMs,
             rootAlive: snapshot?.rootAlive ?? false,
-            activeChildren: snapshot?.activeChildren ?? 0,
+            // 报**作为活性证据的**子进程数（@since task_1797427668153_26）：分级快照下
+            //   挂起型子进程（sleep 600 一类）不算证据 ⇒ 回执里的数与裁决用的数一致
+            //   （回执字段名 / 形状不动）。
+            activeChildren: evidenceChildren,
             action,
           });
         } catch (error) {
@@ -1502,6 +1604,10 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
             reportIdleCheck('exempt');
             // 换记账锚点：静默累计归零（与输出活动同款口径）⇒ 下一次到点重新对账。
             if (terminateReason === null && !processHasExited) lastOutputAt = Date.now();
+            // 新提交 = 「它还活着」的正面证据 ⇒ 连续豁免计数与顺延起点归零
+            // （@since task_1797427668153_26 · R2 返修）。
+            idleExemptStreak = 0;
+            idleDeferralStartedAt = null;
             restartIdleWindow();
             return;
           }
@@ -1532,7 +1638,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           observedHead = gitActivity.head;
         }
       }
-      if (snapshot !== null && snapshot.rootAlive && snapshot.activeChildren > 0) {
+      if (snapshot !== null && snapshot.rootAlive && evidenceChildren > 0) {
         // 有活子进程的静默：按「当前时刻 − 最近一次输出」对账，撞上豁免预算即收尸
         // （@since task_1797208582527_41：顺延不再无界 —— 预算内放行，超出按真静默处理）。
         const silenceMs = lastOutputAt === null ? 0 : Date.now() - lastOutputAt;
@@ -1542,16 +1648,40 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
             `[cli-transport] idle 豁免到顶：主进程 ${pid} 静默累计 ` +
               `${Math.round(silenceMs)}ms ≥ 预算 ${silenceBudgetMs}ms` +
               `（${IDLE_EXEMPTION_SILENCE_FACTOR} × idleTimeoutMs），` +
-              `仍有 ${snapshot.activeChildren} 个活跃子进程但不再顺延，按真静默收尸`
+              `仍有 ${evidenceChildren} 个活跃子进程但不再顺延，按真静默收尸`
           );
           reportIdleCheck('kill');
           terminate('idle_timeout');
           return;
         }
+        // —— 豁免顺延上限（@since task_1797427668153_26 · R2 返修）——
+        //   连续豁免次数 / 顺延总时长，任一到顶就**强收**（取更严者）。
+        //   只在**分级快照**上生效（graded）：分级缺席 ⇒ 沿用既有口径（既有守卫逐字不变）。
+        const deferralMs = idleDeferralStartedAt === null ? 0 : Date.now() - idleDeferralStartedAt;
+        const deferralBudgetMs = idleWindowMs * IDLE_EXEMPTION_MAX_DEFERRAL_FACTOR;
+        if (
+          graded &&
+          (idleExemptStreak >= IDLE_EXEMPTION_MAX_CONSECUTIVE ||
+            deferralMs >= deferralBudgetMs)
+        ) {
+          logger(
+            `[cli-transport] idle 豁免到顶：主进程 ${pid} 连续豁免 ${idleExemptStreak} 次` +
+              `（上限 ${IDLE_EXEMPTION_MAX_CONSECUTIVE}）` +
+              `／顺延总时长 ${Math.round(deferralMs)}ms（上限 ${deferralBudgetMs}ms = ` +
+              `${IDLE_EXEMPTION_MAX_DEFERRAL_FACTOR} × idleTimeoutMs）—— 不再顺延，按真静默收尸`
+          );
+          reportIdleCheck('kill');
+          terminate('idle_timeout');
+          return;
+        }
+        // 顺延记账：连续次数 +1；顺延起点（第一拍豁免的时刻）定下来。
+        idleExemptStreak += 1;
+        if (idleDeferralStartedAt === null) idleDeferralStartedAt = Date.now();
         logger(
           `[cli-transport] idle ${effective.idleTimeoutMs}ms 到点：主进程 ${pid} 仍有 ` +
-            `${snapshot.activeChildren} 个活跃子进程（子代理还在干活），顺延等待 ` +
-            `（累计静默 ${Math.round(silenceMs)}ms / 预算 ${silenceBudgetMs}ms）`
+            `${evidenceChildren} 个活跃子进程（子代理还在干活），顺延等待 ` +
+            `（累计静默 ${Math.round(silenceMs)}ms / 预算 ${silenceBudgetMs}ms；` +
+            `连续豁免 ${idleExemptStreak}/${IDLE_EXEMPTION_MAX_CONSECUTIVE}）`
         );
         reportIdleCheck('exempt');
         restartIdleWindow();
@@ -1580,6 +1710,10 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     const noteOutputActivity = (): void => {
       // 输出活动 = 静默的终点：先把上一段静默关账，再重启计时窗（@since task_1797208582527_41）。
       if (terminateReason === null && !processHasExited) lastOutputAt = Date.now();
+      // 输出活动 = 「它还活着」的正面证据 ⇒ 连续豁免计数与顺延起点归零
+      // （@since task_1797427668153_26 · R2 返修）。
+      idleExemptStreak = 0;
+      idleDeferralStartedAt = null;
       restartIdleWindow();
     };
     // 首 token 也受 idle 看门狗保护；缺省 / 非正数不装 timer ⇒ 未传参数时行为不变。
@@ -1808,6 +1942,10 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       if (rateLimited) return;
 
       if (terminateReason) {
+        // —— 收割结算（@since task_1797427668153_26 · R2 返修）——
+        //   先把进程树收干净（轮询确认零残留），**再**结算判死回执 ——
+        //   「已终止」这句话要配得上「确实收干净了」（G2 canary 残留 `sleep 600` 就是反例）。
+        await settleReap();
         // —— R5 留证：终止路径（取消 / 超时 / idle / 输出预算）也带死亡来源链 ——
         //   killTree 是本进程发的 ⇒ driver 路命中 ⇒ 不探 journal（探测只给外部死因用）。
         //   退出码已可用（processExit 已 await）；竞态下进程可能先自己退了
