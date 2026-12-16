@@ -27,6 +27,7 @@ import type { Readable } from 'stream';
 import { resolveTaskExecutionEnv } from '../task-execution-environment';
 
 import { buildPidNamespaceInvocation, readHostPidNamespace } from './pid-namespace-command';
+import { reapProcessTree } from './proc-reaper';
 import {
   detectSandboxAvailability,
   sandboxDegradationMessage,
@@ -51,6 +52,12 @@ export interface NodeProcessFactoryOptions {
    * 非 Linux 沙箱不可用，记录可见降级说明后直接启动原命令。
    */
   readonly pidNamespace?: boolean;
+  /**
+   * 伪 /proc 根（@since task_1797427668153_26）——
+   *   只给**收割器**（reapTree）用；缺省 = 真 /proc（生产口径）。
+   * why 需要：单测要在**不真的杀进程**的前提下断言收割口径。
+   */
+  readonly procRoot?: string;
 }
 
 /**
@@ -202,6 +209,20 @@ export function createNodeProcessFactory(options: NodeProcessFactoryOptions = {}
       //   豁免自动退化，行为与本单之前逐字一致。
       ...(typeof child.pid === 'number' && child.pid > 0 ? { pid: child.pid } : {}),
       killTree: (signal: NodeJS.Signals = 'SIGTERM') => killTree(child, signal, platform),
+      // —— 进程树收割（@since task_1797427668153_26）——
+      //   killTree 只发**组信号**；bwrap + 独立 PID namespace 形态下，命名空间里的
+      //   worker 自成一组 ⇒ 组信号打不到它的后代（G2 canary 残留 `sleep 600` 就是这么漏的）。
+      //   reapTree 按 /proc 的 ppid 树**逐个点名**收割，并轮询确认零残留。
+      //   调用契约：必须在**任何 kill 之前**调用（根一死，子孙被 init 收养，名单就丢了）。
+      ...(typeof child.pid === 'number' && child.pid > 0
+        ? {
+            reapTree: () =>
+              reapProcessTree(child.pid as number, {
+                platform,
+                procRoot: options.procRoot,
+              }),
+          }
+        : {}),
     };
 
     return handle;
