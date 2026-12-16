@@ -129,10 +129,22 @@
   --wait-timeout   总等待秒数上限；单次 MCP wait 始终不超过 60000ms。
   不带 --wait 的 result 保持旧行为：立即读取一次并打印结果。
 
-退出码：
+  退出码：
   0   成功（result --wait 走到 completed 终态）
   1   等待总超时（stdout 输出 {"timed_out": true, ...}）、终态 failed/cancelled
       （仍打印真实结果）、任务不存在或 MCP 调用报错（错误如实输出，不吞错）
+
+验收命令 cwd 合同（仅 assign 生效；本单 task_1797443908028_9）：
+  verification_commands 一律从任务 worktree 的**仓根**执行（交付门禁 G2 的真实执行点）。
+  SPEC 里的验收命令若写成缺 `scripts/` 前缀的相对路径（如 `python3 tests/test_x.py`，
+  而真身在 `scripts/tests/test_x.py`），worker 在 worktree 仓根按该命令自验必然失败 ——
+  2026-12-16 事故（task_1797439388320_5）里好交付因此被判 failed、编组单被 cancelled。
+  派单前做一次**启发式探测**：只认 `.py` 相对路径 token，且仅当「仓根下不存在、
+  而已知测试目录之一（scripts/tests/ / scripts/__tests__/ / tests/）加文件名后存在」
+  才点名修正建议。这是启发式：判不出/判不准都不拦派单 —— **警告放行**
+  （warn-and-continue，与预检 A/B 的「识别不出 ⇒ 放行」口径一致），exit 0 照常派单；
+  不做 fail-closed，因为识别规则误伤合法的仓根自足路径与新仓布局的代价高于漏报。
+  探测结果只进 stderr 警告，不进合同、不改写验收命令。
 
 STRATIX_MCP_URL 优先参与探测；具备 result/driver/wait 新工具的服务优先于旧服务。
 """
@@ -864,6 +876,71 @@ def deliverable_scope_violation_message(uncovered: list[str]) -> str:
     return f"brief.deliverables 交付路径未被 allowedPaths 覆盖：{entries} —— 本次不派单"
 
 
+def cwd_contract_warning_message(findings: list[tuple[str, str, str]]) -> str:
+    """把探测命中拼成 stderr 警告（不拦截派单 —— warn-and-continue）。"""
+    lines = ["# 警告（验收命令 cwd 合同）：以下验收命令引用的路径从 worktree 仓根出发不可达 —— "
+             "verification_commands 一律从任务 worktree 的仓根执行。"]
+    for command, token, suggestion in findings:
+        lines.append(f"#   命令「{command}」里的 {token} 在仓根不存在；"
+                     f"疑似缺前缀，建议改成 {suggestion}。本次警告放行，不拦派单。")
+    return "\n".join(lines)
+
+
+# --- 验收命令 cwd 合同（warn-and-continue）---------------------------------
+
+# 已知测试目录（repo-relative，带尾部斜杠）：仓根下按命令原文找不到的 .py 相对路径，
+# 文件名能在其中之一命中 ⇒ 判「仓根不可达 + 缺前缀」，建议写成 <前缀>/<文件名>。
+# 词表开放但保守 —— 只认仓里真实存在的同名文件，不猜。
+CWD_CONTRACT_TEST_DIRS = ("scripts/tests/", "scripts/__tests__/", "tests/")
+
+# 形如 `tests/test_x.py` / `scripts/tests/test_x.py` 的 .py 相对路径 token：
+# 不以 `/`、`~`、`$`、`{` 开头（排除绝对路径与环境变量展开），不含通配符。
+CWD_CONTRACT_PY_PATH_RE = re.compile(
+    r"(?<![\w./~${])(?P<path>\w[\w./-]*\.py)(?![\w.-])")
+
+
+def find_repo_root_unreachable_relative_paths(
+        commands: list[str], repo_root: str) -> list[tuple[str, str, str]]:
+    """探测验收命令里「仓根不可达 + 缺前缀」的 .py 相对路径（纯判定，无副作用）。
+
+    commands 是 verification_commands 的命令文本；repo_root 由调用方传入
+    （复用 resolve_repo_root 的定位结果，本函数不做任何 cwd / 环境变量判断）。
+    覆盖两种拼写：`.py` 文件路径（`tests/test_x.py`）与 `python3 -m unittest`
+    的模块路径（`tests.test_x`，圆点换斜杠补 `.py` 后同样探测）。
+    返回 (命令文本, 引用路径, 建议路径) 列表；识别不出任何问题 ⇒ []（放行）。
+    """
+    findings: list[tuple[str, str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for command in commands:
+        tokens = [match.group("path")
+                  for match in CWD_CONTRACT_PY_PATH_RE.finditer(command)]
+        # `-m unittest <模块>`：只取 unittest 之后的第一个 token（模块拼写另算一份）。
+        unittest_tail = re.search(r"(?:^|\s)-m\s+unittest\s+([^\s]+)", command)
+        if unittest_tail:
+            tokens.append(unittest_tail.group(1))
+        for token in tokens:
+            dotted_token = token
+            if not token.endswith(".py"):
+                # 模块拼写 → 文件路径：圆点换斜杠 + `.py`；非路径词（如 discover）
+                # 换算后在仓里找不到同名文件，走下方「建议缺失 ⇒ 不报」的放行口。
+                token = token.split(":")[0].replace(".", "/") + ".py"
+            candidate = os.path.join(repo_root, token)
+            if os.path.exists(candidate):
+                continue
+            # 前缀缺失检测：basename 能在已知测试目录之一找到 ⇒ 判「仓根不可达」。
+            suggestion = next(
+                (prefix + os.path.basename(token)
+                 for prefix in CWD_CONTRACT_TEST_DIRS
+                 if os.path.exists(os.path.join(repo_root, prefix,
+                                                os.path.basename(token)))),
+                None)
+            if suggestion is None or (command, dotted_token) in seen:
+                continue
+            seen.add((command, dotted_token))
+            findings.append((command, dotted_token, suggestion))
+    return findings
+
+
 def request(base: str, method: str, params: dict, timeout: float = 90) -> dict:
     _id[0] += 1
     body = json.dumps({"jsonrpc": "2.0", "method": method, "id": _id[0],
@@ -1153,7 +1230,11 @@ def parser() -> argparse.ArgumentParser:
                          "与 allowed（含派生 __tests__ 条目）相等或构成路径段前缀关系时，"
                          "本地零副作用拒派（不 discover、不 driver_claim、不发 MCP 请求）")
     ap.add_argument("--verification-command", action="append", default=[],
-                    help="在任务 worktree 内真实执行的验收命令；可重复，至少一次")
+                    help="在任务 worktree 内真实执行的验收命令；可重复，至少一次；"
+                         "一律从任务 worktree 的仓根执行 —— 路径按仓根写"
+                         "（正例 python3 scripts/tests/test_x.py；"
+                         "反例 tests/test_x.py；缺 scripts/ 前缀派单前打警告放行，"
+                         "启发式不拦派单，识别不出就不报")
     ap.add_argument("--extra-verify-glob", dest="extra_verify_glob", action="append",
                     default=[],
                     help="可选：追加进 verification_commands 尾部的定向门禁 glob；"
@@ -1268,6 +1349,20 @@ def main(argv: list[str] | None = None) -> int:
         if reference_violations:
             print(reference_scope_violation_message(reference_violations), file=sys.stderr)
             return 2
+        # 验收命令 cwd 合同预检（warn-and-continue，本单 task_1797443908028_9）：
+        # verification_commands 一律从 worktree 仓根执行；命令里写了仓根不可达的
+        # .py 相对路径（典型：缺 scripts/ 前缀）⇒ stderr 打警告 + 修正建议，
+        # **不拦派单**（exit 0 照常）—— 启发式识别判不准的代价高于漏报，绝不改写命令。
+        # 仓根定位复用 resolve_repo_root（含 STRATIX_DISPATCH_REPO_ROOT 覆盖）；
+        # 定位不到仓根 ⇒ 探测不了 ⇒ 跳过并说明（不静默）。
+        repo_root, root_reason = resolve_repo_root()
+        if repo_root is None:
+            print(f"# 验收命令 cwd 预检跳过：{root_reason}（不拦派单）", file=sys.stderr)
+        else:
+            cwd_findings = find_repo_root_unreachable_relative_paths(
+                list(a.verification_command), repo_root)
+            if cwd_findings:
+                print(cwd_contract_warning_message(cwd_findings), file=sys.stderr)
 
     base = discover()
     print(f"# MCP: {base}", file=sys.stderr)

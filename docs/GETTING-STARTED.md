@@ -228,6 +228,12 @@ Stratix 里「项目」= **副本（instance）**，任务入队时落进当前�
 必填四件：`title`（≤80 码点单行）、`prompt`（SPEC 全文，与标题拼接 ≤20000 码点）、
 `kind`（裸名字，如 `docs` / `tests`，须在词表内）、`delivery`（交付合同：`allowedPaths` 与
 `verificationCommands` 都非空）。认领时引擎据 `delivery` 建隔离 worktree（基点 `base_ref`，缺省 `origin/master`）：
+`verificationCommands` 一律从任务 worktree 的**仓根**执行 —— 路径按仓根写
+（正例 `python3 scripts/tests/test_x.py`；反例 `tests/test_x.py`：缺 `scripts/` 前缀，
+worker 在仓根按命令自验必失败；task_1797439388320_5 即因此好交付被判 failed）。
+派单工具（scripts/stratix-dispatch.py）对这类缺前缀写法做启发式探测：仓根不可达而
+`scripts/tests/`、`scripts/__tests__/`、`tests/` 之一确有同名文件 ⇒ 派单前 stderr
+打警告放行（不拦派单、不改写命令；识别不出就不报）。
 
 ```bash
 curl -fsS -X POST http://127.0.0.1:7724/mcp -H 'Content-Type: application/json' \
@@ -372,6 +378,8 @@ curl -fsS -X POST http://127.0.0.1:7724/mcp -H 'Content-Type: application/json' 
    失败不提前退出），证据落 `<dataDir>/task-artifacts/<taskId>/gates/`（每条一个 log + 一份
    `gates.json` 汇总）。全绿 → `pipeline.stage='gates_passed'`；红 → 返修（任务直写回 `queued`、
    epoch 作废旧认领）或轮次用尽转副驾。worker 可控文本一律不进命令行（防注入边界见 [SAC-GATES.md](SAC-GATES.md)）。
+   注意执行目录是 worktree **仓根**：验收命令里的相对路径按仓根写（正例
+   `python3 scripts/tests/test_x.py`；反例 `tests/test_x.py`）。
 2. **跨模型评审任务自动入池**（✅ 实测）：交付成功后引擎生成一条
    「评审：对任务 … 的交付做跨模型评审」的 pull 任务排队，评审 worker 所在池与实现者**不同模型族**才可领。
 3. **评审不通过 / 评审任务失败** → 实现任务拉回 `running` + 转副驾（`needs_copilot`），进「需要你」收件箱
