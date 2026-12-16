@@ -1,0 +1,6 @@
+# 生产产物形态（M1，2026-12-16）
+# 生成脚本：reports/perf/raw/m1-20261216/scripts/build.sh
+build-a: js_files=885 js_bytes=35150098 map_files=885 map_bytes=1368868
+build-b: js_files=885 js_bytes=10892604 map_files=885 map_bytes=1368868
+build-c: js_files=885 js_bytes=10929716 map_files=1770 map_bytes=7093140
+build-c-nomap: js_files=885 js_bytes=10929716 map_files=0 map_bytes=0

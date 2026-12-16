@@ -1,0 +1,4229 @@
+{
+  "pid": 11978,
+  "ts": "2026-12-16T02:18:43.795Z",
+  "argv": [
+    "/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node",
+    "/tmp/m1/dev-src/src/stratix-gateway/index.ts"
+  ],
+  "execArgv": [
+    "--require",
+    "/home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/preflight.cjs",
+    "--import",
+    "file:///home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/loader.mjs"
+  ],
+  "nodeOptions": "--require /tmp/m1/probe.cjs",
+  "moduleCount": 1046,
+  "compiledBytes": 10300400,
+  "builtins": [
+    "assert",
+    "async_hooks",
+    "buffer",
+    "child_process",
+    "constants",
+    "crypto",
+    "events",
+    "fs",
+    "fs/promises",
+    "http",
+    "http2",
+    "https",
+    "module",
+    "net",
+    "os",
+    "path",
+    "querystring",
+    "stream",
+    "tls",
+    "tty",
+    "url",
+    "util",
+    "worker_threads",
+    "zlib"
+  ],
+  "files": [
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/preflight.cjs",
+      "bytes": 1008
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/get-pipe-path-BoR10qr8.cjs",
+      "bytes": 435
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/temporary-directory-B83uKxJF.cjs",
+      "bytes": 166
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/client-D6NvIMSC.cjs",
+      "bytes": 549
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/suppress-warnings.cjs",
+      "bytes": 497
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/cjs/index.cjs",
+      "bytes": 484
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/register-D46fvsV_.cjs",
+      "bytes": 8003
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/get-tsconfig/dist/index.cjs",
+      "bytes": 23817
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/resolve-pkg-maps/dist/index.cjs",
+      "bytes": 2150
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/index-gckBtVBf.cjs",
+      "bytes": 52353
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/tsx/node_modules/esbuild/lib/main.js",
+      "bytes": 97214
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/index-BWFBUo6r.cjs",
+      "bytes": 1181
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/lexer-DgIbo0BU.cjs",
+      "bytes": 13507
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/index.ts",
+      "bytes": 58722
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/cors/lib/index.js",
+      "bytes": 6587
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/object-assign/index.js",
+      "bytes": 2108
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/vary/index.js",
+      "bytes": 2930
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/dotenv/lib/main.js",
+      "bytes": 10703
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/express/index.js",
+      "bytes": 224
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/express/lib/express.js",
+      "bytes": 1636
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/body-parser/index.js",
+      "bytes": 976
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/body-parser/lib/types/json.js",
+      "bytes": 4393
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/debug/src/index.js",
+      "bytes": 314
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/debug/src/node.js",
+      "bytes": 4728
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/supports-color/index.js",
+      "bytes": 2748
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/has-flag/index.js",
+      "bytes": 330
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/debug/src/common.js",
+      "bytes": 6915
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/ms/index.js",
+      "bytes": 3024
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/body-parser/lib/read.js",
+      "bytes": 6094
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/http-errors/index.js",
+      "bytes": 6430
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/depd/index.js",
+      "bytes": 10932
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/setprototypeof/index.js",
+      "bytes": 407
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/statuses/index.js",
+      "bytes": 2610
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/inherits/inherits.js",
+      "bytes": 250
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/toidentifier/index.js",
+      "bytes": 504
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/raw-body/index.js",
+      "bytes": 7171
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/bytes/index.js",
+      "bytes": 3613
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/iconv-lite/lib/index.js",
+      "bytes": 6708
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/safer-buffer/safer.js",
+      "bytes": 2110
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/iconv-lite/lib/bom-handling.js",
+      "bytes": 1035
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/iconv-lite/lib/helpers/merge-exports.js",
+      "bytes": 310
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/iconv-lite/lib/streams.js",
+      "bytes": 2979
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/unpipe/index.js",
+      "bytes": 1118
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/on-finished/index.js",
+      "bytes": 4430
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/ee-first/index.js",
+      "bytes": 1684
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/type-is/index.js",
+      "bytes": 5396
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/type-is/node_modules/content-type/dist/index.js",
+      "bytes": 5757
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/type-is/node_modules/mime-types/index.js",
+      "bytes": 4546
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/type-is/node_modules/mime-db/index.js",
+      "bytes": 189
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/type-is/node_modules/mime-types/mimeScore.js",
+      "bytes": 1497
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/media-typer/index.js",
+      "bytes": 3090
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/body-parser/node_modules/content-type/dist/index.js",
+      "bytes": 5757
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/body-parser/lib/utils.js",
+      "bytes": 1862
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/body-parser/lib/types/raw.js",
+      "bytes": 805
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/body-parser/lib/types/text.js",
+      "bytes": 669
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/body-parser/lib/types/urlencoded.js",
+      "bytes": 3470
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/qs/lib/index.js",
+      "bytes": 211
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/qs/lib/stringify.js",
+      "bytes": 12415
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/side-channel/index.js",
+      "bytes": 1222
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/es-errors/type.js",
+      "bytes": 75
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/object-inspect/index.js",
+      "bytes": 19059
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/object-inspect/util.inspect.js",
+      "bytes": 42
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/side-channel-list/index.js",
+      "bytes": 3289
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/side-channel-map/index.js",
+      "bytes": 1981
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/get-intrinsic/index.js",
+      "bytes": 14439
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/es-object-atoms/index.js",
+      "bytes": 67
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/es-errors/index.js",
+      "bytes": 66
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/es-errors/eval.js",
+      "bytes": 75
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/es-errors/range.js",
+      "bytes": 77
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/es-errors/ref.js",
+      "bytes": 79
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/es-errors/syntax.js",
+      "bytes": 79
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/es-errors/uri.js",
+      "bytes": 73
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/math-intrinsics/abs.js",
+      "bytes": 73
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/math-intrinsics/floor.js",
+      "bytes": 77
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/math-intrinsics/max.js",
+      "bytes": 73
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/math-intrinsics/min.js",
+      "bytes": 73
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/math-intrinsics/pow.js",
+      "bytes": 73
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/math-intrinsics/round.js",
+      "bytes": 77
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/math-intrinsics/sign.js",
+      "bytes": 214
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/math-intrinsics/isNaN.js",
+      "bytes": 121
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/gopd/index.js",
+      "bytes": 206
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/gopd/gOPD.js",
+      "bytes": 97
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/es-define-property/index.js",
+      "bytes": 288
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/has-symbols/index.js",
+      "bytes": 447
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/has-symbols/shams.js",
+      "bytes": 1922
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/get-proto/index.js",
+      "bytes": 821
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/get-proto/Reflect.getPrototypeOf.js",
+      "bytes": 150
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/get-proto/Object.getPrototypeOf.js",
+      "bytes": 156
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/dunder-proto/get.js",
+      "bytes": 980
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/call-bind-apply-helpers/index.js",
+      "bytes": 511
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/function-bind/index.js",
+      "bytes": 126
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/function-bind/implementation.js",
+      "bytes": 2043
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/call-bind-apply-helpers/functionCall.js",
+      "bytes": 97
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/call-bind-apply-helpers/actualApply.js",
+      "bytes": 280
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/call-bind-apply-helpers/functionApply.js",
+      "bytes": 99
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/call-bind-apply-helpers/reflectApply.js",
+      "bytes": 132
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/hasown/index.js",
+      "bytes": 206
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/call-bound/index.js",
+      "bytes": 687
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/side-channel-weakmap/index.js",
+      "bytes": 2708
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/qs/lib/utils.js",
+      "bytes": 18537
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/qs/lib/formats.js",
+      "bytes": 633
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/qs/lib/parse.js",
+      "bytes": 19926
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/merge-descriptors/index.js",
+      "bytes": 616
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/express/lib/application.js",
+      "bytes": 13971
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/finalhandler/index.js",
+      "bytes": 5818
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/encodeurl/index.js",
+      "bytes": 1578
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/escape-html/index.js",
+      "bytes": 1362
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/parseurl/index.js",
+      "bytes": 2809
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/express/lib/view.js",
+      "bytes": 3809
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/express/lib/utils.js",
+      "bytes": 5293
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/content-type/index.js",
+      "bytes": 5002
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/etag/index.js",
+      "bytes": 2479
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/express/node_modules/mime-types/index.js",
+      "bytes": 4546
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/express/node_modules/mime-db/index.js",
+      "bytes": 189
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/express/node_modules/mime-types/mimeScore.js",
+      "bytes": 1497
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/proxy-addr/index.js",
+      "bytes": 7340
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/forwarded/index.js",
+      "bytes": 1578
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/ipaddr.js/lib/ipaddr.js",
+      "bytes": 19333
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/once/once.js",
+      "bytes": 935
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/wrappy/wrappy.js",
+      "bytes": 905
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/router/index.js",
+      "bytes": 15866
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/is-promise/index.js",
+      "bytes": 201
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/router/lib/layer.js",
+      "bytes": 4936
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/path-to-regexp/dist/index.js",
+      "bytes": 14528
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/router/lib/route.js",
+      "bytes": 4552
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/express/lib/request.js",
+      "bytes": 11688
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/accepts/index.js",
+      "bytes": 5253
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/negotiator/index.js",
+      "bytes": 2516
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/negotiator/lib/charset.js",
+      "bytes": 3081
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/negotiator/lib/encoding.js",
+      "bytes": 4155
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/negotiator/lib/language.js",
+      "bytes": 3409
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/negotiator/lib/mediaType.js",
+      "bytes": 5343
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/accepts/node_modules/mime-types/index.js",
+      "bytes": 4546
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/accepts/node_modules/mime-db/index.js",
+      "bytes": 189
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/accepts/node_modules/mime-types/mimeScore.js",
+      "bytes": 1497
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fresh/index.js",
+      "bytes": 2705
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/range-parser/index.js",
+      "bytes": 2900
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/express/lib/response.js",
+      "bytes": 24876
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/content-disposition/index.js",
+      "bytes": 10551
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/cookie-signature/index.js",
+      "bytes": 1413
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/cookie/index.js",
+      "bytes": 8166
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/send/index.js",
+      "bytes": 20341
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/send/node_modules/mime-types/index.js",
+      "bytes": 4546
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/send/node_modules/mime-db/index.js",
+      "bytes": 189
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/send/node_modules/mime-types/mimeScore.js",
+      "bytes": 1497
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/serve-static/index.js",
+      "bytes": 4489
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/index.js",
+      "bytes": 358
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/fs/index.js",
+      "bytes": 3835
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/universalify/index.js",
+      "bytes": 706
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/graceful-fs/graceful-fs.js",
+      "bytes": 12680
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/graceful-fs/polyfills.js",
+      "bytes": 10141
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/graceful-fs/legacy-streams.js",
+      "bytes": 2655
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/graceful-fs/clone.js",
+      "bytes": 496
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/copy/index.js",
+      "bytes": 146
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/copy/copy.js",
+      "bytes": 5988
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/mkdirs/index.js",
+      "bytes": 328
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/mkdirs/make-dir.js",
+      "bytes": 545
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/mkdirs/utils.js",
+      "bytes": 1655
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/path-exists/index.js",
+      "bytes": 263
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/util/utimes.js",
+      "bytes": 687
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/util/stat.js",
+      "bytes": 5225
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/util/async.js",
+      "bytes": 806
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/copy/copy-sync.js",
+      "bytes": 5929
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/empty/index.js",
+      "bytes": 747
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/remove/index.js",
+      "bytes": 331
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/ensure/index.js",
+      "bytes": 542
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/ensure/file.js",
+      "bytes": 1459
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/ensure/link.js",
+      "bytes": 1366
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/ensure/symlink.js",
+      "bytes": 2586
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/ensure/symlink-paths.js",
+      "bytes": 3103
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/ensure/symlink-type.js",
+      "bytes": 596
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/json/index.js",
+      "bytes": 508
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/json/jsonfile.js",
+      "bytes": 238
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/jsonfile/index.js",
+      "bytes": 2014
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/jsonfile/utils.js",
+      "bytes": 498
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/json/output-json.js",
+      "bytes": 277
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/output-file/index.js",
+      "bytes": 657
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/json/output-json-sync.js",
+      "bytes": 276
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/move/index.js",
+      "bytes": 146
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/move/move.js",
+      "bytes": 1523
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fs-extra/lib/move/move-sync.js",
+      "bytes": 1515
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/atlas-instance-service.ts",
+      "bytes": 7187
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/types.ts",
+      "bytes": 13054
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/packages/task-engine/dist/cjs/index.js",
+      "bytes": 1797
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/packages/task-engine/dist/cjs/types.js",
+      "bytes": 7235
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/packages/task-engine/dist/cjs/task-machine.js",
+      "bytes": 8729
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/packages/task-engine/dist/cjs/mission-machine.js",
+      "bytes": 19501
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/packages/task-engine/dist/cjs/result.js",
+      "bytes": 5899
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/packages/task-engine/dist/cjs/decomposition.js",
+      "bytes": 10445
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/packages/task-engine/dist/cjs/mission-queue.js",
+      "bytes": 2196
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/packages/task-engine/dist/cjs/delivery-gates.js",
+      "bytes": 5252
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/packages/task-engine/dist/cjs/goal-title.js",
+      "bytes": 3239
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/packages/task-engine/dist/cjs/mission-duplicate.js",
+      "bytes": 3451
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/packages/task-engine/dist/cjs/workspace-reclaim.js",
+      "bytes": 3339
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/packages/task-engine/dist/cjs/claim-lock.js",
+      "bytes": 8720
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/packages/task-engine/dist/cjs/persona-affinity.js",
+      "bytes": 6568
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/packages/task-engine/dist/cjs/self-authored-task.js",
+      "bytes": 4016
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/packages/task-engine/dist/cjs/pull-task.js",
+      "bytes": 624
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/packages/task-engine/dist/cjs/queue-reason.js",
+      "bytes": 6350
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/packages/task-engine/dist/cjs/worker-result.js",
+      "bytes": 13380
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/default-sandbox.ts",
+      "bytes": 5615
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/instance-loader.ts",
+      "bytes": 6751
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/instance-loader-mirror.ts",
+      "bytes": 10007
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/project/entity-scope.ts",
+      "bytes": 2616
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/delivery-lineage-node.ts",
+      "bytes": 4912
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/delivery-merge-node.ts",
+      "bytes": 6517
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/release-deploy-node.ts",
+      "bytes": 16375
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/escalation-chain.ts",
+      "bytes": 23011
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/needs-you/event-packet.ts",
+      "bytes": 12613
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/dispatch-policy-service.ts",
+      "bytes": 16261
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/dispatch-policy/index.ts",
+      "bytes": 1744
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/dispatch-policy/types.ts",
+      "bytes": 1869
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/dispatch-policy/defaults.ts",
+      "bytes": 2937
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/capability/index.ts",
+      "bytes": 1807
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/capability/types.ts",
+      "bytes": 2184
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/capability/tier.ts",
+      "bytes": 4792
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/capability/modality.ts",
+      "bytes": 4581
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/capability/registry.ts",
+      "bytes": 16704
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/labels/index.ts",
+      "bytes": 1216
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/labels/vocabulary.ts",
+      "bytes": 11393
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/capability/text.ts",
+      "bytes": 1752
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/capability/match.ts",
+      "bytes": 2278
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/capability/patch.ts",
+      "bytes": 21891
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/dispatch/fanout-gate.ts",
+      "bytes": 5397
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/dispatch-policy/internal.ts",
+      "bytes": 5593
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/dispatch-policy/validate.ts",
+      "bytes": 44180
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/dispatch-policy/diff.ts",
+      "bytes": 6062
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/dispatch-policy/mission-wip.ts",
+      "bytes": 2137
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/gap-ledger-core-bridge.ts",
+      "bytes": 3688
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/goal-service.ts",
+      "bytes": 19856
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/bus.ts",
+      "bytes": 3074
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/mitt/dist/mitt.js",
+      "bytes": 349
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/goal/index.ts",
+      "bytes": 3090
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/goal/score.ts",
+      "bytes": 3403
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/goal/hill-climb.ts",
+      "bytes": 7171
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/goal/program-climb.ts",
+      "bytes": 9649
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/review/index.ts",
+      "bytes": 1329
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/review/verdict.ts",
+      "bytes": 14612
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/task/worker-result.ts",
+      "bytes": 3669
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/review/review-task.ts",
+      "bytes": 10308
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/atlas-workspace-node.ts",
+      "bytes": 8846
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/capability-store.ts",
+      "bytes": 10603
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/context-file-node.ts",
+      "bytes": 8731
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/context-file.ts",
+      "bytes": 9238
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/copilot-events-archive-node.ts",
+      "bytes": 4014
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/default-sandbox-node.ts",
+      "bytes": 2635
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/gap-ledger-node.ts",
+      "bytes": 5364
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/gap-ledger.ts",
+      "bytes": 13853
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/label-store.ts",
+      "bytes": 8294
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/project-archive-node.ts",
+      "bytes": 4980
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/requirement-gate-node.ts",
+      "bytes": 4288
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/requirement-gate.ts",
+      "bytes": 29174
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/session-event-archive.ts",
+      "bytes": 8308
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/capacity.ts",
+      "bytes": 2191
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/capacity-limits.ts",
+      "bytes": 13232
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/exp-event-dao.ts",
+      "bytes": 8471
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/chat-history-dao.ts",
+      "bytes": 5241
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/game-save-dao.ts",
+      "bytes": 13331
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/character-id-map-dao.ts",
+      "bytes": 5187
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/instance-scope.ts",
+      "bytes": 3804
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/task-record-dao.ts",
+      "bytes": 56334
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/session-event-dao.ts",
+      "bytes": 8191
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/session-dao.ts",
+      "bytes": 12227
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/task-steer-audit-node.ts",
+      "bytes": 4976
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/program-service.ts",
+      "bytes": 16074
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/program-record-dao.ts",
+      "bytes": 8628
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/project-registry.ts",
+      "bytes": 23068
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/project-data-paths.ts",
+      "bytes": 7791
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/project-registry-node.ts",
+      "bytes": 8678
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/project-role-materializer.ts",
+      "bytes": 4546
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/character-record.ts",
+      "bytes": 7660
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/character/index.ts",
+      "bytes": 1948
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/character/delete-guard.ts",
+      "bytes": 3867
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/character/growth.ts",
+      "bytes": 2479
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/progression/curve.ts",
+      "bytes": 5383
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/character/name.ts",
+      "bytes": 3660
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/character/persona.ts",
+      "bytes": 3447
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/character/profile.ts",
+      "bytes": 14674
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/character/unit-projection.ts",
+      "bytes": 2016
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/character/manager.ts",
+      "bytes": 25729
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/store.ts",
+      "bytes": 11570
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/info-layer.ts",
+      "bytes": 3745
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/theme/visual-spec.ts",
+      "bytes": 24093
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/locale.ts",
+      "bytes": 2263
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/unit/selection.ts",
+      "bytes": 6240
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/roster-materializer.ts",
+      "bytes": 10370
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/project-context-loader.ts",
+      "bytes": 22568
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/character-id-rewrite.ts",
+      "bytes": 30384
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/review-service.ts",
+      "bytes": 28151
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/task/index.ts",
+      "bytes": 2003
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/task/machine.ts",
+      "bytes": 1691
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/task/manager.ts",
+      "bytes": 30881
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/task/claim.ts",
+      "bytes": 8174
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/task/driver.ts",
+      "bytes": 2702
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/task/pipeline.ts",
+      "bytes": 7028
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/task/wake-ticket.ts",
+      "bytes": 8981
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/task/queue-reason.ts",
+      "bytes": 1832
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/delivery-gate-service.ts",
+      "bytes": 34779
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/pipeline/gate-executor.ts",
+      "bytes": 6078
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/pipeline/gate-table.ts",
+      "bytes": 16886
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/node-process.ts",
+      "bytes": 9750
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-execution-environment.ts",
+      "bytes": 2596
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/pid-namespace-command.ts",
+      "bytes": 10833
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/sandbox-availability.ts",
+      "bytes": 3203
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/sandbox-whitelist.ts",
+      "bytes": 8195
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/claude-transcript.ts",
+      "bytes": 9136
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/transport.ts",
+      "bytes": 9513
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/runtime-paths.ts",
+      "bytes": 4629
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-workspace-lifecycle-node.ts",
+      "bytes": 69812
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-delivery.ts",
+      "bytes": 1595
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-delivery-node.ts",
+      "bytes": 28084
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-delivery-coupling.ts",
+      "bytes": 10448
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/workspace-lifecycle-ledger-node.ts",
+      "bytes": 12105
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/workspace/workspace-lifecycle.ts",
+      "bytes": 2094
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-claim-credential.ts",
+      "bytes": 25110
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-reference-files-node.ts",
+      "bytes": 7599
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-result-node.ts",
+      "bytes": 36151
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/eval-optimize-loop.ts",
+      "bytes": 84682
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/worker-context.ts",
+      "bytes": 15067
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-artifacts.ts",
+      "bytes": 17522
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-envelope-read.ts",
+      "bytes": 4609
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-result.ts",
+      "bytes": 1537
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-service.ts",
+      "bytes": 239315
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/mission/index.ts",
+      "bytes": 1896
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/mission/dualtrack.ts",
+      "bytes": 13410
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/mission/machine.ts",
+      "bytes": 6066
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/mission/lineage.ts",
+      "bytes": 9717
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/mission/manager.ts",
+      "bytes": 64898
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/mission/reevaluation.ts",
+      "bytes": 4557
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/mission/queue.ts",
+      "bytes": 1408
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/mission/wip.ts",
+      "bytes": 8609
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/session/index.ts",
+      "bytes": 1936
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/session/types.ts",
+      "bytes": 3919
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/session/machine.ts",
+      "bytes": 15639
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/session/title-provider.ts",
+      "bytes": 4871
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/session/compress.ts",
+      "bytes": 29030
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/session/context-replay.ts",
+      "bytes": 9230
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/session/reference.ts",
+      "bytes": 15418
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/session/manager.ts",
+      "bytes": 28331
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/rate-limit-breaker.ts",
+      "bytes": 10464
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/dispatch-cwd.ts",
+      "bytes": 2164
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/exp-config.ts",
+      "bytes": 1687
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/progression/index.ts",
+      "bytes": 1474
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/progression/weights.ts",
+      "bytes": 1584
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/progression/unlocks.ts",
+      "bytes": 4537
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/project-context.ts",
+      "bytes": 21523
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/stratix-context.ts",
+      "bytes": 13634
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/pull-affinity.ts",
+      "bytes": 3512
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/session-reference.ts",
+      "bytes": 7385
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-artifact-rescue.ts",
+      "bytes": 2112
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-claim-lock-service.ts",
+      "bytes": 12856
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/self-authored-task-service.ts",
+      "bytes": 8229
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-continuation-store.ts",
+      "bytes": 8636
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-delivery-queue.ts",
+      "bytes": 5184
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-session-recorder.ts",
+      "bytes": 11105
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-workspace-lifecycle.ts",
+      "bytes": 2304
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/wip-touched-files.ts",
+      "bytes": 11641
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/team-plan.ts",
+      "bytes": 40680
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/team-plan-execution.ts",
+      "bytes": 27331
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/worker-context-resolver.ts",
+      "bytes": 13287
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/dispatch/index.ts",
+      "bytes": 1712
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/dispatch/delivery-contract.ts",
+      "bytes": 2037
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/dispatch/match.ts",
+      "bytes": 26096
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/dispatch/pump.ts",
+      "bytes": 36941
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/dispatch/session-reuse.ts",
+      "bytes": 2268
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-data-store/OpenClawConnectionStore.ts",
+      "bytes": 11333
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-data-store/types.ts",
+      "bytes": 3033
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-database/index.ts",
+      "bytes": 3120
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-database/StratixDatabase.ts",
+      "bytes": 86437
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-database/schema-version.ts",
+      "bytes": 1281
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-database/sqlite-adapter.ts",
+      "bytes": 10775
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/sql.js/dist/sql-wasm.js",
+      "bytes": 46406
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-database/AgentRepository.ts",
+      "bytes": 6602
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-database/SkillRepository.ts",
+      "bytes": 15171
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-database/AgentCapabilityRepository.ts",
+      "bytes": 7773
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/utils/id.ts",
+      "bytes": 1884
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-database/TaskFlowRepository.ts",
+      "bytes": 9039
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-database/AuditLogRepository.ts",
+      "bytes": 10841
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-database/AgentChatMessageRepository.ts",
+      "bytes": 5057
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-nocodb/index.ts",
+      "bytes": 1425
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-nocodb/NocoDBService.ts",
+      "bytes": 11442
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-orchestration/OrchestrationSync.ts",
+      "bytes": 10052
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-orchestration/background/BackgroundAgentService.ts",
+      "bytes": 17186
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-orchestration/background/AgentCheckpoint.ts",
+      "bytes": 7186
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-orchestration/messaging/AgentMessageRouter.ts",
+      "bytes": 11368
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-orchestration/messaging/AgentMessageStore.ts",
+      "bytes": 12980
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-orchestration/messaging/ConversationConstraints.ts",
+      "bytes": 14770
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-orchestration/task-queue/TaskQueueService.ts",
+      "bytes": 21754
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-orchestration/zone/ZoneCoordinatorEvents.ts",
+      "bytes": 4240
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/agent/AgentOrchestrationService.ts",
+      "bytes": 13447
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/agent/AgentRouter.ts",
+      "bytes": 8826
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-lra-bridge/LRAClient.ts",
+      "bytes": 7260
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/axios/dist/node/axios.cjs",
+      "bytes": 261371
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/form-data/lib/form_data.js",
+      "bytes": 15084
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/combined-stream/lib/combined_stream.js",
+      "bytes": 4687
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/delayed-stream/lib/delayed_stream.js",
+      "bytes": 2319
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/mime-types/index.js",
+      "bytes": 3663
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/mime-db/index.js",
+      "bytes": 189
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/asynckit/index.js",
+      "bytes": 156
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/asynckit/parallel.js",
+      "bytes": 1017
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/asynckit/lib/iterate.js",
+      "bytes": 1794
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/asynckit/lib/async.js",
+      "bytes": 599
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/asynckit/lib/defer.js",
+      "bytes": 441
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/asynckit/lib/abort.js",
+      "bytes": 497
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/asynckit/lib/state.js",
+      "bytes": 941
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/asynckit/lib/terminator.js",
+      "bytes": 533
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/asynckit/serial.js",
+      "bytes": 501
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/asynckit/serialOrdered.js",
+      "bytes": 1751
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/es-set-tostringtag/index.js",
+      "bytes": 1213
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/has-tostringtag/shams.js",
+      "bytes": 189
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/form-data/lib/populate.js",
+      "bytes": 232
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/axios/node_modules/https-proxy-agent/dist/index.js",
+      "bytes": 579
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/axios/node_modules/https-proxy-agent/dist/agent.js",
+      "bytes": 7841
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/axios/node_modules/agent-base/dist/src/index.js",
+      "bytes": 7910
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/axios/node_modules/agent-base/dist/src/promisify.js",
+      "bytes": 495
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/axios/node_modules/https-proxy-agent/dist/parse-proxy-response.js",
+      "bytes": 2460
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/follow-redirects/index.js",
+      "bytes": 21537
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/follow-redirects/debug.js",
+      "bytes": 315
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/apiKeyStore.ts",
+      "bytes": 7575
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/electron/index.js",
+      "bytes": 659
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/agent/agents/LLMAgent.ts",
+      "bytes": 13502
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/budget/BudgetController.ts",
+      "bytes": 5103
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-openclaw-adapter/index.ts",
+      "bytes": 4299
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-openclaw-adapter/ConnectionPool.ts",
+      "bytes": 15331
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/config/defaults.ts",
+      "bytes": 2274
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-openclaw-adapter/LocalOpenClawAdapter.ts",
+      "bytes": 10596
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-openclaw-adapter/RemoteOpenClawAdapter.ts",
+      "bytes": 7298
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-openclaw-adapter/GatewayOpenClawAdapter.ts",
+      "bytes": 21384
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-openclaw-adapter/WebSocketOpenClawAdapter.ts",
+      "bytes": 19985
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/ws/index.js",
+      "bytes": 796
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/ws/lib/stream.js",
+      "bytes": 4204
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/ws/lib/websocket.js",
+      "bytes": 39737
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/ws/lib/permessage-deflate.js",
+      "bytes": 14626
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/ws/lib/buffer-util.js",
+      "bytes": 3555
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/ws/lib/constants.js",
+      "bytes": 503
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/ws/lib/limiter.js",
+      "bytes": 1034
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/ws/lib/receiver.js",
+      "bytes": 18201
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/ws/lib/validation.js",
+      "bytes": 3903
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/ws/lib/sender.js",
+      "bytes": 16962
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/ws/lib/event-target.js",
+      "bytes": 7321
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/ws/lib/extension.js",
+      "bytes": 6183
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/ws/lib/subprotocol.js",
+      "bytes": 1498
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/ws/lib/websocket-server.js",
+      "bytes": 17167
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/agent/agents/OpenClawAgent.ts",
+      "bytes": 13879
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/agent-runtime/AgentRuntimeService.ts",
+      "bytes": 15485
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/EnhancedStratixAgent.ts",
+      "bytes": 26562
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/StratixAgent.ts",
+      "bytes": 19665
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/AutoSaver.ts",
+      "bytes": 2945
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/BuiltinSkills.ts",
+      "bytes": 14393
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/HealthChecker.ts",
+      "bytes": 3720
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/LLMConnector.ts",
+      "bytes": 19629
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/index.js",
+      "bytes": 3744
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/client.js",
+      "bytes": 29153
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/internal/tslib.js",
+      "bytes": 3089
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/internal/utils/uuid.js",
+      "bytes": 754
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/internal/utils/values.js",
+      "bytes": 4065
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/core/error.js",
+      "bytes": 4377
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/internal/errors.js",
+      "bytes": 1539
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/internal/utils/sleep.js",
+      "bytes": 317
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/internal/detect-platform.js",
+      "bytes": 6200
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/version.js",
+      "bytes": 194
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/internal/shims.js",
+      "bytes": 3434
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/internal/request-options.js",
+      "bytes": 474
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/core/pagination.js",
+      "bytes": 5835
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/internal/parse.js",
+      "bytes": 2593
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/core/streaming.js",
+      "bytes": 10631
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/internal/decoders/line.js",
+      "bytes": 5526
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/internal/utils/bytes.js",
+      "bytes": 922
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/internal/utils/log.js",
+      "bytes": 2892
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/core/api-promise.js",
+      "bytes": 3185
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/core/uploads.js",
+      "bytes": 299
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/internal/to-file.js",
+      "bytes": 3938
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/internal/uploads.js",
+      "bytes": 6567
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/resources/index.js",
+      "bytes": 1017
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/resources/shared.js",
+      "bytes": 198
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/resources/beta/beta.js",
+      "bytes": 1265
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/core/resource.js",
+      "bytes": 350
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/resources/beta/files.js",
+      "bytes": 3951
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/internal/headers.js",
+      "bytes": 2733
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/lib/stainless-helper-header.js",
+      "bytes": 2522
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/internal/utils/path.js",
+      "bytes": 3506
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/resources/beta/models.js",
+      "bytes": 2117
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/resources/beta/messages/messages.js",
+      "bytes": 7480
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/error.js",
+      "bytes": 269
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/internal/constants.js",
+      "bytes": 625
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/lib/beta-parser.js",
+      "bytes": 2959
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/lib/BetaMessageStream.js",
+      "bytes": 31897
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/_vendor/partial-json-parser/parser.js",
+      "bytes": 6598
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/streaming.js",
+      "bytes": 281
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/lib/tools/BetaToolRunner.js",
+      "bytes": 19102
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/lib/tools/ToolError.js",
+      "bytes": 1245
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/lib/tools/CompactionControl.js",
+      "bytes": 1599
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/resources/beta/messages/batches.js",
+      "bytes": 7794
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/internal/decoders/jsonl.js",
+      "bytes": 1550
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/resources/beta/skills/skills.js",
+      "bytes": 3285
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/resources/beta/skills/versions.js",
+      "bytes": 3334
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/resources/completions.js",
+      "bytes": 922
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/resources/messages/messages.js",
+      "bytes": 5695
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/lib/MessageStream.js",
+      "bytes": 29827
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/lib/parser.js",
+      "bytes": 2159
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/resources/messages/batches.js",
+      "bytes": 5924
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/resources/models.js",
+      "bytes": 1747
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@anthropic-ai/sdk/internal/utils/env.js",
+      "bytes": 719
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/index.js",
+      "bytes": 3664
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/client.js",
+      "bytes": 30430
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/tslib.js",
+      "bytes": 3089
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/utils/uuid.js",
+      "bytes": 754
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/utils/values.js",
+      "bytes": 3820
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/core/error.js",
+      "bytes": 5289
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/errors.js",
+      "bytes": 1539
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/utils/sleep.js",
+      "bytes": 317
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/detect-platform.js",
+      "bytes": 6200
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/version.js",
+      "bytes": 194
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/shims.js",
+      "bytes": 3431
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/request-options.js",
+      "bytes": 474
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/utils/query.js",
+      "bytes": 438
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/qs/stringify.js",
+      "bytes": 11595
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/qs/utils.js",
+      "bytes": 7618
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/qs/formats.js",
+      "bytes": 533
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/core/pagination.js",
+      "bytes": 5029
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/parse.js",
+      "bytes": 2685
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/core/streaming.js",
+      "bytes": 10845
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/decoders/line.js",
+      "bytes": 5526
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/utils/bytes.js",
+      "bytes": 922
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/utils/log.js",
+      "bytes": 2838
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/core/api-promise.js",
+      "bytes": 3183
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/core/uploads.js",
+      "bytes": 299
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/to-file.js",
+      "bytes": 3721
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/uploads.js",
+      "bytes": 6151
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/index.js",
+      "bytes": 4210
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/chat/index.js",
+      "bytes": 549
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/chat/chat.js",
+      "bytes": 715
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/core/resource.js",
+      "bytes": 350
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/chat/completions/completions.js",
+      "bytes": 5404
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/chat/completions/messages.js",
+      "bytes": 1222
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/utils/path.js",
+      "bytes": 3503
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/lib/ChatCompletionRunner.js",
+      "bytes": 1046
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/lib/AbstractChatCompletionRunner.js",
+      "bytes": 15181
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/error.js",
+      "bytes": 269
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/lib/parser.js",
+      "bytes": 6786
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/lib/chatCompletionUtils.js",
+      "bytes": 520
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/lib/EventStream.js",
+      "bytes": 10080
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/lib/RunnableFunction.js",
+      "bytes": 629
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/lib/ChatCompletionStreamingRunner.js",
+      "bytes": 1035
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/lib/ChatCompletionStream.js",
+      "bytes": 25693
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/_vendor/partial-json-parser/parser.js",
+      "bytes": 8546
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/streaming.js",
+      "bytes": 281
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/chat/completions/index.js",
+      "bytes": 694
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/shared.js",
+      "bytes": 198
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/audio/audio.js",
+      "bytes": 1177
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/audio/speech.js",
+      "bytes": 1151
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/headers.js",
+      "bytes": 2745
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/audio/transcriptions.js",
+      "bytes": 793
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/audio/translations.js",
+      "bytes": 694
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/batches.js",
+      "bytes": 1442
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/beta/beta.js",
+      "bytes": 1353
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/beta/assistants.js",
+      "bytes": 2346
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/beta/realtime/realtime.js",
+      "bytes": 1156
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/beta/realtime/sessions.js",
+      "bytes": 1218
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/beta/realtime/transcription-sessions.js",
+      "bytes": 1379
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/beta/chatkit/chatkit.js",
+      "bytes": 892
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/beta/chatkit/sessions.js",
+      "bytes": 1572
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/beta/chatkit/threads.js",
+      "bytes": 2713
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/beta/threads/threads.js",
+      "bytes": 3769
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/beta/threads/messages.js",
+      "bytes": 2995
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/beta/threads/runs/runs.js",
+      "bytes": 7702
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/beta/threads/runs/steps.js",
+      "bytes": 1728
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/lib/AssistantStream.js",
+      "bytes": 28889
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/utils.js",
+      "bytes": 653
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/utils/base64.js",
+      "bytes": 2342
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/internal/utils/env.js",
+      "bytes": 719
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/completions.js",
+      "bytes": 670
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/containers/containers.js",
+      "bytes": 1640
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/containers/files/files.js",
+      "bytes": 2166
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/containers/files/content.js",
+      "bytes": 900
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/conversations/conversations.js",
+      "bytes": 1578
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/conversations/items.js",
+      "bytes": 1744
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/embeddings.js",
+      "bytes": 2610
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/evals/evals.js",
+      "bytes": 2145
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/evals/runs/runs.js",
+      "bytes": 2215
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/evals/runs/output-items.js",
+      "bytes": 1154
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/files.js",
+      "bytes": 3770
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/fine-tuning/fine-tuning.js",
+      "bytes": 1354
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/fine-tuning/methods.js",
+      "bytes": 355
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/fine-tuning/alpha/alpha.js",
+      "bytes": 663
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/fine-tuning/alpha/graders.js",
+      "bytes": 1453
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/fine-tuning/checkpoints/checkpoints.js",
+      "bytes": 739
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/fine-tuning/checkpoints/permissions.js",
+      "bytes": 3491
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/fine-tuning/jobs/jobs.js",
+      "bytes": 4101
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/fine-tuning/jobs/checkpoints.js",
+      "bytes": 1130
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/graders/graders.js",
+      "bytes": 723
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/graders/grader-models.js",
+      "bytes": 381
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/images.js",
+      "bytes": 1280
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/models.js",
+      "bytes": 1280
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/moderations.js",
+      "bytes": 757
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/realtime/realtime.js",
+      "bytes": 927
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/realtime/calls.js",
+      "bytes": 2434
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/realtime/client-secrets.js",
+      "bytes": 1526
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/responses/responses.js",
+      "bytes": 4060
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/lib/ResponsesParser.js",
+      "bytes": 5622
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/lib/responses/ResponseStream.js",
+      "bytes": 12322
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/responses/input-items.js",
+      "bytes": 993
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/responses/input-tokens.js",
+      "bytes": 791
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/skills/skills.js",
+      "bytes": 2027
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/skills/content.js",
+      "bytes": 825
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/skills/versions/versions.js",
+      "bytes": 1883
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/skills/versions/content.js",
+      "bytes": 898
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/uploads/uploads.js",
+      "bytes": 3262
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/uploads/parts.js",
+      "bytes": 1352
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/vector-stores/vector-stores.js",
+      "bytes": 3201
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/vector-stores/file-batches.js",
+      "bytes": 6064
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/lib/Util.js",
+      "bytes": 950
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/vector-stores/files.js",
+      "bytes": 6149
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/videos.js",
+      "bytes": 3194
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/webhooks.js",
+      "bytes": 312
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/webhooks/index.js",
+      "bytes": 306
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/resources/webhooks/webhooks.js",
+      "bytes": 5548
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/openai/azure.js",
+      "bytes": 5441
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/retry/index.ts",
+      "bytes": 1552
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/retry/RetryPolicyEngine.ts",
+      "bytes": 10706
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/retry/types.ts",
+      "bytes": 2009
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/MemoryManager.ts",
+      "bytes": 9257
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/MetricsCollector.ts",
+      "bytes": 3706
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/PromptBuilder.ts",
+      "bytes": 8701
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/RateLimiter.ts",
+      "bytes": 3136
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/SessionManager.ts",
+      "bytes": 10211
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/SkillRegistry.ts",
+      "bytes": 13870
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/SkillTrigger.ts",
+      "bytes": 4840
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/StorageManager.ts",
+      "bytes": 7756
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/TokenManager.ts",
+      "bytes": 6289
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/ToolUseLoop.ts",
+      "bytes": 16397
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/SkillAuditLogger.ts",
+      "bytes": 8677
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/executors/index.ts",
+      "bytes": 4320
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/executors/HttpSkillExecutor.ts",
+      "bytes": 8317
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/SafetyValidator.ts",
+      "bytes": 9929
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/executors/BuiltinSkillExecutor.ts",
+      "bytes": 10998
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/executors/FileSystemSkillExecutor.ts",
+      "bytes": 12169
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/executors/CodeSandboxSkillExecutor.ts",
+      "bytes": 22984
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/executors/BashSkillExecutor.ts",
+      "bytes": 3960
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/executors/DefaultSkillExecutor.ts",
+      "bytes": 1734
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/EnhancedPromptBuilder.ts",
+      "bytes": 35991
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/HandlebarsPromptEngine.ts",
+      "bytes": 7904
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/lib/index.js",
+      "bytes": 814
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars.js",
+      "bytes": 4900
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars.runtime.js",
+      "bytes": 4606
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/base.js",
+      "bytes": 9641
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/utils.js",
+      "bytes": 10619
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/exception.js",
+      "bytes": 6405
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/helpers.js",
+      "bytes": 4000
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/helpers/block-helper-missing.js",
+      "bytes": 3831
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/helpers/each.js",
+      "bytes": 11772
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/helpers/helper-missing.js",
+      "bytes": 2013
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/helpers/if.js",
+      "bytes": 4458
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/helpers/log.js",
+      "bytes": 2507
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/helpers/lookup.js",
+      "bytes": 1244
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/helpers/with.js",
+      "bytes": 3759
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/decorators.js",
+      "bytes": 1000
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/decorators/inline.js",
+      "bytes": 2696
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/logger.js",
+      "bytes": 3883
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/internal/proto-access.js",
+      "bytes": 11057
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/safe-string.js",
+      "bytes": 1164
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/runtime.js",
+      "bytes": 49189
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/internal/wrapHelper.js",
+      "bytes": 2192
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/no-conflict.js",
+      "bytes": 2507
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/compiler/ast.js",
+      "bytes": 3425
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/compiler/base.js",
+      "bytes": 3926
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/compiler/parser.js",
+      "bytes": 205666
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/compiler/whitespace-control.js",
+      "bytes": 24212
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/compiler/visitor.js",
+      "bytes": 15292
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/compiler/node-types.js",
+      "bytes": 2235
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/compiler/helpers.js",
+      "bytes": 19212
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/compiler/compiler.js",
+      "bytes": 73950
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/compiler/javascript-compiler.js",
+      "bytes": 124570
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/compiler/code-gen.js",
+      "bytes": 21565
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/source-map/source-map.js",
+      "bytes": 405
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/source-map/lib/source-map-generator.js",
+      "bytes": 14356
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/source-map/lib/base64-vlq.js",
+      "bytes": 4714
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/source-map/lib/base64.js",
+      "bytes": 1540
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/source-map/lib/util.js",
+      "bytes": 12938
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/source-map/lib/array-set.js",
+      "bytes": 3197
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/source-map/lib/mapping-list.js",
+      "bytes": 2339
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/source-map/lib/source-map-consumer.js",
+      "bytes": 40562
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/source-map/lib/binary-search.js",
+      "bytes": 4249
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/source-map/lib/quick-sort.js",
+      "bytes": 3616
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/source-map/lib/source-node.js",
+      "bytes": 13808
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/handlebars/dist/cjs/handlebars/compiler/printer.js",
+      "bytes": 18175
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/templates/helpers/index.ts",
+      "bytes": 5830
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/EvolutionManager.ts",
+      "bytes": 15210
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/ReflectionManager.ts",
+      "bytes": 7254
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/WorkflowExecutor.ts",
+      "bytes": 9822
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/mixins/MixinComposer.ts",
+      "bytes": 12439
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/runtime/SessionRuntime.ts",
+      "bytes": 15395
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/state/StratixStateStore.ts",
+      "bytes": 6563
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/runtime/TranscriptStore.ts",
+      "bytes": 8701
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/agent.ts",
+      "bytes": 27280
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/index.ts",
+      "bytes": 5039
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/types.ts",
+      "bytes": 949
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/types/template.ts",
+      "bytes": 3831
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/types/soul.ts",
+      "bytes": 956
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/LLMConnectionPool.ts",
+      "bytes": 3793
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/AgentExporter.ts",
+      "bytes": 4546
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/CredentialManager.ts",
+      "bytes": 3234
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/SharedMemoryCache.ts",
+      "bytes": 4015
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/core/StratixAgentManager.ts",
+      "bytes": 5572
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-agent/parsers/AgencyAgentsParser.ts",
+      "bytes": 30177
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/executor/index.ts",
+      "bytes": 1523
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/executor/OpenClawExecutor.ts",
+      "bytes": 9153
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/executor/ExecutorFactory.ts",
+      "bytes": 3987
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/executor/StratixAgentExecutor.ts",
+      "bytes": 11675
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/config/provider-config.ts",
+      "bytes": 2964
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/utils/OpenAIEndpointBuilder.ts",
+      "bytes": 4712
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/schemas/index.ts",
+      "bytes": 12984
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/index.cjs",
+      "bytes": 2132
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/classic/external.cjs",
+      "bytes": 7551
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/core/index.cjs",
+      "bytes": 3500
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/core/core.cjs",
+      "bytes": 7518
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/core/util.cjs",
+      "bytes": 37609
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/core/parse.cjs",
+      "bytes": 11002
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/core/errors.cjs",
+      "bytes": 12821
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/core/schemas.cjs",
+      "bytes": 110819
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/core/checks.cjs",
+      "bytes": 21688
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/core/regexes.cjs",
+      "bytes": 14419
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/core/doc.cjs",
+      "bytes": 2029
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/core/versions.cjs",
+      "bytes": 796
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/core/memoizer.cjs",
+      "bytes": 14420
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/index.cjs",
+      "bytes": 11695
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/ar.cjs",
+      "bytes": 5903
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/az.cjs",
+      "bytes": 5754
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/be.cjs",
+      "bytes": 7369
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/bg.cjs",
+      "bytes": 6460
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/bn.cjs",
+      "bytes": 5807
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/ca.cjs",
+      "bytes": 6048
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/ckb.cjs",
+      "bytes": 6459
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/cs.cjs",
+      "bytes": 6001
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/da.cjs",
+      "bytes": 6152
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/de.cjs",
+      "bytes": 5930
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/el.cjs",
+      "bytes": 6070
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/en.cjs",
+      "bytes": 6478
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/eo.cjs",
+      "bytes": 5944
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/es.cjs",
+      "bytes": 6730
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/fa.cjs",
+      "bytes": 5905
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/fi.cjs",
+      "bytes": 6143
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/fr.cjs",
+      "bytes": 6544
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/fr-CA.cjs",
+      "bytes": 5889
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/gu.cjs",
+      "bytes": 5868
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/he.cjs",
+      "bytes": 12710
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/hi.cjs",
+      "bytes": 5822
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/hr.cjs",
+      "bytes": 6345
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/hu.cjs",
+      "bytes": 5945
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/hy.cjs",
+      "bytes": 7152
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/id.cjs",
+      "bytes": 5935
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/is.cjs",
+      "bytes": 5924
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/it.cjs",
+      "bytes": 5951
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/ja.cjs",
+      "bytes": 5442
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/ka.cjs",
+      "bytes": 6073
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/kh.cjs",
+      "bytes": 430
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/km.cjs",
+      "bytes": 5979
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/kn.cjs",
+      "bytes": 6222
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/ko.cjs",
+      "bytes": 5679
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/lt.cjs",
+      "bytes": 9308
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/mk.cjs",
+      "bytes": 5905
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/ms.cjs",
+      "bytes": 5850
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/ne.cjs",
+      "bytes": 5811
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/nl.cjs",
+      "bytes": 6113
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/nn.cjs",
+      "bytes": 5836
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/no.cjs",
+      "bytes": 5850
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/ota.cjs",
+      "bytes": 5816
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/ps.cjs",
+      "bytes": 5802
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/pl.cjs",
+      "bytes": 6238
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/pt.cjs",
+      "bytes": 8155
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/pt-BR.cjs",
+      "bytes": 8155
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/ro.cjs",
+      "bytes": 5994
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/ru.cjs",
+      "bytes": 7418
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/sk.cjs",
+      "bytes": 6012
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/sl.cjs",
+      "bytes": 5910
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/sv.cjs",
+      "bytes": 5969
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/ta.cjs",
+      "bytes": 6116
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/tg.cjs",
+      "bytes": 6104
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/th.cjs",
+      "bytes": 6011
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/tk.cjs",
+      "bytes": 5590
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/tr.cjs",
+      "bytes": 5736
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/ua.cjs",
+      "bytes": 430
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/uk.cjs",
+      "bytes": 6024
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/ur.cjs",
+      "bytes": 5935
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/uz.cjs",
+      "bytes": 5948
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/vi.cjs",
+      "bytes": 5835
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/zh-CN.cjs",
+      "bytes": 5322
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/zh-TW.cjs",
+      "bytes": 5334
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/locales/yo.cjs",
+      "bytes": 5648
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/core/registries.cjs",
+      "bytes": 2345
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/core/compile.cjs",
+      "bytes": 94099
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/core/api.cjs",
+      "bytes": 33284
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/core/to-json-schema.cjs",
+      "bytes": 30140
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/core/json-schema-processors.cjs",
+      "bytes": 40719
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/core/json-schema-generator.cjs",
+      "bytes": 4751
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/core/json-schema.cjs",
+      "bytes": 705
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/classic/schemas.cjs",
+      "bytes": 59487
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/classic/checks.cjs",
+      "bytes": 4786
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/classic/parse.cjs",
+      "bytes": 3231
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/classic/errors.cjs",
+      "bytes": 4316
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/classic/compat.cjs",
+      "bytes": 3230
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/classic/from-json-schema.cjs",
+      "bytes": 40022
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/classic/iso.cjs",
+      "bytes": 2949
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/classic/deep-partial.cjs",
+      "bytes": 2341
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/core/visit.cjs",
+      "bytes": 8577
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/classic/in-out.cjs",
+      "bytes": 4033
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/zod/v4/classic/coerce.cjs",
+      "bytes": 2400
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/utils/index.ts",
+      "bytes": 2656
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/utils/StratixIdGenerator.ts",
+      "bytes": 4013
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/utils/StratixEventBuilder.ts",
+      "bytes": 5652
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/utils/StratixConfigValidator.ts",
+      "bytes": 17205
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/utils/StratixRequestHelper.ts",
+      "bytes": 5017
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/dataStoreService.ts",
+      "bytes": 5278
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-data-store/index.ts",
+      "bytes": 3786
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-data-store/BackupManager.ts",
+      "bytes": 6554
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-data-store/LogStore.ts",
+      "bytes": 4816
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-data-store/StratixDataStore.ts",
+      "bytes": 15404
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-data-store/TemplateLibrary.ts",
+      "bytes": 10184
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/agentOrchestration.ts",
+      "bytes": 11049
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/agentTask.ts",
+      "bytes": 13005
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/atlas.ts",
+      "bytes": 18315
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/command.ts",
+      "bytes": 9353
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/command/index.ts",
+      "bytes": 1743
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/command/CommandOrchestrator.ts",
+      "bytes": 3205
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/command/types.ts",
+      "bytes": 964
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-core/command/CommandSourceAdapter.ts",
+      "bytes": 4625
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/command-transformer/CommandTransformer.ts",
+      "bytes": 2594
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/copilot-events.ts",
+      "bytes": 3435
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/escalation-chain.ts",
+      "bytes": 3369
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/drivers.ts",
+      "bytes": 4845
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/lra.ts",
+      "bytes": 10665
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/lra/LRAService.ts",
+      "bytes": 11467
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/chokidar/index.js",
+      "bytes": 28375
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/readdirp/index.js",
+      "bytes": 8876
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/picomatch/index.js",
+      "bytes": 60
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/picomatch/lib/picomatch.js",
+      "bytes": 9956
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/picomatch/lib/scan.js",
+      "bytes": 9189
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/picomatch/lib/utils.js",
+      "bytes": 1885
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/picomatch/lib/constants.js",
+      "bytes": 4563
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/picomatch/lib/parse.js",
+      "bytes": 33950
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/anymatch/index.js",
+      "bytes": 3180
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/normalize-path/index.js",
+      "bytes": 1024
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/chokidar/node_modules/glob-parent/index.js",
+      "bytes": 1120
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/is-glob/index.js",
+      "bytes": 3628
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/is-extglob/index.js",
+      "bytes": 441
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/braces/index.js",
+      "bytes": 4380
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/braces/lib/stringify.js",
+      "bytes": 708
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/braces/lib/utils.js",
+      "bytes": 2518
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/braces/lib/compile.js",
+      "bytes": 1501
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/fill-range/index.js",
+      "bytes": 6406
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/to-regex-range/index.js",
+      "bytes": 6481
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/is-number/index.js",
+      "bytes": 411
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/braces/lib/expand.js",
+      "bytes": 2797
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/braces/lib/parse.js",
+      "bytes": 6899
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/braces/lib/constants.js",
+      "bytes": 1589
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/chokidar/lib/nodefs-handler.js",
+      "bytes": 20067
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/is-binary-path/index.js",
+      "bytes": 239
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/binary-extensions/index.js",
+      "bytes": 54
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/chokidar/lib/constants.js",
+      "bytes": 1878
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/chokidar/lib/fsevents-handler.js",
+      "bytes": 16368
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/needs-you.ts",
+      "bytes": 4342
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/governance.ts",
+      "bytes": 96399
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/needs-you/index.ts",
+      "bytes": 1640
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/needs-you/needs-you-summary.ts",
+      "bytes": 24271
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/needs-you/unmatched-inbox.ts",
+      "bytes": 5441
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/needs-you/delivery-lineage.ts",
+      "bytes": 2962
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/args.ts",
+      "bytes": 9248
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/envelope.ts",
+      "bytes": 21638
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/common.ts",
+      "bytes": 9371
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/mission.ts",
+      "bytes": 222919
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/worker-record.ts",
+      "bytes": 13785
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/dualtrack-store.ts",
+      "bytes": 7028
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/mission-metadata-store.ts",
+      "bytes": 11374
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/unit-roster.ts",
+      "bytes": 8680
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/pull.ts",
+      "bytes": 111424
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/dispatch-instance-stagger.ts",
+      "bytes": 6211
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/openclaw.ts",
+      "bytes": 39923
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/openclaw/OpenClawConnectionManager.ts",
+      "bytes": 10582
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/openclaw/OpenClawProxyManager.ts",
+      "bytes": 20581
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/openclaw/ServerDeviceIdentityManager.ts",
+      "bytes": 9460
+    },
+    {
+      "file": "/home/hotjp/Work/stratix-autopilot/node_modules/@noble/ed25519/index.js",
+      "bytes": 33824
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/client.ts",
+      "bytes": 6524
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/types/api.ts",
+      "bytes": 7321
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/preferences.ts",
+      "bytes": 8232
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/backend-preferences.ts",
+      "bytes": 1310
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/preferences.ts",
+      "bytes": 4491
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/copilot-model-service.ts",
+      "bytes": 8736
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/custom-api-transport.ts",
+      "bytes": 16415
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/rate-limit.ts",
+      "bytes": 3178
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/session-storage.ts",
+      "bytes": 10424
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/skill.ts",
+      "bytes": 27148
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/storage.ts",
+      "bytes": 13307
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/tasks.ts",
+      "bytes": 18467
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/team-plans.ts",
+      "bytes": 10819
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/template.ts",
+      "bytes": 17327
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/routes/texture.ts",
+      "bytes": 8842
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/websocket/StatusSync.ts",
+      "bytes": 12149
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/websocket/world-sync/endpoint.ts",
+      "bytes": 21081
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/websocket/world-sync/protocol.ts",
+      "bytes": 27852
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/api/websocket/world-sync/session.ts",
+      "bytes": 8390
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/context.ts",
+      "bytes": 16531
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/session-reader.ts",
+      "bytes": 4646
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/usage-ledger-node.ts",
+      "bytes": 6012
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/usage/usage-extract.ts",
+      "bytes": 11925
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/usage-reading.ts",
+      "bytes": 13803
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/storage.ts",
+      "bytes": 34762
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/ledger-projection-service.ts",
+      "bytes": 29092
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/ledger/ledger-projection.ts",
+      "bytes": 14685
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/manual-placement-dao.ts",
+      "bytes": 7392
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/task-timeline-dao.ts",
+      "bytes": 8906
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/world/objects/replay-priority.ts",
+      "bytes": 6356
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/world/appearance/building-composer-version.ts",
+      "bytes": 1672
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/copilot.ts",
+      "bytes": 5723
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/registry.ts",
+      "bytes": 3910
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/dialect.ts",
+      "bytes": 13321
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/validation.ts",
+      "bytes": 13559
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/server.ts",
+      "bytes": 21926
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/compact.ts",
+      "bytes": 4510
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/scope-guard.ts",
+      "bytes": 14836
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/camera.ts",
+      "bytes": 14560
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/camera.ts",
+      "bytes": 4599
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/capability.ts",
+      "bytes": 30579
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/character.ts",
+      "bytes": 49499
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/theme/skin-registry.ts",
+      "bytes": 8662
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/chat.ts",
+      "bytes": 8720
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/context-file.ts",
+      "bytes": 15175
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/dispatch-policy.ts",
+      "bytes": 15077
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/driver.ts",
+      "bytes": 6521
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/eval.ts",
+      "bytes": 20753
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/goal.ts",
+      "bytes": 16825
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/labels.ts",
+      "bytes": 13234
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/orchestration.ts",
+      "bytes": 52359
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/program.ts",
+      "bytes": 17295
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/project.ts",
+      "bytes": 24818
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/project-aggregate.ts",
+      "bytes": 3888
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/registry.ts",
+      "bytes": 8332
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/session.ts",
+      "bytes": 40805
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/task.ts",
+      "bytes": 198267
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/dsh-endpoint.ts",
+      "bytes": 15077
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/manifest.ts",
+      "bytes": 34510
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/adapters/index.ts",
+      "bytes": 3907
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/adapters/claude.ts",
+      "bytes": 23319
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/adapters/codex.ts",
+      "bytes": 7985
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/adapters/dsh.ts",
+      "bytes": 13021
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/dsh-endpoint-patch-node.ts",
+      "bytes": 4029
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/dsh-node-runtime.ts",
+      "bytes": 4298
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/adapters/kimi.ts",
+      "bytes": 16263
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/kimi-session-log.ts",
+      "bytes": 8624
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/adapters/minimax.ts",
+      "bytes": 17141
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/adapters/openclaw.ts",
+      "bytes": 25159
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/adapters/opencode.ts",
+      "bytes": 8345
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/adapters/custom.ts",
+      "bytes": 5943
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/custom-agent.ts",
+      "bytes": 7515
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/breaker-gate.ts",
+      "bytes": 2325
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/usage.ts",
+      "bytes": 17359
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/vision.ts",
+      "bytes": 8892
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/vision-describe-service.ts",
+      "bytes": 25460
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/world.ts",
+      "bytes": 19716
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/tools/atlas.ts",
+      "bytes": 19967
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/transport/bearer-auth.ts",
+      "bytes": 11592
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/mcp/transport/http.ts",
+      "bytes": 12387
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/agent-manifest-routes.ts",
+      "bytes": 2691
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/boot.ts",
+      "bytes": 47032
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/atlas-agent-move-service.ts",
+      "bytes": 8152
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/agent-assignment-dao.ts",
+      "bytes": 9011
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/atlas-collaboration-service.ts",
+      "bytes": 11563
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/project/atlas-collaboration.ts",
+      "bytes": 3551
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/atlas-copilot-audit.ts",
+      "bytes": 2743
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/atlas-copilot-service.ts",
+      "bytes": 34965
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/project/atlas-copilot.ts",
+      "bytes": 14753
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/project/atlas-task-dependency.ts",
+      "bytes": 4067
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/atlas-copilot-session.ts",
+      "bytes": 15618
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/atlas-joint-debug-service.ts",
+      "bytes": 39872
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/atlas-joint-debug-verifier-node.ts",
+      "bytes": 3305
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/atlas-projection-service.ts",
+      "bytes": 4446
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/project/atlas-projection.ts",
+      "bytes": 10536
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/project/instance-display.ts",
+      "bytes": 3779
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/index.ts",
+      "bytes": 15522
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/proc-activity.ts",
+      "bytes": 6738
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/workspace-git-activity.ts",
+      "bytes": 4223
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/runtime.ts",
+      "bytes": 80384
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/death-evidence.ts",
+      "bytes": 25049
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/spawn-env.ts",
+      "bytes": 6249
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/mise-tracked-configs.ts",
+      "bytes": 12798
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/cli-transport/spawn-failure-evidence.ts",
+      "bytes": 8032
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/copilot-credential-store.ts",
+      "bytes": 10380
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/eval-optimize-agent.ts",
+      "bytes": 23378
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/eval-optimize-evidence-node.ts",
+      "bytes": 8824
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/integration-pipeline-node.ts",
+      "bytes": 31804
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/integration-pipeline.ts",
+      "bytes": 7005
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/atlas-copilot-agent-node.ts",
+      "bytes": 4893
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/atlas-copilot-audit-node.ts",
+      "bytes": 4853
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/atlas-copilot-session-node.ts",
+      "bytes": 11889
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/atlas-joint-debug-store-node.ts",
+      "bytes": 5456
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/atlas-project-contract-node.ts",
+      "bytes": 6235
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/atlas-projection-source-node.ts",
+      "bytes": 4456
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/instance-loader-node.ts",
+      "bytes": 42515
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/task-record.ts",
+      "bytes": 5366
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/atlas-xproject-message-dao.ts",
+      "bytes": 7144
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/backend-preferences-node.ts",
+      "bytes": 6944
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/eval-optimize-loop-store-node.ts",
+      "bytes": 6932
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/project-archive.ts",
+      "bytes": 6432
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/task-driver-node.ts",
+      "bytes": 4664
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/task-world-adoption.ts",
+      "bytes": 4175
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/resume-pump-handoff.ts",
+      "bytes": 2219
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-artifact-rescue-node.ts",
+      "bytes": 6849
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-driver.ts",
+      "bytes": 7463
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-retry.ts",
+      "bytes": 2154
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/agent-detection.ts",
+      "bytes": 4260
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/agent-detector.ts",
+      "bytes": 25033
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/node-exec.ts",
+      "bytes": 3537
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/retained-workspace-reclaim.ts",
+      "bytes": 31482
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-workspace-reclaim-node.ts",
+      "bytes": 28086
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/stratix-service.ts",
+      "bytes": 26425
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/dispatch-pump-service.ts",
+      "bytes": 37694
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/wake-adapter.ts",
+      "bytes": 32503
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/link/index.ts",
+      "bytes": 1581
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/link/resolve-link.ts",
+      "bytes": 5860
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/usage/usage-envelope-scan.ts",
+      "bytes": 4849
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/session-persister.ts",
+      "bytes": 4942
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/progression-service.ts",
+      "bytes": 3273
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/session-compress-config.ts",
+      "bytes": 2898
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/task-report.ts",
+      "bytes": 7890
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/worker-record-service.ts",
+      "bytes": 8477
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/worker-record-store-node.ts",
+      "bytes": 13371
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/runtime.ts",
+      "bytes": 37021
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/cache.ts",
+      "bytes": 5866
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/unit/formation.ts",
+      "bytes": 2717
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/core/unit/group.ts",
+      "bytes": 3738
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/mission-report.ts",
+      "bytes": 12325
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/cc-channel.ts",
+      "bytes": 4554
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/task-execution.ts",
+      "bytes": 12038
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/persistence/task-continuation-store-node.ts",
+      "bytes": 6987
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/rate-limit-breaker-store-node.ts",
+      "bytes": 5490
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/app/services/rate-limit-breaker-store.ts",
+      "bytes": 4816
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/cc-transport.ts",
+      "bytes": 5004
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/world-persist.ts",
+      "bytes": 8550
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/world-snapshot.ts",
+      "bytes": 18024
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/world-restore.ts",
+      "bytes": 5522
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/credential-import.ts",
+      "bytes": 7421
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/health-routes.ts",
+      "bytes": 2034
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/label-ports.ts",
+      "bytes": 2870
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/runtime-identity.ts",
+      "bytes": 3374
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/storage-write-routes.ts",
+      "bytes": 13332
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/task-engine-build-evidence.ts",
+      "bytes": 13358
+    },
+    {
+      "file": "/tmp/m1/dev-src/src/stratix-gateway/service/task-path-authorization.ts",
+      "bytes": 11918
+    }
+  ]
+}
