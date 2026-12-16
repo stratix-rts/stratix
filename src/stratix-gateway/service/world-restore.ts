@@ -2,6 +2,9 @@
  * 文件职责：**service 进程的世界态恢复**（前后端分离 A4 / task_080）——
  *   启动时把 service 侧 SQLite 的角色档案读回来，投影成 core 世界态里的
  *   「角色 + 战场单位」，让 MCP / 外部 client 看到的不是空世界。
+ *   **外加：启动对账**（@since task_1797399463686_10）—— 服务启动这一拍把
+ *   「在途任务 / 存活 worker 进程 / 磁盘工作区」三方对一遍账（详见
+ *   app/services/task-workspace-reconcile.ts）。
  * 输入：一个库句柄（SqliteDatabaseLike）+ 世界态持有者（CoreStore）。
  * 输出：恢复结果（角色数 / 单位数 / 脏行数），并把角色与单位写进 store。
  * 禁止事项：
@@ -11,7 +14,9 @@
  *      写 characters / units 两个数组），相位与等级等业务字段仍由 core 裁决；
  *   3. 恢复失败时抛出去打断启动 —— 读档坏了降级成空世界 + 一行警告，
  *      绝不让服务起不来（与渲染侧 game-save-coordinator 同一口径）；
- *   4. 恢复站位（战场坐标）—— 坐标真相在世界层，service 进程没有战场，站位种子不归这里。
+ *   4. 恢复站位（战场坐标）—— 坐标真相在世界层，service 进程没有战场，站位种子不归这里；
+ *   5. 在这里做对账的判据 —— 判据只有一份，在
+ *      app/services/task-workspace-reconcile.ts；这里只是**挂载点**。
  *
  * why 需要这一步（A4 的核心痛点）：
  *   service 进程持有 core runtime 后，MCP 看到的就是**这份**世界态。若启动时不恢复角色，
@@ -19,6 +24,7 @@
  *   角色档案是 service 侧 SQLite 的 characters 表（铁律 6：SQLite 只由 service 进程打开写）。
  *
  * @since v3.43（task_080 / service-split A4）。
+ * @since task_1797399463686_10（启动对账挂载点：跨重启三方一致）。
  */
 
 import { filterCharactersWithinCapacity } from '../../app/services/persistence/capacity-limits';
@@ -30,6 +36,13 @@ import {
   type PersistedCharacterRecord,
   type SqliteDatabaseLike,
 } from '../../app/services/persistence/game-save-dao';
+import { resolveRuntimePaths } from '../../app/services/runtime-paths';
+import type { TaskArtifactRescue } from '../../app/services/task-artifact-rescue';
+import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
+import {
+  reconcileTaskWorkspacesOnStartup,
+  type TaskWorkspaceReconcileReport,
+} from '../../app/services/task-workspace-reconcile-node';
 import type { CoreStore } from '../../core/store';
 
 /** 恢复结果（供启动日志与测试断言用）。 */
@@ -40,6 +53,30 @@ export interface WorldRestoreResult {
   readonly units: number;
   /** 库里读到的行数（脏行 / 超上限被丢弃的行也计入）。 */
   readonly records: number;
+  /**
+   * 启动对账句柄（跨重启三方对账；@since task_1797399463686_10）。
+   *
+   * 为什么挂在恢复结果里：调用方（开机那一拍）等得到「对账已收完」这件事，
+   *   不用再猜对账什么时候跑完。
+   */
+  readonly reconcile?: Promise<TaskWorkspaceReconcileReport | null>;
+}
+
+/** 启动对账的可选参数（缺省 = 自动跑一次）。 */
+export interface WorldRestoreReconcileOptions {
+  /** 数据根（缺省 = `resolveRuntimePaths()` 的 dataDir —— 与 gateway 组合根同一份）。 */
+  readonly dataDir?: string;
+  /** 明确关掉启动对账（缺省 = 开）。 */
+  readonly enabled?: boolean;
+  /**
+   * 强制跑（单测用）。
+   *
+   * why 需要它：启动对账默认**不在单测进程里自动跑** —— 它要摸真机数据目录
+   *   （`~/.local/share/stratix`），单测跑它会污染真机现场。
+   */
+  readonly force?: boolean;
+  /** 打捞口（规则①）；缺省 = 造一个 Node 真实现（现场保存到 `<dataDir>/task-artifacts/`）。 */
+  readonly rescueTaskArtifacts?: TaskArtifactRescue;
 }
 
 /**
@@ -47,11 +84,16 @@ export interface WorldRestoreResult {
  *
  * 幂等：同一个 id 已在 store 里就跳过（不重复投影单位）。
  * 失败不抛：读档出错 → 空世界 + 警告（服务照常启动）。
+ *
+ * @since task_1797399463686_10：顺带在这里挂**启动对账**（跨重启三方一致）——
+ *   对账是「服务启动恢复」的义务（读档恢复的同一拍），不是 boot 的额外工序；
+ *   合同 forbid 改 boot.ts ⇒ 调用点挂在这里（恢复路径的入口）。
  */
 export function restoreWorldFromDatabase(
   store: CoreStore,
   db: SqliteDatabaseLike,
-  logger: (line: string) => void = (line) => console.warn(line)
+  logger: (line: string) => void = (line) => console.warn(line),
+  reconcileOptions?: WorldRestoreReconcileOptions
 ): WorldRestoreResult {
   let records = 0;
   let characters = 0;
@@ -82,10 +124,63 @@ export function restoreWorldFromDatabase(
     logger(
       `[service] 世界态恢复失败，降级为空世界：${error instanceof Error ? error.message : String(error)}`
     );
-    return { characters: 0, units: 0, records: 0 };
+    return { characters: 0, units: 0, records: 0, reconcile: startWorkspaceReconcile(db, reconcileOptions, logger) };
   }
 
-  return { characters, units, records };
+  return { characters, units, records, reconcile: startWorkspaceReconcile(db, reconcileOptions, logger) };
+}
+
+/**
+ * 启动对账的起跑线（世界恢复路径上的挂载点）。
+ *
+ * 口径：
+ *   - **失败不抛**：对账坏了只记日志，服务照常启动（与恢复降级同款纪律）；
+ *   - **单测进程不自动跑**：它要摸真机数据目录（`~/.local/share/stratix`），
+ *     单测跑它会污染真机现场 ⇒ 单测要跑就显式 `force: true`（并给临时 dataDir）；
+ *   - **数据根缺省 = `resolveRuntimePaths()` 的 dataDir** —— 与 gateway 组合根
+ *     （`src/stratix-gateway/index.ts`）同一份真相源。
+ */
+function startWorkspaceReconcile(
+  db: SqliteDatabaseLike,
+  options: WorldRestoreReconcileOptions | undefined,
+  logger: (line: string) => void
+): Promise<TaskWorkspaceReconcileReport | null> {
+  if (options?.enabled === false) return Promise.resolve(null);
+  const forced = options?.force === true;
+  if (!forced && process.env.NODE_ENV === 'test') return Promise.resolve(null);
+
+  let dataDir: string;
+  try {
+    dataDir = options?.dataDir ?? resolveRuntimePaths().dataDir;
+  } catch (error) {
+    logger(
+      `[service] 启动对账跳过（数据根解析失败）：${error instanceof Error ? error.message : String(error)}`
+    );
+    return Promise.resolve(null);
+  }
+
+  return reconcileTaskWorkspacesOnStartup({
+    dataDir,
+    db,
+    rescueTaskArtifacts:
+      options?.rescueTaskArtifacts ?? createNodeTaskArtifactRescue({ dataDir, logger }),
+    logger,
+  })
+    .then((report) => {
+      const stats = report.plan.stats;
+      if (stats.rescues + stats.deaths + stats.orphans + report.plan.liveWithoutTask.length > 0) {
+        logger(
+          `[service] 启动对账：打捞 ${stats.rescues} 条、判死 ${stats.deaths} 条、` +
+            `孤儿 worktree ${stats.orphans} 条、判死后仍在跑 ${report.plan.liveWithoutTask.length} 条`
+        );
+      }
+      for (const gap of report.gaps) logger(`[service] 启动对账缺口：${gap}`);
+      return report;
+    })
+    .catch((error) => {
+      logger(`[service] 启动对账失败（不影响服务启动）：${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    });
 }
 
 /**
