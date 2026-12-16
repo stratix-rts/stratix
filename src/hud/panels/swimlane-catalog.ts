@@ -64,6 +64,29 @@ export const SWIMLANE_LANE_MODE_LABELS: Readonly<Record<SwimlaneLaneMode, string
   agent: '按角色',
 };
 
+/**
+ * 色彩语义图例（第二刀）：状态 ↔ 颜色 token 一一对应。
+ *
+ * why 放在词表层：卡片左边框的颜色写在 view 的 CSS 里，图例若各写一份字面量，
+ *   两边迟早对不上（蓝/绿被调换）⇒ 颜色**名**是唯一事实源，view 只负责把它画成色块。
+ * why 只列五色：图例是给眼睛看的读法，不是完整状态表（取消 / 未记录仍在卡片上写明）。
+ */
+export interface SwimlaneLegendItem {
+  readonly state: SwimlaneSegmentState;
+  /** 图例上的短标签（状态全称在卡片上）。 */
+  readonly label: string;
+  /** CSS 颜色 token 名（view 只准用 --srf-* token ⇒ 这里给 token 名，不给字面色值）。 */
+  readonly token: string;
+}
+
+export const SWIMLANE_LEGEND: readonly SwimlaneLegendItem[] = [
+  { state: 'failed', label: '失败', token: '--srf-danger' },
+  { state: 'blocked', label: '阻断', token: '--srf-warn' },
+  { state: 'running', label: '进行', token: '--srf-accent' },
+  { state: 'completed', label: '完成', token: '--srf-success' },
+  { state: 'queued', label: '待完成', token: '--srf-border-strong' },
+];
+
 /** 一组编排里最多画多少段（perf：渲染量有界；超出的段折叠成「还有 n 段」）。 */
 export const SWIMLANE_MAX_SEGMENTS = 24;
 
@@ -99,12 +122,28 @@ export interface SwimlaneSegment {
   readonly blockedReason: string | null;
   /** 直接前置任务 id；不在同组内 = 跨组依赖（记 externalDependency）。 */
   readonly dependsOnTaskId: string | null;
+  /**
+   * 直接前置的**段标题**（第二刀 · 修 R1）。
+   *
+   * why 标题优先于裸 id：卡面写「依赖上游：task_contract_api」时读者必须回查上一格才知道是谁；
+   *   写上游段标题（取不到才退回 id）⇒ 依赖边在卡面上自解释。
+   */
+  readonly dependsOnTitle: string | null;
   /** 前置在别的编排组里（true 时本段不画箭头，只写明外部依赖）。 */
   readonly externalDependency: boolean;
+  /**
+   * 本段是否落在编排组的**主产出泳道**之外（消费段 / 集成段）。
+   *
+   * why 需要这个标记：像「独立集成工作区」这样的泳道，它本身不是编排的产出方，
+   *   卡面若不写明归属，看图的人会以为它是另一件独立的差事 ⇒ 这类段标注「归属编排组」。
+   */
+  readonly crossLane: boolean;
   readonly laneKey: string;
   readonly laneLabel: string;
   /** 组内拓扑序（0 起）——同一泳道内按它排先后。 */
   readonly order: number;
+  /** 验证命令（信封 verification.command；取不到就是 null —— 不编命令）。 */
+  readonly verificationCommand: string | null;
   /** 结果导向事实：改动量 / 验证 / 交付物。取不到证据就是「未记录」。 */
   readonly changesLabel: string;
   readonly verificationLabel: string;
@@ -377,6 +416,28 @@ export interface ResolveSwimlaneOptions {
 }
 
 /**
+ * 第二道加工：给段补上「上游是谁」与「本段是不是在主产出泳道之外」。
+ *
+ * why 分两遍：上游段标题要等**所有**段都建好才拿得到（拓扑序不保证上游先被遍历到），
+ *   主产出泳道也要等全部段的 laneKey 齐了才知道 ⇒ 一遍建事实、一遍补关系。
+ * why 主产出泳道 = 拓扑序最靠前的那一段所在泳道：它就是这段编排的产出方，
+ *   别的泳道（消费段 / 独立集成工作区）里的段不是产出方 ⇒ 它们的卡面要标注归属编排组。
+ */
+export function enrichSegments(segments: readonly SwimlaneSegment[]): SwimlaneSegment[] {
+  const byTaskId = new Map(segments.map((segment) => [segment.taskId, segment]));
+  const primaryLaneKey = [...segments]
+    .sort((a, b) => a.order - b.order || a.taskId.localeCompare(b.taskId))[0]?.laneKey ?? null;
+  return segments.map((segment) => {
+    const upstream = segment.dependsOnTaskId ? byTaskId.get(segment.dependsOnTaskId) : undefined;
+    return {
+      ...segment,
+      dependsOnTitle: upstream ? upstream.title : null,
+      crossLane: primaryLaneKey !== null && segment.laneKey !== primaryLaneKey,
+    };
+  });
+}
+
+/**
  * 主投影：既有任务信封 + WorldState ⇒ 泳道模型。
  *
  * @param results 既有任务投影（与任务看板同一批信封 —— 不另取一份数据）。
@@ -422,7 +483,7 @@ export function resolveSwimlane(
     const order = topologicalOrder(taskIds, edges);
 
     // 逐段读事实：信封优先，段摘要兜底。
-    const segments: SwimlaneSegment[] = [];
+    const rawSegments: SwimlaneSegment[] = [];
     for (const taskId of taskIds) {
       const unit = units.get(taskId);
       if (!unit) continue;
@@ -463,7 +524,7 @@ export function resolveSwimlane(
 
       const lane = laneOf(laneMode, unit.instanceId, unit.characterId, state);
 
-      segments.push({
+      rawSegments.push({
         taskId,
         title,
         state: segmentState,
@@ -471,10 +532,13 @@ export function resolveSwimlane(
         blocked: segmentState === 'blocked',
         blockedReason,
         dependsOnTaskId: upstreamId,
+        dependsOnTitle: null,
         externalDependency: upstreamId !== null && !memberSet.has(upstreamId),
+        crossLane: false,
         laneKey: lane.key,
         laneLabel: lane.label,
         order: order.get(taskId) ?? taskIds.indexOf(taskId),
+        verificationCommand: envelope?.verification?.command ?? null,
         changesLabel: envelope ? taskBoardChangesLabel(envelope) : '未记录',
         verificationLabel: envelope ? taskBoardVerificationLabel(envelope) : '证据未取回',
         deliveryLabel: swimlaneDeliveryLabel(envelope),
@@ -483,7 +547,10 @@ export function resolveSwimlane(
       });
     }
 
-    if (segments.length === 0) continue;
+    if (rawSegments.length === 0) continue;
+
+    // 第二道加工：上游段标题（R1）+ 主产出泳道之外的段标记（归属编排组）。
+    const segments = enrichSegments(rawSegments);
 
     // 依赖边（只画组内的；跨组的记在段的 externalDependency 上）。
     const swimlaneEdges: SwimlaneEdge[] = [];
