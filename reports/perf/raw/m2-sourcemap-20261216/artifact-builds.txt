@@ -1,0 +1,19 @@
+# 生产构建产物形态（M2，2026-12-16）
+# 生成脚本：reports/perf/raw/m2-sourcemap-20261216/scripts/build.sh
+# 口径：两个变体同机同源，唯一变量是内联 sourcemap 开关。
+#   build-baseline —— 现网形态（inlineSourceMap + inlineSources 开着）
+#   build-new      —— M2 形态（两个开关都关）
+#   两侧 declarationMap 同为 false：把「.map 落盘」这件事排除出本次对照的变量
+#   （现网 HEAD 是 declarationMap=true，会多落 885 个 .d.ts.map；
+#     那部分磁盘代价 M1 已单列为瘦身项②，本单不重复计价）。
+#
+# M1 对照（reports/perf/raw/m1-20261216/artifact-builds.txt）：
+#   build-a: js_files=885 js_bytes=35150098 map_files=885 map_bytes=1368868
+#   build-b: js_files=885 js_bytes=10892604 map_files=885 map_bytes=1368868
+#   build-c: js_files=885 js_bytes=10929716 map_files=1770 map_bytes=7093140
+#
+build-baseline: js_files=885 js_bytes=35189150 map_files=0 inline_map_files=885
+build-new: js_files=885 js_bytes=10909116 map_files=0 inline_map_files=0
+#
+# 字节差：35189150 - 10909116 = 24280034 B ≈ 23.16 MiB（内联 map + 被内联源码）
+# 产物目录 .map 数：两侧同为 0；本仓 M2 形态的 .d.ts.map 也已随 declarationMap=false 消失。
