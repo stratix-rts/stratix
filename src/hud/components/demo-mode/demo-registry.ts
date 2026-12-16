@@ -62,10 +62,15 @@ let latest: WorldState | null = null;
 const stateListeners = new Set<(state: WorldState | null) => void>();
 let playback: DemoPlaybackHandle | null = null;
 let candidateLister: DemoCandidateLister | null = null;
+const candidateListeners = new Set<(lister: DemoCandidateLister | null) => void>();
 
 const notifyState = (): void => {
   const snapshot = latest;
   for (const listener of Array.from(stateListeners)) listener(snapshot);
+};
+
+const notifyCandidateLister = (): void => {
+  for (const listener of Array.from(candidateListeners)) listener(candidateLister);
 };
 
 /**
@@ -123,15 +128,37 @@ export function getDemoPlayback(): DemoPlaybackHandle | null {
  * 登记候选任务列举口；返回退订函数。
  * why 登记而不是直接注入：候选读口在 app 侧（HTTP），演示面板在 HUD 侧 ——
  *   两边没有共同祖先，而 hud 不许 import app（LAW-1）⇒ 走登记处。
+ *
+ * why 登记时**通知**订阅者（@since task_1797434528762_10）：登记处与面板之间没有时序保证
+ *   —— 演示面板可能先挂（组合根先挂演示控制条，主屏面板后挂）⇒ 面板第一次读候选时
+ *   读口还没登记 ⇒ 候选恒空 ⇒ 面板如实说「本实例没有可回放的终态任务」，
+ *   而真相是「还没读到」。登记发生时通知一次 ⇒ 面板补读。
  */
 export function registerDemoCandidateLister(lister: DemoCandidateLister | null): () => void {
   candidateLister = lister;
+  notifyCandidateLister();
   return () => {
-    if (candidateLister === lister) candidateLister = null;
+    if (candidateLister === lister) {
+      candidateLister = null;
+      notifyCandidateLister();
+    }
   };
 }
 
 /** 当前登记的候选任务列举口（null = 没有历史读口 ⇒ 只能用在办队列里的终态任务）。 */
 export function getDemoCandidateLister(): DemoCandidateLister | null {
   return candidateLister;
+}
+
+/**
+ * 订阅候选读口的登记变化；返回退订函数。
+ * why 需要它：登记是**后到**的（见 registerDemoCandidateLister 的说明）——
+ *   面板不能只在自己挂载那一刻读一次候选。
+ */
+export function subscribeDemoCandidateLister(
+  handler: (lister: DemoCandidateLister | null) => void,
+): () => void {
+  candidateListeners.add(handler);
+  handler(candidateLister);
+  return () => { candidateListeners.delete(handler); };
 }

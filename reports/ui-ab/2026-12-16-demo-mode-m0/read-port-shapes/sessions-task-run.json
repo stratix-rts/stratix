@@ -1,0 +1,56 @@
+{
+ "success": true,
+ "data": {
+  "sessions": [
+   {
+    "id": "session_task_run_1797434559922_21",
+    "kind": "task_run",
+    "title": "任务执行：任务卡片+泳道视图第一刀（织…",
+    "participants": [
+     "character_1796484736674_4"
+    ],
+    "status": "active",
+    "refId": "task_1797434559915_12",
+    "createdAt": 1797434559922,
+    "lastEventAt": 1797435128364,
+    "closedAt": null,
+    "eventCount": 8,
+    "instanceId": "wsp_sandbox"
+   },
+   {
+    "id": "session_task_run_1797434528767_19",
+    "kind": "task_run",
+    "title": "任务执行：（R2 返修）演示模式 M0…",
+    "participants": [
+     "character_1796484736671_1"
+    ],
+    "status": "active",
+    "refId": "task_1797434528762_10",
+    "createdAt": 1797434528767,
+    "lastEventAt": 1797434530444,
+    "closedAt": null,
+    "eventCount": 4,
+    "instanceId": "wsp_sandbox"
+   },
+   {
+    "id": "session_task_run_1797429837697_5",
+    "kind": "task_run",
+    "title": "任务执行：mission_create…",
+    "participants": [
+     "character_1796624114448_2"
+    ],
+    "status": "closed",
+    "refId": "task_1797429837692_5",
+    "createdAt": 1797429837697,
+    "lastEventAt": 1797431651703,
+    "closedAt": 1797431651703,
+    "eventCount": 27,
+    "instanceId": "wsp_sandbox"
+   }
+  ],
+  "kind": "task_run",
+  "status": null,
+  "limit": 200,
+  "offset": 0
+ }
+}

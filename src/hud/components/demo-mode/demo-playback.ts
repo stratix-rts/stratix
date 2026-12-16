@@ -23,6 +23,13 @@ import {
   type BattleReportModel,
 } from './battle-report';
 import {
+  getDemoCandidateLister,
+  getDemoStateSource,
+  subscribeDemoCandidateLister,
+  subscribeDemoState,
+  type DemoStateSource,
+} from './demo-registry';
+import {
   createDemoReplayController,
   DEMO_REPLAY_SPEEDS,
   type DemoReplayController,
@@ -30,8 +37,6 @@ import {
   type DemoReplayState,
   type DemoReplayStatus,
 } from './demo-replay-controller';
-import { getDemoCandidateLister, getDemoStateSource, subscribeDemoState, type DemoStateSource } from './demo-registry';
-import { createDemoSession, type DemoSession } from './demo-session';
 import {
   buildDemoTeam,
   collectDemoScenarioCandidates,
@@ -41,6 +46,7 @@ import {
   pickDemoScenarioCandidate,
   type DemoScenarioCandidate,
 } from './demo-scenario';
+import { createDemoSession, type DemoSession } from './demo-session';
 import {
   DEMO_REPLAY_STAGE_LABELS,
   type DemoTaskReadPort,
@@ -381,6 +387,14 @@ export function defineDemoPlayback(): typeof HTMLElement {
           ? deps.stateSource.subscribe((state) => { this.onWorldState(state); })
           : subscribeDemoState((state) => { this.onWorldState(state); }),
       );
+      // 候选读口的登记是**后到**的（@since task_1797434528762_10）：组合根先挂演示控制条、
+      //   主屏面板（持有任务看板读口）后挂 ⇒ 面板挂载那一刻读口还没登记。
+      //   登记处一登记就补读一次 ⇒ 候选不再恒空（否则面板如实说「没有可回放的终态任务」，
+      //   而真相是「还没读到」）。
+      this._unsubscribes.push(subscribeDemoCandidateLister(() => {
+        if (this._deps?.demo.enabled !== true) return;
+        void this.prepareScenario();
+      }));
       this._seenEnabled = deps.demo.enabled;
       this._unsubscribes.push(deps.demo.subscribe((enabled) => {
         this.hidden = !enabled;

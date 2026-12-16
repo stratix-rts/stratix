@@ -74,6 +74,67 @@ export function createWorldFocusNavigation(options: WorldFocusNavigationOptions)
     cancelPrevious?.(error);
   };
 
+  /**
+   * 实例闸门：能不能进入这一本副本（@since task_1797434528762_10）。
+   *
+   * why 分两种「进不去」（R2 现场事故就是把前者说成了后者）：
+   *   ① 实例清单**还没到**（world-sync 没连上 / 首帧快照未到）⇒ 等一拍再判（bounded）；
+   *   ② 清单到了但**没有这一本**（真·不存在 / 已归档 / 目录丢失）⇒ 立即报错。
+   * 旧口径把 ① 直接报成「项目实例 X 不存在或已消失」—— 观众看到的是一句假话
+   * （真相是「还没连上」），排障方向被带偏。
+   */
+  const instanceGate = (
+    instanceId: ProjectInstanceId,
+    navigationId: number,
+  ): Promise<Error | null> => {
+    const evaluate = (): Error | null => {
+      const state = options.getState();
+      const instances = state.projectInstances;
+      if (!instances || instances.length === 0) {
+        return new Error(
+          `还没收到项目实例清单（world-sync 未连上或尚未收到首帧快照），无法进入 ${instanceId}`,
+        );
+      }
+      return enterError(state, instanceId);
+    };
+    const first = options.getState();
+    if (first.projectInstances && first.projectInstances.length > 0) {
+      return Promise.resolve(evaluate());
+    }
+    return new Promise<Error | null>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      let off: Unsubscribe | null = null;
+      const settle = (value: Error | null): void => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) clearTimeout(timer);
+        timer = null;
+        off?.();
+        off = null;
+        if (cancelActive === cancelGate) cancelActive = null;
+        resolve(value);
+      };
+      // 等清单期间也能被取消（cancel() ⇒ 立刻拒，不留悬挂等待）。
+      const cancelGate = (error: Error): void => settle(error);
+      cancelActive = cancelGate;
+      off = options.subscribeState((next) => {
+        if (settled) return;
+        // 导航被取消 / 换掉了（sequence 变了）⇒ 不再等清单。
+        if (navigationId !== sequence) {
+          settle(new WorldFocusNavigationCancelledError());
+          return;
+        }
+        const instances = next.projectInstances;
+        if (!instances || instances.length === 0) return;
+        settle(evaluate());
+      });
+      timer = setTimeout(() => {
+        settle(evaluate());
+      }, timeoutMs);
+    });
+  };
+
   const focusCurrent = (target: Exclude<WorldFocusTarget, { kind: 'project' }>): void => {
     if (target.kind === 'unit') {
       options.dispatch({ type: 'unit.focus', unitId: target.unitId });
@@ -86,14 +147,11 @@ export function createWorldFocusNavigation(options: WorldFocusNavigationOptions)
     });
   };
 
-  const focus = (target: WorldFocusTarget): Promise<void> => {
-    cancel(new WorldFocusNavigationCancelledError());
-    const navigationId = ++sequence;
-    if (disposed) return Promise.reject(new WorldFocusNavigationCancelledError());
-    const instanceId = target.instanceId ?? DEFAULT_INSTANCE_ID;
-    const accessError = enterError(options.getState(), instanceId);
-    if (accessError) return Promise.reject(accessError);
-
+  const focusInInstance = (
+    target: WorldFocusTarget,
+    instanceId: ProjectInstanceId,
+    navigationId: number,
+  ): Promise<void> => {
     const state = options.getState();
     if (state.activeInstanceId === instanceId) {
       if (target.kind === 'project') {
@@ -172,6 +230,29 @@ export function createWorldFocusNavigation(options: WorldFocusNavigationOptions)
         fail(new Error(`进入项目实例 ${instanceId} 超时，未发送焦点`));
       }, timeoutMs);
       options.dispatch({ type: 'project.enter', instanceId });
+    });
+  };
+
+  const focus = (target: WorldFocusTarget): Promise<void> => {
+    cancel(new WorldFocusNavigationCancelledError());
+    const navigationId = ++sequence;
+    if (disposed) return Promise.reject(new WorldFocusNavigationCancelledError());
+    const instanceId = target.instanceId ?? DEFAULT_INSTANCE_ID;
+    const first = options.getState();
+    // 清单已到 ⇒ **同步**判（保持既有口径：focus() 当场派 project.enter）。
+    // why 不一律走 Promise：既有守卫断言钉的是「调用 focus 后 commands 立刻有 project.enter」。
+    if (first.projectInstances && first.projectInstances.length > 0) {
+      const accessError = enterError(first, instanceId);
+      if (accessError) return Promise.reject(accessError);
+      return focusInInstance(target, instanceId, navigationId);
+    }
+    // 清单还没到 ⇒ 等它（bounded），到了再判（见 instanceGate 的两种「进不去」）。
+    return instanceGate(instanceId, navigationId).then((accessError) => {
+      if (accessError) throw accessError;
+      if (disposed || navigationId !== sequence) {
+        throw new WorldFocusNavigationCancelledError();
+      }
+      return focusInInstance(target, instanceId, navigationId);
     });
   };
 

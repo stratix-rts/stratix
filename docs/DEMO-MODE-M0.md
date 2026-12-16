@@ -48,6 +48,17 @@
 
 ## 数据与取舍
 
+> ⚠️ **world-sync 端口陷阱（@since task_1797434528762_10 · R2 实测）**：
+> world-sync 走 **service 端口**（dev `7524`），**不是** `7525` ——
+> `7525` 是历史的状态同步 WS（StatusSync / 网关），它回的是
+> `{"eventType":"stratix:agent_status_update",…}` 而不是 `snapshot`。
+> 把 world-sync 指到 `7525`（或指到任何**同源 `/ws` 代理**而该代理指向 `7525`）⇒
+> 永远收不到快照 ⇒ 世界态空 ⇒ 演示读口一切为空 ⇒ 面板报「项目实例 … 不存在或已消失」。
+> 口径依据：`src/app/services/remote-store/remote-store.ts` 的 `DEFAULT_WORLD_SYNC_PORT = 7524`、
+> `docs/DESIGN-project-map.md` §4.1「world-sync 端口是 7524（不是 7525）」。
+> 仓库 `vite.config.ts` 里那条 `/ws → ws://127.0.0.1:7525` 的代理**只服务状态同步**，
+> 不要拿它当 world-sync 的落点。
+
 - `GET /api/tasks/:id/result` 提供任务、角色、Instance、终态、改动、验证和分支。
 - `GET /api/storage/sessions` 与 `/events` 提供 `task_run` 的标题、过程事件和时刻。
 - 结果信封当前**没有 PR URL、任务标题和时间戳**：战报卡只展示真实分支；标题与耗时只从 `task_started → completed/failed` 计算，缺失显示“未记录”。不会从 prompt、workspace path 或当前时钟伪造这些字段。

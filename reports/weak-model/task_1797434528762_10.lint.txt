@@ -1,0 +1,34 @@
+# eslint 证据（task_1797434528762_10 · 2026-12-16）
+# 命令: npx eslint src --cache -f json -o /tmp/eslint-src.json  → exit 1
+# 总计: 891 个文件被扫；23 个文件有问题（全在 base 快照 dd5db420 里，本单未改动）
+# 本单改动的文件：
+  - src/hud/screens/main-screen-panels.ts → errorCount=0 warningCount=0
+  - src/hud/components/demo-mode/demo-playback.ts → errorCount=0 warningCount=0
+  - src/hud/components/demo-mode/demo-registry.ts → errorCount=0 warningCount=0
+  - src/hud/components/demo-mode/demo-candidates.ts → errorCount=0 warningCount=0
+  - src/app/services/world-focus-navigation.ts → errorCount=0 warningCount=0
+  - src/app/__tests__/demo-task-port.test.ts → (未被 eslint 扫到：__tests__ 在 ignorePatterns 内)
+# 全部问题文件（无一属于本单改动）：
+  - src/app/main/main-entry.ts  errors=2 warnings=0
+  - src/app/services/agent-detector.ts  errors=1 warnings=0
+  - src/app/services/cli-transport/adapters/capability-registry.ts  errors=0 warnings=1
+  - src/app/services/cli-transport/adapters/custom.ts  errors=1 warnings=0
+  - src/app/services/cli-transport/adapters/minimax.ts  errors=1 warnings=0
+  - src/app/services/cli-transport/adapters/openclaw.ts  errors=1 warnings=0
+  - src/app/services/cli-transport/runtime.ts  errors=2 warnings=1
+  - src/app/services/task-service.ts  errors=4 warnings=1
+  - src/core/store.ts  errors=0 warnings=1
+  - src/hud/screens/main-screen-controls.ts  errors=1 warnings=0
+  - src/hud/screens/settings-screen.ts  errors=1 warnings=0
+  - src/stratix-gateway/index.ts  errors=12 warnings=0
+  - src/stratix-gateway/mcp/context.ts  errors=6 warnings=0
+  - src/stratix-gateway/mcp/server.ts  errors=1 warnings=0
+  - src/stratix-gateway/mcp/tools/eval.ts  errors=2 warnings=0
+  - src/stratix-gateway/mcp/tools/reconcile.ts  errors=0 warnings=1
+  - src/stratix-gateway/mcp/types.ts  errors=3 warnings=0
+  - src/stratix-gateway/service/reconcile-death-channel.ts  errors=2 warnings=0
+  - src/stratix-gateway/service/reconcile-suggestion-feeder.ts  errors=6 warnings=2
+  - src/world/objects/building-layer.ts  errors=1 warnings=1
+  - src/world/objects/replay-priority.ts  errors=1 warnings=0
+  - src/world/objects/task-building.ts  errors=1 warnings=0
+  - src/world/scenes/BattlefieldScene.ts  errors=1 warnings=1
