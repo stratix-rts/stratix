@@ -12,6 +12,15 @@ export const DEFAULT_MISSION_PRIORITY: MissionPriority = 'P2';
 export const DEFAULT_MISSION_WIP_LIMIT = 2;
 export const MAX_TASK_SUMMARY_LEN = 2_000;
 export const MAX_TASK_PLAN_LEN = 8_000;
+/**
+ * @since v3.25（task_049）计划挂起标记。plan-first 人设的任务 prompt 尾部指示 agent
+ * 「先输出执行计划并以单独一行 PLAN_WAIT 结束」；app 层 task-service 在流结束后检测
+ * 输出中**独占一行的**该标记（trim 相等）判定挂起，hud 任务输出面板显示时剥离该协议行。
+ * 原定义在 core（core/types.ts）：它是 prompt 指令（app 拼）、挂起检测（app）与展示剥离（hud）
+ * 三方共用的契约词，放任何一侧都会逼着另一侧跨层 import —— @since task-engine-extract-s2 归到
+ * 任务域包（本文件），core 侧改为原样再导出，消费方 import 路径不变。
+ */
+export const TASK_PLAN_WAIT_MARKER = 'PLAN_WAIT';
 export const DEFAULT_INSTANCE_ID = 'wsp_sandbox';
 export const MIN_DECOMPOSITION_CHILDREN = 2;
 export const MAX_DECOMPOSITION_CHILDREN = 6;
