@@ -61,7 +61,11 @@ export async function readWorkspaceLedger(dataDir: string): Promise<readonly Wor
   try {
     raw = await fs.readFile(workspaceLedgerPath(dataDir), 'utf8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return EMPTY_LEDGER.records;
+    // ENOENT = 账本还没建（常态）；ENOTDIR = `<dataDir>/workspaces` 是个**文件**
+    //   （真机上 `workspaces.json` 是实例注册表，与本账本同名不同物）⇒ 同样按「账本缺席」处理，
+    //   不让读口为一个不存在分域的账本抛错。
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return EMPTY_LEDGER.records;
     throw error;
   }
   const parsed = JSON.parse(raw) as Partial<WorkspaceLedgerFile>;
