@@ -11,6 +11,9 @@
      合同只有派生的 src/hud/components/__tests__ ⇒ 预检 B 拦下；
   ③ 案例三（task_1797202141806_16）：allowed 段授权 src/app/services/__tests__，
      R2 重派漏列 ⇒ 预检 B 拦下；补列后放行（不误杀）。
+  ④ 尾缀 glob 折叠（task_1797464265460_23 · mission_1797461042900_42）：写范围条目的
+     `dir/**` / `dir**` / 裸 `**` 折叠为等价裸目录前缀参与覆盖与自洽判定（与 MCP 侧
+     isPathPrefix 同一把尺）；其余通配保持字面；报错文案仍原样显示合同条目。
   另：fail-open（识别不了 ⇒ 放行 + 警告）、否定语义、派单流程级「本地拒派且零副作用」。
 """
 import contextlib
@@ -340,6 +343,124 @@ def test_clean_contract_passes_through_to_discover():
         ])
         assert code == 0, f"退出码 {code}（stderr={stderr}）"
         assert reached_discover, "自洽合同应放行到 discover（预检不得误伤）"
+    finally:
+        os.unlink(spec_file)
+
+
+# --- ④ 尾缀 glob 折叠（task_1797464265460_23 · mission_1797461042900_42）------
+
+def test_suffix_glob_entry_covers_children_and_sibling_files():
+    """④ 尾缀 `reports/**` 覆盖同目录子路径与兄弟文件；兄弟目录不回退（路径段边界）。"""
+    deliverables = "- `reports/weak-model/x.md`\n- `reports/y.md`\n- `reportsx/a.md`"
+    assert dispatch.find_uncovered_deliverables(
+        deliverables, ["reports/**"]) == ["reportsx/a.md"]
+    # 裸前缀回归：reports 压 reports/a.md，不压 reports-x/a.md（同名前缀兄弟目录）。
+    assert dispatch.find_uncovered_deliverables(
+        "- `reports/a.md`\n- `reports-x/a.md`", ["reports"]) == ["reports-x/a.md"]
+    # 折叠语义 = 裸目录前缀语义：reports/** 与 reports 覆盖判定同判。
+    assert dispatch.find_uncovered_deliverables(
+        "- `reports/a.md`\n- `reports-x/a.md`", ["reports/**"]) == ["reports-x/a.md"]
+
+
+def test_non_suffix_wildcards_stay_literal():
+    """④ 其余通配保持字面：单星、中间双星、星号点扩展名都覆盖不到真实路径。"""
+    deliverables = "- `reports/a.md`\n- `reports/weak-model/x.md`\n- `a/x/b/c.ts`\n- `docs/note.md`"
+    for entry in ("reports/*", "a/**/b", "docs/*.md"):
+        uncovered = dispatch.find_uncovered_deliverables(deliverables, [entry])
+        assert uncovered == [
+            "reports/a.md", "reports/weak-model/x.md", "a/x/b/c.ts", "docs/note.md"], \
+            f"{entry} 意外产生了覆盖：{uncovered}"
+    # 单星 forbidden 同样按字面压不住（与 MCP 侧 isPathPrefix 字面分支同判）。
+    assert dispatch.find_scope_consistency_conflict(
+        ["reports/a.md"], ["reports/*"]) is None
+
+
+def test_bare_double_star_covers_whole_repo():
+    """④ 裸 `**` = 仓根全仓：一切非空路径都被覆盖；自洽预检里它压住一切 allowed。"""
+    assert dispatch.find_uncovered_deliverables(
+        "- `src/a/b.ts`\n- `reports/y.md`", ["**"]) == []
+    assert dispatch.find_scope_consistency_conflict(
+        ["src/a/b.ts"], ["**"]) == ("src/a/b.ts", "**")
+
+
+def test_two_suffix_glob_shapes_fold_identically():
+    """④ 「目录名紧跟双星（无斜杠）」与「目录名/加双星」折叠同效。"""
+    deliverables = "- `reports/a.md`\n- `reports/weak-model/x.md`\n- `reportsx/a.md`"
+    assert dispatch.find_uncovered_deliverables(deliverables, ["reports**"]) == \
+        dispatch.find_uncovered_deliverables(deliverables, ["reports/**"]) == \
+        ["reportsx/a.md"]
+    # 自洽预检同效：allowed 落在 forbidden 尾缀 glob 之内 ⇒ 两形态同判矛盾。
+    assert dispatch.find_scope_consistency_conflict(
+        ["reports/secret/x.md"], ["reports**"]) == ("reports/secret/x.md", "reports**")
+    assert dispatch.find_scope_consistency_conflict(
+        ["reports/secret/x.md"], ["reports/**"]) == ("reports/secret/x.md", "reports/**")
+
+
+def test_bare_prefix_does_not_swallow_prefix_sibling_dirs_in_conflict():
+    """④ 自洽预检按路径段比：裸前缀不压同名前缀兄弟目录（src/app ≠ src/archive）。"""
+    assert dispatch.find_scope_consistency_conflict(
+        ["src/app"], ["src/archive"]) is None
+    assert dispatch.find_scope_consistency_conflict(
+        ["src/app/x.ts"], ["src/app"]) == ("src/app/x.ts", "src/app")
+
+
+def test_fold_only_affects_verdict_messages_stay_verbatim():
+    """④ 折叠只影响覆盖判定：审计/报错文案仍原样显示用户写的合同条目。"""
+    uncovered = dispatch.find_uncovered_deliverables("- `reports/x.md`", ["reports/*"])
+    assert uncovered == ["reports/x.md"], uncovered
+    assert dispatch.deliverable_scope_violation_message(uncovered) == \
+        "brief.deliverables 交付路径未被 allowedPaths 覆盖：「reports/x.md」 —— 本次不派单"
+    assert dispatch.scope_consistency_conflict_message("reports/**", "reports") == \
+        ("写范围合同自相矛盾：allowedPaths「reports/**」被 "
+         "forbiddenPaths「reports」压住 —— 本次不派单")
+
+
+def test_suffix_glob_allowed_path_passes_dispatch_preflight():
+    """④ 派单流程级：allowed `reports/**` 覆盖 reports 交付 ⇒ 放行到 discover（零副作用）。"""
+    spec_file = prompt_file("交付物写范围预检（不点名标识符）。\n")
+    try:
+        code, _stdout, stderr, reached_discover = run_assign([
+            "assign", "--instance", "wsp_test", "--character", "character_test",
+            "--prompt-file", spec_file,
+            "--allowed-path", "reports/**",
+            "--verification-command", "npm test",
+        ])
+        assert code == 0, f"退出码 {code}（stderr={stderr}）"
+        assert reached_discover, "尾缀 glob 合同应放行到 discover（预检不得误杀）"
+    finally:
+        os.unlink(spec_file)
+
+
+def test_suffix_glob_conflict_rejects_before_discover():
+    """④ 派单流程级：forbidden `reports/**` 压住 allowed `reports/secret/x.ts` ⇒ 拒派零副作用。
+
+    反方向（allowed `reports/**` 撞 forbidden `reports/secret`）是收窄写范围，
+    不算矛盾照旧放行 —— 与 MCP 侧 findScopeConsistencyConflict 同判。
+    """
+    spec_file = prompt_file("交付物写范围预检（不点名标识符）。\n")
+    try:
+        code, _stdout, stderr, reached_discover = run_assign([
+            "assign", "--instance", "wsp_test", "--character", "character_test",
+            "--prompt-file", spec_file,
+            "--allowed-path", "reports/secret/x.ts",
+            "--forbidden-path", "reports/**",
+            "--verification-command", "npm test",
+        ])
+        assert code == 2, f"退出码 {code}（预期 2）"
+        assert not reached_discover, "自洽预检拒派前不该走到 discover"
+        assert "reports/**" in stderr, stderr
+        assert "reports/secret/x.ts" in stderr, stderr
+
+        # 收窄方向放行：allowed `reports/**` 撞 forbidden `reports/secret` ⇒ 走到 discover。
+        code, _stdout, _stderr, reached_discover = run_assign([
+            "assign", "--instance", "wsp_test", "--character", "character_test",
+            "--prompt-file", prompt_file("再跑一次收窄方向。"),
+            "--allowed-path", "reports/**",
+            "--forbidden-path", "reports/secret",
+            "--verification-command", "npm test",
+        ])
+        assert code == 0, f"退出码 {code}（预期 0）"
+        assert reached_discover, "收窄方向（forbidden 落在 allowed 内）不算矛盾，应放行"
     finally:
         os.unlink(spec_file)
 

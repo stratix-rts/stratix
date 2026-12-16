@@ -70,6 +70,48 @@ const COVERAGE_CASES: readonly CoverageCase[] = [
     uncovered: ['reports/a.md', 'reports/b/'],
   },
   { deliverables: undefined, allowedPaths: [], uncovered: [] },
+  // —— 尾缀 glob 折叠向量（task_1797464265460_23：脚本层预检对齐 MCP 侧 isPathPrefix；
+  //    同一组向量 python / TS 两端逐字同判 —— 折叠只影响覆盖判定，报错点名仍是原文）——
+  {
+    deliverables: '- `reports/weak-model/x.md`\n- `reports/y.md`',
+    allowedPaths: ['reports/**'],
+    uncovered: [],
+  },
+  {
+    deliverables: '- `reports/a.md`',
+    allowedPaths: ['reports**'],
+    uncovered: [],
+  },
+  {
+    deliverables: '- `reports/a.md`',
+    allowedPaths: ['reports/**/'],
+    uncovered: [],
+  },
+  {
+    deliverables: '- `reports-x/a.md`',
+    allowedPaths: ['reports/**'],
+    uncovered: ['reports-x/a.md'],
+  },
+  {
+    deliverables: '- `reports/y.md`',
+    allowedPaths: ['reports/*'],
+    uncovered: ['reports/y.md'],
+  },
+  {
+    deliverables: '- `src/comp/y.ts`',
+    allowedPaths: ['src/**/y.ts'],
+    uncovered: ['src/comp/y.ts'],
+  },
+  {
+    deliverables: '- `docs/note.md`',
+    allowedPaths: ['docs/*.md'],
+    uncovered: ['docs/note.md'],
+  },
+  {
+    deliverables: '- `src/deep/x.ts`\n- `reports/y.md`',
+    allowedPaths: ['**'],
+    uncovered: [],
+  },
 ];
 
 function makeStore(): CoreStore {
