@@ -446,13 +446,14 @@ describe('adapter.parse：各家格式 → 公共事件词汇表', () => {
 // ============================================================================
 
 describe('opencode：serve 探测 → --attach / 降级', () => {
-  test('探测到 serve：命令带 --attach（复用 server 的会话库）', async () => {
+  test('探测到 serve：命令带实测旗标 --server <url>（复用 server 的会话库；--attach 漂移修复后口径 task_1797422322017_17，实测 2.5.1 run help 有 --server 无 --attach）', async () => {
     const adapter = createOpencodeAdapter({
       probeServe: async () => ({ ok: true, url: 'http://127.0.0.1:4096' }),
     });
     const prepared = await adapter.prepare?.({});
     expect(prepared?.attachUrl).toBe('http://127.0.0.1:4096');
-    expect(adapter.buildArgs('你好', prepared ?? {})).toContain('--attach');
+    expect(adapter.buildArgs('你好', prepared ?? {})).toContain('--server');
+    expect(adapter.buildArgs('你好', prepared ?? {})).not.toContain('--attach');
   });
 
   test('探测失败：降级为不带 --attach 的 run（探测失败不是错误）', async () => {
