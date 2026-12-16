@@ -68,10 +68,13 @@
  *   派生 __tests__ 白名单（脚本层 assign 自动派生）同样参与本检查 —— 派生条目由
  *   scripts/stratix-dispatch.py 在本地判（MCP 侧不派生，见 requiredDelivery 注释）。
  * @since task_1797257833770_50 **续 WIP 派单预检**：本角色续用范围的同一 baseCommit 上已压着
- *   未提交改动（登记处里目录还在的保留 worktree）或已提交未合并改动（同名分支视角）时，把
- *   `touched − allowedPaths` 的差集非空派单在**受理前**拒掉（invalid_arguments / 零副作用：
- *   不建单、不建工作区、不占角色、不起 CLI），message 与 details **逐文件**点名落在合同外的
- *   触点。事故（2026-12-13/14，task_1797254457001_38 等）：task_1797251350173_34 的保留
+ *   未提交改动（登记处里目录还在的保留 worktree）或已提交未合并改动（同名分支视角）时，
+ *   逐文件比对本次交付合同，把「touched ∩ 合同」里越界的触点在**受理前**拒掉
+ *   （invalid_arguments / 零副作用：不建单、不建工作区、不占角色、不起 CLI），message 与
+ *   details **逐文件**点名。交集化（@since task_1797377409906_4）：拒单叙事只看「本单合同
+ *   与既有 WIP 的交集」—— 纯合同外的触点（别的单压着的 docs 笔记等）与本单交付零交集，
+ *   不构成「这单接手会越界」的证据，不再拒单也不进回执；零交集 ⇒ 本预检整段静默
+ *   （回执不带 wipPreflight 键）。事故（2026-12-13/14，task_1797254457001_38 等）：task_1797251350173_34 的保留
  *   worktree 压着 36 个未提交文件（base 同 737c8d2b），派单 prompt 引导 worker 把 WIP
  *   patch 导入自己的新 worktree ⇒ 42 个改动里 4 个落在 allowedPaths 之外（reports/sac/…、
  *   stratix-database、gateway 测试件等），交付在 G2 被判越界 ⇒ 任务注定 failed。
@@ -126,6 +129,7 @@ import {
   missionBlocksTaskMount,
   summarizeTaskOutput,
   taskFailureCode,
+  type TaskDeliveryWriteScopeAudit,
 } from '@stratix/task-engine';
 
 import {
@@ -395,6 +399,25 @@ interface ScopeConsistencyConflict {
  */
 function isPathPrefix(prefix: string, candidate: string): boolean {
   return candidate === prefix || candidate.startsWith(`${prefix}/`);
+}
+
+/**
+ * 续 WIP 预检的**交集判定**（@since task_1797377409906_4）：touched 里「落在本单合同
+ * 前缀之内（allowed 或 forbidden）」的文件。前缀来自 auditTaskWriteScope 返回的
+ * **归一化后**合同（与 G2 完全同一把尺，见下方预检内联注释）。
+ *
+ * why 只要交集：本单 worker 能写的只有合同内的路径 —— 既有 WIP 里只有与合同**相交**
+ * 的触点才可能被这单接手续写或碰撞；纯合同外的触点（如别的单压着的 docs/ 笔记）
+ * 与本单交付零交集，不构成「这单接手会越界」的证据，不再拿来拒单。
+ */
+function wipContractIntersection(
+  touched: readonly string[],
+  audit: Pick<TaskDeliveryWriteScopeAudit, 'allowedPaths' | 'forbiddenPaths'>,
+): string[] {
+  return touched.filter((candidate) =>
+    audit.allowedPaths.some((prefix) => isPathPrefix(prefix, candidate)) ||
+    audit.forbiddenPaths.some((prefix) => isPathPrefix(prefix, candidate))
+  );
 }
 
 const DELIVERABLE_PATH_TOKEN = /(?<![A-Za-z0-9_.@/-])([A-Za-z0-9_.@][A-Za-z0-9_.@/-]*\/[A-Za-z0-9_.@/-]+)/g;
@@ -1280,8 +1303,8 @@ export const taskAssignTool: ToolSpec = {
     '派单前验收命令环境预检：逐条检查首词可执行文件是否在 PATH；复合命令按 &&、;、|| 在单双引号与转义之外切段，逐段执行同一检查。Python -m 形态另有单段最长 10 秒、总计最长 30 秒的模块可导入性探测。确认缺失即 invalid_arguments 零副作用拒收，复合命令点名段序号且 details 带 segmentIndex；超时或探测失败仅记 skipped 日志，不误拒。',
     'baselinePreflight 是基线预检档位（fast / all / off，缺省 fast）：fast 只在 base_ref 对应的临时基线 worktree 串行实跑快速档命令（npm run typecheck / tsc / npx tsc / npx eslint / eslint 整词前缀，确定性前缀表判定），jest / npm test / build 这类长套件跳过不实跑；all 全部实跑（旧 true 语义，长套件场景显式选它）；off 完全不跑（旧 false 语义）。实跑的每条上限 60 秒，任一条非 0 或超时即零副作用拒收，回执带各条退出码；临时工作区与产物用后即清。true / false 旧拼写不收（invalid_arguments，键名逐字纪律同样适用于取值）。',
     'worker 返回 done 后，G2 会在 worktree 内真实逐条执行验证并审计 baseCommit 到当前工作区的已跟踪/untracked 文件；forbidden 优先，越界或验证失败均走 failed。',
-    '派单前续 WIP 预检：受理时若探到同一 baseCommit 上已压着未提交改动（登记处里目录还在的保留 worktree）或已提交未合并改动（同名分支视角），逐文件比对本次 allowedPaths；有任何触点落在合同之外即 invalid_arguments 零副作用拒收（不建单、不建工作区、不占角色、不起 CLI），details 逐文件点名越界触点 —— 这些文件不在合同内，worker 无法交付它们，派了就是注定越界的废单。探针缺席 / 判不了（基点不可达、git 不在）/ 无 WIP / 触点全部在合同内 ⇒ 行为与回执形状逐字不变。',
-    'allowForeign（缺省 false）只豁免本预检：显式 true 时越界触点存在也放行派单，但 console.warn 警示留痕、回执 wipPreflight 记 allowed_foreign 与越界清单；交付门禁 G2 的事后审计语义一字不动 —— 允许写入 ≠ 允许交付，越界文件在交付时仍判 write_scope_violation。缺省 false 时本参数不改变任何既有行为。',
+    '派单前续 WIP 预检：受理时若探到同一 baseCommit 上已压着未提交改动（登记处里目录还在的保留 worktree）或已提交未合并改动（同名分支视角），逐文件比对本次交付合同，只看「触点 ∩ 合同」的交集 —— 交集里落在合同之外的触点（forbidden 命中，或没有任何 allowed 前缀覆盖）即 invalid_arguments 零副作用拒收（不建单、不建工作区、不占角色、不起 CLI），details 逐文件点名 —— 这些文件在本单合同内却越着界，这单 worker 接手或碰撞得到，派了就是注定越界的废单。与本单合同零交集的既有触点（别的单压着的 docs 笔记等）不构成这单的越界证据：不拒单、不警示、回执也不带 wipPreflight 键。探针缺席 / 判不了（基点不可达、git 不在）/ 无 WIP ⇒ 行为与回执形状逐字不变。',
+    'allowForeign（缺省 false）只豁免本预检：显式 true 时「触点 ∩ 合同」的交集里存在越界触点也放行派单，但 console.warn 警示留痕、回执 wipPreflight 记 allowed_foreign 与交集内的越界清单；与本单合同零交集的既有触点照旧静默放行（不进清单、不警示）。交付门禁 G2 的事后审计语义一字不动 —— 允许写入 ≠ 允许交付，越界文件在交付时仍判 write_scope_violation。缺省 false 时本参数不改变任何既有行为。',
     'workspace.retain 缺省 true（保留目录）；false 会在自动 WIP commit、保存 commit/diff/log/交付审计后回收目录，分支与登记记录保留。',
     'mission_id 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务落到待复核（awaiting_review），父会话复核后用 stratix_mission_complete 显式关单；失败 → 按中止收尾（cancelled））。',
     'mission_id 指向的编组任务必须已确认开工：phase=pending（建单给了名单但还没 stratix_mission_confirm）时挂载被拒（illegal_transition / 零副作用，details.reason=mission_pending_not_confirmed）—— 待确认的编组任务接不了任务终态回报，先 confirm（确认即开工）再派单。',
@@ -1392,7 +1415,7 @@ export const taskAssignTool: ToolSpec = {
       allowForeign: {
         type: 'boolean',
         default: false,
-        description: '显式 true 时豁免「续 WIP 派单预检」：同 base 已压着落在 allowedPaths 之外的未提交/未合并改动也照派（console.warn 留痕、回执 wipPreflight 记 allowed_foreign）。只豁免本预检 —— 交付门禁 G2 仍按同一份合同判越界（越界文件照样 write_scope_violation）。缺省 false。',
+        description: '显式 true 时豁免「续 WIP 派单预检」：「触点 ∩ 合同」的交集里存在落在 allowedPaths 之外的未提交/未合并改动也照派（console.warn 留痕、回执 wipPreflight 记 allowed_foreign）。与本单合同零交集的既有触点不进本预检，allowForeign 与否都静默放行。只豁免本预检 —— 交付门禁 G2 仍按同一份合同判越界（越界文件照样 write_scope_violation）。缺省 false。',
       },
       origin: {
         type: 'string',
@@ -1860,7 +1883,9 @@ export const taskAssignTool: ToolSpec = {
     //   auditTaskWriteScope，这里只读它的结论来拒单，不改它的裁决）。
     //   why 探针缺席 / 抛错 / 判不了时放行：没有 WIP 真相可问的宿主（stdio 等）照旧受理；
     //   探不出来的**后果**由 G2 兜住（越界照样 failed）—— 与分支探针同一纪律：fail-open，
-    //   不把派单链打死。触点为空 / 全在合同内 ⇒ 本段不说话（回执不带 wipPreflight 键）。
+    //   不把派单链打死。交集口径（@since task_1797377409906_4）：只有「触点 ∩ 本单合同」
+    //   非空才裁决 —— 交集为空（含纯越界的 docs 触点）⇒ 本段整段静默（回执不带
+    //   wipPreflight 键），既有 WIP 与这单要干的活无关时，不该把派单链打死。
     //   废弃跳过（@since task_1797304699299_13）：已宣告废弃的交付留下的工作区不再计入触点 ——
     //   死掉的交付不该永远把下一单挡在预检门外；未标记的照旧计入（既有语义逐字不变）。
     const allowForeign = optionalBoolean(args, 'allowForeign', false);
@@ -1895,25 +1920,38 @@ export const taskAssignTool: ToolSpec = {
       }
       if (probe?.available) {
         // 与 G2 交付审计**同一把尺子**（@stratix/task-engine 的 auditTaskWriteScope）：
-        //   touched 里落在 allowedPaths 之外的文件，worker 交付不了（G2 判 write_scope_violation）
-        //   ⇒ 现在派也是废单，受理前点名拒掉。
+        //   violations 仍是「touched 落在合同外（forbidden 命中，或没有任何 allowed 前缀
+        //   覆盖）」的全量结论；返回值里的 allowedPaths / forbiddenPaths 是归一化后的
+        //   合同前缀 —— 交集判定直接用它们，与 G2 完全同尺，不在本地再归一化一遍。
         const audit = auditTaskWriteScope(probe.touched, {
           allowedPaths: workspace.delivery.allowedPaths ?? [],
           forbiddenPaths: workspace.delivery.forbiddenPaths ?? [],
         });
-        const foreign = audit.violations ?? [];
-        if (foreign.length > 0 && !allowForeign) {
+        // 交集化（@since task_1797377409906_4）：拒单叙事只看「本单合同与既有 WIP 的
+        //   交集」。交集 = touched 里落在本单合同前缀之内（allowed/forbidden）的文件
+        //   —— 才是这单 worker 接手/碰撞得到的；violations 仍是 auditTaskWriteScope
+        //   对全量 touched 的越界结论。骑线混合（交集与越界并存）⇒ 这单要写的路径和
+        //   交付不了的路径同时压在同一批 base 上，受理前点名拒掉；纯合同外的触点
+        //   （别的单压着的 docs 笔记等）与本单交付零交集，不再构成拒单证据。
+        //   foreign 键从此处起语义改为「触点 ∩ 合同」的交集清单（reason 键名不变）。
+        const contractTouched = wipContractIntersection(probe.touched, audit);
+        const violations = audit.violations ?? [];
+        const ridingTheLine = contractTouched.length > 0 && violations.length > 0;
+        const foreign = ridingTheLine ? contractTouched : [];
+        // 零交集 ⇒ 本预检整段不说话：既不拒、也不警示、也不带 wipPreflight 键
+        //   （既有 WIP 与本单合同无关时，行为与回执形状和无 WIP 场景逐字一致）。
+        if (ridingTheLine && !allowForeign) {
           throw new McpToolError(
             'invalid_arguments',
             `续 WIP 预检：工作区已压着 ${probe.touched.length} 个文件的未提交/未合并改动，` +
-              `其中 ${foreign.length} 个落在本单 allowedPaths 之外（${foreign.slice(0, 5).join('、')}` +
-              `${foreign.length > 5 ? ' 等' : ''}）—— 本次不派单`,
+              `与本单合同相交 ${foreign.length} 个（${foreign.slice(0, 5).join('、')}` +
+              `${foreign.length > 5 ? ' 等' : ''}），且其中压着落在本单合同外的改动 —— 本次不派单`,
             {
               retryable: false,
               hint:
-                '这些文件不在本单写范围内，worker 交付不了它们（交付时 G2 判 write_scope_violation）。' +
-                '要么把缺失路径补进 allowedPaths 后重派，要么显式传 allowForeign=true 放行 —— ' +
-                '放行只豁免本预检，G2 的事后审计仍按同一份合同判越界',
+                '同一批 base 上既压着本单合同要写的路径、又压着合同外的改动 —— 这单接手续写会与越界改动碰撞' +
+                '（交付时 G2 判 write_scope_violation）。要么把缺失路径补进 allowedPaths 后重派，' +
+                '要么显式传 allowForeign=true 放行 —— 放行只豁免本预检，G2 的事后审计仍按同一份合同判越界',
               details: {
                 reason: 'wip_touched_outside_allowed',
                 baseCommit: probe.baseCommit,
@@ -1929,14 +1967,14 @@ export const taskAssignTool: ToolSpec = {
         if (foreign.length > 0 && allowForeign) {
           // 警示留痕（合同面）：显式放行 ≠ 交付也放行 —— G2 仍会判越界（auditTaskWriteScope 语义未动）。
           console.warn(
-            `[Stratix][gateway] 续WIP预检显式放行：${foreign.length} 个同 base 触点落在本单 allowedPaths 之外` +
-              `（${foreign.slice(0, 5).join('、')}${foreign.length > 5 ? ' 等' : ''}）—— ` +
+            `[Stratix][gateway] 续WIP预检显式放行：本单合同与既有 WIP 相交 ${foreign.length} 个触点` +
+              `（${foreign.slice(0, 5).join('、')}${foreign.length > 5 ? ' 等' : ''}），且压着合同外的改动 —— ` +
               '本次派单继续，但交付时 G2 仍按同一份合同判 write_scope_violation'
           );
         }
-        // 触点为空 / 全在合同内 ⇒ 本段不说话（回执不带 wipPreflight 键）；
+        // 交集为空 / 全在合同内 ⇒ 本段不说话（回执不带 wipPreflight 键）；
         //   但「有工作区因已废弃交付被跳过」是要说的（跳了几条）—— 回执里如实带出来。
-        if (foreign.length > 0 || probe.touched.length > 0 || (probe.discardedSkipped ?? 0) > 0) {
+        if (contractTouched.length > 0 || (probe.discardedSkipped ?? 0) > 0) {
           wipPreflight = {
             status: foreign.length > 0 ? 'allowed_foreign' : 'covered',
             touchedCount: probe.touched.length,

@@ -1,11 +1,14 @@
 /**
- * 文件职责：**续 WIP 派单预检**（task_1797257833770_50）的回归 ——
- *   派单受理前探到同 base 已压着未提交/未合并改动时：
- *   - 触点全部落在 allowedPaths 内 ⇒ 放行，回执带 wipPreflight（status=covered）证据；
- *   - 有触点落在合同外 ⇒ invalid_arguments **零副作用拒收**，逐文件点名；
- *   - 他单 worktree 的越界 WIP 不阻断不同角色新单；同角色续用工作区仍拒收；
- *   - 显式 allowForeign（或 allow_foreign）⇒ 放行 + console.warn 警示留痕，
- *     回执 wipPreflight 记 allowed_foreign + 越界清单（G2 事后审计语义不动）；
+ * 文件职责：**续 WIP 派单预检**（task_1797257833770_50；交集化 @since task_1797377409906_4）的回归 ——
+ *   派单受理前探到同 base 已压着未提交/未合并改动时，只看「触点 ∩ 本单合同」的交集：
+ *   - 触点全部在合同内 ⇒ 放行，回执带 wipPreflight（status=covered）证据（foreign=[]）；
+ *   - 零交集（纯合同外触点，如别的单压着的 docs 笔记）⇒ 本预检整段静默：
+ *     不拒单、不警示、回执不带 wipPreflight 键；
+ *   - 骑线混合（交集非空 ∧ 有触点落在合同外）⇒ invalid_arguments **零副作用拒收**，
+ *     foreign 语义 = 「触点 ∩ 合同」的交集清单（不再罗列纯合同外文件）；
+ *   - 他单 worktree 的 WIP 不阻断不同角色新单；同角色续用工作区的交集触点仍拒收；
+ *   - 骑线混合 + 显式 allowForeign（或 allow_foreign）⇒ 放行 + console.warn 警示留痕，
+ *     回执 wipPreflight 记 allowed_foreign + 交集清单（G2 事后审计语义不动）；
  *   - 探针缺席 / 判不了（available=false）⇒ 行为与回执形状逐字不变（不带 wipPreflight 键）。
  * 输入：真实 core 运行时（createCoreRuntime + createStore）+ core 总线（emitCommand）；
  *      WIP 探针：手工探针把触点清单打进去（判据注入）。
@@ -159,7 +162,7 @@ describe('续 WIP 派单预检（task_1797257833770_50）', () => {
     warnSpy.mockRestore();
   });
 
-  it('越界触点 ⇒ invalid_arguments 拒收并逐文件点名（零副作用，不警示）', async () => {
+  it('骑线混合（交集触点 + 合同外触点并存）⇒ 拒收，foreign 只列交集、不罗列纯合同外文件（零副作用，不警示）', async () => {
     const probe = jest.fn(async () =>
       probeOf({ touched: ['docs/governance-note.md', 'src/app/inside-contract.ts'] })
     );
@@ -174,11 +177,11 @@ describe('续 WIP 派单预检（task_1797257833770_50）', () => {
     expect(thrown).toBeInstanceOf(McpToolError);
     expect(thrown.code).toBe('invalid_arguments');
     expect(thrown.details?.reason).toBe('wip_touched_outside_allowed');
-    // 逐文件点名：两个越界触点都在 foreign 与 message 里。
-    expect(thrown.details?.foreign).toEqual(
-      expect.arrayContaining(['docs/governance-note.md'])
-    );
-    expect(String(thrown.message)).toContain('docs/governance-note.md');
+    // foreign 语义（交集化）：只列「触点 ∩ 合同」—— docs/governance-note.md 是纯
+    //   合同外触点，与本单交付零交集，不再进清单、也不再进 message。
+    expect(thrown.details?.foreign).toEqual(['src/app/inside-contract.ts']);
+    expect(String(thrown.message)).toContain('src/app/inside-contract.ts');
+    expect(String(thrown.message)).not.toContain('docs/governance-note.md');
     expect(String(thrown.hint)).toContain('allowForeign');
     expect(thrown.details?.allowedPaths).toEqual(['src']);
     // 零副作用铁律：一条单都没建；探针拿到的是缺省基点 HEAD。
@@ -224,7 +227,7 @@ describe('续 WIP 派单预检（task_1797257833770_50）', () => {
     }
   });
 
-  it('同角色续用工作区带越界 WIP ⇒ 仍拒单且零副作用', async () => {
+  it('零交集（纯合同外触点）⇒ 静默放行：不拒、不警示、回执不带 wipPreflight 键', async () => {
     const { dataDir, worktree } = await registryWorktree('task_same_role');
     let ownWorktreeEnumerated = false;
     try {
@@ -246,13 +249,14 @@ describe('续 WIP 派单预检（task_1797257833770_50）', () => {
       });
       const host = createCoreMcpHost({ store, dispatch: emitCommand, wipTouchedFiles });
 
-      const thrown = await rejection({ host, rest: {} });
+      const result = await assignCall(host, { character: 'ch_kimi', prompt: '纯合同外触点不挡路' });
 
-      expect(thrown.code).toBe('invalid_arguments');
-      expect(thrown.details?.reason).toBe('wip_touched_outside_allowed');
-      expect(thrown.details?.foreign).toEqual(['docs/same-role-wip.md']);
+      const data = (result.structuredContent as { ok: boolean; data: Record<string, unknown> }).data;
+      expect(data.task_id).toBeTruthy();
+      // 交集化：既有 WIP 与本单合同零交集 ⇒ 行为与回执形状和无 WIP 场景逐字一致。
+      expect(data).not.toHaveProperty('wipPreflight');
       expect(ownWorktreeEnumerated).toBe(true);
-      expect(store.getState().tasks ?? []).toEqual([]);
+      expect(store.getState().tasks ?? []).toHaveLength(1);
       expect(warnSpy).not.toHaveBeenCalled();
     } finally {
       await fs.rm(dataDir, { recursive: true, force: true });
@@ -283,13 +287,13 @@ describe('续 WIP 派单预检（task_1797257833770_50）', () => {
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
-  it('allowForeign=true 放行越界触点：warn 警示留痕，回执记 allowed_foreign + 越界清单', async () => {
+  it('骑线混合 + allowForeign=true ⇒ 放行：warn 警示留痕，回执记 allowed_foreign + 交集清单', async () => {
     const host = createCoreMcpHost({
       store,
       dispatch: emitCommand,
       wipTouchedFiles: {
         probe: (async () =>
-          probeOf({ touched: ['docs/handoff-note.md'], sources: ['worktree:task_prev'] })) as unknown as WipTouchedFilesProbe['probe'],
+          probeOf({ touched: ['docs/handoff-note.md', 'src/app/riding.ts'], sources: ['worktree:task_prev'] })) as unknown as WipTouchedFilesProbe['probe'],
       },
     });
 
@@ -303,13 +307,14 @@ describe('续 WIP 派单预检（task_1797257833770_50）', () => {
     expect(data.task_id).toBeTruthy();
     const wip = data.wipPreflight as Record<string, unknown>;
     expect(wip.status).toBe('allowed_foreign');
-    expect(wip.foreign).toEqual(['docs/handoff-note.md']);
-    expect(wip.touchedCount).toBe(1);
+    // foreign = 交集清单：纯合同外的 docs/handoff-note.md 不进清单。
+    expect(wip.foreign).toEqual(['src/app/riding.ts']);
+    expect(wip.touchedCount).toBe(2);
     // 警示必须点名「只豁免本预检，G2 仍判越界」。
     expect(warnSpy).toHaveBeenCalledTimes(1);
     const warnText = String(warnSpy.mock.calls[0]?.[0]);
     expect(warnText).toContain('续WIP预检显式放行');
-    expect(warnText).toContain('docs/handoff-note.md');
+    expect(warnText).toContain('src/app/riding.ts');
     expect(warnText).toContain('G2');
   });
 
@@ -318,7 +323,7 @@ describe('续 WIP 派单预检（task_1797257833770_50）', () => {
       store,
       dispatch: emitCommand,
       wipTouchedFiles: {
-        probe: (async () => probeOf({ touched: ['docs/handoff-note.md'] })) as unknown as WipTouchedFilesProbe['probe'],
+        probe: (async () => probeOf({ touched: ['docs/handoff-note.md', 'src/app/snake.ts'] })) as unknown as WipTouchedFilesProbe['probe'],
       },
     });
     // handler 层：snake 拼写**不生效** ⇒ 越界触点照样拒派（不再有「等价生效」这回事）。
@@ -413,7 +418,7 @@ describe('续 WIP 派单预检（task_1797257833770_50）', () => {
           }
           if (args[0] === 'diff' && cwd === worktree) {
             aliveWorktreeEnumerated = true;
-            return { status: 0, stdout: 'docs/alive-delivery-wip.md\0' };
+            return { status: 0, stdout: 'docs/alive-delivery-wip.md\0src/alive-code.ts\0' };
           }
           if (args[0] === 'ls-files' && cwd === worktree) return { status: 0, stdout: '' };
           return { status: 1, stdout: '' };
@@ -425,7 +430,11 @@ describe('续 WIP 派单预检（task_1797257833770_50）', () => {
 
       expect(thrown.code).toBe('invalid_arguments');
       expect(thrown.details?.reason).toBe('wip_touched_outside_allowed');
-      expect(thrown.details?.foreign).toEqual(['docs/alive-delivery-wip.md']);
+      // 未标记 ⇒ 不跳过：触点照旧全量计入（touchedCount 含 docs + src 两个）。
+      expect(thrown.details?.touchedCount).toBe(2);
+      // foreign = 交集清单：越界的 src 触点在列；纯合同外的 docs 文件不在。
+      expect(thrown.details?.foreign).toEqual(['src/alive-code.ts']);
+      expect(thrown.details?.foreign).not.toContain('docs/alive-delivery-wip.md');
       expect(aliveWorktreeEnumerated).toBe(true);
       expect(store.getState().tasks ?? []).toEqual([]);
     } finally {

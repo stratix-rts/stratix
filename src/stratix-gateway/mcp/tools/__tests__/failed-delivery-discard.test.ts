@@ -301,6 +301,10 @@ async function assignCall(host: McpHost, args: Record<string, unknown>) {
     {
       workspace: {},
       allowedPaths: ['src'],
+      // 交集化（@since task_1797377409906_4）：本套件钉的续 WIP 预检叙事走的是
+      //   「骑线混合」（既有触点落在合同内 + 合同外并存）—— docs/reports 前缀列为
+      //   forbidden，越界的触点才既与本单合同相交、又构成越界，预检照旧拒。
+      forbiddenPaths: ['docs', 'reports'],
       verificationCommands: ['npm test'],
       ...args,
     },
