@@ -35,7 +35,6 @@ import {
   type NeedsYouUnmergedDeliveryInput,
 } from '../../../core/needs-you';
 import { filterInstanceScope, inInstanceScope } from '../../../core/project/entity-scope';
-import { DEFAULT_EXTERNAL_TASK_DRIVER } from '../../../core/task';
 import {
   DEFAULT_INSTANCE_ID,
   DEFAULT_MISSION_WIP_LIMIT,
@@ -55,12 +54,15 @@ import type { McpHost, ToolSpec } from '../types';
 import { characterName } from './common';
 // 需求门依赖的判定信息（task_1797091811197_5）：就绪队列要认门 —— 门没过的那条**不算 ready**
 //   （门真相在需求门账本里；mission.ts 从账本读出门依赖的 id / kind）。
+import { CALLER_DRIVER_ARG_PROPERTY, resolveCallerDriver } from './driver-identity';
 import { gateDependencyOptions } from './mission';
 // 编组任务元数据账本（@since mission_1797126419047_14 R2）：就绪队列要用**有效**优先级
 //   （改过的优先级不并进队列 = 批量调优先级只改了账本、排序还是旧值 —— 等于没生效）。
 import { mergeMissionMetadata, readMissionMetadataLedger } from './mission-metadata-store';
 // 活跃 driver 判定（@since task_1797304699299_13 废弃标记口用）：判法只此一份（pull.ts 导出）。
 import { authorizeDriver } from './pull';
+// 调用方身份取法（@since task_1797399499333_14）：「driver 入参 → 端点缺省」共用同一份实现
+//   （tools/driver-identity.ts；dispatch-policy.ts 两件也用它 —— 判法只此一份）。
 
 /**
  * 选填有限数字（毫秒时间戳这类量）：args.ts 只给了整数口，时间窗要收任意毫秒时间戳
@@ -1632,11 +1634,6 @@ export async function markDeliveryDiscard(input: {
   return discardWriteTail.then((result) => result as DeliveryDiscardMarkResult);
 }
 
-/** 调用方身份：与调度策略两件同一口径（端点的缺省 driver；公共端点 external:mcp）。 */
-function discardCallerDriver(host: McpHost): string {
-  return host.defaultDriver ?? DEFAULT_EXTERNAL_TASK_DRIVER;
-}
-
 /**
  * 失败现场文件名（`task-artifacts/<taskId>/` 下）—— 「现场已落盘」的判据
  * （@since task_1797320297060_32）。
@@ -1714,7 +1711,7 @@ export const deliveryDiscardTool: ToolSpec = {
     '何时用：探针单 / 半成品 / 与主线冲突的方案交付完却没并回，且它压着的改动正挡着下一单派单（续 WIP 预检判 wip_touched_outside_allowed）—— 先宣告作废，下一单才派得出去；失败交付同理（它也留着一份保留工作区、也挡着下一单）；何时不用：交付没问题只是还没并回（照常并回）；已并回的没有可废弃的东西（本工具拒收）。',
     '怎么用：带上 task_id 与 reason（reason 必填、逐字落审计）；重复标记同一条任务是幂等的 —— 回执 status=already_discarded、历史标记（时刻 / 归属 / 理由）不改，审计另记一行。',
     '边界：只作废「交付」这一层 —— 不改任务相位、不合并、不推送、不删工作区也不删分支（那些是并回收尾面的事）；判据是「这条交付现在还没并回基线」，判不了（探针缺席 / 提交不可达）时按「未判成已并回」处理并在回执里如实标 verdict=unknown；废弃失败交付的前提是失败现场已落盘（task-artifacts/<task_id>/ 下 delivery.json 或 workspace.diff 任一份在盘上），拿不到就拒收并指路先落证。',
-    '鉴权：与 stratix_task_assign 同一把尺 —— 当前端点的 driver 必须是本项目的活跃 driver，否则 driver_not_active（不可重试；本工具没有 driver 入参，审计里的归属就是它）。',
+    '鉴权：与 stratix_task_assign 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 driver_not_active（不可重试；身份取「driver 入参 → 端点的缺省 driver」，都没给按公共端点 external:mcp 算；审计里的归属就是过鉴权的那个身份）。',
     '错误：driver_not_active（当前端点不是本项目的活跃 driver，不可重试）/ task_not_found（没有这条任务或它没有可废弃的交付）/ illegal_transition（这条任务还没跑完，或它失败了但失败现场还没落盘，或它的交付已并回基线 —— 没有可废弃的东西）/ invalid_arguments（参数形状不对：task_id / reason 缺失或 reason 超长）/ internal_error（本进程没有 dataDir / 任务结果读口 / 血统探针，或写账本记审计失败）。',
   ].join('\n'),
   inputSchema: {
@@ -1732,12 +1729,19 @@ export const deliveryDiscardTool: ToolSpec = {
         maxLength: MAX_DELIVERY_DISCARD_REASON_CODE_POINTS,
         description: `废弃理由（必填；逐字落审计账本；上限 ${MAX_DELIVERY_DISCARD_REASON_CODE_POINTS} 码点）`,
       },
+      // driver 入参（@since task_1797399499333_14）：身份取「driver 入参 → 端点缺省」——
+      //   端点缺省身份是**端点属性**，不是调用方属性（公共端点 external:mcp 被外部 agent 复用时，
+      //   它不是项目的活跃 driver ⇒ 真实调用方被挡死，2026-12-16 真机事故同一形态）。
+      driver: CALLER_DRIVER_ARG_PROPERTY,
     },
     required: ['task_id', 'reason'],
   },
   async handler(args, host) {
     // 先鉴权、后干活（与调度策略两件同款：零副作用的先拒）。
-    authorizeDriver(host, discardCallerDriver(host));
+    // 身份取「driver 入参 → 端点缺省」（@since task_1797399499333_14，与 stratix_dispatch_policy_* 同一把尺）：
+    //   形状不合规当场 invalid_arguments（不静默回落成端点身份），非活跃身份 driver_not_active（不可重试）。
+    const driver = resolveCallerDriver(args, host);
+    authorizeDriver(host, driver);
     const taskId = requireString(args, 'task_id');
     const reason = requireString(args, 'reason');
     if (countCodePoints(reason) > MAX_DELIVERY_DISCARD_REASON_CODE_POINTS) {
@@ -1812,7 +1816,9 @@ export const deliveryDiscardTool: ToolSpec = {
       );
     }
     const verdict = judged.verdict === 'unmerged' ? 'unmerged' : 'unknown';
-    const by = discardCallerDriver(host);
+    // 留痕记**过鉴权的那个身份**（@since task_1797399499333_14）：入参给了 driver 就是它，
+    //   没给就是端点缺省身份 —— 审计要看出是谁宣告作废的，不能只记端点。
+    const by = driver;
     let marked: DeliveryDiscardMarkResult;
     try {
       marked = await markDeliveryDiscard({

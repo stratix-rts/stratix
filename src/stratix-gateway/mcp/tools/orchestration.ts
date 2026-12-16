@@ -25,7 +25,6 @@ import { promises as fs } from 'fs';
 import path from 'path';
 
 import { inInstanceScope } from '../../../core/project/entity-scope';
-import { DEFAULT_EXTERNAL_TASK_DRIVER } from '../../../core/task';
 import { DEFAULT_INSTANCE_ID } from '../../../core/types';
 import {
   countCodePoints,
@@ -35,8 +34,12 @@ import {
   requireString,
 } from '../args';
 import { McpToolError, ok, toToolResult } from '../envelope';
-import { authorizeDriver } from './pull';
 import type { McpHost, ToolSpec } from '../types';
+
+// 调用方身份取法（@since task_1797399499333_14）：「driver 入参 → 端点缺省」共用同一份实现
+//   （tools/driver-identity.ts；stratix_dispatch_policy_* 两件也用它 —— 判法只此一份）。
+import { CALLER_DRIVER_ARG_PROPERTY, resolveCallerDriver } from './driver-identity';
+import { authorizeDriver } from './pull';
 
 /** 合并审计账本文件名（`<dataDir>/` 下；append-only，500 行滚动）。 */
 export const DELIVERY_MERGES_AUDIT_FILE_NAME = 'delivery-merges-audit.jsonl';
@@ -107,11 +110,6 @@ export interface EscalationAuditLine {
 }
 
 type JsonRecord = Record<string, unknown>;
-
-/** driver 身份（调用方自称；审计留痕）。 */
-function callerDriver(host: McpHost): string {
-  return host.defaultDriver ?? DEFAULT_EXTERNAL_TASK_DRIVER;
-}
 
 /** 端口缺席的统一说法（与 discard 的 host.dataDir / taskResults 同款 hint）。 */
 function requirePort<T>(
@@ -428,6 +426,7 @@ const serializedMerge = serializer(async (
   host: McpHost,
   envelope: JsonRecord,
   taskId: string,
+  driver: string,
 ): Promise<ReturnType<typeof toToolResult>> => {
   const mergePort = requirePort(host.mergeDelivery, '合并端口', '未接执行环的宿主');
   const workspace = envelope.workspace as JsonRecord | null | undefined;
@@ -444,7 +443,9 @@ const serializedMerge = serializer(async (
       hint: '先让交付门禁过（typecheck / jest 有 exitCode=0 的证据），再回来并',
     });
   }
-  const actor = callerDriver(host);
+  // 审计 actor = **过鉴权的那个身份**（@since task_1797399499333_14）：入参给了 driver 就是它，
+  //   没给就是端点缺省身份 —— 留痕要看出是谁并的，不能只记端点。
+  const actor = driver;
   const receipt = await mergePort({ branch, baseCommit });
   await recordMergeAudit(host, {
     kind: 'delivery_merge',
@@ -493,7 +494,7 @@ export const deliveryMergeTool: ToolSpec = {
     '何时用：任务 completed、交付门禁已过、要把成果收进主线时（编排链的收尾步）；何时不用：任务还在跑或刚失败（先 stratix_task_result 看证据）、门禁证据缺失或未过（那是 illegal_transition，要先补验）、或只是想看并没并回（用 stratix_unmerged_deliveries 只读清单）。',
     '怎么用：task_id 必填；working tree 不干净（有未提交改动）会回 status=dirty_tree 拒收 —— 先处理现场再来；已并回回 status=already_merged（幂等回执，动作不重发）。',
     '边界：只在 working tree 干净时动手 —— 绝不 stash / checkout / reset 别人的现场；不 push、不改引用、不重写历史；合并失败的现场（冲突 / 未合并路径）原样保留，错误信封带 detail + scene（现场目录），人工接手后重试；同一时刻只放一个合并进仓（进程内串行化）。',
-    '鉴权：与 stratix_task_assign 同一把尺 —— 当前端点的 driver 必须是本项目的活跃 driver，否则 driver_not_active；任务信封不在当前副本作用域（instance 对不上）按 task_not_found 拒收。',
+    '鉴权：与 stratix_task_assign 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 driver_not_active（不可重试；身份取「driver 入参 → 端点的缺省 driver」，都没给按公共端点 external:mcp 算；审计行的 actor 就是过鉴权的那个身份）；任务信封不在当前副本作用域（instance 对不上）按 task_not_found 拒收。',
     '错误：driver_not_active（当前端点不是活跃 driver）/ task_not_found（没有这条任务，或它不在当前副本作用域）/ illegal_transition（任务没跑完 / 门禁证据不足 / 信封缺 workspace / 合并失败 —— 现场保留）/ invalid_arguments（task_id 缺失）/ internal_error（本进程没有合并端口或任务结果读口 —— stdio 等宿主）。',
   ].join('\n'),
   inputSchema: {
@@ -502,11 +503,19 @@ export const deliveryMergeTool: ToolSpec = {
     properties: {
       task_id: { type: 'string', minLength: 1, description: '要并回的交付的任务号（stratix_unmerged_deliveries 清单里的 task_id）' },
       instance: { type: 'string', description: '可选：切到指定项目实例的作用域（缺省 = 本端点服务的那本副本）' },
+      // driver 入参（@since task_1797399499333_14）：身份取「driver 入参 → 端点缺省」——
+      //   端点缺省身份是**端点属性**，不是调用方属性（公共端点 external:mcp 被外部 agent 复用时，
+      //   它不是项目的活跃 driver ⇒ 真实调用方被挡死，2026-12-16 真机事故同一形态）。
+      driver: CALLER_DRIVER_ARG_PROPERTY,
     },
     required: ['task_id'],
   },
   async handler(args, host) {
-    authorizeDriver(host, callerDriver(host));
+    // 先鉴权、后干活（零副作用的先拒）：身份取「driver 入参 → 端点缺省」
+    //   （@since task_1797399499333_14，与 stratix_dispatch_policy_* 同一把尺）——
+    //   形状不合规当场 invalid_arguments（不静默回落），非活跃身份 driver_not_active（不可重试）。
+    const driver = resolveCallerDriver(args, host);
+    authorizeDriver(host, driver);
     const taskId = requireString(args, 'task_id');
     const taskResults = requirePort(host.taskResults, '任务结果读口', '未接 service 的宿主');
     const envelope = await taskResults.get(taskId);
@@ -526,7 +535,7 @@ export const deliveryMergeTool: ToolSpec = {
         hint: '等它到 completed 再并；失败交付走 stratix_task_discard_delivery',
       });
     }
-    return serializedMerge(host, envelope as JsonRecord, taskId);
+    return serializedMerge(host, envelope as JsonRecord, taskId, driver);
   },
 };
 
@@ -535,9 +544,11 @@ export const deliveryMergeTool: ToolSpec = {
 const serializedDeploy = serializer(async (
   host: McpHost,
   expectedCommit: string | undefined,
+  driver: string,
 ): Promise<ReturnType<typeof toToolResult>> => {
   const deployPort = requirePort(host.releaseDeploy, '发版端口', '未接执行环的宿主');
-  const actor = callerDriver(host);
+  // 审计 actor = **过鉴权的那个身份**（@since task_1797399499333_14）。
+  const actor = driver;
   const receipt = await deployPort({
     ...(expectedCommit !== undefined ? { expectedCommit } : {}),
     actor,
@@ -596,7 +607,7 @@ export const releaseDeployTool: ToolSpec = {
     '何时用：编排链的终步 —— 任务交付都并回了，要把运行中的实例切到新提交上并留下核对回执；何时不用：只想看现在跑的是哪个提交（GET /api/health 就有，不用发版）、或没把握这次改动能健康起得来（先在别处验证）。',
     '怎么用：expected_commit 可选（给了就必须核对上才算 deployed；不给 = 核对可达性）；instance 可选（缺省 = 本实例；**别的实例本原语不覆盖** —— 每本副本走自己的端点，跨实例批量是编排器的事）；健康实例只回 status=verify_only（幂等：健康实例绝不杀；要真重启先在进程管理器里停掉它）。',
     '边界：重启通道只走显式注册的 pid 登记文件（scripts/dev.mjs 的 dev-processes.json）；health 不可达且没有登记文件就如实报 failed（绝不自作主张 SIGKILL 别的进程或猜 pid）；SIGTERM 是唯一信号（预算内没退完就如实报，不升级信号）；pid 登记文件属于别的仓根也不动；health 轮询固定预算（缺省 10s/500ms），拿到 commit 才比对。',
-    '鉴权：与 stratix_task_assign 同一把尺 —— 当前端点的 driver 必须是本项目的活跃 driver，否则 driver_not_active。',
+    '鉴权：与 stratix_task_assign 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 driver_not_active（不可重试；身份取「driver 入参 → 端点的缺省 driver」，都没给按公共端点 external:mcp 算；审计行的 actor 就是过鉴权的那个身份）。',
     '错误：driver_not_active（当前端点不是活跃 driver）/ illegal_transition（instance 不是本端点服务的副本 —— 本原语不跨实例动手）/ internal_error（通道缺席 / health 不可达 / commit 核对不一致 / 本进程没有发版端口 —— 回执 details 带 restarted / observed_commit）。',
   ].join('\n'),
   inputSchema: {
@@ -605,11 +616,15 @@ export const releaseDeployTool: ToolSpec = {
     properties: {
       instance: { type: 'string', description: '可选：目标实例 id（缺省 = 本实例；别的实例本原语不覆盖）' },
       expected_commit: { type: 'string', description: '可选：期望的运行中提交（40 位或短 SHA；给了就必须核对上）' },
+      // driver 入参（@since task_1797399499333_14）：身份取「driver 入参 → 端点缺省」（同上）。
+      driver: CALLER_DRIVER_ARG_PROPERTY,
     },
     required: [],
   },
   async handler(args, host) {
-    authorizeDriver(host, callerDriver(host));
+    // 先鉴权、后干活（零副作用的先拒）：身份取「driver 入参 → 端点缺省」（@since task_1797399499333_14）。
+    const driver = resolveCallerDriver(args, host);
+    authorizeDriver(host, driver);
     const expectedCommit = optionalString(args, 'expected_commit');
     const instance = optionalString(args, 'instance');
     if (instance !== undefined) {
@@ -620,7 +635,7 @@ export const releaseDeployTool: ToolSpec = {
         });
       }
     }
-    return serializedDeploy(host, expectedCommit);
+    return serializedDeploy(host, expectedCommit, driver);
   },
 };
 
@@ -733,7 +748,7 @@ export const escalateReportTool: ToolSpec = {
     '何时用：编排循环里判出「要升级」的事件（任务反复失败 / 门禁不过 / 发版核对不一致 / 依赖死锁）；何时不用：日常进度汇报（那是事件档案自己的事，不走这个口）—— 分级**规则**（哪类事件该升到哪级）不在本工具里，它属于编排策略（调用方自己判）。',
     '怎么用：event 必填（一个机器可读的短标识，如 verification_loop_failed）；level 必填（copilot / human）；task_id 可选（升级归属的任务号）；context 可选（面向人的一句话死因，≤500 码点，逐字落台账）。',
     '边界：只做**投递动作与留痕** —— 不做重试策略、不做分级规则、不阻塞调用方（投递失败如实报 internal_error，账本回退，不静默吞掉）；level=copilot 时事件包只记档案（扇出给副驾是档案口的既有语义），level=human 时另落一份人类可读的落点文件。',
-    '鉴权：与 stratix_task_assign 同一把尺 —— 当前端点的 driver 必须是本项目的活跃 driver，否则 driver_not_active。',
+    '鉴权：与 stratix_task_assign 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 driver_not_active（不可重试；身份取「driver 入参 → 端点的缺省 driver」，都没给按公共端点 external:mcp 算；审计行的 actor 就是过鉴权的那个身份）。',
     '错误：driver_not_active（当前端点不是活跃 driver）/ invalid_arguments（event / level 缺失或形状不对 / context 超长）/ internal_error（本进程没有落盘目录，或写台账 / 审计失败 —— 账本已回退）。',
   ].join('\n'),
   inputSchema: {
@@ -744,11 +759,15 @@ export const escalateReportTool: ToolSpec = {
       level: { type: 'string', enum: ['copilot', 'human'], description: '投递通道：copilot = 副驾事件档案；human = 人类通道台账 + 落点文件' },
       task_id: { type: 'string', description: '可选：升级归属的任务号' },
       context: { type: 'string', maxLength: MAX_ESCALATION_CONTEXT_CODE_POINTS, description: `可选：面向人的一句话死因（≤${MAX_ESCALATION_CONTEXT_CODE_POINTS} 码点，逐字落台账）` },
+      // driver 入参（@since task_1797399499333_14）：身份取「driver 入参 → 端点缺省」（同上）。
+      driver: CALLER_DRIVER_ARG_PROPERTY,
     },
     required: ['event', 'level'],
   },
   async handler(args, host) {
-    authorizeDriver(host, callerDriver(host));
+    // 先鉴权、后干活（零副作用的先拒）：身份取「driver 入参 → 端点缺省」（@since task_1797399499333_14）。
+    const driver = resolveCallerDriver(args, host);
+    authorizeDriver(host, driver);
     const event = requireString(args, 'event');
     const level = optionalString(args, 'level');
     if (level !== 'copilot' && level !== 'human') {
@@ -766,7 +785,8 @@ export const escalateReportTool: ToolSpec = {
       level,
       taskId,
       context: contextRaw ?? null,
-      by: callerDriver(host),
+      // 留痕记**过鉴权的那个身份**（@since task_1797399499333_14）：台账行的 by 与审计行的 actor 同源。
+      by: driver,
     });
   },
 };

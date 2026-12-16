@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.71）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.73）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -1602,12 +1602,19 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 > 何时不用：查某个 worker 的能力、并发、归属池不在这里。
 > 边界：只读。回执带 source —— file（落盘的那份）/ default（还没有策略文件，用的是不含任何池的缺省策略）/ degraded（策略文件坏了，降级用的缺省策略，problem 写明哪里不对：这时读到的不是你落盘的那份）。已经认领的任务不受策略变更影响。
 > 在制上限段（missionWip，可选，v1.54）：回执里的 policy 带这一段时，说明在制（mission WIP）上限被改过 —— `stratix_mission_ready` / `stratix_copilot_status` 不传 `wipLimit` 时就按它算容量（逐实例覆盖优先于全局 limit）；没有这一段 = 沿用缺省上限 2。
-> 鉴权（v1.32 起，SAC FIX2 · A2-2）：与 stratix_task_assign 同一把尺、同一个判定函数 —— 当前端点的 driver 必须是项目的活跃驱动者，否则 driver_not_active（不可重试）。本工具没有 driver 入参，身份取端点的缺省 driver（公共端点 external:mcp / 副驾端点 ui-copilot）；`stratix_driver_claim` 不会隐式接管。
+> 鉴权（v1.32 起，SAC FIX2 · A2-2；**v1.72 补 driver 入参**，task_1797399499333_14）：与 stratix_task_assign 同一把尺、同一个判定函数 —— 行使身份必须是项目的活跃驱动者，否则 driver_not_active（不可重试）。**身份取「driver 入参 → 端点的缺省 driver」**（都没给按公共端点 external:mcp / 副驾端点 ui-copilot 算）；`stratix_driver_claim` 不会隐式接管。
+> **driver 入参（可选 · v1.72 补）**：`driver`（string，1..100 码点）—— 行使身份。端点缺省身份是**端点属性**、不是调用方属性：公共端点被外部 agent（父会话）复用时它不是项目的活跃 driver ⇒ 真实调用方会被 driver_not_active 挡死（2026-12-16 真机事故）。给了就按它判，不给就回落端点缺省身份。**形状不合规当场 `invalid_arguments`**（不静默回落成端点身份）。
 > 错误：driver_not_active / invalid_arguments / internal_error。
 
 **inputSchema**
 
-{ "type": "object", "properties": {}, "additionalProperties": false }
+{
+  "type": "object",
+  "properties": {
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份（公共端点 external:mcp，副驾端点 ui-copilot）。" }
+  },
+  "additionalProperties": false
+}
 ```
 
 **返回（成功）**
@@ -1642,8 +1649,8 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 
 | 错误码 | 触发 |
 |--------|------|
-| `invalid_arguments` | 入参带了任何字段（本工具不收参数；未知字段由 §4.1 的统一 schema 门在 handler 之前拒收） |
-| `driver_not_active` | 当前端点的 driver 不是项目的活跃驱动者（v1.32 起，SAC FIX2 · A2-2）—— 判定在 handler 最前，只读、零副作用；`message` / `hint` 与 `stratix_task_assign` 的同一条拒绝一字不差 |
+| `invalid_arguments` | `driver` 形状不合规（不是字符串 / 含空白或控制字符 / 超过 100 码点）；其它未知字段由 §4.1 的统一 schema 门在 handler 之前拒收 |
+| `driver_not_active` | 行使身份不是项目的活跃驱动者（v1.32 起，SAC FIX2 · A2-2；v1.72 起身份取「driver 入参 → 端点缺省」）—— 判定在 handler 最前，只读、零副作用；`message` / `hint` 与 `stratix_task_assign` 的同一条拒绝一字不差 |
 | `internal_error` | 本进程没有接 `dispatchPolicy` 端口（stdio 等宿主）—— 如实报错，**不回一份缺省策略充数**（「读不到」与「策略是空的」是两件事） |
 
 ---
@@ -1661,7 +1668,8 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 > 怎么用：先不带 confirm 发一次 —— 只校验并回 diff，回执标 policy_preview，什么都不写；diff 与预期一致后，带上 confirm=true 把同样的 policy 与 reason 再发一次才落盘（回执标 policy_applied）。
 > 边界：policy 是完整的新策略，不是补丁 —— 十一个必填字段都得给，不认识的字段拒绝；引用不存在的池、数字不是正数、priority.default 为空等一律不落盘，文案逐字段说明。previous_source 为 degraded 时 diff 是相对缺省策略算的（策略文件坏了），这次落盘会顺手把它修好。本工具只落盘与记审计，不派活：策略什么时候起作用取决于调度泵，已经认领的任务不受影响。
 > 在制上限段（missionWip，可选，v1.54）：`{"limit": 4, "byInstance": {"wsp_sandbox": 6}}` —— `limit` 是全实例缺省的在制上限（1..100），`byInstance` 按项目实例 id 逐个覆盖（1..100）。它是调度策略里唯一按实例分列的一段：改它不用改代码、不用重启，`stratix_mission_ready` / `stratix_copilot_status` 不传 `wipLimit` 时就按它算容量（**调度泵照旧调工具，泵侧不用改**）。不写这一段 = 沿用缺省上限 2（现行为不变）；写了就要写全 `limit`，`byInstance` 可选。
-> 鉴权（v1.32 起，SAC FIX2 · A2-2）：与 stratix_task_assign 同一把尺、同一个判定函数 —— 当前端点的 driver 必须是项目的活跃驱动者，否则 driver_not_active（不可重试）；不带 confirm 的预览与带 confirm 的落盘都要过，不是活跃驱动者连预览的 diff 也不给。本工具没有 driver 入参，身份取端点的缺省 driver（公共端点 external:mcp / 副驾端点 ui-copilot），审计行的 actor 就是它。
+> 鉴权（v1.32 起，SAC FIX2 · A2-2；**v1.72 补 driver 入参**，task_1797399499333_14）：与 stratix_task_assign 同一把尺、同一个判定函数 —— 行使身份必须是项目的活跃驱动者，否则 driver_not_active（不可重试）；不带 confirm 的预览与带 confirm 的落盘都要过，不是活跃驱动者连预览的 diff 也不给。**身份取「driver 入参 → 端点的缺省 driver」**（都没给按公共端点 external:mcp / 副驾端点 ui-copilot 算），**审计行的 actor 就是过鉴权的那个身份**。
+> **driver 入参（可选 · v1.72 补）**：`driver`（string，1..100 码点）—— 行使身份。端点缺省身份是**端点属性**、不是调用方属性：公共端点被外部 agent（父会话）复用时它不是项目的活跃 driver ⇒ 真实调用方连读带写全被挡死（2026-12-16 真机事故：活跃 driver 是 external:xunji 时，父会话配不了池，dispatch-policy.json 的 pools 至今为空）。给了就按它判，不给就回落端点缺省身份。**形状不合规当场 `invalid_arguments`**（不静默回落成端点身份）。
 > 错误：driver_not_active（当前端点不是项目的活跃驱动者，不可重试）/ invalid_arguments（参数形状不对 / reason 为空或超过 500 码点）/ dispatch_policy_invalid（策略内容不合规）/ internal_error（本进程没有调度策略服务，或写文件、记审计失败 —— 记不上审计时策略文件退回原样）。
 
 **inputSchema**
@@ -1671,7 +1679,8 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
   "properties": {
     "policy": { "type": "object", "additionalProperties": true, "description": "完整的新策略（整份替换，不是补丁）。池名只认小写字母开头，其后小写字母 / 数字 / -（最长 40 位；worker 画像的 pool 要逐字对上它）。必填字段：version / pools / priority / reserve / claimGraceMs / balance / weights / budgets / unmatchedTimeoutMs / respectPoolHint / tierFloor。可选段：fanout（扇出闸）、missionWip（在制上限：{ limit: 1..100, byInstance?: { 项目实例 id: 1..100 } }；不写 = 缺省上限 2）。" },
     "reason": { "type": "string", "minLength": 1, "maxLength": 500, "description": "为什么改：一句话，不超过 500 码点，原样进审计账本。" },
-    "confirm": { "type": "boolean", "description": "缺省 false：只校验并回 diff，不落盘。看过预览的 diff 没问题后，带上 confirm=true 把同样的 policy 与 reason 再发一次才落盘。" }
+    "confirm": { "type": "boolean", "description": "缺省 false：只校验并回 diff，不落盘。看过预览的 diff 没问题后，带上 confirm=true 把同样的 policy 与 reason 再发一次才落盘。" },
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份（公共端点 external:mcp，副驾端点 ui-copilot）。" }
   },
   "required": ["policy", "reason"],
   "additionalProperties": false
@@ -1709,7 +1718,7 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 - `status`：`policy_preview`（只校验、只回 diff，**什么都没写**）/ `policy_applied`（已落盘并记审计）。预览回执**没有** `actor` / `audit_file` 这两个键。
 - `diff`：逐字段的变更清单，相对**改之前生效的策略**算。每条 `{ path, kind, before?, after? }` —— `path` 是相对策略根的字段路径（`weights.glm` / `pools.local.concurrency` / `priority.default[1]`），`kind` 为 `added`（没有 `before`）/ `removed`（没有 `after`）/ `changed`；表（`pools` / `priority.byKind` / `reserve` / `weights` / `budgets`）整条新增或删除算一条；数组与标量整体比较（池顺序调换算 `priority.default` 一条 `changed`）；只是键的书写顺序变了不算变更。两份策略相同 ⇒ `[]`。顺序固定：同样的输入必得同样的清单。
 - `previous_source` / `problem`：改之前生效的策略从哪来、（降级时）为什么 —— 取值同 §2.26 的 `source` / `problem`。
-- `actor`：审计行里记的「谁改的」。MCP 面没有「谁在调」的身份，取宿主给端点标的缺省来源（`McpHost.defaultDriver`），没标就是公共端点的 `external:mcp` —— **它是端点的标签，不是经验证的身份**。
+- `actor`：审计行里记的「谁改的」—— **过鉴权的那个身份**（v1.72）：入参给了 `driver` 就是它，没给就是端点的缺省身份（`McpHost.defaultDriver`，没标就是公共端点的 `external:mcp`）。身份取法与判定只有一份（`tools/driver-identity.ts` + `authorizeDriver`）。
 
 **映射与落点**：同 §2.26 的 `DispatchPolicyService`（`preview()` / `set()`，同一个 `McpHost.dispatchPolicy` 端口）。**两段式走的是同一条代码路径** —— `preview()` 就是 `set()` 去掉写盘那两步，所以预览时校验通不通过、diff 是什么，落盘时就还是什么。`confirm=true` 的顺序是：**先校验、再读现状算 diff、写盘、最后记审计**：
 
@@ -1741,13 +1750,13 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 - 在制上限（v1.54）：改 `missionWip` 段就是改「同时允许多少条编组任务在制」—— 调度泵与就绪队列读的都是这一份（读口每次重读盘，改完立即生效，不用重启）。整份替换的纪律对它一视同仁：不写这一段 = 回落缺省上限 2（**不是**「沿用原来的上限」）。
 - 服务自身的文件读写上限是 4 MiB（合法策略各项顶格实测约 194 万字节，一定写得进去也读得回来）；经 HTTP `/mcp` 发送时还受 MCP 侧 1mb 的帧上限约束（§4.4）。
 
-**鉴权**：同配置类工具的现行做法（`stratix_context_append` / `stratix_context_compact`，§2.24 / §2.25）—— 不另设鉴权、不设 driver 守门；能调到本工具就意味着已经能访问 `/mcp` 端点（stdio 子进程，或只绑 `127.0.0.1` 的 HTTP 端点，见 §4.4 安全边界）。约束靠三件事：必填的 `reason`、两段式 `confirm`、只追加的审计账本。
+**鉴权**：与 `stratix_task_assign` 同一把尺（活跃 driver 判定；v1.32 起，SAC FIX2 · A2-2）—— **不是活跃驱动者一律 `driver_not_active`**，预览与落盘都要过。身份取「driver 入参 → 端点缺省」（v1.72 补入参，见上文）。除这道闸外，约束靠三件事：必填的 `reason`、两段式 `confirm`、只追加的审计账本。
 
 | 错误码 | 触发 |
 |--------|------|
-| `invalid_arguments` | `policy` 不是对象或缺失；`reason` 缺失、全是空白或超过 500 码点；`confirm` 不是布尔；未知字段；宿主标的来源（审计行的 `actor`）为空或超过 100 码点（`DispatchPolicyError.code='invalid_meta'`） |
+| `invalid_arguments` | `policy` 不是对象或缺失；`reason` 缺失、全是空白或超过 500 码点；`confirm` 不是布尔；`driver` 形状不合规（不是字符串 / 含空白或控制字符 / 超过 100 码点）；未知字段；宿主标的来源（审计行的 `actor`）为空或超过 100 码点（`DispatchPolicyError.code='invalid_meta'`） |
 | `dispatch_policy_invalid` | `policy` 内容不合规（`DispatchPolicyError.code='invalid_policy'`）：缺必填字段 / 不认识的字段 / 引用不存在的池 / 数字不是正数 / `priority.default` 为空等，`message` 逐字段列出（每条以字段路径开头）；**不带 `confirm` 与带 `confirm` 都一样报**，策略文件与审计账本都不动 |
-| `driver_not_active` | 当前端点的 driver 不是项目的活跃驱动者（v1.32 起，SAC FIX2 · A2-2）—— 预览与落盘都要过；判定在 handler 最前，策略文件与审计账本一个字都不写，也不替调用方改驱动者注册表 |
+| `driver_not_active` | 行使身份不是项目的活跃驱动者（v1.32 起，SAC FIX2 · A2-2；v1.72 起身份取「driver 入参 → 端点缺省」）—— 预览与落盘都要过；判定在 handler 最前，策略文件与审计账本一个字都不写，也不替调用方改驱动者注册表 |
 | `internal_error` | 本进程没有接 `dispatchPolicy` 端口（stdio 等宿主）；或现有策略文件读不出来（权限 / 不是普通文件 / 超过 4 MiB 上限）；或写文件 / 写审计失败（`DispatchPolicyError.code='io'`；审计写不进去时策略文件已退回原样，文案里说明） |
 
 ---
@@ -1908,7 +1917,9 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 > pool 必须是调度策略里已定义的池名（池的唯一权威是 stratix_dispatch_policy_get 看到的 pools；画像上的 pool 只是「这个 worker 属于哪个池」的标注）；池名以小写字母开头，其后小写字母 / 数字 / -，最长 40 位。
 > labels 最多 64 个且必须在词表内；章程不超过 6000 码点，单份剧本不超过 3000 码点，一条记录最多 16 份剧本。
 > 回执的 changed 列出真正改变了取值的字段（值没变的不列）；重复发同一个 patch 不会产生第二条记录。
-> 错误：invalid_arguments（key 或 patch 形状不对、越界、空 patch、登记表已满）/ unknown_label（labels 里有不在词表里的标签，details.unknown 列出是哪些）/ unknown_pool（pool 不在调度策略里，details.pool 是那个池名；不可重试：先用 stratix_dispatch_policy_get 看现有池，没有就先 stratix_dispatch_policy_set 定义）/ internal_error（本进程没有存储或调度策略，或写文件失败）。
+> 鉴权（**v1.72 补**，task_1797399499333_14）：与 stratix_dispatch_policy_set 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 driver_not_active（不可重试）。**身份取「driver 入参 → 端点的缺省 driver」**（都没给按公共端点 external:mcp / 副驾端点 ui-copilot 算）。画像是整个部署共用的登记表，「谁能改它」与「谁能改调度策略」是同一类问题 —— 策略面自 v1.32 起守门，画像面此前**没有**这道闸（文件头自认「不做 per-tool 的 driver 守门」），v1.72 起两道闸口径一致。
+> **driver 入参（可选 · v1.72 补）**：`driver`（string，1..100 码点）—— 行使身份。给了就按它判，不给就回落端点缺省身份。**形状不合规当场 `invalid_arguments`**（不静默回落成端点身份）。
+> 错误：driver_not_active（当前端点不是本项目的活跃 driver，不可重试）/ invalid_arguments（key 或 patch 形状不对、越界、空 patch、登记表已满）/ unknown_label（labels 里有不在词表里的标签，details.unknown 列出是哪些）/ unknown_pool（pool 不在调度策略里，details.pool 是那个池名；不可重试；hint 按 pools 配置形态自解释 —— pools 未配置 ⇒ 指路「先在 dispatch-policy.json 配 pools 再设画像」，有 pools 但键不命中 ⇒ 列出现有池名，见下方错误表）/ internal_error（本进程没有存储或调度策略，或写文件失败）。
 
 **inputSchema**（等价缩写：四个任务族、六项模态各只把形状写一遍，逐字的 schema 以 `tools/list` 为准）
 
@@ -1965,7 +1976,8 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
         }
       },
       "additionalProperties": false
-    }
+    },
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份（公共端点 external:mcp，副驾端点 ui-copilot）。" }
   },
   "required": ["key", "patch"],
   "additionalProperties": false
@@ -2007,9 +2019,10 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 
 | 错误码 | 触发 |
 |--------|------|
-| `invalid_arguments` | `key` / `patch` 缺失；`key` 形状不对；patch 是空对象或带不认识的字段（含 `evidence`）；上表任一形状 / 上限不满足（不认识的族 / 档 / 模态、空对象、标签形式不合法或超过 64 个、池名 / 并发越界、剧本超过 16 份、正文空白或超长、`viaTool` / `probe` 超长）；登记表已有 64 条记录且 `key` 是新的（登记表没有删除工具：确认真的用满了，手动整理 `dataDir` 下的 `capability-registry.json`）—— 以上**文件一个字都不改** |
+| `invalid_arguments` | `key` / `patch` 缺失；`key` 形状不对；patch 是空对象或带不认识的字段（含 `evidence`）；`driver` 形状不合规（不是字符串 / 含空白或控制字符 / 超过 100 码点）；上表任一形状 / 上限不满足（不认识的族 / 档 / 模态、空对象、标签形式不合法或超过 64 个、池名 / 并发越界、剧本超过 16 份、正文空白或超长、`viaTool` / `probe` 超长）；登记表已有 64 条记录且 `key` 是新的（登记表没有删除工具：确认真的用满了，手动整理 `dataDir` 下的 `capability-registry.json`）—— 以上**文件一个字都不改** |
+| `driver_not_active` | 行使身份不是本项目的活跃驱动者（v1.72 补，task_1797399499333_14）—— 判定在 handler 最前（零副作用的先拒），`capability-registry.json` **一个字都不改**；`retryable: false` |
 | `unknown_label` | `patch.labels` 里有不在词表里的标签（失败信封带 `details.unknown`：保持 patch 里的顺序、已去重；**文件不变**） |
-| `unknown_pool` | `patch.pool` 给了非 null 的值，却不是调度策略 `pools` 里已有的池名（v1.31；池的唯一权威是策略）。失败信封带 `details.pool`（那个池名）；**文件不变** |
+| `unknown_pool` | `patch.pool` 给了非 null 的值，却不是调度策略 `pools` 里已有的池名（v1.31；池的唯一权威是策略）。失败信封带 `details.pool`（那个池名）；**文件不变**。**hint 按 pools 配置形态自解释（v1.73，task_1797401552356_26）**：pools 未配置（策略文件还没落盘，或落了盘但没有任何池；用 stratix_dispatch_policy_get 可确认）⇒ hint 指路「先在 dispatch-policy.json 配 pools（或经 stratix_dispatch_policy_set 落盘一份带 pools 的策略）再设画像，配好后重发同一个 patch」；有 pools 但键不命中 ⇒ hint 列出现有池名（码位序，一行一个，超过 300 码点按整行截断、尾部指向 stratix_dispatch_policy_get 看全量）与改法（对照现有池名改 patch.pool，或先用 stratix_dispatch_policy_set 定义新池）。码 / message / details / retryable 两种形态**逐字不变**，变只有 hint（文案层） |
 | `internal_error` | 本进程没有接 `capabilityStore` 或 `labelStore` 端口（stdio 等宿主）；或 `patch.pool` 给了非 null 的值而本进程没有接 `dispatchPolicy` 端口（核对不了就不落盘）；或写文件失败（**本次修改没有落盘**，画像还是改动前的样子） |
 
 ---
@@ -3785,8 +3798,9 @@ scripts/stratix-dispatch.py assign \
 > **边界**：只作废「交付」这一层 —— **不改任务相位、不合并、不推送、不删工作区也不删分支**（那些是并回收尾面的事）。判据是「这条交付现在还没并回基线」；判不了（探针缺席 / 提交不可达）时按「未判成已并回」处理，并在回执里如实标 `verdict=unknown`（不猜结论）。跨副本的交付按 `task_not_found` 拒（本工具不跨副本动手）。
 > **入参**：`taskId`（必填）与 `reason`（必填，≤500 码点，**逐字落审计**）。顶层 `additionalProperties: false` —— 未知字段在 schema 门就被拒（先于必填检查）。
 > **幂等**：重复标记同一条任务是**幂等的** —— 回执 `status=already_discarded` / `changed=false`，**历史标记不改**（时刻 / 归属 / 理由都留第一次那一份），审计**另记一行** `outcome=already_discarded`（追得到谁又标了一次）。
-> **鉴权**：与 `stratix_task_assign` 同一把尺 —— 当前端点的 driver 必须是本项目的活跃 driver，否则 `driver_not_active`（不可重试；本工具没有 driver 入参，审计里的归属就是它）。
-> **错误**：`driver_not_active`（当前端点不是本项目的活跃 driver，不可重试）/ `task_not_found`（没有这条任务或它没有已完成的交付）/ `illegal_transition`（这条任务还没跑完，或它的交付已并回基线 —— 没有可废弃的东西）/ `invalid_arguments`（参数形状不对：taskId / reason 缺失或 reason 超长）/ `internal_error`（本进程没有 dataDir / 任务结果读口 / 血统探针，或写账本记审计失败）。
+> **鉴权**：与 `stratix_task_assign` 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 `driver_not_active`（不可重试）。**身份取「driver 入参 → 端点的缺省 driver」**（都没给按公共端点 external:mcp / 副驾端点 ui-copilot 算），**审计行的 actor 与废弃账本的 `by` 都是过鉴权的那个身份**。
+> **driver 入参（可选 · v1.72 补 · task_1797399499333_14）**：`driver`（string，1..100 码点）—— 行使身份。端点缺省身份是**端点属性**、不是调用方属性：公共端点被外部 agent（父会话）复用时它不是项目的活跃 driver ⇒ 真实调用方被挡死（2026-12-16 真机事故）。给了就按它判，不给就回落端点缺省身份。**形状不合规当场 `invalid_arguments`**（不静默回落成端点身份）。
+> **错误**：`driver_not_active`（行使身份不是本项目的活跃 driver，不可重试）/ `task_not_found`（没有这条任务或它没有已完成的交付）/ `illegal_transition`（这条任务还没跑完，或它的交付已并回基线 —— 没有可废弃的东西）/ `invalid_arguments`（参数形状不对：taskId / reason 缺失或 reason 超长，或 `driver` 形状不合规）/ `internal_error`（本进程没有 dataDir / 任务结果读口 / 血统探针，或写账本记审计失败）。
 
 **inputSchema**
 
@@ -3800,7 +3814,8 @@ scripts/stratix-dispatch.py assign \
     "reason": {
       "type": "string", "minLength": 1, "maxLength": 500,
       "description": "废弃理由（必填；逐字落审计账本；上限 500 码点）。"
-    }
+    },
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份（公共端点 external:mcp，副驾端点 ui-copilot）。" }
   },
   "required": ["taskId", "reason"],
   "additionalProperties": false
@@ -3894,7 +3909,8 @@ scripts/stratix-dispatch.py assign \
 > **何时用**：任务 completed、交付门禁已过、要把成果收进主线时（编排链的收尾步）；**何时不用**：任务还在跑或刚失败（先 `stratix_task_result` 看证据）、门禁证据缺失或未过（那是 `illegal_transition`，要先补验）、或只是想看并没并回（用 `stratix_unmerged_deliveries` 只读清单）。
 > **怎么用**：taskId 必填；working tree 不干净（有未提交改动）会回 `status=dirty_tree` 拒收 —— 先处理现场再来；已并回回 `status=already_merged`（幂等回执，动作不重发）。
 > **边界**：只在 working tree 干净时动手 —— 绝不 stash / checkout / reset 别人的现场；不 push、不改引用、不重写历史；合并失败的现场（冲突 / 未合并路径）原样保留，错误信封带 detail + scene（现场目录），人工接手后重试；同一时刻只放一个合并进仓（进程内串行化）。
-> **鉴权**：与 `stratix_task_assign` 同一把尺 —— 当前端点的 driver 必须是本项目的活跃 driver，否则 `driver_not_active`；任务信封不在当前副本作用域按 `task_not_found` 拒收。
+> **鉴权**：与 `stratix_task_assign` 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 `driver_not_active`（不可重试）；任务信封不在当前副本作用域按 `task_not_found` 拒收。**身份取「driver 入参 → 端点的缺省 driver」**（都没给按公共端点 external:mcp / 副驾端点 ui-copilot 算），**审计行的 actor 就是过鉴权的那个身份**。
+> **driver 入参（可选 · v1.72 补 · task_1797399499333_14）**：`driver`（string，1..100 码点）—— 行使身份。端点缺省身份是**端点属性**、不是调用方属性：公共端点被外部 agent（父会话）复用时它不是项目的活跃 driver ⇒ 真实调用方被挡死（2026-12-16 真机事故）。给了就按它判，不给就回落端点缺省身份。**形状不合规当场 `invalid_arguments`**（不静默回落成端点身份）。
 > **错误**：`driver_not_active` / `task_not_found`（没有这条任务，或它不在当前副本作用域）/ `illegal_transition`（任务没跑完 / 门禁证据不足 / 信封缺 workspace / 合并失败 —— 现场保留）/ `invalid_arguments`（taskId 缺失）/ `internal_error`（本进程没有合并端口或任务结果读口）。
 
 **inputSchema**
@@ -3904,7 +3920,8 @@ scripts/stratix-dispatch.py assign \
   "properties": {
     "taskId": { "type": "string", "minLength": 1,
       "description": "要并回的交付的任务号（stratix_unmerged_deliveries 清单里的 taskId）" },
-    "instance": { "type": "string", "description": "可选：切到指定项目实例的作用域（缺省 = 本端点服务的那本副本）" }
+    "instance": { "type": "string", "description": "可选：切到指定项目实例的作用域（缺省 = 本端点服务的那本副本）" },
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份（公共端点 external:mcp，副驾端点 ui-copilot）。" }
   },
   "required": ["taskId"]
 }
@@ -3936,7 +3953,8 @@ scripts/stratix-dispatch.py assign \
 > **何时用**：编排链的终步 —— 任务交付都并回了，要把运行中的实例切到新提交上并留下核对回执；**何时不用**：只想看现在跑的是哪个提交（GET /api/health 就有，不用发版）、或没把握这次改动能健康起得来（先在别处验证）。
 > **怎么用**：expectedCommit 可选（给了就必须核对上才算 deployed；不给 = 核对可达性）；instance 可选（缺省 = 本实例；**别的实例本原语不覆盖**）。健康实例只回 `status=verify_only`（幂等：健康实例绝不杀；要真重启先在进程管理器里停掉它）。
 > **边界**：重启通道只走显式注册的 pid 登记文件（scripts/dev.mjs 的 dev-processes.json）；health 不可达且没有登记文件就如实报 failed（绝不自作主张 SIGKILL 别的进程或猜 pid）；SIGTERM 是唯一信号（预算内没退完就如实报，不升级信号）；pid 登记文件属于别的仓根也不动；health 轮询固定预算（缺省 10s/500ms）。
-> **鉴权**：与 `stratix_task_assign` 同一把尺 —— 当前端点的 driver 必须是本项目的活跃 driver，否则 `driver_not_active`。
+> **鉴权**：与 `stratix_task_assign` 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 `driver_not_active`（不可重试）。**身份取「driver 入参 → 端点的缺省 driver」**（都没给按公共端点 external:mcp / 副驾端点 ui-copilot 算），**审计行的 actor 就是过鉴权的那个身份**。
+> **driver 入参（可选 · v1.72 补 · task_1797399499333_14）**：`driver`（string，1..100 码点）—— 行使身份。端点缺省身份是**端点属性**、不是调用方属性：公共端点被外部 agent（父会话）复用时它不是项目的活跃 driver ⇒ 真实调用方被挡死（2026-12-16 真机事故）。给了就按它判，不给就回落端点缺省身份。**形状不合规当场 `invalid_arguments`**（不静默回落成端点身份）。
 > **错误**：`driver_not_active` / `illegal_transition`（instance 不是本端点服务的副本 —— 本原语不跨实例动手）/ `internal_error`（通道缺席 / health 不可达 / commit 核对不一致 —— 回执 details 带 restarted / observed_commit）。
 
 **inputSchema**
@@ -3945,7 +3963,8 @@ scripts/stratix-dispatch.py assign \
   "type": "object",
   "properties": {
     "instance": { "type": "string", "description": "可选：目标实例 id（缺省 = 本实例；别的实例本原语不覆盖）" },
-    "expectedCommit": { "type": "string", "description": "可选：期望的运行中提交（40 位或短 SHA；给了就必须核对上）" }
+    "expectedCommit": { "type": "string", "description": "可选：期望的运行中提交（40 位或短 SHA；给了就必须核对上）" },
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份（公共端点 external:mcp，副驾端点 ui-copilot）。" }
   },
   "required": []
 }
@@ -3974,7 +3993,8 @@ scripts/stratix-dispatch.py assign \
 > **何时用**：编排循环里判出「要升级」的事件（任务反复失败 / 门禁不过 / 发版核对不一致 / 依赖死锁）；**何时不用**：日常进度汇报（那是事件档案自己的事，不走这个口）—— 分级**规则**不在本工具里，它属于编排策略（调用方自己判）。
 > **怎么用**：event 必填（机器可读的短标识，如 verification_loop_failed）；level 必填（copilot / human）；taskId 可选（升级归属的任务号）；context 可选（面向人的一句话死因，≤500 码点，逐字落台账）。
 > **边界**：只做**投递动作与留痕** —— 不做重试策略、不做分级规则、不阻塞调用方（投递失败如实报 internal_error，账本回退，不静默吞掉）。
-> **鉴权**：与 `stratix_task_assign` 同一把尺 —— 当前端点的 driver 必须是本项目的活跃 driver，否则 `driver_not_active`。
+> **鉴权**：与 `stratix_task_assign` 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 `driver_not_active`（不可重试）。**身份取「driver 入参 → 端点的缺省 driver」**（都没给按公共端点 external:mcp / 副驾端点 ui-copilot 算），**审计行的 actor 就是过鉴权的那个身份**。
+> **driver 入参（可选 · v1.72 补 · task_1797399499333_14）**：`driver`（string，1..100 码点）—— 行使身份。端点缺省身份是**端点属性**、不是调用方属性：公共端点被外部 agent（父会话）复用时它不是项目的活跃 driver ⇒ 真实调用方被挡死（2026-12-16 真机事故）。给了就按它判，不给就回落端点缺省身份。**形状不合规当场 `invalid_arguments`**（不静默回落成端点身份）。
 > **错误**：`driver_not_active` / `invalid_arguments`（event / level 缺失或形状不对 / context 超长）/ `internal_error`（本进程没有落盘目录，或写台账 / 审计失败 —— 账本已回退）。
 
 **inputSchema**
@@ -3988,7 +4008,8 @@ scripts/stratix-dispatch.py assign \
       "description": "投递通道：copilot = 副驾事件档案；human = 人类通道台账 + 落点文件" },
     "taskId": { "type": "string", "description": "可选：升级归属的任务号" },
     "context": { "type": "string", "maxLength": 500,
-      "description": "可选：面向人的一句话死因（≤500 码点，逐字落台账）" }
+      "description": "可选：面向人的一句话死因（≤500 码点，逐字落台账）" },
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份（公共端点 external:mcp，副驾端点 ui-copilot）。" }
   },
   "required": ["event", "level"]
 }
@@ -4793,7 +4814,9 @@ approved / completed / failed / cancelled / artifacts）此前**只走总线**�
 本表**只追加**：每次工具面变更**新增一行**，旧行不改、不删、不重写（§5.1「只加不删」在文档层的自证 —— 演进史本身也是一段只增不改的历史）。本表从 v1.1 起建立；v1.0 之前的工具面变更（第一期八件工具的实现）没有逐条记录，其历史以 git commit 为准（`f43d005` 规范初稿 / `3baf559` 骨架 / `bf9a78b` 八工具齐备）。
 
 | 版本 | 日期 | 变更 | 兼容性 |
-| --- | --- | --- | --- |
+| --- | --- | --- |
+| v1.73 | 2026-12-16 | **unknown_pool 前置自解释：pools 未配置时给操作方指路（§2.30 · 附录 A，tools/list 件数与错误码词表不变）**（task_1797401552356_26 · mission_1797401538020_30 R1）：`stratix_worker_profile_set` 的 `unknown_pool` 失败信封的 **hint 按 pools 配置形态自解释** —— ① pools 未配置（策略文件还没落盘 ⇒ 缺省策略，或落了盘但没有任何池；用 stratix_dispatch_policy_get 可确认）⇒ hint 指路「先在 dispatch-policy.json 配 pools（或经 stratix_dispatch_policy_set 落盘一份带 pools 的策略）再设画像，配好后重发同一个 patch」；② 有 pools 但键不命中 ⇒ hint 列出现有池名（码位序、一行一个、超过 300 码点按整行截断，尾部指向 stratix_dispatch_policy_get 看全量）并给改法（对照现有池名改 patch.pool，或先用 stratix_dispatch_policy_set 定义新池）。**码 / message / details / retryable 两种形态逐字不变，变只有 hint（文案层）** —— 不新增错误码、不改信封形状、守卫行为零变化；键名清单的取法收拢一份（`poolKeysOf`，画像核对与 hint 共用，判定照旧在 core 的 `applyCapabilityPatch`）。兼容性：✅ 纯文案层 —— message / details / retryable / 信封形状逐字未变；tools/list 七十五件不变；未新增工具 / 错误码；service 层与 core 逐字未动；既有守卫一字未改（既有断言「hint 含 stratix_dispatch_policy_get」在两种形态下均仍成立）；守卫新增 2 例（完整协议路径 + 真调度策略服务与真登记表落盘）；报告见 `reports/weak-model/task_1797401552356_26.md` | --- |
+| v1.72 | 2026-12-16 | **MCP 工具面 driver 入参审计与补齐（§2.26 / §2.27 / §2.30 / §2.62 / §2.64 / §2.65 / §2.66 · tools/list 件数不变）**（task_1797399499333_14 · mission_1797399028861_12 R1）：① **四件「按端点缺省身份鉴权且无 driver 入参」的工具补上可选 driver 入参** —— `stratix_task_discard_delivery`（§2.62）/ `stratix_delivery_merge`（§2.64）/ `stratix_release_deploy`（§2.65）/ `stratix_escalate_report`（§2.66）：身份取「driver 入参 → 端点缺省」（端点缺省身份是**端点属性**、不是调用方属性 —— 公共端点 external:mcp 被外部 agent（父会话）复用时它不是项目的活跃 driver ⇒ 真实调用方被 driver_not_active 挡死，2026-12-16 真机事故）；**守卫一字未松**：非活跃身份仍 driver_not_active（不可重试），形状不合规仍 invalid_arguments（不静默回落成端点身份）；**审计 actor / 台账 by 改记过鉴权的那个身份**（原先记端点缺省身份）。② **`stratix_worker_profile_set`（§2.30）补同款活跃 driver 守门** —— 此前**根本没有** driver 守门（文件头自认「不做 per-tool 的 driver 守门」）；此前观察到的 `unknown_pool` 卡点是**策略面被拒的下游后果**、不是画像面自己的守门，两件事分开看。③ **身份取法抽到共享件** `src/stratix-gateway/mcp/tools/driver-identity.ts`（`resolveCallerDriver` + `CALLER_DRIVER_ARG_PROPERTY`）—— §2.26 / §2.27 两件 dispatch-policy 的私有实现随之改为引用共享件，**判法仍只此一份**（P3 合并时漏写的 §2.26 / §2.27 driver 入参契约本次补齐）。④ **审计矩阵**：tools 目录 83 件工具逐件列鉴权方式 / 端点缺省身份是否可能挡住真实调用方 / 处置，落在 `reports/weak-model/task_1797399499333_14.md` §1（75 件在主注册表 + 8 件 Atlas 注册表） | ✅ 纯加字段：五件工具的名字 / 次序 / 写面语义 / 返回形状逐字未变；⚠️ **行为变更一处（收紧）**：`stratix_worker_profile_set` 非活跃身份从「放行」变 `driver_not_active`（此前无这道闸）；⚠️ **审计留痕变更**：四件的 actor / by 从「端点缺省身份」改记「过鉴权的那个身份」；⚠️ 四件的 inputSchema 各多一个**可选** `driver` 属性（string，1..100 码点）—— 顶层 `additionalProperties: false` 不变；未新增工具（tools/list 仍七十五件）、未新增错误码（`driver_not_active` / `invalid_arguments` 均为附录 A 既有码）、未改 service 层语义、未放宽任何既有守卫；守卫新增 `src/stratix-gateway/mcp/__tests__/driver-identity-coverage.test.ts` 33 例（五件各 ≥2 例：活跃身份放行 + 留痕 / 非活跃拒且不可重试 / 形状不合规 invalid_arguments / 缺省身份即活跃身份时逐字不变）；报告见 `reports/weak-model/task_1797399499333_14.md` | --- |
 | v1.71 | 2026-12-16 | **新增工具 `stratix_mission_reopen`（§2.72 · tools/list 七十四件 → 七十五件）**（task_1797386946409_35 续交付 task_1797384993509_29 · mission_reopen R3 · 受控重开）：`mission` 域第七件写面 —— **受控重开**，把一条**待复核**（`awaiting_review`）的编组任务拉回**在办**（`running`）的**返修回路**（复核未完待续验 / 返修单续派）。**落库通道（有意不走 `HudCommand`）**：总线没有 `mission.reopen` 命令，本工具与双轨（§2.56）同一先例，经**窄口端口** `McpHost.missionWriter`（`DualTrackMissionWriter & MissionReopener`，只增 `reopenMission` 一个方法）直调 core 既有的 `MissionManager.reopenMission`（@since task_1797009318241_10，语义零改动）。**显式拒绝 vs core 静默 null 的取舍**：core 对非待复核相位静默返回 null（派单高频路径的宽容），本工具是父会话显式点名的写入口，静默成功等于吞错误 —— 工具先查相位做**显式拒绝**（非 `awaiting_review` ⇒ `illegal_transition` 并带分相位 hint，终态 ⇒ `mission_terminal`），core 仍未落地 ⇒ `illegal_transition`（不假装成功）。**检查点留痕**：走既有 `mission.checkpoint` 命令 + 回读核对（core 检查点是静默记账）—— `重开（awaiting_review → running）：<reason 原文>（操作者 <driver>，<ISO 时间>）`，身份与时间写在 note 里（`MissionCheckpoint` 只有 `{ at, note }`，不新增账本不加字段）；`reason` 上限 500 码点，整条 note 贴上限时按检查点同款保头截尾加省略号，**不因留痕溢出而回滚重开**。**排序位 9.15** 插在 `mission_complete`（9.1）之后、`mission_halt`（9.2）之前（既有工具相对次序不变）；`reopen` 动词取自工具名的既有构成（`stratix_mission_reopen` = 域 + 动词），**没有新动词**；`host.missionWriter` 端口类型扩为 `DualTrackMissionWriter & MissionReopener`（生产宿主由 `createCoreMcpHost` 用同一份 store 的 manager 组装，天然含 `reopenMission`；§3.4 命令映射表同步） | ✅ 纯增量：既有七十四件工具的名字、参数、语义与缺省行为均未变（`stratix_mission_complete` 的关单与 `stratix_mission_halt` 的叫停一字未动，core 的 `reopenMission` 既有语义零改动）；⚠️ **tools/list 七十四 → 七十五**（注册序变化是客户端提示词缓存的一部分 —— registry / transport / bearer-auth / character-edit 四件测试已钉住新序与新件数）；⚠️ 未新增 MCP 错误码（全在附录 A 总表内：`mission_not_found` / `mission_terminal` / `illegal_transition` / `invalid_arguments` / `internal_error`）；未新增 HudCommand 类型；守卫五相位非法迁移各一例、reason 缺失/空/超长 ⇒ `invalid_arguments`、留痕断言、automatic-reassign-limit 手动重开走真实 release-manual-review 路径；报告见 `reports/weak-model/mission-reopen-20261216.md` |
 | v1.70 | 2026-12-16 | **派单预检读 / 写意图区分 + `stratix_mission_update` 增补 brief 编辑（§2.2 / §2.59 增补 · tools/list 件数不变）**（task_1797386391433_32 · mission_1797384301306_34 · dispatch-precheck-intent）：① **预检分意图**（§2.2）：`stratix_task_assign` 带 `missionId` 的交付路径预检，把 `brief.deliverables` 里的路径字面量按**读 / 写意图**分档 —— 显式 `readPaths` 段与行内读语义标记（先读 / 只读 / 参考 / 术语按 / 遵循 …）里的路径**不判写授权**；写语义路径漏列仍照旧零副作用拒派（既有拒单场景一个都不放宽）；读路径**分开记账**（`details.readDeliverables`）且**不并进 `allowedPaths`** —— G2 交付审计（`auditTaskWriteScope`）裁决口径逐字不变。② **brief 可编辑**（§2.59）：`stratix_mission_update` 新增可选入参 `brief`（四段，**逐段覆盖 / 部分更新**；某段传空串 = 该段清空），落进 `<dataDir>/mission-metadata.json` 的 brief 覆盖段；`stratix_mission_status` 读回**有效 brief**（世界态建单值 ⊕ 账本覆盖），`stratix_task_assign` 的交付路径预检判的也是有效 brief；终态（done / cancelled）仍 `mission_terminal` 不改写 | ⚠️ **行为变更（放宽一处、收紧零处）**：只读参考路径不再被判成写范围授权（此前一律拒派 —— 2026-12-16 09:2x 两连拒的正面）；⚠️ **入参面新增**：`stratix_mission_update` 多一个**可选**对象入参 `brief`（严格形状校验的客户端需跟随；不传 = 行为逐字不变）；⚠️ **读回面变宽**：`stratix_mission_status` 的 `brief` 回显有效值（改过的那几段）—— 既有字段语义不变；⚠️ **文件面扩展**：`<dataDir>/mission-metadata.json` 的每条记录多一个可选 `brief` 段（老文件照读，缺段 = 无覆盖）；tools/list 件数、注册序、错误码总表、编组相位词表均未动（复用 `invalid_arguments` / `mission_terminal`）；⚠️ **脚本层尚未同步**：`scripts/stratix-dispatch.py` 的本地预检（deliverables 覆盖 + allowed 段覆盖）**不认读语义** —— 脚本文件不在本单写范围，须另立一单同步（见报告的越界项与提问单）。报告见 `reports/weak-model/dispatch-precheck-20261216.md` |
 | v1.69 | 2026-12-16 | **池维可见性（§2.60 / §2.1 增补 · tools/list 件数不变）**（task_1797381363436_13 · 池归属与容量约束）：① **`stratix_usage_list` 加 `pool` 分组维**（§2.60）—— `group_by` 词表从四维扩到五维（`instance` / `character` / `task` / `project` / **`pool`**）；键 = **账目事件上的池名**（落账时由挂接点从 `plan.worker.pool` 补给），**零 join**、**不重写聚合**（复用 core 的 `byPool` 同一把尺：同一个 `USAGE_UNGROUPED_KEY` = `(unknown)`）；**显式点名才出组**：缺省 `group_by=instance` 的回执形状与既有四维**逐字不变**（生产语义零变更），逐日序列同样只按被点名的那一维拆组；换维轮转扩为 instance → character → task → project → pool。② **`stratix_world_snapshot` 的 `characters` 段带 `pool`**（§2.1）—— 纯投影：这个角色继承的 **worker 画像**（能力登记表）上标注的池（A2-4 口径：池归属由画像的 `pool` 标注逐字决定；角色引用某个模型就继承那份画像 ⇒ 画像键 = `<通道>+<模型>`）；**不新增状态源**（现读现算 `McpHost.capabilityStore`，可选端口），宿主没挂表 / 表读不出来 / 没有对应画像 / 画像没标池 ⇒ 一律 **`null`（如实 null，不反推）**；截断与 `limit` 语义不动。③ **池容量限流验收守卫**：`src/core/dispatch/__tests__/pump.test.ts` + `src/app/__tests__/dispatch-pump-service.test.ts` 各钉一条 —— 同池在办达 `concurrency` ⇒ 新任务排队不派、**不抛错**、**不丢单**（位子空出来下一拍就派）、且**不误报 unmatched**（池满是瞬态门）；并钉住「池满 = `pool_full`」与「刚叫醒过 = `pool_throttled`」是**两扇不同的门** | ✅ 纯增量：既有工具的名字、入参、语义与缺省行为**均未变**（`stratix_usage_list` 缺省 `group_by=instance` 的回执逐字不变；`stratix_world_snapshot` 只在 `characters` 条目里**加一个字段** `pool`，其余各段与 `totals` 逐字不变）；⚠️ **`stratix_usage_list` 的 `group_by` 词表变了**（新增 `pool` 取值 —— 词表外取值仍 `invalid_arguments`）；⚠️ **`stratix_world_snapshot` 的 `characters` 条目多了 `pool` 字段**（`string` 或 `null`；消费方按逐字形状比对回执的地方需要同步）；⚠️ 新增**可选**读面依赖 `McpHost.capabilityStore`（没挂 ⇒ 池一律 `null`，其余各段行为不变）；不新增工具、不新增错误码、不改 core 聚合语义、不改泵的既有裁决 |
@@ -5357,7 +5380,7 @@ v1.28 起（调度代码化 A0）另有三处带 `details`：`unknown_label`（`
 | `dispatch_policy_invalid` | 调度策略内容不合规（逐字段的问题清单按「；」拼在 `message` 里，不带 `details`；v1.27） | ❌ | core 的 `validatePolicy` 判不合法（`DispatchPolicyError` 的 `invalid_policy`，`stratix_dispatch_policy_set`，§2.27）：缺必填字段 / 不认识的字段 / 引用不存在的池 / 数字不是正数 / `priority.default` 为空等；策略文件与审计账本都不动 |
 | `unknown_label` | 标签不在受控词表里（v1.28） | ❌ | `stratix_label_define` 移除词表里没有的标签；`stratix_worker_profile_set` 的 `patch.labels` 里有词表外的标签（§2.28 / §2.30）。失败信封带 `details.unknown`（不在词表里的标签清单）；hint =「先用 stratix_label_define（action=list）查词表；要用的标签还没定义就用 action=add 加进去，或改成已有的标签」。why 单列一码而不并进 `invalid_arguments`：模型据此去把标签加进词表（或换成已有的），而不是把自己的标签改一改再撞一次同样的墙 |
 | `capability_not_found` | 能力登记表里没有这个 key（v1.28） | ❌ | `stratix_capability_get` 带 `key` 读而登记表里没有这条记录（§2.29）。失败信封带 `details.key`；hint =「用 stratix_capability_get（不带 key）列全部记录确认 key 的写法；新 worker 用 stratix_worker_profile_set 登记」 |
-| `unknown_pool` | `patch.pool` 不是调度策略里已有的池名（v1.31） | ❌ | `stratix_worker_profile_set` 的 `patch.pool` 给了非 null 的值、却对不上 `stratix_dispatch_policy_get` 看到的 `pools`（§2.30）。失败信封带 `details.pool`；hint =「先用 stratix_dispatch_policy_get 看现有池名（池名：小写字母开头，其后小写字母 / 数字 / -，最长 40 位）；要用的池还没定义就用 stratix_dispatch_policy_set 在 pools 里定义，或改成已有的池」 |
+| `unknown_pool` | `patch.pool` 不是调度策略里已有的池名（v1.31） | ❌ | `stratix_worker_profile_set` 的 `patch.pool` 给了非 null 的值、却对不上 `stratix_dispatch_policy_get` 看到的 `pools`（§2.30）。失败信封带 `details.pool`；hint 按 pools 配置形态自解释（v1.73，task_1797401552356_26）：pools 未配置 ⇒ 指路「先在 dispatch-policy.json 配 pools 再设画像」；有 pools 但键不命中 ⇒ 列出现有池名（码位序，超 300 码点截断）并指路 stratix_dispatch_policy_get / _set。两种形态码 / message / details / retryable 逐字不变（hint 是文案层） |
 | `no_claimable_task` | 没有可认领的任务：待领池里没有排队的拉取式任务，或全被排除（v1.29） | ✅ | `stratix_task_claim` 的 `PullClaimOutcome.code='no_claimable_task'`（§2.32）；`details.reason` = `no_candidates` / `all_excluded`，`details.excluded` 逐条给排除原因（`dependency_unmet` / `scope_conflict` / `held_for_other`），`details.next_candidate` = `null` |
 | `claim_conflict` | 票面上的任务已被别的 worker 领走或占住（v1.29） | ✅ | `stratix_task_claim` 的 `PullClaimOutcome.code='claim_conflict'`（§2.32）；`details.tasks` 给票面任务的逐条去向，`details.next_candidate` 给此刻最合适的下一条（没有 = `null`） |
 | `wake_ticket_invalid` | 唤醒票无效：票未知 / 已过期 / 已回收，或与同时给出的 `workerId` 不是同一个 worker（v1.29） | ❌ | `stratix_task_claim` 的 `PullClaimOutcome.code='wake_ticket_invalid'`（§2.32）；不带 `details` |
