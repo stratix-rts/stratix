@@ -474,7 +474,15 @@ export const missionCreateTool: ToolSpec = {
     // ① 建任务 —— 只发命令，落库与相位由 core 裁决（core 会自行对账名单：去重、剔未知单位）。
     //    brief / dependsOn 原样透传：归一（trim / 丢空段 / 去重 / 丢自依赖）在 core 的 machine.ts 里做，
     //    MCP 不另写一份规则。
-    const beforeIds = new Set((state.missions ?? []).map((mission) => mission.id));
+    //    ★ 认领纪律（task_1797429837692_5 · 事故 2026-12-16 21:58）：「认领自己建的那条」的差集
+    //      基准必须是**派发前一刻现读**的世界态，且这次现读 → 派发 → 认领的再读之间**不得插入
+    //      任何 await**。旧实现拿 handler 开头那份 state 做基准，而上面 readRecentDuplicateTasks
+    //      是真实异步 IO —— 并发的多条 create 共享同一份旧快照，每一路都把别人先落地的那条
+    //      认成自己建的：多条回执同一个 mission_id、其余被静默吞掉。
+    //      why 现读即安全：dispatchCommand 是同步直调（mitt 总线 → runtime 同步消费 → manager
+    //      在同一调用栈里落库），「现读 → 派发 → 再读」全程无 await ⇒ 原子窗口，别的请求
+    //      插不进这个窗口。
+    const beforeIds = new Set((host.getWorldState().missions ?? []).map((mission) => mission.id));
     host.dispatchCommand({
       type: 'mission.create',
       title,
@@ -484,6 +492,7 @@ export const missionCreateTool: ToolSpec = {
       ...(dependsOn ? { dependsOn } : {}),
     });
 
+    // 认领的再读同样现读、同步（与上面 beforeIds 之间只有同步派发，无 await —— 见认领纪律）。
     const created = (host.getWorldState().missions ?? []).find(
       (mission) => !beforeIds.has(mission.id)
     );

@@ -10,6 +10,7 @@
  *   2. 不复用全局 worldStore —— 每个用例一份隔离的 store，跑完即弃。
  */
 
+import type { TaskResultService } from '../../../app/services/task-result';
 import { emitCommand } from '../../../core/bus';
 import { createMissionManager } from '../../../core/mission';
 import { createCoreRuntime } from '../../../core/runtime';
@@ -2296,5 +2297,110 @@ describe('mission_status 审计读回：父子树与聚合门', () => {
     const item = list.missions?.items.find((entry) => entry.id === created.mission_id);
     expect(item?.child_count).toBeUndefined();
     expect(item?.parent_id).toBeUndefined();
+  });
+});
+
+describe('stratix_mission_create 并发守卫（task_1797429837692_5）', () => {
+  let store: CoreStore;
+  let stopRuntime: () => void;
+
+  beforeEach(() => {
+    // 四个战场单位：给四条并发 lane 各一条独立单位，隔离 assign / confirm 的交叉变量
+    // （守卫只盯「建单认领」这一环，不让单位占用噪声混进断言）。
+    store = makeStore({
+      units: [
+        { id: 'unit_a', name: 'A', status: 'idle', missionId: null, power: 0, characterId: 'ch_kimi', online: true },
+        { id: 'unit_b', name: 'B', status: 'idle', missionId: null, power: 0, characterId: 'ch_kimi', online: true },
+        { id: 'unit_c', name: 'C', status: 'idle', missionId: null, power: 0, characterId: 'ch_codex', online: true },
+        { id: 'unit_d', name: 'D', status: 'idle', missionId: null, power: 0, characterId: 'ch_codex', online: true },
+      ],
+    });
+    const runtime = createCoreRuntime({ store });
+    stopRuntime = runtime.start();
+  });
+
+  afterEach(() => {
+    stopRuntime();
+  });
+
+  const makeHost = (overrides: Partial<CoreMcpHostOptions> = {}): McpHost =>
+    createCoreMcpHost({ store, dispatch: emitCommand, ...overrides });
+
+  const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+  /**
+   * 挂一个「读任务结果有真实耗时」的桩 —— 与事故同形：create handler 在派发前有异步窗口
+   * （readRecentDuplicateTasks 的 taskResults.list）。返回空 tasks：只借它的耗时，
+   * 不喂任何重复样本（查重命中与否与本案无关，真 core 状态机不打桩）。
+   */
+  const stubTaskResults = (gate: Promise<void>, onEntered?: () => void): TaskResultService =>
+    ({
+      list: async () => {
+        onEntered?.();
+        await gate;
+        return { tasks: [] };
+      },
+    }) as unknown as TaskResultService;
+
+  it('并发四条 create（查重窗口在途）：四条全落库、回执 id 两两不同、title 与回执一一对应', async () => {
+    const titles = ['并发守卫甲', '并发守卫乙', '并发守卫丙', '并发守卫丁'];
+    const unitIds = ['unit_a', 'unit_b', 'unit_c', 'unit_d'];
+    // 四路都带着同形事故窗口：派发前的查重读口各挂 20ms 真实耗时
+    // （旧实现在这 20ms 里共享同一份旧快照，四条回执同一个 mission_id）。
+    const hosts = titles.map((_title, i) => makeHost({ taskResults: stubTaskResults(delay(20)) }));
+
+    const receipts = await Promise.all(
+      hosts.map((host, i) => callCreate(host, { title: titles[i], units: [unitIds[i]] }))
+    );
+
+    // id 唯一性：四条回执两两不同（事故现场是四条回执同一个 mission_id）。
+    const ids = receipts.map((receipt) => receipt.mission_id);
+    expect(new Set(ids).size).toBe(4);
+
+    // 回执与入参一一对应（旧实现里后三条回执的 title 被换成第一条的）。
+    receipts.forEach((receipt, i) => expect(receipt.title).toBe(titles[i]));
+
+    // 四条全部真实落库，且每条回执的 id 在库里就是同 title 的那条（认领没有张冠李戴）；
+    // 全局 id 唯一性一并断言（同一毫秒内 core 靠序号区分，绝不互相覆盖）。
+    const missions = store.getState().missions;
+    const landedIds = missions.map((mission) => mission.id);
+    expect(new Set(landedIds).size).toBe(landedIds.length);
+    for (let i = 0; i < 4; i += 1) {
+      const landed = missions.find((mission) => mission.id === ids[i]);
+      expect(landed?.title).toBe(titles[i]);
+    }
+  });
+
+  it('查重挂起期间他人先建成单：慢路恢复后拿到的是自己的新单，不把别人的认成自己的', async () => {
+    let releaseProbe!: () => void;
+    const probeEntered = new Promise<void>((resolve) => {
+      releaseProbe = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slowHost = makeHost({ taskResults: stubTaskResults(gate, releaseProbe) });
+
+    // 慢路先进查重异步窗口（挂在 taskResults.list 上），此刻世界态还是空的；
+    // 快路趁机完整建成一条 —— 这正是事故里「共享旧快照」的时序。
+    // 单位用本 describe 覆盖后的名册（unit_a..unit_d）——「名单为空」守卫在查重窗口之前，
+    // 传了名册外单位会在进桩前就被拒，慢路根本挂不到 taskResults.list 上。
+    const pendingSlow = callCreate(slowHost, { title: '慢路任务', units: ['unit_a'] });
+    await probeEntered;
+    const fast = await callCreate(makeHost(), { title: '快路任务', units: ['unit_b'] });
+    release();
+    const slow = await pendingSlow;
+
+    expect(slow.mission_id).not.toBe(fast.mission_id);
+    expect(slow.title).toBe('慢路任务');
+    expect(fast.title).toBe('快路任务');
+
+    // 两条各自落库、id 全局唯一，慢路的回执指回它自己那条（旧实现会指到快路那条）。
+    const missions = store.getState().missions;
+    const landedIds = missions.map((mission) => mission.id);
+    expect(new Set(landedIds).size).toBe(landedIds.length);
+    expect(missions.find((mission) => mission.id === fast.mission_id)?.title).toBe('快路任务');
+    expect(missions.find((mission) => mission.id === slow.mission_id)?.title).toBe('慢路任务');
   });
 });
