@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <title>render spike bench</title>
+    <style>
+      body { margin: 0; background: #0b0d14; color: #cfe; font: 12px/1.5 monospace; }
+      #host canvas { display: block; }
+    </style>
+  </head>
+  <body>
+    <div id="host"></div>
+    <script type="module">
+      // 每个格子一个独立页面实例：URL 参数 ?scenario=&tier=
+      const params = new URLSearchParams(location.search);
+      const scenario = params.get('scenario');
+      const tier = params.get('tier');
+      const mod = await import(`/scenarios/${scenario}.js`);
+      const result = await mod.run({ tier });
+      window.__BENCH_RESULT__ = result;
+      window.__BENCH_DONE__ = true;
+    </script>
+  </body>
+</html>

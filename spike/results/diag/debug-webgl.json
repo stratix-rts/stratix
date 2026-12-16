@@ -1,0 +1,7 @@
+{
+  finishMs: 0,
+  readPixelsMs: 42.05,
+  pixel: [ 255, 136, 0, 255 ],
+  noSyncMs: 0,
+  readFullMs: 49.75999999046326
+}

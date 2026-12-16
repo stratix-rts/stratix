@@ -1,0 +1,10 @@
+{
+  canvas2d: {
+    noSync: { avg: 2.17, p95: 3.5 },
+    withSync: { avg: 27.24, p95: 31 }
+  },
+  pixiWebGL: {
+    noSync: { avg: 0.21, p95: 0.5 },
+    withSync: { avg: 44.77, p95: 47.5 }
+  }
+}
