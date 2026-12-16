@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="206" viewBox="0 0 720 206">
+<rect width="720" height="206" fill="#f4f1ea"/>
+<text x="24" y="34" font-family="sans-serif" font-size="20" font-weight="bold" fill="#1b1d34">图块规格与帧规格</text>
+<text x="24" y="66" font-family="monospace" font-size="12" fill="#4e4a4e">构图基础格：16px（细分 8px）</text>
+<text x="24" y="88" font-family="monospace" font-size="12" fill="#4e4a4e">autotile 图集：48px</text>
+<text x="24" y="110" font-family="monospace" font-size="12" fill="#4e4a4e">建筑占位档：small 2×2 / medium 3×3 / large 4×4</text>
+<text x="24" y="132" font-family="monospace" font-size="12" fill="#4e4a4e">帧规格：待机 4帧@8fps · 行走 6帧@12fps · 施工 4帧@10fps · 完工 6帧@12fps</text>
+<text x="24" y="154" font-family="monospace" font-size="12" fill="#4e4a4e">单动作帧数上限：8 帧</text>
+</svg>

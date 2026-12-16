@@ -8,6 +8,8 @@
  * 输出：WORLD_PIXEL_GRID（像素网格规范常量，全部引用 core 同一份）
  *      / WORLD_WINDOW_LIGHT_SPEC（窗光昼/夜两套规范，D7 口径：昼夜随系统 token 切换）
  *      / worldWindowLightHex（窗光取色纯函数：未点亮=玻璃底色，点亮=四态语义色）
+ *      / WORLD_GBA_MASTER_PALETTE + WORLD_SCENE_SUB_PALETTES + WORLD_GBA_STYLE_SPEC
+ *        （GBA 画风调色盘的战场读面：主盘 32 色数字色 / 场景子盘 / 图块与帧规格）
  *      / 调色板与校验函数的再导出（引用复用，不另立一份）。
  * 禁止事项：
  *   1. import phaser / hud —— world 只认识 core（总线铁律）；本模块是纯常量门面；
@@ -29,7 +31,14 @@ import {
 } from '../core/theme/pixel-constitution';
 import {
   DAY_NIGHT_TOKENS,
+  GBA_MASTER_PALETTE,
+  SCENE_SUB_PALETTES,
+  TILE_SPEC,
+  FRAME_SPEC,
   WINDOW_LIGHT_COLORS,
+  hexToNumber,
+  type MasterColorKey,
+  type SceneSubPaletteKey,
   type TimeMode,
   type WindowLightState,
 } from '../core/theme/visual-spec';
@@ -70,6 +79,20 @@ export {
   validatePixelScale,
   type PixelScaleVerdict,
 } from '../core/theme/pixel-constitution';
+export {
+  // GBA 画风调色盘（主盘 32 色 + 场景子盘 + 图块/帧规格）—— 与色值 token 同一条出口
+  // （core/theme/visual-spec.ts）；world 侧只转发与换算，不另抄一份色值。
+  FRAME_SPEC,
+  GBA_MASTER_PALETTE,
+  GBA_MASTER_PALETTE_BY_KEY,
+  SCENE_SUB_PALETTES,
+  SCENE_SUB_PALETTE_HEX,
+  TILE_SPEC,
+  type MasterColorKey,
+  type PaletteRole,
+  type PaletteSwatch,
+  type SceneSubPaletteKey,
+} from '../core/theme/visual-spec';
 
 // ---------------------------------------------------------------------------
 // 像素网格规范常量（条款一/二/四/五的 world 侧读面）
@@ -175,3 +198,58 @@ export function worldWindowLightHex(
   }
   return color;
 }
+
+// ---------------------------------------------------------------------------
+// GBA 画风调色盘的 world 侧编排（画风五纪律的读面；成文法见 docs/PIXEL-CONSTITUTION.md）
+// ---------------------------------------------------------------------------
+
+/**
+ * GBA 主盘的战场数字色（0xRRGGBB）—— 由 core 的十六进制色值换算而来，**不另立色表**。
+ *
+ * why 要数字色形态：战场渲染（Phaser）只吃数字色，而色值真相必须在 core 的十六进制一处；
+ *   于是 world 侧只做「换算 + 编排」，换算走 core 的 hexToNumber（同 WORLD_PALETTE 口径）。
+ */
+export const WORLD_GBA_MASTER_PALETTE: Readonly<Record<MasterColorKey, number>> =
+  Object.freeze(
+    Object.fromEntries(
+      GBA_MASTER_PALETTE.map((swatch) => [swatch.key, hexToNumber(swatch.hex)])
+    ) as Record<MasterColorKey, number>
+  );
+
+/**
+ * 场景子盘的战场数字色（建筑 / 植被 / 地面）—— 从主盘数字色派生，**子盘 ⊆ 主盘**。
+ *
+ * why 派生而不是各写一串：子盘色若单独维护，早晚会漂成主盘之外的颜色 ——
+ *   纪律「画面上只有主盘那 32 色」就破了。派生则结构上不可能破。
+ */
+export const WORLD_SCENE_SUB_PALETTES: Readonly<
+  Record<SceneSubPaletteKey, readonly number[]>
+> = Object.freeze(
+  Object.fromEntries(
+    (Object.keys(SCENE_SUB_PALETTES) as SceneSubPaletteKey[]).map((paletteKey) => [
+      paletteKey,
+      Object.freeze(
+        SCENE_SUB_PALETTES[paletteKey].map(
+          (colorKey) => WORLD_GBA_MASTER_PALETTE[colorKey]
+        )
+      ),
+    ])
+  ) as Record<SceneSubPaletteKey, readonly number[]>
+);
+
+/**
+ * 画风规格总表（主盘 + 子盘 + 图块 + 帧）—— 战场侧读画风常量的**单一入口**。
+ *
+ * why 汇总成一张表：渲染侧要的是「这套画风的全部数」，逐个 import 四张表容易漏；
+ *   汇总表的每个字段都是**同一份对象引用**（不是副本），守卫测试用 toBe 钉住。
+ */
+export const WORLD_GBA_STYLE_SPEC = Object.freeze({
+  /** 主盘数字色。 */
+  master: WORLD_GBA_MASTER_PALETTE,
+  /** 场景子盘数字色（建筑 / 植被 / 地面）。 */
+  subPalettes: WORLD_SCENE_SUB_PALETTES,
+  /** 图块规格（构图格、autotile 图集、建筑占位档）。 */
+  tile: TILE_SPEC,
+  /** 帧规格（待机 / 行走 / 施工 / 完工的帧数与帧率）。 */
+  frames: FRAME_SPEC,
+});
