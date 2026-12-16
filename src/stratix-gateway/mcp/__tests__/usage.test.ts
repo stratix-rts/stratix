@@ -368,3 +368,85 @@ describe('stratix_usage_list：project 维 + 逐日序列（task_1797270333466_1
     await call({ series: true, days: ['2026-12-14'] }, host);
   });
 });
+
+describe('stratix_usage_list：pool 维（task_1797381363436_13 · 池归属与容量约束）', () => {
+  test('group_by=pool：按 worker 池分组（键 = 事件上的池名）；没带池的旧事件如实归 (unknown)', async () => {
+    const index = new Map([
+      ['task_1', { characterId: 'ch-a', instanceId: 'wsp_a' }],
+      ['task_2', { characterId: 'ch-a', instanceId: 'wsp_a' }],
+      ['task_3', { characterId: 'ch-b', instanceId: null }],
+    ]);
+    const { host } = readerHost(
+      [
+        event({ taskId: 'task_1', pool: 'mini', inputTokens: 100, cachedTokens: 50, outputTokens: 20 }),
+        event({ taskId: 'task_2', pool: 'mini', inputTokens: 300, cachedTokens: 0, outputTokens: 60 }),
+        event({ taskId: 'task_3', inputTokens: 40, outputTokens: 10 }),
+      ],
+      index,
+    );
+
+    const data = await call({ group_by: 'pool' }, host);
+    const groups = data.groups as {
+      returned: number;
+      total: number;
+      truncated: boolean;
+      items: Array<Record<string, unknown>>;
+    };
+    // 组键码位序：'(unknown)' < 'mini'；没带池的旧事件归 '(unknown)'（不按角色 / 实例反推池）。
+    expect(groups.items.map((item) => [item.kind, item.key])).toEqual([
+      ['pool', '(unknown)'],
+      ['pool', 'mini'],
+    ]);
+    expect(groups.items[1]).toEqual({
+      kind: 'pool',
+      key: 'mini',
+      count: 2,
+      total_input: 400,
+      total_cached: 50,
+      total_output: 80,
+      cached_ratio: 50 / 450,
+    });
+    expect(groups).toMatchObject({ returned: 2, total: 2, truncated: false });
+    // 总计与分组维无关（逐字不变）。
+    expect(data.total).toMatchObject({ count: 3, total_input: 440, total_output: 90 });
+  });
+
+  test('pool 组只在显式点名时出现：缺省 group_by=instance 的回执形状逐字不变', async () => {
+    const { host } = readerHost(
+      [
+        event({ taskId: 'task_1', pool: 'mini', inputTokens: 10, outputTokens: 1 }),
+        event({ taskId: 'task_2', inputTokens: 20, outputTokens: 2 }),
+      ],
+      new Map([
+        ['task_1', { characterId: 'ch-a', instanceId: 'wsp_a' }],
+        ['task_2', { characterId: 'ch-a', instanceId: 'wsp_a' }],
+      ]),
+    );
+
+    const byDefault = await call({}, host);
+    expect(byDefault.group_by).toBe('instance');
+    expect((byDefault.groups as { items: Array<Record<string, unknown>> }).items.map((item) => item.kind)).toEqual([
+      'instance',
+    ]);
+    expect(JSON.stringify(byDefault)).not.toContain('"pool"');
+    // 逐日序列同样只在点名的那一维上拆组。
+    const byPoolSeries = await call({ group_by: 'pool', series: true, days: ['2026-12-14'] }, host);
+    const series = byPoolSeries.series as {
+      items: Array<{ groups: { items: Array<{ kind: string; key: string }> } }>;
+    };
+    expect(series.items[0]!.groups.items.map((item) => [item.kind, item.key])).toEqual([
+      ['pool', '(unknown)'],
+      ['pool', 'mini'],
+    ]);
+  });
+
+  test('group_by 词表外（含拼错的 pool 变体）→ invalid_arguments', async () => {
+    const { host } = readerHost([], new Map());
+    await expect(usageListTool.handler({ group_by: 'pools' }, host)).rejects.toMatchObject({
+      code: 'invalid_arguments',
+    });
+    await expect(usageListTool.handler({ group_by: 'worker_pool' }, host)).rejects.toMatchObject({
+      code: 'invalid_arguments',
+    });
+  });
+});
