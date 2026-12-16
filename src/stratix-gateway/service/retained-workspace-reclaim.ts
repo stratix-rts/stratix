@@ -25,7 +25,18 @@
  *   - **判据**（`decideRetainedWorkspaceReclaim`）：纯函数，无 IO；
  *   - **事实与动作**在本模块（fs + 复用 app 层的删盘 / 登记处 / 账本原语，不另造第二把尺）。
  *
+ * ── 增补（@since task_1797379937955_10 · mission_1797319022742_111）─────────────
+ * 前序单（task_1797351233862_52）已落地「终态 + 证据齐 ⇒ 回收」这条主路径并在生产运行；
+ * 本单补上 SPEC 尚未覆盖的三件事：
+ *   1. **分支判据**（候选的必要条件）：任务分支「已并进集成分支线」**或**「没有独有提交」
+ *      才算候选；否则跳过（保分支、也保工作区 —— 未合并的独有提交只活在这个分支上）。
+ *      判不准（提交不在库里 / 集成分支线解析不出来）⇒ 保守跳过，不猜。
+ *   2. **审计完整性**：每笔回收记「释放字节」；跳过原因逐条记（可行动的几类）+ 每轮一行汇总
+ *      （纯记账类的原因只进汇总计数）；审计文件按大小轮转（只留最新两代）⇒ 逐条留审计不会把盘吃满。
+ *   3. **dryRun 预览口**：清单里带上分支判据的事实（已合并？独有提交？），预览与执行同形。
+ *
  * @since task_1797351233862_52（mission_1797351213308_80）
+ * @since task_1797379937955_10（mission_1797319022742_111 · 分支判据 + 审计完整性）
  */
 
 import { promises as fs } from 'fs';
@@ -36,10 +47,15 @@ import { isTerminalPhase, type MissionPhase } from '@stratix/task-engine';
 import {
   managedWorkspaceDirectory,
   readTaskWorkspaceRegistry,
+  workspaceDirectorySize,
   type TaskWorkspaceRegistryEntry,
   type TaskWorkspaceRegistryState,
 } from '../../app/services/task-workspace-lifecycle-node';
-import { removeWorkspace, type GitOptions } from '../../app/services/task-workspace-reclaim-node';
+import {
+  removeWorkspace,
+  runGit,
+  type GitOptions,
+} from '../../app/services/task-workspace-reclaim-node';
 import { ledgerWorkspaceDestroyed } from '../../app/services/workspace-lifecycle-ledger-node';
 import type { TaskStatus } from '../../core/types';
 
@@ -65,6 +81,46 @@ const DEFAULT_MAX_BUFFER = 64 * 1024 * 1024;
 
 /** 证据查找的最大深度（task-artifacts/<id>/ 下：gates/r1-1.log 之类在第二层）。 */
 const EVIDENCE_MAX_DEPTH = 3;
+
+/**
+ * 集成分支线的候选名（按优先级）—— 「分支已合并」是**相对它**判的。
+ *
+ * why 是候选名而不是配置项：任务分支的归宿就是集成分支线（origin/master 之类），
+ *   找它的口径只能有一份；找不到（仓库没有远端 / 没有 master / HEAD 游离）⇒ 判不出来。
+ */
+const INTEGRATION_BASE_CANDIDATES: readonly string[] = [
+  'origin/HEAD',
+  'origin/master',
+  'origin/main',
+  'master',
+  'main',
+];
+
+/**
+ * 审计文件的体积上限（字节）—— 超过就轮转（只留最新两代）。
+ *
+ * why 要轮转：清扫是周期跑的（缺省 30 分钟一轮），逐条留审计会一直追加；
+ *   不设上限 ⇒ 审计文件无界增长（数据目录被日志吃满）。
+ */
+const AUDIT_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * **逐条入审计**的跳过原因（@since task_1797379937955_10）。
+ *
+ * why 只记可行动的那几类：清扫是周期跑的（缺省 30 分钟一轮），纯记账类原因
+ *   （目录已不在 / 单轮上限 / 静默期内）每轮都会对同一批条目重复成立 ——
+ *   逐条写会把「回收了什么、释放了多少字节」的审计行淹掉。
+ *   这几类的计数进每轮的**汇总审计行**（一个 reason 一个计数）⇒ 一样查得到，但不灌水。
+ */
+const AUDITED_SKIP_REASONS: ReadonlySet<RetainedWorkspaceReclaimReason> = new Set([
+  'task_not_found',
+  'task_not_terminal',
+  'retain_explicit',
+  'mission_not_wrapped_up',
+  'evidence_missing',
+  'branch_not_merged',
+  'unsafe_directory',
+]);
 
 // ============================================================================
 // 判据（纯函数）
@@ -95,6 +151,12 @@ export type RetainedWorkspaceReclaimReason =
   | 'workspace_missing'
   /** 证据目录缺失或为空 ⇒ 先留证后清理。 */
   | 'evidence_missing'
+  /**
+   * 分支有**未合并的独有提交**（或合并与否判不出来）⇒ 跳过（保分支、也保工作区）。
+   *
+   * @since task_1797379937955_10
+   */
+  | 'branch_not_merged'
   /** 本轮已达上限 ⇒ 留给下一轮。 */
   | 'limit_reached';
 
@@ -128,6 +190,21 @@ export interface RetainedWorkspaceReclaimFacts {
   readonly directoryManaged: boolean;
   /** 证据已落盘（task-artifacts/<taskId>/ 非空）。 */
   readonly evidenceExists: boolean;
+  /**
+   * 任务分支的最终提交是否**已并进集成分支线**（@since task_1797379937955_10）。
+   *
+   * null = 判不出来（登记处没记最终提交 / 集成分支线解析不出来 / 提交不在库里）
+   *   ⇒ 保守按「未合并」处理，不猜。
+   */
+  readonly branchMerged: boolean | null;
+  /**
+   * 任务分支相对**它自己的创建基点**（登记处 baseCommit）有没有独有提交
+   *   （@since task_1797379937955_10）。
+   *
+   * false = 没有独有提交（工作区没留下提交）⇒ 回收不丢东西；
+   * null = 判不出来 ⇒ 保守按「有独有提交」处理。
+   */
+  readonly branchUniqueCommits: boolean | null;
 }
 
 /** 判据结果。 */
@@ -201,6 +278,21 @@ export function decideRetainedWorkspaceReclaim(
       detail: '证据目录缺失或为空 ⇒ 先留证后清理',
     };
   }
+  // ── 分支判据（@since task_1797379937955_10）─────────────────────────────
+  // 候选 = 分支「已并进集成分支线」**或**「没有独有提交」。
+  // why 两个子句都要有：已并进集成分支线 ⇒ 工作已进主线（哪怕它相对创建基点攒过提交，
+  //   那些提交也已经在主线上了）；没有独有提交 ⇒ 工作区压根没留下提交，删目录不丢东西。
+  //   两者都不成立（判出来有未合并的独有提交，或压根判不出来）⇒ 跳过：
+  //   那些提交只活在这个分支上，保分支也保工作区（宁可漏删不可误删）。
+  if (facts.branchMerged !== true && facts.branchUniqueCommits !== false) {
+    return {
+      action: 'skip',
+      reason: 'branch_not_merged',
+      detail: facts.branchUniqueCommits === true
+        ? '分支有未合并的独有提交 ⇒ 跳过（保分支、保工作区）'
+        : '分支是否已合并 / 有无独有提交判不出来 ⇒ 保守跳过',
+    };
+  }
   return { action: 'reclaim_workspace', reason: 'terminal_and_evidence_on_disk' };
 }
 
@@ -265,6 +357,12 @@ export interface RetainedWorkspaceReclaimItem {
   readonly action: RetainedWorkspaceReclaimAction;
   readonly reason: RetainedWorkspaceReclaimReason;
   readonly detail?: string;
+  /** 分支是否已并进集成分支线（null = 判不出来；@since task_1797379937955_10）。 */
+  readonly branchMerged?: boolean | null;
+  /** 分支相对它自己的创建基点有没有独有提交（null = 判不出来）。 */
+  readonly branchUniqueCommits?: boolean | null;
+  /** 工作区占用的字节数（回收即释放；@since task_1797379937955_10）。 */
+  readonly bytes?: number | null;
   /** 真执行时：动作是否真的执行成功。 */
   readonly executed?: boolean;
   /** 真执行时：失败原因（如实透出，不吞）。 */
@@ -336,9 +434,107 @@ export function workspaceReclaimAuditPath(dataDir: string): string {
   return path.join(dataDir, 'workspace-reclaim-audit.jsonl');
 }
 
+/**
+ * 审计文件轮转：超过上限就把当前文件挪成 `.1`（只留最新两代）。
+ *
+ * why 要有：清扫是周期跑的，逐条留审计会一直追加 —— 不封顶 ⇒ 审计文件无界增长。
+ */
+async function rotateAuditIfNeeded(filePath: string): Promise<void> {
+  const stat = await fs.stat(filePath).catch(() => null);
+  if (!stat || stat.size < AUDIT_MAX_BYTES) return;
+  const previous = `${filePath}.1`;
+  await fs.rm(previous, { force: true }).catch(() => undefined);
+  await fs.rename(filePath, previous).catch(() => undefined);
+}
+
 async function appendAudit(filePath: string, entry: unknown): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
+  await rotateAuditIfNeeded(filePath);
   await fs.appendFile(filePath, `${JSON.stringify(entry)}\n`, 'utf8');
+}
+
+/**
+ * 集成分支线的事实（按源检出缓存：一个仓库问一次）。
+ *
+ * why 要「提交全集」而不是逐条 `merge-base --is-ancestor`：逐条问 git 是
+ *   「IO 随条目数线性放大」（存量数百条 ⇒ 数百次进程 spawn）；
+ *   一次 `git rev-list <base>` 服务整批条目（性能硬约束）。
+ */
+interface IntegrationBaseFacts {
+  /** 集成分支线的提交；null = 解析不出来。 */
+  readonly commit: string | null;
+  /** 集成分支线可达的提交全集（head ∈ 集合 ⇔ head 是它的祖先）。 */
+  readonly commits: ReadonlySet<string>;
+}
+
+/** 分支判据的事实（@since task_1797379937955_10）。 */
+interface BranchReclaimFacts {
+  /** 已并进集成分支线？null = 判不出来。 */
+  readonly merged: boolean | null;
+  /** 有没有未被集成分支线吸收的独有提交？null = 判不出来。 */
+  readonly uniqueCommits: boolean | null;
+}
+
+async function collectIntegrationBase(
+  sourceRoot: string,
+  gitOptions: GitOptions
+): Promise<IntegrationBaseFacts> {
+  for (const key of INTEGRATION_BASE_CANDIDATES) {
+    const resolved = await runGit(
+      sourceRoot,
+      ['rev-parse', '--verify', '--end-of-options', `${key}^{commit}`],
+      gitOptions
+    ).then((text) => text.trim()).catch(() => '');
+    if (!resolved) continue;
+    const reachable = await runGit(sourceRoot, ['rev-list', resolved], gitOptions).catch(() => '');
+    const commits = new Set(
+      reachable.split('\n').map((line) => line.trim()).filter((line) => line.length > 0)
+    );
+    if (commits.size === 0) continue;
+    return { commit: resolved, commits };
+  }
+  return { commit: null, commits: new Set() };
+}
+
+/**
+ * 查一条登记条目的分支事实。
+ *
+ * why 用登记处的 `headCommit`（工作区的最终提交）而不是分支名：任务分支在合并后
+ *   **会被删掉**（分支名查不到，headCommit 还留在登记处里）。
+ * why 独有提交相对**创建基点**量（`baseCommit..head`）：那是「这个工作区自己攒下的提交」——
+ *   相对集成分支线量的话「已合并」与「有独有提交」会退化成同一个命题（都变成「在不在主线里」），
+ *   「工作区压根没留下提交」这种该回收的情况反而会被误杀。
+ */
+async function gatherBranchFacts(
+  entry: TaskWorkspaceRegistryEntry,
+  base: IntegrationBaseFacts,
+  gitOptions: GitOptions
+): Promise<BranchReclaimFacts> {
+  const head = entry.headCommit ?? '';
+  if (!head) return { merged: null, uniqueCommits: null };
+  const merged = base.commits.size > 0 ? base.commits.has(head) : null;
+  // 已并进集成分支线 ⇒ 判据（已合并 或 无独有提交）已经成立 ⇒ 独有提交不必再量。
+  if (merged === true) return { merged: true, uniqueCommits: null };
+  // 没并进集成分支线 ⇒ 问一句「相对创建基点有没有独有提交」；
+  //   问不出来（提交不在库里）⇒ uniqueCommits = null（判不出来 ⇒ 保守跳过）。
+  const baseCommit = entry.baseCommit ?? '';
+  if (!baseCommit) return { merged, uniqueCommits: null };
+  const counted = await runGit(
+    entry.sourceRoot,
+    ['rev-list', '--count', `${baseCommit}..${head}`],
+    gitOptions
+  ).then((text) => text.trim()).catch(() => '');
+  if (!/^\d+$/.test(counted)) return { merged, uniqueCommits: null };
+  return { merged, uniqueCommits: Number(counted) > 0 };
+}
+
+/** 量工作区目录占用的字节（量不出来就 null —— 量体积不该把清扫搞失败）。 */
+async function measureWorkspaceBytes(directory: string): Promise<number | null> {
+  try {
+    return await workspaceDirectorySize(directory);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -378,8 +574,13 @@ async function resolve<T>(value: T | Promise<T>): Promise<T> {
 /**
  * 跑一轮保留工作区回收。
  *
- * 口径：终态 + 证据已落盘 ⇒ 删工作区目录（`git worktree remove` + 兜底 rm + prune，
- *   **分支不删**）；其余一律跳过并给出原因码。
+ * 口径（@since task_1797379937955_10 补充分支判据）：终态 + 证据已落盘
+ *   + 分支「已并进集成分支线或没有独有提交」⇒ 删工作区目录
+ *   （`git worktree remove` + 兜底 rm + prune，**分支不删**）；其余一律跳过并给出原因码。
+ *
+ * why 分支事实放在最后查：便宜的否定判据（相位 / 显式保留 / 编组相位 / 静默期 /
+ *   目录形状 / 证据）都在任何 git 调用之前就能否掉 —— 绝大多数条目死在那些闸门上，
+ *   不该为它们付一次进程 spawn。
  */
 export async function sweepRetainedWorkspaces(
   options: RetainedWorkspaceReclaimOptions
@@ -411,8 +612,19 @@ export async function sweepRetainedWorkspaces(
   const reclaimed: RetainedWorkspaceReclaimItem[] = [];
   const failed: RetainedWorkspaceReclaimItem[] = [];
   const reclaimedEntries = new Map<string, string>();
+  // 集成分支线的事实在**仓库之间**缓存：一个仓库问一次 git（存量条目同源 ⇒ 一次问询服务几百条）。
+  const integrationBases = new Map<string, Promise<IntegrationBaseFacts>>();
+  const integrationBaseFor = (sourceRoot: string): Promise<IntegrationBaseFacts> => {
+    const cached = integrationBases.get(sourceRoot);
+    if (cached) return cached;
+    const pending = collectIntegrationBase(sourceRoot, gitOptions);
+    integrationBases.set(sourceRoot, pending);
+    return pending;
+  };
   // 计数的是**尝试次数**（不是成功数）—— 上限要bound住的是工作量，不是成功量。
   let attempted = 0;
+  // 每轮的跳过原因计数（进汇总审计行）。
+  const skipReasonCounts = new Map<RetainedWorkspaceReclaimReason, number>();
 
   for (const entry of candidates) {
     const evidenceDirectory = entry.artifactDirectory
@@ -445,7 +657,9 @@ export async function sweepRetainedWorkspaces(
       continue;
     }
 
-    const decision = decideRetainedWorkspaceReclaim({
+    // 便宜的否定判据先跑一遍（分支事实按**乐观值**喂）：绝大多数条目死在这里，
+    //   不值得为了「分支有没有独有提交」去跑 git（IO 不随条目数线性放大）。
+    const cheapFacts = {
       registryState: entry.state,
       taskStatus: status,
       retainExplicit: entry.retainExplicit === true,
@@ -457,7 +671,28 @@ export async function sweepRetainedWorkspaces(
       directoryExists,
       directoryManaged,
       evidenceExists,
-    });
+      branchMerged: true as boolean | null,
+      branchUniqueCommits: false as boolean | null,
+    };
+    const cheapDecision = decideRetainedWorkspaceReclaim(cheapFacts);
+    let decision = cheapDecision;
+    let branchMerged: boolean | null = null;
+    let branchUniqueCommits: boolean | null = null;
+    if (cheapDecision.action !== 'skip') {
+      // 过了便宜闸门 ⇒ 才去查分支事实（集成分支线的事实在仓库之间缓存：每个仓库问一次）。
+      const branch = await gatherBranchFacts(
+        entry,
+        await integrationBaseFor(entry.sourceRoot),
+        gitOptions
+      );
+      branchMerged = branch.merged;
+      branchUniqueCommits = branch.uniqueCommits;
+      decision = decideRetainedWorkspaceReclaim({
+        ...cheapFacts,
+        branchMerged,
+        branchUniqueCommits,
+      });
+    }
     const item: RetainedWorkspaceReclaimItem = {
       taskId: entry.taskId,
       branch: entry.branch,
@@ -468,10 +703,37 @@ export async function sweepRetainedWorkspaces(
       action: decision.action,
       reason: decision.reason,
       ...(decision.detail ? { detail: decision.detail } : {}),
+      branchMerged,
+      branchUniqueCommits,
     };
 
     if (decision.action === 'skip') {
       skipped.push(item);
+      skipReasonCounts.set(decision.reason, (skipReasonCounts.get(decision.reason) ?? 0) + 1);
+      // 跳过也要留审计（@since task_1797379937955_10）：「为什么没清」要能事后查。
+      //   只有**可行动**的原因逐条写（纯记账类进汇总行，见 AUDITED_SKIP_REASONS）；
+      //   dry-run 不写（预览是只读的：写审计行也是写）。
+      if (mode === 'execute' && AUDITED_SKIP_REASONS.has(decision.reason)) {
+        await appendAudit(auditPath, {
+          version: 2,
+          kind: 'skip',
+          at: new Date(now).toISOString(),
+          taskId: entry.taskId,
+          action: 'skip',
+          reason: decision.reason,
+          ...(decision.detail ? { detail: decision.detail } : {}),
+          taskStatus: item.status,
+          missionPhase: item.missionPhase,
+          directory: entry.directory,
+          branch: entry.branch,
+          evidenceDirectory,
+          branchMerged,
+          branchUniqueCommits,
+          bytes: null,
+        }).catch((error: unknown) => {
+          logger(`[workspace-reclaim] 跳过审计写入失败（${entry.taskId}）：${describe(error)}`);
+        });
+      }
       continue;
     }
     if (attempted >= limit) {
@@ -481,9 +743,12 @@ export async function sweepRetainedWorkspaces(
         reason: 'limit_reached',
         detail: `单轮上限 ${limit} 条已满，其余留给下一轮`,
       });
+      skipReasonCounts.set('limit_reached', (skipReasonCounts.get('limit_reached') ?? 0) + 1);
       continue;
     }
-    reclaimable.push(item);
+    // 量体积（回收即释放多少字节 —— 审计要记它；量不出来不阻回收，只记 null）。
+    const bytes = await measureWorkspaceBytes(entry.directory);
+    reclaimable.push({ ...item, bytes });
     if (options.dryRun === true) continue;
 
     attempted += 1;
@@ -494,9 +759,10 @@ export async function sweepRetainedWorkspaces(
       reclaimedEntries.set(entry.taskId, new Date(now).toISOString());
       // ③ 工作区生命周期账本补 destroyed 记账（既有钩子，no-throw 纪律）。
       await ledgerWorkspaceDestroyed(options.dataDir, entry.taskId, logger);
-      // ④ 审计行（回收了哪些目录、依据什么状态）。
+      // ④ 审计行（回收了哪些目录、依据什么状态、释放了多少字节）。
       await appendAudit(auditPath, {
-        version: 1,
+        version: 2,
+        kind: 'reclaimed',
         at: new Date(now).toISOString(),
         taskId: entry.taskId,
         action: 'reclaim_workspace',
@@ -506,18 +772,22 @@ export async function sweepRetainedWorkspaces(
         directory: entry.directory,
         branch: entry.branch,
         evidenceDirectory,
+        branchMerged,
+        branchUniqueCommits,
+        bytes,
         registryStateBefore: entry.state,
         registryStateAfter: 'reclaimed',
         branchDeleted: false,
       });
-      reclaimed.push({ ...item, executed: true });
+      reclaimed.push({ ...item, executed: true, bytes });
       logger(
         `[workspace-reclaim] 已回收 ${entry.taskId}：${entry.directory}` +
-        `（终态 ${item.status}，证据 ${evidenceDirectory}；分支 ${entry.branch} 保留）`
+        `（终态 ${item.status}，证据 ${evidenceDirectory}；分支 ${entry.branch} 保留；` +
+        `释放 ${bytes ?? '未知'} 字节）`
       );
     } catch (error) {
       const detail = describe(error);
-      failed.push({ ...item, executed: false, error: detail });
+      failed.push({ ...item, executed: false, error: detail, bytes });
       logger(`[workspace-reclaim] 回收失败（${entry.taskId}）：${detail}`);
     }
   }
@@ -531,6 +801,27 @@ export async function sweepRetainedWorkspaces(
         `[workspace-reclaim] 登记处迁移失败（${reclaimedEntries.size} 条已删目录仍标着 retained）：${describe(error)}`
       );
     }
+  }
+
+  // 每轮一行汇总审计（@since task_1797379937955_10）：纯记账类跳过原因只进这里（计数），
+  //   不逐条写 —— 否则同一批条目每轮重复入账，把「回收了什么」的审计行淹掉。
+  if (mode === 'execute') {
+    const reclaimedBytes = reclaimed.reduce((sum, item) => sum + (item.bytes ?? 0), 0);
+    await appendAudit(auditPath, {
+      version: 2,
+      kind: 'summary',
+      at: new Date(now).toISOString(),
+      mode,
+      scanned: candidates.length,
+      reclaimable: reclaimable.length,
+      reclaimed: reclaimed.length,
+      reclaimedBytes,
+      failed: failed.length,
+      skipped: skipped.length,
+      skipReasons: Object.fromEntries([...skipReasonCounts].sort((a, b) => b[1] - a[1])),
+    }).catch((error: unknown) => {
+      logger(`[workspace-reclaim] 汇总审计写入失败：${describe(error)}`);
+    });
   }
 
   logger(

@@ -660,7 +660,14 @@ export function managedWorkspaceDirectory(
   return /^worktree(-r\d+)?$/.test(path.basename(directory)) ? directory : null;
 }
 
-async function workspaceDirectorySize(target: string): Promise<number> {
+/**
+ * 目录占用的字节数（递归 lstat；**不跟随软链** —— node_modules 软链指向主检出，
+ * 跟随它会把整份主检出的体积算进工作区，释放字节就成假数）。
+ *
+ * why 对外可见（@since task_1797379937955_10）：回收审计要记「释放了多少字节」，
+ *   而「怎么量工作区」只能有一份实现 —— 这里量出来的数与 GC 判据用的是同一把尺。
+ */
+export async function workspaceDirectorySize(target: string): Promise<number> {
   const stat = await fs.lstat(target);
   if (!stat.isDirectory() || stat.isSymbolicLink()) return stat.size;
   let total = 0;
