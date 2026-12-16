@@ -138,8 +138,6 @@ describe('stratix_world_snapshot', () => {
       name: 'Kimi',
       agent_kind: 'kimi',
       model: 'newapi/qwen4-35b-a3b',
-      // 池：宿主的画像表没挂 ⇒ 如实 null（不反推）。
-      pool: null,
       level: 7,
       online: true,
     });
@@ -214,78 +212,6 @@ describe('stratix_world_snapshot', () => {
   it('description 写明 characters.model 及未绑定的 null 语义', () => {
     expect(worldSnapshotTool.description).toContain('characters 条目带 model');
     expect(worldSnapshotTool.description).toContain('null = 未绑定');
-    expect(worldSnapshotTool.description).toContain('pool');
-  });
-
-  // ---- 池投影（@since task_1797381363436_13：池归属与容量约束）----
-
-  it('characters 段带 pool：从角色继承的 worker 画像读；没标 / 查不到 ⇒ 如实 null', async () => {
-    const state = makeState();
-    const host = {
-      ...makeHost(state),
-      capabilityStore: {
-        load: () => ({
-          records: [
-            {
-              key: 'kimi+newapi/qwen4-35b-a3b',
-              runtime: 'kimi',
-              model: 'newapi/qwen4-35b-a3b',
-              competence: {},
-              evidence: {},
-              modalities: {},
-              labels: [],
-              pool: 'mini',
-            },
-            {
-              key: 'codex+no-pool',
-              runtime: 'codex',
-              model: 'no-pool',
-              competence: {},
-              evidence: {},
-              modalities: {},
-              labels: [],
-            },
-          ],
-        }),
-        save: () => {
-          throw new Error('只读工具不该写登记表');
-        },
-      },
-    } as unknown as McpHost;
-
-    const result = await worldSnapshotTool.handler({ filters: { domains: ['characters'] } }, host);
-    const envelope = result.structuredContent as {
-      ok: boolean;
-      data: { characters: { items: Array<Record<string, unknown>> } };
-    };
-    expect(envelope.ok).toBe(true);
-    const items = envelope.data.characters.items;
-    // ch_kimi 绑了 kimi + newapi/qwen4-35b-a3b ⇒ 继承那份画像标注的池。
-    expect(items[0]).toMatchObject({ id: 'ch_kimi', pool: 'mini' });
-    // ch_codex 没绑模型 ⇒ 不继承任何画像 ⇒ null（不猜）。
-    expect(items[1]).toMatchObject({ id: 'ch_codex', pool: null });
-  });
-
-  it('画像表读不出来 ⇒ 池一律 null，不把整份快照拖垮（只读投影是附加数据面）', async () => {
-    const host = {
-      ...makeHost(makeState()),
-      capabilityStore: {
-        load: () => {
-          throw new Error('登记表读不出来');
-        },
-        save: () => {
-          throw new Error('只读工具不该写登记表');
-        },
-      },
-    } as unknown as McpHost;
-
-    const result = await worldSnapshotTool.handler({ filters: { domains: ['characters'] } }, host);
-    const envelope = result.structuredContent as {
-      ok: boolean;
-      data: { characters: { items: Array<Record<string, unknown>> } };
-    };
-    expect(envelope.ok).toBe(true);
-    expect(envelope.data.characters.items.map((item) => item.pool)).toEqual([null, null]);
   });
 
   // ---- notices 投影（@since task_1797178408926_16：拒因对外可见，WS 面有、MCP 面无的对称缺口）----

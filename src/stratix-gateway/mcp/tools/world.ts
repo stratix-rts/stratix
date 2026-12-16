@@ -7,13 +7,6 @@
  *   2. 回灌全文 —— 角色人设全文、任务输出全文一律不回（默认摘要，展开用 stratix_task_status）；
  *   3. 自己维护一份战场副本 —— 快照是 WorldState 的即时投影，每次调用现读现算；
  *   4. 按对象的插入序返回 —— 各段顺序沿用 WorldState 的既有顺序（稳定、可预期）。
- *
- * 池（pool）投影（@since task_1797381363436_13）：characters 段补一个 pool 字段 ——
- *   池的事实只在**worker 画像**（能力登记表）的 `pool` 标注上（A2-4 的口径：池归属由画像的
- *   `pool` 标注逐字决定，策略里的 pools 键名是池的唯一权威）。角色引用某个模型就继承那份画像
- *   （core/capability/types.ts 的 CapabilityRecord 说明）⇒ 画像键 = `<通道>+<模型>`。
- *   **纯投影**：不新增状态源、不回写、不缓存；登记表没挂 / 读不出来 / 没有对应画像 / 画像没标池 ⇒
- *   如实 null（不按策略、模型族或角色名反推一个池出来）。
  */
 
 import { MISSION_PHASES } from '@stratix/task-engine';
@@ -33,7 +26,7 @@ import {
   truncateText,
 } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
-import type { McpHost, ToolSpec } from '../types';
+import type { ToolSpec } from '../types';
 
 import { characterOnline, readWorldState } from './common';
 
@@ -187,48 +180,6 @@ function matchesCharacter(
   return true;
 }
 
-/**
- * 画像表 → 池名 的索引（画像键 → 它标注的池；没标池的记录不进索引）。
- *
- * why 现读现算、不缓存：登记表是慢变事实，但缓存要管失效（多处写入口）—— 快照是只读投影，
- * 一次读一份就够（表有条数上限，见 core/capability 的 MAX_CAPABILITY_RECORDS）。
- * why 读不出来不抛错：这张表是**附加**投影，不是快照的必需数据面 —— 读不出来时池一律 null，
- * 快照的其余各段照常（读口自身已降级为空表，这里再兜一层，防止宿主给的桩抛错）。
- */
-function poolIndexOf(host: McpHost): ReadonlyMap<string, string> {
-  const store = host.capabilityStore;
-  if (!store) return new Map();
-  let records: readonly { readonly key: string; readonly pool?: string }[];
-  try {
-    records = store.load().records;
-  } catch {
-    return new Map();
-  }
-  const index = new Map<string, string>();
-  for (const record of records) {
-    if (record.pool !== undefined && record.pool.length > 0) index.set(record.key, record.pool);
-  }
-  return index;
-}
-
-/**
- * 角色的池：画像键 `<通道>+<模型>`（角色引用某个模型就继承那份画像）→ 池名。
- *
- * why 要通道 + 模型两段：画像键就是这两段拼的（core/capability 的记录形状），只有模型时
- * 同模型可能挂在不同通道的画像上（池不同）—— 按模型单键反查会挑错一条，故不那样猜。
- * 任一段缺（角色没绑 CLI / 没绑模型）⇒ null（角色确实不继承任何画像）。
- */
-function poolOfCharacter(
-  character: WorldState['characters'][number],
-  pools: ReadonlyMap<string, string>,
-): string | null {
-  const agentKind = character.agentKind;
-  const model = character.model;
-  if (agentKind === undefined || agentKind === null || agentKind.length === 0) return null;
-  if (model === undefined || model === null || model.length === 0) return null;
-  return pools.get(`${agentKind}+${model}`) ?? null;
-}
-
 /** 角色的在线位：看它的战场单位（缺省即在线；没有单位则 null —— 不编造）。 */
 
 export const worldSnapshotTool: ToolSpec = {
@@ -241,8 +192,7 @@ export const worldSnapshotTool: ToolSpec = {
     '何时用：派单前确认"谁现在空闲"、判断某任务的进展、汇报当前战况。',
     '何时不用：只想看一条任务的细节 —— 用 stratix_task_status；只想看某条编组任务 —— 用 stratix_mission_status。',
     '边界：只读，不改变任何状态。默认只回计数与精简条目（每段最多 limit 条，默认 20、上限 100）；',
-    '被截断时 truncated=true 且 returned < total。characters 条目带 model（角色级模型绑定；null = 未绑定）',
-    '与 pool（角色继承的 worker 画像所标注的池；null = 没绑模型 / 没有对应画像 / 画像没标池 —— 如实 null，不反推）。',
+    '被截断时 truncated=true 且 returned < total。characters 条目带 model（角色级模型绑定；null = 未绑定）。',
     'filters.domains 含 notices 时返回拒因/事件通知投影（level/text/source/created_at/expires_at），',
     '只含未过期项（expiresAt 已过期的自动滤除，source 缺省回 null）；notices 不在缺省四段里，要显式指定。',
     '不返回角色人设全文与任务输出全文。错误：invalid_arguments（过滤器取值非法）。',
@@ -367,7 +317,6 @@ export const worldSnapshotTool: ToolSpec = {
     if (filters.domains.includes('characters')) {
       const characters = state.characters.filter((character) => matchesCharacter(filters, character));
       const built = section(characters, filters.limit);
-      const pools = poolIndexOf(host);
       totals.characters = built.total;
       data.characters = {
         returned: built.returned,
@@ -378,8 +327,6 @@ export const worldSnapshotTool: ToolSpec = {
           name: character.name,
           agent_kind: character.agentKind ?? null,
           model: character.model ?? null,
-          // 池：worker 画像上的标注（纯投影，没标 / 查不到 ⇒ null）。
-          pool: poolOfCharacter(character, pools),
           level: character.level,
           online: characterOnline(state, character.id),
         })),

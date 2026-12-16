@@ -1,0 +1,72 @@
+===== tag=R1-T1 pid=10 time=2026-12-16 08:58:27+0800 =====
+--- ps -p 10 -o pid,%cpu,time,etime,comm,args ---
+    PID %CPU     TIME     ELAPSED COMMAND         COMMAND
+     10  0.5 00:00:00       00:54 MainThread      /home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node node_modules/tsx/dist/cli.mjs src/stratix-gateway/index.ts
+--- grep '^(Name|VmRSS|VmHWM|VmSize|VmPeak|Threads)' /proc/10/status ---
+Name:	MainThread
+VmPeak:	 1054552 kB
+VmSize:	 1048924 kB
+VmHWM:	   74256 kB
+VmRSS:	   68344 kB
+Threads:	11
+--- cat /proc/10/smaps_rollup ---
+00400000-7fff6c5ff000 ---p 00000000 00:00 0                              [rollup]
+Rss:               68344 kB
+Pss:               20614 kB
+Pss_Dirty:         16928 kB
+Pss_Anon:          16912 kB
+Pss_File:           3702 kB
+Pss_Shmem:             0 kB
+Shared_Clean:      51348 kB
+Shared_Dirty:          0 kB
+Private_Clean:        68 kB
+Private_Dirty:     16928 kB
+Referenced:        68344 kB
+Anonymous:         16912 kB
+KSM:                   0 kB
+LazyFree:              0 kB
+AnonHugePages:         0 kB
+ShmemPmdMapped:        0 kB
+FilePmdMapped:         0 kB
+Shared_Hugetlb:        0 kB
+Private_Hugetlb:       0 kB
+Swap:                  0 kB
+SwapPss:               0 kB
+Locked:                0 kB
+
+===== tag=R1-T1 pid=11 time=2026-12-16 08:58:27+0800 =====
+--- ps -p 11 -o pid,%cpu,time,etime,comm,args ---
+    PID %CPU     TIME     ELAPSED COMMAND         COMMAND
+     11  4.2 00:00:02       00:54 MainThread      /home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node node_modules/vite/bin/vite.js --config reports/perf/raw/vite.perf.config.ts --host 127.0.0.1 --port 7523 --strictPort
+--- grep '^(Name|VmRSS|VmHWM|VmSize|VmPeak|Threads)' /proc/11/status ---
+Name:	MainThread
+VmPeak:	18324964 kB
+VmSize:	18232236 kB
+VmHWM:	  324788 kB
+VmRSS:	  232272 kB
+Threads:	11
+--- cat /proc/11/smaps_rollup ---
+00400000-7fff39673000 ---p 00000000 00:00 0                              [rollup]
+Rss:              232272 kB
+Pss:              178722 kB
+Pss_Dirty:        170900 kB
+Pss_Anon:         170884 kB
+Pss_File:           7838 kB
+Pss_Shmem:             0 kB
+Shared_Clean:      58716 kB
+Shared_Dirty:          0 kB
+Private_Clean:      2656 kB
+Private_Dirty:    170900 kB
+Referenced:       232272 kB
+Anonymous:        170884 kB
+KSM:                   0 kB
+LazyFree:              0 kB
+AnonHugePages:     49152 kB
+ShmemPmdMapped:        0 kB
+FilePmdMapped:         0 kB
+Shared_Hugetlb:        0 kB
+Private_Hugetlb:       0 kB
+Swap:                  0 kB
+SwapPss:               0 kB
+Locked:                0 kB
+
