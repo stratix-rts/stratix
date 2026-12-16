@@ -95,6 +95,24 @@ export function battleReportVerificationText(model: BattleReportModel): string {
   return `exit ${unknown(model.verificationExitCode)} · 通过 ${unknown(model.verificationPassed)} · 失败 ${unknown(model.verificationFailed)} · 跳过 ${unknown(model.verificationSkipped)}`;
 }
 
+/**
+ * 角色显示名**查到了没有**（@since task_1797438685619_1）。
+ * why 要单独判一句：模型里查不到名字时 characterName 会回落成 characterId
+ *   （那是「如实给 id」的兜底，不是「名字就是这个」）；
+ *   面板与 PNG 都按这一句决定「显示名 + id」还是「只给 id」——
+ *   两处各判一次，早晚漂成两套口径。
+ */
+export function battleReportCharacterNameKnown(model: BattleReportModel): boolean {
+  const name = model.characterName?.trim() ?? '';
+  return name !== '' && name !== model.characterId;
+}
+
+/** 角色行文案（PNG 用；面板另有分样式渲染，判据同源）。 */
+export function battleReportCharacterText(model: BattleReportModel): string {
+  if (!battleReportCharacterNameKnown(model)) return `${model.characterId}（显示名未记录）`;
+  return `${model.characterName} · ${model.characterId}`;
+}
+
 export function battleReportChangesText(model: BattleReportModel): string {
   return `${model.filesChanged} 文件 · +${unknown(model.added)} / -${unknown(model.removed)} · 未跟踪 ${model.untracked}`;
 }
@@ -219,11 +237,13 @@ export function drawBattleReport(
   titleLines.forEach((line, index) => value({ text: line, font: `bold 28px ${mono}` }, 150, 132 + index * 36));
 
   label('角色', 56, 210);
-  value({ text: `${model.characterName} · ${model.characterId}` }, 150, 210);
+  value({ text: battleReportCharacterText(model) }, 150, 210);
   label('改动', 56, 252);
   value({ text: battleReportChangesText(model) }, 150, 252);
   label('验证', 56, 294);
-  value({ text: model.verificationCommand ?? '命令未记录' }, 150, 294);
+  // 验证命令可能是一长串测试文件路径 ⇒ 卡片上只放一行（超长截断成省略号），
+  // 完整命令在面板的战报卡里可展开（@since task_1797438685619_1）。
+  value({ text: wrapCanvasText(context, model.verificationCommand || '命令未记录', 720, 1)[0] ?? '命令未记录' }, 150, 294);
   value({ text: battleReportVerificationText(model), font: `18px ${mono}`, color: muted }, 150, 322);
   label('分支', 56, 366);
   value({ text: model.branch ?? '结果信封未提供 PR / 分支' }, 150, 366);

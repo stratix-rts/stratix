@@ -15,6 +15,7 @@ import { isEditableTarget } from '../shortcuts/shortcut-catalog';
 
 import {
   battleReportChangesText,
+  battleReportCharacterNameKnown,
   battleReportFilename,
   battleReportPngBlob,
   battleReportVerificationText,
@@ -106,29 +107,60 @@ const STYLE = `
   .panel {
     border: var(--srf-border-width) solid var(--srf-border-strong);
     border-radius: var(--srf-radius);
-    background: var(--srf-panel-overlay, var(--srf-panel));
+    /*
+     * why 双层底色（@since task_1797438685619_1）：演示面板是**给人读**的，
+     *   战场上的会话文字从 88% 透明的底色透上来，跟面板自己的字打架（实测截图里
+     *   「mission_…」「你遇到第二分…」直接压在面板文字后面）。
+     *   底下垫一层不透明的面板色 ⇒ 等效不透明；色值仍取自皮肤 token，换皮不用改这里。
+     */
+    background:
+      linear-gradient(var(--srf-panel-overlay, var(--srf-panel)), var(--srf-panel-overlay, var(--srf-panel))),
+      var(--srf-panel);
     box-shadow: var(--srf-shadow);
     padding: var(--srf-spacing-md);
   }
   .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .title { margin: 0; color: var(--srf-accent); font-size: var(--srf-font-size-lg); }
   .readonly { color: var(--srf-success); font-size: var(--srf-font-size-xs); }
-  .hint { margin: 6px 0 10px; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); line-height: 1.5; }
+  /* —— 文字三级（@since task_1797438685619_1 · P2 可读性打磨）——
+     why 不用 --srf-text-disabled：那是「禁用态」的色，在深色面板上只有 2.8:1
+     （像素皮 3.5:1）⇒ 说明文字读不动；而面板里的说明文字**不是**禁用态。
+     why 提示句给 --srf-text：它是观众唯一要照做的指令，灰字会被当成脚注。 */
+  .hint { margin: 6px 0 12px; color: var(--srf-text); font-size: var(--srf-font-size-xs); line-height: 1.6; }
+  /* —— 分区（@since task_1797438685619_1）——
+     why 分隔线用 --srf-border-strong：--srf-border 在面板底色上对比只有 1.3:1，
+     肉眼等于没有线；分区靠「标题 + 分隔线」读出来，不靠挤在一起。 */
+  .sec { margin-top: 14px; padding-top: 12px; border-top: var(--srf-border-width) solid var(--srf-border-strong); }
+  .sec:first-of-type { margin-top: 0; padding-top: 0; border-top: none; }
+  .sec-title {
+    margin: 0 0 8px;
+    color: var(--srf-text-muted);
+    font-size: var(--srf-font-size-xs);
+    font-weight: var(--srf-font-weight-semibold);
+    letter-spacing: .06em;
+  }
   .load-row { display: flex; gap: 6px; min-width: 0; }
   .task-input { min-width: 0; flex: 1; border: var(--srf-border-width) solid var(--srf-border-strong); border-radius: var(--srf-radius); padding: 7px 8px; color: var(--srf-text); background: var(--srf-bg); }
   .task-input:focus { border-color: var(--srf-accent); outline: none; }
-  /* 演示场景区（@since task_1797429806506_3）：候选 / 队伍 / 任务流三行，都是真实数据。 */
-  .scenario { margin-top: 10px; display: grid; gap: 4px; }
+  /* 演示场景区（@since task_1797429806506_3）：候选 / 队伍 / 任务流三行，都是真实数据。
+     @since task_1797438685619_1：队伍与任务流收进可展开的「演示场景」分区
+     （默认收起 = 面板不再一屏糊满；事实一条不少，只是折起来）。 */
+  .scenario { display: grid; gap: 6px; }
   .scenario-row { display: grid; grid-template-columns: 60px minmax(0, 1fr); gap: 8px; align-items: baseline; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); line-height: 1.5; }
-  .scenario-label { color: var(--srf-text-disabled); }
+  .scenario-label { color: var(--srf-text-muted); }
   .scenario-value { min-width: 0; overflow-wrap: anywhere; color: var(--srf-text); }
-  .scenario-value[data-empty="true"] { color: var(--srf-text-disabled); }
+  .scenario-value[data-empty="true"] { color: var(--srf-text-muted); }
+  .candidate-row { margin-top: 10px; }
+  .details > summary { cursor: pointer; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); font-weight: var(--srf-font-weight-semibold); list-style: revert; }
+  .details > summary:hover { color: var(--srf-accent); }
+  .details > summary:focus-visible { color: var(--srf-accent); outline: none; }
+  .details[open] > summary { margin-bottom: 8px; }
   .btn { min-height: 30px; border: var(--srf-border-width) solid var(--srf-border-strong); border-radius: var(--srf-radius); padding: 4px 9px; color: var(--srf-text); background: var(--srf-panel-elevated); cursor: pointer; }
   .btn:hover:not(:disabled), .btn:focus-visible { color: var(--srf-accent); border-color: var(--srf-accent); }
   .btn.primary { color: var(--srf-bg); background: var(--srf-accent); border-color: var(--srf-accent); }
   .btn:disabled, select:disabled { opacity: .45; cursor: not-allowed; }
   /* 长文案不许撑破控制条（@since task_210_04）：按钮与阶段名一律截断成省略号。 */
-  .controls { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 10px; padding-top: 10px; border-top: var(--srf-border-width) solid var(--srf-border); }
+  .controls { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
   .controls[hidden] { display: none; }
   .controls .btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .controls label { display: flex; align-items: center; gap: 4px; min-width: 0; }
@@ -136,26 +168,61 @@ const STYLE = `
   .stage { margin-top: 9px; display: flex; justify-content: space-between; gap: 8px; min-width: 0; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
   .stage-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--srf-accent); }
   .stage > span:last-child { flex: 0 0 auto; }
-  .status { min-height: 1.4em; margin: 8px 0 0; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); line-height: 1.5; overflow-wrap: anywhere; }
-  .status[data-tone="error"] { color: var(--srf-danger); }
-  .status[data-tone="warning"] { color: var(--srf-warn); }
-  .report { margin-top: 12px; padding: 12px; border: 2px solid var(--srf-success); background: var(--srf-bg); box-shadow: 4px 4px 0 var(--srf-border-strong); }
+  .status { min-height: 1.4em; margin: 10px 0 0; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); line-height: 1.5; overflow-wrap: anywhere; }
+  /* 告警色只做「标记」，正文仍是 --srf-text（@since task_1797438685619_1）。
+     why：像素皮的 --srf-danger 在面板底色上只有 3.75:1（不达 AA 正文 4.5），
+     拿它写整句错误消息 = 一句读不动的报错；改成「彩色符号 + 正文色」，
+     信号还在，字看得清。 */
+  .status[data-tone="error"] { color: var(--srf-text); }
+  .status[data-tone="error"]::before { content: "⚠ "; color: var(--srf-danger); }
+  .status[data-tone="warning"] { color: var(--srf-text); }
+  .status[data-tone="warning"]::before { content: "▲ "; color: var(--srf-warn); }
+  .report { margin-top: 14px; padding: 12px; border: 2px solid var(--srf-success); background: var(--srf-bg); box-shadow: 4px 4px 0 var(--srf-border-strong); }
   .report[data-status="failed"] { border-color: var(--srf-danger); }
-  .report[data-status="cancelled"] { border-color: var(--srf-text-disabled); }
+  .report[data-status="cancelled"] { border-color: var(--srf-text-muted); }
   .report[hidden] { display: none; }
   .report-head { display: flex; justify-content: space-between; gap: 8px; color: var(--srf-success); font-weight: var(--srf-font-weight-bold); }
   .report[data-status="failed"] .report-head { color: var(--srf-danger); }
   .report-title { margin: 10px 0; color: var(--srf-text); font-size: var(--srf-font-size-md); font-weight: var(--srf-font-weight-semibold); overflow-wrap: anywhere; }
-  .report-grid { display: grid; grid-template-columns: 52px 1fr; gap: 6px 8px; font-size: var(--srf-font-size-xs); line-height: 1.5; }
+  .report-grid { display: grid; grid-template-columns: 52px 1fr; gap: 8px; font-size: var(--srf-font-size-xs); line-height: 1.5; }
   .report-grid dt { color: var(--srf-text-muted); }
   .report-grid dd { margin: 0; overflow-wrap: anywhere; }
+  /* 角色行：显示名亮、id 弱（@since task_1797438685619_1）。 */
+  .report-character-name { color: var(--srf-text); font-weight: var(--srf-font-weight-semibold); }
+  .report-character-id { color: var(--srf-text-muted); font-family: var(--srf-font-mono); font-size: var(--srf-font-size-xs); }
+  .report-character-note { color: var(--srf-text-muted); }
+  /* 验证明细收进可展开区（@since task_1797438685619_1）：验证命令里全是文件路径，
+     平铺会把战报卡撑成一面墙；摘要在外、原文在内。 */
+  .report-details { margin-top: 6px; }
+  .report-details > summary { cursor: pointer; color: var(--srf-text-muted); }
+  .report-details > summary:hover { color: var(--srf-accent); }
+  .report-verify-command {
+    margin: 6px 0 0;
+    padding: 6px 8px;
+    max-height: 160px;
+    overflow: auto;
+    border-left: var(--srf-border-width) solid var(--srf-border-strong);
+    background: var(--srf-panel);
+    color: var(--srf-text-muted);
+    font-family: var(--srf-font-mono);
+    font-size: var(--srf-font-size-xs);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
   .report-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; }
-  .report-id { color: var(--srf-text-disabled); font-size: var(--srf-font-size-xs); overflow-wrap: anywhere; }
+  .report-id { color: var(--srf-text-muted); font-family: var(--srf-font-mono); font-size: var(--srf-font-size-xs); overflow-wrap: anywhere; }
   @media (prefers-reduced-motion: reduce) { .panel, .report { scroll-behavior: auto; } }
 `;
 
-function button(role: string, label: string, className = 'btn'): string {
-  return `<button type="button" class="${className}" data-role="${role}">${label}</button>`;
+/**
+ * 按钮（@since task_1797438685619_1：title 提示）。
+ * why 带上 title：图标箭头「◀ 上一条 / 下一条 ▶」单看说不清是「上一条任务」还是「上一拍」——
+ *   悬停提示把语义写明白，不改任何行为。
+ */
+function button(role: string, label: string, className = 'btn', title?: string): string {
+  const titleAttr = title ? ` title="${title}"` : '';
+  return `<button type="button" class="${className}" data-role="${role}"${titleAttr}>${label}</button>`;
 }
 
 /**
@@ -245,36 +312,60 @@ export function defineDemoPlayback(): typeof HTMLElement {
           <section class="panel" data-role="demo-panel" aria-label="真实任务演示回放">
             <div class="head"><h2 class="title">演示 · 真实任务回放</h2><span class="readonly">只读</span></div>
             <p class="hint">输入已完成的真实 task id。只读取结果信封与 task_run 会话；不会重新派单。Esc 退出。</p>
-            <div class="load-row">
-              <input class="task-input" data-role="task-id" aria-label="真实 task id" placeholder="task_..." maxlength="64" spellcheck="false">
-              ${button('load', '读取并回放', 'btn primary')}
-              ${button('one-click', '⚡ 一键演示', 'btn')}
-            </div>
-            <div class="scenario" data-role="scenario">
-              <div class="scenario-row"><span class="scenario-label">候选任务</span><span class="scenario-value" data-role="candidate"></span></div>
-              <div class="scenario-row"><span class="scenario-label">演示队伍</span><span class="scenario-value" data-role="team"></span></div>
-              <div class="scenario-row"><span class="scenario-label">任务流程</span><span class="scenario-value" data-role="flow"></span></div>
-            </div>
-            <div class="controls" data-role="controls" hidden>
-              ${button('previous', '◀ 上一条')}
-              ${button('play', '播放', 'btn primary')}
-              ${button('pause', '暂停')}
-              ${button('next', '下一条 ▶')}
-              <label>速度 <select data-role="speed" aria-label="回放速度">${DEMO_REPLAY_SPEEDS.map((speed) => `<option value="${speed}">${speed}×</option>`).join('')}</select></label>
-            </div>
-            <div class="stage" data-role="stage" hidden><span class="stage-name" data-role="stage-name"></span><span data-role="step-count"></span></div>
+
+            <section class="sec" data-role="sec-source">
+              <h3 class="sec-title">回放源</h3>
+              <div class="load-row">
+                <input class="task-input" data-role="task-id" aria-label="真实 task id" placeholder="task_..." maxlength="64" spellcheck="false">
+                ${button('load', '读取并回放', 'btn primary', '读取这条真实 task 的结果信封并回放')}
+                ${button('one-click', '⚡ 一键演示', 'btn', '一键演示：播放本实例最近一条真实终态任务')}
+              </div>
+              <div class="scenario-row candidate-row">
+                <span class="scenario-label">候选任务</span>
+                <span class="scenario-value" data-role="candidate"></span>
+              </div>
+            </section>
+
+            <details class="sec details" data-role="scenario-details">
+              <summary class="sec-title">演示场景 · 队伍与流程</summary>
+              <div class="scenario" data-role="scenario">
+                <div class="scenario-row"><span class="scenario-label">演示队伍</span><span class="scenario-value" data-role="team"></span></div>
+                <div class="scenario-row"><span class="scenario-label">任务流程</span><span class="scenario-value" data-role="flow"></span></div>
+              </div>
+            </details>
+
+            <section class="sec" data-role="sec-controls">
+              <h3 class="sec-title">回放控制</h3>
+              <div class="controls" data-role="controls" hidden>
+                ${button('previous', '◀ 上一条', 'btn', '上一条：回到上一拍（自动暂停）')}
+                ${button('play', '播放', 'btn primary', '播放 / 继续播放')}
+                ${button('pause', '暂停', 'btn', '暂停回放（停在当前拍）')}
+                ${button('next', '下一条 ▶', 'btn', '下一条：前进到下一拍（自动暂停）')}
+                <label>速度 <select data-role="speed" aria-label="回放速度" title="回放速度">${DEMO_REPLAY_SPEEDS.map((speed) => `<option value="${speed}">${speed}×</option>`).join('')}</select></label>
+              </div>
+              <div class="stage" data-role="stage" hidden><span class="stage-name" data-role="stage-name"></span><span data-role="step-count"></span></div>
+            </section>
+
             <p class="status" data-role="status" aria-live="polite"></p>
+
             <section class="report" data-role="battle-report" hidden aria-label="任务战报卡">
               <div class="report-head"><span>STRATIX // 战报卡</span><span data-role="report-status"></span></div>
               <div class="report-title" data-role="report-title"></div>
               <dl class="report-grid">
                 <dt>角色</dt><dd data-role="report-character"></dd>
                 <dt>改动</dt><dd data-role="report-changes"></dd>
-                <dt>验证</dt><dd data-role="report-verification"></dd>
+                <dt>验证</dt>
+                <dd>
+                  <span data-role="report-verification"></span>
+                  <details class="report-details" data-role="report-verification-details">
+                    <summary>验证明细（命令与路径）</summary>
+                    <pre class="report-verify-command" data-role="report-verification-command"></pre>
+                  </details>
+                </dd>
                 <dt>分支</dt><dd data-role="report-branch"></dd>
                 <dt>耗时</dt><dd data-role="report-duration"></dd>
               </dl>
-              <div class="report-actions"><span class="report-id" data-role="report-id"></span>${button('export', '导出 PNG', 'btn primary')}</div>
+              <div class="report-actions"><span class="report-id" data-role="report-id"></span>${button('export', '导出 PNG', 'btn primary', '把这张战报卡导出成 PNG')}</div>
             </section>
           </section>`;
         root.querySelector('[data-role="load"]')?.addEventListener('click', this.onLoad);
@@ -474,9 +565,22 @@ export function defineDemoPlayback(): typeof HTMLElement {
         pause.setAttribute('aria-label', '暂停回放');
       }
       const previous = this.query<HTMLButtonElement>('previous');
-      if (previous) previous.disabled = !state.loaded || state.index <= 0;
+      if (previous) {
+        previous.disabled = !state.loaded || state.index <= 0;
+        // 悬停提示写清「上一条」到底是上一拍（@since task_1797438685619_1）。
+        previous.title = state.steps.length > 0
+          ? `上一条：回到上一拍（当前第 ${state.index + 1}/${state.steps.length} 拍，按下后自动暂停）`
+          : '上一条：回到上一拍';
+        previous.setAttribute('aria-label', '上一条：回到上一拍');
+      }
       const next = this.query<HTMLButtonElement>('next');
-      if (next) next.disabled = !state.loaded || state.index >= state.steps.length - 1;
+      if (next) {
+        next.disabled = !state.loaded || state.index >= state.steps.length - 1;
+        next.title = state.steps.length > 0
+          ? `下一条：前进到下一拍（当前第 ${state.index + 1}/${state.steps.length} 拍，按下后自动暂停）`
+          : '下一条：前进到下一拍';
+        next.setAttribute('aria-label', '下一条：前进到下一拍');
+      }
       const stage = this.query('stage');
       if (stage) stage.hidden = state.index < 0;
       const step = state.steps[state.index];
@@ -505,13 +609,47 @@ export function defineDemoPlayback(): typeof HTMLElement {
       if (card) card.dataset.status = report.status;
       this.setText('report-status', report.status.toUpperCase());
       this.setText('report-title', report.title);
-      this.setText('report-character', `${report.characterName} · ${report.characterId}`);
+      this.renderReportCharacter(report);
       this.setText('report-changes', battleReportChangesText(report));
-      this.setText('report-verification', `${report.verificationCommand ?? '命令未记录'} · ${battleReportVerificationText(report)}`);
+      // 验证：摘要（计数）在外，命令与路径收进可展开明细（@since task_1797438685619_1）。
+      // why 收进去：验证命令是一长串测试文件路径，平铺出来能把战报卡撑成一面墙，
+      //   反而看不见「通过了几个」这个真结论。摘要在外 = 结论先入眼，原文可展开。
+      this.setText('report-verification', battleReportVerificationText(report));
+      this.setText('report-verification-command', report.verificationCommand ?? '命令未记录');
       this.setText('report-branch', report.branch ?? '结果信封未提供 PR / 分支');
       this.setText('report-duration', formatBattleReportDuration(report.durationMs));
       this.setText('report-id', report.taskId);
       this.renderExport();
+    }
+
+    /**
+     * 角色行：显示名亮、id 弱；**查不到显示名就如实标 id**（@since task_1797438685619_1）。
+     * why 不重复打 id：模型里查不到名字时 characterName 回落成 characterId，
+     *   拼起来就是「character_x · character_x」——同一串字写两遍，像出了 bug。
+     * why 不用「未知角色」这种词：角色名查不到是事实（信封里没有），不是异常。
+     */
+    private renderReportCharacter(report: BattleReportModel): void {
+      const cell = this.query('report-character');
+      if (!cell) return;
+      const name = report.characterName?.trim() ?? '';
+      const known = battleReportCharacterNameKnown(report);
+      cell.textContent = '';
+      const id = document.createElement('span');
+      id.className = 'report-character-id';
+      if (known) {
+        const label = document.createElement('span');
+        label.className = 'report-character-name';
+        label.textContent = name;
+        id.textContent = ` · ${report.characterId}`;
+        cell.append(label, id);
+      } else {
+        id.textContent = report.characterId;
+        const note = document.createElement('span');
+        note.className = 'report-character-note';
+        note.textContent = '（显示名未记录）';
+        cell.append(id, note);
+      }
+      cell.dataset.nameState = known ? 'known' : 'unknown';
     }
 
     private renderExport(): void {
