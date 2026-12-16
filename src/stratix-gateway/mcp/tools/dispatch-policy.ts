@@ -22,6 +22,13 @@
  *   现在身份取「driver 入参 → 端点缺省」，形状与 stratix_task_cancel 同一把尺（同一份形状校验
  *   normalizeTaskDriver、同一个 authorizeDriver 判定函数、同一份错误码 driver_not_active）；
  *   **守卫一字未松**：非活跃身份照样 driver_not_active（不可重试），预览与落盘都要过。
+ *
+ * @since task_1797399499333_14 **身份取法抽到共享件**（tools/driver-identity.ts）——
+ *   本单给另外四件「按端点缺省身份鉴权且无 driver 入参」的工具补上同款可选 driver 入参
+ *   （stratix_task_discard_delivery / stratix_delivery_merge / stratix_release_deploy /
+ *   stratix_escalate_report），外加 stratix_worker_profile_set 的同款守门。
+ *   本文件的私有实现（resolveCallerDriver 与那两处 schema 属性）随之改为引用共享件 ——
+ *   **判法仍只此一份**，行为逐字不变（形状不合规照旧 invalid_arguments，不静默回落成端点身份）。
  */
 
 import {
@@ -30,15 +37,11 @@ import {
   DispatchPolicyError,
   type DispatchPolicyService,
 } from '../../../app/services/dispatch-policy-service';
-import {
-  DEFAULT_EXTERNAL_TASK_DRIVER,
-  MAX_TASK_DRIVER_LENGTH,
-  normalizeTaskDriver,
-} from '../../../core/task';
 import { optionalBoolean, requireString } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
 
+import { CALLER_DRIVER_ARG_PROPERTY, resolveCallerDriver } from './driver-identity';
 import { authorizeDriver } from './pull';
 
 function dispatchPolicyService(host: McpHost): DispatchPolicyService {
@@ -48,32 +51,6 @@ function dispatchPolicyService(host: McpHost): DispatchPolicyService {
     });
   }
   return host.dispatchPolicy;
-}
-
-/**
- * 调用方身份（@since task_1797397222440_6）：**入参 driver 优先**，缺省取当前 MCP 端点的缺省身份
- * （公共端点 external:mcp，副驾端点 ui-copilot）。
- *
- * why 要入参：端点缺省身份是**端点属性**，不是**调用方属性** —— 公共端点被外部 agent（父会话）复用时，
- *   缺省身份 external:mcp 不是项目的活跃 driver ⇒ 策略读写面被 driver_not_active 挡死
- *   （2026-12-16 真机事故：活跃 driver 是 external:xunji，父会话配不了池，dispatch-policy.json 的 pools 至今为空）。
- *   形状照 stratix_task_cancel（同一把尺）：driver 入参 → 端点缺省 → 内置缺省 external:mcp。
- * why 显式给的 driver 形状不合规当场拒（invalid_arguments），不静默回落成别人的身份 ——
- *   「我以为我以 xunji 行事、实际记的是 external:mcp」这类误会必须在第一次调用就暴露。
- */
-function resolveCallerDriver(args: Readonly<Record<string, unknown>>, host: McpHost): string {
-  const explicit = args.driver;
-  const raw = explicit === undefined || explicit === null
-    ? (host.defaultDriver ?? DEFAULT_EXTERNAL_TASK_DRIVER)
-    : explicit;
-  if (typeof raw !== 'string') {
-    throw new McpToolError('invalid_arguments', '参数 driver 必须是字符串');
-  }
-  const driver = normalizeTaskDriver(raw);
-  if (!driver) {
-    throw new McpToolError('invalid_arguments', 'driver 不能含空白或控制字符，且最长 100 字');
-  }
-  return driver;
 }
 
 /** 把服务层的分类错误翻译成 MCP 错误码；其它异常原样抛出（崩溃不冒充业务失败）。 */
@@ -111,12 +88,7 @@ export const dispatchPolicyGetTool: ToolSpec = {
   inputSchema: {
     type: 'object',
     properties: {
-      driver: {
-        type: 'string',
-        minLength: 1,
-        maxLength: MAX_TASK_DRIVER_LENGTH,
-        description: '项目活跃驱动者标识；缺省使用当前 MCP 端点身份（公共端点 external:mcp，副驾端点 ui-copilot）。',
-      },
+      driver: CALLER_DRIVER_ARG_PROPERTY,
     },
     additionalProperties: false,
   },
@@ -171,12 +143,7 @@ export const dispatchPolicySetTool: ToolSpec = {
         type: 'boolean',
         description: '缺省 false：只校验并回 diff，不落盘。看过预览的 diff 没问题后，带上 confirm=true 把同样的 policy 与 reason 再发一次才落盘。',
       },
-      driver: {
-        type: 'string',
-        minLength: 1,
-        maxLength: MAX_TASK_DRIVER_LENGTH,
-        description: '项目活跃驱动者标识；缺省使用当前 MCP 端点身份（公共端点 external:mcp，副驾端点 ui-copilot）。',
-      },
+      driver: CALLER_DRIVER_ARG_PROPERTY,
     },
     required: ['policy', 'reason'],
     additionalProperties: false,

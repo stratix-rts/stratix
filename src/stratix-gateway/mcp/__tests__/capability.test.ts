@@ -465,7 +465,8 @@ describe('MCP 工具面 · 能力登记表', () => {
       expect(spec?.order).toBe(29.5);
       expect(spec?.readOnly).toBe(false);
       // unknown_pool（wave-a 评审收修 A2-4）：pool 不是调度策略里已定义的池名。
-      expect(spec?.errors).toEqual(['invalid_arguments', 'unknown_label', 'unknown_pool', 'internal_error']);
+      // driver_not_active（@since task_1797399499333_14）：补活跃 driver 守门后新增的错误码（既有码，不新增词表）。
+      expect(spec?.errors).toEqual(['invalid_arguments', 'driver_not_active', 'unknown_label', 'unknown_pool', 'internal_error']);
     });
 
     it('inputSchema：key 与 patch 必填；patch 恰好六个字段；各层都是封闭对象', async () => {
@@ -474,7 +475,8 @@ describe('MCP 工具面 · 能力登记表', () => {
       expect(schema.required).toEqual(['key', 'patch']);
       expect(schema.additionalProperties).toBe(false);
       // 广播的 schema 是驼峰方言，外加每件工具都有的 debug 投影开关。
-      expect(Object.keys(schema.properties ?? {})).toEqual(['key', 'patch', 'debug']);
+      // driver（@since task_1797399499333_14）：可选的调用方身份入参（活跃 driver 守门用）。
+      expect(Object.keys(schema.properties ?? {})).toEqual(['key', 'patch', 'driver', 'debug']);
 
       const patch = schema.properties?.patch as SchemaNode;
       expect(patch.type).toBe('object');
