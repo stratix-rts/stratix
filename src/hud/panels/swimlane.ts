@@ -28,6 +28,7 @@ import {
 import {
   resolveSwimlaneTimeline,
   swimlaneEdgeGeometry,
+  type SwimlaneAxisEntry,
   type SwimlaneTimelineCell,
 } from './swimlane-timeline';
 
@@ -41,6 +42,23 @@ export const SWIMLANE_ELEMENT_ID = 'strat-swimlane-panel';
  *   「用户想看编排图」。看板头栏的『编排』按钮发这个事件，组合根挂载的泳道元素接。
  */
 export const SWIMLANE_TOGGLE_EVENT = 'strat:swimlane:toggle';
+
+/**
+ * 「去返修」事件（第三刀）：泳道段卡上的返修入口 ⇒ 任务看板定位到那条任务。
+ *
+ * why 是 DOM 事件而不是 HudCommand：泳道是**视图**，它不推进任何状态 ——
+ *   它只是把「要返修的是哪条任务」这条既有事实递到看板上（与 SWIMLANE_TOGGLE_EVENT 同一纪律）。
+ *   detail：{ taskId: string } —— 返修对象的任务 id（失败段=本段；阻断段=挡住它的上游）。
+ */
+export const SWIMLANE_REWORK_EVENT = 'strat:swimlane:rework';
+
+/**
+ * 看板定位的回话（第三刀）：看板定位到 / 没定位到那条任务。
+ *
+ * why 要回话：泳道不能替看板断言「已定位」—— 看板的快照里可能**没有**那条任务
+ *   （分页有界 / 任务已不在三个视图里）⇒ 找不到就得如实说找不到。
+ */
+export const SWIMLANE_REWORK_RESULT_EVENT = 'strat:swimlane:rework-result';
 
 /** 泳道视图的读口：与任务看板**同一个**端口形状（同一批信封，同一台 service）。 */
 export interface SwimlaneReadPort {
@@ -59,6 +77,14 @@ export interface SwimlaneDeps {
 /** 每次打开最多拉多少页（perf：视图有界，不无限翻页）。 */
 const MAX_PAGES_PER_VIEW = 2;
 const PAGE_LIMIT = 50;
+
+/**
+ * 时序网格的表头行数（第三刀）：第 1 行 = 步序（步骤 N），第 2 行 = 段标题。
+ *
+ * why 记成常量：内容行号 = 泳道行号 + 表头行数 ⇒ 改表头行数时内容整体平移，
+ *   不会漏改某一处（漏改 ⇒ 卡片压到表头上）。
+ */
+const TIMELINE_HEADER_ROWS = 2;
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => ({
@@ -186,6 +212,34 @@ const STYLE = `
     font-size: var(--srf-font-size-xs); color: var(--srf-text-muted);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
+  /* 列头段名（第三刀）：轴上第二行写「这一步是谁」。
+     why 单独一行而不是塞进「步骤 N」里：列宽有下限（240px），步序号与段名挤一行会互相挤掉；
+     分成两行后，步序行给节奏、段名行给身份。 */
+  .tl-axis-title-cell {
+    grid-row: 2;
+    display: flex; align-items: center; gap: var(--srf-spacing-xxs);
+    padding-bottom: var(--srf-spacing-xxs);
+    font-size: var(--srf-font-size-xs);
+    color: var(--srf-text);
+    font-weight: var(--srf-font-weight-semibold);
+    min-width: 0;
+  }
+  .tl-axis-title-head {
+    grid-column: 1; grid-row: 2;
+    display: flex; align-items: center;
+    font-size: var(--srf-font-size-xs); color: var(--srf-text-muted);
+  }
+  .tl-axis-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tl-axis-expand { flex: 0 0 auto; }
+  .tl-axis-expand summary { cursor: pointer; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
+  .tl-axis-full {
+    display: block;
+    margin-top: var(--srf-spacing-xxs);
+    font-weight: 400;
+    color: var(--srf-text);
+    white-space: normal;
+    word-break: break-all;
+  }
   .tl-lane-label {
     grid-column: 1;
     display: flex; align-items: center;
@@ -233,6 +287,26 @@ const STYLE = `
     border-radius: var(--srf-radius-pill);
     font-size: var(--srf-font-size-xs); color: var(--srf-text-muted);
   }
+  /* 返修入口（第三刀）：阻断 / 失败段下沉一个显式动作 —— 图上看得见坏，也要点得到修。 */
+  .seg-rework {
+    display: flex; flex-wrap: wrap; align-items: center; gap: var(--srf-spacing-xs);
+    margin-top: var(--srf-spacing-xxs);
+    font-size: var(--srf-font-size-xs);
+  }
+  .seg-rework-btn {
+    min-height: 26px;
+    padding: 0 var(--srf-spacing-sm);
+    border: var(--srf-border-width) solid var(--srf-border-strong);
+    border-radius: var(--srf-radius);
+    background: var(--srf-panel);
+    color: var(--srf-text);
+    cursor: pointer;
+  }
+  .seg-rework-btn:hover { background: var(--srf-hover); }
+  .seg-rework[data-rework="self"] .seg-rework-btn { border-color: var(--srf-danger); color: var(--srf-danger); }
+  .seg-rework-target { color: var(--srf-text-muted); }
+  .seg-rework-target code { font-family: var(--srf-font-mono); }
+  .seg-rework-result { color: var(--srf-text-muted); }
   /* 验证命令：长串默认折叠（渐进式披露），点开看完整命令。 */
   .seg-cmd { margin-top: var(--srf-spacing-xxs); font-size: var(--srf-font-size-xs); color: var(--srf-text-muted); }
   .seg-cmd summary { cursor: pointer; font-family: var(--srf-font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -345,13 +419,21 @@ function defineSwimlane(): void {
         </section>`;
         root.addEventListener('click', (event) => {
           const target = event.target as HTMLElement | null;
-          const action = target?.closest?.('[data-action]')?.getAttribute('data-action') ?? '';
+          const actionEl = target?.closest?.('[data-action]') ?? null;
+          const action = actionEl?.getAttribute('data-action') ?? '';
           if (!action) return;
           event.preventDefault();
           if (action === 'close' || action === 'close-scrim') this.open = false;
           else if (action === 'mode') this.toggleLaneMode();
           else if (action === 'refresh') void this.refresh();
+          else if (action === 'rework') void this.runRework(actionEl as HTMLElement);
         });
+        // 列头段名展开会改变表头行高 ⇒ 卡片整体下移 ⇒ 依赖边坐标要重算（捕获阶段委托，toggle 不冒泡）。
+        root.addEventListener('toggle', (event) => {
+          const target = event.target as HTMLElement | null;
+          if (target?.getAttribute?.('data-role') !== 'axis-expand') return;
+          this.drawEdges();
+        }, true);
       }
       document.addEventListener(SWIMLANE_TOGGLE_EVENT, this._onToggleEvent);
       this.render();
@@ -492,6 +574,8 @@ function defineSwimlane(): void {
       const axis = timeline.axisLabels.map((label, index) =>
         `<div class="tl-axis-cell" data-role="axis-cell" data-step="${index + 1}" style="grid-column: ${index + 2}; grid-row: 1;">${escapeHtml(label)}</div>`,
       ).join('');
+      // 列头段名（第三刀）：轴的第二行写「这一步是谁」。
+      const axisTitles = timeline.axis.map((entry, index) => this.axisTitleMarkup(entry, index)).join('');
       const hidden = group.hiddenSegmentCount > 0
         ? `<div class="group-meta" data-role="hidden">还有 ${group.hiddenSegmentCount} 段未显示（超出可渲染上限）</div>`
         : '';
@@ -506,12 +590,30 @@ function defineSwimlane(): void {
           <div class="tl-grid" data-role="tl-grid" data-group="${escapeHtml(group.id)}" style="--tl-cols: ${timeline.columnCount};">
             <div class="tl-axis-head" data-role="axis-head">依赖时序 ▶</div>
             ${axis}
+            <div class="tl-axis-title-head" data-role="axis-title-head">段标题</div>
+            ${axisTitles}
             ${lanes}
             <svg class="tl-edges" data-role="tl-edges" aria-hidden="true"></svg>
           </div>
         </div>
         ${hidden}
       </article>`;
+    }
+
+    /**
+     * 一列的列头（第三刀）：步序行下面写这段的标题。
+     *
+     * why 长名截断 + 两处给全文：显示位（截断）保列宽不被撑歪；
+     *   悬停 title 与「展开」层给**逐字**全文 ⇒ 截断不丢信息（诚实镜头）。
+     */
+    private axisTitleMarkup(entry: SwimlaneAxisEntry, index: number): string {
+      const full = escapeHtml(entry.title);
+      const expand = entry.truncated
+        ? `<details class="tl-axis-expand" data-role="axis-expand"><summary data-role="axis-expand-summary">展开</summary>`
+          + `<span class="tl-axis-full" data-role="axis-full-title">${full}</span></details>`
+        : '';
+      return `<div class="tl-axis-title-cell" data-role="axis-title-cell" data-step="${entry.step}" data-axis-segment="${escapeHtml(entry.taskId)}" title="${full}" style="grid-column: ${index + 2}; grid-row: 2;">`
+        + `<span class="tl-axis-title" data-role="axis-title">${escapeHtml(entry.displayTitle)}</span>${expand}</div>`;
     }
 
     /** 段序（拓扑序）：把「谁在谁前面」画成一条可读的链。 */
@@ -534,7 +636,7 @@ function defineSwimlane(): void {
         const cell = cells.get(segment.taskId);
         return cell ? this.renderSegment(segment, cell, group) : '';
       }).join('');
-      return `<div class="tl-lane-label" data-role="lane-label" data-lane="${escapeHtml(lane.key)}" style="grid-column: 1; grid-row: ${rowIndex + 2};">${escapeHtml(lane.label)}</div>${segments}`;
+      return `<div class="tl-lane-label" data-role="lane-label" data-lane="${escapeHtml(lane.key)}" style="grid-column: 1; grid-row: ${rowIndex + 1 + TIMELINE_HEADER_ROWS};">${escapeHtml(lane.label)}</div>${segments}`;
     }
 
     /** 一段 = 一张结果导向卡片：状态 / 改动 / 验证 / 交付物 / 阻断原因。 */
@@ -560,17 +662,81 @@ function defineSwimlane(): void {
       const owner = segment.crossLane
         ? `<div class="seg-owner" data-role="group-attribution">归属编排组：${escapeHtml(group.title)}</div>`
         : '';
+      // 返修入口（第三刀）：阻断 / 失败段下沉一个显式动作。
+      // why 目标 id 也写在卡面上：剪贴板不可用时（无剪贴板接口 / 权限被拒）id 仍可手抄。
+      const rework = segment.reworkTaskId
+        ? `<div class="seg-rework" data-role="rework" data-rework="${segment.reworkSelf ? 'self' : 'upstream'}">
+            <button type="button" class="seg-rework-btn" data-action="rework" data-task="${escapeHtml(segment.reworkTaskId)}" data-role="rework-button" title="定位返修对象：${escapeHtml(segment.reworkTaskId)}">去返修</button>
+            <span class="seg-rework-target" data-role="rework-target">返修对象：<code>${escapeHtml(segment.reworkTaskId)}</code>${segment.reworkSelf ? '（本段）' : '（上游）'}</span>
+            <span class="seg-rework-result" data-role="rework-result"></span>
+          </div>`
+        : '';
       const command = segment.verificationCommand
         ? `<details class="seg-cmd" data-role="verify-command"><summary data-role="verify-command-summary">${escapeHtml(truncateCommand(segment.verificationCommand))}</summary><code>${escapeHtml(segment.verificationCommand)}</code></details>`
         : '';
-      return `<article class="segment" data-segment="${escapeHtml(segment.taskId)}" data-state="${escapeHtml(segment.state)}" data-step="${cell.columnIndex + 1}" style="grid-column: ${cell.columnIndex + 2}; grid-row: ${cell.rowIndex + 2};">
+      return `<article class="segment" data-segment="${escapeHtml(segment.taskId)}" data-state="${escapeHtml(segment.state)}" data-step="${cell.columnIndex + 1}" style="grid-column: ${cell.columnIndex + 2}; grid-row: ${cell.rowIndex + 1 + TIMELINE_HEADER_ROWS};">
         <div class="seg-head">
           <span class="seg-state" data-role="segment-state">${escapeHtml(segment.stateLabel)}</span>
         </div>
         <p class="seg-title" data-role="segment-title">${escapeHtml(segment.title)}</p>
         <div class="seg-facts" data-role="segment-facts">${facts}</div>
-        ${blocked}${dependency}${owner}${command}
+        ${blocked}${dependency}${owner}${rework}${command}
       </article>`;
+    }
+
+    /**
+     * 「去返修」：把返修对象（失败段本段 / 阻断段上游）交给任务看板定位。
+     *
+     * why 两条腿走路：**跳转**（看板定位到那条任务）+ **可复制 id**（剪贴板不可用时仍拿得到 id）。
+     * why 泳道不自己实现跳转：泳道是只读视图，跳转要落到看板那份**既有**快照上 ——
+     *   自己造一份「跳转后的视图」就是第二份状态源（诚实镜头）。
+     * why 找不到就如实说找不到：看板的三个视图分页有界，那条任务可能不在快照里 ⇒
+     *   泳道不假装跳过去了，只把 id 留在卡面上（可手抄）。
+     */
+    private async runRework(button: HTMLElement): Promise<void> {
+      const taskId = button.getAttribute('data-task') ?? '';
+      const card = button.closest('[data-segment]');
+      const out = card?.querySelector<HTMLElement>('[data-role="rework-result"]') ?? null;
+      if (!taskId) {
+        if (out) out.textContent = '返修对象未记录';
+        return;
+      }
+      const copied = await this.copyText(taskId);
+      // 看板定位（同步派发 ⇒ 回话当场拿到）：找得到就收起泳道把位置让给看板。
+      let found: boolean | null = null;
+      const onResult = (event: Event): void => {
+        const detail = (event as CustomEvent<{ taskId?: string; found?: boolean }>).detail;
+        if (detail?.taskId !== taskId) return;
+        found = detail.found ?? null;
+      };
+      document.addEventListener(SWIMLANE_REWORK_RESULT_EVENT, onResult, { once: true });
+      try {
+        document.dispatchEvent(new CustomEvent(SWIMLANE_REWORK_EVENT, { detail: { taskId } }));
+      } finally {
+        document.removeEventListener(SWIMLANE_REWORK_RESULT_EVENT, onResult);
+      }
+      if (found === true) {
+        // 看板接管位置 ⇒ 收起泳道（否则覆盖层挡住看板，跳了也看不见）。
+        this.open = false;
+        return;
+      }
+      if (!out) return;
+      const copyNote = copied ? 'id 已复制' : '当前环境没有剪贴板接口（id 可手抄）';
+      out.textContent = found === false
+        ? `返修对象不在看板当前快照 · ${copyNote}`
+        : `看板未回话 · ${copyNote}`;
+    }
+
+    /** 复制一段文本（剪贴板不可用 / 被拒都如实回报，不假装复制成功）。 */
+    private async copyText(value: string): Promise<boolean> {
+      const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+      if (!clipboard || typeof clipboard.writeText !== 'function') return false;
+      try {
+        await clipboard.writeText(value);
+        return true;
+      } catch {
+        return false;
+      }
     }
 
     /**

@@ -19,7 +19,7 @@ import type { HudBusAdapter } from '../bridge/bus-adapter';
 import { isNarrowViewport, onNarrowViewportChange } from '../layout/narrow-viewport';
 
 import { buildTaskAssignCommand, buildTaskCancelCommand } from './agent-catalog';
-import { SWIMLANE_TOGGLE_EVENT } from './swimlane';
+import { SWIMLANE_REWORK_EVENT, SWIMLANE_REWORK_RESULT_EVENT, SWIMLANE_TOGGLE_EVENT } from './swimlane';
 import {
   localFileHref,
   MISSION_BACKLOG_COLLAPSE_AT,
@@ -248,6 +248,48 @@ export function defineTaskBoard(): typeof HTMLElement {
     private _narrow = false;
     /** 窄屏断点监听（跨断点时自动折叠）；退订在 disconnectedCallback —— 不漏订阅。 */
     private _narrowUnsub: (() => void) | null = null;
+    /** 最近一次被「去返修」定位到的任务 id（高亮那张卡；null = 不高亮）。 */
+    private _focusTaskId: string | null = null;
+
+    /**
+     * 泳道「去返修」⇒ 定位到那条任务（第三刀）。
+     *
+     * why 看板来定位：泳道是只读视图，任务的既有投影在看板这份快照上 ——
+     *   看板自己定位 ⇒ 不新增第二份状态源（与「同一批信封」的纪律一致）。
+     * why 找不到也要回话：三个视图分页有界，那条任务可能不在快照里 ⇒ 泳道要能如实说「没找到」。
+     */
+    private readonly _onReworkEvent = (event: Event): void => {
+      const taskId = (event as CustomEvent<{ taskId?: string }>).detail?.taskId ?? '';
+      if (!taskId) return;
+      const card = this.cardElement(taskId);
+      if (card) {
+        this._focusTaskId = taskId;
+        this._expandedTasks.add(taskId);
+        void this.loadDetail(taskId);
+        // 所在列若是收起的 ⇒ 先展开（定位到了却看不见等于没定位）。
+        const column = card.closest('details.column');
+        const columnId = column?.getAttribute('data-column');
+        if (columnId) this._openColumns.add(columnId as TaskBoardColumnId);
+        this.render();
+        const refreshed = this.cardElement(taskId);
+        if (refreshed) {
+          refreshed.open = true;
+          refreshed.scrollIntoView?.({ block: 'center' });
+        }
+      }
+      document.dispatchEvent(new CustomEvent(SWIMLANE_REWORK_RESULT_EVENT, {
+        detail: { taskId, found: Boolean(card) },
+      }));
+    };
+
+    /** 按任务 id 找卡片元素（遍历属性比较，不用选择器转义 —— 任务 id 可能带特殊字符）。 */
+    private cardElement(taskId: string): HTMLDetailsElement | null {
+      const cards = Array.from(this.shadowRoot?.querySelectorAll<HTMLDetailsElement>('[data-task-card]') ?? []);
+      for (const card of cards) {
+        if (card.getAttribute('data-task-card') === taskId) return card;
+      }
+      return null;
+    }
 
     get model(): TaskBoardModel { return this._model; }
     get results(): readonly TaskResultEnvelope[] { return this._results; }
@@ -270,6 +312,8 @@ export function defineTaskBoard(): typeof HTMLElement {
       this.bindAdapter();
       this.render();
       void this.refresh();
+      // 泳道的「去返修」⇒ 看板定位到那条任务（第三刀）。断开即摘（不留监听器）。
+      document.addEventListener(SWIMLANE_REWORK_EVENT, this._onReworkEvent);
     }
 
     disconnectedCallback(): void {
@@ -277,6 +321,7 @@ export function defineTaskBoard(): typeof HTMLElement {
       this._unsubscribe = null;
       this._narrowUnsub?.();
       this._narrowUnsub = null;
+      document.removeEventListener(SWIMLANE_REWORK_EVENT, this._onReworkEvent);
       this._generation += 1;
     }
 
@@ -652,6 +697,8 @@ export function defineTaskBoard(): typeof HTMLElement {
           .count { color: var(--srf-text-muted); font-variant-numeric: tabular-nums; }
           .cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xs); padding: var(--srf-spacing-xs); }
           .card { min-width: 0; max-width: 100%; border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius); background: var(--srf-panel-elevated); }
+          /* 被泳道「去返修」定位到的那张卡（第三刀）：描一圈，让眼睛落在它身上。 */
+          .card[data-focus="1"] { outline: 2px solid var(--srf-accent); outline-offset: 1px; }
           .card > summary { list-style: none; cursor: pointer; padding: var(--srf-spacing-sm); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xs); }
           .card > summary::-webkit-details-marker, .column > summary::-webkit-details-marker, .history > summary::-webkit-details-marker { display: none; }
           .goal { font-weight: var(--srf-font-weight-semibold); overflow-wrap: anywhere; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
@@ -845,7 +892,8 @@ export function defineTaskBoard(): typeof HTMLElement {
     /** 卡片外壳：details + 展开态详情。全字段卡片与紧凑行共用。 */
     private cardShell(card: TaskBoardCardModel, className: string, summary: string): string {
       const id = card.result.taskId;
-      return `<details class="${className}" data-task-card="${escapeHtml(id)}" data-column="${taskBoardColumn(card.result)}" draggable="false" ${this._expandedTasks.has(id) ? 'open' : ''}>
+      const focus = id === this._focusTaskId ? ' data-focus="1"' : '';
+      return `<details class="${className}" data-task-card="${escapeHtml(id)}" data-column="${taskBoardColumn(card.result)}" draggable="false"${focus} ${this._expandedTasks.has(id) ? 'open' : ''}>
         ${summary}
         ${this._expandedTasks.has(id) ? this.renderDetail(card) : ''}
       </details>`;

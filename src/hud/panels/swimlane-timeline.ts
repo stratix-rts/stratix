@@ -30,6 +30,44 @@ export interface SwimlaneTimeline {
   readonly cells: readonly SwimlaneTimelineCell[];
   /** 时序轴的列标签（步骤 1..N）。 */
   readonly axisLabels: readonly string[];
+  /** 时序轴的**列头明细**（第三刀）：每列 = 一步 = 一段 ⇒ 列头带段标题。 */
+  readonly axis: readonly SwimlaneAxisEntry[];
+}
+
+/**
+ * 一列的列头明细（第三刀）。
+ *
+ * why 列头要带段名：轴上只有「步骤 N」时，读者得在卡面与段序链之间来回找「这一步是谁」。
+ *   列 = 步序 = 一段 ⇒ 列头直接写这段的标题 ⇒ 轴自己说得清（v2 裁决 §5 的 N3 债）。
+ */
+export interface SwimlaneAxisEntry {
+  /** 步序（1 起）。 */
+  readonly step: number;
+  /** 列标签（步骤 1..N）。 */
+  readonly label: string;
+  /** 该列对应的段（列 = 步序 = 一段）。 */
+  readonly taskId: string;
+  /** 段标题**逐字**全文（悬停 / 展开层里给的就是它）。 */
+  readonly title: string;
+  /** 列头显示用的标题（长名截断）。 */
+  readonly displayTitle: string;
+  /** 显示标题是不是截断过的（true ⇒ 需要悬停 / 展开才看得到全文）。 */
+  readonly truncated: boolean;
+}
+
+/** 列头标题的显示上限（超出截断；逐字全文在悬停 title 与展开层里）。 */
+export const SWIMLANE_AXIS_TITLE_MAX = 14;
+
+/**
+ * 列头标题截断。
+ *
+ * why 截断而不是省略号硬塞：列宽有下限（240px），标题比列宽长时硬塞会把相邻列推歪；
+ *   截断后长度有界（≤ max），而逐字全文仍由悬停 title / 展开层给出 ⇒ 不丢信息。
+ */
+export function truncateAxisTitle(title: string, max = SWIMLANE_AXIS_TITLE_MAX): string {
+  const trimmed = title.trim();
+  if (trimmed.length <= max) return trimmed;
+  return `${trimmed.slice(0, max - 1)}…`;
 }
 
 /**
@@ -54,11 +92,25 @@ export function resolveSwimlaneTimeline(group: SwimlaneGroup): SwimlaneTimeline 
     columnIndex,
   }));
 
+  // 列头明细（第三刀）：列 = 步序 = 一段 ⇒ 列头带这一段的标题（长名截断，全文随悬停/展开给出）。
+  const axis: SwimlaneAxisEntry[] = ordered.map((segment, index) => {
+    const displayTitle = truncateAxisTitle(segment.title);
+    return {
+      step: index + 1,
+      label: `步骤 ${index + 1}`,
+      taskId: segment.taskId,
+      title: segment.title,
+      displayTitle,
+      truncated: displayTitle !== segment.title,
+    };
+  });
+
   return {
     rowCount: group.lanes.length,
     columnCount: ordered.length,
     cells,
-    axisLabels: ordered.map((_, index) => `步骤 ${index + 1}`),
+    axisLabels: axis.map((entry) => entry.label),
+    axis,
   };
 }
 

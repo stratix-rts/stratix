@@ -114,6 +114,13 @@ export interface SwimlaneEdge {
 export interface SwimlaneSegment {
   readonly taskId: string;
   readonly title: string;
+  /**
+   * 段标题的**逐字全文**（未截断）。
+   *
+   * why 卡面用截断过的 `title`（卡面宽度有界），列头要能给出逐字全文（长名截断后仍可读全）：
+   *   两者是同一份事实的两种呈现（`title` = `truncate(fullTitle)`），不是两份状态源。
+   */
+  readonly fullTitle: string;
   readonly state: SwimlaneSegmentState;
   readonly stateLabel: string;
   /** 段自身的状态是否被上游挡住（true 时 state 恒为 'blocked'）。 */
@@ -152,6 +159,17 @@ export interface SwimlaneSegment {
   readonly evidenceKnown: boolean;
   /** 该段自己的时间标签（信封的 endedAt/startedAt/createdAt；没有就是「未记录」）。 */
   readonly timeLabel: string;
+  /**
+   * 返修入口的目标任务 id（第三刀）。
+   *
+   * why 需要它：阻断 / 失败段在图上看得见，但图本身**不给人一个动作** ⇒ 读者只能自己
+   *   去别处找那条任务。返修入口就是「这条要返修」与「哪条任务」之间的桥。
+   * why 阻断段指向**上游**：阻断段自己没坏（它只是开不了工），坏的是挡住它的那条 ⇒
+   *   返修对象是上游；失败段坏的是自己 ⇒ 返修对象是本段。取不到就是 null（不编）。
+   */
+  readonly reworkTaskId: string | null;
+  /** 返修对象是不是本段自己（true = 这段自己坏了；false = 上游坏了，这段只是被挡住）。 */
+  readonly reworkSelf: boolean;
 }
 
 export interface SwimlaneLane {
@@ -522,11 +540,30 @@ export function resolveSwimlane(
         || (envelope ? taskBoardTitle(envelope.taskId) : ''),
       ) || taskId;
 
+      // 列头要能给出逐字全文（卡面用截断过的标题，列头悬停/展开给全文）。
+      const fullTitle = (
+        unit.summary?.trim()
+        || envelope?.goalTitle?.trim()
+        || (envelope ? taskBoardTitle(envelope.taskId) : '')
+      ) || taskId;
+
+      // 返修对象（第三刀）：失败段 = 本段；阻断段 = 挡住它的那条（上游 / blockedBy）。
+      // why 阻断段指向上游而不是自己：本段没坏，它只是开不了工 —— 返修的是坏掉的那条。
+      let reworkTaskId: string | null = null;
+      let reworkSelf = false;
+      if (segmentState === 'blocked') {
+        reworkTaskId = envelope?.blockedBy?.taskId ?? upstreamId ?? null;
+      } else if (segmentState === 'failed') {
+        reworkTaskId = taskId;
+        reworkSelf = true;
+      }
+
       const lane = laneOf(laneMode, unit.instanceId, unit.characterId, state);
 
       rawSegments.push({
         taskId,
         title,
+        fullTitle,
         state: segmentState,
         stateLabel: SWIMLANE_STATE_LABELS[segmentState],
         blocked: segmentState === 'blocked',
@@ -544,6 +581,8 @@ export function resolveSwimlane(
         deliveryLabel: swimlaneDeliveryLabel(envelope),
         evidenceKnown: envelope !== null,
         timeLabel: swimlaneTimeLabel(envelope?.endedAt ?? envelope?.startedAt ?? envelope?.createdAt ?? null),
+        reworkTaskId,
+        reworkSelf,
       });
     }
 
