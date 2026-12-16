@@ -296,6 +296,14 @@ export const OVERLAY_REGISTRY: readonly OverlayRegistration[] = Object.freeze([
     note: '设置屏 / 角色屏 / 向导屏：全屏弹窗层。',
   },
   {
+    id: 'team-wizard',
+    layer: 'modal',
+    zone: 'full-screen',
+    host: '#hud-side',
+    note: '一句话建队向导（AGENT-LOOPS §2 M2）：任务看板头栏『建队』入口打开的全屏向导屏 —— '
+      + '预览零写，确认建队才写；与设置屏 / 角色屏同档（都是「教你怎么用 / 怎么建」的全屏面）。',
+  },
+  {
     id: 'onboarding-spotlight',
     layer: 'spotlight',
     zone: 'full-screen',

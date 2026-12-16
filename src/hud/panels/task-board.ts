@@ -16,6 +16,8 @@
 import type { TaskResultEnvelope, TaskResultFile } from '../../app/services/task-result';
 import type { HudCommand, WorldState } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
+import { ensureTeamWizard } from '../components/team-wizard/team-wizard';
+import type { TeamWizardPort } from '../components/team-wizard/team-wizard-port';
 import { isNarrowViewport, onNarrowViewportChange } from '../layout/narrow-viewport';
 
 import { buildTaskAssignCommand, buildTaskCancelCommand } from './agent-catalog';
@@ -42,6 +44,15 @@ export const TASK_BOARD_TAG = 'strat-task-board';
 
 export interface TaskBoardDeps extends Pick<HudBusAdapter, 'dispatch' | 'subscribe'> {
   readonly port: TaskBoardReadPort | null;
+  /**
+   * 一句话建队的写面端口（@since mission_1797444818877_8）。
+   *
+   * why 单独一条：建队写的是**角色与任务**（后端 confirm 端点的写面），
+   *   与看板的「只读任务结果信封」不是一回事 —— 看板自己不发写请求，
+   *   只把这条端口交给向导屏（向导才是那个按用户确认去写的界面）。
+   * 缺省 / null ⇒ 头栏的『建队』入口仍然挂着，但向导会如实说「服务未接入」。
+   */
+  readonly teamWizard?: TeamWizardPort | null;
 }
 
 interface DetailState {
@@ -361,6 +372,25 @@ export function defineTaskBoard(): typeof HTMLElement {
     }
 
     /**
+     * 打开一句话建队向导（AGENT-LOOPS §2 · M2）。
+     *
+     * why 挂在看板头栏：看板是战场侧的「我的产出」总入口，建队是「造新的产出者」——
+     *   两个都属「从看得见的局面出发做动作」，放一处最省一次找路。
+     * why 懒挂 + 稳定宿主（与战果墙同纪律）：向导挂在 #hud-side ⇒ 主屏重绘不会把它抹掉；
+     *   ensureTeamWizard 幂等 ⇒ 反复点只会有一个向导。
+     * why 写面端口由组合根注入：向导要调后端 confirm 端点才能建队 ——
+     *   看板自己**不发**写请求（它只把端口交给向导）。
+     */
+    private openTeamWizard(): void {
+      const host = document.getElementById('hud-side') ?? document.body;
+      const handle = ensureTeamWizard({
+        port: this._deps?.teamWizard ?? null,
+        subscribe: (handler) => this._deps?.subscribe(handler) ?? (() => undefined),
+      }, host);
+      handle.setOpen(true);
+    }
+
+    /**
      * 窄屏断点：窄屏 ⇒ 看板折叠成一行；宽屏不动（1440 既有布局逐项不变）。
      * why 变宽时不自动展开：用户的折叠意图不被窄屏判定推翻。
      */
@@ -677,13 +707,14 @@ export function defineTaskBoard(): typeof HTMLElement {
           .muted { color: var(--srf-text-muted); }
           .small { font-size: var(--srf-font-size-xs); }
           button { font: inherit; }
-          .refresh, .action, .toggle, .swimlane-entry, .trophy-entry {
+          .refresh, .action, .toggle, .swimlane-entry, .trophy-entry, .team-wizard-entry {
             padding: var(--srf-spacing-xxs) var(--srf-spacing-xs); background: transparent; color: var(--srf-text);
             border: var(--srf-border-width) solid var(--srf-border-strong); border-radius: var(--srf-radius); cursor: pointer;
           }
           .swimlane-entry { color: var(--srf-accent); border-color: var(--srf-accent); }
           .trophy-entry { color: var(--srf-accent); border-color: var(--srf-accent); }
-          .refresh:focus-visible, .action:focus-visible, .toggle:focus-visible, .swimlane-entry:focus-visible, .trophy-entry:focus-visible, summary:focus-visible, a:focus-visible {
+          .team-wizard-entry { color: var(--srf-accent); border-color: var(--srf-accent); }
+          .refresh:focus-visible, .action:focus-visible, .toggle:focus-visible, .swimlane-entry:focus-visible, .trophy-entry:focus-visible, .team-wizard-entry:focus-visible, summary:focus-visible, a:focus-visible {
             outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: var(--srf-spacing-xxs);
           }
           .columns { display: grid; gap: var(--srf-spacing-sm); }
@@ -791,6 +822,7 @@ export function defineTaskBoard(): typeof HTMLElement {
             <span class="title">任务看板</span>
             <button type="button" class="swimlane-entry" data-action="swimlane" title="打开泳道编排视图">编排</button>
             <button type="button" class="trophy-entry" data-action="trophy" title="打开战果墙（像素勋章墙）">战果</button>
+            <button type="button" class="team-wizard-entry" data-action="team-wizard" title="打开一句话建队向导">建队</button>
             <button type="button" class="toggle" data-action="toggle-panel" aria-expanded="true" title="展开看板">展开看板</button>
             <button type="button" class="refresh" data-action="refresh">刷新</button>
           </header>
@@ -823,6 +855,7 @@ export function defineTaskBoard(): typeof HTMLElement {
           if (action === 'toggle-panel') { this.toggleCollapsed(); return; }
           if (action === 'swimlane') { this.openSwimlane(); return; }
           if (action === 'trophy') { this.openTrophy(); return; }
+          if (action === 'team-wizard') { this.openTeamWizard(); return; }
           if (action === 'refresh') void this.refresh();
           else this.runAction(action, button.getAttribute('data-task') ?? '', button);
           return;
