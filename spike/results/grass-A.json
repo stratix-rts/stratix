@@ -1,0 +1,53 @@
+{
+  "cell": "grass/A",
+  "engine": "canvas2d (Chromium headless)",
+  "scene": "100000 blades, 每帧重建 Path2D + 单次 fill",
+  "drawCallsPerFrame": 1,
+  "notes": "风场在 CPU 侧逐帧重算几何（canvas2d 唯一可行路径）",
+  "phaseBreakdownMs": {
+    "geometryRebuild": 8.5,
+    "fill": 2.1,
+    "rasterSync": 375.7
+  },
+  "frames": 20,
+  "wallMs": 8353.200000047684,
+  "wallFps": 2.39429200783961,
+  "frameMs": [
+    432,
+    422.7000000476837,
+    422.2000000476837,
+    424,
+    420.2000000476837,
+    427.2999999523163,
+    421.40000009536743,
+    417.5,
+    418,
+    412.7999999523163,
+    410.2000000476837,
+    408.09999990463257,
+    409.60000014305115,
+    408.7999999523163,
+    408.7000000476837,
+    404.90000009536743,
+    408.59999990463257,
+    414.39999985694885,
+    433.40000009536743,
+    415
+  ],
+  "avgMs": 416.99,
+  "p50Ms": 417.5,
+  "p95Ms": 433.4,
+  "maxMs": 433.4,
+  "minMs": 404.9,
+  "unthrottledFps": 2.398,
+  "withinBudget66": false,
+  "summary": "avg=416.99ms p50=417.5ms p95=433.4ms max=433.4ms unthrottledFps=2.398 within66=false",
+  "env": {
+    "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+    "webgl2": true,
+    "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+    "vendor": "Google Inc. (Google)",
+    "hardwareConcurrency": 20,
+    "deviceMemory": 32
+  }
+}

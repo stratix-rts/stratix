@@ -1,0 +1,13 @@
+{
+  "name": "stratix-render-spike",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Rendering engine evaluation spike (task_1797423972769_19). Isolated package - NOT part of the repo build.",
+  "type": "module",
+  "scripts": {
+    "bench": "node bench/run-bench.mjs"
+  },
+  "dependencies": {
+    "pixi.js": "^8.6.0"
+  }
+}
