@@ -1,0 +1,3 @@
+{"type":"session.created","sessionID":"ses_1797444860067_opencode"}
+{"type":"message.part.updated","properties":{"part":{"type":"text","text":"PONG-1797444860067"}}}
+{"type":"error","timestamp":"2026-12-17T02:30:00.000Z","sessionID":"ses_1797444860067_opencode","error":{"name":"APIError","data":{"message":"upstream unavailable (sample)"}}}
