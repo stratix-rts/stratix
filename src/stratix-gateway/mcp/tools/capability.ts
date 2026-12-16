@@ -19,6 +19,12 @@
  *   之前观察到的真实卡点（unknown_pool：策略 pools 为空 ⇒ 任何池名都对不上）是**策略面被拒的
  *   下游后果**，不是画像面自己的守门 —— 两件事要分开看，别把下游现象当成本面的理由。
  *   **stratix_capability_get 仍不设 driver 守门**（只读面；与 stratix_driver_status 同一口径）。
+ *
+ * unknown_pool 的 hint 自解释（@since task_1797401552356_26）：错误码 / message / details / retryable
+ *   逐字不变，只按 pools 配置形态把 hint 说全 —— pools 未配置（缺省策略里一个池都没有，多为
+ *   dispatch-policy.json 还没落盘）⇒ hint 指向「先在 dispatch-policy.json 配 pools 再设画像」；
+ *   有 pools 但键不命中 ⇒ hint 列出码位序的现有键名（超过 300 码点截断，尾部指向
+ *   stratix_dispatch_policy_get 看全量）。hint 是文案层，信封形状与守卫行为零变化。
  */
 
 import type { CapabilityStore } from '../../../app/services/persistence/capability-store';
@@ -49,7 +55,7 @@ import {
   type TaskFamily,
 } from '../../../core/capability';
 import { hasLabel } from '../../../core/labels';
-import { optionalObject, optionalString, requireString } from '../args';
+import { countCodePoints, optionalObject, optionalString, requireString } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
 import type { JsonSchemaProperty, McpHost, ToolSpec } from '../types';
 
@@ -107,19 +113,51 @@ function isPlainObject(value: unknown): value is Readonly<Record<string, unknown
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** hint 里现有池名清单的长度上限（码点）：超了就截断，尾部指向 stratix_dispatch_policy_get 看全量。 */
+const POOL_KEYS_HINT_MAX_CODE_POINTS = 300;
+const POOL_KEYS_HINT_OMITTED = '……（还有更多，用 stratix_dispatch_policy_get 看全量）';
+
 /**
- * 「这个池名在不在调度策略里」的判据（wave-a 评审收修 A2-4）：池的唯一权威是策略里的 pools 键名，
- * 画像上的 pool 只是标注 —— 必须命中其中一个键。没挂调度策略端口（stdio 等宿主）⇒ 无从核对，如实报
- * internal_error（这不是「策略里没有这个池」）；策略里一个池都没定义 ⇒ 任何池名都对不上。
+ * 调度策略 pools 的现有键名（unknown_pool hint 自解释用，@since task_1797401552356_26）。
+ * 没挂调度策略端口（stdio 等宿主）⇒ 无从核对，如实报 internal_error（这不是「策略里没有这个池」）。
  */
-function poolPredicate(host: McpHost): (pool: string) => boolean {
+function poolKeysOf(host: McpHost): readonly string[] {
   if (!host.dispatchPolicy) {
     throw new McpToolError('internal_error', '本进程没有调度策略，无法核对 patch.pool 是不是策略里已有的池', {
       hint: '改走与 service 同进程的 HTTP /mcp 端点；这不是「策略里没有这个池」—— 本次修改没有落盘',
     });
   }
-  const poolNames = new Set(Object.keys(host.dispatchPolicy.get().policy.pools));
+  return Object.keys(host.dispatchPolicy.get().policy.pools);
+}
+
+/**
+ * 「这个池名在不在调度策略里」的判据（wave-a 评审收修 A2-4）：池的唯一权威是策略里的 pools 键名，
+ * 画像上的 pool 只是标注 —— 必须命中其中一个键；策略里一个池都没定义 ⇒ 任何池名都对不上。
+ * 键名清单的取法只此一份（poolKeysOf），画像核对与 unknown_pool 的 hint 共用。
+ */
+function poolPredicate(host: McpHost): (pool: string) => boolean {
+  const poolNames = new Set(poolKeysOf(host));
   return (pool: string): boolean => poolNames.has(pool);
+}
+
+/**
+ * 现有池名清单（码位序，一行一个）：超过 POOL_KEYS_HINT_MAX_CODE_POINTS 码点就截断，
+ * 尾部补一句指向 stratix_dispatch_policy_get；至少放得下第一个名字。
+ */
+function poolKeysHintList(poolKeys: readonly string[]): string {
+  const sorted = [...poolKeys].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const lines: string[] = [];
+  let total = 0;
+  for (let index = 0; index < sorted.length; index += 1) {
+    const line = `- ${sorted[index]}`;
+    const next = total + countCodePoints(line);
+    if (index > 0 && next > POOL_KEYS_HINT_MAX_CODE_POINTS) {
+      return `${lines.join('\n')}\n${POOL_KEYS_HINT_OMITTED}`;
+    }
+    lines.push(line);
+    total = next;
+  }
+  return lines.join('\n');
 }
 
 function requireObject(args: Readonly<Record<string, unknown>>, key: string): Readonly<Record<string, unknown>> {
@@ -274,15 +312,31 @@ function patchFromWire(raw: Readonly<Record<string, unknown>>): CapabilityPatchI
   return patch;
 }
 
-/** core 的拒绝 → MCP 错误码（`unknown_label` / `unknown_pool` 同名直传并列出是哪个；其余落 invalid_arguments）。 */
-function patchError(result: Extract<CapabilityPatchResult, { ok: false }>): McpToolError {
+/**
+ * core 的拒绝 → MCP 错误码（`unknown_label` / `unknown_pool` 同名直传并列出是哪个；其余落 invalid_arguments）。
+ * poolKeys 是**惰性**取的（只有真落到 unknown_pool 分支才问策略）：其余拒绝码不能被端口缺失的
+ * internal_error 抢掉 —— 拒绝原因不能换码。
+ */
+function patchError(
+  result: Extract<CapabilityPatchResult, { ok: false }>,
+  poolKeys: () => readonly string[]
+): McpToolError {
   if (result.code === 'unknown_label') {
     return new McpToolError('unknown_label', result.message, {
       details: { unknown: [...result.unknown] },
     });
   }
   if (result.code === 'unknown_pool') {
-    return new McpToolError('unknown_pool', result.message, { details: { pool: result.pool } });
+    // hint 自解释（@since task_1797401552356_26）：码 / message / details / retryable 逐字不变，
+    //   只按 pools 配置形态把「下一步该干什么」说全 —— 没配 pools 指路 dispatch-policy.json，
+    //   有 pools 但键不中列出现有键名。
+    const keys = poolKeys();
+    return new McpToolError('unknown_pool', result.message, {
+      details: { pool: result.pool },
+      hint: keys.length === 0
+        ? '调度策略 pools 未配置（dispatch-policy.json 还没落盘，或落了盘但没有任何池；用 stratix_dispatch_policy_get 可确认 source 与空 pools）：先在 dispatch-policy.json 配 pools（或经 stratix_dispatch_policy_set 落盘一份带 pools 的策略）再设画像，配好后重发同一个 patch'
+        : `调度策略 pools 里没有这个池名：对照下面的现有池名改 patch.pool，或先用 stratix_dispatch_policy_set 定义新池；全量清单用 stratix_dispatch_policy_get 看。现有的池名（码位序，超 ${POOL_KEYS_HINT_MAX_CODE_POINTS} 码点截断）：\n${poolKeysHintList(keys)}`,
+    });
   }
   if (result.code === 'registry_full') {
     return new McpToolError('invalid_arguments', result.message, {
@@ -398,7 +452,7 @@ export const workerProfileSetTool: ToolSpec = {
     'pool 必须是调度策略里已定义的池名（池的唯一权威是 stratix_dispatch_policy_get 看到的 pools；画像上的 pool 只是「这个 worker 属于哪个池」的标注）；池名以小写字母开头，其后小写字母 / 数字 / -，最长 40 位。',
     '回执的 changed 列出真正改变了取值的字段（值没变的不列）；重复发同一个 patch 不会产生第二条记录。',
     '鉴权：与 stratix_dispatch_policy_set 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 driver_not_active（不可重试；身份取「driver 入参 → 端点的缺省 driver」，都没给按公共端点 external:mcp 算）。画像是整个部署共用的登记表，「谁能改它」与「谁能改调度策略」是同一类问题。',
-    '错误：driver_not_active（当前端点不是本项目的活跃 driver，不可重试）/ invalid_arguments（key 或 patch 形状不对、越界、空 patch、登记表已满）/ unknown_label（labels 里有不在词表里的标签，details.unknown 列出是哪些）/ unknown_pool（pool 不在调度策略里，details.pool 是那个池名；不可重试：先用 stratix_dispatch_policy_get 看现有池，没有就先 stratix_dispatch_policy_set 定义）/ internal_error（本进程没有存储或调度策略，或写文件失败）。',
+    '错误：driver_not_active（当前端点不是本项目的活跃 driver，不可重试）/ invalid_arguments（key 或 patch 形状不对、越界、空 patch、登记表已满）/ unknown_label（labels 里有不在词表里的标签，details.unknown 列出是哪些）/ unknown_pool（pool 不在调度策略里，details.pool 是那个池名；不可重试；pools 未配置 ⇒ hint 指路「先在 dispatch-policy.json 配 pools 再设画像」，有 pools 但键不命中 ⇒ hint 列出现有池名）/ internal_error（本进程没有存储或调度策略，或写文件失败）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -483,7 +537,7 @@ export const workerProfileSetTool: ToolSpec = {
         ? { isKnownPool: (pool: string): boolean => poolPredicate(host)(pool) }
         : {}),
     });
-    if (!result.ok) throw patchError(result);
+    if (!result.ok) throw patchError(result, () => poolKeysOf(host));
     saveRegistry(store, result.registry);
 
     return toToolResult({
