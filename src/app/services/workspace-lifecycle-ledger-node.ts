@@ -223,6 +223,54 @@ export function ledgerWorkspaceArchived(
   );
 }
 
+/**
+ * 对账判死的落账（跨重启对账用；@since task_1797399463686_10）。
+ *
+ * 语义：台账里那条 `active` / `restored` 记录对应的任务已经不在了
+ *   （名册里没有在途任务）、worker 进程也不在、工作区没有干活痕迹
+ *   ⇒ 那条工作区**不再在用** ⇒ 按既有状态机迁到 `archived`（现场留着，
+ *   删盘归既有 reclaim 通道，本条只管「不再在途」）。
+ *
+ * why 迁 `archived` 而不是 `destroyed`：`destroyed` 的语义是「盘已删」
+ *   （见文件头与 core/workspace/workspace-lifecycle.ts）—— 本单不删盘，
+ *   写 `destroyed` 会让 gc 脚本按「账本 destroyed 但目录还在」把现场删掉，
+ *   那是本单明确不做的事（只对账 + 留痕 + 可回收清单）。
+ *
+ * 幂等：已经是 `archived` / `destroyed` 的记录 ⇒ 如实不动（不重复迁移、不报错）。
+ * 非法迁移 ⇒ 返回 null 并记日志（同 `ledgerWorkspaceArchived` 的口径）。
+ */
+export function ledgerWorkspaceReconciled(
+  dataDir: string,
+  target: { readonly taskId: string; readonly path: string; readonly branch: string; readonly baseCommit: string },
+  reason: string,
+  logger: (line: string) => void,
+): Promise<WorkspaceLedgerEntry | null> {
+  return mutateLedger(
+    dataDir,
+    target.taskId,
+    (existing) => {
+      if (!existing) return null; // 台账里没有这条 ⇒ 没建过账，如实不动。
+      if (existing.state !== 'active' && existing.state !== 'restored') {
+        logger(
+          `[workspace-ledger] ${target.taskId} 的对账判死跳过（当前 ${existing.state}，不再在途）`
+        );
+        return null;
+      }
+      const moved = transitionWorkspace(
+        { ...existing, path: target.path, branch: target.branch, baseCommit: target.baseCommit },
+        'archived',
+      );
+      if (moved === null) {
+        logger(`[workspace-ledger] ${target.taskId} 的对账判死迁移非法（当前 ${existing.state} → archived），账本如实不动`);
+        return null;
+      }
+      return withHistory(moved, existing.state, `archived（对账判死：${reason}）`);
+    },
+    logger,
+    '对账判死',
+  );
+}
+
 /** 删盘的事后记账（settle 删盘成功后调；登记处无记录 = 没建过账，如实不动）。 */
 export function ledgerWorkspaceDestroyed(
   dataDir: string,
