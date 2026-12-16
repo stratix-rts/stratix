@@ -89,6 +89,18 @@ describe('DEV_PROJECT_TYPE_PACK：成果查看', () => {
     expect(opens.has('in-app-html')).toBe(true);
   });
 
+  test('视频有出口：内置 video-preview 查看器认领常见视频容器', () => {
+    // §I.3 ① 表没写视频的「怎么看」（原文只到报告 / 图 / HTML / diff），
+    //   但 §I 硬约束明说「图与视频 = 落进项目文件夹的文件」⇒ 视频必须有打开方式，
+    //   否则视频成果没有出口。open 取 VIEWER_OPEN_MODES 里的合法值 'video-preview'。
+    const video = DEV_PROJECT_TYPE_PACK.viewers.find((viewer) => viewer.open === 'video-preview');
+    expect(video).toBeDefined();
+    expect(video?.match.ext).toEqual(expect.arrayContaining(['mp4', 'webm', 'mov']));
+    expect(video?.match.mime).toEqual(
+      expect.arrayContaining(['video/mp4', 'video/webm', 'video/quicktime']),
+    );
+  });
+
   test('release 的成果原文「怎么看」为「—」⇒ 不给变更集 viewer（不猜）', () => {
     // §I.3 ① 表 release 行「怎么看」列原文是「—」，本包不发明查看方式；
     // viewer 的 match 里也不得出现变更集类成果（changeset / release-notes 等）的认领规则。
