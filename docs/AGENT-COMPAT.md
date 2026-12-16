@@ -7,7 +7,7 @@
 > 性质：调研与建议，**不是已实现能力清单，也不要求另起一套 Stratix 业务框架**。
 >
 > 基线落地进展（@since task_1797444860067_17）：本篇自 `docs/product-atlas` 分支（bfd7f5da）落回 master 工作区；
-> §8 P0 第 1/2/6 条已有首批落地，逐条进展见该节勾选注记（其余条目与全文未动）。
+> §8 P0 第 1/2/3/6 条已有首批落地，逐条进展见该节勾选注记（其余条目与全文未动）。
 
 ## 0. 结论先行
 
@@ -562,7 +562,26 @@ interface AgentError {
    fixture 驱动契约测试**（claude/kimi/dsh 用既有真机归档；codex/opencode/openclaw/minimax 用
    `adapters/__fixtures__/task-1797444860067_17/` 样例，出处见该目录 README）+ registry ↔
    manifest 流式等级一致性守卫 + transport 全链抽查（假工厂，不真拉进程）。
-3. - [ ] 升级 Kimi stream-json；Claude/Codex 接 response schema；不支持 schema 的 reviewer 继续严格 JSON 校验。
+3. - [x] 升级 Kimi stream-json；Claude/Codex 接 response schema；不支持 schema 的 reviewer 继续严格 JSON 校验。
+   **进展（task_1797456457006_1 核验）**：Claude/Codex 已接线 —— `SpawnOptions.responseSchema`
+   （内联对象，claude ⇒ `--json-schema <JSON串>`）与 `SpawnOptions.responseSchemaPath`
+   （文件路径孪生，codex ⇒ `--output-schema <FILE>`，调用方落盘、adapter 零 IO）装配进
+   `buildArgs`（opt-in：没给 ⇒ argv 与接线前逐字相同）；`CliAdapter.responseSchemaSupport`
+   （flag + form）作为接线声明，`capability-registry` 的 `schemaWired` 反推改「探针旗标 **或**
+   接线声明」单一来源，`verifyAdapterCapabilityConsistency` 零改动；runtime 在 prepare 之前加
+   **能力门禁**：未接线 adapter（kimi/opencode/openclaw/dsh/minimax + custom）被要求 schema ⇒
+   `error{code:'cli_error', adapterCapability:'capability_unsupported', phase:'prepare'}`，
+   无 accepted、工厂不调用、**不产出伪造 structured 结果**。**口径分叉（相对 R1 重做）**：
+   能力错配语义不往 `TransportErrorCode` 词表加成员（其消费面跨层镜像 —— chat-service 的
+   穷举 ERROR_LABELS、task-engine 的 TaskTransportErrorCode 镜像词表与词表钉死断言，
+   本轮均为禁写文件；加成员会编译期传导），改由 error 事件的**独立可选字段**
+   `adapterCapability`（词表常量 `ADAPTER_CAPABILITY_UNSUPPORTED_CODE`，transport.ts 导出）
+   结构化承载，既有词表逐字不动。kimi stream-json 解析合同不动（既有 fixture 重放钉子零回归），
+   全链结构化事实（message → session → done）由守卫测试钉住；不支持 schema 的 reviewer
+   继续严格 JSON 校验（`parseEvalOptimizeReviewOutput` 放水路径钉死，本刀未改其实现）。
+   守卫测试 `src/app/__tests__/cli-transport-response-schema-p0.test.ts`（11 例）。声明等级为
+   「装配有单测证实、无真实运行样例」—— claude/codex 的 manifest `finalStructuredOutput`
+   note 同步此口径，不升 verified。
 4. - [x] 将 runId、seq、accepted receipt、错误 phase 加入 transport 上层；保留现有总/空闲超时、输出预算和杀树。
    **进展（task_1797448002479_1 核验）**：transport 上层已落 —— `TransportPhase`（prepare /
    launch / running / settling / cleanup 词表，probe 归 detector 层不越界）、`TransportRunReceipt`

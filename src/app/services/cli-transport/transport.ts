@@ -246,9 +246,31 @@ export type TransportErrorCode =
    *
    * why 单独一个码：限流不是「CLI 坏了」，而是「这条通道暂时不能用了」。
    *   上层据此做**共享熔断**（同 kind 的后续任务在冷却期内快速失败，不再创建 CLI 进程），
-   *   而不是像普通失败那样「换个任务再撞一轮」（2026-12-06 事故：两个任务各撞 10 次 429）。
-   */
+  *   而不是像普通失败那样「换个任务再撞一轮」（2026-12-06 事故：两个任务各撞 10 次 429）。
+  */
   | 'rate_limited';
+
+/**
+ * 「调用方要了 adapter 给不了的能力」的**结构化标记**（@since task_1797456457006_1 · Agent 兼容 P0-3）。
+ *
+ * why 不扩 {@link TransportErrorCode}：它的消费面跨层镜像——
+ *   `chat-service.ts` 的 ERROR_LABELS（穷举 Record）与 `packages/task-engine` 的
+ *   TaskTransportErrorCode 镜像词表（成员逐字相同 + 穷举映射 + 词表钉死断言）。
+ *   往联合里加成员会**编译期传导**进本轮禁写的文件（R1 教训：验收命令全绿仍判
+ *   write_scope_violation）。因此能力错配语义走 error 事件的**独立可选字段**
+ *   `adapterCapability`，code 落在既有成员 `'cli_error'` 上——既有词表逐字不动，
+ *   旧消费方零传导；认识新字段的消费方（门禁测试）照样能精确断言。
+ * why 单独一个标记而不是塞 message：这不是「CLI 坏了」（nonzero_exit / cli_error 的
+ *   一般语境），也不是「拉不起来」（spawn_failed），而是**派单前就能判定**的契约错配
+ *   —— 调用方传了 {@link SpawnOptions.responseSchema} / {@link SpawnOptions.responseSchemaPath}，
+ *   而目标 adapter 没有声明 {@link CliAdapter.responseSchemaSupport}。runtime 在 prepare
+ *   之前就快速失败（无 accepted、工厂不调用、不产出伪造 structured 结果），让
+ *   「静默吞掉 schema」不可能发生（口径与 MODEL_FLAG_KINDS 白名单一致：说出来，
+ *   而不是假装支持）。结构化字段让上层**不用解析中文文案**就能分类。
+ */
+export const ADAPTER_CAPABILITY_UNSUPPORTED_CODE = 'capability_unsupported' as const;
+/** {@link ADAPTER_CAPABILITY_UNSUPPORTED_CODE} 的类型面（当前只有一个成员，扩成员只动这里）。 */
+export type TransportCapabilityCode = typeof ADAPTER_CAPABILITY_UNSUPPORTED_CODE;
 
 /**
  * **死亡来源链**在会话 step 事件里的标签（@since task_1797332800898_54 · R5）。
@@ -421,6 +443,11 @@ export type TransportEvent =
    *   失败发生的**运行相位**（词表见 {@link TransportPhase}）—— 上层分类时能说出
    *   「死在哪儿」。可选：仅启用 run 上下文（SpawnOptions.runId）时盖上；
    *   未启用时没有这个键，旧消费方零影响。
+   *
+   * adapterCapability（@since task_1797456457006_1，Agent 兼容 P0-3）：
+   *   「调用方要了 adapter 给不了的能力」的**结构化标记**（词表见
+   *   {@link ADAPTER_CAPABILITY_UNSUPPORTED_CODE}）。可选：只有能力门禁拒收的失败
+   *   带这个字段（code 恒为 `'cli_error'`）；其余失败没有这个键，旧消费方零影响。
    */
   | ({
       readonly type: 'error';
@@ -433,6 +460,8 @@ export type TransportEvent =
       readonly deathChain?: string;
       /** 失败发生的运行相位（仅启用 run 上下文时出现；见 {@link TransportPhase}）。 */
       readonly phase?: TransportPhase;
+      /** 能力错配的结构化标记（仅门禁拒收时出现；见 {@link ADAPTER_CAPABILITY_UNSUPPORTED_CODE}）。 */
+      readonly adapterCapability?: TransportCapabilityCode;
     } & TransportUsageFields & TransportRunContext);
 
 // ============================================================================
@@ -578,6 +607,31 @@ export interface SpawnOptions {
    * why 可选：钩子坏了绝不能改裁决（runtime 会吞掉它的异常）。
    */
   readonly onProcessReaped?: (report: ReapReport) => void;
+  /**
+   * 最终结果的 JSON Schema（@since task_1797456457006_1 · Agent 兼容 P0-3）——
+   *   调用方声明的「最终输出必须长什么样」。
+   *
+   * 口径：
+   *   - 缺省 / 不传 = 不约束（本轮行为与本字段引入前**逐字一致**，增强缺席 = 零行为变更）；
+   *   - 传输层**不解释、不校验内容**：原样交给 adapter 映射成各家 CLI 自己的旗标
+   *     （claude = `--json-schema <schema>` 内联 JSON；调用方负责在入 transport 前裁好形状）；
+   *   - adapter 没有声明 {@link CliAdapter.responseSchemaSupport} 时给了它 ⇒ runtime
+   *     以 `error{code:'cli_error', adapterCapability:'capability_unsupported'}` 快速失败
+   *     （**不静默吞掉、不伪造 structured 结果**）；
+   *   - 只许传 {@link SpawnOptions.responseSchema}（内联对象）**或**
+   *     {@link SpawnOptions.responseSchemaPath}（文件路径）**之一**：两者同传是调用方 bug，
+   *     runtime 同样按能力错配拒收（不许猜调用方想要哪个）。
+   */
+  readonly responseSchema?: Record<string, unknown>;
+  /**
+   * 最终结果 JSON Schema 的**文件路径**（@since task_1797456457006_1 · Agent 兼容 P0-3）——
+   *   {@link SpawnOptions.responseSchema} 的路径孪生，供「旗标吃文件」的 CLI
+   *   （codex = `--output-schema <FILE>`，help 实读；与 review 模式互斥）。
+   *
+   * 口径：传输层与 adapter **零文件 IO** —— 落盘由调用方负责（把 schema 写到
+   *   它自己管得住的临时区，再把路径带下来）；adapter 只把路径原样拼进 argv。
+   */
+  readonly responseSchemaPath?: string;
 }
 
 /**
@@ -971,6 +1025,20 @@ export function getRemoteStopHooks(adapter: CliAdapter): RemoteStopHooks | null 
   return { buildStopArgs: adapter.buildStopArgs, parseStopOutput: adapter.parseStopOutput };
 }
 
+/**
+ * 读 adapter 的最终结果 schema 接线声明（@since task_1797456457006_1 · Agent 兼容 P0-3）——
+ *   **纯函数、零 IO**；没声明 ⇒ null（= 未接线）。
+ *
+ * why 单一来源：runtime 的 {@link CliTransport.spawn} 门禁与能力注册表（capability-registry）
+ *   都要从**同一个**声明位反推 schema 是否真的接线 —— 各处各写一份「谁支持 schema」的
+ *   白名单必然漂移（先例：MODEL_FLAG_KINDS 的注释口径）。字段存在即声明，本函数就是唯一定读点。
+ */
+export function adapterResponseSchemaSupport(
+  adapter: Pick<CliAdapter, 'responseSchemaSupport'>
+): { readonly flag: string; readonly form: 'inline-schema' | 'file-path' } | null {
+  return adapter.responseSchemaSupport ?? null;
+}
+
 /** adapter 产出的 stdout 形态。 */
 export type CliOutputMode =
   /** 逐行 JSON（JSONL）—— claude / codex / opencode。 */
@@ -992,6 +1060,26 @@ export interface CliAdapter {
   readonly binary: string;
   /** stdout 形态。 */
   readonly outputMode: CliOutputMode;
+  /**
+   * 最终结果 schema 的**接线声明**（@since task_1797456457006_1 · Agent 兼容 P0-3）——
+   *   本 adapter 会把 {@link SpawnOptions.responseSchema} / {@link SpawnOptions.responseSchemaPath}
+   *   映射成哪个 CLI 旗标。
+   *
+   * 口径（与能力声明注册表同一原则 —— 声明即代码事实，不是愿望）：
+   *   - **字段存在 = 已接线**：`buildArgs` 必须真的会在调用方给了 schema 时产出该旗标
+   *     （契约测试从代码反推：声明有、argv 无 ⇒ 红）；
+   *   - **字段缺席 = 未接线**：调用方给了 schema ⇒ runtime 以能力错配快速失败
+   *     （快速失败在 runtime 统一门禁，adapter 自己不用重复判）。
+   *
+   * why 放 adapter 而不是逐家硬编码白名单：旗标拼写与形态（内联 JSON / 文件路径）是
+   *   **每家 CLI 自己的事实**，只有 adapter 文件是单一来源；注册表与 runtime 都从实例反推。
+   */
+  readonly responseSchemaSupport?: {
+    /** CLI 旗标字面量（如 `--json-schema` / `--output-schema`）。 */
+    readonly flag: string;
+    /** 旗标吃的值形态：内联 JSON 串 / 文件路径。 */
+    readonly form: 'inline-schema' | 'file-path';
+  };
   /** 拼参数：prompt + 会话 id → argv。 */
   buildArgs(prompt: string, options?: SpawnOptions): readonly string[];
   /** 翻译一行 stdout → 事件（可空数组：这一行没有值得上送的内容）。 */

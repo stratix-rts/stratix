@@ -170,9 +170,20 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): CliAdapte
       // 会话 id 原样透传：codex 的恢复语义是 `codex exec resume <id>`。
       const sessionId = spawnOptions.sessionId;
       if (sessionId) args.push('resume', sessionId);
+      // 最终结果 schema（@since task_1797456457006_1 · Agent 兼容 P0-3）：
+      //   调用方给了 `responseSchemaPath` ⇒ push `--output-schema <FILE>`（help 原文吃**文件路径**，
+      //   且与 review 模式互斥 —— adapter 只原样拼路径，落盘归调用方，本文件零文件 IO）。
+      //   **没给 ⇒ 一个旗标都不加**，argv 与接线前逐字相同（增强缺席 = 零行为变更）。
+      const schemaPath = spawnOptions.responseSchemaPath;
+      if (schemaPath) args.push('--output-schema', schemaPath);
       args.push(prompt);
       return args;
     },
+    /**
+     * 最终结果 schema 接线声明（@since task_1797456457006_1 · P0-3）——
+     *   与 buildArgs 里的 `--output-schema` 装配一一对应（声明有、装配无 ⇒ 契约测试红）。
+     */
+    responseSchemaSupport: { flag: '--output-schema', form: 'file-path' },
     parseLine: parseCodexLine,
     async prepare(spawnOptions: SpawnOptions): Promise<SpawnOptions> {
       if (!options.env) return spawnOptions;
@@ -186,8 +197,10 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): CliAdapte
  *
  * 口径（逐条对应上面的实现，不是愿望）：
  *   - 流式：outputMode='jsonl' ⇒ 逐行机器事件（新 `type/item.*` 与旧 `msg.*` 两代都认）；
- *   - schema：CLI 侧**有** `--output-schema <FILE>`（codex exec --help 0.178.0 实读），
- *     但本 adapter **不传**它 ⇒ 只能是 not-wired；
+ *   - schema：CLI 侧**有** `--output-schema <FILE>`（codex exec --help 0.178.0 实读；吃文件路径、
+ *     与 review 模式互斥），本 adapter 已接线（@since task_1797456457006_1 · P0-3）：
+ *     SpawnOptions.responseSchemaPath 存在 ⇒ buildArgs push `--output-schema <路径>`；
+ *     装配有单测证实，但**无真实运行样例**（不冒充 verified）；
  *   - resume：buildArgs 把 sessionId 透传给 `exec resume <id>`；
  *   - cancel：只有本地杀进程树；
  *   - steer：没有这个钩子。
@@ -196,7 +209,7 @@ export const CODEX_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
   kind: 'codex',
   binary: 'codex',
   streaming: 'line-events',
-  schema: 'cli-supported-not-wired',
+  schema: 'wired',
   resume: 'session-id-flag',
   resumeFlag: 'resume',
   cancel: 'local-kill',
@@ -209,7 +222,7 @@ export const CODEX_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
   ],
   notes: [
     '流式=逐行 JSONL（rollout v2 的 type/item.* 与旧 msg.* 双代兼容）。',
-    'CLI 有 --output-schema（help 实读），adapter 不接线 ⇒ 声明为 not-wired。',
+    'schema=--output-schema <FILE>（help 实读 + 装配单测证实；吃文件路径、与 review 模式互斥 —— 调用方落盘，adapter 零 IO；无真实运行样例，不冒充 verified）。',
     'resume=exec resume <id>（session id 原样透传）。',
     'cancel=本地 killTree；codex 进程即执行体，无远端可收。',
     'steer=无（CliAdapter 契约里没有 steer 钩子）。',

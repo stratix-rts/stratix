@@ -11,7 +11,10 @@
  *     —— 「有没有把 sessionId 透传给 CLI」是**可执行的事实**，不是注释里的承诺；
  *   - cancel：看 adapter 有没有 `buildStopArgs`（远端中止命令）；
  *   - steer：看 adapter 有没有 steer 钩子（当前 CliAdapter 契约里没有 ⇒ 只能是 none）；
- *   - schema：看 argv 里有没有 schema 旗标（当前 SpawnOptions 没有 schema 入参 ⇒ 都不可能 wired）。
+ *   - schema：看 adapter 有没有接线声明（{@link CliAdapter.responseSchemaSupport} ——
+ *     字段存在 = buildArgs 真会在调用方给了 schema 时产出旗标；探针 argv 不带 schema 入参，
+ *     所以「旗标进 argv」只能由声明 + 契约测试反推共同钉住）——
+ *     claude/codex 已接线（task_1797456457006_1 · Agent 兼容 P0-3），其余五家仍未接线。
  *
  * 禁止事项：
  *   1. 在这里改代码 —— 本文件只**读**adapter 实例、只**比**声明；
@@ -20,7 +23,7 @@
  */
 
 import type { BuiltinAgentKind } from '../../../../core/types';
-import type { CliAdapter, CliOutputMode } from '../transport';
+import { adapterResponseSchemaSupport, type CliAdapter, type CliOutputMode } from '../transport';
 
 import {
   type AdapterCancelLevel,
@@ -77,7 +80,13 @@ export interface AdapterCapabilityFacts {
   readonly resumeFlag: string | null;
   readonly cancel: AdapterCancelLevel;
   readonly steer: AdapterSteerLevel;
-  /** argv 里是否出现 schema 旗标（当前都没有 ⇒ schema 不可能是 wired）。 */
+  /**
+   * schema 是否真的接线（@since task_1797456457006_1 · P0-3）——
+   *   探针 argv 出现 schema 旗标 **或** adapter 声明了 {@link CliAdapter.responseSchemaSupport}。
+   * why 声明即事实：探针 SpawnOptions 不带 schema 入参 ⇒ 正常 adapter 的 argv 里不该有旗标
+   *   （缺省时多加旗标会改所有既有调用的 argv）；「声明了却不真接线」由契约测试的
+   *   buildArgs 逐字断言钉死（声明有、调用方给了 schema 时 argv 无旗标 ⇒ 红）。
+   */
   readonly schemaWired: boolean;
 }
 
@@ -111,7 +120,9 @@ export function deriveAdapterCapabilityFacts(adapter: CliAdapter): AdapterCapabi
   const sessionForwarded = sessionIndex >= 0;
   // 恢复旗标 = argv 里紧挨着 sessionId 的那个 token（CLI 的恢复语义就在这个旗标上）。
   const resumeFlag = sessionIndex > 0 ? (argsWithSession[sessionIndex - 1] ?? null) : null;
-  const schemaWired = argsWithSession.some((arg) => SCHEMA_FLAG_MARKERS.includes(arg));
+  const schemaWired =
+    argsWithSession.some((arg) => SCHEMA_FLAG_MARKERS.includes(arg))
+    || adapterResponseSchemaSupport(adapter) !== null;
   const steerHook = (adapter as unknown as { steer?: unknown }).steer;
   return {
     streaming: streamingLevelOf(adapter.outputMode),
