@@ -38,6 +38,22 @@ export const ONGOING_TASK_STATUSES: readonly TaskStatus[] = ['running', 'awaitin
 
 export type TaskBoardColumnId = 'queued' | 'running' | 'completed' | 'failed';
 
+/**
+ * 筛选切面（facet）：项目 / Agent / 状态三个维度各自的取值（@since mission_1797448002675_3 M1）。
+ *
+ * why 只是一份切面、不另存"筛选用的名字"：chips 上写什么，用户点下去看到的就得是什么 ——
+ *   所以切面值直接由既有投影推出（WorldState 的显示名 + 信封的状态列），
+ *   卡片正面与 chips 用同一份名字，不会出现「按 Alpha 工作区点进去看到的是 wsp_alpha」。
+ */
+export interface TaskBoardFilterFacet {
+  /** 项目（副本）显示名；没有副本 ⇒ 未归属项目。 */
+  readonly project: string;
+  /** Agent（角色）显示名；查不到显示名 ⇒ 回落到角色 id（诚实，不编名字）。 */
+  readonly agent: string;
+  /** 状态维度 = 看板列（待完成 / 进行中 / 已完成 / 异常阻塞）。 */
+  readonly status: TaskBoardColumnId;
+}
+
 export interface TaskBoardCardModel {
   readonly result: TaskResultEnvelope;
   /** 需求全文（任务的原始 prompt）。一个字符都不改，详情里的「需求全文」段读它。 */
@@ -46,6 +62,8 @@ export interface TaskBoardCardModel {
   readonly title: string;
   /** 卡片正面用的「角色 + 副本」，只含显示名，不含任何 ID。 */
   readonly ownerLabel: string;
+  /** 筛选切面（项目 / Agent / 状态）；与卡片正面同一份名字。 */
+  readonly facet: TaskBoardFilterFacet;
   /** 卡片正面用的时间标签（本地时间 YYYY-MM-DD HH:mm），缺失时是「未记录」。 */
   readonly timeLabel: string;
   /** 详情用的承接标签（含角色 ID），只在卡片详情里出现。 */
@@ -155,14 +173,32 @@ export function taskBoardTimeLabel(epochMs: number | null): string {
     + ` ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+/**
+ * Agent 显示名（@since mission_1797448002675_3）：WorldState 的角色名；查不到就回落到角色 id。
+ *
+ * why 单独一份：卡片正面的「承接」与筛选 chips 的 Agent 维度必须是同一个名字 ——
+ *   用户按「Neo」点下去，看到的就该是 Neo 的卡。
+ */
+function agentNameOf(result: TaskResultEnvelope, state: WorldState | null): string {
+  const name = state?.characters.find((character) => character.id === result.characterId)?.name;
+  return name ? name : result.characterId;
+}
+
+/**
+ * 项目（副本）显示名（@since mission_1797448002675_3）：副本标题 → 副本 id → 未归属项目。
+ *
+ * why 不在这里补项目名：卡片正面的项目位今天写的就是副本标题或副本 id，
+ *   筛选 chips 跟它对齐 ⇒ 按 chips 点下去看到的项目名与卡面上写的是同一个。
+ */
+function projectNameOf(result: TaskResultEnvelope, state: WorldState | null): string {
+  if (!result.instanceId) return '未归属项目';
+  const instance = state?.projectInstances?.find((item) => item.instanceId === result.instanceId);
+  return instance?.title ? instance.title : result.instanceId;
+}
+
 /** 卡片正面用的「角色 + 副本」：只含显示名，绝不把 character_… / wsp_… 铺在正面。 */
 function ownerLabelOf(result: TaskResultEnvelope, state: WorldState | null): string {
-  const name = state?.characters.find((character) => character.id === result.characterId)?.name;
-  const agent = name ? name : result.characterId;
-  if (!result.instanceId) return `${agent} · 未归属项目`;
-  const instance = state?.projectInstances?.find((item) => item.instanceId === result.instanceId);
-  const project = instance?.title ? instance.title : result.instanceId;
-  return `${agent} · ${project}`;
+  return `${agentNameOf(result, state)} · ${projectNameOf(result, state)}`;
 }
 
 /**
@@ -254,6 +290,11 @@ function toCard(result: TaskResultEnvelope, state: WorldState | null): TaskBoard
     goal,
     title: envelopeTitle.length > 0 ? envelopeTitle : taskBoardTitle(goal),
     ownerLabel: ownerLabelOf(result, state),
+    facet: {
+      project: projectNameOf(result, state),
+      agent: agentNameOf(result, state),
+      status: taskBoardColumn(result),
+    },
     timeLabel: timeLabelOf(result, state),
     agentLabel: agentLabelOf(result, state),
     projectLabel: projectLabelOf(result, state),
@@ -295,6 +336,106 @@ export function resolveTaskBoard(
     };
   }
   return { columns, total: seen.size };
+}
+
+/* ────────────────────────────── 筛选（PROJECT-task-cards §8 M1「筛选与恢复」的筛选半） ──────────────────────────────
+ * 纯前端投影：筛选只读既有投影（卡片切面），不写回数据源、不发任何写请求。
+ */
+
+/** 筛选的三个维度。 */
+export type TaskBoardFilterDimension = 'project' | 'agent' | 'status';
+
+export interface TaskBoardFilterState {
+  /** 选中的项目名（同一维度内多选 = 并集）。空 = 该维度不限制。 */
+  readonly projects: readonly string[];
+  /** 选中的 Agent 名（同一维度内多选 = 并集）。空 = 该维度不限制。 */
+  readonly agents: readonly string[];
+  /** 选中的状态列（同一维度内多选 = 并集）。空 = 该维度不限制。 */
+  readonly statuses: readonly TaskBoardColumnId[];
+}
+
+export const EMPTY_TASK_BOARD_FILTER: TaskBoardFilterState = {
+  projects: [],
+  agents: [],
+  statuses: [],
+};
+
+/** 某个维度是否有选中项。 */
+export function taskBoardFilterActive(filter: TaskBoardFilterState): boolean {
+  return filter.projects.length > 0 || filter.agents.length > 0 || filter.statuses.length > 0;
+}
+
+/** chips 的候选取值（来自既有投影，不另存一份名单）。 */
+export interface TaskBoardFilterOption {
+  readonly value: string;
+  /** 该取值下的卡片数（全量口径，不受其它维度影响）。 */
+  readonly count: number;
+}
+
+export interface TaskBoardFilterOptions {
+  /** 项目候选（去重后按名称排序）。 */
+  readonly projects: readonly TaskBoardFilterOption[];
+  /** Agent 候选（去重后按名称排序）。 */
+  readonly agents: readonly TaskBoardFilterOption[];
+  /** 每个状态列的卡片数（状态是固定四列，恒有四项）。 */
+  readonly statusCounts: Readonly<Record<TaskBoardColumnId, number>>;
+}
+
+/**
+ * 收集筛选候选：项目 / Agent 来自卡片切面（去重），状态是固定的四列。
+ *
+ * why 候选只来自既有数据：chips 上的每一条都必须对应真实存在的卡片或固定的四列状态，
+ *   不许出现「点了没有结果」的装饰项。
+ */
+export function taskBoardFilterOptions(model: TaskBoardModel): TaskBoardFilterOptions {
+  const projects = new Map<string, number>();
+  const agents = new Map<string, number>();
+  const statusCounts: Record<TaskBoardColumnId, number> = { queued: 0, running: 0, completed: 0, failed: 0 };
+  for (const id of ['queued', 'running', 'completed', 'failed'] as const) {
+    const column = model.columns[id];
+    for (const card of [...column.cards, ...column.history]) {
+      projects.set(card.facet.project, (projects.get(card.facet.project) ?? 0) + 1);
+      agents.set(card.facet.agent, (agents.get(card.facet.agent) ?? 0) + 1);
+    }
+    statusCounts[id] = column.count;
+  }
+  const toOptions = (source: Map<string, number>): TaskBoardFilterOption[] => [...source.entries()]
+    .map(([value, count]) => ({ value, count }))
+    .sort((left, right) => left.value.localeCompare(right.value, 'zh-Hans-CN'));
+  return {
+    projects: toOptions(projects),
+    agents: toOptions(agents),
+    statusCounts,
+  };
+}
+
+/** 一张卡是否落在当前筛选内：维度内并集、维度间交集。 */
+export function taskBoardCardMatchesFilter(card: TaskBoardCardModel, filter: TaskBoardFilterState): boolean {
+  if (filter.projects.length > 0 && !filter.projects.includes(card.facet.project)) return false;
+  if (filter.agents.length > 0 && !filter.agents.includes(card.facet.agent)) return false;
+  if (filter.statuses.length > 0 && !filter.statuses.includes(card.facet.status)) return false;
+  return true;
+}
+
+/**
+ * 筛选后的看板模型（纯投影：不改传入的 model，不动信封）。
+ *
+ * why 另算一份模型而不是就地过滤：数据源（信封 + resolveTaskBoard 的结果）必须原样保留，
+ *   「清空筛选」才可能一键回到全量，也不会让筛选态污染别的读口（泳道 / 战果墙）。
+ */
+export function resolveTaskBoardFilter(model: TaskBoardModel, filter: TaskBoardFilterState): TaskBoardModel {
+  if (!taskBoardFilterActive(filter)) return model;
+  const columns = {} as Record<TaskBoardColumnId, TaskBoardColumnModel>;
+  let total = 0;
+  for (const id of ['queued', 'running', 'completed', 'failed'] as const) {
+    const column = model.columns[id];
+    const cards = column.cards.filter((card) => taskBoardCardMatchesFilter(card, filter));
+    const history = column.history.filter((card) => taskBoardCardMatchesFilter(card, filter));
+    const count = cards.length + history.length;
+    total += count;
+    columns[id] = { ...column, cards, history, count };
+  }
+  return { columns, total };
 }
 
 /** 本地交付物使用 file URL；逐段编码，路径里的空格/#/? 不会变成别的资源。 */

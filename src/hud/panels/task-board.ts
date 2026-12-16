@@ -23,18 +23,25 @@ import { isNarrowViewport, onNarrowViewportChange } from '../layout/narrow-viewp
 import { buildTaskAssignCommand, buildTaskCancelCommand } from './agent-catalog';
 import { SWIMLANE_REWORK_EVENT, SWIMLANE_REWORK_RESULT_EVENT, SWIMLANE_TOGGLE_EVENT } from './swimlane';
 import {
+  EMPTY_TASK_BOARD_FILTER,
   localFileHref,
   MISSION_BACKLOG_COLLAPSE_AT,
   missionBacklogSignature,
   resolveMissionBacklog,
   resolveTaskBoard,
+  resolveTaskBoardFilter,
+  TASK_BOARD_COLUMN_TITLES,
   taskBoardColumn,
+  taskBoardFilterActive,
+  taskBoardFilterOptions,
   taskBoardMetadataSignature,
   taskBoardTimeLabel,
   type MissionBacklogModel,
   type MissionBacklogRow,
   type TaskBoardCardModel,
   type TaskBoardColumnId,
+  type TaskBoardFilterDimension,
+  type TaskBoardFilterState,
   type TaskBoardModel,
   type TaskBoardReadPort,
 } from './task-board-catalog';
@@ -223,6 +230,8 @@ export interface StratTaskBoardElement extends HTMLElement {
   /** 折叠 / 展开看板（用户意图；入口是头栏的折叠钮）。 */
   toggleCollapsed(): void;
   readonly model: TaskBoardModel;
+  /** 当前筛选条件（@since mission_1797448002675_3）：纯前端投影，不回写数据源。 */
+  readonly filter: TaskBoardFilterState;
   readonly results: readonly TaskResultEnvelope[];
   readonly lastState: WorldState | null;
   readonly expandedTaskIds: readonly string[];
@@ -238,6 +247,16 @@ export function defineTaskBoard(): typeof HTMLElement {
     private _state: WorldState | null = null;
     private _results: TaskResultEnvelope[] = [];
     private _model: TaskBoardModel = resolveTaskBoard([], null);
+    /**
+     * 筛选后的投影（mission_1797448002675_3 M1「筛选与恢复」的筛选半）。
+     *
+     * why 另存一份而不是就地改 _model：_model 是数据源（信封 + 既有投影）的快照，
+     *   筛选是纯前端投影 —— 「清空筛选」必须能一键回到全量，别的读口（泳道 / 战果墙）
+     *   也不能被筛选态污染。
+     */
+    private _filtered: TaskBoardModel = this._model;
+    /** 筛选条件（三个维度，各维度内多选 = 并集，维度间 = 交集）。 */
+    private _filter: TaskBoardFilterState = EMPTY_TASK_BOARD_FILTER;
     private _unsubscribe: (() => void) | null = null;
     private _listenersBound = false;
     private _metadataSignature: string | null = null;
@@ -306,6 +325,8 @@ export function defineTaskBoard(): typeof HTMLElement {
     get results(): readonly TaskResultEnvelope[] { return this._results; }
     get lastState(): WorldState | null { return this._state; }
     get expandedTaskIds(): readonly string[] { return [...this._expandedTasks]; }
+    /** 当前筛选条件（mission_1797448002675_3）；只读投影，不回写数据源。 */
+    get filter(): TaskBoardFilterState { return this._filter; }
 
     /** 组合根在挂载前注入一次；不提供运行中替换读取口的隐式通道。 */
     initialize(deps: TaskBoardDeps): void {
@@ -587,6 +608,44 @@ export function defineTaskBoard(): typeof HTMLElement {
     }
 
     /**
+     * 筛选动作（mission_1797448002675_3 M1）：点 chip 切换该维度的选中项，再点一次取消。
+     *
+     * why 只改前端投影：筛选不写后端、不派 HudCommand —— 它是**看**同一批信封的方式，
+     *   不是一次状态转移（与看板「无拖拽、状态只读」同一条纪律）。
+     * why 维度内多选、维度间交集：同一维度里选两个项目是「这两个都行」，
+     *   三个维度同时选就是三组条件的交集（PRODUCT-task-cards M1「按项目/Agent/状态筛选」）。
+     */
+    private toggleFilter(dimension: TaskBoardFilterDimension, value: string): void {
+      if (dimension === 'status') {
+        const column = value as TaskBoardColumnId;
+        const current = this._filter.statuses;
+        const next = current.includes(column)
+          ? current.filter((item) => item !== column)
+          : [...current, column];
+        this._filter = { ...this._filter, statuses: next };
+      } else if (dimension === 'project') {
+        const current = this._filter.projects;
+        this._filter = {
+          ...this._filter,
+          projects: current.includes(value) ? current.filter((item) => item !== value) : [...current, value],
+        };
+      } else {
+        const current = this._filter.agents;
+        this._filter = {
+          ...this._filter,
+          agents: current.includes(value) ? current.filter((item) => item !== value) : [...current, value],
+        };
+      }
+      this.render();
+    }
+
+    /** 清空筛选 ⇒ 恢复全量（三个维度一起回到「不限制」）。 */
+    private clearFilter(): void {
+      this._filter = EMPTY_TASK_BOARD_FILTER;
+      this.render();
+    }
+
+    /**
      * 待办区的动作（mission_1796649463041_3 K2）：在 runAction 之前分流 —— 编组任务的 id 不是角色任务，
      * 进 runAction 会被开头的 card(taskId) 丢掉。
      *
@@ -714,7 +773,7 @@ export function defineTaskBoard(): typeof HTMLElement {
           .swimlane-entry { color: var(--srf-accent); border-color: var(--srf-accent); }
           .trophy-entry { color: var(--srf-accent); border-color: var(--srf-accent); }
           .team-wizard-entry { color: var(--srf-accent); border-color: var(--srf-accent); }
-          .refresh:focus-visible, .action:focus-visible, .toggle:focus-visible, .swimlane-entry:focus-visible, .trophy-entry:focus-visible, .team-wizard-entry:focus-visible, summary:focus-visible, a:focus-visible {
+          .refresh:focus-visible, .action:focus-visible, .toggle:focus-visible, .swimlane-entry:focus-visible, .trophy-entry:focus-visible, .team-wizard-entry:focus-visible, .chip:focus-visible, .filter-clear:focus-visible, summary:focus-visible, a:focus-visible {
             outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: var(--srf-spacing-xxs);
           }
           .columns { display: grid; gap: var(--srf-spacing-sm); }
@@ -772,6 +831,22 @@ export function defineTaskBoard(): typeof HTMLElement {
           .history { padding: 0 var(--srf-spacing-xs) var(--srf-spacing-xs); }
           .history > summary { cursor: pointer; color: var(--srf-text-muted); padding: var(--srf-spacing-xs); }
           .empty { color: var(--srf-text-muted); text-align: center; padding: var(--srf-spacing-lg); border: var(--srf-border-width) dashed var(--srf-border); border-radius: var(--srf-radius); }
+          /* —— 筛选条（mission_1797448002675_3 M1）：只追加在既有规则之后 ——
+             三个维度各一组 chips，组内换行；选中态用 accent 描边 + accent 字色区分（不靠底色 —— 深色底上区分度差）。
+             why 用按钮而不是自定义元素：可聚焦、可 Tab、aria-pressed 说得出开合。 */
+          .filter-bar { display: grid; gap: var(--srf-spacing-xxs); padding: var(--srf-spacing-xs); border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius); background: var(--srf-panel-elevated); }
+          .filter-group { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--srf-spacing-xs); row-gap: var(--srf-spacing-xxs); align-items: start; min-width: 0; }
+          .filter-label { flex: none; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); padding-top: var(--srf-spacing-xxs); }
+          .filter-chips { display: flex; flex-wrap: wrap; gap: var(--srf-spacing-xxs); min-width: 0; }
+          .chip { font: inherit; display: inline-flex; align-items: center; gap: var(--srf-spacing-xxs); padding: 0 var(--srf-spacing-xs); background: transparent; color: var(--srf-text-muted); border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius-pill); cursor: pointer; font-size: var(--srf-font-size-xs); max-width: 100%; }
+          .chip > .chip-count { color: var(--srf-text-disabled); font-variant-numeric: tabular-nums; }
+          .chip--on { color: var(--srf-accent); border-color: var(--srf-accent); }
+          .chip--on > .chip-count { color: var(--srf-accent); }
+          .filter-none { padding: 0 var(--srf-spacing-xs); }
+          .filter-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--srf-spacing-xs); flex-wrap: wrap; min-width: 0; }
+          .filter-note { min-width: 0; }
+          .filter-clear { font: inherit; padding: 0 var(--srf-spacing-xs); background: transparent; color: var(--srf-text); border: var(--srf-border-width) solid var(--srf-border-strong); border-radius: var(--srf-radius); cursor: pointer; font-size: var(--srf-font-size-xs); flex: none; }
+          .filter-clear:disabled { color: var(--srf-text-disabled); border-color: var(--srf-border); cursor: not-allowed; }
           /* —— 待办（编组任务）区（mission_1796649463041_3 K2）：只追加，不动上面的既有规则 —— */
           .backlog { border: var(--srf-border-width) solid var(--srf-border-strong); border-left: 2px solid var(--srf-accent); border-radius: var(--srf-radius); overflow: hidden; margin-bottom: var(--srf-spacing-sm); }
           /* K4：默认折叠；折叠箭头与标题同一行；说明行住进 summary（折叠时也看得见）。 */
@@ -811,6 +886,7 @@ export function defineTaskBoard(): typeof HTMLElement {
              折叠钮在宽屏隐藏（display:none）⇒ 1440 既有布局逐项不变（不占位、不换行）。 */
           .toggle { display: none; }
           :host([collapsed]) .backlog,
+          :host([collapsed]) .filter-bar,
           :host([collapsed]) .columns-caption,
           :host([collapsed]) .columns { display: none; }
           @container (max-width: 700px) {
@@ -826,6 +902,7 @@ export function defineTaskBoard(): typeof HTMLElement {
             <button type="button" class="toggle" data-action="toggle-panel" aria-expanded="true" title="展开看板">展开看板</button>
             <button type="button" class="refresh" data-action="refresh">刷新</button>
           </header>
+          <div class="filter-bar" data-role="filter-bar" aria-label="筛选任务"></div>
           <div class="small muted" data-role="summary"></div>
           <div data-role="feedback"></div>
           <details class="backlog" data-role="backlog">
@@ -850,6 +927,19 @@ export function defineTaskBoard(): typeof HTMLElement {
           event.preventDefault();
           if (action.startsWith('backlog-')) {
             this.runBacklogAction(action, button);
+            return;
+          }
+          if (action === 'filter-chip') {
+            const dimension = button.getAttribute('data-dimension') ?? '';
+            const value = button.getAttribute('data-value') ?? '';
+            if (!value) return;
+            if (dimension === 'project' || dimension === 'agent' || dimension === 'status') {
+              this.toggleFilter(dimension, value);
+            }
+            return;
+          }
+          if (action === 'filter-clear') {
+            this.clearFilter();
             return;
           }
           if (action === 'toggle-panel') { this.toggleCollapsed(); return; }
@@ -882,6 +972,8 @@ export function defineTaskBoard(): typeof HTMLElement {
       const root = this.shadowRoot;
       if (!root) return;
       this._model = resolveTaskBoard(this._results, this._state);
+      // 筛选是纯投影：_model 原样保留，_filtered 只是它按当前筛选条件过滤后的另一份视图。
+      this._filtered = resolveTaskBoardFilter(this._model, this._filter);
       const toggleBtn = root.querySelector<HTMLButtonElement>('button[data-action="toggle-panel"]');
       if (toggleBtn) {
         const label = this._collapsed ? '展开看板' : '收起看板';
@@ -890,23 +982,100 @@ export function defineTaskBoard(): typeof HTMLElement {
         toggleBtn.setAttribute('title', label);
       }
       const summary = root.querySelector('[data-role="summary"]');
-      if (summary) summary.textContent = `${this._model.total} 条真实任务结果 · 状态只读，点卡片查看证据`;
+      if (summary) {
+        summary.textContent = taskBoardFilterActive(this._filter)
+          ? `${this._filtered.total} / ${this._model.total} 条真实任务结果（筛选中）· 状态只读，点卡片查看证据`
+          : `${this._model.total} 条真实任务结果 · 状态只读，点卡片查看证据`;
+      }
       const feedback = root.querySelector('[data-role="feedback"]');
       if (feedback) {
         feedback.innerHTML = this._loading
           ? '<div class="muted" data-role="loading">正在读取任务结果信封…</div>'
           : this._error ? `<div class="error" data-role="error">${escapeHtml(this._error)}</div>` : '';
       }
+      this.paintFilters();
       this.renderBacklog();
       const columns = root.querySelector('[data-role="columns"]');
       if (!columns) return;
-      columns.innerHTML = (['queued', 'running', 'completed', 'failed'] as const)
-        .map((id) => this.renderColumn(id))
-        .join('');
+      columns.innerHTML = [
+        this.renderFilterEmptyState(),
+        ...(['queued', 'running', 'completed', 'failed'] as const).map((id) => this.renderColumn(id)),
+      ].join('');
+    }
+
+    /**
+     * 筛选条（三个维度：项目 / Agent / 状态）。
+     *
+     * why 画在头栏正下方：筛选是看板自己的入口，紧挨头栏才看得出「筛选的是这张看板」；
+     *   范围说明写清楚「只筛下方角色任务四列」—— 待办的编组任务不在这把筛子范围内，
+     *   含混会让人以为待办也被筛了（那是另一份数据、另一套动作）。
+     */
+    private paintFilters(): void {
+      const bar = this.shadowRoot?.querySelector<HTMLElement>('[data-role="filter-bar"]');
+      if (!bar) return;
+      const options = taskBoardFilterOptions(this._model);
+      const active = taskBoardFilterActive(this._filter);
+      const chip = (
+        dimension: TaskBoardFilterDimension,
+        value: string,
+        label: string,
+        count: number,
+        selected: boolean,
+      ): string => `<button type="button" class="chip${selected ? ' chip--on' : ''}" data-action="filter-chip"
+        data-role="filter-chip" data-dimension="${dimension}" data-value="${escapeHtml(value)}"
+        aria-pressed="${selected ? 'true' : 'false'}" title="${escapeHtml(label)}">${escapeHtml(label)}<span class="chip-count">${count}</span></button>`;
+      const group = (
+        dimension: TaskBoardFilterDimension,
+        label: string,
+        inner: string,
+      ): string => `<div class="filter-group" data-role="filter-group" data-dimension="${dimension}">
+        <span class="filter-label">${label}</span><div class="filter-chips">${inner}</div></div>`;
+      const projectChips = options.projects.length > 0
+        ? options.projects.map((option) => chip(
+          'project', option.value, option.value, option.count, this._filter.projects.includes(option.value),
+        )).join('')
+        : '<span class="filter-none small muted">暂无</span>';
+      const agentChips = options.agents.length > 0
+        ? options.agents.map((option) => chip(
+          'agent', option.value, option.value, option.count, this._filter.agents.includes(option.value),
+        )).join('')
+        : '<span class="filter-none small muted">暂无</span>';
+      const statusChips = (['queued', 'running', 'completed', 'failed'] as const)
+        .map((id) => chip(
+          'status', id, TASK_BOARD_COLUMN_TITLES[id], options.statusCounts[id], this._filter.statuses.includes(id),
+        )).join('');
+      bar.innerHTML = [
+        group('project', '项目', projectChips),
+        group('agent', 'Agent', agentChips),
+        group('status', '状态', statusChips),
+        `<div class="filter-foot">
+          <span class="filter-note small muted" data-role="filter-note">只筛下方角色任务四列（不含待办的编组任务）</span>
+          <button type="button" class="filter-clear" data-action="filter-clear" data-role="filter-clear"${active ? '' : ' disabled'}>清空筛选</button>
+        </div>`,
+      ].join('');
+    }
+
+    /**
+     * 空态文案（筛选后一条都不剩时）。
+     *
+     * why 写「被筛掉多少条」而不是只说「没有任务」：用户得知道是筛选把东西藏起来了，
+     *   以及全量本来有多少条 —— 空态必须诚实，不能让人以为任务没了。
+     */
+    private renderFilterEmptyState(): string {
+      if (!taskBoardFilterActive(this._filter)) return '';
+      if (this._filtered.total > 0) return '';
+      const conditions = [
+        this._filter.projects.length > 0 ? `项目=${this._filter.projects.join('、')}` : '',
+        this._filter.agents.length > 0 ? `Agent=${this._filter.agents.join('、')}` : '',
+        this._filter.statuses.length > 0
+          ? `状态=${this._filter.statuses.map((id) => TASK_BOARD_COLUMN_TITLES[id]).join('、')}`
+          : '',
+      ].filter(Boolean).join(' · ');
+      return `<div class="empty" data-role="filter-empty">没有任务符合当前筛选（${escapeHtml(conditions)}）。全量 ${this._model.total} 条任务都不满足这一组条件；点「清空筛选」可恢复全量。</div>`;
     }
 
     private renderColumn(id: TaskBoardColumnId): string {
-      const column = this._model.columns[id];
+      const column = this._filtered.columns[id];
       // 「已完成」列默认紧凑行（一条一行）；其余三列是全字段卡片。
       const render = id === 'completed'
         ? (card: TaskBoardCardModel): string => this.renderRow(card)
@@ -915,7 +1084,9 @@ export function defineTaskBoard(): typeof HTMLElement {
       const history = column.history.length > 0
         ? `<details class="history" data-role="completed-history"><summary>历史（${column.history.length}）</summary><div class="cards">${column.history.map((card) => render(card)).join('')}</div></details>`
         : '';
-      const empty = column.count === 0 ? '<div class="empty small">这一列暂无任务</div>' : '';
+      const empty = column.count === 0
+        ? `<div class="empty small">${taskBoardFilterActive(this._filter) ? '这一列没有符合筛选的任务' : '这一列暂无任务'}</div>`
+        : '';
       return `<details class="column" data-column="${id}" data-role="column" ${this._openColumns.has(id) ? 'open' : ''}>
         <summary><span class="column-caret" aria-hidden="true"></span><span class="column-summary"><span>${column.title}</span><span class="count" data-role="count">${column.count}</span></span></summary>
         <div class="cards">${cards}</div>${history}${empty}
