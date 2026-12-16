@@ -549,6 +549,38 @@ worker 看不见：编组任务面（`stratix_mission_*`）、世界快照、用
 
 **映射**：优先只读 `WorldState.tasks`（`src/core/types.ts` 第 937 行）；在办残单按需收编，终态或不可收编的 id 未命中时回读 SQLite 的 `character_tasks` 表。`includeOutput=true` 时读取库行全文。
 
+**`reconcile_death` 条件附加段（task_1797404420493_35 · R1；本节由 task_1797413847832_41 R2 续作补齐文档）**
+
+> **何时出现**：三个条件**同时**满足才带 —— ① 任务死于跨重启对账（`output` 串首前缀 `重启对账判死：` ⇒ `failureCode` 自动读出 `reconciled_after_restart`）；② 宿主挂了对账判死只读读口 `taskReconcileDeaths`（生产实现 = gateway 组合根在 restore 对账时的回执快照，容量上限 200 条，裁最旧）；③ 该读口对这条任务查到回执。任一不满足 ⇒ 字段整个不出现（**缺口如实**：绝不造默认值假装对过账）。字段缺省不代表「没对过账」，只代表「本进程没有判死留痕可给」。
+>
+> **形状**：`reconcile_death` = 判死回执的 `details` 逐键展开 + 顶层 `reason`（从回执顶层带过来）。判死回执顶层与手工 `stratix_task_cancel` 成功回执的 8 字段（`task_id` / `status` / `previous_status` / `stopped` / `idempotent` / `reason` / `output` / `poll`）字段级同形 —— 新字段全部收在 `details`，顶层零新增。
+
+| 键 | 形状 | 说明 |
+|---|---|---|
+| `channel` | 常量 `"workspace_reconcile"` | 走的哪条通道。 |
+| `reconcile_reason` | `string` | 机器可读死因码（判据 six-bucket 的 reason，如 `worker_gone_no_wip`）。 |
+| `reconcile_detail` | `string` | 人话补充（判据的 detail）。 |
+| `applied` | `boolean` | `true` = 本通道落的库；`false` = 既有通道已落终态，本通道只留痕。 |
+| `terminal_before_channel` | `boolean`（条件键） | `true` = 通道跑到时行已是终态（绝不改写历史）。`applied=false` 的幂等命中时给出；applied 分支不带。 |
+| `observed_status` | `string`（条件键） | 通道观测到的相位（行已终态时给）。applied 分支不带。 |
+| `evidence` | `object` | 三方证据摘要（判死那一拍的事实快照）。 |
+| `observed_at` | `string`（ISO 8601） | 本通道留痕时刻。 |
+| `reason` | `string` | 失败原因（= 回执顶层 `reason`，带对账时刻与三方证据摘要；与 `output` 同文）。 |
+
+`evidence` 键清单（名册 / 进程 / 工作区三方）：
+
+| 键 | 录型 |
+|---|---|
+| `roster_status` | `TaskStatus \| null`（名册相位） |
+| `worker_pid` | `number \| null`（`null` = 无存活 worker） |
+| `session_id` | `string \| null` |
+| `ledger_active` | `boolean`（投递台账是否记在途） |
+| `worktree_directory` | `string \| null` |
+| `worktree_branch` | `string \| null` |
+| `has_work_evidence` | `boolean`（工作区是否有干活痕迹） |
+
+> **notes**：① 字段方言遵守 §2.0.1 —— 入参 camelCase（`taskId`），返回键 snake_case（`task_id` / `reconcile_death` 内的键同款）；② `reconcile_death` 缺席 ≠ 没对过账，只代表本进程没有判死留痕可给；③ 判死回执的完整形状守卫见 `src/stratix-gateway/mcp/__tests__/reconcile-death-channel.test.ts`。
+
 ### 2.4 `stratix_task_cancel`
 
 **description**
