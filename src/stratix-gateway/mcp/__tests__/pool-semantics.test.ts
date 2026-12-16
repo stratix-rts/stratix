@@ -207,6 +207,50 @@ describe('池语义：池的唯一权威是调度策略里的 pools 键名（A2 
   });
 });
 
+describe('unknown_pool 的 hint 自解释（task_1797401552356_26）：码 / message / details / retryable 不变，只把 hint 按 pools 配置形态说全', () => {
+  it('形态一 pools 未配置（缺省策略，一个池都没有）⇒ 仍 unknown_pool，hint 指路「先配 pools 再设画像」并点名 dispatch-policy.json；不落盘', async () => {
+    // 真调度策略服务、没有策略文件：get 回缺省策略（source: 'default'，pools 为空）。
+    const server = createDefaultMcpServer(makeHost());
+    const rejected = await call(server, PROFILE_SET, { key: 'openclaw+mini', patch: { pool: 'mini' } });
+    expect(rejected.error?.code).toBe('unknown_pool');
+    expect(rejected.error?.message).toBe('池「mini」不在调度策略里：画像的 pool 必须是策略里已定义的池名');
+    expect(rejected.error?.retryable).toBe(false);
+    expect(rejected.error?.details).toEqual({ pool: 'mini' });
+    // 形态一的指路：点名 dispatch-policy.json 与「先配 pools 再设画像」。
+    expect(rejected.error?.hint).toContain('pools 未配置');
+    expect(rejected.error?.hint).toContain('dispatch-policy.json');
+    expect(rejected.error?.hint).toContain('再设画像');
+    expect(readPools()).toEqual([]);
+  });
+
+  it('形态二 有 pools 但键不命中 ⇒ 仍 unknown_pool，hint 列出现有池名（码位序）与指路；超长截断时带省略语', async () => {
+    const server = createDefaultMcpServer(makeHost());
+    await definePolicy(server, policyWith('mini'));
+
+    const rejected = await call(server, PROFILE_SET, { key: 'openclaw+mini', patch: { pool: 'pool-not-configured' } });
+    expect(rejected.error?.code).toBe('unknown_pool');
+    expect(rejected.error?.retryable).toBe(false);
+    expect(rejected.error?.details).toEqual({ pool: 'pool-not-configured' });
+    expect(rejected.error?.hint).toContain('调度策略 pools 里没有这个池名');
+    expect(rejected.error?.hint).toContain('- mini');
+    expect(rejected.error?.hint).toContain('stratix_dispatch_policy_get');
+    expect(readPools()).toEqual([]);
+
+    // 多池 ⇒ 现有池名清单超过 300 码点就截断，尾部带省略语（不假装列全了）。
+    // 池名本体 ≤ 40 位（策略规范），靠条数把清单顶过 300 码点。
+    const longNames = Array.from({ length: 12 }, (_unused, index) => `p${index}-${'x'.repeat(26)}`);
+    await definePolicy(server, { ...policyWith(longNames[0]), pools: Object.fromEntries(longNames.map((name) => [name, { modelFamilies: ['mini'], concurrency: 2 }])) });
+    const truncated = await call(server, PROFILE_SET, { key: 'openclaw+mini', patch: { pool: 'nope' } });
+    expect(truncated.error?.code).toBe('unknown_pool');
+    expect(truncated.error?.hint).toContain('……（还有更多，用 stratix_dispatch_policy_get 看全量）');
+    // 每个被列出的名字都完整：截断发生在整行边界，不出现半截池名。
+    for (const line of (truncated.error?.hint ?? '').split('\n').filter((text) => text.startsWith('- '))) {
+      expect(longNames).toContain(line.slice(2));
+    }
+    expect(readPools()).toEqual([]);
+  });
+});
+
 describe('档位判定只有一份实现（A2 缺省 tierFloor × A0 tierCovers × B05 匹配泵）', () => {
   const NOW = 5_000_000;
   /** 入队早已过了认领宽限期（缺省 60 秒）。 */
