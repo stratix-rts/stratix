@@ -7,7 +7,8 @@
  *   Esc 在输入框持焦时归输入框（既有优先级不回退）。
  */
 
-import type { ReplayBeat } from '../../../core/types';
+import { DEFAULT_INSTANCE_ID } from '../../../core/types';
+import type { ReplayBeat, WorldState } from '../../../core/types';
 import { DEMO_READONLY_EVENT } from '../../theme/demo-readonly';
 import { zVar } from '../../theme/layer-tokens';
 import { isEditableTarget } from '../shortcuts/shortcut-catalog';
@@ -22,6 +23,13 @@ import {
   type BattleReportModel,
 } from './battle-report';
 import {
+  getDemoCandidateLister,
+  getDemoStateSource,
+  subscribeDemoCandidateLister,
+  subscribeDemoState,
+  type DemoStateSource,
+} from './demo-registry';
+import {
   createDemoReplayController,
   DEMO_REPLAY_SPEEDS,
   type DemoReplayController,
@@ -29,6 +37,16 @@ import {
   type DemoReplayState,
   type DemoReplayStatus,
 } from './demo-replay-controller';
+import {
+  buildDemoTeam,
+  collectDemoScenarioCandidates,
+  DEMO_FLOW_PLACEHOLDER,
+  describeDemoFlow,
+  describeDemoTeam,
+  pickDemoScenarioCandidate,
+  type DemoScenarioCandidate,
+} from './demo-scenario';
+import { createDemoSession, type DemoSession } from './demo-session';
 import {
   DEMO_REPLAY_STAGE_LABELS,
   type DemoTaskReadPort,
@@ -49,12 +67,19 @@ export interface DemoPlaybackDeps {
   readonly emitBeat: (beat: ReplayBeat) => void;
   readonly enterInstance: (data: DemoTaskReplayData) => Promise<void>;
   readonly characterName: (characterId: string) => string | null;
+  /**
+   * 真实世界状态源（@since task_1797429806506_3：演示队伍与候选任务的读口）。
+   * 缺省 = 走 HUD 内登记处（demo-registry，顶栏控件登记真实状态源）。
+   */
+  readonly stateSource?: DemoStateSource | null;
 }
 
 export interface StratDemoPlaybackElement extends HTMLElement {
   deps: DemoPlaybackDeps | null;
   readonly controller: DemoReplayController | null;
   readonly report: BattleReportModel | null;
+  /** 演示会话快照（@since task_1797429806506_3：装配与退场恢复的可见事实）。 */
+  readonly session: DemoSession | null;
   load(taskId: string): Promise<boolean>;
   exportPng(): Promise<void>;
 }
@@ -92,6 +117,12 @@ const STYLE = `
   .load-row { display: flex; gap: 6px; min-width: 0; }
   .task-input { min-width: 0; flex: 1; border: var(--srf-border-width) solid var(--srf-border-strong); border-radius: var(--srf-radius); padding: 7px 8px; color: var(--srf-text); background: var(--srf-bg); }
   .task-input:focus { border-color: var(--srf-accent); outline: none; }
+  /* 演示场景区（@since task_1797429806506_3）：候选 / 队伍 / 任务流三行，都是真实数据。 */
+  .scenario { margin-top: 10px; display: grid; gap: 4px; }
+  .scenario-row { display: grid; grid-template-columns: 60px minmax(0, 1fr); gap: 8px; align-items: baseline; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); line-height: 1.5; }
+  .scenario-label { color: var(--srf-text-disabled); }
+  .scenario-value { min-width: 0; overflow-wrap: anywhere; color: var(--srf-text); }
+  .scenario-value[data-empty="true"] { color: var(--srf-text-disabled); }
   .btn { min-height: 30px; border: var(--srf-border-width) solid var(--srf-border-strong); border-radius: var(--srf-radius); padding: 4px 9px; color: var(--srf-text); background: var(--srf-panel-elevated); cursor: pointer; }
   .btn:hover:not(:disabled), .btn:focus-visible { color: var(--srf-accent); border-color: var(--srf-accent); }
   .btn.primary { color: var(--srf-bg); background: var(--srf-accent); border-color: var(--srf-accent); }
@@ -177,6 +208,22 @@ export function defineDemoPlayback(): typeof HTMLElement {
     private _exportBusy = false;
     /** 面板内是否有可编辑元素持焦（@since task_210_04：Esc 在输入框里归输入框）。 */
     private _editableFocused = false;
+    /** 真实世界状态快照（@since task_1797429806506_3：候选任务与演示队伍的读口）。 */
+    private _world: WorldState | null = null;
+    /** 演示会话（@since task_1797429806506_3：装配 + 退场零残留）。 */
+    private _session: DemoSession | null = null;
+    /** 上一次看到的演示开关值 —— 用来分辨「用户这一跳打开的」与「localStorage 记住的」。 */
+    private _seenEnabled = false;
+    /** 预取到的真实信封（演示队伍 / 任务流程的来源；null = 还没预取到）。 */
+    private _prefetched: DemoTaskReplayData | null = null;
+    private _prefetchedTaskId: string | null = null;
+    private _prefetching = false;
+    /** 预取版本号（丢弃过期结果：候选变了就重来）。 */
+    private _prefetchVersion = 0;
+    /** 历史终态任务候选（@since task_1797429806506_3：来自任务看板的批量视图读口）。 */
+    private _historyCandidates: readonly DemoScenarioCandidate[] = [];
+    /** 候选列举版本号（丢弃过期结果）。 */
+    private _candidateVersion = 0;
 
     get deps(): DemoPlaybackDeps | null { return this._deps; }
     set deps(value: DemoPlaybackDeps | null) {
@@ -185,6 +232,8 @@ export function defineDemoPlayback(): typeof HTMLElement {
     }
     get controller(): DemoReplayController | null { return this._controller; }
     get report(): BattleReportModel | null { return this._report; }
+    /** 演示会话快照（@since task_1797429806506_3：退场恢复的可见事实）。 */
+    get session(): DemoSession | null { return this._session; }
 
     connectedCallback(): void {
       if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
@@ -199,6 +248,12 @@ export function defineDemoPlayback(): typeof HTMLElement {
             <div class="load-row">
               <input class="task-input" data-role="task-id" aria-label="真实 task id" placeholder="task_..." maxlength="64" spellcheck="false">
               ${button('load', '读取并回放', 'btn primary')}
+              ${button('one-click', '⚡ 一键演示', 'btn')}
+            </div>
+            <div class="scenario" data-role="scenario">
+              <div class="scenario-row"><span class="scenario-label">候选任务</span><span class="scenario-value" data-role="candidate"></span></div>
+              <div class="scenario-row"><span class="scenario-label">演示队伍</span><span class="scenario-value" data-role="team"></span></div>
+              <div class="scenario-row"><span class="scenario-label">任务流程</span><span class="scenario-value" data-role="flow"></span></div>
             </div>
             <div class="controls" data-role="controls" hidden>
               ${button('previous', '◀ 上一条')}
@@ -223,6 +278,7 @@ export function defineDemoPlayback(): typeof HTMLElement {
             </section>
           </section>`;
         root.querySelector('[data-role="load"]')?.addEventListener('click', this.onLoad);
+        root.querySelector('[data-role="one-click"]')?.addEventListener('click', this.onOneClick);
         root.querySelector('[data-role="task-id"]')?.addEventListener('keydown', this.onInputKeydown);
         root.querySelector('[data-role="play"]')?.addEventListener('click', () => this._controller?.play());
         root.querySelector('[data-role="pause"]')?.addEventListener('click', () => this._controller?.pause());
@@ -245,6 +301,9 @@ export function defineDemoPlayback(): typeof HTMLElement {
       this.shadowRoot?.removeEventListener('focusout', this.onFocusOut);
       document.removeEventListener('keydown', this.onEscape, true);
       document.removeEventListener(DEMO_READONLY_EVENT, this.onReadonlyBlocked as EventListener);
+      // 面板拆了 ⇒ 演示会话也得收干净（退场：必要时把用户送回进入演示前的实例）。
+      this._session?.end();
+      this._session = null;
       this._controller?.dispose();
       this._controller = null;
     }
@@ -253,8 +312,16 @@ export function defineDemoPlayback(): typeof HTMLElement {
       if (!this._controller) return false;
       const input = this.query<HTMLInputElement>('task-id');
       if (input) input.value = taskId;
+      // 装配在**读之前**记：读成功后可能切实例（enterInstance），那时已经晚了。
+      this._session?.begin(taskId);
       const loaded = await this._controller.load(taskId);
-      if (loaded) this._controller.play();
+      if (loaded) {
+        this._controller.play();
+        // 记下演示实际进入的实例（退场时据此判断该不该把你送回去）。
+        const instanceId = this._controller.state.data?.result.instanceId ?? DEFAULT_INSTANCE_ID;
+        this._session?.noteDemoInstance(instanceId);
+      }
+      this.renderScenario();
       return loaded;
     }
 
@@ -301,19 +368,62 @@ export function defineDemoPlayback(): typeof HTMLElement {
         emitBeat: deps.emitBeat,
         enterInstance: deps.enterInstance,
       });
+      // 演示会话（@since task_1797429806506_3）：装配记「进入前在哪个实例」，退场送回去。
+      // 依赖**动态**取状态源：顶栏控件可能晚于面板挂载（登记处在两者之间做桥）；
+      // 显式注入的状态源优先（单测与特殊宿主用它）。
+      this._session?.end();
+      const source = (): DemoStateSource | null => deps.stateSource ?? getDemoStateSource();
+      this._session = createDemoSession({
+        getInstanceId: () => source()?.getState()?.activeInstanceId ?? null,
+        enterInstance: (instanceId) => { source()?.enterInstance?.(instanceId); },
+      });
       this._unsubscribes.push(this._controller.subscribe((state) => {
         this._state = state;
         this.render();
       }));
+      // 真实状态订阅（@since task_1797429806506_3）：候选任务与演示队伍都来自它。
+      this._unsubscribes.push(
+        deps.stateSource
+          ? deps.stateSource.subscribe((state) => { this.onWorldState(state); })
+          : subscribeDemoState((state) => { this.onWorldState(state); }),
+      );
+      // 候选读口的登记是**后到**的（@since task_1797434528762_10）：组合根先挂演示控制条、
+      //   主屏面板（持有任务看板读口）后挂 ⇒ 面板挂载那一刻读口还没登记。
+      //   登记处一登记就补读一次 ⇒ 候选不再恒空（否则面板如实说「没有可回放的终态任务」，
+      //   而真相是「还没读到」）。
+      this._unsubscribes.push(subscribeDemoCandidateLister(() => {
+        if (this._deps?.demo.enabled !== true) return;
+        void this.prepareScenario();
+      }));
+      this._seenEnabled = deps.demo.enabled;
       this._unsubscribes.push(deps.demo.subscribe((enabled) => {
         this.hidden = !enabled;
         // 退场（@since task_210_04）：关面板 = 退出回放 —— 停表 + 清场 + 收回镜头，
         //   不是「清场后画面还留着」（reset 只清画面，不回全景）。
-        if (!enabled) this._controller?.exit();
+        if (!enabled) {
+          this._controller?.exit();
+          // 零残留退场（@since task_1797429806506_3）：送回进入演示前的实例 + 清掉预取事实。
+          this._session?.end();
+          this._prefetched = null;
+          this._prefetchedTaskId = null;
+        } else {
+          // 一键进入演示态（@since task_1797429806506_3）：预置真实队伍与任务流。
+          // 「关 → 开」这一跳 = 用户主动进入演示态 ⇒ 自动起播（localStorage 记忆恢复不算）。
+          if (!this._seenEnabled) void this.autoStart();
+          else void this.prepareScenario();
+        }
+        this._seenEnabled = enabled;
         this.ownerDocument.documentElement.toggleAttribute('data-demo-playback', enabled);
+        this.renderScenario();
       }));
       this.hidden = !deps.demo.enabled;
       this.render();
+      this.renderScenario();
+      if (deps.demo.enabled) {
+        // 面板挂载时演示态**已经开着**（localStorage 记忆）⇒ 预置队伍与流程，
+        // 但不自动起播（记忆恢复不等于「用户这一跳打开了演示」）。
+        void this.prepareScenario();
+      }
     }
 
     private unbind(): void {
@@ -377,6 +487,8 @@ export function defineDemoPlayback(): typeof HTMLElement {
       const described = describeStatus(state);
       this.setStatus(described.text, described.tone);
       this.renderReport();
+      // 场景区跟着播放态走（载入中禁用一键、任务流程随拍数显形）。
+      this.renderScenario();
     }
 
     private renderReport(): void {
@@ -410,14 +522,156 @@ export function defineDemoPlayback(): typeof HTMLElement {
       }
     }
 
+    /**
+     * 当前候选演示任务（真实终态任务里挑一条）。
+     * why 两路合并：① 历史终态任务（任务看板批量视图读口）—— 演示要演的是「跑完过的」；
+     *   ② 在办队列里的终态任务（WorldState）—— 刚跑完的那条队列里就有。
+     *   两路都是真实数据，取舍规则只有一份（demo-scenario 的挑选器）。
+     */
+    private currentCandidate(): DemoScenarioCandidate | null {
+      return pickDemoScenarioCandidate([
+        ...this._historyCandidates,
+        ...collectDemoScenarioCandidates(this._world),
+      ]);
+    }
+
+    /**
+     * 刷新历史候选（@since task_1797429806506_3）。
+     * why 不在每次世界广播时刷：那是网络读口，广播很密 ⇒ 只在「需要候选」的时刻读一次。
+     */
+    private async refreshCandidates(): Promise<void> {
+      const lister = getDemoCandidateLister();
+      if (!lister) return;
+      const version = ++this._candidateVersion;
+      try {
+        const candidates = await lister();
+        if (version !== this._candidateVersion) return;
+        this._historyCandidates = candidates;
+      } catch {
+        // 读不到历史不是故障：退回在办队列，实在没有就如实说「没有可演的」。
+        this._historyCandidates = [];
+      }
+    }
+
+    /** 备好演示场景：刷新候选 + 预置队伍与流程。 */
+    private async prepareScenario(): Promise<void> {
+      await this.refreshCandidates();
+      await this.prefetchScenario();
+    }
+
+    /**
+     * 世界状态来了（@since task_1797429806506_3）：刷新候选 / 队伍视图，
+     * 演示态开着时顺带把队伍预置好（候选可能刚跑完一条终态任务）。
+     */
+    private onWorldState(state: WorldState | null): void {
+      this._world = state;
+      this.renderScenario();
+      if (this._deps?.demo.enabled) void this.prefetchScenario();
+    }
+
+    /**
+     * 预取候选任务的真实信封（@since task_1797429806506_3：预置演示队伍与任务流）。
+     * why 预取：点「一键演示」时观众已经等过一次网络往返了 —— 队伍与流程先摆好，点一下就演。
+     * why 失败不报错：预取失败只是「队伍还没摆好」，真正读取时的错误才给观众看。
+     * why 最多两轮：读取期间候选可能变了（刚跑完一条）⇒ 补一轮就够，不追着跑（perf）。
+     */
+    private async prefetchScenario(): Promise<void> {
+      const deps = this._deps;
+      if (!deps) return;
+      if (this._prefetching) return;
+      this._prefetching = true;
+      try {
+        for (let round = 0; round < 2; round += 1) {
+          const candidate = this.currentCandidate();
+          if (!candidate) {
+            this._prefetched = null;
+            this._prefetchedTaskId = null;
+            break;
+          }
+          if (this._prefetchedTaskId === candidate.taskId) break;
+          const version = ++this._prefetchVersion;
+          try {
+            const data = await deps.port.load(candidate.taskId);
+            if (version !== this._prefetchVersion) break;
+            this._prefetched = data;
+            this._prefetchedTaskId = candidate.taskId;
+          } catch {
+            this._prefetched = null;
+            this._prefetchedTaskId = null;
+            break;
+          }
+        }
+      } finally {
+        this._prefetching = false;
+        this.renderScenario();
+      }
+    }
+
+    /**
+     * 一键进入演示态（@since task_1797429806506_3）：把候选任务演起来。
+     * why 走同一条 load 路径：手动输 id 与一键演示读的是同一个信封、同一套剧本 ——
+     *   两套路径必然漂（战报卡字段对不上）。
+     */
+    private async autoStart(): Promise<void> {
+      await this.refreshCandidates();
+      const candidate = this.currentCandidate();
+      if (!candidate) {
+        this.renderScenario();
+        return;
+      }
+      await this.load(candidate.taskId);
+    }
+
+    /**
+     * 场景区渲染（@since task_1797429806506_3）：候选任务 / 演示队伍 / 任务流程三行。
+     * why 只在文案真的变了时才写 DOM：世界状态每次广播都来一遍，
+     *   无条件写 textContent 会在高频广播下白烧主线程（perf 纪律）。
+     */
+    private renderScenario(): void {
+      const candidate = this.currentCandidate();
+      const candidateText = candidate
+        ? `${candidate.taskId} · ${candidate.status} · ${this._deps?.characterName(candidate.characterId) ?? '角色名未记录'}`
+        : '本实例没有可回放的终态任务（不伪造演示数据）';
+      this.setTextIfChanged('candidate', candidateText);
+
+      const loaded = this._state?.data ?? this._prefetched;
+      const teamText = loaded
+        ? describeDemoTeam(buildDemoTeam(loaded, (id) => this._deps?.characterName(id) ?? null))
+        : '未载入（不预置假队伍）';
+      this.setTextIfChanged('team', teamText);
+
+      const steps = this._state?.steps ?? [];
+      this.setTextIfChanged('flow', steps.length > 0 ? describeDemoFlow(steps) : DEMO_FLOW_PLACEHOLDER);
+
+      const oneClick = this.query<HTMLButtonElement>('one-click');
+      if (oneClick) {
+        oneClick.disabled = !candidate || this._state?.loading === true;
+        oneClick.textContent = this._state?.loading ? '演示载入中…' : '⚡ 一键演示';
+        oneClick.setAttribute('aria-label', '一键演示：播放本实例最近一条真实终态任务');
+      }
+    }
+
     private setText(role: string, text: string): void {
       const node = this.query(role);
       if (node) node.textContent = text;
     }
 
+    /** 只在文案变了才写 DOM（高频广播下不做无谓的 DOM 写）。 */
+    private setTextIfChanged(role: string, text: string): void {
+      const node = this.query(role);
+      if (!node || node.textContent === text) return;
+      node.textContent = text;
+      node.dataset.empty = text.startsWith('未载入') || text.startsWith('本实例没有') ? 'true' : 'false';
+    }
+
     private onLoad = (): void => {
       const input = this.query<HTMLInputElement>('task-id');
       if (input) void this.load(input.value);
+    };
+
+    /** 一键演示（@since task_1797429806506_3）：演本实例最近一条真实终态任务。 */
+    private onOneClick = (): void => {
+      void this.autoStart();
     };
 
     private onInputKeydown = (event: Event): void => {

@@ -1,0 +1,10 @@
+
+=== ws://127.0.0.1:7724/ws/world-sync ===
+open → send hello
+<< {"type":"snapshot","seq":116,"state":{"units":[{"id":"unit_character_1796478825287_2","name":"拾薪","status":"idle","missionId":"mission_1796617743715_1","power":0,"characterId":"character_1796478825287_2","skinId":"default","appearance":null,"level":7},{"id":"unit_character_1796478825289_3","name":"执矩","status":"idle","missionId":null,"power":0,"characterId":"character_1796478825289_3","skinId":"de
+   [提炼] type=snapshot seq=116 activeInstanceId=wsp_sandbox projectInstances=[wsp_sandbox, stratix]
+
+=== ws://127.0.0.1:7725/ws/world-sync ===
+open → send hello
+<< {"eventType":"stratix:agent_status_update","payload":{"data":{"message":"Connected to Stratix Gateway"}},"timestamp":1797436621508,"requestId":"stratix-req-1797436621508"}
+   [提炼] type=— eventType=stratix:agent_status_update

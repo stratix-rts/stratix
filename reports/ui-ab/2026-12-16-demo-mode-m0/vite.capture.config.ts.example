@@ -1,0 +1,66 @@
+/**
+ * 取证用 vite 配置（@since task_1797434528762_10 · R2 真机链路取证）。
+ *
+ * why 与仓库那份 vite.config.ts 分开：仓库那份把 /api 代理到 7524、/ws 代理到 7525，
+ *   而 **7525 是状态同步 WS（StatusSync），不是 world-sync** —— world-sync 的端口是 7524
+ *   （见 docs/DESIGN-project-map.md §4.1 与 remote-store.ts 的 DEFAULT_WORLD_SYNC_PORT）。
+ *   把 world-sync 打到 7525 ⇒ 永远收不到快照 ⇒ 世界态空 ⇒ 「项目实例不存在」。
+ *   本文件把三条路都指向**同一台 service**（本机取证实例 7724），根因自解。
+ *
+ * 未跟踪文件：取证用完即删，不进版本库。
+ */
+import { defineConfig } from 'vite';
+import { resolve } from 'path';
+import baseConfig from './vite.config';
+
+/** 取证实例的 service 端口（HTTP + world-sync 同一台）。 */
+const SERVICE_ORIGIN = process.env.STRATIX_CAPTURE_SERVICE ?? 'http://127.0.0.1:7724';
+/**
+ * world-sync 代理目标。
+ * why 留一个开关：A 侧要**复现** R1 的错路由（world-sync 打到状态同步 WS 端口），
+ *   B 侧才指回 service（同源同实例 ⇒ 快照到手 ⇒ 实例清单到手）。
+ */
+const SERVICE_WS = process.env.STRATIX_CAPTURE_WS_TARGET ?? SERVICE_ORIGIN.replace(/^http/, 'ws');
+
+export default defineConfig(async () => {
+  const base = typeof baseConfig === 'function' ? await baseConfig({ command: 'serve', mode: 'development' }) : baseConfig;
+  return {
+    ...base,
+    resolve: {
+      ...base.resolve,
+      alias: {
+        ...(base.resolve?.alias ?? {}),
+        /**
+         * why 指到**仓内源码**而不是 node_modules 里的软链包：
+         *   node_modules/@stratix/task-engine 软链到主检出的 packages/task-engine，
+         *   它的 dist/esm 是 tsc 产物（内部 import 不带扩展名）⇒ vite 解析包入口失败
+         *   （Failed to resolve entry for package "@stratix/task-engine"）⇒ 整页 500。
+         *   仓内 packages/task-engine/src 是同一份源码（纯 TS、无 node 内建）⇒ 直接让 vite 编译它。
+         */
+        '@stratix/task-engine': resolve(__dirname, 'packages/task-engine/src/index.ts'),
+      },
+    },
+    server: {
+      ...base.server,
+      host: '127.0.0.1',
+      port: Number(process.env.STRATIX_CAPTURE_PORT ?? 7730),
+      /**
+       * why 放行仓外那一份 task-engine：node_modules/@stratix/task-engine 是**软链**，
+       *   指到主检出的 packages/task-engine ⇒ 真实路径在 vite root 之外 ⇒ vite 的
+       *   fs.allow 默认不放行 ⇒ 解析报「Failed to resolve entry for package」。
+       *   （worktree 里的 packages/task-engine 没有 dist，src 与主检出同源。）
+       */
+      fs: {
+        allow: [
+          __dirname,
+          '/home/hotjp/Work/stratix-autopilot',
+        ],
+      },
+      proxy: {
+        '/api': { target: SERVICE_ORIGIN, changeOrigin: true, ws: true },
+        '/textures': { target: SERVICE_ORIGIN, changeOrigin: true },
+        '/ws': { target: SERVICE_WS, changeOrigin: true, ws: true },
+      },
+    },
+  };
+});
