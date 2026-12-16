@@ -86,6 +86,12 @@ import {
   type TransportEvent,
 } from '../transport';
 
+import {
+  compatFixture,
+  dshFixture,
+  type AdapterCapabilityDeclaration,
+} from './capability';
+
 /** dsh 的 npm 包名（默认；adapter 允许覆盖，便于指向内网镜像的同包）。 */
 export const DSH_PACKAGE_NAME = '@deepseek-ai/dsh';
 
@@ -427,3 +433,47 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
     },
   };
 }
+
+/**
+ * **能力声明**（@since task_1797400632662_18）—— 本文件这一版 adapter 的能力等级。
+ *
+ * 口径（逐条对应上面的实现，不是愿望）：
+ *   - 流式：outputMode='jsonl' ⇒ 逐行 NDJSON 运行事件（session / text / thinking / tool_call / …）；
+ *   - schema：dsh 的 headless 面**没有** JSON Schema 旗标 ⇒ unsupported；
+ *   - resume：buildArgs 把 sessionId 透传给 `--session-id <id>`（认领已持久化 Session）；
+ *   - cancel：只有本地杀进程树；
+ *   - steer：没有这个钩子。
+ *
+ * why cliVersion 记 0.3.0-rc.2：这是本机实测的 dsh 自身版本（`--version`，2026-12-16 采集）；
+ *   事件形状证据（NDJSON 样例）来自 task-219 归档的 0.2.2-rc.5 —— 两者版本不同、各司其职，
+ *   引用时不要混。
+ *   注意与探测记录里的 version 区分：dsh **没有本地安装**，探测器按运行器口径探 `npx --version`
+ *   （那是 npx 的版本，不是 dsh 的版本）—— 两者不许混。
+ */
+export const DSH_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
+  kind: 'dsh',
+  binary: 'npx',
+  streaming: 'line-events',
+  schema: 'unsupported',
+  resume: 'session-id-flag',
+  resumeFlag: '--session-id',
+  cancel: 'local-kill',
+  steer: 'none',
+  cliVersion: '0.3.0-rc.2',
+  evidence: [
+    compatFixture('dsh-0.3.0-rc.2-version.txt'),
+    compatFixture('dsh-0.3.0-rc.2-headless-help.txt'),
+    dshFixture('dsh-0.2.2-rc.5-openai-gateway.jsonl'),
+    dshFixture('dsh-0.2.2-rc.5-openai-gateway-requests.json'),
+    'src/app/__tests__/cli-transport-dsh.test.ts',
+  ],
+  notes: [
+    '流式=逐行 NDJSON 运行事件（session/status/text/thinking/tool_call/tool_result/final/error）。',
+    'schema=unsupported：dsh headless 面无 JSON Schema 旗标。',
+    'resume=--session-id <id>（认领已持久化 Session；未知 id 时 dsh 写 error 事件并 exit 1）。',
+    'cancel=本地 killTree；dsh 进程即执行体，无远端可收。',
+    'steer=无（CliAdapter 契约里没有 steer 钩子）。',
+    'dsh 无本地安装：探测器探的是运行器 npx 的版本，不是 dsh 的版本（别混）。',
+  ],
+  docAnchor: 'DeepSeek Harness (dsh)',
+};

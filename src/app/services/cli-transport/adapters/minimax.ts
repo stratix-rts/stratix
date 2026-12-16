@@ -67,6 +67,11 @@ import {
   type SpawnOptions,
   type TransportEvent,
 } from '../transport';
+import {
+  compatFixture,
+  legacyFixture,
+  type AdapterCapabilityDeclaration,
+} from './capability';
 
 // ============================================================================
 // 启动常量（adapter 与 detector 共用同一份 —— 禁止两处漂移）
@@ -470,3 +475,47 @@ export function createMinimaxAdapter(options: MinimaxAdapterOptions = {}): CliAd
 function isPositiveFinite(value: number | undefined): boolean {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
+
+/**
+ * **能力声明**（@since task_1797400632662_18）—— 本文件这一版 adapter 的能力等级。
+ *
+ * 口径（逐条对应上面的实现，不是愿望）：
+ *   - 流式：outputMode='jsonl' ⇒ 逐行机器事件（mcode exec --output-format stream-json）；
+ *   - schema：CLI 侧**有** `--output-schema <schema>`（mcode exec --help 0.8.3 实读，
+ *     归档于 reports/agent-compat/task-217-01/probe.json 的 vendors.minimax.calls.MCODE4），
+ *     但本 adapter **不传**它 ⇒ 只能是 not-wired；
+ *   - resume：buildArgs 把 sessionId 透传给 `exec --session <id>`；
+ *   - cancel：只有本地杀进程树；
+ *   - steer：没有这个钩子。
+ *
+ * ⚠️ 认证面：**blocked**（不是 unsupported）—— mcode 本机无登录态，
+ *   `mcode exec` exit 3 并要求 `mcode login`；凭据值全程未读取 / 未复制。
+ */
+export const MINIMAX_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
+  kind: 'minimax',
+  binary: 'mise',
+  streaming: 'line-events',
+  schema: 'cli-supported-not-wired',
+  resume: 'session-id-flag',
+  resumeFlag: '--session',
+  cancel: 'local-kill',
+  steer: 'none',
+  cliVersion: '0.8.3',
+  evidence: [
+    compatFixture('mcode-0.8.3-version.txt'),
+    compatFixture('mcode-0.8.3-exec-help.txt'),
+    legacyFixture('mcode-exec-nocredentials-0.8.3.txt'),
+    'reports/agent-compat/task-217-01/probe.json',
+    'src/app/__tests__/cli-transport-adapters.test.ts',
+  ],
+  notes: [
+    '流式=逐行 JSONL（mcode exec --output-format stream-json）。',
+    'schema=not-wired：CLI 有 --output-schema（help 实读），adapter 不接线。',
+    'resume=exec --session <id>（session id 原样透传；本轮无登录态未实测续接）。',
+    'cancel=本地 killTree；无远端执行体可收。',
+    'steer=无（CliAdapter 契约里没有 steer 钩子）。',
+    '认证=blocked：mcode 无登录态，真实执行为 exit 3（要求 mcode login）；凭据值未读取。',
+    'mcode 无本地安装：探测器探的是启动器 mise 的路径 + mcode 自身的版本（0.8.3）。',
+  ],
+  docAnchor: 'MiniMax Code (mcode)',
+};

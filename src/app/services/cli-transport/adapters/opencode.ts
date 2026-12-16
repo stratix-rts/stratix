@@ -34,6 +34,11 @@ import {
   type TransportEvent,
 } from '../transport';
 
+import {
+  compatFixture,
+  type AdapterCapabilityDeclaration,
+} from './capability';
+
 /** serve 探测结果。 */
 export interface ServeProbeResult {
   readonly ok: boolean;
@@ -185,3 +190,44 @@ export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): Cli
     },
   };
 }
+
+/**
+ * **能力声明**（@since task_1797400632662_18）—— 本文件这一版 adapter 的能力等级。
+ *
+ * 口径（逐条对应上面的实现，不是愿望）：
+ *   - 流式：outputMode='jsonl' ⇒ 逐行机器事件（`run --format json` 的事件行）；
+ *   - schema：opencode 2.5.1 的 `run --help` **没有**任何 JSON Schema 旗标 ⇒ unsupported；
+ *   - resume：buildArgs 把 sessionId 透传给 `--session <id>`（会话由 server 侧持久化）；
+ *   - cancel：只有本地杀进程树；
+ *   - steer：没有这个钩子。
+ *
+ * ⚠️ 已知事实漂移（**未改码**，见本单报告的诚实清单）：本机 opencode 2.5.1 的
+ *   `run` 子命令**没有 `--attach`**（改用 `--server <url>` / `--standalone`），
+ *   而本 adapter 在探测到 serve 端口时仍拼 `--attach` ⇒ 该降级路径在 2.5.1 上会失败。
+ *   本单只补「能力声明 + 契约钉子」，不改 adapter 的运行时行为（改它要另开一单并真机复验）。
+ */
+export const OPENCODE_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
+  kind: 'opencode',
+  binary: 'opencode',
+  streaming: 'line-events',
+  schema: 'unsupported',
+  resume: 'session-id-flag',
+  resumeFlag: '--session',
+  cancel: 'local-kill',
+  steer: 'none',
+  cliVersion: '2.5.1',
+  evidence: [
+    compatFixture('opencode-2.5.1-version.txt'),
+    compatFixture('opencode-2.5.1-run-help.txt'),
+    'src/app/__tests__/cli-transport-adapters.test.ts',
+  ],
+  notes: [
+    '流式=逐行 JSONL（事件信封两家族都认：扁平 type= 与 SDK properties.part）。',
+    'schema=unsupported：opencode 2.5.1 的 run --help 里没有 JSON Schema 旗标（help 实读）。',
+    'resume=--session <id>（会话由 server 侧持久化；adapter 不改写 id）。',
+    'cancel=本地 killTree；无远端执行体可收。',
+    'steer=无（CliAdapter 契约里没有 steer 钩子）。',
+    '已知漂移：2.5.1 无 --attach（见上方注释）；本单只声明事实、不改码。',
+  ],
+  docAnchor: 'OpenCode',
+};
