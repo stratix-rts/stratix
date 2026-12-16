@@ -32,6 +32,12 @@
  *   失败语境**被采纳 —— 采纳后这条 error 即终局（取代 nonzero_exit），让配额耗尽能进既有熔断；
  *   退出码为 0 时绝不采纳（成功就是成功，不许翻成限流）。
  *
+ * run 上下文（@since task_1797448002479_1，Agent 兼容 P0-4 / AGENT-COMPAT §7.3/§7.4/§7.6）：
+ *   调用方经 `SpawnOptions.runId` 启用 ⇒ 流首多一条 `accepted` 受理事件（进程**已拉起**才发 ——
+ *   受理 ≠ 完成，done/error 才是 settle）、出流事件在 independentEventPump **单点**统一盖
+ *   `runId` + `seq`（严格从 1 递增，全部事件一条不漏）、失败 error 在失败点自报 `phase`；
+ *   缺省 ⇒ 流形状与本段引入前逐字节一致（增强缺席 = 零行为变更）。
+ *
  * 失败后诊断（@since task_253）：adapter 可选地提供 `diagnoseFailure(context)` —— 在
  *   「进程非 0 退出、且没有被上面任何一条更具体的判定抢先命中」的失败语境里，
  *   给它一次**有界**（默认 2s）机会去读 CLI 自己的日志取证（stdout/stderr 里可能一个字都没有）。
@@ -115,6 +121,7 @@ import {
   type RemoteStopHooks,
   type SpawnOptions,
   type TransportEvent,
+  type TransportPhase,
   type TransportUsage,
   type TransportUsageFields,
   type WorkspaceGitActivity,
@@ -831,6 +838,11 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
   };
 
   async function* run(prompt: string, options: SpawnOptions): AsyncGenerator<TransportEvent> {
+    // —— run 上下文（@since task_1797448002479_1）—— 非空 runId = 启用（口径见文件头「run 上下文」）。
+    const runContext = options.runId ?? '';
+    /** 失败相位字段：仅启用 run 上下文时盖上 ⇒ 未启用时事件对象形状逐字节不变。 */
+    const phaseField = (phase: TransportPhase): { readonly phase?: TransportPhase } =>
+      runContext === '' ? {} : { phase };
     // —— 准备（可失败：prepare 里做端口探测等）——
     let effective = options;
     if (adapter.prepare) {
@@ -841,6 +853,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           type: 'error',
           message: `准备阶段失败：${describe(error)}`,
           code: 'spawn_failed',
+          ...phaseField('prepare'),
         };
         return;
       }
@@ -866,7 +879,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     //   不拉起子进程（否则 CLI 会以 exit=1 + 一句 mise WARN 收场，根因被 stderr 截断吃掉）。
     //   失败码沿用 spawn_failed（拉起失败那一档）；消息里直接写着「tracked-configs 目录不可写」。
     if (envAssembly.blocked) {
-      yield { type: 'error', message: envAssembly.blocked.reason, code: 'spawn_failed' };
+      yield { type: 'error', message: envAssembly.blocked.reason, code: 'spawn_failed', ...phaseField('prepare') };
       return;
     }
     const env = executionEnvironment
@@ -904,8 +917,18 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         ...(sandbox ? { sandbox } : {}),
       });
     } catch (error) {
-      yield { type: 'error', message: `拉起 ${adapter.binary} 失败：${describe(error)}`, code: 'spawn_failed' };
+      yield { type: 'error', message: `拉起 ${adapter.binary} 失败：${describe(error)}`, code: 'spawn_failed', ...phaseField('launch') };
       return;
+    }
+
+    // —— 受理回执（@since task_1797448002479_1 / AGENT-COMPAT §7.3）——
+    //   进程**已拉起**才发 accepted：受理 ≠ 完成（done 才是成功 settle，error 才是失败 settle）。
+    //   未启用 run 上下文 ⇒ 不发这条事件（流首形状与今天逐字节一致）。
+    if (runContext !== '') {
+      yield {
+        type: 'accepted',
+        receipt: { status: 'accepted', runId: runContext, kind: adapter.kind, binary: adapter.binary, startedAt },
+      };
     }
 
     // —— 死亡取证（@since task_1797237493981_51）——
@@ -1840,7 +1863,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           // —— R5 留证：限流终局也带死亡来源链 ——
           //   deathChain 是**独立字段**：事件正文（message / evidence / 限流四件套）逐字不变，
           //   上层不认识这个字段时原样忽略（旧消费方零影响）。
-          yield { ...event, deathChain: formatDeathSourceChain(assembleRateLimitChain()) };
+          yield { ...event, deathChain: formatDeathSourceChain(assembleRateLimitChain()), ...phaseField('running') };
           return; // 本批到此为止（后面的事件不再上送）
         }
         if (!admitOutputEvent()) continue;
@@ -1907,7 +1930,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
               // 预算已终止：统一由下方终止原因收尾。
             } else {
               failed = true;
-              yield { type: 'error', message: '无法解析 CLI 的 JSON 输出', code: 'cli_error' };
+              yield { type: 'error', message: '无法解析 CLI 的 JSON 输出', code: 'cli_error', ...phaseField('running') };
             }
           }
         }
@@ -1971,7 +1994,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         //   只对**成对提供**中止钩子的 adapter 生效；没有钩子的 adapter 这条 error **逐字不变**。
         const stopHooks = getRemoteStopHooks(adapter);
         if (!stopHooks) {
-          yield { type: 'error', message, code: terminateReason, deathChain };
+          yield { type: 'error', message, code: terminateReason, deathChain, ...phaseField('running') };
           return;
         }
         let note: string;
@@ -1996,6 +2019,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           message: `${message.replace('已终止进程', '已终止本地 CLI 进程')}；${note}`,
           code: terminateReason,
           deathChain,
+          ...phaseField('running'),
         };
         return;
       }
@@ -2021,6 +2045,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
             `${PROCESS_EXIT_DRAIN_TIMEOUT_MS}ms stdio 仍未排干，已强杀残留进程树`,
           code: exitCode === 0 ? 'cli_error' : 'nonzero_exit',
           deathChain,
+          ...phaseField('settling'),
         };
         return;
       }
@@ -2045,7 +2070,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           })
         );
         // deathChain 是独立字段：限流事件正文（含 task_268 的 evidence）逐字不变。
-        yield { ...stderrRateLimits[0], deathChain };
+        yield { ...stderrRateLimits[0], deathChain, ...phaseField('settling') };
         return;
       }
 
@@ -2090,7 +2115,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
                 rateLimitedAdopted: true,
               })
             );
-            yield { ...diagnosed, deathChain };
+            yield { ...diagnosed, deathChain, ...phaseField('settling') };
             return;
           }
         }
@@ -2137,6 +2162,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           }),
           code: 'nonzero_exit',
           deathChain,
+          ...phaseField('settling'),
         };
         return;
       }
@@ -2182,7 +2208,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     spawn: (prompt, options) => independentEventPump(run(prompt, options ?? {}), (error) => {
       logger(`[cli-transport] ${adapter.kind} 事件泵异常：${describe(error)}`);
       return { type: 'error', message: `CLI 事件泵失败：${describe(error)}`, code: 'cli_error' };
-    }),
+    }, options?.runId),
   };
 }
 
@@ -2229,15 +2255,24 @@ async function* linesUntilProcessExit(
 /**
  * 把生产协程与调用方的 `next()` 解耦：stdout 的读取、退出裁决和 idle 计时不能被
  * 一次业务事件消费拖住。队列只缓冲已经产生的完整事件，不丢、不截断、不重排。
+ *
+ * run 上下文盖戳（@since task_1797448002479_1）：泵是本轮**全部**事件的唯一出口 ⇒
+ *   在这里单点盖 `runId` + `seq`，终局 / 限流 / 泵兜底错误一条不漏；未启用时原样透传
+ *   （同一个对象引用出去，旧断言逐字节不变）。
  */
 function independentEventPump(
   source: AsyncIterable<TransportEvent>,
-  onError: (error: unknown) => TransportEvent
+  onError: (error: unknown) => TransportEvent,
+  /** 本轮运行 id：非空 ⇒ 出流事件统一盖 runId + seq（口径见文件头「run 上下文」）。 */
+  runId?: string
 ): AsyncIterable<TransportEvent> {
   return {
     [Symbol.asyncIterator](): AsyncIterator<TransportEvent> {
       const sourceIterator = source[Symbol.asyncIterator]();
       const queue: TransportEvent[] = [];
+      // —— run 上下文计数器（@since task_1797448002479_1）—— 单一计数器、严格从 1 递增
+      //   （accepted receipt 是流内第 1 条）⇒ 无重复、无乱序；泵是唯一出口，谁也绕不过它。
+      let seq = 0;
       let ended = false;
       let wake: (() => void) | undefined;
       const notify = (): void => {
@@ -2266,7 +2301,14 @@ function independentEventPump(
           while (queue.length === 0 && !ended) {
             await new Promise<void>((resolve) => { wake = resolve; });
           }
-          if (queue.length > 0) return { done: false, value: queue.shift() as TransportEvent };
+          if (queue.length > 0) {
+            const value = queue.shift() as TransportEvent;
+            // —— run 上下文盖戳（@since task_1797448002479_1）—— 非空 runId ⇒ 每条出流事件
+            //   带 runId + seq；未启用 ⇒ **原对象原样**出流（旧断言 / 旧消费方逐字节不变）。
+            if (!runId) return { done: false, value };
+            const stamped: TransportEvent = { ...value, runId, seq: ++seq };
+            return { done: false, value: stamped };
+          }
           return { done: true, value: undefined };
         },
         async return(): Promise<IteratorResult<TransportEvent>> {
