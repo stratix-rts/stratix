@@ -216,6 +216,9 @@ import { bindAtlasAgentMoveCommands } from '../../hud/lib/atlas-move-command';
 import type { CopilotToolbarPort } from '../../hud/panels/copilot-toolbar-model';
 // 项目抽屉（task_226 / S6-2b）：Atlas 页下线后添加项目 / 归档 / 待分配 Agent 的管理入口（组件在 S6-1 交付）。
 import { mountProjectDrawer, PROJECT_DRAWER_OPEN_EVENT, type ProjectDrawerOpenDetail } from '../../hud/panels/project-drawer';
+// 泳道编排视图（task_1797434559915_12 · docs/PRODUCT-task-cards.md §5/§7）：
+// 多段编排的泳道时序图。挂 #hud-side（主屏每次重绘都重写 #hud-root），入口是任务看板头栏的『编排』按钮。
+import { mountSwimlane } from '../../hud/panels/swimlane';
 // 大厅面板（@since v3.3，task_188 / M1-14）：副本卡片网格 —— 大厅态的 HUD 面。
 import { levelUpToastText } from '../../hud/screens/appearance-unlock-catalog';
 // 轻引导的启动判定按端口类型取读口 / 写口（@since task_212_02）：端口上两个方法是**可选**的，
@@ -926,6 +929,22 @@ async function boot(): Promise<void> {
   // #hud-root，挂里面会被抹掉），端口复用 atlasPort（结构兼容 ProjectDrawerPort），开关经主屏的
   // ProjectDrawerTogglePort 与顶栏「项目」按钮对接。
   const projectDrawer = mountProjectDrawer({ ...adapter, port: atlasPort }, hudSide);
+  // ===== 泳道编排视图（task_1797434559915_12 · PRODUCT-task-cards §5/§7）=====
+  // 泳道是**独立视图**：不挤占主界面常驻区（§7 明写），挂 #hud-side 的覆盖层，按需打开。
+  // 读口复用 taskBoard —— 同一台 service 的**同一批**任务结果信封（§3 铁律：不另建展示状态）。
+  // 入口在任务看板头栏的『编排』按钮（DOM 事件 SWIMLANE_TOGGLE_EVENT）⇒ 这里只负责把元素挂上 + 给读口。
+  const swimlane = mountSwimlane({
+    port: taskBoard,
+    subscribe: (handler) => adapter.subscribe(handler),
+  }, hudSide);
+  // 抽屉上沿同项目抽屉：顶栏实测高 + 8px（窄屏顶栏换行时按实测值让位）。
+  const syncSwimlaneTop = (): void => {
+    const topbarHeight = document.querySelector('.hud-topbar')?.getBoundingClientRect().height;
+    const top = (topbarHeight && topbarHeight > 0 ? topbarHeight : TOPBAR_METRICS.heightPx) + 8;
+    swimlane.element.style.setProperty('--swimlane-top', `${Math.round(top)}px`);
+  };
+  syncSwimlaneTop();
+  window.addEventListener('resize', syncSwimlaneTop);
   // Esc 关闭后把焦点还给顶栏「项目」按钮：主屏每次重绘都会换掉按钮元素 ⇒ 给取元素的函数，Esc 那一刻才取；
   // 可聚焦的是 strat-button 内层的 <button>（宿主本身没有 tabindex），取不到内层才退回宿主。
   projectDrawer.element.returnFocusTo = () => {
@@ -2674,6 +2693,9 @@ async function boot(): Promise<void> {
       projectDrawerTopObserver?.disconnect();
       window.removeEventListener('resize', syncProjectDrawerTop);
       projectDrawer.unmount();
+      // 泳道编排视图（task_1797434559915_12）：卸元素（内部退订状态订阅与事件监听）+ 摘 resize 监听。
+      window.removeEventListener('resize', syncSwimlaneTop);
+      swimlane.unmount();
       // M0 单任务回放：停唯一播放计时器、发 reset 清表现层并退演示订阅。
       demoPlayback.unmount();
       // 模式状态条（task_117）：卸宿主（退订两个端口 + 撤版面让位变量）。
