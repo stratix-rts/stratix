@@ -199,12 +199,18 @@ npx jest --silent --maxWorkers=4 --testPathIgnorePatterns "/node_modules/" "/dis
 ## 五、改动清单
 
 ```text
-src/stratix-gateway/service/boot.ts                                  | +38 -3   （项目身份解析口 + 切接线）
-src/stratix-gateway/service/__tests__/atlas-agent-move.test.ts       | +47 -3  （新守卫 1 例 + 夹具可调项 2 个）
-src/app/__tests__/project-context-loader.test.ts                      | +4 -1   （仓根不再取 cwd）
-tests/runtime/demo-mode.test.ts                                       | +3 -1   （夹具路径不再取 cwd）
-reports/weak-model/cwd-fallback-20261216.md                          | 新增（本报告）
+$ git show --stat --format= 2fcb0db3
+ reports/weak-model/cwd-fallback-20261216.md        | 228 +++++++++++++++++++++
+ src/app/__tests__/project-context-loader.test.ts   |   5 +-
+ .../service/__tests__/atlas-agent-move.test.ts     |  58 +++++-
+ src/stratix-gateway/service/boot.ts                |  39 +++-
+ tests/runtime/demo-mode.test.ts                    |   4 +-
+ 5 files changed, 328 insertions(+), 6 deletions(-)
 ```
+
+- `boot.ts`：项目身份解析口 `resolveProjectRoot` + 把项目契约块的 root 切到它。
+- `atlas-agent-move.test.ts`：新守卫 1 例 + 夹具可调项 2 个（`HarnessOptions`）。
+- `project-context-loader.test.ts` / `demo-mode.test.ts`：仓根 / 夹具路径不再取 `process.cwd()`。
 
 未改：任务状态机、MCP 工具面、`resolveDispatchRoot`（执行根）、`resolveDispatchInstanceId`（归属口径）、
 `character-record.ts` / `instance-scope.ts` 的读写口径、schema 与任何既有断言的期望值。
