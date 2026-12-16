@@ -32,6 +32,11 @@ import {
   type TransportEvent,
 } from '../transport';
 
+import {
+  compatFixture,
+  type AdapterCapabilityDeclaration,
+} from './capability';
+
 /** 会话 id：codex 的语义是 thread id / session id，原样透传。 */
 export function parseCodexLine(line: string): readonly TransportEvent[] {
   const event = tryParseJson(line);
@@ -175,3 +180,39 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): CliAdapte
     },
   };
 }
+
+/**
+ * **能力声明**（@since task_1797400632662_18）—— 本文件这一版 adapter 的能力等级。
+ *
+ * 口径（逐条对应上面的实现，不是愿望）：
+ *   - 流式：outputMode='jsonl' ⇒ 逐行机器事件（新 `type/item.*` 与旧 `msg.*` 两代都认）；
+ *   - schema：CLI 侧**有** `--output-schema <FILE>`（codex exec --help 0.178.0 实读），
+ *     但本 adapter **不传**它 ⇒ 只能是 not-wired；
+ *   - resume：buildArgs 把 sessionId 透传给 `exec resume <id>`；
+ *   - cancel：只有本地杀进程树；
+ *   - steer：没有这个钩子。
+ */
+export const CODEX_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
+  kind: 'codex',
+  binary: 'codex',
+  streaming: 'line-events',
+  schema: 'cli-supported-not-wired',
+  resume: 'session-id-flag',
+  resumeFlag: 'resume',
+  cancel: 'local-kill',
+  steer: 'none',
+  cliVersion: '0.178.0',
+  evidence: [
+    compatFixture('codex-0.178.0-version.txt'),
+    compatFixture('codex-0.178.0-exec-help.txt'),
+    'src/app/__tests__/cli-transport-adapters.test.ts',
+  ],
+  notes: [
+    '流式=逐行 JSONL（rollout v2 的 type/item.* 与旧 msg.* 双代兼容）。',
+    'CLI 有 --output-schema（help 实读），adapter 不接线 ⇒ 声明为 not-wired。',
+    'resume=exec resume <id>（session id 原样透传）。',
+    'cancel=本地 killTree；codex 进程即执行体，无远端可收。',
+    'steer=无（CliAdapter 契约里没有 steer 钩子）。',
+  ],
+  docAnchor: 'Codex CLI',
+};

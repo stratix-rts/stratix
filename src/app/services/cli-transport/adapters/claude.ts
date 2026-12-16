@@ -48,6 +48,12 @@ import {
   type TransportEvent,
 } from '../transport';
 
+import {
+  compatFixture,
+  legacyFixture,
+  type AdapterCapabilityDeclaration,
+} from './capability';
+
 /** 权限模式。默认 bypassPermissions（headless 无 TTY，交互式确认必然失败）。 */
 export type ClaudePermissionMode = 'bypassPermissions' | 'acceptEdits' | 'default';
 
@@ -667,3 +673,42 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): CliAdap
     },
   };
 }
+
+/**
+ * **能力声明**（@since task_1797400632662_18）—— 本文件这一版 adapter 的能力等级。
+ *
+ * 口径（逐条对应上面的实现，不是愿望）：
+ *   - 流式：outputMode='jsonl' ⇒ 逐行机器事件；
+ *   - schema：CLI 侧**有** `--json-schema`（claude --help 2.1.348 实读），
+ *     但本 adapter **不传**它（SpawnOptions 里没有 schema 入参）⇒ 只能是 not-wired；
+ *   - resume：buildArgs 把 sessionId 原样透传给 `--resume`（UUID 语义）；
+ *   - cancel：只有本地杀进程树（没有远端执行体可收）；
+ *   - steer：没有这个钩子。
+ *
+ * 契约测试会从**代码**反推这些等级（改码不改声明 ⇒ 红；改声明不改码 ⇒ 红）。
+ */
+export const CLAUDE_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
+  kind: 'claude-code',
+  binary: 'claude',
+  streaming: 'line-events',
+  schema: 'cli-supported-not-wired',
+  resume: 'session-id-flag',
+  resumeFlag: '--resume',
+  cancel: 'local-kill',
+  steer: 'none',
+  cliVersion: '2.1.348',
+  evidence: [
+    compatFixture('claude-code-2.1.348-version.txt'),
+    compatFixture('claude-code-2.1.348-help.txt'),
+    legacyFixture('claude-stream-json-2.1.337-glm-5.3-flash.jsonl'),
+    'src/app/__tests__/cli-transport-adapters.test.ts',
+  ],
+  notes: [
+    '流式=逐行 JSONL（system/assistant/user/result 四类事件）。',
+    'CLI 有 --json-schema（help 实读），adapter 不接线 ⇒ 声明为 not-wired，不谎称已支持。',
+    'resume=--resume <uuid>（session id 原样透传）。',
+    'cancel=本地 killTree；无远端执行体（claude 进程即执行体）。',
+    'steer=无（CliAdapter 契约里没有 steer 钩子）。',
+  ],
+  docAnchor: 'Claude Code',
+};

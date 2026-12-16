@@ -69,6 +69,12 @@ import {
   type TransportEvent,
 } from '../transport';
 
+import {
+  compatFixture,
+  legacyFixture,
+  type AdapterCapabilityDeclaration,
+} from './capability';
+
 /**
  * 解析 kimi 的**旧 text / 整段 JSON** 输出（兼容面；默认执行面已不用它）。
  * why 还认 JSON：kimi 在某些配置下会吐 JSON（结构化弱但不是没有）——
@@ -451,3 +457,40 @@ export function createKimiAdapter(options: KimiAdapterOptions = {}): CliAdapter 
     },
   };
 }
+
+/**
+ * **能力声明**（@since task_1797400632662_18）—— 本文件这一版 adapter 的能力等级。
+ *
+ * 口径（逐条对应上面的实现，不是愿望）：
+ *   - 流式：普通 worker 缺省即 `--output-format stream-json` ⇒ 逐行机器事件
+ *     （text 兼容面还在，但不再是默认执行面）；
+ *   - schema：kimi 2.10.1 的 `--help` 里**没有** JSON Schema 旗标 ⇒ unsupported；
+ *   - resume：buildArgs 把 sessionId 透传给 `--session <id>`；
+ *   - cancel：只有本地杀进程树；
+ *   - steer：没有这个钩子。
+ */
+export const KIMI_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
+  kind: 'kimi',
+  binary: 'kimi',
+  streaming: 'line-events',
+  schema: 'unsupported',
+  resume: 'session-id-flag',
+  resumeFlag: '--session',
+  cancel: 'local-kill',
+  steer: 'none',
+  cliVersion: '2.10.1',
+  evidence: [
+    compatFixture('kimi-2.10.1-version.txt'),
+    compatFixture('kimi-2.10.1-help.txt'),
+    legacyFixture('kimi-stream-json-2.9.0.jsonl'),
+    'src/app/__tests__/cli-transport-adapters.test.ts',
+  ],
+  notes: [
+    '流式=逐行 JSONL（普通 worker 缺省 stream-json；text 兼容面保留但非默认）。',
+    'schema=unsupported：kimi 2.10.1 --help 无 JSON Schema 旗标（help 实读）。',
+    'resume=--session <id>（session id 原样透传）。',
+    'cancel=本地 killTree；无远端执行体可收。',
+    'steer=无（CliAdapter 契约里没有 steer 钩子）。',
+  ],
+  docAnchor: 'Kimi CLI',
+};

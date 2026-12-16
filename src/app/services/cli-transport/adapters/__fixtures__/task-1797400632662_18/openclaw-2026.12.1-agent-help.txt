@@ -1,0 +1,61 @@
+
+OpenClaw 2026.12.1 (6a27c35) — All your chats, one OpenClaw.
+
+Usage: openclaw agent [options] [command]
+
+Run an agent turn via the Gateway (use --local for embedded)
+
+Options:
+  --agent <id>               Agent id (overrides routing bindings)
+  --channel <channel>        Delivery channel:
+                             last|telegram|whatsapp|discord|irc|googlechat|slack|signal|imessage|feishu|nostr|buzz|msteams|mattermost|nextcloud-talk|matrix|raft|a2a|line|zalo|clickclack|x|zalouser|sms|synology-chat|tlon|qa-channel|reef|twitch
+                             (omit to use the main session channel)
+  --deliver                  Send the agent's reply back to the selected channel
+                             (default: false)
+  -h, --help                 Display help for command
+  --json                     Output result as JSON (default: false)
+  --local                    Run the embedded agent locally using configured
+                             provider credentials or local CLI logins (default:
+                             false)
+  -m, --message <text>       Message body for the agent
+  --message-file <path>      Read UTF-8 from a file, or - for stdin (max 4 MiB)
+  --model <id>               Model override for this run (provider/model or
+                             model id)
+  --reply-account <id>       Delivery account id override
+  --reply-channel <channel>  Delivery channel override (separate from routing)
+  --reply-to <target>        Delivery target override (separate from session
+                             routing)
+  --session-id <id>          Use an explicit session id
+  --session-key <key>        Explicit session key (agent:<id>:<key>, or scoped
+                             to --agent)
+  -t, --to <number>          Recipient number in E.164 used to derive the
+                             session key
+  --thinking <level>         Thinking level: off | minimal | low | medium | high
+                             | xhigh | adaptive | max | ultra where supported
+  --timeout <seconds>        Per-attempt deadline in seconds (default
+                             agents.defaults.timeoutSeconds, 48 hours; 0
+                             disables it)
+  --verbose <on|off>         Persist agent verbose level for the session
+
+Commands:
+  exec                       Run one isolated headless embedded agent turn
+
+Examples:
+  openclaw agent --to +15555550123 --message "status update"
+    Start a new session.
+  openclaw agent --agent ops --message "Summarize logs"
+    Use a specific agent.
+  openclaw agent --agent ops --message-file ./task.md
+    Read a multiline message file.
+  openclaw agent --session-key agent:ops:incident-42 --message "Summarize status"
+    Target an exact session key.
+  openclaw agent --session-id 1234 --message "Summarize inbox" --thinking medium
+    Target a session with explicit thinking level.
+  openclaw agent --to +15555550123 --message "Trace logs" --verbose on --json
+    Enable verbose logging and JSON output.
+  openclaw agent --to +15555550123 --message "Summon reply" --deliver
+    Deliver reply.
+  openclaw agent --agent ops --message "Generate report" --deliver --reply-channel slack --reply-to "#reports"
+    Send reply to a different channel/target.
+
+Docs: https://docs.openclaw.ai/cli/agent

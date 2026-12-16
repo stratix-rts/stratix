@@ -33,6 +33,12 @@ import {
   type DetectedAgent,
 } from '../../core/types';
 
+import {
+  observeAuthStatus,
+  type AuthObservation,
+  type ExistsFn,
+} from './agent-detector-auth';
+
 // minimax 的启动常量（启动器 / mcode 版本 argv）—— 直接引叶子模块，避免与 cli-transport/index 形成环。
 import {
   MINIMAX_LAUNCHER_BINARY,
@@ -152,6 +158,21 @@ export interface DetectAgentOptions {
   readonly timeoutMs?: number;
   /** 找二进制的命令；缺省按平台取（win32 用 where，其余用 which）。 */
   readonly whichCommand?: string;
+  /**
+   * 时钟（@since task_1797400632662_18）—— 探测耗时的取值口。
+   * why 要注入：探测耗时是**断言**的一部分（逐阶段记账），单测得能稳定复现；
+   *   真机上用 Date.now() 即可（进程内单调够用，跨时钟回拨不在本单射程内）。
+   */
+  readonly now?: () => number;
+  /**
+   * 存在性判定器（@since task_1797400632662_18）—— 认证观测只查「文件在不在」。
+   * 缺省 = fs.existsSync；单测注入假实现 ⇒ **绝不真碰用户家目录**。
+   */
+  readonly existsFn?: ExistsFn;
+  /** 环境（认证观测只看「变量名在不在」，绝不读值）；缺省 = process.env。 */
+  readonly env?: NodeJS.ProcessEnv;
+  /** home 目录（解析 `~/` 前缀）；缺省 = os.homedir()。 */
+  readonly homeDir?: string;
 }
 
 /** 超时哨兵：与「命令执行失败」区分开（两者都走异常路径，但不是一回事）。 */
@@ -232,17 +253,25 @@ function firstNonEmptyLine(output: string): string | null {
 // 安装来源分类（纯函数；task_217_02_01 读侧合同）
 // ============================================================================
 
-/** 安装来源词表：由**启动路径事实**分类，不凭文档断言、不硬编码某台机器的布局。 */
+/**
+ * 安装来源词表：由**启动路径事实**分类，不凭文档断言、不硬编码某台机器的布局。
+ *
+ * @since task_1797400632662_18：补 `omarchy`（omarchy 自带的 CLI 落 /usr/share/omarchy/bin/），
+ *   并把 `other` 的口径写死成「PATH 兜底」—— 路径在 PATH 里能找到、但不属于任何已知托管布局
+ *   （用户自装 / 手写 wrapper），来源**未定**，调用方按 unknown 处理。
+ */
 export type InstallSourceKind =
+  /** omarchy 自带的 CLI（/usr/share/omarchy/bin/ 一族）。 */
+  | 'omarchy'
   /** mise 管理的安装（installs / shims / command-wrappers 路径）。 */
   | 'mise'
-  /** 系统路径（/usr/bin、/usr/local/bin、/bin 等）。 */
+  /** 系统路径（/usr/bin、/usr/local/bin、/bin 等）—— 本机多为发行版包（如 mise-bin）。 */
   | 'system-path'
   /** npx 运行器（dsh 这类按需拉包执行的入口）。 */
   | 'npx-runner'
   /** npm 包 bin（node_modules/.bin，且不在 mise 之下）。 */
   | 'npm-global'
-  /** 路径存在但不属于任何已知模式 —— 来源未定，调用方按 unknown 处理。 */
+  /** PATH 兜底：路径能执行，但不属于任何已知托管布局 —— 来源未定，调用方按 unknown 处理。 */
   | 'other';
 
 /** 安装来源分类结论。kind=null = 没有路径可分类（未装 / 未定位到）。 */
@@ -263,13 +292,23 @@ const SYSTEM_PATH_PREFIXES: readonly string[] = [
 ];
 
 /**
+ * omarchy 自带 CLI 的路径特征。
+ * 判定依据（本机可核实）：omarchy 的发行目录是 `/usr/share/omarchy/`，它自带的命令在
+ * `/usr/share/omarchy/bin/`（omarchy / omarchy-agent-* 一族）；用户级变体在
+ * `~/.local/share/omarchy/bin/`。
+ * why 排在 mise 之前：omarchy 的 bin 目录里也可能出现 mise 装的 wrapper，
+ *   但「omarchy 发行目录」是更具体的来源事实，先判它。
+ */
+const OMARCHY_PATH_MARKERS: readonly string[] = ['/usr/share/omarchy/', '/.local/share/omarchy/'];
+
+/**
  * 从 which 给出的启动路径分类安装来源。
  * why 只看**启动路径文本**、坚决不 readlink：which 给出的路径本身就是「启动入口」事实；
  *   跟随符号链接会把 wrapper（mise shim / command-wrapper）一路解析到分发器，
  *   反而把来源搞错（例：把 `~/.local/share/mise/shims/kimi` readlink 成 mise 自身的二进制，
  *   得出「装在 /usr/bin/mise」这种荒谬结论）。启动入口 = 用户实际会跑的那个路径。
  * why 顺序固定：同一物理路径可能命中多条模式（如 mise installs 下的 node_modules/.bin），
- *   先判更具体的来源（npx 入口 → mise → npm bin → 系统路径），后到的不覆盖先到的。
+ *   先判更具体的来源（npx 入口 → omarchy → mise → npm bin → 系统路径），后到的不覆盖先到的。
  */
 export function classifyInstallSource(path: string | null | undefined): InstallSourceClassification {
   if (typeof path !== 'string' || path.length === 0) return { kind: null, note: null };
@@ -279,6 +318,9 @@ export function classifyInstallSource(path: string | null | undefined): InstallS
   const basename = segments[segments.length - 1] ?? '';
   if (basename === 'npx') {
     return { kind: 'npx-runner', note: 'npx 运行器路径（按需拉包执行的入口）' };
+  }
+  if (OMARCHY_PATH_MARKERS.some((marker) => normalized.includes(marker))) {
+    return { kind: 'omarchy', note: 'omarchy 发行目录自带的 CLI（/usr/share/omarchy/bin/ 一族）' };
   }
   if (
     normalized.includes('/.local/share/mise/') ||
@@ -293,7 +335,7 @@ export function classifyInstallSource(path: string | null | undefined): InstallS
   if (SYSTEM_PATH_PREFIXES.some((prefix) => normalized.startsWith(prefix))) {
     return { kind: 'system-path', note: '系统路径（/usr*/bin、/bin 等）' };
   }
-  return { kind: 'other', note: '路径不属于已知来源模式（mise / 系统 / npm / npx）' };
+  return { kind: 'other', note: 'PATH 兜底：路径不属于已知托管布局（mise / omarchy / 系统 / npm / npx）' };
 }
 
 // ============================================================================
@@ -317,16 +359,26 @@ const SECRET_PATTERNS: readonly RegExp[] = [
 ];
 
 /**
+ * 把一段文本里的**秘密形状**整段涂掉（其余内容保留，不截断）。
+ * why 单列一个函数（@since task_1797400632662_18）：探测记录落盘前要对**整份 JSON** 再过一遍
+ *   脱敏 —— 单行诊断的脱敏只覆盖「每阶段一条摘要」，覆盖不到版本输出 / 路径等其它字段。
+ */
+export function redactSecretShapedText(text: string): string {
+  let safe = text;
+  for (const pattern of SECRET_PATTERNS) {
+    safe = safe.replace(pattern, '[redacted]');
+  }
+  return safe;
+}
+
+/**
  * 把一段外部输出压成**有界、脱敏**的单行诊断。
  * 口径：只取首个非空行 → 秘密形状整段涂掉 → 超长截断（尾部加省略号）。
  */
 export function sanitizeDiagnosticLine(text: string): string | null {
   const line = firstNonEmptyLine(text);
   if (!line) return null;
-  let safe = line;
-  for (const pattern of SECRET_PATTERNS) {
-    safe = safe.replace(pattern, '[redacted]');
-  }
+  const safe = redactSecretShapedText(line);
   return safe.length > MAX_PROBE_DIAGNOSTIC_LEN ? `${safe.slice(0, MAX_PROBE_DIAGNOSTIC_LEN)}…` : safe;
 }
 
@@ -348,107 +400,251 @@ export interface AgentProbeReadback {
   readonly diagnostics: readonly string[];
 }
 
+/** 探测阶段（逐段记耗时 / 失败原因 / 降级路径）。 */
+export type ProbeStageName =
+  /** 定位启动路径（which）。 */
+  | 'locate'
+  /** 读版本（版本命令）。 */
+  | 'version'
+  /** 认证观测（只查存在性）。 */
+  | 'auth';
+
+/** 单个阶段的结论。 */
+export type ProbeStageOutcome =
+  /** 成功。 */
+  | 'ok'
+  /** 明确没找到（which 非 0）。 */
+  | 'not-installed'
+  /** 超时（探测方兜底计时或执行方自报）。 */
+  | 'timeout'
+  /** 执行失败（命令跑不起来 / 异常）。 */
+  | 'failed'
+  /** 这一步没跑（前置失败 ⇒ 后续阶段不执行）。 */
+  | 'skipped';
+
+/** 一个探测阶段的记账：耗时 + 结论 + 失败原因 + 降级路径。 */
+export interface AgentProbeStage {
+  readonly stage: ProbeStageName;
+  /** 本阶段耗时（ms；单调钟口径由注入的时钟决定）。 */
+  readonly durationMs: number;
+  readonly outcome: ProbeStageOutcome;
+  /** 失败原因（成功时 null；有界、脱敏 —— 只留形状不留秘密）。 */
+  readonly reason: string | null;
+  /**
+   * 降级路径：这一步**没成**时，结论退到了哪一档。
+   * why 必须记：只看「status=timeout」看不出「超时后我们退到了什么结论」
+   *   （例：版本超时 ⇒ 退到「安装已确认、版本未知」，而不是「什么都没查到」）。
+   */
+  readonly fallback: string | null;
+}
+
 /**
- * 探测单个 agent 的完整内部流程（先 which 定位，再跑一次版本命令），产出读回。
+ * **探测记录**（@since task_1797400632662_18）：读回 + 补齐的四样东西。
+ *
+ * 补齐的四样（任务书 §1 目标 1）：
+ *   1. launchPath —— 真实启动路径（探测到的绝对路径，不是二进制名）；
+ *   2. installSource —— 安装来源（omarchy / mise / 系统包 / PATH 兜底 …，由路径事实分类）；
+ *   3. version —— 版本（版本命令实测解析）；
+ *   4. auth —— **只记可观察面**的认证状态（文件存在性 / 环境变量名；绝不读内容）；
+ *   外加 stages —— 逐阶段耗时、失败原因与降级路径。
+ *
+ * why 另起一个类型而不是给 {@link AgentProbeReadback} 加字段：读回是**既有消费者**的形状
+ *   （Manifest 投影、gateway 接线都按三字段构造），给它加必填字段 = 破它们的编译。
+ *   记录是**新事实面**，用 extends 挂上去，既有消费面零改动。
+ */
+export interface AgentProbeRecord extends AgentProbeReadback {
+  /** 真实启动路径（探测到的绝对路径）；未定位到 = null。 */
+  readonly launchPath: string | null;
+  /** 认证观测（只记可观察面；绝不包含任何凭据内容）。 */
+  readonly auth: AuthObservation;
+  /** 逐阶段记账（locate / version / auth；顺序固定）。 */
+  readonly stages: readonly AgentProbeStage[];
+  /** 整轮探测耗时（ms）。 */
+  readonly durationMs: number;
+  /** 探测时刻（ISO 8601）。 */
+  readonly probedAt: string;
+}
+
+/**
+ * 探测单个 agent 的完整内部流程（先 which 定位，再跑一次版本命令，最后只观测认证面），
+ * 产出**探测记录**。
  * why 分两步而不是一条 `claude --version` 了事：
  *   没装时版本命令会报 "command not found"（各家文案还不一样），
  *   先 which 才知道「到底装没装」，报错文案与退出码也更可预期。
- * 语义（detectAgent 与 detectAgentReadback 共用同一份，不许漂移）：
+ * 语义（detectAgent / detectAgentReadback / detectAgentRecord 共用同一份，不许漂移）：
  *   - which 失败（非 0）→ 未装（not-installed），**不再**跑版本命令（装了才谈版本）；
  *   - which 成功 → 已确认安装（installed=true），版本命令超时/失败只影响 version，不影响"装没装"；
  *   - 任一步超时 → status='timeout'（安装状态未确认，除非 which 已成功）。
  * 诊断边界：每阶段至多一条、单条有界、秘密涂掉 —— stderr/stdout 摘要只留状态，不留秘密。
  */
-async function probeAgent(target: AgentDetectionTarget, options: DetectAgentOptions): Promise<AgentProbeReadback> {
+async function probeAgentRecord(
+  target: AgentDetectionTarget,
+  options: DetectAgentOptions
+): Promise<AgentProbeRecord> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_DETECTION_TIMEOUT_MS;
   const whichCommand = options.whichCommand ?? defaultWhichCommand();
+  const now = options.now ?? ((): number => Date.now());
   const base = { kind: target.kind, tier: target.tier } as const;
   const diagnostics: string[] = [];
+  const stages: AgentProbeStage[] = [];
   const pushDiag = (line: string | null): void => {
     if (line && diagnostics.length < MAX_PROBE_DIAGNOSTICS) diagnostics.push(line);
   };
   const describeOutcome = (prefix: string, outcome: ExecOutcome): string =>
     sanitizeDiagnosticLine(outcome.stderr) ?? sanitizeDiagnosticLine(outcome.stdout) ?? prefix;
-  const finish = (detection: DetectedAgent): AgentProbeReadback => ({
+  const startedAt = now();
+  /** 记一个阶段并返回（顺序固定：locate → version → auth）。 */
+  const pushStage = (stage: ProbeStageName, from: number, outcome: ProbeStageOutcome, reason: string | null, fallback: string | null): void => {
+    stages.push({ stage, durationMs: Math.max(0, now() - from), outcome, reason, fallback });
+  };
+  const finish = (detection: DetectedAgent, auth: AuthObservation): AgentProbeRecord => ({
     detection,
     installSource: classifyInstallSource(detection.path),
     diagnostics,
+    launchPath: detection.path,
+    auth,
+    stages,
+    durationMs: Math.max(0, now() - startedAt),
+    probedAt: new Date(now()).toISOString(),
   });
+  /** 未安装时的认证观测（统一口径：不装 = 不观测）。 */
+  const notInstalledAuth = (): AuthObservation =>
+    observeAuthStatus(target.kind, { installed: false, existsFn: options.existsFn, env: options.env, homeDir: options.homeDir });
 
   // —— 第一步：定位二进制 ——
+  const locateStartedAt = now();
   const located = await runGuarded(options.execFn, whichCommand, [target.binary], timeoutMs);
   if (located.kind === 'timeout') {
     pushDiag(`which ${target.binary} 超时（安装状态未确认）`);
-    return finish({ ...base, installed: false, status: 'timeout', version: null, path: null });
+    pushStage('locate', locateStartedAt, 'timeout', `which ${target.binary} 超时`, '安装状态未确认（超时 ≠ 未装）⇒ 版本与认证都不观测');
+    pushStage('version', now(), 'skipped', null, '未定位到启动路径 ⇒ 不读版本');
+    pushStage('auth', now(), 'skipped', null, '未确认安装 ⇒ 不做认证观测');
+    return finish({ ...base, installed: false, status: 'timeout', version: null, path: null }, notInstalledAuth());
   }
   if (located.kind === 'failed') {
     pushDiag(`which ${target.binary} 执行失败`);
-    return finish({ ...base, installed: false, status: 'failed', version: null, path: null });
+    pushStage('locate', locateStartedAt, 'failed', `which ${target.binary} 执行失败`, '执行失败 ≠ 未装 ⇒ 版本与认证都不观测');
+    pushStage('version', now(), 'skipped', null, '未定位到启动路径 ⇒ 不读版本');
+    pushStage('auth', now(), 'skipped', null, '未确认安装 ⇒ 不做认证观测');
+    return finish({ ...base, installed: false, status: 'failed', version: null, path: null }, notInstalledAuth());
   }
   if (located.outcome.timedOut) {
     pushDiag(`which ${target.binary} 被执行方判超时`);
-    return finish({ ...base, installed: false, status: 'timeout', version: null, path: null });
+    pushStage('locate', locateStartedAt, 'timeout', `which ${target.binary} 被执行方判超时`, '安装状态未确认（超时 ≠ 未装）⇒ 版本与认证都不观测');
+    pushStage('version', now(), 'skipped', null, '未定位到启动路径 ⇒ 不读版本');
+    pushStage('auth', now(), 'skipped', null, '未确认安装 ⇒ 不做认证观测');
+    return finish({ ...base, installed: false, status: 'timeout', version: null, path: null }, notInstalledAuth());
   }
   if (located.outcome.code !== 0) {
-    pushDiag(describeOutcome(`which ${target.binary} exit ${located.outcome.code}`, located.outcome));
-    return finish({ ...base, installed: false, status: 'not-installed', version: null, path: null });
+    const reason = describeOutcome(`which ${target.binary} exit ${located.outcome.code}`, located.outcome);
+    pushDiag(reason);
+    pushStage('locate', locateStartedAt, 'not-installed', reason, 'PATH 兜底查找未命中 ⇒ 记为未安装（后续阶段全部跳过）');
+    pushStage('version', now(), 'skipped', null, '未安装 ⇒ 不读版本');
+    pushStage('auth', now(), 'skipped', null, '未安装 ⇒ 不做认证观测');
+    return finish({ ...base, installed: false, status: 'not-installed', version: null, path: null }, notInstalledAuth());
   }
   const path = firstNonEmptyLine(located.outcome.stdout);
   if (!path) {
     // which 说成功却没给路径：环境异常（PATH 被改坏 / which 被替身），不能当成"装了"。
     pushDiag(`which ${target.binary} exit 0 但无路径输出`);
-    return finish({ ...base, installed: false, status: 'failed', version: null, path: null });
+    pushStage('locate', locateStartedAt, 'failed', 'which exit 0 但无路径输出', '路径异常 ⇒ 不判已安装（后续阶段全部跳过）');
+    pushStage('version', now(), 'skipped', null, '未定位到启动路径 ⇒ 不读版本');
+    pushStage('auth', now(), 'skipped', null, '未确认安装 ⇒ 不做认证观测');
+    return finish({ ...base, installed: false, status: 'failed', version: null, path: null }, notInstalledAuth());
   }
+  pushStage('locate', locateStartedAt, 'ok', null, null);
 
   // —— 第二步：读版本（用解析出的绝对路径，避免 PATH 歧义）——
+  const versionStartedAt = now();
   const versioned = await runGuarded(options.execFn, path, target.versionArgs, timeoutMs);
   if (versioned.kind === 'timeout') {
     pushDiag(`${path} ${target.versionArgs.join(' ')} 超时（安装已确认，版本未知）`);
-    return finish({ ...base, installed: true, status: 'timeout', version: null, path });
+    pushStage('version', versionStartedAt, 'timeout', `${path} ${target.versionArgs.join(' ')} 超时`, '退到「安装已确认、版本未知」（路径仍可信）');
+    const auth = observeAuthStatus(target.kind, { installed: true, existsFn: options.existsFn, env: options.env, homeDir: options.homeDir });
+    pushStage('auth', now(), 'ok', null, null);
+    return finish({ ...base, installed: true, status: 'timeout', version: null, path }, auth);
   }
   if (versioned.kind === 'failed') {
     pushDiag(`${path} ${target.versionArgs.join(' ')} 执行失败`);
-    return finish({ ...base, installed: true, status: 'failed', version: null, path });
+    pushStage('version', versionStartedAt, 'failed', `${path} ${target.versionArgs.join(' ')} 执行失败`, '退到「安装已确认、版本未知」（路径仍可信）');
+    const auth = observeAuthStatus(target.kind, { installed: true, existsFn: options.existsFn, env: options.env, homeDir: options.homeDir });
+    pushStage('auth', now(), 'ok', null, null);
+    return finish({ ...base, installed: true, status: 'failed', version: null, path }, auth);
   }
   if (versioned.outcome.timedOut) {
     pushDiag(`${path} ${target.versionArgs.join(' ')} 被执行方判超时（安装已确认，版本未知）`);
-    return finish({ ...base, installed: true, status: 'timeout', version: null, path });
+    pushStage('version', versionStartedAt, 'timeout', `${path} ${target.versionArgs.join(' ')} 被执行方判超时`, '退到「安装已确认、版本未知」（路径仍可信）');
+    const auth = observeAuthStatus(target.kind, { installed: true, existsFn: options.existsFn, env: options.env, homeDir: options.homeDir });
+    pushStage('auth', now(), 'ok', null, null);
+    return finish({ ...base, installed: true, status: 'timeout', version: null, path }, auth);
   }
   if (versioned.outcome.code !== 0) {
     // 版本命令非 0 退出不影响"装没装"：路径已确认存在，只是版本读不出来。
     // 与既有口径逐字节一致：非 0 退出仍尝试从输出解析版本（有的 CLI 版本走 stderr）。
-    pushDiag(describeOutcome(`${path} ${target.versionArgs.join(' ')} exit ${versioned.outcome.code}`, versioned.outcome));
+    const reason = describeOutcome(`${path} ${target.versionArgs.join(' ')} exit ${versioned.outcome.code}`, versioned.outcome);
+    pushDiag(reason);
+    pushStage('version', versionStartedAt, 'failed', reason, '退到「安装已确认、版本未知」（路径仍可信）');
     const failedVersion = parseVersion(versioned.outcome.stdout) ?? parseVersion(versioned.outcome.stderr);
-    return finish({ ...base, installed: true, status: 'installed', version: failedVersion, path });
+    const auth = observeAuthStatus(target.kind, { installed: true, existsFn: options.existsFn, env: options.env, homeDir: options.homeDir });
+    pushStage('auth', now(), 'ok', null, null);
+    return finish({ ...base, installed: true, status: 'installed', version: failedVersion, path }, auth);
   }
   const version = parseVersion(versioned.outcome.stdout) ?? parseVersion(versioned.outcome.stderr);
   if (!version) {
-    pushDiag(describeOutcome('版本输出无法解析', versioned.outcome));
+    const reason = describeOutcome('版本输出无法解析', versioned.outcome);
+    pushDiag(reason);
+    pushStage('version', versionStartedAt, 'ok', reason, '版本文本不可解析 ⇒ 版本记 null（安装仍算已确认）');
+  } else {
+    pushStage('version', versionStartedAt, 'ok', null, null);
   }
-  return finish({ ...base, installed: true, status: 'installed', version, path });
+
+  // —— 第三步：认证观测（只查存在性；绝不读内容）——
+  const auth = observeAuthStatus(target.kind, { installed: true, existsFn: options.existsFn, env: options.env, homeDir: options.homeDir });
+  pushStage('auth', now(), 'ok', null, null);
+  return finish({ ...base, installed: true, status: 'installed', version, path }, auth);
 }
 
 /**
  * 探测单个 agent（既有入口，语义与返回形状零变更）。
- * 需要安装来源分类 / 诊断的调用方走 {@link detectAgentReadback}。
+ * 需要安装来源分类 / 诊断的调用方走 {@link detectAgentReadback}；
+ * 需要完整记录（launchPath / 认证观测 / 逐阶段耗时）走 {@link detectAgentRecord}。
  */
 export async function detectAgent(
   target: AgentDetectionTarget,
   options: DetectAgentOptions
 ): Promise<DetectedAgent> {
-  return (await probeAgent(target, options)).detection;
+  return (await probeAgentRecord(target, options)).detection;
 }
 
 /**
  * 探测单个 agent 并取**完整读回**：实际 path、可判定的 installSource、version 与
- * 有界脱敏诊断（task_217_02_01 读侧合同）。认证不在此列 —— 现有探测器不执行任何
- * 认证探测，读回里也就没有 auth 结论（Manifest 读侧恒标 unknown）。
+ * 有界脱敏诊断（task_217_02_01 读侧合同）。
+ *
+ * @since task_1797400632662_18：读回形状**零变更**（仍是三字段）——
+ *   补齐的 launchPath / 认证观测 / 逐阶段耗时在 {@link AgentProbeRecord} 上，
+ *   由 {@link detectAgentRecord} 提供；既有消费面（Manifest 投影、gateway 接线）不受影响。
  */
 export async function detectAgentReadback(
   target: AgentDetectionTarget,
   options: DetectAgentOptions
 ): Promise<AgentProbeReadback> {
-  return probeAgent(target, options);
+  const record = await probeAgentRecord(target, options);
+  return {
+    detection: record.detection,
+    installSource: record.installSource,
+    diagnostics: record.diagnostics,
+  };
+}
+
+/**
+ * 探测单个 agent 并取**完整探测记录**（@since task_1797400632662_18）：
+ * launchPath / installSource / version / auth（只记可观察面）/ 逐阶段耗时与降级路径。
+ */
+export async function detectAgentRecord(
+  target: AgentDetectionTarget,
+  options: DetectAgentOptions
+): Promise<AgentProbeRecord> {
+  return probeAgentRecord(target, options);
 }
 
 // ============================================================================
@@ -556,6 +752,14 @@ export interface DetectAllAgentsOptions extends DetectAgentOptions {
    *   （Manifest 的本机事实字段随探测逐条落位，不搞批量回填）。
    */
   readonly onReadback?: (readback: AgentProbeReadback) => void;
+  /**
+   * 逐条**探测记录**回调（@since task_1797400632662_18）：每探测完一项立刻调用，
+   * 携带完整记录（launchPath / 安装来源 / 版本 / 认证观测 / 逐阶段耗时与降级路径）。
+   *
+   * why 与 onReadback **并存**：onReadback 是既有消费面（Manifest 投影拿三字段读回），
+   *   记录是**新事实面**（要落盘 / 要看板的那份）。既有调用方不传这个回调 ⇒ 零改动。
+   */
+  readonly onRecord?: (record: AgentProbeRecord) => void;
   /** 日志回调；缺省打到 console.log（真机跑一次就能看到探测日志）。 */
   readonly logger?: (line: string) => void;
   /** 取消信号：置为 aborted 后不再开始下一项（当前正在跑的那条由它自己的超时兜底）。 */
@@ -578,13 +782,22 @@ export async function detectAllAgents(options: DetectAllAgentsOptions): Promise<
       logger(`[agent-detector] 已取消，跳过剩余 ${targets.length - results.length} 项`);
       break;
     }
-    const readback = await detectAgentReadback(target, options);
+    // 只探一次：记录是读回的**超集**（同一份事实，多四个字段），不许为两个回调各探一遍。
+    const record = await probeAgentRecord(target, options);
+    const readback: AgentProbeReadback = {
+      detection: record.detection,
+      installSource: record.installSource,
+      diagnostics: record.diagnostics,
+    };
     const result = readback.detection;
     results.push(result);
     // 先回调再记日志：回调方（写状态 → 广播）先于日志看到结果，顺序不纠结，但固定下来好排查。
     // 读回回调排在 onResult 之前：读回里带着本机事实（路径 / 安装来源 / 诊断），
     //   先到者（Manifest 投影）先于状态写入方看到同一份读回，避免两边看到的事实版本不一致。
     options.onReadback?.(readback);
+    // 探测记录回调排最后：它是在同一份事实之上补齐的完整视图（落盘方据此写档）。
+    // why 不合并进 onReadback：记录的形状是新的（多四个字段），既有回调方的类型不许被撑开。
+    options.onRecord?.(record);
     options.onResult?.(result);
     logger(formatDetectionLog(result));
   }

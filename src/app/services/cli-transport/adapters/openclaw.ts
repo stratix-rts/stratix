@@ -91,6 +91,10 @@ import {
   type TransportEvent,
   type TransportUsageFields,
 } from '../transport';
+import {
+  compatFixture,
+  type AdapterCapabilityDeclaration,
+} from './capability';
 
 // ============================================================================
 // 上游限流归一（@since task_1796765158931_4）—— 纯函数，分类只交给 rate-limit-breaker.ts
@@ -723,3 +727,43 @@ export function createOpenclawAdapter(options: OpenclawAdapterOptions = {}): Cli
     ...(options.exec ? { parseExitCode: openclawExecExitEvent } : {}),
   };
 }
+
+/**
+ * **能力声明**（@since task_1797400632662_18）—— 本文件这一版 adapter 的能力等级。
+ *
+ * 口径（逐条对应上面的实现，不是愿望）：
+ *   - 流式：outputMode='json' ⇒ **整篇** JSON 文档（pretty-print，不是逐行 JSONL）；
+ *   - schema：openclaw 的 agent 面**没有** JSON Schema 旗标 ⇒ unsupported；
+ *   - resume：网关形态把 sessionId 透传给 `--session-id <id>`；
+ *   - cancel：网关形态**多一步**——进程被杀后再发一条 `gateway call chat.abort` 收掉远端 run
+ *     ⇒ local-kill-plus-remote-stop；`--local` 与 exec 形态没有远端 run ⇒ 只剩 local-kill；
+ *   - steer：没有这个钩子。
+ *
+ * ⚠️ 形态差异（**已由契约测试钉住**）：exec 形态（`STRATIX_OPENCLAW_EXEC=1`）**一轮一会话**
+ *   —— argv 里没有任何会话旗标，续接不了上一轮（详见本文件头的「嵌入式 exec 形态」）。
+ */
+export const OPENCLAW_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
+  kind: 'openclaw',
+  binary: 'openclaw',
+  streaming: 'whole-document',
+  schema: 'unsupported',
+  resume: 'session-id-flag',
+  resumeFlag: '--session-id',
+  cancel: 'local-kill-plus-remote-stop',
+  steer: 'none',
+  cliVersion: '2026.12.1',
+  evidence: [
+    compatFixture('openclaw-2026.12.1-version.txt'),
+    compatFixture('openclaw-2026.12.1-agent-help.txt'),
+    'src/app/__tests__/cli-transport-adapters.test.ts',
+    'src/app/__tests__/cli-transport-openclaw-stop.test.ts',
+  ],
+  notes: [
+    '流式=整篇 JSON 文档（--json pretty-print；不是逐行 JSONL）。',
+    'schema=unsupported：openclaw agent --help 无 JSON Schema 旗标（help 实读）。',
+    'resume=--session-id <id>（网关形态；exec 形态一轮一会话、续接不了）。',
+    'cancel=本地 killTree + gateway call chat.abort（--local / exec 形态无远端 run，只剩本地杀）。',
+    'steer=无（CliAdapter 契约里没有 steer 钩子）。',
+  ],
+  docAnchor: 'OpenClaw',
+};

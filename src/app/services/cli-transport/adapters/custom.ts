@@ -43,6 +43,9 @@ import {
   type CliAdapter,
   type TransportEvent,
 } from '../transport';
+import {
+  type CustomAdapterCapability,
+} from './capability';
 
 // ============================================================================
 // 渲染（执行 argv + 预览串）
@@ -155,5 +158,40 @@ export function createCustomAdapter(spec: CustomAgentAdapterSpec): CliAdapter {
       return renderCustomRunArgv(spec.runCmdTemplate, prompt).args;
     },
     parseLine,
+  };
+}
+
+/**
+ * 推导一个自定义 adapter 的能力口径（@since task_1797400632662_18）。
+ *
+ * why 要有这一份：自定义段的 kind 是**动态**的（`custom:<id>`），
+ *   塞不进七家内置那张静态表 —— 但「这个自定义 agent 能不能流式 / 能不能续接 / 能不能取消」
+ *   是运维与看板要问的问题，不许留成空白。
+ *
+ * 口径全部来自**本文件的实现**：
+ *   - 流式：outputMode 恒为 'text'（两种解析器都走「整段收下」路径）⇒ plain-text；
+ *   - schema：注册行没有 schema 面（模板由注册方自定义，仓内不认任何 schema 旗标）⇒ unsupported；
+ *   - resume：buildArgs **忽略** sessionId（文件头第 4 条：无 session 语义）⇒ none；
+ *   - cancel：只有本地杀进程树 ⇒ local-kill；
+ *   - steer：没有这个钩子 ⇒ none。
+ */
+export function describeCustomAdapterCapability(
+  adapter: CliAdapter,
+  spec: CustomAgentAdapterSpec
+): CustomAdapterCapability {
+  return {
+    kind: adapter.kind,
+    binary: adapter.binary,
+    streaming: 'plain-text',
+    schema: 'unsupported',
+    resume: 'none',
+    cancel: 'local-kill',
+    steer: 'none',
+    notes: [
+      `自定义注册「${spec.id}」：输出解析器 ${spec.outputParser}，整段收下（无逐行事件）。`,
+      'resume=none：buildArgs 忽略 sessionId（自定义段无会话语义）。',
+      'schema=unsupported：模板由注册方自定义，仓内不认任何 schema 旗标。',
+      'cancel=本地 killTree；steer=无。',
+    ],
   };
 }
