@@ -547,6 +547,8 @@ export async function reconcileTaskWorkspacesOnStartup(
   }
 
   // 干活痕迹（只探在途与台账在途的那些 —— 其余用不到，省掉无谓的 git 开销）。
+  // 探测上限兑现注入选项（缺省 64）；预算是「省开销」的闸，不是「判死」的依据。
+  const maxWorkspaceProbes = Math.max(0, options.maxWorkspaceProbes ?? DEFAULT_MAX_WORKSPACE_PROBES);
   const inFlightIds = new Set<string>([
     ...roster.map((task) => task.taskId),
     ...ledgerFacts.map((record) => record.taskId),
@@ -555,14 +557,26 @@ export async function reconcileTaskWorkspacesOnStartup(
   let probed = 0;
   for (const candidate of candidateList) {
     const exists = await pathExists(candidate.directory).catch(() => false);
-    let evidence: WorkspaceEvidence = {
-      hasWorkEvidence: false,
-      evidenceKnown: true,
-      detail: '未探测（在途集合之外）',
-    };
-    if (exists && inFlightIds.has(candidate.taskId) && probed < DEFAULT_MAX_WORKSPACE_PROBES) {
+    const wantsProbe = exists && inFlightIds.has(candidate.taskId);
+    let evidence: WorkspaceEvidence;
+    if (wantsProbe && probed < maxWorkspaceProbes) {
       probed += 1;
       evidence = await probeWorkEvidence(candidate, gitOptions);
+    } else if (wantsProbe) {
+      // 预算耗尽 ⇒ 证据未知 ≠ 没有痕迹：按「有痕迹」处理（宁可打捞一次，也不静默判死 ——
+      //   与 probeWorkEvidence 探不到时的同一口径），如实记缺口，不冒充「确认无痕迹」。
+      evidence = {
+        hasWorkEvidence: true,
+        evidenceKnown: false,
+        detail: `探测预算耗尽（上限 ${maxWorkspaceProbes}）⇒ 未探测；按「有痕迹」处理，不静默判死`,
+      };
+      gaps.push(`工作区证据未探测（预算耗尽，上限 ${maxWorkspaceProbes}）：${candidate.taskId}`);
+    } else {
+      evidence = {
+        hasWorkEvidence: false,
+        evidenceKnown: true,
+        detail: '未探测（在途集合之外）',
+      };
     }
     workspaces.push({
       taskId: candidate.taskId,
