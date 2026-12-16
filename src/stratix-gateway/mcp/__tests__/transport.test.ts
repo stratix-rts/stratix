@@ -115,6 +115,7 @@ describe('MCP 传输层', () => {
       'stratix_mission_withdraw', // mission_1797317009199_101（确认撤回 confirmed → pending，位次 8.5 紧跟 confirm）
       'stratix_mission_cancel',
       'stratix_mission_complete',
+      'stratix_mission_reopen', // task_1797384993509_29（受控重开 awaiting_review → running，位次 9.3 紧跟 complete）
       'stratix_mission_halt', // mission_1796679285548_11（通用叫停）
       'stratix_chat_send',
       'stratix_mission_ready',
