@@ -30,8 +30,16 @@
  *   2. 不把读路径并进 allowedPaths —— 读路径永远不是写授权；
  *   3. 不改需求 / 验收两段的扫描口径 —— 预检仍然只判 deliverables（既有守卫逐字不变）。
  *
- * 顺带收着工具层的**路径段前缀判定**（isPathPrefix）—— 预检与续 WIP 预检共用这一份，
- *   抄两份必然漂移（口径与 @stratix/task-engine 的 matchesPathPrefix 同一把尺）。
+ * 顺带收着工具层的**路径段前缀判定**（isPathPrefix）—— 交付路径预检、续 WIP 预检与
+ *   写范围自洽预检共用这一份，抄两份必然漂移（口径与 @stratix/task-engine 的
+ *   matchesPathPrefix 同一把尺：那边在合同归一里把尾缀 dir/** 展开成 dir，
+ *   这边在判定里认同一形态 —— 两层同效）。
+ *
+ * 尾缀 glob（@since task_1797458489606_9 · mission_1797458123890_10）：写范围条目以
+ *   `/**` 或 `**` 结尾（含裸 `**`）⇔ 等价其去掉尾缀后的裸目录前缀（目录递归语义）——
+ *   `reports/**` 覆盖 `reports/weak-model/x.md`（2026-12-17 真实误拒样例的正面）；
+ *   其余通配形态（`reports/*`、中间 `**`、`*.md` 等）保持字面 —— 仅支持尾缀 /**，
+ *   其余按字面（宁少支持、不静默错配；契约口径见 docs/MCP-SPEC.md §2.2）。
  */
 
 /**
@@ -285,17 +293,48 @@ export function extractDeliverablePaths(deliverables: unknown): string[] {
 }
 
 /**
- * 路径段前缀判定（与 task-engine 的 matchesPathPrefix 同一口径）。
+ * 尾缀 glob 折叠（@since task_1797458489606_9）：写范围条目以 `/**` 或 `**` 结尾
+ * （含裸 `**`）时返回其去掉尾缀后的裸目录前缀；非尾缀 glob 返回 null（按字面参与判定）。
+ *
+ * why 只折这一种形态：`reports/*`、夹在段中间的 `**`、`*.md`、`re**ports` 等
+ *   其余通配一律按字面 —— 宁少支持、不静默错配（不做完整 glob 引擎；
+ *   契约口径见 docs/MCP-SPEC.md §2.2：仅支持尾缀 /**，其余按字面）。
+ *   裸 `**` 折成空串 = 仓根前缀（判定层按全仓覆盖判；合同入参面仍由任务引擎归一
+ *   拒收含 * 形态 —— 两层口径各自诚实，见 SPEC 同段）。
+ */
+function stripTrailingGlob(entry: string): string | null {
+  if (entry === '**') return '';
+  if (entry.endsWith('/**')) return entry.slice(0, -3);
+  if (entry.endsWith('**')) {
+    const base = entry.slice(0, -2);
+    return base.endsWith('/') ? base.slice(0, -1) : base;
+  }
+  return null;
+}
+
+/**
+ * 路径段前缀判定（与 task-engine 的 matchesPathPrefix 同一口径），并认写范围条目的
+ * **尾缀 glob**（@since task_1797458489606_9）：prefix 以 `/**` 或 `**` 结尾（含裸 `**`）
+ * ⇔ 等价其去掉尾缀后的裸目录前缀（目录递归语义）—— `reports/**` 覆盖
+ * `reports/weak-model/x.md` 与 `reports/y.md`；裸 `**` = 仓根（覆盖任何 repo-relative 路径）。
+ *
+ * 其余通配形态（`reports/*`、中间 `**`、`*.md` 等）保持字面 —— 含 `*` 的字面 prefix
+ * 覆盖不到任何真实路径（宁少支持、不静默错配；见 docs/MCP-SPEC.md §2.2 契约段）。
  *
  * why 按**路径段**比而不是裸字符串前缀：`src/a/b` 压住 `src/a/b/c`，
  *   但**不**压住 `src/a/bc` —— 后者是另一个目录，裸 startsWith 会把它误判成越界。
+ * why 只折 prefix 不折 candidate：glob 是写范围合同（授权面）的写法，被覆盖的交付路径是具体文件。
  */
 export function isPathPrefix(prefix: string, candidate: string): boolean {
-  return candidate === prefix || candidate.startsWith(prefix + '/');
+  const base = stripTrailingGlob(prefix);
+  if (base === null) return candidate === prefix || candidate.startsWith(prefix + '/');
+  if (base.length === 0) return candidate.length > 0;
+  return candidate === base || candidate.startsWith(base + '/');
 }
 
 /**
  * 返回未被 allowedPaths 路径段前缀覆盖的**写语义**交付物条目（保序去重）。
+ * allowedPaths 条目支持尾缀 glob（isPathPrefix 折叠）：`dir/**` 与裸前缀 `dir` 同效。
  *
  * why 只判写语义那一摞：读语义路径不是写授权（判它 = 冤杀）；但它们**不被忽略** ——
  *   分档明细由调用方单独记账（见 stratix_task_assign 的 details.readDeliverables）。
