@@ -1,0 +1,5 @@
+{"type":"exec.started","sessionId":"session_1f8b2d43-0a6c-4f5e-8b90-3c7a51d2e601"}
+{"type":"session.started","sessionId":"session_1f8b2d43-0a6c-4f5e-8b90-3c7a51d2e601"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"type":"agent_message","content":"PONG-1797444860067"}}
+{"type":"turn.completed","text":"PONG-1797444860067"}

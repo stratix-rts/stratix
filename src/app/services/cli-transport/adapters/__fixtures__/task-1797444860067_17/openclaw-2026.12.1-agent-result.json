@@ -1,0 +1,13 @@
+{
+  "runId": "d35a43c0-7b1b-4f0f-ad48-d2c13accfd00",
+  "status": "ok",
+  "summary": "completed",
+  "result": {
+    "payloads": [{ "text": "蓝鲸号", "mediaUrl": null }],
+    "meta": {
+      "durationMs": 18924,
+      "agentMeta": { "sessionId": "stratix-task055-1792943657", "provider": "zai", "model": "glm-5.3" },
+      "aborted": false
+    }
+  }
+}

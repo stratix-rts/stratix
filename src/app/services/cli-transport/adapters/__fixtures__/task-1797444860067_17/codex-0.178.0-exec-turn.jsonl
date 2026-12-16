@@ -1,0 +1,5 @@
+{"type":"thread.started","thread_id":"th_1797444860067_a1"}
+{"type":"item.started","item":{"id":"i0","type":"command_execution","command":"echo PING-1797444860067"}}
+{"type":"item.completed","item":{"id":"i0","type":"command_execution","aggregated_output":"PING-1797444860067\n","exit_code":0}}
+{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"PONG-1797444860067"}}
+{"type":"turn.completed","usage":{"input_tokens":12,"cached_input_tokens":0,"output_tokens":3}}
