@@ -19,6 +19,7 @@ import type { HudBusAdapter } from '../bridge/bus-adapter';
 import { isNarrowViewport, onNarrowViewportChange } from '../layout/narrow-viewport';
 
 import { buildTaskAssignCommand, buildTaskCancelCommand } from './agent-catalog';
+import { SWIMLANE_TOGGLE_EVENT } from './swimlane';
 import {
   localFileHref,
   MISSION_BACKLOG_COLLAPSE_AT,
@@ -285,6 +286,18 @@ export function defineTaskBoard(): typeof HTMLElement {
       this._collapsed = !this._collapsed;
       this.toggleAttribute('collapsed', this._collapsed);
       this.render();
+    }
+
+    /**
+     * 打开泳道编排视图（PRODUCT-task-cards §7「泳道图作为独立视图，从看板的『编排』标签进入」）。
+     *
+     * why 用 DOM 事件而不是 HudCommand：泳道是**视图**，不是状态转移 ——
+     *   core 不该知道「用户想看编排图」。事件由组合根挂载的泳道元素接。
+     * why 不传数据：泳道读的是**同一批任务信封**（同一台 service 的同一份投影），
+     *   看板与泳道各读各的 ⇒ 不新增第二份状态源。
+     */
+    private openSwimlane(): void {
+      document.dispatchEvent(new CustomEvent(SWIMLANE_TOGGLE_EVENT, { bubbles: true }));
     }
 
     /**
@@ -604,11 +617,12 @@ export function defineTaskBoard(): typeof HTMLElement {
           .muted { color: var(--srf-text-muted); }
           .small { font-size: var(--srf-font-size-xs); }
           button { font: inherit; }
-          .refresh, .action, .toggle {
+          .refresh, .action, .toggle, .swimlane-entry {
             padding: var(--srf-spacing-xxs) var(--srf-spacing-xs); background: transparent; color: var(--srf-text);
             border: var(--srf-border-width) solid var(--srf-border-strong); border-radius: var(--srf-radius); cursor: pointer;
           }
-          .refresh:focus-visible, .action:focus-visible, .toggle:focus-visible, summary:focus-visible, a:focus-visible {
+          .swimlane-entry { color: var(--srf-accent); border-color: var(--srf-accent); }
+          .refresh:focus-visible, .action:focus-visible, .toggle:focus-visible, .swimlane-entry:focus-visible, summary:focus-visible, a:focus-visible {
             outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: var(--srf-spacing-xxs);
           }
           .columns { display: grid; gap: var(--srf-spacing-sm); }
@@ -712,6 +726,7 @@ export function defineTaskBoard(): typeof HTMLElement {
         <section class="panel" part="panel" aria-label="任务看板">
           <header class="head">
             <span class="title">任务看板</span>
+            <button type="button" class="swimlane-entry" data-action="swimlane" title="打开泳道编排视图">编排</button>
             <button type="button" class="toggle" data-action="toggle-panel" aria-expanded="true" title="展开看板">展开看板</button>
             <button type="button" class="refresh" data-action="refresh">刷新</button>
           </header>
@@ -742,6 +757,7 @@ export function defineTaskBoard(): typeof HTMLElement {
             return;
           }
           if (action === 'toggle-panel') { this.toggleCollapsed(); return; }
+          if (action === 'swimlane') { this.openSwimlane(); return; }
           if (action === 'refresh') void this.refresh();
           else this.runAction(action, button.getAttribute('data-task') ?? '', button);
           return;
