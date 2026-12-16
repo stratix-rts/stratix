@@ -65,6 +65,19 @@ node scripts/sac-release.mjs rollback
 实现细节（真机踩过）：systemctl 属性用 `Key=Value` 形式按名解析，**不用 `--value` 行序**——
 systemctl 会按自己的规范序重排属性，按行序解析会把 MainPID 当成 NRestarts。
 
+### 3.1 python 自测门禁（上游，task_1797440603134_10）
+
+冒烟门禁之前还有一道更上游的门：**服务根本没起来**这一层，由 `npm run start:verified` 自己挡 ——
+它的启动序列里含 **python 自测**（`node scripts/check-python-selftests.mjs`）：
+
+- 收编 `scripts/tests/*.py` 与 `scripts/__tests__/*.py`，每个套件跑直跑 + `python3 -m unittest` 模块两种形态；
+- 任一红 ⇒ `start:verified` 非零退出 ⇒ **服务不起** ⇒ 冒烟自然红 ⇒ `sac-release release` 失败并走自动回滚。
+
+即「python 自测红 ⇒ 发版被挡」在两层各有一道闸（启动层非零退出 / 冒烟层服务不在线）。
+门禁明细见 [RELEASE-ACCEPTANCE.md](RELEASE-ACCEPTANCE.md)。
+**注意**：回滚路径同样走 `start:verified` —— 目标 tag 的 python 自测若红，回滚也起不来，发版前先确认。
+
+
 ## 4. 失败怎么办
 
 1. **release 冒烟红（自动回滚已发生）**：报告里看「§3 自动回滚」的回滚冒烟结果。

@@ -9,10 +9,13 @@
  *   ① npm run build:task-engine   构建 workspace 包（含写 dist 指纹清单）
  *   ② write-dist-manifest --check 对 freshly 构建的 dist 再核对一次（防构建链漂移：
  *      清单缺失 / 指纹不一致 / 不可读都算失败）
- *   ③ spawn tsx src/stratix-gateway/index.ts（stdio / 环境变量 / 信号透传，argv 原样续接）
+ *   ③ node scripts/check-python-selftests.mjs   python 派单自测（task_1797440603134_10）：
+ *      scripts/tests/*.py 与 scripts/__tests__/*.py 全套件跑（直跑 + `python3 -m unittest`
+ *      模块两种形态），任一红 ⇒ 非零退出 ⇒ **不起服务**（红自测不得发版）
+ *   ④ spawn tsx src/stratix-gateway/index.ts（stdio / 环境变量 / 信号透传，argv 原样续接）
  *
  * 零 npm 依赖（node: 内置模块 + 仓库现有命令）。其余包如何纳入指纹门禁由
- * docs/POST-RELEASE-VERIFICATION.md 说明。
+ * docs/POST-RELEASE-VERIFICATION.md 说明；python 自测门禁同文档「python 自测门禁」一节。
  */
 import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -21,12 +24,12 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 
-function runStep(step, command, args) {
+function runStep(step, command, args, abortNote = '不得带旧 dist 启动，中止。') {
   console.log(`[start:verified] ${step}：${[command, ...args].join(' ')}`);
   const result = spawnSync(command, args, { cwd: root, stdio: 'inherit', env: process.env });
   if (result.status !== 0 || result.error) {
     const reason = result.error ? result.error.message : `exit=${result.status}`;
-    console.error(`[start:verified] ${step} 失败（${reason}）：不得带旧 dist 启动，中止。`);
+    console.error(`[start:verified] ${step} 失败（${reason}）：${abortNote}`);
     process.exit(result.status ?? 1);
   }
 }
@@ -37,12 +40,29 @@ runStep(
   process.execPath,
   [path.join(root, 'packages', 'task-engine', 'scripts', 'write-dist-manifest.mjs'), '--check']
 );
+// ③ python 自测门禁（task_1797440603134_10）：红 ⇒ 非零退出 ⇒ 绝不起服务。
+//    报告落 reports/release-acceptance/python-selftests-<时间戳>.md（可读明细）。
+runStep(
+  '③ python 自测',
+  process.execPath,
+  [path.join(root, 'scripts', 'check-python-selftests.mjs')],
+  'python 自测红，不得起服务，不得发版，中止。'
+);
 
-console.log('[start:verified] 构建指纹核实通过，启动 gateway…');
+console.log('[start:verified] 构建指纹核实 + python 自测通过，启动 gateway…');
+// `--gates-only`：只跑门禁不起服务（发版前自检 / 取证演练用）。它**不能让红变绿** ——
+// 三道门照样跑、照样非零退出，只是跑完不 spawn 服务。
+const argv = process.argv.slice(2);
+const gatesOnly = argv.includes('--gates-only');
+const passThrough = argv.filter((arg) => arg !== '--gates-only');
+if (gatesOnly) {
+  console.log('[start:verified] --gates-only：门禁全绿，按要求不起服务。');
+  process.exit(0);
+}
 const tsxCli = path.join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs');
 const child = spawn(
   process.execPath,
-  [tsxCli, 'src/stratix-gateway/index.ts', ...process.argv.slice(2)],
+  [tsxCli, 'src/stratix-gateway/index.ts', ...passThrough],
   { cwd: root, stdio: 'inherit', env: process.env }
 );
 for (const signal of ['SIGINT', 'SIGTERM']) {
