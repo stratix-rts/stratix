@@ -300,6 +300,8 @@ describe('任务看板筛选 chips（项目 / Agent / 状态）', () => {
     const cards = results.map((result) => ({
       result,
       goal: result.taskId,
+      reason: null,
+      reassignPrompt: null,
       title: result.taskId,
       ownerLabel: '',
       timeLabel: '',

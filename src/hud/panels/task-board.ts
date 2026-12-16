@@ -593,7 +593,9 @@ export function defineTaskBoard(): typeof HTMLElement {
       }
       if (action === 'reassign' && card.canReassign) {
         // 重派是同一原始 prompt 的新任务；绝不能拿卡片截断文案伪造指令。
-        const prompt = this._state?.tasks?.find((task) => task.id === taskId)?.prompt;
+        // why 载荷取自卡片模型（WorldState.prompt → 信封 goalPrompt）：与详情里显示的
+        //   「需求全文」是同一份 —— 派出去的必须是用户看得见的那句话。
+        const prompt = card.reassignPrompt;
         if (prompt) this.dispatch(buildTaskAssignCommand(card.result.characterId, prompt));
         return;
       }
@@ -807,6 +809,8 @@ export function defineTaskBoard(): typeof HTMLElement {
           .status[data-column="running"] { color: var(--srf-accent); border-color: var(--srf-accent); }
           .status[data-column="completed"] { color: var(--srf-success); border-color: var(--srf-success); }
           .status[data-column="failed"] { color: var(--srf-danger); border-color: var(--srf-danger); }
+          /* 异常卡的原因行（§4「必须给原因」）：正面一行人话（失败死因 / 被谁挡住），与详情「原因」段同一份文字。 */
+          .reason { color: var(--srf-warn); font-size: var(--srf-font-size-xs); overflow-wrap: anywhere; }
           .meta, .delivery { flex-wrap: wrap; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
           .fact { min-width: 0; }
           .fact-label { color: var(--srf-text-disabled); margin-right: var(--srf-spacing-xxs); }
@@ -1112,9 +1116,15 @@ export function defineTaskBoard(): typeof HTMLElement {
     private renderCard(card: TaskBoardCardModel): string {
       const { result } = card;
       const statusDetail = [card.statusLabel, result.failureCode].filter(Boolean).join(' · ');
+      // 异常卡的原因行（PRODUCT-task-cards §4「异常阻断列必须给原因」）：
+      // 正面给一行人话（失败死因 / 被谁挡住），详情给同一份文字的完整段 —— 同一份事实两处投影，不另写一份。
+      const reasonLine = card.reason
+        ? `<span class="reason" data-role="reason" title="${escapeHtml(card.reason.text)}">原因：${escapeHtml(card.reason.text)}</span>`
+        : '';
       return this.cardShell(card, 'card', `<summary data-role="card-front">
           <span class="status" data-column="${taskBoardColumn(result)}" data-role="status">${escapeHtml(statusDetail)}</span>
           <span class="goal" data-role="goal" title="${escapeHtml(card.goal)}">${escapeHtml(card.title)}</span>
+          ${reasonLine}
           ${renderFacts(card, 'front')}
         </summary>`);
     }
@@ -1153,7 +1163,10 @@ export function defineTaskBoard(): typeof HTMLElement {
       const blocked = result.blockedBy
         ? `<div class="warning" data-role="blocked-by">依赖阻断：${escapeHtml(result.blockedBy.taskId)} · ${escapeHtml(result.blockedBy.status)} · ${escapeHtml(result.blockedBy.summary)}</div>`
         : '';
-      const promptAvailable = this._state?.tasks?.some((task) => task.id === result.taskId && task.prompt.trim().length > 0) ?? false;
+      // 异常列（failed / cancelled / blocked）的卡必须给原因与恢复入口（§4）；
+      // 恢复动作只有既有的四个：取消（queued）/ 重派 / 查看现场 / 去审批。
+      const abnormal = taskBoardColumn(result) === 'failed';
+      const promptAvailable = card.reassignPrompt !== null;
       const unitAvailable = this._state?.units.some((unit) => unit.characterId === result.characterId) ?? false;
       const actions = [
         result.evaluation?.status === 'running' ? `<button type="button" class="action" data-action="halt-loop" data-task="${escapeHtml(result.taskId)}">Halt 自循环</button>` : '',
@@ -1162,15 +1175,29 @@ export function defineTaskBoard(): typeof HTMLElement {
         card.canApprove && unitAvailable ? `<button type="button" class="action" data-action="approval" data-task="${escapeHtml(result.taskId)}">去审批</button>` : '',
         card.canEnterWorkspace ? `<button type="button" class="action" data-action="workspace" data-task="${escapeHtml(result.taskId)}">查看现场</button>` : '',
       ].filter(Boolean).join('');
-      const noReassign = card.canReassign && !promptAvailable
-        ? '<span class="muted small">原始指令不在当前快照，未提供不安全的重派按钮</span>' : '';
-      // 需求全文：先读 WorldState 里这条任务的 prompt，再读信封的 goalPrompt（@since task_267）。
-      // 两者都没有才说「不在当前快照」—— 单条信封带需求全文，即使这条任务已经不在快照里。
-      const statePrompt = this._state?.tasks?.find((task) => task.id === result.taskId)?.prompt ?? '';
-      const prompt = statePrompt.trim().length > 0 ? statePrompt : (result.goalPrompt ?? '');
+      // 没有可用恢复动作时如实说（不谎报有入口）：异常卡缺现场（没有副本）或缺原始指令。
+      const recoveryMissing: string[] = [];
+      if (abnormal && !card.canEnterWorkspace) recoveryMissing.push('副本现场');
+      if (abnormal && card.canReassign && !promptAvailable) recoveryMissing.push('原始指令');
+      const noRecovery = abnormal && actions === ''
+        ? `<span class="muted small" data-role="no-recovery">这条异常卡没有可用的恢复动作（缺：${escapeHtml(recoveryMissing.join('、') || '可用入口')}）</span>`
+        : '';
+      const noReassign = card.canReassign && !promptAvailable && !noRecovery
+        ? '<span class="muted small" data-role="no-reassign">原始指令不在当前快照或信封里，未提供不安全的重派按钮</span>' : '';
+      // 原因段：与正面那行「原因：…」是同一份文字（正面一行、详情一段）。
+      // 出现的条件与正面一致：有原因就给；异常卡没有原因也给「没记录」—— 不让原因凭空消失。
+      const reasonSection = (abnormal || card.reason)
+        ? `<section data-role="detail-reason"><h3>原因</h3>${
+          card.reason
+            ? `<div class="warning" data-role="reason-text">${escapeHtml(card.reason.text)}</div>`
+            : '<div class="muted small" data-role="reason-missing">信封里没有记录原因</div>'
+        }</section>`
+        : '';
+      // 需求全文：WorldState 的 prompt → 信封的 goalPrompt（@since task_267）—— 与重派载荷同一份。
+      const prompt = card.reassignPrompt ?? '';
       const promptSection = prompt.trim().length > 0
         ? `<details data-role="prompt-full"><summary>需求全文</summary><pre data-role="prompt-text">${escapeHtml(prompt)}</pre></details>`
-        : '<div class="muted small" data-role="prompt-missing">需求原文不在当前快照，未记录</div>';
+        : '<div class="muted small" data-role="prompt-missing">需求原文不在当前快照或信封里，未记录</div>';
       const identity = `<section data-role="detail-identity"><h3>标识</h3>
         <div class="meta fact"><span class="fact-label">Task ID</span><code data-role="task-id">${escapeHtml(result.taskId)}</code><button type="button" class="action" data-action="copy-id" data-task="${escapeHtml(result.taskId)}">复制</button><span class="small muted" data-role="copy-result"></span></div>
         <div class="meta fact"><span class="fact-label">角色 ID</span><code data-role="character-id">${escapeHtml(result.characterId)}</code></div>
@@ -1178,6 +1205,7 @@ export function defineTaskBoard(): typeof HTMLElement {
       </section>`;
       return `<div class="detail" data-role="detail">
         <section data-role="detail-facts"><h3>事实</h3>${renderFacts(card, 'detail')}</section>
+        ${reasonSection}
         ${identity}
         ${promptSection}
         ${detail.resultError ? `<div class="error">单条信封刷新失败：${escapeHtml(detail.resultError)}</div>` : ''}
@@ -1187,7 +1215,7 @@ export function defineTaskBoard(): typeof HTMLElement {
         <section><h3>测试原始输出</h3><div class="small muted"><code>${escapeHtml(command)}</code></div>${output}<div class="small">${fileLink(result.verification.logPath, '原始日志', 'log-link')}</div></section>
         <section><h3>现场目录</h3><code class="path" data-role="workspace-path">${escapeHtml(result.workspace?.path ?? result.artifacts.rescueDir ?? '未记录')}</code><div class="small">${fileLink(result.artifacts.rescueDir, '成果物现场', 'rescue-link')}</div></section>
         ${errors.length === 0 && !detail.loaded ? '<div class="muted">点刷新后重试</div>' : ''}
-        <div class="actions">${actions}${noReassign}</div>
+        <div class="actions">${actions}${noReassign}${noRecovery}</div>
       </div>`;
     }
   }
