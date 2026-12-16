@@ -91,6 +91,14 @@ type TaskDeliveryAuditWithToolArtifactExclusions = TaskDeliveryAudit & {
   readonly toolArtifactExclusions?: readonly string[];
 };
 
+/**
+ * 落基线检测的留痕字段（快照交付基线漂移 · @since task_1797397195529_2）。
+ * 仅在**确有漂移证据**时出现（形状不变纪律：空则不写，同 typeCouplingSweep / sizeGuard）。
+ */
+export type TaskDeliveryAuditWithBaselineDrift = TaskDeliveryAudit & {
+  readonly baselineDrift?: SnapshotBaselineDrift;
+};
+
 interface ProcessError extends Error {
   readonly code?: number | string | null;
   readonly killed?: boolean;
@@ -108,6 +116,12 @@ export interface NodeTaskDeliveryOptions {
    */
   readonly fileSizeLimitBytes?: number;
   readonly totalSizeLimitBytes?: number;
+  /**
+   * 日志口（缺省 console.warn，同 character-bake-service / ledger-projection-service 的既有口径）。
+   * 只记**降级/异常**这类事实（不记文件内容、不记环境变量值）——
+   * 落基线探测失败等旁路异常在这里留一行痕，审计面本身不因此改形状。
+   */
+  readonly logger?: (line: string) => void;
 }
 
 export interface NodeTaskDeliveryReviewInput {
@@ -142,6 +156,148 @@ function git(cwd: string, args: readonly string[], maxBuffer: number): Promise<s
 
 function nulLines(text: string): string[] {
   return text.split('\0').filter((item) => item.length > 0);
+}
+
+// ── 落基线检测（快照交付基线漂移 · 事故 task_1797381283775_12 / task_1797381363436_13）────
+//
+// 事故形状（2026-12-16 两次 WIP 快照交付，master 修复提交 1a52e42a 只读参考）：
+//   任务工作树的内容停在**过期基线**上，而分支 HEAD 已被挪到集成分支的新提交；
+//   快照收尾把整棵树原样落盘 ⇒ 交付分支相对集成分支**回退**了合同外路径
+//   （M0 一例：m4new 的 usage pool 维 / world pool 投影 / 253 行守卫 / 两份 worker 报告
+//   与 docs 行被整段打掉，守卫同被删 ⇒ 其后四轮全量 jest 全绿，静默回退）。
+//
+// 为什么会全绿：G2 写范围审计此前只看**基点相对差异**（`git diff --name-only baseCommit --`）。
+//   过期基线与工作树内容一致 ⇒ 这批回退在基点相对差异里**根本不出现**（基点与工作树两侧
+//   都没有那些文件）⇒ 审计看不见 ⇒ 全绿放行。真正能看见它的是**工作树相对分支 HEAD 的差异**
+//   （`git diff --name-only HEAD --`）：分支 HEAD 有、工作树没有 ⇒ 一眼可见。
+//
+// 本次口径（不改失败码词汇表）：
+//   写范围审计吃**三份差异的并集** ——
+//     ① 基点相对差异（既有口径，changes）；
+//     ② 工作树相对**分支 HEAD**的差异（第一只眼睛：工作树停在过期基线、分支 HEAD 已挪走）；
+//     ③ 交付树相对**与集成分支的共同祖先**的差异（第二只眼睛：过期内容已被提交进分支历史，
+//        此时工作树 == 分支 HEAD，② 看不见，只有 ③ 看得见 —— 那正是并回集成分支时真正会落下的改动）。
+//   并集里落在合同外的路径一律判越界（既有失败码 write_scope_violation，不新增码）。
+//   ②③ 多出来的那批另记 `baselineDrift` 留痕，便于事后复盘。
+//
+// why ③ 要一道「登记基点必须是共同祖先的后代」的闸：共同祖先比登记基点更旧时，
+//   ③ 的差异里会混进集成分支自己的历史增量（那些路径本来就不归本单合同管）⇒ 会误伤正常交付。
+//   闸不过就跳过 ③（保守：判不了 ≠ 判没了）。
+
+/** 落基线检测的判定结果（快照交付基线漂移）。 */
+export interface SnapshotBaselineDrift {
+  /** 任务登记的基点（合同 baseCommit）——过期基线就是它。 */
+  readonly baseCommit: string;
+  /** 分支 HEAD（快照提交以它为父；交付的落差相对它成立）。 */
+  readonly headCommit: string;
+  /** 集成分支头（源检出 HEAD）；解析不到 = null（只作证据，不参与裁决）。 */
+  readonly integrationHead: string | null;
+  /** 交付分支与集成分支的共同祖先；解析不到 = null。 */
+  readonly mergeBase: string | null;
+  /** 基点相对差异盖住、只有「工作树 vs 分支 HEAD」才看得见的路径（已排序）。 */
+  readonly hiddenPaths: readonly string[];
+  /** 共同祖先相对差异盖住、只有「交付树 vs 共同祖先」才看得见的路径（已排序）。 */
+  readonly mergeBasePaths: readonly string[];
+  /** 上面两批路径里落在合同外的（= 快照整树覆盖 / 回退的合同外路径）。 */
+  readonly rolledBackPaths: readonly string[];
+}
+
+/**
+ * 集成分支头（源检出 HEAD）——既作证据，也参与 ③ 的共同祖先计算。
+ * 取法：worktree 的 git common dir（= 源检出的 .git）里的 HEAD。
+ * 解析不到（无 git / 目录不可读 / 命令失败）⇒ null，既有判定逐字不变。
+ */
+async function resolveIntegrationHead(cwd: string, maxBuffer: number): Promise<string | null> {
+  try {
+    const commonDir = (await git(cwd, ['rev-parse', '--git-common-dir'], maxBuffer)).trim();
+    if (commonDir.length === 0) return null;
+    const resolved = path.isAbsolute(commonDir) ? commonDir : path.resolve(cwd, commonDir);
+    const head = (await git(cwd, ['--git-dir', resolved, 'rev-parse', 'HEAD'], maxBuffer)).trim();
+    return head.length > 0 ? head : null;
+  } catch {
+    return null;
+  }
+}
+
+/** git 退出码判定（`merge-base --is-ancestor` 的正常非零不是错误）。 */
+async function gitSucceeds(cwd: string, args: readonly string[], maxBuffer: number): Promise<boolean> {
+  try {
+    await git(cwd, args, maxBuffer);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 落基线检测：两份「基点相对差异盖不住」的落差，各有多少路径、其中多少落在合同外。
+ *
+ *   ② 工作树相对**分支 HEAD**的差异（`git diff HEAD --`）——
+ *      抓「工作树停在过期基线、分支 HEAD 已被挪到集成分支新提交」的形态（事故原形）。
+ *   ③ 交付树相对**与集成分支的共同祖先**的差异（`git diff <mergeBase> --`）——
+ *      抓「过期内容已被提交进分支历史」的形态（此时工作树 == 分支 HEAD，② 看不见）。
+ *      闸：共同祖先必须是登记基点的后代，否则跳过（避免把集成分支自己的历史增量误当越界）。
+ *
+ * @param baseRelativePaths 基点相对差异的路径集合（已归一，仓库相对 POSIX）。
+ */
+async function detectSnapshotBaselineDrift(input: {
+  readonly cwd: string;
+  readonly baseCommit: string;
+  readonly headCommit: string;
+  readonly contract: TaskDeliveryContract;
+  readonly baseRelativePaths: readonly string[];
+  readonly maxBuffer: number;
+  readonly nodeModulesSymlink: boolean;
+}): Promise<SnapshotBaselineDrift> {
+  const keepNodeModules = (file: string): boolean =>
+    file !== 'node_modules' || !input.nodeModulesSymlink;
+  // ② 工作树相对分支 HEAD 的落差。
+  const pending = nulLines(await git(
+    input.cwd,
+    ['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--'],
+    input.maxBuffer,
+  )).filter(keepNodeModules);
+  const baseSet = new Set(input.baseRelativePaths);
+  const hiddenPaths = [...new Set(pending.filter((file) => !baseSet.has(file)))].sort();
+
+  // ③ 交付树相对共同祖先的落差。
+  const integrationHead = await resolveIntegrationHead(input.cwd, input.maxBuffer);
+  let mergeBase: string | null = null;
+  let mergeBasePaths: string[] = [];
+  if (integrationHead !== null) {
+    const candidate = (await git(
+      input.cwd,
+      ['merge-base', integrationHead, input.headCommit],
+      input.maxBuffer,
+    )).trim();
+    // 共同祖先 == 登记基点 ⇒ 与基点相对差异同解，不重复判。
+    if (candidate.length > 0 && candidate !== input.baseCommit) {
+      const baseIsAncestor = await gitSucceeds(
+        input.cwd,
+        ['merge-base', '--is-ancestor', input.baseCommit, candidate],
+        input.maxBuffer,
+      );
+      if (baseIsAncestor) {
+        mergeBase = candidate;
+        mergeBasePaths = [...new Set(nulLines(await git(
+          input.cwd,
+          ['diff', '--name-only', '--no-renames', '-z', candidate, '--'],
+          input.maxBuffer,
+        )).filter(keepNodeModules))].sort();
+      }
+    }
+  }
+
+  const driftedPaths = [...new Set([...hiddenPaths, ...mergeBasePaths])].sort();
+  return {
+    baseCommit: input.baseCommit,
+    headCommit: input.headCommit,
+    integrationHead,
+    mergeBase,
+    hiddenPaths,
+    mergeBasePaths,
+    rolledBackPaths: auditTaskWriteScope(driftedPaths, input.contract).violations,
+  };
 }
 
 // ── 通道工具产物目录排除（.git-shadow 误伤案 · mission_1797264638403_134 R1）──────────
@@ -453,8 +609,11 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
   const maxOutputChars = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
   const fileSizeLimitBytes = options.fileSizeLimitBytes ?? DEFAULT_DELIVERY_FILE_SIZE_LIMIT_BYTES;
   const totalSizeLimitBytes = options.totalSizeLimitBytes ?? DEFAULT_DELIVERY_TOTAL_SIZE_LIMIT_BYTES;
+  const logger = options.logger ?? ((line: string): void => console.warn(line));
 
-  return async (input: NodeTaskDeliveryReviewInput): Promise<TaskDeliveryReview> => {
+  return async (
+    input: NodeTaskDeliveryReviewInput,
+  ): Promise<TaskDeliveryReview & { readonly audit: TaskDeliveryAuditWithBaselineDrift }> => {
     const startedAt = new Date().toISOString();
     let contract: TaskDeliveryContract;
     try {
@@ -491,8 +650,9 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     let evidenceError: string | undefined;
     let nodeModulesRealDirectory = false;
     let toolArtifactExclusions: readonly string[] = [];
+    let nodeModulesSymlink = false;
     try {
-      const [tracked, untracked, head, nodeModulesSymlink, realNodeModulesDirectory] = await Promise.all([
+      const [tracked, untracked, head, symlink, realNodeModulesDirectory] = await Promise.all([
         git(input.cwd, ['diff', '--name-only', '--no-renames', '-z', input.baseCommit, '--'], maxBuffer),
         git(input.cwd, ['ls-files', '--others', '--exclude-standard', '-z'], maxBuffer),
         git(input.cwd, ['rev-parse', 'HEAD'], maxBuffer),
@@ -501,6 +661,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       ]);
       headCommit = head.trim();
       nodeModulesRealDirectory = realNodeModulesDirectory;
+      nodeModulesSymlink = symlink;
       const untrackedCandidates = nulLines(untracked)
         .filter((file) => file !== 'node_modules' || !nodeModulesSymlink);
       // 通道工具产物目录排除（.git-shadow 误伤案 · R1）落在枚举点本体：
@@ -516,7 +677,37 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
 
     verification.push(await runCommittedWhitespaceCheck(input, timeoutMs, maxBuffer, maxOutputChars));
 
-    const writeScope = auditTaskWriteScope(changes, contract);
+    // ── 落基线检测（快照交付基线漂移 · 事故 task_1797381283775_12 / task_1797381363436_13）──
+    // 基点相对差异（changes）看不见「工作树停在过期基线、分支 HEAD 已挪到集成分支新提交」
+    // 这一批落差：过期基线与工作树内容一致 ⇒ 合同外路径在基点两侧都不出现 ⇒ 全绿放行。
+    // 这里补上第二只眼睛（工作树相对分支 HEAD）与第三只眼睛（交付树相对共同祖先），
+    // 并把**三份差异的并集**送进写范围审计：并集里落合同外的路径一律判越界。
+    // 判不了 ≠ 判没了：探测失败按「无漂移证据」继续，既有判定逐字不变（只记日志）。
+    let baselineDrift: SnapshotBaselineDrift | undefined;
+    let writeScopePaths = changes;
+    if (!evidenceError && headCommit.length > 0) {
+      try {
+        const drift = await detectSnapshotBaselineDrift({
+          cwd: input.cwd,
+          baseCommit,
+          headCommit,
+          contract,
+          baseRelativePaths: changes,
+          maxBuffer,
+          nodeModulesSymlink,
+        });
+        if (drift.hiddenPaths.length > 0 || drift.mergeBasePaths.length > 0) {
+          baselineDrift = drift;
+          writeScopePaths = [
+            ...new Set([...changes, ...drift.hiddenPaths, ...drift.mergeBasePaths]),
+          ].sort();
+        }
+      } catch (error) {
+        logger(`[task-delivery] 落基线探测失败，按无漂移证据继续（${input.taskId}）：${describe(error)}`);
+      }
+    }
+
+    const writeScope = auditTaskWriteScope(writeScopePaths, contract);
     // ── G2 交付体积守卫（task_1797390045006_1 · 事故 GH001）──────────────────────────
     // worker 把运行时目录倾倒进交付（单文件 180.34MB 被 GitHub pre-receive GH001 拒推、
     // 通道被迫 squash 重建历史）的形态必须在门禁就拒，不能等推远端才发现。
@@ -612,7 +803,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     }
 
     const audit: TaskDeliveryAuditWithTypeCouplingSweep & TaskDeliveryAuditWithToolArtifactExclusions
-      & TaskDeliveryAuditWithSizeGuard = {
+      & TaskDeliveryAuditWithSizeGuard & TaskDeliveryAuditWithBaselineDrift = {
       version: 1,
       taskId: input.taskId,
       status: failureCode ? 'failed' : 'passed',
@@ -634,6 +825,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       } : {}),
       ...(toolArtifactExclusions.length > 0 ? { toolArtifactExclusions } : {}),
       ...(sizeGuard ? { sizeGuard } : {}),
+      ...(baselineDrift ? { baselineDrift } : {}),
       auditPath: input.auditPath,
       startedAt,
       endedAt: new Date().toISOString(),
