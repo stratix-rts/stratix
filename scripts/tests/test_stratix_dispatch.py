@@ -119,7 +119,7 @@ class DispatchTest(unittest.TestCase):
             "character": "character_kimi",
             "prompt": "修复 schema",
             "workspace": {
-                "base_ref": "origin/master",
+                "baseRef": "origin/master",
                 "retain": False,
                 "branch": "feature/task-1",
             },
@@ -130,7 +130,7 @@ class DispatchTest(unittest.TestCase):
             "allowedPaths": ["src/app", "scripts/tool.py", "src/__tests__", "__tests__"],
             "forbiddenPaths": ["src/app/secret.ts", "scripts/old.py"],
             "verificationCommands": ["npm test", "npm run typecheck"],
-            "timeout_ms": 1800000,
+            "timeoutMs": 1800000,
             "idempotencyKey": "stable-key",
         })
         self.assertNotIn("instanceId", args)
@@ -177,9 +177,9 @@ class DispatchTest(unittest.TestCase):
         ])
         for name, args in server.calls[2:4]:
             self.assertEqual(name, "stratix_task_wait")
-            self.assertEqual(args["task_id"], "task_1")
+            self.assertEqual(args["taskId"], "task_1")
             self.assertLessEqual(args["timeout"], 60000)
-        self.assertEqual(server.calls[4], ("stratix_task_result", {"task_id": "task_1"}))
+        self.assertEqual(server.calls[4], ("stratix_task_result", {"taskId": "task_1"}))
         self.assertIn("worktree: /native/task-1", stdout)
         self.assertIn('"summary": "done"', stdout)
 
@@ -195,7 +195,7 @@ class DispatchTest(unittest.TestCase):
         code, stdout, _ = self.run_main(["result", "--task-id", "task_9"], server)
 
         self.assertEqual(code, 0)
-        self.assertEqual(server.calls, [("stratix_task_result", {"task_id": "task_9"})])
+        self.assertEqual(server.calls, [("stratix_task_result", {"taskId": "task_9"})])
         self.assertEqual(json.loads(stdout), result)
         self.assertEqual(dispatch.worktree_path_of(result), "/native/task-9")
 
@@ -227,9 +227,9 @@ class DispatchTest(unittest.TestCase):
         ])
         for name, args in server.calls[:2]:
             self.assertEqual(name, "stratix_task_wait")
-            self.assertEqual(args["task_id"], "task_1")
+            self.assertEqual(args["taskId"], "task_1")
             self.assertLessEqual(args["timeout"], 60000)
-        self.assertEqual(server.calls[2], ("stratix_task_result", {"task_id": "task_1"}))
+        self.assertEqual(server.calls[2], ("stratix_task_result", {"taskId": "task_1"}))
         self.assertEqual(json.loads(stdout), {
             "task_id": "task_1", "status": "completed", "summary": "done",
         })
@@ -247,7 +247,7 @@ class DispatchTest(unittest.TestCase):
         self.assertNotEqual(code, 0)
         payload = json.loads(stdout)
         self.assertIs(payload["timed_out"], True)
-        self.assertEqual(payload["task_id"], "task_1")
+        self.assertEqual(payload["taskId"], "task_1")
         self.assertIn("error", payload)
         self.assertNotIn("completed", stdout)
         self.assertNotIn("completed", stderr)
@@ -372,8 +372,8 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(code, 0)
         name, args = server.calls[1]
         self.assertEqual(name, "stratix_task_assign")
-        self.assertEqual(args["idle_timeout_ms"], 90000)
-        self.assertEqual(args["max_output_events"], 500)
+        self.assertEqual(args["idleTimeoutMs"], 90000)
+        self.assertEqual(args["maxOutputEvents"], 500)
         # 回执完整打印，实际生效值可读。
         self.assertIn('"idle_timeout_ms": 90000', stdout)
         self.assertIn('"max_output_events": 500', stdout)
@@ -397,8 +397,8 @@ class DispatchTest(unittest.TestCase):
         name, args = server.calls[1]
         self.assertEqual(name, "stratix_task_assign")
         # 脚本不自行把 0 展开成默认：原样透传 0，由 MCP 权威展开。
-        self.assertEqual(args["idle_timeout_ms"], 0)
-        self.assertEqual(args["max_output_events"], 0)
+        self.assertEqual(args["idleTimeoutMs"], 0)
+        self.assertEqual(args["maxOutputEvents"], 0)
 
     def test_assign_omits_budget_keys_by_default(self):
         server = self.server()
@@ -589,9 +589,14 @@ class DispatchTest(unittest.TestCase):
         ), server)
 
         self.assertEqual(code, 0)
-        name, args = server.calls[1]
+        # 现行契约：--mission-id 先经 stratix_mission_status 只读预检（本测试桩未注册
+        # mission 回执 ⇒ 空对象不拦），再 driver_claim，最后才是 assign。
+        self.assertEqual([name for name, _ in server.calls], [
+            "stratix_mission_status", "stratix_driver_claim", "stratix_task_assign",
+        ])
+        name, args = server.calls[2]
         self.assertEqual(name, "stratix_task_assign")
-        self.assertEqual(args["mission_id"], "mission_1796617930506_135")
+        self.assertEqual(args["missionId"], "mission_1796617930506_135")
 
     def test_assign_mission_id_changes_nothing_else_in_the_request_body(self):
         with_mission = self.server()
@@ -607,9 +612,9 @@ class DispatchTest(unittest.TestCase):
         code, _, _ = self.run_main(self.assign_argv(), without_mission)
         self.assertEqual(code, 0)
 
-        mission_args = dict(with_mission.calls[1][1])
+        mission_args = dict(with_mission.calls[2][1])
         plain_args = dict(without_mission.calls[1][1])
-        self.assertEqual(mission_args.pop("mission_id"), "mission_1796617930506_135")
+        self.assertEqual(mission_args.pop("missionId"), "mission_1796617930506_135")
         # 其余键逐字一致（不多不少）。
         self.assertEqual(mission_args, plain_args)
 
@@ -624,7 +629,7 @@ class DispatchTest(unittest.TestCase):
         name, args = server.calls[1]
         self.assertEqual(name, "stratix_task_assign")
         # 缺省不发送 → 请求体里不出现 mission_id 键。
-        self.assertNotIn("mission_id", args)
+        self.assertNotIn("missionId", args)
 
     def test_mission_id_accepts_128_code_points_of_emoji(self):
         # 128 个 emoji = 128 个 Unicode 码点（不是 256 个 UTF-16 单元）→ 合法。
@@ -636,9 +641,9 @@ class DispatchTest(unittest.TestCase):
             "--mission-id", "😀" * 128), server)
 
         self.assertEqual(code, 0)
-        name, args = server.calls[1]
+        name, args = server.calls[2]
         self.assertEqual(name, "stratix_task_assign")
-        self.assertEqual(args["mission_id"], "😀" * 128)
+        self.assertEqual(args["missionId"], "😀" * 128)
 
     def test_invalid_mission_ids_exit_before_any_mcp_call(self):
         cases = [
@@ -744,6 +749,170 @@ class DispatchTest(unittest.TestCase):
                 self.assertIn("allowEmptyDelivery", help_text)
                 self.assertIn("零改动", help_text)
                 self.assertIn("只读调研", help_text)
+
+
+    # ── task_1797439388320_5：assign --extra-verify-glob（定向门禁补强）──
+
+    def test_regression_case_appends_sibling_contract_glob_to_verify_commands(self):
+        """实证缺口回放（task_1797422322017_17）：改动域同层 __tests__ 契约并入定向门禁。"""
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1"})
+
+        code, _, _ = self.run_main([
+            "assign", "--instance", "wsp_1", "--character", "character_kimi",
+            "--prompt-file", self.prompt_file(),
+            "--allowed-path", "src/app/services/cli-transport",
+            "--verification-command",
+            "npx jest src/app/services/cli-transport --silent",
+            "--extra-verify-glob", "src/app/__tests__/cli-transport-*.test.ts",
+        ], server)
+
+        self.assertEqual(code, 0)
+        self.assertEqual([name for name, _ in server.calls], [
+            "stratix_driver_claim", "stratix_task_assign",
+        ])
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        # glob 原样追加在显式验收命令**尾部**。
+        self.assertEqual(args["verificationCommands"], [
+            "npx jest src/app/services/cli-transport --silent",
+            "src/app/__tests__/cli-transport-*.test.ts",
+        ])
+
+    def test_extra_verify_glob_is_repeatable_and_order_preserved(self):
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1"})
+
+        code, _, _ = self.run_main(self.assign_argv(
+            "--extra-verify-glob", "src/app/__tests__/a-*.test.ts",
+            "--extra-verify-glob", "src/app/__tests__/b-*.test.ts",
+            "--extra-verify-glob", "src/app/__tests__/a-*.test.ts",
+        ), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        # 每出现一次追加一条：原样、保序、可重复（不去重不改写）。
+        self.assertEqual(args["verificationCommands"], [
+            "npm test",
+            "src/app/__tests__/a-*.test.ts",
+            "src/app/__tests__/b-*.test.ts",
+            "src/app/__tests__/a-*.test.ts",
+        ])
+
+    def test_assign_without_extra_verify_glob_keeps_request_body_verbatim(self):
+        with_flag = self.server()
+        with_flag.respond("stratix_driver_claim", {"changed": True})
+        with_flag.respond("stratix_task_assign", {"task_id": "task_1"})
+        code, _, _ = self.run_main(self.assign_argv(
+            "--extra-verify-glob", "src/app/__tests__/cli-transport-*.test.ts",
+        ), with_flag)
+        self.assertEqual(code, 0)
+
+        without_flag = self.server()
+        without_flag.respond("stratix_driver_claim", {"changed": True})
+        without_flag.respond("stratix_task_assign", {"task_id": "task_1"})
+        code, _, _ = self.run_main(self.assign_argv(), without_flag)
+        self.assertEqual(code, 0)
+
+        flagged_args = dict(with_flag.calls[1][1])
+        plain_args = dict(without_flag.calls[1][1])
+        # 追加量 = 显式验收命令 + glob；不传旗标的一侧 verificationCommands 逐字不变。
+        self.assertEqual(flagged_args.pop("verificationCommands"), [
+            "npm test", "src/app/__tests__/cli-transport-*.test.ts",
+        ])
+        self.assertEqual(plain_args.pop("verificationCommands"), ["npm test"])
+        # 除追加进 verificationCommands 的 glob 外逐字一致（不多不少）：
+        # 不传旗标时请求体与既有公开默认行为逐字相同，不新增任何键。
+        self.assertEqual(flagged_args, plain_args)
+        self.assertNotIn("extraVerifyGlob", plain_args)
+        self.assertNotIn("extra_verify_glob", plain_args)
+
+    def test_extra_verify_glob_is_rejected_for_non_assign_commands(self):
+        for cmd_args in (["status"], ["result", "--task-id", "task_1"]):
+            with self.subTest(cmd=cmd_args[0]):
+                server = self.server()
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with mock.patch.object(dispatch, "discover", mock.Mock(return_value=server.url)):
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as raised:
+                            dispatch.main([*cmd_args,
+                                           "--extra-verify-glob",
+                                           "src/app/__tests__/cli-transport-*.test.ts"])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertEqual(server.calls, [])
+
+    def test_extra_verify_glob_help_documents_semantics_and_discipline(self):
+        # 多种终端宽度下都要能看到旗标、语义（verification_commands 尾部追加）与
+        # 纪律一句话（改动域同层 __tests__ 契约）——help 按宽度折行。
+        for columns in ("40", "60", "80", "120"):
+            with self.subTest(columns=columns):
+                with mock.patch.dict(os.environ, {"COLUMNS": columns}):
+                    help_text = dispatch.parser().format_help()
+                self.assertIn("--extra-verify-glob", help_text)
+                self.assertIn("verification_commands", help_text)
+                self.assertIn("__tests__", help_text)
+
+    def test_extra_verify_glob_coexists_with_idempotency_mission_and_scope_precheck(self):
+        """与既有幂等键 / --mission-id / 写范围自洽预检零冲突（三者照旧）。"""
+        # ① 幂等键照旧：idempotencyKey 逐字保留，glob 照常追加。
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1"})
+        code, _, _ = self.run_main(self.assign_argv(
+            "--idempotency-key", "stable-key",
+            "--extra-verify-glob", "src/app/__tests__/cli-transport-*.test.ts",
+        ), server)
+        self.assertEqual(code, 0)
+        _, idem_args = server.calls[1]
+        self.assertEqual(idem_args["idempotencyKey"], "stable-key")
+        self.assertEqual(idem_args["verificationCommands"], [
+            "npm test", "src/app/__tests__/cli-transport-*.test.ts",
+        ])
+
+        # ② --mission-id 照旧：mission_status 只读预检先行，missionId 逐字透传。
+        mission_server = self.server()
+        mission_server.respond("stratix_mission_status", {})
+        mission_server.respond("stratix_driver_claim", {"changed": True})
+        mission_server.respond("stratix_task_assign", {"task_id": "task_1"})
+        code, _, _ = self.run_main(self.assign_argv(
+            "--mission-id", "mission_demo",
+            "--extra-verify-glob", "src/app/__tests__/cli-transport-*.test.ts",
+        ), mission_server)
+        self.assertEqual(code, 0)
+        self.assertEqual([name for name, _ in mission_server.calls], [
+            "stratix_mission_status", "stratix_driver_claim", "stratix_task_assign",
+        ])
+        _, mission_args = mission_server.calls[2]
+        self.assertEqual(mission_args["missionId"], "mission_demo")
+        self.assertEqual(mission_args["verificationCommands"], [
+            "npm test", "src/app/__tests__/cli-transport-*.test.ts",
+        ])
+
+        # ③ 写范围自洽预检照旧：派生 __tests__ 被 forbidden 压住 ⇒ 零副作用拒派
+        #    （--extra-verify-glob 在场也不放行）。
+        #    （src/app/services 无扩展名按目录规则派生 src/app/__tests__。）
+        discover = mock.Mock(return_value="local://mcp")
+        guard_server = self.server()
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(dispatch, "discover", discover):
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                with self.assertRaises(SystemExit) as raised:
+                    dispatch.main([
+                        "assign", "--instance", "wsp_1", "--character", "character_kimi",
+                        "--prompt-file", self.prompt_file(),
+                        "--allowed-path", "src/app/services",
+                        "--forbidden-path", "src/app/__tests__",
+                        "--verification-command", "npm test",
+                        "--extra-verify-glob", "src/app/__tests__/cli-transport-*.test.ts",
+                    ])
+        self.assertEqual(raised.exception.code, 2)
+        discover.assert_not_called()
+        self.assertEqual(guard_server.calls, [])
+        self.assertIn("自相矛盾", stderr.getvalue())
 
 
 if __name__ == "__main__":
