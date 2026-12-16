@@ -33,6 +33,7 @@ import {
   RECONCILE_DEATH_RECEIPT_LIMIT,
   type ReconcileDeathReceipt,
 } from './service/reconcile-death-channel';
+import { feedReconcileSuggestions } from './service/reconcile-suggestion-feeder';
 import {
   captureReconcileReportSnapshot,
   type ReconcileReportSnapshot,
@@ -579,6 +580,20 @@ export async function startGatewayService(
       // 快照在判死通道的空桶早退**之前**捕获（task_1797418339990_4）：rescue / orphan-only
       //   的对账（deaths 桶为空）同样要可查 —— 快照是最近一次对账的全景，不是判死的附属品。
       reconcileReportSnapshot = report ? captureReconcileReportSnapshot(report) : null;
+      // 对账孤儿回收建议清单 → 既有 reclaim 执行链（task_1797421491856_15 · §6.3③）：
+      //   孤儿-only 的对账（deaths 桶为空）也要走这条 ⇒ 排在下面的早退之前。
+      //   no-throw 纪律：壳内失败只留日志，不挡判死通道、不挡服务启动。
+      if (report && report.reclaimSuggestions.length > 0) {
+        void feedReconcileSuggestions(report, {
+          dataDir,
+          db: db.getDatabase() as unknown as SqliteDatabaseLike,
+          logger: (line) => console.log(line),
+        }).catch((error) => {
+          console.warn(
+            `[service] 对账建议清单喂入失败（不影响服务启动）：${error instanceof Error ? error.message : String(error)}`
+          );
+        });
+      }
       if (!report || report.plan.deaths.length === 0) return undefined;
       return reconcileTaskWorkspaceDeaths(
         db.getDatabase() as unknown as SqliteDatabaseLike,
