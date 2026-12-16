@@ -2381,6 +2381,9 @@ export const taskStatusTool: ToolSpec = {
     'include_output=false（缺省）时 output 是摘要（core 侧 CharacterTask.output 本就只存摘要，上限 2000 码点）；',
     'include_output=true 时取 SQLite 里的全文（可能很长，仅在确需原文时用；库里还没有这一条时回落摘要并把',
     'output_truncated 置为 true）。任务处于 awaiting_approval 时额外返回 plan（计划草稿，待用户裁决；此时任务不会自行继续）。',
+    '任务死于跨重启对账（failureCode=reconciled_after_restart）且宿主挂了对账判死读口时，额外返回 reconcile_death',
+    '（判死回执 details：走的哪条通道、死因码、三方证据摘要、applied/terminal_before_channel 区分「本通道落的库」',
+    '与「既有通道已落终态只留痕」）。',
     '错误：task_not_found（store 与库行都不存在，含 GC 已删除）/ internal_error（库读失败）。',
   ].join('\n'),
   inputSchema: {
@@ -2446,6 +2449,13 @@ export const taskStatusTool: ToolSpec = {
       outputTruncated = countCodePoints(summary) >= MAX_TASK_SUMMARY_LEN;
     }
 
+    // 跨重启对账判死回执（task_1797404420493_35）：宿主挂了只读读口且查到这条任务的
+    //   判死回执时才带 —— 让 MCP 侧直接看到「谁被判死、为何、走的哪条既有通道」。
+    //   缺口如实：读口缺席 / 查无回执 ⇒ 字段整个不出现（绝不造默认值假装对过账）。
+    const reconcileDeath = host.taskReconcileDeaths
+      ? ((await host.taskReconcileDeaths(task.id))?.[0] ?? null)
+      : null;
+
     return toToolResult({
       ok: true,
       data: {
@@ -2481,6 +2491,9 @@ export const taskStatusTool: ToolSpec = {
           tool: 'stratix_task_status',
           args: { task_id: task.id },
         },
+        ...(reconcileDeath
+          ? { reconcile_death: { ...reconcileDeath.details, reason: reconcileDeath.reason } }
+          : {}),
       },
     });
   },
