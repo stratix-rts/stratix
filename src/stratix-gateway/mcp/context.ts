@@ -12,6 +12,7 @@
 
 import type { ContextFileStore } from '../../app/services/context-file';
 import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/delivery-merge-node';
+import type { ReconcileDeathReceipt } from '../../stratix-gateway/service/reconcile-death-channel';
 import type { ReleaseDeployReceipt } from '../../stratix-gateway/service/release-deploy-node';
 import type { PoolUsageTaskFact } from '../../app/services/dispatch-instance-stagger';
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
@@ -182,6 +183,13 @@ export interface CoreMcpHostOptions {
    * 续轮投递现场落账 → 消费）。缺省不挂这个键 ⇒ 工具回执 `deliveryOutcome` 如实 null。
    */
   readonly steerDeliveryOutcome?: (taskId: string) => Promise<SteerDeliveryOutcome | null>;
+  /**
+   * 跨重启对账判死回执读口（task_1797404420493_35）—— `stratix_task_status`
+   * `reconcile_death` 字段的数据面。生产实现 = gateway 组合根（index.ts）在 restore
+   * 对账后持有的有界内存快照（≤200 条）。缺省不挂这个键（stdio 等宿主没跑对账通道）
+   * ⇒ 工具回执**如实不带** `reconcile_death` 字段，行为逐字不变。
+   */
+  readonly taskReconcileDeaths?: (taskId?: string) => Promise<ReconcileDeathReceipt[] | null>;
   /**
    * 交付并回口（@since task_1797332795253_52 · v1.64）—— `stratix_delivery_merge` 的执行面。
    *
@@ -591,6 +599,9 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     // steer 投递结局读口（task_1797364262794_1）：缺省不挂这个键 —— 宿主没接 ⇒ 工具回执
     //   deliveryOutcome 如实 null（可空字段，绝不造默认值假装投过）。
     ...(options.steerDeliveryOutcome ? { steerDeliveryOutcome: options.steerDeliveryOutcome } : {}),
+    // 跨重启对账判死回执读口（task_1797404420493_35）：缺省不挂这个键 —— 宿主没跑
+    //   对账通道 ⇒ 工具回执如实不带 reconcile_death 字段（可空字段，绝不造默认值）。
+    ...(options.taskReconcileDeaths ? { taskReconcileDeaths: options.taskReconcileDeaths } : {}),
     // 交付并回口（task_1797332795253_52 · v1.64）：缺省不挂这个键 —— 没有执行环的宿主
     //   保持旧口径（stratix_delivery_merge 报 internal_error，绝不假装并了）。
     ...(options.mergeDelivery ? { mergeDelivery: options.mergeDelivery } : {}),

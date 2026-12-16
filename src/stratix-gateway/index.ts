@@ -28,6 +28,11 @@ import type { ChatTransportPort } from '../app/services/chat-service';
 import { createGitDeliveryLineageProbeNode } from '../app/services/delivery-lineage-node';
 import { createDeliveryMergeNode } from './service/delivery-merge-node';
 import { createReleaseDeployNode } from './service/release-deploy-node';
+import {
+  reconcileTaskWorkspaceDeaths,
+  RECONCILE_DEATH_RECEIPT_LIMIT,
+  type ReconcileDeathReceipt,
+} from './service/reconcile-death-channel';
 import { createEscalationChainService } from './service/escalation-chain';
 import { createDispatchPolicyService } from '../app/services/dispatch-policy-service';
 import { gapRejectionOfCore } from '../app/services/gap-ledger-core-bridge';
@@ -543,6 +548,58 @@ export async function startGatewayService(
   })();
   serviceBooted = true;
   const service = booted.service;
+
+  // ===== 跨重启对账判死回执通道（task_1797404420493_35）=====
+  // 缝 = restore 对账句柄（booted.restore.reconcile）：boot 不传 reconcileOptions ⇒
+  //   生产自动跑（dataDir 与本组合根同一份）；NODE_ENV=test 返回 null ⇒ 跳过。
+  // 职责只有「补回执 / 审计 / MCP 可见性」：终态裁决归既有 running 对账通道（boot.ts 的
+  //   orphanReconcile），本通道只在行仍非终态的竞态窗口补落库，绝不改写既有终态。
+  // why 在 .then 里跑：deaths 桶的名册行判死归既有通道，restore 对账先出报告 ⇒
+  //   本通道读到的多已是终态行（如实标 terminal_before_channel，只留痕）。
+  const reconcileDeathReceipts: ReconcileDeathReceipt[] = [];
+  const readReconcileDeathReceipts = (
+    taskId?: string
+  ): Promise<ReconcileDeathReceipt[] | null> =>
+    Promise.resolve(
+      taskId === undefined
+        ? [...reconcileDeathReceipts]
+        : reconcileDeathReceipts.filter((receipt) => receipt.task_id === taskId)
+    );
+  booted.restore.reconcile
+    ?.then((report) => {
+      if (!report || report.plan.deaths.length === 0) return undefined;
+      return reconcileTaskWorkspaceDeaths(
+        db.getDatabase() as unknown as SqliteDatabaseLike,
+        report,
+        {
+          dataDir,
+          logger: (line) => console.log(line),
+          // 账本投影跟写（本通道补落库时；投影失败不碰对账结果 —— 既有通道同款先例）。
+          ...(serviceStorage.syncTaskProjection
+            ? { syncTaskProjection: serviceStorage.syncTaskProjection }
+            : {}),
+        }
+      ).then((result) => {
+        // 有界内存快照（≤200 条）：MCP 工具层零 fs，回执读口走这份快照。
+        for (const receipt of result.receipts) {
+          reconcileDeathReceipts.push(receipt);
+        }
+        if (reconcileDeathReceipts.length > RECONCILE_DEATH_RECEIPT_LIMIT) {
+          reconcileDeathReceipts.splice(0, reconcileDeathReceipts.length - RECONCILE_DEATH_RECEIPT_LIMIT);
+        }
+        if (result.receipts.length > 0) {
+          console.log(
+            `[service] 对账判死回执：${result.receipts.length} 条已留痕` +
+              `（审计${result.auditAppended ? '已追加' : '未落盘'}）`
+          );
+        }
+      });
+    })
+    .catch((error) => {
+      console.warn(
+        `[service] 对账判死回执通道失败（不影响服务启动）：${error instanceof Error ? error.message : String(error)}`
+      );
+    });
   // 项目登记变更后把「项目 → 实例清单」这条同步广播到世界态（别名层变了，世界态要跟上）。
   projectHooks.publishRegisteredProjects = (): void => {
     publishProjectInstances(service.store, instanceRegistry);
@@ -886,6 +943,10 @@ export async function startGatewayService(
     // steer 投递结局读口（task_1797364262794_1）：与 steerTask 同接执行环 —— 回执
     //   deliveryOutcome 字段的数据面；没接执行环的宿主不挂这个键 ⇒ 回执如实 null。
     ...(steerDeliveryOutcome ? { steerDeliveryOutcome } : {}),
+    // 跨重启对账判死回执读口（task_1797404420493_35）：stratix_task_status 的
+    //   reconcile_death 字段数据面 —— 公共端点挂上（外部 driver 从这里看到谁被判死、
+    //   为何、走的哪条既有通道）。
+    taskReconcileDeaths: readReconcileDeathReceipts,
     // 编排原语两件执行面（task_1797332795253_52 · v1.64）：stratix_delivery_merge /
     //   stratix_release_deploy 的落点 —— 公共端点与副驾端点同一个实例（编排循环在副驾端点
     //   走收尾三步；公共端点留同一把尺子给外部 driver）。
@@ -953,6 +1014,9 @@ export async function startGatewayService(
     // steer 投递结局读口（task_1797364262794_1）：与 steerTask 同接执行环 —— 回执
     //   deliveryOutcome 字段的数据面；没接执行环的宿主不挂这个键 ⇒ 回执如实 null。
     ...(steerDeliveryOutcome ? { steerDeliveryOutcome } : {}),
+    // 跨重启对账判死回执读口（task_1797404420493_35）：副驾端点一并挂上（与 stopTask 同款
+    //   纪律）—— 数据面保持同一份，副驾白名单里的 stratix_task_status 直接可见。
+    taskReconcileDeaths: readReconcileDeathReceipts,
     // 编排原语两件执行面（task_1797332795253_52 · v1.64）：与公共端点同一个实例 ——
     //   副驾白名单里这四件编排工具已开，收尾三步（并回 → 发版 → 升级上报）在副驾端点走。
     mergeDelivery,

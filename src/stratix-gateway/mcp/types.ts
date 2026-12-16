@@ -71,6 +71,7 @@ import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot'
 import type { SessionReadPort } from '../../core/session/types';
 import type { CharacterView, HudCommand, ProjectInstanceId, WorldState } from '../../core/types';
 import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/delivery-merge-node';
+import type { ReconcileDeathReceipt } from '../../stratix-gateway/service/reconcile-death-channel';
 import type { ReleaseDeployReceipt } from '../../stratix-gateway/service/release-deploy-node';
 import type {
   TaskPathAuthorizationInput,
@@ -774,6 +775,25 @@ export interface McpHost {
    * 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 工具如实报 internal_error，绝不假装停掉了。
    */
   readonly stopTask?: (taskId: string, reason: string) => Promise<TaskStopOutcome>;
+  /**
+   * **跨重启对账判死回执的只读读口**（@since task_1797404420493_35）——
+   *   `stratix_task_status` 的 `reconcile_death` 字段数据面。
+   *
+   * 背景：开机两条并行对账里，workspace 三方对账的 deaths 桶（A活B死判死）此前只留
+   *   台账 archived + 既有对账审计摘要行，回执 / 审计证据 / MCP 可见性是缺的。本通道
+   *   （service/reconcile-death-channel.ts）在 restore 对账后逐条产出与手工
+   *   `stratix_task_cancel` **字段级同形**的判死回执（新字段全收 details），并在这里挂出
+   *   只读快照供工具消费。
+   *
+   * 语义：`taskId` 给了 ⇒ 只回该任务的回执（没有 ⇒ 空表）；缺省 ⇒ 回有界内存快照全集
+   *   （≤200 条，按判死留痕序）。快照是**非阻塞只读**的 —— 与 steerDeliveryOutcome 同纪律，
+   *   多读不消耗。回执为 null（宿主没接）⇒ 工具回执**如实不带** `reconcile_death` 字段
+   *   （可空字段本来就允许 —— 绝不造默认值假装对过账）。
+   *
+   * 权威实现 = gateway 组合根（index.ts）在 restore 对账后持有的有界内存快照。
+   * 缺省 = 没跑对账通道的宿主（stdio 等）⇒ 不挂这个键，工具行为逐字不变。
+   */
+  readonly taskReconcileDeaths?: (taskId?: string) => Promise<ReconcileDeathReceipt[] | null>;
   /**
    * **运行中追加一条指令**（mission_1797008960193_18 S3）—— 外部 driver 唯一的 steer 入口。
    *
