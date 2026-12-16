@@ -2,6 +2,11 @@ import { exec, execFile } from 'child_process';
 import { promises as fs } from 'fs';
 import path from 'path';
 
+import {
+  DEFAULT_PROTECTED_PATHS,
+  findProtectedPathHits,
+  matchesPathPrefix,
+} from '../../core/pipeline/gate-table';
 import type { TaskDeliveryContract } from '../../core/types';
 
 import {
@@ -97,6 +102,15 @@ type TaskDeliveryAuditWithToolArtifactExclusions = TaskDeliveryAudit & {
  */
 export type TaskDeliveryAuditWithBaselineDrift = TaskDeliveryAudit & {
   readonly baselineDrift?: SnapshotBaselineDrift;
+};
+
+/**
+ * 受保护路径命中在审计里的留痕字段（写范围×受保护路径语义冲突修复 · task_1797456478581_3）。
+ * 仅在**确有命中**时出现，空则不写键 —— 形状不变纪律，同 typeCouplingSweep / sizeGuard。
+ * 导出供消费方（验尸门禁 / 结果信封 / 守卫测试）按同一形状读取。
+ */
+export type TaskDeliveryAuditWithProtectedPathHits = TaskDeliveryAudit & {
+  readonly protectedPathHits?: readonly string[];
 };
 
 interface ProcessError extends Error {
@@ -707,7 +721,35 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       }
     }
 
-    const writeScope = auditTaskWriteScope(writeScopePaths, contract);
+    let writeScope = auditTaskWriteScope(writeScopePaths, contract);
+    // ── 写范围×受保护路径语义冲突修复（task_1797456478581_3 · 事故 task_1797451913016_14）──
+    // 两套门禁语义打架：受保护路径本意是「风险升档」（改 docs/rubric ⇒ task.risk 与
+    // pipeline.risk 双写 high + riskEscalated，证据记命中清单），写范围审计却把同一批
+    // 路径硬判 write_scope_violation ⇒ 守仓内惯例（自评报告落 docs/rubric/agent_*.md）的
+    // worker 被判违规。现在的口径：**受保护路径命中不再计入 writeScope.violations**——
+    // 它们本就在 DEFAULT_PROTECTED_PATHS 这份敏感清单上、只是没被写进合同 allowedPaths；
+    // 命中走门禁层的**升档审计**（G1 pipeline 门禁照旧 findProtectedPathHits ⇒ 双写 high），
+    // 留痕见审计的 protectedPathHits。这不放宽写范围红线：
+    //   1) 红线由合同（allowedPaths）画定，这里只把「本来就属于受保护路径清单」的路径从
+    //      「违规」重分类为「升档」——清单外的路径照旧硬拒（violation 词表与失败码逐字不变）；
+    //   2) 升档已双写 high risk + riskEscalated，审计留 protectedPathHits 命中清单，
+    //      门禁层现有断言（delivery-gate-service.test.ts 保护路径升档）逐字不变。
+    // 集合严格更小：受保护路径 ⊆ 敏感路径，不存在「越权路径借道放行」。
+    const protectedPathHits = findProtectedPathHits(writeScopePaths, DEFAULT_PROTECTED_PATHS)
+      .filter((hit) => !contract.allowedPaths.some((allowed) => matchesPathPrefix(hit, allowed)));
+    if (protectedPathHits.length > 0) {
+      // 逐条重分类：受保护路径命中从 violations 摘出（记进 protectedPathHits 留痕）；
+      // 摘完全空 ⇒ status 重分类为 passed（下游失败码只看 status，不看 violations 数）；
+      // 还有别的越界 ⇒ 维持 failed，只拒那批普通越界。
+      const remainingViolations = writeScope.violations.filter(
+        (violation) => !protectedPathHits.some((hit) => matchesPathPrefix(hit, violation)),
+      );
+      writeScope = {
+        ...writeScope,
+        status: remainingViolations.length === 0 ? 'passed' : 'failed',
+        violations: remainingViolations,
+      };
+    }
     // ── G2 交付体积守卫（task_1797390045006_1 · 事故 GH001）──────────────────────────
     // worker 把运行时目录倾倒进交付（单文件 180.34MB 被 GitHub pre-receive GH001 拒推、
     // 通道被迫 squash 重建历史）的形态必须在门禁就拒，不能等推远端才发现。
@@ -826,6 +868,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       ...(toolArtifactExclusions.length > 0 ? { toolArtifactExclusions } : {}),
       ...(sizeGuard ? { sizeGuard } : {}),
       ...(baselineDrift ? { baselineDrift } : {}),
+      ...(protectedPathHits.length > 0 ? { protectedPathHits } : {}),
       auditPath: input.auditPath,
       startedAt,
       endedAt: new Date().toISOString(),
