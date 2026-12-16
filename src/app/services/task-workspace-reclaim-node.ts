@@ -64,13 +64,7 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/**
- * 跑一条 git 命令（@since task_1797379937955_10 对外可见）。
- *
- * why 导出：gateway 侧的保留工作区回收要问 git「分支合并了吗 / 有没有独有提交」，
- *   而 git 调用只能有一份实现（超时 / maxBuffer / 编码口径不许各写一套）。
- */
-export function runGit(cwd: string, args: readonly string[], options: GitOptions): Promise<string> {
+function runGit(cwd: string, args: readonly string[], options: GitOptions): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile('git', [...args], {
       cwd,

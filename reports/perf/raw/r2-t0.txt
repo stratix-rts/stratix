@@ -1,0 +1,114 @@
+===== tag=R2-T0 pid=568 time=2026-12-16 09:04:18+0800 =====
+--- ps -p 568 -o pid,%cpu,time,etime,comm,args ---
+    PID %CPU     TIME     ELAPSED COMMAND         COMMAND
+    568 11.2 00:00:01       00:16 electron        /tmp/stratix-perf-m0/electron-dist/electron --config --remote-debugging-port=9222 --user-data-dir=/tmp/stratix-perf-m0/electron-userdata . electron.config.json
+--- grep '^(Name|VmRSS|VmHWM|VmSize|VmPeak|Threads)' /proc/568/status ---
+Name:	electron
+VmPeak:	1245511388 kB
+VmSize:	1212297712 kB
+VmHWM:	  230716 kB
+VmRSS:	  230716 kB
+Threads:	47
+--- cat /proc/568/smaps_rollup ---
+39abef33000-7ffe6acc1000 ---p 00000000 00:00 0                           [rollup]
+Rss:              230716 kB
+Pss:              156006 kB
+Pss_Dirty:        146203 kB
+Pss_Anon:          96188 kB
+Pss_File:           9803 kB
+Pss_Shmem:         50015 kB
+Shared_Clean:      26864 kB
+Shared_Dirty:      76972 kB
+Private_Clean:      5184 kB
+Private_Dirty:    121696 kB
+Referenced:       230716 kB
+Anonymous:         96188 kB
+KSM:                   0 kB
+LazyFree:              0 kB
+AnonHugePages:     28672 kB
+ShmemPmdMapped:        0 kB
+FilePmdMapped:         0 kB
+Shared_Hugetlb:        0 kB
+Private_Hugetlb:       0 kB
+Swap:                  0 kB
+SwapPss:               0 kB
+Locked:                0 kB
+
+===== tag=R2-T0 pid=10 time=2026-12-16 09:04:18+0800 =====
+--- ps -p 10 -o pid,%cpu,time,etime,comm,args ---
+    PID %CPU     TIME     ELAPSED COMMAND         COMMAND
+     10  0.7 00:00:00       00:37 MainThread      /home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node node_modules/tsx/dist/cli.mjs src/stratix-gateway/index.ts
+--- grep '^(Name|VmRSS|VmHWM|VmSize|VmPeak|Threads)' /proc/10/status ---
+Name:	MainThread
+VmPeak:	 1078900 kB
+VmSize:	 1049016 kB
+VmHWM:	   73460 kB
+VmRSS:	   70904 kB
+Threads:	11
+--- cat /proc/10/smaps_rollup ---
+00400000-7ffeccc78000 ---p 00000000 00:00 0                              [rollup]
+Rss:               70904 kB
+Pss:               24749 kB
+Pss_Dirty:         20892 kB
+Pss_Anon:          20876 kB
+Pss_File:           3873 kB
+Pss_Shmem:             0 kB
+Shared_Clean:      49936 kB
+Shared_Dirty:          0 kB
+Private_Clean:        76 kB
+Private_Dirty:     20892 kB
+Referenced:        70904 kB
+Anonymous:         20876 kB
+KSM:                   0 kB
+LazyFree:              0 kB
+AnonHugePages:         0 kB
+ShmemPmdMapped:        0 kB
+FilePmdMapped:         0 kB
+Shared_Hugetlb:        0 kB
+Private_Hugetlb:       0 kB
+Swap:                  0 kB
+SwapPss:               0 kB
+Locked:                0 kB
+
+===== tag=R2-T0 pid=11 time=2026-12-16 09:04:18+0800 =====
+--- ps -p 11 -o pid,%cpu,time,etime,comm,args ---
+    PID %CPU     TIME     ELAPSED COMMAND         COMMAND
+     11 15.7 00:00:05       00:37 MainThread      /home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node node_modules/vite/bin/vite.js --config reports/perf/raw/vite.perf.config.ts --host 127.0.0.1 --port 7523 --strictPort
+--- grep '^(Name|VmRSS|VmHWM|VmSize|VmPeak|Threads)' /proc/11/status ---
+Name:	MainThread
+VmPeak:	18330020 kB
+VmSize:	18293712 kB
+VmHWM:	  311148 kB
+VmRSS:	  268524 kB
+Threads:	11
+--- cat /proc/11/smaps_rollup ---
+00400000-7ffc96baa000 ---p 00000000 00:00 0                              [rollup]
+Rss:              268524 kB
+Pss:              215502 kB
+Pss_Dirty:        207556 kB
+Pss_Anon:         207540 kB
+Pss_File:           7962 kB
+Pss_Shmem:             0 kB
+Shared_Clean:      58304 kB
+Shared_Dirty:          0 kB
+Private_Clean:      2664 kB
+Private_Dirty:    207556 kB
+Referenced:       268524 kB
+Anonymous:        207540 kB
+KSM:                   0 kB
+LazyFree:              0 kB
+AnonHugePages:      8192 kB
+ShmemPmdMapped:        0 kB
+FilePmdMapped:         0 kB
+Shared_Hugetlb:        0 kB
+Private_Hugetlb:       0 kB
+Swap:                  0 kB
+SwapPss:               0 kB
+Locked:                0 kB
+
+--- electron 渲染子进程（--ppid EL_PID）---
+    PID    PPID %CPU   RSS COMMAND
+    573     568  0.1 56616 electron
+    574     568  0.1 56192 electron
+    613     568  6.0 84356 electron
+    861     568  1.9 66364 electron

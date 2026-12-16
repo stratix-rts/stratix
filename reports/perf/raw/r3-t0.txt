@@ -1,0 +1,36 @@
+===== tag=R3-T0 pid=1567 time=2026-12-16 09:06:17+0800 =====
+--- ps -p 1567 -o pid,%cpu,time,etime,comm,args ---
+    PID %CPU     TIME     ELAPSED COMMAND         COMMAND
+   1567  4.4 00:00:00       00:21 MainThread      /home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node dist/stratix-gateway/index.js
+--- grep '^(Name|VmRSS|VmHWM|VmSize|VmPeak|Threads)' /proc/1567/status ---
+Name:	MainThread
+VmPeak:	17950344 kB
+VmSize:	17910156 kB
+VmHWM:	  217576 kB
+VmRSS:	  181704 kB
+Threads:	11
+--- cat /proc/1567/smaps_rollup ---
+00400000-7ffc70779000 ---p 00000000 00:00 0                              [rollup]
+Rss:              181704 kB
+Pss:              136079 kB
+Pss_Dirty:        124916 kB
+Pss_Anon:         124900 kB
+Pss_File:          11179 kB
+Pss_Shmem:             0 kB
+Shared_Clean:      56704 kB
+Shared_Dirty:          0 kB
+Private_Clean:        84 kB
+Private_Dirty:    124916 kB
+Referenced:       181704 kB
+Anonymous:        124900 kB
+KSM:                   0 kB
+LazyFree:              0 kB
+AnonHugePages:      4096 kB
+ShmemPmdMapped:        0 kB
+FilePmdMapped:         0 kB
+Shared_Hugetlb:        0 kB
+Private_Hugetlb:       0 kB
+Swap:                  0 kB
+SwapPss:               0 kB
+Locked:                0 kB
+

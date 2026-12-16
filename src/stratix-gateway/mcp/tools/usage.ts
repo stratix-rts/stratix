@@ -14,9 +14,6 @@
  *
  * @since task_1797270333466_103 R2：group_by 加 `project` 维（逻辑项目；两跳 join，
  *   join 不上归 '(unknown)'）+ 新增逐日序列输出（series=true / days 显式点桶）。
- * @since task_1797381363436_13：group_by 加 `pool` 维（worker 池）—— 键就是账目事件上的 `pool` 字段
- *   （零 join，与 core 聚合的 byPool 同一把尺；事件没带池 ⇒ 归 '(unknown)'）。
- *   既有四维的**缺省行为与回执形状逐字不变**：pool 组**只在显式点名 group_by=pool 时出现**。
  */
 
 import {
@@ -39,8 +36,8 @@ import type { ToolSpec } from '../types';
 const DEFAULT_GROUP_LIMIT = 20;
 const MAX_GROUP_LIMIT = 100;
 
-/** group_by 词表（五维 —— @since R2 加 project；@since task_1797381363436_13 加 pool）。 */
-const GROUP_BY_KINDS = ['instance', 'character', 'task', 'project', 'pool'] as const;
+/** group_by 词表（四维 —— @since R2 加 project）。 */
+const GROUP_BY_KINDS = ['instance', 'character', 'task', 'project'] as const;
 type GroupByKind = (typeof GROUP_BY_KINDS)[number];
 
 /** day 参数的形状校验（YYYY-MM-DD；不是日期就 invalid_arguments —— 不悄悄当「没传」）。 */
@@ -120,16 +117,14 @@ export const usageListTool: ToolSpec = {
   //   插在 copilot_status（10.2）与 registry（11）之间，既有工具之间的相对次序不变。
   order: 10.3,
   description: [
-    '读取 token 用量台账（聚合）：总计 + 按实例 / 角色 / 任务 / 项目 / 池的维度分组，定位烧 token 的热点。',
-    '何时用：想知道「这几天 token 花在哪儿」—— 哪个实例 / 哪个角色 / 哪个项目 / 哪个池 / 哪条任务用量最大、缓存命中怎么样；',
+    '读取 token 用量台账（聚合）：总计 + 按实例 / 角色 / 任务 / 项目的维度分组，定位烧 token 的热点。',
+    '何时用：想知道「这几天 token 花在哪儿」—— 哪个实例 / 哪个角色 / 哪个项目 / 哪条任务用量最大、缓存命中怎么样；',
     '想看逐日曲线（哪天开始烧的）就加 series=true；接了 mission token 预算之后想核对实际消耗。',
     '何时不用：看编组任务的预估余额 —— 用 stratix_copilot_status（mission token 预算段）；',
     '看单条任务的结果与产出 —— 用 stratix_task_result / stratix_task_status。',
     '边界：只读聚合，不回事件级明细；只记 token（不涉成本，不做金额换算）；day 是本地日期 YYYY-MM-DD（不传 = 全部天），',
     'instance_id 缺省按沙盒归一（wsp_sandbox），group_by 选定分组维（默认 instance），组条目默认 20、上限 100，',
     '超额按组键码位序截断并带 truncated；join 不上任务索引的维度如实归 (unknown)。',
-    'group_by=pool 按 worker 池分组（键 = 账目事件上的池名，与 stratix_dispatch_policy_get 里的池名同一套写法）；',
-    '没带池的旧账目事件如实归 (unknown) —— 不按角色 / 实例反推池。',
     'series=true 时多给一段逐日序列（每桶 = 一天的合计 + 该天按 group_by 维拆分；桶数同样受 limit 约束，超限保留最近的桶并带 truncated）；',
     'days 可显式点桶（日期键列表）—— 给了它就等于要逐日序列，不必再配 series=true（day/series 形状归一）；点到的没数据的天也给空桶（合计 0），不编造也不静默吞掉。',
     '错误：invalid_arguments（day 不是 YYYY-MM-DD / days 不是 YYYY-MM-DD / limit 越界 / group_by 词表外）/ internal_error（本进程没有账目读口 —— 未接 readUsageLedger 端口，或账目读不出来）。',
@@ -160,7 +155,7 @@ export const usageListTool: ToolSpec = {
         enum: [...GROUP_BY_KINDS],
         default: 'instance',
         description:
-          '分组维：instance（默认）/ character（角色）/ task（任务单）/ project（逻辑项目）/ pool（worker 池）。',
+          '分组维：instance（默认）/ character（角色）/ task（任务单）/ project（逻辑项目）。',
       },
       series: {
         type: 'boolean',
@@ -298,7 +293,7 @@ export const usageListTool: ToolSpec = {
                   ...(day !== null ? { day } : {}),
                   ...(series ? { series: true } : {}),
                 },
-                hint: '换一个分组维看同一份账目（instance → character → task → project → pool）；截断时前几条就是用量最大的组',
+                hint: '换一个分组维看同一份账目（instance → character → task → project）；截断时前几条就是用量最大的组',
               }
             : {
                 tool: 'stratix_usage_list',
@@ -310,7 +305,7 @@ export const usageListTool: ToolSpec = {
   },
 };
 
-/** 下一轮该看哪一维（instance → character → task → project → pool 轮转 —— 换维查法引导）。 */
+/** 下一轮该看哪一维（instance → character → task → project 轮转 —— 换维查法引导）。 */
 function nextGroupBy(current: GroupByKind): GroupByKind {
   switch (current) {
     case 'instance':
@@ -319,8 +314,6 @@ function nextGroupBy(current: GroupByKind): GroupByKind {
       return 'task';
     case 'task':
       return 'project';
-    case 'project':
-      return 'pool';
     default:
       return 'instance';
   }
