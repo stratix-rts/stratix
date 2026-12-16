@@ -196,11 +196,26 @@ import {
   readWorldState,
   resolveCharacterInstanceOrNull,
 } from './common';
+// 交付路径预检的**读 / 写意图区分**（@since task_1797386391433_32 · mission_1797384301306_34）：
+//   预检（拒不拒）、工具回执（分档明细）与守卫用例读**同一份**判定 —— 抄两份必然漂移。
+//   判定口径见 deliverable-intent.ts 的文件头：读语义路径（先读 / 参考 / 术语按 / 遵循 …）不判写授权，
+//   写语义路径照旧判（既有拒单场景一个都不放宽）。
+import {
+  extractDeliverablePaths,
+  findUncoveredDeliverables,
+  findUncoveredWritePaths,
+  isPathPrefix,
+  splitDeliverablePaths,
+} from './deliverable-intent';
 // 交付废弃账本读口（@since task_1797304699299_13）：续 WIP 预检要问「哪些交付已被宣告废弃」——
 //   已废弃的交付留下的工作区不再计入越界触点（账本本体与标记口在 governance.ts）。
 import { readDeliveryDiscards } from './governance';
 // 派单在途挂载占位（task_1797043642850_4）：受理即占位，堵「assign 在途 × mission_cancel 误判结清」的竞态窗口。
 import { beginInFlightPlacement, endInFlightPlacement } from './mission';
+// 编组任务元数据账本（brief 覆盖 + priority / labels）：预检判的 brief 必须与
+//   stratix_mission_status 读回的那份**同一份**（世界态 ⊕ 账本覆盖）—— 两处口径不一致
+//   就会出现「status 说改好了、预检还按旧正文拒」的漂移。
+import { mergeMissionBrief, readMissionMetadataLedger } from './mission-metadata-store';
 import { SCOPE_TOKEN_ARG_PROPERTY } from './pull';
 
 /**
@@ -392,16 +407,6 @@ interface ScopeConsistencyConflict {
 }
 
 /**
- * 路径段前缀判定（与 task-engine 的 matchesPathPrefix 同一口径）。
- *
- * why 按**路径段**比而不是裸字符串前缀：`src/a/b` 压住 `src/a/b/c`，
- * 但**不**压住 `src/a/bc` —— 后者是另一个目录，裸 startsWith 会把它误判成越界。
- */
-function isPathPrefix(prefix: string, candidate: string): boolean {
-  return candidate === prefix || candidate.startsWith(`${prefix}/`);
-}
-
-/**
  * 续 WIP 预检的**交集判定**（@since task_1797377409906_4）：touched 里「落在本单合同
  * 前缀之内（allowed 或 forbidden）」的文件。前缀来自 auditTaskWriteScope 返回的
  * **归一化后**合同（与 G2 完全同一把尺，见下方预检内联注释）。
@@ -420,49 +425,11 @@ function wipContractIntersection(
   );
 }
 
-const DELIVERABLE_PATH_TOKEN = /(?<![A-Za-z0-9_.@/-])([A-Za-z0-9_.@][A-Za-z0-9_.@/-]*\/[A-Za-z0-9_.@/-]+)/g;
-
 /**
- * 从结构化 deliverables 提取可保守识别的 repo-relative 文件与目录。
- * 文件须带扩展名，目录须带尾斜杠；识别不出路径时不作覆盖结论。
+ * 既有守卫用例从 '../task' 取这两个入口（路径不变，省得改一堆 import）。
+ * 判定本体在 deliverable-intent.ts —— 读语义路径不判写授权，写语义路径照旧判。
  */
-export function extractDeliverablePaths(deliverables: unknown): string[] {
-  if (typeof deliverables !== 'string') return [];
-  const paths: string[] = [];
-  const seen = new Set<string>();
-  for (const match of deliverables.matchAll(DELIVERABLE_PATH_TOKEN)) {
-    const candidate = match[1];
-    if (candidate.toLowerCase().includes('http')) continue;
-    const directory = candidate.endsWith('/');
-    const normalized = candidate.replace(/\/+$/, '');
-    const segments = normalized.split('/');
-    if (segments.some((segment) => !segment || segment === '.' || segment === '..' || segment === '.git')) {
-      continue;
-    }
-    const basename = segments[segments.length - 1];
-    const extensionAt = basename.lastIndexOf('.');
-    if (!directory && (extensionAt <= 0 || extensionAt === basename.length - 1)) continue;
-    if (!seen.has(candidate)) {
-      seen.add(candidate);
-      paths.push(candidate);
-    }
-  }
-  return paths;
-}
-
-/** 返回未被 allowedPaths 路径段前缀覆盖的 deliverables 条目，保序去重。 */
-export function findUncoveredDeliverables(
-  deliverables: unknown,
-  allowedPaths: readonly string[],
-): string[] {
-  const normalizedAllowed = allowedPaths
-    .map((entry) => entry.trim().replace(/\/+$/, ''))
-    .filter((entry) => entry.length > 0);
-  return extractDeliverablePaths(deliverables).filter((candidate) => {
-    const normalized = candidate.replace(/\/+$/, '');
-    return !normalizedAllowed.some((allowed) => isPathPrefix(allowed, normalized));
-  });
-}
+export { extractDeliverablePaths, findUncoveredDeliverables };
 
 function deliverableScopeViolationMessage(uncovered: readonly string[]): string {
   return `brief.deliverables 交付路径未被 allowedPaths 覆盖：${uncovered.map((entry) => `「${entry}」`).join('、')} —— 本次不派单`;
@@ -1297,7 +1264,8 @@ export const taskAssignTool: ToolSpec = {
     'workspace 必填并声明隔离工作区：base_ref 缺省 HEAD，branch 缺省 stratix/<task_id>；Stratix 创建 git worktree 并以其为 agent cwd。',
     'allowedPaths（非空）与 verificationCommands（非空）必填，forbiddenPaths 可缺省 []：它们是持久化交付合同，不是提示词建议。写范围路径使用纯前缀；唯一的 glob 例外是 dir/**，归一化时展开为等价前缀 dir，其它含 * 或 ? 的形态均 invalid_arguments 拒收并点名原条目。',
     '派单前写范围自洽预检：任一 allowedPaths 条目等于某条 forbiddenPaths、或落在其路径段前缀之下（src/a/b 压住 src/a/b/c，但不压住 src/a/bc），直接 invalid_arguments 零副作用拒收（不建单、不建工作区、不占角色），message 与 details 点名「哪一条 allowed 被哪一条 forbidden 压住」。forbidden 落在 allowed 之内（收窄写范围）不算矛盾，照旧受理。',
-    '带 mission_id 时另做交付路径预检：只从该编组 brief.deliverables 提取保守可识别的 repo-relative 文件与目录 token，逐条检查 allowedPaths 路径段前缀覆盖；未覆盖即 invalid_arguments 零副作用拒派并点名漏列条目，不扫描 requirements / acceptance。',
+    '带 mission_id 时另做交付路径预检：只从该编组 brief.deliverables（**有效值** —— 世界态建单值 ⊕ stratix_mission_update 改过的那几段）提取保守可识别的 repo-relative 文件与目录 token，**按读 / 写意图分档**：读语义上下文（先读 / 只读 / 仅读 / 阅读 / 查阅 / 参考 / 参照 / 术语按 / 遵循 / 依照 / 比照，或显式 readPaths 段）里的路径**不判写授权**；只逐条检查**写语义**那部分是否被 allowedPaths 路径段前缀覆盖 —— 未覆盖即 invalid_arguments 零副作用拒派并点名漏列条目（details.readDeliverables 如实列出被分开记账的读语义路径），不扫描 requirements / acceptance。',
+    '读语义路径**不是**写授权：它们只被分开记账，不会被并进 allowedPaths —— G2 交付审计的裁决口径逐字不变（真写那些路径照样判 write_scope_violation）。',
     '派单前通道凭据预检：目标角色绑定的内置通道在 Adapter Manifest 声明的 requiredEnv 有任何缺失或空值，直接 invalid_arguments 零副作用拒收；message 点名通道与缺失变量，details 带 reason/agentKind/requiredEnv。dsh 配了合法自定义模型端点时按其 apiKeyEnv 检查；无凭据要求的通道与 custom 通道照旧受理。',
     '派单前静态预检默认开启：ESLint 验收命令若引用仓库 ignore 规则覆盖的路径，直接 invalid_arguments 零副作用拒收，并指出命令序号、路径与 ignore 规则。',
     '派单前验收命令环境预检：逐条检查首词可执行文件是否在 PATH；复合命令按 &&、;、|| 在单双引号与转义之外切段，逐段执行同一检查。Python -m 形态另有单段最长 10 秒、总计最长 30 秒的模块可导入性探测。确认缺失即 invalid_arguments 零副作用拒收，复合命令点名段序号且 details 带 segmentIndex；超时或探测失败仅记 skipped 日志，不误拒。',
@@ -1707,18 +1675,29 @@ export const taskAssignTool: ToolSpec = {
           },
         );
       }
-      const uncovered = findUncoveredDeliverables(
-        mission.brief?.deliverables,
-        workspace.delivery?.allowedPaths ?? [],
+      // 预检判的 brief = 世界态 ⊕ 元数据账本里的 brief 覆盖（@since task_1797386391433_32）：
+      //   stratix_mission_update 改过的那几段在账本里 —— 预检必须判**改过之后**的 brief，
+      //   否则「改完再派」这条路走不通（判的还是建单时的旧正文）。
+      const effectiveBrief = mergeMissionBrief(
+        mission.brief,
+        readMissionMetadataLedger(host).missions[mission.id]?.brief,
       );
+      // 读 / 写意图分档（@since task_1797386391433_32）：读语义路径（先读 / 参考 / 术语按 / 遵循 …）
+      //   不判写授权；写语义路径照旧判 —— 既有拒单场景一个都不放宽。
+      const scope = splitDeliverablePaths(effectiveBrief?.deliverables);
+      const uncovered = findUncoveredWritePaths(scope, workspace.delivery?.allowedPaths ?? []);
       if (uncovered.length > 0) {
         throw new McpToolError('invalid_arguments', deliverableScopeViolationMessage(uncovered), {
           retryable: false,
-          hint: '把漏列的交付文件或其目录前缀补进 allowedPaths，或修正 brief.deliverables 后重试',
+          hint:
+            '把漏列的交付文件或其目录前缀补进 allowedPaths，或修正 brief.deliverables 后重试'
+            + '（只读参考不算写授权：写成「先读 xxx」这类读语义，或写进 brief 的 readPaths 段）',
           details: {
             reason: 'deliverable_scope_violation',
             missionId,
             uncoveredDeliverables: uncovered,
+            // 读语义路径**分开记账**：不判写授权，但如实报出来（不是静默丢掉）。
+            readDeliverables: [...scope.readPaths],
           },
         });
       }
