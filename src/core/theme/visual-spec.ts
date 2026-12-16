@@ -14,6 +14,13 @@
  *   4. 复制第二份色表 —— 世界侧门面在 src/world/visual-spec.ts，HUD 侧注入在
  *      src/hud/theme/visual-tokens.ts，两者都从这里取色，不各自抄一份。
  *
+ * ★ 关于「同域叶子常量模块」的再导出（@since task_1797423991219_21）：
+ *   本文件是**色值 token 的唯一出口**：GBA 画风主盘 32 色与场景子盘的实际色值写在
+ *   同域叶子模块 src/core/theme/pixel-palette.ts（零 IO / 零 DOM / 零 import），
+ *   由本文件**再导出**成对外唯一的引用路径 —— 谁想取 GBA 主盘，只能从本文件取，
+ *   不会长出第二条「世界侧自己抄一份」的路径。叶子模块只被本文件转发，别处直接
+ *   import 它就等于绕过了这条单一出口纪律。
+ *
  * ★ 为什么落在 core/theme/ 而不是 world/（与 skin-registry.ts 同一条纪律）：
  *   这份调色板有**两个消费者** —— 战场侧（world，Phaser 数字色）与 HUD 侧（hud，CSS 变量）。
  *   按 §1 通信铁律「任何 hud ↔ world 直接调用 = 架构违规」，两侧不能互相 import；
@@ -1221,3 +1228,24 @@ export const SOUND_METRICS: Readonly<{
     ]),
   }),
 });
+
+/**
+ * GBA 画风调色盘（主盘 32 色 + 场景子盘 + 图块 / 帧规格）—— **单一出口再导出**。
+ *
+ * why 放这里而不是让消费者直接 import pixel-palette.ts：
+ *   色值 token 的对外路径只有一条（本文件）—— 战场侧（src/world/pixel-constitution.ts）
+ *   与任何新增消费者都从这儿取，改盘即改一处。叶子模块 pixel-palette.ts 只被本文件转发。
+ *   成文法：docs/PIXEL-CONSTITUTION.md「画风五纪律」章；色表与借鉴清单：docs/PIXEL-PALETTE.md。
+ */
+export {
+  FRAME_SPEC,
+  GBA_MASTER_PALETTE,
+  GBA_MASTER_PALETTE_BY_KEY,
+  SCENE_SUB_PALETTES,
+  SCENE_SUB_PALETTE_HEX,
+  TILE_SPEC,
+  type MasterColorKey,
+  type PaletteRole,
+  type PaletteSwatch,
+  type SceneSubPaletteKey,
+} from './pixel-palette';

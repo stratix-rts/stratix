@@ -1,9 +1,11 @@
 # 像素宪法（Pixel Constitution）—— 战场像素渲染的成文法
 
-> **状态**：v1（2026-12-14，task_1797262065908_56 落仓；代码常量已在
-> [src/core/theme/pixel-constitution.ts](../src/core/theme/pixel-constitution.ts)，本文是它的成文法）
+> **状态**：v2（2026-12-16，task_1797423991219_21 增「画风五纪律」条款九~十三；
+> v1 于 2026-12-14 由 task_1797262065908_56 落仓）
 > **性质**：规范文档 —— 条款的机器可执行形态在 core 常量模块；world 侧门面在
 > [src/world/pixel-constitution.ts](../src/world/pixel-constitution.ts)
+> **配套文档**：[PIXEL-PALETTE.md](PIXEL-PALETTE.md)（主盘 32 色色表 · 场景子盘 · 借鉴清单与许可核验）
+> —— 本文说「纪律」，那篇说「色值与出处」，互为对方的事实源。
 > **权威口径**：[reports/design/task-214/concepts/SYNTHESIS.md](../reports/design/task-214/concepts/SYNTHESIS.md) §4
 > 「表现层基建」第 0 步（:38 像素宪法条、:56 第 0 步清单）；昼夜口径 D7
 > 「昼夜随系统 token 切换」（SYNTHESIS.md:71，owner 2026-12-07 拍板，取代早期「固定夜」提案）。
@@ -148,6 +150,56 @@ src/core/theme/visual-spec.ts:47-55；world 侧只许**引用 + 换算**（门�
 受同一条纪律约束：全部色值 import 自 core，本模块只做规格编排（昼/夜窗光表、
 整数比档引用），零色值字面量、零 phaser/hud import。
 
+## 画风五纪律（条款九~十三）
+
+> 这五条是**画风层**的纪律，管「画面长什么样」；条款一~八是**技术层**的纪律，管
+> 「画面怎么被采样与缩放」。两条线的分工：技术层保证像素不糊、不错位；画风层保证
+> 像素**长成同一种画风**。色值表与借鉴清单见 [PIXEL-PALETTE.md](PIXEL-PALETTE.md)。
+
+### 条款九：调色盘纪律 —— 画面上只有主盘那 32 色
+
+场景可以换（建筑 / 植被 / 地面各一张子盘），**颜色不许自己长出来**：
+主盘恰 32 色，场景子盘 ⊆ 主盘。
+
+- 主盘事实源：`GBA_MASTER_PALETTE` / `SCENE_SUB_PALETTES`
+  —— src/core/theme/pixel-palette.ts（单一出口：src/core/theme/visual-spec.ts）；
+- 色表、语义角色与色卡：docs/PIXEL-PALETTE.md；
+- 与条款八的区别：条款八管「**源码里**色值只有一处」，条款九管「**画面里**颜色只有 32 种」；
+  一条防漂移，一条防碎色。
+
+### 条款十：图块化构成 —— 一切按 16px 格拼
+
+场景元素按 16px 构图格拼装，细节下探到 8px；建筑占地按整数格排（2×2 / 3×3 / 4×4），
+对齐靠网格，不靠手工像素微调。
+
+- 规格常量：`TILE_SPEC`（baseTilePx / subTilePx / autotileSheetPx / buildingFootprintTiles /
+  edgeMarginTiles）—— src/core/theme/pixel-palette.ts。
+
+### 条款十一：剪影优先 —— 缩小到 1/4 仍能认出来
+
+角色的辨识度由**轮廓**承担，不由细节堆砌承担：先定剪影，再补色与细节；
+剪影认不出时，添多少像素都没用（细节只是噪声）。
+
+- why 属画风层而非技术层：像素画在低分辨率下「细节」是最贵的东西 ——
+  每一笔都要与既有两级明暗协调，剪影则一次定死全局。
+
+### 条款十二：帧数纪律 —— 帧数是定数，不是「看着办」
+
+待机 4 帧 @ 8fps（循环）、行走 6 帧 @ 12fps（循环）、施工 4 帧 @ 10fps（一次性）、
+完工 6 帧 @ 12fps（一次性）；**单个动作不超过 8 帧**，超了就是「一段动画塞了两件事」，拆开。
+
+- 规格常量：`FRAME_SPEC` —— src/core/theme/pixel-palette.ts；
+- why 一次性动作不许循环：循环播放会让人以为动作没做完（施工 / 完工都在等一个「结束」）。
+
+### 条款十三：Nearest 过滤 —— 代码画出来的纹理同样不许插值
+
+条款二的 `pixelArt: true` 管的是**渲染器采样**；**代码逐像素画出来的纹理**（canvas / 纹理生成）
+还必须在生成侧显式设最近邻过滤，否则缩放时照样被线性插值糊掉。
+
+- 取值唯一事实源不变：`PIXEL_CONSTITUTION.pixelArt`
+  —— src/core/theme/pixel-constitution.ts；
+- 既有接线锚点（代码路由纹理的最近邻设置）：src/world/objects/code-fx-layer.ts:279。
+
 ---
 
 ## 违宪示例（见到就是 bug）
@@ -167,6 +219,16 @@ src/core/theme/visual-spec.ts:47-55；world 侧只许**引用 + 换算**（门�
 7. **把「整数比」写成「整数」**：白名单里塞进 0.5 却注释成「允许整数缩放」，
    或反过来把 1:2 档当违宪拒掉（条款四措辞纪律；
    src/core/theme/pixel-constitution.ts:31 禁止事项第 2 条）。
+8. **画面长出主盘之外的色**：在场景里现写一个色值当「这个材质专用色」，
+   或让子盘出现主盘之外的色 —— 画面就不再是同一套画风（条款九；
+   守卫：src/core/theme/__tests__/pixel-palette.test.ts 的「场景子盘 ⊆ 主盘」）。
+9. **子盘手抄色值**：子盘只许列主盘色键，色值从主盘查表派生 —— 手抄一份就多一个真相源（条款九）。
+10. **不用格子拼**：建筑占地按 12×10px 这类非整数格排、靠手调像素对齐 —— 画面一换分辨率就散架（条款十）。
+11. **靠细节认角色**：剪影认不出、只能靠帽子/花纹区分 —— 缩小即糊成一团（条款十一）。
+12. **动作帧数随手加**：一个动作做到 12 帧、或把「施工」循环播放 —— 骨骼对齐成本暴涨，
+    且循环会让人以为没干完（条款十二）。
+13. **代码纹理忘了最近邻**：canvas 逐像素画完后不设最近邻过滤就上屏 ——
+    渲染器开关管不到它，缩放时照样被插值糊掉（条款十三）。
 
 ---
 
@@ -174,4 +236,5 @@ src/core/theme/visual-spec.ts:47-55；world 侧只许**引用 + 换算**（门�
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| v2 | 2026-12-16 | 增「画风五纪律」（条款九~十三：调色盘纪律 / 图块化构成 / 剪影优先 / 帧数纪律 / Nearest 过滤）+ 对应违宪示例 8~13；互链 PIXEL-PALETTE.md（task_1797423991219_21） |
 | v1 | 2026-12-14 | 新建（task_1797262065908_56）：SYNTHESIS §4 第 0 步尾欠落仓 —— 八条条款 + 违宪示例 + 现状代码锚点；配套 world 侧常量门面 src/world/pixel-constitution.ts 与守卫测试 src/world/__tests__/pixel-constitution.test.ts |
