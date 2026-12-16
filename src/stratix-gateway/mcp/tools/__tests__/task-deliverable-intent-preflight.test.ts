@@ -10,6 +10,8 @@
  *   ① 读语义路径放行（先读 / 只读 / 参考 / 术语按 / 遵循 / 显式 readPaths 段）；
  *   ② 写语义路径照旧拒（既有拒单场景一个都不放宽：零副作用 + 点名 + 账目分开记）；
  *   ③ G2 交付审计语义不变（读路径**不是**写授权：真写它仍被判 write_scope_violation）。
+ *   ④ 尾缀通配钉子（@since task_1797458489606_9）：allowedPaths 尾缀 /** 折叠为裸目录
+ *      前缀（目录递归语义）；其余通配按字面 —— 语义与 docs/MCP-SPEC.md §2.2 逐字一致。
  *
  * 禁止事项：不打桩 core（派单真过一遍状态机）；不断言「没抛」（每类失败都断言 error.code）。
  */
@@ -24,7 +26,7 @@ import { createCoreMcpHost } from '../../context';
 import { McpToolError } from '../../envelope';
 import type { McpHost, ToolCallResult } from '../../types';
 import { findUncoveredDeliverables, taskAssignTool } from '../task';
-import { splitDeliverablePaths } from '../deliverable-intent';
+import { isPathPrefix, splitDeliverablePaths } from '../deliverable-intent';
 
 const MISSION_ID = 'mission_deliverable_intent';
 
@@ -133,6 +135,75 @@ describe('交付路径的读 / 写意图分档（纯函数）', () => {
     const deliverables = '- 先读 `docs/a.md`，交付 `reports/x.md`';
     expect(findUncoveredDeliverables(deliverables, ['reports'])).toEqual([]);
     expect(findUncoveredDeliverables(deliverables, ['docs'])).toEqual(['reports/x.md']);
+  });
+});
+
+describe('allowedPaths 尾缀通配语义（dir/** 折叠，task_1797458489606_9）', () => {
+  it('钉A：reports/** 覆盖 reports/weak-model/x.md 与 reports/y.md（2026-12-17 真实误拒样例）', () => {
+    const deliverables = '- 交付 `reports/weak-model/x.md` 与 `reports/y.md`';
+    expect(splitDeliverablePaths(deliverables).writePaths).toEqual([
+      'reports/weak-model/x.md',
+      'reports/y.md',
+    ]);
+    expect(findUncoveredDeliverables(deliverables, ['reports/**'])).toEqual([]);
+    expect(isPathPrefix('reports/**', 'reports/weak-model/x.md')).toBe(true);
+    expect(isPathPrefix('reports/**', 'reports/y.md')).toBe(true);
+  });
+
+  it('钉B：裸前缀回归 —— reports 压 reports/a.md、不压 reports-x/a.md（路径段边界不回退）', () => {
+    expect(findUncoveredDeliverables('- `reports/a.md`', ['reports'])).toEqual([]);
+    expect(findUncoveredDeliverables('- `reports-x/a.md`', ['reports'])).toEqual(['reports-x/a.md']);
+    expect(isPathPrefix('reports', 'reports/a.md')).toBe(true);
+    expect(isPathPrefix('reports', 'reports-x/a.md')).toBe(false);
+    // 尾缀 glob 不放松路径段边界：reports/** 与裸 reports 同一把尺。
+    expect(isPathPrefix('reports/**', 'reports-x/a.md')).toBe(false);
+    expect(isPathPrefix('reports/**', 'reportsx/a.md')).toBe(false);
+  });
+
+  it('钉C：reports/* 单星按字面 —— 不展开、覆盖不到任何真实路径（与 docs/MCP-SPEC.md §2.2「仅支持尾缀 /**，其余按字面」逐字一致）', () => {
+    expect(isPathPrefix('reports/*', 'reports/y.md')).toBe(false);
+    expect(isPathPrefix('reports/*', 'reports/weak-model/x.md')).toBe(false);
+    expect(findUncoveredDeliverables('- `reports/weak-model/x.md`', ['reports/*'])).toEqual([
+      'reports/weak-model/x.md',
+    ]);
+    // 中间 ** 与扩展名通配同样按字面。
+    expect(isPathPrefix('a/**/b', 'a/x/b')).toBe(false);
+    expect(isPathPrefix('docs/*.md', 'docs/a.md')).toBe(false);
+  });
+
+  it('钉D：裸 ** 与无斜杠尾缀 ** 的折叠 —— 裸 ** = 仓根全仓覆盖，dir** 与 dir/** 同效', () => {
+    expect(isPathPrefix('**', 'src/anywhere/a.ts')).toBe(true);
+    expect(isPathPrefix('**', 'reports/y.md')).toBe(true);
+    expect(isPathPrefix('reports**', 'reports/a.md')).toBe(true);
+    expect(isPathPrefix('reports**', 'reportsx/a.md')).toBe(false);
+    // 尾斜杠先归一再折叠（findUncoveredWritePaths 的归一口径）。
+    expect(findUncoveredDeliverables('- `reports/a.md`', ['reports/**/'])).toEqual([]);
+  });
+
+  it('钉E：G2 审计侧同效 —— 合同条目 reports/** 经任务引擎归一展开为 reports（判定结果等价）', () => {
+    const audit = auditTaskWriteScope(
+      ['reports/weak-model/x.md', 'reports/y.md'],
+      { allowedPaths: ['reports/**'], forbiddenPaths: [] },
+    );
+    expect(audit.status).toBe('passed');
+    expect(audit.allowedPaths).toEqual(['reports']);
+  });
+
+  it('钉F：forbiddenPaths 尾缀 /** 生效（G2 审计侧：forbidden 归一同尺、优先于 allowed）', () => {
+    const audit = auditTaskWriteScope(
+      ['reports/secret/x.md'],
+      { allowedPaths: ['reports/**'], forbiddenPaths: ['reports/secret/**'] },
+    );
+    expect(audit.status).toBe('failed');
+    expect(audit.violations).toEqual(['reports/secret/x.md']);
+    expect(audit.allowedPaths).toEqual(['reports']);
+    expect(audit.forbiddenPaths).toEqual(['reports/secret']);
+  });
+
+  it('钉G：forbidden 侧共享同一份判定 —— isPathPrefix 对 forbidden 条目同样折叠尾缀（task.ts 自洽预检与续 WIP 交集自动生效）', () => {
+    expect(isPathPrefix('reports/secret/**', 'reports/secret/x.md')).toBe(true);
+    expect(isPathPrefix('reports/secret/**', 'reports/secret')).toBe(true);
+    expect(isPathPrefix('reports/secret/**', 'reports/other/x.md')).toBe(false);
   });
 });
 
@@ -254,5 +325,61 @@ describe('stratix_task_assign 的交付路径预检（读 / 写意图区分）',
     expect(audit.violations).toEqual(['docs/UBIQUITOUS-LANGUAGE.md']);
     // 读路径**没有**被并进 allowedPaths（预检的意图区分只改判定，不改写范围合同）。
     expect(audit.allowedPaths).toEqual(['reports']);
+  });
+
+  it('钉四：allowedPaths 尾缀 /** —— reports/** 覆盖 brief 交付路径（真实误拒样例放行，零副作用受理）', async () => {
+    addMission('- 交付 `reports/weak-model/x.md` 与 `reports/y.md`');
+    const result = await assign({ mission_id: MISSION_ID, allowedPaths: ['reports/**'] });
+
+    expect((result.structuredContent as { ok: boolean }).ok).toBe(true);
+    expect(store.getState().tasks ?? []).toHaveLength(1);
+  });
+
+  it('钉五：裸前缀路径段边界回归 —— allowedPaths reports 不覆盖 reports-x 交付（既有拒单口径不回退）', async () => {
+    addMission('- `reports-x/a.md`');
+    const error = await rejection({ mission_id: MISSION_ID, allowedPaths: ['reports'] });
+
+    expect(error.code).toBe('invalid_arguments');
+    expect(error.details).toMatchObject({
+      reason: 'deliverable_scope_violation',
+      uncoveredDeliverables: ['reports-x/a.md'],
+    });
+    expectZeroSideEffects();
+  });
+
+  it('钉六：单星 allowedPaths reports/* 在合同面被拒（invalid_arguments 点名原条目，不到判定层）', async () => {
+    addMission('- `reports/y.md`');
+    const error = await rejection({ mission_id: MISSION_ID, allowedPaths: ['reports/*'] });
+
+    expect(error.code).toBe('invalid_arguments');
+    expect(error.message).toContain('reports/*');
+    expect(error.message).toContain('通配符');
+    expectZeroSideEffects();
+  });
+
+  it('钉七：forbidden 侧同语义 —— allowed reports/** 撞 forbidden reports/secret 是收窄（放行）', async () => {
+    addMission('- `reports/weak-model/x.md`');
+    const result = await assign({
+      mission_id: MISSION_ID,
+      allowedPaths: ['reports/**'],
+      forbiddenPaths: ['reports/secret'],
+    });
+
+    expect((result.structuredContent as { ok: boolean }).ok).toBe(true);
+    expect(store.getState().tasks ?? []).toHaveLength(1);
+  });
+
+  it('钉七之二：forbidden 压住尾缀 glob 合同 —— allowed reports/** 撞 forbidden reports 判自相矛盾拒收', async () => {
+    addMission('- `reports/weak-model/x.md`');
+    const error = await rejection({
+      mission_id: MISSION_ID,
+      allowedPaths: ['reports/**'],
+      forbiddenPaths: ['reports'],
+    });
+
+    expect(error.code).toBe('invalid_arguments');
+    expect(error.message).toContain('写范围合同自相矛盾');
+    expect(error.message).toContain('allowedPaths「reports」');
+    expectZeroSideEffects();
   });
 });
