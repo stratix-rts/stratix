@@ -56,6 +56,21 @@ function project(dir: string, id: string): string {
 }
 
 /**
+ * 夹具的可调项（默认 = 原行为；只给「项目身份回落」那条守卫用）。
+ */
+interface HarnessOptions {
+  /**
+   * 角色档案**不带归属**（老档案口径：`instance_id` 缺省 ⇒ 读出的视图没有 `instanceId` 键）。
+   * why 需要它：归属缺省与「显式待分配（null）」在读侧**不可分**（character-record.ts:92 缺省不写这个键）
+   * ⇒ 归属缺省时归活跃副本（既有口径），而活跃副本查不到时实例根解析会**回落进程 cwd** ——
+   * 这正是「进程 cwd 所在检出被当成任务的项目」的入口。
+   */
+  readonly characterWithoutAttribution?: boolean;
+  /** 活跃副本 id（缺省 'wsp_alpha'）。 */
+  readonly activeInstanceId?: string;
+}
+
+/**
  * 建夹具：临时目录 + 真库 + 真 boot + 真执行环。
  *
  * ============ 为什么把进程 cwd 钉到临时目录（测试隔离，mission_1797015926361_5）============
@@ -71,6 +86,7 @@ function project(dir: string, id: string): string {
  */
 async function makeHarness(
   transport: TaskTransportFactory,
+  options: HarnessOptions = {},
 ): Promise<Harness> {
   resetBus();
   const originCwd = process.cwd();
@@ -115,7 +131,7 @@ async function makeHarness(
       externalSessionId: null,
       contextEnabled: true,
       createdAt: NOW,
-      instanceId: 'wsp_alpha',
+      ...(options.characterWithoutAttribution ? {} : { instanceId: 'wsp_alpha' }),
     }]);
     upsertSessionRecord(db, {
       id: 'session_history',
@@ -144,7 +160,7 @@ async function makeHarness(
       detectAgents: false,
       logger: () => undefined,
     });
-    store.setState((state) => ({ ...state, activeInstanceId: 'wsp_alpha' }));
+    store.setState((state) => ({ ...state, activeInstanceId: options.activeInstanceId ?? 'wsp_alpha' }));
     store.setDetectedAgents([{
       kind: 'claude-code', tier: 'T1', installed: true, status: 'installed', version: null, path: null,
     }]);
@@ -399,6 +415,44 @@ describe('Atlas Agent 归属移动（真实 service 接线）', () => {
       expect(h.db.prepare(
         'SELECT instance_id FROM exp_events WHERE character_id = ? AND created_at = ?',
       ).get(CHARACTER_ID, NOW)).toMatchObject({ instance_id: 'wsp_alpha' });
+    } finally {
+      cleanup(h);
+    }
+  });
+
+  it('解析不到显式目标时：派单 cwd 仍回落进程 cwd，但进程 cwd 所在检出不得被当成任务的项目', async () => {
+    // 守卫「项目身份不猜」（task_1797381429050_17 · cwd-fallback）：
+    //   角色档案不带归属（老档案口径 ⇒ 归活跃副本）＋ 活跃副本在实例清单里**查不到**
+    //   ⇒ 实例根解析只能回落**进程 cwd**。此时：
+    //     · 执行位置：回落进程 cwd（既有口径，不动）；
+    //     · 项目身份：解析不到显式目标就不猜 ⇒ 进程 cwd 所在检出**不得**被当成任务的项目。
+    const calls: Array<{ prompt: string; options?: SpawnOptions }> = [];
+    const h = await makeHarness(immediateFactory(calls), {
+      characterWithoutAttribution: true,
+      activeInstanceId: 'wsp_sandbox',
+    });
+    try {
+      // 进程 cwd（夹具临时目录）放一份外来项目契约 —— 模拟「进程 cwd 所在检出是个 Stratix 项目」。
+      const hostContractDir = path.join(h.dir, '.stratix');
+      fs.mkdirSync(hostContractDir, { recursive: true });
+      fs.writeFileSync(path.join(hostContractDir, 'project.json'), JSON.stringify({
+        id: 'spx_cwd_host',
+        name: '宿主检出外来项目',
+        description: '无显式目标时不得注入这个项目契约块',
+        formatVersion: 1,
+      }));
+      const task = h.booted.service.task.assignTask({ characterId: CHARACTER_ID, prompt: '无归属角色的任务' });
+      expect(task).not.toBeNull();
+      await waitFor(() => calls.length === 1, '任务派发');
+      await waitFor(
+        () => h.booted.service.store.getState().tasks?.find((item) => item.id === task?.id)?.status === 'completed',
+        '任务收尾',
+      );
+      // 执行位置口径不变：解析不到实例根 ⇒ 回落进程 cwd。
+      expect(calls[0]?.options?.cwd).toBe(process.cwd());
+      // 项目身份口径：解析不到显式目标 ⇒ 不注入进程 cwd 所在检出的项目契约块。
+      expect(calls[0]?.prompt).not.toContain('<stratix-project>');
+      expect(calls[0]?.prompt).not.toContain('宿主检出外来项目');
     } finally {
       cleanup(h);
     }
