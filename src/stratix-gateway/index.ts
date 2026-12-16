@@ -136,7 +136,9 @@ import { WORLD_SYNC_PATH } from './api/websocket/world-sync/protocol';
 import { dataStoreService } from './dataStoreService';
 import { createCoreMcpHost } from './mcp/context';
 import { createAtlasCopilotMcpServer } from './mcp/copilot';
-import { createDefaultMcpServer, JSON_RPC_ERRORS, jsonRpcError } from './mcp/server';
+import { buildToolRegistry } from './mcp/registry';
+import { createDefaultMcpServer, DEFAULT_MCP_TOOLS, JSON_RPC_ERRORS, jsonRpcError } from './mcp/server';
+import { resolveBuildId } from './mcp/server-version';
 import { MAX_REFERENCE_FILE_BYTES, MAX_REFERENCE_FILES_TOTAL_BYTES } from './mcp/tools/task';
 import { resolveMcpAuthConfig, type McpAuthConfig } from './mcp/transport/bearer-auth';
 import { createMcpHttpRouter } from './mcp/transport/http';
@@ -920,6 +922,21 @@ export async function startGatewayService(
       reevaluateOptions: { readonly trigger?: string }
     ) => service.mission.reevaluateDeliveryLineage(missionId, reevaluateOptions),
   };
+  // 服务端版本发现口（@since task_1797448002857_5 · Agent 兼容 P0-5）：world_snapshot 的
+  //   server 段数据面 —— 外部 agent 不翻日志就能看清「哪个构建 / 何时起 / 几件工具」。
+  //   事实源 = captureRuntimeIdentity（组合根已捕获一次，这里只投影）；指纹取
+  //   STRATIX_BUILD_ID 注入优先、缺省 git commit。tool_count 惰性缓存一次注册表件数
+  //   （件数是常量面，每次调用重建注册表纯属浪费 —— 热路径 O(1)）。
+  //   公共端点与副驾端点挂同一个取值器（事实只有一份，两个 host 各持一份引用）。
+  let mcpToolCountCache: number | null = null;
+  const mcpServerIdentity = () => {
+    if (mcpToolCountCache === null) mcpToolCountCache = buildToolRegistry(DEFAULT_MCP_TOOLS).size;
+    return {
+      buildId: resolveBuildId(process.env, runtimeIdentity.commit),
+      startedAt: runtimeIdentity.startedAt,
+      toolCount: mcpToolCountCache,
+    };
+  };
   const mcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,
@@ -990,6 +1007,8 @@ export async function startGatewayService(
     // 项目注册表（@since task_1797345040499_19）：项目域四件工具的落点。
     //   公共端点与副驾端点**同一个实例** —— 同一把尺子（副驾要能纳管新仓库）。
     projectRegistry,
+    // 服务端版本发现口（@since task_1797448002857_5）：公共端点与副驾端点同一个取值器。
+    serverIdentity: mcpServerIdentity,
   });
   const copilotMcpHost = createCoreMcpHost({
     store: service.store,
@@ -1056,6 +1075,9 @@ export async function startGatewayService(
     //   副驾白名单里这四件编排工具已开，收尾三步（并回 → 发版 → 升级上报）在副驾端点走。
     mergeDelivery,
     releaseDeploy,
+    // 服务端版本发现口（@since task_1797448002857_5）：副驾端点的 world_snapshot 同样可查
+    //   版本面 —— 副驾白名单里也有 world_snapshot（ATLAS_COPILOT_MCP_TOOL_NAMES 第一条）。
+    serverIdentity: mcpServerIdentity,
     authorizeTaskPaths: (input) => taskPathAuthorization.authorize(input),
     ...(pullClaims ? pullClaims : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),

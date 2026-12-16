@@ -291,6 +291,14 @@ export interface CoreMcpHostOptions {
    * 缺省 = 不挂这个键 ⇒ 工具如实报 internal_error，绝不回一份空清单冒充「真没有项目」。
    */
   readonly projectRegistry?: ProjectRegistryService;
+  /**
+   * 服务端版本发现口（@since task_1797448002857_5 · Agent 兼容 P0-5）—— 接到
+   * `host.serverIdentity`：world_snapshot 据此投影 server 段（build / started_at / tool_count）。
+   * 生产实现 = index.ts 组合根的同一个取值器（公共端点与副驾端点同一份，事实源是
+   * captureRuntimeIdentity）。
+   * 缺省 = 不挂这个键 ⇒ world_snapshot 不发 server 段（回执形状逐字不变）。
+   */
+  readonly serverIdentity?: McpHost['serverIdentity'];
   /** 标签引用计数（调度代码化 A0）；生产实现见 service/label-ports.ts；缺省不挂这个键（工具用恒回 0 的缺省实现）。 */
   readonly countLabelReferences?: (label: string) => LabelReferenceCount;
   /**
@@ -645,6 +653,9 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     // 项目注册表（@since task_1797345040499_19）：项目域四件工具的唯一落点。
     //   缺省不挂这个键 ⇒ 工具如实报 internal_error（绝不回空清单冒充「真没有项目」）。
     ...(options.projectRegistry ? { projectRegistry: options.projectRegistry } : {}),
+    // 服务端版本发现口（@since task_1797448002857_5）：没给就不挂这个键 ⇒ world_snapshot
+    //   不发 server 段（缺端口 = 回执形状逐字不变，与既有可选端口同一纪律）。
+    ...(options.serverIdentity ? { serverIdentity: options.serverIdentity } : {}),
     ...(options.countLabelReferences ? { countLabelReferences: options.countLabelReferences } : {}),
     // 拉取式认领 / 续租口（SAC A1）：没给就不挂这两个键 —— 工具据此如实报"本进程没有执行环"。
     ...(options.claimPullTask ? { claimPullTask: options.claimPullTask } : {}),
