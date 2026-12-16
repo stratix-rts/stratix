@@ -68,6 +68,18 @@ export const APP_COMMAND_GROUP_ORDER: readonly AppCommandGroupId[] = Object.free
 ]);
 
 /**
+ * 「打开一句话建队输入面」的 DOM 事件（⌘K 面板 → 指挥台 composer）。
+ *
+ * why 放这里（而不是 team-builder.ts）：⌘K 面板**不许 import app/**（本文件头的铁律），
+ *   而 team-builder.ts 依赖 app/services 的解析模块 ⇒ 事件名必须落在一个 app-free 的
+ *   共享位置上。本注册表正是「面板与 composer 共用一份事实源」的地方。
+ *
+ * why 走 DOM 事件而不是总线命令：开输入面是**纯 UI 动作**（与「打开聊天」「打开新建任务」
+ *   同一口径）—— core 不该为它加一条命令。
+ */
+export const TEAM_BUILDER_OPEN_EVENT = 'strat-team-builder-open';
+
+/**
  * 命令的**动作**（数据，不是闭包 —— 面板据此执行，注册表不碰副作用）。
  * 之所以做成数据而不是函数：注册表要能在 node 环境纯测、还要能被 composer 与面板**共用**
  * （一份定义两处执行），数据化的动作让「执行」留在各自的宿主里。
@@ -86,7 +98,14 @@ export type AppCommandAction =
   /** 在面板里展开命令清单（help —— 列出来的必须就是能敲的全部形态）。 */
   | { readonly kind: 'help' }
   /** 调用宿主动作（抽屉 / 向导 / 回放 / 清草稿…；见 app-actions.ts）。 */
-  | { readonly kind: 'app-action'; readonly id: AppActionId };
+  | { readonly kind: 'app-action'; readonly id: AppActionId }
+  /**
+   * 打开「一句话建队」输入面（@since task_1797429771733_1 · M2）。
+   * why 是一种独立动作而不是 dispatch：建队的输入是**一句话**（自由文本），
+   *   既不是固定命令、也不是 HUD 词表里的既有动作 ⇒ 派 DOM 事件让指挥台的 composer 接管。
+   *   真正建队的落地在命令面板里（那里才有 adapter 与 WorldState）。
+   */
+  | { readonly kind: 'team-builder' };
 
 /** 命令的可用性上下文。 */
 export interface AppCommandContext {
@@ -302,6 +321,21 @@ export const APP_COMMANDS: readonly AppCommandSpec[] = Object.freeze([
     aliases: ['聊天', 'chat'],
     group: 'character',
     action: { kind: 'dispatch', command: { type: 'ui.navigate', screen: 'chat' } },
+  },
+  {
+    // 一句话建队（M2 · task_1797429771733_1）：指挥台输入一句话 ⇒ 建角色 + 战场单位。
+    // why **不进命令行词表**（没有 cli 绑定）：命令行词表被既有守卫钉死为六条
+    //   （mission / move / theme / settings / replay / help），既有断言不许改 ⇒
+    //   建队不占词表的位置。两条入口照旧够用：
+    //     ① 直接在 composer 里写那句话（「帮我建一个三人开发队，负责前端」⇒ 意图判定命中）；
+    //     ② ⌘K 里点「一句话建队」⇒ 下一句按建队解析。
+    //   why 不绕口令：建队的输入**本身就是那句话**，再开一层对话框等于让用户敲两遍。
+    id: 'team.create',
+    title: '一句话建队',
+    aliases: ['一句话建队', '建队', '组队'],
+    keywords: ['团队', '小队', '成员', 'team'],
+    group: 'character',
+    action: { kind: 'team-builder' },
   },
 
   // —— 视图组 ——
