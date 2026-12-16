@@ -370,7 +370,10 @@ function listTsFiles(dir: string): string[] {
 }
 
 describe('分层铁律 —— 读文件只发生在 app 侧', () => {
-  const repoRoot = process.cwd();
+  // 仓根从**本文件位置**推（不取 process.cwd()）—— @since task_1797381429050_17 · cwd-fallback：
+  //   这套守卫扫的是仓里的源文件；仓根若跟着进程 cwd 走，测试结果就依赖「从哪个目录跑的 jest」
+  //   （在中性目录跑 ⇒ 扫不到 src/core ⇒ 假红）。口径与同目录其他守卫一致（cli-transport-manifest.test.ts）。
+  const repoRoot = path.join(__dirname, '..', '..', '..');
 
   it('core 层零 import fs / sqlite / persistence', () => {
     const offenders = listTsFiles(path.join(repoRoot, 'src', 'core')).filter((file) => {
