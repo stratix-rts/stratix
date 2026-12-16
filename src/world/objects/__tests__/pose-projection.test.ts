@@ -18,6 +18,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import type { CharacterTask, MissionView, Point, ReplayBeat } from '../../../core/types';
+import { PHASE_SPECS } from '../../appearance/phase-animation';
 import { BUILDING_SIZE, MapBoard, type FacilityType, type MapBuilding } from '../task-building';
 import {
   POSE_SAMPLE_GRID_MS,
@@ -214,6 +215,90 @@ describe('空闲视觉语言：禁随机漫游（mission_94）', () => {
     expect(after).toMatchObject({ x: second?.x, y: second?.y, phase: 'running', posture: 'work' });
     expect(after).not.toMatchObject({ x: before.x, y: before.y });
     expect(unitPoseAt('ch_a', 2_500, events, [], buildings)).toEqual(after);
+  });
+});
+
+describe('failed / 异常单位：固定待命位与既有异常姿态', () => {
+  const buildings = realBuildings();
+
+  test('旧回放 error 异常拍回同一待命位，保持 hurt 姿态且不消费随机源', () => {
+    const events: readonly ReplayBeat[] = [
+      { at: 1_000, kind: 'work', characterId: 'ch_a', taskId: 't1', taskStatus: 'running' },
+      { at: 2_000, kind: 'error', characterId: 'ch_a', taskId: 't1' },
+    ];
+    const random = jest.spyOn(Math, 'random');
+    try {
+      const pose = unitPoseAt('ch_a', 2_500, events, [], buildings);
+      expect(PHASE_SPECS.failed.lpcRow).toBe('hurt');
+      expect(pose).toEqual({
+        ...baseStandbyPosition('ch_a'),
+        source: 'projected',
+        phase: 'failed',
+        posture: PHASE_SPECS.failed.lpcRow,
+      });
+      expect(unitPoseAt('ch_a', 2_500, events, [], buildings)).toEqual(pose);
+      expect(unitPoseAt('ch_a', 60_000, events, [], buildings)).toEqual(pose);
+      expect(random).not.toHaveBeenCalled();
+    } finally {
+      random.mockRestore();
+    }
+  });
+
+  test('实时 failed 任务与异常拍落同一固定待命位', () => {
+    const failedTask: CharacterTask = {
+      ...makeTask('t1', 'failed'),
+      characterId: 'ch_a',
+      startedAt: 1_000,
+      endedAt: 2_000,
+    };
+    const live = unitPoseForTasks('ch_a', [failedTask], buildings);
+    const replay = unitPoseAt('ch_a', 2_000, [{
+      at: 2_000,
+      kind: 'error',
+      characterId: 'ch_a',
+      taskId: 't1',
+      taskStatus: 'failed',
+    }], [], buildings);
+
+    expect(live).toEqual({
+      ...baseStandbyPosition('ch_a'),
+      source: 'projected',
+      phase: 'failed',
+      posture: 'hurt',
+    });
+    expect(replay).toEqual(live);
+    expect(unitPoseForTasks('ch_a', [failedTask], buildings)).toEqual(live);
+  });
+
+  test('worldAt 历史回放直接复用 unitPoseAt 的 failed 落位', () => {
+    const events: readonly ReplayBeat[] = [
+      { at: 1_000, kind: 'work', characterId: 'ch_a', taskId: 't1', taskStatus: 'running' },
+      { at: 2_000, kind: 'error', characterId: 'ch_a', taskId: 't1', taskStatus: 'failed' },
+    ];
+    const projected = unitPoseAt('ch_a', 2_500, events, [], buildings);
+    const snapshot = worldAt(2_500, events, [], buildings);
+
+    expect(snapshot.units).toEqual([{ characterId: 'ch_a', ...projected }]);
+    expect(worldAt(60_000, events, [], buildings).units).toEqual(snapshot.units);
+  });
+
+  test('空闲与 completed 正常终态仍回固定待命位并保持 idle', () => {
+    expect(unitPoseForTasks('ch_idle', [], buildings)).toEqual({
+      ...baseStandbyPosition('ch_idle'),
+      source: 'projected',
+      phase: 'queued',
+      posture: 'idle',
+    });
+    expect(unitPoseForTasks('ch_a', [{
+      ...makeTask('t1', 'completed'),
+      characterId: 'ch_a',
+      endedAt: 2_000,
+    }], buildings)).toEqual({
+      ...baseStandbyPosition('ch_a'),
+      source: 'projected',
+      phase: 'completed',
+      posture: 'idle',
+    });
   });
 });
 
