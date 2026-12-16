@@ -187,10 +187,41 @@
 
 ---
 
+## 7b. 一句话建队（team-builder，M2）
+
+**意图匹配器** — 一句话建队的第一步：把用户的**一句话**归一化后与 §2 四模板的信号词表匹配，
+归出「该用哪种队形」；命中两类以上 ⇒ **歧义兜底**，零命中 ⇒ **不硬猜兜底**，空/超长同样结构化拒绝
+（四类兜底都带 message + suggestion，绝不替用户猜队形）。
+出处：src/app/services/team-intent-matcher.ts:95、docs/AGENT-LOOPS.md §2。
+
+**团队预览** — 建队的**草稿合同**：意图匹配成功后按 §2 队形（1 编排者 + 2 工人 + 1 复核者）与 §3
+护栏生成的**纯值预览**（含 plannedCommands 逐字载荷）。**确认前零写**：生成预览不派任何 core 命令，
+用户显式 `confirmed: true` 后才按预览逐字执行 `character.create` ×N + `mission.create`。
+出处：src/app/services/team-preview-service.ts:84、docs/AGENT-LOOPS.md §2/§3。
+
+**编排者** — 一句话建队队形里的**组织位**：按所选模板拆解目标、派工与汇总；不是第二 driver，
+写入面的确认者恒为当前活跃 driver（§3 单 driver）。
+出处：src/app/services/team-preview-service.ts:94、docs/AGENT-LOOPS.md §2。
+
+**工人** — 队形里的**执行位**：执行编排者分配的子工作；最小完整队形固定 2 名。
+出处：src/app/services/team-preview-service.ts:95。
+
+**复核者** — 队形里的**评估位**：按验收标准复核产出；评估-优化模板下与既有 M1 自循环同位
+（返修 ≤ DEFAULT_EVAL_OPTIMIZE_MAX_ATTEMPTS 轮，真实验证作停止条件）。
+出处：src/app/services/team-preview-service.ts:96、docs/AGENT-LOOPS.md §3。
+
+**确认建队** — 预览的**唯一写入口**：显式 `confirmed: true` + 活跃 driver 身份核对（预览时快照、
+请求 driverId、执行时现读三处一致）+ 名册容量/拟名冲突复核全过后，才按 plannedCommands 逐字派发
+`character.create` ×4 与 `mission.create`（新角色单位 id 由 core 同帧投影，形状 `unit_<characterId>`）。
+出处：src/app/services/team-preview-service.ts:353、src/core/character/unit-projection.ts:42。
+
+---
+
 ## 8. 变更
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| v1.3 | 2026-12-20 | 一句话建队（M2 · mission_1797440650507_23）：补意图匹配器 / 团队预览 / 编排者 / 工人 / 复核者 / 确认建队六个词条（§7b） |
 | v1.2 | 2026-12-15 | 项目域（project-register-r1）：登记「项目（Project）」为规范名，标注「实例（instance / wsp）」为迁移期内部兼容别名（对外表面禁用）；补项目 id / 旧 id 映射 / 项目注册表 / 项目数据根 / 账本分域 / 派单根 / 注册校验七个词条 |
 | v1.1 | 2026-12-14 | task-214 六项定案：统一「中世纪小镇」与品类术语，补 dependsOn / rejected / resubmitted / 位置即状态 / 当前状态视图及容量玩法口径 |
 | v1.0 | 2026-12-14 | 新建（task_1797197932150_4）：从 src/core/types.ts 文件头、docs/design/2026-12-12-quota-mission-semantics.md、docs/UNMERGED-DELIVERY.md 提炼 27 个词条，每个词条注明出处（file:line） |

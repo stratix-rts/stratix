@@ -91,6 +91,7 @@ import { taskEventToRecord, type TaskTransportFactory } from '../app/services/ta
 import { probeBranchAvailability } from '../app/services/task-workspace-lifecycle-node';
 import { createWipTouchedFilesProbeNode } from './service/wip-touched-files';
 import { createTeamPlanService } from '../app/services/team-plan';
+import { createTeamPreviewService } from '../app/services/team-preview-service';
 import { createTeamPlanExecutionService } from '../app/services/team-plan-execution';
 import { createWorkerContextHydrator } from '../app/services/worker-context-resolver';
 import { emitCommand, emitWorldEvent, onWorldEvent } from '../core/bus';
@@ -126,6 +127,7 @@ import skillRoutes from './api/routes/skill';
 import { createStorageRoutes } from './api/routes/storage';
 import { createTaskResultRoutes } from './api/routes/tasks';
 import { createTeamPlanRoutes } from './api/routes/team-plans';
+import { createTeamPreviewRoutes } from './api/routes/team-previews';
 import templateRoutes from './api/routes/template';
 import textureRoutes from './api/routes/texture';
 import { StatusSyncService } from './api/websocket/StatusSync';
@@ -1120,6 +1122,23 @@ export async function startGatewayService(
     getActiveDriver: (instanceId) => booted.drivers.get(instanceId).driver ?? null,
   });
   app.use('/api/team-plans', createTeamPlanRoutes(teamPlans, teamPlanExecution));
+  // task_1797440650507_23（M2 · 一句话建队最小闭环）：意图匹配 → 团队预览（生成零写）
+  //   → 显式确认才按 plannedCommands 逐字执行真实写面（character.create ×4 + mission.create）。
+  //   名册/driver 读法与 team-plans 同源（core store + booted.drivers 注册表）。
+  const teamPreviews = createTeamPreviewService({
+    characters: { createCharacter: (input) => service.character.createCharacter(input) },
+    missions: {
+      createMission: (input) => {
+        const mission = service.mission.createMission(input);
+        return mission ? { id: mission.id } : null;
+      },
+    },
+    getContext: (instanceId) => ({
+      characters: service.store.getState().characters,
+      activeDriver: booted.drivers.get(instanceId).driver ?? null,
+    }),
+  });
+  app.use('/api/team-previews', createTeamPreviewRoutes(teamPreviews));
   app.use('/api/drivers', createDriverRoutes(booted.drivers));
   if (booted.backendPreferences && booted.copilotModel) {
     app.use('/api/preferences', createPreferencesRoutes({
