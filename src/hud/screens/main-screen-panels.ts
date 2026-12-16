@@ -28,6 +28,13 @@ import type { TaskBoardReadPort } from '../panels/task-board-catalog';
 import { demoMode } from '../theme/demo-mode';
 
 import { mountStatusScreen } from './status-screen';
+// 演示态登记处（@since task_1797429806506_3）：候选任务的历史读口登记。
+import {
+  registerDemoCandidateLister,
+} from '../components/demo-mode/demo-registry';
+
+/** 候选历史窗口：只看最近这么多条终态任务（够演示用，且不把整库拉进前端）。 */
+const DEMO_CANDIDATE_HISTORY_LIMIT = 20;
 
 export interface MainScreenPanelOptions {
   readonly taskStats?: TaskStatsProvider;
@@ -63,6 +70,25 @@ export function mountMainScreenPanels(
   rootEl: HTMLElement,
   options: MainScreenPanelOptions,
 ): MainScreenPanelMounts {
+      // 演示态的候选任务读口（@since task_1797429806506_3）：把任务看板那条
+      //   「已完成 / 异常阻断」批量视图读口登记给演示面板 —— 演示要演的是**历史**终态任务，
+      //   而 WorldState.tasks 只是在办队列（开机时里面一条终态任务都没有）。
+      //   读口失败不抛：拿不到历史就退回在办队列，实在没有就如实说「没有可演的」。
+      const unregisterDemoCandidates = registerDemoCandidateLister(async () => {
+        const port = options.taskBoard;
+        if (!port) return [];
+        const views = await Promise.all([
+          port.list('done', undefined, DEMO_CANDIDATE_HISTORY_LIMIT).catch(() => null),
+          port.list('failed', undefined, DEMO_CANDIDATE_HISTORY_LIMIT).catch(() => null),
+        ]);
+        return views.flatMap((page) => page?.tasks ?? []).map((result) => ({
+          taskId: result.taskId,
+          status: result.status,
+          characterId: result.characterId,
+          instanceId: result.instanceId ?? null,
+          finishedAt: result.endedAt ?? result.startedAt ?? result.createdAt ?? 0,
+        }));
+      });
       const statusHost = rootEl.querySelector<HTMLElement>('[data-role="status-screen"]');
       // 命令面板：唯一命令入口。注入同一个 adapter —— 与顶栏按钮共用一条派发通道，
       // 不给面板另开总线口子。必须在 rootEl.innerHTML 之后挂（容器节点得先存在）。
@@ -180,6 +206,8 @@ export function mountMainScreenPanels(
           unmountSession?.();
           unmountDrawer?.();
           unmountStatus?.();
+          // 演示态登记处退订（@since task_1797429806506_3）：屏位切换不留旧读口。
+          unregisterDemoCandidates();
           // 组件回的是句柄（unmount + refresh），与回放条同一口径。
           unmountNeedsYou?.unmount();
           unmountApprovalTray?.unmount();

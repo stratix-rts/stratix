@@ -8,6 +8,9 @@ import type { HudBusAdapter } from '../bridge/bus-adapter';
 import type { GatewayLinkPort } from '../bridge/gateway-link-port';
 // 网关横幅的标签名（@since task_237 R2）—— 只用来**量**它占的那条带（不碰它的 DOM）。
 import { GATEWAY_BANNER_TAG } from '../components/gateway-banner/gateway-banner';
+// 演示态登记处（@since task_1797429806506_3）：把真实 WorldState 快照登记给演示面板，
+//   演示面板据此挑「真实终态任务」与「演示队伍」（hud 内不许 import app ⇒ 走登记处）。
+import { registerDemoStateSource } from '../components/demo-mode/demo-registry';
 import {
   mountRtsFocusSearch,
   type RtsFocusSearchProject,
@@ -96,6 +99,14 @@ export function reservedBannerHeightPx(gatewayUp: boolean, measuredHeightPx: num
 export function mountMainScreenControls(options: MainScreenControlsOptions): MainScreenControlsHandle {
   const { adapter, host, rootEl } = options;
   let unsubscribeState: (() => void) | null = null;
+  // 演示态的真实状态源（@since task_1797429806506_3）：顶栏控件是 HUD 手里唯一拿着
+  //   core 状态适配器的地方 ⇒ 演示面板的候选任务 / 演示队伍从这里取真相。
+  //   「进入项目实例」是观众导航（演示态允许，theme/demo-readonly.ts 的白名单口径）。
+  const unregisterDemoState = registerDemoStateSource({
+    getState: () => adapter.latest,
+    subscribe: (handler) => adapter.subscribe(handler),
+    enterInstance: (instanceId) => { adapter.dispatch({ type: 'project.enter', instanceId }); },
+  });
       // 计数元素缓存一次：core 每次状态变更都全量广播，逐帧 querySelector 是纯浪费。
       // task_223 / S8a：胶囊只留「会话」+ 通知徽标 —— 单位 / 任务计数撤出顶栏（owner 2026-12-07 拍板，
       //   改在 RTS 画布的项目标记与单位徽标上看）。units / missions 仍在广播里，只是不再往顶栏写。
@@ -675,6 +686,8 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
         subscribeState,
         unmount: () => {
           focusSearch?.unmount();
+          // 演示态登记处退订（@since task_1797429806506_3）：屏位切换时不能留着旧订阅。
+          unregisterDemoState();
           unsubscribeState?.();
           unsubscribeState = null;
           unsubscribeGateway?.();

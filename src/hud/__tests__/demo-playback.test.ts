@@ -4,7 +4,10 @@
  */
 
 import { mountDemoPlayback, type DemoPlaybackModePort, type StratDemoPlaybackElement } from '../components/demo-mode/demo-playback';
+import type { DemoStateSource } from '../components/demo-mode/demo-registry';
+import { registerDemoCandidateLister } from '../components/demo-mode/demo-registry';
 import { DEMO_READONLY_EVENT } from '../theme/demo-readonly';
+import type { ProjectInstanceId, WorldState } from '../../core/types';
 import type { DemoTaskReplayData } from '../components/demo-mode/demo-task-replay';
 
 const data: DemoTaskReplayData = {
@@ -214,5 +217,181 @@ describe('demo playback element', () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     expect(demo.enabled).toBe(false);
     expect(element!.hidden).toBe(true);
+  });
+});
+
+/**
+ * 一键演示态 + 零残留退场（@since task_1797429806506_3 · M0 第一刀）。
+ *
+ * 守两件事：
+ *   ① 装配：一键 ⇒ 载入**真实终态任务**并起播；面板把候选 / 演示队伍 / 任务流程摆出来；
+ *   ② 退场：关掉演示 ⇒ 回放清空 + 送回进入演示前的项目实例（唯一会留在用户身上的残留）。
+ */
+describe('demo playback · 一键演示态与零残留退场', () => {
+  let mounted: { unmount: () => void } | null = null;
+  let current: StratDemoPlaybackElement | null = null;
+
+  afterEach(() => {
+    mounted?.unmount();
+    mounted = null;
+    current = null;
+    jest.useRealTimers();
+  });
+
+  function mountWithSource(options: {
+    readonly tasks: NonNullable<WorldState['tasks']>;
+    readonly activeInstanceId?: ProjectInstanceId | null;
+    readonly load?: jest.Mock;
+  }) {
+    jest.useFakeTimers();
+    let enabled = true;
+    const listeners = new Set<(value: boolean) => void>();
+    const demo: DemoPlaybackModePort = {
+      get enabled() { return enabled; },
+      subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
+      set: (value) => { enabled = value; listeners.forEach((listener) => listener(value)); },
+    };
+    let state: WorldState = {
+      units: [],
+      missions: [],
+      selection: { unitIds: [], previewUnitIds: [], revision: 0 },
+      characters: [],
+      notices: [],
+      links: [],
+      messages: [],
+      tasks: options.tasks,
+      ...(options.activeInstanceId ? { activeInstanceId: options.activeInstanceId } : {}),
+    };
+    const entered: ProjectInstanceId[] = [];
+    const setInstance = (instanceId: ProjectInstanceId): void => {
+      state = { ...state, activeInstanceId: instanceId };
+    };
+    const source: DemoStateSource = {
+      getState: () => state,
+      subscribe: (handler) => { handler(state); return () => undefined; },
+      enterInstance: (instanceId) => { entered.push(instanceId); setInstance(instanceId); },
+    };
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const result = mountDemoPlayback(host, {
+      demo,
+      port: { load: options.load ?? jest.fn(async () => data) } as never,
+      emitBeat: jest.fn(),
+      // 真实组合根里 enterInstance 会把用户带进结果信封所属的实例（project.enter）。
+      enterInstance: jest.fn(async (loaded: DemoTaskReplayData) => {
+        setInstance(loaded.result.instanceId ?? 'wsp_default');
+      }),
+      characterName: (characterId) => (characterId === 'ch_dom' ? 'DOM Agent' : null),
+      stateSource: source,
+    });
+    current = result.element;
+    mounted = { unmount: () => { result.unmount(); host.remove(); } };
+    return { demo, element: result.element, entered };
+  }
+
+  function role<T extends HTMLElement>(name: string): T | null {
+    return current?.shadowRoot?.querySelector<T>(`[data-role="${name}"]`) ?? null;
+  }
+
+  /** 冲干净微任务队列（预取 / 载入都是 await 链）。 */
+  async function flush(): Promise<void> {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+
+  const completedTask = {
+    id: 'task_dom',
+    characterId: 'ch_dom',
+    prompt: '真实任务',
+    status: 'completed',
+    createdAt: 1,
+    startedAt: 2,
+    endedAt: 3,
+    output: 'ok',
+  } as unknown as NonNullable<WorldState['tasks']>[number];
+
+  test('一键演示：装入真实终态任务并起播，队伍与流程来自真实信封', async () => {
+    const harness = mountWithSource({ tasks: [completedTask] });
+    await flush();
+
+    // 候选与队伍摆出来（都来自真实数据）
+    expect(role('candidate')?.textContent).toContain('task_dom');
+    expect(role('candidate')?.textContent).toContain('completed');
+    expect(role('team')?.textContent).toContain('DOM Agent');
+    expect(role('flow')?.textContent).toContain('接单');
+
+    // 一键 ⇒ 载入并起播
+    role<HTMLButtonElement>('one-click')?.click();
+    await flush();
+    expect(harness.element.controller?.state.data?.result.taskId).toBe('task_dom');
+    expect(harness.element.controller?.state.status).toBe('playing');
+  });
+
+  test('没有真实终态任务：一键按钮禁用，且明说「不伪造演示数据」', async () => {
+    mountWithSource({
+      tasks: [{
+        id: 'task_running',
+        characterId: 'ch_dom',
+        prompt: '在办',
+        status: 'running',
+        createdAt: 1,
+        startedAt: 2,
+        endedAt: null,
+        output: '',
+      } as unknown as NonNullable<WorldState['tasks']>[number]],
+    });
+    expect(role<HTMLButtonElement>('one-click')?.disabled).toBe(true);
+    expect(role('candidate')?.textContent).toContain('不伪造演示数据');
+    expect(role('team')?.textContent).toContain('不预置假队伍');
+  });
+
+  test('候选来自历史终态任务：在办队列为空时也能一键演示（读口 = 任务看板批量视图）', async () => {
+    // 历史读口登记（主屏面板那条读口在生产里做的事，这里用假实现替身）
+    const unregister = registerDemoCandidateLister(async () => [{
+      taskId: 'task_history',
+      status: 'completed',
+      characterId: 'ch_dom',
+      instanceId: 'wsp_history',
+      finishedAt: 9999,
+    }]);
+    try {
+      // 在办队列里**没有**终态任务 ⇒ 候选只能来自历史
+      const harness = mountWithSource({
+        tasks: [{
+          id: 'task_running',
+          characterId: 'ch_dom',
+          prompt: '在办',
+          status: 'running',
+          createdAt: 1,
+          startedAt: 2,
+          endedAt: null,
+          output: '',
+        } as unknown as NonNullable<WorldState['tasks']>[number]],
+      });
+      await flush();
+      expect(role('candidate')?.textContent).toContain('task_history');
+
+      role<HTMLButtonElement>('one-click')?.click();
+      await flush();
+      expect(harness.element.controller?.state.data?.result.taskId).toBe('task_dom');
+    } finally {
+      unregister();
+    }
+  });
+
+  test('退场零残留：关演示 ⇒ 回放清空 + 送回进入演示前的实例', async () => {
+    const harness = mountWithSource({ tasks: [completedTask], activeInstanceId: 'wsp_before' });
+
+    await harness.element.load('task_dom');
+    expect(harness.element.session?.state.previousInstanceId).toBe('wsp_before');
+    // 演示把用户带进了别的实例（真实情况：enterInstance 会 project.enter）
+    expect(harness.element.session?.state.demoInstanceId).toBe('wsp_dom');
+
+    harness.demo.set(false);
+
+    expect(harness.element.controller?.state.data).toBeNull();
+    expect(harness.entered).toEqual(['wsp_before']);
+    expect(harness.element.session?.state.active).toBe(false);
   });
 });
