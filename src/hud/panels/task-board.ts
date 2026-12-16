@@ -36,6 +36,7 @@ import {
   type TaskBoardModel,
   type TaskBoardReadPort,
 } from './task-board-catalog';
+import { ensureTrophyWall, TROPHY_TOGGLE_EVENT } from './trophy-wall';
 
 export const TASK_BOARD_TAG = 'strat-task-board';
 
@@ -298,6 +299,20 @@ export function defineTaskBoard(): typeof HTMLElement {
      */
     private openSwimlane(): void {
       document.dispatchEvent(new CustomEvent(SWIMLANE_TOGGLE_EVENT, { bubbles: true }));
+    }
+
+    /**
+     * 打开战果墙（演示态视觉冲击点 7「战果墙」）。
+     *
+     * why 懒挂：战果墙挂在主屏之外的稳定宿主（#hud-side）⇒ 元素生命周期比看板长；
+     *   懒挂保证「没人点过就没人挂」，重复点击只会有一个面板（ensureTrophyWall 幂等）。
+     * why 读口同源：传的是看板自己那条批量视图读口（同一台 service 的同一批信封）——
+     *   战果墙不另建状态源。
+     */
+    private openTrophy(): void {
+      const host = document.getElementById('hud-side') ?? document.body;
+      ensureTrophyWall({ port: this._deps?.port ?? null }, host);
+      document.dispatchEvent(new CustomEvent(TROPHY_TOGGLE_EVENT, { bubbles: true }));
     }
 
     /**
@@ -617,12 +632,13 @@ export function defineTaskBoard(): typeof HTMLElement {
           .muted { color: var(--srf-text-muted); }
           .small { font-size: var(--srf-font-size-xs); }
           button { font: inherit; }
-          .refresh, .action, .toggle, .swimlane-entry {
+          .refresh, .action, .toggle, .swimlane-entry, .trophy-entry {
             padding: var(--srf-spacing-xxs) var(--srf-spacing-xs); background: transparent; color: var(--srf-text);
             border: var(--srf-border-width) solid var(--srf-border-strong); border-radius: var(--srf-radius); cursor: pointer;
           }
           .swimlane-entry { color: var(--srf-accent); border-color: var(--srf-accent); }
-          .refresh:focus-visible, .action:focus-visible, .toggle:focus-visible, .swimlane-entry:focus-visible, summary:focus-visible, a:focus-visible {
+          .trophy-entry { color: var(--srf-accent); border-color: var(--srf-accent); }
+          .refresh:focus-visible, .action:focus-visible, .toggle:focus-visible, .swimlane-entry:focus-visible, .trophy-entry:focus-visible, summary:focus-visible, a:focus-visible {
             outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: var(--srf-spacing-xxs);
           }
           .columns { display: grid; gap: var(--srf-spacing-sm); }
@@ -727,6 +743,7 @@ export function defineTaskBoard(): typeof HTMLElement {
           <header class="head">
             <span class="title">任务看板</span>
             <button type="button" class="swimlane-entry" data-action="swimlane" title="打开泳道编排视图">编排</button>
+            <button type="button" class="trophy-entry" data-action="trophy" title="打开战果墙（像素勋章墙）">战果</button>
             <button type="button" class="toggle" data-action="toggle-panel" aria-expanded="true" title="展开看板">展开看板</button>
             <button type="button" class="refresh" data-action="refresh">刷新</button>
           </header>
@@ -758,6 +775,7 @@ export function defineTaskBoard(): typeof HTMLElement {
           }
           if (action === 'toggle-panel') { this.toggleCollapsed(); return; }
           if (action === 'swimlane') { this.openSwimlane(); return; }
+          if (action === 'trophy') { this.openTrophy(); return; }
           if (action === 'refresh') void this.refresh();
           else this.runAction(action, button.getAttribute('data-task') ?? '', button);
           return;
