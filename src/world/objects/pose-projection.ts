@@ -299,7 +299,7 @@ function pinnedPlacementOf(
  *   1. **pinned 优先** —— 用户手动摆位压过投影（`source='pinned'`）；
  *   2. 否则**投影** —— running 落设施内对应工位，awaiting_approval 保持建筑锚点
  *      （`source='projected'`）；
- *   3. 事件缺省 ⇒ **基地待命位**（同角色永远同一格）。
+ *   3. 事件缺省与终态 ⇒ **基地待命位**（同角色永远同一格）；failed 复用既有 hurt 异常姿态。
  *
  * why pinned 只压**位置**不压相位：手动摆位说的是「他站哪」，不是「他在干什么」——
  *   相位仍然按事件推（他在跑单 ⇒ 相位就是 running）。
@@ -326,7 +326,13 @@ export function unitPoseAt(
     event: beat ? phaseForBeat(beat) : null,
     fallback: 'queued',
   }).value;
-  const posture = phase === 'running' ? 'work' : phase === 'awaiting_approval' ? 'awaiting' : 'idle';
+  const posture = phase === 'running'
+    ? 'work'
+    : phase === 'awaiting_approval'
+      ? 'awaiting'
+      : phase === 'failed'
+        ? 'hurt'
+        : 'idle';
 
   const pinned = pinnedPlacementOf(characterId, manualPlacements);
   if (pinned) return { x: pinned.x, y: pinned.y, source: 'pinned', phase, posture };

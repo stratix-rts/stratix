@@ -2413,8 +2413,8 @@ export interface UnitPose {
   readonly source: UnitPoseSource;
   /** 相位（TaskStatus 六值）。 */
   readonly phase: TaskStatus;
-  /** 姿态语义：设施工作 / 待批 / 固定落位空闲；不使用随机漫游。 */
-  readonly posture?: 'work' | 'awaiting' | 'idle';
+  /** 姿态语义：设施工作 / 待批 / 固定落位空闲 / failed 的既有 LPC hurt 异常姿态；不使用随机漫游。 */
+  readonly posture?: 'work' | 'awaiting' | 'idle' | 'hurt';
 }
 
 /** 带角色的站位（整图快照里的一条）。 */
