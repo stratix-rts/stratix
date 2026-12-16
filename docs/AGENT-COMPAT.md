@@ -563,7 +563,19 @@ interface AgentError {
    `adapters/__fixtures__/task-1797444860067_17/` 样例，出处见该目录 README）+ registry ↔
    manifest 流式等级一致性守卫 + transport 全链抽查（假工厂，不真拉进程）。
 3. - [ ] 升级 Kimi stream-json；Claude/Codex 接 response schema；不支持 schema 的 reviewer 继续严格 JSON 校验。
-4. - [ ] 将 runId、seq、accepted receipt、错误 phase 加入 transport 上层；保留现有总/空闲超时、输出预算和杀树。
+4. - [x] 将 runId、seq、accepted receipt、错误 phase 加入 transport 上层；保留现有总/空闲超时、输出预算和杀树。
+   **进展（task_1797448002479_1 核验）**：transport 上层已落 —— `TransportPhase`（prepare /
+   launch / running / settling / cleanup 词表，probe 归 detector 层不越界）、`TransportRunReceipt`
+   （`status:'accepted'` + runId/kind/binary/startedAt，受理 ≠ 完成钉点）、`TransportAcceptedEvent`
+   （流首受理事件）、`SpawnOptions.runId`（调用方注入）与 `TransportRunContext`（runId/seq 可选
+   字段，挂 message/tool_*/session/done/error 六类既有事件）。口径：run 上下文按
+   `SpawnOptions.runId` 是否注入决定启用与否 —— 不注入则流形状与引入前逐字节一致（零回退）；
+   进程**拉起成功后**才发 accepted（prepare / 工厂失败无受理）；seq 在事件泵唯一出口单点编号
+   （严格从 1 递增，无重复无乱序）；失败 error 在失败点自报 phase（总/空闲超时、输出预算、
+   杀树等分支本轮未动，行为零回退）。守卫测试
+   `src/app/__tests__/cli-transport-run-context-p0.test.ts`（7 例：缺席零影响 / receipt 形状 /
+   runId 贯穿 / seq 递增 / prepare·launch·running·settling 相位 / 无受理不发 accepted）。
+   UI 消费（accepted 不显示为完成）不在本刀，待后续任务接线。
 5. - [ ] 公布 Stratix MCP 实际版本与传输矩阵；保留 `task_result/list/wait` 为统一外部结果面。
 6. - [x] Omarchy 只接公开探测与安装/登录入口；执行仍走受控 Adapter。
    **进展（task_1797444860067_17 核验）**：公开探测面已落 —— 探测词表 `omarchy`（installSource

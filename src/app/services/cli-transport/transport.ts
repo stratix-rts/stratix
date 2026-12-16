@@ -291,16 +291,90 @@ export interface TransportUsageFields {
   readonly costUsd?: number;
 }
 
+/**
+ * 运行相位词表（@since task_1797448002479_1，Agent 兼容 P0-4 / AGENT-COMPAT §7.6）——
+ *   一轮 spawn 从受理到收尾经过的**阶段**。error 事件带 phase ⇒ 上层分类时
+ *   能说出「死在哪儿」，不再只靠错误码反推。
+ *
+ * 口径：
+ *   - `prepare`：adapter.prepare / spawn env 预检等**拉起前准备**失败；
+ *   - `launch`：进程工厂拉起子进程这一步失败；
+ *   - `running`：进程已拉起、运行途中判死（终止 / 限流杀树 / CLI 自报错误）；
+ *   - `settling`：退出码已落地后的**结算判死**（非 0 退出 / stdio 排干超时 /
+ *     stderr 限流采纳 / 失败诊断采纳）；
+ *   - `cleanup`：收尾清理阶段的失败（当前 runtime 没有独立失败源，词表占位——
+ *     远端执行体中止未确认等证据只进 message，不强行编造成 cleanup 失败）。
+ *
+ * why 没有 `probe`：探测（版本 / 安装 / auth）归 detector 层（AGENT-COMPAT §7.6 词表
+ *   里的 probe 是 detector 的相位），传输层不越界代答。
+ */
+export type TransportPhase = 'prepare' | 'launch' | 'running' | 'settling' | 'cleanup';
+
+/**
+ * **受理回执**（@since task_1797448002479_1，Agent 兼容 P0-4 / AGENT-COMPAT §7.3）——
+ *   spawn 受理这一事实的**收据**：进程已拉起、本轮开始跑。
+ *
+ * 语义钉点：`status: 'accepted'` **只表示受理**，不表示执行完成 ——
+ *   `done` 事件才表示本轮成功 settle，`error` 事件才表示本轮失败 settle。
+ *   上层不许把 accepted 当成完成态（那是撒谎）。
+ */
+export interface TransportRunReceipt {
+  /** 恒为 'accepted'：受理 ≠ 完成。 */
+  readonly status: 'accepted';
+  /** 本轮运行 id（调用方经 SpawnOptions.runId 注入，传输层原样回执）。 */
+  readonly runId: string;
+  /** agent 种类（受理时的 adapter）。 */
+  readonly kind: CliTransportKind;
+  /** 二进制名（受理时的 adapter）。 */
+  readonly binary: string;
+  /** 受理时刻（ms 时间戳；取自拉起前那一刻的 startedAt）。 */
+  readonly startedAt: number;
+}
+
+/**
+ * **run 上下文字段**（@since task_1797448002479_1，Agent 兼容 P0-4 / AGENT-COMPAT §7.4）——
+ *   `runId` + `seq`，挂在本轮产出的每条事件上。
+ *
+ * why 可选字段而不是新事件种类：与 usage / deathChain 同一条既有先例 ——
+ *   **调用方没经 `SpawnOptions.runId` 启用 run 上下文时，事件上就没有这两个键**，
+ *   旧消费方 / 旧断言看到的形状逐字节不变（增强缺席 = 零行为变更）。
+ * `seq` 口径：本轮流内**严格从 1 递增**（accepted receipt 是第 1 条，其后每条 +1），
+ *   单一计数器统一编号 ⇒ 无重复、无乱序（重复 / 乱序防御在测试钉死）。
+ */
+export interface TransportRunContext {
+  /** 本轮运行 id（仅调用方经 SpawnOptions.runId 启用时出现）。 */
+  readonly runId?: string;
+  /** 流内序号，严格从 1 递增（仅启用 run 上下文时出现）。 */
+  readonly seq?: number;
+}
+
+/**
+ * **受理事件**（@since task_1797448002479_1，Agent 兼容 P0-4）——
+ *   流首的受理事实：进程已拉起，receipt 随事件上送。
+ *
+ * why 是独立事件类型而不是「首条 message 上带 receipt」：受理可能发生在任何
+ *   输出之前（CLI 冷启动可以很久不吐字）—— 受理这件事不该等第一句话才能作证。
+ * 只在调用方经 `SpawnOptions.runId` 启用 run 上下文时产出（否则流首无此事件，
+ *   旧断言零影响）。`seq` 口径与其它事件一致（accepted 本身也是流内一条编号事件）。
+ */
+export interface TransportAcceptedEvent extends TransportRunContext {
+  readonly type: 'accepted';
+  /** 受理回执本体（status 恒 'accepted' —— 受理 ≠ 完成）。 */
+  readonly receipt: TransportRunReceipt;
+}
+
 /** 传输层事件：公共词汇表。 */
 export type TransportEvent =
+  /** 本轮受理回执（仅启用 run 上下文时产出；见 {@link TransportAcceptedEvent}）。 */
+  | TransportAcceptedEvent
   /** agent 说的一段话。 */
-  | ({ readonly type: 'message'; readonly text: string } & TransportUsageFields)
+  | ({ readonly type: 'message'; readonly text: string } & TransportUsageFields & TransportRunContext)
   /** agent 调工具。 */
-  | { readonly type: 'tool_use'; readonly tool: string; readonly input?: unknown; readonly id?: string }
+  | ({ readonly type: 'tool_use'; readonly tool: string; readonly input?: unknown; readonly id?: string } & TransportRunContext)
   /** 工具返回。 */
-  | { readonly type: 'tool_result'; readonly tool?: string; readonly text?: string; readonly id?: string }
+  | ({ readonly type: 'tool_result'; readonly tool?: string; readonly text?: string; readonly id?: string } & TransportRunContext)
   /** 外部会话 id（**原样透传**，不解释、不改写）。 */
-  | { readonly type: 'session'; readonly sessionId: string }
+  | ({ readonly type: 'session'; readonly sessionId: string } & TransportRunContext)
   /** 本轮结束：退出码 + 本轮最终文本（最后一条 message）+ 会话 id（若有）。 */
   | ({
       readonly type: 'done';
@@ -313,7 +387,7 @@ export type TransportEvent =
         readonly pathValue: string;
         readonly lifetimeMs: number;
       };
-    } & TransportUsageFields)
+    } & TransportUsageFields & TransportRunContext)
   /**
    * 失败。
    *
@@ -342,6 +416,11 @@ export type TransportEvent =
    *     （标签 = {@link DEATH_SOURCE_CHAIN_LABEL}），死因按 task id 可回放；
    *   - 与 evidence 分开两个字段：evidence 是「上游说了什么」（限流语境），
    *     deathChain 是「谁杀的 / 怎么死的」（死亡语境）—— 限流终局两者可以并存。
+   *
+   * phase（@since task_1797448002479_1，Agent 兼容 P0-4 / AGENT-COMPAT §7.6）：
+   *   失败发生的**运行相位**（词表见 {@link TransportPhase}）—— 上层分类时能说出
+   *   「死在哪儿」。可选：仅启用 run 上下文（SpawnOptions.runId）时盖上；
+   *   未启用时没有这个键，旧消费方零影响。
    */
   | ({
       readonly type: 'error';
@@ -352,7 +431,9 @@ export type TransportEvent =
       readonly resetAt?: number;
       readonly evidence?: string;
       readonly deathChain?: string;
-    } & TransportUsageFields);
+      /** 失败发生的运行相位（仅启用 run 上下文时出现；见 {@link TransportPhase}）。 */
+      readonly phase?: TransportPhase;
+    } & TransportUsageFields & TransportRunContext);
 
 // ============================================================================
 // 调用参数
@@ -400,6 +481,18 @@ export interface SpawnOptions {
    * 传输层不解释、不归一（见 AGENT-MATRIX「集成要点」第 4 条）。
    */
   readonly sessionId?: string | null;
+  /**
+   * 本轮运行 id（@since task_1797448002479_1，Agent 兼容 P0-4 / AGENT-COMPAT §7.4）——
+   *   调用方注入的本轮标识，贯穿该轮全部事件（`runId` 字段）与受理回执。
+   *
+   * 口径：非空字符串 = **启用 run 上下文** —— 流首多一条 `accepted` 受理事件、
+   *   每条事件盖 `runId` + `seq`、error 事件带 `phase`；
+   *   缺省 / 空 = **不启用** —— 流形状与本字段引入前逐字节一致（增强缺席 = 零行为变更，
+   *   与 `workspace` / `onIdleCheck` 同一条既有先例）。
+   * 传输层**原样透传**，不生成、不改写 —— runId 的分配权在派单侧（上层），
+   *   传输层只负责「说到哪条事件都认得出是哪一轮」。
+   */
+  readonly runId?: string;
   /** 取消信号：置为 aborted 后必须终止**整个进程树**（见「集成要点」第 5 条）。 */
   readonly signal?: AbortSignal;
   /** 超时（ms）：缺省不限。超时按 abort 路径处理，只是错误码不同。 */
@@ -1060,6 +1153,9 @@ export interface CliTransport {
   /**
    * 跑一轮对话，产出事件流。
    * 约定：
+   *   - 调用方经 {@link SpawnOptions.runId} 启用 run 上下文 ⇒ 流首多一条
+   *     accepted 受理事件（{@link TransportRunReceipt.status} = 'accepted'，
+   *     **受理 ≠ 完成**：done 才是成功 settle，error 才是失败 settle）；
    *   - 正常结束 → 最后一个事件是 done（exitCode=0）；
    *   - 失败 → 产出 error 事件并结束（不再补 done —— 两者的语义不同，别混）；
    *   - 被取消 → 产出 error{code:'aborted'} 并结束。
