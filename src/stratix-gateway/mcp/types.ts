@@ -72,6 +72,7 @@ import type { SessionReadPort } from '../../core/session/types';
 import type { CharacterView, HudCommand, ProjectInstanceId, WorldState } from '../../core/types';
 import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/delivery-merge-node';
 import type { ReconcileDeathReceipt } from '../../stratix-gateway/service/reconcile-death-channel';
+import type { ReconcileReportSnapshot } from './reconcile-report';
 import type { ReleaseDeployReceipt } from '../../stratix-gateway/service/release-deploy-node';
 import type {
   TaskPathAuthorizationInput,
@@ -794,6 +795,24 @@ export interface McpHost {
    * 缺省 = 没跑对账通道的宿主（stdio 等）⇒ 不挂这个键，工具行为逐字不变。
    */
   readonly taskReconcileDeaths?: (taskId?: string) => Promise<ReconcileDeathReceipt[] | null>;
+  /**
+   * **跨重启工作区对账报告的只读快照读口**（@since task_1797418339990_4）——
+   *   `stratix_reconcile_report` 工具的数据面。
+   *
+   * 背景：restore 对账（开机 workspace 三方对账）的结果此前只落在服务日志与
+   *   `reconcile-audit.jsonl` / `reconcile-suggestions.json` 两个盘上文件里 —— MCP 侧
+   *   看不到「最近一次对账把谁判死 / 谁打捞 / 谁是孤儿、回收口径给了什么建议」的全景。
+   *   组合根在对账结束后捕获一份**有界内存快照**（mcp/reconcile-report.ts 的
+   *   `captureReconcileReportSnapshot`，各桶 ≤200 裁最旧）并在这里挂出。
+   *
+   * 语义：返回**最近一次**对账的快照（非阻塞只读，多读不消耗 —— 与 taskReconcileDeaths
+   *   同纪律）；尚未跑过对账 ⇒ 返回 null。工具层零 fs —— 读的就是这份快照，不碰审计文件。
+   *
+   * 权威实现 = gateway 组合根（index.ts）在 restore 对账 `.then` 里捕获并持有的内存快照
+   *   （在判死通道的 deaths 空桶早退**之前**捕获 —— rescue / orphan-only 的对账同样可查）。
+   * 缺省 = 没跑对账通道的宿主（stdio 等）⇒ 不挂这个键，工具如实报 internal_error，行为逐字不变。
+   */
+  readonly taskReconcileReport?: () => Promise<ReconcileReportSnapshot | null>;
   /**
    * **运行中追加一条指令**（mission_1797008960193_18 S3）—— 外部 driver 唯一的 steer 入口。
    *

@@ -33,6 +33,10 @@ import {
   RECONCILE_DEATH_RECEIPT_LIMIT,
   type ReconcileDeathReceipt,
 } from './service/reconcile-death-channel';
+import {
+  captureReconcileReportSnapshot,
+  type ReconcileReportSnapshot,
+} from './mcp/reconcile-report';
 import { createEscalationChainService } from './service/escalation-chain';
 import { createDispatchPolicyService } from '../app/services/dispatch-policy-service';
 import { gapRejectionOfCore } from '../app/services/gap-ledger-core-bridge';
@@ -557,6 +561,11 @@ export async function startGatewayService(
   // why 在 .then 里跑：deaths 桶的名册行判死归既有通道，restore 对账先出报告 ⇒
   //   本通道读到的多已是终态行（如实标 terminal_before_channel，只留痕）。
   const reconcileDeathReceipts: ReconcileDeathReceipt[] = [];
+  // 跨重启对账报告读口（task_1797418339990_4）：restore 对账结束后留最近一份有界内存快照，
+  //   stratix_reconcile_report 工具的数据面（工具层零 fs —— 读的就是这份快照）。
+  let reconcileReportSnapshot: ReconcileReportSnapshot | null = null;
+  const readReconcileReportSnapshot = (): Promise<ReconcileReportSnapshot | null> =>
+    Promise.resolve(reconcileReportSnapshot);
   const readReconcileDeathReceipts = (
     taskId?: string
   ): Promise<ReconcileDeathReceipt[] | null> =>
@@ -567,6 +576,9 @@ export async function startGatewayService(
     );
   booted.restore.reconcile
     ?.then((report) => {
+      // 快照在判死通道的空桶早退**之前**捕获（task_1797418339990_4）：rescue / orphan-only
+      //   的对账（deaths 桶为空）同样要可查 —— 快照是最近一次对账的全景，不是判死的附属品。
+      reconcileReportSnapshot = report ? captureReconcileReportSnapshot(report) : null;
       if (!report || report.plan.deaths.length === 0) return undefined;
       return reconcileTaskWorkspaceDeaths(
         db.getDatabase() as unknown as SqliteDatabaseLike,
@@ -943,6 +955,9 @@ export async function startGatewayService(
     // steer 投递结局读口（task_1797364262794_1）：与 steerTask 同接执行环 —— 回执
     //   deliveryOutcome 字段的数据面；没接执行环的宿主不挂这个键 ⇒ 回执如实 null。
     ...(steerDeliveryOutcome ? { steerDeliveryOutcome } : {}),
+    // 跨重启对账报告读口（task_1797418339990_4）：stratix_reconcile_report 的数据面 ——
+    //   公共端点挂上（restore 对账跑完 ⇒ 最近一次报告的四桶全景从这里可查）。
+    taskReconcileReport: readReconcileReportSnapshot,
     // 跨重启对账判死回执读口（task_1797404420493_35）：stratix_task_status 的
     //   reconcile_death 字段数据面 —— 公共端点挂上（外部 driver 从这里看到谁被判死、
     //   为何、走的哪条既有通道）。
@@ -1014,6 +1029,9 @@ export async function startGatewayService(
     // steer 投递结局读口（task_1797364262794_1）：与 steerTask 同接执行环 —— 回执
     //   deliveryOutcome 字段的数据面；没接执行环的宿主不挂这个键 ⇒ 回执如实 null。
     ...(steerDeliveryOutcome ? { steerDeliveryOutcome } : {}),
+    // 跨重启对账报告读口（task_1797418339990_4）：副驾端点一并挂上（与 taskReconcileDeaths
+    //   同款纪律）—— 数据面保持同一份快照，副驾白名单里的 stratix_reconcile_report 直接可见。
+    taskReconcileReport: readReconcileReportSnapshot,
     // 跨重启对账判死回执读口（task_1797404420493_35）：副驾端点一并挂上（与 stopTask 同款
     //   纪律）—— 数据面保持同一份，副驾白名单里的 stratix_task_status 直接可见。
     taskReconcileDeaths: readReconcileDeathReceipts,
