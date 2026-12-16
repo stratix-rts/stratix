@@ -170,10 +170,12 @@ import { characterName } from './common';
 // 编组任务元数据账本（@since mission_1797126419047_14 R2）：priority / labels 的唯一落点
 //   （文件面，不进 WorldState、不走状态机 —— 见 mission-metadata-store.ts 的文件头）。
 import {
+  mergeMissionBrief,
   mergeMissionMetadata,
   readMissionMetadataLedger,
   requireDataDir,
   writeMissionMetadata,
+  type MissionBriefPatch,
   type MissionMetadataEntry,
 } from './mission-metadata-store';
 // units 入参解析（mission_1797351184284_76）：角色 id → 战场单位 id 的确定性映射 + 明确拒绝。
@@ -1672,7 +1674,7 @@ export const missionStatusTool: ToolSpec = {
     '相位词表：draft / pending / confirmed（含 token 超阈值的显式等待确认）/ running / awaiting_review（待复核；manual_review_required=true 时为自动重派超限人工评审）/ done / cancelled。',
     '单条与列表都返回 priority（P0 最高，旧数据缺省 P2）与 depends_on（前置编组任务 id，完整保序；无依赖时为空数组）。',
     'labels（任务级标签，受控词表里的 <命名空间>:<名字>）也一并回显 —— 建单带过的、后来用 stratix_mission_update 改过的都读得回来；没挂标签时是空数组。',
-    '单条模式附带该任务下的角色任务摘要（任务 id、承接角色、状态），并读回 brief（结构化正文）与 checkpoints（append-only 记账行，全量，上限 64 条）——',
+    '单条模式附带该任务下的角色任务摘要（任务 id、承接角色、状态），并读回 brief（结构化正文 —— 读回的是**有效值**：世界态建单值 ⊕ stratix_mission_update 改过的那几段）与 checkpoints（append-only 记账行，全量，上限 64 条）——',
     '写进去的契约、依赖与记账都读得回来，不必只靠 create 回执里那句"记了哪几段"猜正文。',
     '单条模式同时是父子关系的**审计读回面**（task_201_03）：拆解过的父任务回 parent_id（作为子任务时）/',
     'instance_id（有才出现）/ decomposition（core 原样审计记录）/ children（按记录顺序投影 key / id / title / phase / depends_on / instance_id；',
@@ -1999,15 +2001,16 @@ export const missionUpdateTool: ToolSpec = {
   verb: 'update',
   order: 6.5,
   description: [
-    '改既有编组任务（mission）的优先级与/或任务级标签，支持一次改多条（批量）。',
-    '何时用：某几条编组任务的优先级定错了（要批量提上来 / 压下去）；要给任务打标签，让 UI 能按标签聚合任务（不用再 grep 标题）。',
-    '何时不用：建单时就想定好 —— 用 stratix_mission_create 的 priority / labels 参数；只查 —— 用 stratix_mission_status；改指派名单 —— 用 stratix_mission_confirm。',
-    '边界：只碰两个**非相位**字段（priority / labels）—— **相位一个字都不改**（收尾照旧走 stratix_mission_complete / stratix_mission_cancel）；',
+    '改既有编组任务（mission）的优先级、任务级标签与/或 brief 四段正文（requirements / acceptance / deliverables / constraints），支持一次改多条（批量）。',
+    '何时用：某几条编组任务的优先级定错了（要批量提上来 / 压下去）；要给任务打标签，让 UI 能按标签聚合任务（不用再 grep 标题）；**brief 写错了**（路径写漏、验收判据写歪、交付物清单写坏）—— 改这一段，不必将整条任务撤掉重建。',
+    '何时不用：建单时就想定好 —— 用 stratix_mission_create 的 priority / labels / brief 参数；只查 —— 用 stratix_mission_status；改指派名单 —— 用 stratix_mission_confirm。',
+    '边界：只碰三个**非相位**字段（priority / labels / brief）—— **相位一个字都不改**（收尾照旧走 stratix_mission_complete / stratix_mission_cancel）；',
     `priority 只能是 P0/P1/P2/P3（P0 最高）；labels 是**替换**语义（传什么就是什么，传空数组 = 清空标签），标签必须在受控词表里（上限 ${MAX_MISSION_LABELS} 个）；`,
+    'brief 是**逐段覆盖**（部分更新）：只传要改的那几段，没传的段一个字都不动；某段传空串 = 该段清空（读回时那一段消失）。',
     '整批要么全成要么全不成（有一条不在名册 / 已收尾 / 标签不合法 ⇒ 一条都不改，账本一个字都不动）。',
     '落点是 <dataDir>/mission-metadata.json（不进 WorldState、不走状态机）—— 改完用 stratix_mission_status 读回，用 stratix_mission_ready 看新的就绪排序。',
     '寻址：改一条给 mission_id，批量给 mission_ids（与 stratix_mission_create 的单条寻址对齐；两个都给 = 合并去重）。',
-    '错误：invalid_arguments（mission_id 与 mission_ids 都缺失 / mission_ids 为空 / priority 不在 P0–P3 / labels 不是数组或超上限 / 两个都没给）/ mission_not_found（id 不在名册里）/ mission_terminal（已收尾，终态不改写）/ unknown_label（标签不在受控词表里）/ internal_error（本进程没有数据目录，或账本读不出来）。',
+    '错误：invalid_arguments（mission_id 与 mission_ids 都缺失 / mission_ids 为空 / priority 不在 P0–P3 / labels 不是数组或超上限 / brief 段不是字符串或超长 / 三个都没给）/ mission_not_found（id 不在名册里）/ mission_terminal（已收尾，终态不改写）/ unknown_label（标签不在受控词表里）/ internal_error（本进程没有数据目录，或账本读不出来）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -2040,6 +2043,38 @@ export const missionUpdateTool: ToolSpec = {
           + `与 stratix_mission_create 的 labels 同一词表：受控词表里的 <命名空间>:<名字>（kind / lang / domain / skill 四种命名空间）；`
           + `上限 ${MAX_MISSION_LABELS} 个；不在词表里 ⇒ unknown_label。`,
       },
+      brief: {
+        type: 'object',
+        properties: {
+          requirements: {
+            type: 'string',
+            maxLength: MAX_BRIEF_FIELD_LEN,
+            description: '需求正文（要做什么）。**不传 = 不动这一段**；传空串 = 清空这一段。',
+          },
+          acceptance: {
+            type: 'string',
+            maxLength: MAX_BRIEF_FIELD_LEN,
+            description: '验收标准（怎样算做完）。**不传 = 不动这一段**；传空串 = 清空这一段。',
+          },
+          deliverables: {
+            type: 'string',
+            maxLength: MAX_BRIEF_FIELD_LEN,
+            description:
+              '交付物清单（交什么出来）。**不传 = 不动这一段**；传空串 = 清空这一段。'
+              + '只读参考路径写成「先读 xxx」「参考 xxx」或单列 readPaths 段 —— 派单预检只判写语义路径，'
+              + '读语义路径不判写授权。',
+          },
+          constraints: {
+            type: 'string',
+            maxLength: MAX_BRIEF_FIELD_LEN,
+            description: '约束（不能碰什么 / 必须怎么做）。**不传 = 不动这一段**；传空串 = 清空这一段。',
+          },
+        },
+        additionalProperties: false,
+        description:
+          '要改的 brief 四段（逐段覆盖 —— 只传改的那几段，没传的段沿用原值）。'
+          + '改完用 stratix_mission_status 读回；派单预检判的也是改过之后的 brief。',
+      },
     },
     required: [],
     additionalProperties: false,
@@ -2056,11 +2091,14 @@ export const missionUpdateTool: ToolSpec = {
     const missionIds = readMissionIds(args);
     const priority = optionalEnum(args, 'priority', MISSION_PRIORITIES);
     const labels = readMissionLabels(args, host);
-    if (priority === undefined && labels === undefined) {
+    // brief 覆盖（@since task_1797386391433_32 · mission_1797384301306_34）：逐段覆盖，
+    //   不传的段沿用原值 —— 部分更新语义（brief 写错只改错的那段，不必撤掉重建整条任务）。
+    const briefPatch = readBriefPatch(args);
+    if (priority === undefined && labels === undefined && briefPatch === undefined) {
       throw new McpToolError(
         'invalid_arguments',
-        'priority 与 labels 至少给一个（都不给 = 没有要改的字段）',
-        { hint: '改优先级传 priority（P0/P1/P2/P3）；改标签传 labels（词表内的 <命名空间>:<名字>）' }
+        'priority、labels 与 brief 至少给一个（都不给 = 没有要改的字段）',
+        { hint: '改优先级传 priority（P0/P1/P2/P3）；改标签传 labels（词表内的 <命名空间>:<名字>）；改 brief 传 brief（只传改的那几段）' }
       );
     }
     const dataDir = requireDataDir(host);
@@ -2088,13 +2126,15 @@ export const missionUpdateTool: ToolSpec = {
       phase: string;
       priority: string;
       labels: string[];
+      brief?: MissionBrief;
     }> = [];
     for (const mission of targets) {
       const patch = {
         ...(priority !== undefined ? { priority } : {}),
         ...(labels !== undefined ? { labels } : {}),
       };
-      // 域规则仍由包纯函数裁决（只碰两个非相位字段；终态拒收）。
+      // 域规则仍由包纯函数裁决（只碰非相位字段；终态拒收）——
+      //   brief 也是非相位字段，同一条「终态不改写」纪律由这一道门兜住。
       const step = applyMissionMetadata(mission, patch);
       if (step.error) {
         throw new McpToolError(
@@ -2106,11 +2146,21 @@ export const missionUpdateTool: ToolSpec = {
       const previous = ledger.missions[mission.id];
       const effectivePriority = priority ?? previous?.priority ?? mission.priority;
       const effectiveLabels = labels ?? previous?.labels ?? mission.labels ?? [];
+      // brief 覆盖是**累加**的补丁：这次的段盖上次的段，没传的段沿用上次盖过的值。
+      const briefPatchNext = briefPatch
+        ? { ...(previous?.brief ?? {}), ...briefPatch }
+        : previous?.brief;
+      // 合成后的有效 brief（世界态建单值 ⊕ 账本覆盖 ⊕ 本次覆盖）—— 回执里回的是**有效值**。
+      const effectiveBrief = mergeMissionBrief(
+        mergeMissionBrief(mission.brief, previous?.brief),
+        briefPatch,
+      );
       const entry: Omit<MissionMetadataEntry, 'updatedAt'> = {
         ...(effectivePriority !== undefined ? { priority: effectivePriority } : {}),
         ...(labels !== undefined || effectiveLabels.length > 0
           ? { labels: [...effectiveLabels] }
           : {}),
+        ...(briefPatchNext ? { brief: briefPatchNext } : {}),
       };
       updates[mission.id] = entry;
       updated.push({
@@ -2119,6 +2169,7 @@ export const missionUpdateTool: ToolSpec = {
         phase: mission.phase,
         priority: effectivePriority ?? DEFAULT_MISSION_PRIORITY,
         labels: [...effectiveLabels],
+        ...(effectiveBrief ? { brief: { ...effectiveBrief } } : {}),
       });
     }
 
@@ -2131,6 +2182,7 @@ export const missionUpdateTool: ToolSpec = {
         updated,
         priority: priority ?? null,
         labels: labels ?? null,
+        brief: briefPatch ?? null,
         poll: {
           tool: 'stratix_mission_status',
           args: { mission_id: updated[0]?.id ?? missionIds[0] },
@@ -3405,6 +3457,41 @@ async function readRecentDuplicateTasks(
 
 function briefRequirementText(brief: MissionBrief | undefined): string {
   return BRIEF_FIELDS.map((field) => brief?.[field] ?? '').join('\n');
+}
+
+/**
+ * 读 brief **覆盖**入参（@since task_1797386391433_32 · mission_1797384301306_34）
+ *   —— 部分更新语义：只传改的那几段，没传的段沿用原值（一个字都不动）。
+ *
+ * why 与建单那套 readBrief 不同：建单是「四段皆可选、空段 = 无内容」；
+ *   这里是**覆盖**：缺省（不传）= 不动这一段；传空串 = 该段清空（合成后这一段消失）。
+ *
+ * why 要能清空：brief 写错时最常见的两种修法是「改写」与「删掉那一段」——
+ *   只有「改写」没有「清空」的话，调用方得写一句占位文字去顶掉它（正文越写越脏）。
+ */
+function readBriefPatch(args: Readonly<Record<string, unknown>>): MissionBriefPatch | undefined {
+  const raw = optionalObject(args, 'brief');
+  if (!raw) return undefined;
+
+  const patch: { -readonly [K in keyof MissionBriefPatch]?: string } = {};
+  let found = false;
+  for (const field of BRIEF_FIELDS) {
+    const value = raw[field];
+    if (value === undefined) continue;
+    if (typeof value !== 'string') {
+      throw new McpToolError('invalid_arguments', `brief.${field} 必须是字符串`);
+    }
+    if (countCodePoints(value) > MAX_BRIEF_FIELD_LEN) {
+      throw new McpToolError(
+        'invalid_arguments',
+        `brief.${field} 超过 ${MAX_BRIEF_FIELD_LEN} 码点上限`,
+        { hint: '把这段写短一点（只写这件事的关键约束与判据）' }
+      );
+    }
+    patch[field] = value;
+    found = true;
+  }
+  return found ? patch : undefined;
 }
 
 /**

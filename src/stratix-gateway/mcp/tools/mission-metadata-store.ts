@@ -15,6 +15,13 @@
  *   没有 core 侧通道可走。在工具层另开一条**文件面**是既有的做法（词表 / 能力登记表 / 双轨记录
  *   都是这么落的），相位一个字都不动。
  *
+ * @since task_1797386391433_32（mission_1797384301306_34）：账本多带一段 **brief 覆盖** ——
+ *   `stratix_mission_update` 新增 brief 四段的部分更新（只传改的段）。
+ *   why 也走文件面：brief 的真相在 core 世界态（mission.create 命令带进来的），
+ *   而 core 侧改 brief 的通道要过 `HudCommand` 契约（src/core/types.ts）与 MCP 端口契约
+ *   （src/stratix-gateway/mcp/types.ts）—— 两份契约文件都不在本单写范围内。
+ *   账本里的 brief 是**覆盖**（逐段），不是副本：合成口径 = 世界态的建单值 ⊕ 账本覆盖（见 mergeMissionBrief）。
+ *
  * 禁止事项：
  *   1. 在这里判相位 —— 相位裁决只在 core；本账本只存「任务 id → 元数据」；
  *   2. 假装世界态里的 priority 是最新的 —— 更新后的**有效优先级**以本账本为准（读面一律先合账本）；
@@ -24,7 +31,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import type { MissionPriority, MissionView } from '@stratix/task-engine';
+import { MISSION_BRIEF_FIELDS, type MissionBrief, type MissionPriority, type MissionView } from '@stratix/task-engine';
 
 import { McpToolError } from '../envelope';
 
@@ -34,12 +41,27 @@ export const MISSION_METADATA_FILENAME = 'mission-metadata.json';
 /** 账本条数上限（每副本名册 100 条 + 历史 —— 有界；超了按 updatedAt 淘汰最旧的）。 */
 export const MAX_MISSION_METADATA_ENTRIES = 512;
 
-/** 一条编组任务的元数据（只两个字段 —— 都是非相位字段）。 */
+/**
+ * brief 的**覆盖补丁**（@since task_1797386391433_32）—— 逐段覆盖，缺省段沿用世界态里的建单值。
+ *
+ * why 是「补丁」不是「副本」：部分更新语义（只传改的那几段）—— 没传的段一个字都不动。
+ * 空串 = 该段清空（合成时这一段消失，见 mergeMissionBrief）。
+ */
+export interface MissionBriefPatch {
+  readonly requirements?: string;
+  readonly acceptance?: string;
+  readonly deliverables?: string;
+  readonly constraints?: string;
+}
+
+/** 一条编组任务的元数据（三个字段 —— 都是非相位字段）。 */
 export interface MissionMetadataEntry {
   /** 有效优先级（缺省 = 沿用世界态里建单时的值）。 */
   readonly priority?: MissionPriority;
   /** 有效标签清单（空数组 = 明确清空；缺省 = 没挂标签）。 */
   readonly labels?: readonly string[];
+  /** brief 覆盖（逐段；缺省段 = 沿用世界态里的建单值）。 */
+  readonly brief?: MissionBriefPatch;
   /** 最后一次写入时刻（毫秒时间戳）—— 淘汰最旧的按它排。 */
   readonly updatedAt: number;
 }
@@ -91,13 +113,20 @@ export function loadMissionMetadataLedger(dataDir: string): MissionMetadataLedge
   const missions: Record<string, MissionMetadataEntry> = {};
   for (const [missionId, value] of Object.entries(record.missions as Record<string, unknown>)) {
     if (typeof value !== 'object' || value === null) continue;
-    const entry = value as { priority?: unknown; labels?: unknown; updatedAt?: unknown };
+    const entry = value as {
+      priority?: unknown;
+      labels?: unknown;
+      brief?: unknown;
+      updatedAt?: unknown;
+    };
     const labels = Array.isArray(entry.labels)
       ? entry.labels.filter((item): item is string => typeof item === 'string')
       : undefined;
+    const brief = parseBriefPatch(entry.brief);
     missions[missionId] = {
       ...(typeof entry.priority === 'string' ? { priority: entry.priority as MissionPriority } : {}),
       ...(labels ? { labels } : {}),
+      ...(brief ? { brief } : {}),
       updatedAt: typeof entry.updatedAt === 'number' ? entry.updatedAt : 0,
     };
   }
@@ -106,6 +135,53 @@ export function loadMissionMetadataLedger(dataDir: string): MissionMetadataLedge
     savedAt: typeof record.savedAt === 'number' ? record.savedAt : 0,
     missions,
   };
+}
+
+/**
+ * 解析账本里的 brief 覆盖段 —— 只认 brief 四段、只认字符串值。
+ *
+ * why 认不出就丢：坏值不该把整份账本读不出来（那会让 priority / labels 也跟着读不出来）；
+ *   丢掉的只是一个覆盖段 —— 合成时那一段沿用世界态里的建单值（缺省即无覆盖）。
+ */
+function parseBriefPatch(raw: unknown): MissionBriefPatch | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const source = raw as Record<string, unknown>;
+  const patch: { -readonly [K in keyof MissionBriefPatch]?: string } = {};
+  let found = false;
+  for (const field of MISSION_BRIEF_FIELDS) {
+    const value = source[field];
+    if (typeof value !== 'string') continue;
+    patch[field] = value;
+    found = true;
+  }
+  return found ? patch : undefined;
+}
+
+/**
+ * brief 的合成口径（唯一一份）—— 世界态的建单值 ⊕ 账本里的覆盖，**逐段**。
+ *
+ * why 逐段：部分更新语义 —— 只传改的那几段，没传的段一个字都不动（不是整份替换）。
+ * why 空串 = 清空：调用方要删掉某一段时传空串（合成后这一段消失）；缺省（不传）才是「不动」。
+ *
+ * @returns 合成后的 brief；两段都空时返回 undefined（缺省即无 brief —— 与 core 的 normalizeBrief 同口径）。
+ */
+export function mergeMissionBrief(
+  base: MissionBrief | undefined,
+  patch: MissionBriefPatch | undefined,
+): MissionBrief | undefined {
+  if (!patch) return base;
+  const next: { -readonly [K in keyof MissionBrief]?: string } = { ...(base ?? {}) };
+  for (const field of MISSION_BRIEF_FIELDS) {
+    const value = patch[field];
+    if (value === undefined) continue;
+    const trimmed = value.trim();
+    if (trimmed.length === 0) {
+      delete next[field];
+      continue;
+    }
+    next[field] = trimmed;
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
 }
 
 /**
@@ -221,10 +297,15 @@ export function mergeMissionMetadata(
     }
     const priority = entry.priority ?? mission.priority;
     const labels = entry.labels ?? mission.labels ?? [];
+    // brief 覆盖同样在这条读面口径里合成（@since task_1797386391433_32）：
+    //   改过的 brief 在账本里 ⇒ 读面先合账本再回，否则 status 会把改过的段报成建单时的旧值
+    //   （派单方据此判断「brief 写对没有」会被带偏 —— 正是本单要治的病）。
+    const brief = mergeMissionBrief(mission.brief, entry.brief);
     return {
       ...mission,
       ...(priority !== undefined ? { priority } : {}),
       labels: [...labels],
+      ...(brief ? { brief } : {}),
     };
   });
 }
