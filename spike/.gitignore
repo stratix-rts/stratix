@@ -1,0 +1,3 @@
+# spike 是评估性原型，不进 master（父会话只归档报告）。
+# 但 node_modules/ 已被仓库根 .gitignore 覆盖（node_modules/ 规则）。
+__pycache__/
