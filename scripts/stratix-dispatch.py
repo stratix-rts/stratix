@@ -8,6 +8,7 @@
       [--mission-id ID] [--allow-empty-delivery] \
       --allowed-path PATH [--allowed-path PATH ...] \
       [--forbidden-path PATH ...] --verification-command CMD [--verification-command CMD ...] \
+      [--extra-verify-glob GLOB ...] \
       [--timeout-ms MS] [--wait] [--idle-timeout-ms MS] [--max-output-events N]
   stratix-dispatch.py result --task-id task_xxx
   stratix-dispatch.py result --task-id task_xxx --wait [--wait-timeout SEC]
@@ -62,6 +63,18 @@
                            显式给旗标后零改动才可 completed。
                            有写产出的实现类任务**不要**给：留着 zero_change 门禁
                            兜底「派了活却什么都没写」。
+
+定向门禁补强（仅 assign 生效；缺省不追加，保持公开默认）：
+  --extra-verify-glob GLOB   可重复：每出现一次，就把 GLOB 原样追加进发给 MCP 的
+                             verification_commands 尾部（顺序保持、不去重不改写）。
+                             不传时不追加任何命令 —— 发给 MCP 的请求体与既有公开
+                             默认行为逐字一致。
+                             纪律一句话：**定向门禁必含改动域同层 __tests__ 契约文件**。
+                             实证缺口（task_1797422322017_17，2026-12-16）：SPEC 定向
+                             jest 只写了 src/app/services/cli-transport，漏掉同域既有
+                             契约 src/app/__tests__/cli-transport-adapters.test.ts
+                             （--attach 旧契约守卫），父会话全量 jest 才抓到 ——
+                             显式把「改动域同层 __tests__ 契约」并进定向验收即可堵住。
 
 写范围缺省（仅 assign 生效）：
   --allowed-path 每给一条，脚本额外派生一条「同目录树 __tests__」缺省白名单并入合同
@@ -1141,6 +1154,12 @@ def parser() -> argparse.ArgumentParser:
                          "本地零副作用拒派（不 discover、不 driver_claim、不发 MCP 请求）")
     ap.add_argument("--verification-command", action="append", default=[],
                     help="在任务 worktree 内真实执行的验收命令；可重复，至少一次")
+    ap.add_argument("--extra-verify-glob", dest="extra_verify_glob", action="append",
+                    default=[],
+                    help="可选：追加进 verification_commands 尾部的定向门禁 glob；"
+                         "可重复，每出现一次原样追加一条（顺序保持、不去重不改写）；"
+                         "缺省不追加 —— 发给 MCP 的请求体与既有公开默认行为逐字一致；"
+                         "纪律一句话：定向门禁必含改动域同层 __tests__ 契约文件")
     ap.add_argument("--timeout-ms", type=int, help="可选：透传任务每轮 CLI 超时 timeout_ms")
     ap.add_argument("--idle-timeout-ms", type=budget_int, metavar="MS",
                     help="可选：透传 idle_timeout_ms（连续无输出判死阈值，毫秒）；"
@@ -1205,7 +1224,8 @@ def main(argv: list[str] | None = None) -> int:
         for flag, value in (("--idle-timeout-ms", a.idle_timeout_ms),
                             ("--max-output-events", a.max_output_events),
                             ("--title", a.title),
-                            ("--mission-id", a.mission_id)):
+                            ("--mission-id", a.mission_id),
+                            ("--extra-verify-glob", a.extra_verify_glob or None)):
             if value is not None:
                 ap.error(f"{flag} 只适用于 assign")
     else:
@@ -1344,6 +1364,11 @@ def main(argv: list[str] | None = None) -> int:
         "origin": a.origin,
         "driver": a.driver,
     }
+    # 定向门禁补强：只在调用方显式给了旗标时把 glob 追加进 verification_commands
+    # 尾部（顺序保持、原样透传）；缺省不追加 —— 请求体与既有公开默认行为逐字一致。
+    if a.extra_verify_glob:
+        args["verificationCommands"] = [*args["verificationCommands"],
+                                        *a.extra_verify_glob]
     if a.idempotency_key:
         args["idempotencyKey"] = a.idempotency_key
     if a.timeout_ms is not None:
