@@ -1725,3 +1725,80 @@ describe('createNodeCopilotEventArchive：jsonl 落盘件（SAC D11 ③）', () 
     expect(warns.some((line) => line.includes('[copilot-events]'))).toBe(true);
   });
 });
+
+// ============================================================================
+// 池容量守卫（池归属与容量约束验收 · task_1797381363436_13）
+// ============================================================================
+
+describe('调度泵服务：池容量限流（同池在办达 concurrency ⇒ 排队不派、不抛错、不丢单）', () => {
+  let root: string;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-pump-pool-capacity-'));
+  });
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  /** 在办的那条：状态 running + 认领记录（形状照真实迁移补齐）—— 它占着 mini 的唯一并发位。 */
+  const inFlight = (id: string, workerId: string): CharacterTask => ({
+    ...task(id),
+    status: 'running',
+    startedAt: T0 - 1_000,
+    pipeline: { stage: 'implementing', attempts: 1 },
+    claim: { workerId, epoch: 1, claimedAt: T0 - 1_000, leaseUntil: T0 + 901_000 },
+  });
+
+  test('池满：这一拍不派新任务 —— 不签票、不叫醒、不抛错、不报无人可领；位子空出来下一拍就派（没丢单）', async () => {
+    const h = harness({
+      dataDir: path.join(root, 'pool-capacity'),
+      holderId: 'pump-pool-capacity',
+      tasks: [inFlight('in-flight', 'openclaw+mini#0'), task('queued')],
+      registry: [record('mini', { concurrency: 1 })],
+      policy: policyWith({ pools: { mini: { modelFamilies: ['mini'], concurrency: 1 } } }),
+      tuning: NO_POOL_THROTTLE,
+    });
+
+    // ① 池满（策略 concurrency = 1、在办 1）⇒ 新任务排队不派。
+    const report = await tickOf(h.service, T0);
+    expect(report.problem).toBeNull();
+    expect(report.plans).toEqual([]);
+    expect(report.decision).toMatchObject({ queued: 1, considered: 1, plans: 0, blocked: { pool_full: 1 } });
+    // 不抛错、不报「无人可领」（有人在办，做完就空出来 —— 瞬态门）。
+    expect(report.unmatched).toEqual([]);
+    expect(report.unmatchedNew).toBe(0);
+    // 没人被点名：没签票、没叫醒 worker。
+    expect(h.wakes).toEqual([]);
+    expect(h.table.size).toBe(0);
+    // 池读数：在办 1 / 上限 1。
+    expect(report.pools.find((view) => view.pool === 'mini')).toMatchObject({ capacity: 1, inFlight: 1 });
+
+    // ② 不丢单：在办那条收工（从在办列表里去掉）⇒ 同一条排队任务下一拍就派出去。
+    h.setTasks([task('queued')]);
+    const next = await tickOf(h.service, T0 + 60_000);
+    expect(next.plans).toHaveLength(1);
+    expect(next.plans[0]).toMatchObject({
+      plan: { taskId: 'queued', worker: { id: 'openclaw+mini#0', pool: 'mini' } },
+      wakeFailed: false,
+    });
+    expect(h.wakes).toHaveLength(1);
+    expect(h.wakes[0].plan.taskId).toBe('queued');
+  });
+
+  test('池满不误报 unmatched：等得再久也不进 needs-you 的「无人可领」清单', async () => {
+    // 这条排队任务入队已久（早过 unmatchedTimeoutMs = 10 分钟），但池满只是瞬态 ⇒ 不报。
+    const old = task('queued', { createdAt: T0 - 30 * 60_000 });
+    const h = harness({
+      dataDir: path.join(root, 'pool-capacity-unmatched'),
+      holderId: 'pump-pool-capacity-unmatched',
+      tasks: [inFlight('in-flight', 'openclaw+mini#0'), old],
+      registry: [record('mini', { concurrency: 1 })],
+      policy: policyWith({ pools: { mini: { modelFamilies: ['mini'], concurrency: 1 } } }),
+      tuning: NO_POOL_THROTTLE,
+    });
+
+    const report = await tickOf(h.service, T0);
+    expect(report.decision).toMatchObject({ blocked: { pool_full: 1 } });
+    expect(report.unmatched).toEqual([]);
+    expect(report.unmatchedNew).toBe(0);
+  });
+});
