@@ -4,11 +4,12 @@
  *   `stratix_mission_confirm`（确认并开工）、`stratix_mission_withdraw`（确认撤回 confirmed → pending）、
  *   `stratix_mission_cancel`（撤掉没开工的编组任务；
  *   需求门卡住的 running 任务经它放弃）、`stratix_mission_complete`（复核后显式关单）、
- *   `stratix_mission_halt`（通用叫停）—— 战场编组域的九个工具。
+ *   `stratix_mission_reopen`（受控重开 awaiting_review → running，返修回路）、
+ *   `stratix_mission_halt`（通用叫停）—— 战场编组域的十个工具。
  * 输入：create = title / units / auto_confirm / brief / depends_on；
  *      decompose = mission_id / children（key / title / units / priority / instance_id / brief / depends_on_keys）；
  *      status = mission_id（缺省即列表）/ limit；checkpoint = mission_id / note；
- *      confirm / withdraw / cancel / complete / halt = mission_id。
+ *      confirm / withdraw / cancel / complete / halt = mission_id；reopen = mission_id / reason / task_id?。
  * 输出：受理回执（标识 + 相位 + 查法 poll）或编组任务与其名下角色任务的摘要。
  * 禁止事项：
  *   1. 绕过 core 总线直接写状态 —— 建任务只发 HudCommand.mission.*，由 core 状态机裁决；
@@ -128,8 +129,11 @@ import {
   type MissionDualTrackRecord,
   type MissionLineageReevaluationResult,
 } from '../../../core/mission';
-// 实体副本归属的唯一出处（core 建单与裁剪用的是同一份）：容量上限是每副本的，先按当前副本过滤。
+// 操作者身份常量（@since task_1797384993509_29 · stratix_mission_reopen）：与 dispatch-policy /
+//   orchestration / governance 同一出处 —— 端点缺省 driver，公共端点 external:mcp。
 import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
+import { DEFAULT_EXTERNAL_TASK_DRIVER } from '../../../core/task';
+// 实体副本归属的唯一出处（core 建单与裁剪用的是同一份）：容量上限是每副本的，先按当前副本过滤。
 import {
   MAX_DECOMPOSITION_CHILDREN,
   MAX_MISSIONS,
@@ -3239,6 +3243,20 @@ export const missionCompleteTool: ToolSpec = {
 
 /**
  * 确认被拒时的下一步建议（按当前相位说人话）。
+ * why 分相位说：draft 是"没编组可确认"、running 是"已经确认过" —— 一句"相位不对"等于没说。
+ */
+function confirmRejectionHint(phase: MissionPhase): string {
+  switch (phase) {
+    case 'draft':
+      return '这条编组任务还没指派任何单位（draft 相位），没有可确认的编组 —— 用 stratix_registry 查战场单位 id，重新建一条并带上 units';
+    case 'confirmed':
+    case 'running':
+      return '已经确认过了（core 的确认只认 pending）—— 直接派活：stratix_task_assign 带上 mission_id';
+    default:
+      return '用 stratix_mission_status 看当前相位';
+  }
+}
+
 /** 门没过的四种状态（passed 之外）。 */
 type RequirementGateHoldStatus = Exclude<RequirementGateStatus, 'passed'>;
 
@@ -3398,20 +3416,196 @@ function gateBlockHint(blockers: readonly GateBlocker[]): string {
 }
 
 /**
- * 确认被拒时的下一步建议（按当前相位说人话）。
- * why 分相位说：draft 是"没编组可确认"、running 是"已经确认过" —— 一句"相位不对"等于没说。
+ * `stratix_mission_reopen` —— **受控重开**（@since task_1797384993509_29）：把一条**待复核**
+ * （awaiting_review）的编组任务拉回在办（running）—— 返修回路（R2 返修单续派 / 复核未完待续验）。
+ *
+ * why 走 `host.missionWriter` 窄口而不是 HudCommand 总线：总线没有 mission.reopen 命令
+ *   （core 只在 task.assign 之后自动拉回），新增一条总线命令要改 core 契约文件并动 runtime
+ *   接线 —— 超出本单写范围。与双轨同一先例（DualTrackMissionWriter）：missionWriter 是
+ *   createCoreMcpHost 用同一份 store 构造的 manager（生产宿主一定挂着），写入语义全在 core。
+ *
+ * why MCP 层必须**显式拒绝**、不吃 core 的静默 null：core 的 reopenMission 对非待复核相位
+ *   静默返回 null（派单路径上高频、静默才不冲垮通知队列）—— 但本工具是**父会话显式点名**
+ *   「我要重开这条」的入口：调用方需要的是「成了 / 没成 + 为什么」，静默成功等于吞错误。
+ *   所以工具先读当前相位（非法相位当场给 illegal_transition，写清当前相位与下一步）、
+ *   发写之后回读核对（core 真的落了 running 才报成功，与 confirm/withdraw/halt 同一纪律）。
  */
-function confirmRejectionHint(phase: MissionPhase): string {
-  switch (phase) {
-    case 'draft':
-      return '这条编组任务还没指派任何单位（draft 相位），没有可确认的编组 —— 用 stratix_registry 查战场单位 id，重新建一条并带上 units';
-    case 'confirmed':
-    case 'running':
-      return '已经确认过了（core 的确认只认 pending）—— 直接派活：stratix_task_assign 带上 mission_id';
-    default:
-      return '用 stratix_mission_status 看当前相位';
-  }
-}
+export const missionReopenTool: ToolSpec = {
+  name: 'stratix_mission_reopen',
+  domain: 'mission',
+  verb: 'reopen',
+  // 排序位 9.15：complete（9.1）之后、halt（9.2）之前 —— 「关单 / 叫停」是复核的两种结局，
+  //   重开是复核的第三种结局（还没验完、继续干），生命周期动作按语义距离聚拢
+  //   （tools/list 位次 = 提示词缓存的一部分，别乱挪）。
+  order: 9.15,
+  description: [
+    '**受控重开**一条编组任务（mission）：awaiting_review（待复核）→ running（在办）的返修回路 —— 复核没过 / 还没验完，继续在同一条编组任务上派活。',
+    '何时用：复核未完待续验（这次交付差一口气，补完再关单）/ 返修单续派（评审意见回来了，接着改）—— 重开后续派用 stratix_task_assign 带 mission_id，任务完成会把编组任务再次带到 awaiting_review。',
+    '何时不用：任务还没确认（draft / pending）—— 用 stratix_mission_confirm 放行（回 illegal_transition）；',
+    '还在跑的（running）—— 本来就在办，没有重开一说（回 illegal_transition）；',
+    '想让它从名册里消失 —— 用 stratix_mission_cancel（撤掉）；想留痕收尾 —— 用 stratix_mission_halt（叫停）。',
+    '边界：只认 awaiting_review 相位，其余相位一律显式拒绝（回 illegal_transition，不静默）；',
+    '已收尾（done / cancelled）回 mission_terminal（终态不改写历史）；',
+    '自动重派达上限（automatic-reassign-limit）转人工评审的任务，手动重开即显式放行（core 既有 release-manual-review 路径，回 running 并清除人工评审标记）—— 这正是父会话「显式放行」的入口；',
+    '重开会留一条检查点（含操作者身份与 reason 原文），reason 上限 500 码点。',
+    '错误：mission_not_found（任务不存在）/ mission_terminal（任务已收尾）/',
+    'illegal_transition（相位不对或 core 没有落地这次重开）/ invalid_arguments（mission_id / reason 缺失为空或超长）/',
+    'internal_error（本进程没有编组任务写入面）。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      mission_id: {
+        type: 'string',
+        minLength: 1,
+        description: '编组任务 id（见 stratix_mission_status）。',
+      },
+      reason: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_CHECKPOINT_NOTE_LEN,
+        description: '为什么要重开（一行原话，进检查点留痕，可审计）。上限 500 码点。',
+      },
+      task_id: {
+        type: 'string',
+        minLength: 1,
+        description: '可选：本次返修对应的角色任务 id —— 有值时 core 顺带记一条含该 id 的返修检查点（复核时可回看返修链）。',
+      },
+    },
+    required: ['mission_id', 'reason'],
+    additionalProperties: false,
+  },
+  errors: [
+    'mission_not_found',
+    'mission_terminal',
+    'illegal_transition',
+    'invalid_arguments',
+    'internal_error',
+  ],
+  readOnly: false,
+  handler: async (args, host) => {
+    const missionId = requireString(args, 'mission_id');
+    const reason = requireString(args, 'reason');
+    if (countCodePoints(reason) > MAX_CHECKPOINT_NOTE_LEN) {
+      throw new McpToolError(
+        'invalid_arguments',
+        `reason 超过 ${MAX_CHECKPOINT_NOTE_LEN} 码点上限`,
+        { hint: '把重开原因写短一点（一行原话，进检查点留痕）' }
+      );
+    }
+    const taskId = optionalString(args, 'task_id');
+
+    // 存在性是**查**出来的（不是判出来的）：不在状态里就是 not-found。
+    const before = (host.getWorldState().missions ?? []).find((item) => item.id === missionId);
+    if (!before) {
+      throw new McpToolError('mission_not_found', `编组任务「${missionId}」不存在`, {
+        hint: '用 stratix_mission_status 列出编组任务，确认 id',
+      });
+    }
+    // 终态拒绝：历史不改写（core 的终态铁律）。
+    if (isTerminalPhase(before.phase)) {
+      throw new McpToolError(
+        'mission_terminal',
+        `编组任务「${before.title}」已收尾（${before.phase} 相位），不能重开`,
+        { hint: '终态任务不改写历史；要继续就新建一条编组任务' }
+      );
+    }
+    // 非待复核相位：**显式拒绝**（core 对这些相位是静默 no-op —— 那是给派单高频路径的宽容，
+    //   本工具是父会话显式点名的写入口，静默成功等于吞错误；与 stratix_mission_confirm 的
+    //   「显式拒绝」同一形态，写清当前相位与下一步）。
+    if (before.phase !== 'awaiting_review') {
+      throw new McpToolError(
+        'illegal_transition',
+        `编组任务「${before.title}」不能重开：当前相位是 ${before.phase}，重开只认待复核（awaiting_review）`,
+        {
+          hint: before.phase === 'pending'
+            ? '待确认的任务用 stratix_mission_confirm 放行'
+            : before.phase === 'running'
+              ? '还在跑：没有重开一说；等角色任务完成把它带到待复核后再来'
+              : '先查 stratix_mission_status 看当前相位',
+        }
+      );
+    }
+
+    // 写入面窄口（与双轨同一先例）：生产宿主由 createCoreMcpHost 组装（同一份 store 的 manager）；
+    // 缺席 = 本进程没接 core 运行时 —— 如实报错，绝不「自己在 MCP 层写状态」。
+    const writer = host.missionWriter;
+    if (!writer) {
+      throw new McpToolError('internal_error', '本进程没有编组任务写入面（未接 core 运行时的宿主），重开未执行', {
+        hint: '改走与 service 同进程的 HTTP /mcp 端点（那里挂着 core 写入面）',
+      });
+    }
+
+    // 操作者身份：与调度策略 / 编排域同一口径（端点的缺省 driver；公共端点 external:mcp）。
+    // mission 域工具不设 driver 闸（create / confirm / cancel / complete 同口径），身份只进留痕文本。
+    const driver = host.defaultDriver ?? DEFAULT_EXTERNAL_TASK_DRIVER;
+    const at = new Date().toISOString();
+
+    // 落库：不传 automatic ⇒ core 走手动重开（automatic-reassign-limit 的编组任务顺带
+    //   release-manual-review 放行）；taskId 有值时 core 顺带记返修检查点。语义全在 core。
+    const reopened = writer.reopenMission(missionId, taskId);
+    if (!reopened) {
+      // core 静默拒绝了（相位在读后被并发的写改掉了等竞态）：不假装成功。
+      throw new McpToolError(
+        'illegal_transition',
+        `编组任务「${before.title}」没能重开：core 没有落地这次重开（当前 ${before.phase} 相位）`,
+        { hint: '先查 stratix_mission_status 看当前相位，再重试' }
+      );
+    }
+
+    // 留痕：谁、什么时候、为什么重开（reason 原文）—— 走既有检查点路径（checkpoint 命令
+    //   + 回读核实，与 stratix_mission_checkpoint 同一纪律：静默记账 ⇒ 回执自己核实）。
+    //   不新增账本、不加字段（MissionCheckpoint 只有 { at, note }，身份写在 note 里）。
+    let checkpointNote = `重开（awaiting_review → running）：${reason}（操作者 ${driver}，${at}）`;
+    if (countCodePoints(checkpointNote) > MAX_CHECKPOINT_NOTE_LEN) {
+      // reason 已限 500，前缀仍可能把 note 顶过界（reason 贴着上限时）：
+      // 按检查点同款保头截尾加省略号，不因留痕溢出而回滚重开（重开已经落库，相位是事实）。
+      const points = [...checkpointNote];
+      checkpointNote = `${points.slice(0, MAX_CHECKPOINT_NOTE_LEN - 1).join('')}…`;
+    }
+    host.dispatchCommand({ type: 'mission.checkpoint', missionId, note: checkpointNote });
+    const after = (host.getWorldState().missions ?? []).find((item) => item.id === missionId);
+    if (!after) {
+      throw new McpToolError('internal_error', '编组任务在重开过程中从名册里消失了（不应发生）', {
+        hint: '查服务端日志确认 core 运行时是否异常',
+      });
+    }
+    const checkpoints = after.checkpoints ?? [];
+    const last = checkpoints[checkpoints.length - 1];
+    if (!last || last.note !== checkpointNote) {
+      // 重开已生效但留痕没记上：如实报错（调用方知道相位已动、留痕缺失，可补记）。
+      throw new McpToolError(
+        'internal_error',
+        `编组任务已重开（${after.phase}）但操作留痕没有记上（core 未落地这条检查点）`,
+        { hint: '用 stratix_mission_checkpoint 手工补一条重开留痕' }
+      );
+    }
+
+    return toToolResult({
+      ok: true,
+      data: {
+        mission_id: after.id,
+        title: after.title,
+        previous_phase: before.phase,
+        phase: after.phase,
+        reopened: true,
+        manual_review_cleared: before.manualReviewReason === 'automatic-reassign-limit'
+          && after.manualReviewReason === undefined,
+        checkpoint: {
+          note: last.note,
+          at: last.at,
+          count: checkpoints.length,
+          limit: MAX_MISSION_CHECKPOINTS,
+        },
+        note: `已重开（awaiting_review → running）：${reason} —— 续派用 stratix_task_assign 带 mission_id，任务完成会把它再次带到待复核。`,
+        poll: {
+          tool: 'stratix_mission_status',
+          args: { mission_id: after.id },
+        },
+      },
+    });
+  },
+};
 
 /**
  * 撤掉被拒时的下一步建议（按当前相位说人话）。

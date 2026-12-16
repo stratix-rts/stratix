@@ -45,13 +45,10 @@ import type { ProgramService } from '../../app/services/program-service';
 import type { ProjectRegistryService } from '../../app/services/project-registry';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import type { ReviewService } from '../../app/services/review-service';
-import type { SteerDeliveryOutcome } from '../../app/services/task-service';
-import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/delivery-merge-node';
-import type { ReleaseDeployReceipt } from '../../stratix-gateway/service/release-deploy-node';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '../../app/services/task-result';
-import type {
+import type { SteerDeliveryOutcome,
   PullClaimOutcome,
   PullClaimRequest,
   PullCompleteOutcome,
@@ -73,6 +70,8 @@ import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
 import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot';
 import type { SessionReadPort } from '../../core/session/types';
 import type { CharacterView, HudCommand, ProjectInstanceId, WorldState } from '../../core/types';
+import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/delivery-merge-node';
+import type { ReleaseDeployReceipt } from '../../stratix-gateway/service/release-deploy-node';
 import type {
   TaskPathAuthorizationInput,
   TaskPathAuthorizationOutcome,
@@ -89,6 +88,21 @@ export type { GapRejectionInput };
  * 单位占用纪律与 Notice 口径全在 core 的 manager 里 —— 工具层只做入参形状校验与错误码翻译。
  */
 export type DualTrackMissionWriter = Pick<MissionManager, 'dualTrackMission'>;
+
+/**
+ * **返修重开写入口**（@since task_1797384993509_29 · stratix_mission_reopen）——
+ * core 编组任务写入面的**窄口**：只有 `reopenMission` 一个方法（awaiting_review → running 的
+ * 返修回路）。相位守门、automatic-reassign-limit 的人工评审放行（release-manual-review）、
+ * 检查点与 Notice 口径全在 core 的 manager 里 —— 工具层只做入参形状校验、显式拒绝翻译与留痕，
+ * 不自己判相位。
+ *
+ * why 不经 HudCommand 总线：总线没有 mission.reopen 命令（core 只在 task.assign 之后自动拉回），
+ *   新增一条总线命令要改 core 契约文件（src/core/types.ts 的 HudCommand 联合类型）+ runtime 接线，
+ *   超出本单写范围 —— 与双轨同一先例：走 `host.missionWriter` 窄口端口（生产实现由
+ *   createCoreMcpHost 用同一份 store 构造的 manager 组装，天然含 reopenMission）。
+ *   缺省 = 不挂端口 ⇒ 工具如实报 internal_error，绝不「自己在 MCP 层写状态」。
+ */
+export type MissionReopener = Pick<MissionManager, 'reopenMission'>;
 
 /**
  * **交付血统重评口**（@since mission_1797347877314_48 · R3）—— core 的 mission manager 窄口
@@ -893,7 +907,7 @@ export interface McpHost {
    * 缺省 = 不挂这个键 ⇒ 双轨工具如实报 internal_error，绝不「自己在 MCP 层写状态」
    *   （那会绕开 core 的原子写与 Notice 口径 —— §3.1 投影而非新功能层）。
    */
-  readonly missionWriter?: DualTrackMissionWriter;
+  readonly missionWriter?: DualTrackMissionWriter & MissionReopener;
   /**
    * **交付血统重评口**（@since mission_1797347877314_48 · R3）—— 待复核态里「唯一未过检查点是
    * 交付不在 master 血统」的编组任务，在可观测时机（读路径惰性重评）重新跑血统探针；
