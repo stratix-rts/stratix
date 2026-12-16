@@ -109,8 +109,19 @@
  *   why 端口是窄契约（CopilotToolbarPort）：HUD 不认识 HTTP，组合根用 atlasPort / gatewayLink /
  *     copilotAgents 拼出来；**不注入 ⇒ 一切逐字不变**（DOM / 占位文案 / 提交语义 / 样式）。
  *   ★ 交互序号防串台（照原 Atlas 页 _copilotInteraction 的做法）：取消之后原请求的回执到达 ⇒ 对不上号 ⇒ 丢弃。
+ *
+ * 一句话建队（@since task_1797429771733_1 · M2）：输入面**多一个分支** ——
+ *   句子里是「建队意图」（帮我建一个三人开发队，负责前端）⇒ 走建队通路（解析 → 派
+ *   `character.create` ⇒ 角色进名册 + 战场出现单位）；解析不出来 ⇒ 如实回提示、什么都不派。
+ *   why 要这一支：双框合一后非 `/` 开头一律是「用户提示词 → 直接发起任务」，
+ *   不认建队意图的话，建队请求会被派成一条任务（队建不出来）。
+ *   意图判定（动词短语白名单）与命令构造在 lib/team-builder.ts，解析在 app/services/team-request-parser.ts；
+ *   ⌘K 的「一句话建队」派 DOM 事件过来 ⇒ 本面板进入**一次性**建队模式（下一句按建队解析）。
  */
 
+// 一句话建队（M2 · task_1797429771733_1）：一句话 → 建队意图的解析（纯函数）。
+//   解析在 app/services/team-request-parser.ts（与 M1 的 team-plan.ts 同域，单一事实源）。
+import { parseTeamRequest } from '../../app/services/team-request-parser';
 // 相位判定（@since v3.11，task_155）：在办任务条只认「非终态且已开工」的任务单 ——
 //   终态守卫复用 core/mission；core 尚无「已开工」守卫时按 core 相位主线显式收敛。
 import { isTerminalPhase } from '../../core/mission';
@@ -128,9 +139,12 @@ import type { ReplayController } from '../components/replay/replay-controller';
 //   草稿（用户正在敲的任务标题）经 draft-store 共享（两块面说的必须是同一句话）。
 import { registerAppAction } from '../lib/app-actions';
 import { parseAtlasMoveArguments, requestAtlasAgentMove } from '../lib/atlas-move-command';
+import { TEAM_BUILDER_OPEN_EVENT } from '../lib/command-registry';
 import { setDraftTitle as publishDraftTitle } from '../lib/draft-store';
 // markdown 管线（@since v3.9，task_145）：回执区按 markdown 渲染（marked → DOMPurify → DOM）。
 import { enhanceMarkdown, MARKDOWN_CLASS, MARKDOWN_CSS, renderMarkdown } from '../lib/markdown';
+// 一句话建队（M2 · task_1797429771733_1）：建队意图判定 + 既有 core 命令的构造（纯函数）。
+import { buildTeamPlan, looksLikeTeamRequest } from '../lib/team-builder';
 // 浮层刻度（@since v3.9，task_146）：z-index 一律走刻度表，不写死数字。
 import { zVar } from '../theme/layer-tokens';
 // 动效层（@since v3.8，task_138）：面板入场（位移 + 淡入）/ 列表项 hover 光标过渡 /
@@ -367,6 +381,12 @@ export function defineCommandPanel(): typeof HTMLElement {
     private _composer: PromptComposer | null = null;
     /** 宿主动作注销闭包（@since v3.9，task_150：⌘K 的「清空任务草稿」）。 */
     private _unregisterDraftAction: (() => void) | null = null;
+    /**
+     * 建队模式（@since task_1797429771733_1 · M2）：⌘K 的「一句话建队」点了之后，
+     *   **下一句**输入按建队解析（不必再带「建 / 组队」这类词）。
+     *   一次性：提交一次就复位（免得后面所有输入都被当成建队）。
+     */
+    private _teamMode = false;
 
     // —— 副驾工具栏瞬时态（@since task_222；端口为 null 时这些字段永远停在初值）——
     private _copilot: CopilotToolbarPort | null = null;
@@ -462,6 +482,9 @@ export function defineCommandPanel(): typeof HTMLElement {
       // 「已提交任务」事件（@since v3.6，task_112）：对话框建完任务后清标题草稿。
       // 挂在 document 上 —— 对话框与本面板是兄弟组件（互不持有引用，事件是唯一通道）。
       document.addEventListener(NEW_TASK_SUBMITTED_EVENT, this.onNewTaskSubmitted);
+      // 「一句话建队」输入面（@since task_1797429771733_1 · M2）：⌘K 面板点了那一条 ⇒
+      //   派 DOM 事件过来（纯 UI 动作，不落总线）—— 本面板接管下一句输入。
+      document.addEventListener(TEAM_BUILDER_OPEN_EVENT, this.onTeamBuilderOpen);
       // 宿主动作（@since v3.9，task_150）：⌘K 面板的「清空任务草稿」走这条 ——
       //   草稿住在本面板里，别的面板只能**请求**清空，不能直接改本面板的私有态。
       this._unregisterDraftAction?.();
@@ -478,6 +501,7 @@ export function defineCommandPanel(): typeof HTMLElement {
       // 资源必须可清理：不退订的话，反复挂卸会把订阅堆成 O(n)，且组件已不在文档里仍在收广播。
       this.releaseAdapter();
       document.removeEventListener(NEW_TASK_SUBMITTED_EVENT, this.onNewTaskSubmitted);
+      document.removeEventListener(TEAM_BUILDER_OPEN_EVENT, this.onTeamBuilderOpen);
       // 宿主动作注销（动作表是全局单例 —— 不注销会留下一个「永远可用但点了没反应」的幽灵）。
       this._unregisterDraftAction?.();
       this._unregisterDraftAction = null;
@@ -836,6 +860,20 @@ export function defineCommandPanel(): typeof HTMLElement {
       const input = this.shadowRoot?.querySelector('[data-role="query"]') as HTMLTextAreaElement | null;
       if (input) input.value = '';
       this.refresh();
+    };
+
+    /**
+     * ⌘K 的「一句话建队」点了（@since task_1797429771733_1 · M2）：进入**建队模式** ——
+     *   下一句输入按建队解析（不必再带「建 / 组队」字样），并把焦点送回输入面。
+     * why 是一次性：建完（或提交一次）就复位 —— 否则后面随口一句也会被当成建队请求。
+     */
+    private readonly onTeamBuilderOpen = (): void => {
+      this._teamMode = true;
+      this._composer?.focus();
+      this.setOutput(
+        '一句话建队：请写一句话，例如「帮我建一个三人开发队，负责前端」'
+          + '\n（解析不出人数 / 职责时会如实回提示，不会瞎建）',
+      );
     };
 
     // —— 渲染 ——
@@ -1666,6 +1704,12 @@ export function defineCommandPanel(): typeof HTMLElement {
      *
      * why 读编辑区当下的值而不是 this._query：输入事件与提交之间可能夹着粘贴等路径，
      *   以编辑区当下的值为准，别拿可能滞后的镜像。
+     *
+     * @since task_1797429771733_1（M2 · 一句话建队）：提示词语义**多一个分支** ——
+     *   句子里是**建队意图**（「帮我建一个三人开发队，负责前端」）⇒ 走建队通路，
+     *   不派任务。why 要这一支：指挥台只有一个输入框，非 `/` 的话默认语义是提示词；
+     *   不认建队意图的话，一句建队请求会被当成提示词派成任务（队建不出来）。
+     *   意图判定在 lib/team-builder.ts（动词短语白名单）；建队模式（⌘K 那条）也走这里。
      */
     private onComposerSubmit(raw: string): void {
       this._query = raw;
@@ -1682,6 +1726,13 @@ export function defineCommandPanel(): typeof HTMLElement {
         void this.runCli(trimmed.slice(1));
         return;
       }
+      // 一句话建队（M2）：建队模式（⌘K 点进来的）或句子里本来就是建队意图 ⇒ 走建队。
+      //   建队模式**一次性**：提交一句就复位（免得后面随口一句也被当建队）。
+      if (this._teamMode || looksLikeTeamRequest(trimmed)) {
+        this._teamMode = false;
+        this.runTeamBuild(trimmed);
+        return;
+      }
       // 副驾路由（@since task_222）：注入了端口且当前状态交给副驾 ⇒ 走副驾；
       // 否则（非副驾模式 / 离线）照旧 launchTask —— 既有直派行为一字不变。
       if (this._copilot && routesToCopilot(this._driverState)) {
@@ -1689,6 +1740,35 @@ export function defineCommandPanel(): typeof HTMLElement {
         return;
       }
       this.launchTask(trimmed);
+    }
+
+    /**
+     * 一句话建队（M2 · task_1797429771733_1）：一句话 ⇒ 角色 + 战场单位。
+     *
+     * 落地面：**既有 core 命令** `character.create` —— core 建档时同一次 setState 里
+     *   把角色投影成战场单位 ⇒ 队伍在基地可见、可被既有派单链路选中。
+     *   **不新增第二份状态源**：本方法只派命令，不持有任何角色状态。
+     *
+     * 解析不出来 ⇒ 如实回提示，**什么都不派**（不瞎建、不把半截命令塞给 core）。
+     */
+    private runTeamBuild(request: string): void {
+      const parsed = parseTeamRequest(request);
+      if (!parsed.ok) {
+        this.setOutput(`没建队 · ${parsed.message}`);
+        return;
+      }
+      if (!this._adapter) {
+        this.setOutput('命令通道没接上 · 这次没有建队');
+        return;
+      }
+      const plan = buildTeamPlan(parsed.request, this._state);
+      for (const command of plan.commands) this._adapter.dispatch(command);
+      const roster = plan.members.map((member) => `${member.role}·${member.name}`).join(' / ');
+      const notes = plan.notes.length > 0 ? `\n${plan.notes.join('\n')}` : '';
+      this.setOutput(
+        `已建队 ${plan.members.length} 人 · ${roster} · 已在基地可见，可派单${notes}`,
+      );
+      this.clearQuery();
     }
 
     /**

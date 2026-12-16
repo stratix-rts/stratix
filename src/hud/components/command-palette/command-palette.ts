@@ -48,6 +48,7 @@ import {
   groupAppCommands,
   resolveAppCommands,
   sortByRecentUsage,
+  TEAM_BUILDER_OPEN_EVENT,
   type AppCommandContext,
   type AppCommandSpec,
 } from '../../lib/command-registry';
@@ -58,6 +59,7 @@ import {
   rememberCommand,
   type RecentCommandsStorage,
 } from '../../lib/recent-commands';
+import { COMMAND_PANEL_TAG } from '../../panels/command-panel';
 // 命令清单文案（help）—— 与底栏 composer 的 help **同一份**（同一份词表，同一段文案）。
 import { cliHelpText } from '../../panels/command-registry';
 import { zVar } from '../../theme/layer-tokens';
@@ -349,6 +351,20 @@ export function defineCommandPalette(): typeof HTMLElement {
             return;
           }
           this.finish(spec, `已执行「${spec.title}」`);
+          return;
+        }
+        case 'team-builder': {
+          // 一句话建队（M2）：派 DOM 事件让指挥台的 composer 接管这句输入（纯 UI 动作，不落总线）。
+          //   why 先查指挥台在不在场：没人在场时事件无人接 ⇒ 面板一关就等于点了没反应
+          //   （本仓的死按钮治理：灰/无反应都要说清为什么）。
+          if (!document.querySelector(COMMAND_PANEL_TAG)) {
+            this.setStatus('指挥台不在场 · 请回到主屏，在底部输入框里写这句话');
+            return;
+          }
+          this.dispatchEvent(
+            new CustomEvent(TEAM_BUILDER_OPEN_EVENT, { bubbles: true, composed: true })
+          );
+          this.finish(spec, '请在输入框写一句话，例如「帮我建一个三人开发队，负责前端」');
           return;
         }
       }
