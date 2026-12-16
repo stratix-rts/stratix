@@ -10,10 +10,15 @@
  *   3. 端口探测用固定 sleep —— 必须是真连接探测（TCP connect），否则每次调用都要白等。
  *
  * 降级策略（本机实现）：
- *   - 探测到本地 opencode serve 在跑 → `opencode run --attach <url>`（复用 server 的会话库，
+ *   - 探测到本地 opencode serve 在跑 → `opencode run --server <url>`（复用 server 的会话库，
  *     会话由 server 持久化 —— AGENT-MATRIX 说这是「最佳路径」）；
  *   - 探测不到 → 直接 `opencode run`（spawn 一个一次性会话）。
- *   两条路径的命令形态一致，差别只在 --attach，故降级对上层完全透明。
+ *   两条路径的命令形态一致，差别只在 --server，故降级对上层完全透明。
+ *
+ * ⚠️ 历史漂移（已修复，task_1797422322017_17）：本机 opencode 2.5.1 的 `run` 子命令
+ *   **没有 `--attach`**（A-R2 task_1797401755288_30 实测，fixture 钉真机 help），
+ *   attach 到 server 的实测旗标是 `--server <url>`（run --help 的 GLOBAL FLAGS 实读）；
+ *   adapter 一度拼 `--attach <url>` ⇒ 该路径在 2.5.1 上必失败，现已按实测旗标修正。
  *
  * 事件形状（opencode 的事件信封，两个家族都认 —— 家族 A 是本机实测到的扁平形状，
  * 家族 B 是 SDK 事件总线形状 `properties.part`）：
@@ -172,9 +177,10 @@ export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): Cli
       //   没传才回落到工厂配置（**既有行为不变**：没传 spawn 入参时仍用工厂配置那份）。
       const model = spawnOptions.model ?? options.model;
       if (model) args.push('--model', model);
-      // 探测到 serve 才带 --attach（降级路径不带，命令形态对上层透明）。
+      // 探测到 serve 才带 --server（2.5.1 的 run 没有 --attach，attach 正确旗标是
+      //   --server <url> —— run --help 实读；降级路径不带，命令形态对上层透明）。
       const attachUrl = spawnOptions.attachUrl;
-      if (attachUrl) args.push('--attach', attachUrl);
+      if (attachUrl) args.push('--server', attachUrl);
       const sessionId = spawnOptions.sessionId;
       if (sessionId) args.push('--session', sessionId);
       args.push(prompt);
@@ -198,13 +204,13 @@ export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): Cli
  *   - 流式：outputMode='jsonl' ⇒ 逐行机器事件（`run --format json` 的事件行）；
  *   - schema：opencode 2.5.1 的 `run --help` **没有**任何 JSON Schema 旗标 ⇒ unsupported；
  *   - resume：buildArgs 把 sessionId 透传给 `--session <id>`（会话由 server 侧持久化）；
+ *   - attach：探测到 serve 时拼 `--server <url>`（2.5.1 实测旗标，见 buildArgs）；
  *   - cancel：只有本地杀进程树；
  *   - steer：没有这个钩子。
  *
- * ⚠️ 已知事实漂移（**未改码**，见本单报告的诚实清单）：本机 opencode 2.5.1 的
- *   `run` 子命令**没有 `--attach`**（改用 `--server <url>` / `--standalone`），
- *   而本 adapter 在探测到 serve 端口时仍拼 `--attach` ⇒ 该降级路径在 2.5.1 上会失败。
- *   本单只补「能力声明 + 契约钉子」，不改 adapter 的运行时行为（改它要另开一单并真机复验）。
+ * attach 漂移已修复（task_1797422322017_17）：`--attach` → `--server <url>`，
+ *   声明与实现都以本机 2.5.1 实测为准（fixture：opencode-2.5.1-run-help.txt）；
+ *   降级语义零变化（探测失败 → attachUrl=null → 一次性 `opencode run`）。
  */
 export const OPENCODE_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
   kind: 'opencode',
@@ -219,15 +225,16 @@ export const OPENCODE_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
   evidence: [
     compatFixture('opencode-2.5.1-version.txt'),
     compatFixture('opencode-2.5.1-run-help.txt'),
+    'src/app/services/cli-transport/__tests__/opencode-attach-drift.test.ts',
     'src/app/__tests__/cli-transport-adapters.test.ts',
   ],
   notes: [
     '流式=逐行 JSONL（事件信封两家族都认：扁平 type= 与 SDK properties.part）。',
     'schema=unsupported：opencode 2.5.1 的 run --help 里没有 JSON Schema 旗标（help 实读）。',
     'resume=--session <id>（会话由 server 侧持久化；adapter 不改写 id）。',
+    'attach=--server <url>（2.5.1 的 run 无 --attach；task_1797422322017_17 按实测修复，探测失败仍降级一次性 run）。',
     'cancel=本地 killTree；无远端执行体可收。',
     'steer=无（CliAdapter 契约里没有 steer 钩子）。',
-    '已知漂移：2.5.1 无 --attach（见上方注释）；本单只声明事实、不改码。',
   ],
   docAnchor: 'OpenCode',
 };
