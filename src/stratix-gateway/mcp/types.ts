@@ -1155,6 +1155,24 @@ export interface McpHost {
     readonly actor: string;
     readonly projectRoot: string;
   }) => Promise<ReleaseDeployReceipt>;
+
+  /**
+   * 服务端版本发现口（@since task_1797448002857_5 · Agent 兼容 P0-5）—— world_snapshot
+   * 的 `server` 段数据面：把「这面工具面跑的是哪个构建 / 什么时候起的 / 有几件工具」
+   * 一次说清，外部 agent 不必翻日志猜版本。
+   *
+   * why 是端口：buildId（注入指纹 / git commit）与启动时刻是**宿主进程**的事实，工具层
+   * 不该自己读 env / 跑 git —— 组合根已经在 captureRuntimeIdentity 里拿过一次，端口只透传。
+   * 缺省 = 不挂这个键 ⇒ world_snapshot 不发 `server` 段（回执形状逐字不变）。
+   */
+  readonly serverIdentity?: () => {
+    /** 构建指纹：STRATIX_BUILD_ID 注入优先，缺省 git commit；拿不到 ⇒ null（工具层兜 'unknown'）。 */
+    readonly buildId: string | null;
+    /** 进程启动时刻（epoch ms）。 */
+    readonly startedAt: number;
+    /** 注册表工具件数（tools/list 会列出的件数）。 */
+    readonly toolCount: number;
+  };
 }
 
 /**

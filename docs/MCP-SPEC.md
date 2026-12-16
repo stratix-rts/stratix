@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.74）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.76）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -390,6 +390,7 @@ worker 看不见：编组任务面（`stratix_mission_*`）、世界快照、用
 > **何时不用**：只想看一条任务的细节 —— 用 `stratix_task_status`；只想看某条编组任务 —— 用 `stratix_mission_status`。
 > **边界**：只读，不改变任何状态。默认只回计数与精简条目（每段最多 `limit` 条，默认 20、上限 100）；被截断时 `truncated=true` 且 `returned < total`。不返回角色人设全文与任务输出全文。
 > **characters 段的 `pool`（@since task_1797381363436_13 · 池归属与容量约束）**：每个角色条目带一个 `pool`（string 或 `null`）—— 这个角色继承的 **worker 画像**（能力登记表）上标注的池。口径：**池归属由画像的 `pool` 标注逐字决定**（A2-4；策略里 `pools` 的键名是池的唯一权威），角色引用某个模型就继承那份画像 ⇒ 画像键 = `<通道>+<模型>`（= 角色的 `agent_kind` + `model`）。**纯投影**：不新增状态源、不回写、不缓存；宿主没挂画像表 / 画像表读不出来 / 没有对应画像 / 画像没标池 ⇒ 一律 `null`（**如实 null**，不按策略、模型族或角色名反推一个池出来）。
+> **回执的 `server` 段（@since task_1797448002857_5 · Agent 兼容 P0-5）**：宿主挂了版本发现口（`McpHost.serverIdentity`，可选端口）时，回执**顶层**带一个 `server` 段 —— `build` = 构建指纹（部署方 `STRATIX_BUILD_ID` 注入优先，缺省 git 推断的 commit；都拿不到 = `unknown`，与 `/api/health` 的 version 口径一致）、`started_at` = 进程启动时刻（epoch ms）、`tool_count` = 注册表件数（= `tools/list` 会列出的件数）。**纯投影**：不新增状态源、不进 `totals`（totals 只记被请求的段）；没挂这个口 ⇒ 回执**不发 `server` 键**（回执形状与此前逐字一致）。
 > **错误**：`invalid_arguments`（过滤器取值非法）。
 
 **inputSchema**
@@ -419,6 +420,7 @@ worker 看不见：编组任务面（`stratix_mission_*`）、世界快照、用
 
 { "ok": true, "data": {
   "taken_at": 1754000000000, "totals": { "units": 6, "missions": 2, "tasks": 3, "characters": 4 },
+  "server": { "build": "df1069a9", "started_at": 1754000000000, "tool_count": 76 },
   "units": { "returned": 6, "total": 6, "truncated": false, "items": [
     { "id": "unit_kimi", "name": "Kimi", "status": "busy", "online": true, "character_id": "ch_kimi", "mission_id": "mission_1753..._1" } ] },
   "missions": { "returned": 2, "total": 2, "truncated": false, "items": [
@@ -429,7 +431,7 @@ worker 看不见：编组任务面（`stratix_mission_*`）、世界快照、用
     { "id": "ch_kimi", "name": "Kimi", "agent_kind": "kimi", "model": null, "pool": null, "level": 7, "online": true } ] } } }
 ```
 
-**映射**：只读 `WorldState`（`src/core/types.ts` 第 894 行）的投影，不落任何命令。`characters` 段的 `pool` 是**附加投影**：现读现算能力登记表（`McpHost.capabilityStore`，可选端口 —— 没挂就没有池，一律 `null`），不新增任何状态源；截断与 `limit` 语义不动（`pool` 是条目内的一个字段，不影响 `returned` / `total` / `truncated`）。
+**映射**：只读 `WorldState`（`src/core/types.ts` 第 894 行）的投影，不落任何命令。`characters` 段的 `pool` 是**附加投影**：现读现算能力登记表（`McpHost.capabilityStore`，可选端口 —— 没挂就没有池，一律 `null`），不新增任何状态源；截断与 `limit` 语义不动（`pool` 是条目内的一个字段，不影响 `returned` / `total` / `truncated`）。`server` 段（@since task_1797448002857_5）同理是**附加投影**：现读现算 `McpHost.serverIdentity`（可选端口，`buildId` 为 null 时兜 `unknown`）；没挂端口 ⇒ 整段缺席。主面 `/mcp` 与副驾 `/mcp/copilot` 的宿主都挂了同一个取值器 ⇒ 两个 HTTP 端点的 world_snapshot 都带版本面（worker stdio 面看不见 world_snapshot，不受影响）。
 
 ### 2.2 `stratix_task_assign`
 
@@ -4523,7 +4525,7 @@ src/stratix-gateway/mcp/
 ├── registry.ts    # 工具注册表：ToolSpec 集合 + 按名查找 + 确定性排序（注册时包 schema 门）
 ├── validation.ts  # 运行期 schema 校验门（v1.15：有界 JSON Schema 子集校验，纯函数）
 ├── envelope.ts    # 成功/失败信封与错误码映射（附录 A 的唯一实现处）
-├── transport/     # stdio.ts（stdio）· http.ts（Streamable HTTP + 旧版 SSE 兼容端点）
+├── transport/     # stdio.ts（stdio）· http.ts（Streamable HTTP，仅 JSON；GET 回 405 —— 第一期不提供 SSE 推送端点）
 └── tools/         # world.ts · task.ts · mission.ts · chat.ts · registry.ts（按域一文件）
 ```
 
@@ -4695,7 +4697,7 @@ src/stratix-gateway/mcp/
 | 模式 | 端点 | 用途 | 要点 |
 |------|------|------|------|
 | **stdio** | `stratix-mcp --transport stdio` | 本机 MCP client 拉起子进程（Claude Code / OpenCode 等） | 一进程一 client；stdout 只输出协议帧，日志走 stderr |
-| **HTTP** | `POST /mcp`（Streamable HTTP） | 远程 / 多 client 共享 | 默认只监听 `127.0.0.1`；保留旧版 SSE 端点（`/mcp/sse` + `/mcp/messages`）兼容老 client |
+| **HTTP** | `POST /mcp`（Streamable HTTP，仅 JSON） | 远程 / 多 client 共享 | 默认只监听 `127.0.0.1`；只收 POST 的 JSON 帧 —— GET（含 `/mcp/sse`）回 405，**第一期不提供 SSE 推送端点**（老 client 请走 stdio 或 JSON POST） |
 
 两种模式**共享同一份注册表与 handler** —— 传输层只负责收发帧，工具语义完全一致。这是硬要求：stdio 下跑通的行为，HTTP 下必须一模一样（否则调试时永远在怀疑"是不是 transport 的问题"）。
 
@@ -4891,12 +4893,46 @@ approved / completed / failed / cancelled / artifacts）此前**只走总线**�
 | 版本号 | 本文档头部 Spec 版本；工具面发生**破坏性**变更时主版本 +1（破坏性变更按 §5.2 走过渡期，实际很少发生） |
 | 冲突裁决 | 文档与实现不一致时以**代码**为准并**立刻修文档** —— 文档撒谎比文档缺失更贵 |
 
+### 5.6 版本发现（@since task_1797448002857_5 · Agent 兼容 P0-5）
+
+外部 agent 判断「这面工具面跑的是哪个构建」不必翻日志，三个口径都开给外部：
+
+1. **world_snapshot 的 `server` 段**（最直接）：任一 HTTP 端点调一次 world_snapshot，读回执顶层的
+   `server` 段。三个字段的取值口径：
+   - `build` —— 构建指纹。部署方用环境变量 `STRATIX_BUILD_ID` 显式注入（systemd 凭据 / CI 注入；只走环境，
+     不落配置明文）⇒ **逐字用注入值**（部署指纹优先于 git 推断）；没注入 ⇒ 回**组合根启动时捕获的 git
+     commit**；两者都拿不到 ⇒ `unknown`（与 `/api/health` 的 version `unknown` 同口径，不编造指纹）。
+   - `started_at` —— 进程启动时刻（epoch ms，`captureRuntimeIdentity` 的 `startedAt`）。
+   - `tool_count` —— 注册表件数（= `tools/list` 会列出的件数，当前 76）。
+   端口缺席形态只有一种：宿主没挂 `McpHost.serverIdentity`（可选端口）⇒ 回执不发 `server` 键；
+   挂了端口则三字段**全部在场**（build 拿不到兜 `unknown`，绝不丢字段 —— compact 投影丢 null 值键）。
+2. **initialize 的 `serverInfo`**：MCP 握手回执的 `serverInfo`（`MCP_SERVER_NAME` / `MCP_SERVER_VERSION`）——
+   语义层版本号，粒度比 build 粗；与 server 段的 build 互补。
+3. **`GET /api/health` 对照**：`version` 字段 = package.json 语义版本、`commit` 字段 = git commit ——
+   与 server 段的 `build`（注入优先、缺省 commit）互为印证。
+
+**传输矩阵三视图**（同一套工具语义，三个入口；server 段口径一致 —— 挂了版本发现口的宿主都能报）：
+
+| 入口 | 传输 | 工具面 | world_snapshot 版本面 |
+| --- | --- | --- | --- |
+| `/mcp`（主面） | HTTP `POST` JSON（Streamable HTTP；GET 回 405） | 全套 76 件 | ✅ 有 `server` 段（挂了取值器） |
+| `/mcp/copilot`（副驾面） | HTTP `POST` JSON（同一台 HTTP 路由） | 副驾白名单（`ATLAS_COPILOT_MCP_TOOL_NAMES`，含 world_snapshot） | ✅ 有 `server` 段（同一个取值器） |
+| `stratix-mcp --transport stdio`（worker 面） | stdio | worker 白名单 11 件 | ——（白名单不含 world_snapshot，看不见这段） |
+
+三种入口共享同一份 handler（server.ts 单一分发），工具语义完全一致；worker stdio 面的版本事实走
+`GET /api/health` 与进程侧日志（其白名单没有 world_snapshot）。
+
+**验收面**：`src/stratix-gateway/mcp/__tests__/server-version.test.ts` —— 指纹判定三态（注入跟随 / 回
+commit / 双缺回 null）、server 段形状与 `unknown` 兜底、端口缺席不发键、compact 后三键存活、
+tool_count 恒等注册表件数（76）、结果面唯一性（result 动词只有一件，无第二个读结果工具）。
+
 ### 5.5 版本演进记录（只加不删）
 
 本表**只追加**：每次工具面变更**新增一行**，旧行不改、不删、不重写（§5.1「只加不删」在文档层的自证 —— 演进史本身也是一段只增不改的历史）。本表从 v1.1 起建立；v1.0 之前的工具面变更（第一期八件工具的实现）没有逐条记录，其历史以 git commit 为准（`f43d005` 规范初稿 / `3baf559` 骨架 / `bf9a78b` 八工具齐备）。
 
 | 版本 | 日期 | 变更 | 兼容性 |
 | --- | --- | --- |
+| v1.76 | 2026-12-17 | **版本与传输矩阵对外可查（§2.1 增补 / §5.6 新章 · tools/list 七十六件不变）**（task_1797448002857_5 · Agent 兼容 P0-5）：① **`stratix_world_snapshot` 回执顶层新增 `server` 段** —— `build` / `started_at` / `tool_count` 三键（build = `STRATIX_BUILD_ID` 注入优先、缺省组合根捕获的 git commit、拿不到兜 `unknown`；started_at = 进程启动 epoch ms；tool_count = 注册表件数）；数据面走新可选端口 `McpHost.serverIdentity`（公共端点与副驾端点挂**同一个取值器**，事实源 = 既有 `captureRuntimeIdentity`，零新状态源）。② **§4.4 传输行纠偏** —— 实现里从来没有旧版 SSE 端点（http.ts 的 GET 一律 405，仅 JSON POST），删除「保留 /mcp/sse + /mcp/messages 兼容老 client」的旧话，transport/ 目录注释同步。③ **新增 §5.6 版本发现**小节 —— 三个发现口径（server 段 / initialize 的 serverInfo / GET /api/health 对照）与传输矩阵三视图（主面 76 件 / 副驾白名单 / worker stdio 11 件，同一 handler）。④ **工具描述补 server 段说明**（@since 句式，不含具体工具名的悬空引用） | ✅ 纯增量：既有七十六件工具的名字、入参、语义与缺省行为逐字未变；world_snapshot **没挂新端口 ⇒ 不发 server 键（回执形状与 v1.75 逐字一致）**，挂了端口才多一个顶层 `server` 键（三字段全非 null 兜底，不进 totals）；⚠️ 未新增工具 / 错误码 / HudCommand；`McpHost` 新可选端口缺席时（stdio 等宿主）行为逐字不变；§4.4 SSE 纠偏是**文档纠错**（代码一字未动）；守卫新增 `src/stratix-gateway/mcp/__tests__/server-version.test.ts` 9 例；报告见 `reports/weak-model/task_1797448002857_5.md` |
 | v1.75 | 2026-12-16 | **对账回收建议 → 既有 reclaim 执行链接线（§2.73 补段 · tools/list 七十六件不变）**（task_1797421491856_15 · §6.3③）：`stratix_reconcile_report`（v1.74）投影的 `reclaimSuggestions` 不再只是只读建议 —— 组合根在 restore 对账 `.then` 里、快照捕获之后、判死通道空桶早退之前，把建议清单喂给**既有 reclaim 执行链**（新壳 `src/stratix-gateway/service/reconcile-suggestion-feeder.ts` → `executeTaskWorkspaceReclaim`，现场保全 / 形状防线 / 信封判据 / 分支合并判定 / 登记剪除全在本体内零改动）。壳零判定语义：只收 `registered=true` 且目录形状合规（`managedWorkspaceDirectory` 单一事实源预检）的建议；拒收面（登记处外 / 形状不合规 / 执行链判 skip 如 `unsafe_directory` / `envelope_not_read`）**原样留在建议清单**并如实计进回执与审计；执行链全量扫登记处，壳按建议清单内 taskId 过滤统计（清单外条目的处置不冒领）；审计与保留工作区回收共用 `<dataDir>/workspace-reclaim-audit.jsonl`（append-only，200 行轮转），行带 `source: 'reconcile-suggestions'` 与建议条目数。孤儿-only 的对账（deaths 桶为空）同样走这条 —— 接缝排在判死早退之前；接线 no-throw，失败只留日志不挡启动 | ✅ 纯增量：七十六件工具的名字、参数、语义与缺省行为逐字未变（`stratix_reconcile_report` 只读投影一字未动，无新工具、无新端口）；未新增错误码；未改判据（对账 / 判死 / 回收判据与 CLI 一字未动）；未新增 HudCommand；审计文件上限 200 行（有界）；建议清单空 ⇒ 零动作零写盘，组合根接线缺席时（测试等宿主）行为不变；守卫新增 `src/stratix-gateway/service/__tests__/reconcile-suggestion-feeder.test.ts` 5 例（真 git + 真 SQLite 夹具：真删成功含现场保全与登记剪除 / 登记处外拒收零写动作 / 形状不合规预检拒收 / 执行链判 skip 目录保留 / 清单空零审计）；报告见 `reports/weak-model/task_1797421491856_15.md` |
 | v1.74 | 2026-12-17 | **新增工具 `stratix_reconcile_report`（§2.73 · tools/list 七十五件 → 七十六件）**（task_1797418339990_4 · §6.3② 只读读口）：读**最近一次**跨重启工作区对账（restore 对账）的报告快照 —— 判死 / 打捞 / 孤儿三个漂移桶 + 打捞落点 + 回收建议（既有回收判据同一份口径）+ 统计计数与起止时刻，**只读、不触发对账**。数据面走**内存快照**（方案 a）：组合根在 restore 对账 `.then` 里、判死通道的空桶早退**之前**捕获 `captureReconcileReportSnapshot(report)`（各桶 ≤200 裁最旧、`truncated` 如实标注），经新可选端口 `McpHost.taskReconcileReport` 挂给工具（公共端点与副驾端点同一份）；工具层零 fs —— 不读 `reconcile-audit.jsonl` / `reconcile-suggestions.json`（那是判死通道自己的留痕，口径不同）。尚无对账 ⇒ 如实 `internal_error`，不回空报告冒充对过账。排序位 3.46 紧跟 `stratix_task_events`（task 域只读面块内）；动词 `report` 按 §4.2 登记为扩展动词（与 `get` / `status` / `snapshot` 的差异见该节）。deaths 桶为空的对账（rescue / orphan-only）同样可查 —— 快照在早退之前捕获，是最近一次对账的全景而非判死的附属品 | ✅ 纯增量：既有七十五件工具的名字、参数、语义与缺省行为逐字未变；⚠️ **tools/list 七十五 → 七十六**（registry / bearer-auth / character-edit 三件测试已钉住新件数，registry 矩阵守卫同步钉住 §2.0 新行）；⚠️ 未新增错误码（`internal_error` / `invalid_arguments` 均为附录 A 既有码）；未改判据（对账 / 判死 / 回收判据一字未动，本单只加只读投影）；未新增 HudCommand；快照持有上限 200×5 桶（有界，不随轮次增长）；`McpHost` 新可选端口缺席时（stdio 等宿主）行为逐字不变；守卫新增 `src/stratix-gateway/mcp/__tests__/reconcile-report.test.ts` 6 例（真报告投影逐字段 / 只读性 fs 写族零调用 / 端口缺席与快照 null ⇒ internal_error / 桶 ≤200 裁最旧）；报告见 `reports/weak-model/task_1797418339990_4.md` |
 | v1.73 | 2026-12-16 | **unknown_pool 前置自解释：pools 未配置时给操作方指路（§2.30 · 附录 A，tools/list 件数与错误码词表不变）**（task_1797401552356_26 · mission_1797401538020_30 R1）：`stratix_worker_profile_set` 的 `unknown_pool` 失败信封的 **hint 按 pools 配置形态自解释** —— ① pools 未配置（策略文件还没落盘 ⇒ 缺省策略，或落了盘但没有任何池；用 stratix_dispatch_policy_get 可确认）⇒ hint 指路「先在 dispatch-policy.json 配 pools（或经 stratix_dispatch_policy_set 落盘一份带 pools 的策略）再设画像，配好后重发同一个 patch」；② 有 pools 但键不命中 ⇒ hint 列出现有池名（码位序、一行一个、超过 300 码点按整行截断，尾部指向 stratix_dispatch_policy_get 看全量）并给改法（对照现有池名改 patch.pool，或先用 stratix_dispatch_policy_set 定义新池）。**码 / message / details / retryable 两种形态逐字不变，变只有 hint（文案层）** —— 不新增错误码、不改信封形状、守卫行为零变化；键名清单的取法收拢一份（`poolKeysOf`，画像核对与 hint 共用，判定照旧在 core 的 `applyCapabilityPatch`）。兼容性：✅ 纯文案层 —— message / details / retryable / 信封形状逐字未变；tools/list 七十五件不变；未新增工具 / 错误码；service 层与 core 逐字未动；既有守卫一字未改（既有断言「hint 含 stratix_dispatch_policy_get」在两种形态下均仍成立）；守卫新增 2 例（完整协议路径 + 真调度策略服务与真登记表落盘）；报告见 `reports/weak-model/task_1797401552356_26.md` | --- |

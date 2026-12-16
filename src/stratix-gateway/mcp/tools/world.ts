@@ -243,6 +243,9 @@ export const worldSnapshotTool: ToolSpec = {
     '边界：只读，不改变任何状态。默认只回计数与精简条目（每段最多 limit 条，默认 20、上限 100）；',
     '被截断时 truncated=true 且 returned < total。characters 条目带 model（角色级模型绑定；null = 未绑定）',
     '与 pool（角色继承的 worker 画像所标注的池；null = 没绑模型 / 没有对应画像 / 画像没标池 —— 如实 null，不反推）。',
+    '宿主挂了版本发现口时回执带 server 段（@since task_1797448002857_5）：build = 构建指纹'
+      + '（部署注入优先，缺省 git 推断；拿不到 = unknown）、started_at = 进程启动时刻（epoch ms）、'
+      + 'tool_count = 注册表件数；没挂这个口 ⇒ 回执不发 server 键。',
     'filters.domains 含 notices 时返回拒因/事件通知投影（level/text/source/created_at/expires_at），',
     '只含未过期项（expiresAt 已过期的自动滤除，source 缺省回 null）；notices 不在缺省四段里，要显式指定。',
     '不返回角色人设全文与任务输出全文。错误：invalid_arguments（过滤器取值非法）。',
@@ -308,6 +311,20 @@ export const worldSnapshotTool: ToolSpec = {
 
     const data: Record<string, unknown> = { taken_at: Date.now() };
     const totals: Record<string, number> = {};
+
+    // 服务端版本段（@since task_1797448002857_5）：宿主挂了 serverIdentity 端口才发 ——
+    //   外部 agent 由此一次看清「哪个构建 / 何时起 / 几件工具」，不必翻日志猜版本。
+    //   纯投影：端口缺席 ⇒ 不发 server 键（回执形状与此前逐字一致）；三字段全部非 null 兜底
+    //   （build 拿不到 ⇒ 'unknown'，与 /api/health 的 version 同口径）—— compact 投影丢 null
+    //   值键，挂了端口却丢字段等于版本面时有时无。不进 totals（totals 只记被请求的段）。
+    const identity = host.serverIdentity?.();
+    if (identity) {
+      data.server = {
+        build: identity.buildId ?? 'unknown',
+        started_at: identity.startedAt,
+        tool_count: identity.toolCount,
+      };
+    }
 
     if (filters.domains.includes('units')) {
       const units = state.units.filter((unit) => matchesUnit(filters, unit));
