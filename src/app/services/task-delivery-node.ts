@@ -5,9 +5,13 @@ import path from 'path';
 import type { TaskDeliveryContract } from '../../core/types';
 
 import {
+  auditDeliverySize,
   auditTaskWriteScope,
+  DEFAULT_DELIVERY_FILE_SIZE_LIMIT_BYTES,
+  DEFAULT_DELIVERY_TOTAL_SIZE_LIMIT_BYTES,
   normalizeTaskDeliveryContract,
   type TaskDeliveryAudit,
+  type TaskDeliveryAuditWithSizeGuard,
   type TaskDeliveryFailureCode,
   type TaskDeliveryReview,
   type TaskDeliveryVerificationRecord,
@@ -97,6 +101,13 @@ export interface NodeTaskDeliveryOptions {
   readonly timeoutMs?: number;
   readonly maxBuffer?: number;
   readonly maxOutputChars?: number;
+  /**
+   * G2 交付体积守卫阈值（@since task_1797390045006_1 · 事故 GH001）：单文件与交付总量
+   * 字节数上限。缺省 50MB / 200MB（依据见 delivery-gates.ts 常量注释）；测试用小阈值注入，
+   * 不必造真 50MB 文件。
+   */
+  readonly fileSizeLimitBytes?: number;
+  readonly totalSizeLimitBytes?: number;
 }
 
 export interface NodeTaskDeliveryReviewInput {
@@ -440,6 +451,8 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxBuffer = options.maxBuffer ?? DEFAULT_MAX_BUFFER;
   const maxOutputChars = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
+  const fileSizeLimitBytes = options.fileSizeLimitBytes ?? DEFAULT_DELIVERY_FILE_SIZE_LIMIT_BYTES;
+  const totalSizeLimitBytes = options.totalSizeLimitBytes ?? DEFAULT_DELIVERY_TOTAL_SIZE_LIMIT_BYTES;
 
   return async (input: NodeTaskDeliveryReviewInput): Promise<TaskDeliveryReview> => {
     const startedAt = new Date().toISOString();
@@ -504,6 +517,38 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     verification.push(await runCommittedWhitespaceCheck(input, timeoutMs, maxBuffer, maxOutputChars));
 
     const writeScope = auditTaskWriteScope(changes, contract);
+    // ── G2 交付体积守卫（task_1797390045006_1 · 事故 GH001）──────────────────────────
+    // worker 把运行时目录倾倒进交付（单文件 180.34MB 被 GitHub pre-receive GH001 拒推、
+    // 通道被迫 squash 重建历史）的形态必须在门禁就拒，不能等推远端才发现。
+    // 逐文件 stat 取字节数（fs IO 留在 node 层：task-engine 包被架构边界测试禁止 import fs，
+    // 纯判定在包内 auditDeliverySize）。豁免两条来源同 node_modules 口径：只有交付合同
+    // `allowLargeFiles: true` 一条（本单落点）；豁免放行也必须留痕（sizeGuard.exempted）。
+    // 缺失文件跳过不计（tracked diff 里可能有交付后被删的文件）：拿不到字节数就当不存在
+    // —— 不存在的文件推不到远端，没有 GH001 风险；宁可少判，不可误伤。
+    let sizeGuard: TaskDeliveryAuditWithSizeGuard['sizeGuard'];
+    if (!evidenceError) {
+      const entries: { path: string; bytes: number }[] = [];
+      for (const relative of changes) {
+        try {
+          entries.push({ path: relative, bytes: (await fs.stat(path.join(input.cwd, relative))).size });
+        } catch {
+          // stat 失败（ENOENT 等）＝ 该文件已不在交付树里 ⇒ 跳过，不计入总量。
+        }
+      }
+      const sizeAudit = auditDeliverySize(entries, {
+        fileLimitBytes: fileSizeLimitBytes,
+        totalLimitBytes: totalSizeLimitBytes,
+      });
+      if (sizeAudit.status === 'failed') {
+        const exempted = contract.allowLargeFiles === true;
+        sizeGuard = {
+          ...sizeAudit,
+          status: exempted ? 'exempted' : 'failed',
+          ...(exempted ? { exempted: true } : {}),
+        };
+      }
+      // 全小（passed）不写 sizeGuard 键：审计形状不变纪律，空则不写（同 typeCouplingSweep）。
+    }
     // 豁免两条来源（@since task_1797274250204_3）：
     //   ① 工作区登记处登记的依赖形态（input.nodeModulesDependency，既有口径，零变更）；
     //   ② 交付合同自带的豁免登记（contract.nodeModulesDependency，任务合同可带豁免登记）。
@@ -522,6 +567,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
         return outcome.exitCode !== 0 || outcome.timedOut;
       })
     ) failureCode = 'verification_failed';
+    else if (sizeGuard?.status === 'failed') failureCode = 'size_limit_exceeded';
     else if (evidenceError) failureCode = 'delivery_evidence_incomplete';
 
     // ── 类型耦合扫（mission_1797113821059_71 · G2 增补）───────────────────────────────
@@ -565,7 +611,8 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       }
     }
 
-    const audit: TaskDeliveryAuditWithTypeCouplingSweep & TaskDeliveryAuditWithToolArtifactExclusions = {
+    const audit: TaskDeliveryAuditWithTypeCouplingSweep & TaskDeliveryAuditWithToolArtifactExclusions
+      & TaskDeliveryAuditWithSizeGuard = {
       version: 1,
       taskId: input.taskId,
       status: failureCode ? 'failed' : 'passed',
@@ -586,6 +633,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
         },
       } : {}),
       ...(toolArtifactExclusions.length > 0 ? { toolArtifactExclusions } : {}),
+      ...(sizeGuard ? { sizeGuard } : {}),
       auditPath: input.auditPath,
       startedAt,
       endedAt: new Date().toISOString(),

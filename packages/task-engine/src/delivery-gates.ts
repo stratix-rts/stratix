@@ -4,7 +4,8 @@ export type TaskDeliveryFailureCode =
   | 'verification_failed'
   | 'write_scope_violation'
   | 'node_modules_real_directory'
-  | 'delivery_evidence_incomplete';
+  | 'delivery_evidence_incomplete'
+  | 'size_limit_exceeded';
 
 export interface TaskDeliveryVerificationRecord {
   readonly command: string;
@@ -54,6 +55,69 @@ export interface TaskDeliveryReview {
   readonly failureCode: TaskDeliveryFailureCode | null;
   readonly auditPath: string;
   readonly audit: TaskDeliveryAudit;
+}
+
+// ── G2 交付体积守卫（@since task_1797390045006_1）────────────────────────────────────
+// 事故背景（2026-12-16 09:15 · GH001）：worker 把运行时目录倾倒进交付，单文件 180.34MB，
+// GitHub pre-receive 以 GH001（单文件超 100MB 硬墙）拒推，通道被迫 squash 重建历史二次 push。
+// why 把闸放在 G2 交付审计而不是等推远端才被发现：门禁拒收只废一次交付，远端拒推要重建历史。
+
+/** 单文件默认阈值：50MB。取 GitHub 100MB 硬墙的一半 —— 预警线，超过即要求显式豁免。 */
+export const DEFAULT_DELIVERY_FILE_SIZE_LIMIT_BYTES = 50 * 1024 * 1024;
+/** 交付总量默认阈值：200MB。兜住「单文件都小但堆成山」的仓库膨胀形态。 */
+export const DEFAULT_DELIVERY_TOTAL_SIZE_LIMIT_BYTES = 200 * 1024 * 1024;
+/** 失败人话前缀：taskFailureCode 按「前缀：」锚定串首分类（见 result.ts 前缀表）。 */
+export const DELIVERY_SIZE_FAILURE_PREFIX = '交付体积超限';
+
+export interface TaskDeliverySizeViolation {
+  readonly path: string;
+  readonly bytes: number;
+  readonly limitBytes: number;
+}
+
+export interface TaskDeliverySizeAudit {
+  readonly status: 'passed' | 'failed';
+  readonly fileLimitBytes: number;
+  readonly totalLimitBytes: number;
+  readonly totalBytes: number;
+  readonly violations: readonly TaskDeliverySizeViolation[];
+}
+
+/** 体积守卫在审计里的留痕字段：仅在「确有超限判定」时写出（failed 或豁免放行），全小不写键 —— 审计形状不变纪律。 */
+export interface TaskDeliverySizeGuardAudit extends Omit<TaskDeliverySizeAudit, 'status'> {
+  readonly status: 'failed' | 'exempted';
+  readonly exempted?: boolean;
+}
+
+/**
+ * 体积守卫在审计里的形状（node 层局部展开用）：仅「确有超限判定」（failed 或豁免放行）时
+ * 出现 `sizeGuard` 键，全小不写 —— 审计形状不变纪律，同 typeCouplingSweep。
+ */
+export type TaskDeliveryAuditWithSizeGuard = TaskDeliveryAudit & {
+  readonly sizeGuard?: TaskDeliverySizeGuardAudit;
+};
+
+/**
+ * 交付体积纯函数判定：只吃「逐文件字节数」，不碰 fs —— task-engine 包被架构边界测试
+ * 禁止 import node:fs，stat IO 留在 src/app/services/task-delivery-node.ts（枚举 changes 后
+ * 逐文件取字节数）。文件级违例按体积降序 + 路径升序排：最大的最先看（复盘第一眼即元凶）。
+ */
+export function auditDeliverySize(
+  entries: readonly { readonly path: string; readonly bytes: number }[],
+  limits: { readonly fileLimitBytes: number; readonly totalLimitBytes: number },
+): TaskDeliverySizeAudit {
+  const violations = entries
+    .filter((entry) => entry.bytes > limits.fileLimitBytes)
+    .map((entry) => ({ path: entry.path, bytes: entry.bytes, limitBytes: limits.fileLimitBytes }))
+    .sort((a, b) => b.bytes - a.bytes || a.path.localeCompare(b.path));
+  const totalBytes = entries.reduce((sum, entry) => sum + entry.bytes, 0);
+  return {
+    status: violations.length > 0 || totalBytes > limits.totalLimitBytes ? 'failed' : 'passed',
+    fileLimitBytes: limits.fileLimitBytes,
+    totalLimitBytes: limits.totalLimitBytes,
+    totalBytes,
+    violations,
+  };
 }
 
 export function normalizeRepoRelativePath(raw: string): string {
@@ -119,6 +183,8 @@ export function normalizeTaskDeliveryContract(contract: TaskDeliveryContract): T
     ...(contract.allowEmptyDelivery !== undefined
       ? { allowEmptyDelivery: contract.allowEmptyDelivery }
       : {}),
+    // 豁免登记只条件保留：不传 ⇒ 不出键（既有全形状 toEqual 断言不因新键而红）。
+    ...(contract.allowLargeFiles !== undefined ? { allowLargeFiles: contract.allowLargeFiles } : {}),
     ...(contract.nodeModulesDependency !== undefined
       ? { nodeModulesDependency: contract.nodeModulesDependency }
       : {}),
@@ -184,6 +250,17 @@ export function taskDeliveryFailureText(review: TaskDeliveryReview): string {
       .filter((record) => record.exitCode !== 0 || record.timedOut)
       .map((record) => `${record.command} (exit=${record.exitCode}, timedOut=${record.timedOut})`);
     return `交付验证失败：${failed.join('；') || '验证记录不完整'}；${suffix}`;
+  }
+  if (review.failureCode === 'size_limit_exceeded') {
+    // 回执必须逐文件带字节数与阈值（SPEC：回执写明超限文件清单）；总量超限同样点名。
+    const sizeGuard = (review.audit as TaskDeliveryAuditWithSizeGuard).sizeGuard;
+    const parts = sizeGuard?.violations.map((violation) =>
+      `${violation.path} (${violation.bytes} bytes > ${violation.limitBytes} bytes 阈值)`
+    ) ?? [];
+    if (sizeGuard && sizeGuard.totalBytes > sizeGuard.totalLimitBytes) {
+      parts.push(`总量 ${sizeGuard.totalBytes} bytes > ${sizeGuard.totalLimitBytes} bytes 阈值`);
+    }
+    return `交付体积超限：${parts.join('；') || '见审计'}；${suffix}`;
   }
   return `交付证据不完整：${review.audit.evidenceError ?? 'base/head/changes/verification/audit 未齐全'}；${suffix}`;
 }

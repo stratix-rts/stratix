@@ -150,6 +150,16 @@ export interface TaskDeliveryContract {
   readonly verificationCommands: readonly string[];
   readonly allowEmptyDelivery?: boolean;
   /**
+   * 超大文件**豁免登记**（@since task_1797390045006_1 · G2 交付体积守卫）。
+   *
+   * why 落在合同上：与 allowEmptyDelivery / nodeModulesDependency 同模式 ——
+   * 合同是「谁派、派什么、允许什么」的唯一载体，派单方一句话就能登记豁免。
+   * 显式 true ⇒ 超限交付放行，但 G2 审计留 `sizeGuard.exempted: true` + 完整超限清单
+   * （豁免必须留痕，不能静默）；缺省 false ⇒ 单文件超阈值或总量超阈值即拒收
+   * （size_limit_exceeded；背景事故 GH001：180.34MB 单文件被 pre-receive 拒推）。
+   */
+  readonly allowLargeFiles?: boolean;
+  /**
    * 依赖目录形态的**豁免登记**（@since task_1797274250204_3）。
    *
    * 缺省 = 未登记 ⇒ 实目录依赖照旧拒收；显式 'exempt_real' ⇒ 该任务已获豁免。
