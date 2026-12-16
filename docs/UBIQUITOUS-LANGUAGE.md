@@ -1,6 +1,6 @@
 # 统一语言（Ubiquitous Language）—— Stratix 派单术语表
 
-> **状态**：术语口径说明（v1.2，2026-12-15，task_1797345040499_19 project-register-r1 补项目域）　**性质**：口径文档（不含实现代码）
+> **状态**：术语口径说明（v1.3，2026-12-17，task_1797442490915_3 swimlane-v3 补泳道编排域）　**性质**：口径文档（不含实现代码）
 > **用途**：派单票面长期要求「术语按 docs/UBIQUITOUS-LANGUAGE.md」—— 此前该文件在仓库不存在
 > （先例：[docs/deprecations/agent-panel-group-mode.md:83](deprecations/agent-panel-group-mode.md)、
 > [reports/weak-model/character-naming-20261213.md:170](../reports/weak-model/character-naming-20261213.md)），
@@ -187,10 +187,44 @@
 
 ---
 
-## 8. 变更
+## 8. 泳道编排域（swimlane）
+
+> 本节词条来自泳道编排视图（PRODUCT-task-cards §5/§7）。实现见 `src/hud/panels/swimlane-catalog.ts`
+> （纯投影）、`src/hud/panels/swimlane-timeline.ts`（时序映射）、`src/hud/panels/swimlane.ts`（视图）。
+
+**泳道（swimlane）** — 编排视图里的一条**行**：行归属口径可切（按项目 / 按角色），
+一行的全部段共享同一个归属。泳道是**视图**，不是状态转移 —— 打开/收起是 DOM 事件，不走 HudCommand。
+出处：src/hud/panels/swimlane-catalog.ts:175（`SwimlaneLane`）、src/hud/panels/swimlane-catalog.ts:272（`laneOf`）、
+src/hud/panels/swimlane.ts:43（`SWIMLANE_TOGGLE_EVENT`）。
+
+**时序轴（timeline）** — 编排视图的**列**：列 = **依赖步序**（组内拓扑序），**不是墙钟时间**；
+横轴不是时间轴这件事必须写在页面上。同一条依赖链上的段落在同一水平时序轴上左→右排开。
+出处：src/hud/panels/swimlane-timeline.ts:81（`resolveSwimlaneTimeline`）、src/hud/panels/swimlane.ts:564（页脚口径）。
+
+**段（segment）** — 编排里的**一步**：一条任务 = 一段（既有契约里 `segments[]` 与 `dependsOn[]`
+都以任务 id 串段）。段的事实只从**该段自己**的那份结果信封读；取不到就写「未记录 / 证据未取回」。
+出处：src/hud/panels/swimlane-catalog.ts:114（`SwimlaneSegment`）、src/hud/panels/swimlane-catalog.ts:342（`collectInput`）。
+
+**阻断（blocked）** — **编排态**，不是 core 的任务相位：上游失败/取消（或信封自带 `blockedBy`）
+导致本段开不了工。它与「本段自己失败」在词表里是两个值，不会混淆。
+出处：src/hud/panels/swimlane-catalog.ts:38（`SwimlaneSegmentState`）、src/hud/panels/swimlane-catalog.ts:524（阻断判定）。
+
+**失败（failed）** — 本段**自己**的终态：这条任务没做成。它与「阻断」互斥（同一张卡上只有一个）。
+出处：src/hud/panels/swimlane-catalog.ts:210（`swimlaneStateOf`）。
+
+**返修（rework）** — 对**坏掉的那条**再开一轮工：失败段返修**本段**，阻断段返修**上游**
+（阻断段自己没坏，它只是开不了工）。泳道只下沉「去返修」的**定位**（跳到任务看板那张卡 +
+可复制 id），不下沉发单动作 —— 发单是写面，看板上已有「重派」入口。
+出处：src/hud/panels/swimlane-catalog.ts:170（`reworkTaskId` / `reworkSelf`）、
+src/hud/panels/swimlane.ts:53（`SWIMLANE_REWORK_EVENT`）。
+
+---
+
+## 9. 变更
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| v1.3 | 2026-12-17 | 泳道编排域（swimlane-v3）：补 泳道 / 时序轴 / 段 / 阻断 / 失败 / 返修 六个词条（出处为实现 file:line） |
 | v1.2 | 2026-12-15 | 项目域（project-register-r1）：登记「项目（Project）」为规范名，标注「实例（instance / wsp）」为迁移期内部兼容别名（对外表面禁用）；补项目 id / 旧 id 映射 / 项目注册表 / 项目数据根 / 账本分域 / 派单根 / 注册校验七个词条 |
 | v1.1 | 2026-12-14 | task-214 六项定案：统一「中世纪小镇」与品类术语，补 dependsOn / rejected / resubmitted / 位置即状态 / 当前状态视图及容量玩法口径 |
 | v1.0 | 2026-12-14 | 新建（task_1797197932150_4）：从 src/core/types.ts 文件头、docs/design/2026-12-12-quota-mission-semantics.md、docs/UNMERGED-DELIVERY.md 提炼 27 个词条，每个词条注明出处（file:line） |
