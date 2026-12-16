@@ -1,9 +1,12 @@
 import {
+  auditDeliverySize,
   auditTaskWriteScope,
   normalizeRepoRelativePath,
   normalizeTaskDeliveryContract,
   supplementTaskAllowedPaths,
   taskDeliveryFailureText,
+  taskFailureCode,
+  type TaskDeliveryAuditWithSizeGuard,
   type TaskDeliveryReview,
 } from '@stratix/task-engine';
 
@@ -173,5 +176,91 @@ describe('G2 node_modules failure code', () => {
     };
 
     expect(taskDeliveryFailureText(review)).toContain('依赖实目录未登记豁免：/tmp/worktree/node_modules');
+  });
+});
+
+// ── G2 交付体积守卫（task_1797390045006_1 · 事故 GH001）────────────────────────────────
+describe('G2 delivery size guard', () => {
+  it('flags per-file violations sorted by bytes desc then path asc, and sums totalBytes', () => {
+    const audit = auditDeliverySize(
+      [
+        { path: 'b/dump.bin', bytes: 30 },
+        { path: 'a/dump.bin', bytes: 30 },
+        { path: 'small.txt', bytes: 1 },
+      ],
+      { fileLimitBytes: 10, totalLimitBytes: 1000 },
+    );
+    expect(audit.status).toBe('failed');
+    expect(audit.violations).toEqual([
+      { path: 'a/dump.bin', bytes: 30, limitBytes: 10 },
+      { path: 'b/dump.bin', bytes: 30, limitBytes: 10 },
+    ]);
+    expect(audit.totalBytes).toBe(61);
+  });
+
+  it('fails on total size even when every file is under the per-file limit', () => {
+    const audit = auditDeliverySize(
+      [{ path: 'a.bin', bytes: 6 }, { path: 'b.bin', bytes: 6 }],
+      { fileLimitBytes: 10, totalLimitBytes: 10 },
+    );
+    expect(audit.status).toBe('failed');
+    expect(audit.violations).toEqual([]);
+    expect(audit.totalBytes).toBe(12);
+  });
+
+  it('passes when everything is small', () => {
+    expect(auditDeliverySize([{ path: 'ok.txt', bytes: 3 }], {
+      fileLimitBytes: 10, totalLimitBytes: 10,
+    })).toEqual({
+      status: 'passed', fileLimitBytes: 10, totalLimitBytes: 10, totalBytes: 3, violations: [],
+    });
+  });
+
+  it('normalizes allowLargeFiles round-trip and omits the key when unset', () => {
+    expect(normalizeTaskDeliveryContract({
+      allowedPaths: ['src'], forbiddenPaths: [], verificationCommands: ['true'],
+    })).toEqual({ allowedPaths: ['src'], forbiddenPaths: [], verificationCommands: ['true'] });
+    expect(normalizeTaskDeliveryContract({
+      allowedPaths: ['src'], forbiddenPaths: [], verificationCommands: ['true'],
+      allowLargeFiles: true,
+    })).toEqual({
+      allowedPaths: ['src'], forbiddenPaths: [], verificationCommands: ['true'],
+      allowLargeFiles: true,
+    });
+  });
+
+  it('maps the 交付体积超限 prefix to size_limit_exceeded and formats the violation list', () => {
+    const audit: TaskDeliveryAuditWithSizeGuard = {
+        version: 1,
+        taskId: 'task_size',
+        status: 'failed',
+        failureCode: 'size_limit_exceeded',
+        baseCommit: 'base',
+        headCommit: 'head',
+        changes: [],
+        verificationCommands: ['true'],
+        verification: [],
+        writeScope: { status: 'passed', allowedPaths: ['src'], forbiddenPaths: [], violations: [] },
+        sizeGuard: {
+          status: 'failed',
+          fileLimitBytes: 10,
+          totalLimitBytes: 100,
+          totalBytes: 61,
+          violations: [{ path: 'dump.bin', bytes: 61, limitBytes: 10 }],
+        },
+        auditPath: '/tmp/delivery.json',
+        startedAt: '2026-12-16T00:00:00.000Z',
+        endedAt: '2026-12-16T00:00:00.000Z',
+    };
+    const review: TaskDeliveryReview = {
+      status: 'failed',
+      failureCode: 'size_limit_exceeded',
+      auditPath: '/tmp/delivery.json',
+      audit,
+    };
+    expect(taskFailureCode({ status: 'failed', output: taskDeliveryFailureText(review) }))
+      .toBe('size_limit_exceeded');
+    expect(taskDeliveryFailureText(review))
+      .toContain('交付体积超限：dump.bin (61 bytes > 10 bytes 阈值)');
   });
 });

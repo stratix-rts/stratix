@@ -1,3 +1,4 @@
+import { DELIVERY_SIZE_FAILURE_PREFIX } from './delivery-gates';
 import type {
   TaskDeliveryFailureCode,
   TaskDeliveryVerificationRecord,
@@ -193,6 +194,9 @@ export function taskFailureCode(record: {
     [TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX, TURN_ENDED_WITHOUT_DELIVERY_FAILURE_CODE],
     [RESTART_RECONCILED_FAILURE_PREFIX, RESTART_RECONCILED_FAILURE_CODE],
     ['写范围越界', 'write_scope_violation'],
+    // 「交付体积超限」= G2 体积守卫拒收（@since task_1797390045006_1 · 事故 GH001）：
+    //   前缀由 DELIVERY_SIZE_FAILURE_PREFIX 统一给出（delivery-gates.ts）。
+    [DELIVERY_SIZE_FAILURE_PREFIX, 'size_limit_exceeded'],
     ['交付验证失败', 'verification_failed'],
     ['交付证据不完整', 'delivery_evidence_incomplete'],
     ['空闲超时', 'idle_timeout'],
