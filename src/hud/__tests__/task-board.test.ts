@@ -549,7 +549,7 @@ describe('任务看板组件', () => {
     harness = await mountHarness(results, {}, ['orphan']);
     const detail = await expand(harness.panel, 'orphan');
     expect(detail.querySelector('[data-role="prompt-full"]')).toBeNull();
-    expect(detail.querySelector('[data-role="prompt-missing"]')?.textContent).toBe('需求原文不在当前快照，未记录');
+    expect(detail.querySelector('[data-role="prompt-missing"]')?.textContent).toBe('需求原文不在当前快照或信封里，未记录');
     // 正面标题仍然是从需求全文机械推导的，不编造。
     expect(harness.panel.shadowRoot?.querySelector('[data-task-card="orphan"] [data-role="goal"]')?.textContent)
       .toBe('信封里的目标');
@@ -568,7 +568,7 @@ describe('任务看板组件', () => {
     harness = await mountHarness([bare], {}, ['bare']);
     const bareDetail = await expand(harness.panel, 'bare');
     expect(bareDetail.querySelector('[data-role="prompt-text"]')).toBeNull();
-    expect(bareDetail.querySelector('[data-role="prompt-missing"]')?.textContent).toBe('需求原文不在当前快照，未记录');
+    expect(bareDetail.querySelector('[data-role="prompt-missing"]')?.textContent).toBe('需求原文不在当前快照或信封里，未记录');
   });
 
   test('完成视图游标翻页后，第 21 条起进历史而不是被批量上限截掉', async () => {

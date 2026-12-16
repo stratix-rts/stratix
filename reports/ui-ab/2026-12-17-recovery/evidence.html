@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>任务看板异常卡恢复动作 · A/B 取证页</title>
+    <link rel="stylesheet" href="/src/hud/theme/tokens-default.css" />
+    <style>
+      html, body { height: 100%; }
+      body { margin: 0; position: relative; background: var(--srf-bg); color: var(--srf-text);
+             font-family: var(--srf-font-ui); overflow: hidden; }
+      #stage { position: absolute; inset: 0; display: grid; grid-template-columns: 340px minmax(0, 1fr); }
+      #stage > aside { border-right: var(--srf-border-width) solid var(--srf-border); padding: 12px; overflow: auto; }
+      #stage > main { position: relative; padding: 12px; overflow: auto; }
+      /* 看板在真机里是 ~320px 的窄面板（左侧栏）—— 取证页按同样的窄度摆，
+         否则「原因行会不会把卡面撑破」这件事在宽容器上看不出来。 */
+      #board-host { width: 360px; }
+      .stage-note { color: var(--srf-text-muted); font-size: 12px; line-height: 1.6; }
+      .stage-title { font-size: 14px; font-weight: 600; margin: 0 0 8px; }
+    </style>
+  </head>
+  <body>
+    <div id="stage">
+      <aside>
+        <p class="stage-title" id="stage-title">取证页</p>
+        <p class="stage-note" id="stage-note">加载中…</p>
+      </aside>
+      <main id="board-host"></main>
+    </div>
+    <script type="module" src="./evidence.ts"></script>
+  </body>
+</html>

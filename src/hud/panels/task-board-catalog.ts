@@ -54,10 +54,64 @@ export interface TaskBoardFilterFacet {
   readonly status: TaskBoardColumnId;
 }
 
+/**
+ * 异常卡的原因（纯投影：信封 + 依赖阻断，**绝不人工填写**）。
+ *
+ * why 两级来源（PRODUCT-task-cards §4「异常阻断列必须给原因」）：
+ *   ① `blocked-by` —— 依赖阻断：前置任务失败/取消，这条跑不起来（信封的 blockedBy）。
+ *   ② `death-reason` —— 失败死因：后端把失败任务输出的首行投成 `reason`
+ *      （人话，如「执行超时：…」）；cancelled 没有这个字段（后端只给 failed 投影）。
+ * 两者都没有 ⇒ null（不编原因）；机器失败码 `failureCode` 是另一条事实，留在状态胶囊里。
+ */
+export type TaskBoardReasonSource = 'blocked-by' | 'death-reason';
+
+export interface TaskBoardReason {
+  /** 人话原因（一行）。 */
+  readonly text: string;
+  /** 出处：依赖阻断 / 失败死因。 */
+  readonly source: TaskBoardReasonSource;
+}
+
+/**
+ * 异常卡的原因（纯函数：只读信封，不动任何状态）。
+ *
+ * why blocked 只写「被谁挡住」而不带 summary：summary 是挡住那条任务的输出首行，
+ *   详情层的「依赖阻断」段已经把它连同前状态一起给了 —— 正面只给「谁」，
+ *   详情给「为什么」，不把同一句话在同屏说两遍。
+ */
+export function taskBoardReason(result: TaskResultEnvelope): TaskBoardReason | null {
+  const blocker = result.blockedBy;
+  if (blocker) return { text: `被 ${blocker.taskId} 挡住`, source: 'blocked-by' };
+  const reason = result.reason?.trim() ?? '';
+  if (reason.length > 0) return { text: reason, source: 'death-reason' };
+  return null;
+}
+
+/**
+ * 重派载荷：这条任务的**原始需求全文**（重派就是「同一份原始指令再派一次」）。
+ *
+ * why 两个来源：WorldState 的任务元数据（有界快照 —— 任务超出范围就没了）
+ *   → 信封的 `goalPrompt`（只有单条读口带，task_267 契约；点开卡片即拉到）。
+ *   两个都没有 ⇒ null ⇒ **不给**重派按钮 —— 绝不能拿卡片标题或段摘要冒充原始指令。
+ */
+export function taskBoardReassignPrompt(
+  result: TaskResultEnvelope,
+  state: WorldState | null,
+): string | null {
+  const fromState = state?.tasks?.find((task) => task.id === result.taskId)?.prompt.trim() ?? '';
+  if (fromState.length > 0) return fromState;
+  const fromEnvelope = result.goalPrompt?.trim() ?? '';
+  return fromEnvelope.length > 0 ? fromEnvelope : null;
+}
+
 export interface TaskBoardCardModel {
   readonly result: TaskResultEnvelope;
   /** 需求全文（任务的原始 prompt）。一个字符都不改，详情里的「需求全文」段读它。 */
   readonly goal: string;
+  /** 异常卡的原因（纯投影）；null = 信封里没有可展示的原因。 */
+  readonly reason: TaskBoardReason | null;
+  /** 重派载荷 = 原始需求全文；null = 没有可安全重派的指令（不给重派按钮）。 */
+  readonly reassignPrompt: string | null;
   /** 卡片正面用的短标题：从需求全文推导，绝不把全文铺在正面。 */
   readonly title: string;
   /** 卡片正面用的「角色 + 副本」，只含显示名，不含任何 ID。 */
@@ -288,6 +342,8 @@ function toCard(result: TaskResultEnvelope, state: WorldState | null): TaskBoard
   return {
     result,
     goal,
+    reason: taskBoardReason(result),
+    reassignPrompt: taskBoardReassignPrompt(result, state),
     title: envelopeTitle.length > 0 ? envelopeTitle : taskBoardTitle(goal),
     ownerLabel: ownerLabelOf(result, state),
     facet: {
@@ -302,7 +358,9 @@ function toCard(result: TaskResultEnvelope, state: WorldState | null): TaskBoard
     changesLabel: taskBoardChangesLabel(result),
     verificationLabel: taskBoardVerificationLabel(result),
     canCancel: status === 'queued',
-    canReassign: status === 'failed',
+    // 重派（PRODUCT-task-cards §4：异常阻断列 = failed / cancelled / blocked，恢复入口包含重派）：
+    // failed 与 cancelled 都给「重派」；queued 不给（那条路是「取消」）；awaiting_approval 不给。
+    canReassign: status === 'failed' || status === 'cancelled',
     canApprove: status === 'awaiting_approval',
     canEnterWorkspace: result.instanceId !== null,
   };
