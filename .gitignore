@@ -46,6 +46,8 @@ logs/
 npm-debug.log*
 
 # Runtime data
+# .stratix/ 是网关运行时目录（ServiceStorage 事件归档等），本地生成、绝不入库
+.stratix/
 stratix-data/
 stratix-backups/
 *.db.json
