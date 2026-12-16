@@ -18,6 +18,9 @@
  *     why 不复用 scopeOf：scopeOf（`src/core/project/entity-scope.ts`）管的是**物理副本**的
  *     COALESCE 归属（instanceId ?? DEFAULT_INSTANCE_ID），不是逻辑项目 id
  *     （后者住 `ProjectInstanceView.projectId`，`src/core/types.ts:1386`）—— 两套口径不混用。
+ *   - **pool**（新增，@since task_1797381363436_13）：worker 池维 —— 事件自带 `pool` 字段
+ *     （挂接点从 `plan.worker.pool` 补给；旧账目行没有 ⇒ 归 '(unknown)'）。**零 join**：池名就在事件上，
+ *     不回查任务索引，也不回查登记表 —— 与 core 聚合的 `byPool` 同一把尺（同一个 USAGE_UNGROUPED_KEY）。
  *   - **逐日序列**（新增）：summarizeUsageByDay 按天逐桶聚合（每桶 total + 按维拆分），
  *     桶数上限沿用 limit 纪律（默认 20 / 上限 100），超限截断；无数据日给**空桶**（count 0 / 合计 0），
  *     不编造、不静默吞掉断档日。
@@ -157,13 +160,16 @@ export function loadUsageInstanceProjects(dataDir: string): UsageInstanceProject
 // ============================================================================
 
 /**
- * 分组维词表（usage 工具面 —— 与 core 聚合的 model/day/pool 是两套口径，见工具 description）。
+ * 分组维词表（usage 工具面）。
  *
  * `project`（@since task_1797270333466_103 R2）：逻辑项目维（两跳 join，见文件头）。
- * 既有三维的**行为不变**：缺省 kinds 就是这三维，project 组**不会**顺带出现在既有输出里
- * （生产语义零变更 —— 要 project 组必须显式点名）。
+ * `pool`（@since task_1797381363436_13）：worker 池维 —— 键就是事件上的 `pool` 字段
+ *   （**零 join**：池名随事件落账；缺 ⇒ '(unknown)'）。与 core 聚合的 `byPool` 同一把尺
+ *   （同一个 USAGE_UNGROUPED_KEY、同一个键值）；core 的 model / day 两维仍是另一套口径，工具面没有这两维。
+ * 既有三维的**行为不变**：缺省 kinds 就是这三维，project / pool 组**不会**顺带出现在既有输出里
+ * （生产语义零变更 —— 要 project / pool 组必须显式点名）。
  */
-export type UsageDimensionKind = 'instance' | 'character' | 'task' | 'project';
+export type UsageDimensionKind = 'instance' | 'character' | 'task' | 'project' | 'pool';
 
 /** 既有三维（缺省分组维 —— 逐字不变的那组）。 */
 export const USAGE_DEFAULT_DIMENSION_KINDS: readonly UsageDimensionKind[] = [
@@ -201,6 +207,8 @@ function groupKeyOf(
   index: UsageTaskIndex,
 ): string {
   if (kind === 'task') return event.taskId;
+  // pool 维零 join：池名就在事件上（没写 ⇒ '(unknown)'，与 core 的 byPool 同一把尺）。
+  if (kind === 'pool') return event.pool ?? USAGE_UNGROUPED_KEY;
   const entry = index.get(event.taskId);
   if (kind === 'character') return entry?.characterId ?? USAGE_UNGROUPED_KEY;
   if (kind === 'project') return entry?.projectId ?? USAGE_UNGROUPED_KEY;
