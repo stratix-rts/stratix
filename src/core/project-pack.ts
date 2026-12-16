@@ -762,3 +762,79 @@ export function resolveKindOrFallback(pack: unknown, kind?: string | null): Faci
   }
   return fallbackFacilityFor(resolved);
 }
+
+/* ============================================================================
+ * 四、成果路由（§I.1 `ViewerDef.open` 四式 —— 成果物怎么打开）
+ * ========================================================================== */
+
+/** mime 归一：去参数（`;` 之后那段）、去空白、转小写。 */
+function normalizeMime(value: string): string {
+  const semi = value.indexOf(';');
+  const head = semi >= 0 ? value.slice(0, semi) : value;
+  return head.trim().toLowerCase();
+}
+
+/** ext 归一：去前导点、去空白、转小写。 */
+function normalizeExt(value: string): string {
+  return value.trim().replace(/^\.+/, '').toLowerCase();
+}
+
+/** 命中通道的认领宽度 —— 该通道列表里**有几条**认领规则（越少越特异）。 */
+function claimWidth(list: readonly string[] | undefined): number {
+  return list === undefined ? Number.POSITIVE_INFINITY : list.length;
+}
+
+/**
+ * 成果路由：给定一份包的查看器表 + 成果的 mime / ext ⇒ 命中哪一条 `ViewerDef`。
+ *
+ * 口径（三层，逐层比较，取更优者）：
+ *   1. **通道优先**：mime 通道命中 > 仅 ext 通道命中 —— mime 更精确地描述内容类型。
+ *      两个通道独立判断，任一命中即入候选（mime 与 ext 双通道）。
+ *   2. **窄认领优先**：同通道多条命中时，取**认领列表更短**的那条（窄的更特异）。
+ *      一条 viewer 同时命中两通道时，宽度取两通道列表长度的较小者。
+ *   3. **声明序**：仍并列 ⇒ 取 `viewers` 数组里**先出现**的那条（包作者靠声明序表达优先级）。
+ *
+ * why 要有裁决口径：同一份成果可能被多条 viewer 认领（开发包里 `html` 既被「报告渲染」
+ *   又被「应用内 HTML」认领 —— §I.3 ① 原文两边都写）。没有裁决口径，读口就得靠
+ *   「碰巧先遍历到谁」——那样同一份成果在不同侧（HUD / Gateway）可能开成两种样子。
+ * why 命中不到就返回 undefined（不猜）：没有查看器认领 ⇒ 调用侧自己决定回落（下载 / 外部打开），
+ *   路由层不替调用侧发明第五种打开方式。
+ */
+export function resolveViewer(
+  viewers: readonly ViewerDef[],
+  mime?: string | null,
+  ext?: string | null,
+): ViewerDef | undefined {
+  const wantMime = typeof mime === 'string' ? normalizeMime(mime) : '';
+  const wantExt = typeof ext === 'string' ? normalizeExt(ext) : '';
+  if (wantMime === '' && wantExt === '') return undefined;
+
+  let best: { viewer: ViewerDef; channel: number; width: number; index: number } | undefined;
+  viewers.forEach((viewer, index) => {
+    const mimeHit =
+      wantMime !== '' &&
+      (viewer.match.mime ?? []).some((item) => normalizeMime(item) === wantMime);
+    const extHit =
+      wantExt !== '' &&
+      (viewer.match.ext ?? []).some((item) => normalizeExt(item) === wantExt);
+    if (!mimeHit && !extHit) return;
+
+    const channel = mimeHit ? 0 : 1;
+    const width =
+      mimeHit && extHit
+        ? Math.min(claimWidth(viewer.match.mime), claimWidth(viewer.match.ext))
+        : mimeHit
+          ? claimWidth(viewer.match.mime)
+          : claimWidth(viewer.match.ext);
+
+    if (
+      best === undefined ||
+      channel < best.channel ||
+      (channel === best.channel && width < best.width) ||
+      (channel === best.channel && width === best.width && index < best.index)
+    ) {
+      best = { viewer, channel, width, index };
+    }
+  });
+  return best?.viewer;
+}

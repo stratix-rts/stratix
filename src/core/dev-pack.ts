@@ -19,10 +19,11 @@
  *   3. viewer 的 `open` 只用 `VIEWER_OPEN_MODES` 里的合法值；**绝不从 prompt 猜任务类型**。
  *   4. core 零依赖：只 import 同目录 `project-pack` 的类型与常量，不碰 task-engine / app / world。
  *
- * 已知口径含糊处（如实记录，留给接线单裁决，本文件不自行发明规则）：
+ * 已知口径含糊处（如实记录；`html` 重叠已由路由层裁决，见下）：
  *   - `html` 成果同时被「报告渲染」（research 的 Markdown / HTML 报告）与「应用内 HTML」
  *     （design 的设计稿 HTML）认领 —— §I.3 原文两边都这么写；两个 viewer 的 match 有重叠是
- *     原文的直接后果，谁优先是**接线单**的读口裁决，不是数据单能定的。
+ *     原文的直接后果，**谁优先已由路由层 `resolveViewer` 裁决**（窄认领优先 ⇒ `html` 开成
+ *     「应用内 HTML」；`md` / `markdown` 仍开成「报告渲染」）。本文件只提供数据，不改 match。
  *   - release 的成果（变更集）原文「怎么看」为「—」，故不给 viewer；缺省口径按 mime 回落由接线侧处理。
  */
 
@@ -143,6 +144,10 @@ const DEV_FACILITIES: readonly FacilityDef[] = [
  *   - release 的成果原文「怎么看」为「—」⇒ **不给 viewer**（不猜）。
  * match 的 ext / mime 按成果类型的常规取值给（md/markdown/html/png/…）；原文没列 mime 明细，
  *   这里按通用 MIME 常识填，接线单若要收紧由它裁决。
+ *
+ * `video-preview` 是 §I.3 ① 表**之外**补上的第四式内置查看器（漫剧 / 教学包会产视频，
+ *   原文表没写「怎么看」就等于视频没出口）；`open` 取 `VIEWER_OPEN_MODES` 里的合法值，
+ *   match 认常见视频容器（mp4 / webm / mov / m4v / ogv）与其对应 mime。
  */
 const DEV_VIEWERS: readonly ViewerDef[] = [
   {
@@ -159,6 +164,15 @@ const DEV_VIEWERS: readonly ViewerDef[] = [
       mime: ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp'],
     },
     open: 'image-preview',
+  },
+  {
+    id: 'video-preview',
+    label: '视频预览',
+    match: {
+      ext: ['mp4', 'webm', 'mov', 'm4v', 'ogv'],
+      mime: ['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v', 'video/ogg'],
+    },
+    open: 'video-preview',
   },
   {
     id: 'in-app-html',
