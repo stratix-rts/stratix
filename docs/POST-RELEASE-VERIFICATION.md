@@ -10,7 +10,9 @@
    npm run start:verified
    ```
 
-   它依次执行：① `npm run build:task-engine`（构建 workspace 包并写入 dist 指纹清单）→ ② `npm run verify:task-engine-dist`（stale 检查，非 fresh 即非零退出、不起服务）→ ③ 启动 `tsx src/stratix-gateway/index.ts`（stdio/信号透传，参数原样续接）。
+   它依次执行：① `npm run build:task-engine`（构建 workspace 包并写入 dist 指纹清单）→ ② `npm run verify:task-engine-dist`（stale 检查，非 fresh 即非零退出、不起服务）→ ③ **python 自测**（`node scripts/check-python-selftests.mjs`：scripts/tests/*.py 与 scripts/__tests__/*.py 全套件跑，直跑 + `python3 -m unittest` 模块两种形态；任一红即非零退出、不起服务）→ ④ 启动 `tsx src/stratix-gateway/index.ts`（stdio/信号透传，参数原样续接）。
+
+   第 ③ 步的门禁细节、收编范围与报告位置见 [RELEASE-ACCEPTANCE.md](RELEASE-ACCEPTANCE.md)「python 自测门禁」一节。
    服务启动时解析一次完整 git HEAD；也可显式设置合法的 40 位 hex `STRATIX_GIT_COMMIT`。非法环境值或 git 读取失败都会令 `health.commit=null`，不会猜测。
 2. 通过该实例的同一个 MCP URL 实际派出验证任务，并用 `stratix_task_wait` 等到终态。记录任务 id。
 3. 运行门禁：
@@ -97,3 +99,18 @@ node packages/task-engine/scripts/write-dist-manifest.mjs --check --package-dir 
 ```
 
 两条命令都被 `npm run start:verified` 内含；任何绕过启动器、直接 `tsx src/stratix-gateway/index.ts` 的启动方式都可能复现事故形态 —— 核实门是最后一道闸，不是第一道。
+
+## python 自测门禁（task_1797440603134_10）
+
+**事故背景**：`282ac09a` 上 `python3 -m unittest tests.test_stratix_dispatch` 是 4 failures + 6 errors（红），
+而当时的验收链只有 typecheck + jest —— python 派单自测从不进验收链，红着也能发版。
+
+**机制**：`npm run start:verified` 序列的第 ③ 步跑 `node scripts/check-python-selftests.mjs`：
+
+- 收编 `scripts/tests/*.py` 与 `scripts/__tests__/*.py`；
+- 每个套件跑两种形态 —— 直跑 `python3 <文件>` 与模块 `python3 -m unittest <点号模块>`；
+- 任一适用形态红 / 超时 ⇒ 退出码非零 ⇒ **服务不起、发版挡住**；报告落 `reports/release-acceptance/python-selftests-<时间戳>.md` + `.json`。
+
+**与构建指纹门禁同性质**：都是「发布前必须过的机器可判的门」，都不是「事后才知道」。
+门禁清单与排障口径见 [RELEASE-ACCEPTANCE.md](RELEASE-ACCEPTANCE.md)。
+

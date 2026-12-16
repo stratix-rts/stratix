@@ -74,6 +74,7 @@
     "assets:lpc": "bash scripts/setup-lpc-assets.sh",
     "assets:lpc:probe": "tsx scripts/probe-lpc-composition.ts",
     "verify:task-engine-dist": "node packages/task-engine/scripts/write-dist-manifest.mjs --check",
+    "verify:python-selftests": "node scripts/check-python-selftests.mjs",
     "verify:post-release": "tsx scripts/verify-post-release.ts"
   },
   "keywords": [
