@@ -659,8 +659,19 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): CliAdap
       // 会话 id **原样透传**：claude 的语义是 uuid，传什么就是什么。
       const sessionId = spawnOptions.sessionId;
       if (sessionId) args.push('--resume', sessionId);
+      // 最终结果 schema（@since task_1797456457006_1 · Agent 兼容 P0-3）：
+      //   调用方给了 `responseSchema` ⇒ push `--json-schema <JSON串>`（help 原文 `--json-schema <schema>`，
+      //   内联形态）；**没给 ⇒ 一个旗标都不加**，argv 与接线前逐字相同（增强缺席 = 零行为变更）。
+      //   位置：会话旗标之后、流尾 —— schema 旗标不与 session 语义抢位置，紧挨调用方意图最直观。
+      const schema = spawnOptions.responseSchema;
+      if (schema) args.push('--json-schema', JSON.stringify(schema));
       return args;
     },
+    /**
+     * 最终结果 schema 接线声明（@since task_1797456457006_1 · P0-3）——
+     *   与 buildArgs 里的 `--json-schema` 装配一一对应（声明有、装配无 ⇒ 契约测试红）。
+     */
+    responseSchemaSupport: { flag: '--json-schema', form: 'inline-schema' },
     parseLine: parseClaudeLine,
     /**
      * 重试通知诊断（@since mission_1796622577507_9）：`api_retry` 通知的配额文案只在 Claude Code 的会话转写里
@@ -679,8 +690,9 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): CliAdap
  *
  * 口径（逐条对应上面的实现，不是愿望）：
  *   - 流式：outputMode='jsonl' ⇒ 逐行机器事件；
- *   - schema：CLI 侧**有** `--json-schema`（claude --help 2.1.348 实读），
- *     但本 adapter **不传**它（SpawnOptions 里没有 schema 入参）⇒ 只能是 not-wired；
+ *   - schema：CLI 侧**有** `--json-schema`（claude --help 2.1.348 实读），本 adapter 已接线
+ *     （@since task_1797456457006_1 · P0-3）：SpawnOptions.responseSchema 存在 ⇒ buildArgs
+ *     push `--json-schema <JSON串>`；装配有单测证实，但**无真实运行样例**（不冒充 verified）；
  *   - resume：buildArgs 把 sessionId 原样透传给 `--resume`（UUID 语义）；
  *   - cancel：只有本地杀进程树（没有远端执行体可收）；
  *   - steer：没有这个钩子。
@@ -691,7 +703,7 @@ export const CLAUDE_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
   kind: 'claude-code',
   binary: 'claude',
   streaming: 'line-events',
-  schema: 'cli-supported-not-wired',
+  schema: 'wired',
   resume: 'session-id-flag',
   resumeFlag: '--resume',
   cancel: 'local-kill',
@@ -705,7 +717,7 @@ export const CLAUDE_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
   ],
   notes: [
     '流式=逐行 JSONL（system/assistant/user/result 四类事件）。',
-    'CLI 有 --json-schema（help 实读），adapter 不接线 ⇒ 声明为 not-wired，不谎称已支持。',
+    'schema=--json-schema <JSON串>（help 实读 + 装配单测证实；无真实运行样例，不冒充 verified）。',
     'resume=--resume <uuid>（session id 原样透传）。',
     'cancel=本地 killTree；无远端执行体（claude 进程即执行体）。',
     'steer=无（CliAdapter 契约里没有 steer 钩子）。',

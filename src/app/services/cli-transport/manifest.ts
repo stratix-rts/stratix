@@ -209,7 +209,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
       },
       finalStructuredOutput: {
         status: 'verified',
-        note: 'result 信封实测（result=PONG-217-GLM、subtype=success、is_error=false）收尾；result 文本不重复上送成 message（assistant 已带同段文本）。`--json-schema` 旗标仅在 help 可见（documented），本轮未实测。',
+        note: 'result 信封实测（result=PONG-217-GLM、subtype=success、is_error=false）收尾；result 文本不重复上送成 message（assistant 已带同段文本）。`--json-schema` 已接线（task_1797456457006_1 · P0-3）：SpawnOptions.responseSchema ⇒ buildArgs 装配旗标（装配有单测证实），真实运行样例仍缺，不升档。',
         evidence: [fixture('claude-result-json-2.1.337-glm-5.3-flash.json'), probe('vendors.glm_on_claude_code.capabilities')],
       },
       session: {
@@ -298,7 +298,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
       },
       finalStructuredOutput: {
         status: 'documented',
-        note: '`item.completed`（agent_message）事件粒度收尾；无 result 信封的真实样例证据。',
+        note: '`item.completed`（agent_message）事件粒度收尾；无 result 信封的真实样例证据。`--output-schema <FILE>` 已接线（task_1797456457006_1 · P0-3）：SpawnOptions.responseSchemaPath ⇒ buildArgs 装配旗标（吃文件路径、调用方落盘；装配有单测证实），真实运行样例仍缺，维持 documented。',
         evidence: [AGENT_MATRIX],
       },
       session: {

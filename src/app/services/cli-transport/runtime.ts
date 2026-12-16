@@ -103,6 +103,8 @@ import { resolveSpawnEnv } from './spawn-env';
 import { resolveMiseFallbackDirs } from './mise-tracked-configs';
 import { buildSpawnFailureReason } from './spawn-failure-evidence';
 import {
+  ADAPTER_CAPABILITY_UNSUPPORTED_CODE,
+  adapterResponseSchemaSupport,
   DEATH_SOURCE_CHAIN_LABEL,
   defaultChildProcessActivityProbe,
   defaultCwdProvider,
@@ -843,6 +845,40 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     /** 失败相位字段：仅启用 run 上下文时盖上 ⇒ 未启用时事件对象形状逐字节不变。 */
     const phaseField = (phase: TransportPhase): { readonly phase?: TransportPhase } =>
       runContext === '' ? {} : { phase };
+    // —— schema 能力门禁（@since task_1797456457006_1 · Agent 兼容 P0-3）——
+    //   调用方要了最终结果 schema（responseSchema / responseSchemaPath），而 adapter 没有接线声明
+    //   （或旗标形态与传参不匹配）⇒ prepare 之前就快速失败：无 accepted、工厂不调用、
+    //   不产出伪造 structured 结果。
+    // why 放最前：契约错配是**派单前就能判定**的事实，不该触发 prepare 的副作用（端口探测等），
+    //   更不该拉起一个「schema 被静默吞掉」的子进程（口径与 MODEL_FLAG_KINDS 白名单一致：
+    //   说出来，而不是假装支持）。两项同传也是契约错配 —— 不许猜调用方想要哪个。
+    // why code 落 'cli_error' + 结构化 adapterCapability 标记：TransportErrorCode 词表有跨层
+    //   镜像消费（chat-service 穷举映射 / task-engine 镜像词表），本轮禁写那些文件，
+    //   不扩词表成员（能力错配语义由 transport.ts 的
+    //   {@link ADAPTER_CAPABILITY_UNSUPPORTED_CODE} 结构化承载，上层不用解析文案）。
+    const wantsSchema = options.responseSchema !== undefined || options.responseSchemaPath !== undefined;
+    if (wantsSchema) {
+      const support = adapterResponseSchemaSupport(adapter);
+      const bothGiven = options.responseSchema !== undefined && options.responseSchemaPath !== undefined;
+      const unsupported =
+        bothGiven || support === null
+        || (options.responseSchema !== undefined && support.form !== 'inline-schema')
+        || (options.responseSchemaPath !== undefined && support.form !== 'file-path');
+      if (unsupported) {
+        yield {
+          type: 'error',
+          message: bothGiven
+            ? `responseSchema 与 responseSchemaPath 只能传其一（${adapter.kind}）`
+            : support === null
+              ? `${adapter.kind} 未接线最终结果 schema（responseSchemaSupport 缺席）`
+              : `${adapter.kind} 的 schema 旗标 ${support.flag} 不接受这种传参形态（form=${support.form}）`,
+          code: 'cli_error',
+          adapterCapability: ADAPTER_CAPABILITY_UNSUPPORTED_CODE,
+          ...phaseField('prepare'),
+        };
+        return;
+      }
+    }
     // —— 准备（可失败：prepare 里做端口探测等）——
     let effective = options;
     if (adapter.prepare) {

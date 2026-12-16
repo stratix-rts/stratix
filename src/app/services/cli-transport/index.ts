@@ -221,6 +221,7 @@ export {
 } from './mise-tracked-configs';
 
 export {
+  adapterResponseSchemaSupport,
   asArray,
   asRecord,
   asString,
