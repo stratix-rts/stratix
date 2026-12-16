@@ -316,8 +316,12 @@ export function gatesFromDeliveryContract(contract: TaskDeliveryContract): reado
   }));
 }
 
-/** 保护路径前缀命中：候选与前缀全等，或以前缀 + `/` 开头（与写范围审计同一把尺）。 */
-function matchesPathPrefix(candidate: string, prefix: string): boolean {
+/**
+ * 保护路径前缀命中：候选与前缀全等，或以前缀 + `/` 开头（与写范围审计同一把尺）。
+ * @since task_1797456478581_3 导出：G2 写范围消费层把受保护路径命中重分类为升档时，
+ *   用**同一把尺**做精确逐条重分类（不许另造第二套前缀判定）。
+ */
+export function matchesPathPrefix(candidate: string, prefix: string): boolean {
   return candidate === prefix || candidate.startsWith(`${prefix}/`);
 }
 
