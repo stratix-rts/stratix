@@ -32,7 +32,9 @@ describe('demo process guard', () => {
   (process.platform === 'win32' ? it.skip : it)('runs the real transport through the offline CLI substitute', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-demo-test-'));
     const executable = path.join(directory, 'claude');
-    fs.copyFileSync(path.resolve('e2e-tests/demo-flow/fake-claude.mjs'), executable);
+    // 夹具路径从**本文件位置**推（不取 process.cwd()）—— @since task_1797381429050_17 · cwd-fallback：
+    //   从中性目录跑 jest 时，cwd 相对路径会指向不存在的地方 ⇒ 假红。
+    fs.copyFileSync(path.resolve(__dirname, '..', '..', 'e2e-tests/demo-flow/fake-claude.mjs'), executable);
     fs.chmodSync(executable, 0o755);
     process.env.STRATIX_DEMO = '1';
     process.env.STRATIX_DEMO_CLI = executable;

@@ -569,11 +569,46 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     }
     return (target ? resolveInstanceRoot(target) : undefined) ?? nodeProcessCwd();
   };
+  /**
+   * 项目身份解析（**解析不到显式目标就不猜**）—— @since task_1797381429050_17 · cwd-fallback。
+   *
+   * ============ 为什么与 `resolveDispatchRoot` 分家（两件事，两把尺）============
+   *   - `resolveDispatchRoot` = **执行位置**（任务在哪个目录跑）：解析不到实例根时回落**进程 cwd**
+   *     （本地执行的既有口径，保留 —— 改了会让「无归属任务在本地跑不起来」）。
+   *   - 本口 = **项目身份**（任务属于哪个项目）：回落进程 cwd ⇒ 把「服务进程恰好启动在哪个检出」
+   *     变成任务的项目身份 ⇒ 宿主偶然状态被当成了任务的项目（真事故形态：待分配任务拿到
+   *     「根目录 <进程 cwd 所在检出>」的 `<stratix-project>` 块）。
+   *     ⇒ 这一段回落被切断：**解析不到显式目标就没有项目身份**（回落空 ⇒ 不注入块）。
+   *
+   * 取值顺序（与 `resolveDispatchRoot` 同款，显式在前）：
+   *   ① **项目注册表**：实例 → 规范项目 id → 登记的检出路径（显式登记）。
+   *   ② **实例清单**：实例 id → 登记的项目根路径（显式登记；默认沙盒在这里，
+   *      它的 path 就是进程 cwd 快照 —— 这是**登记过的**本机项目，不是猜出来的）。
+   *   ③ 查不到 ⇒ **没有项目身份** ⇒ 返回 undefined（**不回落进程 cwd**）。
+   *
+   * why 默认沙盒仍能拿到本机项目的契约块：默认沙盒在实例清单里**恒有一条登记**
+   *   （createInstanceRegistryWithDefaultSandbox，§2.4 R1-04：沙盒 path = 进程 cwd 快照）
+   *   ⇒ 走 ② 这条**显式**登记，而不是走「解析不到就回落 cwd」那条猜出来的路。
+   */
+  const resolveProjectRoot = (characterId?: string): string | undefined => {
+    const target = resolveDispatchInstanceId(characterId);
+    // 没有显式目标（待分配 / 没有活跃副本）⇒ 没有项目身份 ⇒ 不注入块。
+    // why 老档案（归属缺省）也走这条路：它按既有口径归活跃副本，而活跃副本在清单里查不到时
+    //   **不猜**（不回落进程 cwd）⇒ 查不到就是查不到。
+    if (!target) return undefined;
+    const registered = options.projectRegistry?.get(canonicalProjectId(target));
+    if (registered && registered.status === 'active' && registered.checkoutPath) {
+      return registered.checkoutPath;
+    }
+    // 实例清单里查不到 ⇒ 不猜（**绝不回落进程 cwd**）：查不到就是查不到。
+    return instanceRegistry.get(target)?.path;
+  };
   const provideProjectContext = createProjectContextProvider({
     load: createProjectContextLoader({
       root: (characterId) => {
-        // 待分配任务的派单根可回落进程 cwd 供本地执行；项目契约块只随实例，不能读取这个偶然 cwd 的 `.stratix`。
-        return resolveDispatchInstanceId(characterId) ? resolveDispatchRoot(characterId) : undefined;
+        // 项目契约块只随**显式项目身份**注入：派单根可回落进程 cwd 供本地执行，
+        // 但那个偶然 cwd 的 `.stratix` 不是任务的项目（resolveProjectRoot 不回落 cwd）。
+        return resolveProjectRoot(characterId);
       },
       branch: (characterId) => {
         const instanceId = resolveDispatchInstanceId(characterId);
