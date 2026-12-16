@@ -51,6 +51,7 @@ import type { WorldState } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
 import type { GatewayLinkPort } from '../bridge/gateway-link-port';
 import type { ReplayController } from '../components/replay/replay-controller';
+import type { TeamWizardPort } from '../components/team-wizard/team-wizard-port';
 // 遮挡规则（@since v3.5，task_099）：全屏弹窗壳（遮罩 + 居中面板 + ESC/遮罩双关闭）
 //   + 遮挡控制器（弹窗开着 → 四角常驻件降对比禁点）。
 import { mountModalShell, type OcclusionController } from '../layers/occlusion';
@@ -195,6 +196,12 @@ export interface MainScreenHandle {
 export interface MainScreenOptions {
   /** task_185：任务结果信封只读取口；缺省时看板明确显示未附着，不编造任务。 */
   readonly taskBoard?: TaskBoardReadPort | null;
+  /**
+   * 一句话建队的写面端口（@since mission_1797444818877_8）：看板头栏『建队』入口打开的向导屏用它
+   * 调后端预览 / 确认端点。缺省（undefined）⇒ 由面板层用 HUD 边界层的 HTTP 适配器；
+   * 显式 null ⇒ 向导如实说「服务未接入」，不发任何请求。
+   */
+  readonly teamWizard?: TeamWizardPort | null;
   /** 「需要你」收件箱读口（S3b-2）：右栏披露条里「态势」左边的入口 + 它下面的面板槽位；缺省 / null ⇒ 不挂（不占位）。 */
   readonly needsYou?: NeedsYouReadPort | null;
   readonly appearance?: AppearancePreviewPort;
@@ -382,6 +389,7 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
 
       const panelMounts = mountMainScreenPanels(adapter, rootEl, {
         taskBoard: options.taskBoard,
+        teamWizard: options.teamWizard,
         needsYou: options.needsYou,
         taskStats: options.taskStats,
         pipelines: options.pipelines,

@@ -6,6 +6,7 @@
 import type { WorldState } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
 import type { GatewayLinkPort } from '../bridge/gateway-link-port';
+import { createTeamPreviewClient } from '../bridge/team-preview-client';
 import { mountBattlefieldApprovalTray } from '../components/battlefield-approval-tray/battlefield-approval-tray';
 // 候选列举口的构造（@since task_1797434528762_10）：读口形状与 payload 上限收在一处。
 import { createDemoCandidateLister } from '../components/demo-mode/demo-candidates';
@@ -15,6 +16,7 @@ import {
 } from '../components/demo-mode/demo-registry';
 import { mountDayReplay } from '../components/replay/day-replay';
 import type { ReplayController } from '../components/replay/replay-controller';
+import type { TeamWizardPort } from '../components/team-wizard/team-wizard-port';
 import { mountAgentPanel, type AgentPanelDeps } from '../panels/agent-panel';
 import { mountCommandPanel } from '../panels/command-panel';
 import type { CopilotToolbarPort } from '../panels/copilot-toolbar-model';
@@ -42,6 +44,14 @@ export interface MainScreenPanelOptions {
   readonly replayController: ReplayController | null;
   readonly gateway?: GatewayLinkPort | null;
   readonly taskBoard?: TaskBoardReadPort | null;
+  /**
+   * 一句话建队的写面端口（@since mission_1797444818877_8）。
+   *
+   * why 可注入：向导屏只认端口，不认识 HTTP —— 组合根若想换成自己的实现
+   *   （或显式传 null 让向导如实说「服务未接入」），在这里注入即可，组件零改动。
+   * 缺省（undefined）⇒ 用 HUD 边界层的 HTTP 适配器（bridge/team-preview-client.ts）。
+   */
+  readonly teamWizard?: TeamWizardPort | null;
   /** 副驾工具栏端口（@since task_222）：有值 ⇒ 底栏成为副驾入口；缺省 / null ⇒ 不是副驾入口。 */
   readonly copilot?: CopilotToolbarPort | null;
   /** 「需要你」收件箱读口（S3b-2，task_1796782912289_3）：有值 ⇒ 右栏披露条挂入口 + 槽位；缺省 / null ⇒ 不挂。 */
@@ -136,6 +146,11 @@ export function mountMainScreenPanels(
             dispatch: (command) => adapter.dispatch(command),
             subscribe: (handler) => adapter.subscribe(handler),
             port: options.taskBoard ?? null,
+            // 建队写面端口：组合根显式给了就用给的（null = 明确不接入 ⇒ 向导如实说未接入）；
+            // 没给（undefined）⇒ 用 HUD 边界层的 HTTP 适配器（后端三条 team-previews 端点）。
+            teamWizard: options.teamWizard !== undefined
+              ? options.teamWizard
+              : createTeamPreviewClient(),
           }, missionHost)
         : null;
 
