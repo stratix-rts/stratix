@@ -140,6 +140,8 @@ import {
 import { createNodeTaskDriverStateStore } from '../../app/services/persistence/task-driver-node';
 import {
   loadTaskById,
+  loadRunningTasks,
+  upsertTask,
   type PersistedTaskRecord,
 } from '../../app/services/persistence/task-record-dao';
 import {
@@ -169,6 +171,7 @@ import { worldStore, type CoreStore } from '../../core/store';
 import { DEFAULT_TASK_DRIVER, type TaskFanoutLimitsProvider } from '../../core/task';
 import {
   DEFAULT_INSTANCE_ID,
+  DEFAULT_TASK_TIMEOUT_MS,
   type CharacterView,
   type ProjectInstanceId,
   type WorldState,
@@ -195,6 +198,111 @@ import { restoreWorldFromSnapshot, type WorldSnapshotRestoreResult } from './wor
 /** 把任意异常压成一行人读的话（启动路径的日志口径：不泄栈、不吞事实）。 */
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * 清掉 `restartResume` 续接标记（@since task_1797397222409_4）：task_meta 里该键**在** ⇒
+ * 出队守门（task-service 的 requeueTask）才肯接这条 queued 行。落 failed 终态的旁路必须
+ * 同步清标记，否则出队守门还会把这条 failed 行当可续接的排队单。
+ * read-modify-write 保未知键（与 instance-loader-node 的 updateTaskMeta 同一口径）。
+ */
+function clearRestartResumeMarker(db: SqliteDatabaseLike, taskId: string): void {
+  const row = db.prepare('SELECT task_meta FROM character_tasks WHERE id = ?').get(taskId) as
+    | { task_meta?: unknown }
+    | undefined;
+  const current: Record<string, unknown> = (() => {
+    if (typeof row?.task_meta !== 'string' || row.task_meta.length === 0) return {};
+    try {
+      const parsed: unknown = JSON.parse(row.task_meta);
+      return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  })();
+  if (!('restartResume' in current)) return;
+  delete current.restartResume;
+  db.prepare('UPDATE character_tasks SET task_meta = ? WHERE id = ?').run(
+    Object.keys(current).length > 0 ? JSON.stringify(current) : null,
+    taskId
+  );
+}
+
+/** 墙钟复核交接回调形态：既有交接泵的同一签名（对账 onTaskRequeued 口径）。 */
+export type WallClockHandoff = (record: PersistedTaskRecord) => void | Promise<void>;
+
+/**
+ * 墙钟复核交接链工厂（@since task_1797397222409_4 · wall-clock-rebirth）。
+ *
+ * 事故形态（task_39）：超墙钟的 running 行躲进「服务重启 → 开机对账转 queued → 交接泵重生」，
+ *   续接轮把墙钟账清零 ⇒ 重生出一个零 CPU 的只读新进程僵挂，用户只能手工取消。
+ * 根因：对账转 queued 那一拍不查墙钟，且 `startedAt` 已被对账抹成 null ⇒ 原始起跑时间
+ *   只在**库里 pre-reconcile 的 running 行**上 ⇒ 堵口必须在对账起跑前拍快照。
+ *
+ * 工厂在**装配这一拍**（对账起跑前）用 `loadRunningTasks` 拍下复核基线；返回的壳回调在
+ * 交接时复核：`now - 原始 startedAt >= 该行 timeout_ms（缺省 DEFAULT_TASK_TIMEOUT_MS，
+ * 与执行环 effectiveDeadlineMs 同一把尺）` ⇒ 落既有 failed 终态（文案带「墙钟硬超时」）、
+ * 清 `restartResume` 标记、带账本投影同步，**不交接**；未超墙钟 / 基线缺失 ⇒ 照旧交给
+ * 内层 handoff（合法续接，行为逐字不变）。
+ * 失败口径与对账一致：基线读不到 / 落账抛错只记日志，不挡 boot 也不挡其它行的交接。
+ */
+export function createWallClockResumeHandoff(input: {
+  readonly db: SqliteDatabaseLike;
+  /** 内层交接（createResumePumpHandoff 的产物）；基线缺失或未超墙钟时交给它。 */
+  readonly handoff: WallClockHandoff;
+  readonly logger: (line: string) => void;
+  readonly storage?: Pick<ServiceStorage, 'syncTaskProjection'>;
+  /** 复核时钟（测试可注入固定值）；缺省 = 系统钟。 */
+  readonly now?: () => number;
+}): WallClockHandoff {
+  // 复核基线：对账**起跑前**的 running 行（原始 startedAt / timeout_ms 只在这里读得到）。
+  let runningSnapshot: ReadonlyMap<string, PersistedTaskRecord> | null = null;
+  try {
+    runningSnapshot = new Map(
+      loadRunningTasks(input.db).map((task) => [task.id, task])
+    );
+  } catch (error) {
+    input.logger(`[service] 墙钟复核基线读取失败（堵口不设防）：${describe(error)}`);
+  }
+  return (record) => {
+    // 快照缺失（对账窗口内行被并发收尾 / 基线读取失败）⇒ 没有起跑时间就没有超时账
+    //   可算 —— 照旧交接，不猜（不误杀合法续接）。
+    const snapshot = runningSnapshot?.get(record.id);
+    if (!snapshot || typeof snapshot.startedAt !== 'number') {
+      return input.handoff(record);
+    }
+    const timeoutMs = typeof snapshot.timeoutMs === 'number' &&
+        Number.isFinite(snapshot.timeoutMs) && snapshot.timeoutMs > 0
+      ? snapshot.timeoutMs
+      : DEFAULT_TASK_TIMEOUT_MS;
+    const elapsedMs = (input.now ?? Date.now)() - snapshot.startedAt;
+    if (elapsedMs < timeoutMs) return input.handoff(record);
+
+    // 已超墙钟：不交接（重生必僵挂），落既有 failed 终态并清掉续接标记。
+    const endedAt = (input.now ?? Date.now)();
+    const reason =
+      `墙钟硬超时（已超任务墙钟 ${Math.round(timeoutMs / 1000)}s）：` +
+      `服务重启后不再重生只读新进程，任务按超时收束`;
+    const failedRecord: PersistedTaskRecord = {
+      ...snapshot,
+      status: 'failed',
+      output: reason,
+      endedAt,
+    };
+    try {
+      upsertTask(input.db, failedRecord);
+      clearRestartResumeMarker(input.db, record.id);
+      input.storage?.syncTaskProjection?.(
+        loadTaskById(input.db, record.id) ?? failedRecord
+      );
+    } catch (error) {
+      // 落账失败不挡 boot，也不挡其它行的交接（与对账旁路同口径：失败只记日志）。
+      input.logger(`[service] 墙钟复核落账失败（${record.id}）：${describe(error)}`);
+      return;
+    }
+    input.logger(`[service] ${reason}（任务 ${record.id}，启动对账拦截待续交接）`);
+  };
 }
 
 /** 启动接线的参数（全部可缺席；缺席即降级，不报错）。 */
@@ -626,6 +734,18 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   const onTaskRequeued = options.db
     ? createResumePumpHandoff({ db: options.db, getTaskService: () => taskService })
     : undefined;
+  // 交接链装配（wall-clock-rebirth）：复核壳在外 —— 超墙钟的行到不了交接泵。
+  //   基线快照在**对账起跑前**的这一拍拍下（原始 startedAt / timeout_ms 只在 pre-reconcile
+  //   的 running 行上）；两个对账调用点（instanceLoader / orphanReconcile）共用这一把尺。
+  const guardedTaskRequeued =
+    options.db && onTaskRequeued
+      ? createWallClockResumeHandoff({
+          db: options.db,
+          handoff: onTaskRequeued,
+          logger,
+          ...(options.storage ? { storage: options.storage } : {}),
+        })
+      : undefined;
   /**
    * 孤儿任务的执行现场目录（cwd）—— **一个口径，两处用**（开机对账 / 进副本读口）。
    *
@@ -674,7 +794,9 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
           ...(options.storage?.syncTaskProjection
             ? { syncLedger: options.storage.syncTaskProjection }
             : {}),
-          ...(onTaskRequeued ? { onTaskRequeued } : {}),
+          // 墙钟复核壳（wall-clock-rebirth）：enter 侧对账与开机对账共用同一把尺 ——
+          //   超墙钟的 running 行到不了交接泵，在复核壳里落 failed + 清续接标记。
+          ...(guardedTaskRequeued ? { onTaskRequeued: guardedTaskRequeued } : {}),
         }),
         pathExists: nodePathExists,
       })
@@ -1131,7 +1253,9 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         ...(options.storage?.syncTaskProjection
           ? { syncLedger: options.storage.syncTaskProjection }
           : {}),
-        ...(onTaskRequeued ? { onTaskRequeued } : {}),
+        // 墙钟复核壳（wall-clock-rebirth）：超墙钟的 running 行不再交交接泵重生
+        //   （对账起跑前已拍快照，复核壳在 boot.ts 顶定义、闭包持既有 handoff）。
+        ...(guardedTaskRequeued ? { onTaskRequeued: guardedTaskRequeued } : {}),
         logger,
       })
         .then((result) => {
