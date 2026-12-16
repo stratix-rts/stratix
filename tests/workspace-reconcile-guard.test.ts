@@ -312,6 +312,41 @@ describe('跨重启对账 · 规则③（孤儿 worktree ⇒ 回收建议清单�
 });
 
 // ============================================================================
+// 探测预算耗尽：未探测 ≠ 没痕迹 —— 预算外的在途工作区不得静默判死
+// ============================================================================
+
+describe('跨重启对账 · 探测预算耗尽（未探测 ⇒ 不得当成「确认无痕迹」判死）', () => {
+  it('预算耗尽 ⇒ 未探测的在途工作区按「有痕迹」走打捞；台账不判死', async () => {
+    const fixture = await createFixture();
+    // 先认领一个干净工作区把探测预算烧掉（登记处按认领顺序记账 ⇒ 它先被探）；
+    // 给它一个活进程 ⇒ 它本身落「一致」，不混入判死/打捞断言，只负责烧预算。
+    await claimWorkspace(fixture.repo, fixture.dataDir, 'task_budgetfill');
+    upsertTask(fixture.db, taskRow({ id: 'task_budgetfill', status: 'running' }));
+    // 预算外的在途工作区：盘上真有未提交改动，但预算耗尽探不到它。
+    const beyond = await claimWorkspace(fixture.repo, fixture.dataDir, 'task_beyond');
+    await fs.promises.writeFile(path.join(beyond.directory, 'tracked.txt'), '改了一半\n', 'utf8');
+    upsertTask(fixture.db, taskRow({ id: 'task_beyond', status: 'running' }));
+
+    const report = await reconcile(fixture, {
+      maxWorkspaceProbes: 1,
+      listLiveWorkers: async () => [{ taskId: 'task_budgetfill', sessionId: 'sess-1', pid: 4242 }],
+    });
+
+    // 夹具自证：预算被填充者烧掉，填充者本身落「一致」。
+    expect(report.plan.consistent.map((item) => item.taskId)).toEqual(['task_budgetfill']);
+    // ① 未探测的不得被判死（「未探测」不能冒充「确认无痕迹」）。
+    expect(report.plan.deaths.map((item) => item.taskId)).toEqual([]);
+    // ② 按「有痕迹」处理 ⇒ 走打捞（不静默判死），原因码如实标「证据未知」。
+    const rescued = report.plan.rescues.find((item) => item.taskId === 'task_beyond');
+    expect(rescued?.reason).toBe('work_evidence_unknown');
+    expect(report.ledgerDead).toEqual([]);
+    // ③ 台账那条记录仍是在途态（判死会毁掉既有通道的后续判定）。
+    const ledger = await readWorkspaceLedger(fixture.dataDir);
+    expect(ledger.find((record) => record.taskId === 'task_beyond')?.state).toBe('active');
+  });
+});
+
+// ============================================================================
 // 会话级托管确认：托管的 worker 进程随会话退出即销毁
 // ============================================================================
 
