@@ -698,6 +698,10 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
         ((missionId: string, title: string) => {
           mission.applyGeneratedTitle(missionId, title);
         }),
+      // 通道病自动改道「真换道」（@since task_1797474456779_50）：编组域窄口 ——
+      //   派单 / 取活入口扫到「待复核且等改道」的编组时，把编组拉回 running（既有 reopen 路径）
+      //   并留一条审计检查点。写权仍只有 core 的 mission manager 一处。
+      missionReassign: mission,
       store,
       taskManager: task,
       // 日志口（@since task_264）：把 service 的**真实** logger 交给 task-service ——
