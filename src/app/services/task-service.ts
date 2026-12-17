@@ -117,7 +117,9 @@
  *   - 停止**不碰评估自循环**：自循环的停止仍走既有 evaluation halt（见 MCP 侧任务工具的边界说明）。
  *
  * ============ 落库口径（独立 tasks 表，与聊天审计分离）============
- * persistTask 回调随每条 task.* 事件落状态快照（queued / running / failed 的 output 都很短）；
+ * persistTask 回调随每条 task.* 事件落状态快照（queued / failed 的 output 都很短；running
+ *   自 task_1797489309069_9 起例外：60s 一拍的运行中产出尾巴快照，见 persistRunningOutputSnapshot
+ *   —— 库面读口 stratix_task_status(include_output) 在任务跑着时不再整段空窗）；
  * completed 单独走：本服务持有执行**全文输出**（transport 流式拼接），complete 时全文落库 ——
  * 状态里只存摘要（MAX_TASK_SUMMARY_LEN，见 core/task/machine.summarizeTaskOutput），
  * 全文只在 SQLite。fire-and-forget：落库失败记日志，不绑架任务执行回路（与 035 同一口径）。
@@ -429,6 +431,7 @@ import {
   buildTaskWorkspaceBlock,
   extractGeneratedTaskTitle,
   extractPlanDraft,
+  MAX_TASK_SUMMARY_LEN,
   silentExitFailureText,
   taskErrorText,
 } from '@stratix/task-engine';
@@ -3863,6 +3866,31 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     return tasks.find((task) => task.id === taskId) ?? null;
   };
 
+  /**
+   * 运行中产出快照落库（@since task_1797489309069_9，SPEC D2「运行中 output 实时可见」）。
+   *
+   * what：任务运行期间把「截至此刻的累计产出」写进持久层（status 仍 'running'）——
+   *   此前 output 列在 running 期恒空串（只有终态才落），库面读口（MCP
+   *   stratix_task_status include_output:true 走 readTaskOutputFromDatabase）整段空窗。
+   * 口径：
+   *   - **尾部优先**：产出超过 MAX_TASK_SUMMARY_LEN 码点时留**尾**（slice 掉头部）——
+   *     与 output_tail / 实时 tail 视图同一取向：「现在干到哪了」在最末尾，截头只剩铺垫；
+   *   - **节流由调用方锚定**：只在「输出活动」既有节流拍（OUTPUT_ACTIVITY_EVENT_INTERVAL_MS）
+   *     上被调，不另立时钟 —— 落库频率与会话埋点同拍，起步窗口内同样不落；
+   *   - **终态让路**：落库前重读 core 当前快照 —— 已被收尾路径改判（completeTask /
+   *     failTask 的全文 / 原因已落）⇒ 不落（绝不拿旧摘要盖掉终态真相）；
+   *   - fire-and-forget（persist 抛错只记日志），不给执行回路添任何 await。
+   */
+  const persistRunningOutputSnapshot = (taskId: string, accumulated: string): void => {
+    const current = coreTaskById(taskId);
+    if (!current || current.status !== 'running') return;
+    const tail =
+      accumulated.length > MAX_TASK_SUMMARY_LEN
+        ? accumulated.slice(accumulated.length - MAX_TASK_SUMMARY_LEN)
+        : accumulated;
+    persist({ ...taskEventToRecord(current), output: tail });
+  };
+
   // ==========================================================================
   // 拉取式任务：认领 / 软预留 / 租约（SAC A1）
   // ==========================================================================
@@ -5011,6 +5039,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           ) {
             lastOutputActivityAt = now;
             recorder.step(taskId, '输出活动', `累计输出 ${output.length} 字`);
+            // 运行中产出快照落库（@since task_1797489309069_9，SPEC D2）：同一节流拍。
+            persistRunningOutputSnapshot(taskId, output);
           }
           continue;
         }
@@ -6454,6 +6484,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       if (now - lastOutputActivityAt < OUTPUT_ACTIVITY_EVENT_INTERVAL_MS) return;
       lastOutputActivityAt = now;
       recorder.step(task.id, '输出活动', `累计输出 ${accumulated.length} 字`);
+      // 运行中产出快照落库（@since task_1797489309069_9，SPEC D2）：同一节流拍 ——
+      //   首发 + steer 续轮两条回路都经这里，读口运行中可见（两处调用点零改动）。
+      persistRunningOutputSnapshot(task.id, accumulated);
     };
 
     /**
@@ -6919,6 +6952,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     // 计划全文与原指令都取**持久记录**里的那份（重启后不靠 core 快照拼凑）。
     const plan = entry.plan;
     const resumeTask: CharacterTask = { ...task, prompt: entry.prompt };
+    /**
+     * 续段的运行中产出快照落库锚（@since task_1797489309069_9，SPEC D2）：与首发
+     *   「输出活动」同一间隔口径（60s 最多一拍），起步窗口同样不落（短续段零额外落库）。
+     */
+    let lastProgressPersistAt = Date.now();
+    const noteContinuationProgress = (accumulated: string): void => {
+      const now = Date.now();
+      if (now - lastProgressPersistAt < OUTPUT_ACTIVITY_EVENT_INTERVAL_MS) return;
+      lastProgressPersistAt = now;
+      persistRunningOutputSnapshot(task.id, accumulated);
+    };
     const prompt =
       sessionId !== null
         ? TASK_APPROVAL_RESUME_PROMPT
@@ -6989,6 +7033,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         if (event.type === 'message') {
           output += event.text;
           emitChunk(task.characterId, event.text);
+          noteContinuationProgress(output); // 运行中产出快照落库（@since task_1797489309069_9，D2）
           continue;
         }
         if (event.type === 'session') sawSessionEvent = true;
