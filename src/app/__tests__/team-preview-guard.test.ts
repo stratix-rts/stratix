@@ -2,7 +2,10 @@
 
 import {
   createTeamPreviewService,
+  TEAM_GUARDRAIL_FACTS,
+  TEAM_ROLE_FACTS,
   TeamPreviewError,
+  teamRoleLabel,
   type TeamPreviewContext,
   type TeamPreviewServiceOptions,
   type TeamPreview,
@@ -12,6 +15,15 @@ import {
   matchTeamIntent,
   type TeamTemplateId,
 } from '../services/team-intent-matcher';
+import {
+  createAlignedTeamPlanPort,
+  teamPlanFormationDrift,
+} from '../main/team-formation-alignment';
+import type {
+  TeamOnboardingExecutionResult,
+  TeamOnboardingPlan,
+  TeamOnboardingPlanPort,
+} from '../../hud/components/team-onboarding/team-onboarding';
 
 /** 构造一个名册角色视图（服务只读 id/name/agentKind/instanceId）。 */
 function rosterChar(id: string, name: string, kind = 'dsh', instanceId = 'wsp_demo'): {
@@ -272,5 +284,152 @@ describe('一句话建队 · 队形与护栏随模板变（R2）', () => {
     expect(result.match.spec.size).toBe(2);
     expect(result.match.spec.seats.map((s) => s.role)).toEqual(['worker', 'reviewer']);
     expect(Object.keys(result.match.spec.guardrailExtras)).toEqual(['reworkStopPolicy']);
+  });
+});
+
+// ============================================================================
+// ④ 三入口单一事实源（G4 收敛 · task_1797523673479_7）
+//    · 预览链的护栏数值 / 队形标签逐字取自**共用事实源**（不再自带一份口径）；
+//    · (c) 首启/建档向导那条链在**接线层**消费同一份事实源：对齐则放行（自循环不回归），
+//      漂移则当场拒（护栏不上线）。
+// ============================================================================
+
+/** 名册内执行链的一份计划（形状与 app/services/team-plan.ts 产出一致）。 */
+function planFixture(patch: Partial<TeamOnboardingPlan> = {}): TeamOnboardingPlan {
+  const member = (role: 'lead' | 'implementer' | 'reviewer', name: string) => ({
+    role, characterId: `char_${role}`, characterName: name, unitId: `unit_char_${role}`, unitName: name,
+  });
+  return {
+    version: 1,
+    planId: 'plan_1',
+    status: 'draft',
+    goal: '把登录页重做一遍',
+    instanceId: 'wsp_sandbox',
+    activeDriver: '老周',
+    lead: member('lead', '老周'),
+    implementer: member('implementer', '小周'),
+    reviewer: member('reviewer', '阿周'),
+    subtasks: [],
+    guardrails: {
+      maxAttempts: TEAM_GUARDRAIL_FACTS.maxReworkRounds,
+      timeoutMs: TEAM_GUARDRAIL_FACTS.timeoutMs,
+      maxOutputEvents: TEAM_GUARDRAIL_FACTS.maxOutputEvents,
+      wipLimit: TEAM_GUARDRAIL_FACTS.wipLimit,
+      verificationCommands: ['npm test'],
+      mergeAndBudgetConfirmedBy: '老周',
+      selfMergeAllowed: false,
+      sharedBudgetAcrossAttempts: true,
+    },
+    stopContract: {
+      capability: 'evaluation-halt',
+      httpEndpoint: TEAM_GUARDRAIL_FACTS.haltEndpoint,
+      serviceMethod: 'EvalOptimizeLoopService.haltForTask',
+      guarantees: [],
+    },
+    creationSteps: [],
+    ...patch,
+  };
+}
+
+describe('一句话建队 · 三入口单一事实源（G4）', () => {
+  test('预览链的护栏数值逐字取自共用事实源（预览不再自带一份口径）', () => {
+    const h = buildHarness();
+    const preview = h.service.preview('做完自己改到通过为止', 'wsp_demo');
+    // 共有项：与事实源逐字相同。
+    expect(preview.guardrails.timeoutMs).toBe(TEAM_GUARDRAIL_FACTS.timeoutMs);
+    expect(preview.guardrails.maxOutputEvents).toBe(TEAM_GUARDRAIL_FACTS.maxOutputEvents);
+    expect(preview.guardrails.wipLimit).toBe(TEAM_GUARDRAIL_FACTS.wipLimit);
+    expect(preview.guardrails.singleDriver).toBe(TEAM_GUARDRAIL_FACTS.singleDriver);
+    expect(preview.guardrails.haltEndpoint).toBe(TEAM_GUARDRAIL_FACTS.haltEndpoint);
+    expect(preview.guardrails.verificationStopCondition)
+      .toContain(TEAM_GUARDRAIL_FACTS.verificationStopCondition);
+    // 返修轮次：评估-优化模板吃满事实源的值；其余模板不另计轮次。
+    expect(preview.guardrails.maxReworkRounds).toBe(TEAM_GUARDRAIL_FACTS.maxReworkRounds);
+    const other = h.service.preview('按步骤来：先调研再实现', 'wsp_demo');
+    expect(other.guardrails.maxReworkRounds).toBe(0);
+  });
+
+  test('队形角色位标签逐字等于共用词表（四类模板的 roleLabel 都不许自己写一份）', () => {
+    for (const spec of Object.values(TEAM_TEMPLATE_SPECS)) {
+      for (const seat of spec.seats) {
+        expect(seat.roleLabel).toBe(teamRoleLabel(seat.role));
+      }
+    }
+    // 词表覆盖三条入口用到的全部角色位（名册内执行链的别名也在表里）。
+    expect(TEAM_ROLE_FACTS.map((fact) => fact.label)).toEqual(['编排者', '工人', '复核者']);
+    expect(TEAM_ROLE_FACTS.map((fact) => fact.rosterRole)).toEqual(['lead', 'implementer', 'reviewer']);
+  });
+
+  test('(c) 名册内执行链的计划与事实源一致 ⇒ 放行，execute 照旧被调用（自循环不回归）', async () => {
+    const execute = jest.fn(async (): Promise<TeamOnboardingExecutionResult> => ({
+      planId: 'plan_1',
+      instanceId: 'wsp_sandbox',
+      idempotencyKey: 'idem-1',
+      status: 'succeeded',
+      steps: [],
+      parentMissionId: 'ms_parent',
+      childMissionIds: {},
+      taskId: 'task_1',
+      workspace: null,
+      evaluation: { loopId: 'loop_1', status: 'running' },
+      resumeFrom: null,
+      failedStep: null,
+      failedKey: null,
+      error: null,
+      journalPersistence: 'memory-only',
+    }));
+    const inner: TeamOnboardingPlanPort = {
+      create: jest.fn(async () => planFixture()),
+      execute: execute as unknown as TeamOnboardingPlanPort['execute'],
+    };
+    const aligned = createAlignedTeamPlanPort(inner);
+    const plan = await aligned.create({
+      goal: '把登录页重做一遍',
+      instanceId: 'wsp_sandbox',
+      leadCharacterId: 'char_lead',
+      verificationCommands: ['npm test'],
+    });
+    expect(plan.planId).toBe('plan_1');
+    expect(teamPlanFormationDrift(plan)).toEqual([]);
+    // execute 面原样透传 ⇒ 评估-优化自循环的触发不受影响。
+    await aligned.execute(plan, { allowedPaths: ['src/**'] });
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  test('(c) 计划与事实源漂移 ⇒ 当场拒（护栏不上线），且不执行', async () => {
+    const execute = jest.fn();
+    const inner: TeamOnboardingPlanPort = {
+      create: jest.fn(async () => planFixture({
+        guardrails: {
+          maxAttempts: TEAM_GUARDRAIL_FACTS.maxReworkRounds + 5,
+          timeoutMs: TEAM_GUARDRAIL_FACTS.timeoutMs,
+          maxOutputEvents: TEAM_GUARDRAIL_FACTS.maxOutputEvents,
+          wipLimit: TEAM_GUARDRAIL_FACTS.wipLimit,
+          verificationCommands: ['npm test'],
+          mergeAndBudgetConfirmedBy: '老周',
+          selfMergeAllowed: false,
+          sharedBudgetAcrossAttempts: true,
+        },
+      })),
+      execute: execute as unknown as TeamOnboardingPlanPort['execute'],
+    };
+    const aligned = createAlignedTeamPlanPort(inner);
+    await expect(aligned.create({
+      goal: '把登录页重做一遍',
+      instanceId: 'wsp_sandbox',
+      leadCharacterId: 'char_lead',
+      verificationCommands: ['npm test'],
+    })).rejects.toThrow(/护栏不上线/);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  test('(c) 队形角色位与共用词表不一致（实施=复核）⇒ 同样拒（不许自批自己）', () => {
+    const plan = planFixture();
+    const drift = teamPlanFormationDrift({
+      ...plan,
+      reviewer: { ...plan.reviewer, role: 'implementer' },
+    });
+    expect(drift.length).toBeGreaterThan(0);
+    expect(drift.some((item) => item.field.includes('reviewer.role'))).toBe(true);
   });
 });

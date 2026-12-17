@@ -1,10 +1,12 @@
 /**
- * 集成测试：一句话建队②（M2 · task_1797429771733_1）—— **真总线闭环**：
- *   HUD 建队派出的 `character.create` 命令 ⇒ 真 core runtime ⇒ 角色落名册 + 战场出现单位 ⇒ 能接单。
+ * 集成测试：一句话建队的**真总线闭环**（M2 · G4 三入口收敛 · task_1797523673479_7）。
  *
- * why 要这一段：HUD 侧的断言只到「派出了什么命令」；队伍**真的在基地可见、真的能接单**
- *   是 core 的行为，但**接线**（HUD 的命令 ↔ core 的 character.create）必须有人证。
- *   本文件把两端接起来验：命令经 core/bus 真跑一遍，看 WorldState。
+ *   预览链（队形 / 护栏 / 派发命令的**事实源**）⇒ 显式确认 ⇒ 真 core runtime
+ *   ⇒ 角色落名册 + 战场出现单位 ⇒ 能接单。
+ *
+ * why 换掉了旧版：旧版验的是「HUD 自己解析人数/职责 → 自己造 character.create」那条
+ *   **手写**路径 —— G4 收敛后那条路径已删（命令面板不再造命令，队形只有后端那一份）。
+ *   现在验的是同一件事（队伍在基地可见、真的能接单），但队形与拟名由**那一份**事实源算。
  *
  * 隔离：resetBus + 每例新建 store（与 core 侧用例同一口径，不打桩总线）。
  */
@@ -15,8 +17,13 @@ import { createCoreRuntime } from '../../core/runtime';
 import { createStore } from '../../core/store';
 import type { WorldState } from '../../core/types';
 
-import { parseTeamRequest } from '../services/team-request-parser';
-import { buildTeamPlan } from '../../hud/lib/team-builder';
+import {
+  createTeamPreviewService,
+  type TeamPreviewContext,
+  type TeamPreviewServiceOptions,
+} from '../services/team-preview-service';
+
+const INSTANCE = 'wsp_sandbox';
 
 function emptyState(): WorldState {
   return {
@@ -30,84 +37,143 @@ function emptyState(): WorldState {
   };
 }
 
-function teamCommands(sentence: string, state: WorldState | null) {
-  const parsed = parseTeamRequest(sentence);
-  if (!parsed.ok) throw new Error(`解析应当成功：${sentence}（${parsed.code}）`);
-  const plan = buildTeamPlan(parsed.request, state);
-  return plan;
+interface Harness {
+  readonly store: ReturnType<typeof createStore>;
+  readonly stop: () => void;
+  readonly off: () => void;
+  readonly service: ReturnType<typeof createTeamPreviewService>;
 }
 
-describe('一句话建队 · 真总线闭环', () => {
+/**
+ * 起一台真 core runtime，并把预览服务的写面接到**真总线**上
+ * （character.create / mission.create 都是既有 core 命令，不是新造的命令）。
+ */
+function bootHarness(): Harness {
+  resetBus();
+  const store = createStore(emptyState());
+  const runtime = createCoreRuntime({ store });
+  const off = onState(() => undefined);
+  const stop = runtime.start();
+
+  const options: TeamPreviewServiceOptions = {
+    characters: {
+      createCharacter: (input) => {
+        emitCommand({
+          type: 'character.create',
+          name: input.name,
+          agentKind: input.agentKind,
+          skinId: input.skinId,
+          persona: input.persona,
+        });
+        const created = store.getState().characters.find((character) => character.name === input.name);
+        return created
+          ? { ok: true as const, character: { id: created.id, name: created.name } }
+          : { ok: false as const, code: 'create-rejected' };
+      },
+    },
+    missions: {
+      createMission: (input) => {
+        emitCommand({
+          type: 'mission.create',
+          title: input.title,
+          unitIds: [...input.unitIds],
+          brief: input.brief,
+          priority: input.priority,
+        });
+        const created = store.getState().missions.find((mission) => mission.title === input.title);
+        return created ? { id: created.id } : null;
+      },
+    },
+    getContext: (): TeamPreviewContext => ({
+      characters: store.getState().characters,
+      activeDriver: '老周',
+    }),
+  };
+
+  // 名册里先有一个既有角色（老周）—— 预览侧要名册才给建队（并从名册查重拟名）。
+  emitCommand({ type: 'character.create', name: '老周', agentKind: 'dsh', skinId: 'fx-01' });
+
+  return { store, stop, off, service: createTeamPreviewService(options) };
+}
+
+describe('一句话建队 · 真总线闭环（预览 → 确认）', () => {
   afterEach(() => {
     resetBus();
   });
 
-  test('建队 ⇒ 角色进名册 + 战场出现对应单位（基地可见）', () => {
-    resetBus();
-    const store = createStore(emptyState());
-    const runtime = createCoreRuntime({ store });
-    const seen: WorldState[] = [];
-    const off = onState((state) => { seen.push(state); });
-    const stop = runtime.start();
+  test('预览零写；确认后角色进名册 + 战场出现对应单位（基地可见）', async () => {
+    const h = bootHarness();
+    const before = h.store.getState().characters.length;
 
-    const plan = teamCommands('帮我建一个三人开发队，负责前端', null);
-    for (const command of plan.commands) emitCommand(command);
-    stop();
-    off();
+    const preview = h.service.preview('按步骤来：先调研再实现', INSTANCE);
+    // 预览零写。
+    expect(h.store.getState().characters).toHaveLength(before);
+    // 队形随模板变（顺序链 = 编排者 + 工人）。
+    expect(preview.members.map((member) => member.role)).toEqual(['orchestrator', 'worker']);
 
-    const state = store.getState();
-    expect(state.characters).toHaveLength(3);
+    const result = await h.service.confirm(preview.previewId, {
+      confirmed: true,
+      instanceId: INSTANCE,
+      driverId: preview.guardrails.confirmedBy,
+      idempotencyKey: 'idem-1',
+    });
+    expect(result.status).toBe('succeeded');
+    expect(result.characterIds).toHaveLength(2);
+
+    const state = h.store.getState();
+    expect(state.characters).toHaveLength(before + 2);
     // 战场单位：每个角色一个投影单位（core/character/unit-projection.ts）。
     const unitIds = state.units.map((unit) => unit.id);
     for (const character of state.characters) {
       expect(unitIds).toContain(`${CHARACTER_UNIT_ID_PREFIX}${character.id}`);
     }
-    // 广播次数 = 命令条数（每条 character.create 各写一次 store）。
-    //   why 不是 1：core 的「一次用户操作只打一次 state」说的是**一条命令**写一次；
-    //   建队是多条命令 ⇒ 多次全量广播。次数**有界**（人数上限 8 ⇒ ≤8 次），
-    //   且 WorldState 本身有界 ⇒ 不构成 perf 风险（详见报告的诚实清单）。
-    expect(seen.length).toBe(3);
-    // 每次广播里都已含新角色（最后一次广播即全量真相）。
-    expect(seen[seen.length - 1]?.characters).toHaveLength(3);
+    // 编组任务真立起来了（mission.create 走真总线）。
+    expect(result.missionId).not.toBeNull();
+    expect(state.missions.some((mission) => mission.id === result.missionId)).toBe(true);
+
+    h.stop();
+    h.off();
   });
 
-  test('建出来的角色能接单（task.assign 落到它自己的队列）', () => {
-    resetBus();
-    const store = createStore(emptyState());
-    const runtime = createCoreRuntime({ store });
-    const stop = runtime.start();
-
-    const plan = teamCommands('帮我建一个两人队，负责前端和后端', null);
-    for (const command of plan.commands) emitCommand(command);
-
-    const character = store.getState().characters[0];
-    expect(character).toBeTruthy();
-    emitCommand({
-      type: 'task.assign',
-      characterId: character?.id ?? '',
-      prompt: '把首页改版做完',
+  test('建出来的角色能接单（task.assign 落到它自己的队列）', async () => {
+    const h = bootHarness();
+    const preview = h.service.preview('几件事一起干：三个页面同时开工', INSTANCE);
+    const result = await h.service.confirm(preview.previewId, {
+      confirmed: true,
+      instanceId: INSTANCE,
+      driverId: preview.guardrails.confirmedBy,
+      idempotencyKey: 'idem-2',
     });
-    stop();
+    expect(result.status).toBe('succeeded');
 
-    const tasks = store.getState().tasks ?? [];
-    expect(tasks.some((task) => task.characterId === character?.id)).toBe(true);
+    const characterId = result.characterIds[0] as string;
+    emitCommand({ type: 'task.assign', characterId, prompt: '把首页改版做完' });
+    h.stop();
+    h.off();
+
+    const tasks = h.store.getState().tasks ?? [];
+    expect(tasks.some((task) => task.characterId === characterId)).toBe(true);
   });
 
-  test('再建一次同名队 ⇒ HUD 侧按名册现状换名 ⇒ 名册里 6 个角色且不重名', () => {
-    resetBus();
-    const store = createStore(emptyState());
-    const runtime = createCoreRuntime({ store });
-    const stop = runtime.start();
+  test('再建一次同名队 ⇒ 预览侧按名册现状换名 ⇒ 名册里不重名', async () => {
+    const h = bootHarness();
+    const first = h.service.preview('几件事一起干：三个页面同时开工', INSTANCE);
+    await h.service.confirm(first.previewId, {
+      confirmed: true, instanceId: INSTANCE, driverId: first.guardrails.confirmedBy, idempotencyKey: 'idem-3',
+    });
+    const before = h.store.getState().characters.length;
 
-    const first = teamCommands('帮我建一个三人开发队，负责前端', store.getState());
-    for (const command of first.commands) emitCommand(command);
-    // 第二次建队：HUD 读**当前名册**（真实状态）⇒ 名字换掉 ⇒ 不撞 core 的重名守门。
-    const second = teamCommands('帮我建一个三人开发队，负责前端', store.getState());
-    for (const command of second.commands) emitCommand(command);
-    stop();
+    // 第二次建队：预览服务读**当前名册** ⇒ 拟名换掉 ⇒ 不撞 core 的重名守门。
+    const second = h.service.preview('几件事一起干：三个页面同时开工', INSTANCE);
+    const secondResult = await h.service.confirm(second.previewId, {
+      confirmed: true, instanceId: INSTANCE, driverId: second.guardrails.confirmedBy, idempotencyKey: 'idem-4',
+    });
+    expect(secondResult.status).toBe('succeeded');
+    h.stop();
+    h.off();
 
-    const names = store.getState().characters.map((character) => character.name);
+    const names = h.store.getState().characters.map((character) => character.name);
     expect(new Set(names).size).toBe(names.length);
-    expect(names).toHaveLength(6);
+    expect(names).toHaveLength(before + second.members.length);
   });
 });
