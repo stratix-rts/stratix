@@ -174,21 +174,32 @@ def test_illegal_entries_are_not_derived():
 
 
 def test_explicit_entries_kept_verbatim_and_in_order():
-    """显式条目原样保序（既有行为零改动），派生条目追加在后面。"""
+    """显式条目原样保序（既有行为零改动），派生条目追加在后面。
+
+    尾段顺序：派生的 __tests__ 白名单在前，自评目录缺省条目（docs/rubric/**）在最后
+    （task_1797477898078_3）。
+    """
     explicit = ["src/stratix-gateway/service/__tests__", "src/app/services"]
     args, _ = run_assign(explicit)
     assert args["allowedPaths"][:len(explicit)] == explicit, args["allowedPaths"]
-    assert args["allowedPaths"][len(explicit):] == ["src/app/__tests__"], args["allowedPaths"]
+    assert args["allowedPaths"][len(explicit):] == ["src/app/__tests__", "docs/rubric/**"], \
+        args["allowedPaths"]
 
 
 # --- b) 显式行为不变 --------------------------------------------------------
 
 def test_contract_unchanged_when_nothing_derivable():
-    """b) 无可派生条目时，合同 allowedPaths 与旧逻辑逐字一致。"""
+    """b) 无可派生条目时，合同 allowedPaths 除自评目录缺省条目外与旧逻辑逐字一致。
+
+    自评目录缺省条目（task_1797477898078_3）**不属于 __tests__ 派生**：它是合同面的
+    独立缺省 —— 合同没显式列 docs/rubric 时补一条 docs/rubric/**，让 worker 按仓内
+    惯例写的自评不被写范围判越界。派生的语义逐字不变（无可派生条目 ⇒ 派生段仍为空）。
+    """
     explicit = ["src/stratix-gateway/service/__tests__", "src/core/theme/__tests__/x.test.ts"]
     args, stdout = run_assign(explicit)
-    assert args["allowedPaths"] == explicit, args["allowedPaths"]
+    assert args["allowedPaths"] == explicit + ["docs/rubric/**"], args["allowedPaths"]
     assert "allowed_paths (derived): none" in stdout, stdout
+    assert "allowed_paths (rubric default): docs/rubric/**" in stdout, stdout
 
 
 def test_forbidden_paths_are_untouched():

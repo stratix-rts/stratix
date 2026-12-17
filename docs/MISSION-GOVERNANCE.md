@@ -45,6 +45,30 @@
 任务级守卫会打死正常流（验收探针自己的分支从不并回 master）——
 所以判据只问**编组收尾**，且只问「交付是否已并入 master」这一件事。
 
+## 父会话复核：自评（docs/rubric/agent_*.md）纳入交付证据链（task_1797477898078_3）
+
+**口径**：父会话复核一条交付时，除了看门禁（G1–G5）结果、门禁 G2 的写范围审计
+与本文件 §口径 的交付血统，还要读 worker 的**自评**（`docs/rubric/agent_*.md`）——
+它是交付证据链的一环。
+
+- **为什么是一环**：自评是 worker 对「做了什么、证据在哪、哪些没做到」的成文交代；
+  复核人只看 diff 容易漏掉「未做到的部分」（复现命令、已知缺口、越界自查），
+  自评正是那段交代。它进的是**证据**链，不是**裁决**链。
+- **自评不替代门禁**：自评写得再好也不能把红门禁翻绿 —— 门禁全绿才算过、
+  门禁失败 ⇒ 任务 failed 的语义逐字不变。自评缺失、或自评与门禁结论矛盾时，
+  **以门禁为准**，并把矛盾写进复核意见。
+- **不降低任何验收标准**：复核口径（门禁全绿 + 血统在基线上 + 写范围无越界）
+  一条不减；自评只增加「要读什么」，不增加「可以放过什么」。
+- **配套（合同面）**：派单合同缺省放行 `docs/rubric/**`
+  （`scripts/stratix-dispatch.py` 的 `deriveDefaultRubricSelfEvalPaths`）——
+  worker 按仓内惯例把自评写进 `docs/rubric/agent_*.md` 时，不再被写范围判越界；
+  合同 `forbiddenPaths` 压住自评目录时该缺省**不放行**（forbidden 压制优先）。
+- **不取消升档留痕**：门禁层（G1，`src/app/services/delivery-gate-service.ts` 的
+  `findProtectedPathHits`）照旧按改动清单判受保护路径命中 ⇒ 双写 high risk +
+  `riskEscalated`；G2 审计的 `protectedPathHits` 只记「合同没授权却碰了」的命中
+  （合同放行后不记，见 `src/app/__tests__/task-delivery-protected-path.test.ts`
+  的边界用例）。缺省放行只把「自评」从**越界**变成**授权改动**，不取消任何升档证据。
+
 ## 血统重评（合并后自动关单 · mission_1797347877314_48 R3）
 
 **事故（2026-12-15，mission_1797332780639_117）**：交付任务 completed 那一刻编组任务落

@@ -639,6 +639,131 @@ def test_unclassified_and_dir_scoped_still_cover_together():
     assert violations == [], violations
 
 
+
+# --- ⑥ 自评目录缺省放行（task_1797477898078_3）-----------------------------
+
+def run_assign_capturing(argv: list[str]) -> tuple[int, str, str, list[tuple[str, dict]]]:
+    """跑一次真实 assign 并抓住 MCP 调用的工具名与入参（派单流程级钉子用）。
+
+    discover 换哨兵地址、call 换假实现：不发真实请求、零副作用 ——
+    只为观察「合同装配出的 allowedPaths 到底长什么样」。
+    """
+    calls: list[tuple[str, dict]] = []
+
+    def fake_call(base, tool, args, timeout=90):
+        calls.append((tool, args))
+        return {}
+
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with mock.patch.object(dispatch, "discover", lambda: "local://mcp"):
+        with mock.patch.object(dispatch, "call", fake_call):
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = dispatch.main(argv)
+    return code, stdout.getvalue(), stderr.getvalue(), calls
+
+
+def assigned_allowed_paths(calls: list[tuple[str, dict]]) -> list[str]:
+    """从派单调用里取出实际送出的 allowedPaths（没派出去 ⇒ 空表）。"""
+    for tool, args in calls:
+        if tool == "stratix_task_assign":
+            return list(args.get("allowedPaths") or [])
+    return []
+
+
+def test_rubric_default_is_appended_when_not_explicitly_listed():
+    """⑥-① 未显式列 rubric ⇒ 缺省含 docs/rubric/**（纯函数 + 派单流程级）。
+
+    why 有这一条：worker 的自评按仓内惯例落 docs/rubric/agent_*.md，
+    合同没显式列 docs/rubric 时，那份自评会被写范围判越界 ⇒ 好交付被冤杀。
+    """
+    assert dispatch.deriveDefaultRubricSelfEvalPaths(["src/app"], []) == ["docs/rubric/**"]
+    # 缺省条目按既有尾缀 glob 折叠语义覆盖自评文件（同把尺，不另造判定）。
+    assert dispatch.find_uncovered_deliverables(
+        "- `docs/rubric/agent_task_x.md`", ["docs/rubric/**"]) == []
+    # 派单流程级：实际送出的 allowedPaths 含该缺省条目。
+    spec_file = prompt_file("合同正文（不点名标识符）。\n")
+    try:
+        code, _stdout, stderr, calls = run_assign_capturing([
+            "assign", "--instance", "wsp_test", "--character", "character_test",
+            "--prompt-file", spec_file,
+            "--allowed-path", "src/app",
+            "--verification-command", "npm test",
+        ])
+        assert code == 0, f"退出码 {code}（预期 0），stderr={stderr}"
+        allowed = assigned_allowed_paths(calls)
+        assert "docs/rubric/**" in allowed, allowed
+        # 自评缺省条目不进 __tests__ 派生（派生只吃显式条目）。
+        assert "docs/rubric/__tests__" not in allowed, allowed
+    finally:
+        os.unlink(spec_file)
+
+
+def test_rubric_default_is_not_duplicated_when_explicitly_listed():
+    """⑥-② 显式列过 ⇒ 不重复追加（幂等：含更宽的父目录也算列过）。"""
+    for explicit in (["docs/rubric"], ["docs/rubric/**"], ["docs"], ["docs/**"], ["**"]):
+        assert dispatch.deriveDefaultRubricSelfEvalPaths(explicit, []) == [], explicit
+    # 派单流程级：显式列过自评目录时，送出清单里该条目只出现一次。
+    spec_file = prompt_file("合同正文（不点名标识符）。\n")
+    try:
+        code, _stdout, stderr, calls = run_assign_capturing([
+            "assign", "--instance", "wsp_test", "--character", "character_test",
+            "--prompt-file", spec_file,
+            "--allowed-path", "docs/rubric",
+            "--verification-command", "npm test",
+        ])
+        assert code == 0, f"退出码 {code}（预期 0），stderr={stderr}"
+        allowed = assigned_allowed_paths(calls)
+        assert allowed.count("docs/rubric") == 1, allowed
+        assert "docs/rubric/**" not in allowed, allowed
+    finally:
+        os.unlink(spec_file)
+
+
+def test_rubric_default_is_suppressed_when_forbidden_covers_it():
+    """⑥-③ forbidden 压住自评目录 ⇒ 不放行（forbidden 压制优先）。
+
+    why 连「forbidden 落在 docs/rubric 之内」也压：那种 forbidden 与补进去的
+    docs/rubric/** 撞车 ⇒ 合同自相矛盾 ⇒ 派单被拒（把默认放行变成新的冤杀）。
+    """
+    for forbidden in (["docs/rubric"], ["docs"], ["docs/**"], ["**"],
+                    ["docs/rubric/agent_x.md"]):
+        assert dispatch.deriveDefaultRubricSelfEvalPaths(["src/app"], forbidden) == [], \
+            forbidden
+    # 派单流程级：forbidden 压住 rubric 时合同里没有该缺省条目，且照常派单（零副作用）。
+    spec_file = prompt_file("合同正文（不点名标识符）。\n")
+    try:
+        code, _stdout, stderr, calls = run_assign_capturing([
+            "assign", "--instance", "wsp_test", "--character", "character_test",
+            "--prompt-file", spec_file,
+            "--allowed-path", "src/app",
+            "--forbidden-path", "docs/rubric",
+            "--verification-command", "npm test",
+        ])
+        assert code == 0, f"退出码 {code}（预期 0），stderr={stderr}"
+        allowed = assigned_allowed_paths(calls)
+        assert "docs/rubric/**" not in allowed, allowed
+        assert "stratix_task_assign" in [tool for tool, _ in calls], calls
+    finally:
+        os.unlink(spec_file)
+
+
+def test_rubric_default_keeps_existing_verdicts_and_ruler():
+    """⑥-④ 既有判定不变：别的路径逐字不变；尾缀 glob 折叠语义照旧。"""
+    # 非 rubric 路径的覆盖判定逐字不变（缺省条目不改变别的路径的结论）。
+    assert dispatch.find_uncovered_deliverables(
+        "- `src/app/x.ts`\n- `docs/notes/y.md`", ["src/app"]) == ["docs/notes/y.md"]
+    # 尾缀 glob 折叠语义照旧：docs/rubric/** 与裸 docs/rubric 覆盖判定同判。
+    assert dispatch.find_uncovered_deliverables(
+        "- `docs/rubric/a.md`\n- `docs/notes/b.md`", ["docs/rubric/**"]) == \
+        dispatch.find_uncovered_deliverables(
+        "- `docs/rubric/a.md`\n- `docs/notes/b.md`", ["docs/rubric"]) == ["docs/notes/b.md"]
+    # 自洽预检口径不变：显式条目撞 forbidden 仍判矛盾。
+    assert dispatch.find_scope_consistency_conflict(
+        ["docs/rubric/x.md"], ["docs/rubric"]) == ("docs/rubric/x.md", "docs/rubric")
+    # 派生 __tests__ 白名单口径不变（派生只吃显式条目）。
+    assert dispatch.deriveDefaultTestScopePaths(["src/app"]) == ["src/__tests__"]
+
+
 def main():
     tests = [value for name, value in sorted(globals().items())
              if name.startswith("test_") and callable(value)]

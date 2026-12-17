@@ -126,8 +126,12 @@ class DispatchTest(unittest.TestCase):
             "origin": "agent",
             "driver": "external:test",
             # 显式条目原样保留，后面追加派生的「同目录树 __tests__」缺省白名单
-            # （src/app → src/__tests__；scripts/tool.py 的 parent 是 scripts → __tests__）。
-            "allowedPaths": ["src/app", "scripts/tool.py", "src/__tests__", "__tests__"],
+            # （src/app → src/__tests__；scripts/tool.py 的 parent 是 scripts → __tests__），
+            # 最后追加自评目录缺省条目 docs/rubric/**（task_1797477898078_3：
+            # 合同面缺省放行 worker 的自评目录，forbidden 压住时该条不出现）。
+            "allowedPaths": [
+                "src/app", "scripts/tool.py", "src/__tests__", "__tests__", "docs/rubric/**",
+            ],
             "forbiddenPaths": ["src/app/secret.ts", "scripts/old.py"],
             "verificationCommands": ["npm test", "npm run typecheck"],
             "timeoutMs": 1800000,
