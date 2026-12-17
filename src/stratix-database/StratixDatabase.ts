@@ -797,18 +797,46 @@ export class StratixDatabase {
    */
   private migrateCustomAgents(): void {
     const tables = this.getTableNames();
-    if (tables.has('custom_agents')) return;
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS custom_agents (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        probe_cmd TEXT NOT NULL,
-        run_cmd_template TEXT NOT NULL,
-        output_parser TEXT NOT NULL CHECK (output_parser IN ('plain', 'json')),
-        created_at INTEGER NOT NULL
-      )
-    `);
-    log('info', 'Created custom_agents table (task_056)');
+    if (!tables.has('custom_agents')) {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS custom_agents (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          probe_cmd TEXT NOT NULL,
+          run_cmd_template TEXT NOT NULL,
+          output_parser TEXT NOT NULL CHECK (output_parser IN ('plain', 'json')),
+          created_at INTEGER NOT NULL,
+          stdin_payload INTEGER,
+          response_schema TEXT,
+          watchdog_timeout_ms INTEGER
+        )
+      `);
+      log('info', 'Created custom_agents table (task_056)');
+      return;
+    }
+    // —— P1-4（@since task_1797539918077_27）：既有表 → **纯加列**升级 ——
+    //   可空、无 DEFAULT、旧行不改写（旧行读回来三个字段缺席 = 未声明）。
+    //   **不删表重建**（重建会丢注册行 —— 注册是长期真相，不是会话内存）。
+    //   不增 schema_version：口径同 migrateTaskExecutionColumns（纯加列不占版本号）。
+    this.addCustomAgentCapabilityColumns();
+  }
+
+  /**
+   * custom_agents 三个能力列的纯加列升级（幂等；@since task_1797539918077_27 · P1-4）。
+   * 与 app/services/persistence/custom-agent-dao.ts 的兜底 DDL 同构同步改（改一处必须改另一处）。
+   */
+  private addCustomAgentCapabilityColumns(): void {
+    const columns = this.getColumnNames('custom_agents');
+    if (columns.size === 0) return;
+    if (!columns.has('stdin_payload')) {
+      this.db.exec('ALTER TABLE custom_agents ADD COLUMN stdin_payload INTEGER');
+    }
+    if (!columns.has('response_schema')) {
+      this.db.exec('ALTER TABLE custom_agents ADD COLUMN response_schema TEXT');
+    }
+    if (!columns.has('watchdog_timeout_ms')) {
+      this.db.exec('ALTER TABLE custom_agents ADD COLUMN watchdog_timeout_ms INTEGER');
+    }
   }
 
   /**

@@ -12,12 +12,16 @@
 
 import {
   CUSTOM_AGENT_OUTPUT_PARSERS,
+  CUSTOM_AGENT_WATCHDOG_DEFAULT_MS,
+  CUSTOM_AGENT_WATCHDOG_MAX_MS,
   MAX_CUSTOM_AGENT_NAME_LEN,
   MAX_CUSTOM_AGENT_CMD_LEN,
   MAX_CUSTOM_AGENTS,
   canRegisterMoreCustomAgents,
+  clampCustomWatchdogTimeoutMs,
   hasCharactersBoundToCustomKind,
   isAllowedCustomAgentCmd,
+  isCustomAgentResponseSchema,
   slugifyCustomAgentId,
   validateCustomAgentDraft,
   type CustomAgentDraft,
@@ -230,6 +234,147 @@ describe('task_056 core/custom-agent：注册草案校验', () => {
       expect(hasCharactersBoundToCustomKind(state, 'custom:myagent')).toBe(true);
       expect(hasCharactersBoundToCustomKind(state, 'custom:other')).toBe(false);
       expect(hasCharactersBoundToCustomKind(null, 'custom:myagent')).toBe(false);
+    });
+  });
+
+  describe('P1-4 能力声明校验（stdinPayload / responseSchema / watchdogTimeoutMs）', () => {
+    it('合法声明全过审：三字段进 valid draft（未声明字段不出现）', () => {
+      const schema = {
+        type: 'object',
+        properties: { answer: { type: 'string' }, score: { type: 'integer' } },
+        required: ['answer'],
+      };
+      const result = validateCustomAgentDraft(
+        validDraft({ stdinPayload: true, responseSchema: schema, watchdogTimeoutMs: 12000 })
+      );
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.draft).toEqual({
+        name: 'MyAgent',
+        id: 'myagent',
+        probeCmd: 'myagent --version',
+        runCmdTemplate: 'myagent ask {prompt}',
+        outputParser: 'plain',
+        stdinPayload: true,
+        responseSchema: schema,
+        watchdogTimeoutMs: 12000,
+      });
+    });
+
+    it('stdinPayload 非布尔拒（stdin-invalid）', () => {
+      expect(validateCustomAgentDraft(validDraft({ stdinPayload: 'yes' }))).toEqual({
+        ok: false,
+        code: 'stdin-invalid',
+      });
+      expect(validateCustomAgentDraft(validDraft({ stdinPayload: 1 }))).toEqual({
+        ok: false,
+        code: 'stdin-invalid',
+      });
+    });
+
+    it('responseSchema 白名单外拒（schema-invalid）', () => {
+      expect(validateCustomAgentDraft(validDraft({ responseSchema: 'string' }))).toEqual({
+        ok: false,
+        code: 'schema-invalid',
+      });
+      expect(
+        validateCustomAgentDraft(validDraft({ responseSchema: { type: 'alien' } }))
+      ).toEqual({ ok: false, code: 'schema-invalid' });
+      expect(
+        validateCustomAgentDraft(
+          validDraft({ responseSchema: { type: 'object', patternProperties: {} } })
+        )
+      ).toEqual({ ok: false, code: 'schema-invalid' });
+    });
+
+    it('watchdogTimeoutMs 非正数 / 非有限数拒（watchdog-invalid）；合法正数过审', () => {
+      expect(validateCustomAgentDraft(validDraft({ watchdogTimeoutMs: 0 }))).toEqual({
+        ok: false,
+        code: 'watchdog-invalid',
+      });
+      expect(validateCustomAgentDraft(validDraft({ watchdogTimeoutMs: -5 }))).toEqual({
+        ok: false,
+        code: 'watchdog-invalid',
+      });
+      expect(validateCustomAgentDraft(validDraft({ watchdogTimeoutMs: Number.NaN }))).toEqual({
+        ok: false,
+        code: 'watchdog-invalid',
+      });
+      const result = validateCustomAgentDraft(validDraft({ watchdogTimeoutMs: 1 }));
+      expect(result.ok).toBe(true);
+    });
+  });
+
+  describe('P1-4 clampCustomWatchdogTimeoutMs（口径对齐 secretref）', () => {
+    it('缺失 / 非数落默认 5000', () => {
+      expect(clampCustomWatchdogTimeoutMs(undefined)).toBe(CUSTOM_AGENT_WATCHDOG_DEFAULT_MS);
+      expect(clampCustomWatchdogTimeoutMs(null)).toBe(CUSTOM_AGENT_WATCHDOG_DEFAULT_MS);
+      expect(clampCustomWatchdogTimeoutMs('9000')).toBe(CUSTOM_AGENT_WATCHDOG_DEFAULT_MS);
+      expect(clampCustomWatchdogTimeoutMs(Number.NaN)).toBe(CUSTOM_AGENT_WATCHDOG_DEFAULT_MS);
+      expect(clampCustomWatchdogTimeoutMs(Number.POSITIVE_INFINITY)).toBe(
+        CUSTOM_AGENT_WATCHDOG_DEFAULT_MS
+      );
+    });
+
+    it('区间内原样返回；<1 顶到 1；>60000 压到 60000', () => {
+      expect(clampCustomWatchdogTimeoutMs(12000)).toBe(12000);
+      expect(clampCustomWatchdogTimeoutMs(1)).toBe(1);
+      expect(clampCustomWatchdogTimeoutMs(0.5)).toBe(1);
+      expect(clampCustomWatchdogTimeoutMs(CUSTOM_AGENT_WATCHDOG_MAX_MS)).toBe(
+        CUSTOM_AGENT_WATCHDOG_MAX_MS
+      );
+      expect(clampCustomWatchdogTimeoutMs(60001)).toBe(CUSTOM_AGENT_WATCHDOG_MAX_MS);
+      expect(clampCustomWatchdogTimeoutMs(999999)).toBe(CUSTOM_AGENT_WATCHDOG_MAX_MS);
+    });
+
+    it('常量冻结：默认 5000、上限 60000', () => {
+      expect(CUSTOM_AGENT_WATCHDOG_DEFAULT_MS).toBe(5000);
+      expect(CUSTOM_AGENT_WATCHDOG_MAX_MS).toBe(60000);
+    });
+  });
+
+  describe('P1-4 isCustomAgentResponseSchema（白名单子集判定）', () => {
+    it('合法 schema 过审：type / properties / required / enum / items / additionalProperties', () => {
+      expect(isCustomAgentResponseSchema({ type: 'object' })).toBe(true);
+      expect(
+        isCustomAgentResponseSchema({
+          type: 'object',
+          properties: { answer: { type: 'string' }, flags: { type: 'array', items: { type: 'string' } } },
+          required: ['answer'],
+        })
+      ).toBe(true);
+      expect(isCustomAgentResponseSchema({ type: ['string', 'null'] })).toBe(true);
+      expect(isCustomAgentResponseSchema({ enum: ['a', 'b', 3] })).toBe(true);
+      expect(
+        isCustomAgentResponseSchema({ type: 'object', additionalProperties: false })
+      ).toBe(true);
+      expect(
+        isCustomAgentResponseSchema({ type: 'object', additionalProperties: { type: 'string' } })
+      ).toBe(true);
+    });
+
+    it('垃圾入参拒：非对象 / 数组 / 空对象也拒（空对象无任何约束键视为无效声明）', () => {
+      expect(isCustomAgentResponseSchema('string')).toBe(false);
+      expect(isCustomAgentResponseSchema(42)).toBe(false);
+      expect(isCustomAgentResponseSchema(null)).toBe(false);
+      expect(isCustomAgentResponseSchema([])).toBe(false);
+      expect(isCustomAgentResponseSchema({})).toBe(false);
+    });
+
+    it('type 词表外 / required 非字符串数组 / 空 enum 拒', () => {
+      expect(isCustomAgentResponseSchema({ type: 'alien' })).toBe(false);
+      expect(isCustomAgentResponseSchema({ type: [] })).toBe(false);
+      expect(isCustomAgentResponseSchema({ required: ['a', 2] })).toBe(false);
+      expect(isCustomAgentResponseSchema({ enum: [] })).toBe(false);
+    });
+
+    it('白名单外键拒（fail closed）；深度超 8 拒', () => {
+      expect(isCustomAgentResponseSchema({ type: 'object', patternProperties: {} })).toBe(false);
+      const deep = { type: 'array' };
+      let node: Record<string, unknown> = deep;
+      for (let i = 0; i < 8; i += 1) node = { type: 'object', properties: { n: node as never } };
+      expect(isCustomAgentResponseSchema(deep)).toBe(true);
+      expect(isCustomAgentResponseSchema(node)).toBe(false);
     });
   });
 });

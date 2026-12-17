@@ -64,6 +64,82 @@ const CUSTOM_AGENT_CMD_ALLOWED_RE = /^[A-Za-z0-9 _\-./:=@%+,]*$/;
 /** 模板占位符（冻结常量：切分与校验共用一份，不许各抄字面量）。 */
 export const CUSTOM_AGENT_PROMPT_PLACEHOLDER = '{prompt}';
 
+/**
+ * 自定义 agent 看门狗口径（@since task_1797536868062_19 · P1-4）：
+ *   默认 5s、上限 60s —— clamp 口径对齐 secretref（app/services/secretref/resolve.ts）。
+ * why 冻结在 core：注册校验、adapter 执行、看板口径三侧共用同一份（见文件头），
+ *   注册行声明的 `watchdogTimeoutMs` 不许由注册方随意放大（挂死的 CLI 不能吊死一轮对话）。
+ */
+export const CUSTOM_AGENT_WATCHDOG_DEFAULT_MS = 5000;
+export const CUSTOM_AGENT_WATCHDOG_MAX_MS = 60000;
+
+/**
+ * 看门狗毫秒 clamp：缺失 → 默认 5000；非法（非数 / 非有限）→ 同样落默认；
+ * <1 的正数向上顶到 1；超过上限向下压到 60000（口径对齐 secretref resolve.ts 的 clamp 式）。
+ */
+export function clampCustomWatchdogTimeoutMs(value: unknown): number {
+  const raw = typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  return Math.min(Math.max(1, raw ?? CUSTOM_AGENT_WATCHDOG_DEFAULT_MS), CUSTOM_AGENT_WATCHDOG_MAX_MS);
+}
+
+/**
+ * response schema 白名单子集判定（递归；@since task_1797536868062_19 · P1-4）。
+ * 支持 type（串或串数组）/ properties / required / enum / items / additionalProperties，
+ *   深度限 8（深嵌套注册行不许拖垮校验 perf —— 有界即安全）；未认知的键一律拒
+ *   （白名单语义：混进不认识的形状就 fail closed，注册时拒而不是执行时猜）。
+ * why 自写子集而不引 ajv：core 零依赖纪律；自定义段只承诺「常见形状」。
+ */
+export function isCustomAgentResponseSchema(value: unknown): boolean {
+  const MAX_DEPTH = 8;
+  const ALLOWED_TYPES = ['string', 'number', 'integer', 'boolean', 'object', 'array', 'null'] as const;
+  // 根节点先把形状守住：非 plain object / 数组 / **空对象**（零约束的无效声明）一律拒；
+  // 嵌套子节点允许 `{}`（无约束子节点是合法表达）。
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  if (Object.keys(value).length === 0) return false;
+  const walk = (node: unknown, depth: number): boolean => {
+    // 深度限 8：schema 节点最多 8 层（根算第 1 层）—— 深嵌套注册行不许拖垮校验 perf。
+    if (depth >= MAX_DEPTH) return false;
+    if (typeof node !== 'object' || node === null || Array.isArray(node)) return false;
+    for (const [key, child] of Object.entries(node)) {
+      switch (key) {
+        case 'type':
+          if (typeof child === 'string') {
+            if (!(ALLOWED_TYPES as readonly string[]).includes(child)) return false;
+          } else if (
+            !Array.isArray(child) ||
+            child.length === 0 ||
+            !child.every((t) => typeof t === 'string' && (ALLOWED_TYPES as readonly string[]).includes(t))
+          ) {
+            return false;
+          }
+          break;
+        case 'properties': {
+          if (typeof child !== 'object' || child === null || Array.isArray(child)) return false;
+          for (const sub of Object.values(child)) if (!walk(sub, depth + 1)) return false;
+          break;
+        }
+        case 'required':
+          if (!Array.isArray(child) || !child.every((entry) => typeof entry === 'string')) return false;
+          break;
+        case 'enum':
+          if (!Array.isArray(child) || child.length === 0) return false;
+          break;
+        case 'items':
+          if (!walk(child, depth + 1)) return false;
+          break;
+        case 'additionalProperties':
+          if (typeof child === 'boolean') break;
+          if (!walk(child, depth + 1)) return false;
+          break;
+        default:
+          return false;
+      }
+    }
+    return true;
+  };
+  return walk(value, 0);
+}
+
 // ============================================================================
 // 注册草案与校验结果
 // ============================================================================
@@ -74,6 +150,13 @@ export interface CustomAgentDraft {
   readonly probeCmd: unknown;
   readonly runCmdTemplate: unknown;
   readonly outputParser: unknown;
+  /**
+   * P1-4 能力声明（@since task_1797536868062_19；脏值可入，运行时裁决在下方校验函数；
+   * 未给 = 能力未开，行为与旧版逐字一致）。
+   */
+  readonly stdinPayload?: unknown;
+  readonly responseSchema?: unknown;
+  readonly watchdogTimeoutMs?: unknown;
 }
 
 /** 校验通过后的规范化草案（注册落库的输入形状）。 */
@@ -85,6 +168,16 @@ export interface ValidCustomAgentDraft {
   readonly probeCmd: string;
   readonly runCmdTemplate: string;
   readonly outputParser: CustomAgentOutputParser;
+  /**
+   * P1-4 三个可选能力声明（@since task_1797536868062_19）：**一个字段一个开关**。
+   *   - stdinPayload：prompt 不走 argv（真 stdin 注入的泵侧接线留待后续任务）；
+   *   - responseSchema：整段输出先过 schema 校验再走既有解析路径；
+   *   - watchdogTimeoutMs：墙钟看门狗（clamp 后生效）。
+   * 全部可选 ⇒ 旧四字段草案 / 既有落库行 / 解构消费面零影响（未声明 = 现行为逐字不变）。
+   */
+  readonly stdinPayload?: boolean;
+  readonly responseSchema?: Record<string, unknown>;
+  readonly watchdogTimeoutMs?: number;
 }
 
 /** 校验错误码（机器可读；文案由调用侧映射，core 不绑 UI 语言）。 */
@@ -99,7 +192,10 @@ export type CustomAgentValidationCode =
   | 'template-missing-prompt'
   | 'template-duplicate-prompt'
   | 'template-no-binary'
-  | 'unknown-parser';
+  | 'unknown-parser'
+  | 'stdin-invalid'
+  | 'schema-invalid'
+  | 'watchdog-invalid';
 
 export type CustomAgentValidation =
   | { readonly ok: true; readonly draft: ValidCustomAgentDraft }
@@ -177,9 +273,38 @@ export function validateCustomAgentDraft(draft: CustomAgentDraft): CustomAgentVa
     return { ok: false, code: 'unknown-parser' };
   }
 
+  // —— P1-4 能力声明（可选；存在即裁决，垃圾值拒而不是静默丢弃）——
+  if (draft.stdinPayload !== undefined && typeof draft.stdinPayload !== 'boolean') {
+    return { ok: false, code: 'stdin-invalid' };
+  }
+  if (draft.responseSchema !== undefined && !isCustomAgentResponseSchema(draft.responseSchema)) {
+    return { ok: false, code: 'schema-invalid' };
+  }
+  if (
+    draft.watchdogTimeoutMs !== undefined &&
+    (typeof draft.watchdogTimeoutMs !== 'number' ||
+      !Number.isFinite(draft.watchdogTimeoutMs) ||
+      draft.watchdogTimeoutMs <= 0)
+  ) {
+    return { ok: false, code: 'watchdog-invalid' };
+  }
+
   return {
     ok: true,
-    draft: { name, id, probeCmd, runCmdTemplate: template, outputParser: draft.outputParser as CustomAgentOutputParser },
+    draft: {
+      name,
+      id,
+      probeCmd,
+      runCmdTemplate: template,
+      outputParser: draft.outputParser as CustomAgentOutputParser,
+      ...(draft.stdinPayload !== undefined ? { stdinPayload: draft.stdinPayload as boolean } : {}),
+      ...(draft.responseSchema !== undefined
+        ? { responseSchema: draft.responseSchema as Record<string, unknown> }
+        : {}),
+      ...(draft.watchdogTimeoutMs !== undefined
+        ? { watchdogTimeoutMs: draft.watchdogTimeoutMs as number }
+        : {}),
+    },
   };
 }
 

@@ -8,6 +8,12 @@
  *   3. DAO：ensure 幂等兜底（裸库直接用 DAO 也能就位）+ insert / load / find / delete 往返；
  *   4. CHECK 约束：output_parser 词表外的脏值拒绝（词表钉死在表结构上）；
  *   5. 重开库注册还在（注册是长期真相，不是会话内存）。
+ *
+ * ============ P1-4 增量（@since task_1797539918077_27）============
+ *   6. 三个能力列（stdin_payload / response_schema / watchdog_timeout_ms）在**新库**与
+ *      **既有老表**两条路上都就位；老表走**纯加列**（不删表重建 ⇒ 旧注册行不丢）；
+ *   7. 旧行（三列皆 NULL）读回来 ⇒ **字段缺席**（不是 false / 不是空对象）；
+ *   8. 三字段 insert → load / find 往返逐字一致（含 schema 的 JSON 序列化往返）。
  */
 
 import * as fs from 'fs';
@@ -189,5 +195,187 @@ describe('custom-agent-dao：就位兜底 + CRUD + 约束', () => {
 
   test('表名常量冻结：custom_agents（与 StratixDatabase 的 DDL 同名铁律）', () => {
     expect(CUSTOM_AGENTS_TABLE).toBe('custom_agents');
+  });
+});
+
+// ============================================================================
+// P1-4（@since task_1797539918077_27）：三个能力列的持久化与加列迁移
+// ============================================================================
+
+/** 旧版表结构（task_056 时代：只有五列）—— 用来模拟既有库。 */
+const LEGACY_CUSTOM_AGENTS_DDL = `
+  CREATE TABLE IF NOT EXISTS custom_agents (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    probe_cmd TEXT NOT NULL,
+    run_cmd_template TEXT NOT NULL,
+    output_parser TEXT NOT NULL CHECK (output_parser IN ('plain', 'json')),
+    created_at INTEGER NOT NULL
+  )
+`;
+
+/** 读一列名（PRAGMA 不支持参数绑定 —— 表名是常量）。 */
+function columnNamesOf(db: CustomAgentDbLike): string[] {
+  return (
+    db.prepare(`PRAGMA table_info(${CUSTOM_AGENTS_TABLE})`).all() as Array<{ name?: unknown }>
+  ).map((row) => String(row.name ?? ''));
+}
+
+describe('P1-4 custom-agent-dao：三能力列（新库 + 既有老表）', () => {
+  test('新库：三列就位（可空、无 DEFAULT —— 未声明就是 NULL）', async () => {
+    const dir = tempDir();
+    try {
+      const raw = new Database(path.join(dir, 'new.sqlite'));
+      await raw.initialize();
+      const db = raw as unknown as CustomAgentDbLike;
+      ensureCustomAgentsTable(db);
+      const columns = columnNamesOf(db);
+      expect(columns).toContain('stdin_payload');
+      expect(columns).toContain('response_schema');
+      expect(columns).toContain('watchdog_timeout_ms');
+      raw.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('既有老表（只有五列）：ensure 走**纯加列**升级，旧行不丢、三字段读回缺席', async () => {
+    const dir = tempDir();
+    try {
+      const raw = new Database(path.join(dir, 'legacy.sqlite'));
+      await raw.initialize();
+      const db = raw as unknown as CustomAgentDbLike;
+      // 造一张 task_056 时代的老表 + 一行旧注册。
+      db.exec(LEGACY_CUSTOM_AGENTS_DDL);
+      db.prepare(
+        `INSERT INTO ${CUSTOM_AGENTS_TABLE} (id, name, probe_cmd, run_cmd_template, output_parser, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).run('legacy', 'Legacy', 'legacy --version', 'legacy ask {prompt}', 'plain', 1761400000000);
+
+      ensureCustomAgentsTable(db); // 幂等：重复调也不炸
+      ensureCustomAgentsTable(db);
+
+      const columns = columnNamesOf(db);
+      expect(columns).toContain('stdin_payload');
+      expect(columns).toContain('response_schema');
+      expect(columns).toContain('watchdog_timeout_ms');
+
+      const rows = loadCustomAgents(db);
+      expect(rows).toHaveLength(1);
+      // 旧行：三字段**缺席**（不是 false / 不是 null —— 缺席才是「未声明」）。
+      expect('stdinPayload' in rows[0]).toBe(false);
+      expect('responseSchema' in rows[0]).toBe(false);
+      expect('watchdogTimeoutMs' in rows[0]).toBe(false);
+      // 旧行其它字段原样保留（加列不许改写旧数据）。
+      expect(rows[0].id).toBe('legacy');
+      expect(rows[0].runCmdTemplate).toBe('legacy ask {prompt}');
+      raw.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('三字段 insert → load / find 往返逐字一致（含 schema 的 JSON 往返）', async () => {
+    const dir = tempDir();
+    try {
+      const raw = new Database(path.join(dir, 'roundtrip.sqlite'));
+      await raw.initialize();
+      const db = raw as unknown as CustomAgentDbLike;
+      ensureCustomAgentsTable(db);
+
+      const schema = {
+        type: 'object',
+        properties: { answer: { type: 'string' } },
+        required: ['answer'],
+      };
+      const full = makeRecord({
+        stdinPayload: true,
+        responseSchema: schema,
+        watchdogTimeoutMs: 12345,
+      });
+      insertCustomAgent(db, full);
+
+      const loaded = loadCustomAgents(db);
+      expect(loaded).toHaveLength(1);
+      expect(loaded[0]).toEqual(full);
+      expect(findCustomAgent(db, full.id)).toEqual(full);
+      // schema 往返后形状不变（key 顺序无关，内容一致）。
+      expect(findCustomAgent(db, full.id)?.responseSchema).toEqual(schema);
+      raw.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('未声明三字段的注册行：读回仍是「字段缺席」（不被写成 false / null）', async () => {
+    const dir = tempDir();
+    try {
+      const raw = new Database(path.join(dir, 'absent.sqlite'));
+      await raw.initialize();
+      const db = raw as unknown as CustomAgentDbLike;
+      ensureCustomAgentsTable(db);
+      insertCustomAgent(db, makeRecord());
+      const row = findCustomAgent(db, 'myagent');
+      expect(row).toEqual(makeRecord());
+      expect('stdinPayload' in (row as object)).toBe(false);
+      expect('responseSchema' in (row as object)).toBe(false);
+      expect('watchdogTimeoutMs' in (row as object)).toBe(false);
+      raw.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('脏 schema 读回被归一成「未声明」（fail closed：脏数据不进执行链路）', async () => {
+    const dir = tempDir();
+    try {
+      const raw = new Database(path.join(dir, 'dirty.sqlite'));
+      await raw.initialize();
+      const db = raw as unknown as CustomAgentDbLike;
+      ensureCustomAgentsTable(db);
+      db.prepare(
+        `INSERT INTO ${CUSTOM_AGENTS_TABLE} (id, name, probe_cmd, run_cmd_template, output_parser, created_at, response_schema)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).run('dirty', 'Dirty', 'd --version', 'd ask {prompt}', 'plain', 1761400000000, '{不是 JSON');
+      const row = findCustomAgent(db, 'dirty');
+      expect(row).not.toBeNull();
+      expect('responseSchema' in (row as object)).toBe(false);
+      raw.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('P1-4 StratixDatabase：既有 custom_agents 表走加列迁移（不删表重建）', () => {
+  test('老表 + 旧行 → initialize() 后三列就位、旧行不丢、schema_version 不增', async () => {
+    const dir = tempDir();
+    try {
+      const file = path.join(dir, 'game.sqlite');
+      const raw = new Database(file);
+      await raw.initialize();
+      raw.exec(LEGACY_CUSTOM_AGENTS_DDL);
+      raw.exec(
+        'INSERT INTO custom_agents (id, name, probe_cmd, run_cmd_template, output_parser, created_at) ' +
+          "VALUES ('legacy', 'Legacy', 'legacy --version', 'legacy ask {prompt}', 'plain', 1761400000000)"
+      );
+      raw.close();
+
+      const db = await openAndInitialize(dir);
+      // 版本号不增（纯加列不占版本号 —— 与 migrateTaskExecutionColumns 同一先例）。
+      expect(versionOf(db)).toBe(22);
+      const columns = columnNamesOf(db.getDatabase() as unknown as CustomAgentDbLike);
+      expect(columns).toContain('stdin_payload');
+      expect(columns).toContain('response_schema');
+      expect(columns).toContain('watchdog_timeout_ms');
+      // 旧行不丢（**不删表重建**的证据）。
+      const rows = loadCustomAgents(db.getDatabase() as unknown as CustomAgentDbLike);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].id).toBe('legacy');
+      expect('stdinPayload' in (rows[0] as object)).toBe(false);
+      db.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

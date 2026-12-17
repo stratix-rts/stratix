@@ -662,6 +662,19 @@ export interface SpawnOptions {
    *   它自己管得住的临时区，再把路径带下来）；adapter 只把路径原样拼进 argv。
    */
   readonly responseSchemaPath?: string;
+  /**
+   * 本轮写进子进程 **stdin** 的载荷（@since task_1797539918077_27 · P1-4）——
+   *   「prompt 不走 argv，改走 stdin」这条能力线的**唯一载体**。
+   *
+   * 口径：
+   *   - 缺省 / 不传 = **不启用** ⇒ 工厂按缺省形态开 stdin（ignore），既有行为逐字不变；
+   *   - 传了 ⇒ 工厂开 stdin 管道，把载荷**完整写进去再 end**（CLI 读到 EOF 才算收齐）；
+   *   - 载荷**原样**送达（不转义、不进环境变量、不经 shell —— 与 argv 直拼同一防线）。
+   *
+   * who 填：runtime（依据 adapter 的 {@link CliAdapter.stdinPayloadSource} 声明）——
+   *   调用方不必自己拼（注册行是唯一 spec 来源，调用方不该另造一份配置副本）。
+   */
+  readonly stdinPayload?: string;
 }
 
 /**
@@ -866,6 +879,15 @@ export type ProcessFactory = (
      *   不给 ⇒ 行为与本单之前逐字一致。
      */
     readonly sandbox?: SandboxPolicy;
+    /**
+     * stdin 载荷（@since task_1797539918077_27 · P1-4）——
+     *   给了 ⇒ 工厂开 stdin 管道并把载荷**完整写进去再 end**（读到 EOF 才算收齐）；
+     *   不给 ⇒ 键缺席（stdin 保持 ignore，既有行为逐字不变）。
+     *
+     * why 由 runtime 统一转交而不是让调用方各写各的：注册行是唯一 spec 来源，
+     *   谁该走 stdin 是**注册行的事实**，不该在每个调用点重述一遍（重述必然漂）。
+     */
+    readonly stdinPayload?: string;
   }
 ) => CliProcessHandle;
 
@@ -1284,6 +1306,30 @@ export interface CliAdapter {
     /** 旗标吃的值形态：内联 JSON 串 / 文件路径。 */
     readonly form: 'inline-schema' | 'file-path';
   };
+  /**
+   * **stdin 载荷**接线声明（@since task_1797539918077_27 · P1-4）——
+   *   本 adapter 的 **prompt 走 stdin**（不进 argv）。
+   *
+   * 口径（与 {@link CliAdapter.responseSchemaSupport} 同一原则 —— 声明即代码事实）：
+   *   - **字段缺席 = 未接线**：prompt 照旧进 argv（既有行为逐字不变）；
+   *   - `'prompt'` = 已接线：runtime 把本轮 prompt 作为 {@link SpawnOptions.stdinPayload}
+   *     交给进程工厂，由工厂写进子进程 stdin。
+   *
+   * why 放 adapter 而不是逐家硬编码白名单：哪家的命令行吃 stdin 是**那家 CLI 自己的事实**，
+   *   只有 adapter 文件是单一来源（声明与实现不同源必然漂）。
+   */
+  readonly stdinPayloadSource?: 'prompt';
+  /**
+   * **看门狗预算**（ms，@since task_1797539918077_27 · P1-4）——
+   *   本 adapter 自带的墙钟上限：runtime **复用既有 wall-clock 通道**
+   *   （同一套 `terminate('timeout')` → killTree → 收割链），到点按 timeout 收尾。
+   *
+   * 口径：
+   *   - **字段缺席 = 不武装**（既有行为逐字不变：没有外层 timeout 就没有墙钟）；
+   *   - 声明了 ⇒ 与调用方外层硬超时**取更严（更小）**的那一个 ——
+   *     绝不用 adapter 声明**放大**外层任务超时（挂死的 CLI 不能吊死一轮对话）。
+   */
+  readonly watchdogTimeoutMs?: number;
   /** 拼参数：prompt + 会话 id → argv。 */
   buildArgs(prompt: string, options?: SpawnOptions): readonly string[];
   /** 翻译一行 stdout → 事件（可空数组：这一行没有值得上送的内容）。 */
