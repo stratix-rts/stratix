@@ -11,6 +11,40 @@ import {
 const ALLOWED_FIELDS = new Set(['goal', 'instanceId']);
 const ALLOWED_CONFIRM_FIELDS = new Set(['confirmed', 'instanceId', 'driverId', 'idempotencyKey']);
 
+/**
+ * 404 分型的**稳定错误码**（网关 → HUD 的跨边界契约码）。
+ *
+ * why 用 snake_case：跨边界、要被对端按字面消费的稳定码在本仓是 snake_case 口径
+ *   （MCP 侧同族先例：task_not_found / task_not_claimable）；
+ *   路由内部的临时码（bad-request / unavailable / not-found）才是 kebab-case。
+ * why 「不存在」与「已过期」同一码：预览只存在网关进程内存里，进程一重启，
+ *   旧预览编号与「从来不存在」的编号在网关眼里**无法区分**（都是查不到），
+ *   硬分两码等于让网关去猜一个它没有的事实；同一码 + 人话 hint 才是诚实的。
+ */
+export const TEAM_PREVIEW_NOT_FOUND_CODE = 'preview_not_found';
+
+/** 404 的人话抬头（不再是裸英文短语）。 */
+export const TEAM_PREVIEW_NOT_FOUND_ERROR = '预览不存在或已过期';
+
+/** 404 的人话 hint：说清「为什么会失效」与「下一步怎么办」。 */
+export const TEAM_PREVIEW_NOT_FOUND_HINT =
+  '预览只存在于网关进程内存里：网关进程重启后，旧的预览编号一律失效 · 请重新生成预览';
+
+/** 404 的统一回执体（两条 404 路径共用同一形状 ⇒ 对端只需认一个码）。 */
+function previewNotFoundBody(): {
+  readonly success: false;
+  readonly error: string;
+  readonly code: string;
+  readonly hint: string;
+} {
+  return {
+    success: false,
+    error: TEAM_PREVIEW_NOT_FOUND_ERROR,
+    code: TEAM_PREVIEW_NOT_FOUND_CODE,
+    hint: TEAM_PREVIEW_NOT_FOUND_HINT,
+  };
+}
+
 function bad(res: Response, error: string): void {
   res.status(400).json({ success: false, error, code: 'bad-request' });
 }
@@ -96,8 +130,13 @@ export function createTeamPreviewRoutes(service: TeamPreviewService | null): Rou
       res.json({ success: true, data: result });
     } catch (error) {
       if (error instanceof TeamPreviewError) {
-        const status = error.code === 'not-found' ? 404 : 400;
-        res.status(status).json({ success: false, error: error.message, code: error.code });
+        // 404 分型：查不到预览 ⇒ 与 GET /:id 同一个稳定码 + 同一句人话 hint
+        // （其余预写守门码的状态码与报文逐字不变）。
+        if (error.code === 'not-found') {
+          res.status(404).json(previewNotFoundBody());
+          return;
+        }
+        res.status(400).json({ success: false, error: error.message, code: error.code });
         return;
       }
       res.status(500).json({ success: false, error: error instanceof Error ? error.message : String(error) });
@@ -117,7 +156,7 @@ export function createTeamPreviewRoutes(service: TeamPreviewService | null): Rou
     }
     const preview = service.get(previewId);
     if (!preview) {
-      res.status(404).json({ success: false, error: 'team preview not found', code: 'not-found' });
+      res.status(404).json(previewNotFoundBody());
       return;
     }
     res.json({ success: true, data: preview });

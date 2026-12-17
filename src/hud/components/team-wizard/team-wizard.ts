@@ -26,7 +26,10 @@ import { zVar } from '../../theme/layer-tokens';
 import { escapeHtml, defineStratButton, STRAT_BUTTON_TAG } from '../../widgets/strat-button';
 
 import {
+  isTeamWizardExpiredCode,
   isTeamWizardFallbackCode,
+  TEAM_WIZARD_EXPIRED_GUIDANCE,
+  teamWizardErrorCopy,
   TeamWizardRequestError,
   type TeamWizardConfirmResult,
   type TeamWizardMember,
@@ -239,6 +242,11 @@ function defineTeamWizard(): void {
         const root = this.attachShadow({ mode: 'open' });
         root.innerHTML = `<style>${STYLE}</style><section class="screen" data-role="team-wizard"></section>`;
         root.addEventListener('click', (event) => this.onClick(event));
+        // strat-button 内部 <button> 会 stopPropagation 掉自己的 click，
+        //   再发一个 strat-button-click（composed ⇒ 穿影子边界）——
+        //   只听 click 的话，真实用户点这些按钮时向导收不到任何事件（按钮是死的）。
+        //   同仓既有口径（settings-screen / onboarding-screen）：两种事件都委托。
+        root.addEventListener('strat-button-click', (event) => this.onClick(event));
         root.addEventListener('input', (event) => this.onInput(event));
         root.addEventListener('keydown', (event) => this.onKeydown(event));
       }
@@ -273,7 +281,8 @@ function defineTeamWizard(): void {
       const action = target?.closest?.('[data-action]')?.getAttribute('data-action') ?? '';
       if (!action) return;
       event.preventDefault();
-      if (action === 'team-wizard-preview') void this.generatePreview();
+      // 「重新生成预览」与「生成预览」是同一个动作（零写，只是再来一份预览）。
+      if (action === 'team-wizard-preview' || action === 'team-wizard-regenerate') void this.generatePreview();
       else if (action === 'team-wizard-confirm') void this.confirmTeam();
       else if (action === 'team-wizard-cancel') this.cancelPreview();
       else if (action === 'team-wizard-close') {
@@ -454,8 +463,12 @@ function defineTeamWizard(): void {
     private renderFeedback(): string {
       const error = this._error;
       if (error) {
-        const kind = isTeamWizardFallbackCode(error.code) ? '兜底' : '失败';
-        return `<p class="error" role="alert" data-role="team-wizard-error" data-error-code="${escapeHtml(error.code)}" data-error-kind="${kind}">${escapeHtml(error.message)}</p>`
+        const expired = isTeamWizardExpiredCode(error.code);
+        const kind = expired ? '过期' : (isTeamWizardFallbackCode(error.code) ? '兜底' : '失败');
+        // 过期码有专属文案；其余码原样透出后端 message（不重写、不美化、不吞掉）。
+        const message = teamWizardErrorCopy(error.code, error.message);
+        return `<p class="error" role="alert" data-role="team-wizard-error" data-error-code="${escapeHtml(error.code)}" data-error-kind="${kind}">${escapeHtml(message)}</p>`
+          + (expired ? this.renderExpiredBlock(error) : '')
           + (error.suggestion ? `<p class="suggestion" data-role="team-wizard-suggestion">${escapeHtml(error.suggestion)}</p>` : '');
       }
       if (this._pending === 'preview') {
@@ -465,6 +478,25 @@ function defineTeamWizard(): void {
         return '<p class="status" role="status" data-role="team-wizard-pending">正在请求 POST /api/team-previews/:id/confirm 确认建队…</p>';
       }
       return '';
+    }
+
+    /**
+     * 过期块（预览已失效时的专属指引）。
+     *
+     * why 单独成块而不是只在错误段落里多写一句：过期是**可恢复**的失败
+     *   （重新生成一次就好），得给一个能点的下一步，不能只留一句说明。
+     * why 保留「后端原话」：屏上的专属文案是前端的话术，
+     *   后端那句「预览不存在或已过期」是链路真相 —— 两句都在，不吞错。
+     */
+    private renderExpiredBlock(error: TeamWizardRequestError): string {
+      return `
+        <section class="group" data-role="team-wizard-expired">
+          <div class="group-name">重新生成预览</div>
+          <p class="meta" data-role="team-wizard-expired-guidance">${escapeHtml(TEAM_WIZARD_EXPIRED_GUIDANCE)}</p>
+          <p class="meta" data-role="team-wizard-expired-detail">后端原话：${escapeHtml(error.message)}</p>
+          <${STRAT_BUTTON_TAG} label="重新生成预览" variant="primary"
+            data-action="team-wizard-regenerate"></${STRAT_BUTTON_TAG}>
+        </section>`;
     }
 
     private renderPreview(): string {
@@ -525,7 +557,7 @@ function defineTeamWizard(): void {
           ${this._readback
             ? `<div class="meta" data-role="team-wizard-readback" data-readback-status="${escapeHtml(this._readback.status)}">读回 GET /api/team-previews/${escapeHtml(result.previewId)}：状态 ${escapeHtml(this._readback.status)}</div>`
             : this._readbackError
-              ? `<div class="meta" data-role="team-wizard-readback-error">读回预览失败：${escapeHtml(this._readbackError.message)}</div>`
+              ? `<div class="meta" data-role="team-wizard-readback-error">读回预览失败：${escapeHtml(teamWizardErrorCopy(this._readbackError.code, this._readbackError.message))}</div>`
               : ''}
         </section>`;
     }

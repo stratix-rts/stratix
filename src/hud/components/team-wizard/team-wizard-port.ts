@@ -51,6 +51,15 @@ export type TeamWizardConfirmGuardCode =
   | 'driver-mismatch'
   | 'name-conflict';
 
+/**
+ * 预览过期 / 不存在的**稳定错误码**（网关 404 分型码，跨边界契约）。
+ *
+ * why 单独成码而不复用确认阶段的 'not-found'：网关那侧的 404 分型码是要被对端
+ *   **按字面消费**的稳定码（网关 → HUD），必须与「网关内部预写守门码」分属两族；
+ *   HUD 侧凭它认出「这是预览过期」，而不是「别的什么失败」。
+ */
+export type TeamWizardExpiredCode = 'preview_not_found';
+
 /** 传输层与路由层的失败码（本端口新增，**不是**后端业务码）。 */
 export type TeamWizardTransportCode =
   /** 网络不可达 / 请求没发出去。 */
@@ -68,7 +77,30 @@ export type TeamWizardErrorCode =
   | TeamWizardFallbackCode
   | TeamWizardPreviewGuardCode
   | TeamWizardConfirmGuardCode
+  | TeamWizardExpiredCode
   | TeamWizardTransportCode;
+
+/**
+ * 过期码的字面值（网关 404 分型码）。
+ *
+ * why HUD 与网关各写一份字面值而不是互相 import：HUD 侧不 import 后端模块
+ *   （本文件第 4 条禁止事项）—— 跨边界的码靠**两侧各写一份 + 守卫钉住**来对齐。
+ */
+export const TEAM_WIZARD_EXPIRED_CODE: TeamWizardExpiredCode = 'preview_not_found';
+
+/**
+ * 过期专属文案（错误段落显示的那一句）。
+ *
+ * why 后端的 404 报文只说「预览不存在或已过期」+ hint；对端适配器当前只透传
+ *   error / suggestion / code 三项，hint 字段到不了屏 ⇒ 屏上这句得自带完整指引，
+ *   否则用户仍然只看到一句没有下一步的短语。
+ */
+export const TEAM_WIZARD_EXPIRED_MESSAGE =
+  '预览已过期：预览编号不存在（预览只存在于网关进程内存里，网关进程重启后旧的预览编号一律失效）· 请重新生成预览';
+
+/** 过期指引（过期块里告诉用户下一步怎么做）。 */
+export const TEAM_WIZARD_EXPIRED_GUIDANCE =
+  '同一句话再点一次「生成预览」，就会拿到新的预览编号（旧的编号永远失效）。';
 
 /** 四类兜底码的词表（守卫用）。 */
 const FALLBACK_CODES: readonly TeamWizardFallbackCode[] = Object.freeze([
@@ -81,6 +113,22 @@ const FALLBACK_CODES: readonly TeamWizardFallbackCode[] = Object.freeze([
 /** 这个错误码是不是「后端意图匹配的诚实兜底」。 */
 export function isTeamWizardFallbackCode(code: string): code is TeamWizardFallbackCode {
   return (FALLBACK_CODES as readonly string[]).includes(code);
+}
+
+/** 这个错误码是不是「预览过期 / 不存在」（网关 404 分型码）。 */
+export function isTeamWizardExpiredCode(code: string): code is TeamWizardExpiredCode {
+  return code === TEAM_WIZARD_EXPIRED_CODE;
+}
+
+/**
+ * 错误码 → 屏上文案。
+ *
+ * why 只有过期码有专属文案：其余码一律**原样透出**后端 message（不重写、不美化、
+ *   不吞掉）；过期码是唯一例外 —— 裸 404 短语对人没有指引，
+ *   而「预览随网关进程重启失效、该重新生成」这件事只有知道上下文的向导说得清。
+ */
+export function teamWizardErrorCopy(code: string, backendMessage: string): string {
+  return isTeamWizardExpiredCode(code) ? TEAM_WIZARD_EXPIRED_MESSAGE : backendMessage;
 }
 
 /**
