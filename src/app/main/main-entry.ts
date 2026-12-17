@@ -443,6 +443,13 @@ import { createNeedsYouPort } from './needs-you-port';
 import { createOnboardingHost } from './onboarding-host';
 // 轻引导启动判定与编排（@since task_212_02）：后端说没说到 / 老用户 / 旧标记迁移 → start 还是 setDone。
 import { launchOnboardingTour, type TourLaunchOutcome } from './onboarding-tour-launch';
+// G4 三入口收敛（task_1797523673479_7）：首启/建档向导的建队链套一层**事实源对齐** ——
+//   队形角色位词表与护栏数值取共用事实源（team-preview-service 导出的
+//   TEAM_ROLE_FACTS / TEAM_GUARDRAIL_FACTS），计划回来对不上就当场拒（护栏不上线）。
+//   why 在接线层做：名册内执行链的生成器（app/services/team-plan.ts）是写域外的文件，
+//   本单改不了；但「(c) 与 (a)(b) 共用一份口径」这件事可以在接线层钉住。
+//   自循环照旧：execute 面原样透传，不动评估-优化自循环的触发。
+import { createAlignedTeamPlanPort } from './team-formation-alignment';
 
 function must<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -1822,7 +1829,13 @@ async function boot(): Promise<void> {
     appearance: appearancePreview,
     customAgents: customAgentsIpcPort(),
     copilotAgents,
-    teamPlans: createTeamPlanClient({ baseUrl: serviceBaseUrl }),
+    // G4 三入口收敛（task_1797523673479_7）：首启/建档向导的建队链套一层**事实源对齐** ——
+    //   队形角色位词表与护栏数值取共用事实源（team-preview-service 导出的
+    //   TEAM_ROLE_FACTS / TEAM_GUARDRAIL_FACTS），计划回来对不上就当场拒（护栏不上线）。
+    //   why 在接线层做：名册内执行链的生成器（app/services/team-plan.ts）是写域外的文件，
+    //   本单改不了；但「(c) 与 (a)(b) 共用一份口径」这件事可以在接线层钉住。
+    //   自循环照旧：execute 面原样透传，不动评估-优化自循环的触发。
+    teamPlans: createAlignedTeamPlanPort(createTeamPlanClient({ baseUrl: serviceBaseUrl })),
     taskBoard,
     force: isOnboardingForced(),
     onComplete: (detail) => {
