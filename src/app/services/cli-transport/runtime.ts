@@ -110,6 +110,7 @@ import { SESSION_EVENT_STEP_TOLERANCE_MS } from './session-event-liveness';
 import { resolveSpawnEnv } from './spawn-env';
 import { resolveMiseFallbackDirs } from './mise-tracked-configs';
 import { buildSpawnFailureReason } from './spawn-failure-evidence';
+import { isTimeoutReapReason, TASK_TIMEOUT_REAP_REASON } from './timeout-reason';
 import {
   ADAPTER_CAPABILITY_UNSUPPORTED_CODE,
   adapterResponseSchemaSupport,
@@ -235,15 +236,31 @@ interface DeathGathering {
 }
 
 /**
- * 死因收口分类（@since task_1797343931564_13 · R7）—— 四类死因枚举：
+ * 死因收口分类（@since task_1797343931564_13 · R7；@since task_1797517762540_100 · B-1 扩面）——
+ *   死因枚举：
  *   - sigterm_kill：**外部强杀**（信号死亡，且账本里没有本进程发的同信号 kill）；
- *   - idle_timeout：driver 终止路径杀的（取消 / 硬超时 / 空闲看门狗 / 输出预算，主断 idle）；
+ *   - idle_timeout：**空闲看门狗**判死（真判死，不回退）；
+ *   - timeout：**硬超时**到点被杀（墙钟到点 / 兜底巡检收尸）；
+ *   - cancelled：**人为取消**（外部 abort：停止 / 追加指令中止 / 归属移动停止 …）；
+ *   - spawn_failed：**进程压根没起来**（准备 / 拉起阶段失败）；
  *   - quota_death：额度耗尽（结构化限流杀树 / stderr 或失败诊断采纳的限流终局）；
  *   - crash_exit：其余非零退出（进程自己死的，失败而终）。
+ * why 扩面（B-1）：此前第 ②档把**整条终止路径**（取消 / 硬超时 / 看门狗 / 输出预算）一锅端收成
+ *   `idle_timeout` ⇒ 链上 cat 与同链的 timers（reason）、与 error 事件的 code 三方对不上
+ *   （探针 §4.2：t76 明明是墙钟杀，链上却写「看门狗杀的」）。
+ *   类别名取 AGENT-COMPAT §7.6 契约词表内已有的说法（`timeout` / `idle_timeout` / `spawn_failed`）
+ *   与生命周期终态名（`cancelled`）—— **不另造类名**。
  * why 首因胜出：一单可以既被 idle 杀过又撞过额度，链只认**死亡那一刻**的判定
  *   （与 terminateReason 首因胜出同一口径），后续类别不覆盖。
  */
-export type DeathCategory = 'sigterm_kill' | 'idle_timeout' | 'quota_death' | 'crash_exit';
+export type DeathCategory =
+  | 'sigterm_kill'
+  | 'idle_timeout'
+  | 'timeout'
+  | 'cancelled'
+  | 'spawn_failed'
+  | 'quota_death'
+  | 'crash_exit';
 
 /** 死亡来源链（结构化 —— 一次死亡的全部可查事实）。 */
 export interface DeathSourceChain {
@@ -341,6 +358,59 @@ export function formatDeathSourceChain(chain: DeathSourceChain): string {
 }
 
 /**
+ * 拉起失败（**进程压根没起来**）的死亡来源链（@since task_1797517762540_100 · B-1）——
+ *   **同步组装**：没有进程 ⇒ 没有信号 / 退出码 / 探针可查（如实留空，不编造）。
+ *
+ * why 也要留链（B-1）：`classifyDeathCategory` 的「拉起失败」这一档（cat=spawn_failed）得有出处 ——
+ *   链是死因回放的唯一结构化载体；没有它，「进程没起来」这件事只活在 error 事件的 code 里，
+ *   复盘问「这单是压根没跑起来，还是跑起来崩了？」就没法从链上答。
+ *
+ * @param detail 人话（进 driver 那一路的 detail）：为什么没起来。
+ */
+export function formatSpawnFailureChain(detail: string): string {
+  const na = (path: DeathSourcePath, why: string): DeathPathResult => ({
+    path,
+    hit: false,
+    code: 'na',
+    detail: why,
+  });
+  return formatDeathSourceChain({
+    // 类别走**唯一判定点**（classifyDeathCategory）—— 不在这里另写一份字面量（两处必然漂移）。
+    deathCategory: classifyDeathCategory({
+      rateLimited: false,
+      rateLimitedAdopted: false,
+      terminateReason: null,
+      signal: null,
+      spawnFailed: true,
+    }),
+    at: Date.now(),
+    lastOutputEvent: null,
+    signal: null,
+    signalNumber: null,
+    exitCode: null,
+    senderPid: null,
+    senderName: null,
+    senderVia: null,
+    paths: [
+      { path: 'driver', hit: false, code: 'miss', detail },
+      na('cgroup', '未查（进程没起来）'),
+      na('audit', '未查（进程没起来）'),
+      na('journal', '未查（进程没起来）'),
+      na('dmesg', '未查（进程没起来）'),
+    ],
+    timers: {
+      idleArmed: false,
+      idleFired: false,
+      idleWindowMs: null,
+      silenceMs: null,
+      wallClockArmed: false,
+      wallClockFired: false,
+      terminateReason: null,
+    },
+  });
+}
+
+/**
  * 死亡来源链 → 失败原因「已排查」列表（进 {@link DeathFacts.notes}）。
  *
  * why 只放**探针没覆盖**的三路（journal / dmesg / driver 账本）+ 计时器状态：
@@ -357,25 +427,43 @@ export function deathSourceChainNotes(chain: DeathSourceChain): readonly string[
 }
 
 /**
- * 死因收口判定（@since task_1797343931564_13 · R7）—— 四类枚举的**唯一判定点**。
+ * 死因收口判定（@since task_1797343931564_13 · R7；@since task_1797517762540_100 · B-1 如实分派）——
+ *   死因枚举的**唯一判定点**。
  *
  * 口径（按序判，命中即回 —— 首因胜出，调用方不许覆盖）：
  *   ① 结构化限流（`rateLimited`）或 stderr / 失败诊断采纳的限流终局（`rateLimitedAdopted`）
  *      ⇒ quota_death（额度 429：结构化杀树时进程还没死，采纳终局时进程已死 —— 两条路同一类）；
- *   ② 终止路径（terminateReason：取消 / 硬超时 / 空闲看门狗 / 输出预算）⇒ idle_timeout
- *      （killTree 是本进程发的 ⇒ 不是外部强杀；四类里主断 idle —— 合同的②类）；
- *   ③ 其余信号死亡 ⇒ sigterm_kill（**外部强杀**：账本里没有本进程发的同信号 kill
- *      ——driver 命中的 kill 都带终止原因，已被②收走）；
- *   ④ 其余非零退出 ⇒ crash_exit（进程自己死的；exit 为 null 只发生在①的同步链上，
+ *   ② 进程压根没起来（`spawnFailed`）⇒ spawn_failed（准备 / 拉起阶段失败：没有进程可探，
+ *      与「进程起来后自己崩了」（crash_exit）不是一回事）；
+ *   ③ 终止路径按 terminateReason **如实分派**（B-1：此前这一档把四种终止原因一锅端收成
+ *      idle_timeout ⇒ 墙钟杀被记成「看门狗杀的」）：
+ *      - `timeout` ⇒ timeout（硬超时到点：墙钟自己的计时器，或兜底巡检的收尸 abort）；
+ *      - `aborted` ⇒ cancelled（人为取消：外部 abort —— 停止 / 追加指令中止 / 归属移动停止 …）；
+ *      - `idle_timeout` ⇒ idle_timeout（空闲看门狗**真判死**，不回退）；
+ *      - 其余终止原因（`output_budget_exceeded` 等）⇒ **保留现状语义**（idle_timeout）；
+ *   ④ 其余信号死亡 ⇒ sigterm_kill（**外部强杀**：账本里没有本进程发的同信号 kill
+ *      ——driver 命中的 kill 都带终止原因，已被③收走）；
+ *   ⑤ 其余非零退出 ⇒ crash_exit（进程自己死的；exit 为 null 只发生在①的同步链上，
  *      走不到这里，防御性按 crash_exit 如实收）。
+ *
+ * why 兜底巡检的收尸 abort 归 timeout：那条 abort 带 {@link TASK_TIMEOUT_REAP_REASON}
+ *   （硬超时到点仍未结算）⇒ 它是**墙钟到点的执行者**，不是人为取消 ⇒ runtime 的 onAbort
+ *   把它判成 `timeout`（B-2：不再依赖时钟翻转 —— 两个计时器锚点不同，翻转守卫必然漏判）。
  */
 export function classifyDeathCategory(input: {
   readonly rateLimited: boolean;
   readonly rateLimitedAdopted: boolean;
   readonly terminateReason: string | null;
   readonly signal: string | null;
+  /** 进程压根没起来（准备 / 拉起阶段失败）⇒ spawn_failed；缺省 = 起来了。 */
+  readonly spawnFailed?: boolean;
 }): DeathCategory {
   if (input.rateLimited || input.rateLimitedAdopted) return 'quota_death';
+  if (input.spawnFailed === true) return 'spawn_failed';
+  if (input.terminateReason === 'timeout') return 'timeout';
+  if (input.terminateReason === 'aborted') return 'cancelled';
+  if (input.terminateReason === 'idle_timeout') return 'idle_timeout';
+  // 其余终止原因（output_budget_exceeded 等）⇒ 保留现状语义（idle_timeout）。
   if (input.terminateReason !== null) return 'idle_timeout';
   if (input.signal !== null) return 'sigterm_kill';
   return 'crash_exit';
@@ -959,6 +1047,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           type: 'error',
           message: `准备阶段失败：${describe(error)}`,
           code: 'spawn_failed',
+          deathChain: formatSpawnFailureChain(`准备阶段失败，进程没起来：${describe(error)}`),
           ...phaseField('prepare'),
         };
         return;
@@ -985,7 +1074,13 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     //   不拉起子进程（否则 CLI 会以 exit=1 + 一句 mise WARN 收场，根因被 stderr 截断吃掉）。
     //   失败码沿用 spawn_failed（拉起失败那一档）；消息里直接写着「tracked-configs 目录不可写」。
     if (envAssembly.blocked) {
-      yield { type: 'error', message: envAssembly.blocked.reason, code: 'spawn_failed', ...phaseField('prepare') };
+      yield {
+        type: 'error',
+        message: envAssembly.blocked.reason,
+        code: 'spawn_failed',
+        deathChain: formatSpawnFailureChain(`开工预检失败，进程没起来：${envAssembly.blocked.reason}`),
+        ...phaseField('prepare'),
+      };
       return;
     }
     const env = executionEnvironment
@@ -1023,7 +1118,13 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         ...(sandbox ? { sandbox } : {}),
       });
     } catch (error) {
-      yield { type: 'error', message: `拉起 ${adapter.binary} 失败：${describe(error)}`, code: 'spawn_failed', ...phaseField('launch') };
+      yield {
+        type: 'error',
+        message: `拉起 ${adapter.binary} 失败：${describe(error)}`,
+        code: 'spawn_failed',
+        deathChain: formatSpawnFailureChain(`拉起 ${adapter.binary} 失败，进程没起来：${describe(error)}`),
+        ...phaseField('launch'),
+      };
       return;
     }
 
@@ -1538,24 +1639,28 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     const terminate = (reason: 'aborted' | 'timeout' | 'idle_timeout' | 'output_budget_exceeded'): void => {
       // 第一原因胜出：wall-clock、idle、取消可能同一拍落地，后到的不能改写失败分类。
       if (terminateReason !== null) return;
-      // —— 硬超时分类闭环（@since task_1797371362163_5）——
+      // —— 硬超时分类闭环（@since task_1797371362163_5；@since task_1797517762540_100 · B-2 改判据）——
       //   外层巡检在 deadline 已过之后才送达的 abort，只是 wall-clock 的**执行者**：
       //   到点这个事实早已成立（本进程的 timer 因事件循环拥堵迟到没抢到首拍）。
       //   此刻仍按 aborted 分类会让终态落成「已中断」，把超时事故伪装成人为取消
       //   （真实事故 1797343931564_13：failed 文案「已中断：…兜底巡检强制收尾」）。
       //   ⇒ deadline 已过 ⇒ 改按首因 timeout 收尾；deadline 未到（人为取消）照旧 aborted。
+      //   why 判据是**绝对到期时刻**而不是「spawn 时刻 + timeoutMs」（B-2）：
+      //   派单侧的兜底巡检从 task.startedAt 起算、本进程的墙钟从 spawn 起算 ⇒ 两个锚点差几秒
+      //   ⇒ 「已过点」判定在巡检早到时必然不成立（t76 实测早到 2.198s）⇒ 翻转守卫漏判。
+      //   现在两边共用同一个绝对到期时刻（{@link SpawnOptions.timeoutDeadlineAt}）⇒ 这条判据才立得住。
       if (
         reason === 'aborted' &&
         wallClockArmed &&
         !wallClockFired &&
-        effective.timeoutMs !== undefined &&
-        effective.timeoutMs > 0 &&
-        Date.now() - startedAt >= effective.timeoutMs
+        wallClockDeadlineAt !== null &&
+        Date.now() >= wallClockDeadlineAt
       ) {
         wallClockFired = true;
         logger(
-          `[cli-transport] ${adapter.kind} abort 送达时 wall-clock ${effective.timeoutMs}ms 已过点 ` +
-            `（存活 ${Date.now() - startedAt}ms）：按首因 timeout 收尾（abort 只是到点的执行者）`
+          `[cli-transport] ${adapter.kind} abort 送达时 wall-clock 已过点 ` +
+            `（到期时刻 ${wallClockDeadlineAt}，存活 ${Date.now() - startedAt}ms）：` +
+            `按首因 timeout 收尾（abort 只是到点的执行者）`
         );
         reason = 'timeout';
       }
@@ -1563,18 +1668,52 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       killTree(reason);
     };
 
-    const onAbort = (): void => terminate('aborted');
+    /**
+     * 外部 abort 的原因判定（@since task_1797517762540_100 · B-2）——
+     *   兜底巡检收尸时的 abort 带 {@link TASK_TIMEOUT_REAP_REASON} ⇒ 那是「硬超时到点」的
+     *   **执行者**，不是人为取消 ⇒ 按首因 timeout 收尾。
+     *   why 不靠时钟翻转判（B-2 的根因）：翻转守卫拿「spawn 起算的墙钟」比「task.startedAt 起算的
+     *   巡检 deadline」，两个锚点差几秒 ⇒ 巡检早到时翻转必然不触发 ⇒ 墙钟杀被记成取消。
+     *   读 abort 原因**等值**匹配 ⇒ 只有兜底巡检那一条算数（人为停止的原因字面量各不相同，不会误判）。
+     */
+    const abortReasonFor = (): 'aborted' | 'timeout' => {
+      const reason = effective.signal?.reason;
+      if (!isTimeoutReapReason(reason)) return 'aborted';
+      // 收尸 abort 到达 ⇒ 墙钟确实已到点 ⇒ 账本如实记「已触发」（不是「武装未触发」）。
+      if (wallClockArmed) wallClockFired = true;
+      logger(
+        `[cli-transport] ${adapter.kind} 收到兜底巡检的收尸 abort（${TASK_TIMEOUT_REAP_REASON}）：` +
+          `按首因 timeout 收尾（abort 只是墙钟到点的执行者）`
+      );
+      return 'timeout';
+    };
+
+    const onAbort = (): void => terminate(abortReasonFor());
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     /** wall-clock 超时计时器的「曾武装 / 已触发」账本（R5 死亡来源链用，口径同 idle）。 */
     let wallClockArmed = false;
     let wallClockFired = false;
-    if (effective.timeoutMs !== undefined && effective.timeoutMs > 0) {
+    /**
+     * 墙钟的**绝对到期时刻**（epoch ms）—— 与派单侧兜底巡检的 deadline 同一个时刻（B-2）。
+     * 缺省（调用方没给绝对到期时刻）⇒ 回退「spawn 时刻 + timeoutMs」（既有口径逐字不变）。
+     */
+    const wallClockDeadlineAt: number | null =
+      effective.timeoutDeadlineAt !== undefined &&
+      Number.isFinite(effective.timeoutDeadlineAt) &&
+      effective.timeoutDeadlineAt > 0
+        ? effective.timeoutDeadlineAt
+        : effective.timeoutMs !== undefined && effective.timeoutMs > 0
+          ? startedAt + effective.timeoutMs
+          : null;
+    if (wallClockDeadlineAt !== null) {
       wallClockArmed = true;
+      // 到期时刻已经过去（开工间隙就吃掉了整个预算）⇒ 立刻到点（不排一个已经过期的定时器）。
+      const delayMs = Math.max(0, wallClockDeadlineAt - Date.now());
       timer = setTimeout(() => {
         wallClockFired = true;
         terminate('timeout');
-      }, effective.timeoutMs);
+      }, delayMs);
     }
 
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2078,7 +2217,8 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
 
     if (effective.signal) {
       if (effective.signal.aborted) {
-        terminate('aborted');
+        // 已经带着原因中止了（进场即死）⇒ 同样按 abort 原因判（兜底巡检的收尸 abort ⇒ timeout）。
+        terminate(abortReasonFor());
       } else {
         effective.signal.addEventListener('abort', onAbort, { once: true });
       }

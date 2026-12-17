@@ -406,3 +406,94 @@ describe('200 码点预算：超长 detail 的拦腰截断（task_1797347812071_
     expect([...(chainEvents[0]?.payload as { detail?: string }).detail as string].length).toBeLessThanOrEqual(200);
   });
 });
+
+// ============================================================================
+// 4. 死因分类如实分派 + 墙钟锚点对齐（@since task_1797517762540_100 · B-1/B-2）
+// ============================================================================
+
+/**
+ * 端到端钉子：**任务撞硬超时** ⇒ 死亡来源链记 cat=timeout（此前记 idle_timeout / 取消）。
+ *
+ * why 这条是 B-2 的正面证据（探针 §4.3）：墙钟自 spawn 起算、兜底巡检自 task.startedAt 起算
+ *   ⇒ 两个到期时刻差一个开工间隙 ⇒ 巡检早到 ⇒ 收尸的 abort 抢在墙钟之前落地 ⇒ reason=aborted
+ *   ⇒ 「墙钟杀被记成取消」。现在两边共用**同一个绝对到期时刻** ⇒ 谁先动都判 timeout。
+ */
+describe('硬超时到点：死因分类与墙钟锚点对齐（task_1797517762540_100 · B-2）', () => {
+  test('任务撞硬超时 ⇒ 链上 cat=timeout（不再是 idle_timeout / 取消），账本记 wall 已触发', async () => {
+    resetBus();
+    const store = createStore();
+    store.setState((state) => ({
+      ...state,
+      characters: [character],
+      detectedAgents: [detectedClaude],
+      units: [],
+    }));
+    let idSeq = 0;
+    // 真时钟（不用固定 now）—— 墙钟锚点就是「task.startedAt 与 spawn 的差」这回事。
+    const manager = createTaskManager({
+      store,
+      createId: (prefix) => `${prefix}_${++idSeq}`,
+    });
+    // 假进程一直不结束 ⇒ 只有硬超时能收掉它。
+    const fake = createFakeProcessFactory({ autoClose: false });
+    const eventLog = createSessionEventLog();
+    const real = buildTransport(fake);
+    const events: TransportEvent[] = [];
+    const service = createTaskService({
+      getState: () => store.getState(),
+      createTransport: () => ({
+        spawn: (prompt: string, options?: SpawnOptions) => {
+          async function* pipe(): AsyncGenerator<TransportEvent> {
+            for await (const event of real.spawn(prompt, options)) {
+              events.push(event);
+              yield event;
+            }
+          }
+          return pipe();
+        },
+      }),
+      taskManager: manager,
+      persistTask: () => undefined,
+      sessions: createSessionManager({ store, persist: eventLog.persist, read: eventLog.read }),
+      sessionEventReader: eventLog.read.readSessionEvents,
+      logger: () => undefined,
+      // 兜底巡检周期按真机口径等比缩小（5s → 50ms）：断言口径随服务语义走。
+      timeoutReaperSweepIntervalMs: 50,
+    });
+    const stop = service.start();
+    try {
+      const task = manager.assignTask({
+        characterId: character.id,
+        prompt: '跑一个撞硬超时的任务',
+        timeoutMs: 300,
+      });
+      expect(task).not.toBeNull();
+      const taskId = (task as CharacterTask).id;
+      await waitFor(
+        () => store.getState().tasks?.find((item) => item.id === taskId)?.status === 'failed',
+        5_000
+      );
+
+      // ① 链：cat 如实是 timeout；计时器账本记「墙钟已触发」。
+      const replay = service.deathSourceReplay(taskId);
+      expect(replay.chain).not.toBeNull();
+      const parsed = JSON.parse(replay.chain as string) as Record<string, unknown>;
+      expect(parsed.cat).toBe('timeout');
+      expect(String(parsed.timers)).toContain('reason=timeout');
+      expect(String(parsed.timers)).toContain('wall=f');
+
+      // ② 错误码也是 timeout（墙钟杀不再伪装成人为取消）。
+      const error = events.find((event) => event.type === 'error') as { code?: string };
+      expect(error.code).toBe('timeout');
+
+      // ③ 任务面：失败分类码是 timeout（执行超时），不再是 aborted（已中断）。
+      //   why 这条也算「失败码语义」的一部分：它是既有翻转守卫（@since task_1797371362163_5）
+      //   的原意 —— 「墙钟到点」落 timeout，「人为取消」落 aborted，两条口径本来就该分开。
+      const failed = store.getState().tasks?.find((item) => item.id === taskId);
+      expect(failed?.status).toBe('failed');
+      expect(failed?.output.startsWith('执行超时：')).toBe(true);
+    } finally {
+      stop();
+    }
+  });
+});

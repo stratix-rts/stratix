@@ -186,7 +186,12 @@ describe('受控停止在跑的任务：真实进程确实退出（task_252）',
     }));
     const manager = createTaskManager({
       store,
-      now: () => 1234,
+      // 真**纪元**时钟（B-2 @since task_1797517762540_100）：runtime 墙钟与兜底巡检
+      //   共用的绝对到期时刻 = `task.startedAt + timeoutMs`，两边拿真实 `Date.now()` 比对。
+      //   此前这里钉死假钟 `() => 1234` ⇒ 到期时刻落在 1970 年 ⇒ 墙钟 spawn 即「到点」、
+      //   兜底巡检第一拍就补发收尸 abort ⇒ 手动停止还没进门真进程已被「超时」收掉
+      //   （task_252 语义被夹具混钟谋杀，不是产品停止链回归）。断言逐字不动，只对齐钟。
+      now: () => Date.now(),
       createId: (prefix) => `${prefix}_${++idSeq}`,
     });
     const source = mode === 'pid' ? HANGING_SOURCE : LISTENER_SOURCE;

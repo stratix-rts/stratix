@@ -30,6 +30,7 @@ import {
   type TransportEvent,
 } from '../services/cli-transport';
 import { collect, createFakeProcessFactory } from './helpers/fake-process';
+import { isTimeoutReapReason, TASK_TIMEOUT_REAP_REASON } from '../services/cli-transport/timeout-reason';
 
 // ============================================================================
 // 1. 抽象契约
@@ -449,7 +450,159 @@ describe('runtime：AbortSignal → 终止进程树', () => {
 });
 
 // ============================================================================
-// 5. 真机杀树（真实 child_process）
+// 5. 死因分类如实分派（@since task_1797517762540_100 · B-1/B-2）
+// ============================================================================
+
+/**
+ * 死因分类的**正例**（B-1）：此前 `classifyDeathCategory` 把取消 / 硬超时 / 看门狗 / 输出预算
+ *   一锅端收成 `idle_timeout` ⇒ 链上 cat 与同链的 timers（reason）、与 error 事件的 code 三方对不上
+ *   （探针 §4.2：t76 明明是墙钟杀，链上却写「看门狗杀的」）。
+ *   这里逐条钉住：cat 按死因如实分派，**timers/reason 字段如实不变**（不为了迁就 cat 改写 reason）。
+ */
+describe('runtime：死因分类如实分派（cat / timers 各说各的真话）', () => {
+  /** 取 error 事件上的死亡来源链（结构化 JSON）。 */
+  const chainOf = (event: TransportEvent): Record<string, unknown> => {
+    const raw = event.type === 'error' ? event.deathChain : undefined;
+    if (raw === undefined) throw new Error('事件上没有 deathChain');
+    return JSON.parse(raw) as Record<string, unknown>;
+  };
+
+  test('硬超时杀 ⇒ cat=timeout，账本记 wall=f / reason=timeout', async () => {
+    const fake = createFakeProcessFactory({ autoClose: false });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+
+    const events = await collect(transport.spawn('你好', { timeoutMs: 20 }));
+
+    expect(events.map((event) => event.type)).toEqual(['error']);
+    expect(events[0]).toMatchObject({ type: 'error', code: 'timeout' });
+    const chain = chainOf(events[0] as TransportEvent);
+    expect(chain.cat).toBe('timeout');
+    expect(chain.timers).toBe('idle=0;wall=f;reason=timeout');
+  });
+
+  test('人为取消 ⇒ cat=cancelled，账本 reason 仍如实是 aborted', async () => {
+    const controller = new AbortController();
+    const fake = createFakeProcessFactory({ autoClose: false });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+
+    const pumping = collect(transport.spawn('你好', { signal: controller.signal }));
+    await waitFor(() => fake.calls.length === 1);
+    controller.abort();
+    const events = await pumping;
+
+    expect(events.map((event) => event.type)).toEqual(['error']);
+    expect(events[0]).toMatchObject({ type: 'error', code: 'aborted' });
+    const chain = chainOf(events[0] as TransportEvent);
+    expect(chain.cat).toBe('cancelled');
+    // reason 字段**如实不变**：终止原因仍是 aborted（不为迁就新 cat 改写成 cancelled）。
+    expect(chain.timers).toBe('idle=0;wall=0;reason=aborted');
+  });
+
+  test('空闲看门狗真判死 ⇒ cat=idle_timeout（不回退），账本记 idle=f', async () => {
+    const fake = createFakeProcessFactory({ autoClose: false });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+
+    const events = await collect(
+      transport.spawn('你好', { timeoutMs: 5000, idleTimeoutMs: 20 })
+    );
+
+    expect(events.map((event) => event.type)).toEqual(['error']);
+    expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    const chain = chainOf(events[0] as TransportEvent);
+    expect(chain.cat).toBe('idle_timeout');
+    expect(chain.timers).toBe('idle=f;wall=a;reason=idle_timeout');
+  });
+
+  test('兜底巡检的收尸 abort（带 TASK_TIMEOUT_REAP_REASON）⇒ cat=timeout，不靠时钟翻转', async () => {
+    const controller = new AbortController();
+    const fake = createFakeProcessFactory({ autoClose: false });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+
+    const pumping = collect(
+      transport.spawn('你好', { signal: controller.signal, timeoutMs: 600_000 })
+    );
+    await waitFor(() => fake.calls.length === 1);
+    // 收尸 abort：带兜底巡检的原因 ⇒ 那是「墙钟到点」的执行者，不是人为取消。
+    controller.abort(TASK_TIMEOUT_REAP_REASON);
+    const events = await pumping;
+
+    expect(events.map((event) => event.type)).toEqual(['error']);
+    // 错误码也如实是 timeout（不再伪装成 aborted —— 这正是「墙钟杀被记成取消」的根）。
+    expect(events[0]).toMatchObject({ type: 'error', code: 'timeout' });
+    const chain = chainOf(events[0] as TransportEvent);
+    expect(chain.cat).toBe('timeout');
+    expect(chain.timers).toBe('idle=0;wall=f;reason=timeout');
+  });
+
+  test('abort 原因**等值**才算收尸：人为停止的原因哪怕含同款字样也不许被记成 timeout（B-2 边界）', async () => {
+    // 判定口的单元钉子：isTimeoutReapReason 只许**等值**匹配 ——
+    //   放宽成「含 timeout 字样 / 前缀匹配」的那天，人为停止就会被吞进超时类
+    //   （本单要消灭的错标反向复发：超时吞掉取消）。钉死：长得像的不算数。
+    expect(isTimeoutReapReason(TASK_TIMEOUT_REAP_REASON)).toBe(true);
+    expect(isTimeoutReapReason(`${TASK_TIMEOUT_REAP_REASON}（driver 代发）`)).toBe(false);
+    expect(isTimeoutReapReason(`【收尸】${TASK_TIMEOUT_REAP_REASON}`)).toBe(false);
+    expect(isTimeoutReapReason('硬超时到点仍未结算，兜底巡检强制收尾 ')).toBe(false);
+    expect(isTimeoutReapReason('idle_timeout')).toBe(false);
+    expect(isTimeoutReapReason(undefined)).toBe(false);
+
+    // 传输层同一条边界：带「长得像收尸」原因的人为 abort ⇒ 照旧 cancelled / aborted。
+    const controller = new AbortController();
+    const fake = createFakeProcessFactory({ autoClose: false });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+
+    const pumping = collect(
+      transport.spawn('你好', { signal: controller.signal, timeoutMs: 600_000 })
+    );
+    await waitFor(() => fake.calls.length === 1);
+    controller.abort(`${TASK_TIMEOUT_REAP_REASON}（附注：driver 代发）`);
+    const events = await pumping;
+
+    expect(events.map((event) => event.type)).toEqual(['error']);
+    expect(events[0]).toMatchObject({ type: 'error', code: 'aborted' });
+    const chain = chainOf(events[0] as TransportEvent);
+    expect(chain.cat).toBe('cancelled');
+    // 墙钟虽已武装（timeoutMs 给了 600_000）但**未到点也未触发**：人为停止不许把 wall 记成 f
+    //   （wall=f 是「墙钟到点」的账本事实，记了就是把超时事故栽给手动停止）。reason 如实是 aborted。
+    expect(chain.timers).toBe('idle=0;wall=a;reason=aborted');
+  });
+
+  test('拉起失败 ⇒ cat=spawn_failed（进程压根没起来，不与「起来后崩了」混）', async () => {
+    const throwing = (): never => {
+      throw new Error('spawn stub-bin ENOENT');
+    };
+    const transport = createCliTransport(createClaudeAdapter(), { factory: throwing });
+
+    const events = await collect(transport.spawn('你好'));
+
+    expect(events.map((event) => event.type)).toEqual(['error']);
+    expect(events[0]).toMatchObject({ type: 'error', code: 'spawn_failed' });
+    const chain = chainOf(events[0] as TransportEvent);
+    expect(chain.cat).toBe('spawn_failed');
+    expect(chain.exit).toBeNull();
+  });
+
+  test('绝对到期时刻（timeoutDeadlineAt）：墙钟按那个时刻到点，不从 spawn 另起算', async () => {
+    const fake = createFakeProcessFactory({ autoClose: false });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+
+    // timeoutMs 给一分钟（照旧口径会等一分钟），绝对到期时刻给 20ms 后 ⇒ 20ms 就该到点。
+    const deadlineAt = Date.now() + 20;
+    const startedAt = Date.now();
+    const events = await collect(
+      transport.spawn('你好', { timeoutMs: 60_000, timeoutDeadlineAt: deadlineAt })
+    );
+
+    expect(events.map((event) => event.type)).toEqual(['error']);
+    expect(events[0]).toMatchObject({ type: 'error', code: 'timeout' });
+    // 到点时刻落在绝对到期时刻附近（不是 spawn + timeoutMs）。
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+    const chain = chainOf(events[0] as TransportEvent);
+    expect(chain.cat).toBe('timeout');
+  });
+});
+
+// ============================================================================
+// 6. 真机杀树（真实 child_process）
 // ============================================================================
 
 describe('真机：杀进程树（孙进程必须一起死）', () => {

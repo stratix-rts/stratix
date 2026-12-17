@@ -920,9 +920,9 @@ describe('exec 形态 × runtime（内存替身）', () => {
     controller.abort();
     const events = await pumping;
 
-    // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=idle_timeout 一行），正文照旧原样透传。
+    // R7 起 error 事件带独立 deathChain 字段（链 JSON 的 cat 按死因如实分派），正文照旧原样透传。
     expect(events).toEqual([
-      { type: 'error', message: '调用被取消，已终止进程', code: 'aborted', deathChain: expect.stringContaining('"cat":"idle_timeout"') },
+      { type: 'error', message: '调用被取消，已终止进程', code: 'aborted', deathChain: expect.stringContaining('"cat":"cancelled"') },
     ]);
     expect(fake.calls).toHaveLength(1);
     expect(fake.calls[0]?.args.slice(0, 2)).toEqual(['agent', 'exec']);
@@ -931,9 +931,9 @@ describe('exec 形态 × runtime（内存替身）', () => {
 
   test('超时：同样只杀树、不拉第二条命令；文案是「调用超时，已终止进程」', async () => {
     const { events, fake } = await spawnExec({ timeoutMs: 20 }, {}, { autoClose: false });
-    // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=idle_timeout 一行），正文照旧原样透传。
+    // R7 起 error 事件带独立 deathChain 字段（链 JSON 的 cat 按死因如实分派），正文照旧原样透传。
     expect(events).toEqual([
-      { type: 'error', message: '调用超时，已终止进程', code: 'timeout', deathChain: expect.stringContaining('"cat":"idle_timeout"') },
+      { type: 'error', message: '调用超时，已终止进程', code: 'timeout', deathChain: expect.stringContaining('"cat":"timeout"') },
     ]);
     expect(fake.calls).toHaveLength(1);
     expect(fake.kills).toEqual(['SIGTERM']);
@@ -1111,9 +1111,9 @@ describe('parseExitCode 钩子的 runtime 契约', () => {
         timeoutMs: 20,
       })
     );
-    // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=idle_timeout 一行），正文照旧原样透传。
+    // R7 起 error 事件带独立 deathChain 字段（链 JSON 的 cat 按死因如实分派），正文照旧原样透传。
     expect(timedOut).toEqual([
-      { type: 'error', message: '调用超时，已终止进程', code: 'timeout', deathChain: expect.stringContaining('"cat":"idle_timeout"') },
+      { type: 'error', message: '调用超时，已终止进程', code: 'timeout', deathChain: expect.stringContaining('"cat":"timeout"') },
     ]);
 
     const controller = new AbortController();
@@ -1124,7 +1124,7 @@ describe('parseExitCode 钩子的 runtime 契约', () => {
     await waitFor(() => fake.calls.length === 1);
     controller.abort();
     expect(await pumping).toEqual([
-      { type: 'error', message: '调用被取消，已终止进程', code: 'aborted', deathChain: expect.stringContaining('"cat":"idle_timeout"') },
+      { type: 'error', message: '调用被取消，已终止进程', code: 'aborted', deathChain: expect.stringContaining('"cat":"cancelled"') },
     ]);
     expect(calls).toEqual([]);
   });
@@ -1312,9 +1312,9 @@ describe('exec 形态 × runtime（真进程）', () => {
       controller.abort();
       const events = await pumping;
 
-      // R7 起 error 事件带独立 deathChain 字段（链 JSON：cat=idle_timeout 一行），正文照旧原样透传。
+      // R7 起 error 事件带独立 deathChain 字段（链 JSON 的 cat 按死因如实分派），正文照旧原样透传。
       expect(events).toEqual([
-        { type: 'error', message: '调用被取消，已终止进程', code: 'aborted', deathChain: expect.stringContaining('"cat":"idle_timeout"') },
+        { type: 'error', message: '调用被取消，已终止进程', code: 'aborted', deathChain: expect.stringContaining('"cat":"cancelled"') },
       ]);
       // 只拉过主命令这一条（没有 chat.abort）。
       expect(readInvocations(env.FAKE_OPENCLAW_ARGV_FILE)).toHaveLength(1);

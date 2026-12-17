@@ -338,6 +338,7 @@ import type {
   TransportUsage,
 } from './cli-transport/transport';
 import { DEATH_SOURCE_CHAIN_LABEL, MODEL_FLAG_KINDS } from './cli-transport/transport';
+import { TASK_TIMEOUT_REAP_REASON } from './cli-transport/timeout-reason';
 import type {
   DeliveryGateOutcome,
   DeliveryGatePipelineInput,
@@ -2805,8 +2806,15 @@ const resolveTimeoutReaperSweepIntervalMs = (asked: number | undefined): number 
     ? asked
     : TASK_TIMEOUT_REAPER_SWEEP_INTERVAL_MS;
 
-/** 兜底收尸的 abort 原因（进会话审计；不冒充用户停止 —— 不写停止受理表）。 */
-export const TASK_TIMEOUT_REAP_REASON = '硬超时到点仍未结算，兜底巡检强制收尾';
+/**
+ * 兜底收尸的 abort 原因（进会话审计；不冒充用户停止 —— 不写停止受理表）。
+ *
+ * why 定义搬到了传输层（@since task_1797517762540_100 · B-2）：这个字面量有**两个消费面**——
+ *   派单侧（本文件的兜底巡检用它 abort）与传输侧（runtime 的 onAbort 读 `signal.reason` 认出
+ *   「这是超时收尸，不是人为取消」）。传输层是本文件的**下游** ⇒ 让下游定义、上游引用，
+ *   不产生「上游 import 下游」的环。导出路径逐字不变（`from './task-service'` 仍能拿到）。
+ */
+export { TASK_TIMEOUT_REAP_REASON } from './cli-transport/timeout-reason';
 /**
  * 作用域令牌比租约多活的余量（SAC FIX2 · F-02「令牌与租约同寿」）：令牌有效期 ≥ 当前租约 + 这段余量 ——
  * 租约到点前后有一点时钟 / 调用延迟时，worker 报结局的那一次调用不会先被 scope guard 以「令牌过期」挡掉。
@@ -3366,6 +3374,25 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     const timeoutMs = task.timeoutMs ?? defaultTimeoutMs;
     return Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : Number.POSITIVE_INFINITY;
   };
+  /**
+   * 任务的**绝对硬超时到期时刻**（epoch ms；@since task_1797517762540_100 · B-2）——
+   *   runtime 墙钟与兜底巡检（reapTimedOutTasks）共用**同一个**时刻。
+   *
+   * why 必须是绝对时刻：两个计时器各自的锚点不同（runtime 墙钟自 spawn 起算、兜底巡检自
+   *   `task.startedAt` 起算）⇒ 到期时刻差一个开工间隙（真机 t76 实测 3.457s）⇒ **早到的那个**
+   *   把墙钟杀记成取消（翻转守卫因此必然不触发）。对齐到同一个绝对时刻 ⇒ 两边到点同一拍。
+   *
+   * 口径：锚点取**状态面**的 `task.startedAt`（开工时刻）—— 兜底巡检用的就是它 ⇒ 两边同源；
+   *   没有 startedAt（还没开工）/ 无硬超时（0 / 负数 / 非有限 ⇒ Infinity）⇒ undefined
+   *   （调用方不传 ⇒ 传输层回退「spawn 时刻 + timeoutMs」，既有口径逐字不变）。
+   */
+  const absoluteDeadlineAt = (taskId: string): number | undefined => {
+    const live = coreTaskById(taskId);
+    if (!live || typeof live.startedAt !== 'number') return undefined;
+    const deadline = effectiveDeadlineMs(live);
+    if (!Number.isFinite(deadline)) return undefined;
+    return live.startedAt + deadline;
+  };
   const askedTimeoutMs = deps.questionTimeoutMs;
   const questionTimeoutMs =
     askedTimeoutMs !== undefined && Number.isFinite(askedTimeoutMs) && askedTimeoutMs > 0
@@ -3373,12 +3400,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       : DEFAULT_QUESTION_TIMEOUT_MS;
   const executionOptionsFor = (task: CharacterTask): Pick<
     SpawnOptions,
-    'timeoutMs' | 'idleTimeoutMs' | 'maxOutputEvents'
+    'timeoutMs' | 'idleTimeoutMs' | 'maxOutputEvents' | 'timeoutDeadlineAt'
   > => {
     const idleTimeoutMs = task.idleTimeoutMs ?? deps.idleTimeoutMs;
     const maxOutputEvents = task.maxOutputEvents ?? deps.maxOutputEvents;
+    // —— 绝对到期时刻（B-2）—— 墙钟与兜底巡检同一拍（口径见 absoluteDeadlineAt）。
+    //   没有开工时刻 / 无硬超时 ⇒ 这个键不存在 ⇒ 传输层回退「spawn 时刻 + timeoutMs」（既有口径不变）。
+    const deadlineAt = absoluteDeadlineAt(task.id);
     return {
       timeoutMs: task.timeoutMs ?? defaultTimeoutMs,
+      ...(deadlineAt !== undefined ? { timeoutDeadlineAt: deadlineAt } : {}),
       ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
       ...(maxOutputEvents !== undefined ? { maxOutputEvents } : {}),
     };
@@ -5420,10 +5451,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       if (stopRequestOf(task.id)) continue;
       const run = activeRuns.get(task.characterId);
       if (!run || run.taskId !== task.id) continue;
-      const deadline = effectiveDeadlineMs(task);
-      if (now - task.startedAt < deadline) continue;
+      // —— 绝对到期时刻（B-2）—— 与 runtime 墙钟共用同一时刻（absoluteDeadlineAt）：
+      //   此前这里判的是「now - startedAt >= deadline」，runtime 判的是「now - spawn >= timeoutMs」
+      //   ⇒ 两个锚点差一个开工间隙 ⇒ 巡检早到几秒 ⇒ 收尸的 abort 抢在 runtime 墙钟之前落地
+      //   ⇒ 墙钟杀被记成取消（真机 t76 实测早到 2.198s）。现在两边同一拍 ⇒ 谁先动都判 timeout。
+      const deadlineAt = absoluteDeadlineAt(task.id);
+      if (deadlineAt === undefined) continue;
+      if (now < deadlineAt) continue;
       logger(
-        `[task-service] 硬超时兜底收尸（${task.id}）：到点 ${Math.round((now - task.startedAt - deadline) / 1000)}s ` +
+        `[task-service] 硬超时兜底收尸（${task.id}）：到点 ${Math.round((now - deadlineAt) / 1000)}s ` +
           `仍未结算，补发停止（巡检周期 ${timeoutReaperSweepIntervalMs}ms 内兜住）`
       );
       recordStopRequest(task.id, TASK_TIMEOUT_REAP_REASON, 'running');

@@ -527,6 +527,21 @@ export interface SpawnOptions {
   /** 超时（ms）：缺省不限。超时按 abort 路径处理，只是错误码不同。 */
   readonly timeoutMs?: number;
   /**
+   * 硬超时的**绝对到期时刻**（epoch ms，@since task_1797517762540_100 · B-2）——
+   *   与派单侧的兜底巡检（task-service 的 `reapTimedOutTasks`）共用**同一个**到期时刻。
+   *
+   * why 要绝对时刻而不是又一个相对时长：`timeoutMs` 是「本轮 spawn 起算的时长」，
+   *   兜底巡检的 deadline 是「task.startedAt 起算的时长」⇒ 两个计时器的锚点不同（开工间隙几秒），
+   *   到期时刻永远差那几秒 ⇒ **早到的那个**把死因记错（墙钟杀被记成取消，探针 §4.3 的 t76 实测）。
+   *   传绝对时刻 ⇒ 两边到点同一拍，谁先动都判 timeout。
+   *
+   * 口径：
+   *   - 缺省 / 非正数 / 非有限 = **不启用** ⇒ 墙钟仍按「spawn 时刻 + timeoutMs」计
+   *     （增强缺席 = 零行为变更，与 `workspace` / `onIdleCheck` 同一条既有先例）；
+   *   - 启用后：本轮墙钟到期时刻 = 本字段（**不再**从 spawn 时刻另起算）。
+   */
+  readonly timeoutDeadlineAt?: number;
+  /**
    * 空闲超时（ms）：连续这么久没有非空 stdout 活动即终止；缺省 / 非正数 = 不启用。
    * 与 timeoutMs 正交：前者看「是否还在产出」，后者看「总耗时」。
    */
