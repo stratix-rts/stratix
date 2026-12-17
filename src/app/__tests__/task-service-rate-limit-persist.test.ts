@@ -460,6 +460,71 @@ describe('限流熔断：跨重启持久化 —— 熔断器（task_179675515021
   });
 });
 
+describe('配额恢复探针：下次探测相位跨重启保留（mission_10）', () => {
+  const options = (time: Clock, persistence: RateLimitBreakerPersistence) => ({
+    now: time.now,
+    persistence,
+    maxCooldownMs: 8_000,
+    quotaProbeBaseCooldownMs: 1_500,
+  });
+  const openQuota = (breaker: ReturnType<typeof createRateLimitBreaker>): void => {
+    const admission = breaker.admit('claude-code');
+    breaker.settle('claude-code', admission.generation, 'rate_limited', undefined, {
+      rateLimitKind: 'quota_exhausted',
+    });
+  };
+
+  test('内存快照带显式相位：首次计划与失败后的退避时刻都原样恢复', () => {
+    const persistence = memoryPersistence();
+    const time = clock(T0);
+    const first = createRateLimitBreaker(options(time, persistence));
+    openQuota(first);
+    const initialProbeAt = first.nextQuotaProbeAt();
+    expect(initialProbeAt).toBe(T0 + 1_500);
+
+    time.advance(500);
+    const restoredInitial = createRateLimitBreaker(options(time, persistence));
+    expect(restoredInitial.nextQuotaProbeAt()).toBe(initialProbeAt);
+
+    time.advance(1_000);
+    const lease = restoredInitial.claimQuotaProbe();
+    expect(lease).not.toBeNull();
+    restoredInitial.settleQuotaProbe(lease!, 'failed');
+    const backedOffProbeAt = restoredInitial.nextQuotaProbeAt();
+    expect(backedOffProbeAt).toBe(T0 + 3_000);
+    expect(persistence.saved.at(-1)?.channels[0]).toMatchObject({
+      quotaProbeAt: backedOffProbeAt,
+      quotaProbeFailures: 1,
+    });
+
+    time.advance(250);
+    const restoredBackoff = createRateLimitBreaker(options(time, persistence));
+    expect(restoredBackoff.nextQuotaProbeAt()).toBe(backedOffProbeAt);
+  });
+
+  test('真实 Node 快照解析会丢弃扩展字段时，仍由 savedAt 与世代还原同一相位', async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'stratix-quota-probe-'));
+    try {
+      const persistence = createNodeRateLimitBreakerPersistence({ dataDir });
+      const time = clock(T0);
+      const first = createRateLimitBreaker(options(time, persistence));
+      openQuota(first);
+      time.advance(1_500);
+      const lease = first.claimQuotaProbe();
+      expect(lease).not.toBeNull();
+      first.settleQuotaProbe(lease!, 'rate_limited');
+      const expected = first.nextQuotaProbeAt();
+      expect(expected).toBe(T0 + 3_000);
+
+      time.advance(500);
+      const restored = createRateLimitBreaker(options(time, persistence));
+      expect(restored.nextQuotaProbeAt()).toBe(expected);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+});
+
 // ============================================================================
 // 2. task-service：重启后恢复的冷却拦在 spawn 之前
 // ============================================================================
