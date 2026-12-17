@@ -1,0 +1,45 @@
+{
+  "generatedAt": "2026-12-17T11:43:27.711Z",
+  "repo": "/tmp/stratix-artifact-sink-s9g708eu/tree",
+  "python": "python3",
+  "timeoutSec": 180,
+  "jobs": 4,
+  "tailLines": 12,
+  "summary": {
+    "total": 2,
+    "applicable": 2,
+    "skipped": 0,
+    "failed": 0,
+    "verdict": "green",
+    "direct": 1,
+    "module": 1
+  },
+  "runs": [
+    {
+      "suiteDir": "scripts/tests",
+      "fileName": "test_ok.py",
+      "relPath": "scripts/tests/test_ok.py",
+      "form": "直跑",
+      "command": "python3 scripts/tests/test_ok.py",
+      "applicable": true,
+      "rc": 0,
+      "durationMs": 67,
+      "timedOut": false,
+      "status": "green",
+      "outputTail": ""
+    },
+    {
+      "suiteDir": "scripts/tests",
+      "fileName": "test_ok.py",
+      "relPath": "scripts/tests/test_ok.py",
+      "form": "模块",
+      "command": "python3 -m unittest scripts.tests.test_ok",
+      "applicable": true,
+      "rc": 0,
+      "durationMs": 86,
+      "timedOut": false,
+      "status": "green",
+      "outputTail": ".\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK"
+    }
+  ]
+}

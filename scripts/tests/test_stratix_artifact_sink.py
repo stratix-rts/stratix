@@ -40,9 +40,22 @@ def make_fixture_tree(root: str) -> str:
 
 
 def run_runner(argv: list, env_overrides: dict) -> subprocess.CompletedProcess:
-    """用 node 直跑 check-python-selftests.mjs 本体（cwd 无关，走绝对路径）。"""
+    """用 node 直跑 check-python-selftests.mjs 本体（cwd 无关，走绝对路径）。
+
+    env 合并语义（R2 返修，task_1797504576321_19）：以 os.environ 的副本为底，
+    再应用 env_overrides —— 值为 None 的键表示「显式剔除」，删除后不得被
+    os.environ 原值复活（R1 缺陷：``{**os.environ, **env_overrides}`` 的字典展开
+    只会覆盖同名键、表达不了剔除，外层已设的 STRATIX_DATA_DIR 在 G2 环境
+    被原值复活，子进程把报告写去外层数据目录）。
+    """
     node = shutil.which("node") or "node"
-    merged = {**os.environ, **env_overrides, "PYTHONDONTWRITEBYTECODE": "1"}
+    merged = dict(os.environ)
+    for key, value in env_overrides.items():
+        if value is None:
+            merged.pop(key, None)  # 显式剔除：os.environ 原值不得复活
+        else:
+            merged[key] = value
+    merged["PYTHONDONTWRITEBYTECODE"] = "1"
     return subprocess.run(
         [node, str(RUNNER), *argv],
         capture_output=True,
@@ -99,8 +112,11 @@ class ArtifactSinkContract(unittest.TestCase):
 
     def test_unset_data_dir_falls_back_to_tmpdir(self):
         # TMPDIR 指进夹具目录 ⇒ runner 的 os.tmpdir() 与断言同源，测试自清理不留垃圾。
+        # STRATIX_DATA_DIR 传 None = 显式剔除（外层环境可能已设，如 G2 车道），
+        # 不得被 os.environ 原值复活（R2 返修的 env 合并语义钉在这里）。
         env = {key: value for key, value in os.environ.items() if key != "STRATIX_DATA_DIR"}
         env["TMPDIR"] = self._tmp
+        env["STRATIX_DATA_DIR"] = None
         result = run_runner(
             ["--repo", make_fixture_tree(str(Path(self._tmp) / "tree"))],
             env,
