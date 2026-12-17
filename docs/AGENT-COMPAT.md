@@ -625,6 +625,17 @@ interface AgentError {
 
 1. 在 `runtime.ts` / `service/boot.ts` 注入 run-scoped tool policy 与 MCP grant；缓存目录不继承权限。
 2. 增加 env/file/exec/store SecretRef；Linux 可选 libsecret exec provider，禁止 argv 和日志泄密。
+   **进展（task_1797532214727_9 核验）**：SecretRef 判别联合已落地（`src/app/services/secretref/`：
+   `types.ts` / `parse.ts` / `target-env.ts` / `store.ts` / `resolve.ts` / `node-io.ts` / `node.ts`）——
+   `env`（现状形状，逐字兼容：不解析、不注入）/ `file`（首行 trim；**相对路径基准写死为解析服务的工作目录**）/
+   `exec`（stdout trim；默认 5s、上限 60s，超时杀进程**不悬挂**；不经 shell）/
+   `store`（**可插拔**注册表；后端不在 ⇒ 明确报 **capability 缺失**，不猜、不静默降级）。
+   接线落在**自声明路由的 `apiKeyEnv`**（`src/app/services/cli-transport/dsh-endpoint.ts` 解析 +
+   `adapters/dsh.ts` 的 prepare 注入）：`apiKeyEnv` 接受 `string | SecretRef`，字符串与 `{kind:'env'}`
+   **逐字等价**（零回退）；`file`/`exec`/`store` 的值在 spawn 前解析出并**只**注入子进程环境（通道名 = `apiKeyEnv`）。
+   红线守卫 `src/app/__tests__/secretref-guard.test.ts` 钉死四条出口（argv / 日志 / 回执 / 事件序列化）里
+   **不许**出现凭据值。**未接**：组合根（`service/boot.ts`）本单未注册 store 后端 ⇒ 生产上 `store` 形状
+   明确报 capability 缺失（属**如实**，能力确实还没接）。
 3. 安装 Gemini 后采真实事件样例再接；Aider 以 generic text/edit Adapter 接入，不抬升能力等级。
 4. 扩展 `custom.ts` 的声明式 dialect，但仍不经 shell；会话、stdin、schema、权限均按 capability 开放。
 5. 将 persona、项目 AGENTS、动态任务上下文分载体并设预算；Skills 按需加载且记录 revision。

@@ -24,8 +24,19 @@
  *   2. 在错误文案里回显传入的值 —— 防密钥进日志；
  *   3. 认识 dsh 的私有旗标以外的东西 —— 本模块只认「端点配置」这一种进程级配置。
  *
+ * ============ 凭据引用（@since task_1797532214727_9 · AGENT-COMPAT §8 P1-2）============
+ * `apiKeyEnv` 现在接受两种形状：
+ *   - **字符串**（旧形状，逐字兼容）：环境变量名 —— 值由 dsh 自己从继承的进程环境解析，
+ *     Stratix 既不解析它、也不注入它（**零行为变更**）。
+ *   - **SecretRef 对象**（四类：env / file / exec / store）：凭据的**来源**。
+ *     `env` 形状与旧字符串形状**逐字等价**（归一成同一个端点）；
+ *     `file` / `exec` / `store` 三类由 Stratix 在 spawn 前解析出值，
+ *     再**只**注入子进程环境（通道名 = `apiKeyEnv`）—— 值不进 argv、不进日志、不进回执、不进事件。
+ *
  * @since task_219
  */
+
+import { parseSecretRef, secretRefTargetEnv, type SecretRef } from '../secretref';
 
 /** 模型端点配置的**环境变量名**（值 = JSON 串）。 */
 export const DSH_MODEL_ENDPOINT_ENV_VAR = 'STRATIX_DSH_MODEL_ENDPOINT';
@@ -62,8 +73,21 @@ export interface DshModelEndpoint {
   readonly baseURL: string;
   /** 模型 id：/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,199}$/ */
   readonly model: string;
-  /** 凭据引用 = 环境变量名：/^[A-Za-z_][A-Za-z0-9_]{0,127}$/ */
+  /**
+   * 凭据**通道**：子进程环境变量名：/^[A-Za-z_][A-Za-z0-9_]{0,127}$/。
+   *
+   * 逐字兼容：旧形状（字符串）就是「环境变量名」；SecretRef 形状下它是**值送到哪**的通道名
+   * （`env` 形状 ⇒ 变量名本身；其余三类 ⇒ 引用里写的 `targetEnv` 或合成名）。
+   */
   readonly apiKeyEnv: string;
+  /**
+   * 凭据**来源**（@since task_1797532214727_9 · AGENT-COMPAT §8 P1-2）。
+   *
+   * 缺省 = 沿用现状：值由子进程自己从继承的环境解析（Stratix 不解析、不注入）。
+   * **只有 `file` / `exec` / `store` 三类会落这个字段** —— 那三类 Stratix 必须在 spawn 前
+   * 解析出值，再只注入子进程环境（通道名 = {@link apiKeyEnv}）。
+   */
+  readonly apiKeySecret?: SecretRef;
   /** 可选正整数；缺省 200000 / 32000。 */
   readonly contextWindow?: number;
   readonly maxTokens?: number;
@@ -209,10 +233,34 @@ export function parseDshModelEndpoint(json: string): DshModelEndpointParseResult
     return fail('字段「model」不合法：只许字母、数字与 . _ : / @ -；首字符须为字母或数字，长度 ≤200');
   }
 
-  const apiKeyEnv = requireString(record, 'apiKeyEnv');
-  if (!apiKeyEnv.ok) return fail(apiKeyEnv.error);
-  if (!ENV_NAME_RE.test(apiKeyEnv.value)) {
-    return fail('字段「apiKeyEnv」不合法：必须是环境变量名（字母或下划线开头，只含字母数字下划线，长度 ≤128）');
+  // —— apiKeyEnv：字符串（旧形状 = 环境变量名）或 SecretRef 对象（env / file / exec / store）——
+  //   旧形状**逐字兼容**：字符串仍是「环境变量名」，错误文案也逐字不变。
+  //   `env` 形状的 SecretRef 与旧字符串形状**逐字等价**（归一成同一个端点，不落 apiKeySecret）。
+  if (!('apiKeyEnv' in record)) return fail('缺少必填字段「apiKeyEnv」');
+  const apiKeyEnvRaw = record['apiKeyEnv'];
+  let apiKeyEnv: string;
+  let apiKeySecret: SecretRef | undefined;
+  if (typeof apiKeyEnvRaw === 'string') {
+    if (!ENV_NAME_RE.test(apiKeyEnvRaw)) {
+      return fail('字段「apiKeyEnv」不合法：必须是环境变量名（字母或下划线开头，只含字母数字下划线，长度 ≤128）');
+    }
+    apiKeyEnv = apiKeyEnvRaw;
+  } else if (typeof apiKeyEnvRaw === 'object' && apiKeyEnvRaw !== null && !Array.isArray(apiKeyEnvRaw)) {
+    const parsedRef = parseSecretRef(apiKeyEnvRaw);
+    if (!parsedRef.ok) return fail(`字段「apiKeyEnv」不合法：${parsedRef.error.message}`);
+    if (parsedRef.ref.kind === 'env') {
+      if (!ENV_NAME_RE.test(parsedRef.ref.name)) {
+        return fail('字段「apiKeyEnv」不合法：必须是环境变量名（字母或下划线开头，只含字母数字下划线，长度 ≤128）');
+      }
+      // env 形状 ⇒ 通道名就是变量名；值由子进程自己从继承的环境解析 ⇒ 与旧形状逐字等价。
+      apiKeyEnv = parsedRef.ref.name;
+    } else {
+      // file / exec / store ⇒ 通道名（显式 targetEnv 或合成名）+ 来源引用。
+      apiKeyEnv = secretRefTargetEnv(parsedRef.ref);
+      apiKeySecret = parsedRef.ref;
+    }
+  } else {
+    return fail('字段「apiKeyEnv」必须是字符串（环境变量名）或 SecretRef 对象（kind = env / file / exec / store）');
   }
 
   const contextWindow = optionalPositiveInteger(record, 'contextWindow');
@@ -238,7 +286,8 @@ export function parseDshModelEndpoint(json: string): DshModelEndpointParseResult
       api: api.value as DshWireApi,
       baseURL: baseURL.value,
       model: model.value,
-      apiKeyEnv: apiKeyEnv.value,
+      apiKeyEnv,
+      ...(apiKeySecret !== undefined ? { apiKeySecret } : {}),
       ...(contextWindow.value !== undefined ? { contextWindow: contextWindow.value } : {}),
       ...(maxTokens.value !== undefined ? { maxTokens: maxTokens.value } : {}),
       ...(maxTokensField !== undefined ? { maxTokensField } : {}),
