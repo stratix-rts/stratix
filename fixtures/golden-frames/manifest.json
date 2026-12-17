@@ -1,0 +1,92 @@
+{
+  "schema": "golden-frames/manifest@1",
+  "capturedAt": "2026-12-17T11:26:08.999Z",
+  "sourceCommit": "f936d076956eaf8ccc60ac275fc5a5fab081a18e",
+  "viewport": {
+    "width": 1440,
+    "height": 900,
+    "deviceScaleFactor": 1
+  },
+  "fixedClock": "2026-12-17T02:00:00.000Z",
+  "fixture": "tests/golden-frames/fixture-data.mjs",
+  "screens": [
+    {
+      "id": "总览",
+      "file": "01-总览.png",
+      "title": "主屏总览",
+      "width": 1440,
+      "height": 900,
+      "bytes": 172260,
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "deviceScaleFactor": 1
+      }
+    },
+    {
+      "id": "看板",
+      "file": "02-看板.png",
+      "title": "任务看板",
+      "width": 320,
+      "height": 966,
+      "bytes": 103276,
+      "viewport": {
+        "width": 1440,
+        "height": 1400,
+        "deviceScaleFactor": 1
+      }
+    },
+    {
+      "id": "泳道",
+      "file": "03-泳道.png",
+      "title": "泳道编排视图",
+      "width": 1344,
+      "height": 387,
+      "bytes": 97916,
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "deviceScaleFactor": 1
+      }
+    },
+    {
+      "id": "角色",
+      "file": "04-角色.png",
+      "title": "角色屏",
+      "width": 1180,
+      "height": 774,
+      "bytes": 35057,
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "deviceScaleFactor": 1
+      }
+    },
+    {
+      "id": "评审",
+      "file": "05-评审.png",
+      "title": "评审会话（历史抽屉）",
+      "width": 1440,
+      "height": 900,
+      "bytes": 167649,
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "deviceScaleFactor": 1
+      }
+    },
+    {
+      "id": "画布",
+      "file": "06-画布.png",
+      "title": "战场画布",
+      "width": 1440,
+      "height": 900,
+      "bytes": 12068,
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "deviceScaleFactor": 1
+      }
+    }
+  ]
+}
