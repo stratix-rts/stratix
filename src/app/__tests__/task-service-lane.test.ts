@@ -25,6 +25,7 @@ import type { SpawnOptions, TransportEvent } from '../services/cli-transport/tra
 import {
   createTaskService,
   LANE_QWEN_COLD_START_GRACE_MS,
+  LANE_QWEN_IDLE_BUDGET_MS,
   LANE_QWEN_IDLE_THRESHOLD_MS,
   LANE_QWEN_PING_PROMPT,
   type TaskTransportFactory,
@@ -291,6 +292,42 @@ describe('TaskService 车道：预热探针 + 池容量 + 冷启动宽限', () =
     expect(h.calls[0]?.options?.coldStartGraceMs).toBeUndefined();
     // 预热相关的日志一个字都没有。
     expect(h.lines.some((line) => line.includes('预热'))).toBe(false);
+  });
+
+  /**
+   * ⑥ 车道 idle 窗口接线（@since task_1797493732943_7）：
+   *   - qwen 车道角色：spawn 参数展开 `LANE_QWEN_IDLE_BUDGET_MS`（360s）；
+   *   - 非千问车道角色：**不带** `idleTimeoutMs` 键（键缺省不设 = 行为不变）；
+   *   - 任务显式值压过车道值（优先级链第一位）。
+   */
+  test('⑥ 车道 idle 窗口接线：qwen 角色带 360s 窗；plain 角色不带；任务显式值压过车道值', async () => {
+    const h = makeHarness([scripted(DONE), scripted(DONE), scripted(DONE)]);
+    h.start();
+
+    // 千问车道角色：首个 spawn 是预热 ping；**正式活**才带车道 idle 窗口。
+    const qwenTask = h.seed('ch-qimo', '千问车道的活');
+    await waitFor(() => h.statusOf(qwenTask.id) === 'completed', '千问车道收尾');
+    const qwenReal = h.calls.find((call) => call.prompt.includes('千问车道的活'));
+    expect(qwenReal?.options?.idleTimeoutMs).toBe(LANE_QWEN_IDLE_BUDGET_MS);
+    // 车道冷启动宽限照旧并存（画像键互不挤占）。
+    expect(qwenReal?.options?.coldStartGraceMs).toBe(LANE_QWEN_COLD_START_GRACE_MS);
+
+    // 非千问车道角色：**不带** idleTimeoutMs 键（表里没有这条车道）。
+    const plainTask = h.seed('ch-plain', '普通车道的活');
+    await waitFor(() => h.statusOf(plainTask.id) === 'completed', '普通车道收尾');
+    const plainReal = h.calls.find((call) => call.prompt.includes('普通车道的活'));
+    expect(plainReal?.options?.idleTimeoutMs).toBeUndefined();
+
+    // 任务显式值 > 车道画像值（优先级链第一位 —— 派单面点名要赢）。
+    const explicit = h.manager.assignTask({
+      characterId: 'ch-qimo',
+      prompt: '任务显式 idle 超时',
+      idleTimeoutMs: 123_456,
+    });
+    if (!explicit) throw new Error('派发失败：ch-qimo / 任务显式 idle 超时');
+    await waitFor(() => h.statusOf(explicit.id) === 'completed', '显式值任务收尾');
+    const explicitReal = h.calls.find((call) => call.prompt.includes('任务显式 idle 超时'));
+    expect(explicitReal?.options?.idleTimeoutMs).toBe(123_456);
   });
 
   test('⑤ 闲置阈值就是 1h：车道用过了但还没到 1h ⇒ 不预热；过了 1h ⇒ 预热', async () => {

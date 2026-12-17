@@ -506,6 +506,37 @@ export const LANE_QWEN_COLD_START_GRACE_MS = 120 * 1000;
 export const LANE_QWEN_PING_PROMPT = '只回一个字「好」，不要做任何别的事。';
 
 /**
+ * 千问车道：**idle 看门狗窗口**（ms，@since task_1797493732943_7 · 车道画像）。
+ *
+ * why 是 360s：千问 CLI（openclaw exec 形态）**缓冲 stdout 到退出才吐** —— 全程没有
+ *   输出活动拍，判死双条件全靠三级探活豁免撑着；窗口决定豁免的节拍（每整窗一拍）。
+ *   六连死实证（reports/weak-model/metrics-2026-12-17.md）：180s 缺省窗下，缓冲型通道
+ *   进程树探活判 dead，缺省体制连豁 2 次后第 3 拍强收 ⇒ 实际误杀点 540s
+ *   （R4 task_1797489265182_7，540s 判死，WIP d2bea292），而本地 35B 单任务真实耗时
+ *   10–30 分钟。360s 与现行人工缓解（千问单卡 `--idle-timeout-ms 360000`）对齐：
+ *   把误杀窗整体后移到盖住真实耗时。
+ *
+ * 优先级：**任务显式值（task.idleTimeoutMs）> 车道画像（本值）> 服务级 deps.idleTimeoutMs
+ *   > 缺省不启用**（展开见 executionOptionsFor 与四个 spawn 点）。
+ */
+export const LANE_QWEN_IDLE_BUDGET_MS = 360 * 1000;
+
+/**
+ * 千问车道：**豁免顺延总时长预算**（ms，@since task_1797493732943_7 · 车道画像）。
+ *
+ * why 是 30 分钟：缓冲型通道的进程树探活会判 dead（CLI 等本地推理时子进程树也静默、
+ *   无 productiveChildren），缺省体制的连豁上限（IDLE_EXEMPTION_MAX_CONSECUTIVE = 2）
+ *   第 3 拍就强收 —— 六连死正死在那里（任何时长预算都轮不到）。命中车道画像的 spawn
+ *   进**车道体制**：唯一封顶 = 本预算（绝对 1800s，盖住真实耗时 10–30 分钟的下沿）；
+ *   没命中车道的 spawn 走**缺省体制**，连豁上限与静默预算逐字不动。预算到顶仍必杀
+ *   （idle_timeout）：判死语义只收紧面不改宽 —— 流式通道不配车道画像，逐字节不变。
+ *
+ * 优先级：**车道画像（本值）> runtime 常量缺省体制**——豁免预算是通道画像口径，
+ *   任务面没有逐单字段（经 deps.laneIdleProfileFor 注入 runtime）。
+ */
+export const LANE_QWEN_IDLE_EXEMPTION_BUDGET_MS = 30 * 60 * 1000;
+
+/**
  * **配置化池容量表**（@since task_1797483518554_3 · mission_1797470201593_128）——
  *   一条车道 = 一份共享资源（本地模型端点）；表里一行 = 一条车道的全部约束。
  *
@@ -532,6 +563,11 @@ export const LANE_TABLE: readonly LaneRule[] = Object.freeze([
     },
     // 冷启动宽限：首 token 还没出来的这一段，看门狗不判死（挂载中 ≠ 死亡）。
     coldStartGraceMs: LANE_QWEN_COLD_START_GRACE_MS,
+    // 车道画像（@since task_1797493732943_7）：idle 窗口与豁免顺延预算按车道可配 ——
+    //   缓冲型通道（千问 exec 形态全程无输出活动拍）的误杀窗整体后移；
+    //   键缺省不设 = 行为不变（流式通道不配，逐字节不变）。取值依据见两常量注释。
+    idleTimeoutMs: LANE_QWEN_IDLE_BUDGET_MS,
+    idleExemptionBudgetMs: LANE_QWEN_IDLE_EXEMPTION_BUDGET_MS,
   },
 ]);
 
@@ -5003,6 +5039,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     });
     try {
       const transport = transportFor(kind, taskId);
+      // 车道画像（@since task_1797493732943_7）：pull 回合与首发同一车道口径（idle 窗口展开见 spawn 参数）。
+      const pullLane = laneOfCharacter(task.characterId, kind);
       recorder.begin({ taskId, characterId: task.characterId, prompt: task.prompt });
       recorder.step(taskId, '拉取式回合开始', `agent=${kind} worker=${claim.workerId} epoch=${claimEpoch}`);
       /**
@@ -5023,6 +5061,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       for await (const event of transport.spawn(prompt, {
         sessionId: null,
         ...executionOptionsFor(task),
+        // 车道画像 idle 窗口（@since task_1797493732943_7）：与首发同一优先级链
+        //   （任务值 > 车道值 > deps > 不启用）；键缺省不设 = 行为不变。
+        ...(task.idleTimeoutMs === undefined && pullLane?.idleTimeoutMs !== undefined
+          ? { idleTimeoutMs: pullLane.idleTimeoutMs }
+          : {}),
         onIdleCheck,
         cwd,
         executionEnvironment: lease?.executionEnvironment ?? {},
@@ -6545,6 +6588,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       let wait: TaskDeliveryQueueWait | null = null;
       try {
         const transport = transportFor(kind, task.id);
+        // 车道画像（@since task_1797493732943_7）：续轮与首发同一车道口径（idle 窗口展开见 spawn 参数）。
+        const steerLane = laneOfCharacter(task.characterId, kind);
         // 续轮换新进程（@since task_1797371362163_5）：续轮是**新的 spawn** ⇒ idle / wall-clock
         //   都按轮计时、随本轮 spawn 重新武装（mission-governance 口径）。沿用首轮的
         //   「执行开始」事件名留痕，会话面读「执行开始 → … → 执行开始」即知换轮边界 ——
@@ -6559,6 +6604,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             sessionId: steer.mode === 'resume' ? (taskSessionIds.get(task.id) ?? null) : null,
             signal: round.controller.signal,
             ...executionOptionsFor(task),
+            // 车道画像 idle 窗口（@since task_1797493732943_7）：与首发同一优先级链
+            //   （任务值 > 车道值 > deps > 不启用）；键缺省不设 = 行为不变。
+            ...(task.idleTimeoutMs === undefined && steerLane?.idleTimeoutMs !== undefined
+              ? { idleTimeoutMs: steerLane.idleTimeoutMs }
+              : {}),
             onIdleCheck,
             cwd,
             executionEnvironment: workspaceLease?.executionEnvironment ?? {},
@@ -6774,6 +6824,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         sessionId: restartResume?.sessionId ?? null,
         signal: activeRuns.get(task.characterId)?.controller.signal,
         ...executionOptionsFor(task),
+        // 车道画像 idle 窗口（@since task_1797493732943_7）：优先级
+        //   任务显式值 > 车道画像 > 服务级 deps > 缺省不启用 —— 任务值已在
+        //   executionOptionsFor 里展开，这里只在「任务没点名」时补车道值（不覆盖任务值）；
+        //   非车道角色 / 没配 ⇒ 这个键不存在 ⇒ 看门狗口径逐字不变。
+        ...(task.idleTimeoutMs === undefined && taskLane?.idleTimeoutMs !== undefined
+          ? { idleTimeoutMs: taskLane.idleTimeoutMs }
+          : {}),
         onIdleCheck,
         cwd,
         executionEnvironment: workspaceLease?.executionEnvironment ?? {},
@@ -7013,6 +7070,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         sessionId,
         signal: activeRuns.get(task.characterId)?.controller.signal,
         ...executionOptionsFor(task),
+        // 车道画像 idle 窗口（@since task_1797493732943_7）：与首发同一优先级链
+        //   （任务值 > 车道值 > deps > 不启用）；键缺省不设 = 行为不变。
+        ...(task.idleTimeoutMs === undefined && continuationLane?.idleTimeoutMs !== undefined
+          ? { idleTimeoutMs: continuationLane.idleTimeoutMs }
+          : {}),
         onIdleCheck,
         // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 同 runTask 一口径。
         cwd,
