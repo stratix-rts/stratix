@@ -6992,7 +6992,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         ...(transientOverloadOptions.baseMs !== undefined ? { baseMs: transientOverloadOptions.baseMs } : {}),
         ...(transientOverloadOptions.maxWaitMs !== undefined ? { maxWaitMs: transientOverloadOptions.maxWaitMs } : {}),
       });
-      const overAttemptCap = false;
+      /**
+       * 次数上限判定（@since task_1797548169606_10 · 修 R1 遗留桩）。
+       *
+       * R1 把这里写死成 `false` ⇒ 快速失败路径（熔断闸开着时每次重试都是快速失败）
+       *   **永不封顶** ⇒ 退避环死循环 ⇒ 终态超时。
+       *
+       * 口径：`nextAttempt` = 本次将要发起的第几次尝试（1 起算）。
+       *   上限 = {@link TRANSIENT_OVERLOAD_MAX_RETRIES}（= 5）次**重试** ⇒
+       *   第 6 次尝试时耗尽 ⇒ 失败原因写「第6次尝试」（守卫逐字期望）。
+       */
+      const overAttemptCap = nextAttempt > TRANSIENT_OVERLOAD_MAX_RETRIES;
       const overBudget =
         Number.isFinite(hooks.deadlineAt) && hooks.deadlineAt - Date.now() <= plan.waitMs;
       if (overAttemptCap || overBudget) {
