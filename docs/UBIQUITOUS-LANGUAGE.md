@@ -81,6 +81,9 @@
 **留证** — 失败/死亡时的证据保全：现场保存提交（WIP）、`workspace.diff`、`session.log`、限流失败追加上游原文行与结构化证据（`RateLimitFailureEvidence`）；事后可回放、可审计。
 出处：docs/design/2026-12-12-quota-mission-semantics.md:49、docs/design/2026-12-12-quota-mission-semantics.md:53、docs/design/2026-12-12-quota-mission-semantics.md:70；src/app/services/task-service.ts:3697、src/app/services/task-service.ts:5684。
 
+**合同一致性预检** — 派单入口的一道闸：验收命令里 jest（含 `npx jest`）的**位置参数** = 被验证命令显式引用的仓内路径；引用路径必须落在**写范围**（allowedPaths）之内（路径段前缀包含或精确相等），越界即零副作用拒派（不建单、不建工作区、不占角色、不起 CLI）。`allowContractMismatch`（脚本旗标 `--allow-contract-mismatch`）是它的**逃生门**：显式 true 只豁免本预检，放行必须留痕（审计台账 + 回执 `contract_mismatch_exemption` 键），**不豁免 G2**。
+出处：src/stratix-gateway/mcp/tools/contract-consistency.ts:239；src/stratix-gateway/mcp/tools/task.ts:1518；scripts/stratix-dispatch.py:1764；docs/MISSION-GOVERNANCE.md:262。
+
 ---
 
 ## 4. 工作区与交付血统
