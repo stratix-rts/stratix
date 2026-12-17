@@ -25,3 +25,6 @@ export * from './wake-ticket';
 export * from './worker-result';
 // @since task_1797177269497_6：排队原因的唯一判据（queue-reason.ts，纯函数）—— 出队守门与读口投影共用这一份。
 export * from './queue-reason';
+// @since AGENT-COMPAT §8 P1-1（task_1797533242832_13）：run-scoped tool policy / MCP grant 的
+//   推导与票台（run-policy.ts，纯函数 + 纯内存票台）—— 合同 → 最小工具面，run 结束即失效。
+export * from './run-policy';
