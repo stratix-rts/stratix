@@ -18,6 +18,8 @@ import {
 import { McpToolError, toToolResult , ok } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
 
+import { MEMO_MCP_TOOLS } from './memo';
+
 function atlas(host: McpHost): NonNullable<McpHost['atlas']> {
   if (!host.atlas) {
     throw new McpToolError('internal_error', 'Atlas 服务未接入当前 MCP 进程', {
@@ -269,6 +271,15 @@ export const integrationRunTool: ToolSpec = {
   )),
 };
 
+/**
+ * 副驾专用工具面（**不进主面 /mcp，也不进 worker 面**）。
+ *
+ * why 备忘录四件在这里而不进 DEFAULT_MCP_TOOLS：备忘录是**副驾专用**的读写面
+ *   （task_1797477892077_1 · 三层分域备忘录）—— 主面是「开发与父会话用的全套」，
+ *   而 worker 面（stdio）是 worker 的九件 + 一件入队，**一个字都不许加**。
+ *   本数组是副驾端的工具注册表（copilot.ts 按白名单从中挑）⇒ 备忘录四件挂在这里，
+ *   worker 视图与主面都看不见它们。
+ */
 export const ATLAS_MCP_TOOLS: readonly ToolSpec[] = [
   atlasSnapshotTool,
   atlasAgentMoveTool,
@@ -278,4 +289,5 @@ export const ATLAS_MCP_TOOLS: readonly ToolSpec[] = [
   atlasDispatchTool,
   atlasDispatchStatusTool,
   integrationRunTool,
+  ...MEMO_MCP_TOOLS,
 ];

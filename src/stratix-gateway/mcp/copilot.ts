@@ -3,6 +3,7 @@
 import { buildToolRegistry } from './registry';
 import { createMcpServer, DEFAULT_MCP_TOOLS, type McpServer } from './server';
 import { ATLAS_MCP_TOOLS } from './tools/atlas';
+import { MEMO_MCP_TOOL_NAMES } from './tools/memo';
 import type { McpHost } from './types';
 
 export interface AtlasCopilotMcpObservation {
@@ -88,6 +89,11 @@ export const ATLAS_COPILOT_MCP_TOOL_NAMES: readonly string[] = [
   'stratix_project_list',
   'stratix_project_update',
   'stratix_project_archive',
+  // 备忘录四件（task_1797477892077_1 · 三层分域备忘录）：副驾读写原语 ——
+  //   系统级（副驾的操作记忆）/ 项目级（规范面给 worker、编排面给自己）/ 任务级。
+  //   **worker 面一个字都不加**（worker.ts 的白名单不动 —— 那是硬约束）。
+  //   顺序 = 注册表里的排序位（35 / 35.1 / 35.2 / 35.3）。
+  ...MEMO_MCP_TOOL_NAMES,
 ];
 
 /** 专用端点在服务端裁掉未授权工具；即使客户端配置被改，也不能越界调用。 */

@@ -39,6 +39,7 @@ import type {
 } from '../../app/services/integration-pipeline';
 import type { CapabilityStore } from '../../app/services/persistence/capability-store';
 import type { LabelStore } from '../../app/services/persistence/label-store';
+import type { MemoStore } from '../../app/services/persistence/memo-store';
 import type { PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
 import type { ResidualAdoptionOutcome } from '../../app/services/persistence/task-world-adoption';
 import type { ProgramService } from '../../app/services/program-service';
@@ -869,6 +870,16 @@ export interface McpHost {
    * 与编组任务检查点的分工：检查点是任务级（挂在一条 mission 上），这里是项目级（跨任务跨会话）。
    */
   readonly contextFile?: ContextFileStore;
+  /**
+   * 备忘录存储端口（@since v3.3，task_1797477892077_1 · 三层分域备忘录）。
+   *
+   * why 是端口：备忘录分三层落盘（系统级在全局配置区、项目级在项目数据目录、任务级在任务记录），
+   *   协议层与工具层不认识文件；副驾面四件备忘录工具（列 / 读 / 写 / 删）经这个端口读写。
+   * 缺省 = 本进程没有备忘录存储，工具如实报 internal_error，绝不回空清单假装「没有备忘录」。
+   * 与 contextFile 的分工：contextFile 是项目级**上下文文件**（一段自由文本），
+   *   备忘录是**分域条目**（scope + audience + 标题 + 正文），两者互不替代。
+   */
+  readonly memo?: MemoStore;
   /**
    * 缺口账本（mission_1796653799589_22 K2）：MCP 拒绝口与副驾摘要共用的读写端口。
    *
