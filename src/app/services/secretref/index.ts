@@ -9,6 +9,7 @@
  *   node-io.ts    node 侧 IO 零件（读盘 / 跑命令）—— 生产实现
  *   resolve.ts    解析服务（按 kind 取值）—— 纯逻辑 + 注入
  *   node.ts       生产装配面（把 IO 零件与解析服务接起来）
+ *   store-registration.ts 后端可用性探测 + 注册（组合根那一把）—— 纯逻辑 + 注入
  *
  * 禁止事项：
  *   1. 让调用方直接 import 内部文件 —— 出口只有一个；
@@ -50,9 +51,24 @@ export {
 
 export {
   createNodeSecretExecRunner,
+  createNodeSecretExecRunnerSync,
   readSecretTextFile,
   MAX_SECRET_OUTPUT_BYTES,
 } from './node-io';
+
+export {
+  createLibsecretAvailabilityProbe,
+  formatSecretStoreRegistrationLine,
+  registerSecretStoreProviders,
+  LIBSECRET_PROBE_ARGS,
+  LIBSECRET_PROBE_TIMEOUT_MS,
+  type SecretStoreProbe,
+  type SecretStoreProbeOutcome,
+  type SecretStoreProbeReason,
+  type SecretStoreRegistrationOptions,
+  type SecretStoreRegistrationOutcome,
+  type SecretStoreRegistrationReason,
+} from './store-registration';
 
 export {
   createNodeLibsecretStoreProvider,
