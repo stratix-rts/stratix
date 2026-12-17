@@ -177,7 +177,11 @@ describe('stratix_mission_cancel · 受控释放口（R1d · mission_17970383358
     const result = await missionCancelTool.handler({ mission_id: missionId }, host);
     const data = (result.structuredContent as { ok: boolean; data: Record<string, unknown> }).data;
 
-    expect(dispatched).toEqual([{ type: 'mission.cancel', missionId }]);
+    // 取消审计链（task_1797480260230_14）：放弃出口先派 mission.checkpoint（审计正文），再派 mission.cancel。
+    expect(dispatched).toEqual([
+      { type: 'mission.checkpoint', missionId, note: expect.stringContaining('来源=mission-cancel') },
+      { type: 'mission.cancel', missionId },
+    ]);
     expect(data).toMatchObject({
       mission_id: missionId,
       previous_phase: 'running',
@@ -241,7 +245,11 @@ describe('stratix_mission_cancel · 受控释放口（R1d · mission_17970383358
     const result = await missionCancelTool.handler({ mission_id: missionId }, host);
     const data = (result.structuredContent as { ok: boolean; data: Record<string, unknown> }).data;
 
-    expect(dispatched).toEqual([{ type: 'mission.cancel', missionId }]);
+    // 取消审计链（task_1797480260230_14）：放弃出口先派 mission.checkpoint（审计正文），再派 mission.cancel。
+    expect(dispatched).toEqual([
+      { type: 'mission.checkpoint', missionId, note: expect.stringContaining('来源=mission-cancel') },
+      { type: 'mission.cancel', missionId },
+    ]);
     expect(data['gate']).toEqual({ kind: 'requirement-match', status: 'open' });
     // R1 的回执契约逐字不变：没有受控释放口的 released 字段。
     expect(data).not.toHaveProperty('released');
@@ -263,7 +271,11 @@ describe('stratix_mission_cancel · 受控释放口（R1d · mission_17970383358
     const result = await missionCancelTool.handler({ mission_id: missionId }, host);
     const data = (result.structuredContent as { ok: boolean; data: Record<string, unknown> }).data;
 
-    expect(dispatched).toEqual([{ type: 'mission.cancel', missionId }]);
+    // 取消审计链（task_1797480260230_14）：放弃出口先派 mission.checkpoint（审计正文），再派 mission.cancel。
+    expect(dispatched).toEqual([
+      { type: 'mission.checkpoint', missionId, note: expect.stringContaining('来源=mission-cancel') },
+      { type: 'mission.cancel', missionId },
+    ]);
     expect(data['gate']).toEqual({ kind: 'requirement-clarify', status: 'passed' });
     expect(data).toMatchObject({ abandoned: true, released: true });
     expect(store.getState().missions.find((mission) => mission.id === missionId)?.phase).toBe(
@@ -284,7 +296,11 @@ describe('stratix_mission_cancel · 受控释放口（R1d · mission_17970383358
     const result = await missionCancelTool.handler({ mission_id: missionId }, host);
     const data = (result.structuredContent as { ok: boolean; data: Record<string, unknown> }).data;
 
-    expect(dispatched).toEqual([{ type: 'mission.cancel', missionId }]);
+    // 取消审计链（task_1797480260230_14）：放弃出口先派 mission.checkpoint（审计正文），再派 mission.cancel。
+    expect(dispatched).toEqual([
+      { type: 'mission.checkpoint', missionId, note: expect.stringContaining('来源=mission-cancel') },
+      { type: 'mission.cancel', missionId },
+    ]);
     expect(data).toMatchObject({ abandoned: true, previous_phase: 'running' });
     expect(data).not.toHaveProperty('released');
     expect(store.getState().missions.find((mission) => mission.id === missionId)?.phase).toBe(
@@ -305,7 +321,11 @@ describe('stratix_mission_cancel · 受控释放口（R1d · mission_17970383358
     const result = await missionCancelTool.handler({ mission_id: missionId }, host);
     const data = (result.structuredContent as { ok: boolean; data: Record<string, unknown> }).data;
 
-    expect(dispatched).toEqual([{ type: 'mission.cancel', missionId }]);
+    // 取消审计链（task_1797480260230_14）：放弃出口先派 mission.checkpoint（审计正文），再派 mission.cancel。
+    expect(dispatched).toEqual([
+      { type: 'mission.checkpoint', missionId, note: expect.stringContaining('来源=mission-cancel') },
+      { type: 'mission.cancel', missionId },
+    ]);
     expect(data).toMatchObject({
       abandoned: true,
       released: true,
@@ -345,7 +365,11 @@ describe('stratix_mission_cancel · 受控释放口（R1d · mission_17970383358
     const result = await missionCancelTool.handler({ mission_id: missionId }, host);
     const data = (result.structuredContent as { ok: boolean; data: Record<string, unknown> }).data;
 
-    expect(dispatched).toEqual([{ type: 'mission.cancel', missionId }]);
+    // 取消审计链（task_1797480260230_14）：放弃出口先派 mission.checkpoint（审计正文），再派 mission.cancel。
+    expect(dispatched).toEqual([
+      { type: 'mission.checkpoint', missionId, note: expect.stringContaining('来源=mission-cancel') },
+      { type: 'mission.cancel', missionId },
+    ]);
     expect(data).toMatchObject({
       released: true,
       mounted_tasks: { total: 3, active: 0 },

@@ -374,3 +374,60 @@ reopen 路径把编组拉回 running（非 automatic、不动改道计数）—�
 本单只做「通道病不改道就转人工」的编组侧记账；② 同一任务输出同时命中空闲超时前缀与崩溃标注
 时，崩溃改判优先（判据顺序不变）；③ 通道病改道后**回 running** 不发专门的 Notice —— 那一拍是
 派单时既有 reopen 完成的，板上以编组相位与检查点为准。
+
+## 取消审计链口径（task_1797480260230_14）
+
+**问题**：编组任务被取消后，检查点账上常常查无此人 —— confirmed 未派的任务被连坐取消时
+全程**零检查点、零事件**，事后无法回答「谁在什么时候、因为什么把它取消的」。
+取消是终态（终态不改写历史），账面上没有一次补录的机会。
+
+**介质判定（选检查点，不选事件流）**：MCP / world-sync 面没有独立的 mission 事件流查询工具
+（world-sync 只做 core WorldEvent 同名转发）；checkpoints 已是 append-only 账、
+`stratix_mission_status` 单条回显全量 —— 检查点就是取消审计的既有介质，
+core 契约零改动。时间戳由检查点本体（`{at, note}`）携带，正文不重复盖章。
+
+**正文口径（单一真相源）**：三处入口共用 `@stratix/task-engine` 的
+`missionCancelAuditNote({source, reason?, taskId?})`（mission-machine.ts，随 `export *` 导出），
+落成一行：`取消（cancelled）：来源=<task-failed|mission-cancel|mission-halt>；原因=<…|未提供原因（默认标注：调用方未携带）>；任务=<taskId|->；操作者=driver`。
+
+**缺省原因口径（补默认来源标注）**：调用方没带原因**不拒绝** —— 入口硬拒会把
+failed 连坐这条自动中止链打死，也会堵死放弃 / 叫停出口；落默认标注留痕。
+
+**次序铁律（先记后取消）**：`appendMissionCheckpoint` 对终态**静默拒** —— 取消之后就没地方记了。
+两个入口路径各自保证：service 侧 manager 方法同步落账；MCP 侧 `mission.checkpoint` 与
+`mission.cancel` 经 `emitCommand` 同步派发（总线顺序处理，检查点先落）。
+派发前的既有拒绝（mission_not_found / mission_terminal / illegal_transition）都在检查点**之前**
+抛出，终态拒绝不留孤账。
+
+**三个入口（本单接线）**：
+
+| 入口 | 触发 | 审计来源 | 接线位置 |
+| --- | --- | --- | --- |
+| failed 连坐 | 挂载角色任务 failed 且不属例外档 ⇒ 整单中止 | `task-failed` | `src/stratix-gateway/service/mission-report.ts` 的 `cancelMissionWithAudit`（取消前 `checkpointMission`） |
+| `stratix_mission_cancel` 放弃出口 | running/awaiting_review 门卡住或挂载已结清 ⇒ cancelled 留墓碑 | `mission-cancel` | `src/stratix-gateway/mcp/tools/mission.ts`（abandoning 分支派发前） |
+| `stratix_mission_halt` 叫停 | 任意非终态 → cancelled 留墓碑 | `mission-halt` | 同上（工具新增可选 `reason` 入参，≤200 码点，回执带 `audit` 字段） |
+
+撤掉路径（`mission.remove`，draft/pending 从名册消失）不产生 cancelled 相位，不在审计链范围。
+
+**自动取消触发条件表（failed 回报的处置分流，判据单源 =
+`missionDispositionForTaskFailure`）**：
+
+| 失败分类码（result.ts 前缀表，只读词表） | 处置 | 编组任务去向 | 是否取消（是否带审计链） |
+| --- | --- | --- | --- |
+| `workspace_unavailable` / `zero_change` | `hold` | 留原相位（`holdMissionForInfrastructureFailure`），检查点写补救 | 否 |
+| 崩溃类码 + 标注 `cli_crash_but_gates_green` | `awaiting_review` | 落待复核（崩溃改判，**双重确认**） | 否 |
+| `idle_timeout` | `reassign` | `settleMissionForChannelFailure`：awaiting_review 记一次自动改道；达上限（缺省 3）落 `manualReviewReason` 转人工 | 否（不可改道时回报 `rejected`，编组不动） |
+| `cancelled`（任务被人工撤） | — | 不触发连坐 | 否 |
+| null（无前缀可辨） | `abort` | cancelled 连坐 | **是**（审计链 `task-failed`） |
+| 其余词表（`timeout` / `rate_limited` / `nonzero_exit` / `cli_error` / …） | `abort` | cancelled 连坐 | **是**（审计链 `task-failed`） |
+
+**守卫**：`packages/task-engine/tests/mission-cancel-audit.test.ts`（正文 builder）、
+`src/stratix-gateway/service/__tests__/mission-cancel-audit.test.ts`（连坐先检查点后 cancelled +
+例外档零审计）、`src/stratix-gateway/mcp/__tests__/mission-cancel-audit.test.ts`
+（放弃 / 叫停先检查点后取消 + 缺省原因标注 + 撤掉零审计 + 终态零孤账）。
+
+**覆盖范围边界（残留缺口，如实记录）**：core 相位机的 decide-reject（`mission-machine.ts`
+`case 'decide'` → cancelled）与 HUD「停止任务」（`src/hud/lib/command-registry.ts` 直接派发
+`mission.cancel` 进 core 总线）都不经过网关工具层 —— 这两处取消入口在网关写域之外
+（core / hud 为只读），只能记为 core / hud 侧后续项；HUD 侧取消审计需要 core
+manager（`cancelMission`）自带落痕或 HUD 改走带审计的工具，本单不动。

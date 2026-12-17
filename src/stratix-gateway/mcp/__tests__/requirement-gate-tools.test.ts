@@ -761,7 +761,11 @@ describe('stratix_mission_cancel · 需求门卡住时的放弃出口（mission_
       const result = await missionCancelTool.handler({ mission_id: missionId }, host);
       const data = (result.structuredContent as { ok: boolean; data: Record<string, unknown> }).data;
 
-      expect(dispatched).toEqual([{ type: 'mission.cancel', missionId }]);
+      // 取消审计链（task_1797480260230_14）：放弃出口先派 mission.checkpoint（审计正文），再派 mission.cancel。
+      expect(dispatched).toEqual([
+        { type: 'mission.checkpoint', missionId, note: expect.stringContaining('来源=mission-cancel') },
+        { type: 'mission.cancel', missionId },
+      ]);
       expect(data).toEqual({
         mission_id: missionId,
         title: '挂门的在办编组',

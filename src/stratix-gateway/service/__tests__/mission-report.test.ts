@@ -398,7 +398,10 @@ describe('settleMissionFromTaskReport · 需求门（mission_1796617749310_16 R2
 
       expect(outcome).toEqual({ kind: 'settled', missionId: MISSION.id, phase: 'cancelled' });
       expect(gates.get(MISSION.id)).toMatchObject({ status: 'open', verdictCount: 0, lastTaskId: null });
-      expect(store.getState().missions[0]?.checkpoints ?? []).toHaveLength(0);
+      // 检查点只有取消审计链那一行（task_1797480260230_14）：门裁定检查点依旧一条没记。
+      const notes = (store.getState().missions[0]?.checkpoints ?? []).map((item) => item.note);
+      expect(notes).toHaveLength(1);
+      expect(notes[0]).toContain('取消（cancelled）：来源=task-failed');
     }
   });
 });
