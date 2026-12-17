@@ -41,7 +41,8 @@ runStep(
   [path.join(root, 'packages', 'task-engine', 'scripts', 'write-dist-manifest.mjs'), '--check']
 );
 // ③ python 自测门禁（task_1797440603134_10）：红 ⇒ 非零退出 ⇒ 绝不起服务。
-//    报告落 reports/release-acceptance/python-selftests-<时间戳>.md（可读明细）。
+//    报告落 <dataDir>/artifacts/release-acceptance/python-selftests-<时间戳>.md（可读明细；
+//    task_1797502190252_3：dataDir = STRATIX_DATA_DIR，未设或不可写回退 os.tmpdir()，不落仓库树）。
 runStep(
   '③ python 自测',
   process.execPath,
