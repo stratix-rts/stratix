@@ -197,6 +197,25 @@ function nulLines(text: string): string[] {
 // why ③ 要一道「登记基点必须是共同祖先的后代」的闸：共同祖先比登记基点更旧时，
 //   ③ 的差异里会混进集成分支自己的历史增量（那些路径本来就不归本单合同管）⇒ 会误伤正常交付。
 //   闸不过就跳过 ③（保守：判不了 ≠ 判没了）。
+//
+// ── 两向语义（事故 task_1797507513286_35 · 合法前移基点被误判越界）────────────────────
+// 事故形状：worker 合法把分支建到比**登记基点更新**的集成分支提交上（例：把 master 的新提交
+//   并进自己的分支），而登记基点还停在更旧的提交。此时 ①（基点相对差异）里混进了 master
+//   自己的历史增量 —— 那些路径根本不归本单合同管（事故现场：M0-2 的 3 个 repo-split 文件
+//   被判 write_scope_violation），而 ③ 已经算出了共同祖先相对差异（只见 worker 自身提交），
+//   判定却没采用 ⇒ 差量口径与共同祖先口径各说各话。
+//
+// 修复口径（两向，闸不放松、失败码词汇表不动）：
+//   方向一（共同祖先是登记基点的后代）：worker 合法前移了基点 ⇒ **以共同祖先为有效基点
+//     重算差量**：相对它算出来的路径与 worker 实际动过的文件一一对应（只见 worker 自身提交，
+//     安全等价）⇒ master 自己的历史增量不再混进写范围审计（不误伤）；worker 自己的越界照判。
+//   方向二（共同祖先不比登记基点更新：更旧 / 相等 / 无祖先关系）：维持现闸 —— 跳过 ③
+//     （mergeBase 留空、mergeBasePaths 为空），有效基点仍是登记基点（保守：判不了 ≠ 判没了）。
+//
+// 方向一还有一道自限闸：共同祖先必须是分支 HEAD 的**真祖先**（不能是分支 HEAD 本身）。
+//   共同祖先 == 分支 HEAD 时（分支自身就是集成分支的尖端：worker 直接在集成分支上提交、
+//   或分支 HEAD 被挪到集成分支提交上），相对它算差量**看不见 worker 已提交的改动**
+//   ⇒ 那种形态的有效基点仍是登记基点，否则等于把 worker 的提交从写范围审计里抹掉。
 
 /** 落基线检测的判定结果（快照交付基线漂移）。 */
 export interface SnapshotBaselineDrift {
@@ -208,12 +227,24 @@ export interface SnapshotBaselineDrift {
   readonly integrationHead: string | null;
   /** 交付分支与集成分支的共同祖先；解析不到 = null。 */
   readonly mergeBase: string | null;
+  /**
+   * 写范围审计实际采用的**有效基点**（方向一 = 共同祖先；方向二 = 登记基点）。
+   * 留痕用：事后复盘能一眼看出「这单到底按哪个基点判的」。
+   */
+  readonly effectiveBase: string;
   /** 基点相对差异盖住、只有「工作树 vs 分支 HEAD」才看得见的路径（已排序）。 */
   readonly hiddenPaths: readonly string[];
   /** 共同祖先相对差异盖住、只有「交付树 vs 共同祖先」才看得见的路径（已排序）。 */
   readonly mergeBasePaths: readonly string[];
   /** 上面两批路径里落在合同外的（= 快照整树覆盖 / 回退的合同外路径）。 */
   readonly rolledBackPaths: readonly string[];
+}
+
+/** 落基线探测的产物：留痕 + 写范围审计实际采用的差量路径集。 */
+interface SnapshotBaselineProbe {
+  readonly drift: SnapshotBaselineDrift;
+  /** 写范围审计采用的差量路径集（有效基点口径的已跟踪差异 + 未跟踪文件；已排序）。 */
+  readonly effectivePaths: readonly string[];
 }
 
 /**
@@ -252,7 +283,11 @@ async function gitSucceeds(cwd: string, args: readonly string[], maxBuffer: numb
  *      抓「过期内容已被提交进分支历史」的形态（此时工作树 == 分支 HEAD，② 看不见）。
  *      闸：共同祖先必须是登记基点的后代，否则跳过（避免把集成分支自己的历史增量误当越界）。
  *
+ * 两向语义（方向一 / 方向二，见本文件上方的口径注释）：共同祖先是登记基点的后代时，
+ *   **以共同祖先为有效基点重算差量**（只见 worker 自身提交）；否则有效基点仍是登记基点。
+ *
  * @param baseRelativePaths 基点相对差异的路径集合（已归一，仓库相对 POSIX）。
+ * @param untrackedPaths 未跟踪文件路径集合（已归一；未跟踪文件永远算 worker 自己的改动）。
  */
 async function detectSnapshotBaselineDrift(input: {
   readonly cwd: string;
@@ -260,9 +295,10 @@ async function detectSnapshotBaselineDrift(input: {
   readonly headCommit: string;
   readonly contract: TaskDeliveryContract;
   readonly baseRelativePaths: readonly string[];
+  readonly untrackedPaths: readonly string[];
   readonly maxBuffer: number;
   readonly nodeModulesSymlink: boolean;
-}): Promise<SnapshotBaselineDrift> {
+}): Promise<SnapshotBaselineProbe> {
   const keepNodeModules = (file: string): boolean =>
     file !== 'node_modules' || !input.nodeModulesSymlink;
   // ② 工作树相对分支 HEAD 的落差。
@@ -274,10 +310,13 @@ async function detectSnapshotBaselineDrift(input: {
   const baseSet = new Set(input.baseRelativePaths);
   const hiddenPaths = [...new Set(pending.filter((file) => !baseSet.has(file)))].sort();
 
-  // ③ 交付树相对共同祖先的落差。
+  // ③ 交付树相对共同祖先的落差 ＋ 有效基点（两向语义）。
   const integrationHead = await resolveIntegrationHead(input.cwd, input.maxBuffer);
   let mergeBase: string | null = null;
   let mergeBasePaths: string[] = [];
+  // 方向二的默认：有效基点 = 登记基点，差量 = 基点相对差异（既有口径，逐字不变）。
+  let effectiveBase = input.baseCommit;
+  let effectivePaths = [...new Set(input.baseRelativePaths)].sort();
   if (integrationHead !== null) {
     const candidate = (await git(
       input.cwd,
@@ -298,19 +337,40 @@ async function detectSnapshotBaselineDrift(input: {
           ['diff', '--name-only', '--no-renames', '-z', candidate, '--'],
           input.maxBuffer,
         )).filter(keepNodeModules))].sort();
+        // 方向一：worker 合法把基点前移到共同祖先上（共同祖先是登记基点的后代），
+        //   且共同祖先是分支 HEAD 的**真祖先**（worker 在其上有自己的提交）⇒
+        //   以共同祖先为有效基点重算差量：只见 worker 自身提交，master 自己的历史增量
+        //   不再混进写范围审计（不误伤）。共同祖先 == 分支 HEAD 时该形态不成立
+        //   （相对它算差量看不见 worker 已提交的改动）⇒ 有效基点留在登记基点。
+        const workerOwnsCommitsOnTop = candidate !== input.headCommit
+          && await gitSucceeds(
+            input.cwd,
+            ['merge-base', '--is-ancestor', candidate, input.headCommit],
+            input.maxBuffer,
+          );
+        if (workerOwnsCommitsOnTop) {
+          effectiveBase = candidate;
+          effectivePaths = [...new Set([...mergeBasePaths, ...input.untrackedPaths])].sort();
+        }
       }
+      // 方向二（共同祖先不比登记基点更新 / 无祖先关系）：维持现闸 —— 跳过 ③，
+      //   有效基点仍是登记基点（保守：判不了 ≠ 判没了）。
     }
   }
 
   const driftedPaths = [...new Set([...hiddenPaths, ...mergeBasePaths])].sort();
   return {
-    baseCommit: input.baseCommit,
-    headCommit: input.headCommit,
-    integrationHead,
-    mergeBase,
-    hiddenPaths,
-    mergeBasePaths,
-    rolledBackPaths: auditTaskWriteScope(driftedPaths, input.contract).violations,
+    drift: {
+      baseCommit: input.baseCommit,
+      headCommit: input.headCommit,
+      integrationHead,
+      mergeBase,
+      effectiveBase,
+      hiddenPaths,
+      mergeBasePaths,
+      rolledBackPaths: auditTaskWriteScope(driftedPaths, input.contract).violations,
+    },
+    effectivePaths,
   };
 }
 
@@ -661,6 +721,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     const baseCommit = input.baseCommit;
     let headCommit = '';
     let changes: string[] = [];
+    let untrackedFiles: readonly string[] = [];
     let evidenceError: string | undefined;
     let nodeModulesRealDirectory = false;
     let toolArtifactExclusions: readonly string[] = [];
@@ -681,9 +742,10 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       // 通道工具产物目录排除（.git-shadow 误伤案 · R1）落在枚举点本体：
       // git 对内嵌 .git 的目录折叠成单条「名/」条目，工具产物目录恰好落进这个形状；
       // 只有「折叠条目 + 目录内真嵌 .git」两特征同时成立才排除，业务文件越界判定不受影响。
-      const untrackedFiles = await excludeToolArtifactDirectories(untrackedCandidates, input.cwd);
-      toolArtifactExclusions = untrackedFiles.excluded;
-      changes = [...new Set([...nulLines(tracked), ...untrackedFiles.files])].sort();
+      const untrackedScan = await excludeToolArtifactDirectories(untrackedCandidates, input.cwd);
+      toolArtifactExclusions = untrackedScan.excluded;
+      untrackedFiles = untrackedScan.files;
+      changes = [...new Set([...nulLines(tracked), ...untrackedFiles])].sort();
       if (!baseCommit || !headCommit) throw new Error('base/head commit 缺失');
     } catch (error) {
       evidenceError = `无法采集 base/head/changes：${describe(error)}`;
@@ -697,24 +759,30 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     // 这里补上第二只眼睛（工作树相对分支 HEAD）与第三只眼睛（交付树相对共同祖先），
     // 并把**三份差异的并集**送进写范围审计：并集里落合同外的路径一律判越界。
     // 判不了 ≠ 判没了：探测失败按「无漂移证据」继续，既有判定逐字不变（只记日志）。
+    //
+    // 差量口径（两向语义 · 事故 task_1797507513286_35）：写范围审计吃的**基点相对差量**
+    // 用的是「有效基点」——共同祖先是登记基点的后代（worker 合法前移基点）时，有效基点
+    // 是共同祖先，差量只见 worker 自身提交（master 自己的历史增量不再混进来 ⇒ 不误伤）；
+    // 否则有效基点仍是登记基点（保守，维持现闸）。
     let baselineDrift: SnapshotBaselineDrift | undefined;
     let writeScopePaths = changes;
     if (!evidenceError && headCommit.length > 0) {
       try {
-        const drift = await detectSnapshotBaselineDrift({
+        const probe = await detectSnapshotBaselineDrift({
           cwd: input.cwd,
           baseCommit,
           headCommit,
           contract,
           baseRelativePaths: changes,
+          untrackedPaths: untrackedFiles,
           maxBuffer,
           nodeModulesSymlink,
         });
-        if (drift.hiddenPaths.length > 0 || drift.mergeBasePaths.length > 0) {
-          baselineDrift = drift;
-          writeScopePaths = [
-            ...new Set([...changes, ...drift.hiddenPaths, ...drift.mergeBasePaths]),
-          ].sort();
+        writeScopePaths = [
+          ...new Set([...probe.effectivePaths, ...probe.drift.hiddenPaths, ...probe.drift.mergeBasePaths]),
+        ].sort();
+        if (probe.drift.hiddenPaths.length > 0 || probe.drift.mergeBasePaths.length > 0) {
+          baselineDrift = probe.drift;
         }
       } catch (error) {
         logger(`[task-delivery] 落基线探测失败，按无漂移证据继续（${input.taskId}）：${describe(error)}`);
