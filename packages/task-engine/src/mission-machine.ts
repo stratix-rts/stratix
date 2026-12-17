@@ -43,6 +43,23 @@ export type MissionAction =
    * （取消会留墓碑、重建会断掉检查点与子任务链）。
    */
   | { type: 'reopen' }
+  /**
+   * `settle-channel-reassign` —— running / awaiting_review → awaiting_review
+   * （@since task_1797464840163_27）。
+   *
+   * why 是机内动作而不是上层补丁：通道病改道要动 `automaticReassignCount` 并在达限那拍
+   * 落 `manualReviewReason`（转人工），这两笔账都归相位机管（与 retry-automatic / retry-limit
+   * 同一份账本）；上层（manager.settleMissionForChannelFailure）只管留痕与通知，不自己改字段。
+   *
+   * why 目标相位是 awaiting_review 而不是 running：通道病（执行体判死零产出）后**没有新任务
+   * 在手**，不能假装「已在制」；下一轮派单时 core/runtime 的既有 reopen 路径会把编组拉回
+   * running（不走本动作、不动计数）—— 回 running 那一拍是派单语义，不是结算语义。
+   *
+   * why 允许从 awaiting_review 发起：同一拍内同编组下另一任务先落了待复核时，编组已在
+   * awaiting_review —— 此时追加一次改道记账仍合法（仍是「待复核」这一个相位，不倒退）；
+   * 但 `manualReviewReason` 已在位（已达限待人工）⇒ 拒绝，改道账不许盖过转人工的章。
+   */
+  | { type: 'settle-channel-reassign'; limit: number }
   | { type: 'complete' }
   | { type: 'cancel' }
   /**
@@ -115,6 +132,13 @@ export const MISSION_BRIEF_FIELDS = ['requirements', 'acceptance', 'deliverables
  *   「CLI/transport 崩溃类 + 验尸真门禁绿 + 交付非空」并写下受信标注 `cli_crash_but_gates_green`
  *   时命中。任务**仍**如实落 failed（failed 取值不动），编组改落既有 `awaiting_review` 相位
  *   等父会话复核裁决 —— 不由系统替父会话拍板中止，也不新增相位。
+ * - `reassign` —— **通道病自动改道**（@since task_1797464840163_27）：失败分类码是
+ *   `idle_timeout`（执行体判死零产出：空闲看门狗到点，执行体半路彻底哑了）⇒ 那不是
+ *   「这单做砸了」，是**通道**死了。编组**不整单 cancelled**，改落 `awaiting_review` 并记一次
+ *   自动改道（`automaticReassignCount` +1）；达上限转人工（`manualReviewReason`）。与
+ *   崩溃改判的 `awaiting_review` 的差别：崩溃改判**不计数**（交付是真的，等复核就行），
+ *   通道病改道**计数**（同一通道连死三次就该人来看了）。崩溃改判优先：标注在位且码属崩溃类
+ *   时仍判 `awaiting_review`；`idle_timeout` 不在崩溃类枚举里，两者天然不重叠。
  *
  * why 分类码由 result.ts 的前缀表给出（人话前缀 → 机器码）：本函数**只读分类码**，
  * 不自己认人话、不自己判前缀 —— 判据只有一份（`taskFailureCode`）。
@@ -123,7 +147,7 @@ export const MISSION_BRIEF_FIELDS = ['requirements', 'acceptance', 'deliverables
  * 那条 failed → cancelled 的转移。`awaiting_review` 也不是新相位 —— 它是编组相位机**既有**的
  * 相位（正常完成回报也落它）。检查点 / 审计由上层写（写明「基础设施相位失败，不连带 cancel」）。
  */
-export type MissionTaskFailureDisposition = 'abort' | 'hold' | 'awaiting_review';
+export type MissionTaskFailureDisposition = 'abort' | 'hold' | 'awaiting_review' | 'reassign';
 
 /**
  * 触发 `hold` 的失败分类码名单。
@@ -137,6 +161,15 @@ const HOLD_ON_TASK_FAILURE_CODES: ReadonlySet<string> = new Set([
   ZERO_CHANGE_FAILURE_CODE,
 ]);
 
+/**
+ * 通道病（执行体判死零产出）的失败分类码（@since task_1797464840163_27）。
+ *
+ * why 常量落在本文件而不是 result.ts：`packages/task-engine/src/result.ts` 是禁改区
+ * （本单红线，一个字都不能动），而判据常量要能被守卫测试与三处接线共用 ——
+ * 就地新造一份具名常量（值与 result.ts 前缀表里「空闲超时：」对应的机器码逐字一致），
+ * 并附本注释说明来历。`taskFailureCode` 的前缀判据仍只有 result.ts 一份，本常量不重复判前缀。
+ */
+export const IDLE_TIMEOUT_FAILURE_CODE = 'idle_timeout' as const;
 /**
  * 崩溃类失败的**受信改判标注**（@since task_1797268131392_88）。
  *
@@ -249,6 +282,11 @@ export function missionDispositionForTaskFailure(
     && failureCode !== null
     && CLI_CRASH_FAILURE_CODES.has(failureCode)) return 'awaiting_review';
   if (failureCode === null) return 'abort';
+  // 通道病自动改道（@since task_1797464840163_27）：`idle_timeout`（执行体判死零产出）
+  //   ⇒ `reassign`（编组不整单 cancelled，落 awaiting_review 记一次自动改道；计数与上限
+  //   由相位机动作 settle-channel-reassign 管，本函数只认码）。放在 null 判据之后、
+  //   hold 名单之前：idle_timeout 不在 hold 名单里，先后顺序只影响可读性。
+  if (failureCode === IDLE_TIMEOUT_FAILURE_CODE) return 'reassign';
   return HOLD_ON_TASK_FAILURE_CODES.has(failureCode) ? 'hold' : 'abort';
 }
 
@@ -450,6 +488,27 @@ export function applyMissionAction(current: MissionView, action: MissionAction):
       return move(current, 'awaiting_review', {
         automaticReassignLimit: action.limit,
         manualReviewReason: 'automatic-reassign-limit',
+      });
+    }
+    // 通道病自动改道（@since task_1797464840163_27）：running / awaiting_review → awaiting_review，
+    //   记一次自动改道；达上限那拍同时落 manualReviewReason（转人工，不是 cancelled）。
+    //   why 达限判据用 count >= limit：与 reopenMission（core）既有口径同型 —— 第 limit 次
+    //   那一拍就地落章，不再等下一拍。manualReviewReason 已在位（已达限待人工）⇒ 拒绝 ——
+    //   改道账不许盖过转人工的章。
+    case 'settle-channel-reassign': {
+      if ((current.phase !== 'running' && current.phase !== 'awaiting_review')
+        || current.manualReviewReason) return reject(current);
+      const count = (current.automaticReassignCount ?? 0) + 1;
+      if (count >= action.limit) {
+        return move(current, 'awaiting_review', {
+          automaticReassignCount: count,
+          automaticReassignLimit: action.limit,
+          manualReviewReason: 'automatic-reassign-limit',
+        });
+      }
+      return move(current, 'awaiting_review', {
+        automaticReassignCount: count,
+        automaticReassignLimit: action.limit,
       });
     }
     case 'release-manual-review': {

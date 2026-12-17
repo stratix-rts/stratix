@@ -2522,6 +2522,10 @@ async function boot(): Promise<void> {
       // @since task_1797268131392_88（崩溃改判）：受信标注 `cli_crash_but_gates_green` 在位
       //   （执行环已核对崩溃分类 + 绿验尸 + 非空交付）⇒ 任务仍 failed，编组改落 awaiting_review
       //   等父会话复核；不落这个相位 ⇒ 其余失败逐字照旧（追加失败检查点并保持 running）。
+      //   @since task_1797464840163_27（通道病自动改道）：idle_timeout（执行体判死零产出）
+      //   ⇒ 编组**不整单 cancelled**，落 awaiting_review 记一次自动改道（计数 +1；上限 3，
+      //   达限转人工）。检查点 / Notice / 计数都在 core（settleMissionForChannelFailure），
+      //   这里只分流。
       onMissionSettled: (record) => {
         if (!record.missionId) return;
         if (record.status === 'completed') missionManager.settleMission(record.missionId);
@@ -2539,6 +2543,11 @@ async function boot(): Promise<void> {
                   '任务保持 failed，编组待父会话复核',
               );
             }
+          } else if (disposition === 'reassign') {
+            // 通道病自动改道（task_1797464840163_27）：先照旧留失败检查点（保持 running），
+            //   再改道 —— 记账 / 达限落章 / Notice 都在 core（settleMissionForChannelFailure）。
+            missionManager.noteTaskFailure(record.missionId, record.id, record.output);
+            missionManager.settleMissionForChannelFailure(record.missionId, record.id);
           } else {
             missionManager.noteTaskFailure(record.missionId, record.id, record.output);
           }

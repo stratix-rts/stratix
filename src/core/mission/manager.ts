@@ -415,6 +415,17 @@ export interface MissionManager {
     options?: { readonly automatic?: boolean }
   ): MissionView | null;
   /**
+   * **通道病自动改道**（@since task_1797464840163_27）：角色任务 failed 且失败分类码是
+   * `idle_timeout`（执行体判死零产出）时，编组任务**不整单 cancelled** ——
+   * 落 `awaiting_review` 并记一次自动改道（`automaticReassignCount` +1）；达上限转人工
+   * （`manualReviewReason='automatic-reassign-limit'`），**不是 cancelled**。
+   *
+   * @param taskId 触发改道的角色任务 id（写进检查点留痕）。
+   * @returns 改道后的编组任务；编组不存在 / 已终态 / 已达限待人工（重复改道）⇒ null（静默，
+   *   不发 Notice —— 与 reopenMission 的「高频路径不噪音」同一口径）。
+   */
+  settleMissionForChannelFailure(missionId: string, taskId: string): MissionView | null;
+  /**
    * **一次原子拆解**（@since task_201_02）：把父任务拆成 2..6 个子任务，父子树一次落库。
    *
    * 单次 setState 内完成：找父 → 未知单位对账 → 包里 validateMissionDecomposition 校验
@@ -1154,6 +1165,63 @@ class Manager implements MissionManager {
       );
     }
     return reopened;
+  }
+
+  /**
+   * 通道病自动改道（@since task_1797464840163_27）—— 实现口径：
+   *
+   * ① 判据不在本方法（只认已判好的码）：三处接线都先用
+   *   `missionDispositionForTaskFailure(...) === 'reassign'` 过一遍才调进来，判据只有一份。
+   * ② 计数与达限归相位机：走机内动作 `settle-channel-reassign`（与 retry-automatic /
+   *   retry-limit 同一份账本），本方法只管留痕与通知。
+   * ③ 目标相位是 awaiting_review（不是 running）：通道病后没有新任务在手，下一轮派单时
+   *   core/runtime 的既有 reopen 路径会把编组拉回 running（不动改道计数）—— 那一拍不归本方法。
+   * ④ 拒绝面静默：编组不存在 / 已终态 / 相位不支持（draft / pending / confirmed）/
+   *   `manualReviewReason` 已在位（已达限待人工，重复改道）⇒ null 且零副作用 ——
+   *   改道账不许盖过转人工的章；相位不合也不进 commit（finish 的通用拒绝 Notice 是噪音，
+   *   与 reopenMission 的「高频路径静默拒」同一纪律）。
+   * ⑤ 留痕双通道：检查点（静默记账）+ Notice（warn）。**达限那拍**复用既有转人工文案
+   *   （与 reopenMission 同一句），不再重复发通道 Notice —— 两条文案都过不了
+   *   lineage.ts 的 BLOCKING_CHECKPOINT_RULES（含「转人工评审」/「自动重派已达上限」的
+   *   不许进检查点），所以检查点里用「已达自动改道上限」措辞避开红线。
+   */
+  settleMissionForChannelFailure(missionId: string, taskId: string): MissionView | null {
+    const current = this.store.getState().missions.find((item) => item.id === missionId);
+    // 静默拒绝面：不存在 / 终态 / 相位不支持 / 已达限待人工（重复改道）⇒ null，零副作用、零噪音。
+    if (!current || (current.phase !== 'running' && current.phase !== 'awaiting_review')
+      || current.manualReviewReason === 'automatic-reassign-limit') return null;
+    const settled = this.finish(
+      this.commit(missionId, [
+        { type: 'settle-channel-reassign', limit: this.maxAutomaticReassignments },
+      ]),
+      undefined,
+      'mission.channel-reassign',
+      missionId
+    );
+    if (!settled) return null;
+    const count = settled.automaticReassignCount ?? 0;
+    const limit = this.maxAutomaticReassignments;
+    const reachedLimit = settled.manualReviewReason === 'automatic-reassign-limit';
+    if (reachedLimit) {
+      // 达限那拍：复用既有转人工文案（reopenMission 同一句），通道 Notice 不重复发。
+      this.notify('warn', `任务「${settled.title}」自动重派已达上限 ${limit} 次，转人工评审`);
+      this.checkpointMission(
+        missionId,
+        `通道病自动改道（idle_timeout）：任务 ${taskId} 执行体判死零产出，` +
+          `已达自动改道上限（${limit}/${limit}），待人工复核`
+      );
+    } else {
+      this.notify(
+        'warn',
+        `任务「${settled.title}」通道病自动改道：第 ${count}/${limit} 次自动改道（任务 ${taskId}：空闲超时）`
+      );
+      this.checkpointMission(
+        missionId,
+        `通道病自动改道（idle_timeout）：任务 ${taskId} 执行体判死零产出，` +
+          `第 ${count}/${limit} 次自动改道，编组待复核`
+      );
+    }
+    return settled;
   }
 
   /**

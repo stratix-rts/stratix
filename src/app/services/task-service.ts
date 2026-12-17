@@ -5297,6 +5297,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       // `awaiting_review` = 受信崩溃标注已核对绿验尸与非空交付（@since task_1797268131392_88）
       //   ⇒ 任务**仍** failed，编组复用 onMissionSettled 的 settle 路径，标注写进检查点，
       //     等父会话复核裁决（不由系统替父会话拍板中止）。
+      // `reassign` = 通道病自动改道（@since task_1797464840163_27）：失败分类码 idle_timeout
+      //   （执行体判死零产出）⇒ 编组**不整单 cancelled**，落 awaiting_review 记一次自动改道
+      //   （计数 +1；上限 3，达限转人工）—— 与 abort / awaiting_review 一样**走 onMissionSettled**
+      //   （组合根分流：main-entry / stratix-service 各接一份），task-service 不自判相位。
       // 其余失败（worker 干砸了）⇒ mission_1796617843257_126：记检查点并保持 running。
       const failureCode = taskFailureCode({ status: record.status, output: record.output });
       const disposition = missionDispositionForTaskFailure(
@@ -5338,11 +5342,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
               ? '角色任务已完成，已回报关联 mission'
               : disposition === 'awaiting_review'
                 ? 'CLI 崩溃但验尸门禁全绿且交付非空：任务仍 failed，关联 mission 落 awaiting_review，待父会话复核（cli_crash_but_gates_green）'
-                : zeroChange
-                  ? '角色任务零改动交付，落 failed —— 关联 mission **不收尾**（留在原相位，补交非空交付物后重派）'
-                  : disposition === 'hold'
-                    ? '角色任务因基础设施相位失败（工作区创建失败）落 failed —— 关联 mission **不连带中止**（留在原相位，可重派）'
-                    : '角色任务失败，关联 mission 收到失败回报；running 相位追加检查点并保持 running，可返修重派',
+                : disposition === 'reassign'
+                  ? '通道病自动改道（空闲超时）：任务执行体判死零产出 —— 关联 mission 落 awaiting_review 等待复核'
+                  : zeroChange
+                    ? '角色任务零改动交付，落 failed —— 关联 mission **不收尾**（留在原相位，补交非空交付物后重派）'
+                    : disposition === 'hold'
+                      ? '角色任务因基础设施相位失败（工作区创建失败）落 failed —— 关联 mission **不连带中止**（留在原相位，可重派）'
+                      : '角色任务失败，关联 mission 收到失败回报；running 相位追加检查点并保持 running，可返修重派',
             createdAt: at,
             expiresAt: at + NOTICE_TTL_MS,
             source: 'app/task-service',
