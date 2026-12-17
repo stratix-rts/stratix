@@ -64,6 +64,22 @@
                            有写产出的实现类任务**不要**给：留着 zero_change 门禁
                            兜底「派了活却什么都没写」。
 
+合同一致性豁免（仅 assign 生效；缺省不发送，保持公开默认）：
+  --allow-contract-mismatch 豁免「派单合同一致性预检」：验收命令里 jest（含
+                           npx jest）的位置参数 = 被验证命令显式引用的仓内路径；
+                           引用路径不在 allowedPaths 内也照派（stderr 留痕一行）。
+                           缺省 false：越界即**本地拒派**（退出码 2，不 driver_claim、
+                           不发 assign、不建单不派活）。
+                           适用：明知合同自相矛盾、但确实要跑那条命令的场合 ——
+                           显式给旗标后至少留下一行「谁豁免了哪条越界路径」的痕迹。
+                           只豁免本预检 —— 交付门禁 G2 仍按同一份合同判越界
+                           （越界文件照样 write_scope_violation）。
+                           实证缺口（task_1797527722434_1，2026-12-18）：验收命令要跑
+                           src/stratix-gateway/api/routes/__tests__/team-previews.test.ts，
+                           合同 allowedPaths 不含 src/stratix-gateway/** ⇒ worker
+                           无权改那份测试文件 ⇒ 任务注定 failed、白烧 10 分钟，
+                           还连坐取消编组 mission_1797527718292_1。
+
 定向门禁补强（仅 assign 生效；缺省不追加，保持公开默认）：
   --extra-verify-glob GLOB   可重复：每出现一次，就把 GLOB 原样追加进发给 MCP 的
                              verification_commands 尾部（顺序保持、不去重不改写）。
@@ -1551,6 +1567,257 @@ def verification_output_scope_violation_message(findings: list[dict]) -> str:
     return "\n".join(lines)
 
 
+# --- 派单合同一致性预检（@since task_1797528857056_6 · mission_1797528823832_9）---
+#
+# 事故形态（task_1797527722434_1 · mission_1797527718292_1，2026-12-18 01:18）：
+#   派单把验收命令钉成
+#     `npx jest src/app/__tests__/… src/stratix-gateway/api/routes/__tests__/team-previews.test.ts --silent`，
+#   同一份合同的 allowedPaths 只有 src/app/services、src/app/__tests__、src/hud/lib、
+#   src/hud/__tests__、src/hud/panels、reports/weak-model —— **不含 src/stratix-gateway/**。
+#   那条套件要编译通过就得改 team-previews.test.ts，worker 无权写 ⇒ 任务注定 failed
+#   （白烧 10 分钟），还把编组 mission_1797527718292_1 连坐打成 cancelled。
+#   **合同自相矛盾（要求验一个无权修的文件）应当在派单入口被拦下**，
+#   而不是让 worker 烧完超时才知道。
+#
+# 判据（与 MCP 侧 src/stratix-gateway/mcp/tools/contract-consistency.ts **逐字同源**）：
+#   1. 引用提取：验收命令里 jest（含 `npx jest`）的**位置参数**（不以 `-` 开头的参数）
+#      = 被验证命令显式引用的仓内相对路径；`typecheck` / `npm run` 这类不带路径的命令
+#      **不算引用**；
+#   2. 归一化：路径做 posix 归一（去 `./` 前缀、折叠重复斜杠、去尾斜杠），
+#      允许是文件或目录；
+#   3. 覆盖判定：每条引用路径必须落在至少一个 allowedPath 之内（路径段前缀包含或
+#      精确相等 —— 走 _path_covers，与 MCP 侧 isPathPrefix 同一把尺）；
+#   4. 越界 ⇒ 零副作用拒派（脚本层：不发 MCP 请求、不 driver_claim、不建单不派活）。
+#
+# 逃生门（--allow-contract-mismatch；MCP 侧对应入参 allowContractMismatch，缺省 false）：
+#   显式豁免时放行，但**必须留痕**（stderr 一行）—— 要么拒，要么留痕放行，
+#   不做「警告但放行」的半吊子。它只豁免**本预检**：交付门禁 G2 仍按同一份合同判越界。
+
+# jest 里**取值型**旗标（旗标值不是位置参数）—— 与 MCP 侧同名表逐条对齐。
+# why 需要这张表：`npx jest --config jest.config.js src/a` 里的 jest.config.js 是
+#   **配置路径**，不是被验证的文件引用 —— 不跳过它就会把配置路径当成引用，
+#   合同里没列 jest.config.js 就被拒（冤杀）。
+JEST_VALUE_FLAGS = frozenset({
+    "--cacheDirectory", "--changedSince", "--collectCoverageFrom", "--config",
+    "--coverageDirectory", "--coverageReporters", "--errorOnDeprecated",
+    "--filter", "--globalSetup", "--globalTeardown", "--init", "--maxWorkers",
+    "--moduleDirectories", "--moduleFileExtensions", "--moduleNameMapper",
+    "--modulePathIgnorePatterns", "--notifyMode", "--outDir", "--outputFile",
+    "--prettierPath", "--preset", "--projects", "--reporters", "--resolver",
+    "--roots", "--runner", "--selectProjects", "--setupFiles", "--setupFilesAfterEnv",
+    "--snapshotFormat", "--snapshotResolver", "--testEnvironment",
+    "--testEnvironmentOptions", "--testMatch", "--testPathIgnorePatterns",
+    "--testPathPattern", "--testRegex", "--testResultsProcessor", "--transform",
+    "--watchPathIgnorePatterns", "--workerIdleMemoryLimit",
+    "-c", "-r", "-t",
+})
+
+
+def _tokenize_command(command: str) -> list[tuple[str, bool]]:
+    """命令分词（引号感知 + 操作符切段）—— 与 MCP 侧 tokenize 同口径。
+
+    why 切段：`npx jest src/a && npm run build` 里 `npm run build` 段没有 jest ——
+      不切段就会把整条命令后面的 token 都算成 jest 的参数。
+    """
+    tokens: list[tuple[str, bool]] = []
+    current = ""
+    started = False
+    quote: str | None = None
+    index = 0
+    length = len(command)
+    while index < length:
+        char = command[index]
+        if quote is not None:
+            if char == quote:
+                quote = None
+                index += 1
+                continue
+            current += char
+            index += 1
+            continue
+        if char in ('"', "'"):
+            quote = char
+            started = True
+            index += 1
+            continue
+        if char in " \t\n\r":
+            if started:
+                tokens.append((current, False))
+                current = ""
+                started = False
+            index += 1
+            continue
+        if char == "&" and index + 1 < length and command[index + 1] == "&":
+            if started:
+                tokens.append((current, False))
+                current = ""
+                started = False
+            tokens.append(("&&", True))
+            index += 2
+            continue
+        if char == "|" and index + 1 < length and command[index + 1] == "|":
+            if started:
+                tokens.append((current, False))
+                current = ""
+                started = False
+            tokens.append(("||", True))
+            index += 2
+            continue
+        if char in ("|", ";"):
+            if started:
+                tokens.append((current, False))
+                current = ""
+                started = False
+            tokens.append((char, True))
+            index += 1
+            continue
+        current += char
+        started = True
+        index += 1
+    if started:
+        tokens.append((current, False))
+    return tokens
+
+
+def _is_jest_executable(token: str) -> bool:
+    """这个 token 是不是 jest 的可执行名（`jest` / `npx jest` / `node_modules/.bin/jest`）。
+
+    why 不认「路径末段叫 jest」（`src/jest` 那种目录引用）：那是**被验证的文件**，
+      不是可执行名 —— 认成可执行名会把后面的 token 误当成它的位置参数。
+    """
+    return token == "jest" or token.endswith("/.bin/jest")
+
+
+def _looks_like_file_reference(segment: str) -> bool:
+    """末段像不像一个文件名（有扩展名、不以点开头、不以点结尾）。"""
+    dot = segment.rfind(".")
+    return 0 < dot < len(segment) - 1
+
+
+def normalize_repo_relative_path(value: str) -> str | None:
+    """posix 归一 + 「像不像仓内相对路径」的判定；不是 ⇒ None（不提取）。
+
+    归一：`./src/a` → `src/a`；`src//a/` → `src/a`。
+    排除：绝对路径、家目录、环境变量、含通配符 / 引号 / 反斜杠 / 空白的
+      （判不准 ⇒ 不提取）、含 `..` 或 `.git` 段的（不是干净的仓内相对路径）。
+    「像路径」：至少两段（`src/app/__tests__`），或单段但末段像文件名（`a.test.ts`）。
+    """
+    trimmed = value.strip()
+    if not trimmed:
+        return None
+    if trimmed.startswith(("/", "~", "$")):
+        return None
+    if any(mark in trimmed for mark in ('*', '?', '"', "'", "`")):
+        return None
+    if "\\" in trimmed or any(char.isspace() for char in trimmed):
+        return None
+    segments: list[str] = []
+    for segment in trimmed.split("/"):
+        if segment == "":
+            continue
+        if segment == ".":
+            continue
+        if segment in ("..", ".git"):
+            return None
+        segments.append(segment)
+    if not segments:
+        return None
+    if len(segments) == 1 and not _looks_like_file_reference(segments[0]):
+        return None
+    return "/".join(segments)
+
+
+def extract_verification_path_references(command: str) -> list[str]:
+    """这条验收命令显式引用了哪些仓内路径（jest 的位置参数；保序去重）。
+
+    判不准的形态一律**不提取**（识别不出 ⇒ 不当引用）—— 与既有预检同一纪律：
+    只在**可证**的命令文本上作判定，不猜。
+    """
+    references: list[str] = []
+    tokens = _tokenize_command(command)
+    jest_index = -1
+    for position, (text, operator) in enumerate(tokens):
+        if operator:
+            continue
+        if _is_jest_executable(text):
+            jest_index = position
+            break
+    if jest_index < 0:
+        return references
+    index = jest_index + 1
+    while index < len(tokens):
+        text, operator = tokens[index]
+        if operator:
+            break
+        if text.startswith("-"):
+            if text in JEST_VALUE_FLAGS:
+                index += 1  # 跳过旗标值（值不是位置参数）
+            index += 1
+            continue
+        normalized = normalize_repo_relative_path(text)
+        if normalized and normalized not in references:
+            references.append(normalized)
+        index += 1
+    return references
+
+
+def find_contract_mismatch_findings(commands, allowed_paths) -> list[dict]:
+    """合同一致性判定（纯函数，无副作用）—— 与 MCP 侧逐字同源。
+
+    返回 [{command, path, allowedPaths}]：越界引用清单（保序去重）。
+    """
+    normalized_allowed = [
+        normalized for entry in allowed_paths
+        if (normalized := _normalize_scope_entry(entry))
+    ]
+    findings: list[dict] = []
+    seen: set[str] = set()
+    for command in commands:
+        for path in extract_verification_path_references(command):
+            if path in seen:
+                continue
+            seen.add(path)
+            if any(_path_covers(allowed, path) for allowed in normalized_allowed):
+                continue
+            findings.append({
+                "command": command,
+                "path": path,
+                "allowedPaths": normalized_allowed,
+            })
+    return findings
+
+
+def contract_mismatch_violation_message(findings: list[dict]) -> str:
+    """越界引用的拒收文案 —— 与 MCP 侧 formatContractMismatchViolation 逐字同源。"""
+    lines = [
+        "派单合同一致性预检：以下验收命令显式引用的仓内路径不在合同的 allowedPaths 内 —— "
+        "worker 无权写这些路径，验收命令注定失败（实证 task_1797527722434_1：验收命令要跑 "
+        "src/stratix-gateway/api/routes/__tests__/team-previews.test.ts，合同 allowedPaths 不含 "
+        "src/stratix-gateway/** ⇒ 任务注定 failed 并连坐取消编组）；本次不派单。"
+    ]
+    for finding in findings:
+        lines.append(f"  · 命令「{finding['command']}」→ 引用路径 {finding['path']} "
+                     "未被 allowedPaths 覆盖")
+    lines.append("请把该引用路径（或其目录前缀）补进 allowedPaths 后重派；"
+                 "或改用落在合同写范围内的验收命令。")
+    return "\n".join(lines)
+
+
+def contract_mismatch_exemption_message(findings: list[dict]) -> str:
+    """显式豁免放行时的留痕文案 —— 与 MCP 侧 formatContractMismatchExemption 逐字同源。"""
+    lines = [
+        "派单合同一致性预检（显式豁免放行）：以下验收命令显式引用的仓内路径不在合同的 "
+        "allowedPaths 内 —— worker 无权写这些路径，验收命令注定失败；"
+        "本次按 allowContractMismatch 放行（审计留痕）。"
+    ]
+    for finding in findings:
+        lines.append(f"  · 命令「{finding['command']}」→ 引用路径 {finding['path']} "
+                     "未被 allowedPaths 覆盖")
+    lines.append("请把该引用路径（或其目录前缀）补进 allowedPaths 后重派；"
+                 "或改用落在合同写范围内的验收命令。")
+    return "\n".join(lines)
+
+
 def request(base: str, method: str, params: dict, timeout: float = 90) -> dict:
     _id[0] += 1
     body = json.dumps({"jsonrpc": "2.0", "method": method, "id": _id[0],
@@ -1885,6 +2152,13 @@ def parser() -> argparse.ArgumentParser:
                          "缺省 false：相对基线没有非空合并 diff 时任务 failed(zero_change)；"
                          "只读调研/验收类任务显式给 true，零改动才可 completed；"
                          "缺省不发送（请求体不出现 allowEmptyDelivery 键）")
+    ap.add_argument("--allow-contract-mismatch", dest="allow_contract_mismatch",
+                    action="store_true", default=False,
+                    help="豁免「派单合同一致性预检」（透传 MCP 的 allowContractMismatch，布尔）："
+                         "验收命令里 jest（含 npx jest）的位置参数 = 被验证命令显式引用的仓内路径；"
+                         "引用路径不在 allowedPaths 内也照派（stderr 留痕一行）；"
+                         "缺省 false：越界即本地拒派（退出码 2，不 driver_claim、不发 assign）；"
+                         "只豁免本预检 —— 交付门禁 G2 仍按同一份合同判越界")
     ap.add_argument("--origin", choices=["mcp", "agent", "script"], default="agent")
     ap.add_argument("--driver", default="external:xunji")
     ap.add_argument("--task-id")
@@ -2007,6 +2281,24 @@ def main(argv: list[str] | None = None) -> int:
                            if item["kind"] == "default_root"]
         if output_warnings:
             print(verification_output_scope_warning_message(output_warnings), file=sys.stderr)
+        # 派单合同一致性预检（@since task_1797528857056_6 · mission_1797528823832_9）：
+        # 验收命令里 jest（含 npx jest）的**位置参数** = 被验证命令显式引用的仓内路径；
+        # 引用路径不在 allowedPaths 内 ⇒ worker 无权改那份文件 ⇒ 验收命令注定失败。
+        # 实证 task_1797527722434_1：验收命令要跑
+        # src/stratix-gateway/api/routes/__tests__/team-previews.test.ts，而合同
+        # allowedPaths 不含 src/stratix-gateway/** ⇒ 任务注定 failed、白烧 10 分钟，
+        # 还连坐取消编组 mission_1797527718292_1。合同自相矛盾应当在派单入口被拦下。
+        # 位置：本地校验入口（discover / driver_claim 之前）⇒ 零副作用（不发 MCP 请求、
+        # 不 driver_claim、不建单不派活）。逃生门：--allow-contract-mismatch 显式豁免
+        # ⇒ 放行但 stderr 留痕一行（要么拒，要么留痕放行）。
+        mismatch_findings = find_contract_mismatch_findings(
+            list(a.verification_command), effective_allowed_paths)
+        if mismatch_findings:
+            if a.allow_contract_mismatch:
+                print(contract_mismatch_exemption_message(mismatch_findings), file=sys.stderr)
+            else:
+                print(contract_mismatch_violation_message(mismatch_findings), file=sys.stderr)
+                return 2
 
     base = discover()
     print(f"# MCP: {base}", file=sys.stderr)
@@ -2135,6 +2427,12 @@ def main(argv: list[str] | None = None) -> int:
     # 请求体里不出现 allowEmptyDelivery 键（MCP 侧缺省 false，零改动判 failed(zero_change)）。
     if a.allow_empty_delivery:
         args["allowEmptyDelivery"] = True
+    # 合同一致性豁免（@since task_1797528857056_6）：只在调用方显式给旗标时透传
+    # （MCP schema 字段名 allowContractMismatch，camelCase 逐字一致 ——
+    # 见 src/stratix-gateway/mcp/tools/task.ts），缺省不发送 ——
+    # 请求体里不出现 allowContractMismatch 键（MCP 侧缺省 false，越界即零副作用拒派）。
+    if a.allow_contract_mismatch:
+        args["allowContractMismatch"] = True
     out = call(base, "stratix_task_assign", args)
     print_json(out)
     task_id = task_id_of(out)

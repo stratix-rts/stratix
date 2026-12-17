@@ -259,6 +259,65 @@ write_scope_violation）—— 允许写入 ≠ 允许交付；这与 §逃生�
 - 触点清单封顶 500（超出截断，`truncated=true`，差集结论仍有效）；
   探针的 git 调用 10s 超时，与分支探针同值。
 
+## 派单合同一致性预检（task_1797528857056_6）
+
+**事故**（2026-12-18 01:18，task_1797527722434_1 · mission_1797527718292_1）：那一次
+assign 把验收命令钉成
+
+    npx jest src/app/__tests__/… src/stratix-gateway/api/routes/__tests__/team-previews.test.ts --silent
+
+而同一次 assign 的 allowedPaths 只有 `src/app/services`、`src/app/__tests__`、
+`src/hud/lib`、`src/hud/__tests__`、`src/hud/panels`、`reports/weak-model` ——
+**不含 `src/stratix-gateway/**`**。那条套件编译失败需要改
+`team-previews.test.ts`，worker 无权写 ⇒ 任务注定 failed（白烧 10 分钟），
+还把编组 mission_1797527718292_1 连坐打成 cancelled。
+
+**规则**：验收命令里 jest（含 `npx jest`）的**位置参数**（不以 `-` 开头的参数）
+= 被验证命令显式引用的仓内相对路径；`typecheck` / `npm run` 这类不带路径的命令
+**不算引用**。引用路径做 posix 归一（去 `./` 前缀、折叠重复斜杠、去尾斜杠），
+允许是文件或目录。每条引用路径必须落在至少一个 allowedPaths 条目之内
+（**路径段前缀包含或精确相等** —— 与写范围门禁同一把尺 `isPathPrefix`，
+尾缀 glob `dir/**` 折叠口径一致）。越界 ⇒ invalid_arguments **零副作用拒收**
+（不建单、不建工作区、不占角色、不起 CLI），message 与 details 逐条点名越界路径与
+命不中的 allowedPaths。
+
+**判据落点**：`src/stratix-gateway/mcp/tools/contract-consistency.ts`（纯判定、
+零 IO）；派单受理前守门段（`src/stratix-gateway/mcp/tools/task.ts`，
+排在**基线预检之前** —— 基线预检要建临时 worktree 真跑命令，每条 60 秒上限，
+注定失败的合同先在这里拒掉，不浪费基线实跑）。脚本层同名判定与文案**逐字同源**
+（`scripts/stratix-dispatch.py`），本地预检挂在 discover / driver_claim **之前**
+（零 MCP 调用即拒，报错写明越界路径）。
+
+**`allowContractMismatch`（脚本旗标 `--allow-contract-mismatch`）的语义**：
+显式 true **只豁免本预检** —— 放行单照派，但**必须留痕**：console.warn 警示、
+审计台账 `<dataDir>/contract-mismatch-audit.jsonl` 追加一行（谁 `actor` / 何时 `at` /
+哪些越界路径 `paths` / 命中的验收命令 / 当时的 allowedPaths）、回执挂
+`contract_mismatch_exemption` 键（`status=allowed_contract_mismatch` + 同一份清单）。
+**它不豁免 G2**：交付时仍按同一份合同逐文件判越界（越界文件照样
+write_scope_violation）—— 允许写入 ≠ 允许交付；这与 §逃生门 `allow_off_master`
+与 §续 WIP 派单预检 `allowForeign` 的口径一致（显式强关口 + 审计留痕，
+不放宽下游裁决）。**不做「警告但放行」的半吊子：要么拒，要么留痕放行。**
+
+**与相邻预检的分工**（互补，不重写）：`verification-output-scope.ts` 管的是验收命令
+**自己往哪儿写**（输出副作用）；本预检管的是验收命令**要读哪个文件**（输入引用）。
+两者共用同一把覆盖尺（`isPathPrefix`）。
+
+**已知边界**：
+- **只认 jest**：命令里没有 `jest` 这个可执行名（`npm test` / `npm run test` /
+  自定义 runner 脚本）⇒ 本预检**不说话**（识别不出 ⇒ 放行）。这不是漏网，
+  是判据边界 —— 本预检只对**可证的**命令文本作判定，不猜。
+- **旗标值不算引用**：`--config jest.config.js` 里的 `jest.config.js` 是配置路径，
+  不是被验证的文件（取值型旗标表在 `contract-consistency.ts`）—— 不跳过它就会把
+  配置路径当成引用，合同里没列它就被拒（冤杀）。
+- **路径段前缀比**：`src/app` 压住 `src/app/x` 但**不**压住 `src/application/x`。
+- 判不出仓内相对路径形态的 token（绝对路径、`~`、`$`、glob、含 `..` 的）一律不提取。
+- **两层的生效写范围差一组**：MCP 层派单时还会并进「组合根接线缺省写域」
+  （`src/core/dispatch/delivery-contract.ts` 的 `DEFAULT_WIRING_SCOPE_PATHS`，九个
+  组合根接线**文件**），脚本层的本地预检没有这份清单（Python 侧没有同一份派生）
+  ⇒ 脚本层可能比 MCP 层**多拒一次**（引用到那九个文件之一时）。这九个条目都是
+  实现文件（不是测试文件），jest 命令引用它们的形态极罕见；真撞上了，按拒收提示
+  把它补进 `--allowed-path` 即可（MCP 侧本来也允许写它）。MCP 层是权威兜底。
+
 ## MULTI-INSTANCE-DRIVING（多副本统一调度面）
 
 > 本节管的是「**一个驾驶面同时看多本项目副本**」这件事：怎么看（聚合视图）、

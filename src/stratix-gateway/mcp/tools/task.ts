@@ -239,6 +239,23 @@ import {
   formatVerificationOutputScopeWarning,
   type VerificationOutputScopeFinding,
 } from './verification-output-scope';
+// 派单**合同一致性**预检（@since task_1797528857056_6 · mission_1797528823832_9）：
+//   事故 task_1797527722434_1 —— 验收命令钉成
+//   `npx jest src/app/__tests__/… src/stratix-gateway/api/routes/__tests__/team-previews.test.ts --silent`，
+//   而同一份合同的 allowedPaths 不含 src/stratix-gateway/** ⇒ worker 无权改那份测试文件
+//   ⇒ 任务注定 failed、白烧 10 分钟，还连坐取消编组 mission_1797527718292_1。
+//   本预检判的是**验收命令引用的文件**（输入面）；verification-output-scope 判的是
+//   **验收命令自己的输出落点**（输出面）—— 两者互补，共用同一把覆盖尺。
+//   判定口径见 contract-consistency.ts 文件头；脚本层同名判定逐字同源。
+import {
+  findContractMismatchFindings,
+  formatContractMismatchExemption,
+  formatContractMismatchViolation,
+  type ContractMismatchFinding,
+} from './contract-consistency';
+// 合同一致性豁免的**审计台账**（append-only jsonl）—— 显式豁免是「明知矛盾仍然派单」
+//   的决定，事后要能核对「谁、何时、豁免了哪几条越界路径」。
+import { appendContractMismatchExemptionAudit } from './contract-mismatch-audit';
 
 /**
  * 已废弃交付的任务号清单（@since task_1797304699299_13）—— 供续 WIP 预检跳过它们的工作区。
@@ -1303,6 +1320,7 @@ export const taskAssignTool: ToolSpec = {
     '派单前通道凭据预检：目标角色绑定的内置通道在 Adapter Manifest 声明的 requiredEnv 有任何缺失或空值，直接 invalid_arguments 零副作用拒收；message 点名通道与缺失变量，details 带 reason/agentKind/requiredEnv。dsh 配了合法自定义模型端点时按其 apiKeyEnv 检查；无凭据要求的通道与 custom 通道照旧受理。',
     '派单前静态预检默认开启：ESLint 验收命令若引用仓库 ignore 规则覆盖的路径，直接 invalid_arguments 零副作用拒收，并指出命令序号、路径与 ignore 规则。',
     '派单前验收命令输出副作用预检：验收命令**自己**往仓里写文件也会撞写范围（实证 task_1797504576321_19：worker 跑 scripts/check-python-selftests.mjs，脚本往仓内 reports/release-acceptance/ 落 10 份取证文件，合同 allowedPaths 未含该根 ⇒ write_scope_violation ⇒ 任务 failed、编组 cancelled）。判据按分型：① **显式输出路径**（命令用 --out / --json 把仓内路径写死成输出、且该路径不在 allowedPaths 内）⇒ invalid_arguments 零副作用拒派，message 与 details.findings 逐条点名；② **已知检查脚本的缺省报告根**（命令触发的脚本其仓内报告输出根不在 allowedPaths 内）⇒ 警告放行（落点随环境与参数变，判不准它会不会真写仓内），console.warn 留痕且回执带 verification_output_scope 键（status=warned / findings / warning 原文）—— 零命中时连键都不带，回执形状与旧版逐字不变。G2 交付审计的事后裁决语义一字不动。',
+    '派单前合同一致性预检：验收命令里 jest（含 npx jest）的**位置参数**（不以 - 开头的参数）= 被验证命令显式引用的仓内路径；`typecheck` / `npm run` 这类不带路径的命令不算引用。引用路径做 posix 归一（去 ./ 前缀、折叠重复斜杠、去尾斜杠），允许是文件或目录；每条引用路径必须落在至少一个 allowedPaths 条目之内（路径段前缀包含或精确相等 —— 与写范围门禁同一把尺）。越界 ⇒ invalid_arguments 零副作用拒派（不建单、不建工作区、不占角色、不起 CLI），message 与 details 逐条点名越界路径与命不中的 allowedPaths（实证 task_1797527722434_1：验收命令要跑 src/stratix-gateway/api/routes/__tests__/team-previews.test.ts，合同 allowedPaths 不含 src/stratix-gateway/** ⇒ worker 无权改那份测试文件 ⇒ 任务注定 failed、白烧 10 分钟，还连坐取消编组 mission_1797527718292_1）。allowContractMismatch 缺省 false；显式 true 时放行但**必须留痕**（console.warn + 审计台账追加一行 + 回执 contract_mismatch_exemption 键），只豁免本预检 —— G2 交付审计的事后裁决语义一字不动。',
     '派单前验收命令环境预检：逐条检查首词可执行文件是否在 PATH；复合命令按 &&、;、|| 在单双引号与转义之外切段，逐段执行同一检查。Python -m 形态另有单段最长 10 秒、总计最长 30 秒的模块可导入性探测。确认缺失即 invalid_arguments 零副作用拒收，复合命令点名段序号且 details 带 segmentIndex；超时或探测失败仅记 skipped 日志，不误拒。',
     'baselinePreflight 是基线预检档位（fast / all / off，缺省 fast）：fast 只在 base_ref 对应的临时基线 worktree 串行实跑快速档命令（npm run typecheck / tsc / npx tsc / npx eslint / eslint 整词前缀，确定性前缀表判定），jest / npm test / build 这类长套件跳过不实跑；all 全部实跑（旧 true 语义，长套件场景显式选它）；off 完全不跑（旧 false 语义）。实跑的每条上限 60 秒，任一条非 0 或超时即零副作用拒收，回执带各条退出码；临时工作区与产物用后即清。true / false 旧拼写不收（invalid_arguments，键名逐字纪律同样适用于取值）。',
     'worker 返回 done 后，G2 会在 worktree 内真实逐条执行验证并审计 baseCommit 到当前工作区的已跟踪/untracked 文件；forbidden 优先，越界或验证失败均走 failed。',
@@ -1420,6 +1438,11 @@ export const taskAssignTool: ToolSpec = {
         default: false,
         description: '显式 true 时豁免「续 WIP 派单预检」：「触点 ∩ 合同」的交集里存在落在 allowedPaths 之外的未提交/未合并改动也照派（console.warn 留痕、回执 wipPreflight 记 allowed_foreign）。与本单合同零交集的既有触点不进本预检，allowForeign 与否都静默放行。只豁免本预检 —— 交付门禁 G2 仍按同一份合同判越界（越界文件照样 write_scope_violation）。缺省 false。',
       },
+      allowContractMismatch: {
+        type: 'boolean',
+        default: false,
+        description: '显式 true 时豁免「派单合同一致性预检」：验收命令里 jest（含 npx jest）的位置参数 = 被验证命令显式引用的仓内路径；引用路径不在 allowedPaths 内也照派（console.warn 留痕、审计台账追加一行、回执 contract_mismatch_exemption 记 allowed_contract_mismatch 与越界清单）。只豁免本预检 —— 交付门禁 G2 仍按同一份合同判越界（越界文件照样 write_scope_violation）。缺省 false。',
+      },
       origin: {
         type: 'string',
         enum: [...ORIGIN_VALUES],
@@ -1492,6 +1515,48 @@ export const taskAssignTool: ToolSpec = {
       });
     }
     const workspace = { ...workspaceValue, delivery: requiredDelivery(args) };
+    // ── 派单合同一致性预检（@since task_1797528857056_6 · mission_1797528823832_9）──
+    //   合同面读两样东西：验收命令原文 + 生效的 allowedPaths（已归一，含组合根缺省写域）。
+    //   判据（详见 contract-consistency.ts 文件头）：验收命令里 jest（含 npx jest）的
+    //   **位置参数** = 被验证命令显式引用的仓内路径；每条引用路径必须落在至少一个
+    //   allowedPath 之内（路径段前缀包含或精确相等 —— 与写范围门禁同一把尺）。
+    //   事故 task_1797527722434_1：验收命令要跑 src/stratix-gateway/api/routes/__tests__/
+    //   team-previews.test.ts，而合同 allowedPaths 不含 src/stratix-gateway/** ⇒
+    //   worker 无权改那份测试文件 ⇒ 任务注定 failed、白烧 10 分钟，还连坐取消编组。
+    //   越界 ⇒ invalid_arguments 零副作用拒派（不建单、不建工作区、不占角色、不起 CLI）。
+    //   why 排在基线预检**之前**：这条预检是纯判定（零副作用、零 IO），
+    //   而基线预检要建临时 worktree 真跑命令（每条 60 秒上限）—— 注定失败的合同
+    //   先在这里拒掉，不浪费基线实跑。
+    const contractMismatchFindings: ContractMismatchFinding[] = findContractMismatchFindings(
+      workspace.delivery?.verificationCommands ?? [],
+      workspace.delivery?.allowedPaths ?? [],
+    );
+    // 逃生门（缺省 false）：显式 true 时放行，但**必须留痕** —— 要么拒，要么留痕放行，
+    //   不做「警告但放行」的半吊子。它只豁免**本预检**：交付门禁 G2 仍按同一份合同
+    //   判越界（越界文件照样 write_scope_violation），口径同 allowForeign / allow_off_master。
+    const allowContractMismatch = optionalBoolean(args, 'allowContractMismatch', false);
+    let contractMismatchExemption: ContractMismatchFinding[] | null = null;
+    if (contractMismatchFindings.length > 0) {
+      if (!allowContractMismatch) {
+        throw new McpToolError(
+          'invalid_arguments',
+          formatContractMismatchViolation(contractMismatchFindings),
+          {
+            retryable: false,
+            hint:
+              '把该引用路径（或其目录前缀）补进 allowedPaths 后重派；或改用落在合同写范围内的验收命令；'
+              + '确需明知的矛盾放行，显式传 allowContractMismatch=true（放行留痕，交付门禁 G2 仍按同一份合同判越界）',
+            details: {
+              reason: 'verification_command_path_outside_allowed',
+              paths: contractMismatchFindings.map((finding) => finding.path),
+              allowedPaths: contractMismatchFindings[0]?.allowedPaths ?? [],
+              findings: contractMismatchFindings,
+            },
+          },
+        );
+      }
+      contractMismatchExemption = contractMismatchFindings;
+    }
     // ── 验收命令输出副作用预检（@since task_1797515427097_81 · mission_1797506992990_50）──
     //   合同面读两样东西：验收命令原文 + 生效的 allowedPaths（已归一，含组合根缺省写域）。
     //   分型（详见 verification-output-scope.ts 文件头）：
@@ -2204,12 +2269,74 @@ export const taskAssignTool: ToolSpec = {
             warning: formatVerificationOutputScopeWarning(verificationOutputWarnings),
           }
         : null;
+    // ── 合同一致性豁免的审计留痕（@since task_1797528857056_6）──
+    //   显式豁免放行是「明知合同自相矛盾仍然派单」的决定 ⇒ 事后要能核对
+    //   「谁、何时、豁免了哪几条越界路径」：台账一行（append-only）+ 回执键 + console.warn。
+    //   why 台账写在**建单之后**：行里要带 taskId（建单前还没有）—— 豁免的决定在受理前
+    //   已被预检记住，台账在受理后补齐（谁/何时/路径一条不缺）。
+    //   why 警示与台账**同一处**发：留痕与建单是同一件事 —— 受理失败就没有「被豁免的单」，
+    //   不该留下一条「放行留痕」却无单可指；受理成功则三件齐（warn + 台账 + 回执键）。
+    //   why 台账写失败不把已受理的派单打成失败：留痕降级为一行 warn，回执照旧带全。
+    let contractMismatchExemptionReceipt: {
+      readonly status: 'allowed_contract_mismatch';
+      readonly at: number;
+      readonly actor: string;
+      readonly origin: string;
+      readonly task_id: string;
+      readonly paths: readonly string[];
+      readonly commands: readonly string[];
+      readonly allowed_paths: readonly string[];
+      readonly exemption: string;
+    } | null = null;
+    if (contractMismatchExemption) {
+      const at = Date.now();
+      const paths = contractMismatchExemption.map((finding) => finding.path);
+      const commands = [...new Set(contractMismatchExemption.map((finding) => finding.command))];
+      const allowedPaths = contractMismatchExemption[0]?.allowedPaths ?? [];
+      console.warn(
+        `[Stratix][gateway] ${formatContractMismatchExemption(contractMismatchExemption)}`,
+      );
+      if (host.dataDir) {
+        try {
+          await appendContractMismatchExemptionAudit(host.dataDir, {
+            kind: 'contract_mismatch_exemption',
+            at,
+            actor: driver,
+            origin,
+            taskId: created.id,
+            paths,
+            commands,
+            allowedPaths,
+          });
+        } catch (error) {
+          console.warn(
+            `[Stratix][gateway] 合同一致性豁免台账写入失败（留痕降级为日志）：${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+      }
+      contractMismatchExemptionReceipt = {
+        status: 'allowed_contract_mismatch',
+        at,
+        actor: driver,
+        origin,
+        task_id: created.id,
+        paths,
+        commands,
+        allowed_paths: allowedPaths,
+        exemption: formatContractMismatchExemption(contractMismatchExemption),
+      };
+    }
     return toToolResult({
       ok: true,
       data: {
         ...receipt,
         ...(wipPreflight ? { wipPreflight } : {}),
         ...(verificationOutputScope ? { verification_output_scope: verificationOutputScope } : {}),
+        ...(contractMismatchExemptionReceipt
+          ? { contract_mismatch_exemption: contractMismatchExemptionReceipt }
+          : {}),
       },
     });
   },
