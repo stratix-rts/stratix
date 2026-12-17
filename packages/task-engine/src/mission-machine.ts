@@ -1,6 +1,7 @@
 import { WORKSPACE_UNAVAILABLE_FAILURE_CODE, ZERO_CHANGE_FAILURE_CODE } from './result';
 import {
   DEFAULT_INSTANCE_ID,
+  DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT,
   MAX_MISSION_CHECKPOINTS,
   MAX_MISSION_DEPENDENCIES,
   MAX_MISSION_LABELS,
@@ -574,6 +575,72 @@ export function isMissionUnlocked(
   options?: MissionGateDependencyOptions,
 ): boolean {
   return findMissingDependencies(mission, allMissions, options).length === 0;
+}
+
+/**
+ * 编组单位 id 的前缀（ battlefield 单位的稳定 id 形如 `unit_<角色 id>`）。
+ *
+ * why 就地写死而不从 core 引：core 的 `CHARACTER_UNIT_ID_PREFIX`（src/core/character/unit-projection.ts）
+ *   在 app 层，task-engine 是 app 层**之下**的包（app → task-engine，反向依赖不允许）。
+ *   两处字面量必须一致 —— 不一致的后果是「名单里的单位认不出角色 ⇒ 改道选不到人」，
+ *   故本常量与 core 的同名字面量逐字相同，并由本包的守卫测试钉住。
+ */
+const MISSION_UNIT_ID_PREFIX = 'unit_';
+
+/** 通道病自动改道的选人结果（承接角色 + 它在编组名单里的 unit id）。 */
+export interface AutoReassignUnitChoice {
+  /** 承接角色 id（= unit id 去掉 `unit_` 前缀）。 */
+  readonly characterId: string;
+  /** 编组名单里的 unit id（原样，用于审计措辞「unit X」）。 */
+  readonly unitId: string;
+}
+
+/**
+ * 通道病自动改道（@since task_1797474456779_50）的**选人纯函数** —— 派单入口的「下一拍派谁」。
+ *
+ * 判据（缺一不可，全在编组自己身上，零探测）：
+ * ① `phase === 'awaiting_review'` —— 通道病结算（settle-channel-reassign）落下的待复核相位；
+ * ② `automaticReassignCount > 0` —— 这一拍待复核确实是通道病改道记的账（普通复核是 0）；
+ * ③ `count < limit` —— 没到上限（达限那拍相位机已落 `manualReviewReason`，转人工）；
+ * ④ `manualReviewReason` 不在位 —— 转人工的章已盖 ⇒ 只等人，不许再自动派。
+ *
+ * 选人：`unitIds` **顺序**第一个「角色可接且不是刚失败那个角色」的 unit
+ * （跳过刚失败角色 = 跳过刚死的通道；下一 unit 不可用 ⇒ null，**保持待复核，不硬派**）。
+ * 角色可接与否由调用方以既有口径喂进来（`isCharacterAvailable`）—— 本函数不做通道健康探测，
+ * 也不认任何失败分类码（判据只有相位机那份账）。
+ *
+ * why 计数口径不动：本函数**只读** `automaticReassignCount`，不写 —— 计数与达限落章归相位机
+ *   （settle-channel-reassign）与 core 的 reopen 路径（不动计数的既有 reopen）。
+ *
+ * @returns 选中的承接角色；不改道 / 没有可接的 unit ⇒ null。
+ */
+export function nextAutoReassignUnit(
+  mission: MissionView,
+  options: {
+    /** 刚因通道病落 failed 的任务的承接角色：选人时跳过（同一通道再死一次没有意义）。 */
+    readonly failedCharacterId: string | null;
+    /** 角色可用性判据（调用方喂，既有在线口径）：true = 可接。 */
+    readonly isCharacterAvailable: (characterId: string) => boolean;
+  },
+): AutoReassignUnitChoice | null {
+  const { failedCharacterId, isCharacterAvailable } = options;
+  if (mission.phase !== 'awaiting_review') return null;
+  const count = mission.automaticReassignCount ?? 0;
+  if (count <= 0) return null;
+  const limit = mission.automaticReassignLimit ?? DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT;
+  if (count >= limit) return null;
+  if (mission.manualReviewReason !== undefined) return null;
+  for (const unitId of mission.unitIds) {
+    // unit id 形如 `unit_<角色 id>`（core 的 CHARACTER_UNIT_ID_PREFIX）；没有该前缀的
+    // unit 不映射到角色，跳过 —— 不硬派给一个认不出承接人的单位。
+    if (!unitId.startsWith(MISSION_UNIT_ID_PREFIX)) continue;
+    const characterId = unitId.slice(MISSION_UNIT_ID_PREFIX.length);
+    if (characterId.length === 0) continue;
+    if (characterId === failedCharacterId) continue;
+    if (!isCharacterAvailable(characterId)) continue;
+    return { characterId, unitId };
+  }
+  return null;
 }
 
 /**

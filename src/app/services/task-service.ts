@@ -205,10 +205,14 @@
 import {
   CLI_CRASH_BUT_GATES_GREEN,
   cliCrashReviewReason,
+  DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT,
+  IDLE_TIMEOUT_FAILURE_CODE,
   missionDispositionForTaskFailure,
+  nextAutoReassignUnit,
   taskFailureCode,
   TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX,
   type CliCrashButGatesGreen,
+  type MissionView,
   type SelfAuthoredTaskRecord,
   type TaskClaimLock,
 } from '@stratix/task-engine';
@@ -1695,6 +1699,26 @@ function missionCloseReason(
 // 服务
 // ============================================================================
 
+/**
+ * 编组域窄口（@since task_1797474456779_50 通道病自动改道「真换道」）——
+ *   真换道那一拍要把「待复核且等改道」的编组拉回 running（**既有 reopen 路径**）并留一条审计检查点。
+ *
+ * why 是窄口而不是整个 {@link MissionManager}：服务层只需要「回 running」与「记检查点」两件事；
+ *   窄口让单测能打桩（不必把整个编组写入面塞进夹具），也免得服务层长出编组账的写权
+ *   （编组账的真相源仍只有 core 的 mission manager 一处）。
+ */
+export interface MissionReassignPort {
+  /**
+   * awaiting_review → running（**既有 reopen 路径，非 automatic**：不动改道计数 —— 计数与
+   * 达限落章归相位机的 settle-channel-reassign，本单零改动）。
+   *
+   * @returns 改道后的编组视图；null = 没拉回（相位已变 / 编组不存在）⇒ 调用方保持待复核。
+   */
+  readonly reopenMission: (missionId: string, taskId?: string) => MissionView | null;
+  /** 追加一条审计检查点（静默记账，不发 Notice）。返回 null = 没记上（编组不存在 / 已终态）。 */
+  readonly checkpointMission: (missionId: string, note: string) => MissionView | null;
+}
+
 export interface TaskServiceDeps {
   /**
    * 世界快照读取口（组合根传 worldStore.getState；单测传夹具）。
@@ -1732,6 +1756,14 @@ export interface TaskServiceDeps {
   readonly cwdProvider?: DispatchCwdProvider;
   /** core 任务域写入面（相位回报：start / complete / fail）。与 runtime 注入同一个实例。 */
   readonly taskManager: TaskManager;
+  /**
+   * core 编组域写入面的**窄口**（@since task_1797474456779_50 通道病自动改道「真换道」）——
+   *   派单 / 取活入口扫到「待复核且等改道」的编组时，用它把编组拉回 running 并留审计检查点。
+   *
+   * why 可选窄口：改道是**加法行为** —— 缺省不注入 = 扫描关闭，派单 / 取活行为与此前逐字一致；
+   *   写权仍只有 core 的 mission manager 一处（服务不自改编组账）。
+   */
+  readonly missionReassign?: MissionReassignPort;
   /** 任务落库口（缺省不落库）。同步签名、实现方内部异步 —— fire-and-forget，失败只记日志。 */
   readonly persistTask?: (record: TaskPersistRecord) => void;
   /**
@@ -3884,6 +3916,142 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     return expired;
   };
 
+  /**
+   * 通道病自动改道（@since task_1797474456779_50「真换道」）—— 编组名下**最后一条**因通道病
+   * （idle_timeout = 执行体判死零产出）落 failed 的任务。
+   *
+   * why 找「最后一条」：同一编组可能连死多次（每次换一个通道），改道要接着**最近**那次死因走。
+   * why 判据只认失败分类码（{@link IDLE_TIMEOUT_FAILURE_CODE}）：与 core 的处置分流
+   * （missionDispositionForTaskFailure → 'reassign'）同一份判据，服务不自己认人话前缀。
+   */
+  const lastChannelFailureTask = (
+    tasks: readonly CharacterTask[],
+    missionId: string,
+  ): CharacterTask | null => {
+    let found: CharacterTask | null = null;
+    for (const task of tasks) {
+      if (task.missionId !== missionId || task.status !== 'failed') continue;
+      if (taskFailureCode(task) !== IDLE_TIMEOUT_FAILURE_CODE) continue;
+      if (found === null || (task.endedAt ?? 0) >= (found.endedAt ?? 0)) found = task;
+    }
+    return found;
+  };
+
+  /**
+   * 角色**可接**的既有口径（通道病自动改道用）：在册 + 单位在线位不是 false。
+   *
+   * why 不做通道健康探测（红线）：不查 detectedAgents、不探 CLI —— 那是 guardTaskCharacter
+   *   （出队守门）的职责，新任务派下去后执行环自己会再守一遍。本口径只回答「这个角色现在接不接活」。
+   */
+  const isCharacterAvailable = (characterId: string): boolean => {
+    const state = deps.getState();
+    if (!state.characters.some((character) => character.id === characterId)) return false;
+    return !state.units.some((unit) => unit.characterId === characterId && unit.online === false);
+  };
+
+  /**
+   * 通道病自动改道（@since task_1797474456779_50「真换道」）—— **改道的执行段**（判据已过）。
+   *
+   * 动作（全同步；任何一步不成 ⇒ 编组保持待复核，不谎报）：
+   *   ① 给下一优先 unit **派一条新任务**（派单式：落在那个角色的队列里，由它自己的通道执行 ——
+   *      这才是「换角色 = 换通道实例」的真换道；合同全量继承刚失败那条任务）；
+   *   ② 编组经**既有 reopen 路径**回 running（非 automatic：不动改道计数）；
+   *   ③ 补一条改道检查点（审计措辞避开 lineage.ts 的 BLOCKING_CHECKPOINT_RULES 红线）。
+   */
+  const rerouteMissionToUnit = (
+    mission: MissionView,
+    choice: { readonly characterId: string; readonly unitId: string },
+    failed: CharacterTask,
+  ): void => {
+    const port = deps.missionReassign;
+    if (!port) return;
+    const assigned = manager.assignTask({
+      characterId: choice.characterId,
+      prompt: failed.prompt,
+      missionId: mission.id,
+      ...(failed.driver !== undefined ? { driver: failed.driver } : {}),
+      ...(failed.timeoutMs !== undefined ? { timeoutMs: failed.timeoutMs } : {}),
+      ...(failed.idleTimeoutMs !== undefined ? { idleTimeoutMs: failed.idleTimeoutMs } : {}),
+      ...(failed.maxOutputEvents !== undefined ? { maxOutputEvents: failed.maxOutputEvents } : {}),
+      ...(failed.workspace !== undefined ? { workspace: failed.workspace } : {}),
+      ...(failed.referenceFiles !== undefined ? { referenceFiles: failed.referenceFiles } : {}),
+      ...(failed.kind !== undefined ? { kind: failed.kind } : {}),
+      ...(failed.dependsOn !== undefined ? { dependsOn: failed.dependsOn } : {}),
+    });
+    if (!assigned) {
+      logger(
+        `[task-service] 通道病自动改道未成（编组 ${mission.id}）：给「${choice.characterId}」派单被拒，编组保持待复核`
+      );
+      return;
+    }
+    // 编组回 running：既有 reopen 路径（**非 automatic** —— 不动改道计数；计数与达限落章
+    //   归相位机的 settle-channel-reassign，本单零改动）。
+    const reopened = port.reopenMission(mission.id);
+    if (!reopened) {
+      logger(
+        `[task-service] 通道病自动改道：编组 ${mission.id} 未能回 running（相位或账面已变化），新任务 ${assigned.id} 照常执行，编组保持待复核`
+      );
+      return;
+    }
+    const count = reopened.automaticReassignCount ?? 0;
+    const limit = reopened.automaticReassignLimit ?? DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT;
+    // 审计检查点：措辞避开 lineage.ts 的 BLOCKING_CHECKPOINT_RULES 红线
+    //   （「转人工评审」/「自动重派已达上限」/「基础设施相位失败」/「零改动交付」/「角色任务 …失败：」
+    //   都不在这句里 —— 改道那拍不是「未过的门」，它就是那扇门被推开的痕迹）。
+    port.checkpointMission(
+      mission.id,
+      `通道病自动改道：自动重派第 ${count}/${limit} 次，unit ${choice.unitId}（承接任务 ${assigned.id}）`
+    );
+    logger(
+      `[task-service] 通道病自动改道：编组 ${mission.id} 第 ${count}/${limit} 次自动改道，任务 ${failed.id}（通道 idle_timeout）改派 ${choice.unitId}（新任务 ${assigned.id}），编组回 running`
+    );
+  };
+
+  /**
+   * 通道病自动改道（@since task_1797474456779_50「真换道」）—— **派单 / 取活入口的改道扫描**。
+   *
+   * 判据单源 = 引擎侧的 {@link nextAutoReassignUnit}（相位 / 计数 / 转人工章 / 下一可接 unit）；
+   * 本函数只做三件事：找事实源（刚失败那条任务）⇒ 派下一优先 unit ⇒ 回 running + 留痕。
+   *
+   * why 一拍至多改道一条：一拍 = 一次派单事件，一次事件改一条编组 —— 派单突发量由此有界
+   *   （每条编组另有一拍机会，队列化的编组不会被一口气全推走）。
+   * why 重入闸（布尔）：改道自己也会产生一条 task.queued（派单入口那一拍会再扫一次）——
+   *   布尔挡住递归（一拍至多一条），相位闸（改道后编组已回 running）挡住第二层。
+   * why 静默：编组不可改道 / 下一 unit 不可用 / 派单被拒都是**常态**（不是异常）——
+   *   保持待复核等人来即可；只在真改道成功时留观测行。
+   */
+  let autoReassignInFlight = false;
+  const autoReassignPendingMissions = (): void => {
+    const port = deps.missionReassign;
+    if (!port || autoReassignInFlight) return;
+    const state = deps.getState();
+    const missions = state.missions ?? [];
+    const tasks = state.tasks ?? [];
+    for (const mission of missions) {
+      // 便宜的相位闸先过：不是待复核 / 不是通道病记的账 ⇒ 根本不往下看任务快照。
+      if (mission.phase !== 'awaiting_review') continue;
+      if ((mission.automaticReassignCount ?? 0) <= 0) continue;
+      // 该编组还有活在手（排队 / 在办 / 待批）⇒ 有人在干，这一拍不是等改道那一拍 ⇒ 不改道。
+      const hasLiveTask = tasks.some((task) => task.missionId === mission.id
+        && (task.status === 'queued' || task.status === 'running' || task.status === 'awaiting_approval'));
+      if (hasLiveTask) continue;
+      const failed = lastChannelFailureTask(tasks, mission.id);
+      if (!failed) continue;
+      const choice = nextAutoReassignUnit(mission, {
+        failedCharacterId: failed.characterId,
+        isCharacterAvailable,
+      });
+      if (!choice) continue;
+      autoReassignInFlight = true;
+      try {
+        rerouteMissionToUnit(mission, choice, failed);
+      } finally {
+        autoReassignInFlight = false;
+      }
+      return;
+    }
+  };
+
   const claimPullTask = (request: PullClaimRequest): Promise<PullClaimOutcome> => {
     // 顺带扫一遍：到期的租约标过期、过期的票回收（幂等、便宜 —— 任务数与票数都有上限）。
     sweepPullLeases();
@@ -3986,6 +4154,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         })
       );
     }
+
+    // 通道病自动改道（@since task_1797474456779_50「真换道」）：这一拍**取活**顺手把「待复核且等改道」
+    //   的编组真换道一次 —— 上一条因通道病落 failed 的同编组任务，改派给编组名单里的**下一个可用角色**
+    //   （换角色 = 换通道实例）。改道派的是**派单式**任务（落在那个角色的队列里，由它自己的通道执行），
+    //   **不占本 worker 的认领** —— 本 worker 照旧按自己的候选领活。
+    // why 放在幂等回执之后：重放（同票 / 同 worker 再问「我手里那条」）是幂等路径，不该有副作用。
+    autoReassignPendingMissions();
 
     // 票面有任务提示 ⇒ 只领票面上的（首选 → 备选，是泵点给这个 worker 的）；没有提示 ⇒ 按排名领第一条。
     const hints = ticket?.taskHints ?? [];
@@ -5404,6 +5579,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           //   与「晚订阅只漏事件不回放」同一口径：留 queued，恢复后由新派发触发泵。
           if (started) enqueue(event.task);
         }
+        // 通道病自动改道（@since task_1797474456779_50「真换道」）：**派单入口**同样是触发点 ——
+        //   通道病结算把编组落成待复核后，下一次派单就把活改派给名单里的下一个可用角色。
+        // why 放在入队之后：改道自己也会产生一条 task.queued（递归一层），重入闸在改道扫描里（自锁）。
+        autoReassignPendingMissions();
         return;
       // 拉取式任务入队（SAC A1）：只落快照 —— 它在池里等认领（claimPullTask），泵不出队。
       case 'task.enqueued':

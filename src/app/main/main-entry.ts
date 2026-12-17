@@ -2490,6 +2490,10 @@ async function boot(): Promise<void> {
       getState: () => worldStore.getState(),
       createTransport: createIpcChatTransportFactory(cliChat),
       taskManager,
+      // 通道病自动改道「真换道」（@since task_1797474456779_50）：派单 / 取活入口扫到
+      //   「待复核且等改道」的编组时，用它把编组拉回 running（既有 reopen 路径）并留审计检查点。
+      //   写权仍只有 mission manager 一处（服务不自改编组账）；窄口 = 两个方法。
+      missionReassign: missionManager,
       // task_054：transport exit 异常旁路上报健康监测；离线拦截的轻提示口（warn tone）。
       onTransportError: transportHealthReport,
       notify: (text) => showToast(text, 'warn'),

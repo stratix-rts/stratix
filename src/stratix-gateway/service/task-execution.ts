@@ -384,6 +384,10 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     //   （占位「生成中…」→ 生成值）。端口在组合根接（stratix-service.ts）。
     missionTitle: deps.missionTitle,
     onMissionTitle: deps.onMissionTitle,
+    // 通道病自动改道「真换道」（@since task_1797474456779_50）：编组域窄口 ——
+    //   派单 / 取活入口把「待复核且等改道」的编组真换道（派下一优先 unit）时，
+    //   经它回 running（既有 reopen 路径）并留一条审计检查点。给了才传（缺省 ⇒ 扫描关闭）。
+    ...(deps.missionReassign ? { missionReassign: deps.missionReassign } : {}),
     pushNotice: deps.pushNotice,
     // goal 爬山泵钩子（SAC E15）：给了才传 —— 门禁出结果 / 裁决落定 / 无裁决收场时推进一轮。
     ...(deps.goalRounds ? { goalRounds: deps.goalRounds } : {}),

@@ -18,6 +18,7 @@ import {
   isTerminalPhase,
   missionDispositionForTaskFailure,
   missionBlocksTaskMount,
+  nextAutoReassignUnit,
   normalizeBrief,
   normalizeDependsOn,
   renameMission,
@@ -400,5 +401,83 @@ describe('withdraw-confirm rewinds confirmed -> pending', () => {
     expect(rewound.phase).toBe('pending');
     const again = applyMissionAction(rewound, { type: 'decide', decision: 'accept' }).next;
     expect(again.phase).toBe('confirmed');
+  });
+
+  // @since task_1797474456779_50（通道病自动改道「真换道」）：派单入口的下一拍选人纯函数。
+  describe('nextAutoReassignUnit', () => {
+    const everyoneOnline = (): boolean => true;
+
+    it('picks the next available unit in mission order, skipping the just-failed character', () => {
+      // 编组顺序 unit_a（刚失败）→ unit_b：跳过 a 选 b（「下一优先 unit」= unitIds 顺序第一个可接者）。
+      const mission = missionAt('awaiting_review', {
+        unitIds: ['unit_a', 'unit_b'],
+        automaticReassignCount: 1,
+        automaticReassignLimit: 3,
+      });
+      expect(
+        nextAutoReassignUnit(mission, { failedCharacterId: 'a', isCharacterAvailable: everyoneOnline })
+      ).toEqual({ characterId: 'b', unitId: 'unit_b' });
+      // 失败角色不在编组名单里（占位 / 其他副本）⇒ 不用跳，顺序第一个可接者就是它。
+      expect(
+        nextAutoReassignUnit(mission, { failedCharacterId: 'zz', isCharacterAvailable: everyoneOnline })
+      ).toEqual({ characterId: 'a', unitId: 'unit_a' });
+      // unit id 不带 `unit_` 前缀（不映射到角色）⇒ 跳过，不硬派给它。
+      const withStray = missionAt('awaiting_review', {
+        unitIds: ['stray', 'unit_b'],
+        automaticReassignCount: 1,
+        automaticReassignLimit: 3,
+      });
+      expect(
+        nextAutoReassignUnit(withStray, { failedCharacterId: null, isCharacterAvailable: everyoneOnline })
+      ).toEqual({ characterId: 'b', unitId: 'unit_b' });
+    });
+
+    it('does not reassign when the limit is reached or the count is zero', () => {
+      const base = { unitIds: ['unit_a', 'unit_b'] };
+      // 达限那拍相位机已落 manualReviewReason（转人工）——两道闸各挡各的，这里验计数道。
+      expect(
+        nextAutoReassignUnit(missionAt('awaiting_review', {
+          ...base, automaticReassignCount: 3, automaticReassignLimit: 3,
+        }), { failedCharacterId: 'a', isCharacterAvailable: everyoneOnline })
+      ).toBeNull();
+      // 普通复核（计数 0）：这一拍待复核不是通道病记的账，不改道。
+      expect(
+        nextAutoReassignUnit(missionAt('awaiting_review', {
+          ...base, automaticReassignCount: 0, automaticReassignLimit: 3,
+        }), { failedCharacterId: 'a', isCharacterAvailable: everyoneOnline })
+      ).toBeNull();
+      // 相位不在 awaiting_review（running = 已有新任务在手）⇒ 不改道。
+      expect(
+        nextAutoReassignUnit(missionAt('running', {
+          ...base, automaticReassignCount: 1, automaticReassignLimit: 3,
+        }), { failedCharacterId: 'a', isCharacterAvailable: everyoneOnline })
+      ).toBeNull();
+    });
+
+    it('does not reassign past a manual review stamp, and refuses unavailable units instead of forcing one', () => {
+      const base = { unitIds: ['unit_a', 'unit_b'], automaticReassignCount: 1, automaticReassignLimit: 3 };
+      // 转人工的章在位（达限落章 / 人工复核挂起）⇒ 只等人，不许再自动派。
+      expect(
+        nextAutoReassignUnit(missionAt('awaiting_review', {
+          ...base, manualReviewReason: 'automatic-reassign-limit',
+        }), { failedCharacterId: 'a', isCharacterAvailable: everyoneOnline })
+      ).toBeNull();
+      // 下一 unit 离线 ⇒ null（保持待复核，不硬派）。
+      const offline = new Set(['b']);
+      expect(
+        nextAutoReassignUnit(missionAt('awaiting_review', {
+          ...base, unitIds: ['unit_a', 'unit_b'],
+        }), {
+          failedCharacterId: 'a',
+          isCharacterAvailable: (id) => !offline.has(id),
+        })
+      ).toBeNull();
+      // 空编组（unitIds 空）⇒ 没有人可派。
+      expect(
+        nextAutoReassignUnit(missionAt('awaiting_review', {
+          unitIds: [], automaticReassignCount: 1, automaticReassignLimit: 3,
+        }), { failedCharacterId: 'a', isCharacterAvailable: everyoneOnline })
+      ).toBeNull();
+    });
   });
 });
