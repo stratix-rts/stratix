@@ -62,6 +62,16 @@
  *       配额耗尽（2056 / 配额文案）走长窗口熔断，裸 429 只是 transient；
  *   - adapter 只管归一：stdout 里出现 `error{rate_limited}` 之后的**杀树与熔断归 runtime**（本文件不做）。
  *
+ * ============ 瞬时过载（503）语境（@since task_1797546021157_1，2026-12-18 事故）============
+ *   - 事故：上游瞬时过载回 `The AI service is temporarily overloaded | 503` / `system_cpu_overloaded`
+ *     —— 两句都**不是**限流（没有 429、没有 rate limit / too many requests 字样）⇒ 此前一律落
+ *     `error{code:'cli_error'}` ⇒ 任务**立即 failed**、编组被连坐 cancelled，且**没有任何退避**；
+ *   - 现在：限流语境判定（{@link isDshRateLimitMessage}）把「过载语义」并进来（口径见该函数注释），
+ *     归一产物仍是 `error{code:'rate_limited', rateLimitKind, evidence}`，
+ *     分类**仍只**交给 `classifyRateLimitKind`（过载文案没有配额语义 ⇒ 落 `transient`）；
+ *   - 裸 `503`（无过载语义）**不算**限流语境 —— 宁窄勿宽：认错会让熔断器凭空封通道，
+ *     认漏只是维持今天的 `cli_error`（不会更坏）。
+ *
  * ============ 降级语义（task_088 需求④）============
  *   - 本机没有 npx → 子进程拉不起来 → runtime 出 error{code:'spawn_failed'}（runtime 兜底，不假成功）；
  *   - npx 在但拉不到 @deepseek-ai/dsh（断网 / 源不可达）→ npx 非 0 退出 → runtime 出
@@ -88,6 +98,7 @@ import { resolveDshGlobalNodeBinDir } from '../dsh-node-runtime';
 import {
   classifyRateLimitKind,
   extractParenthesizedCodes,
+  isTransientOverloadMessage,
   type RateLimitEvidence,
 } from '../rate-limit-breaker';
 import {
@@ -258,18 +269,25 @@ const DSH_STDERR_PREFIX = 'dsh:';
 
 /**
  * dsh 错误文案是不是「上游限流」语境：以 HTTP 状态 429 开头，或含 rate_limit / rate limit /
- * too many requests 字样。
+ * too many requests 字样，**或**是瞬时过载语境（rate-limit-breaker.ts 的
+ * {@link isTransientOverloadMessage} —— 两个通道共用**同一份**判据）。
  *
  * 口径（宁窄勿宽）：
  *   - 「开头」= 去掉首尾空白后以 `429` 起头且后面不再是数字（`429: {…}` / `429 Too Many Requests`）；
  *   - 字样不分大小写（`RATE_LIMIT` / `rate_limit_error` / `Too many requests` 都算）；
+ *   - 过载语境（@since task_1797546021157_1）：`temporarily overloaded` / `system_cpu_overloaded`
+ *     单独在场就算；`503` 要与过载语义**同时**在场才算（裸 503 不算）；
  *   - 其它一切（`MISSING_CREDENTIAL: …` / `unknown session` / 普通句子）⇒ **不是**限流语境。
  *
  * why 这么窄：它只决定「要不要交给限流分类器」—— 认错了会把普通失败记成限流，
  *   让熔断器凭空封通道；认漏了只是维持今天的 cli_error（不会更坏）。
  */
 export function isDshRateLimitMessage(message: string): boolean {
-  return /^\s*429\b/.test(message) || /rate[_\s]limit|too\s+many\s+requests/i.test(message);
+  return (
+    /^\s*429\b/.test(message) ||
+    /rate[_\s]limit|too\s+many\s+requests/i.test(message) ||
+    isTransientOverloadMessage(message)
+  );
 }
 
 /**
