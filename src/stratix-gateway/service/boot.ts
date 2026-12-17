@@ -161,6 +161,12 @@ import type { ProjectRegistryService } from '../../app/services/project-registry
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import { createResumePumpHandoff } from '../../app/services/resume-pump-handoff';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
+import {
+  formatSecretStoreRegistrationLine,
+  registerSecretStoreProviders,
+  type SecretStoreProbe,
+  type SecretStoreRegistrationOutcome,
+} from '../../app/services/secretref';
 import { createStratixContextProvider } from '../../app/services/stratix-context';
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
@@ -354,6 +360,18 @@ export interface ServiceBootOptions {
    */
   readonly taskClaimCredentials?: TaskClaimCredentialService;
   /**
+   * 凭据存储后端的**可用性探测口**（@since task_1797546394637_3 · AGENT-COMPAT §8 P1-2）——
+   *   `store` 形状的凭据来自系统级钥匙串（Linux libsecret）；这类后端**不一定在**。
+   *   组合根（boot）会探测一次：可用 ⇒ 注册进进程级注册表（`store` 形状能取值）；
+   *   不可用 ⇒ **不注册**（照旧报 capability 缺失，**不静默降级**成 env / file）。
+   *
+   * why 是注入口：探测是**本机能力**（装了没装、能不能跑起来）⇒ 组合根问一次就够；
+   *   单测注入假探测即可钉住「可用 ⇒ 注册 / 不可用 ⇒ 不注册」两条口径，
+   *   **不真的 spawn 也不碰系统钥匙串**。
+   *   缺省 = 真探测（`secret-tool --version`；不经 shell）。
+   */
+  readonly secretStoreProbe?: SecretStoreProbe;
+  /**
    * run-scoped tool policy / MCP grant 票台（AGENT-COMPAT §8 P1-1，可选注入口）：
    * 给出即用它登记每条任务 run 的工具面（组合根据此向执行环 / MCP 面供给 run 级凭据）；
    * 缺省 = boot 自造一个内存票台（行为与该端口存在前逐字一致 —— 只是多了登记，零额外放权）。
@@ -542,6 +560,19 @@ export interface BootedStratixService {
    * 缺合同的任务不签发（票台里没有它的行）；不在册 / 已失效的查询恒 null（拿不到旧面）。
    */
   readonly runToolPolicies: RunPolicyRegistry;
+  /**
+   * 凭据存储后端的注册结论（@since task_1797546394637_3 · AGENT-COMPAT §8 P1-2）。
+   *
+   * why 交出来：注册是**本机能力**问题（装了 libsecret 没装）⇒ 「`store` 形状能不能用」
+   *   是个**可观察的事实**，不该只体现在一行日志里。
+   *   交出来 ⇒ 调用方 / 单测能直接问「注册了没、为什么」（registered / reason / probe）。
+   *
+   * 语义：
+   *   - 探测可用 ⇒ 已注册进进程级注册表（并设为缺省后端）⇒ `store` 形状能取值；
+   *   - 探测不可用 / 探测抛错 ⇒ **没注册** ⇒ `store` 形状照旧报 `capability_unavailable`；
+   *   - 已注册过（幂等）⇒ 不重复探测、不重复注册。
+   */
+  readonly secretStoreRegistration: SecretStoreRegistrationOutcome;
   /** 收干净：停探测 → 退 service（执行环 / 养成回路 / runtime 依次退订）。幂等。 */
   stop(): void;
 }
@@ -629,6 +660,18 @@ export function startInstanceSwitchLog(
  */
 export function bootStratixService(options: ServiceBootOptions = {}): BootedStratixService {
   const logger = options.logger ?? ((line: string): void => console.log(line));
+
+  // ===== ⓪-sec 凭据存储后端注册（SecretRef `store` 形状的生产装配；@since task_1797546394637_3）=====
+  // why 排在最前：后端在不在位，是**服务能不能兑现 `store` 形状凭据**的前提。
+  //   组合根（这里）注册 ⇒ 探测结论在 boot **返回前**就有（不race：服务开跑后的第一个
+  //   `store` 引用不会落进「还没注册」的窗口 ⇒ 不会随机报**假** capability 缺失）。
+  //   探测不可用 / 探测抛错 ⇒ **不注册**（照旧报 capability 缺失，**绝不**静默降级成 env / file）。
+  //   幂等：进程级注册表按 id 存 ⇒ 重复 boot 不会重复注册（第二次直接报「此前已注册」）。
+  const secretStoreRegistration = registerSecretStoreProviders({
+    ...(options.secretStoreProbe !== undefined ? { probe: options.secretStoreProbe } : {}),
+  });
+  // 一行结构化日志（**不含凭据值、不含探测输出**）。
+  logger(`[service] ${formatSecretStoreRegistrationLine(secretStoreRegistration)}`);
 
   // ===== ⓪ 默认沙盒物化（M1-07）+ 副本装载 / 归档端口 =====
   // why 排在组合根之前：注册表与两个端口是**组合根的输入件**（runtime 起来就握在手里），
@@ -1472,6 +1515,6 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     //   （执行环的 cwdProvider 就是它，见上面 taskExecution.cwdProvider）。
     resolveDispatchRoot,
     runToolPolicies,
-    orphanReconcile, orphanQueuedReconcile, evalLoopReconcile, workspaceReclaim, stop,
+    orphanReconcile, orphanQueuedReconcile, evalLoopReconcile, workspaceReclaim, secretStoreRegistration, stop,
   };
 }
