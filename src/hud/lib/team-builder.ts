@@ -1,149 +1,40 @@
 /**
- * 文件职责：一句话建队②（M2 · task_1797429771733_1）—— 把**已解析的建队意图**
- *   变成**既有 core 命令**（`character.create`），并给出可读回的队伍清单。
+ * 文件职责：一句话建队的**入口侧触发与展示**（M2 · G4 三入口收敛 · task_1797523673479_7）。
  *
- * ============ 为什么是这条链 ============
- * - 「建队」要落地的是**角色档案 + 战场单位**。core 已有唯一落地面：
- *   `character.create` 命令 → core/character/manager 建档 → **同一次 setState** 里
- *   把角色投影成战场单位（core/character/unit-projection.ts）→ 落库 → WorldState 全量广播。
- *   ⇒ 单位天然「在基地可见」，且可被既有派单链路选中（能接单）。
- * - **不新增第二份状态源**：本文件只**算命令**，不持有角色、不落库、不缓存；
- *   命令派出去之后的唯一真相仍是 core 的 store / WorldState。
- * - 人数 / 职责 / 目标的解析在 `src/app/services/team-request-parser.ts`（纯函数，单一事实源）。
+ * ============ 收敛后的口径（三入口一份事实源）============
+ * 建队的**队形 / 护栏 / 建档与立任务语义**只有一份：后端「预览 → 确认」链
+ *   （app/services/team-preview-service.ts；队形规格的事实源是 team-intent-matcher 的模板表）。
+ *   旧的「HUD 自己解析人数与职责、自己造 character.create 命令」那条**手写建队路径已删**
+ *   —— 那正是 G4 里命令面板与看板向导各说一套的根源。
+ *   本文件只剩入口自己的两件事：
+ *   ① 触发判定：这句话是不是在要求建队（各入口的触发方式不同，允许不同）；
+ *   ② 展示文案：把后端回的预览 / 确认回执说成人话（各入口的展示差异，允许不同）。
  *
- * 输入：TeamRequest（解析结果）+ WorldState 快照（读名册现状与已探测到的 CLI）。
- * 输出：TeamBuildPlan（成员清单 + 待派发命令 + 如实说明 notes）。
- * 禁止事项：
- *   1. 直接 import core/bus —— 派发一律由调用方经 adapter（铁律：HUD 只经 bus-adapter 说话）；
- *   2. 自己建角色 / 写库 —— 那是 core 与 app 层的事；
- *   3. 编造探测结论 —— agent 种类只从 WorldState.detectedAgents 里读，缺省用 claude-code。
+ * ============ 触发判定的口径 ============
+ * - 动词短语白名单（既有口径）：「建 / 组建 / 组队 …」这类建队动词 + 队词 ⇒ 建队意图；
+ * - 模板信号：句子里已经点了建队方式 ⇒ 也是建队意图。
+ *   这里**直接调用后端同一份匹配器**（app/services/team-intent-matcher 的 matchTeamIntent），
+ *   **不在 HUD 侧复刻任何词表** —— 复刻 = 第二份事实源 = 前端二次猜测（AGENT-LOOPS §3 反模式）。
+ *   同一函数、同一句话 ⇒ HUD 的路由判断与后端的模板判定必然一致。
+ *
+ * ============ 禁止事项 ============
+ *   1. 在 HUD 侧算队形 / 造护栏 / 造建档命令 —— 那是后端预览链的职责（各写一份 = 漂移）；
+ *   2. 改写后端给的 message / suggestion —— 兜底文案**原样透出**；
+ *   3. import core/bus —— HUD 只经 adapter 说话（总线铁律）。
  */
 
-import type { TeamRequest, TeamRequestMember } from '../../app/services/team-request-parser';
-import { validateCharacterName } from '../../core/character/name';
-import { SKIN_IDS } from '../../core/theme/skin-registry';
-import type { AgentKind, HudCommand, WorldState } from '../../core/types';
-import { isBindableAgentKind } from '../../core/types';
-
-
-/** 建队缺省用的 agent 种类（探测结果缺席时的兜底；core 认得的词表内建档种类）。 */
-export const DEFAULT_TEAM_AGENT_KIND: AgentKind = 'claude-code';
-
-/** 一支队伍里成员位的中文序号（名字用得上：前端一号 / 后端二号 …）。 */
-const MEMBER_ORDINALS: readonly string[] = Object.freeze([
-  '一', '二', '三', '四', '五', '六', '七', '八', '九', '十',
-]);
-
-/** 队伍里的一个成员（命令派出去之前的样子）。 */
-export interface TeamBuildMember {
-  /** 职责标签。 */
-  readonly role: string;
-  /** 显示名（已按名册命名规则校验过；必要时降级过 —— 见 notes）。 */
-  readonly name: string;
-  /** 人设（目标 + 职责）。 */
-  readonly persona: string;
-  /** 绑定的 CLI agent 种类。 */
-  readonly agentKind: AgentKind;
-  /** 皮肤资源键。 */
-  readonly skinId: string;
-  /** true = 职责是按人数兜底补的通用成员。 */
-  readonly generic: boolean;
-}
-
-/** 建队计划（纯值；派不派由调用方决定）。 */
-export interface TeamBuildPlan {
-  readonly members: readonly TeamBuildMember[];
-  /** 待派发的命令（顺序 = 成员顺序）。 */
-  readonly commands: readonly HudCommand[];
-  /** 如实说明（改名降级 / 通用成员 / 用了哪种 CLI …）—— 调用方要说给人听。 */
-  readonly notes: readonly string[];
-}
-
-/**
- * 队里可用的 CLI agent 种类（探测到且**确认已安装**、且属可建档词表）。
- *
- * why 只认 installed：探测 status 只说明「这次探测的结论」，installed 才是二进制的客观存在。
- * 探测结果一个都没有 ⇒ 回落 DEFAULT_TEAM_AGENT_KIND（建档合法；能不能真跑由运行期裁决）。
- */
-export function resolveTeamAgentKinds(state: WorldState | null): readonly AgentKind[] {
-  const detected = state?.detectedAgents ?? [];
-  const kinds: AgentKind[] = [];
-  for (const entry of detected) {
-    if (!entry.installed) continue;
-    if (!isBindableAgentKind(entry.kind)) continue;
-    if (kinds.includes(entry.kind)) continue;
-    kinds.push(entry.kind);
-  }
-  return kinds.length > 0 ? kinds : [DEFAULT_TEAM_AGENT_KIND];
-}
-
-/**
- * 给一个成员位起名（并躲开名册里已有的名字）。
- *
- * 口径：候选名按固定顺序试，第一个**既合法又不重名**的胜出。
- * why 要试候选：名册命名规则（core/character/name.ts）会拒掉含占位词的
- *   （「测试」是占位词 ⇒ 「测试一号」建不出来）与型号形态的名字 ⇒ 这类成员**降级**成
- *   「队员一号」，并在 notes 里如实说明（职责标签仍是「测试」，只是显示名换了一个）。
- *
- * 三种结果分别如实上报（调用方要说得出口）：
- *   · `downgraded` —— 用了非首选形态的名字（占位词 / 重名换名）；
- *   · `conflicted` —— 连兜底名都不合法或已占用 ⇒ core 可能拒收（回 Notice，不静默建出）。
- */
-export function resolveTeamMemberNames(
-  members: readonly TeamRequestMember[],
-  takenNames: readonly string[],
-): { names: string[]; downgraded: boolean; conflicted: boolean } {
-  const used = new Set(takenNames);
-  const names: string[] = [];
-  let downgraded = false;
-  let conflicted = false;
-  members.forEach((member, index) => {
-    const ordinal = MEMBER_ORDINALS[index] ?? String(index + 1);
-    const preferred = `${member.role}${ordinal}号`;
-    const candidates = [
-      preferred,
-      `${member.role}${ordinal}`,
-      `队员${ordinal}号`,
-      `队员${ordinal}`,
-    ];
-    let picked: string | null = null;
-    for (const candidate of candidates) {
-      const validation = validateCharacterName(candidate);
-      if (!validation.ok) continue;
-      if (used.has(validation.name)) continue;
-      picked = validation.name;
-      break;
-    }
-    if (picked === null) {
-      // 候选全不合规或全撞名：兜底用序号名，并**如实标记**（core 可能拒收 ⇒ 回 Notice）。
-      picked = `队员${ordinal}号`;
-      downgraded = true;
-      conflicted = true;
-    } else if (picked !== preferred) {
-      downgraded = true;
-    }
-    used.add(picked);
-    names.push(picked);
-  });
-  return { names, downgraded, conflicted };
-}
-
-/** 拼人设：职责 + 目标 + 干活口径（短、可执行；core 的 persona 上限 32k，不设额外闸门）。 */
-export function buildTeamPersona(role: string, goal: string): string {
-  return [
-    `你是队伍里的「${role}」。`,
-    `团队目标：${goal}。`,
-    '围绕目标工作，改动保持最小、不越界；',
-    '完成后自检，并如实汇报做了什么、验证到哪一步。',
-  ].join('');
-}
+import { matchTeamIntent } from '../../app/services/team-intent-matcher';
+import type {
+  TeamWizardConfirmResult,
+  TeamWizardPreview,
+} from '../components/team-wizard/team-wizard-port';
 
 /**
  * 「这句是不是建队意图」的判据（纯函数）。
  *
  * why 要单独判：指挥台的输入面只有**一个**输入框（task_154 起双框合一）——
  *   非 `/` 开头的话，默认语义是「用户提示词 → 直接发起任务」。
- *   若不判意图，一句「帮我建一个三人开发队」会被当成提示词派成任务（建不出队）。
+ *   若不判意图，一句建队请求会被当成提示词派成任务（建不出队）。
  *
  * why 用**动词短语白名单**而不是「句子里有队字」：
  *   「总结这个团队的需求」里有「团队」也有「组」，但它是**提示词**，不是建队。
@@ -154,7 +45,7 @@ export function buildTeamPersona(role: string, goal: string): string {
 const TEAM_REQUEST_PATTERN =
   /(组建|组织|组个|组一|组队|建个|建一|建|拉个|拉一|拉|搭个|搭|凑个|凑|来个|来一|来)[^，。！？、\n]{0,10}?(队|团队|小队|支队|班组)/;
 
-/** 这句话是不是在要求「建队」。 */
+/** 这句话是不是在用动词短语要求「建队」。 */
 export function looksLikeTeamRequest(text: string): boolean {
   const input = typeof text === 'string' ? text.trim() : '';
   if (input.length === 0) return false;
@@ -166,37 +57,83 @@ export function looksLikeTeamRequest(text: string): boolean {
 }
 
 /**
- * 把建队意图算成「成员清单 + 待派发命令」。
+ * 入口的**建队触发判定**：动词短语建队句 **或** 已经点了建队方式（模板信号）。
  *
- * @param request 已解析的建队意图（人数已定、职责已定、目标已定）。
- * @param state WorldState 快照（读名册重名 + 已探测到的 CLI；null = 还没收到广播）。
+ * why 要加模板信号那一支：模板说法（§2 四类）是这条链路的**规范说法**，
+ *   只认动词短语的话，用户照着产品文案打的那句话反而进不了建队链（会被当提示词派成任务）。
+ *   这里调的是后端**同一份**匹配器（不是第二份词表）⇒ 两端口径必然一致。
  */
-export function buildTeamPlan(request: TeamRequest, state: WorldState | null): TeamBuildPlan {
-  const agentKinds = resolveTeamAgentKinds(state);
-  const taken = (state?.characters ?? []).map((character) => character.name);
-  const { names, downgraded, conflicted } = resolveTeamMemberNames(request.members, taken);
+export function looksLikeTeamBuildRequest(text: string): boolean {
+  if (looksLikeTeamRequest(text)) return true;
+  const input = typeof text === 'string' ? text.trim() : '';
+  if (input.length === 0) return false;
+  return matchTeamIntent(input).ok;
+}
 
-  const notes: string[] = [];
-  if (downgraded) notes.push('有成员的名字被名册规则降级过（如职责含占位词）或与名册重名换过');
-  if (conflicted) notes.push('有成员的名字既不合规又与名册重名 · core 可能拒收并回 Notice（不会静默建出）');
-  const genericCount = request.members.filter((member) => member.generic).length;
-  if (genericCount > 0) notes.push(`其中 ${genericCount} 位是按人数补的通用成员（你没点名职责）`);
+/**
+ * 确认建队的触发词（入口自己的确认方式）。
+ *
+ * why 要显式白名单：预览是**合同**（确认前零写），确认必须是**显式动作**；
+ *   白名单之外的话一律当新的一句请求（不猜）。
+ */
+const TEAM_CONFIRM_PHRASES: readonly string[] = Object.freeze([
+  '确认建队', '确认执行', '开始建队', '确认', '执行',
+]);
 
-  const members: TeamBuildMember[] = [];
-  const commands: HudCommand[] = [];
-  request.members.forEach((member, index) => {
-    const name = names[index];
-    const agentKind = agentKinds[index % agentKinds.length];
-    const skinId = SKIN_IDS[index % SKIN_IDS.length];
-    const persona = buildTeamPersona(member.role, request.goal);
-    members.push({ role: member.role, name, persona, agentKind, skinId, generic: member.generic });
-    commands.push({ type: 'character.create', name, agentKind, skinId, persona });
-  });
+/** 这句话是不是在确认刚才那张团队预览。 */
+export function isTeamBuildConfirmPhrase(text: string): boolean {
+  const input = typeof text === 'string' ? text.trim() : '';
+  if (input.length === 0) return false;
+  return TEAM_CONFIRM_PHRASES.includes(input);
+}
 
-  if (agentKinds.length === 1 && agentKinds[0] === DEFAULT_TEAM_AGENT_KIND
-    && !(state?.detectedAgents ?? []).some((entry) => entry.installed)) {
-    notes.push(`本机还没探测到可用的 CLI agent · 暂按 ${DEFAULT_TEAM_AGENT_KIND} 建档，能否真跑由运行期裁决`);
+/**
+ * 预览回执的人话摘要（入口自己的展示差异；**数据一律后端给的原值**）。
+ *
+ * why 把护栏数值也说出来：三条入口带的护栏必须逐字相同 ——
+ *   让用户在任一入口都能看到同一套数字，漂移就藏不住。
+ */
+export function formatTeamPreviewSummary(preview: TeamWizardPreview): string {
+  const members = [preview.orchestrator, ...preview.workers, preview.reviewer];
+  const roles = members.map((member) => member.roleLabel).join('·');
+  const guardrails = preview.guardrails;
+  return [
+    `团队预览就绪 · ${members.length} 人（${roles}）`,
+    `模板 ${preview.templateLabel}`,
+    `护栏 返修≤${guardrails.maxReworkRounds} 轮 / 超时 ${guardrails.timeoutMs}ms / 输出事件≤${guardrails.maxOutputEvents} / 在制品≤${guardrails.wipLimit}`,
+    `预览编号 ${preview.previewId}`,
+    '回「确认建队」执行（确认前零写）',
+  ].join('\n');
+}
+
+/** 确认回执的人话摘要（写后失败如实说，不美化）。 */
+export function formatTeamConfirmSummary(result: TeamWizardConfirmResult): string {
+  if (result.status === 'failed') {
+    return `建队未完成 · ${result.error ?? '未知原因'}`
+      + (result.characterIds.length > 0 ? `\n已建档 ${result.characterIds.length} 个角色（真实存在）` : '');
   }
+  return [
+    `已建队 ${result.characterIds.length} 人 · 编组 ${result.missionId ?? '未立'}`,
+    `角色 ${result.characterIds.join('、')}`,
+  ].join('\n');
+}
 
-  return { members, commands, notes };
+/**
+ * 建队失败的人话摘要（后端兜底码原样透出，不改写、不吞错）。
+ *
+ * why 单独一个函数：失败口径在三处入口都得一致 ——
+ *   后端给的 message / suggestion 是「为什么 + 怎么说」的第一手事实，HUD 不加工。
+ */
+export function formatTeamBuildError(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const candidate = error as { readonly code?: unknown; readonly message?: unknown; readonly suggestion?: unknown };
+    const message = typeof candidate.message === 'string' && candidate.message.length > 0
+      ? candidate.message
+      : '建队失败（原因未知）';
+    const suggestion = typeof candidate.suggestion === 'string' && candidate.suggestion.length > 0
+      ? `\n${candidate.suggestion}`
+      : '';
+    return `没建队 · ${message}${suggestion}`;
+  }
+  return '没建队 · 建队请求失败（原因未知）';
 }

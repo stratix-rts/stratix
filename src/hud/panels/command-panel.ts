@@ -110,30 +110,41 @@
  *     copilotAgents 拼出来；**不注入 ⇒ 一切逐字不变**（DOM / 占位文案 / 提交语义 / 样式）。
  *   ★ 交互序号防串台（照原 Atlas 页 _copilotInteraction 的做法）：取消之后原请求的回执到达 ⇒ 对不上号 ⇒ 丢弃。
  *
- * 一句话建队（@since task_1797429771733_1 · M2）：输入面**多一个分支** ——
- *   句子里是「建队意图」（帮我建一个三人开发队，负责前端）⇒ 走建队通路（解析 → 派
- *   `character.create` ⇒ 角色进名册 + 战场出现单位）；解析不出来 ⇒ 如实回提示、什么都不派。
+ * 一句话建队（@since task_1797429771733_1 · M2；G4 三入口收敛 @since task_1797523673479_7）：
+ *   输入面**多一个分支** —— 句子里是建队意图 ⇒ 走建队通路。
  *   why 要这一支：双框合一后非 `/` 开头一律是「用户提示词 → 直接发起任务」，
  *   不认建队意图的话，建队请求会被派成一条任务（队建不出来）。
- *   意图判定（动词短语白名单）与命令构造在 lib/team-builder.ts，解析在 app/services/team-request-parser.ts；
+ *
+ *   ★ G4 收敛后（本单）：建队通路**不再手写** —— 队形 / 护栏 / 建档与立任务语义只有一份，
+ *     即后端「预览 → 确认」链（app/services/team-preview-service.ts 的队形规格）。
+ *     本面板只留**触发方式**（自己的输入面）与**展示差异**（自己的回执文案）：
+ *       一句话 ⇒ 生成预览（零写）⇒ 回「确认建队」⇒ 确认后才建档 + 立任务。
+ *     why 不再自己造 `character.create`：HUD 侧那份人数/职责口径与后端那份模板口径
+ *     各说各话（就是 G4 缺口），留两份就等于把漂移写进代码。
+ *   触发判定与展示文案在 lib/team-builder.ts（纯函数）；模板口径的事实源在
+ *     app/services/team-intent-matcher.ts（后端与 HUD 共用同一份，不是两份）。
  *   ⌘K 的「一句话建队」派 DOM 事件过来 ⇒ 本面板进入**一次性**建队模式（下一句按建队解析）。
  */
 
-// 一句话建队（M2 · task_1797429771733_1）：一句话 → 建队意图的解析（纯函数）。
-//   解析在 app/services/team-request-parser.ts（与 M1 的 team-plan.ts 同域，单一事实源）。
-import { parseTeamRequest } from '../../app/services/team-request-parser';
 // 相位判定（@since v3.11，task_155）：在办任务条只认「非终态且已开工」的任务单 ——
 //   终态守卫复用 core/mission；core 尚无「已开工」守卫时按 core 相位主线显式收敛。
 import { isTerminalPhase } from '../../core/mission';
 import type { AtlasCopilotSubmitResult } from '../../core/project/atlas-copilot';
+import { scopeOf } from '../../core/project/entity-scope';
 import type { ProjectDriverState } from '../../core/task/driver';
 import type { HudCommand, MissionView, WorldState } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
+import { createTeamPreviewClient } from '../bridge/team-preview-client';
 import {
   NEW_TASK_OPEN_EVENT,
   NEW_TASK_SUBMITTED_EVENT,
 } from '../components/new-task-dialog/new-task-dialog';
 import type { ReplayController } from '../components/replay/replay-controller';
+// 一句话建队的**写面端口**（G4 收敛 · task_1797523673479_7）：
+//   与看板向导同一个契约（team-wizard-port.ts）—— 同一套「预览 → 确认」端点，
+//   于是两条入口的队形 / 护栏 / 建档与立任务语义逐字相同（都来自后端那一份）。
+import { buildTeamWizardIdempotencyKey } from '../components/team-wizard/team-wizard';
+import type { TeamWizardPort, TeamWizardPreview } from '../components/team-wizard/team-wizard-port';
 // 宿主动作登记口 + 草稿共享面（@since v3.9，task_150）：
 //   ⌘K 面板与底栏 composer 共用**一份事实源** —— 命令定义在 hud/lib/command-registry.ts，
 //   草稿（用户正在敲的任务标题）经 draft-store 共享（两块面说的必须是同一句话）。
@@ -143,8 +154,15 @@ import { TEAM_BUILDER_OPEN_EVENT } from '../lib/command-registry';
 import { setDraftTitle as publishDraftTitle } from '../lib/draft-store';
 // markdown 管线（@since v3.9，task_145）：回执区按 markdown 渲染（marked → DOMPurify → DOM）。
 import { enhanceMarkdown, MARKDOWN_CLASS, MARKDOWN_CSS, renderMarkdown } from '../lib/markdown';
-// 一句话建队（M2 · task_1797429771733_1）：建队意图判定 + 既有 core 命令的构造（纯函数）。
-import { buildTeamPlan, looksLikeTeamRequest } from '../lib/team-builder';
+// 一句话建队（M2 · task_1797429771733_1 / G4 收敛 task_1797523673479_7）：
+//   触发判定 + 展示文案（纯函数）；队形与护栏的事实源在后端，不在 HUD 侧。
+import {
+  formatTeamBuildError,
+  formatTeamConfirmSummary,
+  formatTeamPreviewSummary,
+  isTeamBuildConfirmPhrase,
+  looksLikeTeamBuildRequest,
+} from '../lib/team-builder';
 // 浮层刻度（@since v3.9，task_146）：z-index 一律走刻度表，不写死数字。
 import { zVar } from '../theme/layer-tokens';
 // 动效层（@since v3.8，task_138）：面板入场（位移 + 淡入）/ 列表项 hover 光标过渡 /
@@ -227,6 +245,12 @@ export interface StratCommandPanelElement extends HTMLElement {
    * 入 DOM 之后才切换模式时外壳会按新模式重建（非常规路径，输入内容回填）。
    */
   copilot: CopilotToolbarPort | null;
+  /**
+   * 一句话建队的写面端口（G4 收敛 · task_1797523673479_7）——
+   *   与看板向导**同一个契约**（团队预览 → 确认建队）。
+   *   缺省 = null ⇒ 本面板如实说「建队服务未接入」，不假装能建。
+   */
+  teamPreview: TeamWizardPort | null;
   /** 搜索词（面板瞬时态）。 */
   query: string;
   /** 「发起任务」的标题草稿（面板瞬时态，不是业务状态）。 */
@@ -387,6 +411,16 @@ export function defineCommandPanel(): typeof HTMLElement {
      *   一次性：提交一次就复位（免得后面所有输入都被当成建队）。
      */
     private _teamMode = false;
+    /**
+     * 一句话建队的写面端口（G4 收敛 · task_1797523673479_7）：与看板向导同一个契约。
+     * 缺省 = null ⇒ 如实说「建队服务未接入」，不假装能建。
+     */
+    private _teamPreview: TeamWizardPort | null = null;
+    /**
+     * 待确认的团队预览（G4 收敛）：预览是合同（确认前零写），
+     *   所以预览与确认分两步；这张预览就是确认时要用的那一张。
+     */
+    private _teamPendingPreview: TeamWizardPreview | null = null;
 
     // —— 副驾工具栏瞬时态（@since task_222；端口为 null 时这些字段永远停在初值）——
     private _copilot: CopilotToolbarPort | null = null;
@@ -428,6 +462,9 @@ export function defineCommandPanel(): typeof HTMLElement {
 
     get replay(): ReplayController | null { return this._replay; }
     set replay(value: ReplayController | null) { this._replay = value; }
+
+    get teamPreview(): TeamWizardPort | null { return this._teamPreview; }
+    set teamPreview(value: TeamWizardPort | null) { this._teamPreview = value; }
 
     get copilot(): CopilotToolbarPort | null { return this._copilot; }
     set copilot(value: CopilotToolbarPort | null) {
@@ -1728,7 +1765,12 @@ export function defineCommandPanel(): typeof HTMLElement {
       }
       // 一句话建队（M2）：建队模式（⌘K 点进来的）或句子里本来就是建队意图 ⇒ 走建队。
       //   建队模式**一次性**：提交一句就复位（免得后面随口一句也被当建队）。
-      if (this._teamMode || looksLikeTeamRequest(trimmed)) {
+      //   G4 收敛：待确认的预览 + 一句确认 ⇒ 走确认；否则生成新预览。
+      if (this._teamPendingPreview && isTeamBuildConfirmPhrase(trimmed)) {
+        void this.confirmTeamBuild();
+        return;
+      }
+      if (this._teamMode || looksLikeTeamBuildRequest(trimmed)) {
         this._teamMode = false;
         this.runTeamBuild(trimmed);
         return;
@@ -1743,32 +1785,60 @@ export function defineCommandPanel(): typeof HTMLElement {
     }
 
     /**
-     * 一句话建队（M2 · task_1797429771733_1）：一句话 ⇒ 角色 + 战场单位。
+     * 一句话建队（M2 · task_1797429771733_1；G4 收敛 task_1797523673479_7）：
+     * 一句话 ⇒ **团队预览（零写）** ⇒ 等用户显式确认 ⇒ 才建档 + 立任务。
      *
-     * 落地面：**既有 core 命令** `character.create` —— core 建档时同一次 setState 里
-     *   把角色投影成战场单位 ⇒ 队伍在基地可见、可被既有派单链路选中。
-     *   **不新增第二份状态源**：本方法只派命令，不持有任何角色状态。
+     * 落地面：**后端预览链**（与看板向导同一个端口 / 同一套端点）。
+     *   队形 / 护栏 / 建档与立任务语义全部由后端那一份算（app/services/team-preview-service.ts），
+     *   本面板**不造** character.create、**不造**护栏、**不造**队形
+     *   —— G4 收敛前这里曾自己解析人数与职责并派 character.create（与向导各说一套）。
      *
-     * 解析不出来 ⇒ 如实回提示，**什么都不派**（不瞎建、不把半截命令塞给 core）。
+     * 预览失败 ⇒ 原样透出后端的 message / suggestion，**什么都不写**（不瞎建）。
      */
     private runTeamBuild(request: string): void {
-      const parsed = parseTeamRequest(request);
-      if (!parsed.ok) {
-        this.setOutput(`没建队 · ${parsed.message}`);
+      const port = this._teamPreview;
+      if (!port) {
+        this.setOutput('建队服务未接入 · 这次没有建队');
         return;
       }
-      if (!this._adapter) {
-        this.setOutput('命令通道没接上 · 这次没有建队');
+      const instanceId = scopeOf(this._state?.activeInstanceId ?? null);
+      this.setOutput('正在生成团队预览…');
+      void port.preview(request, instanceId).then((preview) => {
+        this._teamPendingPreview = preview;
+        this.setOutput(formatTeamPreviewSummary(preview));
+        this.clearQuery();
+      }).catch((error: unknown) => {
+        this._teamPendingPreview = null;
+        this.setOutput(formatTeamBuildError(error));
+      });
+    }
+
+    /**
+     * 确认建队（G4 收敛）：把刚才那张**预览**拿去确认 ⇒ 后端按 plannedCommands 逐字执行。
+     *
+     * why 确认者取预览里的 confirmedBy：后端要求三处一致
+     *   （预览快照 / 请求里的 driverId / 执行时现读的活跃 driver），
+     *   自己另找一个 driver 会被真拒（预览期快照 ≠ 现读）。
+     */
+    private async confirmTeamBuild(): Promise<void> {
+      const port = this._teamPreview;
+      const preview = this._teamPendingPreview;
+      if (!port || !preview) {
+        this.setOutput('没有待确认的团队预览 · 先写一句建队请求');
         return;
       }
-      const plan = buildTeamPlan(parsed.request, this._state);
-      for (const command of plan.commands) this._adapter.dispatch(command);
-      const roster = plan.members.map((member) => `${member.role}·${member.name}`).join(' / ');
-      const notes = plan.notes.length > 0 ? `\n${plan.notes.join('\n')}` : '';
-      this.setOutput(
-        `已建队 ${plan.members.length} 人 · ${roster} · 已在基地可见，可派单${notes}`,
-      );
-      this.clearQuery();
+      this._teamPendingPreview = null;
+      this.setOutput('正在确认建队…');
+      try {
+        const result = await port.confirm(preview.previewId, {
+          instanceId: preview.instanceId,
+          driverId: preview.guardrails.confirmedBy,
+          idempotencyKey: buildTeamWizardIdempotencyKey(preview.previewId, Date.now()),
+        });
+        this.setOutput(formatTeamConfirmSummary(result));
+      } catch (error: unknown) {
+        this.setOutput(formatTeamBuildError(error));
+      }
     }
 
     /**
@@ -2512,6 +2582,10 @@ export function defineCommandPanel(): typeof HTMLElement {
  *   缺省 = null → 该命令如实说"没接线"（不假装能放）。
  * @since task_222 新增 options.copilot：副驾工具栏端口 —— 有值时底栏成为副驾入口
  *   （入 DOM 前赋给元素并落 data-copilot="on"）；缺省 = null ⇒ 非副驾模式，行为逐字不变。
+ * @since task_1797523673479_7（G4 收敛）新增 options.teamPreview：一句话建队的写面端口 ——
+ *   与看板向导**同一个契约**（团队预览 → 确认建队）。
+ *   缺省 = undefined ⇒ 用 HUD 边界层的 HTTP 适配器（bridge/team-preview-client.ts，
+ *   与看板向导的缺省口径同源）；显式传 null ⇒ 本面板如实说「建队服务未接入」。
  */
 export function mountCommandPanel(
   deps: CommandPanelDeps,
@@ -2520,6 +2594,7 @@ export function mountCommandPanel(
     readonly variant?: 'default' | 'strip';
     readonly replay?: ReplayController | null;
     readonly copilot?: CopilotToolbarPort | null;
+    readonly teamPreview?: TeamWizardPort | null;
   } = {}
 ): () => void {
   defineCommandPanel();
@@ -2529,6 +2604,10 @@ export function mountCommandPanel(
   element.replay = options.replay ?? null;
   // 副驾端口同样在入 DOM 前注入：setter 落 data-copilot 属性，首绘就按副驾外壳建。
   element.copilot = options.copilot ?? null;
+  // 建队写面端口：缺省走 HUD 边界层的 HTTP 适配器（与看板向导同一条链 ⇒ 两条入口同源）。
+  element.teamPreview = options.teamPreview === undefined
+    ? createTeamPreviewClient()
+    : options.teamPreview;
   element.adapter = deps;
   host.appendChild(element);
   // 移除元素会触发 disconnectedCallback → 退订，订阅随之释放。

@@ -39,6 +39,7 @@ import { MAX_TEAM_PLAN_BRIEF_FIELD_CODEPOINTS } from './team-plan';
 import {
   TEAM_MAX_SIZE,
   matchTeamIntent,
+  type TeamRoleId,
   type TeamTemplateId,
   type TeamTemplateSeat,
 } from './team-intent-matcher';
@@ -68,6 +69,73 @@ const ROLE_DUTY: Record<TeamPreviewMember['role'], string> = {
   worker: '负责执行分配的子工作',
   reviewer: '负责按验收标准独立复核产出',
 };
+
+// ==================== 队形与护栏的单一事实源（三入口共用） ====================
+
+/**
+ * 队形角色位的**跨入口词表**（编排者 / 工人 / 复核者）。
+ *
+ * why 要跨入口：三条建队入口（命令面板 / 看板向导 / 首启向导）说的都是这三个角色位，
+ *   各写一份标签就多一份事实源（术语漂移的起点）。这里给一份，
+ *   名册内执行链（M1 team-plan：lead / implementer / reviewer）也在此登记别名，
+ *   于是「同一件事两种叫法」在代码里可查、可守。
+ */
+export interface TeamRoleFact {
+  /** 队形角色位 id（与模板规格里的 seat.role 同名同义）。 */
+  readonly role: TeamRoleId;
+  /** 人话标签（§2 术语：编排者 / 工人 / 复核者）。 */
+  readonly label: string;
+  /** 名册内执行链里的同义角色名（M1 team-plan 的 role 字面量）。 */
+  readonly rosterRole: 'lead' | 'implementer' | 'reviewer';
+}
+
+export const TEAM_ROLE_FACTS: readonly TeamRoleFact[] = Object.freeze([
+  Object.freeze({ role: 'orchestrator', label: '编排者', rosterRole: 'lead' }),
+  Object.freeze({ role: 'worker', label: '工人', rosterRole: 'implementer' }),
+  Object.freeze({ role: 'reviewer', label: '复核者', rosterRole: 'reviewer' }),
+]);
+
+/** 角色位 id → 人话标签（模板规格里的 roleLabel 必须与本表一致，守卫钉住）。 */
+export function teamRoleLabel(role: TeamRoleId): string {
+  const fact = TEAM_ROLE_FACTS.find((entry) => entry.role === role);
+  if (!fact) throw new Error(`未知队形角色位: ${role}`);
+  return fact.label;
+}
+
+/**
+ * §3 护栏的**共有项取值**（跨入口单一事实源）。
+ *
+ * 为什么放这里而不是各入口各写：预览链（team-preview-service）与名册内执行链
+ *   （M1 team-plan）都要说同一套护栏数字与同一条停止端点 —— 两处各写一份，
+ *   漂移时没人会发现（这正是 G4 缺口的一半）。
+ *   数值全部引用既有常量（eval-optimize-loop / task-engine / core），不另造数。
+ */
+export interface TeamGuardrailFacts {
+  /** 最大返修轮次（评估-优化自循环；其余模板返修=重跑该环节，不另计轮次）。 */
+  readonly maxReworkRounds: number;
+  /** 整个自循环共享的硬超时（ms）。 */
+  readonly timeoutMs: number;
+  /** 跨轮共享的输出事件预算。 */
+  readonly maxOutputEvents: number;
+  /** 在制品上限（同时运行的任务数）。 */
+  readonly wipLimit: number;
+  /** 单 driver：一个项目同一时刻一个编排者。 */
+  readonly singleDriver: true;
+  /** 一键停止端点（人可随时 halt，保留现场）。 */
+  readonly haltEndpoint: string;
+  /** §3.1 真实验证作停止条件（四类模板共有的基句）。 */
+  readonly verificationStopCondition: string;
+}
+
+export const TEAM_GUARDRAIL_FACTS: TeamGuardrailFacts = Object.freeze({
+  maxReworkRounds: DEFAULT_EVAL_OPTIMIZE_MAX_ATTEMPTS,
+  timeoutMs: DEFAULT_EVAL_OPTIMIZE_TIMEOUT_MS,
+  maxOutputEvents: DEFAULT_TASK_MAX_OUTPUT_EVENTS,
+  wipLimit: DEFAULT_MISSION_WIP_LIMIT,
+  singleDriver: true,
+  haltEndpoint: 'POST /api/tasks/:taskId/evaluation/halt',
+  verificationStopCondition: BASE_VERIFICATION_STOP,
+});
 
 // ============================ 拒绝 ============================
 
@@ -327,7 +395,9 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
           const suffix = seat.count > 1 ? ORDINALS[i] ?? '' : '';
           planned.push({
             role: seat.role,
-            label: seat.roleLabel,
+            // 标签取**跨入口词表**（不取 spec.roleLabel）：标签只有一份事实源，
+            //   模板规格若与词表漂移，守卫会报出来，而不是两处各说各话。
+            label: teamRoleLabel(seat.role),
             name: dedupeName(`${root}${seat.roleLabel}${suffix}`, taken) ?? '',
           });
         }
@@ -362,15 +432,15 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
 
       // ⑧ §3 护栏：共有项（数值全部引用既有常量）+ 模板特有条目（键随模板不同）
       const guardrails = {
-        verificationStopCondition: `${BASE_VERIFICATION_STOP}${spec.verificationNote}`,
+        verificationStopCondition: `${TEAM_GUARDRAIL_FACTS.verificationStopCondition}${spec.verificationNote}`,
         // 只有评估-优化自循环才有「返修轮次」；其余模板返修=重跑该环节，不另计轮次。
-        maxReworkRounds: spec.template === 'evaluator-optimizer' ? DEFAULT_EVAL_OPTIMIZE_MAX_ATTEMPTS : 0,
-        timeoutMs: DEFAULT_EVAL_OPTIMIZE_TIMEOUT_MS,
-        maxOutputEvents: DEFAULT_TASK_MAX_OUTPUT_EVENTS,
-        wipLimit: DEFAULT_MISSION_WIP_LIMIT,
-        singleDriver: true as const,
+        maxReworkRounds: spec.template === 'evaluator-optimizer' ? TEAM_GUARDRAIL_FACTS.maxReworkRounds : 0,
+        timeoutMs: TEAM_GUARDRAIL_FACTS.timeoutMs,
+        maxOutputEvents: TEAM_GUARDRAIL_FACTS.maxOutputEvents,
+        wipLimit: TEAM_GUARDRAIL_FACTS.wipLimit,
+        singleDriver: TEAM_GUARDRAIL_FACTS.singleDriver,
         confirmedBy: driver,
-        haltEndpoint: 'POST /api/tasks/:taskId/evaluation/halt',
+        haltEndpoint: TEAM_GUARDRAIL_FACTS.haltEndpoint,
         ...spec.guardrailExtras,
       };
 
