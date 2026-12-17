@@ -45,6 +45,18 @@ const PREVIEW: TeamPreview = {
   goal: '做完自己改到通过',
   template: 'evaluator-optimizer',
   templateLabel: '做完自己改到通过（评估-优化自循环）',
+  // 人数来源：用户没说人数 ⇒ 模板默认（evaluator-optimizer 整队固定，spec.size = 2）。
+  headcountSource: {
+    origin: 'template-default',
+    label: '模板默认人数',
+    requested: null,
+    basis: 'template-default',
+    applied: 2,
+    templateDefault: 2,
+    clamped: false,
+    clampedFrom: null,
+    note: '用户没说人数 · 按模板默认 2 人',
+  },
   // 队形规格：逐字取自 team-intent-matcher 的 TEAM_TEMPLATE_SPECS['evaluator-optimizer']。
   formation: {
     template: 'evaluator-optimizer',
@@ -66,6 +78,13 @@ const PREVIEW: TeamPreview = {
       agentKind: 'claude-code',
       skinId: 'skin-default',
       persona: '【工人】按目标协作',
+      dutySource: {
+        origin: 'template-default',
+        label: '模板默认',
+        duty: null,
+        generic: true,
+        note: '用户没点名这个位子的职责（通用成员，按模板补位）',
+      },
     },
     {
       role: 'reviewer',
@@ -74,6 +93,13 @@ const PREVIEW: TeamPreview = {
       agentKind: 'claude-code',
       skinId: 'skin-default',
       persona: '【复核者】按目标协作',
+      dutySource: {
+        origin: 'template-default',
+        label: '模板默认',
+        duty: null,
+        generic: true,
+        note: '用户没点名这个位子的职责（通用成员，按模板补位）',
+      },
     },
   ],
   instanceId: 'wsp_alpha',
@@ -86,6 +112,13 @@ const PREVIEW: TeamPreview = {
     agentKind: 'claude-code',
     skinId: 'skin-default',
     persona: '【工人】按目标协作',
+    dutySource: {
+      origin: 'template-default',
+      label: '模板默认',
+      duty: null,
+      generic: true,
+      note: '用户没点名这个位子的职责（通用成员，按模板补位）',
+    },
   },
   workers: [],
   reviewer: {
@@ -95,6 +128,13 @@ const PREVIEW: TeamPreview = {
     agentKind: 'claude-code',
     skinId: 'skin-default',
     persona: '【复核者】按目标协作',
+    dutySource: {
+      origin: 'template-default',
+      label: '模板默认',
+      duty: null,
+      generic: true,
+      note: '用户没点名这个位子的职责（通用成员，按模板补位）',
+    },
   },
   guardrails: {
     verificationStopCondition: '真实验证作停止条件：验收命令全部 exit 0 才算完成。',

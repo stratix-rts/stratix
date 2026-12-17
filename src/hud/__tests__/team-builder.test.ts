@@ -104,6 +104,41 @@ describe('一句话建队 · 入口展示文案', () => {
     expect(text).toContain('确认建队');
   });
 
+  test('预览摘要：来源标注入回执就显示（用户指定人数 / 用户指定职责 vs 模板补位）', () => {
+    const base = previewFixture();
+    const withSource = {
+      ...base,
+      headcountSource: {
+        origin: 'user-specified' as const,
+        label: '用户指定人数' as const,
+        requested: 3,
+        basis: 'explicit' as const,
+        applied: 3,
+        templateDefault: 3,
+        clamped: false,
+        clampedFrom: null,
+        note: '用户指定 3 人（模板默认 3 人）· 已按用户指定的人数成形',
+      },
+      orchestrator: {
+        ...base.orchestrator,
+        dutySource: { origin: 'template-default' as const, label: '模板默认' as const, duty: null, generic: true, note: '用户没点名这个位子的职责' },
+      },
+      workers: [{
+        ...base.workers[0]!,
+        dutySource: { origin: 'user-specified' as const, label: '用户指定职责' as const, duty: '前端', generic: false, note: '职责「前端」是用户点名的' },
+      }],
+      reviewer: {
+        ...base.reviewer,
+        dutySource: { origin: 'template-default' as const, label: '模板默认' as const, duty: null, generic: true, note: '用户没点名这个位子的职责' },
+      },
+    };
+    const text = formatTeamPreviewSummary(withSource);
+    expect(text).toContain('人数来源 用户指定人数');
+    expect(text).toContain('用户指定 3 人');
+    expect(text).toContain('职责 前端（用户指定）');
+    expect(text).toContain('另有 2 位用户未点名');
+  });
+
   test('确认回执：成功说人数与编组 id；失败如实说原因与已建档人数', () => {
     const ok = formatTeamConfirmSummary({
       previewId: 'tprev_1',

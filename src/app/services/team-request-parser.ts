@@ -16,7 +16,12 @@
  *   两者的口径不重叠：team-plan 的成员只从**已存在的名册**里选，本文件负责把名册**建出来**。
  *
  * 输入：一行用户原话（trim 后非空、≤ TEAM_REQUEST_MAX_CODEPOINTS 码点）。
- * 输出：TeamRequestParseResult（可判别联合：ok → 意图；不 ok → 结构化拒绝码 + 人话说明）。
+ * 输出：TeamRequestParseResult（可判别联合：ok → 意图；不 ok → 结构化拒绝码 + 人话说明
+ *   **+ 已经认出来的事实**（人数 / 职责）—— 拒不等于「什么都没认出来」，
+ *   上层要据此钳制人数、留住职责）。
+ * 消费方（@since task_1797526561036_18）：team-preview-service 的队形生成
+ *   （人数伸缩工人位 / 职责进角色 persona / 回执标注来源）—— 此前本文件**没有消费方**，
+ *   用户说「三人队」「负责前端」零生效（G5 缺口）。
  * 禁止事项：
  *   1. import core/bus 或任何 IO 模块 —— 纯解析，node 环境可直测；
  *   2. 自己写状态 / 缓存 —— 解析结果是一次性的值，不是状态；
@@ -60,21 +65,52 @@ export interface TeamRequestMember {
   readonly generic: boolean;
 }
 
+/**
+ * 人数的**依据**：用户明说 / 从用户点名的职责数反推。
+ *
+ * why 要标依据：预览回执要区分「用户指定」vs「模板默认」——
+ *   「三人队」是明说（explicit），「负责前端和后端」是反推（derived-from-duties），
+ *   两者都**不是**模板默认，但说法不同（「这个人数是你说的，还是我按职责数推的」）。
+ */
+export type TeamHeadcountBasis = 'explicit' | 'derived-from-duties';
+
 /** 解析出的建队意图。 */
 export interface TeamRequest {
   /** 目标（做什么）—— 从「负责 X」这类从句里取的原文，剥不到就用清理后的句子。 */
   readonly goal: string;
   /** 人数（> 0，≤ MAX_TEAM_MEMBERS）。 */
   readonly headcount: number;
+  /** 人数依据（明说 / 从职责数反推）—— 回执要能说清「这个人数哪来的」。 */
+  readonly headcountBasis: TeamHeadcountBasis;
   /** 成员位（长度 = headcount，顺序即职责出现顺序）。 */
   readonly members: readonly TeamRequestMember[];
   /** 句子里提到的项目 / 仓库名（**仅提示**，不代劳建项目 —— 见下方「项目不在这条链上」）。 */
   readonly projectHint: string | null;
 }
 
+/**
+ * 结构化拒绝（**带着已经认出来的事实**）。
+ *
+ * why 拒绝也要带人数与职责：拒了不等于「什么都没认出来」——
+ *   「二十人队，负责前端」是拒（超上限），但「二十人」和「前端」都认出来了；
+ *   上层要据此**钳制人数**并**留住职责**（不编造、不丢掉用户已经说清的东西）。
+ *   认不出来的字段一律 null（不猜）。
+ */
+export interface TeamRequestRejection {
+  readonly ok: false;
+  readonly code: TeamRequestErrorCode;
+  readonly message: string;
+  /** 认得出的人数（认不出 = null）。 */
+  readonly requested: number | null;
+  /** 认得出的人数依据（认不出 = null）。 */
+  readonly headcountBasis: TeamHeadcountBasis | null;
+  /** 认得出的职责位（**有界**：最多 MAX_TEAM_MEMBERS 条；认不出 = null）。 */
+  readonly members: readonly TeamRequestMember[] | null;
+}
+
 export type TeamRequestParseResult =
   | { readonly ok: true; readonly request: TeamRequest }
-  | { readonly ok: false; readonly code: TeamRequestErrorCode; readonly message: string };
+  | TeamRequestRejection;
 
 // ============================================================================
 // 词表
@@ -235,6 +271,48 @@ function extractProjectHint(text: string): string | null {
 // ============================================================================
 
 /**
+ * 造成员位：用户点名的职责在前（按出现顺序），剩下的位补通用成员（**如实标 generic**）。
+ *
+ * why 有 limit（条数上限）：人数上限之外也要给上层一份**有界**的职责位
+ *   （「二十人队」不能造两万条成员位 —— 那正是本文件「有界」纪律要防的）。
+ */
+function buildMembers(
+  roles: readonly { readonly role: string }[],
+  headcount: number,
+  limit: number,
+): TeamRequestMember[] {
+  const members: TeamRequestMember[] = [];
+  for (const role of roles) {
+    if (members.length >= limit) break;
+    members.push({ role: role.role, generic: false });
+  }
+  while (members.length < Math.min(headcount, limit)) {
+    members.push({ role: GENERIC_TEAM_ROLE, generic: true });
+  }
+  return members;
+}
+
+/** 拒绝（带着已经认出来的事实；认不出的字段一律 null）。 */
+function reject(
+  code: TeamRequestErrorCode,
+  message: string,
+  facts?: {
+    readonly requested?: number | null;
+    readonly headcountBasis?: TeamHeadcountBasis | null;
+    readonly members?: readonly TeamRequestMember[] | null;
+  },
+): TeamRequestRejection {
+  return {
+    ok: false,
+    code,
+    message,
+    requested: facts?.requested ?? null,
+    headcountBasis: facts?.headcountBasis ?? null,
+    members: facts?.members ?? null,
+  };
+}
+
+/**
  * 解析一句人话成建队意图。
  *
  * 口径（顺序即优先级）：
@@ -243,69 +321,74 @@ function extractProjectHint(text: string): string | null {
  *   2. 职责：认出的职责数 > 人数 ⇒ `role-headcount-conflict`（句子自相矛盾，如实问）。
  *      职责数 < 人数 ⇒ 剩下的位用通用成员补，并在结果里标 `generic: true`。
  *   3. 目标：优先「负责 X」这类从句；剥不到就用清理后的句子；再剥不到 ⇒ `no-goal`。
+ *
+ * 拒绝时**仍然带着已经认出来的事实**（人数 / 职责）—— 拒不等于「什么都没认出来」，
+ * 上层要据此钳制人数、留住职责（见 TeamRequestRejection）。
  */
 export function parseTeamRequest(raw: string): TeamRequestParseResult {
   const text = typeof raw === 'string' ? raw.trim() : '';
   if (text.length === 0) {
-    return { ok: false, code: 'empty-request', message: '请先写一句话，例如「帮我建一个三人开发队，负责前端」' };
+    return reject('empty-request', '请先写一句话，例如「帮我建一个三人开发队，负责前端」');
   }
   if (codePoints(text) > TEAM_REQUEST_MAX_CODEPOINTS) {
-    return {
-      ok: false,
-      code: 'request-too-long',
-      message: `这句话太长了（上限 ${TEAM_REQUEST_MAX_CODEPOINTS} 字）· 请写短一点，例如「三人队，负责前端」`,
-    };
+    return reject(
+      'request-too-long',
+      `这句话太长了（上限 ${TEAM_REQUEST_MAX_CODEPOINTS} 字）· 请写短一点，例如「三人队，负责前端」`,
+    );
   }
 
   const roles = extractRoles(text);
   if (roles.length > MAX_TEAM_ROLES) {
-    return { ok: false, code: 'too-many-members', message: '职责列得太多了 · 一句话最多建一个 8 人的队' };
+    return reject('too-many-members', '职责列得太多了 · 一句话最多建一个 8 人的队');
   }
 
   const explicitCounts = extractHeadcounts(text);
   const explicitHeadcount = explicitCounts.length > 0 ? Math.max(...explicitCounts) : null;
 
   let headcount: number;
+  let headcountBasis: TeamHeadcountBasis;
   if (explicitHeadcount !== null) {
     headcount = explicitHeadcount;
+    headcountBasis = 'explicit';
   } else if (roles.length > 0) {
     headcount = roles.length;
+    headcountBasis = 'derived-from-duties';
   } else {
-    return {
-      ok: false,
-      code: 'no-headcount',
-      message: '没看出要建几个人 · 例如「帮我建一个三人开发队，负责前端」',
-    };
+    return reject('no-headcount', '没看出要建几个人 · 例如「帮我建一个三人开发队，负责前端」');
   }
 
   if (headcount > MAX_TEAM_MEMBERS) {
-    return {
-      ok: false,
-      code: 'too-many-members',
-      message: `人数 ${headcount} 超过单次上限 ${MAX_TEAM_MEMBERS} · 请分批建队`,
-    };
+    // 人数超上限：拒，但**带着原数与职责**（上层据此钳制并留住职责）。
+    return reject(
+      'too-many-members',
+      `人数 ${headcount} 超过单次上限 ${MAX_TEAM_MEMBERS} · 请分批建队`,
+      {
+        requested: headcount,
+        headcountBasis,
+        members: buildMembers(roles, headcount, MAX_TEAM_MEMBERS),
+      },
+    );
   }
   if (roles.length > headcount) {
-    return {
-      ok: false,
-      code: 'role-headcount-conflict',
-      message: `认出 ${roles.length} 个职责（${roles.map((r) => r.role).join(' / ')}）但只说了 ${headcount} 个人 · 请把人数说清楚`,
-    };
+    return reject(
+      'role-headcount-conflict',
+      `认出 ${roles.length} 个职责（${roles.map((r) => r.role).join(' / ')}）但只说了 ${headcount} 个人 · 请把人数说清楚`,
+      {
+        requested: headcount,
+        headcountBasis,
+        members: buildMembers(roles, headcount, MAX_TEAM_MEMBERS),
+      },
+    );
   }
 
-  const members: TeamRequestMember[] = [];
-  for (const role of roles) members.push({ role: role.role, generic: false });
-  while (members.length < headcount) {
-    members.push({ role: GENERIC_TEAM_ROLE, generic: true });
-  }
-
+  const members = buildMembers(roles, headcount, headcount);
   const goal = extractGoalClause(text) ?? cleanGoal(text);
   if (goal.length === 0) {
-    return {
-      ok: false,
-      code: 'no-goal',
-      message: '没看出这个队要做什么 · 例如「帮我建一个三人开发队，负责前端」',
-    };
+    return reject('no-goal', '没看出这个队要做什么 · 例如「帮我建一个三人开发队，负责前端」', {
+      requested: headcount,
+      headcountBasis,
+      members,
+    });
   }
 
   return {
@@ -313,6 +396,7 @@ export function parseTeamRequest(raw: string): TeamRequestParseResult {
     request: {
       goal,
       headcount,
+      headcountBasis,
       members,
       projectHint: extractProjectHint(text),
     },

@@ -10,6 +10,11 @@
  *   ① 触发判定：这句话是不是在要求建队（各入口的触发方式不同，允许不同）；
  *   ② 展示文案：把后端回的预览 / 确认回执说成人话（各入口的展示差异，允许不同）。
  *
+ * ============ 来源标注的展示（@since task_1797526561036_18）============
+ * 后端预览回执新增**人数来源**（用户指定 vs 模板默认）与逐位**职责来源**
+ *   （用户点名 vs 模板补位）—— 入口把这两项显示出来（读得到就显示，读不到就不显示）。
+ *   形状仍从事实源（app/services/team-intent-matcher）导入，不在本文件重写一遍。
+ *
  * ============ 触发判定的口径 ============
  * - 动词短语白名单（既有口径）：「建 / 组建 / 组队 …」这类建队动词 + 队词 ⇒ 建队意图；
  * - 模板信号：句子里已经点了建队方式 ⇒ 也是建队意图。
@@ -25,9 +30,31 @@
 
 import { matchTeamIntent } from '../../app/services/team-intent-matcher';
 import type {
+  TeamDutySource,
+  TeamHeadcountSource,
+} from '../../app/services/team-intent-matcher';
+import type {
   TeamWizardConfirmResult,
+  TeamWizardMember,
   TeamWizardPreview,
 } from '../components/team-wizard/team-wizard-port';
+
+/**
+ * 带来源标注的成员位（后端在成员位上带 `dutySource`；契约未扩展时按缺省处理）。
+ *
+ * why 类型从**事实源**导入而不重写一遍：`dutySource` / `headcountSource` 的形状只在
+ *   app/services/team-intent-matcher 一处定义（两边各写一份 = 术语漂移的起点）。
+ *   本文件只做「读得到就显示，读不到就不显示」。
+ */
+type MemberWithSource = TeamWizardMember & { readonly dutySource?: TeamDutySource };
+
+/** 带来源标注的预览（后端在预览上带 `headcountSource`）。 */
+type PreviewWithSource = Omit<TeamWizardPreview, 'orchestrator' | 'workers' | 'reviewer'> & {
+  readonly orchestrator: MemberWithSource;
+  readonly workers: readonly MemberWithSource[];
+  readonly reviewer: MemberWithSource;
+  readonly headcountSource?: TeamHeadcountSource;
+};
 
 /**
  * 「这句是不是建队意图」的判据（纯函数）。
@@ -92,18 +119,35 @@ export function isTeamBuildConfirmPhrase(text: string): boolean {
  *
  * why 把护栏数值也说出来：三条入口带的护栏必须逐字相同 ——
  *   让用户在任一入口都能看到同一套数字，漂移就藏不住。
+ * why 把**人数来源**与**职责来源**也说出来（@since task_1797526561036_18）：
+ *   用户说「三人队」「负责前端」之后，回执得说清「这个人数是你说的还是模板定的」
+ *   「这个职责是你点的还是我补的」—— 不说清楚就等于「说了不算」。
  */
 export function formatTeamPreviewSummary(preview: TeamWizardPreview): string {
-  const members = [preview.orchestrator, ...preview.workers, preview.reviewer];
+  const withSource = preview as PreviewWithSource;
+  const members = [withSource.orchestrator, ...withSource.workers, withSource.reviewer];
   const roles = members.map((member) => member.roleLabel).join('·');
   const guardrails = preview.guardrails;
-  return [
+  const lines: string[] = [
     `团队预览就绪 · ${members.length} 人（${roles}）`,
     `模板 ${preview.templateLabel}`,
+  ];
+  const headcount = withSource.headcountSource;
+  if (headcount) {
+    lines.push(`人数来源 ${headcount.label} · ${headcount.note}`);
+  }
+  const named = members.filter((member) => member.dutySource?.duty);
+  if (named.length > 0) {
+    const genericCount = members.filter((member) => member.dutySource?.generic).length;
+    const dutyLine = named.map((member) => `${member.dutySource?.duty}（用户指定）`).join('、');
+    lines.push(`职责 ${dutyLine}${genericCount > 0 ? ` · 另有 ${genericCount} 位用户未点名（按模板补位）` : ''}`);
+  }
+  lines.push(
     `护栏 返修≤${guardrails.maxReworkRounds} 轮 / 超时 ${guardrails.timeoutMs}ms / 输出事件≤${guardrails.maxOutputEvents} / 在制品≤${guardrails.wipLimit}`,
     `预览编号 ${preview.previewId}`,
     '回「确认建队」执行（确认前零写）',
-  ].join('\n');
+  );
+  return lines.join('\n');
 }
 
 /** 确认回执的人话摘要（写后失败如实说，不美化）。 */
