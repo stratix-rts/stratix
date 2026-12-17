@@ -315,6 +315,12 @@ export {
 } from '../../core/types';
 
 import {
+  laneOf,
+  runLaneWarmup,
+  type LaneRule,
+  type LaneWarmupOutcome,
+} from './cli-transport/lane-warmup';
+import {
   RATE_LIMIT_QUOTA_BACKOFF_MULTIPLIER,
   RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS,
   RATE_LIMIT_QUOTA_MAX_COOLDOWN_MS,
@@ -463,6 +469,68 @@ function workspaceSegmentOf(lease: TaskWorkspaceLease | null): SpawnOptions['wor
   if (lease === null) return null;
   return { path: lease.cwd, branch: lease.branch, baseCommit: lease.baseCommit };
 }
+
+// ============================================================================
+// 车道（lane）—— 池容量表 + 预热探针 + 冷启动宽限（@since task_1797483518554_3）
+// ============================================================================
+
+/**
+ * 千问车道：**闲置阈值**（ms）—— 车道闲置超过 1h ⇒ 首单派前发预热 ping。
+ *
+ * why 是 1h：本地千问端点闲置 1h 后自动卸载（真机事实），卸载前的最后一次使用时刻
+ *   就是挂载的保鲜期 —— 超过它就可能被卸载。
+ */
+export const LANE_QWEN_IDLE_THRESHOLD_MS = 60 * 60 * 1000;
+
+/**
+ * 千问车道：**预热 ping 的有界等待上限**（ms）。
+ *
+ * why 是 40s：真机挂载要 30–40s 才出首 token ⇒ 上限取 40s（刚好够等完）；
+ *   到点仍未回话 ⇒ **降级为直接放行**（如实记一行），绝不无限等。
+ */
+export const LANE_QWEN_PING_TIMEOUT_MS = 40 * 1000;
+
+/**
+ * 千问车道：**冷启动宽限窗**（ms）—— 首 token 还没出来的那一段里，空闲看门狗不判死。
+ *
+ * why 是 120s：宽限窗要盖住「挂载（≤40s）+ 首 token 往返」并留出余量；
+ *   窗是**绝对有界**的（从 spawn 时刻算起），窗一过看门狗口径原样恢复
+ *   （豁免上限照常生效 ⇒ 真挂死照样按时收尸）。
+ */
+export const LANE_QWEN_COLD_START_GRACE_MS = 120 * 1000;
+
+/** 千问车道：预热 ping 的提示词（1-token 级；明确要求别干活）。 */
+export const LANE_QWEN_PING_PROMPT = '只回一个字「好」，不要做任何别的事。';
+
+/**
+ * **配置化池容量表**（@since task_1797483518554_3 · mission_1797470201593_128）——
+ *   一条车道 = 一份共享资源（本地模型端点）；表里一行 = 一条车道的全部约束。
+ *
+ * 口径（三条铁则）：
+ *   1. **键缺省不设 = 行为不变** —— 表里没有的角色**不受任何车道约束**
+ *      （不预热、不限并发、不放宽看门狗）；这与「非千问车道逐字不变」是同一条纪律；
+ *   2. **只读配置** —— 进程内常量，改它要改代码（可审计、可回滚）；
+ *   3. **与限流熔断不冲突** —— 熔断管「上游让不让我们用」，车道管「我们自己能同时用几个」：
+ *      容量闸只让任务**留在队列里等**（不判死、不失败），熔断闸照旧在 spawn 前快速失败。
+ */
+export const LANE_TABLE: readonly LaneRule[] = Object.freeze([
+  {
+    // 千问车道（负暄 / 砌墨）：走 openclaw exec 形态，绑的是千问模型。
+    lane: 'qwen',
+    agentKinds: ['openclaw'],
+    modelKeywords: ['qwen'],
+    // 池容量 = 1：同一时刻只跑一条（端点并发跑多条互相拖慢）。
+    capacity: 1,
+    // 预热：闲置 1h 后，首单派前发 1-token ping 等挂载完成。
+    warmup: {
+      idleThresholdMs: LANE_QWEN_IDLE_THRESHOLD_MS,
+      pingTimeoutMs: LANE_QWEN_PING_TIMEOUT_MS,
+      pingPrompt: LANE_QWEN_PING_PROMPT,
+    },
+    // 冷启动宽限：首 token 还没出来的这一段，看门狗不判死（挂载中 ≠ 死亡）。
+    coldStartGraceMs: LANE_QWEN_COLD_START_GRACE_MS,
+  },
+]);
 
 // ============================================================================
 // 端口与常量
@@ -3229,6 +3297,166 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   /** kind → **真实** transport 缓存（IPC 桥的 transport 无状态可缓存；省一次工厂往返）。 */
   const transports = new Map<AgentKind, TaskTransportPort>();
 
+  // ==========================================================================
+  // 车道（lane）状态（@since task_1797483518554_3）—— 池容量 + 预热 + 冷启动宽限
+  // ==========================================================================
+
+  /**
+   * 车道**最近活动时间**（车道键 → ms 时间戳）—— 进程内台账。
+   *
+   * 口径：**没有记录 = 按闲置处理**（宁可多预热一次，也不让首单撞上冷启动）——
+   *   本进程刚起来时对端点一无所知，预热一次的成本只是一记 1-token ping。
+   */
+  const laneLastUsedAt = new Map<string, number>();
+
+  /** 车道**在办计数**（车道键 → 当前在办的任务数）—— 池容量闸的账。 */
+  const laneInFlight = new Map<string, number>();
+
+  /** 角色 → 它占住的车道键（没有 = 不占任何车道位）。 */
+  const laneSlotOf = new Map<string, string>();
+
+  /**
+   * 角色 → 车道规则（null = 不属任何车道 ⇒ **零行为变更**）。
+   *
+   * 取值口径：角色档案的模型绑定 + agent 种类（两者都是档案里的事实，不猜）。
+   * `kind` 缺省时用档案里的 `agentKind`（叫醒同车道角色那条路径拿不到 kind）。
+   */
+  const laneOfCharacter = (characterId: string, kind?: AgentKind): LaneRule | null => {
+    const character =
+      deps.getState().characters.find((item) => item.id === characterId) ??
+      deps.resolveCharacter?.(characterId);
+    return laneOf(
+      {
+        agentKind: kind ?? character?.agentKind ?? null,
+        model: character?.model ?? null,
+        characterId,
+      },
+      LANE_TABLE
+    );
+  };
+
+  /**
+   * 车道**容量闸**（@since task_1797483518554_3）—— 同一车道的在办数达容量 ⇒ 这条**留在队列里等**。
+   *
+   * 口径：
+   *   - 表里没有这条车道 / 这条车道没配容量 ⇒ 闸门**不存在**（行为逐字不变）；
+   *   - 满了 ⇒ **不判死、不失败**（任务继续是 queued，等前一条收尾）——
+   *     与限流熔断的「快速失败」是两回事：熔断是上游的答复，车道是我们自己的排队纪律；
+   *   - 计数只算**真的在跑**的任务（审批挂起期间那个角色仍占着执行位 ⇒ 仍算在办）。
+   */
+  const laneHasRoom = (lane: LaneRule | null): boolean => {
+    if (lane === null || lane.capacity === undefined) return true;
+    if (!Number.isFinite(lane.capacity) || lane.capacity <= 0) return true;
+    const inFlight = laneInFlight.get(lane.lane) ?? 0;
+    return inFlight < lane.capacity;
+  };
+
+  /**
+   * 占住一个车道位（在办计数 +1）。
+   *
+   * why 这里**不**刷新「车道最近使用时刻」：占用发生在**派单之前**（泵里），
+   *   而预热判据问的是「这条车道上一次被用是什么时候」—— 提前刷新会让
+   *   **本次任务自己的预热**被误判成「不闲置」（车都还没派就说不闲置了）。
+   *   刷新落在**正式 spawn 前后**那一拍（见 runTaskInner）。
+   */
+  const occupyLaneSlot = (characterId: string, lane: LaneRule | null): void => {
+    if (lane === null) return;
+    laneSlotOf.set(characterId, lane.lane);
+    laneInFlight.set(lane.lane, (laneInFlight.get(lane.lane) ?? 0) + 1);
+  };
+
+  /**
+   * 释放一个车道位（在办计数 −1）+ 唤醒**同车道**的其它角色。
+   *
+   * why 要唤醒：容量闸让同车道的其它任务**留在队列里**等 —— 谁负责叫醒它们？
+   *   就是释放车位的那一下（否则它们会一直 queued，直到下一次别的事件碰巧泵到它们）。
+   */
+  const releaseLaneSlot = (characterId: string): void => {
+    const laneKey = laneSlotOf.get(characterId);
+    if (laneKey === undefined) return;
+    laneSlotOf.delete(characterId);
+    const current = laneInFlight.get(laneKey) ?? 0;
+    if (current <= 1) laneInFlight.delete(laneKey);
+    else laneInFlight.set(laneKey, current - 1);
+    // 同车道的其它角色现在可能腾出位置了 ⇒ 叫醒它们（只叫同车道的，不惊动别的车道）。
+    for (const other of queues.keys()) {
+      if (other === characterId) continue;
+      const otherLane = laneOfCharacter(other);
+      if (otherLane !== null && otherLane.lane === laneKey) pump(other);
+    }
+  };
+
+  /**
+   * **派单侧预热探针**（@since task_1797483518554_3）—— 车道闲置超过阈值后，
+   * **首单派前**发一个 1-token ping 把端点叫醒（挂载完成才放正式 spawn）。
+   *
+   * 口径：
+   *   - 不属任何车道 / 没配预热档案 ⇒ **什么都不做**（零行为变更）；
+   *   - 不闲置 ⇒ 什么都不做（零行为变更）；
+   *   - 闲置 ⇒ 先发 ping（**有界**等待 ≤ `pingTimeoutMs`），**等它回话再放正式 spawn**；
+   *   - ping 超时 / 失败 ⇒ **直接放行**（如实记一行日志）—— 挂载慢不拖死派单，
+   *     正式 spawn 之后的冷启动等待由**看门狗侧的宽限窗**兜底；
+   *   - ping **不碰工作区**（不带 cwd / 工作区段 / 执行环境）—— 它只是把端点叫醒。
+   */
+  const warmupLaneIfIdle = async (input: {
+    readonly lane: LaneRule | null;
+    readonly kind: AgentKind;
+    readonly model: string | null;
+    readonly signal: AbortSignal | undefined;
+    /** 会话埋点（可选）：把预热过程如实记进任务会话面。 */
+    readonly note?: (label: string, detail: string) => void;
+  }): Promise<void> => {
+    const lane = input.lane;
+    const profile = lane?.warmup;
+    if (lane === null || lane === undefined || profile === undefined) return;
+    const now = Date.now();
+    const lastUsed = laneLastUsedAt.get(lane.lane);
+    // 本进程没有该车道的使用记录 ⇒ 按闲置处理（宁可多预热一次，也不让首单撞冷启动）。
+    const idleMs = lastUsed === undefined ? Number.POSITIVE_INFINITY : now - lastUsed;
+    if (idleMs < profile.idleThresholdMs) return;
+    // 先记「用过」：并发派单时不重复预热（后一个看到的是刚记下的时刻 ⇒ 直接跳过）。
+    laneLastUsedAt.set(lane.lane, now);
+    const idleText = lastUsed === undefined ? '本进程无使用记录' : `${Math.round(idleMs)}ms`;
+    logger(
+      `[task-service] 车道 ${lane.lane} 闲置（${idleText}）⇒ 首单派前发预热 ping` +
+        `（1-token，上限 ${profile.pingTimeoutMs}ms；挂载完成才放正式活）`
+    );
+    input.note?.(
+      '车道预热开始',
+      `车道 ${lane.lane} 闲置 ${idleText}，发 1-token ping 等端点挂载（上限 ${profile.pingTimeoutMs}ms）`
+    );
+    let outcome: LaneWarmupOutcome;
+    try {
+      outcome = await runLaneWarmup({
+        lane: lane.lane,
+        profile,
+        transport: rawTransportFor(input.kind),
+        spawnOptions: {
+          model: input.model,
+          ...(input.signal !== undefined ? { signal: input.signal } : {}),
+        },
+      });
+    } catch (error) {
+      // 探针本身抛错（不该发生）⇒ 如实降级为直接放行，绝不把派单带崩。
+      outcome = {
+        attempted: true,
+        ok: false,
+        elapsedMs: 0,
+        detail: '预热探针抛错：' + (error instanceof Error ? error.message : String(error)),
+      };
+    }
+    laneLastUsedAt.set(lane.lane, Date.now());
+    logger(
+      outcome.ok
+        ? `[task-service] 车道 ${lane.lane} 预热完成（${outcome.elapsedMs}ms）：${outcome.detail}`
+        : `[task-service] 车道 ${lane.lane} 预热未完成（${outcome.elapsedMs}ms）：${outcome.detail} —— 如实降级为直接放行`
+    );
+    input.note?.(
+      outcome.ok ? '车道预热完成' : '车道预热未完成（降级放行）',
+      `${outcome.detail}（${outcome.elapsedMs}ms）`
+    );
+  };
+
   /**
    * 审批门挂单表（task_049）：taskId → 计划轮的驱动上下文（角色 / kind / sessionId / 原指令）。
    *
@@ -3288,6 +3516,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   const releaseBusy = (characterId: string): void => {
     if (hasAwaitingHold(characterId)) return;
     busy.delete(characterId);
+    // 车道位（@since task_1797483518554_3）：执行位释放 ⇒ 车道位也释放 ⇒ 同车道其它角色可以出队了。
+    releaseLaneSlot(characterId);
   };
 
   /**
@@ -3453,12 +3683,24 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     taskId: string,
     hooks?: BreakerSpawnHooks
   ): TaskTransportPort => {
+    const real = rawTransportFor(kind);
+    return wrapWithRateLimitBreaker(kind, real, taskId, hooks);
+  };
+
+  /**
+   * 取**真实** transport（**不经熔断闸**）—— 车道预热 ping 用（@since task_1797483518554_3）。
+   *
+   * why 绕开熔断闸：预热 ping 是**端点探活**（把挂载叫醒），不是一条任务 ——
+   *   它不该占掉 half-open 的试通名额（那会让正式单被快速失败），也不该结算熔断器
+   *   （一次探测失败不该把通道判死）。正式单照旧走 {@link transportFor} 的闸。
+   */
+  const rawTransportFor = (kind: AgentKind): TaskTransportPort => {
     let real = transports.get(kind);
     if (!real) {
       real = deps.createTransport(kind);
       transports.set(kind, real);
     }
-    return wrapWithRateLimitBreaker(kind, real, taskId, hooks);
+    return real;
   };
 
   /**
@@ -5930,6 +6172,18 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     if (queueHoldReasonOf(head).reason === 'character_busy') return;
     // 归属事务期间锁住出队（搬家的锁，不是排队原因 —— 判据里没有这一档）。
     if (assignmentHolds.has(characterId)) return;
+    // —— 车道容量闸（@since task_1797483518554_3）——
+    //   同一车道（共享端点）在办数达容量 ⇒ 本条**留在队列里**等（不判死、不失败）。
+    //   表里没有这条车道 / 这条车道没配容量 ⇒ 闸门**不存在**（行为逐字不变）。
+    const lane = laneOfCharacter(characterId);
+    if (lane !== null && !laneHasRoom(lane)) {
+      const inFlight = laneInFlight.get(lane.lane) ?? 0;
+      logger(
+        `[task-service] 车道 ${lane.lane} 在办已满（${inFlight}/${lane.capacity ?? '不限'}）：` +
+          `任务 ${head.id} 留在队列里等（不判死、不失败）`
+      );
+      return;
+    }
     const task = queue.shift();
     if (!task) return;
 
@@ -5966,6 +6220,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     }
     offlineNotified.delete(characterId); // 守门通过 = 在线了，去重位重置
 
+    // 车道位（@since task_1797483518554_3）：这条**真的开跑了** ⇒ 占住一个车位
+    //   （审批挂起期间执行位不释放 ⇒ 车位也不释放，与「在办」口径一致）。
+    occupyLaneSlot(characterId, laneOfCharacter(characterId, guard.kind));
     busy.add(characterId);
     // task_049：runTask 返回 'awaiting' = 计划轮挂起 —— busy 不释放、不泵下一条
     //（审批门占位，见文件头）；其余收尾照旧释放并续泵。runTask 内部不抛（自兑底），
@@ -6465,6 +6722,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   冷却期内的快速失败、pull / 续段路径的既有语义**逐字不动**。
         waitForProbeSlot: true,
       });
+      // —— 车道预热探针（@since task_1797483518554_3）——
+      //   车道闲置超过阈值 ⇒ **首单派前**先发 1-token ping 等端点挂载完成，**再**放正式 spawn。
+      //   预热失败 / 超时 ⇒ 如实降级为直接放行（挂载慢不拖死派单；后续冷启动由看门狗宽限窗兜底）。
+      const taskLane = laneOfCharacter(task.characterId, kind);
+      await warmupLaneIfIdle({
+        lane: taskLane,
+        kind,
+        model: character.model ?? null,
+        signal: activeRuns.get(task.characterId)?.controller.signal,
+        note: (label, detail) => recorder.step(task.id, label, detail),
+      });
+      // 车道**刚被用过**（这一条正在跑）⇒ 刷新最近使用时刻（下一条不再按「闲置」处理）。
+      if (taskLane !== null) laneLastUsedAt.set(taskLane.lane, Date.now());
       // 常规首发仍是新会话；仅开机对账写入 restartResume 标记的任务按落库 session 续接。
       // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 取活跃实例的项目根；M0 下为 undefined。
       for await (const event of transport.spawn(prompt, {
@@ -6482,6 +6752,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   同一条任务从头到尾用同一个模型（首次执行与续段执行同一口径）。
         model: character.model ?? null,
         referenceFiles: task.referenceFiles,
+        // 冷启动宽限（@since task_1797483518554_3）—— 千问车道：首 token 还没出来的
+        //   冷启动窗内，空闲看门狗**不判死**（挂载中 ≠ 死亡）。
+        //   非车道角色 / 没配宽限 ⇒ 这个键**不存在** ⇒ 看门狗口径逐字不变。
+        ...(taskLane?.coldStartGraceMs !== undefined
+          ? { coldStartGraceMs: taskLane.coldStartGraceMs }
+          : {}),
       })) {
         if (event.type === 'message') {
           output += event.text;
@@ -6625,6 +6901,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
 
   const runContinuationInner = async (entry: AwaitingEntry): Promise<void> => {
     const { task, character, kind, sessionId } = entry;
+    // 车道规则（@since task_1797483518554_3）—— 同首次执行一口径：续段也是这条车道上的活。
+    const continuationLane = laneOfCharacter(task.characterId, kind);
+    // 续段开跑 ⇒ 车道刚被用过 ⇒ 刷新最近使用时刻。
+    if (continuationLane !== null) laneLastUsedAt.set(continuationLane.lane, Date.now());
     // @since task_249：租约先找回来（首轮那条在内存里；重启后从 task-workspaces 登记处找回）。
     //   找不回 ⇒ **诚实失败**（绝不换目录 / 换分支地跑，那不是等价续段）。
     const resolution = await resolveContinuationLease(entry);
@@ -6700,6 +6980,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   ⚠️ 「模型绑定未生效」埋点**只在首次执行发**（每条任务最多一条），续段这一处不发。
         model: character.model ?? null,
         referenceFiles: task.referenceFiles,
+        // 冷启动宽限（@since task_1797483518554_3）—— 同首次执行一口径：
+        //   千问车道续段也可能撞上端点重新挂载 ⇒ 首 token 之前的窗内不判死。
+        ...(continuationLane?.coldStartGraceMs !== undefined
+          ? { coldStartGraceMs: continuationLane.coldStartGraceMs }
+          : {}),
       })) {
         if (event.type === 'message') {
           output += event.text;
