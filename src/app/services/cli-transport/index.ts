@@ -181,6 +181,7 @@ export {
   IDLE_EXEMPTION_MAX_DEFERRAL_FACTOR,
   KILL_ESCALATION_DELAY_MS,
   type CliTransportDeps,
+  type LaneIdleProfileResolver,
 } from './runtime';
 
 export {
@@ -295,6 +296,7 @@ import { createCliStatusLivenessProbe } from './cli-status-liveness';
 import { createNodeProcessFactory } from './node-process';
 import { createProcChildProcessActivityProbe } from './proc-activity';
 import { createCliTransport } from './runtime';
+import type { LaneIdleProfileResolver } from './runtime';
 import { createSessionEventLivenessProbe } from './session-event-liveness';
 import type {
   ChildProcessActivityProbe,
@@ -344,6 +346,14 @@ export interface TransportDeps {
    *   单测注入假探针。探不到 ⇒ 降级为「判不了」（不提供证据）。
    */
   readonly cliStatusLivenessProbe?: CliStatusLivenessProbe;
+  /**
+   * 车道画像解析口（@since task_1797497568569_1）：spawn 时取一次的车道豁免预算
+   *   （LaneIdleProfileResolver）。undefined / 非正数 = 本轮无车道画像 ⇒ 空闲看门狗走
+   *   缺省体制（既有封顶逐字不动）。
+   * 缺省 = 不注入（下面两个组装体按条件透传：runtime 读不到这个键，与今日逐字节一致）；
+   *   装配在宿主工厂（上层 task-execution / boot / electron main），本模块只做搬运。
+   */
+  readonly laneIdleProfileFor?: LaneIdleProfileResolver;
 }
 
 /**
@@ -363,6 +373,8 @@ export function createTransportFor(
     factory,
     cwdProvider: deps.cwdProvider,
     logger: deps.logger,
+    // 条件透传（不注入 = 键不存在 = runtime 缺省体制，逐字节不变）。
+    ...(deps.laneIdleProfileFor ? { laneIdleProfileFor: deps.laneIdleProfileFor } : {}),
     childProcessActivityProbe: deps.childProcessActivityProbe ?? createProcChildProcessActivityProbe(),
     workspaceGitActivityProbe: deps.workspaceGitActivityProbe ?? createWorkspaceGitActivityProbe(),
     sessionEventLivenessProbe: deps.sessionEventLivenessProbe ?? createSessionEventLivenessProbe(),
@@ -385,6 +397,8 @@ export function createTransportForCustomAgent(
     factory,
     cwdProvider: deps.cwdProvider,
     logger: deps.logger,
+    // 条件透传（同上）；当前车道表无自定义段行 ⇒ 生产装配不会注入（行为不变）。
+    ...(deps.laneIdleProfileFor ? { laneIdleProfileFor: deps.laneIdleProfileFor } : {}),
     childProcessActivityProbe: deps.childProcessActivityProbe ?? createProcChildProcessActivityProbe(),
     workspaceGitActivityProbe: deps.workspaceGitActivityProbe ?? createWorkspaceGitActivityProbe(),
     sessionEventLivenessProbe: deps.sessionEventLivenessProbe ?? createSessionEventLivenessProbe(),

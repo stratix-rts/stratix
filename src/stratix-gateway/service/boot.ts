@@ -192,7 +192,7 @@ import {
 } from './retained-workspace-reclaim';
 import type { ServiceStorage } from './storage';
 import { createStratixService, type StratixService } from './stratix-service';
-import { createNodeCliTransportFactory } from './task-execution';
+import { createNodeCliTransportFactory, laneProfileForKind } from './task-execution';
 import {
   createWorldPersister,
   readWorldSnapshotFile,
@@ -1015,7 +1015,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         agentFile: workspace.agentFile,
         streamJson: true,
         env: ATLAS_COPILOT_KIMI_ENV,
-      } : {}, { logger })),
+      } : {}, { logger, laneIdleProfileFor: laneProfileForKind(agentKind) })),
       logger,
     });
   }
