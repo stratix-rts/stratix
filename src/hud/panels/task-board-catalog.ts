@@ -643,6 +643,31 @@ export function resolveMissionBacklog(
  * why 条目先排好序再串：行的顺序由 compareMissionReadiness 决定，与快照里数组的先后无关 ——
  *   同一批编组任务换个先后，不该让待办区重画。
  */
+/**
+ * 编组推进段（M2 G8）：**pending** 编组任务的可见推进卡（标题 / 相位 / 单位数）。
+ *
+ * why 只取 pending：一句话建队建出的编组就停在这一相位（mission.create 带单位 ⇒ pending）——
+ *   没有角色任务、没有泳道段，而待办（编组任务）区默认折叠（K4）⇒ 看板上只剩一个计数，
+ *   这条编组的推进此前完全看不见（AGENT-LOOPS §5「在基地/看板全程可见」只到一半）。
+ * why 不取 draft：draft 还没指派单位（不是编组）；confirmed / running 的编组任务有自己的
+ *   角色任务卡在四列里（编组级卡片缺位是另一处缺口，不在本单范围）。
+ * why 复用 MissionBacklogRow：同一个编组任务在待办区与推进段看到的是同一份事实，不另造形状、
+ *   不另算第二份状态（数据都来自 WorldState.missions 这一份 mission 列表）。
+ */
+export function missionProgressRows(model: MissionBacklogModel): readonly MissionBacklogRow[] {
+  return model.rows.filter((row) => row.phase === 'pending');
+}
+
+/**
+ * 编组任务的相位标签（术语口径见 docs/UBIQUITOUS-LANGUAGE.md「确认开工」）：
+ *   pending = 待确认开工（还没确认开工，确认后才进 running）；draft = 草稿（还没指派单位）。
+ *
+ * why 单独一份：推进卡上的相位位与待办行的状态说明是同一份事实的两处投影 —— 相位词表只此一处。
+ */
+export function missionPhaseLabel(phase: MissionBacklogPhase): string {
+  return phase === 'pending' ? '待确认开工' : '草稿 · 未指派单位';
+}
+
 export function missionBacklogSignature(
   state: WorldState | null,
   limit: number = DEFAULT_MISSION_WIP_LIMIT,
