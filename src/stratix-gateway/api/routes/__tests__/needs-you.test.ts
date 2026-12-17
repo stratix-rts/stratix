@@ -10,6 +10,9 @@
  */
 
 import express from 'express';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import request from 'supertest';
 
 import type {
@@ -316,9 +319,13 @@ describe('「需要你」收件箱读口：/api/needs-you（task_1796779191256_3
 
   test('async 读口（task_1797175679268_3）：接了任务结果读口 + 探针 ⇒ 200 收整段（task_results available）', async () => {
     const { host } = fixture(MISSIONS, 'project-a');
+    // 废弃账本目录钉到空临时目录（mission_1797525504779_18）：本用例不依赖 / 不污染真实账本
+    //   （缺省 dataDir 会落到 resolveRuntimePaths()，测试机器上可能摸到真实 discard 账本）。
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-needs-you-route-'));
     // 最小任务结果读口替身：done 视图给一条带工作区的完成信封；探针判「未并回」。
     const wired = {
       ...host,
+      dataDir,
       taskResults: {
         get: async () => null,
         list: async () => ({
@@ -366,6 +373,7 @@ describe('「需要你」收件箱读口：/api/needs-you（task_1796779191256_3
       expect(section.sources.task_results).toEqual({ status: 'available' });
     } finally {
       clock.mockRestore();
+      fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });
 
