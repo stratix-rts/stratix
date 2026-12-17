@@ -173,4 +173,14 @@ export interface CustomAdapterCapability {
   readonly cancel: AdapterCancelLevel;
   readonly steer: AdapterSteerLevel;
   readonly notes: readonly string[];
+  /**
+   * P1-4 三个可选能力声明（@since task_1797536868062_19；**未声明 = 字段缺席**，
+   * 不改五个既有等级词表 —— 既有消费面与旧逐字口径零影响）：
+   *   - stdinPayload：prompt 是否声明走 stdin（true = argv 不含 prompt）；
+   *   - responseSchemaDeclared：注册行是否声明了 responseSchema（schema 等级随之 wired）；
+   *   - watchdogTimeoutMs：clamp 后的看门狗生效毫秒（默认 5000、上限 60000）。
+   */
+  readonly stdinPayload?: boolean;
+  readonly responseSchemaDeclared?: boolean;
+  readonly watchdogTimeoutMs?: number;
 }

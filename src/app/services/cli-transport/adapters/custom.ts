@@ -32,6 +32,9 @@
 
 import {
   isAllowedCustomAgentCmd,
+  clampCustomWatchdogTimeoutMs,
+  CUSTOM_AGENT_WATCHDOG_DEFAULT_MS,
+  CUSTOM_AGENT_WATCHDOG_MAX_MS,
   CUSTOM_AGENT_PROMPT_PLACEHOLDER,
   type CustomAgentOutputParser,
 } from '../../../../core/custom-agent';
@@ -41,6 +44,7 @@ import {
   asString,
   tryParseJson,
   type CliAdapter,
+  type SpawnOptions,
   type TransportEvent,
 } from '../transport';
 import {
@@ -55,13 +59,24 @@ import {
 export interface RenderedCustomRun {
   readonly binary: string;
   readonly args: readonly string[];
+  /**
+   * stdin 载荷（@since task_1797536868062_19 · P1-4）—— 仅注册行声明
+   * `stdinPayload: true` 时存在：prompt 不再进 argv，改导出到本字段，
+   * 由泵侧（ProcessFactory / runtime —— 本任务不许动）在 spawn 时写入 stdin。
+   * 未声明 ⇒ 字段不存在，产物与旧版逐字同形。
+   */
+  readonly stdinPayload?: string;
 }
 
 /**
  * 模板 + prompt → 执行 argv（安全核心，见文件头）。
  * 白名单外字符一律抛错（fail closed）；`{prompt}` 位置插入**原样 prompt**（单元素）。
  */
-export function renderCustomRunArgv(template: string, prompt: string): RenderedCustomRun {
+export function renderCustomRunArgv(
+  template: string,
+  prompt: string,
+  options?: { readonly stdinPayload?: boolean }
+): RenderedCustomRun {
   const segments = template.split(CUSTOM_AGENT_PROMPT_PLACEHOLDER);
   if (segments.length !== 2) {
     throw new Error(`自定义 agent 模板非法（占位符数量不对）：${template}`);
@@ -77,6 +92,12 @@ export function renderCustomRunArgv(template: string, prompt: string): RenderedC
   const tail = segments[1]?.split(/\s+/).filter((token) => token.length > 0) ?? [];
   const binary = head[0];
   if (!binary) throw new Error(`自定义 agent 模板缺少可执行文件名：${template}`);
+  if (options?.stdinPayload === true) {
+    // 声明 stdin 载荷：prompt **从 argv 移除**，导出到 stdinPayload 字段（真 stdin 注入
+    // 的泵侧接线留待后续任务）。argv 不再出现 prompt 字面量 ⇒ 不经 shell / 白名单复验
+    // 的既有安全边界原样保持（stdin 内容没有 shell 语义，与 argv 直拼同一防线）。
+    return { binary, args: [...head.slice(1), ...tail], stdinPayload: prompt };
+  }
   return { binary, args: [...head.slice(1), prompt, ...tail] };
 }
 
@@ -132,6 +153,119 @@ export interface CustomAgentAdapterSpec {
   readonly runCmdTemplate: string;
   /** 输出解析器。 */
   readonly outputParser: CustomAgentOutputParser;
+  /**
+   * P1-4 三个可选能力声明（@since task_1797536868062_19；**未声明 = 现行为逐字不变**）：
+   *   - stdinPayload：prompt 不走 argv（导出到 {@link RenderedCustomRun.stdinPayload}）；
+   *   - responseSchema：整段输出先过 schema 校验（失败 → error 事件），再走既有解析；
+   *   - watchdogTimeoutMs：墙钟看门狗声明（clamp 后口径记进 capability notes；
+   *     真实杀进程链路在 runtime，接线留待泵侧后续任务）。
+   */
+  readonly stdinPayload?: boolean;
+  readonly responseSchema?: Record<string, unknown>;
+  readonly watchdogTimeoutMs?: number;
+}
+
+/** 看门狗生效口径（clamp 后）：注册行未声明 → 默认 5000。看板 / 报告与未来泵侧接线共用。 */
+export function resolveCustomWatchdogTimeoutMs(spec: CustomAgentAdapterSpec): number {
+  return clampCustomWatchdogTimeoutMs(spec.watchdogTimeoutMs);
+}
+
+/**
+ * 纯 JSON-schema 校验子集执行器（支持 type / properties / required / enum / items /
+ * additionalProperties，深度限 8 —— 口径与 core 的 isCustomAgentResponseSchema 同一份）。
+ * 返回 null = 过校验；返回一句人话 = 第一处违例（error 事件 message 的材料）。
+ */
+function describeSchemaViolation(text: string, schema: Record<string, unknown>): string | null {
+  const parsed = tryParseJson(text);
+  if (!parsed) return '整段输出不是合法 JSON 文档';
+  return checkSchemaNode(parsed, schema, 0, '$');
+}
+
+function checkSchemaNode(value: unknown, schema: unknown, depth: number, path: string): string | null {
+  // 深度限 8（根算第 1 层）—— 与注册侧 isCustomAgentResponseSchema 同一口径。
+  if (depth >= 8) return `${path} 嵌套超过 8 层`;
+  if (typeof schema !== 'object' || schema === null) return null;
+  const record = schema as Record<string, unknown>;
+  const type = record['type'];
+  if (typeof type === 'string' && !matchesSchemaType(value, type)) {
+    return `${path} 应为 ${type}（实际 ${describeJsonType(value)}）`;
+  }
+  if (Array.isArray(type) && !type.some((t) => typeof t === 'string' && matchesSchemaType(value, t))) {
+    return `${path} 应为 ${type.join(' | ')}（实际 ${describeJsonType(value)}）`;
+  }
+  const enums = record['enum'];
+  if (Array.isArray(enums) && !enums.some((entry) => JSON.stringify(entry) === JSON.stringify(value))) {
+    return `${path} 不在 enum 内`;
+  }
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    const required = record['required'];
+    if (Array.isArray(required)) {
+      for (const key of required) {
+        if (typeof key === 'string' && !(key in obj)) return `${path}.${key} 缺失（required）`;
+      }
+    }
+    const properties = record['properties'];
+    if (typeof properties === 'object' && properties !== null && !Array.isArray(properties)) {
+      for (const [key, sub] of Object.entries(properties as Record<string, unknown>)) {
+        if (key in obj) {
+          const failure = checkSchemaNode(obj[key], sub, depth + 1, `${path}.${key}`);
+          if (failure !== null) return failure;
+        }
+      }
+      const additional = record['additionalProperties'];
+      if (additional === false) {
+        const known = new Set(Object.keys(properties as Record<string, unknown>));
+        const extra = Object.keys(obj).find((key) => !known.has(key));
+        if (extra !== undefined) {
+          return `${path}.${extra} 不在 properties 白名单内（additionalProperties=false）`;
+        }
+      }
+    }
+  }
+  if (Array.isArray(value) && typeof record['items'] !== 'undefined') {
+    for (const [index, entry] of value.entries()) {
+      const failure = checkSchemaNode(entry, record['items'], depth + 1, `${path}[${index}]`);
+      if (failure !== null) return failure;
+    }
+  }
+  return null;
+}
+
+function matchesSchemaType(value: unknown, type: string): boolean {
+  switch (type) {
+    case 'string':
+      return typeof value === 'string';
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value);
+    case 'integer':
+      return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value);
+    case 'boolean':
+      return typeof value === 'boolean';
+    case 'object':
+      return typeof value === 'object' && value !== null && !Array.isArray(value);
+    case 'array':
+      return Array.isArray(value);
+    case 'null':
+      return value === null;
+    default:
+      return false;
+  }
+}
+
+function describeJsonType(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  switch (typeof value) {
+    case 'string':
+      return 'string';
+    case 'number':
+      return 'number';
+    case 'boolean':
+      return 'boolean';
+    default:
+      return 'object';
+  }
 }
 
 /**
@@ -144,20 +278,51 @@ export function createCustomAdapter(spec: CustomAgentAdapterSpec): CliAdapter {
   // 模板首 token（binary）在工厂期解析一次：注册行坏（渲染抛错）在工厂期就炸，
   // 别等第一轮对话才失败（用户注册完立刻能看到错误，而不是攒到聊天时）。
   const probeRender = renderCustomRunArgv(spec.runCmdTemplate, '');
-  const parseLine =
-    spec.outputParser === 'json' ? parseCustomJsonOutput : (): readonly TransportEvent[] => [];
+  // P1-4：注册行声明了 responseSchema ⇒ 整段输出先过 schema 校验再走既有解析路径；
+  //   校验失败**返回** error 事件（runtime 的 safeParse 吞抛错 —— 抛是没用的，必须返回）；
+  //   error 事件进 pumpEvents 置 failed ⇒ 结算处不再补 done —— 失败轮语义天然成立。
+  //   未声明 ⇒ 与旧版完全同路（plain 返 []、json 走 parseCustomJsonOutput）。
+  const parseLine = (line: string): readonly TransportEvent[] => {
+    if (spec.responseSchema !== undefined) {
+      const violation = describeSchemaViolation(line, spec.responseSchema);
+      if (violation !== null) {
+        return [
+          {
+            type: 'error',
+            code: 'cli_error',
+            message: `自定义 agent 输出不符合 response schema：${violation}`,
+          },
+        ];
+      }
+    }
+    if (spec.outputParser === 'json') return parseCustomJsonOutput(line);
+    if (spec.responseSchema !== undefined) {
+      // plain + schema：整段过校验后就是回答本体（与 runtime 的 text 兑底同款形状）。
+      return [{ type: 'message', text: line }];
+    }
+    return [];
+  };
   return {
     kind,
     binary: probeRender.binary,
     outputMode: 'text', // 两种解析器都走「整段收下」路径（见文件头输出解析说明）
-    buildArgs(prompt: string): readonly string[] {
+    // P1-4：声明了 schema ⇒ 向 runtime 暴露接线声明（inline 形态；旗标字面量只是描述 ——
+    //   custom CLI 不真吃旗标，校验在 parseLine 侧完成；form 非 inline 会被 runtime 门禁拦）。
+    //   未声明 ⇒ 字段缺席（未声明路径逐字不变）。
+    ...(spec.responseSchema !== undefined
+      ? { responseSchemaSupport: { flag: '--output-schema', form: 'inline-schema' as const } }
+      : {}),
+    parseLine,
+    buildArgs(prompt: string, _options?: SpawnOptions): readonly string[] {
       // 该 adapter **不映射 model**（见 MODEL_FLAG_KINDS）——
       //   自定义 agent 的命令行由注册方自己的模板决定，本仓不替它猜「模型旗标叫什么」。
       //   绑了模型也不静默吞掉：派单侧（task-service）会记一条「模型绑定未生效」埋点把这件事说出来。
       // 渲染时重跑（而不是复用工厂期 argv）：prompt 才是本轮的真输入；sessionId 忽略（无 session 语义）。
-      return renderCustomRunArgv(spec.runCmdTemplate, prompt).args;
+      // stdin 声明 ⇒ prompt 从 argv 移除（进 RenderedCustomRun.stdinPayload）；未声明 ⇒ 与旧版逐字同形。
+      return renderCustomRunArgv(spec.runCmdTemplate, prompt, {
+        stdinPayload: spec.stdinPayload === true,
+      }).args;
     },
-    parseLine,
   };
 }
 
@@ -179,19 +344,43 @@ export function describeCustomAdapterCapability(
   adapter: CliAdapter,
   spec: CustomAgentAdapterSpec
 ): CustomAdapterCapability {
+  // P1-4：三个声明的「未声明 = 旧逐字」是硬要求 —— 条件展开默认分支逐字保留旧串。
+  const schemaDeclared = spec.responseSchema !== undefined;
+  const stdinDeclared = spec.stdinPayload === true;
+  const watchdogMs = resolveCustomWatchdogTimeoutMs(spec);
   return {
     kind: adapter.kind,
     binary: adapter.binary,
     streaming: 'plain-text',
-    schema: 'unsupported',
+    // schema：未声明 ⇒ unsupported（旧逐字）；声明 ⇒ wired（parseLine 侧校验已接线，
+    // responseSchemaSupport 已暴露 —— deriveAdapterCapabilityFacts 的两路反推都认账）。
+    schema: schemaDeclared ? 'wired' : 'unsupported',
     resume: 'none',
     cancel: 'local-kill',
     steer: 'none',
     notes: [
       `自定义注册「${spec.id}」：输出解析器 ${spec.outputParser}，整段收下（无逐行事件）。`,
       'resume=none：buildArgs 忽略 sessionId（自定义段无会话语义）。',
-      'schema=unsupported：模板由注册方自定义，仓内不认任何 schema 旗标。',
+      ...(schemaDeclared
+        ? [
+            'schema=wired：注册行声明了 responseSchema，整段输出先过 schema 校验（失败 → error 事件）再走既有解析。',
+          ]
+        : ['schema=unsupported：模板由注册方自定义，仓内不认任何 schema 旗标。']),
+      ...(stdinDeclared
+        ? [
+            'stdinPayload=on：prompt 不走 argv（载荷导出到 RenderedCustomRun.stdinPayload；真 stdin 注入留待泵侧任务）。',
+          ]
+        : []),
+      ...(spec.watchdogTimeoutMs !== undefined
+        ? [
+            `watchdog=${watchdogMs}ms（声明 ${spec.watchdogTimeoutMs}ms；clamp 口径：默认 ${CUSTOM_AGENT_WATCHDOG_DEFAULT_MS}、上限 ${CUSTOM_AGENT_WATCHDOG_MAX_MS}；真实杀进程链路在 runtime，接线留待泵侧任务）。`,
+          ]
+        : []),
       'cancel=本地 killTree；steer=无。',
     ],
+    // P1-4 新增可选字段：未声明 ⇒ 字段缺席（不加键，消费面零影响）。
+    ...(stdinDeclared ? { stdinPayload: true } : {}),
+    ...(schemaDeclared ? { responseSchemaDeclared: true } : {}),
+    ...(spec.watchdogTimeoutMs !== undefined ? { watchdogTimeoutMs: watchdogMs } : {}),
   };
 }
