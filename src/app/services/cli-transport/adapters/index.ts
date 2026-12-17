@@ -20,6 +20,7 @@
 import { AGENT_KINDS, type BuiltinAgentKind, type AgentKind } from '../../../../core/types';
 import type { CliAdapter } from '../transport';
 
+import { createAiderAdapter, type AiderAdapterOptions } from './aider';
 import { createClaudeAdapter, type ClaudeAdapterOptions } from './claude';
 import { createCodexAdapter, type CodexAdapterOptions } from './codex';
 import { createDshAdapter, type DshAdapterOptions } from './dsh';
@@ -31,8 +32,18 @@ import { createOpencodeAdapter, type OpencodeAdapterOptions } from './opencode';
 // 自定义段（custom:<id>）的工厂与形状 —— 本注册表只盖内置七家，自定义段由调用方直接取这两个。
 export { createCustomAdapter, type CustomAgentAdapterSpec } from './custom';
 
+/**
+ * aider（generic text/edit adapter，@since task_1797536908460_23）——
+ *   T3 探测词表内的第九个 adapter 工厂。**不在** BuiltinAgentKind 词表 ⇒ 不进
+ *   CLI_ADAPTER_FACTORIES 静态表（createAdapter 按 core 词表路由，路由不到它）；
+ *   调用方（service 层的 transport 装配）对 kind==='aider' **显式**取这只工厂 ——
+ *   与 custom 段的显式分流同一形态（显式接线 = 能力口径在接线点说清楚，注册表不背书）。
+ */
+export { createAiderAdapter, parseAiderOutput, isAiderAuthFailure, AIDER_ADAPTER_CAPABILITY, AIDER_BINARY_NAME, AIDER_HEADLESS_FLAGS, type AiderAdapterOptions } from './aider';
+
 /** 每家 adapter 的可选参数（并集 —— 调用方按种类传自己关心的那部分）。 */
 export type CliAdapterOptions = ClaudeAdapterOptions &
+  AiderAdapterOptions &
   CodexAdapterOptions &
   DshAdapterOptions &
   KimiAdapterOptions &

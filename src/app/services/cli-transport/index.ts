@@ -23,6 +23,15 @@ export {
 
 export { createClaudeAdapter, parseClaudeLine, type ClaudeAdapterOptions } from './adapters/claude';
 export {
+  createAiderAdapter,
+  isAiderAuthFailure,
+  parseAiderOutput,
+  AIDER_ADAPTER_CAPABILITY,
+  AIDER_BINARY_NAME,
+  AIDER_HEADLESS_FLAGS,
+  type AiderAdapterOptions,
+} from './adapters/aider';
+export {
   createCustomAdapter,
   parseCustomJsonOutput,
   quoteSingle,
@@ -291,9 +300,10 @@ export {
   type WorkspaceGitRunResult,
 } from './transport';
 
-import type { AgentKind } from '../../../core/types';
+import type { AgentKind, DetectableAgentKind } from '../../../core/types';
 
 import { createAdapter, type CliAdapterOptions, type CustomAgentAdapterSpec } from './adapters';
+import { createAiderAdapter } from './adapters/aider';
 import { createCustomAdapter } from './adapters/custom';
 import { createCliStatusLivenessProbe } from './cli-status-liveness';
 import { createNodeProcessFactory } from './node-process';
@@ -361,16 +371,27 @@ export interface TransportDeps {
 
 /**
  * 一站式造一个 transport（生产用）。
- * @param kind agent 种类（内置七家；自定义段走 createTransportForCustomAgent —— 那要注册行）
+ * @param kind agent 种类（内置七家 ∪ 自定义段 ∪ 探测词表含 aider；自定义段走
+ *   createTransportForCustomAgent —— 那要注册行）
  * @param options adapter 参数（各家可选参数）
  * @param deps 子进程工厂（缺省用真实的 child_process 工厂；单测注入假工厂）
  */
 export function createTransportFor(
-  kind: AgentKind,
+  kind: AgentKind | DetectableAgentKind,
   options: CliAdapterOptions = {},
   deps: TransportDeps = {}
 ): CliTransport {
-  const adapter = createAdapter(kind, options);
+  // —— aider 显式装配（@since task_1797540687438_30 · R4 生产装配）——
+  //   aider 在 DETECTABLE_AGENT_KINDS（T3 探测词表），**不在** AgentKind（内置七家）⇒
+  //   CLI_ADAPTER_FACTORIES 静态表路由不到它（createAdapter 会抛「没有 aider 的 adapter」）。
+  //   装配的唯一接线点在这里显式分流到 createAiderAdapter（与 custom 段的显式分流同一形态：
+  //   注册表不背书，接线点把能力口径说清楚）；其它 kind 一律仍走原 createAdapter，
+  //   旧分支行为逐字节不变（静态表查不到照旧抛 —— copilot 等只探测种类的「装配不可用」
+  //   语义照旧说出来，不静默降级）。
+  //   `as AgentKind`：落表路径的类型收窄口径 —— 静态表只认内置七家；aider 已在上面分流，
+  //   不会走到落表分支；运行时语义（查不到即抛）与改动前完全一致。
+  const adapter =
+    kind === 'aider' ? createAiderAdapter(options) : createAdapter(kind as AgentKind, options);
   const factory = deps.factory ?? createNodeProcessFactory();
   return createCliTransport(adapter, {
     factory,

@@ -11,6 +11,18 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import {
+  createAiderAdapter,
+  createTransportFor,
+  isAiderAuthFailure,
+  parseAiderOutput,
+  AIDER_HEADLESS_FLAGS,
+  type AiderAdapterOptions,
+} from '../services/cli-transport';
+
+import { collect, createFakeProcessFactory } from './helpers/fake-process';
+import type { ProcessFactory } from '../services/cli-transport/transport';
+
+import {
   createClaudeAdapter,
   createCodexAdapter,
   createKimiAdapter,
@@ -32,6 +44,25 @@ import {
   MINIMAX_PACKAGE_SPEC,
   type MinimaxPermissionPolicy,
 } from '../services/cli-transport';
+
+// ============================================================================
+// 固定真实样例（task_1797536908460_23 归档；aider 0.86.2 本机实测，脱敏后原样）
+// ============================================================================
+
+/** aider 缺 key 单发采样的 stdout（litellm 认证错误）。 */
+const AIDER_NOKEY_STDOUT = (() => {
+  const file = path.join(
+    __dirname,
+    '..',
+    'services',
+    'cli-transport',
+    'adapters',
+    '__fixtures__',
+    'task-1797536908460_23',
+    'aider-0.86.2-message-nokey-stdout.txt'
+  );
+  return fs.readFileSync(file, 'utf-8').trim();
+})();
 
 // ============================================================================
 // 固定真实样例（task_217_01 归档；脱敏后的原样输出）
@@ -677,6 +708,146 @@ describe('minimax（mcode）：双 bin + node 门槛 + 受控旗标', () => {
 // ============================================================================
 // 7. 角色级模型绑定（task_254_02）：spawn 入参的 model → 各家 CLI 的模型旗标
 // ============================================================================
+
+// ============================================================================
+// 7.5. Aider generic text/edit adapter（task_1797536908460_23 · AGENT-COMPAT §8 P1-3）
+// ============================================================================
+
+describe('aider（generic text/edit）：argv 渲染与整段解析', () => {
+  test('headless argv：--message + 显式安全面旗标（0.86.2 --help 实读拼写）', () => {
+    const args = createAiderAdapter().buildArgs('回复 pong');
+    expect(args).toEqual([
+      AIDER_HEADLESS_FLAGS.message,
+      '回复 pong',
+      AIDER_HEADLESS_FLAGS.exit,
+      AIDER_HEADLESS_FLAGS.noAutoCommits,
+      AIDER_HEADLESS_FLAGS.noDirtyCommits,
+      AIDER_HEADLESS_FLAGS.yesAlways,
+      AIDER_HEADLESS_FLAGS.noStream,
+      AIDER_HEADLESS_FLAGS.noPretty,
+      AIDER_HEADLESS_FLAGS.noFancyInput,
+    ]);
+    // generic text 口径：不消费 session / model / schema（不抬升能力等级）。
+    expect(createAiderAdapter().buildArgs('继续', { sessionId: 's-1' })).not.toContain('s-1');
+    expect(createAiderAdapter().buildArgs('x', { model: 'glm-5.4' })).not.toContain('--model');
+    expect(createAiderAdapter().outputMode).toBe('text');
+  });
+
+  test('prompt 是单个 argv 元素（不经 shell；注入构造上不存在）', () => {
+    const hostile = 'a; b && c | d `e` $(f)';
+    expect(createAiderAdapter().buildArgs(hostile)[1]).toBe(hostile);
+  });
+
+  test('缺 key 真机样例：exit 0 + stdout 认证错误 ⇒ 明确 cli_error（--message 吞退出码，adapter 自己认）', () => {
+    const events = parseAiderOutput(AIDER_NOKEY_STDOUT);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: 'error', code: 'cli_error' });
+    const message = (events[0] as { readonly message: string }).message;
+    expect(message).toContain('litellm.AuthenticationError');
+  });
+
+  test('普通文本回答 ⇒ []（runtime text 兜底整段当一条 message；不重复上送）', () => {
+    expect(parseAiderOutput('pong')).toEqual([]);
+    expect(parseAiderOutput('好的，完成了。\n第二行。')).toEqual([]);
+  });
+
+  test('受控折返（JSON 能力文本）：恰一 JSON 且 text 可用 ⇒ 解出一条 message；其余形状降级 plain', () => {
+    expect(parseAiderOutput('{"text":"PONG"}')).toEqual([{ type: 'message', text: 'PONG' }]);
+    expect(parseAiderOutput('好的：{"text":"hi"}')).toEqual([]); // 带前后缀 ⇒ 降级
+    expect(parseAiderOutput('{"text":"   "}')).toEqual([]); // 空白 text ⇒ 降级
+  });
+
+  test('接线面：工厂从 cli-transport 出口可达；env 选项并入 CliAdapterOptions 并集', () => {
+    const options: AiderAdapterOptions = { env: { OPENAI_API_KEY: 'placeholder' } };
+    expect(createAiderAdapter(options).binary).toBe('aider');
+    expect(createAiderAdapter(options).buildArgs('x')).toEqual(createAiderAdapter().buildArgs('x'));
+  });
+});
+
+// ============================================================================
+// 7.6. Aider 生产装配 + binary 缺失语义（task_1797540687438_30 · R4）
+// ============================================================================
+
+describe('aider 生产装配：经公共 createTransportFor(\'aider\', …) 的真实接线（R4）', () => {
+  test('公共装配真实跑一轮：argv 是 Aider headless 形状；普通文本经 runtime text 兜底成一条 message', async () => {
+    // 既有 fixtures + 假 ProcessFactory（不真跑 aider，不联网，不碰凭据）。
+    const fake = createFakeProcessFactory({ stdout: ['PONG', '第二轮行'], exitCode: 0 });
+    const transport = createTransportFor('aider', {}, { factory: fake.factory });
+
+    const events = await collect(transport.spawn('回复 pong'));
+
+    // 真实返回的 transport 走的就是 Aider adapter 的 headless argv（形状逐字）。
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0].command).toBe('aider');
+    expect(fake.calls[0].args).toEqual([
+      AIDER_HEADLESS_FLAGS.message,
+      '回复 pong',
+      AIDER_HEADLESS_FLAGS.exit,
+      AIDER_HEADLESS_FLAGS.noAutoCommits,
+      AIDER_HEADLESS_FLAGS.noDirtyCommits,
+      AIDER_HEADLESS_FLAGS.yesAlways,
+      AIDER_HEADLESS_FLAGS.noStream,
+      AIDER_HEADLESS_FLAGS.noPretty,
+      AIDER_HEADLESS_FLAGS.noFancyInput,
+    ]);
+    // parse 走 Aider 的文本逻辑：parseAiderOutput('PONG\n第二轮行') = [] ⇒ runtime text
+    //   兜底把整段当一条 message（多行原文原样，不拆条）。
+    expect(parseAiderOutput('PONG\n第二轮行')).toEqual([]);
+    expect(events.map((event) => event.type)).toEqual(['message', 'done']);
+    expect(events[0]).toMatchObject({ type: 'message', text: 'PONG\n第二轮行' });
+    expect(events[1]).toMatchObject({ type: 'done', exitCode: 0 });
+  });
+
+  test('公共装配：缺 key fixtures 形状 ⇒ parse 走 Aider 认证错误逻辑，error{cli_error} 不假成功', async () => {
+    // 喂的是 R3 归档的真实缺 key stdout（0.86.2 实测；--message 吞退出码 ⇒ exit 0）。
+    const fake = createFakeProcessFactory({ stdout: [AIDER_NOKEY_STDOUT], exitCode: 0 });
+    const transport = createTransportFor('aider', {}, { factory: fake.factory });
+
+    const events = await collect(transport.spawn('回复 pong'));
+
+    // adapter 认证错误判据先把这段文本判成错误（口径与直连单测同源），经公共装配后：
+    expect(isAiderAuthFailure(AIDER_NOKEY_STDOUT)).toBe(true);
+    // 自报 error 即终局（runtime 对 failed 轮不再补 done）—— exit 0 也绝不假成功。
+    expect(events.map((event) => event.type)).toEqual(['error']);
+    expect(events[0]).toMatchObject({ type: 'error', code: 'cli_error' });
+    expect((events[0] as { readonly message: string }).message).toContain('litellm.AuthenticationError');
+    expect(events.some((event) => event.type === 'done')).toBe(false);
+  });
+
+  test('回归哨兵：其它 kind 仍走静态表（codex 的 prepare 钩子与 argv 形状不变）；旧分支语义不动', async () => {
+    const fake = createFakeProcessFactory({ stdout: [], exitCode: 0 });
+    const transport = createTransportFor('codex', {}, { factory: fake.factory });
+
+    await collect(transport.spawn('回复 pong'));
+
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0].command).toBe('codex');
+    expect(fake.calls[0].args).toEqual(['exec', '--json', '回复 pong']);
+  });
+
+  test('回归哨兵：不在静态表的探测词表种类照旧抛（装配不可用照旧说出来，不静默降级）', () => {
+    expect(() => createTransportFor('copilot')).toThrow('没有 copilot 的 adapter');
+  });
+});
+
+describe('aider binary 缺失语义：工厂注入模拟 ENOENT（R4 补齐）', () => {
+  test('binary 拉不起来 ⇒ error{spawn_failed}，绝不新造安装状态、绝不假成功', async () => {
+    // 经公共装配（createTransportFor）注入抛 ENOENT 的假工厂 —— 与既有 dsh「拉不起来」
+    // 同一族口径：runtime 拉起失败那一档，消息里带 binary 名。
+    const throwing: ProcessFactory = () => {
+      throw new Error('spawn aider ENOENT');
+    };
+    const transport = createTransportFor('aider', {}, { factory: throwing });
+
+    const events = await collect(transport.spawn('回复 pong'));
+
+    expect(events).toHaveLength(1);
+    expect(events[0].type).toBe('error');
+    expect(events[0]).toMatchObject({ code: 'spawn_failed' });
+    expect((events[0] as { readonly message: string }).message).toContain('拉起 aider 失败');
+    expect(events.some((event) => event.type === 'done')).toBe(false);
+  });
+});
 
 describe('adapter.buildArgs：角色级模型绑定 → CLI 模型旗标（task_254_02）', () => {
   test('claude：绑了模型 ⇒ --model <model>，旗标在 prompt / session 参数之前', () => {
