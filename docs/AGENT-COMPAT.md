@@ -595,7 +595,24 @@ interface AgentError {
    `src/app/__tests__/cli-transport-run-context-p0.test.ts`（7 例：缺席零影响 / receipt 形状 /
    runId 贯穿 / seq 递增 / prepare·launch·running·settling 相位 / 无受理不发 accepted）。
    UI 消费（accepted 不显示为完成）不在本刀，待后续任务接线。
-5. - [ ] 公布 Stratix MCP 实际版本与传输矩阵；保留 `task_result/list/wait` 为统一外部结果面。
+5. - [x] 公布 Stratix MCP 实际版本与传输矩阵；保留 `task_result/list/wait` 为统一外部结果面。
+   **进展（task_1797518246087_104 核验）**：能力已落地并逐条实证 —— ① **world_snapshot 的 server 段**：
+   `McpHost.serverIdentity` 可选端口（`stratix-gateway/mcp/types.ts:1179`）投影回执**顶层** `server` 段
+   （`build` / `started_at` / `tool_count` 三键），组合根取值器 `mcpServerIdentity`
+   （`stratix-gateway/index.ts:932`）由公共端点（`:1011`）与副驾端点（`:1080`）挂**同一个实例**（事实源 =
+   既有 `captureRuntimeIdentity`）；守卫 `mcp/__tests__/server-version.test.ts` **9 例全绿**（注入指纹跟随 /
+   回 git commit / 双缺回 null / 端口缺席不发键 / compact 后三键存活 / `tool_count` 恒等注册表 76 件）。
+   ② **外部结果面三件在册**：`stratix_task_result` / `stratix_task_list` / `stratix_task_wait`
+   （`mcp/tools/task.ts:2228` / `:2271` / `:2450`），真机 `tools/list` 实测 76 件且三件命中，result 动词
+   **唯一**（无第二个读结果面）。③ **SPEC 对照**：§5.6 三个发现口径（server 段 / initialize 的
+   `serverInfo` / `GET /api/health` 对照）与 §2.1 的 server 段描述、返回示例逐条对上实现；传输矩阵三视图
+   真机实测 = 主面 **76** 件 / 副驾 **60** 件 / worker stdio **10** 件（`mcp/worker.ts:38-53` 白名单逐项
+   十件，§2.0.3 亦写「十件」）。**实例偏差**：本机常驻服务（127.0.0.1:7724）build = `9cdb6560`
+   （master HEAD `befc4fb2` 的祖先 ⇒ build 落后 master），但该 build **已含** v1.76 的 server 段代码
+   ⇒ **server 段当前即已对外可见**（主面与副驾端点的 world_snapshot 实测均带三键），真正待下次重启才变的是
+   `build` 指纹本身；本次未重启任何服务。**遗留**：§5.6 传输矩阵表把 worker 件数写成「11 件」，与实现（10）
+   及 §2.0.3（「十件」）不符 —— 纯文档笔误，在本任务写范围（`docs/AGENT-COMPAT.md` + `reports/weak-model/**`）
+   之外，留待文档修订任务更正。
 6. - [x] Omarchy 只接公开探测与安装/登录入口；执行仍走受控 Adapter。
    **进展（task_1797444860067_17 核验）**：公开探测面已落 —— 探测词表 `omarchy`（installSource
    分类 `/usr/share/omarchy/`、`~/.local/share/omarchy/` 一族）+ 认证指示面登记
