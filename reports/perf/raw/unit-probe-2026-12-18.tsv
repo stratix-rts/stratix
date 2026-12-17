@@ -1,0 +1,23 @@
+== PROBE-BEFORE 2026-12-18T06:38:37,585861123+08:00 ==
+
+label	ts	health	est7724	est7725	mem_current_kb	mem_peak_kb	anon_kb	file_kb	kernel_kb	slab_kb	pids
+round1	1797547117	ok	4	0	1953332	2565316	629133312	1295327232	60289024	40412256	85
+sandbox_self_visible_rss_kb=12280  (探针自身进程树，单元账目含它，解读时需扣除)
+label	ts	health	est7724	est7725	mem_current_kb	mem_peak_kb	anon_kb	file_kb	kernel_kb	slab_kb	pids
+round2	1797547127	ok	4	0	1953944	2565316	629166080	1295327232	60448768	40413456	85
+sandbox_self_visible_rss_kb=12320  (探针自身进程树，单元账目含它，解读时需扣除)
+label	ts	health	est7724	est7725	mem_current_kb	mem_peak_kb	anon_kb	file_kb	kernel_kb	slab_kb	pids
+round3	1797547137	ok	4	0	1953860	2565316	629170176	1295327232	60444672	40446464	85
+sandbox_self_visible_rss_kb=12236  (探针自身进程树，单元账目含它，解读时需扣除)
+== PROBE-AFTER 2026-12-18T06:38:57,744940097+08:00 ==
+
+== PROBE-AFTER-FORMAL 2026-12-18T06:39:34,717152997+08:00 ==
+label	ts	health	est7724	est7725	mem_current_kb	mem_peak_kb	anon_kb	file_kb	kernel_kb	slab_kb	pids
+round4-after	1797547174	ok	4	0	3768668	3769496	2094215168	1295638528	452648960	393721832	102
+sandbox_self_visible_rss_kb=12224  (探针自身进程树，单元账目含它，解读时需扣除)
+label	ts	health	est7724	est7725	mem_current_kb	mem_peak_kb	anon_kb	file_kb	kernel_kb	slab_kb	pids
+round5	1797547185	ok	4	0	4217124	4343500	2508972032	1323884544	469168128	395832728	107
+sandbox_self_visible_rss_kb=12188  (探针自身进程树，单元账目含它，解读时需扣除)
+label	ts	health	est7724	est7725	mem_current_kb	mem_peak_kb	anon_kb	file_kb	kernel_kb	slab_kb	pids
+round6	1797547215	ok	2	0	2163364	4559540	463859712	1328197632	406814720	392832928	65
+sandbox_self_visible_rss_kb=12184  (探针自身进程树，单元账目含它，解读时需扣除)
