@@ -30,21 +30,47 @@
  * 环境变量：
  *   SAC_PY_SELFTEST_PYTHON   解释器可执行名（缺省 python3）
  *   SAC_PY_SELFTEST_TIMEOUT  单套件超时秒数（缺省 180）
+ *   STRATIX_DATA_DIR         报告缺省落点根：`<STRATIX_DATA_DIR>/artifacts/release-acceptance/`；
+ *                            未设 / 相对路径 / 不可写时回退 os.tmpdir()（task_1797502190252_3，
+ *                            运行产物绝不落仓库树 —— 实证旧缺省让 git status 被产物持续污染）
  *
  * 退出码：0 = 全绿；1 = 有红 / 超时；2 = 用法错误。
  */
 
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 
-/** 本脚本所在仓的根（报告默认落这里；--repo 只改被测树）。 */
+/** 本脚本所在仓的根（被测树缺省；--repo 只改被测树。报告缺省落点见 defaultArtifactRoot）。 */
 export const SELF_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** 收编 python 自测的目录（相对仓根）。 */
 export const SUITE_DIRS = ['scripts/tests', 'scripts/__tests__'];
+
+/**
+ * 报告缺省落点（task_1797502190252_3）：数据目录下 `artifacts/release-acceptance/`。
+ * 读 `STRATIX_DATA_DIR`（与引擎 runtime-paths 同源；必须是绝对路径，相对路径视为未设）；
+ * 未设时回退 `os.tmpdir()`；目录不可写（只读数据目录等）时同样回退 —— 无论哪条路，都不落仓库树。
+ * @param {Record<string, string | undefined>} [env] 环境变量（缺省 process.env）
+ * @param {string} [fallbackRoot] 回退根（测试注入用；缺省 os.tmpdir()）
+ * @returns {string} 缺省的报告目录绝对路径
+ */
+export function defaultArtifactRoot(env = process.env, fallbackRoot = os.tmpdir()) {
+  const dataDir = env.STRATIX_DATA_DIR;
+  if (dataDir && path.isAbsolute(dataDir)) {
+    const artifacts = path.join(dataDir, 'artifacts', 'release-acceptance');
+    try {
+      mkdirSync(artifacts, { recursive: true });
+      return artifacts;
+    } catch {
+      // 数据目录只读 / 路径被文件占用等 ⇒ 回退 tmpdir，不挡验收链。
+    }
+  }
+  return path.join(fallbackRoot, 'artifacts', 'release-acceptance');
+}
 
 /** 模块形态的判定依据：unittest.TestCase 型套件才跑 `python3 -m unittest <模块>`。 */
 const UNITTEST_MARK = 'unittest.TestCase';
@@ -67,7 +93,9 @@ const USAGE = `用法：
 
 参数：
   --repo <目录>        被测树根（缺省本脚本所在仓根）
-  --out <文件>         markdown 报告输出路径（缺省 reports/release-acceptance/python-selftests-<时间戳>.md）
+  --out <文件>         markdown 报告输出路径
+                       （缺省 <dataDir>/artifacts/release-acceptance/python-selftests-<时间戳>.md；
+                       dataDir = STRATIX_DATA_DIR，未设或不可写时回退 os.tmpdir()，不落仓库树）
   --json <文件>        JSON 报告输出路径（缺省与 --out 同目录同名 .json）
   --timeout-sec <秒>   单套件超时（缺省 180）
   --jobs <并发数>      并发跑的形态数（缺省 4；这些套件是等出来的，并发省墙钟不烧 CPU）
@@ -510,12 +538,20 @@ async function main() {
     }),
   };
 
+  const usingDefaultSink = !options.out || !options.json;
+  const defaultOutDir = usingDefaultSink ? defaultArtifactRoot() : null;
   const outPath = path.resolve(
-    options.out ?? path.join(SELF_ROOT, 'reports', 'release-acceptance', `python-selftests-${stamp()}.md`)
+    options.out ?? path.join(defaultOutDir, `python-selftests-${stamp()}.md`)
   );
   const jsonPath = path.resolve(
     options.json ?? outPath.replace(/\.md$/, '.json')
   );
+  if (usingDefaultSink) {
+    process.stdout.write(
+      `[python-selftest] 报告落点：${defaultOutDir}（数据目录 artifacts，task_1797502190252_3；` +
+        '未设/不可写 STRATIX_DATA_DIR 时回退 os.tmpdir()，不落仓库树）\n'
+    );
+  }
   mkdirSync(path.dirname(outPath), { recursive: true });
   mkdirSync(path.dirname(jsonPath), { recursive: true });
   writeFileSync(outPath, renderMarkdown(payload), 'utf8');
