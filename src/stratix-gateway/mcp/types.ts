@@ -1140,6 +1140,12 @@ export interface McpHost {
   readonly mergeDelivery?: (input: {
     readonly branch: string;
     readonly baseCommit: string;
+    /**
+     * 交付头提交（信封 workspace.headCommit）—— 透传给落盘侧做**同树幂等**判定
+     *   （@since task_1797523891956_9：交付头树 == 当前 HEAD 树 ⇒ already_merged）。
+     *   判定逻辑只在落盘侧一份，工具层只透传（不复制判定）。
+     */
+    readonly headCommit?: string | null;
   }) => Promise<DeliveryMergeReceipt>;
   /**
    * 发版部署口（@since task_1797327504494_37，v1.64）—— `stratix_release_deploy` 的唯一落点：

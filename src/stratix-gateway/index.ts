@@ -899,7 +899,11 @@ export async function startGatewayService(
   });
   // 端口窄口：host.mergeDelivery 只要「给分支与基线 → 回执」，node 的 isMerged 读口不进 host
   //   （那是 stratix_unmerged_deliveries 既有探针的职责 —— 血统判定只有一份）。
-  const mergeDelivery = (input: { readonly branch: string; readonly baseCommit: string }) =>
+  const mergeDelivery = (input: {
+    readonly branch: string;
+    readonly baseCommit: string;
+    readonly headCommit?: string | null;
+  }) =>
     mergeDeliveryNode.merge(input);
   // 发版部署口（@since task_1797332795253_52 · v1.64）：stratix_release_deploy 的生产实现 ——
   //   重启通道（读显式登记的 dev-processes.json，自己的 pid 永不杀）+ health.commit 预算核对。

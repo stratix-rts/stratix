@@ -226,6 +226,67 @@ describe('stratix_delivery_merge（§2.64 · 并回动作口）', () => {
     }));
   });
 
+  it('信封 workspace.headCommit 透传给合并端口（判定只在落盘侧一份，工具层不复制判定）', async () => {
+    const seen: Array<{ branch: string; baseCommit: string; headCommit?: string | null }> = [];
+    const host = makeHost({
+      taskResults: {
+        wait: async () => null,
+        get: async () => withPassedG2(makeEnvelope()),
+        list: async () => ({ tasks: [], nextCursor: null }),
+      },
+      mergeDelivery: async (input) => {
+        seen.push({ branch: input.branch, baseCommit: input.baseCommit, headCommit: input.headCommit });
+        return {
+          outcome: 'already_merged',
+          mergeCommit: null,
+          branch: input.branch,
+          baseCommit: input.baseCommit,
+          detail: '交付头树与当前 HEAD 树一致（同树，已并回）',
+          scene: null,
+        };
+      },
+    });
+    const data = await callData(deliveryMergeTool, host, { task_id: 'task_1' });
+    expect(seen).toEqual([{
+      branch: 'autopilot/task_1',
+      baseCommit: 'a'.repeat(40),
+      headCommit: 'b'.repeat(40),
+    }]);
+    expect(data).toEqual(expect.objectContaining({ status: 'already_merged', merge_commit: null }));
+    // 同树幂等也要进账本：outcome=already_merged（账本里不出现 merged）。
+    const audit = readJsonl(host.dataDir as string, DELIVERY_MERGES_AUDIT_FILE_NAME);
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toEqual(expect.objectContaining({ outcome: 'already_merged', mergeCommit: null }));
+  });
+
+  it('落盘侧回 failed（detached 守卫）⇒ illegal_transition，账本记 outcome=failed（不再出现 merged 行）', async () => {
+    const host = makeHost({
+      taskResults: {
+        wait: async () => null,
+        get: async () => withPassedG2(makeEnvelope()),
+        list: async () => ({ tasks: [], nextCursor: null }),
+      },
+      mergeDelivery: async (input) => ({
+        outcome: 'failed',
+        mergeCommit: null,
+        branch: input.branch,
+        baseCommit: input.baseCommit,
+        detail: 'HEAD 不在分支上（detached at 855ffa74），现场不清洗',
+        scene: '/tmp/scene/detached',
+      }),
+    });
+    await expect(deliveryMergeTool.handler({ task_id: 'task_1' }, host)).rejects.toMatchObject({
+      code: 'illegal_transition',
+      retryable: false,
+      details: expect.objectContaining({ task_id: 'task_1', scene: '/tmp/scene/detached' }),
+    });
+    const audit = readJsonl(host.dataDir as string, DELIVERY_MERGES_AUDIT_FILE_NAME);
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toEqual(expect.objectContaining({ outcome: 'failed', mergeCommit: null }));
+    // 「merged 但无引用指向」的组合从此不出现：账本里既没有 merged 行，也没有 mergeCommit。
+    expect(audit.some((row) => row.outcome === 'merged')).toBe(false);
+  });
+
   it('G2 证据不足（g2.status=failed）⇒ illegal_transition 拒收，零 git 动作、零审计', async () => {
     let mergeCalls = 0;
     const host = makeHost({

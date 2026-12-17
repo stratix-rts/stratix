@@ -432,6 +432,12 @@ const serializedMerge = serializer(async (
   const workspace = envelope.workspace as JsonRecord | null | undefined;
   const branch = typeof workspace?.branch === 'string' && workspace.branch.length > 0 ? workspace.branch : null;
   const baseCommit = typeof workspace?.baseCommit === 'string' && workspace.baseCommit.length > 0 ? workspace.baseCommit : null;
+  // 交付头提交（@since task_1797523891956_9）—— 透传给落盘侧做**同树幂等**判定
+  //   （交付头树 == 当前 HEAD 树 ⇒ already_merged，不产同树的空合并提交）。
+  //   判定逻辑只在落盘侧一份 —— 工具层只做信封取值与错误信封映射，不复制判定。
+  const headCommit = typeof workspace?.headCommit === 'string' && workspace.headCommit.length > 0
+    ? workspace.headCommit
+    : null;
   if (!branch || !baseCommit) {
     throw new McpToolError('illegal_transition', `任务 ${taskId} 的信封里没有可判定的分支与基线提交（workspace 段缺失）`, {
       hint: '用 stratix_task_result 看这条任务的 workspace 段；没有 workspace 就没有「并回」可言',
@@ -446,7 +452,7 @@ const serializedMerge = serializer(async (
   // 审计 actor = **过鉴权的那个身份**（@since task_1797399499333_14）：入参给了 driver 就是它，
   //   没给就是端点缺省身份 —— 留痕要看出是谁并的，不能只记端点。
   const actor = driver;
-  const receipt = await mergePort({ branch, baseCommit });
+  const receipt = await mergePort({ branch, baseCommit, headCommit });
   await recordMergeAudit(host, {
     kind: 'delivery_merge',
     at: Date.now(),
@@ -492,8 +498,9 @@ export const deliveryMergeTool: ToolSpec = {
   description: [
     '把一条已交付任务的分支并回基线（git merge --no-ff）：先核对信封里的 G2 门禁证据（status=passed 且 verification 有 exitCode=0 的记录），过了才真正动手 —— 证据不足就拒收，绝不并没验过的交付。',
     '何时用：任务 completed、交付门禁已过、要把成果收进主线时（编排链的收尾步）；何时不用：任务还在跑或刚失败（先 stratix_task_result 看证据）、门禁证据缺失或未过（那是 illegal_transition，要先补验）、或只是想看并没并回（用 stratix_unmerged_deliveries 只读清单）。',
-    '怎么用：task_id 必填；working tree 不干净（有未提交改动）会回 status=dirty_tree 拒收 —— 先处理现场再来；已并回回 status=already_merged（幂等回执，动作不重发）。',
+    '怎么用：task_id 必填；working tree 不干净（有未提交改动）会回 status=dirty_tree 拒收 —— 先处理现场再来；已并回回 status=already_merged（幂等回执，动作不重发）；交付内容已在基线里（交付头树与当前 HEAD 树同树）也回 already_merged（不产同树的空合并提交）。',
     '边界：只在 working tree 干净时动手 —— 绝不 stash / checkout / reset 别人的现场；不 push、不改引用、不重写历史；合并失败的现场（冲突 / 未合并路径）原样保留，错误信封带 detail + scene（现场目录），人工接手后重试；同一时刻只放一个合并进仓（进程内串行化）。',
+    '边界二（@since task_1797523891956_9）：HEAD 不在分支上（detached，发版部署后的项目根就是）⇒ 直接拒收（不产没有引用指向的孤儿合并提交）；同树（交付头树 == 当前 HEAD 树）⇒ already_merged 幂等。',
     '鉴权：与 stratix_task_assign 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 driver_not_active（不可重试；身份取「driver 入参 → 端点的缺省 driver」，都没给按公共端点 external:mcp 算；审计行的 actor 就是过鉴权的那个身份）；任务信封不在当前副本作用域（instance 对不上）按 task_not_found 拒收。',
     '错误：driver_not_active（当前端点不是活跃 driver）/ task_not_found（没有这条任务，或它不在当前副本作用域）/ illegal_transition（任务没跑完 / 门禁证据不足 / 信封缺 workspace / 合并失败 —— 现场保留）/ invalid_arguments（task_id 缺失）/ internal_error（本进程没有合并端口或任务结果读口 —— stdio 等宿主）。',
   ].join('\n'),
