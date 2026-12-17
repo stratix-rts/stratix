@@ -532,6 +532,21 @@ export interface SpawnOptions {
    */
   readonly idleTimeoutMs?: number;
   /**
+   * **冷启动宽限**（ms，@since task_1797483518554_3）—— 首 token 还没出来的冷启动窗内，
+   * 空闲看门狗**不判死**（「挂载中 ≠ 死亡」）。
+   *
+   * 口径：
+   *   - 缺省 / 非正数 = **不启用** ⇒ 看门狗判死口径与本字段引入前**逐字一致**
+   *     （增强缺席 = 零行为变更，与 `workspace` / `onIdleCheck` 同一条既有先例）；
+   *   - 启用后：**首 token 之前**的静默不判死；窗口是**绝对有界**的
+   *     （从 spawn 时刻算起），窗口一过 ⇒ 看门狗口径原样恢复（豁免上限照常生效）；
+   *   - 只放宽「冷启动这一段」，**不放宽**「真挂死」—— 窗口内也不许无限续。
+   *
+   * why 放传输层：宽限是**这一轮 spawn** 的事实（谁在派、派给谁），
+   *   判死裁决归 runtime 的空闲看门狗（见 runtime.ts 的冷启动宽限段）。
+   */
+  readonly coldStartGraceMs?: number;
+  /**
    * 输出事件预算：最多上送多少条非终态 TransportEvent；缺省 / 非正数 = 不限。
    * 采用事件数而不是 token 数，七家 CLI 无需各自估算 token，语义可测且一致。
    */
@@ -678,6 +693,21 @@ export interface IdleCheckInfo {
    *   没有这一段，运维在会话面只看到 `exempt`，分不清是哪一类免的。
    */
   readonly liveness?: LivenessReceipt;
+  /**
+   * **冷启动中**（@since task_1797483518554_3）—— 这一拍不判死是因为**还在挂载**
+   * （首 token 还没出来），不是因为「探活判活」。
+   *
+   * 口径：**可选字段**（老消费方零影响）；只在冷启动宽限窗内为 true。
+   * why 需要它：`exempt` 有两类原因（R2 的活子进程 / 探活判活 / 冷启动挂载中）——
+   *   没有这一段，运维在会话面分不清「它在挂载」与「它在干活」。
+   *
+   * ⚠️ 「warming」**只是显示语义**（日志 / 事件字段）—— **不新增任务相位取值**。
+   */
+  readonly warming?: boolean;
+  /**
+   * 冷启动宽限窗的**剩余时长**（ms，@since task_1797483518554_3）—— 仅在 `warming` 为 true 时带。
+   */
+  readonly coldStartRemainingMs?: number;
 }
 
 // ============================================================================

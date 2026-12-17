@@ -1585,6 +1585,33 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     let lastOutputAt: number | null = null;
 
     /**
+     * **首 token 到了没有**（@since task_1797483518554_3）—— 冷启动宽限窗的判据。
+     *
+     * 口径：只有**真实输出**（stdout 有非空行）才置真；初始化那次记账**不算**
+     *   （初始化只是落第一个静默锚点，那时还没有任何输出）。
+     *
+     * why 需要它：「挂载中 ≠ 死亡」—— 本地模型端点冷启动期间**一个字节都不吐**，
+     *   看门狗按静默判死就是误杀（千问车道连续判死的根因）。
+     *   首 token 一到 ⇒ 冷启动结束 ⇒ 宽限窗立即失效，看门狗口径原样恢复。
+     */
+    let sawFirstOutput = false;
+
+    /**
+     * **冷启动宽限窗的剩余时长**（ms；@since task_1797483518554_3）——
+     *   null = 不在宽限窗内（没配 / 已经有首 token / 窗口已过）。
+     *
+     * 口径：窗口从 **spawn 时刻**（`startedAt`）起算，**绝对有界** ——
+     *   窗口一过 ⇒ 宽限不再生效（看门狗判死口径原样恢复，豁免上限照常兜底）。
+     */
+    const coldStartRemainingMs = (): number | null => {
+      const grace = effective.coldStartGraceMs;
+      if (grace === undefined || !Number.isFinite(grace) || grace <= 0) return null;
+      if (sawFirstOutput) return null;
+      const remaining = grace - (Date.now() - startedAt);
+      return remaining > 0 ? remaining : null;
+    };
+
+    /**
      * **连续豁免次数**（@since task_1797427668153_26 · R2 返修）——
      *   连续豁免到 {@link IDLE_EXEMPTION_MAX_CONSECUTIVE} 次后，下一次到点**强收**。
      * 何时归零：worker 有**输出活动**（noteOutputActivity）或**提交了成果**（git 活性路径）
@@ -1654,7 +1681,8 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
        */
       const reportIdleCheck = (
         action: 'exempt' | 'kill',
-        liveness?: LivenessAssessment
+        liveness?: LivenessAssessment,
+        warming?: { readonly remainingMs: number }
       ): void => {
         const hook = effective.onIdleCheck;
         if (hook === undefined) return;
@@ -1680,11 +1708,41 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
                     tiers: liveness.tiers,
                   },
                 }),
+            // 冷启动宽限标记（@since task_1797483518554_3）—— **可选段**：
+            //   这一拍不判死是因为「还在挂载」（warming），不是「探活判活」。
+            ...(warming === undefined
+              ? {}
+              : { warming: true, coldStartRemainingMs: warming.remainingMs }),
           });
         } catch (error) {
           logger(`[cli-transport] 空闲看门狗回执钩子抛错（忽略，不改裁决）：${describe(error)}`);
         }
       };
+      // —— 冷启动宽限（warming · @since task_1797483518554_3）——
+      //   **挂载中 ≠ 死亡**：首 token 还没出来的冷启动窗内，本拍**不判死**。
+      //   口径（门禁：**真挂死必须按时杀**，本段绝不放宽）：
+      //     - 宽限窗**绝对有界**（从 spawn 时刻算起）⇒ 窗一过，本段不再生效，
+      //       判死口径原样恢复（探活双条件 + 豁免上限照常生效）；
+      //     - 窗内**只顺延不杀**，但**记账照旧**（连续豁免 +1 / 顺延起点落账）——
+      //       窗内的顺延不比原口径更宽（豁免上限在窗后立即生效）；
+      //     - 「warming」只是**显示语义**（日志行 + 回执字段），**不新增任务相位取值**。
+      const graceRemaining = coldStartRemainingMs();
+      if (graceRemaining !== null) {
+        const silenceMs = lastOutputAt === null ? 0 : Date.now() - lastOutputAt;
+        logger(
+          `[cli-transport] idle ${effective.idleTimeoutMs}ms 到点：冷启动宽限窗内（warming）—— ` +
+            `首 token 还没出来（挂载中 ≠ 死亡），本拍不判死` +
+            `（宽限窗剩余 ${Math.round(graceRemaining)}ms；累计静默 ${Math.round(silenceMs)}ms）`
+        );
+        reportIdleCheck('exempt', undefined, { remainingMs: graceRemaining });
+        // 顺延记账（复用现行探活豁免记账口径）：连续次数 +1；顺延起点落账。
+        idleExemptStreak += 1;
+        if (idleDeferralStartedAt === null) idleDeferralStartedAt = Date.now();
+        // 下一拍**对齐到宽限窗末尾**（取「一个整窗」与「宽限剩余」的较小者）
+        //   ⇒ 窗内每整窗一拍都有 warming 回执，窗一过立刻回到既有判死口径。
+        restartIdleWindow(Math.min(effective.idleTimeoutMs ?? 0, graceRemaining));
+        return;
+      }
       /**
        * —— git 提交活性（@since task_1797277180972_7）——
        *   挂载任务的工作区段里带着**派单基点**（baseCommit）；判死**之前**读一次
@@ -1876,8 +1934,13 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       terminate('idle_timeout');
     };
 
-    /** 只重启 idle 定时窗，**不动**静默记账（豁免顺延专用；输出活动走 noteOutputActivity）。 */
-    const restartIdleWindow = (): void => {
+    /**
+     * 只重启 idle 定时窗，**不动**静默记账（豁免顺延专用；输出活动走 noteOutputActivity）。
+     *
+     * @param delayOverride 到期点覆盖（ms）—— 冷启动宽限那一路用它把下一拍**对齐到宽限窗末尾**
+     *   （否则「窗口内每整窗一拍」会把总时长拖过窗口一点点）。
+     */
+    const restartIdleWindow = (delayOverride?: number): void => {
       if (idleTimer !== undefined) clearTimeout(idleTimer);
       idleTimer = undefined;
       extendExitDrain();
@@ -1888,13 +1951,16 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         effective.idleTimeoutMs > 0
       ) {
         idleEverArmed = true;
-        idleTimer = setTimeout(onIdleDeadline, effective.idleTimeoutMs);
+        idleTimer = setTimeout(onIdleDeadline, delayOverride ?? effective.idleTimeoutMs);
       }
     };
 
-    const noteOutputActivity = (): void => {
+    const noteOutputActivity = (markFirstOutput = false): void => {
       // 输出活动 = 静默的终点：先把上一段静默关账，再重启计时窗（@since task_1797208582527_41）。
       if (terminateReason === null && !processHasExited) lastOutputAt = Date.now();
+      // 首 token 到了 ⇒ 冷启动宽限窗立即失效（@since task_1797483518554_3）。
+      //   只有**真实输出**才置真；初始化那次记账（无参调用）不算首 token。
+      if (markFirstOutput) sawFirstOutput = true;
       // 输出活动 = 「它还活着」的正面证据 ⇒ 连续豁免计数与顺延起点归零
       // （@since task_1797427668153_26 · R2 返修）。
       idleExemptStreak = 0;
@@ -2041,7 +2107,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         for await (const line of stdoutLines) {
           sawStdoutOutput = true;
           if (line.trim().length === 0) continue;
-          noteOutputActivity();
+          noteOutputActivity(true);
           deathOutput.push(line, 'stdout'); // 死前输出（@since task_1797237493981_51）
           // —— 重试通知诊断（@since mission_1796622577507_9）——
           //   只在 jsonl 模式（逐行才有「通知」这一说）、只对 isRetryNotice 判真的行、每行至多一次。
@@ -2071,7 +2137,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         const chunks: string[] = [];
         for await (const line of stdoutLines) {
           sawStdoutOutput = true;
-          if (line.trim().length > 0) noteOutputActivity();
+          if (line.trim().length > 0) noteOutputActivity(true);
           deathOutput.push(line, 'stdout'); // 死前输出（@since task_1797237493981_51）
           chunks.push(line);
         }
