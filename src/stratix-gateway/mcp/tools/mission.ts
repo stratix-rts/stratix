@@ -80,6 +80,7 @@ import {
   GATE_DEPENDENCY_NOT_PASSED,
   isTerminalTaskStatus,
   MAX_MISSION_LABELS,
+  missionCancelAuditNote,
   type MissionDuplicateDeliveredTask,
   type MissionGateDependencyOptions,
   type MissionTokenBudget,
@@ -2772,6 +2773,14 @@ export const missionCancelTool: ToolSpec = {
       );
     }
 
+    // 取消审计链（@since task_1797480260230_14）：放弃出口（mission.cancel）取消前先落一条
+    //   检查点 —— 来源 + 原因 + 时间戳（检查点本体携带）+ 操作者，事后能追「谁为什么叫停」。
+    //   缺省原因口径：调用方没带 reason ⇒ 补默认来源标注（不拒绝 —— 入口硬拒打死不了连坐链，
+    //   但会把放弃出口堵死；治理文档口径 B）。撤掉路径（mission.remove）不产生 cancelled 相位，
+    //   不在取消审计链的范围里。dispatch 与回执共用同一行文案（口径只有一份）。
+    const auditNote = abandoning ? missionCancelAuditNote({ source: 'mission-cancel', reason }) : null;
+    if (auditNote) host.dispatchCommand({ type: 'mission.checkpoint', missionId, note: auditNote });
+
     // 只发命令，能不能成由 core 裁决（撤掉 = canRemoveMission；放弃 = mission.cancel 的相位迁移）。
     host.dispatchCommand(
       abandoning ? { type: 'mission.cancel', missionId } : { type: 'mission.remove', missionId }
@@ -3041,6 +3050,14 @@ export const missionHaltTool: ToolSpec = {
         minLength: 1,
         description: '编组任务 id（见 stratix_mission_status）。',
       },
+      reason: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 200,
+        description:
+          '叫停原因（一句话）：落进取消审计链（检查点），回执带出 ⇒ 事后可追「谁为什么叫停」；'
+          + '缺省按默认来源标注留痕（不拒绝 —— 叫停是治理出口，不能因为没写原因就关掉）。',
+      },
     },
     required: ['mission_id'],
     additionalProperties: false,
@@ -3077,6 +3094,15 @@ export const missionHaltTool: ToolSpec = {
     // 挂载任务快照（叫停**不停**它们 —— 事实要说出来，别让调用方以为整棵树都停了）。
     const mounted = mountedTaskState(world, missionId);
 
+    // 叫停原因：审计链与回执共用（口径只有一份）。缺省 = 默认来源标注（治理口径 B）。
+    const reason = optionalString(args, 'reason');
+    // 取消审计链（@since task_1797480260230_14）：叫停取消前先落一条检查点 ——
+    //   来源 + 原因 + 时间戳（检查点本体携带）+ 操作者。先记后取消：检查点只在非终态可追加
+    //   （appendMissionCheckpoint 对终态静默拒），上面已用 mission_terminal 把终态挡在前面，
+    //   记上 ⇒ 编组必是非终态 ⇒ 随后的 cancel 必然落地，不留孤账。
+    const auditNote = missionCancelAuditNote({ source: 'mission-halt', reason });
+    host.dispatchCommand({ type: 'mission.checkpoint', missionId, note: auditNote });
+
     // 只发命令：能不能成由 core 裁决（mission.cancel 的相位迁移）。
     host.dispatchCommand({ type: 'mission.cancel', missionId });
 
@@ -3101,6 +3127,7 @@ export const missionHaltTool: ToolSpec = {
         previous_phase: before.phase,
         phase: after.phase,
         halted: true,
+        audit: auditNote,
         mounted_tasks: {
           total: mounted.total,
           active: mounted.active.map((item) => ({ id: item.id, status: item.status })),

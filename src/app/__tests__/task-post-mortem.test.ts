@@ -324,7 +324,15 @@ describe('D1｜task-service 的验尸门禁触发面', () => {
     expect(run.output).not.toContain('cli_crash_but_gates_green');
     // 真门禁红 ⇒ 连坐语义不动：编组仍 cancelled。
     expect(run.missionPhase).toBe('cancelled');
-    expect(run.missionNotes).toHaveLength(0);
+    // 取消审计链（@since task_1797480260230_14）：failed 连坐 ⇒ 落一条 task-failed 来源的
+    // 默认标注（原因缺省按默认口径补、操作者恒为 driver）。
+    // 注意这条**不是**「改判标注」—— 改判标注（cli_crash_but_gates_green）仍为 0 条。
+    expect(run.missionNotes).toHaveLength(1);
+    expect(run.missionNotes[0]).toContain('来源=task-failed');
+    expect(run.missionNotes[0]).toContain('连坐中止');
+    expect(run.missionNotes[0]).toContain('默认标注');
+    expect(run.missionNotes[0]).toContain('操作者=driver');
+    expect(run.missionNotes[0]).not.toContain('cli_crash_but_gates_green');
   });
 
   test('崩溃 + 绿验尸但**交付为空** ⇒ 无标注，编组仍 cancelled', async () => {

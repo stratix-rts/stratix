@@ -313,6 +313,45 @@ export function missionBlocksTaskMount(phase: MissionPhase): boolean {
   return phase === 'pending';
 }
 
+// ============================================================================
+// 取消审计链（@since task_1797480260230_14）
+// ============================================================================
+
+/** 取消审计链的来源词表（与 docs/MISSION-GOVERNANCE.md「取消审计链口径」小节对齐）。 */
+export type MissionCancelAuditSource = 'task-failed' | 'mission-cancel' | 'mission-halt';
+
+/** 取消审计正文的最小输入：来源必带；原因 / 任务 id 缺省按默认标注落痕。 */
+export interface MissionCancelAuditNoteInput {
+  /** 取消来源：连坐自动中止 / 放弃出口 / 叫停出口。 */
+  readonly source: MissionCancelAuditSource;
+  /** 人类可读原因；缺省（或空白）⇒ 默认来源标注（不拒绝 —— 见治理文档口径）。 */
+  readonly reason?: string;
+  /** 触发取消的角色任务 id（连坐路径点名它）；无 ⇒ `-`。 */
+  readonly taskId?: string;
+}
+
+/**
+ * 编组任务**取消审计链**的检查点正文 —— 口径只有一份。
+ *
+ * why 进 task-engine：取消审计链有三个入口（failed 连坐 / stratix_mission_cancel 放弃 /
+ * stratix_mission_halt 叫停），落痕正文必须逐字同构；放在相位机同一文件，
+ * 让「取消怎么记账」与「取消是什么相位」共享一份真相源。调用方在**取消前**把它
+ * 写进 checkpoints 账（appendMissionCheckpoint 对终态静默拒 ⇒ 次序不可颠倒）。
+ *
+ * 时间戳不进正文：检查点本体是 `{at, note}`，core 盖章 —— 正文再写一遍就是第二个真相源。
+ * 操作者恒为 `driver`：本仓系统侧唯一操作者（与 Notice source 同口径）。
+ *
+ * 缺省原因口径（「补默认来源标注」）：调用方没带原因**不拒绝** —— 入口硬拒会把
+ * failed 连坐这条自动中止链打死，也会堵死放弃 / 叫停出口；落默认标注留痕。
+ */
+export function missionCancelAuditNote(input: MissionCancelAuditNoteInput): string {
+  const reason = input.reason?.trim();
+  const taskId = input.taskId?.trim();
+  return `取消（cancelled）：来源=${input.source}；`
+    + `原因=${reason ? reason : '未提供原因（默认标注：调用方未携带）'}；`
+    + `任务=${taskId ? taskId : '-'}；操作者=driver`;
+}
+
 export function normalizeBrief(brief: MissionBrief | undefined): MissionBrief | undefined {
   if (!brief) return undefined;
   const next: { -readonly [K in keyof MissionBrief]?: string } = {};

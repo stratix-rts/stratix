@@ -52,9 +52,11 @@
 
 import {
   CLI_CRASH_BUT_GATES_GREEN,
+  missionCancelAuditNote,
   missionDispositionForTaskFailure,
   taskFailureCode,
   type CliCrashButGatesGreen,
+  type MissionView,
 } from '@stratix/task-engine';
 
 import {
@@ -427,7 +429,7 @@ export function settleMissionFromTaskReport(
     report.status === 'completed'
       ? deps.mission.settleMission(missionId)
       : report.status === 'failed'
-        ? deps.mission.cancelMission(missionId)
+        ? cancelMissionWithAudit(deps, missionId, report)
         : null;
 
   if (!settled) {
@@ -441,4 +443,46 @@ export function settleMissionFromTaskReport(
   }
 
   return { kind: 'settled', missionId, phase: settled.phase };
+}
+
+/**
+ * failed 连坐的**入口侧审计**（@since task_1797480260230_14）—— 补齐取消审计链。
+ *
+ * what：连坐取消前先在编组任务上记一条检查点（来源 + 原因 + 分类码 + 触发任务 + 操作者），
+ *   再照旧调 core 的 cancelMission。时间戳由检查点本体携带（`{at, note}`，core 盖章）。
+ *
+ * why 只落检查点不落事件：MCP / world-sync 面没有独立的 mission 事件流查询工具
+ *   （world-sync 只做 core WorldEvent 同名转发），checkpoints 已是 append-only 账、
+ *   stratix_mission_status 单条回显全量 —— 介质选它（core 契约零改动）。
+ *
+ * why「先记后取消」：appendMissionCheckpoint 对终态静默拒 —— 取消之后就没地方记了。
+ *   两笔都是同步 store 写入（同一拍，无交错窗口）：检查点记上 ⇒ 编组必是非终态
+ *   ⇒ 随后的 cancel 必然落地，检查点不会成为无因的孤账。
+ *
+ * 缺省原因口径：failed 连坐是系统自动裁决，任务回报不携带人类可读的取消原因
+ *   ⇒ 按 docs/MISSION-GOVERNANCE.md 的「补默认来源标注」口径落痕（写明是系统裁决），
+ *   不拒绝、不追问 —— 入口硬拒会把这条自动中止链打死（mission_1796617843257_126 的语义）。
+ *
+ * 到达条件：failed 回报走到这里时，例外档（hold / awaiting_review / reassign /
+ * channel_transient）都已提前返回 —— 本函数只承接「无例外」的连坐路径，不复检分类码。
+ *
+ * @returns cancelMission 的返回值（null = 连坐没发生：已终态 / 名册里没了），语义不变。
+ */
+function cancelMissionWithAudit(
+  deps: MissionReportDeps,
+  missionId: string,
+  report: MissionReportInput,
+): MissionView | null {
+  const taskId = report.taskId;
+  const failureCode = taskFailureCode({ status: 'failed', output: report.output ?? '' });
+  deps.mission.checkpointMission(
+    missionId,
+    missionCancelAuditNote({
+      source: 'task-failed',
+      taskId,
+      reason: `挂载任务 ${taskId} failed 连坐中止（系统自动裁决，默认标注`
+        + `${failureCode ? `，分类码=${failureCode}` : ''}；回报未携带人类可读原因）`,
+    }),
+  );
+  return deps.mission.cancelMission(missionId);
 }

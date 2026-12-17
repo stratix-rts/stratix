@@ -124,7 +124,11 @@ describe('stratix_mission_cancel × 派单在途占位（task_1797043642850_4 �
     // 解除后：0 挂载 ⇒ 真实结清 ⇒ 照常放行（占位不改变结清语义，只堵在途窗口）。
     const result = await missionCancelTool.handler({ mission_id: missionId }, host);
     const data = (result.structuredContent as { ok: boolean; data: Record<string, unknown> }).data;
-    expect(dispatched).toEqual([{ type: 'mission.cancel', missionId }]);
+    // 取消审计链（task_1797480260230_14）：解除占位后放行 —— 先派 mission.checkpoint（审计正文），再派 mission.cancel。
+    expect(dispatched).toEqual([
+      { type: 'mission.checkpoint', missionId, note: expect.stringContaining('来源=mission-cancel') },
+      { type: 'mission.cancel', missionId },
+    ]);
     expect(data).toMatchObject({
       mission_id: missionId,
       previous_phase: 'running',
@@ -201,7 +205,12 @@ describe('stratix_mission_cancel × 派单在途占位（task_1797043642850_4 �
       mounted_tasks: { total: 1, active: 0 },
     });
     // capture 只记 MCP 工具的派发：task.cancel 是直接发总线（真路径收尾挂载），不进 capture。
-    expect(dispatched.map((command) => command.type)).toEqual(['task.assign', 'mission.cancel']);
+    // 取消审计链（task_1797480260230_14）：放行路径先派 mission.checkpoint（审计正文）再派 mission.cancel。
+    expect(dispatched.map((command) => command.type)).toEqual([
+      'task.assign',
+      'mission.checkpoint',
+      'mission.cancel',
+    ]);
     expect(phaseOf(missionId)).toBe('cancelled');
   });
 
