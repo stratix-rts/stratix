@@ -56,14 +56,16 @@ import {
   type CliAdapterOptions,
   type DshModelEndpoint,
   type DshRunner,
+  type LaneIdleProfileResolver,
 } from '../../app/services/cli-transport';
+import { laneOf } from '../../app/services/cli-transport/lane-warmup';
 import type { SpawnOptions, TransportEvent } from '../../app/services/cli-transport/transport';
 import type { GoalPumpHooks } from '../../app/services/goal-service';
 import { createNodeTaskContinuationStore } from '../../app/services/persistence/task-continuation-store-node';
 import { createNodeRateLimitBreakerPersistence } from '../../app/services/rate-limit-breaker-store-node';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
-import { createTaskService } from '../../app/services/task-service';
+import { LANE_TABLE, createTaskService } from '../../app/services/task-service';
 import type { TaskService, TaskServiceDeps, TaskTransportFactory, TaskTransportPort } from '../../app/services/task-service';
 import { createNodeTaskWorkspaceLifecycle } from '../../app/services/task-workspace-lifecycle-node';
 import type { CoreStore } from '../../core/store';
@@ -114,6 +116,27 @@ export interface NodeCliTransportFactoryOptions {
   readonly adapterOptions?: CliAdapterOptions;
   /** 日志口（cli-transport 的运行日志；缺省静默）。 */
   readonly logger?: (line: string) => void;
+  /**
+   * 车道画像解析口（可选显式注入，单测 / 调用方覆盖用）。
+   * 缺省 = {@link laneProfileForKind} 按 LANE_TABLE 查本 kind 的豁免预算 ——
+   * 生产路径不传也已接上（开关在车道表的行上，不在装配点）。
+   */
+  readonly laneIdleProfileFor?: LaneIdleProfileResolver;
+}
+
+/**
+ * 车道画像装配 helper（@since task_1797497568569_1）：agent 种类 → 该 kind 的豁免预算解析口。
+ *
+ * why 柯里化（kind 在工厂边界捕获）而不是进 options：SpawnOptions 是传输层词汇表（不许扩键），
+ *   resolver 只拿得到 spawn options ⇒ kind 只能在**装配点**闭包住。model 缺省按 null
+ *   （laneOf 对缺 model 的 spawn 给不出预算 ⇒ 缺省体制，逐字节不变）；characterId 传 null
+ *   与表语义等价（LANE_TABLE 唯一行没有 characterIds 约束）。
+ * 命中与否由 LANE_TABLE 的行说了算（现只有 openclaw × qwen 一行）—— 键缺省不设 = 行为不变，
+ *   所以装配点自身永远安全注入，不必按 kind 分支。
+ */
+export function laneProfileForKind(kind: AgentKind): LaneIdleProfileResolver {
+  return (options) =>
+    laneOf({ agentKind: kind, model: options.model ?? null, characterId: null }, LANE_TABLE)?.idleExemptionBudgetMs;
 }
 
 // ============================================================================
@@ -175,6 +198,10 @@ export function createNodeCliTransportFactory(
     const transport = createTransportFor(kind, options.adapterOptions ?? {}, {
       factory: createNodeProcessFactory({ pidNamespace: true }),
       logger: options.logger,
+      // 车道画像（@since task_1797497568569_1）：缺省按 LANE_TABLE 查本 kind 的豁免预算
+      //   （显式注入可覆盖）。表里没有的 kind（含全部流式通道与自定义段）laneOf 给不出
+      //   预算 ⇒ runtime 走缺省体制，行为逐字节不变；命中行（openclaw × qwen）才换车道体制。
+      laneIdleProfileFor: options.laneIdleProfileFor ?? laneProfileForKind(kind),
     });
     // claude-code 通道多一层包装（@since task_1797084849002_14）：
     //   ① 轻量/后台调用（标题 / 压缩 / 子代理）的模型**随主模型** —— 第三方端点下，

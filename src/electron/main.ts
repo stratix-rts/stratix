@@ -30,6 +30,7 @@ import {
   createTransportFor,
   createTransportForCustomAgent,
 } from '../app/services/cli-transport';
+import { laneProfileForKind } from '../stratix-gateway/service/task-execution';
 import { createNodeExec } from '../app/services/node-exec';
 // agent 健康事件表 IPC（@since v3.30，task_054）：DAO 与 game:saveHealthEvent 通道
 // （写入时机在渲染层 health-monitor，这里只做形状校验 + 落库；insert 内部自带建表兑底）。
@@ -891,6 +892,11 @@ export function setupIPC() {
             : createTransportFor(kind, {}, {
                 factory: processFactory,
                 logger: (line) => console.log(`[chat:${runId}] ${line}`),
+                // 车道画像（@since task_1797497568569_1）：内置段按 LANE_TABLE 注入豁免预算
+                //   解析口（kind 已过 isBindableAgentKind 校验）。表里没有的 kind laneOf 给不出
+                //   预算 ⇒ 缺省体制逐字节不变。上面的自定义段不注入：custom:<id> 不在静态
+                //   车道表内（custom 注册行与 LANE_TABLE 无交集，行为不变）。
+                laneIdleProfileFor: laneProfileForKind(kind),
               });
         for await (const event of transport.spawn(request.prompt, {
           sessionId: customId !== null ? null : (request.sessionId ?? null),
