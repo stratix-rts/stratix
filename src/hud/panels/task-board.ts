@@ -11,6 +11,10 @@
  *   画在四列之前。视图模型与重渲染签名只读复用 task-board-catalog 的 resolveMissionBacklog /
  *   missionBacklogSignature，不另算第二份状态；「确认」「撤掉」转成既有 HudCommand
  *   mission.confirm / mission.remove，能不能做由 core 裁决，面板不判。
+ * - 编组推进段（M2 G8）：pending 编组任务的**常显**推进卡（标题 / 相位 / 单位数）——
+ *   待办区默认折叠，一句话建队建出的编组（pending）在看板上就只剩一个计数，基地有单位而看板看不见推进。
+ *   视图模型只读复用 task-board-catalog 的 missionProgressRows（同一份 mission 列表），不动既有任务卡的
+ *   取数与渲染语义；没有 pending 编组时整段隐藏（零占位，看板逐字不变）。
  */
 
 import type { TaskResultEnvelope, TaskResultFile } from '../../app/services/task-result';
@@ -27,6 +31,8 @@ import {
   localFileHref,
   MISSION_BACKLOG_COLLAPSE_AT,
   missionBacklogSignature,
+  missionPhaseLabel,
+  missionProgressRows,
   resolveMissionBacklog,
   resolveTaskBoard,
   resolveTaskBoardFilter,
@@ -221,6 +227,28 @@ function renderBacklogRow(row: MissionBacklogRow, model: MissionBacklogModel): s
     <span class="backlog-status" data-role="backlog-status" title="${status}">${status}</span>
     <span class="time backlog-time" data-role="backlog-time">${escapeHtml(taskBoardTimeLabel(row.createdAt))}</span>
     <span class="backlog-actions">${confirm}<button type="button" class="action" data-action="backlog-cancel" data-mission-id="${missionId}" data-role="backlog-cancel" aria-label="撤掉 ${title}">撤掉</button></span>
+  </div>`;
+}
+
+/**
+ * 编组推进卡（M2 G8）：pending 编组任务的一张常显卡 —— 标题 / 相位 / 单位数 / 状态说明。
+ *
+ * why 独立于待办行：待办区默认折叠（K4），pending 的编组任务在看板上就只剩一个计数；
+ *   这张卡是「这条编组在推进」的常显落点（AGENT-LOOPS §5 M2「在基地/看板全程可见」）。
+ * why 事实全取自 mission 列表：标题 = 编组标题，相位 = 编组任务相位，单位数 = unitIds.length，
+ *   状态说明与待办行共用 backlogStatusText（同一份事实两处投影，不另写一份）。
+ * why 不带动作：确认 / 撤掉仍只在待办区（写面入口只有一处），推进卡只读。
+ */
+function renderMissionProgressCard(row: MissionBacklogRow, model: MissionBacklogModel): string {
+  const title = escapeHtml(row.title);
+  const phase = escapeHtml(missionPhaseLabel(row.phase));
+  const units = escapeHtml(`${row.unitCount} 个单位`);
+  const status = escapeHtml(backlogStatusText(row, model));
+  return `<div class="mission-progress-card" data-role="mission-progress-card" data-mission-id="${escapeHtml(row.missionId)}" data-mission-phase="${row.phase}" data-unit-count="${row.unitCount}">
+    <span class="mission-progress-title" data-role="mission-progress-title" title="${title}">${title}</span>
+    <span class="mission-progress-phase" data-role="mission-progress-phase" data-mission-phase="${row.phase}">${phase}</span>
+    <span class="mission-progress-units" data-role="mission-progress-units">${units}</span>
+    <span class="mission-progress-status" data-role="mission-progress-status">${status}</span>
   </div>`;
 }
 
@@ -669,6 +697,34 @@ export function defineTaskBoard(): typeof HTMLElement {
       }
     }
 
+    /**
+     * 编组推进段（M2 G8）：pending 编组任务的常显推进卡。
+     *
+     * why 常显：待办（编组任务）区默认折叠（K4）—— 一句话建队建出的编组（mission.create 带单位
+     *   ⇒ pending）在看板上就只剩一个计数，基地有单位、看板看不见推进（AGENT-LOOPS §5 M2 只到一半）。
+     * why 没有 pending 编组时整段隐藏（hidden + 空内容 ⇒ 零占位）：既有任务卡的渲染逐字不变。
+     * why 只读 mission 列表：推进卡的事实（标题 / 相位 / 单位数）全在 WorldState.missions 里，
+     *   与待办区共用同一份视图模型 resolveMissionBacklog，不另算第二份状态、不新增取数口。
+     */
+    private paintMissionProgress(): void {
+      const root = this.shadowRoot;
+      if (!root) return;
+      const section = root.querySelector<HTMLElement>('[data-role="mission-progress"]');
+      if (!section) return;
+      const model = resolveMissionBacklog(this._state);
+      const rows = missionProgressRows(model);
+      if (rows.length === 0) {
+        section.innerHTML = '';
+        section.hidden = true;
+        return;
+      }
+      section.hidden = false;
+      section.innerHTML = [
+        `<div class="small muted mission-progress-caption" data-role="mission-progress-caption"><span>编组推进</span><span class="count" data-role="mission-progress-count">${rows.length}</span></div>`,
+        `<div class="mission-progress-cards" data-role="mission-progress-cards">${rows.map((row) => renderMissionProgressCard(row, model)).join('')}</div>`,
+      ].join('');
+    }
+
     /** 待办区重渲染闸门：签名没变就不重画；待办集合变了就复位展开态（重新折叠）。 */
     private renderBacklog(): void {
       const signature = missionBacklogSignature(this._state);
@@ -883,6 +939,19 @@ export function defineTaskBoard(): typeof HTMLElement {
           /* 「展开全部」的住处（K3）：滚动盒下方的 backlog-foot，不在盒里；为空时整体不占位。K4：foot 自成一条底栏（上边线 + 四周内边距），不贴着被裁的半行。 */
           .backlog-foot { padding: var(--srf-spacing-xs); border-top: var(--srf-border-width) solid var(--srf-border); }
           .backlog-foot:empty { display: none; }
+          /* —— 编组推进段（M2 G8）：只追加，不动上面的既有规则 ——
+             pending 编组任务的常显推进卡（标题 / 相位 / 单位数）。
+             why 常显：待办区默认折叠（K4），pending 的编组任务在看板上就只剩一个计数 ⇒ 看不见推进。
+             why 没有编组时零占位：[hidden] 时不占位，看板逐字不变。 */
+          .mission-progress { display: grid; gap: var(--srf-spacing-xxs); margin-bottom: var(--srf-spacing-sm); }
+          .mission-progress[hidden] { display: none; }
+          .mission-progress-caption { display: flex; align-items: center; gap: var(--srf-spacing-xs); }
+          .mission-progress-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xxs); }
+          .mission-progress-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title phase" "units status"; column-gap: var(--srf-spacing-xs); row-gap: var(--srf-spacing-xxs); align-items: center; padding: var(--srf-spacing-xs) var(--srf-spacing-sm); border: var(--srf-border-width) solid var(--srf-border); border-left: 2px solid var(--srf-accent); border-radius: var(--srf-radius); background: var(--srf-panel-elevated); }
+          .mission-progress-card .mission-progress-title { grid-area: title; font-weight: var(--srf-font-weight-semibold); overflow-wrap: anywhere; }
+          .mission-progress-card .mission-progress-phase { grid-area: phase; justify-self: end; flex: none; white-space: nowrap; color: var(--srf-accent); border: var(--srf-border-width) solid var(--srf-accent); border-radius: var(--srf-radius-pill); padding: 0 var(--srf-spacing-xs); font-size: var(--srf-font-size-xs); }
+          .mission-progress-card .mission-progress-units { grid-area: units; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
+          .mission-progress-card .mission-progress-status { grid-area: status; justify-self: end; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
           /* 四列的标题：与上面的待办区分开（这一块是角色任务）。 */
           .columns-caption { padding: 0 var(--srf-spacing-xxs); }
           /* —— 折叠态（mission_1796617749565_88；只追加在既有规则之后）——
@@ -890,6 +959,7 @@ export function defineTaskBoard(): typeof HTMLElement {
              折叠钮在宽屏隐藏（display:none）⇒ 1440 既有布局逐项不变（不占位、不换行）。 */
           .toggle { display: none; }
           :host([collapsed]) .backlog,
+          :host([collapsed]) .mission-progress,
           :host([collapsed]) .filter-bar,
           :host([collapsed]) .columns-caption,
           :host([collapsed]) .columns { display: none; }
@@ -909,6 +979,7 @@ export function defineTaskBoard(): typeof HTMLElement {
           <div class="filter-bar" data-role="filter-bar" aria-label="筛选任务"></div>
           <div class="small muted" data-role="summary"></div>
           <div data-role="feedback"></div>
+          <section class="mission-progress" data-role="mission-progress" aria-label="编组推进" hidden></section>
           <details class="backlog" data-role="backlog">
             <summary class="backlog-summary"><span class="backlog-caret" data-role="backlog-caret" aria-hidden="true"></span><span class="column-summary"><span>待办（编组任务）</span><span class="count" data-role="backlog-count">0</span></span><span class="backlog-note small muted" data-role="backlog-note"></span></summary>
             <div class="backlog-rows" data-role="backlog-rows"></div>
@@ -998,6 +1069,7 @@ export function defineTaskBoard(): typeof HTMLElement {
           : this._error ? `<div class="error" data-role="error">${escapeHtml(this._error)}</div>` : '';
       }
       this.paintFilters();
+      this.paintMissionProgress();
       this.renderBacklog();
       const columns = root.querySelector('[data-role="columns"]');
       if (!columns) return;
@@ -1053,7 +1125,7 @@ export function defineTaskBoard(): typeof HTMLElement {
         group('agent', 'Agent', agentChips),
         group('status', '状态', statusChips),
         `<div class="filter-foot">
-          <span class="filter-note small muted" data-role="filter-note">只筛下方角色任务四列（不含待办的编组任务）</span>
+          <span class="filter-note small muted" data-role="filter-note">只筛下方角色任务四列（不含待办的编组任务与编组推进）</span>
           <button type="button" class="filter-clear" data-action="filter-clear" data-role="filter-clear"${active ? '' : ' disabled'}>清空筛选</button>
         </div>`,
       ].join('');
