@@ -496,12 +496,6 @@ function gitTrackedSrcFiles() {
   }
 }
 
-/** 统计某个目录前缀下的文件数。 */
-function countUnder(files, prefix) {
-  if (prefix === 'src') return files.length;
-  return files.filter((f) => f.startsWith(prefix + '/')).length;
-}
-
 /**
  * 找出 PLAN 表格没覆盖到的文件：既不在任何一行里，或只作为「有子行的父行」的直接子文件存在。
  * 例：src/app/README.md 落在 src/app 父行计数里，但 PLAN 的 src/app 子目录表没有它。
