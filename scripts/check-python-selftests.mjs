@@ -17,6 +17,12 @@
  *   · 判定：任一套件任一形态红 / 超时 ⇒ 整体红 ⇒ **退出码非零** ⇒ 验收链挡发版。
  *   · 可读报告：markdown + JSON 两份，逐套件记形态 / 命令 / 退出码 / 耗时 / 判定 / 输出尾行。
  *
+ * 取证契约（task_1797507663162_37 修）：红形态的失败明细**必须**带可取证输出 ——
+ * stderr 里的 unittest traceback 优先，其次 stdout；确实没产出任何输出时必须显式写
+ * 「无输出捕获」，不许出现静默空 ``` 块。
+ *   历史事故：渲染端读的是 payload 里并不存在的 run.output 字段（payload 只带 outputTail），
+ *   于是 JSON 里有完整 traceback、markdown 失败明细却全空 —— 取证链断在渲染层，不在捕获层。
+ *
  * 用法：
  *   node scripts/check-python-selftests.mjs [--repo <仓根>] [--out <md 报告>]
  *       [--json <json 报告>] [--timeout-sec <秒>] [--python <解释器>] [--jobs <并发数>]
@@ -31,6 +37,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 
 /** 本脚本所在仓的根（报告默认落这里；--repo 只改被测树）。 */
@@ -45,6 +52,15 @@ const UNITTEST_MARK = 'unittest.TestCase';
 /** 直跑形态标签 / 模块形态标签（报告与守卫用例都按这两个字面认）。 */
 export const FORM_DIRECT = '直跑';
 export const FORM_MODULE = '模块';
+
+/** 单形态 stdout / stderr 各自的捕获上限（字符）——防输出无界增长，超出部分丢弃并记 truncated。 */
+export const MAX_CAPTURE_CHARS = 200_000;
+
+/** 报告里每个失败形态展示的尾部行数（够装下 unittest traceback 全貌）。 */
+export const DEFAULT_TAIL_LINES = 40;
+
+/** 超时 SIGKILL 之后仍拿不到 close 事件时的强制结算宽限（毫秒）——验收链不许无限期挂死。 */
+const KILL_GRACE_MS = 3_000;
 
 const USAGE = `用法：
   node scripts/check-python-selftests.mjs [参数]
@@ -146,34 +162,81 @@ export function summarize(runs) {
  * 执行
  * ------------------------------------------------------------------ */
 
-/** 跑一条形态，返回 { rc, durationMs, timedOut, output }。 */
+/** 追加捕获内容并封顶（防无界增长）。 */
+function appendCapped(current, chunk, limit) {
+  const text = current + chunk;
+  if (text.length <= limit) return { text, truncated: false };
+  return { text: text.slice(0, limit), truncated: true };
+}
+
+/**
+ * 跑一条形态，返回 { rc, durationMs, timedOut, output, stdout, stderr, stdoutTruncated, stderrTruncated }。
+ *
+ * 捕获链要点（逐条自查过，task_1797507663162_37）：
+ *   · stdio 显式 ['ignore','pipe','pipe']：stdin 必须 ignore —— 默认管道既不读也不关，
+ *     子进程一旦读 stdin 就会一直挂到超时。
+ *   · stdout / stderr 分流捕获 + StringDecoder：多字节字符被 chunk 切开时不会变乱码。
+ *   · 结算只认 close 事件（close 在 stdio 流关闭之后才发 ⇒ 数据已收齐），
+ *     settled 闸门防 error/close 双触发重复结算。
+ *   · 超时 SIGKILL 后给 KILL_GRACE_MS 宽限强制结算：孙子进程若仍攥着管道写端，
+ *     close 可能迟迟不来 —— 宁可带差异早失败，不许整条验收链无限期挂死。
+ */
 export function runOne(run, timeoutMs, env) {
   return new Promise((resolve) => {
     const started = Date.now();
     let stdout = '';
     let stderr = '';
+    let stdoutTruncated = false;
+    let stderrTruncated = false;
     let timedOut = false;
     let settled = false;
-    const child = spawn(run.pythonBin, run.args, { cwd: run.cwd, env });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGKILL');
-    }, timeoutMs);
+    let killTimer = null;
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+    const child = spawn(run.pythonBin, run.args, {
+      cwd: run.cwd,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     const finish = (rc, output) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ rc, durationMs: Date.now() - started, timedOut, output });
+      if (killTimer) clearTimeout(killTimer);
+      resolve({
+        rc,
+        durationMs: Date.now() - started,
+        timedOut,
+        output,
+        stdout,
+        stderr,
+        stdoutTruncated,
+        stderrTruncated,
+      });
     };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+      killTimer = setTimeout(() => finish(124, `${stdout}${stderr}`.trimEnd()), KILL_GRACE_MS);
+    }, timeoutMs);
     child.stdout?.on('data', (chunk) => {
-      stdout += chunk;
+      const next = appendCapped(stdout, stdoutDecoder.write(chunk), MAX_CAPTURE_CHARS);
+      stdout = next.text;
+      stdoutTruncated = stdoutTruncated || next.truncated;
     });
     child.stderr?.on('data', (chunk) => {
-      stderr += chunk;
+      const next = appendCapped(stderr, stderrDecoder.write(chunk), MAX_CAPTURE_CHARS);
+      stderr = next.text;
+      stderrTruncated = stderrTruncated || next.truncated;
     });
-    child.on('error', (error) => finish(127, `${stdout}${stderr}${String(error?.message ?? error)}`.trimEnd()));
+    child.on('error', (error) =>
+      finish(127, `${stdout}${stderr}${String(error?.message ?? error)}`.trimEnd())
+    );
     child.on('close', (code) =>
-      finish(code === null ? (timedOut ? 124 : 1) : code, `${stdout}${stderr}`.trimEnd())
+      finish(
+        code === null ? (timedOut ? 124 : 1) : code,
+        `${stdout}${stdoutDecoder.end()}${stderr}${stderrDecoder.end()}`.trimEnd()
+      )
     );
   });
 }
@@ -200,6 +263,36 @@ export async function runAll(runs, jobs, timeoutMs, env, onResult) {
 function tail(text, lines) {
   const all = String(text ?? '').replace(/\s+$/, '').split('\n');
   return all.slice(Math.max(0, all.length - lines)).join('\n');
+}
+
+/**
+ * 代码块围栏：内容里含 ``` 时自动加长围栏，避免提前闭合把证据撑破。
+ */
+function fenceFor(text) {
+  const runs = String(text ?? '').match(/`+/g) ?? [];
+  const longest = runs.reduce((max, run) => Math.max(max, run.length), 0);
+  return '`'.repeat(Math.max(3, longest + 1));
+}
+
+/**
+ * 失败形态的取证文本（task_1797507663162_37 修）。
+ *
+ * 历史事故：这里读的是 run.output —— 而 payload 的 runs[] 只有 outputTail，没有 output，
+ * 于是 tail(undefined) 恒等于空串，markdown 失败明细永远是空 ``` 块（JSON 里却好端端
+ * 留着 traceback）。现在按「payload 里真实存在的字段」取：stderrTail → stdoutTail →
+ * outputTail → output（兼容旧 payload 形状），并显式区分两条流。
+ *
+ * @returns {string} 取证文本；空串 = 该形态确实没有任何输出（调用方须显式标注「无输出捕获」）。
+ */
+export function buildFailureEvidence(run, tailLines = DEFAULT_TAIL_LINES) {
+  const stderr = tail(run.stderrTail ?? run.stderr ?? '', tailLines).trim();
+  const stdout = tail(run.stdoutTail ?? run.stdout ?? '', tailLines).trim();
+  const combined = tail(run.outputTail ?? run.output ?? '', tailLines).trim();
+  const parts = [];
+  if (stderr) parts.push(`【stderr】\n${stderr}`);
+  if (stdout && stdout !== stderr) parts.push(`【stdout】\n${stdout}`);
+  if (!parts.length && combined) parts.push(combined);
+  return parts.join('\n\n');
 }
 
 /** 报告用的时间戳（文件名安全）。 */
@@ -275,10 +368,24 @@ export function renderMarkdown(payload) {
       lines.push('');
       lines.push(`- 命令：\`${run.command}\``);
       lines.push(`- 退出码：${run.rc}${run.timedOut ? '（超时）' : ''}`);
+      const bytes = run.outputBytes ?? {};
+      lines.push(
+        `- 输出字节：stdout ${bytes.stdout ?? 0} · stderr ${bytes.stderr ?? 0}` +
+          `${run.stdoutTruncated || run.stderrTruncated ? '（超出捕获上限，已截断）' : ''}`
+      );
       lines.push('');
-      lines.push('```');
-      lines.push(tail(run.output, payload.tailLines));
-      lines.push('```');
+      // 取证：读 payload 里真实存在的字段（stderrTail/stdoutTail/outputTail），
+      // 不再读不存在的 run.output —— 那是空代码块的根因。
+      const evidence = buildFailureEvidence(run, payload.tailLines ?? DEFAULT_TAIL_LINES);
+      if (evidence) {
+        const fence = fenceFor(evidence);
+        lines.push(fence);
+        lines.push(evidence);
+        lines.push(fence);
+      } else {
+        // 没输出就明说没输出，绝不留静默空块。
+        lines.push('（无输出捕获：该形态没有产出任何 stdout/stderr，无法取证。）');
+      }
       lines.push('');
     }
   } else {
@@ -314,7 +421,14 @@ async function main() {
   }
 
   const timeoutMs = options.timeoutSec * 1000;
-  const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONIOENCODING: 'utf-8' };
+  // PYTHONUNBUFFERED：管道下 python 默认块缓冲，超时 SIGKILL 会丢掉缓冲区里的输出 ——
+  // 无缓冲让 stdout/stderr 立刻落管道，红跑的取证更完整。
+  const env = {
+    ...process.env,
+    PYTHONDONTWRITEBYTECODE: '1',
+    PYTHONIOENCODING: 'utf-8',
+    PYTHONUNBUFFERED: '1',
+  };
   const runs = discoverRuns(repoRoot, options.python).map((run) => ({
     ...run,
     pythonBin: options.python,
@@ -359,25 +473,41 @@ async function main() {
     python: options.python,
     timeoutSec: options.timeoutSec,
     jobs: options.jobs,
-    tailLines: 12,
+    tailLines: DEFAULT_TAIL_LINES,
     summary: {
       ...summary,
       direct: executed.filter((run) => run.form === FORM_DIRECT && run.applicable).length,
       module: executed.filter((run) => run.form === FORM_MODULE && run.applicable).length,
     },
-    runs: executed.map((run) => ({
-      suiteDir: run.suiteDir,
-      fileName: run.fileName,
-      relPath: run.relPath,
-      form: run.form,
-      command: run.command,
-      applicable: run.applicable,
-      rc: run.rc,
-      durationMs: run.durationMs,
-      timedOut: run.timedOut,
-      status: run.status,
-      outputTail: tail(run.output, 12),
-    })),
+    runs: executed.map((run) => {
+      const stdoutText = run.stdout ?? '';
+      const stderrText = run.stderr ?? '';
+      return {
+        suiteDir: run.suiteDir,
+        fileName: run.fileName,
+        relPath: run.relPath,
+        form: run.form,
+        command: run.command,
+        applicable: run.applicable,
+        rc: run.rc,
+        durationMs: run.durationMs,
+        timedOut: run.timedOut,
+        status: run.status,
+        outputBytes: {
+          stdout: Buffer.byteLength(stdoutText, 'utf8'),
+          stderr: Buffer.byteLength(stderrText, 'utf8'),
+        },
+        stdoutTruncated: Boolean(run.stdoutTruncated),
+        stderrTruncated: Boolean(run.stderrTruncated),
+        // 没抓到任何输出时显式标出来（机器可读），报告里对应写「无输出捕获」。
+        // skipped（形态不适用，没跑过）不算「无输出捕获」⇒ null。
+        noOutputCaptured:
+          run.status === 'skipped' ? null : stdoutText.trim() === '' && stderrText.trim() === '',
+        stdoutTail: tail(stdoutText, DEFAULT_TAIL_LINES),
+        stderrTail: tail(stderrText, DEFAULT_TAIL_LINES),
+        outputTail: tail(run.output, DEFAULT_TAIL_LINES),
+      };
+    }),
   };
 
   const outPath = path.resolve(
