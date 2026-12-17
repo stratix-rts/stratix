@@ -17,7 +17,12 @@
 
 import { createClaudeAdapter } from '../adapters/claude';
 import { createCliTransport } from '../runtime';
-import type { ChildProcessActivityProbe, TransportEvent } from '../transport';
+import type {
+  ChildProcessActivityProbe,
+  IdleCheckInfo,
+  TransportEvent,
+  WorkspaceGitActivity,
+} from '../transport';
 import { collect, createFakeProcessFactory } from '../../../__tests__/helpers/fake-process';
 
 /** 微任务冲刷：把 promise 链推到下一个真正等外部事件的挂起点（不碰真实时钟）。 */
@@ -168,6 +173,87 @@ describe('runtime：无车道画像 —— 缺省豁免封顶逐字不变', () =
       transport.spawn('钩子炸了', { timeoutMs: 5_000, idleTimeoutMs: 25 })
     );
     expect(fake.kills).toEqual(['SIGTERM']);
+    expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+  });
+});
+
+// ============================================================================
+// ④ 陈旧提交分支：**转入探活裁决**，分支本身不产生 terminate
+// ============================================================================
+
+/** 工作区段（挂载任务的租约原样带下来）—— 基点 = 派单时那一个提交。 */
+const WORKSPACE = {
+  path: '/tmp/stratix-task-workspaces/task_stale_commit/worktree',
+  branch: 'stratix/task_stale_commit',
+  baseCommit: 'a'.repeat(40),
+};
+
+describe('runtime：陈旧提交分支 —— 转入探活裁决，不在分支上杀', () => {
+  test('提交已陈旧：分支不产生 terminate，落入探活裁决后由探活结论裁决生死', async () => {
+    const fake = createFakeProcessFactory({ autoClose: false, pid: 424275 });
+    const logs: string[] = [];
+    const receipts: IdleCheckInfo[] = [];
+    // git 探针恒答「同一个新提交」：worker 提交过一块之后就卡住不动了 ⇒ 提交会变陈旧。
+    const gitProbe = (): WorkspaceGitActivity => ({
+      workspacePath: WORKSPACE.path,
+      head: 'b'.repeat(40),
+      baseline: WORKSPACE.baseCommit,
+      hasNewCommit: true,
+    });
+    const transport = createCliTransport(createClaudeAdapter(), {
+      factory: fake.factory,
+      childProcessActivityProbe: productiveTreeProbe, // ①级探活判活（进程树有产出型子进程）
+      workspaceGitActivityProbe: () => gitProbe(),
+      // 车道体制：豁免预算 300ms（远大于 4×窗 = 120ms 的陈旧门槛）——
+      //   缺省体制在静默撞 4×窗时会**当场**判死 ⇒ 陈旧分支与判死会混在同一拍里，分不开；
+      //   车道体制里静默预算不参与裁决 ⇒ 陈旧分支那一拍的死活只由探活结论说了算。
+      laneIdleProfileFor: () => 300,
+      logger: (line) => {
+        logs.push(line);
+      },
+    });
+
+    jest.useFakeTimers();
+    const pumping = collect(
+      transport.spawn('提交完就卡住', {
+        timeoutMs: 60_000,
+        idleTimeoutMs: 30,
+        workspace: WORKSPACE,
+        onIdleCheck: (info) => receipts.push(info),
+      })
+    );
+    await spinUntil(() => fake.calls.length === 1);
+
+    // 拍表（窗口 30ms / 陈旧门槛 = 4×窗 = 120ms / 车道预算 300ms）：
+    //   t=30   第 1 拍：HEAD 相对派单基点前移 ⇒ 新提交 ⇒ 豁免顺延 + **静默窗归零**（lastOutputAt = 30）
+    //   t=60   第 2 拍：静默 30ms < 120ms ⇒ 提交仍在新鲜期 ⇒ 继续豁免
+    //   t=90   第 3 拍：静默 60ms < 120ms ⇒ 继续豁免
+    //   t=120  第 4 拍：静默 90ms < 120ms ⇒ 继续豁免
+    //   t=150  第 5 拍：静默 120ms ≥ 120ms ⇒ **提交已陈旧** ⇒ 走陈旧提交分支
+    await jest.advanceTimersByTimeAsync(150);
+
+    // —— 守卫 ①：陈旧提交分支**不产生 terminate**（此刻一刀都没砍）——
+    expect(fake.kills).toEqual([]);
+    expect(receipts.some((receipt) => receipt.action === 'kill')).toBe(false);
+
+    // —— 守卫 ②：日志语义与实际行为一致 ——
+    //   文案说「转入探活裁决」，不再说「按真静默收尸」（日志语义不许跑在裁决语义前面）。
+    const staleLines = logs.filter((line) => line.includes('已陈旧'));
+    expect(staleLines.length).toBeGreaterThanOrEqual(1);
+    expect(staleLines[0]).toContain('转入探活裁决');
+    expect(staleLines[0]).not.toContain('收尸');
+
+    // —— 守卫 ③：确实**落进了探活裁决**（同一拍里陈旧日志之后跟着探活结论 + 顺延）——
+    const staleIndex = logs.indexOf(staleLines[0]!);
+    expect(logs.slice(staleIndex + 1).some((line) => line.includes('顺延等待'))).toBe(true);
+    expect(receipts.at(-1)).toMatchObject({ action: 'exempt' });
+
+    // —— 守卫 ④：杀的能力从不让渡 —— 车道预算到顶仍必杀，
+    //   而那一刀发生在**探活裁决**里（顺延总时长 300ms ≥ 车道预算 300ms），不在陈旧分支上。
+    await jest.advanceTimersByTimeAsync(300);
+    expect(fake.kills).toEqual(['SIGTERM']);
+
+    const events: readonly TransportEvent[] = await pumping;
     expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
   });
 });
