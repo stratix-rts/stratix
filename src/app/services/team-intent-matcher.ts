@@ -41,6 +41,24 @@ export interface TeamTemplateSeat {
 }
 
 /**
+ * 模板特有的护栏条目（键随模板不同 ⇒ 四类模板的护栏集合互不相同）。
+ *
+ * 为什么用「显式可选字段」而不是 Record<string, string|number>：
+ *   字段名是契约的一部分（守卫要断言「四类护栏集合互不相同」），
+ *   显式字段让「某模板到底带哪几条」在类型层就能看清，不靠字符串魔法。
+ */
+export interface TeamTemplateGuardrailExtras {
+  /** 顺序链：串行门控（上一环节未过不得进入下一环节）。 */
+  readonly chainGate?: string;
+  /** 并行：同批并行人数上限（= 规格里的工人数）。 */
+  readonly parallelBatchLimit?: number;
+  /** 编排者-工人：派工策略。 */
+  readonly dispatchPolicy?: string;
+  /** 评估-优化：返修停止策略（达上限转副驾确认）。 */
+  readonly reworkStopPolicy?: string;
+}
+
+/**
  * 模板的**队形规格** —— 「选模板 ⇒ 不同队形 + 不同护栏」的事实源（AGENT-LOOPS §2）。
  *
  * 为什么模板不再只是标签：四类模板的差别不在名字，而在**产出什么队伍、带什么护栏**。
@@ -58,7 +76,9 @@ export interface TeamTemplateSpec {
   /** 人话队形说明（进 persona 与 mission brief）。 */
   readonly summary: string;
   /** 模板特有的护栏条目（键随模板不同 ⇒ 四类模板的护栏集合互不相同）。 */
-  readonly guardrailExtras: Readonly<Record<string, string | number>>;
+  readonly guardrailExtras: Readonly<TeamTemplateGuardrailExtras>;
+  /** 停止条件追加句（与 §3.1 共有基句拼成该模板的停止条件）。 */
+  readonly verificationNote: string;
   /** 模板特有的任务约束句（进 mission brief ⇒ plannedCommands 逐字随模板变化）。 */
   readonly constraint: string;
 }
@@ -88,6 +108,7 @@ export const TEAM_TEMPLATE_SPECS: Readonly<Record<TeamTemplateId, TeamTemplateSp
     guardrailExtras: Object.freeze({
       chainGate: '串行门控：上一环节真实验证通过才进入下一环节',
     }),
+    verificationNote: '顺序链上，上一环节未过真实验证不得进入下一环节。',
     constraint: '按顺序链推进：同一时刻只有一名工人在干活，不得并行拉多条线',
   }),
   /** 并行：多工人同批并行，无编排者位、无复核者位（汇总落在 mission 层）。 */
@@ -102,6 +123,7 @@ export const TEAM_TEMPLATE_SPECS: Readonly<Record<TeamTemplateId, TeamTemplateSp
     guardrailExtras: Object.freeze({
       parallelBatchLimit: TEAM_PARALLEL_WORKER_COUNT,
     }),
+    verificationNote: '并行批里任一片未过真实验证，整批都不算完成。',
     constraint: '同批并行：各工人各领一片互不等待；任一片未过真实验证则整批不算完成',
   }),
   /** 编排者-工人：一名编排者按依赖动态派工 + N 名工人执行。 */
@@ -117,6 +139,7 @@ export const TEAM_TEMPLATE_SPECS: Readonly<Record<TeamTemplateId, TeamTemplateSp
     guardrailExtras: Object.freeze({
       dispatchPolicy: '编排者按依赖动态派工与汇总；同一工人同时只领一件活',
     }),
+    verificationNote: '编排者汇总的结论也必须由真实验证支撑，不得凭成员自述放行。',
     constraint: '编排者按依赖动态派工与汇总；工人不自行改分工，越界变更由编排者确认',
   }),
   /** 评估-优化：一名工人实施 + 一名复核者独立评估，不通过带差异返修。 */
@@ -132,6 +155,7 @@ export const TEAM_TEMPLATE_SPECS: Readonly<Record<TeamTemplateId, TeamTemplateSp
     guardrailExtras: Object.freeze({
       reworkStopPolicy: '达到最大返修轮次转副驾确认；复核者不得放行自己产出的东西',
     }),
+    verificationNote: '复核者以真实验证结论为准，未过则带差异返修，不得口头放行。',
     constraint: '实施与复核分离：复核者独立评估，不通过则带差异返修，达上限转副驾确认',
   }),
 });

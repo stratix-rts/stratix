@@ -5,6 +5,11 @@
  * mission.create，全是既有 core 通道）。
  * 合同：预写守门抛错（TeamPreviewError），写后失败如实回执（不回滚、不编造 id）。
  * 护栏数值全部引用既有常量（eval-optimize-loop / task-engine / core/types），不另造数。
+ *
+ * ============ 队形随模板变（mission_1797517259944_119 · R2）============
+ * 队形与护栏**不再写死**：队形（角色位构成 / 人数）、模板特有护栏条目、任务约束句
+ * 全部来自 team-intent-matcher 的队形规格表（TEAM_TEMPLATE_SPECS）——
+ * 四类模板产出四种不同的队伍与护栏，而不是「只换标签的固定 4 人队」。
  */
 
 import {
@@ -31,20 +36,38 @@ import {
   DEFAULT_EVAL_OPTIMIZE_TIMEOUT_MS,
 } from './eval-optimize-loop';
 import { MAX_TEAM_PLAN_BRIEF_FIELD_CODEPOINTS } from './team-plan';
-import { matchTeamIntent, type TeamTemplateId } from './team-intent-matcher';
+import {
+  TEAM_MAX_SIZE,
+  matchTeamIntent,
+  type TeamTemplateId,
+  type TeamTemplateSeat,
+} from './team-intent-matcher';
 
 // ============================ 常量 ============================
 
-/** §2 最小完整队形：1 编排者 + 2 工人 + 1 复核者 = 4 个新角色名额。 */
-export const TEAM_SIZE = 4;
-/** 工人数 N=2（§2「编排者 + N 工人 + 复核者」的最小完整取值）。 */
-export const TEAM_WORKER_COUNT = 2;
+export { TEAM_MAX_SIZE };
 /** 目标上限（码点）——「一句话」口径，与 TEAM_REQUEST_MAX_CODEPOINTS 同级。 */
 export const MAX_PREVIEW_GOAL_CODEPOINTS = 200;
 /** 进程内有界预览 store：满员拒新建（预览是合同不是缓存），不淘汰。 */
 export const MAX_PENDING_PREVIEWS = 64;
 /** 中文序号（工人命名用）。 */
 const ORDINALS = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十'] as const;
+
+/**
+ * §3.1 真实验证作停止条件 —— 四类模板**共有**的基句。
+ *
+ * why 单独拎出来：停止条件要「随模板变」，但共有的那半句不许各模板各抄一遍
+ *   （抄一遍就多一份事实源）。模板差异由 spec.verificationNote 追加。
+ */
+const BASE_VERIFICATION_STOP =
+  '真实验证作停止条件：验收命令全部 exit 0 才算完成，不得以任何成员自述完成代替真实验证。';
+
+/** 角色职责句（进 persona；§2 术语：编排者 / 工人 / 复核者）。 */
+const ROLE_DUTY: Record<TeamPreviewMember['role'], string> = {
+  orchestrator: '负责拆解目标、派工与汇总',
+  worker: '负责执行分配的子工作',
+  reviewer: '负责按验收标准独立复核产出',
+};
 
 // ============================ 拒绝 ============================
 
@@ -53,7 +76,7 @@ export type TeamPreviewErrorCode =
   | 'empty-request' | 'request-too-long' | 'no-template-match' | 'ambiguous-intent'
   // 预览阶段守门
   | 'no-orchestrator'   // 名册空：没有可派生拟名的既有角色
-  | 'roster-full'       // 名册 + TEAM_SIZE 超上限
+  | 'roster-full'       // 名册 + 本队规模（随模板变）超上限
   | 'no-driver'         // 名册有角色但无活跃 driver（确认者缺位）
   | 'bad-goal'          // 拟名过不了 core 命名裁决面（禁词/版本号/超长）
   | 'preview-store-full' // 待确认预览满 64 张
@@ -81,6 +104,23 @@ export interface TeamPreviewMember {
   readonly persona: string;
 }
 
+/**
+ * 队形（预览里给人看的队形摘要）。
+ *
+ * 角色位构成来自模板规格（team-intent-matcher 的 TEAM_TEMPLATE_SPECS）——
+ *   四类模板的队形互不相同（并行队没有编排者位、顺序链队没有复核者位……）。
+ */
+export interface TeamFormation {
+  readonly template: TeamTemplateId;
+  readonly label: string;
+  /** 角色位构成（顺序即建档顺序：编排者位 → 工人位 → 复核者位）。 */
+  readonly seats: readonly TeamTemplateSeat[];
+  /** 队形规模（人数）。 */
+  readonly size: number;
+  /** 人话队形说明。 */
+  readonly summary: string;
+}
+
 export interface TeamPreview {
   readonly version: 1;
   readonly previewId: string;
@@ -89,12 +129,26 @@ export interface TeamPreview {
   readonly goal: string;
   readonly template: TeamTemplateId;
   readonly templateLabel: string;
+  /** 队形规格摘要（角色位构成 / 规模）—— 队形随模板变的真相源。 */
+  readonly formation: TeamFormation;
+  /**
+   * 队形成员（**规范真相源**）：按 formation.seats 展开，顺序即建档顺序。
+   *
+   * why 另有下面三个旧槽位：HUD 侧按 [orchestrator, ...workers, reviewer] 平铺渲染队形卡，
+   *   而四类模板的队形并不都有编排者位/复核者位（槽位按角色填就会出空槽 ⇒ 前端崩）。
+   *   ⇒ 约定：旧三槽 = **位置投影**（队首 / 中段 / 末位），平铺后逐字等于 members；
+   *   真实角色看 member.role / member.roleLabel，角色位构成看 formation.seats。
+   */
+  readonly members: readonly TeamPreviewMember[];
   readonly instanceId: string;
   readonly createdAt: number;
+  /** 位置投影：队首成员（不保证角色是编排者）。 */
   readonly orchestrator: TeamPreviewMember;
+  /** 位置投影：中段成员（不保证角色都是工人）。 */
   readonly workers: readonly TeamPreviewMember[];
+  /** 位置投影：末位成员（不保证角色是复核者）。 */
   readonly reviewer: TeamPreviewMember;
-  /** §3 护栏（全带；数值引用既有常量）。 */
+  /** §3 护栏（全带；数值引用既有常量；模板特有条目见 guardrailExtras 键）。 */
   readonly guardrails: {
     readonly verificationStopCondition: string;
     readonly maxReworkRounds: number;
@@ -104,6 +158,14 @@ export interface TeamPreview {
     readonly singleDriver: true;
     readonly confirmedBy: string;
     readonly haltEndpoint: string;
+    /** 顺序链：串行门控。 */
+    readonly chainGate?: string;
+    /** 并行：同批并行人数上限。 */
+    readonly parallelBatchLimit?: number;
+    /** 编排者-工人：派工策略。 */
+    readonly dispatchPolicy?: string;
+    /** 评估-优化：返修停止策略。 */
+    readonly reworkStopPolicy?: string;
   };
   /** 确认后将派发的真实命令（逐字载荷；unitIds 未创建不可编造 ⇒ mission 一条以 null 占位）。 */
   readonly plannedCommands: readonly {
@@ -234,8 +296,10 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
       if (roster.length === 0) {
         throw new TeamPreviewError('no-orchestrator', '当前项目名册为空，没有可派生拟名的既有角色 · 请先建档一个角色');
       }
-      if (roster.length + TEAM_SIZE > MAX_CHARACTERS_PER_INSTANCE) {
-        throw new TeamPreviewError('roster-full', `名册 ${roster.length} + 本队 ${TEAM_SIZE} 超上限 ${MAX_CHARACTERS_PER_INSTANCE}，建不下这个队`);
+      // 队形规模随模板变（并行 3 人 / 编排者-工人 3 人 / 顺序链 2 人 / 评估-优化 2 人）
+      const spec = intent.match.spec;
+      if (roster.length + spec.size > MAX_CHARACTERS_PER_INSTANCE) {
+        throw new TeamPreviewError('roster-full', `名册 ${roster.length} + 本队 ${spec.size} 超上限 ${MAX_CHARACTERS_PER_INSTANCE}，建不下这个队`);
       }
 
       // ③ 活跃 driver（确认者缺位拒；§3 单 driver 护栏的预览侧）
@@ -252,22 +316,25 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
         throw new TeamPreviewError('preview-store-full', `本项目待确认预览已满 ${MAX_PENDING_PREVIEWS} 张`);
       }
 
-      // ⑤ 拟名：词根 = 目标前 8 码点；与名册查重 + 后缀化；四名全过 core 命名裁决面
+      // ⑤ 拟名：词根 = 目标前 8 码点；与名册查重 + 后缀化；全员过 core 命名裁决面
       const goal = goalRaw.trim();
       const root = goalRoot(goal);
       const taken = new Set(roster.map((c) => c.name.toLowerCase()));
-      const label: Record<TeamTemplateId, string> = {
-        'step-by-step': '按步骤来（顺序链）',
-        'parallel': '几件事一起干（并行）',
-        'orchestrator-workers': '你看着分工（编排者-工人）',
-        'evaluator-optimizer': '做完自己改到通过（评估-优化自循环）',
-      };
-      const planned: { role: TeamPreviewMember['role']; label: string; name: string }[] = [
-        { role: 'orchestrator', label: '编排者', name: dedupeName(`${root}编排者`, taken) ?? '' },
-        { role: 'worker', label: '工人', name: dedupeName(`${root}工人一`, taken) ?? '' },
-        { role: 'worker', label: '工人', name: dedupeName(`${root}工人二`, taken) ?? '' },
-        { role: 'reviewer', label: '复核者', name: dedupeName(`${root}复核者`, taken) ?? '' },
-      ];
+      // 队形按模板规格展开（角色位 → 成员位；同一角色位多于一个时带中文序号）
+      const planned: { role: TeamPreviewMember['role']; label: string; name: string }[] = [];
+      for (const seat of spec.seats) {
+        for (let i = 0; i < seat.count; i += 1) {
+          const suffix = seat.count > 1 ? ORDINALS[i] ?? '' : '';
+          planned.push({
+            role: seat.role,
+            label: seat.roleLabel,
+            name: dedupeName(`${root}${seat.roleLabel}${suffix}`, taken) ?? '',
+          });
+        }
+      }
+      if (planned.length !== spec.size) {
+        throw new TeamPreviewError('bad-goal', `模板「${spec.label}」的队形规格与展开人数不一致（${planned.length} ≠ ${spec.size}）· 这是规格表的错，不是用户输入的错`);
+      }
       for (const m of planned) {
         if (!m.name) {
           throw new TeamPreviewError('bad-goal', `目标词根「${root}」的拟名后缀空间耗尽（10 个候选全撞名）· 请换一个说法`);
@@ -290,23 +357,28 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
         name: m.name,
         agentKind,
         skinId: pickSkin(roster.length + i),
-        persona: `【${m.label}】围绕目标「${goal}」按「${label[intent.match.template]}」模板协作：${m.role === 'orchestrator' ? '负责拆解目标、派工与汇总' : m.role === 'worker' ? '负责执行分配的子工作' : '负责按验收标准复核产出'}。`,
+        persona: `【${m.label}】围绕目标「${goal}」按「${spec.label}」模板协作：${ROLE_DUTY[m.role]}。队形：${spec.summary}。`,
       }));
-      const [orchestrator, workerA, workerB, reviewer] = members;
 
-      // ⑧ §3 护栏（数值全部引用既有常量）
+      // ⑧ §3 护栏：共有项（数值全部引用既有常量）+ 模板特有条目（键随模板不同）
       const guardrails = {
-        verificationStopCondition: '真实验证作停止条件：验收命令全部 exit 0 才算完成，不得以任何成员自述完成代替真实验证。',
-        maxReworkRounds: DEFAULT_EVAL_OPTIMIZE_MAX_ATTEMPTS,
+        verificationStopCondition: `${BASE_VERIFICATION_STOP}${spec.verificationNote}`,
+        // 只有评估-优化自循环才有「返修轮次」；其余模板返修=重跑该环节，不另计轮次。
+        maxReworkRounds: spec.template === 'evaluator-optimizer' ? DEFAULT_EVAL_OPTIMIZE_MAX_ATTEMPTS : 0,
         timeoutMs: DEFAULT_EVAL_OPTIMIZE_TIMEOUT_MS,
         maxOutputEvents: DEFAULT_TASK_MAX_OUTPUT_EVENTS,
         wipLimit: DEFAULT_MISSION_WIP_LIMIT,
         singleDriver: true as const,
         confirmedBy: driver,
         haltEndpoint: 'POST /api/tasks/:taskId/evaluation/halt',
+        ...spec.guardrailExtras,
       };
 
-      // ⑨ plannedCommands：4 条 character.create（逐字载荷）+ 1 条 mission.create（unitIds 未创建不可编造 ⇒ null 占位）
+      // ⑨ plannedCommands：N 条 character.create（逐字载荷，N = 队形规模）+ 1 条 mission.create
+      //    （unitIds 未创建不可编造 ⇒ null 占位）；mission brief 逐字随模板变（队形/护栏/约束）
+      const reworkClause = guardrails.maxReworkRounds > 0
+        ? `返修 ≤${guardrails.maxReworkRounds} 轮（达上限转副驾确认）`
+        : '本模板无自循环返修轮次（不过即停并转副驾确认）';
       const plannedCommands = [
         ...members.map((m, i) => ({
           key: `character.create#${i + 1}`,
@@ -317,19 +389,24 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
           key: 'mission.create',
           command: 'mission.create' as const,
           payload: {
-            title: `一句话建队 · ${label[intent.match.template]}`,
+            title: `一句话建队 · ${spec.label}`,
             // 预览时新角色还不存在，单位 id 不可编造 —— null 占位，确认执行时填真实单位 id。
             unitIds: null,
             brief: {
-              requirements: `围绕目标「${goal}」按「${label[intent.match.template]}」模板完成实现。`,
+              requirements: `围绕目标「${goal}」按「${spec.label}」模板完成实现：${spec.summary}。`,
               acceptance: guardrails.verificationStopCondition,
-              deliverables: `四个新角色档案（${members.map((m) => m.name).join('、')}）+ 一条指派给全队的父任务。`,
-              constraints: `确认前零写；确认由活跃 driver ${driver} 执行；返修 ≤${guardrails.maxReworkRounds} 轮；超时 ${guardrails.timeoutMs}ms 与输出事件 ≤${guardrails.maxOutputEvents} 跨轮共享；在制品 ≤${guardrails.wipLimit}；可经 ${guardrails.haltEndpoint} 一键停止。`,
+              deliverables: `${members.length} 个新角色档案（${members.map((m) => m.name).join('、')}）+ 一条指派给全队的父任务。`,
+              constraints: `确认前零写；确认由活跃 driver ${driver} 执行；队形：${spec.summary}；${spec.constraint}；${reworkClause}；超时 ${guardrails.timeoutMs}ms 与输出事件 ≤${guardrails.maxOutputEvents} 跨轮共享；在制品 ≤${guardrails.wipLimit}；可经 ${guardrails.haltEndpoint} 一键停止。`,
             } satisfies MissionBrief,
             priority: DEFAULT_MISSION_PRIORITY,
           } as Record<string, unknown>,
         },
       ];
+
+      // ⑩ 位置投影（HUD 平铺渲染用）：队首 / 中段 / 末位 —— 平铺后逐字等于 members
+      const lead = members[0];
+      const tail = members[members.length - 1] ?? lead;
+      const middle = members.slice(1, Math.max(1, members.length - 1));
 
       const value: TeamPreview = {
         version: 1,
@@ -337,12 +414,20 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
         status: 'draft',
         goal,
         template: intent.match.template,
-        templateLabel: label[intent.match.template],
+        templateLabel: spec.label,
+        formation: {
+          template: spec.template,
+          label: spec.label,
+          seats: spec.seats,
+          size: spec.size,
+          summary: spec.summary,
+        },
+        members,
         instanceId,
         createdAt: Date.now(),
-        orchestrator,
-        workers: [workerA, workerB],
-        reviewer,
+        orchestrator: lead,
+        workers: middle,
+        reviewer: tail,
         guardrails,
         plannedCommands,
       };
@@ -373,11 +458,11 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
       }
       // 名册复核：容量 + 拟名仍不与名册冲突（TOCTOU）
       const roster = fresh.characters.filter((c) => scopeOf(c.instanceId) === scopeOf(p.instanceId));
-      if (roster.length + TEAM_SIZE > MAX_CHARACTERS_PER_INSTANCE) {
-        throw new TeamPreviewError('roster-full', `名册 ${roster.length} + 本队 ${TEAM_SIZE} 超上限 ${MAX_CHARACTERS_PER_INSTANCE}`);
+      if (roster.length + p.members.length > MAX_CHARACTERS_PER_INSTANCE) {
+        throw new TeamPreviewError('roster-full', `名册 ${roster.length} + 本队 ${p.members.length} 超上限 ${MAX_CHARACTERS_PER_INSTANCE}`);
       }
       const takenNow = new Set(roster.map((c) => c.name.toLowerCase()));
-      const members = [p.orchestrator, ...p.workers, p.reviewer];
+      const members = p.members;
       for (const m of members) {
         if (takenNow.has(m.name.toLowerCase())) {
           throw new TeamPreviewError('name-conflict', `拟名「${m.name}」已被名册占用（确认窗口内他人建档）· 请重新生成预览`);
@@ -434,7 +519,7 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
           characterIds,
           missionId: null,
           failedKey: missionKey,
-          error: '立任务被 core 拒绝 · 已建档四角色真实存在，任务未立',
+          error: `立任务被 core 拒绝 · 已建档 ${characterIds.length} 个角色真实存在，任务未立`,
         };
       }
       steps.push({ key: missionKey, command: 'mission.create', executed: true, ref: { kind: 'mission', id: mission.id } });
