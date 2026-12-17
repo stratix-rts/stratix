@@ -1,0 +1,92 @@
+{
+  "packageName": "@stratix/task-engine",
+  "algorithm": "task-engine-src-sha256-v1",
+  "fingerprint": "aec64f6301626c5c9ee90c3ef1438ad3e96628c56373ff25e1d026dc7173d523",
+  "fileCount": 21,
+  "files": [
+    {
+      "path": "claim-lock.ts",
+      "hash": "dd7f6e7efdf11283fe7da0d0195191860a1edddbd3c22073c96864556fc354d9"
+    },
+    {
+      "path": "decomposition.ts",
+      "hash": "7a68b5dc6214a7cd69b68ea5d12e3e1bbeb827d2f21f555c8c2565e669889bdc"
+    },
+    {
+      "path": "delivery-gates.ts",
+      "hash": "3a6fb13c551046232d93518385a047be5107f1ceb3f464c47f58fd8f0ebf10ec"
+    },
+    {
+      "path": "goal-title.ts",
+      "hash": "c5f090ca444165033cf193161bc1463076b50de8e35a14fb98745322570e1276"
+    },
+    {
+      "path": "index.ts",
+      "hash": "5bbff978a087ad69f90d9e57fe9d99b14417008c7a34e7fb9de6424d8459c2a6"
+    },
+    {
+      "path": "mission-duplicate.ts",
+      "hash": "a86c9f0f97c4968fa4ef2c9803a2a64185eb0e5e2840cd1b9fecfc148d5fc10b"
+    },
+    {
+      "path": "mission-machine.ts",
+      "hash": "d96f3176cc5d4349c9f9e3d6067a772b55582d478e188beafedfeb29495f3667"
+    },
+    {
+      "path": "mission-queue.ts",
+      "hash": "1dba088b6967b98da45b72241ca5b3946e576ebb7462cdb37ce0ddd8c1179d97"
+    },
+    {
+      "path": "persona-affinity.ts",
+      "hash": "757fae9f150e4d2ffc4d1a7bad419d05a1ac7b460a41141e6cbc0749b1c94680"
+    },
+    {
+      "path": "persona-plan-first.ts",
+      "hash": "1028c9b104cc8bc13398b110232f64fd23f6e1b1fb43d69e1411b1eabad10d1f"
+    },
+    {
+      "path": "prompt-shaping.ts",
+      "hash": "84370771abf23e4a626dc048da6b0541384b2e26894d718d94f0696ddbf6bbdf"
+    },
+    {
+      "path": "pull-task.ts",
+      "hash": "809ee4e566d1fc3d4dfea9e68b638a73abfd6a640f2c1f52e76d48660614df8e"
+    },
+    {
+      "path": "queue-reason.ts",
+      "hash": "7a05533ac7a95087a081fea247a039af0407f6ef664d74c9fa4b8a0eadbeebbf"
+    },
+    {
+      "path": "result.ts",
+      "hash": "7dd7267a1e9b5abe5db7cf0c42ee2d2c15017f956e355f0f1bb296b5b078c660"
+    },
+    {
+      "path": "self-authored-task.ts",
+      "hash": "9c5accc71addcca1f4d6f527125e82a921236a72434ae64d45424fe2ce08eecb"
+    },
+    {
+      "path": "steer-prompt.ts",
+      "hash": "c000af5f65e40aac097764acc0dcc964aaffe76bfe2d99acab8ed7fab4a06d11"
+    },
+    {
+      "path": "task-failure-text.ts",
+      "hash": "15bc1de304e1b6b1b86f99668cdd66448bfde001e9d5747743ce147c26b078e3"
+    },
+    {
+      "path": "task-machine.ts",
+      "hash": "720a50e72bbc2b91994816eae44ad6352782a7eaa03d4a5a89a54017cc3a8cb1"
+    },
+    {
+      "path": "types.ts",
+      "hash": "3cb5a92bcfc55a2064f14ac0a9e62ba97f72c8968b440e0360c6e2abd4b91afd"
+    },
+    {
+      "path": "worker-result.ts",
+      "hash": "be0c911658f66af1614d517cea1e2688c34c6fc082d8d5b4b708e004759b60ce"
+    },
+    {
+      "path": "workspace-reclaim.ts",
+      "hash": "ceec9c0e7fcba01dcf422a1bb85b18e6da1137996bf9f405f5db9f133a937c2f"
+    }
+  ]
+}

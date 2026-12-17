@@ -1,0 +1,3 @@
+launcher_bg_pid=6
+chain_pids=6 25 2103 2225
+chain_exit=0

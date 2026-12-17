@@ -1,0 +1,18 @@
+$ npx jest --ci --passWithNoTests scripts/__tests__
+No tests found, exiting with code 0
+jest_exit=0
+
+$ node --test scripts/__tests__/start-gateway-verified.test.mjs
+✔ spawn 目标是 dist：源码静态断言 —— 无 tsx / esbuild，spawn 的是 dist 入口 (0.744527ms)
+✔ spawn 目标是 dist：沙箱实跑，被执行的子进程就是 dist/stratix-gateway/index.js (109.909281ms)
+✔ 指纹不符拒启：真实指纹门 + 篡改清单指纹一字节 ⇒ 非零退出且不起服务 (206.02043ms)
+✔ dist 入口缺失拒启：无 dist/stratix-gateway/index.js ⇒ 非零退出、报错清晰 (78.237176ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 437.676293
+node_test_exit=0

@@ -1,0 +1,2 @@
+-rw-r--r-- 1 hotjp hotjp 89658 12月18日 07:27 dist/stratix-gateway/index.js
+manifest fresh after restore
