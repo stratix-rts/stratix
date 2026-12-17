@@ -127,6 +127,29 @@ export {
 } from './proc-reaper';
 
 export {
+  assessLiveness,
+  classifyCliStatusLiveness,
+  classifyProcessTreeLiveness,
+  classifySessionEventLiveness,
+  formatLivenessAssessment,
+} from './liveness-probe';
+
+export {
+  createSessionEventLivenessProbe,
+  defaultKimiSessionRootDir,
+  findKimiSessionStateFile,
+  resolveSessionEventStream,
+  type SessionEventLivenessProbeOptions,
+  type SessionEventStreamRef,
+  type SessionEventStreamResolver,
+} from './session-event-liveness';
+
+export {
+  createCliStatusLivenessProbe,
+  type CliStatusLivenessProbeOptions,
+} from './cli-status-liveness';
+
+export {
   createWorkspaceGitActivityProbe,
   WORKSPACE_GIT_TIMEOUT_MS,
   type WorkspaceGitRunner,
@@ -235,11 +258,22 @@ export {
   type CliExitDetail,
   type CliOutputMode,
   type CliProcessHandle,
+  type CliStatusLiveness,
+  type CliStatusLivenessProbe,
+  type CliStatusLivenessQuery,
   type CliTransport,
   type CliTransportKind,
   type CwdProvider,
+  type LivenessAssessment,
+  type LivenessReceipt,
+  type LivenessTierId,
+  type LivenessTierResult,
+  type LivenessVerdict,
   type ProcessFactory,
   type ProcessTreeSnapshot,
+  type SessionEventLiveness,
+  type SessionEventLivenessProbe,
+  type SessionEventLivenessQuery,
   type SpawnOptions,
   type TransportAcceptedEvent,
   type TransportErrorCode,
@@ -257,14 +291,18 @@ import type { AgentKind } from '../../../core/types';
 
 import { createAdapter, type CliAdapterOptions, type CustomAgentAdapterSpec } from './adapters';
 import { createCustomAdapter } from './adapters/custom';
+import { createCliStatusLivenessProbe } from './cli-status-liveness';
 import { createNodeProcessFactory } from './node-process';
 import { createProcChildProcessActivityProbe } from './proc-activity';
 import { createCliTransport } from './runtime';
+import { createSessionEventLivenessProbe } from './session-event-liveness';
 import type {
   ChildProcessActivityProbe,
+  CliStatusLivenessProbe,
   CliTransport,
   CwdProvider,
   ProcessFactory,
+  SessionEventLivenessProbe,
   WorkspaceGitActivityProbe,
 } from './transport';
 import { createWorkspaceGitActivityProbe } from './workspace-git-activity';
@@ -293,6 +331,19 @@ export interface TransportDeps {
    *   （没有新提交时真静默仍到点杀）。
    */
   readonly workspaceGitActivityProbe?: WorkspaceGitActivityProbe;
+  /**
+   * 会话事件流探活口（@since task_1797480027087_12 · ②级探活）：缺省 = 生产实现
+   *   {@link createSessionEventLivenessProbe}（只读：定位 CLI 自己的会话事件流，取最近事件时间）；
+   *   单测注入假探针。缺省与生产路径都**不改变**判死的门禁口径
+   *   （探活失败 = 照杀；只有探活判活才顺延）。
+   */
+  readonly sessionEventLivenessProbe?: SessionEventLivenessProbe;
+  /**
+   * CLI 状态查询探活口（@since task_1797480027087_12 · ③级探活）：缺省 = 生产实现
+   *   {@link createCliStatusLivenessProbe}（只读 /proc 的进程状态与 CPU 增量）；
+   *   单测注入假探针。探不到 ⇒ 降级为「判不了」（不提供证据）。
+   */
+  readonly cliStatusLivenessProbe?: CliStatusLivenessProbe;
 }
 
 /**
@@ -314,6 +365,8 @@ export function createTransportFor(
     logger: deps.logger,
     childProcessActivityProbe: deps.childProcessActivityProbe ?? createProcChildProcessActivityProbe(),
     workspaceGitActivityProbe: deps.workspaceGitActivityProbe ?? createWorkspaceGitActivityProbe(),
+    sessionEventLivenessProbe: deps.sessionEventLivenessProbe ?? createSessionEventLivenessProbe(),
+    cliStatusLivenessProbe: deps.cliStatusLivenessProbe ?? createCliStatusLivenessProbe(),
   });
 }
 
@@ -334,5 +387,7 @@ export function createTransportForCustomAgent(
     logger: deps.logger,
     childProcessActivityProbe: deps.childProcessActivityProbe ?? createProcChildProcessActivityProbe(),
     workspaceGitActivityProbe: deps.workspaceGitActivityProbe ?? createWorkspaceGitActivityProbe(),
+    sessionEventLivenessProbe: deps.sessionEventLivenessProbe ?? createSessionEventLivenessProbe(),
+    cliStatusLivenessProbe: deps.cliStatusLivenessProbe ?? createCliStatusLivenessProbe(),
   });
 }

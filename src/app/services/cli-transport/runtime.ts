@@ -91,6 +91,13 @@ import {
   type DeathFacts,
   type DeathSignalSource,
 } from './death-evidence';
+import {
+  assessLiveness,
+  classifyCliStatusLiveness,
+  classifyProcessTreeLiveness,
+  classifySessionEventLiveness,
+  formatLivenessAssessment,
+} from './liveness-probe';
 import { parseSandboxRoSwitch, SANDBOX_RO_ENV_VAR } from './pid-namespace-command';
 import type { ReapReport } from './proc-reaper';
 import {
@@ -107,7 +114,9 @@ import {
   adapterResponseSchemaSupport,
   DEATH_SOURCE_CHAIN_LABEL,
   defaultChildProcessActivityProbe,
+  defaultCliStatusLivenessProbe,
   defaultCwdProvider,
+  defaultSessionEventLivenessProbe,
   defaultWorkspaceGitActivityProbe,
   getRemoteStopHooks,
   stderrTail,
@@ -116,11 +125,17 @@ import {
   type CliFailureContext,
   type CliProcessHandle,
   type CliRetryContext,
+  type CliStatusLiveness,
+  type CliStatusLivenessProbe,
   type CliTransport,
   type CwdProvider,
+  type LivenessAssessment,
+  type LivenessTierResult,
   type ProcessFactory,
   type RemoteStopEvidence,
   type RemoteStopHooks,
+  type SessionEventLiveness,
+  type SessionEventLivenessProbe,
   type SpawnOptions,
   type TransportEvent,
   type TransportPhase,
@@ -756,6 +771,21 @@ export interface CliTransportDeps {
    * 生产装配传 {@link ./workspace-git-activity.ts} 的 createWorkspaceGitActivityProbe。
    */
   readonly workspaceGitActivityProbe?: WorkspaceGitActivityProbe;
+  /**
+   * 会话事件流探活口（@since task_1797480027087_12 · ②级探活）—— 空闲看门狗判死**之前**问一次
+   *   「这个 CLI 会话最近还有没有事件」（转写 / 会话状态的最近事件时间）。
+   *   判死双条件 = **输出静默 AND 探活失败**：这一级判「活」⇒ 静默不算挂死 ⇒ 豁免顺延。
+   *   缺省 = {@link defaultSessionEventLivenessProbe}（恒 null = 探不到）⇒ 行为与本单之前逐字一致；
+   *   生产装配传 {@link ./session-event-liveness.ts} 的 createSessionEventLivenessProbe。
+   */
+  readonly sessionEventLivenessProbe?: SessionEventLivenessProbe;
+  /**
+   * CLI 状态查询探活口（@since task_1797480027087_12 · ③级探活）—— 问「CLI 进程此刻自己什么状态」
+   *   （还在吗 / CPU 时间在长吗）。**可选**：没有状态源的通道降级为「判不了」（不提供证据）。
+   *   缺省 = {@link defaultCliStatusLivenessProbe}（恒 null）；
+   *   生产装配传 {@link ./cli-status-liveness.ts} 的 createCliStatusLivenessProbe。
+   */
+  readonly cliStatusLivenessProbe?: CliStatusLivenessProbe;
 }
 
 /**
@@ -812,6 +842,16 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
    *   空闲判定与本单之前逐字一致（增强缺席 = 零行为变更）。
    */
   const gitActivityProbe = deps.workspaceGitActivityProbe ?? defaultWorkspaceGitActivityProbe;
+  /**
+   * 会话事件流探活口（@since task_1797480027087_12 · ②级探活）：缺省恒「探不到」⇒
+   *   探活永远失败 ⇒ 判死口径与本单之前逐字一致（增强缺席 = 零行为变更）。
+   */
+  const sessionEventLivenessProbe =
+    deps.sessionEventLivenessProbe ?? defaultSessionEventLivenessProbe;
+  /**
+   * CLI 状态查询探活口（@since task_1797480027087_12 · ③级探活）：缺省恒「探不到」⇒ 同上。
+   */
+  const cliStatusLivenessProbe = deps.cliStatusLivenessProbe ?? defaultCliStatusLivenessProbe;
   /**
    * 死亡取证探针（@since task_1797237493981_51）—— 缺省 = 生产实现（读本机 /proc、cgroup、audit）。
    * why 装配在传输层：取证要的是**子进程自己的**环境事实，传输层才拿得到 pid。
@@ -1612,7 +1652,10 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
        *   上层把它记成会话事件 ⇒ 静默期在会话面可见（不再「干着活看起来像挂死」）。
        * why 吞掉异常：观测钩子坏了绝不能把看门狗带崩（裁决已经定了，钩子只是旁路）。
        */
-      const reportIdleCheck = (action: 'exempt' | 'kill'): void => {
+      const reportIdleCheck = (
+        action: 'exempt' | 'kill',
+        liveness?: LivenessAssessment
+      ): void => {
         const hook = effective.onIdleCheck;
         if (hook === undefined) return;
         const silenceMs = lastOutputAt === null ? 0 : Date.now() - lastOutputAt;
@@ -1626,6 +1669,17 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
             //   （回执字段名 / 形状不动）。
             activeChildren: evidenceChildren,
             action,
+            // 探活结论（@since task_1797480027087_12）—— **可选段**：没走过探活裁决的路径
+            //   （git 提交活性那条）不带它 ⇒ 老消费方零影响（字段形状不动，只是多一个可选段）。
+            ...(liveness === undefined
+              ? {}
+              : {
+                  liveness: {
+                    verdict: liveness.verdict,
+                    aliveBy: liveness.aliveBy,
+                    tiers: liveness.tiers,
+                  },
+                }),
           });
         } catch (error) {
           logger(`[cli-transport] 空闲看门狗回执钩子抛错（忽略，不改裁决）：${describe(error)}`);
@@ -1708,9 +1762,53 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           observedHead = gitActivity.head;
         }
       }
-      if (snapshot !== null && snapshot.rootAlive && evidenceChildren > 0) {
-        // 有活子进程的静默：按「当前时刻 − 最近一次输出」对账，撞上豁免预算即收尸
-        // （@since task_1797208582527_41：顺延不再无界 —— 预算内放行，超出按真静默处理）。
+      // —— 探活（判死双条件的前半段 · @since task_1797480027087_12）——
+      //   判死 = **输出静默 AND 探活失败**；探活活着 ⇒ 顺延（记豁免计数，豁免上限防永久悬死）。
+      //   三级：①进程树存活检查（复用上面 R2 的活性分级快照）
+      //        ②会话事件流最近事件时间（CLI 自己写的会话事件流）
+      //        ③CLI 状态查询（可选 —— 没有状态源就降级为「判不了」）。
+      //   短路口径：①判活就不问后面两级 —— 探活只在「可能要杀」时才问全（省 IO）。
+      /** ②级探活：会话事件流最近事件时间（只读；探针坏了 ⇒ null ⇒ 这一级判不了）。 */
+      const probeSessionEventLiveness = (): SessionEventLiveness | null => {
+        try {
+          return sessionEventLivenessProbe({
+            kind: adapter.kind,
+            cwd: spawnCwd,
+            sessionId,
+            sinceMs: startedAt,
+            freshnessWindowMs: idleWindowMs,
+            nowMs: Date.now(),
+          });
+        } catch (error) {
+          logger(`[cli-transport] 会话事件流探活失败（降级为判不了）：${describe(error)}`);
+          return null;
+        }
+      };
+      /** ③级探活：CLI 进程状态查询（只读；探针坏了 ⇒ null ⇒ 这一级判不了）。 */
+      const probeCliStatusLiveness = (): CliStatusLiveness | null => {
+        try {
+          return cliStatusLivenessProbe({ pid, nowMs: Date.now() });
+        } catch (error) {
+          logger(`[cli-transport] CLI 状态查询失败（降级为判不了）：${describe(error)}`);
+          return null;
+        }
+      };
+      const tierProcessTree = classifyProcessTreeLiveness(snapshot);
+      const livenessTiers: LivenessTierResult[] = [tierProcessTree];
+      if (tierProcessTree.verdict !== 'alive') {
+        livenessTiers.push(
+          classifySessionEventLiveness(probeSessionEventLiveness(), {
+            nowMs: Date.now(),
+            sinceMs: startedAt,
+            freshnessWindowMs: idleWindowMs,
+          })
+        );
+        livenessTiers.push(classifyCliStatusLiveness(probeCliStatusLiveness()));
+      }
+      const liveness = assessLiveness(livenessTiers);
+      if (liveness.aliveBy !== null) {
+        // —— 探活活着 ⇒ 静默不等于挂死 ⇒ 顺延 ——
+        //   （R2 的活子进程与新的探活判活共用这一段：同一套豁免记账、同一个上限）
         const silenceMs = lastOutputAt === null ? 0 : Date.now() - lastOutputAt;
         const silenceBudgetMs = idleWindowMs * IDLE_EXEMPTION_SILENCE_FACTOR;
         if (silenceMs >= silenceBudgetMs) {
@@ -1718,19 +1816,21 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
             `[cli-transport] idle 豁免到顶：主进程 ${pid} 静默累计 ` +
               `${Math.round(silenceMs)}ms ≥ 预算 ${silenceBudgetMs}ms` +
               `（${IDLE_EXEMPTION_SILENCE_FACTOR} × idleTimeoutMs），` +
-              `仍有 ${evidenceChildren} 个活跃子进程但不再顺延，按真静默收尸`
+              `探活仍判活（${formatLivenessAssessment(liveness)}）但不再顺延，按真静默收尸`
           );
-          reportIdleCheck('kill');
+          reportIdleCheck('kill', liveness);
           terminate('idle_timeout');
           return;
         }
         // —— 豁免顺延上限（@since task_1797427668153_26 · R2 返修）——
         //   连续豁免次数 / 顺延总时长，任一到顶就**强收**（取更严者）。
-        //   只在**分级快照**上生效（graded）：分级缺席 ⇒ 沿用既有口径（既有守卫逐字不变）。
+        //   R2 口径：只在**分级快照**上生效（graded）—— 分级缺席 ⇒ 沿用既有口径（既有守卫逐字不变）。
+        //   探活口径（②/③判活）：**恒生效** —— 探活豁免也不许无限续（防永久悬死）。
         const deferralMs = idleDeferralStartedAt === null ? 0 : Date.now() - idleDeferralStartedAt;
         const deferralBudgetMs = idleWindowMs * IDLE_EXEMPTION_MAX_DEFERRAL_FACTOR;
+        const capApplies = graded || liveness.aliveBy !== 'process-tree';
         if (
-          graded &&
+          capApplies &&
           (idleExemptStreak >= IDLE_EXEMPTION_MAX_CONSECUTIVE ||
             deferralMs >= deferralBudgetMs)
         ) {
@@ -1740,24 +1840,39 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
               `／顺延总时长 ${Math.round(deferralMs)}ms（上限 ${deferralBudgetMs}ms = ` +
               `${IDLE_EXEMPTION_MAX_DEFERRAL_FACTOR} × idleTimeoutMs）—— 不再顺延，按真静默收尸`
           );
-          reportIdleCheck('kill');
+          reportIdleCheck('kill', liveness);
           terminate('idle_timeout');
           return;
         }
         // 顺延记账：连续次数 +1；顺延起点（第一拍豁免的时刻）定下来。
         idleExemptStreak += 1;
         if (idleDeferralStartedAt === null) idleDeferralStartedAt = Date.now();
-        logger(
-          `[cli-transport] idle ${effective.idleTimeoutMs}ms 到点：主进程 ${pid} 仍有 ` +
-            `${evidenceChildren} 个活跃子进程（子代理还在干活），顺延等待 ` +
-            `（累计静默 ${Math.round(silenceMs)}ms / 预算 ${silenceBudgetMs}ms；` +
-            `连续豁免 ${idleExemptStreak}/${IDLE_EXEMPTION_MAX_CONSECUTIVE}）`
-        );
-        reportIdleCheck('exempt');
+        if (liveness.aliveBy === 'process-tree') {
+          logger(
+            `[cli-transport] idle ${effective.idleTimeoutMs}ms 到点：主进程 ${pid} 仍有 ` +
+              `${evidenceChildren} 个活跃子进程（子代理还在干活），顺延等待 ` +
+              `（累计静默 ${Math.round(silenceMs)}ms / 预算 ${silenceBudgetMs}ms；` +
+              `连续豁免 ${idleExemptStreak}/${IDLE_EXEMPTION_MAX_CONSECUTIVE}）`
+          );
+        } else {
+          logger(
+            `[cli-transport] idle ${effective.idleTimeoutMs}ms 到点：输出静默但探活判定会话仍活着` +
+              `（${formatLivenessAssessment(liveness)}）—— 豁免顺延` +
+              `（累计静默 ${Math.round(silenceMs)}ms / 预算 ${silenceBudgetMs}ms；` +
+              `连续豁免 ${idleExemptStreak}/${IDLE_EXEMPTION_MAX_CONSECUTIVE}）`
+          );
+        }
+        reportIdleCheck('exempt', liveness);
         restartIdleWindow();
         return;
       }
-      reportIdleCheck('kill');
+      // —— 双条件成立：输出静默 AND 探活失败 ⇒ 判死 ——
+      //   fail closed：探不到（unknown）也算探活失败 —— 探活是收紧判死的旁证，不是放宽门禁的借口。
+      logger(
+        `[cli-transport] idle ${effective.idleTimeoutMs}ms 到点：输出静默且探活失败` +
+          `（${formatLivenessAssessment(liveness)}）—— 按真静默判死`
+      );
+      reportIdleCheck('kill', liveness);
       terminate('idle_timeout');
     };
 
