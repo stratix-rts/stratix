@@ -1,0 +1,221 @@
+/**
+ * 文件职责：`stratix_delivery_merge` 落盘侧（service/delivery-merge-node.ts）两处守卫 +
+ *   同树幂等的守卫套件（task_1797523891956_9 · detached HEAD 拒绝合并 + 同树 already_merged）。
+ * 钉住五件事：
+ *   1. **detached HEAD 拒绝合并** —— HEAD 不在任何分支上（游离头）⇒ failed，死因写明
+ *      「HEAD 不在分支上（detached at <sha>），现场不清洗」；**不产提交**（全仓提交数不变）、
+ *      HEAD 不动、没有任何引用指向新提交（实证 2026-12-18 00:07：发版部署把项目根置于
+ *      detached HEAD，旧口径照常 `git merge --no-ff` 落在游离头上 ⇒ 回执 outcome=merged、
+ *      审计记 merged，而 master/origin 一动不动 —— 照回执当「已并回」就静默丢交付）；
+ *   2. **同树幂等** —— 交付头提交（信封 workspace.headCommit；缺省退回分支自身）的树与
+ *      当前 HEAD 树完全一致 ⇒ already_merged，不产同树的空合并提交、HEAD 不动
+ *      （实证里那份交付内容早已由另一个 commit 上了 master，交付分支本身不是基线祖先，
+ *      merge-base --is-ancestor 判不出来）；
+ *   3. **既有行为零回退** —— merged / dirty_tree / 探针失败三条老路原样；
+ *   4. **判定顺序** —— detached 守卫在 dirty 守卫**之前**（游离头 + tracked 改动 ⇒ 死因写
+ *      detached）；同树判定在 dirty 守卫**之后**（同树 + tracked 改动 ⇒ dirty_tree）；
+ *   5. **判不了 ≠ 判没了** —— 探针崩了（status null）⇒ failed、scene=null，不猜。
+ * 禁止事项：不打桩 git —— 判据必须真跑一遍；fixture 全在 mkdtemp 临时仓里造，且全程
+ *   plumbing（hash-object / read-tree / commit-tree / update-ref + 临时索引 GIT_INDEX_FILE）——
+ *   测试自身不 checkout / reset / stash 任何树（游离头用直写 .git/HEAD 造，**不碰任何 ref**），
+ *   不碰本仓。
+ *
+ * @since task_1797523891956_9
+ */
+
+import { execFileSync, spawnSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
+import { createDeliveryMergeNode } from '../delivery-merge-node';
+
+function git(cwd: string, args: readonly string[]): string {
+  return execFileSync('git', [...args], { cwd, encoding: 'utf8' }).trim();
+}
+
+interface RepoFixture {
+  readonly dir: string;
+  /** master 的提交（当前 HEAD）。 */
+  readonly base: string;
+  /** 交付分支 autopilot/task_1 的 head（树与 base **不同** —— 真有新内容）。 */
+  readonly deliveryHead: string;
+  /** 交付分支 autopilot/same 的 head（树与 base **完全相同**，提交历史不同）。 */
+  readonly sameTreeHead: string;
+}
+
+/**
+ * 临时仓布局（当前检出停在 master = 合并落点，working tree 干净）：
+ *   master（A · README.md）
+ *     ├── autopilot/task_1（B · base 树 + delivered.txt）—— 真交付
+ *     └── autopilot/same（C · base 树，**同树**）—— 内容早就在基线里，只是提交不同
+ * 两个交付分支都用**临时索引**（GIT_INDEX_FILE）+ commit-tree 造：delivered.txt 只存在于
+ * 该分支的树里，不落盘、不污染主索引，因此不需要任何 checkout。
+ */
+function makeRepo(): RepoFixture {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-merge-guards-'));
+  git(dir, ['init', '-q', '-b', 'master']);
+  git(dir, ['config', 'user.email', 'stratix@example.invalid']);
+  git(dir, ['config', 'user.name', 'Stratix Test']);
+  fs.writeFileSync(path.join(dir, 'README.md'), 'base\n', 'utf8');
+  git(dir, ['add', 'README.md']);
+  git(dir, ['commit', '-q', '-m', 'base']);
+  const base = git(dir, ['rev-parse', 'HEAD']);
+  const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+    cwd: dir,
+    encoding: 'utf8',
+    input: 'delivered\n',
+  }).trim();
+  const fixtureIndex = path.join(dir, '.git', 'fixture-index');
+  const withIndex = (args: readonly string[]): string =>
+    execFileSync('git', [...args], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { ...process.env, GIT_INDEX_FILE: fixtureIndex },
+    }).trim();
+  withIndex(['read-tree', base]);
+  withIndex(['update-index', '--add', '--cacheinfo', '100644', blob, 'delivered.txt']);
+  const tree = withIndex(['write-tree']);
+  const deliveryHead = git(dir, ['commit-tree', tree, '-p', base, '-m', 'delivery']);
+  git(dir, ['update-ref', 'refs/heads/autopilot/task_1', deliveryHead]);
+  // 同树提交：树 = base 的树，父 = base ⇒ 内容早就在基线里，但**不是** base 的祖先。
+  const baseTree = git(dir, ['rev-parse', `${base}^{tree}`]);
+  const sameTreeHead = git(dir, ['commit-tree', baseTree, '-p', base, '-m', 'delivery (same tree)']);
+  git(dir, ['update-ref', 'refs/heads/autopilot/same', sameTreeHead]);
+  return { dir, base, deliveryHead, sameTreeHead };
+}
+
+/** 全仓提交数（所有 ref 可达的 commit 数）—— 用来钉「没产新提交」。 */
+function commitCount(dir: string): number {
+  return Number(git(dir, ['rev-list', '--all', '--count']));
+}
+
+describe('delivery_merge 两处守卫 + 同树幂等（task_1797523891956_9）', () => {
+  const dirs: string[] = [];
+  const makeFixture = (): RepoFixture => {
+    const fixture = makeRepo();
+    dirs.push(fixture.dir);
+    return fixture;
+  };
+  const makeNode = (cwd: string) => createDeliveryMergeNode({ cwd, timeoutMs: 15_000 });
+
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('① detached HEAD + 待并分支 ⇒ failed（死因写明 detached），零提交、HEAD 不动、无引用指向', async () => {
+    const repo = makeFixture();
+    const commitsBefore = commitCount(repo.dir);
+    const refsBefore = git(repo.dir, ['for-each-ref', '--format=%(refname)']);
+    // 造游离头：直写 .git/HEAD（git 自身也是这么存的）—— **不碰任何 ref**、不动工作树。
+    fs.writeFileSync(path.join(repo.dir, '.git', 'HEAD'), `${repo.base}\n`);
+    expect(git(repo.dir, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('HEAD');
+
+    const receipt = await makeNode(repo.dir).merge({ branch: 'autopilot/task_1', baseCommit: repo.base });
+    expect(receipt.outcome).toBe('failed');
+    expect(receipt.mergeCommit).toBeNull();
+    expect(receipt.detail).toContain('detached');
+    expect(receipt.detail).toContain(repo.base);
+    expect(receipt.detail).toContain('不在分支上');
+    // 现场不清洗：现场目录给出来（人接手用），仓里的东西一个没动。
+    expect(receipt.scene).toBe(repo.dir);
+    // 零提交、零引用变化：不会留下「merged 但无引用指向」的孤儿提交。
+    expect(commitCount(repo.dir)).toBe(commitsBefore);
+    expect(git(repo.dir, ['for-each-ref', '--format=%(refname)'])).toBe(refsBefore);
+    expect(git(repo.dir, ['rev-parse', 'HEAD'])).toBe(repo.base);
+    // 红线：不 stash / 不 checkout / 不 reset。
+    expect(git(repo.dir, ['stash', 'list'])).toBe('');
+  });
+
+  test('② 同树交付分支（信封 headCommit 的树 == 当前 HEAD 树）⇒ already_merged，HEAD 不动、零提交', async () => {
+    const repo = makeFixture();
+    const commitsBefore = commitCount(repo.dir);
+    const receipt = await makeNode(repo.dir).merge({
+      branch: 'autopilot/same',
+      baseCommit: repo.base,
+      headCommit: repo.sameTreeHead,
+    });
+    expect(receipt.outcome).toBe('already_merged');
+    expect(receipt.mergeCommit).toBeNull();
+    expect(receipt.detail).toContain('同树');
+    // HEAD 不动、没产新提交：同树的空合并提交不再发生。
+    expect(git(repo.dir, ['rev-parse', 'HEAD'])).toBe(repo.base);
+    expect(commitCount(repo.dir)).toBe(commitsBefore);
+  });
+
+  test('②b 同树判定：信封没带 headCommit ⇒ 退回分支自身（分支 tip 的树同样判同树）', async () => {
+    const repo = makeFixture();
+    const commitsBefore = commitCount(repo.dir);
+    const receipt = await makeNode(repo.dir).merge({ branch: 'autopilot/same', baseCommit: repo.base });
+    expect(receipt.outcome).toBe('already_merged');
+    expect(git(repo.dir, ['rev-parse', 'HEAD'])).toBe(repo.base);
+    expect(commitCount(repo.dir)).toBe(commitsBefore);
+  });
+
+  test('③ 既有行为零回退：真交付（树不同）⇒ merged，合并提交落在当前分支上', async () => {
+    const repo = makeFixture();
+    const receipt = await makeNode(repo.dir).merge({
+      branch: 'autopilot/task_1',
+      baseCommit: repo.base,
+      headCommit: repo.deliveryHead,
+    });
+    expect(receipt.outcome).toBe('merged');
+    expect(receipt.mergeCommit).toBe(git(repo.dir, ['rev-parse', 'HEAD']));
+    // 合并真的落在**分支**上（master 前进，不是游离头）。
+    expect(git(repo.dir, ['symbolic-ref', '--short', 'HEAD'])).toBe('master');
+    expect(git(repo.dir, ['rev-parse', 'master'])).toBe(receipt.mergeCommit);
+    expect(fs.readFileSync(path.join(repo.dir, 'delivered.txt'), 'utf8')).toBe('delivered\n');
+  });
+
+  test('③b 既有行为零回退：tracked 改动 ⇒ dirty_tree 停手（HEAD 不动）', async () => {
+    const repo = makeFixture();
+    fs.writeFileSync(path.join(repo.dir, 'README.md'), 'dirty\n', 'utf8');
+    const receipt = await makeNode(repo.dir).merge({ branch: 'autopilot/task_1', baseCommit: repo.base });
+    expect(receipt.outcome).toBe('dirty_tree');
+    expect(receipt.mergeCommit).toBeNull();
+    expect(receipt.scene).toBe(repo.dir);
+    expect(git(repo.dir, ['rev-parse', 'HEAD'])).toBe(repo.base);
+  });
+
+  test('④ 判定顺序：detached 守卫在 dirty 之前（游离头 + tracked 改动 ⇒ 死因写 detached）', async () => {
+    const repo = makeFixture();
+    fs.writeFileSync(path.join(repo.dir, 'README.md'), 'dirty\n', 'utf8');
+    fs.writeFileSync(path.join(repo.dir, '.git', 'HEAD'), `${repo.base}\n`);
+    const receipt = await makeNode(repo.dir).merge({ branch: 'autopilot/task_1', baseCommit: repo.base });
+    expect(receipt.outcome).toBe('failed');
+    expect(receipt.detail).toContain('detached');
+    expect(receipt.detail).not.toContain('tracked');
+  });
+
+  test('⑤ 判定顺序：同树判定在 dirty 之后（同树 + tracked 改动 ⇒ dirty_tree，不报 already_merged）', async () => {
+    const repo = makeFixture();
+    fs.writeFileSync(path.join(repo.dir, 'README.md'), 'dirty\n', 'utf8');
+    const receipt = await makeNode(repo.dir).merge({
+      branch: 'autopilot/same',
+      baseCommit: repo.base,
+      headCommit: repo.sameTreeHead,
+    });
+    expect(receipt.outcome).toBe('dirty_tree');
+  });
+
+  test('⑥ 判不了 ≠ 判没了：探针崩了（status null）⇒ failed、scene=null、不猜', async () => {
+    const repo = makeFixture();
+    const node = createDeliveryMergeNode({
+      cwd: repo.dir,
+      timeoutMs: 15_000,
+      runner: (() => ({
+        status: null,
+        stdout: '',
+        stderr: '',
+        error: new Error('spawn git ENOENT'),
+      })) as unknown as typeof spawnSync,
+    });
+    const receipt = await node.merge({ branch: 'autopilot/task_1', baseCommit: repo.base });
+    expect(receipt.outcome).toBe('failed');
+    expect(receipt.mergeCommit).toBeNull();
+    expect(receipt.scene).toBeNull();
+    expect(receipt.detail).toContain('ENOENT');
+  });
+});
