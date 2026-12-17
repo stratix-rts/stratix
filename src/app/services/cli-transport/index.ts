@@ -135,13 +135,16 @@ export {
 } from './liveness-probe';
 
 export {
+  classifyStepInSilenceWindow,
   createSessionEventLivenessProbe,
   defaultKimiSessionRootDir,
   findKimiSessionStateFile,
   resolveSessionEventStream,
+  SESSION_EVENT_STEP_TOLERANCE_MS,
   type SessionEventLivenessProbeOptions,
   type SessionEventStreamRef,
   type SessionEventStreamResolver,
+  type StepWindowPosition,
 } from './session-event-liveness';
 
 export {
