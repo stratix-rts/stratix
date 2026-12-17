@@ -157,8 +157,7 @@ export interface CustomAgentAdapterSpec {
    * P1-4 三个可选能力声明（@since task_1797536868062_19；**未声明 = 现行为逐字不变**）：
    *   - stdinPayload：prompt 不走 argv（导出到 {@link RenderedCustomRun.stdinPayload}）；
    *   - responseSchema：整段输出先过 schema 校验（失败 → error 事件），再走既有解析；
-   *   - watchdogTimeoutMs：墙钟看门狗声明（clamp 后口径记进 capability notes；
-   *     真实杀进程链路在 runtime，接线留待泵侧后续任务）。
+   *   - watchdogTimeoutMs：墙钟看门狗声明（clamp 后口径记进 capability notes）。
    */
   readonly stdinPayload?: boolean;
   readonly responseSchema?: Record<string, unknown>;
@@ -306,11 +305,24 @@ export function createCustomAdapter(spec: CustomAgentAdapterSpec): CliAdapter {
     kind,
     binary: probeRender.binary,
     outputMode: 'text', // 两种解析器都走「整段收下」路径（见文件头输出解析说明）
-    // P1-4：声明了 schema ⇒ 向 runtime 暴露接线声明（inline 形态；旗标字面量只是描述 ——
-    //   custom CLI 不真吃旗标，校验在 parseLine 侧完成；form 非 inline 会被 runtime 门禁拦）。
-    //   未声明 ⇒ 字段缺席（未声明路径逐字不变）。
-    ...(spec.responseSchema !== undefined
-      ? { responseSchemaSupport: { flag: '--output-schema', form: 'inline-schema' as const } }
+    // —— P1-4（@since task_1797539918077_27）：**不声明 responseSchemaSupport** ——
+    //   R3 曾在这里挂过一个假的 `{ flag: '--output-schema' }`，但 argv 里并没有那个旗标
+    //   （校验是在 parseLine 侧做的**本地**校验）⇒ 声明即代码事实的铁律被破了：
+    //   transport 的 schema 门禁把「声明 = 该 CLI 真吃这个旗标」当前提，
+    //   假声明会让调用方以为「传 SpawnOptions.responseSchema 就能约束输出」——实际不会。
+    //   本单走**本地校验**路线（注册行声明 → parseLine 校验 → error 事件），
+    //   因此不声明 CLI 旗标能力；调用方另传 SpawnOptions.responseSchema 时，
+    //   runtime 的既有 capability_unsupported 快速失败照旧成立。
+    // —— P1-4：注册行声明了 stdin 载荷 ⇒ 本轮 prompt **不进 argv**，改由 stdin 送达
+    //   （runtime 依据这个声明把 prompt 作为 SpawnOptions.stdinPayload 交给进程工厂）。
+    //   未声明 ⇒ 字段缺席（prompt 照旧进 argv，既有行为逐字不变）。
+    ...(spec.stdinPayload === true ? { stdinPayloadSource: 'prompt' as const } : {}),
+    // —— P1-4：注册行声明了看门狗 ⇒ runtime 复用**既有 wall-clock 通道**武装它
+    //   （同一套 terminate('timeout') → killTree → 收割链，不另建计时器体系）；
+    //   clamp 后口径：默认 5000、上限 60000（声明值已过 clamp）。
+    //   未声明 ⇒ 字段缺席（不武装 custom 看门狗，旧行为不变）。
+    ...(spec.watchdogTimeoutMs !== undefined
+      ? { watchdogTimeoutMs: resolveCustomWatchdogTimeoutMs(spec) }
       : {}),
     parseLine,
     buildArgs(prompt: string, _options?: SpawnOptions): readonly string[] {
@@ -335,7 +347,10 @@ export function createCustomAdapter(spec: CustomAgentAdapterSpec): CliAdapter {
  *
  * 口径全部来自**本文件的实现**：
  *   - 流式：outputMode 恒为 'text'（两种解析器都走「整段收下」路径）⇒ plain-text；
- *   - schema：注册行没有 schema 面（模板由注册方自定义，仓内不认任何 schema 旗标）⇒ unsupported；
+ *   - schema：未声明 responseSchema ⇒ unsupported（模板由注册方自定义，仓内不认任何 schema 旗标）；
+ *     声明了 ⇒ wired，**但这是 adapter 本地校验**（整段输出过 schema 子集），
+ *     **不是** SpawnOptions.responseSchema 那条 CLI 旗标能力 —— 两条能力不许混用
+ *     （custom 不声明 responseSchemaSupport ⇒ 调用方另传 schema 仍按 capability_unsupported 快速失败）；
  *   - resume：buildArgs **忽略** sessionId（文件头第 4 条：无 session 语义）⇒ none；
  *   - cancel：只有本地杀进程树 ⇒ local-kill；
  *   - steer：没有这个钩子 ⇒ none。
@@ -352,8 +367,11 @@ export function describeCustomAdapterCapability(
     kind: adapter.kind,
     binary: adapter.binary,
     streaming: 'plain-text',
-    // schema：未声明 ⇒ unsupported（旧逐字）；声明 ⇒ wired（parseLine 侧校验已接线，
-    // responseSchemaSupport 已暴露 —— deriveAdapterCapabilityFacts 的两路反推都认账）。
+    // schema：未声明 ⇒ unsupported（旧逐字）；声明 ⇒ wired ——
+    //   但这是 **adapter 本地校验**（整段输出过 schema 子集），**不是** CLI 旗标能力：
+    //   custom 不声明 responseSchemaSupport（R4 纠偏：R3 那个 `{ flag: '--output-schema' }`
+    //   是假声明 —— argv 里并没有那个旗标）⇒ deriveAdapterCapabilityFacts 反推到的
+    //   schemaWired 仍是 false，而这里的 wired 指的是「注册行本地校验已接线」。两条能力不许混用。
     schema: schemaDeclared ? 'wired' : 'unsupported',
     resume: 'none',
     cancel: 'local-kill',
@@ -363,17 +381,18 @@ export function describeCustomAdapterCapability(
       'resume=none：buildArgs 忽略 sessionId（自定义段无会话语义）。',
       ...(schemaDeclared
         ? [
-            'schema=wired：注册行声明了 responseSchema，整段输出先过 schema 校验（失败 → error 事件）再走既有解析。',
+            'schema=wired（**adapter 本地校验**）：注册行声明了 responseSchema，整段输出先过 schema 校验（失败 → error 事件）再走既有解析。' +
+              '注意：这是**注册行本地校验**，**不是** SpawnOptions.responseSchema 那条 CLI 旗标能力（custom 不声明 responseSchemaSupport，调用方另传 schema 仍按 capability_unsupported 快速失败）。',
           ]
         : ['schema=unsupported：模板由注册方自定义，仓内不认任何 schema 旗标。']),
       ...(stdinDeclared
         ? [
-            'stdinPayload=on：prompt 不走 argv（载荷导出到 RenderedCustomRun.stdinPayload；真 stdin 注入留待泵侧任务）。',
+            'stdinPayload=on：prompt **不进 argv**，由 runtime 作为 stdin 载荷交给进程工厂（真 stdin 管道：载荷写完即 end，argv 不含 prompt）。',
           ]
         : []),
       ...(spec.watchdogTimeoutMs !== undefined
         ? [
-            `watchdog=${watchdogMs}ms（声明 ${spec.watchdogTimeoutMs}ms；clamp 口径：默认 ${CUSTOM_AGENT_WATCHDOG_DEFAULT_MS}、上限 ${CUSTOM_AGENT_WATCHDOG_MAX_MS}；真实杀进程链路在 runtime，接线留待泵侧任务）。`,
+            `watchdog=${watchdogMs}ms（声明 ${spec.watchdogTimeoutMs}ms；clamp 口径：默认 ${CUSTOM_AGENT_WATCHDOG_DEFAULT_MS}、上限 ${CUSTOM_AGENT_WATCHDOG_MAX_MS}；已接线：runtime 复用既有 wall-clock 通道，到点按 timeout 终止（killTree + 收割）；与外层硬超时并存时取更严者）。`,
           ]
         : []),
       'cancel=本地 killTree；steer=无。',

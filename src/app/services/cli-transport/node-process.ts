@@ -22,7 +22,7 @@
 
 import { execFile, spawn, type ChildProcessByStdio } from 'child_process';
 import { constants as osConstants } from 'os';
-import type { Readable } from 'stream';
+import type { Readable, Writable } from 'stream';
 
 import { resolveTaskExecutionEnv } from '../task-execution-environment';
 
@@ -143,17 +143,45 @@ export function createNodeProcessFactory(options: NodeProcessFactoryOptions = {}
       }
     }
 
-    const child = spawn(spawnCommand, [...spawnArgs], {
+    // —— stdin 载荷（@since task_1797539918077_27 · P1-4）——
+    //   有载荷 ⇒ 开 stdin 管道（['pipe','pipe','pipe']），把载荷**完整写进去再 end**；
+    //   无载荷 ⇒ stdio 逐字保持 ['ignore','pipe','pipe']（既有行为一个字节都不动）。
+    //   why 不把载荷塞环境变量 / 不经 shell：载荷要**原样**到达 CLI 的 stdin ——
+    //   环境变量会撞长度上限与转义规则，shell 会多一层解释（注入面）。
+    const stdinPayload = spawnOptions.stdinPayload;
+    const spawnBase = {
       cwd: spawnOptions.cwd ?? options.cwd,
       env: spawnOptions.executionEnvironment
         ? resolveTaskExecutionEnv(mergedEnv, spawnOptions.executionEnvironment)
         : mergedEnv,
-      stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       // POSIX：让子进程自成一个进程组组长 —— killTree 才能一发收掉整棵树。
       // （bwrap 也是这个进程组的组长 ⇒ 一次进程组信号就收掉整个 ns 内进程树。）
       detached: platform !== 'win32',
-    }) as ChildProcessByStdio<null, Readable, Readable>;
+    };
+    const child = (
+      stdinPayload !== undefined
+        ? spawn(spawnCommand, [...spawnArgs], { ...spawnBase, stdio: ['pipe', 'pipe', 'pipe'] })
+        : spawn(spawnCommand, [...spawnArgs], { ...spawnBase, stdio: ['ignore', 'pipe', 'pipe'] })
+    ) as ChildProcessByStdio<Writable | null, Readable, Readable>;
+
+    // —— stdin 载荷写入（@since task_1797539918077_27 · P1-4）——
+    //   end(payload) = 先把载荷写完、再关管道（CLI 读到 EOF 才算收齐 ——
+    //   提前 end 会截断载荷；write 后再 end 也一样，这里用 end(data) 一句写完）。
+    //   EPIPE / ECONNRESET（子进程提前退出或提前关掉 stdin）**吞掉**：
+    //   载荷没送达是事实，但那是「那轮没跑成」（退出码 / stderr 会说话），
+    //   不是「传输层崩了」—— 崩了上层只会看到进程凭空没了，连失败原因都没有。
+    if (stdinPayload !== undefined && child.stdin !== null) {
+      const stdinStream = child.stdin;
+      stdinStream.on('error', () => {
+        /* 子进程提前退出 / 关管道：载荷没送达，但不炸传输层（见上）。 */
+      });
+      try {
+        stdinStream.end(stdinPayload);
+      } catch {
+        /* 同上：写不进去也不许炸传输层。 */
+      }
+    }
 
     // 拉不起来（binary 不存在）时 spawn 会异步报 'error'。
     // 把错误文案塞进 stderr 流：runtime 在非 0 退出时用 stderr 尾巴当错误信息，

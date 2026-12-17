@@ -1091,11 +1091,24 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     //   （诊断方要按「子进程实际在哪儿跑」去找 CLI 自己的会话日志）。
     //   `startedAt` 是拉起前的时间戳 —— 诊断方用它判断「日志里哪一行属于这一轮」。
     const spawnCwd = resolveCwd(effective);
+    // —— stdin 载荷（@since task_1797539918077_27 · P1-4）——
+    //   谁走 stdin 是**adapter 声明的事实**（注册行 → spec → adapter）：
+    //   声明 'prompt' ⇒ 本轮 prompt 不进 argv（custom adapter 侧 buildArgs 已把它拿掉），
+    //   改由 stdin 送达；未声明 ⇒ 键缺席（stdin 仍 ignore，既有行为逐字不变）。
+    //   why 由 runtime 统一转交：调用方不必各写一份「这个 agent 吃不吃 stdin」的判断
+    //   （重述必然漂；注册行才是唯一 spec 来源）。
+    const stdinPayload = adapter.stdinPayloadSource === 'prompt' ? prompt : undefined;
     // —— 给 adapter 拼参用的那份（@since B06a）——
     //   子进程**实际**拿到的工作目录（spawnCwd，上面只算一次的那个值）回填进 `cwd`：有的 CLI 除了进程
     //   cwd，还要把工作区作为旗标传进去（`openclaw agent exec --cwd`），两者必须同源 —— 所以拼参时给的
     //   不是调用方原样那份，而是解析后的这份。既有 adapter 都不读 `cwd` ⇒ 它们的 argv 逐字不变。
-    const buildOptions: SpawnOptions = spawnCwd === undefined ? effective : { ...effective, cwd: spawnCwd };
+    const buildOptions: SpawnOptions = {
+      ...(spawnCwd === undefined ? effective : { ...effective, cwd: spawnCwd }),
+      // —— stdin 载荷（@since task_1797539918077_27 · P1-4）——
+      //   adapter 声明「prompt 走 stdin」⇒ 本轮 prompt 不进 argv，改由 stdin 送达。
+      //   未声明 ⇒ 键缺席（stdin 仍 ignore，既有行为逐字不变）。
+      ...(stdinPayload !== undefined ? { stdinPayload } : {}),
+    };
     const startedAt = Date.now();
     // —— 只读收口（R2 · @since task_1797095522556_21）——
     //   Linux 六通道的**任务** spawn 缺省把根收紧成只读 + 白名单开洞；
@@ -1116,6 +1129,9 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         env,
         ...(executionEnvironment ? { executionEnvironment } : {}),
         ...(sandbox ? { sandbox } : {}),
+        // —— stdin 载荷转交（@since task_1797539918077_27 · P1-4）——
+        //   键缺席 = 工厂按缺省形态开 stdin（ignore）；给了 = 工厂开管道写进去。
+        ...(stdinPayload !== undefined ? { stdinPayload } : {}),
       });
     } catch (error) {
       yield {
@@ -1697,8 +1713,18 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     /**
      * 墙钟的**绝对到期时刻**（epoch ms）—— 与派单侧兜底巡检的 deadline 同一个时刻（B-2）。
      * 缺省（调用方没给绝对到期时刻）⇒ 回退「spawn 时刻 + timeoutMs」（既有口径逐字不变）。
+     *
+     * ============ P1-4：adapter 自带看门狗（@since task_1797539918077_27）============
+     * adapter 可以自带一份墙钟预算（{@link CliAdapter.watchdogTimeoutMs}）——
+     *   本单**不另建计时器体系**：它复用的就是下面这条既有 wall-clock 通道
+     *   （同一套 terminate('timeout') → killTree → 收割链），到点分类也是既有的 timeout。
+     * 口径（三条，硬）：
+     *   1. **未声明 = 不武装**（既有行为逐字不变：没有外层 timeout 就没有墙钟）；
+     *   2. 与调用方外层硬超时同时存在 ⇒ **取更严（更小）**的那一个；
+     *   3. **绝不用 adapter 声明放大外层任务超时**（挂死的 CLI 不能吊死一轮对话，
+     *      也不能反过来把外层预算拖长）。
      */
-    const wallClockDeadlineAt: number | null =
+    const callerDeadlineAt: number | null =
       effective.timeoutDeadlineAt !== undefined &&
       Number.isFinite(effective.timeoutDeadlineAt) &&
       effective.timeoutDeadlineAt > 0
@@ -1706,6 +1732,19 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         : effective.timeoutMs !== undefined && effective.timeoutMs > 0
           ? startedAt + effective.timeoutMs
           : null;
+    /** adapter 看门狗的到期时刻（相对 spawn 时刻算 —— 与 timeoutMs 同一锚点）。 */
+    const adapterDeadlineAt: number | null =
+      adapter.watchdogTimeoutMs !== undefined &&
+      Number.isFinite(adapter.watchdogTimeoutMs) &&
+      adapter.watchdogTimeoutMs > 0
+        ? startedAt + adapter.watchdogTimeoutMs
+        : null;
+    const wallClockDeadlineAt: number | null =
+      callerDeadlineAt === null
+        ? adapterDeadlineAt
+        : adapterDeadlineAt === null
+          ? callerDeadlineAt
+          : Math.min(callerDeadlineAt, adapterDeadlineAt);
     if (wallClockDeadlineAt !== null) {
       wallClockArmed = true;
       // 到期时刻已经过去（开工间隙就吃掉了整个预算）⇒ 立刻到点（不排一个已经过期的定时器）。

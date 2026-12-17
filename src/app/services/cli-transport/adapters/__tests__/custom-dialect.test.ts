@@ -6,8 +6,8 @@
  *   1. 未声明：argv / capability 描述与旧版逐字同形（新字段一律缺席，不加键）；
  *   2. stdin 声明：prompt 从 argv 移除、载荷进 RenderedCustomRun.stdinPayload
  *      （真 stdin 注入在泵侧，本任务不接线 —— 这里钉的是渲染层语义）；
- *   3. schema 声明：adapter 暴露 responseSchemaSupport（inline 形态）、argv **不加**旗标、
- *      parseLine 校验整段 —— 违例返回 error 事件（code=cli_error，绝不抛：safeParse 吞抛错）；
+ *   3. schema 声明：adapter **不**暴露 responseSchemaSupport（R4 纠偏：R3 那个假旗标已删）、
+ *      argv 不加旗标、parseLine 校验整段 —— 违例返回 error 事件（code=cli_error，绝不抛：safeParse 吞抛错）；
  *   4. watchdog：clamp 口径（默认 5000、下限 1、上限 60000）。
  * 真数据：全部直接调被测纯函数 / 工厂（零 mock —— 被 IO 的面在 runtime 层另有测试）。
  */
@@ -133,9 +133,31 @@ describe('task_1797536868062_19 custom dialect：responseSchema 声明', () => {
     expect(args).not.toContain('--output-schema');
   });
 
-  it('adapter 暴露 responseSchemaSupport：inline 形态（runtime 门禁只认 inline）', () => {
+  it('adapter 声明 stdinPayloadSource=prompt（runtime 据此把 prompt 交给进程工厂）', () => {
+    const adapter = createCustomAdapter(plainSpec({ stdinPayload: true }));
+    expect(adapter.stdinPayloadSource).toBe('prompt');
+    // 未声明 ⇒ 字段缺席（prompt 照旧进 argv，既有行为逐字不变）。
+    const plain = createCustomAdapter(plainSpec());
+    expect('stdinPayloadSource' in plain).toBe(false);
+    expect(plain.stdinPayloadSource).toBeUndefined();
+  });
+
+  it('adapter 声明 watchdogTimeoutMs（clamp 后值）；未声明 ⇒ 字段缺席', () => {
+    expect(createCustomAdapter(plainSpec({ watchdogTimeoutMs: 1200 })).watchdogTimeoutMs).toBe(1200);
+    expect(createCustomAdapter(plainSpec({ watchdogTimeoutMs: 999999 })).watchdogTimeoutMs).toBe(
+      CUSTOM_AGENT_WATCHDOG_MAX_MS
+    );
+    const plain = createCustomAdapter(plainSpec());
+    expect('watchdogTimeoutMs' in plain).toBe(false);
+    expect(plain.watchdogTimeoutMs).toBeUndefined();
+  });
+
+  it('adapter **不**暴露 responseSchemaSupport（本地校验 ≠ CLI 旗标能力；R4 纠偏）', () => {
     const adapter = createCustomAdapter(plainSpec({ responseSchema: schema }));
-    expect(adapter.responseSchemaSupport).toEqual({ flag: '--output-schema', form: 'inline-schema' });
+    // R3 曾在这里挂过一个假的 { flag: '--output-schema' }，但 argv 里并没有那个旗标
+    //   ⇒ 声明即代码事实的铁律被破了 ⇒ R4 删除（不假装接线）。
+    expect('responseSchemaSupport' in adapter).toBe(false);
+    expect(adapter.responseSchemaSupport).toBeUndefined();
   });
 
   it('parseLine（json）：合法输出照旧走 parseCustomJsonOutput（返 []，语义不变）', () => {
@@ -177,6 +199,16 @@ describe('task_1797536868062_19 custom dialect：responseSchema 声明', () => {
     expect(cap.notes.some((note) => note.includes('schema=wired'))).toBe(true);
     expect('stdinPayload' in cap).toBe(false);
     expect('watchdogTimeoutMs' in cap).toBe(false);
+  });
+
+  it('capability 口径：schema=wired 指的是**注册行本地校验**，不是 CLI 旗标能力（两条能力不许混用）', () => {
+    const spec = plainSpec({ responseSchema: schema });
+    const cap = describeCustomAdapterCapability(createCustomAdapter(spec), spec);
+    const schemaNote = cap.notes.find((note) => note.includes('schema=wired'));
+    expect(schemaNote).toBeDefined();
+    expect(schemaNote).toContain('本地校验');
+    expect(schemaNote).toContain('不是');
+    expect(schemaNote).toContain('SpawnOptions.responseSchema');
   });
 });
 

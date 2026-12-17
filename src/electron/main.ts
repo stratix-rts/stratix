@@ -882,6 +882,17 @@ export function setupIPC() {
                     id: registration.id,
                     runCmdTemplate: registration.runCmdTemplate,
                     outputParser: registration.outputParser,
+                    // P1-4（@since task_1797539918077_27）：注册行是**唯一 spec 来源** ——
+                    //   三个能力声明原样透传（不另造配置副本）；未声明 ⇒ 键缺席（行为不变）。
+                    ...(registration.stdinPayload !== undefined
+                      ? { stdinPayload: registration.stdinPayload }
+                      : {}),
+                    ...(registration.responseSchema !== undefined
+                      ? { responseSchema: registration.responseSchema }
+                      : {}),
+                    ...(registration.watchdogTimeoutMs !== undefined
+                      ? { watchdogTimeoutMs: registration.watchdogTimeoutMs }
+                      : {}),
                   },
                   {
                     factory: processFactory,
@@ -954,6 +965,9 @@ export function setupIPC() {
         return { ok: false, code };
       }
       const { id, name, probeCmd, runCmdTemplate, outputParser } = validation.draft;
+      // P1-4（@since task_1797539918077_27）：三个可选能力声明**一并落库** ——
+      //   丢了就等于注册行没开这个能力（注册→读回即消失是最难查的一类丢字段）。
+      const { stdinPayload, responseSchema, watchdogTimeoutMs } = validation.draft;
       if (!dataStoreService.isInitialized()) return { ok: false, error: 'data store not initialized' };
       const db = getDatabase().getDatabase() as unknown as CustomAgentDbLike;
       ensureCustomAgentsTable(db);
@@ -964,7 +978,17 @@ export function setupIPC() {
       // 查重：id（slug）与名字都唯一 —— 扫描列表按 kind 去重，同名会静默覆盖对方。
       if (existing.some((row) => row.id === id)) return { ok: false, error: `注册 id 重复：${id}` };
       if (existing.some((row) => row.name === name)) return { ok: false, error: `名字重复：${name}` };
-      insertCustomAgent(db, { id, name, probeCmd, runCmdTemplate, outputParser, createdAt: Date.now() });
+      insertCustomAgent(db, {
+        id,
+        name,
+        probeCmd,
+        runCmdTemplate,
+        outputParser,
+        createdAt: Date.now(),
+        ...(stdinPayload !== undefined ? { stdinPayload } : {}),
+        ...(responseSchema !== undefined ? { responseSchema } : {}),
+        ...(watchdogTimeoutMs !== undefined ? { watchdogTimeoutMs } : {}),
+      });
       // 注册即探一轮（扫描列表立刻能看到「已装 / 未装」，不用等下一轮健康周期）。
       void probeCustomAgentsOnce(createNodeExec()).catch((error: unknown) => {
         console.error('[CustomAgentDetector] 注册后探测失败', error);
