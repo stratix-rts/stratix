@@ -174,10 +174,17 @@ import { onWorldEvent } from '../../core/bus';
 import type { CommandRejectionPort } from '../../core/command-rejection';
 import type { MissionCompletionGuard } from '../../core/mission';
 import { worldStore, type CoreStore } from '../../core/store';
-import { DEFAULT_TASK_DRIVER, type TaskFanoutLimitsProvider } from '../../core/task';
+import {
+  DEFAULT_TASK_DRIVER,
+  createRunPolicyRegistry,
+  deriveRunToolPolicy,
+  type RunPolicyRegistry,
+  type TaskFanoutLimitsProvider,
+} from '../../core/task';
 import {
   DEFAULT_INSTANCE_ID,
   DEFAULT_TASK_TIMEOUT_MS,
+  type CharacterTask,
   type CharacterView,
   type ProjectInstanceId,
   type WorldState,
@@ -346,6 +353,15 @@ export interface ServiceBootOptions {
    * 缺省 = 执行环不签发（回执的 `scope_token` 为 null；单测 / 嵌入式用法走这条）。
    */
   readonly taskClaimCredentials?: TaskClaimCredentialService;
+  /**
+   * run-scoped tool policy / MCP grant 票台（AGENT-COMPAT §8 P1-1，可选注入口）：
+   * 给出即用它登记每条任务 run 的工具面（组合根据此向执行环 / MCP 面供给 run 级凭据）；
+   * 缺省 = boot 自造一个内存票台（行为与该端口存在前逐字一致 —— 只是多了登记，零额外放权）。
+   *
+   * why 注入口而不是内部常量：测试要能把票台从 boot 里拿出来断言三态（并发不串 / 重派不继承 /
+   * 终态失效），与 taskClaimCredentials 同一条「谁造 service 谁决定凭据台」的口径。
+   */
+  readonly runToolPolicies?: RunPolicyRegistry;
   /**
    * goal 爬山循环的泵钩子（SAC E15）：给出即交给执行环 —— 门禁管线出结果 / 裁决落定 /
    * 无裁决收场时推进一轮。组合根给的是 goalService 的 `pumpHooks`（同一个实例）。
@@ -519,6 +535,13 @@ export interface BootedStratixService {
    * 语义：无数据目录 / 机制被关 ⇒ null（压根没这件事，不用「0 回收」冒充做过）。
    */
   readonly workspaceReclaim: Promise<RetainedWorkspaceReclaimReport | null> | null;
+  /**
+   * run-scoped tool policy / MCP grant 票台（AGENT-COMPAT §8 P1-1）：每条任务 run 按
+   * **它自己的交付合同**推导出的工具面（policy + grant），run 结束（终态）即失效。
+   * 交出来 ⇒ 调用方 / 测试能直接问「这一轮 run 拿到的是什么面」，而不是只能靠行为反推。
+   * 缺合同的任务不签发（票台里没有它的行）；不在册 / 已失效的查询恒 null（拿不到旧面）。
+   */
+  readonly runToolPolicies: RunPolicyRegistry;
   /** 收干净：停探测 → 退 service（执行环 / 养成回路 / runtime 依次退订）。幂等。 */
   stop(): void;
 }
@@ -1164,6 +1187,47 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       logger(`[driver-audit] 任务 ${event.task.id} 审计写入失败：${error instanceof Error ? error.message : String(error)}`);
     }
   });
+
+  // ===== run-scoped tool policy / MCP grant（AGENT-COMPAT §8 P1-1）=====
+  // 任务合同 → 每条 run 的工具面，在**组合根**接线（§组合根纪律：权限面的签发 / 回收不散落执行环）：
+  //   - begin（started / claimed / awaiting_approval / approved，幂等覆盖）：从**这条任务自己**的
+  //     合同推导最小面（policy + grant）登记进票台 —— 缓存目录不继承：没有「全局当前面」，
+  //     新 run 必须重新推导；同 taskId 重派 ⇒ 新面整体替换旧面；
+  //   - end（completed / failed / cancelled / rejected）：失效 —— run 结束后 resolve 恒 null（拿不到旧面）；
+  //   - 其它事件不碰票台（enqueued / retry / steer 等与工具面无关）。
+  // 缺合同（无 workspace.delivery，多为占位任务）⇒ 推导不出最小面 ⇒ **不签发**：宁可没有工具面，
+  //   也不按全局兜底放行 —— 那正是「缓存目录继承权限」的反面。派单门已把 allowedPaths /
+  //   verificationCommands 钉成必填，生产路径几乎总落在有合同分支。
+  // 纯组合，零 IO：推导在 core（run-policy.ts 纯函数），这里只看事件、转调票台。
+  const runToolPolicies = options.runToolPolicies ?? createRunPolicyRegistry();
+  const beginRunScope = (task: CharacterTask): void => {
+    const contract = task.workspace?.delivery;
+    if (!contract) return;
+    runToolPolicies.beginRun({
+      taskId: task.id,
+      policy: deriveRunToolPolicy(contract, task.instanceId ?? null),
+    });
+  };
+  const stopRunToolPolicyAudit = onWorldEvent((event) => {
+    if (!('task' in event)) return;
+    const task: CharacterTask = event.task;
+    switch (event.type) {
+      case 'task.started':
+      case 'task.claimed':
+      case 'task.awaiting_approval':
+      case 'task.approved':
+        beginRunScope(task);
+        return;
+      case 'task.completed':
+      case 'task.failed':
+      case 'task.cancelled':
+      case 'task.rejected':
+        runToolPolicies.endRun(task.id);
+        return;
+      default:
+        return;
+    }
+  });
   const agentMoves = options.db
     ? createAtlasAgentMoveService({
         store,
@@ -1388,6 +1452,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     // 回收器的周期定时器随服务一起退（不留悬垂定时器）。
     workspaceReclaimer?.stop();
     stopInstanceSwitchLog();
+    stopRunToolPolicyAudit();
     detection?.stop();
     // 先落盘再退 service：退订 runtime 之后 store 不再变化，此刻的快照就是最后的真相。
     persister?.stop();
@@ -1406,6 +1471,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     //   要问「这个角色的任务工作区会建在哪个仓库里」—— 判据必须与执行环同一把尺子
     //   （执行环的 cwdProvider 就是它，见上面 taskExecution.cwdProvider）。
     resolveDispatchRoot,
+    runToolPolicies,
     orphanReconcile, orphanQueuedReconcile, evalLoopReconcile, workspaceReclaim, stop,
   };
 }
