@@ -62,7 +62,11 @@ function buildService(): ReturnType<typeof createTeamPreviewService> {
     characters: {
       createCharacter: (input) => ({ ok: true as const, character: { id: `char_${input.name}`, name: input.name } }),
     },
-    missions: { createMission: () => ({ id: 'mission_1' }) },
+    missions: {
+      createMission: () => ({ id: 'mission_1' }),
+      // G3 确认链补开工步（task_1797530690518_1）：接单开工的收窄视图（HUD 侧不感知 core 相位机）。
+      decideMission: () => ({ id: 'mission_1', phase: 'running' }),
+    },
     getContext: () => context,
   };
   return createTeamPreviewService(options);
@@ -241,5 +245,43 @@ describe('一句话建队 · 三入口收敛（同一份事实源）', () => {
     }).members;
     expect(members.filter((m) => m.dutySource.duty === '前端')).toHaveLength(1);
     expect(members.filter((m) => m.dutySource.generic)).toHaveLength(2);
+  });
+
+  test('G3：确认回执带最终编组相位，经同一端口拿到一致相位；HUD 侧向导渲染出开工相位行', async () => {
+    const service = buildService();
+    const { port } = portOver(service);
+
+    const b = await runEntryB(port);
+    cleanups.push(b.cleanup);
+
+    // 先经端口确认一次（同一事实源走 portOver 的 confirm），再让向导走自己的确认。
+    const confirmViaPort = await port.confirm((b.wizard.preview as TeamWizardPreview).previewId, {
+      instanceId: INSTANCE,
+      driverId: '老周',
+      idempotencyKey: 'idem-g3-convergence',
+    });
+    expect(confirmViaPort.status).toBe('succeeded');
+    const last = (confirmViaPort as unknown as { readonly steps: readonly { readonly key: string; readonly executed: boolean }[] }).steps.at(-1);
+    expect(last?.key).toBe('mission.confirm');
+    expect(last?.executed).toBe(true);
+    expect((confirmViaPort as unknown as { readonly missionPhase?: string }).missionPhase).toBe('running');
+
+    // (b) 看板向导真渲染：开工相位行出现，文案 = 已开工（确认 = 接单并开工）。
+    //   向导持有的预览已被 port.confirm 消耗 ⇒ 先再生一张自己的预览再确认。
+    const wizard = b.wizard;
+    const freshInput = wizard.shadowRoot?.querySelector<HTMLInputElement>('[data-role="team-wizard-goal"]');
+    if (!freshInput) throw new Error('向导目标输入未渲染');
+    freshInput.value = GOAL;
+    freshInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    await wizard.generatePreview();
+    await settle();
+    await wizard.confirmTeam();
+    await settle();
+    const shadow = wizard.shadowRoot;
+    const resultSection = shadow?.querySelector('[data-role="team-wizard-result"]');
+    expect(resultSection?.getAttribute('data-mission-phase')).toBe('running');
+    const phaseNote = shadow?.querySelector('[data-role="team-wizard-mission-phase"]')?.textContent ?? '';
+    expect(phaseNote).toContain('已开工');
   });
 });

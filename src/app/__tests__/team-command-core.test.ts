@@ -83,6 +83,13 @@ function bootHarness(): Harness {
         const created = store.getState().missions.find((mission) => mission.title === input.title);
         return created ? { id: created.id } : null;
       },
+      // G3 确认链补开工步（task_1797530690518_1）：接单开工走**真总线**既有 mission.confirm 命令
+      //   （core runtime 转译 decideMission —— 正常 pending → confirmed → running；超预算停 confirmed）。
+      decideMission: (missionId, decision) => {
+        emitCommand({ type: 'mission.confirm', missionId, decision });
+        const decided = store.getState().missions.find((mission) => mission.id === missionId);
+        return decided ? { id: decided.id, phase: decided.phase } : null;
+      },
     },
     getContext: (): TeamPreviewContext => ({
       characters: store.getState().characters,
@@ -130,6 +137,9 @@ describe('一句话建队 · 真总线闭环（预览 → 确认）', () => {
     // 编组任务真立起来了（mission.create 走真总线）。
     expect(result.missionId).not.toBeNull();
     expect(state.missions.some((mission) => mission.id === result.missionId)).toBe(true);
+    // G3：确认 = 接单并开工 —— 编组相位已到 running（回执如实带最终相位）。
+    expect(result.missionPhase).toBe('running');
+    expect(state.missions.find((mission) => mission.id === result.missionId)?.phase).toBe('running');
 
     h.stop();
     h.off();
