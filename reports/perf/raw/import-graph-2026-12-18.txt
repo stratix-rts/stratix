@@ -1,0 +1,64 @@
+entry: src/stratix-gateway/index.ts
+reachable_modules: 551
+source_bytes: 8092390 (7.72 MiB)
+type_only_imports(elided_at_runtime): 506
+unresolved_specs: 3
+external_deps: 27  builtins: 5
+
+== 目录分布 ==
+bucket	modules	bytes
+src/app/services(其余)	145	2779171
+src/stratix-gateway	117	2325465
+src/其他	189	2129964
+src/app/services/persistence	48	519496
+packages/task-engine/src	21	228943
+src/stratix-core	31	109351
+
+== 子树权重 top10（可达模块数，含自身；SCC 精确） ==
+rank	subtree_modules	subtree_bytes	self_fanin	file
+1	551	8092390	0	src/stratix-gateway/index.ts
+2	360	6299425	1	src/stratix-gateway/service/boot.ts
+3	249	4672835	2	src/stratix-gateway/mcp/copilot.ts
+4	247	4652633	1	src/stratix-gateway/mcp/transport/http.ts
+5	246	4638187	2	src/stratix-gateway/mcp/transport/bearer-auth.ts
+6	245	4624611	4	src/stratix-gateway/mcp/server.ts
+7	218	3667847	2	src/stratix-gateway/service/stratix-service.ts
+8	187	3677874	2	src/stratix-gateway/mcp/tools/task.ts
+9	146	2722609	2	src/stratix-gateway/service/task-execution.ts
+10	138	2575396	1	src/stratix-gateway/mcp/context.ts
+
+== 扇入 top10（被多少模块直接引用） ==
+rank	fanin	file
+1	80	src/core/types.ts
+2	42	packages/task-engine/src/index.ts
+3	34	src/stratix-gateway/mcp/envelope.ts
+4	28	src/stratix-agent/types.ts
+5	24	src/stratix-gateway/mcp/args.ts
+6	20	src/core/task/index.ts
+7	20	src/core/project/entity-scope.ts
+8	19	src/stratix-core/stratix-protocol.ts
+9	17	src/app/services/cli-transport/transport.ts
+10	15	src/app/services/task-workspace-lifecycle-node.ts
+
+== 外部依赖 top15（按引用它的文件数） ==
+rank	importers	dep
+1	102	path
+2	97	fs
+3	31	child_process
+4	26	express
+5	20	crypto
+6	15	os
+7	10	fs-extra
+8	5	ws
+9	4	axios
+10	3	http
+11	3	mitt
+12	3	net
+13	2	electron
+14	2	handlebars
+15	1	cors
+
+== 未解析说明符（前20） ==
+src/stratix-gateway/index.ts -> ../package.json
+src/stratix-nocodb/index.ts -> ./stratix-nocodb
+src/stratix-gateway/api/apiKeyStore.ts -> ../../electron
