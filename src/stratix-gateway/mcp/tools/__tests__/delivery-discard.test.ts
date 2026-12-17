@@ -5,7 +5,8 @@
  *   - 任务不存在 ⇒ task_not_found；没跑完 / 已并回 ⇒ illegal_transition（没有可废弃的东西）；
  *   - 标记成功 ⇒ 账本落盘 + 审计一行（who / when / task_id / reason）；
  *   - 重复标记 ⇒ 幂等回执（already_discarded / changed=false），历史标记不改，审计另记一行；
- *   - 读口（stratix_unmerged_deliveries）如实显示 discarded 状态位 —— 废弃了也照列，不冒充消失；
+ *   - 读口（stratix_unmerged_deliveries）只收未废弃条（mission_1797525504779_18：废弃是第一类
+ *     排除事实 —— 已废弃的整条不出现，排除数如实报），废弃的事实留在账本与审计里；
  *   - 账本有界（超上限淘汰最旧的），审计滚动有界。
  * 输入：真 core store（世界态）+ 真任务结果读口替身 + 真落盘目录（临时目录）。
  * 输出：jest 断言。
@@ -282,7 +283,7 @@ describe('受控废弃标记口 · stratix_task_discard_delivery', () => {
     expect(fs.existsSync(path.join(dataDir, DELIVERY_DISCARDS_FILE_NAME))).toBe(false);
   });
 
-  it('读口如实显示：废弃了也照列，带 discarded 状态位与废弃详情；未废弃的条 discarded=false', async () => {
+  it('读口收窄：已废弃的交付不再照列（第一类排除事实，无论 reason）—— 只剩未废弃条，排除数如实报', async () => {
     const results = [envelope('task-dead'), envelope('task-alive')];
     const host = makeHost({ dataDir, results });
     await discardCall(host, { taskId: 'task-dead', reason: REASON });
@@ -291,26 +292,20 @@ describe('受控废弃标记口 · stratix_task_discard_delivery', () => {
     const data = (listed.structuredContent as {
       ok: boolean;
       data: {
-        readonly items: ReadonlyArray<{
-          readonly task_id: string;
-          readonly discarded: boolean;
-          readonly discard?: { readonly by: string; readonly at: number; readonly reason: string };
-        }>;
-        readonly discarded_count: number;
+        readonly items: ReadonlyArray<{ readonly task_id: string; readonly discarded: boolean }>;
+        readonly discarded_excluded_count: number;
         readonly unmerged_count: number;
         readonly discard_ledger_state: string;
       };
     }).data;
 
-    expect(data.items.map((item) => item.task_id).sort()).toEqual(['task-alive', 'task-dead']);
-    const dead = data.items.find((item) => item.task_id === 'task-dead');
-    expect(dead?.discarded).toBe(true);
-    expect(dead?.discard).toMatchObject({ by: ACTIVE_DRIVER, reason: REASON });
-    const alive = data.items.find((item) => item.task_id === 'task-alive');
-    expect(alive?.discarded).toBe(false);
-    expect(alive?.discard).toBeUndefined();
-    expect(data.discarded_count).toBe(1);
-    expect(data.unmerged_count).toBe(2);
+    // 已废弃的整条不出现（不是「照列带状态位」）；废弃的事实留在账本与审计里，不丢。
+    expect(data.items.map((item) => item.task_id)).toEqual(['task-alive']);
+    // 未废弃条的状态位恒 false（回执形状逐字兼容，@since mission_1797525504779_18）。
+    expect(data.items[0]?.discarded).toBe(false);
+    // 本轮排除 1 条，剩余清单只剩 task-alive。
+    expect(data.discarded_excluded_count).toBe(1);
+    expect(data.unmerged_count).toBe(1);
     expect(data.discard_ledger_state).toBe('ok');
   });
 

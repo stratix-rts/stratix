@@ -1,3 +1,6 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import type {
   EvalOptimizeLoopReader,
   EvalOptimizeLoopState,
@@ -35,7 +38,14 @@ import { createCoreMcpHost } from '../context';
 import { McpToolError } from '../envelope';
 import { buildToolRegistry } from '../registry';
 import { DEFAULT_MCP_TOOLS } from '../server';
-import { copilotStatusTool, missionReadyTool, readCopilotEvents, readNeedsYou, unmergedDeliveriesTool } from '../tools/governance';
+import {
+  DELIVERY_DISCARDS_FILE_NAME,
+  copilotStatusTool,
+  missionReadyTool,
+  readCopilotEvents,
+  readNeedsYou,
+  unmergedDeliveriesTool,
+} from '../tools/governance';
 import type { McpHost, ToolSpec } from '../types';
 
 function mission(
@@ -1199,6 +1209,64 @@ describe('未并回交付（task_1797175679268_3）', () => {
       });
     });
 
+    it('已废弃的交付（task_id 在 discard 账本里）⇒ 从第七类排除，counts 只数未废弃条目；排除优先于探针结论（@since mission_1797525504779_18）', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store, [delivered('task-dead'), delivered('task-alive')]);
+      const wired: McpHost = {
+        ...host,
+        // task-dead 的探针键故意不给（替身会抛错 ⇒ 若不排除会记 unknown）：钉住「先问账本再判血统」。
+        deliveryLineage: probeOf({ 'head-task-alive→base-task-alive': false }),
+      };
+      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-needs-you-discard-'));
+      try {
+        fs.writeFileSync(
+          path.join(dataDir, DELIVERY_DISCARDS_FILE_NAME),
+          JSON.stringify({
+            version: 1,
+            savedAt: 1_700_000_000_000,
+            discards: {
+              'task-dead': { task_id: 'task-dead', at: 1_700_000_000_000, by: 'xunji', reason: '结论作废' },
+            },
+          }, null, 2),
+        );
+
+        const needsYou = await needsYouOfLocal({ ...wired, dataDir }, { instance_id: 'project-a' });
+
+        // 只剩未废弃条：counts 收窄（废掉的 1 条既不冒充 unmerged 也不冒充 unknown）。
+        expect(needsYou.items).toHaveLength(1);
+        expect(needsYou.items[0]).toMatchObject({ id: 'unmerged_delivery:task-alive' });
+        expect(needsYou.counts.unmerged_delivery).toBe(1);
+        expect(needsYou.sources.task_results).toEqual({ status: 'available' });
+      } finally {
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      }
+    });
+
+    it('discard 账本损坏 ⇒ 排除判定降级：条目照旧按分支实况报（判不了 ≠ 判没了），sources.task_results available 但如实带降级原因', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store, [delivered('task-alive')]);
+      const wired: McpHost = {
+        ...host,
+        deliveryLineage: probeOf({ 'head-task-alive→base-task-alive': false }),
+      };
+      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-needs-you-discard-'));
+      try {
+        fs.writeFileSync(path.join(dataDir, DELIVERY_DISCARDS_FILE_NAME), '{not-json');
+
+        const needsYou = await needsYouOfLocal({ ...wired, dataDir }, { instance_id: 'project-a' });
+
+        // 账本坏了照旧按分支实况报（这条确实未并回，不因降级冒充消失），降级原因如实带出。
+        expect(needsYou.items).toHaveLength(1);
+        expect(needsYou.counts.unmerged_delivery).toBe(1);
+        expect(needsYou.sources.task_results).toEqual({
+          status: 'available',
+          reason: expect.stringContaining('降级'),
+        });
+      } finally {
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      }
+    });
+
     it('别的副本的交付不进本实例的收件箱（inInstanceScope 过滤）；结果读口抛错 ⇒ unavailable（不吞错）', async () => {
       const store = createStore({ activeInstanceId: 'project-a' });
       const { host } = harness(store, [
@@ -1241,7 +1309,7 @@ describe('未并回交付（task_1797175679268_3）', () => {
       }>;
       readonly returned: number;
       readonly unmerged_count: number;
-      readonly discarded_count: number;
+      readonly discarded_excluded_count: number;
       readonly unknown_count: number;
       readonly scanned_count: number;
       readonly discard_ledger_state: string;
@@ -1275,15 +1343,72 @@ describe('未并回交付（task_1797175679268_3）', () => {
         completed_at: 1_700_000_000_000,
         verdict: 'unmerged',
         age_unknown: false,
-        // 废弃状态位（@since task_1797304699299_13）：没废弃过 = false（不是「没这个键」）。
+        // 清单里只剩未废弃条（@since mission_1797525504779_18）：未废弃条恒 false（回执形状逐字兼容）。
         discarded: false,
       });
       expect(data.returned).toBe(1);
       expect(data.unmerged_count).toBe(1);
-      expect(data.discarded_count).toBe(0);
+      expect(data.discarded_excluded_count).toBe(0);
       expect(data.unknown_count).toBe(1);
       expect(data.scanned_count).toBe(3);
       expect(data.next_cursor).toBeUndefined();
+    });
+
+    it('已废弃的交付不列（第一类排除事实，无论 reason，排除优先于探针结论）：discarded_excluded_count 如实报数', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store, [delivered('task-dead'), delivered('task-alive')]);
+      const wired: McpHost = {
+        ...host,
+        // task-dead 的探针键故意不给（替身会抛错 ⇒ unknown）：先问账本，废掉的条根本不走到探针。
+        deliveryLineage: probeOf({ 'head-task-alive→base-task-alive': false }),
+      };
+      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-unmerged-discard-'));
+      try {
+        fs.writeFileSync(
+          path.join(dataDir, DELIVERY_DISCARDS_FILE_NAME),
+          JSON.stringify({
+            version: 1,
+            savedAt: 1_700_000_000_000,
+            discards: {
+              'task-dead': { task_id: 'task-dead', at: 1_700_000_000_000, by: 'xunji', reason: '结论作废' },
+              // 账本里有、但本轮窗口里没有的条：不算进排除数（排除数只数「本轮真正排除」的）。
+              'task-gone': { task_id: 'task-gone', at: 1_700_000_000_000, by: 'xunji', reason: '早就废了' },
+            },
+          }, null, 2),
+        );
+
+        const data = await call<UnmergedData>(unmergedDeliveriesTool, { ...wired, dataDir }, { instance_id: 'project-a' });
+
+        expect(data.items.map((item) => item.task_id)).toEqual(['task-alive']);
+        expect(data.items[0]?.discarded).toBe(false);
+        expect(data.discarded_excluded_count).toBe(1);
+        expect(data.unmerged_count).toBe(1);
+        expect(data.unknown_count).toBe(0);
+        expect(data.scanned_count).toBe(2);
+        expect(data.discard_ledger_state).toBe('ok');
+      } finally {
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      }
+    });
+
+    it('接了 dataDir 但还没有账本文件 ⇒ 照常按分支实况报（没废弃过 = 不排除谁），账本状态如实报 missing', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store, [delivered('task-a')]);
+      const wired: McpHost = {
+        ...host,
+        deliveryLineage: probeOf({ 'head-task-a→base-task-a': false }),
+      };
+      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-unmerged-discard-'));
+      try {
+        const data = await call<UnmergedData>(unmergedDeliveriesTool, { ...wired, dataDir }, { instance_id: 'project-a' });
+
+        expect(data.items.map((item) => item.task_id)).toEqual(['task-a']);
+        expect(data.discarded_excluded_count).toBe(0);
+        expect(data.unmerged_count).toBe(1);
+        expect(data.discard_ledger_state).toBe('missing');
+      } finally {
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      }
     });
 
     it('分页：limit 截页 + next_cursor 续读不重不漏；游标按 (completed_at, task_id) 定位', async () => {

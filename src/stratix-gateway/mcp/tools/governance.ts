@@ -86,10 +86,14 @@ function optionalNumber(args: Readonly<Record<string, unknown>>, key: string): n
  *   HTTP 读口只拿这几个只读口就能走同一个拼装函数（readNeedsYou → needsYouSection），
  *   不必、也不该持有整个 McpHost（那上面挂着投递命令等写口，只读读口不该看得见）。
  * McpHost 在结构上就是它（多出的成员不碍事）：组合根把 mcpHost 直接传进来即可。
+ *
+ * `dataDir`（@since mission_1797525504779_18）：交付废弃账本的落盘目录 —— 未并回一路要拿
+ *   discard 账本当第一类排除事实（task_id 在 discards 里 ⇒ 从 unmerged 清单排除）。
+ *   缺省不挂这个键 ⇒ 账本按 unavailable 降级（照旧按分支实况报，现行为逐字不变）。
  */
 export type NeedsYouReadHost = Pick<
   McpHost,
-  'getWorldState' | 'requirementGates' | 'evalLoops' | 'taskResults' | 'deliveryLineage'
+  'getWorldState' | 'requirementGates' | 'evalLoops' | 'taskResults' | 'deliveryLineage' | 'dataDir'
 >;
 
 // 越界风险只聚合本副本最近 200 条终态结果信封，命中项按记录时间倒序最多返回 20 条。
@@ -611,9 +615,13 @@ function requirementGatesSection(scoped: ScopedRequirementGates | null): Require
   };
 }
 
-/** needs_you 的数据源状态：available / not_available（宿主没有读口）/ unavailable（读抛错，不吞）。 */
+/**
+ * needs_you 的数据源状态：available / not_available（宿主没有读口）/ unavailable（读抛错，不吞）。
+ * available 也允许带 reason（@since mission_1797525504779_18）：数据源在、判定照跑，
+ * 但 discard 账本降级时要如实说「废弃排除判定缺席、按分支实况报」—— 在不在与全不全分开说。
+ */
 type NeedsYouSourceStatus =
-  | { readonly status: 'available'; readonly reason?: never }
+  | { readonly status: 'available'; readonly reason?: string }
   | { readonly status: 'not_available'; readonly reason: string }
   | { readonly status: 'unavailable'; readonly reason: string };
 
@@ -698,11 +706,14 @@ function evalLoopInput(loop: EvalOptimizeLoopState, instanceId: string): NeedsYo
  *   翻 done 视图的任务结果（分页、有界），逐条用可注入的探针判血统
  *   （git merge-base --is-ancestor <head> <当前基线 origin/master>；head 取信封 workspace.headCommit
  *   —— 判据对照的是服务侧当前基线，信封里的交付时分叉点不参与判定，口径修正 task_1797202141806_16），
- *   **只把判成 unmerged 的翻成收件箱入参**；merged 不在等人、unknown 判不了（不猜）——
+ *   **只把判成 unmerged 且未废弃的翻成收件箱入参**（@since mission_1797525504779_18：
+ *   discard 账本里的 task_id 是第一类排除事实 —— 无论 reason 都判「已废弃」排除出清单，
+ *   条数在 discardedExcluded 如实报）；merged 不在等人、unknown 判不了（不猜）——
  *   两类都不入列，探针判不了多少条在返回值里如实带出（拼装层据此说明，不冒充「没有」）。
  *
  * 纪律：不合并、不 push、不改任何引用；探针缺省 ⇒ not_available（宿主没接 = 不做判定，
- * 不是「没有未并回交付」）；翻页读抛错 ⇒ unavailable（不吞错）。
+ * 不是「没有未并回交付」）；翻页读抛错 ⇒ unavailable（不吞错）；
+ * 账本读不动（degraded / 没接 dataDir）⇒ 空集降级照旧按分支实况报（判不了 ≠ 判没了）。
  */
 const UNMERGED_DELIVERY_SCAN_LIMIT = 200;
 
@@ -716,10 +727,25 @@ interface UnmergedDeliveryScan {
   readonly scanned: number;
   /** 判不了的条数（探针 null / 抛错 ⇒ unknown，含无资格不判的——两者都不冒充结论）。 */
   readonly unknown: number;
+  /**
+   * 本轮被判「已废弃」而排除出清单的条数（@since mission_1797525504779_18）—— 对账用：
+   *   scanned = 入列 + unknown + excluded_by_discard + （merged 等其余不计）。
+   * 账本降级（degraded / 没接 dataDir）时恒为 0 —— 判不了 ≠ 判没了，不冒充排除过谁。
+   */
+  readonly discardedExcluded: number;
+  /**
+   * 废弃账本读得动与否（@since mission_1797525504779_18）：degraded ⇒ 判定按分支实况走
+   *   （不读排除事实），如实报降级原因；ok / missing ⇒ 正常参与排除判定。
+   */
+  readonly discardLedgerState: DeliveryDiscardsView['state'];
+  readonly discardLedgerReason?: string;
 }
 
 const UNMERGED_DELIVERY_NOT_AVAILABLE_REASON =
   '本进程没有任务结果读口或交付血统探针（未接 service 的宿主），本路不做未并回判定';
+
+/** discard 账本读不动时的如实说法（degraded = 文件坏了；接了 dataDir 却读不动要说出来）。 */
+const DISCARD_LEDGER_DEGRADED_REASON = '交付废弃账本文件损坏，废弃排除判定降级：照旧按分支实况报';
 
 /**
  * 翻一页页 done 信封拼出有界窗口（与 readOutOfBoundsWindow 同款纪律：分页 + 上限 + 提前停）。
@@ -781,6 +807,8 @@ async function unmergedDeliveryScan(host: NeedsYouReadHost, instanceId: string):
       deliveries: [],
       scanned: 0,
       unknown: 0,
+      discardedExcluded: 0,
+      discardLedgerState: 'unavailable',
     };
   }
   let windowResults: readonly TaskResultEnvelope[];
@@ -793,19 +821,60 @@ async function unmergedDeliveryScan(host: NeedsYouReadHost, instanceId: string):
       deliveries: [],
       scanned: 0,
       unknown: 0,
+      discardedExcluded: 0,
+      discardLedgerState: 'unavailable',
     };
   }
+  // 废弃账本 = 第一类排除事实（@since mission_1797525504779_18）：读得动才参与判定；
+  //   degraded ⇒ 空集降级、照旧按分支实况报（判不了 ≠ 判没了，降级原因如实带出）；
+  //   没接 dataDir ⇒ 视同 missing（这个宿主本来就没装配 discard 面 = 没废弃过）。
+  const discards = await readUnmergedDeliveryDiscards(host);
   const probe = host.deliveryLineage;
   const deliveries: NeedsYouUnmergedDeliveryInput[] = [];
   let unknown = 0;
+  let discardedExcluded = 0;
   for (const result of windowResults) {
     // 信封上的 instanceId 缺省归默认沙盒（COALESCE 口径）；别的副本的交付不进本实例的收件箱。
     if (!inInstanceScope(result, instanceId)) continue;
+    // 先问废弃账本再判血统：已废弃的不管血统如何都排除（第一类排除事实优先于探针结论）。
+    if (discards.records.has(result.taskId)) {
+      discardedExcluded += 1;
+      continue;
+    }
     const judged = judgeDeliveryEnvelope(result, probe);
     if (judged.verdict === 'unmerged') deliveries.push(judged.entry);
     if (judged.verdict === 'unknown') unknown += 1;
   }
-  return { status: 'available', deliveries, scanned: windowResults.length, unknown };
+  return {
+    status: 'available',
+    deliveries,
+    scanned: windowResults.length,
+    unknown,
+    discardedExcluded,
+    discardLedgerState: discards.state,
+    ...(discards.reason ? { discardLedgerReason: discards.reason } : {}),
+  };
+}
+
+/**
+ * 未并回一路的废弃账本读法（@since mission_1797525504779_18）—— 复用 `readDeliveryDiscards`
+ *   这一份解析（不另起炉灶写第二份读法）：ok / missing 都拿真账目；没接 dataDir ⇒ 视同
+ *   missing（这个宿主本来就没装配 discard 面，按「没有废弃过」处理 —— 现行为不变）；
+ *   degraded ⇒ 空集降级 + 降级原因如实带出（调用方决定怎么报，不吞错）。
+ */
+async function readUnmergedDeliveryDiscards(host: NeedsYouReadHost): Promise<{
+  readonly state: DeliveryDiscardsView['state'];
+  readonly records: ReadonlyMap<string, DeliveryDiscardRecord>;
+  readonly reason?: string;
+}> {
+  if (!host.dataDir) {
+    return { state: 'missing', records: new Map() };
+  }
+  const view = await readDeliveryDiscards(host.dataDir);
+  if (view.state === 'degraded') {
+    return { state: 'degraded', records: view.records, reason: DISCARD_LEDGER_DEGRADED_REASON };
+  }
+  return { state: view.state, records: view.records };
 }
 
 /**
@@ -897,7 +966,12 @@ async function needsYouSection(context: {
               status: 'unavailable' as const,
               reason: `有 ${unmerged.unknown} 条已完成交付的并回状态判不了（探针判不了 / 没记提交），未计入未并回清单`,
             }
-          : { status: 'available' as const }
+          : unmerged.discardLedgerState === 'degraded'
+            ? {
+                status: 'available' as const,
+                reason: unmerged.discardLedgerReason,
+              }
+            : { status: 'available' as const }
         : { status: unmerged.status, reason: unmerged.reason ?? TASK_RESULTS_NOT_AVAILABLE_REASON },
     },
   };
@@ -923,6 +997,7 @@ export const copilotStatusTool: ToolSpec = {
     '需要你（needs_you 段，只读投影）：在等人的事项清单 —— 任务待批准 / 编组待确认 / 需求门没过 / 自循环等副驾或等人 / 拉取式任务的阻塞提问 / 未并回交付（已完成但没并回基线，是否并回等人裁决，清单另见 stratix_unmerged_deliveries）；按已等待时长降序、不知道等了多久的排最后；窗口最多 20 条，其中编组待确认最多 8 条、地图段最多 4 条（积压的编组不把批准 / 提问挤出窗口），counts 按全量；每条带 blockedKind 与 action（处理它的工具名与参数）。',
     'needs_you 的时间口径：since 只取实体上已有的时间戳，没有就 ageUnknown=true、不编造（待批准任务没有「进入待批准」的时间戳，一律 ageUnknown）。',
     'needs_you.sources 逐路如实报数据源在不在：not_available / unavailable 的那一路不计入 items，它在 counts 里是 0 不表示没有；Atlas 段一路恒为 not_available；task_results 一路（未并回交付）在探针判不了若干条时如实报 unavailable，判不了的条数不冒充结论。告警类（命令被拒、driver_not_active、熔断 open）不是待办、不进这一段。',
+    'needs_you 未并回一路的废弃口径（@since mission_1797525504779_18）：已废弃交付（task_id 在 discard 账本里，无论 reason）⇒ 判「已废弃」，从第七类 unmerged_delivery 排除，counts 只数未废弃条目；账本读不到（损坏 / 没落盘目录）⇒ 按分支实况照报（task_results 源 available 但 reason 里如实说降级），判不了 ≠ 判没了。',
     '自循环 needs_driver 的那条先用 stratix_driver_claim 认领当前副本；确认本身走 service 的 HTTP 口（MCP 面没有对应工具）。',
     '超时风险由 running task 的 startedAt 与 timeoutMs 现算。越界风险聚合本副本最近 200 条终态任务结果信封：',
     'writeScope 未通过或有 violations，或 g2 存在且未通过，即为命中；按记录时间倒序最多列 20 条，out_of_bounds_total 是窗口内命中总数。',
@@ -1093,13 +1168,11 @@ interface UnmergedDeliveryEntry {
   /** 完成时间缺失（信封没记 completedAt / endedAt）⇒ true，不编造时间。 */
   readonly age_unknown: boolean;
   /**
-   * 这条交付是否已被宣告废弃（@since task_1797304699299_13）。
-   * why 废弃了也照列：废弃是「不并回、也不挡下一单」的治理决定，**不是**「没这回事」——
-   *   悄悄从清单里除名就是冒充消失；照列 + 带状态位才是如实显示。
+   * 未废弃条恒 false（@since mission_1797525504779_18）：清单里**只剩未废弃条**后这个状态位
+   *   失去区分度 —— 保留恒 false 是为回执形状逐字兼容（已废弃的条目整条不出现，而非换形状）。
+   *   why 不冒充消失：排除事实在 discarded_excluded_count 与 discard_ledger_state 里如实对账。
    */
-  readonly discarded: boolean;
-  /** 废弃详情（废弃了才有：谁、什么时候、为什么）。 */
-  readonly discard?: { readonly by: string; readonly at: number; readonly reason: string };
+  readonly discarded: false;
 }
 
 const UNMERGED_DELIVERIES_NOT_AVAILABLE_REASON =
@@ -1107,7 +1180,10 @@ const UNMERGED_DELIVERIES_NOT_AVAILABLE_REASON =
 
 /**
  * 判定 + 分页 + 时间窗的核心：翻 done 视图（单页上限沿用 TASK_RESULT_PAGE_LIMIT=100），
- * 逐条判血统，**只收 unmerged**，再按时间窗过滤、按 completed_at 升序（最老的悬空排最前；
+ * 逐条判血统，**只收未废弃的 unmerged**（@since mission_1797525504779_18：discard 账本里的
+ * task_id 是第一类排除事实 —— 无论 reason，判「已废弃」排除出清单，条数在 discardedExcluded 如实报；
+ * 账本读不动（degraded / unavailable）⇒ discards 为空集，按分支实况照报，判不了 ≠ 判没了），
+ * 再按时间窗过滤、按 completed_at 升序（最老的悬空排最前；
  * 没记完成时间的排最后 —— 不编造时间）、截页。
  *
  * why 不在窗口扫描层做时间过滤：探针结果没有缓存穿透时间窗的意义（单进程内存账），
@@ -1117,21 +1193,27 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
   readonly instanceId: string;
   readonly since?: number;
   readonly until?: number;
-  /** 已废弃交付的标记（@since task_1797304699299_13）：用来给条目打 discarded 状态位。 */
+  /** 已废弃交付的标记（@since task_1797304699299_13）：第一类排除事实 —— 在账本里就排除出清单。 */
   readonly discards: ReadonlyMap<string, DeliveryDiscardRecord>;
 }): Promise<{
   readonly entries: readonly UnmergedDeliveryEntry[];
   readonly scanned: number;
   readonly unmergedTotal: number;
   readonly unknown: number;
-  readonly discardedTotal: number;
+  readonly discardedExcluded: number;
 }> {
   const windowResults = await readCompletedResultsWindow(host, options.instanceId, UNMERGED_DELIVERY_SCAN_LIMIT);
   const probe = host.deliveryLineage!;
   const all: UnmergedDeliveryEntry[] = [];
   let unknown = 0;
+  let discardedExcluded = 0;
   for (const result of windowResults) {
     if (!inInstanceScope(result, options.instanceId)) continue;
+    // 先问废弃账本再判血统：已废弃的（无论 reason）⇒ 判「已废弃」，排除出清单（第一类事实优先）。
+    if (options.discards.has(result.taskId)) {
+      discardedExcluded += 1;
+      continue;
+    }
     const judged = judgeDeliveryEnvelope(result, probe);
     if (judged.verdict !== 'unmerged') {
       if (judged.verdict === 'unknown') unknown += 1;
@@ -1140,7 +1222,6 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
     const completedAt = result.timing?.completedAt ?? result.endedAt ?? null;
     if (options.since !== undefined && (completedAt === null || completedAt < options.since)) continue;
     if (options.until !== undefined && (completedAt === null || completedAt > options.until)) continue;
-    const discard = options.discards.get(result.taskId);
     all.push({
       task_id: result.taskId,
       title: result.goalTitle ?? null,
@@ -1150,8 +1231,7 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
       completed_at: completedAt,
       verdict: 'unmerged',
       age_unknown: completedAt === null,
-      discarded: discard !== undefined,
-      ...(discard ? { discard: { by: discard.by, at: discard.at, reason: discard.reason } } : {}),
+      discarded: false,
     });
   }
   // 最老的悬空排前面：越老越可能是父会话忘了收尾的，人看清单时先看它。
@@ -1161,7 +1241,7 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
     scanned: windowResults.length,
     unmergedTotal: all.length,
     unknown,
-    discardedTotal: all.filter((entry) => entry.discarded).length,
+    discardedExcluded,
   };
 }
 
@@ -1175,8 +1255,8 @@ export const unmergedDeliveriesTool: ToolSpec = {
   description: [
     '列出已完成但尚未并回当前基线的任务交付（未并回 = 交付提交不是当前基线（origin/master）的祖先，git merge-base --is-ancestor 判定；只读判定，不合并、不推送）。',
     '何时用：收尾盘点哪些任务的活儿干完了但分支还悬着没并回（如父会话复核后忘了合并）、或交付前确认当前副本没有悬空交付；何时不用：看单份任务的完整结果信封用 stratix_task_result，看是否已并回之外的收尾状态用 stratix_copilot_status。',
-    '边界：只读；按 instance_id 隔离；每条带任务号 / 标题 / 分支 / 交付时基线与末端提交 / 完成时间与 verdict=unmerged（判据对照的是服务侧当前基线 origin/master；条目里的 base_commit 是这条交付自己的分叉点，仅供定位分支）；已并回的不列，探针判不了（基线或提交不可达、git 不可用、信封没记提交）的也不列、只在 unknown_count 如实报数（不猜结论）；完成时间缺失的条目 age_unknown=true、排序时排最后（不编造时间）；已被宣告废弃的交付**照列**并带 discarded=true（外加 discard 段：谁、什么时候、为什么）—— 废弃不是「没这回事」，清单不冒充它消失（discarded_count 如实报数；账本状态见 discard_ledger_state）。',
-    '上限与分页：单次最多返回 200 条（缺省 50），扫描窗口最多翻 200 条已完成结果；返回带 next_cursor，非空则还有下一页，用返回的 cursor 原样续读；支持 completed_after / completed_before 按完成时间（毫秒时间戳）过滤；判成 unmerged 的总数见 unmerged_count。',
+    '边界：只读；按 instance_id 隔离；每条带任务号 / 标题 / 分支 / 交付时基线与末端提交 / 完成时间与 verdict=unmerged（判据对照的是服务侧当前基线 origin/master；条目里的 base_commit 是这条交付自己的分叉点，仅供定位分支）；已并回的不列，探针判不了（基线或提交不可达、git 不可用、信封没记提交）的也不列、只在 unknown_count 如实报数（不猜结论）；完成时间缺失的条目 age_unknown=true、排序时排最后（不编造时间）；**已被宣告废弃的交付不列**（@since mission_1797525504779_18：discard 账本是第一类排除事实 —— task_id 在 discards 里即判已废弃，无论 reason；本轮排除条数见 discarded_excluded_count，账本状态见 discard_ledger_state）——废弃不再是「照列带状态位」：清单收窄成只剩真正等裁决的悬空交付，废弃的事实留在账本与审计里，不丢。',
+    '上限与分页：单次最多返回 200 条（缺省 50），扫描窗口最多翻 200 条已完成结果；返回带 next_cursor，非空则还有下一页，用返回的 cursor 原样续读；支持 completed_after / completed_before 按完成时间（毫秒时间戳）过滤；判成 unmerged 且未废弃的总数见 unmerged_count（已废弃的从计数范围排除，本轮排除条数见 discarded_excluded_count）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -1227,8 +1307,9 @@ export const unmergedDeliveriesTool: ToolSpec = {
     }
     // 游标按「(completed_at, task_id)」编码：翻页期间窗口推进也不重不漏（探针无全局缓存键，不按索引翻）。
     const decodedCursor = cursor === undefined ? null : decodeUnmergedCursor(cursor);
-    // 废弃标记读口（@since task_1797304699299_13）：读不到就按「没有废弃过」处理（fail-open），
-    //   并把账本状态如实报出来（degraded / unavailable 不冒充「一条都没废弃」）。
+    // 废弃标记读口（@since task_1797304699299_13；@since mission_1797525504779_18 起是第一类
+    //   排除事实）：读不到就按「没有废弃过」处理（fail-open），并把账本状态如实报出来
+    //   （degraded / unavailable 不冒充「一条都没废弃」—— 降级时排除判定整体缺席，照旧按分支实况报）。
     const discards = host.dataDir
       ? await readDeliveryDiscards(host.dataDir)
       : { state: 'unavailable' as const, records: new Map<string, DeliveryDiscardRecord>() };
@@ -1250,7 +1331,8 @@ export const unmergedDeliveriesTool: ToolSpec = {
       items: page,
       returned: page.length,
       unmerged_count: collected.unmergedTotal,
-      discarded_count: collected.discardedTotal,
+      // 本轮被排除的已废弃条数（对账用；账本降级时恒 0 —— 判不了 ≠ 判没了）。
+      discarded_excluded_count: collected.discardedExcluded,
       unknown_count: collected.unknown,
       scanned_count: collected.scanned,
       // 废弃账本状态：ok = 读到了；missing = 还没有账本（没废弃过）；degraded = 文件坏了；
