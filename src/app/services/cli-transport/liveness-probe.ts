@@ -24,6 +24,10 @@
  * @since task_1797480027087_12
  */
 
+import {
+  classifyStepInSilenceWindow,
+  SESSION_EVENT_STEP_TOLERANCE_MS,
+} from './session-event-liveness';
 import type {
   CliStatusLiveness,
   LivenessAssessment,
@@ -99,6 +103,16 @@ export function classifyProcessTreeLiveness(
  *   ① 最近事件落在**本轮内**（≥ sinceMs − 容差）—— 上一轮的旧事件不许冒领；
  *   ② 最近事件**够新**（距今 ≤ 时效窗）—— 很久没写事件的流不是活性证据。
  * 探不到流（null）⇒ `unknown`；流在但事件陈旧 ⇒ `dead`。
+ *
+ * ============ 两条边都带容差（@since task_1797504099445_16 · R2 返修）============
+ *   两条边的判定口径统一走 {@link classifyStepInSilenceWindow}（**单一事实源**，
+ *   在 session-event-liveness.ts 里）—— 容差 = {@link SESSION_EVENT_STEP_TOLERANCE_MS}
+ *   （5s，口径同 claude-transcript.ts 的 SINCE_TOLERANCE_MS / kimi-session-log.ts）。
+ *   why：窗的两条边都不是整数边界 ——「一步」是 CLI 自己写的，可能落在拉起时刻
+ *   **之前**几毫秒（进程拉起 + 会话初始化的零头）；落在窗口起点前后几毫秒，
+ *   语义上就是「这一步落在窗口里」。没有容差 ⇒ 这些一步被判成「本轮开始之前」/
+ *   「已过时效窗」⇒ **真在干活被误杀**（本单实证：一步落在拉起前 2ms ⇒ 照杀）。
+ *   容差**只放宽边界**：「记账条目不算一步」与静默窗长度一个字没动 ⇒ 真静默照样按时杀。
  */
 export function classifySessionEventLiveness(
   fact: SessionEventLiveness | null,
@@ -125,8 +139,15 @@ export function classifySessionEventLiveness(
       detail: '会话事件流（' + fact.source + '）里没有可用的事件时间戳',
     };
   }
-  const toleranceMs = query.toleranceMs ?? 0;
-  if (lastEventAtMs < query.sinceMs - toleranceMs) {
+  const toleranceMs = query.toleranceMs ?? SESSION_EVENT_STEP_TOLERANCE_MS;
+  // 「落在静默窗内没有」= 单一事实源（session-event-liveness.ts 的口径）。
+  const position = classifyStepInSilenceWindow(lastEventAtMs, {
+    nowMs: query.nowMs,
+    sinceMs: query.sinceMs,
+    windowMs: query.freshnessWindowMs,
+    toleranceMs,
+  });
+  if (position === 'before-round') {
     return {
       tier: 'session-event',
       verdict: 'dead',
@@ -134,7 +155,7 @@ export function classifySessionEventLiveness(
     };
   }
   const ageMs = query.nowMs - lastEventAtMs;
-  if (ageMs > query.freshnessWindowMs) {
+  if (position === 'stale') {
     return {
       tier: 'session-event',
       verdict: 'dead',

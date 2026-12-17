@@ -28,7 +28,11 @@ import {
   classifySessionEventLiveness,
 } from '../liveness-probe';
 import { createCliTransport, IDLE_EXEMPTION_MAX_CONSECUTIVE } from '../runtime';
-import { createSessionEventLivenessProbe } from '../session-event-liveness';
+import {
+  classifyStepInSilenceWindow,
+  createSessionEventLivenessProbe,
+  SESSION_EVENT_STEP_TOLERANCE_MS,
+} from '../session-event-liveness';
 import type {
   ChildProcessActivityProbe,
   CliStatusLivenessProbe,
@@ -310,6 +314,62 @@ describe('liveness-probe：逐级判定口径', () => {
     ).toBe('dead');
     // 探不到 ⇒ 判不了（仍算探活失败）。
     expect(classifySessionEventLiveness(null, query).verdict).toBe('unknown');
+  });
+
+  test('②级「一步落在静默窗内」的两条边都带容差（@since task_1797504099445_16 · R2 返修）', () => {
+    const nowMs = 1_000_000;
+    const windowMs = 180_000;
+    const sinceMs = nowMs - windowMs; // 第一个整窗到点：窗 = [拉起时刻, now]
+    const query = { nowMs, sinceMs, freshnessWindowMs: windowMs };
+
+    // 边一：一步落在拉起时刻**之前**几毫秒（CLI 自己写的那一步 + 进程拉起零头）⇒ 算窗内。
+    expect(
+      classifySessionEventLiveness(
+        { lastEventAtMs: sinceMs - 2, source: 's' },
+        query
+      ).verdict
+    ).toBe('alive');
+    // 边二：一步落在窗口起点之后几毫秒（静默窗边缘）⇒ 算窗内。
+    expect(
+      classifySessionEventLiveness(
+        { lastEventAtMs: sinceMs + 2, source: 's' },
+        query
+      ).verdict
+    ).toBe('alive');
+    // 出了容差 ⇒ 照旧不冒领旧事件（上一轮的事件不许算本轮的活性证据）。
+    expect(
+      classifySessionEventLiveness(
+        { lastEventAtMs: sinceMs - SESSION_EVENT_STEP_TOLERANCE_MS - 1, source: 's' },
+        query
+      ).verdict
+    ).toBe('dead');
+    // 出了容差 ⇒ 照旧判陈旧（真静默照样按时杀）。
+    expect(
+      classifySessionEventLiveness(
+        { lastEventAtMs: sinceMs - windowMs - SESSION_EVENT_STEP_TOLERANCE_MS - 1, source: 's' },
+        { nowMs: sinceMs + windowMs * 2, sinceMs, freshnessWindowMs: windowMs }
+      ).verdict
+    ).toBe('dead');
+
+    // 口径的单一事实源：位置三态 + 容差缺省值（口径同 claude-transcript.ts 的 5s）。
+    expect(SESSION_EVENT_STEP_TOLERANCE_MS).toBe(5_000);
+    expect(
+      classifyStepInSilenceWindow(sinceMs - 2, { nowMs, sinceMs, windowMs })
+    ).toBe('inside');
+    expect(
+      classifyStepInSilenceWindow(sinceMs - SESSION_EVENT_STEP_TOLERANCE_MS - 1, {
+        nowMs,
+        sinceMs,
+        windowMs,
+      })
+    ).toBe('before-round');
+    expect(
+      classifyStepInSilenceWindow(sinceMs + windowMs / 2, {
+        nowMs: sinceMs + windowMs * 2,
+        sinceMs,
+        windowMs,
+      })
+    ).toBe('stale');
   });
 
   test('③CLI 状态：进程没了 ⇒ 死；还在且 CPU 在长 ⇒ 活；还在但 CPU 没长 ⇒ 判不了', () => {

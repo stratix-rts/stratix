@@ -106,6 +106,7 @@ import {
   resolveTaskWorkspacePath,
   type SandboxPolicy,
 } from './sandbox-whitelist';
+import { SESSION_EVENT_STEP_TOLERANCE_MS } from './session-event-liveness';
 import { resolveSpawnEnv } from './spawn-env';
 import { resolveMiseFallbackDirs } from './mise-tracked-configs';
 import { buildSpawnFailureReason } from './spawn-failure-evidence';
@@ -1905,6 +1906,13 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
             nowMs: Date.now(),
             sinceMs: startedAt,
             freshnessWindowMs: idleWindowMs,
+            // 边界容差（@since task_1797504099445_16 · R2 返修）：静默窗的两条边都留
+            //   这几毫秒的宽容 —— 转写里的「一步」是 CLI 自己写的，可能落在拉起时刻
+            //   **之前**几毫秒（进程拉起 + 会话初始化的零头），落在窗口起点前后几毫秒
+            //   语义上就是「这一步落在窗口里」。没有它 ⇒ 真在干活的会话被冤杀
+            //   （实证：一步落在拉起前 2ms ⇒ ②级判死 ⇒ 看门狗照杀）。
+            //   只放宽边界：记账条目仍不算一步、静默窗长度不变 ⇒ 真静默照样按时杀。
+            toleranceMs: SESSION_EVENT_STEP_TOLERANCE_MS,
           })
         );
         livenessTiers.push(classifyCliStatusLiveness(probeCliStatusLiveness()));
