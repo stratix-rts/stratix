@@ -24,6 +24,8 @@
  */
 
 import { execFile } from 'child_process';
+import { accessSync, readFileSync, writeFileSync } from 'fs';
+import { join } from 'path';
 
 import {
   isProcessAlive,
@@ -31,6 +33,7 @@ import {
   readProcTable,
   type ProcStat,
 } from './proc-fs';
+import { readCgroupPathOf } from './death-evidence';
 
 /** 一次收割的结果（如实回报，不美化）。 */
 export interface ReapReport {
@@ -50,6 +53,17 @@ export interface ReapReport {
   readonly waitedMs: number;
   /** 零残留（survivors === 0）—— 结算回执的「已确认」依据。 */
   readonly zeroResidue: boolean;
+  /**
+   * cgroup v2 兜底是否真的写过 `cgroup.kill`（@since task_1797469483209_38）。
+   * 只在「/proc 名单收完仍有残留 且 兜底安全门全过」时才可能 true；
+   * 门没过 / 写失败 ⇒ 如实缺省（undefined），不谎报。
+   */
+  readonly cgroupKillAttempted?: boolean;
+  /**
+   * cgroup v2 兜底写完后**轮询确认零残留**（@since task_1797469483209_38）。
+   * true = 写成功且确认干净；false = 写成功但仍有残留；缺省 = 没写过。
+   */
+  readonly cgroupKilled?: boolean;
 }
 
 /** 收割参数（测试可注入；生产一律用缺省）。 */
@@ -68,6 +82,14 @@ export interface ReapOptions {
   readonly signal?: NodeJS.Signals;
   /** 时钟口（测试注入；缺省 Date.now）。 */
   readonly now?: () => number;
+  /**
+   * 根 pid 的 cgroup 路径探针（@since task_1797469483209_38）。
+   * 缺省 = {@link readCgroupPathOf}（v2 → v1 兜底）；单测可注入伪实现，
+   * 返回 null = 探不到 ⇒ cgroup 兜底不介入。
+   */
+  readonly cgroupProbe?: (rootPid: number) => string | null;
+  /** cgroup 挂载根（缺省 '/sys/fs/cgroup'；伪根仅供单测）。 */
+  readonly cgroupRoot?: string;
 }
 
 /** 一条待收的进程（pid + 它的进程组）。 */
@@ -129,6 +151,111 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
+ * 有界读 cgroup v2 `cgroup.procs`（属主确认的原料）。
+ * why 有界：cgroup.procs 可容纳数十万 pid（泄漏形态），整个读进内存会把收割
+ *   结算拖爆 —— 「前若干个里查到名单外 pid」就足够否决兜底（安全：宁可少杀）。
+ */
+const CGROUP_PROCS_READ_LIMIT = 1024;
+
+/** cgroup v1/v2 统一挂载根（与 death-evidence 的 CGROUP_ROOT 同一口径）。 */
+const CGROUP_ROOT_DEFAULT = '/sys/fs/cgroup';
+
+/**
+ * cgroup 兜底的**证据锚**：探针拿到的 cgroup 路径 + 门判定所需的全部事实。
+ * 全部字段在**任何信号发出之前**一次性取证（取证在前，同 /proc 名单口径 ——
+ * 根一死，子孙可能被搬去别的 cgroup，事后再抓就不可信了）。
+ */
+interface CgroupEvidence {
+  /** cgroup 统一层级里的相对路径（如 '/system.slice/foo.service'；'' = 根）。 */
+  readonly path: string;
+  /** cgroup 挂载根（缺省 '/sys/fs/cgroup'；伪根仅供单测）。 */
+  readonly mountRoot: string;
+  /** v2 形态（存在 cgroup.kill 伪文件）才允许整组杀。 */
+  readonly isV2: boolean;
+  /** cgroup.procs 当前成员（读表时点；有界读，超过上限如实标记）。 */
+  readonly members: readonly number[];
+  /** 成员数是否触及读上限（true = 名单不完整，门必须否决 —— 宁可少杀）。 */
+  readonly membersTruncated: boolean;
+}
+
+/** 读 `<mountRoot><path>/cgroup.procs` 的前若干个 pid；读不到 = null。 */
+function readCgroupProcs(
+  mountRoot: string,
+  path: string
+): { pids: number[]; truncated: boolean } | null {
+  let text: string;
+  try {
+    text = readFileSync(join(mountRoot, path, 'cgroup.procs'), 'utf8');
+  } catch {
+    return null;
+  }
+  const pids: number[] = [];
+  for (const token of text.split(/\s+/)) {
+    const pid = Number(token);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    pids.push(pid);
+    if (pids.length >= CGROUP_PROCS_READ_LIMIT) return { pids, truncated: true };
+  }
+  return { pids, truncated: false };
+}
+
+/**
+ * 组装 cgroup 证据（纯读，不写不杀；探不到 / 读不到 = null ⇒ 兜底自然不介入）。
+ * v2 判定：`cgroup.kill` 伪文件存在（v1 没有这个接口 ⇒ 整组杀不可用）。
+ */
+export function readCgroupEvidence(
+  mountRoot: string,
+  path: string | null
+): CgroupEvidence | null {
+  if (path === null || !path.startsWith('/')) return null;
+  const procs = readCgroupProcs(mountRoot, path);
+  if (procs === null) return null;
+  let isV2 = false;
+  try {
+    accessSync(join(mountRoot, path, 'cgroup.kill'));
+    isV2 = true;
+  } catch {
+    isV2 = false;
+  }
+  return {
+    path,
+    mountRoot,
+    isV2,
+    members: procs.pids,
+    membersTruncated: procs.truncated,
+  };
+}
+
+/**
+ * cgroup 兜底安全门（@since task_1797469483209_38 · mission_63）。
+ * 设计基线：**误杀无关进程是灾难级事故 ⇒ 全部门默认关闭，一票否决**。
+ *
+ * 门清单（全部满足才放行）：
+ *   G1 平台是 Linux（cgroup v2 是 Linux 内核接口）；
+ *   G2 探针拿到非空路径 且 不是根 cgroup（`/` = 粗粒度共享层，整组杀会波及
+ *      同 cgroup 的无关进程 —— 系统跑在根 cgroup 里时这是自杀面）；
+ *   G3 v2 形态（`cgroup.kill` 伪文件存在）；
+ *   G4 属主确认：cgroup.procs 成员 ⊆ {根 pid} ∪ 已点名子孙（该 cgroup 是
+ *      本轮任务专属，杀它不伤无辜）；名单被读截断 ⇒ 无法确认 ⇒ 否决；
+ *   G5 非残留清零场景不进来（调用方只在 survivors > 0 时问门）。
+ */
+export function cgroupGatePasses(
+  evidence: CgroupEvidence | null,
+  allowedPids: ReadonlySet<number>,
+  platform: NodeJS.Platform
+): boolean {
+  if (evidence === null) return false; // 探不到证据 ⇒ 不介入
+  if (platform !== 'linux') return false; // G1
+  if (evidence.path === '' || evidence.path === '/') return false; // G2 根 cgroup
+  if (!evidence.isV2) return false; // G3
+  if (evidence.membersTruncated) return false; // G4a 名单不完整 = 不可确认
+  for (const member of evidence.members) {
+    if (!allowedPids.has(member)) return false; // G4b 有名单外成员 = 共享 cgroup
+  }
+  return true;
+}
+
+/**
  * 收割一棵树：发信号 → 轮询 → 必要时升级 KILL → 回报残留。
  *
  * 注意**取证在前**：调用方必须在**任何** kill 之前调用本函数（否则根一死，
@@ -187,6 +314,18 @@ export async function reapProcessTree(
   );
   const rootStat = table.get(rootPid);
   const rootPgrp = rootStat?.pgrp ?? 0;
+  // —— cgroup 锚点取证（必须在任何信号之前）——
+  //   探针缺省走 death-evidence 的 readCgroupPathOf（v2 → v1 兜底）；单测可注入。
+  const cgroupMountRoot = options.cgroupRoot ?? CGROUP_ROOT_DEFAULT;
+  const cgroupPath = options.cgroupProbe?.(rootPid) ?? readCgroupPathOf(rootPid, procRoot);
+  const cgroupEvidence = readCgroupEvidence(cgroupMountRoot, cgroupPath);
+  // 兜底的「属主白名单」：根 pid + 已点名的子孙 —— cgroup.procs 里出现名单外
+  // pid ⇒ 该 cgroup 是共享的 ⇒ 门否决（宁可少杀，不误伤）。
+  const allowedPids = new Set<number>([rootPid]);
+  for (const target of descendants) allowedPids.add(target.pid);
+  // 兜底字段：只在兜底真的介入时才落（undefined = 没试过，不谎报）。
+  let cgroupKillAttempted = false;
+  let cgroupKilled: boolean | undefined;
 
   let signalled = 0;
   let groupsSignalled = 0;
@@ -247,6 +386,26 @@ export async function reapProcessTree(
     }
   }
 
+  // —— cgroup v2 兜底（@since task_1797469483209_38 · mission_63）——
+  //   /proc 名单收完仍有残留（组信号 + 逐个点名都拿不下）⇒ 试 v2 cgroup.kill。
+  //   安全门一票否决：只对「本轮任务专属」的 cgroup 动手，绝不碰共享层。
+  if (survivors.length > 0 && cgroupGatePasses(cgroupEvidence, allowedPids, platform)) {
+    const killFile = join(cgroupMountRoot, cgroupEvidence?.path ?? '', 'cgroup.kill');
+    try {
+      writeFileSync(killFile, '1', { flag: 'w' });
+      cgroupKillAttempted = true;
+      // 写完轮询确认（口径同 /proc 路）：残留清零才落 cgroupKilled=true。
+      const killDeadline = now() + killGraceMs;
+      while (survivors.length > 0 && now() < killDeadline) {
+        await sleep(pollIntervalMs);
+        survivors = aliveTargets();
+      }
+      if (survivors.length === 0) cgroupKilled = true;
+    } catch {
+      // 写不进（ENOENT / EACCES / EROFS…）：如实放弃 —— 兜底是增强，不是依赖。
+    }
+  }
+
   return {
     rootPid,
     descendants: descendants.length,
@@ -256,5 +415,7 @@ export async function reapProcessTree(
     escalated,
     waitedMs: now() - startedAt,
     zeroResidue: survivors.length === 0,
+    ...(cgroupKillAttempted ? { cgroupKillAttempted: true } : {}),
+    ...(cgroupKilled !== undefined ? { cgroupKilled } : {}),
   };
 }

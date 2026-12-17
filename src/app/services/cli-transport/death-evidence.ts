@@ -773,3 +773,21 @@ export function formatDeathOutputLines(
   const dropped = lines.length - kept.length;
   return dropped > 0 ? `  …（前略 ${dropped} 条）\n${body}` : body;
 }
+
+/**
+ * 读一个进程的 cgroup 路径（@since task_1797469483209_38 · mission_63）。
+ *
+ * why 导出：proc-reaper 的 cgroup 兜底需要拿根 pid 的 cgroup 锚点做「属主确认」；
+ *   逻辑**不重新发明** —— 内部就是已有的 v2 → v1 兜底序，本函数只是把私有实现
+ *   暴露成「纯读」的公共入口（fail-soft：探不到 = null，绝不抛）。
+ *
+ * 口径：v2 统一层级优先（`0::/path`）→ 探不到再试 v1 memory 子系统 → 都没有 = null。
+ *   返回的是**相对路径**（如 '/system.slice/foo.service'），根 cgroup = '/'。
+ *
+ * @param pid 目标进程 pid。
+ * @param procRoot /proc 根（单测伪根用；缺省真 /proc）。
+ * @returns cgroup 相对路径；探不到 = null。
+ */
+export function readCgroupPathOf(pid: number, procRoot: string = PROC_ROOT): string | null {
+  return readCgroupV2Path(procRoot, pid) ?? readCgroupV1MemoryPath(procRoot, pid);
+}
