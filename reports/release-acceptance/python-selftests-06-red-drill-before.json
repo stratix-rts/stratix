@@ -1,0 +1,45 @@
+{
+  "generatedAt": "2026-12-17T11:45:01.248Z",
+  "repo": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797507663162_37/worktree/tmp/red-drill-tree",
+  "python": "python3",
+  "timeoutSec": 180,
+  "jobs": 4,
+  "tailLines": 12,
+  "summary": {
+    "total": 2,
+    "applicable": 2,
+    "skipped": 0,
+    "failed": 2,
+    "verdict": "red",
+    "direct": 1,
+    "module": 1
+  },
+  "runs": [
+    {
+      "suiteDir": "scripts/tests",
+      "fileName": "test_injected_red_drill.py",
+      "relPath": "scripts/tests/test_injected_red_drill.py",
+      "form": "直跑",
+      "command": "python3 scripts/tests/test_injected_red_drill.py",
+      "applicable": true,
+      "rc": 1,
+      "durationMs": 52,
+      "timedOut": false,
+      "status": "red",
+      "outputTail": "FAIL: test_injected_red (__main__.InjectedRedDrill.test_injected_red)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797507663162_37/worktree/tmp/red-drill-tree/scripts/tests/test_injected_red_drill.py\", line 6, in test_injected_red\n    self.assertEqual(1, 2, \"演练：故意注入的红例（应把验收链判红）\")\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: 1 != 2 : 演练：故意注入的红例（应把验收链判红）\n\n----------------------------------------------------------------------\nRan 1 test in 0.001s\n\nFAILED (failures=1)"
+    },
+    {
+      "suiteDir": "scripts/tests",
+      "fileName": "test_injected_red_drill.py",
+      "relPath": "scripts/tests/test_injected_red_drill.py",
+      "form": "模块",
+      "command": "python3 -m unittest scripts.tests.test_injected_red_drill",
+      "applicable": true,
+      "rc": 1,
+      "durationMs": 49,
+      "timedOut": false,
+      "status": "red",
+      "outputTail": "FAIL: test_injected_red (scripts.tests.test_injected_red_drill.InjectedRedDrill.test_injected_red)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797507663162_37/worktree/tmp/red-drill-tree/scripts/tests/test_injected_red_drill.py\", line 6, in test_injected_red\n    self.assertEqual(1, 2, \"演练：故意注入的红例（应把验收链判红）\")\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: 1 != 2 : 演练：故意注入的红例（应把验收链判红）\n\n----------------------------------------------------------------------\nRan 1 test in 0.001s\n\nFAILED (failures=1)"
+    }
+  ]
+}
