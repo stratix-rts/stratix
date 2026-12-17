@@ -7,6 +7,7 @@
  * 禁止事项：
  *   1. 不打桩派单工具本身 —— 挪动发生在 handler 里，测纯函数不算数；
  *   2. 不复用全局 worldStore —— 每个用例一份隔离状态，跑完即弃。
+ *   3. 不依赖跑测环境的环境键（凭据 / 均衡开关）—— describe 内 beforeEach/afterEach 钉死并还原。
  */
 
 import type { CharacterTask, HudCommand, WorldState } from '../../../core/types';
@@ -113,6 +114,42 @@ const ASSIGN_ARGS = {
 };
 
 describe('按池均衡派单', () => {
+  // ── 测试自持（@since task_1797500651161_15 · R2 返修）──
+  //   派单 handler 在受理前有一道**凭据预检**（tools/task.ts：missing_required_env），
+  //   读的是**进程环境**：点名的 dsh 通道默认要 DEEPSEEK_API_KEY。环境里没有这条凭据时
+  //   handler 直接抛 McpToolError —— 用例挂在守门上，而不是挂在均衡逻辑上
+  //   （R2 返修起因：服务机有 DEEPSEEK_API_KEY、父检主检出没有 ⇒ 同一份代码 2 例红）。
+  //   口径：测试内自持，不引全局 setup；跑测环境有多少环境键都不影响判定。
+  //   钉死的三处环境依赖：
+  //     1. DEEPSEEK_API_KEY —— 占位凭据（值不参与任何断言，只让预检过闸）；
+  //     2. STRATIX_DSH_MODEL_ENDPOINT —— dsh 自定义端点会让预检改看端点自带的 apiKeyEnv
+  //        （本机是 STRATIX_DSH_API_KEY），删掉 ⇒ 预检回到默认路由的 DEEPSEEK_API_KEY；
+  //     3. STRATIX_UNIT_QUEUE_LIMIT —— 均衡深度上限的现场开关（0/负数 = 关守门），
+  //        删掉 ⇒ 守卫①的「到上限就挪」按缺省 2 判定，不受跑测环境影响。
+  const ENV_NAMES = [
+    'DEEPSEEK_API_KEY',
+    'STRATIX_DSH_MODEL_ENDPOINT',
+    'STRATIX_UNIT_QUEUE_LIMIT',
+  ] as const;
+  const originalEnv = new Map<string, string | undefined>();
+
+  beforeEach(() => {
+    for (const name of ENV_NAMES) {
+      originalEnv.set(name, process.env[name]);
+      delete process.env[name];
+    }
+    process.env.DEEPSEEK_API_KEY = 'test-only-placeholder';
+  });
+
+  afterEach(() => {
+    for (const name of ENV_NAMES) {
+      const value = originalEnv.get(name);
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    originalEnv.clear();
+  });
+
   it('守卫①：点名单位深度到上限 + 别的池有空闲单位 ⇒ 新单落那个空闲单位（跨池铺开）', async () => {
     const state = makeState();
     const { host, commands } = makeHost(state);
