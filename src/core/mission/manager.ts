@@ -111,6 +111,7 @@ import {
   getMissionDeliveryLineageGuard,
   isMissionLineageCheckpointNote,
   MISSION_LINEAGE_CHECKPOINT_PREFIX,
+  MISSION_LINEAGE_UNDECIDED_CHECKPOINT_PREFIX,
   type MissionDeliveryLineageGuard,
   type MissionLineageVerdict,
 } from './lineage';
@@ -914,12 +915,44 @@ class Manager implements MissionManager {
    */
   private noteDeliveryLineageOnSettle(missionId: string, mission: MissionView): void {
     const verdict = this.evaluateDeliveryLineage(mission);
-    if (!verdict || verdict.ok) return;
-    const summary = verdict.violations.map(describeLineageViolation).join('；');
-    this.checkpointMission(
-      missionId,
-      `${MISSION_LINEAGE_CHECKPOINT_PREFIX}${summary}（关单前须先合并进 master；纯报告交付豁免）`
-    );
+    if (!verdict) {
+      // 兜底留痕（@since task_1797530939138_3）：守门未注入 / 守门抛错 ⇒ verdict 为 null。
+      //   why 原来这里是**静默 return**：判不了 ⇒ 不写血统检查点 ⇒ 血统重评的 ② 血统门判
+      //   no-lineage-checkpoint ⇒ 自动关单路径永远不适用 ⇒ 编组滞留待复核、只能人工关单
+      //   （真机事故：mission_1797528823832_9 / mission_1797528701889_5，2026-12-18 01:47 / 01:58）。
+      //   纪律不变：**只留痕，不挡 settle 相位**（挡住会把编组任务永远卡在 running = 打死正常流）。
+      this.checkpointMission(
+        missionId,
+        `${MISSION_LINEAGE_UNDECIDED_CHECKPOINT_PREFIX}收尾（settle）时没有判交付血统：` +
+          '本进程没有交付血统守门，或守门抛错（判不了就不判，不误杀）——' +
+          '相位照旧落到待复核（awaiting_review）；本次没有血统检查点 ⇒ 自动关单路径不适用，需人工复核后关单'
+      );
+      return;
+    }
+    if (!verdict.ok) {
+      const summary = verdict.violations.map(describeLineageViolation).join('；');
+      this.checkpointMission(
+        missionId,
+        `${MISSION_LINEAGE_CHECKPOINT_PREFIX}${summary}（关单前须先合并进 master；纯报告交付豁免）`
+      );
+      return;
+    }
+    if (verdict.skipped.length > 0) {
+      // 判不了（@since task_1797530939138_3）：口径与血统重评的 probe-unknown **同一份**
+      //   （见 ./reevaluation 的 decideLineageProbeOutcome：skipped 非空 ⇒ 判不了）——
+      //   重评路径显式判「不关单」，settle 路径原来却**无声** ⇒ 同一件事两条路两种待遇。
+      //   写一条可查留痕（仍不挡相位）：让人事后查得到「这次收尾没判出血统、为什么」。
+      this.checkpointMission(
+        missionId,
+        `${MISSION_LINEAGE_UNDECIDED_CHECKPOINT_PREFIX}收尾（settle）时有交付没判成` +
+          '（在 master 血统上与否未知，或按交付合同豁免）：' +
+          `${verdict.skipped.join('；')}——相位照旧落到待复核（awaiting_review），不误杀；` +
+          '本次没有「交付不在 master 血统上」的留痕 ⇒ 自动关单路径不适用'
+      );
+      return;
+    }
+    // verdict.ok 且 skipped 为空 ⇒ 判过了（要么全在 master 血统上，要么名下没有要判的交付）
+    //   ⇒ 与现状逐字一致：不写任何检查点、不发通知（零噪声）。
   }
 
   /**

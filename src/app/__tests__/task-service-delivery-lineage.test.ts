@@ -13,7 +13,10 @@
  */
 
 import { resetBus } from '../../core/bus';
-import { createMissionManager } from '../../core/mission';
+import {
+  createMissionManager,
+  type MissionLineageProbeResult,
+} from '../../core/mission';
 import { createStore, type CoreStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
 import type { CharacterView, DetectedAgent, WorldState } from '../../core/types';
@@ -60,6 +63,16 @@ interface HarnessOptions {
   readonly changes: readonly string[];
   /** 探针结论：off-master = 不在 master 血统；ancestor = 已合并。 */
   readonly probe: 'off-master' | 'ancestor';
+  /**
+   * 收尾（settle）落的 WIP commit（缺省 = 与复核快照同一个头）。
+   *
+   * why 分开：交付复核（reviewDelivery）跑在收尾**之前** —— worker 没在工作区里自行提交时，
+   *   复核快照里的 head 还是基点（已并回 master）；真正的交付头是收尾落的那笔 WIP commit。
+   *   血统台账记哪个头，决定了血统门对着哪个 commit 判（@since task_1797530939138_3）。
+   */
+  readonly settledHeadCommit?: string;
+  /** 逐 commit 的探针结论（缺省 = 全部按 probe 判）。 */
+  readonly probeByCommit?: Record<string, MissionLineageProbeResult>;
 }
 
 function makeHarness(options: HarnessOptions) {
@@ -129,7 +142,7 @@ function makeHarness(options: HarnessOptions) {
       settle: async () => ({
         directory: '/tmp/fake-worktree',
         branch: 'stratix/lineage',
-        headCommit: options.headCommit,
+        headCommit: options.settledHeadCommit ?? options.headCommit,
         retained: true,
         artifactDirectory: '/tmp/fake-artifacts',
       }),
@@ -149,7 +162,8 @@ function makeHarness(options: HarnessOptions) {
     workspaceLifecycle,
     cwdProvider: () => '/tmp/project-root',
     // 血统探针：假探针（不跑 git）—— 'off-master' = 不在 master 血统上。
-    deliveryLineageProbe: () => options.probe,
+    deliveryLineageProbe: (commit: string) =>
+      options.probeByCommit?.[commit] ?? options.probe,
   };
   const service = createTaskService(deps);
   const stop = service.start();
@@ -237,6 +251,36 @@ describe('交付血统守门 · 服务侧接线', () => {
       expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('completed');
       expect(h.missionManager.completeMission(MISSION_ID)?.phase).toBe('done');
       expect(h.store.getState().missions[0]?.phase).toBe('done');
+    } finally {
+      h.stop();
+    }
+  });
+
+  /**
+   * @since task_1797530939138_3：worker **没在工作区里自行提交**（复核快照里的头还是基点）
+   *   ⇒ 血统台账必须记**收尾落的那笔 WIP commit**（真正的交付头）。
+   *
+   * why 钉这条：真机事故 2026-12-18 01:47 / 01:58（mission_1797528823832_9 /
+   *   mission_1797528701889_5）—— 台账记的是基点（已并回 master）⇒ 血统门对着基点判
+   *   「在血统上」⇒ 越线交付被静默放过 ⇒ 无血统检查点 ⇒ 编组滞留待复核。
+   */
+  it('worker 未自行提交 ⇒ 血统证据取收尾 WIP commit（不是基点）⇒ 越线照常留痕点名', async () => {
+    const h = makeHarness({
+      headCommit: BASE_COMMIT, // 复核快照：worker 没提交 ⇒ HEAD 还是基点（已并回 master）
+      settledHeadCommit: 'wip-delivery-commit', // 收尾落的真交付头
+      changes: ['src/core/foo.ts'],
+      probe: 'ancestor', // 基点确实在 master 血统上
+      probeByCommit: { 'wip-delivery-commit': 'off-master' }, // 真交付头不在 master 血统上
+    });
+    try {
+      const task = assignWorkspaceTask(h.manager);
+      await flush();
+
+      expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('completed');
+      const notes = checkpointNotes(h.store);
+      // 留痕点名的必须是**收尾那笔**（不是基点）。
+      expect(notes).toContain('wip-delivery-commit');
+      expect(notes).not.toContain(BASE_COMMIT);
     } finally {
       h.stop();
     }

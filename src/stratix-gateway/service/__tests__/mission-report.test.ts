@@ -244,7 +244,7 @@ describe('settleMissionFromTaskReport · 需求门（mission_1796617749310_16 R2
     ]);
   });
 
-  it('澄清单没有待答问题 ⇒ 门通过：落 awaiting_review（待复核），不写检查点', () => {
+  it('澄清单没有待答问题 ⇒ 门通过：落 awaiting_review（待复核），不写需求门检查点', () => {
     const store = makeStore([MISSION]);
     const mission = createMissionManager({ store });
     const gates = makeGates();
@@ -257,7 +257,13 @@ describe('settleMissionFromTaskReport · 需求门（mission_1796617749310_16 R2
 
     expect(outcome).toEqual({ kind: 'settled', missionId: MISSION.id, phase: 'awaiting_review' });
     expect(store.getState().missions[0]?.phase).toBe('awaiting_review');
-    expect(store.getState().missions[0]?.checkpoints ?? []).toHaveLength(0);
+    // 需求门那条检查点一条都不写。
+    // @since task_1797530939138_3：收尾路径现在会留一条「交付血统未判：」兜底留痕
+    //   （本进程没有交付血统守门 ⇒ 判不了就不判，但不许静默）——它不是需求门检查点。
+    const notes = (store.getState().missions[0]?.checkpoints ?? []).map((item) => item.note);
+    expect(notes.filter((note) => note.includes('[需求门'))).toEqual([]);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain('交付血统未判');
     expect(gates.get(MISSION.id)?.status).toBe('passed');
     expect(gates.listOpen()).toHaveLength(0);
   });
@@ -358,7 +364,11 @@ describe('settleMissionFromTaskReport · 需求门（mission_1796617749310_16 R2
       { taskId: 'task_1', status: 'completed', missionId: MISSION.id, output: rejectedMatchDelivery() }
     );
     expect(done).toEqual({ kind: 'settled', missionId: MISSION.id, phase: 'awaiting_review' });
-    expect(doneStore.getState().missions[0]?.checkpoints ?? []).toHaveLength(0);
+    // @since task_1797530939138_3：收尾路径现在会留一条「交付血统未判：」兜底留痕
+    //   （本进程没有交付血统守门 ⇒ 判不了就不判，但不许静默）——相位走向不变（仍是待复核）。
+    const doneNotes = (doneStore.getState().missions[0]?.checkpoints ?? []).map((item) => item.note);
+    expect(doneNotes).toHaveLength(1);
+    expect(doneNotes[0]).toContain('交付血统未判');
 
     const cancelledStore = makeStore([MISSION]);
     const cancelled = settleMissionFromTaskReport(
