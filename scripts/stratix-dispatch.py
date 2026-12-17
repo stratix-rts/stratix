@@ -261,6 +261,15 @@ def mission_id_text(value: str) -> str:
 # 好交付差点被冤杀。这里只补**缺省白名单**；forbidden 判定与门禁拒绝语义一律不动。
 TEST_SCOPE_DIR_NAME = "__tests__"
 
+# 自评目录缺省放行（@since task_1797477898078_3）：worker 的自评按仓内惯例落
+# docs/rubric/agent_*.md，而那份自评是**交付证据链**的一环（父会话复核时读它，
+# 见 docs/MISSION-GOVERNANCE.md「父会话复核」段）。合同没显式列 docs/rubric 时，
+# 缺省补一条 docs/rubric/** —— 让「守惯例写自评」不再被写范围判越界。
+# 边界：只补**缺省白名单**。forbidden 压住自评目录时不补（forbidden 压制优先）；
+# 显式列过（含更宽的父目录）时不重复补（幂等）。forbidden / 门禁拒绝语义一律不动。
+RUBRIC_SELF_EVAL_DIR = "docs/rubric"
+RUBRIC_SELF_EVAL_SCOPE = "docs/rubric/**"
+
 
 def _normalize_scope_entry(entry) -> str:
     """把一条 allowed-path 条目折成可比对的形态（去首尾空白、去尾部斜杠）。"""
@@ -362,6 +371,41 @@ def deriveDefaultTestScopePaths(entries: list[str]) -> list[str]:
         seen.add(candidate)
         derived.append(candidate)
     return derived
+
+
+def deriveDefaultRubricSelfEvalPaths(explicit: list[str],
+                                     forbidden: list[str]) -> list[str]:
+    """缺省放行自评目录 docs/rubric/**（纯函数、幂等、forbidden 压制优先）。
+
+    返回的是**缺省条目**（不含显式条目本身）：调用方把它并进合同的
+    allowed_paths —— 与派生 __tests__ 白名单同一形态（补白名单，不改裁决）。
+
+    口径（判定走 _path_covers —— 与 MCP 侧 isPathPrefix 同一把尺）：
+
+      - 显式清单里已有条目**盖住** docs/rubric（docs/rubric / docs/rubric/** /
+        docs / docs/** / 裸 ** …）⇒ **不重复追加**（幂等）：那份合同已经授权
+        自评目录，再补一条只是噪音；
+      - forbidden 侧压住自评目录（forbidden 盖住 docs/rubric，或 forbidden 落在
+        docs/rubric 之内 —— 后者会让补进去的 docs/rubric/** 与 forbidden 撞车、
+        合同自相矛盾）⇒ **不追加**（forbidden 压制优先）。
+
+    why 追加的是尾缀 glob 而不是裸目录：与 MCP 侧合同归一（dir/** ⇒ dir）同形，
+    归一后落库的就是 docs/rubric 这条裸前缀 —— G2 写范围审计对它的判定与
+    「显式列 docs/rubric」逐字相同（同一把尺，不另造第二套判定）。
+    """
+    for entry in explicit or []:
+        if not _is_valid_scope_entry(entry):
+            continue
+        if _path_covers(_normalize_scope_entry(entry), RUBRIC_SELF_EVAL_DIR):
+            return []
+    for entry in forbidden or []:
+        if not _is_valid_scope_entry(entry):
+            continue
+        normalized = _normalize_scope_entry(entry)
+        if (_path_covers(normalized, RUBRIC_SELF_EVAL_DIR)
+                or _path_covers(RUBRIC_SELF_EVAL_DIR, normalized)):
+            return []
+    return [RUBRIC_SELF_EVAL_SCOPE]
 
 
 def _is_valid_scope_entry(entry: str) -> bool:
@@ -1582,8 +1626,18 @@ def main(argv: list[str] | None = None) -> int:
         # 压住，那份合同同样自相矛盾（派出去必然越界）。
         explicit_allowed_paths = list(a.allowed_path)
         derived_allowed_paths = deriveDefaultTestScopePaths(explicit_allowed_paths)
+        # 自评目录缺省放行（@since task_1797477898078_3）：合同没显式列 docs/rubric
+        # 时补一条 docs/rubric/**（幂等 + forbidden 压制优先，判据见
+        # deriveDefaultRubricSelfEvalPaths）—— 只补白名单，forbidden 与门禁裁决不动。
+        rubric_default_paths = deriveDefaultRubricSelfEvalPaths(
+            explicit_allowed_paths, a.forbidden_path)
+        # 生效写范围 = 显式条目 + 派生 __tests__ 白名单 + 自评目录缺省条目。
+        # 三段同一份清单参与自洽预检、预检 A / B、交付物预检与合同装配 ——
+        # 少一处参与就会出现「本地放行、MCP 拒收」的两层两种说法。
+        effective_allowed_paths = (
+            explicit_allowed_paths + derived_allowed_paths + rubric_default_paths)
         conflict = find_scope_consistency_conflict(
-            explicit_allowed_paths + derived_allowed_paths, a.forbidden_path)
+            effective_allowed_paths, a.forbidden_path)
         if conflict is not None:
             ap.error(scope_consistency_conflict_message(*conflict))
         # 派单前预检 A：合同点名的删除/改名标识符 ⇒ 基线上的引用处必须都在写范围内。
@@ -1598,7 +1652,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"读不到 prompt 文件 {a.prompt_file}: {error}", file=sys.stderr)
             return 2
         reference_violations, reference_warnings = precheck_reference_coverage(
-            [prompt], explicit_allowed_paths + derived_allowed_paths, a.base_ref)
+            [prompt], effective_allowed_paths, a.base_ref)
         for warning in reference_warnings:
             print(warning, file=sys.stderr)
         if reference_violations:
@@ -1648,7 +1702,7 @@ def main(argv: list[str] | None = None) -> int:
         brief = mission.get("brief") if isinstance(mission, dict) else None
         deliverables = brief.get("deliverables") if isinstance(brief, dict) else None
         uncovered = find_uncovered_deliverables(
-            deliverables, explicit_allowed_paths + derived_allowed_paths)
+            deliverables, effective_allowed_paths)
         if uncovered:
             print(deliverable_scope_violation_message(uncovered), file=sys.stderr)
             return 2
@@ -1663,7 +1717,7 @@ def main(argv: list[str] | None = None) -> int:
         # 同样会让 worker 不越界做不到。
         brief_violations, brief_warnings = precheck_reference_coverage(
             [text for text in (requirements, constraints) if isinstance(text, str)],
-            explicit_allowed_paths + derived_allowed_paths, a.base_ref)
+            effective_allowed_paths, a.base_ref)
         for warning in brief_warnings:
             print(warning, file=sys.stderr)
         if brief_violations:
@@ -1671,7 +1725,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         constraint_violations, constraint_warnings = precheck_constraint_coverage(
             [text for text in (constraints, prompt) if isinstance(text, str)],
-            explicit_allowed_paths + derived_allowed_paths)
+            effective_allowed_paths)
         for warning in constraint_warnings:
             print(warning, file=sys.stderr)
         if constraint_violations:
@@ -1703,7 +1757,7 @@ def main(argv: list[str] | None = None) -> int:
     # 写范围缺省：显式条目原样保留（既有行为零改动），再并入派生出来的
     # 「同目录树 __tests__」白名单 —— 只补白名单，forbidden 判定不动。
     # （显式/派生两份清单在上面自洽预检那一步已算好，这里直接复用。）
-    allowed_paths = explicit_allowed_paths + derived_allowed_paths
+    allowed_paths = effective_allowed_paths
     args = {
         "character": character,
         "prompt": prompt,
@@ -1759,10 +1813,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{key}: {value}")
     # 回执里的目标标题：派单方给了才有，没给（或回执没带）是 null。
     print(f"title: {summary_value(out.get('title') if isinstance(out, dict) else None)}")
-    # 写范围回显：显式条目与派生条目分开列，派生条目标注 derived ——
-    # 调用方一眼能看出哪些白名单是脚本补的（补的只是缺省 __tests__，不是越权）。
+    # 写范围回显：显式条目、派生条目、自评目录缺省条目分开列 ——
+    # 调用方一眼能看出哪些白名单是脚本补的（补的只是缺省 __tests__ 与自评目录，
+    # 不是越权；自评缺省条目被 forbidden 压制时如实显示 none）。
     print(f"allowed_paths (explicit): {', '.join(explicit_allowed_paths) or 'none'}")
     print(f"allowed_paths (derived): {', '.join(derived_allowed_paths) or 'none'}")
+    print(f"allowed_paths (rubric default): {', '.join(rubric_default_paths) or 'none'}")
     if a.wait:
         if not task_id:
             print("assign 回执缺少 task_id，无法等待", file=sys.stderr)
