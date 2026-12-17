@@ -671,6 +671,13 @@ export interface IdleCheckInfo {
   readonly rootAlive: boolean;
   readonly activeChildren: number;
   readonly action: 'exempt' | 'kill';
+  /**
+   * 探活结论（@since task_1797480027087_12）—— **可选字段**（老消费方零影响）。
+   *
+   * why 需要它：判死改双条件之后，「为什么没杀」有两类理由（R2 的活子进程 / 探活判活）——
+   *   没有这一段，运维在会话面只看到 `exempt`，分不清是哪一类免的。
+   */
+  readonly liveness?: LivenessReceipt;
 }
 
 // ============================================================================
@@ -948,6 +955,149 @@ export type WorkspaceGitActivityProbe = (input: {
  * why 单独导出：让「缺省行为」有**唯一一份真相**（与 {@link defaultChildProcessActivityProbe} 同款纪律）。
  */
 export const defaultWorkspaceGitActivityProbe: WorkspaceGitActivityProbe = () => null;
+
+// ============================================================================
+// 看门狗探活口（注入点 —— @since task_1797480027087_12 · mission_1797470197963_122）
+// ============================================================================
+
+/**
+ * **探活**的一级判定（@since task_1797480027087_12）—— 「这个会话此刻还活着吗」。
+ *
+ * 口径是**三态**（不是二态）：`alive` = 这一级拿到了活性证据；`dead` = 这一级查到了
+ *   「没有活性」；`unknown` = 这一级**判不了**（探不到 / 读不动 / 布局不认识）。
+ * why 三态：二态会把「探不到」谎报成「死了」—— 探活是判死的**旁证**，
+ *   谎报会直接放宽门禁（真挂死被当成「活着」就永远不杀）。
+ *
+ * 判死口径（**fail closed**）：只有 `alive` 才算「探活成功」。
+ *   其余（`dead` / `unknown`）一律算探活失败 ⇒ 静默且探活失败 ⇒ 判死。
+ */
+export type LivenessVerdict = 'alive' | 'dead' | 'unknown';
+
+/**
+ * 探活的**级别**（三级，互不替代 —— @since task_1797480027087_12）。
+ *
+ * ① 进程树存活检查：复用看门狗 R2 的活性分级快照（proc-activity.ts）；
+ * ② 会话事件流最近事件时间：CLI 自己写的会话事件流（转写 / 会话状态）；
+ * ③ CLI 状态查询：CLI 进程自身状态（可选 —— 没有状态源的通道降级为 unknown）。
+ */
+export type LivenessTierId =
+  | 'process-tree'
+  | 'session-event'
+  | 'cli-status';
+
+/** 一级探活的结果。 */
+export interface LivenessTierResult {
+  /** 级别。 */
+  readonly tier: LivenessTierId;
+  /** 本级判定。 */
+  readonly verdict: LivenessVerdict;
+  /** 一行人话（留证：为什么判活 / 为什么判死 / 为什么判不了）。 */
+  readonly detail: string;
+}
+
+/** 三级探活的**汇总**（@since task_1797480027087_12）。 */
+export interface LivenessAssessment {
+  /**
+   * 汇总判定：任一级判活 ⇒ 活（探活成功）；否则任一级判死 ⇒ 死；
+   *   全都判不了 ⇒ unknown（**仍然算探活失败** —— fail closed）。
+   */
+  readonly verdict: LivenessVerdict;
+  /** 逐级结果（留证）。 */
+  readonly tiers: readonly LivenessTierResult[];
+  /** 判它「活」的那一级（null = 没有一级判活）。 */
+  readonly aliveBy: LivenessTierId | null;
+}
+
+/**
+ * 探活结论的**留证段**（@since task_1797480027087_12）—— 挂进空闲看门狗的回执里，
+ * 让「为什么没杀」在会话面可见（与 onIdleCheck 的既有动机同款）。
+ */
+export interface LivenessReceipt {
+  readonly verdict: LivenessVerdict;
+  readonly aliveBy: LivenessTierId | null;
+  readonly tiers: readonly LivenessTierResult[];
+}
+
+// ============================================================================
+// 会话事件流探活口（②级 —— @since task_1797480027087_12）
+// ============================================================================
+
+/** 会话事件流探活的**入参**。 */
+export interface SessionEventLivenessQuery {
+  /** CLI 通道（claude-code / kimi / …）—— 决定用哪个会话事件流读口。 */
+  readonly kind: string;
+  /** 子进程实际工作目录（绝对路径）；undefined ⇒ 定位不了流文件。 */
+  readonly cwd: string | undefined;
+  /** CLI 会话 id（从会话事件里学到的那一个）；null = 还没学到。 */
+  readonly sessionId: string | null;
+  /** 本轮拉起时刻（epoch ms）—— 更早的事件不算本轮的活性证据。 */
+  readonly sinceMs: number;
+  /** 「活」的时效上限（ms）：最近事件距今超过它就不算活。 */
+  readonly freshnessWindowMs: number;
+  /** 当前时刻（epoch ms）。 */
+  readonly nowMs: number;
+}
+
+/**
+ * 会话事件流的一次**活性事实**（@since task_1797480027087_12）。
+ *
+ * 口径：`lastEventAtMs` = **最近一条事件的时间**（epoch ms）；
+ *   null = 流里没有可用时间戳（不编造）。
+ */
+export interface SessionEventLiveness {
+  readonly lastEventAtMs: number | null;
+  /** 事实来源（留证用，如 `claude-transcript:/path/x.jsonl`）。 */
+  readonly source: string;
+}
+
+/**
+ * 会话事件流探活口：回答「这个会话最近还有事件吗」（②级探活）。
+ *
+ * 缺省实现 = {@link defaultSessionEventLivenessProbe}（恒 null = 探不到）⇒
+ *   不装这个依赖时**判死口径逐字不变**（增强缺席 = 零行为变更）。
+ */
+export type SessionEventLivenessProbe = (
+  query: SessionEventLivenessQuery
+) => SessionEventLiveness | null;
+
+/** 缺省会话事件流探活实现：恒 null（探不到 = 没有活性证据）。 */
+export const defaultSessionEventLivenessProbe: SessionEventLivenessProbe = () => null;
+
+// ============================================================================
+// CLI 状态查询口（③级 —— @since task_1797480027087_12）
+// ============================================================================
+
+/** CLI 状态查询的**入参**。 */
+export interface CliStatusLivenessQuery {
+  /** 被查的 CLI 主进程 pid；undefined ⇒ 查不了（降级）。 */
+  readonly pid: number | undefined;
+  /** 当前时刻（epoch ms）。 */
+  readonly nowMs: number;
+}
+
+/**
+ * CLI 状态查询的一次**活性事实**（@since task_1797480027087_12）。
+ *
+ * 口径：进程还在吗（processAlive）+ CPU 时间在长吗（cpuAdvanced）。
+ */
+export interface CliStatusLiveness {
+  /** CLI 进程此刻是否还在（false = 进程没了）。 */
+  readonly processAlive: boolean;
+  /** CPU 时间是否在长（两次探测之间有增量 ⇒ 它真在干活）。 */
+  readonly cpuAdvanced: boolean;
+  /** 事实来源（留证用）。 */
+  readonly source: string;
+}
+
+/**
+ * CLI 状态查询口（③级探活；**可选** —— 没有状态源的通道降级为 unknown）。
+ *
+ * 缺省实现 = {@link defaultCliStatusLivenessProbe}（恒 null）。
+ */
+export type CliStatusLivenessProbe = (query: CliStatusLivenessQuery) => CliStatusLiveness | null;
+
+/** 缺省 CLI 状态查询实现：恒 null（探不到 = 没有活性证据）。 */
+export const defaultCliStatusLivenessProbe: CliStatusLivenessProbe = () => null;
 
 // ============================================================================
 // cwd 供给端口（注入点 —— @since v3.44，task_165 / docs/DESIGN-workspace.md §8 M0-01）
