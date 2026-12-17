@@ -406,6 +406,10 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     //   （S6b 活跃实例注册表未落地 ⇒ provider 恒给不出值）。
     cwdProvider: deps.cwdProvider,
     provideProjectContext: deps.provideProjectContext,
+    // 备忘录供给口（@since v3.3，task_1797477892077_1 · 三层分域备忘录）：与项目契约块同款 ——
+    //   组合根给了 provider，本模块负责往下传；不传 ⇒ 组合根给了也落不了地
+    //   （与上面 M0 两个端口同一条教训）。缺省 = undefined / 不注入 ⇒ 行为逐字不变。
+    provideMemoContext: deps.provideMemoContext,
     timeoutMs: deps.timeoutMs,
     idleTimeoutMs: deps.idleTimeoutMs,
     maxOutputEvents: deps.maxOutputEvents,

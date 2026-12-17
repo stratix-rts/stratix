@@ -89,6 +89,11 @@ import {
 import type { GoalPumpHooks } from '../../app/services/goal-service';
 import type { IntegrationPipeline } from '../../app/services/integration-pipeline';
 import { createNodeIntegrationPipeline } from '../../app/services/integration-pipeline-node';
+import {
+  createMemoContextProvider,
+  MEMO_PROJECT_SCOPE_PREFIX,
+  MEMO_TASK_SCOPE_PREFIX,
+} from '../../app/services/memo-context-block';
 import { createSqliteAgentAssignmentStore } from '../../app/services/persistence/agent-assignment-dao';
 import {
   ATLAS_COPILOT_AGENT_FILENAME,
@@ -132,6 +137,7 @@ import {
   type OrphanQueuedReconcileResult,
   type OrphanTaskReconcileResult,
 } from '../../app/services/persistence/instance-loader-node';
+import { createNodeMemoStore } from '../../app/services/persistence/memo-store';
 import { createProjectArchive } from '../../app/services/persistence/project-archive';
 import {
   createInstanceRootResolver,
@@ -725,6 +731,37 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       logger,
     }),
   });
+  /**
+   * 备忘录供给口（@since v3.3，task_1797477892077_1 · 三层分域备忘录）——
+   *   provider 三段式的**第二段**（读数口在组合根，app/service 层零 IO）。
+   *
+   * 取件范围：**项目级 + 任务级**两层（系统级**不进块** —— 系统级是副驾专用，
+   *   副驾若要 worker 遵守，把内容翻译进任务合同）。
+   * 项目级取的是该项目数据目录下的整份备忘录（含 audience=copilot 的编排面）——
+   *   **可见性矩阵由渲染层裁定**（memo-context-block.ts 的 isWorkerVisibleMemo）：
+   *   渲染层是最后一道闸，provider 少取或多取都不会让系统级/编排面漏进 worker 块。
+   */
+  const memoStore = createNodeMemoStore({
+    dataDir: options.dataDir ?? resolveRuntimePaths().dataDir,
+    logger,
+  });
+  const provideMemoContext = createMemoContextProvider({
+    load: (query) => {
+      // 项目归属：优先用任务自带的实例（任务知道自己属于哪个项目），
+      // 缺省才回落到角色所在的活跃副本（与派单根同一口径）。
+      // 归一到规范项目 id 在**这里**做（组合根）：service 层只透传实例 id
+      // （project-data-paths.ts import 了 Node 的 path ⇒ 不能进客户端包）。
+      const rawInstanceId = query.instanceId ?? resolveDispatchInstanceId(query.characterId);
+      // 解析不到实例 ⇒ 没有项目身份 ⇒ 不取项目级备忘录（不猜、不回落默认项目）。
+      if (!rawInstanceId) return null;
+      const projectId = canonicalProjectId(rawInstanceId);
+      const memos = [
+        ...memoStore.list(`${MEMO_PROJECT_SCOPE_PREFIX}${projectId}`),
+        ...(query.taskId ? memoStore.list(`${MEMO_TASK_SCOPE_PREFIX}${query.taskId}`) : []),
+      ];
+      return memos.length > 0 ? { memos } : null;
+    },
+  });
   // 活跃失败与启动孤儿对账共用同一套现场保存实现 / 数据目录；构造本身零 IO。
   const rescueTaskArtifacts = createNodeTaskArtifactRescue({
     dataDir: options.dataDir ?? resolveRuntimePaths().dataDir,
@@ -886,6 +923,9 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       // 普通派单仍等价于继承 service cwd；声明 workspace 时这里同时是 git 基点所在项目根。
       cwdProvider: resolveDispatchRoot,
       provideProjectContext,
+      // 备忘录供给口（task_1797477892077_1）：与项目契约块**并列**、独立开关 ——
+      //   派单 prompt 里多一块 `<stratix-memo>`（可见性矩阵在渲染层裁定）。
+      provideMemoContext,
       // 全局上下文开关与 HUD 共读 dataDir；角色级开关仍由 provider 读 characters。
       provideContext: createStratixContextProvider({
         getState: () => store.getState(),

@@ -343,6 +343,10 @@ import {
 import { defaultExpWeight } from './exp-config';
 import type { GoalPumpHooks } from './goal-service';
 import {
+  resolveMemoContextBlock,
+  type MemoContextSource,
+} from './memo-context-block';
+import {
   resolveProjectContextBlock,
   type ProjectContextSource,
 } from './project-context';
@@ -1895,6 +1899,19 @@ export interface TaskServiceDeps {
    *   - provider 抛错 ⇒ 吞错降级为无块（「上下文是增强，不是依赖」，不绑架任务回路）。
    */
   readonly provideProjectContext?: ProjectContextSource;
+  /**
+   * 备忘录上下文供给口（@since v3.3，task_1797477892077_1 · 三层分域备忘录；缺省不注入）。
+   *
+   * 形状 = `MemoContextSource`（与项目契约块同款 provider 三段式）：组合根用
+   * `createMemoContextProvider({ load })` 组装（读备忘录的读数口在组合根，本服务零 IO）。
+   * 注入语义（与项目契约块**并列**、**独立标签**、**独立开关**）：
+   *   - **首发**（runTask 拼装 prompt 时）注一次 ⇒ prompt 含 `<stratix-memo>`；
+   *   - **续发**（buildResumedTaskPrompt）不注 ⇒ 续段 prompt 不含备忘录块（不重注）；
+   *   - provider 抛错 ⇒ 吞错降级为无块（「上下文是增强，不是依赖」，不绑架任务回路）。
+   * 可见性矩阵由渲染层裁定（memo-context-block.ts）：系统级不进块、
+   * 项目级只有 audience=worker 进块、任务级进块。
+   */
+  readonly provideMemoContext?: MemoContextSource;
   /** 单轮执行超时的服务级默认值；任务自身 timeoutMs 优先，缺省再回落 DEFAULT_TASK_TIMEOUT_MS。 */
   readonly timeoutMs?: number;
   /**
@@ -2999,6 +3016,35 @@ export function createGitDeliveryLineageProbe(
 
 export function createTaskService(deps: TaskServiceDeps): TaskService {
   const logger = deps.logger ?? ((): void => { /* 缺省静默 */ });
+
+  /**
+   * 派单 prompt 的**上下文头**（@since v3.3，task_1797477892077_1 · 三层分域备忘录）。
+   *
+   * 两块**各自独立**、并列注入：
+   *   - 战场现状块（`provideContext` ⇒ `<stratix-context>`）；
+   *   - 备忘录块（`provideMemoContext` ⇒ `<stratix-memo>`，可见性矩阵在渲染层裁定）。
+   *
+   * why 合成一个字符串而不是各占一个参数位：prompt 拼装器（@stratix/task-engine 的
+   *   buildTaskPrompt）没有「第三个上下文块」的参数位，而**本单不碰那个包**（packages/ 在写域外）
+   *   ⇒ 两块各自是完整带标签的块，合成一段拼进去不改变任何一块的形状与语义。
+   * why 两块互不影响：各自的 resolve 各自吞错降级（缺一块不影响另一块），
+   *   且开关互相独立（战场现状块关掉不影响备忘录块，反之亦然）。
+   */
+  const buildDispatchContextBlock = (
+    characterId: string,
+    taskId: string,
+    instanceId: string | null | undefined,
+  ): string | undefined => {
+    const parts = [
+      resolveStratixContextBlock(deps.provideContext, characterId, logger),
+      resolveMemoContextBlock(deps.provideMemoContext, logger, {
+        characterId,
+        taskId,
+        instanceId,
+      }),
+    ].filter((part) => part.length > 0);
+    return parts.length > 0 ? parts.join('\n\n') : undefined;
+  };
 
   /**
    * 终态转换处的**工作区回收触发**（@since task_1797234245337_42 / mission_1797125675369_6）。
@@ -4660,10 +4706,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       }
     };
     // 信封与派单式同一份拼装：角色设定 + 任务指令 +（有工作区时）【任务工作区】块 —— 路径由服务侧从租约里取。
+    // 上下文头 = 战场现状块 + 备忘录块（两块并列、各自独立开关；备忘录块的可见性矩阵在渲染层裁定）。
     const prompt = buildTaskPrompt(
       character,
       task.prompt,
-      resolveStratixContextBlock(deps.provideContext, character.id, logger) || undefined,
+      buildDispatchContextBlock(character.id, task.id, task.instanceId),
       undefined,
       {
         projectBlock: resolveProjectContextBlock(deps.provideProjectContext, logger, character.id) || undefined,
@@ -6117,10 +6164,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     //   （续发路径 buildResumedTaskPrompt 不传 ⇒ 续段 prompt 不含项目块）。
     // task_1796751133278_9：拼装放在租约准备**之后** —— 【任务工作区】块要写租约里的绝对路径
     //   与分支，租约没准备好之前拼不出来；上面两个租约失败分支 failTask 后直接 return，不拼 prompt。
+    // task_1797477892077_1：上下文头 = 战场现状块 + 备忘录块（两块并列、各自独立开关；
+    //   备忘录块的可见性矩阵在渲染层裁定：系统级不进块、项目级只进 audience=worker、任务级进块）。
     const prompt = buildTaskPrompt(
       character,
       task.prompt,
-      resolveStratixContextBlock(deps.provideContext, character.id, logger) || undefined,
+      buildDispatchContextBlock(character.id, task.id, task.instanceId),
       references.block.length > 0 ? references.block : undefined,
       {
         askTitle: titlePending,

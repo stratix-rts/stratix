@@ -26,6 +26,7 @@ import {
   readInstanceWorldState,
 } from '../../app/services/persistence/instance-loader-mirror';
 import type { LabelStore } from '../../app/services/persistence/label-store';
+import { createNodeMemoStore, type MemoStore } from '../../app/services/persistence/memo-store';
 import { createSessionReader } from '../../app/services/persistence/session-reader';
 import {
   listInFlightTasksAcrossInstances,
@@ -159,6 +160,13 @@ export interface CoreMcpHostOptions {
   readonly readUsageLedger?: UsageLedgerReader['readUsageLedger'];
   /** usage 账本目录；缺省与 gateway 一样走 resolveRuntimePaths()。 */
   readonly dataDir?: string;
+  /**
+   * 备忘录存储（@since v3.3，task_1797477892077_1 · 三层分域备忘录）—— 接到 `host.memo`：
+   * 副驾面四件备忘录工具（列 / 读 / 写 / 删）的唯一落点。
+   * 缺省 = 按 dataDir 现场装一份 Node 实现（与 missionTokenHistory / usage 账目读口同款
+   *   缺省组装口径）—— 备忘录是纯文件面，没有可写落点的宿主只能如实报 internal_error。
+   */
+  readonly memo?: MemoStore;
   readonly drivers?: TaskDriverService;
   readonly defaultDriver?: string;
   /**
@@ -530,6 +538,11 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
   const dispatchPolicy = options.dispatchPolicy;
   const labelStore = options.labelStore;
   const capabilityStore = options.capabilityStore;
+  // 备忘录存储（@since v3.3，task_1797477892077_1）：缺省按 dataDir 装一份 Node 实现
+  //   （与 usage 账目读口同款缺省组装口径）—— 副驾面四件备忘录工具经 host.memo 读写。
+  const memo = options.memo ?? createNodeMemoStore({
+    dataDir: options.dataDir ?? resolveRuntimePaths().dataDir,
+  });
   const missionTokenHistory = options.missionTokenHistory ?? (taskResults
     ? createCoreMissionTokenHistoryReader({
         store,
@@ -650,6 +663,9 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     // 调度配置存储（调度代码化 A0）：没给就不挂这两个键 —— 三件工具据此如实报 internal_error。
     ...(labelStore ? { labelStore } : {}),
     ...(capabilityStore ? { capabilityStore } : {}),
+    // 备忘录存储（@since v3.3，task_1797477892077_1）：没给就按 dataDir 现场装一份 ——
+    //   四件备忘录工具据此如实读写，不回空清单冒充「真没有备忘录」。
+    ...(memo ? { memo } : {}),
     // 项目注册表（@since task_1797345040499_19）：项目域四件工具的唯一落点。
     //   缺省不挂这个键 ⇒ 工具如实报 internal_error（绝不回空清单冒充「真没有项目」）。
     ...(options.projectRegistry ? { projectRegistry: options.projectRegistry } : {}),
