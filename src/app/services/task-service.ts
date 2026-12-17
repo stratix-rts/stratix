@@ -795,6 +795,8 @@ export interface RateLimitBreakerOptions {
   readonly quotaDefaultCooldownMs?: number;
   /** 配额连续耗尽的退避倍数（缺省 2）—— 再耗尽要更久，但受 24h 上限封顶（有界）。 */
   readonly quotaBackoffMultiplier?: number;
+  /** 配额恢复探针的首次间隔（ms；缺省 15min），失败后退避受普通 30min 上限封顶。 */
+  readonly quotaProbeBaseCooldownMs?: number;
   /**
    * 配额分组（@since task_260）—— 同组的 kind **共用一条熔断通道**。
    *
@@ -833,6 +835,11 @@ export const RATE_LIMIT_BASE_COOLDOWN_MS = 60_000;
 export const RATE_LIMIT_MAX_COOLDOWN_MS = 30 * 60_000;
 /** 指数退避的倍数上限。 */
 export const RATE_LIMIT_MAX_BACKOFF_MULTIPLIER = 8;
+/** 配额恢复探针的首次间隔（15 分钟）。 */
+export const RATE_LIMIT_QUOTA_PROBE_BASE_COOLDOWN_MS = 15 * 60_000;
+/** 单路配额探针的最小提示与有界等待。 */
+export const RATE_LIMIT_QUOTA_PROBE_PROMPT = 'Reply with OK.';
+export const RATE_LIMIT_QUOTA_PROBE_TIMEOUT_MS = 60_000;
 
 /** 通道状态：closed（正常） / open（冷却中） / half_open（试通中）。 */
 export type RateLimitStatus = 'closed' | 'open' | 'half_open';
@@ -954,6 +961,13 @@ export type RateLimitSettleResult =
   | { readonly applied: true }
   | { readonly applied: false; readonly reason: 'stale_generation' };
 
+/** 一路低成本配额探针的租约；不占用正式任务的 half-open 试通名额。 */
+export interface RateLimitQuotaProbeLease {
+  readonly kind: AgentKind;
+  readonly generation: number;
+  readonly token: number;
+}
+
 export interface RateLimitBreaker {
   /** 准入：这条任务能不能真的拉起 CLI 进程。 */
   admit(kind: AgentKind): RateLimitAdmission;
@@ -1007,6 +1021,14 @@ export interface RateLimitBreaker {
    *   清单只给通道不给分组，就没法区分「分组共用」与「各管各的」。
    */
   quotaGroups(): readonly (readonly AgentKind[])[];
+  /** 最近一次的配额探针时刻；没有待探测的配额通道时返回 null。 */
+  nextQuotaProbeAt(): number | null;
+  /** 认领一路到期的配额探针；通道保持 open，正式任务仍按原冷却口径拦截。 */
+  claimQuotaProbe(): RateLimitQuotaProbeLease | null;
+  /** 结算探针：成功立即关闭通道，失败按独立指数退避安排下一次探测。 */
+  settleQuotaProbe(lease: RateLimitQuotaProbeLease, outcome: RateLimitOutcome): RateLimitSettleResult;
+  /** 服务停止时释放未结算租约，不改变已落快照的下次探测相位。 */
+  releaseQuotaProbe(lease: RateLimitQuotaProbeLease): void;
 }
 
 /** 通道内部态（可变）。 */
@@ -1021,6 +1043,21 @@ interface RateLimitChannel {
   generation: number;
   /** 熔断态是否重启后从快照恢复来的（转到 closed 时清回 false）。 */
   restored: boolean;
+  /** 下一次低成本配额探针的绝对时刻；仅 quota_exhausted 的 open 通道使用。 */
+  quotaProbeAt?: number;
+  /** 连续探针失败次数；与正式任务的 429 计数分开。 */
+  quotaProbeFailures?: number;
+  /** 首次旧格式快照已写；后续快照可携带显式探测相位。 */
+  quotaProbePhaseSaved?: boolean;
+  /** 本进程内的探针单飞令牌；不落盘，重启后旧探针自然失效。 */
+  quotaProbeToken?: number;
+  /** 发起本轮配额熔断的 kind；分组通道沿用同一路径探测。 */
+  quotaProbeKind?: AgentKind;
+}
+
+interface RateLimitQuotaProbeSnapshotFields {
+  readonly quotaProbeAt?: number;
+  readonly quotaProbeFailures?: number;
 }
 
 /**
@@ -1048,6 +1085,8 @@ interface RateLimitChannel {
  *     `resetAt > retryAfterMs > 配置 > 默认` 解析（`resolveQuotaRecovery`），
  *     **不受**普通 30min 上限截断，但受配额自己的 24h 上限封顶（⇒ 有界）。
  *   - 两条计数**分开记**（`failures` / `quotaFailures`）：退避档位不同，混记会互相抬高；
+ *   - 配额长窗口内另有独立低成本探针：首次 15min，失败指数退避且受普通 30min 上限封顶；
+ *     探针不占 half-open 名额，成功立即 closed；其失败计数与正式任务的两类 429 计数分离；
  *   - 成功（done）后**两者都清零**；
  *   - half-open 的非 429 失败（CLI 崩了 / 超时 / 被取消）**仍按既有短冷却**结算 ——
  *     不许拿配额窗口（几小时）去盖一次普通失败（那会把通道误封成小时级）。
@@ -1095,6 +1134,10 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
   const quotaBackoffMultiplier = Math.max(
     1,
     options.quotaBackoffMultiplier ?? RATE_LIMIT_QUOTA_BACKOFF_MULTIPLIER
+  );
+  const quotaProbeBaseCooldownMs = Math.max(
+    0,
+    options.quotaProbeBaseCooldownMs ?? RATE_LIMIT_QUOTA_PROBE_BASE_COOLDOWN_MS
   );
   const channels = new Map<AgentKind, RateLimitChannel>();
 
@@ -1178,6 +1221,11 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
   /** 有界指数退避：base * mult^(failures-1)，封顶 maxCooldownMs。 */
   const backoffFor = (failures: number): number =>
     Math.min(baseCooldownMs * maxMultiplier ** (failures - 1), maxCooldownMs);
+  /** 探针失败只增 generation；普通开闸同时增 generation 与对应失败计数，两者之差就是探针退避档。 */
+  const quotaProbeFailuresFor = (state: Pick<RateLimitChannel, 'generation' | 'failures' | 'quotaFailures'>): number =>
+    Math.max(0, state.generation - state.failures - state.quotaFailures);
+  const quotaProbeBackoffFor = (failures: number): number =>
+    Math.min(quotaProbeBaseCooldownMs * 2 ** failures, maxCooldownMs);
 
   // ---- 跨重启持久化（@since task_1796755150215_15）----
 
@@ -1243,6 +1291,15 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       }
       const cooldownUntil =
         channel.status === 'half_open' ? at + baseCooldownMs : channel.cooldownUntil;
+      const probeSnapshot = channel as RateLimitBreakerSnapshotChannel & RateLimitQuotaProbeSnapshotFields;
+      const savedProbeAt = probeSnapshot.quotaProbeAt;
+      const restoredProbeAt =
+        typeof savedProbeAt === 'number' && Number.isFinite(savedProbeAt) && savedProbeAt >= 0
+          ? savedProbeAt
+          : Math.min(
+              cooldownUntil,
+              snapshot.savedAt + quotaProbeBackoffFor(Math.max(0, quotaProbeFailuresFor(channel) - 1))
+            );
       const keptKey = restoredKeys.get(targetKey);
       const previous = channels.get(targetKey);
       // 多条快照通道落到当前配置的**同一条**通道（旧配置未分组、新配置并成一组）⇒
@@ -1261,6 +1318,20 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
         ...(channel.lastKind !== null ? { lastKind: channel.lastKind } : {}),
         generation: channel.generation,
         restored: true,
+        ...(channel.lastKind === 'quota_exhausted'
+          ? {
+              quotaProbeAt: restoredProbeAt,
+              quotaProbeFailures:
+                typeof probeSnapshot.quotaProbeFailures === 'number' &&
+                Number.isFinite(probeSnapshot.quotaProbeFailures) &&
+                probeSnapshot.quotaProbeFailures >= 0
+                  ? probeSnapshot.quotaProbeFailures
+                  : quotaProbeFailuresFor(channel),
+              quotaProbeKind: key,
+              quotaProbePhaseSaved:
+                typeof savedProbeAt === 'number' && Number.isFinite(savedProbeAt) && savedProbeAt >= 0,
+            }
+          : {}),
       });
       restoredKeys.set(targetKey, key);
       if (keptKey !== undefined) {
@@ -1283,7 +1354,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
 
   /** 通道态指纹（判「这次结算到底改没改状态」用；只在接了持久化时算）。 */
   const fingerprintOf = (state: RateLimitChannel): string =>
-    `${state.status}|${state.cooldownUntil}|${state.failures}|${state.quotaFailures}|${String(state.lastKind)}|${state.generation}`;
+    `${state.status}|${state.cooldownUntil}|${state.failures}|${state.quotaFailures}|${String(state.lastKind)}|${state.generation}|${String(state.quotaProbeAt)}|${String(state.quotaProbeFailures)}`;
 
   /**
    * 落盘（@since task_1796755150215_15）—— 把**当前**的 open / half_open 通道写成一份快照。
@@ -1294,9 +1365,10 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
    */
   const persist = (): void => {
     if (!persistence) return;
-    const saved: RateLimitBreakerSnapshotChannel[] = [];
+    const saved: (RateLimitBreakerSnapshotChannel & RateLimitQuotaProbeSnapshotFields)[] = [];
     for (const [key, state] of channels) {
       if (state.status === 'closed') continue;
+      const probeFailures = state.quotaProbeFailures ?? 0;
       saved.push({
         key,
         status: state.status,
@@ -1305,7 +1377,11 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
         quotaFailures: state.quotaFailures,
         lastKind: state.lastKind ?? null,
         generation: state.generation,
+        ...(state.quotaProbeAt !== undefined && (probeFailures > 0 || state.quotaProbePhaseSaved)
+          ? { quotaProbeAt: state.quotaProbeAt, quotaProbeFailures: probeFailures }
+          : {}),
       });
+      if (state.quotaProbeAt !== undefined) state.quotaProbePhaseSaved = true;
     }
     saved.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     try {
@@ -1459,6 +1535,8 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
         //   （否则短冷却会被报成配额长窗口 —— 与 task_248 R3 同一纪律）。
         if (limitKind === 'quota_exhausted') state.quotaFailures += 1;
         else state.failures += 1;
+        state.quotaProbeToken = undefined;
+        if (state.lastKind === 'quota_exhausted') state.quotaProbeAt = Math.min(state.quotaProbeAt ?? at, at);
         return { applied: true };
       }
 
@@ -1480,6 +1558,10 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
         });
         state.status = 'open';
         state.cooldownUntil = at + recovery.cooldownMs;
+        state.quotaProbeAt = Math.min(state.cooldownUntil, at + quotaProbeBackoffFor(0));
+        state.quotaProbeFailures = 0;
+        state.quotaProbeKind = kind;
+        state.quotaProbeToken = undefined;
         state.generation += 1; // 换代：在途的旧任务不得再改动本轮熔断状态
         return { applied: true };
       }
@@ -1493,6 +1575,10 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
           : Math.min(retryAfterMs, maxCooldownMs);
       state.status = 'open';
       state.cooldownUntil = at + cooldown;
+      state.quotaProbeAt = undefined;
+      state.quotaProbeFailures = undefined;
+      state.quotaProbeKind = undefined;
+      state.quotaProbeToken = undefined;
       state.generation += 1; // 换代：在途的旧任务不得再改动本轮熔断状态
       return { applied: true };
     }
@@ -1508,6 +1594,10 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       state.failures = 0; // 退避清零：下次 429 从第一档重新算
       state.quotaFailures = 0; // 配额计数一并清零（两条计数都恢复）
       state.cooldownUntil = 0;
+      state.quotaProbeAt = undefined;
+      state.quotaProbeFailures = undefined;
+      state.quotaProbeKind = undefined;
+      state.quotaProbeToken = undefined;
       // 通道恢复正常 ⇒ **不保留**历史分类（@since task_248 R3）：
       //   否则一次旧的 quota_exhausted 会一直挂在 lastKind 上，让后续的快速失败
       //   继续被报成「配额长窗口」—— 通道已通，哪来的配额窗口。
@@ -1525,6 +1615,10 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     //   why：否则 lastKind 仍留着上一次的 quota_exhausted，短冷却期内的 admit()
     //   会向外发 rateLimitKind='quota_exhausted' —— 把一次普通失败误报成配额长窗口。
     state.lastKind = 'transient';
+    state.quotaProbeAt = undefined;
+    state.quotaProbeFailures = undefined;
+    state.quotaProbeKind = undefined;
+    state.quotaProbeToken = undefined;
     return { applied: true };
   };
 
@@ -1568,6 +1662,70 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     //   （试通 done ⇒ 通道关闭 ⇒ 等着的那一路立刻能准入；试通又 429 ⇒ 通道重开 ⇒ 它们继续等冷却）。
     notifyChannelWaiters(kind);
     return result;
+  };
+
+  let quotaProbeToken = 0;
+  const nextQuotaProbeAt = (): number | null => {
+    let next: number | null = null;
+    for (const state of channels.values()) {
+      if (state.status !== 'open' || state.lastKind !== 'quota_exhausted') continue;
+      if (state.quotaProbeAt === undefined || state.quotaProbeToken !== undefined) continue;
+      if (next === null || state.quotaProbeAt < next) next = state.quotaProbeAt;
+    }
+    return next;
+  };
+
+  const claimQuotaProbe = (): RateLimitQuotaProbeLease | null => {
+    const at = now();
+    const candidates = [...channels.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    for (const [key, state] of candidates) {
+      if (state.status !== 'open' || state.lastKind !== 'quota_exhausted') continue;
+      if (state.quotaProbeAt === undefined || at < state.quotaProbeAt) continue;
+      if (state.quotaProbeToken !== undefined) continue;
+      const token = ++quotaProbeToken;
+      state.quotaProbeToken = token;
+      return { kind: state.quotaProbeKind ?? key, generation: state.generation, token };
+    }
+    return null;
+  };
+
+  const settleQuotaProbe = (
+    lease: RateLimitQuotaProbeLease,
+    outcome: RateLimitOutcome
+  ): RateLimitSettleResult => {
+    const state = stateFor(lease.kind);
+    if (state.quotaProbeToken !== lease.token || state.generation !== lease.generation) {
+      return { applied: false, reason: 'stale_generation' };
+    }
+    state.quotaProbeToken = undefined;
+    if (state.status !== 'open' || state.lastKind !== 'quota_exhausted') {
+      return { applied: false, reason: 'stale_generation' };
+    }
+    if (outcome === 'done') {
+      state.status = 'closed';
+      state.cooldownUntil = 0;
+      state.failures = 0;
+      state.quotaFailures = 0;
+      state.lastKind = undefined;
+      state.restored = false;
+      state.quotaProbeAt = undefined;
+      state.quotaProbeFailures = undefined;
+      state.quotaProbeKind = undefined;
+    } else {
+      const failures = (state.quotaProbeFailures ?? 0) + 1;
+      state.quotaProbeFailures = failures;
+      state.quotaProbeAt = now() + quotaProbeBackoffFor(failures - 1);
+      state.cooldownUntil = Math.max(state.cooldownUntil, state.quotaProbeAt);
+      state.generation += 1;
+    }
+    persist();
+    notifyChannelWaiters(lease.kind);
+    return { applied: true };
+  };
+
+  const releaseQuotaProbe = (lease: RateLimitQuotaProbeLease): void => {
+    const state = stateFor(lease.kind);
+    if (state.quotaProbeToken === lease.token) state.quotaProbeToken = undefined;
   };
 
   /** 通道内部态 → 观察视图（@since task_264：清单与单条查询共用同一份投影口径）。 */
@@ -1614,7 +1772,18 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
   const quotaGroups = (): readonly (readonly AgentKind[])[] =>
     parsedQuotaGroups.map((group) => [...group]);
 
-  return { admit, settle, stateOf, list, quotaGroups, waitForAdmission };
+  return {
+    admit,
+    settle,
+    stateOf,
+    list,
+    quotaGroups,
+    waitForAdmission,
+    nextQuotaProbeAt,
+    claimQuotaProbe,
+    settleQuotaProbe,
+    releaseQuotaProbe,
+  };
 }
 
 /**
@@ -3670,6 +3839,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         if (settled) return;
         settled = true;
         const result = breaker.settle(kind, admission.generation, outcome, retryAfterMs, rateLimit);
+        scheduleQuotaProbe();
         // 观测日志（@since task_264 / task_268）：结构化的一行 ——
         //   谁被限了 / 什么分类 / 冷却多久 / **这次结算生效了没有**。
         // why 要补「生效」（@since task_268）：此前「冷却=unknown」兼着两件事 ——
@@ -3727,11 +3897,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
-   * 取**真实** transport（**不经熔断闸**）—— 车道预热 ping 用（@since task_1797483518554_3）。
+   * 取**真实** transport（**不经熔断闸**）—— 车道预热 ping 与配额恢复探针共用。
    *
-   * why 绕开熔断闸：预热 ping 是**端点探活**（把挂载叫醒），不是一条任务 ——
-   *   它不该占掉 half-open 的试通名额（那会让正式单被快速失败），也不该结算熔断器
-   *   （一次探测失败不该把通道判死）。正式单照旧走 {@link transportFor} 的闸。
+   * 两类 ping 都不是正式任务，不占 half-open 试通名额；预热不结算熔断器，
+   * 配额探针则由独立 lease 结算（成功开闸、失败安排下一次探测）。正式单照旧走 {@link transportFor} 的闸。
    */
   const rawTransportFor = (kind: AgentKind): TaskTransportPort => {
     let real = transports.get(kind);
@@ -3740,6 +3909,91 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       transports.set(kind, real);
     }
     return real;
+  };
+
+  let quotaProbeTimer: ReturnType<typeof setTimeout> | null = null;
+  let quotaProbeRunning = false;
+  let activeQuotaProbe: { readonly lease: RateLimitQuotaProbeLease; readonly controller: AbortController } | null = null;
+
+  const scheduleQuotaProbe = (): void => {
+    if (quotaProbeTimer !== null) {
+      clearTimeout(quotaProbeTimer);
+      quotaProbeTimer = null;
+    }
+    if (!started || quotaProbeRunning) return;
+    const nextAt = breaker.nextQuotaProbeAt();
+    if (nextAt === null) return;
+    quotaProbeTimer = setTimeout(() => {
+      quotaProbeTimer = null;
+      void runDueQuotaProbe();
+    }, Math.max(0, nextAt - breakerNow()));
+    (quotaProbeTimer as unknown as { unref?: () => void }).unref?.();
+  };
+
+  const runDueQuotaProbe = async (): Promise<void> => {
+    if (!started || quotaProbeRunning) return;
+    const lease = breaker.claimQuotaProbe();
+    if (lease === null) {
+      scheduleQuotaProbe();
+      return;
+    }
+    quotaProbeRunning = true;
+    const controller = new AbortController();
+    activeQuotaProbe = { lease, controller };
+    let outcome: RateLimitOutcome = 'failed';
+    let detail = '探针未给出终态';
+    logRateLimit(`[task-service] 配额恢复探测开始 kind=${lease.kind} generation=${lease.generation}`);
+    try {
+      for await (const event of rawTransportFor(lease.kind).spawn(RATE_LIMIT_QUOTA_PROBE_PROMPT, {
+        timeoutMs: RATE_LIMIT_QUOTA_PROBE_TIMEOUT_MS,
+        maxOutputEvents: 1,
+        signal: controller.signal,
+      })) {
+        if (event.type === 'message') {
+          outcome = 'done';
+          detail = '上游已返回最小响应';
+          controller.abort();
+          break;
+        }
+        if (event.type === 'done') {
+          outcome = event.exitCode === 0 ? 'done' : 'failed';
+          detail = event.exitCode === 0 ? '上游已响应' : `探针退出码=${event.exitCode}`;
+          break;
+        }
+        if (event.type === 'error') {
+          outcome = event.code === 'rate_limited' ? 'rate_limited' : 'failed';
+          detail = `${event.code}: ${event.message}`;
+          break;
+        }
+      }
+    } catch (error) {
+      detail = error instanceof Error ? error.message : String(error);
+    } finally {
+      const stillStarted = started;
+      if (stillStarted) {
+        const result = breaker.settleQuotaProbe(lease, outcome);
+        logRateLimit(
+          `[task-service] 配额恢复探测结算 kind=${lease.kind} 结果=${outcome} 生效=${result.applied ? '是' : '否'} 下次=${breaker.nextQuotaProbeAt() ?? 'none'} 详情=${detail}`
+        );
+      }
+      if (activeQuotaProbe?.lease.token === lease.token) activeQuotaProbe = null;
+      quotaProbeRunning = false;
+      scheduleQuotaProbe();
+      if (stillStarted && outcome === 'done') {
+        for (const characterId of queues.keys()) pump(characterId);
+      }
+    }
+  };
+
+  const stopQuotaProbe = (): void => {
+    if (quotaProbeTimer !== null) {
+      clearTimeout(quotaProbeTimer);
+      quotaProbeTimer = null;
+    }
+    const active = activeQuotaProbe;
+    if (active === null) return;
+    active.controller.abort();
+    breaker.releaseQuotaProbe(active.lease);
   };
 
   /**
@@ -7685,6 +7939,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       for (const characterId of queues.keys()) pump(characterId);
       // 拉取式任务的租约巡检（SAC A1）：到期的只标过期并递增 epoch；stop 时清定时器。
       startPullLeaseSweeper();
+      scheduleQuotaProbe();
       // 硬超时兜底巡检（@since task_1797213020364_51）**不在此挂载**：它随执行现场起停
       //   （trackActiveRun 挂上 / 最后一条 finally 撤下）—— 只在有现场时才有存在意义，
       //   也让「stop 后不留定时器」的接线合同继续精确成立。
@@ -7702,6 +7957,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   放在同步段里 —— stop() 一返回，定时器就已经没了。
         stopPullLeaseSweeper();
         stopTimeoutReaperSweeper();
+        stopQuotaProbe();
         stop = null; // 同步清掉：允许紧接着 start() 重新起环（旧的 stop() 也是同步清的）
         if (deps.serviceStopDrainEnabled === false) {
           // 「进程崩溃模拟」语义（**只给测试夹具用**，见 TaskServiceDeps 上的注释）：

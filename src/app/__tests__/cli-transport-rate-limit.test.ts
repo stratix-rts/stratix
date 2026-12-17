@@ -35,6 +35,8 @@ import { RATE_LIMIT_EVIDENCE_MAX_CHARS } from '../services/cli-transport/transpo
 import {
   createRateLimitBreaker,
   createTaskService,
+  RATE_LIMIT_QUOTA_PROBE_PROMPT,
+  RATE_LIMIT_QUOTA_PROBE_TIMEOUT_MS,
   type RateLimitBreakerOptions,
   type TaskPersistRecord,
   type TaskTransportFactory,
@@ -457,6 +459,7 @@ type Script = () => AsyncIterable<TransportEvent>;
 
 interface Harness {
   readonly manager: ReturnType<typeof createTaskManager>;
+  readonly service: ReturnType<typeof createTaskService>;
   readonly store: CoreStore;
   /** 真实 transport 的 spawn 次数（熔断快速失败**不**计入 —— 那是关键断言点）。 */
   readonly calls: SpawnRecord[];
@@ -478,6 +481,7 @@ interface Harness {
   readonly sessionEvents: SessionEvent[];
   assign(prompt: string, characterId?: string): CharacterTask;
   statusOf(taskId: string): { status: string; output: string } | null;
+  readonly stop: () => void;
 }
 
 const character: CharacterView = {
@@ -585,10 +589,12 @@ function makeHarness(
     ...(extras.withSessions === false ? {} : { sessions }),
     ...(extras.logger ? { logger: extras.logger } : {}),
   });
-  service.start();
+  const stop = service.start();
 
   return {
     manager,
+    service,
+    stop,
     store,
     calls,
     events,
@@ -1788,6 +1794,127 @@ describe('熔断器不被重试通知触发：api_retry → done 路径零「限
     expect(view?.status).toBe('open');
     expect(view?.failures).toBe(1);
     expect(view?.lastKind).toBe('transient');
+  });
+});
+
+// ============================================================================
+// 11. mission_10：quota_exhausted 的低成本主动恢复探测
+// ============================================================================
+
+describe('配额恢复探针：成功开闸与失败退避（mission_10）', () => {
+  const setup = () => {
+    let at = 1_000_000;
+    const breaker = createRateLimitBreaker({
+      now: () => at,
+      baseCooldownMs: 1_000,
+      maxCooldownMs: 8_000,
+      quotaProbeBaseCooldownMs: 1_500,
+    });
+    const first = breaker.admit('claude-code');
+    breaker.settle('claude-code', first.generation, 'rate_limited', undefined, {
+      rateLimitKind: 'quota_exhausted',
+    });
+    const claimNext = () => {
+      const next = breaker.nextQuotaProbeAt();
+      expect(next).not.toBeNull();
+      at = next as number;
+      const lease = breaker.claimQuotaProbe();
+      expect(lease).not.toBeNull();
+      return lease as NonNullable<ReturnType<typeof breaker.claimQuotaProbe>>;
+    };
+    return { breaker, claimNext, clock: () => at };
+  };
+
+  test('窗口内到期探针不占 half-open；成功立即 closed，正式任务随后可准入', () => {
+    const { breaker, claimNext, clock } = setup();
+    expect(breaker.nextQuotaProbeAt()).toBe(clock() + 1_500);
+
+    const lease = claimNext();
+    expect(breaker.stateOf('claude-code').status).toBe('open');
+    expect(breaker.claimQuotaProbe()).toBeNull();
+    const formal = breaker.admit('claude-code');
+    expect(formal.allowed).toBe(false);
+    expect(formal.blockedBy).toBe('cooldown');
+
+    expect(breaker.settleQuotaProbe(lease, 'done')).toEqual({ applied: true });
+    expect(breaker.stateOf('claude-code')).toMatchObject({
+      status: 'closed',
+      failures: 0,
+      quotaFailures: 0,
+      generation: 1,
+    });
+    expect(breaker.nextQuotaProbeAt()).toBeNull();
+    expect(breaker.admit('claude-code').allowed).toBe(true);
+  });
+
+  test('连续探测失败按 1.5s → 3s → 6s → 8s 退避，永不越过 maxCooldownMs', () => {
+    const { breaker, claimNext, clock } = setup();
+    for (const delay of [1_500, 3_000, 6_000, 8_000, 8_000]) {
+      const lease = claimNext();
+      expect(breaker.settleQuotaProbe(lease, 'rate_limited')).toEqual({ applied: true });
+      expect(breaker.nextQuotaProbeAt()).toBe(clock() + delay);
+      expect(breaker.stateOf('claude-code').status).toBe('open');
+    }
+  });
+
+  test('探针在途时旧任务又报配额 429：迟到的探针成功不得覆盖新鲜证据', () => {
+    const { breaker, claimNext, clock } = setup();
+    const lease = claimNext();
+    breaker.settle('claude-code', 0, 'rate_limited', undefined, {
+      rateLimitKind: 'quota_exhausted',
+    });
+
+    expect(breaker.settleQuotaProbe(lease, 'done')).toEqual({
+      applied: false,
+      reason: 'stale_generation',
+    });
+    expect(breaker.stateOf('claude-code').status).toBe('open');
+    expect(breaker.nextQuotaProbeAt()).toBe(clock());
+  });
+});
+
+describe('task-service：上游恢复由小探针发现，而不是拿正式任务试配额（mission_10）', () => {
+  test('quota_exhausted → 15 分钟级探针成功 → open 关闭 → 新任务真实派发', async () => {
+    jest.useFakeTimers();
+    let at = 5_000_000;
+    const harness = makeHarness(
+      [
+        scripted(quotaError()),
+        scripted({ type: 'done', exitCode: 0, text: 'ok', sessionId: null }),
+        scripted({ type: 'done', exitCode: 0, text: 'formal-ok', sessionId: null }),
+      ],
+      () => at,
+      { quotaProbeBaseCooldownMs: 15 * 60_000 },
+    );
+    try {
+      const first = harness.assign('正式任务：撞配额');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(harness.statusOf(first.id)?.status).toBe('failed');
+      expect(harness.calls).toHaveLength(1);
+
+      at += 15 * 60_000;
+      await jest.advanceTimersByTimeAsync(15 * 60_000);
+      expect(harness.calls).toHaveLength(2);
+      expect(harness.calls[1].prompt).toBe(RATE_LIMIT_QUOTA_PROBE_PROMPT);
+      expect(harness.calls[1].options).toMatchObject({
+        timeoutMs: RATE_LIMIT_QUOTA_PROBE_TIMEOUT_MS,
+        maxOutputEvents: 1,
+        signal: expect.any(AbortSignal),
+      });
+      expect(harness.calls[1].options).not.toHaveProperty('cwd');
+      expect(harness.calls[1].options).not.toHaveProperty('sessionId');
+      expect(harness.service.rateLimitSnapshot().channels[0].view.status).toBe('closed');
+
+      const after = harness.assign('恢复后的正式任务');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(harness.calls).toHaveLength(3);
+      expect(harness.calls[2].prompt).toContain('恢复后的正式任务');
+      expect(harness.calls[2].prompt).not.toBe(RATE_LIMIT_QUOTA_PROBE_PROMPT);
+      expect(harness.statusOf(after.id)?.status).toBe('completed');
+    } finally {
+      harness.stop();
+      jest.useRealTimers();
+    }
   });
 });
 
