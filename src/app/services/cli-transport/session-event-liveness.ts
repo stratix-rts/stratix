@@ -16,6 +16,9 @@
  *     756 行里 309 行是记账条目）。只认「一步」的条目类型见
  *     {@link CLAUDE_STEP_EVENT_TYPES}；
  *   - kimi：会话状态 state.json 里的 **updatedAt**（显式事件时间，比 mtime 更准）；
+ *   - openclaw：会话事件流在 openclaw 自己的状态库里（sqlite）——
+ *     **最近一条活动事件**的时刻（@since task_1797507367720_33，见
+ *     ./openclaw-session-events.ts 的真机事实与口径）；
  *   - 其它通道：**没有读口 ⇒ 交 null ⇒ 降级为 unknown**（这一级对它们不提供证据）。
  *
  * ============ 「一步落在静默窗内」的判定口径（@since task_1797504099445_16）============
@@ -34,11 +37,17 @@
  * @since task_1797480027087_12
  */
 
-import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'fs';
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'fs';
 import { homedir } from 'os';
 import { join, resolve } from 'path';
 
 import { claudeTranscriptPath, resolveClaudeConfigDir } from './claude-transcript';
+import {
+  openclawSessionEventsReadable,
+  openclawStateDbPath,
+  readOpenclawLastEventAt,
+  type OpenclawSessionEventReader,
+} from './openclaw-session-events';
 import type {
   SessionEventLiveness,
   SessionEventLivenessProbe,
@@ -53,15 +62,20 @@ import type {
  *   - json-updated-at：文件里 updatedAt 字段（显式事件时间）；
  *   - jsonl-last-step：**追加式 JSONL 里最后一条「会话循环里的一步」的时刻**
  *     （@since task_1797502189774_1 —— claude-code 通道的转写口径，见
- *     {@link CLAUDE_STEP_EVENT_TYPES}）。
+ *     {@link CLAUDE_STEP_EVENT_TYPES}）；
+ *   - sqlite-audit-event：**sqlite 状态库里的会话活动流**里最近一条活动事件的时刻
+ *     （@since task_1797507367720_33 —— openclaw 通道的读口，见
+ *     ./openclaw-session-events.ts）。
  */
 export interface SessionEventStreamRef {
-  /** 流文件路径（绝对路径）。 */
+  /** 流文件路径（绝对路径）；sqlite-audit-event 形态下 = 状态库路径。 */
   readonly path: string;
   /** 来源标签（留证用）。 */
   readonly source: string;
   /** 事件时间的取法。 */
-  readonly timeSource: 'mtime' | 'json-updated-at' | 'jsonl-last-step';
+  readonly timeSource: 'mtime' | 'json-updated-at' | 'jsonl-last-step' | 'sqlite-audit-event';
+  /** sqlite-audit-event 形态用：本次任务独占的会话 id（openclaw 显式会话 uuid）。 */
+  readonly sessionId?: string | null;
 }
 
 /** 会话事件流的**定位口**（单测注入伪实现；生产按通道分派）。 */
@@ -99,6 +113,11 @@ export function defaultKimiSessionRootDir(): string {
  *     **事件时间取法 = 最后一条「会话循环里的一步」**（{@link CLAUDE_STEP_EVENT_TYPES}），
  *     不是文件 mtime —— @since task_1797502189774_1，理由见该常量；
  *   - kimi：按 cwd（+ 可选会话 id）定位会话状态文件；
+ *   - openclaw：**openclaw 状态库里的会话活动流**（@since task_1797507367720_33）——
+ *     只认 `launchSessionId`（**本次任务独占**的显式会话 uuid）：CLI 回报的会话 id
+ *     可能是 agent 的**主会话**（`--agent` 形态），拿它去查会串到别人的活动上
+ *     ⇒ 宁可查不到（unknown，fail closed）也不误判活。没有独占会话 id ⇒ null
+ *     （openclaw 的 exec 形态一轮一会话、临时状态目录跑完即删 ⇒ 本来就没有可查的流）；
  *   - 其它通道：**null**（没有会话事件流读口 ⇒ 降级，不猜）。
  */
 export function resolveSessionEventStream(
@@ -115,6 +134,22 @@ export function resolveSessionEventStream(
     const path = findKimiSessionStateFile(query.cwd, query.sessionId);
     if (path === null) return null;
     return { path, source: 'kimi-session-state:' + path, timeSource: 'json-updated-at' };
+  }
+  if (query.kind === 'openclaw') {
+    const sessionId = query.launchSessionId ?? null;
+    if (sessionId === null || sessionId.trim().length === 0) return null;
+    const path = openclawStateDbPath();
+    // 定位不到流（状态库压根不在 / 本进程读不了 sqlite）⇒ null —— 与 claude-code / kimi
+    //   的定位口同款口径：「流不在」是「探不到」（②级 unknown），
+    //   不是「流在但没事件」（dead）。后者要等真读到库、真的没有活动事件才成立。
+    if (!existsSync(path)) return null;
+    if (!openclawSessionEventsReadable()) return null;
+    return {
+      path,
+      source: 'openclaw-audit:' + path + '#' + sessionId,
+      timeSource: 'sqlite-audit-event',
+      sessionId,
+    };
   }
   return null;
 }
@@ -194,7 +229,11 @@ function listDirectories(dir: string): string[] {
 }
 
 /** 读一个流文件的「最近事件时间」（按取法分派）；读不到 ⇒ null。 */
-function readLastEventAt(ref: SessionEventStreamRef): number | null {
+function readLastEventAt(
+  ref: SessionEventStreamRef,
+  context: { readonly sinceMs: number; readonly nowMs: number },
+  openclawReader: OpenclawSessionEventReader
+): number | null {
   if (ref.timeSource === 'mtime') {
     try {
       const stats = statSync(ref.path);
@@ -205,6 +244,16 @@ function readLastEventAt(ref: SessionEventStreamRef): number | null {
   }
   if (ref.timeSource === 'jsonl-last-step') {
     return readLastClaudeStepEventAt(ref.path);
+  }
+  if (ref.timeSource === 'sqlite-audit-event') {
+    const sessionId = ref.sessionId ?? null;
+    if (sessionId === null || sessionId.trim().length === 0) return null;
+    return openclawReader({
+      dbPath: ref.path,
+      sessionId,
+      sinceMs: context.sinceMs,
+      nowMs: context.nowMs,
+    });
   }
   const state = readKimiSessionState(ref.path);
   if (state === null) return null;
@@ -408,6 +457,8 @@ function readFileTail(path: string, maxBytes: number): StepFileTail | null {
 export interface SessionEventLivenessProbeOptions {
   /** 定位口（单测注入伪实现；缺省 = resolveSessionEventStream）。 */
   readonly resolver?: SessionEventStreamResolver;
+  /** openclaw 会话事件读口（单测注入伪实现；缺省 = 真读 openclaw 状态库）。 */
+  readonly openclawReader?: OpenclawSessionEventReader;
 }
 
 /**
@@ -415,15 +466,27 @@ export interface SessionEventLivenessProbeOptions {
  *
  * why 缓存定位结果：一轮运行里会话目录不会变 —— 每拍都重扫目录是白花 IO
  *   （Kimi 的会话根目录可能很大）。缓存**一条**（本轮自己的那一条），key 变了就重定位。
+ *
+ * why key 里带 `launchSessionId`：openclaw 的读口按**本任务独占的会话 id**定位
+ *   （见 {@link resolveSessionEventStream}）—— 换一轮（续接）换了会话 id 就必须重新定位，
+ *   否则会拿上一轮的会话去查（查到的是上一轮的活动 ⇒ 误判活）。
  */
 export function createSessionEventLivenessProbe(
   options: SessionEventLivenessProbeOptions = {}
 ): SessionEventLivenessProbe {
   const baseResolver = options.resolver ?? resolveSessionEventStream;
+  const openclawReader = options.openclawReader ?? readOpenclawLastEventAt;
   let cachedKey: string | null = null;
   let cachedRef: SessionEventStreamRef | null = null;
   return (query: SessionEventLivenessQuery): SessionEventLiveness | null => {
-    const key = query.kind + '|' + (query.cwd ?? '') + '|' + (query.sessionId ?? '');
+    const key =
+      query.kind +
+      '|' +
+      (query.cwd ?? '') +
+      '|' +
+      (query.sessionId ?? '') +
+      '|' +
+      (query.launchSessionId ?? '');
     let ref: SessionEventStreamRef | null;
     if (cachedRef !== null && cachedKey === key) {
       ref = cachedRef;
@@ -438,7 +501,11 @@ export function createSessionEventLivenessProbe(
       }
     }
     if (ref === null) return null;
-    const lastEventAtMs = readLastEventAt(ref);
+    const lastEventAtMs = readLastEventAt(
+      ref,
+      { sinceMs: query.sinceMs, nowMs: query.nowMs },
+      openclawReader
+    );
     if (lastEventAtMs === null) {
       // 流定位到了但读不出时间 ⇒ 如实交「没有时间戳」，不猜。
       return { lastEventAtMs: null, source: ref.source };

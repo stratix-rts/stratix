@@ -1880,6 +1880,9 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
             kind: adapter.kind,
             cwd: spawnCwd,
             sessionId,
+            // 本轮独占的会话 id（@since task_1797507367720_33）：openclaw 的②级读口按它定位
+            //   会话活动流；`sessionId` 会被 CLI 回报的会话标识改写，不能拿来定位。
+            launchSessionId,
             sinceMs: startedAt,
             freshnessWindowMs: idleWindowMs,
             nowMs: Date.now(),

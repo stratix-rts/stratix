@@ -1060,6 +1060,15 @@ export interface SessionEventLivenessQuery {
   readonly cwd: string | undefined;
   /** CLI 会话 id（从会话事件里学到的那一个）；null = 还没学到。 */
   readonly sessionId: string | null;
+  /**
+   * 本轮**拉起时**用的会话 id（@since task_1797507367720_33）。
+   *
+   * why 与 `sessionId` 分开：`sessionId` 会被 CLI **回报**的会话标识改写（各家命名空间不同：
+   *   uuid / sessionKey 都可能），而 openclaw 的读口要按**本任务独占**的显式会话 uuid 查
+   *   （回报值可能是 agent 的主会话 ⇒ 拿它查会串味）。没有独占会话 id ⇒ 这一级不查
+   *   （unknown，fail closed）。
+   */
+  readonly launchSessionId?: string | null;
   /** 本轮拉起时刻（epoch ms）—— 更早的事件不算本轮的活性证据。 */
   readonly sinceMs: number;
   /** 「活」的时效上限（ms）：最近事件距今超过它就不算活。 */
