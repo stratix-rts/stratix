@@ -15,6 +15,7 @@ import path from 'path';
 import { GOAL_TITLE_MAX } from '@stratix/task-engine';
 
 import { emitCommand } from '../../../core/bus';
+import { DEFAULT_WIRING_SCOPE_PATHS } from '../../../core/dispatch';
 import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
 import { createTaskManager } from '../../../core/task';
@@ -226,6 +227,22 @@ async function callCancel(
   return envelope.data;
 }
 
+/**
+ * 生效写范围 = 显式条目 + **未被显式盖住**的组合根接线缺省条目（@since task_1797513034002_65）。
+ *
+ * why 要按「未被显式盖住」筛：显式清单里已有条目盖住某条缺省条目时不再重复追加（幂等）。
+ */
+function effectiveAllowedPaths(explicit: readonly string[]): string[] {
+  const covers = (prefix: string, target: string): boolean =>
+    prefix === target || target.startsWith(`${prefix}/`);
+  return [
+    ...explicit,
+    ...DEFAULT_WIRING_SCOPE_PATHS.filter(
+      (entry) => !explicit.some((prefix) => covers(prefix, entry)),
+    ),
+  ];
+}
+
 describe('stratix_task_assign / stratix_task_status', () => {
   let store: CoreStore;
   let stopRuntime: () => void;
@@ -291,12 +308,14 @@ describe('stratix_task_assign / stratix_task_status', () => {
       verificationCommands: ['npm test', 'npm run typecheck'],
     });
     expect(data.workspace).toMatchObject({
-      allowed_paths: ['src/app', 'scripts/tool.py'],
+      // 生效写范围 = 显式条目 + 组合根接线缺省条目（@since task_1797513034002_65）。
+      allowed_paths: effectiveAllowedPaths(['src/app', 'scripts/tool.py']),
       forbidden_paths: ['src/app/forbidden.ts'],
       verification_commands: ['npm test', 'npm run typecheck'],
     });
     expect(store.getState().tasks?.[0]?.workspace?.delivery).toEqual({
-      allowedPaths: ['src/app', 'scripts/tool.py'], forbiddenPaths: ['src/app/forbidden.ts'],
+      allowedPaths: effectiveAllowedPaths(['src/app', 'scripts/tool.py']),
+      forbiddenPaths: ['src/app/forbidden.ts'],
       verificationCommands: ['npm test', 'npm run typecheck'],
     });
   });
@@ -310,11 +329,12 @@ describe('stratix_task_assign / stratix_task_status', () => {
       verificationCommands: ['npm test'],
     });
     expect(data.workspace).toMatchObject({
-      allowed_paths: ['packages/task-engine/tests'],
+      // 生效写范围 = 显式条目 + 组合根接线缺省条目（@since task_1797513034002_65）。
+      allowed_paths: effectiveAllowedPaths(['packages/task-engine/tests']),
       forbidden_paths: ['packages/task-engine/tests/fixtures'],
     });
     expect(store.getState().tasks?.[0]?.workspace?.delivery).toMatchObject({
-      allowedPaths: ['packages/task-engine/tests'],
+      allowedPaths: effectiveAllowedPaths(['packages/task-engine/tests']),
       forbiddenPaths: ['packages/task-engine/tests/fixtures'],
     });
 
@@ -804,7 +824,7 @@ describe('stratix_task_assign / stratix_task_status', () => {
       base_ref: 'HEAD',
       branch: 'stratix/custom',
       retain: false,
-      allowed_paths: ['src/app'],
+      allowed_paths: effectiveAllowedPaths(['src/app']),
       forbidden_paths: ['src/app/secret.ts'],
       verification_commands: ['npm test'],
     });

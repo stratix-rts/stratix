@@ -69,6 +69,46 @@
   （合同放行后不记，见 `src/app/__tests__/task-delivery-protected-path.test.ts`
   的边界用例）。缺省放行只把「自评」从**越界**变成**授权改动**，不取消任何升档证据。
 
+## 组合根接线缺省写域（task_1797513034002_65）
+
+**事故（2026-12-17，四案写范围冤杀）**：worker 按架构自然发现「组合根接线文件」
+（渲染/Electron 组合根、网关组合根、服务启动与任务执行接线、MCP 工具注册与端口类型），
+但 SPEC 的写域没列这些文件 ⇒ 交付在 G2 被判 `write_scope_violation` ⇒ 首轮交付判死、
+编组任务连带 `cancelled`。四份越界清单见
+[`reports/weak-model/task_1797513034002_65.md`](../reports/weak-model/task_1797513034002_65.md) §1。
+
+**口径**：**派单时**把「组合根接线常客」装配进生效 `allowed_paths`（合同缺省白名单）——
+缺的是「合同面少列了常客接线文件」，补在合同面，不是给门禁开后门。
+
+- **落点（一份清单，两处装配）**：
+  `src/core/dispatch/delivery-contract.ts` 的 `DEFAULT_WIRING_SCOPE_PATHS`（清单）与
+  `deriveDefaultWiringScopePaths(explicit, forbidden)`（派生纯函数）；
+  派单面在 `stratix_task_assign`（`src/stratix-gateway/mcp/tools/task.ts` 的
+  `requiredDelivery`）与 `stratix_task_enqueue`/`stratix_task_claim`
+  （`src/stratix-gateway/mcp/tools/pull.ts` 的 `requiredDelivery`）两处装配 ——
+  派单脚本 `scripts/stratix-dispatch.py` 也走 MCP `stratix_task_assign`，
+  所以这一处覆盖脚本派单面。
+- **三条边界**：
+  ① **幂等**：显式清单已盖住某条缺省条目 ⇒ 不重复追加（显式在前、缺的补在后）；
+  ② **forbidden 压制优先**：forbidden 盖住缺省条目、或落在缺省条目之内 ⇒ 不追加
+     （补进去会让合同自相矛盾 ⇒ 派单面的自洽预检会直接拒收）；
+  ③ **不放松 forbidden 与判死语义**：缺省条目是**普通路径前缀**，享受不到任何特权 ——
+     G2 对它的判定与「显式列了这一条」逐字相同（同一把尺）；禁写文件照旧判越界，
+     清单外的普通文件照旧判越界（失败码 `write_scope_violation` 词表逐字不变）。
+- **共享授权不参与排他判定**：`src/core/task/claim.ts` 的 `pullWriteScopesOverlap`
+  （认领面 `scope_conflict` 与调度泵 `mutual_exclusion` 共用同一句）把缺省接线条目
+  从排他判定里扣掉。**why**：缺省是**共享授权** —— 每条合同都带着同一份清单，
+  若算进排他判定，任何两条任务都「写范围重叠」⇒ 认领面全量排除、调度泵全量互斥
+  ⇒ 队列直接瘫掉。**代价（如实记账）**：这几个接线文件失去「两条在办任务不得同时写」
+  的排他保护 —— 它们是共享接线位，并发改动的冲突在交付合并面解决。
+- **不取消任何既有升档与审计**：G1 的受保护路径命中、G2 的 `protectedPathHits`、
+  补授权通道的显式清单语义（`TaskPathAuthorizationService`）一律不动 ——
+  补授权是**人工**通道，缺省白名单不进那里（进那里会让「补一条夹具」顺手授权 9 个接线文件）。
+- **已知边界（如实记账）**：`scripts/stratix-dispatch.py` 的**本地**预检
+  （交付物覆盖预检、预检 A/B）仍按**显式**清单判 —— 该脚本不在本单写域内，
+  派单面若在 brief 的交付物里点名某个接线文件，脚本层仍会本地拒派
+  （MCP 层放行）。这一层要同口径，得在脚本层补同一份派生。
+
 ## 血统重评（合并后自动关单 · mission_1797347877314_48 R3）
 
 **事故（2026-12-15，mission_1797332780639_117）**：交付任务 completed 那一刻编组任务落

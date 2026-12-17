@@ -1,4 +1,5 @@
 import { emitCommand } from '../../../../core/bus';
+import { DEFAULT_WIRING_SCOPE_PATHS } from '../../../../core/dispatch';
 import { createCoreRuntime } from '../../../../core/runtime';
 import { createStore, type CoreStore } from '../../../../core/store';
 import type { HudCommand, WorldState } from '../../../../core/types';
@@ -75,7 +76,8 @@ describe('taskAssignTool 空交付合同', () => {
     const task = (store.getState().tasks ?? []).find((item) => item.id === envelope.data.task_id);
     expect(task?.workspace?.delivery?.allowEmptyDelivery ?? false).toBe(false);
     expect(task?.workspace?.delivery).toEqual({
-      allowedPaths: ['reports'],
+      // 生效写范围 = 显式条目 + 组合根接线缺省条目（@since task_1797513034002_65）。
+      allowedPaths: ['reports', ...DEFAULT_WIRING_SCOPE_PATHS],
       forbiddenPaths: [],
       verificationCommands: ['npm test'],
     });
@@ -86,7 +88,8 @@ describe('taskAssignTool 空交付合同', () => {
     const envelope = result.structuredContent as { data: { task_id: string } };
     const task = (store.getState().tasks ?? []).find((item) => item.id === envelope.data.task_id);
     expect(task?.workspace?.delivery).toMatchObject({
-      allowedPaths: ['reports'],
+      // 生效写范围 = 显式条目 + 组合根接线缺省条目（@since task_1797513034002_65）。
+      allowedPaths: ['reports', ...DEFAULT_WIRING_SCOPE_PATHS],
       verificationCommands: ['npm test'],
       allowEmptyDelivery: true,
     });

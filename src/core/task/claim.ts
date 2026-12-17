@@ -35,6 +35,7 @@ import {
   type MissionPriority,
 } from '@stratix/task-engine';
 
+import { DEFAULT_WIRING_SCOPE_PATHS } from '../dispatch/delivery-contract';
 import { filterInstanceScope } from '../project/entity-scope';
 import type { CharacterTask, MissionView, TaskDeliveryContract } from '../types';
 
@@ -111,9 +112,33 @@ export function rankPullTasks(tasks: readonly CharacterTask[]): CharacterTask[] 
  * 一条路径是否落在某份写范围合同的可写范围内（且不在禁区）。
  * 归一失败（绝对路径 / .. / 空段 / 空 allowedPaths）⇒ 抛错，由调用方按「说不清边界」处理。
  */
-function withinWriteScope(path: string, contract: TaskDeliveryContract): boolean {
+function withinWriteScope(
+  path: string,
+  contract: Pick<TaskDeliveryContract, 'allowedPaths' | 'forbiddenPaths'>,
+): boolean {
   // 路径先过一遍与交付门禁同一个归一（trim / 拒绝对路径与 ..），再按合同的 allowedPaths / forbiddenPaths 审。
   return auditTaskWriteScope([normalizeRepoRelativePath(path)], contract).violations.length === 0;
+}
+
+/**
+ * 写范围里**不参与排他判定**的条目：组合根接线缺省白名单（@since task_1797513034002_65）。
+ *
+ * why：缺省白名单是**共享授权** —— 每条派单合同都带着同一份接线常客清单，
+ *   若把它们算进排他判定，任何两条任务都「写范围重叠」⇒ 认领面全量排除（scope_conflict）、
+ *   调度泵全量互斥（mutual_exclusion）⇒ 队列直接瘫掉（实测：两条互不相干的 pull 单互相排除）。
+ * 代价（如实记账）：这几个接线文件失去「两条在办任务不得同时写」的排他保护 ——
+ *   它们是共享接线位，并发改动的冲突在交付合并面解决，不值得为它把整条队列堵死。
+ */
+const NON_EXCLUSIVE_SCOPE_PATHS: ReadonlySet<string> = new Set(DEFAULT_WIRING_SCOPE_PATHS);
+
+/** 扣掉共享授权条目后的写范围（排他判定专用；forbidden 原样保留）。 */
+function exclusiveScope(
+  contract: TaskDeliveryContract,
+): Pick<TaskDeliveryContract, 'allowedPaths' | 'forbiddenPaths'> {
+  return {
+    allowedPaths: contract.allowedPaths.filter((path) => !NON_EXCLUSIVE_SCOPE_PATHS.has(path)),
+    forbiddenPaths: contract.forbiddenPaths,
+  };
 }
 
 /**
@@ -123,14 +148,22 @@ function withinWriteScope(path: string, contract: TaskDeliveryContract): boolean
  * 正反各审一遍：只审一边会漏掉「对方的范围整段落在这一侧里」（对方 allowed = src/a，
  *   这一侧 allowed = src）。按路径段比，`src/app` 与 `src/appx` 不算重叠。
  * 任一侧归一失败 ⇒ 保守按重叠算（范围说不清边界，就不放两条同时进）。
+ *
+ * 组合根接线缺省白名单（共享授权）**不参与**本判定 —— 见 NON_EXCLUSIVE_SCOPE_PATHS 的 why。
  */
 export function pullWriteScopesOverlap(
   left: TaskDeliveryContract,
   right: TaskDeliveryContract,
 ): boolean {
   try {
-    if (left.allowedPaths.some((path) => withinWriteScope(path, right))) return true;
-    return right.allowedPaths.some((path) => withinWriteScope(path, left));
+    const leftScope = exclusiveScope(left);
+    const rightScope = exclusiveScope(right);
+    // 一侧扣完共享授权后没有排他范围 ⇒ 两边写不到同一处（不排他）。
+    // 注意：合同**本身**就是空 allowedPaths（说不清边界）⇒ 仍按既有口径保守按重叠算。
+    if (leftScope.allowedPaths.length === 0 && left.allowedPaths.length > 0) return false;
+    if (rightScope.allowedPaths.length === 0 && right.allowedPaths.length > 0) return false;
+    if (leftScope.allowedPaths.some((path) => withinWriteScope(path, rightScope))) return true;
+    return rightScope.allowedPaths.some((path) => withinWriteScope(path, leftScope));
   } catch {
     return true;
   }

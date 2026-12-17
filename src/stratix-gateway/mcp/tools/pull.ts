@@ -43,6 +43,7 @@ import type {
 } from '../../../app/services/task-service';
 import {
   checkFanout,
+  deriveDefaultWiringScopePaths,
   fanoutTreeFacts,
   findTaskDeliveryPathViolation,
   resolveFanoutLimits,
@@ -229,13 +230,24 @@ function requiredDelivery(value: Args): TaskDeliveryContract {
       { hint: '把多条路径写成独立数组项，例如 allowedPaths:["src/hud", "src/app", "tests"]' },
     );
   }
+  let contract: TaskDeliveryContract;
   try {
-    return normalizeTaskDeliveryContract({ allowedPaths, forbiddenPaths, verificationCommands });
+    contract = normalizeTaskDeliveryContract({ allowedPaths, forbiddenPaths, verificationCommands });
   } catch (error) {
     throw new McpToolError('invalid_arguments', error instanceof Error ? error.message : String(error), {
       hint: '路径只接受非空 repo-relative POSIX 文件/目录前缀；禁止绝对路径、..、反斜杠和 .git',
     });
   }
+  // 组合根接线缺省写域（@since task_1797513034002_65）：与 task_assign 同一份缺省清单
+  // （core/dispatch/delivery-contract.ts 的 deriveDefaultWiringScopePaths）——
+  // 两条派单通道各写一份必然漂移，漂移的后果是「一条通道放行、交付面判死」。
+  // 幂等 + forbidden 压制优先由派生函数保证；门禁裁决逐字不动。
+  const wiringDefaults = deriveDefaultWiringScopePaths(contract.allowedPaths, contract.forbiddenPaths);
+  if (wiringDefaults.length === 0) return contract;
+  return normalizeTaskDeliveryContract({
+    ...contract,
+    allowedPaths: [...contract.allowedPaths, ...wiringDefaults],
+  });
 }
 
 /** driver / worker 标识的形状（同一把尺：trim 后 1..100 码点，不含空白与控制字符）。 */
@@ -401,6 +413,7 @@ export const taskEnqueueTool: ToolSpec = {
     'kind 必填，传裸名字（如 tests / feature / review，不带 kind: 前缀）；requires / excludes 是 <命名空间>:<名字> 形状的标签（如 lang:ts）。',
     'kind / requires / excludes 必须在受控词表里（不在 ⇒ unknown_label，details.unknown 列出是哪些；先用 stratix_label_define 查词表 / 加标签）。',
     'delivery 必填：allowedPaths（非空）与 verificationCommands（非空），forbiddenPaths 可缺省为 []；认领时 Stratix 据此建隔离 worktree，base_ref 缺省 origin/master。',
+    '组合根接线缺省写域：delivery 缺省放行一组「接线常客」文件（渲染/Electron 组合根、网关组合根、服务启动与任务执行接线、MCP 工具注册与端口类型）—— 显式清单已盖住的不重复追加，forbidden 盖住（或落在其内）的不放行（forbidden 压制优先），其余按普通路径前缀授权：门禁的 forbidden 优先与越界判死语义一字不动。',
     'allowedPaths / forbiddenPaths 每项只能是一条不含空白的路径；多条路径必须写成独立数组项。条目含空白时 invalid_arguments 零副作用拒收并点名条目，不按空白猜测拆分。',
     'priority（P0–P3）是候选排序的第一键，缺省按 P2；family / difficulty / risk / needs / pool_hint 原样落在任务上，匹配与池策略由后续切片读。',
     `timeout_ms 缺省 ${DEFAULT_TASK_TIMEOUT_MS}、上限 ${MAX_TASK_TIMEOUT_MS}；idle_timeout_ms 缺省不启用，传 0 用推荐默认 ${DEFAULT_TASK_IDLE_TIMEOUT_MS}。`,
