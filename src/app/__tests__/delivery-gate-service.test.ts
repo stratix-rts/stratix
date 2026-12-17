@@ -543,7 +543,8 @@ describe('超时 kill（真实 spawn）', () => {
       // 后台 sleep = bash 拉起的孙进程（jest 的 worker 同位）；wait 让 bash 活着等超时。
       config: {
         gates: {
-          slow: [{ name: 'sleepy', command: 'sleep 300 & echo "GRANDPID:$!"; wait', required: true, timeoutMs: 300 }],
+          // timeoutMs 必须远大于 bash 启动抖动：300ms 下 kill 会偶尔先于 GRANDPID echo 落地（实测 ~1/3 挂）。
+          slow: [{ name: 'sleepy', command: 'sleep 300 & echo "GRANDPID:$!"; wait', required: true, timeoutMs: 2000 }],
         },
       },
     });

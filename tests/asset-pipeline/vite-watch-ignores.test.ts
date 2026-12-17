@@ -99,7 +99,8 @@ describe('vite watcher 排除大素材与上游缓存（task_213 R3）', () => {
     expect(outcome.watcherErrors).toEqual([]);
   });
 
-  test('inotify watch 数是「几千」量级，不是「几十万」量级', () => {
+  // inotify 是 Linux 设施：非 Linux 平台没有 watch 计数口径，量级断言只在 Linux 跑。
+  (process.platform === 'linux' ? test : test.skip)('inotify watch 数是「几千」量级，不是「几十万」量级', () => {
     // 装了素材时：LPC 素材 304,155 张 + 缓存里的第二份 ⇒ 没有排除就是 60 万+.
     // 排除之后只剩仓库自身的几千个文件。
     expect(outcome.inotifyWatches).toBeGreaterThan(0);

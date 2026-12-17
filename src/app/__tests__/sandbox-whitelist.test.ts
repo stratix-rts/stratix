@@ -146,7 +146,8 @@ describe('只读收口 R2：共享白名单构造', () => {
     });
 
     expect(writable).toContain(layout.worktree);
-    expect(writable).toContain(modulesTarget);
+    // macOS /tmp 是 /private/tmp 的符号链接：生产侧 realpathSync（bwrap 要 real path），期望值同样归一。
+    expect(writable).toContain(fs.realpathSync(modulesTarget));
     expect(writable).toContain(path.join(worktrees, 'wt1'));
     expect(writable).toContain(mainGit);
     expect(writable).toContain(layout.dataDir);
@@ -263,7 +264,8 @@ describe('只读收口 R2：六通道共用同一份白名单', () => {
     expect(isSandboxRoChannel('custom')).toBe(false);
   });
 
-  test('六个通道的任务 spawn 拿到**逐字相同**的白名单（同一处构造函数）', async () => {
+  // 沙箱选项只在探测可用时注入（darwin / 无 bwrap ⇒ 刻意降级不注入）：本断言需要真沙箱在位。
+  (bwrapAvailable() ? test : test.skip)('六个通道的任务 spawn 拿到**逐字相同**的白名单（同一处构造函数）', async () => {
     const layout = taskWorkspaceLayout('stratix-ro-six-');
     const expected = buildSandboxWhitelist({
       workspacePath: layout.worktree,
