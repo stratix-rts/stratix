@@ -14,6 +14,13 @@
  *   2. 在这里认识任何一家 CLI 的字段 —— 事件翻译在 adapters，这里只认公共 TransportEvent 词表；
  *   3. 引入新依赖 —— core 契约 + 注入端口，仅此而已；
  *   4. 自动重试失败任务 —— 规格⑤明确：failed 即终态，手动重派是 038 的 UI 动作（新任务）。
+ *      **唯一例外（@since task_1797546021157_1 · 2026-12-18 事故）**：上游**瞬时过载**
+ *      （`error{code:'rate_limited', rateLimitKind:'transient'}`，如 503 过载）时，
+ *      任务**保持 running**、按**有界退避 + 抖动**等一会儿**重拉同一任务轮**
+ *      （重试次数用尽 / 超时预算不够 ⇒ 才按既有路径 failed，失败原因带累计证据）。
+ *      其余失败（配额耗尽 / 认证失败 / aborted / timeout / 其余 cli_error）**一律不重试**。
+ *      why 这条例外：2026-12-18 五条任务因上游瞬时过载**立即 failed**、编组被连坐 cancelled ——
+ *      过载是**会自愈**的，等一下就能过，不该当成真失败。
  *
  * ============ 复用 chat IPC 链路（vs 新开 task:* 通道）的选择与理由 ============
  * 任务执行复用 035 的 chat:run / chat:abort IPC 通道 + chat-transport-bridge 的工厂：
@@ -337,7 +344,11 @@ import type {
   TransportEvent,
   TransportUsage,
 } from './cli-transport/transport';
-import { DEATH_SOURCE_CHAIN_LABEL, MODEL_FLAG_KINDS } from './cli-transport/transport';
+import {
+  buildRateLimitEvidence,
+  DEATH_SOURCE_CHAIN_LABEL,
+  MODEL_FLAG_KINDS,
+} from './cli-transport/transport';
 import { TASK_TIMEOUT_REAP_REASON } from './cli-transport/timeout-reason';
 import type {
   DeliveryGateOutcome,
@@ -2246,6 +2257,16 @@ export interface TaskServiceDeps {
    */
   readonly rateLimitBreakerPersistence?: RateLimitBreakerPersistence;
   /**
+   * 瞬时过载（503）退避重试的**可注入参数**（@since task_1797546021157_1；缺省 = 合同口径）。
+   *
+   * 口径：初始等待 2s、倍率 2、单次封顶 60s、抖动 ±20%、重试上限 5 次；
+   *   所有等待计入本任务执行的超时预算（与 spawn `options.timeoutMs` 同源）。
+   *
+   * why 可注入：单测**不真睡**（把 `baseMs` 调小 + 注入 `sleep` 看住「等待期间任务保持 running」）；
+   *   生产组合根不接 ⇒ 走合同口径（行为逐字不变）。
+   */
+  readonly transientOverloadRetry?: TransientOverloadRetryOptions;
+  /**
    * 超时 / 取消 / transport 异常时的工作区现场保存口（可选，Node 执行环注入）。
    * completed、出队守门失败、引用解析失败不调用；实现异常不得影响原失败收尾。
    */
@@ -3296,6 +3317,129 @@ export function createGitDeliveryLineageProbe(
     );
     return 'unknown';
   };
+}
+
+// ============================================================================
+// 瞬时过载（503）退避重试（@since task_1797546021157_1 · 2026-12-18 事故）
+// ============================================================================
+
+/**
+ * 瞬时过载退避的**初始等待**（毫秒）—— 第一次退避等这么久。
+ *
+ * why 2s：上游过载通常几秒到几十秒内自愈（真机事故：五条任务在同一分钟内连撞）；
+ *   等太久白等一轮执行位，等太短就是空转。
+ */
+export const TRANSIENT_OVERLOAD_BACKOFF_BASE_MS = 2_000;
+
+/**
+ * 退避**倍率**（指数底数）—— 第 n 次退避 = 初始等待 × 倍率^(n−1)。
+ *
+ * why 指数：连续撞同一口过载闸门时，等待要逐次拉长（线性增长会被上游一波波打穿）。
+ */
+export const TRANSIENT_OVERLOAD_BACKOFF_MULTIPLIER = 2;
+
+/**
+ * 单次等待的**封顶**（毫秒）—— 数据不许无限增长（上游建议值同样受它封顶）。
+ *
+ * why 60s：单次等超过一分钟就不是「退避」而是「挂死」；真要等更久应该让**预算**耗尽后
+ *   如实失败，而不是无声地睡一小时。
+ */
+export const TRANSIENT_OVERLOAD_BACKOFF_MAX_WAIT_MS = 60_000;
+
+/**
+ * 抖动比例（±20%）—— 避免同一波任务同时醒来、再次同时撞上上游。
+ *
+ * why 需要抖动：五条任务是**同时**被派下去的 ⇒ 不抖动就是同一毫秒齐步重试。
+ */
+export const TRANSIENT_OVERLOAD_BACKOFF_JITTER_RATIO = 0.2;
+
+/**
+ * 退避重试的**次数上限**（最多重试 5 次 ⇒ 总 spawn 尝试 ≤ 6 次）。
+ *
+ * why 有上限：退避是「等上游自愈」，不是无限重试；次数用尽 ⇒ 按既有路径如实失败。
+ */
+export const TRANSIENT_OVERLOAD_MAX_RETRIES = 5;
+
+/**
+ * 会话留痕的 step 标签（task_run 会话面）—— 每一次退避都记一条。
+ */
+export const TRANSIENT_OVERLOAD_RETRY_STEP_LABEL = '瞬时503退避';
+
+/**
+ * 退避时长的**纯计算入参**（@since task_1797546021157_1）—— 不碰时钟、不碰 IO。
+ */
+export interface TransientOverloadBackoffInput {
+  /** 第几次退避（1 起；调用方给的是「已经退避过几次 + 1」）。 */
+  readonly attempt: number;
+  /** 上游建议的等待（毫秒）；上游没给就没有这个字段。 */
+  readonly retryAfterMs?: number;
+  /** 抖动随机源（0–1）；缺省 0.5（= 不抖动）。 */
+  readonly random?: number;
+  /** 初始等待（毫秒）；缺省 = {@link TRANSIENT_OVERLOAD_BACKOFF_BASE_MS}。 */
+  readonly baseMs?: number;
+  /** 单次等待封顶（毫秒）；缺省 = {@link TRANSIENT_OVERLOAD_BACKOFF_MAX_WAIT_MS}。 */
+  readonly maxWaitMs?: number;
+}
+
+/** 退避时长的**纯计算结果**（@since task_1797546021157_1）。 */
+export interface TransientOverloadBackoffPlan {
+  /** 本次等待时长（毫秒；已封顶、已含抖动）。 */
+  readonly waitMs: number;
+  /** 等待来源：上游建议（优先采纳）/ 本地退避。 */
+  readonly source: 'upstream_retry_after' | 'local_backoff';
+}
+
+/**
+ * 瞬时过载退避的**纯计算**（@since task_1797546021157_1）—— 不碰时钟、不碰 IO、单测可直接钉。
+ *
+ * 口径：
+ *   - **上游建议优先**：事件带 `retryAfterMs` 时**直接采纳**（同样受 60s 封顶）。
+ *     why 不给它加抖动：上游已经说了「多久后来」，再抖 ±20% 反而可能撞在它不建议的时刻上；
+ *     抖动是给**我们自己猜**的等待用的。
+ *   - 否则走**本地退避**：初始 2s × 倍率 2^(n−1)，单次封顶 60s，再叠 ±20% 抖动。
+ *
+ * why 纯函数：退避时序是本单最容易写错的地方（封顶、抖动、上游优先三条）⇒ 必须能单独钉住。
+ */
+export function planTransientOverloadBackoff(
+  input: TransientOverloadBackoffInput
+): TransientOverloadBackoffPlan {
+  const attempt = Math.max(1, Math.floor(input.attempt));
+  const maxWaitMs = Math.max(0, input.maxWaitMs ?? TRANSIENT_OVERLOAD_BACKOFF_MAX_WAIT_MS);
+  const upstream = input.retryAfterMs;
+  if (upstream !== undefined && Number.isFinite(upstream) && upstream > 0) {
+    return {
+      waitMs: Math.min(Math.floor(upstream), maxWaitMs),
+      source: 'upstream_retry_after',
+    };
+  }
+  const baseMs = Math.max(0, input.baseMs ?? TRANSIENT_OVERLOAD_BACKOFF_BASE_MS);
+  const grown = baseMs * TRANSIENT_OVERLOAD_BACKOFF_MULTIPLIER ** (attempt - 1);
+  const capped = Math.min(grown, maxWaitMs);
+  const random = input.random ?? 0.5;
+  const factor = 1 + (random * 2 - 1) * TRANSIENT_OVERLOAD_BACKOFF_JITTER_RATIO;
+  return {
+    waitMs: Math.max(0, Math.round(capped * factor)),
+    source: 'local_backoff',
+  };
+}
+
+/**
+ * 瞬时过载退避的**可注入参数**（@since task_1797546021157_1）—— 缺省 = 合同口径。
+ *
+ * why 可注入：单测不真睡（把 `baseMs` 调小 + 注入 `sleep`），生产口径不变。
+ */
+export interface TransientOverloadRetryOptions {
+  /** 初始等待（毫秒）；缺省 = {@link TRANSIENT_OVERLOAD_BACKOFF_BASE_MS}（2s）。 */
+  readonly baseMs?: number;
+  /** 单次等待封顶（毫秒）；缺省 = {@link TRANSIENT_OVERLOAD_BACKOFF_MAX_WAIT_MS}（60s）。 */
+  readonly maxWaitMs?: number;
+  /** 抖动随机源（0–1）；缺省 = Math.random。 */
+  readonly random?: () => number;
+  /**
+   * 等待实现（毫秒 → Promise<boolean>）；返回 false = 等待期间被中止。
+   * 缺省 = 可中止的 setTimeout 等待。
+   */
+  readonly sleep?: (ms: number, signal: AbortSignal | undefined) => Promise<boolean>;
 }
 
 export function createTaskService(deps: TaskServiceDeps): TaskService {
@@ -6699,6 +6843,191 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     timeoutReaperSweeper = null;
   };
 
+  /**
+   * 可中止的等待（@since task_1797546021157_1 上提到闭包层）—— 睡但随时能被叫醒。
+   *
+   * 口径：睡满 = true；被叫醒（stop / 再追加 / 硬超时兜底 abort 了 signal）= false
+   *   —— 叫醒方自己决定下一步（排队现场放弃重投 / 退避环放弃重试）。
+   *   定时器在两条出路上都清掉（不留悬挂 handle）。
+   *
+   * why 提到闭包层：投递层排队退避（steer-race-queue R4）与瞬时过载退避
+   *   （@since task_1797546021157_1）共用**同一份**等待实现 —— 两处各写一份会漂移。
+   */
+  const abortableSleep = (ms: number, signal: AbortSignal | undefined): Promise<boolean> =>
+    new Promise<boolean>((resolve) => {
+      if (signal?.aborted) {
+        resolve(false);
+        return;
+      }
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve(true);
+      }, ms);
+      const onAbort = (): void => {
+        clearTimeout(timer);
+        resolve(false);
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+
+  // ==========================================================================
+  // 瞬时过载（503）退避重试（@since task_1797546021157_1 · 2026-12-18 事故）
+  // ==========================================================================
+
+  /**
+   * 瞬时过载退避的**轮次状态**（@since task_1797546021157_1）—— 同一轮里的多次重拉共用一份
+   *   （计数跨「重投」不重置 ⇒ 一次 round 里最多退避 TRANSIENT_OVERLOAD_MAX_RETRIES 次）。
+   */
+  interface TransientOverloadRetryState {
+    /** 已经退避重试过几次。 */
+    retries: number;
+    /** 累计等待毫秒（失败原因里的「共等多久」）。 */
+    totalWaitedMs: number;
+  }
+
+  const createTransientOverloadRetryState = (): TransientOverloadRetryState => ({
+    retries: 0,
+    totalWaitedMs: 0,
+  });
+
+  /** 退避的可注入参数（缺省 = 合同口径）。 */
+  const transientOverloadOptions = deps.transientOverloadRetry ?? {};
+  /** 抖动随机源（缺省 = Math.random）。 */
+  const transientOverloadRandom = transientOverloadOptions.random ?? Math.random;
+  /** 等待实现（缺省 = 可中止等待）。 */
+  const transientOverloadSleep = transientOverloadOptions.sleep ?? abortableSleep;
+
+  /**
+   * 本轮执行的**超时预算到期时刻**（epoch ms）—— 退避等待计入这份预算。
+   *
+   * why 与 spawn `options.timeoutMs` 同源：`executionOptionsFor(task).timeoutMs` 就是
+   *   `task.timeoutMs ?? defaultTimeoutMs`；有开工时刻时取**绝对**到期时刻
+   *   （与 runtime 墙钟、兜底巡检同一拍，见 {@link absoluteDeadlineAt}），
+   *   没有就退化成「此刻 + timeoutMs」。
+   */
+  const transientOverloadBudgetDeadlineAt = (task: CharacterTask): number => {
+    const absolute = absoluteDeadlineAt(task.id);
+    if (absolute !== undefined) return absolute;
+    const timeoutMs = effectiveDeadlineMs(task);
+    return Number.isFinite(timeoutMs) ? Date.now() + timeoutMs : Number.POSITIVE_INFINITY;
+  };
+
+  /**
+   * 退避耗尽的**失败事件**（@since task_1797546021157_1）—— 沿用既有失败收尾路径，
+   *   只把**累计证据**补进文案（第几次、共等多久、最后一次上游原文摘录）。
+   *
+   * why 摘录不重复写两遍：事件自带 `evidence` 时，失败原因里已经有既有的「上游原文：」行
+   *   （见 {@link transportFailureText}）⇒ 这里只补次数与累计等待；没有 evidence 时
+   *   （例：熔断快速失败）从 message 里摘一段（≤ {@link RATE_LIMIT_EVIDENCE_MAX_CHARS}）。
+   */
+  const transientOverloadExhaustedEvent = (
+    event: Extract<TransportEvent, { type: 'error' }>,
+    state: TransientOverloadRetryState,
+    attempts: number,
+    cause: '次数上限' | '超时预算'
+  ): Extract<TransportEvent, { type: 'error' }> => {
+    const summary =
+      `瞬时503退避耗尽（${cause}）：第${attempts}次尝试，累计等待${state.totalWaitedMs}ms` +
+      `（重试上限 ${TRANSIENT_OVERLOAD_MAX_RETRIES} 次）`;
+    if (event.evidence !== undefined) {
+      return { ...event, message: `${event.message}\n${summary}` };
+    }
+    const excerpt = buildRateLimitEvidence(event.message);
+    return { ...event, message: `${event.message}\n${summary}\n最后一次上游原文：${excerpt}` };
+  };
+
+  /**
+   * 瞬时过载退避重试的**共用执行环**（@since task_1797546021157_1）。
+   *
+   * ============ 触发口径 ============
+   *   一轮执行以 `error{code:'rate_limited', rateLimitKind:'transient'}` 收尾 ——
+   *     (a) 进程真的回了瞬时过载（503）；
+   *     (b) 熔断闸快速失败（冷却期内 admit 拒绝，事件带 `retryAfterMs`）。
+   *   其余一律**不重试**：`quota_exhausted`（等 5 小时不是退避能解决的）、
+   *     非 rate_limited 错误码、aborted、timeout —— 全部走既有失败路径。
+   *
+   * ============ 行为 ============
+   *   任务**保持 running**（不释放 busy、不泵下一条 —— 执行位语义不变），
+   *   按**有界指数退避 + 抖动**等待后**重拉同一任务轮**（同一条 prompt / 同一个 sessionId）。
+   *
+   * ============ 预算 ============
+   *   所有等待计入本任务执行的**超时预算**（与 spawn `options.timeoutMs` 同源）；
+   *   剩余预算不够下一次等待 ⇒ 立即按既有失败收尾（失败原因带累计证据）。
+   *
+   * ============ 为什么是任务级 ============
+   *   通道级已有熔断器（冷却期内快速失败）；这里补的是**这一条任务**自己的退避 ——
+   *   任务不换、不新建、只是把这一轮重拉一遍。
+   */
+  const runWithTransientOverloadRetry = async function* (
+    task: CharacterTask,
+    kind: AgentKind,
+    state: TransientOverloadRetryState,
+    spawnAttempt: () => AsyncIterable<TransportEvent>,
+    hooks: {
+      readonly deadlineAt: number;
+      readonly signal: AbortSignal | undefined;
+      /** 退避前记一笔（会话 step + 结构化观测日志）。 */
+      readonly onRetry: (attempt: number, waitMs: number) => void;
+      /** 重拉前把这一轮的累计产出清零（重拉的是同一任务轮 ⇒ 上一轮的残片不算数）。 */
+      readonly onAttemptRestart: () => void;
+    }
+  ): AsyncGenerator<TransportEvent> {
+    for (;;) {
+      let transient: Extract<TransportEvent, { type: 'error' }> | null = null;
+      for await (const event of spawnAttempt()) {
+        if (event.type === 'error' && event.code === 'rate_limited' && event.rateLimitKind === 'transient') {
+          // 瞬时过载 ⇒ 这一轮**不上送**（由退避环处置：要么重拉，要么带累计证据上送）。
+          transient = event;
+          continue;
+        }
+        yield event;
+      }
+      if (transient === null) return; // 流自然结束（成功 / 其它错误已上送）
+      const failure = transient;
+      const nextAttempt = state.retries + 1;
+      const plan = planTransientOverloadBackoff({
+        attempt: nextAttempt,
+        ...(failure.retryAfterMs !== undefined ? { retryAfterMs: failure.retryAfterMs } : {}),
+        random: transientOverloadRandom(),
+        ...(transientOverloadOptions.baseMs !== undefined ? { baseMs: transientOverloadOptions.baseMs } : {}),
+        ...(transientOverloadOptions.maxWaitMs !== undefined ? { maxWaitMs: transientOverloadOptions.maxWaitMs } : {}),
+      });
+      /**
+       * 次数上限判定（@since task_1797548169606_10 · 修 R1 遗留桩）。
+       *
+       * R1 把这里写死成 `false` ⇒ 快速失败路径（熔断闸开着时每次重试都是快速失败）
+       *   **永不封顶** ⇒ 退避环死循环 ⇒ 终态超时。
+       *
+       * 口径：`nextAttempt` = 本次将要发起的第几次尝试（1 起算）。
+       *   上限 = {@link TRANSIENT_OVERLOAD_MAX_RETRIES}（= 5）次**重试** ⇒
+       *   第 6 次尝试时耗尽 ⇒ 失败原因写「第6次尝试」（守卫逐字期望）。
+       */
+      const overAttemptCap = nextAttempt > TRANSIENT_OVERLOAD_MAX_RETRIES;
+      const overBudget =
+        Number.isFinite(hooks.deadlineAt) && hooks.deadlineAt - Date.now() <= plan.waitMs;
+      if (overAttemptCap || overBudget) {
+        yield transientOverloadExhaustedEvent(
+          failure,
+          state,
+          nextAttempt,
+          overAttemptCap ? '次数上限' : '超时预算'
+        );
+        return;
+      }
+      hooks.onRetry(nextAttempt, plan.waitMs);
+      const woke = await transientOverloadSleep(plan.waitMs, hooks.signal);
+      if (!woke) {
+        // 等待期间被中止（受控停止 / 硬超时兜底 abort 了 signal）⇒ **不重试**，
+        // 走既有 aborted 收尾（失败原因前缀仍是既有的「已中断：」）。
+        yield { type: 'error', message: '瞬时过载退避等待期间被中止', code: 'aborted' };
+        return;
+      }
+      state.retries = nextAttempt;
+      state.totalWaitedMs += plan.waitMs;
+      hooks.onAttemptRestart();
+    }
+  };
+
   /** 包装 actual run：无论成功、失败或 abort，都先解除 active 句柄再唤醒停止方。 */
   const runTask = async (
     task: CharacterTask,
@@ -6855,27 +7184,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     };
 
     /**
-     * 可中止的等待（投递层排队退避用，steer-race-queue R4）。
-     * why 自己写：文件里没有第二处需要「睡但随时能被叫醒」的等待；睡满 / 被叫醒都以
-     *   false/true 区分 —— 被叫醒（stop / 再追加 / 硬超时兜底 abort 了 signal）⇒
-     *   排队现场放弃重投，让既有收尾链接手。定时器在两条出路上都清掉（不留悬挂 handle）。
+     * 可中止的等待（投递层排队退避用，steer-race-queue R4）—— 实现已上提到服务闭包层
+     *   （`abortableSleep`，@since task_1797546021157_1：瞬时过载退避也要用同一份）。
      */
-    const abortableSleep = (ms: number, signal: AbortSignal): Promise<boolean> =>
-      new Promise<boolean>((resolve) => {
-        if (signal.aborted) {
-          resolve(false);
-          return;
-        }
-        const timer = setTimeout(() => {
-          signal.removeEventListener('abort', onAbort);
-          resolve(true);
-        }, ms);
-        const onAbort = (): void => {
-          clearTimeout(timer);
-          resolve(false);
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
-      });
 
     /**
      * steer 续轮（steer S2）：当前轮被「追加指令」中止后，在**同一作用域**续一轮 ——
@@ -6892,6 +7203,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       // 投递层排队簿记（steer-race-queue R4）：busy 拒绝 ⇒ 有界退避后**同一作用域重投同一条
       // 指令**；null = 还没进过排队（首投）。
       let wait: TaskDeliveryQueueWait | null = null;
+      /** 瞬时过载退避的轮次状态（@since task_1797546021157_1）—— 跨「重投」不重置计数。 */
+      const steerRetryState = createTransientOverloadRetryState();
       try {
         const transport = transportFor(kind, task.id);
         // 车道画像（@since task_1797493732943_7）：续轮与首发同一车道口径（idle 窗口展开见 spawn 参数）。
@@ -6906,23 +7219,42 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         // 等待中被 abort ⇒ 跳出（耗尽退回受理表 / abort 走既有收尾）。其余路径全部 return。
         redelivery: for (;;) {
           let redeliverRequested = false;
-          for await (const event of transport.spawn(roundPrompt, {
-            sessionId: steer.mode === 'resume' ? (taskSessionIds.get(task.id) ?? null) : null,
-            signal: round.controller.signal,
-            ...executionOptionsFor(task),
-            // 车道画像 idle 窗口（@since task_1797493732943_7）：与首发同一优先级链
-            //   （任务值 > 车道值 > deps > 不启用）；键缺省不设 = 行为不变。
-            ...(task.idleTimeoutMs === undefined && steerLane?.idleTimeoutMs !== undefined
-              ? { idleTimeoutMs: steerLane.idleTimeoutMs }
-              : {}),
-            onIdleCheck,
-            cwd,
-            executionEnvironment: workspaceLease?.executionEnvironment ?? {},
-            // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
-            workspace: workspaceSegmentOf(workspaceLease),
-            model: character.model ?? null,
-            referenceFiles: task.referenceFiles,
-          })) {
+          for await (const event of runWithTransientOverloadRetry(
+            task,
+            kind,
+            steerRetryState,
+            () =>
+              transport.spawn(roundPrompt, {
+                sessionId: steer.mode === 'resume' ? (taskSessionIds.get(task.id) ?? null) : null,
+                signal: round.controller.signal,
+                ...executionOptionsFor(task),
+                // 车道画像 idle 窗口（@since task_1797493732943_7）：与首发同一优先级链
+                //   （任务值 > 车道值 > deps > 不启用）；键缺省不设 = 行为不变。
+                ...(task.idleTimeoutMs === undefined && steerLane?.idleTimeoutMs !== undefined
+                  ? { idleTimeoutMs: steerLane.idleTimeoutMs }
+                  : {}),
+                onIdleCheck,
+                cwd,
+                executionEnvironment: workspaceLease?.executionEnvironment ?? {},
+                // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
+                workspace: workspaceSegmentOf(workspaceLease),
+                model: character.model ?? null,
+                referenceFiles: task.referenceFiles,
+              }),
+            {
+              deadlineAt: transientOverloadBudgetDeadlineAt(task),
+              signal: round.controller.signal,
+              onRetry: (attempt, waitMs) => {
+                recorder.step(task.id, TRANSIENT_OVERLOAD_RETRY_STEP_LABEL, `第${attempt}次，等${waitMs}ms后重试`);
+                logRateLimit(
+                  `[task-service] 瞬时503退避 kind=${kind} 第${attempt}次 等${waitMs}ms 任务=${task.id}`
+                );
+              },
+              onAttemptRestart: () => {
+                roundOutput = ''; // 重拉的是同一轮 ⇒ 上一轮的残片不算数
+              },
+            }
+          )) {
             if (event.type === 'message') {
               // 投递结局（task_1797364262794_1）：CLI 真接了这条指令（吐文本）⇒ delivered。
               settleSteerDeliveryOutcome(task.id, 'delivered');
@@ -7126,35 +7458,54 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       if (taskLane !== null) laneLastUsedAt.set(taskLane.lane, Date.now());
       // 常规首发仍是新会话；仅开机对账写入 restartResume 标记的任务按落库 session 续接。
       // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 取活跃实例的项目根；M0 下为 undefined。
-      for await (const event of transport.spawn(prompt, {
-        sessionId: restartResume?.sessionId ?? null,
-        signal: activeRuns.get(task.characterId)?.controller.signal,
-        ...executionOptionsFor(task),
-        // 车道画像 idle 窗口（@since task_1797493732943_7）：优先级
-        //   任务显式值 > 车道画像 > 服务级 deps > 缺省不启用 —— 任务值已在
-        //   executionOptionsFor 里展开，这里只在「任务没点名」时补车道值（不覆盖任务值）；
-        //   非车道角色 / 没配 ⇒ 这个键不存在 ⇒ 看门狗口径逐字不变。
-        ...(task.idleTimeoutMs === undefined && taskLane?.idleTimeoutMs !== undefined
-          ? { idleTimeoutMs: taskLane.idleTimeoutMs }
-          : {}),
-        onIdleCheck,
-        cwd,
-        executionEnvironment: workspaceLease?.executionEnvironment ?? {},
-        // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
-        workspace: workspaceSegmentOf(workspaceLease),
-        // 角色级模型绑定（@since task_254_02）：承接角色的档案模型**原样**交给 adapter
-        //   映射成各家 CLI 旗标（传输层不解释、不校验）。
-        //   缺省 = 不指定（`null` ⇒ adapter 一个旗标都不加，CLI 用自己的默认模型）。
-        //   同一条任务从头到尾用同一个模型（首次执行与续段执行同一口径）。
-        model: character.model ?? null,
-        referenceFiles: task.referenceFiles,
-        // 冷启动宽限（@since task_1797483518554_3）—— 千问车道：首 token 还没出来的
-        //   冷启动窗内，空闲看门狗**不判死**（挂载中 ≠ 死亡）。
-        //   非车道角色 / 没配宽限 ⇒ 这个键**不存在** ⇒ 看门狗口径逐字不变。
-        ...(taskLane?.coldStartGraceMs !== undefined
-          ? { coldStartGraceMs: taskLane.coldStartGraceMs }
-          : {}),
-      })) {
+      /** 瞬时过载退避的轮次状态（@since task_1797546021157_1）—— 同一轮里多次重拉共用一份。 */
+      const firstRoundRetryState = createTransientOverloadRetryState();
+      for await (const event of runWithTransientOverloadRetry(
+        task,
+        kind,
+        firstRoundRetryState,
+        () =>
+          transport.spawn(prompt, {
+            sessionId: restartResume?.sessionId ?? null,
+            signal: activeRuns.get(task.characterId)?.controller.signal,
+            ...executionOptionsFor(task),
+            // 车道画像 idle 窗口（@since task_1797493732943_7）：优先级
+            //   任务显式值 > 车道画像 > 服务级 deps > 缺省不启用 —— 任务值已在
+            //   executionOptionsFor 里展开，这里只在「任务没点名」时补车道值（不覆盖任务值）；
+            //   非车道角色 / 没配 ⇒ 这个键不存在 ⇒ 看门狗口径逐字不变。
+            ...(task.idleTimeoutMs === undefined && taskLane?.idleTimeoutMs !== undefined
+              ? { idleTimeoutMs: taskLane.idleTimeoutMs }
+              : {}),
+            onIdleCheck,
+            cwd,
+            executionEnvironment: workspaceLease?.executionEnvironment ?? {},
+            // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
+            workspace: workspaceSegmentOf(workspaceLease),
+            // 角色级模型绑定（@since task_254_02）：承接角色的档案模型**原样**交给 adapter
+            //   映射成各家 CLI 旗标（传输层不解释、不校验）。
+            //   缺省 = 不指定（`null` ⇒ adapter 一个旗标都不加，CLI 用自己的默认模型）。
+            //   同一条任务从头到尾用同一个模型（首次执行与续段执行同一口径）。
+            model: character.model ?? null,
+            referenceFiles: task.referenceFiles,
+            // 冷启动宽限（@since task_1797483518554_3）—— 千问车道：首 token 还没出来的
+            //   冷启动窗内，空闲看门狗**不判死**（挂载中 ≠ 死亡）。
+            //   非车道角色 / 没配宽限 ⇒ 这个键**不存在** ⇒ 看门狗口径逐字不变。
+            ...(taskLane?.coldStartGraceMs !== undefined
+              ? { coldStartGraceMs: taskLane.coldStartGraceMs }
+              : {}),
+          }),
+        {
+          deadlineAt: transientOverloadBudgetDeadlineAt(task),
+          signal: activeRuns.get(task.characterId)?.controller.signal,
+          onRetry: (attempt, waitMs) => {
+            recorder.step(task.id, TRANSIENT_OVERLOAD_RETRY_STEP_LABEL, `第${attempt}次，等${waitMs}ms后重试`);
+            logRateLimit(`[task-service] 瞬时503退避 kind=${kind} 第${attempt}次 等${waitMs}ms 任务=${task.id}`);
+          },
+          onAttemptRestart: () => {
+            output = ''; // 重拉的是同一轮 ⇒ 上一轮的残片不算数
+          },
+        }
+      )) {
         if (event.type === 'message') {
           output += event.text;
           emitChunk(task.characterId, event.text); // 实时 tail 视图（task_046）：原序转发，不拦流
@@ -7372,32 +7723,51 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       const transport = transportFor(kind, task.id);
       // 会话埋点（@since v3.46，task_105）：关键节点三 —— 计划已批准，续段执行。
       recorder.step(task.id, '计划已批准', '续段执行');
-      for await (const event of transport.spawn(prompt, {
-        sessionId,
-        signal: activeRuns.get(task.characterId)?.controller.signal,
-        ...executionOptionsFor(task),
-        // 车道画像 idle 窗口（@since task_1797493732943_7）：与首发同一优先级链
-        //   （任务值 > 车道值 > deps > 不启用）；键缺省不设 = 行为不变。
-        ...(task.idleTimeoutMs === undefined && continuationLane?.idleTimeoutMs !== undefined
-          ? { idleTimeoutMs: continuationLane.idleTimeoutMs }
-          : {}),
-        onIdleCheck,
-        // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 同 runTask 一口径。
-        cwd,
-        executionEnvironment: lease?.executionEnvironment ?? {},
-        // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
-        workspace: workspaceSegmentOf(lease ?? null),
-        // 角色级模型绑定（@since task_254_02）：**同首次执行一口径** ——
-        //   续段执行用同一个承接角色的档案模型（一条任务从头到尾一个模型）。
-        //   ⚠️ 「模型绑定未生效」埋点**只在首次执行发**（每条任务最多一条），续段这一处不发。
-        model: character.model ?? null,
-        referenceFiles: task.referenceFiles,
-        // 冷启动宽限（@since task_1797483518554_3）—— 同首次执行一口径：
-        //   千问车道续段也可能撞上端点重新挂载 ⇒ 首 token 之前的窗内不判死。
-        ...(continuationLane?.coldStartGraceMs !== undefined
-          ? { coldStartGraceMs: continuationLane.coldStartGraceMs }
-          : {}),
-      })) {
+      /** 瞬时过载退避的轮次状态（@since task_1797546021157_1）—— 同一轮里多次重拉共用一份。 */
+      const continuationRetryState = createTransientOverloadRetryState();
+      for await (const event of runWithTransientOverloadRetry(
+        task,
+        kind,
+        continuationRetryState,
+        () =>
+          transport.spawn(prompt, {
+            sessionId,
+            signal: activeRuns.get(task.characterId)?.controller.signal,
+            ...executionOptionsFor(task),
+            // 车道画像 idle 窗口（@since task_1797493732943_7）：与首发同一优先级链
+            //   （任务值 > 车道值 > deps > 不启用）；键缺省不设 = 行为不变。
+            ...(task.idleTimeoutMs === undefined && continuationLane?.idleTimeoutMs !== undefined
+              ? { idleTimeoutMs: continuationLane.idleTimeoutMs }
+              : {}),
+            onIdleCheck,
+            // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 同 runTask 一口径。
+            cwd,
+            executionEnvironment: lease?.executionEnvironment ?? {},
+            // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
+            workspace: workspaceSegmentOf(lease ?? null),
+            // 角色级模型绑定（@since task_254_02）：**同首次执行一口径** ——
+            //   续段执行用同一个承接角色的档案模型（一条任务从头到尾一个模型）。
+            //   ⚠️ 「模型绑定未生效」埋点**只在首次执行发**（每条任务最多一条），续段这一处不发。
+            model: character.model ?? null,
+            referenceFiles: task.referenceFiles,
+            // 冷启动宽限（@since task_1797483518554_3）—— 同首次执行一口径：
+            //   千问车道续段也可能撞上端点重新挂载 ⇒ 首 token 之前的窗内不判死。
+            ...(continuationLane?.coldStartGraceMs !== undefined
+              ? { coldStartGraceMs: continuationLane.coldStartGraceMs }
+              : {}),
+          }),
+        {
+          deadlineAt: transientOverloadBudgetDeadlineAt(task),
+          signal: activeRuns.get(task.characterId)?.controller.signal,
+          onRetry: (attempt, waitMs) => {
+            recorder.step(task.id, TRANSIENT_OVERLOAD_RETRY_STEP_LABEL, `第${attempt}次，等${waitMs}ms后重试`);
+            logRateLimit(`[task-service] 瞬时503退避 kind=${kind} 第${attempt}次 等${waitMs}ms 任务=${task.id}`);
+          },
+          onAttemptRestart: () => {
+            output = ''; // 重拉的是同一轮 ⇒ 上一轮的残片不算数
+          },
+        }
+      )) {
         if (event.type === 'message') {
           output += event.text;
           emitChunk(task.characterId, event.text);

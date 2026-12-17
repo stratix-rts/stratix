@@ -270,6 +270,58 @@ export function resolveQuotaRecovery(request: QuotaRecoveryRequest): QuotaRecove
 }
 
 // ============================================================================
+// 瞬时过载（503）语境（@since task_1797546021157_1 · 2026-12-18 事故）
+// ============================================================================
+
+/**
+ * 过载语义的**强标记**（@since task_1797546021157_1）—— 文案里出现即算「过载语义在场」。
+ *
+ * why 单独一组：这两句是 2026-12-18 事故的**真机原文**，上游自己把「暂时过载」说清楚了 ——
+ *   不需要再靠 503 佐证（上游有时只回 `system_cpu_overloaded`、不带状态码）。
+ */
+export const TRANSIENT_OVERLOAD_STRONG_PATTERNS: readonly RegExp[] = [
+  /temporarily\s+overloaded/i,
+  /system_cpu_overloaded/i,
+];
+
+/**
+ * 过载语义的**弱标记**（@since task_1797546021157_1）—— 只在「503 同时在场」时才算数。
+ *
+ * why 弱：光一个 `overloaded`（不带状态码）可能是进程内 CPU 打满、也可能是别的语境 ——
+ *   宁窄勿宽 ⇒ 它单独出现**不**判限流语境。
+ */
+export const TRANSIENT_OVERLOAD_WEAK_PATTERNS: readonly RegExp[] = [/\boverload(?:ed|ing)?\b/i];
+
+/**
+ * 过载语义的**状态码标记**（@since task_1797546021157_1）—— 文案里有独立的 `503`。
+ *
+ * why 要独立成一条：`5031` / `1503` / `5030` 都不是 HTTP 503 ⇒ 用 `\b503\b` 卡住。
+ */
+export const TRANSIENT_OVERLOAD_STATUS_PATTERN = /\b503\b/;
+
+/**
+ * 错误文案是不是「瞬时过载」语境（@since task_1797546021157_1 · 2026-12-18 事故）。
+ *
+ * ============ 口径（宁窄勿宽）============
+ *   - **强过载标记在场**（`temporarily overloaded` / `system_cpu_overloaded`）⇒ 是；
+ *   - **弱过载标记 + 503 同时在场**（例 `503 overloaded`）⇒ 是；
+ *   - 其它（裸 `503`、`503 Service Unavailable`、`overloaded` 单独出现）⇒ **不是**。
+ *
+ * ============ 为什么放在这里 ============
+ *   dsh 与 openclaw 两个通道的限流语境判定都要用它 ⇒ **口径只有这一份**
+ *   （同一份正则 ⇒ 「同口径、同宽严」由构造保证，不靠两份正则人工对齐）。
+ *   本函数只判「是不是限流语境」，**不判分类** —— 分类仍只交给 {@link classifyRateLimitKind}。
+ *
+ * why 裸 503 不算：503 可能是网关故障、后端下线、路由抖动 —— 认成限流会让熔断器凭空封通道；
+ *   认漏只是维持今天的 cli_error（不会更坏）。
+ */
+export function isTransientOverloadMessage(message: string): boolean {
+  if (TRANSIENT_OVERLOAD_STRONG_PATTERNS.some((pattern) => pattern.test(message))) return true;
+  if (!TRANSIENT_OVERLOAD_STATUS_PATTERN.test(message)) return false;
+  return TRANSIENT_OVERLOAD_WEAK_PATTERNS.some((pattern) => pattern.test(message));
+}
+
+// ============================================================================
 // 配额分组（配置解析 —— @since task_260）
 // ============================================================================
 
