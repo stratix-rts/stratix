@@ -15,6 +15,10 @@
  *   3. 改产品代码来迁就测试。
  */
 
+// 模块边界：本文件含 IpcHandler / ipcHandlers / transportForCustomAgentCalls 等顶层声明，
+// 无 import/export 时会被 TS 当全局脚本，与 jest 全量集成跑法下的其它测试文件冲突（TS2300/TS2451）。
+export {};
+
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 // ============================================================================
