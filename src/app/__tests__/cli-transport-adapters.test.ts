@@ -11,6 +11,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import {
+  createAiderAdapter,
+  parseAiderOutput,
+  AIDER_HEADLESS_FLAGS,
+  type AiderAdapterOptions,
+} from '../services/cli-transport';
+
+import {
   createClaudeAdapter,
   createCodexAdapter,
   createKimiAdapter,
@@ -32,6 +39,25 @@ import {
   MINIMAX_PACKAGE_SPEC,
   type MinimaxPermissionPolicy,
 } from '../services/cli-transport';
+
+// ============================================================================
+// 固定真实样例（task_1797536908460_23 归档；aider 0.86.2 本机实测，脱敏后原样）
+// ============================================================================
+
+/** aider 缺 key 单发采样的 stdout（litellm 认证错误）。 */
+const AIDER_NOKEY_STDOUT = (() => {
+  const file = path.join(
+    __dirname,
+    '..',
+    'services',
+    'cli-transport',
+    'adapters',
+    '__fixtures__',
+    'task-1797536908460_23',
+    'aider-0.86.2-message-nokey-stdout.txt'
+  );
+  return fs.readFileSync(file, 'utf-8').trim();
+})();
 
 // ============================================================================
 // 固定真实样例（task_217_01 归档；脱敏后的原样输出）
@@ -677,6 +703,61 @@ describe('minimax（mcode）：双 bin + node 门槛 + 受控旗标', () => {
 // ============================================================================
 // 7. 角色级模型绑定（task_254_02）：spawn 入参的 model → 各家 CLI 的模型旗标
 // ============================================================================
+
+// ============================================================================
+// 7.5. Aider generic text/edit adapter（task_1797536908460_23 · AGENT-COMPAT §8 P1-3）
+// ============================================================================
+
+describe('aider（generic text/edit）：argv 渲染与整段解析', () => {
+  test('headless argv：--message + 显式安全面旗标（0.86.2 --help 实读拼写）', () => {
+    const args = createAiderAdapter().buildArgs('回复 pong');
+    expect(args).toEqual([
+      AIDER_HEADLESS_FLAGS.message,
+      '回复 pong',
+      AIDER_HEADLESS_FLAGS.exit,
+      AIDER_HEADLESS_FLAGS.noAutoCommits,
+      AIDER_HEADLESS_FLAGS.noDirtyCommits,
+      AIDER_HEADLESS_FLAGS.yesAlways,
+      AIDER_HEADLESS_FLAGS.noStream,
+      AIDER_HEADLESS_FLAGS.noPretty,
+      AIDER_HEADLESS_FLAGS.noFancyInput,
+    ]);
+    // generic text 口径：不消费 session / model / schema（不抬升能力等级）。
+    expect(createAiderAdapter().buildArgs('继续', { sessionId: 's-1' })).not.toContain('s-1');
+    expect(createAiderAdapter().buildArgs('x', { model: 'glm-5.4' })).not.toContain('--model');
+    expect(createAiderAdapter().outputMode).toBe('text');
+  });
+
+  test('prompt 是单个 argv 元素（不经 shell；注入构造上不存在）', () => {
+    const hostile = 'a; b && c | d `e` $(f)';
+    expect(createAiderAdapter().buildArgs(hostile)[1]).toBe(hostile);
+  });
+
+  test('缺 key 真机样例：exit 0 + stdout 认证错误 ⇒ 明确 cli_error（--message 吞退出码，adapter 自己认）', () => {
+    const events = parseAiderOutput(AIDER_NOKEY_STDOUT);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: 'error', code: 'cli_error' });
+    const message = (events[0] as { readonly message: string }).message;
+    expect(message).toContain('litellm.AuthenticationError');
+  });
+
+  test('普通文本回答 ⇒ []（runtime text 兜底整段当一条 message；不重复上送）', () => {
+    expect(parseAiderOutput('pong')).toEqual([]);
+    expect(parseAiderOutput('好的，完成了。\n第二行。')).toEqual([]);
+  });
+
+  test('受控折返（JSON 能力文本）：恰一 JSON 且 text 可用 ⇒ 解出一条 message；其余形状降级 plain', () => {
+    expect(parseAiderOutput('{"text":"PONG"}')).toEqual([{ type: 'message', text: 'PONG' }]);
+    expect(parseAiderOutput('好的：{"text":"hi"}')).toEqual([]); // 带前后缀 ⇒ 降级
+    expect(parseAiderOutput('{"text":"   "}')).toEqual([]); // 空白 text ⇒ 降级
+  });
+
+  test('接线面：工厂从 cli-transport 出口可达；env 选项并入 CliAdapterOptions 并集', () => {
+    const options: AiderAdapterOptions = { env: { OPENAI_API_KEY: 'placeholder' } };
+    expect(createAiderAdapter(options).binary).toBe('aider');
+    expect(createAiderAdapter(options).buildArgs('x')).toEqual(createAiderAdapter().buildArgs('x'));
+  });
+});
 
 describe('adapter.buildArgs：角色级模型绑定 → CLI 模型旗标（task_254_02）', () => {
   test('claude：绑了模型 ⇒ --model <model>，旗标在 prompt / session 参数之前', () => {

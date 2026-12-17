@@ -1,0 +1,24 @@
+Analytics have been permanently disabled.
+Detected dumb terminal, disabling fancy input and pretty output.
+
+Warning: openai/glm-5.3-flash expects these environment variables
+- OPENAI_API_KEY: Not set
+Warning for openai/glm-5.3-flash: Unknown context window size and costs, using 
+sane defaults.
+Did you mean one of these?
+- opencode_go/glm-5.3-flash
+- zai/glm-5.3-flash
+You can skip this check with --no-show-model-warnings
+
+https://aider.chat/docs/llms/warnings.html
+
+Aider v0.86.2
+Model: openai/glm-5.3-flash with whole edit format
+Git repo: .git with 0 files
+Repo-map: using 1024 tokens, auto refresh
+
+litellm.AuthenticationError: AuthenticationError: OpenAIException - The api_key 
+client option must be set either by passing api_key to the client or by setting 
+the OPENAI_API_KEY environment variable
+The API provider is not able to authenticate you. Check your API key.
+
