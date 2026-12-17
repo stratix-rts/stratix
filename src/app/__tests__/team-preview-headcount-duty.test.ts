@@ -38,6 +38,7 @@ interface Harness {
   readonly service: ReturnType<typeof createTeamPreviewService>;
   readonly createCharacter: jest.Mock;
   readonly createMission: jest.Mock;
+  readonly decideMission: jest.Mock;
 }
 
 /** 装一台最小 harness：1 个既有角色（老周）+ 活跃 driver「老周」；写面全 mock。 */
@@ -47,15 +48,19 @@ function buildHarness(): Harness {
     (input: { name: string }) => ({ ok: true as const, character: { id: `char_${input.name}`, name: input.name } }),
   );
   const createMission = jest.fn(() => ({ id: 'mission_1' }));
+  const decideMission = jest.fn((_missionId: string, _decision: 'accept') => ({ id: 'mission_1', phase: 'running' }));
   const options: TeamPreviewServiceOptions = {
     characters: { createCharacter: createCharacter as unknown as TeamPreviewServiceOptions['characters']['createCharacter'] },
-    missions: { createMission: createMission as unknown as TeamPreviewServiceOptions['missions']['createMission'] },
+    missions: {
+      createMission: createMission as unknown as TeamPreviewServiceOptions['missions']['createMission'],
+      decideMission: decideMission as unknown as TeamPreviewServiceOptions['missions']['decideMission'],
+    },
     getContext: (instanceId: string): TeamPreviewContext => ({
       characters: characters as unknown as TeamPreviewContext['characters'],
       activeDriver: instanceId === 'wsp_demo' ? '老周' : null,
     }),
   };
-  return { service: createTeamPreviewService(options), createCharacter, createMission };
+  return { service: createTeamPreviewService(options), createCharacter, createMission, decideMission };
 }
 
 /** 平铺预览成员（队首 + 中段 + 末位 = members 的位置投影）。 */

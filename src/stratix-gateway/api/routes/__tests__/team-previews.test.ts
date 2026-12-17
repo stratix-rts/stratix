@@ -161,9 +161,13 @@ const CONFIRM_RESULT: TeamPreviewConfirmResult = {
   steps: [
     { key: 'character.create#1', command: 'character.create', executed: true, ref: { kind: 'character', id: 'ch_a' } },
     { key: 'mission.create', command: 'mission.create', executed: true, ref: { kind: 'mission', id: 'ms_1' } },
+    // G3 确认链补开工步（task_1797530690518_1）：mission.create 成功后立即接单开工。
+    { key: 'mission.confirm', command: 'mission.confirm', executed: true, ref: { kind: 'mission', id: 'ms_1' } },
   ],
   characterIds: ['ch_a'],
   missionId: 'ms_1',
+  // G3：最终编组相位如实随回执（running = 已开工）。
+  missionPhase: 'running',
   failedKey: null,
   error: null,
 };

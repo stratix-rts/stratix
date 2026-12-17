@@ -19,6 +19,18 @@
  *   · **职责**：用户点名的职责词进角色 persona；parser 兜底补的通用成员**如实标 generic**。
  *   · **回执**：新增 headcountSource（用户指定 vs 模板默认）与逐位 dutySource。
  *   · 模板语义不许伸缩的（评估-优化：一名工人 + 一名复核者固定对）⇒ **拒**，不硬改模板语义。
+ *
+ * ============ 确认链补开工步（G3 · task_1797530690518_1）============
+ * confirm() 此前在 mission.create 后停手：编组任务停在 pending 草稿态，还要第二次显式
+ * 确认（stratix_mission_confirm）才开工 —— 确认链断在半路。现在 mission.create 成功后
+ * 立即 decideMission(mission.id, 'accept')（开工语义单源 core MissionManager.decideMission：
+ * decide+start 原子动作串，正常 pending → confirmed → running；token 预算超阈值时停在
+ * confirmed 显式确认相位）：
+ *   · phase=running  ⇒ 回执如实「已开工」；
+ *   · phase=confirmed（超预算停）⇒ 回执如实「已接单但排队未开工」—— 不伪造 running；
+ *   · 返回 null / 抛错 ⇒ 走既有写后失败路径如实回执（status='failed'，编组任务真实存在
+ *     但未开工 —— 不回滚不编造），failedKey='mission.confirm'。
+ * 回执新增 missionPhase 记最终编组相位；预览（零写）面零变化。
  */
 
 import {
@@ -287,7 +299,7 @@ export interface TeamPreviewConfirmResult {
   readonly status: 'succeeded' | 'failed';
   readonly steps: readonly {
     readonly key: string;
-    readonly command: 'character.create' | 'mission.create';
+    readonly command: 'character.create' | 'mission.create' | 'mission.confirm';
     readonly executed: boolean;
     readonly ref: { readonly kind: 'character' | 'mission'; readonly id: string } | null;
   }[];
@@ -295,6 +307,12 @@ export interface TeamPreviewConfirmResult {
   readonly characterIds: readonly string[];
   /** 立任务 id（未立为 null，不编造）。 */
   readonly missionId: string | null;
+  /**
+   * 最终编组相位（G3 确认链补开工步的开工事实）：
+   *   running = 已开工（确认 = 接单并开工）；confirmed = 已接单但排队未开工（超预算停）；
+   *   pending = 编组任务已立但未接单（开工被拒）；null = 编组任务未立（无相位可言）。
+   */
+  readonly missionPhase: 'running' | 'confirmed' | 'pending' | null;
   readonly failedKey: string | null;
   readonly error: string | null;
 }
@@ -323,6 +341,12 @@ export interface TeamPreviewServiceOptions {
       readonly brief?: MissionBrief;
       readonly priority?: MissionPriority;
     }): { readonly id: string } | null;
+    /**
+     * 唯一接单开工通道（core MissionManager.decideMission 的收窄视图）：
+     * 'accept' = 接单并开工（decide+start 原子串；token 预算超阈值时停在 confirmed 显式确认相位，
+     * 下一次显式确认放行）。返回 null = core 拒绝（任务不存在 / 相位不对等）。
+     */
+    decideMission(missionId: string, decision: 'accept'): { readonly id: string; readonly phase: string } | null;
   };
   /** 名册与活跃 driver 读口（全量 store；服务内按 scopeOf 过滤到本副本）。 */
   readonly getContext: (instanceId: string) => TeamPreviewContext;
@@ -882,7 +906,7 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
       }
 
       // ===== 按预览成员序派发真实写面（顺序执行；写后失败如实回执，不回滚不编造）=====
-      const steps: { key: string; command: 'character.create' | 'mission.create'; executed: boolean; ref: { kind: 'character' | 'mission'; id: string } | null }[] = [];
+      const steps: { key: string; command: 'character.create' | 'mission.create' | 'mission.confirm'; executed: boolean; ref: { kind: 'character' | 'mission'; id: string } | null }[] = [];
       const characterIds: string[] = [];
       for (let i = 0; i < members.length; i += 1) {
         const m = members[i];
@@ -900,6 +924,7 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
             steps: [...steps, { key, command: 'character.create', executed: false, ref: null }],
             characterIds,
             missionId: null,
+            missionPhase: null,
             failedKey: key,
             error: `建档「${m.name}」被 core 拒绝（${result.code}）· 已建档 ${characterIds.length} 个角色真实存在，任务未立`,
           };
@@ -930,18 +955,51 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
           steps: [...steps, { key: missionKey, command: 'mission.create', executed: false, ref: null }],
           characterIds,
           missionId: null,
+          missionPhase: null,
           failedKey: missionKey,
           error: `立任务被 core 拒绝 · 已建档 ${characterIds.length} 个角色真实存在，任务未立`,
         };
       }
       steps.push({ key: missionKey, command: 'mission.create', executed: true, ref: { kind: 'mission', id: mission.id } });
 
+      // ===== G3 确认链补开工步：接单即开工（开工语义单源 core decideMission，decide+start 原子串）=====
+      const confirmKey = 'mission.confirm';
+      let decided: { readonly id: string; readonly phase: string } | null = null;
+      let decideError: string | null = null;
+      try {
+        decided = options.missions.decideMission(mission.id, 'accept');
+      } catch (error) {
+        decideError = error instanceof Error ? error.message : String(error);
+      }
+      if (!decided) {
+        // 写后失败如实回执：编组任务真实存在但未开工 —— 不回滚角色、不回滚编组、不编造相位。
+        return {
+          previewId, instanceId: p.instanceId, idempotencyKey: input.idempotencyKey,
+          status: 'failed',
+          steps: [...steps, { key: confirmKey, command: 'mission.confirm', executed: false, ref: { kind: 'mission', id: mission.id } }],
+          characterIds,
+          missionId: mission.id,
+          missionPhase: 'pending',
+          failedKey: confirmKey,
+          error: decideError
+            ? `开工被 core 拒绝（${decideError}）· 编组任务 ${mission.id} 真实存在但停在 pending，未开工（不回滚）`
+            : `开工被 core 拒绝 · 编组任务 ${mission.id} 真实存在但停在 pending，未开工（不回滚）`,
+        };
+      }
+      // 开工事实如实记：running = 已开工；confirmed = 已接单但排队未开工（超预算停，不伪造 running）。
+      //   decide('accept') 只会产出这两态；其余字符串理论不可达，按 pending 如实记（不编 running）。
+      const missionPhase: TeamPreviewConfirmResult['missionPhase'] = decided.phase === 'running'
+        ? 'running'
+        : decided.phase === 'confirmed' ? 'confirmed' : 'pending';
+      // 执行日志补上开工步（executed:true，ref 指向编组任务）—— 成败两条路径的 steps 都要记全。
+      steps.push({ key: confirmKey, command: 'mission.confirm', executed: true, ref: { kind: 'mission', id: mission.id } });
+
       // ===== 全部成功：标记 + 记幂等键 =====
       previews.set(previewId, { ...p, status: 'confirmed' });
       usedIdempotencyKeys.add(input.idempotencyKey);
       return {
         previewId, instanceId: p.instanceId, idempotencyKey: input.idempotencyKey,
-        status: 'succeeded', steps, characterIds, missionId: mission.id,
+        status: 'succeeded', steps, characterIds, missionId: mission.id, missionPhase,
         failedKey: null, error: null,
       };
     },

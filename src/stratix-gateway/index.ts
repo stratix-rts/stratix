@@ -1158,6 +1158,12 @@ export async function startGatewayService(
         const mission = service.mission.createMission(input);
         return mission ? { id: mission.id } : null;
       },
+      // G3 确认链补开工步（task_1797530690518_1）：确认建队后编组任务立即接单开工 ——
+      //   开工语义单源 core MissionManager.decideMission（decide+start 原子串；超预算停 confirmed）。
+      decideMission: (missionId, decision) => {
+        const decided = service.mission.decideMission(missionId, decision);
+        return decided ? { id: decided.id, phase: decided.phase } : null;
+      },
     },
     getContext: (instanceId) => ({
       characters: service.store.getState().characters,

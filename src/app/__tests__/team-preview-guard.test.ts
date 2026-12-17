@@ -39,6 +39,7 @@ interface Harness {
   readonly service: ReturnType<typeof createTeamPreviewService>;
   readonly createCharacter: jest.Mock;
   readonly createMission: jest.Mock;
+  readonly decideMission: jest.Mock;
   readonly context: { characters: ReturnType<typeof rosterChar>[]; activeDriver: string | null };
 }
 
@@ -52,15 +53,20 @@ function buildHarness(): Harness {
     (input: { name: string }) => ({ ok: true as const, character: { id: `char_${input.name}`, name: input.name } }),
   );
   const createMission = jest.fn(() => ({ id: 'mission_1' }));
+  // G3 确认链补开工步（task_1797530690518_1）：接单开工的收窄视图（真实返回以 core 为准）。
+  const decideMission = jest.fn((_missionId: string, _decision: 'accept') => ({ id: 'mission_1', phase: 'running' }));
   const options: TeamPreviewServiceOptions = {
     characters: { createCharacter: createCharacter as unknown as TeamPreviewServiceOptions['characters']['createCharacter'] },
-    missions: { createMission: createMission as unknown as TeamPreviewServiceOptions['missions']['createMission'] },
+    missions: {
+      createMission: createMission as unknown as TeamPreviewServiceOptions['missions']['createMission'],
+      decideMission: decideMission as unknown as TeamPreviewServiceOptions['missions']['decideMission'],
+    },
     getContext: (instanceId: string): TeamPreviewContext => ({
       characters: context.characters as unknown as TeamPreviewContext['characters'],
       activeDriver: instanceId === 'wsp_demo' ? context.activeDriver : null,
     }),
   };
-  return { service: createTeamPreviewService(options), createCharacter, createMission, context };
+  return { service: createTeamPreviewService(options), createCharacter, createMission, decideMission, context };
 }
 
 // ============================================================================
@@ -139,6 +145,8 @@ describe('一句话建队 · 预览零写与逐字一致', () => {
     expect(missionInput.brief.requirements).toContain(preview.goal);
     expect(result.missionId).toBe('mission_1');
     expect(result.characterIds).toHaveLength(preview.members.length);
+    // G3：立任务后立即接单开工（开工语义单源 core decideMission）。
+    expect(h.decideMission).toHaveBeenCalledWith('mission_1', 'accept');
   });
 
   test('拒绝确认（confirmed!==true）零写；driver 不符零写', async () => {

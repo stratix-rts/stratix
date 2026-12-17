@@ -542,9 +542,21 @@ function defineTeamWizard(): void {
       const ok = result.status === 'succeeded';
       const characters = result.characterIds.map((id) => `
         <dt>角色</dt><dd data-role="team-wizard-character" data-character-id="${escapeHtml(id)}">${escapeHtml(id)}</dd>`).join('');
+      // G3 确认链补开工步（task_1797530690518_1）：确认回执展示最终编组相位 ——
+      //   running = 已开工（确认 = 接单并开工）；confirmed = 已接单但排队未开工（超预算停）。
+      //   端口类型在写域外的 team-wizard-port.ts（本单不改）⇒ 本地交叉类型窄化读取，缺省无键。
+      const missionPhase = (result as { readonly missionPhase?: 'running' | 'confirmed' | 'pending' | null }).missionPhase;
+      const phaseNote = missionPhase === 'running'
+        ? '已开工（确认 = 接单并开工，编组相位 running）'
+        : missionPhase === 'confirmed'
+          ? '已接单但排队未开工（超预算停在确认相位，下次显式确认放行）'
+          : missionPhase === 'pending'
+            ? '编组任务已立但未接单开工'
+            : null;
       return `
         <section class="group" data-role="team-wizard-result" data-result-status="${escapeHtml(result.status)}"
-          data-preview-id="${escapeHtml(result.previewId)}" data-mission-id="${escapeHtml(result.missionId ?? '')}">
+          data-preview-id="${escapeHtml(result.previewId)}" data-mission-id="${escapeHtml(result.missionId ?? '')}"
+          data-mission-phase="${escapeHtml(missionPhase ?? '')}">
           <div class="group-name">确认回执</div>
           <p class="${ok ? 'result-ok' : 'result-bad'}" data-role="team-wizard-result-status">${ok ? '建队成功' : '建队未完成'}</p>
           ${result.error ? `<p class="error" data-role="team-wizard-result-error">${escapeHtml(result.error)}</p>` : ''}
@@ -553,6 +565,7 @@ function defineTeamWizard(): void {
             ${characters}
             <dt>编组（任务）id</dt>
             <dd data-role="team-wizard-result-mission">${result.missionId ? escapeHtml(result.missionId) : '未立（没有编组 id）'}</dd>
+            ${phaseNote ? `<dt>开工相位</dt><dd data-role="team-wizard-mission-phase">${escapeHtml(phaseNote)}</dd>` : ''}
           </dl>
           ${this._readback
             ? `<div class="meta" data-role="team-wizard-readback" data-readback-status="${escapeHtml(this._readback.status)}">读回 GET /api/team-previews/${escapeHtml(result.previewId)}：状态 ${escapeHtml(this._readback.status)}</div>`
