@@ -6,8 +6,14 @@
  * 输出：合并回执（结局 / 合并提交 / 分支 / 现场）；失败 = 结构化回执（outcome: 'failed'），
  *   **不清洗现场** —— MCP 工具层据此转 illegal_transition（failed_is_truth），现场留给人工接手。
  * 禁止事项：
- *   1. **只认 working tree 干净**才动手 —— 有未提交改动就停手返回 dirty_tree，绝不 stash /
- *      checkout / reset（那是把别人的现场当成自己的现场改）；
+ *   1. **只认 tracked 改动挡合并**（口径修正 task_1797487274042_3）—— `git status --porcelain`
+ *      输出里**只有非 `??` 行**（tracked 的修改 / 删除 / 暂存）算 dirty，停手返回 dirty_tree；
+ *      纯 `??` 未跟踪文件不停手 —— 它们不是任何任务的 tracked 交付（2026-12-17 实证：
+ *      task_1797485592603_16 的 verify:python-selftests 往仓库树写未跟踪运行产物
+ *      reports/release-acceptance/python-selftests-*.json|md，旧口径把全量输出当 dirty ⇒
+ *      交付登记被 dirty_tree 拒收，交付与编组被迫脱钩）。放行 `??` 是安全的：git merge 真要
+ *      覆盖某个未跟踪文件时会自然报错走 failed（failed_is_truth，现场保留），无需在此预掩码。
+ *      有 tracked 未提交改动就停手，绝不 stash / checkout / reset（那是把别人的现场当成自己的现场改）；
  *   2. 只写 `git merge`、只读 `git status` / `git merge-base` / `git rev-parse` ——
  *      不 push、不改引用、不重写历史、不动工作区登记处；
  *   3. 沿用 wip-touched-files.ts 的探针纪律：spawnSync + 超时 + windowsHide + utf8，
@@ -102,6 +108,18 @@ function tail(text: string): string | null {
 }
 
 /**
+ * dirty 判据（新口径 · task_1797487274042_3）：porcelain 输出里**只有非 `??` 行**
+ * （tracked 的修改 / 删除 / 暂存）算 dirty；纯 `??` 未跟踪文件（运行产物 / 日志等）
+ * 不算 —— 见文件头禁止事项 1 的实证与依据。
+ */
+function hasTrackedChanges(porcelainStdout: string): boolean {
+  return porcelainStdout
+    .split('\n')
+    .map((line) => line.trim())
+    .some((line) => line.length > 0 && !line.startsWith('??'));
+}
+
+/**
  * 生产实现工厂：返回 `host.mergeDelivery` 端口的落盘侧。
  * **串行化在 MCP 工具层**（进程内 promise 链）—— 这里只管单次 git 动作，无锁无共享态。
  */
@@ -125,7 +143,8 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
         baseCommit: input.baseCommit,
       };
 
-      // 门一：working tree 必须干净 —— 有未提交改动就停手，绝不碰别人的现场。
+      // 门一：working tree 只认 tracked 改动 —— 有 tracked 未提交改动就停手，绝不碰别人的现场；
+      // 纯 `??` 未跟踪文件不算（新口径，见 hasTrackedChanges）。
       const dirty = run(runner, cwd, ['status', '--porcelain'], timeoutMs);
       if (dirty.status === null) {
         return {
@@ -136,12 +155,12 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
           scene: null,
         };
       }
-      if (dirty.stdout.trim().length > 0) {
+      if (dirty.stdout.trim().length > 0 && hasTrackedChanges(dirty.stdout)) {
         return {
           ...base,
           outcome: 'dirty_tree',
           mergeCommit: null,
-          detail: 'working tree 有未提交改动，合并停手（绝不 stash / checkout / reset）',
+          detail: 'working tree 有 tracked 未提交改动，合并停手（绝不 stash / checkout / reset）',
           scene: cwd,
         };
       }
