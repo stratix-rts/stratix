@@ -1374,13 +1374,14 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
      */
     let reapPromise: Promise<ReapReport | null> | null = null;
 
-    const killTree = (initiator: string): void => {
-      lastKillInitiator = initiator;
-      recordAgentKill('SIGTERM', initiator);
-      // —— 先取证再杀（@since task_1797427668153_26）——
-      //   顺序有讲究：收割器必须在**任何 kill 之前**把子孙名单抓齐 ——
-      //   根进程一死，它的子孙会被 init 收养（ppid 变 1），名单就再也抓不到了。
-      //   reapTree 内部在第一个 await 之前同步完成取证 ⇒ 调用顺序即保证。
+    /**
+     * 挂上收割器（幂等：reapPromise 已挂 ⇒ no-op）（@since task_1797469483209_38）。
+     * why 抽出来：挂接点不止 killTree 一处 —— stdio 排干超时的强杀发生在
+     *   extendExitDrain 的定时器回调里（不经过 killTree）⇒ 此前不挂 reapPromise，
+     *   settleReap 拿 null 什么都不做，排干路径的树死确认就是空的。语义与
+     *   killTree 原挂接逐字一致。
+     */
+    const armReap = (): void => {
       if (handle.reapTree !== undefined && reapPromise === null) {
         try {
           reapPromise = handle.reapTree().catch((error: unknown) => {
@@ -1391,6 +1392,16 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           logger(`[cli-transport] 进程树收割启动失败：${describe(error)}`);
         }
       }
+    };
+
+    const killTree = (initiator: string): void => {
+      lastKillInitiator = initiator;
+      recordAgentKill('SIGTERM', initiator);
+      // —— 先取证再杀（@since task_1797427668153_26）——
+      //   顺序有讲究：收割器必须在**任何 kill 之前**把子孙名单抓齐 ——
+      //   根进程一死，它的子孙会被 init 收养（ppid 变 1），名单就再也抓不到了。
+      //   reapTree 内部在第一个 await 之前同步完成取证 ⇒ 调用顺序即保证。
+      armReap();
       try {
         handle.killTree('SIGTERM');
       } catch (error) {
@@ -1823,6 +1834,8 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
               `${PROCESS_EXIT_DRAIN_TIMEOUT_MS}ms 无 stdio 活动且仍未排干，强杀残留进程树`
           );
           recordAgentKill('SIGKILL', 'stdio 排干超时·残留进程树');
+          // 收割器必须挂在强杀之前（取证在前的同一口径）——否则结算门拿不到回执。
+          armReap();
           try {
             handle.killTree('SIGKILL');
           } catch (error) {
@@ -1998,7 +2011,14 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       // task_246：结构化限流已命中 —— **终局只有一个失败语义**：
       //   这条 error{rate_limited} 就是终态，不再补 error / 不再补 done；
       //   killTree 造成的非 0 退出（143）也不许把分类改写成 nonzero_exit。
-      if (rateLimited) return;
+      if (rateLimited) {
+        // —— 树死确认门（@since task_1797469483209_38 · 缺口①）——
+        //   pumpEvents 在限流事件上已同步 killTree 并 yield 终态 error —— 契约不变；
+        //   这里只在流收尾前补等收割结算（此刻 exitCode 已可用、进程已死），
+        //   保证「判死已结算」时整棵树确实收干净了。
+        await settleReap();
+        return;
+      }
 
       if (terminateReason) {
         // —— 收割结算（@since task_1797427668153_26 · R2 返修）——
@@ -2062,6 +2082,10 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
 
       if (stdioDrainTimedOut) {
         failed = true;
+        // —— 树死确认门（@since task_1797469483209_38 · 缺口②）——
+        //   排干超时的强杀在 extendExitDrain 定时器里（armReap 已在强杀前挂上收割器）
+        //   ⇒ 这里 await 结算，保证 yield error 之前树已收干净（先收干净，再下结论）。
+        await settleReap();
         // —— R5 留证：stdio 排干超时终局也带死亡来源链（同终止路径口径）——
         const death = await collectDeathEvidence(exitCode);
         const deathChain = formatDeathSourceChain(
