@@ -27,7 +27,7 @@
  *     - 抽查表的 manifest 归属与 PLAN §1 归属逐条一致。
  */
 
-import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync, lstatSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, dirname, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -469,6 +469,33 @@ function postBaselineChanges(baselineSha) {
   }
 }
 
+/** 该路径在磁盘上是否是符号链接（符号链接不进扫描面）。 */
+function isSymlinkPath(relFilePath) {
+  try {
+    return lstatSync(join(REPO_ROOT, relFilePath)).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * src/ 下 git 跟踪的文件清单 —— 作为「覆盖率」自断言的独立事实源。
+ * 生成器自己的扫描结果不能自证完整（漏扫时 manifest 与扫描同样缺，断言查不出来），
+ * 所以用 git 索引做交叉核对：git 有而 manifest 没有 = 真遗漏。
+ */
+function gitTrackedSrcFiles() {
+  try {
+    const out = execFileSync('git', ['ls-files', '-z', '--', 'src/'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return out.split('\0').filter(Boolean).sort();
+  } catch {
+    return null;
+  }
+}
+
 /** 统计某个目录前缀下的文件数。 */
 function countUnder(files, prefix) {
   if (prefix === 'src') return files.length;
@@ -501,7 +528,7 @@ function tableRow(cells) {
 }
 
 function renderReport(ctx) {
-  const { srcFiles, entries, counts, driftRows, uncovered, baselineChanges, baselineSha, mixedTests, spotChecks } = ctx;
+  const { srcFiles, entries, counts, driftRows, uncovered, baselineChanges, baselineSha, mixedTests, spotChecks, trackedFiles, untrackedFiles } = ctx;
   const L = [];
   L.push('# 拆仓 move manifest（src/ 归属清单）');
   L.push('');
@@ -519,6 +546,8 @@ function renderReport(ctx) {
   L.push(tableRow(['`contracts`', '进入 `@stratix/contracts` 共享契约包（源码在 server，发布产物供两仓）', 'PLAN「归属盘点」契约发包 + 阶段 1 contracts 段']));
   L.push('');
   L.push('三值互斥、全覆盖：`src/` 每一个文件恰有一个归属值。');
+  L.push('');
+  L.push('覆盖率自断言的事实源是 **git 索引**（`git ls-files src`），不是生成器自己的扫描结果 —— 漏扫时 manifest 与扫描结果会同样缺，自证查不出来；用 git 交叉核对才能把「漏文件」变成非零退出。当前 git 跟踪 ' + String(trackedFiles ? trackedFiles.length : srcFiles.length) + ' 个文件，本地未跟踪但已被扫入的 ' + String(untrackedFiles.length) + ' 个。');
   L.push('');
   L.push('## 2. 总量');
   L.push('');
@@ -805,6 +834,18 @@ function main() {
   for (const file of srcFiles) {
     if (!seen.has(file)) problems.push('manifest 遗漏文件：' + file);
   }
+  const trackedFiles = gitTrackedSrcFiles();
+  const untrackedFiles = trackedFiles
+    ? srcFiles.filter((file) => !trackedFiles.includes(file))
+    : [];
+  if (trackedFiles) {
+    for (const file of trackedFiles) {
+      if (seen.has(file)) continue;
+      // 符号链接不在扫描面内（src/node_modules/@stratix/task-engine 是构建期软链）
+      if (isSymlinkPath(file)) continue;
+      problems.push('manifest 遗漏 git 跟踪文件：' + file);
+    }
+  }
   if (counts.contracts === 0) problems.push('contracts 集合为空');
   for (const host of SHARED_SYMBOL_HOSTS.keys()) {
     const entry = entries.get(host);
@@ -825,6 +866,7 @@ function main() {
 
   const reportText = renderReport({
     srcFiles, entries, counts, driftRows, uncovered, baselineChanges, baselineSha, mixedTests, spotChecks,
+    trackedFiles, untrackedFiles,
   });
 
   const manifestChanged = writeIfChanged(MANIFEST_PATH, manifestText);
