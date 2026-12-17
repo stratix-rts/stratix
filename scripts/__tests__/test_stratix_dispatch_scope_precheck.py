@@ -764,6 +764,163 @@ def test_rubric_default_keeps_existing_verdicts_and_ruler():
     assert dispatch.deriveDefaultTestScopePaths(["src/app"]) == ["src/__tests__"]
 
 
+# --- ⑦ 占位形态路径（task_1797514271846_72 · mission_1797513983405_90）------
+#
+# 事故形态（task_1797504099445_16）：编组 brief.deliverables 写占位形态路径
+# （reports/weak-model/task_<id>.md），合同 allowedPaths 未含 reports/weak-model；
+# 预检识别不出 ⇒ fail-open 放行 ⇒ worker 照 brief 写出真实路径 ⇒ G2
+# write_scope_violation ⇒ 任务 failed、编组 cancelled（整轮白跑约 18 分钟）。
+#
+# 判定口径：占位形态按**前缀目录归口校验** —— 取占位路径的已知目录前缀
+# （第一个占位段之前的目录段），校验 allowedPaths 是否覆盖该前缀目录。
+
+PLACEHOLDER_DELIVERABLE = "- `reports/weak-model/task_<id>.md`"
+
+
+def test_placeholder_deliverable_is_judged_by_prefix_directory():
+    """⑦-① 归口校验：前缀目录没被 allowedPaths 覆盖 ⇒ 未覆盖清单点名该占位路径。"""
+    uncovered = dispatch.find_uncovered_deliverables(
+        PLACEHOLDER_DELIVERABLE, ["src"])
+    assert uncovered == ["reports/weak-model/task_<id>.md"], uncovered
+    # 拒收文案点名「占位形态按前缀目录归口校验」并给出缺失目录。
+    message = dispatch.deliverable_scope_violation_message(uncovered)
+    assert "占位形态按前缀目录归口校验" in message, message
+    assert "reports/weak-model" in message, message
+    assert "reports/weak-model/task_<id>.md" in message, message
+    assert message == (
+        "brief.deliverables 交付路径未被 allowedPaths 覆盖："
+        "「reports/weak-model/task_<id>.md」"
+        "（占位形态按前缀目录归口校验：缺失目录「reports/weak-model」）"
+        " —— 本次不派单"), message
+
+
+def test_placeholder_deliverable_passes_when_prefix_is_covered():
+    """⑦-② 覆盖即放行：前缀目录本身 / 父目录 / 尾缀 glob 三种写法都算覆盖。"""
+    for allowed in (["reports/weak-model"], ["reports"], ["reports/**"], ["reports**"]):
+        uncovered = dispatch.find_uncovered_deliverables(
+            PLACEHOLDER_DELIVERABLE, allowed)
+        assert uncovered == [], f"{allowed} 意外产生了覆盖：{uncovered}"
+    # 只列了同级的其它目录 ⇒ 仍然拦（不误放）。
+    uncovered = dispatch.find_uncovered_deliverables(
+        PLACEHOLDER_DELIVERABLE, ["reports/perf"])
+    assert uncovered == ["reports/weak-model/task_<id>.md"], uncovered
+
+
+def test_placeholder_without_known_prefix_fails_open_with_warning():
+    """⑦-③ 完全解析不了（占位段在首段 ⇒ 没有已知目录前缀）⇒ fail-open + 警告。"""
+    uncovered = dispatch.find_uncovered_deliverables("- `task_<id>.md`", ["src"])
+    assert uncovered == [], f"完全解析不了的输入被当违规拦了：{uncovered}"
+    warnings = dispatch.find_placeholder_scope_warnings("- `task_<id>.md`")
+    assert warnings, "fail-open 时没留警告（不许静默）"
+    assert "占位形态按前缀目录归口校验" in warnings[0], warnings
+    # 占位段在中间段 ⇒ 已知前缀是它之前的目录段（reports）。
+    uncovered = dispatch.find_uncovered_deliverables(
+        "- `reports/<dir>/x.md`", ["src"])
+    assert uncovered == ["reports/<dir>/x.md"], uncovered
+    assert dispatch.find_uncovered_deliverables(
+        "- `reports/<dir>/x.md`", ["reports"]) == []
+
+
+def test_placeholder_and_concrete_deliverables_are_judged_together():
+    """⑦-④ 占位形态与普通路径并存 ⇒ 各判各的；普通路径的文案逐字不变。"""
+    deliverables = "- `reports/a.md`\n- `reports/weak-model/task_<id>.md`"
+    uncovered = dispatch.find_uncovered_deliverables(deliverables, ["src"])
+    assert uncovered == [
+        "reports/a.md", "reports/weak-model/task_<id>.md"
+    ], uncovered
+    message = dispatch.deliverable_scope_violation_message(uncovered)
+    assert "「reports/a.md」" in message, message
+    assert "（占位形态按前缀目录归口校验：缺失目录「reports/weak-model」）" in message, message
+
+
+def test_placeholder_deliverable_rejects_dispatch_before_assign():
+    """⑦-⑤ 派单流程级：占位形态交付路径的目录没进合同 ⇒ 派单前拒收（零副作用）。
+
+    镜像真实事故（task_1797504099445_16）：断言不发 driver_claim、不发 task_assign。
+    """
+    mission_status = {
+        "mission": {
+            "id": "mission_demo",
+            "brief": {
+                "requirements": "写验证报告。",
+                "acceptance": "不发 assign",
+                "deliverables": PLACEHOLDER_DELIVERABLE,
+                "constraints": "无",
+            },
+        },
+    }
+    calls: list[str] = []
+
+    def fake_call(base, tool, args, timeout=90):
+        calls.append(tool)
+        if tool == "stratix_mission_status":
+            return mission_status
+        raise RuntimeError(f"UNEXPECTED_CALL:{tool}")
+
+    spec_file = prompt_file("合同正文。\n")
+    stdout, stderr = io.StringIO(), io.StringIO()
+    try:
+        with mock.patch.object(dispatch, "discover", lambda: "local://mcp"):
+            with mock.patch.object(dispatch, "call", fake_call):
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = dispatch.main([
+                        "assign", "--instance", "wsp_test", "--character", "character_test",
+                        "--prompt-file", spec_file, "--mission-id", "mission_demo",
+                        "--allowed-path", "src",
+                        "--verification-command", "npm test",
+                    ])
+        assert code == 2, f"退出码 {code}（预期 2），stderr={stderr.getvalue()}"
+        assert "stratix_task_assign" not in calls, calls
+        assert "stratix_driver_claim" not in calls, calls
+        captured = stderr.getvalue()
+        assert "占位形态按前缀目录归口校验" in captured, captured
+        assert "reports/weak-model" in captured, captured
+    finally:
+        os.unlink(spec_file)
+
+
+def test_placeholder_deliverable_passes_dispatch_when_prefix_covered():
+    """⑦-⑥ 派单流程级：前缀目录进了合同 ⇒ 放行（不冤杀占位形态交付物）。"""
+    mission_status = {
+        "mission": {
+            "id": "mission_demo",
+            "brief": {
+                "requirements": "写验证报告。",
+                "acceptance": "不发真实 assign",
+                "deliverables": PLACEHOLDER_DELIVERABLE,
+                "constraints": "无",
+            },
+        },
+    }
+    calls: list[str] = []
+
+    def fake_call(base, tool, args, timeout=90):
+        calls.append(tool)
+        if tool == "stratix_mission_status":
+            return mission_status
+        if tool in ("stratix_driver_claim", "stratix_task_assign"):
+            return {}
+        raise RuntimeError(f"UNEXPECTED_CALL:{tool}")
+
+    spec_file = prompt_file("合同正文。\n")
+    stdout, stderr = io.StringIO(), io.StringIO()
+    try:
+        with mock.patch.object(dispatch, "discover", lambda: "local://mcp"):
+            with mock.patch.object(dispatch, "call", fake_call):
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = dispatch.main([
+                        "assign", "--instance", "wsp_test", "--character", "character_test",
+                        "--prompt-file", spec_file, "--mission-id", "mission_demo",
+                        "--allowed-path", "reports/weak-model",
+                        "--verification-command", "npm test",
+                    ])
+        assert code == 0, f"退出码 {code}（预期 0），stderr={stderr.getvalue()}"
+        assert "stratix_task_assign" in calls, calls
+        assert "占位形态按前缀目录归口校验" not in stderr.getvalue(), stderr.getvalue()
+    finally:
+        os.unlink(spec_file)
+
+
 def main():
     tests = [value for name, value in sorted(globals().items())
              if name.startswith("test_") and callable(value)]

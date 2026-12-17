@@ -1126,16 +1126,102 @@ def constraint_scope_violation_message(violations: list[str]) -> str:
 _DELIVERABLE_PATH_TOKEN = re.compile(
     r"(?<![A-Za-z0-9_.@/-])([A-Za-z0-9_.@][A-Za-z0-9_.@/-]*/[A-Za-z0-9_.@/-]+)")
 
+# --- 占位形态路径（@since task_1797514271846_72 · mission_1797513983405_90）------
+#
+# 事故形态（task_1797504099445_16）：编组 brief.deliverables 写的是**占位形态**路径
+#   （reports/weak-model/task_<id>.md），合同 allowedPaths 未含 reports/weak-model；
+#   预检对占位文件名**识别不出** ⇒ fail-open 放行 ⇒ worker 照 brief 写出真实报告
+#   路径 ⇒ G2 write_scope_violation ⇒ 任务 failed、编组 cancelled，整轮白跑约 18 分钟。
+#
+# 判定口径（**占位形态按前缀目录归口校验**）：
+#   占位路径     = 含 <…> 占位段的路径 token（reports/weak-model/task_<id>.md）；
+#   已知目录前缀 = **第一个占位段之前**的目录段 ——
+#                  reports/weak-model/task_<id>.md ⇒ reports/weak-model；
+#                  reports/<dir>/x.md             ⇒ reports；
+#                  task_<id>.md                   ⇒ 无（占位段在首段）；
+#   覆盖判定     = allowedPaths 是否覆盖该前缀目录（_path_covers，与 MCP 侧
+#                  isPathPrefix 同一把尺）⇒ 覆盖则放行；未覆盖 ⇒ 拒派前预检失败，
+#                  报错点名「占位形态按前缀目录归口校验」并给出缺失目录；
+#   完全解析不了 = 解析不出已知目录前缀 ⇒ **fail-open 放行 + 警告**（不静默，
+#                  也不借机收紧成一律拒派）。
+#
+# 口径与 MCP 侧 deliverable-intent.ts **逐字对齐**（跨语言同一把尺；跨层守卫见
+# src/stratix-gateway/mcp/tools/__tests__/task-deliverable-scope-preflight.test.ts
+# 的「两侧逐字同源」用例）。
+_DELIVERABLE_PLACEHOLDER_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_.@/-])((?:[A-Za-z0-9_.@<>/-]*<[^<>\n]*>[A-Za-z0-9_.@<>/-]*))")
+_PLACEHOLDER_SEGMENT_RE = re.compile(r"<[^<>\n/]*>")
+
+
+def _is_placeholder_path(path: str) -> bool:
+    """这个 token 是不是占位形态路径（含 <…> 占位段）。"""
+    return bool(_PLACEHOLDER_SEGMENT_RE.search(path))
+
+
+def _placeholder_directory_prefix(path: str) -> str | None:
+    """占位路径的**已知目录前缀**（第一个占位段之前的目录段）；没有则 None。
+
+    reports/weak-model/task_<id>.md ⇒ reports/weak-model
+    reports/<dir>/x.md             ⇒ reports
+    task_<id>.md                   ⇒ None（占位段在首段 ⇒ 没有已知目录前缀）
+    """
+    segments = _normalize_scope_entry(path).split("/")
+    for index, segment in enumerate(segments):
+        if "<" in segment:
+            prefix = "/".join(segments[:index])
+            return prefix or None
+    return None
+
+
+def _placeholder_looks_like_path(candidate: str) -> bool:
+    """占位 token 像不像一条路径（含斜杠，或带扩展名的文件名）。
+
+    why 要这道闸：散文里的「<your-id>」这类纯占位记号没有路径形态 ⇒ 不提取
+    （提取了也判不出目录前缀，只会变成噪声警告）。
+    """
+    if "/" in candidate:
+        return True
+    basename = _normalize_scope_entry(candidate).rsplit("/", 1)[-1]
+    return _looks_like_file_entry(basename)
+
+
+def _placeholder_scope_warning(path: str) -> str:
+    """占位路径判不了时的 fail-open 警告文案（与 MCP 侧逐字同源）。"""
+    return (f"交付物预检：占位路径「{path}」解析不出已知目录前缀"
+            f"（占位形态按前缀目录归口校验判不了）—— 放行（fail-open）")
+
 
 def extract_deliverable_paths(deliverables) -> list[str]:
-    """保守提取文件（带扩展名）与目录（带尾斜杠），识别不出就不拦。"""
+    """保守提取文件（带扩展名）与目录（带尾斜杠），识别不出就不拦。
+
+    占位形态路径（reports/weak-model/task_<id>.md）**也**提取 —— 「识别不出即
+    放行」正是 task_1797504099445_16 的盲区（归口判定见
+    find_uncovered_deliverable_entries）。
+    """
     if not isinstance(deliverables, str):
         return []
-    paths: list[str] = []
-    seen: set[str] = set()
+    found: list[tuple[int, str]] = []
+    placeholder_spans: list[tuple[int, int]] = []
+    for match in _DELIVERABLE_PLACEHOLDER_TOKEN.finditer(deliverables):
+        candidate = match.group(1)
+        if "http" in candidate.lower():
+            continue
+        if not _placeholder_looks_like_path(candidate):
+            continue
+        if not _is_valid_scope_entry(_normalize_scope_entry(candidate)):
+            continue
+        start = match.start(1)
+        placeholder_spans.append((start, start + len(candidate)))
+        found.append((start, candidate))
     for match in _DELIVERABLE_PATH_TOKEN.finditer(deliverables):
         candidate = match.group(1)
         if "http" in candidate.lower():
+            continue
+        start = match.start(1)
+        # 占位路径的**部分匹配**（reports/weak-model/task_）不重复计入 ——
+        # 同一段文本只按占位形态判一次（否则同一个 token 被记两条）。
+        if any(begin <= start and start + len(candidate) <= end
+               for begin, end in placeholder_spans):
             continue
         directory = candidate.endswith("/")
         normalized = _normalize_scope_entry(candidate)
@@ -1143,35 +1229,86 @@ def extract_deliverable_paths(deliverables) -> list[str]:
             continue
         if not directory and not _looks_like_file_entry(normalized.rsplit("/", 1)[-1]):
             continue
-        if candidate not in seen:
-            seen.add(candidate)
-            paths.append(candidate)
+        found.append((start, candidate))
+    paths: list[str] = []
+    seen: set[str] = set()
+    for _start, candidate in sorted(found, key=lambda item: item[0]):
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        paths.append(candidate)
     return paths
 
 
-def find_uncovered_deliverables(deliverables,
-                                allowed_paths: list[str]) -> list[str]:
-    """与 MCP 共用同一组跨语言合同用例的路径段前缀覆盖判定。
+def find_uncovered_deliverable_entries(deliverables,
+                                       allowed_paths: list[str]) -> tuple[list[str], list[str]]:
+    """交付物未覆盖判定 —— 返回 (未覆盖路径清单, 警告清单)。
 
     覆盖判定走 _path_covers（认写范围条目的尾缀 glob，与 MCP 侧 isPathPrefix
     同一把尺，@since task_1797464265460_23）—— `dir/**` / `dir**` / 裸 `**`
     折叠为等价裸目录前缀参与覆盖；报错点名仍用 deliverables 原文。
+
+    占位形态路径按**前缀目录归口校验**：取占位路径的已知目录前缀，校验
+    allowedPaths 是否覆盖该前缀目录；未覆盖 ⇒ 进未覆盖清单（拒收文案点名
+    「占位形态按前缀目录归口校验」并给出缺失目录）；解析不出已知目录前缀 ⇒
+    完全解析不了 ⇒ fail-open 放行 + 警告（不静默，也不收紧成一律拒派）。
     """
     normalized_allowed = [
         normalized for entry in allowed_paths
         if (normalized := _normalize_scope_entry(entry))
     ]
     uncovered: list[str] = []
+    warnings: list[str] = []
     for candidate in extract_deliverable_paths(deliverables):
-        normalized = _normalize_scope_entry(candidate)
-        if not any(_path_covers(allowed, normalized)
+        if _is_placeholder_path(candidate):
+            prefix = _placeholder_directory_prefix(candidate)
+            if prefix is None:
+                warnings.append(_placeholder_scope_warning(candidate))
+                continue
+            target = prefix
+        else:
+            target = _normalize_scope_entry(candidate)
+        if not any(_path_covers(allowed, target)
                    for allowed in normalized_allowed):
             uncovered.append(candidate)
+    return uncovered, warnings
+
+
+def find_uncovered_deliverables(deliverables,
+                                allowed_paths: list[str]) -> list[str]:
+    """未覆盖的交付路径清单（既有入口；判定见 find_uncovered_deliverable_entries）。"""
+    uncovered, _warnings = find_uncovered_deliverable_entries(deliverables, allowed_paths)
     return uncovered
 
 
+def find_placeholder_scope_warnings(deliverables) -> list[str]:
+    """占位路径解析不出已知目录前缀时的 fail-open 警告（与 MCP 侧逐字同源）。"""
+    warnings: list[str] = []
+    for candidate in extract_deliverable_paths(deliverables):
+        if not _is_placeholder_path(candidate):
+            continue
+        if _placeholder_directory_prefix(candidate) is not None:
+            continue
+        warnings.append(_placeholder_scope_warning(candidate))
+    return warnings
+
+
+def deliverable_scope_entry_label(path: str) -> str:
+    """一条未覆盖交付路径的标签。
+
+    占位形态追加「占位形态按前缀目录归口校验」与缺失目录 —— 与 MCP 侧
+    deliverable-intent.ts 的 deliverableScopeEntryLabel **逐字同源**。
+    """
+    if _is_placeholder_path(path):
+        prefix = _placeholder_directory_prefix(path)
+        if prefix:
+            return (f"「{path}」（占位形态按前缀目录归口校验："
+                    f"缺失目录「{prefix}」）")
+    return f"「{path}」"
+
+
 def deliverable_scope_violation_message(uncovered: list[str]) -> str:
-    entries = "、".join(f"「{entry}」" for entry in uncovered)
+    entries = "、".join(deliverable_scope_entry_label(entry) for entry in uncovered)
     return f"brief.deliverables 交付路径未被 allowedPaths 覆盖：{entries} —— 本次不派单"
 
 
@@ -1701,8 +1838,11 @@ def main(argv: list[str] | None = None) -> int:
         mission = mission_status.get("mission") if isinstance(mission_status, dict) else None
         brief = mission.get("brief") if isinstance(mission, dict) else None
         deliverables = brief.get("deliverables") if isinstance(brief, dict) else None
-        uncovered = find_uncovered_deliverables(
+        uncovered, deliverable_warnings = find_uncovered_deliverable_entries(
             deliverables, effective_allowed_paths)
+        # fail-open 警告（占位路径解析不出已知目录前缀 ⇒ 判不了 ⇒ 放行 + 留痕）。
+        for warning in deliverable_warnings:
+            print(warning, file=sys.stderr)
         if uncovered:
             print(deliverable_scope_violation_message(uncovered), file=sys.stderr)
             return 2
