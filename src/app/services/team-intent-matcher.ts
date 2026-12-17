@@ -3,6 +3,12 @@
  * 把一句人话归一化匹配 §2 四类建队模板之一，匹配不上就走**诚实兜底**
  * （不建队、返回结构化原因 + 建议），不硬猜。
  *
+ * ============ 队形规格（mission_1797517259944_119 · R2）============
+ * 模板定义不再只是标签：这里同时是**队形规格的事实源**（TEAM_TEMPLATE_SPECS）——
+ * 每类模板的队形（角色位构成 / 规模）、模板特有护栏条目、任务约束句一次写全，
+ * 预览服务按规格生成队形与护栏（不再自己编一套固定 4 人队）。
+ * 四类规格互不相同（角色位构成与规模各不相同），护栏集合也互不相同。
+ *
  * ============ 边界（合同）============
  * - **纯函数、零 IO、零写操作**：本文件只回答「这句话想按哪种模板建队」，
  *   不建角色、不立任务、不碰 core / bus —— 与 team-request-parser（人数/职责解析）
@@ -19,6 +25,128 @@ import { TEAM_REQUEST_MAX_CODEPOINTS } from './team-request-parser';
 
 /** 建队模板四类（AGENT-LOOPS §2）：按步骤来=顺序链 / 几件事一起干=并行 / 你看着分工=编排者-工人 / 做完自己改到通过=评估-优化自循环。 */
 export type TeamTemplateId = 'step-by-step' | 'parallel' | 'orchestrator-workers' | 'evaluator-optimizer';
+
+// ============================ 队形规格（模板定义的事实源） ============================
+
+/** 队形里的角色位（与 TeamPreviewMember.role 同名同义）。 */
+export type TeamRoleId = 'orchestrator' | 'worker' | 'reviewer';
+
+/** 一类角色位的构成（几个这种位）。 */
+export interface TeamTemplateSeat {
+  readonly role: TeamRoleId;
+  /** 角色中文标签（编排者 / 工人 / 复核者）。 */
+  readonly roleLabel: string;
+  /** 该角色位的个数。 */
+  readonly count: number;
+}
+
+/**
+ * 模板的**队形规格** —— 「选模板 ⇒ 不同队形 + 不同护栏」的事实源（AGENT-LOOPS §2）。
+ *
+ * 为什么模板不再只是标签：四类模板的差别不在名字，而在**产出什么队伍、带什么护栏**。
+ * 这里把每类模板的队形（角色位构成）、模板特有的护栏条目、任务约束句一次写全，
+ * 预览服务只负责按规格生成，不再自己编一套常量队形。
+ */
+export interface TeamTemplateSpec {
+  readonly template: TeamTemplateId;
+  /** 模板的中文标签（§2 的人话；HUD 与兜底文案都用它）。 */
+  readonly label: string;
+  /** 队形规格：角色位构成（顺序即建档顺序：编排者位 → 工人位 → 复核者位）。 */
+  readonly seats: readonly TeamTemplateSeat[];
+  /** 队形规模（= 各角色位个数之和）。 */
+  readonly size: number;
+  /** 人话队形说明（进 persona 与 mission brief）。 */
+  readonly summary: string;
+  /** 模板特有的护栏条目（键随模板不同 ⇒ 四类模板的护栏集合互不相同）。 */
+  readonly guardrailExtras: Readonly<Record<string, string | number>>;
+  /** 模板特有的任务约束句（进 mission brief ⇒ plannedCommands 逐字随模板变化）。 */
+  readonly constraint: string;
+}
+
+/** 编排者-工人队的工人数 N（§2「编排者 + N 工人」的最小完整取值）。 */
+export const TEAM_WORKER_COUNT = 2;
+/**
+ * 并行队的同批工人数。
+ *
+ * why 是 N+1 而不是另造一个数：并行队没有编排者位，那个位置换成一个额外工人位
+ *   （§1 Parallelization = 分片并行 + 汇总；汇总落在 mission 层）。
+ */
+export const TEAM_PARALLEL_WORKER_COUNT = TEAM_WORKER_COUNT + 1;
+
+/** 四类模板的队形规格表（唯一事实源；模板 → 队形/护栏/约束）。 */
+export const TEAM_TEMPLATE_SPECS: Readonly<Record<TeamTemplateId, TeamTemplateSpec>> = Object.freeze({
+  /** 顺序链：一名编排者定步骤顺序 + 一名工人按链串行推进（单人链，不并行）。 */
+  'step-by-step': Object.freeze({
+    template: 'step-by-step',
+    label: '按步骤来（顺序链）',
+    seats: Object.freeze([
+      Object.freeze({ role: 'orchestrator', roleLabel: '编排者', count: 1 }),
+      Object.freeze({ role: 'worker', roleLabel: '工人', count: 1 }),
+    ]),
+    size: 2,
+    summary: '顺序链：编排者定好步骤顺序，一名工人按链串行推进',
+    guardrailExtras: Object.freeze({
+      chainGate: '串行门控：上一环节真实验证通过才进入下一环节',
+    }),
+    constraint: '按顺序链推进：同一时刻只有一名工人在干活，不得并行拉多条线',
+  }),
+  /** 并行：多工人同批并行，无编排者位、无复核者位（汇总落在 mission 层）。 */
+  'parallel': Object.freeze({
+    template: 'parallel',
+    label: '几件事一起干（并行）',
+    seats: Object.freeze([
+      Object.freeze({ role: 'worker', roleLabel: '工人', count: TEAM_PARALLEL_WORKER_COUNT }),
+    ]),
+    size: TEAM_PARALLEL_WORKER_COUNT,
+    summary: `并行：${TEAM_PARALLEL_WORKER_COUNT} 名工人同批并行推进各自分片`,
+    guardrailExtras: Object.freeze({
+      parallelBatchLimit: TEAM_PARALLEL_WORKER_COUNT,
+    }),
+    constraint: '同批并行：各工人各领一片互不等待；任一片未过真实验证则整批不算完成',
+  }),
+  /** 编排者-工人：一名编排者按依赖动态派工 + N 名工人执行。 */
+  'orchestrator-workers': Object.freeze({
+    template: 'orchestrator-workers',
+    label: '你看着分工（编排者-工人）',
+    seats: Object.freeze([
+      Object.freeze({ role: 'orchestrator', roleLabel: '编排者', count: 1 }),
+      Object.freeze({ role: 'worker', roleLabel: '工人', count: TEAM_WORKER_COUNT }),
+    ]),
+    size: TEAM_WORKER_COUNT + 1,
+    summary: `编排者-工人：一名编排者按依赖动态派工，${TEAM_WORKER_COUNT} 名工人执行`,
+    guardrailExtras: Object.freeze({
+      dispatchPolicy: '编排者按依赖动态派工与汇总；同一工人同时只领一件活',
+    }),
+    constraint: '编排者按依赖动态派工与汇总；工人不自行改分工，越界变更由编排者确认',
+  }),
+  /** 评估-优化：一名工人实施 + 一名复核者独立评估，不通过带差异返修。 */
+  'evaluator-optimizer': Object.freeze({
+    template: 'evaluator-optimizer',
+    label: '做完自己改到通过（评估-优化自循环）',
+    seats: Object.freeze([
+      Object.freeze({ role: 'worker', roleLabel: '工人', count: 1 }),
+      Object.freeze({ role: 'reviewer', roleLabel: '复核者', count: 1 }),
+    ]),
+    size: 2,
+    summary: '评估-优化：一名工人实施、一名复核者独立评估，不通过带差异返修',
+    guardrailExtras: Object.freeze({
+      reworkStopPolicy: '达到最大返修轮次转副驾确认；复核者不得放行自己产出的东西',
+    }),
+    constraint: '实施与复核分离：复核者独立评估，不通过则带差异返修，达上限转副驾确认',
+  }),
+});
+
+/** 取某类模板的队形规格（未知模板 ⇒ 抛错；模板 id 是封闭联合，调用方先穷举）。 */
+export function teamTemplateSpec(template: TeamTemplateId): TeamTemplateSpec {
+  const spec = TEAM_TEMPLATE_SPECS[template];
+  if (!spec) throw new Error(`未知建队模板: ${template}`);
+  return spec;
+}
+
+/** 四类模板里最大的队形规模（容量守门用；不是「固定队形人数」）。 */
+export const TEAM_MAX_SIZE = Math.max(
+  ...Object.values(TEAM_TEMPLATE_SPECS).map((spec) => spec.size),
+);
 
 /** 意图匹配器的结构化拒绝码（诚实兜底，每码都有人话说明与建议）。 */
 export type TeamIntentErrorCode =
@@ -39,30 +167,30 @@ function normalize(raw: string): string {
     .replace(/[，,。.、；;：:！!？?~～""'（）()【】\[\]！!]+/g, '');
 }
 
-/** 模板信号词表：中文按子串匹配，英文按词边界匹配（归一化后无空格，取词根防误伤）。 */
+/**
+ * 模板信号词表：中文按子串匹配，英文按词边界匹配（归一化后无空格，取词根防误伤）。
+ *
+ * 标签不在这儿写死 —— 取自队形规格表（TEAM_TEMPLATE_SPECS），
+ * 免得「标签」与「队形规格」分家（模板标签只有一处事实源）。
+ */
 const TEMPLATE_PATTERNS: readonly {
   readonly template: TeamTemplateId;
-  readonly label: string;
   readonly patterns: readonly string[];
 }[] = Object.freeze([
   {
     template: 'step-by-step',
-    label: '按步骤来（顺序链）',
     patterns: ['按步骤来', '按步骤', '一步步', '一步一步', '分步骤', '顺序', '依次', '先…再', 'stepbystep'],
   },
   {
     template: 'parallel',
-    label: '几件事一起干（并行）',
     patterns: ['几件事一起干', '一起干', '同时干', '并行', '同时进行', '同时做', '一起做', '分头', '同步推进'],
   },
   {
     template: 'orchestrator-workers',
-    label: '你看着分工（编排者-工人）',
     patterns: ['你看着分工', '看着分工', '你看着安排', '你分工', '帮我分工', '自动分工', '编排', '你来安排', 'orches'],
   },
   {
     template: 'evaluator-optimizer',
-    label: '做完自己改到通过（评估-优化自循环）',
     patterns: [
       '做完自己改到通过', '自己改到通过', '改到通过', '自己检查', '自己改',
       '不通过就改', '不过就改', '自查', '自循环', '反复改', '改到绿', '评估优化', '自我修正',
@@ -70,11 +198,18 @@ const TEMPLATE_PATTERNS: readonly {
   },
 ]);
 
-/** 匹配结果：命中了哪个模板 + 靠哪句原话（读回给人看）。 */
+/** 匹配结果：命中了哪个模板 + 该模板的队形规格 + 靠哪句原话（读回给人看）。 */
 export interface TeamIntentMatch {
   readonly template: TeamTemplateId;
   /** 模板的中文标签（§2 的人话）。 */
   readonly label: string;
+  /**
+   * 该模板的**队形规格**（角色位构成 / 规模 / 模板特有护栏 / 约束句）。
+   *
+   * why 不再只给标签：预览的队形与护栏必须由规格生成 —— 只回标签的话，
+   *   下游只能自己编一套固定队形（那正是 G1 缺口）。
+   */
+  readonly spec: TeamTemplateSpec;
   /** 命中的信号词（诊断用，读回可讲清「为什么这么归类」）。 */
   readonly signals: readonly string[];
 }
@@ -118,7 +253,9 @@ export function matchTeamIntent(raw: string): TeamIntentResult {
       const probe = pattern.replace('…', '');
       if (normalized.includes(probe) && !signals.includes(pattern)) signals.push(pattern);
     }
-    if (signals.length > 0) hits.push({ template: entry.template, label: entry.label, signals });
+    if (signals.length > 0) {
+      hits.push({ template: entry.template, label: teamTemplateSpec(entry.template).label, signals });
+    }
   }
   if (hits.length > 1) {
     return {
@@ -137,5 +274,9 @@ export function matchTeamIntent(raw: string): TeamIntentResult {
     };
   }
   const only = hits[0];
-  return { ok: true, match: { template: only.template, label: only.label, signals: only.signals } };
+  const spec = teamTemplateSpec(only.template);
+  return {
+    ok: true,
+    match: { template: only.template, label: only.label, spec, signals: only.signals },
+  };
 }
