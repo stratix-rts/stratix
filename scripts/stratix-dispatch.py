@@ -259,6 +259,43 @@ def _normalize_scope_entry(entry) -> str:
     return str(entry).strip().rstrip("/")
 
 
+def _strip_trailing_glob(entry: str) -> str | None:
+    """认写范围条目的**尾缀 glob**（@since task_1797464265460_23）。
+
+    口径与 MCP 侧 deliverable-intent.ts 的 stripTrailingGlob **逐字对齐**：
+      - 裸 `**` 折成空串 = 仓根全仓；
+      - 以 `/**` 结尾折成去尾缀的裸目录前缀（`reports/**` → `reports`）；
+      - 紧跟双星（无斜杠）同样折叠（`reports**` → `reports`，两种尾缀形态同效）；
+      - 其余（不带尾缀双星）返回 None = 按字面比对。
+    why 只折尾缀：glob 是写范围合同（授权面）的写法；不做完整 glob 引擎，
+    其余通配（单星、中间双星、星号点扩展名）保持字面 —— 宁少支持、不静默错配。
+    """
+    if entry == "**":
+        return ""
+    if entry.endswith("/**"):
+        return entry[:-3]
+    if entry.endswith("**"):
+        base = entry[:-2]
+        return base[:-1] if base.endswith("/") else base
+    return None
+
+
+def _path_covers(prefix: str, candidate: str) -> bool:
+    """路径段前缀覆盖判定（含尾缀 glob 折叠），与 MCP 侧 isPathPrefix 同口径。
+
+    prefix 以尾缀双星结尾 ⇒ 折叠后的裸目录前缀递归覆盖（裸 `**` = 仓根，覆盖
+    一切非空 candidate）；其余通配保持字面（含 `*` 的字面前缀覆盖不到真实路径）。
+    why 按**路径段**比：`src/a/b` 压住 `src/a/b/c` 但不压住 `src/a/bc`。
+    只折 prefix 不折 candidate：合同条目才允许 glob，交付路径是具体文件。
+    """
+    base = _strip_trailing_glob(prefix)
+    if base is None:
+        return candidate == prefix or candidate.startswith(prefix + "/")
+    if base == "":
+        return candidate != ""
+    return candidate == base or candidate.startswith(base + "/")
+
+
 def _looks_like_file_entry(segment: str) -> bool:
     """末段看起来是文件名（有扩展名）还是目录名。
 
@@ -345,8 +382,10 @@ def find_scope_consistency_conflict(allowed_paths: list[str],
 
     口径与 MCP 侧 task.ts 的 findScopeConsistencyConflict 一致：
       - allowed 条目**等于** forbidden 条目 ⇒ 矛盾；
-      - allowed 条目**落在** forbidden 条目的**路径段前缀**之下 ⇒ 矛盾
-        （src/a/b 压住 src/a/b/c，但**不**压住 src/a/bc —— 按路径段比，不按裸字符串前缀）。
+      - allowed 条目**落在** forbidden 条目的**路径段前缀**（含尾缀 glob 折叠）之下 ⇒ 矛盾
+        （src/a/b 压住 src/a/b/c，但**不**压住 src/a/bc —— 按路径段比，不按裸字符串前缀；
+        forbidden `src/a/**` 同样压住 src/a 之下的条目 —— 判定走 _path_covers，同 MCP 侧
+        isPathPrefix 同一把尺）。
       - 反方向（forbidden 落在 allowed 之内）是收窄写范围，**不算**矛盾。
 
     归一口径：去首尾空白、去尾斜杠（与 MCP 侧 normalizeRepoRelativePath 的
@@ -362,7 +401,7 @@ def find_scope_consistency_conflict(allowed_paths: list[str],
             continue
         allowed = _normalize_scope_entry(raw_allowed)
         for forbidden in normalized_forbidden:
-            if allowed == forbidden or allowed.startswith(forbidden + "/"):
+            if _path_covers(forbidden, allowed):
                 return allowed, forbidden
     return None
 
@@ -857,7 +896,12 @@ def extract_deliverable_paths(deliverables) -> list[str]:
 
 def find_uncovered_deliverables(deliverables,
                                 allowed_paths: list[str]) -> list[str]:
-    """与 MCP 共用同一组跨语言合同用例的路径段前缀覆盖判定。"""
+    """与 MCP 共用同一组跨语言合同用例的路径段前缀覆盖判定。
+
+    覆盖判定走 _path_covers（认写范围条目的尾缀 glob，与 MCP 侧 isPathPrefix
+    同一把尺，@since task_1797464265460_23）—— `dir/**` / `dir**` / 裸 `**`
+    折叠为等价裸目录前缀参与覆盖；报错点名仍用 deliverables 原文。
+    """
     normalized_allowed = [
         normalized for entry in allowed_paths
         if (normalized := _normalize_scope_entry(entry))
@@ -865,7 +909,7 @@ def find_uncovered_deliverables(deliverables,
     uncovered: list[str] = []
     for candidate in extract_deliverable_paths(deliverables):
         normalized = _normalize_scope_entry(candidate)
-        if not any(normalized == allowed or normalized.startswith(allowed + "/")
+        if not any(_path_covers(allowed, normalized)
                    for allowed in normalized_allowed):
             uncovered.append(candidate)
     return uncovered
