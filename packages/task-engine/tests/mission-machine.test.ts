@@ -2,6 +2,7 @@ import {
   CLI_CRASH_BUT_GATES_GREEN,
   CLI_CRASH_FAILURE_CODES,
   GATE_SEMANTIC_FAILURE_CODES,
+  IDLE_TIMEOUT_FAILURE_CODE,
   MAX_MISSION_CHECKPOINTS,
   MAX_MISSION_DEPENDENCIES,
   appendMissionCheckpoint,
@@ -214,8 +215,9 @@ describe('mission disposition on task failure', () => {
 
   it('keeps the abort disposition for every other failure code', () => {
     // 防回归钉子：worker 干砸了（交付门不过 / CLI 报错 / 超时 …）照旧中止编组任务。
+    //   （idle_timeout 已移出本名单：它是通道病，走 reassign —— 见下一个用例。）
     for (const code of ['task_failed', 'verification_failed', 'write_scope_violation',
-      'cli_error', 'nonzero_exit', 'timeout', 'idle_timeout', 'aborted',
+      'cli_error', 'nonzero_exit', 'timeout', 'aborted',
       'restart_interrupted', 'character_unbound', 'rejected']) {
       expect(missionDispositionForTaskFailure(code)).toBe('abort');
     }
@@ -223,6 +225,47 @@ describe('mission disposition on task failure', () => {
     expect(missionDispositionForTaskFailure(null)).toBe('abort');
     // 未知码不放行成 hold（fail-closed：只有名单里的码才 hold）。
     expect(missionDispositionForTaskFailure('workspace_unavailable_typo')).toBe('abort');
+  });
+
+  it('reassigns the mission on idle_timeout channel failures', () => {
+    // 通道病（task_1797464840163_27）：idle_timeout = 执行体判死零产出 —— 那不是这单做砸了，
+    //   是通道死了 ⇒ reassign（编组不整单 cancelled，落 awaiting_review 记一次自动改道）。
+    expect(missionDispositionForTaskFailure(IDLE_TIMEOUT_FAILURE_CODE)).toBe('reassign');
+    // 内容类失败码逐字不变（防「顺手放宽」）。
+    expect(missionDispositionForTaskFailure('timeout')).toBe('abort');
+    expect(missionDispositionForTaskFailure('rate_limited')).toBe('abort');
+    expect(missionDispositionForTaskFailure('task_failed')).toBe('abort');
+    // 基础设施相位与零改动交付仍 hold（既有名单零变更）。
+    expect(missionDispositionForTaskFailure('workspace_unavailable')).toBe('hold');
+    expect(missionDispositionForTaskFailure('zero_change')).toBe('hold');
+    // null / 未知码仍 abort（既有口径零变更）。
+    expect(missionDispositionForTaskFailure(null)).toBe('abort');
+    expect(missionDispositionForTaskFailure('idle_timeout_typo')).toBe('abort');
+    // 崩溃改判优先于通道病改道：idle_timeout 不在崩溃类枚举里，即便带标注也不改判。
+    expect(missionDispositionForTaskFailure(IDLE_TIMEOUT_FAILURE_CODE, CLI_CRASH_BUT_GATES_GREEN))
+      .toBe('reassign');
+  });
+
+  it('applies the settle-channel-reassign mission action', () => {
+    // running → awaiting_review，记一次自动改道。
+    const first = applyMissionAction(missionAt('running'), { type: 'settle-channel-reassign', limit: 3 });
+    expect(first.changed).toBe(true);
+    expect(first.next.phase).toBe('awaiting_review');
+    expect(first.next.automaticReassignCount).toBe(1);
+    expect(first.next.automaticReassignLimit).toBe(3);
+    expect(first.next.manualReviewReason).toBeUndefined();
+    // 第二次：计数累加，仍未达限。
+    const second = applyMissionAction(first.next, { type: 'settle-channel-reassign', limit: 3 });
+    expect(second.next.phase).toBe('awaiting_review');
+    expect(second.next.automaticReassignCount).toBe(2);
+    // 第三次（达限）：落转人工章，相位仍是 awaiting_review —— **不是 cancelled**。
+    const third = applyMissionAction(second.next, { type: 'settle-channel-reassign', limit: 3 });
+    expect(third.next.phase).toBe('awaiting_review');
+    expect(third.next.automaticReassignCount).toBe(3);
+    expect(third.next.manualReviewReason).toBe('automatic-reassign-limit');
+    // 达限待人工上重复改道 ⇒ 拒绝（改道账不许盖过转人工的章）。
+    expect(applyMissionAction(third.next, { type: 'settle-channel-reassign', limit: 3 }).error)
+      .toBe('illegal-transition');
   });
 });
 

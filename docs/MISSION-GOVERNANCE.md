@@ -307,3 +307,46 @@ write_scope_violation）—— 允许写入 ≠ 允许交付；这与 §逃生�
    只报事实（静默时长 / 主进程存亡 / 活跃子进程数 / 裁决结果），**裁决本身归传输层**。
 4. **换轮留痕** —— 续轮 spawn 处记「执行开始」事件（`agent=…；追加指令续轮 mode=…`），
    会话面读到连续两条「执行开始」即知换轮边界，否则换轮进程毫无开工痕迹。
+
+## 通道病自动改道（idle_timeout → 待复核/转人工，task_1797464840163_27）
+
+**问题**：角色任务因 `idle_timeout`（空闲看门狗到点，**执行体判死零产出**）落 failed 时，
+编组任务被既有的 failed → cancelled 连坐语义整单中止 —— 那不是「这单做砸了」，是**通道**死了；
+真机形态见 mission_1797461048160_45（执行体空闲超时判死，编组被连坐取消）。
+
+**判据单源（引擎侧）**：`@stratix/task-engine` 的 `missionDispositionForTaskFailure` 新增
+`reassign` 处置 —— 失败分类码等于 `IDLE_TIMEOUT_FAILURE_CODE`（`idle_timeout`，常量落
+mission-machine.ts；result.ts 是禁改区，前缀判据仍只有 result.ts 一份）⇒ `reassign`。
+崩溃改判优先级不变（`idle_timeout` 不在崩溃类枚举里，两者天然互斥）；`hold` 名单、
+`abort` 词表、null/未知码判据**逐字不变** —— 内容类失败码（timeout / rate_limited /
+其余词表）的中止语义零变更。
+
+**机内动作**：`settle-channel-reassign`（mission-machine.ts 的 `MissionAction` 新成员）——
+running / awaiting_review → awaiting_review，`automaticReassignCount` +1；达上限那拍
+（`count >= limit`）同时落 `manualReviewReason='automatic-reassign-limit'`（**转人工，不是
+cancelled**）；`manualReviewReason` 已在位 ⇒ 拒绝（改道账不许盖过转人工的章）。目标相位是
+awaiting_review 而不是 running：通道病后没有新任务在手，下一轮派单时 core/runtime 的既有
+reopen 路径把编组拉回 running（非 automatic、不动改道计数）—— 语义零变更。
+
+**三处接线（判据共用，分流都在调用点）**：
+
+1. `src/stratix-gateway/service/mission-report.ts`：failed 回报在通道级瞬态分支之后新增
+   `reassign` 分支 —— 调 `mission.settleMissionForChannelFailure(missionId, taskId)`，成功返回
+   既有 `settled` 形态（不新增 outcome 种类，`stratix-service.ts` 消费方零改动）；编组不可改道
+   （已终态 / 已达限待人工）⇒ `rejected`（留日志；core 已发过 Notice，不重复）。
+2. `src/app/main/main-entry.ts`（本地 Electron 组合根）与 `src/stratix-gateway/service/stratix-service.ts`
+   （远程模式组合根，经 onMissionSettled 共用 mission-report）：failed 回报按
+   `missionDispositionForTaskFailure` 分流 —— `awaiting_review`（崩溃改判）不动、`reassign` 走
+   `settleMissionForChannelFailure`、其余照旧 `noteTaskFailure`（失败检查点仍留）。
+3. `src/app/services/task-service.ts`：分流逻辑零改动（`reassign` 与 abort/awaiting_review 同走
+   `onMissionSettled`）；只补了收尾 Notice 的人话文案一档（`通道病自动改道（空闲超时）…`）。
+
+**计数与上限**：缺省上限 3（沿用 `DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT` 经 manager 的
+`maxAutomaticReassignments`）；计数与 release（人工放行后回 running）沿用既有账本与工具，
+本单零改动。检查点 / Notice 措辞避开 lineage.ts 的 `BLOCKING_CHECKPOINT_RULES` 红线
+（「已达自动改道上限」≠「自动重派已达上限」）。
+
+**已知边界**：① 真正**换道**重派（换角色 / 换通道实例）不在本单（mission_1797461048160_45）——
+本单只做「通道病不改道就转人工」的编组侧记账；② 同一任务输出同时命中空闲超时前缀与崩溃标注
+时，崩溃改判优先（判据顺序不变）；③ 通道病改道后**回 running** 不发专门的 Notice —— 那一拍是
+派单时既有 reopen 完成的，板上以编组相位与检查点为准。

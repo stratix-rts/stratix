@@ -38,6 +38,15 @@
  *   `missionDispositionForTaskFailure`），有别的分类码的失败仍照旧中止。
  *   零改动交付复用同一 hold 返回形状：任务落 `failed/zero_change`，编组保持原相位，检查点写明补救。
  *
+ * @since task_1797464840163_27：failed 回报再多一条**通道病自动改道**的例外 —— 失败分类码
+ *   `idle_timeout`（执行体判死零产出：空闲看门狗到点）⇒ 那是**通道**死了，不是这单做砸了 ⇒
+ *   **不把编组任务整单打成 cancelled**：编组落 awaiting_review 并记一次自动改道
+ *   （`automaticReassignCount` +1，上限 3，达限转人工）。记账 / 计数 / 检查点 / Notice 都在
+ *   core（`settleMissionForChannelFailure`），本文件只判「要不要走这条路」（判据只有一份，
+ *   `missionDispositionForTaskFailure` ⇒ `reassign`）并留日志；编组不可改道（已终态 /
+ *   已达限待人工）时返回 `rejected`（与既有 rejected 同口径：core 已发过 Notice，这里只补日志）。
+ *   内容类失败码（timeout / rate_limited / 其余词表）的中止语义**逐字不变**。
+ *
  * @since v3.8（task_143）。
  */
 
@@ -318,6 +327,33 @@ export function settleMissionFromTaskReport(
       );
       return { kind: 'settled', missionId, phase: settled.phase };
     }
+  }
+
+  // —— 通道病自动改道：**不把编组任务整单打成 cancelled**（@since task_1797464840163_27）——
+  //   失败分类码 idle_timeout（执行体判死零产出）⇒ 编组落 awaiting_review 记一次自动改道
+  //   （计数 +1；上限 3，达限转人工 manualReviewReason，不是 cancelled）。放在通道级瞬态之后、
+  //   最终 settle/cancel 之前：保持「特例在前，兜底在后」的顺序 —— 两者判据天然互斥
+  //   （空闲超时的人话前缀不是 CC 框架提示，归不了 channel_transient）。
+  //   why 不再发 Notice：settle 成功路径 core 已发通道改道 Notice，这里再发就是双条；
+  //   rejected 路径（编组不可改道）若因已达限，core 刚发过转人工 Notice，同样不重复。
+  if (report.status === 'failed'
+    && missionDispositionForTaskFailure(
+      taskFailureCode({ status: 'failed', output: report.output ?? '' }),
+      report.failureReviewReason ?? null,
+    ) === 'reassign') {
+    const reassigned = deps.mission.settleMissionForChannelFailure(missionId, report.taskId);
+    if (!reassigned) {
+      logger(
+        `[Stratix][service] 通道病改道未落地：编组任务「${missionId}」当前不可改道` +
+          `（已终态或已达自动改道上限待人工）（任务 ${report.taskId}）`
+      );
+      return { kind: 'rejected', missionId, taskId: report.taskId, status: report.status };
+    }
+    logger(
+      `[Stratix][service] 通道病自动改道：编组任务「${missionId}」落 ${reassigned.phase}` +
+        `（任务 ${report.taskId}：空闲超时；第 ${reassigned.automaticReassignCount ?? 0}/${reassigned.automaticReassignLimit ?? 0} 次自动改道）`
+    );
+    return { kind: 'settled', missionId, phase: reassigned.phase };
   }
 
   // 需求门（mission_1796617749310_16 R2）：任务完成 ≠ 门通过。
