@@ -28,6 +28,7 @@ import {
   PIXEL_CONSTITUTION,
   PIXEL_SCALE_ALLOWED,
   PIXEL_SCALE_TABLE,
+  PIXEL_STYLE_DISCIPLINES,
 } from '../core/theme/pixel-constitution';
 import {
   DAY_NIGHT_TOKENS,
@@ -78,6 +79,22 @@ export {
   resolvePixelScale,
   validatePixelScale,
   type PixelScaleVerdict,
+  // 画风五纪律（@since task_1797470972526_41）：纪律常量与校验函数同样只此一份，
+  //   world 侧只转发（改 core 一处，战场侧跟着变 —— 守卫测试用 toBe 钉引用同一性）。
+  PIXEL_CONSTITUTION_RESOLUTIONS,
+  PIXEL_DISCIPLINE_TABLE,
+  PIXEL_STYLE_DISCIPLINES,
+  PIXEL_PALETTE_DISCIPLINE,
+  PIXEL_TILE_DISCIPLINE,
+  PIXEL_SILHOUETTE_DISCIPLINE,
+  PIXEL_FRAME_DISCIPLINE,
+  PIXEL_IMPORT_DISCIPLINE,
+  isSilhouetteSizeCompliant,
+  isFrameCountWithinDiscipline,
+  type PixelStyleDiscipline,
+  type PixelStyleDisciplineId,
+  type PixelResolutionRecord,
+  type PixelResolutionStatus,
 } from '../core/theme/pixel-constitution';
 export {
   // GBA 画风调色盘（主盘 32 色 + 场景子盘 + 图块/帧规格）—— 与色值 token 同一条出口
@@ -116,10 +133,14 @@ export const WORLD_PIXEL_GRID = Object.freeze({
   roundPixels: PIXEL_CONSTITUTION.roundPixels,
   /** 条款三：降级口径（非整数比取**最近的**整数比，不是一律向下取）。 */
   degradation: PIXEL_CONSTITUTION.degradation,
+  /** 纪律五（导入铁律）：Mipmap 关（与 core 同一份取值）。 */
+  mipmap: PIXEL_CONSTITUTION.mipmap,
   /** 条款四：整数比白名单档位表（与 core 同一份数组引用）。 */
   scaleTable: PIXEL_SCALE_TABLE,
   /** 条款四：允许的缩放倍率（与 core 同一份数组引用）。 */
   allowedScales: PIXEL_SCALE_ALLOWED,
+  /** 画风五纪律（world 侧读面：整表与 core 同一份对象引用）。 */
+  disciplines: PIXEL_STYLE_DISCIPLINES,
 });
 
 // ---------------------------------------------------------------------------
