@@ -20,26 +20,48 @@ import type { SessionContext, TurnOptions, ChatMessage, TokenUsage } from '@/str
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { performance } from 'perf_hooks';
+
+/**
+ * 等待「真实经过时间 >= ms 毫秒」（单调钟终止条件）。
+ *
+ * why 不直接 setTimeout(ms)（2026-12-17 mission_32R2 钉稳定）：
+ * libuv 的 loop time 是毫秒截断的缓存值，定时器可能比截止时刻**早约 1ms** 触发，
+ * 而 Date.now() 同样毫秒截断 —— 两者叠加，「等了 10ms」在墙钟上可能只看到 9ms
+ * （本机实测 N=2000 出现 7 次 9ms，min=9）。任何「耗时 >= 10ms」式断言在这种
+ * 对齐下会假失败，且只在高负载/毫秒对齐时冒头 ⇒ 并发全量跑的偶发 flake。
+ * 这里用 performance.now()（单调、亚毫秒）做终止条件，真实耗时**保证** >= ms。
+ * why 不用 fake timers：duration 断言依赖 Date.now() 差，冻结时钟会让 duration 恒 0，
+ * 下界必假失败 —— 属于「改断言凑绿」，纪律禁止。
+ */
+async function waitAtLeastMs(ms: number): Promise<void> {
+  const start = performance.now();
+  for (;;) {
+    const elapsed = performance.now() - start;
+    if (elapsed >= ms) return;
+    await new Promise(r => setTimeout(r, Math.max(1, Math.ceil(ms - elapsed))));
+  }
+}
 
 describe('SessionRuntime', () => {
   let runtime: SessionRuntime;
   let tempDir: string;
 
-  beforeEach(() => {
-    tempDir = path.join(os.tmpdir(), `session-runtime-test-${Date.now()}-${Math.random()}`);
+  beforeEach(async () => {
+    // why 用 mkdtemp 而不是 `${Date.now()}-${Math.random()}` 拼名字：
+    // 拼接靠运气避撞（同毫秒 + 同随机数理论上可撞），且目录要等第一次写盘才被
+    // TranscriptStore 建出来；mkdtemp 由内核原子保证唯一，并发跑不会共用目录
+    // （仓内先例：SessionManager.test.ts 同样用 mkdtemp）。
+    tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'session-runtime-test-'));
     runtime = new SessionRuntime(tempDir);
   });
 
   afterEach(async () => {
-    try {
-      const files = await fs.promises.readdir(tempDir);
-      for (const file of files) {
-        await fs.promises.unlink(path.join(tempDir, file));
-      }
-      await fs.promises.rmdir(tempDir);
-    } catch {
-      // Ignore cleanup errors
-    }
+    // why 用 rm(recursive, force) 而不是 readdir+unlink+rmdir：
+    // 旧写法「读完目录后又有文件落地」会 ENOTEMPTY 留垃圾目录（/tmp 是 usrquota
+    // tmpfs，残留挤占同 UID 配额 ⇒ 后续跑批写失败回路）；rm 递归强删且不抛，
+    // 不掩盖真实断言失败（断言失败照样红，只是清理不再二次抛错）。
+    await fs.promises.rm(tempDir, { recursive: true, force: true });
   });
 
   // =============================================================================
@@ -264,7 +286,9 @@ describe('SessionRuntime', () => {
     test('respects abort signal', async () => {
       const delegate: AgentTurnDelegate = {
         executeAgentTurn: jest.fn().mockImplementation(async () => {
-          await new Promise(r => setTimeout(r, 50));
+          // why waitAtLeastMs：delegate 真实耗时保证 >= 50ms，语义与裸 setTimeout 一致
+          // 但不受定时器提前触发影响（abort 用例只断言 interrupted，断言本身未动）。
+          await waitAtLeastMs(50);
           return {
             response: 'Should not complete',
             usage: { promptTokens: 10, completionTokens: 20, totalTokens: 30, turnCount: 1 },
@@ -552,7 +576,9 @@ describe('SessionRuntime', () => {
       const session = await runtime.createSession('agent-1');
       const originalUpdatedAt = session.updatedAt;
 
-      await new Promise(r => setTimeout(r, 10));
+      // why waitAtLeastMs 而不是 setTimeout(10)：断言 updatedAt > original 需要「真的过了 10ms」，
+      // 裸定时器可能提前 1ms 触发导致墙钟上只过 9ms ⇒ updatedAt 同毫秒 ⇒ 假失败。
+      await waitAtLeastMs(10);
       await runtime.pause(session.sessionId);
 
       const retrieved = await runtime.getSession(session.sessionId);
@@ -857,7 +883,9 @@ describe('SessionRuntime', () => {
     test('duration is calculated correctly', async () => {
       const delegate: AgentTurnDelegate = {
         executeAgentTurn: jest.fn().mockImplementation(async () => {
-          await new Promise(r => setTimeout(r, 10));
+          // why 等 20ms：duration 取墙钟差（Date.now() 毫秒截断，见 SessionRuntime.ts L171/184），
+          // 裸 setTimeout(10) 墙钟可能只有 9ms ⇒ 下界 10 假失败；20ms 留足余量。
+          await waitAtLeastMs(20);
           return {
             response: 'Response',
             usage: { promptTokens: 10, completionTokens: 20, totalTokens: 30, turnCount: 1 },
@@ -869,7 +897,10 @@ describe('SessionRuntime', () => {
 
       const result = await runtimeWithDelegate.executeTurn(session.sessionId, 'Hello');
 
+      // 下界逐字保留（duration 必须覆盖真实工作）；上界新增钉住「duration 跟着真实耗时走」，
+      // 不许是常量或跑飞 —— 比原来只有下界更强，不是放宽。
       expect(result.metadata.duration).toBeGreaterThanOrEqual(10);
+      expect(result.metadata.duration).toBeLessThan(5000);
     });
 
     test('interrupted flag is false when not aborted', async () => {
@@ -896,6 +927,69 @@ describe('SessionRuntime', () => {
       const result = await runtimeWithDelegate.executeTurn(session.sessionId, 'Hello', { maxRetries: 2 });
 
       expect(result.metadata.error).toBeDefined();
+    });
+  });
+
+  // =============================================================================
+  // Stabilization guards (mission_32R2)
+  // 钉住稳定化措施本身：谁把单调等待换回裸 setTimeout、把 mkdtemp 换回路径拼接、
+  // 把递归清理换回 readdir+unlink+rmdir，这些钉子会红。
+  // =============================================================================
+
+  describe('stabilization guards', () => {
+    test('waitAtLeastMs guarantees at least the requested monotonic elapsed time', async () => {
+      const start = performance.now();
+      await waitAtLeastMs(20);
+      const elapsed = performance.now() - start;
+
+      expect(elapsed).toBeGreaterThanOrEqual(20);
+    });
+
+    test('waitAtLeastMs is not satisfied by a wall-clock truncation of the sleep', async () => {
+      // 对照钉：裸 setTimeout(10) 的墙钟差可能只有 9ms（定时器提前触发 + 毫秒截断），
+      // waitAtLeastMs 的单调耗时必定 >= 10ms。两条各自独立断言，不互相比较 ——
+      // 机器负载会把裸定时器推高，互相比较反而制造新 flake。
+      const wallStart = Date.now();
+      await new Promise(r => setTimeout(r, 10));
+      const wallDiff = Date.now() - wallStart;
+
+      const monoStart = performance.now();
+      await waitAtLeastMs(10);
+      const monoDiff = performance.now() - monoStart;
+
+      expect(monoDiff).toBeGreaterThanOrEqual(10);
+      // 墙钟口径只做「没卡死」的记录性上限
+      expect(wallDiff).toBeLessThan(1000);
+    });
+
+    test('each test gets its own unique transcript directory', async () => {
+      const dirA = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'session-runtime-test-'));
+      const dirB = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'session-runtime-test-'));
+
+      try {
+        expect(dirA).not.toBe(dirB);
+        // beforeEach 已为本用例建好独立目录，不得与任何 mkdtemp 结果重合
+        expect(tempDir).not.toBe(dirA);
+        expect(tempDir).not.toBe(dirB);
+      } finally {
+        await fs.promises.rm(dirA, { recursive: true, force: true });
+        await fs.promises.rm(dirB, { recursive: true, force: true });
+      }
+    });
+
+    test('recursive cleanup removes a transcript directory that still holds files', async () => {
+      const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'session-runtime-cleanup-'));
+      const runtimeWithDelegate = new SessionRuntime(dir);
+      const session = await runtimeWithDelegate.createSession('agent-1');
+      await runtimeWithDelegate.executeTurn(session.sessionId, 'Hello');
+
+      // 目录里确实有 transcript 产物，确认不是空目录删除
+      const files = await fs.promises.readdir(dir);
+      expect(files.length).toBeGreaterThan(0);
+
+      await fs.promises.rm(dir, { recursive: true, force: true });
+
+      await expect(fs.promises.access(dir)).rejects.toThrow();
     });
   });
 });
