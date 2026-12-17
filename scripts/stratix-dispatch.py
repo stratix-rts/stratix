@@ -118,6 +118,14 @@
   onboarding 相关测试」，合同只有派生的 src/hud/components/__tests__）与
   task_1797202141806_16（R2 重派漏列 src/app/services/__tests__）—— 两次都让好交付
   被 G2 判 write_scope_violation 而作废。
+  预检 B 的 token 提取先做**三类分型**（本单 mission_1797464289135_53）：
+  ① 显式写域指令（照做会写盘：写进 / 落盘到 / 保存为 / 输出到 …）⇒ 仍作授权性
+  提及参与拦截；② 禁止段（禁改 / 不得写 / 不许动 …）⇒ 本就不该要求入 allowedPaths，
+  不作授权性提及；③ 说明示例（语义示例 / 对比向量 / 行号与代码位置引用 …）⇒
+  说明文字不是授权，不作授权性提及。真实误报：mission_1797461042900_42 的 SPEC
+  说明段用了「某目录加双星折叠为该目录」的折叠语义示例，出现的字面形被预检 B
+  当成 allowed 段授权整单拒派。分型判不准时 fail-open（放行 + 警告），
+  保持「识别不了 ⇒ 不拦」口径不变。
   两个预检的共同口径：**识别不出 ⇒ 放行 + 打警告**（fail-open 于解析）；
   **识别得出且确实越界 ⇒ 拒派**（fail-closed 于可识别违规）；绝不静默。
   预检 A 挂在本地校验入口（discover 之前，零 MCP 调用）；预检 B 挂在 --mission-id
@@ -739,6 +747,190 @@ def _constraint_allowed_segments(text: str) -> list[str]:
     return segments
 
 
+# --- 预检 B 的规则表 B4：路径 token 的三类分型（mission_1797464289135_53）----
+#
+# 背景（真实误报）：2026-12-17 07:44 派 mission_1797461042900_42 时，SPEC 说明段里
+# 「某目录加双星折叠为该目录」的折叠语义示例带了路径形 token（`dir**` /
+# `reports/**` 字面形），被预检 B 当成 allowed 段授权 ⇒ 整单拒派。拦截行为本身
+# 正确（零副作用拒绝），定性错了：预检把**说明性示例 token** 当成了授权性提及。
+# 预检 B 只把「授权性提及」当授权；分型规则按优先级从上往下判：
+#
+#   ① 显式写域指令：照做会写盘的句子（把 X 写进 Y / 落盘到 Z / 写到 / 保存为 /
+#      输出到 …）—— 路径 token 仍是授权性提及，照旧要求入 allowedPaths；
+#   ② 禁止段：禁改 / 不得写 / 不许动 / 不得新增 …—— 本就不该要求入 allowedPaths，
+#      其中的路径 token 不作授权性提及；
+#   ③ 说明示例：语义示例（例如 / 示例：/ 比如 / 假设 / 如「…」）、对比向量
+#      （⇒ / → / 折叠为 / 覆盖 / 压不住 …）、行号引用（x.ts:123）、代码位置引用
+#      （`` `x.ts` ``、`foo(x.ts)`、.md / .json 文档路径）—— 说明文字不是授权。
+#
+# 兜底口径不变：分型判不准 ⇒ 不当授权性提及（放行 + 警告），绝不静默冤杀。
+
+# B4-①：显式写域指令触发词 —— 照做会写盘的动词短语。
+WRITE_INSTRUCTION_RULES = (
+    r"(?:把|将)[^。；\n]{0,24}?(?:写入|写进|写到|落盘|落盘到|落进|存入|保存为|存成|输出到|拷贝到|复制到|写入到)",
+    r"(?:写入|写进|写到|落盘|落盘到|落进|存入|保存为|存成|输出到|拷贝到|复制到|写入到)[^。；\n]{0,24}?(?:之内|里面|内|中|下)",
+    r"(?:落盘到|写到|保存为|存为|输出到|拷贝到|复制到)",
+)
+
+# B4-②：禁止段触发词 —— 禁止性动词短语。
+PROHIBITION_RULES = (
+    r"(?:不得?|不许|不准|禁止|严禁|切勿|勿|不要|不能)[^。；\n]{0,16}?(?:写入|写进|写到|改动|修改|增删|新增|动|碰|改|触及|越过|越出)",
+    r"(?:禁改|禁写|禁动|不许动|不许改|不许写)",
+    r"(?:forbidden|forbiddenPaths?)(?![A-Za-z0-9_])",
+)
+
+# B4-③：说明示例触发词 —— 语义示例 / 对比向量。
+EXEMPLAR_RULES = (
+    # 语义示例：例如 / 示例：/ 比如 / 假设 / 举例 / 演示 / 示意 / 比方说。
+    r"(?:例如|比如|譬如|举例|比方说|假设|假定|示意|演示|示例[:：]?|样例[:：]?)",
+    # 对比向量：⇒ → 折叠为 等价于 覆盖 压住 压不住 覆盖不到 覆盖不了 折成 折叠成。
+    r"(?:折叠为|折叠成|折成|等价于|⇒|→|↦|覆盖|压住|压不住|覆盖不到|覆盖不了)",
+)
+
+# 每类分型的编译正则（模块加载时编译一次）。
+_WRITE_INSTRUCTION_RES = tuple(re.compile(rule) for rule in WRITE_INSTRUCTION_RULES)
+_PROHIBITION_RES = tuple(re.compile(rule) for rule in PROHIBITION_RULES)
+_EXEMPLAR_RES = tuple(re.compile(rule) for rule in EXEMPLAR_RULES)
+
+# 行号引用（`x.ts:123`）的 token 级判定；代码位置引用按「整段被反引号包裹」判。
+_LINE_REF_TOKEN_RE = re.compile(
+    r"[A-Za-z0-9_./\-]+\.(?:ts|tsx|js|mjs|cjs|py|md|json)?:[0-9]+$")
+_BACKTICK_RE = re.compile(r"`[^`]*`")
+
+# B2-1 字面路径规则的正则引用（classify 与 extract 必须用同一把提取尺）。
+_CONSTRAINT_LITERAL_PATH_RE = CONSTRAINT_PATH_RULES[0][1]
+
+# 清单纯形态位置：token 之前（自本行 allowed 值起点起）只有路径条目 + 清单分隔
+# （、,，;；空白 / 列表符 / 与和或 / allowed 键）⇒ 这个 token 就是授权清单本身，
+# 无需触发词即判授权性提及。按 token 前置文本判而不是按整行判：混排行
+# （「allowed：src/app；禁改 src/app/legacy；」）里两个 token 各判各的。
+_PATHISH_SEGMENT = r"[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-*]+)+"
+_PATHISH_TOKEN_RE = re.compile(_PATHISH_SEGMENT)
+_SCOPE_LIST_NOISE_RE = re.compile(
+    r"(?:allowed|allowedpaths?|allowed_paths?|写范围|[\s、,，;；。：:=＝]|"
+    r"[-*+]|\d+[.)]|[与和或])*",
+    re.IGNORECASE)
+
+_CLASSIFICATION_LABELS = {
+    "write": "显式写域指令",
+    "prohibition": "禁止段",
+    "exemplar": "说明示例",
+    "unclassified": "分型判不准",
+}
+
+
+def _is_pure_scope_list_position(before: str) -> bool:
+    """token 前置文本是「清单纯形态」⇒ token 本身就是授权清单条目。"""
+    stripped = _PATHISH_TOKEN_RE.sub(" ", before)
+    return _SCOPE_LIST_NOISE_RE.fullmatch(stripped) is not None
+
+
+def _is_line_or_code_position_reference(token: str, line: str) -> bool:
+    """token 本身是行号引用，或所在行里被反引号整段包裹 ⇒ 说明性，不作授权。"""
+    if _LINE_REF_TOKEN_RE.match(token):
+        return True
+    return any(match.group(0)[1:-1].strip() == token
+               for match in _BACKTICK_RE.finditer(line))
+
+
+def _classify_path_token(raw_token: str, candidate: str,
+                         line: str, before: str) -> str:
+    """给一个字面路径 token 定性（规则表 B4，按优先级从上往下）。
+
+    raw_token 是段里的原始匹配文本，candidate 是归一后的条目，line 是 token
+    所在行。返回值四类：
+      "write"        ⇒ 授权性提及（显式写域指令 / 清单纯形态行），照旧要求入
+                       allowedPaths；
+      "prohibition"  ⇒ 禁止段里的提及，本就不该要求入 allowedPaths；
+      "exemplar"     ⇒ 说明性示例（语义示例 / 对比向量 / 行号与代码位置引用），
+                       说明文字不是授权；
+      "unclassified" ⇒ 分型判不准 ⇒ fail-open（放行 + 警告），不当授权性提及。
+    """
+    if _is_pure_scope_list_position(before):
+        return "write"  # 清单纯形态：token 就是授权清单本身。
+    if any(pattern.search(line) for pattern in _WRITE_INSTRUCTION_RES):
+        return "write"
+    if any(pattern.search(line) for pattern in _PROHIBITION_RES):
+        return "prohibition"
+    if any(pattern.search(line) for pattern in _EXEMPLAR_RES):
+        return "exemplar"
+    # 行号引用 `x.ts:123`：字面规则只会切出 `:123` 之前的路径部分，所以按
+    # 「行内存在以该 token 开头的行号引用」判，而不是只看 token 本身。
+    for line_match in _LINE_REF_TOKEN_RE.finditer(line):
+        referenced = line_match.group(0)
+        if referenced.startswith(raw_token) or referenced.startswith(candidate):
+            return "exemplar"
+    if _is_line_or_code_position_reference(raw_token, line) or \
+            _is_line_or_code_position_reference(candidate, line):
+        return "exemplar"
+    return "unclassified"
+
+
+def classify_path_tokens(segment: str) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """对一个 allowed 段做字面路径 token 提取与三类分型（规则表 B4）。
+
+    返回 [(归一后 token, 分型, 原始匹配文本), …]（保序、按候选去重）与警告清单：
+      - write        ⇒ 授权性提及，照旧参与覆盖拦截；
+      - prohibition  ⇒ 禁止段提及，跳过（警告留痕）；
+      - exemplar     ⇒ 说明示例，跳过（警告留痕）；
+      - unclassified ⇒ 判不准，fail-open 跳过（警告留痕，绝不静默冤杀）。
+    """
+    tokens: list[tuple[str, str, str]] = []
+    warnings: list[str] = []
+    seen: set[str] = set()
+    value_start = 0
+    key_match = CONSTRAINT_ALLOWED_KEY_PATTERN.search(segment)
+    if key_match is not None:
+        value_start = key_match.end()
+    for match in _CONSTRAINT_LITERAL_PATH_RE.finditer(segment):
+        raw_token = match.group(0)
+        candidate = _normalize_constraint_path(match.group("path"))
+        if candidate is None or candidate in seen:
+            continue
+        seen.add(candidate)
+        line_start = segment.rfind("\n", 0, match.start()) + 1
+        line_end = segment.find("\n", match.end())
+        if line_end == -1:
+            line_end = len(segment)
+        line = segment[line_start:line_end]
+        before = segment[max(line_start, value_start):match.start()]
+        kind = _classify_path_token(raw_token, candidate, line, before)
+        if kind != "write":
+            warnings.append(
+                f"预检 B：allowed 段里的「{candidate}」分型为"
+                f"{_CLASSIFICATION_LABELS[kind]}（非授权性提及）—— "
+                f"不判入 allowedPaths（fail-open 放行）")
+        tokens.append((candidate, kind, raw_token))
+    return tokens, warnings
+
+
+def classify_dir_scoped_directory(match_text: str, directory: str,
+                                  segment: str) -> str:
+    """给 dir-scoped-tests 规则切出的 <目录> 定性（规则表 B4 同一把尺）。
+
+    B2-2「<目录> 下 X 相关测试」本身是显式写域指令句式（授权形态），所以
+    缺省（判不准）按 write 处理，保持既有拦截语义零回退 —— 只有 token 附近
+    明确出现禁止段 / 说明示例触发词时才改判跳过。
+    返回 "write" / "prohibition" / "exemplar"（unclassified 不会出现）。
+    """
+    position = segment.find(match_text)
+    if position == -1:
+        return "write"
+    line_start = segment.rfind("\n", 0, position) + 1
+    line_end = segment.find("\n", position + len(match_text))
+    if line_end == -1:
+        line_end = len(segment)
+    line = segment[line_start:line_end]
+    # 触发词只看匹配短语之前的紧邻窗口（16 字符）：混排行里「例如 X 下 Y 相关
+    # 测试」与「…；另外 X 下 Y 相关测试」要各判各的，整行判会把真实授权误杀。
+    window = line[max(0, position - line_start - 16):position - line_start] + match_text
+    if any(pattern.search(window) for pattern in _PROHIBITION_RES):
+        return "prohibition"
+    if any(pattern.search(window) for pattern in _EXEMPLAR_RES):
+        return "exemplar"
+    return "write"
+
+
 def _normalize_constraint_path(raw: str) -> str | None:
     """把一条解析出来的路径归一成 repo-relative 前缀；认不出返回 None。"""
     text = str(raw).strip().rstrip("；;，,、。 \t")
@@ -760,10 +952,12 @@ def _join_scope(directory: str, suffix: str) -> str | None:
 
 
 def extract_constraint_paths(text: str) -> tuple[list[str], list[str]]:
-    """从 allowed 段里解析出可落到具体路径的条目（规则表 B1/B2）。
+    """从 allowed 段里解析出可落到具体路径的条目（规则表 B1/B2/B4）。
 
     返回 (路径清单, 警告清单)：
-      - 路径清单里每条都是**归一后**的 repo-relative 前缀；
+      - 路径清单里每条都是**归一后**的 repo-relative 前缀，且只含**授权性提及**
+        （分型 write，规则表 B4）：说明示例 / 禁止段 / 判不准的 token 一律不入清单
+        （说明文字不是授权；判不准 fail-open，放行 + 警告）；
       - 解析不出来的写法（认不出目录、认不出指代对象）进警告清单，不静默。
     """
     paths: list[str] = []
@@ -771,16 +965,33 @@ def extract_constraint_paths(text: str) -> tuple[list[str], list[str]]:
     seen: set[str] = set()
     for segment in _constraint_allowed_segments(text):
         literal_dirs: list[str] = []
+        # 规则表 B4：先对本段的字面路径 token 做三类分型 —— 只有显式写域指令
+        # （write）才算授权性提及；其余分型（禁止段 / 说明示例 / 判不准）跳过
+        # 并留警告，绝不静默。
+        classified: dict[str, str] = {}
+        classified_tokens, classified_warnings = classify_path_tokens(segment)
+        warnings.extend(classified_warnings)
+        for candidate, kind, _raw in classified_tokens:
+            classified[candidate] = kind
         for rule_id, pattern in CONSTRAINT_PATH_RULES:
             for match in pattern.finditer(segment):
                 if rule_id == "literal-path":
                     candidate = _normalize_constraint_path(match.group("path"))
                     if candidate is None:
                         continue
+                    if classified.get(candidate, "unclassified") != "write":
+                        continue  # 分型非授权性提及：警告已在 classify_path_tokens 留痕。
                     literal_dirs.append(candidate)
                 elif rule_id == "dir-scoped-tests":
                     directory = _normalize_constraint_path(match.group("dir"))
                     if directory is None:
+                        continue
+                    if classify_dir_scoped_directory(
+                            match.group(0), directory, segment) != "write":
+                        warnings.append(
+                            f"预检 B：allowed 段里的「{match.group(0).strip()}」"
+                            f"分型为非授权性提及（禁止段 / 说明示例）—— "
+                            f"不判入 allowedPaths（fail-open 放行）")
                         continue
                     if _looks_like_file_entry(directory.rsplit("/", 1)[-1]):
                         # 「<文件> 相关测试」不是目录级授权 —— 只当字面路径处理。

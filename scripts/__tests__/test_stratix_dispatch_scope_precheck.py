@@ -14,6 +14,13 @@
   ④ 尾缀 glob 折叠（task_1797464265460_23 · mission_1797461042900_42）：写范围条目的
      `dir/**` / `dir**` / 裸 `**` 折叠为等价裸目录前缀参与覆盖与自洽判定（与 MCP 侧
      isPathPrefix 同一把尺）；其余通配保持字面；报错文案仍原样显示合同条目。
+  ⑤ 路径 token 三类分型（本单 mission_1797464289135_53）：预检 B 只把**授权性提及**
+     当授权 —— ① 显式写域指令（把 X 写进 Y / 落盘到 Z）照旧要求入 allowedPaths
+     （防放水）；② 禁止段（禁改 / 不得写）不提取；③ 说明示例（语义示例 / 对比
+     向量 / 行号与代码位置引用）不提取；判不准 fail-open 放行 + 警告（绝不静默
+     冤杀）。真实误报钉子：mission_1797461042900_42 的 SPEC 说明段「某目录加双星
+     折叠为该目录」折叠语义示例里的 `dir**` / `reports/**` 字面形不再判授权
+     （单元级 + 派单流程级各一条）。
   另：fail-open（识别不了 ⇒ 放行 + 警告）、否定语义、派单流程级「本地拒派且零副作用」。
 """
 import contextlib
@@ -24,6 +31,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 from unittest import mock
+
 
 SCRIPT = Path(__file__).resolve().parents[1] / "stratix-dispatch.py"
 SPEC = importlib.util.spec_from_file_location("stratix_dispatch", SCRIPT)
@@ -62,6 +70,16 @@ def prompt_file(content: str) -> str:
     with handle:
         handle.write(content)
     return handle.name
+
+
+# --- 预检 B 分型（mission_1797464289135_53）的公共样例 ----------------------
+
+# 真实误报句式（SPEC 给定的钉子）：说明段里的折叠语义示例，带路径形 token。
+# （带 allowed： 键 —— 事故里这段就长在 allowed 段里，token 被判授权才整单拒派。）
+MISSION_EXEMPLAR_SAMPLE = (
+    "allowed：折叠语义示例：某目录加双星折叠为该目录"
+    "（`dir**` ⇔ `dir/**`，覆盖 reports/** 同目录子路径与兄弟文件）；\n"
+)
 
 
 def run_assign(argv: list[str], repo_root: str | None = None) -> tuple[int, str, str, bool]:
@@ -463,6 +481,162 @@ def test_suffix_glob_conflict_rejects_before_discover():
         assert reached_discover, "收窄方向（forbidden 落在 allowed 内）不算矛盾，应放行"
     finally:
         os.unlink(spec_file)
+
+
+# --- ⑤ 预检 B 分型（mission_1797464289135_53）：三类路径 token ----------------
+
+def test_exemplar_semantic_sample_is_not_authorization():
+    """③-a 语义示例（例如 / 示例：/ 假设）里的路径形 token 不提取。"""
+    paths, warnings = dispatch.extract_constraint_paths(
+        "allowed：例如 `src/app/task.ts` 就是一个任务入口；\n")
+    assert paths == [], f"语义示例被当授权提取了：{paths}"
+    assert any("src/app/task.ts" in warning for warning in warnings), \
+        f"非授权性提及跳过时没留警告（静默冤杀/静默放行都不行）：{warnings}"
+
+
+def test_exemplar_line_ref_is_not_authorization():
+    """③-b 行号引用 / 反引号代码位置引用里的路径形 token 不提取。"""
+    paths, warnings = dispatch.extract_constraint_paths(
+        "allowed：入口见 src/app/task.ts:123，另一处见 `src/app/task.ts`；\n")
+    assert paths == [], f"行号/代码位置引用被当授权提取了：{paths}"
+    assert warnings, "行号引用跳过时没留警告"
+
+
+def test_exemplar_real_false_positive_sample_is_not_authorization():
+    """③-c 真实误报钉子：mission_1797461042900_42 的 SPEC 说明段（折叠语义示例）。
+
+    原句「某目录加双星折叠为该目录」带 `dir**` / `dir/**` / `reports/**` 字面形，
+    修复前整单拒派；修复后该段是说明文字 ⇒ 不判授权 ⇒ 不拦（且留警告，不静默）。
+    """
+    paths, warnings = dispatch.extract_constraint_paths(MISSION_EXEMPLAR_SAMPLE)
+    assert paths == [], f"折叠语义示例的字面形被当授权提取了：{paths}"
+    assert warnings, "真实误报样例跳过时没留警告"
+
+
+def test_exemplar_false_positive_no_longer_rejects_dispatch():
+    """③-d 派单流程级钉子：brief.constraints 里的折叠语义示例不拦派单（零副作用）。
+
+    镜像 test_case_3_dispatch_layer_rejects_before_assign 的夹具：真实误报样例
+    进 brief.constraints。修复前这段的字面形被判授权 ⇒ 整单拒派（退出码 2）；
+    修复后说明文字不是授权 ⇒ 放行继续派单流程（走到 driver_claim / task_assign），
+    fail-open 警告留痕进 stderr（不许静默）。
+    """
+    mission_status = {
+        "mission": {
+            "id": "mission_demo",
+            "brief": {
+                "requirements": "写折叠语义说明文档。",
+                "acceptance": "不发真实 assign",
+                "deliverables": "无",
+                "constraints": MISSION_EXEMPLAR_SAMPLE,
+            },
+        },
+    }
+    calls: list[str] = []
+
+    def fake_call(base, tool, args, timeout=90):
+        calls.append(tool)
+        if tool == "stratix_mission_status":
+            return mission_status
+        if tool in ("stratix_driver_claim", "stratix_task_assign"):
+            return {}
+        raise RuntimeError(f"UNEXPECTED_CALL:{tool}")
+
+    spec_file = prompt_file("合同正文。\n")
+    stdout, stderr = io.StringIO(), io.StringIO()
+    try:
+        with mock.patch.object(dispatch, "discover", lambda: "local://mcp"):
+            with mock.patch.object(dispatch, "call", fake_call):
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = dispatch.main([
+                        "assign", "--instance", "wsp_test", "--character", "character_test",
+                        "--prompt-file", spec_file, "--mission-id", "mission_demo",
+                        "--allowed-path", "reports/**",
+                        "--verification-command", "npm test",
+                    ])
+        assert code == 0, f"退出码 {code}（预期 0，说明示例不得拒派）；stderr={stderr.getvalue()}"
+        assert "stratix_driver_claim" in calls, f"预检误拦，没走到派单调用：{calls}"
+        assert "stratix_task_assign" in calls, calls
+        captured = stderr.getvalue()
+        assert "说明示例" in captured and "dir" in captured, \
+            f"fail-open 警告没进 stderr（不许静默）：{captured}"
+    finally:
+        os.unlink(spec_file)
+
+
+def test_prohibition_segment_is_not_authorization():
+    """② 禁止段（禁改 / 不得写入）里的路径 token 不提取，只留警告。"""
+    paths, warnings = dispatch.extract_constraint_paths(
+        "allowed：其余一切（禁改 src/hud/screens；不得写入 src/hud/screens/）；\n")
+    assert paths == [], f"禁止段里的路径被当授权提取了：{paths}"
+    assert warnings, "禁止段跳过时没留警告"
+
+
+def test_prohibition_does_not_block_dispatch():
+    """②-b 流程级：禁止段里的提及不算授权缺口 ⇒ 不拦（禁止本就不该要求入白名单）。"""
+    constraints = "allowed：说明：禁改 src/hud/screens；\nforbidden：其余一切；\n"
+    allowed = ["src/hud/task.ts"]
+    violations, warnings = dispatch.precheck_constraint_coverage([constraints], allowed)
+    assert violations == [], f"禁止段提及被当授权缺口拦单了：{violations}"
+    assert warnings, "禁止段跳过时没留警告"
+
+
+def test_write_instruction_still_requires_allowed_paths():
+    """①-a 防放水：显式写域指令（把 X 写进 Y）照旧要求入 allowedPaths。"""
+    constraints = "allowed：把勘误表写进 reports/sac/；\n"
+    violations, _warnings = dispatch.precheck_constraint_coverage([constraints], ["src/app/task.ts"])
+    assert violations, "显式写域指令没拦：allowed 段授权的写盘位置必须入合同写范围"
+    assert any("reports/sac" in entry for entry in violations), violations
+    # 补列后放行（不冤杀）。
+    violations, _ = dispatch.precheck_constraint_coverage([constraints], ["reports/sac"])
+    assert violations == [], violations
+
+
+def test_write_instruction_pure_list_still_requires_allowed_paths():
+    """①-b 防放水：清单纯形态（裸路径条目 / 键值行）照旧是授权，照旧拦截。"""
+    constraints = "allowed：src/app/services/__tests__；\n"
+    violations, _ = dispatch.precheck_constraint_coverage([constraints], ["src/app/task.ts"])
+    assert violations, "清单纯形态授权没拦（放水了）"
+    violations, _ = dispatch.precheck_constraint_coverage([constraints], ["src/app/services/__tests__"])
+    assert violations == [], "补列后应放行"
+
+
+def test_unclassified_token_fails_open_with_warning():
+    """判不准 ⇒ fail-open 放行 + 警告（绝不静默冤杀）。"""
+    paths, warnings = dispatch.extract_constraint_paths(
+        "allowed：补充说明 src/app/unknown-widget.ts 位于主流程；\n")
+    assert paths == [], f"判不准的 token 被当授权提取了：{paths}"
+    assert warnings, "判不准 fail-open 时没留警告（不许静默）"
+
+
+def test_dir_scoped_exemplar_is_not_authorization():
+    """③-e dir-scoped 句式带示例标记 ⇒ 不提取；真实授权句式照旧提取（防误杀）。"""
+    paths, warnings = dispatch.extract_constraint_paths(
+        "allowed：例如 src/hud 下 onboarding 相关测试；\n")
+    assert paths == [], f"示例句式的 dir-scoped 授权被提取了：{paths}"
+    assert warnings, "dir-scoped 示例跳过时没留警告"
+    # 真实授权句式（无示例标记）零回退：照旧提取并拦截。
+    constraints = "allowed：src/hud 下 onboarding 相关测试；\n"
+    violations, _ = dispatch.precheck_constraint_coverage(
+        [constraints], ["src/hud/components/onboarding-tour/onboarding-tour.ts"])
+    assert violations, "真实 dir-scoped 授权句式不再拦截（误杀了）"
+
+
+def test_unclassified_and_dir_scoped_still_cover_together():
+    """混合段：说明示例 + 真实 dir-scoped-tests 授权并存 ⇒ 只提取后者，照旧拦/放。"""
+    constraints = (
+        "allowed：例如 `src/app/task.ts` 是入口；另外 src/hud 下 onboarding 相关测试；\n"
+    )
+    # 合同只有派生的 src/hud/__tests__ 之外的条目 ⇒ 拦（真实授权仍生效）。
+    violations, warnings = dispatch.precheck_constraint_coverage(
+        [constraints], ["src/app/task.ts"])
+    assert violations, "混合段里的真实授权没拦（示例跳过把真实授权也丢了）"
+    assert any("src/hud/__tests__" in entry for entry in violations), violations
+    assert warnings, "混合段里示例 token 跳过时没留警告"
+    # 补列后放行。
+    violations, _ = dispatch.precheck_constraint_coverage(
+        [constraints], ["src/app/task.ts", "src/hud/__tests__"])
+    assert violations == [], violations
 
 
 def main():
