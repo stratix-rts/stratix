@@ -1,11 +1,14 @@
 # 像素宪法（Pixel Constitution）—— 战场像素渲染的成文法
 
-> **状态**：v2（2026-12-16，task_1797423991219_21 增「画风五纪律」条款九~十三；
+> **状态**：v3（2026-12-17，task_1797470972526_41 按 owner 2026-12-15 拍板口径收敛画风五纪律，
+> 增条款十四「已作废与只记方向」；v2 于 2026-12-16 由 task_1797423991219_21 增「画风五纪律」条款九~十三；
 > v1 于 2026-12-14 由 task_1797262065908_56 落仓）
 > **性质**：规范文档 —— 条款的机器可执行形态在 core 常量模块；world 侧门面在
 > [src/world/pixel-constitution.ts](../src/world/pixel-constitution.ts)
 > **配套文档**：[PIXEL-PALETTE.md](PIXEL-PALETTE.md)（主盘 32 色色表 · 场景子盘 · 借鉴清单与许可核验）
 > —— 本文说「纪律」，那篇说「色值与出处」，互为对方的事实源。
+> **入库前过检清单**：[design/task-214/gba-style-checklist.md](design/task-214/gba-style-checklist.md)
+> **开源调研清单**：[design/task-214/oss-research.md](design/task-214/oss-research.md)
 > **权威口径**：[reports/design/task-214/concepts/SYNTHESIS.md](../reports/design/task-214/concepts/SYNTHESIS.md) §4
 > 「表现层基建」第 0 步（:38 像素宪法条、:56 第 0 步清单）；昼夜口径 D7
 > 「昼夜随系统 token 切换」（SYNTHESIS.md:71，owner 2026-12-07 拍板，取代早期「固定夜」提案）。
@@ -155,6 +158,11 @@ src/core/theme/visual-spec.ts:47-55；world 侧只许**引用 + 换算**（门�
 > 这五条是**画风层**的纪律，管「画面长什么样」；条款一~八是**技术层**的纪律，管
 > 「画面怎么被采样与缩放」。两条线的分工：技术层保证像素不糊、不错位；画风层保证
 > 像素**长成同一种画风**。色值表与借鉴清单见 [PIXEL-PALETTE.md](PIXEL-PALETTE.md)。
+>
+> **口径来源**：owner 2026-12-15 拍板（§二十九及更正 + §三十一 + §三十二）——
+> 机器可执行形态在 `PIXEL_DISCIPLINE_TABLE` / `PIXEL_STYLE_DISCIPLINES`
+> （src/core/theme/pixel-constitution.ts）；条目编号 1~5 与本文条款九~十三一一对应。
+> 素材入库前过检清单见 [design/task-214/gba-style-checklist.md](design/task-214/gba-style-checklist.md)。
 
 ### 条款九：调色盘纪律 —— 画面上只有主盘那 32 色
 
@@ -175,30 +183,58 @@ src/core/theme/visual-spec.ts:47-55；world 侧只许**引用 + 换算**（门�
 - 规格常量：`TILE_SPEC`（baseTilePx / subTilePx / autotileSheetPx / buildingFootprintTiles /
   edgeMarginTiles）—— src/core/theme/pixel-palette.ts。
 
-### 条款十一：剪影优先 —— 缩小到 1/4 仍能认出来
+### 条款十一：剪影优先 —— 角色 16~32px 轮廓可读
 
 角色的辨识度由**轮廓**承担，不由细节堆砌承担：先定剪影，再补色与细节；
 剪影认不出时，添多少像素都没用（细节只是噪声）。
 
+**尺寸口径（owner 2026-12-15 拍板，纪律三）**：角色剪影的可读区间是 **16~32px** ——
+低于 16px 轮廓糊成一团，高于 32px 应当靠格子缩放而不是继续堆细节。
+
+- 规格常量：`PIXEL_SILHOUETTE_DISCIPLINE`（minPx / maxPx / readableAtQuarterScale）
+  与判定函数 `isSilhouetteSizeCompliant` —— src/core/theme/pixel-constitution.ts；
+- 既有口径（缩小到 1/4 仍能认出来）与新口径不冲突，一并保留；
 - why 属画风层而非技术层：像素画在低分辨率下「细节」是最贵的东西 ——
   每一笔都要与既有两级明暗协调，剪影则一次定死全局。
 
-### 条款十二：帧数纪律 —— 帧数是定数，不是「看着办」
+### 条款十二：帧数纪律 —— 档位是定数，不是「看着办」
 
-待机 4 帧 @ 8fps（循环）、行走 6 帧 @ 12fps（循环）、施工 4 帧 @ 10fps（一次性）、
-完工 6 帧 @ 12fps（一次性）；**单个动作不超过 8 帧**，超了就是「一段动画塞了两件事」，拆开。
+**档位（owner 2026-12-15 拍板，纪律四）**：**walk 4-6 帧 / idle 2-4 帧**；
+**单个动作不超过 8 帧**，超了就是「一段动画塞了两件事」，拆开。
 
-- 规格常量：`FRAME_SPEC` —— src/core/theme/pixel-palette.ts；
+**现行选档**：待机 4 帧 @ 8fps（循环）、行走 6 帧 @ 12fps（循环）、施工 4 帧 @ 10fps（一次性）、
+完工 6 帧 @ 12fps（一次性）—— 两者分属「档位」与「选档」，由守卫测试钉住选档落在档位内。
+
+- 档位常量：`PIXEL_FRAME_DISCIPLINE`（walk / idle 区间 + maxFramesPerAction）
+  与判定函数 `isFrameCountWithinDiscipline` —— src/core/theme/pixel-constitution.ts；
+- 选档常量：`FRAME_SPEC` —— src/core/theme/pixel-palette.ts；
 - why 一次性动作不许循环：循环播放会让人以为动作没做完（施工 / 完工都在等一个「结束」）。
 
-### 条款十三：Nearest 过滤 —— 代码画出来的纹理同样不许插值
+### 条款十三：导入铁律 —— Nearest/Point 采样 + 关 Mipmap
 
 条款二的 `pixelArt: true` 管的是**渲染器采样**；**代码逐像素画出来的纹理**（canvas / 纹理生成）
 还必须在生成侧显式设最近邻过滤，否则缩放时照样被线性插值糊掉。
 
-- 取值唯一事实源不变：`PIXEL_CONSTITUTION.pixelArt`
+**Mipmap 也要关（owner 2026-12-15 拍板，纪律五）**：小尺寸像素图一旦生成 mipmap，
+缩小采样时硬边缘被混成灰糊 —— 与「Nearest 采样」是同一件事故的两半，故合称「导入铁律」。
+
+- 取值唯一事实源：`PIXEL_CONSTITUTION.pixelArt` / `.mipmap`，纪律形态 `PIXEL_IMPORT_DISCIPLINE`
   —— src/core/theme/pixel-constitution.ts；
-- 既有接线锚点（代码路由纹理的最近邻设置）：src/world/objects/code-fx-layer.ts:279。
+- 既有接线锚点（代码路由纹理的最近邻设置）：src/world/objects/code-fx-layer.ts:279；
+- 现状偏差：仓内渲染配置**尚未见显式 mipmap 关闭接线** —— 常量已立，接线与素材导入流程属另立单。
+
+## 条款十四：已作废与只记方向（如实记账，不假装没有）
+
+owner 2026-12-15 更正与补充决议（机器可执行形态：`PIXEL_CONSTITUTION_RESOLUTIONS`，
+src/core/theme/pixel-constitution.ts）：
+
+1. **240×160 分辨率锚定条：作废** —— web 画布分辨率**维持现状**，宪法不锚定分辨率。
+   作废原因：桌面 Web/Electron 战场按窗口自适应，把 GBA 原生 240×160 写成宪法锚定，
+   等于给一个并不存在的产品形态套分辨率枷锁，还会反过来污染「整数比缩放」的档位推导。
+   旧宪法若曾有此锚定条，已删除；宪法常量里**不留任何分辨率字段**（守卫测试断言）。
+2. **伪 3D sprite stacking：只记方向** —— 纳入「配方技法」方向（多层图块按配方叠出
+   伪 3D 体量，与现有建筑合成器六层模型同构）；**本轮只记录方向，不做实现**
+   （实现牵动建筑合成器与烘焙管线，属另立单）。
 
 ---
 
@@ -229,6 +265,12 @@ src/core/theme/visual-spec.ts:47-55；world 侧只许**引用 + 换算**（门�
     且循环会让人以为没干完（条款十二）。
 13. **代码纹理忘了最近邻**：canvas 逐像素画完后不设最近邻过滤就上屏 ——
     渲染器开关管不到它，缩放时照样被插值糊掉（条款十三）。
+14. **开了 Mipmap**：给小尺寸像素图开了 mipmap —— 缩小采样时硬边缘被混成灰糊
+    （条款十三导入铁律；`PIXEL_CONSTITUTION.mipmap` 恒为 false）。
+15. **剪影超尺寸**：角色画到 33px 以上还靠加细节撑辨识度 —— 超出 16~32px 区间
+    就该靠格子缩放（条款十一；`isSilhouetteSizeCompliant`）。
+16. **帧数超档位**：walk 做到 7 帧、idle 做到 5 帧 —— 档位是 4-6 / 2-4，
+    超档说明一段动画塞了两件事（条款十二；`isFrameCountWithinDiscipline`）。
 
 ---
 
@@ -236,5 +278,8 @@ src/core/theme/visual-spec.ts:47-55；world 侧只许**引用 + 换算**（门�
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| v3 | 2026-12-17 | 按 owner 2026-12-15 拍板口径收敛画风五纪律（剪影 16~32px / walk 4-6 · idle 2-4 档位 /
+       导入铁律加「关 Mipmap」）；增条款十四（240×160 锚定作废 · 伪 3D sprite stacking 只记方向）与违宪示例 14~16；
+       互链入库前过检清单与开源调研清单（task_1797470972526_41） |
 | v2 | 2026-12-16 | 增「画风五纪律」（条款九~十三：调色盘纪律 / 图块化构成 / 剪影优先 / 帧数纪律 / Nearest 过滤）+ 对应违宪示例 8~13；互链 PIXEL-PALETTE.md（task_1797423991219_21） |
 | v1 | 2026-12-14 | 新建（task_1797262065908_56）：SYNTHESIS §4 第 0 步尾欠落仓 —— 八条条款 + 违宪示例 + 现状代码锚点；配套 world 侧常量门面 src/world/pixel-constitution.ts 与守卫测试 src/world/__tests__/pixel-constitution.test.ts |
