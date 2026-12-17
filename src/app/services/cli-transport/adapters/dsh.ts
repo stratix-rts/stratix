@@ -41,6 +41,15 @@
  *   - 本 adapter 的 `--patch` 覆盖层由 dsh-endpoint.ts 渲染、dsh-endpoint-patch-node.ts 落盘
  *     （**本文件只做纯拼参** —— 文件 IO 在 prepare 钩子里走那个单独的 IO 模块）。
  *
+ * ============ 凭据来源：SecretRef（@since task_1797532214727_9 · AGENT-COMPAT §8 P1-2）============
+ *   端点的 `apiKeyEnv` 现在可以是 SecretRef（`env` / `file` / `exec` / `store`）：
+ *     - `env` 形状与旧字符串形状**逐字等价**（值由 dsh 自己从继承的环境读 ⇒ 本文件零改动）；
+ *     - `file` / `exec` / `store` 三类：值不在进程环境里 ⇒ **prepare 钩子**里解析出来，
+ *       再**只**注入子进程环境（通道名 = 端点的 `apiKeyEnv`）。
+ *   why 注入只走环境：dsh 的凭据面只有环境变量这一条；值进 argv 会进 ps / 审计日志 ⇒ 硬红线不许。
+ *   why 失败就抛：抛 ⇒ runtime 报 error{code:'spawn_failed'}（准备阶段失败）——
+ *     **能力缺失（store 后端没注册）也要说出来**，不许静默降级成「没有凭据就裸跑」。
+ *
  * ============ 上游限流（@since mission_1796622577507_9，2026-12-07 13:46 真机事故）============
  *   - 事故：端点 = OpenAI 兼容网关 → MiniMax Token Plan，额度耗尽时 dsh 0.2.2-rc.5 报
  *       `turn_end reason.kind=error`，`reason.error.message` =
@@ -64,6 +73,11 @@
 import os from 'os';
 import path from 'path';
 
+import {
+  resolveSecretRefNode,
+  type SecretRef,
+  type SecretRefResolution,
+} from '../../secretref';
 import {
   DSH_ENDPOINT_PATCH_FILE,
   type DshModelEndpoint,
@@ -140,6 +154,17 @@ export interface DshAdapterOptions {
   readonly dshPatchDir?: string;
   /** mise global node 的 bin 目录解析口；缺省读 installs/node/global，测试可注入固定目录。 */
   readonly resolveGlobalNodeBinDir?: () => string;
+  /**
+   * **凭据解析口**（@since task_1797532214727_9 · AGENT-COMPAT §8 P1-2）——
+   *   把端点里的 SecretRef（`file` / `exec` / `store`）解析成值。
+   *
+   * 缺省 = 生产实现（secretref/node.ts：读盘 / 跑命令 / 走后端注册表）；
+   *   单测注入假实现 —— 测试**不真读用户凭据**。
+   *
+   * 口径：解析出来的值**只**进子进程环境（通道名 = 端点的 `apiKeyEnv`）——
+   *   不进 argv、不进日志、不进回执、不进事件序列化。
+   */
+  readonly resolveSecret?: (ref: SecretRef) => Promise<SecretRefResolution>;
 }
 
 
@@ -415,10 +440,28 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
     async prepare(spawnOptions: SpawnOptions): Promise<SpawnOptions> {
       // 模型端点覆盖层（@since task_219）与 mise global node 的 IO 都放在 prepare；
       //   纯解析仍留在 dsh-endpoint.ts。失败 ⇒ runtime 报 error{code:'spawn_failed'}，绝不假成功。
-      if (options.dshModelEndpoint) {
-        await ensureDshEndpointPatch({ patchDir, endpoint: options.dshModelEndpoint });
+      const endpoint = options.dshModelEndpoint;
+      if (endpoint) {
+        await ensureDshEndpointPatch({ patchDir, endpoint });
       }
       const env = { ...(options.env ?? {}), ...(spawnOptions.env ?? {}) };
+      // —— 凭据注入（@since task_1797532214727_9 · AGENT-COMPAT §8 P1-2）——
+      //   `file` / `exec` / `store` 三类来源：值不在进程环境里 ⇒ Stratix 必须自己取出来，
+      //   再**只**送到子进程环境（通道名 = endpoint.apiKeyEnv）。
+      //   why 在 prepare 而不是 buildArgs：buildArgs 的产物是 argv（会进 ps / 审计日志）
+      //     ⇒ 凭据值进 argv 就是泄密（硬红线）。
+      //   why 失败就抛：抛 ⇒ runtime 报 error{code:'spawn_failed'}（准备阶段失败），
+      //     **不假装成功**、**不静默降级**（能力缺失也要说出来）。
+      const secretRef = endpoint?.apiKeySecret;
+      if (secretRef && endpoint) {
+        const resolve = options.resolveSecret ?? resolveSecretRefNode;
+        const resolved = await resolve(secretRef);
+        if (!resolved.ok) {
+          // 文案里只有结构化错误码与规则，**没有凭据值**。
+          throw new Error(`凭据解析失败（${resolved.error.code}）：${resolved.error.message}`);
+        }
+        env[endpoint.apiKeyEnv] = resolved.value;
+      }
       if (spawnOptions.executionEnvironment !== undefined) {
         // 任务 worktree 的 .mise.toml 可以钉住另一个 node；dsh 的包装脚本只认 mise global。
         // global bin 必须排在任务 PATH 前面，同时保留原 PATH 供 npx / git 等其余工具解析。
