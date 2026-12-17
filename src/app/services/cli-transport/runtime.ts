@@ -1860,7 +1860,8 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
             logger(
               `[cli-transport] idle 豁免到顶：任务工作区 ${workspace.path} 的提交 ${gitActivity.head} ` +
                 `已陈旧（累计静默 ${Math.round(silenceMs)}ms ≥ 预算 ${silenceBudgetMs}ms，` +
-                `${IDLE_EXEMPTION_SILENCE_FACTOR} × idleTimeoutMs），按真静默收尸`
+                `${IDLE_EXEMPTION_SILENCE_FACTOR} × idleTimeoutMs）—— 转入探活裁决` +
+                `（此处不杀：判死与否由下方探活结论裁决）`
             );
           }
           // 本次观察到的 HEAD 就是最新的锚（没动也一样 —— 锚要反映「最新已知提交」）。
