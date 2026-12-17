@@ -724,6 +724,16 @@ export const REMOTE_STOP_NO_SESSION_NOTE =
  */
 type StderrRateLimitEvent = Extract<TransportEvent, { readonly type: 'error' }>;
 
+/**
+ * 车道画像解析口的**签名**（@since task_1797493732943_7 · 车道画像）。
+ *
+ * 入参是 prepare **之前**的原始 {@link SpawnOptions}（车道成员判定三要素
+ *   agentKind / model / characterId 都在上面）；出参是车道级豁免顺延总时长预算
+ *   （`LaneRule.idleExemptionBudgetMs`），没命中车道 ⇒ undefined（= 常量缺省）。
+ * 本类型住在 runtime.ts（本文件），**不**往 transport.ts 加 —— 那是本单禁写文件。
+ */
+export type LaneIdleProfileResolver = (options: SpawnOptions) => number | undefined;
+
 /** runtime 依赖。 */
 export interface CliTransportDeps {
   /** 子进程工厂（真实实现 node-process.ts；单测注入假工厂）。 */
@@ -763,6 +773,25 @@ export interface CliTransportDeps {
    * 生产装配传 {@link ./proc-activity.ts} 的 createProcChildProcessActivityProbe（Linux 本机）。
    */
   readonly childProcessActivityProbe?: ChildProcessActivityProbe;
+  /**
+   * 车道画像解析口（@since task_1797493732943_7 · 车道画像）—— 问「这一轮 spawn 属于哪条车道，
+   *   车道给多少**豁免顺延总时长预算**」。空闲看门狗强收豁免时用它替代常量缺省
+   *   （`idleWindowMs × IDLE_EXEMPTION_MAX_DEFERRAL_FACTOR`）。
+   *
+   * why 走 deps 注入而不是 SpawnOptions 新键：SpawnOptions 定义在 transport.ts
+   *   （本单禁写文件），且既有守卫对 options 形状有钉死断言 —— 多余键会被逐键
+   *   `toEqual` 断言抓出来（task-service-lane.test.ts 夹具口径）。车道成员判定要的
+   *   「agentKind / model / characterId」三要素在 prepare **之前**的原始 options 上就有
+   *   ⇒ 上层按同一份 options 查车道表，命中 ⇒ 给预算；没命中 / 没注入 ⇒ undefined
+   *   ⇒ 常量缺省，**逐字节不变**。
+   *
+   * 口径（红线不松）：本口**只**换「顺延总时长预算」这一条封顶 —— 连豁次数上限
+   *   （{@link IDLE_EXEMPTION_MAX_CONSECUTIVE}）、探活分级口径、双条件判死全部不动；
+   *   预算到顶必杀（`idle_timeout`），判死语义只收紧面不改宽。
+   *   钩子抛错按「车道没画像」处理（回落常量缺省，fail closed 的镜像 —— 探测是放宽面，
+   *   它坏了绝不能把误杀放跑，也不许把看门狗带崩）。
+   */
+  readonly laneIdleProfileFor?: LaneIdleProfileResolver;
   /**
    * 工作区 git 提交活性探测口（@since task_1797277180972_7）：空闲看门狗判死**之前**问一次
    *   「挂载任务工作区的 HEAD 是不是已经不是派单基点了？」—— 是 ⇒ worker 在静默期里
@@ -1318,6 +1347,23 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
      */
     let idleEverArmed = false;
     let idleTimerFired = false;
+    /**
+     * 车道画像的**豁免顺延总时长预算**（@since task_1797493732943_7）—— 车道可配的
+     *   绝对时长封顶（`LaneRule.idleExemptionBudgetMs`）。null = 本轮没有车道画像 ⇒
+     *   **缺省体制**（既有豁免封顶逐字不动：静默预算 + 连豁上限 + 顺延系数）；
+     *   非 null = **车道体制**（唯一封顶 = 顺延总时长预算，到顶必杀 —— 见 onIdleDeadline）。
+     * 取一次钉死（spawn 时）：车道表是服务级静态配置，同一轮 spawn 中途不许漂移。
+     */
+    let laneIdleExemptionBudgetMs: number | null = null;
+    try {
+      const profile = deps.laneIdleProfileFor?.(options);
+      if (profile !== undefined && profile !== null && Number.isFinite(profile) && profile > 0) {
+        laneIdleExemptionBudgetMs = profile;
+      }
+    } catch (error) {
+      // 钩子坏了按「没有车道画像」处理（回落常量缺省）—— 不许把 spawn 链带崩。
+      logger(`[cli-transport] 车道画像解析失败（按无画像处理，豁免预算走常量缺省）：${describe(error)}`);
+    }
     let lastText: string | null = null;
     let sessionId: string | null = effective.sessionId ?? null;
     /**
@@ -1868,40 +1914,74 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         // —— 探活活着 ⇒ 静默不等于挂死 ⇒ 顺延 ——
         //   （R2 的活子进程与新的探活判活共用这一段：同一套豁免记账、同一个上限）
         const silenceMs = lastOutputAt === null ? 0 : Date.now() - lastOutputAt;
-        const silenceBudgetMs = idleWindowMs * IDLE_EXEMPTION_SILENCE_FACTOR;
-        if (silenceMs >= silenceBudgetMs) {
-          logger(
-            `[cli-transport] idle 豁免到顶：主进程 ${pid} 静默累计 ` +
-              `${Math.round(silenceMs)}ms ≥ 预算 ${silenceBudgetMs}ms` +
-              `（${IDLE_EXEMPTION_SILENCE_FACTOR} × idleTimeoutMs），` +
-              `探活仍判活（${formatLivenessAssessment(liveness)}）但不再顺延，按真静默收尸`
-          );
-          reportIdleCheck('kill', liveness);
-          terminate('idle_timeout');
-          return;
-        }
-        // —— 豁免顺延上限（@since task_1797427668153_26 · R2 返修）——
-        //   连续豁免次数 / 顺延总时长，任一到顶就**强收**（取更严者）。
-        //   R2 口径：只在**分级快照**上生效（graded）—— 分级缺席 ⇒ 沿用既有口径（既有守卫逐字不变）。
-        //   探活口径（②/③判活）：**恒生效** —— 探活豁免也不许无限续（防永久悬死）。
         const deferralMs = idleDeferralStartedAt === null ? 0 : Date.now() - idleDeferralStartedAt;
-        const deferralBudgetMs = idleWindowMs * IDLE_EXEMPTION_MAX_DEFERRAL_FACTOR;
-        const capApplies = graded || liveness.aliveBy !== 'process-tree';
-        if (
-          capApplies &&
-          (idleExemptStreak >= IDLE_EXEMPTION_MAX_CONSECUTIVE ||
-            deferralMs >= deferralBudgetMs)
-        ) {
-          logger(
-            `[cli-transport] idle 豁免到顶：主进程 ${pid} 连续豁免 ${idleExemptStreak} 次` +
-              `（上限 ${IDLE_EXEMPTION_MAX_CONSECUTIVE}）` +
-              `／顺延总时长 ${Math.round(deferralMs)}ms（上限 ${deferralBudgetMs}ms = ` +
-              `${IDLE_EXEMPTION_MAX_DEFERRAL_FACTOR} × idleTimeoutMs）—— 不再顺延，按真静默收尸`
-          );
-          reportIdleCheck('kill', liveness);
-          terminate('idle_timeout');
-          return;
+        /**
+         * 豁免封顶的**两种体制**（@since task_1797493732943_7 · 车道画像）：
+         *   - **缺省体制**（没命中车道画像）：既有封顶逐字不动 —— 静默预算
+         *     （{@link IDLE_EXEMPTION_SILENCE_FACTOR} × 窗口）+ 豁免顺延上限
+         *     （连豁 {@link IDLE_EXEMPTION_MAX_CONSECUTIVE} 次 / 顺延
+         *     {@link IDLE_EXEMPTION_MAX_DEFERRAL_FACTOR} × 窗口，取先到者）；
+         *   - **车道体制**（deps.laneIdleProfileFor 命中，给了 idleExemptionBudgetMs）：
+         *     只剩「顺延总时长 ≥ 车道预算」这一条封顶 —— 连豁次数与静默预算都**不在**
+         *     车道体制内生效（否则第 3 拍 / 4×窗先到，车道预算永远轮不到 —— 六连死正是
+         *     死在这里：探活判 dead 时第 3 拍强收先于任何时长预算）。
+         *     红线不松的三条依据：① 预算到顶**必杀**（idle_timeout —— 判死只推迟不取消，
+         *     杀的能力从不让渡）；② 预算是**车道画像**（按车道实证配置，只在命中车道的
+         *     spawn 生效；流式通道键缺省 ⇒ 缺省体制逐字不变）；③ 探活分级口径、
+         *     双条件判死、冷启动宽限记账全部逐字不动。
+         */
+        if (laneIdleExemptionBudgetMs !== null) {
+          // —— 车道体制：唯一封顶 = 顺延总时长预算（到顶必杀）——
+          if (deferralMs >= laneIdleExemptionBudgetMs) {
+            logger(
+              `[cli-transport] idle 车道豁免预算到顶：主进程 ${pid} 顺延总时长 ` +
+                `${Math.round(deferralMs)}ms ≥ 车道预算 ${laneIdleExemptionBudgetMs}ms ` +
+                `（探活 ${formatLivenessAssessment(liveness)}）—— 不再顺延，按真静默收尸`
+            );
+            reportIdleCheck('kill', liveness);
+            terminate('idle_timeout');
+            return;
+          }
+        } else {
+          // —— 缺省体制（本单之前的口径逐字保留）——
+          const silenceBudgetMs = idleWindowMs * IDLE_EXEMPTION_SILENCE_FACTOR;
+          if (silenceMs >= silenceBudgetMs) {
+            logger(
+              `[cli-transport] idle 豁免到顶：主进程 ${pid} 静默累计 ` +
+                `${Math.round(silenceMs)}ms ≥ 预算 ${silenceBudgetMs}ms` +
+                `（${IDLE_EXEMPTION_SILENCE_FACTOR} × idleTimeoutMs），` +
+                `探活仍判活（${formatLivenessAssessment(liveness)}）但不再顺延，按真静默收尸`
+            );
+            reportIdleCheck('kill', liveness);
+            terminate('idle_timeout');
+            return;
+          }
+          // —— 豁免顺延上限（@since task_1797427668153_26 · R2 返修）——
+          //   连续豁免次数 / 顺延总时长，任一到顶就**强收**（取更严者）。
+          //   R2 口径：只在**分级快照**上生效（graded）—— 分级缺席 ⇒ 沿用既有口径（既有守卫逐字不变）。
+          //   探活口径（②/③判活）：**恒生效** —— 探活豁免也不许无限续（防永久悬死）。
+          const deferralBudgetMs = idleWindowMs * IDLE_EXEMPTION_MAX_DEFERRAL_FACTOR;
+          const capApplies = graded || liveness.aliveBy !== 'process-tree';
+          if (
+            capApplies &&
+            (idleExemptStreak >= IDLE_EXEMPTION_MAX_CONSECUTIVE ||
+              deferralMs >= deferralBudgetMs)
+          ) {
+            logger(
+              `[cli-transport] idle 豁免到顶：主进程 ${pid} 连续豁免 ${idleExemptStreak} 次` +
+                `（上限 ${IDLE_EXEMPTION_MAX_CONSECUTIVE}）` +
+                `／顺延总时长 ${Math.round(deferralMs)}ms（上限 ${deferralBudgetMs}ms = ` +
+                `${IDLE_EXEMPTION_MAX_DEFERRAL_FACTOR} × idleTimeoutMs）—— 不再顺延，按真静默收尸`
+            );
+            reportIdleCheck('kill', liveness);
+            terminate('idle_timeout');
+            return;
+          }
         }
+        // 两体制日志共用的「预算」展示值：缺省 = 静默预算（4 × 窗口）；车道体制 = 车道豁免预算
+        //   （**只是显示口径**，不参与裁决 —— 裁决封顶在上面两条里已经各自定完）。
+        const displayBudgetMs =
+          laneIdleExemptionBudgetMs ?? idleWindowMs * IDLE_EXEMPTION_SILENCE_FACTOR;
         // 顺延记账：连续次数 +1；顺延起点（第一拍豁免的时刻）定下来。
         idleExemptStreak += 1;
         if (idleDeferralStartedAt === null) idleDeferralStartedAt = Date.now();
@@ -1909,14 +1989,14 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           logger(
             `[cli-transport] idle ${effective.idleTimeoutMs}ms 到点：主进程 ${pid} 仍有 ` +
               `${evidenceChildren} 个活跃子进程（子代理还在干活），顺延等待 ` +
-              `（累计静默 ${Math.round(silenceMs)}ms / 预算 ${silenceBudgetMs}ms；` +
+              `（累计静默 ${Math.round(silenceMs)}ms / 预算 ${displayBudgetMs}ms；` +
               `连续豁免 ${idleExemptStreak}/${IDLE_EXEMPTION_MAX_CONSECUTIVE}）`
           );
         } else {
           logger(
             `[cli-transport] idle ${effective.idleTimeoutMs}ms 到点：输出静默但探活判定会话仍活着` +
               `（${formatLivenessAssessment(liveness)}）—— 豁免顺延` +
-              `（累计静默 ${Math.round(silenceMs)}ms / 预算 ${silenceBudgetMs}ms；` +
+              `（累计静默 ${Math.round(silenceMs)}ms / 预算 ${displayBudgetMs}ms；` +
               `连续豁免 ${idleExemptStreak}/${IDLE_EXEMPTION_MAX_CONSECUTIVE}）`
           );
         }
