@@ -152,6 +152,7 @@ import {
   type SteerDeliveryOutcome,
 } from '../../../app/services/task-service';
 import { prepareWorktreeIgnoredFiles } from '../../../app/services/task-workspace-lifecycle-node';
+import { deriveDefaultWiringScopePaths } from '../../../core/dispatch';
 import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
 import {
   DEFAULT_EXTERNAL_TASK_DRIVER,
@@ -517,6 +518,18 @@ function requiredDelivery(args: Readonly<Record<string, unknown>>) {
   } catch (error) {
     throw new McpToolError('invalid_arguments', error instanceof Error ? error.message : String(error), {
       hint: '路径只接受非空 repo-relative POSIX 文件/目录前缀；仅 dir/** 会展开为 dir，其它 * 或 ? 形态拒收；禁止绝对路径、..、反斜杠和 .git',
+    });
+  }
+  // 组合根接线缺省写域（@since task_1797513034002_65）：派单时装配进生效 allowed_paths。
+  // why 在**合同装配**这一步做（不是门禁面开后门）：缺的是「合同面少列了接线常客」，
+  //   补在合同面 ⇒ G2 判的还是同一份清单、同一把尺；门禁的 forbidden 优先与越界判死逐字不动。
+  // 幂等 + forbidden 压制优先由 deriveDefaultWiringScopePaths 保证（显式已盖住的不重复补、
+  //   forbidden 盖住或落在其内的不补 —— 补进去会让合同自相矛盾，自洽预检会直接拒收）。
+  const wiringDefaults = deriveDefaultWiringScopePaths(delivery.allowedPaths, delivery.forbiddenPaths);
+  if (wiringDefaults.length > 0) {
+    delivery = normalizeTaskDeliveryContract({
+      ...delivery,
+      allowedPaths: [...delivery.allowedPaths, ...wiringDefaults],
     });
   }
   // 自洽预检（mission_1797119057482_6）：放在归一**之后**判 —— 归一后的路径
@@ -1271,6 +1284,7 @@ export const taskAssignTool: ToolSpec = {
     'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；超额以 output_budget_exceeded 失败。',
     'workspace 必填并声明隔离工作区：base_ref 缺省 HEAD，branch 缺省 stratix/<task_id>；Stratix 创建 git worktree 并以其为 agent cwd。',
     'allowedPaths（非空）与 verificationCommands（非空）必填，forbiddenPaths 可缺省 []：它们是持久化交付合同，不是提示词建议。写范围路径使用纯前缀；唯一的 glob 例外是 dir/**，归一化时展开为等价前缀 dir，其它含 * 或 ? 的形态均 invalid_arguments 拒收并点名原条目。',
+    '组合根接线缺省写域：合同面缺省放行一组「接线常客」文件（渲染/Electron 组合根、网关组合根、服务启动与任务执行接线、MCP 工具注册与端口类型）—— 显式清单已盖住的不重复追加，forbidden 盖住（或落在其内）的不放行（forbidden 压制优先），其余按普通路径前缀授权：门禁的 forbidden 优先与越界判死语义一字不动。',
     '派单前写范围自洽预检：任一 allowedPaths 条目等于某条 forbiddenPaths、或落在其路径段前缀之下（src/a/b 压住 src/a/b/c，但不压住 src/a/bc），直接 invalid_arguments 零副作用拒收（不建单、不建工作区、不占角色），message 与 details 点名「哪一条 allowed 被哪一条 forbidden 压住」。forbidden 落在 allowed 之内（收窄写范围）不算矛盾，照旧受理。',
     '带 mission_id 时另做交付路径预检：只从该编组 brief.deliverables（**有效值** —— 世界态建单值 ⊕ stratix_mission_update 改过的那几段）提取保守可识别的 repo-relative 文件与目录 token，**按读 / 写意图分档**：读语义上下文（先读 / 只读 / 仅读 / 阅读 / 查阅 / 参考 / 参照 / 术语按 / 遵循 / 依照 / 比照，或显式 readPaths 段）里的路径**不判写授权**；只逐条检查**写语义**那部分是否被 allowedPaths 路径段前缀覆盖 —— 未覆盖即 invalid_arguments 零副作用拒派并点名漏列条目（details.readDeliverables 如实列出被分开记账的读语义路径），不扫描 requirements / acceptance。',
     '读语义路径**不是**写授权：它们只被分开记账，不会被并进 allowedPaths —— G2 交付审计的裁决口径逐字不变（真写那些路径照样判 write_scope_violation）。',

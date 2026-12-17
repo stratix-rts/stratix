@@ -15,6 +15,7 @@ import {
   selectPullCandidates,
   type PullCandidateContext,
 } from '../claim';
+import { DEFAULT_WIRING_SCOPE_PATHS } from '../../dispatch/delivery-contract';
 import { createQueuedTask } from '../machine';
 import type { WakeTicketHold } from '../wake-ticket';
 import {
@@ -171,6 +172,16 @@ describe('写范围前缀重叠 pullWriteScopesOverlap（DESIGN §9.1）', () =>
 
   test('路径归一：允许写在合同里的写法与交付门禁同一个归一（尾斜杠 / 首尾空白）', () => {
     expect(pullWriteScopesOverlap(contract([' src/app/ ']), contract(['src/app/a.ts']))).toBe(true);
+  });
+
+  test('组合根接线缺省白名单是**共享授权**：不参与排他判定（否则所有任务互相排除，队列瘫掉）', () => {
+    const wiring = [...DEFAULT_WIRING_SCOPE_PATHS];
+    // 两份显式范围互不相干、只共享同一份接线缺省 ⇒ 不算重叠（认领面不会全量排除）。
+    expect(pullWriteScopesOverlap(contract(['src/app'], wiring), contract(['src/hud'], wiring))).toBe(false);
+    // 显式范围真的撞上时照旧排他（排他判定本身没被放松）。
+    expect(pullWriteScopesOverlap(contract(['src/app'], wiring), contract(['src/app/services'], wiring))).toBe(true);
+    // 合同的写范围只有缺省条目 ⇒ 没有排他范围 ⇒ 不排他。
+    expect(pullWriteScopesOverlap(contract(wiring), contract(['src/hud'], wiring))).toBe(false);
   });
 
   test('归一失败（绝对路径 / .. / 空 allowedPaths）⇒ 说不清边界，保守按重叠算', () => {

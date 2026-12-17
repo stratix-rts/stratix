@@ -24,6 +24,7 @@ import os from 'os';
 import path from 'path';
 
 import { emitCommand } from '../../../../core/bus';
+import { DEFAULT_WIRING_SCOPE_PATHS } from '../../../../core/dispatch';
 import { createCoreRuntime } from '../../../../core/runtime';
 import { createStore, type CoreStore } from '../../../../core/store';
 import type { HudCommand, WorldState } from '../../../../core/types';
@@ -31,6 +32,22 @@ import { createCoreMcpHost } from '../../context';
 import { McpToolError } from '../../envelope';
 import type { McpHost, ToolCallResult } from '../../types';
 import { taskAssignTool } from '../task';
+
+/**
+ * 生效写范围 = 显式条目 + **未被显式盖住**的组合根接线缺省条目（@since task_1797513034002_65）。
+ *
+ * why 要按「未被显式盖住」筛：显式清单里已有条目盖住某条缺省条目时不再重复追加（幂等）。
+ */
+function effectiveAllowedPaths(explicit: readonly string[]): string[] {
+  const covers = (prefix: string, target: string): boolean =>
+    prefix === target || target.startsWith(`${prefix}/`);
+  return [
+    ...explicit,
+    ...DEFAULT_WIRING_SCOPE_PATHS.filter(
+      (entry) => !explicit.some((prefix) => covers(prefix, entry)),
+    ),
+  ];
+}
 
 // __tests__ → tools → mcp → stratix-gateway → src → 仓根
 const REPO_ROOT = path.resolve(__dirname, '../../../../..');
@@ -232,7 +249,8 @@ describe('派单前写范围自洽预检', () => {
     };
     expect(envelope.ok).toBe(true);
     expect(envelope.data.task_id).toMatch(/^task_/);
-    expect(envelope.data.workspace.allowed_paths).toEqual(['src/a/b']);
+    // 生效写范围 = 显式条目 + 组合根接线缺省条目（@since task_1797513034002_65）。
+    expect(envelope.data.workspace.allowed_paths).toEqual(effectiveAllowedPaths(['src/a/b']));
     expect(envelope.data.workspace.forbidden_paths).toEqual(['src/a/bc']);
     expect(store.getState().tasks ?? []).toHaveLength(1);
   });
@@ -303,7 +321,8 @@ describe('派单前写范围自洽预检', () => {
     };
     expect(envelope.ok).toBe(true);
     expect(envelope.data.task_id).toMatch(/^task_/);
-    expect(envelope.data.workspace.allowed_paths).toEqual(['src/app']);
+    // 生效写范围 = 显式条目 + 组合根接线缺省条目（@since task_1797513034002_65）。
+    expect(envelope.data.workspace.allowed_paths).toEqual(effectiveAllowedPaths(['src/app']));
     expect(envelope.data.workspace.forbidden_paths).toEqual([]);
     expect(store.getState().tasks ?? []).toHaveLength(1);
   });
@@ -327,7 +346,7 @@ describe('派单前写范围自洽预检', () => {
       'retain',
       'verification_commands',
     ]);
-    expect(envelope.data.workspace.allowed_paths).toEqual(['src/app', 'scripts/tool.py']);
+    expect(envelope.data.workspace.allowed_paths).toEqual(effectiveAllowedPaths(['src/app', 'scripts/tool.py']));
     expect(envelope.data.workspace.forbidden_paths).toEqual(['src/app/forbidden.ts']);
     expect(store.getState().tasks ?? []).toHaveLength(1);
   });

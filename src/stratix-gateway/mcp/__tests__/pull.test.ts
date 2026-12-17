@@ -47,6 +47,7 @@ import type {
 } from '../../../app/services/task-workspace-lifecycle';
 import { Database } from '../../../stratix-database/sqlite-adapter';
 import { emitCommand, resetBus } from '../../../core/bus';
+import { DEFAULT_WIRING_SCOPE_PATHS } from '../../../core/dispatch';
 import type { CopilotEventPacket } from '../../../core/needs-you/event-packet';
 import { createLabelValidator } from '../../service/label-ports';
 import { createCoreRuntime } from '../../../core/runtime';
@@ -106,6 +107,24 @@ const DRIVER = DEFAULT_EXTERNAL_TASK_DRIVER;
 let BASE = 0;
 /** 失败信封不带 details 时的键（没有 details 这个键；信封的键序不是契约，按字典序比）。 */
 const FOUR_KEYS = ['code', 'hint', 'message', 'retryable'];
+
+/**
+ * 生效写范围 = 显式条目 + **未被显式盖住**的组合根接线缺省条目（@since task_1797513034002_65）。
+ *
+ * why 要按「未被显式盖住」筛：显式清单里已有条目盖住某条缺省条目时不再重复追加
+ *   （幂等；显式清单保序在先，缺的补在后面）—— 例如显式写了 `src/app`，
+ *   `src/app/main/main-entry.ts` 已被盖住，就不必再补一遍。
+ */
+function effectiveAllowedPaths(explicit: readonly string[]): string[] {
+  const covers = (prefix: string, target: string): boolean =>
+    prefix === target || target.startsWith(`${prefix}/`);
+  return [
+    ...explicit,
+    ...DEFAULT_WIRING_SCOPE_PATHS.filter(
+      (entry) => !explicit.some((prefix) => covers(prefix, entry)),
+    ),
+  ];
+}
 
 /**
  * 方言层把**错误文案里的内部键名**改写成驼峰（对外只认驼峰）—— 期望值按同一口径改写。
@@ -609,7 +628,8 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
       pipeline: { stage: 'queued', attempts: 0 },
       workspace: {
         base_ref: 'origin/dev',
-        allowed_paths: ['src/app', 'scripts/tool.py'],
+        // 生效写范围 = 显式条目 + 组合根接线缺省条目（@since task_1797513034002_65）。
+        allowed_paths: effectiveAllowedPaths(['src/app', 'scripts/tool.py']),
         forbidden_paths: ['src/app/secret.ts'],
         verification_commands: ['npm test', 'npm run typecheck'],
       },
@@ -640,7 +660,11 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
       poolHint: ['plan-b'],
       driver: DRIVER,
       pipeline: { stage: 'queued', attempts: 0 },
-      workspace: { baseRef: 'origin/dev', delivery },
+      // 生效写范围 = 显式条目 + 组合根接线缺省条目（@since task_1797513034002_65）。
+      workspace: {
+        baseRef: 'origin/dev',
+        delivery: { ...delivery, allowedPaths: effectiveAllowedPaths(delivery.allowedPaths) },
+      },
       timeoutMs: 1_800_000,
       idleTimeoutMs: 180_000,
     });
@@ -684,7 +708,8 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
       pipeline: { stage: 'queued', attempts: 0 },
       workspace: {
         base_ref: 'origin/master',
-        allowed_paths: ['src/app/services/persistence'],
+        // 生效写范围 = 显式条目 + 组合根接线缺省条目（@since task_1797513034002_65）。
+        allowed_paths: effectiveAllowedPaths(['src/app/services/persistence']),
         forbidden_paths: [],
         verification_commands: ['npx jest src/app/__tests__/persistence --runInBand'],
       },
@@ -703,7 +728,12 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
     ).toEqual([]);
     expect(task.workspace).toEqual({
       baseRef: 'origin/master',
-      delivery: { allowedPaths: ['src/app/services/persistence'], forbiddenPaths: [], verificationCommands: ['npx jest src/app/__tests__/persistence --runInBand'] },
+      // 生效写范围 = 显式条目 + 组合根接线缺省条目（@since task_1797513034002_65）。
+      delivery: {
+        allowedPaths: effectiveAllowedPaths(['src/app/services/persistence']),
+        forbiddenPaths: [],
+        verificationCommands: ['npx jest src/app/__tests__/persistence --runInBand'],
+      },
     });
   });
 
@@ -810,11 +840,15 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
     };
     const data = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ delivery }));
     expect(data.workspace).toMatchObject({
-      allowed_paths: delivery.allowedPaths,
+      // 生效写范围 = 显式条目 + 组合根接线缺省条目（@since task_1797513034002_65）。
+      allowed_paths: effectiveAllowedPaths(delivery.allowedPaths),
       forbidden_paths: delivery.forbiddenPaths,
       verification_commands: delivery.verificationCommands,
     });
-    expect(coreTask(h, String(data.task_id)).workspace?.delivery).toEqual(delivery);
+    expect(coreTask(h, String(data.task_id)).workspace?.delivery).toEqual({
+      ...delivery,
+      allowedPaths: effectiveAllowedPaths(delivery.allowedPaths),
+    });
   });
 
   it('边界：title 恰好 80 码点放行；需求全文（标题行 + prompt）恰好 20000 码点放行、多 1 拒', async () => {
@@ -1352,7 +1386,8 @@ describe('stratix_task_claim：认领（claim:true）', () => {
       worker_id: 'worker-a',
       workspace: { path: '/tmp/fake-worktree', branch: 'stratix/fake-task', baseCommit: 'base-commit-1' },
       spec: { text: specText, version: 1 },
-      delivery: WORKSPACE_DELIVERY,
+      // 生效写范围 = 显式条目 + 组合根接线缺省条目（@since task_1797513034002_65）。
+      delivery: { ...WORKSPACE_DELIVERY, allowedPaths: effectiveAllowedPaths(WORKSPACE_DELIVERY.allowedPaths) },
       verification_commands: ['npm run typecheck', 'npm test -- src/app'],
       scopeToken: null,
       claim_epoch: 1,
@@ -1366,7 +1401,15 @@ describe('stratix_task_claim：认领（claim:true）', () => {
       claim: { workerId: 'worker-a', epoch: 1, claimedAt: h.time.at(), leaseUntil: h.time.at() + DEFAULT_CLAIM_LEASE_MS },
     });
     expect(h.workspace?.prepared).toEqual([
-      { taskId: enqueued.task_id, sourceCwd: '/repo', workspace: { baseRef: 'origin/master', delivery: WORKSPACE_DELIVERY } },
+      {
+        taskId: enqueued.task_id,
+        sourceCwd: '/repo',
+        workspace: {
+          baseRef: 'origin/master',
+          // 生效写范围 = 显式条目 + 组合根接线缺省条目（@since task_1797513034002_65）。
+          delivery: { ...WORKSPACE_DELIVERY, allowedPaths: effectiveAllowedPaths(WORKSPACE_DELIVERY.allowedPaths) },
+        },
+      },
     ]);
     // 认领不 spawn（活是 worker 自己干的）；认领快照已落库。
     expect(h.spawns).toEqual([]);
