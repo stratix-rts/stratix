@@ -217,14 +217,6 @@ import { beginInFlightPlacement, endInFlightPlacement } from './mission';
 //   就会出现「status 说改好了、预检还按旧正文拒」的漂移。
 import { mergeMissionBrief, readMissionMetadataLedger } from './mission-metadata-store';
 import { SCOPE_TOKEN_ARG_PROPERTY } from './pull';
-// 按池均衡派单（@since task_1797497594922_5 · mission_1797470205184_134）：点名单位的在办深度
-//   到了上限就挪到别的空闲单位 —— 判据只有一份，在 tools/unit-balance.ts。
-import {
-  chooseSpreadUnit,
-  missionRosterCharacterIds,
-  unitBalanceFacts,
-  unitQueueLimit,
-} from './unit-balance';
 
 /**
  * 已废弃交付的任务号清单（@since task_1797304699299_13）—— 供续 WIP 预检跳过它们的工作区。
@@ -1431,10 +1423,7 @@ export const taskAssignTool: ToolSpec = {
     //    （mcp/validation.ts，registry.ts 注册时包装）在 handler 之前执行 —— 拒收点先于
     //    本函数的一切读取与副作用，天然零副作用（不建单、不派 CLI、不动 mission）。
     //    本函数只处理 schema 允许的字段；不再保留第二份字段词表（防漂移）。
-    // 「挪」（按池均衡，@since task_1797497594922_5）只改**落到哪个单位**这一个变量：
-    //   挪不挪的判据在 tools/unit-balance.ts；挪完下文所有引用（守门、派单命令、差分核对、
-    //   回执）都读挪后的那个 —— 回执里落地的角色就是实际承接的角色（字段形状不变）。
-    let characterId = requireString(args, 'character');
+    const characterId = requireString(args, 'character');
     const promptRaw = requireString(args, 'prompt');
     const missionId = optionalStringOrNull(args, 'mission_id') ?? null;
     const requestedTimeout = optionalInteger(args, 'timeout_ms', { min: 1000, max: MAX_TASK_TIMEOUT_MS });
@@ -1759,53 +1748,8 @@ export const taskAssignTool: ToolSpec = {
     const characterInstance = explicitInstance ?? (characterHome ?? DEFAULT_INSTANCE_ID);
     const drivingState = readWorldState(host, characterInstance);
     guardCharacter(drivingState, characterId, 'assign', host.findCharacterRecord);
-    let character = drivingState.characters.find((item) => item.id === characterId);
-    let agentKind = character?.agentKind ?? null;
-
-    // ── 按池均衡（@since task_1797497594922_5 · mission_1797470205184_134）──
-    //   点名单位的**在办深度**（名下未终态的活）到了上限 ⇒ 挪到别的空闲单位：
-    //   同编组名单 → 别的通道池（跨池并行铺开）→ 同池内的空闲单位。
-    // why 落在这里：派单面是唯一同时看得见「谁压着几条」与「谁闲着」的地方；
-    //   执行环只判「这个角色忙不忙」（每角色并发 1），它看不见别的角色 ⇒ 车道闲置它管不了。
-    // why 挪了不算副作用：受理的是同一条单，只是落到别的单位；回执里落地的角色即挪后的角色
-    //   （回执字段形状不变），另有一行日志留痕（为什么挪、挪给了谁）。
-    // why 找不到空闲单位就照旧派：均衡是「别让车道空着」，不是「不许干活」—— 宁可排队也不卡死。
-    const balanceLimit = unitQueueLimit();
-    if (balanceLimit !== null) {
-      const balanceFacts = unitBalanceFacts(drivingState);
-      const balanceExcluded: string[] = [];
-      const balanceSnapshot = host.rateLimitSnapshot?.();
-      for (const fact of balanceFacts) {
-        if (!fact.runnable || fact.kind === null) continue;
-        // 通道在熔断冷却 ⇒ 挪过去必被守门拒（白派一次）：不作候选。
-        if (breakerGateBlock(balanceSnapshot, fact.kind) !== null) {
-          balanceExcluded.push(fact.id);
-          continue;
-        }
-        // 本次带参考图 ⇒ 只有支持的通道能接（挪过去会被 unsupported_kind 拒）：不作候选。
-        if (referenceFiles !== undefined && !REFERENCE_FILE_FLAG_KINDS.includes(fact.kind)) {
-          balanceExcluded.push(fact.id);
-        }
-      }
-      const spread = chooseSpreadUnit({
-        facts: balanceFacts,
-        targetId: characterId,
-        limit: balanceLimit,
-        rosterIds: missionRosterCharacterIds(drivingState, missionId),
-        excludedIds: balanceExcluded,
-      });
-      if (spread !== null) {
-        const fromName = character?.name ?? characterId;
-        const toFact = balanceFacts.find((fact) => fact.id === spread.to);
-        console.warn(
-          `[stratix_task_assign] 按池均衡：点名单位「${fromName}」在办已到上限（${balanceLimit}），` +
-            `本单改落到「${toFact?.name ?? spread.to}」（${spread.reason}）`
-        );
-        characterId = spread.to;
-        character = drivingState.characters.find((item) => item.id === characterId);
-        agentKind = character?.agentKind ?? null;
-      }
-    }
+    const character = drivingState.characters.find((item) => item.id === characterId);
+    const agentKind = character?.agentKind ?? null;
     // referenceFiles 能力预检：与 S1 路径校验同属受理前守门，必须先于 dispatchCommand。
     // 不支持的通道明确拒收；绝不让 buildArgs 静默忽略图片，也不把路径改写成文本提示。
     if (referenceFiles !== undefined &&
