@@ -14,193 +14,147 @@
  * boot 环境全走降级注入口：DATA_DIR 指向一次性临时目录、WS_PORT 用测试专用端口、
  * NOCO 关闭、不 serve 前端 —— 不调真实模型、不碰真实数据目录；
  * 活体探测（agent 探测）保持生产缺省（只做 PATH 存在性探测，不 spawn 会话）。
+ *
+ * ============ 时序钉口径：预热 + 多轮采样（@since task_1797535652766_1 硬化）============
+ *   起因：2026-12-18 在多车道并行 jest 负载下实测，单次 boot 的「spawn → 首个 listening 探针」
+ *   有一次被咬到 **5173ms**（> 5s 预算），而同一文件独立复跑两轮 3/3 稳过 ⇒
+ *   **单次采样把调度抖动当成了启动回归**（5000ms 预算对 3.5s 的典型 boot 只有 1.5s 余量）。
+ *   现在口径改为：
+ *     · **预热轮**（WARMUP_ROUNDS）：先完整 boot 一次，**不计入断言样本** —— 吸收模块加载 /
+ *       JIT / tsx 转译的冷启动（一次性开销，与业务启动时长无关）。
+ *     · **采样轮**（SAMPLE_ROUNDS）：随后各完整 boot 一次，每轮记录 firstOkElapsedMs。
+ *     · **判定**：取采样轮**中位数** < BOOT_BUDGET_MS。
+ *   why 中位数而不是最小值：中位数对**单轮离群值**免疫（并行负载抖动正是这个形态），
+ *     又不像最小值那样「只要有一轮跑得快就算过」—— 最小值会把「典型 boot 变慢」洗掉，
+ *     等于偷偷放宽了 5s 语义。中位数保住的是「**典型** boot 必须落在预算内」这条语义。
+ *   **BOOT_BUDGET_MS 不许调大**：把 5000 改成 30000 是放宽语义，不是加固。
+ *   探针机制（spawn / 探针循环 / 每轮收尾）见同目录 helper：
+ *   src/app/__tests__/helpers/gateway-boot-probe.ts。
  */
-import { spawn, type ChildProcess } from 'child_process';
-import fs from 'fs';
-import http from 'http';
-import os from 'os';
 import path from 'path';
 
 import express from 'express';
 import request from 'supertest';
 
 import { createHealthRoutes } from '../../stratix-gateway/service/health-routes';
+import { runBootRound, type ProbeRecord } from './helpers/gateway-boot-probe';
 
 /** 仓库根（ts 入口与 node_modules/tsx 的解析基点）。 */
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 
-jest.setTimeout(60000);
+/**
+ * 启动预算（毫秒）：spawn → 首个 listening 探针必须落在此预算内。
+ * **不许调大** —— 调大是放宽语义，不是加固（task_1797535652766_1 铁律）。
+ */
+const BOOT_BUDGET_MS = 5000;
+
+/**
+ * 采样轮数（SPEC 下限 3；取奇数 ⇒ 中位数无歧义，不必取「中间两个的均值」）。
+ * 每轮都是一次**完整** boot（真子进程、真探针），轮数越多中位数越稳，代价是墙钟时间。
+ */
+const SAMPLE_ROUNDS = 3;
+
+/**
+ * 预热轮数：完整 boot 一次，**不计入样本**，只吸收冷启动（模块加载 / JIT / tsx 转译缓存）。
+ */
+const WARMUP_ROUNDS = 1;
+
+/**
+ * 单轮硬期限：探针循环在该期限内必须拿到 HTTP 响应，超时 ⇒ 该轮失败（端口压根没起来）。
+ */
+const BOOT_DEADLINE_MS = 45000;
+
+/**
+ * jest 单测超时上限，按**最坏成功路径**推导：
+ *   (WARMUP_ROUNDS + SAMPLE_ROUNDS) × (单轮期限 + 收尾上限) + 余量
+ *   = 4 × (45s + 5s) + 40s = 240s。
+ * why 不按「正常速度」设：并行负载下 boot 可能整体变慢；这个上限只兜住「慢但成功」，
+ *   真正的失败（端口无响应 / 子进程早退）会在单轮期限处直接抛错 —— 失败反而快。
+ */
+jest.setTimeout(240000);
 
 /** 探测端口：测试专用（7794/7795），避开 7524/7525 的生产口径，防止撞上在跑的 dev 实例。 */
 const PROBE_PORT = 7794;
 const WS_PROBE_PORT = 7795;
 
-interface ProbeRecord {
-  readonly phase: 'pre-listen' | 'listening' | 'listening-immediate';
-  readonly elapsedMs: number;
-  readonly status: number | null;
+/**
+ * 中位数（偶数个样本时取中间两个的均值；空集 ⇒ Infinity ⇒ 断言必红，不给假绿）。
+ */
+function medianOf(values: readonly number[]): number {
+  if (values.length === 0) return Number.POSITIVE_INFINITY;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-/** 一次 GET /api/health；连接被拒 / 超时（端口没人听）⇒ null，不抛。 */
-function probeHealthStatus(port: number): Promise<number | null> {
-  return new Promise((resolve) => {
-    const req = http.get(
-      { host: '127.0.0.1', port, path: '/api/health', timeout: 1500 },
-      (res) => {
-        res.resume();
-        resolve(res.statusCode ?? null);
-      }
-    );
-    req.on('timeout', () => {
-      req.destroy();
-      resolve(null);
-    });
-    req.on('error', () => resolve(null));
-  });
-}
+/**
+ * 一轮的**语义钉**（与时序抖动无关的硬回归，逐轮都跑 —— 预热轮也跑）：
+ *   钉子 1：监听前没有任何 HTTP 响应可收（连接被拒 ⇒ null）。
+ *   钉子 2：开始监听的**首个**响应与紧随的复探都是 200 —— 不存在「先 404 后 200」的窗口。
+ *   钉子 3：boot 完成后的完整信封：200 + booted=true + version/commit 运行身份字段。
+ * why 抽成函数：预热轮与采样轮要钉**同一套**语义，分头写就会漂 —— 漂了就不叫同一个钉子。
+ */
+function assertRoundSemantics(
+  probes: readonly ProbeRecord[],
+  envelope: { readonly status: number | null; readonly body: Record<string, unknown> },
+  expectedVersion: string
+): void {
+  const preListen = probes.filter((probe) => probe.phase === 'pre-listen');
+  expect(preListen.length).toBeGreaterThan(0);
+  expect(preListen.every((probe) => probe.status === null)).toBe(true);
 
-function probeHealthBody(
-  port: number
-): Promise<{ status: number | null; body: Record<string, unknown> }> {
-  return new Promise((resolve, reject) => {
-    const req = http.get(
-      { host: '127.0.0.1', port, path: '/api/health', timeout: 3000 },
-      (res) => {
-        let raw = '';
-        res.on('data', (chunk: Buffer) => {
-          raw += chunk.toString('utf8');
-        });
-        res.on('end', () => {
-          try {
-            resolve({
-              status: res.statusCode ?? null,
-              body: JSON.parse(raw) as Record<string, unknown>,
-            });
-          } catch (error) {
-            reject(error);
-          }
-        });
-      }
-    );
-    req.on('timeout', () => {
-      req.destroy();
-      reject(new Error('probe timeout'));
-    });
-    req.on('error', reject);
-  });
-}
+  const firstListening = probes.find((probe) => probe.phase === 'listening');
+  const immediate = probes.find((probe) => probe.phase === 'listening-immediate');
+  expect(firstListening?.status).toBe(200);
+  expect(immediate?.status).toBe(200);
 
-/** 启 gateway 子进程（standalone 自启动路径，dev:backend 同款），返回进程与输出尾部取用器。 */
-function spawnGateway(dataDir: string): { child: ChildProcess; stdoutTail: () => string } {
-  const chunks: string[] = [];
-  const child = spawn(
-    process.execPath,
-    [path.join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs'), 'src/stratix-gateway/index.ts'],
-    {
-      cwd: REPO_ROOT,
-      env: {
-        ...process.env,
-        PORT: String(PROBE_PORT),
-        WS_PORT: String(WS_PROBE_PORT),
-        DATA_DIR: dataDir,
-        NOCO_ENABLED: 'false',
-        // 显式清掉可能的共享数据目录覆盖（活体探针必须落在一次性临时目录里）。
-        STRATIX_DATA_DIR: '',
-      },
-    }
-  );
-  child.stdout?.on('data', (chunk: Buffer) => chunks.push(chunk.toString('utf8')));
-  child.stderr?.on('data', (chunk: Buffer) => chunks.push(chunk.toString('utf8')));
-  return { child, stdoutTail: () => chunks.join('').slice(-2000) };
-}
-
-async function stopGateway(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  await new Promise<void>((resolve) => {
-    child.once('exit', () => resolve());
-    child.kill('SIGTERM');
-    setTimeout(() => {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    }, 5000).unref();
-  });
+  expect(envelope.status).toBe(200);
+  expect(envelope.body.status).toBe('ok');
+  expect(envelope.body.booted).toBe(true);
+  expect(envelope.body.version).toBe(expectedVersion);
+  expect(envelope.body.commit).toMatch(/^[0-9a-f]{40}$/);
+  expect(typeof envelope.body.timestamp).toBe('number');
 }
 
 describe('startGatewayService 启动序列：监听就绪 ⇒ /api/health 已注册', () => {
-  let dataDir: string;
-  let child: ChildProcess | null = null;
-  let stdoutTail: () => string = () => '';
-  const probes: ProbeRecord[] = [];
-
-  beforeAll(() => {
-    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-gw-health-'));
-  });
-
-  afterEach(async () => {
-    if (child) {
-      await stopGateway(child);
-      child = null;
-    }
-  });
-
-  afterAll(() => {
-    fs.rmSync(dataDir, { recursive: true, force: true });
-  });
-
-  it('第一个能收到 HTTP 响应的时刻起，GET /api/health 立即 200（监听与注册零时序缺口）', async () => {
-    const bootStartedAt = Date.now();
-    const spawned = spawnGateway(dataDir);
-    child = spawned.child;
-    stdoutTail = spawned.stdoutTail;
-
-    // 探测循环与 boot 赛跑：监听前连接被拒（null）；首个非 null 即「开始监听」的时刻，
-    // 它必须就是 200，并立即复探一次钉死「不是过几秒才通」。
-    const deadline = bootStartedAt + 45000;
-    let listeningSeen = false;
-    while (Date.now() < deadline) {
-      if (child.exitCode !== null) {
-        throw new Error(`gateway 子进程提前退出（code=${child.exitCode}）：\n${stdoutTail()}`);
-      }
-      const status = await probeHealthStatus(PROBE_PORT);
-      if (status !== null && !listeningSeen) {
-        listeningSeen = true;
-        probes.push({ phase: 'listening', elapsedMs: Date.now() - bootStartedAt, status });
-        const immediate = await probeHealthStatus(PROBE_PORT);
-        probes.push({
-          phase: 'listening-immediate',
-          elapsedMs: Date.now() - bootStartedAt,
-          status: immediate,
-        });
-        break;
-      }
-      probes.push({ phase: 'pre-listen', elapsedMs: Date.now() - bootStartedAt, status });
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    if (!listeningSeen) {
-      throw new Error(`45s 内端口 ${PROBE_PORT} 无任何 HTTP 响应：\n${stdoutTail()}`);
-    }
-
-    // 钉子 1：监听前没有任何 HTTP 响应可收（连接被拒 ⇒ null）。
-    const preListen = probes.filter((probe) => probe.phase === 'pre-listen');
-    expect(preListen.length).toBeGreaterThan(0);
-    expect(preListen.every((probe) => probe.status === null)).toBe(true);
-    // 钉子 2：开始监听的**首个**响应与紧随的复探都是 200 —— 不存在「先 404 后 200」的窗口。
-    const firstListening = probes.find((probe) => probe.phase === 'listening');
-    const immediate = probes.find((probe) => probe.phase === 'listening-immediate');
-    expect(firstListening?.status).toBe(200);
-    expect(immediate?.status).toBe(200);
-    // 钉子 3（SPEC「boot 后 5 秒内」的启动侧口径）：从拉起进程到首探 200 在 5s 内。
-    const firstOkElapsedMs = firstListening?.elapsedMs ?? Number.POSITIVE_INFINITY;
-    expect(firstOkElapsedMs).toBeLessThan(5000);
-
-    // boot 完成后的完整信封：200 + booted=true + version/commit 运行身份字段。
-    const final = await probeHealthBody(PROBE_PORT);
-    expect(final.status).toBe(200);
-    expect(final.body.status).toBe('ok');
-    expect(final.body.booted).toBe(true);
+  it('boot 到首个 listening 探针落在 5s 预算内（预热 + 多轮采样口径），且监听即 200、零时序缺口', async () => {
     const expectedVersion = (require('../../../package.json') as { version: string }).version;
-    expect(final.body.version).toBe(expectedVersion);
-    expect(final.body.commit).toMatch(/^[0-9a-f]{40}$/);
-    expect(typeof final.body.timestamp).toBe('number');
+
+    // ---- 预热轮：不计入样本，只吸收冷启动（模块加载 / JIT / tsx 转译缓存）----
+    for (let index = 0; index < WARMUP_ROUNDS; index += 1) {
+      const warmup = await runBootRound({
+        label: `warmup-${index + 1}`,
+        repoRoot: REPO_ROOT,
+        port: PROBE_PORT,
+        wsPort: WS_PROBE_PORT,
+        deadlineMs: BOOT_DEADLINE_MS,
+      });
+      // 预热轮的**语义**钉照样跑：零时序缺口是硬回归，与时序抖动无关，不该被预热豁免。
+      assertRoundSemantics(warmup.probes, warmup.envelope, expectedVersion);
+    }
+
+    // ---- 采样轮：语义钉 + 时序样本 ----
+    const samples: number[] = [];
+    for (let index = 0; index < SAMPLE_ROUNDS; index += 1) {
+      const round = await runBootRound({
+        label: `sample-${index + 1}`,
+        repoRoot: REPO_ROOT,
+        port: PROBE_PORT,
+        wsPort: WS_PROBE_PORT,
+        deadlineMs: BOOT_DEADLINE_MS,
+      });
+      assertRoundSemantics(round.probes, round.envelope, expectedVersion);
+      const firstListening = round.probes.find((probe) => probe.phase === 'listening');
+      samples.push(firstListening?.elapsedMs ?? Number.POSITIVE_INFINITY);
+    }
+
+    // ---- 判定：采样轮**中位数**落在启动预算内 ----
+    const medianMs = medianOf(samples);
+    console.log(
+      `[boot-health] 采样轮=${samples.map((ms, index) => `s${index + 1}=${ms}ms`).join(' ')} ` +
+        `中位数=${medianMs}ms 预算=${BOOT_BUDGET_MS}ms`
+    );
+    expect(medianMs).toBeLessThan(BOOT_BUDGET_MS);
   });
 });
 
