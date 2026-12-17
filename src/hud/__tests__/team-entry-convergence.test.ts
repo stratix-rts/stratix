@@ -39,6 +39,8 @@ import {
 
 const INSTANCE = 'wsp_sandbox';
 const GOAL = '按步骤来：先调研再实现';
+/** 带**人数与职责**的一句（@since task_1797526561036_18）：消费 parser 的那类句子。 */
+const GOAL_WITH_HEADCOUNT = '你看着分工，三个人，负责前端';
 
 /** 名册里一个既有角色（老周）+ 活跃 driver 也是老周（预览侧要名册与 driver 才给建队）。 */
 function rosterChar(id: string, name: string): {
@@ -118,7 +120,7 @@ async function settle(times = 6): Promise<void> {
 }
 
 /** (a) 命令面板：走真组件，注入端口，回一句建队请求。 */
-async function runEntryA(port: TeamWizardPort): Promise<{ readonly cleanup: () => void }> {
+async function runEntryA(port: TeamWizardPort, goal: string = GOAL): Promise<{ readonly cleanup: () => void }> {
   const host = document.createElement('div');
   document.body.appendChild(host);
   const unmount = mountCommandPanel(
@@ -132,7 +134,7 @@ async function runEntryA(port: TeamWizardPort): Promise<{ readonly cleanup: () =
   const panel = host.querySelector(COMMAND_PANEL_TAG) as StratCommandPanelElement;
   const input = panel.shadowRoot?.querySelector<HTMLTextAreaElement>('[data-role="query"]');
   if (!input) throw new Error('命令编辑区未渲染');
-  input.value = GOAL;
+  input.value = goal;
   input.dispatchEvent(new Event('input', { bubbles: true }));
   input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
   await settle();
@@ -140,7 +142,7 @@ async function runEntryA(port: TeamWizardPort): Promise<{ readonly cleanup: () =
 }
 
 /** (b) 看板向导：走真组件，注入端口，回同一句建队请求。 */
-async function runEntryB(port: TeamWizardPort): Promise<{ readonly wizard: StratTeamWizardElement; readonly cleanup: () => void }> {
+async function runEntryB(port: TeamWizardPort, goal: string = GOAL): Promise<{ readonly wizard: StratTeamWizardElement; readonly cleanup: () => void }> {
   const host = document.createElement('div');
   document.body.appendChild(host);
   const deps: TeamWizardDeps = {
@@ -152,7 +154,7 @@ async function runEntryB(port: TeamWizardPort): Promise<{ readonly wizard: Strat
   wizard.setOpen(true);
   const input = wizard.shadowRoot?.querySelector<HTMLInputElement>('[data-role="team-wizard-goal"]');
   if (!input) throw new Error('向导目标输入未渲染');
-  input.value = GOAL;
+  input.value = goal;
   input.dispatchEvent(new Event('input', { bubbles: true }));
   await settle();
   await wizard.generatePreview();
@@ -209,5 +211,35 @@ describe('一句话建队 · 三入口收敛（同一份事实源）', () => {
     // 派发命令逐字一致（队形变了 ⇒ 派发命令数也跟着变）。
     expect(previews[0].plannedCommands).toEqual(direct.plannedCommands);
     expect(previews[1].plannedCommands).toEqual(direct.plannedCommands);
+  });
+
+  test('带人数与职责的同一句话：(a)(b) 入口与 preview 直连 ⇒ 队形与**来源标注**逐字一致', async () => {
+    const service = buildService();
+    const { port, previews } = portOver(service);
+
+    const a = await runEntryA(port, GOAL_WITH_HEADCOUNT);
+    const b = await runEntryB(port, GOAL_WITH_HEADCOUNT);
+    cleanups.push(a.cleanup, b.cleanup);
+
+    const direct = service.preview(GOAL_WITH_HEADCOUNT, INSTANCE) as unknown as TeamWizardPreview;
+
+    // 三条路径的预览本体逐字相同（含新增的 headcountSource 与逐位 dutySource）。
+    expect(stablePart(previews[0])).toEqual(stablePart(direct));
+    expect(stablePart(previews[1])).toEqual(stablePart(direct));
+    // 人数：用户明说三人 ⇒ 队形 3 人（编排者 1 + 工人 2），来源标「用户指定人数」。
+    const formation = (direct as unknown as {
+      readonly formation: { readonly size: number };
+      readonly headcountSource: { readonly origin: string; readonly requested: number | null; readonly applied: number };
+    });
+    expect(formation.formation.size).toBe(3);
+    expect(formation.headcountSource.origin).toBe('user-specified');
+    expect(formation.headcountSource.requested).toBe(3);
+    expect(formation.headcountSource.applied).toBe(3);
+    // 职责：用户点名的「前端」落在工人位上，其余位子如实标 generic。
+    const members = (direct as unknown as {
+      readonly members: readonly { readonly role: string; readonly dutySource: { readonly duty: string | null; readonly generic: boolean } }[];
+    }).members;
+    expect(members.filter((m) => m.dutySource.duty === '前端')).toHaveLength(1);
+    expect(members.filter((m) => m.dutySource.generic)).toHaveLength(2);
   });
 });

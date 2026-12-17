@@ -10,6 +10,15 @@
  * 队形与护栏**不再写死**：队形（角色位构成 / 人数）、模板特有护栏条目、任务约束句
  * 全部来自 team-intent-matcher 的队形规格表（TEAM_TEMPLATE_SPECS）——
  * 四类模板产出四种不同的队伍与护栏，而不是「只换标签的固定 4 人队」。
+ *
+ * ============ 人数 / 职责进队形（G5 · task_1797526561036_18）============
+ * 解析层（team-request-parser）此前**没有消费方** —— 用户说「三人队」「负责前端」零生效。
+ * 现在预览链把 parser 的结果接进队形生成：
+ *   · **人数**：明说的人数逐字等于队形人数（超单次上限钳制并如实标 clamped）；
+ *     只点职责时人数按职责数反推（模板固定角色位另计）；没说 ⇒ 模板默认。
+ *   · **职责**：用户点名的职责词进角色 persona；parser 兜底补的通用成员**如实标 generic**。
+ *   · **回执**：新增 headcountSource（用户指定 vs 模板默认）与逐位 dutySource。
+ *   · 模板语义不许伸缩的（评估-优化：一名工人 + 一名复核者固定对）⇒ **拒**，不硬改模板语义。
  */
 
 import {
@@ -35,14 +44,24 @@ import {
   DEFAULT_EVAL_OPTIMIZE_MAX_ATTEMPTS,
   DEFAULT_EVAL_OPTIMIZE_TIMEOUT_MS,
 } from './eval-optimize-loop';
-import { MAX_TEAM_PLAN_BRIEF_FIELD_CODEPOINTS } from './team-plan';
 import {
   TEAM_MAX_SIZE,
   matchTeamIntent,
+  type TeamDutySource,
+  type TeamHeadcountSource,
   type TeamRoleId,
   type TeamTemplateId,
   type TeamTemplateSeat,
+  type TeamTemplateSpec,
 } from './team-intent-matcher';
+import { MAX_TEAM_PLAN_BRIEF_FIELD_CODEPOINTS } from './team-plan';
+import {
+  MAX_TEAM_MEMBERS,
+  parseTeamRequest,
+  type TeamHeadcountBasis,
+  type TeamRequestMember,
+  type TeamRequestParseResult,
+} from './team-request-parser';
 
 // ============================ 常量 ============================
 
@@ -142,6 +161,10 @@ export const TEAM_GUARDRAIL_FACTS: TeamGuardrailFacts = Object.freeze({
 export type TeamPreviewErrorCode =
   // 意图匹配兜底（matchTeamIntent 原样透传）
   | 'empty-request' | 'request-too-long' | 'no-template-match' | 'ambiguous-intent'
+  // 解析层兜底（parseTeamRequest 原样透传 · 不硬凑）
+  | 'role-headcount-conflict' | 'too-many-members'
+  // 队形守门（模板语义 / 人数下限）
+  | 'fixed-formation' | 'formation-too-small'
   // 预览阶段守门
   | 'no-orchestrator'   // 名册空：没有可派生拟名的既有角色
   | 'roster-full'       // 名册 + 本队规模（随模板变）超上限
@@ -170,6 +193,13 @@ export interface TeamPreviewMember {
   readonly agentKind: AgentKind;
   readonly skinId: string;
   readonly persona: string;
+  /**
+   * 职责来源标注（用户指定 vs 模板默认）。
+   *
+   * why 带在成员位上（而不是预览顶上一份平行数组）：平行数组会与 members 错位
+   *   （队形一改就可能对不上人）；带在位上 ⇒ 逐字对得上，HUD 展开展平后也不会错。
+   */
+  readonly dutySource: TeamDutySource;
 }
 
 /**
@@ -197,6 +227,13 @@ export interface TeamPreview {
   readonly goal: string;
   readonly template: TeamTemplateId;
   readonly templateLabel: string;
+  /**
+   * 人数来源标注（用户指定 vs 模板默认；钳制如实标）。
+   *
+   * why 回执必须带这个：用户说「三人队」而模板默认两人 —— 回执不说清楚，
+   *   用户就不知道自己的话到底生效了没有（那正是「说了不算」的缺口）。
+   */
+  readonly headcountSource: TeamHeadcountSource;
   /** 队形规格摘要（角色位构成 / 规模）—— 队形随模板变的真相源。 */
   readonly formation: TeamFormation;
   /**
@@ -330,6 +367,289 @@ function goalRoot(goal: string): string {
   return root.replace(/[。.,，、!！?？:：;；\s]+$/u, '') || '建队';
 }
 
+// ==================== 人数 / 职责消费（parser → 队形） ====================
+
+/** 队形的**有效构成**（人数与职责消费后的结果）。 */
+interface EffectiveFormation {
+  /** 派生后的角色位构成（顺序即建档顺序）。 */
+  readonly seats: readonly TeamTemplateSeat[];
+  /** 队形规模（= 各角色位个数之和）。 */
+  readonly size: number;
+  /** 人话队形说明（随人数变 —— 模板默认人数时逐字等于 spec.summary）。 */
+  readonly summary: string;
+  /** 人数来源标注（用户指定 vs 模板默认；钳制如实标）。 */
+  readonly headcountSource: TeamHeadcountSource;
+  /** 职责来源标注（顺序与派生成员位一一对应）。 */
+  readonly duties: readonly TeamDutySource[];
+}
+
+/** 展开角色位 → 成员位（顺序即建档顺序；标签取跨入口词表）。 */
+function expandSeats(seats: readonly TeamTemplateSeat[]): { role: TeamRoleId; label: string }[] {
+  const slots: { role: TeamRoleId; label: string }[] = [];
+  for (const seat of seats) {
+    for (let i = 0; i < seat.count; i += 1) {
+      slots.push({ role: seat.role, label: teamRoleLabel(seat.role) });
+    }
+  }
+  return slots;
+}
+
+/** 用户点名的职责（按出现顺序；兜底通用成员不算）。 */
+function namedDuties(members: readonly TeamRequestMember[]): string[] {
+  return members.filter((member) => !member.generic).map((member) => member.role);
+}
+
+/**
+ * 职责落位：用户点名的职责先落在**工人位**（干活的就是工人），名额不够再落到其余角色位。
+ *
+ * why 工人位优先：用户点的是「前端 / 后端」这类**活**，而编排者 / 复核者是模板的固定角色位；
+ *   把活派给工人位才合语义（把「后端」派给编排者位是模板语义被改写）。
+ * why 不丢职责：职责数 ≤ 队形人数（解析层已拒冲突），落位一定落得下 ——
+ *   每个用户点名的职责**逐条**都有归属（回执里逐位标来源，不静默丢弃）。
+ */
+function assignDuties(
+  seats: readonly TeamTemplateSeat[],
+  duties: readonly string[],
+): TeamDutySource[] {
+  const slots = expandSeats(seats);
+  const assigned: (string | null)[] = slots.map(() => null);
+  let cursor = 0;
+  for (let i = 0; i < slots.length && cursor < duties.length; i += 1) {
+    if (slots[i]?.role === 'worker') {
+      assigned[i] = duties[cursor] ?? null;
+      cursor += 1;
+    }
+  }
+  for (let i = 0; i < slots.length && cursor < duties.length; i += 1) {
+    if (assigned[i] === null) {
+      assigned[i] = duties[cursor] ?? null;
+      cursor += 1;
+    }
+  }
+  return assigned.map((duty) => (duty === null
+    ? {
+        origin: 'template-default' as const,
+        label: '模板默认' as const,
+        duty: null,
+        generic: true,
+        note: '用户没点名这个位子的职责（通用成员，按模板补位）',
+      }
+    : {
+        origin: 'user-specified' as const,
+        label: '用户指定职责' as const,
+        duty,
+        generic: false,
+        note: `职责「${duty}」是用户点名的`,
+      }));
+}
+
+/**
+ * 把 parser 的解析结果接进队形：**人数伸缩工人位 + 职责落位 + 来源标注**。
+ *
+ * 口径（每条都能逐字对上）：
+ *   · 用户**明说**人数 ⇒ 队形人数**逐字等于**它（超单次上限钳到 MAX_TEAM_MEMBERS 并如实标 clamped）；
+ *   · 用户只点职责（人数靠反推）⇒ 职责数 = **工人位数**，模板的固定角色位（编排者 / 复核者）另计；
+ *   · 用户没说人数也没点职责 ⇒ 模板默认人数（来源标「模板默认人数」）；
+ *   · 模板语义不允许伸缩（评估-优化：一名工人 + 一名复核者是一对）⇒ **拒**（不改模板语义）；
+ *   · 人数撑不起模板的固定角色位（人少到没有工人位）⇒ **拒**（不硬凑一个空壳队）。
+ *
+ * why 拒的码原样透传：解析层已经写好了「为什么 + 怎么说」，预览层不重写、不硬凑。
+ */
+function resolveFormation(
+  spec: TeamTemplateSpec,
+  parsed: TeamRequestParseResult,
+): EffectiveFormation {
+  // ① 解析层结果 → 预览层事实（人数 / 人数依据 / 用户点名的职责）
+  let requested: number | null = null;
+  let basis: TeamHeadcountBasis | null = null;
+  let duties: string[] = [];
+  if (parsed.ok) {
+    requested = parsed.request.headcount;
+    basis = parsed.request.headcountBasis;
+    duties = namedDuties(parsed.request.members);
+  } else if (parsed.code === 'role-headcount-conflict') {
+    // 句子自相矛盾（职责比人数多）⇒ 如实拒（不硬凑），解析层的人话原样透出。
+    throw new TeamPreviewError(
+      'role-headcount-conflict',
+      parsed.message,
+      '把人数说清楚，或去掉多余的职责词',
+    );
+  } else if (parsed.code === 'too-many-members' && parsed.requested === null) {
+    // 职责条数本身就超了单次建队上限 ⇒ 拒（不静默丢职责）。
+    throw new TeamPreviewError(
+      'too-many-members',
+      parsed.message,
+      '一句话最多建一个 8 人的队 · 请减少职责词或分批建队',
+    );
+  } else if (parsed.requested !== null) {
+    // 其余带事实的拒绝（如 no-goal：目标剥不出，但人数与职责认出来了）⇒ 照用事实。
+    requested = parsed.requested;
+    basis = parsed.headcountBasis;
+    duties = namedDuties(parsed.members ?? []);
+  }
+
+  const templateDefault = spec.size;
+  const elasticRole = spec.elasticSeatRole;
+  /** 模板的固定角色位个数（编排者位 / 复核者位 —— 不随人数变）。 */
+  const metaCount = spec.seats
+    .filter((seat) => seat.role !== elasticRole)
+    .reduce((sum, seat) => sum + seat.count, 0);
+
+  // ② 用户没说人数 ⇒ 模板默认（来源如实标「模板默认人数」）
+  if (requested === null) {
+    return {
+      seats: spec.seats,
+      size: spec.size,
+      summary: spec.summary,
+      headcountSource: {
+        origin: 'template-default',
+        label: '模板默认人数',
+        requested: null,
+        basis: 'template-default',
+        applied: spec.size,
+        templateDefault,
+        clamped: false,
+        clampedFrom: null,
+        note: `用户没说人数 · 按模板默认 ${spec.size} 人`,
+      },
+      duties: assignDuties(spec.seats, duties),
+    };
+  }
+
+  // ③ 明说的人数 = 队形总人数（逐字等于它）
+  if (basis === 'explicit') {
+    if (elasticRole === null) {
+      // 模板语义固定 ⇒ 不许硬改（评估-优化：一名工人 + 一名复核者是一对）。
+      if (requested !== spec.size) {
+        throw new TeamPreviewError(
+          'fixed-formation',
+          `模板「${spec.label}」的队形固定为 ${spec.size} 人（${spec.summary}）· 模板语义不允许改成 ${requested} 人`,
+          '换一个模板（按步骤来 / 几件事一起干 / 你看着分工），或把人数说成模板默认的人数',
+        );
+      }
+      return {
+        seats: spec.seats,
+        size: spec.size,
+        summary: spec.summary,
+        headcountSource: {
+          origin: 'user-specified',
+          label: '用户指定人数',
+          requested,
+          basis: 'explicit',
+          applied: spec.size,
+          templateDefault,
+          clamped: false,
+          clampedFrom: null,
+          note: `用户指定 ${requested} 人 · 与模板默认一致（${spec.size} 人）`,
+        },
+        duties: assignDuties(spec.seats, duties),
+      };
+    }
+    const applied = Math.min(requested, MAX_TEAM_MEMBERS);
+    const workerCount = applied - metaCount;
+    if (workerCount < 1) {
+      // 人话里说清**下限的队形构成**（编排者 1 + 工人 1），而不是模板默认的说明句。
+      const minimum = spec.seats
+        .map((seat) => `${teamRoleLabel(seat.role)} ${seat.role === elasticRole ? 1 : seat.count}`)
+        .join(' + ');
+      throw new TeamPreviewError(
+        'formation-too-small',
+        `模板「${spec.label}」至少要 ${metaCount + 1} 人（${minimum}）· 你说了 ${requested} 人，建不出这个队形`,
+        '把人数说清楚，或换一个模板',
+      );
+    }
+    const clamped = applied !== requested;
+    return {
+      seats: spec.seats.map((seat) => (
+        seat.role === elasticRole
+          ? { role: seat.role, roleLabel: seat.roleLabel, count: workerCount }
+          : seat
+      )),
+      size: applied,
+      summary: spec.elasticSummary ? spec.elasticSummary(workerCount) : spec.summary,
+      headcountSource: {
+        origin: 'user-specified',
+        label: '用户指定人数',
+        requested,
+        basis: 'explicit',
+        applied,
+        templateDefault,
+        clamped,
+        clampedFrom: clamped ? requested : null,
+        note: clamped
+          ? `用户指定 ${requested} 人，超过单次建队上限 ${MAX_TEAM_MEMBERS} 人 · 已钳制到 ${applied} 人`
+          : `用户指定 ${requested} 人（模板默认 ${templateDefault} 人）· 已按用户指定的人数成形`,
+      },
+      duties: assignDuties(
+        spec.seats.map((seat) => (
+          seat.role === elasticRole
+            ? { role: seat.role, roleLabel: seat.roleLabel, count: workerCount }
+            : seat
+        )),
+        duties,
+      ),
+    };
+  }
+
+  // ④ 人数是从职责数反推的（用户没说人数）⇒ 职责数 = 工人位数，模板固定角色位另计
+  if (elasticRole === null) {
+    // 固定规模的模板：队形由模板说了算（职责数不改队形）。
+    if (duties.length > spec.size) {
+      throw new TeamPreviewError(
+        'fixed-formation',
+        `模板「${spec.label}」的队形固定为 ${spec.size} 人 · 你点了 ${duties.length} 个职责（${duties.join(' / ')}），落不下`,
+        '减少职责词，或换一个可伸缩的模板',
+      );
+    }
+    return {
+      seats: spec.seats,
+      size: spec.size,
+      summary: spec.summary,
+      headcountSource: {
+        origin: 'template-default',
+        label: '模板默认人数',
+        requested: null,
+        basis: 'template-default',
+        applied: spec.size,
+        templateDefault,
+        clamped: false,
+        clampedFrom: null,
+        note: `模板「${spec.label}」的队形固定为 ${spec.size} 人 · 用户只点了职责，职责数不改队形`,
+      },
+      duties: assignDuties(spec.seats, duties),
+    };
+  }
+
+  const targetSize = duties.length + metaCount;
+  const applied = Math.min(targetSize, MAX_TEAM_MEMBERS);
+  const workerCount = applied - metaCount;
+  const clamped = applied !== targetSize;
+  const seats = spec.seats.map((seat) => (
+    seat.role === elasticRole
+      ? { role: seat.role, roleLabel: seat.roleLabel, count: workerCount }
+      : seat
+  ));
+  return {
+    seats,
+    size: applied,
+    summary: spec.elasticSummary ? spec.elasticSummary(workerCount) : spec.summary,
+    headcountSource: {
+      origin: 'user-specified',
+      label: '用户指定人数',
+      requested,
+      basis: 'derived-from-duties',
+      applied,
+      templateDefault,
+      clamped,
+      clampedFrom: clamped ? targetSize : null,
+      note: clamped
+        ? `用户点名了 ${duties.length} 个职责（${duties.join(' / ')}）· 队形 ${targetSize} 人超过单次建队上限 ${MAX_TEAM_MEMBERS} 人，已钳制到 ${applied} 人`
+        : `用户点名了 ${duties.length} 个职责（${duties.join(' / ')}）· 队形 ${applied} 人（${spec.seats.map((s) => `${teamRoleLabel(s.role)} ${s.count}`).join(' + ')}，模板默认 ${templateDefault} 人）`,
+    },
+    duties: assignDuties(seats, duties),
+  };
+}
+
 // ============================ 工厂 ============================
 
 export function createTeamPreviewService(options: TeamPreviewServiceOptions): TeamPreviewService {
@@ -358,16 +678,21 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
         throw new TeamPreviewError(intent.code, intent.message, intent.suggestion);
       }
 
+      // ①b 人数 / 职责消费（parser → 队形）：队形规格的事实源是模板表，
+      //   人数与职责的事实源是解析层（team-request-parser）—— 两者各管一头，不互相代劳。
+      //   拒不了的都在这一层拒（不硬凑），拒得住的就把队伍按用户的话成形。
+      const spec = intent.match.spec;
+      const formation = resolveFormation(spec, parseTeamRequest(goalRaw));
+
       // ② 名册读口 + scopeOf 过滤到本副本
       const roster = options.getContext(instanceId).characters
         .filter((c) => scopeOf(c.instanceId) === scopeOf(instanceId));
       if (roster.length === 0) {
         throw new TeamPreviewError('no-orchestrator', '当前项目名册为空，没有可派生拟名的既有角色 · 请先建档一个角色');
       }
-      // 队形规模随模板变（并行 3 人 / 编排者-工人 3 人 / 顺序链 2 人 / 评估-优化 2 人）
-      const spec = intent.match.spec;
-      if (roster.length + spec.size > MAX_CHARACTERS_PER_INSTANCE) {
-        throw new TeamPreviewError('roster-full', `名册 ${roster.length} + 本队 ${spec.size} 超上限 ${MAX_CHARACTERS_PER_INSTANCE}，建不下这个队`);
+      // 队形规模随模板与用户指定人数变（并行 3 人 / 编排者-工人 3 人 / 顺序链 2 人 / 评估-优化 2 人）
+      if (roster.length + formation.size > MAX_CHARACTERS_PER_INSTANCE) {
+        throw new TeamPreviewError('roster-full', `名册 ${roster.length} + 本队 ${formation.size} 超上限 ${MAX_CHARACTERS_PER_INSTANCE}，建不下这个队`);
       }
 
       // ③ 活跃 driver（确认者缺位拒；§3 单 driver 护栏的预览侧）
@@ -388,9 +713,9 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
       const goal = goalRaw.trim();
       const root = goalRoot(goal);
       const taken = new Set(roster.map((c) => c.name.toLowerCase()));
-      // 队形按模板规格展开（角色位 → 成员位；同一角色位多于一个时带中文序号）
+      // 队形按**派生后的角色位**展开（角色位 → 成员位；同一角色位多于一个时带中文序号）
       const planned: { role: TeamPreviewMember['role']; label: string; name: string }[] = [];
-      for (const seat of spec.seats) {
+      for (const seat of formation.seats) {
         for (let i = 0; i < seat.count; i += 1) {
           const suffix = seat.count > 1 ? ORDINALS[i] ?? '' : '';
           planned.push({
@@ -402,8 +727,8 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
           });
         }
       }
-      if (planned.length !== spec.size) {
-        throw new TeamPreviewError('bad-goal', `模板「${spec.label}」的队形规格与展开人数不一致（${planned.length} ≠ ${spec.size}）· 这是规格表的错，不是用户输入的错`);
+      if (planned.length !== formation.size) {
+        throw new TeamPreviewError('bad-goal', `模板「${spec.label}」的队形规格与展开人数不一致（${planned.length} ≠ ${formation.size}）· 这是规格表的错，不是用户输入的错`);
       }
       for (const m of planned) {
         if (!m.name) {
@@ -421,14 +746,30 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
       const agentKind: AgentKind = driverKind !== null && driverKind !== undefined && isBindableAgentKind(driverKind) ? driverKind : 'claude-code';
 
       // ⑦ 组装成员（皮肤按名册现状 + 名额序确定性轮转）
-      const members: TeamPreviewMember[] = planned.map((m, i) => ({
-        role: m.role,
-        roleLabel: m.label,
-        name: m.name,
-        agentKind,
-        skinId: pickSkin(roster.length + i),
-        persona: `【${m.label}】围绕目标「${goal}」按「${spec.label}」模板协作：${ROLE_DUTY[m.role]}。队形：${spec.summary}。`,
-      }));
+      //    职责：用户点名的职责词进 persona；parser 兜底补的通用成员**如实标 generic**（不冒充用户指定）。
+      //    没有用户点名的职责时，persona 一个字不多加（既有预览逐字不变）。
+      const hasNamedDuty = formation.duties.some((duty) => duty.duty !== null);
+      const members: TeamPreviewMember[] = planned.map((m, i) => {
+        const duty = formation.duties[i];
+        const dutyClause = duty?.duty
+          ? `职责：${duty.duty}（用户指定）。`
+          : (hasNamedDuty ? '职责：通用成员（用户未点名，按模板补位）。' : '');
+        return {
+          role: m.role,
+          roleLabel: m.label,
+          name: m.name,
+          agentKind,
+          skinId: pickSkin(roster.length + i),
+          persona: `【${m.label}】围绕目标「${goal}」按「${spec.label}」模板协作：${ROLE_DUTY[m.role]}。队形：${formation.summary}。${dutyClause}`,
+          dutySource: duty ?? {
+            origin: 'template-default' as const,
+            label: '模板默认' as const,
+            duty: null,
+            generic: true,
+            note: '用户没点名这个位子的职责（通用成员，按模板补位）',
+          },
+        };
+      });
 
       // ⑧ §3 护栏：共有项（数值全部引用既有常量）+ 模板特有条目（键随模板不同）
       const guardrails = {
@@ -463,10 +804,10 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
             // 预览时新角色还不存在，单位 id 不可编造 —— null 占位，确认执行时填真实单位 id。
             unitIds: null,
             brief: {
-              requirements: `围绕目标「${goal}」按「${spec.label}」模板完成实现：${spec.summary}。`,
+              requirements: `围绕目标「${goal}」按「${spec.label}」模板完成实现：${formation.summary}。`,
               acceptance: guardrails.verificationStopCondition,
               deliverables: `${members.length} 个新角色档案（${members.map((m) => m.name).join('、')}）+ 一条指派给全队的父任务。`,
-              constraints: `确认前零写；确认由活跃 driver ${driver} 执行；队形：${spec.summary}；${spec.constraint}；${reworkClause}；超时 ${guardrails.timeoutMs}ms 与输出事件 ≤${guardrails.maxOutputEvents} 跨轮共享；在制品 ≤${guardrails.wipLimit}；可经 ${guardrails.haltEndpoint} 一键停止。`,
+              constraints: `确认前零写；确认由活跃 driver ${driver} 执行；队形：${formation.summary}；${spec.constraint}；${reworkClause}；超时 ${guardrails.timeoutMs}ms 与输出事件 ≤${guardrails.maxOutputEvents} 跨轮共享；在制品 ≤${guardrails.wipLimit}；可经 ${guardrails.haltEndpoint} 一键停止。`,
             } satisfies MissionBrief,
             priority: DEFAULT_MISSION_PRIORITY,
           } as Record<string, unknown>,
@@ -485,12 +826,13 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
         goal,
         template: intent.match.template,
         templateLabel: spec.label,
+        headcountSource: formation.headcountSource,
         formation: {
           template: spec.template,
           label: spec.label,
-          seats: spec.seats,
-          size: spec.size,
-          summary: spec.summary,
+          seats: formation.seats,
+          size: formation.size,
+          summary: formation.summary,
         },
         members,
         instanceId,

@@ -73,6 +73,28 @@ export interface TeamTemplateSpec {
   readonly seats: readonly TeamTemplateSeat[];
   /** 队形规模（= 各角色位个数之和）。 */
   readonly size: number;
+  /**
+   * **可按用户指定人数伸缩**的角色位（null = 整队规模固定）。
+   *
+   * why 只有工人位可伸缩：编排者位与复核者位是模板语义的**固定对** ——
+   *   编排者位（定步骤 / 派工 / 汇总）与复核者位（独立复核、不批自己）各只该有一个；
+   *   用户改人数 ⇒ 改的是**干活的位**（工人位），不是把编排者位复制成两个编排者。
+   * why 评估-优化模板整队固定：「一名工人实施 + 一名复核者独立评估」是**一对**——
+   *   加工人会变成「多实施者 + 单复核者」，复核者无法独立覆盖每一份产出，
+   *   实施与复核分离的语义被改写 ⇒ 不许硬改模板语义（该模板人数必须等于 2）。
+   * why 顺序链的工人位可伸缩：顺序链的门控是「上一环节未过真实验证不进入下一环节」，
+   *   并发度恒为 1（同一时刻只有一名工人在干活）⇒ 多一个工人位只是把链上的环节
+   *   分给不同的人，链本身的语义没变。
+   */
+  readonly elasticSeatRole: TeamRoleId | null;
+  /**
+   * 队形说明（**随人数变**的那一份）。
+   *
+   * why 要它：summary 里写着「N 名工人执行」—— 人数一改，那句话就成假话。
+   *   队形说明必须跟人数走（说明也是事实源的一部分），不许留在模板默认上。
+   *   缺省（模板规模固定）⇒ 直接用 `summary` 原文。
+   */
+  readonly elasticSummary?: (workerCount: number) => string;
   /** 人话队形说明（进 persona 与 mission brief）。 */
   readonly summary: string;
   /** 模板特有的护栏条目（键随模板不同 ⇒ 四类模板的护栏集合互不相同）。 */
@@ -104,6 +126,13 @@ export const TEAM_TEMPLATE_SPECS: Readonly<Record<TeamTemplateId, TeamTemplateSp
       Object.freeze({ role: 'worker', roleLabel: '工人', count: 1 }),
     ]),
     size: 2,
+    elasticSeatRole: 'worker',
+    // 说明随人数走（默认人数 1 时逐字等于 summary 原文）。
+    elasticSummary: (workerCount: number): string => (
+      workerCount === 1
+        ? '顺序链：编排者定好步骤顺序，一名工人按链串行推进'
+        : `顺序链：编排者定好步骤顺序，${workerCount} 名工人按链串行推进`
+    ),
     summary: '顺序链：编排者定好步骤顺序，一名工人按链串行推进',
     guardrailExtras: Object.freeze({
       chainGate: '串行门控：上一环节真实验证通过才进入下一环节',
@@ -119,6 +148,8 @@ export const TEAM_TEMPLATE_SPECS: Readonly<Record<TeamTemplateId, TeamTemplateSp
       Object.freeze({ role: 'worker', roleLabel: '工人', count: TEAM_PARALLEL_WORKER_COUNT }),
     ]),
     size: TEAM_PARALLEL_WORKER_COUNT,
+    elasticSeatRole: 'worker',
+    elasticSummary: (workerCount: number): string => `并行：${workerCount} 名工人同批并行推进各自分片`,
     summary: `并行：${TEAM_PARALLEL_WORKER_COUNT} 名工人同批并行推进各自分片`,
     guardrailExtras: Object.freeze({
       parallelBatchLimit: TEAM_PARALLEL_WORKER_COUNT,
@@ -135,6 +166,8 @@ export const TEAM_TEMPLATE_SPECS: Readonly<Record<TeamTemplateId, TeamTemplateSp
       Object.freeze({ role: 'worker', roleLabel: '工人', count: TEAM_WORKER_COUNT }),
     ]),
     size: TEAM_WORKER_COUNT + 1,
+    elasticSeatRole: 'worker',
+    elasticSummary: (workerCount: number): string => `编排者-工人：一名编排者按依赖动态派工，${workerCount} 名工人执行`,
     summary: `编排者-工人：一名编排者按依赖动态派工，${TEAM_WORKER_COUNT} 名工人执行`,
     guardrailExtras: Object.freeze({
       dispatchPolicy: '编排者按依赖动态派工与汇总；同一工人同时只领一件活',
@@ -151,6 +184,8 @@ export const TEAM_TEMPLATE_SPECS: Readonly<Record<TeamTemplateId, TeamTemplateSp
       Object.freeze({ role: 'reviewer', roleLabel: '复核者', count: 1 }),
     ]),
     size: 2,
+    // 整队固定：不许伸缩（一名工人 + 一名复核者是一对，见 elasticSeatRole 的说明）。
+    elasticSeatRole: null,
     summary: '评估-优化：一名工人实施、一名复核者独立评估，不通过带差异返修',
     guardrailExtras: Object.freeze({
       reworkStopPolicy: '达到最大返修轮次转副驾确认；复核者不得放行自己产出的东西',
@@ -171,6 +206,70 @@ export function teamTemplateSpec(template: TeamTemplateId): TeamTemplateSpec {
 export const TEAM_MAX_SIZE = Math.max(
   ...Object.values(TEAM_TEMPLATE_SPECS).map((spec) => spec.size),
 );
+
+// ==================== 来源标注（人数 / 职责从哪来） ====================
+
+/**
+ * 人数来源：用户指定的 / 模板默认的。
+ *
+ * why 要标：用户说「三人队」而模板默认是两人 —— 回执不说清楚，
+ *   用户就不知道自己的话到底生效了没有（那正是「说了不算」的缺口）。
+ */
+export type TeamHeadcountOrigin = 'user-specified' | 'template-default';
+
+/** 职责来源：用户指定的 / 模板默认的。 */
+export type TeamDutyOrigin = 'user-specified' | 'template-default';
+
+/**
+ * 人数来源标注（预览回执里说清「这个人数是用户说的，还是模板定的」）。
+ *
+ * why 放在队形事实源这一层：预览服务（后端）与 HUD 展示（前端）都要读它，
+ *   两边各写一份形状 = 第二份事实源（术语漂移的起点）。
+ */
+export interface TeamHeadcountSource {
+  /** 来源（机器可判）。 */
+  readonly origin: TeamHeadcountOrigin;
+  /** 人话标签（回执直接显示）。 */
+  readonly label: '用户指定人数' | '模板默认人数';
+  /**
+   * 用户说清的人数（明说或从职责数反推；用户完全没说 = null）。
+   *
+   * why 与 `basis` 分开：数值说「几个」，basis 说「哪来的」——
+   *   「三人队」（明说）与「负责前端和后端」（反推 2）数值不同、来源也不同。
+   */
+  readonly requested: number | null;
+  /** 人数依据：明说 / 从职责数反推 / 模板默认。 */
+  readonly basis: 'explicit' | 'derived-from-duties' | 'template-default';
+  /** 实际应用的队形人数。 */
+  readonly applied: number;
+  /** 模板默认人数（对照用）。 */
+  readonly templateDefault: number;
+  /** 是否被单次建队上限钳制过（钳制发生在预览层，见 team-preview-service）。 */
+  readonly clamped: boolean;
+  /** 钳制前的原数（没钳制 = null）。 */
+  readonly clampedFrom: number | null;
+  /** 人话说明（回执用）。 */
+  readonly note: string;
+}
+
+/**
+ * 职责来源标注（每个成员位一份）。
+ *
+ * why 要标：parser 兜底补的通用成员**不是**用户说的职责 ——
+ *   不标就等于把兜底成员装成用户指定的（编造）。
+ */
+export interface TeamDutySource {
+  /** 来源（机器可判）。 */
+  readonly origin: TeamDutyOrigin;
+  /** 人话标签（回执直接显示）。 */
+  readonly label: '用户指定职责' | '模板默认';
+  /** 用户指定的职责词（用户没点名 = null）。 */
+  readonly duty: string | null;
+  /** true = 用户没点名这个人的职责（兜底通用成员）。 */
+  readonly generic: boolean;
+  /** 人话说明（回执用）。 */
+  readonly note: string;
+}
 
 /** 意图匹配器的结构化拒绝码（诚实兜底，每码都有人话说明与建议）。 */
 export type TeamIntentErrorCode =
