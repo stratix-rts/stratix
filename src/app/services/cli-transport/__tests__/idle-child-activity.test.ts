@@ -169,8 +169,11 @@ describe('runtime：空闲看门狗的子进程活跃豁免（task_1797063003098
   });
 });
 
+// /proc 仅 Linux 存在（部署口径写死，其余平台探测口交 null）：真快照断言只在 Linux 跑。
+const onLinux = process.platform === 'linux';
+
 describe('proc-activity：/proc 进程树快照（真实实现）', () => {
-  test('对着本测试进程自己拍快照：根活着、无子进程（jest 主进程没有孩子）', () => {
+  (onLinux ? test : test.skip)('对着本测试进程自己拍快照：根活着、无子进程（jest 主进程没有孩子）', () => {
     const probe = createProcChildProcessActivityProbe();
     const snapshot = probe(process.pid);
     expect(snapshot).not.toBeNull();
@@ -178,7 +181,7 @@ describe('proc-activity：/proc 进程树快照（真实实现）', () => {
     expect(snapshot?.activeChildren).toBe(0);
   });
 
-  test('对不存在的 pid：根已死 ⇒ 不豁免（照杀口径）', () => {
+  (onLinux ? test : test.skip)('对不存在的 pid：根已死 ⇒ 不豁免（照杀口径）', () => {
     const probe = createProcChildProcessActivityProbe();
     const snapshot = probe(4_000_000_000); // pid 上限内的空号
     expect(snapshot).toEqual({ rootAlive: false, activeChildren: 0 });
@@ -193,7 +196,7 @@ describe('proc-activity：/proc 进程树快照（真实实现）', () => {
     expect(probe(Number.NaN)).toBeNull();
   });
 
-  test('活子进程计数：spawn 一只 sleep 子进程后快照立刻数到它，退出后归零', async () => {
+  (onLinux ? test : test.skip)('活子进程计数：spawn 一只 sleep 子进程后快照立刻数到它，退出后归零', async () => {
     const { spawn } = await import('child_process');
     const child = spawn('sleep', ['0.4'], { stdio: 'ignore' });
     // 等进程真正起来（uv_spawn 是异步的 —— 不等就有可能 /proc 里还没这一条）。
