@@ -301,8 +301,12 @@ describe('D1｜task-service 的验尸门禁触发面', () => {
     // 编组落 awaiting_review（不是 cancelled）—— 等父会话复核裁决。
     expect(run.missionPhase).toBe('awaiting_review');
     // 检查点写明改判原因（复核时看得到）。
-    expect(run.missionNotes).toHaveLength(1);
-    expect(run.missionNotes[0]).toContain('cli_crash_but_gates_green');
+    // @since task_1797530939138_3：收尾路径多一条「交付血统未判：」兜底留痕 ——
+    //   本例的假探针恒判「判不了」⇒ 血统没判出来 ⇒ 不许再静默（只留痕，不挡相位）。
+    //   改判标注那条**仍在**其中，只是不是唯一一条了。
+    expect(run.missionNotes).toHaveLength(2);
+    expect(run.missionNotes.join('\n')).toContain('cli_crash_but_gates_green');
+    expect(run.missionNotes.join('\n')).toContain('交付血统未判');
   });
 
   test('崩溃 + 真门禁红 ⇒ 任务仍 failed，编组仍 cancelled，不写改判标注', async () => {

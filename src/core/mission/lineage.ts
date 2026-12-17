@@ -221,6 +221,20 @@ export const EMPTY_LINEAGE_VERDICT: MissionLineageVerdict = {
 export const MISSION_LINEAGE_CHECKPOINT_PREFIX = '交付血统检查：';
 
 /**
+ * **「没判出来」**的留痕行首（@since task_1797530939138_3）。
+ *
+ * why 要与 `MISSION_LINEAGE_CHECKPOINT_PREFIX` 区分开：这一条**不是**「交付不在 master 血统上」
+ *   的越线留痕 —— 它记的是「这次收尾**没判**血统」（守门未注入 / 守门抛错 / 探针判不了）。
+ *   两者后果不同：越线留痕会让血统重评的 ② 血统门放行（自动关单路径适用）；
+ *   「没判出来」**不构成**任何越线 ⇒ 不得被认成血统检查点。
+ *
+ * why 不得进 `MISSION_LINEAGE_CHECKPOINT_MARKERS`：那份标记表就是重评路径 ② 血统门的判据 ——
+ *   把「没判出来」混进去 ⇒ 没判出血统的任务会被当成「卡在血统上」⇒ 自动关单路径被误开
+ *   （判都没判就关单 = 绕过门禁）。本文件头说的正是「改了写侧忘了改读侧 ⇒ 静默失效」。
+ */
+export const MISSION_LINEAGE_UNDECIDED_CHECKPOINT_PREFIX = '交付血统未判：';
+
+/**
  * 血统检查点的行首标记（写侧与读侧共用一份）。
  *
  * 四条分别对应：① 自动收尾时留的越线点名（manager 的 noteDeliveryLineageOnSettle）；

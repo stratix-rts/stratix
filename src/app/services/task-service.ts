@@ -5857,7 +5857,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       const audit = review?.audit;
       if (!audit) return unchanged;
       const failureReviewReason = cliCrashReviewReason(transportCode, audit);
-      if (failureReviewReason) recordDeliveryEvidence(task, review);
+      if (failureReviewReason) recordDeliveryEvidence(task, review, settlement);
       const suffix = audit.failureCode ? `（${audit.failureCode}）` : '';
       const reviewNotice = failureReviewReason
         ? `；${CLI_CRASH_BUT_GATES_GREEN}，编组待父会话复核`
@@ -6022,8 +6022,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     }
     // 交付血统证据（mission_1797133068050_9）：记下这次的 commit + 改动清单 ——
     //   关单那一刻守门据此判「在不在 master 血统上」（台账按编组任务维度记）。
-    recordDeliveryEvidence(task, review);
+    //   @since task_1797530939138_3：**收尾之后**再记，且以**收尾提交**（settle 落的 WIP commit）
+    //   为交付头 —— 交付复核（reviewDelivery）跑在收尾**之前**，那时 worker 没在工作区里自行提交
+    //   的话 HEAD 还是基点 ⇒ 记进去的 headCommit 恒等于基点（基点早已并回 master）⇒
+    //   血统探针恒判「在 master 血统上」⇒ settle 路径静默放过、无血统检查点 ⇒
+    //   重评 ② 血统门判 no-lineage-checkpoint ⇒ 编组滞留待复核、只能人工关单
+    //   （真机事故：mission_1797528823832_9 / mission_1797528701889_5，2026-12-18 01:47 / 01:58：
+    //   台账里的证据 headCommit = 基点 11c5aba4（已在 origin/master），真交付 commit 000f987a /
+    //   d2fc305e 当时都还没并回 master ⇒ 判「在血统上」⇒ 静默）。
     const settled = await settleTaskWorkspace(task, lease, 'completed', output);
+    recordDeliveryEvidence(task, review, settled.settlement);
     if (review && (
       !settled.settlement || settled.settlement.error || !settled.settlement.artifactDirectory ||
       !review.auditPath || !review.audit.baseCommit || !review.audit.headCommit ||
@@ -6046,17 +6054,25 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   /**
    * 记一条交付证据到血统台账（mission_1797133068050_9）。
    *
-   * why 记在这里（交付复核通过、收尾之前）：这一拍拿得到**交付审计**（commit + 改动清单），
+   * why 记在这里（交付复核通过、收尾之后）：这一拍拿得到**交付审计**（commit + 改动清单），
    *   而这正是关单守门要的证据；等关单时再找就找不到了（审计文件可能已被回收）。
    * 没有编组任务（普通任务）或没有交付审计 ⇒ 不记（没有可判的对象）。
+   *
+   * @since task_1797530939138_3：**交付头取收尾提交**（settle 落的 WIP commit），
+   *   不是复核快照里的 headCommit ——
+   *   复核跑在收尾之前，worker 没自行提交时那时的 HEAD 还是基点（已并回 master）
+   *   ⇒ 血统门会对着基点判「在血统上」⇒ 越线交付被静默放过（真机事故 2026-12-18 01:47/01:58）。
+   *   收尾失败（settlement.error）⇒ 退回复核快照的 headCommit（那时没有更准的头可用）。
    */
   const recordDeliveryEvidence = (
     task: CharacterTask,
-    review: TaskWorkspaceDeliveryReview | null
+    review: TaskWorkspaceDeliveryReview | null,
+    settlement: TaskWorkspaceSettlement | null
   ): void => {
     const missionId = task.missionId;
     if (!missionId || !review) return;
-    const headCommit = review.audit.headCommit.trim();
+    const settledHead = settlement && !settlement.error ? settlement.headCommit.trim() : '';
+    const headCommit = (settledHead || review.audit.headCommit).trim();
     if (headCommit.length === 0) return;
     deliveryLineageLedger.record(missionId, {
       taskId: task.id,
