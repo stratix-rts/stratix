@@ -849,3 +849,203 @@ describe('通道工具产物目录排除（.git-shadow 误伤案）', () => {
     }
   }, 60_000);
 });
+
+/**
+ * 写范围判官的**有效基点**（事故 task_1797507513286_35 · 合法前移基点被误判越界）。
+ *
+ * 事故形状：worker 合法把分支建到比**登记基点更新**的集成分支提交上（把 master 的新提交
+ *   并进自己的分支），登记基点还停在更旧的提交 ⇒ 基点相对差异（①）里混进 master 自己的
+ *   历史增量（事故现场：M0-2 的 3 个 repo-split 文件被判 write_scope_violation），
+ *   而共同祖先口径（③）算出来的「只见 worker 自身提交」那批差量**没被判定采用**。
+ *
+ * 本守卫钉住的裁决：
+ *   1) 方向一（共同祖先领先 = worker 合法前移基点）⇒ 以共同祖先为**有效基点**重算差量：
+ *      worker 自己的越界照判、master 自己的历史增量不误伤；
+ *   2) 方向一里 worker 全部合规 ⇒ 干净交付照常放行（master 增量不再把交付判死）；
+ *   3) 方向二（共同祖先不比登记基点更新）⇒ 维持现闸：③ 跳过、有效基点仍是登记基点，
+ *      master 增量照旧判越界（保守：判不了 ≠ 判没了）；
+ *   4) 证据口径不变：`audit.changes` 仍是**登记基点相对差异**（master 增量照旧在列）。
+ */
+
+interface EffectiveBaselineFixture {
+  /** 源检出（集成分支所在处；它的 HEAD 就是集成分支头）。 */
+  readonly sourceRoot: string;
+  /** 根提交（比登记基点更旧；用来构造「共同祖先更旧」的形态）。 */
+  readonly rootCommit: string;
+  /** 登记基点（合同 baseCommit，比集成分支头旧）。 */
+  readonly registeredBase: string;
+  /** 集成分支头（master 自己的增量所在）。 */
+  readonly integrationHead: string;
+}
+
+/** 夹具：根提交 C0 → 登记基点 A（合同外老文件）→ 集成分支头 B（合同外 master 增量）。 */
+async function makeEffectiveBaselineFixture(prefix: string): Promise<EffectiveBaselineFixture> {
+  const parent = path.join(REPO_ROOT, 'tmp');
+  await fs.mkdir(parent, { recursive: true });
+  const sourceRoot = await fs.mkdtemp(path.join(parent, prefix));
+  git(sourceRoot, ['init', '-b', 'integration']);
+  git(sourceRoot, ['config', 'user.email', 'stratix@example.invalid']);
+  git(sourceRoot, ['config', 'user.name', 'Stratix Test']);
+  const write = async (relative: string, content: string): Promise<void> => {
+    const target = path.join(sourceRoot, relative);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, content, 'utf8');
+  };
+  // 根提交：合同内的一份报告。
+  await write('reports/perf/measure.md', '# 测量口径\n');
+  git(sourceRoot, ['add', '-A']);
+  git(sourceRoot, ['commit', '-m', 'root']);
+  const rootCommit = git(sourceRoot, ['rev-parse', 'HEAD']);
+  // 登记基点：合同外的老文件（master 的历史面）。
+  await write('src/app/services/pool-guard.ts', 'export const POOL_GUARD_V0 = 1;\n');
+  git(sourceRoot, ['add', '-A']);
+  git(sourceRoot, ['commit', '-m', 'registered base']);
+  const registeredBase = git(sourceRoot, ['rev-parse', 'HEAD']);
+  // 集成分支头：master 自己的增量（合同外；事故里就是 M0-2 的 repo-split 文件那类路径）——
+  // 一条新增、一条改写，两种形态都进得去「基点相对差异」里。
+  await write('src/app/services/pool-guard.ts', 'export const POOL_GUARD_V1 = 2;\n');
+  await write('docs/repo-split/move-manifest.md', '# 拆仓清单\n');
+  git(sourceRoot, ['add', '-A']);
+  git(sourceRoot, ['commit', '-m', 'master increment']);
+  const integrationHead = git(sourceRoot, ['rev-parse', 'HEAD']);
+  return { sourceRoot, rootCommit, registeredBase, integrationHead };
+}
+
+/** 从给定提交长出一条交付工作树（linked worktree；源检出的 HEAD 留在集成分支头上）。 */
+function addDeliveryWorktree(fixture: EffectiveBaselineFixture, branch: string, from: string): string {
+  const deliveryCwd = path.join(fixture.sourceRoot, 'delivery');
+  git(fixture.sourceRoot, ['worktree', 'add', '-b', branch, deliveryCwd, from]);
+  return deliveryCwd;
+}
+
+/** 合同：只允许 reports/perf；其余路径（含 master 自己的增量）一律合同外。 */
+const EFFECTIVE_BASELINE_CONTRACT = {
+  allowedPaths: ['reports/perf'],
+  forbiddenPaths: [] as string[],
+  verificationCommands: ['node -e "process.exit(0)"'],
+};
+
+async function reviewEffectiveBaseline(deliveryCwd: string, baseCommit: string, taskId: string) {
+  const auditPath = path.join(REPO_ROOT, 'tmp', 'task-artifacts', taskId, 'gates', 'delivery.json');
+  return createNodeTaskDeliveryReviewer({ timeoutMs: 60_000 })({
+    taskId,
+    cwd: deliveryCwd,
+    baseCommit,
+    contract: EFFECTIVE_BASELINE_CONTRACT,
+    auditPath,
+  });
+}
+
+describe('G2 写范围判官 · 有效基点两向语义（合法前移基点不误伤）', () => {
+  it('共同祖先领先（worker 合法前移基点）⇒ 以共同祖先为有效基点：worker 越界照判、master 增量不误伤', async () => {
+    const fixture = await makeEffectiveBaselineFixture('write-scope-effective-base-forward-');
+    try {
+      // 交付分支建在**比登记基点更新**的集成分支头上（worker 合法前移基点）。
+      const deliveryCwd = addDeliveryWorktree(fixture, 'stratix/task-forward', fixture.integrationHead);
+      await fs.writeFile(
+        path.join(deliveryCwd, 'reports/perf/measure.md'),
+        '# 测量口径（本次交付）\n',
+        'utf8',
+      );
+      // worker 自己的合同外改动（必须照判）。
+      await fs.writeFile(
+        path.join(deliveryCwd, 'src/app/services/worker-guard.ts'),
+        'export const WORKER_GUARD = 1;\n',
+        'utf8',
+      );
+      git(deliveryCwd, ['add', '-A']);
+      git(deliveryCwd, ['commit', '-m', 'worker delivery']);
+
+      const result = await reviewEffectiveBaseline(
+        deliveryCwd,
+        fixture.registeredBase,
+        'write_scope_effective_base_forward',
+      );
+
+      // worker 自己的越界照判（既有失败码词汇表不动）。
+      expect(result.status).toBe('failed');
+      expect(result.failureCode).toBe('write_scope_violation');
+      expect(result.audit.writeScope.violations).toContain('src/app/services/worker-guard.ts');
+      // master 自己的历史增量不误伤（事故里被误判的正是这类路径）。
+      expect(result.audit.writeScope.violations).not.toContain('docs/repo-split/move-manifest.md');
+      // 留痕：共同祖先 = 有效基点（判定按共同祖先口径走）。
+      expect(result.audit.baselineDrift?.mergeBase).toBe(fixture.integrationHead);
+      expect(result.audit.baselineDrift?.effectiveBase).toBe(fixture.integrationHead);
+      // 证据口径不变：audit.changes 仍是登记基点相对差异（master 增量照旧在列）。
+      expect(result.audit.changes).toContain('docs/repo-split/move-manifest.md');
+    } finally {
+      await destroyFixtureRepo(fixture.sourceRoot);
+    }
+  }, 60_000);
+
+  it('共同祖先领先 + worker 全部合规 ⇒ 干净交付照常放行（master 增量不再把交付判死）', async () => {
+    const fixture = await makeEffectiveBaselineFixture('write-scope-effective-base-clean-');
+    try {
+      const deliveryCwd = addDeliveryWorktree(fixture, 'stratix/task-clean', fixture.integrationHead);
+      await fs.writeFile(
+        path.join(deliveryCwd, 'reports/perf/measure.md'),
+        '# 测量口径（本次交付）\n',
+        'utf8',
+      );
+      git(deliveryCwd, ['add', '-A']);
+      git(deliveryCwd, ['commit', '-m', 'worker delivery']);
+
+      const result = await reviewEffectiveBaseline(
+        deliveryCwd,
+        fixture.registeredBase,
+        'write_scope_effective_base_clean',
+      );
+
+      expect(result.status).toBe('passed');
+      expect(result.failureCode).toBeNull();
+      expect(result.audit.writeScope.status).toBe('passed');
+      expect(result.audit.writeScope.violations).toEqual([]);
+      // 证据口径不变：登记基点相对差异里仍有 master 的增量（但它不参与判罚）。
+      expect(result.audit.changes).toContain('docs/repo-split/move-manifest.md');
+    } finally {
+      await destroyFixtureRepo(fixture.sourceRoot);
+    }
+  }, 60_000);
+
+  it('共同祖先比登记基点更旧 ⇒ 维持现闸（③ 跳过、有效基点仍是登记基点），master 增量照旧判越界', async () => {
+    const fixture = await makeEffectiveBaselineFixture('write-scope-effective-base-stale-');
+    try {
+      // 交付分支从**更旧**的根提交长出 ⇒ 共同祖先 = 根提交（比登记基点更旧）。
+      const deliveryCwd = addDeliveryWorktree(fixture, 'stratix/task-stale', fixture.rootCommit);
+      await fs.writeFile(
+        path.join(deliveryCwd, 'reports/perf/measure.md'),
+        '# 测量口径（本次交付）\n',
+        'utf8',
+      );
+      // 这条分支从根提交长出，src/app/services 目录还不存在（要先建）。
+      await fs.mkdir(path.join(deliveryCwd, 'src/app/services'), { recursive: true });
+      await fs.writeFile(
+        path.join(deliveryCwd, 'src/app/services/worker-guard.ts'),
+        'export const WORKER_GUARD = 1;\n',
+        'utf8',
+      );
+      git(deliveryCwd, ['add', '-A']);
+      git(deliveryCwd, ['commit', '-m', 'worker delivery on stale base']);
+
+      const result = await reviewEffectiveBaseline(
+        deliveryCwd,
+        fixture.registeredBase,
+        'write_scope_effective_base_stale',
+      );
+
+      // 保守方向行为不变：有效基点没有前移 ⇒ 登记基点相对差异照旧进审计，
+      // 登记基点时代的老文件（master 后来改写过的那条）照旧判越界。
+      // 若有效基点误前移到共同祖先（根提交），这条就不会进审计 —— 这条断言正是
+      // 「方向二没被新口径顺手放过」的判别式证据。
+      expect(result.status).toBe('failed');
+      expect(result.failureCode).toBe('write_scope_violation');
+      expect(result.audit.writeScope.violations).toContain('src/app/services/pool-guard.ts');
+      // worker 自己的越界照判。
+      expect(result.audit.writeScope.violations).toContain('src/app/services/worker-guard.ts');
+      // 共同祖先口径按闸跳过（没有共同祖先留痕）。
+      expect(result.audit.baselineDrift?.mergeBase ?? null).toBeNull();
+    } finally {
+      await destroyFixtureRepo(fixture.sourceRoot);
+    }
+  }, 60_000);
+});
