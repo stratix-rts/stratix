@@ -26,7 +26,12 @@ import { createCoreMcpHost } from '../../context';
 import { McpToolError } from '../../envelope';
 import type { McpHost, ToolCallResult } from '../../types';
 import { findUncoveredDeliverables, taskAssignTool } from '../task';
-import { isPathPrefix, splitDeliverablePaths } from '../deliverable-intent';
+import {
+  findPlaceholderScopeWarnings,
+  formatDeliverableScopeViolation,
+  isPathPrefix,
+  splitDeliverablePaths,
+} from '../deliverable-intent';
 
 const MISSION_ID = 'mission_deliverable_intent';
 
@@ -207,6 +212,69 @@ describe('allowedPaths 尾缀通配语义（dir/** 折叠，task_1797458489606_9
   });
 });
 
+describe('占位形态路径：按前缀目录归口校验（task_1797514271846_72）', () => {
+  const PLACEHOLDER = '- 交付 `reports/weak-model/task_<id>.md`';
+
+  it('钉A：前缀目录没被 allowedPaths 覆盖 ⇒ 拦下并点名缺失目录', () => {
+    expect(findUncoveredDeliverables(PLACEHOLDER, ['src'])).toEqual([
+      'reports/weak-model/task_<id>.md',
+    ]);
+    // 同级的其它目录不算覆盖。
+    expect(findUncoveredDeliverables(PLACEHOLDER, ['reports/perf'])).toEqual([
+      'reports/weak-model/task_<id>.md',
+    ]);
+  });
+
+  it('钉B：前缀目录被覆盖（前缀本身 / 父目录 / 尾缀 glob）⇒ 放行', () => {
+    expect(findUncoveredDeliverables(PLACEHOLDER, ['reports/weak-model'])).toEqual([]);
+    expect(findUncoveredDeliverables(PLACEHOLDER, ['reports'])).toEqual([]);
+    expect(findUncoveredDeliverables(PLACEHOLDER, ['reports/**'])).toEqual([]);
+    expect(findUncoveredDeliverables(PLACEHOLDER, ['reports**'])).toEqual([]);
+  });
+
+  it('钉C：完全解析不了（占位段在首段 ⇒ 没有已知目录前缀）⇒ fail-open + 警告', () => {
+    expect(findUncoveredDeliverables('- 交付 `task_<id>.md`', ['src'])).toEqual([]);
+    const warnings = findPlaceholderScopeWarnings('- 交付 `task_<id>.md`');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('占位形态按前缀目录归口校验');
+    expect(warnings[0]).toContain('task_<id>.md');
+  });
+
+  it('钉D：占位段在中间段 ⇒ 已知前缀是它之前的目录段', () => {
+    expect(findUncoveredDeliverables('- 交付 `reports/<dir>/x.md`', ['src'])).toEqual([
+      'reports/<dir>/x.md',
+    ]);
+    expect(findUncoveredDeliverables('- 交付 `reports/<dir>/x.md`', ['reports'])).toEqual([]);
+  });
+
+  it('钉E：读语义占位路径不判写授权（先读 …）', () => {
+    expect(splitDeliverablePaths('- 先读 `docs/<name>.md`').writePaths).toEqual([]);
+    expect(splitDeliverablePaths('- 先读 `docs/<name>.md`').readPaths).toEqual([
+      'docs/<name>.md',
+    ]);
+  });
+
+  it('钉F：占位路径与普通路径并存 ⇒ 各判各的；普通路径文案逐字不变', () => {
+    const deliverables = '- `reports/a.md`\n- `reports/weak-model/task_<id>.md`';
+    expect(findUncoveredDeliverables(deliverables, ['src'])).toEqual([
+      'reports/a.md',
+      'reports/weak-model/task_<id>.md',
+    ]);
+    expect(formatDeliverableScopeViolation(['reports/a.md'])).toBe(
+      'brief.deliverables 交付路径未被 allowedPaths 覆盖：「reports/a.md」 —— 本次不派单',
+    );
+  });
+
+  it('钉G：拒收文案点名「占位形态按前缀目录归口校验」并给出缺失目录', () => {
+    expect(formatDeliverableScopeViolation(['reports/weak-model/task_<id>.md'])).toBe(
+      'brief.deliverables 交付路径未被 allowedPaths 覆盖：'
+      + '「reports/weak-model/task_<id>.md」'
+      + '（占位形态按前缀目录归口校验：缺失目录「reports/weak-model」）'
+      + ' —— 本次不派单',
+    );
+  });
+});
+
 describe('stratix_task_assign 的交付路径预检（读 / 写意图区分）', () => {
   let store: CoreStore;
   let stopRuntime: () => void;
@@ -381,5 +449,30 @@ describe('stratix_task_assign 的交付路径预检（读 / 写意图区分）',
     expect(error.message).toContain('写范围合同自相矛盾');
     expect(error.message).toContain('allowedPaths「reports」');
     expectZeroSideEffects();
+  });
+
+  it('钉八：占位形态交付路径的目录没进合同 ⇒ 拒收并点名缺失目录，零副作用', async () => {
+    addMission('- 交付 `reports/weak-model/task_<id>.md`');
+    const error = await rejection({ mission_id: MISSION_ID, allowedPaths: ['src'] });
+
+    expect(error.code).toBe('invalid_arguments');
+    expect(error.message).toContain('占位形态按前缀目录归口校验');
+    expect(error.message).toContain('reports/weak-model');
+    expect(error.details).toMatchObject({
+      reason: 'deliverable_scope_violation',
+      uncoveredDeliverables: ['reports/weak-model/task_<id>.md'],
+    });
+    expectZeroSideEffects();
+  });
+
+  it('钉八之二：前缀目录进了合同 ⇒ 放行（不冤杀占位形态交付物）', async () => {
+    addMission('- 交付 `reports/weak-model/task_<id>.md`');
+    const result = await assign({
+      mission_id: MISSION_ID,
+      allowedPaths: ['reports/weak-model'],
+    });
+
+    expect((result.structuredContent as { ok: boolean }).ok).toBe(true);
+    expect(store.getState().tasks ?? []).toHaveLength(1);
   });
 });

@@ -204,6 +204,7 @@ import {
   extractDeliverablePaths,
   findUncoveredDeliverables,
   findUncoveredWritePaths,
+  formatDeliverableScopeViolation,
   isPathPrefix,
   splitDeliverablePaths,
 } from './deliverable-intent';
@@ -439,9 +440,8 @@ function wipContractIntersection(
  */
 export { extractDeliverablePaths, findUncoveredDeliverables };
 
-function deliverableScopeViolationMessage(uncovered: readonly string[]): string {
-  return `brief.deliverables 交付路径未被 allowedPaths 覆盖：${uncovered.map((entry) => `「${entry}」`).join('、')} —— 本次不派单`;
-}
+// 拒收文案搬进 deliverable-intent.ts（formatDeliverableScopeViolation）——
+//   占位形态路径要追加「占位形态按前缀目录归口校验」与缺失目录，文案与脚本层逐字同源。
 
 /**
  * 找第一对「allowed 被 forbidden 压住」的条目；没有矛盾返回 null。
@@ -1698,7 +1698,7 @@ export const taskAssignTool: ToolSpec = {
       const scope = splitDeliverablePaths(effectiveBrief?.deliverables);
       const uncovered = findUncoveredWritePaths(scope, workspace.delivery?.allowedPaths ?? []);
       if (uncovered.length > 0) {
-        throw new McpToolError('invalid_arguments', deliverableScopeViolationMessage(uncovered), {
+        throw new McpToolError('invalid_arguments', formatDeliverableScopeViolation(uncovered), {
           retryable: false,
           hint:
             '把漏列的交付文件或其目录前缀补进 allowedPaths，或修正 brief.deliverables 后重试'

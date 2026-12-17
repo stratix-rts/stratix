@@ -17,6 +17,7 @@ import { createCoreMcpHost } from '../../context';
 import { McpToolError } from '../../envelope';
 import type { McpHost, ToolCallResult } from '../../types';
 import { findUncoveredDeliverables, taskAssignTool } from '../task';
+import { formatDeliverableScopeViolation } from '../deliverable-intent';
 
 const REPO_ROOT = path.resolve(__dirname, '../../../../..');
 const DISPATCH_SCRIPT = path.join(REPO_ROOT, 'scripts', 'stratix-dispatch.py');
@@ -111,6 +112,53 @@ const COVERAGE_CASES: readonly CoverageCase[] = [
     deliverables: '- `src/deep/x.ts`\n- `reports/y.md`',
     allowedPaths: ['**'],
     uncovered: [],
+  },
+  // —— 占位形态向量（task_1797514271846_72 · mission_1797513983405_90）：占位路径按
+  //    **前缀目录归口校验** —— 脚本层与 MCP 层对同一组向量必须逐字同判 ——
+  {
+    deliverables: '- `reports/weak-model/task_<id>.md`',
+    allowedPaths: ['src'],
+    uncovered: ['reports/weak-model/task_<id>.md'],
+  },
+  {
+    deliverables: '- `reports/weak-model/task_<id>.md`',
+    allowedPaths: ['reports/weak-model'],
+    uncovered: [],
+  },
+  {
+    deliverables: '- `reports/weak-model/task_<id>.md`',
+    allowedPaths: ['reports'],
+    uncovered: [],
+  },
+  {
+    deliverables: '- `reports/weak-model/task_<id>.md`',
+    allowedPaths: ['reports/**'],
+    uncovered: [],
+  },
+  {
+    deliverables: '- `reports/weak-model/task_<id>.md`',
+    allowedPaths: ['reports/perf'],
+    uncovered: ['reports/weak-model/task_<id>.md'],
+  },
+  {
+    deliverables: '- `task_<id>.md`',
+    allowedPaths: ['src'],
+    uncovered: [],
+  },
+  {
+    deliverables: '- `reports/<dir>/x.md`',
+    allowedPaths: ['src'],
+    uncovered: ['reports/<dir>/x.md'],
+  },
+  {
+    deliverables: '- `reports/<dir>/x.md`',
+    allowedPaths: ['reports'],
+    uncovered: [],
+  },
+  {
+    deliverables: '- `reports/a.md`\n- `reports/weak-model/task_<id>.md`',
+    allowedPaths: ['src'],
+    uncovered: ['reports/a.md', 'reports/weak-model/task_<id>.md'],
   },
 ];
 
@@ -219,6 +267,34 @@ function runDispatchPreflight(deliverables: string, allowedPaths: readonly strin
 describe('deliverables 路径覆盖纯函数', () => {
   it.each(COVERAGE_CASES)('MCP 判定 %#', ({ deliverables, allowedPaths, uncovered }) => {
     expect(findUncoveredDeliverables(deliverables, allowedPaths)).toEqual(uncovered);
+  });
+
+  it('两侧拒收文案逐字同源（占位形态按前缀目录归口校验）', () => {
+    const harness = [
+      'import importlib.util, json, sys',
+      `spec = importlib.util.spec_from_file_location("stratix_dispatch", ${JSON.stringify(DISPATCH_SCRIPT)})`,
+      'dispatch = importlib.util.module_from_spec(spec)',
+      'spec.loader.exec_module(dispatch)',
+      'cases = json.loads(sys.argv[1])',
+      'print(json.dumps([dispatch.deliverable_scope_violation_message(case["uncovered"]) for case in cases], ensure_ascii=False))',
+    ].join('\n');
+    const cases = [
+      { uncovered: ['reports/weak-model/task_<id>.md'] },
+      { uncovered: ['reports/a.md'] },
+      { uncovered: ['reports/a.md', 'reports/weak-model/task_<id>.md'] },
+    ];
+    const result = spawnSync('python3', ['-c', harness, JSON.stringify(cases)], {
+      encoding: 'utf8',
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+    });
+    expect(result.status).toBe(0);
+    const pythonMessages = JSON.parse(result.stdout);
+    expect(pythonMessages).toEqual(
+      cases.map((item) => formatDeliverableScopeViolation(item.uncovered)),
+    );
+    // 占位形态那一行必须点名归口校验与缺失目录（文案退化一眼可见）。
+    expect(pythonMessages[0]).toContain('占位形态按前缀目录归口校验');
+    expect(pythonMessages[0]).toContain('缺失目录「reports/weak-model」');
   });
 
   it('脚本层对同一组合同向量给出逐字相同的结果', () => {

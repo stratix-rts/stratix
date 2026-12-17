@@ -30,6 +30,16 @@
  *   2. 不把读路径并进 allowedPaths —— 读路径永远不是写授权；
  *   3. 不改需求 / 验收两段的扫描口径 —— 预检仍然只判 deliverables（既有守卫逐字不变）。
  *
+ * 占位形态路径（@since task_1797514271846_72 · mission_1797513983405_90）：
+ *   brief.deliverables 里的**占位形态**路径（reports/weak-model/task_<id>.md）此前
+ *   **识别不出** ⇒ fail-open 放行 ⇒ worker 照 brief 写出真实路径 ⇒ G2
+ *   write_scope_violation ⇒ 任务 failed、编组 cancelled（整轮白跑约 18 分钟）。
+ *   现在按**前缀目录归口校验**：取占位路径的已知目录前缀（第一个占位段之前的目录段），
+ *   校验 allowedPaths 是否覆盖该前缀目录 —— 覆盖 ⇒ 放行；未覆盖 ⇒ 预检失败，报错点名
+ *   「占位形态按前缀目录归口校验」并给出缺失目录；解析不出已知目录前缀 ⇒ 完全解析不了
+ *   ⇒ fail-open 放行 + 警告（**不**收紧成一律拒派）。口径与 scripts/stratix-dispatch.py
+ *   逐字对齐（跨层守卫：task-deliverable-scope-preflight.test.ts 的「两侧逐字同源」用例）。
+ *
  * 顺带收着工具层的**路径段前缀判定**（isPathPrefix）—— 交付路径预检、续 WIP 预检与
  *   写范围自洽预检共用这一份，抄两份必然漂移（口径与 @stratix/task-engine 的
  *   matchesPathPrefix 同一把尺：那边在合同归一里把尾缀 dir/** 展开成 dir，
@@ -48,6 +58,76 @@
  */
 export const DELIVERABLE_PATH_TOKEN =
   /(?<![A-Za-z0-9_.@/-])([A-Za-z0-9_.@][A-Za-z0-9_.@/-]*\/[A-Za-z0-9_.@/-]+)/g;
+
+/**
+ * 占位形态路径 token（路径含 <…> 占位段，如 reports/weak-model/task_<id>.md）。
+ *
+ * 事故形态（task_1797504099445_16）：编组 brief.deliverables 写占位形态路径，
+ *   合同 allowedPaths 未含该目录 ⇒ 预检对占位文件名**识别不出** ⇒ fail-open 放行 ⇒
+ *   worker 照 brief 写出真实报告路径 ⇒ G2 write_scope_violation ⇒ 任务 failed、
+ *   编组 cancelled，整轮白跑约 18 分钟。
+ *
+ * 判定口径（**占位形态按前缀目录归口校验**，与 scripts/stratix-dispatch.py 逐字对齐）：
+ *   占位路径     = 含 <…> 占位段的路径 token；
+ *   已知目录前缀 = **第一个占位段之前**的目录段 ——
+ *                  reports/weak-model/task_<id>.md ⇒ reports/weak-model；
+ *                  reports/<dir>/x.md             ⇒ reports；
+ *                  task_<id>.md                   ⇒ 无（占位段在首段）；
+ *   覆盖判定     = allowedPaths 覆盖该前缀目录 ⇒ 放行；未覆盖 ⇒ 预检失败，报错点名
+ *                  「占位形态按前缀目录归口校验」并给出缺失目录；
+ *   完全解析不了 = 解析不出已知目录前缀 ⇒ fail-open 放行 + 警告（不静默，
+ *                  也不借机收紧成一律拒派）。
+ */
+export const DELIVERABLE_PLACEHOLDER_PATH_TOKEN =
+  /(?<![A-Za-z0-9_.@/-])((?:[A-Za-z0-9_.@<>/-]*<[^<>\n]*>[A-Za-z0-9_.@<>/-]*))/g;
+
+/** 占位段（<…>）的形态。 */
+const PLACEHOLDER_SEGMENT_PATTERN = /<[^<>\n/]*>/;
+
+/** 这个 token 是不是占位形态路径（含 <…> 占位段）。 */
+export function isPlaceholderPath(path: string): boolean {
+  return PLACEHOLDER_SEGMENT_PATTERN.test(path);
+}
+
+/**
+ * 占位路径的**已知目录前缀**（第一个占位段之前的目录段）；没有则 null。
+ *
+ * reports/weak-model/task_<id>.md ⇒ reports/weak-model
+ * reports/<dir>/x.md             ⇒ reports
+ * task_<id>.md                   ⇒ null（占位段在首段 ⇒ 没有已知目录前缀）
+ */
+export function placeholderDirectoryPrefix(path: string): string | null {
+  const segments = path.replace(/\/+$/, '').split('/');
+  for (let index = 0; index < segments.length; index += 1) {
+    if (segments[index].includes('<')) {
+      const prefix = segments.slice(0, index).join('/');
+      return prefix.length > 0 ? prefix : null;
+    }
+  }
+  return null;
+}
+
+/**
+ * 占位 token 像不像一条路径（含斜杠，或带扩展名的文件名）。
+ *
+ * why 要这道闸：散文里的「<your-id>」这类纯占位记号没有路径形态 ⇒ 不提取
+ * （提取了也判不出目录前缀，只会变成噪声警告）。
+ */
+function placeholderLooksLikePath(candidate: string): boolean {
+  if (candidate.includes('/')) return true;
+  const basename = candidate.replace(/\/+$/, '').split('/').slice(-1)[0] ?? '';
+  const dot = basename.lastIndexOf('.');
+  return dot > 0 && dot < basename.length - 1;
+}
+
+/** 占位形态路径的形态校验（段不许是空 / . / .. / .git —— 与 isRecognizablePath 同尺）。 */
+function isRecognizablePlaceholderPath(candidate: string): boolean {
+  if (candidate.toLowerCase().includes('http')) return false;
+  const segments = candidate.replace(/\/+$/, '').split('/');
+  return !segments.some(
+    (segment) => !segment || segment === '.' || segment === '..' || segment === '.git',
+  );
+}
 
 /** 读语义标记（出现在路径**之前**才算该路径的读语义上下文）。 */
 const READ_INTENT_MARKERS: readonly string[] = [
@@ -132,11 +212,29 @@ function isRecognizablePath(candidate: string): boolean {
 /** 抽出一段文本里的全部路径字面量（保序，带位置）。 */
 function extractPathCandidates(text: string): PathCandidate[] {
   const out: PathCandidate[] = [];
+  // 占位形态路径（reports/weak-model/task_<id>.md）**也**提取 ——
+  // 「识别不出即放行」正是 task_1797504099445_16 的盲区。
+  const placeholderSpans: Array<[number, number]> = [];
+  for (const match of text.matchAll(DELIVERABLE_PLACEHOLDER_PATH_TOKEN)) {
+    const candidate = match[1];
+    if (!isRecognizablePlaceholderPath(candidate)) continue;
+    if (!placeholderLooksLikePath(candidate)) continue;
+    const index = match.index ?? 0;
+    placeholderSpans.push([index, index + candidate.length]);
+    out.push({ path: candidate, index });
+  }
   for (const match of text.matchAll(DELIVERABLE_PATH_TOKEN)) {
     const candidate = match[1];
+    const index = match.index ?? 0;
+    // 占位路径的**部分匹配**（reports/weak-model/task_）不重复计入 ——
+    // 同一段文本只按占位形态判一次（否则同一个 token 被记两条）。
+    if (placeholderSpans.some(([from, to]) => index >= from && index + candidate.length <= to)) {
+      continue;
+    }
     if (!isRecognizablePath(candidate)) continue;
-    out.push({ path: candidate, index: match.index ?? 0 });
+    out.push({ path: candidate, index });
   }
+  out.sort((left, right) => left.index - right.index);
   return out;
 }
 
@@ -358,7 +456,57 @@ export function findUncoveredWritePaths(
     .map((entry) => entry.trim().replace(/\/+$/, ''))
     .filter((entry) => entry.length > 0);
   return split.writePaths.filter((candidate) => {
+    if (isPlaceholderPath(candidate)) {
+      // 占位形态按**前缀目录归口校验**：判定对象是已知目录前缀，不是占位文件名。
+      const prefix = placeholderDirectoryPrefix(candidate);
+      // 解析不出已知目录前缀 ⇒ 完全解析不了 ⇒ fail-open（放行 + 警告，不拦）。
+      if (prefix === null) return false;
+      return !normalizedAllowed.some((allowed) => isPathPrefix(allowed, prefix));
+    }
     const normalized = candidate.replace(/\/+$/, '');
     return !normalizedAllowed.some((allowed) => isPathPrefix(allowed, normalized));
   });
+}
+
+/**
+ * 一条未覆盖交付路径的标签。
+ *
+ * 占位形态追加「占位形态按前缀目录归口校验」与缺失目录 —— 与
+ * scripts/stratix-dispatch.py 的 deliverable_scope_entry_label **逐字同源**
+ * （跨层守卫：task-deliverable-scope-preflight.test.ts 的「两侧逐字同源」用例
+ * 逐字比对两层的输出）。
+ */
+export function deliverableScopeEntryLabel(path: string): string {
+  if (isPlaceholderPath(path)) {
+    const prefix = placeholderDirectoryPrefix(path);
+    if (prefix) {
+      return `「${path}」（占位形态按前缀目录归口校验：缺失目录「${prefix}」）`;
+    }
+  }
+  return `「${path}」`;
+}
+
+/**
+ * 交付物未覆盖的拒收文案（逐条点名）—— 与 scripts/stratix-dispatch.py 的
+ * deliverable_scope_violation_message **逐字同源**。
+ */
+export function formatDeliverableScopeViolation(paths: readonly string[]): string {
+  const entries = paths.map((path) => deliverableScopeEntryLabel(path)).join('、');
+  return `brief.deliverables 交付路径未被 allowedPaths 覆盖：${entries} —— 本次不派单`;
+}
+
+/**
+ * 占位路径解析不出已知目录前缀时的 fail-open 警告（与脚本层逐字同源）。
+ *
+ * why 单独一个出口：这类输入**判不了**（没有已知目录前缀可归口）⇒ 放行，
+ * 但绝不静默 —— 调用方把警告打进 stderr / 工具回执。
+ */
+export function findPlaceholderScopeWarnings(deliverables: unknown): string[] {
+  return splitDeliverablePaths(deliverables).writePaths
+    .filter((path) => isPlaceholderPath(path) && placeholderDirectoryPrefix(path) === null)
+    .map(
+      (path) =>
+        `交付物预检：占位路径「${path}」解析不出已知目录前缀`
+        + '（占位形态按前缀目录归口校验判不了）—— 放行（fail-open）',
+    );
 }
