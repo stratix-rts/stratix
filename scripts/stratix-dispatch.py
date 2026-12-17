@@ -154,6 +154,21 @@
   不做 fail-closed，因为识别规则误伤合法的仓根自足路径与新仓布局的代价高于漏报。
   探测结果只进 stderr 警告，不进合同、不改写验收命令。
 
+验收命令输出副作用预检（仅 assign 生效；本单 task_1797515427097_81）：
+  验收命令**自己**往仓里写文件，同样撞写范围审计 —— 实证 task_1797504576321_19：
+  worker 跑 `scripts/check-python-selftests.mjs`，脚本自身往仓内
+  `reports/release-acceptance/` 落了 10 份取证文件；合同 allowed_paths 未含该根 ⇒
+  write_scope_violation ⇒ 任务 failed、编组 mission_1797503725679_13 连坐 cancelled。
+  既有预检 A / B 只看 brief 的交付路径，看不见验收命令自己的落点（fail-open 盲区）。
+  派单前按**分型**判（与 MCP 侧 verification-output-scope.ts 逐字同源）：
+    B 显式输出路径：命令用 --out / --json 把仓内路径写死成输出、且不在 allowed_paths 内
+      ⇒ **零副作用拒派**（落点写在命令文本里 ⇒ 判得了，不建单不派活）；
+    A 缺省报告根：命令触发的已知检查脚本，其仓内报告输出根不在 allowed_paths 内
+      ⇒ **警告放行**（脚本落点随环境变量与参数变，判不准它会不会真写进仓）；
+      识别不出已知脚本 ⇒ 零命中（放行，不误伤既有合同）。
+  判定是纯函数（不 IO、不建单、不占 driver），位置在本地校验入口
+  （discover / driver_claim 之前）⇒ 拒派路径零副作用。
+
 STRATIX_MCP_URL 优先参与探测；具备 result/driver/wait 新工具的服务优先于旧服务。
 """
 import argparse
@@ -1377,6 +1392,165 @@ def find_repo_root_unreachable_relative_paths(
     return findings
 
 
+# --- 验收命令输出副作用预检（@since task_1797515427097_81 · mission_1797506992990_50）---
+#
+# 事故形态（task_1797504576321_19）：worker 按合同跑验收命令
+#   scripts/check-python-selftests.mjs，该脚本自身往仓内 reports/release-acceptance/ 落了
+#   10 份取证文件（md + json）；合同 allowedPaths 未含该根 ⇒ 写范围审计判
+#   write_scope_violation ⇒ 任务 failed、编组 mission_1797503725679_13 连坐 cancelled
+#   （整轮白跑约 18 分钟）。预检 A / B 全绿放行 = fail-open 盲区：既有预检只管 brief 的
+#   交付路径，不管**验收命令自己**往哪儿写 —— 合同看着自洽，跑完却注定越界。
+#
+# 分型（与 MCP 侧 src/stratix-gateway/mcp/tools/verification-output-scope.ts 逐字同源）：
+#   A 缺省报告根   = 命令触发已知检查脚本、而该脚本的仓内报告输出根不在 allowedPaths 内
+#                    ⇒ 警告放行（脚本落点随环境与参数变，预检判不准它会不会真写进仓）；
+#   B 显式输出路径 = 命令显式把仓内路径写成输出（--out / --json）、而该路径不在
+#                    allowedPaths 内 ⇒ 零副作用拒派（落点写在命令文本里 ⇒ 判得了）。
+#
+# 覆盖判定走 _path_covers（与 MCP 侧 isPathPrefix 同一把尺，尾缀 glob 折叠口径一致）。
+VERIFICATION_OUTPUT_SCRIPTS = (
+    {
+        "script": "scripts/check-python-selftests.mjs",
+        "aliases": ("verify:python-selftests",),
+        "roots": ("reports/release-acceptance",),
+    },
+)
+
+# 命令里显式指定的输出路径参数（--out / --json；空格分隔与 = 连写两种拼写）。
+_EXPLICIT_OUTPUT_FLAG_RE = re.compile(r"(?:^|\s)(--out|--json)(?:=|\s+)(\S+)")
+
+
+def _script_basename(script: str) -> str:
+    """脚本路径的末段（scripts/x.mjs → x.mjs）—— 命令里常写成 ./scripts/x.mjs。"""
+    return script.rsplit("/", 1)[-1]
+
+
+def find_known_check_scripts(command: str) -> list[dict]:
+    """这条命令触发了哪些已知检查脚本（按表序）。
+
+    why 认 basename 而非全路径：验收命令里的写法五花八门
+    （node scripts/x.mjs / node ./scripts/x.mjs / npm run -s verify:python-selftests）；
+    认 basename + 别名即可覆盖这些形态，又不会把别的脚本误认。
+    """
+    hits: list[dict] = []
+    for entry in VERIFICATION_OUTPUT_SCRIPTS:
+        if _script_basename(entry["script"]) in command:
+            hits.append(entry)
+            continue
+        if any(alias in command for alias in entry["aliases"]):
+            hits.append(entry)
+    return hits
+
+
+def _looks_like_file_name(segment: str) -> bool:
+    """末段像不像文件名（有扩展名）—— 与仓内既有判定同尺。"""
+    dot = segment.rfind(".")
+    return 0 < dot < len(segment) - 1
+
+
+def _is_repo_relative_output_path(value: str) -> bool:
+    """这个 token 是不是一条**仓内相对路径**（可判的输出落点）。
+
+    排除：绝对路径、家目录、环境变量、含通配符 / 引号的（判不准 ⇒ 不提取），
+    以及含 . / .. / .git 段的（不是干净的仓内相对路径）。
+    """
+    if not value:
+        return False
+    if value.startswith(("/", "~", "$")):
+        return False
+    if any(mark in value for mark in ('*', '?', '"', "'", "`")):
+        return False
+    segments = value.split("/")
+    if any(segment in ("", ".", "..", ".git") for segment in segments):
+        return False
+    # 至少一层目录，或末段像文件名 —— 否则 `--out json` 这类格式词会被当成路径。
+    return len(segments) >= 2 or _looks_like_file_name(segments[-1])
+
+
+def extract_explicit_output_paths(command: str) -> list[str]:
+    """命令里显式指定的仓内输出路径（保序去重；判不出 ⇒ 空）。"""
+    paths: list[str] = []
+    for match in _EXPLICIT_OUTPUT_FLAG_RE.finditer(command):
+        value = match.group(2)
+        if not _is_repo_relative_output_path(value):
+            continue
+        if value not in paths:
+            paths.append(value)
+    return paths
+
+
+def find_verification_output_scope_findings(commands, allowed_paths) -> list[dict]:
+    """验收命令输出副作用判定（纯函数，无副作用）—— 与 MCP 侧逐字同源。
+
+    返回 [{kind, command, script, root, path}]：
+      kind = "explicit_output"（分型 B，阻断）/ "default_root"（分型 A，警告）。
+    """
+    normalized_allowed = [
+        normalized for entry in allowed_paths
+        if (normalized := _normalize_scope_entry(entry))
+    ]
+    findings: list[dict] = []
+    for command in commands:
+        scripts = find_known_check_scripts(command)
+        if not scripts:
+            continue
+        explicit_paths = extract_explicit_output_paths(command)
+        for path in explicit_paths:
+            if any(_path_covers(allowed, path) for allowed in normalized_allowed):
+                continue
+            findings.append({
+                "kind": "explicit_output",
+                "command": command,
+                "script": scripts[0]["script"],
+                "root": None,
+                "path": path,
+            })
+        for entry in scripts:
+            for root in entry["roots"]:
+                if any(_path_covers(allowed, root) for allowed in normalized_allowed):
+                    continue
+                # 同一条落点已被分型 B 点名 ⇒ 不重复报（一条落点只给一句话）。
+                if any(path == root or path.startswith(root + "/")
+                       for path in explicit_paths):
+                    continue
+                findings.append({
+                    "kind": "default_root",
+                    "command": command,
+                    "script": entry["script"],
+                    "root": root,
+                    "path": None,
+                })
+    return findings
+
+
+def verification_output_scope_warning_message(findings: list[dict]) -> str:
+    """分型 A 的警告文案（警告放行，不拦派单）—— 与 MCP 侧逐字同源。"""
+    lines = [
+        "验收命令输出副作用预检（警告放行，不拦派单）：以下验收命令触发的已知检查脚本，"
+        "其仓内报告输出根不在合同的 allowedPaths 内 —— worker 跑完会在仓内落下取证文件，"
+        "写范围审计会判 write_scope_violation（实证 task_1797504576321_19：10 份取证文件越界 "
+        "⇒ 任务 failed、编组 cancelled）。"
+    ]
+    for finding in findings:
+        lines.append(f"  · 命令「{finding['command']}」→ 脚本 {finding['script']} 的报告输出根 "
+                     f"{finding['root']} 未被 allowedPaths 覆盖")
+    lines.append("请把上面的输出根（或其目录前缀）补进 allowedPaths，或改用落在仓外的输出落点。")
+    return "\n".join(lines)
+
+
+def verification_output_scope_violation_message(findings: list[dict]) -> str:
+    """分型 B 的拒收文案（可证的仓外写入 ⇒ 零副作用拒派）—— 与 MCP 侧逐字同源。"""
+    lines = [
+        "验收命令输出副作用预检：以下验收命令显式把仓内路径写成输出，而该路径不在合同的 "
+        "allowedPaths 内 —— worker 照跑必写仓外，写范围审计会判 write_scope_violation；本次不派单。"
+    ]
+    for finding in findings:
+        lines.append(f"  · 命令「{finding['command']}」→ 输出路径 {finding['path']} "
+                     "未被 allowedPaths 覆盖")
+    lines.append("请把该输出路径（或其目录前缀）补进 allowedPaths 后重派。")
+    return "\n".join(lines)
+
+
 def request(base: str, method: str, params: dict, timeout: float = 90) -> dict:
     _id[0] += 1
     body = json.dumps({"jsonrpc": "2.0", "method": method, "id": _id[0],
@@ -1670,7 +1844,10 @@ def parser() -> argparse.ArgumentParser:
                          "一律从任务 worktree 的仓根执行 —— 路径按仓根写"
                          "（正例 python3 scripts/tests/test_x.py；"
                          "反例 tests/test_x.py；缺 scripts/ 前缀派单前打警告放行，"
-                         "启发式不拦派单，识别不出就不报")
+                         "启发式不拦派单，识别不出就不报）；"
+                         "验收命令自己往仓里写文件也算写范围：命令显式把仓内路径写成输出"
+                         "（--out / --json）且不在 allowed_paths 内 ⇒ 派单前零副作用拒派；"
+                         "命令触发的已知检查脚本其仓内报告根不在 allowed_paths 内 ⇒ 警告放行")
     ap.add_argument("--extra-verify-glob", dest="extra_verify_glob", action="append",
                     default=[],
                     help="可选：追加进 verification_commands 尾部的定向门禁 glob；"
@@ -1809,6 +1986,27 @@ def main(argv: list[str] | None = None) -> int:
                 list(a.verification_command), repo_root)
             if cwd_findings:
                 print(cwd_contract_warning_message(cwd_findings), file=sys.stderr)
+        # 验收命令输出副作用预检（@since task_1797515427097_81 · mission_1797506992990_50）：
+        # 验收命令**自己**往仓里写文件也会撞写范围 —— 实证 task_1797504576321_19：
+        # worker 跑 scripts/check-python-selftests.mjs，脚本往仓内 reports/release-acceptance/
+        # 落了 10 份取证文件，合同 allowedPaths 未含该根 ⇒ write_scope_violation ⇒
+        # 任务 failed、编组 mission_1797503725679_13 连坐 cancelled。预检 A / B 全绿放行
+        # = fail-open 盲区（只管 brief 的交付路径，不管验收命令自己的落点）。
+        # 分型（与 MCP 侧 verification-output-scope.ts 逐字同源）：
+        #   B 显式输出路径（命令把仓内路径写死成输出且不在 allowedPaths 内）⇒ 零副作用拒派；
+        #   A 已知脚本的缺省报告根（不在 allowedPaths 内）⇒ 警告放行。
+        # 位置：本地校验入口（discover / driver_claim 之前）⇒ 零副作用拒单。
+        output_findings = find_verification_output_scope_findings(
+            list(a.verification_command), effective_allowed_paths)
+        output_blocking = [item for item in output_findings
+                           if item["kind"] == "explicit_output"]
+        if output_blocking:
+            print(verification_output_scope_violation_message(output_blocking), file=sys.stderr)
+            return 2
+        output_warnings = [item for item in output_findings
+                           if item["kind"] == "default_root"]
+        if output_warnings:
+            print(verification_output_scope_warning_message(output_warnings), file=sys.stderr)
 
     base = discover()
     print(f"# MCP: {base}", file=sys.stderr)
