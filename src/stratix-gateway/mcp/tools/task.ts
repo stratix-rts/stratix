@@ -227,6 +227,18 @@ import {
   unitBalanceFacts,
   unitQueueLimit,
 } from './unit-balance';
+// 验收命令**自身文件副作用**的派单预检（@since task_1797515427097_81 · mission_1797506992990_50）：
+//   事故 task_1797504576321_19 —— worker 按合同跑 scripts/check-python-selftests.mjs，
+//   该脚本往仓内 reports/release-acceptance/ 落 10 份取证文件；合同 allowedPaths 未含该根
+//   ⇒ write_scope_violation ⇒ 任务 failed、编组 cancelled。预检只管 brief 的交付路径，
+//   不管验收命令自己往哪儿写 —— 合同看着自洽，跑完却注定越界。
+//   判定口径与分型见 verification-output-scope.ts 文件头；脚本层同名判定逐字同源。
+import {
+  findVerificationOutputScopeFindings,
+  formatVerificationOutputScopeViolation,
+  formatVerificationOutputScopeWarning,
+  type VerificationOutputScopeFinding,
+} from './verification-output-scope';
 
 /**
  * 已废弃交付的任务号清单（@since task_1797304699299_13）—— 供续 WIP 预检跳过它们的工作区。
@@ -1290,6 +1302,7 @@ export const taskAssignTool: ToolSpec = {
     '读语义路径**不是**写授权：它们只被分开记账，不会被并进 allowedPaths —— G2 交付审计的裁决口径逐字不变（真写那些路径照样判 write_scope_violation）。',
     '派单前通道凭据预检：目标角色绑定的内置通道在 Adapter Manifest 声明的 requiredEnv 有任何缺失或空值，直接 invalid_arguments 零副作用拒收；message 点名通道与缺失变量，details 带 reason/agentKind/requiredEnv。dsh 配了合法自定义模型端点时按其 apiKeyEnv 检查；无凭据要求的通道与 custom 通道照旧受理。',
     '派单前静态预检默认开启：ESLint 验收命令若引用仓库 ignore 规则覆盖的路径，直接 invalid_arguments 零副作用拒收，并指出命令序号、路径与 ignore 规则。',
+    '派单前验收命令输出副作用预检：验收命令**自己**往仓里写文件也会撞写范围（实证 task_1797504576321_19：worker 跑 scripts/check-python-selftests.mjs，脚本往仓内 reports/release-acceptance/ 落 10 份取证文件，合同 allowedPaths 未含该根 ⇒ write_scope_violation ⇒ 任务 failed、编组 cancelled）。判据按分型：① **显式输出路径**（命令用 --out / --json 把仓内路径写死成输出、且该路径不在 allowedPaths 内）⇒ invalid_arguments 零副作用拒派，message 与 details.findings 逐条点名；② **已知检查脚本的缺省报告根**（命令触发的脚本其仓内报告输出根不在 allowedPaths 内）⇒ 警告放行（落点随环境与参数变，判不准它会不会真写仓内），console.warn 留痕且回执带 verification_output_scope 键（status=warned / findings / warning 原文）—— 零命中时连键都不带，回执形状与旧版逐字不变。G2 交付审计的事后裁决语义一字不动。',
     '派单前验收命令环境预检：逐条检查首词可执行文件是否在 PATH；复合命令按 &&、;、|| 在单双引号与转义之外切段，逐段执行同一检查。Python -m 形态另有单段最长 10 秒、总计最长 30 秒的模块可导入性探测。确认缺失即 invalid_arguments 零副作用拒收，复合命令点名段序号且 details 带 segmentIndex；超时或探测失败仅记 skipped 日志，不误拒。',
     'baselinePreflight 是基线预检档位（fast / all / off，缺省 fast）：fast 只在 base_ref 对应的临时基线 worktree 串行实跑快速档命令（npm run typecheck / tsc / npx tsc / npx eslint / eslint 整词前缀，确定性前缀表判定），jest / npm test / build 这类长套件跳过不实跑；all 全部实跑（旧 true 语义，长套件场景显式选它）；off 完全不跑（旧 false 语义）。实跑的每条上限 60 秒，任一条非 0 或超时即零副作用拒收，回执带各条退出码；临时工作区与产物用后即清。true / false 旧拼写不收（invalid_arguments，键名逐字纪律同样适用于取值）。',
     'worker 返回 done 后，G2 会在 worktree 内真实逐条执行验证并审计 baseCommit 到当前工作区的已跟踪/untracked 文件；forbidden 优先，越界或验证失败均走 failed。',
@@ -1479,6 +1492,47 @@ export const taskAssignTool: ToolSpec = {
       });
     }
     const workspace = { ...workspaceValue, delivery: requiredDelivery(args) };
+    // ── 验收命令输出副作用预检（@since task_1797515427097_81 · mission_1797506992990_50）──
+    //   合同面读两样东西：验收命令原文 + 生效的 allowedPaths（已归一，含组合根缺省写域）。
+    //   分型（详见 verification-output-scope.ts 文件头）：
+    //     B 显式输出路径（命令把仓内路径写死成输出、且不在 allowedPaths 内）⇒ **零副作用拒派**；
+    //     A 已知脚本的缺省报告根（不在 allowedPaths 内）⇒ **警告放行 + 回执点名**。
+    //   why 排在基线预检**之前**：这条预检是纯判定（零副作用、零 IO），
+    //   而基线预检要建临时 worktree 真跑命令（每条 60 秒上限）—— 注定越界的合同
+    //   先在这里拒掉，不浪费基线实跑。
+    const verificationOutputFindings: VerificationOutputScopeFinding[] =
+      findVerificationOutputScopeFindings(
+        workspace.delivery?.verificationCommands ?? [],
+        workspace.delivery?.allowedPaths ?? [],
+      );
+    const verificationOutputBlocking = verificationOutputFindings.filter(
+      (finding) => finding.kind === 'explicit_output',
+    );
+    const verificationOutputWarnings = verificationOutputFindings.filter(
+      (finding) => finding.kind === 'default_root',
+    );
+    if (verificationOutputBlocking.length > 0) {
+      throw new McpToolError(
+        'invalid_arguments',
+        formatVerificationOutputScopeViolation(verificationOutputBlocking),
+        {
+          retryable: false,
+          hint:
+            '把该输出路径（或其目录前缀）补进 allowedPaths 后重派；或在验收命令里改用仓外的输出落点',
+          details: {
+            reason: 'verification_output_scope_violation',
+            findings: verificationOutputBlocking,
+          },
+        },
+      );
+    }
+    if (verificationOutputWarnings.length > 0) {
+      // 警告留痕（不放行成静默）：交付门禁 G2 的事后审计语义一字不动 ——
+      //   允许写入 ≠ 允许交付，worker 真写仓外照样判 write_scope_violation。
+      console.warn(
+        `[Stratix][gateway] ${formatVerificationOutputScopeWarning(verificationOutputWarnings)}`,
+      );
+    }
     const baselinePreflight =
       optionalEnum(args, 'baselinePreflight', BASELINE_PREFLIGHT_MODES) ?? DEFAULT_BASELINE_PREFLIGHT_MODE;
     await preflightVerificationCommands(
@@ -2139,9 +2193,24 @@ export const taskAssignTool: ToolSpec = {
     //   无探针 / 判不了 / 真没有 WIP 的回执形状与旧版**逐字不变**。
     const receipt = assignmentReceipt(created, readCharacterWorldState(host, created.characterId), origin, false, title,
       timeoutWarningFor(created), explicitInstance);
+    // 验收命令输出副作用的警告也在回执里点名（@since task_1797515427097_81）：
+    //   预检说了话就要在回执里看得见 —— 只打 stderr 的话，调用方从回执看不到
+    //   「这条合同跑完会越界」这件事。零命中时**连键都不带**（回执形状逐字不变）。
+    const verificationOutputScope =
+      verificationOutputWarnings.length > 0
+        ? {
+            status: 'warned' as const,
+            findings: verificationOutputWarnings,
+            warning: formatVerificationOutputScopeWarning(verificationOutputWarnings),
+          }
+        : null;
     return toToolResult({
       ok: true,
-      data: wipPreflight ? { ...receipt, wipPreflight } : receipt,
+      data: {
+        ...receipt,
+        ...(wipPreflight ? { wipPreflight } : {}),
+        ...(verificationOutputScope ? { verification_output_scope: verificationOutputScope } : {}),
+      },
     });
   },
 };
