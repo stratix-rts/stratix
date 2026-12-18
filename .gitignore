@@ -112,4 +112,15 @@ sessions/
 # 发版验收链运行产物兜底（task_1797502190252_3）：python 自测报告缺省落
 # <STRATIX_DATA_DIR>/artifacts/release-acceptance/（未设或不可写回退 os.tmpdir()）；
 # 这里兜住旧缺省路径（仓库树内 reports/release-acceptance/）的回归，不再污染 git status。
-reports/release-acceptance/
+#
+# 2026-12-18 收窄（task_1797563834655_27）：整目录忽略 → 只忽略运行产物、手写文档（*.md）白名单。
+# why 换形态：目录级忽略（reports/release-acceptance/）会**压制目录内部的取反规则**
+#   （git 语义：父目录被排除时，其内的文件无法重新包含）⇒ 整目录忽略下 *.md 白名单写不进去。
+#   事故：task_1797561107765_5 的手写发版验收文档落在 reports/release-acceptance/ 下，git 层看不见 ⇒ 提交不了。
+# 形态要点：reports/release-acceptance/* 只排除目录**内的条目**（不动目录本身），取反才有意义。
+reports/release-acceptance/*
+# 手写验收类文档白名单（*.md）：允许入 git
+!reports/release-acceptance/*.md
+# 例外：python 自测报告的 .md 是**运行产物**（与同名 .json 同批落盘），仍不入 git
+#   （scripts/tests/test_stratix_artifact_sink.py 钉住该路径必须被忽略）
+reports/release-acceptance/python-selftests-*
