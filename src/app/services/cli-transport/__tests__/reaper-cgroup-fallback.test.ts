@@ -189,7 +189,8 @@ describe('reapProcessTree：cgroup 兜底动作（信号 mock + 伪 procRoot）'
     expect(readFileSync(killFile, 'utf-8')).toBe(''); // 没写过 ⇒ 内容仍是空壳
   });
 
-  test('④ 专属 cgroup + 门全过 ⇒ 真写 cgroup.kill（内容 1），cgroupKillAttempted=true', async () => {
+  // cgroup v2 仅 Linux（真写 cgroup.kill）：非 Linux 跳过真写断言；门的否决逻辑已有纯单测覆盖。
+  (process.platform === 'linux' ? test : test.skip)('④ 专属 cgroup + 门全过 ⇒ 真写 cgroup.kill（内容 1），cgroupKillAttempted=true', async () => {
     const procRoot = fakeProcRoot([
       { pid: 4242, ppid: 1, pgrp: 4242 },
       { pid: 4300, ppid: 4242, pgrp: 4300 },
