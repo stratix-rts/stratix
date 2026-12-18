@@ -1,0 +1,9 @@
+总计 20
+drwxr-xr-x     2 hotjp hotjp    140 12月12日 00:05 .
+drwxrwxrwt 14326 root  root  442860 12月19日 06:37 ..
+-rw-r--r--     1 hotjp hotjp   1302 12月12日 00:05 .aider.chat.history.md
+-rw-r--r--     1 hotjp hotjp    178 12月12日 00:05 .aider.input.history
+-rw-r--r--     1 hotjp hotjp    447 12月11日 23:51 echo-log.jsonl
+-rw-r--r--     1 hotjp hotjp      7 12月11日 23:51 echo-srv.pid
+-rw-r--r--     1 hotjp hotjp   1088 12月11日 23:51 echo-srv.py
+EXIT=0

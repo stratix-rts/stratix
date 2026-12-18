@@ -1,0 +1,19 @@
+/home/hotjp/.gemini/config/:
+总计 0
+drwxr-xr-x 1 hotjp hotjp  12 12月 2日 15:00 .
+drwxr-xr-x 1 hotjp hotjp 274 12月18日 06:24 ..
+drwxr-xr-x 1 hotjp hotjp  64 12月 2日 15:00 skills
+
+/home/hotjp/.gemini/history/:
+总计 0
+drwxr-xr-x 1 hotjp hotjp  24 12月18日 06:24 .
+drwxr-xr-x 1 hotjp hotjp 274 12月18日 06:24 ..
+drwxr-xr-x 1 hotjp hotjp  26 12月12日 00:04 cli-smoke
+drwxr-xr-x 1 hotjp hotjp  26 12月18日 06:24 tmp
+EXIT=0
+{
+  "projects": {
+    "/tmp/cli-smoke": "cli-smoke",
+    "/tmp": "tmp"
+  }
+}

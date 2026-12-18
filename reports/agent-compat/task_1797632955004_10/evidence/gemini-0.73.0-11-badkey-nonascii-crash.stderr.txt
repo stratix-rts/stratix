@@ -1,0 +1,43 @@
+Warning: 256-color support not detected. Using a terminal with at least 256-color support is recommended for a better visual experience.
+Error generating content via API. Full report available at: /home/hotjp/.openclaw/workspace/.openclaw/tmp/gemini-client-error-generateJson-api-2026-12-18T22-39-09-127Z.json TypeError: Cannot convert argument to a ByteString because the character at index 5 has a value of 8230 which is greater than 255.
+    at webidl.converters.ByteString (node:internal/deps/undici/undici:5268:17)
+    at _Headers.append (node:internal/deps/undici/undici:11466:35)
+    at NodeAuth.addKeyHeader (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:284168:13)
+    at NodeAuth.addAuthHeaders (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:284156:12)
+    at ApiClient.getHeadersInternal (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:280523:35)
+    at ApiClient.includeExtraHttpOptionsToRequestInit (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:280410:38)
+    at ApiClient.request (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:280361:30)
+    at Models.generateContentInternal (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:281829:33)
+    at Models.generateContent (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:281474:27)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+[Routing] NumericalClassifierStrategy failed: Error: Failed to generate content: Cannot convert argument to a ByteString because the character at index 5 has a value of 8230 which is greater than 255.
+    at BaseLlmClient._generateWithRetry (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:331318:13)
+    at async BaseLlmClient.generateJson (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:331161:20)
+    at async NumericalClassifierStrategy.route (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:381708:28)
+    at async CompositeStrategy.route (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:381781:26)
+    at async ModelRouterService.route (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:381945:18)
+    at async GeminiClient.processTurn (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:368834:24)
+    at async GeminiClient.sendMessageStream (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:368953:14)
+    at async file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/gemini-RCN4S65C.js:14396:26
+    at async main (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/gemini-RCN4S65C.js:19941:5)
+Error when talking to Gemini API Full report available at: /home/hotjp/.openclaw/workspace/.openclaw/tmp/gemini-client-error-Turn.run-sendMessageStream-2026-12-18T22-39-09-155Z.json TypeError: Cannot convert argument to a ByteString because the character at index 5 has a value of 8230 which is greater than 255.
+    at webidl.converters.ByteString (node:internal/deps/undici/undici:5268:17)
+    at _Headers.append (node:internal/deps/undici/undici:11466:35)
+    at NodeAuth.addKeyHeader (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:284168:13)
+    at NodeAuth.addAuthHeaders (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:284156:12)
+    at ApiClient.getHeadersInternal (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:280523:35)
+    at ApiClient.includeExtraHttpOptionsToRequestInit (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:280410:38)
+    at ApiClient.requestStream (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:280387:30)
+    at Models.generateContentStreamInternal (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:281907:28)
+    at Models.generateContentStream (file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:281523:27)
+    at async file:///home/hotjp/.local/share/mise/installs/gemini-cli/0.73.0/node_modules/.mise/@google+gemini-cli@0.73.0/node_modules/@google/gemini-cli/bundle/chunk-ZNXJHYID.js:334729:18
+{
+  "session_id": "5af8060c-b6f9-4529-a3c0-ee55cf586a89",
+  "error": {
+    "type": "Error",
+    "message": "Cannot convert argument to a ByteString because the character at index 5 has a value of 8230 which is greater than 255.",
+    "code": 1
+  }
+}
+EXIT=1
+elapsed_ms=1505

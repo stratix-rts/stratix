@@ -1,0 +1,10 @@
+总计 8
+drwxr-xr-x 1 hotjp hotjp 274 12月18日 06:24 .
+drwx------ 1 hotjp hotjp 704 12月17日 23:02 ..
+drwxr-xr-x 1 hotjp hotjp  12 12月 2日 15:00 config
+drwxr-xr-x 1 hotjp hotjp  24 12月18日 06:24 history
+-rw-r--r-- 1 hotjp hotjp  76 12月18日 06:24 projects.json
+-rw-r--r-- 1 hotjp hotjp   0 12月12日 00:03 projects.json.6ccf8cea-d3a4-4274-9261-88b5f6155453.tmp
+-rw-r--r-- 1 hotjp hotjp  20 12月12日 00:03 projects.json.7cdfc2de-78bb-4cc3-9991-3edaf32d47bc.tmp
+drwxr-xr-x 1 hotjp hotjp  24 12月18日 06:24 tmp
+EXIT=0
