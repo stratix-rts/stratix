@@ -48,6 +48,16 @@
                    空标题、含换行、超 80 码点在派单前直接拒绝（零副作用：不 discover、
                    不 driver_claim、不建单不派活）。
 
+工作区保留（仅 assign 生效；缺省不发送，保持公开默认）：
+  --no-retain      终态后**不**保留工作区目录（自动 WIP commit、保存 commit/diff/log/
+                   交付审计后回收目录；分支与登记记录保留）。
+                   给了这个旗标 ⇒ 请求里显式带 retain=false；
+                   不给 ⇒ 请求里**不出现** retain 键 —— 缺省保留目录，且**不算「显式保留」**
+                   （回收判据仍可正常考察这条工作区；人明确说了「别删」才永不被回收）。
+                   why 缺省不物化：过去脚本一律发 retain=true ⇒ 登记处把「缺省保留」记成
+                   「人明确说了别删」⇒ 整批工作区在回收判据第一道就被挡下
+                   （reports/ops/workspace-reclaim-stall.md §3）。
+
 编组任务（仅 assign 生效；缺省不发送，保持公开默认）：
   --mission-id    把任务挂在这条编组任务上：trim 后 1..128 码点（Unicode code point，
                    不是 UTF-16 单元）、单行（不含回车 / 换行）。
@@ -2181,7 +2191,14 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--idempotency-key")
     ap.add_argument("--base-ref", default="origin/master")
     ap.add_argument("--branch")
-    ap.add_argument("--no-retain", dest="retain", action="store_false", default=True)
+    # --no-retain 缺省 None（不是 True）：「没给这个旗标」与「显式给了 false」是两回事 ——
+    #   缺省 ⇒ 请求里不出现 retain 键（不被物化成「显式保留」）；
+    #   给了 ⇒ retain=false 原样发出。
+    ap.add_argument("--no-retain", dest="retain", action="store_false", default=None,
+                    help="终态后**不**保留工作区目录（保存现场后回收目录，分支与登记记录保留）；"
+                         "给了这个旗标 ⇒ 请求里显式带 retain=false；"
+                         "不给 ⇒ 请求里**不出现** retain 键（缺省保留目录，且不算「显式保留」，"
+                         "回收判据仍可正常考察这条工作区）")
     ap.add_argument("--allowed-path", action="append", default=[],
                     help="允许写入的 repo-relative 文件或目录前缀；可重复，至少一次；"
                          "每条额外派生一条「同目录树 __tests__」缺省白名单并入合同"
@@ -2468,7 +2485,15 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     # 合同文本已在预检段读过（提前到 driver_claim 之前）—— 这里直接复用。
-    workspace = {"base_ref": a.base_ref, "retain": a.retain}
+    # retain：**缺省不物化**（task_1797610162708_9 · mission_1797604994863_1 的修法①）。
+    #   缺省（没给 --no-retain）⇒ 请求里**不出现** retain 键 ⇒ 登记处不记「显式保留」
+    #   （retainExplicit 只在显式 true 时为真）⇒ 回收判据可正常考察这条工作区；
+    #   显式 --no-retain ⇒ retain=false 原样发出（显式 false 与缺省同义：都要被回收判据考察）。
+    #   why 以前要物化：派单脚本过去一律发 retain=true（缺省也是 true）⇒ 登记处把「缺省保留」
+    #   记成「人明确说了别删」⇒ 整批工作区在回收判据第一道就被挡下（reports/ops/workspace-reclaim-stall.md）。
+    workspace = {"base_ref": a.base_ref}
+    if a.retain is not None:
+        workspace["retain"] = a.retain
     if a.branch:
         workspace["branch"] = a.branch
     # 写范围缺省：显式条目原样保留（既有行为零改动），再并入派生出来的
