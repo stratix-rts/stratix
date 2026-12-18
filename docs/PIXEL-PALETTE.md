@@ -1,6 +1,7 @@
 # GBA 画风调色盘 —— 主盘 32 色 · 场景子盘 · 借鉴清单
 
-> **状态**：v1（2026-12-16，task_1797423991219_21 / mission_1797422138564_15 落仓）
+> **状态**：v2（2026-12-19，task_1797628041597_1「LPC 环境③」扩植被/地面两张子盘 + 增生成器许可台账；
+> v1 于 2026-12-16 由 task_1797423991219_21 / mission_1797422138564_15 落仓）
 > **性质**：色值与借鉴来源的**成文口径**（配套成文法：[PIXEL-CONSTITUTION.md](PIXEL-CONSTITUTION.md)「画风五纪律」章）
 > **事实源**：`src/core/theme/pixel-palette.ts`（叶子常量）→ 单一出口 `src/core/theme/visual-spec.ts`
 > → world 门面 `src/world/pixel-constitution.ts`（数字色换算）
@@ -68,8 +69,17 @@
 | 子盘 | 色数 | 色键 |
 |------|------|------|
 | 建筑 `building` | 13 | `voidBlack` `nightSlate` `deepIndigo` `duskViolet` `clay` `brick` `coral` `apricot` `copper` `amber` `sunGold` `sapphire` `snow` |
-| 植被 `vegetation` | 10 | `mossDark` `pine` `jade` `leaf` `lichen` `sunGold` `sakura` `orchid` `rose` `morningMist` |
-| 地面 `ground` | 10 | `voidBlack` `nightSlate` `deepIndigo` `duskViolet` `clay` `amber` `copper` `mossDark` `leaf` `lichen` |
+| 植被 `vegetation` | 12 | `violetWood` `copper` `mossDark` `pine` `leaf` `lichen` `sunGold` `sakura` `orchid` `rose` `morningMist` `jade` |
+| 地面 `ground` | 13 | `voidBlack` `nightSlate` `deepIndigo` `duskViolet` `clay` `amber` `copper` `mossDark` `leaf` `lichen` `jade` `abyssBlue` `snow` |
+
+**两处扩充的由来（2026-12-19，task_1797628041597_1「LPC 环境③」）**：主盘 32 色**未动**，
+只把主盘里**已有的**色键补进两张子盘 —— 子盘 ⊆ 主盘是结构保证（色值从主盘查表派生），
+补色不改变「画面上只有 32 色」这条纪律。
+
+| 子盘 | 补进的色键 | 为什么 |
+|------|-----------|--------|
+| 植被 | `violetWood` `copper`（timber 族） | 树**冠**可从 flora 族取，树**干**却是木 —— 原十色里没有木色，不补就得拿 flora 族硬凑（绿树干 = 画风破口） |
+| 地面 | `jade` `abyssBlue`（water 族）`snow`（highlight 族） | 地面 tile 要画「**水岸**」：水面得是 water 族的 teal（GBA 检查清单 §1「水面落在 water 族」），浪花高光得是 highlight 族；原十色无水色，不补就没法画水岸 |
 
 色卡图：`reports/design/palette-cards/sub-building.svg`、`sub-vegetation.svg`、`sub-ground.svg`
 （每张标注子盘名、每格色值十六进制、中文名与语义角色）。
@@ -121,8 +131,24 @@
 - 产物：`reports/design/palette-cards/`（`master-32.svg` / `sub-building.svg` /
   `sub-vegetation.svg` / `sub-ground.svg` / `tile-and-frame-spec.svg`）。
 
-## 6. 变更记录
+## 6. 植被与地面 tile 生成器：许可与署名台账
+
+> **成文落点**：[design/task-214/scenery-oss-research.md](design/task-214/scenery-oss-research.md)
+> —— 4 项开源方案（项目 / 一手许可证据 / 借鉴落点）+ 许可与署名台账 + 排除项。
+
+要点（细则见那份文档）：
+
+1. **本单零外部素材** —— 植被（圆润树冠乔木 / 草丛花簇）与地面 tile（草地 / 土路 / 石板 / 水岸）
+   全部是**程序化生成**（src/world/appearance/scenery-generators.ts），不搬任何图块素材。
+2. **色值来源未变** —— 仍只有 AxulArt 32 色盘一处（CC BY 4.0，署名见 §4）；本单只**补子盘**。
+3. **GPL 不入库** —— Tiled（GPL）只借鉴「地形刷 / blob-wang 变体」的思路；
+   LPC 系列（GPLv3 + CC-BY-SA）按 owner D8 纪律排除。
+4. **未核到许可 ⇒ 不列** —— Kenney Nature Pack 的许可页本轮取不到一手证据（403 / JS 渲染），
+   故不列入台账、不入库（如实记账，不把「听说 CC0」写成「CC0」）。
+
+## 7. 变更记录
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| v2 | 2026-12-19 | 扩两张场景子盘（task_1797628041597_1「LPC 环境③」）：植被 +`violetWood`/`copper`（树干木色）、地面 +`jade`/`abyssBlue`/`snow`（水岸）；主盘 32 色未动；新增 §6 植被与地面生成器的许可与署名台账（落点：design/task-214/scenery-oss-research.md）；色卡图重生成 |
 | v1 | 2026-12-16 | 新建（task_1797423991219_21）：主盘 32 色 + 三张场景子盘 + 图块/帧规格 + 借鉴清单与许可核验；色值落 `src/core/theme/pixel-palette.ts`，单一出口 `src/core/theme/visual-spec.ts` |
