@@ -119,7 +119,7 @@ class DispatchTest(unittest.TestCase):
             "character": "character_kimi",
             "prompt": "修复 schema",
             "workspace": {
-                "baseRef": "origin/master",
+                "base_ref": "origin/master",
                 "retain": False,
                 "branch": "feature/task-1",
             },
@@ -134,7 +134,7 @@ class DispatchTest(unittest.TestCase):
             ],
             "forbiddenPaths": ["src/app/secret.ts", "scripts/old.py"],
             "verificationCommands": ["npm test", "npm run typecheck"],
-            "timeoutMs": 1800000,
+            "timeout_ms": 1800000,
             "idempotencyKey": "stable-key",
         })
         self.assertNotIn("instanceId", args)
@@ -181,9 +181,9 @@ class DispatchTest(unittest.TestCase):
         ])
         for name, args in server.calls[2:4]:
             self.assertEqual(name, "stratix_task_wait")
-            self.assertEqual(args["taskId"], "task_1")
+            self.assertEqual(args["task_id"], "task_1")
             self.assertLessEqual(args["timeout"], 60000)
-        self.assertEqual(server.calls[4], ("stratix_task_result", {"taskId": "task_1"}))
+        self.assertEqual(server.calls[4], ("stratix_task_result", {"task_id": "task_1"}))
         self.assertIn("worktree: /native/task-1", stdout)
         self.assertIn('"summary": "done"', stdout)
 
@@ -199,7 +199,7 @@ class DispatchTest(unittest.TestCase):
         code, stdout, _ = self.run_main(["result", "--task-id", "task_9"], server)
 
         self.assertEqual(code, 0)
-        self.assertEqual(server.calls, [("stratix_task_result", {"taskId": "task_9"})])
+        self.assertEqual(server.calls, [("stratix_task_result", {"task_id": "task_9"})])
         self.assertEqual(json.loads(stdout), result)
         self.assertEqual(dispatch.worktree_path_of(result), "/native/task-9")
 
@@ -231,9 +231,9 @@ class DispatchTest(unittest.TestCase):
         ])
         for name, args in server.calls[:2]:
             self.assertEqual(name, "stratix_task_wait")
-            self.assertEqual(args["taskId"], "task_1")
+            self.assertEqual(args["task_id"], "task_1")
             self.assertLessEqual(args["timeout"], 60000)
-        self.assertEqual(server.calls[2], ("stratix_task_result", {"taskId": "task_1"}))
+        self.assertEqual(server.calls[2], ("stratix_task_result", {"task_id": "task_1"}))
         self.assertEqual(json.loads(stdout), {
             "task_id": "task_1", "status": "completed", "summary": "done",
         })
@@ -376,8 +376,8 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(code, 0)
         name, args = server.calls[1]
         self.assertEqual(name, "stratix_task_assign")
-        self.assertEqual(args["idleTimeoutMs"], 90000)
-        self.assertEqual(args["maxOutputEvents"], 500)
+        self.assertEqual(args["idle_timeout_ms"], 90000)
+        self.assertEqual(args["max_output_events"], 500)
         # 回执完整打印，实际生效值可读。
         self.assertIn('"idle_timeout_ms": 90000', stdout)
         self.assertIn('"max_output_events": 500', stdout)
@@ -401,8 +401,8 @@ class DispatchTest(unittest.TestCase):
         name, args = server.calls[1]
         self.assertEqual(name, "stratix_task_assign")
         # 脚本不自行把 0 展开成默认：原样透传 0，由 MCP 权威展开。
-        self.assertEqual(args["idleTimeoutMs"], 0)
-        self.assertEqual(args["maxOutputEvents"], 0)
+        self.assertEqual(args["idle_timeout_ms"], 0)
+        self.assertEqual(args["max_output_events"], 0)
 
     def test_assign_omits_budget_keys_by_default(self):
         server = self.server()
@@ -600,7 +600,7 @@ class DispatchTest(unittest.TestCase):
         ])
         name, args = server.calls[2]
         self.assertEqual(name, "stratix_task_assign")
-        self.assertEqual(args["missionId"], "mission_1796617930506_135")
+        self.assertEqual(args["mission_id"], "mission_1796617930506_135")
 
     def test_assign_mission_id_changes_nothing_else_in_the_request_body(self):
         with_mission = self.server()
@@ -618,7 +618,7 @@ class DispatchTest(unittest.TestCase):
 
         mission_args = dict(with_mission.calls[2][1])
         plain_args = dict(without_mission.calls[1][1])
-        self.assertEqual(mission_args.pop("missionId"), "mission_1796617930506_135")
+        self.assertEqual(mission_args.pop("mission_id"), "mission_1796617930506_135")
         # 其余键逐字一致（不多不少）。
         self.assertEqual(mission_args, plain_args)
 
@@ -633,7 +633,7 @@ class DispatchTest(unittest.TestCase):
         name, args = server.calls[1]
         self.assertEqual(name, "stratix_task_assign")
         # 缺省不发送 → 请求体里不出现 mission_id 键。
-        self.assertNotIn("missionId", args)
+        self.assertNotIn("mission_id", args)
 
     def test_mission_id_accepts_128_code_points_of_emoji(self):
         # 128 个 emoji = 128 个 Unicode 码点（不是 256 个 UTF-16 单元）→ 合法。
@@ -647,7 +647,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(code, 0)
         name, args = server.calls[2]
         self.assertEqual(name, "stratix_task_assign")
-        self.assertEqual(args["missionId"], "😀" * 128)
+        self.assertEqual(args["mission_id"], "😀" * 128)
 
     def test_invalid_mission_ids_exit_before_any_mcp_call(self):
         cases = [
@@ -877,7 +877,7 @@ class DispatchTest(unittest.TestCase):
             "npm test", "src/app/__tests__/cli-transport-*.test.ts",
         ])
 
-        # ② --mission-id 照旧：mission_status 只读预检先行，missionId 逐字透传。
+        # ② --mission-id 照旧：mission_status 只读预检先行，mission_id 逐字透传。
         mission_server = self.server()
         mission_server.respond("stratix_mission_status", {})
         mission_server.respond("stratix_driver_claim", {"changed": True})
@@ -891,7 +891,7 @@ class DispatchTest(unittest.TestCase):
             "stratix_mission_status", "stratix_driver_claim", "stratix_task_assign",
         ])
         _, mission_args = mission_server.calls[2]
-        self.assertEqual(mission_args["missionId"], "mission_demo")
+        self.assertEqual(mission_args["mission_id"], "mission_demo")
         self.assertEqual(mission_args["verificationCommands"], [
             "npm test", "src/app/__tests__/cli-transport-*.test.ts",
         ])
