@@ -965,8 +965,9 @@ function renderSummary({ dir, outPath, records, excluded, agg, since }) {
       '',
     ].join(' | ').trim());
   }
-  lines.push('');
-  return `${lines.join('\n')}\n`;
+  // 末尾不留多余空行：git diff --check 会把「EOF 空行」判红（new blank line at EOF）。
+  // 正文内部的空行照旧，只把尾部连续换行收敛成一个结尾换行。
+  return `${lines.join('\n').replace(/\n+$/, '')}\n`;
 }
 
 /* ────────────────────────────── 主流程 ────────────────────────────── */
@@ -1073,6 +1074,7 @@ function runSelftest() {
   check('输出文件非空', firstText.length > 0, `${firstText.length} 字节`);
   check('重复执行逐字节一致', firstText === secondText, '两次输出 diff');
   check('输出文件自身被自排除', secondText.includes('E1 输出文件自身'), 'E1 未命中');
+  check('输出末尾无多余空行', firstText.endsWith('\n') && !/\n\n$/.test(firstText), `末尾字节=${JSON.stringify(firstText.slice(-4))}`);
 
   const w50 = firstText.split('\n').find((l) => l.startsWith('| 2026-W50 |')) || '';
   const w51 = firstText.split('\n').find((l) => l.startsWith('| 2026-W51 |')) || '';
