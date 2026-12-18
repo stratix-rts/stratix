@@ -1,0 +1,26 @@
+/home/hotjp/.gemini/history/:
+总计 0
+drwxr-xr-x 1 hotjp hotjp  40 12月19日 06:36 .
+drwxr-xr-x 1 hotjp hotjp 274 12月19日 06:37 ..
+drwxr-xr-x 1 hotjp hotjp  26 12月12日 00:04 cli-smoke
+drwxr-xr-x 1 hotjp hotjp  26 12月18日 06:24 tmp
+drwxr-xr-x 1 hotjp hotjp  26 12月19日 06:36 worktree
+
+/home/hotjp/.gemini/history/cli-smoke:
+总计 4
+drwxr-xr-x 1 hotjp hotjp 26 12月12日 00:04 .
+drwxr-xr-x 1 hotjp hotjp 40 12月19日 06:36 ..
+-rw-r--r-- 1 hotjp hotjp 14 12月12日 00:04 .project_root
+
+/home/hotjp/.gemini/history/tmp:
+总计 4
+drwxr-xr-x 1 hotjp hotjp 26 12月18日 06:24 .
+drwxr-xr-x 1 hotjp hotjp 40 12月19日 06:36 ..
+-rw-r--r-- 1 hotjp hotjp  4 12月18日 06:24 .project_root
+
+/home/hotjp/.gemini/history/worktree:
+总计 4
+drwxr-xr-x 1 hotjp hotjp 26 12月19日 06:36 .
+drwxr-xr-x 1 hotjp hotjp 40 12月19日 06:36 ..
+-rw-r--r-- 1 hotjp hotjp 86 12月19日 06:36 .project_root
+EXIT=0

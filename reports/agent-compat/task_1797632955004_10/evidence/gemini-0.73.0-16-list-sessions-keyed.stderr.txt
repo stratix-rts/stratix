@@ -1,0 +1,7 @@
+Error loading conversation record from JSONL: [Error: ENOENT: no such file or directory, open '/home/hotjp/.gemini/tmp/worktree/chats/session-2026-12-18T22-44-87e872d2.jsonl'] {
+  errno: -2,
+  code: 'ENOENT',
+  syscall: 'open',
+  path: '/home/hotjp/.gemini/tmp/worktree/chats/session-2026-12-18T22-44-87e872d2.jsonl'
+}
+EXIT=0

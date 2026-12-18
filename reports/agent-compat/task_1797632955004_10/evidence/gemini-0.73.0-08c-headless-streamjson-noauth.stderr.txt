@@ -1,0 +1,3 @@
+Please set an Auth method in your /home/hotjp/.gemini/settings.json or specify one of the following environment variables before running: GEMINI_API_KEY, GOOGLE_GENAI_USE_VERTEXAI, GOOGLE_GENAI_USE_GCA
+EXIT=41
+elapsed_ms=1203
