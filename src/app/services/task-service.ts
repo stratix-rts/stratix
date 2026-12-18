@@ -316,6 +316,10 @@ import {
   TASK_PLAN_WAIT_MARKER,
   taskTimelineDay,
 } from '../../core/types';
+import {
+  setMissionSettlementLedger,
+  type MissionSettlementLedgerPort,
+} from '../../core/mission';
 
 export {
   DEFAULT_TASK_IDLE_TIMEOUT_MS,
@@ -2106,6 +2110,21 @@ export interface TaskServiceDeps {
    * 单测注入假探针 ⇒ 不必造真仓库。
    */
   readonly deliveryLineageProbe?: MissionLineageProbe;
+  /**
+   * 收尾台账端口（@since task_1797631872009_1；可选）。
+   *
+   * 给出即：本服务把它登记进 core 的模块级登记处 —— 终态迁移（done / cancelled）实时记账 +
+   *   聚合关单门对「被名册挤出」的子任务问台账（见 core/mission/settlement.ts）。
+   * 缺省（渲染侧 / 单测）= 不登记 ⇒ 行为与此前逐字一致。
+   *
+   * why 是**端口注入**而不是 dataDir：本文件进渲染 bundle（渲染入口 main-entry.ts 引它），
+   *   台账的 Node 落盘实现带 fs/path 静态 import —— 本服务经 dataDir 直接创建会把 fs
+   *   连坐进渲染产物（client-import-graph 守卫钉这条）。落盘创建上移给**组合根**
+   *   （Node 侧调 createNodeMissionSettlementLedger；与 deliveryLineageProbe 同一条分层纪律，
+   *   区别只在探针的 child_process 能动态装载、fs 落盘天生静态）。判据不分叉：形状与
+   *   合并语义由 mission-settlement-ledger.ts 单源导出，组合根只调用工厂，造不出第二份。
+   */
+  readonly missionSettlementLedger?: MissionSettlementLedgerPort;
   /** 追加指令的审计口（steer S2，缺省不记）：每受理一条调一次；抛错只记日志。 */
   readonly onTaskSteer?: (entry: TaskSteerAuditEntry) => void;
   /**
@@ -3574,6 +3593,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       cwd: () => resolveDispatchCwd(cwdProvider, logger),
       logger,
     });
+  // 收尾台账（@since task_1797631872009_1）：组合根注入了端口才登记（渲染侧 / 单测
+  //   不给 ⇒ 不登记，行为与此前逐字一致）。核心两件事：
+  //   ① 写口 —— core 的终态迁移经它落一行（<dataDir>/mission-settlements.jsonl，只追加）；
+  //   ② 读口 —— 聚合关单门对「被名册挤出」的子任务问它（有收尾记录 ⇒ 已结算；没有 ⇒ 仍挡门）。
+  // why 在服务创建时登记：台账住在**服务侧**（端口由组合根创建后注入 —— Node 落盘实现
+  //   带 fs 静态 import，不能由本文件直接创建，见 deps 注释），而 mission manager 在
+  //   组合根里构造 —— 两者不在同一条构造链上（与上面血统守门登记处同一条理由）。
+  // 旧档回填：seed（快照里早已终态的任务）创建台账时按「先创建先记」补进账本，
+  //   已有的键不重复追加 —— 存量挤出子任务才有放行证据。
+  if (deps.missionSettlementLedger) {
+    const settlementLedger = deps.missionSettlementLedger;
+    setMissionSettlementLedger(settlementLedger);
+  }
   // 登记守门：core 的关单守门端口缺省时问登记处（见 core/mission/lineage.ts 的登记处说明）。
   // why 在服务创建时登记：证据与 git 探针住在**服务侧**，而 mission manager 在组合根里构造 ——
   //   两者不在同一条构造链上（组合根不在本次改动范围内）。
