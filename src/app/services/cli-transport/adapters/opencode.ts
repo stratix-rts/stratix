@@ -25,14 +25,30 @@
  *   A: {"type":"error","timestamp":...,"sessionID":"ses_x","error":{"name":"APIError","data":{"message":"..."}}}
  *   B: {"type":"message.part.updated","properties":{"part":{"type":"text","text":"..."}}}
  *
+ * ============ 2.6.4 真机实测（task_1797632946535_6，样例见 __fixtures__/task-1797632946535_6/）============
+ *   `run --format json` 的一行 = `{"type":<事件名>,"timestamp":<epoch 毫秒数字>,"sessionID":"ses_…",…载荷}`：
+ *     - 载荷在**顶层 `part`**：`{"type":"text","part":{…}}` / `{"type":"tool_use","part":{…}}`
+ *       —— 2.6.4 的 `run` 事件面**不是** `properties.part`（那是旧 SDK 总线形状）；
+ *     - 事件名实测有：step_start / step_finish / text / reasoning / tool_use / retry /
+ *       background_wait / error（其中 step_start、step_finish、retry、background_wait
+ *       无正文，解析时跳过即可）；
+ *     - 错误信封 2.6.4 换了形：`{"type":"provider.auth"|"provider.free-limit"|"unknown",
+ *       "message":"…","status":401|429,"response":{"body":"…"}}`，限流帧另带 `retryAfterMs`。
+ *   ⚠️ 2.6.4 的**受管服务端口是 49374**（`opencode service set port` 可改），不是 2.5.x 时代的 4096
+ *     ⇒ 下面的 DEFAULT_SERVE_URL 常态探测不到 ⇒ 恒走降级 `opencode run`（2.6.4 的 run 会自动
+ *     连受管服务，语义等价）。另：走 `--server <url>` 需 `OPENCODE_PASSWORD`（实测缺它直接
+ *     error{unknown}），受管服务的自动连接不需要 —— 故 attach 路径**不是无条件可用**。
+ *
  * @since v3.8（task_023）
  */
 
 import { connect } from 'net';
 
+import { classifyRateLimitKind } from '../rate-limit-breaker';
 import {
   asRecord,
   asString,
+  buildRateLimitEvidence,
   tryParseJson,
   type CliAdapter,
   type SpawnOptions,
@@ -40,7 +56,7 @@ import {
 } from '../transport';
 
 import {
-  compatFixture,
+  opencodeE2eFixture,
   type AdapterCapabilityDeclaration,
 } from './capability';
 
@@ -102,6 +118,28 @@ export function parseOpencodeLine(line: string): readonly TransportEvent[] {
   // —— 错误（扁平形状的 type=error）——
   if (asString(event.type) === 'error') {
     const message = extractErrorMessage(event);
+    const error = asRecord(event.error);
+    // 上游限流（429）单独成码：opencode 2.6.4 的错误信封**带结构化 status 与 retryAfterMs**
+    // （真机帧：`{"type":"provider.free-limit","status":429,"retryAfterMs":3668000}`）——
+    // 不取出来就只剩一句人话，熔断器既判不出「限流」也用不上上游给的等待时长。
+    // 分类仍只走既有的 classifyRateLimitKind（不另写一套正则）。
+    if (asNumber(error?.status) === 429) {
+      const kind = classifyRateLimitKind({
+        numericCodes: [429],
+        typeCodes: [asString(error?.type)].filter((code): code is string => code !== null),
+        texts: [message],
+      });
+      const retryAfterMs = asNumber(error?.retryAfterMs);
+      events.push({
+        type: 'error',
+        message,
+        code: 'rate_limited',
+        rateLimitKind: kind,
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+        evidence: buildRateLimitEvidence(error),
+      });
+      return events;
+    }
     events.push({ type: 'error', message, code: 'cli_error' });
     return events;
   }
@@ -140,7 +178,17 @@ export function parseOpencodeLine(line: string): readonly TransportEvent[] {
   return events;
 }
 
-/** 从错误事件里挖出人话消息（opencode 的错误是两层套嵌：error.data.message）。 */
+/** 取数字字段（非有限数不算）。 */
+function asNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/**
+ * 从错误事件里挖出人话消息。
+ *
+ * why 两处都读：2.6.4 真机帧的人话在 `error.message`（`{"type":"provider.auth","message":"…"}`），
+ *   2.5.x 时代的信封把文案塞在 `error.data.message` —— 两代都认，少认一代就是「报错变哑巴」。
+ */
 function extractErrorMessage(event: Record<string, unknown>): string {
   const error = asRecord(event.error);
   const data = asRecord(error?.data);
@@ -198,19 +246,29 @@ export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): Cli
 }
 
 /**
- * **能力声明**（@since task_1797400632662_18）—— 本文件这一版 adapter 的能力等级。
+ * **能力声明**（@since task_1797400632662_18；**2.6.4 真机对齐 @since task_1797632946535_6**）
+ *   —— 本文件这一版 adapter 的能力等级。
  *
  * 口径（逐条对应上面的实现，不是愿望）：
  *   - 流式：outputMode='jsonl' ⇒ 逐行机器事件（`run --format json` 的事件行）；
- *   - schema：opencode 2.5.1 的 `run --help` **没有**任何 JSON Schema 旗标 ⇒ unsupported；
+ *   - schema：opencode **2.6.4** 的 `run --help` **没有**任何 JSON Schema 旗标 ⇒ unsupported；
  *   - resume：buildArgs 把 sessionId 透传给 `--session <id>`（会话由 server 侧持久化）；
- *   - attach：探测到 serve 时拼 `--server <url>`（2.5.1 实测旗标，见 buildArgs）；
+ *   - attach：探测到 serve 时拼 `--server <url>`（2.6.4 实测旗标，见 buildArgs）；
  *   - cancel：只有本地杀进程树；
  *   - steer：没有这个钩子。
  *
  * attach 漂移已修复（task_1797422322017_17）：`--attach` → `--server <url>`，
- *   声明与实现都以本机 2.5.1 实测为准（fixture：opencode-2.5.1-run-help.txt）；
+ *   声明与实现都以本机实测为准（2.6.4 的 run --help 仍是 `--server`，仍无 `--attach`）；
  *   降级语义零变化（探测失败 → attachUrl=null → 一次性 `opencode run`）。
+ *
+ * 2.6.4 真机对齐（task_1797632946535_6，样例见 __fixtures__/task-1797632946535_6/）：
+ *   - cliVersion 由 2.5.1 升到 **2.6.4**（本机实测 `opencode --version`）；
+ *   - **attach 降级为「实测受限」**：2.6.4 的受管服务默认端口是 **49374**（不是 4096）
+ *     ⇒ DEFAULT_SERVE_URL 常态探测不到 ⇒ 恒走降级 `opencode run`（2.6.4 的 run 会自动连
+ *     受管服务，语义等价）；另实测走 `--server <url>` 需 `OPENCODE_PASSWORD`，
+ *     缺它直接 error{unknown} ⇒ attach 路径**不是无条件可用**（无凭据 ⇒ 只能降级）。
+ *   - 错误信封 2.6.4 带结构化 `status` / `retryAfterMs` ⇒ 429 归一为
+ *     error{code:'rate_limited'}（分类走既有 classifyRateLimitKind，不另写正则）。
  */
 export const OPENCODE_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
   kind: 'opencode',
@@ -221,20 +279,25 @@ export const OPENCODE_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
   resumeFlag: '--session',
   cancel: 'local-kill',
   steer: 'none',
-  cliVersion: '2.5.1',
+  cliVersion: '2.6.4',
   evidence: [
-    compatFixture('opencode-2.5.1-version.txt'),
-    compatFixture('opencode-2.5.1-run-help.txt'),
+    opencodeE2eFixture('opencode-2.6.4-version.txt'),
+    opencodeE2eFixture('opencode-2.6.4-run-help.txt'),
+    opencodeE2eFixture('opencode-2.6.4-run-exec-turn.jsonl'),
+    opencodeE2eFixture('opencode-2.6.4-run-free-model-exec-turn.jsonl'),
+    opencodeE2eFixture('opencode-2.6.4-auth-list.txt'),
+    'src/app/services/cli-transport/adapters/__tests__/opencode-e2e-fixtures.test.ts',
     'src/app/services/cli-transport/__tests__/opencode-attach-drift.test.ts',
     'src/app/__tests__/cli-transport-adapters.test.ts',
   ],
   notes: [
-    '流式=逐行 JSONL（事件信封两家族都认：扁平 type= 与 SDK properties.part）。',
-    'schema=unsupported：opencode 2.5.1 的 run --help 里没有 JSON Schema 旗标（help 实读）。',
+    '流式=逐行 JSONL（2.6.4 真机：事件行 = {type,timestamp,sessionID,载荷}；载荷在顶层 part，错误帧的载荷是 error。两家族都认：2.6.4 顶层 part 与旧 SDK properties.part）。',
+    'schema=unsupported：opencode 2.6.4 的 run --help 里没有 JSON Schema 旗标（help 实读）。',
     'resume=--session <id>（会话由 server 侧持久化；adapter 不改写 id）。',
-    'attach=--server <url>（2.5.1 的 run 无 --attach；task_1797422322017_17 按实测修复，探测失败仍降级一次性 run）。',
+    'attach=--server <url>（2.6.4 的 run 仍无 --attach；探测失败仍降级一次性 run）。**实测受限**：2.6.4 受管服务默认端口 49374（≠ adapter 常量 4096）⇒ 常态探测失败走降级；且 --server 需 OPENCODE_PASSWORD，缺它直接 error{unknown} ⇒ attach 非无条件可用。',
     'cancel=本地 killTree；无远端执行体可收。',
     'steer=无（CliAdapter 契约里没有 steer 钩子）。',
+    '错误信封=2.6.4 实测 {type,message,status,response.body}（限流帧另带 retryAfterMs）⇒ 429 归一为 error{rate_limited}，其余仍 error{cli_error}。',
   ],
   docAnchor: 'OpenCode',
 };
