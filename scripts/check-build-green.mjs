@@ -1,0 +1,170 @@
+#!/usr/bin/env node
+/**
+ * build 门禁守卫（@since task_1797585252307_27，R4）。
+ *
+ *  why 要有它（历史）：
+ *    build:backend / build:frontend 各自曾经**红**过，而两处红的机理都在「产物发射」这一层：
+ *      · build:backend：根 tsconfig.json 是「源码口径」（'@stratix/contracts' 指
+ *        packages/contracts/src/index.ts），但 tsc 要**发射产物** ⇒ 契约包源码被拉进编译程序
+ *        ⇒ TS6059（不在 rootDir=./src 下）⇒ 产物形状与源码树同时被污染。
+ *      · build:frontend：契约包对 '@stratix/task-engine' 有**值 re-export**
+ *        （core/types.ts / rest-dto/task-result.ts / rest-dto/team-plan.ts）
+ *        ⇒ 前端模块图必然摸到 task-engine ⇒ Rollup 解析不到 ⇒ 构建红。
+ *    两处的修法都是「构建口径与源码口径分离」（tsconfig.build-backend.json / vite alias）。
+ *    但**口径分离**最容易被下一轮改动悄悄改回去（改一条 paths 就回到旧形状），
+ *    而 tsc 带错仍会发射 ⇒ 「命令退出码红」不足以覆盖「产物形状已经变了」这类回归。
+ *    ⇒ 本守卫把「构建必须绿」与「产物形状必须对」**并成一条可跑的验收**。
+ *
+ *  它断言什么（每条都对应一个真实踩过的坑，不是形式检查）：
+ *    ① build:backend 退出码 0；② build:frontend 退出码 0；
+ *    ③ dist/stratix-gateway/index.js 在位（非空）——后端入口形状（rootDir=./src ⇒ dist/<src 子树>）；
+ *    ④ dist/frontend/index.html 在位（非空）——前端入口形状（vite outDir=dist/frontend）；
+ *    ⑤ 契约包编译物**不混进 dist 根**（没有 dist/contracts）——它是 packages/contracts/dist，
+ *       混进 dist 根说明 rootDir 被放宽成了 '.'，产物形状已经漂了；
+ *    ⑥ 产物里**不残留裸 '@stratix/...' 的 require**——tsc-alias 若把别名退化成了
+ *       require("..") 之类，产物能生成但运行期 MODULE_NOT_FOUND（只查退出码查不出来）。
+ *
+ *  用法：
+ *    node scripts/check-build-green.mjs            # 完整链：build:backend → build:frontend → 断言
+ *    node scripts/check-build-green.mjs --no-build # 只断言既有产物（不重跑构建）
+ *  退出码：0 = 全绿；1 = 任一步失败（并打印失败原因）。
+ */
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/** 构建步骤（顺序有依赖：contracts 的声明文件要先于后端 tsc 存在）。 */
+export const BUILD_STEPS = [
+  { label: 'build:backend', args: ['run', '-s', 'build:backend'] },
+  { label: 'build:frontend', args: ['run', '-s', 'build:frontend'] },
+];
+
+/** 产物形状断言：路径 → 最小字节数（0 表示只要存在；正数表示还要非空）。 */
+export const ARTIFACTS = [
+  { rel: 'dist/stratix-gateway/index.js', label: '后端入口', minBytes: 1 },
+  { rel: 'dist/frontend/index.html', label: '前端入口', minBytes: 1 },
+];
+
+/**
+ * 解析 npm 的调用方式。
+ * why 分两种：在 `npm run` 里被调起时 npm_execpath 指向 npm-cli.js（最稳，不依赖 PATH）；
+ * 直接 `node scripts/check-build-green.mjs` 时退回 PATH 上的 npm。
+ */
+export function npmInvocation() {
+  const execPath = process.env.npm_execpath;
+  if (execPath && fs.existsSync(execPath)) {
+    return { cmd: process.execPath, prefix: [execPath] };
+  }
+  return { cmd: 'npm', prefix: [] };
+}
+
+/** 跑一条构建步骤，继承 stdio（构建日志原样可见）。返回 true = 退出码 0。 */
+export function runBuildStep(step, cwd = root) {
+  const { cmd, prefix } = npmInvocation();
+  console.log(`\n── [check-build-green] ${step.label} ${'─'.repeat(Math.max(0, 40 - step.label.length))}`);
+  const res = spawnSync(cmd, [...prefix, ...step.args], { cwd, stdio: 'inherit', env: process.env });
+  if (res.error) {
+    console.error(`[check-build-green] ${step.label} 无法启动：${res.error.message}`);
+    return false;
+  }
+  if (res.status !== 0) {
+    console.error(`[check-build-green] ${step.label} 退出码 ${res.status}（≠0）`);
+    return false;
+  }
+  return true;
+}
+
+/** 递归列出目录下的 .js 文件（相对 rootDir）。 */
+function listJsFiles(dir, acc = []) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return acc;
+  }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) listJsFiles(full, acc);
+    else if (entry.name.endsWith('.js')) acc.push(full);
+  }
+  return acc;
+}
+
+/**
+ * 产物形状断言。返回问题清单（空数组 = 全对）。
+ * 逐条对应的坑见文件头注释。
+ */
+export function checkArtifacts(cwd = root) {
+  const problems = [];
+
+  // ③ ④ 入口产物在位且非空。
+  for (const art of ARTIFACTS) {
+    const abs = path.join(cwd, art.rel);
+    if (!fs.existsSync(abs)) {
+      problems.push(`产物缺失：${art.rel}（${art.label}）`);
+      continue;
+    }
+    const size = fs.statSync(abs).size;
+    if (size < art.minBytes) {
+      problems.push(`产物为空：${art.rel}（${art.label}，${size} 字节 < ${art.minBytes}）`);
+    }
+  }
+
+  // ⑤ 契约包编译物不得混进 dist 根（它住在 packages/contracts/dist）。
+  const contractsInDist = path.join(cwd, 'dist', 'contracts');
+  if (fs.existsSync(contractsInDist)) {
+    problems.push('契约包编译物混进了 dist 根（dist/contracts 存在）——rootDir 口径漂了，产物形状不对');
+  }
+
+  // ⑥ 产物里不得残留裸 '@stratix/...' 的 require（tsc-alias 别名退化 ⇒ 运行期 MODULE_NOT_FOUND）。
+  const distDir = path.join(cwd, 'dist');
+  const offenders = [];
+  for (const file of listJsFiles(distDir)) {
+    const text = fs.readFileSync(file, 'utf8');
+    if (/require\(["']@stratix\//.test(text)) {
+      offenders.push(path.relative(cwd, file));
+    }
+  }
+  if (offenders.length > 0) {
+    problems.push(
+      `产物里残留裸 '@stratix/...' 的 require（${offenders.length} 个文件，例：${offenders.slice(0, 3).join(', ')}）` +
+        '——tsc-alias 别名未生效，运行期会 MODULE_NOT_FOUND',
+    );
+  }
+
+  return problems;
+}
+
+export function main(argv = process.argv.slice(2)) {
+  const skipBuild = argv.includes('--no-build');
+
+  if (!skipBuild) {
+    for (const step of BUILD_STEPS) {
+      if (!runBuildStep(step)) {
+        console.error(`\n[check-build-green] 失败于 ${step.label}`);
+        process.exitCode = 1;
+        return;
+      }
+    }
+  } else {
+    console.log('[check-build-green] --no-build：跳过构建，只断言既有产物');
+  }
+
+  const problems = checkArtifacts(root);
+  if (problems.length > 0) {
+    console.error('\n[check-build-green] 产物形状断言失败：');
+    for (const p of problems) console.error(`  ✗ ${p}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  console.log('\n[check-build-green] ✓ 构建全绿，产物形状正确：');
+  for (const art of ARTIFACTS) console.log(`  ✓ ${art.rel}（${art.label}）`);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}

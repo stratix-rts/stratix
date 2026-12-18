@@ -1,0 +1,7 @@
+build:backend	0	30.0s
+build:frontend	0	36.9s
+typecheck	0	21.8s
+typecheck:app	0	34.1s
+check-build-green(full)	0	62.7s
+check-build-green(--no-build)	0	0.1s
+ALL PASS
