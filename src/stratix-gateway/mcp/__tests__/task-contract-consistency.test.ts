@@ -101,6 +101,26 @@ const REFERENCE_VECTORS: readonly ReferenceVector[] = [
   { command: 'npx jest __tests__', expected: [] },
   // 末段像文件名的单段也算引用（允许是文件）。
   { command: 'npx jest root.test.ts', expected: ['root.test.ts'] },
+  // 重定向目标不是仓内路径引用（task_1797569090089_52）：`2>/dev/null` 是重定向目标，
+  //   不是被验证的文件 —— 不该被要求补进 allowedPaths（同日实测的冤杀）。
+  {
+    command: 'npx jest src/app/__tests__/x.test.ts 2>/dev/null',
+    expected: ['src/app/__tests__/x.test.ts'],
+  },
+  {
+    command: 'npx jest 2>/dev/null src/app/__tests__/x.test.ts',
+    expected: ['src/app/__tests__/x.test.ts'],
+  },
+  {
+    command: 'npx jest src/app/__tests__/x.test.ts > out.txt',
+    expected: ['src/app/__tests__/x.test.ts'],
+  },
+  {
+    command: 'npx jest src/app/__tests__/x.test.ts 2>&1',
+    expected: ['src/app/__tests__/x.test.ts'],
+  },
+  // `!` 是 shell 逻辑非（前缀操作符），不是路径引用。
+  { command: '! npx jest src/app/__tests__/x.test.ts', expected: ['src/app/__tests__/x.test.ts'] },
 ];
 
 interface MismatchVector {
@@ -167,6 +187,28 @@ const MISMATCH_VECTORS: readonly MismatchVector[] = [
   },
   {
     commands: ['npx jest ./src/other/x.test.ts'],
+    allowedPaths: ['src/app'],
+    expected: ['src/other/x.test.ts'],
+  },
+  // 重定向修正（task_1797569090089_52）：重定向目标不算引用 ⇒ 不产生越界。
+  {
+    commands: ['npx jest src/app/__tests__/x.test.ts 2>/dev/null'],
+    allowedPaths: ['src/app'],
+    expected: [],
+  },
+  {
+    commands: ['npx jest 2>/dev/null src/app/__tests__/x.test.ts'],
+    allowedPaths: ['src/app'],
+    expected: [],
+  },
+  {
+    commands: ['npx jest src/app/__tests__/x.test.ts > out.txt'],
+    allowedPaths: ['src/app'],
+    expected: [],
+  },
+  // 真越界 + 重定向：修正不放宽覆盖判定。
+  {
+    commands: ['npx jest src/other/x.test.ts 2>/dev/null'],
     allowedPaths: ['src/app'],
     expected: ['src/other/x.test.ts'],
   },

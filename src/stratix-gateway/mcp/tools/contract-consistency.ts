@@ -85,36 +85,68 @@ const JEST_VALUE_FLAGS: readonly string[] = [
   '-c', '-r', '-t',
 ];
 
-/** 一个命令 token（带「是不是 shell 操作符」的标记）。 */
+/** 一个命令 token（带「是不是 shell 操作符 / 重定向目标」的标记）。 */
 interface CommandToken {
   readonly text: string;
-  /** shell 操作符（&& / || / ; / | / 换行）—— 它把命令切成互不相干的段。 */
-  readonly operator: boolean;
+  readonly kind: 'word' | 'operator' | 'redirect_target';
+}
+
+/** 重定向操作符（`>` `>>` `<` `<<`，可带 fd 前缀 `2>` `&>` …）。 */
+const REDIRECT_OPERATOR_PATTERN = /^(?:\d+|&)?(?:>>?|<<?)$/;
+
+/**
+ * 这个操作符是不是「重定向」。
+ *
+ * why 单列：重定向**不切段**（`npx jest src/a > out.txt` 仍是一条 jest 命令），
+ *   但它的**目标**不是被验证的文件引用（`2>/dev/null` 不是仓内路径）。
+ */
+function isRedirectOperator(text: string): boolean {
+  return REDIRECT_OPERATOR_PATTERN.test(text);
 }
 
 /**
- * 命令分词（引号感知 + 操作符切段）。
+ * 命令分词（引号感知 + 操作符切段 + 重定向目标标记）。
  *
  * why 切段：`npx jest src/a && npm run build` 里 `npm run build` 段没有 jest ——
  *   不切段就会把整条命令后面的 token 都算成 jest 的参数。
  * why 引号感知：`--testNamePattern "some name"` 里的引号内容是一个整体 token，
  *   引号内含空白 ⇒ 不是路径（由归一那层判掉）。
+ * why 认重定向（@since task_1797569090089_52）：`npx jest src/a 2>/dev/null` 里
+ *   `2>/dev/null` 是**重定向目标**，不是被验证的仓内路径 —— 不认它，合同一致性预检
+ *   就会要求派单方把 `2>/dev/null` 补进 allowedPaths（冤杀：同日实测）。
+ * why 认 `!`（同上任务）：`!` 是 shell 逻辑非（前缀操作符），不是路径、也不是命令词。
  */
 function tokenize(command: string): CommandToken[] {
   const tokens: CommandToken[] = [];
   let current = '';
   let started = false;
   let quote: '"' | "'" | null = null;
+  /** 重定向操作符之后：下一个词是**重定向目标**（不是引用路径）。 */
+  let pendingRedirectTarget = false;
 
-  const flush = (): void => {
+  const flush = (kind: CommandToken['kind']): void => {
     if (!started) return;
-    tokens.push({ text: current, operator: false });
+    tokens.push({ text: current, kind });
     current = '';
     started = false;
   };
 
+  /**
+   * 冲掉当前词（带形态判定）。
+   *
+   * why 形态判定在这里做（而不是在调用点）：重定向目标**紧跟**操作符、中间可以隔空格 ——
+   *   `> out.txt` 的目标词是在操作符**之后**的空白处才成词；若在空白处就把 pending
+   *   清掉，目标词会被当成普通词（⇒ 又被当仓内路径引用 —— 那正是本次要修的误判）。
+   */
+  const flushWord = (): void => {
+    if (!started) return;
+    flush(pendingRedirectTarget ? 'redirect_target' : 'word');
+    pendingRedirectTarget = false;
+  };
+
   for (let index = 0; index < command.length; index += 1) {
     const char = command[index];
+    const next = command[index + 1];
     if (quote !== null) {
       if (char === quote) {
         quote = null;
@@ -129,30 +161,69 @@ function tokenize(command: string): CommandToken[] {
       continue;
     }
     if (char === ' ' || char === '\t' || char === '\n' || char === '\r') {
-      flush();
+      flushWord();
       continue;
     }
-    if (char === '&' && command[index + 1] === '&') {
-      flush();
-      tokens.push({ text: '&&', operator: true });
+    if (char === '>' || char === '<') {
+      // 重定向操作符（`>` `>>` `<` `<<`，可带 fd 前缀 `2>` `1>`）。
+      let fd = '';
+      if (started) {
+        if (/^\d+$/.test(current)) {
+          fd = current;
+          current = '';
+          started = false;
+        } else {
+          flush('word');
+        }
+      }
+      let operator = `${fd}${char}`;
+      if (next === char) {
+        operator += char;
+        index += 1;
+      }
+      tokens.push({ text: operator, kind: 'operator' });
+      pendingRedirectTarget = true;
+      continue;
+    }
+    if (char === '&' && pendingRedirectTarget) {
+      // `2>&1` —— 目标是 fd 复制（&1），不是路径。
+      current += char;
+      started = true;
+      while (index + 1 < command.length && /\d/.test(command[index + 1])) {
+        current += command[index + 1];
+        index += 1;
+      }
+      continue;
+    }
+    if (char === '&' && next === '&') {
+      flushWord();
+      pendingRedirectTarget = false;
+      tokens.push({ text: '&&', kind: 'operator' });
       index += 1;
       continue;
     }
-    if (char === '|' && command[index + 1] === '|') {
-      flush();
-      tokens.push({ text: '||', operator: true });
+    if (char === '|' && next === '|') {
+      flushWord();
+      pendingRedirectTarget = false;
+      tokens.push({ text: '||', kind: 'operator' });
       index += 1;
       continue;
     }
     if (char === '|' || char === ';') {
-      flush();
-      tokens.push({ text: char, operator: true });
+      flushWord();
+      pendingRedirectTarget = false;
+      tokens.push({ text: char, kind: 'operator' });
+      continue;
+    }
+    if (char === '!' && !started && (next === undefined || /\s/.test(next))) {
+      // 独立的 `!`（shell 逻辑非）：前缀操作符，不是引用路径。
+      tokens.push({ text: '!', kind: 'operator' });
       continue;
     }
     current += char;
     started = true;
   }
-  flush();
+  flush(pendingRedirectTarget ? 'redirect_target' : 'word');
   return tokens;
 }
 
@@ -213,12 +284,16 @@ export function extractVerificationPathReferences(command: string): string[] {
   const references: string[] = [];
   const tokens = tokenize(command);
   const jestIndex = tokens.findIndex(
-    (token) => !token.operator && isJestExecutable(token.text),
+    (token) => token.kind === 'word' && isJestExecutable(token.text),
   );
   if (jestIndex < 0) return references;
   for (let index = jestIndex + 1; index < tokens.length; index += 1) {
     const token = tokens[index];
-    if (token.operator) break;
+    // 切段操作符（`&&` `||` `;` `|`）之后是另一条命令 ⇒ 引用提取到此为止；
+    //   重定向操作符不切段（`npx jest src/a 2>/dev/null` 仍是一条 jest 命令）。
+    if (token.kind === 'operator' && !isRedirectOperator(token.text)) break;
+    // 重定向目标（`2>/dev/null` 里的 /dev/null）与操作符都不是被验证的文件引用。
+    if (token.kind !== 'word') continue;
     if (token.text.startsWith('-')) {
       // 取值型旗标：跳过它的值（值不是位置参数）。
       if (JEST_VALUE_FLAGS.includes(token.text)) index += 1;
