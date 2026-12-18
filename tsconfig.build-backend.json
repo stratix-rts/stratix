@@ -1,0 +1,40 @@
+{
+  // 后端**构建**专用配置（@since task_1797580112563_6）。
+  //
+  // why 要单独一份（根 tsconfig.json 不动）：
+  //   根 tsconfig.json 是「源码口径」的公共底座 —— '@stratix/contracts' 指 packages/contracts/src/index.ts，
+  //   '@stratix/task-engine' 走 node_modules 兜底。这套口径对 typecheck / typecheck:app / jest / vite
+  //   都是对的（它们要的是「当前源码的真相」），但对**发射产物**的 tsc 是错的：
+  //     ① 根 tsconfig.json 的 rootDir 是 './src'（产物目录形状靠它定：dist/stratix-gateway/…），
+  //        而 contracts 的**源码**在 rootDir 之外 ⇒ tsc 报 TS6059（File is not under rootDir），
+  //        且它会试图把契约包的 .js/.d.ts **发射到源码旁边**（packages/contracts/src/*.js）⇒ 污染源码树
+  //        ⇒ 下一次 vite build 把 './core/bus' 解析到 stale 的 .js ⇒ 前端构建跟着红。
+  //     ② 若把 rootDir 放宽到 '.'（tsconfig.typecheck.json 的做法）来消 TS6059，产物形状就变成
+  //        dist/src/stratix-gateway/… ⇒ scripts/start-gateway-verified.mjs / npm start 找不到入口。
+  //   ⇒ 构建口径改成「两个仓内包当**已发布的包**消费」：直指它们 build 出来的**声明文件**。
+  //      声明文件不受 rootDir 约束 ⇒ TS6059 消失、产物形状不动、也不会往源码树里发射任何东西。
+  //
+  // 依赖顺序（package.json 的 build:backend 已串好）：
+  //   build:task-engine → build:contracts → tsc -p 本文件 → tsc-alias -p 本文件
+  //   本文件里的 paths 指向 packages/*/dist/cjs/index.d.ts，**必须**在那两个 build 之后才有产物。
+  //
+  // why paths 要把根配置的全集重写一遍：TS 的 extends 对 compilerOptions 是**浅合并**，
+  //   paths 是单个属性 ⇒ 子配置的 paths 整体替换父配置的 paths，不合并 ⇒ 漏一个就少一条别名。
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    // baseUrl 仍是仓根（父配置继承），paths 的每条目标都相对它解析。
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["src/*"],
+      "@stratix-core/*": ["src/stratix-core/*"],
+      // 契约包：指向 build:contracts 产出的声明文件（声明文件不受 rootDir 约束 ⇒ 无 TS6059）。
+      "@stratix/contracts": ["packages/contracts/dist/cjs/index.d.ts"],
+      // 任务域包：同样指本仓自己的构建产物。
+      // why 必须显式指（不能靠 node_modules 兜底）：任务 worktree 与主检出**共用** node_modules，
+      //   而 node_modules/@stratix/task-engine 是指向**主检出**的软链 ⇒ tsc 会拿另一个检出的
+      //   task-engine 声明来对类型，产物运行时也会 require 另一个检出的 task-engine 代码
+      //   （同 commit 时内容相同，不同 commit 时就是静默吃进错代码）。显式指本仓产物 ⇒ 构建可复现。
+      "@stratix/task-engine": ["packages/task-engine/dist/cjs/index.d.ts"]
+    }
+  }
+}
