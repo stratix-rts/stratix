@@ -4,8 +4,12 @@
     "noEmit": true,
     "rootDir": ".",
     "baseUrl": ".",
+    "paths": {
+      "@stratix/contracts": ["src/index.ts"]
+    },
     "types": [
-      "jest"
+      "jest",
+      "node"
     ],
     "lib": [
       "ES2020",
