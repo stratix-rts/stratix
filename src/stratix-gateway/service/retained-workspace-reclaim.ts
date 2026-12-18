@@ -21,6 +21,15 @@
  *   5. **可查**：每笔回收写一行审计（目录 / 分支 / 依据的相位 / 证据目录）到
  *      `<dataDir>/workspace-reclaim-audit.jsonl`，并给工作区生命周期账本补 `destroyed` 记账。
  *
+ * @since task_1797585280931_29（mission_1797584584172_35）三处加固（真机停摆排查后的修法）：
+ *   ① **跳过原因分布进报告与日志**（`skippedByReason`）：停摆时日志里只有「跳过 N」，
+ *      看不出是哪条判据拦的 —— 真机 2026-12-18 停摆两天（考察 475 / 可回收 0）就是这么看不见的；
+ *   ② **回收前落盘工作区现场**（复用 app 层 `captureTaskWorkspaceArtifacts`）：删盘前把
+ *      diff / 未提交改动 / 未跟踪文件写进 `task-artifacts/<taskId>/` —— 证据是回收的**前提**，
+ *      不只是「有个非空目录」；
+ *   ③ **目录早已不在 ⇒ 登记态收敛**（`converge_registry`）：否则这类条目永远挂在保留态，
+ *      回收器每 30 分钟重新考察一遍、登记册的保留数也永远降不下来。
+ *
  * 分层（与既有 Node 侧模块同款）：
  *   - **判据**（`decideRetainedWorkspaceReclaim`）：纯函数，无 IO；
  *   - **事实与动作**在本模块（fs + 复用 app 层的删盘 / 登记处 / 账本原语，不另造第二把尺）。
@@ -39,7 +48,11 @@ import {
   type TaskWorkspaceRegistryEntry,
   type TaskWorkspaceRegistryState,
 } from '../../app/services/task-workspace-lifecycle-node';
-import { removeWorkspace, type GitOptions } from '../../app/services/task-workspace-reclaim-node';
+import {
+  captureTaskWorkspaceArtifacts,
+  removeWorkspace,
+  type GitOptions,
+} from '../../app/services/task-workspace-reclaim-node';
 import { ledgerWorkspaceDestroyed } from '../../app/services/workspace-lifecycle-ledger-node';
 import type { TaskStatus } from '../../core/types';
 
@@ -280,8 +293,23 @@ export interface RetainedWorkspaceReclaimReport {
   readonly reclaimable: readonly RetainedWorkspaceReclaimItem[];
   /** 判为跳过的条目（含原因码）。 */
   readonly skipped: readonly RetainedWorkspaceReclaimItem[];
+  /**
+   * 跳过原因分布（原因码 → 条数）。
+   *
+   * why 单列这一份：只看「跳过 N」看不出是哪条判据拦的 —— 真机停摆时（2026-12-18：
+   * 考察 475 / 可回收 0 / 跳过 475）日志里没有任何线索，只能另写探针复算一遍。
+   * 把分布放进报告与日志 ⇒ 停摆的自证就在那一行日志里。
+   */
+  readonly skippedByReason: Readonly<Record<string, number>>;
   /** 真执行：成功回收的条目。 */
   readonly reclaimed: readonly RetainedWorkspaceReclaimItem[];
+  /**
+   * 真执行：目录早已不在盘上、只把登记态收敛成 reclaimed 的条目。
+   *
+   * why 需要它：目录没了却还挂在「保留」态 ⇒ 回收器每 30 分钟把它重新考察一遍、
+   * 永远跳过、登记册的保留数也永远降不下来（真机实测 50 条僵尸条目）。
+   */
+  readonly converged: readonly RetainedWorkspaceReclaimItem[];
   /** 真执行：失败的条目（失败不吞，一条一条如实透出）。 */
   readonly failed: readonly RetainedWorkspaceReclaimItem[];
   /** 审计文件路径（每笔回收一行）。 */
@@ -410,6 +438,12 @@ export async function sweepRetainedWorkspaces(
   const skipped: RetainedWorkspaceReclaimItem[] = [];
   const reclaimed: RetainedWorkspaceReclaimItem[] = [];
   const failed: RetainedWorkspaceReclaimItem[] = [];
+  const converged: RetainedWorkspaceReclaimItem[] = [];
+  /** 「目录早已不在」的候选（登记态待收敛；execute 模式才落盘）。 */
+  const convergedCandidates: Array<{
+    readonly item: RetainedWorkspaceReclaimItem;
+    readonly entry: TaskWorkspaceRegistryEntry;
+  }> = [];
   const reclaimedEntries = new Map<string, string>();
   // 计数的是**尝试次数**（不是成功数）—— 上限要bound住的是工作量，不是成功量。
   let attempted = 0;
@@ -472,6 +506,13 @@ export async function sweepRetainedWorkspaces(
 
     if (decision.action === 'skip') {
       skipped.push(item);
+      // 「目录早已不在盘上」⇒ 登记态收敛（execute 模式才落盘）。
+      // why 不收敛就永远挂着：回收器每 30 分钟把这条重新考察一遍、每轮都跳过，
+      //   登记册的「保留」数也永远降不下来（真机实测 50 条僵尸条目）。
+      // why 落盘前判定顺序已经保证了「终态 + 静默期已过」⇒ 收敛不会踩在制任务。
+      if (mode === 'execute' && decision.reason === 'workspace_missing') {
+        convergedCandidates.push({ item, entry });
+      }
       continue;
     }
     if (attempted >= limit) {
@@ -488,13 +529,29 @@ export async function sweepRetainedWorkspaces(
 
     attempted += 1;
     try {
-      // ① 删工作区（分支不动 —— 分支是任务的交付物，账本与分支都要留着）。
+      // ① 回收前把工作区现场落盘（证据兜底）：workspace.diff / uncommitted.diff /
+      //    untracked.txt / status.txt 写进 task-artifacts/<taskId>/（app 层既有原语，
+      //    落点 = 判据认的那份证据目录；真机登记处里 artifactDirectory 与缺省路径一致，
+      //    实测 478 条 retained 全部一致）。
+      //    why 必须在删盘之前：工作区里未提交的活（真机实测 21 个工作区 / 90 个已跟踪改动 /
+      //    78 个未跟踪文件）删了就只剩登记处那几个字段，谁也拿不回来。
+      //    why 落盘失败就不删（fail-closed）：保不住现场就不许删盘。
+      await captureTaskWorkspaceArtifacts(
+        entry,
+        {
+          dataDir: options.dataDir,
+          getTaskStatus: async () => status as TaskStatus | null | undefined,
+          logger,
+        },
+        gitOptions
+      );
+      // ② 删工作区（分支不动 —— 分支是任务的交付物，账本与分支都要留着）。
       await removeWorkspace(entry, options.dataDir, gitOptions, logger);
-      // ② 登记条目迁成 reclaimed（记录保留，只如实标出「目录已回收」）。
+      // ③ 登记条目迁成 reclaimed（记录保留，只如实标出「目录已回收」）。
       reclaimedEntries.set(entry.taskId, new Date(now).toISOString());
-      // ③ 工作区生命周期账本补 destroyed 记账（既有钩子，no-throw 纪律）。
+      // ④ 工作区生命周期账本补 destroyed 记账（既有钩子，no-throw 纪律）。
       await ledgerWorkspaceDestroyed(options.dataDir, entry.taskId, logger);
-      // ④ 审计行（回收了哪些目录、依据什么状态）。
+      // ⑤ 审计行（回收了哪些目录、依据什么状态）。
       await appendAudit(auditPath, {
         version: 1,
         at: new Date(now).toISOString(),
@@ -523,9 +580,43 @@ export async function sweepRetainedWorkspaces(
   }
 
   let registryUpdated = false;
-  if (mode === 'execute' && reclaimedEntries.size > 0) {
+  if (mode === 'execute' && (reclaimedEntries.size > 0 || convergedCandidates.length > 0)) {
     try {
+      // 「目录早已不在」的条目与「刚回收完」的条目一起迁（同一把尺、同一次写）。
+      for (const candidate of convergedCandidates) {
+        reclaimedEntries.set(candidate.entry.taskId, new Date(now).toISOString());
+      }
       registryUpdated = await markRegistryReclaimed(options.dataDir, reclaimedEntries);
+      if (registryUpdated) {
+        for (const candidate of convergedCandidates) {
+          // 账本补 destroyed（目录确实不在了；既有钩子，no-throw 纪律）。
+          await ledgerWorkspaceDestroyed(options.dataDir, candidate.entry.taskId, logger);
+          // 审计行：登记态收敛（**没有删盘** —— 如实标出「目录早已不在」）。
+          await appendAudit(auditPath, {
+            version: 1,
+            at: new Date(now).toISOString(),
+            taskId: candidate.entry.taskId,
+            action: 'converge_registry',
+            reason: 'workspace_missing',
+            taskStatus: candidate.item.status,
+            missionPhase: candidate.item.missionPhase,
+            directory: candidate.entry.directory,
+            branch: candidate.entry.branch,
+            evidenceDirectory: candidate.item.evidenceDirectory,
+            registryStateBefore: 'retained',
+            registryStateAfter: 'reclaimed',
+            branchDeleted: false,
+          });
+          converged.push({ ...candidate.item, executed: true });
+          logger(
+            `[workspace-reclaim] 目录早已不在盘上 ⇒ 登记态收敛为 reclaimed（${candidate.entry.taskId}）`
+          );
+        }
+      } else {
+        logger(
+          `[workspace-reclaim] 登记态收敛未落盘（${convergedCandidates.length} 条目录已不在的条目仍标着 retained）`
+        );
+      }
     } catch (error) {
       logger(
         `[workspace-reclaim] 登记处迁移失败（${reclaimedEntries.size} 条已删目录仍标着 retained）：${describe(error)}`
@@ -533,9 +624,21 @@ export async function sweepRetainedWorkspaces(
     }
   }
 
+  // 跳过原因分布（真机停摆时「是哪条判据拦的」就在这一份里）。
+  const skippedByReason: Record<string, number> = {};
+  for (const item of skipped) {
+    skippedByReason[item.reason] = (skippedByReason[item.reason] ?? 0) + 1;
+  }
+  const reasonBreakdown = Object.entries(skippedByReason)
+    .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+    .map(([reason, count]) => `${reason} ${count}`)
+    .join(' / ');
+
   logger(
     `[workspace-reclaim] ${mode}：考察 ${candidates.length} 条保留工作区；` +
-    `可回收 ${reclaimable.length}，已回收 ${reclaimed.length}，跳过 ${skipped.length}，失败 ${failed.length}`
+    `可回收 ${reclaimable.length}，已回收 ${reclaimed.length}，跳过 ${skipped.length}` +
+    `${reasonBreakdown.length > 0 ? `（${reasonBreakdown}）` : ''}，失败 ${failed.length}` +
+    `${converged.length > 0 ? `，收敛 ${converged.length}` : ''}`
   );
 
   return {
@@ -543,7 +646,9 @@ export async function sweepRetainedWorkspaces(
     scanned: candidates.length,
     reclaimable,
     skipped,
+    skippedByReason,
     reclaimed,
+    converged,
     failed,
     auditPath,
     registryUpdated,
