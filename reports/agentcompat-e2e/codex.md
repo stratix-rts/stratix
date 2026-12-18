@@ -1,6 +1,6 @@
 # agentcompat-e2e 通道证据：codex
 
-> 生成：2026-12-18T21:29:30.035Z · 生成器：scripts/agentcompat-e2e-evidence.mjs（只读聚合，未派单/未拉进程/未写库）
+> 生成：2026-12-18T22:36:40.845Z · 生成器：scripts/agentcompat-e2e-evidence.mjs（只读聚合，未派单/未拉进程/未写库）
 > 底账：stratix.db.sqlite（mode=ro）+ task-artifacts/*/session.log（只读文件）
 > 字段口径对齐 docs/AGENT-COMPAT.md §4.2 能力矩阵与 src/app/services/cli-transport/manifest.ts 的 ADAPTER_MANIFEST_EVIDENCE。
 

@@ -50,6 +50,146 @@ const CHANNEL_ORDER = [
   'qwen',
 ];
 
+/**
+ * 历史角色 id → agent_kind 别名表。
+ *
+ * 背景：底账 `characters` 表只留现役角色（2026-12-08 之后的名册），早期角色的
+ * `character_id`（LRA 桥接期 + 建档期）既不在 `characters`，也不在 `character_id_map`
+ * 镜像里 ⇒ 底账里这些任务的承接人解析不出通道（首刀实测 117 条）。
+ *
+ * 口径（写死在实现里）：
+ *   - 每条都必须有**可回放的一手证据**：任务工件 `session.log` 里的
+ *     「执行开始 agent=<kind>」step（该 detail 由 src/app/services/task-service.ts
+ *     的 `recorder.step(task.id, '执行开始', \`agent=${kind}\`)` 在**准入通过、进程真拉起**
+ *     那一刻写出），并与任务 prompt 的角色自述互证。
+ *   - 证据不足的一律不进本表：留在 `LEGACY_UNRESOLVED_NOTES` 的 legacy-unresolved 桶，
+ *     如实计数，不硬归（宁缺勿编）。
+ *   - 本表只在 `characters` / `character_id_map` 都解析不出时兜底（解析顺序见
+ *     `loadCharacterKinds`），不改写任何现役角色的归属。
+ *
+ * 每条的 evidence 字符串逐条指向证据文件（仓内报告路径，或底账工件相对路径 + 行号）。
+ */
+const LEGACY_CHARACTER_ALIASES = {
+  'character_1796382571296_1': {
+    kind: 'kimi',
+    evidence: [
+      '底账工件 task-artifacts/task_1796382571303_1/session.log 第 3 行：「执行开始 agent=kimi」（该角色 53/53 条任务的工件标记一致，无一条异号）',
+      '仓内互证 reports/weak-model/task-198.md 第 5 行：同一角色承接的 task_1796438219473_4「worker：`kimi` CLI；弱模型：`glm-5.3-flash`」',
+      '仓内互证 reports/weak-model/task-198-live.md 第 5-6 行：同角色承接的 task_1796439310506_1「worker：`kimi` CLI」',
+      '冲突如实记：本角色 53 条里 5 条（task_1796450779848_4 等 task_192 族）prompt 自称「你是 Claude Code worker（弱模型 glm-5.3-flash）」，但运行期工件记的仍是 agent=kimi；按运行期事实归 kimi，冲突不掩盖',
+    ],
+  },
+  'character_1796456213738_1': {
+    kind: 'claude-code',
+    evidence: [
+      '底账工件 task-artifacts/task_1796456220992_4/session.log 第 3 行：「执行开始 agent=claude-code」（该角色 10/10 有工件的任务标记一致；余 1 条 task_1796459705288_3 排队即取消、无工件）',
+      'prompt 自述互证：task_1796456220992_4 第 1 行「你是 Claude Code worker（当前弱模型 `glm-5.3-flash`）」（该角色 11 条中 9 条同句式）',
+    ],
+  },
+  'character_1796459779751_1': {
+    kind: 'claude-code',
+    evidence: [
+      '底账工件 task-artifacts/task_1796459787385_6/session.log 第 3 行：「执行开始 agent=claude-code」（该角色 11/11 条任务的工件标记一致）',
+      'prompt 自述互证：task_1796459787385_6 第 1 行「你是 Claude Code worker（弱模型 `glm-5.3-flash`）」（该角色 11 条中 7 条同句式）',
+    ],
+  },
+  'character_1796469332648_1': {
+    kind: 'claude-code',
+    evidence: [
+      '底账工件 task-artifacts/task_1796469345661_22/session.log 第 3 行：「执行开始 agent=claude-code」（该角色 6/6 条任务的工件标记一致）',
+      'prompt 自述互证：该角色 6/6 条任务首句均为「你是 Stratix 的 Claude Code worker（弱模型 glm-5.3-flash 工程托底验证）」',
+    ],
+  },
+  'character_1796469517300_2': {
+    kind: 'claude-code',
+    evidence: [
+      '底账工件 task-artifacts/task_1796469531163_24/session.log 第 3 行：「执行开始 agent=claude-code」（该角色 5/5 条任务的工件标记一致）',
+      'prompt 自述互证：task_1796469531163_24 第 1 行「你是 Stratix 的 Claude Code worker（glm-5.3-flash 弱模型工程托底验证）」',
+    ],
+  },
+  'character_1796472210176_3': {
+    kind: 'kimi',
+    evidence: [
+      '底账工件 task-artifacts/task_1796472256963_36/session.log 第 3 行：「执行开始 agent=kimi」（该角色 1/1 条任务的工件标记）',
+      '仓内互证（角色自述）：~/.openclaw/workspace/memory/2026-12-05.md 第 13 行「评审角色「明镜」（kimi）已建档（character_1796472210176_3）」',
+      'prompt 自述互证：task_1796472256963_36 第 1 行「你是「明镜」，Stratix 独立代码评审」',
+    ],
+  },
+  'character_1796477638529_1': {
+    kind: 'claude-code',
+    evidence: [
+      '底账工件 task-artifacts/task_1796477654589_4/session.log 第 3 行：「执行开始 agent=claude-code」（该角色 2/2 条任务的工件标记一致）',
+      '任务性质互证：两条都是「发布验收探针 R2」（prompt 首行「# 发布验收探针 R2 … 只回复：`RELEASE_OK`」），同族发布验收探针在 claude-code 通道下运行',
+    ],
+  },
+  'character_1796477815145_1': {
+    kind: 'claude-code',
+    evidence: [
+      '底账工件 task-artifacts/task_1796477829602_1/session.log 第 3 行：「执行开始 agent=claude-code」（该角色 1/1 条任务的工件标记）',
+      '任务性质互证：prompt 首行「# 发布验收探针 R2 … 只回复：`RELEASE_OK`」，与 character_1796477638529_1 同族',
+    ],
+  },
+  'character_1796503996160_1': {
+    kind: 'kimi',
+    evidence: [
+      '底账工件 task-artifacts/task_1796504010368_4/session.log 第 3 行：「执行开始 agent=kimi」（该角色 5/5 有工件的任务标记一致；余 1 条 task_1796504056563_6 排队即取消、无工件）',
+      'prompt 自述互证：task_1796504010368_4 第 1 行「你是 Stratix 的 Kimi worker（替代 Harness 验收）」；task_1796504402129_13 第 1 行「你是 Stratix 的 Kimi Code…」',
+      'driver 旁证：task_1796504056563_6 的 driver 记作 external:kimi-hengjing（同角色其余 5 条为 external:xunji）',
+    ],
+  },
+  'character_1796613535045_1': {
+    kind: 'openclaw',
+    evidence: [
+      '底账工件 task-artifacts/task_1796613543031_1/session.log 第 3 行：「执行开始 agent=openclaw」（该角色 1/1 条任务的工件标记）',
+      'prompt 自述互证：task_1796613543031_1 首行「# 发版后验收：模型绑定未生效埋点（openclaw，task_254_02）」',
+      '同工件内旁证：第 4 行 step「模型绑定未生效」detail 原文「已绑定模型 minimax/MiniMax-M4，但 openclaw 的 CLI 不支持指定模型」',
+    ],
+  },
+  'character_1796613560589_2': {
+    kind: 'claude-code',
+    evidence: [
+      '底账工件 task-artifacts/task_1796613560662_4/session.log 第 3 行：「执行开始 agent=claude-code」（该角色 1/1 条任务的工件标记）',
+      'prompt 自述互证：task_1796613560662_4 首行「# 发版后验收：模型旗标负向对照（claude-code，task_254_02）」',
+    ],
+  },
+  'character_1796617664545_1': {
+    kind: 'kimi',
+    evidence: [
+      '底账工件 task-artifacts/task_1796617670371_1/session.log 第 3 行：「执行开始 agent=kimi」（该角色 2/2 条任务的工件标记一致）',
+      'prompt 自述互证：task_1796617670371_1 首行「# 真机探针：Kimi 通道只回一行字（task_253 live 1）」',
+    ],
+  },
+  'character_1796622645062_1': {
+    kind: 'dsh',
+    evidence: [
+      '底账工件 task-artifacts/task_1796622659771_1/session.log 第 3 行：「执行开始 agent=dsh」（该角色 1/1 条任务的工件标记）',
+      'prompt 自述互证：task_1796622659771_1 首行「# 发版验收：DSH 真实任务（master 1d5b5390）」、正文「你是 Stratix 的 DSH worker」',
+    ],
+  },
+};
+
+/**
+ * 刻意**不归通道**的历史角色 id（含理由）。
+ *
+ * 红线：证据不足就整桶留白 —— 这些 id 不进 `LEGACY_CHARACTER_ALIASES`，
+ * 生成器把它们计入 legacy-unresolved 桶并在 README 如实报数。
+ */
+const LEGACY_UNRESOLVED_NOTES = {
+  'pool:unclaimed': [
+    '拉取式（source=pull）占位承接人，账内常量 packages/task-engine/src/types.ts:452 PULL_TASK_UNASSIGNED_CHARACTER_ID',
+    '14 条任务全部由 external:xunji 驱动，承接 worker 是 sac-doctor / sac-smoke-full / test-worker-r3-09 等 MCP 脚本，不是七家 CLI 通道里的任何一家',
+    'prompt 自述即写明「实现者 worker=…（模型族 未判出，池 未判出）」—— 模型族在账内从未判出',
+    '工件 session.log 里没有任何「执行开始 agent=…」（MCP 认领路径不落该 step）',
+    '结论：无法考据归属 ⇒ 整桶留白，不硬归',
+  ],
+  'char_task_198_live': [
+    'reports/weak-model/task-198-live.md 描述的 HTTP 读口验证脚本写入的 A/B 夹具角色（脚本硬编码 characterId="char_task_198_live"）',
+    '两条任务 task_198_live_a / task_198_live_b 的 output 原文：「排队任务对账：角色已不存在，任务未派发即作废（角色 char_task_198_live）」—— 从未派发，无任何 harness 执行',
+    '工件目录不存在（task-artifacts/task_198_live_a|b 无 session.log），运行期标记无从取证',
+    '结论：无可归的执行事实 ⇒ 不进别名表，不归通道',
+  ],
+};
+
 /** 每通道取样上限（≥3 的验收下限之上再留一点余量，报告保持可读）。 */
 const SAMPLES_PER_CHANNEL = 6;
 
@@ -79,7 +219,10 @@ function fail(message) {
 
 /**
  * character_id → agent_kind 解析表。
- * 现役 characters.kind + character_id_map 旧 id 镜像（old_id → 新角色 kind）。
+ *
+ * 解析顺序（合同钉死）：characters → character_id_map → 别名表（LEGACY_CHARACTER_ALIASES）→ 不归。
+ * 前两级是现役底账事实；第三级是历史角色 id 的考据兜底（每条带证据引用，见
+ * `LEGACY_CHARACTER_ALIASES` 的注释）；四级都解析不出的一律不归 —— 宁缺勿编。
  */
 function loadCharacterKinds(db) {
   const map = new Map();
@@ -94,7 +237,41 @@ function loadCharacterKinds(db) {
     .all()) {
     if (row.kind && !map.has(row.old_id)) map.set(row.old_id, row.kind);
   }
+  // 第三级：历史角色 id 别名表（只兜底，不覆盖前两级）。
+  for (const [oldId, entry] of Object.entries(LEGACY_CHARACTER_ALIASES)) {
+    if (!map.has(oldId) && entry.kind) map.set(oldId, entry.kind);
+  }
   return map;
+}
+
+/**
+ * 解析来源逐 id 统计（供考据报告与 README 如实报数）。
+ * @returns {{resolvedBy: Map<string, string>, unresolved: Map<string, number>}}
+ *   resolvedBy: character_id → 'characters' | 'character_id_map' | 'alias'
+ *   unresolved: character_id → 该 id 名下的任务条数
+ */
+function loadResolutionSources(db, kinds) {
+  const resolvedBy = new Map();
+  for (const row of db.prepare('SELECT id, kind FROM characters').all()) {
+    if (row.kind) resolvedBy.set(row.id, 'characters');
+  }
+  for (const row of db
+    .prepare(
+      `SELECT m.old_id AS old_id, c.kind AS kind
+       FROM character_id_map m JOIN characters c ON c.id = m.new_id`
+    )
+    .all()) {
+    if (row.kind && !resolvedBy.has(row.old_id)) resolvedBy.set(row.old_id, 'character_id_map');
+  }
+  for (const oldId of Object.keys(LEGACY_CHARACTER_ALIASES)) {
+    if (!resolvedBy.has(oldId)) resolvedBy.set(oldId, 'alias');
+  }
+  const unresolved = new Map();
+  for (const row of db.prepare('SELECT character_id FROM character_tasks').all()) {
+    if (kinds.has(row.character_id)) continue;
+    unresolved.set(row.character_id, (unresolved.get(row.character_id) ?? 0) + 1);
+  }
+  return { resolvedBy, unresolved };
 }
 
 /** @returns {Array<{taskId:string, kind:string, status:string, createdAt:number, endedAt:number|null}>} */
@@ -449,7 +626,7 @@ function buildChannelReport(kind, facts, samples, stat) {
   lines.push('## 底账样本总览');
   lines.push('');
   if (noSamples) {
-    lines.push('**无底账样本** —— 任务账本（character_tasks × characters.kind / character_id_map）里没有该通道的任何真实任务运行记录。本报告不编造样例。');
+    lines.push('**无底账样本** —— 任务账本（character_tasks × characters.kind / character_id_map / 别名表）里没有该通道的任何真实任务运行记录。本报告不编造样例。');
     lines.push('');
     lines.push('## 流式事件形状样例');
     lines.push('');
@@ -621,7 +798,96 @@ function buildChannelReport(kind, facts, samples, stat) {
   return lines.join('\n');
 }
 
-function buildReadme(channelStats, unknownChannelTasks) {
+/**
+ * 逐 id 归道考据报告（attribution-census.md）。
+ *
+ * 每个历史角色 id 一行：结论（kind 或不归）、任务条数、解析来源、证据链。
+ * 数字全部来自底账实时查询（sqlite 只读），可复现。
+ */
+function buildCensus(db, kinds, resolvedBy, unresolved) {
+  const lines = [];
+  const counts = db
+    .prepare(
+      `SELECT character_id, COUNT(*) AS n FROM character_tasks
+       GROUP BY character_id ORDER BY n DESC, character_id`
+    )
+    .all();
+  const totalTasks = counts.reduce((s, r) => s + r.n, 0);
+  const aliasIds = Object.keys(LEGACY_CHARACTER_ALIASES);
+  const aliasTaskCount = aliasIds.reduce(
+    (s, id) => s + (counts.find((c) => c.character_id === id)?.n ?? 0),
+    0
+  );
+  const unresolvedTaskCount = [...unresolved.values()].reduce((s, n) => s + n, 0);
+
+  lines.push('# agentcompat-e2e 归道考据（逐 id）');
+  lines.push('');
+  lines.push(`> 生成：${fmtTs(Date.now())} · 生成器：scripts/agentcompat-e2e-evidence.mjs（只读聚合，未派单/未拉进程/未写库）`);
+  lines.push('> 底账：`stratix.db.sqlite`（sqlite `mode=ro` 只读连接）+ `task-artifacts/<任务号>/session.log`（只读文件）');
+  lines.push('');
+  lines.push('## 一、口径');
+  lines.push('');
+  lines.push('- **解析顺序（合同钉死）**：`characters.kind` → `character_id_map`（旧 id → 新角色 kind 镜像）→ `LEGACY_CHARACTER_ALIASES`（历史角色 id 考据别名表，脚本内显式常量，每条带证据引用）→ **不归**。');
+  lines.push('- **宁缺勿编**：四级都解析不出的一律不归通道，进入下方「legacy-unresolved」桶，如实计数；别名表里没有的 id 不许进表。');
+  lines.push('- **证据优先级**：任务工件 `session.log` 的「执行开始 agent=<kind>」step（运行期事实，由 `src/app/services/task-service.ts` 在准入通过、进程真拉起那一刻写出）＞ 任务 prompt 的角色自述 ＞ 仓内报告的 worker 自报。');
+  lines.push('- **数字可复现**：本报告每个数字都出自底账只读查询；复现命令见文末。');
+  lines.push('');
+
+  lines.push('## 二、汇总');
+  lines.push('');
+  lines.push(`- 底账 \`character_tasks\` 总条数：**${totalTasks}**（按 character_id 聚合 ${counts.length} 个 id）`);
+  lines.push(`- 别名表条目：**${aliasIds.length}** 条历史角色 id，覆盖 **${aliasTaskCount}** 条任务`);
+  lines.push(`- legacy-unresolved（刻意不归）：**${unresolved.size}** 个 id，共 **${unresolvedTaskCount}** 条任务`);
+  lines.push(`- 归道后仍不归的任务条数：**${unresolvedTaskCount}**（其余 ${totalTasks - unresolvedTaskCount} 条已归到具体通道）`);
+  lines.push('');
+
+  lines.push('## 三、别名表逐 id 考据');
+  lines.push('');
+  lines.push('| 角色 id | 结论（kind） | 任务条数 | 解析来源 | 证据链 |');
+  lines.push('|---|---|---|---|---|');
+  for (const id of aliasIds) {
+    const entry = LEGACY_CHARACTER_ALIASES[id];
+    const n = counts.find((c) => c.character_id === id)?.n ?? 0;
+    const source = resolvedBy.get(id) ?? 'alias';
+    const chain = entry.evidence.map((e) => `· ${e}`).join('<br>');
+    lines.push(`| \`${id}\` | **${entry.kind}** | ${n} | ${source} | ${chain} |`);
+  }
+  lines.push('');
+  lines.push('> 「解析来源」列如实显示该 id 在本刀实际命中的层级：绝大多数为 `alias`（别名表兜底）；若某 id 已被前两级解析到，则如实显示 `characters` / `character_id_map`。');
+  lines.push('');
+
+  lines.push('## 四、legacy-unresolved（刻意不归，如实计数）');
+  lines.push('');
+  lines.push('| 角色 id | 任务条数 | 不归理由 |');
+  lines.push('|---|---|---|');
+  for (const [id, n] of [...unresolved.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
+    const notes = LEGACY_UNRESOLVED_NOTES[id];
+    const reason = notes
+      ? notes.map((r) => `· ${r}`).join('<br>')
+      : '· 未在本刀考据中找到足以定 channel 的一手证据 —— 不硬归（宁缺勿编）';
+    lines.push(`| \`${id}\` | ${n} | ${reason} |`);
+  }
+  lines.push('');
+  lines.push('> `pool:unclaimed` 是拉取式（source=pull）的占位承接人，不是真角色；它名下 14 条任务全部由 MCP 认领路径产生，认领方是 sac-doctor / sac-smoke-full 等脚本，账内自述「模型族 未判出」—— 归不了七家通道里的任何一家，故整桶留白。');
+  lines.push('> `char_task_198_live` 是读口验证脚本的夹具角色，两条任务「角色已不存在，任务未派发即作废」，从未拉起任何 harness —— 无执行事实可归。');
+  lines.push('');
+
+  lines.push('## 五、数字复现命令');
+  lines.push('');
+  lines.push('```bash');
+  lines.push('# 底账逐 id 计数（本报告「任务条数」列的来源）');
+  lines.push("sqlite3 -readonly ~/Work/stratix-autopilot-data/stratix.db.sqlite \\");
+  lines.push("  \"SELECT character_id, COUNT(*) FROM character_tasks GROUP BY character_id ORDER BY 2 DESC;\"");
+  lines.push('');
+  lines.push('# 单条 id 的工件「执行开始」标记（别名校验的来源）');
+  lines.push("grep -o '\"label\":\"执行开始\",\"detail\":\"[^\"]*\"' \\");
+  lines.push("  ~/Work/stratix-autopilot-data/task-artifacts/<任务号>/session.log");
+  lines.push('```');
+  lines.push('');
+  return lines.join('\n');
+}
+
+function buildReadme(channelStats, unknownChannelTasks, unresolvedIds, aliasCount) {
   const lines = [];
   lines.push('# agentcompat-e2e 汇总索引');
   lines.push('');
@@ -646,14 +912,16 @@ function buildReadme(channelStats, unknownChannelTasks) {
     lines.push(`| ${kind} | ${st.total} | ${st.samples} | ${st.withLog} | ${st.withExternalSession} | [${file}](${file}) | ${gaps.join('；')} |`);
   }
   lines.push('');
-  if (unknownChannelTasks > 0) {
-    lines.push(`另有 ${unknownChannelTasks} 条任务的角色 id 在 characters / character_id_map 都解析不出 kind（含池任务 \`pool:unclaimed\`），**不硬归通道**，不在上表。`);
-    lines.push('');
-  }
+  lines.push(`逐 id 归道考据（含每个历史角色 id 的证据链）：[attribution-census.md](attribution-census.md)。`);
+  lines.push('');
+  lines.push(`另有 ${unknownChannelTasks} 条任务的角色 id 在 \`characters\` / \`character_id_map\` / 别名表三处都解析不出 kind，**不硬归通道**，不在上表：${unresolvedIds.map((id) => `\`${id}\``).join('、')}（逐条理由见 attribution-census.md §四）。`);
+  lines.push('');
   lines.push('## 口径与红线');
   lines.push('');
   lines.push('- 底账：`stratix.db.sqlite`（sqlite `mode=ro` 只读连接）+ `task-artifacts/<任务号>/session.log`（只读文件）。');
-  lines.push('- 通道归属：`character_tasks.character_id → characters.kind`，旧 id 经 `character_id_map` 镜像；解析不出的一律不归。');
+  lines.push(`- 通道归属（解析顺序）：\`character_tasks.character_id → characters.kind\` → \`character_id_map\`（旧 id 镜像）→ **\`LEGACY_CHARACTER_ALIASES\` 别名表**（历史角色 id 的考据兜底，本刀新增，共 ${aliasCount} 条，每条在脚本内带证据引用注释）→ **不归**。`);
+  lines.push('- 别名表的存在与条数如实写明：见上一行与 `attribution-census.md` §三；每条别名的证据文件都能在考据报告里指到。');
+  lines.push('- 解析不出的 id 一律不归（宁缺勿编），进 legacy-unresolved 桶如实计数。');
   lines.push('- 本刀不派真实任务、不做嵌套派单、不写库、不拉起任何进程；重复执行幂等覆盖同目录。');
   lines.push('- 上游 CLI 原始流式事件的真机形状仍以 `reports/agent-compat/task-217-01/`（claude / kimi / mcode / openclaw 探测）与 `src/app/services/cli-transport/adapters/__fixtures__/` 为准；底账侧是 Stratix 归一后的事件镜像，报告里两者分开标注。');
   lines.push('- 无样本的通道如实写「无底账样本」，不编造。');
@@ -679,6 +947,8 @@ function main() {
     const all = db.prepare('SELECT character_id FROM character_tasks').all();
     for (const r of all) if (!kinds.has(r.character_id)) unknownChannelTasks += 1;
   }
+  /** 逐 id 解析来源与仍不归的 id（考据报告 + README 用）。 */
+  const { resolvedBy, unresolved } = loadResolutionSources(db, kinds);
 
   // 输出目录重建（幂等）
   fs.rmSync(OUT_DIR, { recursive: true, force: true });
@@ -795,7 +1065,19 @@ function main() {
     }
   }
 
-  fs.writeFileSync(path.join(OUT_DIR, 'README.md'), buildReadme(channelStats, unknownChannelTasks));
+  fs.writeFileSync(
+    path.join(OUT_DIR, 'attribution-census.md'),
+    buildCensus(db, kinds, resolvedBy, unresolved)
+  );
+  fs.writeFileSync(
+    path.join(OUT_DIR, 'README.md'),
+    buildReadme(
+      channelStats,
+      unknownChannelTasks,
+      [...unresolved.keys()].sort(),
+      Object.keys(LEGACY_CHARACTER_ALIASES).length
+    )
+  );
 
   // 摘要
   let totalSamples = 0;
