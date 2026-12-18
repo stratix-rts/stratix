@@ -19,3 +19,4 @@ export * from './rest-dto/eval-optimize';
 export * from './rest-dto/worker-context';
 export * from './rest-dto/team-plan';
 export * from './rest-dto/session-history';
+export * from './rest-dto/unmerged-deliveries';
