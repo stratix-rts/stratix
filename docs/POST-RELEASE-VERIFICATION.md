@@ -109,7 +109,8 @@ node packages/task-engine/scripts/write-dist-manifest.mjs --check --package-dir 
 
 - 收编 `scripts/tests/*.py` 与 `scripts/__tests__/*.py`；
 - 每个套件跑两种形态 —— 直跑 `python3 <文件>` 与模块 `python3 -m unittest <点号模块>`；
-- 任一适用形态红 / 超时 ⇒ 退出码非零 ⇒ **服务不起、发版挡住**；报告落 `reports/release-acceptance/python-selftests-<时间戳>.md` + `.json`。
+- 任一适用形态红 / 超时 ⇒ 退出码非零 ⇒ **服务不起、发版挡住**；报告落 `<STRATIX_DATA_DIR>/artifacts/release-acceptance/python-selftests-<时间戳>.md` + `.json`
+  （运行产物，不入 git；仓内旧路径 `reports/release-acceptance/` 只作兜底并被忽略 —— 手写文档落点见 [RELEASE-ACCEPTANCE.md §5](RELEASE-ACCEPTANCE.md#5-手写文档落点约定git-边界)）。
 
 **与构建指纹门禁同性质**：都是「发布前必须过的机器可判的门」，都不是「事后才知道」。
 门禁清单与排障口径见 [RELEASE-ACCEPTANCE.md](RELEASE-ACCEPTANCE.md)。

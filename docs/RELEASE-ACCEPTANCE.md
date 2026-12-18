@@ -58,8 +58,10 @@ FAILED (failures=4, errors=6)
 
 - 任一**适用**形态退出码非零 / 超时 ⇒ 整体**红** ⇒ 退出码 `1` ⇒ 验收链挡发版。
 - 一条套件都没发现 ⇒ 也判红（「无处可验」不是「验过了」）。
-- 报告：`reports/release-acceptance/python-selftests-<时间戳>.md` + 同名 `.json`
-  （逐套件记形态 / 命令 / 退出码 / 耗时 / 判定 / 输出尾行）。
+- 报告（**运行产物**）：缺省 `<STRATIX_DATA_DIR>/artifacts/release-acceptance/python-selftests-<时间戳>.md` + 同名 `.json`
+  （`STRATIX_DATA_DIR` 未设或不可写时回退 `os.tmpdir()`，**不落仓库树**；仓内旧路径
+  `reports/release-acceptance/` 只作兜底被 `.gitignore` 忽略，见 §5）。
+  逐套件记形态 / 命令 / 退出码 / 耗时 / 判定 / 输出尾行。
 - 单套件超时缺省 180 秒（`SAC_PY_SELFTEST_TIMEOUT` 或 `--timeout-sec` 可调）；
   解释器可用 `SAC_PY_SELFTEST_PYTHON` / `--python` 覆盖（守卫用例即用 stub 解释器跑）。
 
@@ -86,3 +88,33 @@ node scripts/check-python-selftests.mjs --repo <被测树> --out <报告.md> --j
 
 - [POST-RELEASE-VERIFICATION.md](POST-RELEASE-VERIFICATION.md) —— 发布后核实门 + 构建指纹门禁
 - [SAC-RELEASE.md](SAC-RELEASE.md) —— 发版 / 冒烟 / 回滚流程
+
+## 5. 手写文档落点约定（git 边界）
+
+验收链往 `reports/release-acceptance/` 落**运行产物**（python 自测报告 md + json），
+人写的验收文档也在这一带 —— 两者一度被同一条 `.gitignore` 整目录兜掉，于是**手写文档提交不了**：
+事故 `task_1797561107765_5`（worker 写完 `reports/release-acceptance/2026-12-18-deb9fe9f.md` 无法提交 ⇒ idle 判死），
+父会话被迫把文档物化到 `reports/capability/`（PR #216）。
+2026-12-18 起 `.gitignore` 收窄为「**运行产物忽略 + 手写文档白名单**」（`task_1797563834655_27`）。
+
+| 东西 | 落点 | 入 git？ |
+|------|------|---------|
+| 人写的验收文档（结论 / 清单 / 复盘） | `reports/capability/<日期>-<topic>.md`（首选）**或** `reports/release-acceptance/<日期>-<topic>.md` | ✅ 入 git |
+| 运行产物（python 自测报告 md + json 等） | 缺省 `<STRATIX_DATA_DIR>/artifacts/release-acceptance/`；仓内只作兜底 | ❌ 不入 git |
+
+判定规则只有一条：**是不是「人写的」**。
+
+- 人写的结论 / 清单 / 复盘 ⇒ `reports/capability/`（首选）或 `reports/release-acceptance/*.md`（`.gitignore` 白名单放行）。
+- 脚本吐出来的产物 ⇒ 一律不入 git：落数据目录（`STRATIX_DATA_DIR`）；
+  实在要落仓内（排障取证）只放 `.json` / 其它非 md 产物 —— 被整目录忽略兜住。
+
+**与写范围门的关系**：派单 `allowedPaths` 必须包含手写文档的**实际落点**
+（落 `reports/release-acceptance/` 就得含该根），否则 G2 判 `write_scope_violation`；
+运行产物落数据目录、不在仓内，不进写范围审计。
+
+**`.gitignore` 形态要点（别改回整目录忽略）**：目录级忽略（`reports/release-acceptance/`）会**压制目录内部的取反规则**
+（git 语义：父目录被排除时，其内的文件无法重新包含）⇒ 必须写
+`reports/release-acceptance/*` + `!reports/release-acceptance/*.md`。
+两条边界：白名单只覆盖目录的**直接子级**（`reports/release-acceptance/sub/x.md` 不放行）；
+运行产物 md（`python-selftests-*`）被单独点名**仍忽略** ——
+`scripts/tests/test_stratix_artifact_sink.py` 钉住这条（`git check-ignore` 退出码 0）。
