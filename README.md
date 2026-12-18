@@ -10,11 +10,18 @@
 [![Discord](https://img.shields.io/badge/Discord-加入社区-5865F2?logo=discord)](https://discord.gg/3NysCNbe)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-[在线演示](https://stratix-rts.github.io/homepage/) · [文档](#) · [反馈建议](https://github.com/stratix-rts/stratix/issues)
+[在线演示](https://stratix-rts.github.io/homepage/) · [开发文档](https://github.com/stratix-rts/stratix/blob/master/DEV.md) · [反馈建议](https://github.com/stratix-rts/stratix/issues)
 
 </div>
 
 ---
+
+## 📈 工程现状（2026-12-18 实测）
+
+- **3010+ 提交**，近 48 小时 314 提交——由内置多 Agent 管线派单完成
+- **939 个测试套件 / 14,336 个测试用例**，CI（Linux · node 24）全绿零失败
+- **多通道编码 Agent**：claude-code / openclaw / codex / kimi / minimax / dsh 等
+- **MIT 开源 · 本地优先**：bwrap 沙箱、cgroup 进程治理、交付门禁
 
 ## 🎯 这是什么？
 
@@ -370,6 +377,14 @@ Docker 使用同一份 lockfile 构建，数据保存在 `stratix-data` volume�
 - [ ] 企业版（SSO、RBAC）
 
 ---
+
+## 🪞 自指开发：这个仓库在开发自己
+
+Stratix 的日常开发由它自己的多 Agent 管线完成：mission 派单 → 角色认领（LRA 锁）→ worktree 隔离 → 交付门禁 → owner 复验。你看到的每笔合并提交，都是这条管线的运行现场：
+
+- 合并提交自带**动机 / 事故号 / 验证声明**，全程可审计
+- 每起真机事故都固化为**回归测试钉子**（认领锁、副本公平分配、熔断等待位……）
+- 外部 patch 收编实录：[#201](https://github.com/stratix-rts/stratix/issues/201) macOS 平台门控（约 24 小时收编）、[#208](https://github.com/stratix-rts/stratix/issues/208) Linux 平台门控（约 90 分钟收编）——patch 原样采纳，Linux 全量 0 失败
 
 ## 🤝 参与贡献
 
