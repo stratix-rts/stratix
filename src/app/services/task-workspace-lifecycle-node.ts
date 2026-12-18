@@ -82,6 +82,28 @@ export interface TaskWorkspaceRegistryEntry {
   readonly reclaimedAt?: string;
   /** 回收时分支是否一并删掉（@since task_1797157995728_13）。 */
   readonly branchDeleted?: boolean;
+  // ── 分支清扫字段（@since task_1797614876281_11 · 设计稿 docs/design/branch-lifecycle.md §3.2）──
+  // why 全 optional：老条目没有这些字段 ⇒ 视为「未 triage」；登记册版本不 bump（§3.1）。
+  // why 复用既有 `branchDeleted` 布尔标记：新字段只补**时刻**与**原因**，不重复造语义。
+  /**
+   * 待 triage 分桶：A 可删 / B 有货 / C 废弃；error = git 失败（fail-closed，绝不自动删）。
+   *
+   * why 落登记册字段而不是 git 标签（设计稿 §1.3）：登记册已是 sweep 的既定事实源，
+   *   标签是真引用（进 clone / for-each-ref / pack），存量按天涨 ⇒ 标签污染会永久化。
+   */
+  readonly triageBucket?: 'A' | 'B' | 'C' | 'error';
+  /** 打标时刻（ISO8601）。 */
+  readonly triageAt?: string;
+  /** 打标来源：sweep-auto = 清扫自动打；manual = 人工复判（桶会变：B → C 直接覆盖）。 */
+  readonly triageBy?: 'sweep-auto' | 'manual';
+  /** 一句话依据（cherry ± 摘要 / diff stat 摘要）。 */
+  readonly triageReason?: string;
+  /** B/C 桶的 diff 摘要文件（`task-artifacts/<taskId>/branch-triage.txt`）。 */
+  readonly triageEvidencePath?: string;
+  /** 分支实际删除时刻（态一 / 态二执行后写；闸关时**不出现**）。 */
+  readonly branchDeletedAt?: string;
+  /** 删除原因：merged_to_master = gate1（tip 已并入 master）；superseded_by_chain_tail = gate2（链尾取代）。 */
+  readonly branchDeleteReason?: 'merged_to_master' | 'superseded_by_chain_tail';
   readonly error?: string;
   readonly delivery?: TaskDeliveryContract;
   readonly referenceFiles?: readonly string[];

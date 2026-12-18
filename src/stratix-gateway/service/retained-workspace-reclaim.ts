@@ -56,6 +56,11 @@ import {
 import { ledgerWorkspaceDestroyed } from '../../app/services/workspace-lifecycle-ledger-node';
 import type { TaskStatus } from '../../core/types';
 
+import {
+  sweepTerminalBranches,
+  type BranchSweepReport,
+} from './branch-sweep';
+
 /** 终态任务相位词表（与 app 层 GC / 生命周期回收同一份：completed / failed / cancelled）。 */
 const TERMINAL_TASK_STATUSES: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled']);
 
@@ -260,6 +265,20 @@ export interface RetainedWorkspaceReclaimOptions {
    * 关掉它 ⇒ 显式 retain:true 的工作区也按「终态 + 证据齐」回收。
    */
   readonly honorExplicitRetain?: boolean;
+  /**
+   * 分支清扫（第三段 · @since task_1797614876281_11）参数。
+   *
+   * why 整个挂在同一个对象里：分支清扫与工作区回收共用开机 + 周期清扫、dryRun 开关、
+   *   日志口与审计文件（设计稿 §4.1）；**缺省不给任何放闸**（删支闸关 ⇒ 只出清单）。
+   */
+  readonly branchSweep?: {
+    /** 单轮上限（缺省 200，独立于工作区回收的 200）。 */
+    readonly limit?: number;
+    /** 删支闸（缺省 **关**：判据照跑、清单照出，一个分支都不删）。 */
+    readonly deleteBranches?: boolean;
+    /** gate2 放闸（缺省关；设计稿 §6.3-2：0 正样本 ⇒ 没有安全证据就不放）。 */
+    readonly gate2Enabled?: boolean;
+  };
   readonly gitTimeoutMs?: number;
   readonly maxBuffer?: number;
 }
@@ -316,6 +335,12 @@ export interface RetainedWorkspaceReclaimReport {
   readonly auditPath: string;
   /** 真执行：登记处是否已迁成 reclaimed。 */
   readonly registryUpdated: boolean;
+  /**
+   * 分支清扫（第三段 · @since task_1797614876281_11）——设计稿 §4.2 的六项计数
+   * （scanned / deleted / tagged / skippedByReason / limitReached / trippedCircuitBreaker）
+   * ＋明细（deleteList / taggedItems / buckets …）供 owner 核清单。
+   */
+  readonly branchSwept: BranchSweepReport;
 }
 
 function describe(error: unknown): string {
@@ -634,6 +659,67 @@ export async function sweepRetainedWorkspaces(
     .map(([reason, count]) => `${reason} ${count}`)
     .join(' / ');
 
+  // ── ②-b 分支清扫（第三段 · @since task_1797614876281_11）────────────────────
+  // why 独立成段而不是「每回收一条顺手判它的分支」（设计稿 §4.1 反例论证）：
+  //   分支候选不止本轮删盘的那批 —— retained 但静默期未过 / evidence_missing 的工作区，
+  //   其分支同样可能 tip 已并入 master（gate1 与工作区回收判据无关）；
+  //   挂在每条之后会把清扫范围窄化成「本轮删盘的」，存量永远清不到。
+  // why 缺省不放闸：删支闸默认关 ⇒ 本段只出清单，不删任何分支（设计稿 §4.3）。
+  let branchSwept: BranchSweepReport;
+  try {
+    branchSwept = await sweepTerminalBranches({
+      dataDir: options.dataDir,
+      getTaskFacts: options.getTaskFacts,
+      auditPath,
+      now: () => now,
+      logger,
+      dryRun: options.dryRun === true,
+      graceMs,
+      ...(options.branchSweep?.limit !== undefined ? { limit: options.branchSweep.limit } : {}),
+      ...(options.branchSweep?.deleteBranches !== undefined
+        ? { deleteBranches: options.branchSweep.deleteBranches }
+        : {}),
+      ...(options.branchSweep?.gate2Enabled !== undefined
+        ? { gate2Enabled: options.branchSweep.gate2Enabled }
+        : {}),
+      ...(options.gitTimeoutMs !== undefined ? { gitTimeoutMs: options.gitTimeoutMs } : {}),
+      ...(options.maxBuffer !== undefined ? { maxBuffer: options.maxBuffer } : {}),
+    });
+  } catch (error) {
+    // 分支清扫失败不拖垮工作区回收（两件事互不阻断；失败如实透出）。
+    logger(`[workspace-reclaim] 分支清扫失败（不影响工作区回收）：${describe(error)}`);
+    branchSwept = {
+      mode,
+      scanned: 0,
+      deleted: 0,
+      tagged: 0,
+      taggedWritten: 0,
+      skippedByReason: {},
+      limitReached: false,
+      trippedCircuitBreaker: false,
+      buckets: { A: 0, B: 0, C: 0, error: 0 },
+      deleteList: [],
+      taggedItems: [],
+      failed: [],
+      skipped: [],
+      auditPath,
+      registryUpdated: false,
+      deleteGateOpen: false,
+      gate2Enabled: false,
+      tagOnlyMode: false,
+    };
+  }
+  const gate1Count = branchSwept.deleteList.filter((item) => item.gate === 'gate1').length;
+  const gate2Count = branchSwept.deleteList.filter((item) => item.gate === 'gate2').length;
+  logger(
+    `[workspace-reclaim] 分支清扫：考察 ${branchSwept.scanned}，` +
+    `自动删 ${branchSwept.deleted}（已并 A ${gate1Count} / 链尾取代 B ${gate2Count}），` +
+    `打标 ${branchSwept.tagged}，跳过 ${Object.values(branchSwept.skippedByReason).reduce((sum, count) => sum + count, 0)}` +
+    `（原因分布 ${JSON.stringify(branchSwept.skippedByReason)}），失败 ${branchSwept.failed.length}` +
+    `${branchSwept.trippedCircuitBreaker ? '，本轮熔断' : ''}` +
+    `${branchSwept.limitReached ? '，触单轮上限' : ''}`
+  );
+
   logger(
     `[workspace-reclaim] ${mode}：考察 ${candidates.length} 条保留工作区；` +
     `可回收 ${reclaimable.length}，已回收 ${reclaimed.length}，跳过 ${skipped.length}` +
@@ -652,6 +738,7 @@ export async function sweepRetainedWorkspaces(
     failed,
     auditPath,
     registryUpdated,
+    branchSwept,
   };
 }
 
@@ -671,6 +758,16 @@ export interface RetainedWorkspaceReclaimerOptions {
   readonly limit?: number;
   /** 是否认「显式保留 ⇒ 永不动」（缺省 = 认）。 */
   readonly honorExplicitRetain?: boolean;
+  /**
+   * 分支清扫参数（@since task_1797614876281_11）。
+   *
+   * why 缺省不给放闸：删支闸默认关 ⇒ 分支清扫只出清单（设计稿 §4.3）。
+   */
+  readonly branchSweep?: {
+    readonly limit?: number;
+    readonly deleteBranches?: boolean;
+    readonly gate2Enabled?: boolean;
+  };
 }
 
 /** 回收器句柄（可停 —— 定时器随 stop 一起清）。 */
@@ -714,6 +811,7 @@ export function createRetainedWorkspaceReclaimer(
         ...(options.honorExplicitRetain !== undefined
           ? { honorExplicitRetain: options.honorExplicitRetain }
           : {}),
+        ...(options.branchSweep !== undefined ? { branchSweep: options.branchSweep } : {}),
       });
     } finally {
       running = false;
