@@ -583,6 +583,19 @@ describe('MCP 工具面 · 能力登记表', () => {
       expect(file.records[0]?.modalities.image_gen?.viaTool).toBe('image_generate');
     });
 
+    it('模态声明的下划线拼写（via_tool）被归一接受，落盘成领域格式的 viaTool（task_1797576437869_4）', async () => {
+      // 广播面是驼峰（viaTool）；下划线拼写是它的等价写法 —— 拼写归一层归一后进实现。
+      const result = await call(makeHost(), 'stratix_worker_profile_set', {
+        key: KEY,
+        patch: { modalities: { vision: { native: false, via_tool: 'image_generate', granted: true } } },
+      });
+      expect(result.isError).toBeUndefined();
+      expect(envelopeOf(result).ok).toBe(true);
+      // 落盘文件是领域格式（camelCase）：viaTool —— 与驼峰入参落的是同一份事实。
+      const file = readRegistryFile();
+      expect(file.records[0]?.modalities.vision?.viaTool).toBe('image_generate');
+    });
+
     it('只给一个字段也能新建：其余字段是 unknown / 空，可选字段回 null', async () => {
       const result = await call(makeHost(), 'stratix_worker_profile_set', { key: KEY, patch: { labels: ['lang:ts'] }, debug: true });
       expect(envelopeOf(result).data).toEqual({
@@ -909,7 +922,6 @@ describe('MCP 工具面 · 能力登记表', () => {
       ['competence 是空对象', { key: KEY, patch: { competence: {} } }],
       ['不认识的模态', { key: KEY, patch: { modalities: { telepathy: { native: true } } } }],
       ['模态声明缺 native', { key: KEY, patch: { modalities: { vision: { granted: true } } } }],
-      ['模态声明的键写成下划线拼写（对外只认驼峰）', { key: KEY, patch: { modalities: { vision: { native: false, via_tool: 'x' } } } }],
       ['模态声明是空对象', { key: KEY, patch: { modalities: {} } }],
       ['标签不是字符串数组', { key: KEY, patch: { labels: 'kind:tests' } }],
       ['标签超过上限', { key: KEY, patch: { labels: Array.from({ length: MAX_LABELS_PER_RECORD + 1 }, () => 'kind:tests') } }],

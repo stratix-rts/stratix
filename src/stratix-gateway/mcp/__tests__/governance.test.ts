@@ -1625,7 +1625,7 @@ describe('未并回交付（task_1797175679268_3）', () => {
       ).rejects.toMatchObject({ code: 'invalid_arguments' });
     });
 
-    it('schema 面：excluded_task_ids 是字符串数组；经注册表（协议方言层）按驼峰键传得进来、下划线拼写被门拒', async () => {
+    it('schema 面：excluded_task_ids 是字符串数组；经注册表（协议方言层 + 拼写归一层）驼峰与下划线两种拼写都进得来', async () => {
       const store = createStore({ activeInstanceId: 'project-a' });
       const { host } = harness(store, [delivered('task-a'), delivered('task-b')]);
       const wired: McpHost = {
@@ -1645,13 +1645,18 @@ describe('未并回交付（task_1797175679268_3）', () => {
       const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
       const spec = registry.getTool('stratix_unmerged_deliveries');
       expect(spec).toBeDefined();
-      // 协议面是驼峰唯一拼写（schema 门硬切换）：驼峰键进得来。
+      // 协议面广播的是驼峰键（excludedTaskIds）；驼峰键进得来。
       const camel = await spec!.handler({ instanceId: 'project-a', excludedTaskIds: ['task-a'] }, wired);
       const camelData = (camel.structuredContent as { ok: boolean; data: UnmergedData }).data;
       expect(camelData.items.map((item) => item.task_id)).toEqual(['task-b']);
       expect(camelData.excluded_count).toBe(1);
-      // 下划线拼写进不来（additionalProperties=false ⇒ 直接拒，不静默兜底）。
-      await expect(spec!.handler({ instanceId: 'project-a', excluded_task_ids: ['task-a'] }, wired))
+      // 下划线拼写同样进得来（拼写归一层：excluded_task_ids 归一成 excludedTaskIds 后进实现）。
+      const snake = await spec!.handler({ instanceId: 'project-a', excluded_task_ids: ['task-a'] }, wired);
+      const snakeData = (snake.structuredContent as { ok: boolean; data: UnmergedData }).data;
+      expect(snakeData.items.map((item) => item.task_id)).toEqual(['task-b']);
+      expect(snakeData.excluded_count).toBe(1);
+      // 真未知字段照旧被门拒（归一不是放宽 schema：表外的键原样透传）。
+      await expect(spec!.handler({ instanceId: 'project-a', excludedTaskId: ['task-a'] }, wired))
         .rejects.toMatchObject({ code: 'invalid_arguments' });
     });
   });
