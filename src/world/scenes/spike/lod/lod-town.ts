@@ -14,7 +14,7 @@
  * 禁止事项：写死坐标表（那就不是程序化生镇了）；用 `Math.random()`。
  */
 
-import { makeRecipe, type BuildingRecipe } from './lod-recipe';
+import { makeRecipe, type LodBuildingRecipe } from './lod-recipe';
 import { mulberry32, rangeInt, shuffle } from './lod-rng';
 
 /** 地块边长（源像素；= 3 个 16px 格）。 */
@@ -31,7 +31,7 @@ export const LOD_WORLD_H = LOD_LOT_ROWS * LOD_LOT_SIZE;
 /** 一栋建筑在镇上的落位。 */
 export interface TownBuilding {
   readonly id: number;
-  readonly recipe: BuildingRecipe;
+  readonly recipe: LodBuildingRecipe;
   readonly lotCol: number;
   readonly lotRow: number;
   /** 精灵左上角（世界像素，源像素 = 世界像素）。 */

@@ -21,7 +21,7 @@ import {
   lodHex,
   LOD_WORKER_COLORS,
 } from './lod-palette';
-import type { BuildingRecipe } from './lod-recipe';
+import type { LodBuildingRecipe } from './lod-recipe';
 
 /** 十六进制色值 → RGBA（带解析缓存；同一帧里同一色会被画上千次）。 */
 const colorCache = new Map<string, [number, number, number, number]>();
@@ -147,7 +147,7 @@ const OUTLINE = lodHex('voidBlack');
  *   与最终画面的方向；本 spike 要验的是「远景能不能在一屏里放下 N 栋」，
  *   投影一致性不在本单射程内，此处如实标注为简化）。
  */
-export function drawClosedBuilding(pc: PixelCanvas, ox: number, oy: number, recipe: BuildingRecipe): void {
+export function drawClosedBuilding(pc: PixelCanvas, ox: number, oy: number, recipe: LodBuildingRecipe): void {
   const { boxW, boxH, bodyH, roofH } = recipe;
   const wall = buildingColor(recipe.colorVariant.wall);
   const wallShade = buildingColor(recipe.colorVariant.wallShade);
@@ -195,7 +195,7 @@ export function drawClosedBuilding(pc: PixelCanvas, ox: number, oy: number, reci
  *   45° 双坡 ⇒ 每往外一列降 1px（roofH 决定坡有多陡）。
  */
 function roofColumnHeight(
-  shape: BuildingRecipe['roofShape'],
+  shape: LodBuildingRecipe['roofShape'],
   boxW: number,
   roofH: number,
   dx: number,
@@ -223,7 +223,7 @@ function drawRoof(
   oy: number,
   boxW: number,
   roofH: number,
-  shape: BuildingRecipe['roofShape'],
+  shape: LodBuildingRecipe['roofShape'],
   roof: string,
   roofShade: string,
 ): void {
@@ -245,7 +245,7 @@ function roofSurfaceY(
   oy: number,
   boxW: number,
   roofH: number,
-  shape: BuildingRecipe['roofShape'],
+  shape: LodBuildingRecipe['roofShape'],
   x: number,
 ): number {
   const center = (boxW - 1) / 2;
@@ -260,7 +260,7 @@ function drawWindows(
   oy: number,
   frontW: number,
   bodyH: number,
-  recipe: BuildingRecipe,
+  recipe: LodBuildingRecipe,
 ): void {
   const baseY = oy + bodyH - 5;
   const jitter = recipe.windowJitter;
@@ -301,7 +301,7 @@ function drawWindows(
  * 结构：背墙（墙面色）+ 地面（陶土/琥珀格）+ 若干工位（桌面 + 16px 高的 worker 剪影
  *   + 头顶 2px 任务标识）。
  */
-export function drawOpenBuilding(pc: PixelCanvas, ox: number, oy: number, recipe: BuildingRecipe): void {
+export function drawOpenBuilding(pc: PixelCanvas, ox: number, oy: number, recipe: LodBuildingRecipe): void {
   const { boxW, boxH } = recipe;
   const wall = buildingColor(recipe.colorVariant.wall);
   const wallShade = buildingColor(recipe.colorVariant.wallShade);

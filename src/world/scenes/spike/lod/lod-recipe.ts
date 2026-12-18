@@ -35,7 +35,7 @@ export type RoofShape = 'gable' | 'hip' | 'flat';
 export type WindowPattern = 0 | 1 | 2 | 3;
 
 /** 一栋建筑的配方（纯数据，无绘制逻辑）。 */
-export interface BuildingRecipe {
+export interface LodBuildingRecipe {
   /** 建筑序号（= 数组下标，便于图集帧名与调试）。 */
   readonly id: number;
   readonly bodyTier: BodyTier;
@@ -78,7 +78,7 @@ const TIERS: readonly BodyTier[] = Object.freeze(['small', 'medium', 'large']);
 const ROOFS: readonly RoofShape[] = Object.freeze(['gable', 'hip', 'flat']);
 
 /** 造型配方（确定性：同一 rng 序列 ⇒ 同一配方）。 */
-export function makeRecipe(id: number, rng: () => number): BuildingRecipe {
+export function makeRecipe(id: number, rng: () => number): LodBuildingRecipe {
   const bodyTier = pick(rng, TIERS);
   const roofShape = pick(rng, ROOFS);
   const colorVariant = pick(rng, LOD_COLOR_VARIANTS);
