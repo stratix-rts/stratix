@@ -390,6 +390,11 @@ worker 看不见：编组任务面（`stratix_mission_*`）、世界快照、用
 
 **白名单不是安全边界**：它是**可用性**边界（少给 worker 看不该看的东西）；真正的授权边界是中央 scope guard
 （作用域令牌 + 各工具自己的持有校验，§4.5）。
+worker 面的**位置约定**：stdio 入口默认跑在**仓根**（worker 的 cwd = 仓库根目录），文件引用按仓根相对路径解释；
+vendored 产物（如 ply2d 的 `dist/`，task_1797591970648_7 实证 48 文件被根 `.gitignore:9` 全局 `dist/` 整目录拦截）
+确需入库时，**作用域例外先行**（在 `.gitignore` 对应规则之后加 `!<目录>/` 与 `!<目录>/**` 取反行），
+临时文件走 `.stratix-scratch/` 或 /tmp —— 带 mission_id 派单时 `stratix_task_assign` 会在回执带
+`deliverable_ignore_conflict` 警告（非阻断）提前点名这类落点。
 
 **冷启动判据**（验收金标准）：零上下文的新 agent 只凭 `tools/list` 的 schema，就能在 worker 面上把一条样例任务
 从头走到尾，每一步**第一次调用就成功**（不重试、不试错）—— `src/stratix-gateway/mcp/__tests__/cold-start.test.ts`

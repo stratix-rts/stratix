@@ -62,6 +62,14 @@ export {
   type DshWireApi,
 } from './dsh-endpoint';
 export {
+  parseDshMcpClient,
+  renderDshMcpClientPatch,
+  DSH_MCP_CLIENT_ENV_VAR,
+  DSH_MCP_CLIENT_PATCH_FILE,
+  type DshMcpClientConfig,
+  type DshMcpClientParseResult,
+} from './dsh-mcp-client';
+export {
   resolveDshGlobalNodeBinDir,
   type DshGlobalNodeRuntimeInput,
 } from './dsh-node-runtime';
