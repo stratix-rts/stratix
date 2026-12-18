@@ -30,11 +30,14 @@ import { renderBuildingSprite, resolveRecipeLayerPlan } from '../building-render
 import { rasterizeBuildingOps } from '../building-sprite-raster';
 import {
   SCENERY_FIELD_PX,
+  SCENERY_FOAM_BLOCK_COUNT,
+  SCENERY_FOAM_LAYOUTS,
   SCENERY_PARTS,
   SCENERY_PART_IDS,
   SCENERY_SUB_PX,
   SCENERY_TILE_PX,
 } from '../scenery-generators';
+import { SCENERY_SAMPLE_RECIPES } from './helpers/scenery-sample-recipes';
 
 /** 部件上下文（与合成器同一套：变体 / 配方 / 确定性随机）。 */
 function contextFor(seed: number): BuildingPartContext {
@@ -372,6 +375,125 @@ describe('GBA 检查清单 §5 · 采样与 Mipmap（纪律五 · 机检）', ()
     expect(canvas.width).toBe(CANVAS_PX);
     expect(canvas.height).toBe(CANVAS_PX);
     expect(canvas.pixels.length).toBe(CANVAS_PX * CANVAS_PX * 4);
+  });
+});
+
+describe('水岸浪花：离散雪白块（R2 返修 · 默认渲染必须肉眼可见）', () => {
+  /** 水岸部件（按 id 取，不靠数组下标）。 */
+  function watersidePart(): BuildingPart {
+    const part = SCENERY_PARTS.find((entry) => entry.id === 'base.turf.waterside');
+    if (!part) throw new Error('水岸部件没登记');
+    return part;
+  }
+
+  /** 某次绘制里的雪白浪花矩形（只认 8×8 的雪白块）。 */
+  function foamRects(ops: readonly BuildingDrawOp[]): readonly Rect[] {
+    const found: Rect[] = [];
+    for (const op of ops) {
+      if (op.kind !== 'fillRect') continue;
+      if (op.color !== WORLD_GBA_MASTER_PALETTE.snow) continue;
+      if (op.width !== SCENERY_SUB_PX || op.height !== SCENERY_SUB_PX) continue;
+      found.push({ x: op.x, y: op.y, width: op.width, height: op.height });
+    }
+    return found;
+  }
+
+  test('浪花布局表是「6 列取 3 且两两不相邻」的**全集**（不相邻由构造保证）', () => {
+    // 穷举 6 列里挑 3 列的全部组合，滤掉「有两列相邻」的 ⇒ 期望布局集合。
+    const expected: string[] = [];
+    for (let a = 0; a < 6; a += 1) {
+      for (let b = a + 1; b < 6; b += 1) {
+        for (let c = b + 1; c < 6; c += 1) {
+          if (b - a < 2 || c - b < 2) continue;
+          expected.push(`${a},${b},${c}`);
+        }
+      }
+    }
+    const actual = SCENERY_FOAM_LAYOUTS.map((layout) => layout.join(','));
+    expect(actual.sort()).toEqual(expected.sort());
+    expect(expected).toHaveLength(4);
+    for (const layout of SCENERY_FOAM_LAYOUTS) {
+      expect(layout).toHaveLength(SCENERY_FOAM_BLOCK_COUNT);
+    }
+  });
+
+  test('水岸部件**恒**有 3 块浪花（八个种子逐个验），且块间不相邻、落在水侧', () => {
+    for (let seed = 1; seed <= 8; seed += 1) {
+      const ops = drawPart(watersidePart(), seed);
+      const foam = foamRects(ops);
+      // 恒 3 块 —— 不再是概率抽出来可能 0~2 块。
+      expect(foam).toHaveLength(SCENERY_FOAM_BLOCK_COUNT);
+      // 全在同一行（同一道浪花带）。
+      expect(new Set(foam.map((rect) => rect.y)).size).toBe(1);
+      // 列距 ≥ 2 个子格 ⇒ 两块之间至少隔一个空子格 ⇒ 不连成白带。
+      const columns = foam.map((rect) => rect.x).sort((left, right) => left - right);
+      for (let index = 1; index < columns.length; index += 1) {
+        expect(columns[index]! - columns[index - 1]!).toBeGreaterThanOrEqual(2 * SCENERY_SUB_PX);
+      }
+      // 落在**水侧**（场地中线以下）—— 浪花是水的东西，不是岸上的积雪。
+      expect(foam[0]!.y).toBeGreaterThan(0);
+    }
+  });
+
+  test('默认样例（水岸配方）渲染出的像素里，雪白是**≥3 块互不相连**的 4 邻接块', () => {
+    const recipe = SCENERY_SAMPLE_RECIPES.find((entry) => entry.id === 'sample-scenery-shore');
+    if (!recipe) throw new Error('水岸样例配方不存在');
+    const render = renderBuildingSprite({ mode: 'day', recipe });
+    expect(render.ok).toBe(true);
+    if (!render.ok) return;
+
+    const { width, height, pixels } = render.artifact;
+    // 产物缓冲是 RGBA8 字节 ⇒ 雪白按三通道拆开比（不拿打包色直接比字节）。
+    const snow = WORLD_GBA_MASTER_PALETTE.snow;
+    const snowR = (snow >> 16) & 0xff;
+    const snowG = (snow >> 8) & 0xff;
+    const snowB = snow & 0xff;
+    const isSnow = (x: number, y: number): boolean => {
+      const index = (y * width + x) * 4;
+      return pixels[index] === snowR && pixels[index + 1] === snowG && pixels[index + 2] === snowB;
+    };
+
+    // 雪白像素总数：3 块 × 8×8 = 192px。
+    let snowPixels = 0;
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        if (isSnow(x, y)) snowPixels += 1;
+      }
+    }
+    expect(snowPixels).toBe(SCENERY_FOAM_BLOCK_COUNT * SCENERY_SUB_PX * SCENERY_SUB_PX);
+
+    // 4 邻接连通分量数 = 离散块数（人眼在图上看到的「一块块白」就是这个数）。
+    const seen = new Uint8Array(width * height);
+    let blobs = 0;
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const key = y * width + x;
+        if (seen[key] === 1 || !isSnow(x, y)) continue;
+        blobs += 1;
+        const stack: number[] = [key];
+        seen[key] = 1;
+        while (stack.length > 0) {
+          const index = stack.pop()!;
+          const cx = index % width;
+          const cy = Math.floor(index / width);
+          const neighbours = [
+            [cx - 1, cy],
+            [cx + 1, cy],
+            [cx, cy - 1],
+            [cx, cy + 1],
+          ];
+          for (const [nx, ny] of neighbours) {
+            if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+            const nkey = ny * width + nx;
+            if (seen[nkey] === 1 || !isSnow(nx, ny)) continue;
+            seen[nkey] = 1;
+            stack.push(nkey);
+          }
+        }
+      }
+    }
+    expect(blobs).toBe(SCENERY_FOAM_BLOCK_COUNT);
+    expect(blobs).toBeGreaterThanOrEqual(3);
   });
 });
 

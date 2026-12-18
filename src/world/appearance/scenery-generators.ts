@@ -233,17 +233,44 @@ function toneFor(random: () => number, tones: GroundTones): number | null {
 }
 
 /**
- * 铺一片水岸（上两行陆地 + 下行水面，中间一道碎浪花带）。
+ * 浪花块数（**恒定 3**，不是概率抽出来的）。
+ *
+ * why 恒定而不是 `random() < p`：铺陈宽 48px = **6 个 8px 子列**，
+ *   而「两块不许相邻」把同一行里的浪花上限压到 **3 块**（6 列里挑互不相邻的 3 列
+ *   只有 4 种排法）。⇒ 概率抽的结果在 0~3 块之间飘，默认种子常常只落 2 块
+ *   （R1 首次渲染就是这样），父验看图判「零白色像素」。
+ *   改**按布局表挑**（4 种排法里挑一种）⇒ 恒 3 块、恒不相邻、恒可见。
+ */
+export const SCENERY_FOAM_BLOCK_COUNT = 3;
+
+/**
+ * 浪花列布局表（6 个子列里挑 3 个，且两两**不相邻**）。
+ *
+ * why 穷举成表而不是运行时搜索：6 列取 3 且互不相邻的解**恰好 4 种**
+ *   —— 表就是全集，写死它 ⇒ 「不相邻」这条纪律由**构造**保证，
+ *   不靠抽签运气（守卫测试逐条验：块数 = 3、任意两块列距 ≥ 2）。
+ */
+export const SCENERY_FOAM_LAYOUTS: readonly (readonly number[])[] = Object.freeze([
+  Object.freeze([0, 2, 4]),
+  Object.freeze([0, 2, 5]),
+  Object.freeze([0, 3, 5]),
+  Object.freeze([1, 3, 5]),
+]);
+
+/**
+ * 铺一片水岸（上两行陆地 + 下行水面，水面上缘一道碎浪花带）。
  *
  * why 浪花是**碎块**不是整条：整条 8px 白带太粗，压过水面；
  *   碎成 8px 的块（种子决定落在哪几格）读起来才是「水边的白线」。
  * why 水面在最后一行：水岸是俯视场景的**下缘**（近处是水），陆在上、水在下。
+ * why 浪花落在**水面的第一行子格**（不是陆地的最后一行）：浪花是**水的东西**，
+ *   压在水岸线上 ⇒ 读作「陆 → 浪花 → 水」的三段过渡；
+ *   压在草地上那行会读作「岸边积雪」。
  *
  * @param random 确定性随机源。
  */
 function watersideFieldOps(random: () => number): BuildingDrawOp[] {
   const ops: BuildingDrawOp[] = [];
-  const foamSubRow = (SCENERY_FIELD_TILES - 2) * SUB_CELLS + SUB_CELLS - 1;
   const waterSubRow = (SCENERY_FIELD_TILES - 1) * SUB_CELLS;
 
   // 底色铺满：上 4 个子行是草地、下 2 个子行是水面。
@@ -266,17 +293,15 @@ function watersideFieldOps(random: () => number): BuildingDrawOp[] {
   ops.push(...patchOps(random, GRASS_TONES, 0, waterSubRow));
   ops.push(...patchOps(random, WATER_TONES, waterSubRow, FIELD_SUB_ROWS));
 
-  // 浪花带：紧贴水面的那一行子格上，零散落几块白（highlight 族）。
+  // 浪花带：落在**水面的第一行子格**上（紧贴水岸线），恒 3 块离散雪白。
   //   why 不许相邻两块白：连成一条白带就压过水面 ⇒ 读作「雪原」不读作「水边的白线」。
-  let previousFoam = false;
-  for (let subCol = 0; subCol < FIELD_SUB_COLS; subCol += 1) {
-    const foam: boolean = random() < 0.34 && !previousFoam;
-    previousFoam = foam;
-    if (!foam) continue;
+  //   why 恒 3 块（布局表挑一种）：概率抽会飘到 0~2 块 ⇒ 样例可能一块白都没有。
+  const foamLayout = SCENERY_FOAM_LAYOUTS[Math.floor(random() * SCENERY_FOAM_LAYOUTS.length)]!;
+  for (const subCol of foamLayout) {
     ops.push({
       kind: 'fillRect',
       x: FIELD_X + subCol * SCENERY_SUB_PX,
-      y: FIELD_Y + foamSubRow * SCENERY_SUB_PX,
+      y: FIELD_Y + waterSubRow * SCENERY_SUB_PX,
       width: SCENERY_SUB_PX,
       height: SCENERY_SUB_PX,
       color: MASTER.snow,
