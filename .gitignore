@@ -15,6 +15,14 @@ build/
 #   值得在忽略清单里占一行 —— 万一日后有人放开 dist/ 的部分路径，这条规则仍在守门。
 dist/frontend/fx/
 
+# why 例外：spike 世界场景 bench（不进生产入口，仅 ？mode= 页面用）import 的第三方 ply2d@0.1.1（MIT，
+#   sprite-stacking.dev）以 vendor 源码形态入库，但 npm 包的可 import 面就是 dist/（spike-assets.ts /
+#   spike-core.ts 直接 import …/ply2d/package/dist/index 与 importers/png）。上面的全局 dist/ 会把它拦在
+#   仓外 ⇒ 任何干净 checkout 上 build:backend/typecheck/typecheck:app 必红（2026-12-18 P0 存量红收口
+#   task_1797591970648_7 实证：npm pack ply2d@0.1.1 官方 dist 48 文件，五命令由 3 红→5 绿）。
+#   只对这一个 vendored dist 开口，其余 dist/ 仍全量忽略（含上面的烘焙产物守门行）。
+!spike/vendor/ply2d/package/dist/
+
 # Python
 # 字节码缓存是解释器运行产物，本地生成、随时可再生，绝不入库
 # why 显式点名：跑一次 python3 单测就会在脚本目录旁写出 __pycache__/，
