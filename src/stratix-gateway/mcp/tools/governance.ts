@@ -4,14 +4,15 @@ import path from 'path';
 
 import { deriveGoalTitle } from '@stratix/task-engine';
 
-import type { EvalOptimizeLoopState } from '../../../app/services/eval-optimize-loop';
+// M1-a：契约类型改从 @stratix/contracts 读。
+import type { EvalOptimizeLoopState } from '@stratix/contracts';
 import { GAP_LEDGER_DEFAULT_LIMIT, type GapLedgerAggregate } from '../../../app/services/gap-ledger';
 import type {
   RequirementGateKind,
   RequirementGateState,
   RequirementGateStatus,
 } from '../../../app/services/requirement-gate';
-import type { TaskResultEnvelope } from '../../../app/services/task-result';
+import type { TaskResultEnvelope } from '@stratix/contracts';
 import { resolveMissionWipLimit } from '../../../core/dispatch-policy';
 import {
   buildMissionQueue,
