@@ -15,10 +15,15 @@
  *   1. mock 掉打捞口（规则①要证明的是「真的把现场保住了」）；
  *   2. 删盘 —— 孤儿 worktree 只出清单，本单不删（断言目录还在）；
  *   3. 碰真机数据目录 —— 一律用临时目录 + 显式 force。
+ *
+ * 时序硬化口径（task_1797619109793_1 / R3）：等待只认「事件 + 固定节拍数」，不认墙钟 ——
+ *   真实 sleep 寿点、Date.now 截止竞争全部移除（高负载下墙钟拥堵不会把「还没发生」
+ *   误判成「超时」）；断言语义零放宽：钉住的行为一个不换，只换「时间从哪来」。
  */
 
 import { execFile } from 'child_process';
 import * as fs from 'fs';
+import type { FSWatcher } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -46,7 +51,14 @@ import { createStore } from '../src/core/store';
 
 const NOW = 1_700_000_200_000;
 
+// 时序硬化（R3）：套件级测试超时放大到 60s —— 只给「极端拥堵下的最坏路径」兜底，
+//   正常路径毫秒级；等待本体全部事件驱动 / 节拍封顶（见 WAIT_TICK_MS 一节），
+//   绿路径耗时与放大前持平。
+jest.setTimeout(60_000);
+
 const temps: string[] = [];
+/** 会话托管用例登记的托管 pid（用例中途失败时 afterEach 兜底杀树，防 detached 泄漏）。 */
+const managedPids: number[] = [];
 /** 本轮用过的库句柄（收尾时先关库再删目录 —— 否则防抖落盘定时器会打到已删的目录）。 */
 const openDatabases: Database[] = [];
 
@@ -140,6 +152,17 @@ function reconcile(
 }
 
 afterEach(async () => {
+  // 兜底杀树：成功路径托管的 worker 已被会话退出销毁（杀是 no-op）；
+  //   用例中途失败时它还挂着 —— detached 进程组不留过夜（先组后根，双保险）。
+  for (const pid of managedPids.splice(0)) {
+    for (const target of [-pid, pid]) {
+      try {
+        process.kill(target, 'SIGKILL');
+      } catch {
+        /* 已经没了 */
+      }
+    }
+  }
   // 先关库（关库后防抖落盘定时器只会空转），再删临时目录。
   for (const db of openDatabases.splice(0)) {
     try {
@@ -350,14 +373,109 @@ describe('跨重启对账 · 探测预算耗尽（未探测 ⇒ 不得当成「�
 // 会话级托管确认：托管的 worker 进程随会话退出即销毁
 // ============================================================================
 
-/** 轮询等一个条件成立（测试里等异步副作用落地）。 */
-async function waitFor(predicate: () => boolean, label: string, timeoutMs = 10_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 20));
+/**
+ * 硬化口径（R3）：这一组等待**只认事件与节拍，不认墙钟**。
+ *   - 事件源优先：文件就绪等 fs.watch 事件；流终局等 transport 事件流 settle；
+ *   - 节拍封顶兜底：事件源缺席（watch 失效 / 流悬死）时按固定节拍数封顶 ——
+ *     节拍轴不随负载下的墙钟拥堵漂移，不会把「事件循环卡了 3 秒」误判成「超时」；
+ *   - 迟到护栏：心跳先收尾后，事件侧迟到的 rejection 一律吞掉（unhandled rejection 会误伤整套件）。
+ */
+
+/** 节拍间隔：等待循环的最小让步单位（让出事件循环，给事件源喂事件的机会）。 */
+const WAIT_TICK_MS = 50;
+
+async function delayTick(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, WAIT_TICK_MS));
+}
+
+/** 事件侧迟到失败的静默护栏（race 已先按另一方收尾时，后到方的失败不得上抛）。 */
+function swallowLateRejection(promise: Promise<unknown>): void {
+  promise.catch(() => undefined);
+}
+
+/** 心跳取消令牌：race 收尾后立刻叫停输家心跳，不留空转的 setTimeout（jest 否则多挂 30s 才退）。 */
+interface HeartbeatToken {
+  cancelled: boolean;
+}
+
+/**
+ * 等「pid 文件就绪」：fs.watch 文件事件为主源 + 节拍复查为兜底。
+ * 就绪判据 = 文件可读且有非空内容（防 inotify 在 open 拍就报、读到半截文件）。
+ * 心跳封顶 = tickLimit 个节拍（缺省 240 × 50ms 的节拍轴，与墙钟无关）。
+ */
+async function waitForFileReady(filePath: string, label: string, tickLimit = 240): Promise<void> {
+  const ready = (): boolean => {
+    try {
+      return fs.readFileSync(filePath, 'utf8').trim().length > 0;
+    } catch {
+      return false;
+    }
+  };
+  if (ready()) return;
+  // holder 绕开 TS 控制流收窄（闭包内的赋值不被外层分析 ⇒ 直用变量会被收窄成 never）。
+  const handle: { watcher: FSWatcher | null } = { watcher: null };
+  const appeared = new Promise<'appeared'>((resolve, reject) => {
+    handle.watcher = fs.watch(path.dirname(filePath), () => {
+      if (ready()) {
+        handle.watcher?.close();
+        resolve('appeared');
+      }
+    });
+    handle.watcher.once('error', (error: unknown) => {
+      handle.watcher?.close();
+      reject(error);
+    });
+  });
+  swallowLateRejection(appeared);
+  const token: HeartbeatToken = { cancelled: false };
+  const heartbeat = (async (): Promise<'appeared' | 'timeout'> => {
+    for (let ticks = 0; ticks < tickLimit; ticks += 1) {
+      await delayTick();
+      if (token.cancelled) return 'timeout';
+      if (ready()) return 'appeared';
+    }
+    return 'timeout';
+  })();
+  swallowLateRejection(heartbeat);
+  const verdict = await Promise.race([appeared, heartbeat]);
+  // race 已收尾 ⇒ 叫停输家心跳（不留空转 setTimeout）；watcher 一并收尾（不留 open handle）。
+  token.cancelled = true;
+  handle.watcher?.close();
+  if (verdict === 'timeout') {
+    throw new Error(`等待超时（${tickLimit} 个节拍 × ${WAIT_TICK_MS}ms 节拍轴）：${label}`);
   }
-  throw new Error(`等待超时：${label}`);
+}
+
+/**
+ * 等「transport 事件流收尾」并返回全部事件（事件驱动：流 settle 即返回，不猜墙钟时刻）。
+ * 心跳封顶 = tickLimit 个节拍（缺省 600 × 50ms 节拍轴），防流悬死时测试吊死。
+ */
+async function waitForSettledEvents(
+  pumping: Promise<readonly TransportEvent[]>,
+  label: string,
+  tickLimit = 600,
+): Promise<readonly TransportEvent[]> {
+  const settled = pumping.then((events) => {
+    if (events.length === 0) throw new Error(`事件流收尾但零事件：${label}`);
+    return events;
+  });
+  swallowLateRejection(settled);
+  const token: HeartbeatToken = { cancelled: false };
+  const heartbeat = (async (): Promise<'settled' | 'timeout'> => {
+    for (let ticks = 0; ticks < tickLimit; ticks += 1) {
+      await delayTick();
+      if (token.cancelled) return 'timeout';
+    }
+    return 'timeout';
+  })();
+  swallowLateRejection(heartbeat);
+  const verdict = await Promise.race([settled, heartbeat]);
+  // race 已收尾 ⇒ 立刻叫停输家心跳（不留空转的 setTimeout，否则 jest 多挂 30s 才退）。
+  token.cancelled = true;
+  if (verdict === 'timeout') {
+    throw new Error(`等待超时（${tickLimit} 个节拍 × ${WAIT_TICK_MS}ms 节拍轴）：${label}`);
+  }
+  return await settled;
 }
 
 /** 进程还活着吗（EPERM 也算活）。 */
@@ -376,12 +494,35 @@ async function collectEvents(iterable: AsyncIterable<TransportEvent>): Promise<T
   return out;
 }
 
+/**
+ * 等一个外部 pid 退出：非子进程没有 waitpid / 事件源 ⇒ 有界节拍轮询是唯一通路
+ * （节拍轴不随墙钟拥堵漂移；「必须死」的断言本体在用例里照旧钉死）。
+ */
+async function waitForPidExit(pid: number, label: string, tickLimit = 240): Promise<void> {
+  for (let ticks = 0; ticks < tickLimit && isAlive(pid); ticks += 1) {
+    await delayTick();
+  }
+  if (isAlive(pid)) {
+    throw new Error(`等待超时（${tickLimit} 个节拍 × ${WAIT_TICK_MS}ms 节拍轴）：${label}`);
+  }
+}
+
 describe('跨重启对账 · 会话级托管确认', () => {
   it('会话退出（取消）⇒ 托管的 worker 进程被销毁（现状行为如实钉住）', async () => {
     const dir = await tempDir('stratix-reconcile-session-');
     const pidFile = path.join(dir, 'pid.txt');
     // 扮演 CLI 的脚本：写下自己的 pid，然后一直挂着（会话不结束它就不退）。
-    const script = `echo $$ > "${pidFile}"; exec sleep 30`;
+    //   硬化（R3）：不再用 `sleep 30` 这类**墙钟寿点**夹具 —— 「活着」由 pid 存在性钉住，
+    //   与 sleep 剩余时长无关；收到 TERM 时先写停止标记再退出（trap 收信号，后台 sleep
+    //   被组信号收掉 ⇒ wait 返回 ⇒ 循环看到标记 ⇒ 干净退出 0）。若进程无视 TERM，
+    //   transport 侧既有的 2s KILL 升级链照旧兜底（被测行为本体，不 mock）。
+    const script = [
+      `stop="${dir}/stop.txt"`,
+      `echo $$ > "${pidFile}"`,
+      `trap 'echo stopped > "$stop"' TERM INT HUP`,
+      `while [ ! -e "$stop" ]; do sleep 3600 & wait $!; done`,
+      'exit 0',
+    ].join('\n');
     const adapter: CliAdapter = {
       kind: 'claude-code',
       binary: '/bin/bash',
@@ -393,19 +534,24 @@ describe('跨重启对账 · 会话级托管确认', () => {
     const controller = new AbortController();
 
     const pumping = collectEvents(transport.spawn('跑一轮', { signal: controller.signal }));
-    await waitFor(() => fs.existsSync(pidFile), '托管进程起来了');
+    // —— 阶段一：等「托管进程起来了」（fs.watch 文件事件驱动 + 节拍兜底，不轮询墙钟）——
+    await waitForFileReady(pidFile, '托管进程起来了（pid 文件就绪）');
     const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
     expect(Number.isInteger(pid)).toBe(true);
     expect(isAlive(pid)).toBe(true);
+    // 中途失败也不泄漏托管的进程树（成功路径它已被会话退出销毁 ⇒ afterEach 杀是 no-op）。
+    managedPids.push(pid);
 
     // 会话退出 ⇒ 托管进程必须跟着没（这是「会话级托管」的语义本体）。
     controller.abort();
-    const events = await pumping;
+    // —— 阶段二：终局以**事件流的真实收尾**为准（error{code:'aborted'}），不猜墙钟时刻 ——
+    const events = await waitForSettledEvents(pumping, '终局 error（aborted）事件');
     expect(events.at(-1)).toMatchObject({ type: 'error', code: 'aborted' });
 
-    await waitFor(() => !isAlive(pid), '托管进程随会话退出被销毁');
+    // 死亡确认：外部 pid 没有事件源 ⇒ 有界节拍轮询；断言照旧钉死「必须死」。
+    await waitForPidExit(pid, '托管进程随会话退出被销毁');
     expect(isAlive(pid)).toBe(false);
-  }, 30000);
+  });
 });
 
 // ============================================================================
