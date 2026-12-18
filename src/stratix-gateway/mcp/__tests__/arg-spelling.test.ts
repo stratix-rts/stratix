@@ -367,7 +367,8 @@ describe('三方一致守卫：scripts/stratix-dispatch.py 实发键', () => {
   it('脚本实发的每个键都在广播 schema 或它的下划线别名里（缺一个就是一次拒派）', () => {
     const offenders: string[] = [];
     for (const call of calls) {
-      if (call.tool === 'stratix_driver_claim') continue;
+      // 逐笔检查，不漏任何一笔：脚本实发的三笔调用都在派单链上，
+      //   漏检的那笔同样会在受理前被拒（键对不上 = 一次拒派）。
       const spec = registry.getTool(call.tool);
       if (!spec) {
         offenders.push(`${call.tool}：工具不存在`);
