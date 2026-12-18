@@ -8,6 +8,12 @@ import {
 
 import type { MissionView } from '../types';
 
+import {
+  getMissionSettlementLedger,
+  readSettlementRecordSafe,
+  type MissionSettlementLedgerPort,
+} from './settlement';
+
 /**
  * 子任务「已结算」判据（唯一出处：`@stratix/task-engine` 的 isTerminalPhase）。
  *
@@ -57,16 +63,32 @@ export function noteMissionTaskFailure(
  * 消费方：`src/core/mission/manager.ts` 的关单守门（completeMission）；
  * 证据口径（不过裁决层）的消费方：`src/stratix-gateway/mcp/tools/mission.ts` 的 aggregation 读回 ——
  * gateway 读回与 core 关单吃的都是本文件的导出，读回与放行**同源**（不会有第三份口径）。
+ *
+ * @since task_1797631872009_1 **挤出子任务读持久收尾台账**：名册每副本只留 MAX_MISSIONS=100 条，
+ *   超限丢最早收尾的终态条（dropSettledMissions）——被挤出的子任务在 missions 里彻底消失，
+ *   上面的「缺失仍挡门」铁律会把父任务**永远**卡在关单门上（实证 mission_1796617743715_1）。
+ *   现在对 missions 里找不到的 child 补一步证据：**持久收尾台账**上有它的收尾记录
+ *   （done / cancelled + 收尾时刻）⇒ 计入已结算；台账也没有（或没接台账）⇒ **仍拒绝并点名**。
+ *   missing 还是不当 done —— 只是「挤出去」不再等于「没出生」：有收尾台账就是收了尾。
+ *   台账读口经第三参注入（单测 / 嵌入显式给），缺省问模块级登记处（服务侧注册，见 settlement.ts）；
+ *   两处都没有 / 读口抛错 ⇒ 一律按「没有台账」处理（fail closed：照常挡门，绝不放行）。
  */
 export function evaluateParentMissionCompletionWithSettlementRuling(
   parent: MissionView,
-  missions: readonly MissionView[]
+  missions: readonly MissionView[],
+  settlementLedger?: MissionSettlementLedgerPort | null
 ): ParentMissionCompletionDecision {
   const decision = evaluateParentMissionCompletionFromPackage(parent, missions);
   if (decision.allowed) return decision;
-  const unsettled = decision.incompleteChildIds.filter(
-    (childId) => !isSettledPhase(missions.find((mission) => mission.id === childId)?.phase)
-  );
+  const ledger = settlementLedger ?? getMissionSettlementLedger();
+  const unsettled = decision.incompleteChildIds.filter((childId) => {
+    if (isSettledPhase(missions.find((mission) => mission.id === childId)?.phase)) return false;
+    // 名册里找不到（被挤出）⇒ 问持久收尾台账：有收尾记录 = 已结算。
+    // 台账缺席 / 台账上没有 / 读口抛错 ⇒ 保持挡门（missing 不当 done）。
+    if (missions.some((mission) => mission.id === childId)) return true;
+    if (!ledger) return true;
+    return readSettlementRecordSafe(ledger.read, childId) === null;
+  });
   if (unsettled.length === 0) {
     return { allowed: true, reason: 'ok', incompleteChildIds: [] };
   }
