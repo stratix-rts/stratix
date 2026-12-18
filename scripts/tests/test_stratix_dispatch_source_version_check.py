@@ -17,7 +17,9 @@ R2 事故 task_1797618561065_7：部署检出停在 5b4a1b40，当天刚合并�
     walk-up 摸到外层仓（R1 父验 traceback 根因：fixture 落在宿主仓子目录
     ⇒ 应返 None 却返回外层仓路径）；
   ⑦ 旗标指向合法检出根 ⇒ 正常返回该目录（abspath 归一；walk-up 禁令不
-    误伤真实用法）。
+    误伤真实用法）；
+  ⑧ **R3**：FIXTURE_ROOT 进程唯一（mkdtemp 随机尾）且不含任何任务号
+     字面量 —— 预检两形态并发各起一个进程，写死任务号路径必互踩。
 
 R2 收紧契约：旗标值先 os.path.abspath() 归一，再要求
 `git rev-parse --show-toplevel` == 归一后的旗标目录本身（旗标目录必须是
@@ -26,10 +28,18 @@ R2 收紧契约：旗标值先 os.path.abspath() 归一，再要求
 （<检出>/scripts → toplevel=检出根）。
 
 夹具全部自造临时 git 仓（经 STRATIX_DISPATCH_SOURCE_VERSION_REPO 注入），
-且显式锚在 /tmp/<本任务id>/ 下 —— 父验环境 TMPDIR 指向仓库内目录
+夹具根必须**进程唯一**（缺省 tempfile.mkdtemp(prefix="stratix-srcver-")，
+随机尾，每进程一个新目录）：发版预检 check-python-selftests.mjs 对同一套件
+并发跑「直跑 + unittest 模块」两形态，写死路径会让两进程在 setUpClass 的
+rmtree+mkdir 上互相踩 —— 2026-12-18 真机事故（R3 · task_1797626377322_1）：
+两形态共用写死的 /tmp/task_1797622832672_7/source-version-fixtures，一方
+rmtree 时另一方夹具正在飞，mkdir(exist_ok=False) 撞 FileExistsError，
+预检整体红，fail-closed 正确挡下 480ab2d6 发版。测试专用覆盖旗标
+STRATIX_SRCVER_FIXTURE_ROOT 保留（父验钉⑥往仓内指时用），缺省不再共享
+任何写死路径。父验环境 TMPDIR 指向仓库内目录
 （/home/hotjp/.openclaw/workspace/.openclaw/tmp 本身就在 git 仓里），
-tempfile 缺省落点若在仓内，⑥ 类场景会被外层仓污染；锚 /tmp 后夹具对
-宿主仓零依赖，两环境（常规 TMPDIR / 仓内 TMPDIR）行为一致。
+⑥ 类场景会被外层仓污染 —— 缺省 mkdtemp 落点随 TMPDIR，父验经旗标显式
+锚出仓外即可，两环境行为一致可控。
 全程只读（rev-parse / fetch），不写宿主。
 """
 
@@ -41,6 +51,8 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -53,14 +65,13 @@ SPEC.loader.exec_module(dispatch)
 
 ENV_FLAG = "STRATIX_DISPATCH_SOURCE_VERSION_REPO"
 GIT_IDENTITY = ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
-# 夹具根：显式锚 /tmp/<本任务id>/（父验环境 TMPDIR 在仓库内的那套环境也稳）。
-# 测试专用覆盖旗标 STRATIX_SRCVER_FIXTURE_ROOT：父验可把夹具根指进某个 git 仓内
-# （如 /home/hotjp/.openclaw/workspace/.openclaw/tmp/task_1797622832672_7-fixtures），
-# 让外层仓 + 仓内子目录的真拓扑落在仓里，逐字复现 R1 失败环境的 walk-up 条件；
+# 夹具根：缺省 tempfile.mkdtemp(prefix="stratix-srcver-") ⇒ 进程唯一目录，
+# 并发两形态（直跑 + unittest 模块）互不共享。测试专用覆盖旗标
+# STRATIX_SRCVER_FIXTURE_ROOT：父验可把夹具根指进某个 git 仓内，让外层仓 +
+# 仓内子目录的真拓扑落在仓里，逐字复现 R1 失败环境的 walk-up 条件；
 # 生产与缺省自测不受影响。
-FIXTURE_ROOT = Path(os.environ.get(
-    "STRATIX_SRCVER_FIXTURE_ROOT",
-    "/tmp/task_1797622832672_7/source-version-fixtures"))
+FIXTURE_ROOT = Path(os.environ.get("STRATIX_SRCVER_FIXTURE_ROOT")
+                    or tempfile.mkdtemp(prefix="stratix-srcver-"))
 
 
 class MockMcpServer:
@@ -349,13 +360,89 @@ class SourceVersionCheckTest(unittest.TestCase):
 
 
 def tempfile_named(name):
-    """在 /tmp/<本任务id>/ 下造命名临时文件（prompt 夹具），环境无关。"""
+    """在进程唯一夹具根下造命名临时文件（prompt 夹具），环境无关。"""
     import tempfile
     directory = FIXTURE_ROOT / "tmpfiles"
     directory.mkdir(parents=True, exist_ok=True)
-    # NamedTemporaryFile(delete=False) 落点固定在本任务夹具根，避开 TMPDIR。
+    # NamedTemporaryFile(delete=False) 落点固定在本进程夹具根，避开 TMPDIR。
     return tempfile.NamedTemporaryFile(
         "w", encoding="utf-8", delete=False, prefix=f"{name}-", dir=str(directory))
+
+
+class FixtureRootUniquenessTest(unittest.TestCase):
+    """钉⑧（R3 · 夹具根进程唯一、无任务号字面量）。
+
+    发版预检 check-python-selftests.mjs 对同一套件并发跑「直跑 +
+    unittest 模块」两形态 ⇒ 两个进程、两份夹具根。R2 写死了
+    /tmp/task_1797622832672_7/source-version-fixtures，两进程共用同一根，
+    setUpClass rmtree+mkdir 与对方在飞夹具竞速 ⇒ mkdir(exist_ok=False)
+    FileExistsError，预检整体红（fail-closed 正确挡版）。本钉锁死**缺省
+    分支**：夹具根带 mkdtemp 随机尾（进程唯一），且路径不含任何任务号
+    字面量。覆盖旗标 STRATIX_SRCVER_FIXTURE_ROOT 在飞时（父验钉⑥把夹具
+    根指进仓内），本进程夹具根由父验显式指定、不吃 mkdtemp 缺省格式
+    （覆盖路径本身允许含任务号），缺省分支语义改由摘旗子进程探针恒定
+    验证 —— 钉的永远是缺省分支，断言零放宽。
+    """
+
+    FIXTURE_OVERRIDE_FLAG = "STRATIX_SRCVER_FIXTURE_ROOT"
+
+    def _probe_child_root(self):
+        """独立子进程（强制摘掉覆盖旗标）导入本模块，回报 (pid, FIXTURE_ROOT)。"""
+        # 探针打印后立刻自清理 mkdtemp 目录（子进程不走 tearDownClass，
+        # 不清会在 /tmp 留空目录）。
+        probe = (
+            "import importlib.util,os,sys;"
+            "spec=importlib.util.spec_from_file_location("
+            "'srcver_probe',sys.argv[1]);"
+            "m=importlib.util.module_from_spec(spec);"
+            "spec.loader.exec_module(m);"
+            "print(os.getpid(),m.FIXTURE_ROOT);"
+            "import shutil;shutil.rmtree(m.FIXTURE_ROOT,ignore_errors=True)"
+        )
+        env = {k: v for k, v in os.environ.items() if k != self.FIXTURE_OVERRIDE_FLAG}
+        result = subprocess.run(
+            [sys.executable, "-c", probe, str(Path(__file__).resolve())],
+            capture_output=True, text=True, check=True,
+            env={**env, "PYTHONDONTWRITEBYTECODE": "1"})
+        child_pid, child_root = result.stdout.strip().split(" ", 1)
+        return int(child_pid), child_root
+
+    def test_fixture_root_process_unique_no_task_id_literal(self):
+        override = os.environ.get(self.FIXTURE_OVERRIDE_FLAG)
+
+        if not override:
+            # a) mkdtemp 随机尾：目录名以 stratix-srcver- 开头且后缀非空
+            #    （纯前缀可被两进程巧合撞名，随机尾才进程唯一）。
+            root_str = str(FIXTURE_ROOT)
+            self.assertIn("stratix-srcver-", root_str)
+            tail = Path(root_str).name[len("stratix-srcver-"):]
+            self.assertTrue(tail, "mkdtemp 随机尾缺失，两进程可撞同一目录名")
+
+            # b) 同进程内稳定（夹具根是模块级常量，不得每用例漂移）。
+            self.assertEqual(root_str, str(FIXTURE_ROOT))
+
+            # c) 路径不含任何任务号字面量（R2 写死 task_1797622832672_7 的
+            #    教训：夹具根路径钉死任务号 ⇒ 下一轮任务号一换仍互踩）。
+            #    docstring 里引用事故任务号是合同要求，不在本断言范围。
+            self.assertNotRegex(root_str, r"task_\d+_\d+")
+
+        # d) 进程唯一性实证（恒在缺省分支下验证）：两个摘旗子进程各自
+        #    导入本模块，夹具根必须带 mkdtemp 随机尾、无任务号字面量、
+        #    且互不相同 —— 同进程断言证「唯一格式」，跨进程断言才证
+        #    「进程唯一」。
+        pid_a, root_a = self._probe_child_root()
+        pid_b, root_b = self._probe_child_root()
+        for child_pid, child_root in ((pid_a, root_a), (pid_b, root_b)):
+            self.assertIn("stratix-srcver-", child_root)
+            self.assertTrue(
+                Path(child_root).name[len("stratix-srcver-"):],
+                "mkdtemp 随机尾缺失，两进程可撞同一目录名")
+            self.assertNotRegex(child_root, r"task_\d+_\d+")
+        self.assertNotEqual(pid_a, pid_b)
+        self.assertNotEqual(root_a, root_b,
+                            "两个进程拿到同一夹具根 ⇒ 并发必互踩")
+        if not override:
+            self.assertNotEqual(str(FIXTURE_ROOT), root_a)
 
 
 if __name__ == "__main__":
