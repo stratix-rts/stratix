@@ -312,3 +312,31 @@ owner 拍板的视觉语言（全部已实装验证）：
 - 动机（owner 原话）：Agent 使用面已完成七八八，用户面差得大；拆仓后用户面在 World 仓按自己的节奏长，不阻塞服务端推广。RTS 建筑小是因为角色不进房—— Stratix 的角色要进设施，所以 World 走 Sims 剖切 + RPG 大角色路线（§三十七）。
 - 前置（不可跳过）：边界契约化先行于搬目录——world-sync/MCP/REST 兼容性守卫 + 共享类型独立发包（迁移评估 G3 判据同款动作）。Phaser 迁移问题（165 人日）被关进 World 仓，不阻塞服务端。
 - 执行：拆仓规划纯报告单已派（见 mission 记录），产出 reports/design/repo-split/PLAN.md。
+
+## 三十九、ply2d 重大升级（2026-12-18 owner 提示复核，原 sprite-stacking 条目升级）
+
+danielwh2/sprite-stacking 已脱胎换骨为 **ply2d**（npm `ply2d` v0.1.1，MIT，2643★，12-17 深夜仍在推送）：
+- **zero-WebGL 2.5D 像素引擎**：6.9 KiB gzip 渲染器、零运行时依赖、TypeScript strict，普通 2D canvas 出 shaded+outlined fake-3D sprite
+- **导入格式**：.glb / .obj / .vox / .aseprite / PNG 切片条（Blender/魔盒体素资产可直接进管线）
+- **适配器**：React 18/19、**Phaser 3**（当前 Stratix 前端即 Phaser 3.90）、Godot 4、Unity
+- **coding-agent skill**：`npx skills add danielwh2/sprite-stacking`，agent 可直接按 skill 操作
+- 示例含 **Alpine Cottage 建筑渲染**——与 Stratix World 设施画布同场景
+- 对架构的意义：World 画布的 sprite-stacking 渲染器**不必自研**——MIT 直用 ply2d（或其 Phaser 3 适配器），与离线 voxel-pixel-film 管线（小剧场/宣传片）互补：离线出片、ply2d 实时交互。
+
+## 四十、imagegen 游戏素材生态（2026-12-18 owner 提示，环境地图生成方向）
+
+「imagegen 生成环境地图」= Codex CLI 内置 imagegen skill 的游戏素材工作流，生态两大可复用件：
+- **universal-imagegen-agent**（npm，MIT）：把 Codex imagegen 的提示词工程/任务决策/编辑不变量（锁定人物身份/布局/文字/边缘）抽成独立 CLI，**连 OpenAI-compatible 网关即可换任意图像后端（含 Qwen-Image 本地部署）**——与 stratix 的 new-api 网关天然兼容。
+- **image-cockpit**（MIT）：本地像素画工坊——生成→动画帧→sprite sheet 全链，维护者用它生产了 Steam 像素游戏 DemonBlade Pixel（2026-11 上架），生产线已实证。
+对 Stratix World：imagegen 生成**环境地图/背景/纹理**（环境层），与 ply2d（实时 sprite stacking）+ voxel-pixel-film（离线小剧场）拼成完整美术管线；环境图风格一致性靠编辑不变量约束。
+
+## 四十一、Stratix World 北极星愿景：无缝星球大世界（2026-12-18 owner 定）
+
+**缩放阶梯（无限连续）**：星球球体 → 大陆/区域 → 小镇（六设施围合广场）→ 街景 → 设施剖切 → 工坊内部 → 工位/任务条。缩放到最远是一颗完整星球，无缝放大到任何一个工坊——Stratix World 之名即为此。
+
+技术判断（初步）：
+- **体素是先天优势**：体素天生是 3D，星球=体素球（LOD 分层：轨道粗体素→地表中体素→室内细体素），sprite stacking 本身就是分层体素的 2D 投影——整条缩放链可以保持同一种视觉语言。
+- 核心技术项：①球面 LOD（quadtree/icosphere 分块）②星球尺度浮点精度（camera-relative rendering / origin rebasing）③层间无缝过渡（体素密度连续变化 vs 层间 cross-fade）④流式加载（按视野锥预载）⑤确定性程序生成（种子化星球，小镇位置/形态可复现，细节层手工/agent 打磨）
+- 已有资产全部成为阶梯的层内容：voxel-pixel-film（演出）、ply2d（候选实时渲染内核）、imagegen（环境层素材）、六设施模型（小镇层）。
+- 参照系：Google Earth（球面 LOD）、Spore（星球→生物缩放）、Outer Wilds（连续尺度）、No Man's Sky（确定性程序生成星球）。
+- 第一步建议 spike：体素星球 LOD 原型（一颗可无限缩放的体素球，证明球面→小镇→室内 60fps 可行），作为 World 仓画布的北极星验证。
