@@ -590,6 +590,61 @@ export interface WipTouchedFilesProbe {
   }) => Promise<McpWipTouchedFiles>;
 }
 
+/**
+ * 交付提交态守卫的放行 / 拒付原因（@since task_1797555065214_35）。
+ *
+ * why 是一份**穷举**的词表而不是自由字符串：调用方（工具层）要按原因决定
+ * 「放行」还是「拒付」，判据散在字符串里最容易漂 —— 这里把口径钉成五个值。
+ */
+export type DeliveryCommitGateReason =
+  /** 有新提交（HEAD != 登记基点）⇒ 放行。 */
+  | 'committed'
+  /** 调用方显式豁免（合同带 allowEmptyDelivery）⇒ 放行。 */
+  | 'exempted'
+  /** 工作区干净（零改动）⇒ 放行（zero_change 门禁自己判，本守卫不重复管）。 */
+  | 'clean_workspace'
+  /** 判不了（工作区不在 / 不是 git 仓 / 读不出基点）⇒ 放行并留原因（不猜）。 */
+  | 'probe_unavailable'
+  /** 工作区压着未提交改动且没有新增 commit ⇒ **拒付**（除非带豁免）。 */
+  | 'uncommitted_workspace';
+
+/**
+ * 交付提交态守卫的判定回执（@since task_1797555065214_35）——
+ * `host.deliveryCommitGate` 的类型；生产实现见
+ * stratix-gateway/service/delivery-commit-gate.ts。
+ *
+ * why message / hint 分开：message 说**发生了什么**（人看），hint 说**怎么正确交付**
+ * （机器照着做）。工具层拿 ok=false 时把两者原样拼进 MCP 失败信封。
+ */
+export interface DeliveryCommitGateVerdict {
+  /** true = 放行；false = 拒绝收付（工具层据此抛 illegal_transition）。 */
+  readonly ok: boolean;
+  /** 判定原因（穷举词表）。 */
+  readonly reason: DeliveryCommitGateReason;
+  /** 拒付时的人话说明；放行时为 null。 */
+  readonly message: string | null;
+  /** 拒付时的「如何正确交付」指引；放行时为 null。 */
+  readonly hint: string | null;
+  /** 工作区 HEAD（判不了为 null）。 */
+  readonly headCommit: string | null;
+  /** 登记基点（判不了为 null）。 */
+  readonly baseCommit: string | null;
+  /** 未提交改动的文件清单（封顶，超出截断）。 */
+  readonly dirtyPaths: readonly string[];
+}
+
+/**
+ * 交付提交态守卫的端口形状（@since task_1797555065214_35）——
+ * `host.deliveryCommitGate` 的类型；生产实现见
+ * stratix-gateway/service/delivery-commit-gate.ts。
+ *
+ * why 是**可选端口**：没挂这个键的宿主（stdio 等）行为逐字不变 ——
+ * 守卫不是链路的必要条件，它是把「没提交就交付」这类事故挡在入口的一道闸。
+ */
+export type DeliveryCommitGateProbe = (
+  input: { readonly taskId: string },
+) => Promise<DeliveryCommitGateVerdict>;
+
 /** Atlas 全局 MCP 的窄服务面；实现复用 HTTP/Atlas 已有的同一批服务实例。 */
 export interface AtlasMcpHost {
   readonly projection: Pick<AtlasProjectionService, 'snapshot'>;
@@ -725,6 +780,15 @@ export interface McpHost {
    *   - 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 不挂这个键 ⇒ 派单行为逐字不变。
    */
   readonly wipTouchedFiles?: WipTouchedFilesProbe;
+  /**
+   * **交付提交态守卫**（@since task_1797555065214_35）—— worker 报交付
+   * （`stratix_task_complete`）**之前**先问一句「工作区的改动有没有落成提交」：
+   * 工作区压着未提交改动、而 HEAD 仍停在登记基点 ⇒ 拒绝收付（illegal_transition），
+   * 并在 hint 里给「如何正确交付」的一行指引。
+   * 生产实现 = stratix-gateway/service/delivery-commit-gate.ts（只读探针）。
+   * 缺省 = 不挂这个键 ⇒ 交付行为逐字不变（没有执行环 / 没有 git 的宿主）。
+   */
+  readonly deliveryCommitGate?: DeliveryCommitGateProbe;
   /**
    * **残单收编**（@since task_1797086285215_18）—— 把「账本里在办、世界态里没有」的任务行
    * 收编进世界态，让 `stratix_task_status` / `stratix_task_cancel` / `stratix_world_snapshot`

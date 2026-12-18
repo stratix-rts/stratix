@@ -79,7 +79,7 @@ import type {
   TaskPathAuthorizationOutcome,
 } from '../service/task-path-authorization';
 
-import type { EvalOptimizeDecisionPort , GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, MissionLineageReevaluator, ProgramMcpPort, TaskReferenceFileProbe, WipTouchedFilesProbe } from './types';
+import type { DeliveryCommitGateProbe , EvalOptimizeDecisionPort , GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, MissionLineageReevaluator, ProgramMcpPort, TaskReferenceFileProbe, WipTouchedFilesProbe } from './types';
 
 
 
@@ -122,6 +122,16 @@ export interface CoreMcpHostOptions {
    * 缺省 = 不挂这个键 ⇒ 派单行为逐字不变（没有执行环 / 没有 git 的宿主）。
    */
   readonly wipTouchedFiles?: WipTouchedFilesProbe;
+  /**
+   * **交付提交态守卫**（@since task_1797555065214_35）—— 接到 `host.deliveryCommitGate`：
+   * worker 报交付（`stratix_task_complete`）**之前**先问一句「工作区的改动有没有落成提交」——
+   * 工作区压着未提交改动、而 HEAD 仍停在登记基点 ⇒ 拒绝收付并给出「如何正确交付」的指引
+   * （实证 task_1797552253533_23：改动全留在未提交工作区，交付门照样跑完、
+   * 血统检查随后失真）。
+   * 生产实现 = stratix-gateway/service/delivery-commit-gate.ts（git + 工作区登记处的只读探针）。
+   * 缺省 = 不挂这个键 ⇒ 交付行为逐字不变（没有执行环 / 没有 git 的宿主）。
+   */
+  readonly deliveryCommitGate?: DeliveryCommitGateProbe;
   /**
    * 残单收编口（@since task_1797086285215_18）—— 接到 `host.adoptResidualTask`：
    * 把「账本里在办、世界态里没有」的行收编进世界态（三口径对齐用）。
@@ -607,6 +617,9 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     //   （同一 baseCommit 上 touched − allowedPaths 差集非空 ⇒ 零副作用拒收）；
     //   没给就不挂这个键 —— 派单行为逐字不变。
     ...(options.wipTouchedFiles ? { wipTouchedFiles: options.wipTouchedFiles } : {}),
+    // 交付提交态守卫（@since task_1797555065214_35）：worker 报交付前的「有没有落成提交」前置；
+    //   没给就不挂这个键 —— 交付行为逐字不变。
+    ...(options.deliveryCommitGate ? { deliveryCommitGate: options.deliveryCommitGate } : {}),
     // 残单收编口（@since task_1797086285215_18）：缺省不挂这个键 —— 没有账本通路的宿主
     //   保持旧口径（status / cancel 只认世界态里已有的任务）。
     ...(options.adoptResidualTask ? { adoptResidualTask: options.adoptResidualTask } : {}),

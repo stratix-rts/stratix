@@ -1189,6 +1189,14 @@ const RESULT_ERRORS = [
   'internal_error',
 ] as const;
 
+/**
+ * 交付口（stratix_task_complete）额外的错误码（@since task_1797555065214_35）：
+ * 交付前置拒绝 —— 工作区压着未提交改动且没有新增 commit ⇒ illegal_transition。
+ * why 单列而不塞进共用表：fail / question 两件**不会**抛这一码，
+ * 错误码清单是「本工具可能返回的码」—— 声明一个不会发生的码就是撒谎。
+ */
+const COMPLETE_ERRORS = [...RESULT_ERRORS, 'illegal_transition'] as const;
+
 export const taskCompleteTool: ToolSpec = {
   name: 'stratix_task_complete',
   domain: 'task',
@@ -1202,8 +1210,10 @@ export const taskCompleteTool: ToolSpec = {
     '边界：只对调用方持有的在办 pull 任务生效（与 claim 同一把尺：带票 ⇒ 身份来自票，且 task_id 必须是这张票换来的那条；',
     '没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权；或只带作用域令牌（scope_token 入参，v1.33 起：守门校验通过即身份，workerId / epoch 取自令牌））。本工具说交付就是交付 —— 这里不评审（评审不在本工具）。',
     '回合结束不算交付：会话结束了却没调本工具或 stratix_task_fail ⇒ 任务按失败收（worker_exited_without_result）。',
+    '交付前置：工作区里的改动必须**落成提交**（HEAD 离开登记基点）才算交付 —— 改动留在未提交工作区时本工具拒收（illegal_transition），并在 hint 里给「如何正确交付」的一行指引（先 git commit 再回来交付）；合同带 allowEmptyDelivery（派单脚本的 --allow-empty-delivery）时豁免。',
     '错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/',
     'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上，或入参 / 唤醒票 / 作用域令牌一处都没带 claim_epoch；重新认领后再报）/',
+    'illegal_transition（不可重试：工作区有未提交改动且没有新增 commit —— 先 git commit 再重新交付）/',
     'task_not_found（不可重试）/ wake_ticket_invalid（不可重试）/',
     'driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error。',
   ].join('\n'),
@@ -1232,9 +1242,9 @@ export const taskCompleteTool: ToolSpec = {
     required: ['summary'],
     additionalProperties: false,
   },
-  errors: RESULT_ERRORS,
+  errors: COMPLETE_ERRORS,
   readOnly: false,
-  handler: (args, host) => {
+  handler: async (args, host) => {
     const taskId = requireString(args, 'task_id');
     const summary = boundedText(args, 'summary', MAX_TASK_SUMMARY_LEN);
     const identity = resolveResultIdentity(args, host);
@@ -1244,6 +1254,35 @@ export const taskCompleteTool: ToolSpec = {
       });
     }
     const commit = optionalCommit(args);
+    // —— 交付门禁前置（@since task_1797555065214_35）：「有没有落成提交」——
+    //   工作区压着未提交改动、而 HEAD 仍停在登记基点 ⇒ **拒绝收付**。
+    //   why 在这里（交付入口）挡：交付门禁 G2 跑在 completePullTask 之后 ——
+    //   放到那里只能把「没提交」报成别的命令的验失败，血统还会失真（实证
+    //   task_1797552253533_23：delivery.json 里 headCommit == baseCommit，
+    //   门禁照样跑完、任务落 failed(verification_failed)）。
+    //   豁免：合同带 allowEmptyDelivery（派单脚本的 --allow-empty-delivery）⇒ 放行；
+    //   零改动（工作区干净）⇒ 放行（zero_change 门禁自己判）；判不了 ⇒ 放行（不猜）。
+    if (host.deliveryCommitGate) {
+      const verdict = await host.deliveryCommitGate({ taskId });
+      if (!verdict.ok) {
+        throw new McpToolError(
+          'illegal_transition',
+          verdict.message ?? '交付被拒：工作区的改动没有落成提交',
+          {
+            retryable: false,
+            hint: verdict.hint ?? '在工作区里 git commit 之后重新交付',
+            details: {
+              task_id: taskId,
+              reason: verdict.reason,
+              head_commit: verdict.headCommit,
+              base_commit: verdict.baseCommit,
+              dirty_count: verdict.dirtyPaths.length,
+              dirty_paths: [...verdict.dirtyPaths],
+            },
+          },
+        );
+      }
+    }
     // 没给的可选键不落 undefined（请求对象里只留真给了的字段）。
     const outcome = host.completePullTask({ taskId, summary, ...(commit === undefined ? {} : { commit }), ...identity });
     if (!outcome.ok) throwResultFailure(outcome, taskId);

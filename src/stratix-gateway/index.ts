@@ -90,6 +90,7 @@ import { createNodeTaskResultService } from '../app/services/task-result-node';
 import { taskEventToRecord, type TaskTransportFactory } from '../app/services/task-service';
 import { probeBranchAvailability } from '../app/services/task-workspace-lifecycle-node';
 import { createWipTouchedFilesProbeNode } from './service/wip-touched-files';
+import { createDeliveryCommitGateNode } from './service/delivery-commit-gate';
 import { createTeamPlanService } from '../app/services/team-plan';
 import { createTeamPreviewService } from '../app/services/team-preview-service';
 import { createTeamPlanExecutionService } from '../app/services/team-plan-execution';
@@ -928,6 +929,22 @@ export async function startGatewayService(
       ?? loadTaskById(db.getDatabase() as unknown as SqliteDatabaseLike, taskId)?.characterId,
     logger: (message) => console.warn(`[Stratix][gateway] ${message}`),
   });
+  // 交付提交态守卫（@since task_1797555065214_35）：worker 报交付**之前**问一句
+  //   「工作区的改动有没有落成提交」—— 工作区压着未提交改动、而 HEAD 仍停在登记基点
+  //   ⇒ 拒绝收付并给「如何正确交付」的一行指引。
+  //   实证 task_1797552253533_23（2026-12-18 08:17）：worker 的全部改动留在未提交工作区
+  //   （delivery.json 里 headCommit == baseCommit），交付门照样跑完、任务落
+  //   failed(verification_failed)（死因指向别的命令），血统检查随后失真。
+  //   生产实现 = service/delivery-commit-gate.ts（git + 工作区登记处的只读探针）：
+  //   判不了 / 零改动 / 有新提交 / 合同带 allowEmptyDelivery 豁免 ⇒ 一律放行（不猜、不打死链路）。
+  const deliveryCommitGate = createDeliveryCommitGateNode({
+    dataDir: () => dataDir,
+    // 豁免位读口：世界态里的活任务合同（task.workspace.delivery.allowEmptyDelivery）——
+    //   拿不到就回落登记条目自带的合同（同一份派单合同的两份落点）。
+    resolveAllowEmptyDelivery: (taskId) =>
+      service.store.getState().tasks?.find((task) => task.id === taskId)?.workspace?.delivery?.allowEmptyDelivery,
+    logger: (message) => console.warn(`[Stratix][gateway] ${message}`),
+  });
   // 交付并回口（@since task_1797332795253_52 · v1.64）：stratix_delivery_merge 的生产实现 ——
   //   git merge --no-ff（超时 15s + 现场只保留不清洗），cwd 问 booted.resolveDispatchRoot
   //   （与分支探针 / 血统探针同一个解析口：活跃实例的项目根）。
@@ -1024,6 +1041,9 @@ export async function startGatewayService(
     // 续 WIP 触点探针（@since task_1797257833770_50）：派单受理前的续 WIP 预检据此生效
     //   （本角色续用范围的同 base 触点 − allowedPaths 差集非空 ⇒ 零副作用拒收）。公共端点与副驾端点同一把尺子。
     wipTouchedFiles,
+    // 交付提交态守卫（@since task_1797555065214_35）：worker 报交付前的「有没有落成提交」前置
+    //   （工作区压着未提交改动且没有新增 commit ⇒ 拒绝收付）。公共端点与副驾端点同一把尺子。
+    deliveryCommitGate,
     ...(stopTask ? { stopTask } : {}),
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   公共端点挂上 —— 外部 driver 从这里给在跑的任务追加一条指令。
@@ -1100,6 +1120,9 @@ export async function startGatewayService(
     // 续 WIP 触点探针（@since task_1797257833770_50）：副驾端点与公共端点同一把尺子
     //   （副驾白名单里也有 stratix_task_assign —— 不挂这个键 ⇒ 副驾端点的续 WIP 预检缺席）。
     wipTouchedFiles,
+    // 交付提交态守卫（@since task_1797555065214_35）：副驾端点与公共端点同一把尺子
+    //   （不挂这个键 ⇒ 副驾端点的交付前置缺席，交付行为逐字不变）。
+    deliveryCommitGate,
     ...(stopTask ? { stopTask } : {}),
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   副驾端点一并挂上（与 stopTask 同款）—— 数据面保持同一份，将来开白名单不必再补接线。

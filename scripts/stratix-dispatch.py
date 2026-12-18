@@ -55,12 +55,16 @@
                    不 driver_claim、不建单不派活）。
 
 空交付合同（仅 assign 生效；缺省不发送，保持公开默认）：
-  --allow-empty-delivery   允许零改动交付：透传 MCP 的 allowEmptyDelivery
+  --allow-empty-delivery   允许「零提交」交付：透传 MCP 的 allowEmptyDelivery
                            （布尔 store_true，给了即 true，无法撤回成 false）。
                            缺省不发送 → MCP 侧缺省 false：相对基线没有非空合并 diff
-                           时任务 failed(zero_change)。
+                           时任务 failed(zero_change)；且工作区压着未提交改动、
+                           没有新增 commit 时交付门禁**拒收**（illegal_transition，
+                           提示先 git commit）—— 实证 task_1797552253533_23：
+                           改动全留在未提交工作区，门禁照样跑完、血统随后失真。
                            适用：只读调研 / 验收类任务 —— 这类任务本来就预期零改动，
-                           显式给旗标后零改动才可 completed。
+                           显式给旗标后零改动才可 completed；也适用于「本单允许
+                           改动不落提交」的场合（同一枚旗标豁免两种形态）。
                            有写产出的实现类任务**不要**给：留着 zero_change 门禁
                            兜底「派了活却什么都没写」。
 
@@ -2148,9 +2152,11 @@ def parser() -> argparse.ArgumentParser:
                          "空 id、含换行、超 128 码点在派单前直接拒绝（零副作用）")
     ap.add_argument("--allow-empty-delivery", dest="allow_empty_delivery",
                     action="store_true", default=False,
-                    help="允许零改动交付（透传 MCP 的 allowEmptyDelivery，布尔）；"
+                    help="允许「零提交」交付（透传 MCP 的 allowEmptyDelivery，布尔）："
                          "缺省 false：相对基线没有非空合并 diff 时任务 failed(zero_change)；"
-                         "只读调研/验收类任务显式给 true，零改动才可 completed；"
+                         "且工作区压着未提交改动、没有新增 commit 时交付门禁拒收"
+                         "（illegal_transition，提示先 git commit）；"
+                         "只读调研/验收类任务显式给 true，零改动/不落提交才可 completed；"
                          "缺省不发送（请求体不出现 allowEmptyDelivery 键）")
     ap.add_argument("--allow-contract-mismatch", dest="allow_contract_mismatch",
                     action="store_true", default=False,
@@ -2425,6 +2431,11 @@ def main(argv: list[str] | None = None) -> int:
     # 空交付合同：只在调用方显式给旗标时透传（MCP schema 字段名 allowEmptyDelivery，
     # camelCase 逐字一致 —— 见 src/stratix-gateway/mcp/tools/task.ts），缺省不发送 ——
     # 请求体里不出现 allowEmptyDelivery 键（MCP 侧缺省 false，零改动判 failed(zero_change)）。
+    #
+    # 语义延伸（@since task_1797555065214_35）：同一枚旗标也是「本单允许没有提交」的豁免 ——
+    # 交付门禁的「未提交工作区」前置（src/stratix-gateway/service/delivery-commit-gate.ts）
+    # 在工作区压着未提交改动、而 HEAD 仍停在登记基点时拒收；带了这枚旗标就放行。
+    # 不另造旗标：零改动交付与「不落提交」交付是同一类豁免（合同层面一句话说清）。
     if a.allow_empty_delivery:
         args["allowEmptyDelivery"] = True
     # 合同一致性豁免（@since task_1797528857056_6）：只在调用方显式给旗标时透传
