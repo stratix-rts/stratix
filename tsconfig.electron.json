@@ -23,9 +23,23 @@
     "paths": {
       "@/*": ["src/*"],
       "@stratix-core/*": ["src/stratix-core/*"],
-      // M1-a 契约包：源码口径（与根 tsconfig、jest moduleNameMapper 同源）。
-      // why 本文件是独立配置（不 extends 根 tsconfig）⇒ 契约包别名必须在这里再写一遍。
-      "@stratix/contracts": ["packages/contracts/src/index.ts"]
+      // M1-a 契约包：M1-a 起是源码口径（与根 tsconfig、jest moduleNameMapper 同源）——
+      //   但**本文件是构建工程**（要发射产物），源码口径在这里有两个硬伤（@since task_1797579121501_1）：
+      //     ① 契约包源码不在 rootDir 内（且本文件没写 rootDir ⇒ TS 取「所有输入文件的公共目录」）
+      //        ⇒ 公共目录被撑大到**仓根** ⇒ 产物形状从 dist/electron/electron/main.js
+      //        变成 dist/electron/src/electron/main.js ⇒ scripts/bundle-electron.js 找不到入口、构建红。
+      //     ② tsc 会把契约包源码的 .js/.d.ts **发射到源码旁边**（packages/contracts/src/*.js）
+      //        ⇒ 污染源码树 ⇒ 下一次 vite build 把 './core/bus' 解析到 stale 的 .js ⇒ 前端构建跟着红。
+      //   ⇒ 构建口径改成「契约包当已发布的包消费」：直指它的声明文件（声明文件不受 rootDir 约束）。
+      //   两个条目各有各的消费者：第 1 项给 tsc（按 baseUrl 解析，命中仓内产物）；
+      //   第 2 项给 tsc-alias（它按 outDir 解析别名，第 1 项在 outDir 下不可寻址 ⇒ 会退化成坏引用
+      //   require("..")；第 2 项带 '../..' 前缀 ⇒ 解析到 <仓根>/packages/contracts/dist/cjs/index.js
+      //   ⇒ 改写成指向仓内产物的相对路径）。why 必须直指 .d.ts：paths 命中 .js 时 tsc 会把那个 .js
+      //   当模块本体收下（不配对同名 .d.ts）⇒ `export *` 拿不到任何导出面 ⇒ 全仓 TS2305。
+      "@stratix/contracts": [
+        "packages/contracts/dist/cjs/index.d.ts",
+        "../../packages/contracts/dist/cjs/index.js"
+      ]
     },
     "noEmitOnError": false
   },
