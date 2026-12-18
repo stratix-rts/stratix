@@ -755,6 +755,75 @@ class DispatchTest(unittest.TestCase):
                 self.assertIn("只读调研", help_text)
 
 
+    # ── task_1797610162708_9：assign 的 retain 语义（缺省不物化）──
+
+    def test_assign_omits_retain_key_by_default(self):
+        """缺省保留**不物化**：请求体里不出现 retain 键。
+
+        why：过去脚本一律发 retain=true（缺省也是 true）⇒ 登记处把「缺省保留」记成
+        「人明确说了别删」⇒ 回收判据把整批工作区误伤成永不动
+        （reports/ops/workspace-reclaim-stall.md §3）。
+        """
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1"})
+
+        code, _, _ = self.run_main(self.assign_argv(), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        self.assertNotIn("retain", args["workspace"])
+        # 缺省保留的**有效行为**一点不变：base_ref 照旧在，缺省行为由 MCP 侧缺省决定。
+        self.assertEqual(args["workspace"]["base_ref"], "origin/master")
+
+    def test_assign_passes_retain_false_when_no_retain_flag_given(self):
+        """显式 --no-retain ⇒ 请求体里显式带 retain=false（原样透传，不改写）。"""
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1"})
+
+        code, _, _ = self.run_main(self.assign_argv("--no-retain"), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        self.assertIs(args["workspace"]["retain"], False)
+
+    def test_retain_flag_changes_nothing_else_in_the_request_body(self):
+        """给了 --no-retain ⇒ 只多一个 retain 键，其余键逐字一致。"""
+        with_flag = self.server()
+        with_flag.respond("stratix_driver_claim", {"changed": True})
+        with_flag.respond("stratix_task_assign", {"task_id": "task_1"})
+        code, _, _ = self.run_main(self.assign_argv("--no-retain"), with_flag)
+        self.assertEqual(code, 0)
+
+        without_flag = self.server()
+        without_flag.respond("stratix_driver_claim", {"changed": True})
+        without_flag.respond("stratix_task_assign", {"task_id": "task_1"})
+        code, _, _ = self.run_main(self.assign_argv(), without_flag)
+        self.assertEqual(code, 0)
+
+        flagged_args = dict(with_flag.calls[1][1])
+        plain_args = dict(without_flag.calls[1][1])
+        flagged_workspace = dict(flagged_args.pop("workspace"))
+        plain_workspace = dict(plain_args.pop("workspace"))
+        self.assertIs(flagged_workspace.pop("retain"), False)
+        # 其余键逐字一致（workspace 里除 retain 外也不多不少）。
+        self.assertEqual(flagged_workspace, plain_workspace)
+        self.assertEqual(flagged_args, plain_args)
+
+    def test_retain_help_documents_default_not_materialized(self):
+        # 多种终端宽度下都要能看到 --no-retain 与「缺省不物化」的说明（help 按宽度折行）。
+        for columns in ("40", "60", "80", "120"):
+            with self.subTest(columns=columns):
+                with mock.patch.dict(os.environ, {"COLUMNS": columns}):
+                    help_text = dispatch.parser().format_help()
+                self.assertIn("--no-retain", help_text)
+                self.assertIn("retain=false", help_text)
+                self.assertIn("不算「显式保留」", help_text)
+
+
     # ── task_1797439388320_5：assign --extra-verify-glob（定向门禁补强）──
 
     def test_regression_case_appends_sibling_contract_glob_to_verify_commands(self):
