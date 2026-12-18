@@ -15,7 +15,7 @@ import type { TaskDeliveryContract, TaskStatus } from '../../core/types';
 import type { TaskArtifactRescue } from './task-artifact-rescue';
 import type { TaskDeliveryReview } from './task-delivery';
 import { auditTaskWriteScope } from './task-delivery';
-import { createNodeTaskDeliveryReviewer, type NodeTaskDeliveryReviewInput } from './task-delivery-node';
+import { createNodeTaskDeliveryReviewer, STRATIX_SCRATCH_DIR, type NodeTaskDeliveryReviewInput } from './task-delivery-node';
 import type { TaskExecutionEnvironment } from './task-execution-environment';
 import type {
   TaskWorkspaceLease,
@@ -1287,6 +1287,13 @@ export function createNodeTaskWorkspaceLifecycle(
     let indexLockRetries = 0;
     let indexLockWaitMs = 0;
     try {
+      // 脚手架临时目录先清空（@since task_1797609965342_7）：该目录「允许产生、不入交付」，
+      // 收尾必须在写范围审计与 WIP 快照**之前**删掉它 —— 留到后面会被 rescueTaskArtifacts
+      // 的 includeClean 现场保存误收，甚至被 `add -A` 腿扫进 WIP 提交污染交付树。
+      // 删除失败如实抛出，走既有收尾失败路径（工作区转保留），不静默吞错。
+      // force: true 自带 ENOENT 容忍（目录根本没产生 = 已是期望终态）；
+      // sourceRoot 永不动 —— 该目录约定只落 worktree 仓根。
+      await fs.rm(path.join(directory, STRATIX_SCRATCH_DIR), { recursive: true, force: true });
       // 只有托管目录允许自动 WIP commit；sourceRoot 永远不执行 add/commit。
       const allowedPaths = entry.delivery?.allowedPaths ?? input.allowedPaths;
       if (allowedPaths) {
