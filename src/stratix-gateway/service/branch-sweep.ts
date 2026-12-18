@@ -660,15 +660,23 @@ async function writeBranchSweepState(dataDir: string, state: BranchSweepState): 
 /** 登记册批量回填（写前重读 + 原子替换；与工作区回收侧同一把尺）。 */
 async function applyBranchSweepRegistryFields(
   dataDir: string,
-  updates: readonly { readonly taskId: string; readonly fields: Partial<TaskWorkspaceRegistryEntry> }[]
+  updates: readonly {
+    readonly taskId: string;
+    readonly branch: string;
+    readonly fields: Partial<TaskWorkspaceRegistryEntry>;
+  }[]
 ): Promise<boolean> {
   if (updates.length === 0) return false;
   const registryPath = path.join(dataDir, 'task-workspaces', 'registry.json');
   const latest = await readTaskWorkspaceRegistry(dataDir);
-  const byTaskId = new Map(updates.map((update) => [update.taskId, update.fields]));
+  // why 按 taskId + branch 双键匹配（@since task_1797616329967_24）：
+  //   triage 桶是**分支级**结论（§3.2 字段挂在 TaskWorkspaceRegistryEntry 上）；
+  //   只按 taskId 匹配时，一旦登记册出现同 taskId 多条（返修链各持不同 taskId，但同任务也可能多轮），
+  //   就会把一条分支的结论盖到别的分支上。按分支双键 ⇒ 只改该改的那条。
+  const byKey = new Map(updates.map((update) => [`${update.taskId} ${update.branch}`, update.fields]));
   let changed = false;
   const tasks = latest.map((item) => {
-    const fields = byTaskId.get(item.taskId);
+    const fields = byKey.get(`${item.taskId} ${item.branch}`);
     if (!fields) return item;
     changed = true;
     return { ...item, ...fields };
@@ -706,7 +714,18 @@ async function pooled<T, R>(
   return results;
 }
 
-/** 返修链成员（同一 taskId + 同一链基名），按轮次 / 创建时刻排序。 */
+/**
+ * 返修链成员（**同一链基名** + 同 taskId 兜底），按轮次 / 创建时刻排序。
+ *
+ * why 链靠**分支基名**认、不靠 taskId（@since task_1797616329967_24 · 真机实证修正）：
+ *   设计稿 §1.2 写的是「同一 taskId 在登记册里按时间排成链」，但真机登记册里
+ *   **每个返修轮次各持自己的 taskId**（实测 181 条 `-rN` 条目，0 条与另一轮共用 taskId）
+ *   ⇒ 那条同 taskId 条件在真机数据上恒不成立，gate2 会永远命中 0 条（判据形同虚设）。
+ *   链的真实形态是**分支基名 + 轮次后缀**（`X` → `X-r2` → `X-r3` …，返修时开在上一轮之上）。
+ *   改判据的依据是设计稿 §1.2 的第二个分支「双方同为该任务链的 -rN 形态且 N' > N」，
+ *   且**同 taskId 那一臂原样保留**（字面臂不动）—— 两臂取并集，链的识别更宽，
+ *   但「是否算取代」仍要过下面的血缘证据闸（fail-closed）。
+ */
 function chainMembers(
   registry: readonly TaskWorkspaceRegistryEntry[],
   taskId: string,
@@ -716,10 +735,10 @@ function chainMembers(
   const base = parsed ? parsed.base : branch;
   return registry
     .filter((other) => {
-      if (other.taskId !== taskId) return false;
       const otherParsed = parseChainRound(other.branch);
       const otherBase = otherParsed ? otherParsed.base : other.branch;
-      return otherBase === base;
+      // 同链（分支基名相同）或同 taskId（设计稿 §1.2 字面臂）。
+      return otherBase === base || other.taskId === taskId;
     })
     .sort((left, right) => {
       const leftRound = parseChainRound(left.branch)?.round ?? 0;
@@ -727,6 +746,35 @@ function chainMembers(
       if (leftRound !== rightRound) return leftRound - rightRound;
       return (Date.parse(left.createdAt) || 0) - (Date.parse(right.createdAt) || 0);
     });
+}
+
+/**
+ * 返修轮次之间的**血缘证据**（gate2 的安全前提：「内容被链尾继承」）。
+ *
+ * why 要证据、不靠名字猜：gate2 的自动删依据是「非尾轮次的独有内容为空」，
+ *   这只在「后一轮确实开在前一轮之上」成立。返修重开时登记册会记
+ *   `baseRef = 上一轮分支` 或 `baseCommit = 上一轮 HEAD` —— 真机实测 60/75 可对上
+ *   （其余 baseRef/baseCommit 是裸 SHA 或别的链，对不上就**不算链**，fail-closed）。
+ *
+ * 三条证据任一成立即算「后一轮开在前一轮之上」：
+ *   ① 同 taskId（设计稿 §1.2 字面臂）；
+ *   ② `baseRef` 指向上一轮的分支名；
+ *   ③ `baseCommit` 等于上一轮的 `headCommit`。
+ */
+function hasChainLineage(
+  successor: TaskWorkspaceRegistryEntry,
+  predecessor: TaskWorkspaceRegistryEntry
+): boolean {
+  if (successor.taskId === predecessor.taskId) return true;
+  if (successor.baseRef && successor.baseRef === predecessor.branch) return true;
+  if (
+    successor.baseCommit &&
+    predecessor.headCommit &&
+    successor.baseCommit === predecessor.headCommit
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -880,7 +928,7 @@ export async function sweepTerminalBranches(
       factsError: `源检出事实缺失：${candidate.sourceRoot}`,
     };
     const tail = (() => {
-      // 返修链（设计稿 §1.2）：同 taskId + 同链基名；「更晚轮次」= 轮次更大 **且** 创建时刻更晚。
+      // 返修链（设计稿 §1.2）：同链基名（+ 同 taskId 字面臂）；「更晚轮次」= 轮次更大 **且** 创建时刻更晚。
       const members = chainMembers(registry, candidate.taskId, candidate.branch);
       const roundOf = (branch: string): number => parseChainRound(branch)?.round ?? 0;
       const createdOf = (createdAt: string): number => Date.parse(createdAt) || 0;
@@ -890,19 +938,26 @@ export async function sweepTerminalBranches(
         currentCreatedAt: number
       ): boolean =>
         roundOf(member.branch) > currentRound && createdOf(member.createdAt) > currentCreatedAt;
-      const currentRound = roundOf(candidate.branch);
-      const currentCreatedAt = createdOf(candidate.createdAt);
       // succ = 直接下一轮（按 createdAt 升序取最早的一个）。
-      const succ =
-        members.find((member) => isLater(member, currentRound, currentCreatedAt)) ?? null;
+      // why 还要过血缘证据闸：轮次更大 + 时刻更晚只说明「同链更晚」，不证明「后一轮开在前一轮之上」
+      //   ⇒ 无血缘证据就不认作链上的后继（fail-closed：宁可漏判，不误删）。
+      type ChainNode = Pick<
+        TaskWorkspaceRegistryEntry,
+        'taskId' | 'branch' | 'createdAt'
+      > & { readonly headCommit?: string | null };
+      const successorOf = (current: ChainNode): TaskWorkspaceRegistryEntry | null =>
+        members.find(
+          (member) =>
+            isLater(member, roundOf(current.branch), createdOf(current.createdAt)) &&
+            hasChainLineage(member, current as TaskWorkspaceRegistryEntry)
+        ) ?? null;
+      const succ = successorOf(candidate);
       if (succ === null) return { succ: null, tail: null };
       // tail = 沿同一规则继续向后，直到没有更晚的 -rN 条目。
       let cursor = succ;
       let tailMember: TaskWorkspaceRegistryEntry = succ;
       for (;;) {
-        const next = members.find((member) =>
-          isLater(member, roundOf(cursor.branch), createdOf(cursor.createdAt))
-        );
+        const next = successorOf(cursor);
         if (!next) break;
         cursor = next;
         tailMember = next;
@@ -911,7 +966,7 @@ export async function sweepTerminalBranches(
     })();
     const isChainTail = tail.succ === null;
 
-    // tip（审计行要写）。
+    // tip（审计行要写；兼作 fail-closed 补丁）。
     const tipResult = await runGit(
       candidate.sourceRoot,
       ['rev-parse', '--verify', '--end-of-options', `refs/heads/${candidate.branch}`],
@@ -920,6 +975,14 @@ export async function sweepTerminalBranches(
     const tip = tipResult.ok ? tipResult.stdout.trim() : null;
 
     const mergedIntoMaster = repo.mergedIntoMaster.has(candidate.branch);
+
+    // why tip 解析不出来就停手（设计稿 §1.1 边界补丁）：
+    //   「tip 为空对象名（分支指向已失效）⇒ 不删，进登记册标 error（fail-closed）」——
+    //   引用失效时既没法证明已并、也没法证明被取代，任何一边都不猜。
+    let gitError: string | null = repo.factsError;
+    if (gitError === null && (tip === null || tip.length === 0)) {
+      gitError = `分支 tip 解析失败（空对象名 / 引用失效）：${candidate.branch}`;
+    }
 
     // gate2 的链尾已并证明（祖先性 或 cherry 无 `+` 行；查不到 ⇒ null ⇒ 不判取代）。
     let tailMerged: boolean | null = null;
@@ -952,7 +1015,6 @@ export async function sweepTerminalBranches(
     let diffInsertions: number | null = null;
     let diffDeletions: number | null = null;
     let diffFileNames: readonly string[] = [];
-    let gitError: string | null = repo.factsError;
     if (gitError === null && !mergedIntoMaster) {
       const cherry = await runGit(
         candidate.sourceRoot,
@@ -1072,9 +1134,13 @@ export async function sweepTerminalBranches(
   const buckets: { A: number; B: number; C: number; error: number } = { A: 0, B: 0, C: 0, error: 0 };
   const registryUpdates: {
     readonly taskId: string;
+    readonly branch: string;
     readonly fields: Partial<TaskWorkspaceRegistryEntry>;
   }[] = [];
-  const registryByTaskId = new Map(registry.map((entry) => [entry.taskId, entry]));
+  // 登记册条目按 taskId + branch 双键索引（triage 结论是分支级的，§3.2）。
+  const registryByKey = new Map(
+    registry.map((entry) => [`${entry.taskId} ${entry.branch}`, entry])
+  );
 
   for (const item of evaluated) {
     const { candidate, classification } = item;
@@ -1120,6 +1186,7 @@ export async function sweepTerminalBranches(
         deleteList.push({ ...entry, executed: true });
         registryUpdates.push({
           taskId: candidate.taskId,
+          branch: candidate.branch,
           fields: {
             branchDeleted: true,
             branchDeletedAt: new Date(now).toISOString(),
@@ -1134,6 +1201,7 @@ export async function sweepTerminalBranches(
           reason,
           branch: candidate.branch,
           tip: item.tip,
+          originMaster: repoFactsByRoot.get(candidate.sourceRoot)?.originMaster ?? null,
           bucket: classification.bucket,
           branchDeleted: true,
           ...(gate === 'gate2'
@@ -1164,7 +1232,7 @@ export async function sweepTerminalBranches(
     // why 只在**结论变了**时才写登记册 / 审计行：
     //   登记册是真机 58MB 的单文件，每轮全量重写会把服务拖慢；而 triage 结论在 master
     //   不前进时是稳定的（设计稿 §6.2）—— 结论没变就别改 triageAt、也别再追加审计行。
-    const existing = registryByTaskId.get(candidate.taskId);
+    const existing = registryByKey.get(`${candidate.taskId} ${candidate.branch}`);
     const conclusionChanged =
       existing?.triageBucket !== classification.bucket ||
       existing?.triageReason !== classification.reason;
@@ -1196,6 +1264,7 @@ export async function sweepTerminalBranches(
       if (conclusionChanged) {
         registryUpdates.push({
           taskId: candidate.taskId,
+          branch: candidate.branch,
           fields: {
             triageBucket: classification.bucket,
             triageAt: new Date(now).toISOString(),
@@ -1211,6 +1280,7 @@ export async function sweepTerminalBranches(
           action: 'tag_branch_triage',
           reason: classification.reason,
           branch: candidate.branch,
+          originMaster: repoFactsByRoot.get(candidate.sourceRoot)?.originMaster ?? null,
           bucket: classification.bucket,
           triageBy: 'sweep-auto',
           detail,

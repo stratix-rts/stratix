@@ -525,3 +525,119 @@ describe('分支清扫 · 一轮清扫（真仓库 + 真登记册）', () => {
     ).resolves.toBeTruthy();
   });
 });
+
+describe('分支清扫 · 返修链认链口径（真机形态修正 · task_1797616329967_24）', () => {
+  it('gate2 · 各轮持不同 taskId（真机形态）+ 血缘证据 ⇒ 判取代（闸关只出清单不删）', async () => {
+    // why 这条钉：真机登记册实测**每个返修轮次各持自己的 taskId**（181 条 `-rN` 条目，
+    //   0 条与另一轮共用 taskId）⇒ 设计稿 §1.2 的「同 taskId」条件在真机数据上恒不成立，
+    //   gate2 会永远命中 0 条。改按「同链基名 + 血缘证据」认链后，判据才真的能判。
+    await seedBranchWithContent('autopilot/task_chain2', 'goods');
+    await seedEntry({
+      taskId: 'task_chain2_r1',
+      branch: 'autopilot/task_chain2',
+      createdAt: new Date(NOW - 5 * 60 * 60 * 1000).toISOString(),
+    });
+    await seedBranch('autopilot/task_chain2-r1');
+    await seedEntry({
+      // ← 与上一轮**不同** taskId（真机形态）
+      taskId: 'task_chain2_r2',
+      branch: 'autopilot/task_chain2-r1',
+      state: 'active',
+      baseRef: 'autopilot/task_chain2', // ← 血缘证据：返修轮次开在上一轮分支上
+      createdAt: new Date(NOW - 4 * 60 * 60 * 1000).toISOString(),
+    });
+
+    const report = await sweepTerminalBranches({
+      dataDir,
+      getTaskFacts: () => terminalFacts('task_chain2_r1'),
+      now: () => NOW,
+      graceMs: 0,
+      deleteBranches: true,
+    });
+
+    expect(report.deleteList).toEqual([
+      expect.objectContaining({
+        branch: 'autopilot/task_chain2',
+        gate: 'gate2',
+        reason: 'superseded_by_chain_tail',
+        executed: false,
+      }),
+    ]);
+    // gate2 恒关（设计稿 §6.3-2）⇒ 分支还在。
+    await expect(
+      git(repo, ['rev-parse', '--verify', 'refs/heads/autopilot/task_chain2'])
+    ).resolves.toBeTruthy();
+  });
+
+  it('gate2 · 无血缘证据 ⇒ 不判取代（fail-closed，进 triage 桶而不是删支清单）', async () => {
+    // 同链基名 + 更晚轮次 + 更晚时刻，但**没有血缘证据**（返修轮次不是开在上一轮之上）
+    //   ⇒ 「内容被链尾继承」的前提不成立 ⇒ 不判取代（设计稿 §1.3 的 fail-closed 纪律）。
+    await seedBranchWithContent('autopilot/task_chain3', 'goods');
+    await seedEntry({
+      taskId: 'task_chain3_r1',
+      branch: 'autopilot/task_chain3',
+      createdAt: new Date(NOW - 5 * 60 * 60 * 1000).toISOString(),
+    });
+    await seedBranch('autopilot/task_chain3-r1');
+    await seedEntry({
+      taskId: 'task_chain3_r2',
+      branch: 'autopilot/task_chain3-r1',
+      state: 'active',
+      baseRef: 'origin/master', // ← 指向 master，不是上一轮分支
+      baseCommit: '0000000000000000000000000000000000000000', // ← 对不上上一轮 headCommit
+      createdAt: new Date(NOW - 4 * 60 * 60 * 1000).toISOString(),
+    });
+
+    const report = await sweepTerminalBranches({
+      dataDir,
+      getTaskFacts: () => terminalFacts('task_chain3_r1'),
+      now: () => NOW,
+      graceMs: 0,
+      deleteBranches: true,
+    });
+
+    expect(report.deleteList).toEqual([]);
+    expect(report.taggedItems).toEqual([
+      expect.objectContaining({ branch: 'autopilot/task_chain3', bucket: 'B' }),
+    ]);
+  });
+
+  it('登记册回填按 taskId + branch 双键：同 taskId 的另一条不被顺手盖上 triage 字段', async () => {
+    // why 这条钉：triage 桶是**分支级**结论（§3.2 字段挂在 TaskWorkspaceRegistryEntry 上）。
+    //   只按 taskId 匹配时，同 taskId 的另一条（这条没进候选）会被顺手盖上 triage 字段 ⇒ 结论漂到别的分支上。
+    await seedBranchWithContent('autopilot/task_dup', 'goods');
+    await seedEntry({
+      taskId: 'task_dup',
+      branch: 'autopilot/task_dup',
+      createdAt: new Date(NOW - 5 * 60 * 60 * 1000).toISOString(),
+    });
+    await seedBranch('autopilot/task_dup_other');
+    await seedEntry({
+      // ← 同 taskId，但分支是另一条（非同链轮次）且 state=active
+      //   ⇒ 不进候选、也不构成链上的后继 ⇒ 不该拿到 triage 字段
+      taskId: 'task_dup',
+      branch: 'autopilot/task_dup_other',
+      state: 'active',
+      createdAt: new Date(NOW - 4 * 60 * 60 * 1000).toISOString(),
+    });
+
+    const report = await sweepTerminalBranches({
+      dataDir,
+      getTaskFacts: () => terminalFacts('task_dup'),
+      now: () => NOW,
+      graceMs: 0,
+    });
+
+    expect(report.taggedItems).toEqual([
+      expect.objectContaining({ branch: 'autopilot/task_dup', bucket: 'B' }),
+    ]);
+    const registry = await readTaskWorkspaceRegistry(dataDir);
+    const classified = registry.find((item) => item.branch === 'autopilot/task_dup');
+    const untouched = registry.find((item) => item.branch === 'autopilot/task_dup_other');
+    expect(classified).toMatchObject({ triageBucket: 'B', triageBy: 'sweep-auto' });
+    expect(untouched).not.toHaveProperty('triageBucket');
+    expect(untouched).not.toHaveProperty('triageAt');
+    expect(untouched).not.toHaveProperty('triageBy');
+    expect(untouched).not.toHaveProperty('triageReason');
+  });
+});
