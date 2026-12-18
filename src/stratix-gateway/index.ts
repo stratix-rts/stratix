@@ -151,6 +151,10 @@ import { importSystemdCredentials } from './service/credential-import';
 import { createHealthRoutes } from './service/health-routes';
 import { createLabelReferenceCounter, createLabelValidator } from './service/label-ports';
 import { createLogNoiseGate } from './service/log-noise';
+import {
+  resolveRetainedWorkspaceReclaimConfig,
+  type RetainedWorkspaceReclaimConfig,
+} from './service/retained-workspace-reclaim-config';
 import { captureRuntimeIdentity, withRuntimeIdentity } from './service/runtime-identity';
 import { createServiceStorage } from './service/storage';
 import { createStorageWriteRoutes } from './service/storage-write-routes';
@@ -216,6 +220,23 @@ export interface GatewayServiceOptions {
    * 后备输入：环境变量 STRATIX_MCP_AUTH_EXEMPT_METHODS（逗号分隔方法名）。
    */
   mcpAuthExemptMethods?: readonly string[];
+  /**
+   * 保留工作区回收（终态 + 证据齐 ⇒ 回收）的调度参数（@since task_1797613105450_7）。
+   *
+   * why 是配置面而不是写死：boot 侧早已支持 `retainedWorkspaceReclaim` 这组选项
+   *   （含 `honorExplicitRetain`），但组装根**从不传** ⇒ 开关在真机上是死代码
+   *   （`reports/ops/workspace-reclaim-stall.md` §4 修法②）。本键把这条接线补上。
+   *
+   * 缺省（不配 / 不给）⇒ **一个键都不传给 boot** ⇒ 行为与现状逐字一致
+   *   （开机跑一次 + 每 30 分钟一次、静默期 30 分钟、单轮上限 200、认「显式保留 ⇒ 永不动」）。
+   *
+   * `honorExplicitRetain: false` 是**运维口径开关**（显式保留的工作区也进回收考察）——
+   *   本单只接线不启用；批量清理属 owner 拍板后的运维动作。
+   *
+   * 后备输入：环境变量 `STRATIX_RECLAIM_HONOR_EXPLICIT_RETAIN`（`0/false/no/off` = 关）。
+   *   显式入参优先于环境变量。
+   */
+  retainedWorkspaceReclaim?: RetainedWorkspaceReclaimConfig;
 }
 
 /**
@@ -544,6 +565,17 @@ export async function startGatewayService(
   //   options 注进任务管理器 —— 闭包只在入队时调 get()，策略文件晚改不影响（与 copilotEventsArchive 同一条穿线路径）。
   const dispatchPolicy = createDispatchPolicyService({ dataDir });
 
+  // 保留工作区回收的调度参数接线（@since task_1797613105450_7 · 回收停摆修复②）：
+  //   boot.ts 早就有 retainedWorkspaceReclaim.honorExplicitRetain 选项，但组装根**从不传**
+  //   ⇒ 那个开关在真机上是死代码（全仓只有 boot.ts 与它的测试引用它）。
+  //   这里把配置面（显式入参 + 环境变量后备）翻译成 boot 参数块传下去。
+  //   **缺省 = 解析结果 undefined ⇒ 一个键都不传** ⇒ boot 走既有缺省，行为与现状逐字一致。
+  const retainedWorkspaceReclaim = resolveRetainedWorkspaceReclaimConfig({
+    config: options.retainedWorkspaceReclaim,
+    env: process.env,
+    logger: (line) => console.log(line),
+  });
+
   const booted = ((): BootedStratixService => {
     try {
       return bootStratixService({
@@ -585,6 +617,8 @@ export async function startGatewayService(
         ...(options.copilotTransport ? { copilotTransport: options.copilotTransport } : {}),
         copilotMcpEndpoint: `http://127.0.0.1:${port}/mcp/copilot`,
         ...(options.copilotEnabled === false ? { copilotEnabled: false } : {}),
+        // 保留工作区回收的调度参数（缺省 = 不传 ⇒ boot 走既有缺省，行为逐字不变）。
+        ...(retainedWorkspaceReclaim ? { retainedWorkspaceReclaim } : {}),
       });
     } catch (error) {
       console.error('[service] boot failed:', error);
