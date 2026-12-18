@@ -1617,20 +1617,48 @@ JEST_VALUE_FLAGS = frozenset({
 })
 
 
-def _tokenize_command(command: str) -> list[tuple[str, bool]]:
-    """命令分词（引号感知 + 操作符切段）—— 与 MCP 侧 tokenize 同口径。
+def _tokenize_command(command: str) -> list[tuple[str, str]]:
+    """命令分词（引号感知 + 操作符切段 + 重定向目标标记）—— 与 MCP 侧 tokenize 同口径。
 
     why 切段：`npx jest src/a && npm run build` 里 `npm run build` 段没有 jest ——
       不切段就会把整条命令后面的 token 都算成 jest 的参数。
+    why 认重定向与 `!`（task_1797569090089_52）：`2>/dev/null` 是**重定向目标**、
+      `!` 是 shell 逻辑非 —— 两者都不是被验证的仓内路径，不该被要求进 allowedPaths
+      （同日实测：重定向目标被当仓内路径 ⇒ 派单方被要求把它补进合同 ⇒ 冤杀）。
+    返回 [(文本, 形态)]；形态 ∈ word / operator / redirect_target。
     """
-    tokens: list[tuple[str, bool]] = []
+    tokens: list[tuple[str, str]] = []
     current = ""
     started = False
     quote: str | None = None
+    pending_redirect_target = False
     index = 0
     length = len(command)
+
+    def flush(kind: str) -> None:
+        nonlocal current, started
+        if not started:
+            return
+        tokens.append((current, kind))
+        current = ""
+        started = False
+
+    def flush_word() -> None:
+        """冲掉当前词（带形态判定）。
+
+        why 形态判定在这里做（而不是在调用点）：重定向目标**紧跟**操作符、中间可以
+          隔空格 —— `> out.txt` 的目标词是在操作符**之后**的空白处才成词；若在空白处
+          就把 pending 清掉，目标词会被当成普通词（⇒ 又被当仓内路径引用）。
+        """
+        nonlocal pending_redirect_target
+        if not started:
+            return
+        flush("redirect_target" if pending_redirect_target else "word")
+        pending_redirect_target = False
+
     while index < length:
         char = command[index]
+        next_char = command[index + 1] if index + 1 < length else None
         if quote is not None:
             if char == quote:
                 quote = None
@@ -1645,42 +1673,85 @@ def _tokenize_command(command: str) -> list[tuple[str, bool]]:
             index += 1
             continue
         if char in " \t\n\r":
-            if started:
-                tokens.append((current, False))
-                current = ""
-                started = False
+            flush_word()
             index += 1
             continue
-        if char == "&" and index + 1 < length and command[index + 1] == "&":
+        if char in ('>', '<'):
+            # 重定向操作符（`>` `>>` `<` `<<`，可带 fd 前缀 `2>` `1>`）。
+            fd = ""
             if started:
-                tokens.append((current, False))
-                current = ""
-                started = False
-            tokens.append(("&&", True))
+                if current.isdigit():
+                    fd = current
+                    current = ""
+                    started = False
+                else:
+                    flush("word")
+            operator = fd + char
+            if next_char == char:
+                operator += char
+                index += 1
+            tokens.append((operator, "operator"))
+            pending_redirect_target = True
+            index += 1
+            continue
+        if char == '&' and pending_redirect_target:
+            # `2>&1` —— 目标是 fd 复制（&1），不是路径。
+            current += char
+            started = True
+            index += 1
+            while index < length and command[index].isdigit():
+                current += command[index]
+                index += 1
+            continue
+        if char == '&' and next_char == '>':
+            # `&>` / `&>>` —— 重定向（stdout+stderr），不是后台操作符。
+            flush_word()
+            pending_redirect_target = False
+            doubled = index + 2 < length and command[index + 2] == '>'
+            tokens.append(("&>>" if doubled else "&>", "operator"))
+            index += 3 if doubled else 2
+            pending_redirect_target = True
+            continue
+        if char == '&' and next_char == '&':
+            flush_word()
+            pending_redirect_target = False
+            tokens.append(("&&", "operator"))
             index += 2
             continue
-        if char == "|" and index + 1 < length and command[index + 1] == "|":
-            if started:
-                tokens.append((current, False))
-                current = ""
-                started = False
-            tokens.append(("||", True))
+        if char == '|' and next_char == '|':
+            flush_word()
+            pending_redirect_target = False
+            tokens.append(("||", "operator"))
             index += 2
             continue
-        if char in ("|", ";"):
-            if started:
-                tokens.append((current, False))
-                current = ""
-                started = False
-            tokens.append((char, True))
+        if char in ('|', ';'):
+            flush_word()
+            pending_redirect_target = False
+            tokens.append((char, "operator"))
+            index += 1
+            continue
+        if char == '!' and not started and (next_char is None or next_char.isspace()):
+            # 独立的 `!`（shell 逻辑非）：前缀操作符，不是引用路径。
+            tokens.append(("!", "operator"))
             index += 1
             continue
         current += char
         started = True
         index += 1
-    if started:
-        tokens.append((current, False))
+    flush("redirect_target" if pending_redirect_target else "word")
     return tokens
+
+
+_REDIRECT_OPERATOR_PATTERN = re.compile(r"^(?:\d+|&)?(?:>>?|<<?)$")
+
+
+def _is_redirect_operator(text: str) -> bool:
+    """这个操作符是不是「重定向」（`>` `2>` `>>` `&>` …）—— 与 MCP 侧同口径。
+
+    why 单列：重定向**不切段**（`npx jest src/a > out.txt` 仍是一条 jest 命令），
+      但它的**目标**不是被验证的文件引用（`2>/dev/null` 不是仓内路径）。
+    """
+    return bool(_REDIRECT_OPERATOR_PATTERN.match(text))
 
 
 def _is_jest_executable(token: str) -> bool:
@@ -1740,8 +1811,8 @@ def extract_verification_path_references(command: str) -> list[str]:
     references: list[str] = []
     tokens = _tokenize_command(command)
     jest_index = -1
-    for position, (text, operator) in enumerate(tokens):
-        if operator:
+    for position, (text, kind) in enumerate(tokens):
+        if kind != "word":
             continue
         if _is_jest_executable(text):
             jest_index = position
@@ -1750,9 +1821,15 @@ def extract_verification_path_references(command: str) -> list[str]:
         return references
     index = jest_index + 1
     while index < len(tokens):
-        text, operator = tokens[index]
-        if operator:
+        text, kind = tokens[index]
+        # 切段操作符（`&&` `||` `;` `|`）之后是另一条命令 ⇒ 引用提取到此为止；
+        #   重定向操作符不切段（`npx jest src/a 2>/dev/null` 仍是一条 jest 命令）。
+        if kind == "operator" and not _is_redirect_operator(text):
             break
+        # 重定向目标（`2>/dev/null` 里的 /dev/null）与操作符都不是被验证的文件引用。
+        if kind != "word":
+            index += 1
+            continue
         if text.startswith("-"):
             if text in JEST_VALUE_FLAGS:
                 index += 1  # 跳过旗标值（值不是位置参数）
