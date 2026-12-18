@@ -1,56 +1,43 @@
 /**
- * 文件职责：总线封装 —— 在项目已有的 mitt 之上，把三条通信方向收敛成带类型的 API。
- * 输入：HudCommand（hud → core）、WorldEvent（world → core）、WorldState（core → 两侧）。
- * 输出：emit* 发送、on* 订阅（返回退订函数）。
- * 禁止事项：
- *   1. 增加第 4 条通道或"万能" payload —— 通道即铁律，新增通道必须先改 docs/REFACTOR_PLAN_V3.md §5；
- *   2. 在 bus 里做业务判断 —— 它只负责转发，判断属于 core/unit、core/mission；
- *   3. 导入 world/ 或 hud/ —— core 是依赖图的底层，不知道上层是谁在订阅；
- *   4. 泄漏监听器 —— 订阅一律返回退订函数，桥接层卸载时调用。
+ * 文件职责：world/hud 两层共用的事件总线（mitt 封装）兼容 shim。
+ *   M1-a：实现已抽到 @stratix/contracts（拷贝语义副本），此处原样再导出，
+ *   旧 import 路径（@/core/bus / ../core/bus）不受影响；emit/on/resetBus 是运行时值，
+ *   与 contracts 包同源同一份实现（同一进程内只存在一个 emitter 单例）。
  *
- * 通道方向：
- *   command : hud   → core
- *   world   : world → core
- *   state   : core  → world | hud
+ *   why 逐名再导出，而不是 `export * from '@stratix/contracts'`（M1-a 首版是后者，R5 返修时改掉）：
+ *     ① **导出面**：本文件原本只导出「总线 API」。`export *` 会把 contracts 整桶
+ *        （REST DTO / world-sync 协议 / 契约常量）一并塞进 core/bus ——
+ *        core/bus 变成「什么都有的桶」，总线契约面反而更糊，扫描器也会把它误认成契约面。
+ *     ② **可替换性（硬要求）**：`export *` 编译到 CommonJS 是 `Object.defineProperty(exports, …, { get })`
+ *        —— **不可配置**的 getter。消费面（含单测）对 `core/bus` 的 `jest.spyOn(coreBus, 'emitCommand')`
+ *        会直接抛 `TypeError: Cannot redefine property: emitCommand`。
+ *        逐名 `export const x = …` 编译成普通可写属性 —— 与抽离前的模块形状逐字一致，
+ *        对 core/bus 的 spy / mock 仍然成立（这是「零行为变化」的真实含义）。
+ *     ③ **身份一致**：转发的仍是 contracts 里那**同一个**函数对象（不是包装）——
+ *        订阅与派发共用同一个 emitter 单例，行为与抽离前完全相同。
+ *
+ *   禁止事项：
+ *     1. 在这里加业务判断 —— 它只做转发，判断属 core/unit、core/mission；
+ *     2. 改导出面 —— 增减这里的导出名等于改总线契约（新增要同步 contracts 包与本文件）。
  */
 
-import mitt from 'mitt';
+import {
+  emitCommand as emitCommandImpl,
+  emitState as emitStateImpl,
+  emitWorldEvent as emitWorldEventImpl,
+  onCommand as onCommandImpl,
+  onState as onStateImpl,
+  onWorldEvent as onWorldEventImpl,
+  resetBus as resetBusImpl,
+} from '@stratix/contracts';
+import type { CoreEventMap, Unsubscribe } from '@stratix/contracts';
 
-import type { HudCommand, WorldEvent, WorldState } from './types';
+export type { CoreEventMap, Unsubscribe };
 
-// 用 type 而非 interface：mitt 泛型约束要求 Record<EventType, unknown>，
-// interface 缺隐式索引签名会被 tsc 拒绝（TS2344）。
-export type CoreEventMap = {
-  command: HudCommand;
-  world: WorldEvent;
-  state: WorldState;
-};
-
-export type Unsubscribe = () => void;
-
-/** 进程内单例总线。mitt 本身无状态，此处仅持有一个 emitter。 */
-const emitter = mitt<CoreEventMap>();
-
-const subscribe = <K extends keyof CoreEventMap>(
-  channel: K,
-  handler: (payload: CoreEventMap[K]) => void
-): Unsubscribe => {
-  emitter.on(channel, handler);
-  return () => emitter.off(channel, handler);
-};
-
-export const emitCommand = (command: HudCommand): void => emitter.emit('command', command);
-export const emitWorldEvent = (event: WorldEvent): void => emitter.emit('world', event);
-export const emitState = (state: WorldState): void => emitter.emit('state', state);
-
-export const onCommand = (handler: (command: HudCommand) => void): Unsubscribe =>
-  subscribe('command', handler);
-export const onWorldEvent = (handler: (event: WorldEvent) => void): Unsubscribe =>
-  subscribe('world', handler);
-export const onState = (handler: (state: WorldState) => void): Unsubscribe =>
-  subscribe('state', handler);
-
-/** 清空全部监听。单测隔离用；生产代码只在应用重启时天然重置，不应调用。 */
-export function resetBus(): void {
-  emitter.all.clear();
-}
+export const emitCommand = emitCommandImpl;
+export const emitState = emitStateImpl;
+export const emitWorldEvent = emitWorldEventImpl;
+export const onCommand = onCommandImpl;
+export const onState = onStateImpl;
+export const onWorldEvent = onWorldEventImpl;
+export const resetBus = resetBusImpl;

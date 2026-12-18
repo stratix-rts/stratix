@@ -27,10 +27,13 @@ import type { ContextFileStore } from '../../app/services/context-file';
 import type { PoolUsageTaskFact } from '../../app/services/dispatch-instance-stagger';
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
 import type {
+} from '../../app/services/eval-optimize-loop';
+// M1-a：契约类型改从 @stratix/contracts 读（拷贝语义副本）；app 路径保留给运行时值与实现。
+import type {
   EvalOptimizeDriverDecision,
   EvalOptimizeLoopReader,
   EvalOptimizeLoopState,
-} from '../../app/services/eval-optimize-loop';
+} from '@stratix/contracts';
 import type { GapLedger, GapRejectionInput } from '../../app/services/gap-ledger';
 import type { GoalService } from '../../app/services/goal-service';
 import type {
@@ -48,7 +51,7 @@ import type { RequirementGateLedger } from '../../app/services/requirement-gate'
 import type { ReviewService } from '../../app/services/review-service';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
-import type { TaskResultService } from '../../app/services/task-result';
+import type { TaskResultService } from '@stratix/contracts';
 import type { SteerDeliveryOutcome,
   PullClaimOutcome,
   PullClaimRequest,

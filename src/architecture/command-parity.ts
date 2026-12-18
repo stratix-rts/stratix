@@ -22,11 +22,18 @@
  *     3. 解析不到就静默返回空 —— 找不到 HudCommand 联合类型、或它的成员不是
  *        `{ type: '<字符串字面量>', … }` 的形状，一律抛错（消息带文件路径），绝不交出残缺名单；
  *     4. 在这里做裁决或放豁免 —— 本模块不 import 仓内其它模块，只认磁盘上的源码。
+ *
+ *   M1-a 变更（@since task_1797562177964_12）：契约声明搬进了 `@stratix/contracts`，
+ *   `src/core/types.ts` 现在是再导出 shim —— 取数器**沿 re-export 链**找到 HudCommand 的
+ *   真实声明文件（`packages/contracts/src/core/types.ts`），再在那个文件里取联合成员。
+ *   链的解析走 `src/architecture/contract-source.ts`（仓内模块解析 + re-export 追踪）。
  */
 import * as fs from 'fs';
 import * as path from 'path';
 
 import * as ts from 'typescript';
+
+import { declarationSite, SourceIndex } from './contract-source';
 
 export const CONTRACT_FILE = 'src/core/types.ts';
 export const MCP_DIR = 'src/stratix-gateway/mcp';
@@ -69,7 +76,16 @@ function isMcpSourceFile(fileName: string): boolean {
 }
 
 export function listHudCommandTypes(repoRoot: string): string[] {
-  const file = path.join(repoRoot, CONTRACT_FILE);
+  const index = new SourceIndex(repoRoot);
+  // M1-a：契约声明搬进了 @stratix/contracts，src/core/types.ts 现在是再导出 shim ——
+  //   所以要**沿 re-export 链**找到 HudCommand 的真实声明文件，再在那个文件里取联合成员。
+  const home = declarationSite(index, CONTRACT_FILE, 'HudCommand');
+  if (home === null) {
+    throw new Error(
+      `${path.join(repoRoot, CONTRACT_FILE)}：没解析到 HudCommand 联合类型（契约文件改名，或别名被拆走了）—— 对等矩阵拒绝在空名单上通过`
+    );
+  }
+  const file = path.join(repoRoot, home);
   const sourceFile = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
   const types: string[] = [];
   let sawAlias = false;

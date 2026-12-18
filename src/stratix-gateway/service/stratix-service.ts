@@ -94,7 +94,8 @@ import type { RequirementGateLedger } from '../../app/services/requirement-gate'
 import { sessionCompressThresholdFromEnv } from '../../app/services/session-compress-config';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import { createTaskReportHandler } from '../../app/services/task-report';
-import type { TaskResultEnvelope } from '../../app/services/task-result';
+// M1-a：契约类型改从 @stratix/contracts 读。
+import type { TaskResultEnvelope } from '@stratix/contracts';
 import { taskEventToRecord, type TaskService, type TaskTransportFactory } from '../../app/services/task-service';
 import { createWorkerRecordService } from '../../app/services/worker-record-service';
 import { createNodeWorkerRecordStore } from '../../app/services/worker-record-store-node';
