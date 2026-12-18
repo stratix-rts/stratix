@@ -5,14 +5,15 @@ import path from 'path';
 import { deriveGoalTitle } from '@stratix/task-engine';
 
 // M1-a：契约类型改从 @stratix/contracts 读。
-import type { EvalOptimizeLoopState } from '@stratix/contracts';
 // 未并回交付清单的请求契约与处置过滤口径（@since task_1797566363937_40）：
 //   请求形状（UnmergedDeliveriesRequest）与过滤口径（filterByExcludedTaskIds）都在契约包里，
 //   工具层只做入参翻译与拼装 —— 同一件事不许有两个口径。
+// 一条 import 读完（同一模块不拆两条 —— import/no-duplicates）。
 import {
   filterByExcludedTaskIds,
   UNMERGED_DELIVERIES_DEFAULT_LIMIT,
   UNMERGED_DELIVERIES_MAX_LIMIT,
+  type EvalOptimizeLoopState,
   type UnmergedDeliveriesRequest,
 } from '@stratix/contracts';
 import { GAP_LEDGER_DEFAULT_LIMIT, type GapLedgerAggregate } from '../../../app/services/gap-ledger';
