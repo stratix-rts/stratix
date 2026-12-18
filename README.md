@@ -4,7 +4,9 @@
 
 ### 一人成军，万智听命
 
-**基于 RTS 游戏化界面的多 Agent 可视化指挥平台**
+**一个本地服务，统一指挥你设备上的所有编码 Agent**
+
+*One local service to command all your coding agents*
 
 [![GitHub Stars](https://img.shields.io/github/stars/stratix-rts/stratix?style=social)](https://github.com/stratix-rts/stratix)
 [![Discord](https://img.shields.io/badge/Discord-加入社区-5865F2?logo=discord)](https://discord.gg/3NysCNbe)
@@ -16,16 +18,18 @@
 
 ---
 
-## 📈 工程现状（2026-12-18 实测）
+## 📈 工程现状（2026-12-18 复算 @ 98e53a21）
 
-- **3010+ 提交**，近 48 小时 314 提交——由内置多 Agent 管线派单完成
-- **939 个测试套件 / 14,336 个测试用例**，CI（Linux · node 24）全绿零失败
-- **多通道编码 Agent**：claude-code / openclaw / codex / kimi / minimax / dsh 等
+- **3084+ 提交**，近 48 小时 341 提交——由内置多 Agent 管线派单完成
+- **946 个测试套件 / 14,416+ 个测试用例**，CI（Linux · node 24）全绿零失败
+- **多通道编码 Agent**：claude-code / dsh / minimax / kimi（正式支持）· openclaw / codex（实验性）
 - **MIT 开源 · 本地优先**：bwrap 沙箱、cgroup 进程治理、交付门禁
+
+> 以上数据为 2026-12-18 快照（master 98e53a21）；对外引用前请以最新 master 复算。
 
 ## 🎯 这是什么？
 
-Stratix 星策是一个**游戏化**的多 Agent 管理平台。
+Stratix 星策是一个跑在本地的**多 Agent 统一编排服务**：把设备上所有编码 Agent 接进同一张网，由一个指挥官 Agent 替你调度。
 
 如果你用过 OpenClaw 或类似的 Agent 框架，你一定经历过这样的场景：
 
@@ -35,13 +39,35 @@ Stratix 星策是一个**游戏化**的多 Agent 管理平台。
 
 > 每次新建 Agent 都要手动配置 Skills、记忆、模型参数。复制粘贴？那是在浪费生命。
 
-**我们用 RTS（即时战略）游戏的方式，重新定义了 Agent 管理。**
-
-想象一下：你是指挥官，Agent 是你的军团。框选、编队、下发指令——就像玩即时战略游戏一样简单直观。
+**把散落全机的 Agent 编成一支部队。**你指定一个指挥官 Agent，只对它下达目标：它拆解任务、按角色派单，各 Agent 认领执行（LRA 锁防抢单）、在隔离的 git worktree 里跑活、过交付门禁验收回收。RTS 指挥台让你实时看到这支军团的一举一动。
 
 ---
 
 ## ✨ 核心特性
+
+### 🌐 统一接入：一个服务管住全部
+
+Stratix 是跑在你机器上的常驻服务：claude-code、OpenClaw、Codex、Kimi、MiniMax、DSH 等编码 Agent 全部接进同一个网关——统一状态、统一指令、统一历史。
+
+| 通道 | 分级 | 说明 |
+|------|------|------|
+| claude-code | ✅ 正式支持 | Anthropic 官方 CLI |
+| dsh | ✅ 正式支持 | DeepSeek Harness |
+| minimax | ✅ 正式支持 | MiniMax Agent |
+| kimi | ✅ 正式支持 | Kimi Code CLI |
+| openclaw | 🧪 实验性 | OpenClaw 实例（本地 / 远程 / 云端），适配器生产使用中、稳定性观察 |
+| codex | 🧪 实验性 | OpenAI Codex CLI，待更多生产实证 |
+
+> 分级随版本演进；接入方式详见 docs/AGENT-MATRIX.md。更多方言接入中。
+
+### 🧭 指挥官编排：一个 Agent 指挥所有 Agent
+
+你不再逐个盯窗口——指定一个**指挥官 Agent**，只对它下达目标：
+
+- **任务拆解与派单**：目标 → mission → 角色分工，指挥官自动分发
+- **认领锁（LRA）**：Agent 认领任务，防抢单、防重复执行
+- **worktree 隔离**：每个 Agent 在独立 git worktree 里干活，互不踩踏
+- **验收回收**：交付门禁把关，结果汇总回指挥台
 
 ### 🎮 RTS 游戏化界面
 
@@ -105,7 +131,7 @@ Stratix 星策是一个**游戏化**的多 Agent 管理平台。
 ```
 
 **特性：**
-- 支持本地 / 远程 OpenClaw 实例混合部署
+- 支持 claude-code / openclaw / codex / kimi / minimax / dsh 等多通道，本地 / 远程 / 云端实例任意混合（见「统一接入」通道表）
 - WebSocket 实时双向通信
 - 指令队列管理，支持优先级
 
@@ -188,6 +214,12 @@ Stratix 星策是一个**游戏化**的多 Agent 管理平台。
 [docs/SERVICE-SPLIT-PLAN.md §8](docs/SERVICE-SPLIT-PLAN.md#8-收尾节迁移期双模式)。
 
 ---
+
+## 🖥️ Stratix World（官方桌面客户端）
+
+Stratix World 是 Stratix 服务端的**官方桌面客户端之一**：把 RTS 指挥台装进 Electron 壳，双击即用。服务端与客户端解耦——你可以用 World，也可以用浏览器，或任何自建前端，连的都是同一个服务。
+
+> World 仓库开发中，暂未公开；首个可运行版发布后补链接。
 
 ## 🚀 快速开始
 
@@ -422,6 +454,8 @@ Stratix 的日常开发由它自己的多 Agent 管线完成：mission 派单 �
 [MIT License](LICENSE) - 自由使用、修改、分发。
 
 ---
+
+> Claude Code、Codex、Kimi、MiniMax、OpenClaw 等为各自所有者的商标，本项目与其无隶属关系。
 
 ## 🙏 致谢
 
