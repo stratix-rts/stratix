@@ -130,6 +130,7 @@ import {
   summarizeTaskOutput,
   taskFailureCode,
   type TaskDeliveryWriteScopeAudit,
+  type TaskNodeModulesDependency,
 } from '@stratix/task-engine';
 
 import {
@@ -522,11 +523,41 @@ function requiredEnvForAssignment(
   return manifestForKind(agentKind as BuiltinAgentKind).requiredEnv;
 }
 
+/**
+ * 依赖形态登记的**词表**（@since task_1797567794501_49 · 豁免链第三段接线）。
+ *
+ * why 工具层也要有一份：JSON Schema 的 `enum` 是**数据**不是类型 —— 运行期拿不到
+ *   `TaskNodeModulesDependency` 这个联合类型的成员表，而 schema 门（mcp/validation.ts）
+ *   正是按 enum 拒收词表外的取值。
+ * why 与 task-engine 的联合类型**绑死**：`satisfies Record<TaskNodeModulesDependency, true>`
+ *   让两边互为穷尽检查 —— 词表漏一个取值 ⇒ 这里编译不过；多写一个 ⇒ 同样编译不过。
+ *   （task-engine 侧另有 normalizeTaskDeliveryContract 的词表校验，本层不重复造判定。）
+ * why 这里只是**词表**，不是豁免语义：豁免的判定只有一份 ——
+ *   合同面 normalizeTaskDeliveryContract（落库前）+ 交付面 G2 审计（task-delivery-node.ts）。
+ */
+const NODE_MODULES_DEPENDENCY_WORD_TABLE = {
+  symlink: true,
+  exempt_real: true,
+} as const satisfies Record<TaskNodeModulesDependency, true>;
+
+/** 词表的运行时形态（顺序 = 声明顺序，报错文案与 schema 广播顺序一致）。 */
+const NODE_MODULES_DEPENDENCY_VALUES = Object.keys(
+  NODE_MODULES_DEPENDENCY_WORD_TABLE,
+) as TaskNodeModulesDependency[];
+
 function requiredDelivery(args: Readonly<Record<string, unknown>>) {
   const allowedPaths = optionalStringArray(args, 'allowedPaths');
   const forbiddenPaths = optionalStringArray(args, 'forbiddenPaths') ?? [];
   const verificationCommands = optionalStringArray(args, 'verificationCommands');
   const allowEmptyDelivery = optionalBoolean(args, 'allowEmptyDelivery', false);
+  // 依赖形态登记（豁免链第三段）：派单方一句话就能登记 node_modules 的形态/豁免。
+  // 词表外取值当场 invalid_arguments 拒收（零副作用）—— 不能悄悄当成「未登记」
+  // （那会让派单方以为豁免生效了，实际交付时照样被 G2 拒收）。
+  const nodeModulesDependency = optionalEnum(
+    args,
+    'nodeModulesDependency',
+    NODE_MODULES_DEPENDENCY_VALUES,
+  );
   if (!allowedPaths || allowedPaths.length === 0) {
     throw new McpToolError('invalid_arguments', 'allowedPaths 必须是非空 repo-relative 路径数组', {
       hint: '声明允许写入的精确文件或目录前缀，例如 allowedPaths:["src/app", "scripts/tool.py"]',
@@ -544,6 +575,9 @@ function requiredDelivery(args: Readonly<Record<string, unknown>>) {
       forbiddenPaths,
       verificationCommands,
       ...(args.allowEmptyDelivery !== undefined ? { allowEmptyDelivery } : {}),
+      // 缺省**不出键**（与 allowEmptyDelivery 同纪律）：未登记 = 未豁免，
+      // 既有全形状断言不因新键而红。
+      ...(nodeModulesDependency !== undefined ? { nodeModulesDependency } : {}),
     });
   } catch (error) {
     throw new McpToolError('invalid_arguments', error instanceof Error ? error.message : String(error), {
@@ -1314,6 +1348,7 @@ export const taskAssignTool: ToolSpec = {
     'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；超额以 output_budget_exceeded 失败。',
     'workspace 必填并声明隔离工作区：base_ref 缺省 HEAD，branch 缺省 stratix/<task_id>；Stratix 创建 git worktree 并以其为 agent cwd。',
     'allowedPaths（非空）与 verificationCommands（非空）必填，forbiddenPaths 可缺省 []：它们是持久化交付合同，不是提示词建议。写范围路径使用纯前缀；唯一的 glob 例外是 dir/**，归一化时展开为等价前缀 dir，其它含 * 或 ? 的形态均 invalid_arguments 拒收并点名原条目。',
+    'nodeModulesDependency 是依赖形态登记（缺省不传）：symlink = 声明 node_modules 以符号链接形态提供（不构成豁免）；exempt_real = 本任务已登记豁免，允许 node_modules 是本地实目录（真实 npm 实装）—— G2 交付审计据此放行并在审计里留痕（audit.nodeModules.exemption）。词表外取值 invalid_arguments 零副作用拒收（不能悄悄当成「未登记」，否则派单方以为豁免生效了、交付时照样被拒）。',
     '组合根接线缺省写域：合同面缺省放行一组「接线常客」文件（渲染/Electron 组合根、网关组合根、服务启动与任务执行接线、MCP 工具注册与端口类型）—— 显式清单已盖住的不重复追加，forbidden 盖住（或落在其内）的不放行（forbidden 压制优先），其余按普通路径前缀授权：门禁的 forbidden 优先与越界判死语义一字不动。',
     '派单前写范围自洽预检：任一 allowedPaths 条目等于某条 forbiddenPaths、或落在其路径段前缀之下（src/a/b 压住 src/a/b/c，但不压住 src/a/bc），直接 invalid_arguments 零副作用拒收（不建单、不建工作区、不占角色），message 与 details 点名「哪一条 allowed 被哪一条 forbidden 压住」。forbidden 落在 allowed 之内（收窄写范围）不算矛盾，照旧受理。',
     '带 mission_id 时另做交付路径预检：只从该编组 brief.deliverables（**有效值** —— 世界态建单值 ⊕ stratix_mission_update 改过的那几段）提取保守可识别的 repo-relative 文件与目录 token，**按读 / 写意图分档**：读语义上下文（先读 / 只读 / 仅读 / 阅读 / 查阅 / 参考 / 参照 / 术语按 / 遵循 / 依照 / 比照，或显式 readPaths 段）里的路径**不判写授权**；只逐条检查**写语义**那部分是否被 allowedPaths 路径段前缀覆盖 —— 未覆盖即 invalid_arguments 零副作用拒派并点名漏列条目（details.readDeliverables 如实列出被分开记账的读语义路径），不扫描 requirements / acceptance。',
@@ -1427,6 +1462,11 @@ export const taskAssignTool: ToolSpec = {
         type: 'boolean',
         default: false,
         description: '是否允许零改动交付。缺省 false：相对基线没有非空合并 diff 时任务 failed(zero_change)；只读调研/验收任务应显式传 true，零改动才可 completed。',
+      },
+      nodeModulesDependency: {
+        type: 'string',
+        enum: [...NODE_MODULES_DEPENDENCY_VALUES],
+        description: '依赖目录形态的登记：symlink = 声明 node_modules 以符号链接形态提供（不构成豁免）；exempt_real = 本任务已登记豁免，允许 node_modules 是本地实目录（真实 npm 实装），G2 交付审计据此放行并在审计留痕。缺省 = 未登记（实目录依赖照旧被拒收）。词表外取值 invalid_arguments 零副作用拒收。',
       },
       baselinePreflight: {
         type: 'string',
