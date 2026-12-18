@@ -317,6 +317,18 @@ export default defineConfig(async () => {
         //   没有这条别名则前端 dev server / build 直接「Failed to resolve import」。
         //   口径与 jest 的 moduleNameMapper、根 tsconfig 的 paths 同源（都指向源码，不依赖 dist 构建产物）。
         '@stratix/contracts': resolve(__dirname, 'packages/contracts/src/index.ts'),
+        // 任务域包（@stratix/task-engine）：同样**源码**口径（@since task_1797579121501_1）。
+        // why 必须显式别名（不能靠 node_modules 兜底）：
+        //   契约包的导出面里有**运行时值**来自 task-engine（core/types.ts 的 MAX_SELECTION_SIZE /
+        //   LINK_STATES / isLinkState / DEFAULT_INSTANCE_ID …、rest-dto/team-plan.ts 的
+        //   DEFAULT_MISSION_PRIORITY / validateMissionDecomposition …、rest-dto/task-result.ts 的
+        //   EMPTY_TASK_RESULT_CHANGES / taskFailureCode / taskResultTiming / taskVerificationCounts），
+        //   ⇒ 前端模块图一定会摸到 '@stratix/task-engine'。
+        //   而 node_modules 里的 @stratix/task-engine 软链在**仓外检出**（任务 worktree 共用主检出的
+        //   node_modules）⇒ 产物会悄悄吃进**另一个检出**的 task-engine 构建物（同 commit 时内容相同，
+        //   不同 commit 时就是错代码且无人报错）。显式别名把它钉在本仓源码上 ⇒ 构建可复现。
+        //   口径与 jest 的 moduleNameMapper（'^@stratix/task-engine$' → packages/task-engine/src/index.ts）同源。
+        '@stratix/task-engine': resolve(__dirname, 'packages/task-engine/src/index.ts'),
         // pixelfx 运行时别名（@since v3.3，task_162 建立；task_191 / AP-01 改为**仓内 vendor**）：
         //   代码路由特效的 dev 入口需要直接 import pixelfx 库（MIT、零依赖）。
         // why 是别名而不是 file: 依赖：`file:` 会进 package.json 的 dependencies →
