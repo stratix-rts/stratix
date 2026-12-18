@@ -6937,14 +6937,40 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
-   * 瞬时过载退避重试的**共用执行环**（@since task_1797546021157_1）。
+   * 这个事件是不是「瞬时过载」（@since task_1797546021157_1）—— 走退避重试的那一类。
    *
-   * ============ 触发口径 ============
-   *   一轮执行以 `error{code:'rate_limited', rateLimitKind:'transient'}` 收尾 ——
-   *     (a) 进程真的回了瞬时过载（503）；
-   *     (b) 熔断闸快速失败（冷却期内 admit 拒绝，事件带 `retryAfterMs`）。
-   *   其余一律**不重试**：`quota_exhausted`（等 5 小时不是退避能解决的）、
-   *     非 rate_limited 错误码、aborted、timeout —— 全部走既有失败路径。
+   * 口径：`error{code:'rate_limited', rateLimitKind:'transient'}` ——
+   *   (a) 进程真的回了瞬时过载（503）；
+   *   (b) 熔断闸快速失败（冷却期内 admit 拒绝，事件带 `retryAfterMs`）。
+   * 其余一律**不重试**：`quota_exhausted`（等 5 小时不是退避能解决的）、
+   *   非 rate_limited 错误码、aborted、timeout —— 全部走既有失败路径。
+   */
+  const isTransientOverloadEvent = (
+    event: TransportEvent
+  ): event is Extract<TransportEvent, { type: 'error' }> =>
+    event.type === 'error' &&
+    event.code === 'rate_limited' &&
+    event.rateLimitKind === 'transient';
+
+  /**
+   * **单事件流**（@since task_1797551191227_17_17）—— 退避环裁决出来的合成事件走它上送。
+   *
+   * why 需要它：耗尽 / 等待期间被中止这两个结局必须**走既有失败收尾**（同一条错误路径），
+   *   而既有路径挂在「transport 事件流的 error 分支」上 ⇒ 把合成事件当成一条流喂进去，
+   *   失败文案、failureCode、exp 权重全都与真错误**逐字同源**（不另写一条收尾）。
+   *
+   * why 只在失败路径用：正常路径的数据源仍是 `transport.spawn(...)` 本身（见调用点注释）。
+   */
+  const singleEventStream = async function* (
+    event: TransportEvent
+  ): AsyncGenerator<TransportEvent> {
+    yield event;
+  };
+
+  /**
+   * 瞬时过载退避的**一轮裁决**（@since task_1797551191227_17_17）—— 三条出路：
+   *   `retry`（退避后重拉同一轮）/ `exhausted`（次数上限或预算耗尽 ⇒ 带累计证据上送）/
+   *   `aborted`（等待期间被中止 ⇒ 走既有 aborted 收尾）。
    *
    * ============ 行为 ============
    *   任务**保持 running**（不释放 busy、不泵下一条 —— 执行位语义不变），
@@ -6957,75 +6983,81 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * ============ 为什么是任务级 ============
    *   通道级已有熔断器（冷却期内快速失败）；这里补的是**这一条任务**自己的退避 ——
    *   任务不换、不新建、只是把这一轮重拉一遍。
+   *
+   * ============ 为什么不是「包一层生成器」 ============
+   *   R1/R2 把这条环做成 `for await (const e of runWithTransientOverloadRetry(...))` ——
+   *   也就是在 transport 事件流**外面再套一层异步生成器**。
+   *   why 那层包装是错的（@since task_1797551191227_17_17 · R3 取证）：
+   *   异步生成器每转发一个事件就多耗 ~2 个微任务跳、每轮收尾再多耗一跳（实测：2 事件的流
+   *   从 11 跳涨到 16 跳）⇒ task-service 的既有用例按「24 跳微任务预算」推进流程
+   *   （`flush()` 夹具），包装层一上，9 条生命周期用例在收尾前就断言 ⇒ 全红，
+   *   且 jest 因遗留句柄挂死。**执行位的释放语义本身没问题**（父验的根因指认有误）。
+   *   现在改成**调用点自带退避环**：数据源仍是 `transport.spawn(...)` 本身，
+   *   正常路径**零额外微任务跳**（与 R2 之前逐字同一条路径），只有真撞上瞬时过载才多走退避环。
    */
-  const runWithTransientOverloadRetry = async function* (
+  const decideTransientOverloadRetry = async (
     task: CharacterTask,
     kind: AgentKind,
     state: TransientOverloadRetryState,
-    spawnAttempt: () => AsyncIterable<TransportEvent>,
-    hooks: {
-      readonly deadlineAt: number;
-      readonly signal: AbortSignal | undefined;
-      /** 退避前记一笔（会话 step + 结构化观测日志）。 */
-      readonly onRetry: (attempt: number, waitMs: number) => void;
-      /** 重拉前把这一轮的累计产出清零（重拉的是同一任务轮 ⇒ 上一轮的残片不算数）。 */
-      readonly onAttemptRestart: () => void;
-    }
-  ): AsyncGenerator<TransportEvent> {
-    for (;;) {
-      let transient: Extract<TransportEvent, { type: 'error' }> | null = null;
-      for await (const event of spawnAttempt()) {
-        if (event.type === 'error' && event.code === 'rate_limited' && event.rateLimitKind === 'transient') {
-          // 瞬时过载 ⇒ 这一轮**不上送**（由退避环处置：要么重拉，要么带累计证据上送）。
-          transient = event;
-          continue;
-        }
-        yield event;
-      }
-      if (transient === null) return; // 流自然结束（成功 / 其它错误已上送）
-      const failure = transient;
-      const nextAttempt = state.retries + 1;
-      const plan = planTransientOverloadBackoff({
-        attempt: nextAttempt,
-        ...(failure.retryAfterMs !== undefined ? { retryAfterMs: failure.retryAfterMs } : {}),
-        random: transientOverloadRandom(),
-        ...(transientOverloadOptions.baseMs !== undefined ? { baseMs: transientOverloadOptions.baseMs } : {}),
-        ...(transientOverloadOptions.maxWaitMs !== undefined ? { maxWaitMs: transientOverloadOptions.maxWaitMs } : {}),
-      });
-      /**
-       * 次数上限判定（@since task_1797548169606_10 · 修 R1 遗留桩）。
-       *
-       * R1 把这里写死成 `false` ⇒ 快速失败路径（熔断闸开着时每次重试都是快速失败）
-       *   **永不封顶** ⇒ 退避环死循环 ⇒ 终态超时。
-       *
-       * 口径：`nextAttempt` = 本次将要发起的第几次尝试（1 起算）。
-       *   上限 = {@link TRANSIENT_OVERLOAD_MAX_RETRIES}（= 5）次**重试** ⇒
-       *   第 6 次尝试时耗尽 ⇒ 失败原因写「第6次尝试」（守卫逐字期望）。
-       */
-      const overAttemptCap = nextAttempt > TRANSIENT_OVERLOAD_MAX_RETRIES;
-      const overBudget =
-        Number.isFinite(hooks.deadlineAt) && hooks.deadlineAt - Date.now() <= plan.waitMs;
-      if (overAttemptCap || overBudget) {
-        yield transientOverloadExhaustedEvent(
+    failure: Extract<TransportEvent, { type: 'error' }>,
+    deadlineAt: number,
+    signal: AbortSignal | undefined
+  ): Promise<
+    | { readonly kind: 'retry'; readonly waitMs: number; readonly nextAttempt: number }
+    | { readonly kind: 'exhausted'; readonly event: Extract<TransportEvent, { type: 'error' }> }
+    | { readonly kind: 'aborted'; readonly event: Extract<TransportEvent, { type: 'error' }> }
+  > => {
+    const nextAttempt = state.retries + 1;
+    const plan = planTransientOverloadBackoff({
+      attempt: nextAttempt,
+      ...(failure.retryAfterMs !== undefined ? { retryAfterMs: failure.retryAfterMs } : {}),
+      random: transientOverloadRandom(),
+      ...(transientOverloadOptions.baseMs !== undefined ? { baseMs: transientOverloadOptions.baseMs } : {}),
+      ...(transientOverloadOptions.maxWaitMs !== undefined ? { maxWaitMs: transientOverloadOptions.maxWaitMs } : {}),
+    });
+    /**
+     * 次数上限判定（@since task_1797548169606_10 · 修 R1 遗留桩）。
+     *
+     * R1 把这里写死成 `false` ⇒ 快速失败路径（熔断闸开着时每次重试都是快速失败）
+     *   **永不封顶** ⇒ 退避环死循环 ⇒ 终态超时。
+     *
+     * 口径：`nextAttempt` = 本次将要发起的第几次尝试（1 起算）。
+     *   上限 = {@link TRANSIENT_OVERLOAD_MAX_RETRIES}（= 5）次**重试** ⇒
+     *   第 6 次尝试时耗尽 ⇒ 失败原因写「第6次尝试」（守卫逐字期望）。
+     */
+    const overAttemptCap = nextAttempt > TRANSIENT_OVERLOAD_MAX_RETRIES;
+    const overBudget = Number.isFinite(deadlineAt) && deadlineAt - Date.now() <= plan.waitMs;
+    if (overAttemptCap || overBudget) {
+      return {
+        kind: 'exhausted',
+        event: transientOverloadExhaustedEvent(
           failure,
           state,
           nextAttempt,
           overAttemptCap ? '次数上限' : '超时预算'
-        );
-        return;
-      }
-      hooks.onRetry(nextAttempt, plan.waitMs);
-      const woke = await transientOverloadSleep(plan.waitMs, hooks.signal);
-      if (!woke) {
-        // 等待期间被中止（受控停止 / 硬超时兜底 abort 了 signal）⇒ **不重试**，
-        // 走既有 aborted 收尾（失败原因前缀仍是既有的「已中断：」）。
-        yield { type: 'error', message: '瞬时过载退避等待期间被中止', code: 'aborted' };
-        return;
-      }
-      state.retries = nextAttempt;
-      state.totalWaitedMs += plan.waitMs;
-      hooks.onAttemptRestart();
+        ),
+      };
     }
+    recorder.step(
+      task.id,
+      TRANSIENT_OVERLOAD_RETRY_STEP_LABEL,
+      `第${nextAttempt}次，等${plan.waitMs}ms后重试`
+    );
+    logRateLimit(
+      `[task-service] 瞬时503退避 kind=${kind} 第${nextAttempt}次 等${plan.waitMs}ms 任务=${task.id}`
+    );
+    const woke = await transientOverloadSleep(plan.waitMs, signal);
+    if (!woke) {
+      // 等待期间被中止（受控停止 / 硬超时兜底 abort 了 signal）⇒ **不重试**，
+      // 走既有 aborted 收尾（失败原因前缀仍是既有的「已中断：」）。
+      return {
+        kind: 'aborted',
+        event: { type: 'error', message: '瞬时过载退避等待期间被中止', code: 'aborted' },
+      };
+    }
+    state.retries = nextAttempt;
+    state.totalWaitedMs += plan.waitMs;
+    return { kind: 'retry', waitMs: plan.waitMs, nextAttempt };
   };
 
   /** 包装 actual run：无论成功、失败或 abort，都先解除 active 句柄再唤醒停止方。 */
@@ -7205,6 +7237,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       let wait: TaskDeliveryQueueWait | null = null;
       /** 瞬时过载退避的轮次状态（@since task_1797546021157_1）—— 跨「重投」不重置计数。 */
       const steerRetryState = createTransientOverloadRetryState();
+      /**
+       * 待上送的**合成事件**（@since task_1797551191227_17_17）—— 退避环裁决出来的
+       *   （耗尽 / 等待期间被中止）。非 null 时本轮数据源是它，而不是 transport。
+       */
+      let syntheticEvent: TransportEvent | null = null;
       try {
         const transport = transportFor(kind, task.id);
         // 车道画像（@since task_1797493732943_7）：续轮与首发同一车道口径（idle 窗口展开见 spawn 参数）。
@@ -7219,42 +7256,39 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         // 等待中被 abort ⇒ 跳出（耗尽退回受理表 / abort 走既有收尾）。其余路径全部 return。
         redelivery: for (;;) {
           let redeliverRequested = false;
-          for await (const event of runWithTransientOverloadRetry(
-            task,
-            kind,
-            steerRetryState,
-            () =>
-              transport.spawn(roundPrompt, {
-                sessionId: steer.mode === 'resume' ? (taskSessionIds.get(task.id) ?? null) : null,
-                signal: round.controller.signal,
-                ...executionOptionsFor(task),
-                // 车道画像 idle 窗口（@since task_1797493732943_7）：与首发同一优先级链
-                //   （任务值 > 车道值 > deps > 不启用）；键缺省不设 = 行为不变。
-                ...(task.idleTimeoutMs === undefined && steerLane?.idleTimeoutMs !== undefined
-                  ? { idleTimeoutMs: steerLane.idleTimeoutMs }
-                  : {}),
-                onIdleCheck,
-                cwd,
-                executionEnvironment: workspaceLease?.executionEnvironment ?? {},
-                // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
-                workspace: workspaceSegmentOf(workspaceLease),
-                model: character.model ?? null,
-                referenceFiles: task.referenceFiles,
-              }),
-            {
-              deadlineAt: transientOverloadBudgetDeadlineAt(task),
-              signal: round.controller.signal,
-              onRetry: (attempt, waitMs) => {
-                recorder.step(task.id, TRANSIENT_OVERLOAD_RETRY_STEP_LABEL, `第${attempt}次，等${waitMs}ms后重试`);
-                logRateLimit(
-                  `[task-service] 瞬时503退避 kind=${kind} 第${attempt}次 等${waitMs}ms 任务=${task.id}`
-                );
-              },
-              onAttemptRestart: () => {
-                roundOutput = ''; // 重拉的是同一轮 ⇒ 上一轮的残片不算数
-              },
+          /** 本轮撞上的瞬时过载（吞掉不上送 —— 交给退避环裁决）。 */
+          let transientFailure: Extract<TransportEvent, { type: 'error' }> | null = null;
+          /**
+           * 本轮的数据源（@since task_1797551191227_17_17）：正常轮 = `transport.spawn(...)` 本身
+           *   （**不加任何生成器包装** ⇒ 正常路径的微任务跳数与 R2 之前逐字相同）；
+           *   合成轮 = 退避环裁决出来的单事件流（耗尽 / 等待期间被中止）。
+           */
+          const source =
+            syntheticEvent !== null
+              ? singleEventStream(syntheticEvent)
+              : transport.spawn(roundPrompt, {
+                  sessionId: steer.mode === 'resume' ? (taskSessionIds.get(task.id) ?? null) : null,
+                  signal: round.controller.signal,
+                  ...executionOptionsFor(task),
+                  // 车道画像 idle 窗口（@since task_1797493732943_7）：与首发同一优先级链
+                  //   （任务值 > 车道值 > deps > 不启用）；键缺省不设 = 行为不变。
+                  ...(task.idleTimeoutMs === undefined && steerLane?.idleTimeoutMs !== undefined
+                    ? { idleTimeoutMs: steerLane.idleTimeoutMs }
+                    : {}),
+                  onIdleCheck,
+                  cwd,
+                  executionEnvironment: workspaceLease?.executionEnvironment ?? {},
+                  // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
+                  workspace: workspaceSegmentOf(workspaceLease),
+                  model: character.model ?? null,
+                  referenceFiles: task.referenceFiles,
+                });
+          for await (const event of source) {
+            if (syntheticEvent === null && isTransientOverloadEvent(event)) {
+              // 瞬时过载 ⇒ 这一轮**不上送**（由退避环处置：要么重拉，要么带累计证据上送）。
+              transientFailure = event;
+              continue;
             }
-          )) {
             if (event.type === 'message') {
               // 投递结局（task_1797364262794_1）：CLI 真接了这条指令（吐文本）⇒ delivered。
               settleSteerDeliveryOutcome(task.id, 'delivered');
@@ -7376,6 +7410,25 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             }
             // 其它事件种类（工具回执等）：任务结果只收 message 文本，原样忽略。
           }
+          // 合成事件已上送 ⇒ 本轮收工（不再重投）。
+          if (syntheticEvent !== null) break redelivery;
+          // —— 瞬时过载退避环（@since task_1797551191227_17_17）——
+          if (transientFailure !== null) {
+            const decision = await decideTransientOverloadRetry(
+              task,
+              kind,
+              steerRetryState,
+              transientFailure,
+              transientOverloadBudgetDeadlineAt(task),
+              round.controller.signal
+            );
+            if (decision.kind === 'retry') {
+              roundOutput = ''; // 重拉的是同一轮 ⇒ 上一轮的残片不算数
+              continue redelivery;
+            }
+            syntheticEvent = decision.event; // 合成事件上送（走既有失败收尾）
+            continue redelivery;
+          }
           // for-await 流尽只可能发生在重投裁决路径（busy 跳出）⇒ 回环重投；
           // 防御性兜底（流尽且没裁决）照既有口径收尾。
           if (redeliverRequested) continue redelivery;
@@ -7460,52 +7513,67 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 取活跃实例的项目根；M0 下为 undefined。
       /** 瞬时过载退避的轮次状态（@since task_1797546021157_1）—— 同一轮里多次重拉共用一份。 */
       const firstRoundRetryState = createTransientOverloadRetryState();
-      for await (const event of runWithTransientOverloadRetry(
-        task,
-        kind,
-        firstRoundRetryState,
-        () =>
-          transport.spawn(prompt, {
-            sessionId: restartResume?.sessionId ?? null,
-            signal: activeRuns.get(task.characterId)?.controller.signal,
-            ...executionOptionsFor(task),
-            // 车道画像 idle 窗口（@since task_1797493732943_7）：优先级
-            //   任务显式值 > 车道画像 > 服务级 deps > 缺省不启用 —— 任务值已在
-            //   executionOptionsFor 里展开，这里只在「任务没点名」时补车道值（不覆盖任务值）；
-            //   非车道角色 / 没配 ⇒ 这个键不存在 ⇒ 看门狗口径逐字不变。
-            ...(task.idleTimeoutMs === undefined && taskLane?.idleTimeoutMs !== undefined
-              ? { idleTimeoutMs: taskLane.idleTimeoutMs }
-              : {}),
-            onIdleCheck,
-            cwd,
-            executionEnvironment: workspaceLease?.executionEnvironment ?? {},
-            // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
-            workspace: workspaceSegmentOf(workspaceLease),
-            // 角色级模型绑定（@since task_254_02）：承接角色的档案模型**原样**交给 adapter
-            //   映射成各家 CLI 旗标（传输层不解释、不校验）。
-            //   缺省 = 不指定（`null` ⇒ adapter 一个旗标都不加，CLI 用自己的默认模型）。
-            //   同一条任务从头到尾用同一个模型（首次执行与续段执行同一口径）。
-            model: character.model ?? null,
-            referenceFiles: task.referenceFiles,
-            // 冷启动宽限（@since task_1797483518554_3）—— 千问车道：首 token 还没出来的
-            //   冷启动窗内，空闲看门狗**不判死**（挂载中 ≠ 死亡）。
-            //   非车道角色 / 没配宽限 ⇒ 这个键**不存在** ⇒ 看门狗口径逐字不变。
-            ...(taskLane?.coldStartGraceMs !== undefined
-              ? { coldStartGraceMs: taskLane.coldStartGraceMs }
-              : {}),
-          }),
-        {
-          deadlineAt: transientOverloadBudgetDeadlineAt(task),
-          signal: activeRuns.get(task.characterId)?.controller.signal,
-          onRetry: (attempt, waitMs) => {
-            recorder.step(task.id, TRANSIENT_OVERLOAD_RETRY_STEP_LABEL, `第${attempt}次，等${waitMs}ms后重试`);
-            logRateLimit(`[task-service] 瞬时503退避 kind=${kind} 第${attempt}次 等${waitMs}ms 任务=${task.id}`);
-          },
-          onAttemptRestart: () => {
-            output = ''; // 重拉的是同一轮 ⇒ 上一轮的残片不算数
-          },
-        }
-      )) {
+      /**
+       * 待上送的**合成事件**（@since task_1797551191227_17_17）—— 退避环裁决出来的
+       *   （耗尽 / 等待期间被中止）。非 null 时本轮数据源是它，而不是 transport。
+       */
+      let syntheticEvent: TransportEvent | null = null;
+      /** 本轮执行的超时预算到期时刻（退避等待计入这份预算）。 */
+      const firstRoundDeadlineAt = transientOverloadBudgetDeadlineAt(task);
+      /** 退避等待用的中止信号（与 spawn 的 signal 同源）。 */
+      const firstRoundSignal = activeRuns.get(task.characterId)?.controller.signal;
+      /**
+       * 瞬时过载退避环（@since task_1797551191227_17_17）。
+       *
+       * why 环在**调用点**而不是包一层生成器：生成器包装层每转发一个事件就多耗微任务跳
+       *   （实测 2 事件的流 11 跳 → 16 跳）⇒ 既有生命周期用例的「24 跳预算」不够用 ⇒ 全红。
+       *   现在数据源就是 `transport.spawn(...)` 本身 ⇒ 正常路径**零额外开销**。
+       */
+      for (;;) {
+        /** 本轮撞上的瞬时过载（吞掉不上送 —— 交给退避环裁决）。 */
+        let transientFailure: Extract<TransportEvent, { type: 'error' }> | null = null;
+        /**
+         * 本轮的数据源（@since task_1797551191227_17_17）：正常轮 = `transport.spawn(...)` 本身；
+         *   合成轮 = 退避环裁决出来的单事件流（耗尽 / 等待期间被中止）。
+         */
+        const source =
+          syntheticEvent !== null
+            ? singleEventStream(syntheticEvent)
+            : transport.spawn(prompt, {
+                sessionId: restartResume?.sessionId ?? null,
+                signal: activeRuns.get(task.characterId)?.controller.signal,
+                ...executionOptionsFor(task),
+                // 车道画像 idle 窗口（@since task_1797493732943_7）：优先级
+                //   任务显式值 > 车道画像 > 服务级 deps > 缺省不启用 —— 任务值已在
+                //   executionOptionsFor 里展开，这里只在「任务没点名」时补车道值（不覆盖任务值）；
+                //   非车道角色 / 没配 ⇒ 这个键不存在 ⇒ 看门狗口径逐字不变。
+                ...(task.idleTimeoutMs === undefined && taskLane?.idleTimeoutMs !== undefined
+                  ? { idleTimeoutMs: taskLane.idleTimeoutMs }
+                  : {}),
+                onIdleCheck,
+                cwd,
+                executionEnvironment: workspaceLease?.executionEnvironment ?? {},
+                // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
+                workspace: workspaceSegmentOf(workspaceLease),
+                // 角色级模型绑定（@since task_254_02）：承接角色的档案模型**原样**交给 adapter
+                //   映射成各家 CLI 旗标（传输层不解释、不校验）。
+                //   缺省 = 不指定（`null` ⇒ adapter 一个旗标都不加，CLI 用自己的默认模型）。
+                //   同一条任务从头到尾用同一个模型（首次执行与续段执行同一口径）。
+                model: character.model ?? null,
+                referenceFiles: task.referenceFiles,
+                // 冷启动宽限（@since task_1797483518554_3）—— 千问车道：首 token 还没出来的
+                //   冷启动窗内，空闲看门狗**不判死**（挂载中 ≠ 死亡）。
+                //   非车道角色 / 没配宽限 ⇒ 这个键**不存在** ⇒ 看门狗口径逐字不变。
+                ...(taskLane?.coldStartGraceMs !== undefined
+                  ? { coldStartGraceMs: taskLane.coldStartGraceMs }
+                  : {}),
+              });
+        for await (const event of source) {
+          if (syntheticEvent === null && isTransientOverloadEvent(event)) {
+            // 瞬时过载 ⇒ 这一轮**不上送**（由退避环处置：要么重拉，要么带累计证据上送）。
+            transientFailure = event;
+            continue;
+          }
         if (event.type === 'message') {
           output += event.text;
           emitChunk(task.characterId, event.text); // 实时 tail 视图（task_046）：原序转发，不拦流
@@ -7609,6 +7677,25 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           return 'settled';
         }
         // tool_use / tool_result：任务结果只收 message 文本，工具回执不进输出。
+      }
+      // 合成事件已上送 ⇒ 本轮收工（不再重拉）。
+      if (syntheticEvent !== null) break;
+      // 流自然结束（成功 / 其它错误已上送）⇒ 本轮收工。
+      if (transientFailure === null) break;
+      // —— 瞬时过载退避环裁决（@since task_1797551191227_17_17）——
+      const decision = await decideTransientOverloadRetry(
+        task,
+        kind,
+        firstRoundRetryState,
+        transientFailure,
+        firstRoundDeadlineAt,
+        firstRoundSignal
+      );
+      if (decision.kind === 'retry') {
+        output = ''; // 重拉的是同一轮 ⇒ 上一轮的残片不算数
+        continue;
+      }
+      syntheticEvent = decision.event; // 合成事件上送（走既有失败收尾）
       }
       // 流自然结束却没有 done / error —— runtime 契约上不该发生，防御性失败收尾。
       recorder.outputTail(task.id, output);
@@ -7725,49 +7812,61 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       recorder.step(task.id, '计划已批准', '续段执行');
       /** 瞬时过载退避的轮次状态（@since task_1797546021157_1）—— 同一轮里多次重拉共用一份。 */
       const continuationRetryState = createTransientOverloadRetryState();
-      for await (const event of runWithTransientOverloadRetry(
-        task,
-        kind,
-        continuationRetryState,
-        () =>
-          transport.spawn(prompt, {
-            sessionId,
-            signal: activeRuns.get(task.characterId)?.controller.signal,
-            ...executionOptionsFor(task),
-            // 车道画像 idle 窗口（@since task_1797493732943_7）：与首发同一优先级链
-            //   （任务值 > 车道值 > deps > 不启用）；键缺省不设 = 行为不变。
-            ...(task.idleTimeoutMs === undefined && continuationLane?.idleTimeoutMs !== undefined
-              ? { idleTimeoutMs: continuationLane.idleTimeoutMs }
-              : {}),
-            onIdleCheck,
-            // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 同 runTask 一口径。
-            cwd,
-            executionEnvironment: lease?.executionEnvironment ?? {},
-            // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
-            workspace: workspaceSegmentOf(lease ?? null),
-            // 角色级模型绑定（@since task_254_02）：**同首次执行一口径** ——
-            //   续段执行用同一个承接角色的档案模型（一条任务从头到尾一个模型）。
-            //   ⚠️ 「模型绑定未生效」埋点**只在首次执行发**（每条任务最多一条），续段这一处不发。
-            model: character.model ?? null,
-            referenceFiles: task.referenceFiles,
-            // 冷启动宽限（@since task_1797483518554_3）—— 同首次执行一口径：
-            //   千问车道续段也可能撞上端点重新挂载 ⇒ 首 token 之前的窗内不判死。
-            ...(continuationLane?.coldStartGraceMs !== undefined
-              ? { coldStartGraceMs: continuationLane.coldStartGraceMs }
-              : {}),
-          }),
-        {
-          deadlineAt: transientOverloadBudgetDeadlineAt(task),
-          signal: activeRuns.get(task.characterId)?.controller.signal,
-          onRetry: (attempt, waitMs) => {
-            recorder.step(task.id, TRANSIENT_OVERLOAD_RETRY_STEP_LABEL, `第${attempt}次，等${waitMs}ms后重试`);
-            logRateLimit(`[task-service] 瞬时503退避 kind=${kind} 第${attempt}次 等${waitMs}ms 任务=${task.id}`);
-          },
-          onAttemptRestart: () => {
-            output = ''; // 重拉的是同一轮 ⇒ 上一轮的残片不算数
-          },
-        }
-      )) {
+      /**
+       * 待上送的**合成事件**（@since task_1797551191227_17_17）—— 退避环裁决出来的
+       *   （耗尽 / 等待期间被中止）。非 null 时本轮数据源是它，而不是 transport。
+       */
+      let syntheticEvent: TransportEvent | null = null;
+      /** 本轮执行的超时预算到期时刻（退避等待计入这份预算）。 */
+      const continuationDeadlineAt = transientOverloadBudgetDeadlineAt(task);
+      /** 退避等待用的中止信号（与 spawn 的 signal 同源）。 */
+      const continuationSignal = activeRuns.get(task.characterId)?.controller.signal;
+      /**
+       * 瞬时过载退避环（@since task_1797551191227_17_17）—— 环在**调用点**，
+       *   数据源就是 `transport.spawn(...)` 本身（**不加生成器包装** ⇒ 正常路径零额外微任务跳）。
+       */
+      for (;;) {
+        /** 本轮撞上的瞬时过载（吞掉不上送 —— 交给退避环裁决）。 */
+        let transientFailure: Extract<TransportEvent, { type: 'error' }> | null = null;
+        /**
+         * 本轮的数据源（@since task_1797551191227_17_17）：正常轮 = `transport.spawn(...)` 本身；
+         *   合成轮 = 退避环裁决出来的单事件流（耗尽 / 等待期间被中止）。
+         */
+        const source =
+          syntheticEvent !== null
+            ? singleEventStream(syntheticEvent)
+            : transport.spawn(prompt, {
+                sessionId,
+                signal: activeRuns.get(task.characterId)?.controller.signal,
+                ...executionOptionsFor(task),
+                // 车道画像 idle 窗口（@since task_1797493732943_7）：与首发同一优先级链
+                //   （任务值 > 车道值 > deps > 不启用）；键缺省不设 = 行为不变。
+                ...(task.idleTimeoutMs === undefined && continuationLane?.idleTimeoutMs !== undefined
+                  ? { idleTimeoutMs: continuationLane.idleTimeoutMs }
+                  : {}),
+                onIdleCheck,
+                // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 同 runTask 一口径。
+                cwd,
+                executionEnvironment: lease?.executionEnvironment ?? {},
+                // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
+                workspace: workspaceSegmentOf(lease ?? null),
+                // 角色级模型绑定（@since task_254_02）：**同首次执行一口径** ——
+                //   续段执行用同一个承接角色的档案模型（一条任务从头到尾一个模型）。
+                //   ⚠️ 「模型绑定未生效」埋点**只在首次执行发**（每条任务最多一条），续段这一处不发。
+                model: character.model ?? null,
+                referenceFiles: task.referenceFiles,
+                // 冷启动宽限（@since task_1797483518554_3）—— 同首次执行一口径：
+                //   千问车道续段也可能撞上端点重新挂载 ⇒ 首 token 之前的窗内不判死。
+                ...(continuationLane?.coldStartGraceMs !== undefined
+                  ? { coldStartGraceMs: continuationLane.coldStartGraceMs }
+                  : {}),
+              });
+        for await (const event of source) {
+          if (syntheticEvent === null && isTransientOverloadEvent(event)) {
+            // 瞬时过载 ⇒ 这一轮**不上送**（由退避环处置：要么重拉，要么带累计证据上送）。
+            transientFailure = event;
+            continue;
+          }
         if (event.type === 'message') {
           output += event.text;
           emitChunk(task.characterId, event.text);
@@ -7826,6 +7925,25 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           continue;
         }
         // tool_*：同 runTask 口径（任务结果只收 message 文本）。
+      }
+      // 合成事件已上送 ⇒ 本轮收工（不再重拉）。
+      if (syntheticEvent !== null) break;
+      // 流自然结束（成功 / 其它错误已上送）⇒ 本轮收工。
+      if (transientFailure === null) break;
+      // —— 瞬时过载退避环裁决（@since task_1797551191227_17_17）——
+      const decision = await decideTransientOverloadRetry(
+        task,
+        kind,
+        continuationRetryState,
+        transientFailure,
+        continuationDeadlineAt,
+        continuationSignal
+      );
+      if (decision.kind === 'retry') {
+        output = ''; // 重拉的是同一轮 ⇒ 上一轮的残片不算数
+        continue;
+      }
+      syntheticEvent = decision.event; // 合成事件上送（走既有失败收尾）
       }
       recorder.outputTail(task.id, output);
       await failTaskWithRescue(task, 'transport 事件流异常结束（无 done 事件）', cwd, lease);
