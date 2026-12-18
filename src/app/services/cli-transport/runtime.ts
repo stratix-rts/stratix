@@ -2378,13 +2378,25 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         for await (const line of stdoutLines) {
           sawStdoutOutput = true;
           if (line.trim().length === 0) continue;
-          noteOutputActivity(true);
+          // —— keepalive（重试通知）不刷新 idle 计时（@since task_1797595459003_1 · R3 返修）——
+          //   实证（task_1797581072386_12）：CC 在上游 API 僵持期间持续吐 `system/api_retry`
+          //   行，此前每一行都走 noteOutputActivity ⇒ idle 窗无限重启、静默账永不清算、
+          //   豁免封顶（以「裁决发生」为前提）一拍都不触发 ⇒ idle 看门狗有牙咬不到，
+          //   只能靠墙钟硬超时兜底（该单实跑 2400s 恰为墙钟到点）。
+          //   口径：retry-notice 行**不算输出活动**（不刷新 lastOutputAt、不清豁免记账、
+          //   不算首 token）；真实产出行照旧刷新（下面其余分支逐字不动）。
+          //   判死只被推迟到既有豁免封顶（静默预算 / 连豁 / 顺延，取先到），从不取消。
+          //   只认 adapter 自己申报的重试通知（isRetryNotice 判真）；没申报的适配器
+          //   恒 false ⇒ 本段对它们是零变化钉子。识别函数是纯函数（识别失败当 false），
+          //   这里每行至多问一次，诊断段复用同一个结论。
+          const retryNotice = isRetryNotice(adapter, line, logger);
+          if (!retryNotice) noteOutputActivity(true);
           deathOutput.push(line, 'stdout'); // 死前输出（@since task_1797237493981_51）
           // —— 重试通知诊断（@since mission_1796622577507_9）——
           //   只在 jsonl 模式（逐行才有「通知」这一说）、只对 isRetryNotice 判真的行、每行至多一次。
           //   采纳的只可能是 error{rate_limited, quota_exhausted} ⇒ 与结构化限流同一条终局路径
           //   （pumpEvents：杀树 + 这条 error 即终态）；没采纳 ⇒ 这一行的行为与改动前逐字相同。
-          if (isRetryNotice(adapter, line, logger)) {
+          if (retryNotice) {
             const diagnosed = await diagnoseRetry(
               adapter,
               line,

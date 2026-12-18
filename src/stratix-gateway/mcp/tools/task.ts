@@ -147,6 +147,10 @@ import {
 import { aggregateByProject } from '../../../app/services/project-aggregate';
 import { canonicalInstanceId, canonicalProjectId } from '../../../app/services/project-data-paths';
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
+import {
+  formatOutputEventBudgetLift,
+  resolveOutputEventBudget,
+} from './output-budget';
 // M1-a：契约类型改从 @stratix/contracts 读。
 import type { TaskResultListPage, TaskWaitResult } from '@stratix/contracts';
 import {
@@ -1647,7 +1651,7 @@ export const taskAssignTool: ToolSpec = {
     '首轮与计划批准后的续段都按该值计时，超时判失败；缺省 600000（⚠ 沙箱真实任务请显式传 ≥1800000，否则大概率超时误杀），上限 3600000；',
     '回执回显这条任务的实际生效值，未显式传 timeout_ms 时受理回执与 stratix_task_status 任务详情另带 timeout_default_warning 说明（显式传值时零警告）。',
     'idle_timeout_ms 是连续无输出判死阈值：缺省不启用（保持旧行为）；传 0 启用推荐默认 180000ms，正整数表示自定义阈值。',
-    'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；超额以 output_budget_exceeded 失败。',
+    'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；claude-code 池显式传入低于 2000 的值会被抬升为 2000（合法长任务实证下限，task_1797584415990_20：400 条 ≈ 26 分钟即截杀）；超额以 output_budget_exceeded 失败。回执回显生效值。',
     'workspace 必填并声明隔离工作区：base_ref 缺省 HEAD，branch 缺省 stratix/<task_id>；Stratix 创建 git worktree 并以其为 agent cwd。',
     'allowedPaths（非空）与 verificationCommands（非空）必填，forbiddenPaths 可缺省 []：它们是持久化交付合同，不是提示词建议。写范围路径使用纯前缀；唯一的 glob 例外是 dir/**，归一化时展开为等价前缀 dir，其它含 * 或 ? 的形态均 invalid_arguments 拒收并点名原条目。',
     'nodeModulesDependency 是依赖形态登记（缺省不传）：symlink = 声明 node_modules 以符号链接形态提供（不构成豁免）；exempt_real = 本任务已登记豁免，允许 node_modules 是本地实目录（真实 npm 实装）—— G2 交付审计据此放行并在审计里留痕（audit.nodeModules.exemption）。词表外取值 invalid_arguments 零副作用拒收（不能悄悄当成「未登记」，否则派单方以为豁免生效了、交付时照样被拒）。',
@@ -1730,7 +1734,7 @@ export const taskAssignTool: ToolSpec = {
         minimum: 0,
         maximum: MAX_TASK_OUTPUT_EVENTS,
         description:
-          '非终态输出事件数预算。缺省不限；传 0 使用默认 10000；正整数为自定义上限，上限 1000000。',
+          '非终态输出事件数预算。缺省不限；传 0 使用默认 10000；正整数为自定义上限，上限 1000000。claude-code 池显式传入低于 2000 的值按池下限抬升为 2000（受理回执为生效值）；其余池原样生效。',
       },
       workspace: {
         type: 'object',
@@ -1852,6 +1856,8 @@ export const taskAssignTool: ToolSpec = {
         : requestedMaxOutputEvents === 0
           ? DEFAULT_TASK_MAX_OUTPUT_EVENTS
           : requestedMaxOutputEvents;
+    // 按池下限可能抬升（均衡块之后）⇒ 可变；初始值仍是上面那条既有归一链的产出。
+    let maxOutputEventsEffective = maxOutputEvents;
     const workspaceValue = optionalWorkspace(args);
     if (!workspaceValue) {
       throw new McpToolError('invalid_arguments', '外部派单必须声明托管 workspace', {
@@ -2299,6 +2305,23 @@ export const taskAssignTool: ToolSpec = {
         agentKind = character?.agentKind ?? null;
       }
     }
+
+    // ── 输出预算按池下限（@since task_1797595459003_1 · R3 返修）──
+    //   位置：按池均衡**之后**（agentKind 已是落点单位的定稿值 —— 挪了池按新池的下限算）、
+    //   dispatchCommand **之前**（生效值落库 ⇒ 受理回执 max_output_events 显示的就是生效值）。
+    //   why 只抬显式小预算：全库分布实证（971 条缺省不限 / 128 条默认 10000）误杀面
+    //   集中在显式小预算那一撮；「缺省不限」与「0 → 10000」两条既有默认逐字不动。
+    const resolvedOutputBudget = resolveOutputEventBudget(maxOutputEvents, agentKind);
+    if (
+      resolvedOutputBudget.liftedFrom !== null &&
+      resolvedOutputBudget.effective !== undefined &&
+      agentKind !== null
+    ) {
+      maxOutputEventsEffective = resolvedOutputBudget.effective;
+      console.warn(
+        formatOutputEventBudgetLift(characterId, agentKind, resolvedOutputBudget.liftedFrom, resolvedOutputBudget.effective),
+      );
+    }
     // referenceFiles 能力预检：与 S1 路径校验同属受理前守门，必须先于 dispatchCommand。
     // 不支持的通道明确拒收；绝不让 buildArgs 静默忽略图片，也不把路径改写成文本提示。
     if (referenceFiles !== undefined &&
@@ -2576,7 +2599,7 @@ export const taskAssignTool: ToolSpec = {
       missionId,
       timeoutMs: requestedTimeout,
       idleTimeoutMs,
-      maxOutputEvents,
+      maxOutputEvents: maxOutputEventsEffective,
       idempotencyKey,
       driver,
       workspace,
