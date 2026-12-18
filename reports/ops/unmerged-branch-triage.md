@@ -496,3 +496,30 @@
 | task_1797202187842_18 | 重跑 cherry：1 个 +（JSON +1/-0 一致） | 40 files, +2513/-24（一致） | 中型代码支 |
 | task_1797204510339_29 | 重跑 cherry：1 个 +（JSON +1/-0 一致） | 2 files, +359/-17（一致） | 小型代码支 |
 
+
+---
+
+## 主会话 B 桶处置（2026-12-18 深夜 · 寻迹）
+
+owner 2026-12-18 22:50 checkpoint：B 桶由主会话逐条评估——有货救回的派返修/合并单、明确弃的记录理由。四遍证据：
+
+1. 同 mission 已合并后继：仅 1 命中（返修「另立新单」流程使该判据天然弱）；
+2. 日期切：近 48h 28 条 / 更早 46 条；
+3. merge-subject 提及（taskId / mission 号）扫描：近 48h 28 条里 24 条零提及；
+4. **逐文件 master 存在性（74 条全量）**：46 条全部代码文件已在 master、13 条无代码内容（纯报告/node_modules）、15 条缺 1–4 文件。
+
+缺文件 15 条逐组核对（以下路径均相对 origin/master）：
+
+| 分支组 | 缺失文件 | 核对结论 | 处置 |
+|---|---|---|---|
+| gesture-sticker 链 6 条（task_1797162392558_1 / _1797166078965_9 / _1797169136126_16 / _1797170411823_24 / _1797179959164_20 / _1797181927869_33） | `src/world/__tests__/unit-gesture-affordance.test.ts`（+ 链尾 `unit-gesture-frames.ts`） | 特性整体未落地（master src/world 无任何 gesture 代码），孤立测试无主体、意图已死 | 弃 |
+| task_1797326494748_32 | `src/app/services/team-wizard.ts` + gateway `mcp/tools/wizard.ts` | 被 team-intent-matcher 路线取代（master 已落地） | 弃 |
+| task_1797290414228_6 | `src/stratix-gateway/__tests__/gateway-boot-health-sequence.test.ts` | 同名测试已在 master `src/app/__tests__/` 落位 | 弃 |
+| task_1797266284879_67 | `src/app/__tests__/battlefield-approval-tray.e2e.test.ts` | 已在 master `src/hud/__tests__/` 落位 | 弃 |
+| task_1797549776593_15 | `src/stratix-gateway/service/log-noise-policy.ts` | 已在 master 以 `log-noise.ts` + `log-noise-guard.test.ts` 落位 | 弃 |
+| task_1797286590402_9 | `src/app/__tests__/silent-exit-classification.test.ts` | 静默退出分类处理已在 master transport/runtime/task-service 存在 | 弃 |
+| task_1797304705332_15、task_1797308774731_3 | `helpers/sandbox-exemption.ts`、`tests/asset-pipeline/vite-sandbox-paths.*` | vite 沙箱 EROFS 改道已由 43R2（6a1cd297）+ `scripts/runtime-paths.mjs` 落位 | 弃 |
+| task_1797451913016_14 | `docs/rubric/agent_task_1797451913016_14.md` | guard 测试已在 master `src/hud/__tests__/`；缺的只是 rubric 自评文档 | 弃 |
+| **task_1797326082335_28** | `src/app/services/cli-transport/native-preflight.ts`（+测试，1606 行） | worker 通道 native 依赖 ABI 预检层；master 无等价专层，事故条件（node 版本滚动撞 npx 缓存 ABI）仍在 | **救** → mission_1797608651368_10（R2 返修，以旧分支为底稿对齐 runtime 演进） |
+
+**汇总：B 74 条 ⇒ 73 弃 + 1 救。A 238 / C 50 共 288 条分支删除已获 owner 22:50 checkpoint 授权，随 mission_1797586628007_55 回收执行单删除，执行记录回填本文件。**
