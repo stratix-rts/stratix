@@ -115,8 +115,24 @@ function makeSandboxRepo({
     }) + '\n'
   );
 
-  // 门① 替身：npm.sh 收到 build:task-engine 调用即 0（不走真 npm/tsc）。
-  writeFileSync(path.join(root, 'npm.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  // 门① 替身：npm.sh 收到调用即 0（不走真 npm/tsc）。每次调用留痕 npm-calls.log，
+  //   门④ 自愈/熔断用例据此断言「自动重编到底试了几次」。沙箱里若有 heal-on-build 标记，
+  //   则 build:backend 调用会把 dist 子树 mtime 刷到 now —— 模拟「重编真的救回了 dist」。
+  writeFileSync(
+    path.join(root, 'npm.sh'),
+    [
+      '#!/bin/sh',
+      `printf '%s\\n' "$*" >> ${JSON.stringify(path.join(root, 'npm-calls.log'))}`,
+      'if [ -f ' + JSON.stringify(path.join(root, 'heal-on-build')) + ' ]; then',
+      '  case "$*" in',
+      '    *build:backend*) find ' + JSON.stringify(path.join(root, 'dist', 'stratix-gateway')) + ' -type f -exec touch {} + ;;',
+      '  esac',
+      'fi',
+      'exit 0',
+      '',
+    ].join('\n'),
+    { mode: 0o755 }
+  );
   // 门③ 替身：python 自测门恒 0。
   writeFileSync(path.join(scriptsDir, 'check-python-selftests.mjs'), 'process.exit(0);\n');
   // 沙箱 src：真实指纹门要算指纹，至少得有一个源文件。
@@ -183,7 +199,8 @@ function makeSandboxRepo({
   // root 常量改指沙箱；其余逻辑一字不动（被测的就是真实源码，不是复刻品）。
   const requires = [
     "const { spawn, spawnSync } = require('node:child_process');",
-    "const { existsSync, readdirSync, readFileSync, statSync } = require('node:fs');",
+    "const { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } = require('node:fs');",
+    "const os = require('node:os');",
     "const path = require('node:path');",
   ].join('\n');
   const source = SCRIPT_SOURCE.replace(
@@ -316,17 +333,119 @@ test('门④/门⑤ 排在 spawn 之前：源码静态断言 —— 两道新门
 });
 
 test(
-  '门④ 网关 dist 新鲜度：src 比 dist 新 ⇒ 拒启（提示 build:backend、绝不 spawn）',
+  '门④ 自愈正例：stale ⇒ 自动 build:backend 重编 ⇒ 复检新鲜 ⇒ 放行并 spawn',
+  { skip: memoryHeadroomOk() ? false : '内存余量不足（<2GiB），降级为静态断言' },
+  () => {
+    const { root, launcherPath } = makeSandboxRepo({
+      entryExists: true,
+      srcNewerThanDist: true,
+    });
+    try {
+      // heal-on-build 标记：npm.sh 收到 build:backend 就把 dist mtime 刷到 now
+      //（模拟「重编真的救回了 dist」，2026-12-18 部署事故里手工救回的那一步）。
+      writeFileSync(path.join(root, 'heal-on-build'), '1\n');
+      const result = runLauncher(launcherPath);
+      assert.equal(result.status, 0, `自愈成功后应照常启动（退出 0）；stderr=${result.stderr}`);
+      // 自愈动作与结果各留一行日志（stdout 可见）。
+      assert.match(result.stdout, /自愈：自动重编 npm run build:backend/, '自愈动作必须留一行日志');
+      assert.match(result.stdout, /自愈成功：build:backend 后复检 dist 新鲜/, '自愈结果必须留一行日志');
+      assert.match(result.stdout, /spawn-target-probe/, '自愈成功后应走到 spawn（探针被执行）');
+    } finally {
+      removePath(root);
+    }
+  }
+);
+
+test(
+  '门④ 永久 stale 反例：连续 3 次自愈无效后熔断 —— 第 4 次不再自动重编、给手动修法',
+  { skip: memoryHeadroomOk() ? false : '内存余量不足（<2GiB），降级为静态断言' },
+  () => {
+    // 不放 heal-on-build 标记 ⇒ npm.sh 对 build:backend 空转（exit 0 但 dist 仍 stale）
+    // ⇒ 每轮「stale→自愈→复检仍 stale」，正好复刻「部署链漏了 build 且重编救不回」的死局。
+    const { root, launcherPath } = makeSandboxRepo({ entryExists: true, srcNewerThanDist: true });
+    const callsLog = path.join(root, 'npm-calls.log');
+    const buildBackendAttempts = () =>
+      readFileSync(callsLog, 'utf8').split('\n').filter((line) => line.includes('build:backend')).length;
+    try {
+      // 第 1-3 轮：每轮自愈无效即拒启，计数累加（1/3 → 2/3 → 3/3）。
+      for (let round = 1; round <= 3; round += 1) {
+        const result = runLauncher(launcherPath);
+        assert.notEqual(result.status, 0, `第 ${round} 轮自愈无效必须拒启（非零退出）`);
+        assert.doesNotMatch(result.stdout, /spawn-target-probe/, '自愈无效时绝不能 spawn 出服务进程');
+        assert.match(result.stderr, /自愈无效：重编后复检仍 stale/, `第 ${round} 轮要点名自愈无效`);
+        assert.match(result.stderr, new RegExp(`连续失败 ${round}/3`), `第 ${round} 轮要留护栏计数`);
+        assert.match(
+          result.stderr,
+          /手动 npm run build:backend 后再 systemctl --user restart stratix-autopilot/,
+          '拒启文案必须给出手动修法（build:backend + systemctl restart）'
+        );
+      }
+      assert.equal(buildBackendAttempts(), 3, '前三轮每轮应各有一次自动重编尝试');
+
+      // 第 4 轮：熔断 —— 不再自动重编（不再烧 CPU），直接拒启。
+      const fourth = runLauncher(launcherPath);
+      assert.notEqual(fourth.status, 0, '熔断后必须继续拒启（非零退出）');
+      assert.doesNotMatch(fourth.stdout, /spawn-target-probe/, '熔断轮同样绝不能 spawn 服务');
+      assert.match(fourth.stderr, /熔断：连续 3 次/, '熔断轮必须点名熔断与次数');
+      assert.match(fourth.stderr, /本轮不再自动重编/, '熔断轮必须说明不再自动重编');
+      assert.match(
+        fourth.stderr,
+        /手动 npm run build:backend 后再 systemctl --user restart stratix-autopilot/,
+        '熔断文案必须给手动修法'
+      );
+      assert.equal(buildBackendAttempts(), 3, '熔断轮不得再尝试自动重编（防 systemd 重启循环烧 CPU）');
+    } finally {
+      removePath(root);
+    }
+  }
+);
+
+test(
+  '门④ 熔断解除：门④ 绿即清零护栏 —— 手动修好后启动成功，再 stale 从 1/3 重数',
+  { skip: memoryHeadroomOk() ? false : '内存余量不足（<2GiB），降级为静态断言' },
+  () => {
+    const { root, launcherPath } = makeSandboxRepo({ entryExists: true, srcNewerThanDist: true });
+    const srcIndex = path.join(root, 'src', 'stratix-gateway', 'index.ts');
+    const distDir = path.join(root, 'dist', 'stratix-gateway');
+    try {
+      // 先把护栏烧到熔断位（3 轮自愈无效 + 第 4 轮熔断拒启）。
+      for (let round = 0; round < 4; round += 1) {
+        assert.notEqual(runLauncher(launcherPath).status, 0, `预热第 ${round + 1} 轮应拒启`);
+      }
+      // 模拟人工跑过 npm run build:backend：dist 变新鲜 ⇒ 门④ 首验即绿，护栏清零。
+      const now = new Date();
+      for (const name of ['runtime-marker.js', 'index.js']) {
+        utimesSync(path.join(distDir, name), now, now);
+      }
+      const healed = runLauncher(launcherPath);
+      assert.equal(healed.status, 0, `dist 修新鲜后应照常启动；stderr=${healed.stderr}`);
+      assert.match(healed.stdout, /④ 网关 dist 新鲜度 通过/, '手动修好后门④ 应放行');
+      // 再弄 stale：护栏必须从 0 重数（第 1/3 轮），证明绿真的把熔断清了零。
+      const later = new Date(Date.now() + 1000);
+      utimesSync(srcIndex, later, later);
+      const again = runLauncher(launcherPath);
+      assert.notEqual(again.status, 0, '重新 stale 仍要拒启');
+      assert.match(again.stdout, /护栏 第 1\/3 轮/, '熔断清零后再 stale 应从第 1 轮重数（自愈动作行留痕）');
+    } finally {
+      removePath(root);
+    }
+  }
+);
+
+test(
+  '门④ --gates-only 取证模式：只判不动手 —— stale 拒启、不触发自动重编',
   { skip: memoryHeadroomOk() ? false : '内存余量不足（<2GiB），降级为静态断言' },
   () => {
     const { root, launcherPath } = makeSandboxRepo({ entryExists: true, srcNewerThanDist: true });
     try {
-      const result = runLauncher(launcherPath);
-      assert.notEqual(result.status, 0, 'stale 网关 dist 必须拒启（非零退出）');
-      assert.doesNotMatch(result.stdout, /spawn-target-probe/, 'stale 时绝不能 spawn 出服务进程');
+      writeFileSync(path.join(root, 'heal-on-build'), '1\n'); // 即便重编能救回，取证模式也不许动手
+      const result = runLauncher(launcherPath, ['--gates-only']);
+      assert.notEqual(result.status, 0, '--gates-only 下 stale 仍必须拒启');
+      assert.doesNotMatch(result.stdout, /spawn-target-probe/, '取证模式同样绝不能 spawn 服务');
       assert.match(result.stderr, /④ 网关 dist 新鲜度 失败/, '报错必须点名失败的是哪道门');
-      assert.match(result.stderr, /build:backend/, '报错必须给出重编命令（npm run build:backend）');
-      assert.match(result.stderr, /源码比 dist 新/, '报错要说清是源码更新、dist 旧');
+      assert.match(result.stderr, /只判不动手/, '报错必须说明取证模式不自愈');
+      const calls = readFileSync(path.join(root, 'npm-calls.log'), 'utf8');
+      assert.ok(!calls.includes('build:backend'), '--gates-only 不得触发自动重编（不改写 dist）');
     } finally {
       removePath(root);
     }

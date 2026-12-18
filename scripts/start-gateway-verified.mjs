@@ -12,8 +12,9 @@
  *   ③ node scripts/check-python-selftests.mjs   python 派单自测（task_1797440603134_10）：
  *      scripts/tests/*.py 与 scripts/__tests__/*.py 全套件跑（直跑 + `python3 -m unittest`
  *      模块两种形态），任一红 ⇒ 非零退出 ⇒ **不起服务**（红自测不得发版）
- *   ④ 网关 dist 新鲜度门（task_1797577352866_6）：src/stratix-gateway 比 dist/stratix-gateway
- *      新 ⇒ stale ⇒ 拒启（**不自带重编**，取舍见下）
+ *   ④ 网关 dist 新鲜度门（task_1797577352866_6 判定 / task_1797600251329_24 处置）：
+ *      src/stratix-gateway 比 dist/stratix-gateway 新 ⇒ stale ⇒ 自动 npm run build:backend
+ *      重编一次并复检，仍 stale 才拒启；连续 3 次 stale 拒启后熔断不再自动重编（取舍见下）
  *   ⑤ node_modules/@stratix 软链族门（task_1797577352866_6）：packages 下各包 package.json 里
  *      name 以 @stratix/ 开头的包，必须在 node_modules/@stratix/ 下有对应软链/目录
  *   ⓪ node 版本对账（task_1797593206731_1）：运行时 process.version 必须满足根 package.json
@@ -41,13 +42,18 @@
  *   · 部署检出的新 dist 首启要求 node_modules/@stratix 软链族在位，缺失时启动只报
  *     「模块找不到」，没有明确提示 ⇒ 门⑤把它变成一条可读的门。
  *
- * 门④为什么是「拒启」而不是「自动重编」：
- *   ① 自动重编会把**构建失败混进启动路径** —— tsc 报错会以「启动失败」的面貌出现，排障时
- *      要先分辨是构建炸了还是服务炸了。本启动器的既有哲学是「任一门失败即拒启」；门④自带
- *      重编就变成「检查者兼修复者」，红绿都由它自己说了算，这条语义被破坏。
- *   ② build:backend 会连 task-engine 一起重跑，与门①/门②的产物语义交叉，失败归因变浑。
- *   ③ 重编会永久抹掉「检出里的 dist 是谁构建的」这个线索，而部署事故要的恰恰是留证据。
- *   所以门④只判 stale 并给修法（npm run build:backend），重编交给人/发版脚本。
+ * 门④失败处置为什么从「只拦不自愈」改成「自愈一次 + 熔断」（task_1797600251329_24）：
+ *   旧口径（只判 stale 并给修法）在「部署链漏了 build」场景是死循环：restart.sh 切检出后
+ *   若没重编 dist，每次重启都在门④ 拒启 ⇒ transient 单元被 systemd 反复拉起（2026-12-18
+ *   实证 NRestarts=5 崩溃循环，父会话手工 npm run build:backend 才救回）。新口径：
+ *   判定不动（mtime 对账事实照旧，下面的对账范围取舍全部沿用），只改失败处置 ——
+ *   stale 先自动 npm run build:backend 重编一次并复检（自愈动作与结果各留一行日志）；
+ *   连续 BREAKER_LIMIT=3 次 stale 拒启后熔断，不再自动重编（防重启循环反复 build 烧 CPU），
+ *   改报手动修法「手动 npm run build:backend 后再 systemctl --user restart stratix-autopilot」。
+ *   构建失败仍会拒启（自愈不掩盖构建错误），门④ 绿即清零护栏 —— 手动修好后首次启动自动解除。
+ *   熔断状态记 <os.tmpdir()>/start-gateway-verified-breaker-<root哈希>.json：不进检出树
+ *   （不随 checkout 丢、不被部署链备份挪走），多检出按哈希隔离互不串账；状态文件丢了 =
+ *   护栏归零，代价只是多一轮「自愈→复检」，不会放大故障。
  *
  * 门④的对账范围取舍：
  *   · 范围取 src/stratix-gateway 子树 ↔ dist/stratix-gateway 子树（一一对应的那一对），
@@ -68,7 +74,8 @@
  * docs/POST-RELEASE-VERIFICATION.md 说明；python 自测门禁同文档「python 自测门禁」一节。
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -229,8 +236,9 @@ function stampOf(ms) {
 }
 
 /**
- * 门④判定：网关 dist 新鲜度（stale ⇒ 拒启，**不自带重编**）。
+ * 门④判定（只判事实，不含处置）：网关 dist 新鲜度。
  * src/stratix-gateway 树最新 mtime > dist/stratix-gateway 树最新 mtime ⇒ stale。
+ * stale 的处置（自愈一次 + 熔断）在 runGatewayFreshnessGate（task_1797600251329_24）。
  */
 function checkGatewayDistFreshness() {
   if (!existsSync(GATEWAY_DIST_DIR)) {
@@ -264,6 +272,121 @@ function checkGatewayDistFreshness() {
       `dist 新鲜（src 最新 @${stampOf(src.latest)} ≤ dist 最新 @${stampOf(dist.latest)}，` +
       `src ${src.count} 文件 / dist ${dist.count} 文件）`,
   };
+}
+
+// ---- 门④ 失败处置（task_1797600251329_24）：stale 先自愈一次，仍 stale 才拒启；
+//      连续 BREAKER_LIMIT 次 stale 拒启后熔断，不再自动重编（防 systemd 重启循环反复
+//      build 烧 CPU）。判定口径不动（checkGatewayDistFreshness 照旧），只改「红了怎么办」。
+const FRESHNESS_GATE_LABEL = '④ 网关 dist 新鲜度';
+const BREAKER_LIMIT = 3;
+const MANUAL_FIX_HINT = '手动 npm run build:backend 后再 systemctl --user restart stratix-autopilot';
+
+/**
+ * 熔断状态文件：<os.tmpdir()>/start-gateway-verified-breaker-<root路径FNV-1a>.json。
+ * 为什么放 tmpdir 而不放检出树：dist/ 与未跟踪文件都会被部署链挪动/重编，状态文件混进
+ * 检出会跟着 checkout 丢或被误备份；按 root 哈希隔离多检出。并发重启的竞态最坏差一次
+ * 计数（writeFileSync 原子覆盖），可容忍；写失败（只读 tmp 等）按无护栏降级 —— 只影响
+ * 熔断计数，不影响门④判定本身。
+ */
+function breakerStatePath() {
+  let hash = 0x811c9dc5;
+  for (const byte of Buffer.from(root)) {
+    hash ^= byte;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return path.join(os.tmpdir(), `start-gateway-verified-breaker-${hash.toString(16)}.json`);
+}
+
+function readBreakerCount() {
+  try {
+    const count = JSON.parse(readFileSync(breakerStatePath(), 'utf8')).consecutiveStaleFailures;
+    return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+  } catch {
+    return 0; // 读不到/坏 JSON：按无失败计（fail-open 只放宽自愈机会，判定口径不受影响）
+  }
+}
+
+function writeBreakerCount(count) {
+  try {
+    if (count <= 0) {
+      rmSync(breakerStatePath(), { force: true });
+      return;
+    }
+    writeFileSync(
+      breakerStatePath(),
+      JSON.stringify({ consecutiveStaleFailures: count, root, updatedAt: new Date().toISOString() }) + '\n'
+    );
+  } catch {
+    // 状态记不进去 = 护栏本轮失效（下次从 0 数起），门④ 判定与自愈动作不受影响
+  }
+}
+
+/**
+ * 门④ 执行器（task_1797600251329_24）：fresh ⇒ 通过（顺手清零护栏）；stale ⇒ 先自动
+ * npm run build:backend 重编一次再复检，build 非零 / 仍 stale 才拒启并计数；计数 ≥
+ * BREAKER_LIMIT ⇒ 熔断：不再自动重编，直接拒启并给手动修法。--gates-only 是取证模式：
+ * 只判不动手（不自愈、不读不写护栏），照旧非零退出 —— 演练不许改写检出里的 dist。
+ * 日志契约：自愈动作一行、自愈结果一行（build 输出 stdio inherit 直通 stdout/stderr；
+ * 拒启走 stderr，与本文件既有门禁风格一致）。
+ */
+function runGatewayFreshnessGate({ selfHeal = true } = {}) {
+  console.log(
+    `[start:verified] ${FRESHNESS_GATE_LABEL}：` +
+      'src/stratix-gateway ↔ dist/stratix-gateway（mtime 对账，排除 *.test.ts 与 *.spec.ts）'
+  );
+  const outcome = checkGatewayDistFreshness();
+  if (outcome.ok) {
+    if (selfHeal) writeBreakerCount(0); // 门④绿（首验或自愈后复检都算）= 护栏解除
+    console.log(`[start:verified] ${FRESHNESS_GATE_LABEL} 通过：${outcome.detail}`);
+    return;
+  }
+  if (!selfHeal) {
+    console.error(
+      `[start:verified] ${FRESHNESS_GATE_LABEL} 失败（${outcome.reason}）：` +
+        '--gates-only 只判不动手，不自愈不计数；先重编网关 dist 再演练，中止。'
+    );
+    console.error(`[start:verified]   修法：${MANUAL_FIX_HINT}`);
+    process.exit(1);
+  }
+  const priorFailures = readBreakerCount();
+  if (priorFailures >= BREAKER_LIMIT) {
+    console.error(
+      `[start:verified] ${FRESHNESS_GATE_LABEL} 熔断：连续 ${priorFailures} 次「stale→自愈→仍失败」，` +
+        `本轮不再自动重编（再编也只是重复烧 CPU）；本次判定仍 stale（${outcome.reason}）。`
+    );
+    console.error(`[start:verified]   修法：${MANUAL_FIX_HINT}`);
+    process.exit(1);
+  }
+  console.log(
+    `[start:verified] ${FRESHNESS_GATE_LABEL} stale（${outcome.reason}）—— ` +
+      `自愈：自动重编 npm run build:backend（护栏 第 ${priorFailures + 1}/${BREAKER_LIMIT} 轮）…`
+  );
+  const build = spawnSync(npmBin, ['run', 'build:backend'], { cwd: root, stdio: 'inherit', env: process.env });
+  if (build.status !== 0 || build.error) {
+    writeBreakerCount(priorFailures + 1);
+    console.error(
+      `[start:verified] ${FRESHNESS_GATE_LABEL} 自愈失败：build:backend 非零退出` +
+        `（${build.error ? build.error.message : `exit=${build.status}`}），拒启不起服务；` +
+        `连续失败 ${priorFailures + 1}/${BREAKER_LIMIT}。`
+    );
+    console.error(`[start:verified]   修法：${MANUAL_FIX_HINT}`);
+    process.exit(1);
+  }
+  const recheck = checkGatewayDistFreshness();
+  if (!recheck.ok) {
+    writeBreakerCount(priorFailures + 1);
+    console.error(
+      `[start:verified] ${FRESHNESS_GATE_LABEL} 自愈无效：重编后复检仍 stale（${recheck.reason}），` +
+        `拒启不起服务；连续失败 ${priorFailures + 1}/${BREAKER_LIMIT}。`
+    );
+    console.error(`[start:verified]   修法：${MANUAL_FIX_HINT}`);
+    process.exit(1);
+  }
+  writeBreakerCount(0);
+  console.log(
+    `[start:verified] ${FRESHNESS_GATE_LABEL} 自愈成功：build:backend 后复检 dist 新鲜` +
+      `（${recheck.detail}），继续启动链。`
+  );
 }
 
 /**
@@ -344,6 +467,8 @@ console.log(
 //    不带后续构建与门禁 —— 越界版本取证用它，证据里不会混入其它门的噪音。
 const argv = process.argv.slice(2);
 const versionCheckOnly = argv.includes('--version-check-only');
+// gatesOnly 在门④ 之前就要用（取证模式只判不自愈），提前到这里解析。
+const gatesOnly = argv.includes('--gates-only');
 if (versionCheckOnly) {
   console.log('[start:verified] --version-check-only：node 版本对账完成，按要求不跑后续门禁。');
   process.exit(0);
@@ -364,17 +489,11 @@ runStep(
   [path.join(root, 'scripts', 'check-python-selftests.mjs')],
   'python 自测红，不得起服务，不得发版，中止。'
 );
-// ④ 网关 dist 新鲜度门（task_1797577352866_6）：stale ⇒ 拒启，**不自带重编**
-//    （取舍见头注释：构建失败不许混进启动路径）。门④/门⑤ 排在 --gates-only 之前，
-//    于是「只跑门禁」的演练与真启动看到的是同一批判定。
-runGate(
-  '④ 网关 dist 新鲜度',
-  {
-    label: 'src/stratix-gateway ↔ dist/stratix-gateway（mtime 对账，排除 *.test.ts 与 *.spec.ts）',
-    run: checkGatewayDistFreshness,
-  },
-  '网关 dist 比源码旧（或缺失），不得起服务；先 npm run build:backend 重编网关 dist 再启动，中止。'
-);
+// ④ 网关 dist 新鲜度门（task_1797577352866_6 判定口径 / task_1797600251329_24 失败处置）：
+//    stale ⇒ 自动 npm run build:backend 重编一次并复检，仍 stale 才拒启；连续 3 次 stale
+//    拒启后熔断不再自动重编（防 transient 单元重启循环反复 build）。门④/门⑤ 排在
+//    --gates-only 出口之前，于是「只跑门禁」的演练与真启动看到的是同一批判定。
+runGatewayFreshnessGate({ selfHeal: !gatesOnly });
 // ⑤ node_modules/@stratix 软链族门（task_1797577352866_6）：缺软链 ⇒ 拒启，
 //    报错逐条给出 ln -sfn 修法（相对链接优先）。
 runGate(
@@ -390,8 +509,7 @@ console.log(
   '[start:verified] node 版本对账 + 构建指纹核实 + python 自测 + 网关 dist 新鲜度 + @stratix 软链族通过，启动 gateway…'
 );
 // `--gates-only`：只跑门禁不起服务（发版前自检 / 取证演练用）。它**不能让红变绿** ——
-// 六道门照样跑、照样非零退出，只是跑完不 spawn 服务。
-const gatesOnly = argv.includes('--gates-only');
+// 六道门照样跑、照样非零退出，只是跑完不 spawn 服务（门④ 在此模式下也只判不自愈）。
 const passThrough = argv.filter((arg) => arg !== '--gates-only');
 if (gatesOnly) {
   console.log('[start:verified] --gates-only：门禁全绿，按要求不起服务。');
