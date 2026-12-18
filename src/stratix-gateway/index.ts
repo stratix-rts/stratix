@@ -149,6 +149,7 @@ import { bootStratixService, type BootedStratixService } from './service/boot';
 import { importSystemdCredentials } from './service/credential-import';
 import { createHealthRoutes } from './service/health-routes';
 import { createLabelReferenceCounter, createLabelValidator } from './service/label-ports';
+import { createLogNoiseGate } from './service/log-noise';
 import { captureRuntimeIdentity, withRuntimeIdentity } from './service/runtime-identity';
 import { createServiceStorage } from './service/storage';
 import { createStorageWriteRoutes } from './service/storage-write-routes';
@@ -326,6 +327,21 @@ export async function startGatewayService(
   // 否则畸形 JSON 会先被它解析掉 → 错误跳过 /mcp 路由 → 落到 app 级错误处理器
   // → 客户端收到裸 {"code":500}（违反 JSON-RPC 2.0）。见下方 MCP 挂载处的说明。
 
+  // 日志降噪门（task_1797552281228_25）：请求级 info 行采样 + 周期长日志窗口合并。
+  // 配置走环境变量（STRATIX_LOG_NOISE / STRATIX_LOG_INFO_SAMPLE_RATE /
+  // STRATIX_LOG_SUMMARY_WINDOW_MS），缺省 = 票面默认行为（降噪开、info 1/20）；
+  // 开关关 = 与现状逐字一致。门只判「打不打 / 攒不攒」，不持 sink 与 timer ——
+  // 摘要 flush timer 与关停清理在下方各自接线；事件本体（history 归档 / 对账报告）
+  // 归既有持久层，降噪不动。
+  const logNoiseGate = createLogNoiseGate();
+  // 周期摘要 flush：每窗口至多一次封窗出摘要行（unref —— 不 hold 进程、不挡退出）。
+  const logNoiseFlushTimer = setInterval(() => {
+    for (const summary of logNoiseGate.drainSummaries()) {
+      console.log(summary);
+    }
+  }, logNoiseGate.config.summaryWindowMs);
+  logNoiseFlushTimer.unref();
+
   // 敏感 query 参数列表（日志脱敏）
   const SENSITIVE_PARAMS = ['apiKey', 'token', 'password', 'secret', 'auth'];
 
@@ -347,7 +363,14 @@ export async function startGatewayService(
     } catch {
       // URL 解析失败时保持原样
     }
-    console.log(`[${new Date().toISOString()}] ${req.method} ${url}`);
+    const requestLine = `[${new Date().toISOString()}] ${req.method} ${url}`;
+    // 请求级日志降噪（task_1797552281228_25）：这一行是 info 级 ⇒ 走采样；
+    // 探活判据行豁免（/api/health 与 /health 的请求行是「探针跑过」的 journal 原证，
+    // 永不采样丢弃）。warn / error 不走这里（各有 console.warn / console.error 出口）。
+    const isHealthProbeLine = url.startsWith('/api/health') || url.startsWith('/health');
+    if (isHealthProbeLine || logNoiseGate.shouldLog('info')) {
+      console.log(requestLine);
+    }
     next();
   });
   
@@ -424,7 +447,16 @@ export async function startGatewayService(
   });
   // 存储件 = service 侧 SQLite 的 owner（写口 + 读口；建表兜底在这一步跑）。
   // 开库是进程内单例（stratix-database），这里传同一个 dataDir —— 不会开第二个连接。
-  const serviceStorage = await createServiceStorage({ dataDir, sessionEventGuard });
+  // logger 穿线（task_1797552281228_25）：容量护栏归档行这类周期类目经降噪门窗口合并；
+  // sink 保持 storage 既有缺省的 console.warn（门开时只合并命中模式的行，其余逐条照旧；
+  // 门关时与不传 logger 的现状逐字一致）。归档本体照旧落 history/，降噪不动持久层。
+  const serviceStorage = await createServiceStorage({
+    dataDir,
+    sessionEventGuard,
+    logger: (line) => {
+      if (logNoiseGate.observePeriodic(line)) console.warn(line);
+    },
+  });
 
   // ===== 启动 service（A4 / task_080）——**先 boot，后挂业务路由** =====
   // 顺序是本单的核心：业务路由挂上去的那一刻，MCP 的数据面就已经指向**本进程**的
@@ -528,6 +560,12 @@ export async function startGatewayService(
         onTaskSteer: (entry) => taskSteerAudit.append(entry),
         db: db.getDatabase() as unknown as SqliteDatabaseLike,
         snapshotPath,
+        // 日志口穿线（task_1797552281228_25）：启动对账缺口行这类周期类目经降噪门窗口
+        // 合并；sink 保持 boot 既有缺省的 console.log（门关时与现状逐字一致）。
+        // 只穿 boot options 的既有 logger 配置面 —— boot 装配语义不动。
+        logger: (line) => {
+          if (logNoiseGate.observePeriodic(line)) console.log(line);
+        },
         instanceRegistry,
         // 项目注册表（@since task_1797345040499_19）：派单根按项目查检出路径 ——
         //   退役「派单根回落服务进程 cwd」旧机制 ⇒ 一个服务进程能同时管多个仓库。
@@ -1445,6 +1483,15 @@ export async function startGatewayService(
 
     await runStep('Close status sync service', () => {
       statusSyncService.close();
+    });
+
+    // 日志降噪收尾（task_1797552281228_25）：停 flush timer，把最后一窗的摘要封窗打出来。
+    await runStep('Flush log noise summaries', () => {
+      clearInterval(logNoiseFlushTimer);
+      for (const summary of logNoiseGate.drainSummaries()) {
+        console.log(summary);
+      }
+      logNoiseGate.dispose();
     });
 
     const exitCode = errors.length > 0 ? 1 : 0;
