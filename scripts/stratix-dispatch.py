@@ -21,7 +21,14 @@
                    名字唯一命中 ⇒ 自动换成 id 再派单；不存在或同名多个 ⇒ 拒绝派单
                    （exit 非 0，列出候选 id），不做静默猜测 —— 解析失败发生在
                    driver_claim 之前，不占 driver、不建单不派活。
-                   character_ 前缀的值一律视为 id 直传，原样透传，不做二次查询。
+character_ 前缀的值一律视为 id 直传，原样透传，不做二次查询。
+
+超时（仅 assign 生效）：
+  --timeout-ms      任务每轮 CLI 执行的超时（毫秒），透传 MCP 的 timeout_ms。
+                    缺省发送 1800000（task_1797616350988_28）：不再「缺省不发送」——
+                    MCP 侧缺省 600000，真实任务大概率超时误杀（今日两单实证：
+                    跑满 600s 被 SIGTERM / 排队时父会话取消避险）。
+                    显式给了就原样透传（用户值赢）；≤0 仍在派单前拒收。
 
 预算参数（仅 assign 生效；缺省不发送，保持公开默认）：
   --idle-timeout-ms   连续无输出判死阈值（毫秒），透传 MCP 的 idle_timeout_ms。
@@ -221,6 +228,11 @@ MAX_WAIT_TIMEOUT_MS = 60000
 # 预算参数上限（与 MCP 侧 task.ts 的 MAX_TASK_IDLE_TIMEOUT_MS / MAX_TASK_OUTPUT_EVENTS 对齐）。
 MAX_IDLE_TIMEOUT_MS = 3_600_000
 MAX_OUTPUT_EVENTS = 1_000_000
+# assign 缺省超时（task_1797616350988_28）：脚本缺省发送 timeout_ms=1800000，不再
+# 「缺省不发送」—— MCP 侧缺省 600000，真实任务大概率撞线被 SIGTERM 误杀（今日两单
+# 实证：task_1797614876281_11 跑满 600s 被杀 / task_1797615687484_18 排队时取消避险）。
+# 显式 --timeout-ms 仍原样透传（用户值赢）；1800000 与 MCP 侧 schema 建议值同一口径。
+DEFAULT_ASSIGN_TIMEOUT_MS = 1_800_000
 # 目标标题的码点上限（与 MCP 侧 task.ts 的 MAX_TASK_TITLE_LEN 对齐）。
 MAX_TITLE_CODE_POINTS = 80
 # 编组任务 id 的码点上限（脚本侧本地门禁；MCP 侧另有 mission_not_found 存在性校验）。
@@ -2223,7 +2235,11 @@ def parser() -> argparse.ArgumentParser:
                          "可重复，每出现一次原样追加一条（顺序保持、不去重不改写）；"
                          "缺省不追加 —— 发给 MCP 的请求体与既有公开默认行为逐字一致；"
                          "纪律一句话：定向门禁必含改动域同层 __tests__ 契约文件")
-    ap.add_argument("--timeout-ms", type=int, help="可选：透传任务每轮 CLI 超时 timeout_ms")
+    ap.add_argument("--timeout-ms", type=int,
+                    help="可选：透传任务每轮 CLI 超时 timeout_ms（毫秒）；"
+                         "缺省发送 1800000 —— MCP 侧缺省 600000，真实任务大概率超时误杀"
+                         "（跑满 600s 被 SIGTERM / 排队时父会话取消避险）；"
+                         "显式给了原样透传（用户值赢）")
     ap.add_argument("--idle-timeout-ms", type=budget_int, metavar="MS",
                     help="可选：透传 idle_timeout_ms（连续无输出判死阈值，毫秒）；"
                          "缺省不发送（公开默认 null = 不启用判死）；"
@@ -2517,8 +2533,11 @@ def main(argv: list[str] | None = None) -> int:
                                         *a.extra_verify_glob]
     if a.idempotency_key:
         args["idempotencyKey"] = a.idempotency_key
-    if a.timeout_ms is not None:
-        args["timeout_ms"] = a.timeout_ms
+    # 任务超时（task_1797616350988_28）：显式给了 --timeout-ms 原样透传（用户值赢）；
+    # 没给就缺省发送 1800000 —— 不再「缺省不发送」让 MCP 侧 600000 缺省生效
+    # （今日两单实证：漏传 ⇒ 真实任务大概率超时误杀）。
+    args["timeout_ms"] = (a.timeout_ms if a.timeout_ms is not None
+                          else DEFAULT_ASSIGN_TIMEOUT_MS)
     # 预算参数：只在调用方显式提供时透传（snake_case 原样交给 MCP），
     # 缺省不发送 —— 保持公开默认 idle_timeout_ms=null / max_output_events=null。
     # 0 也原样透传：MCP 负责把 0 展开成推荐默认，脚本不自行展开。

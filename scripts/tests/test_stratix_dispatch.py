@@ -468,6 +468,45 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("180000", help_text)
         self.assertIn("缺省不发送", help_text)
 
+    # ── task_1797616350988_28：assign 超时缺省带足（缺省发送 timeout_ms=1800000）──
+
+    def test_assign_sends_default_timeout_1800000_when_flag_omitted(self):
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1", "timeout_ms": 1800000})
+
+        code, stdout, _ = self.run_main(self.assign_argv(), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        # 缺省**发送** 1800000（不再「缺省不发送」让 MCP 侧 600000 生效 ——
+        # task_1797614876281_11 跑满 600s 被 SIGTERM 误杀的同一坑）。
+        self.assertEqual(args["timeout_ms"], 1_800_000)
+        # 回执完整打印，实际生效值可读。
+        self.assertIn('"timeout_ms": 1800000', stdout)
+
+    def test_assign_passes_explicit_timeout_ms_verbatim(self):
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1", "timeout_ms": 600000})
+
+        code, _, _ = self.run_main(self.assign_argv("--timeout-ms", "600000"), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        # 显式值原样透传（用户值赢）：600000 本身也不被缺省值吞掉。
+        self.assertEqual(args["timeout_ms"], 600_000)
+
+    def test_timeout_help_documents_default_and_why(self):
+        help_text = dispatch.parser().format_help()
+        self.assertIn("--timeout-ms", help_text)
+        # help 同步说明「缺省发送 1800000」与「为何缺省 1800000」。
+        self.assertIn("缺省发送 1800000", help_text)
+        self.assertIn("超时误杀", help_text)
+        self.assertIn("600000", help_text)
+
     # ── task_269：assign 透传 title（目标标题）──
 
     def test_assign_passes_trimmed_title_verbatim(self):
