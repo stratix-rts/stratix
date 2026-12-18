@@ -23,6 +23,10 @@ import {
   type TeamPlanService,
   type EvalOptimizeStartInput,
   type WorldSyncMessage,
+  type UnmergedDeliveriesRequest,
+  filterByExcludedTaskIds,
+  UNMERGED_DELIVERIES_DEFAULT_LIMIT,
+  UNMERGED_DELIVERIES_MAX_LIMIT,
 } from '@stratix/contracts';
 
 describe('@stratix/contracts 冒烟面', () => {
@@ -90,8 +94,7 @@ describe('@stratix/contracts 冒烟面', () => {
     });
   });
 
-  describe('类型面可赋值性（编译期契约）', () => {
-    it('TaskResultService / TeamPlanService / EvalOptimizeStartInput 形状可用', () => {
+  describe('类型面可赋值性（编译期契约）', () => {    it('TaskResultService / TeamPlanService / EvalOptimizeStartInput 形状可用', () => {
       const service: Pick<TaskResultService, 'get'> = { get: async () => null };
       const input: EvalOptimizeStartInput = {
         taskId: 't1',
@@ -105,6 +108,43 @@ describe('@stratix/contracts 冒烟面', () => {
       expect(service).toBeDefined();
       expect(planService).toBeDefined();
       expect(input.taskId).toBe('t1');
+    });
+  });
+
+  describe('rest-dto/unmerged-deliveries（未并回交付清单的请求契约与处置过滤）', () => {
+    it('分页常量：缺省 50、上限 200', () => {
+      expect(UNMERGED_DELIVERIES_DEFAULT_LIMIT).toBe(50);
+      expect(UNMERGED_DELIVERIES_MAX_LIMIT).toBe(200);
+    });
+
+    it('请求形状：excluded_task_ids 是可选的字符串数组（不带键 = 现状）', () => {
+      const plain: UnmergedDeliveriesRequest = { instance_id: 'project-a', limit: 10 };
+      expect(plain.excluded_task_ids).toBeUndefined();
+      const filtered: UnmergedDeliveriesRequest = {
+        instance_id: 'project-a',
+        excluded_task_ids: ['task-a', 'task-b'],
+      };
+      expect(filtered.excluded_task_ids).toEqual(['task-a', 'task-b']);
+    });
+
+    it('处置过滤：被点名的条目整条不进清单，排除条数如实报；空数组 / 不带键 = 不过滤', () => {
+      const entries = [{ task_id: 'task-a' }, { task_id: 'task-b' }];
+
+      const filtered = filterByExcludedTaskIds(entries, ['task-a']);
+      expect(filtered.kept.map((entry) => entry.task_id)).toEqual(['task-b']);
+      expect(filtered.excludedCount).toBe(1);
+
+      // 空数组 = 不带键（不过滤，且不改条目顺序）。
+      const empty = filterByExcludedTaskIds(entries, []);
+      expect(empty.kept.map((entry) => entry.task_id)).toEqual(['task-a', 'task-b']);
+      expect(empty.excludedCount).toBe(0);
+
+      const absent = filterByExcludedTaskIds(entries, undefined);
+      expect(absent.kept).toBe(entries);
+      expect(absent.excludedCount).toBe(0);
+
+      // 重复的任务号只算一次（集合匹配，不按出现次数计）。
+      expect(filterByExcludedTaskIds(entries, ['task-a', 'task-a']).excludedCount).toBe(1);
     });
   });
 });
