@@ -4,12 +4,15 @@ import { Router, type Request, type Response } from 'express';
 
 import {
   evalOptimizeApprovalRejectionOf,
-  type EvalOptimizeDriverDecision,
-  type EvalOptimizeLoopService,
-  type EvalOptimizeStartInput,
 } from '../../../app/services/eval-optimize-loop';
-import type { TaskResultListFilter, TaskResultService } from '../../../app/services/task-result';
-import type { EvalOptimizeWorkerContext } from '../../../app/services/worker-context';
+// M1-a：契约类型改从 @stratix/contracts 读（拷贝语义副本）；运行时函数仍走 app 路径。
+import type {
+  EvalOptimizeDriverDecision,
+  EvalOptimizeLoopService,
+  EvalOptimizeStartInput,
+} from '@stratix/contracts';
+import type { TaskResultListFilter, TaskResultService } from '@stratix/contracts';
+import type { EvalOptimizeWorkerContext } from '@stratix/contracts';
 import {
   parseWorkerContextRequest,
   type WorkerContextHydrator,

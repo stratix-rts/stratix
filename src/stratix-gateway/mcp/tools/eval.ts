@@ -20,9 +20,9 @@ import type { ToolSpec } from '../types';
 import { optionalEnum, optionalInteger, optionalString, requireString } from '../args';
 import {
   evalOptimizeApprovalRejectionOf,
-  type EvalOptimizeDriverDecision,
-  type EvalOptimizeLoopState,
 } from '../../../app/services/eval-optimize-loop';
+// M1-a：契约类型改从 @stratix/contracts 读；跨进程识别函数（字段落 shape，不依赖 instanceof）仍走 app。
+import type { EvalOptimizeDriverDecision, EvalOptimizeLoopState } from '@stratix/contracts';
 
 /** 四种裁决（与 HTTP 口 / service 的 decision 词表一致）。 */
 const DECISIONS = ['continue', 'rework', 'abort', 'approve_merge'] as const;
