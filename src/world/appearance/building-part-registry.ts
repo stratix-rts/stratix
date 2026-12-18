@@ -17,7 +17,15 @@
  *   变体（variant）= **设施类型**（图书馆 / 机房 / 实验室 / 画室 / 广场 / 仓库）→ 决定**几何**；
  *   配方（recipe）= **部件组合**（这一层用哪些部件）→ 决定**长相**；
  *   种子（seed）  = 确定性随机 → 决定**细节**（测量桩、屋檐齿数、天线高度…）。
+ *
+ * ★ 植被与地面 tile（@since task_1797628041597_1，LPC 环境③）：
+ *   地面 tile（草地 / 土路 / 石板 / 水岸）与植被（圆润树冠乔木 / 草丛花簇）
+ *   **不另立一套合成器** —— 它们就是本目录里的部件（配方每层挑的那些东西），
+ *   生成逻辑在 scenery-generators.ts；owner 2026-12-15 §二十九「配色补充·范围扩展」
+ *   的落地位置写的就是「建筑合成器配方体系扩展植被与地面 tile 生成器」。
  */
+
+import { SCENERY_PARTS } from './scenery-generators';
 
 /**
  * 建筑层键（六层）。
@@ -365,6 +373,10 @@ export interface BuildingPart {
  *
  * why 部件与层分开：层是「叠放次序 + 可见性」，部件是「画什么」——
  *   配方（recipe）就是「每层挑哪些部件」的清单，于是「变体 × 配方」两组正交轴才咬得上。
+ *
+ * ★ 尾部并入植被与地面 tile 部件（scenery-generators.ts）：
+ *   同一份目录 = 同一份配方参数化面 —— 地面 tile 挂 `base`（地块台面），
+ *   植被挂 `accessory`（压在基座与墙体之上，俯视里树在前），**不新增层**。
  */
 export const BUILDING_PARTS: readonly BuildingPart[] = Object.freeze([
   {
@@ -584,6 +596,10 @@ export const BUILDING_PARTS: readonly BuildingPart[] = Object.freeze([
       return ops;
     },
   },
+  // —— 植被与地面 tile（LPC 环境③ · task_1797628041597_1）——
+  // 生成逻辑在 scenery-generators.ts；这里只把它们**并进既有部件目录** ——
+  // 配方体系里「每层挑哪些部件」的清单因此多出地面与植被两族。
+  ...SCENERY_PARTS,
 ]);
 
 /** 部件 id → 部件。 */

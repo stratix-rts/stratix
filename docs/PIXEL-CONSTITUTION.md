@@ -1,6 +1,7 @@
 # 像素宪法（Pixel Constitution）—— 战场像素渲染的成文法
 
-> **状态**：v3（2026-12-17，task_1797470972526_41 按 owner 2026-12-15 拍板口径收敛画风五纪律，
+> **状态**：v3.1（2026-12-19，task_1797628041597_1「LPC 环境③」条款十补落地锚点；
+> v3 于 2026-12-17 由 task_1797470972526_41 按 owner 2026-12-15 拍板口径收敛画风五纪律，
 > 增条款十四「已作废与只记方向」；v2 于 2026-12-16 由 task_1797423991219_21 增「画风五纪律」条款九~十三；
 > v1 于 2026-12-14 由 task_1797262065908_56 落仓）
 > **性质**：规范文档 —— 条款的机器可执行形态在 core 常量模块；world 侧门面在
@@ -182,6 +183,10 @@ src/core/theme/visual-spec.ts:47-55；world 侧只许**引用 + 换算**（门�
 
 - 规格常量：`TILE_SPEC`（baseTilePx / subTilePx / autotileSheetPx / buildingFootprintTiles /
   edgeMarginTiles）—— src/core/theme/pixel-palette.ts。
+- **已有落地锚点**（task_1797628041597_1「LPC 环境③」）：地面 tile 生成器把 3×3 个 16px tile
+  铺成一张 48px 地面（tile 内结构碎格 = 8px），接在**建筑合成器的配方体系**里
+  —— src/world/appearance/scenery-generators.ts；
+  机检见 src/world/appearance/__tests__/scenery-generators.test.ts。
 
 ### 条款十一：剪影优先 —— 角色 16~32px 轮廓可读
 
@@ -278,6 +283,7 @@ src/core/theme/pixel-constitution.ts）：
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| v3.1 | 2026-12-19 | 条款十补「已有落地锚点」一行：地面 tile 生成器（3×3 个 16px tile = 48px，碎格 8px）接在建筑合成器的配方体系里（task_1797628041597_1「LPC 环境③」） |
 | v3 | 2026-12-17 | 按 owner 2026-12-15 拍板口径收敛画风五纪律（剪影 16~32px / walk 4-6 · idle 2-4 档位 /
        导入铁律加「关 Mipmap」）；增条款十四（240×160 锚定作废 · 伪 3D sprite stacking 只记方向）与违宪示例 14~16；
        互链入库前过检清单与开源调研清单（task_1797470972526_41） |
