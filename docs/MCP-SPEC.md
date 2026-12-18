@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.79）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.80）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -4517,6 +4517,31 @@ master 或整轮回滚 —— 每条都拖慢 git 的 worktree 枚举 / gc / sta
 本节的回收按「终态 + 信封被读走」删盘**并**按「是否已合并进 base」决定删不删分支。两者共用同一把
 删盘形状尺（`managedWorkspaceDirectory`）与同一份保留期配置。
 
+**gateway 产品路径的调度参数（配置面 · @since task_1797613105450_7）**：上面那个回收入口是
+app 层服务 + CLI（运维手动跑）；gateway **产品路径**那条（开机跑一次 + 周期清扫，判据在
+`src/stratix-gateway/service/retained-workspace-reclaim.ts`）的调度参数由组合根
+（`src/stratix-gateway/index.ts`）在 boot 时传下去：
+
+| 配置键（`GatewayServiceOptions.retainedWorkspaceReclaim`） | 含义 | 缺省 |
+|---|---|---|
+| `enabled` | 完全不跑回收（嵌入式 / 单测用） | 跑（开机一轮 + 周期清扫） |
+| `intervalMs` | 清扫周期（毫秒）；`0` = 只在开机跑一次 | 30 分钟 |
+| `graceMs` | 静默期（收尾后多久才回收） | 30 分钟 |
+| `limit` | 单轮回收上限 | 200 |
+| `dryRun` | 只列清单不删（排障用） | 真删 |
+| `honorExplicitRetain` | 是否认「显式 `retain` ⇒ 永不动」 | 认（true） |
+
+- **缺省零变化**：不配置 ⇒ 组合根**一个键都不传给 boot** ⇒ 行为与现状逐字一致
+  （`boot.ts` 的选项块早已存在，此前是「谁都不传」⇒ 开关在真机上是死代码 ——
+  `reports/ops/workspace-reclaim-stall.md` §4 修法②；本条把它接上）。
+- **运维口径开关**：`honorExplicitRetain: false` ⇒ 显式 `retain` 的工作区也进回收考察
+  （存量批量清理用）。**只接线不启用** —— 何时真跑属 owner 拍板后的运维动作。
+- **环境变量后备**：`STRATIX_RECLAIM_HONOR_EXPLICIT_RETAIN`（`0/false/no/off` = 关）——
+  真机是 systemd 用户级服务，组合根的显式入参没人传，只有环境变量能让部署方够到这个开关。
+  显式入参优先于环境变量；认不出来的值按「没配置」处理（不猜、不改生产口径）。
+- 翻译与接线的实现：`src/stratix-gateway/service/retained-workspace-reclaim-config.ts`
+  （纯函数，判据本体与 boot 选项定义一字未动）。
+
 ---
 
 ## 4. 扩展规范
@@ -4950,6 +4975,7 @@ tool_count 恒等注册表件数（76）、结果面唯一性（result 动词只
 
 | 版本 | 日期 | 变更 | 兼容性 |
 | --- | --- | --- | --- |
+| v1.80 | 2026-12-19 | **保留工作区回收调度参数接入组合根（§3.5 补配置面 · tools/list 七十六件不变）**（task_1797613105450_7 · 回收停摆修复②）：`boot.ts` 早有 `retainedWorkspaceReclaim.honorExplicitRetain` 选项，但组装根 `src/stratix-gateway/index.ts` **从不传**这个配置块 ⇒ 该开关在真机上是死代码（`reports/ops/workspace-reclaim-stall.md` §4 修法②）。现把配置面接上：`GatewayServiceOptions.retainedWorkspaceReclaim`（`enabled` / `intervalMs` / `graceMs` / `limit` / `dryRun` / `honorExplicitRetain`）经新模块 `src/stratix-gateway/service/retained-workspace-reclaim-config.ts` 翻译成 boot 参数块传下去；缺省（不配置 / 环境变量没设）⇒ **一个键都不传** ⇒ boot 走既有缺省、行为与现状逐字一致；环境变量后备 `STRATIX_RECLAIM_HONOR_EXPLICIT_RETAIN`（运维口径开关；显式入参优先；认不出来的值按「没配置」处理并留告警） | ✅ 纯增量：工具面零变更（七十六件工具的名字 / 入参 / 语义 / 返回形状全不变；未新增错误码 / HudCommand）；判据本体与 `boot.ts` 选项定义**一字未动**（本单只接线）；⚠️ 行为变更一处（**须显式配置才发生**）：`honorExplicitRetain=false` ⇒ 显式 `retain` 的工作区也进回收考察 —— 本单只接线不启用，批量清理属 owner 拍板后的运维动作；缺省行为与现状逐字一致；守卫新增 `src/stratix-gateway/service/__tests__/retained-workspace-reclaim-config.test.ts` 11 例（配置 false ⇒ 判据真收到 false 的真链路钉 / 缺省零变化钉 / 组合根接线钉）；报告见 `reports/weak-model/task_1797613105450_7.md` |
 | v1.79 | 2026-12-18 | **MCP 入参拼写归一（camel 广播 + 双拼写收 · §2.0.1 改写 · tools/list 七十六件不变）**（task_1797576437869_4）：**广播面不变、解析面收下划线拼写**。事故（2026-12-18 部署 859ae7b2 之后派单链阻断）：对外广播的 schema 由契约包 TS 类型驱动、键名是驼峰（`missionId` / `timeoutMs`），而 `scripts/stratix-dispatch.py` 实发的是下划线拼写（`mission_id` / `timeout_ms` / `workspace.base_ref`）—— `additionalProperties:false` 的运行期 schema 门照旧拒收下划线拼写 ⇒ 派单请求被 `invalid_arguments` 拒在受理之前（"参数 mission_id 不是已知字段"）。两种口径都不是错（驼峰是对外契约、下划线是脚本层既成事实）⇒ **协议边界上收两种拼写**是唯一不改动任一侧既有代码的收法：广播仍只驼峰（契约类型口径不变、`tools/list` 一字未改），脚本层一个字不动（不把 snake 改回 camel）。① **归一层**（新文件 `src/stratix-gateway/mcp/arg-spelling.ts`）：在统一 schema 门**之前**把下划线键归一成驼峰；归一表**从已声明的驼峰键推出来**（`snake(已声明键)`），不是猜的 —— 表外的键（`mission_ids` / `missionID` / `allowedpaths`）原样透传，由门照旧回 `invalid_arguments`（"不静默忽略、不猜、不兜底"这条铁律不变）；逐层递归（嵌套对象与数组元素同款，`workspace.base_ref` 这类一并归一）；一处覆盖全部契约驱动工具，不逐工具打补丁。② **两拼写同时给 ⇒ 取驼峰并回执留痕**：取驼峰（与广播 schema 同一口径），回执载荷带 `argument_spelling` 键（`status=resolved` + 逐条 `conflicts`：驼峰键 / 下划线键 / 参数路径 / `chosen=camel`）—— 静默取一个 = 调用方以为自己改的那份生效了。③ **守卫用例**（新文件 `src/stratix-gateway/mcp/__tests__/arg-spelling.test.ts`）钉三方一致：schema 广播键 ⇄ 归一后实现收键 ⇄ `scripts/stratix-dispatch.py` 实发键（snake）—— 三件代表工具 `stratix_mission_status`（`mission_id` / `missionId`）、`stratix_task_assign`（`allowedPaths` / `allowed_paths` 双写）、`stratix_unmerged_deliveries`（`excludedTaskIds` / `excluded_task_ids`）；脚本侧**真跑一遍**取实发键（抄一份就变成"用断言验证断言"），逐键断言落在广播键或其下划线别名里。④ **广播面仍只有驼峰**：逐工具钉住"广播 schema 里下划线拼写一个都不许剩"与"不同时出现某驼峰键与它的下划线写法"（撞名会让归一表歧义）两条不变量 | ⚠️ **行为变更（放宽拼写面）**：此前按旧拼写发一次会**看得见失败**（`invalid_arguments`），现在**照收**并归一后进实现（`mission_id` = `missionId`）；⚠️ **真未知字段仍拒收**（`mission_ids` / `missionID` / `allowedpaths` 等表外键一律 `invalid_arguments`，零副作用不变）；⚠️ **两拼写同时给时回执多一个 `argument_spelling` 键**（此前无此键 —— 逐字比对回执形状的调用方需同步）；⚠️ **既有断言跟着改**：`stratix_task_assign` / `stratix_unmerged_deliveries` / `stratix_worker_profile_set` 三处"下划线拼写被拒"的旧用例改为"下划线拼写被归一接受"（旧用例钉的正是本单要改的那条契约）；⚠️ **未新增错误码**（复用 `invalid_arguments`，全在附录 A 总表内）；**tools/list 七十六件、注册序、错误码总表均未动**；不改任何工具的业务语义与实现逻辑；`scripts/stratix-dispatch.py` **一个字未动** |
 | v1.78 | 2026-12-17 | **派单前验收命令输出副作用预检（§2.2 补边界 · tools/list 七十六件不变）**（task_1797515427097_81 · mission_1797506992990_50）：派单预检此前只管 `brief.deliverables` 的交付路径，**看不见验收命令自己往哪儿写** —— 实证 `task_1797504576321_19`：worker 按合同跑 `scripts/check-python-selftests.mjs`，该脚本自身往仓内 `reports/release-acceptance/` 落 10 份取证文件（md + json）；合同 `allowedPaths` 未含该根 ⇒ `write_scope_violation` ⇒ 任务 failed、编组 `mission_1797503725679_13` 连坐 cancelled（整轮白跑约 18 分钟）；预检 A / B 全绿放行 = fail-open 盲区。现按**分型**判（判据只有一份：`src/stratix-gateway/mcp/tools/verification-output-scope.ts`；脚本层 `scripts/stratix-dispatch.py` 同名判定与文案**逐字同源**，跨层守卫逐字比对两层输出）：① **显式输出路径**（`explicit_output`：命令用 `--out` / `--json` 把仓内路径写死成输出、且该路径不在 `allowedPaths` 内 ⇒ 落点写在命令文本里，判得了）⇒ `invalid_arguments` **零副作用**拒派（不建单、不建工作区、不占角色、不起 CLI），`details.reason=verification_output_scope_violation`、`details.findings` 逐条点名；② **已知检查脚本的缺省报告根**（`default_root`：命令触发的脚本其仓内报告输出根不在 `allowedPaths` 内 —— 起步映射 `scripts/check-python-selftests.mjs` ⇒ `reports/release-acceptance`，别名 `verify:python-selftests`）⇒ **警告放行**（脚本落点随 `STRATIX_DATA_DIR` 与参数变，预检判不准它会不会真写进仓 —— 宁少支持、不误杀），`console.warn` 留痕 + 回执带 `verification_output_scope` 键（`status=warned` / `findings` / `warning` 原文），零命中时**连键都不带**；识别不出已知脚本 ⇒ 零命中（放行，不误伤既有合同）。与相邻交付（`task_1797514271846_72` 占位路径前缀归口校验）**互补不重写**：那条管 brief 占位路径骗过预检，这条管验收命令自身的输出副作用，共用同一把覆盖尺（`isPathPrefix` / `_path_covers`，尾缀 glob 折叠口径一致） | ⚠️ **行为变更一处（收紧）**：验收命令显式把仓内路径写成输出、而该路径不在 `allowedPaths` 内 ⇒ 零副作用拒派（此前照派，交付时 G2 判 `write_scope_violation`）；✅ 纯增量：缺省报告根只警告、不拦派（fail-open），回执新增**可选**键 `verification_output_scope`（零命中时连键都不带，既有回执形状逐字未变）；⚠️ 未新增工具（tools/list 七十六件不变）/ 错误码（复用 `invalid_arguments`）/ HudCommand；G2 交付审计（`auditTaskWriteScope`）的事后裁决语义一字不动；脚本层预检位置在本地校验入口（discover / driver_claim 之前）⇒ 拒派路径零副作用；守卫新增 `src/stratix-gateway/mcp/tools/__tests__/task-verification-output-scope.test.ts` 24 例（纯函数向量 13 + 跨层逐字同源 1 + 工具层 5 + 脚本层 3 + 其余守卫 2）与 `scripts/tests/test_stratix_dispatch_verification_output_scope.py` 11 例；报告见 `reports/weak-model/task_1797515427097_81.md` |
 | v1.77 | 2026-12-17 | **写范围尾缀通配口径钉进契约（§2.2 补边界 / schema description 对齐 · tools/list 七十六件不变）**（task_1797458489606_9 · 2026-12-17 派单误拒事故 R2）：预检判定层 `isPathPrefix`（`src/stratix-gateway/mcp/tools/deliverable-intent.ts`）此前只做字面路径段前缀比，写范围条目里的尾缀 glob（如 allowedPaths=`reports/**`）被当成字面目录名 ⇒ `reports/weak-model/x.md` 被误判「未被 allowedPaths 覆盖」零副作用拒派。现判定层对**尾缀 glob 条目**折叠为等价裸目录前缀（`dir/**` ⇔ `dir`、`dir**` ⇔ `dir`、裸 `**` ⇔ 仓根全仓），其余通配形态（`reports/*`、段中间 `**`、`*.md`）保持字面 —— 不做完整 glob 引擎，宁少支持、不静默错配；三处消费点（交付路径预检 `findUncoveredWritePaths`、续 WIP 交集 `wipContractIntersection`、写范围自洽预检 `findScopeConsistencyConflict`，均在 `task.ts`）共享这一份判定自动同效。归一层（`normalizeTaskContractPath`）早已把尾缀 `dir/**` 展开为 `dir` 且拒收其它含 `*` / `?` 形态，assign 主链上判定层拿到的是归一后的合同 ⇒ 判定层折叠是**纵深防御**（裸直连 isPathPrefix 的调用方与未来入口不再踩同一坑），契约口径两层自此同尺并写进 §2.2 边界段与 §2.1 schema description；G2 交付审计（`auditTaskWriteScope`）语义逐字不变 | ✅ 纯放宽一处：尾缀 glob 条目不再被判定层按字面误判（真实误拒样例 `reports/**` 覆盖 `reports/weak-model/x.md` 已守卫钉死）；既有七十六件工具的名字、入参、语义与缺省行为逐字未变；裸前缀路径段边界（`reports` 不压 `reports-x/a.md`）回归钉死不回退；⚠️ 未新增工具 / 错误码 / HudCommand；forbidden 侧共享同一份判定同语义生效（G2 审计侧 forbidden `dir/**` 归一同尺）；守卫在 `task-deliverable-intent-preflight.test.ts` 新增 12 例（纯函数层 7 钉 + 工具层 5 钉）；已知分叉：`scripts/stratix-dispatch.py` 的本地预检仍按字面比（脚本层不在本单写范围，见报告 `reports/weak-model/task_1797458489606_9.md`） |
