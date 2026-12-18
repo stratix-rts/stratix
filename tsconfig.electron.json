@@ -22,7 +22,10 @@
     "baseUrl": ".",
     "paths": {
       "@/*": ["src/*"],
-      "@stratix-core/*": ["src/stratix-core/*"]
+      "@stratix-core/*": ["src/stratix-core/*"],
+      // M1-a 契约包：源码口径（与根 tsconfig、jest moduleNameMapper 同源）。
+      // why 本文件是独立配置（不 extends 根 tsconfig）⇒ 契约包别名必须在这里再写一遍。
+      "@stratix/contracts": ["packages/contracts/src/index.ts"]
     },
     "noEmitOnError": false
   },

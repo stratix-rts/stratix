@@ -311,6 +311,12 @@ export default defineConfig(async () => {
         '@stratix-gateway': resolve(__dirname, 'src/stratix-gateway'),
         '@stratix-data-store': resolve(__dirname, 'src/stratix-data-store'),
         '@stratix-openclaw-adapter': resolve(__dirname, 'src/stratix-openclaw-adapter'),
+        // M1-a 契约包（@stratix/contracts）：**源码**口径。
+        // why 要显式别名：契约面搬进 packages/contracts/src/ 后，src/core/types.ts 等消费面
+        //   用包名 import —— vite 的解析器只认 node_modules 与这里的 alias，
+        //   没有这条别名则前端 dev server / build 直接「Failed to resolve import」。
+        //   口径与 jest 的 moduleNameMapper、根 tsconfig 的 paths 同源（都指向源码，不依赖 dist 构建产物）。
+        '@stratix/contracts': resolve(__dirname, 'packages/contracts/src/index.ts'),
         // pixelfx 运行时别名（@since v3.3，task_162 建立；task_191 / AP-01 改为**仓内 vendor**）：
         //   代码路由特效的 dev 入口需要直接 import pixelfx 库（MIT、零依赖）。
         // why 是别名而不是 file: 依赖：`file:` 会进 package.json 的 dependencies →

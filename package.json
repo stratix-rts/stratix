@@ -26,7 +26,7 @@
     "build:backend": "npm run build:task-engine && tsc && tsc-alias",
     "build:frontend": "npm run build:task-engine && vite build",
     "analyze": "ANALYZE=true npm run build:frontend",
-    "typecheck": "npm run build:task-engine && tsc --noEmit",
+    "typecheck": "npm run build:task-engine && tsc -p tsconfig.typecheck.json --noEmit",
     "typecheck:app": "npm run build:task-engine && tsc -p tsconfig.app.json --noEmit",
     "lint": "NODE_OPTIONS='--max-old-space-size=4096' eslint --cache --max-warnings 200 src",
     "lint:staged": "eslint --cache --max-warnings 200",
