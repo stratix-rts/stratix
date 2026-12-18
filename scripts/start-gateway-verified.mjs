@@ -22,10 +22,15 @@
  *      `[start:verified] node 版本对账： vX.Y.Z ✓ engines`。它排在所有构建/门禁之前 ——
  *      版本不对时构建链与后续门的绿不可信（实证：fs.rmSync 软链语义在 23 与 24 上不同，
  *      同一验证套件 24 全绿、23 红），先灭掉「验证结论依赖运行 node 大版本」这类漂移。
- *   ⑥ spawn node dist/stratix-gateway/index.js（stdio / 环境变量 / 信号透传，argv 原样续接）
+ *   ⑥ node scripts/check-no-src-artifacts.mjs   src 树产物守卫（task_1797602999508_1）：
+ *      扫 packages 各包 src/ 与根 src/ 下的 *.js / *.d.ts（口径：*.d.ts 一律算产物；*.js 与
+ *      同名 .ts/.tsx 并存或缺位即算产物），发现即非零退出并逐条点名文件路径（实证
+ *      2026-12-18：tsc outDir 误指 packages/contracts/src 树混入 20 个产物，rollup 先命中
+ *      陈旧 bus.js ⇒ build:frontend 红 ⇒ restart.sh 仅告警、WEB 面静默沿用旧 dist 两小时）。
+ *   ⑦ spawn node dist/stratix-gateway/index.js（stdio / 环境变量 / 信号透传，argv 原样续接）
  *
- * 六道门总序：⓪ node 版本对账 → ① 构建 → ② 指纹 → ③ python 自测 → ④ dist 新鲜度 →
- * ⑤ 软链族 → ⑥ spawn。
+ * 七道门总序：⓪ node 版本对账 → ① 构建 → ② 指纹 → ③ python 自测 → ④ dist 新鲜度 →
+ * ⑤ 软链族 → ⑥ src 树产物守卫 → ⑦ spawn。
  *
  * task_1797549487579_12（启动链去壳，mission_1797549465200_22）：⑥ 从「tsx 直跑
  * src/stratix-gateway/index.ts」切到「node 直跑 dist」。收益：进程树里不再有 tsx loader
@@ -491,7 +496,7 @@ runStep(
 );
 // ④ 网关 dist 新鲜度门（task_1797577352866_6 判定口径 / task_1797600251329_24 失败处置）：
 //    stale ⇒ 自动 npm run build:backend 重编一次并复检，仍 stale 才拒启；连续 3 次 stale
-//    拒启后熔断不再自动重编（防 transient 单元重启循环反复 build）。门④/门⑤ 排在
+//    拒启后熔断不再自动重编（防 transient 单元重启循环反复 build）。门④/门⑤/门⑥ 排在
 //    --gates-only 出口之前，于是「只跑门禁」的演练与真启动看到的是同一批判定。
 runGatewayFreshnessGate({ selfHeal: !gatesOnly });
 // ⑤ node_modules/@stratix 软链族门（task_1797577352866_6）：缺软链 ⇒ 拒启，
@@ -505,11 +510,46 @@ runGate(
   'node_modules/@stratix 软链族不全，不得起服务；按上面逐条 ln -sfn 修法补齐后再启动，中止。'
 );
 
+// ⑥ src 树产物守卫（task_1797602999508_1）：src 树混入 *.js / *.d.ts 构建产物 ⇒ 拒启。
+//    排在门⑤之后、spawn 之前；判定逻辑与豁免清单都在守卫脚本里，这里照 runGate 模式接线。
+runGate(
+  '⑥ src 树产物守卫',
+  {
+    label: 'node scripts/check-no-src-artifacts.mjs（扫 packages/*/src 与 src 下的 *.js / *.d.ts）',
+    run: () => {
+      const result = spawnSync(
+        process.execPath,
+        [path.join(root, 'scripts', 'check-no-src-artifacts.mjs')],
+        { cwd: root, encoding: 'utf8' }
+      );
+      if (result.status !== 0 || result.error) {
+        // 守卫自身的 stderr（逐条点名的产物清单）必须透传 —— 管道捕获不转发就没人看得见。
+        if (result.stderr) process.stderr.write(result.stderr);
+        const reason = result.error
+          ? `守卫脚本无法执行：${result.error.message}`
+          : `守卫红（exit=${result.status}），产物逐条见上方 [check-no-src-artifacts] 输出`;
+        return {
+          ok: false,
+          reason,
+          fixes: [
+            '按 [check-no-src-artifacts] 逐条点名的产物清掉（先查 tsc outDir 是否误指 src 树），例如 git clean -f packages/contracts/src',
+          ],
+        };
+      }
+      return {
+        ok: true,
+        detail: (result.stdout ?? '').trim().split('\n')[0] || 'src 树无 *.js / *.d.ts 产物混入',
+      };
+    },
+  },
+  'src 树混入构建产物（rollup 会先命中陈旧 *.js ⇒ 构建红、WEB 面静默沿用旧 dist），不得起服务，中止。'
+);
+
 console.log(
-  '[start:verified] node 版本对账 + 构建指纹核实 + python 自测 + 网关 dist 新鲜度 + @stratix 软链族通过，启动 gateway…'
+  '[start:verified] node 版本对账 + 构建指纹核实 + python 自测 + 网关 dist 新鲜度 + @stratix 软链族 + src 树产物守卫通过，启动 gateway…'
 );
 // `--gates-only`：只跑门禁不起服务（发版前自检 / 取证演练用）。它**不能让红变绿** ——
-// 六道门照样跑、照样非零退出，只是跑完不 spawn 服务（门④ 在此模式下也只判不自愈）。
+// 七道门照样跑、照样非零退出，只是跑完不 spawn 服务（门④ 在此模式下也只判不自愈）。
 const passThrough = argv.filter((arg) => arg !== '--gates-only');
 if (gatesOnly) {
   console.log('[start:verified] --gates-only：门禁全绿，按要求不起服务。');
