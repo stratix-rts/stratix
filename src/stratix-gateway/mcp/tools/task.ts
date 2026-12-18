@@ -1654,6 +1654,83 @@ function formatGitignoreConflictWarning(
   return lines.join('\n');
 }
 
+/**
+ * 交付物 × .gitignore 的冲突判定（**非阻断**：只警告，不拒派；@since task_1797613062251_3）。
+ *
+ * 口径：
+ *   - 判据只读**仓库真实规则**（复用 {@link runGitForIgnoreCheck} + `git check-ignore -v`，
+ *     cwd = `process.cwd()`）—— 不自己实现 gitignore 语义；
+ *   - 判的是**写语义**交付物条目（`splitDeliverablePaths(...).writePaths`，调用方切好传进来）——
+ *     读语义路径不是写落点，不判；
+ *   - 非取反规则命中 ⇒ 一条 finding（path / rule_source / rule_pattern，复用既有 finding 形状）；
+ *   - **判不了**（不在 git 仓 / git 不可用 / 超时）⇒ 空清单 ⇒ 静默放行；
+ *   - **去重两道**（实证 task_1797591970648_7：dist 48 文件 = 同一条 `dist/` 规则）：
+ *     ① 同 (path, rule) 只报一条；② path 等于或位于某条 `alreadyReported` 条目之下
+ *     （路径段前缀口径，与写范围门禁同一把尺）⇒ 不再重复报（既有 gitignore_conflict
+ *     已把风险说出去了，同一处不叠两层警告）。
+ *
+ * why 复用 allowedPaths 的 finding 形状：同一份 `gitignore_conflict` 键下两种来源共用一个
+ *   findings 形状，消费方（父会话 / 看板）不用分叉解析。
+ */
+function findDeliverableIgnoreConflicts(
+  writePaths: readonly string[],
+  cwd: string,
+  alreadyReported: readonly string[] = [],
+): GitignoreConflictFinding[] {
+  const entries = writePaths
+    .map((entry) => entry.trim().replace(/\/+$/, ''))
+    .filter((entry) => entry.length > 0);
+  if (entries.length === 0) return [];
+  const topLevel = runGitForIgnoreCheck(['rev-parse', '--show-toplevel'], cwd);
+  if (!topLevel || topLevel.code !== 0) return [];
+  const repoRoot = topLevel.stdout.trim();
+  if (repoRoot.length === 0) return [];
+  const check = runGitForIgnoreCheck(['check-ignore', '-v', '--', ...entries], repoRoot);
+  if (!check) return [];
+  const matches = parseIgnoreRuleMatches(check.stdout);
+  const findings: GitignoreConflictFinding[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    // ② 既有报告（allowedPaths 的 gitignore_conflicts）已盖住 ⇒ 不重复报。
+    if (alreadyReported.some((prefix) => isPathPrefix(prefix, entry))) continue;
+    const match = matches.get(entry);
+    if (!match || match.negated) continue;
+    // ① 同 (path, rule) 去重 —— check-ignore 不会重复回同一路径，但这道闸让
+    //    「同一规则、同一路径」在不同入口（分档 / 归一）下也只报一次。
+    const dedupeKey = `${entry}\n${match.source}\n${match.pattern}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    findings.push({
+      path: entry,
+      kind: 'entry_ignored',
+      rule_source: match.source,
+      rule_pattern: match.pattern,
+      probe: null,
+    });
+  }
+  return findings;
+}
+
+/** 交付物忽略冲突的警告文案（非阻断：警告放行，不拦派单；带上策略行的原文与出路）。 */
+function formatDeliverableIgnoreConflictWarning(
+  findings: readonly GitignoreConflictFinding[],
+): string {
+  const lines = [
+    '交付物与 .gitignore 冲突（警告放行，不拦派单）：brief.deliverables 的以下写落点命中仓库的 git 忽略规则 —— '
+      + 'worker 写出的文件可能无法入 git（实证 task_1797591970648_7：ply2d 的 dist 产物 48 个文件被根 '
+      + '.gitignore 的全局 dist/ 规则整目录拦截，交付门禁照收但产物永远进不了版本库）。',
+  ];
+  for (const finding of findings) {
+    lines.push(`  · deliverable「${finding.path}」→ 被忽略（规则 ${finding.rule_source} ${finding.rule_pattern}）`);
+  }
+  lines.push(
+    '出路（按序取一）：把交付落点改到不被忽略的位置；vendored 产物确需入库时先加作用域例外'
+    + '（在 .gitignore 对应规则之后加 `!<目录>/` 与 `!<目录>/**` 取反行）；临时文件改放 .stratix-scratch/ 或 /tmp；'
+    + '确需照旧请知悉风险后继续（本次仍照派）。',
+  );
+  return lines.join('\n');
+}
+
 export const taskAssignTool: ToolSpec = {
   name: 'stratix_task_assign',
   domain: 'task',
@@ -1854,6 +1931,11 @@ export const taskAssignTool: ToolSpec = {
     let characterId = requireString(args, 'character');
     const promptRaw = requireString(args, 'prompt');
     const missionId = optionalStringOrNull(args, 'mission_id') ?? null;
+    // 交付物 × .gitignore 预检（@since task_1797613062251_3）：收集与判定都在下面的
+    //   missionId 块内做（effectiveBrief 在那儿才就绪；拒派路径 throw ⇒ 走不到判定 ⇒ 零告警），
+    //   回执在下面消费 —— 不带 mission_id 时恒空 ⇒ 行为与旧版逐字一致。
+    let deliverableIgnoreConflicts: GitignoreConflictFinding[] = [];
+    let deliverableIgnoreWarning: string | null = null;
     const requestedTimeout = optionalInteger(args, 'timeout_ms', { min: 1000, max: MAX_TASK_TIMEOUT_MS });
     const requestedIdleTimeout = optionalInteger(args, 'idle_timeout_ms', {
       min: 0,
@@ -2229,6 +2311,20 @@ export const taskAssignTool: ToolSpec = {
             readDeliverables: [...scope.readPaths],
           },
         });
+      }
+      // 交付物 × .gitignore 预检（@since task_1797613062251_3）：**收集即判定** ——
+      //   写语义条目在这里就绪，写范围 × .gitignore 的冲突清单（上面已算好）当去重基准
+      //   （同处不叠两层警告）；非阻断：命中只告警，不拒派。
+      deliverableIgnoreConflicts = findDeliverableIgnoreConflicts(
+        [...scope.writePaths],
+        process.cwd(),
+        gitignoreConflicts.map((finding) => finding.path),
+      );
+      deliverableIgnoreWarning = deliverableIgnoreConflicts.length > 0
+        ? formatDeliverableIgnoreConflictWarning(deliverableIgnoreConflicts)
+        : null;
+      if (deliverableIgnoreWarning) {
+        console.warn(`[Stratix][gateway] ${deliverableIgnoreWarning}`);
       }
     }
 
@@ -2742,6 +2838,15 @@ export const taskAssignTool: ToolSpec = {
                 status: 'warned' as const,
                 findings: gitignoreConflicts,
                 warning: gitignoreConflictWarning,
+              },
+            }
+          : {}),
+        ...(deliverableIgnoreWarning
+          ? {
+              deliverable_ignore_conflict: {
+                status: 'warned' as const,
+                findings: deliverableIgnoreConflicts,
+                warning: deliverableIgnoreWarning,
               },
             }
           : {}),

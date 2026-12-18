@@ -94,6 +94,9 @@ import {
   type DshRunner,
 } from '../dsh-endpoint';
 import { ensureDshEndpointPatch } from '../dsh-endpoint-patch-node';
+import { type DshMcpClientConfig } from '../dsh-mcp-client';
+import { DSH_MCP_CLIENT_PATCH_FILE } from '../dsh-mcp-client';
+import { ensureDshMcpClientPatch } from '../dsh-mcp-client-patch-node';
 import { resolveDshGlobalNodeBinDir } from '../dsh-node-runtime';
 import {
   classifyRateLimitKind,
@@ -158,6 +161,15 @@ export interface DshAdapterOptions {
    *   模型由**进程级端点配置**决定，角色级模型绑定对 dsh 不生效（照旧走「模型绑定未生效」埋点）。
    */
   readonly dshModelEndpoint?: DshModelEndpoint;
+  /**
+   * MCP client 覆盖层配置（@since task_1797613062251_3，**进程级**配置）：配了就在模型端点层
+   * 之后**再推一段 `--patch`**（stratix-mcp-client.patch.yml），给 dsh runner 挂一个 stdio MCP server
+   * （工具注册成 `mcp__<serverName>__<tool>`）；缺省/未配 ⇒ 不推这一段（argv 与今天逐字节相同）。
+   *
+   * why 进程级同端点：同一面 `--patch` 启动器旗标，且 worker 用的工具面本来就该跟通道走
+   * （服务端 worker 面的可见集是 WORKER_MCP_TOOL_NAMES，与具体任务无关）。
+   */
+  readonly dshMcpClient?: DshMcpClientConfig;
   /**
    * 覆盖层文件的落点目录：缺省 `path.join(os.tmpdir(), 'stratix-dsh')`。
    * why 可配：service 侧把它落在 `<dataDir>/dsh`（跟着数据目录走，便于运维查看与清理）。
@@ -445,6 +457,11 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
       if (options.dshModelEndpoint) {
         args.push('--patch', path.join(patchDir, DSH_ENDPOINT_PATCH_FILE));
       }
+      // MCP client 覆盖层（@since task_1797613062251_3）：紧随端点层之后 —— `--patch` 可重复，
+      //   顺序固定为「端点在前、MCP 在后」；未配 ⇒ 不推这一段（argv 与今天逐字节相同）。
+      if (options.dshMcpClient) {
+        args.push('--patch', path.join(patchDir, DSH_MCP_CLIENT_PATCH_FILE));
+      }
       args.push('--json');
       // 会话 id 原样透传：dsh 的语义是「认领这个持久化 Session」（未知 id 是 dsh 自己的错）。
       const sessionId = spawnOptions.sessionId;
@@ -461,6 +478,12 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
       const endpoint = options.dshModelEndpoint;
       if (endpoint) {
         await ensureDshEndpointPatch({ patchDir, endpoint });
+      }
+      // MCP client 覆盖层（@since task_1797613062251_3）：落盘照端点层同一套语义（幂等 / 原子 / 0o644）；
+      //   失败 ⇒ runtime 报 error{code:'spawn_failed'}，绝不假成功。
+      const mcpClient = options.dshMcpClient;
+      if (mcpClient) {
+        await ensureDshMcpClientPatch({ patchDir, config: mcpClient });
       }
       const env = { ...(options.env ?? {}), ...(spawnOptions.env ?? {}) };
       // —— 凭据注入（@since task_1797532214727_9 · AGENT-COMPAT §8 P1-2）——

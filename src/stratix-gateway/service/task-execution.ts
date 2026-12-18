@@ -50,11 +50,14 @@ import {
   createNodeProcessFactory,
   createTransportFor,
   parseDshModelEndpoint,
+  parseDshMcpClient,
   parseDshRunner,
   DSH_MODEL_ENDPOINT_ENV_VAR,
+  DSH_MCP_CLIENT_ENV_VAR,
   DSH_RUNNER_ENV_VAR,
   type CliAdapterOptions,
   type DshModelEndpoint,
+  type DshMcpClientConfig,
   type DshRunner,
   type LaneIdleProfileResolver,
 } from '../../app/services/cli-transport';
@@ -62,6 +65,7 @@ import {
   wrapTransportWithWorkerCgroupLimit,
 } from '../../app/services/cli-transport/cgroup-limit';
 import { laneOf } from '../../app/services/cli-transport/lane-warmup';
+import { resolveDshGlobalNodeBinDir } from '../../app/services/cli-transport/dsh-node-runtime';
 import type { SpawnOptions, TransportEvent } from '../../app/services/cli-transport/transport';
 import type { GoalPumpHooks } from '../../app/services/goal-service';
 import { createNodeTaskContinuationStore } from '../../app/services/persistence/task-continuation-store-node';
@@ -311,11 +315,25 @@ export function parseOpenclawExecSwitch(value: string | undefined): OpenclawExec
 }
 
 /**
+ * 仓内 MCP stdio 入口的**缺省命令解析**（@since task_1797613062251_3）：
+ * 本模块与 bin/stratix-mcp.js 同仓 ⇒ 用 `__dirname` 相对推导仓根 ——
+ *   源码布局（src/stratix-gateway/service）与构建布局（dist/stratix-gateway/service）
+ *   上溯三层都是仓根，bin 入口自己再按 `__dirname` 找 src/dist（worker 进程不依赖启动 cwd）。
+ * why 不用 process.cwd()：service 可能从任意目录启动（systemd / Electron 主进程），cwd 不可靠。
+ */
+function resolveRepoRootForMcpBin(): string {
+  return path.resolve(__dirname, '..', '..', '..');
+}
+
+/**
  * 从 service 进程环境解析各家 adapter 的**进程级配置**（@since task_219；dsh 两项 + openclaw 的 exec 开关）。
  *
- * 三个环境变量（都可选）：
+ * 四个环境变量（都可选）：
  *   - `STRATIX_DSH_MODEL_ENDPOINT` = 端点配置的 **JSON 串**（模型路由 / baseURL / api / apiKeyEnv …）；
  *   - `STRATIX_DSH_RUNNER` = `npx`（缺省）| `local`（直接跑 PATH 上的 dsh）；
+ *   - `STRATIX_DSH_MCP_CLIENT` = MCP client 配置的 **JSON 串**（serverName 必填；command / args /
+ *     env / cwd 可选 —— **缺省命令** = mise global node 跑仓内 bin/stratix-mcp.js --transport stdio，
+ *     @since task_1797613062251_3）；
  *   - `STRATIX_OPENCLAW_EXEC` = `1` ⇒ openclaw 走嵌入式 `openclaw agent exec`（SAC B06a，见下）。
  *
  * 口径：
@@ -340,6 +358,7 @@ export function resolveServiceAdapterOptions(
   const result: {
     dshRunner?: DshRunner;
     dshModelEndpoint?: DshModelEndpoint;
+    dshMcpClient?: DshMcpClientConfig;
     dshPatchDir?: string;
     exec?: boolean;
     tmpDir?: string;
@@ -373,6 +392,36 @@ export function resolveServiceAdapterOptions(
 
   // —— 覆盖层落点：跟着数据目录走（便于运维查看 / 清理）——
   if (sources.dataDir) result.dshPatchDir = path.join(sources.dataDir, 'dsh');
+
+  // —— dsh MCP client（@since task_1797613062251_3；配了就在端点层之后再推一段 --patch）——
+  //   JSON 只给 serverName ⇒ 补**缺省命令**：用本仓 node 跑仓内 stdio 入口
+  //   （bin/stratix-mcp.js --transport stdio，bin 入口按 __dirname 找 src/dist，
+  //   worker 进程不依赖启动 cwd），工具可见面由服务端 WORKER_MCP_TOOL_NAMES 裁决。
+  //   显式给 command / args / env / cwd ⇒ 原样透传（不叠缺省）。
+  //   取值非法 ⇒ 告警 + **不配**（dsh 按今天一样跑，无 MCP 工具面）—— 不吞错也不假装配好了。
+  const rawMcpClient = env[DSH_MCP_CLIENT_ENV_VAR];
+  if (rawMcpClient !== undefined && rawMcpClient.trim().length > 0) {
+    const parsed = parseDshMcpClient(rawMcpClient);
+    if (parsed.ok && parsed.config) {
+      const config = parsed.config;
+      const dshBinDir = resolveDshGlobalNodeBinDir();
+      result.dshMcpClient = {
+        serverName: config.serverName,
+        // 缺省命令 = mise global node 跑仓内 bin 入口（node 在子进程 PATH 的最前段，见 adapter 的
+        //   prepare —— 它把 dshGlobalNode bin 目录垫在 PATH 最前）。
+        command: config.command ?? path.join(dshBinDir, 'node'),
+        args: config.args ?? [path.join(resolveRepoRootForMcpBin(), 'bin', 'stratix-mcp.js'), '--transport', 'stdio'],
+        ...(config.env !== undefined ? { env: config.env } : {}),
+        ...(config.cwd !== undefined ? { cwd: config.cwd } : {}),
+      };
+    } else if (parsed.ok) {
+      // config = null 只在空白输入出现 ⇒ 上面 trim 分支已排除，走不到这里；按不配处理。
+    } else {
+      logger(
+        `[task-execution] ${DSH_MCP_CLIENT_ENV_VAR} 配置无效，dsh 按无 MCP 工具面运行：${parsed.error}`
+      );
+    }
+  }
 
   // —— openclaw 嵌入式 exec 形态（@since SAC B06a）——
   //   取值非法 ⇒ 告警 + 按关处理（不配 exec / tmpDir）；合法且为 1 ⇒ 打开，并把 TMPDIR 钉到数据目录下
