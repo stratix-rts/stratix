@@ -9,6 +9,10 @@
  *     LAW-4  pixelfx 管线 ↔ CharacterComposer 管线互不引用（双管线各自闭环）
  *     LAW-5  契约单一事实源 —— core 的契约名在仓库内不得有第二处**独立**定义（防漂移）
  *
+ *   M1-a 变更（@since task_1797562177964_12）：契约面搬进 `@stratix/contracts` 后，
+ *   `src/core/types.ts` 只是再导出 shim —— LAW-5 的契约名集合要**沿 re-export 链**解析到真实声明文件
+ *   （见 contract-source.ts 的 resolveContractHome），否则这条铁律会静默失效。
+ *
  *   输入：仓库根目录。
  *   输出：ScanReport —— 每条铁律一条 LawResult，findings 是违规清单（空 = 通过）。
  *   禁止事项：
@@ -23,6 +27,15 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import * as ts from 'typescript';
+
+import {
+  declarationSite,
+  localImportOrigins,
+  reExportEdges,
+  resolveContractHome,
+  resolveModuleFile,
+  SourceIndex,
+} from './contract-source';
 
 /* ------------------------------------------------------------------ *
  * 类型
@@ -202,9 +215,14 @@ interface ImportRef {
 
 /** 仓库索引：文件清单 + 解析缓存。 */
 export class RepoIndex {
-  private readonly cache = new Map<string, ParsedFile>();
+  private readonly cache = new Map<string, ParsedFile | null>();
 
-  constructor(readonly repoRoot: string) {}
+  /** 共用的仓内源码索引（模块解析 + re-export 追踪）。 */
+  readonly source: SourceIndex;
+
+  constructor(readonly repoRoot: string) {
+    this.source = new SourceIndex(repoRoot);
+  }
 
   /** 目录下的 .ts 文件（仓库相对 posix 路径）。 */
   filesUnder(relDir: string): string[] {
@@ -225,14 +243,16 @@ export class RepoIndex {
   /** 取（并缓存）一个文件的解析结果。 */
   parse(relPath: string): ParsedFile | null {
     const cached = this.cache.get(relPath);
-    if (cached) return cached;
-    const abs = path.join(this.repoRoot, relPath);
-    if (!fs.existsSync(abs)) return null;
-    const text = fs.readFileSync(abs, 'utf8');
-    const sf = ts.createSourceFile(abs, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-    const parsed: ParsedFile = { absPath: abs, relPath, text, sf };
-    this.cache.set(relPath, parsed);
-    return parsed;
+    if (cached !== undefined) return cached;
+    const parsed = this.source.parse(relPath);
+    if (!parsed) {
+      this.cache.set(relPath, null);
+      return null;
+    }
+    const absPath = path.join(this.repoRoot, relPath);
+    const result: ParsedFile = { absPath, relPath, text: parsed.text, sf: parsed.sf };
+    this.cache.set(relPath, result);
+    return result;
   }
 
   /** 文件里的全部 import 引用（静态 import / export from / import() / require()）。 */
@@ -263,38 +283,11 @@ export class RepoIndex {
   }
 
   /**
-   * 解析模块规格到仓库内文件（相对路径 + '@/' 别名 + '@stratix-core/' 别名）。
+   * 解析模块规格到仓库内文件（相对路径 + '@/' 别名 + '@stratix-core/' 别名 + 仓内包别名）。
    * 解析不出来返回 null（外部依赖 / 资源 / 无法解析的路径）。
    */
   resolve(fromRelPath: string, spec: string): string | null {
-    let base: string | null = null;
-    if (spec.startsWith('.')) {
-      base = path.resolve(path.dirname(path.join(this.repoRoot, fromRelPath)), spec);
-    } else if (spec.startsWith('@/')) {
-      base = path.join(this.repoRoot, 'src', spec.slice(2));
-    } else if (spec.startsWith('@stratix-core/')) {
-      base = path.join(this.repoRoot, 'src/stratix-core', spec.slice('@stratix-core/'.length));
-    } else {
-      return null;
-    }
-    const candidates = [
-      base,
-      `${base}.ts`,
-      `${base}.tsx`,
-      `${base}.js`,
-      path.join(base, 'index.ts'),
-      path.join(base, 'index.tsx'),
-    ];
-    for (const candidate of candidates) {
-      try {
-        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-          return toRepoPath(this.repoRoot, candidate);
-        }
-      } catch {
-        /* 忽略：读不到就当解析不出来 */
-      }
-    }
-    return null;
+    return resolveModuleFile(this.repoRoot, fromRelPath, spec);
   }
 }
 
@@ -637,56 +630,58 @@ function collectDeclarations(index: RepoIndex, relPath: string): Declaration[] {
 
 /**
  * 判断另一个文件里的同名声明是否只是「转发」（pass-through）。
- * 转发 = 从 core 源文件 import 后原样再导出（别名 / `export { X }` / `export const Y = X`）。
+ * 转发 = 从契约面 import 后原样再导出（别名 / `export { X }` / `export const Y = X`）。
  * 转发不算第二事实源；自己另写一份才算漂移。
+ *
+ * M1-a：契约面搬进 `@stratix/contracts` 后，契约面的 shim（`src/core/types.ts`）是再导出链的一环 ——
+ *   所以「这个名字是不是来自契约面」要**沿 re-export 链**判定（declarationSite），
+ *   不能只比「import 的目标路径 == 契约面路径」。
  */
 function isPassThrough(index: RepoIndex, otherFile: string, name: string, coreFile: string): boolean {
   const parsed = index.parse(otherFile);
   if (!parsed) return false;
 
-  // 从 core 文件 import 进来的本地名 → 原始名
-  const importedLocalToOriginal = new Map<string, string>();
-  let reExportedDirectly = false;
-  for (const ref of index.importsOf(otherFile)) {
-    const target = index.resolve(otherFile, ref.spec);
-    if (target !== coreFile) continue;
-    const node = ref.node;
-    if (ts.isExportDeclaration(node) && node.exportClause && ts.isNamedExports(node.exportClause)) {
-      for (const spec of node.exportClause.elements) {
-        const exported = spec.name.text;
-        if (exported === name) reExportedDirectly = true;
-      }
+  const source = index.source;
+  const origins = localImportOrigins(source, otherFile);
+  /** 目标模块里的这个名字是不是最终落在契约面。 */
+  const fromContract = (target: string, original: string): boolean =>
+    declarationSite(source, target, original) === coreFile;
+
+  // ① 直接再导出：`export { X } from '…'` / `export * from '…'`
+  for (const edge of reExportEdges(source, otherFile)) {
+    if (edge.names === null) {
+      if (fromContract(edge.target, name)) return true;
       continue;
     }
-    if (ts.isImportDeclaration(node) && node.importClause) {
-      const bindings = node.importClause.namedBindings;
-      if (bindings && ts.isNamedImports(bindings)) {
-        for (const spec of bindings.elements) {
-          const original = (spec.propertyName ?? spec.name).text;
-          importedLocalToOriginal.set(spec.name.text, original);
-        }
-      }
-    }
+    const original = edge.names.get(name);
+    if (original !== undefined && fromContract(edge.target, original)) return true;
   }
-  if (reExportedDirectly) return true;
 
-  // `export { X as name }`（X 是从 core import 的同名符号）
+  // ② 本地再导出：`export { X }` / `export { X as name }`（X 是从契约面 import 的本地名）
   for (const stmt of parsed.sf.statements) {
-    if (!ts.isExportDeclaration(stmt) || !stmt.exportClause || !ts.isNamedExports(stmt.exportClause)) continue;
+    if (!ts.isExportDeclaration(stmt) || stmt.moduleSpecifier) continue;
+    if (!stmt.exportClause || !ts.isNamedExports(stmt.exportClause)) continue;
     for (const spec of stmt.exportClause.elements) {
       if (spec.name.text !== name) continue;
       const local = (spec.propertyName ?? spec.name).text;
-      if (importedLocalToOriginal.get(local) === name) return true;
+      const origin = origins.get(local);
+      if (origin !== undefined && origin.original === name && fromContract(origin.target, origin.original)) {
+        return true;
+      }
     }
   }
 
-  // `export const name = <core import 的本地名>`
+  // ③ `export const name = <core import 的本地名>`
   for (const stmt of parsed.sf.statements) {
     if (!ts.isVariableStatement(stmt)) continue;
     for (const decl of stmt.declarationList.declarations) {
       if (!ts.isIdentifier(decl.name) || decl.name.text !== name) continue;
       const init = decl.initializer;
-      if (init && ts.isIdentifier(init) && importedLocalToOriginal.get(init.text) === name) return true;
+      if (!init || !ts.isIdentifier(init)) continue;
+      const origin = origins.get(init.text);
+      if (origin !== undefined && origin.original === name && fromContract(origin.target, origin.original)) {
+        return true;
+      }
     }
   }
   return false;
@@ -707,7 +702,11 @@ function scanLaw5(index: RepoIndex): LawFinding[] {
     }
   }
 
-  const contractFile = CONTRACT_FILE;
+  // M1-a：契约面搬进 @stratix/contracts，src/core/types.ts 现在是**再导出 shim** ——
+  //   契约名的真实声明文件要沿 re-export 链解析（contract-source.ts）。
+  //   why 不能只读 shim 本体：shim 里没有任何本地声明，契约名集合会读空 ——
+  //   这条铁律（契约单一事实源）就会**静默失效**，历史漂移（如 W-05 的 AgentProfile）也不报了。
+  const contractFile = resolveContractHome(index.source, CONTRACT_FILE);
 
   const report = (other: Declaration, sourceFile: string): void => {
     const key = `${other.file}|${other.name}`;
@@ -733,7 +732,7 @@ function scanLaw5(index: RepoIndex): LawFinding[] {
 
   // ② core 域其余模块（core/character、core/session、core/theme …）的契约名同样唯一。
   for (const relPath of index.filesUnder(CORE_DIR)) {
-    if (relPath === contractFile) continue;
+    if (relPath === CONTRACT_FILE || relPath === contractFile) continue;
     for (const decl of collectDeclarations(index, relPath)) {
       const others = (byName.get(decl.name) ?? []).filter((d) => d.file !== relPath);
       for (const other of others) {
