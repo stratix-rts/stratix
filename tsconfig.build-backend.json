@@ -20,6 +20,27 @@
   //
   // why paths 要把根配置的全集重写一遍：TS 的 extends 对 compilerOptions 是**浅合并**，
   //   paths 是单个属性 ⇒ 子配置的 paths 整体替换父配置的 paths，不合并 ⇒ 漏一个就少一条别名。
+  //
+  // ★★ 为什么每条仓内包别名要写**两个**目标（.d.ts + ../packages/.../index.js）★★
+  //   （@since task_1797581072386_12，R3 实测修）
+  //   一个消费方（tsc）要的是**类型**，另一个消费方（tsc-alias）要的是**产物路径**，
+  //   两者的解析基准不同 ⇒ 同一目标满足不了双方，必须各给一条：
+  //     · 第 1 条 `packages/*/dist/cjs/index.d.ts` 给 **tsc**：按 baseUrl（仓根）解析，
+  //       命中声明文件 ⇒ 契约包的源码不进编译程序 ⇒ 无 TS6059；声明文件不发射 ⇒ 不污染源码树。
+  //     · 第 2 条 `../packages/*/dist/cjs/index.js` 给 **tsc-alias**：它按 **outDir** 解析
+  //       （不是 baseUrl），outDir=dist ⇒ 要够到仓根的 packages/ 就得回退一级（`../`）。
+  //       这条命中真实 .js ⇒ tsc-alias 把 require 改写成相对产物路径（形如
+  //       `../../packages/contracts/dist/cjs/index.js`）⇒ 运行时可解析。
+  //   why 不能只留 .d.ts 那一条（**实测过的坑，勿简化**）：
+  //     tsc-alias 判定「声明文件」靠 `isDTS(extension)`，而 extension 是路径**最后一个点**之后的部分。
+  //     `index.d.ts` 的最后一个点是 `.ts`（不是 `.d.ts`）⇒ isDTS 判假 ⇒ tsc-alias 把路径
+  //     改写成 `index.d.js`（见 tsc-alias/dist/utils/trie.js 的 isDTS + 扩展名归一逻辑）。
+  //     `index.d.js` 不存在 ⇒ 解析失败 ⇒ 回落成裸 outDir；而 outDir 是**目录**、
+  //     existsSync 为真 ⇒ tsc-alias 认为「解析成功」⇒ 把 require 改写成 `require("..")`
+  //     （相对每个产物文件的上级目录）⇒ 产物**运行期必炸**（MODULE_NOT_FOUND）。
+  //     实测证据：R2 只留 .d.ts 时，dist/core/bus.js = require("..")、dist/core/types.js = require("..")，
+  //     node -e "require('./dist/core/bus.js')" → MODULE_NOT_FOUND Cannot find module '..'。
+  //   why 第 2 条不写绝对路径：产物形状必须可复现（换检出目录仍成立）⇒ 只用相对 outDir 的相对路径。
   "extends": "./tsconfig.json",
   "compilerOptions": {
     // baseUrl 仍是仓根（父配置继承），paths 的每条目标都相对它解析。
@@ -27,14 +48,21 @@
     "paths": {
       "@/*": ["src/*"],
       "@stratix-core/*": ["src/stratix-core/*"],
-      // 契约包：指向 build:contracts 产出的声明文件（声明文件不受 rootDir 约束 ⇒ 无 TS6059）。
-      "@stratix/contracts": ["packages/contracts/dist/cjs/index.d.ts"],
+      // 契约包：第 1 条给 tsc（类型，声明文件不受 rootDir 约束 ⇒ 无 TS6059）；
+      //         第 2 条给 tsc-alias（产物路径，相对 outDir=dist 回退一级到仓根）。
+      "@stratix/contracts": [
+        "packages/contracts/dist/cjs/index.d.ts",
+        "../packages/contracts/dist/cjs/index.js"
+      ],
       // 任务域包：同样指本仓自己的构建产物。
       // why 必须显式指（不能靠 node_modules 兜底）：任务 worktree 与主检出**共用** node_modules，
       //   而 node_modules/@stratix/task-engine 是指向**主检出**的软链 ⇒ tsc 会拿另一个检出的
       //   task-engine 声明来对类型，产物运行时也会 require 另一个检出的 task-engine 代码
       //   （同 commit 时内容相同，不同 commit 时就是静默吃进错代码）。显式指本仓产物 ⇒ 构建可复现。
-      "@stratix/task-engine": ["packages/task-engine/dist/cjs/index.d.ts"]
+      "@stratix/task-engine": [
+        "packages/task-engine/dist/cjs/index.d.ts",
+        "../packages/task-engine/dist/cjs/index.js"
+      ]
     }
   }
 }
