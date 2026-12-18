@@ -663,6 +663,17 @@ interface AgentError {
 ## 9. 待验证清单
 
 - 各已装 CLI 的真实模型端到端运行、流式事件、错误帧和会话恢复：**未验证**，本次只验证版本/help 与官方资料。
+  - **opencode 例外（task_1797632946535_6 补第一刀）**：版本 / help / 凭据面 + **失败回合的错误帧**已采真机样例并落仓
+    （`src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/`，opencode **v2.6.4** 实测；采集命令与绕法见该目录 README）。
+    实测事实：`run --format json` 的一行 = `{type,timestamp,sessionID,…}`，载荷在**顶层 `part`**（不是旧 SDK 的 `properties.part`）；
+    错误信封 2.6.4 换成 `{type,message,status,response.body}`（限流帧另带 `retryAfterMs`）；
+    受管服务默认端口 **49374**（`opencode service set port <port>` 可改，**不是** 2.5.x 时代的 4096），且 `--server <url>` 需 `OPENCODE_PASSWORD`。
+    ⇒ 契约测试 `adapters/__tests__/opencode-e2e-fixtures.test.ts` 钉住这些形状（家族 A / 家族 B 判别 + 错误信封逐字段），
+    能力声明同步升到 **2.6.4**（`OPENCODE_ADAPTER_CAPABILITY`），429 归一为 `error{rate_limited}`。
+    **仍未验证**：一次**成功**的模型回合（`text` / `tool_use` 载荷的真机形状）—— 本机三条路径全被上游拒
+    （`ANTHROPIC_API_KEY` → `invalid x-api-key` 401、`DEEPSEEK_API_KEY` → `authentication_error` 401、
+    `opencode/*-free` 免费额度 → `provider.free-limit` 429）⇒ 本轮**没有**成功回合样例；
+    以及带真实会话 id 的**续接**（resume）回合。
 - Gemini CLI、Aider：本机未安装，全部运行能力**未验证**。
 - Kimi stream-json 的完整事件兼容与 `session.resume_hint`：帮助/文档可见，实际任务**未验证**。
 - Codex 0.174.0 是否提供稳定 MCP Server：本任务未确认；不要把 app-server 写成 MCP。
