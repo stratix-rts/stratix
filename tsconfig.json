@@ -27,7 +27,8 @@
     "baseUrl": ".",
     "paths": {
       "@/*": ["src/*"],
-      "@stratix-core/*": ["src/stratix-core/*"]
+      "@stratix-core/*": ["src/stratix-core/*"],
+      "@stratix/contracts": ["packages/contracts/src/index.ts"]
     },
     "resolveJsonModule": true
   },

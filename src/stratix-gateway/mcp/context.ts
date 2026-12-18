@@ -17,7 +17,8 @@ import type { ReconcileReportSnapshot } from './reconcile-report';
 import type { ReleaseDeployReceipt } from '../../stratix-gateway/service/release-deploy-node';
 import type { PoolUsageTaskFact } from '../../app/services/dispatch-instance-stagger';
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
-import type { EvalOptimizeLoopReader } from '../../app/services/eval-optimize-loop';
+// M1-a：契约类型改从 @stratix/contracts 读。
+import type { EvalOptimizeLoopReader } from '@stratix/contracts';
 import type { GapLedger } from '../../app/services/gap-ledger';
 import type { CapabilityStore } from '../../app/services/persistence/capability-store';
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
@@ -41,7 +42,7 @@ import type { ReviewService } from '../../app/services/review-service';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
-import type { TaskResultService } from '../../app/services/task-result';
+import type { TaskResultService } from '@stratix/contracts';
 import type {
   PullClaimOutcome,
   PullClaimRequest,

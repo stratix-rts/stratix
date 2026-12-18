@@ -6,6 +6,10 @@
     "paths": {
       "@/*": ["src/*"],
       "@stratix/task-engine": ["packages/task-engine/src/index.ts"],
+      // M1-a 契约包：源码口径（与 jest moduleNameMapper、根 tsconfig 同源）。
+      // why 本文件自己声明 paths（不继承根文件的 paths）⇒ 契约包别名必须在这里再写一遍，
+      //   否则 typecheck:tests 会报 TS2307（找不到模块 '@stratix/contracts'）。
+      "@stratix/contracts": ["packages/contracts/src/index.ts"],
       "@stratix-core/*": ["src/stratix-core/*"]
     },
     "types": ["jest", "node"],

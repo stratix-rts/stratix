@@ -1,7 +1,7 @@
 /** @type {import('jest').Config} */
 module.exports = {
   testEnvironment: 'node',
-  roots: ['<rootDir>/tests', '<rootDir>/src', '<rootDir>/packages/task-engine/tests'],
+  roots: ['<rootDir>/tests', '<rootDir>/src', '<rootDir>/packages/task-engine/tests', '<rootDir>/packages/contracts/tests'],
   setupFiles: ['<rootDir>/tests/jest.setup.ts'],
   // Only run Jest unit tests (not Playwright tests)
   testMatch: [
@@ -37,6 +37,8 @@ module.exports = {
   moduleNameMapper: {
     '^@/(.*)$': '<rootDir>/src/$1',
     '^@stratix/task-engine$': '<rootDir>/packages/task-engine/src/index.ts',
+    // why M1-a：contracts 走源码口径（同 task-engine 先例），jest 不依赖 dist 构建产物。
+    '^@stratix/contracts$': '<rootDir>/packages/contracts/src/index.ts',
     '^@stratix-core/(.*)$': '<rootDir>/src/stratix-core/$1',
     // pixelfx 运行时别名 —— 与 vite.config.ts 同一套口径（仓内 vendor，task_191 / AP-01）。
     // why 要在 jest 里也映射：测试得 import 真实的 pixelfx 源码（ESM），

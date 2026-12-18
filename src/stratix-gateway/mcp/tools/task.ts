@@ -146,7 +146,8 @@ import {
 import { aggregateByProject } from '../../../app/services/project-aggregate';
 import { canonicalInstanceId, canonicalProjectId } from '../../../app/services/project-data-paths';
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
-import type { TaskResultListPage, TaskWaitResult } from '../../../app/services/task-result';
+// M1-a：契约类型改从 @stratix/contracts 读。
+import type { TaskResultListPage, TaskWaitResult } from '@stratix/contracts';
 import {
   MAX_TASK_STEER_INSTRUCTION_LEN,
   type SteerDeliveryOutcome,

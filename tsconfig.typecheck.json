@@ -1,0 +1,18 @@
+{
+  // 类型门禁专用配置（M1-a 契约包抽离后新增，@since task_1797564032057_29）。
+  //
+  // why 要单独一份：
+  //   根 tsconfig.json 的 rootDir 是 "./src"（构建产物的目录形状靠它定：dist/stratix-gateway/…）。
+  //   M1-a 把契约面搬进 packages/contracts/src/，而 '@stratix/contracts' 在仓内一律走**源码**口径
+  //   （jest moduleNameMapper / vite alias / tsx 运行时同源）⇒ tsc 的程序里会出现 rootDir 之外的
+  //   源文件 ⇒ TS6059「File is not under rootDir」。
+  //   类型门禁是 --noEmit（没有产物形状可言），把 rootDir 放宽到 "." 即可消掉 TS6059，
+  //   **不动**根 tsconfig.json 的 rootDir ⇒ 构建产物的目录形状零变化。
+  //
+  // 用法：npm run typecheck（= tsc -p tsconfig.typecheck.json --noEmit）。
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "noEmit": true
+  }
+}
