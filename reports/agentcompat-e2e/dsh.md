@@ -1,6 +1,6 @@
 # agentcompat-e2e 通道证据：dsh
 
-> 生成：2026-12-18T21:29:30.042Z · 生成器：scripts/agentcompat-e2e-evidence.mjs（只读聚合，未派单/未拉进程/未写库）
+> 生成：2026-12-18T22:36:40.851Z · 生成器：scripts/agentcompat-e2e-evidence.mjs（只读聚合，未派单/未拉进程/未写库）
 > 底账：stratix.db.sqlite（mode=ro）+ task-artifacts/*/session.log（只读文件）
 > 字段口径对齐 docs/AGENT-COMPAT.md §4.2 能力矩阵与 src/app/services/cli-transport/manifest.ts 的 ADAPTER_MANIFEST_EVIDENCE。
 
@@ -16,10 +16,10 @@
 
 ## 底账样本总览
 
-- 底账任务总数（该通道）：225
+- 底账任务总数（该通道）：227
 - 本报告取样：6 条（取样规则：终端态优先、带真实证据（死亡链 / 工件日志）优先、新旧兼顾）
 - 样本状态分布：failed=4 / completed=1 / cancelled=1
-- 每任务工件 session.log 覆盖：59/225
+- 每任务工件 session.log 覆盖：60/227
 
 ## 样本清单（可回放核对）
 
@@ -103,7 +103,7 @@
 
 ## 会话恢复证据
 
-- 底账为该通道 195/225 个任务落了外部会话锚（character_tasks.session_id，即 adapter 续接所用的上游 session id）。
+- 底账为该通道 196/227 个任务落了外部会话锚（character_tasks.session_id，即 adapter 续接所用的上游 session id）。
   - task_1797619109793_1 → session_id `session-21823e63-0c71-462d-954b-ac1f73b180c1`
   - task_1797618561065_7 → session_id `session-1e024c2a-6474-4b06-8976-d65229a961fa`
   - task_1797609965342_7 → session_id `session-57eed053-3122-463b-863a-b030d112af3c`

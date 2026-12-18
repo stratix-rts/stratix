@@ -1,6 +1,6 @@
 # agentcompat-e2e 通道证据：claude-code
 
-> 生成：2026-12-18T21:29:30.034Z · 生成器：scripts/agentcompat-e2e-evidence.mjs（只读聚合，未派单/未拉进程/未写库）
+> 生成：2026-12-18T22:36:40.844Z · 生成器：scripts/agentcompat-e2e-evidence.mjs（只读聚合，未派单/未拉进程/未写库）
 > 底账：stratix.db.sqlite（mode=ro）+ task-artifacts/*/session.log（只读文件）
 > 字段口径对齐 docs/AGENT-COMPAT.md §4.2 能力矩阵与 src/app/services/cli-transport/manifest.ts 的 ADAPTER_MANIFEST_EVIDENCE。
 
@@ -16,10 +16,10 @@
 
 ## 底账样本总览
 
-- 底账任务总数（该通道）：354
+- 底账任务总数（该通道）：395
 - 本报告取样：6 条（取样规则：终端态优先、带真实证据（死亡链 / 工件日志）优先、新旧兼顾）
 - 样本状态分布：failed=4 / completed=1 / cancelled=1
-- 每任务工件 session.log 覆盖：223/354
+- 每任务工件 session.log 覆盖：260/395
 
 ## 样本清单（可回放核对）
 
@@ -27,7 +27,7 @@
 |---|---|---|---|---|
 | task_1797586366805_34 | failed | 2026-12-18T09:32:46.805Z | 无 | 有 |
 | task_1797586321171_32 | failed | 2026-12-18T09:32:01.171Z | 无 | 有 |
-| task_1797569279091_54 | completed | 2026-12-18T04:47:59.091Z | 有 | 有 |
+| task_1797631882137_3 | completed | 2026-12-18T22:11:22.137Z | 有 | 有 |
 | task_1797563805599_24 | cancelled | 2026-12-18T03:16:45.599Z | 无 | 无 |
 | task_1797585252307_27 | failed | 2026-12-18T09:14:12.307Z | 无 | 有 |
 | task_1797584415990_20 | failed | 2026-12-18T09:00:15.990Z | 无 | 有 |
@@ -38,19 +38,16 @@
 
 > 底账是 Stratix 侧归一后的事件镜像；上游 CLI 的原始流式事件形状以 task-217-01 探测 fixture 为准（见上「版本证据锚点」）。本节给出底账侧样例原文（≤20 行）。
 
-样例来源：task_1797569279091_54（completed），session.log 前 10 行：
+样例来源：task_1797631882137_3（completed），session.log 前 7 行：
 
 ```
-{"type":"task_started","payload":{"taskId":"task_1797569279091_54","summary":"# （R2 返修）unmerged_deliveries 过滤（承接 ffe34d88）\n\n# SPEC：unmerged_deliveries 视图加处置过滤 excluded_task_ids\n\n## 0. 缺口（先读）\n父会话 2026-12-18 复查：stratix_unmerged_deliveries 返回 10 条，但全部已在父侧 delivery-discards.json 有…"},"createdAt":17…
-{"type":"step","payload":{"label":"工作区已创建","detail":"stratix/task_1797569279091_54 @ /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797569279091_54/worktree"},"createdAt":1797569280980,"sessionId":"session_task_run_1797569279095_99","seq":3}
-{"type":"step","payload":{"label":"执行开始","detail":"agent=claude-code"},"createdAt":1797569280991,"sessionId":"session_task_run_1797569279095_99","seq":4}
-{"type":"step","payload":{"label":"已追加指令","detail":"mode=resume"},"createdAt":1797569323421,"sessionId":"session_task_run_1797569279095_99","seq":5}
-{"type":"step","payload":{"label":"追加指令后续一轮","detail":"mode=resume"},"createdAt":1797569323457,"sessionId":"session_task_run_1797569279095_99","seq":6}
-{"type":"step","payload":{"label":"输出活动","detail":"累计输出 424 字"},"createdAt":1797569445018,"sessionId":"session_task_run_1797569279095_99","seq":7}
-{"type":"step","payload":{"label":"输出活动","detail":"累计输出 686 字"},"createdAt":1797569526358,"sessionId":"session_task_run_1797569279095_99","seq":8}
-{"type":"step","payload":{"label":"输出活动","detail":"累计输出 2219 字"},"createdAt":1797569832817,"sessionId":"session_task_run_1797569279095_99","seq":9}
-{"type":"output_tail","payload":{"text":"/src/index.ts` 的 barrel 导出行在原 SPEC 写范围（`rest-dto/**`）之外 —— 契约类型不经 barrel 就没法被 gateway `import from '@stratix/contracts'` 取到，该行随上游分支合入、父会话追加指令明确要求合并该分支，按授权保留。\n2. `docs/MCP-SPEC.md` §2.55 的入参表**未**加 `excluded_task_ids` —— 文档不在写范围（上游提交同样没动），MCP 矩阵门未破。要同步需单独立单并把…
-{"type":"completed","payload":{"summary":"Worktree is clean (no leftover half-work). Merging the branch now.Merge clean. Now verifying the merged code.Now running the acceptance gates sequentially (one CPU-heavy job at a time per hardware po…"},"createdAt":1797569888611,"sessionId":"session_task_run…
+{"type":"task_started","payload":{"taskId":"task_1797631882137_3","summary":"# 发版验收 ed303063：autopilot 新版真机（织云/CC，纯报告）\n\n# 发版验收 ed303063：autopilot 新版真机（织云/CC，纯报告）\n\n## 目标\n发版即验证（owner 2026-12-04 18:37 要求）：自动驾驶服务已重启到最新 master ed303063\n（含 LPC环境③ 植被/地面场景生成器）。本任务在新版服务上真机执行并留证。\n\n## 要…"},"createdAt":…
+{"type":"step","payload":{"label":"工作区已创建","detail":"stratix/task_1797631882137_3 @ /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797631882137_3/worktree"},"createdAt":1797631884242,"sessionId":"session_task_run_1797631882144_3","seq":3}
+{"type":"step","payload":{"label":"执行开始","detail":"agent=claude-code"},"createdAt":1797631884260,"sessionId":"session_task_run_1797631882144_3","seq":4}
+{"type":"step","payload":{"label":"输出活动","detail":"累计输出 860 字"},"createdAt":1797631948464,"sessionId":"session_task_run_1797631882144_3","seq":5}
+{"type":"step","payload":{"label":"输出活动","detail":"累计输出 1183 字"},"createdAt":1797632023811,"sessionId":"session_task_run_1797631882144_3","seq":6}
+{"type":"output_tail","payload":{"text":"git diff --stat` 为空（树内容零变化），且本次发版内容在 `src/world/appearance/`（world/前端侧），后端 bundle 不含该路径，故不构成回归。\n\n## 交付\n\n- 报告：`reports/release-acceptance/ed303063.md`（365 行），已提交到 `stratix/task_1797631882137_3`（commit `75ed1819`），**仅此 1 个文件**，worktree 零其他产物。\n- 取证脚本与渲染产物全落…
+{"type":"completed","payload":{"summary":"I'll start by confirming my working directory and branch.Working dir and branch confirmed, HEAD is already at `ed303063`. Now let me find the version read ports.Live service is up on `ed303063`. Now …"},"createdAt":1797632040421,"sessionId":"session_task_run…
 ```
 
 ## 错误帧 / 死因样例
@@ -99,10 +96,10 @@ CLI 触发上游限流：429 已达到 Token Plan 用量上限：请升级 Token
 
 ## 会话恢复证据
 
-- 底账为该通道 182/354 个任务落了外部会话锚（character_tasks.session_id，即 adapter 续接所用的上游 session id）。
+- 底账为该通道 186/395 个任务落了外部会话锚（character_tasks.session_id，即 adapter 续接所用的上游 session id）。
   - task_1797586366805_34 → session_id `1ffa9f78-9077-4a29-86e9-814a84d51f80`
   - task_1797586321171_32 → session_id `e96d7438-3c1c-4414-bf9d-ddc6eb05e8e3`
-  - task_1797569279091_54 → session_id `3e157963-1047-47fd-8cc4-7311b29b7b3c`
+  - task_1797631882137_3 → session_id `93cb41a8-c2c0-45c6-922d-67b44172b4e9`
 - 真实续发样本（steer 投递 mode=resume，追加指令在同一上游会话内续发）：2 条。
   - task_1797569279091_54（step「已追加指令」）→ 上游会话锚 `3e157963-1047-47fd-8cc4-7311b29b7b3c`
   - task_1797629268807_11（step「已追加指令」）→ 上游会话锚 `a019789f-02b4-498b-b6f2-23043e5bf6bf`
