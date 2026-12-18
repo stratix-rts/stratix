@@ -395,6 +395,115 @@ describe('保留工作区回收 · 一轮清扫', () => {
   });
 });
 
+describe('保留工作区回收 · 停摆自查（跳过原因分布）', () => {
+  it('报告与日志里给出跳过原因分布（停摆时一眼看出是哪条判据拦的）', async () => {
+    await seedRetainedWorkspace('task_explicit', { retainExplicit: true });
+    await seedRetainedWorkspace('task_inflight');
+    await seedEvidence('task_explicit');
+    await seedEvidence('task_inflight');
+    const lines: string[] = [];
+
+    const report = await sweepRetainedWorkspaces({
+      dataDir,
+      getTaskFacts: (taskId) => ({
+        status: taskId === 'task_inflight' ? 'running' : 'completed',
+        missionPhase: null,
+      }),
+      now: () => NOW,
+      logger: (line) => lines.push(line),
+    });
+
+    expect(report.skippedByReason).toEqual({ retain_explicit: 1, task_not_terminal: 1 });
+    expect(
+      lines.some(
+        (line) => line.includes('retain_explicit 1') && line.includes('task_not_terminal 1')
+      )
+    ).toBe(true);
+  });
+});
+
+describe('保留工作区回收 · 登记态收敛（目录早已不在）', () => {
+  it('目录早已不在 ⇒ 登记态收敛成 reclaimed + 审计行；第二轮不再考察它', async () => {
+    const entry = await seedRetainedWorkspace('task_gone');
+    await seedEvidence('task_gone');
+    await fs.rm(entry.directory, { recursive: true, force: true });
+    const input = {
+      dataDir,
+      getTaskFacts: () => ({ status: 'completed', missionPhase: null }),
+      now: () => NOW,
+    };
+
+    const report = await sweepRetainedWorkspaces(input);
+
+    expect(report.reclaimed).toEqual([]);
+    expect(report.converged).toEqual([
+      expect.objectContaining({ taskId: 'task_gone', reason: 'workspace_missing' }),
+    ]);
+    const registry = await readTaskWorkspaceRegistry(dataDir);
+    expect(registry.find((item) => item.taskId === 'task_gone')).toMatchObject({
+      state: 'reclaimed',
+    });
+    const audit = await fs.readFile(workspaceReclaimAuditPath(dataDir), 'utf8');
+    expect(audit).toContain('"action":"converge_registry"');
+    expect(audit).toContain('task_gone');
+    // 第二轮：登记态已迁 ⇒ 不再考察这条
+    const second = await sweepRetainedWorkspaces(input);
+    expect(second.scanned).toBe(0);
+  });
+
+  it('dry-run 只读：不收敛登记态、不写审计', async () => {
+    const entry = await seedRetainedWorkspace('task_gone_dry');
+    await seedEvidence('task_gone_dry');
+    await fs.rm(entry.directory, { recursive: true, force: true });
+
+    const report = await sweepRetainedWorkspaces({
+      dataDir,
+      getTaskFacts: () => ({ status: 'completed', missionPhase: null }),
+      now: () => NOW,
+      dryRun: true,
+    });
+
+    expect(report.converged).toEqual([]);
+    expect(report.skippedByReason).toEqual({ workspace_missing: 1 });
+    const registry = await readTaskWorkspaceRegistry(dataDir);
+    expect(registry.find((item) => item.taskId === 'task_gone_dry')).toMatchObject({
+      state: 'retained',
+    });
+    await expect(fs.stat(workspaceReclaimAuditPath(dataDir))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+});
+
+describe('保留工作区回收 · 回收前的证据兜底', () => {
+  it('删盘前把工作区现场（未提交改动 / 未跟踪文件 / status）落进 task-artifacts', async () => {
+    const entry = await seedRetainedWorkspace('task_dirty');
+    await seedEvidence('task_dirty');
+    await fs.writeFile(path.join(entry.directory, 'tracked.txt'), 'changed\n', 'utf8');
+    await fs.writeFile(path.join(entry.directory, 'scratch.txt'), 'note\n', 'utf8');
+
+    const report = await sweepRetainedWorkspaces({
+      dataDir,
+      getTaskFacts: () => ({ status: 'completed', missionPhase: null }),
+      now: () => NOW,
+    });
+
+    expect(report.reclaimed).toHaveLength(1);
+    const artifacts = path.join(dataDir, 'task-artifacts', 'task_dirty');
+    for (const name of ['uncommitted.diff', 'untracked.txt', 'status.txt']) {
+      await expect(fs.stat(path.join(artifacts, name))).resolves.toBeTruthy();
+    }
+    expect(await fs.readFile(path.join(artifacts, 'uncommitted.diff'), 'utf8')).toContain(
+      'tracked.txt'
+    );
+    expect(await fs.readFile(path.join(artifacts, 'untracked.txt'), 'utf8')).toContain(
+      'scratch.txt'
+    );
+    // 目录确实被回收了
+    await expect(fs.stat(entry.directory)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
+
 describe('保留工作区回收 · 开机接线（产品路径）', () => {
   it('boot 那一轮回收真的把终态保留工作区收掉（不是只有模块、没有调用点）', async () => {
     // 收尾时刻用**真时钟**（boot 那一轮用的是真时钟，不用夹具时钟）。
