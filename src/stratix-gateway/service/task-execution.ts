@@ -233,6 +233,14 @@ export function createNodeCliTransportFactory(
     //       本包装只补「为什么死的」留痕，**不发明平行的任务状态**。
     //   缺省配置 = 防尖峰档（memory.max 3 GiB / memory.high 2 GiB），
     //   可经环境变量或 `<dataDir>/worker-cgroup-limit.json` 调整（后者免重启生效）。
+    //
+    //   —— R2 返修（@since task_1797553535567_29）：包装**只换 spawn** ——
+    //   R1 的包装把整条 transport 换成了 `{ spawn }` ⇒ `CliTransport` 上的
+    //   `kind` / `binary` / `buildArgs` 全丢 ⇒ 预演口与 argv 合同（task_219）当场破掉
+    //   （task-execution-adapter-options.test.ts 五红：`transport.buildArgs is not a function`）。
+    //   现在的口径：**cgroup 限额只在最终 spawn 组装层介入** ⇒
+    //   `kind` / `binary` / `buildArgs` 从原 transport 原样透传（同一个函数引用），
+    //   **adapter options 与 argv 合同逐字不变**。
     return wrapTransportWithWorkerCgroupLimit(base, {
       logger: options.logger,
       ...(options.dataDir !== undefined ? { dataDir: options.dataDir } : {}),

@@ -48,6 +48,7 @@ import {
   PID_NAMESPACE_GUARD_SCRIPT,
   buildPidNamespaceInvocation,
 } from '../pid-namespace-command';
+import type { SpawnOptions, TransportEvent } from '../transport';
 
 // Linux 专属（真机用例）：macOS 没有 cgroup v2 也没有 /proc。
 const linuxIt = process.platform === 'linux' ? it : it.skip;
@@ -537,6 +538,99 @@ describe('接线：可用 / 不可用 / 触发', () => {
     for await (const _event of wrapped.spawn('hello')) { /* 消费 */ }
     expect(seen[0]?.env?.[WORKER_CGROUP_PATH_ENV_VAR]).toBeUndefined();
     expect(trail.lines.join('\n')).toContain(`${CGROUP_LIMIT_TRAIL_PREFIX} disabled`);
+  });
+});
+
+describe('R2 返修：包装只换 spawn —— argv 合同逐字不变（@since task_1797553535567_29）', () => {
+  /** 带 kind / binary / buildArgs 的假 transport（形状同 CliTransport）。 */
+  type CliLikeTransport = WorkerCgroupLimitTransport & {
+    readonly kind: string;
+    readonly binary: string;
+    buildArgs(prompt: string): readonly string[];
+  };
+
+  const ARGV_PREFIX = ['-y', '@deepseek-ai/dsh', '--profile', 'headless', '--json'] as const;
+
+  function cliLikeTransport(): {
+    original: CliLikeTransport;
+    seen: Array<Record<string, string> | undefined>;
+  } {
+    const seen: Array<Record<string, string> | undefined> = [];
+    const original: CliLikeTransport = {
+      kind: 'dsh',
+      binary: 'dsh',
+      buildArgs: (prompt: string): readonly string[] => [...ARGV_PREFIX, prompt],
+      spawn: (_prompt: string, options?: SpawnOptions) => ({
+        async *[Symbol.asyncIterator](): AsyncIterator<TransportEvent> {
+          seen.push(options?.env as Record<string, string> | undefined);
+          yield { type: 'done', exitCode: 0, text: 'ok', sessionId: null };
+        },
+      }),
+    };
+    return { original, seen };
+  }
+
+  /** 恒可用的探测口（建组/证据/清理都是伪的，不碰真宿主）。 */
+  const alwaysAvailable = {
+    config: { enabled: true, memoryMaxBytes: 1024, memoryHighBytes: 512 },
+    detectAvailability: () => ({
+      available: true as const,
+      reason: null,
+      method: 'cgroupfs' as const,
+      parentPath: '/user.slice/app.slice',
+      parentMountPath: '/sys/fs/cgroup/user.slice/app.slice',
+    }),
+    createCgroup: (options: { name: string }) => ({
+      ok: true as const,
+      cgroupPath: `/user.slice/app.slice/stratix-worker-${options.name}`,
+      mountPath: `/sys/fs/cgroup/user.slice/app.slice/stratix-worker-${options.name}`,
+      memoryMaxBytes: 1024,
+      memoryHighBytes: 512,
+      reason: null,
+    }),
+    readEvidence: () => null,
+    cleanup: () => ({ removed: true, reason: null }),
+    nameSeed: 'seed-r2',
+  };
+
+  test('kind / binary / buildArgs 逐字透传（argv 合同不变）', () => {
+    const { original } = cliLikeTransport();
+    const wrapped = wrapTransportWithWorkerCgroupLimit(original, alwaysAvailable);
+    expect(wrapped.kind).toBe('dsh');
+    expect(wrapped.binary).toBe('dsh');
+    expect(wrapped.buildArgs('列目录')).toEqual([
+      '-y',
+      '@deepseek-ai/dsh',
+      '--profile',
+      'headless',
+      '--json',
+      '列目录',
+    ]);
+  });
+
+  test('buildArgs 是**同一个函数引用**（从原对象原样带过去 ⇒ 没有被重建、没被改写）', () => {
+    const { original } = cliLikeTransport();
+    const wrapped = wrapTransportWithWorkerCgroupLimit(original, alwaysAvailable);
+    expect(wrapped.buildArgs).toBe(original.buildArgs);
+  });
+
+  test('原 transport 对象不被就地改写（它的 spawn 仍是原来那个）', () => {
+    const { original } = cliLikeTransport();
+    const originalSpawn = original.spawn;
+    const wrapped = wrapTransportWithWorkerCgroupLimit(original, alwaysAvailable);
+    expect(original.spawn).toBe(originalSpawn);
+    expect(wrapped.spawn).not.toBe(originalSpawn);
+  });
+
+  test('包上的 spawn 仍按限额口径注入 cgroup 组目录（这次返修没把限额改掉）', async () => {
+    const { original, seen } = cliLikeTransport();
+    const wrapped = wrapTransportWithWorkerCgroupLimit(original, alwaysAvailable);
+    const events: unknown[] = [];
+    for await (const event of wrapped.spawn('hello')) events.push(event);
+    expect(seen[0]?.[WORKER_CGROUP_PATH_ENV_VAR]).toBe(
+      '/sys/fs/cgroup/user.slice/app.slice/stratix-worker-seed-r2'
+    );
+    expect(events).toEqual([{ type: 'done', exitCode: 0, text: 'ok', sessionId: null }]);
   });
 });
 

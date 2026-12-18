@@ -670,11 +670,28 @@ let cgroupNameCounter = 0;
  *   - 这一轮结束后读 cgroup 证据 ⇒ 撞过限额就留痕（带原因：high 节流 / max 超限 / oom_kill）。
  *   - **不发明平行的任务状态**：worker 被 OOM 打死或被冻结 ⇒ 这一轮照既有语义结算
  *     （传输层的非零退出 / 既有超时口径）；本包装只负责把「为什么死的」写进日志。
+ *
+ * ============ R2 返修：包装**只换 spawn**，其余成员逐字透传 ============
+ * （@since task_1797553535567_29 · 承接 R1 task_1797552253533_23）
+ *
+ * R1 把整条 transport 换成了 `{ spawn }` ⇒ `CliTransport` 上的 `kind` / `binary` /
+ *   `buildArgs` **全丢了** ⇒ 预演口（`buildArgs`）与 argv 合同（task_219 的逐字 argv）
+ *   当场破掉：`task-execution-adapter-options.test.ts` 五红
+ *   （`transport.buildArgs is not a function`）。
+ *
+ * 口径：**cgroup 限额只在最终 spawn 组装层介入** ⇒
+ *   - 只拦 `spawn`（往 spawn options 里注入这一轮的 cgroup 组目录）；
+ *   - 其余成员（`kind` / `binary` / `buildArgs`）**从原对象原样带过去**：
+ *     不重建、不改写、不包一层 ⇒ **argv 合同逐字不变**（`buildArgs` 仍是同一个函数的引用）。
+ *
+ * why 用「同原型 + 拷自有属性」而不是对象展开 `{ ...transport }`：
+ *   展开只搬**自有可枚举**属性 ⇒ 若哪天 transport 变成类实例（原型方法），
+ *   `buildArgs` 会被静默丢掉 ⇒ 同一个坑再踩一次。保留原型链 ⇒ 方法不丢。
  */
-export function wrapTransportWithWorkerCgroupLimit(
-  transport: WorkerCgroupLimitTransport,
+export function wrapTransportWithWorkerCgroupLimit<T extends WorkerCgroupLimitTransport>(
+  transport: T,
   options: WorkerCgroupLimitTransportOptions = {}
-): WorkerCgroupLimitTransport {
+): Omit<T, 'spawn'> & WorkerCgroupLimitTransport {
   const logger = options.logger ?? ((): void => { /* 缺省静默 */ });
   const detectAvailability = options.detectAvailability ?? detectCgroupLimitAvailability;
   const createCgroup = options.createCgroup ?? createWorkerCgroup;
@@ -682,89 +699,97 @@ export function wrapTransportWithWorkerCgroupLimit(
   const cleanup = options.cleanup ?? cleanupWorkerCgroup;
   let unavailableLogged = false;
 
-  return {
-    spawn: (prompt: string, spawnOptions?: SpawnOptions): AsyncIterable<TransportEvent> => ({
-      async *[Symbol.asyncIterator](): AsyncIterator<TransportEvent> {
-        const config = options.config ?? resolveWorkerMemoryLimitConfig({
-          ...(options.dataDir !== undefined
-            ? { configPath: path.join(options.dataDir, WORKER_CGROUP_LIMIT_CONFIG_FILE) }
-            : {}),
-        });
-        if (!config.enabled) {
-          if (!unavailableLogged) {
-            unavailableLogged = true;
-            logger(`${CGROUP_LIMIT_TRAIL_PREFIX} disabled 限额未启用（保持现状不设限）：${config.reason ?? '按配置关闭'}`);
-          }
-          yield* transport.spawn(prompt, spawnOptions);
-          return;
+  const wrappedSpawn = (
+    prompt: string,
+    spawnOptions?: SpawnOptions
+  ): AsyncIterable<TransportEvent> => ({
+    async *[Symbol.asyncIterator](): AsyncIterator<TransportEvent> {
+      const config = options.config ?? resolveWorkerMemoryLimitConfig({
+        ...(options.dataDir !== undefined
+          ? { configPath: path.join(options.dataDir, WORKER_CGROUP_LIMIT_CONFIG_FILE) }
+          : {}),
+      });
+      if (!config.enabled) {
+        if (!unavailableLogged) {
+          unavailableLogged = true;
+          logger(`${CGROUP_LIMIT_TRAIL_PREFIX} disabled 限额未启用（保持现状不设限）：${config.reason ?? '按配置关闭'}`);
         }
-        const availability = detectAvailability({
-          ...(options.platform !== undefined ? { platform: options.platform } : {}),
-          ...(options.cgroupRoot !== undefined ? { cgroupRoot: options.cgroupRoot } : {}),
-        });
-        if (!availability.available || availability.parentPath === null) {
-          if (!unavailableLogged) {
-            unavailableLogged = true;
-            logger(
-              `${CGROUP_LIMIT_TRAIL_PREFIX} unavailable 沙箱能力不可用，保持现状不设限：${availability.reason ?? '未知原因'}`
-            );
-          }
-          yield* transport.spawn(prompt, spawnOptions);
-          return;
+        yield* transport.spawn(prompt, spawnOptions);
+        return;
+      }
+      const availability = detectAvailability({
+        ...(options.platform !== undefined ? { platform: options.platform } : {}),
+        ...(options.cgroupRoot !== undefined ? { cgroupRoot: options.cgroupRoot } : {}),
+      });
+      if (!availability.available || availability.parentPath === null) {
+        if (!unavailableLogged) {
+          unavailableLogged = true;
+          logger(
+            `${CGROUP_LIMIT_TRAIL_PREFIX} unavailable 沙箱能力不可用，保持现状不设限：${availability.reason ?? '未知原因'}`
+          );
         }
+        yield* transport.spawn(prompt, spawnOptions);
+        return;
+      }
 
-        cgroupNameCounter += 1;
-        const taskId = taskIdFromWorkspacePath(spawnOptions?.workspace?.path);
-        const name = buildWorkerCgroupName(
-          taskId,
-          options.nameSeed ?? `p${process.pid}-${cgroupNameCounter}`
-        );
-        const handle = createCgroup({
-          parentPath: availability.parentPath,
-          name,
-          memoryMaxBytes: config.memoryMaxBytes,
-          memoryHighBytes: config.memoryHighBytes,
-        });
-        if (!handle.ok || handle.mountPath === null) {
-          if (!unavailableLogged) {
-            unavailableLogged = true;
-            logger(`${CGROUP_LIMIT_TRAIL_PREFIX} unavailable 建组失败，保持现状不设限：${handle.reason ?? '未知原因'}`);
-          }
-          yield* transport.spawn(prompt, spawnOptions);
-          return;
+      cgroupNameCounter += 1;
+      const taskId = taskIdFromWorkspacePath(spawnOptions?.workspace?.path);
+      const name = buildWorkerCgroupName(
+        taskId,
+        options.nameSeed ?? `p${process.pid}-${cgroupNameCounter}`
+      );
+      const handle = createCgroup({
+        parentPath: availability.parentPath,
+        name,
+        memoryMaxBytes: config.memoryMaxBytes,
+        memoryHighBytes: config.memoryHighBytes,
+      });
+      if (!handle.ok || handle.mountPath === null) {
+        if (!unavailableLogged) {
+          unavailableLogged = true;
+          logger(`${CGROUP_LIMIT_TRAIL_PREFIX} unavailable 建组失败，保持现状不设限：${handle.reason ?? '未知原因'}`);
         }
-        logger(
-          `${CGROUP_LIMIT_TRAIL_PREFIX} applied cgroup=${handle.cgroupPath} memory.max=${handle.memoryMaxBytes} memory.high=${handle.memoryHighBytes}`
-        );
+        yield* transport.spawn(prompt, spawnOptions);
+        return;
+      }
+      logger(
+        `${CGROUP_LIMIT_TRAIL_PREFIX} applied cgroup=${handle.cgroupPath} memory.max=${handle.memoryMaxBytes} memory.high=${handle.memoryHighBytes}`
+      );
 
-        const env: Record<string, string> = {
-          ...(spawnOptions?.env ?? {}),
-          [WORKER_CGROUP_PATH_ENV_VAR]: handle.mountPath,
-        };
-        let joinFailed = false;
-        try {
-          for await (const event of transport.spawn(prompt, { ...(spawnOptions ?? {}), env })) {
-            if (JSON.stringify(event).includes(CGROUP_JOIN_FAILED_MARKER)) joinFailed = true;
-            yield event;
-          }
-        } finally {
-          const evidence = readEvidence(handle.mountPath);
-          if (joinFailed) {
-            logger(
-              `${CGROUP_LIMIT_TRAIL_PREFIX} join-failed worker 没能进组（守卫 fail closed）：cgroup=${handle.cgroupPath}`
-            );
-          }
-          if (evidence !== null && evidence.triggered !== 'none') {
-            logger(
-              `${CGROUP_LIMIT_TRAIL_PREFIX} triggered reason=${evidence.triggered} cgroup=${handle.cgroupPath} peak=${evidence.memoryPeak ?? 'unknown'} events.max=${evidence.events.max} events.oom=${evidence.events.oom} events.oom_kill=${evidence.events.oomKill} events.high=${evidence.events.high}`
-            );
-          }
-          const cleanupResult = cleanup(handle.mountPath);
-          if (!cleanupResult.removed) {
-            logger(`${CGROUP_LIMIT_TRAIL_PREFIX} cleanup-failed ${cleanupResult.reason ?? '未知原因'}`);
-          }
+      const env: Record<string, string> = {
+        ...(spawnOptions?.env ?? {}),
+        [WORKER_CGROUP_PATH_ENV_VAR]: handle.mountPath,
+      };
+      let joinFailed = false;
+      try {
+        for await (const event of transport.spawn(prompt, { ...(spawnOptions ?? {}), env })) {
+          if (JSON.stringify(event).includes(CGROUP_JOIN_FAILED_MARKER)) joinFailed = true;
+          yield event;
         }
-      },
-    }),
-  };
+      } finally {
+        const evidence = readEvidence(handle.mountPath);
+        if (joinFailed) {
+          logger(
+            `${CGROUP_LIMIT_TRAIL_PREFIX} join-failed worker 没能进组（守卫 fail closed）：cgroup=${handle.cgroupPath}`
+          );
+        }
+        if (evidence !== null && evidence.triggered !== 'none') {
+          logger(
+            `${CGROUP_LIMIT_TRAIL_PREFIX} triggered reason=${evidence.triggered} cgroup=${handle.cgroupPath} peak=${evidence.memoryPeak ?? 'unknown'} events.max=${evidence.events.max} events.oom=${evidence.events.oom} events.oom_kill=${evidence.events.oomKill} events.high=${evidence.events.high}`
+          );
+        }
+        const cleanupResult = cleanup(handle.mountPath);
+        if (!cleanupResult.removed) {
+          logger(`${CGROUP_LIMIT_TRAIL_PREFIX} cleanup-failed ${cleanupResult.reason ?? '未知原因'}`);
+        }
+      }
+    },
+  });
+
+  // —— 只换 spawn；其余成员从原对象原样带过去（R2 返修：argv 合同逐字不变）——
+  return Object.assign(
+    Object.create(Object.getPrototypeOf(transport) as object) as Record<string, unknown>,
+    transport as unknown as Record<string, unknown>,
+    { spawn: wrappedSpawn }
+  ) as unknown as Omit<T, 'spawn'> & WorkerCgroupLimitTransport;
 }
