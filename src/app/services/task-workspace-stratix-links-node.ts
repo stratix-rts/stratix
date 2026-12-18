@@ -16,6 +16,8 @@
  * - **绝对链 / 坏链 / 指向别处的链自愈**：供给时重建为相对链（只摘链本身，不删链指向的目录）。
  * - **实目录原样保留**：链位置上是**真目录**（本地实装形态）时不动它 —— 门⑤也认目录形态，
  *   而删别人的实目录是破坏性动作。
+ * - **并发自愈不互踩**：共享 scope 是全局位置且有多个供给入口 ⇒ 摘链/建链都容忍并发
+ *   （ENOENT/EEXIST 先核对现场再决定），一次供给失败不牵连另一次。
  *
  * why scope 目录必须落在本检出内：`node_modules` 本身可能是指向**别的检出**的软链
  * （worktree 的根级 node_modules 就是这样），此时写进去的相对链会按**那个检出**解析 ——
@@ -91,6 +93,67 @@ function isInside(child: string, parent: string): boolean {
   if (child === parent) return false;
   const relative = path.relative(parent, child);
   return relative.length > 0 && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+/** 放链时的并发重试上限（每次重试都重新核对现场，不盲目重试）。 */
+const LINK_PLACE_MAX_ATTEMPTS = 4;
+
+/**
+ * 放链的结果：`placed` = 链已就位；`occupied` = 链位置上出现了**非链内容**（实目录）。
+ */
+type LinkPlacement = 'placed' | 'occupied';
+
+/**
+ * 把链位置变成「指向 realPackage 的相对链」，**容忍并发供给**。
+ *
+ * why 需要容忍并发：共享检出侧的 scope 是**全局共享位置**（`<检出>/node_modules/@stratix`），
+ * 而供给函数有多个入口会同时跑（任务工作区创建 / 集成流水线 / MCP 基线预检）——
+ * 两个进程同时自愈同一条链时，「摘链」与「建链」之间会互相踩：
+ * 一方摘完另一方再摘 ⇒ ENOENT 抛错；一方建好另一方再建 ⇒ EEXIST 抛错。
+ * 旧实现用 `fs.rm(path, { force: true })`（ENOENT 容忍）+ 裸 `fs.symlink`（EEXIST 不容忍），
+ * 这里一并补上：摘链容忍 ENOENT、建链遇 EEXIST 时**先核对现状**（别人建对了就收工，
+ * 建错了才再来一轮），并对「链位置上变成实目录」明确拒绝覆盖（不删别人的实装）。
+ */
+async function placeRelativeLink(
+  linkPath: string,
+  target: string,
+  realPackage: string,
+): Promise<LinkPlacement> {
+  for (let attempt = 1; attempt <= LINK_PLACE_MAX_ATTEMPTS; attempt += 1) {
+    const current = await fs.lstat(linkPath).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    });
+    if (current && !current.isSymbolicLink()) {
+      // 链位置上出现实目录/实文件 ⇒ 原样保留（删别人的实装是破坏性动作）。
+      return 'occupied';
+    }
+    if (current) {
+      // 只摘链本身（不动它指向的目录）；ENOENT = 别人刚摘掉，属正常。
+      await fs.unlink(linkPath).catch((error) => {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      });
+    }
+    try {
+      await fs.symlink(target, linkPath, 'dir');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        // 别人刚建好：先核对它对不对，对 ⇒ 收工，不对 ⇒ 下一轮重来。
+        const resolved = await fs.realpath(linkPath).catch(() => null);
+        if (resolved === realPackage) return 'placed';
+        continue;
+      }
+      throw error;
+    }
+    const resolved = await fs.realpath(linkPath).catch(() => null);
+    if (resolved !== realPackage) {
+      throw new Error(`@stratix 软链指向异常：期望 ${realPackage}，实得 ${resolved}`);
+    }
+    return 'placed';
+  }
+  throw new Error(
+    `@stratix 软链建立失败（并发重试 ${LINK_PLACE_MAX_ATTEMPTS} 次仍未就位）：${linkPath}`,
+  );
 }
 
 /**
@@ -227,13 +290,12 @@ export async function ensureStratixLinkFamily(
     }
 
     if (existing) {
-      const previous = await fs.readlink(linkPath);
-      let resolved: string | null = null;
-      try {
-        resolved = await fs.realpath(linkPath);
-      } catch {
-        resolved = null;
-      }
+      // 读链文本也可能踩到并发（别人刚摘掉链）⇒ ENOENT 当作「链已不在」。
+      const previous = await fs.readlink(linkPath).catch((error) => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '<missing>';
+        throw error;
+      });
+      const resolved = await fs.realpath(linkPath).catch(() => null);
       if (!path.isAbsolute(previous) && resolved === realPackage) {
         entries.push({
           name: item.name, shortName: item.shortName, linkPath, action: 'kept', target, resolved,
@@ -241,8 +303,13 @@ export async function ensureStratixLinkFamily(
         continue;
       }
       // 自愈：只摘链本身（不动它原来指向的目录），重建为相对链。
-      await fs.unlink(linkPath);
-      await fs.symlink(target, linkPath, 'dir');
+      const placement = await placeRelativeLink(linkPath, target, realPackage);
+      if (placement === 'occupied') {
+        entries.push({
+          name: item.name, shortName: item.shortName, linkPath, action: 'skipped', reason: 'real_directory',
+        });
+        continue;
+      }
       const nowResolved = await fs.realpath(linkPath);
       if (nowResolved !== realPackage) {
         throw new Error(
@@ -260,7 +327,13 @@ export async function ensureStratixLinkFamily(
       continue;
     }
 
-    await fs.symlink(target, linkPath, 'dir');
+    const placement = await placeRelativeLink(linkPath, target, realPackage);
+    if (placement === 'occupied') {
+      entries.push({
+        name: item.name, shortName: item.shortName, linkPath, action: 'skipped', reason: 'real_directory',
+      });
+      continue;
+    }
     const resolved = await fs.realpath(linkPath);
     if (resolved !== realPackage) {
       throw new Error(`@stratix/${item.shortName} 软链指向异常：期望 ${realPackage}，实得 ${resolved}`);

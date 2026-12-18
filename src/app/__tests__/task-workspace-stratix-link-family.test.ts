@@ -270,3 +270,93 @@ describe('@stratix 软链族：非链形态与检出外 scope', () => {
     });
   });
 });
+
+describe('@stratix 软链族：经真实供给路径（prepareWorktreeIgnoredFiles）', () => {
+  it('共享检出侧的绝对链（真机事故形态）在供给时自愈为相对链', async () => {
+    const sourceRoot = await makeCheckout('stratix-family-prepare-shared-');
+    const directory = await makeCheckout('stratix-family-prepare-shared-wt-');
+    // 事故形态：共享检出的 @stratix/task-engine 是**绝对链**，指着共享检出自己的 packages。
+    await fs.mkdir(path.join(sourceRoot, 'node_modules', '@stratix'), { recursive: true });
+    await fs.symlink(
+      path.join(sourceRoot, 'packages', 'task-engine'),
+      scopeLink(sourceRoot, 'root', 'task-engine'),
+      'dir',
+    );
+    const logs: string[] = [];
+
+    await prepareWorktreeIgnoredFiles(sourceRoot, directory, (line) => logs.push(line));
+
+    await expect(fs.readlink(scopeLink(sourceRoot, 'root', 'task-engine')))
+      .resolves.toBe('../../packages/task-engine');
+    await expect(fs.realpath(scopeLink(sourceRoot, 'root', 'task-engine'))).resolves.toBe(
+      await fs.realpath(path.join(sourceRoot, 'packages', 'task-engine')),
+    );
+    expect(logs.some((line) => line.includes('共享 @stratix/task-engine 链已纠正'))).toBe(true);
+  });
+
+  it('工作区 src 级的绝对链与坏链在供给时自愈为相对链（../../../packages/<目录>）', async () => {
+    const sourceRoot = await makeCheckout('stratix-family-prepare-workspace-');
+    const directory = await makeCheckout('stratix-family-prepare-workspace-wt-');
+    const foreign = await tempDir('stratix-family-prepare-foreign-');
+    await fs.mkdir(path.join(directory, 'src', 'node_modules', '@stratix'), { recursive: true });
+    await fs.symlink(foreign, scopeLink(directory, 'src', 'task-engine'), 'dir');
+    await fs.symlink('../../packages/gone', scopeLink(directory, 'src', 'contracts'), 'dir');
+
+    await prepareWorktreeIgnoredFiles(sourceRoot, directory);
+
+    for (const shortName of ['task-engine', 'contracts']) {
+      const link = scopeLink(directory, 'src', shortName);
+      expect((await fs.lstat(link)).isSymbolicLink()).toBe(true);
+      await expect(fs.readlink(link)).resolves.toBe(`../../../packages/${shortName}`);
+      await expect(fs.realpath(link)).resolves.toBe(
+        await fs.realpath(path.join(directory, 'packages', shortName)),
+      );
+    }
+  });
+
+  it('重复供给零变更（幂等：末态仍是相对链，且不再被改写）', async () => {
+    const sourceRoot = await makeCheckout('stratix-family-prepare-idempotent-');
+    const directory = await makeCheckout('stratix-family-prepare-idempotent-wt-');
+
+    await prepareWorktreeIgnoredFiles(sourceRoot, directory);
+    const before = await fs.lstat(scopeLink(directory, 'src', 'task-engine'));
+    await prepareWorktreeIgnoredFiles(sourceRoot, directory);
+    const after = await fs.lstat(scopeLink(directory, 'src', 'task-engine'));
+
+    expect(after.ino).toBe(before.ino);
+    await expect(fs.readlink(scopeLink(directory, 'src', 'task-engine')))
+      .resolves.toBe('../../../packages/task-engine');
+  });
+});
+
+describe('@stratix 软链族：并发供给不互踩', () => {
+  it('多个供给同时自愈同一 scope ⇒ 都不失败，末态是相对链指向本检出', async () => {
+    const root = await makeCheckout('stratix-family-concurrent-');
+    const extras = ['pkg-a', 'pkg-b', 'pkg-c', 'pkg-d', 'pkg-e', 'pkg-f'];
+    for (const name of extras) await writePackage(root, name, `@stratix/${name}`);
+    const family = ['task-engine', 'contracts', ...extras];
+    await fs.mkdir(path.join(root, 'node_modules', '@stratix'), { recursive: true });
+    // 全部摆成坏链 ⇒ 每次供给都要走「摘链 + 建链」（并发窗口最大）。
+    for (const name of family) {
+      await fs.symlink(`../../packages/gone-${name}`, scopeLink(root, 'root', name), 'dir');
+    }
+
+    const reports = await Promise.all(
+      Array.from({ length: 6 }, () => ensureStratixLinkFamily({
+        scopeDir: path.join(root, 'node_modules', '@stratix'),
+        packagesRoot: root,
+        scopeLabel: '共享',
+        linkNoun: '链',
+      })),
+    );
+
+    expect(reports).toHaveLength(6);
+    for (const name of family) {
+      const link = scopeLink(root, 'root', name);
+      await expect(fs.readlink(link)).resolves.toBe(`../../packages/${name}`);
+      await expect(fs.realpath(link)).resolves.toBe(
+        await fs.realpath(path.join(root, 'packages', name)),
+      );
+    }
+  });
+});
