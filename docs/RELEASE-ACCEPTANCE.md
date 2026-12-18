@@ -28,7 +28,7 @@ FAILED (failures=4, errors=6)
 | ① | 构建 task-engine（含写 dist 指纹清单） | `npm run build:task-engine` | 非零退出，不起服务 |
 | ② | dist stale 检查（清单 / 指纹 / 可读性） | `node packages/task-engine/scripts/write-dist-manifest.mjs --check` | 非零退出，不起服务 |
 | ③ | **python 自测** | `node scripts/check-python-selftests.mjs` | 非零退出，不起服务，不发版 |
-| ④ | 网关 dist 新鲜度 | 启动器内置：`src/stratix-gateway` ↔ `dist/stratix-gateway` 的 mtime 对账（排除 `*.test.ts` / `*.spec.ts`） | 非零退出，不起服务；报错给 `npm run build:backend` 重编修法（门本身**不自动重编**） |
+| ④ | 网关 dist 新鲜度 | 启动器内置：`src/stratix-gateway` ↔ `dist/stratix-gateway` 的 mtime 对账（排除 `*.test.ts` / `*.spec.ts`） | 判 stale 先**自动重编一次**（`npm run build:backend`）并复检；仍 stale 才非零退出、不起服务，报错给手动修法。连续 3 次 stale 拒启后**熔断**：不再自动重编（防 transient 单元重启循环反复 build 烧 CPU），直接拒启并给「手动 `npm run build:backend` 后再 `systemctl --user restart stratix-autopilot`」；任一次门④绿即清零护栏 |
 | ⑤ | @stratix 软链族 | 启动器内置：`node_modules/@stratix/<短名>` 必须在位（必需集合从 `packages/*/package.json` 的 `name` 推导；坏软链算缺失） | 非零退出，不起服务；报错逐条给 `ln -sfn` 修法 |
 
 门 ①–⑤ 的语义与命令口径不变；门⓪ 排在最前 —— 版本不对时构建链与后续门的绿不可信
