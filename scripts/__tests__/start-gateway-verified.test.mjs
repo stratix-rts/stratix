@@ -49,10 +49,15 @@ function removePath(target) {
   rmSync(target, { recursive: true, force: true });
 }
 
-/** 被测启动器源码原文（本测试只读文件、不 import —— import 它会真的跑六道门）。 */
+/** 被测启动器源码原文（本测试只读文件、不 import —— import 它会真的跑七道门）。 */
 const SCRIPT_SOURCE = readFileSync(
   new URL('../start-gateway-verified.mjs', import.meta.url),
   'utf8'
+);
+/** 仓库里真实的 src 树产物守卫（复制进沙箱执行，逻辑零拷贝零漂移）。 */
+const REAL_SRC_ARTIFACT_GUARD = new URL(
+  '../check-no-src-artifacts.mjs',
+  import.meta.url
 );
 /** 仓库里真实的指纹门实现（复制进沙箱执行，逻辑零拷贝零漂移）。 */
 const REAL_MANIFEST_SCRIPT = new URL(
@@ -135,6 +140,13 @@ function makeSandboxRepo({
   );
   // 门③ 替身：python 自测门恒 0。
   writeFileSync(path.join(scriptsDir, 'check-python-selftests.mjs'), 'process.exit(0);\n');
+  // 门⑥ 守卫：复制仓库实现进沙箱 scripts/（相对 root 解析 ⇒ 正对沙箱树判定，逻辑零拷贝零漂移；
+  //   沙箱 src 树全是 .ts 源、无产物 ⇒ 门⑥ 绿，正例方能走到 spawn）。缺它门⑥必红 —— 那是
+  //   门⑥对「守卫脚本缺失」的诚实反应，不是误伤。
+  copyFileSync(
+    REAL_SRC_ARTIFACT_GUARD,
+    path.join(scriptsDir, 'check-no-src-artifacts.mjs')
+  );
   // 沙箱 src：真实指纹门要算指纹，至少得有一个源文件。
   writeFileSync(
     path.join(root, 'packages', 'task-engine', 'src', 'index.ts'),
