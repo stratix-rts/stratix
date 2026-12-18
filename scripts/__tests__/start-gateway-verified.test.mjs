@@ -1,11 +1,55 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-/** 被测启动器源码原文（本测试只读文件、不 import —— import 它会真的跑三道门）。 */
+/**
+ * 跨 node 版本健壮的删除（R2 返修根因）。
+ *
+ * node 23 与 node 24 对「软链」的 rm 语义不同（2026-12-18 在 v24.22.1 与 v23.11.1 上实测）：
+ *   · rmSync(软链→实目录, { force: true })：node 24 删掉；node 23 抛 ERR_FS_EISDIR
+ *     （node 23 把它判成「目录」而不是链接）⇒ R1 的「坏软链算缺失」用例在 node 23 上直接崩。
+ *   · rmSync(软链→不存在目录, { force: true })：node 24 删掉；node 23 **静默不删**
+ *     （链接原样留着，调用方却以为已经删掉了）—— 换版本后才会暴露的隐形坑。
+ *   · rmSync(软链, { force: true, recursive: true })：两版本都只删链接本身（安全）。
+ *   · lstatSync 分流（软链 ⇒ unlinkSync）：两版本都只删链接本身，且坏链也删得掉。
+ *
+ * 统一口径：一律先 lstatSync 分流 —— 软链 ⇒ unlinkSync（只摘链接，不动它的目标）；
+ * 其余（实目录 / 普通文件）⇒ rmSync recursive+force；不存在 ⇒ 什么都不做。
+ */
+function removePath(target) {
+  let stat;
+  try {
+    stat = lstatSync(target);
+  } catch {
+    return; // 不存在：无事可做（等价于 force）
+  }
+  if (stat.isSymbolicLink()) {
+    try {
+      unlinkSync(target);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error; // 并发删掉了不算失败
+    }
+    return;
+  }
+  rmSync(target, { recursive: true, force: true });
+}
+
+/** 被测启动器源码原文（本测试只读文件、不 import —— import 它会真的跑五道门）。 */
 const SCRIPT_SOURCE = readFileSync(
   new URL('../start-gateway-verified.mjs', import.meta.url),
   'utf8'
@@ -28,18 +72,36 @@ function memoryHeadroomOk() {
 }
 
 /**
- * 构造最小「仓库替身」：真启动器源码（import 行换 CJS require、root 指向沙箱）+
- * 三个门禁步骤替身 + 可选的 gateway dist 入口探针。
+ * 构造最小「仓库替身」：真启动器源码（import 行换 require、root 指向沙箱）+
+ * 门禁步骤替身 + 网关 src/dist 对（可控 mtime）+ @stratix 软链族 + 可选的 gateway dist 入口探针。
  * 门① npm.sh / 门③ check-python-selftests.mjs 恒 0；门② 由用例决定装「恒 0 替身」
  * 还是「真实指纹门」（复制仓库实现，对沙箱 src 算真指纹）。
+ *
+ * 时间口径（门④ 新鲜度对账靠它，必须确定性）：
+ *   源码 src/stratix-gateway/**  mtime = now - 120s
+ *   产物 dist/stratix-gateway/**  mtime = now -  60s   ⇒ 默认「dist 新鲜」
+ *   srcNewerThanDist = true 时，源码 mtime = now ⇒ 「dist stale」
+ *   src/stratix-gateway/boot.test.ts 的 mtime 永远取「将来」——它被门④按 tsconfig
+ *   exclude 口径排除，若没排除，fresh 用例会误判 stale 而红。
  */
-function makeSandboxRepo({ entryExists = true, realFingerprintGate = false } = {}) {
+function makeSandboxRepo({
+  entryExists = true,
+  realFingerprintGate = false,
+  srcNewerThanDist = false,
+  missingScopeLinks = [],
+} = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'sgv-guard-'));
   const scriptsDir = path.join(root, 'scripts');
+  const srcDir = path.join(root, 'src', 'stratix-gateway');
+  const distDir = path.join(root, 'dist', 'stratix-gateway');
+  const scopeDir = path.join(root, 'node_modules', '@stratix');
   mkdirSync(scriptsDir, { recursive: true });
-  mkdirSync(path.join(root, 'dist', 'stratix-gateway'), { recursive: true });
+  mkdirSync(path.join(srcDir, 'service'), { recursive: true });
+  mkdirSync(distDir, { recursive: true });
   mkdirSync(path.join(root, 'packages', 'task-engine', 'scripts'), { recursive: true });
   mkdirSync(path.join(root, 'packages', 'task-engine', 'src'), { recursive: true });
+  mkdirSync(path.join(root, 'packages', 'contracts'), { recursive: true });
+  mkdirSync(scopeDir, { recursive: true });
 
   // 门① 替身：npm.sh 收到 build:task-engine 调用即 0（不走真 npm/tsc）。
   writeFileSync(path.join(root, 'npm.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
@@ -62,19 +124,54 @@ function makeSandboxRepo({ entryExists = true, realFingerprintGate = false } = {
     );
   }
 
+  // 门⑤ 的必需集合来源：packages/*/package.json 的 name 字段（@stratix/ 开头者）。
+  writeFileSync(
+    path.join(root, 'packages', 'task-engine', 'package.json'),
+    JSON.stringify({ name: '@stratix/task-engine', version: '0.0.0' }, null, 2) + '\n'
+  );
+  writeFileSync(
+    path.join(root, 'packages', 'contracts', 'package.json'),
+    JSON.stringify({ name: '@stratix/contracts', version: '0.0.0' }, null, 2) + '\n'
+  );
+  // 软链族：默认齐全（相对链接，指向沙箱内 packages/）。
+  for (const shortName of ['contracts', 'task-engine']) {
+    if (missingScopeLinks.includes(shortName)) continue;
+    symlinkSync(`../../packages/${shortName}`, path.join(scopeDir, shortName), 'dir');
+  }
+
+  // 门④ 对账的一对目录：src 子树 + dist 子树（dist 恒有一个非入口文件 ⇒ dist.count ≥ 1）。
+  const now = Date.now();
+  const srcTime = new Date(srcNewerThanDist ? now : now - 120_000);
+  const distTime = new Date(now - 60_000);
+  const srcFiles = [
+    path.join(srcDir, 'index.ts'),
+    path.join(srcDir, 'service', 'boot.ts'),
+  ];
+  for (const file of srcFiles) {
+    writeFileSync(file, 'export const gatewayMarker = "sgv-guard";\n');
+    utimesSync(file, srcTime, srcTime);
+  }
+  // 测试文件：mtime 取「将来」，用来证明门④按 tsconfig exclude 口径排掉 *.test.ts。
+  const testFile = path.join(srcDir, 'boot.test.ts');
+  writeFileSync(testFile, 'export const ignoredByGate = true;\n');
+  const future = new Date(now + 600_000);
+  utimesSync(testFile, future, future);
+
+  const markerFile = path.join(distDir, 'runtime-marker.js');
+  writeFileSync(markerFile, 'module.exports = { marker: "sgv-guard" };\n');
+  utimesSync(markerFile, distTime, distTime);
   // gateway dist 入口探针：被 spawn 即打印标记 —— 证明链路真跑到了 dist。
   if (entryExists) {
-    writeFileSync(
-      path.join(root, 'dist', 'stratix-gateway', 'index.js'),
-      'console.log("spawn-target-probe");\n'
-    );
+    const entryFile = path.join(distDir, 'index.js');
+    writeFileSync(entryFile, 'console.log("spawn-target-probe");\n');
+    utimesSync(entryFile, distTime, distTime);
   }
 
   // 真启动器源码 → 沙箱可执行副本：import 行换 require（node 以 .cjs 跑），
   // root 常量改指沙箱；其余逻辑一字不动（被测的就是真实源码，不是复刻品）。
   const requires = [
     "const { spawn, spawnSync } = require('node:child_process');",
-    "const { existsSync } = require('node:fs');",
+    "const { existsSync, readdirSync, readFileSync, statSync } = require('node:fs');",
     "const path = require('node:path');",
   ].join('\n');
   const source = SCRIPT_SOURCE.replace(
@@ -132,7 +229,7 @@ test(
       assert.match(result.stdout, /gateway dist 入口在位/, '启动器应先核实 dist 入口在位再 spawn');
       assert.ok(!/tsx|esbuild/.test(result.stdout + result.stderr), '实跑全程不得出现 tsx / esbuild');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      removePath(root);
     }
   }
 );
@@ -171,7 +268,7 @@ test(
       assert.match(reject.stderr, /② dist stale 检查 失败/, '拒启报错必须点名失败的是哪道门');
       assert.match(reject.stdout + reject.stderr, /不一致|stale/, '报错要说清是指纹不一致');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      removePath(root);
     }
   }
 );
@@ -187,7 +284,141 @@ test(
       assert.match(result.stderr, /gateway dist 入口缺失/, '报错要说清缺的是 gateway dist 入口');
       assert.match(result.stderr, /build:backend/, '报错要给出去哪条构建命令');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      removePath(root);
     }
   }
 );
+
+test('门④/门⑤ 排在 spawn 之前：源码静态断言 —— 两道新门在 spawn 调用之前', () => {
+  // 用**带引号的代码标记**定位（头注释里的同名词条不带引号，不会误匹配）。
+  const spawnIndex = SCRIPT_SOURCE.indexOf('const child = spawn(');
+  const gateDistIndex = SCRIPT_SOURCE.indexOf("'④ 网关 dist 新鲜度'");
+  const gateScopeIndex = SCRIPT_SOURCE.indexOf("'⑤ @stratix 软链族'");
+  assert.ok(spawnIndex > -1, '启动器必须有 spawn 调用');
+  assert.ok(gateDistIndex > -1, '启动器必须有门④（网关 dist 新鲜度）');
+  assert.ok(gateScopeIndex > -1, '启动器必须有门⑤（@stratix 软链族）');
+  assert.ok(gateDistIndex < spawnIndex, '门④必须排在 spawn 之前');
+  assert.ok(gateScopeIndex < spawnIndex, '门⑤必须排在 spawn 之前');
+  // 两道新门之间也要有序（④ 在 ⑤ 之前）。
+  assert.ok(gateDistIndex < gateScopeIndex, '门④必须排在门⑤之前');
+});
+
+test(
+  '门④ 网关 dist 新鲜度：src 比 dist 新 ⇒ 拒启（提示 build:backend、绝不 spawn）',
+  { skip: memoryHeadroomOk() ? false : '内存余量不足（<2GiB），降级为静态断言' },
+  () => {
+    const { root, launcherPath } = makeSandboxRepo({ entryExists: true, srcNewerThanDist: true });
+    try {
+      const result = runLauncher(launcherPath);
+      assert.notEqual(result.status, 0, 'stale 网关 dist 必须拒启（非零退出）');
+      assert.doesNotMatch(result.stdout, /spawn-target-probe/, 'stale 时绝不能 spawn 出服务进程');
+      assert.match(result.stderr, /④ 网关 dist 新鲜度 失败/, '报错必须点名失败的是哪道门');
+      assert.match(result.stderr, /build:backend/, '报错必须给出重编命令（npm run build:backend）');
+      assert.match(result.stderr, /源码比 dist 新/, '报错要说清是源码更新、dist 旧');
+    } finally {
+      removePath(root);
+    }
+  }
+);
+
+test(
+  '门⑤ @stratix 软链族：缺软链 ⇒ 拒启（逐条给出 ln -sfn 修法、绝不 spawn）',
+  { skip: memoryHeadroomOk() ? false : '内存余量不足（<2GiB），降级为静态断言' },
+  () => {
+    const { root, launcherPath } = makeSandboxRepo({
+      entryExists: true,
+      missingScopeLinks: ['contracts'],
+    });
+    try {
+      const result = runLauncher(launcherPath);
+      assert.notEqual(result.status, 0, '软链族缺失必须拒启（非零退出）');
+      assert.doesNotMatch(result.stdout, /spawn-target-probe/, '软链族缺失时绝不能 spawn 出服务进程');
+      assert.match(result.stderr, /⑤ @stratix 软链族 失败/, '报错必须点名失败的是哪道门');
+      assert.match(result.stderr, /@stratix\/contracts/, '报错要点名缺的是哪个包');
+      assert.match(
+        result.stderr,
+        /ln -sfn \.\.\/\.\.\/packages\/contracts node_modules\/@stratix\/contracts/,
+        '报错必须逐条给出 ln -sfn 修法（相对链接优先）'
+      );
+    } finally {
+      removePath(root);
+    }
+  }
+);
+
+test(
+  '门④/门⑤ 正例：dist 新鲜 + 软链族齐全 ⇒ 两门放行、走到 spawn',
+  { skip: memoryHeadroomOk() ? false : '内存余量不足（<2GiB），降级为静态断言' },
+  () => {
+    const { root, launcherPath } = makeSandboxRepo({ entryExists: true });
+    try {
+      const result = runLauncher(launcherPath);
+      assert.equal(result.status, 0, `dist 新鲜 + 软链齐全时启动器应退出 0；stderr=${result.stderr}`);
+      assert.match(result.stdout, /④ 网关 dist 新鲜度 通过/, '门④ 应放行');
+      assert.match(result.stdout, /⑤ @stratix 软链族 通过/, '门⑤ 应放行');
+      assert.match(result.stdout, /spawn-target-probe/, '放行后应走到 spawn（探针被执行）');
+    } finally {
+      removePath(root);
+    }
+  }
+);
+
+test(
+  '门⑤ 坏软链算缺失：软链指向不存在的目录 ⇒ 拒启并给修法',
+  { skip: memoryHeadroomOk() ? false : '内存余量不足（<2GiB），降级为静态断言' },
+  () => {
+    const { root, launcherPath } = makeSandboxRepo({ entryExists: true });
+    try {
+      // 把 task-engine 软链换成指向不存在目录的坏链（existsSync 会跟随软链 ⇒ 判定缺失）。
+      const brokenLink = path.join(root, 'node_modules', '@stratix', 'task-engine');
+      removePath(brokenLink);
+      symlinkSync('../../packages/__missing__', brokenLink, 'dir');
+
+      const result = runLauncher(launcherPath);
+      assert.notEqual(result.status, 0, '坏软链必须按缺失处理并拒启');
+      assert.doesNotMatch(result.stdout, /spawn-target-probe/, '坏软链时绝不能 spawn 出服务进程');
+      assert.match(result.stderr, /⑤ @stratix 软链族 失败/, '报错必须点名失败的是哪道门');
+      assert.match(
+        result.stderr,
+        /ln -sfn \.\.\/\.\.\/packages\/task-engine node_modules\/@stratix\/task-engine/,
+        '报错必须给出坏软链的修法'
+      );
+    } finally {
+      removePath(root);
+    }
+  }
+);
+
+test('R2 返修：跨版本删除语义 —— 软链→实目录与软链→坏链都摘得掉，且不误删目标', () => {
+  // 钉住 node 23 与 node 24 的两处差异（详见 removePath 的注释）：
+  //   · 软链→实目录：node 23 上 rmSync(软链,{force:true}) 抛 ERR_FS_EISDIR。
+  //   · 软链→坏链  ：node 23 上 rmSync(软链,{force:true}) **静默不删**（链接还在）。
+  // 这条用例在 node 23 下跑才有意义 —— 它保证服务同款 node 上清理动作不会炸、也不会假删。
+  const root = mkdtempSync(path.join(tmpdir(), 'sgv-rm-'));
+  try {
+    const realDir = path.join(root, 'packages', 'task-engine');
+    mkdirSync(realDir, { recursive: true });
+    const linkToDir = path.join(root, 'link-to-dir');
+    symlinkSync('./packages/task-engine', linkToDir, 'dir');
+    const brokenLink = path.join(root, 'link-broken');
+    symlinkSync('./packages/__missing__', brokenLink, 'dir');
+
+    removePath(linkToDir);
+    removePath(brokenLink);
+
+    // 链接本身必须真没了（lstat 不跟随软链 ⇒ 坏链在也在，不会被 existsSync 掩盖）。
+    const stillThere = (target) => {
+      try {
+        lstatSync(target);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    assert.equal(stillThere(linkToDir), false, '指向实目录的软链必须被摘掉');
+    assert.equal(stillThere(brokenLink), false, '坏软链必须被摘掉');
+    assert.equal(existsSync(realDir), true, '软链的目标目录不许被误删');
+  } finally {
+    removePath(root);
+  }
+});

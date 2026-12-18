@@ -10,7 +10,7 @@
    npm run start:verified
    ```
 
-   它依次执行：① `npm run build:task-engine`（构建 workspace 包并写入 dist 指纹清单）→ ② `npm run verify:task-engine-dist`（stale 检查，非 fresh 即非零退出、不起服务）→ ③ **python 自测**（`node scripts/check-python-selftests.mjs`：scripts/tests/*.py 与 scripts/__tests__/*.py 全套件跑，直跑 + `python3 -m unittest` 模块两种形态；任一红即非零退出、不起服务）→ ④ 启动 `tsx src/stratix-gateway/index.ts`（stdio/信号透传，参数原样续接）。
+   它依次执行**五道门**：① `npm run build:task-engine`（构建 workspace 包并写入 dist 指纹清单）→ ② `npm run verify:task-engine-dist`（stale 检查，非 fresh 即非零退出、不起服务）→ ③ **python 自测**（`node scripts/check-python-selftests.mjs`：scripts/tests/*.py 与 scripts/__tests__/*.py 全套件跑，直跑 + `python3 -m unittest` 模块两种形态；任一红即非零退出、不起服务）→ ④ **网关 dist 新鲜度**（`src/stratix-gateway` ↔ `dist/stratix-gateway` 的 mtime 对账，排除 `*.test.ts` / `*.spec.ts`；源码比 dist 新即拒启，报错给 `npm run build:backend` 重编修法，门本身不自动重编）→ ⑤ **@stratix 软链族**（`node_modules/@stratix/<短名>` 必须在位；必需集合从 `packages/*/package.json` 的 `name` 推导，坏软链算缺失；缺失即拒启并逐条给 `ln -sfn` 修法）。五道门全绿后才 spawn gateway：**`node dist/stratix-gateway/index.js`**（stdio/信号透传，参数原样续接）。
 
    第 ③ 步的门禁细节、收编范围与报告位置见 [RELEASE-ACCEPTANCE.md](RELEASE-ACCEPTANCE.md)「python 自测门禁」一节。
    服务启动时解析一次完整 git HEAD；也可显式设置合法的 40 位 hex `STRATIX_GIT_COMMIT`。非法环境值或 git 读取失败都会令 `health.commit=null`，不会猜测。
@@ -98,7 +98,7 @@ node packages/task-engine/scripts/write-dist-manifest.mjs            # 只写清
 node packages/task-engine/scripts/write-dist-manifest.mjs --check --package-dir <其他包目录>
 ```
 
-两条命令都被 `npm run start:verified` 内含；任何绕过启动器、直接 `tsx src/stratix-gateway/index.ts` 的启动方式都可能复现事故形态 —— 核实门是最后一道闸，不是第一道。
+两条命令都被 `npm run start:verified` 内含；任何绕过启动器、直接 `node dist/stratix-gateway/index.js` 的启动方式都可能复现事故形态 —— 核实门是最后一道闸，不是第一道。
 
 ## python 自测门禁（task_1797440603134_10）
 
