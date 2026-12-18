@@ -49,7 +49,7 @@ function removePath(target) {
   rmSync(target, { recursive: true, force: true });
 }
 
-/** 被测启动器源码原文（本测试只读文件、不 import —— import 它会真的跑五道门）。 */
+/** 被测启动器源码原文（本测试只读文件、不 import —— import 它会真的跑六道门）。 */
 const SCRIPT_SOURCE = readFileSync(
   new URL('../start-gateway-verified.mjs', import.meta.url),
   'utf8'
@@ -89,6 +89,7 @@ function makeSandboxRepo({
   realFingerprintGate = false,
   srcNewerThanDist = false,
   missingScopeLinks = [],
+  engines,
 } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'sgv-guard-'));
   const scriptsDir = path.join(root, 'scripts');
@@ -102,6 +103,17 @@ function makeSandboxRepo({
   mkdirSync(path.join(root, 'packages', 'task-engine', 'src'), { recursive: true });
   mkdirSync(path.join(root, 'packages', 'contracts'), { recursive: true });
   mkdirSync(scopeDir, { recursive: true });
+
+  // 门⓪ 的对账真源：根 package.json engines.node。缺省按**当前运行 node**动态生成
+  // （如 >=26.14.0），保证这套件在仓库钉定的 23 与宿主更新的 node 下都绿 ——
+  // 门⓪ 的正反用例另用显式 engines 钉死，不依赖宿主版本。
+  writeFileSync(
+    path.join(root, 'package.json'),
+    JSON.stringify({
+      name: 'sgv-guard-sandbox',
+      engines: engines ?? { node: `>=${process.version.slice(1)}` },
+    }) + '\n'
+  );
 
   // 门① 替身：npm.sh 收到 build:task-engine 调用即 0（不走真 npm/tsc）。
   writeFileSync(path.join(root, 'npm.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
@@ -421,4 +433,58 @@ test('R2 返修：跨版本删除语义 —— 软链→实目录与软链→坏
   } finally {
     removePath(root);
   }
+});
+
+test(
+  '门⓪ node 版本对账：engines 满足 ⇒ 留痕 + --version-check-only 干跑不带后续门',
+  { skip: memoryHeadroomOk() ? false : '内存余量不足（<2GiB），降级为静态断言' },
+  () => {
+    const { root, launcherPath } = makeSandboxRepo({ entryExists: true });
+    try {
+      const result = runLauncher(launcherPath, ['--version-check-only']);
+      assert.equal(result.status, 0, `engines 满足时对账应通过；stderr=${result.stderr}`);
+      assert.match(
+        result.stdout,
+        /node 版本对账： v\d+\.\d+\.\d+ ✓ engines/,
+        '必须按契约格式留痕：[start:verified] node 版本对账： vX.Y.Z ✓ engines'
+      );
+      assert.match(result.stdout, /--version-check-only：node 版本对账完成/, '干跑出口要留痕');
+      assert.ok(!/① 构建/.test(result.stdout), '干跑不得带后续门禁（门① 不许出现）');
+    } finally {
+      removePath(root);
+    }
+  }
+);
+
+test(
+  '门⓪ node 版本对账：engines 越界 ⇒ 拒启（干跑与全量跑都不触门①）',
+  { skip: memoryHeadroomOk() ? false : '内存余量不足（<2GiB），降级为静态断言' },
+  () => {
+    // engines 钉一个必然不含当前运行 node 的范围 ⇒ 门⓪ 必红（与宿主版本无关的确定性负例）。
+    const current = process.version.slice(1);
+    const outOfRange = current.startsWith('23.') ? '>=22.0.0 <23' : '>=23.11.0 <24';
+    for (const args of [['--version-check-only'], []]) {
+      const { root, launcherPath } = makeSandboxRepo({ entryExists: true, engines: { node: outOfRange } });
+      try {
+        const result = runLauncher(launcherPath, args);
+        assert.notEqual(result.status, 0, `越界版本必须拒启（args=${args.join(' ') || '(无)'})`);
+        assert.match(result.stderr, /⓪ node 版本对账 失败/, '报错必须点名门⓪');
+        assert.match(result.stderr, /不满足 engines\.node/, '报错要给出期望范围与实际版本的冲突');
+        assert.match(result.stderr, new RegExp(outOfRange.replace(/[<>=.]/g, '\\$&')), '报错要含期望范围');
+        assert.match(result.stderr, /运行时 node /, '报错要含实际版本');
+        assert.ok(!/① 构建/.test(result.stdout), '拒启必须发生在门① 之前（不许白跑构建）');
+        assert.doesNotMatch(result.stdout, /spawn-target-probe/, '绝不能 spawn 出服务进程');
+      } finally {
+        removePath(root);
+      }
+    }
+  }
+);
+
+test('门⓪ 排在门① 之前：源码静态断言 —— 版本对账先于一切构建/门禁步骤', () => {
+  const versionGateIndex = SCRIPT_SOURCE.indexOf('const versionOutcome = checkNodeVersion(');
+  const buildStepIndex = SCRIPT_SOURCE.indexOf("runStep('① 构建 task-engine'");
+  assert.ok(versionGateIndex > -1, '启动器必须有门⓪（node 版本对账）');
+  assert.ok(buildStepIndex > -1, '启动器必须保留门①（构建 task-engine）');
+  assert.ok(versionGateIndex < buildStepIndex, '门⓪ 必须排在门① 之前');
 });
