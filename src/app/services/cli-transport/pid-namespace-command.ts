@@ -38,6 +38,11 @@
 import { readFileSync, readlinkSync, statSync } from 'fs';
 import path from 'path';
 
+import {
+  CGROUP_JOIN_FAILED_MARKER,
+  WORKER_CGROUP_PATH_ENV_VAR,
+} from './cgroup-limit';
+
 /** bwrap 可执行文件名（走 PATH 解析；找不到 ⇒ spawn 报 ENOENT ⇒ fail closed）。 */
 export const PID_NAMESPACE_BWRAP_BINARY = 'bwrap';
 
@@ -94,6 +99,17 @@ export const PID_NAMESPACE_GUARD_SCRIPT = [
   '[ "$cur" != "$host" ] || exit 43',
   // 丢掉 `$1`（宿主 ns inode），剩下的就是原命令 + 原 argv。
   'shift',
+  // —— cgroup 内存限额（可选 · @since task_1797552253533_23）——
+  //   环境变量给出这一轮 worker 的**专属** cgroup 目录（gateway 建好组、写好 memory.max/high
+  //   后交给这一轮 spawn）。这里把**自己**（ns 内 pid；内核按写者的 pidns 翻译）写进
+  //   `cgroup.procs` ⇒ 之后 exec 的命令与它的整棵子进程树都继承该组
+  //   ⇒ 限额只作用于 worker，**不碰 gateway 主进程与既有服务**。
+  //   变量读走即 unset ⇒ CLI 侧看不到这个内部旋钮。
+  //   进不去 ⇒ **fail closed**（非零退出 + stderr 留标记）：宁可这一轮不跑，
+  //   也不让 worker 在无上限的组里跑（那等于限额没生效却装作生效了）。
+  `cg=$${WORKER_CGROUP_PATH_ENV_VAR}`,
+  `unset ${WORKER_CGROUP_PATH_ENV_VAR}`,
+  `if [ -n "$cg" ]; then [ -d "$cg" ] || { echo "${CGROUP_JOIN_FAILED_MARKER}: cgroup 目录不存在" >&2; exit 44; }; echo $$ > "$cg/cgroup.procs" || { echo "${CGROUP_JOIN_FAILED_MARKER}: 写入 cgroup.procs 失败" >&2; exit 44; }; fi`,
   'exec "$@"',
 ].join('; ');
 
@@ -105,6 +121,8 @@ export const PID_NAMESPACE_GUARD_EXIT = Object.freeze({
   HOST_MISSING: 42,
   /** ns inode 相同 ⇒ 隔离没建立。 */
   NOT_ISOLATED: 43,
+  /** 没能进 worker 的 cgroup（限额没生效 ⇒ 拒绝跑，fail closed）。 */
+  CGROUP_JOIN_FAILED: 44,
 });
 
 /** 包裹后的调用形状。 */

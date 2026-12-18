@@ -58,6 +58,9 @@ import {
   type DshRunner,
   type LaneIdleProfileResolver,
 } from '../../app/services/cli-transport';
+import {
+  wrapTransportWithWorkerCgroupLimit,
+} from '../../app/services/cli-transport/cgroup-limit';
 import { laneOf } from '../../app/services/cli-transport/lane-warmup';
 import type { SpawnOptions, TransportEvent } from '../../app/services/cli-transport/transport';
 import type { GoalPumpHooks } from '../../app/services/goal-service';
@@ -122,6 +125,12 @@ export interface NodeCliTransportFactoryOptions {
    * 生产路径不传也已接上（开关在车道表的行上，不在装配点）。
    */
   readonly laneIdleProfileFor?: LaneIdleProfileResolver;
+  /**
+   * Stratix 数据目录（@since task_1797552253533_23）：worker 内存限额的**运行时配置文件**
+   *   落点（`<dataDir>/worker-cgroup-limit.json`）⇒ 限额可免重启调（防损开关要能立刻生效）。
+   *   缺省 = 不读文件（只用环境变量 + 缺省档）。
+   */
+  readonly dataDir?: string;
 }
 
 /**
@@ -209,8 +218,33 @@ export function createNodeCliTransportFactory(
     //   ② 失败原因里只剩 CC 的框架提示（unrecognized_model）⇒ 归因不足 ⇒ 通道级 transient
     //      ⇒ 重试一次（保会话续接），不再把这一轮直接判死。
     //   别的 kind **逐字不变**（包装只对 claude-code 生效）。
-    if (kind !== CC_AGENT_KIND) return transport;
-    return wrapCcTransport(transport, { logger: options.logger });
+    const base =
+      kind !== CC_AGENT_KIND
+        ? transport
+        : wrapCcTransport(transport, { logger: options.logger });
+    // —— worker 内存限额（@since task_1797552253533_23 · task_188 P0 防损）——
+    //   依据 reports/perf/rss-composition-2026-12-18.md §2.5 P0：单元 memory.max=max，
+    //   worker 尖峰把单元 peak 推到 4.35 GiB ⇒ 这里把每一轮 worker 关进**独立子 cgroup**
+    //   并设 memory.max / memory.high。
+    //   口径：
+    //     · 限额**不碰 gateway 主进程与既有服务**（受限组只装 worker）；
+    //     · 沙箱能力不可用 ⇒ 保持现状不设限，但**留一条事件痕迹**（不可静默）；
+    //     · 限额触发（worker 被冻结 / OOM 打死）⇒ 这一轮照**既有**失败/超时语义结算，
+    //       本包装只补「为什么死的」留痕，**不发明平行的任务状态**。
+    //   缺省配置 = 防尖峰档（memory.max 3 GiB / memory.high 2 GiB），
+    //   可经环境变量或 `<dataDir>/worker-cgroup-limit.json` 调整（后者免重启生效）。
+    //
+    //   —— R2 返修（@since task_1797553535567_29）：包装**只换 spawn** ——
+    //   R1 的包装把整条 transport 换成了 `{ spawn }` ⇒ `CliTransport` 上的
+    //   `kind` / `binary` / `buildArgs` 全丢 ⇒ 预演口与 argv 合同（task_219）当场破掉
+    //   （task-execution-adapter-options.test.ts 五红：`transport.buildArgs is not a function`）。
+    //   现在的口径：**cgroup 限额只在最终 spawn 组装层介入** ⇒
+    //   `kind` / `binary` / `buildArgs` 从原 transport 原样透传（同一个函数引用），
+    //   **adapter options 与 argv 合同逐字不变**。
+    return wrapTransportWithWorkerCgroupLimit(base, {
+      logger: options.logger,
+      ...(options.dataDir !== undefined ? { dataDir: options.dataDir } : {}),
+    });
   };
 }
 
@@ -385,6 +419,8 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
         // @since SAC B06a：openclaw 的嵌入式 exec 开关）。
         // 一个都没配 ⇒ 这里是 `{}` ⇒ adapter 参数与 task_219 之前逐字相同。
         adapterOptions: resolveServiceAdapterOptions({ dataDir, logger: deps.logger }),
+        // worker 内存限额的运行时配置文件落点（<dataDir>/worker-cgroup-limit.json）。
+        dataDir,
       }),
     persistTask: deps.persistTask,
     // 阻塞提问超时（@since SAC FIX2 · F-03）：给了才传，缺省由 task-service 回落 4 小时。
