@@ -18,20 +18,60 @@ FAILED (failures=4, errors=6)
 
 本单把仓内全部 python 自测套件并进发版验收链：**任一 python 自测红 ⇒ 验收链非零退出 ⇒ 不起服务 ⇒ 挡发版。**
 
-## 1. 验收链（五道门 + 发布后核实）
+## 1. 验收链（六道门 + 发布后核实）
 
 发布启动必须走 `npm run start:verified`（`scripts/start-gateway-verified.mjs`），任一道门红即中止、**绝不起服务**：
 
 | 门 | 内容 | 命令 / 判定口径 | 红了会怎样 |
 |----|------|------|-----------|
+| ⓪ | **node 版本对账**（`task_1797593206731_1`） | 启动器内置：运行时 `process.version` 必须满足根 `package.json` 的 `engines.node`（当前 `>=23.11.0 <24`，钉定 23.11.x，与 `.nvmrc` / `.mise.toml` 同口径） | 非零退出，不起服务；报错给出期望范围与实际版本，修法指向 `mise exec node@23.11.1 -- …`。版本不对时构建链与后续门的绿不可信 |
 | ① | 构建 task-engine（含写 dist 指纹清单） | `npm run build:task-engine` | 非零退出，不起服务 |
 | ② | dist stale 检查（清单 / 指纹 / 可读性） | `node packages/task-engine/scripts/write-dist-manifest.mjs --check` | 非零退出，不起服务 |
 | ③ | **python 自测** | `node scripts/check-python-selftests.mjs` | 非零退出，不起服务，不发版 |
 | ④ | 网关 dist 新鲜度 | 启动器内置：`src/stratix-gateway` ↔ `dist/stratix-gateway` 的 mtime 对账（排除 `*.test.ts` / `*.spec.ts`） | 非零退出，不起服务；报错给 `npm run build:backend` 重编修法（门本身**不自动重编**） |
 | ⑤ | @stratix 软链族 | 启动器内置：`node_modules/@stratix/<短名>` 必须在位（必需集合从 `packages/*/package.json` 的 `name` 推导；坏软链算缺失） | 非零退出，不起服务；报错逐条给 `ln -sfn` 修法 |
 
-五道门全绿后，启动器才 spawn gateway：**`node dist/stratix-gateway/index.js`**（stdio / 信号透传，argv 原样续接）。
-`--gates-only` 只跑这五道门、跑完不起服务（**不能让红变绿**）。
+门 ①–⑤ 的语义与命令口径不变；门⓪ 排在最前 —— 版本不对时构建链与后续门的绿不可信
+（同一验证套件在 node 24 全绿、23 红的 `fs.rmSync` 软链语义差异即实证）。
+
+门⓪–⑤ 全绿后，启动器才 spawn gateway：**`node dist/stratix-gateway/index.js`**（stdio / 信号透传，argv 原样续接）。
+`--gates-only` 只跑门⓪–⑤、跑完不起服务（**不能让红变绿**）。
+
+### 1.1 门⓪ 留痕 / 干跑 / 发版验收对账命令（task_1797593206731_1）
+
+留痕（门⓪ 通过时启动器必打一行，格式钉死）：
+
+```text
+[start:verified] node 版本对账： v23.11.1 ✓ engines（>=23.11.0 <24）
+```
+
+干跑（只跑门⓪ 就退出，不带后续构建与门禁 —— 越界版本取证用）：
+
+```bash
+node scripts/start-gateway-verified.mjs --version-check-only
+```
+
+发版验收对账命令与判定（**服务 node ≡ 仓库 engines**；对账服务进程的运行时是否与
+仓库钉定口径一致 —— 仓库声明面是唯一真源：`package.json engines` ⇒ `.nvmrc` / `.mise.toml` 必须同版）：
+
+```bash
+# ① 仓库钉定口径（唯一真源 = package.json engines）
+node -e "console.log(require('./package.json').engines.node)"   # 期望：>=23.11.0 <24
+cat .nvmrc .mise.toml                                            # 期望：23.11.1 / node = "23.11.1"
+
+# ② 服务进程实际运行的 node（<pid> = gateway 进程号）
+readlink /proc/<pid>/exe     # 期望：…/mise/installs/node/23.11.1/bin/node
+
+# ③ 判定：②的版本（去掉 v 前缀）满足 ①的 engines 范围 ⇒ 对账通过；
+#    否则 = 服务 node 漂移 ⇒ **拒启口径**：该 pid 不得作为发版服务的运行时 ——
+#    服务必须按修法切回钉定版本重启（mise exec node@23.11.1 -- npm run start:verified），
+#    restart 脚本 NODE_BIN 在仓库外，属父会话操作面。
+```
+
+对账不符时的拒启口径：`start:verified` 的门⓪ 已经把「运行时 node ∉ engines」变成**拒启**
+（exit 1，报错含期望范围与实际版本），所以「不符时拒启」不是人肉判断 —— 任何走发版验收链
+的启动在版本漂移时根本起不来；`readlink /proc/<pid>/exe` 对账是给**已在跑的服务**做的
+事后核查，发现漂移即按上节修法切回 23.11.1 重启并留档。
 
 发布后还有一道**核实门**（`npm run verify:post-release`，见 [POST-RELEASE-VERIFICATION.md](POST-RELEASE-VERIFICATION.md)）：
 它只核实同一台正在运行的 gateway 与其已完成任务（commit 一致 / 构建证据 fresh / 工具在线 / 任务终态 / G2 与写范围 passed）。

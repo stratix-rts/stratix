@@ -16,7 +16,15 @@
  *      新 ⇒ stale ⇒ 拒启（**不自带重编**，取舍见下）
  *   ⑤ node_modules/@stratix 软链族门（task_1797577352866_6）：packages 下各包 package.json 里
  *      name 以 @stratix/ 开头的包，必须在 node_modules/@stratix/ 下有对应软链/目录
+ *   ⓪ node 版本对账（task_1797593206731_1）：运行时 process.version 必须满足根 package.json
+ *      的 engines.node 范围，不符即拒启（exit 1）；符合则留痕
+ *      `[start:verified] node 版本对账： vX.Y.Z ✓ engines`。它排在所有构建/门禁之前 ——
+ *      版本不对时构建链与后续门的绿不可信（实证：fs.rmSync 软链语义在 23 与 24 上不同，
+ *      同一验证套件 24 全绿、23 红），先灭掉「验证结论依赖运行 node 大版本」这类漂移。
  *   ⑥ spawn node dist/stratix-gateway/index.js（stdio / 环境变量 / 信号透传，argv 原样续接）
+ *
+ * 六道门总序：⓪ node 版本对账 → ① 构建 → ② 指纹 → ③ python 自测 → ④ dist 新鲜度 →
+ * ⑤ 软链族 → ⑥ spawn。
  *
  * task_1797549487579_12（启动链去壳，mission_1797549465200_22）：⑥ 从「tsx 直跑
  * src/stratix-gateway/index.ts」切到「node 直跑 dist」。收益：进程树里不再有 tsx loader
@@ -66,6 +74,82 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+
+/**
+ * 判 process.version（如 v23.11.1）是否满足 engines 范围表达式（如 ">=23.11.0 <24"）。
+ * 零依赖实现：只支持 and 连接的比较子（>= > = == != <= <），不支持 OR / 通配 ——
+ * 当前 engines 全仓就一条表达式，够用；将来要 OR 再换 semver 库（不为过关先引依赖）。
+ * 先按非数字切主前缀，段数不齐右侧补 0（1.2 == 1.2.0），逐段数值比较。
+ */
+function versionSatisfies(version, range) {
+  /** 'v23.11.1' → [23,11,1]；含非数字段（无法解析）返回 null —— 宁拒启不放过。 */
+  const toParts = (text) => {
+    const parts = String(text).trim().replace(/^v/, '').split('.').map(Number);
+    return parts.length > 0 && parts.every((n) => Number.isFinite(n)) ? parts : null;
+  };
+  const actual = toParts(version);
+  if (!actual) return false;
+  // npm engines 口径：多个比较子用空格（或 and）连接，语义都是 AND —— 必须都满足。
+  const clauses = String(range).split(/\s+and\s+|\s+/i).filter(Boolean);
+  return clauses.every((clause) => {
+    const match = /^(>=|<=|==|!=|=|>|<)\s*(.+)$/.exec(clause);
+    if (!match) return false; // 认不出的子句按不满足处理（宁拒启不放过）
+    const expected = toParts(match[2]);
+    if (!expected) return false;
+    const rank = (() => {
+      const width = Math.max(actual.length, expected.length, 3);
+      for (let i = 0; i < width; i += 1) {
+        const a = actual[i] ?? 0;
+        const b = expected[i] ?? 0;
+        if (a !== b) return a > b ? 1 : -1;
+      }
+      return 0;
+    })();
+    switch (match[1]) {
+      case '>=': return rank >= 0;
+      case '<=': return rank <= 0;
+      case '>': return rank > 0;
+      case '<': return rank < 0;
+      case '=':
+      case '==': return rank === 0;
+      case '!=': return rank !== 0;
+      default: return false;
+    }
+  });
+}
+
+/** 读根 package.json 的 engines.node；读不动/没写时不硬猜，返回 null（门⓪按「无法对账」拒启）。 */
+function readEnginesNode() {
+  try {
+    const engines = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).engines;
+    return typeof engines?.node === 'string' && engines.node.trim() !== '' ? engines.node : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 门⓪：node 版本对账。返回 {ok, version?, reason?, fixes?}。 */
+function checkNodeVersion({ range }) {
+  if (!range) {
+    return {
+      ok: false,
+      reason: '根 package.json 没有 engines.node（或读不动）：无法对账运行时 node 版本',
+      fixes: ['在 package.json 写 engines，例如 {"node": ">=23.11.0 <24", "npm": ">=10.9.0 <11"}'],
+    };
+  }
+  const actual = process.version;
+  if (!versionSatisfies(actual, range)) {
+    return {
+      ok: false,
+      reason: `运行时 node ${actual} 不满足 engines.node = "${range}"`,
+      fixes: [
+        `mise exec node@23.11.1 -- npm run start:verified（仓库钉定 node 23.11.x，.nvmrc / .mise.toml 同口径）`,
+        '确认服务单元 / restart 脚本的 NODE_BIN 指向 node 23.11.1（仓库外，改那里，不改本仓）',
+      ],
+    };
+  }
+  return { ok: true, version: actual, detail: `node ${actual} ✓ engines（${range}）` };
+}
 
 /** 网关 dist 对账的那一对目录（门④ 范围，见头注释）。 */
 const GATEWAY_SRC_DIR = path.join(root, 'src', 'stratix-gateway');
@@ -237,6 +321,34 @@ function checkScopeLinks() {
   };
 }
 
+// ⓪ node 版本对账门（task_1797593206731_1）：运行时 node 必须满足 engines.node 范围，
+//    不符即拒启 —— 版本不对时构建链与后续门的绿不可信（fs.rmSync 软链语义 23/24 不同）。
+//    排在门①之前：版本钉定是对账一切构建产物与验证结论的前提。
+//    留痕行按任务契约固定格式：[start:verified] node 版本对账： vX.Y.Z ✓ engines（<范围>）。
+const enginesRange = readEnginesNode();
+const versionOutcome = checkNodeVersion({ range: enginesRange });
+if (!versionOutcome.ok) {
+  console.error(
+    `[start:verified] ⓪ node 版本对账 失败（${versionOutcome.reason}）：` +
+      'node 版本越界/无法对账，不得起服务；按修法切到 engines 钉定版本后再启动，中止。'
+  );
+  for (const fix of versionOutcome.fixes ?? []) {
+    console.error(`[start:verified]   修法：${fix}`);
+  }
+  process.exit(1);
+}
+console.log(
+  `[start:verified] node 版本对账： ${versionOutcome.version} ✓ engines（${enginesRange}）`
+);
+// `--version-check-only`（task_1797593206731_1）：只跑门⓪就退出（0/非零即对账结果），
+//    不带后续构建与门禁 —— 越界版本取证用它，证据里不会混入其它门的噪音。
+const argv = process.argv.slice(2);
+const versionCheckOnly = argv.includes('--version-check-only');
+if (versionCheckOnly) {
+  console.log('[start:verified] --version-check-only：node 版本对账完成，按要求不跑后续门禁。');
+  process.exit(0);
+}
+
 runStep('① 构建 task-engine', npmBin, ['run', 'build:task-engine']);
 runStep(
   '② dist stale 检查',
@@ -275,11 +387,10 @@ runGate(
 );
 
 console.log(
-  '[start:verified] 构建指纹核实 + python 自测 + 网关 dist 新鲜度 + @stratix 软链族通过，启动 gateway…'
+  '[start:verified] node 版本对账 + 构建指纹核实 + python 自测 + 网关 dist 新鲜度 + @stratix 软链族通过，启动 gateway…'
 );
 // `--gates-only`：只跑门禁不起服务（发版前自检 / 取证演练用）。它**不能让红变绿** ——
-// 五道门照样跑、照样非零退出，只是跑完不 spawn 服务。
-const argv = process.argv.slice(2);
+// 六道门照样跑、照样非零退出，只是跑完不 spawn 服务。
 const gatesOnly = argv.includes('--gates-only');
 const passThrough = argv.filter((arg) => arg !== '--gates-only');
 if (gatesOnly) {
