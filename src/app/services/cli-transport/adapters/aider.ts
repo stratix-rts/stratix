@@ -52,7 +52,8 @@ import {
   type SpawnOptions,
   type TransportEvent,
 } from '../transport';
-import { type AdapterCapabilityDeclaration, compatFixture } from './capability';
+
+import { type AdapterCapabilityDeclaration } from './capability';
 
 /** aider 的二进制名（本机安装于 /home/hotjp/.local/bin/aider，PATH 可见）。 */
 export const AIDER_BINARY_NAME = 'aider';
@@ -212,11 +213,18 @@ export const AIDER_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
   cancel: 'local-kill',
   steer: 'none',
   cliVersion: '0.86.2',
+  // 证据一律写**完整仓内相对路径**，不经 compatFixture()：
+  //   compatFixture() 绑定 capability.ts 的 COMPAT_FIXTURE_DIR
+  //   （.../__fixtures__/task-1797400632662_18/，那是 task_1797400632662_18 的采集目录）；
+  //   aider 样例是 task_1797536908460_23 采集的，落在 __fixtures__/task-1797536908460_23/。
+  //   此前 compatFixture('task-1797536908460_23/...') 拼接出双重目录死链
+  //   （compat-matrix-check 4 条 WARN，docs/agent-compat-matrix.md §6 曾如实记录），
+  //   现改为真实存在的路径字面量，脚本存在性校验逐条通过（task_1797558052570_45 修正）。
   evidence: [
-    compatFixture('task-1797536908460_23/aider-0.86.2-version.txt'),
-    compatFixture('task-1797536908460_23/aider-0.86.2-help.txt'),
-    compatFixture('task-1797536908460_23/aider-0.86.2-message-nokey-stdout.txt'),
-    compatFixture('task-1797536908460_23/aider-0.86.2-message-nokey-exitcode.txt'),
+    'src/app/services/cli-transport/adapters/__fixtures__/task-1797536908460_23/aider-0.86.2-version.txt',
+    'src/app/services/cli-transport/adapters/__fixtures__/task-1797536908460_23/aider-0.86.2-help.txt',
+    'src/app/services/cli-transport/adapters/__fixtures__/task-1797536908460_23/aider-0.86.2-message-nokey-stdout.txt',
+    'src/app/services/cli-transport/adapters/__fixtures__/task-1797536908460_23/aider-0.86.2-message-nokey-exitcode.txt',
   ],
   notes: [
     'generic text/edit 口径（AGENT-COMPAT §8 P1-3：不抬升等级）：整段纯文本收下（plain-text）。',
