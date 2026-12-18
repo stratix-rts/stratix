@@ -163,3 +163,96 @@ stratix/task_1797595459003_1
 | 清理 | `stratix_task_discard_delivery {taskId, driver: external:xunji, reason: …}` ⇒ `status: discarded / verdict: unmerged`，台账 `delivery-discards.json` + `delivery-discards-audit.jsonl` 留痕 |
 
 废弃探针留痕：`task_1797597449433_8`（试锋排队死锁，已 cancel）。
+
+## 7. R4 越界事故与收编记录
+
+### 7.1 事故（R4 · `task_1797595459003_1`）
+
+- 现象：R4（试锋 / dsh）`failed = write_scope_violation`。SPEC 横跨三层（gateway 受理面 +
+  app cli-transport 执行面 + `scripts/stratix-dispatch.py` 文案），但合同 `allowed_paths`
+  只给了 gateway 侧 ⇒ worker 按 SPEC 干活被交付门禁判越界，任务失败。
+- 连坐链：`task_1797595459003_1`（failed）⇒ 编组 `mission_1797588610610_1`（cancelled）。
+- 定性：**worker 无过错，产出有效** —— 改动全部逐字对齐 SPEC，越界根因是合同缺列。
+- 收编：派单侧将全部产出收编进本分支（tip `39e6325c`，两个 WIP commit，基线 `98e53a21`）：
+  - `e5d23600`（合同域内 5 文件 565 行）：`output-budget.ts`（+71）、`task.ts`（+29/-3）、
+    `task-output-budget-floor.test.ts`（+220）、本报告（+165）、weak-model 报告（+83）。
+  - `39e6325c`（原越界 3 文件 233 行）：`scripts/stratix-dispatch.py`（+4）、
+    `src/app/services/cli-transport/runtime.ts`（+16/-3）、
+    `retry-heartbeat-idle.test.ts`（+233，检出后实测 215 行）。
+
+### 7.2 越界域 file:line（收编后实际行号，本分支工作区）
+
+| 越界文件 | 位置 | 内容 |
+| --- | --- | --- |
+| `scripts/stratix-dispatch.py:35-38` | `--max-output-events` 帮助文案 | 按池下限说明（claude-code < 2000 由 MCP 受理抬升；脚本不自行展开，权威门禁留在 MCP，回执为准） |
+| `src/app/services/cli-transport/runtime.ts:2392-2395` | jsonl 主循环 | `const retryNotice = isRetryNotice(adapter, line, logger); if (!retryNotice) noteOutputActivity(true);` —— retry-notice 行不刷新 idle 计时（不刷 `lastOutputAt` / 不清豁免记账 / 不算首 token） |
+| `src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts` | 全文件 4 用例 | 风暴判死 / 封顶强收 / 交错不误杀 / 预算面零计数 |
+
+### 7.3 治理结论
+
+R5 合同 `allowed_paths` 已补列 `scripts/stratix-dispatch.py` 与 `src/app/services/cli-transport/**`
+—— 这是 R4 失败根因（合同缺列）的修复；其余边界不变。**教训**：SPEC 域与合同域必须同源校验
+（contract-consistency 预检已覆盖验收命令引用路径，SPEC 叙述性提及的文件域仍靠派单侧人工对齐）。
+
+## 8. R5 收口验证记录（本单 `task_1797598600955_15`）
+
+### 8.1 逐文件审读结论（8 个收编文件，可用则续用 · 判断依据）
+
+1. `src/app/services/cli-transport/runtime.ts`（retry-notice 分支 × 既有豁免封顶交互）：**自洽，续用**。
+   - `isRetryNotice` 每行至多问一次，`retryNotice` 判真 ⇒ 不调 `noteOutputActivity`（不刷新
+     `lastOutputAt` / 不清豁免记账 / 不算首 token）；判假 ⇒ 走原路径（与改动前逐字相同）。
+     识别失败当 false（纯函数），未申报的适配器恒 false ⇒ 零变化钉子。
+   - `deathOutput` 与诊断分支复用同一结论 ⇒ 行为与旧代码的「`isRetryNotice(...) && 诊断`」逐字等价，
+     无二次识别的行为漂移。
+   - 与豁免封顶的交互：判死只被既有豁免体制**推迟**（静默预算 4×窗 / 连豁 2 次 / 顺延 2×窗，
+     取先到），从不取消 —— 测试 ①b 以 `[{exempt},{exempt},{kill}]` 三拍强收钉死。
+2. `src/stratix-gateway/mcp/tools/output-budget.ts` + `task.ts`（按池下限 × MCP 权威门禁一致性）：**自洽，续用**。
+   - 只抬显式小预算：`undefined → 不限` 与 `0 → 10000` 两条既有默认在 `task.ts:1853-1856`
+     归一链展开后才进 `resolveOutputEventBudget`（`:2314`），逐字不动。
+   - 接线点 `task.ts:2314-2323` 在按池均衡块**之后**（agentKind 已是落点单位定稿值，挪池按新池算）、
+     `dispatchCommand` **之前**；派单命令带生效值（`task.ts:2602`，全文件唯一派单传值点）⇒
+     落库与受理回执 `max_output_events` 自然是生效值；`MAX_TASK_OUTPUT_EVENTS`（1000000）上限校验
+     在本表之前，不放宽。
+   - 未登记池 / agentKind 判不出 ⇒ fail-open 原样放行（本单探针在 kimi 池实机复核了这一方向）。
+3. `scripts/stratix-dispatch.py:35-38`：**自洽，续用**。文案与 MCP 帮助口径一致，脚本不自行展开
+   （与既有「0 不展开、权威门禁留在 MCP」的分工一致）。
+4. 两份测试（`retry-heartbeat-idle.test.ts` 4 用例 / `task-output-budget-floor.test.ts` 14 用例）：
+   **自洽，续用**。夹具纪律与既有同域测试一致（假工厂短窗压分钟级口径 / 真实 core 不打桩），
+   断言逐条对齐实现口径（①b 三拍强收、静默账不按心跳刷新、pending retry 零上送零计数、
+   抬升三方一致 + fail-open 两向）。
+
+### 8.2 验证矩阵（全部真实跑，Node 23.11.1 mise 钉法）
+
+| 命令 | 退出码 | 结果 |
+| --- | ---: | --- |
+| `npx jest src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts src/app/services/cli-transport/__tests__/idle-silence-budget.test.ts --maxWorkers=1` | 0 | 2 suites / 6 tests 全过 |
+| `npx jest src/stratix-gateway/mcp/tools/__tests__/task-output-budget-floor.test.ts --maxWorkers=1` | 0 | 1 suite / 14 tests 全过 |
+| `npx jest src/app/services/cli-transport/__tests__/ --maxWorkers=1`（runtime 既有相邻测试全目录） | 0 | 26 suites / 226 tests 全过 |
+| `npm run typecheck:app` | 0 | 通过（exit 0） |
+
+### 8.3 真实探针（SPEC ④ 原样：outputs 较多的 echo 型自验任务）
+
+| 项 | 值 |
+| --- | --- |
+| 探针单 | `task_1797598955868_17`（wsp_sandbox / character_1796529290183_1 绘岚 / kimi 池 / driver external:xunji；不带 --mission-id） |
+| 派单前提 | claude-code 池当日整体熔断（quota_exhausted，冷却 ~6212s，`rate_limit_breaker_open` 拒派织云）⇒ 派 kimi 池：keepalive 修复在共享 runtime，机制结论同样覆盖；且 kimi 未登记下限 ⇒ 显式 400 原样生效，实机同时验证 fail-open 方向 |
+| 命令 | `python3 scripts/stratix-dispatch.py assign --instance wsp_sandbox --character character_1796529290183_1 --title '误杀治理验证探针 task_1797598600955_15' --prompt-file .probe-prompt-task_1797598600955_15.md --allowed-path reports/ops --verification-command 'node -e "console.log('"'"'probe-verify-ok'"'"')"' --timeout-ms 500000 --idle-timeout-ms 60000 --max-output-events 400 --allow-empty-delivery --wait --wait-timeout 420` |
+| 结果 | `completed`，端到端 75.4s（core 落库 `character_tasks`：`status=completed` / `failure_code=None` / `max_output_events=400` / `idle_timeout_ms=60000` / `timeout_ms=500000` / `started_at=1797598955871` → `ended_at=1797599031303`）；G2 passed（verify exit 0，stdout `probe-verify-ok`，29ms）；write_scope passed（violations=[]）；**零 `output_budget_exceeded`、零 `idle_timeout` 误杀** |
+| 交付 | `reports/ops/probe-heartbeat-task_1797598600955_15.md`（探针工作区自验报告，未合并） |
+| 清理 | `stratix_task_discard_delivery {task_id: task_1797598955868_17, driver: external:xunji, reason: 误杀治理验证探针…}` ⇒ `status: discarded / verdict: unmerged`（台账 `delivery-discards.json` + `delivery-discards-audit.jsonl` 留痕，at=1797599105322） |
+
+### 8.4 开工环境与快照交付纪律
+
+```text
+$ pwd
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797598600955_15/worktree
+$ git rev-parse --abbrev-ref HEAD
+stratix/task_1797598600955_15
+```
+
+- 本通道（dsh）仅快照交付：worker 不直接执行 git commit（本 worktree 的 git 元数据在
+  `/home/hotjp/Work/stratix/.git/worktrees/worktree444`，沙箱只读；实测 commit 被环境拒绝，
+  与通道契约一致）—— 全部改动留在工作区，**Stratix 收尾自动生成含任务号的 WIP 快照 commit**。
+- 继承的两个 WIP commit（`e5d23600` / `39e6325c`）原样未动，未 amend / 未 rebase /
+  未 push / 未开 PR / 未 merge；禁碰清单（gateway index/service、world、构建链、
+  check-build-green.mjs）零触碰。
