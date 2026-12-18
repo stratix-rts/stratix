@@ -202,6 +202,15 @@ function unsupportedTransport(kind: AgentKind): TaskTransportPort {
 export function createNodeCliTransportFactory(
   options: NodeCliTransportFactoryOptions = {}
 ): TaskTransportFactory {
+  // —— openclaw 通道「网关形态」的覆盖面提示（@since task_1797563324201_20）——
+  //   实测（reports/capability/2026-12-18-deb9fe9f-release-acceptance.md §1.1）：网关形态下
+  //   `openclaw agent --message` 只是网关的**客户端**，真正干活的 agent run 跑在
+  //   `openclaw-gateway.service` 的 cgroup 内（memory.max=max）⇒ Stratix 侧的隔离组
+  //   **只覆盖客户端进程，覆盖不到 worker 本体**。
+  //   这里留一条痕（一个工厂一句，不逐轮刷屏）：不许让运维以为「openclaw 通道也被限住了」。
+  //   要限住 worker 本体 ⇒ 走**嵌入式 exec 形态**（STRATIX_OPENCLAW_EXEC=1）：agent 循环成了
+  //   Stratix 侧的子进程 ⇒ 落进 #211 的隔离组（memory.max 与 CLI 通道一致）。
+  let openclawGatewayFormNoted = false;
   return (kind: AgentKind): TaskTransportPort => {
     if (isCustomAgentKind(kind)) return unsupportedTransport(kind);
     const transport = createTransportFor(kind, options.adapterOptions ?? {}, {
@@ -222,6 +231,15 @@ export function createNodeCliTransportFactory(
       kind !== CC_AGENT_KIND
         ? transport
         : wrapCcTransport(transport, { logger: options.logger });
+    // openclaw 通道的网关形态 ⇒ worker 本体不在 Stratix 的隔离组里（留痕，见上面的注释）。
+    if (kind === 'openclaw' && options.adapterOptions?.exec !== true && !openclawGatewayFormNoted) {
+      openclawGatewayFormNoted = true;
+      options.logger?.(
+        '[openclaw-cgroup] 网关形态：真正干活的 agent run 跑在 openclaw gateway 服务的 cgroup 内' +
+          '（memory.max=max）—— Stratix 侧的隔离组只覆盖 CLI 客户端进程；' +
+          '要限住 worker 本体请开 STRATIX_OPENCLAW_EXEC=1（嵌入式 exec 形态：agent 循环是 Stratix 侧子进程）'
+      );
+    }
     // —— worker 内存限额（@since task_1797552253533_23 · task_188 P0 防损）——
     //   依据 reports/perf/rss-composition-2026-12-18.md §2.5 P0：单元 memory.max=max，
     //   worker 尖峰把单元 peak 推到 4.35 GiB ⇒ 这里把每一轮 worker 关进**独立子 cgroup**

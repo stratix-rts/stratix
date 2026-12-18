@@ -26,6 +26,7 @@ import type { Readable, Writable } from 'stream';
 
 import { resolveTaskExecutionEnv } from '../task-execution-environment';
 
+import { WORKER_CGROUP_PATH_ENV_VAR } from './cgroup-limit';
 import { buildPidNamespaceInvocation, readHostPidNamespace } from './pid-namespace-command';
 import { reapProcessTree } from './proc-reaper';
 import {
@@ -128,18 +129,30 @@ export function createNodeProcessFactory(options: NodeProcessFactoryOptions = {}
       //   why 白名单由上层算：路径口径（任务工作区 / git 目录 / 缓存）属于传输层语义，
       //     本文件只负责把它落成 bwrap 参数。
       const sandbox = spawnOptions.sandbox;
+      // —— worker cgroup 隔离组的**开洞**（@since task_1797563324201_20）——
+      //   这一轮若有受限组（env 里带组目录 ⇒ #211 的包装建过组），守卫脚本要写
+      //   `cgroup.procs` 才能进组；只读根（--ro-bind / /）下不显式开洞就写不进去
+      //   ⇒ 守卫 fail closed（退出码 44）⇒ 这一轮根本不跑。
+      //   开洞只给**这一个**组目录（不给整个 cgroup fs）：沙箱里的 worker 只能动自己那一个组。
+      const cgroupDir = mergedEnv[WORKER_CGROUP_PATH_ENV_VAR];
+      const writableDirs =
+        sandbox === undefined || cgroupDir === undefined || cgroupDir.length === 0
+          ? sandbox?.writableDirs
+          : sandbox.writableDirs.includes(cgroupDir)
+            ? sandbox.writableDirs
+            : [...sandbox.writableDirs, cgroupDir];
       const invocation = buildPidNamespaceInvocation(
         effectiveCommand,
         args,
         readHostPidNamespace(),
-        sandbox ? { roRoot: true, writableDirs: sandbox.writableDirs } : undefined
+        sandbox ? { roRoot: true, writableDirs: writableDirs ?? [] } : undefined
       );
       spawnCommand = invocation.command;
       spawnArgs = invocation.args;
       if (sandbox) {
         // 可读的拒写提示：白名单范围 + 「EROFS = 越界写入被拒」。
         //   只在**真的收紧了**的时候写进 env —— 提示必须与实际一致。
-        mergedEnv = { ...mergedEnv, [SANDBOX_HINT_ENV_VAR]: buildSandboxHint(sandbox.writableDirs) };
+        mergedEnv = { ...mergedEnv, [SANDBOX_HINT_ENV_VAR]: buildSandboxHint(writableDirs ?? []) };
       }
     }
 

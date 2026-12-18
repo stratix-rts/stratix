@@ -174,7 +174,11 @@ function rig(
     logger: (line) => logLines.push(line),
     // 本文件既有断言盯的是**旧形态 argv** ⇒ 默认把沙箱开关钉在关（STRATIX_SANDBOX_RO=0）；
     // 沙箱形态（缺省开）另有专门的一组用例，见文件末尾的 describe（SAC B06b）。
-    env: patch.env ?? { STRATIX_SANDBOX_RO: '0' },
+    // cgroup 限额开关钉在关（STRATIX_WORKER_CGROUP_LIMIT=0）—— @since task_1797563324201_20：
+    //   真唤醒这一路现在会开 worker cgroup 隔离作用域；单测里开着它会**在宿主上真建组**
+    //   （副作用 + 白名单 argv 随宿主形态漂移 ⇒ 本文件的 argv 断言不再确定）。
+    //   隔离路径本身由 cli-transport/__tests__/openclaw-worker-cgroup-guard.test.ts 单独钉。
+    env: { STRATIX_WORKER_CGROUP_LIMIT: '0', ...(patch.env ?? { STRATIX_SANDBOX_RO: '0' }) },
     ...(patch.onProcessExit !== undefined ? { onProcessExit: patch.onProcessExit } : {}),
     ...(patch.now !== undefined ? { now: patch.now } : {}),
     ...(patch.retainTtlMs !== undefined ? { retainTtlMs: patch.retainTtlMs } : {}),
@@ -214,7 +218,10 @@ describe('真唤醒 adapter（SAC B05b）', () => {
   test('argv 契约：exec 形态 + --cwd 钉 worktree + --model + --config-override + prompt 是最后一个位置参数', async () => {
     const rigA = rig();
     const receipt = await rigA.wake(plan('task_a'), TICKET);
-    expect(receipt).toEqual({ channel: 'openclaw' });
+    // 回执现在还带 `isolation`（worker 的 cgroup 隔离结论 —— @since task_1797563324201_20）：
+    //   限额没建起来时必须**看得见**（不许静默降级）⇒ 这里用 toMatchObject 而不是 toEqual。
+    //   isolation 字段本身的断言见 cli-transport/__tests__/openclaw-worker-cgroup-guard.test.ts。
+    expect(receipt).toMatchObject({ channel: 'openclaw' });
     expect(rigA.spawns).toHaveLength(1);
     const spawn = rigA.spawns[0];
     expect(spawn.command).toBe('openclaw');
@@ -312,7 +319,7 @@ describe('真唤醒 adapter（SAC B05b）', () => {
     const pending = rigZ.wake(plan('task_a'), TICKET);
     await untilSpawns(rigZ.spawns, 1);
     rigZ.spawns[0].handle.exitWith(0);
-    await expect(pending).resolves.toEqual({ channel: 'openclaw' });
+    await expect(pending).resolves.toMatchObject({ channel: 'openclaw' });
     expect(rigZ.spawns).toHaveLength(1);
   });
 
@@ -361,7 +368,7 @@ describe('真唤醒 adapter（SAC B05b）', () => {
     const pending = rigC0.wake(plan('task_a'), TICKET);
     await untilSpawns(rigC0.spawns, 1);
     rigC0.spawns[0].handle.exitWith(0);
-    await expect(pending).resolves.toEqual({ channel: 'openclaw' });
+    await expect(pending).resolves.toMatchObject({ channel: 'openclaw' });
     await until(() => exits.length > 0, '等退出上报');
     expect(exits[0]).toMatchObject({ taskId: 'task_a', exitCode: 0 });
   });
@@ -372,7 +379,7 @@ describe('真唤醒 adapter（SAC B05b）', () => {
         throw new Error('裁决口坏了');
       },
     });
-    await expect(rigB.wake(plan('task_a'), TICKET)).resolves.toEqual({ channel: 'openclaw' });
+    await expect(rigB.wake(plan('task_a'), TICKET)).resolves.toMatchObject({ channel: 'openclaw' });
     rigB.spawns[0].handle.exitWith(2);
     await until(() => rigB.logLines.some((line) => line.includes('进程退出上报失败')), '等上报失败的日志');
     expect(rigB.logLines.some((line) => line.includes('裁决口坏了'))).toBe(true);

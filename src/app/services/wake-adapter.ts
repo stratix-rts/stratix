@@ -53,6 +53,7 @@ import { createEnvelopeUsageCapture } from '../../core/usage/usage-envelope-scan
 import { extractUsageFromResult, type UsageEvent } from '../../core/usage/usage-extract';
 
 import { buildOpenclawExecArgs } from './cli-transport/adapters/openclaw';
+import { CGROUP_JOIN_FAILED_MARKER } from './cli-transport/cgroup-limit';
 import {
   buildPidNamespaceInvocation,
   defaultSandboxWritableDirs,
@@ -65,6 +66,12 @@ import {
   sandboxDegradationMessage,
 } from './cli-transport/sandbox-availability';
 import type { ProcessFactory } from './cli-transport/transport';
+import {
+  openWorkerCgroupScope,
+  type WorkerCgroupScope,
+  type WorkerCgroupScopeFactory,
+  type WorkerCgroupScopeIsolation,
+} from './cli-transport/worker-cgroup-scope';
 
 /** 开工 prompt 的码点上限（SPEC：≤ 4000 字）。 */
 export const WAKE_PROMPT_MAX_CHARS = 4000;
@@ -370,11 +377,26 @@ export interface WakeAdapterOptions {
    * 不绑架收尾（与 onProcessExit 同款纪律）。组合根把它接到 usage 账（`usage-ledger-node`）。
    */
   readonly onShiftUsage?: (event: UsageEvent) => void;
+  /**
+   * worker cgroup 隔离作用域的工厂（@since task_1797563324201_20 · #211 覆盖面缺口）。
+   *
+   * why 需要这一口：真唤醒这一路**不经过 transport** ⇒ #211 的 `wrapTransportWithWorkerCgroupLimit`
+   *   够不着它 ⇒ openclaw 通道的 worker（`openclaw agent exec`，agent 循环 + 它起的 shell 都在
+   *   这一棵树里）至今没有进过隔离组。缺省 = 真作用域（真探测 + 真建组）；
+   *   单测注入假作用域（不必碰真宿主）。
+   */
+  readonly workerCgroupScopeFactory?: WorkerCgroupScopeFactory;
 }
 
 /** 唤醒成功的回执（泵据此记 `task.wake_spawned`）。 */
 export interface WakeSpawnReceipt {
   readonly channel: string;
+  /**
+   * 这一轮 worker 的 **cgroup 隔离结论**（@since task_1797563324201_20）。
+   * why 带回执：限额没建起来时（宿主不支持 / 没有可写父组 / 建组失败）**必须让人看得见**
+   *   —— 回执字段是「不许静默降级」的载体之一（另一条是日志痕迹）。
+   */
+  readonly isolation?: WorkerCgroupScopeIsolation;
 }
 
 /**
@@ -397,6 +419,18 @@ export function createWakeAdapter(
       ? options.startupConfirmMs
       : DEFAULT_WAKE_STARTUP_CONFIRM_MS;
   const logger = options.logger ?? ((): void => {});
+  // ---- worker cgroup 隔离作用域（@since task_1797563324201_20 · #211 覆盖面缺口）----
+  //   真唤醒这一路不经 transport ⇒ #211 的包装够不着 ⇒ openclaw 通道的 worker（exec 形态的
+  //   整棵进程树）此前**没有**进过隔离组。缺省 = 真作用域；单测可注入假作用域（不碰真宿主）。
+  const scopeFactory: WorkerCgroupScopeFactory =
+    options.workerCgroupScopeFactory ?? ((input): WorkerCgroupScope => openWorkerCgroupScope(input));
+  /**
+   * 守卫进组是否仍可用（false = 降级为父进程侧进组）。
+   * why 需要降级这一档：守卫进组是 **fail closed** 的（写不进 cgroup.procs ⇒ 退出码 44 ⇒ 这一轮不跑）。
+   *   宿主形态上写不进去时，整条通道瘫掉比「这一轮限额只覆盖主进程」更糟 ⇒ 降级跑，**但必须留痕**
+   *   （不许静默降级）。降级只在**真撞到过**进组失败时发生（不是预防性地关掉守卫）。
+   */
+  let guardJoinAllowed = true;
   // ---- 沙箱收紧开关（SAC B06b）：只读根 + 最小可写集，缺省开；`STRATIX_SANDBOX_RO=0` 回退。 ----
   const env = options.env ?? process.env;
   const sandboxSwitch = parseSandboxRoSwitch(env[SANDBOX_RO_ENV_VAR]);
@@ -590,26 +624,69 @@ export function createWakeAdapter(
     //     可写集 = 任务 worktree + `<dataDir>/tmp` + `/tmp` + worktree 的 git 目录（缺省白名单）。
     //     拼好的 bwrap argv 交给进程工厂；工厂若还会再裹一层，构造器按幂等判定原样透传。
     const execArgs = buildOpenclawExecArgs(prompt, { cwd: worktreePath, model });
+    // 5b'. worker cgroup 隔离作用域（@since task_1797563324201_20 · #211 覆盖面缺口）：
+    //     这一路的 openclaw worker（agent 循环 + 它起的 shell）**不经 transport** ⇒ 此前没有进过
+    //     隔离组（跑在宿主 cgroup 里、memory.max=max）。这里开一个与 CLI 通道**同限额**的作用域：
+    //     组目录经环境变量交给守卫脚本进组（fail closed），另在父进程侧兜底进组。
+    //     限额没建起来 ⇒ 不设限但**留痕**（不可静默），这一轮照跑。
+    const scope = scopeFactory({
+      taskId: plan.taskId,
+      nameSeed: `wake-${plan.worker.id}-${process.pid}`,
+      dataDir: options.dataDir,
+      env,
+      logger,
+      // 守卫进组只在**守卫真的在跑**时才有意义（bwrap 形态才有守卫脚本）；
+      //   没有守卫时把组目录塞进 env 只会让 CLI 白白看见这个内部旋钮（守卫本该读走即 unset）
+      //   ⇒ 那时只走父进程侧兜底进组。
+      useGuardEnv: guardJoinAllowed && sandboxEnabled && sandboxAvailability?.available === true,
+    });
+    const finishScope = (): void => {
+      scope.finish();
+    };
     let spawnCommand = command;
     let spawnArgv: readonly string[] = execArgs;
     if (sandboxEnabled) {
       if (!sandboxAvailability?.available) {
         if (sandboxAvailability?.platform === 'linux') {
+          finishScope();
           throw new Error(`${sandboxAvailability.reason ?? '沙箱不可用'}，已拒绝启动 worker`);
         }
       } else {
         const invocation = buildPidNamespaceInvocation(command, execArgs, readHostPidNamespace(), {
           roRoot: true,
-          writableDirs: defaultSandboxWritableDirs({ worktreePath, dataDir: options.dataDir }),
+          // 受限组目录要**可写**：只读根下守卫脚本要写 cgroup.procs，不开洞就写不进去 ⇒ 守卫 fail closed。
+          writableDirs: [
+            ...defaultSandboxWritableDirs({ worktreePath, dataDir: options.dataDir }),
+            ...scope.writableDirs,
+          ],
         });
         spawnCommand = invocation.command;
         spawnArgv = invocation.args;
       }
     }
-    const handle = options.factory(spawnCommand, spawnArgv, {
-      cwd: worktreePath,
-      env: { TMPDIR: tmpDir },
-    });
+    let handle;
+    try {
+      handle = options.factory(spawnCommand, spawnArgv, {
+        cwd: worktreePath,
+        // 组目录经环境变量交给守卫脚本（读走即 unset ⇒ CLI 侧看不到这个内部旋钮）。
+        env: { TMPDIR: tmpDir, ...scope.env },
+      });
+    } catch (error) {
+      // 进程没起来 ⇒ 这一轮的组不留着（撤组 + 留痕），错误照原样抛出去。
+      finishScope();
+      throw error;
+    }
+    // 父进程侧兜底进组：把这一轮的**主进程**写进 cgroup.procs。
+    // why 还要这一手：① 没有守卫脚本的形态（沙箱关闭）下没有别的进组口子；
+    //   ② 有守卫时它是双保险（守卫进的是 ns 内的精确进程，这里进的是 bwrap 本身）。
+    if (scope.applied) {
+      const pid = handle.pid;
+      if (typeof pid === 'number' && pid > 0) {
+        scope.join(pid);
+      } else {
+        logger('[wake-adapter] cgroup 父进程侧进组跳过：拿不到子进程 pid（限额仍由守卫脚本生效）');
+      }
+    }
     const release = (): void => {
       active.delete(key);
     };
@@ -788,30 +865,34 @@ export function createWakeAdapter(
     const exitCode = await exitWithinWindow;
     if (exitCode !== null && exitCode !== 0) {
       release();
+      finishScope();
       const tail = await stderrTail(handle);
       throw new Error(`worker 进程启动即退出（exit=${exitCode}）${tail === '' ? '' : `：${tail}`}`);
     }
     if (exitCode !== null) {
       // 窗口内干净退出（0）：唤醒算成功，但 worker 已经死了 —— 立刻报退出（有人代它收尾）。
       release();
+      finishScope();
       reportExitOnce(exitCode);
       settleSessionRegistration(exitCode);
-      return { channel };
+      return { channel, isolation: isolationOf(scope) };
     }
     // 跑过启动确认窗口 ⇒ 之后的退出（正常 / 被杀 / 崩掉）都报给退出上报口。
     void handle.exit.then(
       (code) => {
         release();
+        finishScope();
         reportExitOnce(code);
         settleSessionRegistration(code);
       },
       () => {
         release();
+        finishScope();
         reportExitOnce(1);
         settleSessionRegistration(1);
       }
     );
-    return { channel };
+    return { channel, isolation: isolationOf(scope) };
   };
 
   return async (plan: WakePlan, ticket: IssuedWakeTicket): Promise<WakeSpawnReceipt> => {
@@ -821,12 +902,31 @@ export function createWakeAdapter(
     try {
       return await wakeOnce(plan, ticket, linkJudgement);
     } catch (first) {
+      const message = first instanceof Error ? first.message : String(first);
       logger(
-        `[wake-adapter] 唤醒失败，重试一次（任务=${plan.taskId} worker=${plan.worker.id}）：${
-          first instanceof Error ? first.message : String(first)
-        }`
+        `[wake-adapter] 唤醒失败，重试一次（任务=${plan.taskId} worker=${plan.worker.id}）：${message}`
       );
+      // 守卫进组失败（fail closed，退出码 44 + 标记）⇒ 本次重试**降级**为父进程侧进组：
+      //   限额仍生效（覆盖主进程与其后 spawn 的子进程），但不再让守卫 fail closed 把这一轮打死。
+      //   降级是**明说的**（这里留痕）—— 不许静默降级。
+      if (message.includes(CGROUP_JOIN_FAILED_MARKER)) {
+        guardJoinAllowed = false;
+        logger(
+          '[wake-adapter] cgroup 进组失败（守卫 fail closed）—— 本次重试降级为父进程侧进组：' +
+            '限额只覆盖 bwrap 主进程，ns 内的 worker 进程树**不在**受限组内（本轮基本等于没限上，留痕不静默）'
+        );
+      }
       return await wakeOnce(plan, ticket, linkJudgement);
     }
+  };
+}
+
+/** 作用域结论 → 回执字段（回执是「不许静默降级」的载体之一）。 */
+function isolationOf(scope: WorkerCgroupScope): WorkerCgroupScopeIsolation {
+  return {
+    applied: scope.applied,
+    cgroupPath: scope.cgroupPath,
+    memoryMaxBytes: scope.memoryMaxBytes,
+    reason: scope.reason,
   };
 }
