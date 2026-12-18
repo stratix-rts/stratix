@@ -18,16 +18,20 @@ FAILED (failures=4, errors=6)
 
 本单把仓内全部 python 自测套件并进发版验收链：**任一 python 自测红 ⇒ 验收链非零退出 ⇒ 不起服务 ⇒ 挡发版。**
 
-## 1. 验收链（四步 + 发布后核实）
+## 1. 验收链（五道门 + 发布后核实）
 
-发布启动必须走 `npm run start:verified`（`scripts/start-gateway-verified.mjs`），任一步红即中止、**绝不起服务**：
+发布启动必须走 `npm run start:verified`（`scripts/start-gateway-verified.mjs`），任一道门红即中止、**绝不起服务**：
 
-| 步 | 内容 | 命令 | 红了会怎样 |
+| 门 | 内容 | 命令 / 判定口径 | 红了会怎样 |
 |----|------|------|-----------|
 | ① | 构建 task-engine（含写 dist 指纹清单） | `npm run build:task-engine` | 非零退出，不起服务 |
 | ② | dist stale 检查（清单 / 指纹 / 可读性） | `node packages/task-engine/scripts/write-dist-manifest.mjs --check` | 非零退出，不起服务 |
-| ③ | **python 自测（本单新增）** | `node scripts/check-python-selftests.mjs` | 非零退出，不起服务，不发版 |
-| ④ | 启动 gateway | `tsx src/stratix-gateway/index.ts` | —— |
+| ③ | **python 自测** | `node scripts/check-python-selftests.mjs` | 非零退出，不起服务，不发版 |
+| ④ | 网关 dist 新鲜度 | 启动器内置：`src/stratix-gateway` ↔ `dist/stratix-gateway` 的 mtime 对账（排除 `*.test.ts` / `*.spec.ts`） | 非零退出，不起服务；报错给 `npm run build:backend` 重编修法（门本身**不自动重编**） |
+| ⑤ | @stratix 软链族 | 启动器内置：`node_modules/@stratix/<短名>` 必须在位（必需集合从 `packages/*/package.json` 的 `name` 推导；坏软链算缺失） | 非零退出，不起服务；报错逐条给 `ln -sfn` 修法 |
+
+五道门全绿后，启动器才 spawn gateway：**`node dist/stratix-gateway/index.js`**（stdio / 信号透传，argv 原样续接）。
+`--gates-only` 只跑这五道门、跑完不起服务（**不能让红变绿**）。
 
 发布后还有一道**核实门**（`npm run verify:post-release`，见 [POST-RELEASE-VERIFICATION.md](POST-RELEASE-VERIFICATION.md)）：
 它只核实同一台正在运行的 gateway 与其已完成任务（commit 一致 / 构建证据 fresh / 工具在线 / 任务终态 / G2 与写范围 passed）。

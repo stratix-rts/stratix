@@ -3,11 +3,13 @@ import { spawnSync } from 'node:child_process';
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -15,7 +17,39 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-/** 被测启动器源码原文（本测试只读文件、不 import —— import 它会真的跑三道门）。 */
+/**
+ * 跨 node 版本健壮的删除（R2 返修根因）。
+ *
+ * node 23 与 node 24 对「软链」的 rm 语义不同（2026-12-18 在 v24.22.1 与 v23.11.1 上实测）：
+ *   · rmSync(软链→实目录, { force: true })：node 24 删掉；node 23 抛 ERR_FS_EISDIR
+ *     （node 23 把它判成「目录」而不是链接）⇒ R1 的「坏软链算缺失」用例在 node 23 上直接崩。
+ *   · rmSync(软链→不存在目录, { force: true })：node 24 删掉；node 23 **静默不删**
+ *     （链接原样留着，调用方却以为已经删掉了）—— 换版本后才会暴露的隐形坑。
+ *   · rmSync(软链, { force: true, recursive: true })：两版本都只删链接本身（安全）。
+ *   · lstatSync 分流（软链 ⇒ unlinkSync）：两版本都只删链接本身，且坏链也删得掉。
+ *
+ * 统一口径：一律先 lstatSync 分流 —— 软链 ⇒ unlinkSync（只摘链接，不动它的目标）；
+ * 其余（实目录 / 普通文件）⇒ rmSync recursive+force；不存在 ⇒ 什么都不做。
+ */
+function removePath(target) {
+  let stat;
+  try {
+    stat = lstatSync(target);
+  } catch {
+    return; // 不存在：无事可做（等价于 force）
+  }
+  if (stat.isSymbolicLink()) {
+    try {
+      unlinkSync(target);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error; // 并发删掉了不算失败
+    }
+    return;
+  }
+  rmSync(target, { recursive: true, force: true });
+}
+
+/** 被测启动器源码原文（本测试只读文件、不 import —— import 它会真的跑五道门）。 */
 const SCRIPT_SOURCE = readFileSync(
   new URL('../start-gateway-verified.mjs', import.meta.url),
   'utf8'
@@ -195,7 +229,7 @@ test(
       assert.match(result.stdout, /gateway dist 入口在位/, '启动器应先核实 dist 入口在位再 spawn');
       assert.ok(!/tsx|esbuild/.test(result.stdout + result.stderr), '实跑全程不得出现 tsx / esbuild');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      removePath(root);
     }
   }
 );
@@ -234,7 +268,7 @@ test(
       assert.match(reject.stderr, /② dist stale 检查 失败/, '拒启报错必须点名失败的是哪道门');
       assert.match(reject.stdout + reject.stderr, /不一致|stale/, '报错要说清是指纹不一致');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      removePath(root);
     }
   }
 );
@@ -250,7 +284,7 @@ test(
       assert.match(result.stderr, /gateway dist 入口缺失/, '报错要说清缺的是 gateway dist 入口');
       assert.match(result.stderr, /build:backend/, '报错要给出去哪条构建命令');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      removePath(root);
     }
   }
 );
@@ -282,7 +316,7 @@ test(
       assert.match(result.stderr, /build:backend/, '报错必须给出重编命令（npm run build:backend）');
       assert.match(result.stderr, /源码比 dist 新/, '报错要说清是源码更新、dist 旧');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      removePath(root);
     }
   }
 );
@@ -307,7 +341,7 @@ test(
         '报错必须逐条给出 ln -sfn 修法（相对链接优先）'
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      removePath(root);
     }
   }
 );
@@ -324,7 +358,7 @@ test(
       assert.match(result.stdout, /⑤ @stratix 软链族 通过/, '门⑤ 应放行');
       assert.match(result.stdout, /spawn-target-probe/, '放行后应走到 spawn（探针被执行）');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      removePath(root);
     }
   }
 );
@@ -337,7 +371,7 @@ test(
     try {
       // 把 task-engine 软链换成指向不存在目录的坏链（existsSync 会跟随软链 ⇒ 判定缺失）。
       const brokenLink = path.join(root, 'node_modules', '@stratix', 'task-engine');
-      rmSync(brokenLink, { force: true });
+      removePath(brokenLink);
       symlinkSync('../../packages/__missing__', brokenLink, 'dir');
 
       const result = runLauncher(launcherPath);
@@ -350,7 +384,41 @@ test(
         '报错必须给出坏软链的修法'
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      removePath(root);
     }
   }
 );
+
+test('R2 返修：跨版本删除语义 —— 软链→实目录与软链→坏链都摘得掉，且不误删目标', () => {
+  // 钉住 node 23 与 node 24 的两处差异（详见 removePath 的注释）：
+  //   · 软链→实目录：node 23 上 rmSync(软链,{force:true}) 抛 ERR_FS_EISDIR。
+  //   · 软链→坏链  ：node 23 上 rmSync(软链,{force:true}) **静默不删**（链接还在）。
+  // 这条用例在 node 23 下跑才有意义 —— 它保证服务同款 node 上清理动作不会炸、也不会假删。
+  const root = mkdtempSync(path.join(tmpdir(), 'sgv-rm-'));
+  try {
+    const realDir = path.join(root, 'packages', 'task-engine');
+    mkdirSync(realDir, { recursive: true });
+    const linkToDir = path.join(root, 'link-to-dir');
+    symlinkSync('./packages/task-engine', linkToDir, 'dir');
+    const brokenLink = path.join(root, 'link-broken');
+    symlinkSync('./packages/__missing__', brokenLink, 'dir');
+
+    removePath(linkToDir);
+    removePath(brokenLink);
+
+    // 链接本身必须真没了（lstat 不跟随软链 ⇒ 坏链在也在，不会被 existsSync 掩盖）。
+    const stillThere = (target) => {
+      try {
+        lstatSync(target);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    assert.equal(stillThere(linkToDir), false, '指向实目录的软链必须被摘掉');
+    assert.equal(stillThere(brokenLink), false, '坏软链必须被摘掉');
+    assert.equal(existsSync(realDir), true, '软链的目标目录不许被误删');
+  } finally {
+    removePath(root);
+  }
+});
