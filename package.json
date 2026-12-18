@@ -50,6 +50,7 @@
     "start": "node dist/stratix-gateway/index.js",
     "start:dev": "tsx src/stratix-gateway/index.ts",
     "start:verified": "node scripts/start-gateway-verified.mjs",
+    "start:dist": "npm run start:verified",
     "electron": "npm run build:electron && electron . --config electron.config.json",
     "electron:dev": "node scripts/dev.mjs --electron",
     "electron:build": "npm run build && npm run build:electron && electron-builder --config electron.config.json",

@@ -1,0 +1,32 @@
+bwrap(1)---bash(2)---npm run start:v(6)-+-node-MainThread(25)-+-node-MainThread(2103)-+-node-MainThread(2225)-+-{node-MainThread}(2+
+                                        |                     |                       |                       |-{node-MainThread}(2+
+                                        |                     |                       |                       |-{node-MainThread}(2+
+                                        |                     |                       |                       |-{node-MainThread}(2+
+                                        |                     |                       |                       |-{node-MainThread}(2+
+                                        |                     |                       |                       `-{node-MainThread}(2+
+                                        |                     |                       |-{node-MainThread}(2104)
+                                        |                     |                       |-{node-MainThread}(2105)
+                                        |                     |                       |-{node-MainThread}(2106)
+                                        |                     |                       |-{node-MainThread}(2107)
+                                        |                     |                       |-{node-MainThread}(2108)
+                                        |                     |                       |-{node-MainThread}(2109)
+                                        |                     |                       |-{node-MainThread}(2112)
+                                        |                     |                       |-{node-MainThread}(2113)
+                                        |                     |                       |-{node-MainThread}(2114)
+                                        |                     |                       `-{node-MainThread}(2115)
+                                        |                     |-{node-MainThread}(26)
+                                        |                     |-{node-MainThread}(27)
+                                        |                     |-{node-MainThread}(28)
+                                        |                     |-{node-MainThread}(29)
+                                        |                     |-{node-MainThread}(30)
+                                        |                     `-{node-MainThread}(31)
+                                        |-{npm run start:v}(15)
+                                        |-{npm run start:v}(16)
+                                        |-{npm run start:v}(17)
+                                        |-{npm run start:v}(18)
+                                        |-{npm run start:v}(19)
+                                        |-{npm run start:v}(20)
+                                        |-{npm run start:v}(21)
+                                        |-{npm run start:v}(22)
+                                        |-{npm run start:v}(23)
+                                        `-{npm run start:v}(24)

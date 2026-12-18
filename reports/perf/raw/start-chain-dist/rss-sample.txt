@@ -1,0 +1,5 @@
+label	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	pss_anon_kb	private_dirty_kb	threads	cpu_pct
+-	-	-	-	-	-	-	-	-	-	-	-
+dist-run	6	2	npm	74600	35219	20360	54240	20360	20376	11	0.0
+dist-run	25	6	node-MainThread	59464	26586	16384	43080	16384	16400	7	0.0
+dist-run	2103	25	node-MainThread	186592	144103	127112	59480	127112	127128	11	0.8

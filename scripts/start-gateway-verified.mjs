@@ -12,12 +12,21 @@
  *   ③ node scripts/check-python-selftests.mjs   python 派单自测（task_1797440603134_10）：
  *      scripts/tests/*.py 与 scripts/__tests__/*.py 全套件跑（直跑 + `python3 -m unittest`
  *      模块两种形态），任一红 ⇒ 非零退出 ⇒ **不起服务**（红自测不得发版）
- *   ④ spawn tsx src/stratix-gateway/index.ts（stdio / 环境变量 / 信号透传，argv 原样续接）
+ *   ④ spawn node dist/stratix-gateway/index.js（stdio / 环境变量 / 信号透传，argv 原样续接）
+ *
+ * task_1797549487579_12（启动链去壳，mission_1797549465200_22）：④ 从「tsx 直跑
+ * src/stratix-gateway/index.ts」切到「node 直跑 dist」。收益：进程树里不再有 tsx loader
+ * 与 esbuild service 常驻（RSS 基线 2026-12-18：npm 53,948 + verified 44,072 + tsx 52,246 +
+ * esbuild 16,160 kB ≈ 97 MiB 壳层，去壳后 npm+verified 仍可留，tsx/esbuild 两层拿掉）。
+ * 三道门语义不变：照旧先构建校验与 dist 指纹对账，指纹不符拒启；且门②通过后追加
+ * dist 入口在位检查（build 清单只对账 task-engine 的 dist，gateway 自己的 dist 缺文件
+ * 不归它管 —— 启动器在这儿兜住，缺入口同样拒启）。
  *
  * 零 npm 依赖（node: 内置模块 + 仓库现有命令）。其余包如何纳入指纹门禁由
  * docs/POST-RELEASE-VERIFICATION.md 说明；python 自测门禁同文档「python 自测门禁」一节。
  */
 import { spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -60,12 +69,24 @@ if (gatesOnly) {
   console.log('[start:verified] --gates-only：门禁全绿，按要求不起服务。');
   process.exit(0);
 }
-const tsxCli = path.join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-const child = spawn(
-  process.execPath,
-  [tsxCli, 'src/stratix-gateway/index.ts', ...passThrough],
-  { cwd: root, stdio: 'inherit', env: process.env }
-);
+// gateway dist 入口（task_1797549487579_12 去壳）：node 直跑编译产物，进程树里
+// 不再有 tsx loader 与 esbuild service 常驻。
+const gatewayDistEntry = path.join(root, 'dist', 'stratix-gateway', 'index.js');
+const entryReady = existsSync(gatewayDistEntry);
+if (!entryReady) {
+  console.error(
+    `[start:verified] gateway dist 入口缺失（${gatewayDistEntry}）：` +
+      'task-engine 的指纹门只对账 task-engine 自己的 dist，gateway 的 dist 缺入口不归它管；' +
+      '先 npm run build:backend 生成 dist 再启动，中止。'
+  );
+  process.exit(1);
+}
+console.log(`[start:verified] gateway dist 入口在位：${gatewayDistEntry}`);
+const child = spawn(process.execPath, [gatewayDistEntry, ...passThrough], {
+  cwd: root,
+  stdio: 'inherit',
+  env: process.env,
+});
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     child.kill(signal);
