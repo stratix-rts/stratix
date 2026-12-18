@@ -1,0 +1,897 @@
+/**
+ * 文件职责：**worker 通道 native 依赖（原生模块）可加载性预检**
+ *   （@since task_1797326082335_28 / mission_1797324320647_30）。
+ *
+ * ============ 为什么需要这一层（真机事故链）============
+ * 2026-12-15，mission_1797324320647_30 的 R1/R2 两连败（留证 task_1797323982312_14 与
+ *   task_1797324398876_20）：mcode 实跑的是
+ *   `mise exec node@26.14.0 -- npx -y -p @minimax-ai/code@0.8.3 mcode exec …`
+ *   ⇒ **CLI 侧跑的 node 是 26.14.0（NODE_MODULE_VERSION 147）**；
+ *   而 npx 缓存 `~/.npm/_npx/<hash>/node_modules/better-sqlite3/build/Release/better_sqlite3.node`
+ *   是**编于 node24（NODE_MODULE_VERSION 137）**的产物
+ *   ⇒ 派单启动 7 秒即 failed exit=4，报错是一堆 ABI 技术细节、**不指向修复动作**；
+ *   手工按 node@26.14.0 `npm rebuild` 后才恢复。
+ * 产品缺口：派发**前**没有这道预检 ⇒ 每次都要人肉考古（且第一轮修复还探错了 node）。
+ *
+ * ============ 本模块干三件事（各一件，不越界）============
+ *   1. **解析这次 spawn 实际用的 node 运行时**（考据链：mise 钉版 → 子进程 PATH；
+ *      **绝不用 shell 默认 node** —— 探错 node 等于没探）；
+ *   2. **解析这次 spawn 实际用的包根**（npx 缓存目录；或**能证明**的 node_modules 包目录）；
+ *   3. **可加载性探测**：用**同一个** runner node 去 `require()` 包根里的原生模块（.node）
+ *      ⇒ 确证 ABI 失配 ⇒ 带**可行动修复指引**的 blocked 结论。
+ *
+ * ============ 三态口径（与 mise-tracked-configs.ts 同一套说法）============
+ *   - `ok`：没有原生模块可探，或探了但都加载得了 ⇒ **零注入、零告警**（行为与今天逐字一致）；
+ *   - `blocked`：**确证** ABI 失配 ⇒ spawn 前快速失败，reason 是可行动指引
+ *     （确切 rebuild 命令 + 目标 node 版本 + 两个 ABI 数字）；
+ *   - `unknown`：**探测器自身**出错（找不到包根 / 判不准 runner node / 探测进程崩了）
+ *     ⇒ fail-open 放行 + **一行** warning（「未知池放行、不猜不拦」口径）。
+ *   why 区分 `blocked` 与 `unknown`：只有**确证**失配才拦（拦错 = 误伤可用通道）；
+ *     探测基础设施出错不该连坐（那是「查不到」不是「坏了」）。
+ *
+ * ============ 探测对象为什么只取「build/Release|build/Debug|vendor」============
+ * 本机 npx 缓存实测（2026-12-15）：
+ *   - `@minimax-ai/code@0.8.3` 的缓存树里共 13 个 `.node`，其中**生效**的那份是
+ *     `node_modules/better-sqlite3/build/Release/better_sqlite3.node`（node-gyp / prebuild-install
+ *     的产物落点，也是事故里炸的那一个）；
+ *   - 其余 12 个是 **darwin / win32 的预编译变体**与 **napi 产物**（napi 是 ABI 稳定的 ⇒ 永不失配）；
+ *   - `@deepseek-ai/dsh` 的缓存树里 27 个 `.node`，**没有一个**在 `build/Release` 下。
+ * ⇒ 「扫全部 .node」会把**别的平台/别的 ABI 的变体**也算进来 ⇒ 一装就误伤；
+ *   只取 `build/Release` / `build/Debug` / `vendor` 这三类**单 ABI 产物**（= 该安装树里生效的那份）
+ *   才是「装出来的那份能不能被 runner 加载」的真判据。开销：按包目录剪枝遍历（只进 build/vendor），
+ *   命中 0 个候选时**不 spawn 任何进程**。
+ *
+ * 边界：
+ *   - 不 spawn CLI、不改任务状态机、**不改失败码归类**（失败码仍由 runtime 决定）；
+ *   - 探测器**只读**：只读目录 + 只 load 原生模块（不写任何文件、不建工作区）；
+ *   - 探测器以**依赖注入**进 spawn-env 的预检链（生产装配在 runtime 调用处，见 runtime.ts）。
+ *
+ * @since task_1797326082335_28
+ */
+
+import { spawnSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
+import { SESSION_RATE_LIMIT_EVIDENCE_REASON_MARKER } from '../../../core/session/types';
+
+/** 一次 spawn 实际要执行的命令行（binary + argv；**不经 shell**）。 */
+export interface NativePreflightCommand {
+  /** 可执行名（= adapter.binary）。 */
+  readonly binary: string;
+  /** 参数（= adapter.buildArgs 的产物）。 */
+  readonly args: readonly string[];
+}
+
+/** 探测入参。 */
+export interface NativePreflightProbeInput {
+  /** 这次 spawn 实际要执行的命令行。 */
+  readonly command: NativePreflightCommand;
+  /** **子进程视角**的 env（PATH 等）—— 探「这条命令实际会用哪个 node」。 */
+  readonly env: Readonly<Record<string, string | undefined>>;
+}
+
+/**
+ * 探测结论（三态；口径见文件头）。
+ *
+ * why `unknown` 单独一态而不是并进 `ok`：调用方要**留一行 warning**（「没探成」），
+ *   而 `ok` 是「探了，没问题」—— 两者的可观测性不同。
+ */
+export type NativePreflightProbeResult =
+  /** 没有可探的原生模块 / 探了都加载得了 ⇒ 零注入、零告警。 */
+  | { readonly kind: 'ok'; readonly reason: string }
+  /** 确证 ABI 失配 ⇒ spawn 前快速失败（reason = 可行动指引）。 */
+  | { readonly kind: 'blocked'; readonly reason: string }
+  /** 探测器自身出错 ⇒ fail-open 放行 + 一行 warning。 */
+  | { readonly kind: 'unknown'; readonly reason: string };
+
+/** 探测器端口（依赖注入；生产实现见 {@link createNativePreflightProbe}）。 */
+export type NativePreflightProbe = (input: NativePreflightProbeInput) => NativePreflightProbeResult;
+
+/** runner node 运行时（**这次 spawn 实际会用的那个 node**）。 */
+export type NativeNodeRuntime =
+  /** mise 钉版（`mise exec node@<ver> -- …`）—— 版本与 cwd 无关 ⇒ 判得准。 */
+  | { readonly kind: 'mise'; readonly version: string; readonly miseBinary: string }
+  /** 子进程 PATH 上的 node（dsh 通道把 mise global node 顶到 PATH 前面即走这条）。 */
+  | { readonly kind: 'path'; readonly binary: string };
+
+/** 跑一次 node 探测的入参。 */
+export interface NativeNodeRunInput {
+  /** 用哪个 node 跑（**必须是 runner 实际会用的那个**）。 */
+  readonly runtime: NativeNodeRuntime;
+  /** 要探的原生模块文件（`.node`）。 */
+  readonly files: readonly string[];
+}
+
+/** 跑一次 node 探测的出参。 */
+export interface NativeNodeRunOutput {
+  readonly stdout: string;
+  readonly stderr: string;
+  /** 退出码（null = 被信号杀掉）。 */
+  readonly status: number | null;
+  /** 进程层错误（spawn 失败 / 超时）。 */
+  readonly error?: string | undefined;
+}
+
+/** 跑 node 的口（依赖注入；单测注入假实现 ⇒ 不依赖真机 npx 缓存与真 node）。 */
+export type NativeNodeRunner = (input: NativeNodeRunInput) => NativeNodeRunOutput;
+
+/** 生产探测器的依赖面。 */
+export interface NativePreflightProbeDeps {
+  /** 跑 node 的口（缺省 = 真实 spawnSync）。 */
+  readonly runNode?: NativeNodeRunner;
+  /** 主目录覆盖（测试用；缺省取 env.HOME ?? os.homedir()）。 */
+  readonly homeDir?: string;
+  /** npm 缓存目录覆盖（测试用；缺省取 env.npm_config_cache ?? <home>/.npm）。 */
+  readonly npmCacheDir?: string;
+}
+
+/** 预检里最多看多少个原生模块候选（perf：探测不许无界）。 */
+export const MAX_NATIVE_CANDIDATES = 32;
+
+/** 预检里最多扫多少个包目录（perf：npx 缓存的 node_modules 可能很大）。 */
+export const MAX_NATIVE_PACKAGE_DIRS = 500;
+
+/** 单次 node 探测的超时（ms）—— 有界，绝不让预检把派单卡死。 */
+export const NATIVE_PROBE_TIMEOUT_MS = 5000;
+
+/** 探测结果缓存的条目上限（perf：缓存不许无界增长）。 */
+export const MAX_NATIVE_PROBE_CACHE = 64;
+
+/** 留证前缀（必须与 core 的留证前缀逐字相同 —— core 据此放行 2000 档而非 200 档）。 */
+const EVIDENCE_MARKER = SESSION_RATE_LIMIT_EVIDENCE_REASON_MARKER;
+
+/** 探测脚本的输出分隔标记（stdout 里可能出现别的噪声 ⇒ 用标记定位 JSON）。 */
+const PROBE_MARKER = 'STRATIX_NATIVE_PROBE_JSON:';
+
+/** node 侧的探测脚本（常量；文件路径走 argv ⇒ 不做字符串拼接，无注入面）。 */
+const PROBE_SCRIPT = [
+  'const files = process.argv.slice(1);',
+  'const results = [];',
+  'for (const file of files) {',
+  '  try { require(file); results.push({ file: file, ok: true }); }',
+  '  catch (err) { results.push({ file: file, ok: false, message: String((err && err.message) || err) }); }',
+  '}',
+  'process.stdout.write(',
+  '  "STRATIX_NATIVE_PROBE_JSON:" +',
+  '  JSON.stringify({ version: process.version, abi: process.versions.modules, results: results })',
+  ');',
+].join('\n');
+
+/** 单个文件的探测结论（脚本产出）。 */
+interface ProbeFileResult {
+  readonly file: string;
+  readonly ok: boolean;
+  readonly message?: string;
+}
+
+/** 脚本整体产出。 */
+interface ProbePayload {
+  readonly version?: string;
+  readonly abi?: string;
+  readonly results?: readonly ProbeFileResult[];
+}
+
+/** 原生模块所在目录名（node-gyp / prebuild-install 的产物落点 = 该安装树里生效的那份）。 */
+const NATIVE_ARTIFACT_DIRS = ['build', 'vendor'] as const;
+
+/** node-gyp 的产物子目录（Release / Debug）。 */
+const NATIVE_BUILD_FLAVORS = ['Release', 'Debug'] as const;
+
+/** ABI 失配的判据（node 的原文措辞 + 两个 ABI 数字）。 */
+const ABI_MISMATCH_PHRASE = 'was compiled against a different Node.js version';
+const ABI_NUMBER_PATTERN = /NODE_MODULE_VERSION\s+(\d+)/g;
+
+// ============================================================================
+// 命令行考据：npx 调用 / mise 钉版 / 包根
+// ============================================================================
+
+/** npx（或 npm exec）调用在 argv 里的形态。 */
+interface RunnerInvocation {
+  /** 调用起点下标（argv[0] 是 'npx' 时为 0）。 */
+  readonly start: number;
+}
+
+/**
+ * 找出命令行里的 npx 调用（argv[0] 是 binary）。
+ *
+ * why 要认「mise 前缀」：minimax 的命令行是 `mise exec node@X -- npx -y -p <pkg> mcode …`
+ *   —— npx 在 mise 的 `--` 之后；只认 argv[0] 会漏掉整条通道。
+ * why 遇到第一个非旗标 token 就停：prompt 本身可能含 "npx" 这个词 ⇒ 不许在正文里找 npx。
+ */
+export function findNpxInvocation(argv: readonly string[]): RunnerInvocation | null {
+  const first = argv[0];
+  let index = 0;
+  if (first === 'mise' || first === 'mise.exe') {
+    const separator = argv.indexOf('--');
+    if (separator < 0) return null;
+    index = separator + 1;
+    const token = argv[index];
+    if (token === 'npm' || token === 'npm.cmd') {
+      if (argv[index + 1] !== 'exec') return null;
+      return { start: index + 1 };
+    }
+  } else if (first === 'npm' || first === 'npm.cmd') {
+    if (argv[1] !== 'exec') return null;
+    return { start: 1 };
+  }
+  const token = argv[index];
+  if (token === 'npx' || token === 'npx.cmd') return { start: index };
+  return null;
+}
+
+/**
+ * 解析 npx 调用里的包规格。
+ *
+ * 口径（对齐 npx 自己的 CLI 面）：
+ *   - `-p <spec>` / `--package <spec>` / `--package=<spec>` ⇒ 包规格；
+ *   - 没有 `-p` 时，**第一个位置参数**是包规格（`npx -y @deepseek-ai/dsh …`）；
+ *   - 有 `-p` 时，第一个位置参数是**要跑的 bin 名**（`npx -y -p <pkg> mcode …`）⇒ 不当包规格。
+ */
+export function parseNpxPackageSpecs(
+  argv: readonly string[],
+  start: number
+): { readonly specs: readonly string[]; readonly packageArg: string | null } {
+  const specs: string[] = [];
+  let packageArg: string | null = null;
+  for (let i = start + 1; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === '--') break;
+    if (token === '-p' || token === '--package') {
+      const next = argv[i + 1];
+      if (typeof next === 'string' && next.length > 0) {
+        specs.push(next);
+        i += 1;
+      }
+      continue;
+    }
+    if (token.startsWith('--package=')) {
+      const spec = token.slice('--package='.length);
+      if (spec.length > 0) specs.push(spec);
+      continue;
+    }
+    if (token.startsWith('-p=')) {
+      const spec = token.slice('-p='.length);
+      if (spec.length > 0) specs.push(spec);
+      continue;
+    }
+    if (token.startsWith('-')) continue;
+    if (specs.length === 0) packageArg = token;
+    break;
+  }
+  return { specs, packageArg };
+}
+
+/** 请求的包规格（`-p` 优先；否则第一个位置参数）。 */
+export function resolveRequestedPackageSpec(argv: readonly string[]): string | null {
+  const invocation = findNpxInvocation(argv);
+  if (invocation === null) return null;
+  const { specs, packageArg } = parseNpxPackageSpecs(argv, invocation.start);
+  const requested = specs[0] ?? packageArg;
+  return typeof requested === 'string' && requested.length > 0 ? requested : null;
+}
+
+/** 包名（`@scope/pkg@1.2.3` ⇒ `@scope/pkg`；`pkg@1.2.3` ⇒ `pkg`）。 */
+export function packageNameOf(spec: string): string {
+  const at = spec.lastIndexOf('@');
+  if (at > 0) return spec.slice(0, at);
+  return spec;
+}
+
+/** 版本号（`@scope/pkg@1.2.3` ⇒ `1.2.3`；无版本 ⇒ null）。 */
+export function packageVersionOf(spec: string): string | null {
+  const at = spec.lastIndexOf('@');
+  if (at <= 0) return null;
+  const version = spec.slice(at + 1);
+  return version.length > 0 ? version : null;
+}
+
+/** npx 缓存里的一条记录。 */
+interface NpxCacheEntry {
+  readonly dir: string;
+  readonly packages: readonly string[];
+}
+
+/** 读 npx 缓存目录（`<npm cache>/_npx/<hash>`，每个目录一份 package.json）。 */
+export function readNpxCacheEntries(npmCacheDir: string): NpxCacheEntry[] {
+  const npxRoot = path.join(npmCacheDir, '_npx');
+  let names: string[];
+  try {
+    names = fs.readdirSync(npxRoot);
+  } catch {
+    return [];
+  }
+  const entries: NpxCacheEntry[] = [];
+  for (const name of names.slice(0, MAX_NATIVE_PACKAGE_DIRS)) {
+    const dir = path.join(npxRoot, name);
+    try {
+      if (!fs.statSync(dir).isDirectory()) continue;
+      const parsed = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf-8')) as {
+        readonly _npx?: { readonly packages?: unknown };
+        readonly dependencies?: Readonly<Record<string, unknown>>;
+      };
+      const fromNpx = Array.isArray(parsed._npx?.packages)
+        ? parsed._npx.packages.filter((value): value is string => typeof value === 'string')
+        : [];
+      const fromDeps = Object.keys(parsed.dependencies ?? {});
+      entries.push({ dir, packages: fromNpx.length > 0 ? fromNpx : fromDeps });
+    } catch {
+      /* 读不到就当这条记录不存在（不猜） */
+    }
+  }
+  return entries;
+}
+
+/**
+ * 找出请求包规格对应的 npx 缓存目录。
+ *
+ * 口径：先按 **规格逐字** 匹配（npm 在 `package.json._npx.packages` 里记的就是当初请求的规格）；
+ *   逐字匹配不到才退到「按包名」（老缓存 / 规格写法不同）；
+ *   **匹配到多个 ⇒ 不猜**（返回空 ⇒ 调用方按 unknown 放行）。
+ *
+ * why 多个就不猜：npx 用哪个缓存目录由它自己的 hash 决定 ⇒ 同规格的两个目录里
+ *   哪一个是「这次要用的」我们判不出来 ⇒ 拿任一个去判都可能误伤（拦下一次本该成功的派单）。
+ */
+export function matchNpxCacheDirs(
+  entries: readonly NpxCacheEntry[],
+  requestedSpec: string
+): readonly string[] {
+  const exact = entries.filter((entry) => entry.packages.includes(requestedSpec));
+  if (exact.length === 1) return [exact[0].dir];
+  if (exact.length > 1) return [];
+  const name = packageNameOf(requestedSpec);
+  const byName = entries.filter((entry) =>
+    entry.packages.some((spec) => packageNameOf(spec) === name)
+  );
+  if (byName.length === 1) return [byName[0].dir];
+  return [];
+}
+
+/** 在 PATH 里找可执行文件（子进程视角的 PATH）。 */
+export function resolveExecutableInPath(
+  binary: string,
+  env: Readonly<Record<string, string | undefined>>
+): string | null {
+  if (binary.includes(path.sep)) {
+    return isExecutableFile(binary) ? binary : null;
+  }
+  const rawPath = env.PATH ?? '';
+  if (rawPath.length === 0) return null;
+  for (const dir of rawPath.split(path.delimiter)) {
+    if (dir.length === 0) continue;
+    const candidate = path.join(dir, binary);
+    if (isExecutableFile(candidate)) return candidate;
+  }
+  return null;
+}
+
+/** 是不是可执行文件（存在 + X 位；Windows 下只看存在）。 */
+function isExecutableFile(target: string): boolean {
+  try {
+    const stat = fs.statSync(target);
+    if (!stat.isFile()) return false;
+    if (process.platform === 'win32') return true;
+    fs.accessSync(target, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 一个包根（要扫原生模块的地方 + 修复命令的 cwd）。 */
+export interface NativePackageRoot {
+  /** 根目录（npx 缓存目录）。 */
+  readonly dir: string;
+  /** 要扫的目录（npx 缓存 ⇒ 其 node_modules）。 */
+  readonly scanDir: string;
+  /** 留证用的标识（包规格）。 */
+  readonly label: string;
+}
+
+/**
+ * 收集包根里的原生模块候选（`.node`）。
+ *
+ * 口径（见文件头「探测对象为什么只取 build/Release|build/Debug|vendor」）：
+ *   只取 **node-gyp / prebuild-install / vendor** 这三类**单 ABI 产物**
+ *   —— 它们是该安装树里**生效**的那份绑定；prebuilds/（napi 多 ABI 目录）与
+ *   别的平台变体一律不取（否则必误伤）。
+ */
+export function collectNativeCandidates(scanDir: string): readonly string[] {
+  const candidates: string[] = [];
+  let scanned = 0;
+  const packageDirs = listPackageDirs(scanDir);
+  for (const packageDir of packageDirs) {
+    if (candidates.length >= MAX_NATIVE_CANDIDATES) break;
+    if (scanned >= MAX_NATIVE_PACKAGE_DIRS) break;
+    scanned += 1;
+    // 包目录**顶层**的 .node（少见但存在）。
+    for (const file of listFiles(packageDir, '.node')) {
+      if (candidates.length >= MAX_NATIVE_CANDIDATES) break;
+      candidates.push(file);
+    }
+    for (const artifactDir of NATIVE_ARTIFACT_DIRS) {
+      const artifactRoot = path.join(packageDir, artifactDir);
+      if (!isDirectory(artifactRoot)) continue;
+      if (artifactDir === 'build') {
+        for (const flavor of NATIVE_BUILD_FLAVORS) {
+          const dir = path.join(artifactRoot, flavor);
+          if (!isDirectory(dir)) continue;
+          for (const file of listFiles(dir, '.node')) {
+            if (candidates.length >= MAX_NATIVE_CANDIDATES) break;
+            candidates.push(file);
+          }
+        }
+      } else {
+        for (const file of listFilesDeep(artifactRoot, '.node', 3)) {
+          if (candidates.length >= MAX_NATIVE_CANDIDATES) break;
+          candidates.push(file);
+        }
+      }
+    }
+  }
+  return candidates;
+}
+
+/** 列 node_modules 下的包目录（含 @scope 下的二级目录）。 */
+function listPackageDirs(scanDir: string): string[] {
+  const dirs: string[] = [];
+  let names: string[];
+  try {
+    names = fs.readdirSync(scanDir);
+  } catch {
+    return [];
+  }
+  for (const name of names) {
+    if (name === '.bin' || name === '.package-lock.json') continue;
+    const full = path.join(scanDir, name);
+    if (!isDirectory(full)) continue;
+    if (name.startsWith('@')) {
+      let scoped: string[];
+      try {
+        scoped = fs.readdirSync(full);
+      } catch {
+        continue;
+      }
+      for (const inner of scoped) {
+        const innerFull = path.join(full, inner);
+        if (isDirectory(innerFull)) dirs.push(innerFull);
+      }
+      continue;
+    }
+    dirs.push(full);
+  }
+  return dirs;
+}
+
+/** 目录里的 `.node` 文件（不递归）。 */
+function listFiles(dir: string, suffix: string): string[] {
+  try {
+    return fs
+      .readdirSync(dir)
+      .filter((name) => name.endsWith(suffix))
+      .map((name) => path.join(dir, name));
+  } catch {
+    return [];
+  }
+}
+
+/** 目录树里的 `.node` 文件（深度有界）。 */
+function listFilesDeep(dir: string, suffix: string, maxDepth: number): string[] {
+  const found: string[] = [];
+  const walk = (current: string, depth: number): void => {
+    if (depth > maxDepth) return;
+    let names: string[];
+    try {
+      names = fs.readdirSync(current);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const full = path.join(current, name);
+      if (isDirectory(full)) {
+        walk(full, depth + 1);
+        continue;
+      }
+      if (name.endsWith(suffix)) found.push(full);
+    }
+  };
+  walk(dir, 0);
+  return found;
+}
+
+/** 是不是目录。 */
+function isDirectory(target: string): boolean {
+  try {
+    return fs.statSync(target).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** 从 `.node` 文件路径反推包名（`<root>/node_modules/<pkg>/…` ⇒ `<pkg>`）。 */
+export function moduleNameFromPath(filePath: string): string | null {
+  const parts = filePath.split(path.sep);
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    if (parts[i] !== 'node_modules') continue;
+    const next = parts[i + 1];
+    if (next === undefined) return null;
+    if (next.startsWith('@') && parts[i + 2] !== undefined) return `${next}/${parts[i + 2]}`;
+    return next;
+  }
+  return null;
+}
+
+// ============================================================================
+// 生产探测器
+// ============================================================================
+
+/** 探测缓存的键（node 运行时 + 文件 + 文件指纹）。 */
+function probeCacheKey(runtime: NativeNodeRuntime, file: string, fingerprint: string): string {
+  const runtimeKey = runtime.kind === 'mise' ? `mise:${runtime.version}` : `path:${runtime.binary}`;
+  return `${runtimeKey}|${file}|${fingerprint}`;
+}
+
+/** 文件指纹（mtime + size）—— 变了就重探（rebuild 之后要能重判）。 */
+function fileFingerprint(file: string): string {
+  try {
+    const stat = fs.statSync(file);
+    return `${stat.mtimeMs}:${stat.size}`;
+  } catch {
+    return 'missing';
+  }
+}
+
+/**
+ * 造生产探测器（**依赖注入口**：单测注入假 runNode ⇒ 不依赖真机 npx 缓存与真 node）。
+ *
+ * @param deps 依赖面（跑 node 的口 / 主目录 / npm 缓存目录）
+ */
+export function createNativePreflightProbe(
+  deps: NativePreflightProbeDeps = {}
+): NativePreflightProbe {
+  const runNode = deps.runNode ?? defaultNodeRunner;
+  /** 探测结果缓存（有界；文件指纹变了就失效 ⇒ rebuild 后能重判）。 */
+  const cache = new Map<string, ProbeFileResult>();
+
+  const remember = (key: string, value: ProbeFileResult): void => {
+    if (cache.size >= MAX_NATIVE_PROBE_CACHE) {
+      const oldest = cache.keys().next();
+      if (!oldest.done) cache.delete(oldest.value);
+    }
+    cache.set(key, value);
+  };
+
+  return (input: NativePreflightProbeInput): NativePreflightProbeResult => {
+    const argv = [input.command.binary, ...input.command.args];
+    const home = deps.homeDir ?? input.env.HOME ?? os.homedir();
+    const npmCacheDir =
+      deps.npmCacheDir ?? input.env.npm_config_cache ?? path.join(home, '.npm');
+
+    // —— ① 解析这次 spawn 的包根 ——
+    const roots = resolvePackageRoots(argv, { npmCacheDir, env: input.env });
+    if (roots === null) {
+      // 判不准包根 ⇒ 放行 + 一行 warning（「未知池放行、不猜不拦」）。
+      return {
+        kind: 'unknown',
+        reason:
+          'native 依赖预检未完成（放行）：判不准这次 spawn 用的包根 —— ' +
+          '命令行里既不是 npx 调用，也无法证明 node_modules 包根',
+      };
+    }
+    if (roots.length === 0) {
+      // 本次命令没有可探的包根（口径见文件头：只探「能证明」的包根）⇒ 静默放行。
+      return { kind: 'ok', reason: '' };
+    }
+
+    // —— ② 收集原生模块候选 ——
+    const candidates: string[] = [];
+    for (const root of roots) {
+      for (const file of collectNativeCandidates(root.scanDir)) {
+        if (candidates.length >= MAX_NATIVE_CANDIDATES) break;
+        candidates.push(file);
+      }
+    }
+    if (candidates.length === 0) return { kind: 'ok', reason: '' };
+
+    // —— ③ 解析 runner 实际会用的 node ——
+    const runtime = resolveRunnerNodeRuntime(argv, input.env);
+    if (runtime === null) {
+      return {
+        kind: 'unknown',
+        reason:
+          'native 依赖预检未完成（放行）：判不准这次 spawn 实际会用的 node 运行时 ' +
+          '（mise 调用未钉 node 版本 ⇒ 取决于工作目录里的 .mise.toml，不猜）',
+      };
+    }
+
+    // —— ④ 可加载性探测 ——
+    const outcome = probeFiles(runtime, candidates, runNode, cache, remember);
+    for (const result of outcome.results) {
+      if (result.ok) continue;
+      const message = result.message ?? '';
+      if (!isAbiMismatch(message)) continue;
+      const root = roots.find((candidate) => result.file.startsWith(candidate.dir));
+      return {
+        kind: 'blocked',
+        reason: buildBlockedReason({
+          file: result.file,
+          message,
+          runtime,
+          rootDir: root?.dir ?? path.dirname(result.file),
+          nodeVersion: outcome.nodeVersion,
+        }),
+      };
+    }
+    return { kind: 'ok', reason: '' };
+  };
+}
+
+/** 探测结论（带整体信息：runner node 的版本）。 */
+interface ProbeOutcome {
+  readonly results: readonly ProbeFileResult[];
+  readonly nodeVersion: string;
+}
+
+/** 跑一次（或若干次）node 探测，拿到每个候选文件的加载结论。 */
+function probeFiles(
+  runtime: NativeNodeRuntime,
+  candidates: readonly string[],
+  runNode: NativeNodeRunner,
+  cache: Map<string, ProbeFileResult>,
+  remember: (key: string, value: ProbeFileResult) => void
+): ProbeOutcome {
+  const pending: string[] = [];
+  const cached = new Map<string, ProbeFileResult>();
+  for (const file of candidates) {
+    const key = probeCacheKey(runtime, file, fileFingerprint(file));
+    const hit = cache.get(key);
+    if (hit !== undefined) {
+      cached.set(file, hit);
+      continue;
+    }
+    pending.push(file);
+  }
+
+  let nodeVersion = '';
+  if (pending.length > 0) {
+    const outcome = runNodeWithFallback(runtime, pending, runNode);
+    nodeVersion = outcome.nodeVersion;
+    for (const result of outcome.results) {
+      const key = probeCacheKey(runtime, result.file, fileFingerprint(result.file));
+      remember(key, result);
+      cached.set(result.file, result);
+    }
+  }
+  return {
+    results: candidates.map((file) => cached.get(file) ?? { file, ok: true }),
+    nodeVersion,
+  };
+}
+
+/** 跑 node 探测；整体跑不出来（崩了/超时）⇒ 逐个文件再试一次（谁炸了就是谁）。 */
+function runNodeWithFallback(
+  runtime: NativeNodeRuntime,
+  files: readonly string[],
+  runNode: NativeNodeRunner
+): { readonly results: readonly ProbeFileResult[]; readonly nodeVersion: string } {
+  const output = runNode({ runtime, files });
+  const payload = parseProbePayload(output.stdout);
+  if (payload !== null) {
+    const byFile = new Map(payload.results?.map((result) => [result.file, result]) ?? []);
+    return {
+      results: files.map((file) => byFile.get(file) ?? { file, ok: true }),
+      nodeVersion: payload.version ?? '',
+    };
+  }
+  // 整体跑不出来 ⇒ 逐个文件探（谁把进程带崩了就单独判它）。
+  const results: ProbeFileResult[] = [];
+  let nodeVersion = '';
+  for (const file of files) {
+    const single = runNode({ runtime, files: [file] });
+    const singlePayload = parseProbePayload(single.stdout);
+    if (singlePayload === null) {
+      // 这个文件把探测进程带崩了 ⇒ **不判失配**（探不了 ≠ 坏了）⇒ 当作没结论。
+      results.push({ file, ok: true });
+      continue;
+    }
+    nodeVersion = singlePayload.version ?? nodeVersion;
+    const found = singlePayload.results?.find((result) => result.file === file);
+    results.push(found ?? { file, ok: true });
+  }
+  return { results, nodeVersion };
+}
+
+/** 解析探测脚本的输出（找不到标记 / JSON 坏了 ⇒ null）。 */
+function parseProbePayload(stdout: string): ProbePayload | null {
+  const index = stdout.indexOf(PROBE_MARKER);
+  if (index < 0) return null;
+  const raw = stdout.slice(index + PROBE_MARKER.length);
+  try {
+    const parsed = JSON.parse(raw) as ProbePayload;
+    return parsed !== null && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 是不是确证的 ABI 失配（node 的原文措辞 + 两个 ABI 数字）。 */
+export function isAbiMismatch(message: string): boolean {
+  if (!message.includes(ABI_MISMATCH_PHRASE)) return false;
+  ABI_NUMBER_PATTERN.lastIndex = 0;
+  const numbers = [...message.matchAll(ABI_NUMBER_PATTERN)];
+  return numbers.length >= 2;
+}
+
+/** 从 node 的报错原文里取两个 ABI 数字（[0]=模块编于，[1]=运行时要求）。 */
+export function parseAbiNumbers(message: string): {
+  readonly compiledAbi: number | null;
+  readonly requiredAbi: number | null;
+} {
+  ABI_NUMBER_PATTERN.lastIndex = 0;
+  const numbers = [...message.matchAll(ABI_NUMBER_PATTERN)].map((match) => Number(match[1]));
+  return {
+    compiledAbi: numbers.length > 0 ? numbers[0] : null,
+    requiredAbi: numbers.length > 1 ? numbers[1] : null,
+  };
+}
+
+/**
+ * 解析这次 spawn 实际会用的 node 运行时。
+ *
+ * 口径（**绝不用 shell 默认 node**）：
+ *   - 命令行是 `mise exec node@<ver> -- …` ⇒ 用 mise 钉的那个版本（与 cwd 无关 ⇒ 判得准）；
+ *   - 命令行是 mise 调用但**没钉版本** ⇒ 判不准（取决于工作目录里的 .mise.toml）⇒ 返回 null；
+ *   - 其余 ⇒ 子进程 PATH 上的 node（dsh 通道把 mise global node 顶到 PATH 最前 ⇒ 走这条）。
+ */
+export function resolveRunnerNodeRuntime(
+  argv: readonly string[],
+  env: Readonly<Record<string, string | undefined>>
+): NativeNodeRuntime | null {
+  const first = argv[0];
+  if (first === 'mise' || first === 'mise.exe') {
+    const separator = argv.indexOf('--');
+    const prefix = separator >= 0 ? argv.slice(0, separator) : argv.slice(0, 3);
+    const spec = prefix[2];
+    if (prefix[1] !== 'exec' && prefix[1] !== 'x') return null;
+    if (typeof spec !== 'string' || !spec.startsWith('node@')) return null;
+    const version = spec.slice('node@'.length);
+    if (version.length === 0) return null;
+    const miseBinary = resolveExecutableInPath('mise', env);
+    if (miseBinary === null) return null;
+    return { kind: 'mise', version, miseBinary };
+  }
+  const nodeBinary = resolveExecutableInPath('node', env);
+  if (nodeBinary === null) return null;
+  return { kind: 'path', binary: nodeBinary };
+}
+
+/**
+ * 解析这次 spawn 实际用的包根。
+ *
+ * 返回值口径：
+ *   - `null` = 判不准（npx 调用但缓存里找不到对应包根）⇒ 调用方按 unknown 放行 + warning；
+ *   - `[]`   = 本次命令没有可探的包根（非 npx 且证明不了 node_modules 包根）⇒ 静默放行。
+ */
+function resolvePackageRoots(
+  argv: readonly string[],
+  context: { readonly npmCacheDir: string; readonly env: Readonly<Record<string, string | undefined>> }
+): readonly NativePackageRoot[] | null {
+  const requested = resolveRequestedPackageSpec(argv);
+  if (requested !== null) {
+    const entries = readNpxCacheEntries(context.npmCacheDir);
+    const dirs = matchNpxCacheDirs(entries, requested);
+    if (dirs.length === 0) return null;
+    return dirs.map((dir) => ({
+      dir,
+      scanDir: path.join(dir, 'node_modules'),
+      label: requested,
+    }));
+  }
+  // 非 npx 调用 ⇒ 只认「能证明」的 node_modules 包根（证明不了就不探、不告警）。
+  const roots = resolveBinaryPackageRoots(argv, context.env);
+  return roots;
+}
+
+/** 非 npx 调用：能证明的 node_modules 包根（证明不了 ⇒ 空数组）。 */
+function resolveBinaryPackageRoots(
+  argv: readonly string[],
+  env: Readonly<Record<string, string | undefined>>
+): readonly NativePackageRoot[] {
+  const binary = argv[0];
+  if (typeof binary !== 'string' || binary.length === 0) return [];
+  const resolved = resolveExecutableInPath(binary, env);
+  if (resolved === null) return [];
+  let real = resolved;
+  try {
+    real = fs.realpathSync(resolved);
+  } catch {
+    real = resolved;
+  }
+  // 必须是 node 脚本（原生二进制与 node ABI 无关 ⇒ 不探）。
+  if (!isNodeScript(real)) return [];
+  const packageRoot = findPackageRoot(real);
+  if (packageRoot === null) return [];
+  return [{ dir: packageRoot, scanDir: packageRoot, label: path.basename(packageRoot) }];
+}
+
+/** 是不是 node 脚本（shebang 指向 node）。 */
+function isNodeScript(file: string): boolean {
+  let head: string;
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buffer = Buffer.alloc(128);
+      const read = fs.readSync(fd, buffer, 0, 128, 0);
+      head = buffer.subarray(0, read).toString('utf-8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+  if (!head.startsWith('#!')) return false;
+  const firstLine = head.split('\n', 1)[0] ?? '';
+  return firstLine.includes('node');
+}
+
+/** 从脚本路径往上找最近的 node_modules 包目录（找不到 ⇒ null）。 */
+function findPackageRoot(file: string): string | null {
+  let dir = path.dirname(file);
+  for (let depth = 0; depth < 12; depth += 1) {
+    if (path.basename(dir) === 'node_modules') return null;
+    if (fs.existsSync(path.join(dir, 'package.json')) && dir.split(path.sep).includes('node_modules')) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+/** 造 blocked reason（**可行动指引**：确切 rebuild 命令 + 目标 node 版本 + 两个 ABI 数字）。 */
+function buildBlockedReason(input: {
+  readonly file: string;
+  readonly message: string;
+  readonly runtime: NativeNodeRuntime;
+  readonly rootDir: string;
+  readonly nodeVersion: string;
+}): string {
+  const moduleName = moduleNameFromPath(input.file);
+  const abi = parseAbiNumbers(input.message);
+  const runnerPrefix =
+    input.runtime.kind === 'mise' ? `mise exec node@${input.runtime.version} -- ` : '';
+  const targetNode = input.runtime.kind === 'mise' ? `node@${input.runtime.version}` : 'PATH 上的 node';
+  const nodeVersion = input.nodeVersion.length > 0 ? input.nodeVersion : targetNode;
+  const rebuildTarget = moduleName ?? '该包';
+  return [
+    `worker native 依赖 ABI 失配：${rebuildTarget} 的原生模块不能被本次运行用的 node 加载 ⇒ ` +
+      '已在拉起前拦截（不建工作区、不落产物、不静默重试）。',
+    `${EVIDENCE_MARKER}${input.message}`,
+    `修复：cd ${input.rootDir} && ${runnerPrefix}npm rebuild ${rebuildTarget}`,
+    `口径：目标 node = ${nodeVersion}（${targetNode}，运行时要求 NODE_MODULE_VERSION ${abi.requiredAbi ?? '?'}）；` +
+      `该原生模块编于 NODE_MODULE_VERSION ${abi.compiledAbi ?? '?'}；重编后两者应一致。`,
+  ].join('\n');
+}
+
+/** 默认的 node 跑法（真实 spawnSync）。 */
+function defaultNodeRunner(input: NativeNodeRunInput): NativeNodeRunOutput {
+  const { runtime, files } = input;
+  const argv =
+    runtime.kind === 'mise'
+      ? [runtime.miseBinary, 'exec', `node@${runtime.version}`, '--', 'node', '-e', PROBE_SCRIPT, ...files]
+      : [runtime.binary, '-e', PROBE_SCRIPT, ...files];
+  const result = spawnSync(argv[0], argv.slice(1), {
+    encoding: 'utf-8',
+    timeout: NATIVE_PROBE_TIMEOUT_MS,
+    maxBuffer: 4 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return {
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? '',
+    status: result.status,
+    error: result.error?.message,
+  };
+}
