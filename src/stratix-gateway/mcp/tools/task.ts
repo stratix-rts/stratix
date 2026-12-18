@@ -1679,7 +1679,7 @@ export const taskAssignTool: ToolSpec = {
     '目标角色绑定的 CLI 通道正在熔断（上游限流 / 配额耗尽，冷却未过）→ **直接拒收**：错误信封带 details.retryAfterMs（冷却剩余毫秒）与 details.channel（可重试）—— 本次不建单、不起 CLI、不动编组任务相位；等冷却结束后再派单。',
     '错误：unknown_character / character_not_in_active_instance / character_unbound / agent_not_installed / character_offline（可重试 —— 含通道熔断，details 带 retryAfterMs）/ illegal_transition（mission_id 指向 pending 未确认的编组任务，details.reason=mission_pending_not_confirmed）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/ unsupported_kind（目标 CLI 不支持 referenceFiles，不可重试）/',
-    `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、referenceFiles 非数组 / 空 / 超 ${MAX_REFERENCE_FILES} 个 / 路径不合法 / 不在允许目录 / 不是图片 / 超体积、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 missionId 写成下划线拼写的 mission_id，一律拒收不做静默兼容）。`,
+    `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、referenceFiles 非数组 / 空 / 超 ${MAX_REFERENCE_FILES} 个 / 路径不合法 / 不在允许目录 / 不是图片 / 超体积、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 下划线拼写（mission_id / timeout_ms）会被拼写归一层归一成驼峰后照收，schema 之外的真未知字段一律拒收）。`,
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -1708,7 +1708,7 @@ export const taskAssignTool: ToolSpec = {
       mission_id: {
         type: ['string', 'null'],
         description:
-          '关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 普通派发。id 不存在 → mission_not_found（拒收，不建单）；id 存在但还在 pending（未确认）→ illegal_transition（拒收，零副作用）—— 先 stratix_mission_confirm 再挂单。键名必须逐字是 missionId：下划线拼写的 mission_id 属未知字段，invalid_arguments 拒收。',
+          '关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 普通派发。id 不存在 → mission_not_found（拒收，不建单）；id 存在但还在 pending（未确认）→ illegal_transition（拒收，零副作用）—— 先 stratix_mission_confirm 再挂单。键名写 missionId 或等价的下划线拼写 mission_id 都收（拼写归一层归一后进实现）；两个拼写同时给取 missionId 并在回执里点名。',
       },
       timeout_ms: {
         type: 'integer',

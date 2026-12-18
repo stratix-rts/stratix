@@ -89,7 +89,8 @@ export function scopeTokenFromAuthorization(authorization: string | undefined): 
  * 两个拼写都认：`scopeToken`（**对外**方言：参数方言层统一成驼峰，tools/list 广播的就是它）
  * 与 `scope_token`（工具实现内部口径）。why 两个都认：守门跑在 schema 门**之前**，
  *   而 schema 门会拒未声明的键 —— 只认一个拼写时，另一个拼写的令牌会被守门当成「没带令牌」
- *   而落到 legacy 全权路径（提权）。认两个拼写不等于「放行下划线拼写」：schema 门照旧拒它。
+ *   而落到 legacy 全权路径（提权）。认两个拼写不等于「放行下划线拼写」：schema 门只放行
+ *   拼写归一层认得的那一套（`scope_token` 是 `scopeToken` 的等价写法，task_1797576437869_4 起照收）。
  */
 export const SCOPE_TOKEN_ARG_KEY = 'scope_token';
 /** 对外方言拼写（驼峰；tools/list 广播的键名）。 */

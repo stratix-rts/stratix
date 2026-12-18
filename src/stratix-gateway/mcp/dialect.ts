@@ -3,21 +3,26 @@
  * 输入：ToolSpec（带 inputSchema 的工具契约）。
  * 输出：驼峰化后的 schema（tools/list 广播的那一份）+ 一张 camelCase → 内部键的转译表。
  * 禁止事项：
- *   1. 做拼写变体兼容 —— 驼峰是**唯一**拼写：下划线拼写（如 mission_id）在 schema 门处被拒
- *      （additionalProperties:false ⇒ "参数 mission_id 不是已知字段"），不做静默兜底（硬切换）；
+ *   1. 在**广播面**做拼写变体 —— 广播出去的 schema 只有驼峰一种拼写（下划线拼写一个都不许剩）；
+ *      但**解析面**要收下划线拼写：那是拼写归一层（mcp/arg-spelling.ts）的事，
+ *      它在 schema 门之前把下划线键归一成驼峰（门执行的是广播出去的那份驼峰 schema）；
+ *      本文件只负责「广播驼峰 + 门后把驼峰转回实现内部的键」，不碰归一；
  *   2. 改工具的业务语义 —— 本层只搬键名，不改必填性、不改取值、不改错误码；
  *   3. 在这里读世界态 / 碰 IO —— 纯函数：同样的 schema + 同样的入参必得同样的转译结果；
  *   4. 原地改写 ToolSpec —— 注册项是契约：转译产出**新对象**，调用方手里的原 spec 原样不动
  *      （与 registry.ts 的禁止事项 4 同一口径）。
  *
  * why 方言落在**协议边界**而不是逐个工具改实现：
- *   - 对外契约只有一处（tools/list 广播的 schema + 运行期 schema 门）——「键名逐字」这件事
+ *   - 对外契约只有一处（tools/list 广播的 schema + 运行期 schema 门）——「键名」这件事
  *     只在一个地方可审计；逐个工具改 21k 行工具代码会把同一件事散成 73 份；
  *   - 工具实现内部读什么键是**实现细节**：core 侧的数据面本来就是 camelCase
  *     （CharacterTask.missionId / idempotencyKey），MCP 层的下划线拼写只是对外曾经的口径；
- *   - 硬切换靠 schema 门兑现：驼峰 schema + additionalProperties:false ⇒ 下划线拼写进不来。
+ *   - 硬切换靠 schema 门兑现：驼峰 schema + additionalProperties:false ⇒ 表外的键进不来。
  *
  * @since mcp-interface-layering-r1（2026-12-15）。
+ * @since task_1797576437869_4（2026-12-18）：**解析面**开始收下划线拼写 ——
+ *   拼写归一层（mcp/arg-spelling.ts）在 schema 门之前把下划线键归一成驼峰，
+ *   本文件的「广播驼峰 + 门后转回内部键」分工不变（广播面仍只有驼峰一种拼写）。
  */
 
 import { McpToolError } from './envelope';

@@ -704,9 +704,12 @@ describe('stratix_task_assign / stratix_task_status', () => {
 
   // ── 顶层未知字段运行期拒收（task_201_05 事故回归；task_201_06 起改经统一 schema 门验证：
   //    词表检查已从 handler 收敛到注册表的统一门，测试必须从统一入口进来才打得着那道门）──
-  it('未知字段 mission_id → 统一门 invalid_arguments，零副作用（事故原样复现：mission 不动、不建单）', async () => {
+  //    task_1797576437869_4 起拼写归一层在门之前收下划线拼写：`mission_id` 是 `missionId` 的
+  //    等价写法（归一成驼峰后进实现）⇒ 事故的正解不是"拒掉它"，而是"关联键真的落库"。
+  it('下划线 mission_id 不再被静默忽略 —— 归一成 missionId 后关联键真的落库（task_201_05 事故的正解）', async () => {
     // 事故现场：编组任务在跑，调用方把驼峰关联键手滑成下划线的 mission_id。
-    // （方言硬切换后反过来：驼峰是唯一拼写，下划线拼写进不来。）
+    // 事故当时的形态是「键被静默忽略 ⇒ 任务照派、mission 关联键从未落库 ⇒ 父聚合永远等不到终态回报」。
+    // 现在的形态：拼写归一层把它归一成 missionId ⇒ 关联键**真的落库**（不是"看着成功其实没生效"）。
     const withMission = makeStore({
       missions: [
         { id: 'mission_live_1', title: '在跑的编组', phase: 'running', unitIds: [], createdAt: 1 },
@@ -721,11 +724,42 @@ describe('stratix_task_assign / stratix_task_status', () => {
         prompt: '手滑传了 snake_case 关联键',
         mission_id: 'mission_live_1',
       });
-      expect(envelope).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
-      const failure = (envelope as { ok: false; error: { code: string; message: string; hint: string } }).error;
-      expect(failure.message).toContain('mission_id');
-      // 话术要把调用方引回正确的键（missionId 在合法词表里），不是一句干巴巴的"参数错了"。
-      expect(failure.hint).toContain('missionId');
+      expect(envelope.ok).toBe(true);
+      const data = (envelope as { ok: true; data: AssignData }).data;
+      expect(data.mission_id).toBe('mission_live_1');
+      // 铁律：关联键真的落到 core 状态里（不是回执自说自话）。
+      expect(withMission.getState().tasks?.find((task) => task.id === data.task_id)?.missionId).toBe(
+        'mission_live_1',
+      );
+      // 编组任务原样未动（挂载不改相位）。
+      expect(withMission.getState().missions?.[0]).toMatchObject({
+        id: 'mission_live_1',
+        phase: 'running',
+      });
+    } finally {
+      stop();
+    }
+  });
+
+  it('真未知字段经统一门一律 invalid_arguments，零副作用（mission 不动、不建单）', async () => {
+    // 归一层只认「已声明驼峰键的下划线写法」这一个别名口径 —— 表外的键原样透传，由门拒收。
+    const withMission = makeStore({
+      missions: [
+        { id: 'mission_live_1', title: '在跑的编组', phase: 'running', unitIds: [], createdAt: 1 },
+      ],
+    });
+    const runtime = createCoreRuntime({ store: withMission });
+    const stop = runtime.start();
+    try {
+      const host = createCoreMcpHost({ store: withMission, dispatch: emitCommand });
+      for (const unknownKey of ['allowedpaths', 'missionID', 'mission_ids', 'foo']) {
+        const envelope = await callAssignViaGate(host, {
+          character: 'ch_kimi', prompt: '带私货字段', [unknownKey]: 1,
+        });
+        expect(envelope).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+        // 报错指名道姓是哪个字段（调用方不用猜哪个键出了问题）。
+        expect((envelope as { ok: false; error: { message: string } }).error.message).toContain(unknownKey);
+      }
       // 零副作用铁律：一条单都没建（不建任务 = 不派 CLI），mission 原样未动。
       expect(withMission.getState().tasks ?? []).toEqual([]);
       expect(withMission.getState().missions?.[0]).toMatchObject({
@@ -737,28 +771,24 @@ describe('stratix_task_assign / stratix_task_status', () => {
     }
   });
 
-  it('其余未知字段（含下划线旧拼写家族）经统一门一律 invalid_arguments，不做静默兼容', async () => {
+  it('已声明键的下划线写法经统一门放行（拼写归一层：timeout_ms / idle_timeout_ms / max_output_events）', async () => {
     const host = makeHost();
-    // 方言硬切换后：驼峰拼写是合法键，下划线旧拼写才是「不认识的键」。
-    for (const unknownKey of [
-      'timeout_ms',
-      'idle_timeout_ms',
-      'max_output_events',
-      'allowedpaths',
-      'missionID',
-      'foo',
-    ]) {
-      const envelope = await callAssignViaGate(host, {
-        character: 'ch_kimi', prompt: '带私货字段', [unknownKey]: 1,
-      });
-      expect(envelope).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
-      // 报错指名道姓是哪个字段（调用方不用猜哪个键出了问题）。
-      expect((envelope as { ok: false; error: { message: string } }).error.message).toContain(unknownKey);
-    }
-    expect(store.getState().tasks ?? []).toEqual([]);
+    // 下划线拼写是这些键的等价写法 —— 归一成驼峰后真的生效（回执回显生效值）。
+    const envelope = await callAssignViaGate(host, {
+      character: 'ch_kimi',
+      prompt: '下划线拼写的预算参数',
+      timeout_ms: 1_100_000,
+      idle_timeout_ms: 90_000,
+      max_output_events: 300,
+    });
+    expect(envelope.ok).toBe(true);
+    const data = (envelope as { ok: true; data: AssignData }).data;
+    expect(data.timeout_ms).toBe(1_100_000);
+    expect(data.idle_timeout_ms).toBe(90_000);
+    expect(data.max_output_events).toBe(300);
   });
 
-  it('统一 schema 门不拦合法调用：全字段与 idempotencyKey 经同一门放行；下划线旧拼写 idempotency_key 被拒（task_201_06 · mcp-interface-layering-r1）', async () => {
+  it('统一 schema 门不拦合法调用：全字段与 idempotencyKey 经同一门放行；下划线拼写 idempotency_key 同样放行（task_201_06 · mcp-interface-layering-r1 · task_1797576437869_4）', async () => {
     // 幂等键走内存查重：显式给空持久层（与既有幂等用例同做法），隔离测试不碰 SQLite。
     const host = makeHost({ findTaskByIdempotencyKey: async () => null });
     const fullFields = {
@@ -775,7 +805,7 @@ describe('stratix_task_assign / stratix_task_status', () => {
       origin: 'agent',
       driver: 'driver_gate',
     };
-    // 驼峰幂等键（唯一拼写 —— 与 missionId 手滑不同类，不得误伤）。
+    // 驼峰幂等键（对外口径）。
     const viaCamel = await callAssignViaGate(host, { ...fullFields, idempotencyKey: 'req-gate-camel' });
     expect(viaCamel.ok).toBe(true);
     expect((viaCamel as { data: AssignData }).data).toMatchObject({
@@ -784,11 +814,14 @@ describe('stratix_task_assign / stratix_task_status', () => {
       idempotency_key: 'req-gate-camel',
       driver: 'driver_gate',
     });
-    // 下划线旧拼写：别名已下线 ⇒ 统一门当未知字段拒收（零副作用）。
+    // 下划线拼写：拼写归一层归一成 idempotencyKey ⇒ 同样放行，且幂等键**真的生效**。
     const viaSnake = await callAssignViaGate(host, { ...fullFields, idempotency_key: 'req-gate-snake' });
-    expect(viaSnake).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
-    expect((viaSnake as { error: { message: string } }).error.message).toContain('idempotency_key');
-    expect(store.getState().tasks ?? []).toHaveLength(1);
+    expect(viaSnake.ok).toBe(true);
+    expect((viaSnake as { data: AssignData }).data).toMatchObject({
+      status: 'queued',
+      idempotency_key: 'req-gate-snake',
+    });
+    expect(store.getState().tasks ?? []).toHaveLength(2);
   });
 
   it('合法全字段一次传入 → 全部生效落地（白名单不漏任何真实字段）', async () => {
@@ -3123,7 +3156,7 @@ describe('stratix_task_steer：invalid_arguments 一次性带全参数契约（m
       // 逐字断言：首因（这一层只收哪些键）在前、契约全文在后 —— 同一条 hint 里不用二次请求。
       expect(err.hint).toBe(
         `本工具这一层只接受这些参数：task_id / instruction / allowed_paths / reason / by；`
-        + `键名逐字按 tools/list 广播的 schema 写（拼写变体不做静默兼容）；${contractOf()}`,
+        + `键名按 tools/list 广播的 schema 写（驼峰口径；对应的下划线拼写会被归一接受，不在这一层的就是未知字段）；${contractOf()}`,
       );
       // 契约里必须同时说清必填与互斥 —— 三轮试错的另两问都在第一发答完。
       expect(contractOf()).toContain('必填 taskId、by');

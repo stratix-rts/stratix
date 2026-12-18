@@ -15,8 +15,15 @@
  *   4. 在这里做业务判断 —— 本文件只执行 schema（形状 / 词表 / 边界）；角色在不在档、任务能不能取消
  *      等业务合法性归各 handler（与 args.ts 的分工同一口径）；
  *   5. 放宽 schema —— schema 声明 additionalProperties: false 就必须拒未知字段，绝不静默透传。
+ *
+ * 拼写归一层（task_1797576437869_4）：本文件这道门执行的是**广播出去的驼峰 schema**，
+ *   但调用方可能用下划线拼写发同样的键（scripts/stratix-dispatch.py 实发的那一套：
+ *   `mission_id` / `timeout_ms` / `workspace.base_ref`）。归一层（mcp/arg-spelling.ts）
+ *   在**门之前**把下划线拼写归一成驼峰（两拼写同时出现取驼峰并回执点名）——
+ *   门看到的永远是驼峰键，未知字段照旧拒收（归一不是放宽 schema：表外的键原样透传）。
  */
 
+import { attachSpellingNotice, normalizeArgumentSpelling } from './arg-spelling';
 import { countCodePoints } from './args';
 import { McpToolError } from './envelope';
 import type { JsonSchemaProperty, ToolSpec } from './types';
@@ -152,7 +159,7 @@ export function validateAgainstSchema(
         return {
           path: fieldPath,
           message: `参数 ${fieldPath} 不是已知字段`,
-          hint: `本工具这一层只接受这些参数：${Object.keys(properties).join(' / ')}；键名逐字按 tools/list 广播的 schema 写（拼写变体不做静默兼容）`,
+          hint: `本工具这一层只接受这些参数：${Object.keys(properties).join(' / ')}；键名按 tools/list 广播的 schema 写（驼峰口径；对应的下划线拼写会被归一接受，不在这一层的就是未知字段）`,
         };
       }
     }
@@ -317,10 +324,16 @@ export function withSchemaValidationGate(spec: ToolSpec): ToolSpec {
     ...spec,
     inputSchema: spec.inputSchema,
     handler: async (args, host) => {
-      // ⓪ schema 门：先于业务 handler 的一切读取与副作用 —— 拒收点在 handler 之前，
+      // ⓪ 拼写归一层（task_1797576437869_4）：camel / snake 双拼写都收，下划线拼写归一成驼峰
+      //    后再进这道门 —— 归一在门**之前**：门执行的是广播出去的驼峰 schema，
+      //    不归一的话下划线拼写（scripts/stratix-dispatch.py 实发的那一套）会被当成未知字段拒收。
+      //    两拼写同时出现时取驼峰（与广播 schema 同一口径），并在回执里点名（不静默取舍）。
+      const normalized = normalizeArgumentSpelling(spec.inputSchema, args);
+      // ① schema 门：先于业务 handler 的一切读取与副作用 —— 拒收点在 handler 之前，
       //    对写工具天然零副作用（不读世界态、不发命令、不起 CLI）。
-      assertToolInputMatchesSchema(spec, args);
-      return await inner(args, host);
+      assertToolInputMatchesSchema(spec, normalized.args);
+      const result = await inner(normalized.args, host);
+      return attachSpellingNotice(result, normalized.conflicts);
     },
   };
 }

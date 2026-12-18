@@ -947,7 +947,7 @@ export const taskClaimTool: ToolSpec = {
           task_id: taskId,
           // 回喂字段与入参同拼写（方言层口径）：作用域令牌既是这份回执的字段、又是后续调用的**入参**
           //   （scopeToken）—— 同一拼写 ⇒ agent 可以逐字复制回下一次调用；写成下划线拼写的话，
-          //   照抄回执的 agent 会把下划线键递进来，被 schema 门拒（additionalProperties:false）。
+          //   照抄回执的 agent 会把下划线键递进来，也照收（拼写归一层归一成驼峰，task_1797576437869_4）。
           scopeToken: scopeToken ?? null,
           poll: { tool: 'stratix_task_status', args: { task_id: taskId } },
           heartbeat: { tool: 'stratix_task_heartbeat', args: { task_id: taskId } },
