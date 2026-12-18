@@ -128,7 +128,8 @@ describe('判死返回后的树死确认（真进程集成）', () => {
     }
   });
 
-  test('判死返回后：无新写盘、无存活子进程', async () => {
+  // 全真进程 + 真 /proc 探测：仅 Linux 本机部署口径，非 Linux 跳过。
+  (process.platform === 'linux' ? test : test.skip)('判死返回后：无新写盘、无存活子进程', async () => {
     let lastReapReport: ReapReport | undefined;
     const transport = createCliTransport(
       createCustomAdapter({

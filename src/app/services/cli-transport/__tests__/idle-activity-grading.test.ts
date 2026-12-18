@@ -55,8 +55,11 @@ afterEach(() => {
 // ① 活性分级：挂起型子进程不算活性证据
 // ============================================================================
 
+// /proc 仅 Linux：真 probe（活性分级 / ppid 树点名 / 端到端真工厂）在非 Linux 交 null，相关断言只在 Linux 跑。
+const onLinux = process.platform === 'linux';
+
 describe('proc-activity：活性分级（挂起型子进程不算活性证据）', () => {
-  test('真 `sleep 30` 子进程：activeChildren 数到它，但 productiveChildren 不算它', async () => {
+  (onLinux ? test : test.skip)('真 `sleep 30` 子进程：activeChildren 数到它，但 productiveChildren 不算它', async () => {
     const probe = createProcChildProcessActivityProbe();
     const before = probe(process.pid);
     const child = spawn('sleep', ['30'], { stdio: 'ignore' });
@@ -74,7 +77,7 @@ describe('proc-activity：活性分级（挂起型子进程不算活性证据）
     }
   });
 
-  test('产出型子进程（烧 CPU 的 `yes`）：productiveChildren 数到它', async () => {
+  (onLinux ? test : test.skip)('产出型子进程（烧 CPU 的 `yes`）：productiveChildren 数到它', async () => {
     const probe = createProcChildProcessActivityProbe();
     const before = probe(process.pid);
     // `yes > /dev/null` 持续烧 CPU ⇒ 不是挂起型（词表没命中，CPU 时间也不是 0）。
@@ -206,7 +209,7 @@ describe('runtime：豁免顺延上限（连续 ≤2 次 / 顺延总时长 ≤ �
 // ③ 进程树收割：判死后零残留
 // ============================================================================
 describe('proc-reaper：判死后进程组零残留', () => {
-  test('脱离进程组的孙进程（setsid）也被逐个点名收割 ⇒ 零残留', async () => {
+  (onLinux ? test : test.skip)('脱离进程组的孙进程（setsid）也被逐个点名收割 ⇒ 零残留', async () => {
     // 复刻 G2 canary 的形状：孙进程 **自成一个会话**（setsid）⇒ 组信号（kill(-pgid)）打不到它，
     //   只能靠 /proc 的 ppid 树逐个点名。
     const child = spawn('sh', ['-c', 'setsid sleep 30 & echo $!; wait'], {
@@ -256,7 +259,7 @@ describe('proc-reaper：判死后进程组零残留', () => {
 // ============================================================================
 
 describe('端到端：静默 + 挂起型子进程 ⇒ 按时判死 + 进程组零残留', () => {
-  test('真工厂 + 真探测口：idle 到点照杀，杀完进程组零残留', async () => {
+  (onLinux ? test : test.skip)('真工厂 + 真探测口：idle 到点照杀，杀完进程组零残留', async () => {
     // 真工厂（node-process.ts）拉起一只「静默且挂着挂起型子进程」的 sh：
     //   `setsid sleep 600` —— 自成会话（组信号打不到它），正是 canary 残留的那只。
     const realFactory = createNodeProcessFactory();
