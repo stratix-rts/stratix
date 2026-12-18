@@ -43,6 +43,17 @@
  *     `All models failed (N): … | …` 一行里嵌着**多个** JSON 对象、整段解析不了 ⇒ 这里直接用正则把文案里
  *     所有 `"type":"<字符串>"` 的值刨出来当类型码（见 extractOpenclawTypeCodes）。
  *
+ * ============ 瞬时过载（503）语境（@since task_1797546021157_1，2026-12-18 事故）============
+ *   - 事故：上游瞬时过载回 `The AI service is temporarily overloaded | 503` / `system_cpu_overloaded`
+ *     —— 两句都**不是**限流（没有 429、没有 rate limit 字样）⇒ 此前一律落 `error{code:'cli_error'}`
+ *     ⇒ 任务**立即 failed**、编组被连坐 cancelled，且**没有任何退避**；
+ *   - 现在：限流语境判定（`isOpenclawRateLimitMessage`）把「过载语义」并进来，
+ *     判据**只有一份**（rate-limit-breaker.ts 的 `isTransientOverloadMessage`）——
+ *     dsh 与 openclaw 两个通道共用它 ⇒ 「同口径、同宽严」由构造保证；
+ *   - 归一产物仍是 `error{code:'rate_limited', rateLimitKind, evidence}`，
+ *     分类**仍只**交给 `classifyRateLimitKind`（过载文案没有配额语义 ⇒ 落 `transient`）；
+ *   - 裸 `503`（无过载语义）**不算**限流语境 —— 宁窄勿宽：认错会让熔断器凭空封通道。
+ *
  * ============ 本地进程只是网关的客户端（@since task_1796765158931_4）============
  *   - `openclaw agent --session-id <uuid> --message … --json` 跑的**本地进程只是网关的客户端**：
  *     真正干活的是网关侧的 agent run（工具调用、往 worktree 写文件、提交都在那边）；
@@ -77,6 +88,7 @@ import { mkdir } from 'fs/promises';
 import {
   classifyRateLimitKind,
   extractParenthesizedCodes,
+  isTransientOverloadMessage,
   type RateLimitEvidence,
 } from '../rate-limit-breaker';
 import {
@@ -123,7 +135,8 @@ export function isOpenclawRateLimitMessage(message: string): boolean {
     /^\s*429\b/.test(message) ||
     /rate[_\s]limit|too\s+many\s+requests/i.test(message) ||
     (/all\s+models\s+failed/i.test(message) && /\b429\b/.test(message)) ||
-    extractParenthesizedCodes(message).includes(429)
+    extractParenthesizedCodes(message).includes(429) ||
+    isTransientOverloadMessage(message)
   );
 }
 
