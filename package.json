@@ -1,6 +1,6 @@
 {
   "name": "stratix",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Stratix 星策系统 - 基于 Phaser RTS 游戏化界面的多 Agent 可视化指挥平台",
   "main": "dist/electron/electron/main.js",
   "types": "dist/index.d.ts",
@@ -10,6 +10,7 @@
   "files": [
     "bin/stratix.js",
     "dist/",
+    "dist/frontend/",
     "packages/task-engine/dist/cjs/",
     "packages/contracts/dist/cjs/",
     "packages/task-engine/package.json",

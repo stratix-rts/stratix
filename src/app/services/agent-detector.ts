@@ -44,6 +44,11 @@ import {
   MINIMAX_LAUNCHER_BINARY,
   minimaxVersionArgv,
 } from './cli-transport/adapters/minimax';
+// dsh 的版本探针常量（#224）—— 引纯常量叶子模块（dsh-probe.ts，零 import）。
+//   不能引 adapter 本体（dsh.ts）：它拖着 node 侧依赖（dsh-node-runtime / rate-limit-breaker
+//   / transport），静态引入会把本文件的 client 可达图连坐进 node 图
+//   （#224 R2：vite build 在 __vite-browser-external 挂、两门禁红）。
+import { DSH_VERSION_PROBE_ARGS } from './cli-transport/adapters/dsh-probe';
 
 // ============================================================================
 // 名单（与 docs/AGENT-MATRIX.md 一一对应）
@@ -59,6 +64,13 @@ export interface AgentDetectionTarget {
   readonly binary: string;
   /** 读版本用的参数（默认 ['--version']）。 */
   readonly versionArgs: readonly string[];
+  /**
+   * 读版本前的**安装探针**参数（可选；#224）。缺省 = 不加探针（绝大多数 agent 是真装在
+   * 本机的二进制，which 命中即可信）。设置后：locate 阶段仍走 which 定位运行器；version
+   * 阶段改跑 `binary + versionProbeArgs`，**exit 非 0 ⇒ not-installed**（运行器在、
+   * 运行器背后要跑的包不可解析），exit 0 ⇒ 照旧读版本。
+   */
+  readonly versionProbeArgs?: readonly string[];
 }
 
 /**
@@ -76,12 +88,14 @@ export const AGENT_DETECTION_TARGETS: readonly AgentDetectionTarget[] = [
   { kind: 'openclaw', tier: 'T1', binary: 'openclaw', versionArgs: ['--version'] },
   // dsh（DeepSeek Harness，@since v3.33 task_088）：**没有本地安装** —— 它按需经
   // `npx -y @deepseek-ai/dsh` 拉取运行（见 cli-transport/adapters/dsh.ts）。
-  // 故探测口径 = 「运行器 npx 在不在」：which npx 找运行器，`npx --version` 取版本。
+  // 故探测口径 = 「npx 运行器在 + dsh 包可解析」：which npx 找运行器，版本阶段改跑
+  // `npx --no-install @deepseek-ai/dsh --version`（#224）—— 缺包 exit 非 0 ⇒ 如实报
+  // not-installed，不再拿 npx 的版本冒充 dsh 已装。
   // why 不探 `dsh` 本身：绝大多数机器没装全局 dsh，探它会永远报"未安装"，
   //   健康监测两轮后判离线 → 派任务/对话被拦，功能等于没有（比"版本列不准"严重得多）。
   // why 版本列报的是 npx/npm 的版本：探 dsh 包要真下载（冷缓存几十秒，会被 10s 超时打断
   //   并把「拉包」拖成永久失败）。dsh 自身的版本由它在运行时自报（`dsh --version`）。
-  { kind: 'dsh', tier: 'T1', binary: 'npx', versionArgs: ['--version'] },
+  { kind: 'dsh', tier: 'T1', binary: 'npx', versionArgs: ['--version'], versionProbeArgs: DSH_VERSION_PROBE_ARGS },
   // minimax（MiniMax 官方 mcode，@since task_217_02_02）：**没有本地安装** —— 它按需经
   // `npx -y -p @minimax-ai/code@0.8.3 mcode` 拉取运行（双 bin 必须 `-p <pkg> mcode`，
   // 否则 npx 报 "could not determine executable to run"）。
@@ -556,7 +570,23 @@ async function probeAgentRecord(
 
   // —— 第二步：读版本（用解析出的绝对路径，避免 PATH 歧义）——
   const versionStartedAt = now();
-  const versioned = await runGuarded(options.execFn, path, target.versionArgs, timeoutMs);
+  // #224：配置了安装探针的项（dsh 这类 npx 拉包运行器），version 阶段改跑探针 argv ——
+  // 定位仍是 which（运行器在不在），可解析性由探针说了算。
+  const versionArgs = target.versionProbeArgs ?? target.versionArgs;
+  const versioned = await runGuarded(options.execFn, path, versionArgs, timeoutMs);
+  if (
+    versioned.kind === 'ok' &&
+    versioned.outcome.code !== 0 &&
+    target.versionProbeArgs !== undefined
+  ) {
+    // 探针 exit 非 0 = npx 运行器在、`--no-install` 下包不可解析 ⇒ 如实报未安装，
+    // 不再退到「安装已确认、版本未知」的既有口径（那是对"真装在本机"的项才成立）。
+    const reason = describeOutcome(`${path} ${versionArgs.join(' ')} exit ${versioned.outcome.code}`, versioned.outcome);
+    pushDiag(`探针判定包不可解析 ⇒ 未安装：${reason}`);
+    pushStage('version', versionStartedAt, 'failed', reason, '探针 exit 非 0 ⇒ 运行器在、包不可解析 ⇒ 记未安装（不冒充已安装）');
+    pushStage('auth', now(), 'skipped', null, '未确认安装 ⇒ 不做认证观测');
+    return finish({ ...base, installed: false, status: 'not-installed', version: null, path: null }, notInstalledAuth());
+  }
   if (versioned.kind === 'timeout') {
     pushDiag(`${path} ${target.versionArgs.join(' ')} 超时（安装已确认，版本未知）`);
     pushStage('version', versionStartedAt, 'timeout', `${path} ${target.versionArgs.join(' ')} 超时`, '退到「安装已确认、版本未知」（路径仍可信）');

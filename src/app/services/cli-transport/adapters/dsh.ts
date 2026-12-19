@@ -119,9 +119,13 @@ import {
   dshFixture,
   type AdapterCapabilityDeclaration,
 } from './capability';
+import { DSH_PACKAGE_NAME, DSH_VERSION_PROBE_ARGS } from './dsh-probe';
 
-/** dsh 的 npm 包名（默认；adapter 允许覆盖，便于指向内网镜像的同包）。 */
-export const DSH_PACKAGE_NAME = '@deepseek-ai/dsh';
+// dsh 的 npm 包名与安装探针参数（#224）现居 dsh-probe.ts（纯常量模块，零 import）——
+// why 拆出去：agent-detector（client 可达图）需要探针参数，而本文件拖着 node 侧依赖，
+//   静态引入会把 client 图连坐进 node 图（#224 R2：vite build 在 __vite-browser-external 挂）。
+//   双方共引 dsh-probe.ts，这里转发导出保持既有公共面不变（cli-transport/index 的再出口照旧）。
+export { DSH_PACKAGE_NAME, DSH_VERSION_PROBE_ARGS };
 
 /** dsh 的 headless profile 名（默认）。 */
 export const DSH_HEADLESS_PROFILE = 'headless';

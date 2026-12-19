@@ -388,7 +388,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
     installSource: {
       status: 'documented',
       value: 'npx-runner',
-      note: 'dsh 无本地安装：探测口径即运行器 npx（AGENT_DETECTION_TARGETS 探 npx / `npx --version`）；真实 launch 路径仍以探测读回为准。',
+      note: 'dsh 无本地安装：探测口径即运行器 npx + 包可解析（AGENT_DETECTION_TARGETS 探 npx / `npx --no-install @deepseek-ai/dsh --version`，缺包报未安装）；真实 launch 路径仍以探测读回为准。',
       evidence: [AGENT_MATRIX, DSH_TEST],
     },
     requiredEnv: ['DEEPSEEK_API_KEY'],
