@@ -33,5 +33,12 @@
 - 结论（详 `reports/ops/perf-baseline.md`）：生产桌面树 RSS 1375.8 MiB（electron 树 1231.9 + gateway 134.1）、生产 CLI 181.1 MiB、dev 三合一 1459.1 MiB、dev-watch 427.5 MiB（watch 包装税 ~246 MiB）；网关本体 130-134 MiB RSS / ~90 MiB PSS、闲置 CPU≈0；生产模式树内无 vite / tsx / nodemon 常驻（断言 PASS）。瘦身建议 7 条（生产桌面多余 renderer −240 MiB、dev-watch 压壳 −100~150 MiB、bin 壳 detach −51 MiB、无 GPU 环境渲染节流等，本轮未改任何源码）。
 - 合并 2caf2f5c 已推 origin；mission_10 为 cancelled 终态留墓碑。
 
+## ⑦ task_1797692693117_49（门禁基线漂移 R2，执矩，mission_1797692655483_74 → done）——通道死亡→父验收割
+- R1（task_1797688376238_38，mission_1797685013617_52）实现完整但被 write_scope 误杀（实现落点 src/app/services/task-delivery*.ts 等 7 文件未入合同，立单时误写 stratix-gateway）⇒ R2 补齐 allowed-path、cherry-pick 1ae9ad24；源码 patch-id 与 R1 逐字相同（1f76621e0bfb6beb）。
+- R2 worker 在收尾阶段被杀（exit 137 crash_exit：全量 jest 放后台 + 前台验证并发，超 worker cgroup 3GB 内存上限），R2 报告未落 ⇒ 任务 failed(nonzero_exit)。代码已完整提交（defe3343），父验接管最终验证。
+- 父验：合并树 f2e9bd45 双面 typecheck 0 错（exit 0/0）+ task-delivery-base-stale 5/5 绿 + 全量 jest **14807 过 / 2 红 / 20 skip**（= 基线 14802 + 新增 5 例；2 红仍是待 mission_70 修复的沙箱两套）。
+- 方案要点：交付门禁红且集成分支领先登记基点时，在并基线树上真跑复验（搬未提交现场 + git merge + 重跑验收命令集）：通过 ⇒ base_stale_resolved 不判 failed；仍红 ⇒ base_stale_excluded；判不了 ⇒ base_stale_unavailable；审计 delivery.json 带 baseStale 证据。这正是 task_5 / task_32 两起误杀的产品级整改。
+- 合并 f2e9bd45 已推 origin；mission_74 关单（done）。**cgroup 内存教训**：worker 在沙箱里跑全量 jest 必须 --maxWorkers=1 或串行（既有 cpu-lock 口径），后台并行 + 前台并发会顶破 3GB 上限被 SIGKILL。
+
 ## 本轮在途
-- task_1797692693117_49（门禁基线漂移 R2，执矩，跑中）；task_1797692444591_47（mission_70 沙箱测试解耦，拾薪，跑中）；task_1797691693486_44（mission_21 spawn_failed 不连坐，衡宇，跑中）。pending：mission_1797693098495_84（minimax 两腿统一）、mission_1797682462766_42（known-red 基线，设计先行）、mission_1797686912057_59（derived allowed-path）。
+- task_1797692444591_47（mission_70 沙箱测试解耦，拾薪，跑中 23:00 起）；task_1797691693486_44（mission_21 spawn_failed 不连坐，衡宇，跑中 22:54 起）。pending：mission_1797693098495_84（minimax 两腿统一）、mission_1797682462766_42（known-red 基线，设计先行）、mission_1797686912057_59（derived allowed-path）。
