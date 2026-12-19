@@ -1673,6 +1673,63 @@ function reevaluateLineageOnStatusRead(
   return outcomes;
 }
 
+/**
+ * **聚合放行结算**（@since task_1797656063636_3）—— 在「有人看板」这一刻，给 decompose
+ * 拆出的**无角色任务的父单**（带 `decomposition` 审计记录、名下没有任何角色任务）
+ * 跑一遍 core 的聚合验收门（与 completeMission 的守门同一个函数）：
+ *   allowed=true（无挡门子单）⇒ 受控推进 running → awaiting_review
+ *   （core 的 settleMission —— 与角色任务完成回报同一落点、同一条相位机；关单仍只认
+ *   显式 stratix_mission_complete，不改「复核后显式关单」的收口惯例）。
+ *
+ * why 挑「读状态」这一刻（而不是子单终态回报的回调）：父单名下没有挂 mission_id 的
+ *   角色任务，子单的完成回报落在**别的**编组任务上 —— 没有任何既有通路替父单搬家；
+ *   子单关单/叫停后第一个可观测的动作就是父会话查状态，所以放行放在这里，
+ *   时机正好落在「该复核了」的那个点上（与血统惰性重评同款纪律：读路径写相位是显式声明的例外）。
+ *
+ * why 有条数上限：判定是纯函数（便宜），但 settle 要真走相位机写相位 ——
+ *   一次看板调用最多放行 N 条（其余留给下一次看板），读路径不许变成写入热点。
+ *
+ * 留痕口径：放行走的就是 core 的 settleMission 本体（含交付血统守门在场时的越线留痕）——
+ *   本函数**不再另写**触发检查点：放行本身可观测（相位 + aggregation 读回如实翻绿），
+ *   读路径不为每次放行追加写盘。
+ */
+const MAX_AGGREGATE_SETTLES_PER_STATUS_CALL = 8;
+
+function settleParentsOnAggregation(
+  host: McpHost,
+  missions: readonly MissionView[],
+  missionId: string | null
+): void {
+  // 没有这个口 ⇒ 整路缺席（行为与此前逐字不变：不自动放行，也不报错）。
+  const port = host.missionAggregateSettler;
+  if (!port) return;
+  // 单条模式只看被点名的那一条；列表模式按创建时间倒序（与回执列表同一顺序 ——
+  // 看得到的前几条先轮到）。上限内跑满即停，其余留给下一次看板。
+  const ordered = missionId
+    ? missions.filter((mission) => mission.id === missionId)
+    : [...missions].sort((a, b) => b.createdAt - a.createdAt);
+  let settled = 0;
+  for (const mission of ordered) {
+    if (settled >= MAX_AGGREGATE_SETTLES_PER_STATUS_CALL) break;
+    // 只认「decompose 拆出的无角色任务父单」：带拆解记录 + 名下没有角色任务 +
+    // 相位还在 running（终态 / 待复核的不碰 —— settleMission 的幂等语义留给既有通路）。
+    if (mission.phase !== 'running') continue;
+    if (!mission.decomposition) continue;
+    if ((host.getWorldState().tasks ?? []).some((task) => task.missionId === mission.id)) continue;
+    // 判定吃 core 的裁决版（与 completeMission 的守门同一个函数 —— 读回与放行同源）。
+    const aggregation = evaluateParentMissionCompletionWithSettlementRuling(mission, missions);
+    if (!aggregation.allowed) continue;
+    let settledMission: MissionView | null;
+    try {
+      settledMission = port.settleMission(mission.id);
+    } catch {
+      // 放行炸了 ⇒ 跳过这一条（读面不许因为放行失败而失败 —— 看板照常出）。
+      continue;
+    }
+    if (settledMission) settled += 1;
+  }
+}
+
 export const missionStatusTool: ToolSpec = {
   name: 'stratix_mission_status',
   domain: 'mission',
@@ -1682,7 +1739,8 @@ export const missionStatusTool: ToolSpec = {
     '读取编组任务（mission）的状态；带 mission_id 读单条，不带则列出最近的编组任务。',
     '何时用：查一条编组任务的进展与它下面的角色任务；回话前确认"这件事推进到哪了"。',
     '何时不用：查单个角色的任务 —— 用 stratix_task_status；查全场忙闲 —— 用 stratix_world_snapshot。',
-    '边界：只读 —— **唯一例外是血统惰性重评**（@since mission_1797347877314_48）：待复核态里「唯一未过检查点是交付不在 master 血统」的编组任务，会在这次查询里重新问一遍血统；已并回 master 就受控关单（等价一次 stratix_mission_complete，检查点留痕）。其它门没过（需求门 / 人工评审）或血统仍未并回 ⇒ 行为完全不变。',
+    '边界：只读 —— 例外之一是**血统惰性重评**（@since mission_1797347877314_48，触发时机 = 本次查询读状态之前）：待复核态里「唯一未过检查点是交付不在 master 血统」的编组任务，会在这次查询里重新问一遍血统；已并回 master 就受控关单（等价一次 stratix_mission_complete，检查点留痕）。其它门没过（需求门 / 人工评审）或血统仍未并回 ⇒ 行为完全不变。',
+    '边界补记（@since task_1797656063636_3）：第二个例外是**聚合放行** —— decompose 拆出的无角色任务父单（带 decomposition 记录、名下没有角色任务），聚合门全绿（无挡门子单）时在这次查询里受控推进 running → awaiting_review（走的与角色任务完成回报是同一个 core settleMission 通路）；关单仍只认显式 stratix_mission_complete。有挡门子单 / 相位不在 running ⇒ 行为完全不变。除这两处例外，本工具零写入。',
     'R4 起两处口径：① 自动关单的前提是「编组任务名下**全部角色任务已结算**」—— 名下还有活儿在跑就不关单；② 单条模式的回执带 lineage_reevaluation（重评结局码）—— 证据不足（分支未合并 / push 未知）时如实报中间态，相位仍是 awaiting_review（不新造相位）。',
     '列模式默认返回最近 20 条（limit 可调，上限 100），按创建时间倒序；被截断时 truncated=true。',
     '相位词表：draft / pending / confirmed（含 token 超阈值的显式等待确认）/ running / awaiting_review（待复核；manual_review_required=true 时为自动重派超限人工评审）/ done / cancelled。',
@@ -1726,6 +1784,13 @@ export const missionStatusTool: ToolSpec = {
     // 血统惰性重评（@since mission_1797347877314_48 · R3）：先重评再读状态 ——
     //   回执要反映重评后的相位（自动关单的那条任务在这里就是 done 了）。
     const lineageOutcomes = reevaluateLineageOnStatusRead(
+      host,
+      host.getWorldState().missions ?? [],
+      missionId
+    );
+    // 聚合放行结算（@since task_1797656063636_3）：同样在读状态快照**之前**触发 ——
+    //   回执要反映放行后的相位（被放行的父单在这里就是 awaiting_review 了）。
+    settleParentsOnAggregation(
       host,
       host.getWorldState().missions ?? [],
       missionId
