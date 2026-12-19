@@ -103,7 +103,9 @@ export type BranchSweepSkipReason =
   /** 分支被某个工作区 checkout 着（有人在用）⇒ 跳过。 */
   | 'branch_checked_out'
   /** 本轮已达上限 ⇒ 留给下一轮。 */
-  | 'limit_reached';
+  | 'limit_reached'
+  /** 服务关停（@since task_1797673941703_6）⇒ 本轮就地停，该条未考察。 */
+  | 'aborted';
 
 /** 待 triage 分桶（设计稿 §3.2）：A 可删 / B 有货 / C 废弃；error = git 失败 fail-closed。 */
 export type BranchTriageBucket = 'A' | 'B' | 'C' | 'error';
@@ -524,6 +526,13 @@ export interface BranchSweepOptions {
   readonly maxBuffer?: number;
   /** 并发度（git 子进程并发；缺省 4）。 */
   readonly concurrency?: number;
+  /**
+   * 关停信号（@since task_1797673941703_6）：服务关停 ⇒ 在飞的那一轮就地停。
+   *
+   * why 传信号而不是只换静默 logger：关停后**不再发起新的 git 子进程**、判据跑到
+   *   一半就收报告 —— 信号掐的是工作量，不只是嗓门；正常期的判据与日志逐字不变。
+   */
+  readonly signal?: AbortSignal;
 }
 
 /** 候选集里的一条（gate0 通过）。 */
@@ -800,6 +809,8 @@ export async function sweepTerminalBranches(
   const deleteGateOpen = options.deleteBranches === true;
   const gate2Enabled = options.gate2Enabled === true;
   const concurrency = options.concurrency ?? 4;
+  // 关停观测点：信号已置 ⇒ 不再考察新条目 / 不再发起新的 git 子进程。
+  const aborted = (): boolean => options.signal?.aborted === true;
 
   const registry = await readTaskWorkspaceRegistry(options.dataDir);
   const state = await readBranchSweepState(options.dataDir);
@@ -823,6 +834,10 @@ export async function sweepTerminalBranches(
   for (const entry of sweepable) {
     let status: string | null | undefined = null;
     let missionPhase: string | null = null;
+    if (aborted()) {
+      skipped.push({ taskId: entry.taskId, branch: entry.branch, reason: 'aborted' });
+      continue;
+    }
     try {
       const facts = await options.getTaskFacts(entry.taskId);
       status = facts.status;
@@ -919,6 +934,35 @@ export async function sweepTerminalBranches(
   }
 
   const evaluated = await pooled(candidates, concurrency, async (candidate): Promise<Evaluated> => {
+    if (aborted()) {
+      // 关停 ⇒ 三桶判据不再发起任何 git 子进程（该条未考察，error 桶如实计数）。
+      return {
+        candidate,
+        classification: classifyBranchSweep({
+          mergedIntoMaster: false,
+          hasSuccessor: false,
+          isChainTail: true,
+          tailMerged: null,
+          cherryPlus: null,
+          cherryMinus: null,
+          diffFiles: null,
+          diffInsertions: null,
+          diffDeletions: null,
+          taskStatus: null,
+          gitError: null,
+        }),
+        cherryPlus: null,
+        cherryMinus: null,
+        diffFiles: null,
+        diffInsertions: null,
+        diffDeletions: null,
+        diffFileNames: [],
+        tip: null,
+        tailBranch: null,
+        tailProof: null,
+        gitError: 'aborted：服务关停 ⇒ 本轮分支清扫就地停（该条未考察）',
+      };
+    }
     const repo = repoFactsByRoot.get(candidate.sourceRoot) ?? {
       sourceRoot: candidate.sourceRoot,
       originMaster: null,
@@ -1082,6 +1126,31 @@ export async function sweepTerminalBranches(
       gitError,
     };
   });
+
+  // ── 关停收尾（@since task_1797673941703_6）：判据跑到一半被关停 ⇒ 熔断计数、
+  //    处置、登记册回填、审计、汇总日志全部不做，就地收报告（fail-closed）。
+  if (aborted()) {
+    return {
+      mode,
+      scanned: evaluated.length,
+      deleted: 0,
+      tagged: 0,
+      taggedWritten: 0,
+      skippedByReason,
+      limitReached,
+      trippedCircuitBreaker: false,
+      buckets: { A: 0, B: 0, C: 0, error: 0 },
+      deleteList: [],
+      taggedItems: [],
+      failed: [],
+      skipped,
+      auditPath,
+      registryUpdated: false,
+      deleteGateOpen,
+      gate2Enabled,
+      tagOnlyMode,
+    };
+  }
 
   // ── ③ 熔断（git 失败率过高 ⇒ 中止本轮清扫）──────────────────────────────
   const failedCount = evaluated.filter((item) => item.gitError !== null).length;
@@ -1312,6 +1381,30 @@ export async function sweepTerminalBranches(
   const taggedWritten = taggedItems.filter((item) => item.executed).length;
   const gate1 = deleteList.filter((item) => item.gate === 'gate1').length;
   const gate2 = deleteList.filter((item) => item.gate === 'gate2').length;
+  if (aborted()) {
+    // 关停收尾（@since task_1797673941703_6）：处置已完成 ⇒ 计数如实，但汇总日志
+    //   不再外打（这正是本次治理的靶点 —— tests done 之后零日志外漏）。
+    return {
+      mode,
+      scanned: evaluated.length,
+      deleted,
+      tagged,
+      taggedWritten,
+      skippedByReason,
+      limitReached,
+      trippedCircuitBreaker: false,
+      buckets,
+      deleteList,
+      taggedItems,
+      failed,
+      skipped,
+      auditPath,
+      registryUpdated,
+      deleteGateOpen,
+      gate2Enabled,
+      tagOnlyMode,
+    };
+  }
   logger(
     `[branch-sweep] ${mode}：考察 ${evaluated.length}，可删 ${deleteList.length}` +
     `（已并 A ${gate1} / 链尾取代 B ${gate2}），打标 ${tagged}（落盘 ${taggedWritten}），失败 ${failed.length}` +
