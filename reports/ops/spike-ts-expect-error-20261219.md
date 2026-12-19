@@ -214,4 +214,6 @@ src/world/scenes/spike/spike-scene.ts:28:// why 这里曾经挂过 `@ts-expect-e
 - 门禁解锁：`npm run -s typecheck` 与 `npm run -s typecheck:tests` 各连续 3 次 exit=0，
   `npm run -s typecheck:app` 1 次 exit=0 ⇒ master 上那条「tests 面恒红」消失。
 - 全量 jest 14746 passed；唯一失败为**与本单无关的存量红**（§4.3 附存量复现证据）。
-- 无 push / PR / 远端 merge；无本单起的长驻进程遗留（全部命令已收尾，见 weak-model 台账）。
+- 无 push / PR / 远端 merge；本地提交三笔：`997c5aec`（合并 R1 WIP `2c8c500d`）→
+  `f1352087`（类型面实现 + SPIKE-PHASER.md 旧口径改写）→ `fe8e12d3`（本报告 + weak-model 台账）。
+- 无本单起的长驻进程遗留（全部命令已收尾，见 weak-model 台账 §6）。
