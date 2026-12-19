@@ -13,6 +13,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # 五面契约门（拆仓 M2 准备② · task_1797648876305_27）：
+  #   CLI / MCP / REST / SQLite-schema / world-sync 五面的**契约形状**（入口存在、关键清单、
+  #   版本协商矩阵守卫一致）在 CI 里被钉住。
+  # why 独立 job，而不是在 verify 里加一步：
+  #   1) 契约面只依赖源码（不依赖 build / build:electron / smoke）⇒ 与 verify **并行**，
+  #      契约破了分钟级出红，不用先等 verify 里那些重步骤；
+  #   2) 独立状态检查可单独挂进分支保护 —— 拆仓后 server 仓与 world 仓各带一份同名 job，
+  #      契约面是跨仓门面，值得单独一个门；
+  #   3) 拆仓可移植：这条命令与工作流其余部分零耦合，搬到新仓照抄即用。
+  #   代价：多一次 npm ci + 一个 runner（与 verify 并行，不占 verify 的 20 分钟预算）。
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 23.11.1
+          cache: npm
+      - run: npm ci
+      - run: npx jest tests/contract --runInBand
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

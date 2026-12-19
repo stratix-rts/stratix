@@ -4,14 +4,25 @@ import path from 'path';
 
 import { deriveGoalTitle } from '@stratix/task-engine';
 
-import type { EvalOptimizeLoopState } from '../../../app/services/eval-optimize-loop';
+// M1-a：契约类型改从 @stratix/contracts 读。
+// 未并回交付清单的请求契约与处置过滤口径（@since task_1797566363937_40）：
+//   请求形状（UnmergedDeliveriesRequest）与过滤口径（filterByExcludedTaskIds）都在契约包里，
+//   工具层只做入参翻译与拼装 —— 同一件事不许有两个口径。
+// 一条 import 读完（同一模块不拆两条 —— import/no-duplicates）。
+import {
+  filterByExcludedTaskIds,
+  UNMERGED_DELIVERIES_DEFAULT_LIMIT,
+  UNMERGED_DELIVERIES_MAX_LIMIT,
+  type EvalOptimizeLoopState,
+  type UnmergedDeliveriesRequest,
+} from '@stratix/contracts';
 import { GAP_LEDGER_DEFAULT_LIMIT, type GapLedgerAggregate } from '../../../app/services/gap-ledger';
 import type {
   RequirementGateKind,
   RequirementGateState,
   RequirementGateStatus,
 } from '../../../app/services/requirement-gate';
-import type { TaskResultEnvelope } from '../../../app/services/task-result';
+import type { TaskResultEnvelope } from '@stratix/contracts';
 import { resolveMissionWipLimit } from '../../../core/dispatch-policy';
 import {
   buildMissionQueue,
@@ -46,7 +57,7 @@ import {
   type ProjectInstanceId,
   type WorldState,
 } from '../../../core/types';
-import { countCodePoints, optionalInteger, optionalString, requireString } from '../args';
+import { countCodePoints, optionalInteger, optionalString, optionalStringArray, requireString } from '../args';
 import { McpToolError, ok, toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
 
@@ -1152,9 +1163,10 @@ export async function readNeedsYou(
  * 改成「服务侧当前基线」，旧口径恒判「未并回」）。
  */
 
-/** 默认与上限：默认 50、上限 200（并回判定是每条一次 git 探针，不给无界调用留口子）。 */
-const UNMERGED_DELIVERIES_DEFAULT_LIMIT = 50;
-const UNMERGED_DELIVERIES_MAX_LIMIT = 200;
+/**
+ * 默认与上限：默认 50、上限 200（并回判定是每条一次 git 探针，不给无界调用留口子）。
+ * @since task_1797566363937_40 数值搬进 @stratix/contracts（请求契约与工具同源一份）。
+ */
 
 /** 单条未并回交付的出参形状（含判定结论；unknown 一律不出现在 items，只在 meta 里如实报数）。 */
 interface UnmergedDeliveryEntry {
@@ -1257,6 +1269,7 @@ export const unmergedDeliveriesTool: ToolSpec = {
     '何时用：收尾盘点哪些任务的活儿干完了但分支还悬着没并回（如父会话复核后忘了合并）、或交付前确认当前副本没有悬空交付；何时不用：看单份任务的完整结果信封用 stratix_task_result，看是否已并回之外的收尾状态用 stratix_copilot_status。',
     '边界：只读；按 instance_id 隔离；每条带任务号 / 标题 / 分支 / 交付时基线与末端提交 / 完成时间与 verdict=unmerged（判据对照的是服务侧当前基线 origin/master；条目里的 base_commit 是这条交付自己的分叉点，仅供定位分支）；已并回的不列，探针判不了（基线或提交不可达、git 不可用、信封没记提交）的也不列、只在 unknown_count 如实报数（不猜结论）；完成时间缺失的条目 age_unknown=true、排序时排最后（不编造时间）；**已被宣告废弃的交付不列**（@since mission_1797525504779_18：discard 账本是第一类排除事实 —— task_id 在 discards 里即判已废弃，无论 reason；本轮排除条数见 discarded_excluded_count，账本状态见 discard_ledger_state）——废弃不再是「照列带状态位」：清单收窄成只剩真正等裁决的悬空交付，废弃的事实留在账本与审计里，不丢。',
     '上限与分页：单次最多返回 200 条（缺省 50），扫描窗口最多翻 200 条已完成结果；返回带 next_cursor，非空则还有下一页，用返回的 cursor 原样续读；支持 completed_after / completed_before 按完成时间（毫秒时间戳）过滤；判成 unmerged 且未废弃的总数见 unmerged_count（已废弃的从计数范围排除，本轮排除条数见 discarded_excluded_count）。',
+    '处置过滤（@since task_1797566363937_40）：可选 excluded_task_ids（字符串数组）—— 调用方已经处置过（已废弃 / 已并回 / 已忽略）的任务号列进来，这些条目**不进清单**（整条移除，不是打状态位），本轮被排除的条数见 excluded_count；不带该键（空数组等同不带）时回执与现状逐字节一致（连 excluded_count 这个键都没有）。why：调用方已处置的条目每轮重新出现在清单里，就是逼它每轮重新 triage 同一批条目。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -1285,6 +1298,11 @@ export const unmergedDeliveriesTool: ToolSpec = {
         type: 'number',
         description: '只列完成时间不晚于该毫秒时间戳的（含等于）',
       },
+      excluded_task_ids: {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        description: '处置过滤：这些任务号的条目不进清单（整条移除）；空数组 = 不带键 = 不过滤',
+      },
     },
   },
   async handler(args, host) {
@@ -1295,6 +1313,18 @@ export const unmergedDeliveriesTool: ToolSpec = {
     const cursor = optionalString(args, 'cursor');
     const completedAfter = optionalNumber(args, 'completed_after');
     const completedBefore = optionalNumber(args, 'completed_before');
+    // 处置过滤（@since task_1797566363937_40）：调用方已处置过的任务号列进来 ⇒ 这些条目不进清单。
+    //   空数组 = 不带键（不过滤）；不带键 ⇒ 回执逐字节维持现状（连 excluded_count 键都不带）。
+    const excludedTaskIds = optionalStringArray(args, 'excluded_task_ids');
+    // 请求形状走契约包（UnmergedDeliveriesRequest）：工具认的字段与跨进程调用方引用的类型同一份。
+    const request: UnmergedDeliveriesRequest = {
+      instance_id: instanceId,
+      limit,
+      ...(cursor === undefined ? {} : { cursor }),
+      ...(completedAfter === undefined ? {} : { completed_after: completedAfter }),
+      ...(completedBefore === undefined ? {} : { completed_before: completedBefore }),
+      ...(excludedTaskIds === undefined ? {} : { excluded_task_ids: excludedTaskIds }),
+    };
     if (!host.taskResults || !host.deliveryLineage) {
       throw new McpToolError('internal_error', UNMERGED_DELIVERIES_NOT_AVAILABLE_REASON, {
         hint: '本进程未装配任务结果读口或交付血统探针；经 gateway HTTP 面的宿主才有（/api/needs-you 的 task_results 源同样会报 not_available）',
@@ -1319,18 +1349,26 @@ export const unmergedDeliveriesTool: ToolSpec = {
       ...(completedBefore !== undefined ? { until: completedBefore } : {}),
       discards: discards.records,
     });
+    // 处置过滤在分页之前做：被排除的条目不占页位，游标定位的也是「留在清单里的条目」。
+    const exclusion = filterByExcludedTaskIds(collected.entries, request.excluded_task_ids);
+    const entries = exclusion.kept;
     const start = decodedCursor
-      ? collected.entries.findIndex((entry) =>
+      ? entries.findIndex((entry) =>
           entry.completed_at === decodedCursor.completedAt && entry.task_id === decodedCursor.taskId)
       : 0;
-    const sliceStart = start < 0 ? collected.entries.length : start;
-    const page = collected.entries.slice(sliceStart, sliceStart + limit);
-    const next = collected.entries[sliceStart + limit];
+    const sliceStart = start < 0 ? entries.length : start;
+    const page = entries.slice(sliceStart, sliceStart + limit);
+    const next = entries[sliceStart + limit];
     return toToolResult(ok({
       instance_id: instanceId,
       items: page,
       returned: page.length,
-      unmerged_count: collected.unmergedTotal,
+      // 计数口径：unmerged_count 数的是「留在清单里的条目」（处置过滤后）；被排除的条数单列。
+      unmerged_count: entries.length,
+      // 处置过滤排除条数（对账用）：只在调用方点名排除时带这个键 —— 不带键时回执逐字节不变。
+      ...(request.excluded_task_ids === undefined || request.excluded_task_ids.length === 0
+        ? {}
+        : { excluded_count: exclusion.excludedCount }),
       // 本轮被排除的已废弃条数（对账用；账本降级时恒 0 —— 判不了 ≠ 判没了）。
       discarded_excluded_count: collected.discardedExcluded,
       unknown_count: collected.unknown,

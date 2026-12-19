@@ -142,31 +142,58 @@ export const SCENE_SUB_PALETTES = Object.freeze({
     'sapphire',
     'snow',
   ] as const),
-  /** 植被子盘（树干 / 树冠 / 草 / 花）。 */
+  /**
+   * 植被子盘（树干 / 树冠 / 草 / 花）。
+   *
+   * @since task_1797628041597_1（LPC 环境③）扩了两枚**树干色**（violetWood / copper，
+   *   皆 timber 族）：植被生成器的树干原本无色可用 —— 树冠可从 flora 族取，
+   *   树干却是木（timber），不在原十色里 ⇒ 不扩就得拿 flora 族硬凑（绿树干 = 画风破口）。
+   *   扩后仍是主盘子集（timber 族在主盘内）⇒ 子盘 ⊆ 主盘的结构保证不受影响。
+   */
   vegetation: Object.freeze([
+    // 树干（timber 族：紫檀阴面 / 赤铜阳面）。
+    'violetWood',
+    'copper',
+    // 树冠与草（flora 族：暗苔 → 松青 → 叶绿 → 地衣）。
     'mossDark',
     'pine',
-    'jade',
     'leaf',
     'lichen',
+    // 花与点缀（accent / flora / metal / highlight）。
     'sunGold',
     'sakura',
     'orchid',
     'rose',
     'morningMist',
+    // 浅水（water 族 teal：草木之间的水点）。
+    'jade',
   ] as const),
-  /** 地面子盘（土 / 石 / 苔 / 亮部高光）。 */
+  /**
+   * 地面子盘（影 / 土 / 石 / 苔 / 水岸）。
+   *
+   * @since task_1797628041597_1（LPC 环境③）扩了三枚**水岸色**（jade / abyssBlue / snow，
+   *   皆 water / highlight 族）：地面 tile 生成器要画「水岸」—— 水面得是 water 族
+   *   （teal，见 GBA 检查清单 §1「水面落在 water 族」），浪花高光得是 highlight 族；
+   *   原十色无水色 ⇒ 不扩就没法画水岸。同为子集，⊆ 主盘不受影响。
+   */
   ground: Object.freeze([
+    // 影与底（shadow / stone 族）。
     'voidBlack',
     'nightSlate',
     'deepIndigo',
     'duskViolet',
     'clay',
+    // 土路（timber / stone 暖色）。
     'amber',
     'copper',
+    // 苔与草（flora 族：与植被子盘同向靠拢）。
     'mossDark',
     'leaf',
     'lichen',
+    // 水岸（water 族 teal + 高光）。
+    'jade',
+    'abyssBlue',
+    'snow',
   ] as const),
 });
 

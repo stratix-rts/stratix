@@ -151,6 +151,14 @@ import { importSystemdCredentials } from './service/credential-import';
 import { createHealthRoutes } from './service/health-routes';
 import { createLabelReferenceCounter, createLabelValidator } from './service/label-ports';
 import { createLogNoiseGate } from './service/log-noise';
+import {
+  resolveLostContactProbeConfig,
+  type LostContactProbeConfig,
+} from './service/probe-dispatch-config';
+import {
+  resolveRetainedWorkspaceReclaimConfig,
+  type RetainedWorkspaceReclaimConfig,
+} from './service/retained-workspace-reclaim-config';
 import { captureRuntimeIdentity, withRuntimeIdentity } from './service/runtime-identity';
 import { createServiceStorage } from './service/storage';
 import { createStorageWriteRoutes } from './service/storage-write-routes';
@@ -216,6 +224,39 @@ export interface GatewayServiceOptions {
    * 后备输入：环境变量 STRATIX_MCP_AUTH_EXEMPT_METHODS（逗号分隔方法名）。
    */
   mcpAuthExemptMethods?: readonly string[];
+  /**
+   * 保留工作区回收（终态 + 证据齐 ⇒ 回收）的调度参数（@since task_1797613105450_7）。
+   *
+   * why 是配置面而不是写死：boot 侧早已支持 `retainedWorkspaceReclaim` 这组选项
+   *   （含 `honorExplicitRetain`），但组装根**从不传** ⇒ 开关在真机上是死代码
+   *   （`reports/ops/workspace-reclaim-stall.md` §4 修法②）。本键把这条接线补上。
+   *
+   * 缺省（不配 / 不给）⇒ **一个键都不传给 boot** ⇒ 行为与现状逐字一致
+   *   （开机跑一次 + 每 30 分钟一次、静默期 30 分钟、单轮上限 200、认「显式保留 ⇒ 永不动」）。
+   *
+   * `honorExplicitRetain: false` 是**运维口径开关**（显式保留的工作区也进回收考察）——
+   *   本单只接线不启用；批量清理属 owner 拍板后的运维动作。
+   *
+   * 后备输入：环境变量 `STRATIX_RECLAIM_HONOR_EXPLICIT_RETAIN`（`0/false/no/off` = 关）。
+   *   显式入参优先于环境变量。
+   */
+  retainedWorkspaceReclaim?: RetainedWorkspaceReclaimConfig;
+  /**
+   * 运行中子 agent 失联探测（probe-dispatch，@since task_1797645439789_15）的配置面。
+   *
+   * why 是配置面而不是写死：巡检周期 / 非活动阈值 / 无进展拍数 / 投递重试都是运维口径，
+   *   部署方要能按环境调（探测太勤会刷屏，太懒会漏报）。
+   *
+   * 缺省（不配 / 不给）⇒ **一个键都不传给 boot** ⇒ 探测器不起，行为与现状逐字一致。
+   * 显式 `enabled: false` = 关（嵌入式 / 单测用）。
+   *
+   * 后备输入：环境变量 `STRATIX_PROBE_ENABLED` / `STRATIX_PROBE_SWEEP_INTERVAL_MS` /
+   *   `STRATIX_PROBE_INACTIVITY_TIMEOUT_MS` / `STRATIX_PROBE_STALLED_SWEEPS` /
+   *   `STRATIX_PROBE_DELIVER_MAX_ATTEMPTS` / `STRATIX_PROBE_DELIVER_BACKOFF_BASE_MS` /
+   *   `STRATIX_PROBE_DEAD_LETTER_MAX_LINES`。显式入参优先于环境变量；
+   *   认不出来的值一律按「没配置」处理（不猜）。
+   */
+  lostContactProbe?: LostContactProbeConfig;
 }
 
 /**
@@ -544,6 +585,24 @@ export async function startGatewayService(
   //   options 注进任务管理器 —— 闭包只在入队时调 get()，策略文件晚改不影响（与 copilotEventsArchive 同一条穿线路径）。
   const dispatchPolicy = createDispatchPolicyService({ dataDir });
 
+  // 保留工作区回收的调度参数接线（@since task_1797613105450_7 · 回收停摆修复②）：
+  //   boot.ts 早就有 retainedWorkspaceReclaim.honorExplicitRetain 选项，但组装根**从不传**
+  //   ⇒ 那个开关在真机上是死代码（全仓只有 boot.ts 与它的测试引用它）。
+  //   这里把配置面（显式入参 + 环境变量后备）翻译成 boot 参数块传下去。
+  //   **缺省 = 解析结果 undefined ⇒ 一个键都不传** ⇒ boot 走既有缺省，行为与现状逐字一致。
+  const retainedWorkspaceReclaim = resolveRetainedWorkspaceReclaimConfig({
+    config: options.retainedWorkspaceReclaim,
+    env: process.env,
+    logger: (line) => console.log(line),
+  });
+  // 失联探测的调度参数接线（probe-dispatch，@since task_1797645439789_15）：
+  //   缺省 = 解析结果 undefined ⇒ 一个键都不传 ⇒ boot 不起探测器，行为与现状逐字一致。
+  const lostContactProbe = resolveLostContactProbeConfig({
+    config: options.lostContactProbe,
+    env: process.env,
+    logger: (line) => console.log(line),
+  });
+
   const booted = ((): BootedStratixService => {
     try {
       return bootStratixService({
@@ -585,6 +644,10 @@ export async function startGatewayService(
         ...(options.copilotTransport ? { copilotTransport: options.copilotTransport } : {}),
         copilotMcpEndpoint: `http://127.0.0.1:${port}/mcp/copilot`,
         ...(options.copilotEnabled === false ? { copilotEnabled: false } : {}),
+        // 保留工作区回收的调度参数（缺省 = 不传 ⇒ boot 走既有缺省，行为逐字不变）。
+        ...(retainedWorkspaceReclaim ? { retainedWorkspaceReclaim } : {}),
+        // 失联探测的调度参数（缺省 = 不传 ⇒ boot 不起探测器，行为逐字不变）。
+        ...(lostContactProbe ? { lostContactProbe } : {}),
       });
     } catch (error) {
       console.error('[service] boot failed:', error);
@@ -981,6 +1044,15 @@ export async function startGatewayService(
       reevaluateOptions: { readonly trigger?: string }
     ) => service.mission.reevaluateDeliveryLineage(missionId, reevaluateOptions),
   };
+  // 聚合放行结算口（@since task_1797656063636_3）：decompose 拆出的**无角色任务的父单**，
+  //   聚合门全绿（aggregation.allowed=true 且无挡门子单）时在读路径（stratix_mission_status）
+  //   上受控推进 running → awaiting_review —— 落点与角色任务完成回报的自动收尾相同
+  //   （core 的 settleMission：同一条相位机；对已在 awaiting_review 的编组任务幂等直返，
+  //   所以「收口任务挂父单 id」的既有惯例不受影响，关单仍只认显式 stratix_mission_complete）。
+  //   公共端点与副驾端点**同一个实例**（副驾白名单里也有 stratix_mission_status —— 同一把尺子）。
+  const missionAggregateSettler = {
+    settleMission: (missionId: string) => service.mission.settleMission(missionId),
+  };
   // 服务端版本发现口（@since task_1797448002857_5 · Agent 兼容 P0-5）：world_snapshot 的
   //   server 段数据面 —— 外部 agent 不翻日志就能看清「哪个构建 / 何时起 / 几件工具」。
   //   事实源 = captureRuntimeIdentity（组合根已捕获一次，这里只投影）；指纹取
@@ -1002,6 +1074,8 @@ export async function startGatewayService(
     deliveryLineage,
     // 交付血统重评口（@since mission_1797347877314_48 · R3）：公共端点与副驾端点同一个实例。
     missionLineageReevaluator,
+    // 聚合放行结算口（@since task_1797656063636_3）：公共端点与副驾端点同一个实例。
+    missionAggregateSettler,
     drivers: booted.drivers,
     contextFile,
     // 参考图校验口（mission_1796617749404_46 S1）：公共端点与副驾端点同一把尺子。
@@ -1079,6 +1153,8 @@ export async function startGatewayService(
     deliveryLineage,
     // 交付血统重评口（@since mission_1797347877314_48 · R3）：副驾端点与公共端点同一个实例。
     missionLineageReevaluator,
+    // 聚合放行结算口（@since task_1797656063636_3）：副驾端点与公共端点同一个实例。
+    missionAggregateSettler,
     drivers: booted.drivers,
     gapLedger,
     requirementGates,

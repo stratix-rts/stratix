@@ -1,0 +1,7 @@
+build:backend	0	19.3s
+build:frontend	0	27.8s
+typecheck	0	15.3s
+typecheck:app	spawn-error:undefined	20.0s
+DONE
+typecheck-diag	0	19.9s
+build:electron	0	18.2s

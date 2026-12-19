@@ -49,6 +49,8 @@
  *   completeMission 前置父聚合验收门（@since task_1797194520324_7 起吃 machine.ts 的已结算
  *   裁决版）—— 子任务未全部收尾拒绝 done（未终态的在办子任务 / 审计记录声明但缺失的 child），
  *   **cancelled 算已结算**（合法终态，叫停 ≠ 还在办），新增 children-incomplete 拒绝码。
+ *   @since task_1797652285353_5 收敛语义下沉回 `@stratix/task-engine`（cancelled 结算 +
+ *   supersededBy 回挂链，判据单源）；machine.ts 裁决版只剩收尾台账兜底，本文件的门不变。
  * @since mission_1796617749310_16 R1 **关单守门端口**：completeMission 在相位守门之前先问
  *   options.completionGuard（由组合根注入；缺省 = 不设守门，行为与此前完全一致）——
  *   挂着需求门而门还没有通过的裁定的任务不许关单（requirement-gate-not-passed）。
@@ -134,6 +136,11 @@ import {
   type MissionDecompositionIssue,
   type MissionDecompositionSpec,
 } from './machine';
+import type {
+  MissionSettlementLedgerPort,
+  MissionSettlementRecord,
+} from './settlement';
+import { getMissionSettlementLedger } from './settlement';
 import {
   decideLineageProbeOutcome,
   describeMergedLineageCommits,
@@ -274,6 +281,12 @@ export interface MissionManagerOptions {
    * 两处都没有 ⇒ 行为与此前完全一致。
    */
   readonly deliveryLineageGuard?: MissionDeliveryLineageGuard;
+  /**
+   * 收尾台账端口（@since task_1797631872009_1）：终态迁移（done / cancelled）落地时经写口上报
+   * 一条收尾记录 —— 聚合关单门据此放行**已被名册挤出**的子任务（missions 数组上限 100）。
+   * 缺省 = 问模块级登记处（服务侧注入，见 settlement.ts）；两处都没有 = 不记账，行为与此前一致。
+   */
+  readonly settlementLedger?: MissionSettlementLedgerPort;
   /** 同一编组任务的自动重派上限；缺省 3。手动父会话 reopen 不读这个配置。 */
   readonly maxAutomaticReassignments?: number;
   /**
@@ -549,6 +562,7 @@ class Manager implements MissionManager {
   private readonly onRejection?: CommandRejectionPort;
   private readonly completionGuard?: MissionCompletionGuard;
   private readonly deliveryLineageGuard?: MissionDeliveryLineageGuard;
+  private readonly settlementLedger?: MissionSettlementLedgerPort;
   private readonly maxAutomaticReassignments: number;
   private readonly lineageReevaluationCooldownMs: number;
   /**
@@ -568,6 +582,7 @@ class Manager implements MissionManager {
     this.onRejection = options.onRejection;
     this.completionGuard = options.completionGuard;
     this.deliveryLineageGuard = options.deliveryLineageGuard;
+    this.settlementLedger = options.settlementLedger;
     this.maxAutomaticReassignments = options.maxAutomaticReassignments
       ?? DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT;
     this.lineageReevaluationCooldownMs = Math.max(
@@ -1679,6 +1694,8 @@ class Manager implements MissionManager {
       incomplete?: readonly string[];
       issues?: readonly MissionDecompositionIssue[];
       unlocked?: MissionView[];
+      /** 终态迁移落地的事实采集（收尾台账上报用，@since task_1797631872009_1）。 */
+      settled?: MissionSettlementRecord;
     } = {};
 
     this.store.setState((state) => {
@@ -1726,10 +1743,18 @@ class Manager implements MissionManager {
       // （done / cancelled）即视为已结算，不再挡父门 —— cancelled 是合法终态（叫停 ≠ 还在办），
       // 与 §2.57 双轨合成前提同一份口径；此前「只剩 cancelled 挡门」会让已成功合成的双轨父任务
       // 永远卡在 running 收不了尾。审计记录声明但 missions 里**缺失**的 child 仍挡门（不"看不见就放行"）。
+      // @since task_1797652285353_5 收敛语义下沉回包函数：cancelled 结算 + supersededBy 回挂链
+      // 都由包函数裁决，本裁决版只剩收尾台账兜底；读回面（stratix_mission_status 的 aggregation）
+      // 也吃同一个函数 —— 读回与关单完全同源。
       // 放在相位裁决**之后**：非法迁移（draft 上 complete 等）仍按 illegal-transition 说话，
       // 优先级不变；叫停（cancel）不守这道门 —— 收不了尾也得能撤。
       if (actions.some((action) => action.type === 'complete')) {
-        const decision = evaluateParentMissionCompletionWithSettlementRuling(next, state.missions);
+        const decision = evaluateParentMissionCompletionWithSettlementRuling(
+          next,
+          state.missions,
+          // 构造参数注入的收尾台账优先；缺省（undefined）时裁决版自己问模块级登记处。
+          this.settlementLedger
+        );
         if (!decision.allowed) {
           outcome.code = 'children-incomplete';
           outcome.incomplete = decision.incompleteChildIds;
@@ -1763,9 +1788,33 @@ class Manager implements MissionManager {
       // 解锁调度：只在"刚刚进终态"这一次迁移上算（重复取消等无实质变更的路径不重复算）。
       if (enteringTerminal) {
         outcome.unlocked = collectNewlyUnlocked(state.missions, missions, missionId);
+        // 收尾台账上报的**事实采集**（@since task_1797631872009_1）：终态迁移落地的这一拍记下
+        // id / 相位 / 收尾时刻；写口在 setState 返回之后调用（登记的落盘实现可能做 IO，
+        // 不许塞进 store 的归并函数里 —— 归并必须保持纯函数纪律）。
+        outcome.settled = {
+          missionId,
+          // enteringTerminal 已保证终态（done / cancelled）—— 词表是 isTerminalPhase 同一份。
+          phase: next.phase as MissionSettlementRecord['phase'],
+          settledAt: this.now(),
+        };
       }
       return { ...state, missions, units: syncUnitMissions(state.units, next) };
     });
+
+    // 收尾台账上报（@since task_1797631872009_1）：终态迁移**成功落地**才记（被拒的迁移没有
+    // 收尾事实可记）。写口是旁路：core 不 await、不重试、写口抛错不影响本次命令的回执
+    // （台账是留痕，不是事务的一部分 —— 与命令总线「失败转 Notice、不抛异常」同一纪律）。
+    if (outcome.settled) {
+      const settlementLedger = this.settlementLedger ?? getMissionSettlementLedger();
+      if (settlementLedger) {
+        try {
+          settlementLedger.record(outcome.settled);
+        } catch {
+          // 台账写失败不挡命令结果 —— 收尾事实已在 store 里；台账缺这一条的最坏后果是
+          // 「该子任务被挤出后父门不放行」（fail closed），不会产生假放行。
+        }
+      }
+    }
 
     if (!outcome.mission) {
       return {

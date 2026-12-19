@@ -142,18 +142,24 @@ describe('固定版本样例（每家 ≥1 份真实版本样例）', () => {
   });
 
   test('本单采集的版本样例：解析出的版本号与文件名/声明一致', () => {
+    // 样例目录：默认是 task_1797400632662_18 那批；opencode 已升到 2.6.4 ⇒ 换成
+    // task_1797632946535_6 采集的真机样例（旧的 2.5.1 样例**不删**，那是历史证据）。
+    const FIXTURE_DIRS: Partial<Record<BuiltinAgentKind, string>> = {
+      opencode: 'task-1797632946535_6',
+    };
     const cases: readonly [BuiltinAgentKind, string, string][] = [
       ['claude-code', 'claude-code-2.1.348-version.txt', '2.1.348'],
       ['codex', 'codex-0.178.0-version.txt', '0.178.0'],
-      ['opencode', 'opencode-2.5.1-version.txt', '2.5.1'],
+      ['opencode', 'opencode-2.6.4-version.txt', '2.6.4'],
       ['kimi', 'kimi-2.10.1-version.txt', '2.10.1'],
       ['openclaw', 'openclaw-2026.12.1-version.txt', '2026.12.1'],
       ['dsh', 'dsh-0.3.0-rc.2-version.txt', '0.3.0-rc.2'],
       ['minimax', 'mcode-0.8.3-version.txt', '0.8.3'],
     ];
     for (const [kind, file, version] of cases) {
+      const dir = FIXTURE_DIRS[kind] ?? 'task-1797400632662_18';
       const text = readEvidence(
-        `src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/${file}`
+        `src/app/services/cli-transport/adapters/__fixtures__/${dir}/${file}`
       );
       expect(text.trim()).toContain(version);
       expect(ADAPTER_CAPABILITY_DECLARATIONS[kind].cliVersion).toBe(version);

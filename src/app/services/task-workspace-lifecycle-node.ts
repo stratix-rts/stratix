@@ -15,7 +15,7 @@ import type { TaskDeliveryContract, TaskStatus } from '../../core/types';
 import type { TaskArtifactRescue } from './task-artifact-rescue';
 import type { TaskDeliveryReview } from './task-delivery';
 import { auditTaskWriteScope } from './task-delivery';
-import { createNodeTaskDeliveryReviewer, type NodeTaskDeliveryReviewInput } from './task-delivery-node';
+import { createNodeTaskDeliveryReviewer, STRATIX_SCRATCH_DIR, type NodeTaskDeliveryReviewInput } from './task-delivery-node';
 import type { TaskExecutionEnvironment } from './task-execution-environment';
 import type {
   TaskWorkspaceLease,
@@ -28,6 +28,7 @@ import type {
   TaskDeliveryAuditRecord,
   TaskWorkspaceDeliveryReview,
 } from './task-workspace-lifecycle';
+import { ensureStratixLinkFamily } from './task-workspace-stratix-links-node';
 import { ledgerWorkspaceClaimed, ledgerWorkspaceDestroyed } from './workspace-lifecycle-ledger-node';
 
 export interface NodeTaskWorkspaceLifecycleOptions {
@@ -81,6 +82,28 @@ export interface TaskWorkspaceRegistryEntry {
   readonly reclaimedAt?: string;
   /** 回收时分支是否一并删掉（@since task_1797157995728_13）。 */
   readonly branchDeleted?: boolean;
+  // ── 分支清扫字段（@since task_1797614876281_11 · 设计稿 docs/design/branch-lifecycle.md §3.2）──
+  // why 全 optional：老条目没有这些字段 ⇒ 视为「未 triage」；登记册版本不 bump（§3.1）。
+  // why 复用既有 `branchDeleted` 布尔标记：新字段只补**时刻**与**原因**，不重复造语义。
+  /**
+   * 待 triage 分桶：A 可删 / B 有货 / C 废弃；error = git 失败（fail-closed，绝不自动删）。
+   *
+   * why 落登记册字段而不是 git 标签（设计稿 §1.3）：登记册已是 sweep 的既定事实源，
+   *   标签是真引用（进 clone / for-each-ref / pack），存量按天涨 ⇒ 标签污染会永久化。
+   */
+  readonly triageBucket?: 'A' | 'B' | 'C' | 'error';
+  /** 打标时刻（ISO8601）。 */
+  readonly triageAt?: string;
+  /** 打标来源：sweep-auto = 清扫自动打；manual = 人工复判（桶会变：B → C 直接覆盖）。 */
+  readonly triageBy?: 'sweep-auto' | 'manual';
+  /** 一句话依据（cherry ± 摘要 / diff stat 摘要）。 */
+  readonly triageReason?: string;
+  /** B/C 桶的 diff 摘要文件（`task-artifacts/<taskId>/branch-triage.txt`）。 */
+  readonly triageEvidencePath?: string;
+  /** 分支实际删除时刻（态一 / 态二执行后写；闸关时**不出现**）。 */
+  readonly branchDeletedAt?: string;
+  /** 删除原因：merged_to_master = gate1（tip 已并入 master）；superseded_by_chain_tail = gate2（链尾取代）。 */
+  readonly branchDeleteReason?: 'merged_to_master' | 'superseded_by_chain_tail';
   readonly error?: string;
   readonly delivery?: TaskDeliveryContract;
   readonly referenceFiles?: readonly string[];
@@ -172,35 +195,31 @@ function includePath(line: string): string {
   return normalized;
 }
 
-function isTaskWorkspacePath(target: string): boolean {
-  return target.split(path.sep).includes('task-workspaces');
-}
-
-async function ensureSharedTaskEngineLink(
+/**
+ * 共享检出侧的 @stratix 软链族（@since task_1797579133238_3）。
+ *
+ * why 从「单包绝对链」改成「全族相对链」：旧实现把共享检出的
+ * `node_modules/@stratix/task-engine` 建成**指向绝对路径**的链（指向检出外的绝对路径
+ * 在检出搬家后永远指着原处），且只管 task-engine 一个包 —— 契约包要么是别人手修的相对链，
+ * 要么是坏链。现口径：必需集合按 packages 下各包 package.json 的 name 字段动态推导（同门⑤），
+ * 一律建成**相对本检出**的链；已有绝对链/坏链在供给时**自愈**。
+ *
+ * scope 落在检出外时（如该检出的 node_modules 本身是指向别的检出的软链）⇒ 跳过：
+ * 相对链的基准是链所在的真实目录，写进去会改坏**别人**检出的解析。
+ */
+async function ensureSharedStratixLinkFamily(
   sourceRoot: string,
   logger: (line: string) => void,
 ): Promise<void> {
-  const sourcePackage = path.join(sourceRoot, 'packages', 'task-engine');
-  const sharedLink = path.join(sourceRoot, 'node_modules', '@stratix', 'task-engine');
-  if (!(await pathExists(sourcePackage))) return;
-
-  let repair = false;
-  try {
-    const [resolved, stat] = await Promise.all([fs.realpath(sharedLink), fs.stat(sharedLink)]);
-    repair = !stat.isDirectory() || isTaskWorkspacePath(resolved);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ELOOP') throw error;
-    repair = true;
-  }
-  if (!repair) return;
-
-  const previous = await fs.readlink(sharedLink).catch(() => '<missing>');
-  const target = await fs.realpath(sourcePackage);
-  await fs.mkdir(path.dirname(sharedLink), { recursive: true });
-  await fs.rm(sharedLink, { force: true });
-  await fs.symlink(target, sharedLink, 'dir');
-  logger(`[task-workspace] 共享 @stratix/task-engine 链已纠正：${previous} -> ${target}`);
+  await ensureStratixLinkFamily({
+    scopeDir: path.join(sourceRoot, 'node_modules', '@stratix'),
+    packagesRoot: sourceRoot,
+    logger,
+    scopeLabel: '共享',
+    linkNoun: '链',
+    // 共享侧沿用旧措辞：缺链补建也记「链已纠正」（旧链读不出来 ⇒ <missing>）。
+    createVerb: '已纠正',
+  });
 }
 
 async function packageLockfilesMatch(
@@ -228,58 +247,33 @@ async function packageLockfilesMatch(
 }
 
 /**
- * 工作区自有引擎软链的**确保 + 修复**（@since task_1797274250204_3）。
+ * 工作区自有的 @stratix 软链族（@since task_1797274250204_3 建链；@since task_1797579133238_3 成族）。
  *
  * why 需要它：工作区顶层 `node_modules` 是指向共享检出的软链（形态不变），共享检出里的
- * `@stratix/task-engine` 又指向**共享检出自己**的 packages/task-engine —— 那是**别家的陈旧 dist**。
- * 工作区真正能自己说了算的入口是 `src/node_modules/@stratix/task-engine`：src/** 下的导入者
- * （全部业务代码）先命中它，于是 tsc 读到的是工作区自己的引擎，而不是别家的。
+ * `@stratix/` 族又指向**共享检出自己**的 packages —— 那是**别家的包**。
+ * 工作区真正能自己说了算的入口是 `src/node_modules/@stratix/` 族：src 目录下的导入者
+ * （全部业务代码）先命中它，于是 tsc/tsx 读到的是工作区自己的包，而不是别家的。
  *
- * 既有实现只在「链缺失」时建链，链存在但**指向别处**（主检出、别的 worktree、被模板复制
- * 过来的绝对链）时原样留着 ⇒ tsc 读别家引擎。本函数把这一类**纠正**回工作区自己的包。
+ * 口径（@since task_1797579133238_3）：必需集合按 packages 下各包 package.json 的 name 字段
+ * 动态推导（同门⑤口径），**一族都装齐**（不再只管 task-engine 一个包），
+ * 一律**相对本工作区**（`../../../packages/<目录>`），绝对链/坏链/指向别处的链**自愈**。
  *
- * 相对链（`../../../packages/task-engine`）是刻意选的：绝对链在目录被复制/搬走后会指向原处，
- * 相对链跟着目录走。正常形态（链已指向自家引擎）零变更 —— 只查不建。
+ * why 相对链：绝对链在目录被复制/搬走后永远指着原处；相对链跟着目录走。
+ * 正常形态（链已是相对链且指向自家包）零变更 —— 只查不建。
  */
-const ENGINE_LINK_RELATIVE_TARGET = '../../../packages/task-engine';
-
-async function ensureWorktreeTaskEngineLink(
+async function ensureWorkspaceStratixLinkFamily(
   directory: string,
   logger: (line: string) => void,
 ): Promise<void> {
-  const enginePackage = path.join(directory, 'packages', 'task-engine');
-  if (!(await pathExists(enginePackage))) return;
-  const engineLink = path.join(directory, 'src', 'node_modules', '@stratix', 'task-engine');
-
-  let resolved: string | null = null;
-  try {
-    resolved = await fs.realpath(engineLink);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ELOOP') throw error;
-    resolved = null;
-  }
-  const expected = await fs.realpath(enginePackage);
-  if (resolved === expected) return;
-
-  await fs.mkdir(path.dirname(engineLink), { recursive: true });
-  const existing = await fs.lstat(engineLink).catch(() => null);
-  if (existing) {
-    // 软链只摘链本身（不碰它的目标目录）；真目录才递归删。
-    if (existing.isSymbolicLink()) await fs.unlink(engineLink);
-    else await fs.rm(engineLink, { recursive: true, force: true });
-  }
-  await fs.symlink(ENGINE_LINK_RELATIVE_TARGET, engineLink, 'dir');
-  const nowResolved = await fs.realpath(engineLink);
-  if (nowResolved !== expected) {
-    throw new Error(
-      `工作区 @stratix/task-engine 软链指向异常：期望 ${expected}，实得 ${nowResolved}`
-    );
-  }
-  logger(
-    `[task-workspace] 工作区 @stratix/task-engine 软链已${resolved ? '纠正' : '建立'}：`
-    + `${resolved ?? '<缺失>'} -> ${ENGINE_LINK_RELATIVE_TARGET}（工作区自有引擎）`
-  );
+  await ensureStratixLinkFamily({
+    scopeDir: path.join(directory, 'src', 'node_modules', '@stratix'),
+    packagesRoot: directory,
+    logger,
+    scopeLabel: '工作区',
+    linkNoun: '软链',
+    // why 逐包措辞：引擎包说「引擎」，其余包说「包」（不把「引擎」一词说泛）。
+    note: (item) => (item.shortName === 'task-engine' ? '工作区自有引擎' : '工作区自有包'),
+  });
 }
 
 /**
@@ -400,7 +394,7 @@ export async function prepareWorktreeIgnoredFiles(
   logger: (line: string) => void = () => undefined,
   onNodeModulesDependency: (dependency: TaskWorkspaceNodeModulesDependency) => void = () => undefined,
 ): Promise<void> {
-  await ensureSharedTaskEngineLink(sourceRoot, logger);
+  await ensureSharedStratixLinkFamily(sourceRoot, logger);
 
   const sourceModules = path.join(sourceRoot, 'node_modules');
   const targetModules = path.join(directory, 'node_modules');
@@ -416,7 +410,7 @@ export async function prepareWorktreeIgnoredFiles(
     }
   }
 
-  await ensureWorktreeTaskEngineLink(directory, logger);
+  await ensureWorkspaceStratixLinkFamily(directory, logger);
 
   const includeFile = path.join(sourceRoot, '.worktreeinclude');
   if (!(await pathExists(includeFile))) return;
@@ -1315,6 +1309,13 @@ export function createNodeTaskWorkspaceLifecycle(
     let indexLockRetries = 0;
     let indexLockWaitMs = 0;
     try {
+      // 脚手架临时目录先清空（@since task_1797609965342_7）：该目录「允许产生、不入交付」，
+      // 收尾必须在写范围审计与 WIP 快照**之前**删掉它 —— 留到后面会被 rescueTaskArtifacts
+      // 的 includeClean 现场保存误收，甚至被 `add -A` 腿扫进 WIP 提交污染交付树。
+      // 删除失败如实抛出，走既有收尾失败路径（工作区转保留），不静默吞错。
+      // force: true 自带 ENOENT 容忍（目录根本没产生 = 已是期望终态）；
+      // sourceRoot 永不动 —— 该目录约定只落 worktree 仓根。
+      await fs.rm(path.join(directory, STRATIX_SCRATCH_DIR), { recursive: true, force: true });
       // 只有托管目录允许自动 WIP commit；sourceRoot 永远不执行 add/commit。
       const allowedPaths = entry.delivery?.allowedPaths ?? input.allowedPaths;
       if (allowedPaths) {

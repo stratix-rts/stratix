@@ -1,20 +1,21 @@
 #!/usr/bin/env node
 /**
- * 文件职责：跨仓剧本 —— 模拟两仓布局的全量验证（M0-5，M0 出口标准）。
+ * 文件职责：跨仓剧本 —— 模拟两仓布局验证（M0-5）与真实 contracts tarball 双消费烟测（M1-b）。
  *
  *   输入（全部只读）：
  *     - scripts/repo-split/manifest.json   M0-2 产出：src/ 全部文件的三值归属（server / stratix-world / contracts）
  *     - 源仓工作树                          src/、package.json、package-lock.json、packages/task-engine、tests/jest.setup.ts
+ *     - packages/contracts/                 M1-a 真实契约包：build / typecheck / test / npm pack 的唯一输入
  *     - tests/golden-frames/compare.mjs     M0-3 产出：只**调用**，不改一个字节
  *
  *   输出：
  *     - docs/repo-split/cross-repo-report.md  步骤 / 命令 / 耗时 / 结果 / 证据摘录
  *     - 退出码 0 = 全绿；非 0 = 任一步失败（现场保留在临时目录里，报告写清卡点）
  *
- *   模拟布局（临时目录；os.tmpdir() 下固定复用一个并先清空 ⇒ 重复执行不残留）：
+ *   模拟布局（工作树已忽略的 tmp/ 下固定复用一个并先清空 ⇒ 重复执行不残留；避开共享 tmpfs 配额）：
  *
- *     <tmp>/packages/stratix-contracts/            契约包源码（manifest 的 contracts 归属文件，同构保留 src/ 相对层级）
- *     <tmp>/packages/stratix-contracts-build/      契约包编译产物（tsc 产出，npm pack 的输入）
+ *     <tmp>/packages/stratix-contracts/            M1-a 真实契约包的干净副本（不含仓内 dist / node_modules）
+ *     <tmp>/packages/stratix-contracts/dist/       真实包编译产物（CJS + ESM，npm pack 的输入）
  *     <tmp>/packages/stratix-contracts-0.1.0.tgz   npm pack 产出的 tarball ← 两仓只认这个发布物
  *     <tmp>/server/                                server 仓（manifest 的 server 归属切片）
  *     <tmp>/stratix-world/                         Stratix World 仓（manifest 的 stratix-world 归属切片）
@@ -42,7 +43,7 @@ import {
 import { spawnSync } from 'node:child_process';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
 
 // ------------------------------------------------------------------ 常量
 
@@ -53,12 +54,14 @@ const MANIFEST_PATH = join(SCRIPT_DIR, 'manifest.json');
 const REPORT_PATH = join(REPO_ROOT, 'docs', 'repo-split', 'cross-repo-report.md');
 const GOLDEN_COMPARE = join(REPO_ROOT, 'tests', 'golden-frames', 'compare.mjs');
 
-const TMP_ROOT = join(tmpdir(), 'stratix-cross-repo-check');
+const TMP_ROOT = join(REPO_ROOT, 'tmp', 'stratix-cross-repo-check');
 const PKG_DIR = join(TMP_ROOT, 'packages');
+const CONTRACTS_PACKAGE_DIR = join(REPO_ROOT, 'packages', 'contracts');
+const CONTRACTS_PACKAGE_JSON = JSON.parse(readFileSync(join(CONTRACTS_PACKAGE_DIR, 'package.json'), 'utf8'));
 const CONTRACTS_SRC = join(PKG_DIR, 'stratix-contracts');
-const CONTRACTS_BUILD = join(PKG_DIR, 'stratix-contracts-build');
-const CONTRACTS_NAME = '@stratix/contracts';
-const CONTRACTS_VERSION = '0.1.0';
+const CONTRACTS_BUILD = join(CONTRACTS_SRC, 'dist');
+const CONTRACTS_NAME = CONTRACTS_PACKAGE_JSON.name;
+const CONTRACTS_VERSION = CONTRACTS_PACKAGE_JSON.version;
 const CONTRACTS_TARBALL = join(PKG_DIR, `${CONTRACTS_NAME.replace('@', '').replace('/', '-')}-${CONTRACTS_VERSION}.tgz`);
 
 const OWNERSHIP_VALUES = ['contracts', 'server', 'stratix-world'];
@@ -287,9 +290,6 @@ function localDepsOf(relFilePath) {
 /** 模块说明符用的仓内子路径：剥掉 src/ 前缀与 .ts/.tsx 后缀（.vue/.json 保留 —— 那是真文件名）。 */
 const moduleSubPath = (relPath) => relPath.replace(/^src\//, '').replace(/\.(ts|tsx)$/, '');
 
-/** 契约包内的相对路径：src/ 前缀剥掉，其余层级原样保留。 */
-const contractSubPath = (relPath) => moduleSubPath(relPath);
-
 /**
  * 算某一仓的跨仓可达闭包（dev 回退树要装哪些文件）。
  * 走的是**改写前**的 import 图 —— 改写不改变图的结构。
@@ -349,7 +349,7 @@ function rewriteContent(content, fromRelPath, mode, repoOwnership) {
 
     if (targetOwner === 'contracts') {
       // 契约一律走发布包（file: 依赖装出来的那个）
-      edits.push({ start: position.start, end: position.end, text: `${CONTRACTS_NAME}/${contractSubPath(target)}` });
+      edits.push({ start: position.start, end: position.end, text: CONTRACTS_NAME });
       stats.contracts += 1;
       continue;
     }
@@ -383,103 +383,25 @@ function rewriteContent(content, fromRelPath, mode, repoOwnership) {
   return { content: out, stats };
 }
 
-/** 契约包内部：模块说明符改成包内相对路径（包内没有别名，只有相对路径）。 */
-function rewriteContractContent(content, fromRelPath) {
-  const positions = specifierPositions(content);
-  const edits = [];
-  for (const position of positions) {
-    const target = resolveSpecifier(fromRelPath, position.value);
-    if (!target || !ownershipOf.has(target)) continue;
-    if (ownershipOf.get(target) !== 'contracts') continue;
-    const targetSub = target.replace(/^src\//, '');
-    const fromDir = dirname(fromRelPath.replace(/^src\//, ''));
-    let rel = toPosix(relative(fromDir, targetSub));
-    if (!rel.startsWith('.')) rel = `./${rel}`;
-    edits.push({ start: position.start, end: position.end, text: rel });
-  }
-  if (edits.length === 0) return content;
-  let out = '';
-  let cursor = 0;
-  for (const edit of edits) {
-    out += content.slice(cursor, edit.start) + edit.text;
-    cursor = edit.end;
-  }
-  out += content.slice(cursor);
-  return out;
-}
-
 // ------------------------------------------------------------------ 契约包
 
-const CONTRACTS_PACKAGE_JSON = {
-  name: CONTRACTS_NAME,
-  version: CONTRACTS_VERSION,
-  description: 'Stratix 跨仓契约包（world-sync 协议 / 核心类型 / 总线小运行件 / 跨仓架构规则）',
-  main: 'index.js',
-  types: 'index.d.ts',
-  exports: {
-    '.': { types: './index.d.ts', require: './index.js', default: './index.js' },
-    './*': { types: './*.d.ts', require: './*.js', default: './*.js' },
-  },
-  files: ['index.js', 'index.d.ts', 'core', 'stratix-gateway', 'architecture'],
-  peerDependencies: {
-    mitt: '^3.0.1',
-    '@stratix/task-engine': '0.1.0',
-  },
-  peerDependenciesMeta: {
-    mitt: { optional: true },
-    '@stratix/task-engine': { optional: true },
-  },
-};
-
-/** 契约包源码：manifest 的 contracts 归属文件（内部 import 改成包内相对路径）+ 一个桶文件。 */
-function buildContractsSource() {
-  rmSync(CONTRACTS_SRC, { recursive: true, force: true });
-  mkdirSync(CONTRACTS_SRC, { recursive: true });
-  const files = manifest.files.filter((entry) => entry.ownership === 'contracts');
-  for (const entry of files) {
-    const source = readFileSync(join(REPO_ROOT, entry.path), 'utf8');
-    const rewritten = rewriteContractContent(source, entry.path);
-    const dest = join(CONTRACTS_SRC, entry.path.replace(/^src\//, ''));
-    mkdirSync(dirname(dest), { recursive: true });
-    writeFileSync(dest, rewritten, 'utf8');
-  }
-  // 桶文件：把三个契约面汇成一个入口（类型与常量都是纯的，无副作用）
-  writeFileSync(join(CONTRACTS_SRC, 'index.ts'), [
-    '/**',
-    ' * 契约包入口：世界层 / HUD 层与服务端共享的纯契约面。',
-    ' * 子路径导出（core/types、core/bus、stratix-gateway/api/websocket/world-sync/protocol）',
-    ' * 是两仓实际消费的入口；本文件只是把它们汇成一个根入口，方便工具链解析。',
-    ' */',
-    "export * from './core/types';",
-    "export * from './core/bus';",
-    "export * from './stratix-gateway/api/websocket/world-sync/protocol';",
-    '',
-  ].join('\n'), 'utf8');
-  return files;
+/** 干净物化真实包；仓内构建产物与依赖目录绝不进入 tarball 输入。 */
+function copyPackageSource(sourceDir, destDir) {
+  rmSync(destDir, { recursive: true, force: true });
+  cpSync(sourceDir, destDir, {
+    recursive: true,
+    filter: (source) => {
+      const rel = relative(sourceDir, source);
+      if (!rel) return true;
+      const first = rel.split(sep)[0];
+      return first !== 'node_modules' && first !== 'dist';
+    },
+  });
 }
 
-/** 契约包的编译配置（产物是发布物形态：.js + .d.ts，不带 .ts 源码）。 */
-function contractsTsconfig() {
-  return {
-    compilerOptions: {
-      target: 'ES2020',
-      module: 'CommonJS',
-      lib: ['ES2020', 'DOM'],
-      strict: true,
-      noImplicitAny: true,
-      strictNullChecks: true,
-      declaration: true,
-      esModuleInterop: true,
-      skipLibCheck: true,
-      moduleResolution: 'node',
-      resolveJsonModule: true,
-      types: ['node'],
-      rootDir: CONTRACTS_SRC,
-      outDir: CONTRACTS_BUILD,
-    },
-    include: [`${CONTRACTS_SRC}/**/*.ts`],
-    exclude: [`${CONTRACTS_SRC}/**/__tests__/**`],
-  };
+function stageContractsSource() {
+  copyPackageSource(CONTRACTS_PACKAGE_DIR, CONTRACTS_SRC);
+  copyPackageSource(join(REPO_ROOT, 'packages', 'task-engine'), join(PKG_DIR, 'task-engine'));
 }
 
 // ------------------------------------------------------------------ 仓脚手架
@@ -602,7 +524,7 @@ async function main() {
   const gitHead = run('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT });
   const head = gitHead.stdout.trim();
 
-  log(`跨仓剧本（M0-5）：模拟两仓布局全量验证`);
+  log(`跨仓剧本（M1-b）：真实 contracts tarball 双消费者烟测`);
   log(`  仓根：${REPO_ROOT}`);
   log(`  基点：${head}`);
   log(`  临时目录：${TMP_ROOT}`);
@@ -630,7 +552,7 @@ async function main() {
 
   // ---- S1b 临时目录磁盘余量预检
   await step('s1b', '预检临时目录磁盘余量（装依赖需要 ~0.7G）', 'df -Pk <tmpdir>', async () => {
-    const df = run('df', ['-Pk', tmpdir()]);
+    const df = run('df', ['-Pk', TMP_ROOT]);
     if (df.code !== 0) return `df 读不到（跳过预检）：${excerpt(df.stdout + df.stderr, 2)}`;
     const lines = df.stdout.split('\n').filter((l) => l.trim().length > 0);
     // df -Pk 的列：文件系统 块数 已用 可用 已用% 挂载点 —— 「可用」是第 4 列，不是最后一列
@@ -641,7 +563,7 @@ async function main() {
     if (availableGb < 1.5) {
       throw fail(`临时目录可用空间只剩 ${availableGb.toFixed(2)}G（装一套 node_modules 需要 ~0.7G）——先清 /tmp 再跑，别硬扛`);
     }
-    return `${tmpdir()} 可用 ${availableGb.toFixed(2)}G（预检阈值 1.5G）`;
+    return `${TMP_ROOT} 所在文件系统可用 ${availableGb.toFixed(2)}G（预检阈值 1.5G）`;
   });
 
   // ---- S2 两仓切片 + dev 回退树
@@ -712,6 +634,8 @@ async function main() {
   const installResults = {};
   const jestResults = {};
   let contractsTarballSize = 0;
+  let contractsTarballSha256 = '';
+  let contractsTestResults = '';
 
   const npmCiWithProbe = (repoDir, label) => {
     const probes = [
@@ -754,46 +678,63 @@ async function main() {
     return excerpt(ci.stdout + ci.stderr, 3);
   });
 
-  // ---- S5 契约包源码 + 编译 + npm pack
-  await step('s5', '构造契约包并 npm pack 产出 tarball（发布物路径的起点）', 'npm pack（契约包目录）', () => {
-    const files = buildContractsSource();
-    writeFileSync(join(CONTRACTS_SRC, 'tsconfig.build.json'), `${JSON.stringify(contractsTsconfig(), null, 2)}\n`, 'utf8');
-    // 编译需要类型依赖：把 node_modules 借给契约包目录（server 仓那份，见 s4-server）
+  // ---- S5 真实契约包源码 + 编译 + npm pack
+  await step('s5', '构建真实 @stratix/contracts 并 npm pack 产出 tarball', 'npm run build && npm pack --pack-destination <tmp>/packages（packages/contracts 干净副本）', () => {
+    stageContractsSource();
     const serverNodeModules = join(TMP_ROOT, 'server', 'node_modules');
     if (!existsSync(serverNodeModules)) throw fail('契约包编译前需要 server 仓的 node_modules');
+    const taskEngineBuild = run('npm', ['run', 'build'], { cwd: join(TMP_ROOT, 'server', 'packages', 'task-engine') });
+    if (taskEngineBuild.code !== 0) {
+      throw fail(`task-engine 前置构建失败：\n${excerpt(taskEngineBuild.stdout + taskEngineBuild.stderr, 20)}`);
+    }
     const link = join(CONTRACTS_SRC, 'node_modules');
     rmSync(link, { recursive: true, force: true });
     symlinkSync(serverNodeModules, link, 'dir');
-    const tsc = join(serverNodeModules, 'typescript', 'bin', 'tsc');
-    const build = run(process.execPath, [tsc, '-p', join(CONTRACTS_SRC, 'tsconfig.build.json')], { cwd: CONTRACTS_SRC });
+    const build = run('npm', ['run', 'build'], { cwd: CONTRACTS_SRC });
     if (build.code !== 0) {
-      throw fail(`契约包编译失败：\n${excerpt(build.stdout + build.stderr, 20)}`);
-    }
-    // 编译产物目录里补上 package.json（npm pack 的输入）
-    writeFileSync(join(CONTRACTS_BUILD, 'package.json'), `${JSON.stringify(CONTRACTS_PACKAGE_JSON, null, 2)}\n`, 'utf8');
-    // 契约自带的测试文件随包发布（manifest C1/C3 把它们判给契约包）
-    for (const entry of files) {
-      if (!entry.path.includes('__tests__/')) continue;
-      const dest = join(CONTRACTS_BUILD, entry.path.replace(/^src\//, ''));
-      mkdirSync(dirname(dest), { recursive: true });
-      writeFileSync(dest, rewriteContractContent(readFileSync(join(REPO_ROOT, entry.path), 'utf8'), entry.path), 'utf8');
+      throw fail(`真实契约包构建失败：\n${excerpt(build.stdout + build.stderr, 20)}`);
     }
     rmSync(CONTRACTS_TARBALL, { force: true });
-    const packed = run('npm', ['pack', '--pack-destination', PKG_DIR], { cwd: CONTRACTS_BUILD });
+    const packed = run('npm', ['pack', '--pack-destination', PKG_DIR], { cwd: CONTRACTS_SRC });
     if (packed.code !== 0) throw fail(`npm pack 失败：\n${excerpt(packed.stdout + packed.stderr, 20)}`);
     const produced = readdirSync(PKG_DIR).filter((name) => name.endsWith('.tgz'));
     if (produced.length !== 1) throw fail(`npm pack 的产物不符合预期：${produced.join(', ')}`);
     const tarball = join(PKG_DIR, produced[0]);
     if (tarball !== CONTRACTS_TARBALL) renameSyncSafe(tarball, CONTRACTS_TARBALL);
     contractsTarballSize = lstatSync(CONTRACTS_TARBALL).size;
+    contractsTarballSha256 = createHash('sha256').update(readFileSync(CONTRACTS_TARBALL)).digest('hex');
     const listing = run('tar', ['-tzf', CONTRACTS_TARBALL]);
-    const entries = listing.code === 0 ? listing.stdout.split('\n').filter((l) => l.length > 0) : [];
+    if (listing.code !== 0) throw fail(`tarball 内容读取失败：\n${excerpt(listing.stdout + listing.stderr, 10)}`);
+    const entries = listing.stdout.split('\n').filter((l) => l.length > 0);
+    const requiredEntries = [
+      'package/package.json',
+      'package/dist/cjs/index.js',
+      'package/dist/cjs/index.d.ts',
+      'package/dist/esm/index.js',
+      'package/dist/esm/package.json',
+    ];
+    const missing = requiredEntries.filter((entry) => !entries.includes(entry));
+    if (missing.length > 0) throw fail(`tarball 缺少发布必需条目：${missing.join(', ')}`);
+    if (entries.some((entry) => entry.startsWith('package/src/') || entry.startsWith('package/tests/'))) {
+      throw fail('tarball 不应携带 src/ 或 tests/');
+    }
     return [
-      `契约包源文件 ${files.length} 个（manifest 的 contracts 归属）`,
-      `编译产物：${toPosix(relative(TMP_ROOT, CONTRACTS_BUILD))}（tsc → .js + .d.ts，发布物形态，不含 .ts 源码）`,
+      '输入：真实 packages/contracts（干净副本，不使用 manifest 临时拼包）',
+      `编译产物：${toPosix(relative(TMP_ROOT, CONTRACTS_BUILD))}（CJS + ESM，含 .d.ts）`,
       `npm pack → ${toPosix(relative(TMP_ROOT, CONTRACTS_TARBALL))}（${contractsTarballSize} 字节，${entries.length} 个条目）`,
-      `tarball 内容：${entries.slice(0, 12).join(', ')}${entries.length > 12 ? ' …' : ''}`,
+      `tarball sha256=${contractsTarballSha256}`,
+      `必需条目断言通过：${requiredEntries.join(', ')}`,
     ].join('\n');
+  });
+
+  await step('s5b', '真实契约包：类型检查与包内类型测试', 'npm run typecheck && npm test -- --maxWorkers=1（packages/contracts 干净副本）', () => {
+    const typecheck = run('npm', ['run', 'typecheck'], { cwd: CONTRACTS_SRC });
+    if (typecheck.code !== 0) throw fail(`契约包类型检查失败：\n${excerpt(typecheck.stdout + typecheck.stderr, 25)}`);
+    const tested = run('npm', ['test', '--', '--maxWorkers=1'], { cwd: CONTRACTS_SRC, timeout: 600_000 });
+    const output = tested.stdout + tested.stderr;
+    if (tested.code !== 0) throw fail(`契约包测试失败：\n${excerpt(output, 30)}`);
+    contractsTestResults = output.split('\n').filter((line) => /^(Test Suites|Tests|Snapshots|Time):/.test(line.trim())).join('\n');
+    return `typecheck 退出码 0（CJS + ESM + tests）\n${contractsTestResults}`;
   });
 
   // ---- S6/S7/S8 server 仓：file: 依赖消费 + typecheck + 抽样 jest
@@ -804,12 +745,7 @@ async function main() {
     return evidence.text;
   });
 
-  await step('s7-server', 'server 仓：typecheck（tsc --noEmit，含 dev 回退树）', 'node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit', async () => {
-    const repoDir = join(TMP_ROOT, 'server');
-    const tsc = run(process.execPath, [join(repoDir, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', 'tsconfig.json', '--noEmit'], { cwd: repoDir });
-    if (tsc.code !== 0) throw fail(`typecheck 失败（退出码 ${tsc.code}）：\n${excerpt(tsc.stdout + tsc.stderr, 25)}`);
-    return 'tsc --noEmit 退出码 0（无输出即无诊断）';
-  });
+  await step('s7-server', 'server 仓：tarball 类型解析探针 + 全量生产代码 typecheck', 'tsc -p tsconfig.contract-probe.json --traceResolution && tsc -p tsconfig.json --noEmit', async () => runRepoTypecheck(join(TMP_ROOT, 'server')));
 
   await step('s8-server', 'server 仓：抽样核心 jest 套件', `jest ${SAMPLES.server.map((s) => s.path).join(' ')}`, async () => {
     const summary = runSampleJest(join(TMP_ROOT, 'server'), SAMPLES.server);
@@ -837,12 +773,25 @@ async function main() {
     return evidence.text;
   });
 
-  await step('s12-world', 'World 仓：typecheck（tsc --noEmit，含 dev 回退树）', 'node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit', async () => {
-    const repoDir = join(TMP_ROOT, 'stratix-world');
-    const tsc = run(process.execPath, [join(repoDir, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', 'tsconfig.json', '--noEmit'], { cwd: repoDir });
-    if (tsc.code !== 0) throw fail(`typecheck 失败（退出码 ${tsc.code}）：\n${excerpt(tsc.stdout + tsc.stderr, 25)}`);
-    return 'tsc --noEmit 退出码 0（无输出即无诊断）';
+  await step('s11b', '双消费者 lockfile 指向同一 tarball 且 integrity 一致', '比较 server 与 World 的 package.json / package-lock.json', () => {
+    const server = installResults.server;
+    const world = installResults.world;
+    if (!server || !world) throw fail('双消费者安装证据不完整');
+    if (server.fileSpec !== world.fileSpec || server.resolved !== world.resolved) {
+      throw fail(`两仓 file: 解析不一致：server=${server.resolved}；World=${world.resolved}`);
+    }
+    if (!server.integrity || server.integrity !== world.integrity) {
+      throw fail(`两仓 tarball integrity 不一致：server=${server.integrity}；World=${world.integrity}`);
+    }
+    return [
+      `两仓依赖：${server.fileSpec}`,
+      `两仓 lockfile resolved：${server.resolved}`,
+      `两仓 lockfile integrity：${server.integrity}`,
+      `tarball sha256：${contractsTarballSha256}`,
+    ].join('\n');
   });
+
+  await step('s12-world', 'World 仓：tarball 类型解析探针 + 全量生产代码 typecheck', 'tsc -p tsconfig.contract-probe.json --traceResolution && tsc -p tsconfig.json --noEmit', async () => runRepoTypecheck(join(TMP_ROOT, 'stratix-world')));
 
   await step('s13-world', 'World 仓：抽样核心 jest 套件', `jest ${SAMPLES.world.map((s) => s.path).join(' ')}`, async () => {
     const summary = runSampleJest(join(TMP_ROOT, 'stratix-world'), SAMPLES.world);
@@ -859,13 +808,14 @@ async function main() {
     return excerpt(output, 4, (line) => /差异像素|总判定|合计/.test(line));
   });
 
-  return { startedAt, head, manifestInfo, layoutStats, contractsTarballSize, installResults, jestResults };
+  return { startedAt, head, manifestInfo, layoutStats, contractsTarballSize, contractsTarballSha256, contractsTestResults, installResults, jestResults };
 }
 
 /** 把 file: 契约依赖装进某仓（写 package.json → npm install → 核对安装产物）。 */
 function installContracts(repoDir) {
   const pkg = JSON.parse(readFileSync(join(repoDir, 'package.json'), 'utf8'));
-  pkg.dependencies[CONTRACTS_NAME] = `file:${toPosix(relative(repoDir, CONTRACTS_TARBALL))}`;
+  const fileSpec = `file:${toPosix(relative(repoDir, CONTRACTS_TARBALL))}`;
+  pkg.dependencies[CONTRACTS_NAME] = fileSpec;
   writeFileSync(join(repoDir, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`, 'utf8');
   let install = run('npm', ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: repoDir });
   if (install.code !== 0) {
@@ -879,15 +829,67 @@ function installContracts(repoDir) {
   const installed = join(repoDir, 'node_modules', CONTRACTS_NAME);
   if (!existsSync(installed)) throw fail(`契约包没被装进 node_modules：${installed}`);
   const installedPkg = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'));
+  if (installedPkg.name !== CONTRACTS_NAME || installedPkg.version !== CONTRACTS_VERSION) {
+    throw fail(`安装产物身份不符：${installedPkg.name}@${installedPkg.version}`);
+  }
+  for (const required of ['dist/cjs/index.js', 'dist/cjs/index.d.ts', 'dist/esm/index.js']) {
+    if (!existsSync(join(installed, required))) throw fail(`安装产物缺少 ${required}`);
+  }
+  const lock = JSON.parse(readFileSync(join(repoDir, 'package-lock.json'), 'utf8'));
+  const lockEntry = lock.packages?.[`node_modules/${CONTRACTS_NAME}`];
+  if (!lockEntry || lockEntry.resolved !== fileSpec) {
+    throw fail(`lockfile 未解析到同一 tarball：${JSON.stringify(lockEntry)}`);
+  }
   const tree = readdirSync(installed);
   return {
     installedPkg,
     tree,
+    fileSpec,
+    resolved: lockEntry.resolved,
+    integrity: lockEntry.integrity ?? '',
     text: [
       excerpt(install.stdout + install.stderr, 2),
       `node_modules/${CONTRACTS_NAME}：${installedPkg.name}@${installedPkg.version}（${tree.join(', ')}）`,
+      `lockfile resolved=${lockEntry.resolved}；integrity=${lockEntry.integrity ?? '（缺失）'}`,
     ].join('\n'),
   };
+}
+
+/** 独立探针排除仓内 paths 干扰，再跑该仓完整生产代码类型门禁。 */
+function runRepoTypecheck(repoDir) {
+  writeFileSync(join(repoDir, 'contracts-pack-probe.ts'), [
+    "import { encodeMessage, MAX_SELECTION_SIZE, WORLD_SYNC_PROTOCOL_VERSION, type MissionPriority, type TaskResultService, type WorldSyncMessage } from '@stratix/contracts';",
+    'const priority: MissionPriority | undefined = undefined;',
+    "const service: Pick<TaskResultService, 'get'> = { get: async () => null };",
+    "const message: WorldSyncMessage = { type: 'hello', protocolVersion: WORLD_SYNC_PROTOCOL_VERSION, clientId: 'pack-probe' };",
+    'const encoded = encodeMessage(message);',
+    'void [encoded, MAX_SELECTION_SIZE, priority, service];',
+    '',
+  ].join('\n'), 'utf8');
+  const probeConfig = {
+    compilerOptions: {
+      target: 'ES2020',
+      module: 'CommonJS',
+      moduleResolution: 'node',
+      lib: ['ES2020', 'DOM'],
+      strict: true,
+      noEmit: true,
+      esModuleInterop: true,
+      skipLibCheck: true,
+      types: [],
+    },
+    include: ['contracts-pack-probe.ts'],
+  };
+  writeFileSync(join(repoDir, 'tsconfig.contract-probe.json'), `${JSON.stringify(probeConfig, null, 2)}\n`, 'utf8');
+  const tscBin = join(repoDir, 'node_modules', 'typescript', 'bin', 'tsc');
+  const probe = run(process.execPath, [tscBin, '-p', 'tsconfig.contract-probe.json', '--traceResolution', '--pretty', 'false'], { cwd: repoDir });
+  if (probe.code !== 0) throw fail(`tarball 类型解析探针失败（退出码 ${probe.code}）：\n${excerpt(probe.stdout + probe.stderr, 25)}`);
+  const expected = `node_modules/${CONTRACTS_NAME}/dist/cjs/index.d.ts`;
+  const resolvedLine = probe.stdout.split('\n').find((line) => line.includes(`Module name '${CONTRACTS_NAME}' was successfully resolved to`) && line.includes(expected));
+  if (!resolvedLine) throw fail(`traceResolution 未证明 ${CONTRACTS_NAME} 命中 ${expected}`);
+  const tsc = run(process.execPath, [tscBin, '-p', 'tsconfig.json', '--noEmit'], { cwd: repoDir });
+  if (tsc.code !== 0) throw fail(`typecheck 失败（退出码 ${tsc.code}）：\n${excerpt(tsc.stdout + tsc.stderr, 25)}`);
+  return `${resolvedLine.trim()}\ntsc --noEmit 退出码 0（无输出即无诊断）`;
 }
 
 /** 跑一仓的抽样 jest，返回摘要行。 */
@@ -918,15 +920,15 @@ function renameSyncSafe(from, to) {
 // ------------------------------------------------------------------ 报告
 
 function buildReport(context) {
-  const { startedAt, head, manifestInfo, layoutStats, contractsTarballSize, installResults, jestResults } = context;
+  const { startedAt, head, manifestInfo, layoutStats, contractsTarballSize, contractsTarballSha256, contractsTestResults, installResults, jestResults } = context;
   const totalMs = steps.reduce((sum, s) => sum + s.durationMs, 0);
   const failed = steps.find((s) => s.status === 'fail');
   const verdict = failed ? 'FAIL' : 'PASS';
 
   const lines = [];
-  lines.push('# 跨仓剧本验证报告：模拟两仓布局（M0-5）');
+  lines.push('# 跨仓剧本验证报告：contracts tarball 双消费者烟测（M1-b）');
   lines.push('');
-  lines.push('> 生成者：`scripts/repo-split/cross-repo-check.mjs`（M0-5 跨仓剧本，M0 出口标准）');
+  lines.push('> 生成者：`scripts/repo-split/cross-repo-check.mjs`（真实 packages/contracts 发布物路径）');
   lines.push(`> 基点：\`${head}\`（派单钉死的起点 = 派单时刻 origin/master HEAD）`);
   lines.push(`> 本次运行：${startedAt.toISOString()}　总耗时：${(totalMs / 1000).toFixed(1)}s`);
   lines.push(`> 判定：**${verdict}**${failed ? `（失败步骤：${failed.id} ${failed.title}）` : '（全部步骤通过）'}`);
@@ -939,8 +941,9 @@ function buildReport(context) {
   lines.push('```text');
   lines.push(`${TMP_ROOT}/`);
   lines.push('├── packages/');
-  lines.push('│   ├── stratix-contracts/            契约包源码（manifest 的 contracts 归属文件）');
-  lines.push('│   ├── stratix-contracts-build/      契约包编译产物（tsc → .js + .d.ts）');
+  lines.push('│   ├── stratix-contracts/            真实 packages/contracts 干净副本');
+  lines.push('│   ├── stratix-contracts/dist/       契约包编译产物（CJS + ESM + .d.ts）');
+  lines.push('│   ├── task-engine/                  包内 Jest 的 task-engine 源码解析落点');
   lines.push(`│   └── ${toPosix(relative(TMP_ROOT, CONTRACTS_TARBALL))}   npm pack 产出的 tarball`);
   lines.push('├── server/                          server 仓（manifest 的 server 归属切片）');
   lines.push('│   ├── src/                         本仓源码（跨仓 import 已改写成 @fallback/*）');
@@ -955,15 +958,16 @@ function buildReport(context) {
   lines.push('契约消费路径（**发布物，不是源码目录**）：');
   lines.push('');
   lines.push('```text');
-  lines.push('manifest 的 contracts 归属文件');
-  lines.push('  → tsc 编译（.js + .d.ts，发布物形态）');
+  lines.push('真实 packages/contracts（M1-a 包）');
+  lines.push('  → npm run build / typecheck / test');
   lines.push(`  → npm pack → ${toPosix(relative(TMP_ROOT, CONTRACTS_TARBALL))}`);
-  lines.push('  → 两仓 package.json 里的 "file:../packages/stratix-contracts-0.1.0.tgz"');
+  lines.push('  → 两仓 package.json 里的同一个 "file:../packages/stratix-contracts-0.1.0.tgz"');
   lines.push('  → npm install（离线）→ node_modules/@stratix/contracts/');
-  lines.push('  → 两仓源码 import "@stratix/contracts/<子路径>" 命中该安装产物');
+  lines.push('  → 两仓独立探针 import "@stratix/contracts" 命中 dist/cjs/index.d.ts');
   lines.push('```');
   lines.push('');
-  lines.push(`tarball 大小：${contractsTarballSize} 字节。`);
+  lines.push(`tarball 大小：${contractsTarballSize} 字节；sha256：\`${contractsTarballSha256}\`。`);
+  lines.push(`真实包类型测试：${contractsTestResults || '（未跑到该步）'}`);
   for (const repo of REPOS) {
     const installed = installResults?.[repo.id];
     if (!installed) continue;
@@ -1041,7 +1045,7 @@ function buildReport(context) {
 
   lines.push('## 6. 幂等性');
   lines.push('');
-  lines.push('- 临时目录固定复用 `os.tmpdir()/stratix-cross-repo-check`，每次运行**先清空再建**，跑完（成功时）删除 ⇒ 重复执行不残留。');
+  lines.push('- 临时目录固定复用工作树已忽略的 `tmp/stratix-cross-repo-check`，每次运行**先清空再建**，跑完（成功时）删除 ⇒ 重复执行不残留。');
   lines.push('- 本报告每次运行**整体覆盖重写**（不追加），因此两次连跑后仓库里只有一份报告。');
   lines.push(`- 与上次运行的结构一致性：${previousSummary ? (sameStructure(previousSummary, steps) ? '✅ 与上次运行结构一致（步骤与判定相同）' : '⚠️ 与上次运行结构不同（见 §7）') : '（本次是首跑，无上次记录可比）'}`);
   lines.push('');
@@ -1052,8 +1056,8 @@ function buildReport(context) {
   lines.push('2. **金帧对比是基线自比**：`compare.mjs` 零差异验证的是「基线产物自身可比且判定一致」。');
   lines.push('   World 仓的像素来源（src/hud、src/world）在模拟布局里是逐字节拷贝，理论上重采应一致；但重采需要 Chromium + vite + 夹具服务，');
   lines.push('   不在本剧本范围内（见 tests/golden-frames/README.md 的前置条件）—— 真拆仓后必须补一次「从 World 仓重采 + 与基线比对」。');
-  lines.push('3. **契约包自带测试未执行**：manifest 把 `architecture/__tests__/*` 与 `core/__tests__/project-ports.test.ts` 判给契约包（C1/C3），');
-  lines.push('   它们随包发布，但断言依赖完整仓树（law-scanner 扫全仓 src/），在拆仓后的仓形态下需改成按包扫描 —— 属 M0 后的契约 CI 改造项，本剧本如实标注不执行。');
+  lines.push('3. **manifest 是 M0 布局快照**：真实包边界以 `packages/contracts/package.json` 与 `src/index.ts` 为准；');
+  lines.push('   M0 manifest 中旧 contracts 归属仍用于切片模拟，不再用于拼装发布物。包内 CJS / ESM / tests 类型检查与 Jest 已实际执行。');
   lines.push('4. **jest 是抽样**：只覆盖每个仓的核心域套件，全量回归仍是 M0 之后的事。');
   lines.push('5. **依赖安装**：两仓的第三方依赖先走 `npm ci --offline`（命中本机 npm 缓存，最快也最可控）；缓存冷（ENOTCACHED）时自动回落 `npm ci --prefer-offline` 走网络补齐，两次都不成则早失败并保留现场。');
   lines.push('');
@@ -1116,7 +1120,7 @@ if (context) {
   // 失败也要留下报告：现场与卡点写清楚，便于返修
   const failed = steps.find((s) => s.status === 'fail');
   const lines = [
-    '# 跨仓剧本验证报告：模拟两仓布局（M0-5）',
+    '# 跨仓剧本验证报告：contracts tarball 双消费者烟测（M1-b）',
     '',
     '> 本次运行**失败**，下面是卡点与现场。',
     '',

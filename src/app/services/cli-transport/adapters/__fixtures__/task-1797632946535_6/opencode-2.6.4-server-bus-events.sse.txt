@@ -1,0 +1,43 @@
+data: {"id":"evt_28b48983d001o399O8aM54o7bB","type":"server.connected","data":{"stream":"8ad34f4e-4d0b-43ce-ac68-3868eb4bf7bf"}}
+
+: heartbeat
+
+data: {"id":"evt_28b48a87c001MH1cfm3g1hRfEu","created":1797633124476,"type":"project.updated","location":{"directory":"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797632946535_6/worktree"},"data":{"id":"e583ef38da06cc3109d1d79ea359c98ed6736c57","canonical":"/home/hotjp/Work/stratix","vcs":"git","time":{"created":1797633018359,"updated":1797633018359,"active":1797633124475},"sandboxes":[]}}
+
+data: {"id":"evt_28b48a8a0001y29rzBJwHUqp7I","created":1797633124512,"type":"session.created","location":{"directory":"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797632946535_6/worktree"},"data":{"sessionID":"ses_d74b7576bffeBw6CwGiYpFdRwc","slug":"happy-otter","version":"2.6.4","projectID":"e583ef38da06cc3109d1d79ea359c98ed6736c57","location":{"directory":"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797632946535_6/worktree"},"subpath":""},"durable":{"aggregateID":"ses_d74b7576bffeBw6CwGiYpFdRwc","seq":0,"version":1}}
+
+data: {"id":"evt_28b48aa09001HityDaS2zpYL23","created":1797633124874,"type":"integration.updated","location":{"directory":"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797632946535_6/worktree"},"data":{}}
+
+data: {"id":"evt_28b48aa10001D8eOJ51d69gcXa","created":1797633124880,"type":"provider.updated","location":{"directory":"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797632946535_6/worktree"},"data":{}}
+
+data: {"id":"evt_28b48aa230017ZowRk1q4hFFuA","created":1797633124899,"type":"model.updated","location":{"directory":"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797632946535_6/worktree"},"data":{}}
+
+data: {"id":"evt_28b48aa3e001vQ2acUISL9vlQE","created":1797633124926,"type":"vcs.branch.updated","location":{"directory":"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797632946535_6/worktree"},"data":{"branch":"stratix/task_1797632946535_6"}}
+
+data: {"id":"evt_28b48aa3f001QpaoAWz891gAyF","created":1797633124927,"type":"agent.updated","location":{"directory":"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797632946535_6/worktree"},"data":{}}
+
+data: {"id":"evt_28b48aa3f002o3Qvk0lU1A774b","created":1797633124928,"type":"command.updated","location":{"directory":"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797632946535_6/worktree"},"data":{}}
+
+data: {"id":"evt_28b48aa40001C24feDzIwK5hmO","created":1797633124928,"type":"skill.updated","location":{"directory":"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797632946535_6/worktree"},"data":{}}
+
+data: {"id":"evt_28b48aa5b001XNJAeUlHgYBk26","created":1797633124955,"type":"artifact.updated","location":{"directory":"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797632946535_6/worktree"},"data":{}}
+
+data: {"id":"evt_28b48aa5d001DDJ9AEFPwWgwZf","created":1797633124957,"type":"websearch.updated","location":{"directory":"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797632946535_6/worktree"},"data":{}}
+
+data: {"id":"evt_28b48aa5d003n4WNGpHRzsRgXf","created":1797633124957,"type":"reference.updated","location":{"directory":"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797632946535_6/worktree"},"data":{}}
+
+data: {"id":"evt_28b48aa6f001CSyG459lxPR7l6","created":1797633124975,"type":"plugin.updated","location":{"directory":"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797632946535_6/worktree"},"data":{}}
+
+data: {"id":"evt_28b48aa72001NfjNXFPPWmGxL5","created":1797633124978,"type":"session.inbox.enqueued","location":{"directory":"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797632946535_6/worktree"},"data":{"inboxID":"msg_28b48a8a80017dz59AOxbEjXjQ","sessionID":"ses_d74b7576bffeBw6CwGiYpFdRwc","item":{"type":"user","payload":{"text":"Reply with exactly: PONG-1797632946535_6","files":[]},"delivery":"steer"}},"durable":{"aggregateID":"ses_d74b7576bffeBw6CwGiYpFdRwc","seq":1,"version":1}}
+
+data: {"id":"evt_28b48aa77001kl64KC4F0KJP9h","created":1797633124983,"type":"session.execution.started","data":{"sessionID":"ses_d74b7576bffeBw6CwGiYpFdRwc"},"durable":{"aggregateID":"ses_d74b7576bffeBw6CwGiYpFdRwc","seq":2,"version":1}}
+
+data: {"id":"evt_28b48aa81001j2pVtGYWXkoFLE","created":1797633124994,"metadata":{"instructions":{"initial":true}},"type":"session.instructions.updated","location":{"directory":"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797632946535_6/worktree"},"data":{"sessionID":"ses_d74b7576bffeBw6CwGiYpFdRwc","delta":{"core/codemode":"ec0ed8957d849224e1b99dcc49a594274cb6caa2343bbcfa384aa226611d7d56","core/skill-guidance":"50308cb906a1cb2431f33f01997af8551ad4ea7ff4c6b78b99e96507422e1c03","core/instructions":"b59bba2fb6aecb834fd852b9496757dcaf473eaa1e9e858e003e51f0a52a994a","core/date":"c0c7392339595d43dc8696a217fd43eccfbfd6daf43491b821f292a9ef188730","core/environment":"ffd3e086c9fcbf8b30913ccdd1ac27ed092ed9f008d07d8a5c441ccb0e81f8fa","core/temp-dir":"3a0a0efde7ab27ba55d014a07be8b7f675f0dcdb1f496b23c70317e68bc8e83d"}},"durable":{"aggregateID":"ses_d74b7576bffeBw6CwGiYpFdRwc","seq":3,"version":2}}
+
+data: {"id":"evt_28b48aa84001niJ2eBb0jNVOH8","created":1797633124996,"type":"session.inbox.delivered","location":{"directory":"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797632946535_6/worktree"},"data":{"sessionID":"ses_d74b7576bffeBw6CwGiYpFdRwc","inboxID":"msg_28b48a8a80017dz59AOxbEjXjQ"},"durable":{"aggregateID":"ses_d74b7576bffeBw6CwGiYpFdRwc","seq":4,"version":1}}
+
+data: {"id":"evt_28b48aafb001Oj0xUeNcM9Xpff","created":1797633125115,"type":"session.step.started","location":{"directory":"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797632946535_6/worktree"},"data":{"sessionID":"ses_d74b7576bffeBw6CwGiYpFdRwc","agent":"build","model":{"id":"deepseek-flash","providerID":"deepseek"},"assistantMessageID":"msg_28b48aa9e001UetNG9UDqOhj17","started":1797633125029},"durable":{"aggregateID":"ses_d74b7576bffeBw6CwGiYpFdRwc","seq":5,"version":1}}
+
+data: {"id":"evt_28b48aafd0019GxLMHHV87HgFl","created":1797633125117,"type":"session.step.failed","location":{"directory":"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797632946535_6/worktree"},"data":{"sessionID":"ses_d74b7576bffeBw6CwGiYpFdRwc","assistantMessageID":"msg_28b48aa9e001UetNG9UDqOhj17","error":{"type":"provider.auth","message":"Authentication Fails, Your api key: ****tX2i is invalid (request_id: 10b07ce7-867e-4556-bcf6-f90186b22d45)","status":401,"response":{"body":"{\"error\":{\"message\":\"Authentication Fails, Your api key: ****tX2i is invalid (request_id: 10b07ce7-867e-4556-bcf6-f90186b22d45)\",\"type\":\"authentication_error\",\"param\":null,\"code\":\"authentication_error\"}}"}}},"durable":{"aggregateID":"ses_d74b7576bffeBw6CwGiYpFdRwc","seq":6,"version":1}}
+
+data: {"id":"evt_28b48ab00001Vb7bJ4fhWhedEm","created":1797633125120,"type":"session.execution.failed","data":{"sessionID":"ses_d74b7576bffeBw6CwGiYpFdRwc","error":{"type":"provider.auth","message":"Authentication Fails, Your api key: ****tX2i is invalid (request_id: 10b07ce7-867e-4556-bcf6-f90186b22d45)","status":401,"response":{"body":"{\"error\":{\"message\":\"Authentication Fails, Your api key: ****tX2i is invalid (request_id: 10b07ce7-867e-4556-bcf6-f90186b22d45)\",\"type\":\"authentication_error\",\"param\":null,\"code\":\"authentication_error\"}}"}}},"durable":{"aggregateID":"ses_d74b7576bffeBw6CwGiYpFdRwc","seq":7,"version":1}}

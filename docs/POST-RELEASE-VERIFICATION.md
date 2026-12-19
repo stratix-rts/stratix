@@ -10,7 +10,7 @@
    npm run start:verified
    ```
 
-   它依次执行：① `npm run build:task-engine`（构建 workspace 包并写入 dist 指纹清单）→ ② `npm run verify:task-engine-dist`（stale 检查，非 fresh 即非零退出、不起服务）→ ③ **python 自测**（`node scripts/check-python-selftests.mjs`：scripts/tests/*.py 与 scripts/__tests__/*.py 全套件跑，直跑 + `python3 -m unittest` 模块两种形态；任一红即非零退出、不起服务）→ ④ 启动 `tsx src/stratix-gateway/index.ts`（stdio/信号透传，参数原样续接）。
+   它依次执行**七道门**：⓪ **node 版本对账**（运行时 `process.version` 必须满足根 `package.json` 的 `engines.node`，当前 `>=23.11.0 <24` 钉定 23.11.x；不符即拒启并给出期望范围与实际版本，留痕 `[start:verified] node 版本对账： vX.Y.Z ✓ engines`；`--version-check-only` 只跑这道门）→ ① `npm run build:task-engine`（构建 workspace 包并写入 dist 指纹清单）→ ② `npm run verify:task-engine-dist`（stale 检查，非 fresh 即非零退出、不起服务）→ ③ **python 自测**（`node scripts/check-python-selftests.mjs`：scripts/tests/*.py 与 scripts/__tests__/*.py 全套件跑，直跑 + `python3 -m unittest` 模块两种形态；任一红即非零退出、不起服务）→ ④ **网关 dist 新鲜度**（`src/stratix-gateway` ↔ `dist/stratix-gateway` 的 mtime 对账，排除 `*.test.ts` / `*.spec.ts`；源码比 dist 新即判 stale，先**自动重编一次** `npm run build:backend` 并复检，仍 stale 才拒启；连续 3 次 stale 拒启后熔断不再自动重编——防 systemd 重启循环反复 build 烧 CPU——改报手动修法「`npm run build:backend` + `systemctl --user restart stratix-autopilot`」，任一次门④绿即清零护栏）→ ⑤ **@stratix 软链族**（`node_modules/@stratix/<短名>` 必须在位；必需集合从 `packages/*/package.json` 的 `name` 推导，坏软链算缺失；缺失即拒启并逐条给 `ln -sfn` 修法）→ ⑥ **src 树产物守卫**（`node scripts/check-no-src-artifacts.mjs`：扫 `packages/*/src/` 与 `src/` 下的 `*.js` / `*.d.ts`；口径：`*.d.ts` 一律算产物，`*.js` 与同名 `.ts`/`.tsx` 并存或缺位即算产物，合法的手写声明/夹具在守卫脚本豁免清单显式列出；发现即非零退出并逐条点名文件路径，拒启）。七道门全绿后才 spawn gateway：**`node dist/stratix-gateway/index.js`**（stdio/信号透传，参数原样续接）。
 
    第 ③ 步的门禁细节、收编范围与报告位置见 [RELEASE-ACCEPTANCE.md](RELEASE-ACCEPTANCE.md)「python 自测门禁」一节。
    服务启动时解析一次完整 git HEAD；也可显式设置合法的 40 位 hex `STRATIX_GIT_COMMIT`。非法环境值或 git 读取失败都会令 `health.commit=null`，不会猜测。
@@ -98,7 +98,7 @@ node packages/task-engine/scripts/write-dist-manifest.mjs            # 只写清
 node packages/task-engine/scripts/write-dist-manifest.mjs --check --package-dir <其他包目录>
 ```
 
-两条命令都被 `npm run start:verified` 内含；任何绕过启动器、直接 `tsx src/stratix-gateway/index.ts` 的启动方式都可能复现事故形态 —— 核实门是最后一道闸，不是第一道。
+两条命令都被 `npm run start:verified` 内含；任何绕过启动器、直接 `node dist/stratix-gateway/index.js` 的启动方式都可能复现事故形态 —— 核实门是最后一道闸，不是第一道。
 
 ## python 自测门禁（task_1797440603134_10）
 
@@ -109,8 +109,8 @@ node packages/task-engine/scripts/write-dist-manifest.mjs --check --package-dir 
 
 - 收编 `scripts/tests/*.py` 与 `scripts/__tests__/*.py`；
 - 每个套件跑两种形态 —— 直跑 `python3 <文件>` 与模块 `python3 -m unittest <点号模块>`；
-- 任一适用形态红 / 超时 ⇒ 退出码非零 ⇒ **服务不起、发版挡住**；报告落 `reports/release-acceptance/python-selftests-<时间戳>.md` + `.json`。
+- 任一适用形态红 / 超时 ⇒ 退出码非零 ⇒ **服务不起、发版挡住**；报告落 `<STRATIX_DATA_DIR>/artifacts/release-acceptance/python-selftests-<时间戳>.md` + `.json`
+  （运行产物，不入 git；仓内旧路径 `reports/release-acceptance/` 只作兜底并被忽略 —— 手写文档落点见 [RELEASE-ACCEPTANCE.md §5](RELEASE-ACCEPTANCE.md#5-手写文档落点约定git-边界)）。
 
 **与构建指纹门禁同性质**：都是「发布前必须过的机器可判的门」，都不是「事后才知道」。
 门禁清单与排障口径见 [RELEASE-ACCEPTANCE.md](RELEASE-ACCEPTANCE.md)。
-

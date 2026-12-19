@@ -9,7 +9,7 @@ import { deriveGoalTitle, taskResultTiming } from '@stratix/task-engine';
 import type { CoreStore } from '../../core/store';
 import { taskQueueReasonOf, type TaskQueueReasonResult } from '../../core/task';
 import { isTerminalTaskStatus } from '../../core/task/machine';
-import { DEFAULT_INSTANCE_ID, type CharacterTask } from '../../core/types';
+import { DEFAULT_INSTANCE_ID, type CharacterTask, type TaskStatus } from '../../core/types';
 
 import type { AtlasCopilotService } from './atlas-copilot-service';
 import type { AtlasJointDebugService, AtlasJointDebugState, AtlasJointDebugStage } from './atlas-joint-debug-service';
@@ -47,6 +47,7 @@ import {
   type TaskResultVerification,
   type TaskWaitResult,
 } from './task-result';
+import { taskShellLedger } from './task-shell-ledger';
 import { readTaskWorkspaceRegistry, type TaskWorkspaceRegistryEntry } from './task-workspace-lifecycle-node';
 
 export interface NodeTaskResultServiceOptions {
@@ -287,13 +288,62 @@ function projectDeliveryAudit(
   };
 }
 
+/**
+ * 终态保真的相位裁决（@since task_1797645446676_17）——
+ *   「**库里已是终态、core 还停在活态**」时，**以库里的终态为准**。
+ *
+ * why 需要这一条（core 相位优先有个盲区）：
+ *   core 相位优先是既有口径（core 是世界态真相源），但它假设「core 一定收到了终态迁移」。
+ *   这个假设在两种形态下不成立：
+ *     ① 进程在**落库之后、回报 core 之前**死掉（收尾写到一半就没了）；
+ *     ② 对账通道已把行判死（`reconciled_after_restart` 那一族），core 那侧还没收到迁移。
+ *   这两种形态下 core 仍是 running ⇒ 看板卡与 agent list 会一直显示「进行中 / 执行中」——
+ *   **任务明明已经收尾，状态行却永远停在等待**（残留的孤儿进程让这个窗口更容易被拖到几十小时）。
+ *
+ * why 终态优先是安全的（不是"库永远对"）：
+ *   task-engine 的状态机**终态不可迁出**（`applyTaskAction`：终态一律 reject）⇒
+ *   库里已是终态 ⇒ 这条任务不会被重新拉起来 ⇒ core 的活态只可能是**陈旧**的，不是更新的。
+ *   反向（core 终态、库里还是活态）不在本裁决范围内 —— 那仍由 core 相位优先处理。
+ *
+ * 口径：
+ *   - 两边都是终态 ⇒ 取 core 的（core 更细：它知道失败分类与收尾时刻）；
+ *   - 库里终态 + core 活态 ⇒ 取库里的终态（终态保真）；
+ *   - 其余 ⇒ 取 core 的活态（既有口径逐字不变）。
+ */
+export function resolveEnvelopePhase(input: {
+  readonly persistedStatus: TaskStatus | null;
+  readonly coreStatus: TaskStatus;
+}): { readonly status: TaskStatus; readonly terminalFromPersisted: boolean } {
+  const persistedTerminal = input.persistedStatus !== null && isTerminalTaskStatus(input.persistedStatus);
+  const coreTerminal = isTerminalTaskStatus(input.coreStatus);
+  if (persistedTerminal && !coreTerminal) {
+    return { status: input.persistedStatus as TaskStatus, terminalFromPersisted: true };
+  }
+  return { status: input.coreStatus, terminalFromPersisted: false };
+}
+
 export function createNodeTaskResultService(options: NodeTaskResultServiceOptions): TaskResultService {
   const record = (taskId: string): TaskResultRecord | null => {
     const persisted = loadTaskById(options.db, taskId);
     const current = (options.store.getState().tasks ?? []).find((task) => task.id === taskId);
     if (!current) return persisted;
     // core 相位优先；SQLite 全文/成果物补充 core 的有界摘要。
-    return { ...persisted, ...fromCore(current), ...(persisted?.output ? { output: persisted.output } : {}) };
+    const merged: TaskResultRecord = {
+      ...persisted,
+      ...fromCore(current),
+      ...(persisted?.output ? { output: persisted.output } : {}),
+    };
+    // —— 终态保真（@since task_1797645446676_17）——
+    //   库里已是终态、core 还停在活态 ⇒ 以库里的终态为准（见 resolveEnvelopePhase 的口径）。
+    const phase = resolveEnvelopePhase({
+      persistedStatus: persisted?.status ?? null,
+      coreStatus: current.status,
+    });
+    return {
+      ...merged,
+      status: phase.status,
+      endedAt: phase.terminalFromPersisted ? persisted?.endedAt ?? merged.endedAt : merged.endedAt,
+    };
   };
 
   const context = async (taskId: string): Promise<{
@@ -403,6 +453,10 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
     const referenceFiles = task.referenceFiles ?? deliveryAudit?.referenceFiles ?? entry?.referenceFiles ?? [];
     const changes = evaluationAttempt?.diff?.changes ?? workspace.changes;
     const queueInfo = queueInfoOf(task);
+    // —— 残留进程附注（@since task_1797645446676_17）——
+    //   只在**有**结算记录时给这个键（其余任务连键都不出现）——
+    //   附注是「收尾时还有几条进程没被收掉」的留痕，**不改写相位**（status 仍在上头）。
+    const shellAnnotation = taskShellLedger.annotationFor(task.id);
     return {
       taskId: task.id,
       characterId: task.characterId,
@@ -425,6 +479,8 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
         missingInstanceId: queueInfo.missingInstanceId,
       } : {}),
       referenceFiles,
+      // 残留进程附注（@since task_1797645446676_17）：有记录才带这个键。
+      ...(shellAnnotation ? { shells: shellAnnotation } : {}),
       workspace: entry ? {
         path: entry.directory,
         branch: entry.branch,

@@ -15,4 +15,5 @@ export * from './machine';
 export * from './manager';
 export * from './queue';
 export * from './reevaluation';
+export * from './settlement';
 export * from './wip';

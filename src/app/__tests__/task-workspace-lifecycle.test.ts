@@ -377,13 +377,14 @@ test.each(['task-workspace', 'broken', 'missing'] as const)(
   },
 );
 
-test('共享引擎链正常时 prepare 不重写也不记纠正日志', async () => {
+test('共享引擎链已是相对链时 prepare 不重写也不记纠正日志', async () => {
   const repo = await makeRepo();
   const dataDir = await tempDir('stratix-worktree-engine-normal-data-');
   const sourcePackage = await realpath(path.join(repo, 'packages', 'task-engine'));
   const sharedLink = path.join(repo, 'node_modules', '@stratix', 'task-engine');
   await mkdir(path.dirname(sharedLink), { recursive: true });
-  await symlink(sourcePackage, sharedLink, 'dir');
+  // 正常形态 = 相对本检出的相对链（@since task_1797579133238_3）。
+  await symlink('../../packages/task-engine', sharedLink, 'dir');
   const originalTarget = await readlink(sharedLink);
   const logs: string[] = [];
   const lifecycle = createNodeTaskWorkspaceLifecycle({
@@ -404,6 +405,34 @@ test('共享引擎链正常时 prepare 不重写也不记纠正日志', async ()
   await expect(realpath(path.join(lease.cwd, 'node_modules'))).resolves.toBe(
     await realpath(path.join(repo, 'node_modules')),
   );
+});
+
+test('共享引擎链是绝对链时 prepare 自愈为相对链（不再指向检出外的绝对路径）', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-engine-absolute-data-');
+  const sourcePackage = await realpath(path.join(repo, 'packages', 'task-engine'));
+  const sharedLink = path.join(repo, 'node_modules', '@stratix', 'task-engine');
+  await mkdir(path.dirname(sharedLink), { recursive: true });
+  await symlink(sourcePackage, sharedLink, 'dir');
+  const logs: string[] = [];
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+    logger: (line) => logs.push(line),
+  });
+
+  await lifecycle.prepare({
+    taskId: 'task_engine_link_absolute',
+    sourceCwd: repo,
+    workspace: { branch: 'agent/engine-link-absolute', retain: true },
+  });
+
+  // 绝对链 ⇒ 重建为相对本检出的相对链（目录搬家后仍指着自家包）。
+  await expect(readlink(sharedLink)).resolves.toBe('../../packages/task-engine');
+  await expect(realpath(sharedLink)).resolves.toBe(sourcePackage);
+  const repairLogs = logs.filter((line) => line.includes('共享 @stratix/task-engine 链已纠正'));
+  expect(repairLogs).toHaveLength(1);
+  expect(repairLogs[0]).toContain(sourcePackage);
 });
 
 test('失败任务先保存 commit/diff/log 再回收；分支和登记仍可查，主检出不改', async () => {
@@ -1294,5 +1323,42 @@ test('象限④：未跟踪新文件 ⇒ 照常 add 入册（回归钉子）', a
   const [entry] = await readTaskWorkspaceRegistry(dataDir);
   expect(entry).toMatchObject({
     taskId: 'task_pathspec_guard_new', state: 'retained', outcome: 'completed',
+  });
+});
+
+test('脚手架临时目录（@since task_1797609965342_7）：收尾自动清空，不入 WIP 也不入现场保存', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-scratch-cleanup-data-');
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+  });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_scratch_cleanup',
+    sourceCwd: repo,
+    workspace: {
+      branch: 'agent/scratch-cleanup',
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'],
+        forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+  await writeFile(path.join(lease.cwd, 'tracked.txt'), 'legit delivery\n', 'utf8');
+  await mkdir(path.join(lease.cwd, '.stratix-scratch'), { recursive: true });
+  await writeFile(path.join(lease.cwd, '.stratix-scratch/run.log'), 'scaffold\n', 'utf8');
+
+  const settlement = await lease.settle({ outcome: 'completed', sessionLog: '' });
+
+  expect(settlement.error).toBeUndefined();
+  expect(existsSync(path.join(lease.cwd, '.stratix-scratch'))).toBe(false);
+  // WIP 快照只含合同内成果，scratch 不入册。
+  expect(git(lease.cwd, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').trim())
+    .toBe('tracked.txt');
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({
+    taskId: 'task_scratch_cleanup', state: 'retained', outcome: 'completed',
   });
 });

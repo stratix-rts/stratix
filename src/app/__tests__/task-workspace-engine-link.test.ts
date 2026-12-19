@@ -25,7 +25,9 @@ async function makeTrees(options: {
   if (options.engine ?? true) {
     const enginePackage = path.join(directory, 'packages', 'task-engine');
     await fs.mkdir(enginePackage, { recursive: true });
-    await fs.writeFile(path.join(enginePackage, 'package.json'), '{"name":"workspace-engine"}\n', 'utf8');
+    // name 带 @stratix/ 前缀：必需集合按 packages/*/package.json 的 name 字段动态推导
+    // （同 scripts/start-gateway-verified.mjs 门⑤口径，@since task_1797579133238_3）。
+    await fs.writeFile(path.join(enginePackage, 'package.json'), '{"name":"@stratix/task-engine"}\n', 'utf8');
   }
   return { sourceRoot, directory };
 }
@@ -53,7 +55,7 @@ describe('prepareWorktreeIgnoredFiles 的 task-engine 解析软链', () => {
       await fs.realpath(path.join(directory, 'packages', 'task-engine')),
     );
     await expect(fs.readFile(path.join(link, 'package.json'), 'utf8'))
-      .resolves.toBe('{"name":"workspace-engine"}\n');
+      .resolves.toBe('{"name":"@stratix/task-engine"}\n');
     expect((await fs.lstat(path.join(directory, 'node_modules'))).isSymbolicLink()).toBe(true);
     await expect(fs.readFile(path.join(directory, 'node_modules', 'marker.txt'), 'utf8'))
       .resolves.toBe('shared\n');

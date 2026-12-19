@@ -50,11 +50,14 @@ import {
   createNodeProcessFactory,
   createTransportFor,
   parseDshModelEndpoint,
+  parseDshMcpClient,
   parseDshRunner,
   DSH_MODEL_ENDPOINT_ENV_VAR,
+  DSH_MCP_CLIENT_ENV_VAR,
   DSH_RUNNER_ENV_VAR,
   type CliAdapterOptions,
   type DshModelEndpoint,
+  type DshMcpClientConfig,
   type DshRunner,
   type LaneIdleProfileResolver,
 } from '../../app/services/cli-transport';
@@ -62,9 +65,16 @@ import {
   wrapTransportWithWorkerCgroupLimit,
 } from '../../app/services/cli-transport/cgroup-limit';
 import { laneOf } from '../../app/services/cli-transport/lane-warmup';
+import { resolveDshGlobalNodeBinDir } from '../../app/services/cli-transport/dsh-node-runtime';
 import type { SpawnOptions, TransportEvent } from '../../app/services/cli-transport/transport';
 import type { GoalPumpHooks } from '../../app/services/goal-service';
 import { createNodeTaskContinuationStore } from '../../app/services/persistence/task-continuation-store-node';
+import { createNodeMissionSettlementLedger } from '../../app/services/persistence/mission-settlement-ledger-node';
+import { MISSION_SETTLEMENT_FILE_NAME } from '../../app/services/mission-settlement-ledger';
+import {
+  terminalSettlementInputs,
+  wrapMissionSettlementLedgerWithLazyReseed,
+} from '../../app/services/mission-settlement-ledger-reseed';
 import { createNodeRateLimitBreakerPersistence } from '../../app/services/rate-limit-breaker-store-node';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
@@ -202,6 +212,15 @@ function unsupportedTransport(kind: AgentKind): TaskTransportPort {
 export function createNodeCliTransportFactory(
   options: NodeCliTransportFactoryOptions = {}
 ): TaskTransportFactory {
+  // —— openclaw 通道「网关形态」的覆盖面提示（@since task_1797563324201_20）——
+  //   实测（reports/capability/2026-12-18-deb9fe9f-release-acceptance.md §1.1）：网关形态下
+  //   `openclaw agent --message` 只是网关的**客户端**，真正干活的 agent run 跑在
+  //   `openclaw-gateway.service` 的 cgroup 内（memory.max=max）⇒ Stratix 侧的隔离组
+  //   **只覆盖客户端进程，覆盖不到 worker 本体**。
+  //   这里留一条痕（一个工厂一句，不逐轮刷屏）：不许让运维以为「openclaw 通道也被限住了」。
+  //   要限住 worker 本体 ⇒ 走**嵌入式 exec 形态**（STRATIX_OPENCLAW_EXEC=1）：agent 循环成了
+  //   Stratix 侧的子进程 ⇒ 落进 #211 的隔离组（memory.max 与 CLI 通道一致）。
+  let openclawGatewayFormNoted = false;
   return (kind: AgentKind): TaskTransportPort => {
     if (isCustomAgentKind(kind)) return unsupportedTransport(kind);
     const transport = createTransportFor(kind, options.adapterOptions ?? {}, {
@@ -222,6 +241,15 @@ export function createNodeCliTransportFactory(
       kind !== CC_AGENT_KIND
         ? transport
         : wrapCcTransport(transport, { logger: options.logger });
+    // openclaw 通道的网关形态 ⇒ worker 本体不在 Stratix 的隔离组里（留痕，见上面的注释）。
+    if (kind === 'openclaw' && options.adapterOptions?.exec !== true && !openclawGatewayFormNoted) {
+      openclawGatewayFormNoted = true;
+      options.logger?.(
+        '[openclaw-cgroup] 网关形态：真正干活的 agent run 跑在 openclaw gateway 服务的 cgroup 内' +
+          '（memory.max=max）—— Stratix 侧的隔离组只覆盖 CLI 客户端进程；' +
+          '要限住 worker 本体请开 STRATIX_OPENCLAW_EXEC=1（嵌入式 exec 形态：agent 循环是 Stratix 侧子进程）'
+      );
+    }
     // —— worker 内存限额（@since task_1797552253533_23 · task_188 P0 防损）——
     //   依据 reports/perf/rss-composition-2026-12-18.md §2.5 P0：单元 memory.max=max，
     //   worker 尖峰把单元 peak 推到 4.35 GiB ⇒ 这里把每一轮 worker 关进**独立子 cgroup**
@@ -293,11 +321,25 @@ export function parseOpenclawExecSwitch(value: string | undefined): OpenclawExec
 }
 
 /**
+ * 仓内 MCP stdio 入口的**缺省命令解析**（@since task_1797613062251_3）：
+ * 本模块与 bin/stratix-mcp.js 同仓 ⇒ 用 `__dirname` 相对推导仓根 ——
+ *   源码布局（src/stratix-gateway/service）与构建布局（dist/stratix-gateway/service）
+ *   上溯三层都是仓根，bin 入口自己再按 `__dirname` 找 src/dist（worker 进程不依赖启动 cwd）。
+ * why 不用 process.cwd()：service 可能从任意目录启动（systemd / Electron 主进程），cwd 不可靠。
+ */
+function resolveRepoRootForMcpBin(): string {
+  return path.resolve(__dirname, '..', '..', '..');
+}
+
+/**
  * 从 service 进程环境解析各家 adapter 的**进程级配置**（@since task_219；dsh 两项 + openclaw 的 exec 开关）。
  *
- * 三个环境变量（都可选）：
+ * 四个环境变量（都可选）：
  *   - `STRATIX_DSH_MODEL_ENDPOINT` = 端点配置的 **JSON 串**（模型路由 / baseURL / api / apiKeyEnv …）；
  *   - `STRATIX_DSH_RUNNER` = `npx`（缺省）| `local`（直接跑 PATH 上的 dsh）；
+ *   - `STRATIX_DSH_MCP_CLIENT` = MCP client 配置的 **JSON 串**（serverName 必填；command / args /
+ *     env / cwd 可选 —— **缺省命令** = mise global node 跑仓内 bin/stratix-mcp.js --transport stdio，
+ *     @since task_1797613062251_3）；
  *   - `STRATIX_OPENCLAW_EXEC` = `1` ⇒ openclaw 走嵌入式 `openclaw agent exec`（SAC B06a，见下）。
  *
  * 口径：
@@ -322,6 +364,7 @@ export function resolveServiceAdapterOptions(
   const result: {
     dshRunner?: DshRunner;
     dshModelEndpoint?: DshModelEndpoint;
+    dshMcpClient?: DshMcpClientConfig;
     dshPatchDir?: string;
     exec?: boolean;
     tmpDir?: string;
@@ -355,6 +398,36 @@ export function resolveServiceAdapterOptions(
 
   // —— 覆盖层落点：跟着数据目录走（便于运维查看 / 清理）——
   if (sources.dataDir) result.dshPatchDir = path.join(sources.dataDir, 'dsh');
+
+  // —— dsh MCP client（@since task_1797613062251_3；配了就在端点层之后再推一段 --patch）——
+  //   JSON 只给 serverName ⇒ 补**缺省命令**：用本仓 node 跑仓内 stdio 入口
+  //   （bin/stratix-mcp.js --transport stdio，bin 入口按 __dirname 找 src/dist，
+  //   worker 进程不依赖启动 cwd），工具可见面由服务端 WORKER_MCP_TOOL_NAMES 裁决。
+  //   显式给 command / args / env / cwd ⇒ 原样透传（不叠缺省）。
+  //   取值非法 ⇒ 告警 + **不配**（dsh 按今天一样跑，无 MCP 工具面）—— 不吞错也不假装配好了。
+  const rawMcpClient = env[DSH_MCP_CLIENT_ENV_VAR];
+  if (rawMcpClient !== undefined && rawMcpClient.trim().length > 0) {
+    const parsed = parseDshMcpClient(rawMcpClient);
+    if (parsed.ok && parsed.config) {
+      const config = parsed.config;
+      const dshBinDir = resolveDshGlobalNodeBinDir();
+      result.dshMcpClient = {
+        serverName: config.serverName,
+        // 缺省命令 = mise global node 跑仓内 bin 入口（node 在子进程 PATH 的最前段，见 adapter 的
+        //   prepare —— 它把 dshGlobalNode bin 目录垫在 PATH 最前）。
+        command: config.command ?? path.join(dshBinDir, 'node'),
+        args: config.args ?? [path.join(resolveRepoRootForMcpBin(), 'bin', 'stratix-mcp.js'), '--transport', 'stdio'],
+        ...(config.env !== undefined ? { env: config.env } : {}),
+        ...(config.cwd !== undefined ? { cwd: config.cwd } : {}),
+      };
+    } else if (parsed.ok) {
+      // config = null 只在空白输入出现 ⇒ 上面 trim 分支已排除，走不到这里；按不配处理。
+    } else {
+      logger(
+        `[task-execution] ${DSH_MCP_CLIENT_ENV_VAR} 配置无效，dsh 按无 MCP 工具面运行：${parsed.error}`
+      );
+    }
+  }
 
   // —— openclaw 嵌入式 exec 形态（@since SAC B06a）——
   //   取值非法 ⇒ 告警 + 按关处理（不配 exec / tmpDir）；合法且为 1 ⇒ 打开，并把 TMPDIR 钉到数据目录下
@@ -407,6 +480,53 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
       dataDir,
       ...(deps.logger ? { logger: deps.logger } : {}),
     });
+  /**
+   * 编组任务收尾台账（@since task_1797631872009_1 核心机制；本单 R2 接生产）：
+   *   写口 —— core 终态迁移（done / cancelled）落地这一拍落一行
+   *     （<dataDir>/mission-settlements.jsonl，只追加）；
+   *   读口 —— 聚合关单门对「被名册挤出」的子任务问它（有收尾记录 ⇒ 已结算；没有 ⇒ 仍挡门）。
+   *
+   * why 生产**必须**接：上一轮只交付了机制与 app 端口（那份合同禁写 gateway），组合根没人传
+   *   `deps.missionSettlementLedger` ⇒ 发版实测台账文件未创建、存量挤出子任务仍挡门
+   *   （mission_1796617743715_1）。缺省接线与 continuationStore 同款：
+   *   `deps.missionSettlementLedger ?? createNodeMissionSettlementLedger({ dataDir, seed })`，
+   *   显式注入优先（单测 / 嵌入方可换内存实现）—— 注入什么就用什么，不偷偷换。
+   * seed = 当前快照里**早已终态**（done / cancelled）的 missions —— 台账晚于名册启用，
+   *   存量被挤出的子任务只有从这里才拿得到放行证据；节点侧只补台账缺的 (missionId, phase)
+   *   键 ⇒ 同快照重启 / 重复创建零重复行（幂等回填）。
+   */
+  // R3（@since task_1797639092291_1）诚实化：boot 时 store 起手 missions = []，而执行环在
+  //   world 恢复**之前**构造 ⇒ 构造期 seed 恒空（真机 journal 实证：接线日志在、jsonl 不在）。
+  //   构造期快照里**已有**终态条 ⇒ 走原 seed 路径（行为不变，wrapper 的旗子也置真 ⇒ 不再触发）；
+  //   **没有** ⇒ 不传 seed（文件不建），日志如实说「等载入后补种」，把补种交给 wrapper 在
+  //   首次读口（聚合关单门问证据）这一拍做 —— 节点 reseed 只补缺键，幂等、零重复行。
+  const missionSettlementLedger = deps.missionSettlementLedger
+    ? deps.missionSettlementLedger
+    : (() => {
+        const terminalSettlementFacts = terminalSettlementInputs(
+          deps.store.getState().missions ?? []
+        );
+        const nodeMissionSettlementLedger = createNodeMissionSettlementLedger({
+          dataDir,
+          ...(terminalSettlementFacts.length > 0 ? { seed: terminalSettlementFacts } : {}),
+        });
+        deps.logger?.(
+          terminalSettlementFacts.length > 0
+            ? `[task-execution] 收尾台账已接线（${path.join(dataDir, MISSION_SETTLEMENT_FILE_NAME)}）；` +
+              '旧档终态已按当前快照回填（幂等）'
+            : `[task-execution] 收尾台账已接线（${path.join(dataDir, MISSION_SETTLEMENT_FILE_NAME)}）；` +
+              '构造期快照未载入（无终态事实，未落文件），等载入后补种（首次读口触发，幂等）'
+        );
+        return wrapMissionSettlementLedgerWithLazyReseed({
+          port: nodeMissionSettlementLedger,
+          store: deps.store,
+          onReseed: (count) => {
+            deps.logger?.(
+              `[task-execution] 收尾台账迟到补种完成（${count} 条终态事实，幂等只补缺键）`
+            );
+          },
+        });
+      })();
   return createTaskService({
     getState: () => deps.store.getState(),
     resolveCharacter: deps.resolveCharacter,
@@ -479,6 +599,9 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     // 失败现场保存只在 Node 执行环接真实实现；显式注入优先（单测 / 嵌入方可替换）。
     rescueTaskArtifacts:
       rescueTaskArtifacts,
+    // 编组收尾台账（@since task_1797631872009_1）：生产接 Node 落盘实现 ⇒ 终态迁移实时记账 +
+    //   聚合关单门对被挤出子任务有放行证据；显式注入优先。
+    missionSettlementLedger,
     // 审批续段持久记录（@since task_249）：生产接 Node 落盘实现 ⇒ 跨重启可续办。
     continuationStore,
     // 限流熔断状态持久化（@since task_1796755150215_15）：生产接 Node 落盘实现 ⇒ 发版重启后

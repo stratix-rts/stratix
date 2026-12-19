@@ -15,6 +15,14 @@ build/
 #   值得在忽略清单里占一行 —— 万一日后有人放开 dist/ 的部分路径，这条规则仍在守门。
 dist/frontend/fx/
 
+# why 例外：spike 世界场景 bench（不进生产入口，仅 ？mode= 页面用）import 的第三方 ply2d@0.1.1（MIT，
+#   sprite-stacking.dev）以 vendor 源码形态入库，但 npm 包的可 import 面就是 dist/（spike-assets.ts /
+#   spike-core.ts 直接 import …/ply2d/package/dist/index 与 importers/png）。上面的全局 dist/ 会把它拦在
+#   仓外 ⇒ 任何干净 checkout 上 build:backend/typecheck/typecheck:app 必红（2026-12-18 P0 存量红收口
+#   task_1797591970648_7 实证：npm pack ply2d@0.1.1 官方 dist 48 文件，五命令由 3 红→5 绿）。
+#   只对这一个 vendored dist 开口，其余 dist/ 仍全量忽略（含上面的烘焙产物守门行）。
+!spike/vendor/ply2d/package/dist/
+
 # Python
 # 字节码缓存是解释器运行产物，本地生成、随时可再生，绝不入库
 # why 显式点名：跑一次 python3 单测就会在脚本目录旁写出 __pycache__/，
@@ -112,4 +120,20 @@ sessions/
 # 发版验收链运行产物兜底（task_1797502190252_3）：python 自测报告缺省落
 # <STRATIX_DATA_DIR>/artifacts/release-acceptance/（未设或不可写回退 os.tmpdir()）；
 # 这里兜住旧缺省路径（仓库树内 reports/release-acceptance/）的回归，不再污染 git status。
-reports/release-acceptance/
+#
+# 2026-12-18 收窄（task_1797563834655_27）：整目录忽略 → 只忽略运行产物、手写文档（*.md）白名单。
+# why 换形态：目录级忽略（reports/release-acceptance/）会**压制目录内部的取反规则**
+#   （git 语义：父目录被排除时，其内的文件无法重新包含）⇒ 整目录忽略下 *.md 白名单写不进去。
+#   事故：task_1797561107765_5 的手写发版验收文档落在 reports/release-acceptance/ 下，git 层看不见 ⇒ 提交不了。
+# 形态要点：reports/release-acceptance/* 只排除目录**内的条目**（不动目录本身），取反才有意义。
+reports/release-acceptance/*
+# 手写验收类文档白名单（*.md）：允许入 git
+!reports/release-acceptance/*.md
+# 例外：python 自测报告的 .md 是**运行产物**（与同名 .json 同批落盘），仍不入 git
+#   （scripts/tests/test_stratix_artifact_sink.py 钉住该路径必须被忽略）
+reports/release-acceptance/python-selftests-*
+
+# Stratix 任务工作区脚手架临时目录（@since task_1797609965342_7）：
+# 允许产生、不入交付、收尾自动清空（task-workspace lifecycle settle 前置删除）。
+# 验证脚手架临时文件约定放这里（或 /tmp），不要裸放工作区根；写范围审计对此目录豁免。
+.stratix-scratch/

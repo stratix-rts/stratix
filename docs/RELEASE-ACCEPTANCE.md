@@ -18,16 +18,60 @@ FAILED (failures=4, errors=6)
 
 本单把仓内全部 python 自测套件并进发版验收链：**任一 python 自测红 ⇒ 验收链非零退出 ⇒ 不起服务 ⇒ 挡发版。**
 
-## 1. 验收链（四步 + 发布后核实）
+## 1. 验收链（六道门 + 发布后核实）
 
-发布启动必须走 `npm run start:verified`（`scripts/start-gateway-verified.mjs`），任一步红即中止、**绝不起服务**：
+发布启动必须走 `npm run start:verified`（`scripts/start-gateway-verified.mjs`），任一道门红即中止、**绝不起服务**：
 
-| 步 | 内容 | 命令 | 红了会怎样 |
+| 门 | 内容 | 命令 / 判定口径 | 红了会怎样 |
 |----|------|------|-----------|
+| ⓪ | **node 版本对账**（`task_1797593206731_1`） | 启动器内置：运行时 `process.version` 必须满足根 `package.json` 的 `engines.node`（当前 `>=23.11.0 <24`，钉定 23.11.x，与 `.nvmrc` / `.mise.toml` 同口径） | 非零退出，不起服务；报错给出期望范围与实际版本，修法指向 `mise exec node@23.11.1 -- …`。版本不对时构建链与后续门的绿不可信 |
 | ① | 构建 task-engine（含写 dist 指纹清单） | `npm run build:task-engine` | 非零退出，不起服务 |
 | ② | dist stale 检查（清单 / 指纹 / 可读性） | `node packages/task-engine/scripts/write-dist-manifest.mjs --check` | 非零退出，不起服务 |
-| ③ | **python 自测（本单新增）** | `node scripts/check-python-selftests.mjs` | 非零退出，不起服务，不发版 |
-| ④ | 启动 gateway | `tsx src/stratix-gateway/index.ts` | —— |
+| ③ | **python 自测** | `node scripts/check-python-selftests.mjs` | 非零退出，不起服务，不发版 |
+| ④ | 网关 dist 新鲜度 | 启动器内置：`src/stratix-gateway` ↔ `dist/stratix-gateway` 的 mtime 对账（排除 `*.test.ts` / `*.spec.ts`） | 判 stale 先**自动重编一次**（`npm run build:backend`）并复检；仍 stale 才非零退出、不起服务，报错给手动修法。连续 3 次 stale 拒启后**熔断**：不再自动重编（防 transient 单元重启循环反复 build 烧 CPU），直接拒启并给「手动 `npm run build:backend` 后再 `systemctl --user restart stratix-autopilot`」；任一次门④绿即清零护栏 |
+| ⑤ | @stratix 软链族 | 启动器内置：`node_modules/@stratix/<短名>` 必须在位（必需集合从 `packages/*/package.json` 的 `name` 推导；坏软链算缺失） | 非零退出，不起服务；报错逐条给 `ln -sfn` 修法 |
+
+门 ①–⑤ 的语义与命令口径不变；门⓪ 排在最前 —— 版本不对时构建链与后续门的绿不可信
+（同一验证套件在 node 24 全绿、23 红的 `fs.rmSync` 软链语义差异即实证）。
+
+门⓪–⑤ 全绿后，启动器才 spawn gateway：**`node dist/stratix-gateway/index.js`**（stdio / 信号透传，argv 原样续接）。
+`--gates-only` 只跑门⓪–⑤、跑完不起服务（**不能让红变绿**）。
+
+### 1.1 门⓪ 留痕 / 干跑 / 发版验收对账命令（task_1797593206731_1）
+
+留痕（门⓪ 通过时启动器必打一行，格式钉死）：
+
+```text
+[start:verified] node 版本对账： v23.11.1 ✓ engines（>=23.11.0 <24）
+```
+
+干跑（只跑门⓪ 就退出，不带后续构建与门禁 —— 越界版本取证用）：
+
+```bash
+node scripts/start-gateway-verified.mjs --version-check-only
+```
+
+发版验收对账命令与判定（**服务 node ≡ 仓库 engines**；对账服务进程的运行时是否与
+仓库钉定口径一致 —— 仓库声明面是唯一真源：`package.json engines` ⇒ `.nvmrc` / `.mise.toml` 必须同版）：
+
+```bash
+# ① 仓库钉定口径（唯一真源 = package.json engines）
+node -e "console.log(require('./package.json').engines.node)"   # 期望：>=23.11.0 <24
+cat .nvmrc .mise.toml                                            # 期望：23.11.1 / node = "23.11.1"
+
+# ② 服务进程实际运行的 node（<pid> = gateway 进程号）
+readlink /proc/<pid>/exe     # 期望：…/mise/installs/node/23.11.1/bin/node
+
+# ③ 判定：②的版本（去掉 v 前缀）满足 ①的 engines 范围 ⇒ 对账通过；
+#    否则 = 服务 node 漂移 ⇒ **拒启口径**：该 pid 不得作为发版服务的运行时 ——
+#    服务必须按修法切回钉定版本重启（mise exec node@23.11.1 -- npm run start:verified），
+#    restart 脚本 NODE_BIN 在仓库外，属父会话操作面。
+```
+
+对账不符时的拒启口径：`start:verified` 的门⓪ 已经把「运行时 node ∉ engines」变成**拒启**
+（exit 1，报错含期望范围与实际版本），所以「不符时拒启」不是人肉判断 —— 任何走发版验收链
+的启动在版本漂移时根本起不来；`readlink /proc/<pid>/exe` 对账是给**已在跑的服务**做的
+事后核查，发现漂移即按上节修法切回 23.11.1 重启并留档。
 
 发布后还有一道**核实门**（`npm run verify:post-release`，见 [POST-RELEASE-VERIFICATION.md](POST-RELEASE-VERIFICATION.md)）：
 它只核实同一台正在运行的 gateway 与其已完成任务（commit 一致 / 构建证据 fresh / 工具在线 / 任务终态 / G2 与写范围 passed）。
@@ -58,8 +102,10 @@ FAILED (failures=4, errors=6)
 
 - 任一**适用**形态退出码非零 / 超时 ⇒ 整体**红** ⇒ 退出码 `1` ⇒ 验收链挡发版。
 - 一条套件都没发现 ⇒ 也判红（「无处可验」不是「验过了」）。
-- 报告：`reports/release-acceptance/python-selftests-<时间戳>.md` + 同名 `.json`
-  （逐套件记形态 / 命令 / 退出码 / 耗时 / 判定 / 输出尾行）。
+- 报告（**运行产物**）：缺省 `<STRATIX_DATA_DIR>/artifacts/release-acceptance/python-selftests-<时间戳>.md` + 同名 `.json`
+  （`STRATIX_DATA_DIR` 未设或不可写时回退 `os.tmpdir()`，**不落仓库树**；仓内旧路径
+  `reports/release-acceptance/` 只作兜底被 `.gitignore` 忽略，见 §5）。
+  逐套件记形态 / 命令 / 退出码 / 耗时 / 判定 / 输出尾行。
 - 单套件超时缺省 180 秒（`SAC_PY_SELFTEST_TIMEOUT` 或 `--timeout-sec` 可调）；
   解释器可用 `SAC_PY_SELFTEST_PYTHON` / `--python` 覆盖（守卫用例即用 stub 解释器跑）。
 
@@ -86,3 +132,33 @@ node scripts/check-python-selftests.mjs --repo <被测树> --out <报告.md> --j
 
 - [POST-RELEASE-VERIFICATION.md](POST-RELEASE-VERIFICATION.md) —— 发布后核实门 + 构建指纹门禁
 - [SAC-RELEASE.md](SAC-RELEASE.md) —— 发版 / 冒烟 / 回滚流程
+
+## 5. 手写文档落点约定（git 边界）
+
+验收链往 `reports/release-acceptance/` 落**运行产物**（python 自测报告 md + json），
+人写的验收文档也在这一带 —— 两者一度被同一条 `.gitignore` 整目录兜掉，于是**手写文档提交不了**：
+事故 `task_1797561107765_5`（worker 写完 `reports/release-acceptance/2026-12-18-deb9fe9f.md` 无法提交 ⇒ idle 判死），
+父会话被迫把文档物化到 `reports/capability/`（PR #216）。
+2026-12-18 起 `.gitignore` 收窄为「**运行产物忽略 + 手写文档白名单**」（`task_1797563834655_27`）。
+
+| 东西 | 落点 | 入 git？ |
+|------|------|---------|
+| 人写的验收文档（结论 / 清单 / 复盘） | `reports/capability/<日期>-<topic>.md`（首选）**或** `reports/release-acceptance/<日期>-<topic>.md` | ✅ 入 git |
+| 运行产物（python 自测报告 md + json 等） | 缺省 `<STRATIX_DATA_DIR>/artifacts/release-acceptance/`；仓内只作兜底 | ❌ 不入 git |
+
+判定规则只有一条：**是不是「人写的」**。
+
+- 人写的结论 / 清单 / 复盘 ⇒ `reports/capability/`（首选）或 `reports/release-acceptance/*.md`（`.gitignore` 白名单放行）。
+- 脚本吐出来的产物 ⇒ 一律不入 git：落数据目录（`STRATIX_DATA_DIR`）；
+  实在要落仓内（排障取证）只放 `.json` / 其它非 md 产物 —— 被整目录忽略兜住。
+
+**与写范围门的关系**：派单 `allowedPaths` 必须包含手写文档的**实际落点**
+（落 `reports/release-acceptance/` 就得含该根），否则 G2 判 `write_scope_violation`；
+运行产物落数据目录、不在仓内，不进写范围审计。
+
+**`.gitignore` 形态要点（别改回整目录忽略）**：目录级忽略（`reports/release-acceptance/`）会**压制目录内部的取反规则**
+（git 语义：父目录被排除时，其内的文件无法重新包含）⇒ 必须写
+`reports/release-acceptance/*` + `!reports/release-acceptance/*.md`。
+两条边界：白名单只覆盖目录的**直接子级**（`reports/release-acceptance/sub/x.md` 不放行）；
+运行产物 md（`python-selftests-*`）被单独点名**仍忽略** ——
+`scripts/tests/test_stratix_artifact_sink.py` 钉住这条（`git check-ignore` 退出码 0）。

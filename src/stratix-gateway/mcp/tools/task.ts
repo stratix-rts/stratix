@@ -117,7 +117,7 @@
 //
 // dropSettledTasks（@since task_277）：任务域「什么算终态」只有包里那一份定义 —— 这里
 //   **不另写**一份终态口径（抄一份必然漂移：core 丢终态、工具不丢，两边对不齐）。
-import { exec, execFile } from 'child_process';
+import { exec, execFile, spawnSync } from 'child_process';
 import { accessSync, constants, existsSync, promises as fs, statSync } from 'fs';
 import os from 'os';
 import path from 'path';
@@ -130,6 +130,7 @@ import {
   summarizeTaskOutput,
   taskFailureCode,
   type TaskDeliveryWriteScopeAudit,
+  type TaskNodeModulesDependency,
 } from '@stratix/task-engine';
 
 import {
@@ -146,7 +147,12 @@ import {
 import { aggregateByProject } from '../../../app/services/project-aggregate';
 import { canonicalInstanceId, canonicalProjectId } from '../../../app/services/project-data-paths';
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
-import type { TaskResultListPage, TaskWaitResult } from '../../../app/services/task-result';
+import {
+  formatOutputEventBudgetLift,
+  resolveOutputEventBudget,
+} from './output-budget';
+// M1-a：契约类型改从 @stratix/contracts 读。
+import type { TaskResultListPage, TaskWaitResult } from '@stratix/contracts';
 import {
   MAX_TASK_STEER_INSTRUCTION_LEN,
   type SteerDeliveryOutcome,
@@ -421,16 +427,34 @@ function optionalReferenceFiles(args: Readonly<Record<string, unknown>>): readon
   });
 }
 
+/**
+ * 读取可选的工作区参数。
+ *
+ * why retain 键**缺席时不物化**（task_1797610162708_9 · mission_1797604994863_1 的修法①）：
+ *   派单边界过去把「缺省保留」一律补成 `retain: true` 传下去 ⇒ 登记处记成
+ *   `retainExplicit = true`（人明确说了别删）⇒ 回收判据
+ *   （`src/stratix-gateway/service/retained-workspace-reclaim.ts` 的 `retain_explicit` 一道）
+ *   把整批工作区误伤成「永不动」。判据那把尺读的是**显式**保留，不是缺省保留。
+ *   改法：键缺席 ⇒ 请求里不出现 retain ⇒ 登记处 `retainExplicit` 为 false
+ *   （`task-workspace-lifecycle-node.ts`：`workspace.retain === true` 才算显式）
+ *   ⇒ 回收判据可正常考察这条工作区；显式给出（true / false）⇒ 原样保留，
+ *   显式 `retain: true` 仍永不被回收判据触碰。
+ *   收尾行为一点不变：`workspace.retain ?? true`（`retainRequested`）仍是 true ⇒ 目录照旧保留。
+ */
 function optionalWorkspace(args: Readonly<Record<string, unknown>>): TaskWorkspaceSpec | undefined {
   const value = optionalObject(args, 'workspace');
   if (!value) return undefined;
   const baseRef = optionalString(value, 'base_ref');
   const branch = optionalString(value, 'branch');
-  const retain = optionalBoolean(value, 'retain', true);
+  // 缺席 / null ⇒ 不物化；显式给了 ⇒ 原样保留（类型不对仍由 optionalBoolean 抛 invalid_arguments）。
+  const retain =
+    value.retain === undefined || value.retain === null
+      ? undefined
+      : optionalBoolean(value, 'retain', false);
   return {
     ...(baseRef !== undefined ? { baseRef } : {}),
     ...(branch !== undefined ? { branch } : {}),
-    retain,
+    ...(retain !== undefined ? { retain } : {}),
   };
 }
 
@@ -521,11 +545,41 @@ function requiredEnvForAssignment(
   return manifestForKind(agentKind as BuiltinAgentKind).requiredEnv;
 }
 
+/**
+ * 依赖形态登记的**词表**（@since task_1797567794501_49 · 豁免链第三段接线）。
+ *
+ * why 工具层也要有一份：JSON Schema 的 `enum` 是**数据**不是类型 —— 运行期拿不到
+ *   `TaskNodeModulesDependency` 这个联合类型的成员表，而 schema 门（mcp/validation.ts）
+ *   正是按 enum 拒收词表外的取值。
+ * why 与 task-engine 的联合类型**绑死**：`satisfies Record<TaskNodeModulesDependency, true>`
+ *   让两边互为穷尽检查 —— 词表漏一个取值 ⇒ 这里编译不过；多写一个 ⇒ 同样编译不过。
+ *   （task-engine 侧另有 normalizeTaskDeliveryContract 的词表校验，本层不重复造判定。）
+ * why 这里只是**词表**，不是豁免语义：豁免的判定只有一份 ——
+ *   合同面 normalizeTaskDeliveryContract（落库前）+ 交付面 G2 审计（task-delivery-node.ts）。
+ */
+const NODE_MODULES_DEPENDENCY_WORD_TABLE = {
+  symlink: true,
+  exempt_real: true,
+} as const satisfies Record<TaskNodeModulesDependency, true>;
+
+/** 词表的运行时形态（顺序 = 声明顺序，报错文案与 schema 广播顺序一致）。 */
+const NODE_MODULES_DEPENDENCY_VALUES = Object.keys(
+  NODE_MODULES_DEPENDENCY_WORD_TABLE,
+) as TaskNodeModulesDependency[];
+
 function requiredDelivery(args: Readonly<Record<string, unknown>>) {
   const allowedPaths = optionalStringArray(args, 'allowedPaths');
   const forbiddenPaths = optionalStringArray(args, 'forbiddenPaths') ?? [];
   const verificationCommands = optionalStringArray(args, 'verificationCommands');
   const allowEmptyDelivery = optionalBoolean(args, 'allowEmptyDelivery', false);
+  // 依赖形态登记（豁免链第三段）：派单方一句话就能登记 node_modules 的形态/豁免。
+  // 词表外取值当场 invalid_arguments 拒收（零副作用）—— 不能悄悄当成「未登记」
+  // （那会让派单方以为豁免生效了，实际交付时照样被 G2 拒收）。
+  const nodeModulesDependency = optionalEnum(
+    args,
+    'nodeModulesDependency',
+    NODE_MODULES_DEPENDENCY_VALUES,
+  );
   if (!allowedPaths || allowedPaths.length === 0) {
     throw new McpToolError('invalid_arguments', 'allowedPaths 必须是非空 repo-relative 路径数组', {
       hint: '声明允许写入的精确文件或目录前缀，例如 allowedPaths:["src/app", "scripts/tool.py"]',
@@ -543,6 +597,9 @@ function requiredDelivery(args: Readonly<Record<string, unknown>>) {
       forbiddenPaths,
       verificationCommands,
       ...(args.allowEmptyDelivery !== undefined ? { allowEmptyDelivery } : {}),
+      // 缺省**不出键**（与 allowEmptyDelivery 同纪律）：未登记 = 未豁免，
+      // 既有全形状断言不因新键而红。
+      ...(nodeModulesDependency !== undefined ? { nodeModulesDependency } : {}),
     });
   } catch (error) {
     throw new McpToolError('invalid_arguments', error instanceof Error ? error.message : String(error), {
@@ -650,7 +707,84 @@ export function isFastBaselineCommand(command: string): boolean {
   );
 }
 
-const SHELL_OPERATORS = new Set([';', '&', '&&', '|', '||']);
+/**
+ * shell 词法单元的形态（@since task_1797569090089_52 · 验收命令预检 tokenize 修正）。
+ *
+ * - `word`：普通词（命令名、参数、路径…）；
+ * - `operator`：shell 操作符 —— `;` `&&` `||` `|` `&` `!` 与重定向 `>` `>>` `<` `<<` `2>` …；
+ * - `redirect_target`：重定向的**目标**（`2>/dev/null` 里的 `/dev/null`）。
+ *
+ * why 分三形态（两处实测误判，同一根因）：
+ *   ① 首词 `!`（shell 逻辑非）被当可执行文件名去 PATH 查找 ⇒ 必然「缺失」⇒ 派单被拒
+ *      （2026-12-18 R2/R3 派单实测：可执行文件「!」不可用 —— 本次不派单）；
+ *   ② 重定向目标 `2>/dev/null` 被当**仓内相对路径** ⇒ 合同一致性预检要求把它补进
+ *      allowedPaths ⇒ 又一次冤杀（同日实测；绕法是改写 python 断言，白烧派单轮次）。
+ *   根因是同一个：**词法单元没区分「命令词」与「操作符 / 重定向目标」**。
+ *   口径（SPEC §1.1）：操作符与重定向目标**不进**「可执行文件 / 仓内路径」校验。
+ */
+type ShellTokenKind = 'word' | 'operator' | 'redirect_target';
+
+interface ShellToken {
+  readonly text: string;
+  readonly kind: ShellTokenKind;
+}
+
+/** 重定向操作符（`>` `>>` `<` `<<`，可带 fd 前缀 `2>` `&>` …）。 */
+const SHELL_REDIRECT_OPERATOR_PATTERN = /^(?:\d+|&)?(?:>>?|<<?)$/;
+
+/**
+ * 这个操作符是不是「重定向」。
+ *
+ * why 单列：重定向**不切段**（`npm test > out.txt` 仍是一条命令、一个可执行文件），
+ *   但它的**目标**既不是命令词、也不是仓内路径 —— 两头都要排除。
+ */
+function isShellRedirectOperator(text: string): boolean {
+  return SHELL_REDIRECT_OPERATOR_PATTERN.test(text);
+}
+
+/**
+ * 这个操作符是不是「不影响命令词」的（`!` 逻辑非前缀 / 重定向）。
+ *
+ * why 只有这两类可忽略：`|` `&&` `;` `&` 仍把命令切碎 ⇒ 该段判「未支持 shell 形态」
+ *   跳过（既有语义一字不动）；`!` 与重定向只是**修饰**，命令词照旧是后面的第一个词。
+ */
+function isIgnorableShellOperator(text: string): boolean {
+  return text === '!' || isShellRedirectOperator(text);
+}
+
+/** 操作符的**词面**（旧口径：词面等于操作符的普通词也算操作符）。 */
+const SHELL_OPERATOR_TEXTS = new Set([';', '&', '&&', '|', '||']);
+
+/**
+ * 这个 token 是不是「未支持形态」里的操作符。
+ *
+ * why 带上「词面等于操作符的普通词」：转义出来的字面 `&&`（`node -e "…" \&\&`）在旧
+ *   词法里与操作符同形 ⇒ 旧口径把它判「未支持形态」跳过（保守放行）。新词法分得清
+ *   「真操作符」与「字面词」，但**这条既有口径要原样留着**（守卫：
+ *   task-verification-environment-preflight 的「转义后的 && 不切段」用例）。
+ */
+function isUnsupportedShellOperator(token: ShellToken): boolean {
+  if (token.kind === 'operator') return !isIgnorableShellOperator(token.text);
+  return token.kind === 'word' && SHELL_OPERATOR_TEXTS.has(token.text);
+}
+
+/**
+ * 剥掉段首的「非命令词」：前导操作符（`!`、重定向）与它们的目标。
+ *
+ * why：`! npm test` 的首词是 `!`（shell 保留字），不是可执行文件名 ——
+ *   事故 task_1797569090089_52：把它当文件名去 PATH 查找 ⇒ 必然「缺失」⇒ 派单被拒。
+ */
+function effectiveShellTokens(tokens: readonly ShellToken[]): ShellToken[] {
+  let index = 0;
+  while (index < tokens.length) {
+    const token = tokens[index];
+    if (token.kind === 'word') break;
+    if (token.kind === 'operator' && !isIgnorableShellOperator(token.text)) break;
+    index += 1;
+  }
+  return tokens.slice(index);
+}
+
 const ESLINT_VALUE_OPTIONS = new Set([
   '-c', '--config', '-f', '--format', '-o', '--output-file', '--parser', '--parser-options',
   '--plugin', '--rule', '--rulesdir', '--ext', '--ignore-path', '--ignore-pattern',
@@ -658,16 +792,30 @@ const ESLINT_VALUE_OPTIONS = new Set([
   '--cache-strategy', '--flag',
 ]);
 
-function tokenizeShellCommand(command: string): string[] {
-  const tokens: string[] = [];
+function tokenizeShellCommand(command: string): ShellToken[] {
+  const tokens: ShellToken[] = [];
   let current = '';
   let quote: 'single' | 'double' | null = null;
   let hasValue = false;
-  const pushWord = () => {
+  /** 重定向操作符之后：下一个词是**重定向目标**（不是命令词、不是仓内路径）。 */
+  let pendingRedirectTarget = false;
+  const pushWord = (kind: ShellTokenKind) => {
     if (!hasValue) return;
-    tokens.push(current);
+    tokens.push({ text: current, kind });
     current = '';
     hasValue = false;
+  };
+  /**
+   * 冲掉当前词（带形态判定）。
+   *
+   * why 形态判定在这里做（而不是在调用点）：重定向目标**紧跟**操作符、中间可以隔空格 ——
+   *   `> out.txt` 的目标词是在操作符**之后**的空白处才成词；若在空白处就把 pending
+   *   清掉，目标词会被当成普通词（⇒ 又被当仓内路径引用 —— 那正是本次要修的误判）。
+   */
+  const flushWord = () => {
+    if (!hasValue) return;
+    pushWord(pendingRedirectTarget ? 'redirect_target' : 'word');
+    pendingRedirectTarget = false;
   };
   for (let index = 0; index < command.length; index += 1) {
     const char = command[index];
@@ -701,22 +849,59 @@ function tokenizeShellCommand(command: string): string[] {
       quote = 'double';
       hasValue = true;
     } else if (/\s/.test(char)) {
-      pushWord();
-      if (char === '\n') tokens.push(';');
+      flushWord();
+      if (char === '\n') tokens.push({ text: ';', kind: 'operator' });
+    } else if (char === '>' || char === '<') {
+      // 重定向操作符（`>` `>>` `<` `<<`，可带 fd 前缀 `2>` `1>`）。
+      let fd = '';
+      if (hasValue) {
+        if (/^\d+$/.test(current)) {
+          fd = current;
+          current = '';
+          hasValue = false;
+        } else {
+          pushWord('word');
+        }
+      }
+      let operator = `${fd}${char}`;
+      if (next === char) {
+        operator += char;
+        index += 1;
+      }
+      tokens.push({ text: operator, kind: 'operator' });
+      pendingRedirectTarget = true;
+    } else if (char === '&' && pendingRedirectTarget) {
+      // `2>&1` —— 目标是 fd 复制（&1），不是路径。
+      current += char;
+      hasValue = true;
+      while (index + 1 < command.length && /\d/.test(command[index + 1])) {
+        current += command[index + 1];
+        index += 1;
+      }
     } else if (char === ';' || char === '&' || char === '|') {
-      pushWord();
-      if ((char === '&' || char === '|') && next === char) {
-        tokens.push(`${char}${char}`);
+      flushWord();
+      pendingRedirectTarget = false;
+      if (char === '&' && next === '>') {
+        // `&>` / `&>>` —— 重定向（stdout+stderr），不是后台操作符。
+        const doubled = command[index + 2] === '>';
+        tokens.push({ text: doubled ? '&>>' : '&>', kind: 'operator' });
+        index += doubled ? 2 : 1;
+        pendingRedirectTarget = true;
+      } else if ((char === '&' || char === '|') && next === char) {
+        tokens.push({ text: `${char}${char}`, kind: 'operator' });
         index += 1;
       } else {
-        tokens.push(char);
+        tokens.push({ text: char, kind: 'operator' });
       }
+    } else if (char === '!' && !hasValue && (next === undefined || /\s/.test(next))) {
+      // 独立的 `!`（shell 逻辑非）：**前缀操作符**，不是可执行文件名。
+      tokens.push({ text: '!', kind: 'operator' });
     } else {
       current += char;
       hasValue = true;
     }
   }
-  pushWord();
+  pushWord(pendingRedirectTarget ? 'redirect_target' : 'word');
   return tokens;
 }
 
@@ -825,11 +1010,11 @@ function findVerificationExecutable(executable: string): ExecutableLookup {
   }
 }
 
-function pythonModuleArgument(tokens: readonly string[]): string | null {
-  const executable = path.basename(tokens[0] ?? '').toLowerCase().replace(/\.exe$/, '');
+function pythonModuleArgument(tokens: readonly ShellToken[]): string | null {
+  const executable = path.basename(tokens[0]?.text ?? '').toLowerCase().replace(/\.exe$/, '');
   if (!/^python(?:\d+(?:\.\d+)*)?$/.test(executable)) return null;
-  const moduleIndex = tokens.indexOf('-m', 1);
-  return moduleIndex > 0 && moduleIndex + 1 < tokens.length ? tokens[moduleIndex + 1] : null;
+  const moduleIndex = tokens.findIndex((token, index) => index > 0 && token.text === '-m');
+  return moduleIndex > 0 && moduleIndex + 1 < tokens.length ? tokens[moduleIndex + 1].text : null;
 }
 
 function runPythonModuleProbe(
@@ -954,10 +1139,13 @@ function preflightVerificationEnvironment(commands: readonly string[]): Promise<
   const prepare = (index: number): PendingPythonModuleProbe | null => {
     const segment = segments[index];
     const tokens = tokenizeShellCommand(segment.command);
+    // 段首的「非命令词」先剥掉：`!`（shell 逻辑非）与重定向操作符/目标都不是命令词
+    //   （事故 task_1797569090089_52：首词 `!` 被当可执行文件名 ⇒ 必然「缺失」⇒ 拒单）。
+    const effective = effectiveShellTokens(tokens);
     const unsupportedShellForm = !segment.parseable
-      || tokens.length === 0
-      || tokens.some((token) => SHELL_OPERATORS.has(token))
-      || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0]);
+      || effective.length === 0
+      || effective.some((token) => isUnsupportedShellOperator(token))
+      || /^[A-Za-z_][A-Za-z0-9_]*=/.test(effective[0].text);
     if (unsupportedShellForm) {
       traceVerificationEnvironmentSkip(segment, 'unsupported_shell_form');
       return null;
@@ -966,7 +1154,7 @@ function preflightVerificationEnvironment(commands: readonly string[]): Promise<
       traceVerificationEnvironmentSkip(segment, 'total_budget_exhausted');
       return null;
     }
-    const executable = tokens[0];
+    const executable = effective[0].text;
     const lookup = findVerificationExecutable(executable);
     if (Date.now() - startedAt >= VERIFICATION_ENV_TOTAL_TIMEOUT_MS) {
       traceVerificationEnvironmentSkip(segment, 'total_budget_exhausted');
@@ -978,7 +1166,7 @@ function preflightVerificationEnvironment(commands: readonly string[]): Promise<
     }
     if (lookup.status === 'missing') verificationEnvironmentRejection(segment, executable, 'executable');
 
-    const moduleName = pythonModuleArgument(tokens);
+    const moduleName = pythonModuleArgument(effective);
     return moduleName ? { ...segment, executablePath: lookup.executablePath, moduleName } : null;
   };
   const continueAsync = async (startIndex: number): Promise<void> => {
@@ -1002,13 +1190,18 @@ function extractEslintArguments(command: string): readonly string[] | null {
   const tokens = tokenizeShellCommand(command);
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
-    const npxEslint = token === 'npx' && tokens[index + 1] === 'eslint';
-    const eslintExecutable = path.posix.basename(token.replace(/\\/g, '/')) === 'eslint';
+    const npxEslint = token.text === 'npx' && tokens[index + 1]?.text === 'eslint';
+    const eslintExecutable = path.posix.basename(token.text.replace(/\\/g, '/')) === 'eslint';
     if (!npxEslint && !eslintExecutable) continue;
     const start = npxEslint ? index + 2 : index + 1;
     const args: string[] = [];
-    for (let cursor = start; cursor < tokens.length && !SHELL_OPERATORS.has(tokens[cursor]); cursor += 1) {
-      args.push(tokens[cursor]);
+    for (let cursor = start; cursor < tokens.length; cursor += 1) {
+      const arg = tokens[cursor];
+      // 重定向目标不是 eslint 的参数（`npx eslint src/a 2>/dev/null` 里的 /dev/null）；
+      //   其余操作符照旧截断参数段（既有语义一字不动）。
+      if (arg.kind === 'redirect_target') continue;
+      if (arg.kind !== 'word') break;
+      args.push(arg.text);
     }
     return args;
   }
@@ -1295,6 +1488,249 @@ async function preflightVerificationCommands(
   if (preflightCommands.length > 0) await runBaselinePreflight(preflightCommands, baseRef);
 }
 
+/**
+ * 一条「写范围 × .gitignore」冲突（@since task_1797569090089_52）。
+ *
+ * 事故 task_1797561107765_5：交付落点落在**整目录忽略**内（.gitignore 的兜底条目），
+ *   worker 写完无法提交 ⇒ 任务 idle 判死、连坐编组取消。.gitignore 已于 a46b48d3
+ *   收窄成「只忽略运行产物 + *.md 白名单」形态，但**预检本身**不查这一类冲突 ——
+ *   同样的坑还能再踩一次（派单方看不见风险）。
+ */
+export interface GitignoreConflictFinding {
+  /** 命中的 allowedPaths 条目（归一后）。 */
+  readonly path: string;
+  /** 冲突形态：条目本身被忽略 / 条目目录内的文件被忽略（目录级忽略压制内部文件那一类）。 */
+  readonly kind: 'entry_ignored' | 'inside_ignored';
+  /** 命中的规则出处（`.gitignore:121`）—— 仓库真实规则，不复制语义。 */
+  readonly rule_source: string;
+  /** 命中的规则原文（`reports/release-acceptance/*`）。 */
+  readonly rule_pattern: string;
+  /** 探针路径（inside_ignored 时 = 条目下的探针文件名；entry_ignored 时为 null）。 */
+  readonly probe: string | null;
+}
+
+const GITIGNORE_CHECK_TIMEOUT_MS = 10_000;
+/** 探针文件名 —— 只用来问 git「这个位置下的**新**文件会不会被忽略」。 */
+const GITIGNORE_PROBE_NAME = '__stratix_ignore_probe__';
+
+/** 跑一次 git（spawnSync；超时/异常 ⇒ 判不了 ⇒ 静默放行）。 */
+function runGitForIgnoreCheck(
+  args: readonly string[],
+  cwd: string,
+): { code: number; stdout: string } | null {
+  try {
+    const result = spawnSync('git', [...args], {
+      cwd,
+      timeout: GITIGNORE_CHECK_TIMEOUT_MS,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
+      encoding: 'utf8',
+    });
+    if (result.error) return null;
+    return { code: result.status ?? 1, stdout: result.stdout ?? '' };
+  } catch {
+    return null;
+  }
+}
+
+/** 一条 git ignore 规则命中（来源 + 原文 + 是不是取反规则）。 */
+interface IgnoreRuleMatch {
+  readonly source: string;
+  readonly pattern: string;
+  readonly negated: boolean;
+}
+
+/**
+ * 解析 `git check-ignore -v` 的输出：`来源:行号:规则\t路径`。
+ *
+ * why 要看**规则原文**：本预检只报告「仓库真实规则命中了哪一条」（不复制 gitignore
+ *   语义）；取反规则（`!…`）= 明确**不**忽略 ⇒ 不算冲突（a46b48d3 的 *.md 白名单
+ *   就是这种形态 —— 它救回了那些手写文档，不该被报成风险）。
+ */
+function parseIgnoreRuleMatches(stdout: string): Map<string, IgnoreRuleMatch> {
+  const matches = new Map<string, IgnoreRuleMatch>();
+  for (const line of stdout.split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) continue;
+    const tabIndex = trimmed.indexOf('\t');
+    if (tabIndex < 0) continue;
+    const location = trimmed.slice(0, tabIndex);
+    const matchedPath = trimmed.slice(tabIndex + 1).trim();
+    const ruleMatch = /^(.+?):(\d+):(.*)$/.exec(location);
+    if (!ruleMatch) continue;
+    const pattern = ruleMatch[3];
+    matches.set(matchedPath.replace(/^\.\//, '').replace(/\/+$/, ''), {
+      source: `${ruleMatch[1]}:${ruleMatch[2]}`,
+      pattern,
+      negated: pattern.startsWith('!'),
+    });
+  }
+  return matches;
+}
+
+/**
+ * 写范围与 .gitignore 的冲突判定（**非阻断**：只报告，不拒单）。
+ *
+ * 口径（SPEC §1.2）：
+ *   - 判据只读**仓库真实规则**（`git check-ignore -v`）—— 不自己实现 gitignore 语义；
+ *   - 两条探针：条目本身（`entry_ignored`）+ 条目目录下的一个新文件
+ *     （`inside_ignored` —— 目录级忽略压制内部文件那一类）；
+ *   - 取反规则命中 ⇒ 不算冲突；
+ *   - 判不了（不在 git 仓 / git 不可用 / 超时）⇒ 空清单 ⇒ 静默放行。
+ *
+ * why 非阻断：派单方可能就是要写**白名单文件**（.gitignore 里 `!…` 取反过的那种）——
+ *   拒单会把合法合同打死；只警告 ⇒ 风险看得见，单照派。
+ *
+ * why **同步**（不是 async）：本函数只跑 spawnSync 的 git —— 做成 async 会给受理路径
+ *   **多一个 await 让点**，把「受理门前全同步」的口径破掉（mission-release-port-race
+ *   的竞态窗口用例依赖那个口径：让点一变，在途占位就来不及登记 ⇒ 释放口误放行）。
+ *   同步跑 git 的形态与 app 层（workspace-git-activity / delivery-lineage-node）同款。
+ */
+function findGitignoreConflicts(
+  allowedPaths: readonly string[],
+  cwd: string,
+): GitignoreConflictFinding[] {
+  const entries = allowedPaths
+    .map((entry) => entry.trim().replace(/\/+$/, ''))
+    .filter((entry) => entry.length > 0);
+  if (entries.length === 0) return [];
+  const topLevel = runGitForIgnoreCheck(['rev-parse', '--show-toplevel'], cwd);
+  if (!topLevel || topLevel.code !== 0) return [];
+  const repoRoot = topLevel.stdout.trim();
+  if (repoRoot.length === 0) return [];
+  const probes = entries.map((entry) => `${entry}/${GITIGNORE_PROBE_NAME}`);
+  const check = runGitForIgnoreCheck(
+    ['check-ignore', '-v', '--', ...entries, ...probes],
+    repoRoot,
+  );
+  if (!check) return [];
+  const matches = parseIgnoreRuleMatches(check.stdout);
+  const findings: GitignoreConflictFinding[] = [];
+  for (const [index, entry] of entries.entries()) {
+    const entryMatch = matches.get(entry);
+    if (entryMatch && !entryMatch.negated) {
+      findings.push({
+        path: entry,
+        kind: 'entry_ignored',
+        rule_source: entryMatch.source,
+        rule_pattern: entryMatch.pattern,
+        probe: null,
+      });
+      continue;
+    }
+    const probe = probes[index];
+    const probeMatch = matches.get(probe);
+    if (!probeMatch || probeMatch.negated) continue;
+    findings.push({
+      path: entry,
+      kind: 'inside_ignored',
+      rule_source: probeMatch.source,
+      rule_pattern: probeMatch.pattern,
+      probe,
+    });
+  }
+  return findings;
+}
+
+/** 冲突警告文案（非阻断：警告放行，不拦派单）。 */
+function formatGitignoreConflictWarning(
+  findings: readonly GitignoreConflictFinding[],
+): string {
+  const lines = [
+    '派单写范围与 .gitignore 冲突（警告放行，不拦派单）：以下 allowedPaths 条目命中仓库的 git 忽略规则 —— '
+      + 'worker 在这些位置写出的文件可能无法入 git（实证 task_1797561107765_5：交付落点落在整目录忽略内，'
+      + 'worker 写完无法提交 ⇒ 任务 idle 判死、连坐编组取消）。',
+  ];
+  for (const finding of findings) {
+    const where = finding.kind === 'entry_ignored'
+      ? `条目本身被忽略（规则 ${finding.rule_source} ${finding.rule_pattern}）`
+      : `目录内文件被忽略（规则 ${finding.rule_source} ${finding.rule_pattern}）`;
+    lines.push(`  · allowedPaths「${finding.path}」→ ${where}`);
+  }
+  lines.push(
+    '请把交付落点改到不被忽略的位置，或确认目标文件落在忽略规则的白名单里（! 取反规则）；'
+    + '确需如此请知悉风险后继续（本次仍照派）。',
+  );
+  return lines.join('\n');
+}
+
+/**
+ * 交付物 × .gitignore 的冲突判定（**非阻断**：只警告，不拒派；@since task_1797613062251_3）。
+ *
+ * 口径：
+ *   - 判据只读**仓库真实规则**（复用 {@link runGitForIgnoreCheck} + `git check-ignore -v`，
+ *     cwd = `process.cwd()`）—— 不自己实现 gitignore 语义；
+ *   - 判的是**写语义**交付物条目（`splitDeliverablePaths(...).writePaths`，调用方切好传进来）——
+ *     读语义路径不是写落点，不判；
+ *   - 非取反规则命中 ⇒ 一条 finding（path / rule_source / rule_pattern，复用既有 finding 形状）；
+ *   - **判不了**（不在 git 仓 / git 不可用 / 超时）⇒ 空清单 ⇒ 静默放行；
+ *   - **去重两道**（实证 task_1797591970648_7：dist 48 文件 = 同一条 `dist/` 规则）：
+ *     ① 同 (path, rule) 只报一条；② path 等于或位于某条 `alreadyReported` 条目之下
+ *     （路径段前缀口径，与写范围门禁同一把尺）⇒ 不再重复报（既有 gitignore_conflict
+ *     已把风险说出去了，同一处不叠两层警告）。
+ *
+ * why 复用 allowedPaths 的 finding 形状：同一份 `gitignore_conflict` 键下两种来源共用一个
+ *   findings 形状，消费方（父会话 / 看板）不用分叉解析。
+ */
+function findDeliverableIgnoreConflicts(
+  writePaths: readonly string[],
+  cwd: string,
+  alreadyReported: readonly string[] = [],
+): GitignoreConflictFinding[] {
+  const entries = writePaths
+    .map((entry) => entry.trim().replace(/\/+$/, ''))
+    .filter((entry) => entry.length > 0);
+  if (entries.length === 0) return [];
+  const topLevel = runGitForIgnoreCheck(['rev-parse', '--show-toplevel'], cwd);
+  if (!topLevel || topLevel.code !== 0) return [];
+  const repoRoot = topLevel.stdout.trim();
+  if (repoRoot.length === 0) return [];
+  const check = runGitForIgnoreCheck(['check-ignore', '-v', '--', ...entries], repoRoot);
+  if (!check) return [];
+  const matches = parseIgnoreRuleMatches(check.stdout);
+  const findings: GitignoreConflictFinding[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    // ② 既有报告（allowedPaths 的 gitignore_conflicts）已盖住 ⇒ 不重复报。
+    if (alreadyReported.some((prefix) => isPathPrefix(prefix, entry))) continue;
+    const match = matches.get(entry);
+    if (!match || match.negated) continue;
+    // ① 同 (path, rule) 去重 —— check-ignore 不会重复回同一路径，但这道闸让
+    //    「同一规则、同一路径」在不同入口（分档 / 归一）下也只报一次。
+    const dedupeKey = `${entry}\n${match.source}\n${match.pattern}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    findings.push({
+      path: entry,
+      kind: 'entry_ignored',
+      rule_source: match.source,
+      rule_pattern: match.pattern,
+      probe: null,
+    });
+  }
+  return findings;
+}
+
+/** 交付物忽略冲突的警告文案（非阻断：警告放行，不拦派单；带上策略行的原文与出路）。 */
+function formatDeliverableIgnoreConflictWarning(
+  findings: readonly GitignoreConflictFinding[],
+): string {
+  const lines = [
+    '交付物与 .gitignore 冲突（警告放行，不拦派单）：brief.deliverables 的以下写落点命中仓库的 git 忽略规则 —— '
+      + 'worker 写出的文件可能无法入 git（实证 task_1797591970648_7：ply2d 的 dist 产物 48 个文件被根 '
+      + '.gitignore 的全局 dist/ 规则整目录拦截，交付门禁照收但产物永远进不了版本库）。',
+  ];
+  for (const finding of findings) {
+    lines.push(`  · deliverable「${finding.path}」→ 被忽略（规则 ${finding.rule_source} ${finding.rule_pattern}）`);
+  }
+  lines.push(
+    '出路（按序取一）：把交付落点改到不被忽略的位置；vendored 产物确需入库时先加作用域例外'
+    + '（在 .gitignore 对应规则之后加 `!<目录>/` 与 `!<目录>/**` 取反行）；临时文件改放 .stratix-scratch/ 或 /tmp；'
+    + '确需照旧请知悉风险后继续（本次仍照派）。',
+  );
+  return lines.join('\n');
+}
+
 export const taskAssignTool: ToolSpec = {
   name: 'stratix_task_assign',
   domain: 'task',
@@ -1310,9 +1746,10 @@ export const taskAssignTool: ToolSpec = {
     '首轮与计划批准后的续段都按该值计时，超时判失败；缺省 600000（⚠ 沙箱真实任务请显式传 ≥1800000，否则大概率超时误杀），上限 3600000；',
     '回执回显这条任务的实际生效值，未显式传 timeout_ms 时受理回执与 stratix_task_status 任务详情另带 timeout_default_warning 说明（显式传值时零警告）。',
     'idle_timeout_ms 是连续无输出判死阈值：缺省不启用（保持旧行为）；传 0 启用推荐默认 180000ms，正整数表示自定义阈值。',
-    'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；超额以 output_budget_exceeded 失败。',
+    'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；claude-code 池显式传入低于 2000 的值会被抬升为 2000（合法长任务实证下限，task_1797584415990_20：400 条 ≈ 26 分钟即截杀）；超额以 output_budget_exceeded 失败。回执回显生效值。',
     'workspace 必填并声明隔离工作区：base_ref 缺省 HEAD，branch 缺省 stratix/<task_id>；Stratix 创建 git worktree 并以其为 agent cwd。',
     'allowedPaths（非空）与 verificationCommands（非空）必填，forbiddenPaths 可缺省 []：它们是持久化交付合同，不是提示词建议。写范围路径使用纯前缀；唯一的 glob 例外是 dir/**，归一化时展开为等价前缀 dir，其它含 * 或 ? 的形态均 invalid_arguments 拒收并点名原条目。',
+    'nodeModulesDependency 是依赖形态登记（缺省不传）：symlink = 声明 node_modules 以符号链接形态提供（不构成豁免）；exempt_real = 本任务已登记豁免，允许 node_modules 是本地实目录（真实 npm 实装）—— G2 交付审计据此放行并在审计里留痕（audit.nodeModules.exemption）。词表外取值 invalid_arguments 零副作用拒收（不能悄悄当成「未登记」，否则派单方以为豁免生效了、交付时照样被拒）。',
     '组合根接线缺省写域：合同面缺省放行一组「接线常客」文件（渲染/Electron 组合根、网关组合根、服务启动与任务执行接线、MCP 工具注册与端口类型）—— 显式清单已盖住的不重复追加，forbidden 盖住（或落在其内）的不放行（forbidden 压制优先），其余按普通路径前缀授权：门禁的 forbidden 优先与越界判死语义一字不动。',
     '派单前写范围自洽预检：任一 allowedPaths 条目等于某条 forbiddenPaths、或落在其路径段前缀之下（src/a/b 压住 src/a/b/c，但不压住 src/a/bc），直接 invalid_arguments 零副作用拒收（不建单、不建工作区、不占角色），message 与 details 点名「哪一条 allowed 被哪一条 forbidden 压住」。forbidden 落在 allowed 之内（收窄写范围）不算矛盾，照旧受理。',
     '带 mission_id 时另做交付路径预检：只从该编组 brief.deliverables（**有效值** —— 世界态建单值 ⊕ stratix_mission_update 改过的那几段）提取保守可识别的 repo-relative 文件与目录 token，**按读 / 写意图分档**：读语义上下文（先读 / 只读 / 仅读 / 阅读 / 查阅 / 参考 / 参照 / 术语按 / 遵循 / 依照 / 比照，或显式 readPaths 段）里的路径**不判写授权**；只逐条检查**写语义**那部分是否被 allowedPaths 路径段前缀覆盖 —— 未覆盖即 invalid_arguments 零副作用拒派并点名漏列条目（details.readDeliverables 如实列出被分开记账的读语义路径），不扫描 requirements / acceptance。',
@@ -1320,13 +1757,14 @@ export const taskAssignTool: ToolSpec = {
     '派单前通道凭据预检：目标角色绑定的内置通道在 Adapter Manifest 声明的 requiredEnv 有任何缺失或空值，直接 invalid_arguments 零副作用拒收；message 点名通道与缺失变量，details 带 reason/agentKind/requiredEnv。dsh 配了合法自定义模型端点时按其 apiKeyEnv 检查；无凭据要求的通道与 custom 通道照旧受理。',
     '派单前静态预检默认开启：ESLint 验收命令若引用仓库 ignore 规则覆盖的路径，直接 invalid_arguments 零副作用拒收，并指出命令序号、路径与 ignore 规则。',
     '派单前验收命令输出副作用预检：验收命令**自己**往仓里写文件也会撞写范围（实证 task_1797504576321_19：worker 跑 scripts/check-python-selftests.mjs，脚本往仓内 reports/release-acceptance/ 落 10 份取证文件，合同 allowedPaths 未含该根 ⇒ write_scope_violation ⇒ 任务 failed、编组 cancelled）。判据按分型：① **显式输出路径**（命令用 --out / --json 把仓内路径写死成输出、且该路径不在 allowedPaths 内）⇒ invalid_arguments 零副作用拒派，message 与 details.findings 逐条点名；② **已知检查脚本的缺省报告根**（命令触发的脚本其仓内报告输出根不在 allowedPaths 内）⇒ 警告放行（落点随环境与参数变，判不准它会不会真写仓内），console.warn 留痕且回执带 verification_output_scope 键（status=warned / findings / warning 原文）—— 零命中时连键都不带，回执形状与旧版逐字不变。G2 交付审计的事后裁决语义一字不动。',
-    '派单前合同一致性预检：验收命令里 jest（含 npx jest）的**位置参数**（不以 - 开头的参数）= 被验证命令显式引用的仓内路径；`typecheck` / `npm run` 这类不带路径的命令不算引用。引用路径做 posix 归一（去 ./ 前缀、折叠重复斜杠、去尾斜杠），允许是文件或目录；每条引用路径必须落在至少一个 allowedPaths 条目之内（路径段前缀包含或精确相等 —— 与写范围门禁同一把尺）。越界 ⇒ invalid_arguments 零副作用拒派（不建单、不建工作区、不占角色、不起 CLI），message 与 details 逐条点名越界路径与命不中的 allowedPaths（实证 task_1797527722434_1：验收命令要跑 src/stratix-gateway/api/routes/__tests__/team-previews.test.ts，合同 allowedPaths 不含 src/stratix-gateway/** ⇒ worker 无权改那份测试文件 ⇒ 任务注定 failed、白烧 10 分钟，还连坐取消编组 mission_1797527718292_1）。allowContractMismatch 缺省 false；显式 true 时放行但**必须留痕**（console.warn + 审计台账追加一行 + 回执 contract_mismatch_exemption 键），只豁免本预检 —— G2 交付审计的事后裁决语义一字不动。',
-    '派单前验收命令环境预检：逐条检查首词可执行文件是否在 PATH；复合命令按 &&、;、|| 在单双引号与转义之外切段，逐段执行同一检查。Python -m 形态另有单段最长 10 秒、总计最长 30 秒的模块可导入性探测。确认缺失即 invalid_arguments 零副作用拒收，复合命令点名段序号且 details 带 segmentIndex；超时或探测失败仅记 skipped 日志，不误拒。',
+    '派单前合同一致性预检：验收命令里 jest（含 npx jest）的**位置参数**（不以 - 开头的参数）= 被验证命令显式引用的仓内路径；**重定向目标与 shell 操作符除外**（`2>/dev/null` 里的目标、`!` 等不是被验证的文件 —— task_1797569090089_52，同日实测的冤杀）；`typecheck` / `npm run` 这类不带路径的命令不算引用。引用路径做 posix 归一（去 ./ 前缀、折叠重复斜杠、去尾斜杠），允许是文件或目录；每条引用路径必须落在至少一个 allowedPaths 条目之内（路径段前缀包含或精确相等 —— 与写范围门禁同一把尺）。越界 ⇒ invalid_arguments 零副作用拒派（不建单、不建工作区、不占角色、不起 CLI），message 与 details 逐条点名越界路径与命不中的 allowedPaths（实证 task_1797527722434_1：验收命令要跑 src/stratix-gateway/api/routes/__tests__/team-previews.test.ts，合同 allowedPaths 不含 src/stratix-gateway/** ⇒ worker 无权改那份测试文件 ⇒ 任务注定 failed、白烧 10 分钟，还连坐取消编组 mission_1797527718292_1）。allowContractMismatch 缺省 false；显式 true 时放行但**必须留痕**（console.warn + 审计台账追加一行 + 回执 contract_mismatch_exemption 键），只豁免本预检 —— G2 交付审计的事后裁决语义一字不动。',
+    '派单前验收命令环境预检：逐条检查首词可执行文件是否在 PATH；复合命令按 &&、;、|| 在单双引号与转义之外切段，逐段执行同一检查。Python -m 形态另有单段最长 10 秒、总计最长 30 秒的模块可导入性探测。确认缺失即 invalid_arguments 零副作用拒收，复合命令点名段序号且 details 带 segmentIndex；超时或探测失败仅记 skipped 日志，不误拒。**首词的 `!`（shell 逻辑非）与重定向目标不是可执行文件名** —— 剥掉后再查 PATH（task_1797569090089_52：`! npm test` 曾被当成「可执行文件「!」不可用」而拒单）。',
+    '派单前写范围 × .gitignore 冲突检查：allowedPaths 命中仓库 git 忽略规则（目录级忽略压制内部文件那一类）时**不拒单** —— 派单方可能就是要写白名单文件，但风险必须看得见：console.warn 留痕 + 回执带 gitignore_conflict 键（status=warned / findings / warning 原文）；零命中时连键都不带（回执形状与旧版逐字不变）。事故 task_1797561107765_5：交付落点落在整目录忽略内，worker 写完无法提交 ⇒ 任务 idle 判死、连坐编组取消。判据只读**仓库真实规则**（git check-ignore），不复制 gitignore 语义；判不了（不在 git 仓 / git 不可用）⇒ 静默放行。',
     'baselinePreflight 是基线预检档位（fast / all / off，缺省 fast）：fast 只在 base_ref 对应的临时基线 worktree 串行实跑快速档命令（npm run typecheck / tsc / npx tsc / npx eslint / eslint 整词前缀，确定性前缀表判定），jest / npm test / build 这类长套件跳过不实跑；all 全部实跑（旧 true 语义，长套件场景显式选它）；off 完全不跑（旧 false 语义）。实跑的每条上限 60 秒，任一条非 0 或超时即零副作用拒收，回执带各条退出码；临时工作区与产物用后即清。true / false 旧拼写不收（invalid_arguments，键名逐字纪律同样适用于取值）。',
     'worker 返回 done 后，G2 会在 worktree 内真实逐条执行验证并审计 baseCommit 到当前工作区的已跟踪/untracked 文件；forbidden 优先，越界或验证失败均走 failed。',
     '派单前续 WIP 预检：受理时若探到同一 baseCommit 上已压着未提交改动（登记处里目录还在的保留 worktree）或已提交未合并改动（同名分支视角），逐文件比对本次交付合同，只看「触点 ∩ 合同」的交集 —— 交集里落在合同之外的触点（forbidden 命中，或没有任何 allowed 前缀覆盖）即 invalid_arguments 零副作用拒收（不建单、不建工作区、不占角色、不起 CLI），details 逐文件点名 —— 这些文件在本单合同内却越着界，这单 worker 接手或碰撞得到，派了就是注定越界的废单。与本单合同零交集的既有触点（别的单压着的 docs 笔记等）不构成这单的越界证据：不拒单、不警示、回执也不带 wipPreflight 键。探针缺席 / 判不了（基点不可达、git 不在）/ 无 WIP ⇒ 行为与回执形状逐字不变。',
     'allowForeign（缺省 false）只豁免本预检：显式 true 时「触点 ∩ 合同」的交集里存在越界触点也放行派单，但 console.warn 警示留痕、回执 wipPreflight 记 allowed_foreign 与交集内的越界清单；与本单合同零交集的既有触点照旧静默放行（不进清单、不警示）。交付门禁 G2 的事后审计语义一字不动 —— 允许写入 ≠ 允许交付，越界文件在交付时仍判 write_scope_violation。缺省 false 时本参数不改变任何既有行为。',
-    'workspace.retain 缺省 true（保留目录）；false 会在自动 WIP commit、保存 commit/diff/log/交付审计后回收目录，分支与登记记录保留。',
+    'workspace.retain 缺省 true（保留目录）；false 会在自动 WIP commit、保存 commit/diff/log/交付审计后回收目录，分支与登记记录保留。**缺省 ≠ 显式保留**：不给这个键 ⇒ 请求里不出现 retain ⇒ 登记处不记「显式保留」⇒ 回收判据可正常考察这条工作区；显式给 true ⇒ 人明确说了「别删」⇒ 永不被回收判据触碰。',
     'mission_id 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务落到待复核（awaiting_review），父会话复核后用 stratix_mission_complete 显式关单；失败 → 按中止收尾（cancelled））。',
     'mission_id 指向的编组任务必须已确认开工：phase=pending（建单给了名单但还没 stratix_mission_confirm）时挂载被拒（illegal_transition / 零副作用，details.reason=mission_pending_not_confirmed）—— 待确认的编组任务接不了任务终态回报，先 confirm（确认即开工）再派单。',
     'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）—— 编组任务不存在时一律拒收（mission_not_found），零副作用：不建单、不派活、不起 CLI。',
@@ -1340,7 +1778,7 @@ export const taskAssignTool: ToolSpec = {
     '目标角色绑定的 CLI 通道正在熔断（上游限流 / 配额耗尽，冷却未过）→ **直接拒收**：错误信封带 details.retryAfterMs（冷却剩余毫秒）与 details.channel（可重试）—— 本次不建单、不起 CLI、不动编组任务相位；等冷却结束后再派单。',
     '错误：unknown_character / character_not_in_active_instance / character_unbound / agent_not_installed / character_offline（可重试 —— 含通道熔断，details 带 retryAfterMs）/ illegal_transition（mission_id 指向 pending 未确认的编组任务，details.reason=mission_pending_not_confirmed）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/ unsupported_kind（目标 CLI 不支持 referenceFiles，不可重试）/',
-    `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、referenceFiles 非数组 / 空 / 超 ${MAX_REFERENCE_FILES} 个 / 路径不合法 / 不在允许目录 / 不是图片 / 超体积、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 missionId 写成下划线拼写的 mission_id，一律拒收不做静默兼容）。`,
+    `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、referenceFiles 非数组 / 空 / 超 ${MAX_REFERENCE_FILES} 个 / 路径不合法 / 不在允许目录 / 不是图片 / 超体积、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 下划线拼写（mission_id / timeout_ms）会被拼写归一层归一成驼峰后照收，schema 之外的真未知字段一律拒收）。`,
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -1369,7 +1807,7 @@ export const taskAssignTool: ToolSpec = {
       mission_id: {
         type: ['string', 'null'],
         description:
-          '关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 普通派发。id 不存在 → mission_not_found（拒收，不建单）；id 存在但还在 pending（未确认）→ illegal_transition（拒收，零副作用）—— 先 stratix_mission_confirm 再挂单。键名必须逐字是 missionId：下划线拼写的 mission_id 属未知字段，invalid_arguments 拒收。',
+          '关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 普通派发。id 不存在 → mission_not_found（拒收，不建单）；id 存在但还在 pending（未确认）→ illegal_transition（拒收，零副作用）—— 先 stratix_mission_confirm 再挂单。键名写 missionId 或等价的下划线拼写 mission_id 都收（拼写归一层归一后进实现）；两个拼写同时给取 missionId 并在回执里点名。',
       },
       timeout_ms: {
         type: 'integer',
@@ -1391,7 +1829,7 @@ export const taskAssignTool: ToolSpec = {
         minimum: 0,
         maximum: MAX_TASK_OUTPUT_EVENTS,
         description:
-          '非终态输出事件数预算。缺省不限；传 0 使用默认 10000；正整数为自定义上限，上限 1000000。',
+          '非终态输出事件数预算。缺省不限；传 0 使用默认 10000；正整数为自定义上限，上限 1000000。claude-code 池显式传入低于 2000 的值按池下限抬升为 2000（受理回执为生效值）；其余池原样生效。',
       },
       workspace: {
         type: 'object',
@@ -1401,7 +1839,8 @@ export const taskAssignTool: ToolSpec = {
           retain: {
             type: 'boolean',
             default: true,
-            description: '终态后是否保留目录；false = 保存现场后回收（分支与登记不删）。',
+            description:
+              '终态后是否保留目录；缺省（不给这个键）= 保留目录，但**不算「显式保留」**（回收判据仍会正常考察这条工作区）；显式 true = 人明确说了「别删」⇒ 回收判据永不动；false = 保存现场后回收（分支与登记不删）。',
           },
         },
         additionalProperties: false,
@@ -1426,6 +1865,11 @@ export const taskAssignTool: ToolSpec = {
         type: 'boolean',
         default: false,
         description: '是否允许零改动交付。缺省 false：相对基线没有非空合并 diff 时任务 failed(zero_change)；只读调研/验收任务应显式传 true，零改动才可 completed。',
+      },
+      nodeModulesDependency: {
+        type: 'string',
+        enum: [...NODE_MODULES_DEPENDENCY_VALUES],
+        description: '依赖目录形态的登记：symlink = 声明 node_modules 以符号链接形态提供（不构成豁免）；exempt_real = 本任务已登记豁免，允许 node_modules 是本地实目录（真实 npm 实装），G2 交付审计据此放行并在审计留痕。缺省 = 未登记（实目录依赖照旧被拒收）。词表外取值 invalid_arguments 零副作用拒收。',
       },
       baselinePreflight: {
         type: 'string',
@@ -1487,6 +1931,11 @@ export const taskAssignTool: ToolSpec = {
     let characterId = requireString(args, 'character');
     const promptRaw = requireString(args, 'prompt');
     const missionId = optionalStringOrNull(args, 'mission_id') ?? null;
+    // 交付物 × .gitignore 预检（@since task_1797613062251_3）：收集与判定都在下面的
+    //   missionId 块内做（effectiveBrief 在那儿才就绪；拒派路径 throw ⇒ 走不到判定 ⇒ 零告警），
+    //   回执在下面消费 —— 不带 mission_id 时恒空 ⇒ 行为与旧版逐字一致。
+    let deliverableIgnoreConflicts: GitignoreConflictFinding[] = [];
+    let deliverableIgnoreWarning: string | null = null;
     const requestedTimeout = optionalInteger(args, 'timeout_ms', { min: 1000, max: MAX_TASK_TIMEOUT_MS });
     const requestedIdleTimeout = optionalInteger(args, 'idle_timeout_ms', {
       min: 0,
@@ -1508,6 +1957,8 @@ export const taskAssignTool: ToolSpec = {
         : requestedMaxOutputEvents === 0
           ? DEFAULT_TASK_MAX_OUTPUT_EVENTS
           : requestedMaxOutputEvents;
+    // 按池下限可能抬升（均衡块之后）⇒ 可变；初始值仍是上面那条既有归一链的产出。
+    let maxOutputEventsEffective = maxOutputEvents;
     const workspaceValue = optionalWorkspace(args);
     if (!workspaceValue) {
       throw new McpToolError('invalid_arguments', '外部派单必须声明托管 workspace', {
@@ -1597,6 +2048,22 @@ export const taskAssignTool: ToolSpec = {
       console.warn(
         `[Stratix][gateway] ${formatVerificationOutputScopeWarning(verificationOutputWarnings)}`,
       );
+    }
+    // ── 写范围 × .gitignore 冲突检查（@since task_1797569090089_52）──
+    //   **非阻断**：allowedPaths 命中仓库忽略规则时只警告（派单方可能就是要写白名单文件），
+    //   但必须看得见风险 —— 事故 task_1797561107765_5：交付落点落在整目录忽略内，
+    //   worker 写完无法提交 ⇒ idle 判死、连坐编组取消。
+    //   判据只读**仓库真实规则**（git check-ignore -v），不复制 gitignore 语义；
+    //   判不了（不在 git 仓 / git 不可用 / 超时）⇒ 静默放行，回执也不带键。
+    const gitignoreConflicts = findGitignoreConflicts(
+      workspace.delivery?.allowedPaths ?? [],
+      process.cwd(),
+    );
+    const gitignoreConflictWarning = gitignoreConflicts.length > 0
+      ? formatGitignoreConflictWarning(gitignoreConflicts)
+      : null;
+    if (gitignoreConflictWarning) {
+      console.warn(`[Stratix][gateway] ${gitignoreConflictWarning}`);
     }
     const baselinePreflight =
       optionalEnum(args, 'baselinePreflight', BASELINE_PREFLIGHT_MODES) ?? DEFAULT_BASELINE_PREFLIGHT_MODE;
@@ -1845,6 +2312,20 @@ export const taskAssignTool: ToolSpec = {
           },
         });
       }
+      // 交付物 × .gitignore 预检（@since task_1797613062251_3）：**收集即判定** ——
+      //   写语义条目在这里就绪，写范围 × .gitignore 的冲突清单（上面已算好）当去重基准
+      //   （同处不叠两层警告）；非阻断：命中只告警，不拒派。
+      deliverableIgnoreConflicts = findDeliverableIgnoreConflicts(
+        [...scope.writePaths],
+        process.cwd(),
+        gitignoreConflicts.map((finding) => finding.path),
+      );
+      deliverableIgnoreWarning = deliverableIgnoreConflicts.length > 0
+        ? formatDeliverableIgnoreConflictWarning(deliverableIgnoreConflicts)
+        : null;
+      if (deliverableIgnoreWarning) {
+        console.warn(`[Stratix][gateway] ${deliverableIgnoreWarning}`);
+      }
     }
 
     // ── 前置守门（与 app 层 guardTaskCharacter 同一份判定口径；app 层出队时仍会再守一次）──
@@ -1938,6 +2419,23 @@ export const taskAssignTool: ToolSpec = {
         character = drivingState.characters.find((item) => item.id === characterId);
         agentKind = character?.agentKind ?? null;
       }
+    }
+
+    // ── 输出预算按池下限（@since task_1797595459003_1 · R3 返修）──
+    //   位置：按池均衡**之后**（agentKind 已是落点单位的定稿值 —— 挪了池按新池的下限算）、
+    //   dispatchCommand **之前**（生效值落库 ⇒ 受理回执 max_output_events 显示的就是生效值）。
+    //   why 只抬显式小预算：全库分布实证（971 条缺省不限 / 128 条默认 10000）误杀面
+    //   集中在显式小预算那一撮；「缺省不限」与「0 → 10000」两条既有默认逐字不动。
+    const resolvedOutputBudget = resolveOutputEventBudget(maxOutputEvents, agentKind);
+    if (
+      resolvedOutputBudget.liftedFrom !== null &&
+      resolvedOutputBudget.effective !== undefined &&
+      agentKind !== null
+    ) {
+      maxOutputEventsEffective = resolvedOutputBudget.effective;
+      console.warn(
+        formatOutputEventBudgetLift(characterId, agentKind, resolvedOutputBudget.liftedFrom, resolvedOutputBudget.effective),
+      );
     }
     // referenceFiles 能力预检：与 S1 路径校验同属受理前守门，必须先于 dispatchCommand。
     // 不支持的通道明确拒收；绝不让 buildArgs 静默忽略图片，也不把路径改写成文本提示。
@@ -2216,7 +2714,7 @@ export const taskAssignTool: ToolSpec = {
       missionId,
       timeoutMs: requestedTimeout,
       idleTimeoutMs,
-      maxOutputEvents,
+      maxOutputEvents: maxOutputEventsEffective,
       idempotencyKey,
       driver,
       workspace,
@@ -2334,6 +2832,24 @@ export const taskAssignTool: ToolSpec = {
         ...receipt,
         ...(wipPreflight ? { wipPreflight } : {}),
         ...(verificationOutputScope ? { verification_output_scope: verificationOutputScope } : {}),
+        ...(gitignoreConflictWarning
+          ? {
+              gitignore_conflict: {
+                status: 'warned' as const,
+                findings: gitignoreConflicts,
+                warning: gitignoreConflictWarning,
+              },
+            }
+          : {}),
+        ...(deliverableIgnoreWarning
+          ? {
+              deliverable_ignore_conflict: {
+                status: 'warned' as const,
+                findings: deliverableIgnoreConflicts,
+                warning: deliverableIgnoreWarning,
+              },
+            }
+          : {}),
         ...(contractMismatchExemptionReceipt
           ? { contract_mismatch_exemption: contractMismatchExemptionReceipt }
           : {}),

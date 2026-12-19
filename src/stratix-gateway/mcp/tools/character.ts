@@ -19,7 +19,9 @@
  *   - `stratix_character_edit` 把 `model` 列入可改字段（`model: null` = 解绑）；
  *   - 形状裁决**不在这里另写一套**：一律交给 core 的 resolveCharacterModelBinding（建档与改档共用的那一份），
  *     工具只负责把「哪一条不合法」说给调用方听；
- *   - **不做静默兼容**：`modelId` / `model_id` 之类拼写变体照旧被统一 schema 门拒收。
+ *   - **不做静默兼容**：`modelId` / `model_id` 之类拼写变体照旧被统一 schema 门拒收 ——
+ *     本工具的模型键就叫 `model`，两种变体都不是它的键（拼写归一层只归一「已声明键的下划线写法」，
+ *     不会凭空造出一个 `model` 键）。
  *   运行期把 model 透传给 CLI 已落地（task_254_02）：哪些 agent 种类支持指定模型以 cli-transport 的
  *   MODEL_FLAG_KINDS 白名单为准（claude-code / kimi / codex / minimax / opencode / openclaw）；
  *   白名单外的种类照常执行，但会话里记一条「模型绑定未生效」埋点。

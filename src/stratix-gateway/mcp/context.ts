@@ -17,7 +17,8 @@ import type { ReconcileReportSnapshot } from './reconcile-report';
 import type { ReleaseDeployReceipt } from '../../stratix-gateway/service/release-deploy-node';
 import type { PoolUsageTaskFact } from '../../app/services/dispatch-instance-stagger';
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
-import type { EvalOptimizeLoopReader } from '../../app/services/eval-optimize-loop';
+// M1-a：契约类型改从 @stratix/contracts 读。
+import type { EvalOptimizeLoopReader } from '@stratix/contracts';
 import type { GapLedger } from '../../app/services/gap-ledger';
 import type { CapabilityStore } from '../../app/services/persistence/capability-store';
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
@@ -41,7 +42,7 @@ import type { ReviewService } from '../../app/services/review-service';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
-import type { TaskResultService } from '../../app/services/task-result';
+import type { TaskResultService } from '@stratix/contracts';
 import type {
   PullClaimOutcome,
   PullClaimRequest,
@@ -79,7 +80,7 @@ import type {
   TaskPathAuthorizationOutcome,
 } from '../service/task-path-authorization';
 
-import type { DeliveryCommitGateProbe , EvalOptimizeDecisionPort , GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, MissionLineageReevaluator, ProgramMcpPort, TaskReferenceFileProbe, WipTouchedFilesProbe } from './types';
+import type { DeliveryCommitGateProbe , EvalOptimizeDecisionPort , GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, MissionAggregateSettler, MissionLineageReevaluator, ProgramMcpPort, TaskReferenceFileProbe, WipTouchedFilesProbe } from './types';
 
 
 
@@ -160,6 +161,17 @@ export interface CoreMcpHostOptions {
    *   缺省 = 不挂这个键 ⇒ 血统重评整路缺席（读路径行为与此前逐字不变）。
    */
   readonly missionLineageReevaluator?: MissionLineageReevaluator;
+  /**
+   * **聚合放行结算口**（@since task_1797656063636_3）—— 接到 `host.missionAggregateSettler`：
+   * decompose 拆出的无角色任务父单，聚合门全绿（allowed=true 且无挡门子单）时在读路径上
+   * 受控推进 running → awaiting_review（落点与角色任务完成回报的自动收尾相同；
+   * done 仍只认显式 stratix_mission_complete）。
+   *
+   *   生产实现 = 组合根给的 core mission manager 窄口（src/stratix-gateway/index.ts 挂
+   *   service.mission.settleMission —— 与角色任务回报走的是同一个 settle 通路）。
+   *   缺省 = 不挂这个键 ⇒ 聚合放行整路缺席（读路径行为与此前逐字不变）。
+   */
+  readonly missionAggregateSettler?: MissionAggregateSettler;
   /** 编组 token 历史读口；缺省时由 taskResults + usage 账本组成，无法组成则降级 unknown。 */
   readonly missionTokenHistory?: MissionTokenHistoryPort['readMissionTokenHistory'];
   /**
@@ -632,6 +644,9 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(options.missionLineageReevaluator
       ? { missionLineageReevaluator: options.missionLineageReevaluator }
       : {}),
+    // 聚合放行结算口（@since task_1797656063636_3）：缺省不挂这个键 —— 没有执行环 /
+    //   没有 service 的宿主读路径行为与此前逐字不变（不自动放行，也不报错）。
+    ...(options.missionAggregateSettler ? { missionAggregateSettler: options.missionAggregateSettler } : {}),
     // 受控停止端口（@since task_252）：缺省不挂这个键 —— 工具据此如实报"本进程没有执行环"。
     ...(options.stopTask ? { stopTask: options.stopTask } : {}),
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：

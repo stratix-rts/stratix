@@ -1314,6 +1314,8 @@ describe('未并回交付（task_1797175679268_3）', () => {
       readonly scanned_count: number;
       readonly discard_ledger_state: string;
       readonly next_cursor?: string;
+      /** 处置过滤排除条数（@since task_1797566363937_40）：只在调用方点名排除时才有这个键。 */
+      readonly excluded_count?: number;
     }
 
     it('只列判成 unmerged 的（带任务号 / 分支 / 基线 / 完成时间）；merged / unknown 不列，unknown_count 如实报数', async () => {
@@ -1504,6 +1506,158 @@ describe('未并回交付（task_1797175679268_3）', () => {
       expect(spec).toBeDefined();
       expect(spec!.readOnly).toBe(true);
       expect(spec!.errors).toEqual(['invalid_arguments', 'internal_error']);
+    });
+
+    // 处置过滤（@since task_1797566363937_40）：调用方已经处置过的条目不该每轮重新 triage。
+    it('excluded_task_ids 传入 ⇒ 被点名的条目不进清单，excluded_count 如实报数；其余条目与扫描计数照旧', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store, [
+        delivered('task-a'),
+        delivered('task-b'),
+        delivered('task-c'),
+      ]);
+      const wired: McpHost = {
+        ...host,
+        deliveryLineage: probeOf({
+          'head-task-a→base-task-a': false,
+          'head-task-b→base-task-b': false,
+          'head-task-c→base-task-c': false,
+        }),
+      };
+
+      const data = await call<UnmergedData>(unmergedDeliveriesTool, wired, {
+        instance_id: 'project-a',
+        excluded_task_ids: ['task-a', 'task-b'],
+      });
+
+      expect(data.items.map((item) => item.task_id)).toEqual(['task-c']);
+      expect(data.returned).toBe(1);
+      // 计数口径：unmerged_count 数的是「留在清单里的条目」，被排除的条数单列。
+      expect(data.unmerged_count).toBe(1);
+      expect(data.excluded_count).toBe(2);
+      // 扫描口径照旧（排除的是清单条目，不是扫描窗口）。
+      expect(data.scanned_count).toBe(3);
+      expect(data.unknown_count).toBe(0);
+      expect(data.discarded_excluded_count).toBe(0);
+    });
+
+    it('不带 excluded_task_ids ⇒ 回执逐字节维持现状（连 excluded_count 键都没有）；空数组 = 不带键（同义）', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store, [delivered('task-a'), delivered('task-b')]);
+      const wired: McpHost = {
+        ...host,
+        deliveryLineage: probeOf({
+          'head-task-a→base-task-a': false,
+          'head-task-b→base-task-b': false,
+        }),
+      };
+
+      const withoutKey = await call<UnmergedData>(unmergedDeliveriesTool, wired, { instance_id: 'project-a' });
+      const withEmptyArray = await call<UnmergedData>(unmergedDeliveriesTool, wired, {
+        instance_id: 'project-a',
+        excluded_task_ids: [],
+      });
+
+      // 现状回执的键集（逐字）：多了 excluded_count 就算行为变了。
+      expect(Object.keys(withoutKey).sort()).toEqual([
+        'discard_ledger_state',
+        'discarded_excluded_count',
+        'instance_id',
+        'items',
+        'returned',
+        'scanned_count',
+        'unknown_count',
+        'unmerged_count',
+      ]);
+      expect('excluded_count' in withoutKey).toBe(false);
+      expect(Object.keys(withEmptyArray).sort()).toEqual(Object.keys(withoutKey).sort());
+      expect(withEmptyArray).toEqual(withoutKey);
+      expect(withoutKey.items.map((item) => item.task_id)).toEqual(['task-a', 'task-b']);
+      expect(withoutKey.unmerged_count).toBe(2);
+    });
+
+    it('处置过滤在分页之前：被排除的条目不占页位，游标在过滤后的清单上定位（不重不漏）', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store, [
+        delivered('task-old', { timing: { queuedAt: 0, startedAt: 0, completedAt: 1_000, durationMs: 0 } }),
+        delivered('task-mid', { timing: { queuedAt: 0, startedAt: 0, completedAt: 2_000, durationMs: 0 } }),
+        delivered('task-new', { timing: { queuedAt: 0, startedAt: 0, completedAt: 3_000, durationMs: 0 } }),
+      ]);
+      const wired: McpHost = {
+        ...host,
+        deliveryLineage: probeOf({
+          'head-task-old→base-task-old': false,
+          'head-task-mid→base-task-mid': false,
+          'head-task-new→base-task-new': false,
+        }),
+      };
+
+      const page1 = await call<UnmergedData>(unmergedDeliveriesTool, wired, {
+        instance_id: 'project-a',
+        limit: 1,
+        excluded_task_ids: ['task-old'],
+      });
+      expect(page1.items.map((item) => item.task_id)).toEqual(['task-mid']);
+      expect(page1.unmerged_count).toBe(2);
+      expect(page1.excluded_count).toBe(1);
+      expect(page1.next_cursor).toBeDefined();
+
+      const page2 = await call<UnmergedData>(unmergedDeliveriesTool, wired, {
+        instance_id: 'project-a',
+        limit: 1,
+        excluded_task_ids: ['task-old'],
+        cursor: page1.next_cursor,
+      });
+      expect(page2.items.map((item) => item.task_id)).toEqual(['task-new']);
+      expect(page2.next_cursor).toBeUndefined();
+    });
+
+    it('excluded_task_ids 形状不对 ⇒ invalid_arguments（不静默忽略；空串条目也拒）', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store, [delivered('task-a')]);
+      const wired: McpHost = { ...host, deliveryLineage: probeOf({ 'head-task-a→base-task-a': false }) };
+
+      await expect(
+        call(unmergedDeliveriesTool, wired, { instance_id: 'project-a', excluded_task_ids: 'task-a' }),
+      ).rejects.toMatchObject({ code: 'invalid_arguments' });
+      await expect(
+        call(unmergedDeliveriesTool, wired, { instance_id: 'project-a', excluded_task_ids: ['task-a', ''] }),
+      ).rejects.toMatchObject({ code: 'invalid_arguments' });
+    });
+
+    it('schema 面：excluded_task_ids 是字符串数组；经注册表（协议方言层 + 拼写归一层）驼峰与下划线两种拼写都进得来', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store, [delivered('task-a'), delivered('task-b')]);
+      const wired: McpHost = {
+        ...host,
+        deliveryLineage: probeOf({
+          'head-task-a→base-task-a': false,
+          'head-task-b→base-task-b': false,
+        }),
+      };
+      expect(unmergedDeliveriesTool.inputSchema.properties?.excluded_task_ids).toEqual({
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        description: expect.any(String),
+      });
+      expect(unmergedDeliveriesTool.inputSchema.additionalProperties).toBe(false);
+
+      const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
+      const spec = registry.getTool('stratix_unmerged_deliveries');
+      expect(spec).toBeDefined();
+      // 协议面广播的是驼峰键（excludedTaskIds）；驼峰键进得来。
+      const camel = await spec!.handler({ instanceId: 'project-a', excludedTaskIds: ['task-a'] }, wired);
+      const camelData = (camel.structuredContent as { ok: boolean; data: UnmergedData }).data;
+      expect(camelData.items.map((item) => item.task_id)).toEqual(['task-b']);
+      expect(camelData.excluded_count).toBe(1);
+      // 下划线拼写同样进得来（拼写归一层：excluded_task_ids 归一成 excludedTaskIds 后进实现）。
+      const snake = await spec!.handler({ instanceId: 'project-a', excluded_task_ids: ['task-a'] }, wired);
+      const snakeData = (snake.structuredContent as { ok: boolean; data: UnmergedData }).data;
+      expect(snakeData.items.map((item) => item.task_id)).toEqual(['task-b']);
+      expect(snakeData.excluded_count).toBe(1);
+      // 真未知字段照旧被门拒（归一不是放宽 schema：表外的键原样透传）。
+      await expect(spec!.handler({ instanceId: 'project-a', excludedTaskId: ['task-a'] }, wired))
+        .rejects.toMatchObject({ code: 'invalid_arguments' });
     });
   });
 });

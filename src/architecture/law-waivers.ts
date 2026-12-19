@@ -70,7 +70,10 @@ export const LAW_WAIVERS: readonly LawWaiver[] = [
     lawId: 'LAW-5',
     file: 'src/stratix-agent/types.ts',
     symbol: 'AgentProfile',
-    reason: '遗留包 src/stratix-agent（已 deprecated）自己的 agent 档案形状，与 core/types.ts 的 AgentProfile 同名不同义。',
+    reason:
+      '遗留包 src/stratix-agent（已 deprecated）自己的 agent 档案形状，与契约面的 AgentProfile 同名不同义。' +
+      '（M1-a 契约包抽离后，契约面的真实声明文件是 packages/contracts/src/core/types.ts —— ' +
+      'src/core/types.ts 已是再导出 shim；扫描器沿 re-export 链解析到真实声明文件，这条漂移才继续被报出来。）',
     followUp: '随 legacy 退役删除 src/stratix-agent，豁免自动消失。',
   },
   {

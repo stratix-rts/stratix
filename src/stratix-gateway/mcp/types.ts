@@ -27,10 +27,13 @@ import type { ContextFileStore } from '../../app/services/context-file';
 import type { PoolUsageTaskFact } from '../../app/services/dispatch-instance-stagger';
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
 import type {
+} from '../../app/services/eval-optimize-loop';
+// M1-a：契约类型改从 @stratix/contracts 读（拷贝语义副本）；app 路径保留给运行时值与实现。
+import type {
   EvalOptimizeDriverDecision,
   EvalOptimizeLoopReader,
   EvalOptimizeLoopState,
-} from '../../app/services/eval-optimize-loop';
+} from '@stratix/contracts';
 import type { GapLedger, GapRejectionInput } from '../../app/services/gap-ledger';
 import type { GoalService } from '../../app/services/goal-service';
 import type {
@@ -48,7 +51,7 @@ import type { RequirementGateLedger } from '../../app/services/requirement-gate'
 import type { ReviewService } from '../../app/services/review-service';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
-import type { TaskResultService } from '../../app/services/task-result';
+import type { TaskResultService } from '@stratix/contracts';
 import type { SteerDeliveryOutcome,
   PullClaimOutcome,
   PullClaimRequest,
@@ -119,6 +122,20 @@ export type MissionReopener = Pick<MissionManager, 'reopenMission'>;
  *   同一条相位机、同一道需求门、同一道血统门 —— 门禁不被绕过）。
  */
 export type MissionLineageReevaluator = Pick<MissionManager, 'reevaluateDeliveryLineage'>;
+
+/**
+ * **聚合放行结算口**（@since task_1797656063636_3）—— core 的 mission manager 窄口
+ * （只有 `settleMission` 一个方法）。
+ *
+ * why 窄口：聚合门的判定（`evaluateParentMissionCompletionWithSettlementRuling`）、
+ *   相位机裁决（`settle` 迁移只认 running）与幂等口径（已在 awaiting_review 直返不回退）
+ *   全在 core 的 manager 里 —— 工具层只负责「在哪个时机替它按一次 settle」，不自己判聚合。
+ *
+ * 语义：decompose 拆出的无角色任务父单，聚合门全绿（allowed=true 且无挡门子单）时
+ *   从 running 受控推进到 awaiting_review（与角色任务完成回报同一落点；关单仍只认
+ *   显式 `stratix_mission_complete` —— 不改收口惯例的语义）。
+ */
+export type MissionAggregateSettler = Pick<MissionManager, 'settleMission'>;
 
 /** JSON-RPC 2.0 的请求 id。缺省（无 id）= 通知，按协议不回响应。 */
 export type JsonRpcId = string | number | null;
@@ -1031,6 +1048,16 @@ export interface McpHost {
    * 缺省 = 不挂这个键 ⇒ 血统重评整路缺席（读路径行为与此前逐字不变，宿主逐字不变）。
    */
   readonly missionLineageReevaluator?: MissionLineageReevaluator;
+  /**
+   * **聚合放行结算口**（@since task_1797656063636_3）—— decompose 拆出的**无角色任务的父单**，
+   * 聚合门全绿时在读路径（stratix_mission_status）上受控推进 running → awaiting_review
+   * （与角色任务完成回报的自动收尾同一落点；done 仍只认显式 stratix_mission_complete）。
+   *
+   * 生产实现 = service 进程持有的 core mission manager（与 stratix_mission_complete 同一条相位机，
+   * settleMission 对已在 awaiting_review 的编组任务幂等直返 —— 「收口任务挂父单 id」的既有惯例
+   * 不受影响）。缺省 = 不挂这个键 ⇒ 聚合放行整路缺席（读路径行为与此前逐字不变）。
+   */
+  readonly missionAggregateSettler?: MissionAggregateSettler;
   /**
    * **落盘目录**（dataDir）—— 文件面工具（方案双轨的合成记录 / 审计账本）的唯一落点。
    *

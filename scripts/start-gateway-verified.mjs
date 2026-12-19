@@ -12,26 +12,160 @@
  *   ③ node scripts/check-python-selftests.mjs   python 派单自测（task_1797440603134_10）：
  *      scripts/tests/*.py 与 scripts/__tests__/*.py 全套件跑（直跑 + `python3 -m unittest`
  *      模块两种形态），任一红 ⇒ 非零退出 ⇒ **不起服务**（红自测不得发版）
- *   ④ spawn node dist/stratix-gateway/index.js（stdio / 环境变量 / 信号透传，argv 原样续接）
+ *   ④ 网关 dist 新鲜度门（task_1797577352866_6 判定 / task_1797600251329_24 处置）：
+ *      src/stratix-gateway 比 dist/stratix-gateway 新 ⇒ stale ⇒ 自动 npm run build:backend
+ *      重编一次并复检，仍 stale 才拒启；连续 3 次 stale 拒启后熔断不再自动重编（取舍见下）
+ *   ⑤ node_modules/@stratix 软链族门（task_1797577352866_6）：packages 下各包 package.json 里
+ *      name 以 @stratix/ 开头的包，必须在 node_modules/@stratix/ 下有对应软链/目录
+ *   ⓪ node 版本对账（task_1797593206731_1）：运行时 process.version 必须满足根 package.json
+ *      的 engines.node 范围，不符即拒启（exit 1）；符合则留痕
+ *      `[start:verified] node 版本对账： vX.Y.Z ✓ engines`。它排在所有构建/门禁之前 ——
+ *      版本不对时构建链与后续门的绿不可信（实证：fs.rmSync 软链语义在 23 与 24 上不同，
+ *      同一验证套件 24 全绿、23 红），先灭掉「验证结论依赖运行 node 大版本」这类漂移。
+ *   ⑥ node scripts/check-no-src-artifacts.mjs   src 树产物守卫（task_1797602999508_1）：
+ *      扫 packages 各包 src/ 与根 src/ 下的 *.js / *.d.ts（口径：*.d.ts 一律算产物；*.js 与
+ *      同名 .ts/.tsx 并存或缺位即算产物），发现即非零退出并逐条点名文件路径（实证
+ *      2026-12-18：tsc outDir 误指 packages/contracts/src 树混入 20 个产物，rollup 先命中
+ *      陈旧 bus.js ⇒ build:frontend 红 ⇒ restart.sh 仅告警、WEB 面静默沿用旧 dist 两小时）。
+ *   ⑦ spawn node dist/stratix-gateway/index.js（stdio / 环境变量 / 信号透传，argv 原样续接）
  *
- * task_1797549487579_12（启动链去壳，mission_1797549465200_22）：④ 从「tsx 直跑
+ * 七道门总序：⓪ node 版本对账 → ① 构建 → ② 指纹 → ③ python 自测 → ④ dist 新鲜度 →
+ * ⑤ 软链族 → ⑥ src 树产物守卫 → ⑦ spawn。
+ *
+ * task_1797549487579_12（启动链去壳，mission_1797549465200_22）：⑥ 从「tsx 直跑
  * src/stratix-gateway/index.ts」切到「node 直跑 dist」。收益：进程树里不再有 tsx loader
  * 与 esbuild service 常驻（RSS 基线 2026-12-18：npm 53,948 + verified 44,072 + tsx 52,246 +
  * esbuild 16,160 kB ≈ 97 MiB 壳层，去壳后 npm+verified 仍可留，tsx/esbuild 两层拿掉）。
- * 三道门语义不变：照旧先构建校验与 dist 指纹对账，指纹不符拒启；且门②通过后追加
+ * ①②③三道门语义不变：照旧先构建校验与 dist 指纹对账，指纹不符拒启；且门②通过后追加
  * dist 入口在位检查（build 清单只对账 task-engine 的 dist，gateway 自己的 dist 缺文件
  * 不归它管 —— 启动器在这儿兜住，缺入口同样拒启）。
+ *
+ * task_1797577352866_6（部署守卫缺口）补两道门，缺口事实（2026-12-18 部署实测）：
+ *   · 网关主 dist（dist/stratix-gateway，根 tsconfig.json 的 tsc 产物）**既不重建也不校验**：
+ *     git checkout 换源码后 dist 还是旧构建（dist 不进 git）⇒ health 报新 commit、运行包旧代码。
+ *     门②的指纹只管 @stratix/task-engine 自己的 dist，管不到网关 dist。
+ *   · 部署检出的新 dist 首启要求 node_modules/@stratix 软链族在位，缺失时启动只报
+ *     「模块找不到」，没有明确提示 ⇒ 门⑤把它变成一条可读的门。
+ *
+ * 门④失败处置为什么从「只拦不自愈」改成「自愈一次 + 熔断」（task_1797600251329_24）：
+ *   旧口径（只判 stale 并给修法）在「部署链漏了 build」场景是死循环：restart.sh 切检出后
+ *   若没重编 dist，每次重启都在门④ 拒启 ⇒ transient 单元被 systemd 反复拉起（2026-12-18
+ *   实证 NRestarts=5 崩溃循环，父会话手工 npm run build:backend 才救回）。新口径：
+ *   判定不动（mtime 对账事实照旧，下面的对账范围取舍全部沿用），只改失败处置 ——
+ *   stale 先自动 npm run build:backend 重编一次并复检（自愈动作与结果各留一行日志）；
+ *   连续 BREAKER_LIMIT=3 次 stale 拒启后熔断，不再自动重编（防重启循环反复 build 烧 CPU），
+ *   改报手动修法「手动 npm run build:backend 后再 systemctl --user restart stratix-autopilot」。
+ *   构建失败仍会拒启（自愈不掩盖构建错误），门④ 绿即清零护栏 —— 手动修好后首次启动自动解除。
+ *   熔断状态记 <os.tmpdir()>/start-gateway-verified-breaker-<root哈希>.json：不进检出树
+ *   （不随 checkout 丢、不被部署链备份挪走），多检出按哈希隔离互不串账；状态文件丢了 =
+ *   护栏归零，代价只是多一轮「自愈→复检」，不会放大故障。
+ *
+ * 门④的对账范围取舍：
+ *   · 范围取 src/stratix-gateway 子树 ↔ dist/stratix-gateway 子树（一一对应的那一对），
+ *     **不是**根 tsconfig 编译全集（src/**）。根 tsconfig 还编译 src/app、src/core 等子树，
+ *     它们对应 dist/app、dist/core 等**其它**目录；把它们拉进来会把非网关改动的 stale
+ *     误判成「网关 dist 旧」⇒ 误拒启，而网关 dist 的新鲜度与那些子树互不相干。
+ *   · 扫描口径按根 tsconfig.json 的 include（src 递归全树）+ exclude（*.test.ts / *.spec.ts）：
+ *     测试文件被 tsconfig exclude 明确排掉、不参与 tsc 产物，计入只会造成无谓的 stale。
+ *   · 已知保守项：src/stratix-gateway 下的 README.md / .env.example 之类非 TS 文件也参与对账
+ *     （它们不喂 tsc 产物）—— 只改这类文件可能触发一次「重编」提示，重编后即自愈。
+ *   · 已知局限：mtime 口径只能抓「源码比 dist 新」；抓不到「dist 由更老源码构建但 mtime 更晚」
+ *     （如 dist 是从别处拷来的）。内容级口径是门②那套指纹（目前只覆盖 @stratix/task-engine）。
+ *
+ * 门⑤的已知局限：只校验 node_modules/@stratix/<短名> **存在**（软链或目录；坏软链算缺失），
+ *   不校验软链目标是否指向当前检出的 packages/（部署检出里可能出现指向别处的绝对软链）。
  *
  * 零 npm 依赖（node: 内置模块 + 仓库现有命令）。其余包如何纳入指纹门禁由
  * docs/POST-RELEASE-VERIFICATION.md 说明；python 自测门禁同文档「python 自测门禁」一节。
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+
+/**
+ * 判 process.version（如 v23.11.1）是否满足 engines 范围表达式（如 ">=23.11.0 <24"）。
+ * 零依赖实现：只支持 and 连接的比较子（>= > = == != <= <），不支持 OR / 通配 ——
+ * 当前 engines 全仓就一条表达式，够用；将来要 OR 再换 semver 库（不为过关先引依赖）。
+ * 先按非数字切主前缀，段数不齐右侧补 0（1.2 == 1.2.0），逐段数值比较。
+ */
+function versionSatisfies(version, range) {
+  /** 'v23.11.1' → [23,11,1]；含非数字段（无法解析）返回 null —— 宁拒启不放过。 */
+  const toParts = (text) => {
+    const parts = String(text).trim().replace(/^v/, '').split('.').map(Number);
+    return parts.length > 0 && parts.every((n) => Number.isFinite(n)) ? parts : null;
+  };
+  const actual = toParts(version);
+  if (!actual) return false;
+  // npm engines 口径：多个比较子用空格（或 and）连接，语义都是 AND —— 必须都满足。
+  const clauses = String(range).split(/\s+and\s+|\s+/i).filter(Boolean);
+  return clauses.every((clause) => {
+    const match = /^(>=|<=|==|!=|=|>|<)\s*(.+)$/.exec(clause);
+    if (!match) return false; // 认不出的子句按不满足处理（宁拒启不放过）
+    const expected = toParts(match[2]);
+    if (!expected) return false;
+    const rank = (() => {
+      const width = Math.max(actual.length, expected.length, 3);
+      for (let i = 0; i < width; i += 1) {
+        const a = actual[i] ?? 0;
+        const b = expected[i] ?? 0;
+        if (a !== b) return a > b ? 1 : -1;
+      }
+      return 0;
+    })();
+    switch (match[1]) {
+      case '>=': return rank >= 0;
+      case '<=': return rank <= 0;
+      case '>': return rank > 0;
+      case '<': return rank < 0;
+      case '=':
+      case '==': return rank === 0;
+      case '!=': return rank !== 0;
+      default: return false;
+    }
+  });
+}
+
+/** 读根 package.json 的 engines.node；读不动/没写时不硬猜，返回 null（门⓪按「无法对账」拒启）。 */
+function readEnginesNode() {
+  try {
+    const engines = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).engines;
+    return typeof engines?.node === 'string' && engines.node.trim() !== '' ? engines.node : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 门⓪：node 版本对账。返回 {ok, version?, reason?, fixes?}。 */
+function checkNodeVersion({ range }) {
+  if (!range) {
+    return {
+      ok: false,
+      reason: '根 package.json 没有 engines.node（或读不动）：无法对账运行时 node 版本',
+      fixes: ['在 package.json 写 engines，例如 {"node": ">=23.11.0 <24", "npm": ">=10.9.0 <11"}'],
+    };
+  }
+  const actual = process.version;
+  if (!versionSatisfies(actual, range)) {
+    return {
+      ok: false,
+      reason: `运行时 node ${actual} 不满足 engines.node = "${range}"`,
+      fixes: [
+        `mise exec node@23.11.1 -- npm run start:verified（仓库钉定 node 23.11.x，.nvmrc / .mise.toml 同口径）`,
+        '确认服务单元 / restart 脚本的 NODE_BIN 指向 node 23.11.1（仓库外，改那里，不改本仓）',
+      ],
+    };
+  }
+  return { ok: true, version: actual, detail: `node ${actual} ✓ engines（${range}）` };
+}
+
+/** 网关 dist 对账的那一对目录（门④ 范围，见头注释）。 */
+const GATEWAY_SRC_DIR = path.join(root, 'src', 'stratix-gateway');
+const GATEWAY_DIST_DIR = path.join(root, 'dist', 'stratix-gateway');
 
 function runStep(step, command, args, abortNote = '不得带旧 dist 启动，中止。') {
   console.log(`[start:verified] ${step}：${[command, ...args].join(' ')}`);
@@ -41,6 +175,308 @@ function runStep(step, command, args, abortNote = '不得带旧 dist 启动，�
     console.error(`[start:verified] ${step} 失败（${reason}）：${abortNote}`);
     process.exit(result.status ?? 1);
   }
+}
+
+/**
+ * 跑一道「纯判定」门禁：门禁体返回 {ok, reason?, detail?, fixes?}；
+ * 红 ⇒ 打印失败原因（+ 逐条修法）⇒ 非零退出 ⇒ **绝不起服务**。
+ */
+function runGate(step, gate, abortNote) {
+  console.log(`[start:verified] ${step}：${gate.label}`);
+  const outcome = gate.run();
+  if (!outcome.ok) {
+    console.error(`[start:verified] ${step} 失败（${outcome.reason}）：${abortNote}`);
+    for (const fix of outcome.fixes ?? []) {
+      console.error(`[start:verified]   修法：${fix}`);
+    }
+    process.exit(1);
+  }
+  console.log(`[start:verified] ${step} 通过：${outcome.detail}`);
+}
+
+/**
+ * 递归扫目录下的**常规文件**，返回 {latest, latestFile, count}：
+ * latest = 最新 mtime（ms），latestFile = 达成它的文件，count = 计入的文件数。
+ * excludeTestFiles 口径同根 tsconfig.json 的 exclude（*.test.ts / *.spec.ts）。
+ */
+function scanTree(dir, { excludeTestFiles = false } = {}) {
+  let latest = 0;
+  let latestFile = null;
+  let count = 0;
+  const visit = (current) => {
+    let dirents;
+    try {
+      dirents = readdirSync(current, { withFileTypes: true });
+    } catch {
+      return; // 目录不存在/不可读：当作这一层没有文件（由上层按 count 判定）
+    }
+    for (const dirent of dirents) {
+      const full = path.join(current, dirent.name);
+      if (dirent.isDirectory()) {
+        visit(full);
+        continue;
+      }
+      if (!dirent.isFile()) continue; // 软链 / 设备文件等不计入
+      if (excludeTestFiles && /\.(test|spec)\.ts$/.test(dirent.name)) continue;
+      let stat;
+      try {
+        stat = statSync(full);
+      } catch {
+        continue;
+      }
+      count += 1;
+      if (stat.mtimeMs > latest) {
+        latest = stat.mtimeMs;
+        latestFile = full;
+      }
+    }
+  };
+  visit(dir);
+  return { latest, latestFile, count };
+}
+
+/** 时间戳 → 可读串（报错里要能看出「谁更新」）。 */
+function stampOf(ms) {
+  return ms > 0 ? new Date(ms).toISOString() : '(无)';
+}
+
+/**
+ * 门④判定（只判事实，不含处置）：网关 dist 新鲜度。
+ * src/stratix-gateway 树最新 mtime > dist/stratix-gateway 树最新 mtime ⇒ stale。
+ * stale 的处置（自愈一次 + 熔断）在 runGatewayFreshnessGate（task_1797600251329_24）。
+ */
+function checkGatewayDistFreshness() {
+  if (!existsSync(GATEWAY_DIST_DIR)) {
+    return {
+      ok: false,
+      reason: `网关 dist 目录缺失（${GATEWAY_DIST_DIR}）：dist 不进 git，新检出/未构建的检出没有它`,
+    };
+  }
+  const src = scanTree(GATEWAY_SRC_DIR, { excludeTestFiles: true });
+  const dist = scanTree(GATEWAY_DIST_DIR);
+  if (src.count === 0) {
+    return {
+      ok: true,
+      detail: `无可比对源码（${path.relative(root, GATEWAY_SRC_DIR)}），跳过新鲜度对账`,
+    };
+  }
+  if (dist.count === 0) {
+    return { ok: false, reason: `网关 dist 目录为空（${GATEWAY_DIST_DIR}）` };
+  }
+  if (src.latest > dist.latest) {
+    return {
+      ok: false,
+      reason:
+        `源码比 dist 新（src 最新：${path.relative(root, src.latestFile)} @${stampOf(src.latest)}；` +
+        `dist 最新：${path.relative(root, dist.latestFile)} @${stampOf(dist.latest)}）`,
+    };
+  }
+  return {
+    ok: true,
+    detail:
+      `dist 新鲜（src 最新 @${stampOf(src.latest)} ≤ dist 最新 @${stampOf(dist.latest)}，` +
+      `src ${src.count} 文件 / dist ${dist.count} 文件）`,
+  };
+}
+
+// ---- 门④ 失败处置（task_1797600251329_24）：stale 先自愈一次，仍 stale 才拒启；
+//      连续 BREAKER_LIMIT 次 stale 拒启后熔断，不再自动重编（防 systemd 重启循环反复
+//      build 烧 CPU）。判定口径不动（checkGatewayDistFreshness 照旧），只改「红了怎么办」。
+const FRESHNESS_GATE_LABEL = '④ 网关 dist 新鲜度';
+const BREAKER_LIMIT = 3;
+const MANUAL_FIX_HINT = '手动 npm run build:backend 后再 systemctl --user restart stratix-autopilot';
+
+/**
+ * 熔断状态文件：<os.tmpdir()>/start-gateway-verified-breaker-<root路径FNV-1a>.json。
+ * 为什么放 tmpdir 而不放检出树：dist/ 与未跟踪文件都会被部署链挪动/重编，状态文件混进
+ * 检出会跟着 checkout 丢或被误备份；按 root 哈希隔离多检出。并发重启的竞态最坏差一次
+ * 计数（writeFileSync 原子覆盖），可容忍；写失败（只读 tmp 等）按无护栏降级 —— 只影响
+ * 熔断计数，不影响门④判定本身。
+ */
+function breakerStatePath() {
+  let hash = 0x811c9dc5;
+  for (const byte of Buffer.from(root)) {
+    hash ^= byte;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return path.join(os.tmpdir(), `start-gateway-verified-breaker-${hash.toString(16)}.json`);
+}
+
+function readBreakerCount() {
+  try {
+    const count = JSON.parse(readFileSync(breakerStatePath(), 'utf8')).consecutiveStaleFailures;
+    return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+  } catch {
+    return 0; // 读不到/坏 JSON：按无失败计（fail-open 只放宽自愈机会，判定口径不受影响）
+  }
+}
+
+function writeBreakerCount(count) {
+  try {
+    if (count <= 0) {
+      rmSync(breakerStatePath(), { force: true });
+      return;
+    }
+    writeFileSync(
+      breakerStatePath(),
+      JSON.stringify({ consecutiveStaleFailures: count, root, updatedAt: new Date().toISOString() }) + '\n'
+    );
+  } catch {
+    // 状态记不进去 = 护栏本轮失效（下次从 0 数起），门④ 判定与自愈动作不受影响
+  }
+}
+
+/**
+ * 门④ 执行器（task_1797600251329_24）：fresh ⇒ 通过（顺手清零护栏）；stale ⇒ 先自动
+ * npm run build:backend 重编一次再复检，build 非零 / 仍 stale 才拒启并计数；计数 ≥
+ * BREAKER_LIMIT ⇒ 熔断：不再自动重编，直接拒启并给手动修法。--gates-only 是取证模式：
+ * 只判不动手（不自愈、不读不写护栏），照旧非零退出 —— 演练不许改写检出里的 dist。
+ * 日志契约：自愈动作一行、自愈结果一行（build 输出 stdio inherit 直通 stdout/stderr；
+ * 拒启走 stderr，与本文件既有门禁风格一致）。
+ */
+function runGatewayFreshnessGate({ selfHeal = true } = {}) {
+  console.log(
+    `[start:verified] ${FRESHNESS_GATE_LABEL}：` +
+      'src/stratix-gateway ↔ dist/stratix-gateway（mtime 对账，排除 *.test.ts 与 *.spec.ts）'
+  );
+  const outcome = checkGatewayDistFreshness();
+  if (outcome.ok) {
+    if (selfHeal) writeBreakerCount(0); // 门④绿（首验或自愈后复检都算）= 护栏解除
+    console.log(`[start:verified] ${FRESHNESS_GATE_LABEL} 通过：${outcome.detail}`);
+    return;
+  }
+  if (!selfHeal) {
+    console.error(
+      `[start:verified] ${FRESHNESS_GATE_LABEL} 失败（${outcome.reason}）：` +
+        '--gates-only 只判不动手，不自愈不计数；先重编网关 dist 再演练，中止。'
+    );
+    console.error(`[start:verified]   修法：${MANUAL_FIX_HINT}`);
+    process.exit(1);
+  }
+  const priorFailures = readBreakerCount();
+  if (priorFailures >= BREAKER_LIMIT) {
+    console.error(
+      `[start:verified] ${FRESHNESS_GATE_LABEL} 熔断：连续 ${priorFailures} 次「stale→自愈→仍失败」，` +
+        `本轮不再自动重编（再编也只是重复烧 CPU）；本次判定仍 stale（${outcome.reason}）。`
+    );
+    console.error(`[start:verified]   修法：${MANUAL_FIX_HINT}`);
+    process.exit(1);
+  }
+  console.log(
+    `[start:verified] ${FRESHNESS_GATE_LABEL} stale（${outcome.reason}）—— ` +
+      `自愈：自动重编 npm run build:backend（护栏 第 ${priorFailures + 1}/${BREAKER_LIMIT} 轮）…`
+  );
+  const build = spawnSync(npmBin, ['run', 'build:backend'], { cwd: root, stdio: 'inherit', env: process.env });
+  if (build.status !== 0 || build.error) {
+    writeBreakerCount(priorFailures + 1);
+    console.error(
+      `[start:verified] ${FRESHNESS_GATE_LABEL} 自愈失败：build:backend 非零退出` +
+        `（${build.error ? build.error.message : `exit=${build.status}`}），拒启不起服务；` +
+        `连续失败 ${priorFailures + 1}/${BREAKER_LIMIT}。`
+    );
+    console.error(`[start:verified]   修法：${MANUAL_FIX_HINT}`);
+    process.exit(1);
+  }
+  const recheck = checkGatewayDistFreshness();
+  if (!recheck.ok) {
+    writeBreakerCount(priorFailures + 1);
+    console.error(
+      `[start:verified] ${FRESHNESS_GATE_LABEL} 自愈无效：重编后复检仍 stale（${recheck.reason}），` +
+        `拒启不起服务；连续失败 ${priorFailures + 1}/${BREAKER_LIMIT}。`
+    );
+    console.error(`[start:verified]   修法：${MANUAL_FIX_HINT}`);
+    process.exit(1);
+  }
+  writeBreakerCount(0);
+  console.log(
+    `[start:verified] ${FRESHNESS_GATE_LABEL} 自愈成功：build:backend 后复检 dist 新鲜` +
+      `（${recheck.detail}），继续启动链。`
+  );
+}
+
+/**
+ * 门⑤判定：node_modules/@stratix 软链族。
+ * 必需集合从 packages 下各包 package.json 的 name 字段动态推导（name 以 @stratix/ 开头者）。
+ * 逐个校验 node_modules/@stratix/<短名> 存在（软链或目录；坏软链 = 缺失）。
+ */
+function requiredScopePackages() {
+  const packagesDir = path.join(root, 'packages');
+  let dirents;
+  try {
+    dirents = readdirSync(packagesDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const required = [];
+  for (const dirent of dirents) {
+    if (!dirent.isDirectory()) continue;
+    const manifestPath = path.join(packagesDir, dirent.name, 'package.json');
+    if (!existsSync(manifestPath)) continue;
+    let name;
+    try {
+      name = JSON.parse(readFileSync(manifestPath, 'utf8')).name;
+    } catch {
+      continue; // 读不动/坏 JSON：不硬猜，跳过（起不来时另有报错）
+    }
+    if (typeof name !== 'string' || !name.startsWith('@stratix/')) continue;
+    required.push({ name, shortName: name.slice('@stratix/'.length), packageDir: dirent.name });
+  }
+  required.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return required;
+}
+
+function checkScopeLinks() {
+  const required = requiredScopePackages();
+  if (required.length === 0) {
+    return { ok: true, detail: 'packages 下没有 @stratix/ 前缀的包，软链族检查无事可做' };
+  }
+  const scopeDir = path.join(root, 'node_modules', '@stratix');
+  const missing = required.filter((pkg) => !existsSync(path.join(scopeDir, pkg.shortName)));
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      reason: `缺少 ${missing.length} 个 @stratix 软链：${missing.map((pkg) => pkg.name).join('、')}`,
+      fixes: missing.map(
+        (pkg) =>
+          `ln -sfn ../../packages/${pkg.packageDir} node_modules/@stratix/${pkg.shortName}` +
+          `（${pkg.name} → packages/${pkg.packageDir}；相对链接优先，勿指向检出外的绝对路径）`
+      ),
+    };
+  }
+  return {
+    ok: true,
+    detail: `${required.length} 个 @stratix 软链在位：${required.map((pkg) => pkg.name).join('、')}`,
+  };
+}
+
+// ⓪ node 版本对账门（task_1797593206731_1）：运行时 node 必须满足 engines.node 范围，
+//    不符即拒启 —— 版本不对时构建链与后续门的绿不可信（fs.rmSync 软链语义 23/24 不同）。
+//    排在门①之前：版本钉定是对账一切构建产物与验证结论的前提。
+//    留痕行按任务契约固定格式：[start:verified] node 版本对账： vX.Y.Z ✓ engines（<范围>）。
+const enginesRange = readEnginesNode();
+const versionOutcome = checkNodeVersion({ range: enginesRange });
+if (!versionOutcome.ok) {
+  console.error(
+    `[start:verified] ⓪ node 版本对账 失败（${versionOutcome.reason}）：` +
+      'node 版本越界/无法对账，不得起服务；按修法切到 engines 钉定版本后再启动，中止。'
+  );
+  for (const fix of versionOutcome.fixes ?? []) {
+    console.error(`[start:verified]   修法：${fix}`);
+  }
+  process.exit(1);
+}
+console.log(
+  `[start:verified] node 版本对账： ${versionOutcome.version} ✓ engines（${enginesRange}）`
+);
+// `--version-check-only`（task_1797593206731_1）：只跑门⓪就退出（0/非零即对账结果），
+//    不带后续构建与门禁 —— 越界版本取证用它，证据里不会混入其它门的噪音。
+const argv = process.argv.slice(2);
+const versionCheckOnly = argv.includes('--version-check-only');
+// gatesOnly 在门④ 之前就要用（取证模式只判不自愈），提前到这里解析。
+const gatesOnly = argv.includes('--gates-only');
+if (versionCheckOnly) {
+  console.log('[start:verified] --version-check-only：node 版本对账完成，按要求不跑后续门禁。');
+  process.exit(0);
 }
 
 runStep('① 构建 task-engine', npmBin, ['run', 'build:task-engine']);
@@ -58,12 +494,62 @@ runStep(
   [path.join(root, 'scripts', 'check-python-selftests.mjs')],
   'python 自测红，不得起服务，不得发版，中止。'
 );
+// ④ 网关 dist 新鲜度门（task_1797577352866_6 判定口径 / task_1797600251329_24 失败处置）：
+//    stale ⇒ 自动 npm run build:backend 重编一次并复检，仍 stale 才拒启；连续 3 次 stale
+//    拒启后熔断不再自动重编（防 transient 单元重启循环反复 build）。门④/门⑤/门⑥ 排在
+//    --gates-only 出口之前，于是「只跑门禁」的演练与真启动看到的是同一批判定。
+runGatewayFreshnessGate({ selfHeal: !gatesOnly });
+// ⑤ node_modules/@stratix 软链族门（task_1797577352866_6）：缺软链 ⇒ 拒启，
+//    报错逐条给出 ln -sfn 修法（相对链接优先）。
+runGate(
+  '⑤ @stratix 软链族',
+  {
+    label: 'node_modules/@stratix/<短名>（必需集合从 packages 下各包 package.json 的 name 推导）',
+    run: checkScopeLinks,
+  },
+  'node_modules/@stratix 软链族不全，不得起服务；按上面逐条 ln -sfn 修法补齐后再启动，中止。'
+);
 
-console.log('[start:verified] 构建指纹核实 + python 自测通过，启动 gateway…');
+// ⑥ src 树产物守卫（task_1797602999508_1）：src 树混入 *.js / *.d.ts 构建产物 ⇒ 拒启。
+//    排在门⑤之后、spawn 之前；判定逻辑与豁免清单都在守卫脚本里，这里照 runGate 模式接线。
+runGate(
+  '⑥ src 树产物守卫',
+  {
+    label: 'node scripts/check-no-src-artifacts.mjs（扫 packages/*/src 与 src 下的 *.js / *.d.ts）',
+    run: () => {
+      const result = spawnSync(
+        process.execPath,
+        [path.join(root, 'scripts', 'check-no-src-artifacts.mjs')],
+        { cwd: root, encoding: 'utf8' }
+      );
+      if (result.status !== 0 || result.error) {
+        // 守卫自身的 stderr（逐条点名的产物清单）必须透传 —— 管道捕获不转发就没人看得见。
+        if (result.stderr) process.stderr.write(result.stderr);
+        const reason = result.error
+          ? `守卫脚本无法执行：${result.error.message}`
+          : `守卫红（exit=${result.status}），产物逐条见上方 [check-no-src-artifacts] 输出`;
+        return {
+          ok: false,
+          reason,
+          fixes: [
+            '按 [check-no-src-artifacts] 逐条点名的产物清掉（先查 tsc outDir 是否误指 src 树），例如 git clean -f packages/contracts/src',
+          ],
+        };
+      }
+      return {
+        ok: true,
+        detail: (result.stdout ?? '').trim().split('\n')[0] || 'src 树无 *.js / *.d.ts 产物混入',
+      };
+    },
+  },
+  'src 树混入构建产物（rollup 会先命中陈旧 *.js ⇒ 构建红、WEB 面静默沿用旧 dist），不得起服务，中止。'
+);
+
+console.log(
+  '[start:verified] node 版本对账 + 构建指纹核实 + python 自测 + 网关 dist 新鲜度 + @stratix 软链族 + src 树产物守卫通过，启动 gateway…'
+);
 // `--gates-only`：只跑门禁不起服务（发版前自检 / 取证演练用）。它**不能让红变绿** ——
-// 三道门照样跑、照样非零退出，只是跑完不 spawn 服务。
-const argv = process.argv.slice(2);
-const gatesOnly = argv.includes('--gates-only');
+// 七道门照样跑、照样非零退出，只是跑完不 spawn 服务（门④ 在此模式下也只判不自愈）。
 const passThrough = argv.filter((arg) => arg !== '--gates-only');
 if (gatesOnly) {
   console.log('[start:verified] --gates-only：门禁全绿，按要求不起服务。');

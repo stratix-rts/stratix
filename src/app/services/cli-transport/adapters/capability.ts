@@ -59,6 +59,21 @@ export const LEGACY_FIXTURE_DIR = 'src/app/services/cli-transport/adapters/__fix
 /** task_219 的 dsh 端点夹具目录。 */
 export const DSH_FIXTURE_DIR = 'src/app/services/cli-transport/adapters/__fixtures__/task-219/';
 
+/**
+ * task_1797632946535_6 采集的 **opencode 真机样例**目录（仓内相对路径）。
+ *
+ * why 单开一个目录：既有 `task-1797400632662_18` 目录钉的是 **2.5.1** 时代的样例，
+ *   而本机 opencode 已升到 **2.6.4**（实测）⇒ 事件信封、错误信封、serve 端口都换了形。
+ *   两代样例并存（旧的**不删** —— 那是历史证据），声明只认当前版本这一份。
+ */
+export const OPENCODE_E2E_FIXTURE_DIR =
+  'src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/';
+
+/** task_1797632946535_6 的 opencode 真机样例引用（仓内相对路径）。 */
+export function opencodeE2eFixture(name: string): string {
+  return `${OPENCODE_E2E_FIXTURE_DIR}${name}`;
+}
+
 /** 既有真实样例引用（仓内相对路径）。 */
 export function legacyFixture(name: string): string {
   return `${LEGACY_FIXTURE_DIR}${name}`;

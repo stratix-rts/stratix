@@ -109,6 +109,11 @@ import {
 import { SESSION_EVENT_STEP_TOLERANCE_MS } from './session-event-liveness';
 import { resolveSpawnEnv } from './spawn-env';
 import { resolveMiseFallbackDirs } from './mise-tracked-configs';
+import {
+  createNativePreflightProbe,
+  type NativePreflightCommand,
+  type NativePreflightProbe,
+} from './native-preflight';
 import { buildSpawnFailureReason } from './spawn-failure-evidence';
 import { isTimeoutReapReason, TASK_TIMEOUT_REAP_REASON } from './timeout-reason';
 import {
@@ -904,6 +909,13 @@ export interface CliTransportDeps {
    *   生产装配传 {@link ./cli-status-liveness.ts} 的 createCliStatusLivenessProbe。
    */
   readonly cliStatusLivenessProbe?: CliStatusLivenessProbe;
+  /**
+   * **native 依赖可加载性探针**（@since task_1797326082335_28）——
+   *   派发**前**探一次「这次 spawn 实际用的 node 运行时，能不能加载这个 CLI 包根里的原生模块」。
+   *   确证 ABI 失配 ⇒ 拉起前快速失败（带可行动修复指引）；探不动 ⇒ fail-open 放行 + 一行告警。
+   *   缺省 = 生产实现（{@link createNativePreflightProbe}）；单测可注入假探针。
+   */
+  readonly nativePreflightProbe?: NativePreflightProbe;
 }
 
 /**
@@ -980,6 +992,11 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
    * why 装配在传输层：取证要的是**子进程自己的**环境事实（pid / 存活窗口），传输层才拿得到。
    */
   const deathSourceProbe = deps.deathSourceProbe ?? createLogDeathSourceProbe(deps.factory);
+  /**
+   * native 依赖探针（@since task_1797326082335_28）—— 缺省 = 生产实现；
+   *   单测可注入假探针（不依赖真机 npx 缓存状态与真 node）。
+   */
+  const nativeProbe = deps.nativePreflightProbe ?? createNativePreflightProbe();
 
   /**
    * 解析子进程工作目录（@since v3.44，task_165 / DESIGN-workspace §8 M0-01）。
@@ -1061,12 +1078,32 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     // 口径（STRATIX_CLI_ENV > 主进程代理透传 > 调用方显式）见 spawn-env.ts 文件头；
     // 各 adapter 零改动 —— 注入点就在这层 spawn options 组装处。
     const executionEnvironment = options.executionEnvironment;
+    // —— native 依赖预检的命令行（@since task_1797326082335_28）——
+    //   给的是「这次 spawn 实际会执行的命令行」（binary + argv）⇒ 探测器据此解析
+    //   **runner 实际会用的 node**（mise 钉版 / PATH）与**包根**（npx 缓存）。
+    //   why 用 `effective`（prepare 之后、cwd 回填之前）而不是 `buildOptions`：
+    //   `resolveCwd` 在 env 组装**之后**才算（工作区供给可能有副作用 ⇒ 预检不过时不该碰），
+    //   而 cwd 只影响 argv 里的 `--cwd` 旗标（openclaw 一家）⇒ 与包根/运行时判定无关。
+    //   why 单独再拼一次 argv：`buildOptions` 那次要留给真正的 spawn（argv 逐字不变），
+    //   而 adapter 的 buildArgs 是**纯函数**（契约：adapter 无 IO）⇒ 拼两次等价。
+    let nativeCommand: NativePreflightCommand | undefined;
+    try {
+      nativeCommand = { binary: adapter.binary, args: adapter.buildArgs(prompt, effective) };
+    } catch (error) {
+      // 拼不出命令行 ⇒ 探不了（fail-open 放行 + 一行日志；真正的 spawn 仍会照旧报那个错）。
+      logger(`[cli-transport] native 依赖预检跳过：拼不出命令行（${describe(error)}）`);
+    }
     const envAssembly = resolveSpawnEnv(effective.env, {
       fallbackDirs: resolveMiseFallbackDirs(executionEnvironment),
       // —— 预检只在**任务执行**路径启用（@since task_1797268523202_91）——
       //   只读 HOME 是 worker / 任务环境的特征；普通聊天跑在用户自己的 HOME 下，
       //   不该被改 env。口径与 runtime 既有的「任务执行 vs 普通聊天」分界一致。
       preflight: executionEnvironment !== undefined,
+      // —— native 依赖预检（@since task_1797326082335_28）——
+      //   与上面那道闸同一个口径（只在任务执行路径做）；生产装配就在这里（注入真实探测器）。
+      ...(executionEnvironment !== undefined && nativeCommand !== undefined
+        ? { nativePreflight: { probe: nativeProbe, command: nativeCommand } }
+        : {}),
     });
     for (const warning of envAssembly.warnings) logger(`[cli-transport] ${warning}`);
     // —— 开工预检快速失败（@since task_1797267467672_83）——
@@ -2378,13 +2415,25 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         for await (const line of stdoutLines) {
           sawStdoutOutput = true;
           if (line.trim().length === 0) continue;
-          noteOutputActivity(true);
+          // —— keepalive（重试通知）不刷新 idle 计时（@since task_1797595459003_1 · R3 返修）——
+          //   实证（task_1797581072386_12）：CC 在上游 API 僵持期间持续吐 `system/api_retry`
+          //   行，此前每一行都走 noteOutputActivity ⇒ idle 窗无限重启、静默账永不清算、
+          //   豁免封顶（以「裁决发生」为前提）一拍都不触发 ⇒ idle 看门狗有牙咬不到，
+          //   只能靠墙钟硬超时兜底（该单实跑 2400s 恰为墙钟到点）。
+          //   口径：retry-notice 行**不算输出活动**（不刷新 lastOutputAt、不清豁免记账、
+          //   不算首 token）；真实产出行照旧刷新（下面其余分支逐字不动）。
+          //   判死只被推迟到既有豁免封顶（静默预算 / 连豁 / 顺延，取先到），从不取消。
+          //   只认 adapter 自己申报的重试通知（isRetryNotice 判真）；没申报的适配器
+          //   恒 false ⇒ 本段对它们是零变化钉子。识别函数是纯函数（识别失败当 false），
+          //   这里每行至多问一次，诊断段复用同一个结论。
+          const retryNotice = isRetryNotice(adapter, line, logger);
+          if (!retryNotice) noteOutputActivity(true);
           deathOutput.push(line, 'stdout'); // 死前输出（@since task_1797237493981_51）
           // —— 重试通知诊断（@since mission_1796622577507_9）——
           //   只在 jsonl 模式（逐行才有「通知」这一说）、只对 isRetryNotice 判真的行、每行至多一次。
           //   采纳的只可能是 error{rate_limited, quota_exhausted} ⇒ 与结构化限流同一条终局路径
           //   （pumpEvents：杀树 + 这条 error 即终态）；没采纳 ⇒ 这一行的行为与改动前逐字相同。
-          if (isRetryNotice(adapter, line, logger)) {
+          if (retryNotice) {
             const diagnosed = await diagnoseRetry(
               adapter,
               line,
