@@ -11,7 +11,7 @@ import {
   MAX_WAKE_TICKET_HINTS,
   MAX_WAKE_TICKETS,
   WAKE_TICKET_HOLD_MS,
-} from '../wake-ticket';
+} from '../src/wake-ticket';
 
 /** 可拨的时钟。 */
 function clock(start = 1_000_000): { now: () => number; tick: (ms: number) => void } {

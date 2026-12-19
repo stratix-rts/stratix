@@ -1,6 +1,6 @@
+import { filterInstanceScope, scopeOf } from './entity-scope';
 import { WORKSPACE_UNAVAILABLE_FAILURE_CODE, ZERO_CHANGE_FAILURE_CODE } from './result';
 import {
-  DEFAULT_INSTANCE_ID,
   DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT,
   MAX_MISSION_CHECKPOINTS,
   MAX_MISSION_DEPENDENCIES,
@@ -721,17 +721,10 @@ export interface MissionDependencyStatus {
   readonly gateKind?: string;
 }
 
-export function scopeOf(instanceId?: ProjectInstanceId | null): ProjectInstanceId {
-  return instanceId ?? DEFAULT_INSTANCE_ID;
-}
-
-function filterInstanceScope<T extends { readonly instanceId?: ProjectInstanceId | null }>(
-  items: readonly T[],
-  instanceId?: ProjectInstanceId | null,
-): T[] {
-  const scope = scopeOf(instanceId);
-  return items.filter((item) => scopeOf(item.instanceId) === scope);
-}
+// @since task-engine-extract-s2：副本归属口径（scopeOf / filterInstanceScope）统一到
+//   ./entity-scope（自 core/project/entity-scope.ts 原样迁入）—— 本文件原先私有的那份
+//   同名实现已删除，避免包内出现第二处定义。scopeOf 仍由本模块对外再导出（导出面不变）。
+export { scopeOf };
 
 /**
  * 门依赖的满足判据：**只有 'done' 才算门通过**。
