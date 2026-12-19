@@ -1,0 +1,26 @@
+# 生产模式进程清单实证（dsh 通道 PID namespace 内全量 /proc 枚举）
+# 时刻: 2026-12-19T15:07:11.813Z  模式: dev-watch  note: 采样点 3 时点快照（dev 参考件）
+# namespace 内全部进程（pid ppid comm cmdline）：
+1	0	bwrap	bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent --tmpfs /tmp --bind /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797688935198_40/worktree /home/hotjp/Work/stratix-autopilot-data/task-workspaces/t
+2	1	bash	bash -c export PATH="$(mise where node@23.11.1)/bin:$PATH"
+echo "=== heartbeat: dev-watch v2 start $(date +%H:%M:%S) ==="
+node scripts/perf/perf-baseline.mjs --mode dev-watch --samples 4 --interval 10 2>&1 | grep -v 'mise WARN' | tail -22
+e
+21	2	MainThread	node scripts/perf/perf-baseline.mjs --mode dev-watch --samples 4 --interval 10
+22	2	grep	grep -v mise WARN
+23	2	tail	tail -22
+35	21	npm	npm run dev:backend
+50	35	MainThread	node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797688935198_40/worktree/node_modules/.bin/nodemon --watch src --ext ts,json --exec tsx src/stratix-gateway/index.ts
+62	50	MainThread	node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797688935198_40/worktree/node_modules/.bin/tsx src/stratix-gateway/index.ts
+73	62	MainThread	/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node --require /home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/preflight.cjs --import file:///home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/loader.mjs src/stratix-ga
+86	73	esbuild	/home/hotjp/Work/stratix-autopilot/node_modules/tsx/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.27.7 --ping
+99	73	esbuild	/home/hotjp/Work/stratix-autopilot/node_modules/tsx/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.27.7 --ping
+# ---- 测量进程树（root 归属）----
+[tree:backend-nodemon] 35	21	npm	npm run dev:backend
+[tree:backend-nodemon] 50	35	MainThread	node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797688935198_40/worktree/node_modules/.bin/nodemon --watch src --ext ts,json --exec tsx src/stratix-gateway/index.ts
+[tree:backend-nodemon] 62	50	MainThread	node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797688935198_40/worktree/node_modules/.bin/tsx src/stratix-gateway/index.ts
+[tree:backend-nodemon] 73	62	MainThread	/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node --require /home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/preflight.cjs --import file:///home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/loader.mjs src/stratix-ga
+[tree:backend-nodemon] 86	73	esbuild	/home/hotjp/Work/stratix-autopilot/node_modules/tsx/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.27.7 --ping
+[tree:backend-nodemon] 99	73	esbuild	/home/hotjp/Work/stratix-autopilot/node_modules/tsx/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.27.7 --ping
+# ---- 断言 ----
+INFO：dev 模式允许 watch 链（本断言仅用于 prod 模式）

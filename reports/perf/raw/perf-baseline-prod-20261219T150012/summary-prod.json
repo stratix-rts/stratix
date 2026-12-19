@@ -1,0 +1,96 @@
+{
+  "runId": "perf-baseline-prod-20261219T150012",
+  "mode": "prod",
+  "startedAt": "2026-12-19T15:00:27.796Z",
+  "samples": 4,
+  "intervalS": 10,
+  "bootSeconds": {
+    "gateway-dist": 0.8,
+    "electron": 0.5
+  },
+  "components": {
+    "gateway-dist": {
+      "pids": [
+        35
+      ],
+      "rssKb": {
+        "min": 137612,
+        "med": 137612,
+        "max": 137612
+      },
+      "pssKb": {
+        "min": 92286,
+        "med": 92286,
+        "max": 92286
+      },
+      "threadsMax": 11,
+      "pidCount": 1,
+      "cpuPctWindow": {
+        "perPid": [
+          0.3
+        ],
+        "sum": 0.3
+      }
+    },
+    "electron": {
+      "pids": [
+        95,
+        134,
+        508,
+        97,
+        98,
+        338,
+        266,
+        444
+      ],
+      "rssKb": {
+        "min": 54072,
+        "med": 210500,
+        "max": 329360
+      },
+      "pssKb": {
+        "min": 9670,
+        "med": 118537,
+        "max": 239328
+      },
+      "threadsMax": 37,
+      "pidCount": 8,
+      "cpuPctWindow": {
+        "perPid": [
+          2.6,
+          0.3,
+          0,
+          0,
+          0,
+          707,
+          23.5,
+          0.2
+        ],
+        "sum": 733.6
+      }
+    }
+  },
+  "prodProcessAssert": true,
+  "env": {
+    "node": "v23.11.1",
+    "electron": "33.4.11",
+    "platform": "Linux 7.2.15-4-omarchy",
+    "cpus": 20,
+    "loadavg": [
+      7.53,
+      4.73,
+      5.07
+    ],
+    "memTotalKb": 65391860,
+    "memAvailKb": 33091203072,
+    "cgroup": {
+      "path": "/user.slice/user-1000.slice/user@1000.service/app.slice/stratix-worker-task_1797688935198_40",
+      "memoryMax": "3221225472",
+      "memoryHigh": "2147483648",
+      "memoryCurrent": "1584291840"
+    },
+    "head": "947022d0",
+    "branch": "stratix/perf-baseline-20261219",
+    "CLK_TCK": 100
+  }
+}

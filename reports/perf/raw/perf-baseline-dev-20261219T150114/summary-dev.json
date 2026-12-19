@@ -1,0 +1,126 @@
+{
+  "runId": "perf-baseline-dev-20261219T150114",
+  "mode": "dev",
+  "startedAt": "2026-12-19T15:01:31.006Z",
+  "samples": 4,
+  "intervalS": 10,
+  "bootSeconds": {
+    "backend-tsx": 3.1,
+    "frontend-vite": 0.5,
+    "electron": 0.5
+  },
+  "components": {
+    "backend-tsx": {
+      "pids": [
+        35,
+        46,
+        59,
+        72
+      ],
+      "rssKb": {
+        "min": 12228,
+        "med": 61564,
+        "max": 152684
+      },
+      "pssKb": {
+        "min": 7630,
+        "med": 13658,
+        "max": 100476
+      },
+      "threadsMax": 19,
+      "pidCount": 4,
+      "cpuPctWindow": {
+        "perPid": [
+          0,
+          0.3,
+          0,
+          0
+        ],
+        "sum": 0.3
+      }
+    },
+    "frontend-vite": {
+      "pids": [
+        140,
+        151
+      ],
+      "rssKb": {
+        "min": 159960,
+        "med": 188912,
+        "max": 188912
+      },
+      "pssKb": {
+        "min": 105977,
+        "med": 188900,
+        "max": 188900
+      },
+      "threadsMax": 24,
+      "pidCount": 2,
+      "cpuPctWindow": {
+        "perPid": [
+          0,
+          0.1
+        ],
+        "sum": 0.1
+      }
+    },
+    "electron": {
+      "pids": [
+        220,
+        222,
+        223,
+        268,
+        765,
+        475,
+        402
+      ],
+      "rssKb": {
+        "min": 44112,
+        "med": 74760,
+        "max": 312264
+      },
+      "pssKb": {
+        "min": 6642,
+        "med": 22579,
+        "max": 242669
+      },
+      "threadsMax": 46,
+      "pidCount": 7,
+      "cpuPctWindow": {
+        "perPid": [
+          2.8,
+          0,
+          0,
+          0.4,
+          0,
+          794.5,
+          25.2
+        ],
+        "sum": 822.9
+      }
+    }
+  },
+  "prodProcessAssert": null,
+  "env": {
+    "node": "v23.11.1",
+    "electron": "33.4.11",
+    "platform": "Linux 7.2.15-4-omarchy",
+    "cpus": 20,
+    "loadavg": [
+      10.74,
+      6.06,
+      5.5
+    ],
+    "memTotalKb": 65391860,
+    "memAvailKb": 33089396736,
+    "cgroup": {
+      "path": "/user.slice/user-1000.slice/user@1000.service/app.slice/stratix-worker-task_1797688935198_40",
+      "memoryMax": "3221225472",
+      "memoryHigh": "2147483648",
+      "memoryCurrent": "1734451200"
+    },
+    "head": "947022d0",
+    "branch": "stratix/perf-baseline-20261219",
+    "CLK_TCK": 100
+  }
+}

@@ -1,0 +1,40 @@
+# 生产模式进程清单实证（dsh 通道 PID namespace 内全量 /proc 枚举）
+# 时刻: 2026-12-19T15:01:54.269Z  模式: dev  note: 采样点 3 时点快照（dev 参考件）
+# namespace 内全部进程（pid ppid comm cmdline）：
+1	0	bwrap	bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent --tmpfs /tmp --bind /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797688935198_40/worktree /home/hotjp/Work/stratix-autopilot-data/task-workspaces/t
+2	1	bash	bash -c export PATH="$(mise where node@23.11.1)/bin:$PATH"
+echo "=== heartbeat: measure dev start $(date +%H:%M:%S) ==="
+node scripts/perf/perf-baseline.mjs --mode dev --samples 4 --interval 10 2>&1 | grep -v 'mise WARN' | tail -45
+echo "==
+21	2	MainThread	node scripts/perf/perf-baseline.mjs --mode dev --samples 4 --interval 10
+22	2	grep	grep -v mise WARN
+23	2	tail	tail -45
+35	21	MainThread	/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797688935198_40/worktree/node_modules/tsx/dist/cli.mjs src/stratix-gateway/index.ts
+46	35	MainThread	/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node --require /home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/preflight.cjs --import file:///home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/loader.mjs src/stratix-ga
+59	46	esbuild	/home/hotjp/Work/stratix-autopilot/node_modules/tsx/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.27.7 --ping
+72	46	esbuild	/home/hotjp/Work/stratix-autopilot/node_modules/tsx/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.27.7 --ping
+140	21	MainThread	/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797688935198_40/worktree/scripts/perf/vite-server.mjs
+151	140	esbuild	/home/hotjp/Work/stratix-autopilot/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.28.2 --ping
+220	21	electron	/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --ozone-platform=wayland --no-sandbox --user-data-dir=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797688935198_40/worktree/tmp/perf-task40/perf-baselin
+222	220	electron	/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=zygote --no-zygote-sandbox --no-sandbox
+223	220	electron	/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=zygote --no-sandbox
+268	220	electron	/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=utility --utility-sub-type=network.mojom.NetworkService --lang=zh-CN --service-sandbox-type=none --no-sandbox --enable-crash-reporter=d7982211-c275-48f9-b153-727e
+402	223	electron	/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=renderer --enable-crash-reporter=d7982211-c275-48f9-b153-727e89b0a58d,no_channel --user-data-dir=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797
+475	222	electron	/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=gpu-process --no-sandbox --ozone-platform=wayland --enable-crash-reporter=d7982211-c275-48f9-b153-727e89b0a58d,no_channel --user-data-dir=/home/hotjp/Work/stratix
+765	220	electron	/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=utility --utility-sub-type=audio.mojom.AudioService --lang=zh-CN --service-sandbox-type=none --no-sandbox --enable-crash-reporter=d7982211-c275-48f9-b153-727e89b0
+# ---- 测量进程树（root 归属）----
+[tree:backend-tsx] 35	21	MainThread	/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797688935198_40/worktree/node_modules/tsx/dist/cli.mjs src/stratix-gateway/index.ts
+[tree:frontend-vite] 140	21	MainThread	/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797688935198_40/worktree/scripts/perf/vite-server.mjs
+[tree:electron] 220	21	electron	/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --ozone-platform=wayland --no-sandbox --user-data-dir=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797688935198_40/worktree/tmp/perf-task40/perf-baselin
+[tree:backend-tsx] 46	35	MainThread	/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node --require /home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/preflight.cjs --import file:///home/hotjp/Work/stratix-autopilot/node_modules/tsx/dist/loader.mjs src/stratix-ga
+[tree:frontend-vite] 151	140	esbuild	/home/hotjp/Work/stratix-autopilot/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.28.2 --ping
+[tree:electron] 222	220	electron	/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=zygote --no-zygote-sandbox --no-sandbox
+[tree:electron] 223	220	electron	/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=zygote --no-sandbox
+[tree:electron] 268	220	electron	/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=utility --utility-sub-type=network.mojom.NetworkService --lang=zh-CN --service-sandbox-type=none --no-sandbox --enable-crash-reporter=d7982211-c275-48f9-b153-727e
+[tree:electron] 765	220	electron	/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=utility --utility-sub-type=audio.mojom.AudioService --lang=zh-CN --service-sandbox-type=none --no-sandbox --enable-crash-reporter=d7982211-c275-48f9-b153-727e89b0
+[tree:backend-tsx] 59	46	esbuild	/home/hotjp/Work/stratix-autopilot/node_modules/tsx/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.27.7 --ping
+[tree:backend-tsx] 72	46	esbuild	/home/hotjp/Work/stratix-autopilot/node_modules/tsx/node_modules/@esbuild/linux-x64/bin/esbuild --service=0.27.7 --ping
+[tree:electron] 475	222	electron	/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=gpu-process --no-sandbox --ozone-platform=wayland --enable-crash-reporter=d7982211-c275-48f9-b153-727e89b0a58d,no_channel --user-data-dir=/home/hotjp/Work/stratix
+[tree:electron] 402	223	electron	/home/hotjp/Work/stratix-autopilot/node_modules/electron/dist/electron --type=renderer --enable-crash-reporter=d7982211-c275-48f9-b153-727e89b0a58d,no_channel --user-data-dir=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797
+# ---- 断言 ----
+INFO：dev 模式允许 watch 链（本断言仅用于 prod 模式）

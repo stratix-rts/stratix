@@ -1,0 +1,68 @@
+{
+  "runId": "perf-baseline-dev-watch-20261219T150219",
+  "mode": "dev-watch",
+  "startedAt": "2026-12-19T15:02:27.843Z",
+  "samples": 4,
+  "intervalS": 10,
+  "bootSeconds": {
+    "backend-nodemon": 3.3
+  },
+  "components": {
+    "backend-nodemon": {
+      "pids": [
+        35,
+        50,
+        62,
+        73,
+        86,
+        99
+      ],
+      "rssKb": {
+        "min": 19324,
+        "med": 68956,
+        "max": 204224
+      },
+      "pssKb": {
+        "min": 14726,
+        "med": 21824,
+        "max": 154868
+      },
+      "threadsMax": 24,
+      "pidCount": 6,
+      "cpuPctWindow": {
+        "perPid": [
+          0,
+          0,
+          0,
+          0.1,
+          0,
+          0.1
+        ],
+        "sum": 0.2
+      }
+    }
+  },
+  "prodProcessAssert": null,
+  "env": {
+    "node": "v23.11.1",
+    "electron": "33.4.11",
+    "platform": "Linux 7.2.15-4-omarchy",
+    "cpus": 20,
+    "loadavg": [
+      4.49,
+      5.12,
+      5.21
+    ],
+    "memTotalKb": 65391860,
+    "memAvailKb": 33446252544,
+    "cgroup": {
+      "path": "/user.slice/user-1000.slice/user@1000.service/app.slice/stratix-worker-task_1797688935198_40",
+      "memoryMax": "3221225472",
+      "memoryHigh": "2147483648",
+      "memoryCurrent": "1630085120"
+    },
+    "head": "947022d0",
+    "branch": "stratix/perf-baseline-20261219",
+    "CLK_TCK": 100
+  }
+}
