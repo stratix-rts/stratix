@@ -4,6 +4,8 @@
  *
  * 用途：publish workflow（.github/workflows/publish.yml）在 pack 之后、publish 之前跑；
  *       本地 dry-run 验证同一入口（publish 步骤参数核对落到同一事实源）。
+ *       task_1797678922719_3 起，核对对象 = `pack-server.mjs --public` 产出的公开包
+ *       `stratix` tarball（包名 / bin / MIT / repository / engines / 非 private）。
  *
  * 核对项（任一不成立即非零退出）：
  *   1. 必含文件：bin 入口 / gateway 产物 / 两个内嵌包产物 / package.json / README / LICENSE；
@@ -62,6 +64,8 @@ for (const required of REQUIRED) {
 const FORBIDDEN_TESTS = [
   [/^package\/src\//, '源码树不入包（files 白名单外）'],
   [/^package\/vendor\//, 'vendor 不入包'],
+  [/^package\/bin\/stratix-service\.js$/, '内部包 bin（stratix-service）不许漏进公开包（双包边界）'],
+  [/^package\/pack-manifest\.json$/, '公开包不带内部包的打包清单（双包边界）'],
   [/^package\/(dist\/_pack|dist\/_tools|dist\/_[^/]*\.(json|txt|log))$/, '本单工作产物不入包'],
   [/^package\/reports\//, 'reports 不入包'],
   [/^package\/tests?\//, 'tests 不入包'],
@@ -98,6 +102,16 @@ for (const requiredEntry of ['bin/stratix.js', 'dist/']) {
 }
 for (const hook of ['preinstall', 'postinstall']) {
   if (pkg.scripts && pkg.scripts[hook]) problems.push(`package.json scripts.${hook} 不允许存在（供应链安全面）`);
+}
+/* 公开发布合同面（task_1797678922719_3）：元数据齐备 + 非 private。 */
+if (pkg.private === true) problems.push('package.json private 不能为 true（公开包要能被 npm publish）');
+if (pkg.license !== 'MIT') problems.push(`package.json license 应为 MIT，实为 ${JSON.stringify(pkg.license)}`);
+if (!pkg.repository || (typeof pkg.repository === 'object' ? !pkg.repository.url : typeof pkg.repository !== 'string')) {
+  problems.push(`package.json repository 缺失或非法：${JSON.stringify(pkg.repository)}`);
+}
+if (!pkg.engines?.node || !pkg.engines?.npm) problems.push(`package.json engines 缺 node/npm：${JSON.stringify(pkg.engines)}`);
+if (typeof pkg.dependencies !== 'object' || Object.keys(pkg.dependencies ?? {}).length === 0) {
+  problems.push('package.json dependencies 为空（pack --public 从 require 闭包推导，不应为空）');
 }
 
 /* 5. publish 参数核对清单（dry-run 级证据：与 workflow 逐字对应） */

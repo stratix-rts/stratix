@@ -51,6 +51,11 @@ function argValue(flag, fallback) {
 const outDir = path.resolve(argValue('--out-dir', '/tmp/stratix-server-pack'));
 const entryRel = argValue('--entry', 'dist/stratix-gateway/index.js');
 const skipPack = args.includes('--skip-pack');
+// --public 模式（task_1797678922719_3）：require 闭包与产物内容同缺省模式完全一致，
+// 换的只是 manifest 层级 —— 公开 npm 包 `stratix`（bin `stratix`，非 private，MIT /
+// repository / engines 等元数据齐全，带根仓 bin/stratix.js 薄壳）。缺省模式的
+// `@stratix/service` 产物一字不改（World 消费方依赖），diff 由 smoke 与 pack-manifest 自证。
+const publicMode = args.includes('--public');
 
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -61,6 +66,23 @@ const rootPkg = readJson(path.join(root, 'package.json'));
 const template = readJson(path.join(root, 'scripts/repo-split/server-pack/package.json.template'));
 
 const ownership = new Map(manifest.files.map((f) => [f.path, f.ownership]));
+
+/**
+ * 公开包 repository 元数据：根 manifest 优先；根里没有就派生（package.json 只读禁改 ⇒
+ * 不能往根 manifest 补字段）。派生事实源 = origin remote（GitHub 形态归一成 npm 约定的
+ * git+https URL）；拿不到 remote 就让调用方中止 —— 公开发布合同要求 repository 齐备。
+ */
+function deriveRepository() {
+  if (rootPkg.repository) return rootPkg.repository;
+  const remote = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd: root, encoding: 'utf8' });
+  if (remote.status !== 0) return null;
+  let url = remote.stdout.trim();
+  if (!url) return null;
+  const ssh = url.match(/^git@([^:]+):(.+?)(?:\.git)?$/);
+  if (ssh) url = `https://${ssh[1]}/${ssh[2]}`;
+  url = url.replace(/\.git$/, '');
+  return { type: 'git', url: `git+${url}.git` };
+}
 
 /** dist 相对路径 → 归属标签（manifest 命中优先；漂移文件按 PLAN 目录规则兜底）。 */
 function classify(distRel) {
@@ -229,6 +251,36 @@ function copyFile(relFrom, relTo) {
   fs.copyFileSync(path.join(root, relFrom), dest);
 }
 
+/* 公开包的 CLI 支持面（--public 专属；不走 classify 归属对账 —— 它们是根仓工具面，非
+ * dist 产物，塞进 packedFiles 会污染 manifest 漂移统计）。doctor 需要 doctor.mjs 及其
+ * 两段 import（check-lockfile / runtime-paths）与 packaged-install 必查的 index.html；
+ * bin 薄壳的 demo 子命令路由到 dev.mjs（及其 import 的 runtime-paths）。 */
+const PUBLIC_CLI_SUPPORT_FILES = [
+  'bin/stratix.js',
+  'LICENSE',
+  'index.html',
+  'scripts/doctor.mjs',
+  'scripts/check-lockfile.mjs',
+  'scripts/runtime-paths.mjs',
+  'scripts/dev.mjs',
+];
+const cliSupportFiles = [];
+if (publicMode) {
+  for (const rel of PUBLIC_CLI_SUPPORT_FILES) {
+    if (!exists(rel)) {
+      console.error(`[pack-server] --public：CLI 支持文件缺失 "${rel}" ⇒ 中止打包`);
+      process.exit(2);
+    }
+    copyFile(rel, rel);
+    cliSupportFiles.push(rel);
+  }
+  /* doctor / dev.mjs 的运行时依赖面：dev.mjs 在 electron 可用性探测里 require('electron')。
+   * why 要显式注入：闭包只扫 dist 产物，扫不到 scripts/*.mjs 的 import ⇒ 不补就是公开包
+   * 装出来缺依赖（幽灵依赖的 scripts 面）。 */
+  const electronSpec = rootPkg.dependencies?.electron ?? rootPkg.devDependencies?.electron;
+  if (electronSpec) dependencies.electron = electronSpec;
+}
+
 /* 3.1 服务端编译产物（闭包内 dist 文件 + 同名 .d.ts） */
 const packedFiles = [];
 for (const rel of distFiles) {
@@ -280,11 +332,12 @@ for (const rel of embeddedCopies) {
 }
 
 /* 3.4 bin 包装（显式调 startGatewayService：被 require 时 module.parent 非空 ⇒ 不会自动起服务） */
-const binDir = path.join(stageDir, 'bin');
-fs.mkdirSync(binDir, { recursive: true });
-fs.writeFileSync(
-  path.join(binDir, 'stratix-service.js'),
-  `#!/usr/bin/env node
+if (!publicMode) {
+  const binDir = path.join(stageDir, 'bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(binDir, 'stratix-service.js'),
+    `#!/usr/bin/env node
 'use strict';
 // 内部 dev 包的服务启动器：置 STANDALONE_MODE='true' 后 require 服务入口，
 // 由入口自己的 standalone 分支启动（**恰好启动一次**）。
@@ -296,15 +349,78 @@ fs.writeFileSync(
 process.env.STANDALONE_MODE = 'true';
 require('../dist/stratix-gateway/index.js');
 `,
-);
-fs.chmodSync(path.join(binDir, 'stratix-service.js'), 0o755);
+  );
+  fs.chmodSync(path.join(binDir, 'stratix-service.js'), 0o755);
+} else {
+  /* 公开包 bin：根仓薄壳 `bin/stratix.js`（doctor / start / demo 子命令路由，无业务逻辑）。
+   * why 不复制内部包的 stratix-service 包装器：公开 CLI 面是 `stratix`（根 bin 语义），
+   *   `stratix start` 与 `npm start` 同一事实源（dist/stratix-gateway/index.js）。 */
+  fs.chmodSync(path.join(stageDir, 'bin', 'stratix.js'), 0o755);
+}
 
 /* 3.5 manifest + README */
 const pkg = { ...template, version: rootPkg.version, dependencies };
+if (publicMode) {
+  /* 公开包 manifest：包名 `stratix`、bin `stratix`、非 private，元数据对齐根仓（MIT /
+   * repository / engines / author / keywords）。engines 显式保留模板值（与根 package.json
+   * 一致：Node 23.11+ / npm 10.9+，仓库固定工具链）。 */
+  pkg.name = 'stratix';
+  delete pkg.private;
+  pkg.description = 'Stratix 星策系统 — 本地多 Agent 工作台（Workbench）服务端：gateway CLI 与 headless 服务（无 Electron 运行时）';
+  pkg.license = 'MIT';
+  pkg.author = rootPkg.author;
+  pkg.keywords = [...(rootPkg.keywords ?? [])];
+  const repository = deriveRepository();
+  if (!repository) {
+    console.error('[pack-server] --public：repository 无事实源（根 manifest 缺字段且 origin remote 不可用）⇒ 中止打包（公开发布合同要求）');
+    process.exit(2);
+  }
+  pkg.repository = repository;
+  pkg.bin = { stratix: 'bin/stratix.js' };
+  /* why 不带 pack-manifest.json：那是内部包的归属对账台账（server / stratix-world 分类），
+   * 内部信息不进公开面；公开包的「内容自证」由 npm-publish-verify.mjs 承担。 */
+  pkg.files = [
+    'bin/stratix.js',
+    'dist/',
+    'packages/',
+    'index.html',
+    'scripts/doctor.mjs',
+    'scripts/check-lockfile.mjs',
+    'scripts/runtime-paths.mjs',
+    'scripts/dev.mjs',
+    'README.md',
+    'LICENSE',
+  ];
+}
 fs.writeFileSync(path.join(stageDir, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`);
-fs.writeFileSync(
-  path.join(stageDir, 'README.md'),
-  `# @stratix/service（内部 dev 包）
+if (publicMode) {
+  fs.writeFileSync(
+    path.join(stageDir, 'README.md'),
+    `# stratix
+
+Stratix 星策系统 —— 本地多 Agent 工作台（Workbench）的公开 npm 包：服务端 gateway 编译产物 + \`stratix\` CLI 薄壳。
+
+## 安装
+
+\`\`\`bash
+npm i -g stratix
+stratix doctor   # 环境自检
+stratix start    # 启动 gateway 服务（PORT / WS_PORT / STRATIX_DATA_DIR / STRATIX_LOG_DIR 可覆盖）
+\`\`\`
+
+## 包边界
+
+- 内容：服务端归属的编译产物 + 仓内 \`@stratix/contracts\` / \`@stratix/task-engine\` 的产物 + \`bin/stratix.js\` CLI 薄壳；
+- **不含** Electron / HUD 运行时（桌面壳属 Stratix World，不在本包）；
+- 内部 dev 包 \`@stratix/service\` 是同一构建产物的另一层级 manifest（private，World 以 devDependency 消费），与本包互替不互斥。
+
+本包由 \`scripts/repo-split/pack-server.mjs --public\` 产出；MIT License。构建与烟测证据见 Stratix 仓 \`reports/design/split-m2/npm-public-package.md\`。
+`,
+  );
+} else {
+  fs.writeFileSync(
+    path.join(stageDir, 'README.md'),
+    `# @stratix/service（内部 dev 包）
 
 Stratix 服务端构建产物的内部包，供 Stratix World 以 devDependency 消费（\`STRATIX_REMOTE!=1\` 本地回退模式）。
 
@@ -315,19 +431,23 @@ Stratix 服务端构建产物的内部包，供 Stratix World 以 devDependency 
 
 本包 \`private: true\`，**不做公开发布**。构建与烟测证据见 \`reports/design/split-m2/build-face.md\`。
 `,
-);
+  );
+}
 
 /* 3.6 打包清单（逐文件归属 —— 「包内容清单与 manifest 归属自洽」的对账依据） */
 const packManifest = {
   schemaVersion: '1',
   generatedBy: 'scripts/repo-split/pack-server.mjs',
+  /* 内部包「一字不改」：mode / cliSupportFiles / public-cli-support 条目只在 --public 注入。 */
+  ...(publicMode ? { mode: 'public' } : {}),
   entry: entryRel,
   packageName: pkg.name,
   packageVersion: pkg.version,
   counts: {
     distFiles: distFiles.length,
     embeddedPackageFiles: embeddedCopies.length,
-    total: packedFiles.length + embeddedCopies.length,
+    ...(publicMode ? { cliSupportFiles: cliSupportFiles.length } : {}),
+    total: packedFiles.length + embeddedCopies.length + cliSupportFiles.length,
     byOwnership,
   },
   crossOwnership,
@@ -341,6 +461,7 @@ const packManifest = {
       return { path: rel, ownership: info.ownership, manifestHit: info.manifestHit, kind: 'dist' };
     }),
     ...embeddedCopies.map((rel) => ({ path: rel, ownership: 'embedded-workspace-package', manifestHit: null, kind: 'embedded' })),
+    ...(publicMode ? cliSupportFiles.map((rel) => ({ path: rel, ownership: 'public-cli-support', manifestHit: null, kind: 'public-cli-support' })) : []),
   ],
 };
 fs.writeFileSync(path.join(stageDir, 'pack-manifest.json'), `${JSON.stringify(packManifest, null, 2)}\n`);
@@ -368,12 +489,14 @@ const summary = {
   outDir,
   stageDir,
   tarball,
+  ...(publicMode ? { mode: 'public' } : {}),
   tarballBytes: tarball ? fs.statSync(tarball).size : null,
   entry: entryRel,
   closure: {
     total: seen.size,
     distFiles: distFiles.length,
     embeddedPackageFiles: embeddedCopies.length,
+    ...(publicMode ? { cliSupportFiles: cliSupportFiles.length } : {}),
     byOwnership,
   },
   crossOwnership,

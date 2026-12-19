@@ -1,0 +1,82 @@
+PASS src/stratix-gateway/mcp/__tests__/goal.test.ts
+  goal 三件：登记与契约（SAC E15）
+    ✓ 三件都在默认清单（位次 29.94 / 29.95 / 29.96，task 域）；声明的错误码都在目录里 (4 ms)
+    ✓ required 面：get 只 task_id；propose 加 proposed_text；advance 加 gate_result_ref（verdict 可选）；都封死未知键 (1 ms)
+    ✓ 三件全开在副驾白名单（propose 只提案不采纳的口径写进了描述）
+  goal 三件：端口缺失与 invalid_arguments
+    ✓ goalService 未挂 ⇒ 三件都如实报 internal_error（不假装查到 / 提交 / 推进） (2 ms)
+    ✓ 缺必填 / 未知键 ⇒ invalid_arguments（args 门在服务之前）
+  stratix_goal_get
+    ✓ 只读快照：goal 的 snake_case 视图 + 轨迹尾 + pending_proposals + trail_file (1 ms)
+    ✓ 服务失败 goal_not_found ⇒ 同名码（不可重试） (1 ms)
+  stratix_goal_propose
+    ✓ 参数透传（rationale 缺省 ⇒ null）+ 回执带 against_version 与 next 说明 (1 ms)
+    ✓ goal_not_climbing ⇒ 同名码 + details.phase 照实带回
+  stratix_goal_advance
+    ✓ refs 透传（verdict 缺省不传）+ 成功回执 action / score / goal 蛇形视图 (5 ms)
+    ✓ goal_evidence_unreadable ⇒ 同名码 + details.ref（换有效证据重试：retryable=true） (1 ms)
+    ✓ goal_not_found ⇒ 同名码（任务不存在 / 没挂 goal）
+
+PASS tests/stratix-core/schemas.test.ts
+  CharacterProfileSchema
+    ✓ passes for valid profile (2 ms)
+    ✓ passes for minimal profile (only required fields)
+    ✓ throws for missing required fields (10 ms)
+    ✓ throws for invalid bodyType (1 ms)
+    ✓ rejects non-string characterId
+    ✓ validateSafe returns null for invalid data (1 ms)
+  AgentConfigSchema
+    ✓ passes for valid minimal config (1 ms)
+    ✓ passes with all optional fields (1 ms)
+    ✓ throws for missing required fields (1 ms)
+    ✓ throws for invalid backendType
+    ✓ throws for invalid configStatus (1 ms)
+    ✓ throws for invalid nested profile
+    ✓ validateSafe returns null for invalid data
+  AgentStateSchema
+    ✓ passes for valid state (1 ms)
+    ✓ passes with optional fields
+    ✓ throws for invalid config status
+    ✓ throws for invalid connection status
+    ✓ throws for invalid activity status
+  ZoneConfigSchema
+    ✓ passes for valid zone (1 ms)
+    ✓ passes for minimal zone (only required fields)
+    ✓ throws for missing required fields (1 ms)
+    ✓ throws for negative dimensions
+    ✓ throws for non-number coordinates (5 ms)
+  MessageSchema
+    ✓ passes for user message (1 ms)
+    ✓ passes for assistant message
+    ✓ throws for invalid role (1 ms)
+    ✓ throws for missing fields
+    ✓ throws for non-number timestamp
+  CommandLogSchema
+    ✓ passes for valid command (1 ms)
+    ✓ passes for empty params
+    ✓ throws for missing required fields (1 ms)
+    ✓ throws for non-object params
+  BodyTypeSchema
+    ✓ accepts all valid body types
+    ✓ rejects invalid body type (1 ms)
+  OpenClawConfigSchema
+    ✓ passes for valid config
+    ✓ passes with optional apiKey
+    ✓ throws for missing required fields
+  StratixDirectConfigSchema
+    ✓ passes for valid config (1 ms)
+    ✓ passes with all optional fields
+    ✓ accepts any non-empty provider string
+  validateOrThrow
+    ✓ returns typed data on success
+    ✓ throws ZodError with issues on failure
+  validateSafe
+    ✓ returns typed data on success
+    ✓ returns null on failure
+    ✓ returns null for null input
+
+Test Suites: 2 passed, 2 total
+Tests:       57 passed, 57 total
+Snapshots:   0 total
+Time:        3.705 s, estimated 8 s
+Ran all test suites matching /src\/stratix-gateway\/mcp\/__tests__\/goal.test.ts|tests\/stratix-core\/schemas.test.ts/i.

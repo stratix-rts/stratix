@@ -1,0 +1,6 @@
+12月 19 21:29:18 omarchy kernel: Memory cgroup stats for /user.slice/user-1000.slice/user@1000.service/app.slice/stratix-worker-probe-oom-2766689-1797686958076:
+12月 19 21:29:18 omarchy kernel: [  pid  ]   uid  tgid total_vm      rss rss_anon rss_file rss_shmem pgtables_bytes swapents oom_score_adj name
+12月 19 21:29:18 omarchy kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=user.slice,mems_allowed=0,oom_memcg=/user.slice/user-1000.slice/user@1000.service/app.slice/stratix-worker-probe-oom-2766689-1797686958076,task_memcg=/user.slice/user-1000.slice/user@1000.service/app.slice/stratix-worker-probe-oom-2766689-1797686958076,task=MainThread,pid=2782246,uid=1000
+12月 19 21:29:18 omarchy kernel: Memory cgroup out of memory: Killed process 2782246 (MainThread) total-vm:816624kB, anon-rss:7404kB, file-rss:40772kB, shmem-rss:0kB, UID:1000 pgtables:472kB oom_score_adj:1000
+12月 19 21:29:18 omarchy kernel: Tasks in /user.slice/user-1000.slice/user@1000.service/app.slice/stratix-worker-probe-oom-2766689-1797686958076 are going to be killed due to memory.oom.group set
+12月 19 21:29:18 omarchy kernel: Memory cgroup out of memory: Killed process 2782246 (MainThread) total-vm:816624kB, anon-rss:7404kB, file-rss:40772kB, shmem-rss:0kB, UID:1000 pgtables:472kB oom_score_adj:1000

@@ -1,0 +1,238 @@
+{
+  "outDir": "/tmp/r3-final/public",
+  "stageDir": "/tmp/r3-final/public/stage",
+  "tarball": "/tmp/r3-final/public/stratix-0.1.0.tgz",
+  "mode": "public",
+  "tarballBytes": 3392755,
+  "entry": "dist/stratix-gateway/index.js",
+  "closure": {
+    "total": 560,
+    "distFiles": 529,
+    "embeddedPackageFiles": 62,
+    "cliSupportFiles": 7,
+    "byOwnership": {
+      "server": 519,
+      "stratix-world": 7,
+      "contracts": 3
+    }
+  },
+  "crossOwnership": [
+    {
+      "src": "src/app/services/backend-preferences.ts",
+      "compiled": "dist/app/services/backend-preferences.js",
+      "ownership": "stratix-world",
+      "importedBy": [
+        "dist/stratix-gateway/service/boot.js",
+        "dist/app/services/persistence/backend-preferences-node.js",
+        "dist/app/services/copilot-model-service.js",
+        "dist/stratix-gateway/api/routes/preferences.js"
+      ]
+    },
+    {
+      "src": "src/app/services/persistence/character-record.ts",
+      "compiled": "dist/app/services/persistence/character-record.js",
+      "ownership": "stratix-world",
+      "importedBy": [
+        "dist/stratix-gateway/service/stratix-service.js",
+        "dist/stratix-gateway/service/boot.js",
+        "dist/stratix-gateway/service/world-snapshot.js",
+        "dist/stratix-gateway/service/world-restore.js",
+        "dist/app/services/persistence/instance-loader-node.js",
+        "dist/app/services/persistence/atlas-projection-source-node.js",
+        "dist/app/services/project-role-materializer.js"
+      ]
+    },
+    {
+      "src": "src/app/services/persistence/task-record.ts",
+      "compiled": "dist/app/services/persistence/task-record.js",
+      "ownership": "stratix-world",
+      "importedBy": [
+        "dist/app/services/persistence/instance-loader-node.js",
+        "dist/app/services/persistence/atlas-projection-source-node.js"
+      ]
+    },
+    {
+      "src": "src/app/services/task-report.ts",
+      "compiled": "dist/app/services/task-report.js",
+      "ownership": "stratix-world",
+      "importedBy": [
+        "dist/stratix-gateway/service/stratix-service.js"
+      ]
+    },
+    {
+      "src": "src/app/services/team-request-parser.ts",
+      "compiled": "dist/app/services/team-request-parser.js",
+      "ownership": "stratix-world",
+      "importedBy": [
+        "dist/app/services/team-preview-service.js",
+        "dist/app/services/team-intent-matcher.js"
+      ]
+    },
+    {
+      "src": "src/core/bus.ts",
+      "compiled": "dist/core/bus.js",
+      "ownership": "contracts",
+      "importedBy": [
+        "dist/stratix-gateway/index.js",
+        "dist/stratix-gateway/service/stratix-service.js",
+        "dist/app/services/task-service.js",
+        "dist/core/task/manager.js",
+        "dist/core/runtime.js",
+        "dist/app/services/worker-record-service.js",
+        "dist/app/services/progression-service.js",
+        "dist/app/services/goal-service.js",
+        "dist/stratix-gateway/service/boot.js",
+        "dist/app/services/task-retry.js",
+        "dist/stratix-gateway/mcp/context.js",
+        "dist/app/services/review-service.js",
+        "dist/app/services/program-service.js"
+      ]
+    },
+    {
+      "src": "src/core/types.ts",
+      "compiled": "dist/core/types.js",
+      "ownership": "contracts",
+      "importedBy": [
+        "dist/stratix-gateway/index.js",
+        "dist/stratix-gateway/service/stratix-service.js",
+        "dist/stratix-gateway/service/task-execution.js",
+        "dist/app/services/task-service.js",
+        "dist/app/services/task-service.js",
+        "dist/app/services/task-continuation-store.js",
+        "dist/app/services/stratix-context.js",
+        "dist/core/session/manager.js",
+        "dist/core/store.js",
+        "dist/core/unit/selection.js",
+        "dist/core/project/entity-scope.js",
+        "dist/core/mission/manager.js",
+        "dist/core/task/pipeline.js",
+        "dist/core/task/pipeline.js",
+        "dist/core/task/manager.js",
+        "dist/app/services/cli-transport/adapters/custom.js",
+        "dist/app/services/cli-transport/adapters/index.js",
+        "dist/stratix-gateway/service/mission-report.js",
+        "dist/core/runtime.js",
+        "dist/core/unit/group.js",
+        "dist/core/character/manager.js",
+        "dist/core/character/profile.js",
+        "dist/core/character/name.js",
+        "dist/core/capacity.js",
+        "dist/core/camera.js",
+        "dist/app/services/persistence/instance-scope.js",
+        "dist/app/services/persistence/character-record.js",
+        "dist/app/services/goal-service.js",
+        "dist/core/review/review-task.js",
+        "dist/core/dispatch-policy/mission-wip.js",
+        "dist/core/dispatch-policy/validate.js",
+        "dist/stratix-gateway/service/storage-write-routes.js",
+        "dist/stratix-gateway/service/storage.js",
+        "dist/app/services/persistence/task-record-dao.js",
+        "dist/app/services/persistence/capacity-limits.js",
+        "dist/stratix-gateway/service/boot.js",
+        "dist/stratix-gateway/service/world-snapshot.js",
+        "dist/stratix-gateway/service/agent-detection.js",
+        "dist/app/services/agent-detector.js",
+        "dist/stratix-gateway/mcp/tools/common.js",
+        "dist/app/services/usage-reading.js",
+        "dist/app/services/persistence/default-sandbox.js",
+        "dist/app/services/persistence/instance-loader.js",
+        "dist/app/services/persistence/instance-loader-mirror.js",
+        "dist/app/services/persistence/atlas-workspace-node.js",
+        "dist/stratix-gateway/mcp/tools/task.js",
+        "dist/stratix-gateway/mcp/tools/pull.js",
+        "dist/stratix-gateway/mcp/tools/mission.js",
+        "dist/stratix-gateway/mcp/tools/governance.js",
+        "dist/stratix-gateway/mcp/tools/program.js",
+        "dist/stratix-gateway/mcp/tools/orchestration.js",
+        "dist/stratix-gateway/mcp/tools/goal.js",
+        "dist/stratix-gateway/mcp/tools/context-file.js",
+        "dist/stratix-gateway/mcp/tools/character.js",
+        "dist/app/services/task-result-node.js",
+        "dist/app/services/resume-pump-handoff.js",
+        "dist/app/services/persistence/instance-loader-node.js",
+        "dist/app/services/persistence/roster-materializer.js",
+        "dist/app/services/persistence/character-id-rewrite.js",
+        "dist/app/services/persistence/task-world-adoption.js",
+        "dist/app/services/persistence/project-archive-node.js",
+        "dist/app/services/persistence/project-archive.js",
+        "dist/app/services/persistence/atlas-projection-source-node.js",
+        "dist/app/services/persistence/atlas-copilot-agent-node.js",
+        "dist/core/project/instance-display.js",
+        "dist/app/services/atlas-copilot-service.js",
+        "dist/app/services/atlas-collaboration-service.js",
+        "dist/stratix-gateway/mcp/context.js",
+        "dist/app/services/team-preview-service.js",
+        "dist/app/services/team-plan.js",
+        "dist/stratix-gateway/api/routes/needs-you.js",
+        "dist/stratix-gateway/api/routes/atlas.js",
+        "dist/app/services/review-service.js",
+        "dist/app/services/program-service.js",
+        "dist/app/services/persistence/session-event-archive.js",
+        "dist/app/services/atlas-instance-service.js"
+      ]
+    },
+    {
+      "src": "src/stratix-gateway/api/websocket/world-sync/protocol.ts",
+      "compiled": "dist/stratix-gateway/api/websocket/world-sync/protocol.js",
+      "ownership": "contracts",
+      "importedBy": [
+        "dist/stratix-gateway/index.js",
+        "dist/stratix-gateway/api/websocket/world-sync/endpoint.js",
+        "dist/stratix-gateway/api/websocket/world-sync/session.js"
+      ]
+    },
+    {
+      "src": "src/world/appearance/building-composer-version.ts",
+      "compiled": "dist/world/appearance/building-composer-version.js",
+      "ownership": "stratix-world",
+      "importedBy": [
+        "dist/world/objects/replay-priority.js"
+      ]
+    },
+    {
+      "src": "src/world/objects/replay-priority.ts",
+      "compiled": "dist/world/objects/replay-priority.js",
+      "ownership": "stratix-world",
+      "importedBy": [
+        "dist/stratix-gateway/service/storage.js"
+      ]
+    }
+  ],
+  "manifestDrift": {
+    "count": 0,
+    "sample": []
+  },
+  "runtimeDependencies": {
+    "@anthropic-ai/sdk": "^0.78.0",
+    "@noble/ed25519": "^3.1.0",
+    "axios": "^1.13.5",
+    "chokidar": "^3.6.0",
+    "cors": "^2.8.6",
+    "dotenv": "^16.4.5",
+    "express": "^5.2.1",
+    "fs-extra": "^11.3.4",
+    "handlebars": "^4.7.8",
+    "mitt": "^3.0.1",
+    "openai": "^6.25.0",
+    "sql.js": "^1.14.1",
+    "ws": "^8.20.0",
+    "zod": "^4.3.6",
+    "electron": "^33.4.11"
+  },
+  "runtimeFromDevDependency": [
+    "ws"
+  ],
+  "requireRewrites": [
+    {
+      "file": "packages/contracts/dist/cjs/core/types.js",
+      "from": "@stratix/task-engine",
+      "to": "require(\"../../../../task-engine/dist/cjs/index.js\")"
+    },
+    {
+      "file": "packages/contracts/dist/cjs/rest-dto/task-result.js",
+      "from": "@stratix/task-engine",
+      "to": "require(\"../../../../task-engine/dist/cjs/index.js\")"
+    }
+  ],
+  "unresolvedRelativeRequires": []
+}

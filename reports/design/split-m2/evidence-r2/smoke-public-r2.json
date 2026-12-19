@@ -1,0 +1,52 @@
+{
+  "tarball": "/tmp/r2b-pub/stratix-0.1.0.tgz",
+  "workDir": "/tmp/r2b-smoke-pub",
+  "port": 7837,
+  "wsPort": 7838,
+  "dataDir": "/tmp/r2b-smoke-pub/data",
+  "mode": "public",
+  "steps": [
+    {
+      "step": "install",
+      "command": "npm i -g --prefix /tmp/r2b-smoke-pub/global <tarball>",
+      "exitCode": 0,
+      "tail": "added 177 packages in 20s"
+    },
+    {
+      "step": "doctor",
+      "exitCode": 0,
+      "summary": "18 checks passed; 0 problem(s).",
+      "stdout": "✓ Node.js: v23.11.1\n✓ npm: 10.9.2\n✓ Required file: package.json\n✓ Required file: index.html\n✓ Required file: dist/stratix-gateway/index.js\n✓ Dependency: express\n✓ Dependency: sql.js\n! Lockfile registry: packaged install: lockfile is not shipped in the tarball\n! Optional agent templates: none installed; the app works without them. See DEV.md for the optional vendor source.\n✓ Optional agent CLIs: claude, codex, opencode, kimi, openclaw\n✓ Optional Docker CLI: installed (doctor does not require a running daemon)\n✓ Port: 7523 is available\n✓ Port: 7524 is available\n✓ Port: 7525 is available\n✓ Port: 9222 is available\n✓ Data directory: /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/execution/data\n✓ Cache directory: /home/hotjp/.cache/stratix\n✓ Log directory: /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/execution/logs\n\n18 checks passed; 0 problem(s).",
+      "stderr": ""
+    },
+    {
+      "step": "serve",
+      "url": "http://127.0.0.1:7837/health",
+      "health": {
+        "status": 200,
+        "body": "{\"status\":\"ok\",\"timestamp\":1797686558813,\"mode\":\"standalone\",\"services\":{\"http\":\"running\",\"websocket\":\"running\",\"dataStore\":\"initialized\",\"sqlite\":\"initialized\"},\"commit\":\"9f3e3e89f26624ebc375c97e2b378c8aad257cc2\",\"startedAt\":1797686558205,\"build\":{\"taskEngine\":{\"packageName\":\"@stratix/task-engine\","
+      },
+      "logTail": "[OpenClawConnectionStore] Started watching config file\nOpenClaw connection store initialized\n[ServerDeviceIdentity] Generated new identity: c92263b8aac4dbff2e601057e36089bf231b40562a2e59fc1b27032f09532627\nOpenClaw proxy manager initialized\n[world-sync] endpoint ready on /ws/world-sync\nStratix Gateway running on 127.0.0.1:7837 (standalone mode)\nWebSocket status sync running on port 7838\n[Gateway] Abandoned task requeuer started (every 5 min)\n[OrchestrationSync] Initializing orchestration sync... undefined\n[OrchestrationSync] Orchestration sync initialized undefined\n[Gateway] OrchestrationSync initialized\n[agent-detector] claude-code (T1) ✓ 已安装 · 2.1.353 · /home/hotjp/.local/share/mise/command-wrappers/bin/claude\n[agent-detector] codex (T1) ✓ 已安装 · 0.179.0 · /home/hotjp/.local/share/mise/command-wrappers/bin/codex\n[agent-detector] opencode (T1) ✓ 已安装 · 版本未知 · /home/hotjp/.local/share/mise/installs/opencode/latest/node_modules/.bin/opencode\n[2026-12-19T13:22:38.812Z] GET /health"
+    },
+    {
+      "step": "shutdown-sigint",
+      "exitInfo": {
+        "code": 0,
+        "signal": null
+      },
+      "exited": true,
+      "stillRunning": false,
+      "portListeners": 0,
+      "logTail": "[Gateway] Cleanup orchestration sync completed\n[Gateway] Destroy OpenClaw proxy manager completed\n[Gateway] Close OpenClaw websockets completed\n[Gateway] Close world-sync endpoint completed\n[Gateway] Close HTTP server completed\n[Gateway] Close status sync service completed\n[Gateway] Flush log noise summaries completed\n[Gateway] Shutdown completed successfully"
+    }
+  ],
+  "installedRoot": "/tmp/r2b-smoke-pub/global/lib/node_modules/stratix",
+  "binPath": "/tmp/r2b-smoke-pub/global/bin/stratix",
+  "binExecutable": true,
+  "publicSmokeVerdict": {
+    "install": true,
+    "doctorZeroProblems": true,
+    "health200": true,
+    "cleanSigintExit": true
+  }
+}

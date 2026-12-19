@@ -1,0 +1,1848 @@
+  console.error
+    Error: Could not parse CSS stylesheet
+        at exports.createStylesheet (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/helpers/stylesheets.js:34:21)
+        at HTMLStyleElementImpl._updateAStyleBlock (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:68:5)
+        at HTMLStyleElementImpl._attach (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:19:12)
+        at HTMLDivElementImpl._insert (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:835:14)
+        at HTMLDivElementImpl._preInsert (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:756:10)
+        at HTMLDivElementImpl._append (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:862:17)
+        at HTMLDivElementImpl.append (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/ParentNode-impl.js:55:10)
+        at HTMLDivElement.append (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/generated/Element.js:1038:36)
+        at Object.renderTo [as mount] (/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/worktree/src/hud/screens/main-screen.ts:329:10)
+        at assembleCreationFlow (/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/worktree/src/app/__tests__/helpers/creation-assembly.ts:140:32)
+        at Object.<anonymous> (/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/worktree/src/app/__tests__/character-creation-regression-entry.test.ts:64:35)
+        at Promise.then.completed (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/utils.js:298:28)
+        at new Promise (<anonymous>)
+        at callAsyncCircusFn (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/utils.js:231:10)
+        at _callCircusTest (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:316:40)
+        at processTicksAndRejections (node:internal/process/task_queues:104:5)
+        at _runTest (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:252:3)
+        at _runTestsForDescribeBlock (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:126:9)
+        at _runTestsForDescribeBlock (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:121:9)
+        at run (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:71:3)
+        at runAndTransformResultsToJestFormat (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapterInit.js:122:21)
+        at jestAdapter (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapter.js:79:19)
+        at runTestInternal (/home/hotjp/Work/stratix-autopilot/node_modules/jest-runner/build/runTest.js:367:16)
+        at runTest (/home/hotjp/Work/stratix-autopilot/node_modules/jest-runner/build/runTest.js:444:34)
+        at Object.worker (/home/hotjp/Work/stratix-autopilot/node_modules/jest-runner/build/testWorker.js:106:12) {
+      detail: '\n' +
+        '  .hud-root {\n' +
+        '    position: relative;\n' +
+        '    width: 100%;\n' +
+        '    height: 100%;\n' +
+        '    overflow: auto;\n' +
+        '    pointer-events: none;\n' +
+        '    container-type: size;\n' +
+        '    --hud-topbar-h: 40px;\n' +
+        '    --hud-gap: var(--srf-spacing-md);\n' +
+        '    /* 控制岛（Z4）度量 —— 唯一事实源在 core/theme/visual-spec.ts（CONTROL_ISLAND_METRICS）。\n' +
+        '       why 不再是 --hud-bottom-h: min(34cqh, 300px)：那是写死视口比例的底栏，\n' +
+        '       720p 下吃掉 34% 视口高，中轴只剩 66%（proposal §1.9 P1）。\n' +
+        '       岛改成贴底居中、内容自适应、高度封顶 --hud-island-max-h。 */\n' +
+        '    --hud-island-w: 56%;\n' +
+        '    --hud-island-max-h: 100px;\n' +
+        '    /* 单侧留边 = 角件留边 + 角件宽 + 最小间距（事件轨侧更宽，取它为约束方）。\n' +
+        '       岛宽超过「屏宽 − 两侧留边」就会压到左下事件轨上 —— 这一条是宽度公式的上限。 */\n' +
+        '    --hud-island-inset: 316px;\n' +
+        '    /* 右下角件（小地图）占高 —— 右竖栏的下边界按它让开。 */\n' +
+        '    --hud-corner-stack-h: 158px;\n' +
+        '    /* 战场最小可见区（mission_1796617749565_88；R2 重算：mission_1797235389754_46）：\n' +
+        '       窄屏下中央带留给战场 —— 相机中心单位 + 头顶名字 / 等级 / 气泡都要读得到，\n' +
+        '       任何面板都不得盖住这一段。\n' +
+        '       单位是 cqh（容器查询高单位）：取值基准 = 最近的大小容器（.hud-root 自己，\n' +
+        '       container-type: size）⇒ 真的是「视口高的百分之几」，不是「宽的百分之几」\n' +
+        '       （margin 百分比按宽度解析，用百分比会算错 —— 这里用 margin-top 所以必须 cqh）。\n' +
+        '       ★ R2 重算（公式与刻度在 src/hud/layout/battle-reserve.ts，测试按同一公式复算）：\n' +
+        '         预留带 = 视口中点（容器高的 50%）+ 单位精灵半高（51.2px = 64 × 1 ÷ 2 × 相机最大缩放 1.6）。\n' +
+        '         why R1 的 40cqh 不够：640×900 真机实测顶栏实高 79px + 360px 空带 = 439px\n' +
+        '         < 视口中点 450px ⇒ 面板顶缘压住中点 11px，跟随单位**本体**躲在面板后\n' +
+        '         （名牌 / 等级 / 气泡可见、本体不可见）。R2 把中点那一段整体让出来。\n' +
+        '         why 单位半高取「相机最大缩放」档：滚轮可以放到 1.6x，那时单位在屏幕上最大 ——\n' +
+        '         按 1x 算会漏算最坏档，面板又会压回单位身上。\n' +
+        '         刻度定义在基态（只是刻度），**用法只在窄屏容器查询里** ⇒ 宽屏逐项不变。 */\n' +
+        '    --hud-battle-sprite-half-h: 51.2px;\n' +
+        '    --hud-battle-min-h: calc(50cqh + var(--hud-battle-sprite-half-h));\n' +
+        '    /* 左下事件轨带高：信息层级开关已收进 ⋯，只为事件轨保留让位，\n' +
+        '       不再为 hidden 的旧开关带预留 92px。仍沿用 task_146 的唯一事实源，避免左栏压事件轨。 */\n' +
+        '    --hud-corner-band-h: 191px;\n' +
+        '    /* 顶中横幅带的让位高（px）—— 网关横幅亮出时由 main-screen-controls 写入\n' +
+        '       （实测横幅实高；量不到就写 GATEWAY_BANNER_HEIGHT_FALLBACK_PX）。\n' +
+        '       world-sync 状态条按它整体下移 —— 两条顶中提示因此**不同位**：\n' +
+        '       不叠字、不遮横幅的「重试」按钮（task_237 R2 的真机叠字回归）。\n' +
+        '       why 是让位变量而不是再写死一个 top 像素值：横幅的实高只有横幅组件自己知道，\n' +
+        '       跟着它变才不会叠回去 —— 与模式状态条（--srf-mode-strip-h）同一套口径。 */\n' +
+        '    --hud-banner-h: 0px;\n' +
+        '    /* 角标探出量（px）—— 角标挂在入口的右上角、故意探出这么多。\n' +
+        '       why 是变量：探出量与入口的让位量必须**成对**（角标探出多少，入口就让多少），\n' +
+        '       改一个忘了另一个 ⇒ 角标又被屏幕右缘切掉。 */\n' +
+        '    --hud-badge-overlap: 8px;\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-family: var(--srf-font-ui);\n' +
+        '    font-size: var(--srf-font-size-md);\n' +
+        '    scrollbar-width: thin;\n' +
+        '    scrollbar-color: var(--srf-border-strong) transparent;\n' +
+        '  }\n' +
+        '  .hud-root::-webkit-scrollbar { width: var(--srf-spacing-sm); height: var(--srf-spacing-sm); }\n' +
+        '  .hud-root::-webkit-scrollbar-thumb { background: var(--srf-border-strong); border-radius: var(--srf-radius-pill); }\n' +
+        '  .hud-surface {\n' +
+        '    --srf-panel: var(--srf-panel-overlay);\n' +
+        '    --srf-panel-elevated: var(--srf-panel-elevated-overlay);\n' +
+        '    pointer-events: auto;\n' +
+        '  }\n' +
+        '  .hud-topbar {\n' +
+        '    position: absolute;\n' +
+        '    top: 0;\n' +
+        '    left: 0;\n' +
+        '    right: 0;\n' +
+        '    min-height: var(--hud-topbar-h);\n' +
+        '    z-index: var(--srf-z-raised, 30);\n' +
+        '    box-sizing: border-box;\n' +
+        '    display: flex;\n' +
+        '    align-items: center;\n' +
+        '    flex-wrap: wrap;\n' +
+        '    gap: var(--srf-space-room);\n' +
+        '    padding: var(--srf-space-tight) var(--srf-space-room);\n' +
+        '    background: var(--srf-panel-overlay);\n' +
+        '    border-bottom: var(--srf-border-width) solid var(--srf-border);\n' +
+        '    box-shadow: var(--srf-shadow);\n' +
+        '    pointer-events: auto;\n' +
+        '  }\n' +
+        '  /* 品牌（@since v3.8，task_137）：降为**辅助级** —— 顶栏的视觉主角是「当前任务一句话」，\n' +
+        '     品牌退到第二梯队（辅助字号 + 弱化色），信息层级才立得住。 */\n' +
+        '  .hud-brand {\n' +
+        '    padding: 0;\n' +
+        '    border: 0;\n' +
+        '    background: transparent;\n' +
+        '    color: var(--srf-text-muted);\n' +
+        '    font-family: inherit;\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    font-weight: var(--srf-font-weight-semibold);\n' +
+        '    letter-spacing: 0.08em;\n' +
+        '    text-align: left;\n' +
+        '    white-space: nowrap;\n' +
+        '    cursor: pointer;\n' +
+        '  }\n' +
+        '  .hud-brand:disabled { cursor: default; }\n' +
+        '  /* 总览态的品牌位（@since task_224 / S2b）：此刻它是「返回战场」的主出口 —— 不能再是辅助级的弱化色\n' +
+        '     （强视觉模型看图点名：偏灰的品牌位不像可点入口）。战场态保持弱化色；没有活动副本时控制器把\n' +
+        '     data-return-state 置回 battlefield ⇒ 禁用态不亮强调色。 */\n' +
+        "  .hud-brand[data-return-state='overview'] { color: var(--srf-accent); }\n" +
+        "  .hud-brand[data-return-state='overview'] .hud-return-label { color: inherit; }\n" +
+        '  /* 视觉隐藏（@since task_224 / S2b）：读屏播报区专用 —— 读屏读得到、眼睛看不到、不占版面\n' +
+        '     （绝对定位 ⇒ 不参与顶栏的 flex 排版，加进顶栏不挤动任何元素位）。 */\n' +
+        '  .hud-sr-only {\n' +
+        '    position: absolute;\n' +
+        '    width: 1px;\n' +
+        '    height: 1px;\n' +
+        '    padding: 0;\n' +
+        '    margin: -1px;\n' +
+        '    overflow: hidden;\n' +
+        '    clip: rect(0 0 0 0);\n' +
+        '    white-space: nowrap;\n' +
+        '    border: 0;\n' +
+        '  }\n' +
+        '  /* 当前任务一句话（@since v3.8，task_137）：顶栏的**视觉主角** —— 标题级字号 + 单行截断。\n' +
+        '     why 放在品牌之后、态势之前：一眼看到的是「现在在干什么」，而不是「这是哪个产品 /\n' +
+        '     有几个单位」—— 那是评估 r1-r3 反复点的「顶栏信息密度偏高」的正解。 */\n' +
+        '  .hud-task {\n' +
+        '    display: flex;\n' +
+        '    align-items: baseline;\n' +
+        '    gap: var(--srf-space-tight);\n' +
+        '    /* 收缩钳制（task_1797109632166_35）：flex-basis 必须是 0%，不能是 auto ——\n' +
+        '       why 断行发生在收缩之前：flex 容器先按各件**基准尺寸**做断行打包，装不下才轮到收缩。\n' +
+        '         auto 基准下任务块按内容宽参与打包预算（长文案早被 max-width:48% 封顶 ≈ 599px@1280），\n' +
+        '         预算只差 ~19px 时恰好把最后一件（按钮簇）挤到第 2 行 —— 真机 overview 态实测复现\n' +
+        '         （品牌位亮「/ 返回全局」+64.7px，行2 只有按钮簇），且换不换行**与文案长度无关**。\n' +
+        '         基准 0% 后任务块不再推动断行：宽度 = 行内剩余空间（grow:1 分配），仍被\n' +
+        '         max-width:48% 封顶 —— 既有上限语义原样保留；行内剩余的零头由 .hud-capsule 的\n' +
+        '         margin-left:auto 吸收（胶囊右锚契约不变）。\n' +
+        '       min-width: 0 给标题的 .truncate 单行 ellipsis 留收缩通道（两行必须成对出现）。 */\n' +
+        '    flex: 1 1 0%;\n' +
+        '    max-width: 48%;\n' +
+        '    min-width: 0;\n' +
+        '  }\n' +
+        '  .hud-task-kicker {\n' +
+        '    color: var(--srf-text-disabled);\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    letter-spacing: 0.06em;\n' +
+        '    white-space: nowrap;\n' +
+        '  }\n' +
+        '  .hud-task-title {\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-size: var(--srf-font-size-title);\n' +
+        '    line-height: var(--srf-line-height-title);\n' +
+        '    font-weight: var(--srf-font-weight-semibold);\n' +
+        '    min-width: 0;\n' +
+        '  }\n' +
+        '  .hud-focus-search {\n' +
+        '    position: relative;\n' +
+        '    flex: 0 1 280px;\n' +
+        '    min-width: 160px;\n' +
+        '    pointer-events: auto;\n' +
+        '  }\n' +
+        '  .hud-focus-search-input {\n' +
+        '    width: 100%;\n' +
+        '    min-width: 0;\n' +
+        '    box-sizing: border-box;\n' +
+        '    padding: var(--srf-spacing-xs) var(--srf-spacing-sm);\n' +
+        '    border: var(--srf-border-width) solid var(--srf-border);\n' +
+        '    border-radius: var(--srf-radius-pill);\n' +
+        '    background: var(--srf-panel);\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-family: var(--srf-font-ui);\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    line-height: var(--srf-line-height);\n' +
+        '  }\n' +
+        '  .hud-focus-search-input::placeholder { color: var(--srf-text-disabled); }\n' +
+        '  .hud-focus-search-input:focus { border-color: var(--srf-accent); outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: 1px; }\n' +
+        '  .hud-focus-search-popover {\n' +
+        '    position: absolute;\n' +
+        '    top: calc(100% + var(--srf-spacing-xs));\n' +
+        '    right: 0;\n' +
+        '    z-index: var(--srf-z-sticky, 40);\n' +
+        '    display: flex;\n' +
+        '    flex-direction: column;\n' +
+        '    width: min(420px, calc(100vw - 2 * var(--srf-spacing-md)));\n' +
+        '    max-height: min(60vh, 420px);\n' +
+        '    box-sizing: border-box;\n' +
+        '    padding: var(--srf-spacing-xs);\n' +
+        '    border: var(--srf-border-width) solid var(--srf-border-strong);\n' +
+        '    border-radius: var(--srf-radius);\n' +
+        '    background: var(--srf-panel-elevated);\n' +
+        '    box-shadow: var(--srf-shadow);\n' +
+        '  }\n' +
+        '  .hud-focus-search-popover[hidden] { display: none; }\n' +
+        '  .hud-focus-search-hint {\n' +
+        '    flex: 0 0 auto;\n' +
+        '    padding: var(--srf-spacing-xs);\n' +
+        '    color: var(--srf-text-muted);\n' +
+        '    font-size: var(--srf-font-size-xs);\n' +
+        '  }\n' +
+        '  .hud-focus-search-results { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }\n' +
+        '  .hud-focus-search-option {\n' +
+        '    display: flex;\n' +
+        '    align-items: flex-start;\n' +
+        '    gap: var(--srf-spacing-xs);\n' +
+        '    padding: var(--srf-spacing-xs);\n' +
+        '    border-radius: var(--srf-radius);\n' +
+        '    cursor: pointer;\n' +
+        '  }\n' +
+        '  .hud-focus-search-option.is-active { background: var(--srf-panel); box-shadow: inset 2px 0 var(--srf-accent); color: var(--srf-text); }\n' +
+        '  .hud-focus-search-option.is-disabled { color: var(--srf-text-disabled); cursor: not-allowed; }\n' +
+        '  .hud-focus-search-option-kind { flex: 0 0 auto; color: var(--srf-accent); font-size: var(--srf-font-size-xs); }\n' +
+        '  .hud-focus-search-option-copy { display: flex; flex: 1 1 auto; min-width: 0; flex-direction: column; }\n' +
+        '  .hud-focus-search-option-label,\n' +
+        '  .hud-focus-search-option-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n' +
+        '  .hud-focus-search-option-meta { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }\n' +
+        '  .hud-focus-search-empty { padding: var(--srf-spacing-md); color: var(--srf-text-muted); text-align: center; }\n' +
+        '  .hud-focus-search-status { flex: 0 0 auto; padding: var(--srf-spacing-xs); color: var(--srf-accent); font-size: var(--srf-font-size-xs); }\n' +
+        '  .hud-focus-search-status[data-tone="error"] { color: var(--srf-danger); }\n' +
+        '  /* 态势胶囊（@since v3.4）：单位 / 任务 / 会话三值合一 —— Z1 只占一个元素位。 */\n' +
+        '  .hud-capsule {\n' +
+        '    display: flex;\n' +
+        '    align-items: center;\n' +
+        '    gap: var(--srf-spacing-xs);\n' +
+        '    padding: var(--srf-spacing-xxs) var(--srf-spacing-sm);\n' +
+        '    border-radius: var(--srf-radius-pill);\n' +
+        '    border: var(--srf-border-width) solid var(--srf-border);\n' +
+        '    background: var(--srf-panel);\n' +
+        '    color: var(--srf-text-muted);\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    white-space: nowrap;\n' +
+        '    /* 右锚吸到操作簇（@since task_1797104160370_10 / S8a）：auto margin 从 .hud-actions\n' +
+        '       挪到胶囊上。S8a 把胶囊缩成「N 会话 + 徽标」后，旧布局（actions margin-left:auto）\n' +
+        '       把自由空间全部堆在「胶囊 ↔ 按钮」之间 —— 胶囊越短缝越宽（M4 batchB 复审扣分项：\n' +
+        '       「空隙全部堆在右侧 … 顶栏视觉重心左偏」）。现在自由空间全被推到胶囊**左侧**\n' +
+        '       （任务文案与胶囊之间），胶囊右缘 → .hud-actions 首个按钮（项目抽屉开关）左缘的距离\n' +
+        '       恒等于顶栏自身的 gap —— var(--srf-space-room)，即**一个间距 token**；\n' +
+        '       无论 .hud-task 吃没吃到 max-width:48% 的上限，这段距离都不随胶囊宽度漂移。 */\n' +
+        '    margin-left: auto;\n' +
+        '  }\n' +
+        '  .hud-capsule-item { display: inline-flex; align-items: baseline; gap: var(--srf-spacing-xxs); }\n' +
+        '  .hud-capsule-value {\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-size: var(--srf-font-size-body);\n' +
+        '    font-weight: var(--srf-font-weight-semibold);\n' +
+        '    font-variant-numeric: tabular-nums;\n' +
+        '  }\n' +
+        '  .hud-actions {\n' +
+        '    position: relative;\n' +
+        '    display: flex;\n' +
+        '    align-items: center;\n' +
+        '    flex-wrap: wrap;\n' +
+        '    gap: var(--srf-spacing-sm);\n' +
+        '    /* 右锚改由 .hud-capsule 承担（@since task_1797104160370_10 / S8a）：胶囊 margin-left:auto\n' +
+        '       把自由空间收进「文案 ↔ 胶囊」之间，这里不再另推 —— 胶囊与按钮簇之间只剩顶栏 gap\n' +
+        '       （一个间距 token）。见 .hud-capsule 注释。 */\n' +
+        '  }\n' +
+        '  .hud-notice-b'... 19698 more characters,
+      type: 'css parsing'
+    }
+
+      327 |     rootEl.className = 'hud-root';
+      328 |     rootEl.setAttribute('part', 'root');
+    > 329 |     host.append(styleEl, rootEl);
+          |          ^
+      330 |
+      331 |     /** 子屏宿主（settings / character）—— 与主屏布局同级，挂在宿主下（absolute 定位口径不变）。 */
+      332 |     let subHostEl: HTMLElement | null = null;
+
+      at VirtualConsole.<anonymous> (../../../../stratix-autopilot/node_modules/jest-environment-jsdom/build/index.js:63:23)
+      at exports.createStylesheet (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/helpers/stylesheets.js:38:63)
+      at HTMLStyleElementImpl._updateAStyleBlock (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:68:5)
+      at HTMLStyleElementImpl._attach (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:19:12)
+      at HTMLDivElementImpl._insert (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:835:14)
+      at HTMLDivElementImpl._preInsert (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:756:10)
+      at HTMLDivElementImpl._append (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:862:17)
+      at HTMLDivElementImpl.append (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/ParentNode-impl.js:55:10)
+      at HTMLDivElement.append (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/generated/Element.js:1038:36)
+      at Object.renderTo [as mount] (src/hud/screens/main-screen.ts:329:10)
+      at assembleCreationFlow (src/app/__tests__/helpers/creation-assembly.ts:140:32)
+      at Object.<anonymous> (src/app/__tests__/character-creation-regression-entry.test.ts:64:35)
+
+  console.error
+    Error: Could not parse CSS stylesheet
+        at exports.createStylesheet (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/helpers/stylesheets.js:34:21)
+        at HTMLStyleElementImpl._updateAStyleBlock (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:68:5)
+        at HTMLStyleElementImpl._attach (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:19:12)
+        at HTMLDivElementImpl._insert (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:835:14)
+        at HTMLDivElementImpl._preInsert (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:756:10)
+        at HTMLDivElementImpl._append (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:862:17)
+        at HTMLDivElementImpl.append (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/ParentNode-impl.js:55:10)
+        at HTMLDivElement.append (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/generated/Element.js:1038:36)
+        at Object.renderTo [as mount] (/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/worktree/src/hud/screens/main-screen.ts:329:10)
+        at assembleCreationFlow (/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/worktree/src/app/__tests__/helpers/creation-assembly.ts:140:32)
+        at Object.<anonymous> (/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/worktree/src/app/__tests__/character-creation-regression-entry.test.ts:74:35)
+        at Promise.then.completed (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/utils.js:298:28)
+        at new Promise (<anonymous>)
+        at callAsyncCircusFn (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/utils.js:231:10)
+        at _callCircusTest (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:316:40)
+        at processTicksAndRejections (node:internal/process/task_queues:104:5)
+        at _runTest (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:252:3)
+        at _runTestsForDescribeBlock (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:126:9)
+        at _runTestsForDescribeBlock (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:121:9)
+        at run (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:71:3)
+        at runAndTransformResultsToJestFormat (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapterInit.js:122:21)
+        at jestAdapter (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapter.js:79:19)
+        at runTestInternal (/home/hotjp/Work/stratix-autopilot/node_modules/jest-runner/build/runTest.js:367:16)
+        at runTest (/home/hotjp/Work/stratix-autopilot/node_modules/jest-runner/build/runTest.js:444:34)
+        at Object.worker (/home/hotjp/Work/stratix-autopilot/node_modules/jest-runner/build/testWorker.js:106:12) {
+      detail: '\n' +
+        '  .hud-root {\n' +
+        '    position: relative;\n' +
+        '    width: 100%;\n' +
+        '    height: 100%;\n' +
+        '    overflow: auto;\n' +
+        '    pointer-events: none;\n' +
+        '    container-type: size;\n' +
+        '    --hud-topbar-h: 40px;\n' +
+        '    --hud-gap: var(--srf-spacing-md);\n' +
+        '    /* 控制岛（Z4）度量 —— 唯一事实源在 core/theme/visual-spec.ts（CONTROL_ISLAND_METRICS）。\n' +
+        '       why 不再是 --hud-bottom-h: min(34cqh, 300px)：那是写死视口比例的底栏，\n' +
+        '       720p 下吃掉 34% 视口高，中轴只剩 66%（proposal §1.9 P1）。\n' +
+        '       岛改成贴底居中、内容自适应、高度封顶 --hud-island-max-h。 */\n' +
+        '    --hud-island-w: 56%;\n' +
+        '    --hud-island-max-h: 100px;\n' +
+        '    /* 单侧留边 = 角件留边 + 角件宽 + 最小间距（事件轨侧更宽，取它为约束方）。\n' +
+        '       岛宽超过「屏宽 − 两侧留边」就会压到左下事件轨上 —— 这一条是宽度公式的上限。 */\n' +
+        '    --hud-island-inset: 316px;\n' +
+        '    /* 右下角件（小地图）占高 —— 右竖栏的下边界按它让开。 */\n' +
+        '    --hud-corner-stack-h: 158px;\n' +
+        '    /* 战场最小可见区（mission_1796617749565_88；R2 重算：mission_1797235389754_46）：\n' +
+        '       窄屏下中央带留给战场 —— 相机中心单位 + 头顶名字 / 等级 / 气泡都要读得到，\n' +
+        '       任何面板都不得盖住这一段。\n' +
+        '       单位是 cqh（容器查询高单位）：取值基准 = 最近的大小容器（.hud-root 自己，\n' +
+        '       container-type: size）⇒ 真的是「视口高的百分之几」，不是「宽的百分之几」\n' +
+        '       （margin 百分比按宽度解析，用百分比会算错 —— 这里用 margin-top 所以必须 cqh）。\n' +
+        '       ★ R2 重算（公式与刻度在 src/hud/layout/battle-reserve.ts，测试按同一公式复算）：\n' +
+        '         预留带 = 视口中点（容器高的 50%）+ 单位精灵半高（51.2px = 64 × 1 ÷ 2 × 相机最大缩放 1.6）。\n' +
+        '         why R1 的 40cqh 不够：640×900 真机实测顶栏实高 79px + 360px 空带 = 439px\n' +
+        '         < 视口中点 450px ⇒ 面板顶缘压住中点 11px，跟随单位**本体**躲在面板后\n' +
+        '         （名牌 / 等级 / 气泡可见、本体不可见）。R2 把中点那一段整体让出来。\n' +
+        '         why 单位半高取「相机最大缩放」档：滚轮可以放到 1.6x，那时单位在屏幕上最大 ——\n' +
+        '         按 1x 算会漏算最坏档，面板又会压回单位身上。\n' +
+        '         刻度定义在基态（只是刻度），**用法只在窄屏容器查询里** ⇒ 宽屏逐项不变。 */\n' +
+        '    --hud-battle-sprite-half-h: 51.2px;\n' +
+        '    --hud-battle-min-h: calc(50cqh + var(--hud-battle-sprite-half-h));\n' +
+        '    /* 左下事件轨带高：信息层级开关已收进 ⋯，只为事件轨保留让位，\n' +
+        '       不再为 hidden 的旧开关带预留 92px。仍沿用 task_146 的唯一事实源，避免左栏压事件轨。 */\n' +
+        '    --hud-corner-band-h: 191px;\n' +
+        '    /* 顶中横幅带的让位高（px）—— 网关横幅亮出时由 main-screen-controls 写入\n' +
+        '       （实测横幅实高；量不到就写 GATEWAY_BANNER_HEIGHT_FALLBACK_PX）。\n' +
+        '       world-sync 状态条按它整体下移 —— 两条顶中提示因此**不同位**：\n' +
+        '       不叠字、不遮横幅的「重试」按钮（task_237 R2 的真机叠字回归）。\n' +
+        '       why 是让位变量而不是再写死一个 top 像素值：横幅的实高只有横幅组件自己知道，\n' +
+        '       跟着它变才不会叠回去 —— 与模式状态条（--srf-mode-strip-h）同一套口径。 */\n' +
+        '    --hud-banner-h: 0px;\n' +
+        '    /* 角标探出量（px）—— 角标挂在入口的右上角、故意探出这么多。\n' +
+        '       why 是变量：探出量与入口的让位量必须**成对**（角标探出多少，入口就让多少），\n' +
+        '       改一个忘了另一个 ⇒ 角标又被屏幕右缘切掉。 */\n' +
+        '    --hud-badge-overlap: 8px;\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-family: var(--srf-font-ui);\n' +
+        '    font-size: var(--srf-font-size-md);\n' +
+        '    scrollbar-width: thin;\n' +
+        '    scrollbar-color: var(--srf-border-strong) transparent;\n' +
+        '  }\n' +
+        '  .hud-root::-webkit-scrollbar { width: var(--srf-spacing-sm); height: var(--srf-spacing-sm); }\n' +
+        '  .hud-root::-webkit-scrollbar-thumb { background: var(--srf-border-strong); border-radius: var(--srf-radius-pill); }\n' +
+        '  .hud-surface {\n' +
+        '    --srf-panel: var(--srf-panel-overlay);\n' +
+        '    --srf-panel-elevated: var(--srf-panel-elevated-overlay);\n' +
+        '    pointer-events: auto;\n' +
+        '  }\n' +
+        '  .hud-topbar {\n' +
+        '    position: absolute;\n' +
+        '    top: 0;\n' +
+        '    left: 0;\n' +
+        '    right: 0;\n' +
+        '    min-height: var(--hud-topbar-h);\n' +
+        '    z-index: var(--srf-z-raised, 30);\n' +
+        '    box-sizing: border-box;\n' +
+        '    display: flex;\n' +
+        '    align-items: center;\n' +
+        '    flex-wrap: wrap;\n' +
+        '    gap: var(--srf-space-room);\n' +
+        '    padding: var(--srf-space-tight) var(--srf-space-room);\n' +
+        '    background: var(--srf-panel-overlay);\n' +
+        '    border-bottom: var(--srf-border-width) solid var(--srf-border);\n' +
+        '    box-shadow: var(--srf-shadow);\n' +
+        '    pointer-events: auto;\n' +
+        '  }\n' +
+        '  /* 品牌（@since v3.8，task_137）：降为**辅助级** —— 顶栏的视觉主角是「当前任务一句话」，\n' +
+        '     品牌退到第二梯队（辅助字号 + 弱化色），信息层级才立得住。 */\n' +
+        '  .hud-brand {\n' +
+        '    padding: 0;\n' +
+        '    border: 0;\n' +
+        '    background: transparent;\n' +
+        '    color: var(--srf-text-muted);\n' +
+        '    font-family: inherit;\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    font-weight: var(--srf-font-weight-semibold);\n' +
+        '    letter-spacing: 0.08em;\n' +
+        '    text-align: left;\n' +
+        '    white-space: nowrap;\n' +
+        '    cursor: pointer;\n' +
+        '  }\n' +
+        '  .hud-brand:disabled { cursor: default; }\n' +
+        '  /* 总览态的品牌位（@since task_224 / S2b）：此刻它是「返回战场」的主出口 —— 不能再是辅助级的弱化色\n' +
+        '     （强视觉模型看图点名：偏灰的品牌位不像可点入口）。战场态保持弱化色；没有活动副本时控制器把\n' +
+        '     data-return-state 置回 battlefield ⇒ 禁用态不亮强调色。 */\n' +
+        "  .hud-brand[data-return-state='overview'] { color: var(--srf-accent); }\n" +
+        "  .hud-brand[data-return-state='overview'] .hud-return-label { color: inherit; }\n" +
+        '  /* 视觉隐藏（@since task_224 / S2b）：读屏播报区专用 —— 读屏读得到、眼睛看不到、不占版面\n' +
+        '     （绝对定位 ⇒ 不参与顶栏的 flex 排版，加进顶栏不挤动任何元素位）。 */\n' +
+        '  .hud-sr-only {\n' +
+        '    position: absolute;\n' +
+        '    width: 1px;\n' +
+        '    height: 1px;\n' +
+        '    padding: 0;\n' +
+        '    margin: -1px;\n' +
+        '    overflow: hidden;\n' +
+        '    clip: rect(0 0 0 0);\n' +
+        '    white-space: nowrap;\n' +
+        '    border: 0;\n' +
+        '  }\n' +
+        '  /* 当前任务一句话（@since v3.8，task_137）：顶栏的**视觉主角** —— 标题级字号 + 单行截断。\n' +
+        '     why 放在品牌之后、态势之前：一眼看到的是「现在在干什么」，而不是「这是哪个产品 /\n' +
+        '     有几个单位」—— 那是评估 r1-r3 反复点的「顶栏信息密度偏高」的正解。 */\n' +
+        '  .hud-task {\n' +
+        '    display: flex;\n' +
+        '    align-items: baseline;\n' +
+        '    gap: var(--srf-space-tight);\n' +
+        '    /* 收缩钳制（task_1797109632166_35）：flex-basis 必须是 0%，不能是 auto ——\n' +
+        '       why 断行发生在收缩之前：flex 容器先按各件**基准尺寸**做断行打包，装不下才轮到收缩。\n' +
+        '         auto 基准下任务块按内容宽参与打包预算（长文案早被 max-width:48% 封顶 ≈ 599px@1280），\n' +
+        '         预算只差 ~19px 时恰好把最后一件（按钮簇）挤到第 2 行 —— 真机 overview 态实测复现\n' +
+        '         （品牌位亮「/ 返回全局」+64.7px，行2 只有按钮簇），且换不换行**与文案长度无关**。\n' +
+        '         基准 0% 后任务块不再推动断行：宽度 = 行内剩余空间（grow:1 分配），仍被\n' +
+        '         max-width:48% 封顶 —— 既有上限语义原样保留；行内剩余的零头由 .hud-capsule 的\n' +
+        '         margin-left:auto 吸收（胶囊右锚契约不变）。\n' +
+        '       min-width: 0 给标题的 .truncate 单行 ellipsis 留收缩通道（两行必须成对出现）。 */\n' +
+        '    flex: 1 1 0%;\n' +
+        '    max-width: 48%;\n' +
+        '    min-width: 0;\n' +
+        '  }\n' +
+        '  .hud-task-kicker {\n' +
+        '    color: var(--srf-text-disabled);\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    letter-spacing: 0.06em;\n' +
+        '    white-space: nowrap;\n' +
+        '  }\n' +
+        '  .hud-task-title {\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-size: var(--srf-font-size-title);\n' +
+        '    line-height: var(--srf-line-height-title);\n' +
+        '    font-weight: var(--srf-font-weight-semibold);\n' +
+        '    min-width: 0;\n' +
+        '  }\n' +
+        '  .hud-focus-search {\n' +
+        '    position: relative;\n' +
+        '    flex: 0 1 280px;\n' +
+        '    min-width: 160px;\n' +
+        '    pointer-events: auto;\n' +
+        '  }\n' +
+        '  .hud-focus-search-input {\n' +
+        '    width: 100%;\n' +
+        '    min-width: 0;\n' +
+        '    box-sizing: border-box;\n' +
+        '    padding: var(--srf-spacing-xs) var(--srf-spacing-sm);\n' +
+        '    border: var(--srf-border-width) solid var(--srf-border);\n' +
+        '    border-radius: var(--srf-radius-pill);\n' +
+        '    background: var(--srf-panel);\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-family: var(--srf-font-ui);\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    line-height: var(--srf-line-height);\n' +
+        '  }\n' +
+        '  .hud-focus-search-input::placeholder { color: var(--srf-text-disabled); }\n' +
+        '  .hud-focus-search-input:focus { border-color: var(--srf-accent); outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: 1px; }\n' +
+        '  .hud-focus-search-popover {\n' +
+        '    position: absolute;\n' +
+        '    top: calc(100% + var(--srf-spacing-xs));\n' +
+        '    right: 0;\n' +
+        '    z-index: var(--srf-z-sticky, 40);\n' +
+        '    display: flex;\n' +
+        '    flex-direction: column;\n' +
+        '    width: min(420px, calc(100vw - 2 * var(--srf-spacing-md)));\n' +
+        '    max-height: min(60vh, 420px);\n' +
+        '    box-sizing: border-box;\n' +
+        '    padding: var(--srf-spacing-xs);\n' +
+        '    border: var(--srf-border-width) solid var(--srf-border-strong);\n' +
+        '    border-radius: var(--srf-radius);\n' +
+        '    background: var(--srf-panel-elevated);\n' +
+        '    box-shadow: var(--srf-shadow);\n' +
+        '  }\n' +
+        '  .hud-focus-search-popover[hidden] { display: none; }\n' +
+        '  .hud-focus-search-hint {\n' +
+        '    flex: 0 0 auto;\n' +
+        '    padding: var(--srf-spacing-xs);\n' +
+        '    color: var(--srf-text-muted);\n' +
+        '    font-size: var(--srf-font-size-xs);\n' +
+        '  }\n' +
+        '  .hud-focus-search-results { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }\n' +
+        '  .hud-focus-search-option {\n' +
+        '    display: flex;\n' +
+        '    align-items: flex-start;\n' +
+        '    gap: var(--srf-spacing-xs);\n' +
+        '    padding: var(--srf-spacing-xs);\n' +
+        '    border-radius: var(--srf-radius);\n' +
+        '    cursor: pointer;\n' +
+        '  }\n' +
+        '  .hud-focus-search-option.is-active { background: var(--srf-panel); box-shadow: inset 2px 0 var(--srf-accent); color: var(--srf-text); }\n' +
+        '  .hud-focus-search-option.is-disabled { color: var(--srf-text-disabled); cursor: not-allowed; }\n' +
+        '  .hud-focus-search-option-kind { flex: 0 0 auto; color: var(--srf-accent); font-size: var(--srf-font-size-xs); }\n' +
+        '  .hud-focus-search-option-copy { display: flex; flex: 1 1 auto; min-width: 0; flex-direction: column; }\n' +
+        '  .hud-focus-search-option-label,\n' +
+        '  .hud-focus-search-option-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n' +
+        '  .hud-focus-search-option-meta { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }\n' +
+        '  .hud-focus-search-empty { padding: var(--srf-spacing-md); color: var(--srf-text-muted); text-align: center; }\n' +
+        '  .hud-focus-search-status { flex: 0 0 auto; padding: var(--srf-spacing-xs); color: var(--srf-accent); font-size: var(--srf-font-size-xs); }\n' +
+        '  .hud-focus-search-status[data-tone="error"] { color: var(--srf-danger); }\n' +
+        '  /* 态势胶囊（@since v3.4）：单位 / 任务 / 会话三值合一 —— Z1 只占一个元素位。 */\n' +
+        '  .hud-capsule {\n' +
+        '    display: flex;\n' +
+        '    align-items: center;\n' +
+        '    gap: var(--srf-spacing-xs);\n' +
+        '    padding: var(--srf-spacing-xxs) var(--srf-spacing-sm);\n' +
+        '    border-radius: var(--srf-radius-pill);\n' +
+        '    border: var(--srf-border-width) solid var(--srf-border);\n' +
+        '    background: var(--srf-panel);\n' +
+        '    color: var(--srf-text-muted);\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    white-space: nowrap;\n' +
+        '    /* 右锚吸到操作簇（@since task_1797104160370_10 / S8a）：auto margin 从 .hud-actions\n' +
+        '       挪到胶囊上。S8a 把胶囊缩成「N 会话 + 徽标」后，旧布局（actions margin-left:auto）\n' +
+        '       把自由空间全部堆在「胶囊 ↔ 按钮」之间 —— 胶囊越短缝越宽（M4 batchB 复审扣分项：\n' +
+        '       「空隙全部堆在右侧 … 顶栏视觉重心左偏」）。现在自由空间全被推到胶囊**左侧**\n' +
+        '       （任务文案与胶囊之间），胶囊右缘 → .hud-actions 首个按钮（项目抽屉开关）左缘的距离\n' +
+        '       恒等于顶栏自身的 gap —— var(--srf-space-room)，即**一个间距 token**；\n' +
+        '       无论 .hud-task 吃没吃到 max-width:48% 的上限，这段距离都不随胶囊宽度漂移。 */\n' +
+        '    margin-left: auto;\n' +
+        '  }\n' +
+        '  .hud-capsule-item { display: inline-flex; align-items: baseline; gap: var(--srf-spacing-xxs); }\n' +
+        '  .hud-capsule-value {\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-size: var(--srf-font-size-body);\n' +
+        '    font-weight: var(--srf-font-weight-semibold);\n' +
+        '    font-variant-numeric: tabular-nums;\n' +
+        '  }\n' +
+        '  .hud-actions {\n' +
+        '    position: relative;\n' +
+        '    display: flex;\n' +
+        '    align-items: center;\n' +
+        '    flex-wrap: wrap;\n' +
+        '    gap: var(--srf-spacing-sm);\n' +
+        '    /* 右锚改由 .hud-capsule 承担（@since task_1797104160370_10 / S8a）：胶囊 margin-left:auto\n' +
+        '       把自由空间收进「文案 ↔ 胶囊」之间，这里不再另推 —— 胶囊与按钮簇之间只剩顶栏 gap\n' +
+        '       （一个间距 token）。见 .hud-capsule 注释。 */\n' +
+        '  }\n' +
+        '  .hud-notice-b'... 19698 more characters,
+      type: 'css parsing'
+    }
+
+      327 |     rootEl.className = 'hud-root';
+      328 |     rootEl.setAttribute('part', 'root');
+    > 329 |     host.append(styleEl, rootEl);
+          |          ^
+      330 |
+      331 |     /** 子屏宿主（settings / character）—— 与主屏布局同级，挂在宿主下（absolute 定位口径不变）。 */
+      332 |     let subHostEl: HTMLElement | null = null;
+
+      at VirtualConsole.<anonymous> (../../../../stratix-autopilot/node_modules/jest-environment-jsdom/build/index.js:63:23)
+      at exports.createStylesheet (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/helpers/stylesheets.js:38:63)
+      at HTMLStyleElementImpl._updateAStyleBlock (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:68:5)
+      at HTMLStyleElementImpl._attach (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:19:12)
+      at HTMLDivElementImpl._insert (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:835:14)
+      at HTMLDivElementImpl._preInsert (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:756:10)
+      at HTMLDivElementImpl._append (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:862:17)
+      at HTMLDivElementImpl.append (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/ParentNode-impl.js:55:10)
+      at HTMLDivElement.append (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/generated/Element.js:1038:36)
+      at Object.renderTo [as mount] (src/hud/screens/main-screen.ts:329:10)
+      at assembleCreationFlow (src/app/__tests__/helpers/creation-assembly.ts:140:32)
+      at Object.<anonymous> (src/app/__tests__/character-creation-regression-entry.test.ts:74:35)
+
+  console.error
+    Error: Could not parse CSS stylesheet
+        at exports.createStylesheet (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/helpers/stylesheets.js:34:21)
+        at HTMLStyleElementImpl._updateAStyleBlock (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:68:5)
+        at HTMLStyleElementImpl._attach (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:19:12)
+        at HTMLDivElementImpl._insert (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:835:14)
+        at HTMLDivElementImpl._preInsert (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:756:10)
+        at HTMLDivElementImpl._append (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:862:17)
+        at HTMLDivElementImpl.append (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/ParentNode-impl.js:55:10)
+        at HTMLDivElement.append (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/generated/Element.js:1038:36)
+        at Object.renderTo [as mount] (/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/worktree/src/hud/screens/main-screen.ts:329:10)
+        at assembleCreationFlow (/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/worktree/src/app/__tests__/helpers/creation-assembly.ts:140:32)
+        at Object.<anonymous> (/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/worktree/src/app/__tests__/character-creation-regression-entry.test.ts:92:35)
+        at Promise.then.completed (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/utils.js:298:28)
+        at new Promise (<anonymous>)
+        at callAsyncCircusFn (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/utils.js:231:10)
+        at _callCircusTest (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:316:40)
+        at processTicksAndRejections (node:internal/process/task_queues:104:5)
+        at _runTest (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:252:3)
+        at _runTestsForDescribeBlock (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:126:9)
+        at _runTestsForDescribeBlock (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:121:9)
+        at run (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:71:3)
+        at runAndTransformResultsToJestFormat (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapterInit.js:122:21)
+        at jestAdapter (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapter.js:79:19)
+        at runTestInternal (/home/hotjp/Work/stratix-autopilot/node_modules/jest-runner/build/runTest.js:367:16)
+        at runTest (/home/hotjp/Work/stratix-autopilot/node_modules/jest-runner/build/runTest.js:444:34)
+        at Object.worker (/home/hotjp/Work/stratix-autopilot/node_modules/jest-runner/build/testWorker.js:106:12) {
+      detail: '\n' +
+        '  .hud-root {\n' +
+        '    position: relative;\n' +
+        '    width: 100%;\n' +
+        '    height: 100%;\n' +
+        '    overflow: auto;\n' +
+        '    pointer-events: none;\n' +
+        '    container-type: size;\n' +
+        '    --hud-topbar-h: 40px;\n' +
+        '    --hud-gap: var(--srf-spacing-md);\n' +
+        '    /* 控制岛（Z4）度量 —— 唯一事实源在 core/theme/visual-spec.ts（CONTROL_ISLAND_METRICS）。\n' +
+        '       why 不再是 --hud-bottom-h: min(34cqh, 300px)：那是写死视口比例的底栏，\n' +
+        '       720p 下吃掉 34% 视口高，中轴只剩 66%（proposal §1.9 P1）。\n' +
+        '       岛改成贴底居中、内容自适应、高度封顶 --hud-island-max-h。 */\n' +
+        '    --hud-island-w: 56%;\n' +
+        '    --hud-island-max-h: 100px;\n' +
+        '    /* 单侧留边 = 角件留边 + 角件宽 + 最小间距（事件轨侧更宽，取它为约束方）。\n' +
+        '       岛宽超过「屏宽 − 两侧留边」就会压到左下事件轨上 —— 这一条是宽度公式的上限。 */\n' +
+        '    --hud-island-inset: 316px;\n' +
+        '    /* 右下角件（小地图）占高 —— 右竖栏的下边界按它让开。 */\n' +
+        '    --hud-corner-stack-h: 158px;\n' +
+        '    /* 战场最小可见区（mission_1796617749565_88；R2 重算：mission_1797235389754_46）：\n' +
+        '       窄屏下中央带留给战场 —— 相机中心单位 + 头顶名字 / 等级 / 气泡都要读得到，\n' +
+        '       任何面板都不得盖住这一段。\n' +
+        '       单位是 cqh（容器查询高单位）：取值基准 = 最近的大小容器（.hud-root 自己，\n' +
+        '       container-type: size）⇒ 真的是「视口高的百分之几」，不是「宽的百分之几」\n' +
+        '       （margin 百分比按宽度解析，用百分比会算错 —— 这里用 margin-top 所以必须 cqh）。\n' +
+        '       ★ R2 重算（公式与刻度在 src/hud/layout/battle-reserve.ts，测试按同一公式复算）：\n' +
+        '         预留带 = 视口中点（容器高的 50%）+ 单位精灵半高（51.2px = 64 × 1 ÷ 2 × 相机最大缩放 1.6）。\n' +
+        '         why R1 的 40cqh 不够：640×900 真机实测顶栏实高 79px + 360px 空带 = 439px\n' +
+        '         < 视口中点 450px ⇒ 面板顶缘压住中点 11px，跟随单位**本体**躲在面板后\n' +
+        '         （名牌 / 等级 / 气泡可见、本体不可见）。R2 把中点那一段整体让出来。\n' +
+        '         why 单位半高取「相机最大缩放」档：滚轮可以放到 1.6x，那时单位在屏幕上最大 ——\n' +
+        '         按 1x 算会漏算最坏档，面板又会压回单位身上。\n' +
+        '         刻度定义在基态（只是刻度），**用法只在窄屏容器查询里** ⇒ 宽屏逐项不变。 */\n' +
+        '    --hud-battle-sprite-half-h: 51.2px;\n' +
+        '    --hud-battle-min-h: calc(50cqh + var(--hud-battle-sprite-half-h));\n' +
+        '    /* 左下事件轨带高：信息层级开关已收进 ⋯，只为事件轨保留让位，\n' +
+        '       不再为 hidden 的旧开关带预留 92px。仍沿用 task_146 的唯一事实源，避免左栏压事件轨。 */\n' +
+        '    --hud-corner-band-h: 191px;\n' +
+        '    /* 顶中横幅带的让位高（px）—— 网关横幅亮出时由 main-screen-controls 写入\n' +
+        '       （实测横幅实高；量不到就写 GATEWAY_BANNER_HEIGHT_FALLBACK_PX）。\n' +
+        '       world-sync 状态条按它整体下移 —— 两条顶中提示因此**不同位**：\n' +
+        '       不叠字、不遮横幅的「重试」按钮（task_237 R2 的真机叠字回归）。\n' +
+        '       why 是让位变量而不是再写死一个 top 像素值：横幅的实高只有横幅组件自己知道，\n' +
+        '       跟着它变才不会叠回去 —— 与模式状态条（--srf-mode-strip-h）同一套口径。 */\n' +
+        '    --hud-banner-h: 0px;\n' +
+        '    /* 角标探出量（px）—— 角标挂在入口的右上角、故意探出这么多。\n' +
+        '       why 是变量：探出量与入口的让位量必须**成对**（角标探出多少，入口就让多少），\n' +
+        '       改一个忘了另一个 ⇒ 角标又被屏幕右缘切掉。 */\n' +
+        '    --hud-badge-overlap: 8px;\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-family: var(--srf-font-ui);\n' +
+        '    font-size: var(--srf-font-size-md);\n' +
+        '    scrollbar-width: thin;\n' +
+        '    scrollbar-color: var(--srf-border-strong) transparent;\n' +
+        '  }\n' +
+        '  .hud-root::-webkit-scrollbar { width: var(--srf-spacing-sm); height: var(--srf-spacing-sm); }\n' +
+        '  .hud-root::-webkit-scrollbar-thumb { background: var(--srf-border-strong); border-radius: var(--srf-radius-pill); }\n' +
+        '  .hud-surface {\n' +
+        '    --srf-panel: var(--srf-panel-overlay);\n' +
+        '    --srf-panel-elevated: var(--srf-panel-elevated-overlay);\n' +
+        '    pointer-events: auto;\n' +
+        '  }\n' +
+        '  .hud-topbar {\n' +
+        '    position: absolute;\n' +
+        '    top: 0;\n' +
+        '    left: 0;\n' +
+        '    right: 0;\n' +
+        '    min-height: var(--hud-topbar-h);\n' +
+        '    z-index: var(--srf-z-raised, 30);\n' +
+        '    box-sizing: border-box;\n' +
+        '    display: flex;\n' +
+        '    align-items: center;\n' +
+        '    flex-wrap: wrap;\n' +
+        '    gap: var(--srf-space-room);\n' +
+        '    padding: var(--srf-space-tight) var(--srf-space-room);\n' +
+        '    background: var(--srf-panel-overlay);\n' +
+        '    border-bottom: var(--srf-border-width) solid var(--srf-border);\n' +
+        '    box-shadow: var(--srf-shadow);\n' +
+        '    pointer-events: auto;\n' +
+        '  }\n' +
+        '  /* 品牌（@since v3.8，task_137）：降为**辅助级** —— 顶栏的视觉主角是「当前任务一句话」，\n' +
+        '     品牌退到第二梯队（辅助字号 + 弱化色），信息层级才立得住。 */\n' +
+        '  .hud-brand {\n' +
+        '    padding: 0;\n' +
+        '    border: 0;\n' +
+        '    background: transparent;\n' +
+        '    color: var(--srf-text-muted);\n' +
+        '    font-family: inherit;\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    font-weight: var(--srf-font-weight-semibold);\n' +
+        '    letter-spacing: 0.08em;\n' +
+        '    text-align: left;\n' +
+        '    white-space: nowrap;\n' +
+        '    cursor: pointer;\n' +
+        '  }\n' +
+        '  .hud-brand:disabled { cursor: default; }\n' +
+        '  /* 总览态的品牌位（@since task_224 / S2b）：此刻它是「返回战场」的主出口 —— 不能再是辅助级的弱化色\n' +
+        '     （强视觉模型看图点名：偏灰的品牌位不像可点入口）。战场态保持弱化色；没有活动副本时控制器把\n' +
+        '     data-return-state 置回 battlefield ⇒ 禁用态不亮强调色。 */\n' +
+        "  .hud-brand[data-return-state='overview'] { color: var(--srf-accent); }\n" +
+        "  .hud-brand[data-return-state='overview'] .hud-return-label { color: inherit; }\n" +
+        '  /* 视觉隐藏（@since task_224 / S2b）：读屏播报区专用 —— 读屏读得到、眼睛看不到、不占版面\n' +
+        '     （绝对定位 ⇒ 不参与顶栏的 flex 排版，加进顶栏不挤动任何元素位）。 */\n' +
+        '  .hud-sr-only {\n' +
+        '    position: absolute;\n' +
+        '    width: 1px;\n' +
+        '    height: 1px;\n' +
+        '    padding: 0;\n' +
+        '    margin: -1px;\n' +
+        '    overflow: hidden;\n' +
+        '    clip: rect(0 0 0 0);\n' +
+        '    white-space: nowrap;\n' +
+        '    border: 0;\n' +
+        '  }\n' +
+        '  /* 当前任务一句话（@since v3.8，task_137）：顶栏的**视觉主角** —— 标题级字号 + 单行截断。\n' +
+        '     why 放在品牌之后、态势之前：一眼看到的是「现在在干什么」，而不是「这是哪个产品 /\n' +
+        '     有几个单位」—— 那是评估 r1-r3 反复点的「顶栏信息密度偏高」的正解。 */\n' +
+        '  .hud-task {\n' +
+        '    display: flex;\n' +
+        '    align-items: baseline;\n' +
+        '    gap: var(--srf-space-tight);\n' +
+        '    /* 收缩钳制（task_1797109632166_35）：flex-basis 必须是 0%，不能是 auto ——\n' +
+        '       why 断行发生在收缩之前：flex 容器先按各件**基准尺寸**做断行打包，装不下才轮到收缩。\n' +
+        '         auto 基准下任务块按内容宽参与打包预算（长文案早被 max-width:48% 封顶 ≈ 599px@1280），\n' +
+        '         预算只差 ~19px 时恰好把最后一件（按钮簇）挤到第 2 行 —— 真机 overview 态实测复现\n' +
+        '         （品牌位亮「/ 返回全局」+64.7px，行2 只有按钮簇），且换不换行**与文案长度无关**。\n' +
+        '         基准 0% 后任务块不再推动断行：宽度 = 行内剩余空间（grow:1 分配），仍被\n' +
+        '         max-width:48% 封顶 —— 既有上限语义原样保留；行内剩余的零头由 .hud-capsule 的\n' +
+        '         margin-left:auto 吸收（胶囊右锚契约不变）。\n' +
+        '       min-width: 0 给标题的 .truncate 单行 ellipsis 留收缩通道（两行必须成对出现）。 */\n' +
+        '    flex: 1 1 0%;\n' +
+        '    max-width: 48%;\n' +
+        '    min-width: 0;\n' +
+        '  }\n' +
+        '  .hud-task-kicker {\n' +
+        '    color: var(--srf-text-disabled);\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    letter-spacing: 0.06em;\n' +
+        '    white-space: nowrap;\n' +
+        '  }\n' +
+        '  .hud-task-title {\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-size: var(--srf-font-size-title);\n' +
+        '    line-height: var(--srf-line-height-title);\n' +
+        '    font-weight: var(--srf-font-weight-semibold);\n' +
+        '    min-width: 0;\n' +
+        '  }\n' +
+        '  .hud-focus-search {\n' +
+        '    position: relative;\n' +
+        '    flex: 0 1 280px;\n' +
+        '    min-width: 160px;\n' +
+        '    pointer-events: auto;\n' +
+        '  }\n' +
+        '  .hud-focus-search-input {\n' +
+        '    width: 100%;\n' +
+        '    min-width: 0;\n' +
+        '    box-sizing: border-box;\n' +
+        '    padding: var(--srf-spacing-xs) var(--srf-spacing-sm);\n' +
+        '    border: var(--srf-border-width) solid var(--srf-border);\n' +
+        '    border-radius: var(--srf-radius-pill);\n' +
+        '    background: var(--srf-panel);\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-family: var(--srf-font-ui);\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    line-height: var(--srf-line-height);\n' +
+        '  }\n' +
+        '  .hud-focus-search-input::placeholder { color: var(--srf-text-disabled); }\n' +
+        '  .hud-focus-search-input:focus { border-color: var(--srf-accent); outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: 1px; }\n' +
+        '  .hud-focus-search-popover {\n' +
+        '    position: absolute;\n' +
+        '    top: calc(100% + var(--srf-spacing-xs));\n' +
+        '    right: 0;\n' +
+        '    z-index: var(--srf-z-sticky, 40);\n' +
+        '    display: flex;\n' +
+        '    flex-direction: column;\n' +
+        '    width: min(420px, calc(100vw - 2 * var(--srf-spacing-md)));\n' +
+        '    max-height: min(60vh, 420px);\n' +
+        '    box-sizing: border-box;\n' +
+        '    padding: var(--srf-spacing-xs);\n' +
+        '    border: var(--srf-border-width) solid var(--srf-border-strong);\n' +
+        '    border-radius: var(--srf-radius);\n' +
+        '    background: var(--srf-panel-elevated);\n' +
+        '    box-shadow: var(--srf-shadow);\n' +
+        '  }\n' +
+        '  .hud-focus-search-popover[hidden] { display: none; }\n' +
+        '  .hud-focus-search-hint {\n' +
+        '    flex: 0 0 auto;\n' +
+        '    padding: var(--srf-spacing-xs);\n' +
+        '    color: var(--srf-text-muted);\n' +
+        '    font-size: var(--srf-font-size-xs);\n' +
+        '  }\n' +
+        '  .hud-focus-search-results { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }\n' +
+        '  .hud-focus-search-option {\n' +
+        '    display: flex;\n' +
+        '    align-items: flex-start;\n' +
+        '    gap: var(--srf-spacing-xs);\n' +
+        '    padding: var(--srf-spacing-xs);\n' +
+        '    border-radius: var(--srf-radius);\n' +
+        '    cursor: pointer;\n' +
+        '  }\n' +
+        '  .hud-focus-search-option.is-active { background: var(--srf-panel); box-shadow: inset 2px 0 var(--srf-accent); color: var(--srf-text); }\n' +
+        '  .hud-focus-search-option.is-disabled { color: var(--srf-text-disabled); cursor: not-allowed; }\n' +
+        '  .hud-focus-search-option-kind { flex: 0 0 auto; color: var(--srf-accent); font-size: var(--srf-font-size-xs); }\n' +
+        '  .hud-focus-search-option-copy { display: flex; flex: 1 1 auto; min-width: 0; flex-direction: column; }\n' +
+        '  .hud-focus-search-option-label,\n' +
+        '  .hud-focus-search-option-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n' +
+        '  .hud-focus-search-option-meta { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }\n' +
+        '  .hud-focus-search-empty { padding: var(--srf-spacing-md); color: var(--srf-text-muted); text-align: center; }\n' +
+        '  .hud-focus-search-status { flex: 0 0 auto; padding: var(--srf-spacing-xs); color: var(--srf-accent); font-size: var(--srf-font-size-xs); }\n' +
+        '  .hud-focus-search-status[data-tone="error"] { color: var(--srf-danger); }\n' +
+        '  /* 态势胶囊（@since v3.4）：单位 / 任务 / 会话三值合一 —— Z1 只占一个元素位。 */\n' +
+        '  .hud-capsule {\n' +
+        '    display: flex;\n' +
+        '    align-items: center;\n' +
+        '    gap: var(--srf-spacing-xs);\n' +
+        '    padding: var(--srf-spacing-xxs) var(--srf-spacing-sm);\n' +
+        '    border-radius: var(--srf-radius-pill);\n' +
+        '    border: var(--srf-border-width) solid var(--srf-border);\n' +
+        '    background: var(--srf-panel);\n' +
+        '    color: var(--srf-text-muted);\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    white-space: nowrap;\n' +
+        '    /* 右锚吸到操作簇（@since task_1797104160370_10 / S8a）：auto margin 从 .hud-actions\n' +
+        '       挪到胶囊上。S8a 把胶囊缩成「N 会话 + 徽标」后，旧布局（actions margin-left:auto）\n' +
+        '       把自由空间全部堆在「胶囊 ↔ 按钮」之间 —— 胶囊越短缝越宽（M4 batchB 复审扣分项：\n' +
+        '       「空隙全部堆在右侧 … 顶栏视觉重心左偏」）。现在自由空间全被推到胶囊**左侧**\n' +
+        '       （任务文案与胶囊之间），胶囊右缘 → .hud-actions 首个按钮（项目抽屉开关）左缘的距离\n' +
+        '       恒等于顶栏自身的 gap —— var(--srf-space-room)，即**一个间距 token**；\n' +
+        '       无论 .hud-task 吃没吃到 max-width:48% 的上限，这段距离都不随胶囊宽度漂移。 */\n' +
+        '    margin-left: auto;\n' +
+        '  }\n' +
+        '  .hud-capsule-item { display: inline-flex; align-items: baseline; gap: var(--srf-spacing-xxs); }\n' +
+        '  .hud-capsule-value {\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-size: var(--srf-font-size-body);\n' +
+        '    font-weight: var(--srf-font-weight-semibold);\n' +
+        '    font-variant-numeric: tabular-nums;\n' +
+        '  }\n' +
+        '  .hud-actions {\n' +
+        '    position: relative;\n' +
+        '    display: flex;\n' +
+        '    align-items: center;\n' +
+        '    flex-wrap: wrap;\n' +
+        '    gap: var(--srf-spacing-sm);\n' +
+        '    /* 右锚改由 .hud-capsule 承担（@since task_1797104160370_10 / S8a）：胶囊 margin-left:auto\n' +
+        '       把自由空间收进「文案 ↔ 胶囊」之间，这里不再另推 —— 胶囊与按钮簇之间只剩顶栏 gap\n' +
+        '       （一个间距 token）。见 .hud-capsule 注释。 */\n' +
+        '  }\n' +
+        '  .hud-notice-b'... 19698 more characters,
+      type: 'css parsing'
+    }
+
+      327 |     rootEl.className = 'hud-root';
+      328 |     rootEl.setAttribute('part', 'root');
+    > 329 |     host.append(styleEl, rootEl);
+          |          ^
+      330 |
+      331 |     /** 子屏宿主（settings / character）—— 与主屏布局同级，挂在宿主下（absolute 定位口径不变）。 */
+      332 |     let subHostEl: HTMLElement | null = null;
+
+      at VirtualConsole.<anonymous> (../../../../stratix-autopilot/node_modules/jest-environment-jsdom/build/index.js:63:23)
+      at exports.createStylesheet (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/helpers/stylesheets.js:38:63)
+      at HTMLStyleElementImpl._updateAStyleBlock (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:68:5)
+      at HTMLStyleElementImpl._attach (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:19:12)
+      at HTMLDivElementImpl._insert (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:835:14)
+      at HTMLDivElementImpl._preInsert (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:756:10)
+      at HTMLDivElementImpl._append (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:862:17)
+      at HTMLDivElementImpl.append (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/ParentNode-impl.js:55:10)
+      at HTMLDivElement.append (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/generated/Element.js:1038:36)
+      at Object.renderTo [as mount] (src/hud/screens/main-screen.ts:329:10)
+      at assembleCreationFlow (src/app/__tests__/helpers/creation-assembly.ts:140:32)
+      at Object.<anonymous> (src/app/__tests__/character-creation-regression-entry.test.ts:92:35)
+
+  console.error
+    Error: Could not parse CSS stylesheet
+        at exports.createStylesheet (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/helpers/stylesheets.js:34:21)
+        at HTMLStyleElementImpl._updateAStyleBlock (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:68:5)
+        at HTMLStyleElementImpl._attach (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:19:12)
+        at HTMLDivElementImpl._insert (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:835:14)
+        at HTMLDivElementImpl._preInsert (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:756:10)
+        at HTMLDivElementImpl._append (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:862:17)
+        at HTMLDivElementImpl.append (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/ParentNode-impl.js:55:10)
+        at HTMLDivElement.append (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/generated/Element.js:1038:36)
+        at Object.renderTo [as mount] (/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/worktree/src/hud/screens/main-screen.ts:329:10)
+        at assembleCreationFlow (/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/worktree/src/app/__tests__/helpers/creation-assembly.ts:140:32)
+        at Object.<anonymous> (/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/worktree/src/app/__tests__/character-creation-regression-entry.test.ts:101:35)
+        at Promise.then.completed (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/utils.js:298:28)
+        at new Promise (<anonymous>)
+        at callAsyncCircusFn (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/utils.js:231:10)
+        at _callCircusTest (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:316:40)
+        at processTicksAndRejections (node:internal/process/task_queues:104:5)
+        at _runTest (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:252:3)
+        at _runTestsForDescribeBlock (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:126:9)
+        at _runTestsForDescribeBlock (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:121:9)
+        at run (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:71:3)
+        at runAndTransformResultsToJestFormat (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapterInit.js:122:21)
+        at jestAdapter (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapter.js:79:19)
+        at runTestInternal (/home/hotjp/Work/stratix-autopilot/node_modules/jest-runner/build/runTest.js:367:16)
+        at runTest (/home/hotjp/Work/stratix-autopilot/node_modules/jest-runner/build/runTest.js:444:34)
+        at Object.worker (/home/hotjp/Work/stratix-autopilot/node_modules/jest-runner/build/testWorker.js:106:12) {
+      detail: '\n' +
+        '  .hud-root {\n' +
+        '    position: relative;\n' +
+        '    width: 100%;\n' +
+        '    height: 100%;\n' +
+        '    overflow: auto;\n' +
+        '    pointer-events: none;\n' +
+        '    container-type: size;\n' +
+        '    --hud-topbar-h: 40px;\n' +
+        '    --hud-gap: var(--srf-spacing-md);\n' +
+        '    /* 控制岛（Z4）度量 —— 唯一事实源在 core/theme/visual-spec.ts（CONTROL_ISLAND_METRICS）。\n' +
+        '       why 不再是 --hud-bottom-h: min(34cqh, 300px)：那是写死视口比例的底栏，\n' +
+        '       720p 下吃掉 34% 视口高，中轴只剩 66%（proposal §1.9 P1）。\n' +
+        '       岛改成贴底居中、内容自适应、高度封顶 --hud-island-max-h。 */\n' +
+        '    --hud-island-w: 56%;\n' +
+        '    --hud-island-max-h: 100px;\n' +
+        '    /* 单侧留边 = 角件留边 + 角件宽 + 最小间距（事件轨侧更宽，取它为约束方）。\n' +
+        '       岛宽超过「屏宽 − 两侧留边」就会压到左下事件轨上 —— 这一条是宽度公式的上限。 */\n' +
+        '    --hud-island-inset: 316px;\n' +
+        '    /* 右下角件（小地图）占高 —— 右竖栏的下边界按它让开。 */\n' +
+        '    --hud-corner-stack-h: 158px;\n' +
+        '    /* 战场最小可见区（mission_1796617749565_88；R2 重算：mission_1797235389754_46）：\n' +
+        '       窄屏下中央带留给战场 —— 相机中心单位 + 头顶名字 / 等级 / 气泡都要读得到，\n' +
+        '       任何面板都不得盖住这一段。\n' +
+        '       单位是 cqh（容器查询高单位）：取值基准 = 最近的大小容器（.hud-root 自己，\n' +
+        '       container-type: size）⇒ 真的是「视口高的百分之几」，不是「宽的百分之几」\n' +
+        '       （margin 百分比按宽度解析，用百分比会算错 —— 这里用 margin-top 所以必须 cqh）。\n' +
+        '       ★ R2 重算（公式与刻度在 src/hud/layout/battle-reserve.ts，测试按同一公式复算）：\n' +
+        '         预留带 = 视口中点（容器高的 50%）+ 单位精灵半高（51.2px = 64 × 1 ÷ 2 × 相机最大缩放 1.6）。\n' +
+        '         why R1 的 40cqh 不够：640×900 真机实测顶栏实高 79px + 360px 空带 = 439px\n' +
+        '         < 视口中点 450px ⇒ 面板顶缘压住中点 11px，跟随单位**本体**躲在面板后\n' +
+        '         （名牌 / 等级 / 气泡可见、本体不可见）。R2 把中点那一段整体让出来。\n' +
+        '         why 单位半高取「相机最大缩放」档：滚轮可以放到 1.6x，那时单位在屏幕上最大 ——\n' +
+        '         按 1x 算会漏算最坏档，面板又会压回单位身上。\n' +
+        '         刻度定义在基态（只是刻度），**用法只在窄屏容器查询里** ⇒ 宽屏逐项不变。 */\n' +
+        '    --hud-battle-sprite-half-h: 51.2px;\n' +
+        '    --hud-battle-min-h: calc(50cqh + var(--hud-battle-sprite-half-h));\n' +
+        '    /* 左下事件轨带高：信息层级开关已收进 ⋯，只为事件轨保留让位，\n' +
+        '       不再为 hidden 的旧开关带预留 92px。仍沿用 task_146 的唯一事实源，避免左栏压事件轨。 */\n' +
+        '    --hud-corner-band-h: 191px;\n' +
+        '    /* 顶中横幅带的让位高（px）—— 网关横幅亮出时由 main-screen-controls 写入\n' +
+        '       （实测横幅实高；量不到就写 GATEWAY_BANNER_HEIGHT_FALLBACK_PX）。\n' +
+        '       world-sync 状态条按它整体下移 —— 两条顶中提示因此**不同位**：\n' +
+        '       不叠字、不遮横幅的「重试」按钮（task_237 R2 的真机叠字回归）。\n' +
+        '       why 是让位变量而不是再写死一个 top 像素值：横幅的实高只有横幅组件自己知道，\n' +
+        '       跟着它变才不会叠回去 —— 与模式状态条（--srf-mode-strip-h）同一套口径。 */\n' +
+        '    --hud-banner-h: 0px;\n' +
+        '    /* 角标探出量（px）—— 角标挂在入口的右上角、故意探出这么多。\n' +
+        '       why 是变量：探出量与入口的让位量必须**成对**（角标探出多少，入口就让多少），\n' +
+        '       改一个忘了另一个 ⇒ 角标又被屏幕右缘切掉。 */\n' +
+        '    --hud-badge-overlap: 8px;\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-family: var(--srf-font-ui);\n' +
+        '    font-size: var(--srf-font-size-md);\n' +
+        '    scrollbar-width: thin;\n' +
+        '    scrollbar-color: var(--srf-border-strong) transparent;\n' +
+        '  }\n' +
+        '  .hud-root::-webkit-scrollbar { width: var(--srf-spacing-sm); height: var(--srf-spacing-sm); }\n' +
+        '  .hud-root::-webkit-scrollbar-thumb { background: var(--srf-border-strong); border-radius: var(--srf-radius-pill); }\n' +
+        '  .hud-surface {\n' +
+        '    --srf-panel: var(--srf-panel-overlay);\n' +
+        '    --srf-panel-elevated: var(--srf-panel-elevated-overlay);\n' +
+        '    pointer-events: auto;\n' +
+        '  }\n' +
+        '  .hud-topbar {\n' +
+        '    position: absolute;\n' +
+        '    top: 0;\n' +
+        '    left: 0;\n' +
+        '    right: 0;\n' +
+        '    min-height: var(--hud-topbar-h);\n' +
+        '    z-index: var(--srf-z-raised, 30);\n' +
+        '    box-sizing: border-box;\n' +
+        '    display: flex;\n' +
+        '    align-items: center;\n' +
+        '    flex-wrap: wrap;\n' +
+        '    gap: var(--srf-space-room);\n' +
+        '    padding: var(--srf-space-tight) var(--srf-space-room);\n' +
+        '    background: var(--srf-panel-overlay);\n' +
+        '    border-bottom: var(--srf-border-width) solid var(--srf-border);\n' +
+        '    box-shadow: var(--srf-shadow);\n' +
+        '    pointer-events: auto;\n' +
+        '  }\n' +
+        '  /* 品牌（@since v3.8，task_137）：降为**辅助级** —— 顶栏的视觉主角是「当前任务一句话」，\n' +
+        '     品牌退到第二梯队（辅助字号 + 弱化色），信息层级才立得住。 */\n' +
+        '  .hud-brand {\n' +
+        '    padding: 0;\n' +
+        '    border: 0;\n' +
+        '    background: transparent;\n' +
+        '    color: var(--srf-text-muted);\n' +
+        '    font-family: inherit;\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    font-weight: var(--srf-font-weight-semibold);\n' +
+        '    letter-spacing: 0.08em;\n' +
+        '    text-align: left;\n' +
+        '    white-space: nowrap;\n' +
+        '    cursor: pointer;\n' +
+        '  }\n' +
+        '  .hud-brand:disabled { cursor: default; }\n' +
+        '  /* 总览态的品牌位（@since task_224 / S2b）：此刻它是「返回战场」的主出口 —— 不能再是辅助级的弱化色\n' +
+        '     （强视觉模型看图点名：偏灰的品牌位不像可点入口）。战场态保持弱化色；没有活动副本时控制器把\n' +
+        '     data-return-state 置回 battlefield ⇒ 禁用态不亮强调色。 */\n' +
+        "  .hud-brand[data-return-state='overview'] { color: var(--srf-accent); }\n" +
+        "  .hud-brand[data-return-state='overview'] .hud-return-label { color: inherit; }\n" +
+        '  /* 视觉隐藏（@since task_224 / S2b）：读屏播报区专用 —— 读屏读得到、眼睛看不到、不占版面\n' +
+        '     （绝对定位 ⇒ 不参与顶栏的 flex 排版，加进顶栏不挤动任何元素位）。 */\n' +
+        '  .hud-sr-only {\n' +
+        '    position: absolute;\n' +
+        '    width: 1px;\n' +
+        '    height: 1px;\n' +
+        '    padding: 0;\n' +
+        '    margin: -1px;\n' +
+        '    overflow: hidden;\n' +
+        '    clip: rect(0 0 0 0);\n' +
+        '    white-space: nowrap;\n' +
+        '    border: 0;\n' +
+        '  }\n' +
+        '  /* 当前任务一句话（@since v3.8，task_137）：顶栏的**视觉主角** —— 标题级字号 + 单行截断。\n' +
+        '     why 放在品牌之后、态势之前：一眼看到的是「现在在干什么」，而不是「这是哪个产品 /\n' +
+        '     有几个单位」—— 那是评估 r1-r3 反复点的「顶栏信息密度偏高」的正解。 */\n' +
+        '  .hud-task {\n' +
+        '    display: flex;\n' +
+        '    align-items: baseline;\n' +
+        '    gap: var(--srf-space-tight);\n' +
+        '    /* 收缩钳制（task_1797109632166_35）：flex-basis 必须是 0%，不能是 auto ——\n' +
+        '       why 断行发生在收缩之前：flex 容器先按各件**基准尺寸**做断行打包，装不下才轮到收缩。\n' +
+        '         auto 基准下任务块按内容宽参与打包预算（长文案早被 max-width:48% 封顶 ≈ 599px@1280），\n' +
+        '         预算只差 ~19px 时恰好把最后一件（按钮簇）挤到第 2 行 —— 真机 overview 态实测复现\n' +
+        '         （品牌位亮「/ 返回全局」+64.7px，行2 只有按钮簇），且换不换行**与文案长度无关**。\n' +
+        '         基准 0% 后任务块不再推动断行：宽度 = 行内剩余空间（grow:1 分配），仍被\n' +
+        '         max-width:48% 封顶 —— 既有上限语义原样保留；行内剩余的零头由 .hud-capsule 的\n' +
+        '         margin-left:auto 吸收（胶囊右锚契约不变）。\n' +
+        '       min-width: 0 给标题的 .truncate 单行 ellipsis 留收缩通道（两行必须成对出现）。 */\n' +
+        '    flex: 1 1 0%;\n' +
+        '    max-width: 48%;\n' +
+        '    min-width: 0;\n' +
+        '  }\n' +
+        '  .hud-task-kicker {\n' +
+        '    color: var(--srf-text-disabled);\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    letter-spacing: 0.06em;\n' +
+        '    white-space: nowrap;\n' +
+        '  }\n' +
+        '  .hud-task-title {\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-size: var(--srf-font-size-title);\n' +
+        '    line-height: var(--srf-line-height-title);\n' +
+        '    font-weight: var(--srf-font-weight-semibold);\n' +
+        '    min-width: 0;\n' +
+        '  }\n' +
+        '  .hud-focus-search {\n' +
+        '    position: relative;\n' +
+        '    flex: 0 1 280px;\n' +
+        '    min-width: 160px;\n' +
+        '    pointer-events: auto;\n' +
+        '  }\n' +
+        '  .hud-focus-search-input {\n' +
+        '    width: 100%;\n' +
+        '    min-width: 0;\n' +
+        '    box-sizing: border-box;\n' +
+        '    padding: var(--srf-spacing-xs) var(--srf-spacing-sm);\n' +
+        '    border: var(--srf-border-width) solid var(--srf-border);\n' +
+        '    border-radius: var(--srf-radius-pill);\n' +
+        '    background: var(--srf-panel);\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-family: var(--srf-font-ui);\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    line-height: var(--srf-line-height);\n' +
+        '  }\n' +
+        '  .hud-focus-search-input::placeholder { color: var(--srf-text-disabled); }\n' +
+        '  .hud-focus-search-input:focus { border-color: var(--srf-accent); outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: 1px; }\n' +
+        '  .hud-focus-search-popover {\n' +
+        '    position: absolute;\n' +
+        '    top: calc(100% + var(--srf-spacing-xs));\n' +
+        '    right: 0;\n' +
+        '    z-index: var(--srf-z-sticky, 40);\n' +
+        '    display: flex;\n' +
+        '    flex-direction: column;\n' +
+        '    width: min(420px, calc(100vw - 2 * var(--srf-spacing-md)));\n' +
+        '    max-height: min(60vh, 420px);\n' +
+        '    box-sizing: border-box;\n' +
+        '    padding: var(--srf-spacing-xs);\n' +
+        '    border: var(--srf-border-width) solid var(--srf-border-strong);\n' +
+        '    border-radius: var(--srf-radius);\n' +
+        '    background: var(--srf-panel-elevated);\n' +
+        '    box-shadow: var(--srf-shadow);\n' +
+        '  }\n' +
+        '  .hud-focus-search-popover[hidden] { display: none; }\n' +
+        '  .hud-focus-search-hint {\n' +
+        '    flex: 0 0 auto;\n' +
+        '    padding: var(--srf-spacing-xs);\n' +
+        '    color: var(--srf-text-muted);\n' +
+        '    font-size: var(--srf-font-size-xs);\n' +
+        '  }\n' +
+        '  .hud-focus-search-results { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }\n' +
+        '  .hud-focus-search-option {\n' +
+        '    display: flex;\n' +
+        '    align-items: flex-start;\n' +
+        '    gap: var(--srf-spacing-xs);\n' +
+        '    padding: var(--srf-spacing-xs);\n' +
+        '    border-radius: var(--srf-radius);\n' +
+        '    cursor: pointer;\n' +
+        '  }\n' +
+        '  .hud-focus-search-option.is-active { background: var(--srf-panel); box-shadow: inset 2px 0 var(--srf-accent); color: var(--srf-text); }\n' +
+        '  .hud-focus-search-option.is-disabled { color: var(--srf-text-disabled); cursor: not-allowed; }\n' +
+        '  .hud-focus-search-option-kind { flex: 0 0 auto; color: var(--srf-accent); font-size: var(--srf-font-size-xs); }\n' +
+        '  .hud-focus-search-option-copy { display: flex; flex: 1 1 auto; min-width: 0; flex-direction: column; }\n' +
+        '  .hud-focus-search-option-label,\n' +
+        '  .hud-focus-search-option-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n' +
+        '  .hud-focus-search-option-meta { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }\n' +
+        '  .hud-focus-search-empty { padding: var(--srf-spacing-md); color: var(--srf-text-muted); text-align: center; }\n' +
+        '  .hud-focus-search-status { flex: 0 0 auto; padding: var(--srf-spacing-xs); color: var(--srf-accent); font-size: var(--srf-font-size-xs); }\n' +
+        '  .hud-focus-search-status[data-tone="error"] { color: var(--srf-danger); }\n' +
+        '  /* 态势胶囊（@since v3.4）：单位 / 任务 / 会话三值合一 —— Z1 只占一个元素位。 */\n' +
+        '  .hud-capsule {\n' +
+        '    display: flex;\n' +
+        '    align-items: center;\n' +
+        '    gap: var(--srf-spacing-xs);\n' +
+        '    padding: var(--srf-spacing-xxs) var(--srf-spacing-sm);\n' +
+        '    border-radius: var(--srf-radius-pill);\n' +
+        '    border: var(--srf-border-width) solid var(--srf-border);\n' +
+        '    background: var(--srf-panel);\n' +
+        '    color: var(--srf-text-muted);\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    white-space: nowrap;\n' +
+        '    /* 右锚吸到操作簇（@since task_1797104160370_10 / S8a）：auto margin 从 .hud-actions\n' +
+        '       挪到胶囊上。S8a 把胶囊缩成「N 会话 + 徽标」后，旧布局（actions margin-left:auto）\n' +
+        '       把自由空间全部堆在「胶囊 ↔ 按钮」之间 —— 胶囊越短缝越宽（M4 batchB 复审扣分项：\n' +
+        '       「空隙全部堆在右侧 … 顶栏视觉重心左偏」）。现在自由空间全被推到胶囊**左侧**\n' +
+        '       （任务文案与胶囊之间），胶囊右缘 → .hud-actions 首个按钮（项目抽屉开关）左缘的距离\n' +
+        '       恒等于顶栏自身的 gap —— var(--srf-space-room)，即**一个间距 token**；\n' +
+        '       无论 .hud-task 吃没吃到 max-width:48% 的上限，这段距离都不随胶囊宽度漂移。 */\n' +
+        '    margin-left: auto;\n' +
+        '  }\n' +
+        '  .hud-capsule-item { display: inline-flex; align-items: baseline; gap: var(--srf-spacing-xxs); }\n' +
+        '  .hud-capsule-value {\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-size: var(--srf-font-size-body);\n' +
+        '    font-weight: var(--srf-font-weight-semibold);\n' +
+        '    font-variant-numeric: tabular-nums;\n' +
+        '  }\n' +
+        '  .hud-actions {\n' +
+        '    position: relative;\n' +
+        '    display: flex;\n' +
+        '    align-items: center;\n' +
+        '    flex-wrap: wrap;\n' +
+        '    gap: var(--srf-spacing-sm);\n' +
+        '    /* 右锚改由 .hud-capsule 承担（@since task_1797104160370_10 / S8a）：胶囊 margin-left:auto\n' +
+        '       把自由空间收进「文案 ↔ 胶囊」之间，这里不再另推 —— 胶囊与按钮簇之间只剩顶栏 gap\n' +
+        '       （一个间距 token）。见 .hud-capsule 注释。 */\n' +
+        '  }\n' +
+        '  .hud-notice-b'... 19698 more characters,
+      type: 'css parsing'
+    }
+
+      327 |     rootEl.className = 'hud-root';
+      328 |     rootEl.setAttribute('part', 'root');
+    > 329 |     host.append(styleEl, rootEl);
+          |          ^
+      330 |
+      331 |     /** 子屏宿主（settings / character）—— 与主屏布局同级，挂在宿主下（absolute 定位口径不变）。 */
+      332 |     let subHostEl: HTMLElement | null = null;
+
+      at VirtualConsole.<anonymous> (../../../../stratix-autopilot/node_modules/jest-environment-jsdom/build/index.js:63:23)
+      at exports.createStylesheet (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/helpers/stylesheets.js:38:63)
+      at HTMLStyleElementImpl._updateAStyleBlock (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:68:5)
+      at HTMLStyleElementImpl._attach (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:19:12)
+      at HTMLDivElementImpl._insert (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:835:14)
+      at HTMLDivElementImpl._preInsert (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:756:10)
+      at HTMLDivElementImpl._append (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:862:17)
+      at HTMLDivElementImpl.append (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/ParentNode-impl.js:55:10)
+      at HTMLDivElement.append (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/generated/Element.js:1038:36)
+      at Object.renderTo [as mount] (src/hud/screens/main-screen.ts:329:10)
+      at assembleCreationFlow (src/app/__tests__/helpers/creation-assembly.ts:140:32)
+      at Object.<anonymous> (src/app/__tests__/character-creation-regression-entry.test.ts:101:35)
+
+  console.error
+    Error: Could not parse CSS stylesheet
+        at exports.createStylesheet (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/helpers/stylesheets.js:34:21)
+        at HTMLStyleElementImpl._updateAStyleBlock (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:68:5)
+        at HTMLStyleElementImpl._attach (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:19:12)
+        at HTMLDivElementImpl._insert (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:835:14)
+        at HTMLDivElementImpl._preInsert (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:756:10)
+        at HTMLDivElementImpl._append (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:862:17)
+        at HTMLDivElementImpl.append (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/ParentNode-impl.js:55:10)
+        at HTMLDivElement.append (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/generated/Element.js:1038:36)
+        at Object.renderTo [as mount] (/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/worktree/src/hud/screens/main-screen.ts:329:10)
+        at assembleCreationFlow (/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/worktree/src/app/__tests__/helpers/creation-assembly.ts:140:32)
+        at Object.<anonymous> (/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/worktree/src/app/__tests__/character-creation-regression-entry.test.ts:145:35)
+        at Promise.then.completed (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/utils.js:298:28)
+        at new Promise (<anonymous>)
+        at callAsyncCircusFn (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/utils.js:231:10)
+        at _callCircusTest (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:316:40)
+        at processTicksAndRejections (node:internal/process/task_queues:104:5)
+        at _runTest (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:252:3)
+        at _runTestsForDescribeBlock (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:126:9)
+        at _runTestsForDescribeBlock (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:121:9)
+        at run (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:71:3)
+        at runAndTransformResultsToJestFormat (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapterInit.js:122:21)
+        at jestAdapter (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapter.js:79:19)
+        at runTestInternal (/home/hotjp/Work/stratix-autopilot/node_modules/jest-runner/build/runTest.js:367:16)
+        at runTest (/home/hotjp/Work/stratix-autopilot/node_modules/jest-runner/build/runTest.js:444:34)
+        at Object.worker (/home/hotjp/Work/stratix-autopilot/node_modules/jest-runner/build/testWorker.js:106:12) {
+      detail: '\n' +
+        '  .hud-root {\n' +
+        '    position: relative;\n' +
+        '    width: 100%;\n' +
+        '    height: 100%;\n' +
+        '    overflow: auto;\n' +
+        '    pointer-events: none;\n' +
+        '    container-type: size;\n' +
+        '    --hud-topbar-h: 40px;\n' +
+        '    --hud-gap: var(--srf-spacing-md);\n' +
+        '    /* 控制岛（Z4）度量 —— 唯一事实源在 core/theme/visual-spec.ts（CONTROL_ISLAND_METRICS）。\n' +
+        '       why 不再是 --hud-bottom-h: min(34cqh, 300px)：那是写死视口比例的底栏，\n' +
+        '       720p 下吃掉 34% 视口高，中轴只剩 66%（proposal §1.9 P1）。\n' +
+        '       岛改成贴底居中、内容自适应、高度封顶 --hud-island-max-h。 */\n' +
+        '    --hud-island-w: 56%;\n' +
+        '    --hud-island-max-h: 100px;\n' +
+        '    /* 单侧留边 = 角件留边 + 角件宽 + 最小间距（事件轨侧更宽，取它为约束方）。\n' +
+        '       岛宽超过「屏宽 − 两侧留边」就会压到左下事件轨上 —— 这一条是宽度公式的上限。 */\n' +
+        '    --hud-island-inset: 316px;\n' +
+        '    /* 右下角件（小地图）占高 —— 右竖栏的下边界按它让开。 */\n' +
+        '    --hud-corner-stack-h: 158px;\n' +
+        '    /* 战场最小可见区（mission_1796617749565_88；R2 重算：mission_1797235389754_46）：\n' +
+        '       窄屏下中央带留给战场 —— 相机中心单位 + 头顶名字 / 等级 / 气泡都要读得到，\n' +
+        '       任何面板都不得盖住这一段。\n' +
+        '       单位是 cqh（容器查询高单位）：取值基准 = 最近的大小容器（.hud-root 自己，\n' +
+        '       container-type: size）⇒ 真的是「视口高的百分之几」，不是「宽的百分之几」\n' +
+        '       （margin 百分比按宽度解析，用百分比会算错 —— 这里用 margin-top 所以必须 cqh）。\n' +
+        '       ★ R2 重算（公式与刻度在 src/hud/layout/battle-reserve.ts，测试按同一公式复算）：\n' +
+        '         预留带 = 视口中点（容器高的 50%）+ 单位精灵半高（51.2px = 64 × 1 ÷ 2 × 相机最大缩放 1.6）。\n' +
+        '         why R1 的 40cqh 不够：640×900 真机实测顶栏实高 79px + 360px 空带 = 439px\n' +
+        '         < 视口中点 450px ⇒ 面板顶缘压住中点 11px，跟随单位**本体**躲在面板后\n' +
+        '         （名牌 / 等级 / 气泡可见、本体不可见）。R2 把中点那一段整体让出来。\n' +
+        '         why 单位半高取「相机最大缩放」档：滚轮可以放到 1.6x，那时单位在屏幕上最大 ——\n' +
+        '         按 1x 算会漏算最坏档，面板又会压回单位身上。\n' +
+        '         刻度定义在基态（只是刻度），**用法只在窄屏容器查询里** ⇒ 宽屏逐项不变。 */\n' +
+        '    --hud-battle-sprite-half-h: 51.2px;\n' +
+        '    --hud-battle-min-h: calc(50cqh + var(--hud-battle-sprite-half-h));\n' +
+        '    /* 左下事件轨带高：信息层级开关已收进 ⋯，只为事件轨保留让位，\n' +
+        '       不再为 hidden 的旧开关带预留 92px。仍沿用 task_146 的唯一事实源，避免左栏压事件轨。 */\n' +
+        '    --hud-corner-band-h: 191px;\n' +
+        '    /* 顶中横幅带的让位高（px）—— 网关横幅亮出时由 main-screen-controls 写入\n' +
+        '       （实测横幅实高；量不到就写 GATEWAY_BANNER_HEIGHT_FALLBACK_PX）。\n' +
+        '       world-sync 状态条按它整体下移 —— 两条顶中提示因此**不同位**：\n' +
+        '       不叠字、不遮横幅的「重试」按钮（task_237 R2 的真机叠字回归）。\n' +
+        '       why 是让位变量而不是再写死一个 top 像素值：横幅的实高只有横幅组件自己知道，\n' +
+        '       跟着它变才不会叠回去 —— 与模式状态条（--srf-mode-strip-h）同一套口径。 */\n' +
+        '    --hud-banner-h: 0px;\n' +
+        '    /* 角标探出量（px）—— 角标挂在入口的右上角、故意探出这么多。\n' +
+        '       why 是变量：探出量与入口的让位量必须**成对**（角标探出多少，入口就让多少），\n' +
+        '       改一个忘了另一个 ⇒ 角标又被屏幕右缘切掉。 */\n' +
+        '    --hud-badge-overlap: 8px;\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-family: var(--srf-font-ui);\n' +
+        '    font-size: var(--srf-font-size-md);\n' +
+        '    scrollbar-width: thin;\n' +
+        '    scrollbar-color: var(--srf-border-strong) transparent;\n' +
+        '  }\n' +
+        '  .hud-root::-webkit-scrollbar { width: var(--srf-spacing-sm); height: var(--srf-spacing-sm); }\n' +
+        '  .hud-root::-webkit-scrollbar-thumb { background: var(--srf-border-strong); border-radius: var(--srf-radius-pill); }\n' +
+        '  .hud-surface {\n' +
+        '    --srf-panel: var(--srf-panel-overlay);\n' +
+        '    --srf-panel-elevated: var(--srf-panel-elevated-overlay);\n' +
+        '    pointer-events: auto;\n' +
+        '  }\n' +
+        '  .hud-topbar {\n' +
+        '    position: absolute;\n' +
+        '    top: 0;\n' +
+        '    left: 0;\n' +
+        '    right: 0;\n' +
+        '    min-height: var(--hud-topbar-h);\n' +
+        '    z-index: var(--srf-z-raised, 30);\n' +
+        '    box-sizing: border-box;\n' +
+        '    display: flex;\n' +
+        '    align-items: center;\n' +
+        '    flex-wrap: wrap;\n' +
+        '    gap: var(--srf-space-room);\n' +
+        '    padding: var(--srf-space-tight) var(--srf-space-room);\n' +
+        '    background: var(--srf-panel-overlay);\n' +
+        '    border-bottom: var(--srf-border-width) solid var(--srf-border);\n' +
+        '    box-shadow: var(--srf-shadow);\n' +
+        '    pointer-events: auto;\n' +
+        '  }\n' +
+        '  /* 品牌（@since v3.8，task_137）：降为**辅助级** —— 顶栏的视觉主角是「当前任务一句话」，\n' +
+        '     品牌退到第二梯队（辅助字号 + 弱化色），信息层级才立得住。 */\n' +
+        '  .hud-brand {\n' +
+        '    padding: 0;\n' +
+        '    border: 0;\n' +
+        '    background: transparent;\n' +
+        '    color: var(--srf-text-muted);\n' +
+        '    font-family: inherit;\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    font-weight: var(--srf-font-weight-semibold);\n' +
+        '    letter-spacing: 0.08em;\n' +
+        '    text-align: left;\n' +
+        '    white-space: nowrap;\n' +
+        '    cursor: pointer;\n' +
+        '  }\n' +
+        '  .hud-brand:disabled { cursor: default; }\n' +
+        '  /* 总览态的品牌位（@since task_224 / S2b）：此刻它是「返回战场」的主出口 —— 不能再是辅助级的弱化色\n' +
+        '     （强视觉模型看图点名：偏灰的品牌位不像可点入口）。战场态保持弱化色；没有活动副本时控制器把\n' +
+        '     data-return-state 置回 battlefield ⇒ 禁用态不亮强调色。 */\n' +
+        "  .hud-brand[data-return-state='overview'] { color: var(--srf-accent); }\n" +
+        "  .hud-brand[data-return-state='overview'] .hud-return-label { color: inherit; }\n" +
+        '  /* 视觉隐藏（@since task_224 / S2b）：读屏播报区专用 —— 读屏读得到、眼睛看不到、不占版面\n' +
+        '     （绝对定位 ⇒ 不参与顶栏的 flex 排版，加进顶栏不挤动任何元素位）。 */\n' +
+        '  .hud-sr-only {\n' +
+        '    position: absolute;\n' +
+        '    width: 1px;\n' +
+        '    height: 1px;\n' +
+        '    padding: 0;\n' +
+        '    margin: -1px;\n' +
+        '    overflow: hidden;\n' +
+        '    clip: rect(0 0 0 0);\n' +
+        '    white-space: nowrap;\n' +
+        '    border: 0;\n' +
+        '  }\n' +
+        '  /* 当前任务一句话（@since v3.8，task_137）：顶栏的**视觉主角** —— 标题级字号 + 单行截断。\n' +
+        '     why 放在品牌之后、态势之前：一眼看到的是「现在在干什么」，而不是「这是哪个产品 /\n' +
+        '     有几个单位」—— 那是评估 r1-r3 反复点的「顶栏信息密度偏高」的正解。 */\n' +
+        '  .hud-task {\n' +
+        '    display: flex;\n' +
+        '    align-items: baseline;\n' +
+        '    gap: var(--srf-space-tight);\n' +
+        '    /* 收缩钳制（task_1797109632166_35）：flex-basis 必须是 0%，不能是 auto ——\n' +
+        '       why 断行发生在收缩之前：flex 容器先按各件**基准尺寸**做断行打包，装不下才轮到收缩。\n' +
+        '         auto 基准下任务块按内容宽参与打包预算（长文案早被 max-width:48% 封顶 ≈ 599px@1280），\n' +
+        '         预算只差 ~19px 时恰好把最后一件（按钮簇）挤到第 2 行 —— 真机 overview 态实测复现\n' +
+        '         （品牌位亮「/ 返回全局」+64.7px，行2 只有按钮簇），且换不换行**与文案长度无关**。\n' +
+        '         基准 0% 后任务块不再推动断行：宽度 = 行内剩余空间（grow:1 分配），仍被\n' +
+        '         max-width:48% 封顶 —— 既有上限语义原样保留；行内剩余的零头由 .hud-capsule 的\n' +
+        '         margin-left:auto 吸收（胶囊右锚契约不变）。\n' +
+        '       min-width: 0 给标题的 .truncate 单行 ellipsis 留收缩通道（两行必须成对出现）。 */\n' +
+        '    flex: 1 1 0%;\n' +
+        '    max-width: 48%;\n' +
+        '    min-width: 0;\n' +
+        '  }\n' +
+        '  .hud-task-kicker {\n' +
+        '    color: var(--srf-text-disabled);\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    letter-spacing: 0.06em;\n' +
+        '    white-space: nowrap;\n' +
+        '  }\n' +
+        '  .hud-task-title {\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-size: var(--srf-font-size-title);\n' +
+        '    line-height: var(--srf-line-height-title);\n' +
+        '    font-weight: var(--srf-font-weight-semibold);\n' +
+        '    min-width: 0;\n' +
+        '  }\n' +
+        '  .hud-focus-search {\n' +
+        '    position: relative;\n' +
+        '    flex: 0 1 280px;\n' +
+        '    min-width: 160px;\n' +
+        '    pointer-events: auto;\n' +
+        '  }\n' +
+        '  .hud-focus-search-input {\n' +
+        '    width: 100%;\n' +
+        '    min-width: 0;\n' +
+        '    box-sizing: border-box;\n' +
+        '    padding: var(--srf-spacing-xs) var(--srf-spacing-sm);\n' +
+        '    border: var(--srf-border-width) solid var(--srf-border);\n' +
+        '    border-radius: var(--srf-radius-pill);\n' +
+        '    background: var(--srf-panel);\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-family: var(--srf-font-ui);\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    line-height: var(--srf-line-height);\n' +
+        '  }\n' +
+        '  .hud-focus-search-input::placeholder { color: var(--srf-text-disabled); }\n' +
+        '  .hud-focus-search-input:focus { border-color: var(--srf-accent); outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: 1px; }\n' +
+        '  .hud-focus-search-popover {\n' +
+        '    position: absolute;\n' +
+        '    top: calc(100% + var(--srf-spacing-xs));\n' +
+        '    right: 0;\n' +
+        '    z-index: var(--srf-z-sticky, 40);\n' +
+        '    display: flex;\n' +
+        '    flex-direction: column;\n' +
+        '    width: min(420px, calc(100vw - 2 * var(--srf-spacing-md)));\n' +
+        '    max-height: min(60vh, 420px);\n' +
+        '    box-sizing: border-box;\n' +
+        '    padding: var(--srf-spacing-xs);\n' +
+        '    border: var(--srf-border-width) solid var(--srf-border-strong);\n' +
+        '    border-radius: var(--srf-radius);\n' +
+        '    background: var(--srf-panel-elevated);\n' +
+        '    box-shadow: var(--srf-shadow);\n' +
+        '  }\n' +
+        '  .hud-focus-search-popover[hidden] { display: none; }\n' +
+        '  .hud-focus-search-hint {\n' +
+        '    flex: 0 0 auto;\n' +
+        '    padding: var(--srf-spacing-xs);\n' +
+        '    color: var(--srf-text-muted);\n' +
+        '    font-size: var(--srf-font-size-xs);\n' +
+        '  }\n' +
+        '  .hud-focus-search-results { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }\n' +
+        '  .hud-focus-search-option {\n' +
+        '    display: flex;\n' +
+        '    align-items: flex-start;\n' +
+        '    gap: var(--srf-spacing-xs);\n' +
+        '    padding: var(--srf-spacing-xs);\n' +
+        '    border-radius: var(--srf-radius);\n' +
+        '    cursor: pointer;\n' +
+        '  }\n' +
+        '  .hud-focus-search-option.is-active { background: var(--srf-panel); box-shadow: inset 2px 0 var(--srf-accent); color: var(--srf-text); }\n' +
+        '  .hud-focus-search-option.is-disabled { color: var(--srf-text-disabled); cursor: not-allowed; }\n' +
+        '  .hud-focus-search-option-kind { flex: 0 0 auto; color: var(--srf-accent); font-size: var(--srf-font-size-xs); }\n' +
+        '  .hud-focus-search-option-copy { display: flex; flex: 1 1 auto; min-width: 0; flex-direction: column; }\n' +
+        '  .hud-focus-search-option-label,\n' +
+        '  .hud-focus-search-option-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n' +
+        '  .hud-focus-search-option-meta { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }\n' +
+        '  .hud-focus-search-empty { padding: var(--srf-spacing-md); color: var(--srf-text-muted); text-align: center; }\n' +
+        '  .hud-focus-search-status { flex: 0 0 auto; padding: var(--srf-spacing-xs); color: var(--srf-accent); font-size: var(--srf-font-size-xs); }\n' +
+        '  .hud-focus-search-status[data-tone="error"] { color: var(--srf-danger); }\n' +
+        '  /* 态势胶囊（@since v3.4）：单位 / 任务 / 会话三值合一 —— Z1 只占一个元素位。 */\n' +
+        '  .hud-capsule {\n' +
+        '    display: flex;\n' +
+        '    align-items: center;\n' +
+        '    gap: var(--srf-spacing-xs);\n' +
+        '    padding: var(--srf-spacing-xxs) var(--srf-spacing-sm);\n' +
+        '    border-radius: var(--srf-radius-pill);\n' +
+        '    border: var(--srf-border-width) solid var(--srf-border);\n' +
+        '    background: var(--srf-panel);\n' +
+        '    color: var(--srf-text-muted);\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    white-space: nowrap;\n' +
+        '    /* 右锚吸到操作簇（@since task_1797104160370_10 / S8a）：auto margin 从 .hud-actions\n' +
+        '       挪到胶囊上。S8a 把胶囊缩成「N 会话 + 徽标」后，旧布局（actions margin-left:auto）\n' +
+        '       把自由空间全部堆在「胶囊 ↔ 按钮」之间 —— 胶囊越短缝越宽（M4 batchB 复审扣分项：\n' +
+        '       「空隙全部堆在右侧 … 顶栏视觉重心左偏」）。现在自由空间全被推到胶囊**左侧**\n' +
+        '       （任务文案与胶囊之间），胶囊右缘 → .hud-actions 首个按钮（项目抽屉开关）左缘的距离\n' +
+        '       恒等于顶栏自身的 gap —— var(--srf-space-room)，即**一个间距 token**；\n' +
+        '       无论 .hud-task 吃没吃到 max-width:48% 的上限，这段距离都不随胶囊宽度漂移。 */\n' +
+        '    margin-left: auto;\n' +
+        '  }\n' +
+        '  .hud-capsule-item { display: inline-flex; align-items: baseline; gap: var(--srf-spacing-xxs); }\n' +
+        '  .hud-capsule-value {\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-size: var(--srf-font-size-body);\n' +
+        '    font-weight: var(--srf-font-weight-semibold);\n' +
+        '    font-variant-numeric: tabular-nums;\n' +
+        '  }\n' +
+        '  .hud-actions {\n' +
+        '    position: relative;\n' +
+        '    display: flex;\n' +
+        '    align-items: center;\n' +
+        '    flex-wrap: wrap;\n' +
+        '    gap: var(--srf-spacing-sm);\n' +
+        '    /* 右锚改由 .hud-capsule 承担（@since task_1797104160370_10 / S8a）：胶囊 margin-left:auto\n' +
+        '       把自由空间收进「文案 ↔ 胶囊」之间，这里不再另推 —— 胶囊与按钮簇之间只剩顶栏 gap\n' +
+        '       （一个间距 token）。见 .hud-capsule 注释。 */\n' +
+        '  }\n' +
+        '  .hud-notice-b'... 19698 more characters,
+      type: 'css parsing'
+    }
+
+      327 |     rootEl.className = 'hud-root';
+      328 |     rootEl.setAttribute('part', 'root');
+    > 329 |     host.append(styleEl, rootEl);
+          |          ^
+      330 |
+      331 |     /** 子屏宿主（settings / character）—— 与主屏布局同级，挂在宿主下（absolute 定位口径不变）。 */
+      332 |     let subHostEl: HTMLElement | null = null;
+
+      at VirtualConsole.<anonymous> (../../../../stratix-autopilot/node_modules/jest-environment-jsdom/build/index.js:63:23)
+      at exports.createStylesheet (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/helpers/stylesheets.js:38:63)
+      at HTMLStyleElementImpl._updateAStyleBlock (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:68:5)
+      at HTMLStyleElementImpl._attach (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:19:12)
+      at HTMLDivElementImpl._insert (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:835:14)
+      at HTMLDivElementImpl._preInsert (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:756:10)
+      at HTMLDivElementImpl._append (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:862:17)
+      at HTMLDivElementImpl.append (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/ParentNode-impl.js:55:10)
+      at HTMLDivElement.append (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/generated/Element.js:1038:36)
+      at Object.renderTo [as mount] (src/hud/screens/main-screen.ts:329:10)
+      at assembleCreationFlow (src/app/__tests__/helpers/creation-assembly.ts:140:32)
+      at Object.<anonymous> (src/app/__tests__/character-creation-regression-entry.test.ts:145:35)
+
+  console.error
+    Error: Could not parse CSS stylesheet
+        at exports.createStylesheet (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/helpers/stylesheets.js:34:21)
+        at HTMLStyleElementImpl._updateAStyleBlock (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:68:5)
+        at HTMLStyleElementImpl._attach (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:19:12)
+        at HTMLDivElementImpl._insert (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:835:14)
+        at HTMLDivElementImpl._preInsert (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:756:10)
+        at HTMLDivElementImpl._append (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:862:17)
+        at HTMLDivElementImpl.append (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/ParentNode-impl.js:55:10)
+        at HTMLDivElement.append (/home/hotjp/Work/stratix-autopilot/node_modules/jsdom/lib/jsdom/living/generated/Element.js:1038:36)
+        at Object.renderTo [as mount] (/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/worktree/src/hud/screens/main-screen.ts:329:10)
+        at assembleCreationFlow (/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/worktree/src/app/__tests__/helpers/creation-assembly.ts:140:32)
+        at Object.<anonymous> (/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/worktree/src/app/__tests__/character-creation-regression-entry.test.ts:167:35)
+        at Promise.then.completed (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/utils.js:298:28)
+        at new Promise (<anonymous>)
+        at callAsyncCircusFn (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/utils.js:231:10)
+        at _callCircusTest (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:316:40)
+        at processTicksAndRejections (node:internal/process/task_queues:104:5)
+        at _runTest (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:252:3)
+        at _runTestsForDescribeBlock (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:126:9)
+        at _runTestsForDescribeBlock (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:121:9)
+        at run (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/run.js:71:3)
+        at runAndTransformResultsToJestFormat (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapterInit.js:122:21)
+        at jestAdapter (/home/hotjp/Work/stratix-autopilot/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapter.js:79:19)
+        at runTestInternal (/home/hotjp/Work/stratix-autopilot/node_modules/jest-runner/build/runTest.js:367:16)
+        at runTest (/home/hotjp/Work/stratix-autopilot/node_modules/jest-runner/build/runTest.js:444:34)
+        at Object.worker (/home/hotjp/Work/stratix-autopilot/node_modules/jest-runner/build/testWorker.js:106:12) {
+      detail: '\n' +
+        '  .hud-root {\n' +
+        '    position: relative;\n' +
+        '    width: 100%;\n' +
+        '    height: 100%;\n' +
+        '    overflow: auto;\n' +
+        '    pointer-events: none;\n' +
+        '    container-type: size;\n' +
+        '    --hud-topbar-h: 40px;\n' +
+        '    --hud-gap: var(--srf-spacing-md);\n' +
+        '    /* 控制岛（Z4）度量 —— 唯一事实源在 core/theme/visual-spec.ts（CONTROL_ISLAND_METRICS）。\n' +
+        '       why 不再是 --hud-bottom-h: min(34cqh, 300px)：那是写死视口比例的底栏，\n' +
+        '       720p 下吃掉 34% 视口高，中轴只剩 66%（proposal §1.9 P1）。\n' +
+        '       岛改成贴底居中、内容自适应、高度封顶 --hud-island-max-h。 */\n' +
+        '    --hud-island-w: 56%;\n' +
+        '    --hud-island-max-h: 100px;\n' +
+        '    /* 单侧留边 = 角件留边 + 角件宽 + 最小间距（事件轨侧更宽，取它为约束方）。\n' +
+        '       岛宽超过「屏宽 − 两侧留边」就会压到左下事件轨上 —— 这一条是宽度公式的上限。 */\n' +
+        '    --hud-island-inset: 316px;\n' +
+        '    /* 右下角件（小地图）占高 —— 右竖栏的下边界按它让开。 */\n' +
+        '    --hud-corner-stack-h: 158px;\n' +
+        '    /* 战场最小可见区（mission_1796617749565_88；R2 重算：mission_1797235389754_46）：\n' +
+        '       窄屏下中央带留给战场 —— 相机中心单位 + 头顶名字 / 等级 / 气泡都要读得到，\n' +
+        '       任何面板都不得盖住这一段。\n' +
+        '       单位是 cqh（容器查询高单位）：取值基准 = 最近的大小容器（.hud-root 自己，\n' +
+        '       container-type: size）⇒ 真的是「视口高的百分之几」，不是「宽的百分之几」\n' +
+        '       （margin 百分比按宽度解析，用百分比会算错 —— 这里用 margin-top 所以必须 cqh）。\n' +
+        '       ★ R2 重算（公式与刻度在 src/hud/layout/battle-reserve.ts，测试按同一公式复算）：\n' +
+        '         预留带 = 视口中点（容器高的 50%）+ 单位精灵半高（51.2px = 64 × 1 ÷ 2 × 相机最大缩放 1.6）。\n' +
+        '         why R1 的 40cqh 不够：640×900 真机实测顶栏实高 79px + 360px 空带 = 439px\n' +
+        '         < 视口中点 450px ⇒ 面板顶缘压住中点 11px，跟随单位**本体**躲在面板后\n' +
+        '         （名牌 / 等级 / 气泡可见、本体不可见）。R2 把中点那一段整体让出来。\n' +
+        '         why 单位半高取「相机最大缩放」档：滚轮可以放到 1.6x，那时单位在屏幕上最大 ——\n' +
+        '         按 1x 算会漏算最坏档，面板又会压回单位身上。\n' +
+        '         刻度定义在基态（只是刻度），**用法只在窄屏容器查询里** ⇒ 宽屏逐项不变。 */\n' +
+        '    --hud-battle-sprite-half-h: 51.2px;\n' +
+        '    --hud-battle-min-h: calc(50cqh + var(--hud-battle-sprite-half-h));\n' +
+        '    /* 左下事件轨带高：信息层级开关已收进 ⋯，只为事件轨保留让位，\n' +
+        '       不再为 hidden 的旧开关带预留 92px。仍沿用 task_146 的唯一事实源，避免左栏压事件轨。 */\n' +
+        '    --hud-corner-band-h: 191px;\n' +
+        '    /* 顶中横幅带的让位高（px）—— 网关横幅亮出时由 main-screen-controls 写入\n' +
+        '       （实测横幅实高；量不到就写 GATEWAY_BANNER_HEIGHT_FALLBACK_PX）。\n' +
+        '       world-sync 状态条按它整体下移 —— 两条顶中提示因此**不同位**：\n' +
+        '       不叠字、不遮横幅的「重试」按钮（task_237 R2 的真机叠字回归）。\n' +
+        '       why 是让位变量而不是再写死一个 top 像素值：横幅的实高只有横幅组件自己知道，\n' +
+        '       跟着它变才不会叠回去 —— 与模式状态条（--srf-mode-strip-h）同一套口径。 */\n' +
+        '    --hud-banner-h: 0px;\n' +
+        '    /* 角标探出量（px）—— 角标挂在入口的右上角、故意探出这么多。\n' +
+        '       why 是变量：探出量与入口的让位量必须**成对**（角标探出多少，入口就让多少），\n' +
+        '       改一个忘了另一个 ⇒ 角标又被屏幕右缘切掉。 */\n' +
+        '    --hud-badge-overlap: 8px;\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-family: var(--srf-font-ui);\n' +
+        '    font-size: var(--srf-font-size-md);\n' +
+        '    scrollbar-width: thin;\n' +
+        '    scrollbar-color: var(--srf-border-strong) transparent;\n' +
+        '  }\n' +
+        '  .hud-root::-webkit-scrollbar { width: var(--srf-spacing-sm); height: var(--srf-spacing-sm); }\n' +
+        '  .hud-root::-webkit-scrollbar-thumb { background: var(--srf-border-strong); border-radius: var(--srf-radius-pill); }\n' +
+        '  .hud-surface {\n' +
+        '    --srf-panel: var(--srf-panel-overlay);\n' +
+        '    --srf-panel-elevated: var(--srf-panel-elevated-overlay);\n' +
+        '    pointer-events: auto;\n' +
+        '  }\n' +
+        '  .hud-topbar {\n' +
+        '    position: absolute;\n' +
+        '    top: 0;\n' +
+        '    left: 0;\n' +
+        '    right: 0;\n' +
+        '    min-height: var(--hud-topbar-h);\n' +
+        '    z-index: var(--srf-z-raised, 30);\n' +
+        '    box-sizing: border-box;\n' +
+        '    display: flex;\n' +
+        '    align-items: center;\n' +
+        '    flex-wrap: wrap;\n' +
+        '    gap: var(--srf-space-room);\n' +
+        '    padding: var(--srf-space-tight) var(--srf-space-room);\n' +
+        '    background: var(--srf-panel-overlay);\n' +
+        '    border-bottom: var(--srf-border-width) solid var(--srf-border);\n' +
+        '    box-shadow: var(--srf-shadow);\n' +
+        '    pointer-events: auto;\n' +
+        '  }\n' +
+        '  /* 品牌（@since v3.8，task_137）：降为**辅助级** —— 顶栏的视觉主角是「当前任务一句话」，\n' +
+        '     品牌退到第二梯队（辅助字号 + 弱化色），信息层级才立得住。 */\n' +
+        '  .hud-brand {\n' +
+        '    padding: 0;\n' +
+        '    border: 0;\n' +
+        '    background: transparent;\n' +
+        '    color: var(--srf-text-muted);\n' +
+        '    font-family: inherit;\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    font-weight: var(--srf-font-weight-semibold);\n' +
+        '    letter-spacing: 0.08em;\n' +
+        '    text-align: left;\n' +
+        '    white-space: nowrap;\n' +
+        '    cursor: pointer;\n' +
+        '  }\n' +
+        '  .hud-brand:disabled { cursor: default; }\n' +
+        '  /* 总览态的品牌位（@since task_224 / S2b）：此刻它是「返回战场」的主出口 —— 不能再是辅助级的弱化色\n' +
+        '     （强视觉模型看图点名：偏灰的品牌位不像可点入口）。战场态保持弱化色；没有活动副本时控制器把\n' +
+        '     data-return-state 置回 battlefield ⇒ 禁用态不亮强调色。 */\n' +
+        "  .hud-brand[data-return-state='overview'] { color: var(--srf-accent); }\n" +
+        "  .hud-brand[data-return-state='overview'] .hud-return-label { color: inherit; }\n" +
+        '  /* 视觉隐藏（@since task_224 / S2b）：读屏播报区专用 —— 读屏读得到、眼睛看不到、不占版面\n' +
+        '     （绝对定位 ⇒ 不参与顶栏的 flex 排版，加进顶栏不挤动任何元素位）。 */\n' +
+        '  .hud-sr-only {\n' +
+        '    position: absolute;\n' +
+        '    width: 1px;\n' +
+        '    height: 1px;\n' +
+        '    padding: 0;\n' +
+        '    margin: -1px;\n' +
+        '    overflow: hidden;\n' +
+        '    clip: rect(0 0 0 0);\n' +
+        '    white-space: nowrap;\n' +
+        '    border: 0;\n' +
+        '  }\n' +
+        '  /* 当前任务一句话（@since v3.8，task_137）：顶栏的**视觉主角** —— 标题级字号 + 单行截断。\n' +
+        '     why 放在品牌之后、态势之前：一眼看到的是「现在在干什么」，而不是「这是哪个产品 /\n' +
+        '     有几个单位」—— 那是评估 r1-r3 反复点的「顶栏信息密度偏高」的正解。 */\n' +
+        '  .hud-task {\n' +
+        '    display: flex;\n' +
+        '    align-items: baseline;\n' +
+        '    gap: var(--srf-space-tight);\n' +
+        '    /* 收缩钳制（task_1797109632166_35）：flex-basis 必须是 0%，不能是 auto ——\n' +
+        '       why 断行发生在收缩之前：flex 容器先按各件**基准尺寸**做断行打包，装不下才轮到收缩。\n' +
+        '         auto 基准下任务块按内容宽参与打包预算（长文案早被 max-width:48% 封顶 ≈ 599px@1280），\n' +
+        '         预算只差 ~19px 时恰好把最后一件（按钮簇）挤到第 2 行 —— 真机 overview 态实测复现\n' +
+        '         （品牌位亮「/ 返回全局」+64.7px，行2 只有按钮簇），且换不换行**与文案长度无关**。\n' +
+        '         基准 0% 后任务块不再推动断行：宽度 = 行内剩余空间（grow:1 分配），仍被\n' +
+        '         max-width:48% 封顶 —— 既有上限语义原样保留；行内剩余的零头由 .hud-capsule 的\n' +
+        '         margin-left:auto 吸收（胶囊右锚契约不变）。\n' +
+        '       min-width: 0 给标题的 .truncate 单行 ellipsis 留收缩通道（两行必须成对出现）。 */\n' +
+        '    flex: 1 1 0%;\n' +
+        '    max-width: 48%;\n' +
+        '    min-width: 0;\n' +
+        '  }\n' +
+        '  .hud-task-kicker {\n' +
+        '    color: var(--srf-text-disabled);\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    letter-spacing: 0.06em;\n' +
+        '    white-space: nowrap;\n' +
+        '  }\n' +
+        '  .hud-task-title {\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-size: var(--srf-font-size-title);\n' +
+        '    line-height: var(--srf-line-height-title);\n' +
+        '    font-weight: var(--srf-font-weight-semibold);\n' +
+        '    min-width: 0;\n' +
+        '  }\n' +
+        '  .hud-focus-search {\n' +
+        '    position: relative;\n' +
+        '    flex: 0 1 280px;\n' +
+        '    min-width: 160px;\n' +
+        '    pointer-events: auto;\n' +
+        '  }\n' +
+        '  .hud-focus-search-input {\n' +
+        '    width: 100%;\n' +
+        '    min-width: 0;\n' +
+        '    box-sizing: border-box;\n' +
+        '    padding: var(--srf-spacing-xs) var(--srf-spacing-sm);\n' +
+        '    border: var(--srf-border-width) solid var(--srf-border);\n' +
+        '    border-radius: var(--srf-radius-pill);\n' +
+        '    background: var(--srf-panel);\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-family: var(--srf-font-ui);\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    line-height: var(--srf-line-height);\n' +
+        '  }\n' +
+        '  .hud-focus-search-input::placeholder { color: var(--srf-text-disabled); }\n' +
+        '  .hud-focus-search-input:focus { border-color: var(--srf-accent); outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: 1px; }\n' +
+        '  .hud-focus-search-popover {\n' +
+        '    position: absolute;\n' +
+        '    top: calc(100% + var(--srf-spacing-xs));\n' +
+        '    right: 0;\n' +
+        '    z-index: var(--srf-z-sticky, 40);\n' +
+        '    display: flex;\n' +
+        '    flex-direction: column;\n' +
+        '    width: min(420px, calc(100vw - 2 * var(--srf-spacing-md)));\n' +
+        '    max-height: min(60vh, 420px);\n' +
+        '    box-sizing: border-box;\n' +
+        '    padding: var(--srf-spacing-xs);\n' +
+        '    border: var(--srf-border-width) solid var(--srf-border-strong);\n' +
+        '    border-radius: var(--srf-radius);\n' +
+        '    background: var(--srf-panel-elevated);\n' +
+        '    box-shadow: var(--srf-shadow);\n' +
+        '  }\n' +
+        '  .hud-focus-search-popover[hidden] { display: none; }\n' +
+        '  .hud-focus-search-hint {\n' +
+        '    flex: 0 0 auto;\n' +
+        '    padding: var(--srf-spacing-xs);\n' +
+        '    color: var(--srf-text-muted);\n' +
+        '    font-size: var(--srf-font-size-xs);\n' +
+        '  }\n' +
+        '  .hud-focus-search-results { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }\n' +
+        '  .hud-focus-search-option {\n' +
+        '    display: flex;\n' +
+        '    align-items: flex-start;\n' +
+        '    gap: var(--srf-spacing-xs);\n' +
+        '    padding: var(--srf-spacing-xs);\n' +
+        '    border-radius: var(--srf-radius);\n' +
+        '    cursor: pointer;\n' +
+        '  }\n' +
+        '  .hud-focus-search-option.is-active { background: var(--srf-panel); box-shadow: inset 2px 0 var(--srf-accent); color: var(--srf-text); }\n' +
+        '  .hud-focus-search-option.is-disabled { color: var(--srf-text-disabled); cursor: not-allowed; }\n' +
+        '  .hud-focus-search-option-kind { flex: 0 0 auto; color: var(--srf-accent); font-size: var(--srf-font-size-xs); }\n' +
+        '  .hud-focus-search-option-copy { display: flex; flex: 1 1 auto; min-width: 0; flex-direction: column; }\n' +
+        '  .hud-focus-search-option-label,\n' +
+        '  .hud-focus-search-option-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n' +
+        '  .hud-focus-search-option-meta { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }\n' +
+        '  .hud-focus-search-empty { padding: var(--srf-spacing-md); color: var(--srf-text-muted); text-align: center; }\n' +
+        '  .hud-focus-search-status { flex: 0 0 auto; padding: var(--srf-spacing-xs); color: var(--srf-accent); font-size: var(--srf-font-size-xs); }\n' +
+        '  .hud-focus-search-status[data-tone="error"] { color: var(--srf-danger); }\n' +
+        '  /* 态势胶囊（@since v3.4）：单位 / 任务 / 会话三值合一 —— Z1 只占一个元素位。 */\n' +
+        '  .hud-capsule {\n' +
+        '    display: flex;\n' +
+        '    align-items: center;\n' +
+        '    gap: var(--srf-spacing-xs);\n' +
+        '    padding: var(--srf-spacing-xxs) var(--srf-spacing-sm);\n' +
+        '    border-radius: var(--srf-radius-pill);\n' +
+        '    border: var(--srf-border-width) solid var(--srf-border);\n' +
+        '    background: var(--srf-panel);\n' +
+        '    color: var(--srf-text-muted);\n' +
+        '    font-size: var(--srf-font-size-caption);\n' +
+        '    white-space: nowrap;\n' +
+        '    /* 右锚吸到操作簇（@since task_1797104160370_10 / S8a）：auto margin 从 .hud-actions\n' +
+        '       挪到胶囊上。S8a 把胶囊缩成「N 会话 + 徽标」后，旧布局（actions margin-left:auto）\n' +
+        '       把自由空间全部堆在「胶囊 ↔ 按钮」之间 —— 胶囊越短缝越宽（M4 batchB 复审扣分项：\n' +
+        '       「空隙全部堆在右侧 … 顶栏视觉重心左偏」）。现在自由空间全被推到胶囊**左侧**\n' +
+        '       （任务文案与胶囊之间），胶囊右缘 → .hud-actions 首个按钮（项目抽屉开关）左缘的距离\n' +
+        '       恒等于顶栏自身的 gap —— var(--srf-space-room)，即**一个间距 token**；\n' +
+        '       无论 .hud-task 吃没吃到 max-width:48% 的上限，这段距离都不随胶囊宽度漂移。 */\n' +
+        '    margin-left: auto;\n' +
+        '  }\n' +
+        '  .hud-capsule-item { display: inline-flex; align-items: baseline; gap: var(--srf-spacing-xxs); }\n' +
+        '  .hud-capsule-value {\n' +
+        '    color: var(--srf-text);\n' +
+        '    font-size: var(--srf-font-size-body);\n' +
+        '    font-weight: var(--srf-font-weight-semibold);\n' +
+        '    font-variant-numeric: tabular-nums;\n' +
+        '  }\n' +
+        '  .hud-actions {\n' +
+        '    position: relative;\n' +
+        '    display: flex;\n' +
+        '    align-items: center;\n' +
+        '    flex-wrap: wrap;\n' +
+        '    gap: var(--srf-spacing-sm);\n' +
+        '    /* 右锚改由 .hud-capsule 承担（@since task_1797104160370_10 / S8a）：胶囊 margin-left:auto\n' +
+        '       把自由空间收进「文案 ↔ 胶囊」之间，这里不再另推 —— 胶囊与按钮簇之间只剩顶栏 gap\n' +
+        '       （一个间距 token）。见 .hud-capsule 注释。 */\n' +
+        '  }\n' +
+        '  .hud-notice-b'... 19698 more characters,
+      type: 'css parsing'
+    }
+
+      327 |     rootEl.className = 'hud-root';
+      328 |     rootEl.setAttribute('part', 'root');
+    > 329 |     host.append(styleEl, rootEl);
+          |          ^
+      330 |
+      331 |     /** 子屏宿主（settings / character）—— 与主屏布局同级，挂在宿主下（absolute 定位口径不变）。 */
+      332 |     let subHostEl: HTMLElement | null = null;
+
+      at VirtualConsole.<anonymous> (../../../../stratix-autopilot/node_modules/jest-environment-jsdom/build/index.js:63:23)
+      at exports.createStylesheet (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/helpers/stylesheets.js:38:63)
+      at HTMLStyleElementImpl._updateAStyleBlock (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:68:5)
+      at HTMLStyleElementImpl._attach (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/HTMLStyleElement-impl.js:19:12)
+      at HTMLDivElementImpl._insert (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:835:14)
+      at HTMLDivElementImpl._preInsert (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:756:10)
+      at HTMLDivElementImpl._append (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/Node-impl.js:862:17)
+      at HTMLDivElementImpl.append (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/nodes/ParentNode-impl.js:55:10)
+      at HTMLDivElement.append (../../../../stratix-autopilot/node_modules/jsdom/lib/jsdom/living/generated/Element.js:1038:36)
+      at Object.renderTo [as mount] (src/hud/screens/main-screen.ts:329:10)
+      at assembleCreationFlow (src/app/__tests__/helpers/creation-assembly.ts:140:32)
+      at Object.<anonymous> (src/app/__tests__/character-creation-regression-entry.test.ts:167:35)
+
+PASS src/app/__tests__/character-creation-regression-entry.test.ts
+  V1 · 战场空态「新建角色」→ 向导必挂
+    ✓ V1-1 · 0 角色 + 一个 agent 都还没探到 → 点 CTA 向导照挂（入口处不定生死） (163 ms)
+    ✓ V1-2 · 向导挂上之后扫描仍是 0 结果 → 向导不自己关掉（由扫描步呈现空态，不是入口退场） (73 ms)
+  V2 · 顶栏「＋角色」/ ⌘K → 向导必挂
+    ✓ V2-1 · 顶栏「＋ 角色」→ 向导挂上 (69 ms)
+    ✓ V2-2 · ⌘K → 输「新建角色」→ Enter → 向导挂上（全程无鼠标） (69 ms)
+  V3 · 角色中心空态 CTA → 点击开向导
+    ✓ V3-1 · 0 角色时角色中心空态带主 CTA，且点了真的开向导 (57 ms)
+  V11 · 完成建档（沙盒）→ 角色+单位落地 / 落角色屏 / toast
+    ✓ V11-1 · 走完向导 → 角色落库 + 战场单位同一次投影出来（真 core 链路） (87 ms)
+    ✓ V11-2 · 组合根收口：toast 报「已上场」+ 落角色屏（源码契约断言）
+
+PASS src/architecture/__tests__/architecture-laws.test.ts
+  扫描器自测（注入的违规必须被抓到）
+    ✓ LAW-1：hud 直接 import world 被抓到 (1 ms)
+    ✓ LAW-2：core 直读 fs / 用全局 fetch、document 被抓到
+    ✓ LAW-3：core 里出现 pixelfx 的名字被抓到
+    ✓ LAW-4：同时认识两条管线的文件被抓到 (1 ms)
+    ✓ LAW-5：契约名第二处独立定义被抓到
+    ✓ LAW-5：转发（re-export）不算漂移，不误报
+  本仓架构铁律现状
+    ✓ 扫描器覆盖全部五条铁律 (1 ms)
+    ✓ 铁律 LAW-1：未豁免违规为 0（有违规 = 测试失败）
+    ✓ 铁律 LAW-2：未豁免违规为 0（有违规 = 测试失败）
+    ✓ 铁律 LAW-3：未豁免违规为 0（有违规 = 测试失败） (1 ms)
+    ✓ 铁律 LAW-4：未豁免违规为 0（有违规 = 测试失败）
+    ✓ 铁律 LAW-5：未豁免违规为 0（有违规 = 测试失败）
+    ✓ 豁免账本账实一致：账本里的每条都还对应着一条真实违规
+    ✓ 豁免账本没有重复键 (1 ms)
+
+Test Suites: 2 passed, 2 total
+Tests:       21 passed, 21 total
+Snapshots:   0 total
+Time:        9.55 s
+Ran all test suites matching /src\/app\/__tests__\/character-creation-regression-entry.test.ts|src\/architecture\/__tests__\/architecture-laws.test.ts/i.

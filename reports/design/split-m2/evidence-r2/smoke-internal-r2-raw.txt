@@ -1,0 +1,42 @@
+[smoke] 步骤1：隔离安装 /tmp/r3-after4/stratix-service-0.1.0.tgz → /tmp/r2b-smoke-int
+[smoke] 步骤2：require 核心面（不起服务）
+[smoke] 步骤3：起装好的服务（PORT=7835 WS_PORT=7836 DATA_DIR=/tmp/r2b-smoke-int/data）
+{
+  "tarball": "/tmp/r3-after4/stratix-service-0.1.0.tgz",
+  "workDir": "/tmp/r2b-smoke-int",
+  "port": 7835,
+  "wsPort": 7836,
+  "dataDir": "/tmp/r2b-smoke-int/data",
+  "mode": "internal",
+  "steps": [
+    {
+      "step": "install",
+      "exitCode": 0,
+      "tail": "added 115 packages in 26s"
+    },
+    {
+      "step": "require",
+      "exitCode": 0,
+      "stdout": "{\"packageName\":\"@stratix/service\",\"packageVersion\":\"0.1.0\",\"contractExports\":164,\"sampleExports\":[\"DEFAULT_MISSION_PRIORITY\",\"DEFAULT_MISSION_WIP_LIMIT\",\"MAX_MISSION_DEPENDENCIES\",\"MISSION_PRIORITIES\",\"DEFAULT_TASK_KIND\",\"EMPTY_TASK_ARTIFACTS\",\"TASK_TIMELINE_EVENT_TYPES\",\"isTaskTimelineEventType\"],\"gatewayExports\":[\"app\",\"server\",\"startGatewayService\"]}",
+      "stderr": ""
+    },
+    {
+      "step": "serve",
+      "health": {
+        "status": 200,
+        "body": "{\"status\":\"ok\",\"booted\":true,\"version\":\"0.1.0\",\"commit\":null,\"timestamp\":1797686529757}"
+      },
+      "logTail": "[workspace-reclaim] execute：考察 0 条保留工作区；可回收 0，已回收 0，跳过 0，失败 0\n[OpenClawConnectionStore] Started watching config file\nOpenClaw connection store initialized\n[ServerDeviceIdentity] Generated new identity: fe202d5d76cda73e538fffd858d932bd43042a09f77b141394db99b20f30a236\nOpenClaw proxy manager initialized\n[world-sync] endpoint ready on /ws/world-sync\nStratix Gateway running on 127.0.0.1:7835 (standalone mode)\nWebSocket status sync running on port 7836\n[Gateway] Abandoned task requeuer started (every 5 min)\n[OrchestrationSync] Initializing orchestration sync... undefined\n[OrchestrationSync] Orchestration sync initialized undefined\n[Gateway] OrchestrationSync initialized\n[agent-detector] claude-code (T1) ✓ 已安装 · 2.1.353 · /home/hotjp/.local/share/mise/command-wrappers/bin/claude\n[agent-detector] codex (T1) ✓ 已安装 · 0.179.0 · /home/hotjp/.local/share/mise/command-wrappers/bin/codex\n[agent-detector] opencode (T1) ✓ 已安装 · 版本未知 · /home/hotjp/.local/share/mise/installs/opencode/latest/node_modules/.bin/opencode"
+    },
+    {
+      "step": "shutdown",
+      "stillRunning": false
+    },
+    {
+      "step": "port-released",
+      "listeners": "0"
+    }
+  ],
+  "installedRoot": "/tmp/r2b-smoke-int/node_modules/@stratix/service",
+  "binLink": true
+}
