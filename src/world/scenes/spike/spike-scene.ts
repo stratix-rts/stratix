@@ -2,7 +2,8 @@
  * 文件职责：**ply2d Phaser 适配器在 Stratix 战场 Phaser 3.90 里的落现场景**（spike；不进生产路径）。
  *
  * 做的是哪一段：把切片条 PNG 当 **spritesheet** 装进 Phaser → 用上游
- *   `adapters/phaser/SpriteStack.js`（已复制进仓 `adapters/phaser/SpriteStack.js`）
+ *   `adapters/phaser/SpriteStack.js`（已复制进仓 `adapters/phaser/SpriteStack.js`，
+ *   配套的上游类型声明 `adapters/phaser/SpriteStack.d.ts` **亦已随迁进仓**）
  *   在**真实 Phaser 3.90 场景**里起 SpriteStack 显示对象。
  *
  * 三条纪律：
@@ -19,88 +20,47 @@
 
 import Phaser from 'phaser';
 
-// @ts-expect-error —— 上游 `SpriteStack.d.ts` 没有随迁（写范围只允许
-// `adapters/phaser/SpriteStack.js` 这一个文件；上游 .d.ts 仍在 vendor 副本
-// `spike/vendor/ply2d/package/adapters/phaser/SpriteStack.d.ts`）。故此处按上游
-// .d.ts 的形状在本地声明类型（见下方接口），值仍取仓内那份上游原文副本。
-import { SpriteStack as RawSpriteStack } from '../../../../adapters/phaser/SpriteStack';
+// 上游 `adapters/phaser/SpriteStack.d.ts` **已随迁进仓**（与 `SpriteStack.js` 同目录，
+//   与 vendor 副本 `spike/vendor/ply2d/package/adapters/phaser/SpriteStack.d.ts` 逐字一致），
+//   ⇒ **两侧类型面同源**：app 面（tsconfig.app.json 无 allowJs）与 tests 面
+//   （tsconfig.test.json 有 allowJs）都从这份声明文件取到类型。
+//
+// why 这里曾经挂过 `@ts-expect-error`（现已删除）：上游 .d.ts 当时**没有随迁** ⇒
+//   app 面拿不到声明文件、报 TS7016（需要压制），而 tests 面能从 `.js` 源码推断出类型
+//   ⇒ 压制指令反而失效、报 TS2578。**一条指令只能活在一面** —— 这就是「两面分裂」的根因。
+//   现在两面都有类型 ⇒ 压制指令与它配套的本地重复声明一并删掉，类型只认随迁的这一份。
+//
+// 仍需**显式断言**的原因（与「缺类型」无关）：适配器是**结构化（duck-typed）**的 ——
+//   上游为了不依赖 Phaser 全局，把 `scene.add` / `image` / `container` 抽象成结构接口；
+//   真实 Phaser 的 `GameObjectFactory.image()` 收的是 `GameObject`，与结构接口**并不双向可赋值**
+//   ⇒ 只能显式断言后传入（断言点集中在本文件，便于复核）。
+import {
+  SpriteStack,
+  type PhaserContainerLike,
+  type PhaserImageLike,
+  type PhaserSceneLike,
+} from '../../../../adapters/phaser/SpriteStack';
 import { BUILDING_DEPTH } from '../../objects/building-layer';
+
 import type { SpikeStripAsset } from './spike-assets';
 
+// 对外的类型名保持不变（名字仍从这里导出），但**定义源唯一** = 随迁进来的上游 .d.ts。
+export type { PhaserContainerLike, PhaserImageLike, PhaserSceneLike };
+
 /**
- * 上游 `SpriteStack.d.ts` 的结构接口（逐字照抄上游形状，只抄本 spike 触及的部分）。
- *
- * why 值得抄一份：适配器是**结构化（duck-typed）**的 —— 上游为了不依赖 Phaser 全局，
- *   把 `scene.add` / `image` / `container` 抽象成了这几个接口。真实 Phaser 的
- *   `GameObjectFactory.image()` 收的是 `GameObject`，与上游的结构接口**并不双向可赋值**
- *   ⇒ 只能显式断言后传入（断言点集中在本文件，便于复核）。
+ * 上游结构接口没列 `depth`（上游只声明它自己用到的成员），可 Phaser 的 Container 运行时有该属性；
+ *   本 spike 的**深度口径探针**要读适配器构造时自己写的 depth ⇒ 这里显式补一个只读形状。
  */
-export interface PhaserImageLike {
-  setRotation(radians?: number): this;
-  setTint(topLeft?: number): this;
-  setTintFill(topLeft?: number): this;
-  clearTint(): this;
-  setAlpha(topLeft?: number): this;
+interface PhaserContainerWithDepth {
+  readonly depth: number;
 }
 
-export interface PhaserContainerLike {
-  x: number;
-  y: number;
-  depth: number;
-  visible: boolean;
-  setScale(x?: number, y?: number): this;
-  setPosition(x?: number, y?: number): this;
-  setDepth(value: number): this;
-  setVisible(value: boolean): this;
-  add(child: PhaserImageLike | PhaserContainerLike): this;
-  addAt(child: PhaserImageLike | PhaserContainerLike, index?: number): this;
-  destroy(fromScene?: boolean): void;
-}
-
-export interface PhaserSceneLike {
-  add: {
-    container(x?: number, y?: number): PhaserContainerLike;
-    image(x: number, y: number, texture: string, frame?: string | number): PhaserImageLike;
-  };
-}
-
-/** 适配器公开面（本 spike 用到的部分）。 */
-export interface SpriteStackLike {
-  readonly container: PhaserContainerLike;
-  readonly layers: PhaserImageLike[];
-  setPosition(x: number, y: number, z?: number): this;
-  explode(strength?: number): this;
-  resetPose(): this;
-  update(dtSec: number): void;
-  destroy(): void;
-}
-
-/** 适配器构造签名（与上游 .d.ts 同形）。 */
-export interface SpriteStackCtor {
-  new (
-    scene: PhaserSceneLike,
-    x: number,
-    y: number,
-    textureKey: string,
-    slices: number,
-    opts?: {
-      squash?: number;
-      yaw?: number;
-      spacing?: number;
-      spread?: number;
-      z?: number;
-      autoSpin?: number;
-      shadow?: boolean;
-      shadowColor?: number;
-      shadowAlpha?: number;
-      shadowOffset?: [number, number];
-      heightShade?: number;
-    },
-  ): SpriteStackLike;
-}
-
-/** 仓内那份上游原文副本（类型按上面本地声明收敛）。 */
-const SpriteStack = RawSpriteStack as unknown as SpriteStackCtor;
+/**
+ * 适配器公开面 = 上游 `SpriteStack` 声明类（随迁的 .d.ts）本身。
+ *
+ * why 不再本地抄一份窄接口：上游声明已随迁 ⇒ 本地副本只会成为**第二份事实源**（迟早漂移）。
+ */
+export type SpriteStackLike = SpriteStack;
 
 /** 场景启动数据（由 spike-main 组装后经 scene data 通道递进来）。 */
 export interface SpikeSceneData {
@@ -195,7 +155,7 @@ export class SpikePhaserScene extends Phaser.Scene {
       { yaw, squash, spacing: 1, spread: 1, shadow: true, shadowColor: 0x141a24, shadowAlpha: 0.28 });
     library.container.setScale(scale, scale);
     // ★ 深度口径覆写：适配器默认按屏幕 y 排序，Stratix 用 BUILDING_DEPTH 分档。
-    const adapterDepth = library.container.depth;
+    const adapterDepth = (library.container as unknown as PhaserContainerWithDepth).depth;
     library.container.setDepth(BUILDING_DEPTH.building);
     this.depthProbe = { adapter: adapterDepth, stratix: BUILDING_DEPTH.building };
     this.stacks.set(SPIKE_AB_PLACEMENTS[0].label, library);
