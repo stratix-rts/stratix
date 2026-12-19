@@ -69,6 +69,9 @@ import { resolveDshGlobalNodeBinDir } from '../../app/services/cli-transport/dsh
 import type { SpawnOptions, TransportEvent } from '../../app/services/cli-transport/transport';
 import type { GoalPumpHooks } from '../../app/services/goal-service';
 import { createNodeTaskContinuationStore } from '../../app/services/persistence/task-continuation-store-node';
+import { createNodeMissionSettlementLedger } from '../../app/services/persistence/mission-settlement-ledger-node';
+import { MISSION_SETTLEMENT_FILE_NAME } from '../../app/services/mission-settlement-ledger';
+import { isTerminalPhase } from '../../core/mission/machine';
 import { createNodeRateLimitBreakerPersistence } from '../../app/services/rate-limit-breaker-store-node';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
@@ -474,6 +477,38 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
       dataDir,
       ...(deps.logger ? { logger: deps.logger } : {}),
     });
+  /**
+   * 编组任务收尾台账（@since task_1797631872009_1 核心机制；本单 R2 接生产）：
+   *   写口 —— core 终态迁移（done / cancelled）落地这一拍落一行
+   *     （<dataDir>/mission-settlements.jsonl，只追加）；
+   *   读口 —— 聚合关单门对「被名册挤出」的子任务问它（有收尾记录 ⇒ 已结算；没有 ⇒ 仍挡门）。
+   *
+   * why 生产**必须**接：上一轮只交付了机制与 app 端口（那份合同禁写 gateway），组合根没人传
+   *   `deps.missionSettlementLedger` ⇒ 发版实测台账文件未创建、存量挤出子任务仍挡门
+   *   （mission_1796617743715_1）。缺省接线与 continuationStore 同款：
+   *   `deps.missionSettlementLedger ?? createNodeMissionSettlementLedger({ dataDir, seed })`，
+   *   显式注入优先（单测 / 嵌入方可换内存实现）—— 注入什么就用什么，不偷偷换。
+   * seed = 当前快照里**早已终态**（done / cancelled）的 missions —— 台账晚于名册启用，
+   *   存量被挤出的子任务只有从这里才拿得到放行证据；节点侧只补台账缺的 (missionId, phase)
+   *   键 ⇒ 同快照重启 / 重复创建零重复行（幂等回填）。
+   */
+  const missionSettlementLedger =
+    deps.missionSettlementLedger ??
+    createNodeMissionSettlementLedger({
+      dataDir,
+      seed: (deps.store.getState().missions ?? [])
+        .filter((mission) => isTerminalPhase(mission.phase))
+        .map((mission) => ({
+          missionId: mission.id,
+          phase: mission.phase === 'cancelled' ? 'cancelled' : ('done' as const),
+        })),
+    });
+  if (!deps.missionSettlementLedger) {
+    deps.logger?.(
+      `[task-execution] 收尾台账已接线（${path.join(dataDir, MISSION_SETTLEMENT_FILE_NAME)}）；` +
+        '旧档终态已按当前快照回填（幂等）'
+    );
+  }
   return createTaskService({
     getState: () => deps.store.getState(),
     resolveCharacter: deps.resolveCharacter,
@@ -546,6 +581,9 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     // 失败现场保存只在 Node 执行环接真实实现；显式注入优先（单测 / 嵌入方可替换）。
     rescueTaskArtifacts:
       rescueTaskArtifacts,
+    // 编组收尾台账（@since task_1797631872009_1）：生产接 Node 落盘实现 ⇒ 终态迁移实时记账 +
+    //   聚合关单门对被挤出子任务有放行证据；显式注入优先。
+    missionSettlementLedger,
     // 审批续段持久记录（@since task_249）：生产接 Node 落盘实现 ⇒ 跨重启可续办。
     continuationStore,
     // 限流熔断状态持久化（@since task_1796755150215_15）：生产接 Node 落盘实现 ⇒ 发版重启后
