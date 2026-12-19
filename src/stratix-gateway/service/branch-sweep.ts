@@ -673,10 +673,10 @@ async function applyBranchSweepRegistryFields(
   //   triage 桶是**分支级**结论（§3.2 字段挂在 TaskWorkspaceRegistryEntry 上）；
   //   只按 taskId 匹配时，一旦登记册出现同 taskId 多条（返修链各持不同 taskId，但同任务也可能多轮），
   //   就会把一条分支的结论盖到别的分支上。按分支双键 ⇒ 只改该改的那条。
-  const byKey = new Map(updates.map((update) => [`${update.taskId} ${update.branch}`, update.fields]));
+  const byKey = new Map(updates.map((update) => [`${update.taskId}\x00${update.branch}`, update.fields]));
   let changed = false;
   const tasks = latest.map((item) => {
-    const fields = byKey.get(`${item.taskId} ${item.branch}`);
+    const fields = byKey.get(`${item.taskId}\x00${item.branch}`);
     if (!fields) return item;
     changed = true;
     return { ...item, ...fields };
