@@ -27,6 +27,7 @@ import { createStore } from '../../../core/store';
 
 import { bootStratixService } from '../boot';
 import {
+  createRetainedWorkspaceReclaimer,
   decideRetainedWorkspaceReclaim,
   sweepRetainedWorkspaces,
   workspaceReclaimAuditPath,
@@ -472,6 +473,124 @@ describe('保留工作区回收 · 登记态收敛（目录早已不在）', () 
     await expect(fs.stat(workspaceReclaimAuditPath(dataDir))).rejects.toMatchObject({
       code: 'ENOENT',
     });
+  });
+});
+
+describe('保留工作区回收 · reclaimer 关停（@since task_1797673941703_6）', () => {
+  it('stop() ⇒ 在飞轮就地停：条目全跳过、目录不动', async () => {
+    await seedRetainedWorkspace('task_stop_a');
+    await seedEvidence('task_stop_a');
+
+    const reclaimer = createRetainedWorkspaceReclaimer({
+      dataDir,
+      getTaskFacts: () => ({ status: 'completed', missionPhase: null }),
+      logger: () => undefined,
+      graceMs: 0,
+    });
+    const flight = reclaimer.sweep();
+    // 模拟「boot 那一轮还在飞时服务关停」：先置中止再等在飞轮收尾。
+    reclaimer.stop();
+    const report = await flight;
+    expect(report).not.toBeNull();
+    // 条目没被考察（aborted 跳过）、目录还在。
+    expect(report?.reclaimed).toEqual([]);
+    expect(report?.skipped.map((item) => item.reason)).toContain('aborted');
+    await expect(
+      fs.stat(path.join(dataDir, 'task-workspaces', 'task_stop_a', 'worktree'))
+    ).resolves.toBeTruthy();
+  });
+
+  it('stop() 之后再 sweep() ⇒ 返回 null（不再起新轮）', async () => {
+    const reclaimer = createRetainedWorkspaceReclaimer({
+      dataDir,
+      getTaskFacts: () => ({ status: 'completed', missionPhase: null }),
+      logger: () => undefined,
+      graceMs: 0,
+    });
+    reclaimer.stop();
+    await expect(reclaimer.sweep()).resolves.toBeNull();
+  });
+});
+
+describe('保留工作区回收 · 关停窗口内零外漏（@since task_1797675907482_10 R2）', () => {
+  it('中止落在分支清扫段内 ⇒ 已跑段落的行如实、汇总行零外漏、回填账目不谎报', async () => {
+    // 让分支清扫段真的跑到能打日志的地方：放一条 reclaimed 态条目（工作区回收轮的
+    //   候选为零）+ 事实读取抛错 ⇒ branch-sweep 的「任务事实读取失败」行触发，
+    //   logger 在这一刻置中止 —— 中止点确定性落在回填之后、汇总 logger 之前。
+    const entry = {
+      taskId: 'task_bs_abort',
+      branch: 'autopilot/task_bs_abort',
+      sourceRoot: repo,
+      directory: path.join(dataDir, 'task-workspaces', 'task_bs_abort', 'worktree'),
+      baseRef: 'HEAD',
+      baseCommit: await git(repo, ['rev-parse', 'HEAD']),
+      retainRequested: true,
+      state: 'reclaimed',
+      createdAt: new Date(NOW - 3 * 60 * 60 * 1000).toISOString(),
+      endedAt: new Date(NOW - 2 * 60 * 60 * 1000).toISOString(),
+      outcome: 'completed',
+      artifactDirectory: path.join(dataDir, 'task-artifacts', 'task_bs_abort'),
+    };
+    await fs.mkdir(path.join(dataDir, 'task-workspaces'), { recursive: true });
+    await fs.writeFile(
+      path.join(dataDir, 'task-workspaces', 'registry.json'),
+      `${JSON.stringify({ version: 1, tasks: [entry] }, null, 2)}\n`,
+      'utf8'
+    );
+
+    const lines: string[] = [];
+    const controller = new AbortController();
+    const report = await sweepRetainedWorkspaces({
+      dataDir,
+      getTaskFacts: () => {
+        throw new Error('facts reader down');
+      },
+      graceMs: 0,
+      signal: controller.signal,
+      logger: (line) => {
+        lines.push(line);
+        if (line.startsWith('[branch-sweep]')) controller.abort(); // 关停落在分支清扫段内
+      },
+    });
+
+    // 时序证据：branch-sweep 段确实打过一行（中止就落在这一刻）。
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('任务事实读取失败');
+    expect(controller.signal.aborted).toBe(true);
+    // 关停收尾：汇总行零外漏（靶点）。
+    expect(lines.some((line) => line.startsWith('[workspace-reclaim]'))).toBe(false);
+    // 账目如实：回填前关停 ⇒ 汇总口径归零；registryUpdated 如实透出（R2 修正：不再硬编码 false）。
+    expect(report?.scanned).toBe(0);
+    expect(report?.reclaimed).toEqual([]);
+    expect(report?.registryUpdated).toBe(false);
+    expect(report?.branchSwept.mode).toBe('execute');
+  });
+
+  it('signal 挂着但从未中止 ⇒ 正常期语义不变：照收、照迁、汇总行照打', async () => {
+    await seedRetainedWorkspace('task_sig_healthy');
+    await seedEvidence('task_sig_healthy');
+    const lines: string[] = [];
+    const controller = new AbortController(); // 从不 abort
+    const report = await sweepRetainedWorkspaces({
+      dataDir,
+      getTaskFacts: () => ({ status: 'completed', missionPhase: null }),
+      graceMs: 0,
+      signal: controller.signal,
+      logger: (line) => lines.push(line),
+    });
+    // 正常期语义不变：该收的照收、登记册照迁、两行汇总照打。
+    expect(report?.mode).toBe('execute');
+    expect(report?.reclaimed.map((item) => item.taskId)).toEqual(['task_sig_healthy']);
+    expect(report?.registryUpdated).toBe(true);
+    const summary = lines.filter(
+      (line) => line.startsWith('[workspace-reclaim]') && line.includes('：考察')
+    );
+    expect(summary.length).toBeGreaterThanOrEqual(2); // 分支清扫汇总 + 工作区回收汇总
+    await expect(
+      fs.stat(path.join(dataDir, 'task-workspaces', 'task_sig_healthy', 'worktree'))
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+    const registry = await readTaskWorkspaceRegistry(dataDir);
+    expect(registry.find((item) => item.taskId === 'task_sig_healthy')?.state).toBe('reclaimed');
   });
 });
 

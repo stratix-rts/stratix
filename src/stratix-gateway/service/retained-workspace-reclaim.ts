@@ -114,7 +114,9 @@ export type RetainedWorkspaceReclaimReason =
   /** 证据目录缺失或为空 ⇒ 先留证后清理。 */
   | 'evidence_missing'
   /** 本轮已达上限 ⇒ 留给下一轮。 */
-  | 'limit_reached';
+  | 'limit_reached'
+  /** 服务关停（@since task_1797673941703_6）⇒ 本轮就地停，该条未考察。 */
+  | 'aborted';
 
 /** 判据所需的事实（由 node 侧查出来喂进来；判据自己不查任何东西）。 */
 export interface RetainedWorkspaceReclaimFacts {
@@ -281,6 +283,11 @@ export interface RetainedWorkspaceReclaimOptions {
   };
   readonly gitTimeoutMs?: number;
   readonly maxBuffer?: number;
+  /**
+   * 关停信号（@since task_1797673941703_6）：中止后本轮就地停（不再考察新条目 /
+   * 不再发起新的 git 子进程），且关停后的汇总日志不再外打。
+   */
+  readonly signal?: AbortSignal;
 }
 
 /** 清单里的一条（dry-run 与真执行同形）。 */
@@ -443,6 +450,8 @@ export async function sweepRetainedWorkspaces(
   const limit = options.limit ?? DEFAULT_RECLAIM_LIMIT;
   const honorExplicitRetain = options.honorExplicitRetain !== false;
   const mode = options.dryRun === true ? 'dry-run' : 'execute';
+  // 关停观测点：信号已置 ⇒ 不再考察新条目 / 不再发起新的 git 子进程。
+  const aborted = (): boolean => options.signal?.aborted === true;
   const gitOptions: GitOptions = {
     timeoutMs: options.gitTimeoutMs ?? DEFAULT_GIT_TIMEOUT_MS,
     maxBuffer: options.maxBuffer ?? DEFAULT_MAX_BUFFER,
@@ -474,6 +483,21 @@ export async function sweepRetainedWorkspaces(
   let attempted = 0;
 
   for (const entry of candidates) {
+    if (aborted()) {
+      skipped.push({
+        taskId: entry.taskId,
+        branch: entry.branch,
+        directory: entry.directory,
+        status: null,
+        missionPhase: null,
+        evidenceDirectory: entry.artifactDirectory
+          ?? path.join(options.dataDir, 'task-artifacts', entry.taskId),
+        action: 'skip',
+        reason: 'aborted',
+        detail: '服务关停 ⇒ 本轮工作区回收就地停（该条未考察）',
+      });
+      continue;
+    }
     const evidenceDirectory = entry.artifactDirectory
       ?? path.join(options.dataDir, 'task-artifacts', entry.taskId);
     let status: TaskStatus | string | null | undefined = null;
@@ -673,6 +697,7 @@ export async function sweepRetainedWorkspaces(
       auditPath,
       now: () => now,
       logger,
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
       dryRun: options.dryRun === true,
       graceMs,
       ...(options.branchSweep?.limit !== undefined ? { limit: options.branchSweep.limit } : {}),
@@ -711,6 +736,28 @@ export async function sweepRetainedWorkspaces(
   }
   const gate1Count = branchSwept.deleteList.filter((item) => item.gate === 'gate1').length;
   const gate2Count = branchSwept.deleteList.filter((item) => item.gate === 'gate2').length;
+  // 关停收尾（@since task_1797673941703_6）：汇总行不打 —— 这正是本次治理的靶点
+  //   （tests done 之后不再有日志外漏）。落盘账目：分支清扫段内的落盘随信号停住；
+  //   唯一例外是登记册回填（它在分支清扫段**之前**、可能已落盘）⇒ registryUpdated
+  //   如实透出，不在此处硬编码（@since task_1797675907482_10 订正）。
+  if (aborted()) {
+    return {
+      mode,
+      scanned: 0,
+      reclaimable: [],
+      skipped,
+      skippedByReason,
+      reclaimed: [],
+      converged: [],
+      failed: [],
+      auditPath,
+      // why 如实透出而不是硬编码 false（@since task_1797675907482_10）：登记册回填
+      //   （本段在分支清扫段**之前**）若已落盘，关停收尾也必须如实报账 —— 上面的
+      //   `registryUpdated` 就是回填段的唯一事实源（写失败/未写时保持 false）。
+      registryUpdated,
+      branchSwept,
+    };
+  }
   logger(
     `[workspace-reclaim] 分支清扫：考察 ${branchSwept.scanned}，` +
     `自动删 ${branchSwept.deleted}（已并 A ${gate1Count} / 链尾取代 B ${gate2Count}），` +
@@ -768,6 +815,11 @@ export interface RetainedWorkspaceReclaimerOptions {
     readonly deleteBranches?: boolean;
     readonly gate2Enabled?: boolean;
   };
+  /**
+   * 关停信号（@since task_1797673941703_6）：中止后本轮就地停（不再考察新条目 /
+   * 不再发起新的 git 子进程），且关停后的汇总日志不再外打。
+   */
+  readonly signal?: AbortSignal;
 }
 
 /** 回收器句柄（可停 —— 定时器随 stop 一起清）。 */
@@ -778,6 +830,11 @@ export interface RetainedWorkspaceReclaimer {
   start(): void;
   /** 停周期清扫（清定时器；幂等）。 */
   stop(): void;
+  /**
+   * 关停信号（@since task_1797673941703_6）：`stop()` 置中止 ⇒ 在飞的那一轮清扫
+   *   就地停、日志不再外打；重启（再 `start()`）换一张新票。
+   */
+  readonly signal: AbortSignal;
 }
 
 /**
@@ -793,10 +850,16 @@ export function createRetainedWorkspaceReclaimer(
   const logger = options.logger ?? ((): void => undefined);
   let timer: ReturnType<typeof setInterval> | null = null;
   let running = false;
+  // 关停票据：stop() 置中止；重启（再 start()）换一张新票。
+  let controller = new AbortController();
 
   const sweep = async (): Promise<RetainedWorkspaceReclaimReport | null> => {
     if (running) {
       logger('[workspace-reclaim] 上一轮还没跑完，本轮跳过（不重叠）');
+      return null;
+    }
+    if (controller.signal.aborted) {
+      // 关停 ⇒ 不再起新的一轮（stop 后的启动竞态窗口也关死）。
       return null;
     }
     running = true;
@@ -812,6 +875,7 @@ export function createRetainedWorkspaceReclaimer(
           ? { honorExplicitRetain: options.honorExplicitRetain }
           : {}),
         ...(options.branchSweep !== undefined ? { branchSweep: options.branchSweep } : {}),
+        signal: controller.signal,
       });
     } finally {
       running = false;
@@ -831,10 +895,15 @@ export function createRetainedWorkspaceReclaimer(
   };
 
   const stop = (): void => {
+    // ① 在飞的那一轮就地停（信号进 sweepRetainedWorkspaces ⇒ 不再考察新条目 /
+    //    不再发起新的 git 子进程，汇总日志不再外打）；
+    // ② 清周期定时器（既有行为不变）。
+    // abort 放在定时器判空之前：boot 那一轮（intervalMs=0 ⇒ 没有定时器）也要能停。
+    controller.abort();
     if (timer === null) return;
     clearInterval(timer);
     timer = null;
   };
 
-  return { sweep, start, stop };
+  return { sweep, start, stop, signal: controller.signal };
 }

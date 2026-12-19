@@ -488,3 +488,35 @@ describe('service 开机自循环启动对账（task_250）', () => {
     }
   });
 });
+
+describe('boot · 清扫随关停而停（@since task_1797673941703_6）', () => {
+  it('stop() ⇒ 在飞的工作区回收轮就地停：boot 轮报告为 null，噪声日志不再外漏', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-boot-sweep-stop-'));
+    const lines: string[] = [];
+    try {
+      const booted = bootStratixService({
+        store: createStore(),
+        db: undefined,
+        dataDir,
+        detectAgents: false,
+        logger: (line) => lines.push(line),
+        retainedWorkspaceReclaim: { intervalMs: 0, graceMs: 0 },
+      });
+      // 尽早关停：boot 那一轮大概率还在飞（git 扫描慢，正好构造「stop 后还在跑」的竞态）。
+      booted.stop();
+      const report = await booted.workspaceReclaim;
+      // 在飞轮被信号停住 ⇒ 静默收尾：报告仍是「本轮只扫到 0 条」的形状
+      //   （scan 行虽然打早了，但汇总行被关停掐掉），boot 观测面如实给报告。
+      expect(report).not.toBeNull();
+      expect(report?.scanned).toBe(0);
+      expect(report?.reclaimed).toEqual([]);
+      // 关停之后不再有 [workspace-reclaim] / [branch-sweep] 的日志外漏。
+      const noisy = lines.filter((line) =>
+        line.includes('[workspace-reclaim]') || line.includes('[branch-sweep]')
+      );
+      expect(noisy).toEqual([]);
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+});

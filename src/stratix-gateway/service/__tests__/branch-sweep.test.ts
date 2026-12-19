@@ -526,6 +526,97 @@ describe('分支清扫 · 一轮清扫（真仓库 + 真登记册）', () => {
   });
 });
 
+describe('分支清扫 · 关停静默（@since task_1797673941703_6）', () => {
+  it('信号已中止 ⇒ 不打任何日志、不删分支、不写登记册/审计（就地收报告）', async () => {
+    await seedBranch('autopilot/task_stopped');
+    await seedEntry({ taskId: 'task_stopped', branch: 'autopilot/task_stopped' });
+
+    const lines: string[] = [];
+    const controller = new AbortController();
+    // 先置中止再进函数：模拟「服务 stop() 之后在飞那一轮才走到观测点」。
+    controller.abort();
+    const report = await sweepTerminalBranches({
+      dataDir,
+      getTaskFacts: () => terminalFacts('task_stopped'),
+      now: () => NOW,
+      graceMs: 0,
+      deleteBranches: true, // 闸开着也一条不删（关停压过放闸）
+      signal: controller.signal,
+      logger: (line) => lines.push(line),
+    });
+
+    // 嗓门：一条日志都不外漏（靶点本身）。
+    expect(lines).toEqual([]);
+    // 手：不删分支（闸开着也不删）。
+    await expect(
+      git(repo, ['rev-parse', '--verify', 'refs/heads/autopilot/task_stopped'])
+    ).resolves.toBeTruthy();
+    // 账：登记册不写 triage/删除字段、审计文件不落。
+    const registry = await readTaskWorkspaceRegistry(dataDir);
+    const entry = registry.find((item) => item.taskId === 'task_stopped');
+    expect(entry).not.toHaveProperty('triageBucket');
+    expect(entry).not.toHaveProperty('branchDeletedAt');
+    await expect(
+      fs.stat(path.join(dataDir, 'workspace-reclaim-audit.jsonl'))
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+    // 报告形状：mode/口径字段保持真实（扫到几条算几条），处置计数为零。
+    expect(report.mode).toBe('execute');
+    expect(report.deleteGateOpen).toBe(true);
+    expect(report.deleted).toBe(0);
+    expect(report.tagged).toBe(0);
+    expect(report.buckets).toEqual({ A: 0, B: 0, C: 0, error: 0 });
+    expect(report.registryUpdated).toBe(false);
+  });
+
+  it('处置期才置中止 ⇒ 第四道（回填后、汇总 logger 前）截停：汇总零外漏、计数与登记如实', async () => {
+    // 构造「对 origin/master 已并、对 HEAD 未并」的 gate1 候选：处置期 `git branch -d`
+    //   必拒删并回调 logger —— 在这一刻置中止，正好落在三桶判据之后、登记册回填与
+    //   汇总 logger 之前，第四道观测点因此被**确定性**踩中（不靠竞态）。
+    await git(repo, ['checkout', '-q', '-b', 'staging']);
+    await git(repo, ['commit', '-q', '--allow-empty', '-m', 'unique work']);
+    const tip = await git(repo, ['rev-parse', 'HEAD']);
+    await git(repo, ['update-ref', 'refs/remotes/origin/master', tip]);
+    await git(repo, ['branch', 'autopilot/task_gate1_stranded', tip]);
+    await git(repo, ['checkout', '-q', 'master']);
+    await git(repo, ['branch', '-q', '-D', 'staging']);
+    await seedEntry({ taskId: 'task_gate1_stranded', branch: 'autopilot/task_gate1_stranded' });
+
+    const lines: string[] = [];
+    const controller = new AbortController();
+    const report = await sweepTerminalBranches({
+      dataDir,
+      getTaskFacts: () => terminalFacts('task_gate1_stranded'),
+      now: () => NOW,
+      graceMs: 0,
+      deleteBranches: true, // 闸开着；删支照做（关停发生在删支回调里，处置本身不回滚）
+      signal: controller.signal,
+      logger: (line) => {
+        lines.push(line);
+        controller.abort(); // 删支失败回调（-d 拒删）⇒ 此刻置中止：回填还没跑、汇总还没打
+      },
+    });
+
+    // 时序证据：中止确实落在处置期（唯一日志 = `git branch -d` 拒删的那次回调）。
+    expect(controller.signal.aborted).toBe(true);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('git branch -d 失败');
+    // 第四道截停：其后的汇总 logger 零外漏（这正是 R2 验证的靶点形态）。
+    expect(lines.some((line) => line.startsWith('[branch-sweep] execute：'))).toBe(false);
+    // 手照做、账照记（处置已完成 ⇒ 计数如实）：分支删了、审计落了、登记册回填了。
+    //   口径注：buckets 只统计打标（gate3）路径；gate1 删支的账在 deleted 里。
+    expect(report.deleted).toBe(1);
+    expect(report.deleteList[0]?.executed).toBe(true);
+    expect(report.buckets).toEqual({ A: 0, B: 0, C: 0, error: 0 });
+    expect(report.registryUpdated).toBe(true);
+    const registry = await readTaskWorkspaceRegistry(dataDir);
+    expect(registry.find((item) => item.taskId === 'task_gate1_stranded')?.branchDeleted).toBe(true);
+    await expect(fs.stat(path.join(dataDir, 'workspace-reclaim-audit.jsonl'))).resolves.toBeTruthy();
+    await expect(
+      git(repo, ['rev-parse', '--verify', 'refs/heads/autopilot/task_gate1_stranded'])
+    ).rejects.toMatchObject({ code: 128 });
+  });
+});
+
 describe('分支清扫 · 返修链认链口径（真机形态修正 · task_1797616329967_24）', () => {
   it('gate2 · 各轮持不同 taskId（真机形态）+ 血缘证据 ⇒ 判取代（闸关只出清单不删）', async () => {
     // why 这条钉：真机登记册实测**每个返修轮次各持自己的 taskId**（181 条 `-rN` 条目，
