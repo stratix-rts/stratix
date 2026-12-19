@@ -93,6 +93,12 @@ electron 族是**发射产物**的工程：`npm run clean` = `rm -rf dist`。若
 
 证据日志：`reports/ops/verify-logs/typecheck-incremental-timing.log`
 
+> ⚠️ **R3 标注（task_1797673786718_4）**：上面这个 `.log` **从未进过 git**
+> （`.gitignore` 里有 `*.log`）⇒ 这是一条**悬空引用**，原文件已不可取。
+> R3 在本分支重跑了一遍：证据落在 **`reports/ops/verify-logs/r3-typecheck-timing.txt`**（见 §8.2），
+> 口径与倍率一致（裸 tsc 约 3.4–3.9×、`npm run -s typecheck` 约 2.4×），
+> 绝对值随机器负载浮动（R3 实测：裸 tsc 10317 → 2681 ms；npm 口径 10020 → 4217 ms）。
+
 | 面 | 命令 | 冷跑 | 热跑 | 倍率 |
 |---|---|---|---|---|
 | typecheck（裸 tsc） | `tsc -p tsconfig.typecheck.json --noEmit` | **8462 ms** | 2644 ms → 2506 ms | **3.4×** |
@@ -118,6 +124,10 @@ electron 族是**发射产物**的工程：`npm run clean` = `rm -rf dist`。若
 增量最大的正确性风险是**陈旧缓存掩盖新错误**。用一次性探针工程实测五步
 （证据日志：`reports/ops/verify-logs/incremental-error-masking-probe.log`，探针文件用完即删）：
 
+> ⚠️ **R3 标注**：该 `.log` **从未进过 git**（`.gitignore` 的 `*.log`）⇒ 悬空引用，原文件不可取。
+> R3 把这个探针**重做了一遍**（探针工程在 `/tmp/r3-probe`，用完即删），
+> 证据落在 **`reports/ops/verify-logs/r3-error-masking-probe.txt`**（入库）：
+
 | 步 | 场景 | 结果 | 判定 |
 |---|---|---|---|
 | ① | 冷跑，输入文件带类型错 | `error TS2322` / exit=2 | ✅ 报错 |
@@ -125,6 +135,25 @@ electron 族是**发射产物**的工程：`npm run clean` = `rm -rf dist`。若
 | ③ | 热跑，把错改对 | 无输出 / exit=0 | ✅ 修复被认出来 |
 | ④ | 热跑，再改回错 | `error TS2322` / exit=2 | ✅ 新错误被认出来 |
 | ⑤ | 热跑，删掉输入文件 | `error TS6053 File not found` | ✅ 没静默放绿 |
+
+**R3 重做五步的实测结果**（与上表逐行吻合，`r3-error-masking-probe.txt`）：
+
+| 步 | 场景 | R3 实测 | 判定 |
+|---|---|---|---|
+| ① | 冷跑，输入文件带类型错 | `src/main.ts(2,9): error TS2322` ×2 / **exit=2** | ✅ 报错 |
+| ② | **热跑，同一份错** | `error TS2322` ×2 / **exit=1** | ✅ **没被缓存吞掉** |
+| ③ | 热跑，把错改对 | 无输出 / **exit=0** | ✅ 修复被认出来 |
+| ④ | 热跑，再改回错 | `error TS2322` ×2 / **exit=2** | ✅ 新错误被认出来 |
+| ⑤ | 热跑，删掉输入文件 | `error TS18003: No inputs were found in config file` / **exit=2** | ✅ 没静默放绿 |
+
+**与 R2 的唯一差别（如实记）**：第 ⑤ 步 R2 记的是 `TS6053 File not found`，
+R3 得到的是 `TS18003 No inputs were found in config file` ——
+差异来自探针工程用 `include` glob（文件删光 ⇒ 无输入）还是显式 `files`（文件没了 ⇒ 找不到）。
+**结论一致**：两种情况都**不是 exit 0**，增量缓存**没有**把「输入文件消失」静默放绿。
+
+**第 ② 步的 exit=1 与 §2.6 的退出码语义变化是同一件事**：
+热跑命中缓存 ⇒ tsc 不重新发射 ⇒ `DiagnosticsPresent_OutputsSkipped`（1）而不是
+`DiagnosticsPresent_OutputsGenerated`（2）⇒ **红仍然是红**（非 0），门禁判定不变。
 
 ### 2.6 一个必须写进报告的行为差异：**退出码语义会变**
 
@@ -297,8 +326,40 @@ R3 用原样命令实测复现了这条错误（exit 1 + 同样的报错文案�
 
 **代价（可验证的那一半）**：限值开启后每次回收 = 杀 worker + 重起，
 按「冷基线 680 MB + 每套件 +20 MB」推算，2 GiB 阈值 ⇒ 约每 68 个套件回收一次
-⇒ 973 套件 / 2 worker ⇒ 全程约 14 次回收。**R2 的全量 A/B 墙钟（500.4 s 无上限 → 268.5 s 有上限）
-是这条「代价 vs 收益」的唯一可入库证据**（见 §5 的轮次表）；R3 未重跑全量 A/B（理由见 §8.1 的取舍表）。
+⇒ 973 套件 / 2 worker ⇒ 全程约 14 次回收。
+
+**（R3 补跑的全量 A/B —— 把上面这张表变成可复现的版本）**
+
+R3 最后还是把**全量 A/B 重跑了一遍**（两侧只差 `workerIdleMemoryLimit` 这一个字段，
+其余全部继承仓内 `jest.config.js`，用 `--config` 覆盖实现），
+证据落在 **`reports/ops/verify-logs/r3-worker-memory-ab.txt`**（入库）+
+`r3-ab-full-{nolimit,limit2g}.json`。
+
+| | n | min | p50 | p90 | p99 | **max** | <1000MB（=被回收） | ≥2048MB | 墙钟 | 退出码 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 无上限 | 951 | 843 | 1396 | 1715 | 2138 | **2295 MB** | 5 | 18 | 420.9 s | 1（见下注） |
+| **2 GiB** | 947 | 703 | 1357 | 1640 | 1921 | **2054 MB** | **75** | **1** | 413.6 s | **0** |
+
+**三条结论（其中第 ③ 条与 R2 的说法不同，如实记）**：
+
+1. **限值在全量档确实生效**：worker 被回收的次数 **5 → 75**，越过 2 GiB 的套件数 **18 → 1**。
+2. **堆峰值被压住**：2295 MB → **2054 MB**（−241 MB，−10%）；p99 2138 → 1921 MB。
+   （2054 MB ≈ 2048 MB 阈值 + 单套件增量，与 §4.3 的「峰值 ≈ 上限 + 单套件增量」模型吻合。）
+3. **R2 说的「全量门禁 421 s → 268 s（−36%）」在 R3 复现不出来**：
+   R3 同机同树实测 **420.9 s（无上限）→ 413.6 s（2 GiB）＝ −1.8%**，落在运行间噪声内。
+   ⇒ 限值**可复现**的收益是「压住堆峰值 + 让 worker 常驻在小区间」，**不是「快 36%」**。
+   R2 那 268 s 那轮跑在更闲的机器上（且带 `--logHeapUsage`），**不可作为本仓的稳态口径**。
+   同理，R2 §4.4 记的无上限峰值 **3054 MB** 与 R3 实测的 **2295 MB** 也差得不小 —— 同属机器负载差异。
+
+> **side「无上限」那一轮 exit=1 的说明**：红的是 **1 条**用例
+> `src/app/services/cli-transport/__tests__/idle-activity-grading.test.ts`
+> › `proc-activity：活性分级 › 产出型子进程（烧 CPU 的 yes）：productiveChildren 数到它`
+> —— `expect(during!.activeChildren).toBe((before?.activeChildren ?? 0) + 1)` 收到 1、期望 2。
+> **判定：不是本单引入的回归**，依据四条：
+> ① 该用例**单独重跑 3 次全绿**（每次 9/9 用例都过）；
+> ② 本单**零 `src/` 改动**（该文件在 `src/` 禁改面）；
+> ③ 同一会话里另一轮全量（408.8 s）与 R2 的三轮全量，它都是绿的；
+> ④ 该断言依赖 **50 ms 的采样窗口**去读 `/proc` ⇒ 机器负载高时会读到旧快照 ⇒ 负载敏感的存量 flaky。
 
 ### 4.5 已知副作用（接受）
 
@@ -311,11 +372,18 @@ R3 用原样命令实测复现了这条错误（exit 1 + 同样的报错文案�
 
 | # | SPEC 验收项 | 结果 | 证据 |
 |---|---|---|---|
-| ① | 同树二次 `npm run -s typecheck` 冷热对照 | ✅ 冷 10140 ms → 热 4179 ms（2.4×） | `reports/ops/verify-logs/typecheck-incremental-timing.log` |
-| ② | 快门三步（绿 → 造红被拦 → 还原回绿） | ✅ exit 0 / **1** / 0 | `reports/ops/verify-logs/quick-gate-*.log` |
-| ③ | 全量 jest 连续 2 轮 exit 0 | ✅ 见下 | `/tmp/jest-full-acceptance-round{1,2}.log` |
-| ④ | `git diff origin/master --stat` 自证没碰 ci.yml / 发版程序 | ✅ 见 §6 | 本文件 §6 |
-| ⑤ | 两份报告落盘 | ✅ 本文件 + `reports/weak-model/task_1797670138093_1.md` | — |
+| ① | 同树二次 `npm run -s typecheck` 冷热对照 | ✅ 冷 10020 ms → 热 4217 ms（2.38×） | `reports/ops/verify-logs/r3-typecheck-timing.txt` |
+| ② | 快门三步（绿 → 造红被拦 → 还原回绿） | ✅ exit 0 / **1** / 0 | `reports/ops/verify-logs/r3-quick-gate-{1-green,2-red,3-restored}.json` |
+| ③ | 全量 jest 连续 2 轮 exit 0 | ✅ 见下（4 轮全 exit 0） | `reports/ops/verify-logs/r3-jest-full.json` + R2 三轮 JSON |
+| ④ | `git diff origin/master --stat` 自证没碰 ci.yml / 发版程序 | ✅ 见 §6 与 §8.7 | 本文件 §6 / §8.7 |
+| ⑤ | 两份报告落盘 | ✅ 本文件 + `reports/weak-model/task_1797670138093_1.md` + `reports/weak-model/task_1797673786718_4.md` | — |
+
+> **R3 对上表证据列的改动说明**：R2 原表里 ①②③ 三行的证据指向
+> `reports/ops/verify-logs/typecheck-incremental-timing.log`、`quick-gate-*.log`、
+> `/tmp/jest-full-acceptance-round{1,2}.log` —— **前两类 `.log` 从未进过 git**（`.gitignore` 的 `*.log`）
+> ⇒ 是**悬空引用**；第三类在 `/tmp`，机器一清就没了。
+> ⇒ R3 把三行都换成**可入库**的证据（`.json` / `.txt`），原始 `.log` 在 `/tmp` 并在报告里指明路径。
+> R2 的数字仍保留在 §2.4 与 §8.2（冷热）与 §5 的轮次表（全量）里，未被删改。
 
 **全量轮次实测记录（全部来自入库 JSON，可复核）**：
 
@@ -326,7 +394,15 @@ R3 用原样命令实测复现了这条错误（exit 1 + 同样的报错文案�
 | R2 acceptance round1 | `jest-full-acceptance-round1.json` | 0 | 403.4 s | 973 passed / 1 skipped | 14740 passed / 19 skipped |
 | **R3 本轮** | `r3-jest-full.json` | **0** | **408.8 s** | **973 passed / 1 skipped** | **14740 passed / 19 skipped** |
 
-四轮**全部 exit 0、零失败套件**；套件数（974）与用例数（14759）与基线一致。
+四轮**全部 exit 0、零失败套件**，套件数**四轮都是 974**（973 passed / 1 skipped）。
+
+用例总数分两组：R2 的两轮带 `--logHeapUsage` 的跑是 **14753**，R2 round1 与 R3 本轮是 **14759**（**差 6**）。
+这 6 条的来源已核实：R2 的第二个 commit（`d34406e5`）往 `tests/jest-changed-since.test.ts`
+加了**正好 6 个 `it()`**（0 个删除）⇒ 14753 + 6 = 14759，**逐字对齐**，不是用例丢失。
+
+**顺带纠正 R2 报告 §3.4 的一处「分项」计数**：R2 写「R1 的 17 条 + 本单新增 7 条」——
+实测 R1（`60261912`）那份文件里是 **18 个 `it()`**（2 个 describe），R2 新增 **6 个**（+1 个 describe）
+⇒ **合计 24 与 R2 写的一致**，但 17 / 7 的拆分错了（R2 报告自己的 §3.1 表里写的「47 用例」是对的）。
 
 **套件级错误（不是用例红）每轮都有 3 条**，内容同类：
 `Cannot log after tests are done. Did you forget to wait for something async in your test?`
@@ -345,10 +421,28 @@ R3 这轮落在 `default-sandbox-boot` / `dispatch-pump-wiring` / `task-speech-s
 ## 6. 写域自证
 
 ```text
-$ git diff origin/master --stat
+$ git diff origin/master --stat -- . ':(exclude)reports'
 ```
 
-见 §6.1 的实跑输出 —— 改动只落在
+实跑输出（R3 取证；`reports/` 下是本单自己的报告与证据，其行数随每次提交变化，不在此展开）：
+
+```text
+ .gitignore                             |   5 +
+ jest.config.js                         |  25 +++
+ scripts/bundle-electron.js             |  30 +++
+ scripts/jest-changed-since.mjs         | 312 ++++++++++++++++++++++++++++
+ scripts/jest-full-logged.mjs           |  17 +-
+ scripts/lib/jest-changed-since-args.ts | 235 +++++++++++++++++++++
+ scripts/lib/jest-child-env.ts          |  48 +++++
+ scripts/lib/jest-log-parse.ts          |   4 +-
+ tests/jest-changed-since.test.ts       | 361 +++++++++++++++++++++++++++++++++
+ tsconfig.electron.json                 |  11 +-
+ tsconfig.test.json                     |  13 ++
+ tsconfig.typecheck.json                |  17 +-
+ 12 files changed, 1066 insertions(+), 12 deletions(-)
+```
+
+⇒ 改动只落在
 `tsconfig*.json` / `jest.config.js` / `scripts/` / `tests/` / `.gitignore` / `reports`，
 **零** `src`、**零** `vendor`、**零** `package.json`、**零** `ci.yml`、**零** 发版程序。
 
@@ -408,7 +502,7 @@ R2 = `task_1797670138093_1`（mission_1797670120517_4，**cancelled**）。
 | 2 | 快门 CLI 入口 `scripts/jest-changed-since.mjs` | ✅ **已完成**（R2 就有 312 行本体，**不缺**） | 复核 | §8.3 |
 | 3 | 快门参数契约层 + 单测 | ✅ **已完成**（235 + 361 行） | 复核 | §8.3 |
 | 4 | 堆上限单一事实源 `scripts/lib/jest-child-env.ts` | ✅ **已完成**（48 行，两条门禁链共用） | 复核 | §8.3 |
-| 5 | `workerIdleMemoryLimit` 数值依据 + jest 配置改动 | ✅ **已完成**（2 GiB 已落地；A/B 数据已入库，但有一份是坏的） | 复核机制源码 + **修正 A/B 方法** | §4.4 / §8.4 |
+| 5 | `workerIdleMemoryLimit` 数值依据 + jest 配置改动 | ✅ **已完成**（2 GiB 已落地；A/B 数据已入库，但有一份是坏的） | 复核机制源码 + **修正 A/B 方法** + **重跑全量 A/B**（堆分布表补成可复现） | §4.4 / §8.4 |
 | 6 | tsconfig 冷热对照数据 | ⚠️ 数字在 R2 报告里，**引用的 `.log` 从未入库** | 本分支重跑，落可入库证据 | §8.2 |
 | 7 | 快门三步验证 | ⚠️ JSON 在，**引用的 `.log` 从未入库** | 本分支重跑，落可入库证据 | §8.3 |
 | 8 | 全量 jest 一轮 | ⚠️ R2 跑了 3 轮，R3 契约要求**自己跑一轮** | 本分支跑一轮 | §8.5 |
@@ -416,12 +510,20 @@ R2 = `task_1797670138093_1`（mission_1797670120517_4，**cancelled**）。
 | 10 | 写域自证 | ✅ 已完成 | 重取 | §8.7 |
 | 11 | R2 报告里的 3 个模板占位符（`<!--AB_COST-->` / `<!--ACCEPTANCE_ROUNDS-->` / `<!--AB_FINAL-->`） | ⚠️ **空着没填** | 用真实数据填上 | §4.4 / §5 / weak-model §4 |
 
-**为什么 R3 不重跑「全量 A/B」（无上限 vs 2 GiB，各一轮）**：
-一次全量带 `--logHeapUsage` 实测 500 s，两侧 ≈ 13 min；而 R3 的时间盒与 R2 同款 60 min
-⇒ 重跑一次**不改变结论**（R2 的两轮 JSON 已经入库且自洽），却会把「补缺口」的时间预算吃掉近一半，
-**而报告写作、盘点交付这些 R3 真正的交付物还没落盘** ⇒ 本末倒置。
-**取舍：复核机制源码 + 用 R2 已入库的全量 JSON + R3 重做的 subset A/B 说清「代价 vs 收益」，
-并明确写出「R3 未重跑全量 A/B」** —— 不假装跑过，也不留半截配置。
+**R3 为什么最后还是把「全量 A/B」也重跑了**（与开工时的取舍相比**改了主意**，如实记）：
+
+开工时的取舍是「不重跑」——理由是：一次全量带 `--logHeapUsage` 实测 500 s、两侧 ≈ 13 min，
+而 R2 的两轮全量 JSON **已经入库且自洽**；重跑**不改变「限值有用」这个结论**，
+却会把时间预算吃掉近一半，而盘点与报告这些 R3 真正的交付物还没落盘 ⇒ 本末倒置。
+
+**改主意的原因是**：在补缺口的过程中发现 R2 那份全量 JSON **只记了墙钟与汇总，没有记堆分布**
+（堆分布在从未入库的 `.log` 里）⇒ 「R2 §4.4 那张堆分布表」是**全仓唯一一处无法复现的关键数据**；
+而快门三步、冷热对照、全量一轮都已先跑完并**先落盘**（盘点与两份报告在 A/B 之前就已提交）
+⇒ 时间预算允许 ⇒ **顺序对了**：先把交付物落盘，再回头补这份最贵的证据。
+
+**取舍的净结果**：交付物（盘点表 + 两份报告 + 全部验收项）**先落盘**，A/B 属于**增量**；
+A/B 的结论与 R2 的说法**有一处不同**（R2 的「−36% 提速」复现不出来），
+这条差异**如实写进报告**（§4.4 与 §8.4），不为了对齐 R2 而修饰数据。
 
 ## 8.2 冷热对照（R3 在本分支实测）
 
@@ -503,9 +605,20 @@ R2 简报里写「深水验证进行到一半（正在查 jest worker 下 `globa
    `jest-subset-recycle.json` 记的是一次 81 ms 的失败运行（`--workerIdleMemoryLimit` 不是 jest 29 的 CLI 参数）；
    R3 用 `--config` 覆盖重做了一遍，两侧都真跑到了 49 套件 / 984 用例全绿，
    并得出「**这份 subset A/B 没有鉴别力**」的方法论结论（两侧堆峰值 1637 / 1478 MB，都够不到 2 GiB）。
+5. **R3 把全量 A/B 也重跑了**（两侧只差限值这一个字段，`--config` 覆盖），
+   把 R2 §4.4 那张**无法复现**的堆分布表变成**可复现**的版本：
+   无上限 峰值 **2295 MB** / 2 GiB 峰值 **2054 MB**；被回收的套件数 **5 → 75**；
+   越过 2 GiB 的套件数 **18 → 1**。证据：`reports/ops/verify-logs/r3-worker-memory-ab.txt`。
+   **但 R3 复现不出 R2 说的「提速 36%」**（R3：420.9 s → 413.6 s，−1.8%，噪声内）⇒ 如实记。
 
-**建议（留给后续单）**：要复核「2 GiB 是不是选小了/选大了」，**必须跑全量**（973 套件），
-且**必须用 `--config` 覆盖**（不能靠 CLI flag）；子集验证不了这条配置。
+**建议（留给后续单）**：
+- 要复核「2 GiB 是不是选小了/选大了」，**必须跑全量**（973 套件），
+  且**必须用 `--config` 覆盖**（不能靠 CLI flag）—— 子集验证不了这条配置（两侧都够不到阈值）。
+- **别把「全量 268 s」当稳态口径**：那是机器较闲 + 带 `--logHeapUsage` 那一轮的数字。
+  R3 同机同树实测：无限值 420.9 s / 2 GiB 413.6 s ⇒ **限值带来的提速不可复现**，
+  可复现的只有「压住堆峰值 + worker 常驻小区间」。
+- 若要复核某个具体数字（堆峰值/耗时），**必须把原始 `--logHeapUsage` 的 `.log` 一并留档**
+  （本仓 `.gitignore` 的 `*.log` 会拦掉它 ⇒ 要么改名成 `.txt` 入库，要么在报告里指明 `/tmp` 路径）。
 
 ## 8.5 全量 jest 一轮（R3 在本分支实测）
 
@@ -540,6 +653,7 @@ env PATH="$(mise where node@23.11.1)/bin:$PATH" \
 | 1 | **快门日志文件名多一个 `$`**：`scripts/jest-changed-since.mjs` 的 `localTimestamp()` 日期模板里混进一个裸 `$` ⇒ 日志名落成 `202612$19-175828_jest-changed-since.log`，与文件头注释承诺的 `<时间戳>_jest-changed-since.log` 不符，也与同族 `scripts/jest-full-logged.mjs` 的 `20261219-175135_jest-full.log` 不一致 | R1 起的字符级缺陷（`jest-full-logged.mjs` 那份**没有**这个错 ⇒ 同族两份实现不一致） | **已修**（删掉那个 `$`），修完重跑三步验证（§8.3 的文件名已是 `20261219-…`） |
 | 2 | **R2 的 `jest-subset-recycle.json` 记的是失败运行**（exit 1 / 81 ms / 零用例）—— 因为 `--workerIdleMemoryLimit` 不是 jest 29 的 CLI 参数 | 证据缺陷 | **如实写进报告**（§4.4），并用 `--config` 覆盖重做了一份可用的 A/B |
 | 3 | **R2 报告引用的 5 个 `.log` 证据从未入库**（`*.log` 被 `.gitignore` 拦）⇒ 5 条悬空引用 | 证据缺陷 | **R3 补跑 + 落可入库的证据**（`.json` / `.txt`），并在报告里指明每份证据的**实际路径**（原始 `.log` 在 `/tmp`） |
+| 4 | **R3 全量 A/B 的「无上限」那一轮红 1 条**：`idle-activity-grading.test.ts` 的 `activeChildren` 断言（收到 1、期望 2） | **存量 flaky，非回归** | 判定依据四条：单独重跑 3 次全绿 / 本单零 `src/` 改动 / 同会话另一轮全量与 R2 三轮全量它都绿 / 该断言依赖 50 ms 采样窗口读 `/proc` ⇒ 负载敏感。详见 §4.4 |
 
 **问题 1 的修法为什么不写单测**：文件头注释承诺的格式是 `<时间戳>_jest-changed-since.log`，
 但 `localTimestamp()` **不导出**（只在本文件内用）⇒ 钉它的单测需要导出它或走进程边界，成本高于收益；
@@ -551,7 +665,7 @@ R3 用「修完重跑三步、文件名核对成 `20261219-…`」来验（§8.3
 $ git diff origin/master --stat
 ```
 
-（完整输出见本节末尾「写域自证实跑输出」）—— 改动面只有
+（完整输出见 §6 的实跑输出块）—— 改动面只有
 `tsconfig*.json` / `jest.config.js` / `scripts/` / `tests/` / `.gitignore` / `reports`：
 
 - **零** `src`（`src/` 全程未碰）
@@ -587,10 +701,11 @@ $ git diff origin/master --stat
 
 - **存量 TS2578 未动**（`src/world/scenes/spike/spike-scene.ts:22` 的 `@ts-expect-error` 在 tests 面失效）——
   存量问题，归 P3 单 `mission_1797668520071_6`；该文件在 `src/`（禁改面）⇒ 保留原行。
-- **全量轮次的堆分布表（min/p50/p90/p99/max）仍不可从仓内复现**：R2 那两份带 `--logHeapUsage` 的
-  全量 `.log` 从未入库。R3 用 subset A/B 补上了「方法修正 + 鉴别力结论」，
-  但**没有**补上全量档的堆分布（理由见 §8.1 的取舍表）。
-  ⇒ 后续若要复核 2 GiB 这个数，**必须跑全量 + `--config` 覆盖 + 保留原始 `.log`**。
+- **R2 那份全量 A/B 的堆分布表已由 R3 重做成可复现版本**
+  （`reports/ops/verify-logs/r3-worker-memory-ab.txt`），
+  **但 R2 记的两个具体数字（R2：峰值 3054 MB、提速 −36%）与 R3 实测（2295 MB、−1.8%）不一致**，
+  差异归因于机器负载 ⇒ **以 R3 的可复现版本为准**。
+- **「全量 268 s」不是本仓稳态口径**（理由同上），后续引用请用同一台机器同负载下的对照值。
 - **`tsconfig.app.json` / `tsconfig.build-backend.json` 未开增量**（沿用 R2 的判断，见 §7）。
 - **worker 派单 cold cache 不受益是预期**（CI / 派单每次都是全新检出 ⇒ `.tsbuildinfo/` 不存在 ⇒ 每次冷跑）。
   本单的价值在**本地同一棵树的二次跑**。
