@@ -57,3 +57,14 @@
 - task_1797695801906_4（_78 拆仓 G2+G3，试锋·dsh，跑中）；task_1797695811544_6（_93 npm 0.1.2 修复包，试锋·dsh，排队 _78 之后）。
 - mission_1797695419516_1（试墨 minimax 探针）等 claude-code 熔断（约 04:32 解）后派靶子单验证 _44 的 hold 语义。
 - pending：_84 minimax 两腿统一、_42 known-red 基线（设计先行）、_59 derived allowed-path（含本轮第 5 起）、_81/_87/_90 P1。
+
+## ⑩ task_1797695801906_4（拆仓 G2+G3 归属清零，试锋·dsh，mission_1797692713165_78 → done）——空闲超时误杀→父验收割（2026-12-20 00:05–01:05）
+- R1 worker 按 SPEC 完成全部代码（gen-manifest 规则修正 + manifest/md 重生成 + contracts 下沉两文件 + 双 shim + contracts 测试补强，9+1 文件全在合同内）并自验（contracts 三面类型门禁绿、根 typecheck 0、build:backend 绿、闭包复算 world=0），随后**前台跑全量 jest 时被派单泵 180000ms 空闲超时终止**（长套件静默超阈，session.log seq21→22）——纯基建误杀；mission 未连坐取消（hold 语义生效，停 awaiting_review）⇒ ⑧ 口径父验收割：快照 97d16337 + 父补录 1a9c8628（reports/design/split-m2/ownership-clearance-g2g3.md + weak-model 指标）。
+- 父验（独立重跑）：gen-manifest 双跑逐字节一致 + 生成后树干净；verify-move-manifest 1944 三源互证（server 1313 / world 618 / contracts 13），**124 漂移清零**；双面 typecheck 0/0；build:backend 0；**闭包复算 572 = server 528 + contracts 4 + task-engine 包外 40，world=0，§3.4 七文件表清零**（方法：index.js 静态 require 闭包按 dist/ 根映射 src/；全 dist grep 广撒网会误报 .d.ts 与非闭包文件）。
+- 全量 jest 14820 过 / 20 skip / **1 红 = 跨进程互踩瞬时红**：同一时间窗 _93 worker 的全量 jest 与父验全量并发，同一自愈用例（task-workspace-stratix-link-family「多供给并发自愈」）争用同一 task-workspace 实机状态；A/B 定责——该用例在 _78 分支与 master 基线各自单独复跑均 14/14 绿，改动面与该机制零交集（mission_70 同家族第三例：实机状态耦合）。合并 4ec0f4a3 已推 origin。
+- **新立 mission_1797697567109_16（P2）**：空闲超时误杀长前台命令——idle 判定不感知存活子进程；建议把并发全量 jest 的自愈互踩一并纳入测试隔离硬化权衡。
+
+## 本轮在途（rev375 时点，2026-12-20 01:05）
+- task_1797695811544_6（_93 npm 0.1.2 修复包，试锋·dsh）跑中：00:23 接棒车道，pack 验证阶段（#223 随包试装）。
+- mission_1797695419516_1（试墨 minimax 探针）仍等 claude-code 熔断（~04:32 解）派靶子单（spawn_failed 拦截 + hold 不连坐真机验证），验完撤单。
+- _93 合并后 P1 串行：_81（engines 窗）→ _87（体积 files）→ _90（LRA 链下线）；§5.1 待车道清空重启实例到 4ec0f4a3 并真机验证。
