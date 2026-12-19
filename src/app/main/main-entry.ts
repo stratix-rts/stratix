@@ -114,7 +114,11 @@ import {
 
 import { emitCommand, emitState, emitWorldEvent, onState, onWorldEvent } from '../../core/bus';
 import { createCharacterManager, CHARACTER_UNIT_ID_PREFIX } from '../../core/character';
-import { createMissionManager } from '../../core/mission';
+import {
+  createMissionManager,
+  setMissionSettlementLedger,
+  type MissionSettlementLedgerPort,
+} from '../../core/mission';
 import { expWeightFor } from '../../core/progression';
 import { scopeOf } from '../../core/project/entity-scope';
 import { createCoreRuntime, type UnhandledChannel } from '../../core/runtime';
@@ -2432,6 +2436,43 @@ async function boot(): Promise<void> {
   const characterManager = createCharacterManager({ store: worldStore });
   // task_076：runtime 的 mission 命令与 task-service 的终态回报共享同一写入面。
   const missionManager = createMissionManager({ store: worldStore });
+  // ===== 编组收尾台账的本地组合根接线（@since task_1797631872009_1 核心机制；R2 补组合根）=====
+  // 只在**本地直连模式**接（`!remote`）：远程模式的世界态真相在 service 进程（铁律 1），
+  //   终态迁移在 service 侧裁决，那侧的接线在 gateway 组合根（task-execution.ts）——
+  //   这里再登记一份 = 第二个写者写同一个账本（两份真相）。
+  // why 惰性 require（照 agent-detector-auth.ts 的同款纪律）：main-entry 在 client-import-graph
+  //   守卫的可达图里，Node 落盘实现的 fs/path 静态 import 会把渲染产物连坐 —— 本地直连模式
+  //   的 Electron 壳里才有 Node 可用；纯浏览器 dev 拿不到 ⇒ 不登记（行为与此前逐字一致）。
+  // dataDir 口径（与 gateway service 的**如实差异**）：Electron 壳里用 userData/data
+  //   （resolveRuntimePaths 的 legacyDataDir 口径，与 electron/main.ts 传的同一份）；
+  //   纯 Node（vite dev 的 SSR 场景）用进程 cwd 缺省。与 service 侧的 runtime-paths 缺省
+  //   可能不同目录 ⇒ 各自独立成账（不强凑同一文件；台账只追加、seed 幂等，双账不互斥）。
+  // seed = 当前快照里早已终态（done / cancelled）的 missions —— 旧档终态回填，幂等。
+  // 台账引用提成局部量：下面 cliChat 段建 task-service 时透传**同一份**（服务侧登记口吃显式
+  //   注入优先 —— 双通道指同一份实现，不是第二份账本）。
+  let localSettlementLedger: MissionSettlementLedgerPort | null = null;
+  if (!remote) {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires, @typescript-eslint/no-require-imports
+    const lazy = (id: string): unknown => require(id);
+    const nodePath = lazy('path') as typeof import('path');
+    const { resolveRuntimePaths } = lazy('../services/runtime-paths') as typeof import('../services/runtime-paths');
+    const factory = lazy('../services/persistence/mission-settlement-ledger-node') as typeof import('../services/persistence/mission-settlement-ledger-node');
+    // Electron 壳：userData/data 是既有业务数据目录（electron/main.ts 的同一份口径）；
+    //   该目录存在与否在 main 进程已判过，这里照 resolveRuntimePaths 的缺省 legacy 口径
+    //   把 cwd 下的 stratix-data 传进去 —— 存在则沿用旧档，不存在回落平台缺省。
+    const legacyElectronDataDir = nodePath.resolve(process.cwd(), 'stratix-data');
+    const runtimePaths = resolveRuntimePaths(process.env, process.cwd(), legacyElectronDataDir);
+    localSettlementLedger = factory.createNodeMissionSettlementLedger({
+      dataDir: runtimePaths.dataDir,
+      seed: (worldStore.getState().missions ?? [])
+        .filter((mission) => mission.phase === 'done' || mission.phase === 'cancelled')
+        .map((mission) => ({
+          missionId: mission.id,
+          phase: mission.phase === 'cancelled' ? 'cancelled' : ('done' as const),
+        })),
+    });
+    setMissionSettlementLedger(localSettlementLedger);
+  }
   const runtime = createCoreRuntime({
     store: worldStore,
     character: characterManager,
@@ -2503,6 +2544,11 @@ async function boot(): Promise<void> {
       getState: () => worldStore.getState(),
       createTransport: createIpcChatTransportFactory(cliChat),
       taskManager,
+      // 编组收尾台账（@since task_1797635914111_1 R2）：本地组合根已在上面创建并登记了
+      //   Node 落盘实现 —— 这里把**同一份引用**透传给服务（服务只登记，不造第二份；
+      //   与 gateway 侧 `deps.missionSettlementLedger ?? 缺省节点实现` 的缺省口径等价，
+      //   显式透传可省掉登记处的缺省兜底疑问）。给了才传（cliChat 缺席 ⇒ 不建服务）。
+      ...(localSettlementLedger ? { missionSettlementLedger: localSettlementLedger } : {}),
       // 通道病自动改道「真换道」（@since task_1797474456779_50）：派单 / 取活入口扫到
       //   「待复核且等改道」的编组时，用它把编组拉回 running（既有 reopen 路径）并留审计检查点。
       //   写权仍只有 mission manager 一处（服务不自改编组账）；窄口 = 两个方法。

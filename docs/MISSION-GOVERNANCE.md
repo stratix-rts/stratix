@@ -583,7 +583,7 @@ manager（`cancelMission`）自带落痕或 HUD 改走带审计的工具，本�
 | 门裁决 | `src/core/mission/machine.ts` 裁决版 | 名册外 child 补问台账读口；台账第三参注入（单测/嵌入显式给），缺省问登记处；两处都没有 ⇒ 行为与此前逐字一致 |
 | 记账 | `src/core/mission/manager.ts` commit() | 终态迁移**落地这一拍**上报（done / cancelled）；写口在 setState 外调用（归并函数保持纯函数）；写失败不挡命令（旁路留痕，最坏后果 = fail closed，不会假放行） |
 | 落盘 | `src/app/services/persistence/mission-settlement-ledger-node.ts` | `<dataDir>/mission-settlements.jsonl` 只追加；启动全量读回内存视图，读口 O(1)；坏行逐行丢弃（尾行半行补闭合重试 —— 进程被硬杀留下的没写完的行不是坏行）；写失败留 `lastWriteError` 不抛 |
-| 组合根 | Node 侧创建方（gateway `task-execution.ts` 后续接线） | 调 `createNodeMissionSettlementLedger({ dataDir, seed })` 创建账本（`missionSettlementSeed` 在工厂吃：快照里早已终态的任务按「先创建先记」回填，幂等：已有的键不重复追加），再经 `deps.missionSettlementLedger` 注给 createTaskService 登记 |
+| 组合根 | `src/stratix-gateway/service/task-execution.ts`（service 生产，@since task_1797635914111_1）、`src/app/main/main-entry.ts`（本地直连壳，`!remote` 分支） | `deps.missionSettlementLedger ?? createNodeMissionSettlementLedger({ dataDir, seed })`（gateway 侧照 continuationStore 同款缺省接线；seed = 当前快照里早已终态的 missions，幂等回填，已有的键不重复追加），再经 `deps.missionSettlementLedger` 注给 createTaskService 登记 |
 | 登记 | `src/app/services/task-service.ts` | `deps.missionSettlementLedger` 给了才 `setMissionSettlementLedger`（渲染侧 / 单测不给 ⇒ 不登记）。**why 端口注入不吞 dataDir**：task-service 进渲染 bundle（main-entry 引它），node 落盘实现带 fs/path 静态 import —— 服务内创建会把 fs 连坐进渲染产物（client-import-graph 守卫钉死），创建上移组合根，服务只登记 |
 
 **生产拓扑口径**：service 进程是台账唯一写者（与 world-snapshot.json 同一口径）；
@@ -595,4 +595,6 @@ dropSettledMissions 挤出路径：放行 / 挡门点名 / 在办不越名册 / 
 `src/core/mission/__tests__/mission-settlement-ruling.test.ts`（裁决纯函数四象限 + 读口抛错
 fail closed）、`src/app/__tests__/persistence/mission-settlement-ledger-node.test.ts`
 （落盘 / 重启 / 坏行 / 写失败不抛 / 回填幂等）、`src/app/__tests__/task-service-settlement-wiring.test.ts`
-（组合根接线：端口登记 / seed 回填是工厂职责 / 不注入端口行为不变）。
+（组合根接线：端口登记 / seed 回填是工厂职责 / 不注入端口行为不变）、
+`src/stratix-gateway/service/__tests__/task-execution-settlement-wiring.test.ts`
+（R2 生产接线守卫：组合根缺省即节点实现 + 落盘产物在位 / seed 回填 + 重启幂等 / 显式注入优先）。
