@@ -17,6 +17,9 @@
  *   禁止事项：
  *     1. 不改 src/ —— 本脚本只读被测树；
  *     2. 不自行改判 PLAN 归属 —— PLAN 与现实冲突的条目只记录，不改判；
+ *        唯一例外是 owner 裁决（G3，task_1797695801906_4）：服务端运行时闭包跨到
+ *        World 归属文件的 5 个 src/app/services 文件族改判 server（详见
+ *        OWNER_ADJUDICATION 与 reports/design/split-m2/build-face.md §3.4）。
  *     3. 不写时间戳等易变字段 —— manifest.json 必须两次生成逐字节一致。
  *
  *   自断言（任一不成立即非零退出并报出）：
@@ -252,12 +255,14 @@ const SPOT_CHECKS = [
   { path: 'src/app/main/main-entry.ts', expected: 'stratix-world', plan: 'PLAN 归属盘点：src/app/main 归属 World' },
   { path: 'src/app/fx/pixelfx.d.ts', expected: 'stratix-world', plan: 'PLAN 归属盘点：src/app/fx 归属 World' },
   { path: 'src/app/services/remote-store/remote-store.ts', expected: 'stratix-world', plan: 'PLAN 阶段 1：src/app/services 中迁移 remote-store/**' },
-  { path: 'src/app/services/persistence/character-record.ts', expected: 'stratix-world', plan: 'PLAN 阶段 1：本地回退 renderer persistence 适配迁 World' },
+  { path: 'src/app/services/persistence/character-record.ts', expected: 'server', plan: 'G3 owner 裁决（build-face §3.4）：服务端闭包跨到该文件，改判 server（PLAN 仍写 World，差异只记录）' },
   { path: 'src/app/services/task-service.ts', expected: 'server', plan: 'PLAN 阶段 1：src/app/services/** 默认留 server' },
   { path: 'src/stratix-gateway/mcp/tools/task.ts', expected: 'server', plan: 'PLAN 归属盘点：src/stratix-gateway 留守 server' },
   { path: 'src/core/task/manager.ts', expected: 'server', plan: 'PLAN 归属盘点：src/core runtime/store/managers 留 server' },
   { path: 'src/agent-platform/providers/registry.ts', expected: 'server', plan: 'PLAN 归属盘点：src/agent-platform server 留守' },
   { path: 'src/core/types.ts', expected: 'contracts', plan: 'PLAN 归属盘点：src/core 契约发包，types.ts 等纯契约进 @stratix/contracts' },
+  { path: 'src/app/services/backend-preferences.ts', expected: 'server', plan: 'G3 owner 裁决（build-face §3.4）：服务端闭包跨到该文件，改判 server（PLAN 仍写 World，差异只记录）' },
+  { path: 'src/world/objects/replay-priority.ts', expected: 'contracts', plan: 'G2 下沉（task_1797695801906_4）：本体已迁 @stratix/contracts，原路径是兼容 shim' },
 ];
 
 
@@ -341,6 +346,8 @@ const RULE_TEXT = {
   W5: 'PLAN 阶段 1：src/app/services 迁移 session-history/**',
   T1: 'PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）',
   S1: 'PLAN 归属盘点：留守 server',
+  S2: 'G3 owner 裁决（task_1797695801906_4）：服务端闭包跨 World 的文件族改判 server',
+  S3: 'M2 拆仓 shim：指向 @stratix/contracts 公开入口的兼容再导出，归属 contracts',
 };
 
 const CONTRACT_SOURCE_SET = new Set(PLAN_CONTRACT_SOURCE_FILES.map((f) => f.path));
@@ -348,7 +355,33 @@ const CONTRACT_ARCHITECTURE_SET = new Set(PLAN_CONTRACT_ARCHITECTURE_FILES);
 const WORLD_SERVICE_SET = new Set(PLAN_WORLD_SERVICE_FILES.map((n) => 'src/app/services/' + n));
 const WORLD_PERSISTENCE_SET = new Set(PLAN_WORLD_PERSISTENCE_FILES.map((n) => 'src/app/services/persistence/' + n));
 
+/**
+ * G3 owner 裁决（build-face.md §3.4）：PLAN 阶段 1 把这 5 个文件判 World，但服务端
+ * 入口闭包（dist/stratix-gateway/index.js 静态 require）实际跨到它们 —— 按原归属拆仓
+ * 会导致 server 仓 MODULE_NOT_FOUND。owner 裁决改判 server；PLAN 与现实的差异只在
+ * 报告里记录，不改 PLAN。改判优先于 W2/W3 规则。
+ */
+const OWNER_ADJUDICATED_SERVER = new Set([
+  'src/app/services/backend-preferences.ts',
+  'src/app/services/backend-preferences-client.ts',
+  'src/app/services/persistence/character-record.ts',
+  'src/app/services/persistence/task-record.ts',
+  'src/app/services/task-report.ts',
+  'src/app/services/team-request-parser.ts',
+]);
+
+/**
+ * G2 下沉（同单）：两个纯契约文件迁入 packages/contracts/src/ 后，src/ 原路径只留
+ * 「export * from '@stratix/contracts'」兼容 shim —— shim 本身归属 contracts。
+ */
+const CONTRACT_SHIM_FILES = new Set([
+  'src/world/appearance/building-composer-version.ts',
+  'src/world/objects/replay-priority.ts',
+]);
+
 function classifyNonTest(relFilePath) {
+  if (CONTRACT_SHIM_FILES.has(relFilePath)) return { ownership: 'contracts', rule: 'S3' };
+  if (OWNER_ADJUDICATED_SERVER.has(relFilePath)) return { ownership: 'server', rule: 'S2' };
   if (SHARED_SYMBOL_HOSTS.has(relFilePath)) return { ownership: 'contracts', rule: 'C1' };
   if (CONTRACT_SOURCE_SET.has(relFilePath)) return { ownership: 'contracts', rule: 'C2' };
   if (CONTRACT_ARCHITECTURE_SET.has(relFilePath)) return { ownership: 'contracts', rule: 'C3' };
@@ -395,6 +428,10 @@ function wholeDirWorldRule(relFilePath) {
   return null;
 }
 
+/** 下沉 shim 的单测随 shim 归 contracts（否则 W1 整目录规则会把它带走）。 */
+const contractShimRule = (relFilePath) =>
+  CONTRACT_SHIM_FILES.has(relFilePath) ? 'S3' : null;
+
 function classifyAll(srcFiles) {
   const base = new Map();
   for (const file of srcFiles) {
@@ -405,6 +442,11 @@ function classifyAll(srcFiles) {
     const explicit = explicitContractRule(file);
     if (explicit) {
       entries.set(file, { ownership: 'contracts', rule: explicit, subject: null });
+      continue;
+    }
+    const shim = contractShimRule(file);
+    if (shim) {
+      entries.set(file, { ownership: 'contracts', rule: shim, subject: null });
       continue;
     }
     const wholeDir = wholeDirWorldRule(file);

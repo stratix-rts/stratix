@@ -13,6 +13,10 @@ export * from './core/bus';
 // ---- HUD↔World 同步协议（原 gateway world-sync/protocol.ts） ----
 export * from './world-sync/protocol';
 
+// ---- 回放优先级与建筑合成器版本号（原 src/world/{objects,appearance}/*.ts；G2 下沉，task_1797695801906_4） ----
+export * from './world/replay-priority';
+export * from './world/building-composer-version';
+
 // ---- REST DTO / 服务接口契约（原 src/app/services/*.ts 契约层） ----
 export * from './rest-dto/task-result';
 export * from './rest-dto/eval-optimize';
