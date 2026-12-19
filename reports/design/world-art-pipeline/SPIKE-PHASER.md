@@ -100,7 +100,11 @@ e18aec8448d973d4332d33fa3e44e53c  adapters/phaser/SpriteStack.js
 
 - 上游文件 md5 `86fb2b9b1165dd9c4575e8caf1935f98`；进仓文件因加头 md5 不同（`e18aec84…`），**但分隔线以下正文与上游字节一致（`cmp` exit 0）**。
 - 进仓文件共 313 行，其中 1–39 行为本单补的通知头（含 MIT License 全文与「Copyright (c) 2026 Daniel White」），40–313 行为上游原文。
-- 上游 `adapters/phaser/SpriteStack.d.ts` **未**复制进仓（写范围只允许 `adapters/phaser/SpriteStack.js` 单文件）⇒ 类型面在 `src/world/scenes/spike/spike-scene.ts` 内本地声明，见 §3.1。
+- 上游 `adapters/phaser/SpriteStack.d.ts` 原先**未**复制进仓（当时写范围只允许 `adapters/phaser/SpriteStack.js` 单文件）⇒ 类型面在 `src/world/scenes/spike/spike-scene.ts` 内本地声明，见 §3.1。
+  **【R2 更新 @since task_1797682357633_20 / mission_1797682319498_35】**：上游 `.d.ts` **已随迁进仓**
+  （`adapters/phaser/SpriteStack.d.ts`，与 vendor 副本 `spike/vendor/ply2d/package/adapters/phaser/SpriteStack.d.ts`
+  逐字一致，md5 `a38d912e8c6565bd783e88d40d4961b1`）⇒ 本地重复声明与 `@ts-expect-error` 压制指令一并删除，
+  类型面改为**只认随迁的这一份**（app 面 / tests 面两侧同源）。
 
 ---
 
@@ -202,7 +206,7 @@ e18aec8448d973d4332d33fa3e44e53c  adapters/phaser/SpriteStack.js
 | **outline** | 适配器**无 outline 选项**（上游 `SpriteStackOptions` 只有 `yaw/z/squash/spacing/spread/shadow/shadowColor/shadowAlpha/shadowOffset/heightShade/autoSpin`），而 core 的 `applyOutlines` 是 core 内部阶段、适配器没有对应面 | 见 §3.2：**结论是无描边可接受**（不需要补 outline 面）。 |
 | **pitch（俯角）** | 适配器只有 `yaw`（层片自转）+ `squash`（父容器 Y 压缩），**没有 core 的 `pitch`** ⇒ 适配器**无法**复现 §三十七 的 45° dimetric 实投影 | 见 §3.5 的条件项。 |
 | **投影一致性** | ply2d 的 strip 是**自上而下的水平层片堆**（每帧 = w×l 的俯视切片），core 的 `createSpriteStack` 走 `drawVolumeInverse` 实体投影 ⇒ **两者不是同一个投影** | A/B 因此把「描边」设计成 core 自身的 `outline ON vs OFF` 受控对比（唯一变量），而不是拿 core 出图去冒充 adapter 出图。见 §3.2。 |
-| **类型面** | 上游 `.d.ts` 未进仓（写范围限制） | `src/world/scenes/spike/spike-scene.ts` 内本地声明 `PhaserImageLike` / `PhaserContainerLike` / `PhaserSceneLike` / `SpriteStackLike` / `SpriteStackCtor`，值导入处加 `// @ts-expect-error`，再 `as unknown as SpriteStackCtor` 单点收窄。 |
+| **类型面** | 上游 `.d.ts` **已进仓**（R2 @since task_1797682357633_20：随迁 `adapters/phaser/SpriteStack.d.ts`，与 vendor 副本逐字一致；此前是「未进仓（写范围限制）」） | `src/world/scenes/spike/spike-scene.ts` **直接用随迁的声明**：`import { SpriteStack, type PhaserImageLike / PhaserContainerLike / PhaserSceneLike } from '../../../../adapters/phaser/SpriteStack'`，`SpriteStackLike` = 上游声明类别名。**不再有本地重复声明、不再有 `@ts-expect-error` 压制指令**（R2 前：本地声明五件套 + 值导入处压制指令 ⇒ app 面缺声明需要它、tests 面能从 `.js` 推断导致它失效，两面分裂）。 |
 
 ---
 
