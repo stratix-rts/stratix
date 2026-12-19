@@ -1,5 +1,7 @@
 /**
- * 单测：流水线纯模型（core/task/pipeline.ts，task_051）。
+ * 单测：流水线纯模型（@stratix/task-engine 的 pipeline.ts，task_051）。
+ * @since task-engine-extract-s2：自 src/core/__tests__/task-pipeline.test.ts 迁入包内
+ *   （断言逐字未动；import 改包内相对路径，角色夹具不再依赖上层契约类型）。
  *
  * 驱动说明：纯函数零 IO，直调断言即可（bus / store / manager 都不碰 —— core 零 IO 铁律的
  * 测试面：本文件 import 不出现 bus/store 就是合规证明）。截断边界用 PREV_OUTPUT_MAX 驱动，
@@ -7,23 +9,23 @@
  */
 
 import {
-  PREV_OUTPUT_MAX,
   PREV_OUTPUT_TRUNCATION_NOTE,
   renderPipelineStepPrompt,
   resolvePipelineStepCharacter,
   truncatePrevOutput,
   validatePipelineIssue,
   validatePipelineSpec,
-} from '../task';
+} from '../src/pipeline';
 import {
   MAX_PIPELINE_ISSUE_LEN,
   MAX_PIPELINE_NAME_LEN,
   MAX_PIPELINE_STEPS,
   MAX_PIPELINE_TEMPLATE_LEN,
-  type CharacterView,
-} from '../types';
+  PREV_OUTPUT_MAX,
+} from '../src/types';
 
-const characters: CharacterView[] = [
+// 角色档案夹具（只用到 id 与 agentKind 两个字段 —— 包内按结构化形状承接，不依赖上层契约类型）。
+const characters = [
   { id: 'ch-1', name: '实现者', persona: '', level: 1, experience: 0, agentKind: 'claude-code', skinId: null, externalSessionId: null },
   { id: 'ch-2', name: '评审员', persona: '', level: 1, experience: 0, agentKind: 'kimi', skinId: null, externalSessionId: null },
   { id: 'ch-3', name: '另一实现者', persona: '', level: 1, experience: 0, agentKind: 'claude-code', skinId: null, externalSessionId: null },

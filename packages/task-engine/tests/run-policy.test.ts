@@ -16,9 +16,9 @@ import {
   deriveRunToolPolicy,
   isRunEndingStatus,
   isRunPathAllowed,
-} from '../run-policy';
-import { matchesPathPrefix } from '../../pipeline/gate-table';
-import type { TaskDeliveryContract } from '../../types';
+} from '../src/run-policy';
+import { matchesPathPrefix } from '../src/delivery-gates';
+import type { TaskDeliveryContract } from '../src/types';
 
 /** 一份最小合同（allowedPaths / verificationCommands 必填非空 —— 派单门已钉死的形状）。 */
 function contract(patch: Partial<TaskDeliveryContract> = {}): TaskDeliveryContract {

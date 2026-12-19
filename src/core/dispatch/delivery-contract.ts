@@ -1,3 +1,5 @@
+import { DEFAULT_WIRING_SCOPE_PATHS } from '@stratix/task-engine';
+
 import type { TaskDeliveryContract } from '../types';
 
 export type TaskDeliveryPathField = 'allowedPaths' | 'forbiddenPaths';
@@ -47,18 +49,12 @@ export function findTaskDeliveryPathViolation(
  *
  * 收窄口径：**精确文件**，不是目录 —— 目录级缺省会把整片源码面变成默认可写，
  * 那不是「补上接线常客」，是撤掉写范围门禁的一半。
+ *
+ * @since task-engine-extract-s2：**值**下沉到任务域包 @stratix/task-engine
+ *   （packages/task-engine/src/wiring-scope.ts）—— 派单面（MCP assign/pull）与交付面
+ *   （G2 审计）必须用同一份清单；本文件改为原样再导出，取值逐字不变。
  */
-export const DEFAULT_WIRING_SCOPE_PATHS: readonly string[] = [
-  'src/app/main/main-entry.ts',            // 渲染进程组合根
-  'src/electron/main.ts',                 // Electron 组合根
-  'src/stratix-gateway/index.ts',         // 网关组合根
-  'src/stratix-gateway/service/boot.ts',  // 服务启动接线
-  'src/stratix-gateway/service/task-execution.ts', // 任务执行接线
-  'src/stratix-gateway/mcp/registry.ts',  // MCP 工具注册
-  'src/stratix-gateway/mcp/copilot.ts',   // 副驾工具白名单
-  'src/stratix-gateway/mcp/types.ts',     // MCP 端口类型
-  'src/stratix-gateway/mcp/tools/atlas.ts', // 副驾工具实现
-];
+export { DEFAULT_WIRING_SCOPE_PATHS } from '@stratix/task-engine';
 
 /**
  * 一条写范围条目归一后的路径前缀（与合同归一同一把尺：`dir/**` 折成 `dir`）。

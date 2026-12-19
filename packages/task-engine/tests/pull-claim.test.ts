@@ -1,12 +1,13 @@
 /**
- * 单测：拉取式任务的认领裁决（core/task/claim.ts，SAC A1）—— 纯函数，不起 store、不碰总线。
+ * 单测：拉取式任务的认领裁决（@stratix/task-engine 的 pull-claim.ts，SAC A1）—— 纯函数，不起 store、不碰总线。
+ * @since task-engine-extract-s2：自 src/core/task/__tests__/claim.test.ts 迁入包内
+ *   （断言逐字未动；import 改包内相对路径）。
  * 覆盖：候选排序 / 写范围前缀重叠 / 三道过滤（依赖未满足、前缀重叠、软预留各一例，SPEC 验收点名）/
  *   selectPullCandidates 的票面提示优先 / 标题推导 / 副本口径。
  */
 
 import {
   isInFlightTask,
-  isPullTask,
   pullCandidateContextOf,
   pullCandidateExclusion,
   pullTaskTitle,
@@ -14,10 +15,9 @@ import {
   rankPullTasks,
   selectPullCandidates,
   type PullCandidateContext,
-} from '../claim';
-import { DEFAULT_WIRING_SCOPE_PATHS } from '../../dispatch/delivery-contract';
-import { createQueuedTask } from '../machine';
-import type { WakeTicketHold } from '../wake-ticket';
+} from '../src/pull-claim';
+import { isPullTask } from '../src/pull-task';
+import { createQueuedTask } from '../src/task-machine';
 import {
   DEFAULT_INSTANCE_ID,
   PULL_TASK_UNASSIGNED_CHARACTER_ID,
@@ -25,7 +25,9 @@ import {
   type MissionView,
   type TaskDeliveryContract,
   type TaskStatus,
-} from '../../types';
+} from '../src/types';
+import type { WakeTicketHold } from '../src/wake-ticket';
+import { DEFAULT_WIRING_SCOPE_PATHS } from '../src/wiring-scope';
 
 const NOW = 5_000_000;
 

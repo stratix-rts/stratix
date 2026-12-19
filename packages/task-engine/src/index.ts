@@ -25,3 +25,20 @@ export * from './task-failure-text';
 export * from './steer-prompt';
 // @since task-engine-extract-s2：plan-first 人设的判定面（core/character/persona.ts 原样迁入）。
 export * from './persona-plan-first';
+// @since task-engine-extract-s2：副本归属口径（core/project/entity-scope.ts 原样迁入）。
+//   why 显式点名导出（而不是 export *）：scopeOf 由 mission-machine 再导出同一份声明，
+//   两处都进索引会变成「同名两处来源」，这里只点名导出其余三个。
+export { inInstanceScope, filterInstanceScope, mergeScopedTrim } from './entity-scope';
+export type { InstanceScopedEntity } from './entity-scope';
+// @since task-engine-extract-s2：唤醒票台（core/task/wake-ticket.ts 原样迁入）。
+export * from './wake-ticket';
+// @since task-engine-extract-s2：run 工具面推导与票台（core/task/run-policy.ts 原样迁入）。
+export * from './run-policy';
+// @since task-engine-extract-s2：拉取式任务的认领裁决（core/task/claim.ts 原样迁入）。
+export * from './pull-claim';
+// @since task-engine-extract-s2：多 agent 流水线的纯模型（core/task/pipeline.ts 原样迁入）。
+export * from './pipeline';
+// @since task-engine-extract-s2：派单守门的纯判定件（core/task/manager.ts 原样迁入）。
+export * from './task-guard';
+// @since task-engine-extract-s2：组合根接线缺省写域白名单（core/dispatch/delivery-contract.ts 原样迁入）。
+export * from './wiring-scope';

@@ -213,7 +213,14 @@ export function supplementTaskAllowedPaths(
   };
 }
 
-function matchesPathPrefix(candidate: string, prefix: string): boolean {
+/**
+ * 路径前缀判定（段前缀包含或精确相等）—— 写范围审计与 run 工具面判定共用的**一把尺**。
+ *
+ * @since task-engine-extract-s2：自 core/pipeline/gate-table.ts 原样迁入并对外导出 ——
+ *   此前本文件内私有一份、core 侧另有一份，两处同源不同处；现在包内是唯一出处，
+ *   core 侧（core/pipeline/gate-table.ts）改为再导出本函数，语义逐字不变。
+ */
+export function matchesPathPrefix(candidate: string, prefix: string): boolean {
   return candidate === prefix || candidate.startsWith(`${prefix}/`);
 }
 

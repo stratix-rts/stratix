@@ -13,6 +13,59 @@ export const DEFAULT_MISSION_WIP_LIMIT = 2;
 export const MAX_TASK_SUMMARY_LEN = 2_000;
 export const MAX_TASK_PLAN_LEN = 8_000;
 /**
+ * @since v3.16 一条派发给角色的任务指令长度上限（**码点**，不是 UTF-16 code unit）。
+ *
+ * **单位：码点（Unicode code point），不是 UTF-16 code unit**（@since task_272）。
+ * why 写死在这里：core 的 assignTask 守门、MCP 工具的入参校验（countCodePoints）、
+ *   schema 的 maxLength 三处判的是同一个上限 —— 三处必须用同一把尺子。
+ *   按 UTF-16 单元判时，一个星平面字符（emoji 等）占 2 个单元 ⇒ 19999 个 emoji 在工具侧
+ *   （按码点）放行、在 core（按单元）拒收，同一批输入两侧结论相反（task_267_02 R2 观察）。
+ *
+ * @since task-engine-extract-s2：原定义在 @stratix/contracts（packages/contracts/src/core/types.ts）——
+ *   本单把**值**下沉到任务域包（实现随之迁入包内），contracts 侧改为原样再导出，
+ *   消费方 import 路径与取值逐字不变。
+ */
+export const MAX_TASK_PROMPT_LEN = 20_000;
+/**
+ * @since v3.27（task_051）{{prev_output}} 的截断上限（码点）。截断规则：**保头截尾** ——
+ *   保留前 PREV_OUTPUT_MAX 码点，尾部替换为一行注明（文本在 pipeline.ts，属实现而非契约）。
+ *   why 4000：MAX_TASK_PROMPT_LEN 是 20k，模板 + 议题 + 4k 前序输出后仍有充足裕量。
+ *
+ * @since task-engine-extract-s2：原定义在 @stratix/contracts —— 值下沉到任务域包，
+ *   contracts 侧改为原样再导出（取值逐字不变）。
+ */
+export const PREV_OUTPUT_MAX = 4_000;
+
+/**
+ * @since v3.27（task_051）流水线站数上限（广播/落库体积必须有界；预设 2-3 站，自定义两站）。
+ *
+ * @since task-engine-extract-s2：原定义在 @stratix/contracts —— 值下沉到任务域包。
+ */
+export const MAX_PIPELINE_STEPS = 6;
+
+/**
+ * @since v3.27（task_051）流水线名长度上限（码点）。
+ *
+ * @since task-engine-extract-s2：原定义在 @stratix/contracts —— 值下沉到任务域包。
+ */
+export const MAX_PIPELINE_NAME_LEN = 64;
+
+/**
+ * @since v3.27（task_051）单站模板长度上限（码点）。渲染产物 = 模板 + 议题 + 截断后的
+ *   前序输出（≤ PREV_OUTPUT_MAX + 注明行），三段和必须稳在 MAX_TASK_PROMPT_LEN 之内 ——
+ *   8k 模板是留了双倍裕量的硬闸（超限在 validatePipelineSpec 被拒，不静默截断模板）。
+ *
+ * @since task-engine-extract-s2：原定义在 @stratix/contracts —— 值下沉到任务域包。
+ */
+export const MAX_PIPELINE_TEMPLATE_LEN = 8_000;
+
+/**
+ * @since v3.27（task_051）原始议题（{{task}} 的源文本）长度上限（码点）。
+ *
+ * @since task-engine-extract-s2：原定义在 @stratix/contracts —— 值下沉到任务域包。
+ */
+export const MAX_PIPELINE_ISSUE_LEN = 2_000;
+/**
  * @since v3.25（task_049）计划挂起标记。plan-first 人设的任务 prompt 尾部指示 agent
  * 「先输出执行计划并以单独一行 PLAN_WAIT 结束」；app 层 task-service 在流结束后检测
  * 输出中**独占一行的**该标记（trim 相等）判定挂起，hud 任务输出面板显示时剥离该协议行。

@@ -45,7 +45,17 @@
  *   assignTask 带 `source: 'pull'` = 入队分支（发 task.enqueued，不进角色队列的泵）；
  *   claimTask = 原子认领（重读 + 重算 + 写认领记录 + 同步落库，全在一次 setState 里）；
  *   renewTaskLease / expireTaskLease = 租约续租与过期（app 层 task-service 的心跳与巡检调）。
+ * @since task-engine-extract-s2：本模块是任务域的**写入面 / 组合根**（绑 core/store、
+ *   core/bus、Notice 投影与 id 生成）⇒ 整体**留在主仓**；其中不碰 store / 总线的**纯判定件**
+ *   （码点长度口径、幂等命中查找）已下沉到 @stratix/task-engine（task-guard.ts）。
+ *   未迁项与原因见 reports/ops/task-engine-extract-s2.md（syncUnitWorkingStatus 的目标类型
+ *   UnitView 声明在上层契约包 @stratix/contracts ⇒ 反向依赖即环，故留在本层）。
  */
+
+// @since task-engine-extract-s2：码点长度口径与幂等命中查找是**不碰 store / 总线**的纯判定件，
+//   已随任务域纯逻辑下沉到 @stratix/task-engine（packages/task-engine/src/task-guard.ts）；
+//   本模块只留装配面（写 store、发事件、上报 Notice）。
+import { codePointLength, findTaskByIdempotencyKey } from '@stratix/task-engine';
 
 import { emitWorldEvent } from '../bus';
 import type { CommandRejectionPort } from '../command-rejection';
@@ -387,7 +397,7 @@ class Manager implements TaskManager {
     // 幂等先于其它守门：重复提交是在取首次回执，不是重新校验并执行一遍。
     // 直接返回且不发 task.queued，执行环因此不会再次启动同一任务。
     if (input.idempotencyKey !== undefined) {
-      const existing = (state.tasks ?? []).find((task) => task.idempotencyKey === input.idempotencyKey);
+      const existing = findTaskByIdempotencyKey(state.tasks ?? [], input.idempotencyKey);
       if (existing) return existing;
     }
     // @since SAC A1：拉取式入队在幂等守门之后分岔 —— 不找承接人、发 task.enqueued（泵不认领）。
@@ -911,14 +921,9 @@ class Manager implements TaskManager {
 
 /**
  * 码点长度（不是 UTF-16 code unit）—— 与 MCP 侧 args.ts 的 countCodePoints 同一把尺子。
- * why 自己写一份而不跨层 import：core 不依赖 gateway（分层：gateway → core），
- *   两处各留一个 3 行纯函数，比引入反向依赖便宜。
- * why 必须按码点：星平面字符（emoji 等）一个占 2 个 UTF-16 单元 —— 按单元判长度时
- *   同一批 prompt 在 core 与工具侧结论相反（task_267_02 R2 观察）。
+ * @since task-engine-extract-s2：实现已下沉到 @stratix/task-engine
+ *   （packages/task-engine/src/task-guard.ts）—— 本文件只 import，不再私留一份。
  */
-function codePointLength(text: string): number {
-  return Array.from(text).length;
-}
 
 /** 摘要的首行（Notice 里放整段摘要会刷屏；全文在状态与库里，不在通知里）。 */
 function firstLine(text: string): string {
