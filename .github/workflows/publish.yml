@@ -1,9 +1,13 @@
-# 文件职责：npm publish 发布流水线（npm 发包准备单，task_1797662286872_1）。
+# 文件职责：npm publish 发布流水线（npm 发包准备单，task_1797662286872_1；
+# task_1797678922719_3 起对齐公开包 `stratix` —— pack 走 `pack-server.mjs --public`）。
 #
-# 触发：push tag v*。pack / 校验一定跑；publish 仅在 secrets.NPM_TOKEN 已配置时执行
+# 触发：push tag v*。pack / 校验 / dry-run 一定跑；publish 仅在 secrets.NPM_TOKEN 已配置时执行
 # （未配置则只产出 artifact，不上传 npm —— 供 fork / 干跑复用同一流水线）。
 # 已知坑规避：secrets 上下文不能直接用于 step 的 if 判空，先在 job 级 env 落
 # PUBLISH_TOKEN_SET，再以 env.* 判断。
+# 双包边界：发布对象是公开包 `stratix`（pack-server.mjs --public 产出，非 private，
+# MIT / repository / engines 齐备）；内部包 `@stratix/service`（缺省模式产物）不发布，
+# 由 smoke-server-pack.mjs 的内部包烟测单独把关。
 name: publish
 
 on:
@@ -29,7 +33,7 @@ jobs:
           registry-url: https://registry.npmjs.org/
           cache: npm
 
-      - name: 确认 tag 与 package.json version 一致
+      - name: 确认 tag 与包 version 一致
         run: |
           TAG_VERSION="${GITHUB_REF_NAME#v}"
           PKG_VERSION="$(node -p "require('./package.json').version")"
@@ -41,24 +45,36 @@ jobs:
       - name: 安装依赖（prepare 钩子会跑 ts-node 生成 agent 模板 JSON）
         run: npm ci
 
-      - name: 构建 backend 产物
+      - name: 构建服务端产物
         run: npm run build:backend
 
-      - name: 打包 tarball
-        run: npm pack --pack-destination dist/_pack
+      - name: 打包公开包 tarball（pack-server.mjs --public → 包名 stratix）
+        run: node scripts/repo-split/pack-server.mjs --public --out-dir dist/_pack
 
-      - name: tarball 核对（必含/禁含/执行位/package.json 字段）
-        run: node scripts/npm-publish-verify.mjs --tarball dist/_pack/stratix-0.1.0.tgz
+      - name: 定位 tarball（包名 stratix，版本取根 package.json）
+        run: |
+          TARBALL="$(ls dist/_pack/stratix-*.tgz | head -n 1)"
+          if [ ! -f "$TARBALL" ]; then
+            echo "::error::pack-server.mjs --public 未产出 dist/_pack/stratix-*.tgz"
+            exit 1
+          fi
+          echo "TARBALL=$TARBALL" >> "$GITHUB_ENV"
+
+      - name: tarball 核对（必含/禁含/执行位/公开包 package.json 字段）
+        run: node scripts/npm-publish-verify.mjs --tarball "$TARBALL"
+
+      - name: 发布 dry-run（同参核对公开包名 stratix，不触网写库）
+        run: npm publish "$TARBALL" --provenance --dry-run
 
       - name: 上传构建产物（无论是否 publish 都留存）
         uses: actions/upload-artifact@v4
         with:
           name: stratix-tarball-${{ github.ref_name }}
-          path: dist/_pack/stratix-0.1.0.tgz
+          path: ${{ env.TARBALL }}
           if-no-files-found: error
 
       - name: 发布到 npm（仅当 NPM_TOKEN 已配置）
         if: env.PUBLISH_TOKEN_SET == 'true'
-        run: npm publish dist/_pack/stratix-0.1.0.tgz --provenance
+        run: npm publish "$TARBALL" --provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

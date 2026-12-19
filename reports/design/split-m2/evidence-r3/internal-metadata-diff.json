@@ -1,0 +1,12 @@
+{
+  "packageJsonByteIdentical": true,
+  "tarballFileListIdentical": true,
+  "tarballEntryCount": 1124,
+  "packManifestIdenticalExceptNewModeField": true,
+  "internalName": "@stratix/service",
+  "bin": {
+    "stratix-service": "bin/stratix-service.js"
+  },
+  "private": true,
+  "version": "0.1.0"
+}

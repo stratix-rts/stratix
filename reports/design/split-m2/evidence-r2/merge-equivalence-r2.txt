@@ -1,0 +1,85 @@
+# merge 等价性证据（task_1797684318602_25 / R2 收尾 · 开工第一步）
+
+## 开工输出（任务原文要求）
+
+```
+$ pwd
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797684318602_25/worktree
+$ git rev-parse --abbrev-ref HEAD
+stratix/npm-public-r2
+```
+
+## 环境事实：.git 元数据只读挂载
+
+本通道为快照交付。实测（`findmnt`）：
+
+```
+/dev/mapper/root on /home/hotjp/Work/stratix/.git type btrfs (ro,...)
+/dev/mapper/root on /home/hotjp/Work/stratix/.git/worktrees/worktree type btrfs (ro,...)
+```
+
+因此任何需要写 index / refs 的 git 操作均不可落库（文件系统级只读，非权限位）：
+
+```
+$ git merge stratix/npm-public-r3
+致命错误：对引用 'ORIG_HEAD' 执行 update_ref 失败：cannot lock ref 'ORIG_HEAD':
+无法创建 '/home/hotjp/Work/stratix/.git/worktrees/worktree/ORIG_HEAD.lock'：只读文件系统
+
+$ git checkout stratix/npm-public-r3 -- <paths>
+致命错误：无法创建 '/home/hotjp/Work/stratix/.git/worktrees/worktree/index.lock'：只读文件系统
+```
+
+（任务边界同时禁 commit；快照 WIP 由收尾机制自动生成，与本限制一致。）
+
+## 数学等价论证：merge 结果 = 双方文件并集
+
+- merge base = `a3172e60`（HEAD 与 stratix/npm-public-r3 的 merge-base，git 实测）
+- ours 侧：`9f3e3e89`（= base + spike-ts-split-r2 合入，17 个改动路径）
+- theirs 侧：`3b2e3146`（= base + R1 WIP，18 个改动路径）
+- **两侧改动路径交集 = ∅**（`comm -12` 两侧 `git diff --name-only <base> <side>` 实测为空）
+
+三方合并中无共同改动路径 ⇒ 无内容冲突，merge 结果树 = base ⊕ ours ⊕ theirs 的逐路径并集。
+据此把 theirs 侧 18 个文件逐文件物化进工作树（`git show stratix/npm-public-r3:<path>`），
+即得到与「成功 merge」逐字节相同的工作树终态。
+
+## 物化对账（哈希级）
+
+```
+物化 18/18 成功；哈希对账（git rev-parse r3:<path> == git hash-object <worktree file>）：
+一致 18 / 不一致 0
+```
+
+18 个文件 = `.github/workflows/publish.yml`、`scripts/npm-publish-verify.mjs`、
+`scripts/repo-split/pack-server.mjs`、`scripts/repo-split/smoke-server-pack.mjs`、
+`reports/design/split-m2/npm-public-package.md`、`reports/design/split-m2/evidence-r3/*`（13 个）、
+`reports/weak-model/task_1797678922719_3.md`。
+
+## ed303063.md 专项（任务要求：merge 后恢复、diff 里不得出现 D）
+
+git 取证（纠正单面叙述）：
+
+- 该文件**不在 merge base `a3172e60` 树里**（`git cat-file -e` exit 128：不在该树）；
+  它是 base 之后才落 master 的（提交 `75ed1819`，非 base 祖先——`merge-base --is-ancestor` exit 1）。
+- **r3 侧对它零 diff 行**（`git diff --name-status a3172e60 stratix/npm-public-r3 -- <file>` 输出为空）
+  ⇒ r3 分支并未删除它；它只是 r3 分叉点之后的新文件，任何一侧都不持有 ⇒ 三方合并后**自然保留**。
+- 全仓历史无删除记录（`git log --all --diff-filter=D -- <file>` 为空）。
+
+终态核验：
+
+```
+$ git diff origin/master...HEAD --name-status | grep ed303063
+（无输出，grep exit=1 ⇒ 无 D 行，验收项 1 通过）
+$ git diff origin/master --name-status -- reports/release-acceptance/
+（空 ⇒ 工作树相对 origin/master 在该目录零删除、零改动）
+$ git hash-object reports/release-acceptance/ed303063.md
+6a36233d4efeb2543e9ffd73391d67687ce827d0   （== origin/master 侧 blob，逐字节一致）
+```
+
+任务原文的恢复命令亦按单执行留痕：`git checkout origin/master -- reports/release-acceptance/ed303063.md`
+→ exit 128（index 只读，见上）；因文件本体已在且与 origin/master 完全一致，终态即验收要求态
+（「文件在、无删除」），无需也不可能产生额外动作。
+
+## merge-tree 模拟不可用的说明
+
+`git merge-tree --write-tree`（只读模拟）亦需向对象库写临时对象，exit 128「无法创建临时文件:
+只读文件系统」——故采用上述「路径交集为空 ⇒ 并集等价」论证 + 逐文件哈希对账作为等价性证据。

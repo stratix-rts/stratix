@@ -1,0 +1,57 @@
+[smoke/public] 步骤1：隔离真装 npm i -g --prefix /tmp/r3-final/smoke-public/global
+[beat] smoke/public install START 20:08:04
+[beat] smoke/public install END 20:08:31
+[smoke/public] 步骤2：stratix doctor（隔离全局安装面）
+[smoke/public] 步骤3：stratix start（PORT=17863 WS_PORT=17864 DATA_DIR=/tmp/r3-final/smoke-public/data）
+{
+  "tarball": "/tmp/r3-final/public/stratix-0.1.0.tgz",
+  "workDir": "/tmp/r3-final/smoke-public",
+  "port": 17863,
+  "wsPort": 17864,
+  "dataDir": "/tmp/r3-final/smoke-public/data",
+  "mode": "public",
+  "steps": [
+    {
+      "step": "install",
+      "command": "npm i -g --prefix /tmp/r3-final/smoke-public/global <tarball>",
+      "exitCode": 0,
+      "tail": "added 177 packages in 26s"
+    },
+    {
+      "step": "doctor",
+      "exitCode": 0,
+      "summary": "18 checks passed; 0 problem(s).",
+      "stdout": "✓ Node.js: v23.11.1\n✓ npm: 10.9.2\n✓ Required file: package.json\n✓ Required file: index.html\n✓ Required file: dist/stratix-gateway/index.js\n✓ Dependency: express\n✓ Dependency: sql.js\n! Lockfile registry: packaged install: lockfile is not shipped in the tarball\n! Optional agent templates: none installed; the app works without them. See DEV.md for the optional vendor source.\n✓ Optional agent CLIs: claude, codex, opencode, kimi, openclaw\n✓ Optional Docker CLI: installed (doctor does not require a running daemon)\n✓ Port: 7523 is available\n✓ Port: 7524 is available\n✓ Port: 7525 is available\n✓ Port: 9222 is available\n✓ Data directory: /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797678922719_3/execution/data\n✓ Cache directory: /home/hotjp/.cache/stratix\n✓ Log directory: /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797678922719_3/execution/logs\n\n18 checks passed; 0 problem(s).",
+      "stderr": ""
+    },
+    {
+      "step": "serve",
+      "url": "http://127.0.0.1:17863/health",
+      "health": {
+        "status": 200,
+        "body": "{\"status\":\"ok\",\"timestamp\":1797682112966,\"mode\":\"standalone\",\"services\":{\"http\":\"running\",\"websocket\":\"running\",\"dataStore\":\"initialized\",\"sqlite\":\"initialized\"},\"commit\":\"a3172e60f507fe9fe66b6394fcb69dbe8891b113\",\"startedAt\":1797682112352,\"build\":{\"taskEngine\":{\"packageName\":\"@stratix/task-engine\","
+      },
+      "logTail": "[OpenClawConnectionStore] Started watching config file\nOpenClaw connection store initialized\n[ServerDeviceIdentity] Generated new identity: e1b2aa2e6833d18d1b78dea8b9f46572d2893ad2ddeaebfb607abf3a966cd411\nOpenClaw proxy manager initialized\n[world-sync] endpoint ready on /ws/world-sync\nStratix Gateway running on 127.0.0.1:17863 (standalone mode)\nWebSocket status sync running on port 17864\n[Gateway] Abandoned task requeuer started (every 5 min)\n[OrchestrationSync] Initializing orchestration sync... undefined\n[OrchestrationSync] Orchestration sync initialized undefined\n[Gateway] OrchestrationSync initialized\n[agent-detector] claude-code (T1) ✓ 已安装 · 2.1.353 · /home/hotjp/.local/share/mise/command-wrappers/bin/claude\n[agent-detector] codex (T1) ✓ 已安装 · 0.179.0 · /home/hotjp/.local/share/mise/command-wrappers/bin/codex\n[agent-detector] opencode (T1) ✓ 已安装 · 版本未知 · /home/hotjp/.local/share/mise/installs/opencode/latest/node_modules/.bin/opencode\n[2026-12-19T12:08:32.965Z] GET /health"
+    },
+    {
+      "step": "shutdown-sigint",
+      "exitInfo": {
+        "code": 0,
+        "signal": null
+      },
+      "exited": true,
+      "stillRunning": false,
+      "portListeners": 0,
+      "logTail": "[Gateway] Cleanup orchestration sync completed\n[Gateway] Destroy OpenClaw proxy manager completed\n[Gateway] Close OpenClaw websockets completed\n[Gateway] Close world-sync endpoint completed\n[Gateway] Close HTTP server completed\n[Gateway] Close status sync service completed\n[Gateway] Flush log noise summaries completed\n[Gateway] Shutdown completed successfully"
+    }
+  ],
+  "installedRoot": "/tmp/r3-final/smoke-public/global/lib/node_modules/stratix",
+  "binPath": "/tmp/r3-final/smoke-public/global/bin/stratix",
+  "binExecutable": true,
+  "publicSmokeVerdict": {
+    "install": true,
+    "doctorZeroProblems": true,
+    "health200": true,
+    "cleanSigintExit": true
+  }
+}

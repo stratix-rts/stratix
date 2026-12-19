@@ -1,0 +1,13 @@
+================================================================
+publish 步骤参数核对（workflow 与本机同一口径）
+================================================================
+tarball          : /tmp/r2b-pub/stratix-0.1.0.tgz（3392755 bytes, 1129 entries）
+真实 publish 命令: npm publish stratix-0.1.0.tgz --provenance
+dry-run 同参核对 : npm publish stratix-0.1.0.tgz --provenance --dry-run
+前置条件清单:
+  - secrets.NPM_TOKEN 已配置（automation token，包名 stratix）
+  - workflow permissions 含 id-token: write（--provenance 的 OIDC 要求）
+  - 触发形态 git tag v*（npm publish 不带 --tag，默认 latest）
+  - registry: https://registry.npmjs.org（setup-node registry-url 写入 runner .npmrc）
+
+[npm-publish-verify] 全部核对通过：必含 7 项 / 禁含规则 9 条 / bin 执行位 / package.json 字段

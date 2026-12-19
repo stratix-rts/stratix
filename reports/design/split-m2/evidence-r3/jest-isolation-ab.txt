@@ -1,0 +1,194 @@
+FAIL src/app/__tests__/sandbox-whitelist.test.ts (5.038 s)
+  只读收口 R2：共享白名单构造
+    ✓ 白名单 = 工作区 + 其下 node_modules + git 目录 + 执行目录 + /tmp + 包/工具缓存 (4 ms)
+    ✓ HOME 非白名单部分不在清单里；白名单缓存在清单里
+    ✓ 别的任务工作区与主检出都不在清单里（只读） (1 ms)
+    ✓ 不存在的路径不进白名单（bwrap 碰到不存在的 bind 源会整体起不来）
+    ✓ 拒写提示：说清白名单范围 + EROFS 口径 (1 ms)
+  只读收口 R2：任务工作区认领（fail closed）
+    ✓ cwd 落在任务根内 ⇒ 认得到工作区
+    ✓ cwd 是 owner dev 检出（不在任务根内）⇒ 认不到工作区（不给写权限） (1 ms)
+    ✓ 没有执行环境 ⇒ 认不到工作区
+  只读收口 R2：六通道共用同一份白名单
+    ✓ 六通道口径就是 claude-code / openclaw / kimi / minimax / codex / dsh (3 ms)
+    ✕ 六个通道的任务 spawn 拿到**逐字相同**的白名单（同一处构造函数） (76 ms)
+    ✓ 普通聊天（没有执行环境）不收紧
+    ✓ 沙箱开关关掉（STRATIX_SANDBOX_RO=0）⇒ 不收紧（与门禁/唤醒同一口径） (1 ms)
+  只读收口 R2：真 bwrap 行为（环境探测）
+    ✓ 写自己工作区成功；写别的任务工作区与主检出被拒（EROFS） (16 ms)
+    ✓ `git commit` 成功（工作区的 git 目录在白名单里） (82 ms)
+    ✕ HOME 非白名单只读；白名单里的缓存可写 (13 ms)
+
+  ● 只读收口 R2：六通道共用同一份白名单 › 六个通道的任务 spawn 拿到**逐字相同**的白名单（同一处构造函数）
+
+    expect(received).toHaveLength(expected)
+
+    Expected length: 1
+    Received length: 0
+    Received array:  []
+
+      289 |
+      290 |       expect(events.length).toBeGreaterThan(0);
+    > 291 |       expect(capture.options).toHaveLength(1);
+          |                               ^
+      292 |       const sandbox = capture.options[0]?.sandbox;
+      293 |       expect(sandbox).toBeDefined();
+      294 |       perChannel.push([...(sandbox?.writableDirs ?? [])]);
+
+      at Object.<anonymous> (src/app/__tests__/sandbox-whitelist.test.ts:291:31)
+
+  ● 只读收口 R2：真 bwrap 行为（环境探测） › HOME 非白名单只读；白名单里的缓存可写
+
+    expect(received).toContain(expected) // indexOf
+
+    Expected substring: "cache_rc=0"
+    Received string:    "home_rc=1
+    cache_rc=1
+    "
+
+      488 |       if (fs.existsSync(npmCache)) {
+      489 |         // 白名单缓存 ⇒ 可写。
+    > 490 |         expect(result.stdout).toContain('cache_rc=0');
+          |                               ^
+      491 |         expect(fs.existsSync(cacheProbe)).toBe(true);
+      492 |       }
+      493 |     } finally {
+
+      at Object.<anonymous> (src/app/__tests__/sandbox-whitelist.test.ts:490:31)
+
+
+<--- Last few GCs --->
+
+[44:0x292e4000]    10279 ms: Mark-Compact 1019.8 (1027.6) -> 1018.8 (1027.8) MB, pooled: 0 MB, 233.02 / 0.00 ms  (average mu = 0.191, current mu = 0.024) allocation failure; scavenge might not succeed
+[44:0x292e4000]    10588 ms: Mark-Compact 1021.0 (1028.1) -> 1019.3 (1032.6) MB, pooled: 0 MB, 300.82 / 0.00 ms  (average mu = 0.104, current mu = 0.028) allocation failure; scavenge might not succeed
+
+
+<--- JS stacktrace --->
+
+FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory
+----- Native stack trace -----
+
+ 1: 0xe98a91 node::OOMErrorHandler(char const*, v8::OOMDetails const&) [/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node]
+FAIL src/architecture/__tests__/architecture-laws.test.ts
+  ● Test suite failed to run
+
+    A jest worker process (pid=44) was terminated by another process: signal=SIGTERM, exitCode=null. Operating system logs may contain more information on why this occurred.
+
+      at ChildProcessWorker._onExit (../../../../stratix-autopilot/node_modules/jest-runner/node_modules/jest-worker/build/workers/ChildProcessWorker.js:370:23)
+
+FAIL tests/asset-pipeline/vite-watch-ignores.test.ts
+  vite watcher 排除大素材与上游缓存（task_213 R3）
+    ✕ 排除规则真的进了 vite 配置（不是只写在文档里） (2 ms)
+    ✕ 大素材 / 上游定义 / 上游缓存：**一个监听目录都不许有**
+    ✕ 代码目录仍在监听（不许把 HMR 一起关掉）
+    ✕ watcher 没有报错（ENOSPC 这类错误必须为零）
+    ✕ inotify watch 数是「几千」量级，不是「几十万」量级
+    ✕ publicDir / base / 代理**没被动过**（本单只授权改 watch 排除）
+
+  ● vite watcher 排除大素材与上游缓存（task_213 R3） › 排除规则真的进了 vite 配置（不是只写在文档里）
+
+    vite watch 探针退出码 1：
+    [vite-watch-probe] 失败：Error: EROFS: read-only file system, rmdir '/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797678922719_3/worktree/node_modules/.vite/deps'
+
+    20:06:51 [vite] (client) Re-optimizing dependencies because vite config has changed
+
+      61 |
+      62 |     if (result.status !== 0) {
+    > 63 |       throw new Error(
+         |             ^
+      64 |         `vite watch 探针退出码 ${result.status}：\n${rawStderr}\n${rawStdout.slice(-4000)}`,
+      65 |       );
+      66 |     }
+
+      at Object.<anonymous> (tests/asset-pipeline/vite-watch-ignores.test.ts:63:13)
+
+  ● vite watcher 排除大素材与上游缓存（task_213 R3） › 大素材 / 上游定义 / 上游缓存：**一个监听目录都不许有**
+
+    vite watch 探针退出码 1：
+    [vite-watch-probe] 失败：Error: EROFS: read-only file system, rmdir '/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797678922719_3/worktree/node_modules/.vite/deps'
+
+    20:06:51 [vite] (client) Re-optimizing dependencies because vite config has changed
+
+      61 |
+      62 |     if (result.status !== 0) {
+    > 63 |       throw new Error(
+         |             ^
+      64 |         `vite watch 探针退出码 ${result.status}：\n${rawStderr}\n${rawStdout.slice(-4000)}`,
+      65 |       );
+      66 |     }
+
+      at Object.<anonymous> (tests/asset-pipeline/vite-watch-ignores.test.ts:63:13)
+
+  ● vite watcher 排除大素材与上游缓存（task_213 R3） › 代码目录仍在监听（不许把 HMR 一起关掉）
+
+    vite watch 探针退出码 1：
+    [vite-watch-probe] 失败：Error: EROFS: read-only file system, rmdir '/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797678922719_3/worktree/node_modules/.vite/deps'
+
+    20:06:51 [vite] (client) Re-optimizing dependencies because vite config has changed
+
+      61 |
+      62 |     if (result.status !== 0) {
+    > 63 |       throw new Error(
+         |             ^
+      64 |         `vite watch 探针退出码 ${result.status}：\n${rawStderr}\n${rawStdout.slice(-4000)}`,
+      65 |       );
+      66 |     }
+
+      at Object.<anonymous> (tests/asset-pipeline/vite-watch-ignores.test.ts:63:13)
+
+  ● vite watcher 排除大素材与上游缓存（task_213 R3） › watcher 没有报错（ENOSPC 这类错误必须为零）
+
+    vite watch 探针退出码 1：
+    [vite-watch-probe] 失败：Error: EROFS: read-only file system, rmdir '/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797678922719_3/worktree/node_modules/.vite/deps'
+
+    20:06:51 [vite] (client) Re-optimizing dependencies because vite config has changed
+
+      61 |
+      62 |     if (result.status !== 0) {
+    > 63 |       throw new Error(
+         |             ^
+      64 |         `vite watch 探针退出码 ${result.status}：\n${rawStderr}\n${rawStdout.slice(-4000)}`,
+      65 |       );
+      66 |     }
+
+      at Object.<anonymous> (tests/asset-pipeline/vite-watch-ignores.test.ts:63:13)
+
+  ● vite watcher 排除大素材与上游缓存（task_213 R3） › inotify watch 数是「几千」量级，不是「几十万」量级
+
+    vite watch 探针退出码 1：
+    [vite-watch-probe] 失败：Error: EROFS: read-only file system, rmdir '/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797678922719_3/worktree/node_modules/.vite/deps'
+
+    20:06:51 [vite] (client) Re-optimizing dependencies because vite config has changed
+
+      61 |
+      62 |     if (result.status !== 0) {
+    > 63 |       throw new Error(
+         |             ^
+      64 |         `vite watch 探针退出码 ${result.status}：\n${rawStderr}\n${rawStdout.slice(-4000)}`,
+      65 |       );
+      66 |     }
+
+      at Object.<anonymous> (tests/asset-pipeline/vite-watch-ignores.test.ts:63:13)
+
+  ● vite watcher 排除大素材与上游缓存（task_213 R3） › publicDir / base / 代理**没被动过**（本单只授权改 watch 排除）
+
+    vite watch 探针退出码 1：
+    [vite-watch-probe] 失败：Error: EROFS: read-only file system, rmdir '/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797678922719_3/worktree/node_modules/.vite/deps'
+
+    20:06:51 [vite] (client) Re-optimizing dependencies because vite config has changed
+
+      61 |
+      62 |     if (result.status !== 0) {
+    > 63 |       throw new Error(
+         |             ^
+      64 |         `vite watch 探针退出码 ${result.status}：\n${rawStderr}\n${rawStdout.slice(-4000)}`,
+      65 |       );
+      66 |     }
+
+      at Object.<anonymous> (tests/asset-pipeline/vite-watch-ignores.test.ts:63:13)
+
+Test Suites: 3 failed, 3 total
+Tests:       8 failed, 13 passed, 21 total
+Snapshots:   0 total
+Time:        15.219 s
+Ran all test suites matching /src\/architecture\/__tests__\/architecture-laws.test.ts|tests\/asset-pipeline\/vite-watch-ignores.test.ts|src\/app\/__tests__\/sandbox-whitelist.test.ts/i.
