@@ -88,3 +88,10 @@
 - **mission_90（LRA 链下线，P1）已 confirm**（running 相位、0 任务），SPEC 与合同就绪（tmp/specs/mission-90-lra-removal.md；allowed-path 含 agent 面+index.ts+package.json 仅限失主依赖），派单因 dsh 缺口暂挂；dsh-fix 合并+实例重启后派试锋。
 - **重复单清理**：mission_1797697564850_13 与 mission_1797697567109_16 同 brief 同 pin、创建时间差 2.26s（双击误建），前者已 cancel 移除并释放单位。
 - **04:32 后队列**（kinds=[claude-code,minimax] 熔断解）：①dsh-fix（mission_1797708716575_2，CC 拾薪/执矩）②试墨探针 mission_1797695419516_1 直派（预期 spawn_failed ⇒ 验编组不连坐 ⇒ checkpoint 留痕 ⇒ withdraw）③_84（观澜，先真机复核 mcode ABI 现状）；dsh-fix 合并+重启后 _90 派试锋；_16（idle 误杀）排 dsh-fix 之后；G1（衡宇）与 dsh-fix 文件域不交叉可并行。
+
+## 补记⑬（2026-12-20 05:45，父会话直记：R2 闭环 + 实例 22cc465d + dsh 车道真机复活 + 熔断探针纪律定版）
+- **R2 闭环（dsh 探测双通道）**：R1 task_1797712743974_1 交付本体合格但合同漏列 src/app/services/cli-transport/adapters/dsh.ts 被 write_scope_violation 连坐（**父方冤案，非 worker 越界**——「常量迁叶子+adapter 转发导出」模式必需双端文件，教训已入册：写合同前先预判 worker 真实改动面）。R2 mission_1797713884137_13（负暄，cherry-pick 1c4ef292 零冲突复验）一次通过 completed；父门禁 tsc 0 错+四门禁 55 过+全量 jest 14832 过 0 失败；**merge 22cc465d 已进 origin/master**；千问一次通过率口径：R1 不计 worker 失败。
+- **实例重启（§5.1）**：stratix-autopilot.service → 22cc465d（dist 为 05:23 新构建；start:verified 自检全绿：task-engine 指纹一致、python 自测绿；7724 恢复，工具齐全）。
+- **dsh 车道真机复活（§5.1 真机验证）**：新立 mission_1797716470146_1（P3 发版验收）→ 试锋 task_1797716476135_1 **一次通过 completed**：assign 预检认装 mise shim（旧探针在此直接拒派 agent_not_installed）、spawn 成功、验证 exit 0、报告 92 行证据（DSH_LOCAL_PROBE_BINARY='dsh' 双通道保序「先本地后包」，npm 通道 --no-install 不谎报版本）；mission 已关单 done。mission_1797708716575_2 全瘫缺口至此产品级闭环。
+- **熔断探针纪律定版（mission_10 实证补充）**：05:07:56 与 05:37:47 两次试派均发生在 cooldownUntil 过期后（+2min/+1.9min），结果都是整窗重开 1800s——**过期后首派=真实上游探针，失败则整窗重开**；「窗口内重试必踩空」与「过期后可试但失败重开」两条并存。现行纪律：每窗口只发一针（批次4 脚本 06:07:24 单发探针：G1 试水→连派 LRA/执矩、P3/试墨、mission_10 confirm+派拾薪），失败即停等下窗；mission_1797712759344_10（拒绝不改变窗口/稳定查询）SPEC 就绪随批次4 出场。
+- **批次3 死亡记录**：05:07:56 G1 试水失败即停（B3#1 后未刷新窗口——脚本纪律生效）。
