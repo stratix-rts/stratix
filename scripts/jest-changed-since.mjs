@@ -105,7 +105,7 @@ export function buildGateRoots() {
 function localTimestamp(d = new Date()) {
   const p = (n, w = 2) => String(n).padStart(w, '0');
   return (
-    `${d.getFullYear()}${p(d.getMonth() + 1)}$${p(d.getDate())}` +
+    `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}` +
     `-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
   );
 }
