@@ -47,6 +47,13 @@
 - 最终树 aad1b030 全量 jest：**14814 过 / 20 skip / 1 flaky**（idle-silence-budget 时序红，单跑 3×3 全绿，属既有 timing-flake 家族；两套沙箱红已清零）。双面 typecheck 0 错。
 - rate_limited 截断发生在 23:33（拾薪 / 衡宇两条 CC 车道同时）；额度恢复后如需返修再派。
 
-## 本轮在途
-## 本轮在途
-- task_1797692444591_47（mission_70 沙箱测试解耦，拾薪，跑中 23:00 起）；task_1797691693486_44（mission_21 spawn_failed 不连坐，衡宇，跑中 22:54 起）。pending：mission_1797693098495_84（minimax 两腿统一）、mission_1797682462766_42（known-red 基线，设计先行）、mission_1797686912057_59（derived allowed-path）。
+## ⑨ task_1797695493050_1（发版验收 b6fa01d3，试锋·dsh，mission_1797695478103_5 → done）
+- 第七轮发版换版后（服务实跑 commit b6fa01d3，/health 核实）的真机核验：双面 typecheck 退出码 0/0；沙箱双桩 jest 19 过 / 1 挂 / 1 skip。
+- 唯一挂例（sandbox-whitelist 真 bwrap 探测段「HOME 非白名单只读；白名单缓存可写」）归因**沙箱套沙箱 EROFS**：dsh 车道本身在只读沙箱里，内层 bwrap 写洞落在外层就不可写的源上（touch ~/.npm 直接 EROFS）；纯构造断言 12/12 全绿，宿主机口径 21/21。非回归、非发版阻断，按纪律未改断言未 skip。
+- 零代码改动，两份报告（reports/ops/release-b6fa01d3-verify.md + reports/weak-model/task_1797695493050_1.md）。父验降档抽查：diff 仅两报告、快照交付 patch 与报告互证。合并 bad015bb 已推 origin。
+- **预检拦截留证（write_scope 合同缺口第 5 起）**：排队派 _78 时，WIP 预检拒收「工作区压着上一单未合并交付文件且与本单合同相交」——同车道串行排队场景被误判为碰撞（实际交付会先合并清场）。归 mission_1797686912057_59 整改范围：预检应只看**本单合同外交叉**且**不会在开工前清场**的 WIP，或提供「排队到车道空闲再派」的语义。
+
+## 本轮在途（rev374 时点）
+- task_1797695801906_4（_78 拆仓 G2+G3，试锋·dsh，跑中）；task_1797695811544_6（_93 npm 0.1.2 修复包，试锋·dsh，排队 _78 之后）。
+- mission_1797695419516_1（试墨 minimax 探针）等 claude-code 熔断（约 04:32 解）后派靶子单验证 _44 的 hold 语义。
+- pending：_84 minimax 两腿统一、_42 known-red 基线（设计先行）、_59 derived allowed-path（含本轮第 5 起）、_81/_87/_90 P1。
