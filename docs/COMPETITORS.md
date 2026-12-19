@@ -373,3 +373,46 @@ Codex 和 Antigravity 是内置 provider；DSH 未列为内置，但 [ACP provid
 - OpenBot 截图的具体 `US$74.21`、Orca 截图的三个成员名、AgentHub 的唯一所指仍未验证。
 - Ensemble 的官方演示图不能作为真实大规模运行成功率证据。
 - 本文对 Stratix 的“已有/要补”按 [MISSION-GOVERNANCE.md](MISSION-GOVERNANCE.md)等仓库记录区分；设计方案不写成已上线功能。
+
+## 追加调研（2026-12-19）：herdr —— 定位最接近、量级最大的竞品
+
+> 触发：owner 发现（2026-12-19）。调研：GitHub 检索 + 主仓 README/官网文档结构核读，未实测安装。
+> 证据等级：**已核实**（README、官网 herdr.dev、仓库、生态仓库均可公开核验）；端到端未实测。
+
+### 产品身份
+
+**herdr**（[herdrdev/herdr](https://github.com/herdrdev/herdr)）★55,879 · Rust · Apache-2.0 · [herdr.dev](https://herdr.dev)（有[简体中文 README](https://github.com/herdrdev/herdr/blob/main/README.zh-CN.md)）。口号：**"the runtime your coding agents live on"**——coding agent 的终端运行时。Homebrew + curl 一键装 + Windows beta，单 Rust 二进制、无 Electron。
+
+### 它做什么（README 已核实能力）
+
+- **detach 不停活**：关客户端/断 SSH 后台 server 继续跑，重启后恢复布局与受支持的 agent 会话
+- **多机一窗**：本地 + SSH 机器聚合一份 agent list，独立重连
+- **状态三态**：每 pane 标 working / blocked / idle——"never hunt for the stuck one"，agent 停下要人时明确告诉你
+- **agent-native**：agent 经 CLI + socket API 驱动 herdr：可 spawn pane、互发 prompt、**等对方真 blocked 才继续**
+- **不包装不替换**：claude code / codex / cursor / opencode / grok 照跑，herdr 只拥有它们的终端
+- tmux 键位与鼠标双一等、插件市场
+
+### 生态（成熟度信号）
+
+herdr-app 桌面端 ★4.2k · herdr-core ★1.3k；第三方：reviewr（终端审 diff 回评 ★1.1k）、herdr-annotate（★844）、herdrm（macOS 控制台 ★796）、herdr-remote（菜单栏/手机/Telegram 驱动 ★461）、shepherdr（跨机器多 agent ★1.2k）。主仓 push 停在 12-05，生态仓 12-16~19 仍日更。
+
+### 与 Stratix 的关系：层不同，伞有重叠
+
+| 维度 | herdr（终端运行时层） | Stratix（编排层） |
+|---|---|---|
+| 管的对象 | pane / 终端会话 | mission / 任务 / 交付 |
+| 统一状态 | ✅ agent list + 三态标注 | ✅ 看板（重叠面） |
+| agent 驱动 agent | ✅ socket API 互发 prompt（轻量端重叠） | ✅ 指挥官编排 + 派单语义 |
+| 任务拆解/角色派单/LRA 认领锁 | ❌ | ✅ |
+| 隔离 worktree / 写范围合同 / 交付门禁 | ❌ | ✅ |
+| 跨模型池调度 / 审批门 / 执行回收治理 | ❌ | ✅ |
+| 跨机器 / 移动驱动 | ✅ | 部分（飞书 DM 承担） |
+
+**威胁评估**：对推广叙事 L1「统一接入/可见性」层威胁**高**（55k 星信用 + 一键安装 + 中文文档，会把「统一看住所有 agent」的伞先撑走）；L2「指挥官编排」威胁**中**（有 agent 互发 primitives，无 mission/派单/验收语义）。herdr 的 blocked 检测证明「失联必达/状态保真」是这一类的桌面级基本功——我们刚立的失联必达单（mission_1797644469925_20）价值被竞品反向确认。
+
+### 对 Stratix 的动作建议
+
+1. **防杠口径立刻加一行**（README/落地页/评估稿 §2.4）：「herdr 是终端运行时，管 pane 与会话；Stratix 是编排服务，管任务与验收——层级不同，可叠加使用（Stratix 派出的任务跑在 herdr 的 pane 里）」。
+2. 两个 README PR（#219/#220）**合并前**补「vs herdr」两行——55k 星产品必然会被用户拿来问。
+3. 推广时序不变；L1 层物料措辞避免与 herdr 正面撞词（少用「统一看住」，多用「派活-验收-回收」语义）。
+4. 第 6 期需求监测把 herdr 纳入常规跟踪（发版/生态动向）。
