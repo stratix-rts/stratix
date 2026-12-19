@@ -2,6 +2,11 @@
 
 任务：task_1797683196328_22（task-engine 抽离 S2） · 分支 `stratix/task-engine-s2` · 日期 2026-12-19
 
+> **R2 返修补记见 §11**（任务 task_1797688368822_36 · 分支 `stratix/task-engine-s2-r2`）：
+> R1 实改完整、语义正确，但被 write_scope_violation 误杀 ⇒ R2 从 `origin/master` 起新分支
+> **cherry-pick `8fa50561`** 后复验，四个原判越界文件（contracts/types / delivery-contract /
+> gate-table / entity-scope）本次在合同内。
+
 ## 0. 开工证据（实际工作目录与分支）
 
 ```
@@ -399,3 +404,207 @@ $ grep -rnE "from '(\.\./){2,}|src/core|/src/" packages/task-engine/src/ | grep 
 3. 全量 jest 用仓内自带门禁脚本 `node scripts/jest-full-logged.mjs`（默认给 worker 加
    `--max-old-space-size=4096`）：否则 worker 堆打满会报成「suite failed to run / SIGTERM」，
    **红在哪个套件是随机的**（机器负载问题，不是回归）。
+
+---
+
+## 11. R2 返修（cherry-pick 复验）· task_1797688368822_36
+
+> 任务：task_1797688368822_36 · 分支 `stratix/task-engine-s2-r2` · 日期 2026-12-19
+> 背景：R1（task_1797683196328_22）实改完整、语义正确，但被 `write_scope_violation` 误杀 ——
+> SPEC 要求的「契约值下沉 → 原样再导出 shim + 消费方改 import」所涉文件不在当时的 allowed-path。
+> 实改全部保留在 R1 分支 `stratix/task-engine-s2`（tip `8fa50561`），未上 master。
+> R2 口径：**从 `origin/master` 起新分支 + cherry-pick + 双门禁补验**，cherry-pick 内容之外零改动；
+> 四个原判越界文件（`packages/contracts/src/core/types.ts`、`src/core/dispatch/delivery-contract.ts`、
+> `src/core/pipeline/gate-table.ts`、`src/core/project/entity-scope.ts`）**本次在合同内**，
+> 仅允许再导出 shim / import 改写这类抽离伴随改动。
+
+### 11.0 开工证据（实际工作目录与分支）
+
+```
+$ pwd
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797688368822_36/worktree
+$ git rev-parse --abbrev-ref HEAD
+stratix/task-engine-s2-r2
+```
+
+开工时 HEAD = `96474baed58eb7426ed6605b5267422b023818a1`（= `origin/master`，
+`docs(stratix): R4 weak-model 台账父验收割补记`）。`git fetch origin` 后复核：
+`origin/master` 与本机 `master` 同为 `96474bae`（无落后）。全部改动只落在这个 worktree 里；
+**未 push、未开 PR、未 merge**，主检出未碰。
+
+### 11.1 落地方式：cherry-pick 与「逐字一致」自证
+
+```
+$ git cherry-pick 8fa50561
+[stratix/task-engine-s2-r2 3c73c97b] feat(stratix): task-engine 抽离 S2 —— 任务域纯逻辑入包（…）
+ 26 files changed, 1967 insertions(+), 1013 deletions(-)
+```
+
+**无冲突**（master 相对 R1 基点 `9f3e3e89` 的新增内容是 R4 team-wizard 一族，与本提交文件集不重叠）。
+补丁逐字一致自证（`git patch-id --stable`）：
+
+```
+$ git show 8fa50561 | git patch-id --stable
+f600613b55a404024586b66184014ac3eaf6c8b5 8fa50561f0634674a41fe7bd90db660e94d13e40
+$ git show 3c73c97b | git patch-id --stable
+f600613b55a404024586b66184014ac3eaf6c8b5 3c73c97b96305e19d8d13679763469c987a75371
+```
+
+⇒ 两条提交的补丁指纹**逐字相同**：R2 相对 R1 **零语义改动**，只有基点与父提交不同。
+`git diff --stat 96474bae..HEAD` = `26 files changed, 1967 insertions(+), 1013 deletions(-)`，
+与 R1 统计逐字一致。
+
+提交序列：`96474bae`（origin/master 基点）→ `3c73c97b`（cherry-pick 落地，**单提交、禁 amend**）；
+其后若再有提交，只会是本报告与 `reports/weak-model/task_1797688368822_36.md` **自身的补记**，
+以 `git log` 为准。
+
+### 11.2 双门禁补验（node 23.11.1，`env PATH="$(mise where node@23.11.1)/bin:$PATH"`）
+
+| 门禁 | 结果 | 关键输出 |
+|---|---|---|
+| `npm run -s typecheck` | ✅ 0 错 | exit=0，无 tsc 输出；**清缓存后**重跑 `WALL=12s`；`tsc --extendedDiagnostics`：`Files: 2372`、`Lines of TypeScript: 309260`（程序规模自证是全量，不是缓存命中） |
+| `npm run -s typecheck:tests` | ✅ 0 错 | exit=0，无 tsc 输出，`WALL=28s` |
+| `npx jest packages/task-engine --silent` | ✅ 全绿 | `Test Suites: 26 passed, 26 total` / `Tests: 443 passed, 443 total`，`Time: 8.653 s` |
+| eslint（改动文件，非测试文件） | ✅ 0 问题 | exit=0（列了 `__tests__/`/`tests/` 会被仓内 `ignorePatterns` 判死，故按验收口径剔除测试文件） |
+| 全量 jest | ⚠️ 974 过 / 1 既有红 | `Test Suites: 1 failed, 1 skipped, 974 passed, 975 of 976 total`；`Tests: 1 failed, 19 skipped, 14757 passed, 14777 total`；耗时 482.4 s（`node scripts/jest-full-logged.mjs`，cpu-lock 串行） |
+
+包内构建前置（typecheck 脚本自带 `build:task-engine`）：`packages/task-engine/dist` 清单
+`fingerprint=68d11abd…` / `files=28`，构建 exit=0。
+
+### 11.3 对外 API diff 为空（shim 导出逐字兼容）
+
+用 TypeScript 编译器 API 读导出符号表（名字 + 类型串），基线 = `git archive origin/master` 纯净快照，
+现态 = 本 worktree。脚本落仓外（`/tmp/s2r2-api/surface.cjs`，不入库）。
+
+**主转出面 `src/core/task/index.ts`**：
+
+```
+基线（origin/master 快照）：TOTAL 114
+现态（本单）：              TOTAL 114
+$ diff <(cut -f1 base) <(cut -f1 now)
+（名字集合完全一致）
+```
+
+类型串差异 12 行（6 对），**全部**是渲染层面，无一条是签名语义变化：
+
+| 差异类型 | 例 |
+|---|---|
+| `Pick<…>` 键序（集合相同） | `Pick<CharacterTask, "source" \| "status" \| …>` → `Pick<CharacterTask, "status" \| "source" \| …>` |
+| 可选参数渲染 | `(options?: RunPolicyRegistryOptions)` → `(options?: RunPolicyRegistryOptions \| undefined)` |
+
+**四个原判越界文件 + `manager.ts` 的导出面逐字零差异**（名字数与类型串均相同）：
+
+| 文件 | base | 现态 | 类型串差异行数 |
+|---|---|---|---|
+| `packages/contracts/src/core/types.ts` | TOTAL 175 | TOTAL 175 | 0 |
+| `src/core/dispatch/delivery-contract.ts` | TOTAL 5 | TOTAL 5 | 0 |
+| `src/core/pipeline/gate-table.ts` | TOTAL 26 | TOTAL 26 | 0 |
+| `src/core/project/entity-scope.ts` | TOTAL 5 | TOTAL 5 | 0 |
+| `src/core/task/manager.ts` | TOTAL 9 | TOTAL 9 | 0 |
+
+### 11.4 grep 自证：运行时**不依赖** LRA 进程 / CLI
+
+复跑 §9 的三组 grep（命令与输出原文）：
+
+```bash
+$ cd packages/task-engine
+$ grep -rnE "\blra\b|LRA|child_process|spawnSync|execFile|execSync" src/ tests/ \
+    | grep -vE "^[^:]+:[0-9]+: *(\*|//|/\*)"
+tests/claim-lock.test.ts:39:describe('认领锁判据（LRA 语义移植）', () => {
+tests/mission-machine.test.ts:168:  it('centralizes LRA completion aliases and cancelled dependency settlement', () => {
+
+$ grep -rnE "from 'node:fs'|from 'fs'|from 'node:child_process'|readFileSync|writeFileSync|existsSync|mkdirSync|process\.env" src/
+（无命中）
+
+$ grep -rnE "from '(\.\./){2,}|src/core|/src/" src/ | grep -v "\.js'"
+src/task-failure-text.ts:9: *   2. 改文案 —— 前缀与失败码是**契约**：`taskFailureCode`（packages/task-engine/src/result.ts）
+src/task-failure-text.ts:53: * why 是**前缀**而不是整句：`taskFailureCode`（packages/task-engine/src/result.ts）靠
+src/types.ts:24: * @since task-engine-extract-s2：原定义在 @stratix/contracts（packages/contracts/src/core/types.ts）——
+src/persona-plan-first.ts:14: * @since v3.25（task_049）原在 src/core/character/persona.ts。
+src/mission-machine.ts:168: * why 常量落在本文件而不是 result.ts：`packages/task-engine/src/result.ts` 是禁改区
+src/mission-machine.ts:622: * why 就地写死而不从 core 引：core 的 `CHARACTER_UNIT_ID_PREFIX`（src/core/character/unit-projection.ts）
+```
+
+⇒ LRA 命中只有**用例标题字符串**；fs / process.env 无命中；主仓路径命中**全是注释**。
+架构守卫 `src/architecture/__tests__/task-engine-boundary.test.ts` 在本轮全量跑里全绿。
+
+### 11.5 全量 jest 唯一那条红的定性（R2 复核：**同路径**对照，比 R1 的快照对照更强）
+
+`FAIL src/app/__tests__/minimax-sandbox-writable.test.ts`
+—— 「minimax 任务 spawn 拿到的白名单含 ~/.minimax」。
+
+**R1 用的是 `/tmp` 纯净快照对照；R2 发现那条对照会假绿**，必须同路径才可比：
+
+1. **`/tmp` 快照上该套件是绿的**（实测 `Tests: 6 passed, 6 total`）—— 但这不是"基线更绿"，
+   而是 **mise 在 `/tmp` 里直接失败**导致预检判不准后 fail-open 放行：
+
+   ```bash
+   $ cd /tmp/s2r2-base && mise exec node@26.14.0 -- node -e "require('<npx 缓存里的 better_sqlite3.node>')"
+   mise ERROR Read-only file system (os error 30)      ← 探测跑不起来 ⇒ unknown ⇒ 放行 ⇒ 假绿
+   $ cd <本 worktree> && mise exec node@26.14.0 -- node -e "require('<同一文件>')"
+   Error: The module '…/better_sqlite3.node' was compiled against a different Node.js version using
+   NODE_MODULE_VERSION 137. This version of Node.js requires NODE_MODULE_VERSION 147.
+   ```
+
+   同一条命令、同一个文件，**差别只在 cwd**（本 worktree 路径下 mise 只 WARN 并继续，探测真跑 ⇒ 撞上真失配）。
+
+2. **同路径对照（决定性证据）**：在本 worktree 原地 `git checkout 96474bae`（cherry-pick 之前），
+   跑同一条用例 ⇒ **同样红**，断言与行号逐字相同：
+
+   ```
+   Test Suites: 1 failed, 1 total
+   Tests:       1 failed, 5 passed, 6 total
+   ● … › minimax 任务 spawn 拿到的白名单含 ~/.minimax
+     expect(received).toBeDefined()  Received: undefined
+       190 | expect(writableDirs).toBeDefined();
+   ```
+
+   随后 `git checkout stratix/task-engine-s2-r2` 复原（HEAD 回到 `3c73c97b`，工作区干净）。
+
+3. **根因（仓外探针实测，事件原文）**：`cli-transport` 的「native 依赖预检」在**拉起前 fail-closed**：
+
+   ```
+   "message": "worker native 依赖 ABI 失配：better-sqlite3 的原生模块不能被本次运行用的 node 加载
+    ⇒ 已在拉起前拦截（不建工作区、不落产物、不静默重试）。…修复：cd /home/hotjp/.npm/_npx/8b417379897a03ba
+    && mise exec node@26.14.0 -- npm rebuild better-sqlite3"
+   "code": "spawn_failed"
+   ```
+
+   ⇒ 假工厂从未被调用（`capture.options` 为空数组）⇒ `capture.options[0]?.sandbox?.writableDirs` 为 `undefined`。
+   本机事实：npx 缓存里的 `better_sqlite3.node` 编于 `NODE_MODULE_VERSION 137`，minimax 通道的 runner node
+   是 `node@26.14.0`（`NODE_MODULE_VERSION 147`）⇒ 真 ABI 失配（与本单无关；本单未碰 `src/app/services/cli-transport/**`）。
+
+⇒ 记为**既有环境红**：不伪报全绿，也不甩锅「请自行排查」—— 根因、复现命令、同路径基线对照均已落档。
+
+### 11.6 写范围核对
+
+cherry-pick 内容之外**零改动**：`git status --porcelain` 干净（唯一例外是**不入库**的环境修复软链，见下）。
+改动文件集 = R1 的 26 个文件，四个原判越界文件本次在合同内。根 `package.json` / `package-lock.json` /
+`packages/*/package.json` / `vendor/**` **一字未改**；未新增依赖；未放宽断言、未 skip 用例。
+
+**与台账 allowed-path 的交叉核对**（`task-workspaces/registry.json` 里本任务的 `delivery.allowedPaths`）：
+本单的改动文件全部落在允许集内 —— `packages/task-engine`、`src/core/task`、
+`packages/contracts/src/core/types.ts`、`src/core/dispatch/delivery-contract.ts`、
+`src/core/pipeline/gate-table.ts`、`src/core/project/entity-scope.ts`、`reports/ops`、`reports/weak-model`；
+`forbiddenPaths`（`vendor`、`package.json`）**未碰**。
+
+**环境修复（不入库，`node_modules` 被 `.gitignore` 排除）**：本 worktree 的 `node_modules` 是**主检出的软链**
+⇒ `node_modules/@stratix/task-engine` 会解析到主检出的那份陈旧包（`packages/task-engine/src/` 无本单新增文件）。
+本轮在 worktree 内补齐指向**本 worktree 包**的软链：
+`src/node_modules/@stratix/{task-engine,contracts}`（工作区建立时已在）与
+`packages/contracts/node_modules/@stratix/{task-engine,contracts}`（本轮补建 —— contracts 源码反向 import
+本包，缺这组链会吃到主检出的陈旧包）。这些是环境修复，不是交付物；新工作区 `npm ci` 会自动建出等价链接。
+
+### 11.7 纪律声明
+
+- **未 push、未开 PR、未 merge、未写主检出**：全部改动只在本任务 worktree 的 `stratix/task-engine-s2-r2`
+  分支上；cherry-pick 落地为**单提交** `3c73c97b`，该提交**自始至终未被 amend**。
+- **如实披露一次 amend**：本节与 `reports/weak-model/task_1797688368822_36.md` 所在的「报告补记提交」
+  落地时，标题里被我写上了一个**并不存在的 mission 号**（派单只给了任务号；台账
+  `task-workspaces/registry.json` 里查无此 mission）。该提交**未 push**，故就地 amend 一次把标题
+  改正为只留任务号 —— 这是本单**唯一一次 amend**，且只发生在报告提交上（`3c73c97b` 未动）。
+- **cherry-pick 之外零改动**；未查看其他实验组答案。
+- **CPU 纪律**：typecheck / typecheck:tests / eslint / jest **串行**执行（未并行起 CPU 密集任务）。
+- **重命令前后打了心跳**（`[heartbeat] <时间戳> …`），全量 jest 单轮 482.4 s。
+- **术语**按 `docs/UBIQUITOUS-LANGUAGE.md`；**报告口径**：门禁数字均为实跑输出原文摘录，
+  未跑的不写成跑了，未绿的写成「红 + 根因 + 基线对照」。
