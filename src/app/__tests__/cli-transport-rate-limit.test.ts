@@ -35,6 +35,7 @@ import { RATE_LIMIT_EVIDENCE_MAX_CHARS } from '../services/cli-transport/transpo
 import {
   createRateLimitBreaker,
   createTaskService,
+  RATE_LIMIT_QUOTA_PROBE_MAX_OUTPUT_EVENTS,
   RATE_LIMIT_QUOTA_PROBE_PROMPT,
   RATE_LIMIT_QUOTA_PROBE_TIMEOUT_MS,
   type RateLimitBreakerOptions,
@@ -1898,7 +1899,7 @@ describe('task-service：上游恢复由小探针发现，而不是拿正式任�
       expect(harness.calls[1].prompt).toBe(RATE_LIMIT_QUOTA_PROBE_PROMPT);
       expect(harness.calls[1].options).toMatchObject({
         timeoutMs: RATE_LIMIT_QUOTA_PROBE_TIMEOUT_MS,
-        maxOutputEvents: 1,
+        maxOutputEvents: RATE_LIMIT_QUOTA_PROBE_MAX_OUTPUT_EVENTS,
         signal: expect.any(AbortSignal),
       });
       expect(harness.calls[1].options).not.toHaveProperty('cwd');
