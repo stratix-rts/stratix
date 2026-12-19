@@ -642,6 +642,50 @@ running/missing 进 incomplete、cancelled 进 cancelled_child_ids + superseded_
 字段（测试里经 store 注入模拟）。不违背既有条款：取消审计链照旧留痕（`cancelledChildIds`
 反而是给审计多开了一个显式读口）；收尾台账兜底只服务「名册外」，语义下沉后词表不变。
 
+## 聚合放行：decompose 父单读面落待复核（task_1797656063636_3）
+
+decompose 拆出的父单**名下没有任何角色任务**（收口任务挂的是子单各自的 mission id，
+不在父单上）—— 子单全部结算后，没有任何既有通路替父单搬家（角色任务完成回报挂在
+子单 id 上，父单永远等不到「名下任务都结算了」的信号），父单只能停在 running。
+本单把放行挂到**读面**（stratix_mission_status）：有人看板的这一刻，聚合门全绿的
+父单受控推进到 awaiting_review；复核后仍走显式 stratix_mission_complete 关单。
+
+**口径**（三句话）：
+
+1. **放行 ≠ 关单**：聚合门全绿（裁决版 `allowed=true`，cancelled 子单已按 R3 语义
+   结算单列）的无角色任务父单，从 running 受控推进到 **awaiting_review** ——
+   落点与角色任务完成回报的自动收尾相同（core `settleMission`，同一条相位机）；
+   done 仍只认显式 `stratix_mission_complete`，收口惯例的语义不改；
+2. **触发时机 = 读面、读快照之前**：`stratix_mission_status`（单条 / 列表同一路）
+   在读回执状态快照**之前**触发聚合放行，回执如实反映 awaiting_review 新相位 ——
+   与血统惰性重评（mission_1797347877314_48 · R3）同款纪律：读路径写相位是
+   显式声明的例外，工具描述里两个例外并列写明；
+3. **缺省缺席、判定同源、条数有顶**：宿主不挂窄口 ⇒ 整路缺席（读路径行为与此前
+   逐字不变）；判定吃 core 的裁决版 `evaluateParentMissionCompletionWithSettlementRuling`
+   （与 `completeMission` 落库前的守门同一函数 —— 读回与放行同源）；一次看板调用
+   最多放行 `MAX_AGGREGATE_SETTLES_PER_STATUS_CALL = 8` 条（其余留给下一次看板）。
+
+**接线（四处，各守一层）**：
+
+| 层 | 文件 | 职责 |
+| --- | --- | --- |
+| 端口类型 | `src/stratix-gateway/mcp/types.ts` | `MissionAggregateSettler = Pick<MissionManager, 'settleMission'>`（窄口：判定 / 相位机 / 幂等口径全在 core）+ host 可选端口字段（缺省不挂 ⇒ 缺席） |
+| 组合根接线 | `src/stratix-gateway/index.ts` | `missionAggregateSettler` 窄口常量（`service.mission.settleMission`），公共端点与副驾端点**同一个实例** |
+| host 装配 | `src/stratix-gateway/mcp/context.ts` | `CoreMcpHostOptions.missionAggregateSettler?` → host 对象条件挂载（缺省不挂这个键） |
+| 读面触发 | `src/stratix-gateway/mcp/tools/mission.ts` | `settleParentsOnAggregation`（挑单：单条只看点名条 / 列表创建时间倒序；过滤：`phase === 'running'` + 带 `decomposition` + 名下无角色任务；判定：裁决版；逐条 try/catch，单条失败不炸看板） |
+
+**惯例收口任务兼容（幂等论证）**：「收口任务挂父单 id」的既有惯例下，收口任务的
+completed 回报先经 mission-report 通路 settle 父单 ⇒ 父单已在 awaiting_review；
+读面触发即使再扫到这条父单，`settleMission` 对 awaiting_review **幂等直返**
+（相位机 `settle` 迁移只认 running），不回退、不产生第二次放行 —— 两条通路天然兼容。
+
+**守卫**：`src/stratix-gateway/mcp/__tests__/mission-aggregate-settle.test.ts`
+（①全子 done 读后父单 awaiting_review、回执如实反映；②挡门子单 pending/draft
+维持 running；③cancelled 单列放行 + `cancelled_child_ids` 分账不回归；
+④awaiting_review 再读不回退不重复推进；⑤无端口宿主行为逐字不变）。
+背景链路回归：`mission-aggregation-settled`（core 裁决口径）与
+`mission-lineage-reeval`（同款读面惰性纪律的先例）。
+
 ## 运行态失联必达（结构化失联事件契约 · A1/A2/A3）
 
 > 收口单：task_1797649836465_30（mission_1797645371664_30 · 子任务 `docs-regression`）。

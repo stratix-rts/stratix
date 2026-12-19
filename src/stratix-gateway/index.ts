@@ -1044,6 +1044,15 @@ export async function startGatewayService(
       reevaluateOptions: { readonly trigger?: string }
     ) => service.mission.reevaluateDeliveryLineage(missionId, reevaluateOptions),
   };
+  // 聚合放行结算口（@since task_1797656063636_3）：decompose 拆出的**无角色任务的父单**，
+  //   聚合门全绿（aggregation.allowed=true 且无挡门子单）时在读路径（stratix_mission_status）
+  //   上受控推进 running → awaiting_review —— 落点与角色任务完成回报的自动收尾相同
+  //   （core 的 settleMission：同一条相位机；对已在 awaiting_review 的编组任务幂等直返，
+  //   所以「收口任务挂父单 id」的既有惯例不受影响，关单仍只认显式 stratix_mission_complete）。
+  //   公共端点与副驾端点**同一个实例**（副驾白名单里也有 stratix_mission_status —— 同一把尺子）。
+  const missionAggregateSettler = {
+    settleMission: (missionId: string) => service.mission.settleMission(missionId),
+  };
   // 服务端版本发现口（@since task_1797448002857_5 · Agent 兼容 P0-5）：world_snapshot 的
   //   server 段数据面 —— 外部 agent 不翻日志就能看清「哪个构建 / 何时起 / 几件工具」。
   //   事实源 = captureRuntimeIdentity（组合根已捕获一次，这里只投影）；指纹取
@@ -1065,6 +1074,8 @@ export async function startGatewayService(
     deliveryLineage,
     // 交付血统重评口（@since mission_1797347877314_48 · R3）：公共端点与副驾端点同一个实例。
     missionLineageReevaluator,
+    // 聚合放行结算口（@since task_1797656063636_3）：公共端点与副驾端点同一个实例。
+    missionAggregateSettler,
     drivers: booted.drivers,
     contextFile,
     // 参考图校验口（mission_1796617749404_46 S1）：公共端点与副驾端点同一把尺子。
@@ -1142,6 +1153,8 @@ export async function startGatewayService(
     deliveryLineage,
     // 交付血统重评口（@since mission_1797347877314_48 · R3）：副驾端点与公共端点同一个实例。
     missionLineageReevaluator,
+    // 聚合放行结算口（@since task_1797656063636_3）：副驾端点与公共端点同一个实例。
+    missionAggregateSettler,
     drivers: booted.drivers,
     gapLedger,
     requirementGates,
