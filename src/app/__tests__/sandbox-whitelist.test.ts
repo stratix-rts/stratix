@@ -41,6 +41,7 @@ import {
 import { detectSandboxAvailability } from '../services/cli-transport/sandbox-availability';
 import { resolveSpawnEnv } from '../services/cli-transport/spawn-env';
 import { collect } from './helpers/fake-process';
+import { okNativePreflightProbe } from './helpers/native-preflight-stub';
 
 /** 临时根落在真正的系统 `/tmp`。 */
 const SYSTEM_TMP_ROOT = '/tmp';
@@ -279,7 +280,14 @@ describe('只读收口 R2：六通道共用同一份白名单', () => {
       expect(createAdapter(kind).kind).toBe(kind);
 
       const capture = captureFactory();
-      const transport = createTransportFor(kind, {}, { factory: capture.factory });
+      // —— 注入恒 ok 的 native 预检桩（@since task_1797692444591_47）——
+      //   why：本用例只验「六通道拿到的白名单逐字相同」，不该被**本机各 CLI 的安装状态**左右
+      //   （真实探针判 blocked ⇒ 工厂不被调 ⇒ capture.options 为空 ⇒ 假红）。
+      //   预检层本身的拦截语义另有专测（native-preflight.test.ts）。
+      const transport = createTransportFor(kind, {}, {
+        factory: capture.factory,
+        nativePreflightProbe: okNativePreflightProbe,
+      });
       const events = await collect(
         transport.spawn('ping', {
           cwd: layout.worktree,
@@ -305,7 +313,10 @@ describe('只读收口 R2：六通道共用同一份白名单', () => {
   test('普通聊天（没有执行环境）不收紧', async () => {
     const layout = taskWorkspaceLayout('stratix-ro-chat-');
     const capture = captureFactory();
-    const transport = createTransportFor('claude-code', {}, { factory: capture.factory });
+    const transport = createTransportFor('claude-code', {}, {
+      factory: capture.factory,
+      nativePreflightProbe: okNativePreflightProbe,
+    });
     const events = await collect(transport.spawn('ping', { cwd: layout.worktree }));
 
     expect(events.length).toBeGreaterThan(0);
@@ -316,7 +327,10 @@ describe('只读收口 R2：六通道共用同一份白名单', () => {
     const layout = taskWorkspaceLayout('stratix-ro-off-');
     process.env[SANDBOX_RO_ENV_VAR] = '0';
     const capture = captureFactory();
-    const transport = createTransportFor('claude-code', {}, { factory: capture.factory });
+    const transport = createTransportFor('claude-code', {}, {
+      factory: capture.factory,
+      nativePreflightProbe: okNativePreflightProbe,
+    });
     const events = await collect(
       transport.spawn('ping', {
         cwd: layout.worktree,
