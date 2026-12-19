@@ -119,7 +119,7 @@ import {
   dshFixture,
   type AdapterCapabilityDeclaration,
 } from './capability';
-import { DSH_PACKAGE_NAME, DSH_VERSION_PROBE_ARGS } from './dsh-probe';
+import { DSH_LOCAL_PROBE_BINARY, DSH_PACKAGE_NAME, DSH_VERSION_PROBE_ARGS } from './dsh-probe';
 
 // dsh 的 npm 包名与安装探针参数（#224）现居 dsh-probe.ts（纯常量模块，零 import）——
 // why 拆出去：agent-detector（client 可达图）需要探针参数，而本文件拖着 node 侧依赖，
@@ -140,8 +140,11 @@ export const DSH_RUNNER_BINARY = 'npx';
  * 本地 dsh 的二进制名（@since task_219）—— 运行器切到 `local` 时用它。
  * why 要这条快路径：本机实测 `npx -y @deepseek-ai/dsh --version` 冷启动 **81 秒**，
  *   而 PATH 上已装 dsh（mise 装的 0.2.2-rc.5）时直接跑它是秒级。
+ * @since task_1797712743974_1：常量本体迁到 dsh-probe.ts（DSH_LOCAL_PROBE_BINARY），
+ *   与探测侧共引同一份叶子 —— 探测与运行不再两张皮（mission_1797708716575_2）。
+ *   这里转发导出保持既有公共面（cli-transport/index 的再出口）与运行时行为零改动。
  */
-export const DSH_LOCAL_BINARY = 'dsh';
+export const DSH_LOCAL_BINARY = DSH_LOCAL_PROBE_BINARY;
 
 /** 覆盖层的缺省落点目录（@since task_219）：`<tmp>/stratix-dsh`。 */
 export const DSH_DEFAULT_PATCH_DIR = 'stratix-dsh';
