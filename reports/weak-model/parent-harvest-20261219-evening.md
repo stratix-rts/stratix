@@ -80,3 +80,11 @@
 - **0.1.2 发布阻塞（0.1.0 同款）**：pack-server --public ✅ + npm-publish-verify ✅ + dry-run ✅（+stratix@0.1.2），真发 ENEEDAUTH——本会话无 npm token；owner 二选一（Automation 型 token 交助手发 / 本地带 OTP 发 dist/_pack/stratix-0.1.2.tgz）。五 issue 回复草稿在 reports/ops/npm-0.1.2-fixes-20261220.md。
 - **合同缺口第 6 起**：_93 派单合同漏 cli-transport 实证落点 → 运行中 stratix_task_steer（allowedPaths）补授权解围（审计留痕）；已并 mission_1797686912057_59 整改证据（第 5/6 起）。
 - **idle 误杀家族（mission_1797697567109_16 P2 在板）**：180s 判死在上游慢转时连杀健康 worker（本轮两实证）；600s + worker shard 心跳为现行缓解。
+
+## 补记⑫（2026-12-20 03:45，父会话直记：实例重启 + dsh 探测缺口 + 排期纠偏）
+- **实例重启（§5.1 前半）**：自动驾驶服务 b6fa01d3 → master b79bad9a（WIP=0 安全窗口；`npm run build` 全绿 17s，/health `commit=b79bad9a`、76 工具、task-engine dist 指纹与源码一致）。§5.1 真机首跑验证延后：dsh 车道当前不可用（见下），随 mission_90 派单补做。
+- **产品缺口 mission_1797708716575_2（P1）**：#224 探针只认 npm 包形态——`npx --no-install @deepseek-ai/dsh --version` 本机实报 could not determine executable，而本机 dsh 是 mise 独立二进制 0.2.2-rc.5（shims 在服务 PATH 内）⇒ assign 试锋被拒 agent_not_installed，**dsh 车道全瘫**。旧实例 b6fa01d3 无 #224 探针故未暴露；探测（agent-detector.ts:98 按「无本地安装」优化）与运行（dsh.ts:141 为 PATH dsh 留快路径）两张皮。修法方向：双通道探测（npx 包探针 ∪ which dsh 直探）。
+- **排期纠偏**：mission_87（npm 包体积优化）被自身 brief 硬门——「须在 G1（electron 出树）合并后开工，否则基线不成立」+00:10 checkpoint 顺序 G2+G3→0.1.2→G1→本单；上轮 scratch「dsh 空闲即派 _87」漏看此门。已挂 checkpoint 纠正，并新立 **mission_1797708721373_5（拆仓M2-G1：build:backend 面隔离，electron/hud/world 出构建树，P1）**（G2/G3 已于 4ec0f4a3 清零，G1 是 _87 的真前置）。
+- **mission_90（LRA 链下线，P1）已 confirm**（running 相位、0 任务），SPEC 与合同就绪（tmp/specs/mission-90-lra-removal.md；allowed-path 含 agent 面+index.ts+package.json 仅限失主依赖），派单因 dsh 缺口暂挂；dsh-fix 合并+实例重启后派试锋。
+- **重复单清理**：mission_1797697564850_13 与 mission_1797697567109_16 同 brief 同 pin、创建时间差 2.26s（双击误建），前者已 cancel 移除并释放单位。
+- **04:32 后队列**（kinds=[claude-code,minimax] 熔断解）：①dsh-fix（mission_1797708716575_2，CC 拾薪/执矩）②试墨探针 mission_1797695419516_1 直派（预期 spawn_failed ⇒ 验编组不连坐 ⇒ checkpoint 留痕 ⇒ withdraw）③_84（观澜，先真机复核 mcode ABI 现状）；dsh-fix 合并+重启后 _90 派试锋；_16（idle 误杀）排 dsh-fix 之后；G1（衡宇）与 dsh-fix 文件域不交叉可并行。
