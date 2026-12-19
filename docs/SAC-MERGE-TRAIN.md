@@ -70,6 +70,11 @@ for 分支 in --branches（串行）：
         verdict 读不出 / CC 挂 → 停车（宁可拦错、不可放错）
         终评报告落 <repo>/reports/sac/REVIEW-final-<日期>.md（同日重跑撞名加 -run-<时刻>[-<序>] 后缀）
     --push 时：git push origin HEAD；再 gh pr create --base master --fill（终评没放行就不走这步）
+合并落地（PR 进 master 或直接 push）后 —— **GitHub CI 结论核对（task_1797658140615_7 补）**：
+    gh run list --branch master --limit 1      # 取本次合并触发的 verify run
+    gh run watch <run-id> --exit-status        # 等结论，红即非零退出
+    gh run view <run-id> --log-failed          # 红时取失败步骤原句定位
+    结论红 = 交付没完，修到绿为止（见 §6「本地绿 ≠ CI 绿」），不许「本地全绿就算完」。
 ```
 
 - **冲突不自动解**：脚本只记下 `git diff --name-only --diff-filter=U` 的清单，然后 `git merge --abort`
@@ -136,6 +141,13 @@ findings / 终评员原始输出 / stderr 尾部；brief 全文以 `.brief.md` �
 - **只挡已跟踪的改动**：目标检出有未提交的**已跟踪**文件改动时不合并；未跟踪文件（报告、日志）不挡。
 - **门禁命令在目标检出里跑**：`cwd` = `--repo`，所以 `npm run build:task-engine` 改的是那个检出的
   `packages/task-engine`。集成检出里的软链要指着它自己的 worktree。
+- **本地绿 ≠ CI 绿，合并后必须核对 GitHub CI 结论**：本地门禁与列车门禁都走根 jest / 根
+  tsconfig，而 CI verify 还会真跑包级编译命令 `npm --prefix packages/task-engine run test`
+  （包内 tsconfig 自带 types 钉法）。TS2591 这类包作用域编译错误在根门禁全绿的眼皮底下
+  溜进过 master：63b50cd1（2026-12-16 16:27+0800）引入 `process.platform`，
+  c1c7a1f9（16:36+0800）合入即首红，连红三天没人看 CI。所以每波合并落地后按 §3 末尾的
+  三条 `gh run` 命令核对结论：等 run 跑完 → 红就取 `--log-failed` 原句定位 → 修复落包内
+  （如补 `@types/node` + 包 tsconfig `types` 钉法），**不许改 CI 跳过测试**。
 - **不做发版、不开 PR 到非 master 的基线**：`gh pr create` 固定 `--base master`。
 
 ## 7. 用例
