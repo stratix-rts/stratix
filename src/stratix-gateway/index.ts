@@ -152,6 +152,10 @@ import { createHealthRoutes } from './service/health-routes';
 import { createLabelReferenceCounter, createLabelValidator } from './service/label-ports';
 import { createLogNoiseGate } from './service/log-noise';
 import {
+  resolveLostContactProbeConfig,
+  type LostContactProbeConfig,
+} from './service/probe-dispatch-config';
+import {
   resolveRetainedWorkspaceReclaimConfig,
   type RetainedWorkspaceReclaimConfig,
 } from './service/retained-workspace-reclaim-config';
@@ -237,6 +241,22 @@ export interface GatewayServiceOptions {
    *   显式入参优先于环境变量。
    */
   retainedWorkspaceReclaim?: RetainedWorkspaceReclaimConfig;
+  /**
+   * 运行中子 agent 失联探测（probe-dispatch，@since task_1797645439789_15）的配置面。
+   *
+   * why 是配置面而不是写死：巡检周期 / 非活动阈值 / 无进展拍数 / 投递重试都是运维口径，
+   *   部署方要能按环境调（探测太勤会刷屏，太懒会漏报）。
+   *
+   * 缺省（不配 / 不给）⇒ **一个键都不传给 boot** ⇒ 探测器不起，行为与现状逐字一致。
+   * 显式 `enabled: false` = 关（嵌入式 / 单测用）。
+   *
+   * 后备输入：环境变量 `STRATIX_PROBE_ENABLED` / `STRATIX_PROBE_SWEEP_INTERVAL_MS` /
+   *   `STRATIX_PROBE_INACTIVITY_TIMEOUT_MS` / `STRATIX_PROBE_STALLED_SWEEPS` /
+   *   `STRATIX_PROBE_DELIVER_MAX_ATTEMPTS` / `STRATIX_PROBE_DELIVER_BACKOFF_BASE_MS` /
+   *   `STRATIX_PROBE_DEAD_LETTER_MAX_LINES`。显式入参优先于环境变量；
+   *   认不出来的值一律按「没配置」处理（不猜）。
+   */
+  lostContactProbe?: LostContactProbeConfig;
 }
 
 /**
@@ -575,6 +595,13 @@ export async function startGatewayService(
     env: process.env,
     logger: (line) => console.log(line),
   });
+  // 失联探测的调度参数接线（probe-dispatch，@since task_1797645439789_15）：
+  //   缺省 = 解析结果 undefined ⇒ 一个键都不传 ⇒ boot 不起探测器，行为与现状逐字一致。
+  const lostContactProbe = resolveLostContactProbeConfig({
+    config: options.lostContactProbe,
+    env: process.env,
+    logger: (line) => console.log(line),
+  });
 
   const booted = ((): BootedStratixService => {
     try {
@@ -619,6 +646,8 @@ export async function startGatewayService(
         ...(options.copilotEnabled === false ? { copilotEnabled: false } : {}),
         // 保留工作区回收的调度参数（缺省 = 不传 ⇒ boot 走既有缺省，行为逐字不变）。
         ...(retainedWorkspaceReclaim ? { retainedWorkspaceReclaim } : {}),
+        // 失联探测的调度参数（缺省 = 不传 ⇒ boot 不起探测器，行为逐字不变）。
+        ...(lostContactProbe ? { lostContactProbe } : {}),
       });
     } catch (error) {
       console.error('[service] boot failed:', error);
