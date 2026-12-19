@@ -168,6 +168,7 @@ import {
   captureTaskEngineBuildEvidence,
   withTaskEngineBuildEvidence,
 } from './service/task-engine-build-evidence';
+import { resolveTaskEnginePackageDirFromModuleDir } from './service/task-engine-package-dir';
 import { createTaskPathAuthorizationService } from './service/task-path-authorization';
 
 
@@ -322,7 +323,13 @@ export async function startGatewayService(
   // task_238：启动时一次性核对 task-engine 构建指纹（与 runtime identity 同语义 ——
   // 证据 = 本进程启动时磁盘上真实参与加载的那份包）。stale / 缺 manifest 时这里只如实记录，
   // 硬拦截发生在 /health 的 build.taskEngine 字段与发布后核实门（fresh!==true 即 fail）。
-  const taskEngineBuildEvidence = captureTaskEngineBuildEvidence();
+  // #226（task_1797695811544_6）：装包布局里 helper 的默认定位器（require.resolve）
+  // 不可用 ⇒ 由本模块注入目录定位器（编译后本文件在 dist/stratix-gateway/，与
+  // packages/ 的相对深度在「仓内 dist」与「装包」两种布局下同层成立）。返回 null =
+  // 未定位（tsx 直跑 src/dist 等 helper 可解析的场景之外的补充，不覆盖默认定位器语义）。
+  const taskEngineBuildEvidence = captureTaskEngineBuildEvidence({
+    resolvePackageDir: () => resolveTaskEnginePackageDirFromModuleDir(__dirname),
+  });
   console.log(
     `[Gateway] task-engine build evidence: status=${taskEngineBuildEvidence.status} ` +
       `fresh=${taskEngineBuildEvidence.fresh} ` +

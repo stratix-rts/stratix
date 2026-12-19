@@ -489,3 +489,36 @@ describe('接线守门：主进程探测 → IPC → 渲染层并入状态', () 
     expect(source).toContain('setDetectedAgents');
   });
 });
+
+// ============================================================================
+// 6. dsh 探测：npx 运行器在、@deepseek-ai/dsh 包不可解析 ⇒ 不谎报已安装（#224）
+// ============================================================================
+
+describe('dsh 探测：npx 运行器在、包不可解析 ⇒ not-installed（#224）', () => {
+  test('探针 exit 1 ⇒ installed=false / status=not-installed，locate 仍记 which 命中', async () => {
+    const { execFn, calls } = makeFakeExec((call) => {
+      // 第一跳：which npx 命中（运行器在）；第二跳：探针 `--no-install <pkg> --version` exit 1。
+      if (call.args[0] === '--no-install') {
+        return { code: 1, stdout: '', stderr: 'npm error could not determine executable to run' };
+      }
+      return { code: 0, stdout: '/usr/local/bin/npx', stderr: '' };
+    });
+    const detection = await detectAgent(targetOf('dsh'), { execFn });
+    expect(detection.installed).toBe(false);
+    expect(detection.status).toBe('not-installed');
+    expect(detection.version).toBeNull();
+    expect(calls.map((call) => call.command)).toEqual(['which', '/usr/local/bin/npx']);
+    expect(calls[1].args).toEqual(['--no-install', '@deepseek-ai/dsh', '--version']);
+  });
+
+  test('探针 exit 0 ⇒ installed=true，版本取探针输出', async () => {
+    const { execFn } = makeFakeExec((call) => {
+      if (call.args[0] === '--no-install') return { code: 0, stdout: '0.1.4\n', stderr: '' };
+      return { code: 0, stdout: '/usr/local/bin/npx', stderr: '' };
+    });
+    const detection = await detectAgent(targetOf('dsh'), { execFn });
+    expect(detection.installed).toBe(true);
+    expect(detection.status).toBe('installed');
+    expect(detection.version).toBe('0.1.4');
+  });
+});
