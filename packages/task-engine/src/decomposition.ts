@@ -115,13 +115,79 @@ export type MissionDecompositionMaterialization =
 
 export interface ParentMissionCompletionDecision {
   readonly allowed: boolean;
-  /** ok：无子任务或全部子任务 done；children-incomplete：存在未 done 的子任务。 */
+  /** ok：全部子单收敛；children-incomplete：存在挡门子单（缺失 / 在办 / 回挂替代单未收）。 */
   readonly reason: 'ok' | 'children-incomplete';
   /**
-   * 拒绝时为全部未完成子任务 id（cancelled 不算完成）；带 decomposition
-   * 记录的父任务还包括记录声明但 missions 数组中缺失的 missionId。允许时为空数组。
+   * 拒绝时为全部**挡门**子单 id：记录声明但 missions 数组中缺失的 missionId、
+   * 在办（pending / running 等）子单、以及回挂替代单尚未收敛时被点名的**替代单 id**。
+   * cancelled（无回挂）自 task_1797652285353_5 起视为已结算，**不再**出现在这里。
+   * 允许时为空数组。
    */
   readonly incompleteChildIds: readonly string[];
+  /**
+   * 已结算但不是 done 的子单 id（@since task_1797652285353_5）：cancelled 且无
+   * `supersededBy` 回挂的子单是合法终态（叫停 ≠ 还在办），不挡门也不与 done 混算，
+   * 显式单列供读回审计（`aggregation.cancelled_child_ids`）。允许 / 拒绝都可能非空 ——
+   * 结算只摘掉挡门资格，不改变其余子单的挡门结论。回挂子单按替代单收敛，不列入本表。
+   */
+  readonly cancelledChildIds: readonly string[];
+}
+
+/**
+ * 回挂链走查的有界深度（@since task_1797652285353_5）：返修 R1→R2→R3 的链现实上极短，
+ * 上限只防数据自环 / 错误标注导致的无界追链 —— 到顶仍未收敛按挡门处理（fail closed）。
+ */
+export const MAX_SUPERSEDED_CHAIN_DEPTH = 5;
+
+/** 单个子单对父门收敛的裁决结果（判据单源，@since task_1797652285353_5）。 */
+export type ParentChildMissionConvergence =
+  | { readonly kind: 'converged' }
+  /** 已结算但不是 done：cancelled 且无回挂，显式单列。 */
+  | { readonly kind: 'cancelled'; readonly childId: string }
+  /** 挡门：missing / 在办 / 回挂替代单未收敛（blockerId 可能是替代单 id）。 */
+  | { readonly kind: 'blocked'; readonly blockerId: string };
+
+/**
+ * 单个子单对父聚合门的收敛裁决（判据单源；证据函数与收敛函数共用）。
+ *
+ * - `child` 缺失（记录声明但名册里找不到）：仍挡门 —— "看不见就放行"是聚合门红线，不动。
+ * - `done`：完成，收敛。
+ * - `cancelled`：
+ *   - 无 `supersededBy`：cancelled 本身是合法终态（叫停 ≠ 还在办）⇒ 视为已结算，
+ *     不挡门，由调用方显式单列；
+ *   - 带 `supersededBy`（返修回挂，R2 模式）：沿回挂链向下走查（最多 MAX_SUPERSEDED_CHAIN_DEPTH
+ *     跳，环与断链 fail closed）—— 链尾 done ⇒ 整条链收敛；链上任何一环（含链尾）不在办 /
+ *     missing / 再无回挂 ⇒ 挡门并点名**最深的下一跳 id**（回挂不是橡皮图章）。
+ * - 其余相位（pending / running / awaiting_review 等）：在办，挡门。
+ */
+export function convergeParentChildMissionPhase(
+  childId: string,
+  child: MissionView | undefined,
+  resolveById: (missionId: string) => MissionView | undefined,
+): ParentChildMissionConvergence {
+  if (!child) return { kind: 'blocked', blockerId: childId };
+  if (child.phase === 'done') return { kind: 'converged' };
+  if (child.phase !== 'cancelled') return { kind: 'blocked', blockerId: childId };
+  // 无回挂：cancelled 本身就是合法终态（叫停 ≠ 还在办）⇒ 已结算，显式单列不挡门。
+  if (!child.supersededBy) return { kind: 'cancelled', childId };
+  let cursor = child;
+  let nextId: string | undefined = child.supersededBy;
+  for (let depth = 0; depth < MAX_SUPERSEDED_CHAIN_DEPTH; depth += 1) {
+    if (!nextId) {
+      // 走到底都没见到 done：链是断的（或回挂标注悬空）⇒ 点名最深断点（fail closed）。
+      return { kind: 'blocked', blockerId: cursor.id };
+    }
+    const successor = resolveById(nextId);
+    if (!successor) return { kind: 'blocked', blockerId: nextId };
+    if (successor.phase === 'done') return { kind: 'converged' };
+    if (successor.phase === 'cancelled' && successor.supersededBy) {
+      cursor = successor;
+      nextId = successor.supersededBy;
+      continue;
+    }
+    return { kind: 'blocked', blockerId: successor.id };
+  }
+  return { kind: 'blocked', blockerId: cursor.id };
 }
 
 /**
@@ -351,36 +417,56 @@ export function materializeMissionDecomposition(input: {
  *
  * - 带可审计 `decomposition` 记录的父任务（本包物化产物）：**记录权威**判定——按
  *   记录中的 `missionId` 全局查找子任务，跨副本（`instanceId` 不同于父任务）的
- *   合法子任务同样计入；记录声明的子任务缺失或 `phase !== 'done'`（含 cancelled）
- *   一律拒绝，缺失的 missionId 也列入 `incompleteChildIds`，不"看不见就放行"。
- *   `parentId` 指向父任务但不在记录中的其他 mission 不影响物化父门。
+ *   合法子任务同样计入；记录声明的子任务缺失一律拒绝，缺失的 missionId 也列入
+ *   `incompleteChildIds`，不"看不见就放行"。`parentId` 指向父任务但不在记录中的
+ *   其他 mission 不影响物化父门。
  * - 无分解记录的 legacy 父任务保持既有口径：与父任务同 instance（缺省按
  *   `DEFAULT_INSTANCE_ID` 归一）且 `parentId === 父 id` 的 mission 视为子任务；
  *   其余忽略。
  * - 无子任务的既有 mission 保持可完成，行为不变。
- * - 存在子任务时必须全部 `phase === 'done'` 才允许聚合验收；`cancelled` 不算完成。
- * - 拒绝时返回全部未完成子任务 id，供上层形成 `children-incomplete` 证据；不改任何 phase。
+ * - 存在子任务时按 {@link convergeParentChildMissionPhase} 逐个收敛：done 与
+ *   cancelled（无回挂）都算已结算；cancelled 带回挂时按替代单相位收敛；missing 与
+ *   在办子单仍挡门（fail closed 不变）。`cancelled` 的旧口径（"不算完成"）自
+ *   task_1797652285353_5 起废止 —— 叫停 ≠ 还在办，已叫停的子单不再卡死父门。
+ * - 拒绝时返回全部挡门子单 id（回挂场景点名替代单 id），同时把结算但非 done 的
+ *   cancelled 子单显式单列进 `cancelledChildIds` 供读回审计；不改任何 phase。
  */
 export function evaluateParentMissionCompletion(
   parent: MissionView,
   missions: readonly MissionView[],
 ): ParentMissionCompletionDecision {
+  const missionById = new Map(missions.map((mission) => [mission.id, mission]));
+  const resolveById = (missionId: string) => missionById.get(missionId);
   const recordChildren = parent.decomposition?.children;
+  // 保序去重（@since task_1797652285353_5）：回挂链点名的替代单可能同时也是 legacy 口径
+  // 下的一个子单条目（同一 id 两个来源），点名一次就够 —— 审计读回不重复计账。
+  const seenIncomplete = new Set<string>();
+  const incompleteChildIds: string[] = [];
+  const seenCancelled = new Set<string>();
+  const cancelledChildIds: string[] = [];
+  const absorb = (childId: string, child: MissionView | undefined): void => {
+    const outcome = convergeParentChildMissionPhase(childId, child, resolveById);
+    if (outcome.kind === 'converged') return;
+    if (outcome.kind === 'cancelled') {
+      if (seenCancelled.has(outcome.childId)) return;
+      seenCancelled.add(outcome.childId);
+      cancelledChildIds.push(outcome.childId);
+      return;
+    }
+    if (seenIncomplete.has(outcome.blockerId)) return;
+    seenIncomplete.add(outcome.blockerId);
+    incompleteChildIds.push(outcome.blockerId);
+  };
   if (recordChildren && recordChildren.length > 0) {
-    const missionById = new Map(missions.map((mission) => [mission.id, mission]));
-    const incompleteChildIds = recordChildren
-      .filter((child) => missionById.get(child.missionId)?.phase !== 'done')
-      .map((child) => child.missionId);
-    return incompleteChildIds.length > 0
-      ? { allowed: false, reason: 'children-incomplete', incompleteChildIds }
-      : { allowed: true, reason: 'ok', incompleteChildIds: [] };
+    for (const child of recordChildren) absorb(child.missionId, missionById.get(child.missionId));
+  } else {
+    const parentScope = scopeOf(parent.instanceId);
+    for (const mission of missions) {
+      if (mission.parentId !== parent.id || scopeOf(mission.instanceId) !== parentScope) continue;
+      absorb(mission.id, mission);
+    }
   }
-  const parentScope = scopeOf(parent.instanceId);
-  const incompleteChildIds = missions
-    .filter((mission) => mission.parentId === parent.id && scopeOf(mission.instanceId) === parentScope)
-    .filter((mission) => mission.phase !== 'done')
-    .map((mission) => mission.id);
   return incompleteChildIds.length > 0
-    ? { allowed: false, reason: 'children-incomplete', incompleteChildIds }
-    : { allowed: true, reason: 'ok', incompleteChildIds: [] };
+    ? { allowed: false, reason: 'children-incomplete', incompleteChildIds, cancelledChildIds }
+    : { allowed: true, reason: 'ok', incompleteChildIds: [], cancelledChildIds };
 }

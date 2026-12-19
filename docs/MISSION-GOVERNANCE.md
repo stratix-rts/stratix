@@ -599,6 +599,49 @@ fail closed）、`src/app/__tests__/persistence/mission-settlement-ledger-node.t
 `src/stratix-gateway/service/__tests__/task-execution-settlement-wiring.test.ts`
 （R2 生产接线守卫：组合根缺省即节点实现 + 落盘产物在位 / seed 回填 + 重启幂等 / 显式注入优先）。
 
+## 聚合门收敛语义：cancelled 视为已结算 + supersededBy 回挂（task_1797652285353_5）
+
+旧口径里父聚合门把 cancelled 当「未完成」，双轨门在 task_1797194520324_7 用 core
+裁决版修过一次，但读回面（gateway aggregation）当时吃的是包函数证据口径 —— 同一个父
+任务「读回说挡门、关单却放行」；且返修按纪律立新单（R2 模式）后，被叫停的旧单没有
+语义回链，证据列表永远点名旧单 id，父门证据与真实进度脱节（实证本单现场）。
+
+**口径**：cancelled 是合法终态（叫停 ≠ 还在办）；带返修回挂的 cancelled 按
+替代单链收敛。三句话：
+
+1. **叫停 ≠ 还在办**：cancelled（无回挂）视为已结算 —— 不挡门，显式单列
+   `cancelledChildIds`（证据如实分账，审计读回仍看得见它，不静默吞掉）；
+2. **回挂不是橡皮图章**：cancelled 带 `supersededBy` 时沿替代单链收敛（深上限
+   `MAX_SUPERSEDED_CHAIN_DEPTH=5`）—— 链尾 done ⇒ 收敛；断链 / 悬空 / 替代单在办
+   ⇒ 照旧挡门并点名最深下一跳（fail closed）；无回挂的 cancelled 走第 1 条单列；
+3. **判据单源**：收敛判据只有一份（包函数 `convergeParentChildMissionPhase`），
+   读回面与关单面吃同一函数的两个出口（证据口径 / 裁决口径）；core 台账兜底
+   （missing 不当 done）不变，台账仍不越过名册。
+
+**接线（四处，各守一层）**：
+
+| 层 | 文件 | 职责 |
+| --- | --- | --- |
+| 判据 | `packages/task-engine/src/decomposition.ts` | `convergeParentChildMissionPhase`（链收敛，语义出处 = LRA manager「cancelled 算已结算」注释）+ `evaluateParentMissionCompletion`（cancelledChildIds 显式分账 + 两个列表保序去重） |
+| 类型 | `packages/task-engine/src/types.ts` | `MissionView.supersededBy`（@since 本单） |
+| core 兜底 | `src/core/mission/machine.ts` | 裁决版降级为「台账兜底层」：吃包函数结论，只剩 missing 的台账补查 + cancelled 结算吸收，透传 `cancelledChildIds`；`manager.ts` 口径注释下沉回包 |
+| 读回 | `src/stratix-gateway/mcp/tools/mission.ts` | aggregation 换吃裁决版 `evaluateParentMissionCompletionWithSettlementRuling`（与关单同源，修死角）；序列化加 `cancelled_child_ids`；children 投影加 `superseded_by`（缺省即无键） |
+
+**守卫**：`packages/task-engine/tests/decomposition.test.ts`（cancelled 结算单列 /
+链收敛 / 断链悬空 fail closed / 替代单在办点名 / 去重）、
+`src/core/mission/__tests__/mission-settlement-ruling.test.ts`（台账四象限不变 +
+回挂链放行 / 替代单在办挡门两例）、
+`src/core/__tests__/mission-aggregation-settled.test.ts`（Pin A 翻转为「证据如实
+分账、结论一致放行」+ 读回与关单同源 + 真 manager 回挂关单 / 拒关点名替代单）、
+`src/stratix-gateway/mcp/__tests__/mission.test.ts`（aggregation 分账断言：
+running/missing 进 incomplete、cancelled 进 cancelled_child_ids + superseded_by
+读回投影）。
+
+**覆盖边界（如实记）**：写侧命令面（runtime 的 `superseded_by` 入参 / MCP 回挂命令）
+**另立一单**，本单只落读侧 —— 回挂标注当前由读侧消费面直接吃 `MissionView.supersededBy`
+字段（测试里经 store 注入模拟）。不违背既有条款：取消审计链照旧留痕（`cancelledChildIds`
+反而是给审计多开了一个显式读口）；收尾台账兜底只服务「名册外」，语义下沉后词表不变。
+
 ## 运行态失联必达（结构化失联事件契约 · A1/A2/A3）
 
 > 收口单：task_1797649836465_30（mission_1797645371664_30 · 子任务 `docs-regression`）。

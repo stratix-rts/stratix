@@ -47,31 +47,34 @@ export function noteMissionTaskFailure(
 /**
  * 父任务聚合验收门（core 的统一口径）。
  *
- * @since task_1797194520324_7 **已结算口径统一**：子任务「已结算」= 进终态（done / **cancelled**），
+ * @since task_1797194520324_7 已结算口径统一：子任务「已结算」= 进终态（done / cancelled），
  *   判据只有一份 —— `@stratix/task-engine` 的 `isTerminalPhase`（与 §2.57 双轨合成前提同一份）。
  *   cancelled 是合法终态（叫停 ≠ 还在办）：此前「只剩 cancelled 挡父门」会让双轨父任务在
  *   `stratix_dualtrack_synthesize` 已成功合成之后**永远卡在 running**（无法落 awaiting_review 收尾）。
  *
- * **为什么是裁决层不是换函数**（规则没有第二份）：
- *   - 门函数本体在 `@stratix/task-engine`（packages/ 不在本单允许清单）—— 只能包，不能改；
- *   - `aggregation` 审计读回（`stratix_mission_status`）要**如实**列出全部未 done 的子任务
- *     （含 cancelled）：调用方要看见「是谁挡的」才能去复核 / 返修 —— 证据列表口径不动；
- *   - 所以这里：包函数先跑（拿到它的完整证据列表）→ 在 core 侧做「已结算裁决」——
- *     列表里只剩已结算（终态）子任务时放行；**审计记录声明但 missions 里缺失的 child 仍挡门**
- *     （不"看不见就放行"，v1.14 起的既有铁律不变）。
- *
- * 消费方：`src/core/mission/manager.ts` 的关单守门（completeMission）；
- * 证据口径（不过裁决层）的消费方：`src/stratix-gateway/mcp/tools/mission.ts` 的 aggregation 读回 ——
- * gateway 读回与 core 关单吃的都是本文件的导出，读回与放行**同源**（不会有第三份口径）。
- *
  * @since task_1797631872009_1 **挤出子任务读持久收尾台账**：名册每副本只留 MAX_MISSIONS=100 条，
  *   超限丢最早收尾的终态条（dropSettledMissions）——被挤出的子任务在 missions 里彻底消失，
- *   上面的「缺失仍挡门」铁律会把父任务**永远**卡在关单门上（实证 mission_1796617743715_1）。
- *   现在对 missions 里找不到的 child 补一步证据：**持久收尾台账**上有它的收尾记录
+ *   「缺失仍挡门」铁律会把父任务**永远**卡在关单门上（实证 mission_1796617743715_1）。
+ *   对 missions 里找不到的 child 补一步证据：**持久收尾台账**上有它的收尾记录
  *   （done / cancelled + 收尾时刻）⇒ 计入已结算；台账也没有（或没接台账）⇒ **仍拒绝并点名**。
  *   missing 还是不当 done —— 只是「挤出去」不再等于「没出生」：有收尾台账就是收了尾。
  *   台账读口经第三参注入（单测 / 嵌入显式给），缺省问模块级登记处（服务侧注册，见 settlement.ts）；
  *   两处都没有 / 读口抛错 ⇒ 一律按「没有台账」处理（fail closed：照常挡门，绝不放行）。
+ *
+ * @since task_1797652285353_5 **收敛语义下沉回包函数，core 降级为台账兜底层**：cancelled
+ *   视为已结算、`supersededBy` 回挂按替代单链收敛 —— 这两份规则现在只活在
+ *   `@stratix/task-engine` 的 {@link evaluateParentMissionCompletion} 里（本函数第一步
+ *   就吃它），core 不再维护第二份相位口径（旧注释承诺的「不会有第三份口径」重新成立）。
+ *   本函数只剩两件事：
+ *   1. **挤出兜底**（不变）：包函数点名挡门的 missing child，逐个问持久收尾台账 ——
+ *      有收尾记录 = 已结算，台账缺席 / 无记录 / 读口抛错 ⇒ 仍挡门（missing 不当 done）；
+ *   2. **结算吸收**（本单新增）：包函数已结算但非 done 的 cancelled 子单
+ *      （`cancelledChildIds`）不进入拒绝理由；台账兜底后若只剩它们 ⇒ 放行并把表带回
+ *      读回面（`aggregation.cancelled_child_ids` 审计可见）。
+ *
+ * 消费方：`src/core/mission/manager.ts` 的关单守门（completeMission）；
+ * `src/stratix-gateway/mcp/tools/mission.ts` 的 aggregation 读回 —— 读回与关单**同源**
+ * （都吃本函数），杜绝「读回说挡门、关单却放行」的机器死角。
  */
 export function evaluateParentMissionCompletionWithSettlementRuling(
   parent: MissionView,
@@ -80,6 +83,10 @@ export function evaluateParentMissionCompletionWithSettlementRuling(
 ): ParentMissionCompletionDecision {
   const decision = evaluateParentMissionCompletionFromPackage(parent, missions);
   if (decision.allowed) return decision;
+  // cancelled 子单已按新语义结算（包函数不挡它们），无需台账兜底；台账只服务 missing。
+  if (decision.incompleteChildIds.length === 0) {
+    return { ...decision, allowed: true, reason: 'ok', incompleteChildIds: [] };
+  }
   const ledger = settlementLedger ?? getMissionSettlementLedger();
   const unsettled = decision.incompleteChildIds.filter((childId) => {
     if (isSettledPhase(missions.find((mission) => mission.id === childId)?.phase)) return false;
@@ -90,9 +97,20 @@ export function evaluateParentMissionCompletionWithSettlementRuling(
     return readSettlementRecordSafe(ledger.read, childId) === null;
   });
   if (unsettled.length === 0) {
-    return { allowed: true, reason: 'ok', incompleteChildIds: [] };
+    return {
+      allowed: true,
+      reason: 'ok',
+      incompleteChildIds: [],
+      // cancelled 已按新语义结算：结算分账原样带回读回面（aggregation.cancelled_child_ids）。
+      cancelledChildIds: decision.cancelledChildIds,
+    };
   }
-  return { allowed: false, reason: 'children-incomplete', incompleteChildIds: unsettled };
+  return {
+    allowed: false,
+    reason: 'children-incomplete',
+    incompleteChildIds: unsettled,
+    cancelledChildIds: decision.cancelledChildIds,
+  };
 }
 
 export {
@@ -102,8 +120,9 @@ export {
   collectNewlyUnlocked,
   createMission,
   dropSettledMissions,
-  // 注意：这里保持**原样包函数**（证据口径 —— aggregation 读回要如实列出全部未 done 的
-  // 子任务，含 cancelled）；manager 的关单守门吃上面那份已结算裁决版。
+  // @since task_1797652285353_5：包函数收敛语义已统一（cancelled 结算 + supersededBy 回挂，
+  // cancelledChildIds 显式分账），原样转发；manager 的关单守门与 gateway 读回吃上面的
+  // 台账兜底版（同源，读回与放行不再分岔）。
   evaluateParentMissionCompletion,
   findMissingDependencies,
   isActivePhase,
