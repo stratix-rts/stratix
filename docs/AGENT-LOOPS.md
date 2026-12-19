@@ -68,6 +68,12 @@ Stratix：
 - **M1（已落地，PR #31）**：**评估-优化自循环**：复核者独立评估 → 不通过则带差异返修 → 达到上限由**副驾确认**；含最大轮次与共享预算。
 - **M2**：**一句话建队向导**：根据目标自动选模板、生成角色与护栏，并在基地/看板全程可见。
   - ✅ **进展（mission_1797440650507_23）**：最小闭环后端落地 —— 意图匹配器（§2 四模板 + 结构化兜底）与团队预览服务（生成零写 → 显式确认才按 plannedCommands 逐字执行 `character.create` ×4 + `mission.create`；§3 护栏全带，数值引用既有常量）。入口 `POST /api/team-previews` 与 `POST /api/team-previews/:id/confirm`；前端向导 UI 后续刀接。
+  - ✅ **进展（task_1797684978433_28 · R4）**：**护栏合同落世界态并可读回** —— §3 护栏此前只活在预览回执里（进程内一次性草稿），
+    现由 `src/app/services/team-guardrail-contract.ts` 收成一份结构化合同（数值/命令**只引用既有事实源**：
+    `DEFAULT_MISSION_WIP_LIMIT` / core 的 `CODE_LIGHT_GATES` / `DEFAULT_PROTECTED_PATHS`；允许白名单**刻意为空**，不虚构），
+    两个投影：预览回执 `guardrails`（屏上看得见）+ 编组任务 brief 里的合同块（落进世界态 ⇒ 重启后仍读得到），
+    读回口 `GET /api/team-guardrails/:missionId`。真机走通：一句话 → 三名角色 → 护栏落世界态 → 派真实任务走完全链
+    → 队伍在 MCP 注册表 / 看板 / 项目抽屉同时可见（证据 `reports/live/2026-12-19-team-wizard-r4/`）。
 
 ---
 

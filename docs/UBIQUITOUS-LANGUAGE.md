@@ -218,6 +218,15 @@
 `character.create` ×4 与 `mission.create`（新角色单位 id 由 core 同帧投影，形状 `unit_<characterId>`）。
 出处：src/app/services/team-preview-service.ts:353、src/core/character/unit-projection.ts:42。
 
+**护栏合同** — 一句话建队**随队生成**的那份结构化护栏（在制品上限 / 验收命令 / 写范围）。
+每个数值与每条命令都**只引用既有事实源**，不另造数：在制品上限 ← `DEFAULT_MISSION_WIP_LIMIT`（task-engine）；
+验收命令 ← core 的本部署缺省门禁表 `CODE_LIGHT_GATES`；禁改红线 ← `DEFAULT_PROTECTED_PATHS`；
+**允许写范围刻意为空**（仓内铁律：白名单与验证命令须按任务真实目标与项目实际结构确定，**不得虚构默认白名单**）。
+合同有两个投影：**预览回执**的 `guardrails`（屏上看得见）与**编组任务 brief** 里的合同块
+（`[team-guardrails-v1] {…}`，随编组落进**世界态** ⇒ 重启后仍读得回；读回口 `GET /api/team-guardrails/:missionId`）。
+出处：src/app/services/team-guardrail-contract.ts、src/stratix-gateway/api/routes/team-guardrails.ts、
+src/app/services/persistence/atlas-copilot-session-node.ts:110（不得虚构默认白名单）。
+
 ---
 
 ## 8. 泳道编排域（swimlane）

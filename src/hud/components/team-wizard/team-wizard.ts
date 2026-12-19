@@ -150,6 +150,29 @@ function guardrailEntries(preview: TeamWizardPreview): readonly { key: string; l
     { key: 'single-driver', label: '单 driver', value: g.singleDriver ? '是' : '否' },
     { key: 'confirmed-by', label: '确认者', value: g.confirmedBy },
     { key: 'halt', label: '一键停止', value: g.haltEndpoint },
+    // 护栏合同（@since task_1797684978433_28 · R4）：验收命令与写范围随队生成并落进世界态 ——
+    //   屏上按后端给的字段名渲染（前端不换算、不补默认值：后端没给就是没有）。
+    {
+      key: 'verification-commands',
+      label: '验收命令',
+      value: (g.verificationCommands ?? []).length > 0
+        ? (g.verificationCommands ?? []).map((item) => item.name).join(' / ')
+        : '未带（后端没给）',
+    },
+    {
+      key: 'write-scope-allowed',
+      label: '允许写范围',
+      value: (g.writeScope?.allowedPaths ?? []).length > 0
+        ? (g.writeScope?.allowedPaths ?? []).join('、')
+        : '未预设（按任务真实目标与项目实际结构给定）',
+    },
+    {
+      key: 'write-scope-forbidden',
+      label: '禁改路径',
+      value: (g.writeScope?.forbiddenPaths ?? []).length > 0
+        ? (g.writeScope?.forbiddenPaths ?? []).join('、')
+        : '未带（后端没给）',
+    },
   ];
 }
 
