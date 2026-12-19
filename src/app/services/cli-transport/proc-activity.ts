@@ -167,6 +167,95 @@ export interface ProcActivityProbeOptions {
 }
 
 /**
+ * 「正在烧 CPU」的两拍采样间隔（ms）—— @since task_1797678972802_5。
+ *
+ * why 是 120ms：内核的 CPU 时间刻度是 10ms（`CLOCK_TICKS_PER_SECOND = 100`）
+ *   ⇒ 一个真在烧 CPU 的进程在这段时间里至少攒够 1 个 tick ⇒ 增量可判；
+ *   而一个挂着的进程（`sleep` / 等 IO / 等锁）在这段时间里增量恒为 0。
+ *   120ms 也够短：采样只在 **idle 到点那一刻**发生（窗口量级 180s~600s），
+ *   不是热路径；同一拍里 git 活性探测本来就要跑一次 `spawnSync`（git rev-parse），
+ *   120ms 的同步等待在同一量级。
+ */
+export const CPU_DELTA_SAMPLE_INTERVAL_MS = 120;
+
+/** 子树遍历的**深度**上限（perf 硬约束：数据不许无界）。 */
+const MAX_DESCENDANT_DEPTH = 16;
+
+/** 子树遍历的**条数**上限（perf 硬约束：数据不许无界）。 */
+const MAX_DESCENDANT_COUNT = 512;
+
+/**
+ * 同步等一小会儿（ms）—— 采样两拍 CPU 时间之间的间隔。
+ * why 用 `Atomics.wait` 而不是 `setTimeout`：探测口是**同步**函数（签名如此），
+ *   `setTimeout` 在这里根本不会在本次调用内到期。
+ * why 不是子进程 `sleep`：多拉一个进程只是为了等 120ms，不值当（而且会污染进程树计数）。
+ */
+function sleepSync(ms: number): void {
+  // SharedArrayBuffer 在 Node 主线程可用（Atomics.wait 只在浏览器主线程被禁）。
+  const buffer = new SharedArrayBuffer(4);
+  Atomics.wait(new Int32Array(buffer), 0, 0, ms);
+}
+
+/**
+ * 采一批进程的 CPU 时间（tick）—— 一拍。
+ * 读不到 / 已退出 / 僵尸 ⇒ 不进表（fail closed：证据不足就不算证据）。
+ */
+function sampleCpuTicks(root: string, pids: readonly number[]): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const pid of pids) {
+    const stat = readProcStat(root, pid);
+    if (stat === null || stat.state === 'Z') continue;
+    out.set(pid, stat.utime + stat.stime);
+  }
+  return out;
+}
+
+/**
+ * 收集 `root` 之下的**全部后代**（任意深度；僵尸不计）。
+ *
+ * why 要「任意深度」（@since task_1797678972802_5）：既有口径只看**直接**子进程，
+ *   而 CLI 的真实工作形状是三层 ——
+ *   `CLI`（claude）→ `bash -c '…'`（Bash 工具的包装壳）→ `node …/tsc`（真在干活的那个）。
+ *   包装壳自己**一个 tick 都不烧**（实测：utime=0 / stime=0）⇒ 被既有分级判成
+ *   「挂起型」⇒ 不算活性证据 ⇒ 而真正在烧 CPU 的**孙进程根本不在考察范围里**
+ *   ⇒ 「静默但真在干活」被误判成「真静默」。本函数把那层孙进程也纳入采样范围。
+ *
+ * 口径（红线不松）：
+ *   - 只收**后代**（不收 root 自己）—— root 自己的 CPU 由 ③级 cli-status 探针管；
+ *   - 深度 ≤ {@link MAX_DESCENDANT_DEPTH}、条数 ≤ {@link MAX_DESCENDANT_COUNT}
+ *     （perf 硬约束：数据不许无界）；
+ *   - 僵尸（state 'Z'）不计 —— 只剩一条退出登记的进程不算「有人在干活」。
+ */
+function collectDescendants(
+  ppidOf: ReadonlyMap<number, number>,
+  stateOf: ReadonlyMap<number, string>,
+  root: number
+): number[] {
+  const childrenOf = new Map<number, number[]>();
+  for (const [child, parent] of ppidOf) {
+    const bucket = childrenOf.get(parent);
+    if (bucket === undefined) childrenOf.set(parent, [child]);
+    else bucket.push(child);
+  }
+  const out: number[] = [];
+  let frontier: number[] = [root];
+  for (let depth = 0; depth < MAX_DESCENDANT_DEPTH; depth++) {
+    const next: number[] = [];
+    for (const parent of frontier) {
+      for (const child of childrenOf.get(parent) ?? []) {
+        if (stateOf.get(child) === 'Z') continue; // 僵尸不数
+        out.push(child);
+        if (out.length >= MAX_DESCENDANT_COUNT) return out;
+        next.push(child);
+      }
+    }
+    if (next.length === 0) break;
+    frontier = next;
+  }
+  return out;
+}
+
+/**
  * 造一个读 /proc 的子进程活跃探测口（生产实现；每拍一次快照扫一遍 /proc 顶层目录）。
  * why 每次现扫而不缓存：快照问的是「**此刻**」—— 缓存会拿上一拍的答案豁免这一拍的静默，
  *   等于变相放宽看门狗（门禁不许）。开销口径：一次快照 ≈ 一次 readdir + N 次 stat 小读，
@@ -188,6 +277,19 @@ export interface ProcActivityProbeOptions {
  * `productiveChildren` / `suspendedChildren` **只在真 /proc 上产出**：
  *   伪 /proc 根是单测夹具（只放最小 stat 行，没有 cmdline / CPU 字段）⇒ 分级不可判 ⇒
  *   字段**缺席**（undefined）⇒ 看门狗沿用既有口径（既有夹具断言逐字不变）。
+ *
+ * ===== 「静默但真在干活」的第二个洞（@since task_1797678972802_5）=====
+ * 分级只看**直接**子进程 ⇒ CLI 的真实工作形状是三层：
+ *   `CLI`（claude）→ `bash -c '…'`（Bash 工具的包装壳）→ `node …/tsc`（真在干活的那一层）。
+ * 本机实测：包装壳的 CPU 时间**恒为 0**（utime=0 / stime=0 —— 它只是在等子进程）
+ *   ⇒ 被分级判成「挂起型」⇒ 不算活性证据；而真正在烧 CPU 的孙进程**根本不在考察范围里**
+ *   ⇒ 「静默但真在干活」=「真静默」⇒ 空闲看门狗照杀（事故 task_1797667133850_3 的近失形态：
+ *   一条 528s 无输出的重命令 vs 600s 的 idle 窗口 ⇒ 余量只有 72s）。
+ * 补法（**只加证据，不加窗口**）：`busyDescendants` —— worker 子树（任意深度）里
+ *   **两拍 CPU 时间增量 > 0** 的进程数 ⇒ 「有人在真干活」。
+ *   why 增量而不是「CPU 时间 > 0」：跑完就退的进程 CPU 时间也 > 0，但它此刻没在干活；
+ *   why 不放宽判死：挂起型进程不烧 CPU ⇒ 增量恒 0 ⇒ 真静默照旧判死；
+ *   看门狗的豁免封顶（连豁次数 / 顺延总时长）一个字没动 ⇒ 判死只推迟、不取消。
  */
 export function createProcChildProcessActivityProbe(
   options: ProcActivityProbeOptions = {}
@@ -269,11 +371,39 @@ export function createProcChildProcessActivityProbe(
       if (verdict === 'productive') productive += 1;
       else suspended += 1;
     }
+
+    // —— 「正在烧 CPU」的后代（@since task_1797678972802_5）——
+    //   分级只看**直接**子进程 ⇒ CLI 的三层形状（CLI → bash 包装壳 → node/tsc 真在跑）
+    //   里，真正在干活的那一层**不在考察范围里**；而包装壳自己 CPU 恒为 0 ⇒ 判挂起型
+    //   ⇒ 「静默但真在干活」被当成「真静默」（事故 task_1797667133850_3 的近失形态：
+    //   一条 528s 无输出的重命令，idle 窗口 600s，余量只有 72s）。
+    //   补法：worker 子树（任意深度）**两拍 CPU 时间增量** > 0 ⇒ 有人在真干活。
+    //   why 增量而不是「CPU 时间 > 0」：跑完就退的进程 CPU 时间也 > 0，但它此刻没在干活。
+    //   why 不放宽「真静默照杀」：挂起型进程不烧 CPU ⇒ 增量恒 0 ⇒ 照旧判死；
+    //   且看门狗的豁免封顶（连豁次数 / 顺延总时长）一个字没动 ⇒ 判死只推迟不取消。
+    const workerRoot = workerPid ?? pid;
+    const descendants = collectDescendants(ppidOf, stateOf, workerRoot);
+    let busyDescendants = 0;
+    if (descendants.length > 0) {
+      const before = sampleCpuTicks(root, descendants);
+      if (before.size > 0) {
+        sleepSync(CPU_DELTA_SAMPLE_INTERVAL_MS);
+        const after = sampleCpuTicks(root, descendants);
+        for (const [samplePid, cpuAfter] of after) {
+          const cpuBefore = before.get(samplePid);
+          // 本拍新出现的进程没有基线 ⇒ 不算证据（fail closed：证据不足不豁免）。
+          if (cpuBefore === undefined) continue;
+          if (cpuAfter > cpuBefore) busyDescendants += 1;
+        }
+      }
+    }
+
     return {
       rootAlive: true,
       activeChildren: evidencePids.length,
       productiveChildren: productive,
       suspendedChildren: suspended,
+      busyDescendants,
     };
   };
 }
