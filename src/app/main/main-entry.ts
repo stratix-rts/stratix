@@ -109,6 +109,7 @@ import Phaser from 'phaser';
 import {
   CLI_CRASH_BUT_GATES_GREEN,
   missionDispositionForTaskFailure,
+  missionHoldNote,
   taskFailureCode,
 } from '@stratix/task-engine';
 
@@ -2637,6 +2638,27 @@ async function boot(): Promise<void> {
             missionManager.noteTaskFailure(record.missionId, record.id, record.output);
           }
         }
+      },
+      // 可重派失败（hold 档）的编组留痕（@since task_1797691693486_44）：
+      //   基础设施相位失败（workspace_unavailable / **spawn_failed 车道拉起失败**）/ 零改动交付
+      //   ⇒ 任务如实 failed，但编组任务**不**打成 cancelled（留在原相位，可对同一编组任务重派）。
+      //   why 单开一个口：onMissionSettled 的语义是「任务终态 ⇒ 编组任务落相位」，
+      //   而 hold 档**不落任何相位** —— 判据（哪些失败码属于可重派档）由 @stratix/task-engine 的
+      //   missionDispositionForTaskFailure 一份给出，task-service 负责分流。
+      //   留痕 = 编组任务上的**检查点**（文案共用 missionHoldNote 一份）+ Notice
+      //   （Notice 由 task-service 侧的 pushNotice 发，不在这里重发）。
+      //   注：远程模式跑在 service 进程里，那侧的同名接线走 mission-report 的
+      //   holdMissionForInfrastructureFailure（stratix-service.ts）—— 判据与文案同源。
+      onMissionInfrastructureFailure: (record) => {
+        if (!record.missionId) return;
+        missionManager.checkpointMission(
+          record.missionId,
+          missionHoldNote({
+            code: taskFailureCode(record) ?? 'unknown',
+            taskId: record.id,
+            missionId: record.missionId,
+          }),
+        );
       },
       // task_155：标题回写 —— worker 首轮回报给出标题 → 写回任务单（占位「生成中…」→ 生成值）。
       //   读口判"是不是标题待生成"，写口落进 core/mission（占位才改，别人给的标题不动）。

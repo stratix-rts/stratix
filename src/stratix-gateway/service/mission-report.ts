@@ -47,6 +47,11 @@
  *   已达限待人工）时返回 `rejected`（与既有 rejected 同口径：core 已发过 Notice，这里只补日志）。
  *   内容类失败码（timeout / rate_limited / 其余词表）的中止语义**逐字不变**。
  *
+ * @since task_1797691693486_44：hold 档多一档 **spawn_failed（车道拉起失败）** ——
+ *   CLI 压根没起来 ⇒ worker 一步没跑 ⇒ 编组任务**不连带中止**（留在原相位，
+ *   可对同一编组任务重派）；判据仍是唯一那份（missionDispositionForTaskFailure），
+ *   留痕文案共用 @stratix/task-engine 的 missionHoldNote。
+ *
  * @since v3.8（task_143）。
  */
 
@@ -54,6 +59,7 @@ import {
   CLI_CRASH_BUT_GATES_GREEN,
   missionCancelAuditNote,
   missionDispositionForTaskFailure,
+  missionHoldNote,
   taskFailureCode,
   type CliCrashButGatesGreen,
   type MissionView,
@@ -146,7 +152,8 @@ export type MissionReportOutcome =
     }
   /**
    * **基础设施相位失败**（@since task_1797096446632_29）：任务 failed，但失败发生在**干活之前**
-   * （工作区 / git worktree 建不出来 ⇒ 失败分类码 `workspace_unavailable`）
+   * （工作区 / git worktree 建不出来 ⇒ 失败分类码 `workspace_unavailable`；
+   *   @since task_1797691693486_44 多一档：CLI 压根没起来 ⇒ `spawn_failed`）
    * ⇒ **不把编组任务打成 cancelled**（留在原相位，可重派）。
    * 已留痕：**检查点**（写在编组任务上）+ Notice + warn 日志 —— 绝不静默。
    */
@@ -221,8 +228,13 @@ function reportUnknownMission(
  *   任务被一并打死，父会话的复核面凭空塌一块。
  *
  * why 分类码由外面给：判据只有一份（@stratix/task-engine 的 `taskFailureCode` 认失败输出的人话
- *   前缀 ⇒ `workspace_unavailable`；`missionDispositionForTaskFailure` 认它 ⇒ hold）。
+ *   前缀 ⇒ `workspace_unavailable` / `spawn_failed`；`missionDispositionForTaskFailure` 认它 ⇒ hold）。
  *   本函数只负责**留痕**（检查点 + Notice + 日志）与「不动相位」。
+ *
+ * @since task_1797691693486_44：hold 档多一档 **spawn_failed（车道拉起失败）** ——
+ *   CLI 压根没起来（binary 缺失 / 车道环境起不来 / native-preflight 拉起前拦下）⇒ worker 一步没跑
+ *   ⇒ 归因是车道不是这单做砸了 ⇒ 编组任务留在原相位，**可对同一编组任务重派**。
+ *   留痕文案也共用一份（@stratix/task-engine 的 `missionHoldNote`）。
  *
  * why 写检查点：编组任务停在原相位不动 ⇒ 板上看不出「这里本该派活却没派成」。
  *   一条检查点把「基础设施相位失败，不连带 cancel」写进编组任务的履历（MCP 可查）。
@@ -244,12 +256,9 @@ export function holdMissionForInfrastructureFailure(
     report.status === 'failed'
       ? taskFailureCode({ status: 'failed', output: report.output ?? '' }) ?? 'unknown'
       : 'unknown';
-  const zeroChange = code === 'zero_change';
-  const note = zeroChange
-    ? `零改动交付（${code}）：任务「${report.taskId}」相对基线没有非空合并 diff` +
-      `—— 编组任务「${missionId}」**不收尾**（留在原相位；报告落在 reports/ 且至少一个非空提交后重派）`
-    : `基础设施相位失败（${code}）：任务「${report.taskId}」的工作区未建出来（失败发生在干活之前）` +
-      `—— 编组任务「${missionId}」**不连带中止**（留在原相位，可重派）`;
+  // 留痕文案只有一份（@stratix/task-engine 的 missionHoldNote）：三处消费面共用，
+  //   免得同一个码三种说法。判据（哪些码算 hold）仍只有 missionDispositionForTaskFailure。
+  const note = missionHoldNote({ code, taskId: report.taskId, missionId });
   // 检查点：编组任务的履历里留下这一行（写不写得上去由 core 的写入面裁决 —— 终态任务静默拒）。
   deps.mission.checkpointMission(missionId, note);
   logger(`[Stratix][service] ${note}`);
@@ -295,7 +304,8 @@ export function settleMissionFromTaskReport(
   }
 
   // —— 基础设施相位失败：**不把编组任务打成 cancelled**（@since task_1797096446632_29）——
-  //   失败分类码 `workspace_unavailable`（工作区创建失败）⇒ 失败发生在干活之前，
+  //   失败分类码 `workspace_unavailable`（工作区创建失败）/ `spawn_failed`（车道拉起失败，
+  //   @since task_1797691693486_44）⇒ 失败发生在干活之前，
   //   归因不是 worker ⇒ 编组任务留在原相位（可重派），检查点 + Notice 留痕。
   //   判据只有一份（missionDispositionForTaskFailure），其余分类码照旧中止。
   //

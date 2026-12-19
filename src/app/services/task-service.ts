@@ -154,7 +154,8 @@
  *   **数值表归 task_040 的 progression 模块**（交接注记见 exp-config.ts 文件头，两侧已注明）。
  *   ③ task_076 / mission_1796617843257_126：有 missionId 时调 onMissionSettled（组合根
  *     completed→settleMission、failed→noteTaskFailure：追加失败检查点并保持 running）；
- *     workspace_unavailable / zero_change 走 hold 例外，编组任务留在原相位，并发
+ *     workspace_unavailable / zero_change / spawn_failed（车道拉起失败 · @since
+ *     task_1797691693486_44）走 hold 例外，编组任务留在原相位，并发
  *     source=app/task-service、带 missionId 的 Notice；普通任务不进入这条旁路。
  *     @since task_1797268131392_88（崩溃改判）：CLI/transport 崩溃类失败若**验尸真门禁绿 +
  *     交付非空**，任务**仍**落 failed（failed 取值不动），只多带一个受信标注
@@ -217,8 +218,10 @@ import {
   DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT,
   IDLE_TIMEOUT_FAILURE_CODE,
   missionDispositionForTaskFailure,
+  missionHoldNote,
   nextAutoReassignUnit,
   taskFailureCode,
+  ZERO_CHANGE_FAILURE_CODE,
   TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX,
   type CliCrashButGatesGreen,
   type MissionView,
@@ -6311,7 +6314,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       // ── 编组处置分流（@since task_1797096446632_29）──
       // 判据只有一份：@stratix/task-engine 的 missionDispositionForTaskFailure
       //   （分类码由 taskFailureCode 从失败输出的人话前缀推出）。
-      // `hold` = 可重派失败（工作区创建失败 / 零改动交付）⇒ **不**走 onMissionSettled
+      // `hold` = 可重派失败（工作区创建失败 / 零改动交付 / **车道拉起失败** · spawn_failed
+      //   @since task_1797691693486_44）⇒ **不**走 onMissionSettled
       //   （onMissionSettled 的 failed 分支由组合根追加失败检查点）⇒ 编组任务留在原相位。
       // `awaiting_review` = 受信崩溃标注已核对绿验尸与非空交付（@since task_1797268131392_88）
       //   ⇒ 任务**仍** failed，编组复用 onMissionSettled 的 settle 路径，标注写进检查点，
@@ -6326,7 +6330,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         failureCode,
         record.failureReviewReason ?? null,
       );
-      const zeroChange = failureCode === 'zero_change';
+      const zeroChange = failureCode === ZERO_CHANGE_FAILURE_CODE;
       if (disposition === 'hold') {
         if (deps.onMissionInfrastructureFailure) {
           try {
@@ -6341,8 +6345,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           zeroChange
             ? `[task-service] 零改动交付（${failureCode}）：任务 ${record.id} 落 failed，` +
               `编组任务「${missionId}」**不收尾**（留在原相位，补交非空交付物后重派）`
-            : `[task-service] 基础设施相位失败（${failureCode ?? 'unknown'}）：任务 ${record.id} 落 failed，` +
-              `编组任务「${missionId}」**不连带中止**（留在原相位，可重派）`
+            : `[task-service] ${missionHoldNote({ code: failureCode ?? 'unknown', taskId: record.id, missionId })}`
         );
       } else if (deps.onMissionSettled) {
         try {
@@ -6366,7 +6369,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                   : zeroChange
                     ? '角色任务零改动交付，落 failed —— 关联 mission **不收尾**（留在原相位，补交非空交付物后重派）'
                     : disposition === 'hold'
-                      ? '角色任务因基础设施相位失败（工作区创建失败）落 failed —— 关联 mission **不连带中止**（留在原相位，可重派）'
+                      // 留痕文案共用一份（@stratix/task-engine 的 missionHoldNote）：hold 档的码
+                      //   （workspace_unavailable / spawn_failed）不再各写一句人话，
+                      //   「车道拉起失败 ⇒ 可对同一编组任务重派」由文案源统一给出。
+                      ? missionHoldNote({ code: failureCode ?? 'unknown', taskId: record.id, missionId })
                       : '角色任务失败，关联 mission 收到失败回报；running 相位追加检查点并保持 running，可返修重派',
             createdAt: at,
             expiresAt: at + NOTICE_TTL_MS,

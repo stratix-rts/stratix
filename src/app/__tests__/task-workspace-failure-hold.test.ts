@@ -64,6 +64,8 @@ interface Harness {
 function makeHarness(options: {
   readonly prepareFails: boolean;
   readonly transportFails?: boolean;
+  /** transport 报的传输层错误（缺省 = 既有的 cli_error 形态）。 */
+  readonly transportError?: { readonly code: string; readonly message: string };
 }): Harness {
   resetBus();
   const store = createStore();
@@ -85,12 +87,18 @@ function makeHarness(options: {
   const infraFailures: TaskPersistRecord[] = [];
   const notices: string[] = [];
   let spawnCalls = 0;
+  const transportError = options.transportError
+    ?? { code: 'cli_error', message: 'CLI 报错：worker 崩了' };
   const createTransport: TaskTransportFactory = () => ({
     spawn: (): AsyncIterable<never> => ({
       [Symbol.asyncIterator]: () =>
         (async function* run(): AsyncGenerator<never> {
           spawnCalls += 1;
-          yield { type: 'error', message: 'CLI 报错：worker 崩了', code: 'cli_error' } as never;
+          yield {
+            type: 'error',
+            message: transportError.message,
+            code: transportError.code,
+          } as never;
         })(),
     }),
   });
@@ -168,6 +176,37 @@ describe('工作区创建失败 ⇒ 编组任务不被连带取消（task_179709
     // 留痕：基础设施失败端口收到这条终态 + Notice 写明「不连带中止」。
     expect(h.infraFailures.map((record) => record.id)).toContain(task!.id);
     expect(h.notices.some((text) => text.includes('不连带中止'))).toBe(true);
+  });
+
+  it('车道拉起失败（spawn_failed）⇒ 编组任务留在原相位 + 留痕（task_1797691693486_44）', async () => {
+    // 真机形状：R2 task_1797679298001_10（native-preflight 在拉起前拦下 better-sqlite3 ABI 失配，
+    //   死亡来源链 cat=spawn_failed）⇒ 车道起不来，不是这单做砸了
+    //   ⇒ 编组任务**不**被连带取消（可对同一编组任务重派）。
+    const h = makeHarness({
+      prepareFails: false,
+      transportError: { code: 'spawn_failed', message: '车道起不来：npx: command not found' },
+    });
+    const task = h.manager.assignTask({
+      characterId: CHARACTER.id,
+      prompt: '在车道上干活',
+      missionId: MISSION_ID,
+      workspace: { branch: 'stratix/task_spawn', retain: true },
+    });
+    expect(task).not.toBeNull();
+    await flush();
+
+    // 任务如实落 failed，失败原因带「CLI 拉起失败：」人话前缀 ⇒ 分类码可辨。
+    const stored = h.store.getState().tasks!.find((item) => item.id === task!.id);
+    expect(stored?.status).toBe('failed');
+    expect(stored?.output?.startsWith('CLI 拉起失败：')).toBe(true);
+    expect(taskFailureCode({ status: 'failed', output: stored?.output ?? '' })).toBe('spawn_failed');
+
+    // 编组任务**没有被连带取消**（留在 running，可对同一编组任务重派）。
+    expect(h.store.getState().missions?.[0]?.phase).toBe('running');
+    // 留痕：可重派失败端口收到这条终态 + Notice 写明「车道拉起失败 / 可对同一编组任务重派」。
+    expect(h.infraFailures.map((record) => record.id)).toContain(task!.id);
+    expect(h.notices.some((text) => text.includes('车道拉起失败'))).toBe(true);
+    expect(h.notices.some((text) => text.includes('可对同一编组任务重派'))).toBe(true);
   });
 
   it('普通 worker 失败走 onMissionSettled：保持 running + 失败检查点（mission_1796617843257_126）', async () => {

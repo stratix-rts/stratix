@@ -1,5 +1,6 @@
 import {
   EMPTY_TASK_RESULT_CHANGES,
+  SPAWN_FAILED_FAILURE_CODE,
   taskFailureCode,
   taskResultTiming,
   taskVerificationCounts,
@@ -197,6 +198,21 @@ describe('task result envelope', () => {
       output: '零改动交付：相对基线没有非空合并 diff\n任务工作区已保留',
     })).toBe('zero_change');
     expect(ZERO_CHANGE_FAILURE_CODE).toBe('zero_change');
+  });
+
+  it('maps the spawn failure prefix to spawn_failed (task_1797691693486_44)', () => {
+    // app 侧写入失败 output 时用的人话前缀（前缀即判据）：CLI 压根没起来。
+    expect(taskFailureCode({
+      status: 'failed',
+      output: 'CLI 拉起失败：车道起不来：npx: command not found',
+    })).toBe('spawn_failed');
+    // 尾部追加现场信息不破坏判定（与既有两款同款纪律）。
+    expect(taskFailureCode({
+      status: 'failed',
+      output: 'CLI 拉起失败：native-preflight 拦下：better-sqlite3 ABI 失配\n任务工作区未创建',
+    })).toBe('spawn_failed');
+    // 常量与表里的码逐字一致（别处引的是常量，不是另一份字面量）。
+    expect(SPAWN_FAILED_FAILURE_CODE).toBe('spawn_failed');
   });
 
   it('maps the workspace creation prefix to workspace_unavailable', () => {

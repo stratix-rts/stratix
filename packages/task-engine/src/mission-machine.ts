@@ -1,5 +1,9 @@
 import { filterInstanceScope, scopeOf } from './entity-scope';
-import { WORKSPACE_UNAVAILABLE_FAILURE_CODE, ZERO_CHANGE_FAILURE_CODE } from './result';
+import {
+  SPAWN_FAILED_FAILURE_CODE,
+  WORKSPACE_UNAVAILABLE_FAILURE_CODE,
+  ZERO_CHANGE_FAILURE_CODE,
+} from './result';
 import {
   DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT,
   MAX_MISSION_CHECKPOINTS,
@@ -160,6 +164,14 @@ const HOLD_ON_TASK_FAILURE_CODES: ReadonlySet<string> = new Set([
   WORKSPACE_UNAVAILABLE_FAILURE_CODE,
   // 挂单任务没有交付物：任务 failed，但编组留在原相位等重派，不得收尾。
   ZERO_CHANGE_FAILURE_CODE,
+  // CLI 压根没起来（@since task_1797691693486_44）：binary 缺失 / 无权限 / 车道环境起不来 /
+  //   native-preflight 在拉起前拦下 ⇒ worker 一步没跑 ⇒ 归因是**车道**不是这单做砸了
+  //   ⇒ 编组任务不连带 cancel（留在原相位，可对同一编组任务重派）。
+  //   真机实证：R2 task_1797679298001_10（native-preflight 拉起前拦下 better-sqlite3 ABI 失配，
+  //   死亡来源链 cat=spawn_failed）连坐烧掉一条编组任务；R1 task_1797679168747_7（同一 ABI 失配，
+  //   探针落地前 CLI 起来才崩 ⇒ 分类码是 nonzero_exit）也连坐烧掉一条 —— 探针把这形状前移到
+  //   spawn_failed 之后，本条判据才接得住它。
+  SPAWN_FAILED_FAILURE_CODE,
 ]);
 
 /**
@@ -202,7 +214,8 @@ export type CliCrashButGatesGreen = typeof CLI_CRASH_BUT_GATES_GREEN;
  * `verification_failed` / `write_scope_violation` / `delivery_evidence_incomplete` /
  * `node_modules_real_directory` 是**门禁红**，本身就是「不通过」的结论，再让「崩溃改判」
  * 去覆盖它们等于绕过门禁；`zero_change` 是「没有交付物」；`spawn_failed` 是 CLI **没起来**
- * （无进程可崩，且现场多半还没成形）；`timeout` / `idle_timeout` / `output_budget_exceeded`
+ * （无进程可崩，且现场多半还没成形 —— @since task_1797691693486_44 起它归**基础设施相位**
+ * ⇒ 走 hold 档，编组任务不连带 cancel）；`timeout` / `idle_timeout` / `output_budget_exceeded`
  * 是预算与时序语义，不是进程崩溃；`aborted` / `restart_interrupted` 是**人为/编排**中断；
  * `rate_limited` 是上游限流；`workspace_unavailable` 是基础设施相位。
  * 上述一律走既有处置，不进崩溃改判。
@@ -289,6 +302,55 @@ export function missionDispositionForTaskFailure(
   //   hold 名单之前：idle_timeout 不在 hold 名单里，先后顺序只影响可读性。
   if (failureCode === IDLE_TIMEOUT_FAILURE_CODE) return 'reassign';
   return HOLD_ON_TASK_FAILURE_CODES.has(failureCode) ? 'hold' : 'abort';
+}
+
+/**
+ * 可重派失败（hold 档）的**留痕文案**入参（@since task_1797691693486_44）。
+ *
+ * why 单列一份文案源：三处消费面（service 侧 mission-report / app 侧 task-service /
+ *   组合根 main-entry）都要给 hold 档写同一条留痕 —— 文案各写一份就会漂（同一个码
+ *   三种说法），而「哪些码算 hold」的**判据**只有 `missionDispositionForTaskFailure` 一份。
+ */
+export interface MissionHoldNoteInput {
+  /** 失败分类码（`taskFailureCode(...)` 的结果）。 */
+  readonly code: string;
+  /** 任务 id（留痕要指明是哪一单）。 */
+  readonly taskId: string;
+  /** 编组任务 id。 */
+  readonly missionId: string;
+}
+
+/**
+ * 可重派失败（hold 档）的**留痕文案**（@since task_1797691693486_44）。
+ *
+ * what 三档文案（判据仍是分类码，不是这里的 if）：
+ *  - `zero_change`：没有交付物可复核 ⇒ 编组**不收尾**，补交非空交付物后重派；
+ *  - `spawn_failed`：**车道拉起失败**（CLI 压根没起来）⇒ 编组**不连带中止**，
+ *    可对**同一编组任务**重派；
+ *  - 其余 hold 码（`workspace_unavailable`）：工作区没腾出来 ⇒ 同上。
+ *
+ * why 基础设施两档都保留「基础设施相位失败」这五个字：core 的血统重评守卫
+ *   （`src/core/mission/lineage.ts` 的 BLOCKING_CHECKPOINT_RULES）靠这条字样认
+ *   「还没过门」⇒ 挡自动关单。换词会让 spawn_failed 的留痕绕过那道门禁（比照
+ *   `workspace_unavailable` 逐字对齐 ⇒ 两档的守门行为一致）。
+ */
+export function missionHoldNote(input: MissionHoldNoteInput): string {
+  if (input.code === ZERO_CHANGE_FAILURE_CODE) {
+    return `零改动交付（${input.code}）：任务「${input.taskId}」相对基线没有非空合并 diff` +
+      `—— 编组任务「${input.missionId}」**不收尾**（留在原相位；报告落在 reports/ 且至少一个非空提交后重派）`;
+  }
+  if (input.code === SPAWN_FAILED_FAILURE_CODE) {
+    return `基础设施相位失败（${input.code}）：车道拉起失败 —— 任务「${input.taskId}」的 CLI 压根没起来` +
+      `（失败发生在干活之前，worker 一步没跑）—— 编组任务「${input.missionId}」**不连带中止**` +
+      `（留在原相位，可对同一编组任务重派）`;
+  }
+  if (input.code === WORKSPACE_UNAVAILABLE_FAILURE_CODE) {
+    return `基础设施相位失败（${input.code}）：任务「${input.taskId}」的工作区未建出来（失败发生在干活之前）` +
+      `—— 编组任务「${input.missionId}」**不连带中止**（留在原相位，可重派）`;
+  }
+  // 兜底：名单里的码将来增加时，先按「基础设施相位失败」通用措辞留痕（不丢门禁字样）。
+  return `基础设施相位失败（${input.code}）：任务「${input.taskId}」失败发生在干活之前` +
+    `—— 编组任务「${input.missionId}」**不连带中止**（留在原相位，可重派）`;
 }
 
 /**

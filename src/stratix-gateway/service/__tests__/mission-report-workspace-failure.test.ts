@@ -21,6 +21,10 @@ import {
 const WORKSPACE_FAILURE_OUTPUT =
   "隔离工作区创建失败：fatal: a branch named 'stratix/task_1797084819244_12' already exists";
 
+/** CLI 压根没起来（车道起不来）的人话前缀（前缀即判据）。 */
+const SPAWN_FAILURE_OUTPUT =
+  'CLI 拉起失败：native-preflight 拦下：better-sqlite3 ABI 失配';
+
 const MISSION: MissionView = {
   id: 'mission_ws_1',
   title: '工作区被占的编组',
@@ -79,6 +83,40 @@ describe('settleMissionFromTaskReport：可重派失败不中止编组任务', (
     // 留痕：Notice 进世界态（绝不静默）。
     const notices = store.getState().notices;
     expect(notices.some((notice) => notice.missionId === 'mission_ws_1')).toBe(true);
+  });
+
+  it('车道拉起失败（spawn_failed）⇒ 不 cancelled + 不调 cancelMission + 检查点 + Notice', () => {
+    // task_1797691693486_44：CLI 压根没起来 ⇒ 归因是车道不是这单做砸了 ⇒ 编组不连带中止。
+    const store = makeStore([MISSION]);
+    const mission = createMissionManager({ store });
+    // spy（不是 mock）：断言连坐那条路**根本没走**，实现本身仍在（防回归钉子仍是真的）。
+    const cancelSpy = jest.spyOn(mission, 'cancelMission');
+
+    const outcome = settleMissionFromTaskReport({ store, mission }, {
+      taskId: 'task_spawn_1',
+      status: 'failed',
+      missionId: 'mission_ws_1',
+      output: SPAWN_FAILURE_OUTPUT,
+    });
+
+    // 回报落点是「基础设施相位失败」，不是「已结算成 cancelled」。
+    expect(outcome).toMatchObject({
+      kind: 'infrastructure_failure',
+      missionId: 'mission_ws_1',
+      code: 'spawn_failed',
+    });
+    // 连坐那条路没走：cancelMission 一次都没调。
+    expect(cancelSpy).not.toHaveBeenCalled();
+    // 编组任务**没有**被中止（还在 running，可对同一编组任务重派）。
+    expect(store.getState().missions[0]?.phase).toBe('running');
+    // 检查点落账：写明「车道拉起失败」与「可对同一编组任务重派」。
+    const checkpoints = store.getState().missions[0]?.checkpoints ?? [];
+    const note = checkpoints[checkpoints.length - 1]?.note ?? '';
+    expect(note).toContain('车道拉起失败');
+    expect(note).toContain('可对同一编组任务重派');
+    expect(note).toContain('基础设施相位失败');
+    // 留痕：Notice 进世界态（绝不静默）。
+    expect(store.getState().notices.some((notice) => notice.text.includes('车道拉起失败'))).toBe(true);
   });
 
   it('普通 worker 失败 ⇒ 照旧中止（cancelled），既有口径不变（防回归钉子）', () => {

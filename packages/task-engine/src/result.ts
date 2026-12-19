@@ -161,6 +161,20 @@ export interface TaskResultEnvelope<TEvaluation = unknown> {
  */
 export const WORKSPACE_UNAVAILABLE_FAILURE_CODE = 'workspace_unavailable';
 
+/**
+ * CLI 拉起失败（**基础设施相位**）的分类码（@since task_1797691693486_44）。
+ *
+ * why 单列一个常量：这条码被两处读 —— ① result.ts 的前缀表（人话 → 码）；
+ *   ② mission-machine.ts 的编组处置判定（hold = 不连带 cancel）。两处共用同一份定义，
+ *   不各写一个字面量。
+ *
+ * what 归基础设施相位：CLI **压根没起来**（binary 缺失 / 无权限 / 车道环境起不来 /
+ *   native-preflight 在拉起前拦下）⇒ worker 一步没跑 ⇒ 归因不是「这单做砸了」，
+ *   是**车道**起不来 ⇒ 编组任务**不连带 cancel**（判据见 mission-machine.ts 的
+ *   `missionDispositionForTaskFailure`），可对同一编组任务重派。
+ */
+export const SPAWN_FAILED_FAILURE_CODE = 'spawn_failed';
+
 /** 挂单任务相对基线没有非空合并 diff 时的失败分类码。 */
 export const ZERO_CHANGE_FAILURE_CODE = 'zero_change';
 export const ZERO_CHANGE_FAILURE_PREFIX = '零改动交付';
@@ -201,7 +215,11 @@ export function taskFailureCode(record: {
     ['交付证据不完整', 'delivery_evidence_incomplete'],
     ['空闲超时', 'idle_timeout'],
     ['输出预算耗尽', 'output_budget_exceeded'],
-    ['CLI 拉起失败', 'spawn_failed'],
+    // 「CLI 拉起失败」前缀 = **基础设施相位**失败（@since task_1797691693486_44）：
+    //   CLI 压根没起来 ⇒ worker 一步没跑 ⇒ 车道/环境问题，不是这单做砸了
+    //   ⇒ 编组任务**不连带 cancel**（判据见 mission-machine.ts 的 missionDispositionForTaskFailure）。
+    //   判定结果与既有逐字一致（仍是 spawn_failed）；只是码的字面量改引常量，不再散落两份。
+    ['CLI 拉起失败', SPAWN_FAILED_FAILURE_CODE],
     // 「隔离工作区创建失败」前缀 = **基础设施相位**失败（@since task_1797096446632_29）：
     //   工作区（git worktree）建不出来 —— 分支已被占用 / 基点不可达 / 目录不可写。
     //   why 单列一档：那不是 worker 干砸了，是干活的地方没腾出来 ⇒ 编组任务**不连带 cancel**
