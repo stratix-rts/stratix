@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   
   <!-- SEO -->
-  <title>Stratix 星策 - 一人成军，万智听命 | AI Agent 可视化指挥平台</title>
-  <meta name="description" content="小白也能指挥海量 Agent 的游戏化平台。基于 RTS 游戏化界面，框选、编队、批量操作，让 AI Agent 管理像玩游戏一样简单。">
-  <meta name="keywords" content="AI Agent, Agent管理, RTS界面, OpenClaw, 可视化指挥, 多Agent协同">
+  <title>Stratix 星策 - 一个本地服务，指挥你所有 AI 编码 Agent</title>
+  <meta name="description" content="claude-code、OpenClaw、Codex、Kimi 等编码 Agent 统一接入一个本地服务。指定一个指挥官 Agent：它拆解、派单、验收、回收。本地优先，MIT 开源。">
+  <meta name="keywords" content="AI Agent, 多Agent协同, Agent编排, 统一接入, 指挥官, RTS指挥台, OpenClaw, Claude Code, 本地优先">
   
   <!-- Open Graph -->
-  <meta property="og:title" content="Stratix 星策 - AI Agent 可视化指挥平台">
-  <meta property="og:description" content="小白也能指挥海量 Agent 的游戏化平台">
+  <meta property="og:title" content="Stratix 星策 - 一个本地服务，指挥你所有 AI 编码 Agent">
+  <meta property="og:description" content="统一接入所有编码 Agent 的本地编排服务">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://github.com/stratix-rts/stratix">
   
@@ -446,22 +446,16 @@
   <!-- Hero Section -->
   <section id="hero" class="min-h-screen flex items-center justify-center px-4 py-20">
     <div class="max-w-6xl mx-auto text-center">
-      <h1 class="font-heading text-5xl md:text-7xl mb-6 neon-text" data-i18n="hero.title">
-        一人成军，万智听命
-      </h1>
-      <p class="text-xl md:text-2xl mb-4 text-gray-300" data-i18n="hero.subtitle">
-        基于 RTS 游戏化的多 Agent 可视化指挥平台
-      </p>
-      <p class="text-lg md:text-xl mb-8 text-gray-400" data-i18n="hero.tagline">
-        小白也能指挥海量 OpenClaw 或其他 Agent 的游戏化平台
-      </p>
+      <h1 class="font-heading text-5xl md:text-7xl mb-6 neon-text" data-i18n="hero.title">一个本地服务，指挥你所有 AI 编码 Agent</h1>
+      <p class="text-xl md:text-2xl mb-4 text-gray-300" data-i18n="hero.subtitle">claude-code、OpenClaw、Codex、Kimi……统一接入一个本地服务。指定一个指挥官 Agent 下达目标，它拆解、派单、验收、回收。本地优先，MIT 开源。</p>
+      <p class="text-lg md:text-xl mb-8 text-gray-400" data-i18n="hero.tagline">一人成军，万智听命</p>
       
       <div class="flex gap-4 justify-center flex-wrap mb-12">
         <a href="https://github.com/stratix-rts/stratix" target="_blank" class="btn-primary glitch-effect">
-          <span data-i18n="hero.cta1">访问 GitHub</span>
+          <span data-i18n="hero.cta1">GitHub 源码</span>
         </a>
         <a href="https://github.com/stratix-rts/stratix" target="_blank" class="btn-secondary">
-          <span data-i18n="hero.cta2">查看文档</span>
+          <span data-i18n="hero.cta2">30 秒上手</span>
         </a>
       </div>
       
@@ -506,44 +500,40 @@
   <!-- Pain Points Section -->
   <section id="pain-points" class="py-20 px-4 scroll-section">
     <div class="max-w-6xl mx-auto">
-      <h2 class="font-heading text-4xl md:text-5xl text-center mb-4 neon-text" data-i18n="pain.title">
-        你是否也在经历这些痛点？
-      </h2>
-      <p class="text-center text-gray-400 mb-12" data-i18n="pain.subtitle">
-        传统 Agent 管理方式的三大困境
-      </p>
+      <h2 class="font-heading text-4xl md:text-5xl text-center mb-4 neon-text" data-i18n="pain.title">你的 Agent 军团，还在各自为政？</h2>
+      <p class="text-center text-gray-400 mb-12" data-i18n="pain.subtitle">多 Agent 时代的管理困境</p>
       
       <div class="grid md:grid-cols-3 gap-8">
         <div class="pain-point-card">
           <div class="text-4xl mb-4">😰</div>
-          <h3 class="font-heading text-xl mb-4 text-cta-light" data-i18n="pain1.title">管理混乱</h3>
-          <p class="text-gray-300 mb-4" data-i18n="pain1.desc">开了 10 个 Agent，不知道谁在摸鱼</p>
+          <h3 class="font-heading text-xl mb-4 text-cta-light" data-i18n="pain1.title">N 个终端，N 套会话</h3>
+          <p class="text-gray-300 mb-4" data-i18n="pain1.desc">谁在干活、谁在摸鱼，全靠人肉轮询</p>
           <ul class="text-gray-400 text-sm space-y-2">
-            <li>❌ <span data-i18n="pain1.item1">10+ 终端窗口</span></li>
-            <li>❌ <span data-i18n="pain1.item2">手动切换找消息</span></li>
-            <li>❌ <span data-i18n="pain1.item3">状态分散难追踪</span></li>
+            <li>❌ <span data-i18n="pain1.item1">终端窗口切到手软</span></li>
+            <li>❌ <span data-i18n="pain1.item2">状态靠轮询</span></li>
+            <li>❌ <span data-i18n="pain1.item3">消息散落各处</span></li>
           </ul>
         </div>
         
         <div class="pain-point-card">
           <div class="text-4xl mb-4">😤</div>
-          <h3 class="font-heading text-xl mb-4 text-cta-light" data-i18n="pain2.title">配置繁琐</h3>
-          <p class="text-gray-300 mb-4" data-i18n="pain2.desc">AI 一分钟出结果，你花十分钟配置</p>
+          <h3 class="font-heading text-xl mb-4 text-cta-light" data-i18n="pain2.title">任务孤岛</h3>
+          <p class="text-gray-300 mb-4" data-i18n="pain2.desc">想让 A 的产出喂给 B？复制粘贴走起</p>
           <ul class="text-gray-400 text-sm space-y-2">
-            <li>❌ <span data-i18n="pain2.item1">手写 JSON 配置</span></li>
-            <li>❌ <span data-i18n="pain2.item2">重复劳动浪费时间</span></li>
-            <li>❌ <span data-i18n="pain2.item3">出错率高难维护</span></li>
+            <li>❌ <span data-i18n="pain2.item1">产出无法流水线</span></li>
+            <li>❌ <span data-i18n="pain2.item2">上下文反复手贴</span></li>
+            <li>❌ <span data-i18n="pain2.item3">断点处无人接手</span></li>
           </ul>
         </div>
         
         <div class="pain-point-card">
           <div class="text-4xl mb-4">🤯</div>
-          <h3 class="font-heading text-xl mb-4 text-cta-light" data-i18n="pain3.title">操作低效</h3>
-          <p class="text-gray-300 mb-4" data-i18n="pain3.desc">每次下发指令，都要逐个手动操作</p>
+          <h3 class="font-heading text-xl mb-4 text-cta-light" data-i18n="pain3.title">调度靠手</h3>
+          <p class="text-gray-300 mb-4" data-i18n="pain3.desc">批量指派、优先级、失败重试，全没有</p>
           <ul class="text-gray-400 text-sm space-y-2">
-            <li>❌ <span data-i18n="pain3.item1">无法批量执行</span></li>
-            <li>❌ <span data-i18n="pain3.item2">缺乏统一视图</span></li>
-            <li>❌ <span data-i18n="pain3.item3">协作效率低下</span></li>
+            <li>❌ <span data-i18n="pain3.item1">无批量派单</span></li>
+            <li>❌ <span data-i18n="pain3.item2">无优先级队列</span></li>
+            <li>❌ <span data-i18n="pain3.item3">无失败重试</span></li>
           </ul>
         </div>
       </div>
@@ -553,44 +543,40 @@
   <!-- Solution Section -->
   <section id="solution" class="py-20 px-4 scroll-section">
     <div class="max-w-6xl mx-auto">
-      <h2 class="font-heading text-4xl md:text-5xl text-center mb-4 neon-text" data-i18n="solution.title">
-        Stratix 解决方案
-      </h2>
-      <p class="text-center text-gray-400 mb-12" data-i18n="solution.subtitle">
-        四大核心特性，重新定义 Agent 管理
-      </p>
+      <h2 class="font-heading text-4xl md:text-5xl text-center mb-4 neon-text" data-i18n="solution.title">一个服务，三件事管到底</h2>
+      <p class="text-center text-gray-400 mb-12" data-i18n="solution.subtitle">统一接入 · 指挥官编排 · RTS 指挥台</p>
       
       <div class="grid md:grid-cols-2 gap-8">
         <div class="feature-card">
           <div class="text-4xl mb-4">🎮</div>
-          <h3 class="font-heading text-2xl mb-4 gradient-text" data-i18n="feature1.title">RTS 可视化界面</h3>
-          <p class="text-gray-300 mb-4" data-i18n="feature1.desc">框选 · 编队 · 批量操作</p>
+          <h3 class="font-heading text-2xl mb-4 gradient-text" data-i18n="feature1.title">统一接入</h3>
+          <p class="text-gray-300 mb-4" data-i18n="feature1.desc">全部编码 Agent 进同一个网关</p>
           <ul class="text-gray-400 space-y-2">
-            <li>✓ <span data-i18n="feature1.item1">像玩游戏一样简单</span></li>
-            <li>✓ <span data-i18n="feature1.item2">实时状态一目了然</span></li>
-            <li>✓ <span data-i18n="feature1.item3">小白也能快速上手</span></li>
+            <li>✓ <span data-i18n="feature1.item1">claude-code / OpenClaw / Codex / Kimi / MiniMax / DSH</span></li>
+            <li>✓ <span data-i18n="feature1.item2">状态实时同步</span></li>
+            <li>✓ <span data-i18n="feature1.item3">本地 / 远程 / 云端实例混合</span></li>
           </ul>
         </div>
         
         <div class="feature-card">
           <div class="text-4xl mb-4">🦸</div>
-          <h3 class="font-heading text-2xl mb-4 gradient-text" data-i18n="feature2.title">英雄设计器</h3>
-          <p class="text-gray-300 mb-4" data-i18n="feature2.desc">可视化配置 Agent</p>
+          <h3 class="font-heading text-2xl mb-4 gradient-text" data-i18n="feature2.title">指挥官编排</h3>
+          <p class="text-gray-300 mb-4" data-i18n="feature2.desc">一个 Agent 指挥所有 Agent</p>
           <ul class="text-gray-400 space-y-2">
-            <li>✓ <span data-i18n="feature2.item1">告别 JSON 手写</span></li>
-            <li>✓ <span data-i18n="feature2.item2">一键导出/导入</span></li>
-            <li>✓ <span data-i18n="feature2.item3">模板库快速创建</span></li>
+            <li>✓ <span data-i18n="feature2.item1">目标拆解，按角色派单</span></li>
+            <li>✓ <span data-i18n="feature2.item2">LRA 认领锁防抢单</span></li>
+            <li>✓ <span data-i18n="feature2.item3">worktree 隔离执行</span></li>
           </ul>
         </div>
         
         <div class="feature-card">
           <div class="text-4xl mb-4">🌐</div>
-          <h3 class="font-heading text-2xl mb-4 gradient-text" data-i18n="feature3.title">星策网关</h3>
-          <p class="text-gray-300 mb-4" data-i18n="feature3.desc">统一连接所有 Agent</p>
+          <h3 class="font-heading text-2xl mb-4 gradient-text" data-i18n="feature3.title">RTS 指挥台</h3>
+          <p class="text-gray-300 mb-4" data-i18n="feature3.desc">像玩即时战略一样指挥</p>
           <ul class="text-gray-400 space-y-2">
-            <li>✓ <span data-i18n="feature3.item1">支持多实例混合部署</span></li>
-            <li>✓ <span data-i18n="feature3.item2">WebSocket 实时通信</span></li>
-            <li>✓ <span data-i18n="feature3.item3">兼容 OpenClaw 等</span></li>
+            <li>✓ <span data-i18n="feature3.item1">框选 · 编队 · 批量指令</span></li>
+            <li>✓ <span data-i18n="feature3.item2">实时状态一览</span></li>
+            <li>✓ <span data-i18n="feature3.item3">全程可视化</span></li>
           </ul>
         </div>
         
@@ -608,70 +594,67 @@
     </div>
   </section>
   
-  <!-- Market Opportunity Section -->
+  <!-- Trust / Engineering Facts Section -->
   <section id="market" class="py-20 px-4 scroll-section">
     <div class="max-w-6xl mx-auto">
-      <h2 class="font-heading text-4xl md:text-5xl text-center mb-4 neon-text" data-i18n="market.title">
-        市场机会
-      </h2>
-      <p class="text-center text-gray-400 mb-12" data-i18n="market.subtitle">
-        AI Agent 市场爆发式增长
-      </p>
+      <h2 class="font-heading text-4xl md:text-5xl text-center mb-4 neon-text" data-i18n="market.title">敢真用，是有原因的</h2>
+      <p class="text-center text-gray-400 mb-12" data-i18n="market.subtitle">用工程事实说话，不用 PPT</p>
       
       <div class="grid md:grid-cols-2 gap-12 mb-12">
         <!-- Market Size Chart -->
         <div class="neon-box rounded-xl p-8 bg-background-light/30">
-          <h3 class="font-heading text-2xl mb-6" data-i18n="market.chartTitle">市场规模增长趋势</h3>
+          <h3 class="font-heading text-2xl mb-6" data-i18n="market.chartTitle">自证：这个仓库由它自己的 Agent 管线开发</h3>
+          <p class="text-xs text-gray-500 mb-4" data-i18n="market.stamp">数据快照 2026-12-18 · master 98e53a21 · 合并前请复算</p>
           <div class="space-y-6">
             <div>
               <div class="flex justify-between mb-2">
-                <span class="text-gray-400">2025</span>
-                <span class="font-semibold">73.8 <span data-i18n="market.unit">亿美元</span></span>
-              </div>
-              <div class="h-8 bg-gray-800 rounded overflow-hidden">
-                <div class="chart-bar h-full" style="width: 7%;"></div>
-              </div>
-            </div>
-            <div>
-              <div class="flex justify-between mb-2">
-                <span class="text-gray-400">2032</span>
-                <span class="font-semibold">1036 <span data-i18n="market.unit">亿美元</span></span>
+                <span class="text-gray-400" data-i18n="market.row1">总提交数</span>
+                <span class="font-semibold">3084+</span>
               </div>
               <div class="h-8 bg-gray-800 rounded overflow-hidden">
                 <div class="chart-bar h-full" style="width: 100%;"></div>
               </div>
             </div>
+            <div>
+              <div class="flex justify-between mb-2">
+                <span class="text-gray-400" data-i18n="market.row2">近 48 小时</span>
+                <span class="font-semibold">341</span>
+              </div>
+              <div class="h-8 bg-gray-800 rounded overflow-hidden">
+                <div class="chart-bar h-full" style="width: 33%;"></div>
+              </div>
+            </div>
           </div>
           <div class="mt-6 grid grid-cols-2 gap-4 text-center">
             <div>
-              <div class="text-3xl font-bold gradient-text">45.3%</div>
-              <div class="text-gray-400 text-sm" data-i18n="market.cagr">年复合增长率</div>
+              <div class="text-3xl font-bold gradient-text">90min</div>
+              <div class="text-gray-400 text-sm" data-i18n="market.cagr">外部 patch 最快收编</div>
             </div>
             <div>
-              <div class="text-3xl font-bold gradient-text">85%</div>
-              <div class="text-gray-400 text-sm" data-i18n="market.adoption">企业采用率</div>
+              <div class="text-3xl font-bold gradient-text">946</div>
+              <div class="text-gray-400 text-sm" data-i18n="market.adoption">测试套件</div>
             </div>
           </div>
         </div>
         
         <!-- Target Users -->
         <div class="neon-box rounded-xl p-8 bg-background-light/30">
-          <h3 class="font-heading text-2xl mb-6" data-i18n="market.targetTitle">目标用户</h3>
+          <h3 class="font-heading text-2xl mb-6" data-i18n="market.targetTitle">信任从哪来</h3>
           <div class="space-y-6">
             <div class="border border-primary/30 rounded-lg p-4">
-              <div class="font-semibold mb-2" data-i18n="market.target1.title">个人开发者</div>
-              <div class="text-gray-400 text-sm mb-2" data-i18n="market.target1.desc">一人成军</div>
-              <div class="text-primary-light">1-10 Agent</div>
+              <div class="font-semibold mb-2" data-i18n="market.target1.title">测试守门</div>
+              <div class="text-gray-400 text-sm mb-2" data-i18n="market.target1.desc">测试不过，合不进来</div>
+              <div class="text-primary-light" data-i18n="market.target1.scale">CI 全绿 · Linux · node 24</div>
             </div>
             <div class="border border-primary/30 rounded-lg p-4">
-              <div class="font-semibold mb-2" data-i18n="market.target2.title">小团队</div>
-              <div class="text-gray-400 text-sm mb-2" data-i18n="market.target2.desc">协作高效</div>
-              <div class="text-primary-light">10-50 Agent</div>
+              <div class="font-semibold mb-2" data-i18n="market.target2.title">安全治理</div>
+              <div class="text-gray-400 text-sm mb-2" data-i18n="market.target2.desc">bwrap 沙箱 + cgroup 进程治理</div>
+              <div class="text-primary-light" data-i18n="market.target2.scale">交付门禁</div>
             </div>
             <div class="border border-primary/30 rounded-lg p-4">
-              <div class="font-semibold mb-2" data-i18n="market.target3.title">企业级</div>
-              <div class="text-gray-400 text-sm mb-2" data-i18n="market.target3.desc">集群管理</div>
-              <div class="text-primary-light">100+ Agent</div>
+              <div class="font-semibold mb-2" data-i18n="market.target3.title">本地优先</div>
+              <div class="text-gray-400 text-sm mb-2" data-i18n="market.target3.desc">代码不出你的机器</div>
+              <div class="text-primary-light" data-i18n="market.target3.scale">MIT 开源</div>
             </div>
           </div>
         </div>
@@ -682,56 +665,52 @@
   <!-- Use Cases Section -->
   <section id="use-cases" class="py-20 px-4 scroll-section">
     <div class="max-w-6xl mx-auto">
-      <h2 class="font-heading text-4xl md:text-5xl text-center mb-4 neon-text" data-i18n="cases.title">
-        使用场景
-      </h2>
-      <p class="text-center text-gray-400 mb-12" data-i18n="cases.subtitle">
-        从个人到企业，全面覆盖
-      </p>
+      <h2 class="font-heading text-4xl md:text-5xl text-center mb-4 neon-text" data-i18n="cases.title">三个真实场景</h2>
+      <p class="text-center text-gray-400 mb-12" data-i18n="cases.subtitle">从并行修 bug 到门禁拦截</p>
       
       <div class="grid md:grid-cols-3 gap-8">
         <div class="feature-card">
-          <h3 class="font-heading text-2xl mb-4 gradient-text" data-i18n="case1.title">个人开发者</h3>
-          <p class="text-gray-400 mb-4" data-i18n="case1.quote">"一人成军"</p>
+          <h3 class="font-heading text-2xl mb-4 gradient-text" data-i18n="case1.title">并行修三件事</h3>
+          <p class="text-gray-400 mb-4" data-i18n="case1.quote">「三个 bug，三个 Agent，同时收工」</p>
           <div class="text-gray-300 space-y-3 text-sm">
-            <p>🤖 <span data-i18n="case1.agent1">开发 Agent - 写代码、Review</span></p>
-            <p>✍️ <span data-i18n="case1.agent2">文案 Agent - 写文档、邮件</span></p>
-            <p>📊 <span data-i18n="case1.agent3">数据 Agent - 分析日志</span></p>
+            <p>🤖 <span data-i18n="case1.agent1">Agent A - 认领 bug #1</span></p>
+            <p>✍️ <span data-i18n="case1.agent2">Agent B - 认领 bug #2</span></p>
+            <p>📊 <span data-i18n="case1.agent3">Agent C - 认领 bug #3</span></p>
           </div>
           <div class="mt-6 p-4 bg-cta/10 border border-cta/30 rounded">
             <div class="text-cta-light font-semibold mb-2" data-i18n="case1.comparison">效率对比</div>
             <div class="text-gray-400 text-sm">
-              <div class="mb-1">❌ <span data-i18n="case1.old">传统：3个终端，手动切换</span></div>
-              <div>✅ <span data-i18n="case1.new">Stratix：框选3个，一键下发</span></div>
+              <div class="mb-1">❌ <span data-i18n="case1.old">传统：排队修，串行等</span></div>
+              <div>✅ <span data-i18n="case1.new">Stratix：并行认领，同时收工</span></div>
             </div>
           </div>
         </div>
         
         <div class="feature-card">
-          <h3 class="font-heading text-2xl mb-4 gradient-text" data-i18n="case2.title">小团队协作</h3>
-          <p class="text-gray-400 mb-4" data-i18n="case2.quote">"5人管理20+ Agent"</p>
+          <h3 class="font-heading text-2xl mb-4 gradient-text" data-i18n="case2.title">指挥官带团</h3>
+          <p class="text-gray-400 mb-4" data-i18n="case2.quote">「一句目标，自动拆解派单」</p>
           <div class="text-gray-300 space-y-3 text-sm">
-            <p>✓ <span data-i18n="case2.item1">统一指挥中心，全员可见</span></p>
-            <p>✓ <span data-i18n="case2.item2">实时同步谁在忙、谁空闲</span></p>
-            <p>✓ <span data-i18n="case2.item3">任务队列管理，避免冲突</span></p>
+            <p>✓ <span data-i18n="case2.item1">目标：给支付模块加超时重试</span></p>
+            <p>✓ <span data-i18n="case2.item2">指挥官拆解：前端 / 后端两个 mission</span></p>
+            <p>✓ <span data-i18n="case2.item3">双 Agent 协作，门禁验收合并</span></p>
           </div>
           <div class="mt-6 p-4 bg-primary/10 border border-primary/30 rounded">
             <div class="text-primary-light font-semibold mb-2" data-i18n="case2.benefit">核心价值</div>
-            <div class="text-gray-400 text-sm" data-i18n="case2.benefitDesc">打破信息孤岛，提升团队协作效率</div>
+            <div class="text-gray-400 text-sm" data-i18n="case2.benefitDesc">你只对指挥官下目标，它对结果负责</div>
           </div>
         </div>
         
         <div class="feature-card">
-          <h3 class="font-heading text-2xl mb-4 gradient-text" data-i18n="case3.title">企业级集群</h3>
-          <p class="text-gray-400 mb-4" data-i18n="case3.quote">"管理100+ Agent"</p>
+          <h3 class="font-heading text-2xl mb-4 gradient-text" data-i18n="case3.title">门禁拦截</h3>
+          <p class="text-gray-400 mb-4" data-i18n="case3.quote">「想跳过测试？当场打回」</p>
           <div class="text-gray-300 space-y-3 text-sm">
-            <p>✓ <span data-i18n="case3.item1">星策网关统一接入</span></p>
-            <p>✓ <span data-i18n="case3.item2">分布式部署，跨服务器</span></p>
-            <p>✓ <span data-i18n="case3.item3">实时监控，异常告警</span></p>
+            <p>✓ <span data-i18n="case3.item1">Agent 提交付，门禁红灯：测试未过</span></p>
+            <p>✓ <span data-i18n="case3.item2">自动打回，Agent 修复重试</span></p>
+            <p>✓ <span data-i18n="case3.item3">绿灯通过，才准合并</span></p>
           </div>
           <div class="mt-6 p-4 bg-primary/10 border border-primary/30 rounded">
             <div class="text-primary-light font-semibold mb-2" data-i18n="case3.benefit">核心价值</div>
-            <div class="text-gray-400 text-sm" data-i18n="case3.benefitDesc">集中化管理，降低运维成本</div>
+            <div class="text-gray-400 text-sm" data-i18n="case3.benefitDesc">质量不靠自觉，靠门禁</div>
           </div>
         </div>
       </div>
@@ -792,19 +771,15 @@
   <!-- CTA Section -->
   <section id="cta" class="py-20 px-4 scroll-section">
     <div class="max-w-4xl mx-auto text-center">
-      <h2 class="font-heading text-4xl md:text-5xl mb-6 neon-text" data-i18n="cta.title">
-        开始你的指挥官之旅
-      </h2>
-      <p class="text-gray-400 mb-8" data-i18n="cta.subtitle">
-        加入 Stratix，让 AI Agent 管理变得简单有趣
-      </p>
+      <h2 class="font-heading text-4xl md:text-5xl mb-6 neon-text" data-i18n="cta.title">现在就让你的 Agent 军团听指挥</h2>
+      <p class="text-gray-400 mb-8" data-i18n="cta.subtitle">本地跑通只要 30 秒，装好就能接你已有的 Agent</p>
       
       <div class="flex gap-4 justify-center flex-wrap mb-12">
         <a href="https://github.com/stratix-rts/stratix" target="_blank" class="btn-primary glitch-effect text-lg">
-          <span data-i18n="cta.btn1">访问 GitHub</span>
+          <span data-i18n="cta.btn1">GitHub 源码</span>
         </a>
         <a href="https://github.com/stratix-rts/stratix" target="_blank" class="btn-secondary text-lg">
-          <span data-i18n="cta.btn2">查看文档</span>
+          <span data-i18n="cta.btn2">30 秒上手</span>
         </a>
       </div>
       
@@ -966,11 +941,11 @@
     // Language Switching
     const translations = {
       zh: {
-        'hero.title': '一人成军，万智听命',
-        'hero.subtitle': '基于 RTS 游戏化的多 Agent 可视化指挥平台',
-        'hero.tagline': '小白也能指挥海量 OpenClaw 或其他 Agent 的游戏化平台',
-        'hero.cta1': '访问 GitHub',
-        'hero.cta2': '查看文档',
+        'hero.title': '一个本地服务，指挥你所有 AI 编码 Agent',
+        'hero.subtitle': 'claude-code、OpenClaw、Codex、Kimi……统一接入一个本地服务。指定一个指挥官 Agent 下达目标，它拆解、派单、验收、回收。本地优先，MIT 开源。',
+        'hero.tagline': '一人成军，万智听命',
+        'hero.cta1': 'GitHub 源码',
+        'hero.cta2': '30 秒上手',
         'demo.title': 'Stratix 指挥中心',
         'demo.agent1': '软件工程师',
         'demo.agent2': '数据分析师',
@@ -979,82 +954,86 @@
         'status.active': '执行中',
         'status.idle': '待命',
         'demo.hint': '💡 框选多个 Agent，一键批量操作',
-        'pain.title': '你是否也在经历这些痛点？',
-        'pain.subtitle': '传统 Agent 管理方式的三大困境',
-        'pain1.title': '管理混乱',
-        'pain1.desc': '开了 10 个 Agent，不知道谁在摸鱼',
-        'pain1.item1': '10+ 终端窗口',
-        'pain1.item2': '手动切换找消息',
-        'pain1.item3': '状态分散难追踪',
-        'pain2.title': '配置繁琐',
-        'pain2.desc': 'AI 一分钟出结果，你花十分钟配置',
-        'pain2.item1': '手写 JSON 配置',
-        'pain2.item2': '重复劳动浪费时间',
-        'pain2.item3': '出错率高难维护',
-        'pain3.title': '操作低效',
-        'pain3.desc': '每次下发指令，都要逐个手动操作',
-        'pain3.item1': '无法批量执行',
-        'pain3.item2': '缺乏统一视图',
-        'pain3.item3': '协作效率低下',
-        'solution.title': 'Stratix 解决方案',
-        'solution.subtitle': '四大核心特性，重新定义 Agent 管理',
-        'feature1.title': 'RTS 可视化界面',
-        'feature1.desc': '框选 · 编队 · 批量操作',
-        'feature1.item1': '像玩游戏一样简单',
-        'feature1.item2': '实时状态一目了然',
-        'feature1.item3': '小白也能快速上手',
-        'feature2.title': '英雄设计器',
-        'feature2.desc': '可视化配置 Agent',
-        'feature2.item1': '告别 JSON 手写',
-        'feature2.item2': '一键导出/导入',
-        'feature2.item3': '模板库快速创建',
-        'feature3.title': '星策网关',
-        'feature3.desc': '统一连接所有 Agent',
-        'feature3.item1': '支持多实例混合部署',
-        'feature3.item2': 'WebSocket 实时通信',
-        'feature3.item3': '兼容 OpenClaw 等',
+        'pain.title': '你的 Agent 军团，还在各自为政？',
+        'pain.subtitle': '多 Agent 时代的管理困境',
+        'pain1.title': 'N 个终端，N 套会话',
+        'pain1.desc': '谁在干活、谁在摸鱼，全靠人肉轮询',
+        'pain1.item1': '终端窗口切到手软',
+        'pain1.item2': '状态靠轮询',
+        'pain1.item3': '消息散落各处',
+        'pain2.title': '任务孤岛',
+        'pain2.desc': '想让 A 的产出喂给 B？复制粘贴走起',
+        'pain2.item1': '产出无法流水线',
+        'pain2.item2': '上下文反复手贴',
+        'pain2.item3': '断点处无人接手',
+        'pain3.title': '调度靠手',
+        'pain3.desc': '批量指派、优先级、失败重试，全没有',
+        'pain3.item1': '无批量派单',
+        'pain3.item2': '无优先级队列',
+        'pain3.item3': '无失败重试',
+        'solution.title': '一个服务，三件事管到底',
+        'solution.subtitle': '统一接入 · 指挥官编排 · RTS 指挥台',
+        'feature1.title': '统一接入',
+        'feature1.desc': '全部编码 Agent 进同一个网关',
+        'feature1.item1': 'claude-code / OpenClaw / Codex / Kimi / MiniMax / DSH',
+        'feature1.item2': '状态实时同步',
+        'feature1.item3': '本地 / 远程 / 云端实例混合',
+        'feature2.title': '指挥官编排',
+        'feature2.desc': '一个 Agent 指挥所有 Agent',
+        'feature2.item1': '目标拆解，按角色派单',
+        'feature2.item2': 'LRA 认领锁防抢单',
+        'feature2.item3': 'worktree 隔离执行',
+        'feature3.title': 'RTS 指挥台',
+        'feature3.desc': '像玩即时战略一样指挥',
+        'feature3.item1': '框选 · 编队 · 批量指令',
+        'feature3.item2': '实时状态一览',
+        'feature3.item3': '全程可视化',
         'feature4.title': '50ms 极速响应',
         'feature4.desc': '从点击到执行',
         'feature4.item1': '延迟控制在 50ms 内',
         'feature4.item2': '支持 100+ Agent',
         'feature4.item3': '实时双向通信',
-        'market.title': '市场机会',
-        'market.subtitle': 'AI Agent 市场爆发式增长',
-        'market.chartTitle': '市场规模增长趋势',
+        'market.title': '敢真用，是有原因的',
+        'market.subtitle': '用工程事实说话，不用 PPT',
+        'market.chartTitle': '自证：这个仓库由它自己的 Agent 管线开发',
         'market.unit': '亿美元',
-        'market.cagr': '年复合增长率',
-        'market.adoption': '企业采用率',
-        'market.targetTitle': '目标用户',
-        'market.target1.title': '个人开发者',
-        'market.target1.desc': '一人成军',
-        'market.target2.title': '小团队',
-        'market.target2.desc': '协作高效',
-        'market.target3.title': '企业级',
-        'market.target3.desc': '集群管理',
-        'cases.title': '使用场景',
-        'cases.subtitle': '从个人到企业，全面覆盖',
-        'case1.title': '个人开发者',
-        'case1.quote': '"一人成军"',
-        'case1.agent1': '开发 Agent - 写代码、Review',
-        'case1.agent2': '文案 Agent - 写文档、邮件',
-        'case1.agent3': '数据 Agent - 分析日志',
+        'market.stamp': '数据快照 2026-12-18 · master 98e53a21 · 合并前请复算',
+        'market.cagr': '外部 patch 最快收编',
+        'market.adoption': '测试套件',
+        'market.targetTitle': '信任从哪来',
+        'market.target1.title': '测试守门',
+        'market.target1.desc': '测试不过，合不进来',
+        'market.target2.title': '安全治理',
+        'market.target2.desc': 'bwrap 沙箱 + cgroup 进程治理',
+        'market.target3.title': '本地优先',
+        'market.target3.desc': '代码不出你的机器',
+        'market.target1.scale': 'CI 全绿 · Linux · node 24',
+        'market.target2.scale': '交付门禁',
+        'market.target3.scale': 'MIT 开源',
+        'cases.title': '三个真实场景',
+        'cases.subtitle': '从并行修 bug 到门禁拦截',
+        'case1.title': '并行修三件事',
+        'case1.quote': '「三个 bug，三个 Agent，同时收工」',
+        'case1.agent1': 'Agent A - 认领 bug #1',
+        'case1.agent2': 'Agent B - 认领 bug #2',
+        'case1.agent3': 'Agent C - 认领 bug #3',
         'case1.comparison': '效率对比',
-        'case1.old': '传统：3个终端，手动切换',
-        'case1.new': 'Stratix：框选3个，一键下发',
-        'case2.title': '小团队协作',
-        'case2.quote': '"5人管理20+ Agent"',
-        'case2.item1': '统一指挥中心，全员可见',
-        'case2.item2': '实时同步谁在忙、谁空闲',
-        'case2.item3': '任务队列管理，避免冲突',
+        'case1.old': '传统：排队修，串行等',
+        'case1.new': 'Stratix：并行认领，同时收工',
+        'case2.title': '指挥官带团',
+        'case2.quote': '「一句目标，自动拆解派单」',
+        'case2.item1': '目标：给支付模块加超时重试',
+        'case2.item2': '指挥官拆解：前端 / 后端两个 mission',
+        'case2.item3': '双 Agent 协作，门禁验收合并',
         'case2.benefit': '核心价值',
-        'case2.benefitDesc': '打破信息孤岛，提升团队协作效率',
-        'case3.title': '企业级集群',
-        'case3.quote': '"管理100+ Agent"',
-        'case3.item1': '星策网关统一接入',
-        'case3.item2': '分布式部署，跨服务器',
-        'case3.item3': '实时监控，异常告警',
+        'case2.benefitDesc': '你只对指挥官下目标，它对结果负责',
+        'case3.title': '门禁拦截',
+        'case3.quote': '「想跳过测试？当场打回」',
+        'case3.item1': 'Agent 提交付，门禁红灯：测试未过',
+        'case3.item2': '自动打回，Agent 修复重试',
+        'case3.item3': '绿灯通过，才准合并',
         'case3.benefit': '核心价值',
-        'case3.benefitDesc': '集中化管理，降低运维成本',
+        'case3.benefitDesc': '质量不靠自觉，靠门禁',
         'roadmap.title': '发展路线图',
         'roadmap.subtitle': '从 MVP 到生态系统的演进之路',
         'roadmap.mvp.title': 'MVP（当前）',
@@ -1074,10 +1053,10 @@
         'roadmap.v3.item1': 'Agent 生态系统',
         'roadmap.v3.item2': '第三方插件市场',
         'roadmap.v3.item3': '跨平台支持',
-        'cta.title': '开始你的指挥官之旅',
-        'cta.subtitle': '加入 Stratix，让 AI Agent 管理变得简单有趣',
-        'cta.btn1': '访问 GitHub',
-        'cta.btn2': '查看文档',
+        'cta.title': '现在就让你的 Agent 军团听指挥',
+        'cta.subtitle': '本地跑通只要 30 秒，装好就能接你已有的 Agent',
+        'cta.btn1': 'GitHub 源码',
+        'cta.btn2': '30 秒上手',
         'contact.title': '联系方式',
         'contact.founder': '创始人',
         'contact.phone': '电话',
@@ -1085,11 +1064,11 @@
         'contact.discord': '社区'
       },
       en: {
-        'hero.title': 'Command Thousands with One',
-        'hero.subtitle': 'RTS-Gamified Multi-Agent Visual Command Platform',
-        'hero.tagline': 'Even beginners can command massive OpenClaw or other agents',
-        'hero.cta1': 'Visit GitHub',
-        'hero.cta2': 'View Docs',
+        'hero.title': 'One local service to command all your coding agents',
+        'hero.subtitle': 'Connect claude-code, OpenClaw, Codex, Kimi and more to one local service. Appoint a commander agent - it breaks down goals, dispatches tasks, and collects results. Local-first, MIT.',
+        'hero.tagline': 'An army of one. Every agent at your command.',
+        'hero.cta1': 'View on GitHub',
+        'hero.cta2': 'Quick Start in 30s',
         'demo.title': 'Stratix Command Center',
         'demo.agent1': 'Software Engineer',
         'demo.agent2': 'Data Analyst',
@@ -1098,82 +1077,86 @@
         'status.active': 'Active',
         'status.idle': 'Idle',
         'demo.hint': '💡 Select multiple agents for batch operations',
-        'pain.title': 'Are You Facing These Pain Points?',
-        'pain.subtitle': 'Three major challenges in traditional agent management',
-        'pain1.title': 'Chaotic Management',
-        'pain1.desc': 'Running 10 agents, unsure who\'s working',
-        'pain1.item1': '10+ terminal windows',
-        'pain1.item2': 'Manual switching to find messages',
-        'pain1.item3': 'Scattered status tracking',
-        'pain2.title': 'Complex Configuration',
-        'pain2.desc': 'AI delivers in 1 minute, you spend 10 configuring',
-        'pain2.item1': 'Hand-writing JSON configs',
-        'pain2.item2': 'Repetitive work wastes time',
-        'pain2.item3': 'High error rate, hard to maintain',
-        'pain3.title': 'Inefficient Operations',
-        'pain3.desc': 'Manually executing commands one by one',
-        'pain3.item1': 'No batch execution',
-        'pain3.item2': 'Lack of unified view',
-        'pain3.item3': 'Low collaboration efficiency',
-        'solution.title': 'Stratix Solution',
-        'solution.subtitle': 'Four core features redefining agent management',
-        'feature1.title': 'RTS Visual Interface',
-        'feature1.desc': 'Select · Group · Batch Operate',
-        'feature1.item1': 'As simple as playing a game',
-        'feature1.item2': 'Real-time status at a glance',
-        'feature1.item3': 'Beginners can start quickly',
-        'feature2.title': 'Hero Designer',
-        'feature2.desc': 'Visual agent configuration',
-        'feature2.item1': 'No more manual JSON',
-        'feature2.item2': 'One-click export/import',
-        'feature2.item3': 'Quick creation from template library',
-        'feature3.title': 'Stratix Gateway',
-        'feature3.desc': 'Unified connection for all agents',
-        'feature3.item1': 'Multi-instance hybrid deployment',
-        'feature3.item2': 'WebSocket real-time communication',
-        'feature3.item3': 'Compatible with OpenClaw, etc.',
+        'pain.title': 'Your agents are fighting alone.',
+        'pain.subtitle': 'The management gap in the multi-agent era',
+        'pain1.title': 'N terminals, N sessions',
+        'pain1.desc': 'Who is working, who is idle? You poll, manually.',
+        'pain1.item1': 'Window-switching fatigue',
+        'pain1.item2': 'Status by polling',
+        'pain1.item3': 'Messages scattered everywhere',
+        'pain2.title': 'Task silos',
+        'pain2.desc': 'Want agent A output to feed agent B? Copy-paste it is.',
+        'pain2.item1': 'No pipelines between agents',
+        'pain2.item2': 'Context pasted by hand',
+        'pain2.item3': 'Nobody picks up mid-task',
+        'pain3.title': 'Orchestration by hand',
+        'pain3.desc': 'No batching, no priorities, no retries.',
+        'pain3.item1': 'No batch dispatch',
+        'pain3.item2': 'No priority queues',
+        'pain3.item3': 'No failure retries',
+        'solution.title': 'One service. Three things, done.',
+        'solution.subtitle': 'Unified access · Commander orchestration · RTS command deck',
+        'feature1.title': 'Unified access',
+        'feature1.desc': 'Every coding agent, one gateway',
+        'feature1.item1': 'claude-code / OpenClaw / Codex / Kimi / MiniMax / DSH',
+        'feature1.item2': 'Live status sync',
+        'feature1.item3': 'Local / remote / cloud instances mixed',
+        'feature2.title': 'Commander orchestration',
+        'feature2.desc': 'One agent commands all agents',
+        'feature2.item1': 'Goals decomposed, dispatched by role',
+        'feature2.item2': 'LRA claim locks prevent double-claiming',
+        'feature2.item3': 'Isolated worktree execution',
+        'feature3.title': 'RTS command deck',
+        'feature3.desc': 'Command like an RTS game',
+        'feature3.item1': 'Box-select · group · batch orders',
+        'feature3.item2': 'Live status at a glance',
+        'feature3.item3': 'Fully visual',
         'feature4.title': '50ms Ultra-Fast Response',
         'feature4.desc': 'From click to execution',
         'feature4.item1': 'Latency under 50ms',
         'feature4.item2': 'Support 100+ agents',
         'feature4.item3': 'Real-time bidirectional communication',
-        'market.title': 'Market Opportunity',
-        'market.subtitle': 'Explosive growth in AI Agent market',
-        'market.chartTitle': 'Market Size Growth Trend',
+        'market.title': 'Built to be trusted, not just demoed.',
+        'market.subtitle': 'Engineering facts over slides.',
+        'market.chartTitle': 'Proof: this repo develops itself with its own agent pipeline',
         'market.unit': 'Billion USD',
-        'market.cagr': 'CAGR',
-        'market.adoption': 'Enterprise Adoption',
-        'market.targetTitle': 'Target Users',
-        'market.target1.title': 'Individual Developers',
-        'market.target1.desc': 'Command alone',
-        'market.target2.title': 'Small Teams',
-        'market.target2.desc': 'Efficient collaboration',
-        'market.target3.title': 'Enterprise',
-        'market.target3.desc': 'Cluster management',
-        'cases.title': 'Use Cases',
-        'cases.subtitle': 'Comprehensive coverage from individual to enterprise',
-        'case1.title': 'Individual Developers',
-        'case1.quote': '"Command alone"',
-        'case1.agent1': 'Dev Agent - Code, Review',
-        'case1.agent2': 'Content Agent - Docs, Emails',
-        'case1.agent3': 'Data Agent - Log Analysis',
+        'market.stamp': 'Snapshot 2026-12-18 · master 98e53a21 · recompute before merging',
+        'market.cagr': 'Fastest external patch intake',
+        'market.adoption': 'Test suites',
+        'market.targetTitle': 'Where the trust comes from',
+        'market.target1.title': 'Tests as gatekeepers',
+        'market.target1.desc': 'Failing tests never merge',
+        'market.target2.title': 'Security governance',
+        'market.target2.desc': 'bwrap sandbox + cgroup process governance',
+        'market.target3.title': 'Local-first',
+        'market.target3.desc': 'Your code never leaves your machine',
+        'market.target1.scale': 'CI fully green · Linux · node 24',
+        'market.target2.scale': 'Delivery gates',
+        'market.target3.scale': 'MIT open source',
+        'cases.title': 'Three real scenarios.',
+        'cases.subtitle': 'From parallel bugfixes to gate rejections',
+        'case1.title': 'Parallel bugfixes',
+        'case1.quote': 'Three bugs, three agents, one finish line',
+        'case1.agent1': 'Agent A - claims bug #1',
+        'case1.agent2': 'Agent B - claims bug #2',
+        'case1.agent3': 'Agent C - claims bug #3',
         'case1.comparison': 'Efficiency Comparison',
-        'case1.old': 'Traditional: 3 terminals, manual switching',
-        'case1.new': 'Stratix: Select 3, batch execute',
-        'case2.title': 'Team Collaboration',
-        'case2.quote': '"5 people manage 20+ agents"',
-        'case2.item1': 'Unified command center, visible to all',
-        'case2.item2': 'Real-time sync of who\'s busy or idle',
-        'case2.item3': 'Task queue management, avoid conflicts',
+        'case1.old': 'Old way: queued, serial',
+        'case1.new': 'Stratix: claimed in parallel, done together',
+        'case2.title': 'Commander-led squad',
+        'case2.quote': 'One objective, auto-dispatched',
+        'case2.item1': 'Objective: add timeout retries to payments',
+        'case2.item2': 'Commander splits into two missions',
+        'case2.item3': 'Two agents cooperate, gates verify, merge',
         'case2.benefit': 'Core Value',
-        'case2.benefitDesc': 'Break information silos, boost team efficiency',
-        'case3.title': 'Enterprise Clusters',
-        'case3.quote': '"Manage 100+ agents"',
-        'case3.item1': 'Unified Stratix gateway access',
-        'case3.item2': 'Distributed deployment, cross-server',
-        'case3.item3': 'Real-time monitoring, anomaly alerts',
+        'case2.benefitDesc': 'You brief the commander; it owns the result',
+        'case3.title': 'Gate interception',
+        'case3.quote': 'Skipping tests? Rejected on the spot',
+        'case3.item1': 'Agent submits; gate flags red: tests failing',
+        'case3.item2': 'Auto-reject; agent fixes and retries',
+        'case3.item3': 'Green light required before merge',
         'case3.benefit': 'Core Value',
-        'case3.benefitDesc': 'Centralized management, reduce ops costs',
+        'case3.benefitDesc': 'Quality by gates, not by goodwill',
         'roadmap.title': 'Roadmap',
         'roadmap.subtitle': 'Evolution from MVP to ecosystem',
         'roadmap.mvp.title': 'MVP (Current)',
@@ -1193,10 +1176,10 @@
         'roadmap.v3.item1': 'Agent ecosystem',
         'roadmap.v3.item2': 'Third-party plugin marketplace',
         'roadmap.v3.item3': 'Cross-platform support',
-        'cta.title': 'Start Your Commander Journey',
-        'cta.subtitle': 'Join Stratix, make AI agent management simple and fun',
-        'cta.btn1': 'Visit GitHub',
-        'cta.btn2': 'View Docs',
+        'cta.title': 'Put your agent army under command today',
+        'cta.subtitle': 'Running locally takes 30 seconds; connect the agents you already have',
+        'cta.btn1': 'View on GitHub',
+        'cta.btn2': 'Quick Start in 30s',
         'contact.title': 'Contact',
         'contact.founder': 'Founder',
         'contact.phone': 'Phone',
