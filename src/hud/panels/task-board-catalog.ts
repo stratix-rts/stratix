@@ -24,6 +24,8 @@ import {
 import type { TaskResultEnvelope } from '../../app/services/task-result';
 import type { CharacterTask, TaskStatus, WorldState } from '../../core/types';
 
+import { resolveTaskStatusLine } from './task-status-line';
+
 export const RECENT_COMPLETED_LIMIT = 20;
 export const TASK_BOARD_VIEWS = ['active', 'done', 'failed'] as const;
 
@@ -339,6 +341,12 @@ function toCard(result: TaskResultEnvelope, state: WorldState | null): TaskBoard
   const goal = goalOf(result, state);
   // 短标题优先用服务端算好的目标标题（@since task_267）；信封没有才自己从需求全文推导。
   const envelopeTitle = result.goalTitle?.trim() ?? '';
+  // —— 状态行（@since task_1797645446676_17）——
+  //   相位只由信封的 status 决定；残留进程（孤儿 shell）只进附注，**不回退终态显示**。
+  const phaseLabel = result.blockedBy
+    ? '依赖阻断'
+    : evaluationStatusLabel(result) ?? TASK_BOARD_STATUS_LABELS[status];
+  const statusLine = resolveTaskStatusLine({ status, label: phaseLabel, shells: result.shells ?? null });
   return {
     result,
     goal,
@@ -354,7 +362,7 @@ function toCard(result: TaskResultEnvelope, state: WorldState | null): TaskBoard
     timeLabel: timeLabelOf(result, state),
     agentLabel: agentLabelOf(result, state),
     projectLabel: projectLabelOf(result, state),
-    statusLabel: result.blockedBy ? '依赖阻断' : evaluationStatusLabel(result) ?? TASK_BOARD_STATUS_LABELS[status],
+    statusLabel: statusLine.label,
     changesLabel: taskBoardChangesLabel(result),
     verificationLabel: taskBoardVerificationLabel(result),
     canCancel: status === 'queued',
