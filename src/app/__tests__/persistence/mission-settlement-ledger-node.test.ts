@@ -168,4 +168,35 @@ describe('收尾台账 · Node 落盘（@since task_1797631872009_1）', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('⑤ reseed 迟到补种幂等：空起步不落文件；补种只补缺键，与构造期 seed 同一份口径', () => {
+    const dir = makeDir('mission-settlement-node-');
+    const file = path.join(dir, MISSION_SETTLEMENT_FILE_NAME);
+    try {
+      // R3（task_1797639092291_1）：构造期 state 未载入 ⇒ 不传 seed ⇒ 不落文件（不编造证据）。
+      const ledger = createNodeMissionSettlementLedger({ dataDir: dir, now: () => NOW });
+      expect(fs.existsSync(file)).toBe(false);
+
+      // state 载入后补种：文件才出现，恰好一行。
+      ledger.reseed([
+        { missionId: 'late-1', phase: 'done' },
+        { missionId: 'late-2', phase: 'cancelled', settledAt: NOW - 100 },
+      ]);
+      expect(fs.readFileSync(file, 'utf8').trimEnd().split('\n').length).toBe(2);
+      expect(ledger.read('late-2')?.settledAt).toBe(NOW - 100);
+
+      // 重复补种（同清单 + 多一条新键）：已有的键不重复追加，只有新键落行。
+      ledger.reseed([
+        { missionId: 'late-1', phase: 'done' },
+        { missionId: 'late-2', phase: 'cancelled', settledAt: NOW - 100 },
+        { missionId: 'late-3', phase: 'done', settledAt: NOW - 50 },
+      ]);
+      const lines = fs.readFileSync(file, 'utf8').trimEnd().split('\n');
+      expect(lines.length).toBe(3);
+      const ids = lines.map((line) => JSON.parse(line).missionId).sort();
+      expect(ids).toEqual(['late-1', 'late-2', 'late-3']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -71,7 +71,10 @@ import type { GoalPumpHooks } from '../../app/services/goal-service';
 import { createNodeTaskContinuationStore } from '../../app/services/persistence/task-continuation-store-node';
 import { createNodeMissionSettlementLedger } from '../../app/services/persistence/mission-settlement-ledger-node';
 import { MISSION_SETTLEMENT_FILE_NAME } from '../../app/services/mission-settlement-ledger';
-import { isTerminalPhase } from '../../core/mission/machine';
+import {
+  terminalSettlementInputs,
+  wrapMissionSettlementLedgerWithLazyReseed,
+} from '../../app/services/mission-settlement-ledger-reseed';
 import { createNodeRateLimitBreakerPersistence } from '../../app/services/rate-limit-breaker-store-node';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
@@ -492,23 +495,38 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
    *   存量被挤出的子任务只有从这里才拿得到放行证据；节点侧只补台账缺的 (missionId, phase)
    *   键 ⇒ 同快照重启 / 重复创建零重复行（幂等回填）。
    */
-  const missionSettlementLedger =
-    deps.missionSettlementLedger ??
-    createNodeMissionSettlementLedger({
-      dataDir,
-      seed: (deps.store.getState().missions ?? [])
-        .filter((mission) => isTerminalPhase(mission.phase))
-        .map((mission) => ({
-          missionId: mission.id,
-          phase: mission.phase === 'cancelled' ? 'cancelled' : ('done' as const),
-        })),
-    });
-  if (!deps.missionSettlementLedger) {
-    deps.logger?.(
-      `[task-execution] 收尾台账已接线（${path.join(dataDir, MISSION_SETTLEMENT_FILE_NAME)}）；` +
-        '旧档终态已按当前快照回填（幂等）'
-    );
-  }
+  // R3（@since task_1797639092291_1）诚实化：boot 时 store 起手 missions = []，而执行环在
+  //   world 恢复**之前**构造 ⇒ 构造期 seed 恒空（真机 journal 实证：接线日志在、jsonl 不在）。
+  //   构造期快照里**已有**终态条 ⇒ 走原 seed 路径（行为不变，wrapper 的旗子也置真 ⇒ 不再触发）；
+  //   **没有** ⇒ 不传 seed（文件不建），日志如实说「等载入后补种」，把补种交给 wrapper 在
+  //   首次读口（聚合关单门问证据）这一拍做 —— 节点 reseed 只补缺键，幂等、零重复行。
+  const missionSettlementLedger = deps.missionSettlementLedger
+    ? deps.missionSettlementLedger
+    : (() => {
+        const terminalSettlementFacts = terminalSettlementInputs(
+          deps.store.getState().missions ?? []
+        );
+        const nodeMissionSettlementLedger = createNodeMissionSettlementLedger({
+          dataDir,
+          ...(terminalSettlementFacts.length > 0 ? { seed: terminalSettlementFacts } : {}),
+        });
+        deps.logger?.(
+          terminalSettlementFacts.length > 0
+            ? `[task-execution] 收尾台账已接线（${path.join(dataDir, MISSION_SETTLEMENT_FILE_NAME)}）；` +
+              '旧档终态已按当前快照回填（幂等）'
+            : `[task-execution] 收尾台账已接线（${path.join(dataDir, MISSION_SETTLEMENT_FILE_NAME)}）；` +
+              '构造期快照未载入（无终态事实，未落文件），等载入后补种（首次读口触发，幂等）'
+        );
+        return wrapMissionSettlementLedgerWithLazyReseed({
+          port: nodeMissionSettlementLedger,
+          store: deps.store,
+          onReseed: (count) => {
+            deps.logger?.(
+              `[task-execution] 收尾台账迟到补种完成（${count} 条终态事实，幂等只补缺键）`
+            );
+          },
+        });
+      })();
   return createTaskService({
     getState: () => deps.store.getState(),
     resolveCharacter: deps.resolveCharacter,

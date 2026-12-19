@@ -61,7 +61,15 @@ function describe(error: unknown): string {
 export function createNodeMissionSettlementLedger(
   options: NodeMissionSettlementLedgerOptions
 ): MissionSettlementLedgerPort &
-  MissionSettlementLedgerView & { lastWriteError(): string | null } {
+  MissionSettlementLedgerView & {
+    lastWriteError(): string | null;
+    /**
+     * 迟到补种（R3 @since task_1797639092291_1）：state 载入后把**此刻**快照里早已终态的
+     * missions 补进台账。与 options.seed 走同一份 applySeed —— 只补缺的 (missionId, phase)
+     * 键，重复调用 / 与实时 record 撞车都零重复行（幂等）。
+     */
+    reseed(inputs: readonly MissionSettlementInput[]): void;
+  } {
   const now = options.now ?? ((): number => Date.now());
   const warn = options.warn ?? ((message: string): void => {
     console.warn(`[mission-settlement] ${message}`);
@@ -98,17 +106,22 @@ export function createNodeMissionSettlementLedger(
     }
   };
 
-  // —— 旧档终态回填：只补台账里还没有的键（幂等：重启 / 换目录不产生重复追加）——
-  for (const input of options.seed ?? []) {
-    const normalized = normalizeMissionSettlement({ ...input, settledAt: input.settledAt ?? now() });
-    if (!normalized) continue;
-    const exists = records.some(
-      (record) => record.missionId === normalized.missionId && record.phase === normalized.phase
-    );
-    if (exists) continue;
-    records = mergeMissionSettlements(records, [normalized]);
-    append(normalized);
-  }
+  // —— 旧档终态回填：只补台账里还没有的键（幂等：重启 / 换目录 / 重复调用不产生重复追加）——
+  // R3（@since task_1797639092291_1）：构造期 seed 循环抽成 applySeed —— 同一份幂等逻辑
+  //   既服务创建时的 options.seed，也服务组合根 wrapper 在 state 载入后的迟到补种（reseed 口）。
+  const applySeed = (inputs: readonly MissionSettlementInput[]): void => {
+    for (const input of inputs) {
+      const normalized = normalizeMissionSettlement({ ...input, settledAt: input.settledAt ?? now() });
+      if (!normalized) continue;
+      const exists = records.some(
+        (record) => record.missionId === normalized.missionId && record.phase === normalized.phase
+      );
+      if (exists) continue;
+      records = mergeMissionSettlements(records, [normalized]);
+      append(normalized);
+    }
+  };
+  applySeed(options.seed ?? []);
 
   return {
     // —— core 读口：内存视图 O(1) 查询 ——
@@ -134,9 +147,13 @@ export function createNodeMissionSettlementLedger(
       records = mergeMissionSettlements(records, [normalized]);
       append(normalized);
     },
-    // 诊断口：最近一次追加失败的原因（成功后清空）—— 落盘失败不打断命令，但必须可查。
-    lastWriteError(): string | null {
-      return lastWriteError;
-    },
-  };
+  // 诊断口：最近一次追加失败的原因（成功后清空）—— 落盘失败不打断命令，但必须可查。
+  lastWriteError(): string | null {
+    return lastWriteError;
+  },
+  // —— 迟到补种口：与构造期 seed 同一份幂等循环（见上方 applySeed）——
+  reseed(inputs: readonly MissionSettlementInput[]): void {
+    applySeed(inputs);
+  },
+};
 }
