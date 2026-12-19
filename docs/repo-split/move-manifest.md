@@ -15,45 +15,45 @@
 
 三值互斥、全覆盖：`src/` 每一个文件恰有一个归属值。
 
-覆盖率自断言的事实源是 **git 索引**（`git ls-files src`），不是生成器自己的扫描结果 —— 漏扫时 manifest 与扫描结果会同样缺，自证查不出来；用 git 交叉核对才能把「漏文件」变成非零退出。当前 git 跟踪 1939 个文件，本地未跟踪但已被扫入的 0 个。
+覆盖率自断言的事实源是 **git 索引**（`git ls-files src`），不是生成器自己的扫描结果 —— 漏扫时 manifest 与扫描结果会同样缺，自证查不出来；用 git 交叉核对才能把「漏文件」变成非零退出。当前 git 跟踪 1944 个文件，本地未跟踪但已被扫入的 0 个。
 
 ## 2. 总量
 
 | 归属值 | 文件数 |
 |---|---:|
-| `contracts` | 11 |
-| `server` | 1299 |
-| `stratix-world` | 629 |
-| **合计** | **1939** |
+| `contracts` | 13 |
+| `server` | 1313 |
+| `stratix-world` | 618 |
+| **合计** | **1944** |
 
 ## 3. 按目录计数汇总（对照 PLAN §1）
 
 | 目录 | PLAN §1 归属措辞 | PLAN §1 文件数 | 实际文件数 | 差值 | server | stratix-world | contracts |
 |---|---|---:|---:|---:|---:|---:|---:|
-| `src` | 见上表 | 1792 | 1939 | +147 | 1299 | 629 | 11 |
+| `src` | 见上表 | 1792 | 1944 | +152 | 1313 | 618 | 13 |
 | `src/agent-platform` | server 留守 | 35 | 35 | 0 | 35 | 0 | 0 |
-| `src/app` | **拆分** | 586 | 658 | +72 | 562 | 96 | 0 |
+| `src/app` | **拆分** | 586 | 665 | +79 | 578 | 87 | 0 |
 | `src/architecture` | 按被测对象拆分 | 12 | 13 | +1 | 7 | 0 | 6 |
-| `src/core` | server 留守 + 契约发包 | 229 | 238 | +9 | 235 | 0 | 3 |
+| `src/core` | server 留守 + 契约发包 | 229 | 234 | +5 | 231 | 0 | 3 |
 | `src/electron` | World 迁移 | 6 | 7 | +1 | 0 | 7 | 0 |
 | `src/hud` | World 迁移 | 293 | 298 | +5 | 0 | 298 | 0 |
 | `src/stratix-agent` | server 留守 | 52 | 52 | 0 | 52 | 0 | 0 |
 | `src/stratix-core` | server 留守 | 50 | 50 | 0 | 50 | 0 | 0 |
 | `src/stratix-data-store` | server 留守 | 8 | 8 | 0 | 8 | 0 | 0 |
 | `src/stratix-database` | server 留守 | 11 | 11 | 0 | 11 | 0 | 0 |
-| `src/stratix-gateway` | server 留守 + 契约发包 | 265 | 303 | +38 | 301 | 0 | 2 |
+| `src/stratix-gateway` | server 留守 + 契约发包 | 265 | 305 | +40 | 303 | 0 | 2 |
 | `src/stratix-lra-bridge` | server 留守 | 3 | 3 | 0 | 3 | 0 | 0 |
 | `src/stratix-nocodb` | server 留守 | 3 | 3 | 0 | 3 | 0 | 0 |
 | `src/stratix-openclaw-adapter` | server 留守 | 10 | 10 | 0 | 10 | 0 | 0 |
 | `src/stratix-orchestration` | server 留守 | 16 | 16 | 0 | 16 | 0 | 0 |
 | `src/stratix-tailscale` | server 留守 | 6 | 6 | 0 | 6 | 0 | 0 |
-| `src/world` | World 迁移 | 207 | 228 | +21 | 0 | 228 | 0 |
+| `src/world` | World 迁移 | 207 | 228 | +21 | 0 | 226 | 2 |
 | `src/app/main` | World | 11 | 12 | +1 | 0 | 12 | 0 |
 | `src/app/dev` | World | 6 | 6 | 0 | 0 | 6 | 0 |
 | `src/app/demo` | World | 1 | 1 | 0 | 0 | 1 | 0 |
 | `src/app/fx` | World | 3 | 3 | 0 | 0 | 3 | 0 |
-| `src/app/services` | 按文件组拆分 | 301 | 355 | +54 | 319 | 36 | 0 |
-| `src/app/__tests__` | 按被测对象拆分 | 262 | 279 | +17 | 241 | 38 | 0 |
+| `src/app/services` | 按文件组拆分 | 301 | 359 | +58 | 329 | 30 | 0 |
+| `src/app/__tests__` | 按被测对象拆分 | 262 | 282 | +20 | 247 | 35 | 0 |
 
 ## 4. contracts 集合展开
 
@@ -84,18 +84,20 @@ PLAN「共享类型与独立发包策略」列出 **129** 个共享符号。生�
 
 ### 5.1 文件数漂移
 
-PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **147** 个文件、删除 **0** 个文件，这就是本表计数差的全部来源（逐条归属见下表）。
+PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **155** 个文件、删除 **3** 个文件，这就是本表计数差的全部来源（逐条归属见下表）。
 
 | 新增文件 | 本 manifest 归属 |
 |---|---|
 | `src/app/__tests__/cli-transport-dsh-mcp-client.test.ts` | `server` |
 | `src/app/__tests__/cli-transport-secretref.test.ts` | `server` |
 | `src/app/__tests__/helpers/gateway-boot-probe.ts` | `server` |
+| `src/app/__tests__/helpers/native-preflight-stub.ts` | `server` |
 | `src/app/__tests__/mission-settlement-ledger-reseed.test.ts` | `server` |
 | `src/app/__tests__/persistence/mission-settlement-ledger-node.test.ts` | `server` |
 | `src/app/__tests__/secretref-guard.test.ts` | `server` |
 | `src/app/__tests__/secretref-resolver.test.ts` | `server` |
 | `src/app/__tests__/secretref-store-registration.test.ts` | `server` |
+| `src/app/__tests__/task-delivery-base-stale.test.ts` | `server` |
 | `src/app/__tests__/task-envelope-phase-fidelity.test.ts` | `server` |
 | `src/app/__tests__/task-output-progress.test.ts` | `server` |
 | `src/app/__tests__/task-service-lane.test.ts` | `server` |
@@ -103,12 +105,14 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **147
 | `src/app/__tests__/task-shell-ledger.test.ts` | `server` |
 | `src/app/__tests__/task-workspace-stratix-link-family.test.ts` | `server` |
 | `src/app/__tests__/team-confirm-autostart.test.ts` | `server` |
+| `src/app/__tests__/team-guardrail-contract.test.ts` | `server` |
 | `src/app/__tests__/team-preview-headcount-duty.test.ts` | `server` |
 | `src/app/__tests__/transient-overload-retry.test.ts` | `server` |
 | `src/app/main/team-formation-alignment.ts` | `stratix-world` |
 | `src/app/services/cli-transport/__tests__/cc-channel-idle-evidence.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/cgroup-limit-guard.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/custom-p1-4-wiring.test.ts` | `server` |
+| `src/app/services/cli-transport/__tests__/idle-busy-descendant.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/idle-cold-start-grace.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/idle-lane-budget.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/lane-idle-profile-wiring.test.ts` | `server` |
@@ -158,8 +162,11 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **147
 | `src/app/services/secretref/store.ts` | `server` |
 | `src/app/services/secretref/target-env.ts` | `server` |
 | `src/app/services/secretref/types.ts` | `server` |
+| `src/app/services/task-delivery-base-stale-node.ts` | `server` |
+| `src/app/services/task-delivery-base-stale.ts` | `server` |
 | `src/app/services/task-shell-ledger.ts` | `server` |
 | `src/app/services/task-workspace-stratix-links-node.ts` | `server` |
+| `src/app/services/team-guardrail-contract.ts` | `server` |
 | `src/architecture/contract-source.ts` | `server` |
 | `src/core/dispatch/__tests__/delivery-contract.test.ts` | `server` |
 | `src/core/mission/__tests__/mission-lineage-settle-fallback.test.ts` | `server` |
@@ -168,7 +175,6 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **147
 | `src/core/mission/settlement.ts` | `server` |
 | `src/core/needs-you/__tests__/report-checklist.test.ts` | `server` |
 | `src/core/needs-you/report-checklist.ts` | `server` |
-| `src/core/task/__tests__/run-policy.test.ts` | `server` |
 | `src/core/task/run-policy.ts` | `server` |
 | `src/electron/__tests__/custom-agent-capability-wiring.test.ts` | `stratix-world` |
 | `src/hud/__tests__/task-status-line.test.ts` | `stratix-world` |
@@ -176,7 +182,9 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **147
 | `src/hud/__tests__/team-wizard-expired.test.ts` | `stratix-world` |
 | `src/hud/panels/__tests__/task-board-mission-progress.test.ts` | `stratix-world` |
 | `src/hud/panels/task-status-line.ts` | `stratix-world` |
+| `src/stratix-gateway/api/routes/__tests__/team-guardrails.test.ts` | `server` |
 | `src/stratix-gateway/api/routes/__tests__/team-previews.test.ts` | `server` |
+| `src/stratix-gateway/api/routes/team-guardrails.ts` | `server` |
 | `src/stratix-gateway/mcp/__tests__/arg-spelling.test.ts` | `server` |
 | `src/stratix-gateway/mcp/__tests__/delivery-merge-dirty-tree.test.ts` | `server` |
 | `src/stratix-gateway/mcp/__tests__/mission-aggregate-settle.test.ts` | `server` |
@@ -236,6 +244,8 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **147
 | `src/world/scenes/spike/spike-phaser.html` | `stratix-world` |
 | `src/world/scenes/spike/spike-scene.ts` | `stratix-world` |
 
+基线之后删除的文件：`src/core/__tests__/task-pipeline.test.ts`、`src/core/task/__tests__/claim.test.ts`、`src/core/task/__tests__/wake-ticket.test.ts`
+
 ### 5.2 PLAN 子行未覆盖的文件
 
 下列文件落在 PLAN 的父行计数里，但不属于任何一行子目录归属，需要 PLAN 补一行才算齐（**本 manifest 不自行改判**）：
@@ -251,7 +261,7 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **147
 |---|---|---|---|
 | 1 | `src/core/store.ts` | 归属盘点写「runtime/store/managers 留 server」；契约化方案写 `@stratix/contracts` 收录「`CoreStore`/`StateListener` 等接口、无 IO 的初始状态」 | 按归属盘点判 `server`；接口与初始状态的抽取件留给 M1 单独立项 |
 | 2 | `src/core/bus.ts` | 归属盘点只点名 `types.ts 等纯契约`；契约化方案把「本地 bus 小运行件」写进 `@stratix/contracts` | 按「等纯契约」并入 `contracts`（零 IO、零禁用依赖） |
-| 3 | `src/app/__tests__` 内同时直引 World 与 server 模块的集成测试（**157** 个） | 阶段 1 写「同时 import server 内部实现的集成测试移到跨仓 e2e，不复制 server 源码进 World 单测」 | 跨仓 e2e 在双仓内没有落点，三值词表装不下；本 manifest 仍按被测对象归属，逐条列在 §5.4，跨仓剧本落地后需改判 |
+| 3 | `src/app/__tests__` 内同时直引 World 与 server 模块的集成测试（**150** 个） | 阶段 1 写「同时 import server 内部实现的集成测试移到跨仓 e2e，不复制 server 源码进 World 单测」 | 跨仓 e2e 在双仓内没有落点，三值词表装不下；本 manifest 仍按被测对象归属，逐条列在 §5.4，跨仓剧本落地后需改判 |
 | 4 | `src/architecture` 的 6 个跨仓规则文件 | 归属盘点写「架构测试随被测模块走；跨仓规则进契约 CI」 | 判 `contracts`（跨仓规则进契约 CI） |
 
 ### 5.4 跨仓 e2e 候选（PLAN 说移到跨仓 e2e，本 manifest 暂记被测对象归属）
@@ -259,7 +269,6 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **147
 | 测试文件 | 本 manifest 归属 | 直引的 server 模块数 | 直引的 World 模块数 |
 |---|---|---:|---:|
 | `src/app/__tests__/atlas-gateway-port.test.ts` | `stratix-world` | 9 | 1 |
-| `src/app/__tests__/backend-preferences.test.ts` | `server` | 5 | 1 |
 | `src/app/__tests__/battlefield-play-layer.e2e.test.ts` | `server` | 8 | 2 |
 | `src/app/__tests__/camera-view-port.test.ts` | `stratix-world` | 1 | 3 |
 | `src/app/__tests__/chat-transport-bridge.test.ts` | `stratix-world` | 1 | 1 |
@@ -270,31 +279,26 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **147
 | `src/app/__tests__/hello-loop.test.ts` | `stratix-world` | 2 | 7 |
 | `src/app/__tests__/helpers/creation-assembly.ts` | `stratix-world` | 2 | 7 |
 | `src/app/__tests__/m2-12-lobby-card.test.ts` | `server` | 3 | 2 |
-| `src/app/__tests__/onboarding-preference.test.ts` | `server` | 8 | 1 |
+| `src/app/__tests__/onboarding-tour-launch.test.ts` | `stratix-world` | 1 | 2 |
 | `src/app/__tests__/peer-turn-timeout.test.ts` | `server` | 2 | 1 |
-| `src/app/__tests__/persistence/character-schema-v18.test.ts` | `server` | 3 | 1 |
 | `src/app/__tests__/persistence/character-schema-v9.test.ts` | `server` | 3 | 1 |
-| `src/app/__tests__/persistence/character-view-role-id.test.ts` | `server` | 3 | 1 |
 | `src/app/__tests__/persistence/chat-history.test.ts` | `stratix-world` | 1 | 1 |
 | `src/app/__tests__/persistence/chat-service-client.test.ts` | `server` | 1 | 1 |
-| `src/app/__tests__/persistence/exp-record.test.ts` | `stratix-world` | 1 | 2 |
+| `src/app/__tests__/persistence/exp-record.test.ts` | `stratix-world` | 2 | 1 |
 | `src/app/__tests__/persistence/exp-service-client.test.ts` | `server` | 1 | 1 |
 | `src/app/__tests__/persistence/game-save-coordinator.test.ts` | `stratix-world` | 2 | 1 |
 | `src/app/__tests__/persistence/pipeline-stamp-service-write.test.ts` | `server` | 2 | 1 |
-| `src/app/__tests__/persistence/task-record-stats.test.ts` | `server` | 1 | 1 |
-| `src/app/__tests__/persistence/task-service-client.test.ts` | `server` | 2 | 1 |
+| `src/app/__tests__/persistence/position-seed-owner.test.ts` | `server` | 1 | 1 |
 | `src/app/__tests__/persistence/unit-position-instance-id.test.ts` | `server` | 5 | 1 |
 | `src/app/__tests__/remote-scene-state-replay.test.ts` | `stratix-world` | 1 | 2 |
 | `src/app/__tests__/rts-focus-search.test.ts` | `stratix-world` | 1 | 6 |
 | `src/app/__tests__/session-compress-config.test.ts` | `server` | 3 | 1 |
 | `src/app/__tests__/session-history.test.ts` | `stratix-world` | 1 | 2 |
-| `src/app/__tests__/task-214-closed-loop.test.ts` | `stratix-world` | 2 | 4 |
+| `src/app/__tests__/task-214-closed-loop.test.ts` | `stratix-world` | 2 | 3 |
 | `src/app/__tests__/task-board-client.test.ts` | `stratix-world` | 1 | 1 |
-| `src/app/__tests__/task-report.test.ts` | `stratix-world` | 2 | 1 |
 | `src/app/__tests__/task-shell-ledger.test.ts` | `server` | 1 | 1 |
 | `src/app/__tests__/team-plan-client.test.ts` | `stratix-world` | 2 | 1 |
 | `src/app/__tests__/team-preview-guard.test.ts` | `server` | 2 | 2 |
-| `src/app/__tests__/team-preview-headcount-duty.test.ts` | `server` | 2 | 1 |
 | `src/app/__tests__/title-provider.test.ts` | `server` | 4 | 1 |
 | `src/app/__tests__/world-focus-navigation-instance-gate.test.ts` | `server` | 1 | 1 |
 | `src/app/__tests__/world-navigation-preferences.test.ts` | `stratix-world` | 1 | 2 |
@@ -375,7 +379,6 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **147
 | `src/hud/theme/__tests__/theme-controller.test.ts` | `stratix-world` | 1 | 1 |
 | `src/hud/theme/__tests__/visual-tokens.test.ts` | `stratix-world` | 1 | 1 |
 | `src/stratix-gateway/api/websocket/world-sync/__tests__/ix-02-downlink-e2e.test.ts` | `server` | 4 | 3 |
-| `src/stratix-gateway/service/__tests__/character-write-through.test.ts` | `server` | 6 | 1 |
 | `src/world/__tests__/battlefield-state-refresh.test.ts` | `stratix-world` | 1 | 3 |
 | `src/world/__tests__/bus-adapter.test.ts` | `stratix-world` | 1 | 1 |
 | `src/world/__tests__/camera-overview.test.ts` | `stratix-world` | 3 | 8 |
@@ -404,7 +407,7 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **147
 | `src/world/appearance/__tests__/fx-atlas.test.ts` | `stratix-world` | 1 | 1 |
 | `src/world/appearance/__tests__/fx-palette.test.ts` | `stratix-world` | 1 | 1 |
 | `src/world/appearance/__tests__/personality-gesture.test.ts` | `stratix-world` | 1 | 1 |
-| `src/world/appearance/__tests__/scenery-generators.test.ts` | `stratix-world` | 2 | 7 |
+| `src/world/appearance/__tests__/scenery-generators.test.ts` | `stratix-world` | 2 | 6 |
 | `src/world/appearance/__tests__/spritesheet-path.test.ts` | `stratix-world` | 1 | 1 |
 | `src/world/appearance/__tests__/task-animation.test.ts` | `stratix-world` | 1 | 2 |
 | `src/world/appearance/__tests__/unit-animation.test.ts` | `stratix-world` | 1 | 1 |
@@ -426,12 +429,14 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **147
 | 4 | `src/app/main/main-entry.ts` | `stratix-world` | stratix-world（PLAN 归属盘点：src/app/main 归属 World） | ✅ |
 | 5 | `src/app/fx/pixelfx.d.ts` | `stratix-world` | stratix-world（PLAN 归属盘点：src/app/fx 归属 World） | ✅ |
 | 6 | `src/app/services/remote-store/remote-store.ts` | `stratix-world` | stratix-world（PLAN 阶段 1：src/app/services 中迁移 remote-store/**） | ✅ |
-| 7 | `src/app/services/persistence/character-record.ts` | `stratix-world` | stratix-world（PLAN 阶段 1：本地回退 renderer persistence 适配迁 World） | ✅ |
+| 7 | `src/app/services/persistence/character-record.ts` | `server` | server（G3 owner 裁决（build-face §3.4）：服务端闭包跨到该文件，改判 server（PLAN 仍写 World，差异只记录）） | ✅ |
 | 8 | `src/app/services/task-service.ts` | `server` | server（PLAN 阶段 1：src/app/services/** 默认留 server） | ✅ |
 | 9 | `src/stratix-gateway/mcp/tools/task.ts` | `server` | server（PLAN 归属盘点：src/stratix-gateway 留守 server） | ✅ |
 | 10 | `src/core/task/manager.ts` | `server` | server（PLAN 归属盘点：src/core runtime/store/managers 留 server） | ✅ |
 | 11 | `src/agent-platform/providers/registry.ts` | `server` | server（PLAN 归属盘点：src/agent-platform server 留守） | ✅ |
 | 12 | `src/core/types.ts` | `contracts` | contracts（PLAN 归属盘点：src/core 契约发包，types.ts 等纯契约进 @stratix/contracts） | ✅ |
+| 13 | `src/app/services/backend-preferences.ts` | `server` | server（G3 owner 裁决（build-face §3.4）：服务端闭包跨到该文件，改判 server（PLAN 仍写 World，差异只记录）） | ✅ |
+| 14 | `src/world/objects/replay-priority.ts` | `contracts` | contracts（G2 下沉（task_1797695801906_4）：本体已迁 @stratix/contracts，原路径是兼容 shim） | ✅ |
 
 ## 7. 复核命令
 

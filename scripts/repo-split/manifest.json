@@ -7,10 +7,10 @@
     "stratix-world"
   ],
   "counts": {
-    "total": 1939,
-    "server": 1299,
-    "stratix-world": 629,
-    "contracts": 11
+    "total": 1944,
+    "server": 1313,
+    "stratix-world": 618,
+    "contracts": 13
   },
   "files": [
     {
@@ -779,6 +779,13 @@
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
     {
+      "path": "src/app/__tests__/helpers/native-preflight-stub.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/app/services/cli-transport/native-preflight.ts"
+    },
+    {
       "path": "src/app/__tests__/input-focus.test.ts",
       "ownership": "stratix-world",
       "rule": "W1",
@@ -1126,7 +1133,7 @@
     },
     {
       "path": "src/app/__tests__/persistence/position-seed-owner.test.ts",
-      "ownership": "stratix-world",
+      "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
     },
@@ -1624,6 +1631,13 @@
       "subject": "src/app/services/persistence/task-continuation-store-node.ts"
     },
     {
+      "path": "src/app/__tests__/task-delivery-base-stale.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/app/services/task-delivery-base-stale.ts"
+    },
+    {
       "path": "src/app/__tests__/task-delivery-coupling.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -1729,9 +1743,9 @@
     },
     {
       "path": "src/app/__tests__/task-report.test.ts",
-      "ownership": "stratix-world",
-      "rule": "W2",
-      "ruleSource": "PLAN 阶段 1：src/app/services 迁移的客户端文件",
+      "ownership": "server",
+      "rule": "S2",
+      "ruleSource": "G3 owner 裁决（task_1797695801906_4）：服务端闭包跨 World 的文件族改判 server",
       "subject": "src/app/services/task-report.ts"
     },
     {
@@ -1873,6 +1887,13 @@
       "subject": "src/app/services/team-preview-service.ts"
     },
     {
+      "path": "src/app/__tests__/team-guardrail-contract.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/app/services/team-guardrail-contract.ts"
+    },
+    {
       "path": "src/app/__tests__/team-plan-api.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -1919,9 +1940,9 @@
     },
     {
       "path": "src/app/__tests__/team-request-parser.test.ts",
-      "ownership": "stratix-world",
-      "rule": "W2",
-      "ruleSource": "PLAN 阶段 1：src/app/services 迁移的客户端文件",
+      "ownership": "server",
+      "rule": "S2",
+      "ruleSource": "G3 owner 裁决（task_1797695801906_4）：服务端闭包跨 World 的文件族改判 server",
       "subject": "src/app/services/team-request-parser.ts"
     },
     {
@@ -2391,15 +2412,15 @@
     },
     {
       "path": "src/app/services/backend-preferences-client.ts",
-      "ownership": "stratix-world",
-      "rule": "W2",
-      "ruleSource": "PLAN 阶段 1：src/app/services 迁移的客户端文件"
+      "ownership": "server",
+      "rule": "S2",
+      "ruleSource": "G3 owner 裁决（task_1797695801906_4）：服务端闭包跨 World 的文件族改判 server"
     },
     {
       "path": "src/app/services/backend-preferences.ts",
-      "ownership": "stratix-world",
-      "rule": "W2",
-      "ruleSource": "PLAN 阶段 1：src/app/services 迁移的客户端文件"
+      "ownership": "server",
+      "rule": "S2",
+      "ruleSource": "G3 owner 裁决（task_1797695801906_4）：服务端闭包跨 World 的文件族改判 server"
     },
     {
       "path": "src/app/services/character-bake-service.ts",
@@ -2451,6 +2472,12 @@
     },
     {
       "path": "src/app/services/cli-transport/__tests__/idle-activity-grading.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
+    },
+    {
+      "path": "src/app/services/cli-transport/__tests__/idle-busy-descendant.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
@@ -3497,9 +3524,9 @@
     },
     {
       "path": "src/app/services/persistence/character-record.ts",
-      "ownership": "stratix-world",
-      "rule": "W3",
-      "ruleSource": "PLAN 阶段 1：本地回退 renderer persistence 适配"
+      "ownership": "server",
+      "rule": "S2",
+      "ruleSource": "G3 owner 裁决（task_1797695801906_4）：服务端闭包跨 World 的文件族改判 server"
     },
     {
       "path": "src/app/services/persistence/chat-history-dao.ts",
@@ -3761,9 +3788,9 @@
     },
     {
       "path": "src/app/services/persistence/task-record.ts",
-      "ownership": "stratix-world",
-      "rule": "W3",
-      "ruleSource": "PLAN 阶段 1：本地回退 renderer persistence 适配"
+      "ownership": "server",
+      "rule": "S2",
+      "ruleSource": "G3 owner 裁决（task_1797695801906_4）：服务端闭包跨 World 的文件族改判 server"
     },
     {
       "path": "src/app/services/persistence/task-service-client.ts",
@@ -4066,6 +4093,18 @@
       "ruleSource": "PLAN 归属盘点：留守 server"
     },
     {
+      "path": "src/app/services/task-delivery-base-stale-node.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/app/services/task-delivery-base-stale.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
       "path": "src/app/services/task-delivery-coupling.ts",
       "ownership": "server",
       "rule": "S1",
@@ -4115,9 +4154,9 @@
     },
     {
       "path": "src/app/services/task-report.ts",
-      "ownership": "stratix-world",
-      "rule": "W2",
-      "ruleSource": "PLAN 阶段 1：src/app/services 迁移的客户端文件"
+      "ownership": "server",
+      "rule": "S2",
+      "ruleSource": "G3 owner 裁决（task_1797695801906_4）：服务端闭包跨 World 的文件族改判 server"
     },
     {
       "path": "src/app/services/task-result-node.ts",
@@ -4204,6 +4243,12 @@
       "ruleSource": "PLAN 归属盘点：留守 server"
     },
     {
+      "path": "src/app/services/team-guardrail-contract.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
       "path": "src/app/services/team-intent-matcher.ts",
       "ownership": "server",
       "rule": "S1",
@@ -4235,9 +4280,9 @@
     },
     {
       "path": "src/app/services/team-request-parser.ts",
-      "ownership": "stratix-world",
-      "rule": "W2",
-      "ruleSource": "PLAN 阶段 1：src/app/services 迁移的客户端文件"
+      "ownership": "server",
+      "rule": "S2",
+      "ruleSource": "G3 owner 裁决（task_1797695801906_4）：服务端闭包跨 World 的文件族改判 server"
     },
     {
       "path": "src/app/services/unit-sprite-source.ts",
@@ -4733,12 +4778,6 @@
     },
     {
       "path": "src/core/__tests__/task-contract-six.test.ts",
-      "ownership": "server",
-      "rule": "T1",
-      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
-    },
-    {
-      "path": "src/core/__tests__/task-pipeline.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
@@ -5647,31 +5686,10 @@
       "ruleSource": "PLAN 归属盘点：留守 server"
     },
     {
-      "path": "src/core/task/__tests__/claim.test.ts",
-      "ownership": "server",
-      "rule": "T1",
-      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
-      "subject": "src/core/task/claim.ts"
-    },
-    {
       "path": "src/core/task/__tests__/manager-claim.test.ts",
       "ownership": "server",
       "rule": "T1",
       "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）"
-    },
-    {
-      "path": "src/core/task/__tests__/run-policy.test.ts",
-      "ownership": "server",
-      "rule": "T1",
-      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
-      "subject": "src/core/task/run-policy.ts"
-    },
-    {
-      "path": "src/core/task/__tests__/wake-ticket.test.ts",
-      "ownership": "server",
-      "rule": "T1",
-      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
-      "subject": "src/core/task/wake-ticket.ts"
     },
     {
       "path": "src/core/task/claim.ts",
@@ -8578,6 +8596,13 @@
       "subject": "src/stratix-gateway/api/routes/storage.ts"
     },
     {
+      "path": "src/stratix-gateway/api/routes/__tests__/team-guardrails.test.ts",
+      "ownership": "server",
+      "rule": "T1",
+      "ruleSource": "PLAN 归属盘点：测试随被测对象拆分（按被测对象定归属）",
+      "subject": "src/stratix-gateway/api/routes/team-guardrails.ts"
+    },
+    {
       "path": "src/stratix-gateway/api/routes/__tests__/team-previews.test.ts",
       "ownership": "server",
       "rule": "T1",
@@ -8682,6 +8707,12 @@
     },
     {
       "path": "src/stratix-gateway/api/routes/tasks.ts",
+      "ownership": "server",
+      "rule": "S1",
+      "ruleSource": "PLAN 归属盘点：留守 server"
+    },
+    {
+      "path": "src/stratix-gateway/api/routes/team-guardrails.ts",
       "ownership": "server",
       "rule": "S1",
       "ruleSource": "PLAN 归属盘点：留守 server"
@@ -11139,9 +11170,9 @@
     },
     {
       "path": "src/world/appearance/building-composer-version.ts",
-      "ownership": "stratix-world",
-      "rule": "W1",
-      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+      "ownership": "contracts",
+      "rule": "S3",
+      "ruleSource": "M2 拆仓 shim：指向 @stratix/contracts 公开入口的兼容再导出，归属 contracts"
     },
     {
       "path": "src/world/appearance/building-composer.ts",
@@ -11673,9 +11704,9 @@
     },
     {
       "path": "src/world/objects/replay-priority.ts",
-      "ownership": "stratix-world",
-      "rule": "W1",
-      "ruleSource": "PLAN 归属盘点：整目录迁移 World"
+      "ownership": "contracts",
+      "rule": "S3",
+      "ruleSource": "M2 拆仓 shim：指向 @stratix/contracts 公开入口的兼容再导出，归属 contracts"
     },
     {
       "path": "src/world/objects/selection-box.ts",

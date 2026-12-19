@@ -3,6 +3,10 @@
  * 躺平断言不做——常量逐值对 app 层原文件；bus / 编解码走真实调用。
  */
 
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import {
   emitState,
   onState,
@@ -27,6 +31,15 @@ import {
   filterByExcludedTaskIds,
   UNMERGED_DELIVERIES_DEFAULT_LIMIT,
   UNMERGED_DELIVERIES_MAX_LIMIT,
+  BUILDING_COMPOSER_VERSION,
+  BUILDING_COMPOSER_VERSION_SOURCE_FILES,
+  TASK_ENGINE_PACKAGE_VERSION,
+  currentTimelineVersion,
+  resolveByPriority,
+  resolveTimelineVersion,
+  timelineVersionAt,
+  withTimelineVersionFields,
+  type TaskTimelineEntry,
 } from '@stratix/contracts';
 
 describe('@stratix/contracts 冒烟面', () => {
@@ -145,6 +158,105 @@ describe('@stratix/contracts 冒烟面', () => {
 
       // 重复的任务号只算一次（集合匹配，不按出现次数计）。
       expect(filterByExcludedTaskIds(entries, ['task-a', 'task-a']).excludedCount).toBe(1);
+    });
+  });
+
+  describe('world/replay-priority + building-composer-version（G2 下沉，task_1797695801906_4）', () => {
+    /**
+     * 与 world 侧 __tests__/helpers/composer-version-hash.ts 同款的离线哈希
+     * （sha256 前 8 位；清单相对 src/world/appearance/）。测试内联同一算法，
+     * 把 contracts 持有的清单声明与 world 侧真实源码对账。
+     */
+    const appearanceDir = join(__dirname, '..', '..', '..', 'src', 'world', 'appearance');
+    const sourceHash = (): string => {
+      const hash = createHash('sha256');
+      for (const file of BUILDING_COMPOSER_VERSION_SOURCE_FILES) {
+        hash.update(readFileSync(join(appearanceDir, file)));
+      }
+      return hash.digest('hex').slice(0, 8);
+    };
+
+    it('建筑合成器版本号冻结值 r2-05282343；哈希位与 world 侧源码对账', () => {
+      expect(BUILDING_COMPOSER_VERSION).toBe('r2-05282343');
+      expect(BUILDING_COMPOSER_VERSION).toBe(`r2-${sourceHash()}`);
+      expect(BUILDING_COMPOSER_VERSION_SOURCE_FILES).toEqual([
+        'building-composer.ts',
+        'building-part-registry.ts',
+        'building-bake-cache-key.ts',
+        'scenery-generators.ts',
+      ]);
+    });
+
+    it('三档优先级仲裁：事件 > 快照兜底 > 双缺省底；null/undefined 才算缺省', () => {
+      expect(resolveByPriority({ event: 'e', snapshot: 's', fallback: 'f' })).toEqual({ value: 'e', source: 'event' });
+      expect(resolveByPriority({ event: null, snapshot: 's', fallback: 'f' })).toEqual({ value: 's', source: 'snapshot' });
+      expect(resolveByPriority({ fallback: 'f' })).toEqual({ value: 'f', source: 'fallback-default' });
+      // 空串是合法值（只有 null / undefined 算缺省）。
+      expect(resolveByPriority({ event: '', fallback: 'f' })).toEqual({ value: '', source: 'event' });
+    });
+
+    it('包版本常量 + 回退当前事实源（fallback-current）', () => {
+      expect(TASK_ENGINE_PACKAGE_VERSION).toBe('0.1.0');
+      expect(currentTimelineVersion()).toEqual({
+        packageVersion: '0.1.0',
+        recipeVersion: 'r2-05282343',
+        versionSource: 'fallback-current',
+      });
+    });
+
+    it('读侧版本解析：事件档 / 只带一半键缺半回退 / 坏 JSON 整条回退', () => {
+      const base: TaskTimelineEntry = {
+        taskId: 't1', characterId: 'c1', type: 'queued', at: 1, day: '2026-01-01',
+      };
+      const withPayload = (payload?: string): TaskTimelineEntry => ({ ...base, payload });
+
+      expect(resolveTimelineVersion(withPayload(JSON.stringify({ packageVersion: '9.9.9' })))).toEqual({
+        packageVersion: '9.9.9',
+        recipeVersion: 'r2-05282343',
+        versionSource: 'event',
+      });
+      expect(resolveTimelineVersion(withPayload(JSON.stringify({ recipeVersion: 'r9-hash' })))).toEqual({
+        packageVersion: '0.1.0',
+        recipeVersion: 'r9-hash',
+        versionSource: 'event',
+      });
+      expect(resolveTimelineVersion(withPayload('not-json{'))).toEqual({
+        packageVersion: '0.1.0',
+        recipeVersion: 'r2-05282343',
+        versionSource: 'fallback-current',
+      });
+      expect(resolveTimelineVersion(null)).toEqual(currentTimelineVersion());
+    });
+
+    it('写侧版本盖章：保留既有键；坏 payload 原样保留不毁证', () => {
+      const base: TaskTimelineEntry = {
+        taskId: 't1', characterId: 'c1', type: 'queued', at: 1, day: '2026-01-01',
+      };
+      const stamped = withTimelineVersionFields({
+        ...base,
+        payload: JSON.stringify({ kind: 'queued', resubmissionCount: 2 }),
+      });
+      const parsed = JSON.parse(stamped.payload ?? '{}') as Record<string, unknown>;
+      expect(parsed.kind).toBe('queued');
+      expect(parsed.resubmissionCount).toBe(2);
+      expect(parsed.packageVersion).toBe('0.1.0');
+      expect(parsed.recipeVersion).toBe('r2-05282343');
+
+      const broken = { ...base, payload: 'not-json{' };
+      expect(withTimelineVersionFields(broken)).toBe(broken);
+    });
+
+    it('t 时刻版本三档：同刻取靠后 / 早于流首回退流首并重标 fallback-current / 空集 undefined', () => {
+      const at = (at: number, packageVersion: string): { at: number; packageVersion: string; recipeVersion: string; versionSource: 'event' } => ({
+        at, packageVersion, recipeVersion: 'r2-05282343', versionSource: 'event',
+      });
+      const stream = [at(100, '0.1.0'), at(200, '0.2.0'), at(200, '0.3.0')];
+
+      expect(timelineVersionAt(stream, 250)?.packageVersion).toBe('0.3.0');
+      expect(timelineVersionAt(stream, 100)?.packageVersion).toBe('0.1.0');
+      expect(timelineVersionAt(stream, 50)).toEqual({ ...stream[0], versionSource: 'fallback-current' });
+      expect(timelineVersionAt([], 999)).toBeUndefined();
+      expect(timelineVersionAt(undefined, 999)).toBeUndefined();
     });
   });
 });
