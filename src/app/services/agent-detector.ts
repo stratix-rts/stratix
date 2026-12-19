@@ -44,11 +44,16 @@ import {
   MINIMAX_LAUNCHER_BINARY,
   minimaxVersionArgv,
 } from './cli-transport/adapters/minimax';
-// dsh 的版本探针常量（#224）—— 引纯常量叶子模块（dsh-probe.ts，零 import）。
+// dsh 的探针常量（#224 包探针；双通道 @since task_1797712743974_1 补本地通道常量）——
+//   引纯常量叶子模块（dsh-probe.ts，零 import）。
 //   不能引 adapter 本体（dsh.ts）：它拖着 node 侧依赖（dsh-node-runtime / rate-limit-breaker
 //   / transport），静态引入会把本文件的 client 可达图连坐进 node 图
 //   （#224 R2：vite build 在 __vite-browser-external 挂、两门禁红）。
-import { DSH_VERSION_PROBE_ARGS } from './cli-transport/adapters/dsh-probe';
+import {
+  DSH_LOCAL_PROBE_BINARY,
+  DSH_LOCAL_PROBE_VERSION_ARGS,
+  DSH_VERSION_PROBE_ARGS,
+} from './cli-transport/adapters/dsh-probe';
 
 // ============================================================================
 // 名单（与 docs/AGENT-MATRIX.md 一一对应）
@@ -71,6 +76,21 @@ export interface AgentDetectionTarget {
    * 运行器背后要跑的包不可解析），exit 0 ⇒ 照旧读版本。
    */
   readonly versionProbeArgs?: readonly string[];
+  /**
+   * **本地快路径通道**的二进制名（可选；@since task_1797712743974_1，双通道探测）。
+   * 设置后探测顺序固定为「先本地后包」：
+   *   ① which 本字段命中的二进制 ⇒ 直接跑 `它 + localProbeVersionArgs` 读版本，
+   *      后续主流程按这个二进制走（path / 版本都取它自报，包探针不再跑）；
+   *   ② 本地通道未命中（which 非 0 / 超时 / 失败 / 无路径输出）⇒ 降级到既有主流程
+   *      （which binary + versionProbeArgs，口径逐字节不变）。
+   * why：运行时早已支持直接跑 PATH 上的二进制（dsh.ts 的 runner='local' 快路径），
+   *   探测侧却只探包通道 —— 两张皮：本机装了 dsh 却因包不可解析报 not-installed，
+   *   车道全瘫（mission_1797708716575_2 实证）。本地通道优先还顺带避开冷缓存
+   *   拉包的 10s 超时（`npx -y` 冷启动实测 81s）。
+   */
+  readonly localProbeBinary?: string;
+  /** 本地通道读版本的参数；缺省 ['--version']（仅在 localProbeBinary 设置时有意义）。 */
+  readonly localProbeVersionArgs?: readonly string[];
 }
 
 /**
@@ -86,16 +106,19 @@ export const AGENT_DETECTION_TARGETS: readonly AgentDetectionTarget[] = [
   { kind: 'opencode', tier: 'T1', binary: 'opencode', versionArgs: ['--version'] },
   { kind: 'kimi', tier: 'T1', binary: 'kimi', versionArgs: ['--version'] },
   { kind: 'openclaw', tier: 'T1', binary: 'openclaw', versionArgs: ['--version'] },
-  // dsh（DeepSeek Harness，@since v3.33 task_088）：**没有本地安装** —— 它按需经
-  // `npx -y @deepseek-ai/dsh` 拉取运行（见 cli-transport/adapters/dsh.ts）。
-  // 故探测口径 = 「npx 运行器在 + dsh 包可解析」：which npx 找运行器，版本阶段改跑
-  // `npx --no-install @deepseek-ai/dsh --version`（#224）—— 缺包 exit 非 0 ⇒ 如实报
-  // not-installed，不再拿 npx 的版本冒充 dsh 已装。
-  // why 不探 `dsh` 本身：绝大多数机器没装全局 dsh，探它会永远报"未安装"，
-  //   健康监测两轮后判离线 → 派任务/对话被拦，功能等于没有（比"版本列不准"严重得多）。
-  // why 版本列报的是 npx/npm 的版本：探 dsh 包要真下载（冷缓存几十秒，会被 10s 超时打断
-  //   并把「拉包」拖成永久失败）。dsh 自身的版本由它在运行时自报（`dsh --version`）。
-  { kind: 'dsh', tier: 'T1', binary: 'npx', versionArgs: ['--version'], versionProbeArgs: DSH_VERSION_PROBE_ARGS },
+  // dsh（DeepSeek Harness，@since v3.33 task_088）：**双通道探测**（@since
+  // task_1797712743974_1，mission_1797708716575_2）—— 两种形态任一在 ⇒ installed：
+  //   ① 本地通道（优先，快路径）：which dsh 命中（mise 独立二进制等）⇒ 直接
+  //      `dsh --version`，版本取 dsh 自报 —— 与运行时 dsh.ts 的 runner='local' 快路径
+  //      同一份常量（DSH_LOCAL_PROBE_BINARY，dsh-probe.ts 叶子）；
+  //   ② 包通道（#224 口径不变）：which npx 找运行器，`npx --no-install @deepseek-ai/dsh
+  //      --version` 可解析 ⇒ installed —— 缺包 exit 非 0 ⇒ 如实报 not-installed，
+  //      不再拿 npx 的版本冒充 dsh 已装。
+  // why 保序「先本地后包」：本地通道秒级；包探针虽 --no-install 不拉包，但冷缓存下
+  //   `npx -y` 真下载要几十秒（实测 81s，会被 10s 超时打断）—— 本地命中就不必碰它。
+  // why 两通道都探而不只探本地：没装本地二进制的机器靠包通道才能报 installed
+  //   （只探本地会把这类机器永远判"未安装"，健康监测两轮后判离线 → 派单被拦）。
+  { kind: 'dsh', tier: 'T1', binary: 'npx', versionArgs: ['--version'], versionProbeArgs: DSH_VERSION_PROBE_ARGS, localProbeBinary: DSH_LOCAL_PROBE_BINARY, localProbeVersionArgs: DSH_LOCAL_PROBE_VERSION_ARGS },
   // minimax（MiniMax 官方 mcode，@since task_217_02_02）：**没有本地安装** —— 它按需经
   // `npx -y -p @minimax-ai/code@0.8.3 mcode` 拉取运行（双 bin 必须 `-p <pkg> mcode`，
   // 否则 npx 报 "could not determine executable to run"）。
@@ -486,6 +509,8 @@ export interface AgentProbeRecord extends AgentProbeReadback {
  *   没装时版本命令会报 "command not found"（各家文案还不一样），
  *   先 which 才知道「到底装没装」，报错文案与退出码也更可预期。
  * 语义（detectAgent / detectAgentReadback / detectAgentRecord 共用同一份，不许漂移）：
+ *   - 配了 localProbeBinary 的项（现仅 dsh）先走「第零步：本地快路径」：which 本地
+ *     二进制命中 ⇒ 后续主流程改跑它；未命中 ⇒ 落回下面的既有流程（见 step 0 注释）；
  *   - which 失败（非 0）→ 未装（not-installed），**不再**跑版本命令（装了才谈版本）；
  *   - which 成功 → 已确认安装（installed=true），版本命令超时/失败只影响 version，不影响"装没装"；
  *   - 任一步超时 → status='timeout'（安装状态未确认，除非 which 已成功）。
@@ -525,32 +550,62 @@ async function probeAgentRecord(
   const notInstalledAuth = (): AuthObservation =>
     observeAuthStatus(target.kind, { installed: false, existsFn: options.existsFn, env: options.env, homeDir: options.homeDir });
 
-  // —— 第一步：定位二进制 ——
+  // —— 第零步：本地快路径（双通道探测，@since task_1797712743974_1 / mission_1797708716575_2）——
+  // 只有配置了 localProbeBinary 的项（现仅 dsh）走这步：which 命中 ⇒ 后续主流程全部
+  // 改跑本地二进制（版本取它自报，不挂包探针）；未命中（含超时/失败/无路径输出）⇒
+  // 静默落回既有主流程（which target.binary + versionProbeArgs），包通道口径逐字节不变。
+  // why 保序「先本地后包」：本地通道秒级；包探针冷缓存下可能被 10s 超时打断 ——
+  // 本地命中就不必碰它（与运行时 dsh.ts runner='local' 快路径同一份常量）。
+  let effTarget = target;
+  // 第零步已 which 过的结果预取给主 locate（命中时不再重复跑一次 which）。
+  let prefetchedLocate: GuardedOutcome | undefined;
+  if (target.localProbeBinary) {
+    const localBinary = target.localProbeBinary;
+    const localLocated = await runGuarded(options.execFn, whichCommand, [localBinary], timeoutMs);
+    const localPath =
+      localLocated.kind === 'ok' && !localLocated.outcome.timedOut && localLocated.outcome.code === 0
+        ? firstNonEmptyLine(localLocated.outcome.stdout)
+        : null;
+    if (localPath) {
+      pushDiag(`本地通道命中：${localBinary} @ ${localPath}（快路径，跳过包探针）`);
+      effTarget = {
+        kind: target.kind,
+        tier: target.tier,
+        binary: localBinary,
+        versionArgs: target.localProbeVersionArgs ?? ['--version'],
+      };
+      prefetchedLocate = localLocated;
+    } else {
+      pushDiag(`本地通道未命中（${localBinary}）⇒ 降级包探针`);
+    }
+  }
+
+  // —— 第一步：定位二进制 ——（本地快路径命中时复用第零步的 which 结果，不重跑）
   const locateStartedAt = now();
-  const located = await runGuarded(options.execFn, whichCommand, [target.binary], timeoutMs);
+  const located = prefetchedLocate ?? (await runGuarded(options.execFn, whichCommand, [effTarget.binary], timeoutMs));
   if (located.kind === 'timeout') {
-    pushDiag(`which ${target.binary} 超时（安装状态未确认）`);
-    pushStage('locate', locateStartedAt, 'timeout', `which ${target.binary} 超时`, '安装状态未确认（超时 ≠ 未装）⇒ 版本与认证都不观测');
+    pushDiag(`which ${effTarget.binary} 超时（安装状态未确认）`);
+    pushStage('locate', locateStartedAt, 'timeout', `which ${effTarget.binary} 超时`, '安装状态未确认（超时 ≠ 未装）⇒ 版本与认证都不观测');
     pushStage('version', now(), 'skipped', null, '未定位到启动路径 ⇒ 不读版本');
     pushStage('auth', now(), 'skipped', null, '未确认安装 ⇒ 不做认证观测');
     return finish({ ...base, installed: false, status: 'timeout', version: null, path: null }, notInstalledAuth());
   }
   if (located.kind === 'failed') {
-    pushDiag(`which ${target.binary} 执行失败`);
-    pushStage('locate', locateStartedAt, 'failed', `which ${target.binary} 执行失败`, '执行失败 ≠ 未装 ⇒ 版本与认证都不观测');
+    pushDiag(`which ${effTarget.binary} 执行失败`);
+    pushStage('locate', locateStartedAt, 'failed', `which ${effTarget.binary} 执行失败`, '执行失败 ≠ 未装 ⇒ 版本与认证都不观测');
     pushStage('version', now(), 'skipped', null, '未定位到启动路径 ⇒ 不读版本');
     pushStage('auth', now(), 'skipped', null, '未确认安装 ⇒ 不做认证观测');
     return finish({ ...base, installed: false, status: 'failed', version: null, path: null }, notInstalledAuth());
   }
   if (located.outcome.timedOut) {
-    pushDiag(`which ${target.binary} 被执行方判超时`);
-    pushStage('locate', locateStartedAt, 'timeout', `which ${target.binary} 被执行方判超时`, '安装状态未确认（超时 ≠ 未装）⇒ 版本与认证都不观测');
+    pushDiag(`which ${effTarget.binary} 被执行方判超时`);
+    pushStage('locate', locateStartedAt, 'timeout', `which ${effTarget.binary} 被执行方判超时`, '安装状态未确认（超时 ≠ 未装）⇒ 版本与认证都不观测');
     pushStage('version', now(), 'skipped', null, '未定位到启动路径 ⇒ 不读版本');
     pushStage('auth', now(), 'skipped', null, '未确认安装 ⇒ 不做认证观测');
     return finish({ ...base, installed: false, status: 'timeout', version: null, path: null }, notInstalledAuth());
   }
   if (located.outcome.code !== 0) {
-    const reason = describeOutcome(`which ${target.binary} exit ${located.outcome.code}`, located.outcome);
+    const reason = describeOutcome(`which ${effTarget.binary} exit ${located.outcome.code}`, located.outcome);
     pushDiag(reason);
     pushStage('locate', locateStartedAt, 'not-installed', reason, 'PATH 兜底查找未命中 ⇒ 记为未安装（后续阶段全部跳过）');
     pushStage('version', now(), 'skipped', null, '未安装 ⇒ 不读版本');
@@ -560,7 +615,7 @@ async function probeAgentRecord(
   const path = firstNonEmptyLine(located.outcome.stdout);
   if (!path) {
     // which 说成功却没给路径：环境异常（PATH 被改坏 / which 被替身），不能当成"装了"。
-    pushDiag(`which ${target.binary} exit 0 但无路径输出`);
+    pushDiag(`which ${effTarget.binary} exit 0 但无路径输出`);
     pushStage('locate', locateStartedAt, 'failed', 'which exit 0 但无路径输出', '路径异常 ⇒ 不判已安装（后续阶段全部跳过）');
     pushStage('version', now(), 'skipped', null, '未定位到启动路径 ⇒ 不读版本');
     pushStage('auth', now(), 'skipped', null, '未确认安装 ⇒ 不做认证观测');
@@ -572,12 +627,12 @@ async function probeAgentRecord(
   const versionStartedAt = now();
   // #224：配置了安装探针的项（dsh 这类 npx 拉包运行器），version 阶段改跑探针 argv ——
   // 定位仍是 which（运行器在不在），可解析性由探针说了算。
-  const versionArgs = target.versionProbeArgs ?? target.versionArgs;
+  const versionArgs = effTarget.versionProbeArgs ?? effTarget.versionArgs;
   const versioned = await runGuarded(options.execFn, path, versionArgs, timeoutMs);
   if (
     versioned.kind === 'ok' &&
     versioned.outcome.code !== 0 &&
-    target.versionProbeArgs !== undefined
+    effTarget.versionProbeArgs !== undefined
   ) {
     // 探针 exit 非 0 = npx 运行器在、`--no-install` 下包不可解析 ⇒ 如实报未安装，
     // 不再退到「安装已确认、版本未知」的既有口径（那是对"真装在本机"的项才成立）。
@@ -588,22 +643,22 @@ async function probeAgentRecord(
     return finish({ ...base, installed: false, status: 'not-installed', version: null, path: null }, notInstalledAuth());
   }
   if (versioned.kind === 'timeout') {
-    pushDiag(`${path} ${target.versionArgs.join(' ')} 超时（安装已确认，版本未知）`);
-    pushStage('version', versionStartedAt, 'timeout', `${path} ${target.versionArgs.join(' ')} 超时`, '退到「安装已确认、版本未知」（路径仍可信）');
+    pushDiag(`${path} ${effTarget.versionArgs.join(' ')} 超时（安装已确认，版本未知）`);
+    pushStage('version', versionStartedAt, 'timeout', `${path} ${effTarget.versionArgs.join(' ')} 超时`, '退到「安装已确认、版本未知」（路径仍可信）');
     const auth = observeAuthStatus(target.kind, { installed: true, existsFn: options.existsFn, env: options.env, homeDir: options.homeDir });
     pushStage('auth', now(), 'ok', null, null);
     return finish({ ...base, installed: true, status: 'timeout', version: null, path }, auth);
   }
   if (versioned.kind === 'failed') {
-    pushDiag(`${path} ${target.versionArgs.join(' ')} 执行失败`);
-    pushStage('version', versionStartedAt, 'failed', `${path} ${target.versionArgs.join(' ')} 执行失败`, '退到「安装已确认、版本未知」（路径仍可信）');
+    pushDiag(`${path} ${effTarget.versionArgs.join(' ')} 执行失败`);
+    pushStage('version', versionStartedAt, 'failed', `${path} ${effTarget.versionArgs.join(' ')} 执行失败`, '退到「安装已确认、版本未知」（路径仍可信）');
     const auth = observeAuthStatus(target.kind, { installed: true, existsFn: options.existsFn, env: options.env, homeDir: options.homeDir });
     pushStage('auth', now(), 'ok', null, null);
     return finish({ ...base, installed: true, status: 'failed', version: null, path }, auth);
   }
   if (versioned.outcome.timedOut) {
-    pushDiag(`${path} ${target.versionArgs.join(' ')} 被执行方判超时（安装已确认，版本未知）`);
-    pushStage('version', versionStartedAt, 'timeout', `${path} ${target.versionArgs.join(' ')} 被执行方判超时`, '退到「安装已确认、版本未知」（路径仍可信）');
+    pushDiag(`${path} ${effTarget.versionArgs.join(' ')} 被执行方判超时（安装已确认，版本未知）`);
+    pushStage('version', versionStartedAt, 'timeout', `${path} ${effTarget.versionArgs.join(' ')} 被执行方判超时`, '退到「安装已确认、版本未知」（路径仍可信）');
     const auth = observeAuthStatus(target.kind, { installed: true, existsFn: options.existsFn, env: options.env, homeDir: options.homeDir });
     pushStage('auth', now(), 'ok', null, null);
     return finish({ ...base, installed: true, status: 'timeout', version: null, path }, auth);
@@ -611,7 +666,7 @@ async function probeAgentRecord(
   if (versioned.outcome.code !== 0) {
     // 版本命令非 0 退出不影响"装没装"：路径已确认存在，只是版本读不出来。
     // 与既有口径逐字节一致：非 0 退出仍尝试从输出解析版本（有的 CLI 版本走 stderr）。
-    const reason = describeOutcome(`${path} ${target.versionArgs.join(' ')} exit ${versioned.outcome.code}`, versioned.outcome);
+    const reason = describeOutcome(`${path} ${effTarget.versionArgs.join(' ')} exit ${versioned.outcome.code}`, versioned.outcome);
     pushDiag(reason);
     pushStage('version', versionStartedAt, 'failed', reason, '退到「安装已确认、版本未知」（路径仍可信）');
     const failedVersion = parseVersion(versioned.outcome.stdout) ?? parseVersion(versioned.outcome.stderr);

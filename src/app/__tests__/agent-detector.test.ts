@@ -491,34 +491,105 @@ describe('接线守门：主进程探测 → IPC → 渲染层并入状态', () 
 });
 
 // ============================================================================
-// 6. dsh 探测：npx 运行器在、@deepseek-ai/dsh 包不可解析 ⇒ 不谎报已安装（#224）
+// 6. dsh 双通道探测（@since task_1797712743974_1，mission_1797708716575_2）：
+//    本地快路径优先（which dsh → dsh --version），包通道口径不变（#224）。
 // ============================================================================
 
-describe('dsh 探测：npx 运行器在、包不可解析 ⇒ not-installed（#224）', () => {
-  test('探针 exit 1 ⇒ installed=false / status=not-installed，locate 仍记 which 命中', async () => {
-    const { execFn, calls } = makeFakeExec((call) => {
-      // 第一跳：which npx 命中（运行器在）；第二跳：探针 `--no-install <pkg> --version` exit 1。
-      if (call.args[0] === '--no-install') {
-        return { code: 1, stdout: '', stderr: 'npm error could not determine executable to run' };
+describe('dsh 双通道探测：本地快路径 + 包通道（mission_1797708716575_2）', () => {
+  const DSH_SHIM_PATH = '/home/tester/.local/share/mise/shims/dsh';
+
+  /**
+   * 通用假 execFn：把三类调用分开处置 ——
+   *   ① `which dsh`（本地快路径探针）；② `which npx`（包通道定位）；
+   *   ③ `--no-install <pkg> --version`（包探针）与 `<path> --version`（读版本）。
+   * 每个开关缺省 = 未命中，测试只开自己关心的那一路。
+   */
+  function dualChannelExec(options: {
+    readonly localWhich?: ExecOutcome;
+    readonly npxWhich?: ExecOutcome;
+    readonly packageProbe?: ExecOutcome;
+    readonly localVersion?: ExecOutcome;
+  }) {
+    return makeFakeExec((call) => {
+      if (call.command === 'which' && call.args[0] === 'dsh') {
+        return options.localWhich ?? { code: 1, stdout: '', stderr: 'dsh not found' };
       }
-      return { code: 0, stdout: '/usr/local/bin/npx', stderr: '' };
+      if (call.command === 'which' && call.args[0] === 'npx') {
+        return options.npxWhich ?? { code: 1, stdout: '', stderr: 'npx not found' };
+      }
+      if (call.args[0] === '--no-install') {
+        return options.packageProbe ?? { code: 1, stdout: '', stderr: 'npm error could not determine executable to run' };
+      }
+      return options.localVersion ?? { code: 1, stdout: '', stderr: 'unexpected version call' };
     });
-    const detection = await detectAgent(targetOf('dsh'), { execFn });
-    expect(detection.installed).toBe(false);
-    expect(detection.status).toBe('not-installed');
-    expect(detection.version).toBeNull();
-    expect(calls.map((call) => call.command)).toEqual(['which', '/usr/local/bin/npx']);
-    expect(calls[1].args).toEqual(['--no-install', '@deepseek-ai/dsh', '--version']);
+  }
+
+  test('名单钉死：dsh 条目双通道常量就位（本地 dsh + 包探针），与运行时同一份叶子', () => {
+    const target = targetOf('dsh');
+    expect(target.binary).toBe('npx');
+    expect(target.versionProbeArgs).toEqual(['--no-install', '@deepseek-ai/dsh', '--version']);
+    expect(target.localProbeBinary).toBe('dsh');
+    expect(target.localProbeVersionArgs).toEqual(['--version']);
   });
 
-  test('探针 exit 0 ⇒ installed=true，版本取探针输出', async () => {
-    const { execFn } = makeFakeExec((call) => {
-      if (call.args[0] === '--no-install') return { code: 0, stdout: '0.1.4\n', stderr: '' };
-      return { code: 0, stdout: '/usr/local/bin/npx', stderr: '' };
+  test('形态①：PATH 命中 dsh、npm 包不可解析 ⇒ installed 且版本为 dsh 自报（包探针不跑）', async () => {
+    const { execFn, calls } = dualChannelExec({
+      localWhich: { code: 0, stdout: `${DSH_SHIM_PATH}\n`, stderr: '' },
+      localVersion: { code: 0, stdout: '0.2.2-rc.5\n', stderr: '' },
+      // 包通道全程不应被触碰：即便给它埋一个「可解析」的探针，也不该被调用。
+      packageProbe: { code: 0, stdout: '9.9.9\n', stderr: '' },
+      npxWhich: { code: 0, stdout: '/usr/local/bin/npx\n', stderr: '' },
+    });
+    const detection = await detectAgent(targetOf('dsh'), { execFn });
+    expect(detection.installed).toBe(true);
+    expect(detection.status).toBe('installed');
+    expect(detection.version).toBe('0.2.2-rc.5');
+    expect(detection.path).toBe(DSH_SHIM_PATH);
+    // 调用序列钉死：只有本地两跳；which npx / 包探针一次都不跑（快路径短路）。
+    expect(calls).toEqual([
+      { command: 'which', args: ['dsh'] },
+      { command: DSH_SHIM_PATH, args: ['--version'] },
+    ]);
+  });
+
+  test('形态②：仅 npm 包可解析、无 PATH dsh ⇒ installed（现口径不回退，#224 语义保留）', async () => {
+    const { execFn, calls } = dualChannelExec({
+      localWhich: { code: 1, stdout: '', stderr: 'dsh not found' },
+      npxWhich: { code: 0, stdout: '/usr/local/bin/npx\n', stderr: '' },
+      packageProbe: { code: 0, stdout: '0.1.4\n', stderr: '' },
     });
     const detection = await detectAgent(targetOf('dsh'), { execFn });
     expect(detection.installed).toBe(true);
     expect(detection.status).toBe('installed');
     expect(detection.version).toBe('0.1.4');
+    expect(detection.path).toBe('/usr/local/bin/npx');
+    // 本地未命中 ⇒ 降级包通道：which dsh → which npx → 包探针，三跳缺一不可。
+    expect(calls.map((call) => call.command)).toEqual(['which', 'which', '/usr/local/bin/npx']);
+    expect(calls[2].args).toEqual(['--no-install', '@deepseek-ai/dsh', '--version']);
+  });
+
+  test('形态③：两者皆无 ⇒ not-installed（本地未命中 + npx 运行器也不在）', async () => {
+    const { execFn } = dualChannelExec({
+      localWhich: { code: 1, stdout: '', stderr: 'dsh not found' },
+      npxWhich: { code: 1, stdout: '', stderr: 'npx not found' },
+    });
+    const detection = await detectAgent(targetOf('dsh'), { execFn });
+    expect(detection.installed).toBe(false);
+    expect(detection.status).toBe('not-installed');
+    expect(detection.version).toBeNull();
+  });
+
+  test('包通道旧口径不回退：npx 运行器在、包不可解析 ⇒ not-installed（#224）', async () => {
+    const { execFn, calls } = dualChannelExec({
+      localWhich: { code: 1, stdout: '', stderr: 'dsh not found' },
+      npxWhich: { code: 0, stdout: '/usr/local/bin/npx\n', stderr: '' },
+      packageProbe: { code: 1, stdout: '', stderr: 'npm error could not determine executable to run' },
+    });
+    const detection = await detectAgent(targetOf('dsh'), { execFn });
+    expect(detection.installed).toBe(false);
+    expect(detection.status).toBe('not-installed');
+    expect(detection.version).toBeNull();
+    expect(calls.map((call) => call.command)).toEqual(['which', 'which', '/usr/local/bin/npx']);
+    expect(calls[2].args).toEqual(['--no-install', '@deepseek-ai/dsh', '--version']);
   });
 });
