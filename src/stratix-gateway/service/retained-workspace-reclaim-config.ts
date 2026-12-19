@@ -25,8 +25,9 @@
  * 保留工作区回收的调度参数（gateway 配置面）。
  *
  * why 与 `boot.ts` 的选项块同形状：boot 侧已定义好这组选项，本模块只负责**把它送到** boot ——
- *   两份定义逐字段一致（enabled / intervalMs / graceMs / limit / dryRun / honorExplicitRetain），
- *   形状漂移由接线处的 TypeScript 编译期兜住（boot 的选项块是 readonly 结构类型）。
+ *   两份定义逐字段一致（enabled / intervalMs / graceMs / limit / dryRun / honorExplicitRetain /
+ *   branchSweep.deleteBranches），形状漂移由接线处的 TypeScript 编译期兜住
+ *   （boot 的选项块是 readonly 结构类型）。
  */
 export interface RetainedWorkspaceReclaimConfig {
   /** 完全不跑回收（嵌入式 / 单测用）；缺省 = 跑（开机一轮 + 周期清扫）。 */
@@ -46,6 +47,17 @@ export interface RetainedWorkspaceReclaimConfig {
    *   不是产品行为变更；批量清理是 owner 拍板后的运维动作，本单只接线不启用。
    */
   readonly honorExplicitRetain?: boolean;
+  /**
+   * 分支清扫删支闸（@since task_1797643767869_3 · mission_1797642147855_13）。
+   *
+   * why 只收 `deleteBranches`：删支闸缺省关 = **只出清单不删**（设计稿 §4.3），此前判据本体
+   *   （`branch-sweep.ts`）与回收器（`retained-workspace-reclaim.ts`）早已支持并透传、
+   *   真机却没有配置入口。`branchSweep.limit` / `gate2Enabled` 不从配置面接
+   *   （gate2 0 正样本不放闸）；解析不出值时这个键**不进** resolved（缺省零变化）。
+   */
+  readonly branchSweep?: {
+    readonly deleteBranches?: boolean;
+  };
 }
 
 /**
@@ -59,6 +71,15 @@ export interface RetainedWorkspaceReclaimConfig {
  *   其它值 / 空串 = **不配置**（保守：认不出来的值不许改变生产口径），并留一条告警。
  */
 export const HONOR_EXPLICIT_RETAIN_ENV_KEY = 'STRATIX_RECLAIM_HONOR_EXPLICIT_RETAIN';
+
+/**
+ * 环境变量后备：`branchSweep.deleteBranches` 的删支闸开关（@since task_1797643767869_3）。
+ *
+ * 取值口径与 `HONOR_EXPLICIT_RETAIN_ENV_KEY` 同款：`1/true/yes/on` = 开（真删分支）；
+ *   `0/false/no/off` = 关（只出清单不删）；其它值 / 空串 = **不配置**（保守：认不出来的值
+ *   不许在生产上悄悄放闸），并留一条告警。
+ */
+export const BRANCH_SWEEP_DELETE_ENV_KEY = 'STRATIX_RECLAIM_BRANCH_SWEEP_DELETE';
 
 const TRUTHY_ENV_VALUES: ReadonlySet<string> = new Set(['1', 'true', 'yes', 'on']);
 const FALSY_ENV_VALUES: ReadonlySet<string> = new Set(['0', 'false', 'no', 'off']);
@@ -110,8 +131,22 @@ export function resolveRetainedWorkspaceReclaimConfig(
         ' ⇒ 按「没配置」处理（honorExplicitRetain 仍走缺省 = 认显式保留）'
     );
   }
+  const rawEnvBranchDelete = env[BRANCH_SWEEP_DELETE_ENV_KEY];
+  const envBranchDelete = parseBooleanEnv(rawEnvBranchDelete);
+  if (rawEnvBranchDelete !== undefined && envBranchDelete === undefined) {
+    const logger = input.logger ?? ((): void => undefined);
+    logger(
+      `[reclaim-config] ${BRANCH_SWEEP_DELETE_ENV_KEY} 的值认不出来（${JSON.stringify(rawEnvBranchDelete)}）` +
+        ' ⇒ 按「没配置」处理（branchSweep 仍走缺省 = 删支闸关，只出清单不删）'
+    );
+  }
   const honorExplicitRetain =
     config?.honorExplicitRetain !== undefined ? config.honorExplicitRetain : envHonor;
+  // 优先级同既有口径：显式入参 > 环境变量；两边都没有 ⇒ undefined ⇒ branchSweep 键不进 resolved。
+  const deleteBranches =
+    config?.branchSweep?.deleteBranches !== undefined
+      ? config.branchSweep.deleteBranches
+      : envBranchDelete;
   const resolved: RetainedWorkspaceReclaimConfig = {
     ...(config?.enabled !== undefined ? { enabled: config.enabled } : {}),
     ...(config?.intervalMs !== undefined ? { intervalMs: config.intervalMs } : {}),
@@ -119,6 +154,7 @@ export function resolveRetainedWorkspaceReclaimConfig(
     ...(config?.limit !== undefined ? { limit: config.limit } : {}),
     ...(config?.dryRun !== undefined ? { dryRun: config.dryRun } : {}),
     ...(honorExplicitRetain !== undefined ? { honorExplicitRetain } : {}),
+    ...(deleteBranches !== undefined ? { branchSweep: { deleteBranches } } : {}),
   };
   // 一个键都没有 ⇒ 返回 undefined（组合根据此**不传**该配置块）⇒ boot 走既有缺省。
   return Object.keys(resolved).length > 0 ? resolved : undefined;

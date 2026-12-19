@@ -455,6 +455,13 @@ export interface ServiceBootOptions {
      * 关掉它 ⇒ 显式 retain:true 的工作区也按「终态 + 证据齐」回收。
      */
     readonly honorExplicitRetain?: boolean;
+    /**
+     * 分支清扫删支闸（@since task_1797643767869_3）：真删已回收工作区的未合并分支。
+     * 缺省关 = 只出清单不删；只收 `deleteBranches`（`limit` / `gate2Enabled` 不从配置面接）。
+     */
+    readonly branchSweep?: {
+      readonly deleteBranches?: boolean;
+    };
   };
 }
 
@@ -1466,6 +1473,9 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         ...(reclaimSchedule.dryRun !== undefined ? { dryRun: reclaimSchedule.dryRun } : {}),
         ...(reclaimSchedule.honorExplicitRetain !== undefined
           ? { honorExplicitRetain: reclaimSchedule.honorExplicitRetain }
+          : {}),
+        ...(reclaimSchedule.branchSweep !== undefined
+          ? { branchSweep: reclaimSchedule.branchSweep }
           : {}),
       })
     : null;

@@ -6,6 +6,10 @@
  *     ② **零变化钉**：缺省（不配置）⇒ boot 一个键都不收 ⇒ 行为与现状逐字一致
  *        （显式 retain 的工作区**不被回收**，跳过原因 = `retain_explicit`）。
  *
+ * @since task_1797643767869_3 增补（删支闸配置面 · 既有用例零改动）：`branchSweep.deleteBranches`
+ *   + 环境变量 `STRATIX_RECLAIM_BRANCH_SWEEP_DELETE` 的纯函数层钉 —— env 四态 / 显式入参 /
+ *   显式赢过 env / 缺省钉（无 branchSweep 键；全无键 ⇒ undefined）。
+ *
  * 输入：真 git 仓库 + 真 worktree（临时目录）+ 真登记处 + 真证据目录 —— 不 mock 判据、
  *   不 mock boot、不 mock 登记处：接线钉要盯的是「配置真的送到了判据」这条链路。
  * 输出：断言失败即红。
@@ -27,6 +31,7 @@ import { createStore } from '../../../core/store';
 
 import { bootStratixService } from '../boot';
 import {
+  BRANCH_SWEEP_DELETE_ENV_KEY,
   HONOR_EXPLICIT_RETAIN_ENV_KEY,
   parseBooleanEnv,
   resolveRetainedWorkspaceReclaimConfig,
@@ -217,6 +222,92 @@ describe('保留工作区回收 · 配置接线（纯函数层）', () => {
       dryRun: true,
       honorExplicitRetain: false,
     });
+  });
+});
+
+describe('保留工作区回收 · 删支闸配置接线（branchSweep.deleteBranches · 纯函数层）', () => {
+  it('环境变量四态之一：STRATIX_RECLAIM_BRANCH_SWEEP_DELETE=true ⇒ resolved.branchSweep.deleteBranches === true', () => {
+    expect(
+      resolveRetainedWorkspaceReclaimConfig({
+        config: undefined,
+        env: { [BRANCH_SWEEP_DELETE_ENV_KEY]: 'true' },
+      })
+    ).toEqual({ branchSweep: { deleteBranches: true } });
+  });
+
+  it('环境变量四态之二：=false ⇒ resolved.branchSweep.deleteBranches === false（显式关也是配置）', () => {
+    expect(
+      resolveRetainedWorkspaceReclaimConfig({
+        config: undefined,
+        env: { [BRANCH_SWEEP_DELETE_ENV_KEY]: 'false' },
+      })
+    ).toEqual({ branchSweep: { deleteBranches: false } });
+  });
+
+  it('环境变量四态之三：= 非法值 ⇒ 无 branchSweep 键（= 没配置）且留一条 [reclaim-config] 告警（不猜）', () => {
+    const lines: string[] = [];
+    const resolved = resolveRetainedWorkspaceReclaimConfig({
+      config: undefined,
+      env: { [BRANCH_SWEEP_DELETE_ENV_KEY]: 'maybe' },
+      logger: (line) => lines.push(line),
+    });
+    expect(resolved).toBeUndefined();
+    expect(lines.join('\n')).toContain(BRANCH_SWEEP_DELETE_ENV_KEY);
+    expect(lines.join('\n')).toContain('[reclaim-config]');
+  });
+
+  it('环境变量四态之四：未设 ⇒ 无 branchSweep 键（删支闸缺省关 = 只出清单不删）', () => {
+    expect(
+      resolveRetainedWorkspaceReclaimConfig({
+        config: { honorExplicitRetain: false },
+        env: {},
+      })
+    ).toEqual({ honorExplicitRetain: false });
+  });
+
+  it('显式入参 config.branchSweep.deleteBranches=true ⇒ resolved 真收到 true', () => {
+    expect(
+      resolveRetainedWorkspaceReclaimConfig({
+        config: { branchSweep: { deleteBranches: true } },
+        env: {},
+      })
+    ).toEqual({ branchSweep: { deleteBranches: true } });
+  });
+
+  it('显式入参 config.branchSweep.deleteBranches=false ⇒ resolved 真收到 false（显式关也是配置）', () => {
+    expect(
+      resolveRetainedWorkspaceReclaimConfig({
+        config: { branchSweep: { deleteBranches: false } },
+        env: {},
+      })
+    ).toEqual({ branchSweep: { deleteBranches: false } });
+  });
+
+  it('显式入参与环境变量同时给 ⇒ 显式赢（双向都钉）', () => {
+    expect(
+      resolveRetainedWorkspaceReclaimConfig({
+        config: { branchSweep: { deleteBranches: false } },
+        env: { [BRANCH_SWEEP_DELETE_ENV_KEY]: 'true' },
+      })
+    ).toEqual({ branchSweep: { deleteBranches: false } });
+    expect(
+      resolveRetainedWorkspaceReclaimConfig({
+        config: { branchSweep: { deleteBranches: true } },
+        env: { [BRANCH_SWEEP_DELETE_ENV_KEY]: 'false' },
+      })
+    ).toEqual({ branchSweep: { deleteBranches: true } });
+  });
+
+  it('缺省钉：config 与 env 全不设 branchSweep ⇒ 无 branchSweep 键、其余键照旧；全无键 ⇒ undefined（与现状逐字一致）', () => {
+    expect(
+      resolveRetainedWorkspaceReclaimConfig({
+        config: { enabled: false, limit: 5 },
+        env: { [HONOR_EXPLICIT_RETAIN_ENV_KEY]: 'false' },
+      })
+    ).toEqual({ enabled: false, limit: 5, honorExplicitRetain: false });
+    expect(
+      resolveRetainedWorkspaceReclaimConfig({ config: {}, env: {} })
+    ).toBeUndefined();
   });
 });
 
