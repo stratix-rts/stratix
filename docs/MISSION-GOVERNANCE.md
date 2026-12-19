@@ -560,6 +560,34 @@ reopen 路径把编组拉回 running（非 automatic、不动改道计数）—�
 时，崩溃改判优先（判据顺序不变）；③ 通道病改道后**回 running** 不发专门的 Notice —— 那一拍是
 派单时既有 reopen 完成的，板上以编组相位与检查点为准。
 
+## 车道拉起失败归基础设施相位（spawn_failed → 留原相位可重派，task_1797691693486_44）
+
+**问题**：CLI **压根没起来**（binary 缺失 / 无权限 / 车道环境起不来 / native-preflight 在拉起前拦下）
+⇒ worker 一步没跑 ⇒ 失败发生在**干活之前**。这样的失败**不是**「这单做砸了」，是**车道**起不来；
+但既有连坐语义会把整条编组任务打成 `cancelled`，连带同编组下已完成待复核的兄弟任务一起打死，
+还留一条 cancelled 墓碑（看板噪音 + 返修单成本）。
+真机实证：R2 `task_1797679298001_10`（minimax 车道 better-sqlite3 ABI 失配，探针在**拉起前**
+拦下，死亡来源链 `cat=spawn_failed`）连坐烧掉一条编组任务；R1 `task_1797679168747_7`
+（同一 ABI 失配，探针落地前是「起来才崩」⇒ 分类码 `nonzero_exit`）同样连坐烧掉一条。
+
+**判据单源（引擎侧）**：失败分类码 `spawn_failed`（常量 `SPAWN_FAILED_FAILURE_CODE`，
+`packages/task-engine/src/result.ts`）⇒ 进 `missionDispositionForTaskFailure` 的 hold 名单
+（`packages/task-engine/src/mission-machine.ts`）⇒ 处置 `hold`：**编组任务留原相位**
+（running，可对**同一编组任务**重派），不落 cancelled、不带取消审计链。
+判据仍只有 `missionDispositionForTaskFailure` 一份；三处消费面（service 侧 `mission-report.ts` /
+app 侧 `task-service.ts` / 组合根 `main-entry.ts`）都调它，没有第二份判据。
+
+**留痕**：hold 档写**检查点** + Notice，文案共用一份（`missionHoldNote`，
+`packages/task-engine/src/mission-machine.ts`）：「车道拉起失败 —— … CLI 压根没起来
+（失败发生在干活之前，worker 一步没跑）—— 编组任务「…」**不连带中止**（留在原相位，
+可对同一编组任务重派）」。文案保留「基础设施相位失败」字样 ⇒ 血统重评守卫
+（`src/core/mission/lineage.ts` 的 `BLOCKING_CHECKPOINT_RULES`）照样认它、照样挡自动关单。
+
+**不动的口径**：`spawn_failed` **不进** `CLI_CRASH_FAILURE_CODES`（CLI 没起来 ⇒ 无进程可崩 ⇒
+无验尸现场；崩溃改判**禁碰**它）；内容类失败码（`timeout` / `rate_limited` / `verification_failed` /
+`write_scope_violation` / `nonzero_exit` / `cli_error` …）的 `abort` 连坐语义**逐字不变**；
+`idle_timeout` 仍走 `reassign`（通道病自动改道）。探针侧（`src/app/services/cli-transport/**`）不在本单。
+
 ## 取消审计链口径（task_1797480260230_14）
 
 **问题**：编组任务被取消后，检查点账上常常查无此人 —— confirmed 未派的任务被连坐取消时
@@ -599,7 +627,7 @@ failed 连坐这条自动中止链打死，也会堵死放弃 / 叫停出口；�
 
 | 失败分类码（result.ts 前缀表，只读词表） | 处置 | 编组任务去向 | 是否取消（是否带审计链） |
 | --- | --- | --- | --- |
-| `workspace_unavailable` / `zero_change` | `hold` | 留原相位（`holdMissionForInfrastructureFailure`），检查点写补救 | 否 |
+| `workspace_unavailable` / `zero_change` / `spawn_failed` | `hold` | 留原相位（`holdMissionForInfrastructureFailure`），检查点写补救 | 否 |
 | 崩溃类码 + 标注 `cli_crash_but_gates_green` | `awaiting_review` | 落待复核（崩溃改判，**双重确认**） | 否 |
 | `idle_timeout` | `reassign` | `settleMissionForChannelFailure`：awaiting_review 记一次自动改道；达上限（缺省 3）落 `manualReviewReason` 转人工 | 否（不可改道时回报 `rejected`，编组不动） |
 | `cancelled`（任务被人工撤） | — | 不触发连坐 | 否 |

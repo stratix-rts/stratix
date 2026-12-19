@@ -18,12 +18,14 @@ import {
   isTerminalPhase,
   missionDispositionForTaskFailure,
   missionBlocksTaskMount,
+  missionHoldNote,
   nextAutoReassignUnit,
   normalizeBrief,
   normalizeDependsOn,
   renameMission,
   resolveMissionDependencies,
   shortMissionId,
+  SPAWN_FAILED_FAILURE_CODE,
   type MissionAction,
   type MissionPhase,
   type MissionView,
@@ -212,6 +214,45 @@ describe('mission disposition on task failure', () => {
 
   it('holds the mission for zero-change delivery so it can be reassigned', () => {
     expect(missionDispositionForTaskFailure('zero_change')).toBe('hold');
+  });
+
+  // task_1797691693486_44：CLI 拉起失败（车道起不来）归**基础设施相位** ⇒ 编组任务不连带 cancel。
+  it('holds the mission for spawn failures (the lane could not start the CLI)', () => {
+    expect(missionDispositionForTaskFailure(SPAWN_FAILED_FAILURE_CODE)).toBe('hold');
+    expect(missionDispositionForTaskFailure('spawn_failed')).toBe('hold');
+    // 未知码不放行成 hold（fail-closed：只有名单里的码才 hold）。
+    expect(missionDispositionForTaskFailure('spawn_failed_typo')).toBe('abort');
+  });
+
+  it('never treats spawn failures as a CLI crash (the crash-rejudge enum stays untouched)', () => {
+    // 合同硬要求：崩溃改判**禁碰** spawn_failed —— CLI 压根没起来 ⇒ 无进程可崩 ⇒ 无验尸现场。
+    expect(CLI_CRASH_FAILURE_CODES.has(SPAWN_FAILED_FAILURE_CODE)).toBe(false);
+    // 带崩溃标注也**不**改判成 awaiting_review（hold 优先，编组留在原相位等重派）。
+    expect(missionDispositionForTaskFailure(SPAWN_FAILED_FAILURE_CODE, CLI_CRASH_BUT_GATES_GREEN))
+      .toBe('hold');
+    expect(cliCrashReviewReason(SPAWN_FAILED_FAILURE_CODE, {
+      status: 'passed', failureCode: null, changes: ['src/feature.ts'],
+    })).toBeNull();
+  });
+
+  it('writes one shared hold trail for every hold code (lane failure included)', () => {
+    // 车道拉起失败 ⇒ 留痕写明「车道拉起失败」与「可对同一编组任务重派」。
+    const spawnNote = missionHoldNote({
+      code: SPAWN_FAILED_FAILURE_CODE,
+      taskId: 'task_spawn_1',
+      missionId: 'mission_spawn_1',
+    });
+    expect(spawnNote).toContain('基础设施相位失败');
+    expect(spawnNote).toContain('车道拉起失败');
+    expect(spawnNote).toContain('可对同一编组任务重派');
+    expect(spawnNote).toContain('task_spawn_1');
+    expect(spawnNote).toContain('mission_spawn_1');
+    // 工作区不可用档逐字不变（既有口径的钉子）。
+    expect(missionHoldNote({
+      code: 'workspace_unavailable',
+      taskId: 'task_ws_1',
+      missionId: 'mission_ws_1',
+    })).toContain('工作区未建出来');
   });
 
   it('keeps the abort disposition for every other failure code', () => {
