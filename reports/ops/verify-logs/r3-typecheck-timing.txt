@@ -1,0 +1,29 @@
+# R3 冷热对照计时（task_1797673786718_4）
+# 复现命令：
+#   env PATH="$(mise where node@23.11.1)/bin:$PATH" \
+#     bash /home/hotjp/.openclaw/workspace/tmp/sac/cpu-lock.sh bash /tmp/r3-typecheck-timing.sh
+# node -v = v23.11.1
+# 「冷跑」= 每次冷跑前都 rm -rf .tsbuildinfo（否则冷热不可比）
+#
+# [progress] RESULT tsc-裸-冷跑    exit=0 elapsed=10317ms   (rm -rf .tsbuildinfo 之后)
+# [progress] RESULT tsc-裸-热跑    exit=0 elapsed=2681ms
+# [progress] RESULT npm-typecheck-冷跑 exit=0 elapsed=10020ms  (rm -rf .tsbuildinfo 之后)
+# [progress] RESULT npm-typecheck-热跑 exit=0 elapsed=4217ms
+#
+# 口径：
+#   tsc-裸        = node node_modules/typescript/bin/tsc -p tsconfig.typecheck.json --noEmit
+#   npm-typecheck = npm run -s typecheck
+#                   （= npm run build:task-engine && NODE_OPTIONS='--max-old-space-size=6144'
+#                     tsc -p tsconfig.typecheck.json --noEmit）
+#                   ⇒ 该口径前半段还有 build:task-engine 的固定开销（与 tsc 增量缓存无关）
+#                   ⇒ 倍率（2.4×）低于裸 tsc（3.8×）是预期的，不是增量没生效。
+#
+# 倍率：
+#   裸 tsc        10317 / 2681 = 3.85×
+#   npm typecheck 10020 / 4217 = 2.38×
+#
+# 原始输出（task-engine dist 清单行与 node 警告略）：
+#   [task-engine dist] 清单已写入 .../packages/task-engine/dist/build-manifest.json
+#     fingerprint=437d3f2a91dc170b8711976c8e802d321c848c50a1322eca64968725e5965697 files=21
+#
+# 完整原始日志在 /tmp/r3-typecheck-timing.log（.log 被 .gitignore 拦，不入库；本文件是摘录）。

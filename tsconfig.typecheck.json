@@ -10,9 +10,24 @@
   //   **不动**根 tsconfig.json 的 rootDir ⇒ 构建产物的目录形状零变化。
   //
   // 用法：npm run typecheck（= tsc -p tsconfig.typecheck.json --noEmit）。
+  //
+  // 增量类型检查（@since task_1797670138093_1，SPEC mission_1797670120517_4「测试/类型检查增量基建 R2」）：
+  //   本族是**类型门禁本体**（npm run typecheck 走本文件）⇒ 二次跑只重查改过的文件。
+  // why 缓存放仓根 .tsbuildinfo/ 而不是 SPEC 建议的 node_modules/.cache/tsc/：
+  //   本仓的 worktree 里 node_modules 是**指向主检出的软链**（`node_modules -> <主检出>/node_modules`）
+  //   ⇒ 放进去的缓存会被**所有 worktree 共享** ⇒ 同一路径下不同检出的源码互相把对方的缓存顶掉
+  //   （缓存恒失效，增量形同虚设；且两边的相对路径相同、内容不同 ⇒ 判定口径不可预期）。
+  //   仓根 .tsbuildinfo/ 是**每个 worktree 各自一份** ⇒ 命中率高、互不干扰。
+  // why 与 test 族（tsconfig.test.json）分开落盘：两份缓存的 compilerOptions 不同
+  //   （allowJs / types / paths 各异）⇒ 共用一个文件会互相顶掉、命中率归零。
+  // why 与 electron 族分开：electron 族要**发射产物**，缓存必须跟着产物一起被清
+  //   （见 tsconfig.electron.json 里 dist/.tsbuildinfo/ 的 why）。
+  // why 不受 `npm run clean` 影响：本族是 --noEmit（不产产物）⇒ dist 被清与本族缓存无关。
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "rootDir": ".",
-    "noEmit": true
+    "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": ".tsbuildinfo/typecheck.tsbuildinfo"
   }
 }

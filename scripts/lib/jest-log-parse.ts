@@ -339,6 +339,8 @@ export function parseJestLog(rawText: string): JestLogSummary {
 
 /** 摘要渲染用的元信息。 */
 export interface JestSummaryMeta {
+  /** 摘要标题（默认「jest 全量跑摘要」；增量快门那条链路传「jest 增量快门摘要」）。 */
+  title?: string;
   /** 日志落盘路径。 */
   logPath?: string;
   /** jest 的退出码。 */
@@ -352,7 +354,7 @@ export interface JestSummaryMeta {
 /** 把解析结果渲染成人能读的摘要（打 stdout 的那一份）。 */
 export function formatJestSummary(summary: JestLogSummary, meta: JestSummaryMeta = {}): string {
   const out: string[] = [];
-  out.push('=== jest 全量跑摘要 ===');
+  out.push(`=== ${meta.title ?? 'jest 全量跑摘要'} ===`);
   if (meta.logPath) out.push(`日志：${meta.logPath}`);
   if (meta.exitCode !== undefined) out.push(`退出码：${meta.exitCode}`);
   if (meta.durationMs !== undefined) out.push(`耗时：${(meta.durationMs / 1000).toFixed(1)} s`);

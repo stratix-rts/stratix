@@ -51,6 +51,34 @@ function assertNoRelativeElectronRequire(filePath) {
   }
 }
 
+/** tsc 增量缓存（与 tsconfig.electron.json 的 tsBuildInfoFile 同一路径）。 */
+const incrementalCachePath = path.join(
+  __dirname,
+  '..',
+  'dist',
+  '.tsbuildinfo',
+  'electron.tsbuildinfo'
+);
+
+/**
+ * 失效 tsc 增量缓存（@since task_1797667133850_3，SPEC「测试/类型检查增量基建」）。
+ *
+ * why 必须失效：bundle 用 esbuild 产物**覆盖**了 tsc 发射的 dist/electron/electron/main.js
+ *   ⇒ 磁盘上的产物已经不是 tsc 那一份 ⇒ 缓存里「产物仍然最新」的判定与磁盘实况脱节。
+ *   下次 build:electron 若命中缓存，tsc 不会重新发射 ⇒ 上一轮的 bundle 会被再 bundle 一次
+ *   （bundle 套 bundle，产物逐轮叠加）。
+ *   删掉缓存 ⇒ 下次构建照旧是全量发射 ⇒ 产物语义与开增量之前完全一致（正确性优先于那点提速）。
+ */
+function invalidateIncrementalCache() {
+  try {
+    if (fs.existsSync(incrementalCachePath)) {
+      fs.unlinkSync(incrementalCachePath);
+    }
+  } catch (err) {
+    console.error('[bundle-electron] 失效 tsc 增量缓存失败：', err?.message ?? err);
+  }
+}
+
 build({
   entryPoints: [srcMain],
   bundle: true,
@@ -68,6 +96,8 @@ build({
   fs.renameSync(srcMain, origPath);
   fs.copyFileSync(outFile, srcMain);
   fs.unlinkSync(outFile);
+  // bundle 已改写 tsc 的产物 ⇒ 增量缓存与磁盘实况脱节 ⇒ 失效它（见 invalidateIncrementalCache 的 why）
+  invalidateIncrementalCache();
   // bundle 产物落地后再修一次 —— 内联进来的相对路径 electron require 只有这里能兜住
   fixElectronRequires();
   assertNoRelativeElectronRequire(srcMain);

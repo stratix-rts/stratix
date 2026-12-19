@@ -41,7 +41,16 @@
         "../../packages/contracts/dist/cjs/index.js"
       ]
     },
-    "noEmitOnError": false
+    "noEmitOnError": false,
+    // 增量编译（@since task_1797667133850_3，SPEC「测试/类型检查增量基建」）。
+    // why 缓存放 dist/.tsbuildinfo/（在 dist 内、但在 electron 的 outDir 外）：
+    //   ① 在 dist 内 ⇒ `npm run clean`（rm -rf dist）会把它一起删掉 ⇒ 不会出现
+    //      「产物被清、缓存还在 ⇒ tsc 认为产物最新 ⇒ 静默不发射 ⇒ build:electron 缺 main.js 报错」；
+    //   ② 在 outDir 外 ⇒ scripts/fix-electron-require.js 的产物遍历不会踩到缓存文件。
+    // why build:electron 每次仍是全量发射：scripts/bundle-electron.js 会用 bundle 覆盖 tsc 发射的
+    //   dist/electron/electron/main.js ⇒ 缓存与产物不再对应 ⇒ bundle 结束即失效该缓存（见该脚本）。
+    "incremental": true,
+    "tsBuildInfoFile": "./dist/.tsbuildinfo/electron.tsbuildinfo"
   },
   "include": ["src/electron/**/*", "src/app/entry-paths.ts", "src/agent-platform/**/*", "src/stratix-core/**/*", "src/stratix-gateway/**/*", "src/stratix-data-store/**/*", "src/stratix-database/**/*", "src/stratix-openclaw-adapter/**/*", "src/stratix-tailscale/**/*", "src/stratix-agent/**/*", "src/stratix-lra-bridge/**/*", "src/stratix-nocodb/**/*"],
   "exclude": ["node_modules", "dist", "**/__tests__/**", "**/__mocks__/**"]

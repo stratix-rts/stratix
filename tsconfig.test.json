@@ -13,6 +13,12 @@
       "@stratix-core/*": ["src/stratix-core/*"]
     },
     "types": ["jest", "node"],
+    // 增量类型检查（@since task_1797667133850_3）：npm run typecheck:tests 二次跑只重查改过的文件。
+    // why 缓存路径与 typecheck 家族各自独立：不同 compilerOptions 的两份缓存互相覆盖会双双失效。
+    // why 不影响 jest 变换：ts-jest 自己把 tsBuildInfoFile 强制置 undefined（node_modules/ts-jest
+    //   dist/legacy/config/config-set.js 的 _overriddenCompilerOptions）⇒ 变换路径不落盘缓存。
+    "incremental": true,
+    "tsBuildInfoFile": ".tsbuildinfo/test.tsbuildinfo",
     // why 允许编译 .js：pixelfx 是**源码进仓的 ESM**（vendor/pixelfx，task_191 / AP-01），
     //   双路由像素一致性测试要 import 它（jest/node 不原生跑 ESM，由 ts-jest 编译成 CJS）。
     "allowJs": true
@@ -29,6 +35,13 @@
     "scripts/lib/lpc-node-canvas.ts",
     "scripts/lib/png-decode.ts",
     "scripts/lib/png-encode.ts",
+    // 测试/类型检查增量基建（@since task_1797670138093_1）的两个新脚本库 ——
+    //   按上面同一条理由（「本单这几个是**新写**的代码 —— 让它们一开始就受 typecheck:tests 管着」）
+    //   进类型门禁：jest 门禁链的**行为契约层**（快门参数契约）与**堆上限单一事实源**。
+    //   why 不把 scripts/*.mjs 也列进来：.mjs 里是带 .ts 后缀的相对 import
+    //   （node 类型剥离要带后缀；tsconfig 没开 allowImportingTsExtensions）⇒ TS5097。
+    "scripts/lib/jest-changed-since-args.ts",
+    "scripts/lib/jest-child-env.ts",
     "scripts/generate-metadata.ts",
     "scripts/generate-lpc-attribution.ts",
     "scripts/probe-lpc-composition.ts",
