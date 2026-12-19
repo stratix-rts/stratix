@@ -860,6 +860,22 @@ export const RATE_LIMIT_QUOTA_PROBE_BASE_COOLDOWN_MS = 15 * 60_000;
 /** 单路配额探针的最小提示与有界等待。 */
 export const RATE_LIMIT_QUOTA_PROBE_PROMPT = 'Reply with OK.';
 export const RATE_LIMIT_QUOTA_PROBE_TIMEOUT_MS = 60_000;
+/**
+ * 单路配额探针的输出事件预算（@since mission_1797720449036_5）。
+ *
+ * why 不是 1：jsonl adapter（claude-code 等）真实流**首条是 init/system 前导行**，解析成
+ *   session 事件 —— `pumpEvents` 里它在 `applySession` 去重后照样经 `admitOutputEvent()`
+ *   计入预算，第二条才是 assistant 回复。旧预算 1 下第二个计数事件必然触发
+ *   `terminate('output_budget_exceeded')` ⇒ 探针收到 error ⇒ `settleQuotaProbe(failed)`
+ *   续窗 —— 结构性必败（journal 实证：12-20 00:05→06:35 连续 14 个 generation
+ *   均死于该码，`结果=done` 计数 0）。2 = 覆盖「前导计数事件至多 1 条 + 首条 message」的
+ *   **最小**常数：前导已与回复同行的形态（opencode 同行 session+text）也恰好够；
+ *   失控保护语义不放松 —— 前导之后的垃圾真实产出超预算仍照旧终止（回归钉子见
+ *   `src/app/services/cli-transport/__tests__/quota-probe-jsonl-budget.test.ts`）。
+ *   探针循环结算语义（首 message ⇒ done）与 60s 墙钟逐字不动；正式任务的全局预算口径
+ *   不经此处（`executionOptionsFor` 链路零变化）。
+ */
+export const RATE_LIMIT_QUOTA_PROBE_MAX_OUTPUT_EVENTS = 2;
 
 /** 通道状态：closed（正常） / open（冷却中） / half_open（试通中）。 */
 export type RateLimitStatus = 'closed' | 'open' | 'half_open';
@@ -4157,7 +4173,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     try {
       for await (const event of rawTransportFor(lease.kind).spawn(RATE_LIMIT_QUOTA_PROBE_PROMPT, {
         timeoutMs: RATE_LIMIT_QUOTA_PROBE_TIMEOUT_MS,
-        maxOutputEvents: 1,
+        maxOutputEvents: RATE_LIMIT_QUOTA_PROBE_MAX_OUTPUT_EVENTS,
         signal: controller.signal,
       })) {
         if (event.type === 'message') {
