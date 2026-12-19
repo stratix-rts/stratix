@@ -11,6 +11,10 @@ import { runtimePaths } from './runtime-paths.mjs';
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const strict = process.argv.includes('--strict');
+// 打包安装态（npm i -g <tgz> 出来的布局）：没有 src/ 源码树，必查面换成「可运行面」。
+// why：包按 files 白名单不含 src/ 与 vendor/（发包合同），源码仓口径的必查文件在装出来的
+// 包里必然缺失；doctor 的职责是「这个安装能不能跑」，不是「是不是完整源码仓」。
+const packagedInstall = !fs.existsSync(path.join(root, 'src'));
 const results = [];
 const record = (level, name, detail) => results.push({ level, name, detail });
 const pass = (name, detail = '') => record('pass', name, detail);
@@ -28,12 +32,20 @@ if (npm.status === 0) {
   else fail('npm', `${npm.stdout.trim()}; npm 10.9+ is required`);
 } else fail('npm', 'npm is not available on PATH');
 
-for (const file of ['package.json', 'package-lock.json', 'index.html', 'src/stratix-gateway/index.ts', 'vendor/pixelfx/src/core/index.js']) {
+const requiredFiles = packagedInstall
+  ? ['package.json', 'index.html', 'dist/stratix-gateway/index.js']
+  : ['package.json', 'package-lock.json', 'index.html', 'src/stratix-gateway/index.ts', 'vendor/pixelfx/src/core/index.js'];
+for (const file of requiredFiles) {
   if (fs.existsSync(path.join(root, file))) pass('Required file', file);
   else fail('Required file', `${file} is missing`);
 }
 
-for (const dependency of ['express', 'sql.js', 'vite', 'tsx', 'electron']) {
+const requiredDependencies = packagedInstall
+  ? ['express', 'sql.js']
+  : ['express', 'sql.js', 'vite', 'tsx', 'electron'];
+// why 打包态不查 vite/tsx/electron：全局安装只装 dependencies，构建期工具（devDependencies）
+// 不随装 —— 服务运行面不需要它们（能起服务就是证据），查了就是拿构建口径误报运行态。
+for (const dependency of requiredDependencies) {
   try {
     require.resolve(dependency, { paths: [root] });
     pass('Dependency', dependency);
@@ -42,9 +54,13 @@ for (const dependency of ['express', 'sql.js', 'vite', 'tsx', 'electron']) {
   }
 }
 
-const registryProblems = findPrivateRegistryUrls();
-if (registryProblems.length === 0) pass('Lockfile registry', 'public npm URLs only');
-else fail('Lockfile registry', `${registryProblems.length} private/non-public URL(s); run npm run check:lockfile`);
+if (!fs.existsSync(path.join(root, 'package-lock.json'))) {
+  warn('Lockfile registry', 'packaged install: lockfile is not shipped in the tarball');
+} else {
+  const registryProblems = findPrivateRegistryUrls();
+  if (registryProblems.length === 0) pass('Lockfile registry', 'public npm URLs only');
+  else fail('Lockfile registry', `${registryProblems.length} private/non-public URL(s); run npm run check:lockfile`);
+}
 
 const templateIndex = path.join(root, 'src/stratix-data/agency-agents.json');
 let templateCount = 0;

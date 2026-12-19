@@ -15,45 +15,45 @@
 
 三值互斥、全覆盖：`src/` 每一个文件恰有一个归属值。
 
-覆盖率自断言的事实源是 **git 索引**（`git ls-files src`），不是生成器自己的扫描结果 —— 漏扫时 manifest 与扫描结果会同样缺，自证查不出来；用 git 交叉核对才能把「漏文件」变成非零退出。当前 git 跟踪 1804 个文件，本地未跟踪但已被扫入的 0 个。
+覆盖率自断言的事实源是 **git 索引**（`git ls-files src`），不是生成器自己的扫描结果 —— 漏扫时 manifest 与扫描结果会同样缺，自证查不出来；用 git 交叉核对才能把「漏文件」变成非零退出。当前 git 跟踪 1939 个文件，本地未跟踪但已被扫入的 0 个。
 
 ## 2. 总量
 
 | 归属值 | 文件数 |
 |---|---:|
 | `contracts` | 11 |
-| `server` | 1192 |
-| `stratix-world` | 601 |
-| **合计** | **1804** |
+| `server` | 1299 |
+| `stratix-world` | 629 |
+| **合计** | **1939** |
 
 ## 3. 按目录计数汇总（对照 PLAN §1）
 
 | 目录 | PLAN §1 归属措辞 | PLAN §1 文件数 | 实际文件数 | 差值 | server | stratix-world | contracts |
 |---|---|---:|---:|---:|---:|---:|---:|
-| `src` | 见上表 | 1792 | 1804 | +12 | 1192 | 601 | 11 |
+| `src` | 见上表 | 1792 | 1939 | +147 | 1299 | 629 | 11 |
 | `src/agent-platform` | server 留守 | 35 | 35 | 0 | 35 | 0 | 0 |
-| `src/app` | **拆分** | 586 | 593 | +7 | 498 | 95 | 0 |
-| `src/architecture` | 按被测对象拆分 | 12 | 12 | 0 | 6 | 0 | 6 |
-| `src/core` | server 留守 + 契约发包 | 229 | 229 | 0 | 226 | 0 | 3 |
-| `src/electron` | World 迁移 | 6 | 6 | 0 | 0 | 6 | 0 |
-| `src/hud` | World 迁移 | 293 | 293 | 0 | 0 | 293 | 0 |
+| `src/app` | **拆分** | 586 | 658 | +72 | 562 | 96 | 0 |
+| `src/architecture` | 按被测对象拆分 | 12 | 13 | +1 | 7 | 0 | 6 |
+| `src/core` | server 留守 + 契约发包 | 229 | 238 | +9 | 235 | 0 | 3 |
+| `src/electron` | World 迁移 | 6 | 7 | +1 | 0 | 7 | 0 |
+| `src/hud` | World 迁移 | 293 | 298 | +5 | 0 | 298 | 0 |
 | `src/stratix-agent` | server 留守 | 52 | 52 | 0 | 52 | 0 | 0 |
 | `src/stratix-core` | server 留守 | 50 | 50 | 0 | 50 | 0 | 0 |
 | `src/stratix-data-store` | server 留守 | 8 | 8 | 0 | 8 | 0 | 0 |
 | `src/stratix-database` | server 留守 | 11 | 11 | 0 | 11 | 0 | 0 |
-| `src/stratix-gateway` | server 留守 + 契约发包 | 265 | 270 | +5 | 268 | 0 | 2 |
+| `src/stratix-gateway` | server 留守 + 契约发包 | 265 | 303 | +38 | 301 | 0 | 2 |
 | `src/stratix-lra-bridge` | server 留守 | 3 | 3 | 0 | 3 | 0 | 0 |
 | `src/stratix-nocodb` | server 留守 | 3 | 3 | 0 | 3 | 0 | 0 |
 | `src/stratix-openclaw-adapter` | server 留守 | 10 | 10 | 0 | 10 | 0 | 0 |
 | `src/stratix-orchestration` | server 留守 | 16 | 16 | 0 | 16 | 0 | 0 |
 | `src/stratix-tailscale` | server 留守 | 6 | 6 | 0 | 6 | 0 | 0 |
-| `src/world` | World 迁移 | 207 | 207 | 0 | 0 | 207 | 0 |
-| `src/app/main` | World | 11 | 11 | 0 | 0 | 11 | 0 |
+| `src/world` | World 迁移 | 207 | 228 | +21 | 0 | 228 | 0 |
+| `src/app/main` | World | 11 | 12 | +1 | 0 | 12 | 0 |
 | `src/app/dev` | World | 6 | 6 | 0 | 0 | 6 | 0 |
 | `src/app/demo` | World | 1 | 1 | 0 | 0 | 1 | 0 |
 | `src/app/fx` | World | 3 | 3 | 0 | 0 | 3 | 0 |
-| `src/app/services` | 按文件组拆分 | 301 | 306 | +5 | 270 | 36 | 0 |
-| `src/app/__tests__` | 按被测对象拆分 | 262 | 264 | +2 | 226 | 38 | 0 |
+| `src/app/services` | 按文件组拆分 | 301 | 355 | +54 | 319 | 36 | 0 |
+| `src/app/__tests__` | 按被测对象拆分 | 262 | 279 | +17 | 241 | 38 | 0 |
 
 ## 4. contracts 集合展开
 
@@ -84,22 +84,157 @@ PLAN「共享类型与独立发包策略」列出 **129** 个共享符号。生�
 
 ### 5.1 文件数漂移
 
-PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **12** 个文件、删除 **0** 个文件，这就是本表计数差的全部来源（逐条归属见下表）。
+PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **147** 个文件、删除 **0** 个文件，这就是本表计数差的全部来源（逐条归属见下表）。
 
 | 新增文件 | 本 manifest 归属 |
 |---|---|
+| `src/app/__tests__/cli-transport-dsh-mcp-client.test.ts` | `server` |
+| `src/app/__tests__/cli-transport-secretref.test.ts` | `server` |
+| `src/app/__tests__/helpers/gateway-boot-probe.ts` | `server` |
+| `src/app/__tests__/mission-settlement-ledger-reseed.test.ts` | `server` |
+| `src/app/__tests__/persistence/mission-settlement-ledger-node.test.ts` | `server` |
+| `src/app/__tests__/secretref-guard.test.ts` | `server` |
+| `src/app/__tests__/secretref-resolver.test.ts` | `server` |
+| `src/app/__tests__/secretref-store-registration.test.ts` | `server` |
+| `src/app/__tests__/task-envelope-phase-fidelity.test.ts` | `server` |
 | `src/app/__tests__/task-output-progress.test.ts` | `server` |
 | `src/app/__tests__/task-service-lane.test.ts` | `server` |
+| `src/app/__tests__/task-service-settlement-wiring.test.ts` | `server` |
+| `src/app/__tests__/task-shell-ledger.test.ts` | `server` |
+| `src/app/__tests__/task-workspace-stratix-link-family.test.ts` | `server` |
+| `src/app/__tests__/team-confirm-autostart.test.ts` | `server` |
+| `src/app/__tests__/team-preview-headcount-duty.test.ts` | `server` |
+| `src/app/__tests__/transient-overload-retry.test.ts` | `server` |
+| `src/app/main/team-formation-alignment.ts` | `stratix-world` |
+| `src/app/services/cli-transport/__tests__/cc-channel-idle-evidence.test.ts` | `server` |
+| `src/app/services/cli-transport/__tests__/cgroup-limit-guard.test.ts` | `server` |
+| `src/app/services/cli-transport/__tests__/custom-p1-4-wiring.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/idle-cold-start-grace.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/idle-lane-budget.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/lane-idle-profile-wiring.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/lane-warmup.test.ts` | `server` |
+| `src/app/services/cli-transport/__tests__/native-preflight.test.ts` | `server` |
+| `src/app/services/cli-transport/__tests__/openclaw-session-event-liveness.test.ts` | `server` |
+| `src/app/services/cli-transport/__tests__/openclaw-worker-cgroup-guard.test.ts` | `server` |
+| `src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts` | `server` |
+| `src/app/services/cli-transport/__tests__/transient-overload-recognition.test.ts` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797536908460_23/aider-0.86.2-controlled-json-ack.txt` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797536908460_23/aider-0.86.2-help.txt` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797536908460_23/aider-0.86.2-message-nokey-exitcode.txt` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797536908460_23/aider-0.86.2-message-nokey-stdout.txt` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797536908460_23/aider-0.86.2-version.txt` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797539918077_27/stdin-echo.js` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/README.md` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-auth-list.txt` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-help.txt` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-run-exec-turn.jsonl` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-run-free-model-exec-turn.jsonl` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-run-help.txt` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-run-standalone-exec-turn.jsonl` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-server-bus-events.sse.txt` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-version.txt` | `server` |
+| `src/app/services/cli-transport/adapters/__tests__/aider-parse-guard.test.ts` | `server` |
+| `src/app/services/cli-transport/adapters/__tests__/aider.test.ts` | `server` |
+| `src/app/services/cli-transport/adapters/__tests__/custom-dialect.test.ts` | `server` |
+| `src/app/services/cli-transport/adapters/__tests__/opencode-e2e-fixtures.test.ts` | `server` |
+| `src/app/services/cli-transport/adapters/aider.ts` | `server` |
+| `src/app/services/cli-transport/cgroup-limit.ts` | `server` |
+| `src/app/services/cli-transport/dsh-mcp-client-patch-node.ts` | `server` |
+| `src/app/services/cli-transport/dsh-mcp-client.ts` | `server` |
 | `src/app/services/cli-transport/lane-warmup.ts` | `server` |
+| `src/app/services/cli-transport/native-preflight.ts` | `server` |
+| `src/app/services/cli-transport/openclaw-session-events.ts` | `server` |
+| `src/app/services/cli-transport/timeout-reason.ts` | `server` |
+| `src/app/services/cli-transport/worker-cgroup-scope.ts` | `server` |
+| `src/app/services/mission-settlement-ledger-reseed.ts` | `server` |
+| `src/app/services/mission-settlement-ledger.ts` | `server` |
+| `src/app/services/persistence/mission-settlement-ledger-node.ts` | `server` |
+| `src/app/services/secretref/index.ts` | `server` |
+| `src/app/services/secretref/node-io.ts` | `server` |
+| `src/app/services/secretref/node.ts` | `server` |
+| `src/app/services/secretref/parse.ts` | `server` |
+| `src/app/services/secretref/resolve.ts` | `server` |
+| `src/app/services/secretref/store-registration.ts` | `server` |
+| `src/app/services/secretref/store.ts` | `server` |
+| `src/app/services/secretref/target-env.ts` | `server` |
+| `src/app/services/secretref/types.ts` | `server` |
+| `src/app/services/task-shell-ledger.ts` | `server` |
+| `src/app/services/task-workspace-stratix-links-node.ts` | `server` |
+| `src/architecture/contract-source.ts` | `server` |
+| `src/core/dispatch/__tests__/delivery-contract.test.ts` | `server` |
+| `src/core/mission/__tests__/mission-lineage-settle-fallback.test.ts` | `server` |
+| `src/core/mission/__tests__/mission-settlement-ledger.test.ts` | `server` |
+| `src/core/mission/__tests__/mission-settlement-ruling.test.ts` | `server` |
+| `src/core/mission/settlement.ts` | `server` |
+| `src/core/needs-you/__tests__/report-checklist.test.ts` | `server` |
+| `src/core/needs-you/report-checklist.ts` | `server` |
+| `src/core/task/__tests__/run-policy.test.ts` | `server` |
+| `src/core/task/run-policy.ts` | `server` |
+| `src/electron/__tests__/custom-agent-capability-wiring.test.ts` | `stratix-world` |
+| `src/hud/__tests__/task-status-line.test.ts` | `stratix-world` |
+| `src/hud/__tests__/team-entry-convergence.test.ts` | `stratix-world` |
+| `src/hud/__tests__/team-wizard-expired.test.ts` | `stratix-world` |
+| `src/hud/panels/__tests__/task-board-mission-progress.test.ts` | `stratix-world` |
+| `src/hud/panels/task-status-line.ts` | `stratix-world` |
+| `src/stratix-gateway/api/routes/__tests__/team-previews.test.ts` | `server` |
+| `src/stratix-gateway/mcp/__tests__/arg-spelling.test.ts` | `server` |
 | `src/stratix-gateway/mcp/__tests__/delivery-merge-dirty-tree.test.ts` | `server` |
+| `src/stratix-gateway/mcp/__tests__/mission-aggregate-settle.test.ts` | `server` |
 | `src/stratix-gateway/mcp/__tests__/mission-cancel-audit.test.ts` | `server` |
+| `src/stratix-gateway/mcp/__tests__/task-contract-consistency.test.ts` | `server` |
+| `src/stratix-gateway/mcp/__tests__/task-deliverable-gitignore-preflight.test.ts` | `server` |
+| `src/stratix-gateway/mcp/__tests__/task-deliverable-intent-preflight.test.ts` | `server` |
+| `src/stratix-gateway/mcp/__tests__/task-deliverable-scope-preflight.test.ts` | `server` |
+| `src/stratix-gateway/mcp/__tests__/task-node-modules-dependency.test.ts` | `server` |
+| `src/stratix-gateway/mcp/__tests__/task-precheck-shell-gitignore.test.ts` | `server` |
 | `src/stratix-gateway/mcp/__tests__/unit-balance.test.ts` | `server` |
+| `src/stratix-gateway/mcp/arg-spelling.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/__tests__/task-output-budget-floor.test.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/__tests__/task-verification-output-scope.test.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/__tests__/task-workspace-retain-explicit.test.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/contract-consistency.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/contract-mismatch-audit.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/output-budget.ts` | `server` |
 | `src/stratix-gateway/mcp/tools/unit-balance.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/verification-output-scope.ts` | `server` |
+| `src/stratix-gateway/service/__tests__/branch-sweep.test.ts` | `server` |
+| `src/stratix-gateway/service/__tests__/default-wiring-scope.test.ts` | `server` |
+| `src/stratix-gateway/service/__tests__/delivery-gate-uncommitted.test.ts` | `server` |
+| `src/stratix-gateway/service/__tests__/delivery-merge-guards.test.ts` | `server` |
+| `src/stratix-gateway/service/__tests__/log-noise-guard.test.ts` | `server` |
 | `src/stratix-gateway/service/__tests__/mission-cancel-audit.test.ts` | `server` |
+| `src/stratix-gateway/service/__tests__/probe-dispatch.test.ts` | `server` |
+| `src/stratix-gateway/service/__tests__/retained-workspace-reclaim-config.test.ts` | `server` |
+| `src/stratix-gateway/service/__tests__/run-tool-policy-boot.test.ts` | `server` |
+| `src/stratix-gateway/service/__tests__/secretref-store-boot.test.ts` | `server` |
+| `src/stratix-gateway/service/__tests__/task-execution-settlement-wiring.test.ts` | `server` |
+| `src/stratix-gateway/service/branch-sweep.ts` | `server` |
+| `src/stratix-gateway/service/delivery-commit-gate.ts` | `server` |
+| `src/stratix-gateway/service/log-noise.ts` | `server` |
+| `src/stratix-gateway/service/probe-dispatch-config.ts` | `server` |
+| `src/stratix-gateway/service/probe-dispatch.ts` | `server` |
+| `src/stratix-gateway/service/retained-workspace-reclaim-config.ts` | `server` |
+| `src/world/appearance/__tests__/helpers/scenery-sample-recipes.ts` | `stratix-world` |
+| `src/world/appearance/__tests__/helpers/scenery-sample-writer.ts` | `stratix-world` |
+| `src/world/appearance/__tests__/scenery-generators.test.ts` | `stratix-world` |
+| `src/world/appearance/scenery-generators.ts` | `stratix-world` |
+| `src/world/scenes/spike/lod/lod-atlas.ts` | `stratix-world` |
+| `src/world/scenes/spike/lod/lod-canvas2d.ts` | `stratix-world` |
+| `src/world/scenes/spike/lod/lod-main.ts` | `stratix-world` |
+| `src/world/scenes/spike/lod/lod-map.html` | `stratix-world` |
+| `src/world/scenes/spike/lod/lod-palette.ts` | `stratix-world` |
+| `src/world/scenes/spike/lod/lod-pixels.ts` | `stratix-world` |
+| `src/world/scenes/spike/lod/lod-recipe.ts` | `stratix-world` |
+| `src/world/scenes/spike/lod/lod-rng.ts` | `stratix-world` |
+| `src/world/scenes/spike/lod/lod-scene.ts` | `stratix-world` |
+| `src/world/scenes/spike/lod/lod-town.ts` | `stratix-world` |
+| `src/world/scenes/spike/lod/lod-view.ts` | `stratix-world` |
+| `src/world/scenes/spike/spike-assets.ts` | `stratix-world` |
+| `src/world/scenes/spike/spike-core.ts` | `stratix-world` |
+| `src/world/scenes/spike/spike-main.ts` | `stratix-world` |
+| `src/world/scenes/spike/spike-measure.ts` | `stratix-world` |
+| `src/world/scenes/spike/spike-phaser.html` | `stratix-world` |
+| `src/world/scenes/spike/spike-scene.ts` | `stratix-world` |
 
 ### 5.2 PLAN 子行未覆盖的文件
 
@@ -116,7 +251,7 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **12*
 |---|---|---|---|
 | 1 | `src/core/store.ts` | 归属盘点写「runtime/store/managers 留 server」；契约化方案写 `@stratix/contracts` 收录「`CoreStore`/`StateListener` 等接口、无 IO 的初始状态」 | 按归属盘点判 `server`；接口与初始状态的抽取件留给 M1 单独立项 |
 | 2 | `src/core/bus.ts` | 归属盘点只点名 `types.ts 等纯契约`；契约化方案把「本地 bus 小运行件」写进 `@stratix/contracts` | 按「等纯契约」并入 `contracts`（零 IO、零禁用依赖） |
-| 3 | `src/app/__tests__` 内同时直引 World 与 server 模块的集成测试（**152** 个） | 阶段 1 写「同时 import server 内部实现的集成测试移到跨仓 e2e，不复制 server 源码进 World 单测」 | 跨仓 e2e 在双仓内没有落点，三值词表装不下；本 manifest 仍按被测对象归属，逐条列在 §5.4，跨仓剧本落地后需改判 |
+| 3 | `src/app/__tests__` 内同时直引 World 与 server 模块的集成测试（**157** 个） | 阶段 1 写「同时 import server 内部实现的集成测试移到跨仓 e2e，不复制 server 源码进 World 单测」 | 跨仓 e2e 在双仓内没有落点，三值词表装不下；本 manifest 仍按被测对象归属，逐条列在 §5.4，跨仓剧本落地后需改判 |
 | 4 | `src/architecture` 的 6 个跨仓规则文件 | 归属盘点写「架构测试随被测模块走；跨仓规则进契约 CI」 | 判 `contracts`（跨仓规则进契约 CI） |
 
 ### 5.4 跨仓 e2e 候选（PLAN 说移到跨仓 e2e，本 manifest 暂记被测对象归属）
@@ -156,8 +291,10 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **12*
 | `src/app/__tests__/task-214-closed-loop.test.ts` | `stratix-world` | 2 | 4 |
 | `src/app/__tests__/task-board-client.test.ts` | `stratix-world` | 1 | 1 |
 | `src/app/__tests__/task-report.test.ts` | `stratix-world` | 2 | 1 |
-| `src/app/__tests__/team-command-core.test.ts` | `server` | 3 | 2 |
+| `src/app/__tests__/task-shell-ledger.test.ts` | `server` | 1 | 1 |
 | `src/app/__tests__/team-plan-client.test.ts` | `stratix-world` | 2 | 1 |
+| `src/app/__tests__/team-preview-guard.test.ts` | `server` | 2 | 2 |
+| `src/app/__tests__/team-preview-headcount-duty.test.ts` | `server` | 2 | 1 |
 | `src/app/__tests__/title-provider.test.ts` | `server` | 4 | 1 |
 | `src/app/__tests__/world-focus-navigation-instance-gate.test.ts` | `server` | 1 | 1 |
 | `src/app/__tests__/world-navigation-preferences.test.ts` | `stratix-world` | 1 | 2 |
@@ -225,12 +362,14 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **12*
 | `src/hud/__tests__/task-board-real-data.test.ts` | `stratix-world` | 7 | 2 |
 | `src/hud/__tests__/task-board-recovery.test.ts` | `stratix-world` | 1 | 2 |
 | `src/hud/__tests__/task-board.test.ts` | `stratix-world` | 1 | 2 |
-| `src/hud/__tests__/team-builder.test.ts` | `stratix-world` | 1 | 2 |
+| `src/hud/__tests__/task-status-line.test.ts` | `stratix-world` | 1 | 3 |
+| `src/hud/__tests__/team-entry-convergence.test.ts` | `stratix-world` | 1 | 3 |
 | `src/hud/__tests__/team-onboarding.test.ts` | `stratix-world` | 1 | 2 |
 | `src/hud/__tests__/trophy-wall.test.ts` | `stratix-world` | 1 | 2 |
 | `src/hud/__tests__/v34-feature-matrix.test.ts` | `stratix-world` | 1 | 20 |
 | `src/hud/layers/__tests__/info-layer.test.ts` | `stratix-world` | 2 | 1 |
 | `src/hud/layers/__tests__/occlusion.test.ts` | `stratix-world` | 1 | 2 |
+| `src/hud/panels/__tests__/task-board-mission-progress.test.ts` | `stratix-world` | 1 | 2 |
 | `src/hud/theme/__tests__/fx-palette-reader.test.ts` | `stratix-world` | 1 | 1 |
 | `src/hud/theme/__tests__/surface-tokens.test.ts` | `stratix-world` | 1 | 1 |
 | `src/hud/theme/__tests__/theme-controller.test.ts` | `stratix-world` | 1 | 1 |
@@ -265,6 +404,7 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **12*
 | `src/world/appearance/__tests__/fx-atlas.test.ts` | `stratix-world` | 1 | 1 |
 | `src/world/appearance/__tests__/fx-palette.test.ts` | `stratix-world` | 1 | 1 |
 | `src/world/appearance/__tests__/personality-gesture.test.ts` | `stratix-world` | 1 | 1 |
+| `src/world/appearance/__tests__/scenery-generators.test.ts` | `stratix-world` | 2 | 7 |
 | `src/world/appearance/__tests__/spritesheet-path.test.ts` | `stratix-world` | 1 | 1 |
 | `src/world/appearance/__tests__/task-animation.test.ts` | `stratix-world` | 1 | 2 |
 | `src/world/appearance/__tests__/unit-animation.test.ts` | `stratix-world` | 1 | 1 |
