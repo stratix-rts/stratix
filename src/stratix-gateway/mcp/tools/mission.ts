@@ -117,7 +117,7 @@ import {
   checkDualTrackSynthesisReady,
   DUALTRACK_LABEL_MAX_CODE_POINTS,
   dropSettledMissions,
-  evaluateParentMissionCompletion,
+  evaluateParentMissionCompletionWithSettlementRuling,
   findMissingDependencies,
   getDualTrackRecord,
   isTerminalPhase,
@@ -1758,8 +1758,10 @@ export const missionStatusTool: ToolSpec = {
       // 父子关系审计读回（task_201_03）：children 按 core 的 decomposition 审计记录顺序投影
       //（记录声明但名册里缺失的子任务以 missing:true 标出 —— 不能"看不见就当没有"，
       // 否则父任务卡在聚合验收门时调用方无从知道是谁挡的）；aggregation 调 core 的**同一份**
-      // evaluateParentMissionCompletion（与 completeMission 落库前的守门是同一个函数），
-      // 不在 MCP 另写一套"子任务算不算完成"。
+      // evaluateParentMissionCompletionWithSettlementRuling（@since task_1797654725403_13：
+      // 与 completeMission 落库前的守门是同一个函数 —— 读回与放行完全同源，修掉
+      // 「读回说挡门、关单却放行」的真机死角；cancelled 子单已结算单列
+      // aggregation.cancelled_child_ids，回挂子单按替代单链收敛，不在 MCP 另写一套口径）。
       const missionById = new Map(missions.map((item) => [item.id, item]));
       const recordChildren = mission.decomposition?.children;
       const childrenProjection = recordChildren?.map((childRecord) => {
@@ -1772,10 +1774,13 @@ export const missionStatusTool: ToolSpec = {
               phase: child.phase,
               depends_on: [...(child.dependsOn ?? [])],
               instance_id: child.instanceId ?? null,
+              // 返修回挂标注（@since task_1797654725403_13）：本单 cancelled 后接替它的
+              // 新编组任务 id；缺省即无键（与 parent_id / instance_id 同一口径）。
+              ...(child.supersededBy ? { superseded_by: child.supersededBy } : {}),
             }
           : { key: childRecord.key, id: childRecord.missionId, missing: true };
       });
-      const aggregation = evaluateParentMissionCompletion(mission, missions);
+      const aggregation = evaluateParentMissionCompletionWithSettlementRuling(mission, missions);
       return toToolResult({
         ok: true,
         data: {
@@ -1833,6 +1838,9 @@ export const missionStatusTool: ToolSpec = {
               allowed: aggregation.allowed,
               reason: aggregation.reason,
               incomplete_child_ids: [...aggregation.incompleteChildIds],
+              // 已结算但非 done 的 cancelled 子单显式分账（@since task_1797654725403_13）：
+              // 结算只摘挡门资格，不与 done 混算 —— 审计读回看得见「谁是被叫停的」。
+              cancelled_child_ids: [...aggregation.cancelledChildIds],
             },
             // 血统惰性重评的结局（R4）—— 读路径**如实报中间态**：证据不足（分支未合并 / push 未知）
             //   时不关单，这里报出重评结局码（沿用 core 的既有取值，不新造相位），

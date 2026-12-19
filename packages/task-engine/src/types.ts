@@ -118,6 +118,13 @@ export interface MissionView {
   readonly labels?: readonly string[];
   readonly instanceId?: ProjectInstanceId | null;
   readonly parentId?: string | null;
+  /**
+   * 返修回挂标注（@since task_1797652285353_5）：本单被叫停（cancelled）后接替它的
+   * 新编组任务 id —— 返修按纪律立成**新编组任务**独立派单（R2 模式），父聚合收敛按
+   * 替代单相位判定（convergeParentMissionCompletion：替代单 done ⇒ 本单收敛；
+   * 替代单在办 ⇒ 父门继续挡，回挂不是橡皮图章）。缺省即无键（与其余可选字段同一口径）。
+   */
+  readonly supersededBy?: string;
   readonly decomposition?: MissionDecompositionRecord;
   readonly tokenEstimate?: MissionTokenEstimate;
   readonly tokenBudget?: MissionTokenBudget;

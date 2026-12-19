@@ -6,6 +6,10 @@
  *   - 名册里没有（被挤出）⇒ 问台账读口：有记录（done / cancelled）⇒ 已结算；
  *   - 台账缺席 / 台账上没有 / 读口抛错 ⇒ 保持 unsettled（fail closed，missing 不当 done）。
  *
+ * @since task_1797652285353_5 收敛语义下沉回包函数：cancelled（无回挂）视为已结算、
+ * `supersededBy` 回挂链按替代单收敛 —— 这些规则只活在 @stratix/task-engine 里，
+ * 本文件只钉 core 这层的**台账兜底**分层仍然成立（missing 不当 done 不变）。
+ *
  * 夹具用**手搓 MissionView**（绕开 manager）：本文件只钉裁决纯函数的判据分层，
  * manager 侧的真实链路（记账 + 挤出 + 关单）在 mission-settlement-ledger.test.ts 钉。
  */
@@ -81,7 +85,12 @@ describe('裁决版聚合门 · 台账四象限（@since task_1797631872009_1）
       missions,
       stubLedger({ [SQUEEZED]: 'done' })
     );
-    expect(decision).toEqual({ allowed: true, reason: 'ok', incompleteChildIds: [] });
+    expect(decision).toEqual({
+      allowed: true,
+      reason: 'ok',
+      incompleteChildIds: [],
+      cancelledChildIds: [],
+    });
   });
 
   test('象限 B：显式注入台账 + 台账没有 ⇒ 仍挡门并点名挤出子任务', () => {
@@ -172,5 +181,45 @@ describe('裁决版聚合门 · 台账四象限（@since task_1797631872009_1）
       stubLedger({})
     );
     expect(decision.allowed).toBe(true);
+    // @since task_1797652285353_5：cancelled 已结算但显式分账 —— 读回审计仍看得见它。
+    expect(decision.cancelledChildIds).toEqual([SQUEEZED]);
+    expect(decision.incompleteChildIds).toEqual([]);
+  });
+
+  test('回挂链：cancelled 子单标注 supersededBy，替代单 done ⇒ 放行且不进 cancelled 分账', () => {
+    const parent = mission(PARENT, 'running', {
+      decomposition: {
+        at: 1,
+        children: [{ key: 'a', missionId: SQUEEZED }],
+      },
+    });
+    const r1 = mission(SQUEEZED, 'cancelled', { supersededBy: 'child-replacement' });
+    const r2 = mission('child-replacement', 'done');
+    const decision = evaluateParentMissionCompletionWithSettlementRuling(parent, [r1, r2], null);
+    expect(decision).toEqual({
+      allowed: true,
+      reason: 'ok',
+      incompleteChildIds: [],
+      cancelledChildIds: [],
+    });
+  });
+
+  test('回挂链：替代单还在名册里跑 ⇒ 挡门并点名替代单 id（回挂不是橡皮图章）', () => {
+    const parent = mission(PARENT, 'running', {
+      decomposition: {
+        at: 1,
+        children: [{ key: 'a', missionId: SQUEEZED }],
+      },
+    });
+    const r1 = mission(SQUEEZED, 'cancelled', { supersededBy: 'child-replacement' });
+    const r2 = mission('child-replacement', 'running');
+    const decision = evaluateParentMissionCompletionWithSettlementRuling(
+      parent,
+      [r1, r2],
+      stubLedger({})
+    );
+    expect(decision.allowed).toBe(false);
+    expect(decision.incompleteChildIds).toEqual(['child-replacement']);
+    expect(decision.cancelledChildIds).toEqual([]);
   });
 });
