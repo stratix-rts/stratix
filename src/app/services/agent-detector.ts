@@ -44,8 +44,11 @@ import {
   MINIMAX_LAUNCHER_BINARY,
   minimaxVersionArgv,
 } from './cli-transport/adapters/minimax';
-// dsh 的版本探针常量（#224）—— 同样引叶子模块，理由同上。
-import { DSH_VERSION_PROBE_ARGS } from './cli-transport/adapters/dsh';
+// dsh 的版本探针常量（#224）—— 引纯常量叶子模块（dsh-probe.ts，零 import）。
+//   不能引 adapter 本体（dsh.ts）：它拖着 node 侧依赖（dsh-node-runtime / rate-limit-breaker
+//   / transport），静态引入会把本文件的 client 可达图连坐进 node 图
+//   （#224 R2：vite build 在 __vite-browser-external 挂、两门禁红）。
+import { DSH_VERSION_PROBE_ARGS } from './cli-transport/adapters/dsh-probe';
 
 // ============================================================================
 // 名单（与 docs/AGENT-MATRIX.md 一一对应）

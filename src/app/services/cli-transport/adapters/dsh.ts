@@ -119,18 +119,13 @@ import {
   dshFixture,
   type AdapterCapabilityDeclaration,
 } from './capability';
+import { DSH_PACKAGE_NAME, DSH_VERSION_PROBE_ARGS } from './dsh-probe';
 
-/** dsh 的 npm 包名（默认；adapter 允许覆盖，便于指向内网镜像的同包）。 */
-export const DSH_PACKAGE_NAME = '@deepseek-ai/dsh';
-
-/**
- * dsh 安装探测的版本探针参数（#224）：`npx --no-install @deepseek-ai/dsh --version`。
- * why `--no-install`：只解析**本机已装**的 dsh 包，缺包当场 exit 非 0 —— npx 运行器
- *   在而 dsh 包不可解析时如实报 not-installed，不再把 npx 的版本谎报成 dsh 的版本
- *   （#224：whoami 误判「已安装」的根因）。探测口径注释见 agent-detector.ts 的名单项。
- * @since task_1797695811544_6
- */
-export const DSH_VERSION_PROBE_ARGS = ['--no-install', DSH_PACKAGE_NAME, '--version'] as const;
+// dsh 的 npm 包名与安装探针参数（#224）现居 dsh-probe.ts（纯常量模块，零 import）——
+// why 拆出去：agent-detector（client 可达图）需要探针参数，而本文件拖着 node 侧依赖，
+//   静态引入会把 client 图连坐进 node 图（#224 R2：vite build 在 __vite-browser-external 挂）。
+//   双方共引 dsh-probe.ts，这里转发导出保持既有公共面不变（cli-transport/index 的再出口照旧）。
+export { DSH_PACKAGE_NAME, DSH_VERSION_PROBE_ARGS };
 
 /** dsh 的 headless profile 名（默认）。 */
 export const DSH_HEADLESS_PROFILE = 'headless';
