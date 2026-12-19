@@ -49,6 +49,7 @@ import {
 import { detectSandboxAvailability } from '../services/cli-transport/sandbox-availability';
 import { createTransportFor, type CliProcessHandle, type ProcessFactory } from '../services/cli-transport';
 import { collect } from './helpers/fake-process';
+import { okNativePreflightProbe } from './helpers/native-preflight-stub';
 
 /** 本文件造过的临时根（afterEach 统一清）。 */
 const roots: string[] = [];
@@ -176,7 +177,14 @@ describe('minimax 通道沙箱可写面：任务 spawn 的首次写路径', () =
   test('minimax 任务 spawn 拿到的白名单含 ~/.minimax', async () => {
     const layout = taskWorkspaceLayout('stratix-mm-wl-');
     const capture = captureFactory();
-    const transport = createTransportFor('minimax', {}, { factory: capture.factory });
+    // —— 注入恒 ok 的 native 预检桩（@since task_1797692444591_47）——
+    //   why：本用例只验「白名单含 ~/.minimax」，不该被**本机 mcode 的安装状态**左右
+    //   （真实探针判 blocked ⇒ 工厂不被调 ⇒ 白名单拿不到 ⇒ 假红）。
+    //   预检层本身的拦截语义另有专测（native-preflight.test.ts）。
+    const transport = createTransportFor('minimax', {}, {
+      factory: capture.factory,
+      nativePreflightProbe: okNativePreflightProbe,
+    });
 
     const events = await collect(
       transport.spawn('ping', {
