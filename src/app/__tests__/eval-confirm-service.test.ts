@@ -63,6 +63,19 @@ function input(site: ReturnType<typeof workspace>, patch: Partial<EvalOptimizeSt
   };
 }
 
+/**
+ * 构造一个「一定不同于 baseCommit」的合法 40 位十六进制 commit（approve_merge 的 approval_stale 夹具）。
+ *
+ * 旧写法是 `${baseCommit.slice(0, 38)}aa` —— 当 baseCommit 尾两字符**恰好是 aa** 时，
+ * 拼出来的 stale === baseCommit，夹具自带的 `expect(stale).not.toBe(baseCommit)` 必红，
+ * 且是 1/256 概率的幽灵红（单套件重跑全绿、全量首跑才炸）。
+ * 这里改成「改写末位十六进制位」：末位为 0 ⇒ 1，否则 ⇒ 0，
+ * 对任意 baseCommit 都确定不同，且仍是合法 40 位十六进制、用例语义不变。
+ */
+function staleCommitOf(baseCommit: string): string {
+  return baseCommit.slice(0, -1) + (baseCommit.slice(-1) === '0' ? '1' : '0');
+}
+
 interface ServiceOptions {
   /** 活跃副驾（缺省 copilot-a；测试里可换人来验确认者闸）。 */
   activeDriver?: string | null;
@@ -152,8 +165,10 @@ describe('自循环副驾确认 · 服务层四类决策（decideForTask —— 
     const service = serviceWith();
     const pending = await pendingLoop(service, site);
 
-    const stale = `${site.baseCommit.slice(0, 38)}aa`;
+    const stale = staleCommitOf(site.baseCommit);
     expect(stale).not.toBe(site.baseCommit);
+    // 仍是合法 40 位十六进制（构造没把 commit 格式玩坏）。
+    expect(stale).toMatch(/^[0-9a-f]{40}$/);
     const error = await service
       .decideForTask(pending.taskId, { ...baseDecision, decision: 'approve_merge', headCommit: stale })
       .then((value) => null, (thrown) => thrown);
@@ -256,6 +271,38 @@ describe('自循环副驾确认 · 服务层四类决策（decideForTask —— 
     expect(next?.driverAction).toBeNull();
     expect(next?.confirmations?.map((item) => item.decision)).toEqual(['abort']);
     expect(fs.existsSync(site.cwd)).toBe(true);
+  });
+});
+
+describe('stale commit 构造 · 对任意 baseCommit 确定不同（幽灵红加固）', () => {
+  const HEX40 = /^[0-9a-f]{40}$/;
+
+  test('旧构造在 baseCommit 尾两字符为 aa 时会撞车 —— 复现旧碰撞输入（幽灵红真身）', () => {
+    const base = `${'a'.repeat(38)}aa`;
+    // 旧写法 `${base.slice(0, 38)}aa` 在这里拼回 baseCommit 本身 ⇒ 旧夹具的
+    // `expect(stale).not.toBe(baseCommit)` 必红（1/256 概率）。
+    expect(`${base.slice(0, 38)}aa`).toBe(base);
+    // 新写法在同一个输入上不撞车。
+    expect(staleCommitOf(base)).not.toBe(base);
+  });
+
+  test.each([
+    {
+      label: 'baseCommit 尾字符 = 0 ⇒ stale 尾字符 = 1',
+      base: `${'a'.repeat(39)}0`,
+      expectedTail: '1',
+    },
+    {
+      label: 'baseCommit 尾两字符 = aa（旧碰撞形态）⇒ stale ≠ baseCommit',
+      base: `${'a'.repeat(38)}aa`,
+      expectedTail: '0',
+    },
+  ])('$label', ({ base, expectedTail }) => {
+    const stale = staleCommitOf(base);
+    expect(stale).not.toBe(base);
+    expect(stale).toHaveLength(40);
+    expect(stale).toMatch(HEX40);
+    expect(stale.slice(-1)).toBe(expectedTail);
   });
 });
 
