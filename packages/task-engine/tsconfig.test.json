@@ -7,7 +7,7 @@
     "paths": {
       "@stratix/task-engine": ["src/index.ts"]
     },
-    "types": ["jest"]
+    "types": ["jest", "node"]
   },
   "include": ["src/**/*", "tests/**/*"],
   "exclude": ["node_modules", "dist"]

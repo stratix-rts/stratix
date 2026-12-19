@@ -1,5 +1,5 @@
 import { execFileSync } from 'child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import os from 'os';
 import path from 'path';
 
@@ -232,6 +232,43 @@ test('干净且合规的树行为与信封形状不变：不补失败专用字�
   expect(envelope?.g2).toMatchObject({ headCommit: workerHead, changes: ['allowed.txt'] });
   expect(envelope?.g2?.verification).toEqual(review!.audit.verification);
   expect(envelope?.postMortem).toBeNull();
+});
+
+test('脚手架临时目录豁免：scratch 内未跟踪文件不判越界，合同外其余路径照旧判死', async () => {
+  // 越界组：合同内改动 + scratch 脚手架（含子目录）+ 合同外裸文件 ⇒ 只拒裸文件。
+  const fixture = await makeFixture('task_scope_scratch', PASSING_COMMANDS);
+  await writeFile(path.join(fixture.lease.cwd, 'allowed.txt'), 'compliant change\n', 'utf8');
+  await mkdir(path.join(fixture.lease.cwd, '.stratix-scratch', 'probe'), { recursive: true });
+  await writeFile(path.join(fixture.lease.cwd, '.stratix-scratch/probe/run.log'), 'scaffold\n', 'utf8');
+  await writeFile(path.join(fixture.lease.cwd, 'foo.txt'), 'bare violation\n', 'utf8');
+
+  const review = await fixture.lease.reviewDelivery();
+  expect(review).toMatchObject({
+    status: 'failed',
+    failureCode: 'write_scope_violation',
+    audit: {
+      changes: ['.stratix-scratch/probe/run.log', 'allowed.txt', 'foo.txt'],
+      writeScope: { status: 'failed', violations: ['foo.txt'] },
+    },
+  });
+  expect(review!.audit).toMatchObject({ scratchExclusions: ['.stratix-scratch/probe/run.log'] });
+
+  // 放行组（独立夹具；reviewDelivery 在 lease 上是幂等记忆的，不能二次调用）：
+  // 只留 scratch + 合同内改动 ⇒ 通过，scratch 不进 changes、不送审。
+  const cleanFixture = await makeFixture('task_scope_scratch_clean', PASSING_COMMANDS);
+  await writeFile(path.join(cleanFixture.lease.cwd, 'allowed.txt'), 'compliant change\n', 'utf8');
+  await mkdir(path.join(cleanFixture.lease.cwd, '.stratix-scratch'), { recursive: true });
+  await writeFile(path.join(cleanFixture.lease.cwd, '.stratix-scratch/run.log'), 'scaffold\n', 'utf8');
+
+  const cleanReview = await cleanFixture.lease.reviewDelivery();
+  expect(cleanReview).toMatchObject({
+    status: 'passed',
+    failureCode: null,
+    audit: { changes: ['.stratix-scratch/run.log', 'allowed.txt'] },
+  });
+  // 排除即留痕（两腿合并）：放行组也有 scratch 排除 ⇒ 照写 scratchExclusions 键，
+  // 父会话复核时看得见豁免了什么；真正无 scratch 的树依旧不写该键（形状不变）。
+  expect(cleanReview!.audit).toMatchObject({ scratchExclusions: ['.stratix-scratch/run.log'] });
 });
 
 /**

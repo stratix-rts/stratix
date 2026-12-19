@@ -41,6 +41,11 @@
  */
 
 import { preflightMiseTrackedConfigs } from './mise-tracked-configs';
+import type {
+  NativePreflightCommand,
+  NativePreflightProbe,
+  NativePreflightProbeResult,
+} from './native-preflight';
 
 /** STRATIX_CLI_ENV：用户配置 CLI 附加环境变量的环境变量名（值 = JSON 对象串）。 */
 export const CLI_ENV_JSON_VAR = 'STRATIX_CLI_ENV';
@@ -175,6 +180,32 @@ export interface ResolveSpawnEnvOptions {
    *   ⇒ 生产路径由 runtime 显式开启（见 runtime.ts 的 resolveSpawnEnv 调用处）。
    */
   readonly preflight?: boolean | undefined;
+  /**
+   * **native 依赖可加载性预检**（@since task_1797326082335_28）—— 派发**前**探一次
+   * 「这次 spawn 实际用的 node 运行时，能不能加载这个 CLI 包根里的原生模块」。
+   *
+   * 缺省 = **不启用**（行为与本单之前逐字一致）。
+   *
+   * why 缺省不启用：预检会**拉起一次 node 进程**去 `require()` 原生模块（那是 IO），
+   *   且结论会**拦下派单** —— 属任务执行环境的强动作，口径与 runtime 既有的
+   *   「任务执行（带 executionEnvironment）vs 普通聊天」分界一致（与上面那个
+   *   `preflight` 开关同一个闸：只在 `preflight === true` 时才做）。
+   *   生产装配在 runtime 调用处（见 runtime.ts：注入真实探测器 + 这条命令行）。
+   */
+  readonly nativePreflight?: NativePreflightRequest | undefined;
+}
+
+/**
+ * native 依赖预检的请求（**依赖注入口**）。
+ *
+ * 为什么要注入：单测不能依赖真机 npx 缓存状态与真 node ⇒ 测试注入**假探针**
+ *   （见 {@link ./native-preflight.ts} 的 `NativePreflightProbe`）。
+ */
+export interface NativePreflightRequest {
+  /** 探测器（生产实现 = `createNativePreflightProbe()`；单测注入假探针）。 */
+  readonly probe: NativePreflightProbe;
+  /** 这次 spawn 实际要执行的命令行（binary + argv）。 */
+  readonly command: NativePreflightCommand;
 }
 
 /**
@@ -215,7 +246,6 @@ export function resolveSpawnEnv(
     homeDir: options.homeDir,
     fallbackDirs: options.fallbackDirs ?? [],
   });
-  if (preflight.kind === 'ok') return base;
   if (preflight.kind === 'blocked') {
     return {
       env: base.env,
@@ -223,6 +253,57 @@ export function resolveSpawnEnv(
       blocked: { reason: preflight.reason },
     };
   }
-  const assembled = assembleSpawnEnv({ ...sources, miseRemediation: preflight.env });
-  return { env: assembled.env, warnings: [...base.warnings, preflight.reason] };
+  // —— mise 预检放行（ok）或免跟踪注入（relocated）⇒ 接着走 **native 依赖预检** ——
+  //   口径见 {@link NativePreflightRequest.nativePreflight}：同一道闸（`preflight === true`）、
+  //   同一套三态（ok / blocked / unknown）、同一个 blocked 出口。
+  //   why 排在 mise 之后：mise 那道闸更便宜（零 IO 的 access 探针），先过它；
+  //   且 mise 的结论会改 env（注入 MISE_STATE_DIR）⇒ 让 native 探测看到**最终** env。
+  const assembled =
+    preflight.kind === 'relocated'
+      ? assembleSpawnEnv({ ...sources, miseRemediation: preflight.env })
+      : base;
+  const warnings =
+    preflight.kind === 'relocated' ? [...base.warnings, preflight.reason] : base.warnings;
+  return applyNativePreflight(
+    { env: assembled.env, warnings },
+    options.nativePreflight,
+    { ...processEnv, ...assembled.env },
+  );
+}
+
+/**
+ * 跑 **native 依赖预检**并把结论并进组装结果（spawn-env 预检链的第二道闸）。
+ *
+ * 三态口径（与 mise 预检同一套说法）：
+ *   - `ok` ⇒ **零注入、零告警**（组装结果逐字不变）；
+ *   - `blocked` ⇒ 带可读原因快速失败（调用方在 spawn **前**失败，不拉起子进程）；
+ *   - `unknown` ⇒ fail-open 放行 + **一行** warning（「未知池放行、不猜不拦」）。
+ *
+ * why 探测器自己抛错也按 `unknown` 处置：**探不了 ≠ 坏了** ——
+ *   探测器基础设施出错不该连坐派单；但**确证**失配（blocked）必须拦。
+ */
+function applyNativePreflight(
+  assembly: SpawnEnvAssembly,
+  request: NativePreflightRequest | undefined,
+  env: Readonly<Record<string, string | undefined>>
+): SpawnEnvAssembly {
+  if (request === undefined) return assembly;
+  let result: NativePreflightProbeResult;
+  try {
+    result = request.probe({ command: request.command, env });
+  } catch (error) {
+    const reason =
+      'native 依赖预检未完成（放行）：探测器自身出错（' +
+      `${error instanceof Error ? error.message : String(error)}）`;
+    return { ...assembly, warnings: [...assembly.warnings, reason] };
+  }
+  if (result.kind === 'ok') return assembly;
+  if (result.kind === 'unknown') {
+    return { ...assembly, warnings: [...assembly.warnings, result.reason] };
+  }
+  return {
+    env: assembly.env,
+    warnings: [...assembly.warnings, result.reason],
+    blocked: { reason: result.reason },
+  };
 }

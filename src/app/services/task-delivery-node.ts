@@ -113,6 +113,28 @@ export type TaskDeliveryAuditWithProtectedPathHits = TaskDeliveryAudit & {
   readonly protectedPathHits?: readonly string[];
 };
 
+/**
+ * 脚手架临时目录排除在审计里的留痕字段（@since task_1797609965342_7）。
+ * 仅在**确有排除**时出现，空则不写键 —— 形状不变纪律，同 toolArtifactExclusions / typeCouplingSweep。
+ */
+type TaskDeliveryAuditWithScratchExclusions = TaskDeliveryAudit & {
+  readonly scratchExclusions?: readonly string[];
+};
+
+/**
+ * 脚手架临时目录（@since task_1797609965342_7 · .git-shadow 误伤案同款纪律）：
+ * 验证脚手架临时文件约定落 `<仓根>/.stratix-scratch/`，该目录**允许产生、不入交付、收尾清理**。
+ * 写范围审计在送审前从未跟踪枚举与基点差量里剔除以该目录为前缀的条目；
+ * 合同外其余路径照旧判死（`write_scope_violation` 行为零放宽），确有排除才在审计留痕
+ * `scratchExclusions`（与既有 protectedPathHits 重分类不同：这里是「不送审」，不进 changes 语义）。
+ */
+export const STRATIX_SCRATCH_DIR = '.stratix-scratch/';
+
+/** 路径是否落在脚手架临时目录内（`dir/` 前缀 ⇒ 整目录豁免；仅目录、不扫全库）。 */
+function isScratchPath(candidate: string): boolean {
+  return candidate.startsWith(STRATIX_SCRATCH_DIR);
+}
+
 interface ProcessError extends Error {
   readonly code?: number | string | null;
   readonly killed?: boolean;
@@ -725,6 +747,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     let evidenceError: string | undefined;
     let nodeModulesRealDirectory = false;
     let toolArtifactExclusions: readonly string[] = [];
+    let scratchExclusions: readonly string[] = [];
     let nodeModulesSymlink = false;
     try {
       const [tracked, untracked, head, symlink, realNodeModulesDirectory] = await Promise.all([
@@ -739,6 +762,9 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       nodeModulesSymlink = symlink;
       const untrackedCandidates = nulLines(untracked)
         .filter((file) => file !== 'node_modules' || !nodeModulesSymlink);
+      // 脚手架临时目录（@since task_1797609965342_7）在枚举点即剔除：不进 changes、
+      // 不进体积守卫、不为它找耦合扫套件（与工具产物目录排除同一落点）；剔除留痕。
+      scratchExclusions = untrackedCandidates.filter((file) => isScratchPath(file));
       // 通道工具产物目录排除（.git-shadow 误伤案 · R1）落在枚举点本体：
       // git 对内嵌 .git 的目录折叠成单条「名/」条目，工具产物目录恰好落进这个形状；
       // 只有「折叠条目 + 目录内真嵌 .git」两特征同时成立才排除，业务文件越界判定不受影响。
@@ -766,6 +792,10 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     // 否则有效基点仍是登记基点（保守，维持现闸）。
     let baselineDrift: SnapshotBaselineDrift | undefined;
     let writeScopePaths = changes;
+    // 脚手架临时目录的**已跟踪腿**（@since task_1797609965342_7）：目录已被 .gitignore 忽略，
+    // 正常不会出现在任何差量里；但 git 的「已跟踪文件不看 ignore 规则」意味着历史提交里
+    // 真带过该目录内容的树（旧仓快照、误入册后修 ignore）会把 `.stratix-scratch/…` 差量
+    // 送进基线漂移三眼差量 ⇒ 越界误伤。基点差量与漂移差量并集统一剔除，留痕见 scratchExclusions。
     if (!evidenceError && headCommit.length > 0) {
       try {
         const probe = await detectSnapshotBaselineDrift({
@@ -788,6 +818,17 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
         logger(`[task-delivery] 落基线探测失败，按无漂移证据继续（${input.taskId}）：${describe(error)}`);
       }
     }
+
+    // 脚手架临时目录豁免的**差量并集腿**（@since task_1797609965342_7）：未跟踪腿已在枚举点
+    // 剔除，基线漂移三眼差量仍可能把历史树里的 `.stratix-scratch/…`（git 不看 ignore 规则的
+    // 已跟踪内容）带回并集 —— 送审前统一剔除。只整目录剔除（`dir/` 前缀）、不扫全库；
+    // 两腿合并留痕 scratchExclusions，确有排除才写键（形状不变纪律）。
+    // 合同外其余路径照旧判死 —— write_scope_violation 行为零放宽。
+    const driftLegScratch = writeScopePaths.filter((candidate) => isScratchPath(candidate));
+    if (driftLegScratch.length > 0) {
+      writeScopePaths = writeScopePaths.filter((candidate) => !isScratchPath(candidate));
+    }
+    const scratchExclusionTrace = [...new Set([...scratchExclusions, ...driftLegScratch])].sort();
 
     let writeScope = auditTaskWriteScope(writeScopePaths, contract);
     // ── 写范围×受保护路径语义冲突修复（task_1797456478581_3 · 事故 task_1797451913016_14）──
@@ -913,7 +954,8 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     }
 
     const audit: TaskDeliveryAuditWithTypeCouplingSweep & TaskDeliveryAuditWithToolArtifactExclusions
-      & TaskDeliveryAuditWithSizeGuard & TaskDeliveryAuditWithBaselineDrift = {
+      & TaskDeliveryAuditWithSizeGuard & TaskDeliveryAuditWithBaselineDrift
+      & TaskDeliveryAuditWithScratchExclusions = {
       version: 1,
       taskId: input.taskId,
       status: failureCode ? 'failed' : 'passed',
@@ -937,6 +979,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       ...(sizeGuard ? { sizeGuard } : {}),
       ...(baselineDrift ? { baselineDrift } : {}),
       ...(protectedPathHits.length > 0 ? { protectedPathHits } : {}),
+      ...(scratchExclusionTrace.length > 0 ? { scratchExclusions: scratchExclusionTrace } : {}),
       auditPath: input.auditPath,
       startedAt,
       endedAt: new Date().toISOString(),

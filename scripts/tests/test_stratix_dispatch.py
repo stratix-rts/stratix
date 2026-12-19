@@ -468,6 +468,45 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("180000", help_text)
         self.assertIn("缺省不发送", help_text)
 
+    # ── task_1797616350988_28：assign 超时缺省带足（缺省发送 timeout_ms=1800000）──
+
+    def test_assign_sends_default_timeout_1800000_when_flag_omitted(self):
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1", "timeout_ms": 1800000})
+
+        code, stdout, _ = self.run_main(self.assign_argv(), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        # 缺省**发送** 1800000（不再「缺省不发送」让 MCP 侧 600000 生效 ——
+        # task_1797614876281_11 跑满 600s 被 SIGTERM 误杀的同一坑）。
+        self.assertEqual(args["timeout_ms"], 1_800_000)
+        # 回执完整打印，实际生效值可读。
+        self.assertIn('"timeout_ms": 1800000', stdout)
+
+    def test_assign_passes_explicit_timeout_ms_verbatim(self):
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1", "timeout_ms": 600000})
+
+        code, _, _ = self.run_main(self.assign_argv("--timeout-ms", "600000"), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        # 显式值原样透传（用户值赢）：600000 本身也不被缺省值吞掉。
+        self.assertEqual(args["timeout_ms"], 600_000)
+
+    def test_timeout_help_documents_default_and_why(self):
+        help_text = dispatch.parser().format_help()
+        self.assertIn("--timeout-ms", help_text)
+        # help 同步说明「缺省发送 1800000」与「为何缺省 1800000」。
+        self.assertIn("缺省发送 1800000", help_text)
+        self.assertIn("超时误杀", help_text)
+        self.assertIn("600000", help_text)
+
     # ── task_269：assign 透传 title（目标标题）──
 
     def test_assign_passes_trimmed_title_verbatim(self):
@@ -753,6 +792,75 @@ class DispatchTest(unittest.TestCase):
                 self.assertIn("allowEmptyDelivery", help_text)
                 self.assertIn("零改动", help_text)
                 self.assertIn("只读调研", help_text)
+
+
+    # ── task_1797610162708_9：assign 的 retain 语义（缺省不物化）──
+
+    def test_assign_omits_retain_key_by_default(self):
+        """缺省保留**不物化**：请求体里不出现 retain 键。
+
+        why：过去脚本一律发 retain=true（缺省也是 true）⇒ 登记处把「缺省保留」记成
+        「人明确说了别删」⇒ 回收判据把整批工作区误伤成永不动
+        （reports/ops/workspace-reclaim-stall.md §3）。
+        """
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1"})
+
+        code, _, _ = self.run_main(self.assign_argv(), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        self.assertNotIn("retain", args["workspace"])
+        # 缺省保留的**有效行为**一点不变：base_ref 照旧在，缺省行为由 MCP 侧缺省决定。
+        self.assertEqual(args["workspace"]["base_ref"], "origin/master")
+
+    def test_assign_passes_retain_false_when_no_retain_flag_given(self):
+        """显式 --no-retain ⇒ 请求体里显式带 retain=false（原样透传，不改写）。"""
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1"})
+
+        code, _, _ = self.run_main(self.assign_argv("--no-retain"), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        self.assertIs(args["workspace"]["retain"], False)
+
+    def test_retain_flag_changes_nothing_else_in_the_request_body(self):
+        """给了 --no-retain ⇒ 只多一个 retain 键，其余键逐字一致。"""
+        with_flag = self.server()
+        with_flag.respond("stratix_driver_claim", {"changed": True})
+        with_flag.respond("stratix_task_assign", {"task_id": "task_1"})
+        code, _, _ = self.run_main(self.assign_argv("--no-retain"), with_flag)
+        self.assertEqual(code, 0)
+
+        without_flag = self.server()
+        without_flag.respond("stratix_driver_claim", {"changed": True})
+        without_flag.respond("stratix_task_assign", {"task_id": "task_1"})
+        code, _, _ = self.run_main(self.assign_argv(), without_flag)
+        self.assertEqual(code, 0)
+
+        flagged_args = dict(with_flag.calls[1][1])
+        plain_args = dict(without_flag.calls[1][1])
+        flagged_workspace = dict(flagged_args.pop("workspace"))
+        plain_workspace = dict(plain_args.pop("workspace"))
+        self.assertIs(flagged_workspace.pop("retain"), False)
+        # 其余键逐字一致（workspace 里除 retain 外也不多不少）。
+        self.assertEqual(flagged_workspace, plain_workspace)
+        self.assertEqual(flagged_args, plain_args)
+
+    def test_retain_help_documents_default_not_materialized(self):
+        # 多种终端宽度下都要能看到 --no-retain 与「缺省不物化」的说明（help 按宽度折行）。
+        for columns in ("40", "60", "80", "120"):
+            with self.subTest(columns=columns):
+                with mock.patch.dict(os.environ, {"COLUMNS": columns}):
+                    help_text = dispatch.parser().format_help()
+                self.assertIn("--no-retain", help_text)
+                self.assertIn("retain=false", help_text)
+                self.assertIn("不算「显式保留」", help_text)
 
 
     # ── task_1797439388320_5：assign --extra-verify-glob（定向门禁补强）──

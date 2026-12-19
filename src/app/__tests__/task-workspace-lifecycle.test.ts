@@ -1325,3 +1325,40 @@ test('象限④：未跟踪新文件 ⇒ 照常 add 入册（回归钉子）', a
     taskId: 'task_pathspec_guard_new', state: 'retained', outcome: 'completed',
   });
 });
+
+test('脚手架临时目录（@since task_1797609965342_7）：收尾自动清空，不入 WIP 也不入现场保存', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-scratch-cleanup-data-');
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+  });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_scratch_cleanup',
+    sourceCwd: repo,
+    workspace: {
+      branch: 'agent/scratch-cleanup',
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'],
+        forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+  await writeFile(path.join(lease.cwd, 'tracked.txt'), 'legit delivery\n', 'utf8');
+  await mkdir(path.join(lease.cwd, '.stratix-scratch'), { recursive: true });
+  await writeFile(path.join(lease.cwd, '.stratix-scratch/run.log'), 'scaffold\n', 'utf8');
+
+  const settlement = await lease.settle({ outcome: 'completed', sessionLog: '' });
+
+  expect(settlement.error).toBeUndefined();
+  expect(existsSync(path.join(lease.cwd, '.stratix-scratch'))).toBe(false);
+  // WIP 快照只含合同内成果，scratch 不入册。
+  expect(git(lease.cwd, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').trim())
+    .toBe('tracked.txt');
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({
+    taskId: 'task_scratch_cleanup', state: 'retained', outcome: 'completed',
+  });
+});

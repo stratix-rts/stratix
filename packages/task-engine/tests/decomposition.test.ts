@@ -377,7 +377,7 @@ describe('decomposition materialization', () => {
 describe('parent aggregation gate', () => {
   it('keeps childless missions completable', () => {
     const parent = parentAt();
-    const allowed = { allowed: true, reason: 'ok', incompleteChildIds: [] };
+    const allowed = { allowed: true, reason: 'ok', incompleteChildIds: [], cancelledChildIds: [] };
     expect(evaluateParentMissionCompletion(parent, [])).toEqual(allowed);
     expect(evaluateParentMissionCompletion(parent, [parentAt({ id: 'other' })])).toEqual(allowed);
     expect(evaluateParentMissionCompletion(parent, [
@@ -397,6 +397,7 @@ describe('parent aggregation gate', () => {
       allowed: false,
       reason: 'children-incomplete',
       incompleteChildIds: ['c_running', 'c_pending'],
+      cancelledChildIds: [],
     });
   });
 
@@ -405,19 +406,67 @@ describe('parent aggregation gate', () => {
     expect(evaluateParentMissionCompletion(parent, [
       childAt(PARENT_ID, 'c1', 'done'),
       childAt(PARENT_ID, 'c2', 'done'),
-    ])).toEqual({ allowed: true, reason: 'ok', incompleteChildIds: [] });
+    ])).toEqual({ allowed: true, reason: 'ok', incompleteChildIds: [], cancelledChildIds: [] });
   });
 
-  it('counts cancelled as incomplete, not done', () => {
+  it('treats a cancelled child as settled and lists it separately', () => {
     const parent = parentAt();
     const gate = evaluateParentMissionCompletion(parent, [
       childAt(PARENT_ID, 'c_done', 'done'),
       childAt(PARENT_ID, 'c_cancelled', 'cancelled'),
     ]);
     expect(gate).toEqual({
+      allowed: true,
+      reason: 'ok',
+      incompleteChildIds: [],
+      cancelledChildIds: ['c_cancelled'],
+    });
+  });
+
+  it('blocks on pending/running children and still lists a settled sibling', () => {
+    const parent = parentAt();
+    const gate = evaluateParentMissionCompletion(parent, [
+      childAt(PARENT_ID, 'c_cancelled', 'cancelled'),
+      childAt(PARENT_ID, 'c_pending', 'pending'),
+    ]);
+    expect(gate).toEqual({
       allowed: false,
       reason: 'children-incomplete',
-      incompleteChildIds: ['c_cancelled'],
+      incompleteChildIds: ['c_pending'],
+      cancelledChildIds: ['c_cancelled'],
+    });
+  });
+
+  it('converges a superseded chain once the replacement chain reaches done', () => {
+    const parent = parentAt();
+    const r1 = { ...childAt(PARENT_ID, 'c_r1', 'cancelled'), supersededBy: 'c_r2' };
+    const r2 = { ...childAt(PARENT_ID, 'c_r2', 'cancelled'), supersededBy: 'c_r3' };
+    const r3 = childAt(PARENT_ID, 'c_r3', 'done');
+    expect(evaluateParentMissionCompletion(parent, [r1, r2, r3])).toEqual({
+      allowed: true,
+      reason: 'ok',
+      incompleteChildIds: [],
+      cancelledChildIds: [],
+    });
+  });
+
+  it('blocks a superseded chain while its replacement is still in flight', () => {
+    const parent = parentAt();
+    const r1 = { ...childAt(PARENT_ID, 'c_r1', 'cancelled'), supersededBy: 'c_r2' };
+    const r2 = childAt(PARENT_ID, 'c_r2', 'running');
+    expect(evaluateParentMissionCompletion(parent, [r1, r2]).incompleteChildIds).toEqual(['c_r2']);
+    expect(evaluateParentMissionCompletion(parent, [r1, r2]).cancelledChildIds).toEqual([]);
+  });
+
+  it('blocks with a dangling replacement id named explicitly (fail closed)', () => {
+    const parent = parentAt();
+    const r1 = { ...childAt(PARENT_ID, 'c_r1', 'cancelled'), supersededBy: 'c_ghost' };
+    const gate = evaluateParentMissionCompletion(parent, [r1]);
+    expect(gate).toEqual({
+      allowed: false,
+      reason: 'children-incomplete',
+      incompleteChildIds: ['c_ghost'],
+      cancelledChildIds: [],
     });
   });
 
@@ -481,6 +530,7 @@ describe('parent aggregation gate with decomposition record', () => {
       allowed: false,
       reason: 'children-incomplete',
       incompleteChildIds: ['mission_a'],
+      cancelledChildIds: [],
     });
   });
 
@@ -489,19 +539,20 @@ describe('parent aggregation gate with decomposition record', () => {
     expect(evaluateParentMissionCompletion(parent, [
       atPhase(children[0], 'done'),
       atPhase(children[1], 'done'),
-    ])).toEqual({ allowed: true, reason: 'ok', incompleteChildIds: [] });
+    ])).toEqual({ allowed: true, reason: 'ok', incompleteChildIds: [], cancelledChildIds: [] });
   });
 
-  it('counts cancelled record children as incomplete', () => {
+  it('treats cancelled record children as settled and lists them separately', () => {
     const { parent, children } = materializeCrossInstanceTree();
     const gate = evaluateParentMissionCompletion(parent, [
       atPhase(children[0], 'done'),
       atPhase(children[1], 'cancelled'),
     ]);
     expect(gate).toEqual({
-      allowed: false,
-      reason: 'children-incomplete',
-      incompleteChildIds: ['mission_b'],
+      allowed: true,
+      reason: 'ok',
+      incompleteChildIds: [],
+      cancelledChildIds: ['mission_b'],
     });
   });
 
@@ -512,6 +563,7 @@ describe('parent aggregation gate with decomposition record', () => {
       allowed: false,
       reason: 'children-incomplete',
       incompleteChildIds: ['mission_a'],
+      cancelledChildIds: [],
     });
     const missingAndRunning = evaluateParentMissionCompletion(parent, [atPhase(children[1], 'running')]);
     expect(missingAndRunning.incompleteChildIds).toEqual(['mission_a', 'mission_b']);
@@ -525,7 +577,12 @@ describe('parent aggregation gate with decomposition record', () => {
     const { decomposition, ...legacyParent } = parent;
     expect(decomposition).toBeDefined();
     const legacyGate = evaluateParentMissionCompletion(legacyParent, missions);
-    expect(legacyGate).toEqual({ allowed: true, reason: 'ok', incompleteChildIds: [] });
+    expect(legacyGate).toEqual({
+      allowed: true,
+      reason: 'ok',
+      incompleteChildIds: [],
+      cancelledChildIds: [],
+    });
   });
 
   it('ignores missions whose parentId points at the parent but are absent from the record', () => {
@@ -535,6 +592,11 @@ describe('parent aggregation gate with decomposition record', () => {
       atPhase(children[1], 'done'),
       childAt(PARENT_ID, 'stray_foreign', 'running', { instanceId: 'wsp_zzz' }),
     ]);
-    expect(gate).toEqual({ allowed: true, reason: 'ok', incompleteChildIds: [] });
+    expect(gate).toEqual({
+      allowed: true,
+      reason: 'ok',
+      incompleteChildIds: [],
+      cancelledChildIds: [],
+    });
   });
 });

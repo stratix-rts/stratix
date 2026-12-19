@@ -560,3 +560,275 @@ failed 连坐这条自动中止链打死，也会堵死放弃 / 叫停出口；�
 `mission.cancel` 进 core 总线）都不经过网关工具层 —— 这两处取消入口在网关写域之外
 （core / hud 为只读），只能记为 core / hud 侧后续项；HUD 侧取消审计需要 core
 manager（`cancelMission`）自带落痕或 HUD 改走带审计的工具，本单不动。
+
+## 挤出子任务读持久收尾台账（task_1797631872009_1）
+
+名册每副本只留上限条数（缺省 MAX_MISSIONS=100），超限丢**最早收尾**的终态条
+（`dropSettledMissions`）。被挤出的子任务在 missions 数组里彻底消失，而父任务聚合关单门
+的「缺失仍挡门」铁律（missing 不当 done）会把父任务**永远**卡在关单门上
+（实证 mission_1796617743715_1）。
+
+**口径**：被挤出的子任务若有**持久收尾台账**记录（id + phase(done/cancelled) + 收尾时刻）
+⇒ 计入已结算；台账上也没有 ⇒ 仍拒绝并点名 missing。三句话：
+
+1. **挤出去 ≠ 没出生**：有收尾台账就是收了尾；
+2. **missing 还是不当 done**：台账缺席 / 台账上没有 / 读口抛错，一律照旧挡门（fail closed）；
+3. **台账不越过名册**：名册里在办的子任务照旧挡门 —— 台账只服务「名册外」的 child。
+
+**接线（三处，各守一层）**：
+
+| 层 | 文件 | 职责 |
+| --- | --- | --- |
+| core 端口 | `src/core/mission/settlement.ts` | 端口类型 + 模块级登记处（`setMissionSettlementLedger` / `getMissionSettlementLedger`，照血统守门登记处同款）；core 零 IO，落盘归注入方 |
+| 门裁决 | `src/core/mission/machine.ts` 裁决版 | 名册外 child 补问台账读口；台账第三参注入（单测/嵌入显式给），缺省问登记处；两处都没有 ⇒ 行为与此前逐字一致 |
+| 记账 | `src/core/mission/manager.ts` commit() | 终态迁移**落地这一拍**上报（done / cancelled）；写口在 setState 外调用（归并函数保持纯函数）；写失败不挡命令（旁路留痕，最坏后果 = fail closed，不会假放行） |
+| 落盘 | `src/app/services/persistence/mission-settlement-ledger-node.ts` | `<dataDir>/mission-settlements.jsonl` 只追加；启动全量读回内存视图，读口 O(1)；坏行逐行丢弃（尾行半行补闭合重试 —— 进程被硬杀留下的没写完的行不是坏行）；写失败留 `lastWriteError` 不抛 |
+| 组合根 | `src/stratix-gateway/service/task-execution.ts`（service 生产，@since task_1797635914111_1）、`src/app/main/main-entry.ts`（本地直连壳，`!remote` 分支） | `deps.missionSettlementLedger ?? createNodeMissionSettlementLedger({ dataDir, seed })`（gateway 侧照 continuationStore 同款缺省接线；seed = 当前快照里早已终态的 missions，幂等回填，已有的键不重复追加），再经 `deps.missionSettlementLedger` 注给 createTaskService 登记 |
+| 登记 | `src/app/services/task-service.ts` | `deps.missionSettlementLedger` 给了才 `setMissionSettlementLedger`（渲染侧 / 单测不给 ⇒ 不登记）。**why 端口注入不吞 dataDir**：task-service 进渲染 bundle（main-entry 引它），node 落盘实现带 fs/path 静态 import —— 服务内创建会把 fs 连坐进渲染产物（client-import-graph 守卫钉死），创建上移组合根，服务只登记 |
+
+**生产拓扑口径**：service 进程是台账唯一写者（与 world-snapshot.json 同一口径）；
+台账是本单新建的，不回填则存量被挤出的子任务仍放不了行 —— 组合根（Node 侧）创建账本时用
+seed 一次性补齐（missions ≤ 100 条，启动时同步做，零性能顾虑）。
+
+**守卫**：`src/core/mission/__tests__/mission-settlement-ledger.test.ts`（真 manager + 真
+dropSettledMissions 挤出路径：放行 / 挡门点名 / 在办不越名册 / 登记处两态 / cancelled 词表）、
+`src/core/mission/__tests__/mission-settlement-ruling.test.ts`（裁决纯函数四象限 + 读口抛错
+fail closed）、`src/app/__tests__/persistence/mission-settlement-ledger-node.test.ts`
+（落盘 / 重启 / 坏行 / 写失败不抛 / 回填幂等）、`src/app/__tests__/task-service-settlement-wiring.test.ts`
+（组合根接线：端口登记 / seed 回填是工厂职责 / 不注入端口行为不变）、
+`src/stratix-gateway/service/__tests__/task-execution-settlement-wiring.test.ts`
+（R2 生产接线守卫：组合根缺省即节点实现 + 落盘产物在位 / seed 回填 + 重启幂等 / 显式注入优先）。
+
+## 聚合门收敛语义：cancelled 视为已结算 + supersededBy 回挂（task_1797652285353_5）
+
+旧口径里父聚合门把 cancelled 当「未完成」，双轨门在 task_1797194520324_7 用 core
+裁决版修过一次，但读回面（gateway aggregation）当时吃的是包函数证据口径 —— 同一个父
+任务「读回说挡门、关单却放行」；且返修按纪律立新单（R2 模式）后，被叫停的旧单没有
+语义回链，证据列表永远点名旧单 id，父门证据与真实进度脱节（实证本单现场）。
+
+**口径**：cancelled 是合法终态（叫停 ≠ 还在办）；带返修回挂的 cancelled 按
+替代单链收敛。三句话：
+
+1. **叫停 ≠ 还在办**：cancelled（无回挂）视为已结算 —— 不挡门，显式单列
+   `cancelledChildIds`（证据如实分账，审计读回仍看得见它，不静默吞掉）；
+2. **回挂不是橡皮图章**：cancelled 带 `supersededBy` 时沿替代单链收敛（深上限
+   `MAX_SUPERSEDED_CHAIN_DEPTH=5`）—— 链尾 done ⇒ 收敛；断链 / 悬空 / 替代单在办
+   ⇒ 照旧挡门并点名最深下一跳（fail closed）；无回挂的 cancelled 走第 1 条单列；
+3. **判据单源**：收敛判据只有一份（包函数 `convergeParentChildMissionPhase`），
+   读回面与关单面吃同一函数的两个出口（证据口径 / 裁决口径）；core 台账兜底
+   （missing 不当 done）不变，台账仍不越过名册。
+
+**接线（四处，各守一层）**：
+
+| 层 | 文件 | 职责 |
+| --- | --- | --- |
+| 判据 | `packages/task-engine/src/decomposition.ts` | `convergeParentChildMissionPhase`（链收敛，语义出处 = LRA manager「cancelled 算已结算」注释）+ `evaluateParentMissionCompletion`（cancelledChildIds 显式分账 + 两个列表保序去重） |
+| 类型 | `packages/task-engine/src/types.ts` | `MissionView.supersededBy`（@since 本单） |
+| core 兜底 | `src/core/mission/machine.ts` | 裁决版降级为「台账兜底层」：吃包函数结论，只剩 missing 的台账补查 + cancelled 结算吸收，透传 `cancelledChildIds`；`manager.ts` 口径注释下沉回包 |
+| 读回 | `src/stratix-gateway/mcp/tools/mission.ts` | aggregation 换吃裁决版 `evaluateParentMissionCompletionWithSettlementRuling`（与关单同源，修死角）；序列化加 `cancelled_child_ids`；children 投影加 `superseded_by`（缺省即无键） |
+
+**守卫**：`packages/task-engine/tests/decomposition.test.ts`（cancelled 结算单列 /
+链收敛 / 断链悬空 fail closed / 替代单在办点名 / 去重）、
+`src/core/mission/__tests__/mission-settlement-ruling.test.ts`（台账四象限不变 +
+回挂链放行 / 替代单在办挡门两例）、
+`src/core/__tests__/mission-aggregation-settled.test.ts`（Pin A 翻转为「证据如实
+分账、结论一致放行」+ 读回与关单同源 + 真 manager 回挂关单 / 拒关点名替代单）、
+`src/stratix-gateway/mcp/__tests__/mission.test.ts`（aggregation 分账断言：
+running/missing 进 incomplete、cancelled 进 cancelled_child_ids + superseded_by
+读回投影）。
+
+**覆盖边界（如实记）**：写侧命令面（runtime 的 `superseded_by` 入参 / MCP 回挂命令）
+**另立一单**，本单只落读侧 —— 回挂标注当前由读侧消费面直接吃 `MissionView.supersededBy`
+字段（测试里经 store 注入模拟）。不违背既有条款：取消审计链照旧留痕（`cancelledChildIds`
+反而是给审计多开了一个显式读口）；收尾台账兜底只服务「名册外」，语义下沉后词表不变。
+
+## 聚合放行：decompose 父单读面落待复核（task_1797656063636_3）
+
+decompose 拆出的父单**名下没有任何角色任务**（收口任务挂的是子单各自的 mission id，
+不在父单上）—— 子单全部结算后，没有任何既有通路替父单搬家（角色任务完成回报挂在
+子单 id 上，父单永远等不到「名下任务都结算了」的信号），父单只能停在 running。
+本单把放行挂到**读面**（stratix_mission_status）：有人看板的这一刻，聚合门全绿的
+父单受控推进到 awaiting_review；复核后仍走显式 stratix_mission_complete 关单。
+
+**口径**（三句话）：
+
+1. **放行 ≠ 关单**：聚合门全绿（裁决版 `allowed=true`，cancelled 子单已按 R3 语义
+   结算单列）的无角色任务父单，从 running 受控推进到 **awaiting_review** ——
+   落点与角色任务完成回报的自动收尾相同（core `settleMission`，同一条相位机）；
+   done 仍只认显式 `stratix_mission_complete`，收口惯例的语义不改；
+2. **触发时机 = 读面、读快照之前**：`stratix_mission_status`（单条 / 列表同一路）
+   在读回执状态快照**之前**触发聚合放行，回执如实反映 awaiting_review 新相位 ——
+   与血统惰性重评（mission_1797347877314_48 · R3）同款纪律：读路径写相位是
+   显式声明的例外，工具描述里两个例外并列写明；
+3. **缺省缺席、判定同源、条数有顶**：宿主不挂窄口 ⇒ 整路缺席（读路径行为与此前
+   逐字不变）；判定吃 core 的裁决版 `evaluateParentMissionCompletionWithSettlementRuling`
+   （与 `completeMission` 落库前的守门同一函数 —— 读回与放行同源）；一次看板调用
+   最多放行 `MAX_AGGREGATE_SETTLES_PER_STATUS_CALL = 8` 条（其余留给下一次看板）。
+
+**接线（四处，各守一层）**：
+
+| 层 | 文件 | 职责 |
+| --- | --- | --- |
+| 端口类型 | `src/stratix-gateway/mcp/types.ts` | `MissionAggregateSettler = Pick<MissionManager, 'settleMission'>`（窄口：判定 / 相位机 / 幂等口径全在 core）+ host 可选端口字段（缺省不挂 ⇒ 缺席） |
+| 组合根接线 | `src/stratix-gateway/index.ts` | `missionAggregateSettler` 窄口常量（`service.mission.settleMission`），公共端点与副驾端点**同一个实例** |
+| host 装配 | `src/stratix-gateway/mcp/context.ts` | `CoreMcpHostOptions.missionAggregateSettler?` → host 对象条件挂载（缺省不挂这个键） |
+| 读面触发 | `src/stratix-gateway/mcp/tools/mission.ts` | `settleParentsOnAggregation`（挑单：单条只看点名条 / 列表创建时间倒序；过滤：`phase === 'running'` + 带 `decomposition` + 名下无角色任务；判定：裁决版；逐条 try/catch，单条失败不炸看板） |
+
+**惯例收口任务兼容（幂等论证）**：「收口任务挂父单 id」的既有惯例下，收口任务的
+completed 回报先经 mission-report 通路 settle 父单 ⇒ 父单已在 awaiting_review；
+读面触发即使再扫到这条父单，`settleMission` 对 awaiting_review **幂等直返**
+（相位机 `settle` 迁移只认 running），不回退、不产生第二次放行 —— 两条通路天然兼容。
+
+**守卫**：`src/stratix-gateway/mcp/__tests__/mission-aggregate-settle.test.ts`
+（①全子 done 读后父单 awaiting_review、回执如实反映；②挡门子单 pending/draft
+维持 running；③cancelled 单列放行 + `cancelled_child_ids` 分账不回归；
+④awaiting_review 再读不回退不重复推进；⑤无端口宿主行为逐字不变）。
+背景链路回归：`mission-aggregation-settled`（core 裁决口径）与
+`mission-lineage-reeval`（同款读面惰性纪律的先例）。
+
+## 运行态失联必达（结构化失联事件契约 · A1/A2/A3）
+
+> 收口单：task_1797649836465_30（mission_1797645371664_30 · 子任务 `docs-regression`）。
+> 本节把「运行态失联必达」①②③三单的**交付行为**写成治理口径。
+> **本节零业务代码改动** —— 判据、阈值、字段仍以代码为单一事实源（下方每条都给出落点文件），
+> 本节只负责「口径写在哪、边界在哪、谁与谁不重复」。
+
+### 失联（lost contact）的口径
+
+**失联**：子 agent 任务处于 `running` 相位，但**派发方已无法从任何信号面确认它还活着**。
+可观测的坐实现场只有三类 —— 非活动超时（`timeout`）、连续多个巡检拍无进展（`stalled`）、
+task_run 会话已断 / 已关（`session_vanished`）。
+
+**探测器只观测 + 通知，不处置**：任务相位（`running → failed`）归执行环 / 传输层看门狗
+（空闲判死已有 `idle_timeout` 分类码）。失联面只回答一件事：**派发方知道它的子 agent 失联了没有**。
+
+### 结构化失联事件契约
+
+落点：`src/stratix-gateway/service/probe-dispatch.ts`（`LostContactKind` / `LostContactEvent`）。
+
+**类型枚举**（事件 `type` 字段的取值域，逐一对应三类判据）：
+
+| type | 判据 | 成立条件 | 边界 |
+|---|---|---|---|
+| `session_vanished` | 判据③ | 任务仍 `running`，其 task_run 会话 `status ∈ {interrupted, closed}` | 会话**缺失**（还在建）**不判**本类；当场坐实，不等静默计数 |
+| `timeout` | 判据① | `detected_at - last_activity_at ≥ 阈值` | 阈值取「任务自带 `idleTimeoutMs ?? timeoutMs` → 配置面 → 缺省常量」 |
+| `stalled` | 判据② | 连续 `stalledSweeps` 拍观测值无推进 | 推进 ⇒ 计数清零；与①的「单次跨阈值」不是一回事（静默一拍可能只是巡检周期比活动间隔长） |
+
+**字段定义**：
+
+| 字段 | 类型 | 口径 |
+|---|---|---|
+| `task_id` | `string` | 任务号（`CharacterTask.id` 原样） |
+| `type` | `LostContactKind` | 失联类型（上表三值） |
+| `last_activity_at` | `number \| null` | 最后活动时刻（epoch ms）。来源优先级：**活动埋点 → 会话 `lastEventAt` → 任务 `startedAt` → null** |
+| `detected_at` | `number` | 探测到失联的时刻（本拍巡检的时钟读数） |
+| `detail` | `string` | 一句话判据回放（人话） |
+| `character_id` | `string?` | 承接角色（任务上必有，原样带过） |
+| `session_id` / `session_status` | `string?` | **仅判据③带会话现场**，其余场景省键（缺省不编造） |
+
+**三条纪律**（写进口径，钉在源码注释与用例里）：
+
+1. **首拍只登记观测基线，不判定**（含 `session_vanished`）—— 开机先看清世界再说话，第二拍起才出事件；
+2. **同任务同型，进程生命周期内只直投一次**（防刷屏）；任务离开 `running` ⇒ 观测台账清行；
+3. **直投语义**：进程内**同步直调**派发方 sink，**不走事件总线 / `pushNotice` / 任何排队面**
+   （集成用例的排他断言：`store.getState().notices` 零新增）。
+
+**投递失败面**：同拍内指数退避重试（`base × 2^(n-1)`，尝试次数可配）→ 超限落**死信台账**
+（append-only jsonl，滚动保尾；行形状 `{ dead_lettered_at, attempts, error, event }` ——
+**失败不清洗**：事件本体原样进 `event` 键，谁投失败过台账里永远查得到）。
+未配落盘目录时只进日志口（如实喊一声，**不假装有台账**）。
+
+### 阈值缺省值与配置入口
+
+落点：`src/stratix-gateway/service/probe-dispatch-config.ts`
+（`resolveLostContactProbeConfig({ config, env, logger })`）。
+优先级 **显式入参 > 环境变量 > 缺省**；非法 env 值 = **没配置**（不猜）+ 逐条告警；
+**全空 ⇒ 返回 `undefined` ⇒ boot 不起探测器（缺省零变化，行为与现状逐字一致）**。
+
+| env key | 缺省常量 | 缺省值 |
+|---|---|---|
+| `STRATIX_PROBE_ENABLED` | —（不配 = 随其它键） | `1/true/yes/on` 开；`0/false/no/off` 关；其它**不猜** |
+| `STRATIX_PROBE_SWEEP_INTERVAL_MS` | `PROBE_SWEEP_INTERVAL_DEFAULT_MS` | `60_000`（min 1，allowZero） |
+| `STRATIX_PROBE_INACTIVITY_TIMEOUT_MS` | `PROBE_INACTIVITY_TIMEOUT_DEFAULT_MS` | `600_000`（锚 `DEFAULT_TASK_TIMEOUT_MS` 缺省任务超时口径） |
+| `STRATIX_PROBE_STALLED_SWEEPS` | `PROBE_STALLED_SWEEPS_DEFAULT` | `3`（连续 3 拍无推进才报） |
+| `STRATIX_PROBE_DELIVER_MAX_ATTEMPTS` | `PROBE_DELIVER_MAX_ATTEMPTS_DEFAULT` | `3`（首次 + 至多 2 次重试） |
+| `STRATIX_PROBE_DELIVER_BACKOFF_BASE_MS` | `PROBE_DELIVER_BACKOFF_BASE_MS_DEFAULT` | `1_000` |
+| `STRATIX_PROBE_DEAD_LETTER_MAX_LINES` | `PROBE_DEAD_LETTER_MAX_LINES_DEFAULT` | `500` |
+
+另有两个**非 env** 常量：`PROBE_DEAD_LETTER_FILE_DEFAULT` = `probe-dispatch-dead-letters.jsonl`；
+`PROBE_ACTIVITY_LEDGER_MAX_ENTRIES` = `512`（进程内活动台账上限）。
+数值口径严格十进制整数，越界 / 非法 = `undefined` 不猜（**不散落魔法数** —— 缺省值必须以
+「有文档注释的配置面常量」落地）。
+
+**接线**：`src/stratix-gateway/index.ts` 用 `resolveLostContactProbeConfig({ config, env: process.env, logger })`
+产出配置，经 `GatewayServiceOptions.lostContactProbe` 传给 `src/stratix-gateway/service/boot.ts`；
+boot 侧「给了配置且给了 `dataDir`」才起探测器（死信台账要落 `<dataDir>/`；没有落盘面 = 够不着「必达」的台账兜底）。
+
+### A1 / A2 / A3 三条验收措辞
+
+**A1 —— 失联必达**（① probe-dispatch）：三类失联场景**各至少一例**可判别的事件产出；
+事件**直投必达**（同步可达、不经排队面）；阈值缺省值必须落在**有文档注释的配置面常量**上，
+且**缺省零变化**（不配置 ⇒ 不起探测器 ⇒ 行为与现状逐字一致）。
+
+**A2 —— 终态保真**（② board-fidelity）：**库里已是终态、core 还停在活态 ⇒ 取库里的终态**
+（终态单向：终态不可迁出，反向「core 终态 + 库里活态」不在此裁决范围，仍按 core 相位优先）；
+**相位只由权威 `status` 决定**，残留活动（孤儿 shell）**只进附注，永不改写相位**；
+收不掉的孤儿**显式标注「非任务活动」**，**绝不写「已回收」**。
+
+**A3 —— 查证清单**（③ report-checklist）：「无运行中任务」这句话**必须是机器查证过的结论** ——
+缺任一查证清单（agent list 快照 / 子进程枚举）⇒ **拒绝产出汇报**（类型上就没有正文，
+不是靠自觉）；查出了进程还报「无」⇒ 结论改为 `running_detected`。
+「查不了 ≠ 没有」：枚举工具不可用（`(pgrep unavailable)`）算**缺清单**。
+
+### 与启动对账（`reconciled_after_restart`）的关系：启动对账不重做，运行态缺口由本波补齐
+
+| 面 | 触发时机 | 判据 | 失败分类码 |
+|---|---|---|---|
+| **启动对账**（既有，§9.6 谱系 · mission_1797149277367_32 / 合并 45df48a9） | 进程**开机** | 只认 `running` / `queued` 两类孤儿：`running` 行证据齐全（session + 工作区 + `restartResume` 标记且在续接窗内）转 `queued` 交给既有泵续接，任一缺失落 `failed`；`queued` 行按「角色没了 / 副本没了 / `restartResume` 超窗或不一致」三分流 | `reconciled_after_restart`（人话前缀「重启对账判死」+ 对账时刻 + 逐条死因） |
+| **运行态失联探测**（本波 ①） | 进程**在跑**期间，周期巡检 | `timeout` / `stalled` / `session_vanished` 三判据 | **不改相位**（只通知）；处置归执行环 / 传输层看门狗 |
+
+**两条面不重复判、也不互相改写**：启动对账管「进程已经换过一代」的行；失联探测管「当前这一代还活着
+但已经没声了」的任务。交集处（会话已断 ⇒ 任务被判死落 `reconciled_after_restart`）**归启动对账那一侧**。
+
+**启动对账不重做**：`reconcileOrphanedTasks` / `restartResumeEvidenceGaps`
+（`src/app/services/persistence/instance-loader-node.ts`）、`reconcile-death-channel.ts`、
+`RESTART_RECONCILED_FAILURE_CODE`（`packages/task-engine/src/result.ts`）**一字未改**；
+本波只补「进程不换代的运行态」那一段缺口。
+
+**§9.6 的位置说明（如实记录）**：§9.6「启动对账分流」那一行（2026-12-13，`docs(governance): §9.6 补启动对账分流行文`，
+commit `4da4dc54`）随本文件之后的**整体重写**（commit `d1842de5` —— 本文件改为「编组任务治理（收尾口径）」）
+而**不再保留在正文里**：现行版本没有 §9.x 编号小节，全文按主题分节。
+本节按**代码事实**复述其语义（不臆造、不凭记忆补写），并把它与本波运行态口径接上；
+**没有借这次补写的机会改动启动对账的判据或分类码**。
+
+### ①②③ 交付对账
+
+| 波次 | 内容 | 报告 | 关键用例 | master 合并 commit |
+|---|---|---|---|---|
+| ① probe | 失联探测与显式事件直投 | `reports/weak-model/task_1797645439789_15.md` | `src/stratix-gateway/service/__tests__/probe-dispatch.test.ts`（21 例） | `3fa97423` |
+| ② board-fidelity（R2） | 看板 / agent list 终态保真 + 孤儿 shell 台账与回收 | `reports/weak-model/task_1797648174101_24.md` | `src/app/__tests__/task-shell-ledger.test.ts` + `src/app/__tests__/task-envelope-phase-fidelity.test.ts` + `src/hud/__tests__/task-status-line.test.ts`（合计 25 例） | `535bdc6d` |
+| ③ report-checklist | 无任务汇报强制查证清单 | `reports/weak-model/task_1797645452082_19.md` | `src/core/needs-you/__tests__/report-checklist.test.ts`（15 例） | `eff16a3b` |
+
+**② 的链路（R1 作废 → R2 重落地，如实记）**：R1 = mission_1797645371664_28 / task_1797645446676_17 ——
+交付完整、验证 exit 0，但**报告写在 `reports/board-fidelity/`**（合同只许 `reports/weak-model/`）
+⇒ **写域违规，整单作废**（该 commit `6bc41722` 不在 master 血统上）。
+R2 = mission_1797648141956_39 / task_1797648174101_24，按合同推荐路径 `git cherry-pick 6bc41722`
+把上轮实现重落地，只做两处改动（报告 `git mv` 到合规路径 + 补一条「真实孤儿 → 台账 → 状态行」端到端断言链），
+合并 commit `535bdc6d`（内含 `d165847b`）。⇒ **② 的行为以 `535bdc6d` 为准**。
+
+**计数差异（如实记）**：③ 的合并 commit 标题写「report-checklist 22 例」，
+而③交付报告 §4.1 的机器输出是 **`Tests: 15 passed, 15 total`** ⇒ 以机器输出 15 为准。
+
+### 遗留接线点（如实记，不粉饰「已补齐」）
+
+本波补的是**机制与口径**，三单各自的**生产接线仍有缺口**（读口事实，非推测）：
+
+| 缺口 | 现状 | 落点 |
+|---|---|---|
+| ① 活动埋点口 | `createProbeActivityFeed()` 在 `boot.ts` 创建，但**未传进 `createLostContactProbe` 的 deps** ⇒ `timeout` / `stalled` 实际退化为「会话 `lastEventAt` → `startedAt`」口径 | `src/stratix-gateway/service/boot.ts`（装配处） |
+| ① 执行环埋点 | `activityFeed.mark()` **全仓无调用点**（输出活动事件在 WorldEvent union 里不存在） | 执行环 / 传输层（总线改动权限面） |
+| ② 台账登记 / 结算 / 巡检 | `taskShellLedger.track()` / `settle()` / `createOrphanShellRoutine()` **生产无调用点**（只有 `annotationFor` 被 `task-result-node.ts` 用上）⇒ 孤儿 shell 的登记与回收例程**当前不跑** | 组合根 / transport 侧 |
+| ③ 查证清单调用方 | `buildNoRunningTasksReport` / `parseReportChecklist` / `buildReportChecklistCommand` **全仓无生产调用点**（生成层契约已在，产出路径未接） | service 侧装配面 |
+
+⇒ **口径层结论**：机制面三条验收措辞（A1/A2/A3）已成立并有用例钉住；
+**「运行态失联必达」在生产链路上是否真的必达，取决于上表四个接线点是否补上** —— 本节不把它们记成已完成。

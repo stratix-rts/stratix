@@ -10,6 +10,13 @@
  *   Pin A —— 双轨一轨 cancelled + 一轨 done：父任务可收尾（关单成功）；
  *   Pin B —— 全部 done：行为不变（父任务照常收尾）。
  *
+ * @since task_1797652285353_5 收敛语义下沉回 @stratix/task-engine（cancelled 结算 +
+ * supersededBy 回挂链）：包函数与裁决版对 cancelled 的结论**一致**（都放行），
+ * 分岔点只剩 core 的台账兜底（missing 不当 done）。本文件相应改钉：
+ *   - Pin A 的「证据如实挡、裁决放行」改钉「证据如实分账（cancelledChildIds）、结论一致放行」；
+ *   - 「口径分工」改钉「读回与关单同源」（gateway aggregation 吃的就是裁决版）；
+ *   - 新增回挂链真 manager 链路：cancelled + supersededBy + 替代单 done ⇒ 父关单成功。
+ *
  * 夹具照 mission.test.ts：真 store + 真 manager；双轨走真 `dualTrackMission`
  * （模块级登记处 beforeEach 清空隔离）；普通树走真 `decomposeMission`。
  * now 用真实时钟（假时钟会让通知一落地就被剔掉）。
@@ -130,8 +137,10 @@ describe('聚合验收门已结算口径（@since task_1797194520324_7）', () =
     const missions = store.getState().missions;
     const parentView = missions.find((mission) => mission.id === parent.id)!;
     const evidence = evaluateParentMissionCompletion(parentView, missions);
-    expect(evidence.allowed).toBe(false);
-    expect(evidence.incompleteChildIds).toEqual([a.id]);
+    // @since task_1797652285353_5：cancelled 已结算 ⇒ 放行；结算但非 done 显式分账。
+    expect(evidence.allowed).toBe(true);
+    expect(evidence.incompleteChildIds).toEqual([]);
+    expect(evidence.cancelledChildIds).toEqual([a.id]);
 
     // 已结算裁决版放行，父任务收尾成功。
     expect(closeParent(manager, parent.id)?.phase).toBe('done');
@@ -193,7 +202,7 @@ describe('聚合验收门已结算口径（@since task_1797194520324_7）', () =
     expect(notice).not.toContain(b.id);
   });
 
-  test('口径分工：包函数（证据）如实挡，core 裁决版（关单）放行 cancelled', () => {
+  test('读回与关单同源：包函数与裁决版对 cancelled 结论一致（结算分账口径不变）', () => {
     const { store, manager } = setup();
     const parent = manager.createMission({ title: '父任务', unitIds: [] })!;
     manager.decomposeMission(parent.id, [spec('a', { unitIds: ['u1'] }), spec('b', { unitIds: ['u2'] })]);
@@ -209,16 +218,76 @@ describe('聚合验收门已结算口径（@since task_1797194520324_7）', () =
     const missions = store.getState().missions;
     const parentView = missions.find((mission) => mission.id === parent.id)!;
 
-    // 证据口径（包函数原样）：cancelled 如实挡、如实列 —— 读回面靠它。
+    // 包函数：cancelled 已结算 ⇒ 放行，结算但非 done 显式分账（读回审计可见）。
     const evidence = evaluateParentMissionCompletion(parentView, missions);
-    expect(evidence.allowed).toBe(false);
-    expect(evidence.incompleteChildIds).toEqual([a.id]);
+    expect(evidence.allowed).toBe(true);
+    expect(evidence.incompleteChildIds).toEqual([]);
+    expect(evidence.cancelledChildIds).toEqual([a.id]);
 
-    // 裁决口径（machine.ts）：cancelled = 已结算 ⇒ 放行 —— 关单面靠它。
+    // 裁决口径（machine.ts，读回面与关单共同消费）：放行结论一致，分账原样带回。
     const ruling = evaluateParentMissionCompletionWithSettlementRuling(parentView, missions);
     expect(ruling.allowed).toBe(true);
     expect(ruling.incompleteChildIds).toEqual([]);
+    expect(ruling.cancelledChildIds).toEqual([a.id]);
 
     expect(closeParent(manager, parent.id)?.phase).toBe('done');
+  });
+
+  test('superseded_by 回挂：cancelled 子单 + 替代单 done ⇒ 父任务可收尾（真 manager 链路）', () => {
+    const { store, manager } = setup();
+    const parent = manager.createMission({ title: '父任务', unitIds: [] })!;
+    manager.decomposeMission(parent.id, [spec('a', { unitIds: ['u1'] }), spec('b')]);
+    manager.assignMission(parent.id, ['u3']);
+    manager.decideMission(parent.id, 'accept');
+    const [a, b] = store.getState().missions.filter((mission) => mission.parentId === parent.id);
+
+    // a 接单后叫停；返修按纪律立成新单独立派单（R2 模式），b 跑完、替代单也跑完。
+    expect(manager.decideMission(a.id, 'accept')?.phase).toBe('running');
+    cancelChild(manager, a.id);
+    const replacement = manager.createMission({ title: '返修替代单', unitIds: ['u2'] })!;
+    finishChild(store, manager, replacement.id);
+    finishChild(store, manager, b.id);
+
+    // 回挂标注走读侧消费面（写侧命令面另立一单）：直接给名册里的 a 挂 supersededBy。
+    store.setState((state) => ({
+      ...state,
+      missions: state.missions.map((mission) =>
+        mission.id === a.id ? { ...mission, supersededBy: replacement.id } : mission,
+      ),
+    }));
+
+    const missions = store.getState().missions;
+    const parentView = missions.find((mission) => mission.id === parent.id)!;
+    const ruling = evaluateParentMissionCompletionWithSettlementRuling(parentView, missions);
+    expect(ruling).toEqual({
+      allowed: true,
+      reason: 'ok',
+      incompleteChildIds: [],
+      cancelledChildIds: [],
+    });
+    expect(closeParent(manager, parent.id)?.phase).toBe('done');
+  });
+
+  test('superseded_by 回挂：替代单未收 ⇒ 父任务仍拒关并点名替代单 id', () => {
+    const { store, manager } = setup();
+    const parent = manager.createMission({ title: '父任务', unitIds: [] })!;
+    manager.decomposeMission(parent.id, [spec('a', { unitIds: ['u1'] }), spec('b')]);
+    manager.assignMission(parent.id, ['u3']);
+    manager.decideMission(parent.id, 'accept');
+    const [a, b] = store.getState().missions.filter((mission) => mission.parentId === parent.id);
+
+    expect(manager.decideMission(a.id, 'accept')?.phase).toBe('running');
+    cancelChild(manager, a.id);
+    finishChild(store, manager, b.id);
+    const replacement = manager.createMission({ title: '返修替代单', unitIds: ['u2'] })!;
+    store.setState((state) => ({
+      ...state,
+      missions: state.missions.map((mission) =>
+        mission.id === a.id ? { ...mission, supersededBy: replacement.id } : mission,
+      ),
+    }));
+
+    expect(closeParent(manager, parent.id)).toBeNull();
+    expect(lastIncompleteNotice(store)).toContain(replacement.id);
   });
 });

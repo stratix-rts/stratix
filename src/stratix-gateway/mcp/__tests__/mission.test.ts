@@ -144,13 +144,19 @@ interface StatusData {
           phase: string;
           depends_on: string[];
           instance_id: string | null;
+          superseded_by?: string;
         }
       | { key: string; id: string; missing: true }
     >;
     checkpoints?: Array<{ at: number; note: string }>;
     checkpoint_count?: number;
     checkpoint_limit?: number;
-    aggregation?: { allowed: boolean; reason: string; incomplete_child_ids: string[] };
+    aggregation?: {
+      allowed: boolean;
+      reason: string;
+      incomplete_child_ids: string[];
+      cancelled_child_ids: string[];
+    };
   };
   tasks?: Array<{ id: string; character: { id: string; name: string | null }; status: string }>;
   task_totals?: { total: number; completed: number; running: number; failed: number };
@@ -2211,11 +2217,13 @@ describe('mission_status 审计读回：父子树与聚合门', () => {
       },
       { key: 'cleanup', id: cleanup.mission_id, missing: true }, // 声明但缺失：不静默消失
     ]);
-    // 聚合门（同一份 evaluateParentMissionCompletion）：running + cancelled + missing 全部算未完成。
+    // 聚合门（与 completeMission 同源的裁决版）：running + missing 挡门如实点名；
+    //   cancelled 已结算单列 —— 不挡门、也不混进 done，审计读回看得见谁是被叫停的。
     expect(mission?.aggregation).toEqual({
       allowed: false,
       reason: 'children-incomplete',
-      incomplete_child_ids: [impl.mission_id, verify.mission_id, cleanup.mission_id],
+      incomplete_child_ids: [impl.mission_id, cleanup.mission_id],
+      cancelled_child_ids: [verify.mission_id],
     });
 
     // 子任务自己的读回：带 parent_id；列表模式带 parent_id / child_count。
@@ -2264,10 +2272,156 @@ describe('mission_status 审计读回：父子树与聚合门', () => {
       'phase' in child ? child.phase : 'missing'
     );
     expect(childPhases).toEqual(['done', 'done']);
-    expect(status.mission?.aggregation).toEqual({ allowed: true, reason: 'ok', incomplete_child_ids: [] });
+    expect(status.mission?.aggregation).toEqual({
+      allowed: true,
+      reason: 'ok',
+      incomplete_child_ids: [],
+      cancelled_child_ids: [],
+    });
 
     // 读回说 allowed，core 的父聚合验收门也放行 —— 同一份函数，不是两套口径。
     // （父任务走既有链到待复核：complete 只认 awaiting_review，MCP 没有也不该有"直接置完成"的后门。）
+    host.dispatchCommand({
+      type: 'mission.assign',
+      missionId: parent.mission_id,
+      unitIds: ['unit_kimi'],
+    });
+    host.dispatchCommand({
+      type: 'mission.confirm',
+      missionId: parent.mission_id,
+      decision: 'accept',
+    });
+    manager.settleMission(parent.mission_id);
+    expect(manager.completeMission(parent.mission_id)?.phase).toBe('done');
+  });
+
+  it('cancelled 子单视为已结算：1 cancelled + 其余全 done ⇒ 聚合放行且显式单列（task_1797654725403_13 验收①）', async () => {
+    const host = makeHost();
+    // task_1797655185668_16（R3 修绿②的 id 撞号面）：本用例的 manager 只 settle/complete，
+    //   不 mint id —— 但缺省 createId 是 `${prefix}_${Date.now()}_${++seq}` 且 seq 每实例从 0 起，
+    //   与 runtime manager 同毫秒会撞出同 id 的**另一棵树**；钉死时钟从源头隔断（本用例无时间断言）。
+    const manager = createMissionManager({ store, now: () => 1_700_000_000_000 });
+    const parent = await callCreate(host, { title: '含叫停子单的大任务', auto_confirm: false });
+
+    const result = await missionDecomposeTool.handler(
+      {
+        mission_id: parent.mission_id,
+        children: [okChild('done-a'), okChild('done-b'), okChild('halted', { units: ['unit_kimi'] })],
+      },
+      host
+    );
+    const [a, b, halted] = (result.structuredContent as { data: DecomposeData }).data.children;
+
+    // a / b 跑完；halted 叫停（cancelled 是合法终态：叫停 ≠ 还在办）。
+    for (const child of [a, b]) {
+      host.dispatchCommand({
+        type: 'mission.assign',
+        missionId: child.mission_id,
+        unitIds: ['unit_kimi'],
+      });
+      host.dispatchCommand({
+        type: 'mission.confirm',
+        missionId: child.mission_id,
+        decision: 'accept',
+      });
+      manager.settleMission(child.mission_id);
+      manager.completeMission(child.mission_id);
+    }
+    host.dispatchCommand({ type: 'mission.cancel', missionId: halted.mission_id });
+
+    // 聚合放行：cancelled 不挡门、也不混进 done —— 显式单列进 cancelled_child_ids。
+    const settled = await callStatus(host, { mission_id: parent.mission_id });
+    expect(settled.mission?.aggregation).toEqual({
+      allowed: true,
+      reason: 'ok',
+      incomplete_child_ids: [],
+      cancelled_child_ids: [halted.mission_id],
+    });
+
+    // 读回说放行，core 的父聚合验收门也放行 —— 同一份裁决函数，真 manager 链路收尾。
+    host.dispatchCommand({
+      type: 'mission.assign',
+      missionId: parent.mission_id,
+      unitIds: ['unit_kimi'],
+    });
+    host.dispatchCommand({
+      type: 'mission.confirm',
+      missionId: parent.mission_id,
+      decision: 'accept',
+    });
+    manager.settleMission(parent.mission_id);
+    expect(manager.completeMission(parent.mission_id)?.phase).toBe('done');
+  });
+
+  it('superseded_by 回挂：cancelled 子单经替代单 done 收敛，读回投影 superseded_by 且聚合放行', async () => {
+    const host = makeHost();
+    // task_1797655185668_16（R3 修绿②的 id 撞号 flaky）：替代单由自建 manager mint，而缺省
+    //   createId 是 `${prefix}_${Date.now()}_${++seq}` 且 **seq 每实例从 0 起** —— 与 runtime
+    //   manager 同毫秒 mint ⇒ 父单与替代单同 id，status 按 id 查父任务查到平级替代单
+    //   （无 decomposition ⇒ children 为 undefined ⇒ find(r1) undefined），读回的是另一棵树。
+    //   同毫秒窗口是常态，三跑两红实证；钉死自建 manager 时钟错开，从源头隔断（本用例无时间断言）。
+    const manager = createMissionManager({ store, now: () => 1_700_000_000_001 });
+    const parent = await callCreate(host, { title: '返修回挂的任务', auto_confirm: false });
+
+    const result = await missionDecomposeTool.handler(
+      {
+        mission_id: parent.mission_id,
+        children: [okChild('r1', { units: ['unit_kimi'] }), okChild('stable', { units: ['unit_codex'] })],
+      },
+      host
+    );
+    const [r1, stable] = (result.structuredContent as { data: DecomposeData }).data.children;
+
+    // stable 跑完；r1 叫停后按 R2 纪律立新单返修并跑完 —— 回挂指向替代单。
+    host.dispatchCommand({
+      type: 'mission.assign',
+      missionId: stable.mission_id,
+      unitIds: ['unit_codex'],
+    });
+    host.dispatchCommand({
+      type: 'mission.confirm',
+      missionId: stable.mission_id,
+      decision: 'accept',
+    });
+    manager.settleMission(stable.mission_id);
+    manager.completeMission(stable.mission_id);
+    host.dispatchCommand({ type: 'mission.cancel', missionId: r1.mission_id });
+    const replacement = manager.createMission({ title: '返修替代单', unitIds: ['unit_kimi'] })!;
+    host.dispatchCommand({
+      type: 'mission.assign',
+      missionId: replacement.id,
+      unitIds: ['unit_kimi'],
+    });
+    host.dispatchCommand({
+      type: 'mission.confirm',
+      missionId: replacement.id,
+      decision: 'accept',
+    });
+    manager.settleMission(replacement.id);
+    manager.completeMission(replacement.id);
+
+    // 回挂标注走读侧消费面（写侧命令面另立一单）：直接给名册里的 r1 挂 supersededBy。
+    store.setState((state) => ({
+      ...state,
+      missions: state.missions.map((mission) =>
+        mission.id === r1.mission_id ? { ...mission, supersededBy: replacement.id } : mission,
+      ),
+    }));
+
+    // 回挂收敛：替代单 done ⇒ r1 整条链收敛（既不挡门、也不进 cancelled_child_ids 分账 ——
+    //   回挂子单按替代单相位结算，与 core 裁决版同源）；父任务随即可收尾。
+    const status = await callStatus(host, { mission_id: parent.mission_id });
+    expect(
+      status.mission?.children?.find((child) => 'id' in child && child.id === r1.mission_id)
+    ).toEqual(expect.objectContaining({ phase: 'cancelled', superseded_by: replacement.id }));
+    expect(status.mission?.aggregation).toEqual({
+      allowed: true,
+      reason: 'ok',
+      incomplete_child_ids: [],
+      cancelled_child_ids: [],
+    });
+
+    // 读回说放行，core 的父聚合验收门也放行 —— 同一份裁决函数，真 manager 链路收尾。
     host.dispatchCommand({
       type: 'mission.assign',
       missionId: parent.mission_id,
@@ -2287,7 +2441,12 @@ describe('mission_status 审计读回：父子树与聚合门', () => {
     const created = await callCreate(host, { title: '普通任务', units: ['unit_kimi'] });
 
     const status = await callStatus(host, { mission_id: created.mission_id });
-    expect(status.mission?.aggregation).toEqual({ allowed: true, reason: 'ok', incomplete_child_ids: [] });
+    expect(status.mission?.aggregation).toEqual({
+      allowed: true,
+      reason: 'ok',
+      incomplete_child_ids: [],
+      cancelled_child_ids: [],
+    });
     expect(status.mission?.decomposition).toBeUndefined();
     expect(status.mission?.children).toBeUndefined();
     expect(status.mission?.parent_id).toBeUndefined();

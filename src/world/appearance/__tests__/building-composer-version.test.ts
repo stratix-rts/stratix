@@ -6,8 +6,10 @@ import { computeSourceHash } from './helpers/composer-version-hash';
 
 describe('建筑合成器版本号', () => {
   test('源码变化会自动要求缓存版本失效', () => {
+    // 手工位（r2）= 素材/形制升级位：@since task_1797628041597_1 新增植被与地面 tile
+    //   两族素材形态 ⇒ 手工位 1 → 2（旧产物必须作废重烘）；哈希位随源码自动对账。
     expect(BUILDING_COMPOSER_VERSION).toBe(
-      `r1-${computeSourceHash(BUILDING_COMPOSER_VERSION_SOURCE_FILES)}`
+      `r2-${computeSourceHash(BUILDING_COMPOSER_VERSION_SOURCE_FILES)}`
     );
   });
 

@@ -80,12 +80,15 @@ const { parent: nextParent, children } = result; // children[1].dependsOn === ['
 
 // 3) 父聚合验收门，记录权威：带 decomposition 审计记录的父任务按记录中的
 //    missionId 全局判定（跨副本子任务同样计入）——记录声明的子任务在 missions
-//    数组中缺失或非 done（cancelled 不算完成）一律拒绝，缺失的 missionId 也列入
-//    incompleteChildIds，不"看不见就放行"；parentId 指向父任务但不在记录中的
-//    mission 不影响物化父门。无分解记录的 legacy 父任务保持既有口径：同 instance
-//    （按 DEFAULT_INSTANCE_ID 归一）且 parentId === 父 id 的子任务必须全部
-//    phase === 'done'。无子任务的既有 mission 保持可完成；拒绝时返回全部未完成
-//    子任务 id，供上层形成 children-incomplete 证据；本函数不改任何 phase。
+//    数组中缺失或在办（pending/running 等）一律拒绝，缺失的 missionId 也列入
+//    incompleteChildIds，不"看不见就放行"；@since task_1797652285353_5：cancelled
+//    视为已结算（合法终态，叫停 ≠ 还在办），不挡门、显式单列 cancelledChildIds；
+//    cancelled 带 supersededBy 回挂时按替代单链收敛（替代单 done ⇒ 收敛，否则挡门
+//    并点名替代单 id）。parentId 指向父任务但不在记录中的 mission 不影响物化父门。
+//    无分解记录的 legacy 父任务保持既有口径：同 instance（按 DEFAULT_INSTANCE_ID 归一）
+//    且 parentId === 父 id 的子任务按同一收敛判据判定。无子任务的既有 mission 保持
+//    可完成；拒绝时返回全部挡门子单 id，供上层形成 children-incomplete 证据；本函数
+//    不改任何 phase。
 const gate = evaluateParentMissionCompletion(nextParent, [...children, ...otherMissions]);
 if (!gate.allowed) throw new Error(`children-incomplete: ${gate.incompleteChildIds.join(', ')}`);
 ```

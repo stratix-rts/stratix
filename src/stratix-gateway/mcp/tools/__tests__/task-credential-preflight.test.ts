@@ -181,7 +181,9 @@ describe('派单前通道凭据预检', () => {
       idempotencyKey: undefined,
       driver: 'external:mcp',
       workspace: {
-        retain: true,
+        // task_1797610162708_9：缺省保留**不物化** ⇒ 请求里不出现 retain 键。
+        //   （过去这里被物化成 retain: true ⇒ 登记处记成「显式保留」⇒ 回收判据误伤整批工作区；
+        //   收尾行为一点不变：有效缺省仍是保留目录，见 workspace.retain ?? true。）
         delivery: {
           allowedPaths: ['src'],
           forbiddenPaths: [],

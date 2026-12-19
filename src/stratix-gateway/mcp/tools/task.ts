@@ -427,16 +427,34 @@ function optionalReferenceFiles(args: Readonly<Record<string, unknown>>): readon
   });
 }
 
+/**
+ * 读取可选的工作区参数。
+ *
+ * why retain 键**缺席时不物化**（task_1797610162708_9 · mission_1797604994863_1 的修法①）：
+ *   派单边界过去把「缺省保留」一律补成 `retain: true` 传下去 ⇒ 登记处记成
+ *   `retainExplicit = true`（人明确说了别删）⇒ 回收判据
+ *   （`src/stratix-gateway/service/retained-workspace-reclaim.ts` 的 `retain_explicit` 一道）
+ *   把整批工作区误伤成「永不动」。判据那把尺读的是**显式**保留，不是缺省保留。
+ *   改法：键缺席 ⇒ 请求里不出现 retain ⇒ 登记处 `retainExplicit` 为 false
+ *   （`task-workspace-lifecycle-node.ts`：`workspace.retain === true` 才算显式）
+ *   ⇒ 回收判据可正常考察这条工作区；显式给出（true / false）⇒ 原样保留，
+ *   显式 `retain: true` 仍永不被回收判据触碰。
+ *   收尾行为一点不变：`workspace.retain ?? true`（`retainRequested`）仍是 true ⇒ 目录照旧保留。
+ */
 function optionalWorkspace(args: Readonly<Record<string, unknown>>): TaskWorkspaceSpec | undefined {
   const value = optionalObject(args, 'workspace');
   if (!value) return undefined;
   const baseRef = optionalString(value, 'base_ref');
   const branch = optionalString(value, 'branch');
-  const retain = optionalBoolean(value, 'retain', true);
+  // 缺席 / null ⇒ 不物化；显式给了 ⇒ 原样保留（类型不对仍由 optionalBoolean 抛 invalid_arguments）。
+  const retain =
+    value.retain === undefined || value.retain === null
+      ? undefined
+      : optionalBoolean(value, 'retain', false);
   return {
     ...(baseRef !== undefined ? { baseRef } : {}),
     ...(branch !== undefined ? { branch } : {}),
-    retain,
+    ...(retain !== undefined ? { retain } : {}),
   };
 }
 
@@ -1636,6 +1654,83 @@ function formatGitignoreConflictWarning(
   return lines.join('\n');
 }
 
+/**
+ * 交付物 × .gitignore 的冲突判定（**非阻断**：只警告，不拒派；@since task_1797613062251_3）。
+ *
+ * 口径：
+ *   - 判据只读**仓库真实规则**（复用 {@link runGitForIgnoreCheck} + `git check-ignore -v`，
+ *     cwd = `process.cwd()`）—— 不自己实现 gitignore 语义；
+ *   - 判的是**写语义**交付物条目（`splitDeliverablePaths(...).writePaths`，调用方切好传进来）——
+ *     读语义路径不是写落点，不判；
+ *   - 非取反规则命中 ⇒ 一条 finding（path / rule_source / rule_pattern，复用既有 finding 形状）；
+ *   - **判不了**（不在 git 仓 / git 不可用 / 超时）⇒ 空清单 ⇒ 静默放行；
+ *   - **去重两道**（实证 task_1797591970648_7：dist 48 文件 = 同一条 `dist/` 规则）：
+ *     ① 同 (path, rule) 只报一条；② path 等于或位于某条 `alreadyReported` 条目之下
+ *     （路径段前缀口径，与写范围门禁同一把尺）⇒ 不再重复报（既有 gitignore_conflict
+ *     已把风险说出去了，同一处不叠两层警告）。
+ *
+ * why 复用 allowedPaths 的 finding 形状：同一份 `gitignore_conflict` 键下两种来源共用一个
+ *   findings 形状，消费方（父会话 / 看板）不用分叉解析。
+ */
+function findDeliverableIgnoreConflicts(
+  writePaths: readonly string[],
+  cwd: string,
+  alreadyReported: readonly string[] = [],
+): GitignoreConflictFinding[] {
+  const entries = writePaths
+    .map((entry) => entry.trim().replace(/\/+$/, ''))
+    .filter((entry) => entry.length > 0);
+  if (entries.length === 0) return [];
+  const topLevel = runGitForIgnoreCheck(['rev-parse', '--show-toplevel'], cwd);
+  if (!topLevel || topLevel.code !== 0) return [];
+  const repoRoot = topLevel.stdout.trim();
+  if (repoRoot.length === 0) return [];
+  const check = runGitForIgnoreCheck(['check-ignore', '-v', '--', ...entries], repoRoot);
+  if (!check) return [];
+  const matches = parseIgnoreRuleMatches(check.stdout);
+  const findings: GitignoreConflictFinding[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    // ② 既有报告（allowedPaths 的 gitignore_conflicts）已盖住 ⇒ 不重复报。
+    if (alreadyReported.some((prefix) => isPathPrefix(prefix, entry))) continue;
+    const match = matches.get(entry);
+    if (!match || match.negated) continue;
+    // ① 同 (path, rule) 去重 —— check-ignore 不会重复回同一路径，但这道闸让
+    //    「同一规则、同一路径」在不同入口（分档 / 归一）下也只报一次。
+    const dedupeKey = `${entry}\n${match.source}\n${match.pattern}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    findings.push({
+      path: entry,
+      kind: 'entry_ignored',
+      rule_source: match.source,
+      rule_pattern: match.pattern,
+      probe: null,
+    });
+  }
+  return findings;
+}
+
+/** 交付物忽略冲突的警告文案（非阻断：警告放行，不拦派单；带上策略行的原文与出路）。 */
+function formatDeliverableIgnoreConflictWarning(
+  findings: readonly GitignoreConflictFinding[],
+): string {
+  const lines = [
+    '交付物与 .gitignore 冲突（警告放行，不拦派单）：brief.deliverables 的以下写落点命中仓库的 git 忽略规则 —— '
+      + 'worker 写出的文件可能无法入 git（实证 task_1797591970648_7：ply2d 的 dist 产物 48 个文件被根 '
+      + '.gitignore 的全局 dist/ 规则整目录拦截，交付门禁照收但产物永远进不了版本库）。',
+  ];
+  for (const finding of findings) {
+    lines.push(`  · deliverable「${finding.path}」→ 被忽略（规则 ${finding.rule_source} ${finding.rule_pattern}）`);
+  }
+  lines.push(
+    '出路（按序取一）：把交付落点改到不被忽略的位置；vendored 产物确需入库时先加作用域例外'
+    + '（在 .gitignore 对应规则之后加 `!<目录>/` 与 `!<目录>/**` 取反行）；临时文件改放 .stratix-scratch/ 或 /tmp；'
+    + '确需照旧请知悉风险后继续（本次仍照派）。',
+  );
+  return lines.join('\n');
+}
+
 export const taskAssignTool: ToolSpec = {
   name: 'stratix_task_assign',
   domain: 'task',
@@ -1669,7 +1764,7 @@ export const taskAssignTool: ToolSpec = {
     'worker 返回 done 后，G2 会在 worktree 内真实逐条执行验证并审计 baseCommit 到当前工作区的已跟踪/untracked 文件；forbidden 优先，越界或验证失败均走 failed。',
     '派单前续 WIP 预检：受理时若探到同一 baseCommit 上已压着未提交改动（登记处里目录还在的保留 worktree）或已提交未合并改动（同名分支视角），逐文件比对本次交付合同，只看「触点 ∩ 合同」的交集 —— 交集里落在合同之外的触点（forbidden 命中，或没有任何 allowed 前缀覆盖）即 invalid_arguments 零副作用拒收（不建单、不建工作区、不占角色、不起 CLI），details 逐文件点名 —— 这些文件在本单合同内却越着界，这单 worker 接手或碰撞得到，派了就是注定越界的废单。与本单合同零交集的既有触点（别的单压着的 docs 笔记等）不构成这单的越界证据：不拒单、不警示、回执也不带 wipPreflight 键。探针缺席 / 判不了（基点不可达、git 不在）/ 无 WIP ⇒ 行为与回执形状逐字不变。',
     'allowForeign（缺省 false）只豁免本预检：显式 true 时「触点 ∩ 合同」的交集里存在越界触点也放行派单，但 console.warn 警示留痕、回执 wipPreflight 记 allowed_foreign 与交集内的越界清单；与本单合同零交集的既有触点照旧静默放行（不进清单、不警示）。交付门禁 G2 的事后审计语义一字不动 —— 允许写入 ≠ 允许交付，越界文件在交付时仍判 write_scope_violation。缺省 false 时本参数不改变任何既有行为。',
-    'workspace.retain 缺省 true（保留目录）；false 会在自动 WIP commit、保存 commit/diff/log/交付审计后回收目录，分支与登记记录保留。',
+    'workspace.retain 缺省 true（保留目录）；false 会在自动 WIP commit、保存 commit/diff/log/交付审计后回收目录，分支与登记记录保留。**缺省 ≠ 显式保留**：不给这个键 ⇒ 请求里不出现 retain ⇒ 登记处不记「显式保留」⇒ 回收判据可正常考察这条工作区；显式给 true ⇒ 人明确说了「别删」⇒ 永不被回收判据触碰。',
     'mission_id 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务落到待复核（awaiting_review），父会话复核后用 stratix_mission_complete 显式关单；失败 → 按中止收尾（cancelled））。',
     'mission_id 指向的编组任务必须已确认开工：phase=pending（建单给了名单但还没 stratix_mission_confirm）时挂载被拒（illegal_transition / 零副作用，details.reason=mission_pending_not_confirmed）—— 待确认的编组任务接不了任务终态回报，先 confirm（确认即开工）再派单。',
     'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）—— 编组任务不存在时一律拒收（mission_not_found），零副作用：不建单、不派活、不起 CLI。',
@@ -1744,7 +1839,8 @@ export const taskAssignTool: ToolSpec = {
           retain: {
             type: 'boolean',
             default: true,
-            description: '终态后是否保留目录；false = 保存现场后回收（分支与登记不删）。',
+            description:
+              '终态后是否保留目录；缺省（不给这个键）= 保留目录，但**不算「显式保留」**（回收判据仍会正常考察这条工作区）；显式 true = 人明确说了「别删」⇒ 回收判据永不动；false = 保存现场后回收（分支与登记不删）。',
           },
         },
         additionalProperties: false,
@@ -1835,6 +1931,11 @@ export const taskAssignTool: ToolSpec = {
     let characterId = requireString(args, 'character');
     const promptRaw = requireString(args, 'prompt');
     const missionId = optionalStringOrNull(args, 'mission_id') ?? null;
+    // 交付物 × .gitignore 预检（@since task_1797613062251_3）：收集与判定都在下面的
+    //   missionId 块内做（effectiveBrief 在那儿才就绪；拒派路径 throw ⇒ 走不到判定 ⇒ 零告警），
+    //   回执在下面消费 —— 不带 mission_id 时恒空 ⇒ 行为与旧版逐字一致。
+    let deliverableIgnoreConflicts: GitignoreConflictFinding[] = [];
+    let deliverableIgnoreWarning: string | null = null;
     const requestedTimeout = optionalInteger(args, 'timeout_ms', { min: 1000, max: MAX_TASK_TIMEOUT_MS });
     const requestedIdleTimeout = optionalInteger(args, 'idle_timeout_ms', {
       min: 0,
@@ -2210,6 +2311,20 @@ export const taskAssignTool: ToolSpec = {
             readDeliverables: [...scope.readPaths],
           },
         });
+      }
+      // 交付物 × .gitignore 预检（@since task_1797613062251_3）：**收集即判定** ——
+      //   写语义条目在这里就绪，写范围 × .gitignore 的冲突清单（上面已算好）当去重基准
+      //   （同处不叠两层警告）；非阻断：命中只告警，不拒派。
+      deliverableIgnoreConflicts = findDeliverableIgnoreConflicts(
+        [...scope.writePaths],
+        process.cwd(),
+        gitignoreConflicts.map((finding) => finding.path),
+      );
+      deliverableIgnoreWarning = deliverableIgnoreConflicts.length > 0
+        ? formatDeliverableIgnoreConflictWarning(deliverableIgnoreConflicts)
+        : null;
+      if (deliverableIgnoreWarning) {
+        console.warn(`[Stratix][gateway] ${deliverableIgnoreWarning}`);
       }
     }
 
@@ -2723,6 +2838,15 @@ export const taskAssignTool: ToolSpec = {
                 status: 'warned' as const,
                 findings: gitignoreConflicts,
                 warning: gitignoreConflictWarning,
+              },
+            }
+          : {}),
+        ...(deliverableIgnoreWarning
+          ? {
+              deliverable_ignore_conflict: {
+                status: 'warned' as const,
+                findings: deliverableIgnoreConflicts,
+                warning: deliverableIgnoreWarning,
               },
             }
           : {}),

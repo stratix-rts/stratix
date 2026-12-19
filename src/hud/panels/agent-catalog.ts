@@ -50,6 +50,7 @@ import {
 // 承接人推荐（@since v3.11，task_155：提示词直发的承接人 = 推荐排序第一位）——
 //   与新建任务对话框的「派发」同一算法（一份择人口径，不各写一份）。
 import { recommendAssignees } from './task-assign-catalog';
+import { resolveTaskStatusLine } from './task-status-line';
 
 /**
  * 侧栏的三种形态。判定输入只有 WorldState.selection.unitIds.length，面板本地不留副本。
@@ -207,6 +208,12 @@ export interface TaskQueueItemModel {
   readonly prompt: string;
   readonly status: TaskStatus;
   readonly statusLabel: string;
+  /**
+   * 是不是终态（@since task_1797645446676_17）——
+   *   **只**由任务行的 status 决定：残留进程之类的活动读数不改写它，
+   *   渲染层据此区分「这条已经收尾」与「这条还在办」。
+   */
+  readonly terminal: boolean;
   /** 仅 queued：排队取消（running 不强杀，取消按钮不渲染）。 */
   readonly canCancel: boolean;
   /** 仅 failed：重派入口（同 prompt 派新任务）。 */
@@ -445,12 +452,19 @@ export function resolveTaskApproval(
 
 /** CharacterTask → 列表条目（纯投影：词表标签 + 按钮条件 + 摘要截断）。 */
 function toTaskItem(task: CharacterTask): TaskQueueItemModel {
+  // —— 状态行（@since task_1797645446676_17）——
+  //   相位只由任务行的 status 决定：终态就是终态，残留进程之类的活动读数不改写它。
+  const statusLine = resolveTaskStatusLine({
+    status: task.status,
+    label: TASK_STATUS_LABELS[task.status],
+  });
   return {
     id: task.id,
     summary: truncateTaskSummary(task.prompt),
     prompt: task.prompt,
     status: task.status,
-    statusLabel: TASK_STATUS_LABELS[task.status],
+    statusLabel: statusLine.label,
+    terminal: statusLine.terminal,
     canCancel: task.status === 'queued',
     canReassign: task.status === 'failed',
   };

@@ -21,7 +21,14 @@
                    名字唯一命中 ⇒ 自动换成 id 再派单；不存在或同名多个 ⇒ 拒绝派单
                    （exit 非 0，列出候选 id），不做静默猜测 —— 解析失败发生在
                    driver_claim 之前，不占 driver、不建单不派活。
-                   character_ 前缀的值一律视为 id 直传，原样透传，不做二次查询。
+character_ 前缀的值一律视为 id 直传，原样透传，不做二次查询。
+
+超时（仅 assign 生效）：
+  --timeout-ms      任务每轮 CLI 执行的超时（毫秒），透传 MCP 的 timeout_ms。
+                    缺省发送 1800000（task_1797616350988_28）：不再「缺省不发送」——
+                    MCP 侧缺省 600000，真实任务大概率超时误杀（今日两单实证：
+                    跑满 600s 被 SIGTERM / 排队时父会话取消避险）。
+                    显式给了就原样透传（用户值赢）；≤0 仍在派单前拒收。
 
 预算参数（仅 assign 生效；缺省不发送，保持公开默认）：
   --idle-timeout-ms   连续无输出判死阈值（毫秒），透传 MCP 的 idle_timeout_ms。
@@ -47,6 +54,16 @@
                    缺省不发送 → 请求体里**不出现** title 键，标题由需求全文首句推导。
                    空标题、含换行、超 80 码点在派单前直接拒绝（零副作用：不 discover、
                    不 driver_claim、不建单不派活）。
+
+工作区保留（仅 assign 生效；缺省不发送，保持公开默认）：
+  --no-retain      终态后**不**保留工作区目录（自动 WIP commit、保存 commit/diff/log/
+                   交付审计后回收目录；分支与登记记录保留）。
+                   给了这个旗标 ⇒ 请求里显式带 retain=false；
+                   不给 ⇒ 请求里**不出现** retain 键 —— 缺省保留目录，且**不算「显式保留」**
+                   （回收判据仍可正常考察这条工作区；人明确说了「别删」才永不被回收）。
+                   why 缺省不物化：过去脚本一律发 retain=true ⇒ 登记处把「缺省保留」记成
+                   「人明确说了别删」⇒ 整批工作区在回收判据第一道就被挡下
+                   （reports/ops/workspace-reclaim-stall.md §3）。
 
 编组任务（仅 assign 生效；缺省不发送，保持公开默认）：
   --mission-id    把任务挂在这条编组任务上：trim 后 1..128 码点（Unicode code point，
@@ -99,6 +116,34 @@
                              契约 src/app/__tests__/cli-transport-adapters.test.ts
                              （--attach 旧契约守卫），父会话全量 jest 才抓到 ——
                              显式把「改动域同层 __tests__ 契约」并进定向验收即可堵住。
+
+真源版本自查（仅 assign 生效；本单 task_1797622832672_7 · mission_1797619143755_5 R2）：
+  assign 起手（driver_claim 之后、发 assign 请求之前）对照 origin/master 自查
+  入口真源检出的版本：dispatch 的执行真相在**部署检出**（薄包装
+  scripts/stratix-dispatch-wrapper.py 缺省真源 = 自动驾驶检出里的
+  scripts/stratix-dispatch.py，detached HEAD，发版时才切提交）—— 发版滞后于
+  master 时入口**静默**用旧行为。实证事故（2026-12-19）：R2=task_1797618561065_7
+  派单时部署检出停在 5b4a1b40，当天刚合并的「缺省发送 timeout_ms=1800000」
+  不在入口 ⇒ timeout_ms 未发 ⇒ MCP 侧 600000 缺省生效 ⇒ wall 600s 把一条
+  真实任务杀掉（靠 stratix_task_cancel 止损）。
+    - git -C <真源目录> rev-parse 取 HEAD；git fetch origin master（超时 10s）
+      后取 origin/master；fetch 失败（无网络 / 无 remote / 超时）⇒ 降级用本地
+      已有的 origin/master ref 只读比对，不抛错；
+    - 两者都能取到且不一致 ⇒ stdout 显式多行警示（真源路径、两 commit 短 sha、
+      「发版滞后：入口行为可能旧于 master，受影响缺省（如 timeout_ms=1800000）
+      可能未生效」）；警示为**非阻断**，派单照常继续；
+    - 任一步取不到（非 git 目录、裸文件部署等）⇒ 静默跳过自查，零输出；
+    - HEAD == origin/master（含同一 commit）⇒ 零新增输出行。
+  只对 assign 子命令生效：status / result 的行为与输出逐字不变。
+  测试覆盖旗标：STRATIX_DISPATCH_SOURCE_VERSION_REPO（测试钉子用，生产不设）。
+  语义收紧（R2 · task_1797622832672_7）：旗标值先 os.path.abspath() 归一，再要求
+  `git rev-parse --show-toplevel` 的结果 == 归一后的旗标目录本身（即旗标目录必须是
+  检出根）。指向检出内的子目录 / 非 git 目录 / 命令失败 / 目录缺失 ⇒ 一律返回
+  None（静默跳过），**不回退缺省探测** —— 否则临时目录落在宿主仓内时 git 向上走查
+  会摸到外层仓 HEAD，自查假阳性（R1 父验 traceback 实证：fixture 落在 workspace 仓
+  子目录 ⇒ 应返 None 却返回外层仓路径）。没设旗标 ⇒ 缺省查本文件（__file__）所在
+  目录：真源脚本本就住在检出内（<检出>/scripts → toplevel=检出根），walk-up 语义
+  保持。全程只读（rev-parse / fetch），不改真源检出状态。
 
 写范围缺省（仅 assign 生效）：
   --allowed-path 每给一条，脚本额外派生一条「同目录树 __tests__」缺省白名单并入合同
@@ -211,6 +256,11 @@ MAX_WAIT_TIMEOUT_MS = 60000
 # 预算参数上限（与 MCP 侧 task.ts 的 MAX_TASK_IDLE_TIMEOUT_MS / MAX_TASK_OUTPUT_EVENTS 对齐）。
 MAX_IDLE_TIMEOUT_MS = 3_600_000
 MAX_OUTPUT_EVENTS = 1_000_000
+# assign 缺省超时（task_1797616350988_28）：脚本缺省发送 timeout_ms=1800000，不再
+# 「缺省不发送」—— MCP 侧缺省 600000，真实任务大概率撞线被 SIGTERM 误杀（今日两单
+# 实证：task_1797614876281_11 跑满 600s 被杀 / task_1797615687484_18 排队时取消避险）。
+# 显式 --timeout-ms 仍原样透传（用户值赢）；1800000 与 MCP 侧 schema 建议值同一口径。
+DEFAULT_ASSIGN_TIMEOUT_MS = 1_800_000
 # 目标标题的码点上限（与 MCP 侧 task.ts 的 MAX_TASK_TITLE_LEN 对齐）。
 MAX_TITLE_CODE_POINTS = 80
 # 编组任务 id 的码点上限（脚本侧本地门禁；MCP 侧另有 mission_not_found 存在性校验）。
@@ -649,6 +699,112 @@ def resolve_base_commit(repo_root: str, base_ref: str) -> tuple[str | None, str]
         detail = err.strip() or out.strip() or f"git rev-parse exit {code}"
         return None, f"基线 {base_ref} 解析不出提交（{detail}）"
     return out.strip().splitlines()[0].strip(), ""
+
+
+# ── 真源版本自查（@since R1 task_1797619157775_3 · R2 收紧 task_1797622832672_7 ──
+#    mission_1797619143755_5）───────────────────────────────────────────────────
+#
+# 背景：dispatch 的执行真相在**部署检出**（薄包装 scripts/stratix-dispatch-wrapper.py
+# 缺省真源 = /home/hotjp/Work/stratix-autopilot/scripts/stratix-dispatch.py，
+# detached HEAD，发版时才切提交）。发版滞后于 master 时入口**静默**用旧行为 ——
+# 实证 task_1797618561065_7：部署检出停在 5b4a1b40，当天刚合并的
+# 「缺省发送 timeout_ms=1800000」不在入口 ⇒ timeout_ms 未发 ⇒ MCP 侧 600000
+# 缺省生效 ⇒ wall 600s 杀掉真实任务（stratix_task_cancel 止损）。
+# assign 起手把「入口真源 vs origin/master」的差异显式打到 stdout（非阻断）。
+
+SOURCE_VERSION_GIT_TIMEOUT_SECONDS = 10
+
+
+def locate_source_checkout() -> str | None:
+    """定位 dispatch 真源文件所在的 git 检出；定位不到 ⇒ None（静默跳过自查）。
+
+    显式旗标 STRATIX_DISPATCH_SOURCE_VERSION_REPO（测试钉子用）优先：指向了就只查
+    它 —— 旗标值先 os.path.abspath() 归一，再要求 `git rev-parse --show-toplevel`
+    的结果 == 归一后的旗标目录本身（旗标目录必须**是检出根**）。不是检出根
+    （含：检出内子目录、非 git 目录、命令失败、目录缺失）⇒ None，**不回退**缺省
+    探测（保证钉子对宿主检出状态零依赖）。R1 收紧前用 --git-dir 放行子目录 ⇒
+    临时目录落在宿主仓内时 git 向上走查摸到外层仓 HEAD ⇒ 假阳性（R1 父验
+    traceback：test_locate_source_checkout_flag_non_git_returns_none）。
+    没设旗标 ⇒ 缺省查本文件（__file__）所在目录：真源脚本本就住在检出内
+    （<检出>/scripts → toplevel=检出根），walk-up 语义保持。
+    """
+    env_dir = os.environ.get("STRATIX_DISPATCH_SOURCE_VERSION_REPO")
+    if env_dir:
+        flag_dir = os.path.abspath(env_dir)
+        code, out, _ = _run_git(flag_dir, ["rev-parse", "--show-toplevel"])
+        if code == 0 and out.strip() == flag_dir:
+            return flag_dir
+        return None
+    default_dir = os.path.dirname(os.path.abspath(__file__))
+    code, out, _ = _run_git(default_dir, ["rev-parse", "--show-toplevel"])
+    if code == 0 and out.strip():
+        return out.strip()
+    return None
+
+
+def resolve_git_head(source_dir: str) -> str | None:
+    """取真源检出 HEAD 的完整 sha；取不到（非 git 目录 / 裸文件部署）⇒ None。"""
+    code, out, _ = _run_git(source_dir, ["rev-parse", "HEAD"])
+    if code == 0 and out.strip():
+        return out.strip().splitlines()[0].strip()
+    return None
+
+
+def fetch_remote_master(source_dir: str) -> str | None:
+    """fetch origin master 后取 origin/master 的完整 sha；失败链路全部降级不抛错。
+
+    fetch（超时 10s）失败（无网络 / 无 remote / 超时）⇒ 降级用本地已有的
+    origin/master ref 只读比对（上次 fetch 留下的最新已知值，仍能暴露落后）；
+    本地也取不到 ⇒ None ⇒ 调用方静默跳过自查。
+    """
+    try:
+        subprocess.run(
+            ["git", "-C", source_dir, "fetch", "origin", "master"],
+            capture_output=True, text=True, check=False,
+            timeout=SOURCE_VERSION_GIT_TIMEOUT_SECONDS)
+    except (OSError, subprocess.SubprocessError):
+        pass  # 降级：fetch 失败不抛错，用本地已有的 origin/master ref 比对
+    code, out, _ = _run_git(source_dir, ["rev-parse", "origin/master"])
+    if code == 0 and out.strip():
+        return out.strip().splitlines()[0].strip()
+    return None
+
+
+def source_version_warning_lines(source_dir: str, head: str,
+                                 upstream: str) -> list[str]:
+    """真源落后于 origin/master 的 stdout 警示行（多行、非阻断、派单照常继续）。"""
+    return [
+        "# 真源版本自查：入口真源落后于 origin/master（警示，非阻断，派单照常继续）",
+        f"#   真源路径: {source_dir}",
+        f"#   HEAD: {head[:7]}",
+        f"#   origin/master: {upstream[:7]}",
+        "#   发版滞后：入口行为可能旧于 master，受影响缺省（如 timeout_ms=1800000）可能未生效",
+    ]
+
+
+def maybe_warn_stale_source_version() -> None:
+    """assign 发请求前的真源版本自查：HEAD ≠ origin/master ⇒ stdout 显式警示。
+
+    非阻断：警示只进 stdout，派单照常继续；任一步取不到（非 git 目录、裸文件
+    部署、无 remote 且本地无 origin/master ref）⇒ 静默跳过，零输出；
+    HEAD == origin/master（含同一 commit）⇒ 零新增输出行。
+    """
+    try:
+        source_dir = locate_source_checkout()
+        if source_dir is None:
+            return
+        head = resolve_git_head(source_dir)
+        if head is None:
+            return
+        upstream = fetch_remote_master(source_dir)
+        if upstream is None:
+            return
+        if head == upstream:
+            return
+        for line in source_version_warning_lines(source_dir, head, upstream):
+            print(line)
+    except Exception:
+        return  # 自查绝不阻断派单：任何意外都按「跳过自查」处理，零输出
 
 
 def scan_identifier_references(repo_root: str, commit: str,
@@ -2181,7 +2337,14 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--idempotency-key")
     ap.add_argument("--base-ref", default="origin/master")
     ap.add_argument("--branch")
-    ap.add_argument("--no-retain", dest="retain", action="store_false", default=True)
+    # --no-retain 缺省 None（不是 True）：「没给这个旗标」与「显式给了 false」是两回事 ——
+    #   缺省 ⇒ 请求里不出现 retain 键（不被物化成「显式保留」）；
+    #   给了 ⇒ retain=false 原样发出。
+    ap.add_argument("--no-retain", dest="retain", action="store_false", default=None,
+                    help="终态后**不**保留工作区目录（保存现场后回收目录，分支与登记记录保留）；"
+                         "给了这个旗标 ⇒ 请求里显式带 retain=false；"
+                         "不给 ⇒ 请求里**不出现** retain 键（缺省保留目录，且不算「显式保留」，"
+                         "回收判据仍可正常考察这条工作区）")
     ap.add_argument("--allowed-path", action="append", default=[],
                     help="允许写入的 repo-relative 文件或目录前缀；可重复，至少一次；"
                          "每条额外派生一条「同目录树 __tests__」缺省白名单并入合同"
@@ -2206,7 +2369,11 @@ def parser() -> argparse.ArgumentParser:
                          "可重复，每出现一次原样追加一条（顺序保持、不去重不改写）；"
                          "缺省不追加 —— 发给 MCP 的请求体与既有公开默认行为逐字一致；"
                          "纪律一句话：定向门禁必含改动域同层 __tests__ 契约文件")
-    ap.add_argument("--timeout-ms", type=int, help="可选：透传任务每轮 CLI 超时 timeout_ms")
+    ap.add_argument("--timeout-ms", type=int,
+                    help="可选：透传任务每轮 CLI 超时 timeout_ms（毫秒）；"
+                         "缺省发送 1800000 —— MCP 侧缺省 600000，真实任务大概率超时误杀"
+                         "（跑满 600s 被 SIGTERM / 排队时父会话取消避险）；"
+                         "显式给了原样透传（用户值赢）")
     ap.add_argument("--idle-timeout-ms", type=budget_int, metavar="MS",
                     help="可选：透传 idle_timeout_ms（连续无输出判死阈值，毫秒）；"
                          "缺省不发送（公开默认 null = 不启用判死）；"
@@ -2467,8 +2634,23 @@ def main(argv: list[str] | None = None) -> int:
         print(f"driver_claim 失败，未继续派单: {error}", file=sys.stderr)
         return 1
 
+    # 真源版本自查（@since R1 task_1797619157775_3 · R2 收紧 task_1797622832672_7）：
+    # 位置在 driver_claim 之后、发 assign 请求之前 —— 此前的既有拒派路径
+    # （参数门禁 / 预检 A / B / character 解析 / driver_claim 失败）的 stdout
+    # 保持逐字节不变；自查只读（rev-parse / fetch），落后 ⇒ stdout 显式警示
+    # （非阻断），取不到 ⇒ 静默跳过零输出，HEAD == origin/master ⇒ 零新增输出行。
+    maybe_warn_stale_source_version()
+
     # 合同文本已在预检段读过（提前到 driver_claim 之前）—— 这里直接复用。
-    workspace = {"base_ref": a.base_ref, "retain": a.retain}
+    # retain：**缺省不物化**（task_1797610162708_9 · mission_1797604994863_1 的修法①）。
+    #   缺省（没给 --no-retain）⇒ 请求里**不出现** retain 键 ⇒ 登记处不记「显式保留」
+    #   （retainExplicit 只在显式 true 时为真）⇒ 回收判据可正常考察这条工作区；
+    #   显式 --no-retain ⇒ retain=false 原样发出（显式 false 与缺省同义：都要被回收判据考察）。
+    #   why 以前要物化：派单脚本过去一律发 retain=true（缺省也是 true）⇒ 登记处把「缺省保留」
+    #   记成「人明确说了别删」⇒ 整批工作区在回收判据第一道就被挡下（reports/ops/workspace-reclaim-stall.md）。
+    workspace = {"base_ref": a.base_ref}
+    if a.retain is not None:
+        workspace["retain"] = a.retain
     if a.branch:
         workspace["branch"] = a.branch
     # 写范围缺省：显式条目原样保留（既有行为零改动），再并入派生出来的
@@ -2492,8 +2674,11 @@ def main(argv: list[str] | None = None) -> int:
                                         *a.extra_verify_glob]
     if a.idempotency_key:
         args["idempotencyKey"] = a.idempotency_key
-    if a.timeout_ms is not None:
-        args["timeout_ms"] = a.timeout_ms
+    # 任务超时（task_1797616350988_28）：显式给了 --timeout-ms 原样透传（用户值赢）；
+    # 没给就缺省发送 1800000 —— 不再「缺省不发送」让 MCP 侧 600000 缺省生效
+    # （今日两单实证：漏传 ⇒ 真实任务大概率超时误杀）。
+    args["timeout_ms"] = (a.timeout_ms if a.timeout_ms is not None
+                          else DEFAULT_ASSIGN_TIMEOUT_MS)
     # 预算参数：只在调用方显式提供时透传（snake_case 原样交给 MCP），
     # 缺省不发送 —— 保持公开默认 idle_timeout_ms=null / max_output_events=null。
     # 0 也原样透传：MCP 负责把 0 展开成推荐默认，脚本不自行展开。

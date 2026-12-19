@@ -132,3 +132,8 @@ reports/release-acceptance/*
 # 例外：python 自测报告的 .md 是**运行产物**（与同名 .json 同批落盘），仍不入 git
 #   （scripts/tests/test_stratix_artifact_sink.py 钉住该路径必须被忽略）
 reports/release-acceptance/python-selftests-*
+
+# Stratix 任务工作区脚手架临时目录（@since task_1797609965342_7）：
+# 允许产生、不入交付、收尾自动清空（task-workspace lifecycle settle 前置删除）。
+# 验证脚手架临时文件约定放这里（或 /tmp），不要裸放工作区根；写范围审计对此目录豁免。
+.stratix-scratch/

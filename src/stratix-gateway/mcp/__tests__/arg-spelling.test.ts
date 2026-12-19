@@ -405,9 +405,10 @@ describe('三方一致守卫：scripts/stratix-dispatch.py 实发键', () => {
       'workspace',
     ]);
     // 嵌套那层也是下划线拼写（事故当天就是它被 schema 门拒的）。
+    // task_1797610162708_9：脚本缺省**不物化** retain ⇒ 嵌套层只有 base_ref
+    //   （显式 --no-retain 时才会多一个 retain: false）。
     expect(Object.keys(assign.args.workspace as Record<string, unknown>).sort()).toEqual([
       'base_ref',
-      'retain',
     ]);
   });
 });

@@ -7,6 +7,7 @@ import type {
 import type { TaskQueueReason } from '../../core/task';
 
 import type { TaskResultEvaluation } from './eval-optimize-loop';
+import type { ShellActivityAnnotation } from './task-shell-ledger';
 
 export {
   EMPTY_TASK_RESULT_CHANGES,
@@ -58,6 +59,17 @@ export type TaskResultEnvelope = Omit<EngineTaskResultEnvelope<TaskResultEvaluat
   readonly missingDependencyIds?: readonly string[];
   /** 本端点没服务的那本副本（queueReason=instance_not_ready 时给出）。 */
   readonly missingInstanceId?: string | null;
+  /**
+   * 残留进程（孤儿 shell）的结算结论（@since task_1797645446676_17）——
+   *   **只作附注，永不改写相位**：任务已是终态时，卡片照旧显示终态；
+   *   这里给的是「收尾时还有几条进程没被收掉 / 已被显式标注为非任务活动」。
+   *
+   * why 要带出来：残留进程是「这单还没真结束」的直觉来源 —— 不写出来，人只能靠猜；
+   *   写出来之后，状态行的相位与残留活动**分成两件事**（相位看 status，活动看这条附注）。
+   *
+   * 缺省 = 没有残留记录（字段整个不出现；消费方按「无附注」处理）。
+   */
+  readonly shells?: ShellActivityAnnotation | null;
 };
 
 export interface TaskResultRelation {

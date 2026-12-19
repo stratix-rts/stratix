@@ -1,0 +1,2 @@
+/home/hotjp/.local/share/mise/installs/gemini-cli/latest/node_modules/.bin/gemini
+EXIT=0

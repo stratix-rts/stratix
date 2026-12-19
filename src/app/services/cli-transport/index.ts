@@ -62,6 +62,14 @@ export {
   type DshWireApi,
 } from './dsh-endpoint';
 export {
+  parseDshMcpClient,
+  renderDshMcpClientPatch,
+  DSH_MCP_CLIENT_ENV_VAR,
+  DSH_MCP_CLIENT_PATCH_FILE,
+  type DshMcpClientConfig,
+  type DshMcpClientParseResult,
+} from './dsh-mcp-client';
+export {
   resolveDshGlobalNodeBinDir,
   type DshGlobalNodeRuntimeInput,
 } from './dsh-node-runtime';
@@ -237,10 +245,42 @@ export {
   resolveSpawnEnv,
   CLI_ENV_JSON_VAR,
   PROXY_ENV_KEYS,
+  type NativePreflightRequest,
   type ResolveSpawnEnvOptions,
   type SpawnEnvAssembly,
   type SpawnEnvSources,
 } from './spawn-env';
+
+export {
+  collectNativeCandidates,
+  createNativePreflightProbe,
+  findNpxInvocation,
+  isAbiMismatch,
+  matchNpxCacheDirs,
+  moduleNameFromPath,
+  packageNameOf,
+  packageVersionOf,
+  parseAbiNumbers,
+  parseNpxPackageSpecs,
+  readNpxCacheEntries,
+  resolveExecutableInPath,
+  resolveRequestedPackageSpec,
+  resolveRunnerNodeRuntime,
+  MAX_NATIVE_CANDIDATES,
+  MAX_NATIVE_PACKAGE_DIRS,
+  MAX_NATIVE_PROBE_CACHE,
+  NATIVE_PROBE_TIMEOUT_MS,
+  type NativeNodeRunInput,
+  type NativeNodeRunOutput,
+  type NativeNodeRunner,
+  type NativeNodeRuntime,
+  type NativePackageRoot,
+  type NativePreflightCommand,
+  type NativePreflightProbe,
+  type NativePreflightProbeDeps,
+  type NativePreflightProbeInput,
+  type NativePreflightProbeResult,
+} from './native-preflight';
 
 export {
   isWritableDirectory,
@@ -311,6 +351,7 @@ import { createProcChildProcessActivityProbe } from './proc-activity';
 import { createCliTransport } from './runtime';
 import type { LaneIdleProfileResolver } from './runtime';
 import { createSessionEventLivenessProbe } from './session-event-liveness';
+import type { NativePreflightProbe } from './native-preflight';
 import type {
   ChildProcessActivityProbe,
   CliStatusLivenessProbe,
@@ -367,6 +408,11 @@ export interface TransportDeps {
    *   装配在宿主工厂（上层 task-execution / boot / electron main），本模块只做搬运。
    */
   readonly laneIdleProfileFor?: LaneIdleProfileResolver;
+  /**
+   * **native 依赖可加载性探针**（@since task_1797326082335_28）—— 派发前探原生模块的 ABI 兼容性。
+   * 缺省 = 生产实现（runtime 内部默认）；单测可注入假探针。
+   */
+  readonly nativePreflightProbe?: NativePreflightProbe;
 }
 
 /**
@@ -403,6 +449,7 @@ export function createTransportFor(
     workspaceGitActivityProbe: deps.workspaceGitActivityProbe ?? createWorkspaceGitActivityProbe(),
     sessionEventLivenessProbe: deps.sessionEventLivenessProbe ?? createSessionEventLivenessProbe(),
     cliStatusLivenessProbe: deps.cliStatusLivenessProbe ?? createCliStatusLivenessProbe(),
+    ...(deps.nativePreflightProbe ? { nativePreflightProbe: deps.nativePreflightProbe } : {}),
   });
 }
 
@@ -427,5 +474,6 @@ export function createTransportForCustomAgent(
     workspaceGitActivityProbe: deps.workspaceGitActivityProbe ?? createWorkspaceGitActivityProbe(),
     sessionEventLivenessProbe: deps.sessionEventLivenessProbe ?? createSessionEventLivenessProbe(),
     cliStatusLivenessProbe: deps.cliStatusLivenessProbe ?? createCliStatusLivenessProbe(),
+    ...(deps.nativePreflightProbe ? { nativePreflightProbe: deps.nativePreflightProbe } : {}),
   });
 }

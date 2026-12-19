@@ -7,6 +7,8 @@
  *
  * 本文件钉三件事：
  *   1. fixture 钉实测：run help 样例必须与真机 2.5.1 的 help 面一致（有 --server、无 --attach）；
+ *      并**追加**当前版本（2.6.4，task_1797632946535_6 采集）的真机 help 面 —— 版本换了，
+ *      漂移守卫也得跟着换锚；
  *   2. buildArgs：attachUrl 场景产出实测旗标 `--server <url>`（不许回漂到 --attach）；
  *   3. 降级路径（attachUrl=null / 不给）：命令形态不含 attach/server 旗标（对上层透明不回归）。
  *
@@ -21,12 +23,19 @@ import {
   CAPABILITY_SESSION_PROBE,
   ADAPTER_CAPABILITY_DECLARATIONS,
 } from '../adapters/capability-registry';
-import { compatFixture } from '../adapters/capability';
+import { compatFixture, opencodeE2eFixture } from '../adapters/capability';
 import { createOpencodeAdapter, OPENCODE_ADAPTER_CAPABILITY } from '../adapters/opencode';
 
 const REPO_ROOT = path.resolve(__dirname, '../../../../..');
 const RUN_HELP_FIXTURE = compatFixture('opencode-2.5.1-run-help.txt');
 const VERSION_FIXTURE = compatFixture('opencode-2.5.1-version.txt');
+/**
+ * 当前版本的真机样例（task_1797632946535_6 采集的 opencode **2.6.4**）。
+ * why 要两份：2.5.1 那份钉的是「历史上修过的那次漂移」，2.6.4 那份钉「现在这台机上
+ *   的真实 help 面」—— 版本换了，漂移守卫也得跟着换锚（旗标名没变，但形状与端口变了）。
+ */
+const CURRENT_RUN_HELP_FIXTURE = opencodeE2eFixture('opencode-2.6.4-run-help.txt');
+const CURRENT_VERSION_FIXTURE = opencodeE2eFixture('opencode-2.6.4-version.txt');
 
 /** 读仓内证据文件（不存在 ⇒ 断言处直接炸，信息比「返回空串」清楚）。 */
 function readEvidence(relativePath: string): string {
@@ -45,8 +54,18 @@ describe('opencode attach 漂移修复守卫（task_1797422322017_17）', () => 
     expect(help).toContain('--session, -s string');
   });
 
-  test('fixture 版本样例与声明 cliVersion 一致', () => {
+  test('历史 2.5.1 版本样例仍在仓内（那次漂移的证据不删）', () => {
     const version = readEvidence(VERSION_FIXTURE);
+    expect(version.trim()).toContain('2.5.1');
+  });
+
+  test('当前版本（2.6.4）的真机样例：run help 仍有 --server、无 --attach；版本面与声明一致', () => {
+    const help = readEvidence(CURRENT_RUN_HELP_FIXTURE);
+    expect(help).toContain('--server string');
+    expect(help).not.toMatch(/--attach/);
+    expect(help).toContain('--session, -s string');
+    // 2.6.4 的受管服务端口不是 2.5.x 时代的 4096（实测默认 49374，见 fixture 目录 README）。
+    const version = readEvidence(CURRENT_VERSION_FIXTURE);
     expect(version.trim()).toContain(OPENCODE_ADAPTER_CAPABILITY.cliVersion);
   });
 
