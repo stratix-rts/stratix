@@ -23,16 +23,36 @@ function argValue(flag, fallback) {
   return index >= 0 && args[index + 1] ? args[index + 1] : fallback;
 }
 
-const tarball = path.resolve(argValue('--tarball', ''));
+/**
+ * --tarball 入参守卫（task_1797652260041_3）。
+ * why：缺参时 `path.resolve('')` 落到 CWD —— CWD 作为目录必然存在，旧 existsSync 检查
+ * 恒过，脚本会带着 `file:<CWD>` 继续跑隔离安装及后续步骤（2026-12-19 实测：缺参时
+ * 把 CWD 整个打包当依赖装，装包语义含糊、有假通过风险）。三种坏入参（缺参 / 解析后
+ * 不存在 / 后缀非 .tgz）都立即 exit 非零，打印一行用法与实际收到的值；正例行为零变化。
+ */
+const USAGE_LINE = '用法：node scripts/repo-split/smoke-server-pack.mjs --tarball <pack.tgz> [--work-dir <dir>] [--port <n>] [--ws-port <n>] [--data-dir <dir>]';
+function tarballGuardReject(reason, received) {
+  console.error(`[smoke] ${USAGE_LINE}`);
+  console.error(`[smoke] --tarball 参数守卫：${reason}（实际收到：${received}）`);
+  process.exit(2);
+}
+
+const tarballArg = argValue('--tarball', '');
+if (!tarballArg) {
+  tarballGuardReject('缺参（--tarball 未提供或值为空）', '(空)');
+}
+const tarball = path.resolve(tarballArg);
+if (!fs.existsSync(tarball)) {
+  tarballGuardReject('解析后路径不存在', tarball);
+}
+if (!tarball.endsWith('.tgz')) {
+  tarballGuardReject('后缀非 .tgz', tarball);
+}
+
 const workDir = path.resolve(argValue('--work-dir', '/tmp/stratix-server-smoke'));
 const port = Number(argValue('--port', '7833'));
 const wsPort = Number(argValue('--ws-port', '7834'));
 const dataDir = path.resolve(argValue('--data-dir', path.join(workDir, 'data')));
-
-if (!fs.existsSync(tarball)) {
-  console.error(`[smoke] tarball 不存在：${tarball}`);
-  process.exit(2);
-}
 
 fs.rmSync(workDir, { recursive: true, force: true });
 fs.mkdirSync(workDir, { recursive: true });
