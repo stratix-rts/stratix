@@ -145,6 +145,12 @@ const PREVIEW: TeamPreview = {
     singleDriver: true,
     confirmedBy: 'ui-copilot',
     haltEndpoint: 'POST /api/tasks/:taskId/evaluation/halt',
+    // 护栏合同（@since task_1797684978433_28 · R4）：验收命令 + 写范围随队生成。
+    verificationCommands: [{ name: 'typecheck', command: 'npm run typecheck' }],
+    writeScope: {
+      allowedPaths: [],
+      forbiddenPaths: ['.github', 'package-lock.json'],
+    },
   },
   plannedCommands: [
     { key: 'character.create#1', command: 'character.create', payload: { name: '目标工人' } },

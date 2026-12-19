@@ -127,6 +127,7 @@ import { createSessionStorageRoutes } from './api/routes/session-storage';
 import skillRoutes from './api/routes/skill';
 import { createStorageRoutes } from './api/routes/storage';
 import { createTaskResultRoutes } from './api/routes/tasks';
+import { createTeamGuardrailRoutes } from './api/routes/team-guardrails';
 import { createTeamPlanRoutes } from './api/routes/team-plans';
 import { createTeamPreviewRoutes } from './api/routes/team-previews';
 import templateRoutes from './api/routes/template';
@@ -1308,6 +1309,12 @@ export async function startGatewayService(
     }),
   });
   app.use('/api/team-previews', createTeamPreviewRoutes(teamPreviews));
+  // task_1797684978433_28（R4）：护栏合同的**读回口** —— 从世界态（core store 的 missions）
+  //   里把随一句话建队落下的那份护栏合同（在制品上限 / 验收命令 / 写范围）读回结构化形状。
+  //   预览只在网关进程内存里活着；合同落在编组任务的 brief 里 ⇒ 重启后照样读得到。
+  app.use('/api/team-guardrails', createTeamGuardrailRoutes({
+    getMissions: () => service.store.getState().missions,
+  }));
   app.use('/api/drivers', createDriverRoutes(booted.drivers));
   if (booted.backendPreferences && booted.copilotModel) {
     app.use('/api/preferences', createPreferencesRoutes({

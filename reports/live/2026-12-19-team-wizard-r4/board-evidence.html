@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>真机取证 · 看板与项目抽屉（R4 一句话建队）</title>
+    <link rel="stylesheet" href="/src/hud/theme/tokens-default.css" />
+    <style>
+      html, body { height: 100%; }
+      body { margin: 0; background: var(--srf-bg); color: var(--srf-text);
+             font-family: var(--srf-font-ui); }
+      #page { padding: 12px; display: grid; grid-template-rows: auto auto 1fr; gap: 10px; height: 100%; }
+      h1 { font-size: 15px; margin: 0; }
+      #facts { font-size: 12px; line-height: 1.7; color: var(--srf-text-muted);
+               border: 1px solid var(--srf-border); border-radius: 6px; padding: 8px 10px;
+               background: var(--srf-surface, rgba(255,255,255,0.02)); }
+      #facts b { color: var(--srf-text); }
+      #hosts { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: 12px;
+               min-height: 0; position: relative; }
+      .panel { border: 1px solid var(--srf-border); border-radius: 6px; padding: 8px; min-height: 0;
+               overflow: auto; position: relative; }
+      .panel h2 { font-size: 13px; margin: 0 0 6px; color: var(--srf-text-muted); font-weight: 600; }
+      #drawer-host { position: relative; }
+    </style>
+  </head>
+  <body>
+    <div id="page">
+      <h1>真机取证 · 看板与项目抽屉（数据来自真机网关 7744 的 world-sync / REST）</h1>
+      <div id="facts">等待世界态快照…</div>
+      <div id="hosts">
+        <section class="panel">
+          <h2>任务看板（strat-task-board · 真组件）</h2>
+          <div id="board-host"></div>
+        </section>
+        <section class="panel" id="drawer-host">
+          <h2>项目抽屉（strat-project-drawer · 真组件）</h2>
+          <div id="drawer-slot"></div>
+        </section>
+      </div>
+    </div>
+    <script type="module" src="./board-evidence.ts"></script>
+  </body>
+</html>

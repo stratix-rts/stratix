@@ -57,6 +57,14 @@ import {
   DEFAULT_EVAL_OPTIMIZE_TIMEOUT_MS,
 } from './eval-optimize-loop';
 import {
+  defaultTeamGuardrailContract,
+  renderTeamGuardrailBlock,
+  renderTeamGuardrailHumanLine,
+  type TeamGuardrailContract,
+  type TeamVerificationCommand,
+  type TeamWriteScope,
+} from './team-guardrail-contract';
+import {
   TEAM_MAX_SIZE,
   matchTeamIntent,
   type TeamDutySource,
@@ -283,6 +291,21 @@ export interface TeamPreview {
     readonly dispatchPolicy?: string;
     /** 评估-优化：返修停止策略。 */
     readonly reworkStopPolicy?: string;
+    /**
+     * 验收命令（真实验证作停止条件的那几条命令）。
+     *
+     * @since task_1797684978433_28（R4）：随队生成的护栏合同的一部分 ——
+     *   缺省取 core 的本部署缺省门禁表（不是本模块编的），确认建队后随编组任务的
+     *   brief 落进**世界态**（可读回，见 team-guardrail-contract）。
+     */
+    readonly verificationCommands: readonly TeamVerificationCommand[];
+    /**
+     * 写范围（允许白名单 + 禁改红线）。
+     *
+     * @since task_1797684978433_28（R4）：同上的护栏合同部分；允许白名单刻意为空
+     *   （仓内铁律：白名单须按任务真实目标与项目实际结构确定，不得虚构默认白名单）。
+     */
+    readonly writeScope: TeamWriteScope;
   };
   /** 确认后将派发的真实命令（逐字载荷；unitIds 未创建不可编造 ⇒ mission 一条以 null 占位）。 */
   readonly plannedCommands: readonly {
@@ -796,6 +819,8 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
       });
 
       // ⑧ §3 护栏：共有项（数值全部引用既有常量）+ 模板特有条目（键随模板不同）
+      //    + 护栏合同（在制品上限 / 验收命令 / 写范围 —— 随队生成，确认后落进世界态）
+      const guardrailContract: TeamGuardrailContract = defaultTeamGuardrailContract();
       const guardrails = {
         verificationStopCondition: `${TEAM_GUARDRAIL_FACTS.verificationStopCondition}${spec.verificationNote}`,
         // 只有评估-优化自循环才有「返修轮次」；其余模板返修=重跑该环节，不另计轮次。
@@ -807,6 +832,9 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
         confirmedBy: driver,
         haltEndpoint: TEAM_GUARDRAIL_FACTS.haltEndpoint,
         ...spec.guardrailExtras,
+        // 护栏合同（验收命令 + 写范围）：与 wipLimit 同一份合同的其余两项。
+        verificationCommands: guardrailContract.verificationCommands,
+        writeScope: guardrailContract.writeScope,
       };
 
       // ⑨ plannedCommands：N 条 character.create（逐字载荷，N = 队形规模）+ 1 条 mission.create
@@ -814,6 +842,11 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
       const reworkClause = guardrails.maxReworkRounds > 0
         ? `返修 ≤${guardrails.maxReworkRounds} 轮（达上限转副驾确认）`
         : '本模板无自循环返修轮次（不过即停并转副驾确认）';
+      // 护栏合同落盘块：人话一行 + 机器一行（JSON）。编组任务落进世界态时，这份合同
+      //   随之落进 brief.constraints ⇒ 事后可从世界态**读回**同一份合同
+      //   （team-guardrail-contract 的 parse 一对；读回口见 /api/team-guardrails）。
+      const guardrailBlock = renderTeamGuardrailBlock(guardrailContract);
+      const guardrailHumanLine = renderTeamGuardrailHumanLine(guardrailContract);
       const plannedCommands = [
         ...members.map((m, i) => ({
           key: `character.create#${i + 1}`,
@@ -829,9 +862,9 @@ export function createTeamPreviewService(options: TeamPreviewServiceOptions): Te
             unitIds: null,
             brief: {
               requirements: `围绕目标「${goal}」按「${spec.label}」模板完成实现：${formation.summary}。`,
-              acceptance: guardrails.verificationStopCondition,
+              acceptance: `${guardrails.verificationStopCondition} 验收命令（${guardrailContract.verificationCommands.length} 条）：${guardrailContract.verificationCommands.map((item) => item.name).join(' / ')} —— 逐条 exit 0 才算通过。`,
               deliverables: `${members.length} 个新角色档案（${members.map((m) => m.name).join('、')}）+ 一条指派给全队的父任务。`,
-              constraints: `确认前零写；确认由活跃 driver ${driver} 执行；队形：${formation.summary}；${spec.constraint}；${reworkClause}；超时 ${guardrails.timeoutMs}ms 与输出事件 ≤${guardrails.maxOutputEvents} 跨轮共享；在制品 ≤${guardrails.wipLimit}；可经 ${guardrails.haltEndpoint} 一键停止。`,
+              constraints: `确认前零写；确认由活跃 driver ${driver} 执行；队形：${formation.summary}；${spec.constraint}；${reworkClause}；超时 ${guardrails.timeoutMs}ms 与输出事件 ≤${guardrails.maxOutputEvents} 跨轮共享；在制品 ≤${guardrails.wipLimit}；可经 ${guardrails.haltEndpoint} 一键停止。${guardrailHumanLine}\n${guardrailBlock}`,
             } satisfies MissionBrief,
             priority: DEFAULT_MISSION_PRIORITY,
           } as Record<string, unknown>,

@@ -177,6 +177,25 @@ export interface TeamWizardGuardrails {
   /** 确认者（= 预览时的活跃 driver 快照）。 */
   readonly confirmedBy: string;
   readonly haltEndpoint: string;
+  /**
+   * 验收命令（@since task_1797684978433_28 · R4）。
+   *
+   * why 前端要认这个形状：护栏合同（验收命令 / 写范围 / 在制品上限）随队生成后
+   *   落进**世界态**（编组任务的 brief），屏上要能让人**看见**这份合同 ——
+   *   但合同的形状由后端定（单一事实源），前端只按后端给的字段名渲染，不复刻、不换算。
+   *
+   * why **可选**：HUD 可能对着**旧网关**跑（没带这两个字段的预览）⇒ 缺省按「未带」显示，
+   *   不当成 0 条 / 不当成空范围（缺字段 ≠ 空集合）。
+   */
+  readonly verificationCommands?: readonly { readonly name: string; readonly command: string }[];
+  /**
+   * 写范围（@since task_1797684978433_28 · R4）—— 允许白名单 + 禁改红线。
+   * 允许白名单**可能为空**（后端不虚构默认白名单）⇒ 空数组如实显示成「未预设」。
+   */
+  readonly writeScope?: {
+    readonly allowedPaths: readonly string[];
+    readonly forbiddenPaths: readonly string[];
+  };
 }
 
 /** 确认后将派发的真实命令（摘要展示；载荷逐字在后端）。 */
