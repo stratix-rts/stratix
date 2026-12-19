@@ -608,3 +608,27 @@ cherry-pick 内容之外**零改动**：`git status --porcelain` 干净（唯一
 - **重命令前后打了心跳**（`[heartbeat] <时间戳> …`），全量 jest 单轮 482.4 s。
 - **术语**按 `docs/UBIQUITOUS-LANGUAGE.md`；**报告口径**：门禁数字均为实跑输出原文摘录，
   未跑的不写成跑了，未绿的写成「红 + 根因 + 基线对照」。
+
+### 11.8 交表前补记（基线漂移与最终复核）
+
+**基线漂移**：交表时 `origin/master` 已被**别的会话**推进到 `947022d0`
+（`docs(stratix): 父验收割补记（…npm R2 合并与 OTP 阻塞）`），而本单的基点仍是派单指定的
+`96474bae`（`git merge-base origin/master HEAD` = `96474bae`）⇒ **基线漂移**。
+
+- 漂移**不影响**本单结论：cherry-pick 的补丁指纹与 `8fa50561` 逐字相同（§11.1），门禁是在本分支上实跑的。
+- 与新 master 的**合并面干净**：`git diff --name-only 96474bae..947022d0`（49 个文件）与本单改动集
+  （27 个文件）**交集为空** ⇒ 父验合并时预期无冲突。
+- ⚠️ **核对写范围必须用三点 diff**：`git diff origin/master..HEAD`（两点）会把新 master 新增的文件
+  显示成「本单删除」⇒ 实测两点 diff 报出 76 文件 / 44 个"越界"，全是**假删除**；
+  三点 diff `git diff origin/master...HEAD` 实测 **27 文件 / 越界 0**（与台账 allowed-path 交叉核对通过）。
+
+**最终 HEAD 复跑**（`64e1b7a0` 之后的报告补记提交只动 `reports/**`，代码树与门禁跑的 `3c73c97b` 逐字相同）：
+
+| 门禁 | 结果 |
+|---|---|
+| `npm run -s typecheck` | exit=0（WALL=5s，增量缓存命中） |
+| `npm run -s typecheck:tests` | exit=0（WALL=6s，增量缓存命中） |
+| `npx jest packages/task-engine --silent` | `Test Suites: 26 passed` / `Tests: 443 passed`（7.489 s） |
+
+全量 jest（482.4 s）跑在 `3c73c97b` 的代码树上；此后只新增/修改 `reports/**` 两份文件
+（jest 的 `roots` 不含 `reports/`）⇒ 该结果对最终 HEAD 依然成立。
