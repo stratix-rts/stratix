@@ -20,11 +20,13 @@
  *   node scripts/jest-changed-since.mjs [选项] [-- <传给 jest 的参数…>]
  *
  * 选项（详见 scripts/lib/jest-changed-since-args.ts 的 usage()）：
- *   --base / --files / --log-dir / --log-file / --json / --stream / --jest-bin
+ *   --base / --files / --log-dir / --log-file / --json / --stream / --jest-bin / --heap-mb
  *   --no-default-ignores / --dry-run / -h, --help
  *
  * 行为约定：
  *   · **退出码原样透传 jest**（绿=0，红=1）；脚本自身错误另给：基线 ref 不存在=2、找不到 jest 入口=127；
+ *   · 给 jest 子进程加 --max-old-space-size（默认 4096MB，与**全量门禁同一套**策略 ——
+ *     实现见 scripts/lib/jest-child-env.ts，两条链共用同一份事实源）：
  *   · jest 的完整 stdout/stderr **不截断**落盘到 <时间戳>_jest-changed-since.log；
  *   · 跑完从日志里抽 FAIL 行与汇总行 —— 复用 scripts/lib/jest-log-parse.ts 的**纯函数**
  *     （它已在 master ac0dfe20，与 scripts/jest-full-logged.mjs 同一份实现，不另起炉灶）；
@@ -43,6 +45,7 @@ import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 
 import { parseJestLog, formatJestSummary } from './lib/jest-log-parse.ts';
+import { buildChildEnv, DEFAULT_JEST_HEAP_MB } from './lib/jest-child-env.ts';
 import {
   DEFAULT_BASE,
   parseArgs,
@@ -163,7 +166,7 @@ function resolveJestBin(explicit) {
 }
 
 function main() {
-  const opts = parseArgs(process.argv.slice(2));
+  const opts = parseArgs(process.argv.slice(2), { heapMb: DEFAULT_JEST_HEAP_MB });
   if (opts.help) {
     process.stdout.write(usage() + '\n');
     return 0;
@@ -207,6 +210,7 @@ function main() {
       `[jest-changed-since] 模式：${opts.files.length > 0 ? '--findRelatedTests' : `--changedSince ${opts.base}`}\n` +
       `[jest-changed-since] roots：${roots.map((r) => path.relative(REPO_ROOT, r)).join(' ')}\n` +
       `[jest-changed-since] jest 参数：${jestArgs.join(' ')}\n` +
+      `[jest-changed-since] worker 堆上限：${opts.heapMb > 0 ? `${opts.heapMb}MB` : '（沿用环境默认）'}\n` +
       `[jest-changed-since] 日志：${logPath}\n`,
   );
 
@@ -223,7 +227,12 @@ function main() {
   const child = spawn(process.execPath, [jestBin, ...jestArgs], {
     cwd: REPO_ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: process.env,
+    // 堆上限与全量门禁**同一套**策略（scripts/lib/jest-child-env.ts 单一事实源）：
+    //   why 快门也要给：node 23.11.1 默认堆上限约 1048MB，而本仓最重的单个套件
+    //   在全新 worker 里跑完就有 698MB heapUsed ⇒ 只剩 350MB 余量
+    //   ⇒ 快门挑中一个稍重的相关套件就可能把 worker 堆打满 ⇒ worker abort
+    //   ⇒ jest 报成「Test suite failed to run」的假红 ⇒ 快门把环境问题当成回归打回。
+    env: buildChildEnv(process.env, opts.heapMb),
   });
 
   const onChunk = (chunk) => {

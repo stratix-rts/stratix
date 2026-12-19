@@ -44,6 +44,7 @@ import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 
 import { parseJestLog, formatJestSummary } from './lib/jest-log-parse.ts';
+import { buildChildEnv, DEFAULT_JEST_HEAP_MB } from './lib/jest-child-env.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -90,7 +91,7 @@ function parseArgs(argv) {
     stream: false,
     defaultIgnores: true,
     jestBin: null,
-    heapMb: 4096,
+    heapMb: DEFAULT_JEST_HEAP_MB,
     jestArgs: [],
   };
   let i = 0;
@@ -150,15 +151,13 @@ function resolveJestBin(explicit) {
  * （死在谁身上就红谁）—— 那是堆上限问题，不是回归（本机首轮实测 6 个套件这样假红）。
  *
  * 只动**这次子进程**的环境变量，不改全局配置；已带 max-old-space-size 的不重复加。
+ *
+ * @since task_1797670138093_1：实现搬到 scripts/lib/jest-child-env.ts ——
+ *   增量快门（scripts/jest-changed-since.mjs）也要用**同一套**堆上限策略，
+ *   两边各写一份必然漂移 ⇒ 漂移的后果是「快门假红 / 全量绿」的割裂。
+ *   本文件保留 re-export，向后兼容既有引用。
  */
-export function buildChildEnv(baseEnv, heapMb) {
-  const env = { ...baseEnv };
-  if (!heapMb || heapMb <= 0) return env;
-  const existing = env.NODE_OPTIONS ?? '';
-  if (/--max-old-space-size/.test(existing)) return env;
-  env.NODE_OPTIONS = `${existing} --max-old-space-size=${heapMb}`.trim();
-  return env;
-}
+export { buildChildEnv };
 
 function main() {
   const opts = parseArgs(process.argv.slice(2));

@@ -47,6 +47,17 @@ export interface ChangedSinceOptions {
   defaultIgnores: boolean;
   /** jest 入口（--jest-bin）。 */
   jestBin: string | null;
+  /**
+   * jest 子进程的堆上限（MB）（--heap-mb）；<= 0 表示沿用环境默认。
+   *
+   * why 快门也要给堆上限（@since task_1797670138093_1）：与全量门禁**同一套**策略
+   *   （实现见 scripts/lib/jest-child-env.ts，两条链共用同一份事实源）。
+   *   本仓实测最重的单个套件在全新 worker 里跑完 heapUsed 就有 698 MB，
+   *   而 node 23.11.1 的默认堆上限约 1048 MB ⇒ 只剩 350 MB 余量
+   *   ⇒ 快门挑中一个稍重的「相关套件」就可能把 worker 堆打满 ⇒ worker abort
+   *   ⇒ jest 报成「Test suite failed to run」的假红 ⇒ 快门把**环境问题**当成回归打回。
+   */
+  heapMb: number;
   /** 只打印不跑（--dry-run）。 */
   dryRun: boolean;
   /** 打用法（-h/--help）。 */
@@ -68,6 +79,7 @@ export function usage(): string {
     '  --json <路径>         解析结果写 JSON',
     '  --stream              同时把 jest 的原始输出打到 stdout',
     '  --jest-bin <路径>     指定 jest 入口',
+    '  --heap-mb <MB>        jest worker 堆上限（默认 4096；传 0 = 不加，与全量门禁同策略）',
     '  --no-default-ignores  不追加默认的 5 条 testPathIgnorePatterns',
     '  --dry-run             只打印将要执行的 jest 参数与改动文件清单，不跑',
     '  -h, --help            打用法',
@@ -75,11 +87,30 @@ export function usage(): string {
 }
 
 /**
+ * 兜底堆上限（MB）。
+ *
+ * why 真值不在这里：权威默认在 scripts/lib/jest-child-env.ts 的 DEFAULT_JEST_HEAP_MB
+ *   （全量门禁与增量快门共用的**单一事实源**）。
+ *   而**本文件不能相对 import 那个 lib** —— 本文件同时被两条链路消费：
+ *     ① scripts/jest-changed-since.mjs 用 node 23 的类型剥离直接 import
+ *        （node 要求相对 import 带 .ts 后缀）；
+ *     ② tests/jest-changed-since.test.ts 用 ts-jest 编译后 import
+ *        （TS 侧不允许 .ts 后缀的相对 import，除非开 allowImportingTsExtensions）。
+ *   两个要求互相矛盾 ⇒ 本文件必须零相对 import ⇒ 默认值由调用方（.mjs）注入，
+ *   这里只留一个兜底常量（调用方没注入时才用）。
+ */
+export const FALLBACK_JEST_HEAP_MB = 4096;
+
+/**
  * 解析命令行。
  *
  * @param argv - 形参（不含 node 与脚本路径）
+ * @param defaults - 调用方注入的默认值（堆上限的真值来自 scripts/lib/jest-child-env.ts）
  */
-export function parseArgs(argv: string[]): ChangedSinceOptions {
+export function parseArgs(
+  argv: string[],
+  defaults: { heapMb?: number } = {},
+): ChangedSinceOptions {
   const opts: ChangedSinceOptions = {
     base: DEFAULT_BASE,
     files: [],
@@ -89,6 +120,7 @@ export function parseArgs(argv: string[]): ChangedSinceOptions {
     stream: false,
     defaultIgnores: true,
     jestBin: null,
+    heapMb: defaults.heapMb ?? FALLBACK_JEST_HEAP_MB,
     dryRun: false,
     help: false,
     jestArgs: [],
@@ -124,6 +156,9 @@ export function parseArgs(argv: string[]): ChangedSinceOptions {
         break;
       case '--jest-bin':
         opts.jestBin = argv[++i];
+        break;
+      case '--heap-mb':
+        opts.heapMb = Number(argv[++i]);
         break;
       case '--stream':
         opts.stream = true;

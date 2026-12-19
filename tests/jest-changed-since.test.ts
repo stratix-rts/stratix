@@ -20,10 +20,15 @@ import path from 'node:path';
 import {
   DEFAULT_BASE,
   DEFAULT_IGNORE_PATTERNS,
+  FALLBACK_JEST_HEAP_MB,
   buildJestArgs,
   parseArgs,
   usage,
 } from '../scripts/lib/jest-changed-since-args';
+import {
+  DEFAULT_JEST_HEAP_MB,
+  buildChildEnv,
+} from '../scripts/lib/jest-child-env';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const CLI = path.join(REPO_ROOT, 'scripts', 'jest-changed-since.mjs');
@@ -130,6 +135,49 @@ describe('快门参数契约（scripts/lib/jest-changed-since-args.ts）', () =>
     expect(usage()).toContain('--base');
     expect(usage()).toContain('--files');
     expect(usage()).toContain('jest-changed-since.mjs');
+  });
+});
+
+describe('jest 子进程堆上限策略（scripts/lib/jest-child-env.ts）', () => {
+  it('默认堆上限 4096MB，且快门的兜底常量与它一致（两条链不许漂移）', () => {
+    expect(DEFAULT_JEST_HEAP_MB).toBe(4096);
+    expect(FALLBACK_JEST_HEAP_MB).toBe(DEFAULT_JEST_HEAP_MB);
+  });
+
+  it('不给上限时环境原样返回', () => {
+    const env = buildChildEnv({ PATH: '/usr/bin' }, 0);
+    expect(env.NODE_OPTIONS).toBeUndefined();
+    expect(env.PATH).toBe('/usr/bin');
+  });
+
+  it('给了上限就把 --max-old-space-size 挂到 NODE_OPTIONS 上', () => {
+    const env = buildChildEnv({ PATH: '/usr/bin' }, 4096);
+    expect(env.NODE_OPTIONS).toContain('--max-old-space-size=4096');
+  });
+
+  it('已带 max-old-space-size 时不重复加（尊重调用方）', () => {
+    const env = buildChildEnv(
+      { NODE_OPTIONS: '--max-old-space-size=2048' },
+      4096,
+    );
+    expect(env.NODE_OPTIONS).toBe('--max-old-space-size=2048');
+    expect(env.NODE_OPTIONS?.match(/max-old-space-size/g) ?? []).toHaveLength(1);
+  });
+
+  it('不改动入参（原环境对象保持不变）', () => {
+    const base: NodeJS.ProcessEnv = { PATH: '/usr/bin' };
+    buildChildEnv(base, 4096);
+    expect(base.NODE_OPTIONS).toBeUndefined();
+  });
+
+  it('parseArgs：--heap-mb 覆盖默认；不给时用调用方注入的默认', () => {
+    expect(parseArgs([], { heapMb: DEFAULT_JEST_HEAP_MB }).heapMb).toBe(
+      DEFAULT_JEST_HEAP_MB,
+    );
+    expect(parseArgs(['--heap-mb', '0']).heapMb).toBe(0);
+    expect(parseArgs(['--heap-mb', '8192']).heapMb).toBe(8192);
+    // 调用方没注入 ⇒ 走兜底常量（而不是 undefined ⇒ 「不给上限」）
+    expect(parseArgs([]).heapMb).toBe(FALLBACK_JEST_HEAP_MB);
   });
 });
 

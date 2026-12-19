@@ -33,6 +33,31 @@ module.exports = {
   verbose: true,
   // Limit workers: avoid eating all CPU cores (CI=50%, local=2)
   maxWorkers: process.env.CI ? '50%' : 2,
+  // worker 内存上限（@since task_1797670138093_1，SPEC mission_1797670120517_4 第 4 项）。
+  //
+  // 这个数怎么来的（实测依据见 reports/ops/test-infra-20261219.md）：
+  //   指标口径 = worker 跑完一个套件后报的 process.memoryUsage().heapUsed
+  //   （jest-worker processChild.js 的 PARENT_MESSAGE_MEM_USAGE；jest-runner 把这个值
+  //   交给 ChildProcessWorker.checkMemoryUsage —— **不是 RSS，是 JS 堆**）。
+  //   实测（--logHeapUsage 全量 973 套件）：
+  //     · 全新 worker 跑任意单个套件后 = **678~698 MB**（框架 + ts-jest 预热基线）；
+  //       其中最重的三个套件单跑也只有 698 / 684 / 679 MB ⇒ **单套件自身增量只有 ~20 MB**；
+  //     · 不设上限时全量跑峰值 = **3054 MB**，末段套件单调爬升（2520→2864 MB，约 +20 MB/套件）
+  //       ⇒ 峰值里 **~2.3 GB 是跨套件累积的基线**，不是某个套件吃内存；
+  //     · V8 堆上限（jest-full-logged.mjs 给 worker 的 --max-old-space-size=4096）= 4096 MB
+  //       ⇒ 无上限时离「worker 堆打满 → abort → jest 报成『套件 failed to run』的假红」只剩 1042 MB。
+  // why 取 2 GiB：
+  //   · 判据是**套件之间**的空闲检查 ⇒ 峰值 = 上限 + 单套件增量(≈50MB) ≈ 2.1 GB
+  //     ⇒ 离 4096 MB 的 abort 线把余量从 1042 MB 拉回到 ~2 GB（这正是「堆打满伪装成假红」的根治点）；
+  //   · 回收节奏 = (2048-680)/20 ≈ 68 套件一轮 ⇒ 973 套件 / 2 worker ≈ 每 worker 7 次、全程 ~14 次
+  //     ⇒ 代价是每次 ~2 s 的 worker 重启（约 +30 s / 全量），换来堆峰值腰斩；
+  //   · 取 2 GiB 而非 3 GiB：3 GiB 只比现状(3054)低一点 ⇒ 仍是「余量 1 GB」的同一档风险；
+  //     取 1 GiB：回收太频繁（每 ~16 套件一次）⇒ 白白烧重启时间。
+  //   · 用字节数而非 '50%'：百分比随机器总内存漂移（同一条命令在不同机器上行为不同），
+  //     字节数让「2 GiB」这件事在任何机器上都是同一件事。
+  // 副作用（已知、接受）：jest 在**设了内存上限**时不再走「小规模就 run in band」的快路径
+  //   （@jest/core testSchedulerHelper.shouldRunInBand）⇒ 少量套件的快门也会起 worker。
+  workerIdleMemoryLimit: 2147483648, // 2 GiB
   testTimeout: 15000,
   moduleNameMapper: {
     '^@/(.*)$': '<rootDir>/src/$1',

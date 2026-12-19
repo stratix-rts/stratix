@@ -35,6 +35,13 @@
     "scripts/lib/lpc-node-canvas.ts",
     "scripts/lib/png-decode.ts",
     "scripts/lib/png-encode.ts",
+    // 测试/类型检查增量基建（@since task_1797670138093_1）的两个新脚本库 ——
+    //   按上面同一条理由（「本单这几个是**新写**的代码 —— 让它们一开始就受 typecheck:tests 管着」）
+    //   进类型门禁：jest 门禁链的**行为契约层**（快门参数契约）与**堆上限单一事实源**。
+    //   why 不把 scripts/*.mjs 也列进来：.mjs 里是带 .ts 后缀的相对 import
+    //   （node 类型剥离要带后缀；tsconfig 没开 allowImportingTsExtensions）⇒ TS5097。
+    "scripts/lib/jest-changed-since-args.ts",
+    "scripts/lib/jest-child-env.ts",
     "scripts/generate-metadata.ts",
     "scripts/generate-lpc-attribution.ts",
     "scripts/probe-lpc-composition.ts",

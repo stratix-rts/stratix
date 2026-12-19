@@ -1,0 +1,89 @@
+{
+  "logPath": "reports/ops/verify-logs/quick-gate-2-red.log",
+  "exitCode": 1,
+  "durationMs": 6019,
+  "base": "origin/master",
+  "changedFiles": [
+    ".gitignore",
+    "jest.config.js",
+    "reports/ops/verify-logs/jest-full-limit-validate.json",
+    "reports/ops/verify-logs/jest-full-measure.json",
+    "reports/ops/verify-logs/quick-gate-1-green.json",
+    "scripts/bundle-electron.js",
+    "scripts/jest-changed-since.mjs",
+    "scripts/jest-full-logged.mjs",
+    "scripts/lib/jest-changed-since-args.ts",
+    "scripts/lib/jest-child-env.ts",
+    "scripts/lib/jest-log-parse.ts",
+    "tests/jest-changed-since.test.ts",
+    "tests/quick-gate-red-probe.test.ts",
+    "tsconfig.electron.json",
+    "tsconfig.test.json",
+    "tsconfig.typecheck.json"
+  ],
+  "jestArgs": [
+    "--changedSince",
+    "origin/master",
+    "--passWithNoTests",
+    "--roots",
+    "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797670138093_1/worktree/tests",
+    "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797670138093_1/worktree/src",
+    "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797670138093_1/worktree/packages/task-engine/tests",
+    "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797670138093_1/worktree/packages/contracts/tests",
+    "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797670138093_1/worktree/scripts",
+    "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797670138093_1/worktree/packages/task-engine/src",
+    "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797670138093_1/worktree/packages/contracts/src",
+    "--testPathIgnorePatterns",
+    "/node_modules/",
+    "/dist/",
+    "/tests/texture-management/",
+    "mcp/__tests__/character-edit",
+    "sandbox-whitelist"
+  ],
+  "summary": {
+    "failedSuites": [
+      {
+        "file": "tests/quick-gate-red-probe.test.ts",
+        "tests": [
+          "快门红探针（临时） › 故意红：断言 1 === 2"
+        ],
+        "leafNames": [
+          "故意红：断言 1 === 2"
+        ],
+        "failedToRun": false
+      }
+    ],
+    "failedTests": [
+      {
+        "suite": "tests/quick-gate-red-probe.test.ts",
+        "name": "快门红探针（临时） › 故意红：断言 1 === 2",
+        "leaf": "故意红：断言 1 === 2",
+        "suiteFailedToRun": false
+      }
+    ],
+    "suiteErrors": [],
+    "workerWarnings": [],
+    "passedSuites": [
+      "tests/jest-full-logged.test.ts",
+      "tests/jest-changed-since.test.ts"
+    ],
+    "suitesSummary": "1 failed, 2 passed, 3 total",
+    "testsSummary": "1 failed, 47 passed, 48 total",
+    "snapshotsSummary": "0 total",
+    "timeSummary": "5.481 s, estimated 6 s",
+    "counts": {
+      "suitesFailed": 1,
+      "suitesPassed": 2,
+      "suitesSkipped": null,
+      "suitesTotal": 3,
+      "testsFailed": 1,
+      "testsPassed": 47,
+      "testsSkipped": null,
+      "testsTotal": 48
+    },
+    "hasFailure": true,
+    "hasSummary": true,
+    "countsConsistent": true,
+    "failedTestCount": 1
+  }
+}
