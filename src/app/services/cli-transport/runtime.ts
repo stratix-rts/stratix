@@ -1937,6 +1937,14 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       const graded = snapshot?.productiveChildren !== undefined;
       const evidenceChildren = snapshot?.productiveChildren ?? snapshot?.activeChildren ?? 0;
       /**
+       * 正在烧 CPU 的后代进程数（@since task_1797678972802_5）——
+       *   分级只看**直接**子进程 ⇒ CLI 的三层形状（CLI → bash 包装壳 → node/tsc 真在跑）里，
+       *   真正在干活的那一层不在直接子进程的考察范围里；而包装壳自己 CPU 恒为 0
+       *   ⇒ 判「挂起型」⇒ 「静默但真在干活」被当成「真静默」（事故 task_1797667133850_3 的近失形态）。
+       * 本字段只用于**留证**（日志行里说清「为什么没杀」）；裁决走 liveness-probe 的分级。
+       */
+      const busyDescendants = snapshot?.busyDescendants ?? 0;
+      /**
        * 把这次裁决**回执**给上层（@since task_1797232279463_33）——
        *   上层把它记成会话事件 ⇒ 静默期在会话面可见（不再「干着活看起来像挂死」）。
        * why 吞掉异常：观测钩子坏了绝不能把看门狗带崩（裁决已经定了，钩子只是旁路）。
@@ -2215,7 +2223,8 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         if (liveness.aliveBy === 'process-tree') {
           logger(
             `[cli-transport] idle ${effective.idleTimeoutMs}ms 到点：主进程 ${pid} 仍有 ` +
-              `${evidenceChildren} 个活跃子进程（子代理还在干活），顺延等待 ` +
+              `${evidenceChildren} 个活跃子进程（子代理还在干活）` +
+              `${busyDescendants > 0 ? `，子树里有 ${busyDescendants} 个正在烧 CPU 的后代进程` : ''}，顺延等待 ` +
               `（累计静默 ${Math.round(silenceMs)}ms / 预算 ${displayBudgetMs}ms；` +
               `连续豁免 ${idleExemptStreak}/${IDLE_EXEMPTION_MAX_CONSECUTIVE}）`
           );

@@ -67,6 +67,14 @@ export function assessLiveness(tiers: readonly LivenessTierResult[]): LivenessAs
  *     退回 `activeChildren`）⇒ `alive`；
  *   - 根活着但名下没有产出型子进程 ⇒ `dead`（**挂起型不算活性证据** ——
  *     `sleep 600` 一类只是「主进程还醒着」，不代表有人在干活；这条正是 R2 的判死门）。
+ *
+ * ============ 「正在烧 CPU 的后代」也算活性证据（@since task_1797678972802_5）============
+ * 分级只看**直接**子进程 ⇒ CLI 的三层形状（CLI → bash 包装壳 → node/tsc 真在跑）里，
+ *   真正在干活的那一层不在考察范围里；而包装壳自己 CPU 恒为 0 ⇒ 判「挂起型」
+ *   ⇒ 「静默但真在干活」被当成「真静默」（事故 task_1797667133850_3 的近失形态）。
+ * 补法：`busyDescendants`（子树里两拍 CPU 时间有增长的进程数）> 0 ⇒ 判活。
+ *   why 不放宽判死：挂起型进程不烧 CPU ⇒ 增量恒 0 ⇒ 真静默照旧判死；
+ *   且看门狗的豁免封顶不动 ⇒ 判死只推迟、不取消。
  */
 export function classifyProcessTreeLiveness(
   snapshot: ProcessTreeSnapshot | null
@@ -82,11 +90,13 @@ export function classifyProcessTreeLiveness(
     return { tier: 'process-tree', verdict: 'dead', detail: 'CLI 主进程已不在（根进程没了）' };
   }
   const evidence = snapshot.productiveChildren ?? snapshot.activeChildren;
-  if (evidence > 0) {
+  const busy = snapshot.busyDescendants ?? 0;
+  if (evidence > 0 || busy > 0) {
+    const busyNote = busy > 0 ? `，子树里有 ${busy} 个正在烧 CPU 的后代进程` : '';
     return {
       tier: 'process-tree',
       verdict: 'alive',
-      detail: '主进程活着，名下有 ' + evidence + ' 个产出型子进程',
+      detail: '主进程活着，名下有 ' + evidence + ' 个产出型子进程' + busyNote,
     };
   }
   return {
