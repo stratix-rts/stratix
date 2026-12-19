@@ -30,3 +30,10 @@ export * from './event-packet';
  * 写入方在泵侧（调度泵每拍整份写入），读方是上面的「需要你」投影；上限有界、零落盘。
  */
 export * from './unmatched-inbox';
+
+/**
+ * 「无运行中任务」汇报的强制查证清单（@since task_1797645452082_19）：两份清单的**命令化**产出
+ * （一条命令 ⇒ agent list 快照 + 子进程枚举）、解析（含 `pgrep -f` 自匹配排除），
+ * 以及汇报生成层的拒绝闸（缺任一清单 ⇒ 不产出汇报）。纯函数、零 IO。
+ */
+export * from './report-checklist';
