@@ -1,0 +1,9 @@
+point	t_offset_s	root	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	threads	cpu_ticks	etime_s
+0	0.0	worker-cli	35	21	MainThread	52228	15896	9308	42920	7	1	8.8
+0	0.0	worker-cli	42	35	MainThread	155660	109206	99052	56608	11	109	8.8
+1	10.0	worker-cli	35	21	MainThread	52228	14283	9308	42920	7	1	18.8
+1	10.0	worker-cli	42	35	MainThread	137564	88822	80956	56608	11	118	18.8
+2	20.0	worker-cli	35	21	MainThread	52228	14283	9308	42920	7	1	28.8
+2	20.0	worker-cli	42	35	MainThread	137584	88844	80976	56608	11	118	28.8
+3	30.0	worker-cli	35	21	MainThread	52228	13315	9308	42920	7	1	38.8
+3	30.0	worker-cli	42	35	MainThread	137612	87531	81004	56608	11	118	38.8

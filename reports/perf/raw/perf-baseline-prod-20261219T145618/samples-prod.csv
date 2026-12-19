@@ -1,0 +1,11 @@
+point	t_offset_s	root	pid	ppid	comm	rss_kb	pss_kb	rss_anon_kb	rss_file_kb	threads	cpu_ticks	etime_s
+0	0.0	gateway-dist	35	21	MainThread	131784	86568	75136	56648	11	110	16.3
+0	0.0	electron	95	21	electron	216504	142821	82220	132100	38	117	15.6
+0	0.0	electron	133	95	electron	76140	27418	10892	65116	10	5	15.3
+0	0.0	electron	97	95	electron	55952	12879	9664	46288	1	2	15.5
+0	0.0	electron	98	95	electron	55988	12899	9668	46320	1	2	15.5
+0	0.0	electron	347	97	electron	66120	30333	14104	44608	25	5	14.9
+0	0.0	electron	268	98	electron	89872	51595	17156	72452	8	10	15.0
+1	10.0	gateway-dist	35	21	MainThread	131812	86597	75164	56648	11	110	26.3
+2	20.0	gateway-dist	35	21	MainThread	131844	86630	75196	56648	11	111	36.4
+3	30.0	gateway-dist	35	21	MainThread	131864	81957	75216	56648	11	111	46.4

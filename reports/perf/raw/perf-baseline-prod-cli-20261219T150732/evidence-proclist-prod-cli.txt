@@ -1,0 +1,18 @@
+# 生产模式进程清单实证（dsh 通道 PID namespace 内全量 /proc 枚举）
+# 时刻: 2026-12-19T15:08:02.285Z  模式: prod-cli  note: 采样点 3 时点快照
+# namespace 内全部进程（pid ppid comm cmdline）：
+1	0	bwrap	bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent --tmpfs /tmp --bind /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797688935198_40/worktree /home/hotjp/Work/stratix-autopilot-data/task-workspaces/t
+2	1	bash	bash -c export PATH="$(mise where node@23.11.1)/bin:$PATH"
+echo "=== heartbeat: dev-watch v2 start $(date +%H:%M:%S) ==="
+node scripts/perf/perf-baseline.mjs --mode dev-watch --samples 4 --interval 10 2>&1 | grep -v 'mise WARN' | tail -22
+e
+452	2	MainThread	node scripts/perf/perf-baseline.mjs --mode prod-cli --samples 4 --interval 10
+453	2	grep	grep -v mise WARN
+454	2	tail	tail -22
+466	452	MainThread	/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797688935198_40/worktree/bin/stratix.js start
+473	466	MainThread	/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797688935198_40/worktree/dist/stratix-gateway/index.js
+# ---- 测量进程树（root 归属）----
+[tree:worker-cli] 466	452	MainThread	/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797688935198_40/worktree/bin/stratix.js start
+[tree:worker-cli] 473	466	MainThread	/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797688935198_40/worktree/dist/stratix-gateway/index.js
+# ---- 断言 ----
+ASSERT PASS：生产模式测量树内无 vite / tsx / nodemon 常驻进程
