@@ -34,6 +34,26 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const CLI = path.join(REPO_ROOT, 'scripts', 'jest-changed-since.mjs');
 
 /**
+ * 取 stderr 里的「jest 参数」那一行（@since task_1797692444591_47）。
+ *
+ * why 断言只钉这一行（而不是整段 stderr）：
+ *   本条的语义 = 「默认 ignorePatterns 里**含** `sandbox-whitelist`；
+ *   `--no-default-ignores` 时**不含**」⇒ 被验对象是**传给 jest 的参数**。
+ *   整段 stderr 里还有别的行（基线 / **改动文件清单** / roots / 堆上限 / 日志路径）——
+ *   只要有任务改了**路径里含 `sandbox-whitelist` 的文件**（例如
+ *   `src/app/__tests__/sandbox-whitelist.test.ts` 本身），
+ *   「改动文件清单」那一行就会出现这个子串 ⇒ 整串断言**假红**
+ *   （红在与 ignorePatterns 无关的地方）。⇒ 只认参数行。
+ */
+function jestArgsLine(stderr: string): string {
+  return (
+    stderr
+      .split('\n')
+      .find((line) => line.includes('[jest-changed-since] jest 参数：')) ?? ''
+  );
+}
+
+/**
  * 夹具：真 jest 29 输出形状（含 ANSI 色码、含一个失败套件 + 一条失败用例）。
  * 形状照抄真跑输出（色码 / 缩进 / 分隔符都保留）⇒ 解析层拿到的是同一类文本。
  */
@@ -284,7 +304,7 @@ describe('快门 CLI（scripts/jest-changed-since.mjs）', () => {
     );
     expect(withDefaults.stderr).toContain('--changedSince');
     expect(withDefaults.stderr).toContain('--passWithNoTests');
-    expect(withDefaults.stderr).toContain('sandbox-whitelist');
+    expect(jestArgsLine(withDefaults.stderr)).toContain('sandbox-whitelist');
 
     const without = spawnSync(
       process.execPath,
@@ -298,7 +318,7 @@ describe('快门 CLI（scripts/jest-changed-since.mjs）', () => {
       ],
       { cwd: REPO_ROOT, encoding: 'utf8' },
     );
-    expect(without.stderr).not.toContain('sandbox-whitelist');
+    expect(jestArgsLine(without.stderr)).not.toContain('sandbox-whitelist');
   }, 60_000);
 
   it('--files 模式改走 --findRelatedTests', () => {
