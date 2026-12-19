@@ -158,4 +158,81 @@ describe('gateway 组合根 · 收尾台账生产接线（task_1797635914111_1�
     expect(memory.read('m-injected')?.settledAt).toBe(7);
     expect(getMissionSettlementLedger()!.read('m-injected')?.phase).toBe('cancelled');
   });
+
+  // —— R3（@since task_1797639092291_1）：空 boot 诚实化 + state 载入后惰性补种 ——
+
+  it('④ 空 boot 诚实化：state 未载入 ⇒ 不落文件、日志不说「已回填」而说「等载入后补种」', () => {
+    const store = createStore(); // 生产 boot 口径：missions 起手就是空。
+    const manager = createTaskManager({ store });
+    const logs: string[] = [];
+    const service = createServiceTaskExecution({
+      store,
+      taskManager: manager,
+      dataDir,
+      createTransport: quietTransport,
+      logger: (line) => logs.push(line),
+    });
+    stops.push(service.start());
+
+    // 不落文件（构造期没有收尾事实可写 —— 写了就是编造）。
+    expect(existsSync(path.join(dataDir, MISSION_SETTLEMENT_FILE_NAME))).toBe(false);
+    // 日志如实：接线说了，回填没说；补种去向说清了。
+    const wiringLog = logs.find((line) => line.includes('收尾台账已接线'));
+    expect(wiringLog).toBeDefined();
+    expect(wiringLog).toContain('构造期快照未载入');
+    expect(wiringLog).toContain('等载入后补种');
+    expect(logs.some((line) => line.includes('旧档终态已按当前快照回填'))).toBe(false);
+  });
+
+  it('⑤ state 载入后首次读口触发补种：台账文件出现且含在场终态 mission；在办的不入', () => {
+    const store = createStore();
+    const manager = createTaskManager({ store });
+    const service = createServiceTaskExecution({ store, taskManager: manager, dataDir, createTransport: quietTransport });
+    stops.push(service.start());
+    expect(existsSync(path.join(dataDir, MISSION_SETTLEMENT_FILE_NAME))).toBe(false);
+
+    // 模拟 world 恢复（boot.ts 的 restoreWorldFromSnapshot 之后）：终态 + 在办一起进 store。
+    store.setState((state) => ({
+      ...state,
+      missions: [missionOf('m-boot-done', 'done'), missionOf('m-boot-running', 'running')],
+    }));
+
+    const registered = getMissionSettlementLedger()!;
+    // 聚合关单门正是这样问证据的 —— 问的这一拍补种发生。
+    expect(registered.read('m-boot-done')?.phase).toBe('done');
+    expect(existsSync(path.join(dataDir, MISSION_SETTLEMENT_FILE_NAME))).toBe(true);
+    const ids = ledgerLines(dataDir).map((line) => JSON.parse(line).missionId);
+    expect(ids).toEqual(['m-boot-done']);
+    // 在办（running）不是收尾事实 —— 补种绝不混入。
+    expect(registered.read('m-boot-running')).toBeNull();
+  });
+
+  it('⑥ 补种幂等：重复读口 / 重启再创建都零重复行', () => {
+    const store = createStore();
+    const manager = createTaskManager({ store });
+    const first = createServiceTaskExecution({ store, taskManager: manager, dataDir, createTransport: quietTransport });
+    stops.push(first.start());
+    store.setState((state) => ({
+      ...state,
+      missions: [missionOf('m-boot-done', 'done'), missionOf('m-boot-cancelled', 'cancelled')],
+    }));
+    const registered = getMissionSettlementLedger()!;
+    expect(registered.read('m-boot-done')).not.toBeNull();
+    // 首次补种把**此刻在场**的终态一并补齐（done + cancelled），不是只补被问的那一条。
+    expect(ledgerLines(dataDir).length).toBe(2);
+
+    // 重复读口：旗子已消费 ⇒ 不再补种，行数不变（仍 2 条；read 不添行）。
+    expect(registered.read('m-boot-done')).not.toBeNull();
+    expect(registered.read('m-boot-cancelled')).not.toBeNull();
+    expect(ledgerLines(dataDir).length).toBe(2);
+
+    // 重启口径：state 已载入时再创建执行环 ⇒ 构造期 seed 路径只补缺键，零重复行。
+    stops.splice(0).forEach((stop) => stop());
+    setMissionSettlementLedger(null);
+    const second = createServiceTaskExecution({ store, taskManager: manager, dataDir, createTransport: quietTransport });
+    stops.push(second.start());
+    expect(ledgerLines(dataDir).length).toBe(2);
+    const ids = ledgerLines(dataDir).map((line) => JSON.parse(line).missionId).sort();
+    expect(ids).toEqual(['m-boot-cancelled', 'm-boot-done']);
+  });
 });

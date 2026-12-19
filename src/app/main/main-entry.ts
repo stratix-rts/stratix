@@ -120,6 +120,10 @@ import {
   type MissionSettlementLedgerPort,
 } from '../../core/mission';
 import { expWeightFor } from '../../core/progression';
+import {
+  terminalSettlementInputs,
+  wrapMissionSettlementLedgerWithLazyReseed,
+} from '../../app/services/mission-settlement-ledger-reseed';
 import { scopeOf } from '../../core/project/entity-scope';
 import { createCoreRuntime, type UnhandledChannel } from '../../core/runtime';
 import { createSessionManager } from '../../core/session';
@@ -2448,6 +2452,9 @@ async function boot(): Promise<void> {
   //   纯 Node（vite dev 的 SSR 场景）用进程 cwd 缺省。与 service 侧的 runtime-paths 缺省
   //   可能不同目录 ⇒ 各自独立成账（不强凑同一文件；台账只追加、seed 幂等，双账不互斥）。
   // seed = 当前快照里早已终态（done / cancelled）的 missions —— 旧档终态回填，幂等。
+  //   R3（task_1797639092291_1）：构造期快照没载入（无终态条）时**不**宣称已回填 ——
+  //   如实打「等载入后补种」，补种由 wrapper 在首次读口这一拍做（见
+  //   app/services/mission-settlement-ledger-reseed.ts，本地直连壳与 gateway 组合根同一份）。
   // 台账引用提成局部量：下面 cliChat 段建 task-service 时透传**同一份**（服务侧登记口吃显式
   //   注入优先 —— 双通道指同一份实现，不是第二份账本）。
   let localSettlementLedger: MissionSettlementLedgerPort | null = null;
@@ -2462,15 +2469,30 @@ async function boot(): Promise<void> {
     //   把 cwd 下的 stratix-data 传进去 —— 存在则沿用旧档，不存在回落平台缺省。
     const legacyElectronDataDir = nodePath.resolve(process.cwd(), 'stratix-data');
     const runtimePaths = resolveRuntimePaths(process.env, process.cwd(), legacyElectronDataDir);
-    localSettlementLedger = factory.createNodeMissionSettlementLedger({
+    // R3（@since task_1797639092291_1）诚实化 + 惰性补种：main 壳启动时 worldStore 的 missions
+    //   多半还是空（水合在后面）—— 构造期有终态条就照旧走 seed 路径；没有就如实打「等载入后
+    //   补种」，把补种交给 wrapper 在首次读口（聚合关单门问证据）这一拍做（节点 reseed 幂等）。
+    const terminalSettlementFacts = terminalSettlementInputs(worldStore.getState().missions ?? []);
+    const nodeLedger = factory.createNodeMissionSettlementLedger({
       dataDir: runtimePaths.dataDir,
-      seed: (worldStore.getState().missions ?? [])
-        .filter((mission) => mission.phase === 'done' || mission.phase === 'cancelled')
-        .map((mission) => ({
-          missionId: mission.id,
-          phase: mission.phase === 'cancelled' ? 'cancelled' : ('done' as const),
-        })),
+      ...(terminalSettlementFacts.length > 0 ? { seed: terminalSettlementFacts } : {}),
     });
+    localSettlementLedger = wrapMissionSettlementLedgerWithLazyReseed({
+      port: nodeLedger,
+      store: worldStore,
+      onReseed: (count) => {
+        console.warn(
+          `[Stratix] [mission-settlement] 收尾台账迟到补种完成（${count} 条终态事实，幂等只补缺键）`
+        );
+      },
+    });
+    if (terminalSettlementFacts.length > 0) {
+      console.warn('[Stratix] [mission-settlement] 收尾台账已接线；旧档终态已按当前快照回填（幂等）');
+    } else {
+      console.warn(
+        '[Stratix] [mission-settlement] 收尾台账已接线；构造期快照未载入（无终态事实，未落文件），等载入后补种（首次读口触发，幂等）'
+      );
+    }
     setMissionSettlementLedger(localSettlementLedger);
   }
   const runtime = createCoreRuntime({
