@@ -1,0 +1,18 @@
+# 父验收割补记（2026-12-19 晚班）
+
+## ① task_1797678972802_5（idle-vs-silent，衡宇，mission_1797670114688_1）——基线漂移误杀→父验收割
+- 失败码 verification_failed：typecheck:tests 撞 `spike-scene.ts(22) TS2578`，属 master 旧基线红线，worker 改动（cli-transport 4 文件 + 232 行测试）与该文件零交集。
+- 父验：双面 typecheck 0 错（合到 master 96474bae 之上）；cli-transport 32 套件 320 例全绿；全量 jest 14793 过 / 20 skip / 2 失败（minimax-sandbox-writable + sandbox-whitelist，master 存量环境红，与基线复跑一致）。
+- 合并 bc78b53f 已推 origin；冗余返修单 mission_1797684994363_49 已撤。
+
+## ② task_1797683196328_22（task-engine 抽离 S2，衡宇，mission_1797679092392_7）——write_scope 派生路径误杀→R2 派出
+- 失败码 write_scope_violation：四个文件（contracts/core/types.ts、dispatch/delivery-contract.ts、pipeline/gate-table.ts、project/entity-scope.ts）全部为「值下沉→再导出 shim + 消费方改 import」的抽离必然伴随改动，语义正确，属合同缺口非乱改（与 task_1797684978433_28 同类）。
+- 处置：新立 mission_1797688310955_62（R2 返修，衡宇），allowed-path 补齐四文件，cherry-pick 8fa50561 重跑双门禁（task_1797688368822_36）。一般化缺口已并入 mission_1797686912057_59 的整改范围。
+
+## ③ task_1797684318602_25（npm 公开包 R2，试锋，mission_1797682428656_39）——已合并，发布被 OTP 挡
+- 合并 ed47d1d6 已推 origin（双门禁 0 错；pack/dry-run/smoke 证据齐，41 文件含 evidence 日志）。
+- 真发布按 owner 17:43 授权执行：build:backend → pack-server.mjs --public → npm-publish-verify 全过 → `npm publish dist/_pack/stratix-0.1.0.tgz` ⇒ **EOTP**（账号 2FA 要求一次性密码，现 token 非 Automation 型）。registry 双查 404 无半发布，tarball 就绪（dist/_pack/stratix-0.1.0.tgz）。
+- 解锁二选一（owner）：a) 换 Automation 类型 token（绕 OTP）后由助手重发；b) owner 本地带 OTP 发布同 tarball。CI tag 路径同样依赖 secrets.NPM_TOKEN 是否 Automation 型，未动。
+
+## 本轮在途
+- task_1797688368822_36（S2 R2，衡宇，跑中）；task_1797688376238_38（门禁基线漂移，衡宇，排队接续）；task_1797686723330_32（探针 R2，试锋，排队接续）。
