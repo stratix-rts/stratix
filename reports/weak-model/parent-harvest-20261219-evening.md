@@ -68,3 +68,15 @@
 - task_1797695811544_6（_93 npm 0.1.2 修复包，试锋·dsh）跑中：00:23 接棒车道，pack 验证阶段（#223 随包试装）。
 - mission_1797695419516_1（试墨 minimax 探针）仍等 claude-code 熔断（~04:32 解）派靶子单（spawn_failed 拦截 + hold 不连坐真机验证），验完撤单。
 - _93 合并后 P1 串行：_81（engines 窗）→ _87（体积 files）→ _90（LRA 链下线）；§5.1 待车道清空重启实例到 4ec0f4a3 并真机验证。
+
+## ⑪ npm 0.1.2 修复包两棒接力 + engines 设计稿（2026-12-20 00:23–03:40）
+- **task_1797695811544_6 + task_1797701905391_10 + task_1797703245218_13（mission_1797701814743_19 → done，合并 5368cef5）**：
+  - R1（_93 原单）：三面 typecheck 绿 + 定向 13/13、447/447 绿后死于 **1h 执行超时**（全量 jest 起跑段），mission 连坐 cancelled（执行超时不在 hold 名单——_44 只救 spawn_failed，又一产品语义缺口实证）；快照 73c2d642。
+  - R2 第一棒（mission_19 重派，base=R1 快照分支）：**180s idle 误杀**于 #224 拆边完成后（上游慢转 LLM 单轮超阈）；快照 0e612e5b（纯常量模块 dsh-probe.ts 拆边教科书级）。
+  - R2 第二棒（idle 放宽 600s）：#226 确诊为陈旧 dist 起夹具（定位器注入未编译进 gateway → require.resolve 沿祖先 node_modules 摸到仓内真包 → 假 fresh）；重建后 6/6 真实成立，零断言放宽；验收序列全绿（全量 jest 分 3 shard 串行，片间心跳绕预算）；两份报告齐。
+  - 父验合并树 ALL_GREEN：三面 typecheck 0/0/0；定向+两门禁 0；build 0；tarball 含 dist/frontend/index.html + task-engine cjs；干净目录装 tarball 后装包态定位 ✅（source-missing 语义可达）；全量 jest **14829 过 / 20 skip / 0 失败**。
+  - 修复内容：#223 files 显式化 + 发布前全量 build 口径（UI 随包）；#224 npx --no-install require 探针（缺包如实报未装）+ 纯常量叶子模块拆客户端图静态边（client-import-graph/browser-node-build-gate 两门禁由红转绿）；#226 定位器注入（index.ts 注入 moduleDir 定位器，helper 默认定位器不动，task_242 契约保持）+ 装包态 source-missing；version 0.1.2。
+- **task_1797707323748_16（mission_1797692845733_81 第一棒 → done，合并 1376af3d）**：engines 策略与门0 语义拆分设计稿 239 行（两案对比、门0 拆分带 start-gateway-verified 行号、boolean 弃用警告消除三方案、node22/24 兼容预判、owner 裁决单）；零代码降档抽查；**实施待 owner 裁决后另立单**。
+- **0.1.2 发布阻塞（0.1.0 同款）**：pack-server --public ✅ + npm-publish-verify ✅ + dry-run ✅（+stratix@0.1.2），真发 ENEEDAUTH——本会话无 npm token；owner 二选一（Automation 型 token 交助手发 / 本地带 OTP 发 dist/_pack/stratix-0.1.2.tgz）。五 issue 回复草稿在 reports/ops/npm-0.1.2-fixes-20261220.md。
+- **合同缺口第 6 起**：_93 派单合同漏 cli-transport 实证落点 → 运行中 stratix_task_steer（allowedPaths）补授权解围（审计留痕）；已并 mission_1797686912057_59 整改证据（第 5/6 起）。
+- **idle 误杀家族（mission_1797697567109_16 P2 在板）**：180s 判死在上游慢转时连杀健康 worker（本轮两实证）；600s + worker shard 心跳为现行缓解。
