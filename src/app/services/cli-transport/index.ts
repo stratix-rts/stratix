@@ -266,6 +266,7 @@ export {
   resolveExecutableInPath,
   resolveRequestedPackageSpec,
   resolveRunnerNodeRuntime,
+  resolveRunnerNodeRuntimes,
   MAX_NATIVE_CANDIDATES,
   MAX_NATIVE_PACKAGE_DIRS,
   MAX_NATIVE_PROBE_CACHE,

@@ -6,19 +6,28 @@
  * 2026-12-15，mission_1797324320647_30 的 R1/R2 两连败（留证 task_1797323982312_14 与
  *   task_1797324398876_20）：mcode 实跑的是
  *   `mise exec node@26.14.0 -- npx -y -p @minimax-ai/code@0.8.3 mcode exec …`
- *   ⇒ **CLI 侧跑的 node 是 26.14.0（NODE_MODULE_VERSION 147）**；
- *   而 npx 缓存 `~/.npm/_npx/<hash>/node_modules/better-sqlite3/build/Release/better_sqlite3.node`
- *   是**编于 node24（NODE_MODULE_VERSION 137）**的产物
- *   ⇒ 派单启动 7 秒即 failed exit=4，报错是一堆 ABI 技术细节、**不指向修复动作**；
- *   手工按 node@26.14.0 `npm rebuild` 后才恢复。
+ *   ；npx 缓存 `~/.npm/_npx/<hash>/node_modules/better-sqlite3/build/Release/better_sqlite3.node`
+ *   最初是**编于 node24（NODE_MODULE_VERSION 137）**的产物
+ *   ⇒ 派单启动 7 秒即 failed exit=4，报错是一堆 ABI 技术细节、**不指向修复动作**。
+ * 【task_1797679788322_16 双口径定案】「CLI 侧跑的 node 是 26.14.0」这个旧说法**只对了一条腿**：
+ *   同一条命令里活着**两颗** node —— npx 腿走 mise exec 层解析（node@26.14.0，ABI 147），
+ *   而 mcode bin 腿是 `#!/usr/bin/env node` shebang，沿 spawn env 的 PATH 逐目录扫描
+ *   （本机 PATH 第 8 位是 ~/.openclaw/tools/node-v24.22.1/bin，远早于第 17 位的
+ *   mise node@26.14.0）⇒ 解析到 openclaw 的 node-v24.22.1（ABI 137）。
+ *   NODE_OPTIONS=--require hook 实测：生产形态全链 npx 腿 v24.22.1/137、
+ *   `mise exec node@26.14.0 -- node` 直跑腿 v26.14.0/147、`mise exec -- npm` 147（exec 层解析）
+ *   ⇒ 同一份 better_sqlite3.node 永远只能满足其中一条腿：只探一条腿的探针必然假放行
+ *   （另一条腿加载即 147 崩）；rebuild 指引只按探针腿写 ABI ⇒ 指向错误 ABI。
+ *   R1/R2「重编了还崩 / 拦了方向不对」由此定案。
  * 产品缺口：派发**前**没有这道预检 ⇒ 每次都要人肉考古（且第一轮修复还探错了 node）。
  *
  * ============ 本模块干三件事（各一件，不越界）============
- *   1. **解析这次 spawn 实际用的 node 运行时**（考据链：mise 钉版 → 子进程 PATH；
+ *   1. **解析这次 spawn 实际会用的全部 node 运行时（多腿）**（考据链：mise exec 钉版腿 +
+ *      子进程 PATH 扫描腿；
  *      **绝不用 shell 默认 node** —— 探错 node 等于没探）；
  *   2. **解析这次 spawn 实际用的包根**（npx 缓存目录；或**能证明**的 node_modules 包目录）；
- *   3. **可加载性探测**：用**同一个** runner node 去 `require()` 包根里的原生模块（.node）
- *      ⇒ 确证 ABI 失配 ⇒ 带**可行动修复指引**的 blocked 结论。
+ *   3. **可加载性探测**：用**每一颗**候选 node 腿去 `require()` 包根里的原生模块（.node）；
+ *      **任一腿**确证 ABI 失配 ⇒ blocked，指引按**各腿各自的 ABI 与 rebuild 口径**逐腿列全。
  *
  * ============ 三态口径（与 mise-tracked-configs.ts 同一套说法）============
  *   - `ok`：没有原生模块可探，或探了但都加载得了 ⇒ **零注入、零告警**（行为与今天逐字一致）；
@@ -47,6 +56,7 @@
  *   - 探测器以**依赖注入**进 spawn-env 的预检链（生产装配在 runtime 调用处，见 runtime.ts）。
  *
  * @since task_1797326082335_28
+ *   （task_1797679788322_16：双口径定案 + 多腿覆盖 + 逐腿 rebuild 指引）
  */
 
 import { spawnSync } from 'child_process';
@@ -594,79 +604,96 @@ export function createNativePreflightProbe(
     }
     if (candidates.length === 0) return { kind: 'ok', reason: '' };
 
-    // —— ③ 解析 runner 实际会用的 node ——
-    const runtime = resolveRunnerNodeRuntime(argv, input.env);
-    if (runtime === null) {
+    // —— ③ 解析 runner 实际会用的全部 node 腿（多腿；只探一条会假放行）——
+    const runtimes = resolveRunnerNodeRuntimes(argv, input.env);
+    if (runtimes.length === 0) {
       return {
         kind: 'unknown',
         reason:
           'native 依赖预检未完成（放行）：判不准这次 spawn 实际会用的 node 运行时 ' +
-          '（mise 调用未钉 node 版本 ⇒ 取决于工作目录里的 .mise.toml，不猜）',
+          '（mise 调用未钉 node 版本 ⇒ 取决于工作目录里的 .mise.toml；PATH 上也没找到 node ⇒ 不猜）',
       };
     }
 
-    // —— ④ 可加载性探测 ——
-    const outcome = probeFiles(runtime, candidates, runNode, cache, remember);
-    for (const result of outcome.results) {
-      if (result.ok) continue;
-      const message = result.message ?? '';
-      if (!isAbiMismatch(message)) continue;
-      const root = roots.find((candidate) => result.file.startsWith(candidate.dir));
-      return {
-        kind: 'blocked',
-        reason: buildBlockedReason({
-          file: result.file,
-          message,
-          runtime,
-          rootDir: root?.dir ?? path.dirname(result.file),
-          nodeVersion: outcome.nodeVersion,
-        }),
-      };
+    // —— ④ 可加载性探测（逐腿；**任一腿**确证 ABI 失配 ⇒ blocked）——
+    const outcome = probeFiles(runtimes, candidates, runNode, cache, remember);
+    for (const leg of outcome.legs) {
+      for (const result of leg.results) {
+        if (result.ok) continue;
+        const message = result.message ?? '';
+        if (!isAbiMismatch(message)) continue;
+        const root = roots.find((candidate) => result.file.startsWith(candidate.dir));
+        return {
+          kind: 'blocked',
+          reason: buildBlockedReason({
+            file: result.file,
+            message,
+            runtime: leg.runtime,
+            rootDir: root?.dir ?? path.dirname(result.file),
+            nodeVersion: leg.nodeVersion,
+            legs: outcome.legs,
+          }),
+        };
+      }
     }
     return { kind: 'ok', reason: '' };
   };
 }
 
-/** 探测结论（带整体信息：runner node 的版本）。 */
-interface ProbeOutcome {
+/** 单条 node 腿的探测结论（该腿各文件的加载结果 + 该腿实测的 node 版本 / ABI）。 */
+interface ProbeLegOutcome {
+  readonly runtime: NativeNodeRuntime;
   readonly results: readonly ProbeFileResult[];
   readonly nodeVersion: string;
+  readonly abi: string;
 }
 
-/** 跑一次（或若干次）node 探测，拿到每个候选文件的加载结论。 */
+/** 探测结论（逐腿；调用方对**任一腿**的失配都要拦）。 */
+interface ProbeOutcome {
+  readonly legs: readonly ProbeLegOutcome[];
+}
+
+/** 跑全部腿的 node 探测，拿到每条腿每个候选文件的加载结论。 */
 function probeFiles(
-  runtime: NativeNodeRuntime,
+  runtimes: readonly NativeNodeRuntime[],
   candidates: readonly string[],
   runNode: NativeNodeRunner,
   cache: Map<string, ProbeFileResult>,
   remember: (key: string, value: ProbeFileResult) => void
 ): ProbeOutcome {
-  const pending: string[] = [];
-  const cached = new Map<string, ProbeFileResult>();
-  for (const file of candidates) {
-    const key = probeCacheKey(runtime, file, fileFingerprint(file));
-    const hit = cache.get(key);
-    if (hit !== undefined) {
-      cached.set(file, hit);
-      continue;
+  const legs = runtimes.map((runtime) => {
+    const pending: string[] = [];
+    const cached = new Map<string, ProbeFileResult>();
+    for (const file of candidates) {
+      const key = probeCacheKey(runtime, file, fileFingerprint(file));
+      const hit = cache.get(key);
+      if (hit !== undefined) {
+        cached.set(file, hit);
+        continue;
+      }
+      pending.push(file);
     }
-    pending.push(file);
-  }
 
-  let nodeVersion = '';
-  if (pending.length > 0) {
-    const outcome = runNodeWithFallback(runtime, pending, runNode);
-    nodeVersion = outcome.nodeVersion;
-    for (const result of outcome.results) {
-      const key = probeCacheKey(runtime, result.file, fileFingerprint(result.file));
-      remember(key, result);
-      cached.set(result.file, result);
+    let nodeVersion = '';
+    let abi = '';
+    if (pending.length > 0) {
+      const outcome = runNodeWithFallback(runtime, pending, runNode);
+      nodeVersion = outcome.nodeVersion;
+      abi = outcome.abi;
+      for (const result of outcome.results) {
+        const key = probeCacheKey(runtime, result.file, fileFingerprint(result.file));
+        remember(key, result);
+        cached.set(result.file, result);
+      }
     }
-  }
-  return {
-    results: candidates.map((file) => cached.get(file) ?? { file, ok: true }),
-    nodeVersion,
-  };
+    return {
+      runtime,
+      results: candidates.map((file) => cached.get(file) ?? { file, ok: true }),
+      nodeVersion,
+      abi,
+    };
+  });
+  return { legs };
 }
 
 /** 跑 node 探测；整体跑不出来（崩了/超时）⇒ 逐个文件再试一次（谁炸了就是谁）。 */
@@ -674,7 +701,11 @@ function runNodeWithFallback(
   runtime: NativeNodeRuntime,
   files: readonly string[],
   runNode: NativeNodeRunner
-): { readonly results: readonly ProbeFileResult[]; readonly nodeVersion: string } {
+): {
+  readonly results: readonly ProbeFileResult[];
+  readonly nodeVersion: string;
+  readonly abi: string;
+} {
   const output = runNode({ runtime, files });
   const payload = parseProbePayload(output.stdout);
   if (payload !== null) {
@@ -682,11 +713,13 @@ function runNodeWithFallback(
     return {
       results: files.map((file) => byFile.get(file) ?? { file, ok: true }),
       nodeVersion: payload.version ?? '',
+      abi: payload.abi ?? '',
     };
   }
   // 整体跑不出来 ⇒ 逐个文件探（谁把进程带崩了就单独判它）。
   const results: ProbeFileResult[] = [];
   let nodeVersion = '';
+  let abi = '';
   for (const file of files) {
     const single = runNode({ runtime, files: [file] });
     const singlePayload = parseProbePayload(single.stdout);
@@ -696,10 +729,11 @@ function runNodeWithFallback(
       continue;
     }
     nodeVersion = singlePayload.version ?? nodeVersion;
+    abi = singlePayload.abi ?? abi;
     const found = singlePayload.results?.find((result) => result.file === file);
     results.push(found ?? { file, ok: true });
   }
-  return { results, nodeVersion };
+  return { results, nodeVersion, abi };
 }
 
 /** 解析探测脚本的输出（找不到标记 / JSON 坏了 ⇒ null）。 */
@@ -736,13 +770,29 @@ export function parseAbiNumbers(message: string): {
   };
 }
 
+/** 从 argv 里认出 mise exec 钉的 node 版本（没钉 / 不是 mise 调用 ⇒ null）。 */
+function misePinnedNodeVersion(argv: readonly string[]): string | null {
+  const first = argv[0];
+  if (first !== 'mise' && first !== 'mise.exe') return null;
+  const separator = argv.indexOf('--');
+  const prefix = separator >= 0 ? argv.slice(0, separator) : argv.slice(0, 3);
+  const spec = prefix[2];
+  if (prefix[1] !== 'exec' && prefix[1] !== 'x') return null;
+  if (typeof spec !== 'string' || !spec.startsWith('node@')) return null;
+  const version = spec.slice('node@'.length);
+  return version.length > 0 ? version : null;
+}
+
 /**
- * 解析这次 spawn 实际会用的 node 运行时。
+ * 解析这次 spawn 实际会用的 node 运行时（**单腿旧口径**，@since task_1797326082335_28）。
  *
  * 口径（**绝不用 shell 默认 node**）：
  *   - 命令行是 `mise exec node@<ver> -- …` ⇒ 用 mise 钉的那个版本（与 cwd 无关 ⇒ 判得准）；
  *   - 命令行是 mise 调用但**没钉版本** ⇒ 判不准（取决于工作目录里的 .mise.toml）⇒ 返回 null；
  *   - 其余 ⇒ 子进程 PATH 上的 node（dsh 通道把 mise global node 顶到 PATH 最前 ⇒ 走这条）。
+ *
+ * @deprecated task_1797679788322_16 起预检走 {@link resolveRunnerNodeRuntimes} 多腿口径
+ *   （同一条命令可能活着两颗 node，只探一条会假放行）；本函数保留旧单腿语义供既有导出面用。
  */
 export function resolveRunnerNodeRuntime(
   argv: readonly string[],
@@ -750,13 +800,8 @@ export function resolveRunnerNodeRuntime(
 ): NativeNodeRuntime | null {
   const first = argv[0];
   if (first === 'mise' || first === 'mise.exe') {
-    const separator = argv.indexOf('--');
-    const prefix = separator >= 0 ? argv.slice(0, separator) : argv.slice(0, 3);
-    const spec = prefix[2];
-    if (prefix[1] !== 'exec' && prefix[1] !== 'x') return null;
-    if (typeof spec !== 'string' || !spec.startsWith('node@')) return null;
-    const version = spec.slice('node@'.length);
-    if (version.length === 0) return null;
+    const version = misePinnedNodeVersion(argv);
+    if (version === null) return null;
     const miseBinary = resolveExecutableInPath('mise', env);
     if (miseBinary === null) return null;
     return { kind: 'mise', version, miseBinary };
@@ -764,6 +809,37 @@ export function resolveRunnerNodeRuntime(
   const nodeBinary = resolveExecutableInPath('node', env);
   if (nodeBinary === null) return null;
   return { kind: 'path', binary: nodeBinary };
+}
+
+/**
+ * 解析这次 spawn 实际会用的**全部** node 运行时腿（task_1797679788322_16 多腿口径）。
+ *
+ * 双口径依据（NODE_OPTIONS=--require hook 实测，2026-12）：
+ *   - **mise exec 钉版腿**：`mise exec node@<ver> -- <命令>` 对紧跟 `--` 的**直接命令名**做
+ *     exec 层解析 ⇒ npx / npm 落在钉版 node 上（ABI = 钉版的）；
+ *   - **子进程 PATH 扫描腿**：CLI 的 bin 腿是 `#!/usr/bin/env node` shebang，沿 spawn env 的
+ *     PATH 逐目录找第一个 `node` ⇒ 本机解析到 openclaw 的 node-v24.22.1（ABI 137），不是钉版。
+ * ⇒ 钉版调用双腿都探（任一腿加载不了原生候选 ⇒ blocked）；mise 调用**没钉版本** ⇒
+ *   钉版腿判不准（取决于 cwd 的 .mise.toml，不猜）⇒ 返回空数组（上层按 unknown 放行 + warning，
+ *   与旧行为逐字一致）；非 mise 调用 ⇒ 只有 PATH 腿（旧行为）。
+ */
+export function resolveRunnerNodeRuntimes(
+  argv: readonly string[],
+  env: Readonly<Record<string, string | undefined>>
+): readonly NativeNodeRuntime[] {
+  const first = argv[0];
+  const runtimes: NativeNodeRuntime[] = [];
+  if (first === 'mise' || first === 'mise.exe') {
+    const pinned = misePinnedNodeVersion(argv);
+    if (pinned === null) return [];
+    const miseBinary = resolveExecutableInPath('mise', env);
+    if (miseBinary === null) return [];
+    runtimes.push({ kind: 'mise', version: pinned, miseBinary });
+  }
+  // 子进程 PATH 腿：npx 装出来的 bin 是 `#!/usr/bin/env node` —— 沿 spawn env 的 PATH 找第一个 node。
+  const nodeBinary = resolveExecutableInPath('node', env);
+  if (nodeBinary !== null) runtimes.push({ kind: 'path', binary: nodeBinary });
+  return runtimes;
 }
 
 /**
@@ -850,6 +926,30 @@ function findPackageRoot(file: string): string | null {
   return null;
 }
 
+/**
+ * 每条腿各自的 rebuild 口径（**各编各的 ABI**）：
+ *   - mise 钉版腿：`mise exec node@X -- npm rebuild`（mise exec 层解析 npm ⇒ 产物 = 钉版 ABI）；
+ *   - PATH 腿：把该 node 所在 bin 目录顶到 PATH 最前 ⇒ npm 解析到同一套 node（产物 = 该腿 ABI）。
+ *     旧指引一律 mise 前缀 ⇒ PATH 腿编出错 ABI（「重编了还崩」的复发根因）。
+ */
+function rebuildCommandForLeg(runtime: NativeNodeRuntime, rootDir: string, target: string): string {
+  if (runtime.kind === 'mise') {
+    return `cd ${rootDir} && mise exec node@${runtime.version} -- npm rebuild ${target}`;
+  }
+  return `cd ${rootDir} && env PATH="${path.dirname(runtime.binary)}:$PATH" npm rebuild ${target}`;
+}
+
+/** 单条腿的展示名（实测版本 / ABI；探针没给出 ⇒ 如实写探不到）。 */
+function describeProbeLeg(leg: ProbeLegOutcome): string {
+  const measured =
+    leg.nodeVersion.length > 0
+      ? `实测 ${leg.nodeVersion}${leg.abi.length > 0 ? ` / NODE_MODULE_VERSION ${leg.abi}` : ''}`
+      : '探针未给出版本';
+  return leg.runtime.kind === 'mise'
+    ? `mise exec node@${leg.runtime.version} 腿（${measured}）`
+    : `PATH node ${leg.runtime.binary} 腿（${measured}）`;
+}
+
 /** 造 blocked reason（**可行动指引**：确切 rebuild 命令 + 目标 node 版本 + 两个 ABI 数字）。 */
 function buildBlockedReason(input: {
   readonly file: string;
@@ -857,6 +957,7 @@ function buildBlockedReason(input: {
   readonly runtime: NativeNodeRuntime;
   readonly rootDir: string;
   readonly nodeVersion: string;
+  readonly legs: readonly ProbeLegOutcome[];
 }): string {
   const moduleName = moduleNameFromPath(input.file);
   const abi = parseAbiNumbers(input.message);
@@ -865,14 +966,26 @@ function buildBlockedReason(input: {
   const targetNode = input.runtime.kind === 'mise' ? `node@${input.runtime.version}` : 'PATH 上的 node';
   const nodeVersion = input.nodeVersion.length > 0 ? input.nodeVersion : targetNode;
   const rebuildTarget = moduleName ?? '该包';
-  return [
+  const lines = [
     `worker native 依赖 ABI 失配：${rebuildTarget} 的原生模块不能被本次运行用的 node 加载 ⇒ ` +
       '已在拉起前拦截（不建工作区、不落产物、不静默重试）。',
     `${EVIDENCE_MARKER}${input.message}`,
     `修复：cd ${input.rootDir} && ${runnerPrefix}npm rebuild ${rebuildTarget}`,
     `口径：目标 node = ${nodeVersion}（${targetNode}，运行时要求 NODE_MODULE_VERSION ${abi.requiredAbi ?? '?'}）；` +
       `该原生模块编于 NODE_MODULE_VERSION ${abi.compiledAbi ?? '?'}；重编后两者应一致。`,
-  ].join('\n');
+  ];
+  if (input.legs.length > 1) {
+    lines.push(
+      `本次 spawn 实际会用到 ${input.legs.length} 颗不同的 node（**每颗都要能加载它**；只重编探到的那颗会立刻复发）：`
+    );
+    for (const leg of input.legs) {
+      const marker = leg.runtime === input.runtime ? '（本次失配的腿）' : '';
+      lines.push(
+        `  · ${describeProbeLeg(leg)}${marker} ⇒ ${rebuildCommandForLeg(leg.runtime, input.rootDir, rebuildTarget)}`
+      );
+    }
+  }
+  return lines.join('\n');
 }
 
 /** 默认的 node 跑法（真实 spawnSync）。 */
