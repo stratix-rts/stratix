@@ -30,8 +30,10 @@ import {
   readNpxCacheEntries,
   resolveRequestedPackageSpec,
   resolveRunnerNodeRuntime,
+  resolveRunnerNodeRuntimes,
   type NativeNodeRunInput,
   type NativeNodeRunOutput,
+  type NativeNodeRuntime,
   type NativePreflightProbe,
   type NativePreflightProbeResult,
 } from '../native-preflight';
@@ -177,6 +179,47 @@ describe('native preflight：runner node 的解析链（绝不用 shell 默认 n
 
   test('PATH 上没有 node ⇒ 判不准 ⇒ null', () => {
     expect(resolveRunnerNodeRuntime(['npx', '-y', 'pkg'], { PATH: '/nonexistent' })).toBeNull();
+  });
+
+  // ---- task_1797679788322_16 多腿口径（探针要覆盖全部候选 node 腿）----
+
+  test('多腿：mise 钉版 + PATH 有 node ⇒ 双腿（钉版腿在前，PATH 腿在后）', () => {
+    const dir = tempRoot('stratix-native-path2-');
+    const nodePath = path.join(dir, 'node');
+    fs.writeFileSync(nodePath, '#!/bin/sh\n');
+    fs.chmodSync(nodePath, 0o755);
+    const misePath = path.join(dir, 'mise');
+    fs.writeFileSync(misePath, '#!/bin/sh\n');
+    fs.chmodSync(misePath, 0o755);
+    const argv = ['mise', 'exec', 'node@26.14.0', '--', 'npx', '-y', '-p', 'pkg', 'bin'];
+    expect(resolveRunnerNodeRuntimes(argv, { PATH: dir })).toEqual([
+      { kind: 'mise', version: '26.14.0', miseBinary: misePath },
+      { kind: 'path', binary: nodePath },
+    ]);
+  });
+
+  test('多腿：非 mise 调用 ⇒ 只有 PATH 腿（dsh / claude-code 通道的单腿口径不变）', () => {
+    const dir = tempRoot('stratix-native-path3-');
+    const nodePath = path.join(dir, 'node');
+    fs.writeFileSync(nodePath, '#!/bin/sh\n');
+    fs.chmodSync(nodePath, 0o755);
+    expect(resolveRunnerNodeRuntimes(['npx', '-y', 'pkg'], { PATH: dir })).toEqual([
+      { kind: 'path', binary: nodePath },
+    ]);
+  });
+
+  test('多腿：mise 调用没钉版本 ⇒ 空数组（钉版腿判不准 ⇒ 上层按 unknown 放行，与旧行为一致）', () => {
+    const argv = ['mise', 'exec', '--', 'npx', '-y', '-p', 'pkg', 'bin'];
+    expect(resolveRunnerNodeRuntimes(argv, { PATH: '/usr/bin' })).toEqual([]);
+  });
+
+  test('多腿：mise 钉版但 mise 不在 PATH ⇒ 空数组（判不准 ⇒ unknown 放行，与旧口径一致）', () => {
+    const argv = ['mise', 'exec', 'node@26.14.0', '--', 'npx', '-y', 'pkg'];
+    expect(resolveRunnerNodeRuntimes(argv, { PATH: '/nonexistent' })).toEqual([]);
+  });
+
+  test('多腿：非 mise 且 PATH 上没 node ⇒ 空数组（unknown 放行）', () => {
+    expect(resolveRunnerNodeRuntimes(['npx', '-y', 'pkg'], { PATH: '/nonexistent' })).toEqual([]);
   });
 });
 
@@ -350,6 +393,214 @@ describe('native preflight：生产探测器（注入假 runNode）', () => {
     expect(result.kind).toBe('unknown');
     if (result.kind !== 'unknown') throw new Error('不是 unknown');
     expect(result.reason).toContain('放行');
+  });
+});
+
+// ============================================================================
+// 多腿覆盖回归（task_1797679788322_16）：同一条 mcode 命令里活着两颗 node
+//   —— mise exec 钉版腿（exec 层解析 npx/npm）+ `#!/usr/bin/env node` shebang 的 PATH 扫描腿。
+//   黑盒 hook 实测（沙箱内复现）：直命令真二进制落钉版（147），shebang 腿沿 PATH 落
+//   openclaw node-v24.22.1（137）⇒ 只探一条腿必然假放行。三连组合（147崩/137拦/147放行再崩）
+//   逐形态钉住；双腿对齐 ⇒ ok（dsh 等单腿对齐通道不受多腿化影响）。
+// ============================================================================
+
+describe('native preflight：多腿覆盖（task_1797679788322_16 三连回归）', () => {
+  /** 造 node 的 ABI 失配原文（compiled = 模块编于，required = 当前 node 要求）。 */
+  function abiMessage(file: string, compiled: number, required: number): string {
+    return (
+      `The module '${file}' was compiled against a different Node.js version using ` +
+      `NODE_MODULE_VERSION ${compiled}. This version of Node.js requires NODE_MODULE_VERSION ${required}.`
+    );
+  }
+
+  /** 探测脚本输出（自定义该腿实测的 node 版本 / ABI —— 两颗腿各报各的）。 */
+  function legPayload(
+    files: readonly string[],
+    results: ReadonlyArray<{ readonly file: string; readonly ok: boolean; readonly message?: string }>,
+    version: string,
+    abi: string
+  ): string {
+    return 'STRATIX_NATIVE_PROBE_JSON:' + JSON.stringify({ version, abi, results });
+  }
+
+  /** 按腿应答的假 runNode：mise 腿 / PATH 腿各给一份 payload（并记录每腿各被探了哪些文件）。 */
+  function twoLegRunner(legs: {
+    readonly mise: (files: readonly string[]) => NativeNodeRunOutput;
+    readonly path: (files: readonly string[]) => NativeNodeRunOutput;
+  }): {
+    readonly run: (input: NativeNodeRunInput) => NativeNodeRunOutput;
+    readonly seenMise: string[][];
+    readonly seenPath: string[][];
+  } {
+    const seenMise: string[][] = [];
+    const seenPath: string[][] = [];
+    return {
+      seenMise,
+      seenPath,
+      run: (input) => {
+        if (input.runtime.kind === 'mise') {
+          seenMise.push([...input.files]);
+          return legs.mise(input.files);
+        }
+        seenPath.push([...input.files]);
+        return legs.path(input.files);
+      },
+    };
+  }
+
+  test('三连①（147 崩形态）：模块编于 137、双腿实测都 147 ⇒ blocked，双腿指引各按各的口径重编到 147', () => {
+    const { cacheDir, nativeFile } = fakeNpxCache('@minimax-ai/code@0.8.3');
+    const message = abiMessage(nativeFile, 137, 147);
+    const pathDir = tempRoot('stratix-native-leg-a-');
+    fs.writeFileSync(path.join(pathDir, 'node'), '#!/bin/sh\n');
+    fs.chmodSync(path.join(pathDir, 'node'), 0o755);
+    const runner = twoLegRunner({
+      mise: (files) => ({
+        stdout: legPayload(files, files.map((file) => ({ file, ok: false, message })), 'v26.14.0', '147'),
+        stderr: '',
+        status: 1,
+      }),
+      path: (files) => ({
+        stdout: legPayload(files, files.map((file) => ({ file, ok: false, message })), 'v26.14.0', '147'),
+        stderr: '',
+        status: 1,
+      }),
+    });
+    const probe = createNativePreflightProbe({ runNode: runner.run, npmCacheDir: cacheDir });
+
+    const result = probe({
+      command: {
+        binary: 'mise',
+        args: ['exec', 'node@26.14.0', '--', 'npx', '-y', '-p', '@minimax-ai/code@0.8.3', 'mcode', 'exec', 'hi'],
+      },
+      env: { PATH: `${pathDir}:/usr/bin` },
+    });
+
+    expect(result.kind).toBe('blocked');
+    if (result.kind !== 'blocked') throw new Error('不是 blocked');
+    expect(runner.seenMise.length).toBeGreaterThan(0);
+    expect(runner.seenPath.length).toBeGreaterThan(0);
+    // 多腿指引：两颗 node 都列出来，各按各的 rebuild 口径。
+    expect(result.reason).toContain('2 颗不同的 node');
+    expect(result.reason).toContain('mise exec node@26.14.0 -- npm rebuild better-sqlite3');
+    expect(result.reason).toContain(`env PATH="${pathDir}:$PATH" npm rebuild better-sqlite3`);
+    // 两个 ABI 数字 + 每腿实测版本都在指引里。
+    expect(result.reason).toContain('NODE_MODULE_VERSION 137');
+    expect(result.reason).toContain('NODE_MODULE_VERSION 147');
+    expect(result.reason).toContain('v26.14.0');
+  });
+
+  test('三连②（137 拦形态）：模块编于 137、mise 腿 147 / PATH 腿 137 ⇒ mise 腿失配 ⇒ blocked（旧单腿探 PATH 腿会假放行）', () => {
+    const { cacheDir, nativeFile } = fakeNpxCache('@minimax-ai/code@0.8.3');
+    const message = abiMessage(nativeFile, 137, 147);
+    const pathDir = tempRoot('stratix-native-leg-b-');
+    const nodeBinary = path.join(pathDir, 'node');
+    fs.writeFileSync(nodeBinary, '#!/bin/sh\n');
+    fs.chmodSync(nodeBinary, 0o755);
+    const runner = twoLegRunner({
+      // mise 腿（147）：加载 137 的模块 ⇒ 失配。
+      mise: (files) => ({
+        stdout: legPayload(files, files.map((file) => ({ file, ok: false, message })), 'v26.14.0', '147'),
+        stderr: '',
+        status: 1,
+      }),
+      // PATH 腿（137）：模块就是编于 137 ⇒ 这条腿加载得了。
+      path: (files) => ({
+        stdout: legPayload(files, files.map((file) => ({ file, ok: true })), 'v24.22.1', '137'),
+        stderr: '',
+        status: 0,
+      }),
+    });
+    const probe = createNativePreflightProbe({ runNode: runner.run, npmCacheDir: cacheDir });
+
+    const result = probe({
+      command: {
+        binary: 'mise',
+        args: ['exec', 'node@26.14.0', '--', 'npx', '-y', '-p', '@minimax-ai/code@0.8.3', 'mcode', 'exec', 'hi'],
+      },
+      env: { PATH: `${pathDir}:/usr/bin` },
+    });
+
+    expect(result.kind).toBe('blocked');
+    if (result.kind !== 'blocked') throw new Error('不是 blocked');
+    // 失配腿标出来（mise 腿）；PATH 腿实测 137 也逐腿写全。
+    expect(result.reason).toContain(
+      'mise exec node@26.14.0 腿（实测 v26.14.0 / NODE_MODULE_VERSION 147）（本次失配的腿）'
+    );
+    expect(result.reason).toContain(`PATH node ${nodeBinary} 腿（实测 v24.22.1 / NODE_MODULE_VERSION 137）`);
+    expect(result.reason).toContain('mise exec node@26.14.0 -- npm rebuild better-sqlite3');
+  });
+
+  test('三连③（147 放行再崩形态）：模块编于 147、mise 腿 147 / PATH 腿 137 ⇒ PATH 腿失配 ⇒ blocked（R2 类假放行现被拦）', () => {
+    const { cacheDir, nativeFile } = fakeNpxCache('@minimax-ai/code@0.8.3');
+    const message = abiMessage(nativeFile, 147, 137);
+    const pathDir = tempRoot('stratix-native-leg-c-');
+    const nodeBinary = path.join(pathDir, 'node');
+    fs.writeFileSync(nodeBinary, '#!/bin/sh\n');
+    fs.chmodSync(nodeBinary, 0o755);
+    const runner = twoLegRunner({
+      // mise 腿（147）：模块编于 147 ⇒ 这条腿加载得了（R2 探针只看这条 ⇒ 假放行）。
+      mise: (files) => ({
+        stdout: legPayload(files, files.map((file) => ({ file, ok: true })), 'v26.14.0', '147'),
+        stderr: '',
+        status: 0,
+      }),
+      // PATH 腿（137）：加载 147 的模块 ⇒ 失配（真机 147 崩的正是这条腿）。
+      path: (files) => ({
+        stdout: legPayload(files, files.map((file) => ({ file, ok: false, message })), 'v24.22.1', '137'),
+        stderr: '',
+        status: 1,
+      }),
+    });
+    const probe = createNativePreflightProbe({ runNode: runner.run, npmCacheDir: cacheDir });
+
+    const result = probe({
+      command: {
+        binary: 'mise',
+        args: ['exec', 'node@26.14.0', '--', 'npx', '-y', '-p', '@minimax-ai/code@0.8.3', 'mcode', 'exec', 'hi'],
+      },
+      env: { PATH: `${pathDir}:/usr/bin` },
+    });
+
+    expect(result.kind).toBe('blocked');
+    if (result.kind !== 'blocked') throw new Error('不是 blocked');
+    // 失配的是 PATH 腿 ⇒ 指引按 PATH 腿口径给（顶 PATH 重编到 137），不再一律 mise 前缀。
+    expect(result.reason).toContain(
+      `PATH node ${nodeBinary} 腿（实测 v24.22.1 / NODE_MODULE_VERSION 137）（本次失配的腿）`
+    );
+    expect(result.reason).toContain(`env PATH="${pathDir}:$PATH" npm rebuild better-sqlite3`);
+  });
+
+  test('双腿都对齐（模块编于 137、双腿实测都 137）⇒ ok 零注入（dsh 等对齐通道不受多腿化影响）', () => {
+    const { cacheDir } = fakeNpxCache('@minimax-ai/code@0.8.3');
+    const pathDir = tempRoot('stratix-native-leg-d-');
+    fs.writeFileSync(path.join(pathDir, 'node'), '#!/bin/sh\n');
+    fs.chmodSync(path.join(pathDir, 'node'), 0o755);
+    const runner = twoLegRunner({
+      mise: (files) => ({
+        stdout: legPayload(files, files.map((file) => ({ file, ok: true })), 'v24.22.1', '137'),
+        stderr: '',
+        status: 0,
+      }),
+      path: (files) => ({
+        stdout: legPayload(files, files.map((file) => ({ file, ok: true })), 'v24.22.1', '137'),
+        stderr: '',
+        status: 0,
+      }),
+    });
+    const probe = createNativePreflightProbe({ runNode: runner.run, npmCacheDir: cacheDir });
+
+    const result = probe({
+      command: {
+        binary: 'mise',
+        args: ['exec', 'node@26.14.0', '--', 'npx', '-y', '-p', '@minimax-ai/code@0.8.3', 'mcode', 'exec', 'hi'],
+      },
+      env: { PATH: `${pathDir}:/usr/bin` },
+    });
+
+    expect(result).toEqual({ kind: 'ok', reason: '' });
+    expect(runner.seenMise.length).toBeGreaterThan(0);
+    expect(runner.seenPath.length).toBeGreaterThan(0);
   });
 });
 
