@@ -598,3 +598,150 @@ fail closed）、`src/app/__tests__/persistence/mission-settlement-ledger-node.t
 （组合根接线：端口登记 / seed 回填是工厂职责 / 不注入端口行为不变）、
 `src/stratix-gateway/service/__tests__/task-execution-settlement-wiring.test.ts`
 （R2 生产接线守卫：组合根缺省即节点实现 + 落盘产物在位 / seed 回填 + 重启幂等 / 显式注入优先）。
+
+## 运行态失联必达（结构化失联事件契约 · A1/A2/A3）
+
+> 收口单：task_1797649836465_30（mission_1797645371664_30 · 子任务 `docs-regression`）。
+> 本节把「运行态失联必达」①②③三单的**交付行为**写成治理口径。
+> **本节零业务代码改动** —— 判据、阈值、字段仍以代码为单一事实源（下方每条都给出落点文件），
+> 本节只负责「口径写在哪、边界在哪、谁与谁不重复」。
+
+### 失联（lost contact）的口径
+
+**失联**：子 agent 任务处于 `running` 相位，但**派发方已无法从任何信号面确认它还活着**。
+可观测的坐实现场只有三类 —— 非活动超时（`timeout`）、连续多个巡检拍无进展（`stalled`）、
+task_run 会话已断 / 已关（`session_vanished`）。
+
+**探测器只观测 + 通知，不处置**：任务相位（`running → failed`）归执行环 / 传输层看门狗
+（空闲判死已有 `idle_timeout` 分类码）。失联面只回答一件事：**派发方知道它的子 agent 失联了没有**。
+
+### 结构化失联事件契约
+
+落点：`src/stratix-gateway/service/probe-dispatch.ts`（`LostContactKind` / `LostContactEvent`）。
+
+**类型枚举**（事件 `type` 字段的取值域，逐一对应三类判据）：
+
+| type | 判据 | 成立条件 | 边界 |
+|---|---|---|---|
+| `session_vanished` | 判据③ | 任务仍 `running`，其 task_run 会话 `status ∈ {interrupted, closed}` | 会话**缺失**（还在建）**不判**本类；当场坐实，不等静默计数 |
+| `timeout` | 判据① | `detected_at - last_activity_at ≥ 阈值` | 阈值取「任务自带 `idleTimeoutMs ?? timeoutMs` → 配置面 → 缺省常量」 |
+| `stalled` | 判据② | 连续 `stalledSweeps` 拍观测值无推进 | 推进 ⇒ 计数清零；与①的「单次跨阈值」不是一回事（静默一拍可能只是巡检周期比活动间隔长） |
+
+**字段定义**：
+
+| 字段 | 类型 | 口径 |
+|---|---|---|
+| `task_id` | `string` | 任务号（`CharacterTask.id` 原样） |
+| `type` | `LostContactKind` | 失联类型（上表三值） |
+| `last_activity_at` | `number \| null` | 最后活动时刻（epoch ms）。来源优先级：**活动埋点 → 会话 `lastEventAt` → 任务 `startedAt` → null** |
+| `detected_at` | `number` | 探测到失联的时刻（本拍巡检的时钟读数） |
+| `detail` | `string` | 一句话判据回放（人话） |
+| `character_id` | `string?` | 承接角色（任务上必有，原样带过） |
+| `session_id` / `session_status` | `string?` | **仅判据③带会话现场**，其余场景省键（缺省不编造） |
+
+**三条纪律**（写进口径，钉在源码注释与用例里）：
+
+1. **首拍只登记观测基线，不判定**（含 `session_vanished`）—— 开机先看清世界再说话，第二拍起才出事件；
+2. **同任务同型，进程生命周期内只直投一次**（防刷屏）；任务离开 `running` ⇒ 观测台账清行；
+3. **直投语义**：进程内**同步直调**派发方 sink，**不走事件总线 / `pushNotice` / 任何排队面**
+   （集成用例的排他断言：`store.getState().notices` 零新增）。
+
+**投递失败面**：同拍内指数退避重试（`base × 2^(n-1)`，尝试次数可配）→ 超限落**死信台账**
+（append-only jsonl，滚动保尾；行形状 `{ dead_lettered_at, attempts, error, event }` ——
+**失败不清洗**：事件本体原样进 `event` 键，谁投失败过台账里永远查得到）。
+未配落盘目录时只进日志口（如实喊一声，**不假装有台账**）。
+
+### 阈值缺省值与配置入口
+
+落点：`src/stratix-gateway/service/probe-dispatch-config.ts`
+（`resolveLostContactProbeConfig({ config, env, logger })`）。
+优先级 **显式入参 > 环境变量 > 缺省**；非法 env 值 = **没配置**（不猜）+ 逐条告警；
+**全空 ⇒ 返回 `undefined` ⇒ boot 不起探测器（缺省零变化，行为与现状逐字一致）**。
+
+| env key | 缺省常量 | 缺省值 |
+|---|---|---|
+| `STRATIX_PROBE_ENABLED` | —（不配 = 随其它键） | `1/true/yes/on` 开；`0/false/no/off` 关；其它**不猜** |
+| `STRATIX_PROBE_SWEEP_INTERVAL_MS` | `PROBE_SWEEP_INTERVAL_DEFAULT_MS` | `60_000`（min 1，allowZero） |
+| `STRATIX_PROBE_INACTIVITY_TIMEOUT_MS` | `PROBE_INACTIVITY_TIMEOUT_DEFAULT_MS` | `600_000`（锚 `DEFAULT_TASK_TIMEOUT_MS` 缺省任务超时口径） |
+| `STRATIX_PROBE_STALLED_SWEEPS` | `PROBE_STALLED_SWEEPS_DEFAULT` | `3`（连续 3 拍无推进才报） |
+| `STRATIX_PROBE_DELIVER_MAX_ATTEMPTS` | `PROBE_DELIVER_MAX_ATTEMPTS_DEFAULT` | `3`（首次 + 至多 2 次重试） |
+| `STRATIX_PROBE_DELIVER_BACKOFF_BASE_MS` | `PROBE_DELIVER_BACKOFF_BASE_MS_DEFAULT` | `1_000` |
+| `STRATIX_PROBE_DEAD_LETTER_MAX_LINES` | `PROBE_DEAD_LETTER_MAX_LINES_DEFAULT` | `500` |
+
+另有两个**非 env** 常量：`PROBE_DEAD_LETTER_FILE_DEFAULT` = `probe-dispatch-dead-letters.jsonl`；
+`PROBE_ACTIVITY_LEDGER_MAX_ENTRIES` = `512`（进程内活动台账上限）。
+数值口径严格十进制整数，越界 / 非法 = `undefined` 不猜（**不散落魔法数** —— 缺省值必须以
+「有文档注释的配置面常量」落地）。
+
+**接线**：`src/stratix-gateway/index.ts` 用 `resolveLostContactProbeConfig({ config, env: process.env, logger })`
+产出配置，经 `GatewayServiceOptions.lostContactProbe` 传给 `src/stratix-gateway/service/boot.ts`；
+boot 侧「给了配置且给了 `dataDir`」才起探测器（死信台账要落 `<dataDir>/`；没有落盘面 = 够不着「必达」的台账兜底）。
+
+### A1 / A2 / A3 三条验收措辞
+
+**A1 —— 失联必达**（① probe-dispatch）：三类失联场景**各至少一例**可判别的事件产出；
+事件**直投必达**（同步可达、不经排队面）；阈值缺省值必须落在**有文档注释的配置面常量**上，
+且**缺省零变化**（不配置 ⇒ 不起探测器 ⇒ 行为与现状逐字一致）。
+
+**A2 —— 终态保真**（② board-fidelity）：**库里已是终态、core 还停在活态 ⇒ 取库里的终态**
+（终态单向：终态不可迁出，反向「core 终态 + 库里活态」不在此裁决范围，仍按 core 相位优先）；
+**相位只由权威 `status` 决定**，残留活动（孤儿 shell）**只进附注，永不改写相位**；
+收不掉的孤儿**显式标注「非任务活动」**，**绝不写「已回收」**。
+
+**A3 —— 查证清单**（③ report-checklist）：「无运行中任务」这句话**必须是机器查证过的结论** ——
+缺任一查证清单（agent list 快照 / 子进程枚举）⇒ **拒绝产出汇报**（类型上就没有正文，
+不是靠自觉）；查出了进程还报「无」⇒ 结论改为 `running_detected`。
+「查不了 ≠ 没有」：枚举工具不可用（`(pgrep unavailable)`）算**缺清单**。
+
+### 与启动对账（`reconciled_after_restart`）的关系：启动对账不重做，运行态缺口由本波补齐
+
+| 面 | 触发时机 | 判据 | 失败分类码 |
+|---|---|---|---|
+| **启动对账**（既有，§9.6 谱系 · mission_1797149277367_32 / 合并 45df48a9） | 进程**开机** | 只认 `running` / `queued` 两类孤儿：`running` 行证据齐全（session + 工作区 + `restartResume` 标记且在续接窗内）转 `queued` 交给既有泵续接，任一缺失落 `failed`；`queued` 行按「角色没了 / 副本没了 / `restartResume` 超窗或不一致」三分流 | `reconciled_after_restart`（人话前缀「重启对账判死」+ 对账时刻 + 逐条死因） |
+| **运行态失联探测**（本波 ①） | 进程**在跑**期间，周期巡检 | `timeout` / `stalled` / `session_vanished` 三判据 | **不改相位**（只通知）；处置归执行环 / 传输层看门狗 |
+
+**两条面不重复判、也不互相改写**：启动对账管「进程已经换过一代」的行；失联探测管「当前这一代还活着
+但已经没声了」的任务。交集处（会话已断 ⇒ 任务被判死落 `reconciled_after_restart`）**归启动对账那一侧**。
+
+**启动对账不重做**：`reconcileOrphanedTasks` / `restartResumeEvidenceGaps`
+（`src/app/services/persistence/instance-loader-node.ts`）、`reconcile-death-channel.ts`、
+`RESTART_RECONCILED_FAILURE_CODE`（`packages/task-engine/src/result.ts`）**一字未改**；
+本波只补「进程不换代的运行态」那一段缺口。
+
+**§9.6 的位置说明（如实记录）**：§9.6「启动对账分流」那一行（2026-12-13，`docs(governance): §9.6 补启动对账分流行文`，
+commit `4da4dc54`）随本文件之后的**整体重写**（commit `d1842de5` —— 本文件改为「编组任务治理（收尾口径）」）
+而**不再保留在正文里**：现行版本没有 §9.x 编号小节，全文按主题分节。
+本节按**代码事实**复述其语义（不臆造、不凭记忆补写），并把它与本波运行态口径接上；
+**没有借这次补写的机会改动启动对账的判据或分类码**。
+
+### ①②③ 交付对账
+
+| 波次 | 内容 | 报告 | 关键用例 | master 合并 commit |
+|---|---|---|---|---|
+| ① probe | 失联探测与显式事件直投 | `reports/weak-model/task_1797645439789_15.md` | `src/stratix-gateway/service/__tests__/probe-dispatch.test.ts`（21 例） | `3fa97423` |
+| ② board-fidelity（R2） | 看板 / agent list 终态保真 + 孤儿 shell 台账与回收 | `reports/weak-model/task_1797648174101_24.md` | `src/app/__tests__/task-shell-ledger.test.ts` + `src/app/__tests__/task-envelope-phase-fidelity.test.ts` + `src/hud/__tests__/task-status-line.test.ts`（合计 25 例） | `535bdc6d` |
+| ③ report-checklist | 无任务汇报强制查证清单 | `reports/weak-model/task_1797645452082_19.md` | `src/core/needs-you/__tests__/report-checklist.test.ts`（15 例） | `eff16a3b` |
+
+**② 的链路（R1 作废 → R2 重落地，如实记）**：R1 = mission_1797645371664_28 / task_1797645446676_17 ——
+交付完整、验证 exit 0，但**报告写在 `reports/board-fidelity/`**（合同只许 `reports/weak-model/`）
+⇒ **写域违规，整单作废**（该 commit `6bc41722` 不在 master 血统上）。
+R2 = mission_1797648141956_39 / task_1797648174101_24，按合同推荐路径 `git cherry-pick 6bc41722`
+把上轮实现重落地，只做两处改动（报告 `git mv` 到合规路径 + 补一条「真实孤儿 → 台账 → 状态行」端到端断言链），
+合并 commit `535bdc6d`（内含 `d165847b`）。⇒ **② 的行为以 `535bdc6d` 为准**。
+
+**计数差异（如实记）**：③ 的合并 commit 标题写「report-checklist 22 例」，
+而③交付报告 §4.1 的机器输出是 **`Tests: 15 passed, 15 total`** ⇒ 以机器输出 15 为准。
+
+### 遗留接线点（如实记，不粉饰「已补齐」）
+
+本波补的是**机制与口径**，三单各自的**生产接线仍有缺口**（读口事实，非推测）：
+
+| 缺口 | 现状 | 落点 |
+|---|---|---|
+| ① 活动埋点口 | `createProbeActivityFeed()` 在 `boot.ts` 创建，但**未传进 `createLostContactProbe` 的 deps** ⇒ `timeout` / `stalled` 实际退化为「会话 `lastEventAt` → `startedAt`」口径 | `src/stratix-gateway/service/boot.ts`（装配处） |
+| ① 执行环埋点 | `activityFeed.mark()` **全仓无调用点**（输出活动事件在 WorldEvent union 里不存在） | 执行环 / 传输层（总线改动权限面） |
+| ② 台账登记 / 结算 / 巡检 | `taskShellLedger.track()` / `settle()` / `createOrphanShellRoutine()` **生产无调用点**（只有 `annotationFor` 被 `task-result-node.ts` 用上）⇒ 孤儿 shell 的登记与回收例程**当前不跑** | 组合根 / transport 侧 |
+| ③ 查证清单调用方 | `buildNoRunningTasksReport` / `parseReportChecklist` / `buildReportChecklistCommand` **全仓无生产调用点**（生成层契约已在，产出路径未接） | service 侧装配面 |
+
+⇒ **口径层结论**：机制面三条验收措辞（A1/A2/A3）已成立并有用例钉住；
+**「运行态失联必达」在生产链路上是否真的必达，取决于上表四个接线点是否补上** —— 本节不把它们记成已完成。
