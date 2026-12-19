@@ -1,0 +1,26 @@
+{
+  "name": "@stratix/service",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Stratix server internal dev package: build output of server-owned src, consumed by Stratix World as a devDependency (STRATIX_REMOTE!=1 local fallback). Not for public release.",
+  "main": "dist/stratix-gateway/index.js",
+  "exports": {
+    ".": "./dist/stratix-gateway/index.js",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "stratix-service": "bin/stratix-service.js"
+  },
+  "files": [
+    "dist",
+    "packages",
+    "bin",
+    "pack-manifest.json",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=23.11.0 <24",
+    "npm": ">=10.9.0 <11"
+  },
+  "dependencies": {}
+}
