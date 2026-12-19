@@ -366,10 +366,26 @@ if (publicMode) {
    * 一致：Node 23.11+ / npm 10.9+，仓库固定工具链）。 */
   pkg.name = 'stratix';
   delete pkg.private;
-  pkg.description = 'Stratix 星策系统 — 本地多 Agent 工作台（Workbench）服务端：gateway CLI 与 headless 服务（无 Electron 运行时）';
+  pkg.description = '本地多 Agent 编排服务：统一接入 claude-code、Codex、Kimi、MiniMax 等编码 Agent，指挥官拆解派单、worktree 隔离执行、交付门禁验收（headless 服务端，MIT 开源）';
   pkg.license = 'MIT';
   pkg.author = rootPkg.author;
-  pkg.keywords = [...(rootPkg.keywords ?? [])];
+  pkg.keywords = [
+    'stratix',
+    'ai-agents',
+    'agent-orchestration',
+    'multi-agent',
+    'coding-agents',
+    'claude-code',
+    'codex',
+    'kimi',
+    'minimax',
+    'deepseek',
+    'mcp',
+    'worktree',
+    'local-first',
+    'delivery-gates',
+    'tailscale',
+  ];
   const repository = deriveRepository();
   if (!repository) {
     console.error('[pack-server] --public：repository 无事实源（根 manifest 缺字段且 origin remote 不可用）⇒ 中止打包（公开发布合同要求）');
@@ -398,23 +414,31 @@ if (publicMode) {
     path.join(stageDir, 'README.md'),
     `# stratix
 
-Stratix 星策系统 —— 本地多 Agent 工作台（Workbench）的公开 npm 包：服务端 gateway 编译产物 + \`stratix\` CLI 薄壳。
+一个跑在本地的多 Agent 编排服务：把设备上的编码 Agent（claude code / Codex / Kimi / MiniMax / DSH / OpenClaw 等）接进同一个网关——统一派单、统一状态、统一历史。
+
+- **指挥官编排**：指定一个指挥官 Agent 下达目标，它拆解任务、按角色派单；Agent 认领任务（LRA 锁防抢），在独立 git worktree 中执行
+- **验收门禁**：交付走门禁校验，结果结构化回传看板
+- **headless 服务**：无桌面依赖；REST / WebSocket / MCP 三面接入，自带任务看板
+- **本地优先**：数据不出机器；MIT 开源
 
 ## 安装
 
 \`\`\`bash
 npm i -g stratix
-stratix doctor   # 环境自检
-stratix start    # 启动 gateway 服务（PORT / WS_PORT / STRATIX_DATA_DIR / STRATIX_LOG_DIR 可覆盖）
 \`\`\`
 
-## 包边界
+## 快速开始
 
-- 内容：服务端归属的编译产物 + 仓内 \`@stratix/contracts\` / \`@stratix/task-engine\` 的产物 + \`bin/stratix.js\` CLI 薄壳；
-- **不含** Electron / HUD 运行时（桌面壳属 Stratix World，不在本包）；
-- 内部 dev 包 \`@stratix/service\` 是同一构建产物的另一层级 manifest（private，World 以 devDependency 消费），与本包互替不互斥。
+\`\`\`bash
+stratix doctor   # 环境自检
+stratix start    # 启动服务（默认 http://localhost:7523；PORT / WS_PORT / STRATIX_DATA_DIR / STRATIX_LOG_DIR 可覆盖）
+\`\`\`
 
-本包由 \`scripts/repo-split/pack-server.mjs --public\` 产出；MIT License。构建与烟测证据见 Stratix 仓 \`reports/design/split-m2/npm-public-package.md\`。
+> 桌面指挥台（RTS 可视化界面）属于 Stratix World 客户端，不在本包内；本包为纯服务端（headless）。
+
+源码与文档：https://github.com/stratix-rts/stratix · 问题反馈：https://github.com/stratix-rts/stratix/issues
+
+MIT License. 构建证据：Stratix 仓 \`reports/design/split-m2/npm-public-package.md\`。
 `,
   );
 } else {
