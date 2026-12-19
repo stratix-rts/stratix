@@ -6,11 +6,17 @@
 import type { TaskWorkspaceSpec } from '../../core/types';
 
 import type { TaskDeliveryAudit, TaskDeliveryReview } from './task-delivery';
+import type { BaseStaleEvidence } from './task-delivery-base-stale';
 import type { TaskExecutionEnvironment } from './task-execution-environment';
 
 export type TaskDeliveryAuditRecord = TaskDeliveryAudit & {
   /** 本次执行实际透传给 CLI 的参考图清单；老审计缺省 = 字段落地前记录。 */
   readonly referenceFiles?: readonly string[];
+  /**
+   * 基线漂移复核证据（@since task_1797688376238_38）：复核确实发生过才有；
+   * 没发生过 ⇒ 键不存在（形状不变纪律，空则不写）。
+   */
+  readonly baseStale?: BaseStaleEvidence;
 };
 
 export type TaskWorkspaceDeliveryReview = Omit<TaskDeliveryReview, 'audit'> & {

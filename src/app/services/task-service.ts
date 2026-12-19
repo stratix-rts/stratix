@@ -411,6 +411,7 @@ import {
   type TaskContinuationStore,
 } from './task-continuation-store';
 import { taskDeliveryFailureText } from './task-delivery';
+import { baseStaleNotice } from './task-delivery-base-stale';
 import {
   planDeliveryRedelivery,
   TASK_DELIVERY_GIVE_UP_STEP_LABEL,
@@ -6183,7 +6184,21 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       return null;
     }
     if (review?.status === 'failed') {
-      await failTaskWithRescue(task, taskDeliveryFailureText(review), cwd, lease, undefined, undefined, review);
+      // 基线漂移已排除（@since task_1797688376238_38）：并基线复跑仍红 ⇒ 维持 failed，
+      //   但失败原因要**能区分**这一类 —— 「不是基线漂移的锅」与「就是基线漂移的锅」
+      //   派生的返修方向完全不同（前者查本单改动，后者查并基线）。
+      //   前缀「交付验证失败：」仍在串首 ⇒ 失败分类码仍是 verification_failed（词表不动）。
+      const staleNote = baseStaleNotice(review.audit.baseStale);
+      const failureText = taskDeliveryFailureText(review);
+      await failTaskWithRescue(
+        task,
+        staleNote ? `${failureText}；${staleNote}` : failureText,
+        cwd,
+        lease,
+        undefined,
+        undefined,
+        review,
+      );
       return null;
     }
     if (review && review.audit.changes.length === 0 && task.workspace?.delivery?.allowEmptyDelivery !== true) {
@@ -6206,7 +6221,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     //   （真机事故：mission_1797528823832_9 / mission_1797528701889_5，2026-12-18 01:47 / 01:58：
     //   台账里的证据 headCommit = 基点 11c5aba4（已在 origin/master），真交付 commit 000f987a /
     //   d2fc305e 当时都还没并回 master ⇒ 判「在血统上」⇒ 静默）。
-    const settled = await settleTaskWorkspace(task, lease, 'completed', output);
+    // 基线漂移复核通过（@since task_1797688376238_38）：任务**不判 failed**，
+    //   但分类码要**看得见** —— 记进任务回执（审计里另有一份证据），
+    //   父会话复核时一眼知道这单是被「并基线复跑」救回来的，而不是「本来就没事」。
+    const staleNotice = baseStaleNotice(review?.audit.baseStale);
+    const settled = await settleTaskWorkspace(
+      task,
+      lease,
+      'completed',
+      staleNotice ? appendTaskArtifactNotice(output, staleNotice) : output,
+    );
     recordDeliveryEvidence(task, review, settled.settlement);
     if (review && (
       !settled.settlement || settled.settlement.error || !settled.settlement.artifactDirectory ||

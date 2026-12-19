@@ -1,0 +1,413 @@
+/**
+ * 文件职责：**交付门禁「基线漂移复核」的 Node 实现**（@since task_1797688376238_38 ·
+ *   事故 task_1797678972802_5 / mission_1797670114688_1）—— 建临时 worktree、并基线、
+ *   把验收命令再真跑一遍。
+ *
+ * 契约面（分类码 / 证据形状 / 人话一行）在 `./task-delivery-base-stale.ts`（纯、零 import）；
+ * 本文件只放**要跑 git、建目录、拉子进程**的那部分 —— 只有交付门禁（G2）那条链引它，
+ * 客户端入口的静态 import 图里看不见本文件（`client-import-graph.test.ts` 钉着）。
+ *
+ * 复核工作区怎么建（临时 worktree，在系统临时目录下）：
+ *   ① `git worktree add --detach <tmp>/merged <交付头>`（交付头 = 交付树 HEAD）；
+ *   ② 把交付工作区**未提交**的现场搬过去（tracked 走 patch、untracked 走复制）——
+ *      不搬就不是同一个现场，复跑结论不可比；
+ *   ③ `git merge <集成分支头>`（并基线）；
+ *   ④ 在并基线后的树上重跑验收命令（合同命令 + 类型耦合扫）。
+ *
+ * 边界（明确承认，不装懂）：
+ *   - 只认 `origin/master` 与 `master` 两条集成分支引用；都没有 ⇒ 不复核；
+ *   - 登记基点必须**在**集成分支血统上（`merge-base --is-ancestor`）——
+ *     基点被 rebase 掉 / master 被强推过的形态判不了，不复核；
+ *   - 复核**只重跑验证命令**，不重跑写范围审计（并基线后的差量含集成分支自己的历史增量，
+ *     拿它判越界必误伤）⇒ 写范围判定仍在交付工作区里按原口径做；
+ *   - 内置空白检查（`git diff --check base..HEAD`）**不参与**复核（它只看本单自己的差量，
+ *     与基线漂移无关；并基线后重跑反而会把集成分支自己的提交算进来）。
+ */
+
+import { execFile } from 'child_process';
+import { promises as fs } from 'fs';
+import os from 'os';
+import path from 'path';
+
+import {
+  BASE_STALE_EXCLUDED_CODE,
+  BASE_STALE_RESOLVED_CODE,
+  BASE_STALE_UNAVAILABLE_CODE,
+  type BaseStaleEvidence,
+  type BaseStaleRecheckCommand,
+} from './task-delivery-base-stale';
+import { ensureStratixLinkFamily } from './task-workspace-stratix-links-node';
+
+/** 集成分支候选引用（按「已发布血统优先、就新者胜」的次序判定）。 */
+const INTEGRATION_REFS: readonly string[] = ['refs/remotes/origin/master', 'refs/heads/master'];
+
+/** 单次 git 调用超时（20s）—— 与工作区生命周期探针同量级。 */
+const GIT_TIMEOUT_MS = 20_000;
+/** git 调用输出上限（16MB）。 */
+const GIT_MAX_BUFFER = 16 * 1024 * 1024;
+/** 并基线的超时（120s）—— 冲突或大仓时不该把复核拖死。 */
+const MERGE_TIMEOUT_MS = 120_000;
+/** 漂移提交清单上限（留痕用；超了截断，结论不变）。 */
+export const MAX_DRIFT_COMMITS = 200;
+/** 搬现场时允许复制的未跟踪文件数上限。 */
+const MAX_UNTRACKED_FILES = 500;
+/** 搬现场时允许复制的未跟踪文件总字节上限。 */
+const MAX_UNTRACKED_BYTES = 32 * 1024 * 1024;
+
+/** 一条复核命令的执行结果（只取门禁判定要用的三项）。 */
+export interface BaseStaleCommandOutcome {
+  readonly exitCode: number;
+  readonly timedOut: boolean;
+  readonly durationMs: number;
+}
+
+/** 复核命令的执行器（由交付门禁注入 —— 同一份命令执行口径，不复制第二份）。 */
+export type BaseStaleCommandRunner = (
+  command: string,
+  cwd: string,
+  env: Record<string, string>,
+  timeoutMs: number,
+  maxBuffer: number,
+  maxOutputChars: number,
+) => Promise<BaseStaleCommandOutcome>;
+
+/** 复核的入参（由交付门禁注入）。 */
+export interface BaseStaleRecheckInput {
+  /** 交付工作区目录（门禁的 cwd）。 */
+  readonly cwd: string;
+  /** 本单登记基点。 */
+  readonly baseCommit: string;
+  /** 交付树 HEAD（已提交部分）。 */
+  readonly headCommit: string;
+  /** 合同验收命令（并基线后逐条重跑）。 */
+  readonly contractCommands: readonly string[];
+  /** 类型耦合扫命令（门禁本来会追加的那条；不适用时为 null）。 */
+  readonly sweepCommand: string | null;
+  /** 执行环境（与门禁首跑同一份）。 */
+  readonly env: Record<string, string>;
+  readonly timeoutMs: number;
+  readonly maxBuffer: number;
+  readonly maxOutputChars: number;
+  /** 命令执行器（注入交付门禁那一份）。 */
+  readonly runCommand: BaseStaleCommandRunner;
+  /** 日志口（旁路事实留痕；不记文件内容、不记环境变量值）。 */
+  readonly logger?: (line: string) => void;
+}
+
+interface GitResult {
+  readonly status: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function git(
+  cwd: string,
+  args: readonly string[],
+  timeoutMs: number = GIT_TIMEOUT_MS,
+): Promise<GitResult> {
+  return new Promise((resolve) => {
+    execFile(
+      'git',
+      [...args],
+      {
+        cwd,
+        timeout: timeoutMs,
+        maxBuffer: GIT_MAX_BUFFER,
+        windowsHide: true,
+        encoding: 'utf8',
+      },
+      (error, stdout, stderr) => {
+        const code = (error as { code?: unknown } | null)?.code;
+        resolve({
+          status: error ? (typeof code === 'number' ? code : 1) : 0,
+          stdout: stdout ?? '',
+          stderr: stderr ?? '',
+        });
+      },
+    );
+  });
+}
+
+/** git 退出码判定（`merge-base --is-ancestor` 的正常非零不是错误）。 */
+async function gitSucceeds(cwd: string, args: readonly string[]): Promise<boolean> {
+  const result = await git(cwd, args);
+  return result.status === 0;
+}
+
+/**
+ * 集成分支头（master head）。
+ *
+ * 取法：两条候选引用都探；都在时取**就新**的那条（后代优先）——
+ *   本地 master 常常比 origin/master 新（本地合并不 push ⇒ 追踪引用陈旧），
+ *   只认 origin/master 会漏掉「修复就在本地 master 上」的漂移。
+ *   两条互不为祖先时取 origin/master（已发布的血统为准，不猜）。
+ */
+async function resolveIntegrationHead(cwd: string): Promise<{ ref: string; head: string } | null> {
+  const found: { ref: string; head: string }[] = [];
+  for (const ref of INTEGRATION_REFS) {
+    const result = await git(cwd, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]);
+    const head = result.status === 0 ? result.stdout.trim() : '';
+    if (head.length > 0) found.push({ ref, head });
+  }
+  if (found.length === 0) return null;
+  if (found.length === 1) return found[0]!;
+  const [first, second] = found as [{ ref: string; head: string }, { ref: string; head: string }];
+  if (first.head === second.head) return first;
+  if (await gitSucceeds(cwd, ['merge-base', '--is-ancestor', first.head, second.head])) return second;
+  if (await gitSucceeds(cwd, ['merge-base', '--is-ancestor', second.head, first.head])) return first;
+  return first;
+}
+
+/** 漂移提交清单（基点..集成分支头，时间正序；超上限截断）。 */
+async function collectDriftCommits(
+  cwd: string,
+  baseCommit: string,
+  masterHead: string,
+): Promise<{ commits: string[]; total: number; truncated: boolean }> {
+  const result = await git(cwd, ['rev-list', '--reverse', `${baseCommit}..${masterHead}`]);
+  const commits = result.status === 0
+    ? result.stdout.split('\n').map((line) => line.trim()).filter((line) => line.length > 0)
+    : [];
+  const total = commits.length;
+  const truncated = total > MAX_DRIFT_COMMITS;
+  return { commits: truncated ? commits.slice(0, MAX_DRIFT_COMMITS) : commits, total, truncated };
+}
+
+/** 复核工作区的依赖供给：node_modules 软链 + @stratix 软链族 + .worktreeinclude 文件。 */
+async function prepareMergedWorktree(
+  sourceCwd: string,
+  mergedDir: string,
+  logger: (line: string) => void,
+): Promise<void> {
+  const modules = path.join(sourceCwd, 'node_modules');
+  try {
+    const real = await fs.realpath(modules);
+    const target = path.join(mergedDir, 'node_modules');
+    if (!(await fs.lstat(target).catch(() => null))) {
+      await fs.symlink(real, target, 'dir');
+    }
+  } catch {
+    logger('[task-delivery] 复核工作区没有可借用的 node_modules，按缺省依赖形态继续');
+  }
+  await ensureStratixLinkFamily({
+    scopeDir: path.join(mergedDir, 'src', 'node_modules', '@stratix'),
+    packagesRoot: mergedDir,
+    logger,
+    scopeLabel: '复核工作区',
+    linkNoun: '软链',
+    note: '复核工作区自有包',
+  });
+  // .worktreeinclude：交付工作区里已经搬过一次，这里按同一份清单再搬一次。
+  const includeFile = path.join(sourceCwd, '.worktreeinclude');
+  try {
+    const text = await fs.readFile(includeFile, 'utf8');
+    for (const line of text.split(/\r?\n/)) {
+      const relative = line.trim();
+      if (relative.length === 0 || relative.startsWith('#')) continue;
+      const from = path.join(sourceCwd, relative);
+      const to = path.join(mergedDir, relative);
+      try {
+        const stat = await fs.stat(from);
+        if (!stat.isFile()) continue;
+        await fs.mkdir(path.dirname(to), { recursive: true });
+        await fs.copyFile(from, to);
+      } catch {
+        // 搬不动就跳过（该文件不是复现现场的必要条件时，缺了也不该把复核打死）。
+      }
+    }
+  } catch {
+    // 没有 .worktreeinclude ⇒ 无需搬。
+  }
+}
+
+/**
+ * 把交付工作区**未提交**的现场搬进复核工作区。
+ *
+ * why 必须搬：不搬就不是同一个现场 —— 复跑结论不可比（worker 常常把最后一版改动
+ *   留在工作区里没提交；门禁首跑看到的就是那份现场）。
+ *
+ * 顺序有讲究：先搬 patch（此时复核工作区与交付工作区同处交付头 ⇒ patch 必然干净落下），
+ *   再并基线（并基线若碰到这份未提交改动 ⇒ git 拒绝 ⇒ 判不了，不硬来）。
+ */
+async function carryUncommittedState(
+  sourceCwd: string,
+  mergedDir: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const patch = await git(sourceCwd, ['diff', 'HEAD', '--binary']);
+  if (patch.status !== 0) return { ok: false, reason: '取交付工作区未提交差量失败' };
+  if (patch.stdout.trim().length > 0) {
+    const patchFile = path.join(mergedDir, '.stratix-base-stale.patch');
+    await fs.writeFile(patchFile, patch.stdout, 'utf8');
+    const applied = await git(mergedDir, ['apply', '--whitespace=nowarn', patchFile]);
+    await fs.rm(patchFile, { force: true });
+    if (applied.status !== 0) {
+      return { ok: false, reason: '未提交改动搬不进复核工作区（现场不可复现）' };
+    }
+  }
+  const untracked = await git(sourceCwd, ['ls-files', '--others', '--exclude-standard', '-z']);
+  if (untracked.status !== 0) return { ok: false, reason: '取未跟踪文件清单失败' };
+  const entries = untracked.stdout.split('\0').filter((item) => item.length > 0);
+  if (entries.length > MAX_UNTRACKED_FILES) {
+    return { ok: false, reason: `未跟踪文件过多（${entries.length} 个），现场不可复现` };
+  }
+  let totalBytes = 0;
+  for (const relative of entries) {
+    const from = path.join(sourceCwd, relative);
+    const to = path.join(mergedDir, relative);
+    let stat;
+    try {
+      stat = await fs.lstat(from);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile()) continue;
+    totalBytes += stat.size;
+    if (totalBytes > MAX_UNTRACKED_BYTES) {
+      return { ok: false, reason: '未跟踪文件总量过大，现场不可复现' };
+    }
+    try {
+      await fs.mkdir(path.dirname(to), { recursive: true });
+      await fs.copyFile(from, to);
+    } catch {
+      return { ok: false, reason: `未跟踪文件「${relative}」搬不进复核工作区` };
+    }
+  }
+  return { ok: true };
+}
+
+/** 复核跑一条命令（偶发红口径：首跑红则同环境复跑一次，判定取第二次）。 */
+async function runRecheckCommand(
+  input: BaseStaleRecheckInput,
+  kind: 'contract' | 'type-coupling-sweep',
+  command: string,
+  mergedDir: string,
+): Promise<BaseStaleRecheckCommand> {
+  const run = (): Promise<BaseStaleCommandOutcome> => input.runCommand(
+    command,
+    mergedDir,
+    input.env,
+    input.timeoutMs,
+    input.maxBuffer,
+    input.maxOutputChars,
+  );
+  const first = await run();
+  if (first.exitCode === 0 && !first.timedOut) {
+    return {
+      kind,
+      command,
+      exitCode: first.exitCode,
+      timedOut: first.timedOut,
+      durationMs: first.durationMs,
+      reran: false,
+    };
+  }
+  const second = await run();
+  return {
+    kind,
+    command,
+    exitCode: second.exitCode,
+    timedOut: second.timedOut,
+    durationMs: second.durationMs,
+    reran: true,
+  };
+}
+
+/**
+ * 基线漂移复核的入口。
+ *
+ * 返回 null = **不适用**（没有漂移 / 判不了集成分支头 / 基点不在集成分支血统上）
+ *   —— 调用方据此维持原判定，审计里**不写** `baseStale` 键（形状不变纪律：空则不写）。
+ * 返回证据 = 复核确实发生过（resolved / excluded / unavailable 三种结论）。
+ */
+export async function resolveBaseStaleEvidence(
+  input: BaseStaleRecheckInput,
+): Promise<BaseStaleEvidence | null> {
+  const logger = input.logger ?? ((): void => undefined);
+  if (input.baseCommit.length === 0 || input.headCommit.length === 0) return null;
+
+  const integration = await resolveIntegrationHead(input.cwd);
+  if (!integration) {
+    logger('[task-delivery] 集成分支头判不了（origin/master 与 master 都解析不到），不做基线漂移复核');
+    return null;
+  }
+  if (integration.head === input.baseCommit) return null;
+  // 基点必须在集成分支血统上：否则不是「过期基线」形态（master 被强推 / 基点被 rebase 掉）。
+  if (!(await gitSucceeds(input.cwd, ['merge-base', '--is-ancestor', input.baseCommit, integration.head]))) {
+    logger('[task-delivery] 登记基点不在集成分支血统上，不做基线漂移复核');
+    return null;
+  }
+
+  const drift = await collectDriftCommits(input.cwd, input.baseCommit, integration.head);
+  const base = {
+    code: BASE_STALE_UNAVAILABLE_CODE,
+    baseCommit: input.baseCommit,
+    masterRef: integration.ref,
+    masterHead: integration.head,
+    driftedCommits: drift.commits,
+    driftedCommitCount: drift.total,
+    driftedCommitsTruncated: drift.truncated,
+    mergedHead: null,
+    recheck: [] as readonly BaseStaleRecheckCommand[],
+  } as const;
+
+  const commands: { kind: 'contract' | 'type-coupling-sweep'; command: string }[] = [
+    ...input.contractCommands.map((command) => ({ kind: 'contract' as const, command })),
+    ...(input.sweepCommand ? [{ kind: 'type-coupling-sweep' as const, command: input.sweepCommand }] : []),
+  ];
+  if (commands.length === 0) return null;
+
+  const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'stratix-base-stale-'));
+  const mergedDir = path.join(temporaryRoot, 'merged');
+  let worktreeAdded = false;
+  try {
+    const added = await git(input.cwd, ['worktree', 'add', '--detach', '--', mergedDir, input.headCommit]);
+    if (added.status !== 0) {
+      return { ...base, reason: `建不出复核工作区：${describe(added.stderr).trim() || 'git worktree add 失败'}` };
+    }
+    worktreeAdded = true;
+    await prepareMergedWorktree(input.cwd, mergedDir, logger);
+
+    const carried = await carryUncommittedState(input.cwd, mergedDir);
+    if (!carried.ok) return { ...base, reason: carried.reason };
+
+    const merged = await git(mergedDir, ['merge', '--no-edit', integration.head], MERGE_TIMEOUT_MS);
+    if (merged.status !== 0) {
+      await git(mergedDir, ['merge', '--abort']);
+      return { ...base, reason: '并基线合不上（master 与本单改动冲突），复核判不了' };
+    }
+    const mergedHead = (await git(mergedDir, ['rev-parse', 'HEAD'])).stdout.trim();
+
+    const recheck: BaseStaleRecheckCommand[] = [];
+    for (const entry of commands) {
+      recheck.push(await runRecheckCommand(input, entry.kind, entry.command, mergedDir));
+    }
+    const failed = recheck.filter((record) => record.exitCode !== 0 || record.timedOut);
+    if (failed.length === 0) {
+      return {
+        ...base,
+        code: BASE_STALE_RESOLVED_CODE,
+        mergedHead,
+        recheck,
+      };
+    }
+    return {
+      ...base,
+      code: BASE_STALE_EXCLUDED_CODE,
+      mergedHead,
+      recheck,
+      reason: `并基线复跑仍红（${failed.map((record) => record.command).join('；')}）`,
+    };
+  } catch (error) {
+    return { ...base, reason: `复核抛错：${describe(error)}` };
+  } finally {
+    try {
+      if (worktreeAdded) await git(input.cwd, ['worktree', 'remove', '--force', mergedDir]);
+    } finally {
+      await fs.rm(temporaryRoot, { recursive: true, force: true });
+    }
+  }
+}

@@ -22,6 +22,11 @@ import {
   type TaskDeliveryVerificationRecord,
 } from './task-delivery';
 import {
+  BASE_STALE_RESOLVED_CODE,
+  type BaseStaleEvidence,
+} from './task-delivery-base-stale';
+import { resolveBaseStaleEvidence } from './task-delivery-base-stale-node';
+import {
   isTypeCouplingSweepSkipped,
   planTypeCouplingSweep,
 } from './task-delivery-coupling';
@@ -122,6 +127,15 @@ type TaskDeliveryAuditWithScratchExclusions = TaskDeliveryAudit & {
 };
 
 /**
+ * 基线漂移复核在审计里的留痕字段（@since task_1797688376238_38 · 事故 task_1797678972802_5）。
+ * 仅在**复核确实发生过**时出现（resolved / excluded / unavailable 三种结论）；
+ * 没发生复核（没有漂移 / 判不了集成分支头）⇒ **不写键**（形状不变纪律，空则不写）。
+ */
+export type TaskDeliveryAuditWithBaseStale = TaskDeliveryAudit & {
+  readonly baseStale?: BaseStaleEvidence;
+};
+
+/**
  * 脚手架临时目录（@since task_1797609965342_7 · .git-shadow 误伤案同款纪律）：
  * 验证脚手架临时文件约定落 `<仓根>/.stratix-scratch/`，该目录**允许产生、不入交付、收尾清理**。
  * 写范围审计在送审前从未跟踪枚举与基点差量里剔除以该目录为前缀的条目；
@@ -168,6 +182,17 @@ export interface NodeTaskDeliveryReviewInput {
   readonly auditPath: string;
   readonly executionEnvironment?: TaskExecutionEnvironment;
   readonly nodeModulesDependency?: 'symlink' | 'exempt_real';
+  /**
+   * 基线漂移复核开关（@since task_1797688376238_38 · 事故 task_1797678972802_5）。
+   *
+   * 缺省**开**：门禁红了、且集成分支已领先本单登记基点时，自动做一次
+   * 「并上集成分支重跑门禁」的复核（并基线复跑通过 ⇒ 不判 failed，落 base_stale_resolved）。
+   * 显式 false ⇒ 不复核（维持原判定，审计里不写 baseStale 键）。
+   *
+   * why 验尸门禁那侧要显式关：验尸是**旁路**门禁（不改任务终态），复核是为把
+   * 「健康交付被误判失败」救回来 —— 旁路不判死活，就不必再花一遍门禁的墙钟。
+   */
+  readonly baseStaleRecheck?: boolean;
 }
 
 const DEFAULT_TIMEOUT_MS = 15 * 60_000;
@@ -709,7 +734,9 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
 
   return async (
     input: NodeTaskDeliveryReviewInput,
-  ): Promise<TaskDeliveryReview & { readonly audit: TaskDeliveryAuditWithBaselineDrift }> => {
+  ): Promise<TaskDeliveryReview & {
+    readonly audit: TaskDeliveryAuditWithBaselineDrift & TaskDeliveryAuditWithBaseStale;
+  }> => {
     const startedAt = new Date().toISOString();
     let contract: TaskDeliveryContract;
     try {
@@ -953,9 +980,76 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       }
     }
 
+    // ── 基线漂移复核（@since task_1797688376238_38 · 事故 task_1797678972802_5）────────
+    // 事故形状：任务跑了 46 分钟，期间 master 前进（修掉了 `spike-scene.ts(22) TS2578`）；
+    // 交付门禁仍按**旧基线**跑验收命令 ⇒ 撞上 master 已修的红线 ⇒ failed(verification_failed)
+    // ⇒ 编组 mission 连坐 cancelled。改动与该文件零交集 —— **健康交付被误判为失败**。
+    //
+    // 口径（只加这一条路径，不动门禁严格度）：
+    //   触发：门禁红了（verification_failed）**且**集成分支已领先本单登记基点；
+    //   复核：在临时 worktree 里并上集成分支、把验收命令**再真跑一遍**（含类型耦合扫）；
+    //   通过 ⇒ 本单不判 failed，落分类码 base_stale_resolved（附基点 / master 头 / 漂移提交清单）；
+    //   仍红 ⇒ 维持 failed，但失败原因要能区分「基线漂移已排除」（证据落 baseStale）；
+    //   判不了（合不上 / 现场不可复现）⇒ 不下结论，维持原判定。
+    // 只在**验证类**失败上复核：写范围越界 / 体积超限 / 证据缺失与基线漂移无关。
+    let baseStale: BaseStaleEvidence | undefined;
+    if (failureCode === 'verification_failed' && input.baseStaleRecheck !== false && !evidenceError) {
+      try {
+        // 复核要跑的门禁命令集 = 合同命令 + 类型耦合扫（门禁本来会追加的那条）。
+        // why 带上耦合扫：合同命令在旧基线上红 ⇒ 耦合扫在任务工作区里压根没跑过
+        //   （门禁的追加条件是「前置全绿」）⇒ 不带上它，复核通过就等于**免掉**了
+        //   一次类型耦合检查（那是放宽，不是复核）。带上它 ⇒ 复核比首跑更严，不放宽。
+        const sweepPlan = await planTypeCouplingSweep(changes, input.cwd);
+        const sweepCommand = isTypeCouplingSweepSkipped(sweepPlan) || sweepPlan.suites.length === 0
+          ? null
+          : `npx jest ${sweepPlan.suites.join(' ')} --silent`;
+        const evidence = await resolveBaseStaleEvidence({
+          cwd: input.cwd,
+          baseCommit,
+          headCommit,
+          contractCommands: contract.verificationCommands,
+          sweepCommand,
+          env: executionEnv,
+          timeoutMs,
+          maxBuffer,
+          maxOutputChars,
+          runCommand: async (
+            command,
+            commandCwd,
+            commandEnv,
+            commandTimeoutMs,
+            commandMaxBuffer,
+            commandMaxOutputChars,
+          ) => {
+            const record = await runVerificationCommand(
+              command,
+              commandCwd,
+              commandEnv,
+              commandTimeoutMs,
+              commandMaxBuffer,
+              commandMaxOutputChars,
+            );
+            return {
+              exitCode: record.exitCode,
+              timedOut: record.timedOut,
+              durationMs: record.durationMs,
+            };
+          },
+          logger,
+        });
+        if (evidence) {
+          baseStale = evidence;
+          // 只有「并基线复跑通过」才把失败撤掉（其余结论维持原判定）。
+          if (evidence.code === BASE_STALE_RESOLVED_CODE) failureCode = null;
+        }
+      } catch (error) {
+        logger(`[task-delivery] 基线漂移复核抛错，按原判定继续（${input.taskId}）：${describe(error)}`);
+      }
+    }
+
     const audit: TaskDeliveryAuditWithTypeCouplingSweep & TaskDeliveryAuditWithToolArtifactExclusions
       & TaskDeliveryAuditWithSizeGuard & TaskDeliveryAuditWithBaselineDrift
-      & TaskDeliveryAuditWithScratchExclusions = {
+      & TaskDeliveryAuditWithScratchExclusions & TaskDeliveryAuditWithBaseStale = {
       version: 1,
       taskId: input.taskId,
       status: failureCode ? 'failed' : 'passed',
@@ -980,6 +1074,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       ...(baselineDrift ? { baselineDrift } : {}),
       ...(protectedPathHits.length > 0 ? { protectedPathHits } : {}),
       ...(scratchExclusionTrace.length > 0 ? { scratchExclusions: scratchExclusionTrace } : {}),
+      ...(baseStale ? { baseStale } : {}),
       auditPath: input.auditPath,
       startedAt,
       endedAt: new Date().toISOString(),

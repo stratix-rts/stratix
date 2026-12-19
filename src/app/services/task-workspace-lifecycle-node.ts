@@ -1262,6 +1262,10 @@ export function createNodeTaskWorkspaceLifecycle(
             contract: current.delivery!,
             auditPath: path.join(dataDir, 'task-artifacts', current.taskId, 'post-mortem.json'),
             executionEnvironment,
+            // 基线漂移复核只救「健康交付被误判失败」（@since task_1797688376238_38）：
+            // 验尸门禁是**旁路**（不改任务终态），不判死活 ⇒ 不做复核，
+            // 省一遍门禁的墙钟（复核要建临时 worktree 再跑一遍全套命令）。
+            baseStaleRecheck: false,
             ...(dependency
               ? { nodeModulesDependency: dependency }
               : {}),
