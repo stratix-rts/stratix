@@ -40,5 +40,13 @@
 - 方案要点：交付门禁红且集成分支领先登记基点时，在并基线树上真跑复验（搬未提交现场 + git merge + 重跑验收命令集）：通过 ⇒ base_stale_resolved 不判 failed；仍红 ⇒ base_stale_excluded；判不了 ⇒ base_stale_unavailable；审计 delivery.json 带 baseStale 证据。这正是 task_5 / task_32 两起误杀的产品级整改。
 - 合并 f2e9bd45 已推 origin；mission_74 关单（done）。**cgroup 内存教训**：worker 在沙箱里跑全量 jest 必须 --maxWorkers=1 或串行（既有 cpu-lock 口径），后台并行 + 前台并发会顶破 3GB 上限被 SIGKILL。
 
+## ⑧ 三连收割（均因上游 rate_limited / 通道死亡中途截断，交付已成形 → 父验收割）
+- **task_1797692444591_47（mission_70 沙箱测试解耦，拾薪 → mission 留 cancelled 墓碑）**：合并 facfe3ce。两套沙箱白名单测试经 deps.nativePreflightProbe 注入恒 ok 桩（本机 mcode ABI 失配现状下 21/21 全绿），d64310f4 回归误诊就此修复；附带把 jest-changed-since 断言收窄到参数行（worker 未及提交的自洽修正 69a47ee9，A/B 实证不带修复 1 例红）。**master 的确定性红从 2 降到 0**。
+- **task_1797691693486_44（mission_21 spawn_failed 不连坐，衡宇 → 墓碑）**：合并 85e35179。SPAWN_FAILED_FAILURE_CODE 入 HOLD 名单 ⇒ 编组任务留原相位可对同单重派；三处消费面（mission-report / task-service / main-entry）收敛同一判据与同一留痕文案源；测试 + MISSION-GOVERNANCE + ops 报告齐。真机验证待发版重启后做（preflight 拦截 → 同 mission 重派不再 cancelled）。
+- **task_1797692693117_49（mission_74 门禁基线漂移 R2，执矩 → done，见⑦）**。
+- 最终树 aad1b030 全量 jest：**14814 过 / 20 skip / 1 flaky**（idle-silence-budget 时序红，单跑 3×3 全绿，属既有 timing-flake 家族；两套沙箱红已清零）。双面 typecheck 0 错。
+- rate_limited 截断发生在 23:33（拾薪 / 衡宇两条 CC 车道同时）；额度恢复后如需返修再派。
+
+## 本轮在途
 ## 本轮在途
 - task_1797692444591_47（mission_70 沙箱测试解耦，拾薪，跑中 23:00 起）；task_1797691693486_44（mission_21 spawn_failed 不连坐，衡宇，跑中 22:54 起）。pending：mission_1797693098495_84（minimax 两腿统一）、mission_1797682462766_42（known-red 基线，设计先行）、mission_1797686912057_59（derived allowed-path）。
