@@ -1,0 +1,64 @@
+# 文件职责：npm publish 发布流水线（npm 发包准备单，task_1797662286872_1）。
+#
+# 触发：push tag v*。pack / 校验一定跑；publish 仅在 secrets.NPM_TOKEN 已配置时执行
+# （未配置则只产出 artifact，不上传 npm —— 供 fork / 干跑复用同一流水线）。
+# 已知坑规避：secrets 上下文不能直接用于 step 的 if 判空，先在 job 级 env 落
+# PUBLISH_TOKEN_SET，再以 env.* 判断。
+name: publish
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+  id-token: write # npm publish --provenance 的 OIDC 要求
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      PUBLISH_TOKEN_SET: ${{ secrets.NPM_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 23.11.1 # 与 .nvmrc / package.json engines 对齐
+          registry-url: https://registry.npmjs.org/
+          cache: npm
+
+      - name: 确认 tag 与 package.json version 一致
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} 与 package.json version ${PKG_VERSION} 不一致"
+            exit 1
+          fi
+
+      - name: 安装依赖（prepare 钩子会跑 ts-node 生成 agent 模板 JSON）
+        run: npm ci
+
+      - name: 构建 backend 产物
+        run: npm run build:backend
+
+      - name: 打包 tarball
+        run: npm pack --pack-destination dist/_pack
+
+      - name: tarball 核对（必含/禁含/执行位/package.json 字段）
+        run: node scripts/npm-publish-verify.mjs --tarball dist/_pack/stratix-0.1.0.tgz
+
+      - name: 上传构建产物（无论是否 publish 都留存）
+        uses: actions/upload-artifact@v4
+        with:
+          name: stratix-tarball-${{ github.ref_name }}
+          path: dist/_pack/stratix-0.1.0.tgz
+          if-no-files-found: error
+
+      - name: 发布到 npm（仅当 NPM_TOKEN 已配置）
+        if: env.PUBLISH_TOKEN_SET == 'true'
+        run: npm publish dist/_pack/stratix-0.1.0.tgz --provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
