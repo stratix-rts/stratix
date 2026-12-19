@@ -7,6 +7,11 @@ src/node_modules/
 
 # Build output
 dist/
+# tsc 增量缓存（@since task_1797667133850_3）：仓根 .tsbuildinfo/ 存 typecheck/test 两族缓存，
+# dist/.tsbuildinfo/ 存 electron 族缓存（随 dist 一起被 clean 掉）。
+# 注：*.tsbuildinfo 那条已经覆盖文件本身，这条是为了让「目录」也不出现在 git status 里。
+.tsbuildinfo/
+dist/.tsbuildinfo/
 build/
 *.tsbuildinfo
 

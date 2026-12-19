@@ -13,6 +13,12 @@
       "@stratix-core/*": ["src/stratix-core/*"]
     },
     "types": ["jest", "node"],
+    // 增量类型检查（@since task_1797667133850_3）：npm run typecheck:tests 二次跑只重查改过的文件。
+    // why 缓存路径与 typecheck 家族各自独立：不同 compilerOptions 的两份缓存互相覆盖会双双失效。
+    // why 不影响 jest 变换：ts-jest 自己把 tsBuildInfoFile 强制置 undefined（node_modules/ts-jest
+    //   dist/legacy/config/config-set.js 的 _overriddenCompilerOptions）⇒ 变换路径不落盘缓存。
+    "incremental": true,
+    "tsBuildInfoFile": ".tsbuildinfo/test.tsbuildinfo",
     // why 允许编译 .js：pixelfx 是**源码进仓的 ESM**（vendor/pixelfx，task_191 / AP-01），
     //   双路由像素一致性测试要 import 它（jest/node 不原生跑 ESM，由 ts-jest 编译成 CJS）。
     "allowJs": true
