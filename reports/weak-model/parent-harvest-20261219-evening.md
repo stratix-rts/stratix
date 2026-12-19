@@ -14,5 +14,17 @@
 - 真发布按 owner 17:43 授权执行：build:backend → pack-server.mjs --public → npm-publish-verify 全过 → `npm publish dist/_pack/stratix-0.1.0.tgz` ⇒ **EOTP**（账号 2FA 要求一次性密码，现 token 非 Automation 型）。registry 双查 404 无半发布，tarball 就绪（dist/_pack/stratix-0.1.0.tgz）。
 - 解锁二选一（owner）：a) 换 Automation 类型 token（绕 OTP）后由助手重发；b) owner 本地带 OTP 发布同 tarball。CI tag 路径同样依赖 secrets.NPM_TOKEN 是否 Automation 型，未动。
 
+## ④ task_1797688368822_36（task-engine 抽离 S2 R2，衡宇，mission_1797688310955_62）——已合并
+- R2 交付：cherry-pick 8fa50561（patch-id 与 R1 逐字相同）+ 返修补记；返修 0 轮、越界 0、既有断言改动 0、新增依赖 0；worker 自报模型 MiniMax-M3.1-Flash（上游响应体不可回读）。
+- 父验：合并树 4773b12c 双面 typecheck 0 错（exit 0 / 0）；`@stratix/task-engine` 26 套件 443 例全绿；对外导出符号集 9 文件（claim / run-policy / wake-ticket / pipeline / manager / entity-scope / delivery-contract / gate-table / contracts types）前后逐名一致；禁改面 0 命中、LRA 依赖 0 命中；全量 jest：分支 14789 过 / 2 红，合并树 **14793 过 / 2 红 / 20 skip（与 master 基线逐项一致）**。
+- 合并 4773b12c 已推 origin；mission_62 显式关单（awaiting_review → done）。
+
+## ⑤ task_1797686723330_32（探针 R2，试锋，mission_1797686679182_55）——已知红线误杀→父验收割
+- 失败码 verification_failed：交付验证 jest 683 过 / 2 红，两条红 = master 存量环境红（minimax-sandbox-writable + sandbox-whitelist），worker 已做基线 A/B 实锤（不含本单改动的基线同红）；与 ① task_5 同形态。
+- 交付形态：dsh 车道沙箱内 git 元数据只读 ⇒ 快照交付（Stratix 代落 WIP b8130f7d）；源码 patch-id 与约定的 cherry-pick de35552b 逐字相同，三份报告齐。
+- 父验：合并树 2ce30868 双面 typecheck 0 错（exit 0 / 0）；cli-transport 32 套件 328 例全绿；全量 jest 合并树 **14802 过 / 2 红 / 20 skip**（较基线 +9，全为 native-preflight 新用例，红仍是同两套）。
+- 合并 2ce30868 已推 origin；mission_55 为 cancelled 终态（reopen 只认 awaiting_review），与 mission_1 先例一致留墓碑。
+- 后续：探针修复在服务进程里生效 ⇒ 自动驾驶服务重启到 ≥ 2ce30868 之后才解除试墨禁令并做 minimax 真单终验。
+
 ## 本轮在途
-- task_1797688368822_36（S2 R2，衡宇，跑中）；task_1797688376238_38（门禁基线漂移，衡宇，排队接续）；task_1797686723330_32（探针 R2，试锋，排队接续）。
+- task_1797688376238_38（门禁基线漂移，衡宇，跑中）；task_1797688935198_40（性能基线测量轮，试锋，跑中）；task_1797691693486_44（mission_1797679426625_21 spawn_failed 不连坐，衡宇，排队接续）。待 _38 落地后开 mission_1797682462766_42（known-red 基线，同域）。
