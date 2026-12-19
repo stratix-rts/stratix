@@ -26,5 +26,12 @@
 - 合并 2ce30868 已推 origin；mission_55 为 cancelled 终态（reopen 只认 awaiting_review），与 mission_1 先例一致留墓碑。
 - 后续：探针修复在服务进程里生效 ⇒ 自动驾驶服务重启到 ≥ 2ce30868 之后才解除试墨禁令并做 minimax 真单终验。
 
+## ⑥ task_1797688935198_40（性能基线测量轮，试锋，mission_1797679092549_10）——write_scope 误杀→父验收割
+- 失败码 write_scope_violation：33 个越界文件全部是 `reports/perf/raw/perf-baseline-*` 的原始测量证据（env.json / samples.csv / summary.json / 进程清单），属「证据目录未入合同」（今日第 4 起：task_28 reports/live、task_22 shim 面、task_38 实现落点、本单），归 mission_1797686912057_59 的 derived allowed-path 整改范围。
+- 已提交的 4 文件（`scripts/perf/perf-baseline.mjs` + `vite-server.mjs` + `reports/ops/perf-baseline.md` + 指标）全在合同内；原始证据 33 文件 140K 凭据扫描 0 命中，父会话补为第二个提交 6d84c2cd 随分支并入。
+- 抽查（零产品代码改动，按 owner 加速令降档）：两脚本 `node --check` 通过；eslint 对 `scripts/*.mjs` 为忽略配置（0 错）；端口 7523-7525 / CDP 9222 与在用实例（7724/7725）不冲突；`DATA_DIR` / `STRATIX_DATA_DIR` / `XDG_*` 全部指向 stateRoot 隔离目录；杀进程仅限自己拉起的树。
+- 结论（详 `reports/ops/perf-baseline.md`）：生产桌面树 RSS 1375.8 MiB（electron 树 1231.9 + gateway 134.1）、生产 CLI 181.1 MiB、dev 三合一 1459.1 MiB、dev-watch 427.5 MiB（watch 包装税 ~246 MiB）；网关本体 130-134 MiB RSS / ~90 MiB PSS、闲置 CPU≈0；生产模式树内无 vite / tsx / nodemon 常驻（断言 PASS）。瘦身建议 7 条（生产桌面多余 renderer −240 MiB、dev-watch 压壳 −100~150 MiB、bin 壳 detach −51 MiB、无 GPU 环境渲染节流等，本轮未改任何源码）。
+- 合并 2caf2f5c 已推 origin；mission_10 为 cancelled 终态留墓碑。
+
 ## 本轮在途
-- task_1797688376238_38（门禁基线漂移，衡宇，跑中）；task_1797688935198_40（性能基线测量轮，试锋，跑中）；task_1797691693486_44（mission_1797679426625_21 spawn_failed 不连坐，衡宇，排队接续）。待 _38 落地后开 mission_1797682462766_42（known-red 基线，同域）。
+- task_1797692693117_49（门禁基线漂移 R2，执矩，跑中）；task_1797692444591_47（mission_70 沙箱测试解耦，拾薪，跑中）；task_1797691693486_44（mission_21 spawn_failed 不连坐，衡宇，跑中）。pending：mission_1797693098495_84（minimax 两腿统一）、mission_1797682462766_42（known-red 基线，设计先行）、mission_1797686912057_59（derived allowed-path）。
