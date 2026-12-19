@@ -202,6 +202,11 @@ import { ATLAS_COPILOT_MCP_TOOL_NAMES } from '../mcp/copilot';
 
 import { startAgentDetection, type ServiceAgentDetection } from './agent-detection';
 import {
+  createLostContactProbe,
+  createProbeActivityFeed,
+  type LostContactEvent,
+} from './probe-dispatch';
+import {
   createRetainedWorkspaceReclaimer,
   isTerminalTaskStatus,
   type RetainedWorkspaceReclaimReport,
@@ -463,6 +468,40 @@ export interface ServiceBootOptions {
       readonly deleteBranches?: boolean;
     };
   };
+  /**
+   * 运行中子 agent 失联探测与必达通知（probe-dispatch，@since task_1797645439789_15）。
+   *
+   * why 是参数块而不是硬开关：巡检周期 / 非活动阈值 / 无进展拍数 / 投递重试这些都是
+   *   运维口径 ⇒ 交给组合根；判定语义（三类失联判据、事件形状、直投语义）钉死在
+   *   `probe-dispatch.ts` 里，这里只给阈值与开关。
+   *
+   * 缺省 = **不起**（不传 ⇒ 探测器缺席，行为与现状逐字一致）；`enabled: false` ⇒ 显式关。
+   * 起探测器要求 `options.dataDir` 已给：死信台账落 `<dataDir>/probe-dispatch-dead-letters.jsonl`。
+   *
+   * `deliver` 缺省接 `console.log`（boot 进程内的通知面：探测到失联当场喊出来，
+   *   不经总线 / pushNotice 那条「等下一轮」的排队路径 —— 直投语义）；
+   *   部署方要接自己的通知面（webhook / 邮件）就显式传这个口。
+   */
+  readonly lostContactProbe?: {
+    readonly enabled?: boolean;
+    /** 巡检周期（毫秒）；缺省 60_000；`0` = 只在 boot 手动触发口跑（不起定时器）。 */
+    readonly sweepIntervalMs?: number;
+    /** 非活动阈值（毫秒）；缺省 600_000；任务自带 `idleTimeoutMs` / `timeoutMs` 优先于它。 */
+    readonly inactivityTimeoutMs?: number;
+    /** 无进展判定的连续巡检拍数；缺省 3。 */
+    readonly stalledSweeps?: number;
+    /** 直投失败的最大尝试次数；缺省 3。 */
+    readonly deliverMaxAttempts?: number;
+    /** 重试退避基数（毫秒）；缺省 1_000（指数退避：1s、2s、4s…）。 */
+    readonly deliverBackoffBaseMs?: number;
+    /** 死信台账滚动上限（行）；缺省 500。 */
+    readonly deadLetterMaxLines?: number;
+    /**
+     * 直投 sink 端口（进程内同步直调；缺省 = console.log）。
+     * 抛错 = 投递失败 ⇒ 走指数退避重试 → 超限落死信台账。
+     */
+    readonly deliver?: (event: LostContactEvent) => void;
+  };
 }
 
 /** 启动产物：一个可停的 service。 */
@@ -499,6 +538,14 @@ export interface BootedStratixService {
   readonly copilotAgents: AtlasCopilotAgentStore | null;
   /** task_186：评估-优化自循环；复用同一 CLI transport 与角色名册，审计落 dataDir。 */
   readonly evalLoops: EvalOptimizeLoopService;
+  /**
+   * 运行中子 agent 失联探测器句柄（probe-dispatch，@since task_1797645439789_15）；
+   * 未配置（缺省）或没给 dataDir 时为 null。`sweep()` 是手动触发口（排障 / 单测用）。
+   */
+  readonly lostContactProbe: {
+    /** 单拍巡检：返回本拍新产出的失联事件数（boot 开机不自动跑第一拍 —— 运行态观测环）。 */
+    readonly sweep: () => Promise<number>;
+  } | null;
   /**
    * 按 id 查**在档**角色（@since mission_1796650494948_11 R2）：store 里没有就查 characters 表，
    * 两处都没有返回 undefined。派单 cwd 与 MCP 角色守门（`host.findCharacterRecord`）共用这一把尺子 ——
@@ -1487,6 +1534,41 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     : null;
   workspaceReclaimer?.start();
 
+  // ===== ②-b-3 运行中子 agent 失联探测（probe-dispatch，@since task_1797645439789_15）=====
+  // why 放在回收器之后同一取向：housekeeping 观测环 —— 起不来不挡 boot（缺省根本不起）。
+  // why 只在给了 dataDir 才起：死信台账要落 `<dataDir>/`；没有数据目录 = 没有落账面，
+  //   失联事件只在进程内喊一声，够不着「必达」的台账兜底 ⇒ 宁可不起。
+  // 缺省（不传 lostContactProbe）= 不起，行为与现状逐字一致。
+  const lostContactProbe = (() => {
+    const schedule = options.lostContactProbe;
+    if (!schedule || schedule.enabled === false || !options.dataDir) return null;
+    const activityFeed = createProbeActivityFeed();
+    const probe = createLostContactProbe({
+      getState: () => store.getState(),
+      deliver: schedule.deliver ?? ((event: LostContactEvent): void => {
+        logger(`[probe-dispatch][lost-contact] ${JSON.stringify(event)}`);
+      }),
+      logger,
+      ...(schedule.sweepIntervalMs !== undefined ? { sweepIntervalMs: schedule.sweepIntervalMs } : {}),
+      ...(schedule.inactivityTimeoutMs !== undefined
+        ? { inactivityTimeoutMs: schedule.inactivityTimeoutMs }
+        : {}),
+      ...(schedule.stalledSweeps !== undefined ? { stalledSweeps: schedule.stalledSweeps } : {}),
+      ...(schedule.deliverMaxAttempts !== undefined
+        ? { deliverMaxAttempts: schedule.deliverMaxAttempts }
+        : {}),
+      ...(schedule.deliverBackoffBaseMs !== undefined
+        ? { deliverBackoffBaseMs: schedule.deliverBackoffBaseMs }
+        : {}),
+      deadLetterDir: options.dataDir,
+      ...(schedule.deadLetterMaxLines !== undefined
+        ? { deadLetterMaxLines: schedule.deadLetterMaxLines }
+        : {}),
+    });
+    probe.start();
+    return { probe, activityFeed, stop: (): void => probe.stop() };
+  })();
+
   // ===== ③ 落盘件（task_133）：状态变化防抖落盘；stop 时落最后一次 =====
   const persister: WorldPersister | null = options.snapshotPath
     ? createWorldPersister({ store: service.store, filePath: options.snapshotPath, logger })
@@ -1507,6 +1589,8 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     stopped = true;
     // 回收器的周期定时器随服务一起退（不留悬垂定时器）。
     workspaceReclaimer?.stop();
+    // 失联探测器的周期定时器同上（逆序起停：后起的先停）。
+    lostContactProbe?.stop();
     stopInstanceSwitchLog();
     stopRunToolPolicyAudit();
     detection?.stop();
@@ -1522,6 +1606,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   return {
     service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, jointDebug,
     integrationPipeline, copilotSession, backendPreferences, copilotModel, copilotAgents, drivers, evalLoops,
+    lostContactProbe: lostContactProbe === null ? null : { sweep: lostContactProbe.probe.sweep },
     resolveCharacter, adoptResidualTask,
     // 派发链的项目根解析口（@since task_1797096446632_29）：派单受理前的**分支前置校验**
     //   要问「这个角色的任务工作区会建在哪个仓库里」—— 判据必须与执行环同一把尺子
