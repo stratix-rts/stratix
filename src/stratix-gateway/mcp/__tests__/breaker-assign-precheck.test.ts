@@ -29,6 +29,7 @@ import type {
   TaskRateLimitSnapshot,
   TaskTransportFactory,
 } from '../../../app/services/task-service';
+import { createRateLimitBreaker } from '../../../app/services/task-service';
 import { createServiceTaskExecution } from '../../service/task-execution';
 import { createCoreMcpHost } from '../context';
 import { McpToolError } from '../envelope';
@@ -360,6 +361,78 @@ describe('熔断期间的派单前置拒绝（task_1797090875678_1）', () => {
         }
       } finally {
         stopRing();
+      }
+    });
+  });
+
+  describe('开放期内的窗口稳定性（mission_1797712759344_10）', () => {
+    /** 上游给的配额窗口（比探针首针长、比探针失败退避短 ⇒ 正是真机上会漂的那一种）。 */
+    const QUOTA_WINDOW_MS = 27 * 60_000;
+
+    it('连续 N 次试派（其间配额恢复探针失败）⇒ 报出的冷却点逐次相等，且一条单都不建', async () => {
+      // 真实熔断器 + 可控时钟（不用手工快照冒充真实熔断态）。
+      let at = NOW;
+      const breaker = createRateLimitBreaker({
+        now: () => at,
+        baseCooldownMs: 60_000,
+        maxCooldownMs: 30 * 60_000,
+        quotaProbeBaseCooldownMs: 15 * 60_000,
+      });
+      const admission = breaker.admit('kimi');
+      breaker.settle('kimi', admission.generation, 'rate_limited', QUOTA_WINDOW_MS, {
+        rateLimitKind: 'quota_exhausted',
+      });
+      const window0 = breaker.stateOf('kimi').cooldownUntil;
+      expect(window0).toBe(NOW + QUOTA_WINDOW_MS);
+
+      const store = makeStore({
+        missions: [{ id: 'mission_live_1', title: '在跑的编组', phase: 'running', unitIds: [], createdAt: 1 }],
+      });
+      const runtime = createCoreRuntime({ store });
+      const stopRuntime = runtime.start();
+      try {
+        const host = createCoreMcpHost({
+          store,
+          dispatch: emitCommand,
+          rateLimitSnapshot: () => ({ quotaGroups: [], channels: breaker.list(), now: at }),
+        });
+
+        const cooldownUntils: number[] = [];
+        const retryAts: number[] = [];
+        for (let round = 0; round < 3; round += 1) {
+          if (round === 1) {
+            // 真机 2026-12-20 04:05:48 的那一步：探针在窗口内失败（老口径会把窗口往后拖）。
+            at = breaker.nextQuotaProbeAt() as number;
+            const lease = breaker.claimQuotaProbe();
+            expect(lease).not.toBeNull();
+            expect(breaker.settleQuotaProbe(lease!, 'failed')).toEqual({ applied: true });
+            expect(breaker.stateOf('kimi').cooldownUntil).toBe(window0);
+          }
+          at += 60_000; // 每次试派隔一分钟
+
+          let thrown: McpToolError | null = null;
+          try {
+            await assignCall(host, { character: 'ch_kimi', prompt: '开放期内试派' });
+          } catch (error) {
+            thrown = error as McpToolError;
+          }
+          expect(thrown).toBeInstanceOf(McpToolError);
+          expect(thrown?.code).toBe('character_offline');
+          expect(thrown?.retryable).toBe(true);
+          expect(thrown?.details?.reason).toBe('rate_limit_breaker_open');
+          cooldownUntils.push(Number(thrown?.details?.cooldownUntil));
+          retryAts.push(Number(thrown?.details?.retryAt));
+        }
+
+        // 冷却点逐次相等 ⇒ 派单方按同一个时刻排重试（不用追一个每次都在变的剩余秒数）。
+        expect(cooldownUntils).toEqual([window0, window0, window0]);
+        // details.retryAt = 下次可试时刻（绝对 ms），与冷却点同一个数。
+        expect(retryAts).toEqual([window0, window0, window0]);
+        // 零副作用：一条单都没建（拒绝不受理、不起 CLI、不动编组任务相位）。
+        expect(store.getState().tasks ?? []).toEqual([]);
+        expect(store.getState().missions?.[0]).toMatchObject({ id: 'mission_live_1', phase: 'running' });
+      } finally {
+        stopRuntime();
       }
     });
   });

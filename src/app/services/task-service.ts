@@ -1751,7 +1751,14 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       const failures = (state.quotaProbeFailures ?? 0) + 1;
       state.quotaProbeFailures = failures;
       state.quotaProbeAt = now() + quotaProbeBackoffFor(failures - 1);
-      state.cooldownUntil = Math.max(state.cooldownUntil, state.quotaProbeAt);
+      // 探针失败**不刷新冷却窗口**（@since mission_1797712759344_10）：
+      //   探针失败只说明「这一路小探针没探到」，**不是新的上游证据** —— 拿它当冷却证据，
+      //   窗口就会每轮探针往后漂一次（真机 2026-12-20 实测：04:05:48 漂 +162s、
+      //   04:35:51 漂 +1800s）⇒ 派单方按「等冷却结束再试」永远等不到一个稳定的时刻，
+      //   拒绝路径本身（纯读）反倒不是漂移的来源。
+      //   冷却点只由**上游证据**推动：正式任务真撞 429（settleInner）或探针成功（closed）。
+      //   探针失败照旧推进**探针自己的相位**（quotaProbeAt）—— 探针继续轮询，
+      //   上游提前恢复时它照样能提前开闸。
       state.generation += 1;
     }
     persist();
