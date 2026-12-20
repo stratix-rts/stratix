@@ -24,6 +24,9 @@
  *   --check   漂移门禁：只校验不改文件（区块内容 == manifest 派生值；roots 无面文件、无越界排除）
  *   --prune   构建后剪枝：把 dist/ 里「面文件」中**运行期不需要**的那些删掉
  *             （剪枝前先跑 dist 全量静态 require 闭包，被任何产物 require 的文件一律不删 ⇒ 运行期零风险）
+ *             ★ R2（mission_1797726637901_8）：剪枝**迭代到不动点** —— 每趟重算 require 边再剪本趟孤儿，
+ *               直到某趟零删除；单趟剪枝会漏掉「被剪模块所依赖的其它面产物」（面→面边保活），
+ *               须等下一趟才成孤儿 ⇒ 陈旧 dist 上单命令不收敛、verify 报 world 残留 ⇒ exit 非 0。
  *   --verify  产物面复算：全 dist 面扫描 + 入口闭包复算，断言 0 命中（world=0 口径同 mission_78）
  *
  * 用法：
@@ -36,6 +39,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+
+import {
+  DEFAULT_MAX_PRUNE_PASSES,
+  computeRequiredSet,
+  describeNonConvergence,
+  moduleStem,
+  pruneToFixpoint,
+  resolveRelativeRequire,
+  scanRequireSpecs,
+  stripComments,
+} from './face-prune.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(SCRIPT_DIR, '..', '..');
@@ -272,72 +286,12 @@ function listDistFiles(dir = DIST_DIR, acc = []) {
   return acc;
 }
 
-/** 去掉注释再扫 require（口径同 pack-server.mjs：注释里的路径不算依赖）。 */
-function stripComments(source) {
-  let out = '';
-  let index = 0;
-  let state = 'code';
-  while (index < source.length) {
-    const char = source[index];
-    const pair = source.slice(index, index + 2);
-    if (state === 'code') {
-      if (pair === '//') { state = 'line'; index += 2; continue; }
-      if (pair === '/*') { state = 'block'; index += 2; continue; }
-      if (char === "'") { state = 'single'; out += char; index += 1; continue; }
-      if (char === '"') { state = 'double'; out += char; index += 1; continue; }
-      if (char === '`') { state = 'template'; out += char; index += 1; continue; }
-      out += char; index += 1; continue;
-    }
-    if (state === 'line') {
-      if (char === '\n') { state = 'code'; out += char; }
-      index += 1; continue;
-    }
-    if (state === 'block') {
-      if (pair === '*/') { state = 'code'; out += char; index += 2; continue; }
-      index += 1; continue;
-    }
-    if (char === '\\') { out += source.slice(index, index + 2); index += 2; continue; }
-    if ((state === 'single' && char === "'") || (state === 'double' && char === '"') || (state === 'template' && char === '`')) {
-      out += char; state = 'code'; index += 1; continue;
-    }
-    out += char; index += 1;
-  }
-  return out;
-}
-
-const REQUIRE_RE = /require\(\s*["']([^"']+)["']\s*\)/g;
-
-function resolveRelative(fromDir, spec) {
-  const base = path.normalize(path.join(ROOT, fromDir, spec));
-  for (const candidate of [base, `${base}.js`, path.join(base, 'index.js')]) {
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return relPath(candidate);
-  }
-  return null;
-}
-
 /**
- * dist 全量静态 require 边：谁在运行期 require 谁。
- * 返回 { required: Set<dist 相对路径>, edges: [[from, to], ...] }。
+ * dist 全量静态 require 边 ⇒ 被运行期 require 的产物集合。
+ * （实现见 face-prune.mjs —— require 扫描口径的**单一事实源**；本脚本只做「dist 目录 ⇒ 相对路径集合」的接线。）
  */
-function computeRuntimeEdges(distFiles) {
-  const required = new Set();
-  const edges = [];
-  for (const rel of distFiles) {
-    if (!rel.endsWith('.js')) continue;
-    if (rel.startsWith('dist/frontend/')) continue;
-    const code = stripComments(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
-    REQUIRE_RE.lastIndex = 0;
-    let match;
-    while ((match = REQUIRE_RE.exec(code)) !== null) {
-      const spec = match[1];
-      if (!spec.startsWith('.')) continue;
-      const target = resolveRelative(path.dirname(rel), spec);
-      if (!target) continue;
-      edges.push([rel, target]);
-      required.add(target);
-    }
-  }
-  return { required, edges };
+function computeRuntimeRequired(distFiles) {
+  return computeRequiredSet(ROOT, distFiles);
 }
 
 /** 入口闭包（server 运行期入口 → 静态 require 闭包）。 */
@@ -350,12 +304,9 @@ function computeEntryClosure(entryRel) {
     if (!fs.existsSync(path.join(ROOT, rel))) continue;
     seen.add(rel);
     const code = stripComments(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
-    REQUIRE_RE.lastIndex = 0;
-    let match;
-    while ((match = REQUIRE_RE.exec(code)) !== null) {
-      const spec = match[1];
+    for (const spec of scanRequireSpecs(code)) {
       if (!spec.startsWith('.')) continue;
-      const target = resolveRelative(path.dirname(rel), spec);
+      const target = resolveRelativeRequire(ROOT, rel, spec);
       if (target && !seen.has(target)) queue.push(target);
     }
   }
@@ -441,40 +392,35 @@ function runCheck() {
   );
 }
 
-/** --prune：把 dist/ 里的面文件（运行期不需要的）删掉。 */
+/**
+ * --prune：把 dist/ 里的面文件（运行期不需要的）删掉。
+ *
+ * ★ R2（mission_1797726637901_8）：**迭代到不动点**。
+ *   why 必须迭代：保留判据来自 dist 全量 require 边（**含面→面边**）⇒ 被剪模块所依赖的
+ *   其它面产物要等**下一趟**才变成孤儿。单趟剪枝在陈旧 dist 上不收敛（verify 报 world 残留 ⇒ exit 非 0）。
+ *   循环：【重算 require 边 → 剪本趟孤儿】直到某趟零删除；上限 DEFAULT_MAX_PRUNE_PASSES 趟，
+ *   到上限仍有删除 ⇒ 报错退出（describeNonConvergence），**不许静默吞**。
+ */
 function runPrune() {
   if (!reportValidation()) process.exit(1);
-  const distFiles = listDistFiles();
-  const { required } = computeRuntimeEdges(distFiles);
-  const candidates = distFiles.filter((rel) => faceSet.has(classify(rel).src));
-  const removed = new Set();
-  const kept = new Set();
-  // 按「模块」分组处理：.js 与同名 .d.ts 是一个单元 ——
-  //   .js 被运行期 require ⇒ 整个模块（含 .d.ts）必须留；否则两个一起剪。
-  //   why 不按文件判：.d.ts 永远不会被 require（类型面不是运行期依赖），
-  //   按文件判会把运行期必需模块的 .d.ts 剪掉 ⇒ 类型面出现悬空引用。
-  const byModule = new Map();
-  for (const rel of candidates) {
-    const stem = rel.replace(/\.d\.ts$/, '').replace(/\.js$/, '');
-    if (!byModule.has(stem)) byModule.set(stem, []);
-    byModule.get(stem).push(rel);
+  const result = pruneToFixpoint({
+    rootDir: ROOT,
+    listFiles: () => listDistFiles(),
+    isCandidate: (rel) => faceSet.has(classify(rel).src),
+    removeFile: (rel) => fs.rmSync(path.join(ROOT, rel), { force: true }),
+    maxPasses: DEFAULT_MAX_PRUNE_PASSES,
+    onPass: ({ pass, removedCount }) => {
+      console.log(`第 ${pass} 趟：剪掉 ${removedCount} 个面产物`);
+    },
+  });
+
+  if (!result.converged) {
+    console.error(describeNonConvergence(result));
+    process.exit(1);
   }
-  for (const [stem, files] of byModule) {
-    const runtimeRequired = files.some((f) => required.has(f));
-    const siblings = [...files, `${stem}.d.ts`, `${stem}.js`].filter(
-      (f, i, arr) => arr.indexOf(f) === i && fs.existsSync(path.join(ROOT, f)),
-    );
-    for (const sibling of siblings) {
-      if (runtimeRequired) {
-        kept.add(sibling);
-        continue;
-      }
-      fs.rmSync(path.join(ROOT, sibling), { force: true });
-      removed.add(sibling);
-    }
-  }
-  const removedList = [...removed].sort();
-  const keptList = [...kept].sort();
+
+  const removedList = [...new Set(result.passes.flatMap((p) => p.removed))].sort();
+  const keptList = [...new Set(result.kept)].sort();
   // 剪完的目录若空了（只剩空壳目录）⇒ 一并清掉，避免产物树里留空壳面目录
   for (const dir of new Set(removedList.map((f) => path.dirname(f)))) {
     let current = dir;
@@ -485,14 +431,10 @@ function runPrune() {
       current = path.dirname(current);
     }
   }
-  if (removedList.length > 0) {
-    console.log(
-      `剪掉 ${removedList.length} 个面产物（运行期无引用）：${removedList.slice(0, 12).join(', ')}` +
-        `${removedList.length > 12 ? ' …' : ''}`,
-    );
-  } else {
-    console.log('剪枝：无面产物需要剪掉（产物面已干净）');
-  }
+  console.log(
+    `剪枝收敛：${result.passes.length} 趟（含末趟零删除），共剪掉 ${removedList.length} 个面产物` +
+      `（运行期无引用）${removedList.length > 0 ? `：${removedList.slice(0, 12).join(', ')}${removedList.length > 12 ? ' …' : ''}` : ''}`,
+  );
   if (keptList.length > 0) {
     console.log(
       `保留 ${keptList.length} 个面产物（被产物 require ⇒ 运行期必需）：${keptList.join(', ')}`,
@@ -540,11 +482,11 @@ function runVerify() {
     problems.push(`入口闭包 world≠0（${closureByOwnership['stratix-world']} 个）`);
   }
   // 面树路径命中必须全部是「运行期必需」的文件（被产物 require）
-  const { required } = computeRuntimeEdges(distFiles);
+  const required = computeRuntimeRequired(distFiles);
   // 面树路径命中按「模块」判定：模块的 .js 被运行期 require ⇒ 该模块（.js + .d.ts）整体豁免
   const faceModules = new Map();
   for (const rel of faceHits) {
-    const stem = rel.replace(/\.d\.ts$/, '').replace(/\.js$/, '');
+    const stem = moduleStem(rel);
     if (!faceModules.has(stem)) faceModules.set(stem, []);
     faceModules.get(stem).push(rel);
   }

@@ -1,0 +1,126 @@
+[start:verified] node 版本对账： v23.11.1 ✓ engines（>=23.11.0 <24）
+[start:verified] ① 构建 task-engine：npm run build:task-engine
+
+> stratix@0.1.2 build:task-engine
+> npm --prefix packages/task-engine run build
+
+
+> @stratix/task-engine@0.1.0 build
+> tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
+
+[task-engine dist] 清单已写入 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/worktree/packages/task-engine/dist/build-manifest.json fingerprint=02009b42df1b5abf6c66474df709f5216a5b3ac7197952672e9930d64548c21c files=28
+[start:verified] ② dist stale 检查：/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/worktree/packages/task-engine/scripts/write-dist-manifest.mjs --check
+[task-engine dist] status=fresh fresh=true source=02009b42df1b5abf6c66474df709f5216a5b3ac7197952672e9930d64548c21c dist=02009b42df1b5abf6c66474df709f5216a5b3ac7197952672e9930d64548c21c
+[task-engine dist] dist 指纹与源码指纹一致：02009b42df1b5abf6c66474df709f5216a5b3ac7197952672e9930d64548c21c（28 个源文件）
+[start:verified] ③ python 自测：/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/worktree/scripts/check-python-selftests.mjs
+[python-selftest] 模块 scripts/tests/test_python_selftest_report_evidence.py ⇒ 绿（exit=0，171ms）
+[python-selftest] 直跑 scripts/tests/test_python_selftest_report_evidence.py ⇒ 绿（exit=0，179ms）
+[python-selftest] 模块 scripts/tests/test_stratix_artifact_sink.py ⇒ 绿（exit=0，395ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_artifact_sink.py ⇒ 绿（exit=0，399ms）
+[python-selftest] 模块 scripts/tests/test_stratix_dispatch_character.py ⇒ 绿（exit=0，9507ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_dispatch_contract_consistency.py ⇒ 绿（exit=0，115ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_dispatch_character.py ⇒ 绿（exit=0，9937ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_dispatch_cwd_contract.py ⇒ 绿（exit=0，1171ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_dispatch_source_version_check.py ⇒ 绿（exit=0，4275ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_dispatch_verification_output_scope.py ⇒ 绿（exit=0，119ms）
+[python-selftest] 模块 scripts/tests/test_stratix_dispatch_source_version_check.py ⇒ 绿（exit=0，3787ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_dispatch_wrapper.py ⇒ 绿（exit=0，529ms）
+[python-selftest] 模块 scripts/tests/test_stratix_dispatch_wrapper.py ⇒ 绿（exit=0，550ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_mem.py ⇒ 绿（exit=0，72ms）
+[python-selftest] 模块 scripts/tests/test_stratix_mem.py ⇒ 绿（exit=0，71ms）
+[python-selftest] 直跑 scripts/__tests__/test_stratix_dispatch_scope_precheck.py ⇒ 绿（exit=0，3757ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_dispatch_write_scope.py ⇒ 绿（exit=0，7761ms）
+[python-selftest] 模块 scripts/tests/test_stratix_dispatch.py ⇒ 绿（exit=0，53347ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_dispatch.py ⇒ 绿（exit=0，53820ms）
+[python-selftest] 报告落点：/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/execution/data/artifacts/release-acceptance（数据目录 artifacts，task_1797502190252_3；未设/不可写 STRATIX_DATA_DIR 时回退 os.tmpdir()，不落仓库树）
+[python-selftest] 报告：/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/execution/data/artifacts/release-acceptance/python-selftests-20261220-010405Z.md
+[python-selftest] 判定：绿（放行）
+[python-selftest] 全部适用形态绿。
+[start:verified] ④ 网关 dist 新鲜度：src/stratix-gateway ↔ dist/stratix-gateway（mtime 对账，排除 *.test.ts 与 *.spec.ts）
+[start:verified] ④ 网关 dist 新鲜度 通过：dist 新鲜（src 最新 @2026-12-20T00:31:16.220Z ≤ dist 最新 @2026-12-20T00:39:18.928Z，src 137 文件 / dist 270 文件）
+[start:verified] ⑤ @stratix 软链族：node_modules/@stratix/<短名>（必需集合从 packages 下各包 package.json 的 name 推导）
+[start:verified] ⑤ @stratix 软链族 通过：2 个 @stratix 软链在位：@stratix/contracts、@stratix/task-engine
+[start:verified] ⑥ src 树产物守卫：node scripts/check-no-src-artifacts.mjs（扫 packages/*/src 与 src 下的 *.js / *.d.ts）
+[start:verified] ⑥ src 树产物守卫 通过：[check-no-src-artifacts] 扫描 3 个 src 树（packages/contracts/src、packages/task-engine/src、src），共 1988 个文件：无 *.js / *.d.ts 构建产物混入
+[start:verified] node 版本对账 + 构建指纹核实 + python 自测 + 网关 dist 新鲜度 + @stratix 软链族 + src 树产物守卫通过，启动 gateway…
+[start:verified] gateway dist 入口在位：/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/worktree/dist/stratix-gateway/index.js
+Starting Gateway in standalone mode...
+[credentials] 环境里已有同名变量「DEEPSEEK_API_KEY」，显式环境优先，不覆盖
+[credentials] 环境里已有同名变量「STRATIX_DSH_API_KEY」，显式环境优先，不覆盖
+[Gateway] task-engine build evidence: status=fresh fresh=true fingerprint=02009b42df1b5abf6c66474df709f5216a5b3ac7197952672e9930d64548c21c dir=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/worktree/packages/task-engine
+Initializing SQLite database...
+[Database] Created schema_version table 
+[Database] Running migrations from version 0 to 22 
+[Database] Added zone_context_id column to zones table 
+[Database] Added description column to zones table 
+[Database] Added priority column to zones table 
+[Database] Added path column to zones table 
+[Database] Added present_agent_ids column to zones table 
+[Database] Added started_at column to zones table 
+[Database] Added completed_at column to zones table 
+[Database] Created zone_tasks table 
+[Database] Created zone_messages table 
+[Database] Added execution guardrail columns to character_tasks 
+[Database] Added pipeline_id column to character_tasks (task_051) 
+[Database] Created pipelines table (task_051) 
+[Database] Created agent_health_events table (task_054) 
+[Database] Created custom_agents table (task_056) 
+[Database] Created exp_events table (task_061) 
+[Database] Created sessions table (task_092) 
+[Database] Created session_events table (task_092) 
+[Database] Migration complete. Now at version 22 
+[Database] Initialized at: /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/execution/data/stratix.db.sqlite 
+SQLite database initialized: /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/execution/data/stratix.db.sqlite
+[service] boot start...
+[service] SecretRef store 后端已注册：libsecret（探测=nonzero_exit）
+[task-execution] 收尾台账已接线（/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/execution/data/mission-settlements.jsonl）；构造期快照未载入（无终态事实，未落文件），等载入后补种（首次读口触发，幂等）
+[task-service] 限流配额分组：claude-code+minimax（共用熔断）
+[rate-limit-breaker] 限流熔断无快照可恢复（/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/execution/data/rate-limit-breaker.json）：文件不存在
+[project] 旧 wsp_sandbox 已迁移为项目 stratix（检出 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/worktree）
+[service] boot ok（characters=0 units=0 records=0 runtime=running）
+[service] 世界态快照：missions=0 characters=0 units=0 skipped=0 path=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/execution/data/world-snapshot.json
+Initializing data store...
+[StratixDataStore] Initialized with SQLite
+[StratixDataStore] Saved 3 preset templates to database
+Data store initialized
+[branch-sweep] execute：考察 0，可删 0（已并 A 0 / 链尾取代 B 0），打标 0（落盘 0），失败 0，删支闸关（只出清单不删）
+[workspace-reclaim] 分支清扫：考察 0，自动删 0（已并 A 0 / 链尾取代 B 0），打标 0，跳过 0（原因分布 {}），失败 0
+[workspace-reclaim] execute：考察 0 条保留工作区；可回收 0，已回收 0，跳过 0，失败 0
+[OpenClawConnectionStore] Started watching config file
+OpenClaw connection store initialized
+[ServerDeviceIdentity] Generated new identity: b714c8dc8b9134e0e1f3586f06299cc364c6d2ea3266dda2c7a4acdd6d1053ea
+OpenClaw proxy manager initialized
+[world-sync] endpoint ready on /ws/world-sync
+Stratix Gateway running on 127.0.0.1:7731 (standalone mode)
+WebSocket status sync running on port 7732
+[Gateway] Abandoned task requeuer started (every 5 min)
+[OrchestrationSync] Initializing orchestration sync... undefined
+[OrchestrationSync] Orchestration sync initialized undefined
+[Gateway] OrchestrationSync initialized
+[agent-detector] claude-code (T1) ✓ 已安装 · 2.1.353 · /home/hotjp/.local/share/mise/command-wrappers/bin/claude
+[agent-detector] codex (T1) ✓ 已安装 · 0.179.0 · /home/hotjp/.local/share/mise/command-wrappers/bin/codex
+[agent-detector] opencode (T1) ✓ 已安装 · 版本未知 · /home/hotjp/.local/share/mise/installs/opencode/latest/node_modules/.bin/opencode
+[agent-detector] kimi (T1) ✓ 已安装 · 2.8.1 · /usr/bin/kimi
+[agent-detector] openclaw (T1) ✓ 已安装 · 2026.12.1 · /home/hotjp/.openclaw/tmp/agent-cli/openclaw
+[agent-detector] dsh (T1) ✓ 已安装 · 版本未知 · /home/hotjp/.local/share/mise/installs/npm-deepseek-ai-dsh/0.3.0-rc.4/node_modules/.bin/dsh
+[agent-detector] minimax (T1) ✓ 已安装 · 0.8.3 · /usr/bin/mise
+[agent-detector] gemini (T2) ✓ 已安装 · 0.73.0 · /home/hotjp/.local/share/mise/installs/gemini-cli/latest/node_modules/.bin/gemini
+[agent-detector] qwen (T2) ✓ 已安装 · 0.30.6 · /home/hotjp/.local/share/mise/installs/qwen/latest/node_modules/.bin/qwen
+[agent-detector] crush (T2) ✓ 已安装 · 1.1.0 · /home/hotjp/.local/share/mise/installs/crush/latest/crush_1.1.0_Linux_x86_64/crush
+[agent-detector] goose (T2) ✗ 未安装
+[agent-detector] aider (T3) ✓ 已安装 · 0.86.2 · /home/hotjp/.local/bin/aider
+[agent-detector] copilot (T3) ✓ 已安装 · 1.0.129 · /home/hotjp/.local/share/mise/installs/copilot/latest/copilot
+Shutting down gracefully (signal: SIGTERM)...
+[Gateway] Stop abandoned task requeuer completed
+[Gateway] Stop Stratix service completed
+[Gateway] Stop review service completed
+[Gateway] Stop agent runtimes completed
+[OrchestrationSync] Orchestration sync cleanup complete undefined
+[Gateway] Cleanup orchestration sync completed
+[Gateway] Destroy OpenClaw proxy manager completed
+[Gateway] Close OpenClaw websockets completed
+[Gateway] Close world-sync endpoint completed
+[Gateway] Close HTTP server completed
+[Gateway] Close status sync service completed
+[Gateway] Flush log noise summaries completed
+[Gateway] Shutdown completed successfully

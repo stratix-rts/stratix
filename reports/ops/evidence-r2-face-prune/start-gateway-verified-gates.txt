@@ -1,0 +1,46 @@
+[start:verified] node 版本对账： v23.11.1 ✓ engines（>=23.11.0 <24）
+[start:verified] ① 构建 task-engine：npm run build:task-engine
+
+> stratix@0.1.2 build:task-engine
+> npm --prefix packages/task-engine run build
+
+
+> @stratix/task-engine@0.1.0 build
+> tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
+
+[task-engine dist] 清单已写入 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/worktree/packages/task-engine/dist/build-manifest.json fingerprint=02009b42df1b5abf6c66474df709f5216a5b3ac7197952672e9930d64548c21c files=28
+[start:verified] ② dist stale 检查：/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/worktree/packages/task-engine/scripts/write-dist-manifest.mjs --check
+[task-engine dist] status=fresh fresh=true source=02009b42df1b5abf6c66474df709f5216a5b3ac7197952672e9930d64548c21c dist=02009b42df1b5abf6c66474df709f5216a5b3ac7197952672e9930d64548c21c
+[task-engine dist] dist 指纹与源码指纹一致：02009b42df1b5abf6c66474df709f5216a5b3ac7197952672e9930d64548c21c（28 个源文件）
+[start:verified] ③ python 自测：/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/worktree/scripts/check-python-selftests.mjs
+[python-selftest] 直跑 scripts/tests/test_python_selftest_report_evidence.py ⇒ 绿（exit=0，194ms）
+[python-selftest] 模块 scripts/tests/test_python_selftest_report_evidence.py ⇒ 绿（exit=0，195ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_artifact_sink.py ⇒ 绿（exit=0，414ms）
+[python-selftest] 模块 scripts/tests/test_stratix_artifact_sink.py ⇒ 绿（exit=0，415ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_dispatch_character.py ⇒ 绿（exit=0，9931ms）
+[python-selftest] 模块 scripts/tests/test_stratix_dispatch_character.py ⇒ 绿（exit=0，9984ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_dispatch_contract_consistency.py ⇒ 绿（exit=0，131ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_dispatch_cwd_contract.py ⇒ 绿（exit=0，1188ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_dispatch_source_version_check.py ⇒ 绿（exit=0，4304ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_dispatch_verification_output_scope.py ⇒ 绿（exit=0，118ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_dispatch_wrapper.py ⇒ 绿（exit=0，563ms）
+[python-selftest] 模块 scripts/tests/test_stratix_dispatch_source_version_check.py ⇒ 绿（exit=0，4289ms）
+[python-selftest] 模块 scripts/tests/test_stratix_dispatch_wrapper.py ⇒ 绿（exit=0，569ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_mem.py ⇒ 绿（exit=0，85ms）
+[python-selftest] 模块 scripts/tests/test_stratix_mem.py ⇒ 绿（exit=0，77ms）
+[python-selftest] 直跑 scripts/__tests__/test_stratix_dispatch_scope_precheck.py ⇒ 绿（exit=0，3733ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_dispatch_write_scope.py ⇒ 绿（exit=0，8268ms）
+[python-selftest] 直跑 scripts/tests/test_stratix_dispatch.py ⇒ 绿（exit=0，53281ms）
+[python-selftest] 模块 scripts/tests/test_stratix_dispatch.py ⇒ 绿（exit=0，54259ms）
+[python-selftest] 报告落点：/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/execution/data/artifacts/release-acceptance（数据目录 artifacts，task_1797502190252_3；未设/不可写 STRATIX_DATA_DIR 时回退 os.tmpdir()，不落仓库树）
+[python-selftest] 报告：/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/execution/data/artifacts/release-acceptance/python-selftests-20261220-010307Z.md
+[python-selftest] 判定：绿（放行）
+[python-selftest] 全部适用形态绿。
+[start:verified] ④ 网关 dist 新鲜度：src/stratix-gateway ↔ dist/stratix-gateway（mtime 对账，排除 *.test.ts 与 *.spec.ts）
+[start:verified] ④ 网关 dist 新鲜度 通过：dist 新鲜（src 最新 @2026-12-20T00:31:16.220Z ≤ dist 最新 @2026-12-20T00:39:18.928Z，src 137 文件 / dist 270 文件）
+[start:verified] ⑤ @stratix 软链族：node_modules/@stratix/<短名>（必需集合从 packages 下各包 package.json 的 name 推导）
+[start:verified] ⑤ @stratix 软链族 通过：2 个 @stratix 软链在位：@stratix/contracts、@stratix/task-engine
+[start:verified] ⑥ src 树产物守卫：node scripts/check-no-src-artifacts.mjs（扫 packages/*/src 与 src 下的 *.js / *.d.ts）
+[start:verified] ⑥ src 树产物守卫 通过：[check-no-src-artifacts] 扫描 3 个 src 树（packages/contracts/src、packages/task-engine/src、src），共 1988 个文件：无 *.js / *.d.ts 构建产物混入
+[start:verified] node 版本对账 + 构建指纹核实 + python 自测 + 网关 dist 新鲜度 + @stratix 软链族 + src 树产物守卫通过，启动 gateway…
+[start:verified] --gates-only：门禁全绿，按要求不起服务。

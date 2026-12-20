@@ -1,0 +1,34 @@
+
+> stratix@0.1.2 build:backend
+> npm run build:task-engine && npm run build:contracts && tsc -p tsconfig.build-backend.json && tsc-alias -p tsconfig.build-backend.json && node scripts/repo-split/backend-face.mjs --prune --verify
+
+
+> stratix@0.1.2 build:task-engine
+> npm --prefix packages/task-engine run build
+
+
+> @stratix/task-engine@0.1.0 build
+> tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
+
+[task-engine dist] 清单已写入 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797726674753_26/worktree/packages/task-engine/dist/build-manifest.json fingerprint=02009b42df1b5abf6c66474df709f5216a5b3ac7197952672e9930d64548c21c files=28
+
+> stratix@0.1.2 build:contracts
+> npm --prefix packages/contracts run build
+
+
+> @stratix/contracts@0.1.0 build
+> tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')"
+
+注：manifest 未收录的盘面文件 4 个（面树内 0 / 树外 4）⇒ 按 gen-manifest 缺省归属处理：树外按 server（不进排除面），树内按位置归面。
+第 1 趟：剪掉 6 个面产物
+第 2 趟：剪掉 0 个面产物
+剪枝收敛：2 趟（含末趟零删除），共剪掉 6 个面产物（运行期无引用）：dist/app/services/persistence/chat-history.d.ts, dist/app/services/persistence/chat-history.js, dist/app/services/persistence/exp-record.d.ts, dist/app/services/persistence/exp-record.js, dist/hud/screens/backend-preferences-port.d.ts, dist/hud/screens/backend-preferences-port.js
+保留 2 个面产物（被产物 require ⇒ 运行期必需）：dist/world/objects/replay-priority.d.ts, dist/world/objects/replay-priority.js
+注：manifest 未收录的盘面文件 4 个（面树内 0 / 树外 4）⇒ 按 gen-manifest 缺省归属处理：树外按 server（不进排除面），树内按位置归面。
+--- 产物面复算（dist/ 全量扫描）---
+dist 文件（后端构建面区）: 1362
+  world 归属命中: 0
+  面树路径命中: 2 -> dist/world/objects/replay-priority.d.ts, dist/world/objects/replay-priority.js（面树内只剩 contracts 归属的下沉 shim ⇒ 属运行期必需，见下）
+--- 入口闭包复算（dist/stratix-gateway/index.js）---
+  闭包 574 文件：server 570 / contracts 4 / stratix-world 0
+产物面复算通过：world=0、入口闭包 world=0、面树路径命中皆为运行期必需。

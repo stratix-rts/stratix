@@ -1,0 +1,12 @@
+# jest shard 2/3 —— 汇总（完整 verbose 日志未入库：单片 1.6–4.1 MB，三片共 7.4 MB）
+命令：env PATH="$(mise where node@23.11.1)/bin:$PATH" NODE_OPTIONS='--max-old-space-size=4096' npx jest --maxWorkers=1 --shard=2/3
+HEARTBEAT shard=2 start / HEARTBEAT shard=2 done
+退出码：0
+--- 汇总行 ---
+Test Suites: 328 passed, 328 total
+Tests:       4 skipped, 5188 passed, 5192 total
+Snapshots:   0 total
+Time:        248.266 s
+Ran all test suites.
+--- FAIL 行（应为空）---
+0
