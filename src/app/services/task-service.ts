@@ -216,6 +216,7 @@
 import {
   CLI_CRASH_BUT_GATES_GREEN,
   cliCrashReviewReason,
+  claimLeaseStateOf,
   DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT,
   IDLE_TIMEOUT_FAILURE_CODE,
   isOperationalFailureCode,
@@ -227,6 +228,7 @@ import {
   ZERO_CHANGE_FAILURE_CODE,
   TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX,
   type CliCrashButGatesGreen,
+  type ExecutionSiteState,
   type MissionDeferralResult,
   type MissionView,
   type SelfAuthoredTaskRecord,
@@ -3525,6 +3527,28 @@ export interface TaskService {
    * @param reason 停止原因（人话；写进失败原因 ⇒ 审计可见；超长按上限截断）。
    */
   stopTask(taskId: string, reason: string): Promise<TaskStopOutcome>;
+  /**
+   * **执行体在场的只读探针**（@since task_1797792082052_2 · mission_103 SPEC P1）——
+   * 「这条任务此刻还有没有在跑的 worker 进程」。
+   *
+   * why 需要它（事故 2026-12-21 02:2x，task_1797783332028_44）：worker 进程死亡后任务永 running，
+   *   而 `stratix_task_cancel` 只能「停」有执行现场的任务 ⇒ 报 `task_not_cancellable`
+   *   「本进程没有执行现场」；`stratix_mission_cancel` 又因挂载任务没收尾被拒 ⇒ 两条入口互相堵死。
+   *   要给孤儿任务一个受控出口，就得先有一个**只读**的「现场在不在」的事实面 ——
+   *   `stopTask` 的 `no-active-run` 结局也是这个事实，但它是**终态且带副作用**的
+   *   （真停一次就 abort 了一轮），不能当探针反复用（编组级联要逐条问）。
+   *
+   * 口径（**权威事实只有这一份**，判据的合成在 @stratix/task-engine 的 orphan-execution.ts）：
+   *   - 任务不存在 / 不是 `running` ⇒ `unknown`（不适用）；
+   *   - 带跨重启续接标记（`restartResume`）⇒ `unknown`（既有续接通道能把它接回去 ——
+   *     本进程没现场 ≠ 执行体没了，判死会毁掉续接这条路）；
+   *   - 拉取式认领的任务 ⇒ 看**认领租约**：租约活着 ⇒ `alive`（外部 worker 名下有活儿），
+   *     租约过期 ⇒ `gone`（worker 心跳断了），没认领 ⇒ `unknown`；
+   *   - 派单式任务 ⇒ 本进程是唯一能执行它的地方：`activeRuns` 挂着它 ⇒ `alive`，否则 ⇒ `gone`。
+   *
+   * 契约：纯读（不改状态、不发事件、不杀进程）；`unknown` 绝不等于「死了」。
+   */
+  taskExecutionSite?(taskId: string): ExecutionSiteState;
   /**
    * 运行中追加一条指令（steer，mission_1796770596115_10 S2）：中止当前轮，有会话 id 就同会话续一轮，
    * 没有就重发原合同并带上追加指令；状态全程保持 running。只认 running 且本进程有执行现场的任务。
@@ -8918,6 +8942,39 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
+   * **执行体在场的只读探针**（@since task_1797792082052_2 · mission_103 SPEC P1）——
+   * 「这条任务此刻还有没有在跑的 worker 进程」。口径写在 `TaskService.taskExecutionSite`
+   * 的接口注释里（那儿是契约面）；这里只给实现。
+   *
+   * why 是**只读**：编组级联要逐条问「这条挂载任务的执行体还在不在」——
+   *   `stopTask` 的 `no-active-run` 结局也是这个事实，但它是终态动作（真停一次就 abort 了一轮），
+   *   拿它当探针会把「还在跑的活儿」先停掉再问 ⇒ 探针必须是纯读。
+   *
+   * 事实来源（本进程闭包里的三样）：
+   *   ① `activeRuns` —— 本进程真有执行现场的那些轮次（派单式任务的唯一执行处）；
+   *   ② 任务的认领记录 —— 拉取式任务的执行体在外部 worker 那边，租约是它唯一的在场凭据；
+   *   ③ `restartResume` 标记 —— 跨重启可续接的任务由既有续接通道接管，本进程没现场 ≠ 执行体没了。
+   */
+  const taskExecutionSite = (taskId: string): ExecutionSiteState => {
+    const task = coreTaskById(taskId);
+    if (!task) return 'unknown';
+    if (task.status !== 'running') return 'unknown';
+    // 跨重启可续接：既有续接通道能把它接回去 ⇒ 判不了（判死会毁掉续接这条路）。
+    if (restartResumeMarkerOf(task)) return 'unknown';
+    // 拉取式：执行体在外部 worker 那边 ⇒ 租约活着就是活着，过期就是没了。
+    if (isPullTask(task)) {
+      const lease = claimLeaseStateOf(task, pullNow());
+      if (lease === 'live') return 'alive';
+      if (lease === 'expired') return 'gone';
+      return 'unknown';
+    }
+    // 派单式：本进程是唯一能执行它的地方 ⇒ 没有现场就是执行体没了。
+    const active = activeRuns.get(task.characterId);
+    if (active && active.taskId === taskId) return 'alive';
+    return 'gone';
+  };
+
+  /**
    * 服务关停时的受控收尾（@since task_1797225421795_18）。
    *
    * why 经 stopTask：task_252 已经把「受理 → abort ⇒ 杀进程树 ⇒ 远端中止 ⇒ 失败现场保存
@@ -9271,6 +9328,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
 
     // 受控停止（@since task_252）：外部 driver 停止在跑 / 待批准任务的唯一入口。
     stopTask,
+    // 执行体在场只读探针（@since task_1797792082052_2 · mission_103 P1）：孤儿任务的受控出口靠它。
+    taskExecutionSite,
     steerTask,
 
     // steer 投递结局读口（task_1797364262794_1）：受理登记 → 续轮投递现场落账 → 这里消费。

@@ -7,6 +7,7 @@ import {
   type MissionDeferralResultOutcome,
 } from './mission-deferral';
 import {
+  ORPHAN_EXECUTION_FAILURE_CODE,
   SPAWN_FAILED_FAILURE_CODE,
   WORKSPACE_UNAVAILABLE_FAILURE_CODE,
   ZERO_CHANGE_FAILURE_CODE,
@@ -205,6 +206,12 @@ const HOLD_ON_TASK_FAILURE_CODES: ReadonlySet<string> = new Set([
   //   探针落地前 CLI 起来才崩 ⇒ 分类码是 nonzero_exit）也连坐烧掉一条 —— 探针把这形状前移到
   //   spawn_failed 之后，本条判据才接得住它。
   SPAWN_FAILED_FAILURE_CODE,
+  // 执行体没了（@since task_1797792082052_2）：worker 进程死亡后任务由对账 / 受控取消落 failed
+  //   ⇒ 归因是**执行体**（活儿干到一半，执行的那一方没了），不是这单做砸了 ⇒ 编组任务
+  //   不连带 cancel（留在原相位，可对同一编组任务重派）。
+  //   真机实证：task_1797783332028_44（minimax CLI 僵死 4h+）—— 执行体没了的挂载任务
+  //   若按默认档连坐 abort，会把整条编组任务一起烧掉（与 spawn_failed 同一类事故形状）。
+  ORPHAN_EXECUTION_FAILURE_CODE,
 ]);
 
 /**
@@ -386,6 +393,11 @@ export function missionHoldNote(input: MissionHoldNoteInput): string {
   if (input.code === WORKSPACE_UNAVAILABLE_FAILURE_CODE) {
     return `基础设施相位失败（${input.code}）：任务「${input.taskId}」的工作区未建出来（失败发生在干活之前）` +
       `—— 编组任务「${input.missionId}」**不连带中止**（留在原相位，可重派）`;
+  }
+  if (input.code === ORPHAN_EXECUTION_FAILURE_CODE) {
+    return `基础设施相位失败（${input.code}）：任务「${input.taskId}」的 worker 执行体没了` +
+      `（进程死亡 / 执行现场消失；活儿可能只干了一半）—— 编组任务「${input.missionId}」**不连带中止**` +
+      `（留在原相位，可重派）`;
   }
   // 运营死因两档（@since mission_1797729295653_32）：死因**不在干活之前** ——
   //   兜底文案「失败发生在干活之前」对它们是假话 ⇒ 各自给一句实话。
