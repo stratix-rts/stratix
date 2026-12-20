@@ -31,7 +31,9 @@
  *
  * ============ 池门（按次序）============
  *   pool_hint            respectPoolHint（或 balance = manual）下，poolHint 是硬约束；
- *   pool_reserved        策略的 reserve 把这个池只留给 onlyFor 点名的活（任务类别名或难度名）；
+ *                        显式点到 pinned-only 池时也视为钉死，池满只在原池排队；
+ *   pool_reserved        策略的 reserve 把这个池只留给 onlyFor 点名的活（任务类别名或难度名），
+ *                        或 pools.*.usageClass 不允许它承接这条任务；
  *   claim_grace          入队起 claimGraceMs 内只有**首选池**能领（首选池 = 结构上对这条任务开放、
  *                        且有能力对得上的第一个池）；窗口内首选池这会儿不可用 ⇒ 等，不给低优先池；
  *                        weighted 分摊下各池是平级，没有「高优先池」，不设这道门；
@@ -69,7 +71,14 @@ import {
   type CompetenceTier,
   type Modality,
 } from '../capability';
-import { DEFAULT_TIER_FLOOR, pullReserveSlotsOf, type DispatchPolicy, type DispatchPolicyDifficulty } from '../dispatch-policy';
+import {
+  DEFAULT_TIER_FLOOR,
+  poolUsageClassOf,
+  pullReserveSlotsOf,
+  type DispatchPolicy,
+  type DispatchPolicyDifficulty,
+  type DispatchPolicyUsageClass,
+} from '../dispatch-policy';
 import {
   isPullTask,
   pullCandidateExclusion,
@@ -205,7 +214,7 @@ export interface MatchContext {
 /** 一条任务的有效池次序与首选池（每条任务每拍算一次）。 */
 export interface TaskPools {
   /**
-   * 有效池次序：poolHint 点名的池排最前（硬约束时只有它们），接策略的 priority（byKind 没列的类别走 default），
+   * 有效池次序：poolHint 点名的池排最前（硬约束或钉到 pinned-only 池时只有它们），接策略的 priority（byKind 没列的类别走 default），
    * 没被排到的池按名字码位序垫底。
    */
   readonly order: readonly string[];
@@ -319,9 +328,27 @@ function tierFloorFor(difficulty: DispatchPolicyDifficulty, policy: DispatchPoli
   return floor && floor.length > 0 ? floor : DEFAULT_TIER_FLOOR[difficulty];
 }
 
-/** 这条任务的 poolHint 是不是硬约束。 */
+/** 这条任务是不是带看图模态的评审任务。 */
+export function taskIsVisionReview(task: Pick<CharacterTask, 'labels' | 'needs'>): boolean {
+  return task.labels?.kind === 'review' && (task.needs ?? []).includes('vision');
+}
+
+/** 池用途是否允许它承接这条任务；pinned-only 的显式 poolHint 由 poolHintIsHard 收紧成硬约束。 */
+function poolUsageAllows(task: CharacterTask, pool: string, policy: DispatchPolicy): boolean {
+  const usageClass: DispatchPolicyUsageClass = poolUsageClassOf(pool, policy);
+  if (usageClass === 'standard') return true;
+  if (taskIsVisionReview(task)) return true;
+  return usageClass === 'pinned-only' && (task.poolHint ?? []).includes(pool);
+}
+
+/** 这条任务的 poolHint 是不是硬约束；显式钉到 pinned-only 池时不受 respectPoolHint 缺省影响。 */
 export function poolHintIsHard(task: Pick<CharacterTask, 'poolHint'>, policy: DispatchPolicy): boolean {
-  return (task.poolHint?.length ?? 0) > 0 && (policy.respectPoolHint || policy.balance === 'manual');
+  const hint = task.poolHint ?? [];
+  return hint.length > 0 && (
+    policy.respectPoolHint ||
+    policy.balance === 'manual' ||
+    hint.some((pool) => poolUsageClassOf(pool, policy) === 'pinned-only')
+  );
 }
 
 /** 这条任务算不算 onlyFor / reserveFor 点名的那类活（任务类别名或难度名）。 */
@@ -339,6 +366,7 @@ export function taskIsNamedFor(
 /** 这个池结构上对这条任务开不开（硬 poolHint 与保留池两条 —— 它们不会因为等一等就变）。 */
 function poolStructurallyOpen(task: CharacterTask, pool: string, policy: DispatchPolicy): boolean {
   if (poolHintIsHard(task, policy) && !(task.poolHint ?? []).includes(pool)) return false;
+  if (!poolUsageAllows(task, pool, policy)) return false;
   const reserve = policy.reserve?.[pool];
   return !(reserve && reserve.onlyFor.length > 0 && !taskIsNamedFor(task, reserve.onlyFor));
 }
@@ -482,6 +510,12 @@ function poolGate(
   const { policy, now } = context;
   if (poolHintIsHard(task, policy) && !(task.poolHint ?? []).includes(pool)) {
     return { block: 'pool_hint', detail: `poolHint 是硬约束，任务没有点名池 ${pool}` };
+  }
+  if (!poolUsageAllows(task, pool, policy)) {
+    return {
+      block: 'pool_reserved',
+      detail: `池 ${pool} 的 usageClass=${poolUsageClassOf(pool, policy)} 不承接这条任务`,
+    };
   }
   const reserve = policy.reserve?.[pool];
   if (reserve && reserve.onlyFor.length > 0 && !taskIsNamedFor(task, reserve.onlyFor)) {
