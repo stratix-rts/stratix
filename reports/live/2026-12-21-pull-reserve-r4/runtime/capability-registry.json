@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "savedAt": 1797793143438,
+  "records": [
+    {
+      "key": "openclaw+sandbox",
+      "runtime": "openclaw",
+      "model": "sandbox",
+      "competence": {
+        "code": "medium",
+        "docs": "medium",
+        "ui": "medium",
+        "analysis": "medium"
+      },
+      "evidence": {},
+      "modalities": {},
+      "labels": [],
+      "pool": "sandbox",
+      "concurrency": 3
+    }
+  ]
+}

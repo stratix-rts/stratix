@@ -1,0 +1,62 @@
+{
+  "session": {
+    "id": "session_task_run_1797793112816_1",
+    "kind": "task_run",
+    "title": "任务执行：R4 真机：池单自主认领链（…",
+    "participants": "[\"pool:unclaimed\"]",
+    "status": "closed",
+    "ref_id": "task_1797793062273_1",
+    "created_at": 1797793112816,
+    "last_event_at": 1797793112830,
+    "closed_at": 1797793112830,
+    "event_count": 5,
+    "instance_id": "wsp_sandbox"
+  },
+  "events": [
+    {
+      "seq": 1,
+      "type": "created",
+      "created_at": 1797793112816,
+      "payload": "{\"title\":\"任务执行：R4 真机：池单自主认领链（…\",\"participants\":[\"pool:unclaimed\"]}"
+    },
+    {
+      "seq": 2,
+      "type": "task_started",
+      "created_at": 1797793112821,
+      "payload": "{\"taskId\":\"task_1797793062273_1\",\"summary\":\"# R4 真机：池单自主认领链（C−N 口径）\\n\\n在隔离工作区里落一个文件 r4-live-proof.txt，内容写 r4-live-ok；然后交付并报告验证方式。\"}"
+    },
+    {
+      "seq": 3,
+      "type": "step",
+      "created_at": 1797793112823,
+      "payload": "{\"label\":\"task_complete\",\"detail\":\"{\\\"task_id\\\":\\\"task_1797793062273_1\\\",\\\"commit\\\":\\\"7f07dff4\\\"}\"}"
+    },
+    {
+      "seq": 4,
+      "type": "completed",
+      "created_at": 1797793112828,
+      "payload": "{\"summary\":\"在隔离工作区落 r4-live-proof.txt（内容 r4-live-ok）并提交；验收命令 node -v 由交付门禁执行。\"}"
+    },
+    {
+      "seq": 5,
+      "type": "closed",
+      "created_at": 1797793112830,
+      "payload": "{\"reason\":\"任务完成\"}"
+    }
+  ],
+  "task": {
+    "id": "task_1797793062273_1",
+    "status": "completed",
+    "source": "pull",
+    "instance_id": "wsp_sandbox",
+    "driver": "r4-live-worker",
+    "character_id": "pool:unclaimed",
+    "created_at": 1797793062273,
+    "started_at": 1797793095714,
+    "ended_at": 1797793112826,
+    "priority": null,
+    "task_meta": "{\"workspace\":{\"baseRef\":\"origin/master\",\"delivery\":{\"allowedPaths\":[\"r4-live-proof.txt\",\"src/app/main/main-entry.ts\",\"src/stratix-gateway/index.ts\",\"src/stratix-gateway/service/boot.ts\",\"src/stratix-gateway/service/task-execution.ts\",\"src/stratix-gateway/mcp/registry.ts\",\"src/stratix-gateway/mcp/copilot.ts\",\"src/stratix-gateway/mcp/types.ts\",\"src/stratix-gateway/mcp/tools/atlas.ts\"],\"forbiddenPaths\":[],\"verificationCommands\":[\"node -v\"]}},\"spec\":{\"text\":\"# R4 真机：池单自主认领链（C−N 口径）\\n\\n在隔离工作区里落一个文件 r4-live-proof.txt，内容写 r4-live-ok；然后交付并报告验证方式。\",\"version\":1},\"labels\":{\"kind\":\"tests\"},\"family\":\"code\",\"difficulty\":\"simple\",\"poolHint\":[\"sandbox\"],\"claim\":{\"workerId\":\"openclaw+sandbox#0\",\"epoch\":1,\"claimedAt\":1797793095714,\"leaseUntil\":1797794002297},\"pipeline\":{\"stage\":\"gates_passed\",\"attempts\":1,\"commit\":\"7f07dff4\",\"lastGateRun\":\"/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797792209647_9/worktree/.stratix-live/data/task-artifacts/task_1797793062273_1/gates/gates.json\"}}",
+    "output": "在隔离工作区落 r4-live-proof.txt（内容 r4-live-ok）并提交；验收命令 node -v 由交付门禁执行。",
+    "artifacts": ""
+  }
+}
