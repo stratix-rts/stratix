@@ -72,12 +72,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-**Project**: {project_name}
-**Description**: {project_description}
+**Project**: Stratix（本地多 Agent 工作台 / Workbench）
+**Description**: 本地多 Agent 工作台：service 常驻持有大脑（gateway 进程 + SQLite 独占写，暴露 MCP/REST/WS），
+Electron 退化为可关可换的视图壳，通过 cli-transport 编组 Claude Code / Kimi 等 CLI agent 干活。
 
 ## Architecture
 
-{project_architecture}
+前后端分离（OpenClaw 式）：**service 常驻持有大脑，Electron 退化为可关可换的视图壳**——关掉 Electron，
+agent 照常干活；关掉 service，什么都停。service（gateway 常驻 daemon）内含 core runtime 与 mission/task
+状态机，task-service 执行环直接 spawn claude/kimi 子进程（cli-transport），SQLite 独占写，向外暴露
+MCP / REST API / WS 三面。核心模块：`src/app`、`src/stratix-gateway`、`packages/task-engine`、`src/core`、
+`src/stratix-database`、`src/stratix-data-store`、`src/electron`、`src/world`、`src/stratix-tailscale`
+（归档件：`stratix-agent`、`stratix-nocodb` 走 deprecated；vendor/ 仅存 pixelfx）。
 
 ## Task Management
 
@@ -133,7 +139,7 @@ Stratix 当前定位为**本地多 Agent 工作台（Workbench）**，不再自�
 
 ## LRA Task Management
 
-This project uses **LRA** profile: **{profile}**
+This project uses **LRA** profile: **full**
 
 - Detailed guide: [lra.md](lra.md)
 - Use `lra` for all task management
