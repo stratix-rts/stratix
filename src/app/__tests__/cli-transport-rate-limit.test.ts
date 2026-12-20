@@ -35,9 +35,9 @@ import { RATE_LIMIT_EVIDENCE_MAX_CHARS } from '../services/cli-transport/transpo
 import {
   createRateLimitBreaker,
   createTaskService,
-  RATE_LIMIT_QUOTA_PROBE_MAX_OUTPUT_EVENTS,
-  RATE_LIMIT_QUOTA_PROBE_PROMPT,
-  RATE_LIMIT_QUOTA_PROBE_TIMEOUT_MS,
+  RATE_LIMIT_HEARTBEAT_MAX_OUTPUT_EVENTS,
+  RATE_LIMIT_HEARTBEAT_PROMPT,
+  RATE_LIMIT_HEARTBEAT_TIMEOUT_MS,
   type RateLimitBreakerOptions,
   type TaskPersistRecord,
   type TaskTransportFactory,
@@ -316,7 +316,7 @@ describe('限流熔断器：状态机（task_246）', () => {
     const second = breaker.admit('claude-code');
     expect(second.allowed).toBe(false);
     expect(second.retryAfterMs).toBe(500);
-    expect(second.message).toContain('限流');
+    expect(second.message).toContain('等待心跳确认');
   });
 
   test('冷却后 half-open：只放一路，同 kind 的并发另一路被拒', () => {
@@ -664,25 +664,36 @@ function gated(
   return { script, entered, release: () => resolveRelease() };
 }
 
+/**
+ * 真实任务的 spawn 记录（过滤心跳探针 —— @since 观察态：被拒任务会把下一次心跳
+ * 提前到此刻拉起一路探针；探针是**证据采集**，不是业务进程 ⇒ 长度断言一律过滤后再数）。
+ */
+const realTaskCalls = (records: readonly SpawnRecord[]): SpawnRecord[] =>
+  records.filter((call) => call.prompt !== RATE_LIMIT_HEARTBEAT_PROMPT);
+
 describe('task-service：按 kind 共享的限流熔断（task_246）', () => {
-  test('首个 429 → 当前任务 failed；冷却期内同 kind 任务不创建 CLI 进程', async () => {
+  test('首个 429 → 当前任务 failed；冷却期内同 kind 任务零业务 spawn（心跳探针除外）', async () => {
     const at = 5_000_000;
     const now = (): number => at;
     const harness = makeHarness([scripted(RATE_LIMIT_EVENT)], now);
 
-    // ① 第一条任务：真实 transport 撞 429 → 任务 failed。
+    // ① 第一条任务：真实 transport 撞 429 → 任务 failed（证据落地 ⇒ 心跳按档排期）。
     const first = harness.assign('跑一个');
     await tick();
-    expect(harness.calls).toHaveLength(1);
+    expect(realTaskCalls(harness.calls)).toHaveLength(1);
     expect(harness.statusOf(first.id)?.status).toBe('failed');
-    expect(harness.statusOf(first.id)?.output).toContain('限流');
+    expect(harness.statusOf(first.id)?.output).toContain('上游限流');
 
-    // ② 冷却期内：同 kind 的第二条任务 —— 快速失败，**不新增真实 spawn**。
+    // ② 冷却期内：同 kind 的第二条任务 —— 快速失败，**不新增业务 spawn**
+    //    （新增的那一路 spawn 是心跳探针：被拒任务把下一次心跳提前到此刻，那是证据采集）。
     const second = harness.assign('再跑一个');
     await tick();
-    expect(harness.calls).toHaveLength(1); // ← 没有第二个 CLI 进程
+    expect(
+      harness.calls.filter((call) => call.prompt === RATE_LIMIT_HEARTBEAT_PROMPT)
+    ).toHaveLength(1); // ← 心跳探针被提前拉起
+    expect(realTaskCalls(harness.calls)).toHaveLength(1); // ← 没有第二个业务 CLI 进程
     expect(harness.statusOf(second.id)?.status).toBe('failed');
-    expect(harness.statusOf(second.id)?.output).toContain('熔断');
+    expect(harness.statusOf(second.id)?.output).toContain('等待心跳确认');
   });
 
   test('冷却后 half-open 只放一路；试通 done 后通道恢复', async () => {
@@ -727,7 +738,7 @@ describe('task-service：按 kind 共享的限流熔断（task_246）', () => {
     expect(harness.statusOf(after.id)?.status).toBe('completed');
   });
 
-  test('试通又撞 429：退避增长（冷却变长），仍不创建额外进程', async () => {
+  test('试通又撞 429：退避增长（冷却变长），仍不创建额外业务进程', async () => {
     let at = 5_000_000;
     const now = (): number => at;
     const harness = makeHarness([scripted(RATE_LIMIT_EVENT)], now);
@@ -738,19 +749,21 @@ describe('task-service：按 kind 共享的限流熔断（task_246）', () => {
     expect(harness.statusOf(first.id)?.status).toBe('failed');
 
     // ② 冷却到期 → 试通又 429 → 退避到 4s（base 1s × 倍数 4）。
+    //    （这一轮 429 的证据落地 ⇒ 心跳被提前拉起一路探针 —— 只此一次。）
     at += 1_500;
     const probe = harness.assign('试通');
     await tick();
-    expect(harness.calls).toHaveLength(2);
+    expect(realTaskCalls(harness.calls)).toHaveLength(2);
     expect(harness.statusOf(probe.id)?.status).toBe('failed');
 
-    // ③ 退避期内（1.5s < 4s）：新任务快速失败，不创建进程。
+    // ③ 退避期内（1.5s < 4s）：新任务快速失败，不创建业务进程。
+    //    （探针被拒后按档续排 ⇒ 已有排期不推迟，这一拍不再有新探针。）
     at += 1_500;
     const blocked = harness.assign('再撞一次');
     await tick();
-    expect(harness.calls).toHaveLength(2);
+    expect(realTaskCalls(harness.calls)).toHaveLength(2);
     expect(harness.statusOf(blocked.id)?.status).toBe('failed');
-    expect(harness.statusOf(blocked.id)?.output).toContain('熔断');
+    expect(harness.statusOf(blocked.id)?.output).toContain('等待心跳确认');
   });
 
   /**
@@ -759,7 +772,7 @@ describe('task-service：按 kind 共享的限流熔断（task_246）', () => {
    * 事实基础：`claude-code` 与 `minimax` 在本机**共用同一个 MiniMax Token Plan** ——
    *   配额是同一份额度，所以一条路配额耗尽 ⇒ 另一条也该停（零 spawn 快速失败）。
    */
-  test('配额分组：minimax 的配额耗尽让 claude-code 也零 spawn 快速失败（共用一条熔断通道）', async () => {
+  test('配额分组：minimax 的配额耗尽让 claude-code 也零业务 spawn 快速失败（共用一条熔断通道）', async () => {
     const at = 5_000_000;
     const now = (): number => at;
     const harness = makeHarness(
@@ -785,16 +798,17 @@ describe('task-service：按 kind 共享的限流熔断（task_246）', () => {
     expect(harness.statusOf(first.id)?.status).toBe('failed');
     expect(harness.statusOf(first.id)?.output).toContain('用量上限');
 
-    // ② 同组 ⇒ claude-code 角色的任务**零 spawn** 快速失败（不创建 CLI 进程）。
+    // ② 同组 ⇒ claude-code 角色的任务**零业务 spawn** 快速失败
+    //    （被拒任务把心跳提前到此刻拉起一路探针 —— 证据采集，不算业务进程）。
     const second = harness.assign('再跑一个', 'ch-1');
     await tick();
-    expect(harness.calls).toHaveLength(1); // ← 没有第二个 CLI 进程
+    expect(realTaskCalls(harness.calls)).toHaveLength(1); // ← 没有第二个业务 CLI 进程
     expect(harness.statusOf(second.id)?.status).toBe('failed');
-    expect(harness.statusOf(second.id)?.output).toContain('熔断');
+    expect(harness.statusOf(second.id)?.output).toContain('等待心跳确认');
     // 拒绝文案里的分组标签（两条路共用一条通道）。
     expect(harness.statusOf(second.id)?.output).toContain('claude-code / minimax');
-    // 剩余冷却 = 5h 配额窗口（18000 秒）—— 普通 429 的短退避只有 1s ⇒ 数值钉死「长窗口」。
-    expect(harness.statusOf(second.id)?.output).toContain('剩余约 18000 秒');
+    // 上游给的等待窗口 = 5h 配额窗口（18000 秒）—— 普通 429 的短退避只有 1s ⇒ 数值钉死「长窗口」。
+    expect(harness.statusOf(second.id)?.output).toContain('约 18000 秒');
 
     // ③ 失败原因带 quota_exhausted 语义（事件层：限流分类不落在 output 里）。
     const limited = harness.events.filter(
@@ -1125,22 +1139,23 @@ describe('task-service：配额耗尽真的进了熔断器（task_248）', () =>
     const first = harness.assign('跑一个');
     await tick();
     expect(harness.statusOf(first.id)?.status).toBe('failed');
-    expect(harness.calls).toHaveLength(1);
+    expect(realTaskCalls(harness.calls)).toHaveLength(1);
 
-    // resetAt 之前（+9min）：仍在冷却 → 快速失败，**不创建 CLI 进程**。
+    // resetAt 之前（+9min）：仍在冷却 → 快速失败，**不创建业务 CLI 进程**
+    //    （被拒任务把心跳提前到此刻拉起一路探针 —— 证据采集不算；此后探针按档续排）。
     at += 9 * 60_000;
     const blocked = harness.assign('再跑一个');
     await tick();
-    expect(harness.calls).toHaveLength(1);
+    expect(realTaskCalls(harness.calls)).toHaveLength(1);
     expect(harness.statusOf(blocked.id)?.status).toBe('failed');
-    expect(harness.statusOf(blocked.id)?.output).toContain('熔断');
+    expect(harness.statusOf(blocked.id)?.output).toContain('等待心跳确认');
 
     // 过 resetAt（+11min）：冷却到期 → half-open 放行。
     //   （若 resetAt 没被采用，默认窗口是 5h，此刻仍应被拒 —— 这条断言就是防这个。）
     at += 2 * 60_000;
     const probe = harness.assign('试通');
     await tick();
-    expect(harness.calls).toHaveLength(2);
+    expect(realTaskCalls(harness.calls)).toHaveLength(2);
     expect(harness.statusOf(probe.id)?.status).toBe('completed');
   });
 
@@ -1162,17 +1177,17 @@ describe('task-service：配额耗尽真的进了熔断器（task_248）', () =>
     at += 9 * 60_000;
     const blocked = harness.assign('再跑一个');
     await tick();
-    expect(harness.calls).toHaveLength(1);
+    expect(realTaskCalls(harness.calls)).toHaveLength(1);
     expect(harness.statusOf(blocked.id)?.status).toBe('failed');
 
     at += 2 * 60_000;
     const probe = harness.assign('试通');
     await tick();
-    expect(harness.calls).toHaveLength(2);
+    expect(realTaskCalls(harness.calls)).toHaveLength(2);
     expect(harness.statusOf(probe.id)?.status).toBe('completed');
   });
 
-  test('上游没给恢复信息 → 默认 5h 窗口：窗口内零 spawn，到期只放一路', async () => {
+  test('上游没给恢复信息 → 默认 5h 窗口：窗口内零业务 spawn，到期只放一路', async () => {
     let at = 5_000_000;
     const now = (): number => at;
     const harness = makeHarness(
@@ -1187,19 +1202,19 @@ describe('task-service：配额耗尽真的进了熔断器（task_248）', () =>
     await tick();
     expect(harness.statusOf(first.id)?.status).toBe('failed');
 
-    // 4h 后：仍在 5h 窗口内 → 零 spawn。
+    // 4h 后：仍在 5h 窗口内 → 零业务 spawn（心跳探针按档自转，不算业务进程）。
     at += 4 * 60 * 60_000;
     const blocked = harness.assign('窗口内');
     await tick();
-    expect(harness.calls).toHaveLength(1);
+    expect(realTaskCalls(harness.calls)).toHaveLength(1);
     expect(harness.statusOf(blocked.id)?.status).toBe('failed');
-    expect(harness.statusOf(blocked.id)?.output).toContain('熔断');
+    expect(harness.statusOf(blocked.id)?.output).toContain('等待心跳确认');
 
     // 过 5h：half-open 只放一路。
     at += 1 * 60 * 60_000 + 1_000;
     const probe = harness.assign('到期试通');
     await tick();
-    expect(harness.calls).toHaveLength(2);
+    expect(realTaskCalls(harness.calls)).toHaveLength(2);
     expect(harness.statusOf(probe.id)?.status).toBe('completed');
   });
 
@@ -1799,83 +1814,96 @@ describe('熔断器不被重试通知触发：api_retry → done 路径零「限
 });
 
 // ============================================================================
-// 11. mission_10：quota_exhausted 的低成本主动恢复探测
+// 11. mission_1797720454678_8：异常通道的低成本心跳探活（接管 mission_10 探针）
 // ============================================================================
 
-describe('配额恢复探针：成功开闸与失败退避（mission_10）', () => {
+describe('通道心跳探活：成功回岗与失败退避（mission_1797720454678_8）', () => {
   const setup = () => {
     let at = 1_000_000;
     const breaker = createRateLimitBreaker({
       now: () => at,
       baseCooldownMs: 1_000,
       maxCooldownMs: 8_000,
-      quotaProbeBaseCooldownMs: 1_500,
+      heartbeatBaseIntervalMs: 1_500,
+      heartbeatMaxIntervalMs: 8_000,
+      heartbeatIntervalMultiplier: 2, // 梯子要逐档看 1.5s → 3s → 6s（缺省倍数 8 是一步到顶）
+      heartbeatMinIntervalMs: 0, // 短档位测试：显式撤掉缺省的 30 秒地板
     });
     const first = breaker.admit('claude-code');
     breaker.settle('claude-code', first.generation, 'rate_limited', undefined, {
       rateLimitKind: 'quota_exhausted',
     });
     const claimNext = () => {
-      const next = breaker.nextQuotaProbeAt();
+      const next = breaker.nextHeartbeatAt();
       expect(next).not.toBeNull();
       at = next as number;
-      const lease = breaker.claimQuotaProbe();
+      const lease = breaker.claimHeartbeat();
       expect(lease).not.toBeNull();
-      return lease as NonNullable<ReturnType<typeof breaker.claimQuotaProbe>>;
+      return lease as NonNullable<ReturnType<typeof breaker.claimHeartbeat>>;
     };
     return { breaker, claimNext, clock: () => at };
   };
 
-  test('窗口内到期探针不占 half-open；成功立即 closed，正式任务随后可准入', () => {
+  test('窗口内到期心跳不占 half-open；成功立即回岗（closed），正式任务随后可准入', () => {
     const { breaker, claimNext, clock } = setup();
-    expect(breaker.nextQuotaProbeAt()).toBe(clock() + 1_500);
+    expect(breaker.nextHeartbeatAt()).toBe(clock() + 1_500); // 缺省第一档
 
     const lease = claimNext();
+    // 探在途：单飞 —— 不再给第二路；「下一步」里也不再出现（在途 ≠ 待探）。
     expect(breaker.stateOf('claude-code').status).toBe('open');
-    expect(breaker.claimQuotaProbe()).toBeNull();
+    expect(breaker.claimHeartbeat()).toBeNull();
+    expect(breaker.nextHeartbeatAt()).toBeNull();
     const formal = breaker.admit('claude-code');
     expect(formal.allowed).toBe(false);
-    expect(formal.blockedBy).toBe('cooldown');
+    expect(formal.blockedBy).toBe('heartbeat_pending');
 
-    expect(breaker.settleQuotaProbe(lease, 'done')).toEqual({ applied: true });
+    expect(breaker.settleHeartbeat(lease, 'done')).toEqual({ applied: true });
     expect(breaker.stateOf('claude-code')).toMatchObject({
       status: 'closed',
+      observation: 'healthy',
       failures: 0,
       quotaFailures: 0,
       generation: 1,
     });
-    expect(breaker.nextQuotaProbeAt()).toBeNull();
+    expect(breaker.nextHeartbeatAt()).toBeNull(); // 健康 ⇒ 无排期
     expect(breaker.admit('claude-code').allowed).toBe(true);
   });
 
-  test('连续探测失败按 1.5s → 3s → 6s → 8s 退避，永不越过 maxCooldownMs', () => {
+  test('连续心跳失败按 1.5s → 3s → 6s → 8s 退避，封顶 heartbeatMaxIntervalMs', () => {
     const { breaker, claimNext, clock } = setup();
     for (const delay of [1_500, 3_000, 6_000, 8_000, 8_000]) {
       const lease = claimNext();
-      expect(breaker.settleQuotaProbe(lease, 'rate_limited')).toEqual({ applied: true });
-      expect(breaker.nextQuotaProbeAt()).toBe(clock() + delay);
-      expect(breaker.stateOf('claude-code').status).toBe('open');
+      expect(breaker.settleHeartbeat(lease, 'rate_limited')).toEqual({ applied: true });
+      expect(breaker.nextHeartbeatAt()).toBe(clock() + delay);
+      expect(breaker.stateOf('claude-code').status).toBe('open'); // 心跳失败 ≠ 换熔断世代
     }
   });
 
-  test('探针在途时旧任务又报配额 429：迟到的探针成功不得覆盖新鲜证据', () => {
+  test('心跳在途时旧任务又报配额 429（旧世代）：只 +1 计数，不推迟心跳相位', () => {
     const { breaker, claimNext, clock } = setup();
     const lease = claimNext();
+    // 旧世代（admit 之后的 0 号）的正式任务迟到报 429 —— task-service 里这是常态：
+    // 探针认领不换代，旧一路正式任务的 settle 沿 admit 时的 generation。
     breaker.settle('claude-code', 0, 'rate_limited', undefined, {
       rateLimitKind: 'quota_exhausted',
     });
 
-    expect(breaker.settleQuotaProbe(lease, 'done')).toEqual({
-      applied: false,
-      reason: 'stale_generation',
+    // v2 口径：探活证据与正式任务证据**同权**（谁先回来谁说了算）——
+    //   不存在「迟到的探针不得覆盖新鲜证据」；429 只让计数 +1，不推迟心跳排期。
+    expect(breaker.settleHeartbeat(lease, 'done')).toEqual({ applied: true });
+    expect(breaker.stateOf('claude-code')).toMatchObject({
+      status: 'closed',
+      observation: 'healthy',
+      quotaFailures: 0, // 心跳成功 ⇒ 计数全清（那次 429 只留在日志里）
+      generation: 1,
     });
-    expect(breaker.stateOf('claude-code').status).toBe('open');
-    expect(breaker.nextQuotaProbeAt()).toBe(clock());
+    expect(breaker.nextHeartbeatAt()).toBeNull();
+    expect(breaker.admit('claude-code').allowed).toBe(true);
   });
 });
 
-describe('task-service：上游恢复由小探针发现，而不是拿正式任务试配额（mission_10）', () => {
-  test('quota_exhausted → 15 分钟级探针成功 → open 关闭 → 新任务真实派发', async () => {
+describe('task-service：上游恢复由心跳发现，而不是拿正式任务试配额（mission_1797720454678_8）', () => {
+  test('quota_exhausted → 15 分钟级心跳成功 → 观察态回健康 → 新任务真实派发', async () => {
     jest.useFakeTimers();
     let at = 5_000_000;
     const harness = makeHarness(
@@ -1885,7 +1913,7 @@ describe('task-service：上游恢复由小探针发现，而不是拿正式任�
         scripted({ type: 'done', exitCode: 0, text: 'formal-ok', sessionId: null }),
       ],
       () => at,
-      { quotaProbeBaseCooldownMs: 15 * 60_000 },
+      { heartbeatBaseIntervalMs: 15 * 60_000 },
     );
     try {
       const first = harness.assign('正式任务：撞配额');
@@ -1896,10 +1924,10 @@ describe('task-service：上游恢复由小探针发现，而不是拿正式任�
       at += 15 * 60_000;
       await jest.advanceTimersByTimeAsync(15 * 60_000);
       expect(harness.calls).toHaveLength(2);
-      expect(harness.calls[1].prompt).toBe(RATE_LIMIT_QUOTA_PROBE_PROMPT);
+      expect(harness.calls[1].prompt).toBe(RATE_LIMIT_HEARTBEAT_PROMPT);
       expect(harness.calls[1].options).toMatchObject({
-        timeoutMs: RATE_LIMIT_QUOTA_PROBE_TIMEOUT_MS,
-        maxOutputEvents: RATE_LIMIT_QUOTA_PROBE_MAX_OUTPUT_EVENTS,
+        timeoutMs: RATE_LIMIT_HEARTBEAT_TIMEOUT_MS,
+        maxOutputEvents: RATE_LIMIT_HEARTBEAT_MAX_OUTPUT_EVENTS,
         signal: expect.any(AbortSignal),
       });
       expect(harness.calls[1].options).not.toHaveProperty('cwd');
@@ -1910,7 +1938,7 @@ describe('task-service：上游恢复由小探针发现，而不是拿正式任�
       await jest.advanceTimersByTimeAsync(0);
       expect(harness.calls).toHaveLength(3);
       expect(harness.calls[2].prompt).toContain('恢复后的正式任务');
-      expect(harness.calls[2].prompt).not.toBe(RATE_LIMIT_QUOTA_PROBE_PROMPT);
+      expect(harness.calls[2].prompt).not.toBe(RATE_LIMIT_HEARTBEAT_PROMPT);
       expect(harness.statusOf(after.id)?.status).toBe('completed');
     } finally {
       harness.stop();
