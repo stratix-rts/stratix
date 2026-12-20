@@ -126,7 +126,9 @@ import {
   dropSettledTasks,
   GOAL_TITLE_MAX,
   auditTaskWriteScope,
+  isProxyRejectionExempted,
   missionBlocksTaskMount,
+  proxyRejectionOutput,
   summarizeTaskOutput,
   taskFailureCode,
   type TaskDeliveryWriteScopeAudit,
@@ -4157,7 +4159,12 @@ export const taskApproveTool: ToolSpec = {
   ],
   readOnly: false,
   handler: async (args, host) => {
-    const { taskId, previousStatus } = guardTaskApproval(args, host, 'approve');
+    const guard = guardTaskApproval(args, host, 'approve');
+    if (guard.mode !== 'plain') {
+      // 批准没有代位形态（身份豁免只在 reject 分支判）—— 上面守卫只可能回 plain，类型收窄用。
+      throw new McpToolError('internal_error', '批准守卫不应返回代位形态（不应发生）');
+    }
+    const { taskId, previousStatus } = guard;
 
     // 只发命令：批准 / 驳回的相位迁移由 core 状态机裁决（工具侧不另写相位规则）。
     host.dispatchCommand({ type: 'task.approve', taskId });
@@ -4212,12 +4219,17 @@ export const taskRejectTool: ToolSpec = {
     '驳回一条**待批准**的角色任务的执行计划 —— 计划不对，说不行，任务保持 awaiting_approval（与界面 agent 面板的「驳回」同一个动作）。',
     '何时用：角色提交了执行计划（任务停在 awaiting_approval），计划跑偏 / 不合要求，别让它开工；',
     '外部 agent 接手一条挂起等批准的计划（此前只有界面能点，agent 只能干等）。',
+    '代位拒收（@since task_1797772843838_10）：任务**已完成（completed）**、调用方不是本项目的活跃 driver、',
+    '项目里有显式接管过的 driver 在册 ⇒ 本工具代位拒收这条交付 —— 任务照实落 failed（原因前缀「父会话拒收」，',
+    '带拒收方与彼时活跃 driver），带 mission_id 的编组任务连带取消（cancelled 墓碑 + 取消审计检查点）。',
+    '这是唯一能对 completed 任务说「不行」的口 —— 计划驳回对终态任务必然 illegal_transition。',
     '何时不用：计划没问题 —— 用 stratix_task_approve；',
     '任务还没提交计划（queued / running）—— 没有可驳的计划（回 illegal_transition）；',
     '要撤掉一条排队的任务 —— 用 stratix_task_cancel（那是撤单，不是裁决计划）。',
     '边界：只认 awaiting_approval 相位（core 的状态机裁决，工具不另写一套）；',
     '驳回 = 任务保持 awaiting_approval 并写 rejectedAt（计划原文留在 task.plan，可修订后重提）；',
-    '驳回需要当前副本的**活跃 driver 身份**（driver_not_active）与副本归属（不在当前副本的任务按 task_not_found 拒）。',
+    '驳回需要当前副本的**活跃 driver 身份**（driver_not_active）与副本归属（不在当前副本的任务按 task_not_found 拒）；',
+    '代位拒收只在 completed + 非活跃 driver 命中 —— 活跃 driver 自己拒 completed 仍回 illegal_transition（裁决面不缺座）。',
     '错误：task_not_found（任务不存在 / 不在当前副本）/ illegal_transition（任务不在待批准相位）/',
     'driver_not_active / invalid_arguments / internal_error（本进程没有 core 运行时接管这条命令）。',
   ].join('\n'),
@@ -4230,6 +4242,12 @@ export const taskRejectTool: ToolSpec = {
         minLength: 1,
         maxLength: 100,
         description: '项目活跃驱动者标识；缺省使用当前 MCP 端点身份。',
+      },
+      reason: {
+        type: 'string',
+        maxLength: 200,
+        description:
+          '拒收原因（代位拒收用；计划驳回忽略）：一句话说清哪里不行，落进失败原因与编组取消审计。',
       },
     },
     required: ['task_id'],
@@ -4244,7 +4262,11 @@ export const taskRejectTool: ToolSpec = {
   ],
   readOnly: false,
   handler: async (args, host) => {
-    const { taskId, previousStatus } = guardTaskApproval(args, host, 'reject');
+    const guard = guardTaskApproval(args, host, 'reject');
+    if (guard.mode === 'proxy') {
+      return proxyRejectCompletedTask(host, guard, guard.previousStatus);
+    }
+    const { taskId, previousStatus } = guard;
     const previousRejectedAt = (host.getWorldState().tasks ?? [])
       .find((task) => task.id === taskId)?.rejectedAt ?? null;
 
@@ -4289,6 +4311,106 @@ export const taskRejectTool: ToolSpec = {
 };
 
 /**
+ * 代位拒收的执行面（@since task_1797772843838_10 · 拒收路径落地，方案 A 定稿）。
+ *
+ * 前提：guardTaskApproval 已判过身份豁免（completed + 名册之外 + 有显式接管过的活跃 driver）。
+ * 顺序（每步都先落地再走下一步，失败即抛，绝不假装成功）：
+ *   ① 任务照实落 failed —— 经 host.taskWriter.proxyRejectTask（core 的状态机裁决 ——
+ *      唯一受控终态开口 completed → failed，task.failed 事件 + warn Notice），
+ *      失败原因 = proxyRejectionOutput（前缀「父会话拒收」 ⇒ 失败分类码 proxy_rejected，
+ *      正文带拒收方与彼时活跃 driver）。缺端口 ⇒ internal_error（不假装）。
+ *      why 不走 manager.failTask / rejectTask：fail 走的状态机「终态一律拒」（历史不改写
+ *      的既有契约），reject 只认 awaiting_approval（计划面）—— completed 上两者都必然
+ *      illegal_transition，这正是本单要补的缺口（由状态机的受控 proxyReject 动作补）。
+ *   ② 编组面**不直连取消**：proxy_rejected 不在 hold 名单（mission-machine.ts 的
+ *      HOLD_ON_TASK_FAILURE_CODES）⇒ missionDispositionForTaskFailure 判 `abort` ⇒ 既有
+ *      task.failed 连坐链（task-service onMissionSettled → mission-report
+ *      settleMissionFromTaskReport → cancelMissionWithAudit，source='task-failed'）会把带
+ *      mission_id 的编组任务带去 cancelled 墓碑 —— 取消审计由连坐链自带，本工具不重复开火
+ *      （直连会跟连坐链抢同一个终态，还会让检查点里出现两个取消来源）。
+ * 回执带 substitute: true 与审计三件套（拒收方身份落在 output 正文与回执 —— 连坐取消审计
+ * 只认 task-failed 来源，这是拒收方身份的唯一留痕处）。幂等：failTask 对已终态任务返回
+ * null ⇒ internal_error（completed 只可能被代位拒一次 —— 第二次调用任务已不是 completed，
+ * 豁免不再命中，走既有错误面，不会到这里）。
+ */
+function proxyRejectCompletedTask(
+  host: McpHost,
+  guard: ProxyRejectionGuard,
+  previousStatus: string
+) {
+  const output = proxyRejectionOutput(guard.reason, guard.callerDriver, guard.activeDriver);
+  const failed = host.taskWriter?.proxyRejectTask(guard.taskId, {
+    reason: output,
+    by: guard.callerDriver,
+  });
+  if (!failed) {
+    throw new McpToolError(
+      'internal_error',
+      `代位拒收未落地：任务「${guard.taskId}」没有落成 failed（本进程没有 core 运行时接管写面，或任务已离开 completed）`,
+      { hint: '确认 Stratix 运行时在本进程已启动；再用 stratix_task_status 看当前相位' }
+    );
+  }
+
+  // 编组连带看一眼（只读）：给回执的 mission 字段一个如实的当下快照 —— 真正的取消动作
+  // 由既有连坐链异步完成（见上 ②），本回执不承诺相位，只报告 mission_id 在不在。
+  const missionId = failed.missionId ?? null;
+
+  return toToolResult({
+    ok: true,
+    data: {
+      task_id: failed.id,
+      status: failed.status,
+      previous_status: previousStatus,
+      substitute: true,
+      rejected_by: guard.callerDriver,
+      active_driver: guard.activeDriver,
+      failure_code: taskFailureCode({ status: failed.status, output: failed.output }),
+      output: failed.output,
+      mission_id: missionId,
+      note: missionId
+        ? '代位拒收已落地：任务落 failed（父会话拒收）；带 mission_id 的编组任务由失败连坐链取消（cancelled 墓碑 + 取消审计检查点，来源 task-failed）。'
+        : '代位拒收已落地：任务落 failed（父会话拒收）；任务不带 mission_id，无编组可连带。',
+      poll: {
+        tool: 'stratix_task_status',
+        args: { task_id: failed.id },
+      },
+    },
+  });
+}
+
+/**
+ * 代位拒收的守卫产出（@since task_1797772843838_10 · 拒收路径落地，方案 A）。
+ *
+ * `mode: 'proxy'`：调用方身份**不在**活跃 driver 名册、项目**有**活跃 driver 在册、
+ *   任务**已 completed** ⇒ 身份豁免命中 —— 审计三件套齐了：拒收方（callerDriver）、
+ *   彼时活跃 driver（activeDriver）、拒收原因（reason）。工具据此走
+ *   「failTask + 取消编组」的代位分支，**不**派 task.reject（计划驳回只认在办相位，
+ *   completed 上它必然 illegal_transition）。
+ */
+export interface ProxyRejectionGuard {
+  readonly mode: 'proxy';
+  readonly taskId: string;
+  /** 守卫核对时的相位快照（豁免命中 ⇒ 恒 'completed'；回执 previous_status 用）。 */
+  readonly previousStatus: string;
+  readonly callerDriver: string;
+  readonly activeDriver: string;
+  readonly reason: string;
+}
+
+/** 守卫的普通产出（计划驳回 / 批准走的老路径）：判别字段 mode = 'plain'。 */
+export interface PlainApprovalGuard {
+  readonly mode: 'plain';
+  readonly taskId: string;
+  readonly previousStatus: string;
+}
+
+/** 审批守卫产出：普通路径 / 代位拒收二选一（判别字段 mode）。 */
+export type ApprovalGuard = PlainApprovalGuard | ProxyRejectionGuard;
+
+/** 代位拒收原因上限：检查点正文预算（码点）扣掉身份尾注后的余量（防超长文本进状态广播）。 */
+const PROXY_REJECTION_REASON_MAX_CODE_POINTS = 200;
+
+/**
  * 审批两件工具共用的前置闸（存在性 → 副本归属 → driver 归属 → 相位）。
  *
  * why 顺序照抄 `stratix_task_cancel` 的受控停止分支：先查得到（存在性是**查**出来的，不是判出来的），
@@ -4298,13 +4420,15 @@ export const taskRejectTool: ToolSpec = {
  *   （core/task/manager.ts 的 approveTask / rejectTask → 状态机迁移）—— 工具侧判的是**同一件事**
  *   （好让回执说清「不是停不掉，是这一步本来就不该做」），不是另立一套规则。
  *
- * @returns 任务 id 与**派发前**的相位（回读对比用 —— 前后都是待批准 ⇒ 命令没人接管）。
+ * @returns 普通产出 {@link PlainApprovalGuard}：任务 id 与**派发前**的相位
+ *   （回读对比用 —— 前后都是待批准 ⇒ 命令没人接管）；
+ *   代位拒收命中时回 {@link ProxyRejectionGuard}（审计三件套：拒收方 / 彼时活跃 driver / 原因）。
  */
 function guardTaskApproval(
   args: Readonly<Record<string, unknown>>,
   host: McpHost,
   action: 'approve' | 'reject'
-): { readonly taskId: string; readonly previousStatus: string } {
+): ApprovalGuard {
   const taskId = requireString(args, 'task_id');
 
   const state = host.getWorldState();
@@ -4332,6 +4456,46 @@ function guardTaskApproval(
     ?? DEFAULT_EXTERNAL_TASK_DRIVER);
   if (!driver) throw new McpToolError('invalid_arguments', 'driver 不能含空白或控制字符，且最长 100 字');
   const driverRejection = host.drivers?.authorize(taskInstance, driver);
+
+  // ②′ 身份豁免的代位拒收（@since task_1797772843838_10 · 拒收路径落地，方案 A）：
+  //   调用方**不是**活跃 driver、项目**有**显式接管过的 driver 在册、任务**已 completed**
+  //   ⇒ 放行为代位拒收（completed 交付的裁决面开口，计划面一字不松）。
+  //   判据唯一出处 = @stratix/task-engine 的 isProxyRejectionExempted（纯函数）；本处只做
+  //   数据转译 —— 「在册」从 driver 名册直读（显式接管过 = updatedAt 非 null，缺省占位不算）。
+  //   why 先判豁免再落 driver_not_active：豁免只在「名册之外」成立，名册之内（authorize 放行）
+  //   照旧走计划驳回；awaiting_approval 的计划驳回**永远不豁免**（那是给执行者的可修订机会，
+  //   身份纪律一字不松）—— completed + 名册之外时 driverRejection 必非 null，此分支与下方
+  //   driver_not_active 拒绝互斥。
+  //   reason 缺省口径与 missionCancelAuditNote 同款：不硬拒，落默认标注（入口硬拒会把
+  //   「验证通过但复核说不行」这条最短的诚实路径打死）；上限 200 码点 —— 下游 output 与
+  //   检查点正文还要拼身份尾注，别把 MAX_TASK_SUMMARY_LEN 的尾部预算吃穿。
+  if (action === 'reject') {
+    const driverState = host.drivers?.get(taskInstance);
+    const exempted = isProxyRejectionExempted({
+      status: before.status,
+      activeDriver: driverState && driverState.updatedAt !== null ? driverState.driver : null,
+      callerDriver: driver,
+    });
+    if (exempted) {
+      const reason = optionalString(args, 'reason')?.trim() ?? '';
+      if (countCodePoints(reason) > PROXY_REJECTION_REASON_MAX_CODE_POINTS) {
+        throw new McpToolError(
+          'invalid_arguments',
+          `reason 超过 ${PROXY_REJECTION_REASON_MAX_CODE_POINTS} 码点上限`,
+          { hint: '把拒收原因写短一点（一句话说清哪里不行）' }
+        );
+      }
+      return {
+        mode: 'proxy',
+        taskId,
+        previousStatus: before.status,
+        callerDriver: driver,
+        activeDriver: driverState!.driver,
+        reason,
+      };
+    }
+  }
+
   if (driverRejection) {
     throw new McpToolError('driver_not_active', driverRejection, {
       retryable: false,
@@ -4348,5 +4512,5 @@ function guardTaskApproval(
     );
   }
 
-  return { taskId, previousStatus: before.status };
+  return { mode: 'plain', taskId, previousStatus: before.status };
 }

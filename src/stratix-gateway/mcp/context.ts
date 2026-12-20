@@ -72,6 +72,7 @@ import { createMissionManager } from '../../core/mission';
 import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
 import type { SessionReadPort } from '../../core/session/types';
 import { worldStore, type CoreStore } from '../../core/store';
+import { createTaskManager } from '../../core/task';
 import { DEFAULT_INSTANCE_ID, type CharacterView, type HudCommand, type ProjectInstanceId } from '../../core/types';
 import { getDatabase } from '../../stratix-database';
 import { readTaskOutputFromDb } from '../service/storage';
@@ -589,6 +590,13 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
   //   而 HudCommand 的契约文件（src/core/types.ts）不在本单的文件范围内；走窄口端口
   //   既不改总线契约，也不让 MCP 层绕过 core 的写面。
   const missionWriter = createMissionManager({ store });
+  // 角色任务写面窄口（@since task_1797772843838_10 · 拒收路径落地）：用**同一份 store** 构造
+  //   core 的 task manager，把代位拒收的任务面写入口（failTask / rejectTask）交给工具面。
+  //   why 双实例安全：createTaskManager 是纯构造（无 IO 无订阅无副作用 —— main-entry.ts 的
+  //   既有断言），裁决读的是 store 世界态；状态迁移原子性由 store.setState 单写口保证。
+  //   why 不是 HudCommand：task.fail 不在命令对等账本（失败只能由执行环程序化上报），
+  //   与 missionWriter 同一条窄口端口纪律 —— 不改总线契约，不让 MCP 层绕过 core 的写面。
+  const taskWriter = createTaskManager({ store });
 
   const host: McpHost & MissionTokenHistoryPort = {
     getWorldState: () => store.getState(),
@@ -716,6 +724,7 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(options.labelValidator ? { labelValidator: options.labelValidator } : {}),
     // 编组任务写入面（方案双轨）：双轨派生的唯一落点（core 的 manager 窄口）。
     missionWriter,
+    taskWriter,
     // 落盘目录（方案双轨的合成记录 / 审计账本）：缺省与 gateway 一样走 resolveRuntimePaths()。
     dataDir: options.dataDir ?? resolveRuntimePaths().dataDir,
   };

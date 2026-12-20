@@ -33,7 +33,29 @@ export type TaskAction =
   | { type: 'cancel'; at: number }
   | { type: 'requestApproval'; at: number; plan: string }
   | { type: 'approve'; at: number }
-  | { type: 'reject'; at: number }
+  /**
+   * 计划驳回（task-214 契约增补⑦）。@since task_1797772843838_10 拒收路径落地：可选 `by`
+   *   = 拒收方标识 —— 活跃 driver 驳回计划时不带（老口径逐字不变，不写 rejectedBy）。
+   */
+  | { type: 'reject'; at: number; by?: string }
+  /**
+   * 代位拒收（@since task_1797772843838_10 · 拒收路径落地，方案 A 定稿）—— 状态机的
+   * **唯一受控终态开口**：completed → failed。
+   *
+   * why 需要它：状态机原本「终态一律 reject」，而代位拒收的落点恰恰是「已 completed 的交付
+   *   照实落 failed」—— 没有这个口，网关只能眼睁睁看着裁决面缺座。开口边界：
+   *   - **只认 completed**：其余相位（含其它终态）照旧 reject —— 计划驳回（reject）对
+   *     awaiting_approval 一字不松；failed/cancelled 历史不改写。
+   *   - **只进 failed，不回活态**：「终态不可迁出」的既有安全论证（task-result-node.ts 的
+   *     终态保真裁决依赖它）说的是终态不回到 queued/running —— 本动作终态→终态，不破坏。
+   *   - **只由 manager 的 proxyRejectTask 一条路进入**（带 task.failed 事件 + warn Notice，
+   *     走统一 transition 管道）—— 工具面不直接派此动作。
+   * `reason` = 失败原因原文（网关给的是 proxyRejectionOutput：前缀「父会话拒收」⇒
+   *   分类码 proxy_rejected）；`by` = 拒收方标识（必带 —— 审计面要「谁拒的」）。
+   *   语义判定（completed 可代拒、waiting 不可代拒）唯一出处是
+   *   {@link isProxyRejectionExempted}（worker-result.ts 纯函数）；状态机只管动作形状。
+   */
+  | { type: 'proxyReject'; at: number; reason: string; by: string }
   | { type: 'resubmit'; at: number; plan: string }
   /**
    * 拉取式认领（SAC A1）：queued → running，并在**同一次迁移**里写入认领记录（claim）、
@@ -158,7 +180,10 @@ export function createQueuedTask(input: {
 }
 
 export function applyTaskAction(current: CharacterTask, action: TaskAction): TaskTransition {
-  if (isTerminalTaskStatus(current.status)) return reject(current);
+  // 终态总闸（历史不改写的既有契约）—— 唯一例外是 `proxyReject`（代位拒收，状态机的
+  //   受控终态开口 completed → failed）：它自己只认 completed、只进 failed、不回活态
+  //   （边界见 TaskAction 联合类型的 doc），其余动作在终态上照旧一律拒。
+  if (isTerminalTaskStatus(current.status) && action.type !== 'proxyReject') return reject(current);
 
   switch (action.type) {
     case 'start': {
@@ -192,7 +217,25 @@ export function applyTaskAction(current: CharacterTask, action: TaskAction): Tas
     }
     case 'reject': {
       if (current.status !== 'awaiting_approval') return reject(current);
-      return move(current, 'awaiting_approval', { rejectedAt: action.at });
+      return move(current, 'awaiting_approval', {
+        rejectedAt: action.at,
+        // 代位拒收方（@since task_1797772843838_10）：给了才带这个键 —— 审计面只记
+        //   「谁真的拒的」；缺省无键 = 老数据 / 老口径逐字不变。
+        ...(action.by !== undefined ? { rejectedBy: action.by } : {}),
+      });
+    }
+    case 'proxyReject': {
+      // 代位拒收（@since task_1797772843838_10，方案 A）：状态机唯一的受控终态开口
+      //   （completed → failed）。why 不套 isTerminalTaskStatus 的总闸：总闸在 switch 之前
+      //   已经 return reject(current) —— 本 case 是**唯一**从终态迁出的动作，边界（只认
+      //   completed、只进 failed、不回活态）见 TaskAction 联合类型里的 doc。
+      if (current.status !== 'completed') return reject(current);
+      return move(current, 'failed', {
+        endedAt: action.at,
+        output: action.reason.length > 0 ? action.reason : '任务失败（未提供原因）',
+        // 拒收方必带（网关守卫已保证非空）—— rejectedBy 落契约，审计面「谁拒的」有据可查。
+        rejectedBy: action.by,
+      });
     }
     case 'resubmit': {
       if (current.status !== 'awaiting_approval' || current.rejectedAt == null) return reject(current);

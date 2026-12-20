@@ -111,6 +111,23 @@ export type DualTrackMissionWriter = Pick<MissionManager, 'dualTrackMission'>;
 export type MissionReopener = Pick<MissionManager, 'reopenMission'>;
 
 /**
+ * **角色任务写面窄口**（@since task_1797772843838_10 · 拒收路径落地）—— core 的 task manager
+ * 窄口（只有 `proxyRejectTask` 一个方法：completed 交付的代位拒收落点）。
+ *
+ * why 需要它：代位拒收的任务面落点是「completed 照实落 failed」—— 但 `task.fail` **不是**
+ * HudCommand（命令对等账本 command-parity-ledger.ts 里没有这一条：失败只能由执行环程序化上报），
+ * 工具面没有现成的派发口。与双轨同一先例：走窄口端口（生产实现由 createCoreMcpHost
+ * 用同一份 store 构造的 task manager 组装；`createTaskManager` 是纯构造 —— 无 IO 无订阅
+ * 无副作用，见 main-entry.ts 的既有断言），`proxyRejectTask` 的状态机裁决 / task.failed 事件 /
+ * warn Notice 全在 core 的 manager 里 —— 工具层不自己写状态。
+ * 缺省 = 不挂端口 ⇒ 工具如实报 internal_error（stdio 等无运行时宿主），绝不「在 MCP 层改状态」。
+ */
+export type TaskTerminalWriter = Pick<
+  import('../../core/task').TaskManager,
+  'proxyRejectTask'
+>;
+
+/**
  * **交付血统重评口**（@since mission_1797347877314_48 · R3）—— core 的 mission manager 窄口
  * （只有 `reevaluateDeliveryLineage` 一个方法）。
  *
@@ -1039,6 +1056,11 @@ export interface McpHost {
    *   （那会绕开 core 的原子写与 Notice 口径 —— §3.1 投影而非新功能层）。
    */
   readonly missionWriter?: DualTrackMissionWriter & MissionReopener;
+  /**
+   * 角色任务写面窄口（@since task_1797772843838_10）：代位拒收的任务面落点（failTask /
+   * rejectTask）。缺省不挂 —— 没有运行时的宿主（stdio）代位拒收如实报 internal_error。
+   */
+  readonly taskWriter?: TaskTerminalWriter;
   /**
    * **交付血统重评口**（@since mission_1797347877314_48 · R3）—— 待复核态里「唯一未过检查点是
    * 交付不在 master 血统」的编组任务，在可观测时机（读路径惰性重评）重新跑血统探针；

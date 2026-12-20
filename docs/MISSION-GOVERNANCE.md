@@ -971,3 +971,56 @@ R2 = mission_1797648141956_39 / task_1797648174101_24，按合同推荐路径 `g
 
 ⇒ **口径层结论**：机制面三条验收措辞（A1/A2/A3）已成立并有用例钉住；
 **「运行态失联必达」在生产链路上是否真的必达，取决于上表四个接线点是否补上** —— 本节不把它们记成已完成。
+
+## 代位拒收：completed 交付的裁决面开口（task_1797772843838_10 · 方案 A 定稿）
+
+> 场景：复核 / 审计角色的父会话要否定一条**已经交付（completed）**的角色任务 —— 而它**不是**
+> 该项目的活跃 driver。此前工具面对 completed 说不出「不」：`stratix_task_reject` 只认
+> awaiting_approval（计划面），`fail` 动作被状态机「终态一律拒」（历史不改写）挡死。
+
+### 方案取舍：任务侧照实 failed，编组侧走既有连坐 abort，**不直连 cancel**
+
+- **任务侧**：交付照实落 `failed`（`rejectedBy` 落契约 —— 谁拒的有据可查），失败原因正文以
+  `PROXY_REJECTED_FAILURE_PREFIX`（「父会话拒收」）开头 ⇒ 分类码 `proxy_rejected`。
+- **编组侧（方案 A 的核心收敛）**：`proxy_rejected` **不在** `HOLD_ON_TASK_FAILURE_CODES`
+  （模块私有名单：workspace_unavailable / zero_change / spawn_failed）、非 idle_timeout、
+  非 CLI 崩溃类 ⇒ `missionDispositionForTaskFailure('proxy_rejected', null)` = **`abort`**
+  ⇒ 既有 task.failed 连坐链（task-service onMissionSettled → mission-report
+  settleMissionFromTaskReport → `cancelMissionWithAudit`，source=`task-failed`）自动把带
+  mission_id 的编组任务带去 cancelled。**工具面不直连 cancelMission / checkpointMission**
+  （曾误写直连分支，已完整删除）：连坐审计只认 task-failed 这一条路，另开直连会分裂审计链。
+- **拒收方身份留痕位置**：output 正文（「拒收方=…；活跃 driver=…」尾注）+ 回执
+  （`rejected_by` / `active_driver`）+ 任务契约字段 `rejectedBy`。连坐审计 source 恒为
+  `task-failed`（代位拒收不另造 source）。
+
+### 豁免判据唯一出处
+
+`isProxyRejectionExempted`（`packages/task-engine/src/worker-result.ts` 纯函数）：
+**status=completed + 项目有显式接管过的活跃 driver（updatedAt 非 null，缺省占位不算）+
+调用方不是该活跃 driver** —— 三边同时成立才豁免。awaiting_approval 的计划驳回**永不豁免**
+（那是给执行者的可修订机会，身份纪律一字不松）——名册之内（authorize 放行）照旧走计划驳回。
+
+### 状态机的受控开口（唯一终态间迁移）
+
+`proxyReject` 动作（`packages/task-engine/src/task-machine.ts`）：**只认 completed、只进
+failed、不回活态**。「终态不可迁出」的既有安全论证（task-result-node.ts 终态保真裁决依赖它）
+说的是**终态不回到 queued/running** —— 本动作终态→终态，论证不破坏；终态总闸
+（历史不改写）为它开唯一例外，边界由状态机裁决，manager 只管管道（`TaskManager.proxyRejectTask`
+：task.failed 事件 + warn Notice + 单位忙闲回收，与其它收尾同一条 transition 管道）。
+**代位拒收落 failed 同样触发 exp/taskSession 终态链**（语义正确：任务确实终结了）。
+
+### 工具面落点与端口
+
+`stratix_task_reject` 守卫命中豁免 ⇒ 代位分支：reason 可选（缺省落默认标注不硬拒 ——
+入口硬拒会打死「验证通过但复核说不行」这条最短的诚实路径；上限 200 码点），
+经 `host.taskWriter.proxyRejectTask` 窄口端口落库（`createTaskManager` 纯构造，缺端口 ⇒
+internal_error 绝不「在 MCP 层改状态」），回执带 `substitute: true` + 拒收方/活跃 driver +
+`poll` → `stratix_task_status`。
+
+### 写范围核定（R2 返修 · task_1797779083254_29）
+
+上一轮 task_1797772843838_10 交付被 G2 判 write_scope_violation：管道侧 `src/core/task/manager.ts`
+（`proxyRejectTask` 接口声明 + 实现，经 `transition` 走与其它收尾同一条管道；`rejectTask(taskId, options?)`
+透传 `by` 落 `rejectedBy`）当时不在原合同写范围内 —— 定性为**合同漏域**（非逻辑错误，原编组已
+cancelled）。本单 R2 合同把该域核定并入：`src/core/task/manager.ts` 已在合同内，两笔保全提交
+（`7cf81dc4` 合同内 WIP + `fbfe01fa` 管道残留）的内容按原样落地，未改动任何已保全的实现。
