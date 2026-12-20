@@ -13,6 +13,8 @@ import { createDefaultMcpServer } from '../../server';
 import type { JsonRpcSuccessResponse, McpHost, ToolCallResult } from '../../types';
 import { isFastBaselineCommand, taskAssignTool } from '../task';
 
+const SLOW_BASELINE_COMMAND = 'node -e "setTimeout(() => process.exit(0), 1500)"';
+
 const INCIDENT_COMMANDS = [
   {
     round: 'R3',
@@ -206,8 +208,8 @@ describe('派单前验收命令基线预检', () => {
 
     expect(error.code).toBe('invalid_arguments');
     expect(error.message).toContain('baselinePreflight 基线实跑未通过');
-    expect(error.message).toContain('第 1 条=0');
-    expect(error.message).toContain('第 2 条=7');
+    expect(error.message).toContain('第 1 条=退出码 0');
+    expect(error.message).toContain('第 2 条=退出码 7');
     expect(error.details).toMatchObject({
       reason: 'baseline_verification_failed',
       results: [
@@ -240,9 +242,10 @@ describe('派单前验收命令基线预检', () => {
     const error = await rejection({ baselinePreflight: 'all', verificationCommands: commands });
 
     expect(error.code).toBe('invalid_arguments');
-    expect(error.message).toContain('第 1 条=0');
-    expect(error.message).toContain('第 2 条=7');
-    expect(error.message).toContain('第 3 条=0');
+    expect(error.message).toContain('第 1 条=退出码 0');
+    expect(error.message).toContain('第 2 条=退出码 7');
+    expect(error.message).toContain('第 3 条=退出码 0');
+    expect(error.message).not.toContain('命令超时');
     expect(error.details).toMatchObject({
       reason: 'baseline_verification_failed',
       results: [
@@ -269,6 +272,47 @@ describe('派单前验收命令基线预检', () => {
     expect(store.getState().tasks ?? []).toHaveLength(1);
     expect(fs.existsSync(path.join(baselineRoot, 'preflight-artifact.txt'))).toBe(false);
     expect(git(baselineRoot, ['worktree', 'list', '--porcelain'])).toBe(before);
+  });
+
+  it('baseline_command_timeout_ms：慢命令在足够限时下预检通过', async () => {
+    const result = await assign({
+      baselinePreflight: 'all',
+      baseline_command_timeout_ms: 5_000,
+      verificationCommands: [SLOW_BASELINE_COMMAND],
+    });
+
+    expect((result.structuredContent as { ok: boolean }).ok).toBe(true);
+    expect(store.getState().tasks ?? []).toHaveLength(1);
+  });
+
+  it('baseline_command_timeout_ms：同一慢命令超时，零副作用拒收且 timedOut=true', async () => {
+    const error = await rejection({
+      baselinePreflight: 'all',
+      baseline_command_timeout_ms: 1_000,
+      verificationCommands: [SLOW_BASELINE_COMMAND],
+    });
+
+    expect(error.code).toBe('invalid_arguments');
+    expect(error.message).toContain('第 1 条=命令超时');
+    expect(error.message).not.toContain('第 1 条=退出码');
+    expect(error.details).toMatchObject({
+      reason: 'baseline_verification_failed',
+      results: [{
+        commandIndex: 1,
+        command: SLOW_BASELINE_COMMAND,
+        exitCode: -1,
+        timedOut: true,
+      }],
+    });
+    expectZeroSideEffects();
+  });
+
+  it.each([0, -1, 600_001, 1.5])('baseline_command_timeout_ms=%p 非法，零副作用拒收', async (timeoutMs) => {
+    const error = await rejection({ baseline_command_timeout_ms: timeoutMs });
+
+    expect(error.code).toBe('invalid_arguments');
+    expect(error.message).toContain('baseline_command_timeout_ms');
+    expectZeroSideEffects();
   });
 
   it('baselinePreflight=off：完全不预跑，快速档红命令也照常派单（回退口径）', async () => {
@@ -344,6 +388,13 @@ describe('派单前验收命令基线预检', () => {
       enum: ['fast', 'all', 'off'],
       default: 'fast',
     });
+    expect(properties.baselineCommandTimeoutMs).toMatchObject({
+      type: 'integer',
+      minimum: 1_000,
+      maximum: 600_000,
+      default: 300_000,
+    });
+    expect(properties).not.toHaveProperty('baseline_command_timeout_ms');
   });
 });
 
