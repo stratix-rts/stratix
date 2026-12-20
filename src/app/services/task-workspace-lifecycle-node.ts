@@ -6,6 +6,7 @@
  */
 
 import { execFile } from 'child_process';
+import { createHash } from 'crypto';
 import { promises as fs } from 'fs';
 import type { Dirent, Stats } from 'fs';
 import path from 'path';
@@ -189,6 +190,253 @@ async function isSymbolicLink(target: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
   }
+}
+
+// ============================================================================
+// 物化拥有面（materialized-owned）归一化（@since task_1797788719833_63）
+// ============================================================================
+
+/**
+ * 物化清单的仓内相对路径 —— **权威来源 = scripts/sync-dev-fallback.mjs 写它**。
+ * why 路径写死在这里而不是从别处推导：物化脚本与本模块必须对同一份清单说话；
+ *   路径漂移只会让「物化拥有面」判空（最坏 = 退回既有行为，不误伤）。
+ */
+export const MATERIALIZED_OWNED_MANIFEST_PATH = 'scripts/repo-split/dev-fallback-manifest.json';
+
+/** 清单里承载「物化正文自校验摘要」的键。 */
+export const MATERIALIZATION_DIGEST_KEY = 'materializationDigest';
+
+/** 物化拥有面的判定结果。 */
+export type MaterializedOwnedDisposition = 'excluded' | 'retained' | 'unknown';
+
+/** 单个物化拥有 tracked 文件的判定结果。 */
+export interface MaterializedOwnedFileOutcome {
+  /** 仓内相对路径。 */
+  readonly path: string;
+  /**
+   * excluded = 纯物化改写（对 git 隐形 ⇒ 不进快照/交付改动清单）；
+   * retained = 有意改动（恢复可见 ⇒ 照旧走写范围审计，授权后可交付）；
+   * unknown  = 判不了（不动 ⇒ fail-open，绝不误伤）。
+   */
+  readonly disposition: MaterializedOwnedDisposition;
+  /** 人话原因（留痕用）。 */
+  readonly reason: string;
+}
+
+/** 一次归一化的汇总。 */
+export interface MaterializedOwnedNormalization {
+  /** 清单声明的物化拥有 tracked 文件数。 */
+  readonly considered: number;
+  /** 被判为纯物化改写并对 git 隐形的路径。 */
+  readonly excluded: readonly string[];
+  /** 被判为有意改动并恢复可见的路径。 */
+  readonly retained: readonly string[];
+  /** 逐路径判定明细。 */
+  readonly outcomes: readonly MaterializedOwnedFileOutcome[];
+}
+
+/**
+ * 物化正文的**规范形态**（摘要的输入）—— 与 scripts/sync-dev-fallback.mjs 同算法。
+ * why 规范化而不是原始字节：清单正文里带着自己的摘要键 ⇒ 原始字节自引用（算不出稳定摘要）。
+ *   去掉该键后再按「两空格缩进 + 末尾换行」序列化 ⇒ 两端同算法 ⇒ 摘要可比。
+ * 副作用（取舍已知）：只改缩进/空白而不改语义 ⇒ 摘要恒等 ⇒ 该改动被当成纯物化改写排除；
+ *   语义级改动（改字段值 / 增删字段）⇒ 摘要失配 ⇒ 恢复可见、照旧走审计。
+ */
+export function canonicalMaterializationBody(manifest: Record<string, unknown>): string {
+  const rest: Record<string, unknown> = { ...manifest };
+  delete rest[MATERIALIZATION_DIGEST_KEY];
+  return `${JSON.stringify(rest, null, 2)}\n`;
+}
+
+/** 物化正文摘要（sha256；与物化脚本写入清单的摘要同算法）。 */
+export function computeMaterializationDigest(manifest: Record<string, unknown>): string {
+  return `sha256:${createHash('sha256').update(canonicalMaterializationBody(manifest), 'utf8').digest('hex')}`;
+}
+
+/** 清单里读到的「物化拥有面」声明。 */
+interface MaterializedOwnedManifest {
+  /** 物化流程拥有的 tracked 路径（仓内相对）。 */
+  readonly ownedTrackedFiles: readonly string[];
+  /** 清单正文自身的物化摘要（自校验用）。 */
+  readonly materializationDigest: string | null;
+  /** 其它物化拥有 tracked 文件的字节摘要（路径 → sha256）。 */
+  readonly ownedTrackedDigests: Readonly<Record<string, string>>;
+}
+
+/** 读工作区里的物化清单；读不到 / 形状不对 ⇒ null（= 没有物化拥有面，零行为变化）。 */
+async function readMaterializedOwnedManifest(
+  directory: string
+): Promise<MaterializedOwnedManifest | null> {
+  let raw: string;
+  try {
+    raw = await fs.readFile(path.join(directory, MATERIALIZED_OWNED_MANIFEST_PATH), 'utf8');
+  } catch {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const record = parsed as Record<string, unknown>;
+  const ownedTrackedFiles = Array.isArray(record.ownedTrackedFiles)
+    ? record.ownedTrackedFiles.filter((item): item is string => typeof item === 'string' && item.length > 0)
+    : [];
+  const materializationDigest = typeof record.materializationDigest === 'string'
+    ? record.materializationDigest
+    : null;
+  const ownedTrackedDigests: Record<string, string> = {};
+  const rawDigests = record.ownedTrackedDigests;
+  if (rawDigests && typeof rawDigests === 'object' && !Array.isArray(rawDigests)) {
+    for (const [key, value] of Object.entries(rawDigests as Record<string, unknown>)) {
+      if (typeof value === 'string') ownedTrackedDigests[key] = value;
+    }
+  }
+  return { ownedTrackedFiles, materializationDigest, ownedTrackedDigests };
+}
+
+/** 判一个物化拥有 tracked 文件当前是「纯物化改写」还是「有人在物化之后动过它」。 */
+async function classifyMaterializedOwnedFile(
+  directory: string,
+  relative: string,
+  manifest: MaterializedOwnedManifest
+): Promise<{ readonly disposition: MaterializedOwnedDisposition; readonly reason: string }> {
+  const absolute = path.join(directory, relative);
+  if (relative === MATERIALIZED_OWNED_MANIFEST_PATH) {
+    let parsed: Record<string, unknown>;
+    try {
+      const value: unknown = JSON.parse(await fs.readFile(absolute, 'utf8'));
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return { disposition: 'unknown', reason: '清单正文不是对象形状 ⇒ 不动' };
+      }
+      parsed = value as Record<string, unknown>;
+    } catch (error) {
+      return { disposition: 'unknown', reason: `清单读不到：${describe(error)} ⇒ 不动` };
+    }
+    const declared = typeof parsed[MATERIALIZATION_DIGEST_KEY] === 'string'
+      ? (parsed[MATERIALIZATION_DIGEST_KEY] as string)
+      : null;
+    if (!declared) {
+      return { disposition: 'unknown', reason: '清单没有物化摘要（旧 schema）⇒ 不动' };
+    }
+    return declared === computeMaterializationDigest(parsed)
+      ? { disposition: 'excluded', reason: '摘要恒等 ⇒ 纯物化改写' }
+      : { disposition: 'retained', reason: '摘要失配 ⇒ 有他人在物化之后动过它' };
+  }
+  const expected = manifest.ownedTrackedDigests[relative];
+  if (!expected) {
+    return { disposition: 'unknown', reason: '清单没有该路径的物化摘要 ⇒ 不动' };
+  }
+  let bytes: Buffer;
+  try {
+    bytes = await fs.readFile(absolute);
+  } catch (error) {
+    return { disposition: 'unknown', reason: `文件读不到：${describe(error)} ⇒ 不动` };
+  }
+  const actual = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+  return actual === expected
+    ? { disposition: 'excluded', reason: '字节摘要恒等 ⇒ 纯物化改写' }
+    : { disposition: 'retained', reason: '字节摘要失配 ⇒ 有他人在物化之后动过它' };
+}
+
+/** 物化拥有面的归一化输入。 */
+export interface NormalizeMaterializedOwnedInput {
+  /** 托管工作区目录（= 改动清单的采集地）。 */
+  readonly directory: string;
+  /** 单次 git 调用超时（缺省与工作区探针同值）。 */
+  readonly gitTimeoutMs?: number;
+  /** git 输出缓冲上限。 */
+  readonly maxBuffer?: number;
+  /** 留痕日志口（缺省静默）。 */
+  readonly logger?: (line: string) => void;
+}
+
+/**
+ * **物化拥有面归一化**（@since task_1797788719833_63）——
+ *   让「工区装配物化」改写出来的 tracked 文件**不进快照/交付改动清单**，
+ *   同时**不误伤 worker 真有意的同文件改动**。
+ *
+ * 事故背景（2026-12-21 一天五单同因冤死）：
+ *   task_1797783090699_42 / task_1797783953825_48 / task_1797784933863_51 /
+ *   task_1797785343122_56 / task_1797784949043_53 —— 五单都判 write_scope_violation，
+ *   violations 里**只有一条**：`scripts/repo-split/dev-fallback-manifest.json`。
+ *   根因：`scripts/sync-dev-fallback.mjs`（pretypecheck 钩子会跑）把那份**已跟踪**的
+ *   物化清单改写成本机形态（worldRoot → 相对路径、worldCommit → 本机值）⇒ 收尾快照
+ *   （WIP 快照）与交付复核的「改动清单」都把它收进去 ⇒ 与合同无关的文件判越界 ⇒
+ *   活干完被基础设施判死。
+ *
+ * 口径（**只排除"纯物化改写"**）：
+ *   物化脚本写清单时留一个**自校验摘要**（materializationDigest）⇒ 任何一方都能独立判定
+ *   「这份清单现在的内容 == 物化脚本刚写出来的内容」还是「有人在物化之后动过它」。
+ *   - 摘要恒等 ⇒ 纯物化改写 ⇒ 对 git 隐形（skip-worktree）⇒ 不进改动清单；
+ *   - 摘要失配 ⇒ 有意改动 ⇒ 恢复可见（--no-skip-worktree）⇒ 照旧进改动清单，
+ *     走合同修订回路（.stratix-scratch/contract-question.json → steer 补授权）显式授权后
+ *     仍可交付。
+ *
+ * why 用 skip-worktree 而不是「快照前还原到 HEAD」：
+ *   交付复核的改动清单采集发生在**合同命令之后**（合同命令 = npm run typecheck ⇒
+ *   pretypecheck ⇒ 物化重跑 ⇒ 清单再次变脏）⇒ 任何「复核之前还原一次」的动作都会被随后的
+ *   物化重新弄脏 ⇒ 还原方案在时序上不成立。skip-worktree 是**索引状态**（不是文件内容），
+ *   物化重写工作树文件不会把它清掉 ⇒ 采集时 git 天然看不见该路径 ⇒ 时序上成立。
+ *   （git 实测：skip-worktree 路径既不进 `git diff --name-only <base> --`，
+ *   也不进 `git add -A` 的暂存结果 ⇒ 收尾快照的 WIP 提交同样不会带上它。）
+ *
+ * 禁止事项：
+ *   1. 在这里做写范围审计（那是 task-delivery 的活）—— 本模块只决定「物化拥有面要不要对
+ *      git 隐形」；
+ *   2. 动物化脚本的落点（scripts/repo-split/** 是物化陷阱，只许 git checkout 还原）——
+ *      本模块只**读**那份清单；
+ *   3. 无差别地把清单路径藏起来 —— 摘要失配时必须恢复可见（不误伤真需求）。
+ */
+export async function normalizeMaterializedOwnedFiles(
+  input: NormalizeMaterializedOwnedInput
+): Promise<MaterializedOwnedNormalization> {
+  const manifest = await readMaterializedOwnedManifest(input.directory);
+  if (!manifest || manifest.ownedTrackedFiles.length === 0) {
+    return { considered: 0, excluded: [], retained: [], outcomes: [] };
+  }
+  const gitOptions = {
+    timeoutMs: input.gitTimeoutMs ?? DEFAULT_GIT_TIMEOUT_MS,
+    maxBuffer: input.maxBuffer ?? DEFAULT_MAX_BUFFER,
+  };
+  const outcomes: MaterializedOwnedFileOutcome[] = [];
+  const excluded: string[] = [];
+  const retained: string[] = [];
+  for (const relative of manifest.ownedTrackedFiles) {
+    const classified = await classifyMaterializedOwnedFile(input.directory, relative, manifest);
+    if (classified.disposition === 'unknown') {
+      outcomes.push({ path: relative, disposition: 'unknown', reason: classified.reason });
+      input.logger?.(`[materialized-owned] ${relative}：${classified.reason}`);
+      continue;
+    }
+    // 索引标记：纯物化改写 ⇒ 对 git 隐形；有意改动 ⇒ 恢复可见。
+    // git 拒绝（路径不在索引里 / 索引被锁）⇒ 判不了，不动（fail-open，不误伤）。
+    try {
+      await runGit(
+        input.directory,
+        ['update-index', classified.disposition === 'excluded' ? '--skip-worktree' : '--no-skip-worktree', '--', relative],
+        gitOptions
+      );
+    } catch (error) {
+      outcomes.push({
+        path: relative,
+        disposition: 'unknown',
+        reason: `索引标记失败：${describe(error)} ⇒ 不动`,
+      });
+      input.logger?.(`[materialized-owned] ${relative}：索引标记失败 ⇒ 不动`);
+      continue;
+    }
+    outcomes.push({ path: relative, disposition: classified.disposition, reason: classified.reason });
+    (classified.disposition === 'excluded' ? excluded : retained).push(relative);
+    input.logger?.(
+      `[materialized-owned] ${relative}：${classified.disposition === 'excluded'
+        ? '纯物化改写 ⇒ 对 git 隐形（不进快照/交付改动清单）'
+        : '有他人在物化之后动过它 ⇒ 恢复可见（照旧走写范围审计，授权后可交付）'}`
+    );
+  }
+  return { considered: manifest.ownedTrackedFiles.length, excluded, retained, outcomes };
 }
 
 function safeTaskId(taskId: string): string {
@@ -1249,6 +1497,16 @@ export function createNodeTaskWorkspaceLifecycle(
         review ??= mutate(async () => {
           await refreshCurrent();
           const dependency = await resolveDependency();
+          // 物化拥有面归一化（@since task_1797788719833_63）：交付复核的「改动清单」采集
+          //   发生在**合同命令之后**（合同命令会跑 pretypecheck ⇒ 物化重跑 ⇒ 清单再脏一次），
+          //   所以归一化只能落在复核之前，且必须靠**索引状态**（skip-worktree）而不是改文件
+          //   内容 —— 改内容会被随后的物化重新弄脏，时序上不成立。
+          await normalizeMaterializedOwnedFiles({
+            directory: current.directory,
+            gitTimeoutMs: options.gitTimeoutMs,
+            maxBuffer: options.maxBuffer,
+            ...(options.logger ? { logger: options.logger } : {}),
+          });
           const reviewed = await reviewDelivery({
             taskId: current.taskId,
             cwd: current.directory,
@@ -1287,6 +1545,14 @@ export function createNodeTaskWorkspaceLifecycle(
           // 工作区已回收（retain=false）⇒ 没有现场保存提交可审。
           if (!(await pathExists(current.directory))) return null;
           const dependency = await resolveDependency();
+          // 物化拥有面归一化（@since task_1797788719833_63）：验尸门禁与 G2 共用同一份
+          //   执行器 ⇒ 采集口径必须一致（否则验尸又把物化改写当成越界）。
+          await normalizeMaterializedOwnedFiles({
+            directory: current.directory,
+            gitTimeoutMs: options.gitTimeoutMs,
+            maxBuffer: options.maxBuffer,
+            ...(options.logger ? { logger: options.logger } : {}),
+          });
           const reviewed = await reviewDelivery({
             taskId: current.taskId,
             cwd: current.directory,
@@ -1352,6 +1618,15 @@ export function createNodeTaskWorkspaceLifecycle(
       // force: true 自带 ENOENT 容忍（目录根本没产生 = 已是期望终态）；
       // sourceRoot 永不动 —— 该目录约定只落 worktree 仓根。
       await fs.rm(path.join(directory, STRATIX_SCRATCH_DIR), { recursive: true, force: true });
+      // 物化拥有面归一化（@since task_1797788719833_63）：收尾快照的「改动清单」在下面采集，
+      //   采集前先把物化纯改写对 git 隐形、把有意改动恢复可见 ⇒
+      //   物化改写不进 WIP 提交、不进 outOfScopeFiles；有意改动照旧留痕（需授权才可交付）。
+      await normalizeMaterializedOwnedFiles({
+        directory,
+        gitTimeoutMs: options.gitTimeoutMs,
+        maxBuffer: options.maxBuffer,
+        ...(options.logger ? { logger: options.logger } : {}),
+      });
       // 只有托管目录允许自动 WIP commit；sourceRoot 永远不执行 add/commit。
       const allowedPaths = entry.delivery?.allowedPaths ?? input.allowedPaths;
       if (allowedPaths) {

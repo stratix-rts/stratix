@@ -12,7 +12,10 @@ import type {
   NodeTaskDeliveryReviewer,
   TaskWorkspaceRegistryEntry,
 } from '../../app/services/task-workspace-lifecycle-node';
-import { readTaskWorkspaceRegistry } from '../../app/services/task-workspace-lifecycle-node';
+import {
+  normalizeMaterializedOwnedFiles,
+  readTaskWorkspaceRegistry,
+} from '../../app/services/task-workspace-lifecycle-node';
 import type { CoreStore } from '../../core/store';
 import type { CharacterTask, TaskStatus } from '../../core/types';
 
@@ -179,6 +182,10 @@ export function createTaskPathAuthorizationService(
 
     let review: TaskDeliveryReview | null = null;
     if (entry.deliveryAudit) {
+      // 物化拥有面归一化（@since task_1797788719833_63）：补授权后重跑复核前先把
+      //   「物化纯改写」对 git 隐形、把「worker 有意改动」恢复可见 ——
+      //   否则被授权的路径仍可能藏在 skip-worktree 里（补授权形同无效）。
+      await normalizeMaterializedOwnedFiles({ directory: entry.directory });
       const auditPath = path.join(options.dataDir, 'task-artifacts', task.id, 'delivery-recheck.json');
       review = await reviewDelivery({
         taskId: task.id,
