@@ -26,19 +26,18 @@ import path from 'path';
 
 import type { TaskStatus } from '@stratix/task-engine';
 
+import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
+import { CHARACTER_TASKS_TABLE } from '../../app/services/persistence/task-record-dao';
 import {
   managedWorkspaceDirectory,
   type TaskWorkspaceRegistryEntry,
 } from '../../app/services/task-workspace-lifecycle-node';
+import type { TaskWorkspaceReclaimReport , TaskWorkspaceReclaimOptions } from '../../app/services/task-workspace-reclaim';
 import { executeTaskWorkspaceReclaim } from '../../app/services/task-workspace-reclaim-node';
-import type { TaskWorkspaceReclaimReport } from '../../app/services/task-workspace-reclaim';
 import type {
   TaskWorkspaceReclaimSuggestion,
   TaskWorkspaceReconcileReport,
 } from '../../app/services/task-workspace-reconcile-node';
-import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
-import { CHARACTER_TASKS_TABLE } from '../../app/services/persistence/task-record-dao';
-import type { TaskWorkspaceReclaimOptions } from '../../app/services/task-workspace-reclaim';
 
 /** 审计上限（与对账审计 / 判死通道同一口径：读全部行 → push → slice(-N) → 整写）。 */
 const AUDIT_MAX_LINES = 200;
@@ -195,8 +194,8 @@ export async function feedReconcileSuggestions(
   }
 
   let reclaim: TaskWorkspaceReclaimReport | null = null;
-  let executed: string[] = [];
-  let failed: string[] = [];
+  const executed: string[] = [];
+  const failed: string[] = [];
   if (accepted.length > 0) {
     // ② 既有执行链原样跑（现场保全 / 形状防线 / 信封判据 / 分支合并判定 / 登记剪除全在本体内）。
     //    链是全量扫登记处的：清单外条目的处置结果不归本通道 —— 统计只认建议清单内的 taskId。

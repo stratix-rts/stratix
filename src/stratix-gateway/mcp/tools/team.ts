@@ -41,12 +41,16 @@
 
 import { DEFAULT_MISSION_PRIORITY, type MissionBrief } from '@stratix/task-engine';
 
-import { MAX_CHARACTERS_PER_INSTANCE } from '../../../core/capacity';
-import { validateCharacterName } from '../../../core/character/name';
-import { CHARACTER_UNIT_ID_PREFIX } from '../../../core/character/unit-projection';
-import { scopeOf } from '../../../core/project/entity-scope';
-import { SKIN_IDS } from '../../../core/theme/skin-registry';
-import { DEFAULT_INSTANCE_ID, isBindableAgentKind, type AgentKind } from '../../../core/types';
+import {
+  defaultTeamGuardrailContract,
+  renderTeamGuardrailBlock,
+  renderTeamGuardrailHumanLine,
+} from '../../../app/services/team-guardrail-contract';
+import {
+  matchTeamIntent,
+  teamTemplateSpec,
+  type TeamTemplateId,
+} from '../../../app/services/team-intent-matcher';
 import {
   createTeamPreviewService,
   MAX_PREVIEW_GOAL_CODEPOINTS,
@@ -56,18 +60,13 @@ import {
   type TeamPreview,
   type TeamPreviewService,
 } from '../../../app/services/team-preview-service';
-import {
-  matchTeamIntent,
-  teamTemplateSpec,
-  type TeamTemplateId,
-} from '../../../app/services/team-intent-matcher';
-import {
-  defaultTeamGuardrailContract,
-  renderTeamGuardrailBlock,
-  renderTeamGuardrailHumanLine,
-} from '../../../app/services/team-guardrail-contract';
 import { MAX_TEAM_MEMBERS, parseTeamRequest } from '../../../app/services/team-request-parser';
-
+import { MAX_CHARACTERS_PER_INSTANCE } from '../../../core/capacity';
+import { validateCharacterName } from '../../../core/character/name';
+import { CHARACTER_UNIT_ID_PREFIX } from '../../../core/character/unit-projection';
+import { scopeOf } from '../../../core/project/entity-scope';
+import { SKIN_IDS } from '../../../core/theme/skin-registry';
+import { DEFAULT_INSTANCE_ID, isBindableAgentKind, type AgentKind } from '../../../core/types';
 import { countCodePoints, optionalBoolean, optionalEnum, optionalString, requireString } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';

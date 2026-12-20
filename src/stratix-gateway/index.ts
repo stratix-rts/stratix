@@ -26,19 +26,6 @@ import { ensureDirSync } from 'fs-extra';
 import { createAtlasInstanceService } from '../app/services/atlas-instance-service';
 import type { ChatTransportPort } from '../app/services/chat-service';
 import { createGitDeliveryLineageProbeNode } from '../app/services/delivery-lineage-node';
-import { createDeliveryMergeNode } from './service/delivery-merge-node';
-import { createReleaseDeployNode } from './service/release-deploy-node';
-import {
-  reconcileTaskWorkspaceDeaths,
-  RECONCILE_DEATH_RECEIPT_LIMIT,
-  type ReconcileDeathReceipt,
-} from './service/reconcile-death-channel';
-import { feedReconcileSuggestions } from './service/reconcile-suggestion-feeder';
-import {
-  captureReconcileReportSnapshot,
-  type ReconcileReportSnapshot,
-} from './mcp/reconcile-report';
-import { createEscalationChainService } from './service/escalation-chain';
 import { createDispatchPolicyService } from '../app/services/dispatch-policy-service';
 import { gapRejectionOfCore } from '../app/services/gap-ledger-core-bridge';
 import { createGoalService } from '../app/services/goal-service';
@@ -89,11 +76,9 @@ import { createNodeTaskReferenceFileProbe } from '../app/services/task-reference
 import { createNodeTaskResultService } from '../app/services/task-result-node';
 import { taskEventToRecord, type TaskTransportFactory } from '../app/services/task-service';
 import { probeBranchAvailability } from '../app/services/task-workspace-lifecycle-node';
-import { createWipTouchedFilesProbeNode } from './service/wip-touched-files';
-import { createDeliveryCommitGateNode } from './service/delivery-commit-gate';
 import { createTeamPlanService } from '../app/services/team-plan';
-import { createTeamPreviewService } from '../app/services/team-preview-service';
 import { createTeamPlanExecutionService } from '../app/services/team-plan-execution';
+import { createTeamPreviewService } from '../app/services/team-preview-service';
 import { createWorkerContextHydrator } from '../app/services/worker-context-resolver';
 import { emitCommand, emitWorldEvent, onWorldEvent } from '../core/bus';
 import { resolveFanoutLimits } from '../core/dispatch';
@@ -116,8 +101,8 @@ import agentTaskRoutes from './api/routes/agentTask';
 import { createAtlasRoutes } from './api/routes/atlas';
 import commandRoutes, { setStatusSyncService as setCommandStatusSyncService } from './api/routes/command';
 import { createCopilotEventsRoutes } from './api/routes/copilot-events';
-import { createEscalationChainRoutes } from './api/routes/escalation-chain';
 import { createDriverRoutes } from './api/routes/drivers';
+import { createEscalationChainRoutes } from './api/routes/escalation-chain';
 import { createNeedsYouRoutes } from './api/routes/needs-you';
 import openclawRoutes, { initWebSocketServer, initConnectionStore, destroyOpenClawWebSockets } from './api/routes/openclaw';
 import { createPreferencesRoutes } from './api/routes/preferences';
@@ -137,6 +122,10 @@ import { WORLD_SYNC_PATH } from './api/websocket/world-sync/protocol';
 import { dataStoreService } from './dataStoreService';
 import { createCoreMcpHost } from './mcp/context';
 import { createAtlasCopilotMcpServer } from './mcp/copilot';
+import {
+  captureReconcileReportSnapshot,
+  type ReconcileReportSnapshot,
+} from './mcp/reconcile-report';
 import { buildToolRegistry } from './mcp/registry';
 import { createDefaultMcpServer, DEFAULT_MCP_TOOLS, JSON_RPC_ERRORS, jsonRpcError } from './mcp/server';
 import { resolveBuildId } from './mcp/server-version';
@@ -148,6 +137,9 @@ import { openClawProxyManager } from './openclaw/OpenClawProxyManager';
 import { createAgentManifestRoutes } from './service/agent-manifest-routes';
 import { bootStratixService, type BootedStratixService } from './service/boot';
 import { importSystemdCredentials } from './service/credential-import';
+import { createDeliveryCommitGateNode } from './service/delivery-commit-gate';
+import { createDeliveryMergeNode } from './service/delivery-merge-node';
+import { createEscalationChainService } from './service/escalation-chain';
 import { createHealthRoutes } from './service/health-routes';
 import { createLabelReferenceCounter, createLabelValidator } from './service/label-ports';
 import { createLogNoiseGate } from './service/log-noise';
@@ -155,6 +147,13 @@ import {
   resolveLostContactProbeConfig,
   type LostContactProbeConfig,
 } from './service/probe-dispatch-config';
+import {
+  reconcileTaskWorkspaceDeaths,
+  RECONCILE_DEATH_RECEIPT_LIMIT,
+  type ReconcileDeathReceipt,
+} from './service/reconcile-death-channel';
+import { feedReconcileSuggestions } from './service/reconcile-suggestion-feeder';
+import { createReleaseDeployNode } from './service/release-deploy-node';
 import {
   resolveRetainedWorkspaceReclaimConfig,
   type RetainedWorkspaceReclaimConfig,
@@ -169,6 +168,7 @@ import {
 } from './service/task-engine-build-evidence';
 import { resolveTaskEnginePackageDirFromModuleDir } from './service/task-engine-package-dir';
 import { createTaskPathAuthorizationService } from './service/task-path-authorization';
+import { createWipTouchedFilesProbeNode } from './service/wip-touched-files';
 
 
 

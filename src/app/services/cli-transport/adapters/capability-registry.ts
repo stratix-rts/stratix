@@ -34,6 +34,12 @@ import {
   type AdapterStreamingLevel,
 } from './capability';
 import {
+  CLAUDE_ADAPTER_CAPABILITY,
+} from './claude';
+import {
+  CODEX_ADAPTER_CAPABILITY,
+} from './codex';
+import {
   assertCustomPermissionDeclared,
   assertCustomSchemaDeclared,
   assertCustomSessionDeclared,
@@ -41,12 +47,6 @@ import {
   customCapabilityFacesDeclared,
   type CustomAgentAdapterSpec,
 } from './custom';
-import {
-  CLAUDE_ADAPTER_CAPABILITY,
-} from './claude';
-import {
-  CODEX_ADAPTER_CAPABILITY,
-} from './codex';
 import {
   DSH_ADAPTER_CAPABILITY,
 } from './dsh';

@@ -38,8 +38,12 @@ import {
   type AuthObservation,
   type ExistsFn,
 } from './agent-detector-auth';
-
 // minimax 的启动常量（启动器 / mcode 版本 argv）—— 直接引叶子模块，避免与 cli-transport/index 形成环。
+import {
+  DSH_LOCAL_PROBE_BINARY,
+  DSH_LOCAL_PROBE_VERSION_ARGS,
+  DSH_VERSION_PROBE_ARGS,
+} from './cli-transport/adapters/dsh-probe';
 import {
   MINIMAX_LAUNCHER_BINARY,
   minimaxVersionArgv,
@@ -49,11 +53,6 @@ import {
 //   不能引 adapter 本体（dsh.ts）：它拖着 node 侧依赖（dsh-node-runtime / rate-limit-breaker
 //   / transport），静态引入会把本文件的 client 可达图连坐进 node 图
 //   （#224 R2：vite build 在 __vite-browser-external 挂、两门禁红）。
-import {
-  DSH_LOCAL_PROBE_BINARY,
-  DSH_LOCAL_PROBE_VERSION_ARGS,
-  DSH_VERSION_PROBE_ARGS,
-} from './cli-transport/adapters/dsh-probe';
 
 // ============================================================================
 // 名单（与 docs/AGENT-MATRIX.md 一一对应）

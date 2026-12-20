@@ -851,7 +851,7 @@ export function createRetainedWorkspaceReclaimer(
   let timer: ReturnType<typeof setInterval> | null = null;
   let running = false;
   // 关停票据：stop() 置中止；重启（再 start()）换一张新票。
-  let controller = new AbortController();
+  const controller = new AbortController();
 
   const sweep = async (): Promise<RetainedWorkspaceReclaimReport | null> => {
     if (running) {

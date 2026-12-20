@@ -122,6 +122,8 @@ import { accessSync, constants, existsSync, promises as fs, readFileSync, statSy
 import os from 'os';
 import path from 'path';
 
+// M1-a：契约类型改从 @stratix/contracts 读。
+import type { TaskResultListPage, TaskWaitResult } from '@stratix/contracts';
 import {
   dropSettledTasks,
   GOAL_TITLE_MAX,
@@ -149,12 +151,6 @@ import {
 import { aggregateByProject } from '../../../app/services/project-aggregate';
 import { canonicalInstanceId, canonicalProjectId } from '../../../app/services/project-data-paths';
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
-import {
-  formatOutputEventBudgetLift,
-  resolveOutputEventBudget,
-} from './output-budget';
-// M1-a：契约类型改从 @stratix/contracts 读。
-import type { TaskResultListPage, TaskWaitResult } from '@stratix/contracts';
 import {
   MAX_TASK_STEER_INSTRUCTION_LEN,
   type SteerDeliveryOutcome,
@@ -209,44 +205,20 @@ import {
 //   预检（拒不拒）、工具回执（分档明细）与守卫用例读**同一份**判定 —— 抄两份必然漂移。
 //   判定口径见 deliverable-intent.ts 的文件头：读语义路径（先读 / 参考 / 术语按 / 遵循 …）不判写授权，
 //   写语义路径照旧判（既有拒单场景一个都不放宽）。
-import {
-  extractDeliverablePaths,
-  findUncoveredDeliverables,
-  findUncoveredWritePaths,
-  formatDeliverableScopeViolation,
-  isPathPrefix,
-  splitDeliverablePaths,
-} from './deliverable-intent';
 // 交付废弃账本读口（@since task_1797304699299_13）：续 WIP 预检要问「哪些交付已被宣告废弃」——
 //   已废弃的交付留下的工作区不再计入越界触点（账本本体与标记口在 governance.ts）。
-import { readDeliveryDiscards } from './governance';
 // 派单在途挂载占位（task_1797043642850_4）：受理即占位，堵「assign 在途 × mission_cancel 误判结清」的竞态窗口。
-import { beginInFlightPlacement, endInFlightPlacement } from './mission';
 // 编组任务元数据账本（brief 覆盖 + priority / labels）：预检判的 brief 必须与
 //   stratix_mission_status 读回的那份**同一份**（世界态 ⊕ 账本覆盖）—— 两处口径不一致
 //   就会出现「status 说改好了、预检还按旧正文拒」的漂移。
-import { mergeMissionBrief, readMissionMetadataLedger } from './mission-metadata-store';
-import { SCOPE_TOKEN_ARG_PROPERTY } from './pull';
 // 按池均衡派单（@since task_1797497594922_5 · mission_1797470205184_134）：点名单位的在办深度
 //   到了上限就挪到别的空闲单位 —— 判据只有一份，在 tools/unit-balance.ts。
-import {
-  chooseSpreadUnit,
-  missionRosterCharacterIds,
-  unitBalanceFacts,
-  unitQueueLimit,
-} from './unit-balance';
 // 验收命令**自身文件副作用**的派单预检（@since task_1797515427097_81 · mission_1797506992990_50）：
 //   事故 task_1797504576321_19 —— worker 按合同跑 scripts/check-python-selftests.mjs，
 //   该脚本往仓内 reports/release-acceptance/ 落 10 份取证文件；合同 allowedPaths 未含该根
 //   ⇒ write_scope_violation ⇒ 任务 failed、编组 cancelled。预检只管 brief 的交付路径，
 //   不管验收命令自己往哪儿写 —— 合同看着自洽，跑完却注定越界。
 //   判定口径与分型见 verification-output-scope.ts 文件头；脚本层同名判定逐字同源。
-import {
-  findVerificationOutputScopeFindings,
-  formatVerificationOutputScopeViolation,
-  formatVerificationOutputScopeWarning,
-  type VerificationOutputScopeFinding,
-} from './verification-output-scope';
 // 派单**合同一致性**预检（@since task_1797528857056_6 · mission_1797528823832_9）：
 //   事故 task_1797527722434_1 —— 验收命令钉成
 //   `npx jest src/app/__tests__/… src/stratix-gateway/api/routes/__tests__/team-previews.test.ts --silent`，
@@ -277,6 +249,34 @@ import {
 // 合同一致性豁免的**审计台账**（append-only jsonl）—— 显式豁免是「明知矛盾仍然派单」
 //   的决定，事后要能核对「谁、何时、豁免了哪几条越界路径」。
 import { appendContractMismatchExemptionAudit } from './contract-mismatch-audit';
+import {
+  extractDeliverablePaths,
+  findUncoveredDeliverables,
+  findUncoveredWritePaths,
+  formatDeliverableScopeViolation,
+  isPathPrefix,
+  splitDeliverablePaths,
+} from './deliverable-intent';
+import { readDeliveryDiscards } from './governance';
+import { beginInFlightPlacement, endInFlightPlacement } from './mission';
+import { mergeMissionBrief, readMissionMetadataLedger } from './mission-metadata-store';
+import {
+  formatOutputEventBudgetLift,
+  resolveOutputEventBudget,
+} from './output-budget';
+import { SCOPE_TOKEN_ARG_PROPERTY } from './pull';
+import {
+  chooseSpreadUnit,
+  missionRosterCharacterIds,
+  unitBalanceFacts,
+  unitQueueLimit,
+} from './unit-balance';
+import {
+  findVerificationOutputScopeFindings,
+  formatVerificationOutputScopeViolation,
+  formatVerificationOutputScopeWarning,
+  type VerificationOutputScopeFinding,
+} from './verification-output-scope';
 
 /**
  * 已废弃交付的任务号清单（@since task_1797304699299_13）—— 供续 WIP 预检跳过它们的工作区。

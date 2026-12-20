@@ -27,13 +27,13 @@ import { execFile } from 'child_process';
 import { accessSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 
+import { readCgroupPathOf } from './death-evidence';
 import {
   isProcessAlive,
   PROC_ROOT,
   readProcTable,
   type ProcStat,
 } from './proc-fs';
-import { readCgroupPathOf } from './death-evidence';
 
 /** 一次收割的结果（如实回报，不美化）。 */
 export interface ReapReport {

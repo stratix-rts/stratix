@@ -103,6 +103,7 @@ import {
   type TransportEvent,
   type TransportUsageFields,
 } from '../transport';
+
 import {
   compatFixture,
   type AdapterCapabilityDeclaration,

@@ -40,17 +40,17 @@ import {
   type MissionPriority,
 } from '@stratix/task-engine';
 
-import { scopeOf } from '../../core/project/entity-scope';
 import { MAX_CHARACTERS_PER_INSTANCE } from '../../core/capacity';
+import { validateCharacterName } from '../../core/character/name';
+import { CHARACTER_UNIT_ID_PREFIX } from '../../core/character/unit-projection';
+import { scopeOf } from '../../core/project/entity-scope';
+import { SKIN_IDS } from '../../core/theme/skin-registry';
 import {
   DEFAULT_TASK_MAX_OUTPUT_EVENTS,
   isBindableAgentKind,
   type AgentKind,
   type CharacterView,
 } from '../../core/types';
-import { validateCharacterName } from '../../core/character/name';
-import { CHARACTER_UNIT_ID_PREFIX } from '../../core/character/unit-projection';
-import { SKIN_IDS } from '../../core/theme/skin-registry';
 
 import {
   DEFAULT_EVAL_OPTIMIZE_MAX_ATTEMPTS,
