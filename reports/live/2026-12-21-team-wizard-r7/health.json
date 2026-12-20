@@ -1,0 +1,24 @@
+{
+  "status": "ok",
+  "timestamp": 1797786761235,
+  "mode": "standalone",
+  "services": {
+    "http": "running",
+    "websocket": "running",
+    "dataStore": "initialized",
+    "sqlite": "initialized"
+  },
+  "commit": "79dbd534b06c311b9a88ba1ee8b331b438febcc8",
+  "startedAt": 1797786760507,
+  "build": {
+    "taskEngine": {
+      "packageName": "@stratix/task-engine",
+      "status": "fresh",
+      "fresh": true,
+      "sourceFingerprint": "51ce4ec9a4e8a6a9af30fbdef4436d77c521311b7f9e37f6b96100f6b3512c18",
+      "distFingerprint": "51ce4ec9a4e8a6a9af30fbdef4436d77c521311b7f9e37f6b96100f6b3512c18",
+      "packageDir": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797784933863_51/worktree/packages/task-engine",
+      "detail": "dist 指纹与源码指纹一致：51ce4ec9a4e8a6a9af30fbdef4436d77c521311b7f9e37f6b96100f6b3512c18"
+    }
+  }
+}

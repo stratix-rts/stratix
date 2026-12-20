@@ -1,0 +1,110 @@
+{
+  "jsonrpc": "2.0",
+  "id": 9,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"ok\":true,\"data\":{\"taskId\":\"task_1797786761496_1\",\"characterId\":\"character_1797786761314_3\",\"instanceId\":\"wsp_sandbox\",\"driver\":\"r7-worker\",\"status\":\"completed\",\"changedFileCount\":1,\"allowEmptyDelivery\":false,\"timing\":{\"queuedAt\":1797786761496,\"startedAt\":1797786761502,\"completedAt\":1797786773187,\"durationMs\":11685},\"referenceFiles\":[],\"workspace\":{\"path\":\"/tmp/stratix-r7-run2/task-workspaces/task_1797786761496_1/worktree\",\"branch\":\"stratix/task_r7live\",\"baseCommit\":\"79dbd534b06c311b9a88ba1ee8b331b438febcc8\",\"headCommit\":\"b6f04e715deab66ae9eee8bf3d28911e77e05bd1\",\"wipCommit\":\"b6f04e715deab66ae9eee8bf3d28911e77e05bd1\"},\"changes\":{\"files\":[{\"path\":\"r7-live.txt\",\"added\":1,\"removed\":0}],\"untracked\":[]},\"verification\":{\"command\":\"cat r7-live.txt\",\"exitCode\":0,\"logPath\":\"/tmp/stratix-r7-run2/task-artifacts/task_1797786761496_1/delivery.json\"},\"writeScope\":{\"status\":\"passed\",\"allowedPaths\":[\"r7-live.txt\"],\"forbiddenPaths\":[\"src\",\"tests\",\"docs\",\"packages\"],\"violations\":[],\"auditPath\":\"/tmp/stratix-r7-run2/task-artifacts/task_1797786761496_1/delivery.json\"},\"g2\":{\"status\":\"passed\",\"baseCommit\":\"79dbd534b06c311b9a88ba1ee8b331b438febcc8\",\"headCommit\":\"b6f04e715deab66ae9eee8bf3d28911e77e05bd1\",\"changes\":[\"r7-live.txt\"],\"verification\":[{\"command\":\"cat r7-live.txt\",\"cwd\":\"/tmp/stratix-r7-run2/task-workspaces/task_1797786761496_1/worktree\",\"exitCode\":0,\"timedOut\":false,\"durationMs\":5,\"stdout\":\"hi-r7\\n\",\"stderr\":\"\"},{\"command\":\"git diff --check 79dbd534b06c311b9a88ba1ee8b331b438febcc8..HEAD\",\"cwd\":\"/tmp/stratix-r7-run2/task-workspaces/task_1797786761496_1/worktree\",\"exitCode\":0,\"timedOut\":false,\"durationMs\":13,\"stdout\":\"未跟踪文件：skip（内置检查只覆盖 baseCommit..HEAD 的已提交 diff；未跟踪文件不属于提交，不执行 git add -N）。\",\"stderr\":\"\",\"kind\":\"builtin-whitespace\",\"locations\":[]}],\"auditPath\":\"/tmp/stratix-r7-run2/task-artifacts/task_1797786761496_1/delivery.json\"},\"artifacts\":{\"rescueDir\":\"/tmp/stratix-r7-run2/task-artifacts/task_1797786761496_1\",\"diffPath\":\"/tmp/stratix-r7-run2/task-artifacts/task_1797786761496_1/workspace.diff\",\"sessionLogPath\":\"/tmp/stratix-r7-run2/task-artifacts/task_1797786761496_1/session.log\"},\"dependsOn\":[],\"segments\":[],\"goalTitle\":\"R7 返修真机：建 r7-live.txt 并回读\",\"createdAt\":1797786761496,\"startedAt\":1797786761502,\"endedAt\":1797786773187,\"goalPrompt\":\"# R7 返修真机：建 r7-live.txt 并回读\\n\\n在任务工作区里新建一个文件 r7-live.txt，内容写一行 hi-r7（末尾带换行）。不要改任何其它文件。完成后回读该文件确认内容。\"}}"
+      }
+    ],
+    "structuredContent": {
+      "ok": true,
+      "data": {
+        "taskId": "task_1797786761496_1",
+        "characterId": "character_1797786761314_3",
+        "instanceId": "wsp_sandbox",
+        "driver": "r7-worker",
+        "status": "completed",
+        "changedFileCount": 1,
+        "allowEmptyDelivery": false,
+        "timing": {
+          "queuedAt": 1797786761496,
+          "startedAt": 1797786761502,
+          "completedAt": 1797786773187,
+          "durationMs": 11685
+        },
+        "referenceFiles": [],
+        "workspace": {
+          "path": "/tmp/stratix-r7-run2/task-workspaces/task_1797786761496_1/worktree",
+          "branch": "stratix/task_r7live",
+          "baseCommit": "79dbd534b06c311b9a88ba1ee8b331b438febcc8",
+          "headCommit": "b6f04e715deab66ae9eee8bf3d28911e77e05bd1",
+          "wipCommit": "b6f04e715deab66ae9eee8bf3d28911e77e05bd1"
+        },
+        "changes": {
+          "files": [
+            {
+              "path": "r7-live.txt",
+              "added": 1,
+              "removed": 0
+            }
+          ],
+          "untracked": []
+        },
+        "verification": {
+          "command": "cat r7-live.txt",
+          "exitCode": 0,
+          "logPath": "/tmp/stratix-r7-run2/task-artifacts/task_1797786761496_1/delivery.json"
+        },
+        "writeScope": {
+          "status": "passed",
+          "allowedPaths": [
+            "r7-live.txt"
+          ],
+          "forbiddenPaths": [
+            "src",
+            "tests",
+            "docs",
+            "packages"
+          ],
+          "violations": [],
+          "auditPath": "/tmp/stratix-r7-run2/task-artifacts/task_1797786761496_1/delivery.json"
+        },
+        "g2": {
+          "status": "passed",
+          "baseCommit": "79dbd534b06c311b9a88ba1ee8b331b438febcc8",
+          "headCommit": "b6f04e715deab66ae9eee8bf3d28911e77e05bd1",
+          "changes": [
+            "r7-live.txt"
+          ],
+          "verification": [
+            {
+              "command": "cat r7-live.txt",
+              "cwd": "/tmp/stratix-r7-run2/task-workspaces/task_1797786761496_1/worktree",
+              "exitCode": 0,
+              "timedOut": false,
+              "durationMs": 5,
+              "stdout": "hi-r7\n",
+              "stderr": ""
+            },
+            {
+              "command": "git diff --check 79dbd534b06c311b9a88ba1ee8b331b438febcc8..HEAD",
+              "cwd": "/tmp/stratix-r7-run2/task-workspaces/task_1797786761496_1/worktree",
+              "exitCode": 0,
+              "timedOut": false,
+              "durationMs": 13,
+              "stdout": "未跟踪文件：skip（内置检查只覆盖 baseCommit..HEAD 的已提交 diff；未跟踪文件不属于提交，不执行 git add -N）。",
+              "stderr": "",
+              "kind": "builtin-whitespace",
+              "locations": []
+            }
+          ],
+          "auditPath": "/tmp/stratix-r7-run2/task-artifacts/task_1797786761496_1/delivery.json"
+        },
+        "artifacts": {
+          "rescueDir": "/tmp/stratix-r7-run2/task-artifacts/task_1797786761496_1",
+          "diffPath": "/tmp/stratix-r7-run2/task-artifacts/task_1797786761496_1/workspace.diff",
+          "sessionLogPath": "/tmp/stratix-r7-run2/task-artifacts/task_1797786761496_1/session.log"
+        },
+        "dependsOn": [],
+        "segments": [],
+        "goalTitle": "R7 返修真机：建 r7-live.txt 并回读",
+        "createdAt": 1797786761496,
+        "startedAt": 1797786761502,
+        "endedAt": 1797786773187,
+        "goalPrompt": "# R7 返修真机：建 r7-live.txt 并回读\n\n在任务工作区里新建一个文件 r7-live.txt，内容写一行 hi-r7（末尾带换行）。不要改任何其它文件。完成后回读该文件确认内容。"
+      }
+    }
+  }
+}

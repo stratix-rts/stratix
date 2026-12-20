@@ -160,6 +160,7 @@ describe('MCP 传输层', () => {
       'stratix_eval_confirm', // v1.61（自循环 needs_driver 副驾确认）
       'stratix_release_deploy', // task_1797332795253_52（v1.64 · release 域新开，排序位 33）
       'stratix_escalate_report', // task_1797332795253_52（v1.64 · escalate 域新开，排序位 34）
+      'stratix_team_create', // task_1797772802273_4（team 域新开，排序位 36，清单末位）
     ]);
   });
 

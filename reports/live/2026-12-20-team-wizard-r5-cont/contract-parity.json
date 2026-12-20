@@ -1,0 +1,48 @@
+{
+  "compared": [
+    "team-plan-trio.json (计划面)",
+    "team-guardrails-readback-trio.json (读回)",
+    "team-guardrails-readback-after-restart.json (重启后读回)"
+  ],
+  "wip_limit_equal": true,
+  "verification_commands_equal": true,
+  "allowed_paths_equal": true,
+  "forbidden_paths_equal": true,
+  "plan_normalized": {
+    "wipLimit": 2,
+    "verificationCommands": [
+      "npm run typecheck",
+      "npm run typecheck:app",
+      "npm run typecheck:tests",
+      "tr \"\\n\" \"\\0\" < \"$SAC_CHANGED_FILES_FILE\" | grep -zE '\\.(ts|tsx|js|mjs|cjs)$' | { while IFS= read -r -d '' f; do [ -f \"$f\" ] && printf '%s\\0' \"$f\"; done; } | xargs -0 -r npx eslint",
+      "npx jest src/architecture --runInBand"
+    ],
+    "allowedPaths": [],
+    "forbiddenPaths": [
+      ".github",
+      "package-lock.json",
+      "packages/task-engine/src",
+      "src/core/types.ts",
+      "docs/rubric"
+    ]
+  },
+  "readback_normalized": {
+    "wipLimit": 2,
+    "verificationCommands": [
+      "npm run typecheck",
+      "npm run typecheck:app",
+      "npm run typecheck:tests",
+      "tr \"\\n\" \"\\0\" < \"$SAC_CHANGED_FILES_FILE\" | grep -zE '\\.(ts|tsx|js|mjs|cjs)$' | { while IFS= read -r -d '' f; do [ -f \"$f\" ] && printf '%s\\0' \"$f\"; done; } | xargs -0 -r npx eslint",
+      "npx jest src/architecture --runInBand"
+    ],
+    "allowedPaths": [],
+    "forbiddenPaths": [
+      ".github",
+      "package-lock.json",
+      "packages/task-engine/src",
+      "src/core/types.ts",
+      "docs/rubric"
+    ]
+  },
+  "restart_vs_prerestart_equal": true
+}

@@ -1,0 +1,129 @@
+{
+  "jsonrpc": "2.0",
+  "id": 10,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"ok\":true,\"data\":{\"taken_at\":1797786781651,\"server\":{\"build\":\"79dbd534b06c311b9a88ba1ee8b331b438febcc8\",\"started_at\":1797786760507,\"tool_count\":77},\"units\":{\"returned\":4,\"total\":4,\"truncated\":false,\"items\":[{\"id\":\"unit_character_1797786761281_1\",\"name\":\"老王\",\"status\":\"idle\",\"online\":true,\"character_id\":\"character_1797786761281_1\"},{\"id\":\"unit_character_1797786761308_2\",\"name\":\"把登录页重做一遍编排者\",\"status\":\"idle\",\"online\":true,\"character_id\":\"character_1797786761308_2\",\"mission_id\":\"mission_1797786761320_1\"},{\"id\":\"unit_character_1797786761314_3\",\"name\":\"把登录页重做一遍工人\",\"status\":\"idle\",\"online\":true,\"character_id\":\"character_1797786761314_3\",\"mission_id\":\"mission_1797786761320_1\"},{\"id\":\"unit_character_1797786761317_4\",\"name\":\"把登录页重做一遍复核者\",\"status\":\"idle\",\"online\":true,\"character_id\":\"character_1797786761317_4\",\"mission_id\":\"mission_1797786761320_1\"}]},\"missions\":{\"returned\":1,\"total\":1,\"truncated\":false,\"items\":[{\"id\":\"mission_1797786761320_1\",\"title\":\"一句话建队 · 实现/复核/副驾三件套（一名编排者 + 一名工人 + 一名复核者）\",\"phase\":\"awaiting_review\",\"priority\":\"P2\"}]},\"tasks\":{\"returned\":1,\"total\":1,\"truncated\":false,\"items\":[{\"id\":\"task_1797786761496_1\",\"character_id\":\"character_1797786761314_3\",\"status\":\"completed\",\"created_at\":1797786761496,\"summary\":\"# R7 返修真机：建 r7-live.txt 并回读 — 完成报告\\n\\n## 开工环境\\n\\n```\\n$ pwd\\n/tmp/stratix-r7-run2/task-workspaces/task_1797786761496_1/worktr…\"}]},\"characters\":{\"returned\":4,\"total\":4,\"truncated\":false,\"items\":[{\"id\":\"character_1797786761281_1\",\"name\":\"老王\",\"agent_kind\":\"claude-code\",\"level\":1,\"online\":true},{\"id\":\"character_1797786761308_2\",\"name\":\"把登录页重做一遍编排者\",\"agent_kind\":\"claude-code\",\"level\":1,\"online\":true},{\"id\":\"character_1797786761314_3\",\"name\":\"把登录页重做一遍工人\",\"agent_kind\":\"claude-code\",\"level\":1,\"online\":true},{\"id\":\"character_1797786761317_4\",\"name\":\"把登录页重做一遍复核者\",\"agent_kind\":\"claude-code\",\"level\":1,\"online\":true}]},\"totals\":{\"units\":4,\"missions\":1,\"tasks\":1,\"characters\":4}}}"
+      }
+    ],
+    "structuredContent": {
+      "ok": true,
+      "data": {
+        "taken_at": 1797786781651,
+        "server": {
+          "build": "79dbd534b06c311b9a88ba1ee8b331b438febcc8",
+          "started_at": 1797786760507,
+          "tool_count": 77
+        },
+        "units": {
+          "returned": 4,
+          "total": 4,
+          "truncated": false,
+          "items": [
+            {
+              "id": "unit_character_1797786761281_1",
+              "name": "老王",
+              "status": "idle",
+              "online": true,
+              "character_id": "character_1797786761281_1"
+            },
+            {
+              "id": "unit_character_1797786761308_2",
+              "name": "把登录页重做一遍编排者",
+              "status": "idle",
+              "online": true,
+              "character_id": "character_1797786761308_2",
+              "mission_id": "mission_1797786761320_1"
+            },
+            {
+              "id": "unit_character_1797786761314_3",
+              "name": "把登录页重做一遍工人",
+              "status": "idle",
+              "online": true,
+              "character_id": "character_1797786761314_3",
+              "mission_id": "mission_1797786761320_1"
+            },
+            {
+              "id": "unit_character_1797786761317_4",
+              "name": "把登录页重做一遍复核者",
+              "status": "idle",
+              "online": true,
+              "character_id": "character_1797786761317_4",
+              "mission_id": "mission_1797786761320_1"
+            }
+          ]
+        },
+        "missions": {
+          "returned": 1,
+          "total": 1,
+          "truncated": false,
+          "items": [
+            {
+              "id": "mission_1797786761320_1",
+              "title": "一句话建队 · 实现/复核/副驾三件套（一名编排者 + 一名工人 + 一名复核者）",
+              "phase": "awaiting_review",
+              "priority": "P2"
+            }
+          ]
+        },
+        "tasks": {
+          "returned": 1,
+          "total": 1,
+          "truncated": false,
+          "items": [
+            {
+              "id": "task_1797786761496_1",
+              "character_id": "character_1797786761314_3",
+              "status": "completed",
+              "created_at": 1797786761496,
+              "summary": "# R7 返修真机：建 r7-live.txt 并回读 — 完成报告\n\n## 开工环境\n\n```\n$ pwd\n/tmp/stratix-r7-run2/task-workspaces/task_1797786761496_1/worktr…"
+            }
+          ]
+        },
+        "characters": {
+          "returned": 4,
+          "total": 4,
+          "truncated": false,
+          "items": [
+            {
+              "id": "character_1797786761281_1",
+              "name": "老王",
+              "agent_kind": "claude-code",
+              "level": 1,
+              "online": true
+            },
+            {
+              "id": "character_1797786761308_2",
+              "name": "把登录页重做一遍编排者",
+              "agent_kind": "claude-code",
+              "level": 1,
+              "online": true
+            },
+            {
+              "id": "character_1797786761314_3",
+              "name": "把登录页重做一遍工人",
+              "agent_kind": "claude-code",
+              "level": 1,
+              "online": true
+            },
+            {
+              "id": "character_1797786761317_4",
+              "name": "把登录页重做一遍复核者",
+              "agent_kind": "claude-code",
+              "level": 1,
+              "online": true
+            }
+          ]
+        },
+        "totals": {
+          "units": 4,
+          "missions": 1,
+          "tasks": 1,
+          "characters": 4
+        }
+      }
+    }
+  }
+}

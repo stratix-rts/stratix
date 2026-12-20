@@ -1,0 +1,55 @@
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"ok\":true,\"data\":{\"task_id\":\"task_1797786761496_1\",\"character\":{\"id\":\"character_1797786761314_3\",\"name\":\"把登录页重做一遍工人\",\"agent_kind\":\"claude-code\"},\"status\":\"running\",\"instance_id\":\"wsp_sandbox\",\"title\":\"R7 返修真机：建 r7-live.txt 并回读\",\"mission_id\":\"mission_1797786761320_1\",\"driver\":\"r7-worker\",\"origin\":\"mcp\",\"idempotent_replay\":false,\"timeout_ms\":1800000,\"workspace\":{\"base_ref\":\"HEAD\",\"branch\":\"stratix/task_r7live\",\"retain\":true,\"allowed_paths\":[\"r7-live.txt\"],\"forbidden_paths\":[\"src\",\"tests\",\"docs\",\"packages\"],\"verification_commands\":[\"cat r7-live.txt\"]},\"queued_at\":1797786761496,\"wait\":{\"tool\":\"stratix_task_wait\",\"args\":{\"taskId\":\"task_1797786761496_1\"}}}}"
+      }
+    ],
+    "structuredContent": {
+      "ok": true,
+      "data": {
+        "task_id": "task_1797786761496_1",
+        "character": {
+          "id": "character_1797786761314_3",
+          "name": "把登录页重做一遍工人",
+          "agent_kind": "claude-code"
+        },
+        "status": "running",
+        "instance_id": "wsp_sandbox",
+        "title": "R7 返修真机：建 r7-live.txt 并回读",
+        "mission_id": "mission_1797786761320_1",
+        "driver": "r7-worker",
+        "origin": "mcp",
+        "idempotent_replay": false,
+        "timeout_ms": 1800000,
+        "workspace": {
+          "base_ref": "HEAD",
+          "branch": "stratix/task_r7live",
+          "retain": true,
+          "allowed_paths": [
+            "r7-live.txt"
+          ],
+          "forbidden_paths": [
+            "src",
+            "tests",
+            "docs",
+            "packages"
+          ],
+          "verification_commands": [
+            "cat r7-live.txt"
+          ]
+        },
+        "queued_at": 1797786761496,
+        "wait": {
+          "tool": "stratix_task_wait",
+          "args": {
+            "taskId": "task_1797786761496_1"
+          }
+        }
+      }
+    }
+  }
+}
