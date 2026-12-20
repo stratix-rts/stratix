@@ -10,11 +10,14 @@
  *     而真正在烧 CPU 的**孙进程根本不在「直接子进程」的考察范围里**
  *     ⇒ 「静默但真在干活」被当成「真静默」⇒ 空闲看门狗照杀。
  *
- * 本文件钉住三条：
+ * 本文件钉住三条（@since task_1797730757148_54 · R3 旧钉子契约迁移）：
  *   ① 探测口：`busyDescendants` 数到**任意深度**、CPU 时间**在增长**的后代（包装壳仍是挂起型）；
  *   ② runtime：静默 + 烧 CPU 的孙进程 ⇒ **第一个 idle 整窗不判死**（旧口径会当场判死）；
- *   ③ 从严不放宽：豁免封顶一个字没动 ⇒ 第 3 个整窗照样强收（`idle_timeout`）；
- *      且挂起型孙进程（`sleep` 一类，不烧 CPU）⇒ 增量恒 0 ⇒ 真静默照旧在第一个整窗判死。
+ *      且 productive 忙树期间**持续顺延**（忙树顺延越过连豁/顺延封顶）⇒ 一路忙到
+ *      spawn 的 timeoutMs 墙钟兜底收尸（终态 `error{code:'timeout'}` —— 判死只推迟、不取消）；
+ *   ③ 对照从严：忙树中途停止 productive ⇒ 下一拍恢复既有 idle 裁决（`idle_timeout` 收尸
+ *      ——「顺延」不是永生豁免）；挂起型孙进程（`sleep` 一类，不烧 CPU）⇒ 增量恒 0 ⇒
+ *      真静默照旧在第一个整窗判死。
  *
  * 夹具：**真进程**（真 /proc、真信号、真 CPU 时间）—— 不打桩（与 idle-activity-grading.test.ts 同纪律）。
  */
@@ -65,6 +68,24 @@ function waitSpawned(child: {
  * why 不用 `exec`：`exec` 同样会把包装壳替换掉。
  */
 const BUSY_GRANDCHILD_TREE = 'sh -c "yes > /dev/null 2>/dev/null; true" & wait';
+
+/**
+ * 「忙树中途停止 productive」的对照树（真进程，非打桩）：
+ *   前段与事故同形（`yes` 烧 CPU 的孙树）；2.5s 后 `kill $busy` 把忙孙收掉 ——
+ *   树里从此**没人烧 CPU**（当拍 busyDescendants=0），但包装壳继续 `sleep 30` 续命
+ *   （根活着、名下只剩挂起型）⇒ 下一拍由看门狗在「根活着 + busy=0」上裁决。
+ * why 忙孙死后包装壳必须活着：整树若随忙孙一起退出，`done` 会抢在下一拍之前收尾，
+ *   就测不到「恢复 idle 裁决」这条路径了（首轮实证：`& wait` 形状收到的是 done）。
+ * why 用 `sleep 2.5`（小数）：让「停」落在第 2 与第 3 个 idle 拍之间（idle 窗 1s）⇒
+ *   第 1/2 拍看到忙树（豁免顺延），第 3 拍起 busy=0 ⇒ 既有封顶裁决恢复 ⇒ `idle_timeout`。
+ * why 用 `$!` 记 pid 而不是 `kill %1`：/bin/sh（dash 系）的 kill 内建不吃作业记号。
+ * why `kill` 带 `2>/dev/null`：若忙孙已被收尸竞态收掉，kill 的报错不许污染 stdout。
+ * why 内层命令必须**单引号**：双引号会被外层 sh **先**展开 `$!`/`$busy`（外层此刻
+ *   还没有任何后台作业 ⇒ 展开成空 ⇒ 内层 `kill` 拿到空参数 ⇒ 忙孙永远杀不掉，
+ *   busy 恒 1 一路顺延到墙钟 —— 首轮实证，探针时间线抓的现行）。
+ */
+const BUSY_TREE_STOP_MIDWAY_TREE =
+  "sh -c 'yes > /dev/null 2>/dev/null & busy=$!; sleep 2.5; kill $busy 2>/dev/null; sleep 30'";
 
 /**
  * 「3 分钟静默命令」的验收命令（真机验收用；默认不跑，见下面的环境变量闸门）。
@@ -139,9 +160,9 @@ describe('proc-activity：正在烧 CPU 的后代（任意深度）算活性证�
   );
 });
 
-describe('runtime：静默但子树里有活干 ⇒ 不按真静默判死（但封顶照旧强收）', () => {
+describe('runtime：静默但子树里有活干 ⇒ 忙树顺延 + 墙钟兜底（新契约，task_1797730757148_54）', () => {
   (onLinux ? test : test.skip)(
-    '真工厂 + 真探测口：第一个 idle 整窗不杀（第 3 拍才强收）',
+    '真工厂 + 真探测口：第一个 idle 整窗不判死；一路忙到墙钟 ⇒ timeout 收尸',
     async () => {
       const realFactory = createNodeProcessFactory();
       const factory: ProcessFactory = (_command, _args, options) =>
@@ -151,19 +172,63 @@ describe('runtime：静默但子树里有活干 ⇒ 不按真静默判死（但�
         childProcessActivityProbe: createProcChildProcessActivityProbe(),
       });
 
+      const timeoutMs = 30_000;
       const startedAt = Date.now();
       const events = await collect(
         transport.spawn('静默 + 烧 CPU 的孙进程', {
-          timeoutMs: 30_000,
+          timeoutMs,
           idleTimeoutMs: 1_000,
         })
       );
       const elapsed = Date.now() - startedAt;
 
       // ① 旧口径会在**第一个**整窗（≈1s）就判死（孙进程不在直接子进程的考察范围里）。
-      //    新口径下第一个整窗看到「孙进程 CPU 在长」⇒ 豁免顺延 ⇒ 最早也要到第 3 拍才强收。
+      //    新契约：第一个整窗看到「孙进程 CPU 在长」⇒ 探活判活 / 忙树顺延 ⇒ 不被整窗判死
+      //    （下界照旧钉住「不是第一拍死的」）。
       expect(elapsed).toBeGreaterThanOrEqual(2_000);
-      // ② 从严不放宽：豁免封顶（连豁 2 次）一个字没动 ⇒ 照样按 idle_timeout 收尸。
+      // ② 一路忙到墙钟：productive 忙树期间持续顺延（每拍重新采样，busy>0 就再顺延一拍）
+      //    ⇒ elapsed 接近 timeoutMs。下界取 0.8×timeoutMs，理由：
+      //      - 排除面：第一个 idle 整窗（≈1s）+ 全部豁免/顺延封顶的顺延（≈2s）以及任何
+      //        「顺延计数残留导致提前收尸」的回归形态都远低于 24s，下界能全部抓住；
+      //      - 上余量：墙钟到点后 terminate → killTree → 有界 KILL 兜底 → exit 排干与
+      //        死亡取证都计入 elapsed，严格 ≥ timeoutMs 会被收尾抖动打红 ⇒ 留 20% 余量，
+      //        「接近 timeoutMs」的断言语义不变。
+      expect(elapsed).toBeGreaterThanOrEqual(timeoutMs * 0.8);
+      // ③ 新契约终态：忙树期间持续顺延，timeoutMs 墙钟兜底收尸（code=timeout），
+      //    不是旧契约的 idle_timeout —— 判死只推迟、不取消。
+      expect(events[0]).toMatchObject({ type: 'error', code: 'timeout' });
+    },
+    60_000
+  );
+
+  (onLinux ? test : test.skip)(
+    '对照钉：忙树中途停止 productive ⇒ 下一拍恢复 idle 裁决（idle_timeout 收尸，非永生豁免）',
+    async () => {
+      const realFactory = createNodeProcessFactory();
+      const factory: ProcessFactory = (_command, _args, options) =>
+        realFactory('sh', ['-c', BUSY_TREE_STOP_MIDWAY_TREE], options);
+      const transport = createCliTransport(createClaudeAdapter(), {
+        factory,
+        childProcessActivityProbe: createProcChildProcessActivityProbe(),
+      });
+
+      const timeoutMs = 30_000;
+      const startedAt = Date.now();
+      const events = await collect(
+        transport.spawn('忙树中途停了', {
+          timeoutMs,
+          idleTimeoutMs: 1_000,
+        })
+      );
+      const elapsed = Date.now() - startedAt;
+
+      // 忙树活着的前段：不被第一个 idle 整窗判死（第 1 拍起看到孙进程在烧 CPU ⇒ 顺延）。
+      expect(elapsed).toBeGreaterThanOrEqual(2_000);
+      // 忙树停了 ⇒ 当拍快照 busy=0 ⇒ 下一拍恢复既有 idle 裁决（封顶到顶 ⇒ idle_timeout）。
+      // 墙钟（30s）远未到 ⇒ 死因归看门狗不归墙钟；上界钉住「没有一路顺延到 timeoutMs」
+      // —— 防「顺延」被误读成永生豁免（真走到那，终态 code 必是 timeout，这里双保险）。
+      // 余量 2s = 墙钟到点后的有界收尾链（KILL 兜底 2s + exit 排干 250ms + 取证开销）。
+      expect(elapsed).toBeLessThan(timeoutMs + 2_000);
       expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
     },
     60_000
