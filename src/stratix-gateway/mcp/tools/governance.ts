@@ -62,6 +62,13 @@ import type { McpHost, ToolSpec } from '../types';
 
 // 角色名回查（在制占用明细里的「承接角色」要给人话名字）—— 与 mission.ts 同款取法。
 import { characterName } from './common';
+// 合并台账读口（@since mission_1797805713196_13）：delivery-merges-audit.jsonl 的只读解析
+//   —— stratix_unmerged_deliveries 判「未并回」时要认 stratix_delivery_merge 记下的第二类排除事实。
+import {
+  type DeliveryMergeLedgerEntry,
+  readDeliveryMergeLedger,
+  type DeliveryMergeLedgerView,
+} from './delivery-merge-ledger';
 // 需求门依赖的判定信息（task_1797091811197_5）：就绪队列要认门 —— 门没过的那条**不算 ready**
 //   （门真相在需求门账本里；mission.ts 从账本读出门依赖的 id / kind）。
 import { CALLER_DRIVER_ARG_PROPERTY, resolveCallerDriver } from './driver-identity';
@@ -744,6 +751,21 @@ interface UnmergedDeliveryScan {
    */
   readonly discardedExcluded: number;
   /**
+   * 本轮因「合并台账记了已并回、且台账并回提交在当前基线血统上」而排除出清单的条数
+   *   （@since mission_1797805713196_13）—— 与 discardedExcluded 同族的第二类第一等排除事实：
+   *   cherry-pick 并回的交付信封 head 恒不在血统上，只有台账记得它真落了基线。
+   *   对账：scanned = 入列 + unknown + excluded_by_discard + excluded_by_merge + （merged 等其余不计）。
+   *   台账降级（degraded / 没接 dataDir）时恒为 0 —— 判不了 ≠ 判没了。
+   */
+  readonly mergedExcluded: number;
+  /**
+   * 合并台账读得动与否（@since mission_1797805713196_13）：degraded ⇒ 排除判定按分支实况走
+   *   （不读排除事实），如实报降级原因；ok / missing ⇒ 正常参与排除判定；
+   *   unavailable ⇒ 本宿主没接 dataDir（没装配台账读法，视同 missing）。
+   */
+  readonly mergeLedgerState: DeliveryMergeLedgerView['state'] | 'unavailable';
+  readonly mergeLedgerReason?: string;
+  /**
    * 废弃账本读得动与否（@since mission_1797525504779_18）：degraded ⇒ 判定按分支实况走
    *   （不读排除事实），如实报降级原因；ok / missing ⇒ 正常参与排除判定。
    */
@@ -756,6 +778,30 @@ const UNMERGED_DELIVERY_NOT_AVAILABLE_REASON =
 
 /** discard 账本读不动时的如实说法（degraded = 文件坏了；接了 dataDir 却读不动要说出来）。 */
 const DISCARD_LEDGER_DEGRADED_REASON = '交付废弃账本文件损坏，废弃排除判定降级：照旧按分支实况报';
+
+/**
+ * 合并台账读不动时的如实说法（degraded = 文件坏了 / 整档没有一行有效；接了 dataDir 却读不动要说出来）。
+ * 降级 ⇒ 合并排除判定整体缺席：cherry-pick 并回的交付按血统判「未并回」照列（判不了 ≠ 判没了）。
+ */
+const MERGE_LEDGER_DEGRADED_REASON = '交付合并台账读不动，合并排除判定降级：照旧按分支实况报';
+
+/**
+ * 未并回一路的合并台账读法（@since mission_1797805713196_13）—— 复用 `readDeliveryMergeLedger`
+ *   这一份解析（与 readUnmergedDeliveryDiscards 同款纪律）：ok / missing 都拿真账目；
+ *   没接 dataDir ⇒ 视同 missing（这个宿主本来就没装配台账写侧 = 没并过账）；
+ *   degraded ⇒ 空集降级 + 降级原因如实带出（调用方决定怎么报，不吞错）。
+ */
+async function readUnmergedDeliveryMergeLedger(host: NeedsYouReadHost): Promise<DeliveryMergeLedgerView & {
+  readonly reason?: string;
+}> {
+  if (!host.dataDir) {
+    return { state: 'missing', records: new Map(), ignoredLines: 0 };
+  }
+  const view = await readDeliveryMergeLedger(host.dataDir);
+  return view.state === 'degraded'
+    ? { ...view, reason: MERGE_LEDGER_DEGRADED_REASON }
+    : view;
+}
 
 /**
  * 翻一页页 done 信封拼出有界窗口（与 readOutOfBoundsWindow 同款纪律：分页 + 上限 + 提前停）。
@@ -817,6 +863,8 @@ async function unmergedDeliveryScan(host: NeedsYouReadHost, instanceId: string):
       deliveries: [],
       scanned: 0,
       unknown: 0,
+      mergedExcluded: 0,
+      mergeLedgerState: 'unavailable',
       discardedExcluded: 0,
       discardLedgerState: 'unavailable',
     };
@@ -831,6 +879,8 @@ async function unmergedDeliveryScan(host: NeedsYouReadHost, instanceId: string):
       deliveries: [],
       scanned: 0,
       unknown: 0,
+      mergedExcluded: 0,
+      mergeLedgerState: 'unavailable',
       discardedExcluded: 0,
       discardLedgerState: 'unavailable',
     };
@@ -839,10 +889,14 @@ async function unmergedDeliveryScan(host: NeedsYouReadHost, instanceId: string):
   //   degraded ⇒ 空集降级、照旧按分支实况报（判不了 ≠ 判没了，降级原因如实带出）；
   //   没接 dataDir ⇒ 视同 missing（这个宿主本来就没装配 discard 面 = 没废弃过）。
   const discards = await readUnmergedDeliveryDiscards(host);
+  // 合并台账 = 第二类排除事实（@since mission_1797805713196_13）：读得动才参与判定；
+  //   degraded ⇒ 空集降级、照旧按分支实况报（判不了 ≠ 判没了，降级原因如实带出）。
+  const mergeLedger = await readUnmergedDeliveryMergeLedger(host);
   const probe = host.deliveryLineage;
   const deliveries: NeedsYouUnmergedDeliveryInput[] = [];
   let unknown = 0;
   let discardedExcluded = 0;
+  let mergedExcluded = 0;
   for (const result of windowResults) {
     // 信封上的 instanceId 缺省归默认沙盒（COALESCE 口径）；别的副本的交付不进本实例的收件箱。
     if (!inInstanceScope(result, instanceId)) continue;
@@ -852,14 +906,36 @@ async function unmergedDeliveryScan(host: NeedsYouReadHost, instanceId: string):
       continue;
     }
     const judged = judgeDeliveryEnvelope(result, probe);
-    if (judged.verdict === 'unmerged') deliveries.push(judged.entry);
-    if (judged.verdict === 'unknown') unknown += 1;
+    if (judged.verdict !== 'unmerged') {
+      if (judged.verdict === 'unknown') unknown += 1;
+      continue;
+    }
+    // 台账排除（第二类事实，在血统判定之后）：探针判「未并回」但台账记了「已并回」的，
+    //   拿台账 mergeCommit 过同一道资格门（非空、≠ 基线）再问同一探针 —— mergeCommit 在
+    //   当前基线血统上 ⇒ 这份交付真落了基线（cherry-pick 并回的 head 不在血统上也会被认出）；
+    //   mergeCommit 判不了（null / 抛错 / 不合格）⇒ 不排除，照列（不假绿）。
+    const mergeRecord = mergeLedger.records.get(result.taskId);
+    if (mergeRecord) {
+      const mergeSubject: DeliveryLineageSubject = {
+        status: 'completed',
+        headCommit: mergeRecord.mergeCommit,
+        baseCommit: result.workspace?.baseCommit ?? null,
+      };
+      if (hasDeliveryLineageSubject(mergeSubject) && probeDeliveryLineage(mergeSubject, probe) === 'merged') {
+        mergedExcluded += 1;
+        continue;
+      }
+    }
+    deliveries.push(judged.entry);
   }
   return {
     status: 'available',
     deliveries,
     scanned: windowResults.length,
     unknown,
+    mergedExcluded,
+    mergeLedgerState: mergeLedger.state,
+    ...(mergeLedger.reason ? { mergeLedgerReason: mergeLedger.reason } : {}),
     discardedExcluded,
     discardLedgerState: discards.state,
     ...(discards.reason ? { discardLedgerReason: discards.reason } : {}),
@@ -981,7 +1057,12 @@ async function needsYouSection(context: {
                 status: 'available' as const,
                 reason: unmerged.discardLedgerReason,
               }
-            : { status: 'available' as const }
+            : unmerged.mergeLedgerState === 'degraded'
+              ? {
+                  status: 'available' as const,
+                  reason: unmerged.mergeLedgerReason,
+                }
+              : { status: 'available' as const }
         : { status: unmerged.status, reason: unmerged.reason ?? TASK_RESULTS_NOT_AVAILABLE_REASON },
     },
   };
@@ -1008,6 +1089,7 @@ export const copilotStatusTool: ToolSpec = {
     'needs_you 的时间口径：since 只取实体上已有的时间戳，没有就 ageUnknown=true、不编造（待批准任务没有「进入待批准」的时间戳，一律 ageUnknown）。',
     'needs_you.sources 逐路如实报数据源在不在：not_available / unavailable 的那一路不计入 items，它在 counts 里是 0 不表示没有；Atlas 段一路恒为 not_available；task_results 一路（未并回交付）在探针判不了若干条时如实报 unavailable，判不了的条数不冒充结论。告警类（命令被拒、driver_not_active、熔断 open）不是待办、不进这一段。',
     'needs_you 未并回一路的废弃口径（@since mission_1797525504779_18）：已废弃交付（task_id 在 discard 账本里，无论 reason）⇒ 判「已废弃」，从第七类 unmerged_delivery 排除，counts 只数未废弃条目；账本读不到（损坏 / 没落盘目录）⇒ 按分支实况照报（task_results 源 available 但 reason 里如实说降级），判不了 ≠ 判没了。',
+    'needs_you 未并回一路的合并台账口径（@since mission_1797805713196_13）：交付已在 stratix_delivery_merge 合并台账里（outcome=merged / already_merged）且台账并回提交经同一探针判「在当前基线血统上」⇒ 判「已并回」，从第七类 unmerged_delivery 排除 —— cherry-pick 并回的交付信封 head 恒不在血统上，只认台账才不误报；台账没记录、或台账提交判不了 / 不在血统上 ⇒ 照列（不假绿）；台账读不到 ⇒ 按分支实况照报，判不了 ≠ 判没了。',
     '自循环 needs_driver 的那条先用 stratix_driver_claim 认领当前副本；确认本身走 service 的 HTTP 口（MCP 面没有对应工具）。',
     '超时风险由 running task 的 startedAt 与 timeoutMs 现算。越界风险聚合本副本最近 200 条终态任务结果信封：',
     'writeScope 未通过或有 violations，或 g2 存在且未通过，即为命中；按记录时间倒序最多列 20 条，out_of_bounds_total 是窗口内命中总数。',
@@ -1206,18 +1288,22 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
   readonly until?: number;
   /** 已废弃交付的标记（@since task_1797304699299_13）：第一类排除事实 —— 在账本里就排除出清单。 */
   readonly discards: ReadonlyMap<string, DeliveryDiscardRecord>;
+  /** 合并台账里「已并回」的账（@since mission_1797805713196_13）：第二类排除事实。 */
+  readonly mergeLedger: ReadonlyMap<string, DeliveryMergeLedgerEntry>;
 }): Promise<{
   readonly entries: readonly UnmergedDeliveryEntry[];
   readonly scanned: number;
   readonly unmergedTotal: number;
   readonly unknown: number;
   readonly discardedExcluded: number;
+  readonly mergedExcluded: number;
 }> {
   const windowResults = await readCompletedResultsWindow(host, options.instanceId, UNMERGED_DELIVERY_SCAN_LIMIT);
   const probe = host.deliveryLineage!;
   const all: UnmergedDeliveryEntry[] = [];
   let unknown = 0;
   let discardedExcluded = 0;
+  let mergedExcluded = 0;
   for (const result of windowResults) {
     if (!inInstanceScope(result, options.instanceId)) continue;
     // 先问废弃账本再判血统：已废弃的（无论 reason）⇒ 判「已废弃」，排除出清单（第一类事实优先）。
@@ -1229,6 +1315,22 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
     if (judged.verdict !== 'unmerged') {
       if (judged.verdict === 'unknown') unknown += 1;
       continue;
+    }
+    // 合并台账（@since mission_1797805713196_13）：探针判「未并回」但台账记了「已并回」的，
+    //   拿台账 mergeCommit 过同一道资格门（非空、≠ 基线）再问同一探针 —— mergeCommit 在
+    //   当前基线血统上 ⇒ 这份交付真落了基线（cherry-pick 并回的 head 不在血统上也会被认出）；
+    //   mergeCommit 判不了（null / 抛错 / 不合格）⇒ 不排除，照列（不假绿）。
+    const mergeRecord = options.mergeLedger.get(result.taskId);
+    if (mergeRecord) {
+      const mergeSubject: DeliveryLineageSubject = {
+        status: 'completed',
+        headCommit: mergeRecord.mergeCommit,
+        baseCommit: result.workspace?.baseCommit ?? null,
+      };
+      if (hasDeliveryLineageSubject(mergeSubject) && probeDeliveryLineage(mergeSubject, probe) === 'merged') {
+        mergedExcluded += 1;
+        continue;
+      }
     }
     const completedAt = result.timing?.completedAt ?? result.endedAt ?? null;
     if (options.since !== undefined && (completedAt === null || completedAt < options.since)) continue;
@@ -1253,6 +1355,7 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
     unmergedTotal: all.length,
     unknown,
     discardedExcluded,
+    mergedExcluded,
   };
 }
 
@@ -1264,10 +1367,10 @@ export const unmergedDeliveriesTool: ToolSpec = {
   readOnly: true,
   errors: ['invalid_arguments', 'internal_error'],
   description: [
-    '列出已完成但尚未并回当前基线的任务交付（未并回 = 交付提交不是当前基线（origin/master）的祖先，git merge-base --is-ancestor 判定；只读判定，不合并、不推送）。',
+    '列出已完成但尚未并回当前基线的任务交付（未并回 = 交付提交不是当前基线（origin/master）的祖先，git merge-base --is-ancestor 判定；**例外**：stratix_delivery_merge 的合并台账（@since mission_1797805713196_13）记了该任务已并回、且台账里的并回提交自己就在当前基线血统上 ⇒ 判「已并回」不列 —— cherry-pick 并回的交付信封 head 永远不在血统上，只有台账记得它真落了基线；只读判定，不合并、不推送）。',
     '何时用：收尾盘点哪些任务的活儿干完了但分支还悬着没并回（如父会话复核后忘了合并）、或交付前确认当前副本没有悬空交付；何时不用：看单份任务的完整结果信封用 stratix_task_result，看是否已并回之外的收尾状态用 stratix_copilot_status。',
-    '边界：只读；按 instance_id 隔离；每条带任务号 / 标题 / 分支 / 交付时基线与末端提交 / 完成时间与 verdict=unmerged（判据对照的是服务侧当前基线 origin/master；条目里的 base_commit 是这条交付自己的分叉点，仅供定位分支）；已并回的不列，探针判不了（基线或提交不可达、git 不可用、信封没记提交）的也不列、只在 unknown_count 如实报数（不猜结论）；完成时间缺失的条目 age_unknown=true、排序时排最后（不编造时间）；**已被宣告废弃的交付不列**（@since mission_1797525504779_18：discard 账本是第一类排除事实 —— task_id 在 discards 里即判已废弃，无论 reason；本轮排除条数见 discarded_excluded_count，账本状态见 discard_ledger_state）——废弃不再是「照列带状态位」：清单收窄成只剩真正等裁决的悬空交付，废弃的事实留在账本与审计里，不丢。',
-    '上限与分页：单次最多返回 200 条（缺省 50），扫描窗口最多翻 200 条已完成结果；返回带 next_cursor，非空则还有下一页，用返回的 cursor 原样续读；支持 completed_after / completed_before 按完成时间（毫秒时间戳）过滤；判成 unmerged 且未废弃的总数见 unmerged_count（已废弃的从计数范围排除，本轮排除条数见 discarded_excluded_count）。',
+    '边界：只读；按 instance_id 隔离；每条带任务号 / 标题 / 分支 / 交付时基线与末端提交 / 完成时间与 verdict=unmerged（判据对照的是服务侧当前基线 origin/master；条目里的 base_commit 是这条交付自己的分叉点，仅供定位分支）；已并回的不列，探针判不了（基线或提交不可达、git 不可用、信封没记提交）的也不列、只在 unknown_count 如实报数（不猜结论）；完成时间缺失的条目 age_unknown=true、排序时排最后（不编造时间）；**已被宣告废弃的交付不列**（@since mission_1797525504779_18：discard 账本是第一类排除事实 —— task_id 在 discards 里即判已废弃，无论 reason；本轮排除条数见 discarded_excluded_count，账本状态见 discard_ledger_state）；**合并台账记了已并回的也不列**（@since mission_1797805713196_13：delivery-merges-audit 台账是第二类排除事实 —— 台账 outcome=merged/already_merged 且台账并回提交经同一探针判「在当前基线血统上」才排除；台账没记录、或台账提交判不了 / 不在血统上 ⇒ 照列不假绿；本轮排除条数见 merged_excluded_count，台账状态见 merge_ledger_state，读不动时降级照旧按分支实况报）——两类排除事实都只收窄清单：排除的事实留在账本与审计里，不丢。',
+    '上限与分页：单次最多返回 200 条（缺省 50），扫描窗口最多翻 200 条已完成结果；返回带 next_cursor，非空则还有下一页，用返回的 cursor 原样续读；支持 completed_after / completed_before 按完成时间（毫秒时间戳）过滤；判成 unmerged 且未被两类排除事实排除的总数见 unmerged_count（本轮废弃排除条数见 discarded_excluded_count，本轮合并台账排除条数见 merged_excluded_count）。',
     '处置过滤（@since task_1797566363937_40）：可选 excluded_task_ids（字符串数组）—— 调用方已经处置过（已废弃 / 已并回 / 已忽略）的任务号列进来，这些条目**不进清单**（整条移除，不是打状态位），本轮被排除的条数见 excluded_count；不带该键（空数组等同不带）时回执与现状逐字节一致（连 excluded_count 这个键都没有）。why：调用方已处置的条目每轮重新出现在清单里，就是逼它每轮重新 triage 同一批条目。',
   ].join('\n'),
   inputSchema: {
@@ -1342,11 +1445,17 @@ export const unmergedDeliveriesTool: ToolSpec = {
     const discards = host.dataDir
       ? await readDeliveryDiscards(host.dataDir)
       : { state: 'unavailable' as const, records: new Map<string, DeliveryDiscardRecord>() };
+    // 合并台账读口（@since mission_1797805713196_13）：与 discards 同款 fail-open —— 读不到
+    //   按「没并过账」处理，状态如实报出来（degraded / unavailable 不冒充「一笔都没并」）。
+    const mergeLedger = host.dataDir
+      ? await readDeliveryMergeLedger(host.dataDir)
+      : { state: 'unavailable' as const, records: new Map<string, DeliveryMergeLedgerEntry>(), ignoredLines: 0 };
     const collected = await collectUnmergedDeliveries(host, {
       instanceId,
       ...(completedAfter !== undefined ? { since: completedAfter } : {}),
       ...(completedBefore !== undefined ? { until: completedBefore } : {}),
       discards: discards.records,
+      mergeLedger: mergeLedger.records,
     });
     // 处置过滤在分页之前做：被排除的条目不占页位，游标定位的也是「留在清单里的条目」。
     const exclusion = filterByExcludedTaskIds(collected.entries, request.excluded_task_ids);
@@ -1370,6 +1479,11 @@ export const unmergedDeliveriesTool: ToolSpec = {
         : { excluded_count: exclusion.excludedCount }),
       // 本轮被排除的已废弃条数（对账用；账本降级时恒 0 —— 判不了 ≠ 判没了）。
       discarded_excluded_count: collected.discardedExcluded,
+      // 本轮被合并台账排除的条数（@since mission_1797805713196_13，对账用；台账降级时恒 0）。
+      merged_excluded_count: collected.mergedExcluded,
+      // 合并台账状态：ok = 读到了；missing = 还没有台账（没并过账）；degraded = 读不动 / 整档坏；
+      //   unavailable = 本进程没有落盘目录。
+      merge_ledger_state: mergeLedger.state,
       unknown_count: collected.unknown,
       scanned_count: collected.scanned,
       // 废弃账本状态：ok = 读到了；missing = 还没有账本（没废弃过）；degraded = 文件坏了；
