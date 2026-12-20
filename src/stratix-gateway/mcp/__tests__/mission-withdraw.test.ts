@@ -153,6 +153,56 @@ describe('stratix_mission_withdraw（mission_1797317009199_101）：确认撤回
     expect((store.getState().missions ?? []).find((item) => item.id === 'mission_1')?.phase).toBe('confirmed');
   });
 
+  it('task_1797796910300_1：零挂载的 running 可撤回（车道熔断卡 running 的派单困局出口）', async () => {
+    // 缺口：confirm 是 decide+start 合并迁移 —— start 被车道熔断拒后 decide 已生效，
+    // 编组任务停在 running 且名下零挂载。工具只发命令，裁决在引擎判据（零挂载放行）。
+    stopRuntime();
+    store = makeStore([makeMission({ phase: 'running' })]);
+    const runtime = createCoreRuntime({ store });
+    stopRuntime = runtime.start();
+
+    const data = await call(missionWithdrawTool, makeHost(), { mission_id: 'mission_1' });
+    expect(data.previous_phase).toBe('running');
+    expect(data.phase).toBe('pending');
+    expect(data.mounted_tasks).toEqual({ total: 0, active: [] });
+    // 任务真的落 pending（回读核对，与前后的纪律一致）。
+    expect((store.getState().missions ?? []).find((item) => item.id === 'mission_1')?.phase).toBe('pending');
+  });
+
+  it('task_1797796910300_1：running 且有挂载 → illegal_transition（details 报出挂载清单）', async () => {
+    // 已开工的活儿不跟着回退：挂载守门先拦，回执点出还差哪几条。
+    stopRuntime();
+    store = makeStore(
+      [makeMission({ phase: 'running' })],
+      [
+        {
+          id: 'task_busy',
+          characterId: 'ch_kimi',
+          prompt: '在跑的活儿',
+          status: 'running',
+          createdAt: 1000,
+          startedAt: 1000,
+          endedAt: null,
+          output: '',
+          missionId: 'mission_1',
+        },
+      ]
+    );
+    const runtime = createCoreRuntime({ store });
+    stopRuntime = runtime.start();
+
+    await expect(missionWithdrawTool.handler({ mission_id: 'mission_1' }, makeHost())).rejects.toMatchObject({
+      code: 'illegal_transition',
+      details: {
+        mounted_tasks: {
+          total: 1,
+          active: [{ id: 'task_busy', status: 'running' }],
+        },
+      },
+    });
+    expect((store.getState().missions ?? []).find((item) => item.id === 'mission_1')?.phase).toBe('running');
+  });
+
   it('queued / awaiting_approval 挂载同样挡门；已全部终态则放行', async () => {
     // 未结算：queued 挡门。
     stopRuntime();

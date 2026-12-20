@@ -2975,13 +2975,16 @@ export const missionCancelTool: ToolSpec = {
  *   - stratix_mission_cancel = **撤掉**（core 的 mission.remove，只认从未开工的 draft / pending，
  *     撤掉后任务从世界态消失、不留墓碑）；
  *   - stratix_mission_halt = **叫停**（任意非终态 → cancelled，留终态墓碑，不可逆）；
- *   - stratix_mission_withdraw = **撤回确认**（只认 confirmed → pending）—— 它是**可逆的相位回退**：
+ *   - stratix_mission_withdraw = **撤回确认**（confirmed → pending；task_1797796910300_1 起
+ *     放行「running 且零挂载」—— 派单从未落地的编组可退回待确认）—— 它是**可逆的相位回退**：
  *     决定收回去，但任务还在名册里、不进终态，想开工再 stratix_mission_confirm 一次即可。
  *   混进任何一件都会让「撤掉 / 叫停 / 撤回」在模型侧分不清（回执形状也各不相同）。
  *
  * why 零挂载才放行：confirmed 相位上「已确认」只是决定，名下不该有活儿在跑；真有未结算的
  *   挂载任务（running / queued / awaiting_approval 等非终态角色任务）说明活儿已开工 ——
- *   决定可以收回，**活儿不跟着回退**。这道守门在 core 的 manager 里
+ *   决定可以收回，**活儿不跟着回退**。running 相位同理：零挂载 = 派单从未落地（回退不叫停
+ *   任何工作），有挂载 = 活儿在跑（挡门）。这两道裁决在 core 的 manager 与引擎判据
+ *   （missionWithdrawDecision，task_1797796910300_1）里，
  *   （findUnsettledMissionTasks，判据单源 isTerminalTaskStatus），工具不另写一套；
  *   相位合法性（只认 confirmed）在 @stratix/task-engine 的相位机 —— 同样不另写一套。
  *
@@ -3000,7 +3003,7 @@ export const missionWithdrawTool: ToolSpec = {
     '何时不用：还没确认过（draft / pending）—— 没有可撤回的确认（回 illegal_transition）；',
     '名下还有未结算的挂载任务（running / queued 等非终态角色任务）—— 已开工的活儿不跟着回退，core 拒绝并报清单（回 illegal_transition，details.mounted_tasks 列出还差哪几条）；',
     '想让它从名册里消失 —— 用 stratix_mission_cancel（撤掉）；想留痕收尾 —— 用 stratix_mission_halt（叫停）。',
-    '边界：只认 confirmed 相位；回退**可逆** —— 任务不消失、不进终态、不释放单位占用，回到 pending 后用 stratix_mission_confirm 可再次确认；',
+    '边界：只认 confirmed 或「running 且名下零挂载」（零挂载 running = 派单从未落地，可退回待确认；有挂载的 running 已开工，活儿不跟着回退）；回退**可逆** —— 任务不消失、不进终态、不释放单位占用，回到 pending 后用 stratix_mission_confirm 可再次确认；',
     '回执里的 mounted_tasks 是撤回那一刻名下挂载任务的快照（零挂载时全为 0）；',
     '本工具只发 core 的 mission.withdraw-confirm 命令，**不**另写一套相位或守门规则。',
     '错误：mission_not_found（任务不存在）/ mission_terminal（任务已收尾）/',
@@ -3050,7 +3053,7 @@ export const missionWithdrawTool: ToolSpec = {
     // 挂载快照（撤回前取 —— 回执报的是「撤回那一刻」的名下状态，不是撤回之后）。
     const mounted = mountedTaskState(world, missionId);
 
-    // 只发命令：能不能成由 core 裁决（相位机只认 confirmed；名下挂载守门在 manager）。
+    // 只发命令：能不能成由 core 裁决（相位判据只认 confirmed / 零挂载 running；挂载守门在 manager）。
     host.dispatchCommand({ type: 'mission.withdraw-confirm', missionId });
 
     const after = (host.getWorldState().missions ?? []).find((item) => item.id === missionId);
@@ -3059,18 +3062,21 @@ export const missionWithdrawTool: ToolSpec = {
         hint: '查服务端日志确认 core 运行时是否异常',
       });
     }
-    if (after.phase !== 'pending' || before.phase !== 'confirmed') {
+    if (after.phase !== 'pending' || (before.phase !== 'confirmed' && before.phase !== 'running')) {
       // core 静默拒绝了（相位不对 / 名下有未结算挂载）：不假装成功，如实报相位没动。
       // why 连 before 一起核对：输入停在 pending 时 core 拒绝后相位仍是 pending ——
       // 只看「after 是不是 pending」会把这次拒绝误报成撤回成功（回读核对要**比对前后**，
       // 与 stratix_mission_confirm 的「pending → running 才算生效」同一纪律）。
+      // 挂载驱动的拒绝（confirmed / running 上名下还有未结算挂载）单独说清，报清单与指引；
+      // 其余相位不变才是「相位不对」—— 文案与指引按真实死因分流。
+      const mountDriven = after.phase === 'confirmed' || after.phase === 'running';
       throw new McpToolError(
         'illegal_transition',
-        after.phase === 'confirmed'
-          ? `编组任务「${after.title}」没能撤回：core 没有落地这次撤回（仍为 confirmed —— 名下可能还有未结算的挂载任务，先收尾或叫停它们再撤）`
-          : `编组任务「${after.title}」没能撤回：相位是 ${after.phase}，撤回只认 confirmed`,
+        mountDriven
+          ? `编组任务「${after.title}」没能撤回：core 没有落地这次撤回（仍为 ${after.phase} —— 名下还有未结算的挂载任务，先收尾或叫停它们再撤）`
+          : `编组任务「${after.title}」没能撤回：相位是 ${after.phase}，撤回只认 confirmed（或零挂载的 running）`,
         {
-          hint: after.phase === 'confirmed'
+          hint: mountDriven
             ? '先用 stratix_task_list 或 stratix_mission_status 看名下挂载任务，收尾或逐条叫停后再撤'
             : '先查 stratix_mission_status 看当前相位',
           details: {
@@ -3095,8 +3101,10 @@ export const missionWithdrawTool: ToolSpec = {
           active: mounted.active.map((item) => ({ id: item.id, status: item.status })),
         },
         note: mounted.active.length > 0
-          ? `确认已撤回（confirmed → pending）；名下还有 ${mounted.active.length} 条挂载任务没撤成（${describeActiveMountedTasks(mounted.active)}）—— 已开工的活儿不跟着回退。`
-          : '确认已撤回（confirmed → pending）；名下挂载任务已全部收尾，可用 stratix_mission_confirm 再次确认。',
+          ? `确认已撤回（${before.phase} → pending）；名下还有 ${mounted.active.length} 条挂载任务没撤成（${describeActiveMountedTasks(mounted.active)}）—— 已开工的活儿不跟着回退。`
+          : before.phase === 'running'
+            ? '确认已撤回（running → pending）：派单从未落地（名下零挂载），可用 stratix_mission_confirm 重新确认派单。'
+            : '确认已撤回（confirmed → pending）；名下挂载任务已全部收尾，可用 stratix_mission_confirm 再次确认。',
         poll: {
           tool: 'stratix_mission_status',
           args: { mission_id: after.id },

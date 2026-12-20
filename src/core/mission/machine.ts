@@ -145,6 +145,8 @@ export {
   missionDeferNote,
   missionDeferralDecision,
   missionKeptRunningNote,
+  // @since task_1797796910300_1：确认撤回的判据单源（manager 只喂挂载计数，不另写相位规则）。
+  missionWithdrawDecision,
 } from '@stratix/task-engine';
 export type {
   MissionAction,

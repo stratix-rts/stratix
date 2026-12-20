@@ -137,6 +137,8 @@ import {
   applyMissionDeferral,
   missionDeferNote,
   missionKeptRunningNote,
+  // @since task_1797796910300_1：撤回判据单源（相位合法性一份出处，manager 只喂挂载计数）。
+  missionWithdrawDecision,
   type MissionAction,
   type MissionDecompositionIssue,
   type MissionDecompositionSpec,
@@ -351,10 +353,13 @@ export interface MissionManager {
    * 确认撤回（@since mission_1797317009199_101）：confirmed → pending 的受控回退 ——
    *   收回「已确认、还没开工」的决定，任务回到待确认（可再次 confirm）。
    *
-   * 两道守门（工具不另写一套）：
-   *   - 相位合法性：@stratix/task-engine 的相位机只认 confirmed（其余相位回 illegal-transition）；
-   *   - 挂载守门：名下有未结算的挂载角色任务（running / queued / awaiting_approval 等非终态）
-   *     时拒绝（withdraw-mount-not-settled）—— 决定可以收回，已开工的活儿不跟着回退。
+   * 相位合法性（@since task_1797796910300_1，判据单源 missionWithdrawDecision）：
+   *   confirmed 一律可撤；running 且**零挂载**可撤 —— confirm 是 decide+start 合并迁移，
+   *   start 被车道熔断拒后 decide 已生效，编组任务停在 running 且名下零挂载，旧口径
+   *   「撤回只认 confirmed」让这单既派不出（零挂载没有可重派的对象）又撤不回，白占在制名额；
+   *   其余相位回 illegal-transition。挂载守门：名下有未结算的挂载角色任务
+   *   （running / queued / awaiting_approval 等非终态）时拒绝（withdraw-mount-not-settled）——
+   *   决定可以收回，已开工的活儿不跟着回退。
    *
    * why 与 cancelMission / removeMission 分开：cancel 是叫停（→ cancelled 留墓碑，不可逆）、
    *   remove 是撤掉（从世界态消失），本动作是**可逆**回退 —— 任务不消失、不进终态、
@@ -728,20 +733,16 @@ class Manager implements MissionManager {
    */
   withdrawMissionConfirmation(missionId: string): MissionView | null {
     const current = this.store.getState().missions.find((item) => item.id === missionId);
-    if (!current || current.phase !== 'confirmed') {
+    if (!current) {
       // 与 removeMission 同一纪律：不存在的不打扰（调用方自己查），在办的把话说清。
-      this.reportRejection(
-        'mission.withdraw-confirm',
-        current ? 'illegal-transition' : 'not-found',
-        missionId
-      );
-      if (current) {
-        this.notify('warn', `任务「${current.title}」不在已确认相位（当前 ${current.phase}），没有可撤回的确认`);
-      }
+      this.reportRejection('mission.withdraw-confirm', 'not-found', missionId);
       return null;
     }
     const tasks = this.store.getState().tasks ?? [];
     const unsettled = findUnsettledMissionTasks(tasks, missionId);
+    // 三道闸同闸判定，哪道先拦拒绝码就说是哪道（判据单源 missionWithdrawDecision 喂挂载计数）：
+    //   ① 不存在 → not-found；② 挂载未结清 → withdraw-mount-not-settled（已开工的活儿不跟着回退，
+    //   confirmed / running 一视同仁）；③ 相位不对（零挂载仍被判据拒）→ illegal-transition。
     if (unsettled.length > 0) {
       // 拒绝并报清单：决定可以收回，但名下还有活儿没收尾 —— 一条通知列全，不留半句。
       const summary = unsettled
@@ -757,17 +758,27 @@ class Manager implements MissionManager {
       this.reportRejection('mission.withdraw-confirm', 'withdraw-mount-not-settled', missionId);
       return null;
     }
+    // 相位闸（走到这里挂载必为零）：判据一份出处（引擎 missionWithdrawDecision）——
+    // confirmed 放行、零挂载 running 放行、其余相位挡门；manager 不另写一套相位规则。
+    // 显式喂事实（缺省按未结算 fail-closed）：放行 running 回退必须有意核过账。
+    if (missionWithdrawDecision({ phase: current.phase, mountedTaskCount: unsettled.length }) !== 'yes') {
+      this.notify('warn', `任务「${current.title}」不在已确认相位（当前 ${current.phase}），没有可撤回的确认`);
+      this.reportRejection('mission.withdraw-confirm', 'illegal-transition', missionId);
+      return null;
+    }
     const mission = this.finish(
-      this.commit(missionId, [{ type: 'withdraw-confirm' }]),
+      // 把刚核过的挂载账喂进相位机（判据单源 missionWithdrawDecision）：零挂载 running 放行
+      // 靠这条事实 —— commit 时不喂，相位机按 fail-closed 拒（缺事实 = 账未结清）。
+      this.commit(missionId, [{ type: 'withdraw-confirm', mountedTaskCount: unsettled.length }]),
       undefined,
       'mission.withdraw-confirm',
       missionId
     );
-    if (mission) {
-      // 非终态可记账：留一条检查点痕迹（checkpointMission 静默记账，不发 Notice）。
-      this.checkpointMission(missionId, '已撤回确认（confirmed → pending，可再次确认）');
-    }
-    return mission;
+    // 非终态可记账：留一条检查点痕迹（checkpointMission 静默记账，不发 Notice）。
+    // 回执取**记账后**的视图（检查点是 append-only，只存在于这次写入之后 ——
+    // commit 快照里还没有它）；万一没记上（概率极低的写入竞态），退回 commit 快照不空手。
+    const checkpointed = this.checkpointMission(missionId, '已撤回确认（confirmed → pending，可再次确认）');
+    return checkpointed ?? mission;
   }
 
   /**
