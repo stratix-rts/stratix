@@ -1,0 +1,131 @@
+{
+  "jsonrpc": "2.0",
+  "id": 6,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"ok\":true,\"data\":{\"agents\":[{\"kind\":\"claude-code\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"2.1.353\"},{\"kind\":\"codex\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"0.179.0\"},{\"kind\":\"kimi\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\",\"version\":\"2.8.1\"},{\"kind\":\"opencode\",\"tier\":\"T1\",\"installed\":true,\"status\":\"installed\"}],\"characters\":[{\"id\":\"character_1797786761281_1\",\"name\":\"老王\",\"agent_kind\":\"claude-code\",\"level\":1,\"online\":true,\"unit_id\":\"unit_character_1797786761281_1\",\"channel_label_consistency\":{\"status\":\"undeclared\",\"runtime_agent_kind\":\"claude-code\"}},{\"id\":\"character_1797786761308_2\",\"name\":\"把登录页重做一遍编排者\",\"agent_kind\":\"claude-code\",\"level\":1,\"online\":true,\"unit_id\":\"unit_character_1797786761308_2\",\"channel_label_consistency\":{\"status\":\"undeclared\",\"runtime_agent_kind\":\"claude-code\"}},{\"id\":\"character_1797786761314_3\",\"name\":\"把登录页重做一遍工人\",\"agent_kind\":\"claude-code\",\"level\":1,\"online\":true,\"unit_id\":\"unit_character_1797786761314_3\",\"channel_label_consistency\":{\"status\":\"undeclared\",\"runtime_agent_kind\":\"claude-code\"}},{\"id\":\"character_1797786761317_4\",\"name\":\"把登录页重做一遍复核者\",\"agent_kind\":\"claude-code\",\"level\":1,\"online\":true,\"unit_id\":\"unit_character_1797786761317_4\",\"channel_label_consistency\":{\"status\":\"undeclared\",\"runtime_agent_kind\":\"claude-code\"}}],\"units\":[{\"id\":\"unit_character_1797786761281_1\",\"name\":\"老王\",\"character_id\":\"character_1797786761281_1\",\"status\":\"idle\",\"online\":true},{\"id\":\"unit_character_1797786761308_2\",\"name\":\"把登录页重做一遍编排者\",\"character_id\":\"character_1797786761308_2\",\"status\":\"idle\",\"online\":true},{\"id\":\"unit_character_1797786761314_3\",\"name\":\"把登录页重做一遍工人\",\"character_id\":\"character_1797786761314_3\",\"status\":\"idle\",\"online\":true},{\"id\":\"unit_character_1797786761317_4\",\"name\":\"把登录页重做一遍复核者\",\"character_id\":\"character_1797786761317_4\",\"status\":\"idle\",\"online\":true}],\"totals\":{\"agents\":4,\"characters\":4,\"units\":4}}}"
+      }
+    ],
+    "structuredContent": {
+      "ok": true,
+      "data": {
+        "agents": [
+          {
+            "kind": "claude-code",
+            "tier": "T1",
+            "installed": true,
+            "status": "installed",
+            "version": "2.1.353"
+          },
+          {
+            "kind": "codex",
+            "tier": "T1",
+            "installed": true,
+            "status": "installed",
+            "version": "0.179.0"
+          },
+          {
+            "kind": "kimi",
+            "tier": "T1",
+            "installed": true,
+            "status": "installed",
+            "version": "2.8.1"
+          },
+          {
+            "kind": "opencode",
+            "tier": "T1",
+            "installed": true,
+            "status": "installed"
+          }
+        ],
+        "characters": [
+          {
+            "id": "character_1797786761281_1",
+            "name": "老王",
+            "agent_kind": "claude-code",
+            "level": 1,
+            "online": true,
+            "unit_id": "unit_character_1797786761281_1",
+            "channel_label_consistency": {
+              "status": "undeclared",
+              "runtime_agent_kind": "claude-code"
+            }
+          },
+          {
+            "id": "character_1797786761308_2",
+            "name": "把登录页重做一遍编排者",
+            "agent_kind": "claude-code",
+            "level": 1,
+            "online": true,
+            "unit_id": "unit_character_1797786761308_2",
+            "channel_label_consistency": {
+              "status": "undeclared",
+              "runtime_agent_kind": "claude-code"
+            }
+          },
+          {
+            "id": "character_1797786761314_3",
+            "name": "把登录页重做一遍工人",
+            "agent_kind": "claude-code",
+            "level": 1,
+            "online": true,
+            "unit_id": "unit_character_1797786761314_3",
+            "channel_label_consistency": {
+              "status": "undeclared",
+              "runtime_agent_kind": "claude-code"
+            }
+          },
+          {
+            "id": "character_1797786761317_4",
+            "name": "把登录页重做一遍复核者",
+            "agent_kind": "claude-code",
+            "level": 1,
+            "online": true,
+            "unit_id": "unit_character_1797786761317_4",
+            "channel_label_consistency": {
+              "status": "undeclared",
+              "runtime_agent_kind": "claude-code"
+            }
+          }
+        ],
+        "units": [
+          {
+            "id": "unit_character_1797786761281_1",
+            "name": "老王",
+            "character_id": "character_1797786761281_1",
+            "status": "idle",
+            "online": true
+          },
+          {
+            "id": "unit_character_1797786761308_2",
+            "name": "把登录页重做一遍编排者",
+            "character_id": "character_1797786761308_2",
+            "status": "idle",
+            "online": true
+          },
+          {
+            "id": "unit_character_1797786761314_3",
+            "name": "把登录页重做一遍工人",
+            "character_id": "character_1797786761314_3",
+            "status": "idle",
+            "online": true
+          },
+          {
+            "id": "unit_character_1797786761317_4",
+            "name": "把登录页重做一遍复核者",
+            "character_id": "character_1797786761317_4",
+            "status": "idle",
+            "online": true
+          }
+        ],
+        "totals": {
+          "agents": 4,
+          "characters": 4,
+          "units": 4
+        }
+      }
+    }
+  }
+}
