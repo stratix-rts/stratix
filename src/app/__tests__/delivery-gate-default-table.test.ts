@@ -266,7 +266,10 @@ describeIfSandbox('R3-04：门禁命令进沙箱（缺省执行口，真 bwrap�
       // `bash -lc` 登录 shell 的 profile 脚本与 bash 自身注入的固定几个（PWD / SHLVL / _ 与
       // 本机 /etc/profile 的 OMARCHY_PATH 等）——它们来自机器全局配置、不是网关环境；spawn
       // 边界的「env 恰好 = 白名单 + SAC_*」精确断言在 delivery-gate-sandbox.test.ts。
-      const allowed = new Set<string>([...GATE_ENV_WHITELIST, 'SAC_TASK_ID']);
+      // STRATIX_WORLD_PATH 在场是合法的：门禁 env 自持（world 路径命中时注入，见 delivery-gate-service）。
+      //   本例的仓根候选是临时目录、宿主 env 又未必带 ⇒ 通常不在场；放进 allowed 是为了
+      //   在**导出了该变量的机器**上也不假红（不许拿宿主 env 的有无当断言口径）。
+      const allowed = new Set<string>([...GATE_ENV_WHITELIST, 'SAC_TASK_ID', 'STRATIX_WORLD_PATH']);
       const shellInjected = new Set<string>([
         'PWD',
         'SHLVL',
