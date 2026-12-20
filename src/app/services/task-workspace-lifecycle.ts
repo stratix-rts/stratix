@@ -64,6 +64,11 @@ export interface TaskWorkspaceLease {
   readonly branch: string;
   readonly baseCommit: string;
   readonly nodeModulesDependencyNotice?: string;
+  /**
+   * 引擎 dist 相对本工区源码滞后（或无法核实）的只读告警（@since task_1797792191637_7）。
+   * 仅在 node_modules 为软链形态时核对；不改链、不阻断 prepare。
+   */
+  readonly nodeModulesStalenessNotice?: string;
   /** 首轮、审批续段与 G2 共用的任务专属进程环境。 */
   readonly executionEnvironment: TaskExecutionEnvironment;
   /** 幂等：首轮/审批续段共享同一租约，终态只提交、保存、回收一次。 */
