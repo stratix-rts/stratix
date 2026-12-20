@@ -8,6 +8,7 @@
  *
  *   行号口径：**新文件侧**行号（1 基、闭区间）。删除行不计入（不对应新文件的任何一行）。
  */
+// @deprecated 2026-12-20 —— agent-platform 编排域已退役（裁决在 core service）。下线文档：docs/deprecations/agent-platform-langchain.md。禁止新增引用；删除按该文档清单执行。
 
 import { findingRange, normalizePath } from './fingerprint';
 import type { DiffHunk, ReviewFinding } from './types';

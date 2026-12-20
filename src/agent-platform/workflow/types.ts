@@ -1,3 +1,4 @@
+// @deprecated 2026-12-20 —— agent-platform 编排域已退役（裁决在 core service）。下线文档：docs/deprecations/agent-platform-langchain.md。禁止新增引用；删除按该文档清单执行。
 
 export type WorkflowStepType = 'agent' | 'llm' | 'tool' | 'condition' | 'router' | 'human' | 'parallel' | 'delay' | 'loop';
 export type WorkflowStatus = 'idle' | 'running' | 'paused' | 'completed' | 'error' | 'stopped';

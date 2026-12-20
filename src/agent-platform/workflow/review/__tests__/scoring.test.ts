@@ -4,6 +4,7 @@
  *   口径：`docs/REVIEW-PIPELINE.md` §5「事故即评测样本」——
  *   审查规则每次改动都要重打分，门槛写死在测试里（准确率 / 噪音率 / 漏报率 + 既有问题不泄漏）。
  */
+// @deprecated 2026-12-20 —— agent-platform 编排域已退役（裁决在 core service）。下线文档：docs/deprecations/agent-platform-langchain.md。禁止新增引用；删除按该文档清单执行。
 
 import { REVIEW_TRIAGE_SAMPLES, scoreRules } from '../index';
 

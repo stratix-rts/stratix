@@ -11,6 +11,7 @@
  *   样本里的文件路径是**专用夹具路径**（`src/sample/**`），不对应仓内任何真实源码 ——
  *   免得把评测结论误读成对真实模块的判断。
  */
+// @deprecated 2026-12-20 —— agent-platform 编排域已退役（裁决在 core service）。下线文档：docs/deprecations/agent-platform-langchain.md。禁止新增引用；删除按该文档清单执行。
 
 import { fingerprintOf } from './fingerprint';
 import type { SampleVerdict, TriageSample } from './scoring';

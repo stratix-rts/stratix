@@ -8,6 +8,7 @@
  *
  *   投票口径：一张票 = **一个不同的 reviewer**。同一 reviewer 重复报同一条不重复计票。
  */
+// @deprecated 2026-12-20 —— agent-platform 编排域已退役（裁决在 core service）。下线文档：docs/deprecations/agent-platform-langchain.md。禁止新增引用；删除按该文档清单执行。
 
 import type { ReviewFinding, TriageFinding } from './types';
 

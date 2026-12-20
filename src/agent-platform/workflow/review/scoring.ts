@@ -12,6 +12,7 @@
  *   计数单位是**归并后的结论组**（不是原始发现条数）——
  *   一次「同类一次修」只算一条，否则同一处缺陷被 5 路 reviewer 命中会把指标灌水。
  */
+// @deprecated 2026-12-20 —— agent-platform 编排域已退役（裁决在 core service）。下线文档：docs/deprecations/agent-platform-langchain.md。禁止新增引用；删除按该文档清单执行。
 
 import { fingerprintOf } from './fingerprint';
 import { triageFindings } from './triage';
