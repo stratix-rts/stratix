@@ -221,8 +221,9 @@ describe('熔断快速失败：会话里**不记**「执行开始」', () => {
     await tick();
     expect(harness.statusOf(second.id)?.status).toBe('failed');
 
-    // 真实 transport 只被第一条拉起过（快速失败**不**碰真实 transport）。
-    expect(harness.spawns).toBe(1);
+    // 真实 transport 只被第一条任务拉起过（快速失败**不**碰真实 transport）；
+    // 多出的那一路是心跳探针（被拒任务把下一次心跳提前到此刻，属证据采集）。
+    expect(harness.spawns).toBe(2);
 
     const labels = harness.sessionEvents
       .filter((event) => event.type === 'step')

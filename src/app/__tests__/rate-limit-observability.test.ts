@@ -17,9 +17,11 @@ import { createTaskManager } from '../../core/task';
 import type { CharacterTask, CharacterView, DetectedAgent } from '../../core/types';
 import type { AgentKind } from '../../core/types';
 import type { TransportEvent } from '../services/cli-transport/transport';
+import type { SpawnOptions } from '../services/cli-transport/transport';
 import {
   createRateLimitBreaker,
   createTaskService,
+  RATE_LIMIT_HEARTBEAT_PROMPT,
   type RateLimitBreakerOptions,
   type TaskTransportFactory,
 } from '../services/task-service';
@@ -68,6 +70,8 @@ interface ServiceHarness {
   readonly service: ReturnType<typeof createTaskService>;
   readonly lines: string[];
   readonly spawnCalls: number;
+  /** 心跳探针的 spawn 次数（提前探 probe，mission_1797720454678_8）——与正式任务分开数。 */
+  readonly heartbeatProbeCalls: number;
   assign(prompt: string): CharacterTask;
 }
 
@@ -97,10 +101,16 @@ function makeServiceHarness(options: {
   });
   const lines: string[] = [];
   let spawnCalls = 0;
+  let heartbeatProbeCalls = 0;
   const factory: TaskTransportFactory = (_kind: AgentKind) => ({
-    spawn: (): AsyncIterable<TransportEvent> => ({
+    spawn: (prompt: string, _options?: SpawnOptions): AsyncIterable<TransportEvent> => ({
       async *[Symbol.asyncIterator](): AsyncIterator<TransportEvent> {
-        spawnCalls += 1;
+        // 心跳探针与正式任务走同一个 transport 口，按口令区分（persist 测试同款）。
+        if (prompt === RATE_LIMIT_HEARTBEAT_PROMPT) {
+          heartbeatProbeCalls += 1;
+        } else {
+          spawnCalls += 1;
+        }
         yield QUOTA_EXHAUSTED_EVENT;
       },
     }),
@@ -124,6 +134,9 @@ function makeServiceHarness(options: {
     lines,
     get spawnCalls(): number {
       return spawnCalls;
+    },
+    get heartbeatProbeCalls(): number {
+      return heartbeatProbeCalls;
     },
     assign: (prompt: string): CharacterTask => {
       const task = manager.assignTask({ characterId: character.id, prompt });
@@ -215,11 +228,17 @@ describe('限流熔断：观测日志（task_264）', () => {
     harness.assign('跑一个');
     await tick();
     expect(harness.spawnCalls).toBe(1);
+    expect(harness.heartbeatProbeCalls).toBe(0); // 结算只排期，不立刻探。
 
     // ② 第二条：冷却期内 ⇒ 快速失败（**不创建 CLI 进程**）。
+    // 派单被拒 ⇒ 有需求⇒提前探（task-service.ts admit 拒绝分支调 requestHeartbeatNow）
+    // ⇒ 探针走 transport 真实 spawn 一次 —— 这是观察态引擎的**合法** spawn（语义变更，
+    // persist 测试 task-service-rate-limit-persist.test.ts 已钉同一语义），不是快速失败漏拦：
+    // 正式任务本身仍被拦下（spawnCalls 不再涨），只是探针多了一次。
     const second = harness.assign('再跑一个');
     await tick();
     expect(harness.spawnCalls).toBe(1);
+    expect(harness.heartbeatProbeCalls).toBe(1); // 恰好一次提前探。
 
     const failLine = harness.lines.find((line) => line.includes('熔断快速失败'));
     expect(failLine).toBeDefined();

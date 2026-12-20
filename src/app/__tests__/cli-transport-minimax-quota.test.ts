@@ -39,6 +39,7 @@ import {
   rateLimitBreakerOptionsFromEnv,
   type RateLimitBreakerOptions,
 } from '../services/task-service';
+import { CHANNEL_HEARTBEAT_BASE_INTERVAL_MS } from '../services/channel-heartbeat';
 
 import { collect, createFakeProcessFactory } from './helpers/fake-process';
 
@@ -221,10 +222,16 @@ describe('限流熔断器：配额分组共用一条通道（task_260）', () =>
     expect(breaker.stateOf('minimax').status).toBe('open');
 
     // claude-code 被拒，且带配额语义（不是普通 429 的分钟级短退避）。
+    // 观察态+心跳引擎（mission_1797763093641_60）的重试口径：被拒时
+    // `retryAfterMs = min(冷却剩余, 下次心跳相位)` —— 「两件能带来新证据的事，谁先到先重试」。
+    // 配额长窗口的冷却点本身不受影响（上面 217-219 行钉的 cooldownUntil 仍是 5h），
+    // 但结算（task-service.ts 配额分支 → ensureHeartbeatScheduled）已把首针探期排在
+    // `at + 15min`（CHANNEL_HEARTBEAT_BASE_INTERVAL_MS）——比 5h 冷却早得多，
+    // 所以重试提示取较早的心跳相位，而不是完整冷却窗。
     const blocked = breaker.admit('claude-code');
     expect(blocked.allowed).toBe(false);
     expect(blocked.rateLimitKind).toBe('quota_exhausted');
-    expect(blocked.retryAfterMs).toBe(RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS);
+    expect(blocked.retryAfterMs).toBe(CHANNEL_HEARTBEAT_BASE_INTERVAL_MS);
     expect(blocked.message).toContain('claude-code / minimax'); // 分组标签
   });
 

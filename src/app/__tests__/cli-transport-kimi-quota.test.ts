@@ -47,7 +47,12 @@ import {
 import { RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS } from '../services/cli-transport/rate-limit-breaker';
 import { createCliTransport } from '../services/cli-transport/runtime';
 import type { SpawnOptions, TransportEvent } from '../services/cli-transport/transport';
-import { createTaskService, type TaskPersistRecord, type TaskTransportFactory } from '../services/task-service';
+import {
+  createTaskService,
+  RATE_LIMIT_HEARTBEAT_PROMPT,
+  type TaskPersistRecord,
+  type TaskTransportFactory,
+} from '../services/task-service';
 
 import { collect, createFakeProcessFactory } from './helpers/fake-process';
 
@@ -751,9 +756,14 @@ describe('task-service：kimi 配额耗尽真的进了熔断器（task_253）', 
     // ② 冷却期内：另一个 kimi 角色的任务 —— **零 spawn** 快速失败。
     const second = harness.assign('再跑一个', kimiSibling.id);
     await tick();
-    expect(harness.calls).toHaveLength(1); // ← 没有第二个 CLI 进程
+    expect(
+      harness.calls.filter((call) => call.prompt === RATE_LIMIT_HEARTBEAT_PROMPT)
+    ).toHaveLength(1); // ← 心跳探针被提前拉起（证据采集）
+    expect(
+      harness.calls.filter((call) => call.prompt !== RATE_LIMIT_HEARTBEAT_PROMPT)
+    ).toHaveLength(1); // ← 没有第二个业务 CLI 进程
     expect(harness.statusOf(second.id)?.status).toBe('failed');
-    expect(harness.statusOf(second.id)?.output).toContain('熔断');
+    expect(harness.statusOf(second.id)?.output).toContain('等待心跳确认');
 
     // ③ 事件层：快速失败那条 error 带 rate_limited 分类。
     const limited = harness.events.filter(
