@@ -34,6 +34,14 @@ import {
   type AdapterStreamingLevel,
 } from './capability';
 import {
+  assertCustomPermissionDeclared,
+  assertCustomSchemaDeclared,
+  assertCustomSessionDeclared,
+  assertCustomStdinDeclared,
+  customCapabilityFacesDeclared,
+  type CustomAgentAdapterSpec,
+} from './custom';
+import {
   CLAUDE_ADAPTER_CAPABILITY,
 } from './claude';
 import {
@@ -132,6 +140,97 @@ export function deriveAdapterCapabilityFacts(adapter: CliAdapter): AdapterCapabi
     steer: typeof steerHook === 'function' ? 'supported' : 'none',
     schemaWired,
   };
+}
+
+/**
+ * 四面声明齐备性（@since task_1797729270906_42 · P1 第 4 条「四面开放」）。
+ * 语义由 custom.ts 的 {@link customCapabilityFacesDeclared} 单一真相实现，此处仅类型投影。
+ */
+export interface CustomCapabilityFacesDeclared {
+  readonly session: boolean;
+  readonly stdin: boolean;
+  readonly schema: boolean;
+  readonly permission: boolean;
+}
+
+/**
+ * 自定义段能力反推：**声明 + 可执行事实** 两条腿，互为印证（纯函数 —— 不 spawn、不 IO）。
+ * why 不进 ADAPTER_CAPABILITY_DECLARATIONS：custom 的 kind 是动态的（`custom:<id>`），
+ *   Record<BuiltinAgentKind, …> 的 key 穷举装不下它（文件头第 3 条：声明只许在 adapter 文件
+ *   写一份 —— 这里只反推，不另立声明表）。
+ *
+ * 两条腿的口径（谁说了算）：
+ *   - 声明腿：四个 {@link assertCustomXxxDeclared} 门禁的齐备性 —— 「注册行说了什么」；
+ *   - 事实腿：{@link deriveAdapterCapabilityFacts} 的可执行探针 —— 「argv 真会是什么」。
+ *     探针 argv 就是**真的执行输入**：session-id-flag ⇒ 探针 sessionId 真进了 argv；
+ *     未声明 ⇒ 探针 sessionId 不进 argv（基线逐字）。schemaWired 的口径与七家同源
+ *     （旗标进 argv ∨ responseSchemaSupport 声明）—— custom 永远是 false（parseLine 本地校验，
+ *     不认旗标），如实反推不粉饰。
+ */
+export function deriveCustomCapabilityFacts(
+  adapter: CliAdapter,
+  spec: CustomAgentAdapterSpec
+): AdapterCapabilityFacts & { readonly facesDeclared: CustomCapabilityFacesDeclared } {
+  return {
+    ...deriveAdapterCapabilityFacts(adapter),
+    facesDeclared: customCapabilityFacesDeclared(spec),
+  };
+}
+
+/**
+ * 自定义段声明 ↔ 代码一致性核对（四面开放版；纯函数 —— 不 spawn、不 IO）。
+ * 与七家的 {@link verifyAdapterCapabilityConsistency} 同族但**不共用循环**
+ *   （那是 Record<BuiltinAgentKind, …> 的静态表；这里是动态 spec）。
+ * 核对项（声明错了 ⇒ problems 非空）：
+ *   - resume：声明 session-id-flag ⇒ 事实必须是；声明 none（未声明 session）⇒ 探针 sessionId
+ *     不许进 argv（基线逐字「buildArgs 忽略 sessionId」的机器化核对）；
+ *   - resumeFlag：声明了 ⇒ 事实旗标逐字一致；未声明 ⇒ 事实必须是 null；
+ *   - schema：本地校验声明（responseSchemaDeclared）⇒ 事实 schemaWired 必须是 false
+ *     （R4 铁律：本地校验 ≠ CLI 旗标能力，custom 永不声明 responseSchemaSupport）；
+ *   - 四面齐备性：声明面数 = 门禁放行面数（门禁是唯一实现，这里只核对一致性出口）。
+ */
+export function verifyCustomCapabilityConsistency(
+  adapter: CliAdapter,
+  spec: CustomAgentAdapterSpec
+): AdapterCapabilityConsistency {
+  const problems: string[] = [];
+  const facts = deriveCustomCapabilityFacts(adapter, spec);
+  const declared = facts.facesDeclared;
+  if (declared.session) {
+    if (facts.resume !== 'session-id-flag') {
+      problems.push(
+        `custom:${spec.id}：session 声明 resume-flag，但探针 sessionId 未进 argv（代码事实 ${facts.resume}）`
+      );
+    }
+    if (spec.session !== undefined && facts.resumeFlag !== spec.session.flag) {
+      problems.push(
+        `custom:${spec.id}：resumeFlag 声明 ${spec.session.flag}，探针实得 ${String(facts.resumeFlag)}`
+      );
+    }
+  } else {
+    if (facts.resume !== 'none' || facts.resumeFlag !== null) {
+      problems.push(
+        `custom:${spec.id}：未声明 session，但探针 sessionId 进了 argv（代码事实 ${facts.resume}）—— 违反基线「buildArgs 忽略 sessionId」`
+      );
+    }
+  }
+  if (declared.schema && facts.schemaWired) {
+    problems.push(
+      `custom:${spec.id}：schema 声明是注册行本地校验，但探针判出 CLI 旗标接线 —— 本地校验与旗标能力不许混用（R4）`
+    );
+  }
+  const gates: Array<[keyof CustomCapabilityFacesDeclared, boolean]> = [
+    ['session', assertCustomSessionDeclared(spec).ok],
+    ['stdin', assertCustomStdinDeclared(spec).ok],
+    ['schema', assertCustomSchemaDeclared(spec).ok],
+    ['permission', assertCustomPermissionDeclared(spec).ok],
+  ];
+  for (const [face, gateOk] of gates) {
+    if (gateOk !== declared[face]) {
+      problems.push(`custom:${spec.id}：${face} 面门禁出口与齐备性投影不一致（门禁 ${String(gateOk)}）`);
+    }
+  }
+  return { ok: problems.length === 0, problems };
 }
 
 /**

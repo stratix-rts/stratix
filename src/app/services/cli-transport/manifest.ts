@@ -28,6 +28,12 @@
 import type { BuiltinAgentKind } from '../../../core/types';
 import type { AgentProbeReadback, InstallSourceKind } from '../agent-detector';
 
+import {
+  CUSTOM_PERMISSION_MODES,
+  isCustomPermissionMode,
+  type CustomAgentAdapterSpec,
+  type CustomPermissionMode,
+} from './adapters/custom';
 import { CLI_ADAPTER_FACTORIES, type CliAdapterOptions } from './adapters';
 import type { CliAdapter, CliOutputMode } from './transport';
 
@@ -64,6 +70,91 @@ export interface CapabilityClaim {
 export interface ManifestValueField<T> extends CapabilityClaim {
   /** 事实值；status ≠ verified 时允许为 null（不编值）。 */
   readonly value: T | null;
+}
+
+// ============================================================================
+// 自定义段（custom:<id>）能力投影（@since task_1797729270906_42 · P1 四面开放）
+// ============================================================================
+
+/** 自定义段 capability 投影的五面（四面开放 + 权限记账面）。 */
+export interface CustomManifestCapabilities {
+  /** 面① session：声明 resume-flag ⇒ verified（探针 argv 可实测）；未声明 ⇒ unsupported。 */
+  readonly session: CapabilityClaim;
+  /** 面② stdin：声明 stdinPayload ⇒ verified（runtime 接线 + 真管道证据）；未声明 ⇒ unsupported。 */
+  readonly stdin: CapabilityClaim;
+  /** 面③ schema：声明 responseSchema ⇒ documented（本地校验已接线，非 CLI 旗标能力）；未声明 ⇒ unsupported。 */
+  readonly schema: CapabilityClaim;
+  /** 面④ permission：声明词表内 mode ⇒ documented（记账面，权限执行归 CLI 本体）；未声明 ⇒ unsupported。 */
+  readonly permission: CapabilityClaim;
+}
+
+/**
+ * 把一个自定义注册行投影成**五值证据状态**的 capability 声明组（纯函数 —— 不 IO、不探测）。
+ * why 不进七家的 ADAPTER_MANIFEST_EVIDENCE：custom 的 kind 动态（`custom:<id>`），
+ *   七家表是静态证据表（文件头禁令：认识自定义 agent 就抛 —— 本函数**另起一份**，
+ *   不触碰那张表）。证据状态词表与 {@link CAPABILITY_EVIDENCE_STATUSES} 同一份（单一真相）。
+ *
+ * 状态口径（不冒充、不粉饰 —— 文件头第 2/3 条禁令）：
+ *   - verified 只给「代码行为 + 本任务可重放测试支持」的两面：session（探针 argv 实测）、
+ *     stdin（P1-4 既有真管道接线 + renderCustomRunArgv 移除 prompt 可实测）；
+ *   - schema / permission 是**声明 + 代码自守卫**面（无 CLI 旗标事实）⇒ documented；
+ *   - 未声明面一律 unsupported（明确没有 —— 有明确负向证据：门禁拒 + 探针 sessionId 不进 argv）。
+ */
+export function projectCustomManifestCapabilities(
+  spec: CustomAgentAdapterSpec
+): CustomManifestCapabilities {
+  const testEvidence: readonly string[] = [
+    'src/app/services/cli-transport/adapters/__tests__/custom-p1-four-faces.test.ts',
+  ];
+  const sessionDeclared = spec.session !== undefined;
+  const stdinDeclared = spec.stdinPayload === true;
+  const schemaDeclared = spec.responseSchema !== undefined;
+  const permissionDeclared = spec.permission !== undefined;
+  return {
+    session: sessionDeclared
+      ? {
+          status: 'verified',
+          note: `声明 <${String(spec.session?.flag)}> <sessionId> 成对进 argv（探针 sessionId 实测进 argv；未声明时基线「buildArgs 忽略 sessionId」逐字保持）。`,
+          evidence: testEvidence,
+        }
+      : {
+          status: 'unsupported',
+          note: '未声明 session：buildArgs 忽略 sessionId（自定义段无会话语义）—— 探针 sessionId 不进 argv。',
+        },
+    stdin: stdinDeclared
+      ? {
+          status: 'verified',
+          note: '声明 stdinPayload：prompt 不进 argv，runtime 作为 stdin 载荷交进程工厂（真 stdin 管道，P1-4 已接线并有真 spawn 证据）。',
+          evidence: [
+            'src/app/services/cli-transport/__tests__/custom-p1-4-wiring.test.ts',
+            ...testEvidence,
+          ],
+        }
+      : {
+          status: 'unsupported',
+          note: '未声明 stdinPayload：prompt 走 argv，stdin 保持 ignore（载荷无消费者）。',
+        },
+    schema: schemaDeclared
+      ? {
+          status: 'documented',
+          note: '声明 responseSchema：整段输出先过 adapter 本地 schema 校验（失败 → error 事件）再走既有解析；不是 SpawnOptions.responseSchema 的 CLI 旗标能力（custom 不声明 responseSchemaSupport —— 调用方另传 schema 仍按 capability_unsupported 快速失败）。',
+          evidence: testEvidence,
+        }
+      : {
+          status: 'unsupported',
+          note: '未声明 responseSchema：模板由注册方自定义，仓内不认任何 schema 旗标。',
+        },
+    permission: permissionDeclared && isCustomPermissionMode(spec.permission?.mode)
+      ? {
+          status: 'documented',
+          note: `声明 permission=${String(spec.permission?.mode)}（${CUSTOM_PERMISSION_MODES.join('/')} 词表内）：口径为注册方对 CLI 的承诺，本仓不代注入权限旗标 —— custom 权限面是「如实记账」面，权限执行归 CLI 本体。`,
+          evidence: testEvidence,
+        }
+      : {
+          status: 'unsupported',
+          note: `未声明 permission（词表 ${CUSTOM_PERMISSION_MODES.join('/')}）：自定义段无权限面，本仓不注入权限旗标。`,
+        },
+  };
 }
 
 // ============================================================================

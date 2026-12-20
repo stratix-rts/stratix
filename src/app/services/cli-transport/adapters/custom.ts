@@ -18,6 +18,19 @@
  *    error 事件，用户看到的是一轮失败对话而不是注入事故 —— fail closed）。
  * 4. **无 session 语义**：buildArgs 忽略 spawnOptions.sessionId —— 每轮新会话
  *    （task_055 之前 kimi 的同一口径：没有会话恢复就没有 id 透传）。
+ *    （四面开放 · 面① 更正 @since task_1797729270906_42：这是**默认面**，不是恒定面 ——
+ *    注册行声明 `session: { kind: 'resume-flag', flag }` 且本轮带非空 sessionId 时，
+ *    buildArgs 按 `<flag> <sessionId>` 成对透传（仅显式声明者开放，见下「四面能力门禁」节）；
+ *    未声明时上面这句仍是逐字事实。）
+ *
+ * ============ 四面声明（P1 第 4 条，@since task_1797729270906_42）============
+ * docs/AGENT-COMPAT.md P1 第 4 条：「扩展 custom.ts 的声明式 dialect，但仍不经 shell；
+ *   会话、stdin、schema、权限均按 capability 开放。」四面全部走 **注册行显式声明**
+ *   （未声明 = 旧逐字不变），且每一面都是 **不经 shell** 的接线：
+ *   面① session（`<flag> <sessionId>` 进 argv）/ 面② stdin（prompt 走 stdin 管道）/
+ *   面③ schema（parseLine 本地校验 —— CLI 旗标能力仍不支持）/ 面④ permission（口径如实
+ *   记进 capability，本仓不代注入任何权限旗标）。未声明面在 adapter 侧给出带
+ *   capability_unsupported 标记的结构化拒（见下 customCapabilityUnsupportedError）。
  *
  * 输出解析两种（outputParser）：
  *   - 'plain'：整段 stdout 就是一条回答（outputMode 'text'，parseLine 恒返 [] ——
@@ -47,9 +60,33 @@ import {
   type SpawnOptions,
   type TransportEvent,
 } from '../transport';
-import {
-  type CustomAdapterCapability,
-} from './capability';
+import { type CustomAdapterCapability } from './capability';
+
+// ============================================================================
+// capability_unsupported 标记（四面开放 · 运行时拒的材料）
+// ============================================================================
+
+/**
+ * Adapter 能力拒码（@since task_1797729270906_42 · 四面开放）——
+ *   与 transport.ts 的 `ADAPTER_CAPABILITY_UNSUPPORTED_CODE` 同一个字面量。
+ * why 本地重述一份：本文件不许 import runtime.ts（依赖方向：adapters ← runtime，
+ *   反向 import 必环）；字面量一致性由契约测试双源互证钉死（不各漂各的）。
+ */
+export const CUSTOM_ADAPTER_CAPABILITY_UNSUPPORTED_CODE = 'capability_unsupported' as const;
+
+/**
+ * 结构化能力拒错误（error 事件的材料）：带 {@link CUSTOM_ADAPTER_CAPABILITY_UNSUPPORTED_CODE}
+ *   标记，消息含 `capability_unsupported` 字样与来源面名 —— 运行时拒的可断言形状。
+ * why 造函数而不是裸对象字面量：四面共用同一形状，面名与理由是唯一变量。
+ */
+export function customCapabilityUnsupportedError(face: string, reason: string): TransportEvent {
+  return {
+    type: 'error',
+    code: 'cli_error',
+    adapterCapability: CUSTOM_ADAPTER_CAPABILITY_UNSUPPORTED_CODE,
+    message: `capability_unsupported（自定义注册 ${face} 面未声明）：${reason}`,
+  };
+}
 
 // ============================================================================
 // 渲染（执行 argv + 预览串）
@@ -66,6 +103,33 @@ export interface RenderedCustomRun {
    * 未声明 ⇒ 字段不存在，产物与旧版逐字同形。
    */
   readonly stdinPayload?: string;
+}
+
+// ============================================================================
+// 会话续接（四面开放 · 面①）—— 声明形状 + 渲染（@since task_1797729270906_42）
+// ============================================================================
+
+/** session 续接声明（spec.session）：resume-flag = `<flag> <sessionId>` 成对进 argv。 */
+export interface CustomSessionDeclaration {
+  readonly kind: 'resume-flag';
+  /** 恢复旗标字面量（与 sessionId 相邻成对进 argv；白名单防线与模板同源）。 */
+  readonly flag: string;
+}
+
+/**
+ * 会话透传渲染（纯函数）：声明了 session 且本轮带非空 sessionId ⇒ argv 追加 `<flag> <sessionId>`；
+ *   否则返回原 argv（不复制 —— 未声明路径与旧版逐字同形，连数组身份都保持）。
+ * 安全边界（接文件头）：旗标来自**注册行声明**（与模板同一信任域、同一白名单防线），
+ *   sessionId 来自本仓运行时既有会话链，两者都不经 shell —— 注入面与模板同封。
+ */
+export function renderCustomSessionArgv(
+  spec: CustomAgentAdapterSpec,
+  args: readonly string[],
+  sessionId?: string | null
+): readonly string[] {
+  if (spec.session === undefined) return args;
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return args;
+  return [...args, spec.session.flag, sessionId];
 }
 
 /**
@@ -162,11 +226,139 @@ export interface CustomAgentAdapterSpec {
   readonly stdinPayload?: boolean;
   readonly responseSchema?: Record<string, unknown>;
   readonly watchdogTimeoutMs?: number;
+  /**
+   * 四面开放的两个新声明（@since task_1797729270906_42；**未声明 = 现行为逐字不变**，
+   *   条件展开 —— 未声明时形状里没有这个键，下游零影响）：
+   *   - session：会话续接声明（`<flag> <sessionId>` 成对进 argv；四面 · 面①）；
+   *   - permission：权限面声明（四面 · 面④）。词表 'deny' | 'ask' | 'scoped-allow'
+   *     对齐 docs/AGENT-COMPAT.md §7.3 的 permissionMode；词汇冻结在**本文件** ——
+   *     capability.ts 形状禁扩、core/custom-agent.ts 禁改（本单白名单外），
+   *     先例：minimax 的 MinimaxPermissionPolicy（adapter 文件内自有权限词汇）。
+   */
+  readonly session?: CustomSessionDeclaration;
+  readonly permission?: CustomPermissionDeclaration;
+}
+
+/** 权限面词表（四面 · 面④）：对齐 docs/AGENT-COMPAT.md §7.3 的 permissionMode。 */
+export const CUSTOM_PERMISSION_MODES = ['deny', 'ask', 'scoped-allow'] as const;
+
+export type CustomPermissionMode = (typeof CUSTOM_PERMISSION_MODES)[number];
+
+/** permission 声明形状（spec.permission）。 */
+export interface CustomPermissionDeclaration {
+  readonly mode: CustomPermissionMode;
+  /** 口径说明（人话，进 capability notes；例：「子代理只读」）。 */
+  readonly note?: string;
+}
+
+/** 权限面守卫：词表外的值（含形近词）一律不认 —— 与 minimax 的 assertMinimaxPermission 同式。 */
+export function isCustomPermissionMode(value: unknown): value is CustomPermissionMode {
+  return (CUSTOM_PERMISSION_MODES as readonly unknown[]).includes(value);
 }
 
 /** 看门狗生效口径（clamp 后）：注册行未声明 → 默认 5000。看板 / 报告与未来泵侧接线共用。 */
 export function resolveCustomWatchdogTimeoutMs(spec: CustomAgentAdapterSpec): number {
   return clampCustomWatchdogTimeoutMs(spec.watchdogTimeoutMs);
+}
+
+// ============================================================================
+// 四面能力门禁（纯函数）—— 每面一个：声明了 ⇒ 放行；未声明 ⇒ 返回结构化拒（不抛）
+// ============================================================================
+
+/** 四面门禁的统一出口形状：ok=true 放行；ok=false 带 {@link customCapabilityUnsupportedError} 形状。 */
+export type CustomCapabilityGate =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly error: TransportEvent };
+
+/**
+ * 面① session 门禁（纯函数）：声明了 ⇒ 放行；未声明 ⇒ 结构化拒（带能力标记）。
+ * adapter 侧 session 面门禁的唯一实现 —— 测试直调断言形状，运行时接线点同用一份（单一真相）。
+ * `_sessionId` 留名占位：运行时接线点按「本轮是否带 id」取用；门禁本身只认声明（探针无 id 也拒）。
+ */
+export function assertCustomSessionDeclared(
+  spec: CustomAgentAdapterSpec,
+  _sessionId?: string | null
+): CustomCapabilityGate {
+  if (spec.session !== undefined) return { ok: true };
+  return {
+    ok: false,
+    error: customCapabilityUnsupportedError(
+      'session',
+      '该自定义注册未声明 session 续接（buildArgs 忽略 sessionId —— 自定义段无会话语义）。'
+    ),
+  };
+}
+
+/** 面② stdin 门禁：声明了（stdinPayload: true）⇒ 放行；未声明 ⇒ 结构化拒。 */
+export function assertCustomStdinDeclared(spec: CustomAgentAdapterSpec): CustomCapabilityGate {
+  if (spec.stdinPayload === true) return { ok: true };
+  return {
+    ok: false,
+    error: customCapabilityUnsupportedError(
+      'stdin',
+      '该自定义注册未声明 stdin 载荷（prompt 走 argv —— 不经 stdin 通道）。'
+    ),
+  };
+}
+
+/** 面③ schema 门禁：声明了（responseSchema）⇒ 放行；未声明 ⇒ 结构化拒。 */
+export function assertCustomSchemaDeclared(spec: CustomAgentAdapterSpec): CustomCapabilityGate {
+  if (spec.responseSchema !== undefined) return { ok: true };
+  return {
+    ok: false,
+    error: customCapabilityUnsupportedError(
+      'schema',
+      '该自定义注册未声明 responseSchema（整段输出只走既有解析 —— 不认任何 schema 旗标/校验）。'
+    ),
+  };
+}
+
+/** 面④ permission 门禁：声明了（词表内 mode）⇒ 放行；未声明 / 词表外 ⇒ 结构化拒。 */
+export function assertCustomPermissionDeclared(spec: CustomAgentAdapterSpec): CustomCapabilityGate {
+  if (spec.permission !== undefined && isCustomPermissionMode(spec.permission.mode)) return { ok: true };
+  return {
+    ok: false,
+    error: customCapabilityUnsupportedError(
+      'permission',
+      '该自定义注册未声明 permission（自定义段无权限面 —— 本仓不注入权限旗标）。'
+    ),
+  };
+}
+
+/**
+ * 四面声明是否齐备（capability / manifest 投影的口径源）——
+ *   「四个门禁全 ok」的语义同一份实现（单一真相，投影与注册表反推不重述判定）。
+ */
+export function customCapabilityFacesDeclared(spec: CustomAgentAdapterSpec): {
+  readonly session: boolean;
+  readonly stdin: boolean;
+  readonly schema: boolean;
+  readonly permission: boolean;
+} {
+  return {
+    session: assertCustomSessionDeclared(spec).ok,
+    stdin: assertCustomStdinDeclared(spec).ok,
+    schema: assertCustomSchemaDeclared(spec).ok,
+    permission: assertCustomPermissionDeclared(spec).ok,
+  };
+}
+
+/**
+ * session 面生效旗标：声明了 ⇒ flag；未声明 ⇒ null（不编造默认 —— 无声明就没有恢复语义）。
+ */
+export function resolveCustomSessionFlag(spec: CustomAgentAdapterSpec): string | null {
+  return spec.session !== undefined ? spec.session.flag : null;
+}
+
+/**
+ * session 面 notes 行（capability 投影与注册表反推共用一份 —— 单一真相）：
+ *   未声明 ⇒ 返回旧逐字基线串（一字不改）；声明了 ⇒ 透传口径行。
+ */
+export function customSessionResumeNote(spec: CustomAgentAdapterSpec): string {
+  if (spec.session !== undefined) {
+    return `resume=session-id-flag：声明 <${spec.session.flag}> <sessionId>（本轮带非空 sessionId 时成对追加进 argv；首轮无 id 不加旗标）。`;
+  }
+  return 'resume=none：buildArgs 忽略 sessionId（自定义段无会话语义）。';
 }
 
 /**
@@ -270,7 +462,16 @@ function describeJsonType(value: unknown): string {
 /**
  * 造一个自定义 agent 的 adapter。
  * 契约完全同内置五家（prepare 可选缺省 / parseStderrLine 缺省）：无 prepare（没有端口探测
- * 这类前置步骤）、无 stderr 钩子（没有会话 id 可收割 —— 无 session 语义）。
+ * 这类前置步骤）、无 stderr 钩子（没有会话 id 可收割）。
+ * 四面开放（@since task_1797729270906_42）—— adapter 侧自守卫接线（全部不经 shell）：
+ *   面① session：声明了 ⇒ buildArgs 透传 `<flag> <sessionId>`；未声明 ⇒ 忽略 sessionId（旧逐字）；
+ *   面② stdin：声明了 ⇒ stdinPayloadSource='prompt'（runtime 把 prompt 转 SpawnOptions.stdinPayload
+ *     交进程工厂，renderCustomRunArgv 同步把 prompt 移出 argv）；未声明 ⇒ 键缺席（旧逐字）；
+ *   面③ schema：声明了 ⇒ parseLine 本地校验 + responseSchemaDeclared（**不声明
+ *     responseSchemaSupport** —— R4 铁律：CLI 旗标能力没有旗标事实就不许声明）；
+ *     未声明 ⇒ 走旧解析路径（旧逐字）；
+ *   面④ permission：声明了 ⇒ capability notes 记口径（本仓不代注入权限旗标）；未声明 ⇒ 无权限面。
+ * 未声明 session 的实例带 sessionGate（结构化能力拒材料）；其余面的拒由纯门禁函数承载。
  */
 export function createCustomAdapter(spec: CustomAgentAdapterSpec): CliAdapter {
   const kind: CustomAgentKind = buildCustomAgentKind(spec.id);
@@ -305,6 +506,10 @@ export function createCustomAdapter(spec: CustomAgentAdapterSpec): CliAdapter {
     kind,
     binary: probeRender.binary,
     outputMode: 'text', // 两种解析器都走「整段收下」路径（见文件头输出解析说明）
+    // —— 四面 · 面①（@since task_1797729270906_42）：session **未声明** ⇒ 随实例暴露
+    //   结构化能力拒（{@link assertCustomSessionDeclared} 的返回 —— 运行时拒的材料，
+    //   测试直调同形断言）；**声明了** ⇒ 无门禁键（放行面没有要挂的拒）。
+    ...(spec.session === undefined ? { sessionGate: assertCustomSessionDeclared(spec) } : {}),
     // —— P1-4（@since task_1797539918077_27）：**不声明 responseSchemaSupport** ——
     //   R3 曾在这里挂过一个假的 `{ flag: '--output-schema' }`，但 argv 里并没有那个旗标
     //   （校验是在 parseLine 侧做的**本地**校验）⇒ 声明即代码事实的铁律被破了：
@@ -325,15 +530,19 @@ export function createCustomAdapter(spec: CustomAgentAdapterSpec): CliAdapter {
       ? { watchdogTimeoutMs: resolveCustomWatchdogTimeoutMs(spec) }
       : {}),
     parseLine,
-    buildArgs(prompt: string, _options?: SpawnOptions): readonly string[] {
+    buildArgs(prompt: string, options?: SpawnOptions): readonly string[] {
       // 该 adapter **不映射 model**（见 MODEL_FLAG_KINDS）——
       //   自定义 agent 的命令行由注册方自己的模板决定，本仓不替它猜「模型旗标叫什么」。
       //   绑了模型也不静默吞掉：派单侧（task-service）会记一条「模型绑定未生效」埋点把这件事说出来。
-      // 渲染时重跑（而不是复用工厂期 argv）：prompt 才是本轮的真输入；sessionId 忽略（无 session 语义）。
+      // 渲染时重跑（而不是复用工厂期 argv）：prompt 才是本轮的真输入。
       // stdin 声明 ⇒ prompt 从 argv 移除（进 RenderedCustomRun.stdinPayload）；未声明 ⇒ 与旧版逐字同形。
-      return renderCustomRunArgv(spec.runCmdTemplate, prompt, {
+      // 四面 · 面①（@since task_1797729270906_42）：session **未声明 ⇒ sessionId 照旧忽略**
+      //   （基线逐字：探针 sessionId 不进 argv）；**声明了 ⇒ `<flag> <sessionId>` 成对追加**
+      //   （且仅本轮带非空 sessionId 时 —— 首轮无 id 不加旗标）。sessionGate 与此同一口径。
+      const rendered = renderCustomRunArgv(spec.runCmdTemplate, prompt, {
         stdinPayload: spec.stdinPayload === true,
-      }).args;
+      });
+      return renderCustomSessionArgv(spec, rendered.args, options?.sessionId);
     },
   };
 }
@@ -354,6 +563,12 @@ export function createCustomAdapter(spec: CustomAgentAdapterSpec): CliAdapter {
  *   - resume：buildArgs **忽略** sessionId（文件头第 4 条：无 session 语义）⇒ none；
  *   - cancel：只有本地杀进程树 ⇒ local-kill；
  *   - steer：没有这个钩子 ⇒ none。
+ *
+ * 四面开放（@since task_1797729270906_42）新增两条口径：
+ *   - resume：声明了 session ⇒ session-id-flag（`<flag> <sessionId>` 成对进 argv，探针可实测）；
+ *     未声明 ⇒ none（旧逐字，基线 notes 一字不改）；
+ *   - permission：声明了 ⇒ notes 记 mode 口径（本仓不注入权限旗标 —— 面④是「如实记账」面）；
+ *     未声明 ⇒ 无 notes 行（旧逐字）。
  */
 export function describeCustomAdapterCapability(
   adapter: CliAdapter,
@@ -363,6 +578,8 @@ export function describeCustomAdapterCapability(
   const schemaDeclared = spec.responseSchema !== undefined;
   const stdinDeclared = spec.stdinPayload === true;
   const watchdogMs = resolveCustomWatchdogTimeoutMs(spec);
+  const sessionDeclared = spec.session !== undefined;
+  const permission = spec.permission;
   return {
     kind: adapter.kind,
     binary: adapter.binary,
@@ -373,12 +590,14 @@ export function describeCustomAdapterCapability(
     //   是假声明 —— argv 里并没有那个旗标）⇒ deriveAdapterCapabilityFacts 反推到的
     //   schemaWired 仍是 false，而这里的 wired 指的是「注册行本地校验已接线」。两条能力不许混用。
     schema: schemaDeclared ? 'wired' : 'unsupported',
-    resume: 'none',
+    // 四面 · 面①：resume 等级跟随声明（声明 ⇒ session-id-flag；未声明 ⇒ none 旧逐字）。
+    resume: sessionDeclared ? 'session-id-flag' : 'none',
     cancel: 'local-kill',
     steer: 'none',
     notes: [
       `自定义注册「${spec.id}」：输出解析器 ${spec.outputParser}，整段收下（无逐行事件）。`,
-      'resume=none：buildArgs 忽略 sessionId（自定义段无会话语义）。',
+      // 四面 · 面①：resume notes 行单一真相（customSessionResumeNote —— 未声明 ⇒ 旧逐字基线串）。
+      customSessionResumeNote(spec),
       ...(schemaDeclared
         ? [
             'schema=wired（**adapter 本地校验**）：注册行声明了 responseSchema，整段输出先过 schema 校验（失败 → error 事件）再走既有解析。' +
@@ -395,11 +614,24 @@ export function describeCustomAdapterCapability(
             `watchdog=${watchdogMs}ms（声明 ${spec.watchdogTimeoutMs}ms；clamp 口径：默认 ${CUSTOM_AGENT_WATCHDOG_DEFAULT_MS}、上限 ${CUSTOM_AGENT_WATCHDOG_MAX_MS}；已接线：runtime 复用既有 wall-clock 通道，到点按 timeout 终止（killTree + 收割）；与外层硬超时并存时取更严者）。`,
           ]
         : []),
+      ...(sessionDeclared
+        ? [
+            `session=resume-flag：恢复旗标 <${String(spec.session?.flag)}>，本轮带非空 sessionId 时成对追加进 argv（不经 shell；首轮无 id 不加旗标）。`,
+          ]
+        : []),
+      ...(permission !== undefined
+        ? [
+            `permission=${permission.mode}（声明面：口径为注册方对 CLI 的承诺；本仓不代注入权限旗标，权限执行归 CLI 本体 —— custom: 权限面是「如实记账」面）。${permission.note ?? ''}`,
+          ]
+        : []),
       'cancel=本地 killTree；steer=无。',
     ],
     // P1-4 新增可选字段：未声明 ⇒ 字段缺席（不加键，消费面零影响）。
     ...(stdinDeclared ? { stdinPayload: true } : {}),
     ...(schemaDeclared ? { responseSchemaDeclared: true } : {}),
     ...(spec.watchdogTimeoutMs !== undefined ? { watchdogTimeoutMs: watchdogMs } : {}),
+    // 四面开放（@since task_1797729270906_42）：session 声明 ⇒ 记恢复旗标；未声明 ⇒ 键缺席。
+    ...(sessionDeclared ? { sessionFlag: String(spec.session?.flag) } : {}),
+    ...(permission !== undefined ? { permission: permission.mode } : {}),
   };
 }
