@@ -109,7 +109,8 @@ src/stratix-gateway/service/task-execution.ts     ← ★ 关键
 
 **归一动作**：`git rebase origin/master`（`f8b8a72a`）—— 8 笔**全部重放成功、零冲突**
 （新基线的 9 个改动文件与本单 59 个改动文件**零交集**，见上面的文件清单）。
-rebase 后两点 = 三点 = **59 个文件**：
+rebase 后两点 = 三点 = **59 个文件**（**cherry-pick 那部分**；再加本单自己的
+真机证据 14 + 文档 2 ⇒ 交付面共 **75** 个文件）：
 
 ```
 $ git diff --name-only origin/master..HEAD | wc -l
