@@ -40,6 +40,7 @@
     "dev:stop": "node scripts/dev.mjs --stop",
     "dev:ports": "node scripts/dev.mjs --ports",
     "sync:dev-fallback": "node scripts/sync-dev-fallback.mjs",
+    "check:contract-parity": "node scripts/repo-split/contract-parity-check.mjs",
     "pretypecheck": "npm run sync:dev-fallback",
     "pretypecheck:tests": "npm run sync:dev-fallback",
     "pretypecheck:app": "npm run sync:dev-fallback",
