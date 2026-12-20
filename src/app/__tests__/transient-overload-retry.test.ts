@@ -21,6 +21,7 @@ import { createStore, type CoreStore } from '../../core/store';
 import type { CharacterView, DetectedAgent } from '../../core/types';
 import type { SpawnOptions, TransportEvent } from '../services/cli-transport/transport';
 import {
+  RATE_LIMIT_HEARTBEAT_PROMPT,
   createTaskService,
   planTransientOverloadBackoff,
   TRANSIENT_OVERLOAD_BACKOFF_BASE_MS,
@@ -108,6 +109,8 @@ interface Harness {
   readonly sessionEvents: SessionEvent[];
   /** 真实 transport 的 spawn 次数（熔断快速失败**不**计入）。 */
   readonly spawns: number;
+  /** 心跳探针的 spawn 次数（提前探 probe）—— 与正式任务分开数（R7a-R2 分账口径）。 */
+  readonly heartbeatProbeCalls: number;
   /** 每次退避实际等待的毫秒（虚拟）。 */
   readonly waits: number[];
   assign(prompt: string): { readonly id: string };
@@ -145,11 +148,17 @@ function makeHarness(options: HarnessOptions): Harness {
     },
   });
   let spawns = 0;
+  let heartbeatProbeCalls = 0;
   let scriptIndex = 0;
   const waits: number[] = [];
   const factory: TaskTransportFactory = () => ({
     spawn: (_prompt: string, _options?: SpawnOptions): AsyncIterable<TransportEvent> => {
-      spawns += 1;
+      // 心跳探针与正式任务走同一个 transport 口，按口令分账（observability/persist 测试同款）。
+      if (_prompt === RATE_LIMIT_HEARTBEAT_PROMPT) {
+        heartbeatProbeCalls += 1;
+      } else {
+        spawns += 1;
+      }
       const script = options.scripts[Math.min(scriptIndex, options.scripts.length - 1)];
       scriptIndex += 1;
       const run = async function* (): AsyncGenerator<TransportEvent> {
@@ -188,6 +197,9 @@ function makeHarness(options: HarnessOptions): Harness {
     sessionEvents,
     get spawns() {
       return spawns;
+    },
+    get heartbeatProbeCalls() {
+      return heartbeatProbeCalls;
     },
     waits,
     assign: (prompt) => {
@@ -365,13 +377,18 @@ describe('熔断快速失败：同样走退避（不碰真实 transport）', () 
     expect(retrySteps).toHaveLength(TRANSIENT_OVERLOAD_MAX_RETRIES);
     // 第 1 次退避：上游/真实进程没给 retryAfterMs ⇒ 走本地退避（1ms）。
     expect(retrySteps[0].detail).toBe('第1次，等1ms后重试');
-    // 第 2 次起：熔断快速失败带 retryAfterMs（= 冷却剩余 1000ms）⇒ **优先采纳**。
+    // 第 2 次退避：熔断快速失败带 retryAfterMs = min(冷却剩余, 心跳相位)
+    //   （@since mission_1797720454678_8）= min(1000, 900000) = 1000 ⇒ **优先采纳**。
     expect(retrySteps[1].detail).toBe('第2次，等1000ms后重试');
-    expect(harness.waits).toEqual([1, 1000, 1000, 1000, 1000]);
+    // 第 3 次起走本地退避（4/8/16）：被拒时**提前探**已把心跳相位拉到「此刻」
+    //   ⇒ retryAfterMs = max(0, min(1000, 0)) = 0，planner 只采纳 >0 的上游建议
+    //   ⇒ 回落本地退避（次数上限 5 依旧封顶；探针本体在宏任务里才跑，且已按口令分账）。
+    expect(retrySteps[2].detail).toBe('第3次，等4ms后重试');
+    expect(harness.waits).toEqual([1, 1000, 4, 8, 16]);
     const output = harness.statusOf(task.id)?.output ?? '';
     expect(output).toContain('瞬时503退避耗尽（次数上限）');
     expect(output).toContain(`第${TRANSIENT_OVERLOAD_MAX_RETRIES + 1}次尝试`);
-    expect(output).toContain('累计等待4001ms');
+    expect(output).toContain('累计等待1029ms');
   });
 });
 
