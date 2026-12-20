@@ -338,6 +338,17 @@ export interface ServiceBootOptions {
   readonly storage?: ServiceStorage;
   /** 数据目录（与 SQLite / world snapshot 同源）；失败任务现场落在其 task-artifacts 下。 */
   readonly dataDir?: string;
+  /**
+   * **开发检出的回落根**（可选；@since task_1797783090699_42 · mission_1797782119156_51 缺口）——
+   * `stratix_delivery_merge` 的回落正门：发版部署把项目根置于 detached HEAD（有意行为）时，
+   * 合并节点若发现主根不在分支上，就改在**这个开发检出**里执行同一套 no-ff 合并流
+   * （守卫全保持：dirty 只认 tracked、同树幂等、失败不清洗现场、审计仍归 MCP 工具层）。
+   *
+   * 缺省（不配 / 空白）⇒ 主根 detached 照旧拒绝（task_1797523891956_9 的守卫语义**逐字不变**，
+   * 不静默放宽 —— 孤儿合并提交照旧不产）。解析口径：显式入参优先，缺省回落环境变量
+   * `STRATIX_DELIVERY_MERGE_DEV_CHECKOUT`（trim 后非空才算配置；认不出 = 没配置）。
+   */
+  readonly deliveryMergeDevCheckout?: string;
   /** 库句柄（恢复世界态用）。缺省 = 不恢复（空世界起步）。 */
   readonly db?: SqliteDatabaseLike;
   /**
@@ -569,6 +580,13 @@ export interface BootedStratixService {
    *   判据必须与执行环同一把尺子（执行环的 cwdProvider 就是它，见 taskExecution.cwdProvider）。
    */
   readonly resolveDispatchRoot: (characterId?: string, instanceId?: string) => string;
+  /**
+   * **开发检出的回落根**（@since task_1797783090699_42 · mission_1797782119156_51 缺口）——
+   * `stratix_delivery_merge` 组合根接线用的读口：主根 detached 时合并改在这个开发检出里执行
+   * （同一套守卫 + 同一套 no-ff 合并流）；没配（缺省）⇒ null ⇒ 主根 detached 照旧拒绝。
+   * 每次调用现读 options（解析时机归组合根，boot 不缓存）。
+   */
+  readonly resolveDeliveryMergeDevCheckout: () => string | null;
   /** 项目级单活跃驱动者；无 dataDir 时使用进程内存实现，守门语义不变。 */
   readonly drivers: TaskDriverService;
   /**
@@ -1612,6 +1630,15 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     //   要问「这个角色的任务工作区会建在哪个仓库里」—— 判据必须与执行环同一把尺子
     //   （执行环的 cwdProvider 就是它，见上面 taskExecution.cwdProvider）。
     resolveDispatchRoot,
+    // 开发检出的回落根（@since task_1797783090699_42）：stratix_delivery_merge 的回落正门读口 ——
+    //   显式入参优先，缺省回落环境变量 STRATIX_DELIVERY_MERGE_DEV_CHECKOUT；trim 后非空才算
+    //   配置（空白归一成 null = 没配 ⇒ 主根 detached 照旧拒绝）；每次调用现读，不缓存。
+    resolveDeliveryMergeDevCheckout: (): string | null => {
+      const explicit = options.deliveryMergeDevCheckout?.trim() ?? '';
+      if (explicit.length > 0) return explicit;
+      const fromEnv = process.env.STRATIX_DELIVERY_MERGE_DEV_CHECKOUT?.trim() ?? '';
+      return fromEnv.length > 0 ? fromEnv : null;
+    },
     runToolPolicies,
     orphanReconcile, orphanQueuedReconcile, evalLoopReconcile, workspaceReclaim, secretStoreRegistration, stop,
   };
