@@ -360,6 +360,692 @@ export function formatContractMismatchViolation(
   return lines.join('\n');
 }
 
+// ════════════════════════════════════════════════════════════════════════════
+// 合同↔验收一致性预检（@since task_1797734010972_71 · mission_1797725381009_5）
+// ════════════════════════════════════════════════════════════════════════════
+//
+// 与上面那条「合同一致性预检」的分工：
+//   上面那条判的是**验收命令自己写明的引用**（jest 位置参数）—— 纯文本、零 IO、
+//     命中即**拒派**。
+//   本节判的是**验收标准蕴含、但合同没写**的强制触点 —— 需要读仓（grep 命中面、
+//     import 闭包、测试影响面），命中**只警告 + 给补合同建议**（不拒派），
+//     自动并入合同是**缺省关**的可配置开关（`autoExtendAllowedPaths`）。
+//
+// 事故形态（三条同型实证）：
+//   ① task_1797684978433_28（R4 一句话建队向导）：任务指令点名真机证据落
+//      `reports/live/2026-12-19-team-wizard-r4/`，合同 allowedPaths 只有
+//      reports/design、reports/ui-ab、reports/weak-model ⇒ worker 写完被判
+//      write_scope_violation（15 个文件越界），编组连坐 cancelled。
+//   ② mission_1797713884137_13 R1（task_1797712743974_1）：需求点名
+//      `dsh.ts` 要改（常量转发导出），合同却把
+//      `src/app/services/cli-transport/adapters/dsh.ts` 放进 **forbiddenPaths**
+//      ⇒ 合同自相矛盾（R2 才补列）。
+//   ③ mission_1797693619888_90（task_1797723473637_3）：验收命令
+//      `git grep -nE "stratix-lra-bridge|LRAClient|LRAService" -- src` 要求零残留
+//      +「全量 jest 0 失败」⇒ 强制改动 `api/routes/lra.ts`、`tests/contract/
+//      rest-face.test.ts`、`tests/stratix-gateway/AgentOrchestrationService.test.ts`
+//      三个合同外文件（另加 `scripts/dead-code-scan.ts` 的台账 ratchet）。
+//
+// **红线不动**：落在 forbiddenPaths 里的强制触点只报「合同自相矛盾」，**绝不放宽**
+//   forbidden（也不并进 allowedPaths）—— 越界红线是派单方的红线，本预检只负责让
+//   矛盾**看得见**。
+//
+// 零差集 ⇒ 零干扰：不产告警、回执**连键都不带**（与既有预检同一纪律）。
+//
+// 跨语言同源：本节判定**只在 MCP 层**（需要读仓；脚本层无仓视图）—— 脚本层
+//   派单仍由既有「合同一致性预检」把关，两层分工在 docs/MCP-SPEC.md 写明。
+
+/** 一条**强制触点**的成因分类。 */
+export type ContractAcceptanceTouchKind =
+  /** 验收命令的 `git grep` 零残留命中面。 */
+  | 'grep_residue'
+  /** 交付要求（任务指令 / brief 三段）点名的落点。 */
+  | 'declared_path'
+  /** 路由挂载字面量连带面（被拆路由的挂载点 / 需求点名的新路由）。 */
+  | 'route_mount'
+  /** 编译依赖闭包（强制触点的引用方）。 */
+  | 'import_closure'
+  /** 验收 0 失败波及的测试文件。 */
+  | 'test_impact';
+
+/** 一条强制触点：验收/交付要求蕴含「必须动」的文件（仓内相对路径）。 */
+export interface ContractAcceptanceTouchPoint {
+  /** 仓内相对路径（posix 归一后；目录形态就是目录前缀）。 */
+  readonly path: string;
+  /** 成因分类。 */
+  readonly kind: ContractAcceptanceTouchKind;
+  /** 证据（命中的命令原文 / 文本片段 / 字面量）。 */
+  readonly evidence: string;
+}
+
+/** 合同↔验收一致性预检的判定结果（纯数据，无副作用）。 */
+export interface ContractAcceptanceGap {
+  /** 全部强制触点（保序去重）。 */
+  readonly touchPoints: readonly ContractAcceptanceTouchPoint[];
+  /** 没被 allowedPaths 覆盖的那些（= 差集）。 */
+  readonly uncovered: readonly ContractAcceptanceTouchPoint[];
+  /** 差集里**同时**落在 forbiddenPaths 内的那些（合同自相矛盾）。 */
+  readonly forbiddenConflicts: readonly ContractAcceptanceTouchPoint[];
+  /** 建议补进 allowedPaths 的条目（**不含** forbidden 冲突项 —— 红线不放宽）。 */
+  readonly suggestedAllowedPaths: readonly string[];
+}
+
+/**
+ * 仓视图（注入）：本模块**不自己碰磁盘**（保持纯判定、可单测）——
+ *   文件清单、字面量检索、单文件读取由调用方（task.ts 的 git 视图）提供。
+ */
+export interface ContractAcceptanceRepoView {
+  /** 仓内文件清单（repo-relative，posix）。 */
+  readonly files: readonly string[];
+  /** 含这些字面量的文件清单（任一命中即算）。 */
+  grep(literals: readonly string[]): readonly string[];
+  /** 读单个文件内容（取不到 ⇒ null）。 */
+  read(path: string): string | null;
+}
+
+/** 一条「零残留」验收命令（`git grep` 的否定式断言）。 */
+export interface GrepResidueCommand {
+  /** 命令原文（证据）。 */
+  readonly command: string;
+  /** 拆出来的字面量（`-E` 的 `A|B|C` 拆成三条；`-F` 原样一条）。 */
+  readonly literals: readonly string[];
+  /** 命令里 `--` 之后的 pathspec（证据；判定面按全仓扫，见下）。 */
+  readonly scope: readonly string[];
+}
+
+/** `git grep` 出现在命令里的位置。 */
+const GIT_GREP_PATTERN = /git\s+grep\b/g;
+
+/**
+ * 「这条 git grep 是不是**零残留断言**」。
+ *
+ * why 只认否定式：`git grep` 在验收命令里既可能是「断言没有残留」（`! git grep …`），
+ *   也可能只是「列一下命中」（`git grep -n TODO -- src`）—— 后者不是强制触点信号。
+ *   认三种否定式写法：`! git grep`、`-z "$(git grep …"`、`git grep … && exit 1`。
+ */
+function isZeroResidueAssertion(command: string, matchIndex: number): boolean {
+  const before = command.slice(Math.max(0, matchIndex - 16), matchIndex);
+  if (/!\s*$/.test(before)) return true;
+  if (/-z\s*"?\$\(\s*$/.test(before)) return true;
+  const after = command.slice(matchIndex);
+  if (/^git\s+grep\b[\s\S]*&&\s*exit\s+1\b/.test(after)) return true;
+  return false;
+}
+
+/**
+ * 把一条 `-E` 正则拆成字面量备选（按未转义的 `|` 切）。
+ *
+ * why 只认**字面量**备选：本预检要拿字面量去仓里做**逐字**检索（不跑正则引擎 ——
+ *   验收命令里的正则是派单方随手写的，不保证可执行；跑不起来就判不了 ⇒ 不猜）。
+ */
+function splitExtendedPattern(pattern: string): string[] {
+  const literals: string[] = [];
+  let current = '';
+  for (let index = 0; index < pattern.length; index += 1) {
+    const char = pattern[index];
+    if (char === '\\' && index + 1 < pattern.length) {
+      current += pattern[index + 1];
+      index += 1;
+      continue;
+    }
+    if (char === '|') {
+      literals.push(current);
+      current = '';
+      continue;
+    }
+    current += char;
+  }
+  literals.push(current);
+  return literals.map((literal) => literal.trim()).filter((literal) => literal.length > 0);
+}
+
+/**
+ * 从验收命令里抽出「零残留断言」形态的 `git grep`（含字面量备选与 pathspec）。
+ *
+ * 判定面按**全仓**扫（不按命令里的 pathspec 收窄）：实证 mission_90
+ * task_1797723473637_3 就是这样 —— 命令写的是 `-- src`，但真正逼 worker 改的还有
+ * `scripts/dead-code-scan.ts`（台账 ratchet）与 `tests/**`（全量 jest 0 失败）。
+ * 路径只在证据里如实带出，不当收窄条件。
+ */
+export function parseGrepResidueCommands(commands: readonly string[]): GrepResidueCommand[] {
+  const parsed: GrepResidueCommand[] = [];
+  for (const command of commands) {
+    GIT_GREP_PATTERN.lastIndex = 0;
+    let match: RegExpExecArray | null = GIT_GREP_PATTERN.exec(command);
+    while (match !== null) {
+      const matchIndex = match.index;
+      if (isZeroResidueAssertion(command, matchIndex)) {
+        const tail = command.slice(matchIndex + match[0].length);
+        const tokens = tokenize(tail);
+        let fixedString = false;
+        let extended = false;
+        const patterns: string[] = [];
+        const scope: string[] = [];
+        let scopeStarted = false;
+        for (let index = 0; index < tokens.length; index += 1) {
+          const token = tokens[index];
+          // 切段操作符（`&&` / `||` / `;`）之后是**另一条命令** ⇒ scope 到此为止
+          //   （`git grep … -- src && exit 1` 的 scope 是 src，不是 src/exit/1）。
+          if (token.kind === 'operator' && !isRedirectOperator(token.text)) {
+            if (scopeStarted) break;
+            continue;
+          }
+          if (token.kind !== 'word') continue;
+          const word = token.text;
+          if (word.length === 0) continue;
+          if (scopeStarted) {
+            scope.push(word);
+            continue;
+          }
+          if (word === '--') {
+            scopeStarted = true;
+            continue;
+          }
+          if (word === '-F' || word === '--fixed-strings') {
+            fixedString = true;
+            continue;
+          }
+          if (word === '-E' || word === '--extended-regexp') {
+            extended = true;
+            continue;
+          }
+          if (word === '-e') {
+            const value = tokens[index + 1];
+            if (value !== undefined && value.kind === 'word') {
+              patterns.push(value.text);
+              index += 1;
+            }
+            continue;
+          }
+          if (word.startsWith('--')) continue;
+          if (word.startsWith('-') && word.length > 1) {
+            // 组合短旗标（`-nE` / `-lF` …）：逐字符认 E（扩展正则）/ F（定串）/ e（取值）。
+            const cluster = word.slice(1);
+            for (let offset = 0; offset < cluster.length; offset += 1) {
+              const flag = cluster[offset];
+              if (flag === 'F') {
+                fixedString = true;
+                continue;
+              }
+              if (flag === 'E') {
+                extended = true;
+                continue;
+              }
+              if (flag === 'e') {
+                const value = tokens[index + 1];
+                if (value !== undefined && value.kind === 'word') {
+                  patterns.push(value.text);
+                  index += 1;
+                }
+                break;
+              }
+            }
+            continue;
+          }
+          patterns.push(word);
+        }
+        const literals: string[] = [];
+        for (const pattern of patterns) {
+          if (fixedString) literals.push(pattern);
+          else if (extended) literals.push(...splitExtendedPattern(pattern));
+          else literals.push(pattern);
+        }
+        if (literals.length > 0) {
+          parsed.push({ command, literals: [...new Set(literals)], scope });
+        }
+      }
+      match = GIT_GREP_PATTERN.exec(command);
+    }
+  }
+  return parsed;
+}
+
+/** 「这不是源码/测试，是文档与产物」—— 零残留面不判散文目录（验收口径常写「除文档引用」）。 */
+function isProsePath(path: string): boolean {
+  if (path.endsWith('.md')) return true;
+  return path.startsWith('docs/') || path.startsWith('reports/');
+}
+
+/** 这个仓内路径像不像测试文件（`.test.ts` / `.spec.ts` / `__tests__/` 下）。 */
+export function looksLikeTestPath(path: string): boolean {
+  if (/(^|\/)__tests__\//.test(path)) return true;
+  return /\.(test|spec)\.[cm]?[jt]sx?$/.test(path);
+}
+
+/** 路径词里带占位符（`<任务id>` / `{…}` / `*`）⇒ 判不了落点，不提取。 */
+const PLACEHOLDER_CHARACTERS = new Set(['<', '>', '{', '}', '[', ']', '*']);
+
+/** 这个路径词里有没有占位符字符。 */
+function hasPlaceholderCharacter(value: string): boolean {
+  for (const character of value) {
+    if (PLACEHOLDER_CHARACTERS.has(character)) return true;
+  }
+  return false;
+}
+
+/**
+ * 交付要求文本里点名的**落点路径词**。
+ *
+ * 三条纪律：
+ *   1. **只认仓内相对形态**（含 `/` 的多段路径，或带扩展名的单文件名）；
+ *      绝对路径、含 `@`（`node@23.11.1`、`@deepseek-ai/dsh`）、占位符一律不提取；
+ *   2. **禁改语境不算落点**：token 前后一个短窗口里出现「禁改 / 不得改 / 零改动 /
+ *      不动 / 禁伪造」这类词 ⇒ 该 token 是**红线**不是落点（实证 case 1 合同里
+ *      「package.json、vendor、src/core 禁改」——那是禁止项，不是要动的地方）；
+ *   3. **读语义不算落点**（「先读 docs/X.md」是参考，不是写落点）。
+ */
+export interface DeclaredPathToken {
+  /** 归一后的路径词（未解析成仓内绝对落点）。 */
+  readonly token: string;
+  /** 证据：所在子句（截断）。 */
+  readonly evidence: string;
+}
+
+/** 「这条不许动」的语境标记（短窗口命中即把 token 判成红线而非落点）。 */
+const FORBIDDEN_INTENT_PATTERN =
+  /禁改|不得改|禁止改|禁动|勿改|不动|零改动|禁伪造|不连坐|不引|禁止|不可改|只读|先读|仅读|通读|阅读|查阅|参考|参照|遵循|依照|比照|依据|参见/;
+
+/** 路径词形态：带扩展名的（`a.ts` / `a/b.test.ts`）。 */
+const FILE_TOKEN_PATTERN = /[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_.-]+)*\.[A-Za-z][A-Za-z0-9]*/g;
+/** 路径词形态：目录型（`a/b` / `a/b/`）。 */
+const DIR_TOKEN_PATTERN = /[A-Za-z0-9_][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_.-]+)+\/?/g;
+
+/**
+ * 抽取交付要求文本里的落点路径词（保序去重）。
+ *
+ * why 子句切分用「整段文本 + 邻近窗口」而不是「按句号切段再整体判定」：
+ *   实证 case 2 的需求正文是一整段（「…runtime dsh.ts:141 已认本机 PATH 有 dsh 并留
+ *   快路径——探测与运行两张皮。方向：双通道探测＝…不连坐 node 图。」）—— 段级判定会
+ *   把段尾的「不连坐」误判成段首 `dsh.ts` 的红线 ⇒ 真强制触点被吞掉。
+ */
+export function extractDeclaredPathTokens(texts: readonly string[]): DeclaredPathToken[] {
+  const tokens: DeclaredPathToken[] = [];
+  const seen = new Set<string>();
+  for (const text of texts) {
+    if (!text) continue;
+    for (const pattern of [FILE_TOKEN_PATTERN, DIR_TOKEN_PATTERN]) {
+      pattern.lastIndex = 0;
+      let match: RegExpExecArray | null = pattern.exec(text);
+      while (match !== null) {
+        const raw = match[0];
+        const start = match.index;
+        const end = start + raw.length;
+        match = pattern.exec(text);
+        if (raw.includes('@')) continue;
+        if (hasPlaceholderCharacter(raw)) continue;
+        if (/^\d/.test(raw)) continue;
+        const normalized = normalizeRepoRelativePath(raw);
+        if (normalized === null) continue;
+        const window = text.slice(Math.max(0, start - 12), end + 24);
+        if (FORBIDDEN_INTENT_PATTERN.test(window)) continue;
+        if (seen.has(normalized)) continue;
+        seen.add(normalized);
+        const evidence = text.slice(Math.max(0, start - 24), Math.min(text.length, end + 24))
+          .replace(/\s+/g, ' ')
+          .trim();
+        tokens.push({ token: normalized, evidence });
+      }
+    }
+  }
+  return tokens;
+}
+
+/** 路由挂载字面量（`/api/xxx` / `/health/xxx` / `/mcp/xxx`）。 */
+const ROUTE_MOUNT_PATTERN = /\/(?:api|health|mcp)\/[A-Za-z0-9_/-]+/g;
+
+/**
+ * 抽取交付要求文本里的路由挂载字面量（保序去重）。
+ *
+ * why 单独一条通道：挂载字面量以 `/` 开头（REST 路径形态），仓内相对路径的归一
+ *   口径会把它当绝对路径扔掉 —— 但它恰恰是「新路由文件」的线索。
+ */
+export function extractRouteMountLiterals(texts: readonly string[]): string[] {
+  const mounts: string[] = [];
+  const seen = new Set<string>();
+  for (const text of texts) {
+    if (!text) continue;
+    ROUTE_MOUNT_PATTERN.lastIndex = 0;
+    let match: RegExpExecArray | null = ROUTE_MOUNT_PATTERN.exec(text);
+    while (match !== null) {
+      const literal = match[0].replace(/\/+$/, '');
+      if (!seen.has(literal)) {
+        seen.add(literal);
+        mounts.push(literal);
+      }
+      match = ROUTE_MOUNT_PATTERN.exec(text);
+    }
+  }
+  return mounts;
+}
+
+/** 网关路由文件的仓内约定位置（`/api/xxx` ⇒ `src/stratix-gateway/api/routes/xxx.ts`）。 */
+const GATEWAY_ROUTE_DIR = 'src/stratix-gateway/api/routes';
+
+/** 网关组合根（挂载表从这里读）。 */
+const GATEWAY_COMPOSITION_ROOT = 'src/stratix-gateway/index.ts';
+
+/**
+ * 从路由挂载字面量（`/api/team-guardrails/:missionId`）推出约定的路由文件。
+ *
+ * why 只推「**还不存在**」的路由文件：需求里提到一个**已存在**的端点，多半是
+ *   「用它」而不是「改它」（改不改由验收反推，不由提及反推）。
+ */
+function deriveRouteFileFromMount(mount: string, existingFiles: ReadonlySet<string>): string | null {
+  const match = /^\/api\/([A-Za-z0-9_-]+)/.exec(mount);
+  if (!match) return null;
+  const routeFile = `${GATEWAY_ROUTE_DIR}/${match[1]}.ts`;
+  if (existingFiles.has(routeFile)) return null;
+  return routeFile;
+}
+
+/**
+ * 组合根里的「路由文件 ⇒ 挂载字面量」映射。
+ *
+ * why 需要它：路由文件被拆时，**钉着该挂载点的测试**（`tests/contract/rest-face.test.ts`
+ *   的关键端点清单里有 `/api/lra`）也必须跟着改 —— 但那份测试和组合根本身都不在
+ *   grep 命中面里（它们不含被拆模块名），只靠「grep 残留」判不出来。
+ */
+function readRouteMountMap(repo: ContractAcceptanceRepoView): Map<string, string> {
+  const mountMap = new Map<string, string>();
+  const source = repo.read(GATEWAY_COMPOSITION_ROOT);
+  if (!source) return mountMap;
+  const importedRouteVars = new Map<string, string>();
+  const importPattern = /import\s+([A-Za-z0-9_]+)\s+from\s+['"]([^'"]*api\/routes\/[^'"]+)['"]/g;
+  let importMatch: RegExpExecArray | null = importPattern.exec(source);
+  while (importMatch !== null) {
+    const variable = importMatch[1];
+    const modulePath = importMatch[2];
+    const fileName = modulePath.split('/').pop() ?? '';
+    if (fileName.length > 0) {
+      importedRouteVars.set(variable, `${GATEWAY_ROUTE_DIR}/${fileName}.ts`);
+    }
+    importMatch = importPattern.exec(source);
+  }
+  const usePattern = /app\.use\(\s*['"]([^'"]+)['"]\s*,\s*([A-Za-z0-9_]+)\s*\)/g;
+  let useMatch: RegExpExecArray | null = usePattern.exec(source);
+  while (useMatch !== null) {
+    const mount = useMatch[1];
+    const variable = useMatch[2];
+    const routeFile = importedRouteVars.get(variable);
+    if (routeFile) mountMap.set(routeFile, mount);
+    useMatch = usePattern.exec(source);
+  }
+  return mountMap;
+}
+
+/** 强制触点扩展的预算（每次预检最多展开这么多条触点 —— 受理路径不做无界检索）。 */
+const CONTRACT_ACCEPTANCE_EXPANSION_BUDGET = 8;
+
+/** 强制触点的判定输入（纯数据）。 */
+export interface ContractAcceptanceInput {
+  /** 合同面验收命令原文。 */
+  readonly verificationCommands: readonly string[];
+  /** 交付要求文本（任务指令 + brief 的 requirements / acceptance / deliverables）。 */
+  readonly requirementTexts: readonly string[];
+  /** 仓视图（注入；空视图 ⇒ 只判文本面）。 */
+  readonly repo: ContractAcceptanceRepoView;
+  /** 合同面生效的 allowedPaths。 */
+  readonly allowedPaths: readonly string[];
+  /** 合同面生效的 forbiddenPaths。 */
+  readonly forbiddenPaths: readonly string[];
+}
+
+/**
+ * 一个仓内文件的「模块路径尾巴」清单（import 判据用）。
+ *
+ * why 要多几条：同一个模块能被不同形态 import ——
+ *   `from './api/routes/lra'`（相对带目录）、`from '@/app/services/x'`（别名）、
+ *   `from './x'`（同目录裸名）、清单里写全名 `src/app/services/x.ts`。
+ *   判「有没有 import 它」时，引用串可能以其中任一条结尾。
+ */
+function modulePathTails(filePath: string): string[] {
+  const withoutExtension = filePath.replace(/\.[A-Za-z0-9]+$/, '');
+  const tails: string[] = [withoutExtension];
+  if (filePath !== withoutExtension) tails.push(filePath);
+  const slashIndex = withoutExtension.indexOf('/');
+  if (slashIndex >= 0) {
+    const tail = withoutExtension.slice(slashIndex + 1);
+    if (!tails.includes(tail)) tails.push(tail);
+  }
+  const baseName = withoutExtension.split('/').pop() ?? '';
+  if (baseName.length > 0 && !tails.includes(baseName)) tails.push(baseName);
+  return tails;
+}
+
+/** 引号字符串（单引号 / 双引号；**反引号不算** —— 文档里的代码块引用不是 import）。 */
+const QUOTED_LITERAL_PATTERN = /'([^'\n]*)'|"([^"\n]*)"/g;
+
+/**
+ * 这个文件内容里有没有**模块引用串**指向该模块（= 真的 import / mock 了它）。
+ *
+ * why 这么挑：字面量检索命中的是「**提到过**该路径」的文件（文档、报告、清单都会
+ *   提到）—— 那不是「必须动」。真判据是「有一个**引号里的模块说明符**以该模块路径
+ *   结尾」：`from './x'` / `jest.mock('@/x')` / `require('./x')`。
+ *   why 排除绝对路径形态的引号串（`'/api/lra'`）：那是**挂载点**（规则 3b 判），
+ *   不是模块说明符 —— 混进来会把「提到挂载点的注释」当成 import。
+ */
+function quotesModule(content: string, tails: readonly string[]): boolean {
+  QUOTED_LITERAL_PATTERN.lastIndex = 0;
+  let match = QUOTED_LITERAL_PATTERN.exec(content);
+  while (match !== null) {
+    const literal = match[1] ?? match[2] ?? '';
+    const isModuleSpecifier = !literal.startsWith('/') && !literal.includes('://');
+    if (isModuleSpecifier) {
+      for (const tail of tails) {
+        if (literal === tail) return true;
+        if (literal.endsWith(`/${tail}`)) return true;
+      }
+    }
+    match = QUOTED_LITERAL_PATTERN.exec(content);
+  }
+  return false;
+}
+
+/**
+ * 合同↔验收一致性判定（纯函数、无副作用）。
+ *
+ * 五条反推规则（缺一不可 —— 各自对应一类实证事故）：
+ *   1. `grep_residue`：验收命令里的零残留 `git grep` ⇒ 命中文件必须改；
+ *   2. `declared_path`：交付要求点名的落点（路径词 / 唯一 basename 文件）；
+ *   3. `route_mount`：需求点名的新路由文件 + 被拆路由的挂载字面量连带面；
+ *   4. `import_closure`：强制触点的引用方（编译依赖闭包）；
+ *   5. `test_impact`：引用强制触点的测试（验收 0 失败波及面）。
+ *
+ * 差集 = 强制触点里没被 allowedPaths 覆盖的那些 ⇒ 警告 + 补合同建议。
+ * 落在 forbiddenPaths 里的 ⇒ 判「合同自相矛盾」，**不进建议**（红线不放宽）。
+ */
+export function findContractAcceptanceGaps(
+  input: ContractAcceptanceInput,
+): ContractAcceptanceGap {
+  const existingFiles = new Set(input.repo.files);
+  const touchPoints: ContractAcceptanceTouchPoint[] = [];
+  const seen = new Set<string>();
+  const push = (path: string, kind: ContractAcceptanceTouchKind, evidence: string): void => {
+    if (path.length === 0 || seen.has(path)) return;
+    seen.add(path);
+    touchPoints.push({ path, kind, evidence });
+  };
+
+  // ── 规则 1：零残留 grep 命中面 ────────────────────────────────────────────
+  for (const residue of parseGrepResidueCommands(input.verificationCommands)) {
+    for (const file of input.repo.grep(residue.literals)) {
+      if (isProsePath(file)) continue;
+      push(file, 'grep_residue', residue.command);
+    }
+  }
+
+  // ── 规则 2：交付要求点名的落点 ────────────────────────────────────────────
+  const basenameIndex = new Map<string, string[]>();
+  for (const file of input.repo.files) {
+    const base = file.split('/').pop() ?? '';
+    if (base.length === 0) continue;
+    const bucket = basenameIndex.get(base);
+    if (bucket) bucket.push(file);
+    else basenameIndex.set(base, [file]);
+  }
+  const topLevelDirs = new Set<string>();
+  for (const file of input.repo.files) {
+    const head = file.split('/')[0];
+    if (head.length > 0) topLevelDirs.add(head);
+  }
+  for (const declared of extractDeclaredPathTokens(input.requirementTexts)) {
+    const token = declared.token;
+    if (!token.includes('/')) {
+      // 单段词：只认**仓内唯一**的同名文件（`dsh.ts` ⇒ adapters/dsh.ts；
+      //   `README.md`（38 处同名）、`index.ts` 这类多命中判不了 ⇒ 不猜）。
+      // why 不走「仓内真有同名文件」那条捷径：仓根 `README.md` 几乎每个仓都有 ——
+      //   需求里说的「证据目录里放个 README.md」会被错认成「要改仓根 README.md」
+      //   （实测：反推建议里冒出了仓根 README.md）。同名不唯一 ⇒ 判不了落点。
+      const bucket = basenameIndex.get(token);
+      if (bucket && bucket.length === 1) {
+        push(bucket[0], 'declared_path', declared.evidence);
+      }
+      continue;
+    }
+    if (existingFiles.has(token)) {
+      push(token, 'declared_path', declared.evidence);
+      continue;
+    }
+    const head = token.split('/')[0];
+    if (!topLevelDirs.has(head)) continue;
+    // 目录形态：落在仓内真实顶层目录之下 ⇒ 可能是新落点（允许）。
+    push(token, 'declared_path', declared.evidence);
+  }
+
+  // ── 规则 3a：需求点名的新路由文件（约定位置，且**尚不存在**）────────────
+  //   why 单独抽：路由字面量以 `/` 开头 —— 仓内相对路径的归一口径（normalizeRepoRelativePath）
+  //   会把它判成绝对路径扔掉，所以不能走落点词那条通道。
+  for (const mount of extractRouteMountLiterals(input.requirementTexts)) {
+    const routeFile = deriveRouteFileFromMount(mount, existingFiles);
+    if (routeFile) push(routeFile, 'route_mount', `路由挂载点 ${mount}`);
+  }
+
+  const normalizedAllowed = input.allowedPaths
+    .map((entry) => entry.trim().replace(/\/+$/, ''))
+    .filter((entry) => entry.length > 0);
+  const normalizedForbidden = input.forbiddenPaths
+    .map((entry) => entry.trim().replace(/\/+$/, ''))
+    .filter((entry) => entry.length > 0);
+  const isCovered = (path: string): boolean =>
+    normalizedAllowed.some((allowed) => isPathPrefix(allowed, path));
+  const isForbidden = (path: string): boolean =>
+    normalizedForbidden.some(
+      (forbidden) => isPathPrefix(forbidden, path) || isPathPrefix(path, forbidden),
+    );
+
+  // ── 规则 3b / 4 / 5：连带面与闭包（**只展开差集里的种子**）───────────────
+  // why 只展开「没被合同覆盖」的种子：已被覆盖的文件，它的引用方 / 测试**未必**要动
+  //   （模块的公开面可能不变）—— 展开它们只会把「文档里提到过」的文件算成强制触点
+  //   （实测噪声：一句「把 X 的常量补齐」会把 docs/ 与 reports/ 里提到 X 的文件
+  //   全算成「必须动」）。差集里的种子才是真缺口 ⇒ 它的连带面才是真强制触点。
+  const mountMap = readRouteMountMap(input.repo);
+  let expansion = 0;
+  for (const touchPoint of [...touchPoints]) {
+    if (expansion >= CONTRACT_ACCEPTANCE_EXPANSION_BUDGET) break;
+    if (isCovered(touchPoint.path)) continue;
+    expansion += 1;
+    if (looksLikeTestPath(touchPoint.path)) continue;
+    // 3b：被拆/被改路由的挂载字面量 ⇒ 钉着该挂载点的文件（组合根 + 契约测试）必须跟着改。
+    const mount = mountMap.get(touchPoint.path);
+    if (mount) {
+      for (const file of input.repo.grep([mount])) {
+        if (file === touchPoint.path) continue;
+        push(file, 'route_mount', `挂载点 ${mount}（路由 ${touchPoint.path}）`);
+      }
+    }
+    if (!existingFiles.has(touchPoint.path)) continue;
+    // 4：编译依赖闭包 —— **真的 import 了**该模块的文件必须跟着改。
+    //   why 要落到「引号里的模块路径」这一层：字面量检索命中的是「**提到过**该路径」的
+    //   文件（文档、报告、清单都会提到）—— 那不是「必须动」。判据收紧成：文件内容里有
+    //   一个**引号字符串**以该模块路径结尾（`from './x'` / `jest.mock('@/x')` 形态）。
+    const moduleTails = modulePathTails(touchPoint.path);
+    const closureLiterals = moduleTails.filter((tail) => tail.includes('/'));
+    for (const file of input.repo.grep(closureLiterals)) {
+      if (file === touchPoint.path) continue;
+      if (isProsePath(file)) continue;
+      const content = input.repo.read(file);
+      if (content === null || !quotesModule(content, moduleTails)) continue;
+      push(file, 'import_closure', `引用 ${moduleTails[0]}`);
+    }
+    // 5：验收 0 失败波及的测试 —— 引用强制触点模块的测试文件必须跟着改。
+    const stem = (touchPoint.path.split('/').pop() ?? '').replace(/\.[A-Za-z0-9]+$/, '');
+    if (stem.length < 6) continue;
+    for (const file of input.repo.grep([stem])) {
+      if (file === touchPoint.path) continue;
+      if (!looksLikeTestPath(file)) continue;
+      const content = input.repo.read(file);
+      if (content === null || !quotesModule(content, moduleTails)) continue;
+      push(file, 'test_impact', `引用 ${stem}`);
+    }
+  }
+
+  const uncovered = touchPoints.filter((touchPoint) => !isCovered(touchPoint.path));
+  const forbiddenConflicts = uncovered.filter((touchPoint) => isForbidden(touchPoint.path));
+  const suggestedAllowedPaths = [
+    ...new Set(
+      uncovered
+        .filter((touchPoint) => !isForbidden(touchPoint.path))
+        .map((touchPoint) => touchPoint.path),
+    ),
+  ];
+  return { touchPoints, uncovered, forbiddenConflicts, suggestedAllowedPaths };
+}
+
+/**
+ * 警告文案（**非阻断**：警告放行，不拦派单）。
+ *
+ * why 非阻断：本预检给的是「建议」，不是「判决」—— 派单方可能有正当理由让某个文件
+ *   落在合同外（例如台账类纪律触点），硬拒会把合法合同打死（与 gitignore 冲突预检
+ *   同一口径：看得见风险，单照派）。真正拦人的是交付门禁 G2 事后审计。
+ */
+export function formatContractAcceptanceWarning(gap: ContractAcceptanceGap): string {
+  const lines = [
+    '合同↔验收一致性预检（警告放行，不拦派单）：以下文件由验收命令 / 交付要求蕴含「必须动」，'
+      + '但合同的 allowedPaths 没覆盖 —— worker 无权写 ⇒ 交付时会被写范围门禁判越界'
+      + '（实证：task_1797684978433_28 真机证据目录越界、mission_1797713884137_13 R1 合同漏列 '
+      + 'adapters/dsh.ts、mission_1797693619888_90 零残留验收强制改 4 个合同外文件）。',
+  ];
+  for (const touchPoint of gap.uncovered) {
+    lines.push(`  · ${touchPoint.path}（成因：${touchPoint.kind}；证据：${touchPoint.evidence}）`);
+  }
+  if (gap.forbiddenConflicts.length > 0) {
+    lines.push(
+      '以下强制触点同时落在 forbiddenPaths 内 —— 合同自相矛盾（要求动却禁改）：'
+        + gap.forbiddenConflicts.map((touchPoint) => touchPoint.path).join('、')
+        + '。本预检**不放宽** forbidden（越界红线不动），请派单方裁决：要么把该路径从 forbiddenPaths '
+        + '移除并补进 allowedPaths，要么改需求/验收口径让该文件不必动。',
+    );
+  }
+  if (gap.suggestedAllowedPaths.length > 0) {
+    lines.push(
+      `补合同建议：把 ${gap.suggestedAllowedPaths.join('、')} 补进 allowedPaths`
+        + '（或它们的目录前缀）后重派；本预检不自动改合同。',
+    );
+  }
+  return lines.join('\n');
+}
+
+/**
+ * 显式豁免放行时的留痕文案（`autoExtendAllowedPaths=true` ⇒ 自动并入合同）。
+ */
+export function formatContractAcceptanceAutoExtend(
+  gap: ContractAcceptanceGap,
+  addedPaths: readonly string[],
+): string {
+  const lines = [
+    '合同↔验收一致性预检（autoExtendAllowedPaths=true）：已把强制触点并进 allowedPaths —— '
+      + '本次派单的写范围按补合同建议生效。',
+  ];
+  for (const path of addedPaths) lines.push(`  · 并入 ${path}`);
+  if (gap.forbiddenConflicts.length > 0) {
+    lines.push(
+      `forbiddenPaths 内的强制触点未并入（红线不放宽）：`
+        + gap.forbiddenConflicts.map((touchPoint) => touchPoint.path).join('、'),
+    );
+  }
+  return lines.join('\n');
+}
+
 /**
  * 显式豁免放行时的留痕文案（`allowContractMismatch=true` ⇒ 放行但必须留痕）。
  *

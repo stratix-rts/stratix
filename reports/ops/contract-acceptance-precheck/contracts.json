@@ -1,0 +1,237 @@
+{
+  "generatedFrom": "task-artifacts/*/delivery.json",
+  "cases": [
+    {
+      "taskId": "task_1797684978433_28",
+      "label": "实证① R4 一句话建队向导（真机证据目录越界 + 新路由文件）",
+      "mission": "mission_1797679815521_32",
+      "rev": "9f3e3e89f26624ebc375c97e2b378c8aad257cc2",
+      "revNote": "该任务的 baseCommit（派单时的仓状态）",
+      "specNamedPaths": [
+        "reports/live/2026-12-19-team-wizard-r4",
+        "reports/ui-ab/2026-12-19-team-wizard-r4"
+      ],
+      "status": "failed",
+      "failureCode": "write_scope_violation",
+      "allowedPaths": [
+        "src/stratix-gateway/mcp",
+        "src/app/services",
+        "src/hud",
+        "src/world/scenes",
+        "docs",
+        "reports/design",
+        "reports/ui-ab",
+        "reports/weak-model",
+        "src/app/__tests__",
+        "src/__tests__",
+        "src/stratix-gateway/__tests__",
+        "src/world/__tests__",
+        "reports/__tests__",
+        "docs/rubric",
+        "src/app/main/main-entry.ts",
+        "src/electron/main.ts",
+        "src/stratix-gateway/index.ts",
+        "__tests__",
+        "docs/__tests__",
+        "src/stratix-gateway/service/boot.ts",
+        "src/stratix-gateway/service/task-execution.ts"
+      ],
+      "forbiddenPaths": [
+        "package.json",
+        "vendor",
+        "src/core"
+      ],
+      "verificationCommands": [
+        "env PATH=\"$(mise where node@23.11.1)/bin:$PATH\" npm run -s typecheck",
+        "env PATH=\"$(mise where node@23.11.1)/bin:$PATH\" npm run -s typecheck:tests"
+      ],
+      "realViolations": [
+        "reports/live/2026-12-19-team-wizard-r4/README.md",
+        "reports/live/2026-12-19-team-wizard-r4/board-and-drawer.png",
+        "reports/live/2026-12-19-team-wizard-r4/board-evidence.html",
+        "reports/live/2026-12-19-team-wizard-r4/board-evidence.ts",
+        "reports/live/2026-12-19-team-wizard-r4/capture-board.mjs",
+        "reports/live/2026-12-19-team-wizard-r4/mission-status.json",
+        "reports/live/2026-12-19-team-wizard-r4/registry-after.json",
+        "reports/live/2026-12-19-team-wizard-r4/task-result.json",
+        "reports/live/2026-12-19-team-wizard-r4/task-status.json",
+        "reports/live/2026-12-19-team-wizard-r4/team-guardrails-list.json",
+        "reports/live/2026-12-19-team-wizard-r4/team-guardrails-readback.json",
+        "reports/live/2026-12-19-team-wizard-r4/vite.live.mjs",
+        "src/stratix-gateway/api/routes/__tests__/team-guardrails.test.ts",
+        "src/stratix-gateway/api/routes/__tests__/team-previews.test.ts",
+        "src/stratix-gateway/api/routes/team-guardrails.ts"
+      ],
+      "requirementTexts": [
+        "# 一句话建队向导 R4：向导实现+护栏落盘+真机建队走通（mission_1797679815521_32）\n返修背景：R1 task_1797679168747_7 / R2 task_1797679298001_10 三连均因 minimax 车道 mcode 原生依赖 ABI 混乱 0 改动失败（非内容问题；车道与预检治理已另立 mission_1797679730899_28），三条编组任务连坐 cancelled。本单改走 dsh 车道重跑：docs/AGENT-LOOPS.md §5 M2 一句话建队向导。\n- 护栏合同落世界态并可读回：读回口 GET /api/team-guardrails/:missionId。\n- 真机走通：一句话 → 三名角色 → 护栏落世界态 → 派真实任务走完全链 ⇒ 队伍在 MCP 注册表 / 看板 / 项目抽屉同时可见。\n- 真机证据目录：reports/live/2026-12-19-team-wizard-r4/（含 README.md、看板截图、mission-status.json 等）。\n- 界面改动按 docs/UI-AB-REVIEW.md 真拼 A/B 图（存 reports/ui-ab/2026-12-19-team-wizard-r4/）。"
+      ],
+      "provenance": {
+        "contract": "task-artifacts/task_1797684978433_28/delivery.json → writeScope.allowedPaths / writeScope.forbiddenPaths / verificationCommands（逐字抽取，未改写）",
+        "realViolations": "task-artifacts/task_1797684978433_28/delivery.json → writeScope.violations（G2 交付审计当时的真实越界清单）",
+        "requirementTexts": "历史派单原文未全量留档（session.log 只存截断 summary）；此处为上轮单测夹具按历史指令重建的相关片段"
+      }
+    },
+    {
+      "taskId": "task_1797712743974_1",
+      "label": "实证② R1 dsh 探测双通道（合同漏列 adapters/dsh.ts 且列入 forbiddenPaths ⇒ 合同自相矛盾）",
+      "mission": "mission_1797713884137_13",
+      "rev": "5b7354b6a7fc975a9abe76df7bd80d0890290ee4",
+      "revNote": "该任务的 baseCommit（派单时的仓状态）",
+      "specNamedPaths": [
+        "src/app/services/cli-transport/adapters/dsh.ts"
+      ],
+      "status": "failed",
+      "failureCode": "write_scope_violation",
+      "allowedPaths": [
+        "src/app/services/agent-detector.ts",
+        "src/app/services/cli-transport/adapters/dsh-probe.ts",
+        "src/app/__tests__",
+        "src/app/main/__tests__",
+        "reports/weak-model",
+        "src/app/services/cli-transport/__tests__",
+        "reports/__tests__",
+        "docs/rubric",
+        "src/app/main/main-entry.ts",
+        "src/electron/main.ts",
+        "src/stratix-gateway/index.ts",
+        "src/stratix-gateway/service/boot.ts",
+        "src/stratix-gateway/service/task-execution.ts",
+        "src/stratix-gateway/mcp/registry.ts",
+        "src/stratix-gateway/mcp/copilot.ts",
+        "src/stratix-gateway/mcp/types.ts",
+        "src/stratix-gateway/mcp/tools/atlas.ts"
+      ],
+      "forbiddenPaths": [
+        "src/app/services/cli-transport/adapters/dsh.ts"
+      ],
+      "verificationCommands": [
+        "npx tsc -p tsconfig.build-backend.json --noEmit",
+        "npx jest src/app/__tests__/agent-detector.test.ts src/app/__tests__/cli-transport-dsh.test.ts src/app/main/__tests__/client-import-graph.test.ts src/app/__tests__/browser-node-build-gate.test.ts"
+      ],
+      "realViolations": [
+        "src/app/services/cli-transport/adapters/dsh.ts"
+      ],
+      "requirementTexts": [
+        "实证（2026-12-20 b79bad9a 重启后首派）：assign 试锋被拒 agent_not_installed「dsh 未被检出」。本机 dsh=mise 独立二进制 0.2.2-rc.5（shims 在服务 PATH 内）；agent-detector.ts:98 dsh 名单（#224 探针）只跑 npx --no-install @deepseek-ai/dsh --version，本机实报 could not determine executable ⇒ 误判 not-installed，dsh 车道全瘫。名单按「无本地安装」优化，但 runtime dsh.ts:141 已认本机 PATH 有 dsh 并留快路径——探测与运行两张皮。方向：双通道探测＝①npx 包探针（保按需拉取）②which dsh 命中 ⇒ 直接 dsh --version；任一通过即 installed。",
+        "④回归测试钉死三形态；守 client 图纪律（dsh-probe.ts 纯常量叶子），不连坐 node 图。"
+      ],
+      "provenance": {
+        "contract": "task-artifacts/task_1797712743974_1/delivery.json → writeScope.allowedPaths / writeScope.forbiddenPaths / verificationCommands（逐字抽取，未改写）",
+        "realViolations": "task-artifacts/task_1797712743974_1/delivery.json → writeScope.violations（G2 交付审计当时的真实越界清单）",
+        "requirementTexts": "历史派单原文未全量留档（session.log 只存截断 summary）；此处为上轮单测夹具按历史指令重建的相关片段"
+      }
+    },
+    {
+      "taskId": "task_1797713924615_4",
+      "label": "实证②续 R2 dsh 探测双通道（合同补列 adapters/dsh.ts ⇒ 零差集零告警）",
+      "mission": "mission_1797713884137_13",
+      "rev": "5b7354b6a7fc975a9abe76df7bd80d0890290ee4",
+      "revNote": "与 R1 同一 baseCommit（对照：只改合同面，不改仓状态）",
+      "specNamedPaths": [
+        "src/app/services/cli-transport/adapters/dsh.ts"
+      ],
+      "status": "passed",
+      "failureCode": null,
+      "allowedPaths": [
+        "src/app/services/agent-detector.ts",
+        "src/app/services/cli-transport/adapters/dsh-probe.ts",
+        "src/app/services/cli-transport/adapters/dsh.ts",
+        "src/app/__tests__",
+        "src/app/main/__tests__",
+        "src/app/services/cli-transport/__tests__",
+        "reports/weak-model",
+        "reports/__tests__",
+        "docs/rubric",
+        "src/app/main/main-entry.ts",
+        "src/electron/main.ts",
+        "src/stratix-gateway/index.ts",
+        "src/stratix-gateway/service/boot.ts",
+        "src/stratix-gateway/service/task-execution.ts",
+        "src/stratix-gateway/mcp/registry.ts",
+        "src/stratix-gateway/mcp/copilot.ts",
+        "src/stratix-gateway/mcp/types.ts",
+        "src/stratix-gateway/mcp/tools/atlas.ts"
+      ],
+      "forbiddenPaths": [],
+      "verificationCommands": [
+        "npx tsc -p tsconfig.build-backend.json --noEmit",
+        "npx jest src/app/__tests__/agent-detector.test.ts src/app/__tests__/cli-transport-dsh.test.ts src/app/main/__tests__/client-import-graph.test.ts src/app/__tests__/browser-node-build-gate.test.ts"
+      ],
+      "realViolations": [],
+      "requirementTexts": [
+        "# dsh 探测双通道 R2 返修：cherry-pick 1c4ef292 + 合同补列 dsh.ts（mission_1797713884137_13）\nSPEC：dsh 安装探测双通道（R2 返修）mission_1797713884137_13\n背景：Stratix #224 的 dsh 安装探针只认 npm 包形态；R1 task_1797712743974_1 因合同把 src/app/services/cli-transport/adapters/dsh.ts 列入 forbiddenPaths（而需求点名要改它）⇒ 写范围门禁判越界 ⇒ 任务 failed。本单 R2 把 dsh.ts 补进 allowedPaths 并移除 forbidden 条目。\n需求原文（沿用 R1）：…runtime dsh.ts:141 已认本机 PATH 有 dsh 并留快路径——探测与运行两张皮。方向：双通道探测＝①npx 包探针（保按需拉取）②which dsh 命中 ⇒ 直接 dsh --version；任一通过即 installed。"
+      ],
+      "provenance": {
+        "contract": "task-artifacts/task_1797713924615_4/delivery.json → writeScope.allowedPaths / writeScope.forbiddenPaths / verificationCommands（逐字抽取，未改写）",
+        "realViolations": "task-artifacts/task_1797713924615_4/delivery.json → writeScope.violations（G2 交付审计当时的真实越界清单）",
+        "requirementTexts": "历史派单原文未全量留档（session.log 只存截断 summary）；此处为上轮单测夹具按历史指令重建的相关片段"
+      }
+    },
+    {
+      "taskId": "task_1797723473637_3",
+      "label": "实证③ LRA 遗留链下线（零残留验收逼出 4 个合同外文件）",
+      "mission": "mission_1797693619888_90",
+      "rev": "c29e731397905f7928e3a534311e83e9855ec3a0",
+      "revNote": "该任务的 baseCommit（派单时的仓状态）",
+      "specNamedPaths": [
+        "src/stratix-gateway/api/routes/lra.ts",
+        "tests/contract/rest-face.test.ts",
+        "tests/stratix-gateway/AgentOrchestrationService.test.ts",
+        "scripts/dead-code-scan.ts"
+      ],
+      "status": "failed",
+      "failureCode": "write_scope_violation",
+      "allowedPaths": [
+        "src/stratix-lra-bridge",
+        "src/stratix-gateway/lra",
+        "src/stratix-gateway/agent",
+        "src/stratix-gateway/index.ts",
+        "src/app/__tests__",
+        "package.json",
+        "package-lock.json",
+        "docs/deprecated",
+        "reports/ops",
+        "reports/weak-model",
+        "src/__tests__",
+        "src/stratix-gateway/__tests__",
+        "docs/__tests__",
+        "reports/__tests__",
+        "docs/rubric",
+        "src/app/main/main-entry.ts",
+        "src/electron/main.ts",
+        "src/stratix-gateway/service/boot.ts",
+        "src/stratix-gateway/service/task-execution.ts",
+        "src/stratix-gateway/mcp/registry.ts",
+        "src/stratix-gateway/mcp/copilot.ts",
+        "src/stratix-gateway/mcp/types.ts",
+        "src/stratix-gateway/mcp/tools/atlas.ts"
+      ],
+      "forbiddenPaths": [
+        "packages/task-engine",
+        "packages/contracts",
+        "vendor"
+      ],
+      "verificationCommands": [
+        "npx tsc -p tsconfig.build-backend.json --noEmit",
+        "bash -c '! git grep -nE \"stratix-lra-bridge|LRAClient|LRAService\" -- src'",
+        "npm run build"
+      ],
+      "realViolations": [
+        "scripts/dead-code-scan.ts",
+        "src/stratix-gateway/api/routes/lra.ts",
+        "tests/contract/rest-face.test.ts",
+        "tests/stratix-gateway/AgentOrchestrationService.test.ts"
+      ],
+      "requirementTexts": [
+        "owner 发现 npm 包代码里仍有 LRA Server 调用（LRAClient 走 axios HTTP）。查证：src/stratix-lra-bridge/ 三文件被 gateway/agent/（AgentOrchestrationService 单例、LLMAgent、OpenClawAgent）与 gateway/lra/LRAService 引用，index.ts:481 启动挂单例；现役 cli-transport 零依赖——task-engine 原生化后是死而未葬的遗留，npm 用户没有 LRA Server。",
+        "②git grep stratix-lra-bridge / LRAClient / LRAService 在 src/ 零残留（除下线文档引用）；③全量 jest 0 失败、doctor/start/health 真机回归绿；④npm 包重装后装完体积较 362MB 有可见下降。",
+        "拆除改动 + 下线文档 docs/deprecated/lra-bridge-removal.md + 可达性追踪报告 reports/ops/lra-removal-20261220.md + reports/weak-model/<任务id>.md"
+      ],
+      "provenance": {
+        "contract": "task-artifacts/task_1797723473637_3/delivery.json → writeScope.allowedPaths / writeScope.forbiddenPaths / verificationCommands（逐字抽取，未改写）",
+        "realViolations": "task-artifacts/task_1797723473637_3/delivery.json → writeScope.violations（G2 交付审计当时的真实越界清单）",
+        "requirementTexts": "历史派单原文未全量留档（session.log 只存截断 summary）；此处为上轮单测夹具按历史指令重建的相关片段"
+      }
+    }
+  ]
+}
