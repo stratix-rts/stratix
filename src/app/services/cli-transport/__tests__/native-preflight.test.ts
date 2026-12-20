@@ -8,7 +8,10 @@
  *   ③ 失配 ⇒ blocked（快速失败、零副作用、可行动 reason、失败码仍由 runtime 决定）；
  *   ④ ok ⇒ 零开销（不注入 env、不产生 warning、组装结果逐字不变）；
  *   ⑤ 探测器自身异常 ≠ 失配（fail-open 放行 + 一行 warning；确证失配必须拦）；
- *   ⑥ 探测器**依赖注入**（测试注入假探针，不依赖真机 npx 缓存状态与真 node）。
+ *   ⑥ 探测器**依赖注入**（测试注入假探针，不依赖真机 npx 缓存状态与真 node）；
+ *   ⑦ **探测面一致性**（@since task_1797770011520_7）：探针判的那颗 node（探测面）
+ *     与 CLI 进程实际会用的那颗 node（真实 exec 面）**同源**；两腿不是同一颗 ⇒ 拦；
+ *     **ABI 判定只认真实 exec 面那颗**（不认探测侧的另一个）；报告打印双方路径与版本。
  *
  * 边界：本文件只写临时目录 + 假探针；不碰真机 npx 缓存、不拉起真 node。
  */
@@ -31,9 +34,6 @@ import {
   resolveRequestedPackageSpec,
   resolveRunnerNodeRuntime,
   resolveRunnerNodeRuntimes,
-  type NativeNodeRunInput,
-  type NativeNodeRunOutput,
-  type NativeNodeRuntime,
   type NativePreflightProbe,
   type NativePreflightProbeResult,
 } from '../native-preflight';
@@ -41,6 +41,10 @@ import { createMinimaxAdapter } from '../adapters/minimax';
 import { createClaudeAdapter } from '../adapters/claude';
 import { createCliTransport } from '../runtime';
 import { collect, createFakeProcessFactory } from '../../../__tests__/helpers/fake-process';
+import {
+  createStubNodeRunner,
+  stubAbiMismatchMessage,
+} from '../../../__tests__/helpers/native-preflight-stub';
 
 /** 本文件造过的临时根（afterEach 统一清）。 */
 const roots: string[] = [];
@@ -262,44 +266,35 @@ function fakeNpxCache(spec: string): { readonly cacheDir: string; readonly nativ
   return { cacheDir, nativeFile };
 }
 
-/** 造一个假的 runNode（返回指定 payload；记录被探了哪些文件）。 */
-function fakeNodeRunner(
-  payload: (files: readonly string[]) => NativeNodeRunOutput
-): { readonly run: (input: NativeNodeRunInput) => NativeNodeRunOutput; readonly seen: string[][] } {
-  const seen: string[][] = [];
-  return {
-    seen,
-    run: (input) => {
-      seen.push([...input.files]);
-      return payload(input.files);
-    },
-  };
-}
-
-/** 探测脚本的输出（标记 + JSON）。 */
-function probePayload(
-  files: readonly string[],
-  results: ReadonlyArray<{ readonly file: string; readonly ok: boolean; readonly message?: string }>
-): string {
-  return (
-    'STRATIX_NATIVE_PROBE_JSON:' +
-    JSON.stringify({ version: 'v26.14.0', abi: '147', results })
-  );
+/**
+ * 造一条**假的 PATH**（里面只有一颗假 node）—— 让「真实 exec 腿」的解析在测试里是确定的。
+ *
+ * why：真实 exec 腿 = **CLI 进程看到的 PATH** 里第一个 node ⇒ 测试必须自造 PATH
+ *   （本机 /usr/bin 有没有 node 因机器而异 ⇒ 不能拿它当基准）。
+ */
+function fakePathWithNode(prefix: string): { readonly dir: string; readonly nodeBinary: string } {
+  const dir = tempRoot(prefix);
+  const nodeBinary = path.join(dir, 'node');
+  fs.writeFileSync(nodeBinary, '#!/bin/sh\n');
+  fs.chmodSync(nodeBinary, 0o755);
+  return { dir, nodeBinary };
 }
 
 describe('native preflight：生产探测器（注入假 runNode）', () => {
   test('确证 ABI 失配 ⇒ blocked，reason 含可行动指引（rebuild 命令 + 目标 node + 两个 ABI 数字）', () => {
     const { cacheDir, nativeFile } = fakeNpxCache('@minimax-ai/code@0.8.3');
-    const message =
-      `The module '${nativeFile}' was compiled against a different Node.js version using ` +
-      'NODE_MODULE_VERSION 137. This version of Node.js requires NODE_MODULE_VERSION 147.';
-    const runner = fakeNodeRunner((files) =>
-      ({
-        stdout: probePayload(files, files.map((file) => ({ file, ok: false, message }))),
-        stderr: '',
-        status: 1,
-      })
-    );
+    const message = stubAbiMismatchMessage(nativeFile, 137, 147);
+    // 真实 exec 腿 = CLI 进程看到的 PATH 里第一个 node ⇒ 测试自造 PATH（不依赖本机 /usr/bin）。
+    const { dir: execPathDir, nodeBinary } = fakePathWithNode('stratix-native-exec-');
+    const runner = createStubNodeRunner({
+      paths: {
+        [nodeBinary]: {
+          version: 'v26.14.0',
+          abi: '147',
+          failures: [{ file: nativeFile, message }],
+        },
+      },
+    });
     const probe = createNativePreflightProbe({ runNode: runner.run, npmCacheDir: cacheDir });
 
     const result = probe({
@@ -307,7 +302,7 @@ describe('native preflight：生产探测器（注入假 runNode）', () => {
         binary: 'npx',
         args: ['-y', '-p', '@minimax-ai/code@0.8.3', 'mcode', 'exec', 'hi'],
       },
-      env: { PATH: '/usr/bin' },
+      env: { PATH: execPathDir },
     });
 
     expect(result.kind).toBe('blocked');
@@ -321,25 +316,31 @@ describe('native preflight：生产探测器（注入假 runNode）', () => {
     expect(result.reason).toContain('上游原文：');
     // 失败码归类不改（本模块只出 reason）。
     expect(result.reason).toContain('ABI 失配');
+    // 目标 node = **真实 exec 路径**那颗（判据只认它；指引的 ABI 也跟它走）。
+    expect(result.reason).toContain(nodeBinary);
+    expect(result.reason).toContain(`env PATH="${execPathDir}:$PATH" npm rebuild better-sqlite3`);
   });
 
   test('全部加载得了 ⇒ ok，且零注入零告警（reason 为空）', () => {
     const { cacheDir } = fakeNpxCache('@minimax-ai/code@0.8.3');
-    const runner = fakeNodeRunner((files) =>
-      ({
-        stdout: probePayload(files, files.map((file) => ({ file, ok: true }))),
-        stderr: '',
-        status: 0,
-      })
-    );
+    const { dir: execPathDir, nodeBinary } = fakePathWithNode('stratix-native-ok-');
+    const runner = createStubNodeRunner({
+      paths: { [nodeBinary]: { version: 'v26.14.0', abi: '147' } },
+    });
     const probe = createNativePreflightProbe({ runNode: runner.run, npmCacheDir: cacheDir });
 
     const result = probe({
       command: { binary: 'npx', args: ['-y', '-p', '@minimax-ai/code@0.8.3', 'mcode', 'exec', 'hi'] },
-      env: { PATH: '/usr/bin' },
+      env: { PATH: execPathDir },
     });
 
-    expect(result).toEqual({ kind: 'ok', reason: '' });
+    expect(result.kind).toBe('ok');
+    if (result.kind !== 'ok') throw new Error('不是 ok');
+    expect(result.reason).toBe('');
+    // 报告打印**双方**路径与版本（探测面 ⇄ 真实 exec 面）。
+    expect(result.report).toContain(nodeBinary);
+    expect(result.report).toContain('v26.14.0');
+    expect(result.report).toContain('NODE_MODULE_VERSION 147');
   });
 
   test('包根里没有原生模块 ⇒ ok 且**一个进程都不 spawn**（零开销）', () => {
@@ -351,22 +352,20 @@ describe('native preflight：生产探测器（注入假 runNode）', () => {
       JSON.stringify({ _npx: { packages: ['pkg'] } }),
       'utf-8'
     );
-    const runner = fakeNodeRunner((files) => ({
-      stdout: probePayload(files, []),
-      stderr: '',
-      status: 0,
-    }));
+    const runner = createStubNodeRunner({});
     const probe = createNativePreflightProbe({ runNode: runner.run, npmCacheDir: cacheDir });
 
     const result = probe({ command: { binary: 'npx', args: ['-y', 'pkg'] }, env: { PATH: '/usr/bin' } });
 
     expect(result.kind).toBe('ok');
-    expect(runner.seen).toHaveLength(0);
+    // 零进程：mise 腿一次没跑、任何路径腿一次没跑。
+    expect(runner.seen.mise).toHaveLength(0);
+    expect(Object.keys(runner.seen.paths)).toHaveLength(0);
   });
 
   test('探测器自身跑不出来（输出不成 JSON）⇒ 放行（探不了 ≠ 坏了）', () => {
     const { cacheDir } = fakeNpxCache('@minimax-ai/code@0.8.3');
-    const runner = fakeNodeRunner(() => ({ stdout: 'boom', stderr: '', status: 1 }));
+    const runner = { run: () => ({ stdout: 'boom', stderr: '', status: 1 }) };
     const probe = createNativePreflightProbe({ runNode: runner.run, npmCacheDir: cacheDir });
 
     const result = probe({
@@ -379,11 +378,10 @@ describe('native preflight：生产探测器（注入假 runNode）', () => {
 
   test('npx 包根在缓存里找不到 ⇒ unknown（判不准 ⇒ 放行 + 一行 warning）', () => {
     const cacheDir = tempRoot('stratix-native-miss-');
-    const probe = createNativePreflightProbe({ runNode: fakeNodeRunner(() => ({
-      stdout: '',
-      stderr: '',
-      status: 0,
-    })).run, npmCacheDir: cacheDir });
+    const probe = createNativePreflightProbe({
+      runNode: createStubNodeRunner({}).run,
+      npmCacheDir: cacheDir,
+    });
 
     const result = probe({
       command: { binary: 'npx', args: ['-y', '-p', '@nobody/pkg', 'bin'] },
@@ -397,210 +395,199 @@ describe('native preflight：生产探测器（注入假 runNode）', () => {
 });
 
 // ============================================================================
-// 多腿覆盖回归（task_1797679788322_16）：同一条 mcode 命令里活着两颗 node
-//   —— mise exec 钉版腿（exec 层解析 npx/npm）+ `#!/usr/bin/env node` shebang 的 PATH 扫描腿。
-//   黑盒 hook 实测（沙箱内复现）：直命令真二进制落钉版（147），shebang 腿沿 PATH 落
-//   openclaw node-v24.22.1（137）⇒ 只探一条腿必然假放行。三连组合（147崩/137拦/147放行再崩）
-//   逐形态钉住；双腿对齐 ⇒ ok（dsh 等单腿对齐通道不受多腿化影响）。
+// 探测面一致性回归（@since task_1797770011520_7 · mission_1797749809583_5）
+//   —— 探测面（探针实测的那颗 node）⇄ 真实 exec 面（CLI 进程实际会用的那颗 node）。
+//   真机实证（reports/ops/preflight-probe-vs-exec-node.md §二 / minimax-node-legs-unified.md §三）：
+//   mise 会**改写**子进程 PATH ⇒ spawn env 的 PATH ≠ CLI 进程看到的 PATH ⇒ 探针可能探的是
+//   **另一颗** node ⇒ 探测绿、实跑崩。
+//   ⇒ 本块钉住四件事：两腿一致 = 过 / 两腿不一致 = 拦（fail-loud）/ ABI 判定只认真实 exec 面 /
+//      报告打印双方路径与版本。
 // ============================================================================
 
-describe('native preflight：多腿覆盖（task_1797679788322_16 三连回归）', () => {
-  /** 造 node 的 ABI 失配原文（compiled = 模块编于，required = 当前 node 要求）。 */
-  function abiMessage(file: string, compiled: number, required: number): string {
-    return (
-      `The module '${file}' was compiled against a different Node.js version using ` +
-      `NODE_MODULE_VERSION ${compiled}. This version of Node.js requires NODE_MODULE_VERSION ${required}.`
-    );
+describe('native preflight：探测面一致性（探测面 ⇄ 真实 exec 面）', () => {
+  /** 造一条假的 node 可执行文件（PATH 扫描用）。 */
+  function fakeNodeIn(dir: string): string {
+    const binary = path.join(dir, 'node');
+    fs.writeFileSync(binary, '#!/bin/sh\n');
+    fs.chmodSync(binary, 0o755);
+    return binary;
   }
 
-  /** 探测脚本输出（自定义该腿实测的 node 版本 / ABI —— 两颗腿各报各的）。 */
-  function legPayload(
-    files: readonly string[],
-    results: ReadonlyArray<{ readonly file: string; readonly ok: boolean; readonly message?: string }>,
-    version: string,
-    abi: string
-  ): string {
-    return 'STRATIX_NATIVE_PROBE_JSON:' + JSON.stringify({ version, abi, results });
-  }
-
-  /** 按腿应答的假 runNode：mise 腿 / PATH 腿各给一份 payload（并记录每腿各被探了哪些文件）。 */
-  function twoLegRunner(legs: {
-    readonly mise: (files: readonly string[]) => NativeNodeRunOutput;
-    readonly path: (files: readonly string[]) => NativeNodeRunOutput;
-  }): {
-    readonly run: (input: NativeNodeRunInput) => NativeNodeRunOutput;
-    readonly seenMise: string[][];
-    readonly seenPath: string[][];
-  } {
-    const seenMise: string[][] = [];
-    const seenPath: string[][] = [];
-    return {
-      seenMise,
-      seenPath,
-      run: (input) => {
-        if (input.runtime.kind === 'mise') {
-          seenMise.push([...input.files]);
-          return legs.mise(input.files);
-        }
-        seenPath.push([...input.files]);
-        return legs.path(input.files);
+  /**
+   * 造一个 **mise 形态**的派单场景（三条腿各自可独立 ⇒ 刻意不一致就是本单要拦的形态）。
+   *
+   * 三条腿：
+   *   · **钉版腿** = mise exec 层解析的那颗（探测侧；rebuild 指引跑在它上面）；
+   *   · **真实 exec 腿** = CLI 进程看到的 PATH（**内层 PATH**）里第一个 node；
+   *   · **spawn env PATH 腿** = 环境对外声明的那颗（探针 v1 用的就是它 ⇒ 老病灶）。
+   *
+   * @param legs 各腿身份（省略 = 与真实 exec 腿同一颗 ⇒ 一致）
+   */
+  function miseScenario(legs: {
+    readonly pinned?: { readonly version: string; readonly abi: string };
+    readonly exec?: { readonly version: string; readonly abi: string };
+    readonly advertised?: { readonly version: string; readonly abi: string };
+    /** 原生模块的「编译期 ABI」（给了 = 真实 exec 腿加载不了它 ⇒ ABI 失配形态）。 */
+    readonly compiledAbi?: number;
+  }) {
+    const { cacheDir, nativeFile } = fakeNpxCache('@minimax-ai/code@0.8.3');
+    // 内层 PATH（mise 改写过的）—— CLI 进程真正看到的那份 ⇒ 真实 exec 腿从这儿解析。
+    const innerDir = tempRoot('stratix-native-inner-');
+    const execBinary = fakeNodeIn(innerDir);
+    // 钉版腿（mise exec 层解析的那颗）：另一份目录 ⇒ 路径不同、版本可比。
+    const pinnedDir = tempRoot('stratix-native-pinned-');
+    const pinnedBinary = fakeNodeIn(pinnedDir);
+    // spawn env 的 PATH（环境对外声明的那份）：还要放一个假 mise（否则没有 mise 腿）。
+    const outerDir = tempRoot('stratix-native-outer-');
+    const advertisedBinary = fakeNodeIn(outerDir);
+    const miseBinary = path.join(outerDir, 'mise');
+    fs.writeFileSync(miseBinary, '#!/bin/sh\n');
+    fs.chmodSync(miseBinary, 0o755);
+    const execLeg = legs.exec ?? { version: 'v26.14.0', abi: '147' };
+    const pinnedLeg = legs.pinned ?? execLeg;
+    const advertisedLeg = legs.advertised ?? execLeg;
+    const failures =
+      legs.compiledAbi === undefined
+        ? []
+        : [
+            {
+              file: nativeFile,
+              message: stubAbiMismatchMessage(nativeFile, legs.compiledAbi, Number(execLeg.abi)),
+            },
+          ];
+    const runner = createStubNodeRunner({
+      mise: {
+        version: pinnedLeg.version,
+        abi: pinnedLeg.abi,
+        execPath: pinnedBinary,
+        path: innerDir,
       },
+      paths: {
+        [execBinary]: {
+          version: execLeg.version,
+          abi: execLeg.abi,
+          execPath: execBinary,
+          failures,
+        },
+        [advertisedBinary]: {
+          version: advertisedLeg.version,
+          abi: advertisedLeg.abi,
+          execPath: advertisedBinary,
+        },
+      },
+    });
+    const probe = createNativePreflightProbe({ runNode: runner.run, npmCacheDir: cacheDir });
+    return {
+      probe,
+      nativeFile,
+      execBinary,
+      pinnedBinary,
+      advertisedBinary,
+      innerDir,
+      outerDir,
+      seen: runner.seen,
     };
   }
 
-  test('三连①（147 崩形态）：模块编于 137、双腿实测都 147 ⇒ blocked，双腿指引各按各的口径重编到 147', () => {
-    const { cacheDir, nativeFile } = fakeNpxCache('@minimax-ai/code@0.8.3');
-    const message = abiMessage(nativeFile, 137, 147);
-    const pathDir = tempRoot('stratix-native-leg-a-');
-    fs.writeFileSync(path.join(pathDir, 'node'), '#!/bin/sh\n');
-    fs.chmodSync(path.join(pathDir, 'node'), 0o755);
-    const runner = twoLegRunner({
-      mise: (files) => ({
-        stdout: legPayload(files, files.map((file) => ({ file, ok: false, message })), 'v26.14.0', '147'),
-        stderr: '',
-        status: 1,
-      }),
-      path: (files) => ({
-        stdout: legPayload(files, files.map((file) => ({ file, ok: false, message })), 'v26.14.0', '147'),
-        stderr: '',
-        status: 1,
-      }),
-    });
-    const probe = createNativePreflightProbe({ runNode: runner.run, npmCacheDir: cacheDir });
+  /** 这次 spawn 的命令行（mise 形态 = mcode 车道的真实形态）。 */
+  function miseCommand() {
+    return {
+      binary: 'mise',
+      args: [
+        'exec',
+        'node@26.14.0',
+        '--',
+        'npx',
+        '-y',
+        '-p',
+        '@minimax-ai/code@0.8.3',
+        'mcode',
+        'exec',
+        'hi',
+      ],
+    };
+  }
 
-    const result = probe({
-      command: {
-        binary: 'mise',
-        args: ['exec', 'node@26.14.0', '--', 'npx', '-y', '-p', '@minimax-ai/code@0.8.3', 'mcode', 'exec', 'hi'],
-      },
-      env: { PATH: `${pathDir}:/usr/bin` },
+  test('ABI 失配（模块编于 137、真实 exec 腿要 147）⇒ blocked，判据与指引都跟**真实 exec 腿**走', () => {
+    const scenario = miseScenario({ compiledAbi: 137 });
+    const result = scenario.probe({
+      command: miseCommand(),
+      env: { PATH: scenario.outerDir },
     });
 
     expect(result.kind).toBe('blocked');
     if (result.kind !== 'blocked') throw new Error('不是 blocked');
-    expect(runner.seenMise.length).toBeGreaterThan(0);
-    expect(runner.seenPath.length).toBeGreaterThan(0);
-    // 多腿指引：两颗 node 都列出来，各按各的 rebuild 口径。
-    expect(result.reason).toContain('2 颗不同的 node');
-    expect(result.reason).toContain('mise exec node@26.14.0 -- npm rebuild better-sqlite3');
-    expect(result.reason).toContain(`env PATH="${pathDir}:$PATH" npm rebuild better-sqlite3`);
-    // 两个 ABI 数字 + 每腿实测版本都在指引里。
+    // 目标 node = 真实 exec 腿（路径 + 实测版本都在指引里）。
+    expect(result.reason).toContain(scenario.execBinary);
+    expect(result.reason).toContain('v26.14.0');
     expect(result.reason).toContain('NODE_MODULE_VERSION 137');
     expect(result.reason).toContain('NODE_MODULE_VERSION 147');
-    expect(result.reason).toContain('v26.14.0');
-  });
-
-  test('三连②（137 拦形态）：模块编于 137、mise 腿 147 / PATH 腿 137 ⇒ mise 腿失配 ⇒ blocked（旧单腿探 PATH 腿会假放行）', () => {
-    const { cacheDir, nativeFile } = fakeNpxCache('@minimax-ai/code@0.8.3');
-    const message = abiMessage(nativeFile, 137, 147);
-    const pathDir = tempRoot('stratix-native-leg-b-');
-    const nodeBinary = path.join(pathDir, 'node');
-    fs.writeFileSync(nodeBinary, '#!/bin/sh\n');
-    fs.chmodSync(nodeBinary, 0o755);
-    const runner = twoLegRunner({
-      // mise 腿（147）：加载 137 的模块 ⇒ 失配。
-      mise: (files) => ({
-        stdout: legPayload(files, files.map((file) => ({ file, ok: false, message })), 'v26.14.0', '147'),
-        stderr: '',
-        status: 1,
-      }),
-      // PATH 腿（137）：模块就是编于 137 ⇒ 这条腿加载得了。
-      path: (files) => ({
-        stdout: legPayload(files, files.map((file) => ({ file, ok: true })), 'v24.22.1', '137'),
-        stderr: '',
-        status: 0,
-      }),
-    });
-    const probe = createNativePreflightProbe({ runNode: runner.run, npmCacheDir: cacheDir });
-
-    const result = probe({
-      command: {
-        binary: 'mise',
-        args: ['exec', 'node@26.14.0', '--', 'npx', '-y', '-p', '@minimax-ai/code@0.8.3', 'mcode', 'exec', 'hi'],
-      },
-      env: { PATH: `${pathDir}:/usr/bin` },
-    });
-
-    expect(result.kind).toBe('blocked');
-    if (result.kind !== 'blocked') throw new Error('不是 blocked');
-    // 失配腿标出来（mise 腿）；PATH 腿实测 137 也逐腿写全。
-    expect(result.reason).toContain(
-      'mise exec node@26.14.0 腿（实测 v26.14.0 / NODE_MODULE_VERSION 147）（本次失配的腿）'
-    );
-    expect(result.reason).toContain(`PATH node ${nodeBinary} 腿（实测 v24.22.1 / NODE_MODULE_VERSION 137）`);
+    // rebuild 口径：真实 exec 腿 == 钉版腿 ⇒ 走 mise 口径（产物 ABI = 钉版 ABI = 实跑 ABI）。
     expect(result.reason).toContain('mise exec node@26.14.0 -- npm rebuild better-sqlite3');
+    // 内层 PATH 是**观测**来的（真跑了一次 mise 腿），不是推的。
+    expect(scenario.seen.mise.length).toBeGreaterThan(0);
   });
 
-  test('三连③（147 放行再崩形态）：模块编于 147、mise 腿 147 / PATH 腿 137 ⇒ PATH 腿失配 ⇒ blocked（R2 类假放行现被拦）', () => {
-    const { cacheDir, nativeFile } = fakeNpxCache('@minimax-ai/code@0.8.3');
-    const message = abiMessage(nativeFile, 147, 137);
-    const pathDir = tempRoot('stratix-native-leg-c-');
-    const nodeBinary = path.join(pathDir, 'node');
-    fs.writeFileSync(nodeBinary, '#!/bin/sh\n');
-    fs.chmodSync(nodeBinary, 0o755);
-    const runner = twoLegRunner({
-      // mise 腿（147）：模块编于 147 ⇒ 这条腿加载得了（R2 探针只看这条 ⇒ 假放行）。
-      mise: (files) => ({
-        stdout: legPayload(files, files.map((file) => ({ file, ok: true })), 'v26.14.0', '147'),
-        stderr: '',
-        status: 0,
-      }),
-      // PATH 腿（137）：加载 147 的模块 ⇒ 失配（真机 147 崩的正是这条腿）。
-      path: (files) => ({
-        stdout: legPayload(files, files.map((file) => ({ file, ok: false, message })), 'v24.22.1', '137'),
-        stderr: '',
-        status: 1,
-      }),
+  test('钉版腿与真实 exec 腿不是同一颗 node ⇒ 拦（fail-loud：双方各是什么、差在哪、怎么对齐）', () => {
+    const scenario = miseScenario({
+      pinned: { version: 'v26.14.0', abi: '147' },
+      exec: { version: 'v24.22.1', abi: '137' },
     });
-    const probe = createNativePreflightProbe({ runNode: runner.run, npmCacheDir: cacheDir });
-
-    const result = probe({
-      command: {
-        binary: 'mise',
-        args: ['exec', 'node@26.14.0', '--', 'npx', '-y', '-p', '@minimax-ai/code@0.8.3', 'mcode', 'exec', 'hi'],
-      },
-      env: { PATH: `${pathDir}:/usr/bin` },
+    const result = scenario.probe({
+      command: miseCommand(),
+      env: { PATH: scenario.outerDir },
     });
 
     expect(result.kind).toBe('blocked');
     if (result.kind !== 'blocked') throw new Error('不是 blocked');
-    // 失配的是 PATH 腿 ⇒ 指引按 PATH 腿口径给（顶 PATH 重编到 137），不再一律 mise 前缀。
-    expect(result.reason).toContain(
-      `PATH node ${nodeBinary} 腿（实测 v24.22.1 / NODE_MODULE_VERSION 137）（本次失配的腿）`
-    );
-    expect(result.reason).toContain(`env PATH="${pathDir}:$PATH" npm rebuild better-sqlite3`);
+    // 双方各是什么（路径 + 实测版本/ABI）。
+    expect(result.reason).toContain(scenario.execBinary);
+    expect(result.reason).toContain('v24.22.1');
+    expect(result.reason).toContain('NODE_MODULE_VERSION 137');
+    expect(result.reason).toContain(scenario.pinnedBinary);
+    expect(result.reason).toContain('v26.14.0');
+    // 差在哪 + 怎么对齐（缺任一样，用户都只能猜 ⇒ 钉死三样都在）。
+    expect(result.reason).toContain('差在哪');
+    expect(result.reason).toContain('怎么对齐');
+    expect(result.reason).toContain('MISE_ACTIVATE_AGGRESSIVE');
   });
 
-  test('双腿都对齐（模块编于 137、双腿实测都 137）⇒ ok 零注入（dsh 等对齐通道不受多腿化影响）', () => {
-    const { cacheDir } = fakeNpxCache('@minimax-ai/code@0.8.3');
-    const pathDir = tempRoot('stratix-native-leg-d-');
-    fs.writeFileSync(path.join(pathDir, 'node'), '#!/bin/sh\n');
-    fs.chmodSync(path.join(pathDir, 'node'), 0o755);
-    const runner = twoLegRunner({
-      mise: (files) => ({
-        stdout: legPayload(files, files.map((file) => ({ file, ok: true })), 'v24.22.1', '137'),
-        stderr: '',
-        status: 0,
-      }),
-      path: (files) => ({
-        stdout: legPayload(files, files.map((file) => ({ file, ok: true })), 'v24.22.1', '137'),
-        stderr: '',
-        status: 0,
-      }),
+  test('spawn env PATH 腿与真实 exec 腿不是同一颗 ⇒ 拦（这正是「探测绿、实跑崩」的老病灶）', () => {
+    // 探针 v1 探的就是 spawn env 的 PATH 腿 ⇒ 它绿、实跑崩 ⇒ 本单必须拦住这个形态。
+    const scenario = miseScenario({
+      exec: { version: 'v24.22.1', abi: '137' },
+      advertised: { version: 'v26.14.0', abi: '147' },
     });
-    const probe = createNativePreflightProbe({ runNode: runner.run, npmCacheDir: cacheDir });
-
-    const result = probe({
-      command: {
-        binary: 'mise',
-        args: ['exec', 'node@26.14.0', '--', 'npx', '-y', '-p', '@minimax-ai/code@0.8.3', 'mcode', 'exec', 'hi'],
-      },
-      env: { PATH: `${pathDir}:/usr/bin` },
+    const result = scenario.probe({
+      command: miseCommand(),
+      env: { PATH: scenario.outerDir },
     });
 
-    expect(result).toEqual({ kind: 'ok', reason: '' });
-    expect(runner.seenMise.length).toBeGreaterThan(0);
-    expect(runner.seenPath.length).toBeGreaterThan(0);
+    expect(result.kind).toBe('blocked');
+    if (result.kind !== 'blocked') throw new Error('不是 blocked');
+    expect(result.reason).toContain(scenario.execBinary);
+    expect(result.reason).toContain(scenario.advertisedBinary);
+    expect(result.reason).toContain('差在哪');
+    expect(result.reason).toContain('怎么对齐');
+  });
+
+  test('两条腿是同一颗 node ⇒ ok（零注入零告警），且报告打印**双方**路径与版本', () => {
+    const scenario = miseScenario({});
+    const result = scenario.probe({
+      command: miseCommand(),
+      env: { PATH: scenario.outerDir },
+    });
+
+    expect(result.kind).toBe('ok');
+    if (result.kind !== 'ok') throw new Error('不是 ok');
+    expect(result.reason).toBe('');
+    // 报告：探测面（钉版腿）⇄ 真实 exec 面 ⇒ **双方路径与版本**都在。
+    expect(result.report).toContain(scenario.execBinary);
+    expect(result.report).toContain(scenario.pinnedBinary);
+    expect(result.report).toContain('v26.14.0');
+    expect(result.report).toContain('NODE_MODULE_VERSION 147');
+    // 内层 PATH 是**观测**来的（真跑了一次 mise 腿），不是推的。
+    expect(scenario.seen.mise.length).toBeGreaterThan(0);
   });
 });
 
