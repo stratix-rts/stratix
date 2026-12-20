@@ -29,6 +29,10 @@ import type {
   TaskDeliveryAuditRecord,
   TaskWorkspaceDeliveryReview,
 } from './task-workspace-lifecycle';
+import {
+  compareTaskEngineDistToWorkspaceSource,
+  resolveTaskEnginePackageDirUnder,
+} from './task-engine-source-fingerprint-node';
 import { ensureStratixLinkFamily } from './task-workspace-stratix-links-node';
 import { ledgerWorkspaceClaimed, ledgerWorkspaceDestroyed } from './workspace-lifecycle-ledger-node';
 
@@ -66,6 +70,28 @@ export const WORKTREE_NODE_MODULES_SYMLINK_NOTICE =
   + '禁止在本工作区执行 npm ci、npm install 等会改写共享依赖的操作；如确需本地实装，'
   + '请复制工作区到隔离副本后在副本内验证，不得写入共享检出。';
 
+/**
+ * 【A 腿 · 只读告警】软链穿透的引擎 dist 相对本工区源码滞后（@since task_1797792191637_7）。
+ *
+ * why 只告警不改链：软链指向**共享检出**的 node_modules，改链/重装都会写共享面，跨检出
+ *   行为风险不可控；类型面已由根 tsconfig paths 钉死到本工区 src（修法 B，治本），这里只剩
+ *   「jest 运行时可能吃到旧 dist」的提示义务。
+ */
+export const WORKTREE_TASK_ENGINE_STALENESS_NOTICE =
+  '【引擎构建滞后告知】本工作区 node_modules 软链指向共享检出的 @stratix/task-engine，'
+  + '其 dist 构建产物相对本工作区的 packages/task-engine 源码滞后。'
+  + '类型解析已钉死到本工作区源码（根 tsconfig paths），类型门禁不受影响；'
+  + '如需让 jest 运行时吃到新引擎代码，请在交付合同自带 npm run build:task-engine 前置，'
+  + '不得直接写入共享检出的 node_modules。';
+
+/** 同上，但证据缺失（缺 manifest / 清单损坏）⇒ 如实说「无法核实」，不冒充 fresh。 */
+export const WORKTREE_TASK_ENGINE_STALENESS_UNVERIFIED_NOTICE =
+  '【引擎构建存疑告知】本工作区 node_modules 软链指向共享检出的 @stratix/task-engine，'
+  + '但无法核实其 dist 构建产物是否与本工作区源码一致（缺构建清单或清单不可读）。'
+  + '类型解析已钉死到本工作区源码（根 tsconfig paths），类型门禁不受影响；'
+  + '如遇来源不明的运行时行为，可在交付合同自带 npm run build:task-engine 前置，'
+  + '不得直接写入共享检出的 node_modules。';
+
 export interface TaskWorkspaceRegistryEntry {
   readonly taskId: string;
   readonly sourceRoot: string;
@@ -75,6 +101,11 @@ export interface TaskWorkspaceRegistryEntry {
   readonly baseCommit: string;
   readonly nodeModulesDependency?: TaskWorkspaceNodeModulesDependency;
   readonly nodeModulesDependencyNotice?: string;
+  /**
+   * 引擎 dist 相对本工区源码滞后（或无法核实）的只读告警（@since task_1797792191637_7）。
+   * 仅在 node_modules 为软链形态时核对；不改链、不阻断 prepare。
+   */
+  readonly nodeModulesStalenessNotice?: string;
   readonly retainRequested: boolean;
   /**
    * 任务**显式**要求保留工作区（@since task_1797157995728_13）。
@@ -653,6 +684,17 @@ async function resolveNodeModulesDependency(
     return 'exempt_real';
   }
   return registered;
+}
+
+/**
+ * 两个路径 realpath 后是否同处（任一不存在/不可解 ⇒ false —— 缺证据不做判定）。
+ */
+async function sameRealpath(a: string, b: string): Promise<boolean> {
+  try {
+    return await fs.realpath(a) === await fs.realpath(b);
+  } catch {
+    return false;
+  }
 }
 
 /** Claude Code 风格的依赖软链 + .worktreeinclude 小文件复制。 */
@@ -1388,6 +1430,34 @@ export function createNodeTaskWorkspaceLifecycle(
           nodeModulesDependencyNotice = notice;
         },
       );
+      // A 腿（@since task_1797792191637_7）：软链形态时核对引擎 dist 相对本工区源码是否滞后。
+      // why 只告警：判定异常一律兜住（no-throw 纪律），不得把已成功的 prepare 翻成失败；
+      //   源码本身缺席（老夹具/无引擎仓库）⇒ 无从对比 ⇒ 不发告警。
+      let nodeModulesStalenessNotice: string | undefined;
+      try {
+        if (nodeModulesDependency === 'symlink') {
+          const workspacePackageDir = resolveTaskEnginePackageDirUnder(directory);
+          const mainPackageDir = resolveTaskEnginePackageDirUnder(sourceRoot);
+          const targetsSharedCheckout = await sameRealpath(
+            path.join(directory, 'node_modules'),
+            path.join(sourceRoot, 'node_modules'),
+          );
+          if (workspacePackageDir !== null && mainPackageDir !== null && targetsSharedCheckout) {
+            // 核对对象：软链目标（主检出）的 dist 清单 vs 本工区 src —— 运行时真正吃到的那份。
+            const staleness = compareTaskEngineDistToWorkspaceSource(mainPackageDir, workspacePackageDir);
+            if (staleness.status === 'stale') {
+              nodeModulesStalenessNotice = WORKTREE_TASK_ENGINE_STALENESS_NOTICE;
+            } else if (staleness.status === 'dist-manifest-unreadable') {
+              nodeModulesStalenessNotice = WORKTREE_TASK_ENGINE_STALENESS_UNVERIFIED_NOTICE;
+            }
+            if (nodeModulesStalenessNotice !== undefined) {
+              options.logger?.(`[task-workspace] task-engine dist 核对（${staleness.status}）：${staleness.detail}`);
+            }
+          }
+        }
+      } catch (stalenessError) {
+        options.logger?.(`[task-workspace] task-engine dist 核对异常（忽略）：${describe(stalenessError)}`);
+      }
       const executionRoot = path.join(dataDir, 'task-workspaces', taskId, 'execution');
       const executionEnvironment = {
         dataDir: path.join(executionRoot, 'data'),
@@ -1403,6 +1473,7 @@ export function createNodeTaskWorkspaceLifecycle(
         state: 'active', createdAt: new Date().toISOString(),
         ...(nodeModulesDependency ? { nodeModulesDependency } : {}),
         ...(nodeModulesDependencyNotice ? { nodeModulesDependencyNotice } : {}),
+        ...(nodeModulesStalenessNotice ? { nodeModulesStalenessNotice } : {}),
         ...(input.workspace.delivery ? { delivery: input.workspace.delivery } : {}),
         ...(input.referenceFiles !== undefined ? { referenceFiles: [...input.referenceFiles] } : {}),
       };
@@ -1490,6 +1561,9 @@ export function createNodeTaskWorkspaceLifecycle(
       baseCommit: current.baseCommit,
       ...(current.nodeModulesDependencyNotice
         ? { nodeModulesDependencyNotice: current.nodeModulesDependencyNotice }
+        : {}),
+      ...(current.nodeModulesStalenessNotice
+        ? { nodeModulesStalenessNotice: current.nodeModulesStalenessNotice }
         : {}),
       executionEnvironment,
       reviewDelivery: (): Promise<TaskWorkspaceDeliveryReview | null> => {

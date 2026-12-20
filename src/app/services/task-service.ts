@@ -542,6 +542,7 @@ function workspacePromptBlockOf(
   const parts = [block];
   if (questionBlock.length > 0) parts.push(questionBlock);
   if (lease?.nodeModulesDependencyNotice) parts.push(lease.nodeModulesDependencyNotice);
+  if (lease?.nodeModulesStalenessNotice) parts.push(lease.nodeModulesStalenessNotice);
   return parts.join('\n\n');
 }
 
