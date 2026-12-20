@@ -371,6 +371,7 @@ import {
   resolveDispatchCwd,
   type DispatchCwdProvider,
 } from './dispatch-cwd';
+import { buildContractQuestionPromptBlock } from './dispatch-contract-question';
 import { defaultExpWeight } from './exp-config';
 import type { GoalPumpHooks } from './goal-service';
 import {
@@ -508,9 +509,18 @@ function workspacePromptBlockOf(
     branch: lease?.branch ?? null,
     snapshotOnly,
   });
-  return lease?.nodeModulesDependencyNotice
-    ? `${block}\n\n${lease.nodeModulesDependencyNotice}`
-    : block;
+  // 【合同修订回路】块（@since task_1797742123403_1 · mission_1797734977554_72）：紧跟【任务工作区】块 ——
+  //   提问文件与裁决回执都落在**这个**工作区里，路径与工作区同源（同一份租约）⇒ 不会拼错路径。
+  //   没有独立工作区 ⇒ 没有落盘通道 ⇒ 不出这一段（不编路径、不给一条走不通的通道）。
+  //   why 放这儿而不是任务指令里：任务指令是父会话写的 SPEC 原文（不改它）；这一段是**服务侧**的
+  //   操作约定，与【任务工作区】块同一层（都是「怎么在这个工作区里干活」）。
+  const questionBlock = lease?.cwd
+    ? buildContractQuestionPromptBlock({ taskId, cwd: lease.cwd })
+    : '';
+  const parts = [block];
+  if (questionBlock.length > 0) parts.push(questionBlock);
+  if (lease?.nodeModulesDependencyNotice) parts.push(lease.nodeModulesDependencyNotice);
+  return parts.join('\n\n');
 }
 
 // ============================================================================

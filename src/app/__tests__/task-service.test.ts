@@ -51,6 +51,7 @@ import { mkdtemp, rm, writeFile } from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import type { SpawnOptions, TransportEvent, TransportUsage } from '../services/cli-transport/transport';
+import { buildContractQuestionPromptBlock } from '../services/dispatch-contract-question';
 import { DEFAULT_EXP_WEIGHTS } from '../services/exp-config';
 import { createNodeTaskContinuationStore } from '../services/persistence/task-continuation-store-node';
 import {
@@ -2388,6 +2389,15 @@ describe('任务工作区块（task_1796751133278_9）：派单信封带任务�
   /** 只认「以 prefix 开头的整行」（不拿子串凑：正文别的行里也可能提到「分支」两个字）。 */
   const hasLine = (text: string, prefix: string): boolean =>
     text.split('\n').some((line) => line.startsWith(prefix));
+  /**
+   * 工作区块 + 【合同修订回路】块（@since task_1797742123403_1）—— 与服务侧同一份拼装
+   * （task-service.ts 的 workspacePromptBlockOf：两块之间空一行）。
+   */
+  const workspaceBlockWithContractLoop = (taskId: string, cwd: string, branch: string): string =>
+    [
+      buildTaskWorkspaceBlock({ taskId, cwd, branch }),
+      buildContractQuestionPromptBlock({ taskId, cwd }),
+    ].join('\n\n');
 
   describe('buildTaskWorkspaceBlock：纯函数', () => {
     test('有工作区 → 标题 + 任务号 + 绝对路径 + 分支 +「先 cd」+ git rev-parse --abbrev-ref HEAD', () => {
@@ -2577,6 +2587,34 @@ describe('任务工作区块（task_1796751133278_9）：派单信封带任务�
       expect(task.workspace?.delivery?.allowedPaths).toBe(allowedPaths);
     });
 
+    test('合同修订回路块（@since task_1797742123403_1）：有工作区 ⇒ 信封带提问/回执文件路径；没工作区 ⇒ 不出这一段', async () => {
+      const lifecycle = makeFakeWorkspaceLifecycle();
+      const h = makeHarness({
+        scripts: [done],
+        workspaceLifecycle: lifecycle,
+        cwdProvider: () => '/tmp/project-root',
+      });
+      declareWorkspace(h, '带工作区干活');
+      await flush();
+
+      // 逃生口在 worker 侧的真实落地：路径与工作区同源（同一份租约）⇒ 不会拼错。
+      const prompt = h.calls[0]?.prompt ?? '';
+      expect(prompt).toContain('【合同修订回路】');
+      expect(prompt).toContain(path.join('/tmp/fake-worktree', '.stratix-scratch', 'contract-question.json'));
+      expect(prompt).toContain(path.join('/tmp/fake-worktree', '.stratix-scratch', 'contract-answer.json'));
+      expect(prompt).toContain('不要硬写');
+      expect(prompt).toContain('stratix_task_question');
+      // 回路块紧跟工作区块（同一层：都是「怎么在这个工作区里干活」）。
+      expect(prompt.indexOf('【任务工作区】')).toBeLessThan(prompt.indexOf('【合同修订回路】'));
+      expect(prompt.indexOf('【合同修订回路】')).toBeLessThan(prompt.indexOf('【任务指令】'));
+
+      // 没有独立工作区 ⇒ 没有落盘通道 ⇒ 不出这一段（不编路径、不给一条走不通的通道）。
+      const h2 = makeHarness({ scripts: [done] });
+      assign(h2, '普通聊天');
+      await flush();
+      expect(h2.calls[0]?.prompt ?? '').not.toContain('【合同修订回路】');
+    });
+
     test('任务声明了 workspace → 首发信封带租约的绝对路径、分支与任务号（= 同一份拼装）', async () => {
       const lifecycle = makeFakeWorkspaceLifecycle();
       const h = makeHarness({
@@ -2596,7 +2634,7 @@ describe('任务工作区块（task_1796751133278_9）：派单信封带任务�
       // 上下文 / 项目块缺省不注入 ⇒ 两个位置参数是 undefined；整条信封 = 拼装函数同源
       expect(h.calls[0]?.prompt).toBe(
         buildTaskPrompt(character, '侦察北门', undefined, undefined, {
-          workspaceBlock: buildTaskWorkspaceBlock({ taskId: task.id, cwd: fake.cwd, branch: fake.branch }),
+          workspaceBlock: workspaceBlockWithContractLoop(task.id, fake.cwd, fake.branch),
         })
       );
       // 信封里的路径 = 这次 spawn 实际使用的 cwd（声明与事实一致）
@@ -2756,7 +2794,7 @@ describe('任务工作区块（task_1796751133278_9）：派单信封带任务�
       const stored = h.store.getState().tasks![0];
       expect(h.calls[1]?.prompt).toBe(
         buildResumedTaskPrompt(planFirstCharacter, stored, '计划A', undefined, undefined, {
-          workspaceBlock: buildTaskWorkspaceBlock({ taskId: task!.id, cwd: fake.cwd, branch: fake.branch }),
+          workspaceBlock: workspaceBlockWithContractLoop(task!.id, fake.cwd, fake.branch),
         })
       );
       expect(h.calls[1]?.prompt).toContain('工作区绝对路径：/tmp/fake-worktree');

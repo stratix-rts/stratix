@@ -351,3 +351,45 @@ describe('零差集 ⇒ 零干扰', () => {
     expect(gap.forbiddenConflicts).toEqual([]);
   });
 });
+
+describe('与 worker 侧「合同修订回路」的接口（互为兜底、互不重叠）', () => {
+  // 职责边界（钉死，别漂）：
+  //   预检管**派单方**的合同缺口 —— 派单那一刻就能从验收命令 / 交付要求反推强制触点；
+  //   回路管**worker 侧**才发现的缺口 —— 合同漏列的落点要等干活时才知道。
+  //   两者的输入（仓视图 vs 工作区里的提问文件）与产出（建议 vs 裁决后扩开的合同）各不相干。
+  const repo = makeRepoView({
+    'src/app/services/agent-detector.ts': 'export const PROBE = 1;',
+    // 回路的传声筒：worker 写提问 / 泵写回执（这两个文件不是预检的强制触点）。
+    '.stratix-scratch/contract-question.json':
+      '{"task_id":"task_x","question":"q","blocking":true}',
+    '.stratix-scratch/contract-answer.json': '{"task_id":"task_x","verdict":"granted"}',
+  });
+  const gap = findContractAcceptanceGaps({
+    verificationCommands: ['npx tsc -p tsconfig.build-backend.json --noEmit'],
+    requirementTexts: ['落点落在 src/app/services/agent-detector.ts，要改它。'],
+    repo,
+    allowedPaths: ['src/app/__tests__'],
+    forbiddenPaths: ['src/core'],
+  });
+
+  it('预检文案点名运行时兜底回路（接口写在代码里，不会悄悄烂掉）', () => {
+    const text = formatContractAcceptanceWarning(gap);
+    expect(text).toContain('合同修订回路');
+    expect(text).toContain('contract-question.json');
+    expect(text).toContain('contract-answer.json');
+  });
+
+  it('预检仍然只建议、不改合同（与回路的「裁决后扩域」职责不重叠）', () => {
+    expect(gap.uncovered.map((entry) => entry.path)).toContain(
+      'src/app/services/agent-detector.ts',
+    );
+    expect(formatContractAcceptanceWarning(gap)).toContain('本预检不自动改合同');
+  });
+
+  it('回路的落盘文件不进预检的强制触点（两套机制各自的输入不重叠）', () => {
+    const paths = gap.touchPoints.map((entry) => entry.path);
+    expect(paths).not.toContain('.stratix-scratch/contract-question.json');
+    expect(paths).not.toContain('.stratix-scratch/contract-answer.json');
+    expect(gap.suggestedAllowedPaths.join('\n')).not.toContain('.stratix-scratch');
+  });
+});

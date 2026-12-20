@@ -408,6 +408,24 @@ export type DispatchPumpEvent =
       readonly claimedTaskId: string;
       readonly workerId: string;
       readonly wakeTicketId: string;
+    }
+  /**
+   * worker 的**合同修订提问**被抬升（@since task_1797742123403_1 · mission_1797734977554_72）。
+   *
+   * why 有这一条：worker 会话工具集里没有 stratix_task_question（网关 MCP 协议工具，worker 侧
+   * 没有 MCP 客户端接线）⇒ SPEC 里「落点越出写域先问父会话」对 worker 是死信。泵每拍从工作区
+   * 的提问文件里拾取，抬成一条**真提问**（走 worker 协议同一条记账路径：task.question_asked
+   * 事件 + pipeline.question + 阻塞的 stage=needs_copilot）⇒ 父会话在「需要你」里看得到。
+   *
+   * requestedPaths = worker 报上来的「合同漏列的落点」（空 = 只问事不指名路径，那种靠父会话
+   * 追加指令回话，不靠扩域）。blocking=false 的提问只记事件、不进「需要你」。
+   */
+  | {
+      readonly type: 'task.contract_question_raised';
+      readonly at: number;
+      readonly taskId: string;
+      readonly blocking: boolean;
+      readonly requestedPaths: readonly string[];
     };
 
 export interface Decision {

@@ -1022,6 +1022,17 @@ export function formatContractAcceptanceWarning(gap: ContractAcceptanceGap): str
         + '（或它们的目录前缀）后重派；本预检不自动改合同。',
     );
   }
+  // 与 worker 侧「合同修订回路」的接口（@since task_1797742123403_1 · mission_1797734977554_72）：
+  //   本预检管**派单方**的合同缺口（派单那一刻就能看出来）；回路管**worker 侧**才发现的缺口
+  //   （合同漏列的落点要等干活时才知道）。两者互为兜底：预检说「补进 allowedPaths」，回路说
+  //   「补不补得成由父会话裁决，裁决落地后写范围当场扩开」。
+  lines.push(
+    '运行时兜底（worker 侧合同修订回路）：合同漏列的落点若在 worker 干活时才发现，worker 会走'
+      + '「合同修订回路」—— 在自己工作区的 .stratix-scratch/contract-question.json 写下提问'
+      + '（派单泵每拍拾取 ⇒ 父会话在「需要你」里看到这条提问）⇒ 父会话裁决扩域'
+      + '（stratix_task_steer 的补授权模式：allowed_paths + reason ⇒ 合同当场扩开 + G2 复验 + 授权审计）'
+      + '⇒ 回执写回 .stratix-scratch/contract-answer.json ⇒ worker 按裁决继续干（不必硬写越界）。',
+  );
   return lines.join('\n');
 }
 
