@@ -217,6 +217,8 @@ import {
   cliCrashReviewReason,
   DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT,
   IDLE_TIMEOUT_FAILURE_CODE,
+  isOperationalFailureCode,
+  MISSION_DEFERRED_AUDIT_EVENT,
   missionDispositionForTaskFailure,
   missionHoldNote,
   nextAutoReassignUnit,
@@ -224,6 +226,7 @@ import {
   ZERO_CHANGE_FAILURE_CODE,
   TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX,
   type CliCrashButGatesGreen,
+  type MissionDeferralResult,
   type MissionView,
   type SelfAuthoredTaskRecord,
   type TaskClaimLock,
@@ -2040,6 +2043,22 @@ export interface MissionReassignPort {
   readonly reopenMission: (missionId: string, taskId?: string) => MissionView | null;
   /** 追加一条审计检查点（静默记账，不发 Notice）。返回 null = 没记上（编组不存在 / 已终态）。 */
   readonly checkpointMission: (missionId: string, note: string) => MissionView | null;
+  /**
+   * **运营死因改道**（@since mission_1797729295653_32；**可选** —— 缺省 = 该宿主没接这条写面）。
+   *
+   * why 可选：改道是**加法行为** —— 缺省不注入 = 编组相位照旧（既不改道也不连坐），
+   *   行为与此前逐字一致；写权仍只有 core 的 mission manager 一处（服务不自改编组账）。
+   *
+   * @param taskId 触发改道的角色任务 id（留痕 + 「其他挂载任务」的排除项）。
+   * @param options.failureCode 失败分类码（`taskFailureCode(...)` 的结果）。
+   * @returns 改道回执：`deferred`（相位已回 pending）/ `kept-running`（还有在办的兄弟任务，
+   *   相位不动）/ `not-operational` / `rejected`（编组不存在或不在 running）。
+   */
+  readonly deferMission?: (
+    missionId: string,
+    taskId: string,
+    options?: { readonly failureCode?: string | null }
+  ) => MissionDeferralResult;
 }
 
 export interface TaskServiceDeps {
@@ -6378,7 +6397,59 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         record.failureReviewReason ?? null,
       );
       const zeroChange = failureCode === ZERO_CHANGE_FAILURE_CODE;
-      if (disposition === 'hold') {
+      // 运营死因（@since mission_1797729295653_32）：失败分类码 ∈ 运营死因名单
+      //   （spawn_failed 车道拉起失败 / output_budget_exceeded 输出预算耗尽 / timeout 墙钟截断）
+      //   ⇒ 归因在**车道 / 预算 / 时序**，不在「这单做砸了」⇒ 编组**不连坐 cancelled**：
+      //   没有别的在办挂载任务 ⇒ 相位回 pending（可再次 confirm 重派）；还有在跑的兄弟任务
+      //   ⇒ 相位不动。
+      // 判据与相位迁移都在 @stratix/task-engine（单一真相源）；写面在 core 的 mission manager
+      //   （编组账真相源）—— 本服务只编排：**不**走 onMissionSettled（那一路会把编组打成 cancelled）。
+      let operationalNoticeText: string | null = null;
+      if (isOperationalFailureCode(failureCode)) {
+        const deferOutcome = deps.missionReassign?.deferMission?.(missionId, record.id, {
+          failureCode,
+        });
+        const deferOutcomeKind = deferOutcome?.outcome ?? 'rejected';
+        if (deferOutcomeKind === 'deferred') {
+          operationalNoticeText =
+            `运营死因改道（${MISSION_DEFERRED_AUDIT_EVENT}）：任务因 ${failureCode ?? 'unknown'} 落 failed` +
+            ' —— 关联 mission 回 pending（可再次确认重派）';
+          logger(
+            `[task-service] 运营死因改道（${MISSION_DEFERRED_AUDIT_EVENT}）：任务 ${record.id} 因 ` +
+              `${failureCode ?? 'unknown'} 落 failed —— 编组任务「${missionId}」回 pending（可再次确认重派）`
+          );
+        } else if (deferOutcomeKind === 'kept-running') {
+          operationalNoticeText =
+            `运营死因未改道：任务因 ${failureCode ?? 'unknown'} 落 failed —— ` +
+            '关联 mission 下还有在跑的挂载任务，相位不动（不连坐）';
+          logger(
+            `[task-service] 运营死因未改道：任务 ${record.id} 因 ${failureCode ?? 'unknown'} 落 failed —— ` +
+              `编组任务「${missionId}」下还有在跑的挂载任务，相位不动`
+          );
+        } else {
+          // 改道没发生（宿主没接编组写面 / 编组不在 running）⇒ 退回 hold 档留痕：
+          //   相位一个字不动，但**绝不**改走连坐（宁可不动也不烧掉），且留痕不许丢。
+          if (deps.onMissionInfrastructureFailure) {
+            try {
+              deps.onMissionInfrastructureFailure(record);
+            } catch (error) {
+              logger(
+                `[task-service] 运营死因留痕抛错（${record.id}/${missionId}）：${describe(error)}`
+              );
+            }
+          }
+          // 留痕文案走 hold 档那份（写明「不连带中止、可重派」）—— 与既有口径同一把尺。
+          operationalNoticeText = missionHoldNote({
+            code: failureCode ?? 'unknown',
+            taskId: record.id,
+            missionId,
+          });
+          logger(
+            `[task-service] 运营死因改道未落地（${deferOutcomeKind}）：任务 ${record.id} 因 ` +
+              `${failureCode ?? 'unknown'} 落 failed —— 编组任务「${missionId}」相位未变（不连坐）`
+          );
+        }
+      } else if (disposition === 'hold') {
         if (deps.onMissionInfrastructureFailure) {
           try {
             deps.onMissionInfrastructureFailure(record);
@@ -6413,14 +6484,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                 ? 'CLI 崩溃但验尸门禁全绿且交付非空：任务仍 failed，关联 mission 落 awaiting_review，待父会话复核（cli_crash_but_gates_green）'
                 : disposition === 'reassign'
                   ? '通道病自动改道（空闲超时）：任务执行体判死零产出 —— 关联 mission 落 awaiting_review 等待复核'
-                  : zeroChange
-                    ? '角色任务零改动交付，落 failed —— 关联 mission **不收尾**（留在原相位，补交非空交付物后重派）'
-                    : disposition === 'hold'
-                      // 留痕文案共用一份（@stratix/task-engine 的 missionHoldNote）：hold 档的码
-                      //   （workspace_unavailable / spawn_failed）不再各写一句人话，
-                      //   「车道拉起失败 ⇒ 可对同一编组任务重派」由文案源统一给出。
-                      ? missionHoldNote({ code: failureCode ?? 'unknown', taskId: record.id, missionId })
-                      : '角色任务失败，关联 mission 收到失败回报；running 相位追加检查点并保持 running，可返修重派',
+                  : operationalNoticeText !== null
+                    // 运营死因改道（@since mission_1797729295653_32）：车道拉起失败 / 输出预算耗尽 /
+                    //   墙钟截断 ⇒ 编组**不连坐 cancelled**，回 pending 可再次确认重派。
+                    //   三档文案（已改道 / 未改道 / 没改道机会）都在上面那条分支里定好。
+                    ? operationalNoticeText
+                    : zeroChange
+                      ? '角色任务零改动交付，落 failed —— 关联 mission **不收尾**（留在原相位，补交非空交付物后重派）'
+                      : disposition === 'hold'
+                        // 留痕文案共用一份（@stratix/task-engine 的 missionHoldNote）：hold 档的码
+                        //   （workspace_unavailable / zero_change）不再各写一句人话，
+                        //   「工作区没腾出来 ⇒ 可重派」由文案源统一给出。
+                        ? missionHoldNote({ code: failureCode ?? 'unknown', taskId: record.id, missionId })
+                        : '角色任务失败，关联 mission 收到失败回报；running 相位追加检查点并保持 running，可返修重派',
             createdAt: at,
             expiresAt: at + NOTICE_TTL_MS,
             source: 'app/task-service',
