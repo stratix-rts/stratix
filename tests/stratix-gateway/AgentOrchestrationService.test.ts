@@ -23,20 +23,6 @@ jest.mock('electron', () => ({
   },
 }));
 
-// Mock LRAClient
-const mockLRAClientInstance = {
-  init: jest.fn().mockResolvedValue(undefined),
-  createTask: jest.fn().mockResolvedValue('task-123'),
-  listTasks: jest.fn().mockResolvedValue([]),
-  claimTask: jest.fn().mockResolvedValue(undefined),
-  setTaskStatus: jest.fn().mockResolvedValue(undefined),
-};
-jest.mock('@/stratix-lra-bridge/LRAClient', () => {
-  return {
-    LRAClient: jest.fn().mockImplementation(() => mockLRAClientInstance),
-  };
-});
-
 // Mock AgentRouter to prevent singleton state bleed between tests
 const mockRouterDispatch = jest.fn();
 const mockRouterInitializeWithOrchestration = jest.fn();
