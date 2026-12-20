@@ -229,4 +229,3 @@
 ══════════════════════════════════════════════════════════════════════════════
   uncovered=0  suggested=0  forbidden=0
   ⇒ 零差集：回执不带 contract_acceptance_consistency 键（形状与旧版逐字不变）
-
