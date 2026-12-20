@@ -142,3 +142,10 @@ reports/release-acceptance/python-selftests-*
 # 允许产生、不入交付、收尾自动清空（task-workspace lifecycle settle 前置删除）。
 # 验证脚手架临时文件约定放这里（或 /tmp），不要裸放工作区根；写范围审计对此目录豁免。
 .stratix-scratch/
+
+# 拆仓（mission_1797765241912_65）：src/{electron,hud,world} 已物理出树到 stratix-world 仓。
+# scripts/sync-dev-fallback.mjs 会在本仓把回退副本物化回这三棵目录（未跟踪文件），
+# 在此豁免：防止任务收尾 WIP 快照（git add -A 类）把 286 份副本重新收进提交（task_1797776877430_20 实证）。
+/src/electron/
+/src/hud/
+/src/world/
