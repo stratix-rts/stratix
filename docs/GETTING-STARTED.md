@@ -283,6 +283,24 @@ npm run dev          # 或 npm run electron:dev；界面在 http://127.0.0.1:752
    原因七取一（`tier` / `modality` / `label` / `pool` / `family` / `busy` / `mutex`）—— 这是「为什么没派出去」的权威答案；
 3. 写范围互斥：`allowedPaths` 与任何**在办**任务前缀重叠的任务不会被认领（`scope_conflict`），排队等。
 
+### 3.4 派单基线：本地合并未 push 时必须 `--base-ref` 钉本地头
+
+派单 worktree 的基点缺省是 `origin/master`（对外安全缺省：未 push 的本地提交对外不可见）。
+**基线漂移**陷阱：如果你刚在本地把活合进 master 但还没 push，`scripts/stratix-dispatch.py`
+切出来的 worktree 停在旧基线上 —— worker 的改动引用不到你刚合入的新代码，验收命令会
+全红，好交付被误判 failed（实证 `task_1797768477783_30`，2026-12-20）。派单预检对此有
+**基线漂移警告**：未显式 `--base-ref` 且 `origin/master` 解析值 ≠ 本地 master HEAD 时，
+stderr 打一行警告列出两侧短 sha；警告不阻断派单。碰到它就要钉本地头：
+
+```bash
+python3 scripts/stratix-dispatch.py assign \
+  --instance <实例id> --character <角色id> --prompt-file <SPEC文件> \
+  --base-ref master \
+  --allowed-path <写范围> --verification-command <验收命令>
+```
+
+显式给了 `--base-ref`（哪怕是 `origin/master`）⇒ 调用方已自行选择基线，预检不再出警告。
+
 ---
 
 ## 4. worker 认领干活

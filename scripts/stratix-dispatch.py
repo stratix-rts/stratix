@@ -701,6 +701,47 @@ def resolve_base_commit(repo_root: str, base_ref: str) -> tuple[str | None, str]
     return out.strip().splitlines()[0].strip(), ""
 
 
+# ── 基线漂移警告（基线漂移警告 · task_1797804696360_7 · mission_1797769994841_9）────
+#
+# 背景（实证 task_1797768477783_30，2026-12-20）：父会话本地合并未 push 即派补丁单，
+# worktree 被切到 origin/master（= 旧 master）⇒ worker 改动引用新引擎类型 ⇒
+# 网关验证 TS 全红，交付被误判失败（内容其实正确）。
+#
+# 口径：**缺省基线语义不变** —— origin/master 仍是对外安全缺省（未 push 的本地提交
+# 对外不可见，切过去才安全）；本警告只提醒派单方：本地 master 领先且未 push 时，
+# 必须显式 --base-ref 钉本地头，否则 worktree 切在旧基线上。warn-and-continue，
+# 不阻断派单；显式 --base-ref ⇒ 调用方已自行选择 ⇒ 不出警告。
+BASE_REF_DEFAULT = "origin/master"
+LOCAL_MASTER_REF = "master"
+
+
+def find_base_ref_drift_warning(repo_root: str, base_ref: str,
+                                base_ref_explicit: bool) -> str | None:
+    """基线漂移警告判定（纯读：只 rev-parse，零副作用）。
+
+    返回一行警告文案；下列情形返回 None（不出警告）：
+      - 显式 --base-ref（调用方已自行选择基线）；
+      - base_ref 解析值 == 本地 master HEAD（无漂移）；
+      - 任一侧解析不出（判不了不猜：origin/master 解析失败已由预检 A 留警告；
+        无本地 master 分支的仓没有可比对象，静默避免噪音）。
+    """
+    if base_ref_explicit:
+        return None
+    base_commit, _ = resolve_base_commit(repo_root, base_ref)
+    if base_commit is None:
+        return None
+    local_commit, _ = resolve_base_commit(repo_root, LOCAL_MASTER_REF)
+    if local_commit is None:
+        return None
+    if base_commit == local_commit:
+        return None
+    return (f"# 基线漂移警告：{base_ref} 解析值 = {base_commit[:8]} ≠ "
+            f"本地 master HEAD = {local_commit[:8]} —— "
+            f"本地合并未 push 时必须 --base-ref 钉本地头（如 --base-ref master）；"
+            f"派单 worktree 缺省从 {base_ref} 切出，落后于本地头时 worker 改动"
+            f"引用新代码会让验收全红（实证 task_1797768477783_30）")
+
+
 # ── 真源版本自查（@since R1 task_1797619157775_3 · R2 收紧 task_1797622832672_7 ──
 #    mission_1797619143755_5）───────────────────────────────────────────────────
 #
@@ -2440,7 +2481,11 @@ def parser() -> argparse.ArgumentParser:
                          "character_ 前缀视为 id 直传，原样透传")
     ap.add_argument("--prompt-file")
     ap.add_argument("--idempotency-key")
-    ap.add_argument("--base-ref", default="origin/master")
+    ap.add_argument("--base-ref", default=None,
+                    help="派单基线 ref（缺省 origin/master —— 对外安全缺省，语义不变）；"
+                         "未显式给出且 origin/master 解析值 ≠ 本地 master HEAD 时，"
+                         "预检打一行基线漂移警告（不阻断派单）；"
+                         "本地合并未 push 时必须用本旗标钉本地头（如 --base-ref master）")
     ap.add_argument("--branch")
     # --no-retain 缺省 None（不是 True）：「没给这个旗标」与「显式给了 false」是两回事 ——
     #   缺省 ⇒ 请求里不出现 retain 键（不被物化成「显式保留」）；
@@ -2531,6 +2576,11 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     ap = parser()
     a = ap.parse_args(argv)
+    # --base-ref 哨兵：没给旗标（None）与显式给了缺省值（origin/master）是两回事 ——
+    # 基线漂移警告只对「没给旗标」出；显式给了就是调用方自己的选择，不出警告。
+    # 缺省基线语义不变：请求体 workspace.base_ref 照发 origin/master。
+    base_ref_explicit = a.base_ref is not None
+    base_ref = a.base_ref if base_ref_explicit else BASE_REF_DEFAULT
     if a.wait_timeout is not None and a.wait_timeout <= 0:
         ap.error("--wait-timeout 必须大于 0")
     if a.cmd == "assign" and not all([a.instance, a.character, a.prompt_file]):
@@ -2587,6 +2637,18 @@ def main(argv: list[str] | None = None) -> int:
             effective_allowed_paths, a.forbidden_path)
         if conflict is not None:
             ap.error(scope_consistency_conflict_message(*conflict))
+        # 基线漂移警告（task_1797804696360_7 · mission_1797769994841_9）：
+        # 未显式 --base-ref 且 baseCommit（=origin/master 解析值）≠ 本地 master HEAD
+        # ⇒ 一行醒目警告（warn-and-continue，不阻断派单，缺省基线语义不变）。
+        # 位置：本地校验入口（discover 之前）⇒ 零副作用（只读 rev-parse，
+        # 不发 MCP 请求、不 discover、不 driver_claim）。判不了 ⇒ 静默跳过
+        # （origin/master 解析失败已有预检 A 的 fail-open 警告，不重复刷行）。
+        drift_repo_root, _drift_reason = resolve_repo_root()
+        if drift_repo_root is not None:
+            drift_warning = find_base_ref_drift_warning(
+                drift_repo_root, base_ref, base_ref_explicit)
+            if drift_warning:
+                print(drift_warning, file=sys.stderr)
         # 派单前预检 A：合同点名的删除/改名标识符 ⇒ 基线上的引用处必须都在写范围内。
         # 位置：本地校验入口（discover 之前）⇒ 零副作用（不发 MCP 请求、不占 driver）。
         # 合同文本（prompt / SPEC）要在这里读 —— 读取从 driver_claim **之后**提到
@@ -2599,7 +2661,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"读不到 prompt 文件 {a.prompt_file}: {error}", file=sys.stderr)
             return 2
         reference_violations, reference_warnings = precheck_reference_coverage(
-            [prompt], effective_allowed_paths, a.base_ref)
+            [prompt], effective_allowed_paths, base_ref)
         for warning in reference_warnings:
             print(warning, file=sys.stderr)
         if reference_violations:
@@ -2706,7 +2768,7 @@ def main(argv: list[str] | None = None) -> int:
         # 同样会让 worker 不越界做不到。
         brief_violations, brief_warnings = precheck_reference_coverage(
             [text for text in (requirements, constraints) if isinstance(text, str)],
-            effective_allowed_paths, a.base_ref)
+            effective_allowed_paths, base_ref)
         for warning in brief_warnings:
             print(warning, file=sys.stderr)
         if brief_violations:
@@ -2753,7 +2815,7 @@ def main(argv: list[str] | None = None) -> int:
     #   显式 --no-retain ⇒ retain=false 原样发出（显式 false 与缺省同义：都要被回收判据考察）。
     #   why 以前要物化：派单脚本过去一律发 retain=true（缺省也是 true）⇒ 登记处把「缺省保留」
     #   记成「人明确说了别删」⇒ 整批工作区在回收判据第一道就被挡下（reports/ops/workspace-reclaim-stall.md）。
-    workspace = {"base_ref": a.base_ref}
+    workspace = {"base_ref": base_ref}
     if a.retain is not None:
         workspace["retain"] = a.retain
     if a.branch:
