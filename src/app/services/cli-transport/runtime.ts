@@ -2144,12 +2144,56 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         );
         livenessTiers.push(classifyCliStatusLiveness(probeCliStatusLiveness()));
       }
-      const liveness = assessLiveness(livenessTiers);
+     const liveness = assessLiveness(livenessTiers);
       if (liveness.aliveBy !== null) {
         // —— 探活活着 ⇒ 静默不等于挂死 ⇒ 顺延 ——
         //   （R2 的活子进程与新的探活判活共用这一段：同一套豁免记账、同一个上限）
         const silenceMs = lastOutputAt === null ? 0 : Date.now() - lastOutputAt;
         const deferralMs = idleDeferralStartedAt === null ? 0 : Date.now() - idleDeferralStartedAt;
+        /**
+         * 各体制封顶**是否到顶**（@since task_1797725358178_24 · mission_1797697567109_16）——
+         *   缺省体制 = 静默预算 / 连豁次数 / 顺延总时长任一到顶；车道体制 = 车道预算到顶。
+         *   只用作「忙树顺延」的准入判定：封顶没到顶 ⇒ 走既有豁免路径（逐字不动）。
+         *   （这三个数原来只在缺省体制分支里算；提到分支外是为了让忙树顺延
+         *   能在**两种体制**下都拿得到同一套封顶口径 —— 数值本身一字未改。）
+         */
+        const silenceBudgetMs = idleWindowMs * IDLE_EXEMPTION_SILENCE_FACTOR;
+        const deferralBudgetMs = idleWindowMs * IDLE_EXEMPTION_MAX_DEFERRAL_FACTOR;
+        const capApplies = graded || liveness.aliveBy !== 'process-tree';
+        const capTopped =
+          laneIdleExemptionBudgetMs !== null
+            ? deferralMs >= laneIdleExemptionBudgetMs
+            : silenceMs >= silenceBudgetMs ||
+              (capApplies &&
+                (idleExemptStreak >= IDLE_EXEMPTION_MAX_CONSECUTIVE ||
+                  deferralMs >= deferralBudgetMs));
+        // —— 忙树顺延（@since task_1797725358178_24 · mission_1797697567109_16）——
+        //   封顶到顶**且当拍快照确有正在烧 CPU 的后代** ⇒ 本拍不收尸：照常顺延，
+        //   豁免记账照旧累加，下一拍重新裁决（把「分级快照在手」的 busyDescendants
+        //   从留证升级成封顶裁决的最后一道否决 —— 只加证据，不取消判死能力）。
+        //   口径（红线不松，三条）：
+        //     - busy=0（真静默）⇒ 本段完全不生效，既有封顶行为逐字不变；
+        //     - busy 只认**当拍快照**（分级快照在手的口径）：下一拍重新采样、重新裁决
+        //       ⇒ 忙树停了照样按时死，不是免死金牌；
+        //     - 绝对上界不动：spawn 的 timeoutMs 墙钟兜底（上面 wall-clock 定时器）
+        //       照常 terminate —— 判死只推迟、不取消（忙树顺延无权越过总时长）。
+        if (capTopped && busyDescendants > 0) {
+          idleExemptStreak += 1;
+          if (idleDeferralStartedAt === null) idleDeferralStartedAt = Date.now();
+          logger(
+            `[cli-transport] idle 豁免封顶到顶但当拍忙树仍在烧 CPU` +
+              `（busyDescendants=${busyDescendants}）—— 忙树顺延：本拍不收尸，豁免记账照旧累加` +
+              `（连续豁免 ${idleExemptStreak}/${IDLE_EXEMPTION_MAX_CONSECUTIVE}；顺延总时长 ` +
+              `${Math.round(deferralMs)}ms` +
+              (laneIdleExemptionBudgetMs !== null
+                ? `／车道预算 ${laneIdleExemptionBudgetMs}ms`
+                : `／静默累计 ${Math.round(silenceMs)}ms（预算 ${silenceBudgetMs}ms）`) +
+              `），下一拍重新裁决；绝对上界仍是 spawn 的 timeoutMs（墙钟兜底不动）`
+          );
+          reportIdleCheck('exempt', liveness);
+          restartIdleWindow();
+          return;
+        }
         /**
          * 豁免封顶的**两种体制**（@since task_1797493732943_7 · 车道画像）：
          *   - **缺省体制**（没命中车道画像）：既有封顶逐字不动 —— 静默预算
@@ -2179,7 +2223,6 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           }
         } else {
           // —— 缺省体制（本单之前的口径逐字保留）——
-          const silenceBudgetMs = idleWindowMs * IDLE_EXEMPTION_SILENCE_FACTOR;
           if (silenceMs >= silenceBudgetMs) {
             logger(
               `[cli-transport] idle 豁免到顶：主进程 ${pid} 静默累计 ` +
@@ -2195,8 +2238,6 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           //   连续豁免次数 / 顺延总时长，任一到顶就**强收**（取更严者）。
           //   R2 口径：只在**分级快照**上生效（graded）—— 分级缺席 ⇒ 沿用既有口径（既有守卫逐字不变）。
           //   探活口径（②/③判活）：**恒生效** —— 探活豁免也不许无限续（防永久悬死）。
-          const deferralBudgetMs = idleWindowMs * IDLE_EXEMPTION_MAX_DEFERRAL_FACTOR;
-          const capApplies = graded || liveness.aliveBy !== 'process-tree';
           if (
             capApplies &&
             (idleExemptStreak >= IDLE_EXEMPTION_MAX_CONSECUTIVE ||
