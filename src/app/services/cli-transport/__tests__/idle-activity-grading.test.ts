@@ -95,6 +95,18 @@ describe('proc-activity：活性分级（挂起型子进程不算活性证据）
   });
 });
 
+/**
+ * 一行**真实产出**（claude 的 assistant 文本 ⇒ 上送 `message` 事件 ⇒ 计入整轮产出计数）。
+ *
+ * why 需要它（@since task_1797807603173_21）：零输出硬顶的判据是「整轮有没有产出过」——
+ *   **零输出**的 run 到点即判死（不进豁免顺延）；下面这几条用例钉的是**豁免机制本身**
+ *   （分级判定 / 连豁上限），所以夹具必须先产出一行，让硬顶不生效、现行语义**逐字不变**地跑。
+ */
+const ASSISTANT_LINE = JSON.stringify({
+  type: 'assistant',
+  message: { content: [{ type: 'text', text: '开工了' }] },
+});
+
 describe('runtime：分级快照里挂起型子进程不豁免顺延', () => {
   test('分级快照（产出型 0 / 挂起型 1）：到点照杀，不顺延', async () => {
     // 快照形状 = 真探测口对 `sleep 600` 的回答：主进程活着、名下有个挂起型子进程。
@@ -130,6 +142,9 @@ describe('runtime：分级快照里挂起型子进程不豁免顺延', () => {
     jest.useFakeTimers();
     const pumping = collect(transport.spawn('老探测口', { timeoutMs: 5_000, idleTimeoutMs: 30 }));
     await spinUntil(() => fake.calls.length === 1);
+    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效 ⇒ 仍是豁免顺延）。
+    fake.pushStdout(ASSISTANT_LINE);
+    await jest.advanceTimersByTimeAsync(0);
     await jest.advanceTimersByTimeAsync(30); // 第一个整窗：豁免
     expect(fake.kills).toEqual([]);
 
@@ -162,6 +177,9 @@ describe('runtime：豁免顺延上限（连续 ≤2 次 / 顺延总时长 ≤ �
       transport.spawn('一直有活子代理', { timeoutMs: 5_000, idleTimeoutMs: 30 })
     );
     await spinUntil(() => fake.calls.length === 1);
+    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效 ⇒ 连豁上限照旧生效）。
+    fake.pushStdout(ASSISTANT_LINE);
+    await jest.advanceTimersByTimeAsync(0);
 
     await jest.advanceTimersByTimeAsync(60); // 前两个整窗：豁免顺延
     expect(fake.kills).toEqual([]);
@@ -170,7 +188,8 @@ describe('runtime：豁免顺延上限（连续 ≤2 次 / 顺延总时长 ≤ �
     expect(fake.kills).toEqual(['SIGTERM']);
 
     const events = await pumping;
-    expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    // 终局是 idle_timeout（前面那条 assistant 产出事件在它之前）。
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'idle_timeout' });
   });
 
   test('有输出活动打断：连续豁免计数归零（重新从 0 数）', async () => {
@@ -191,6 +210,9 @@ describe('runtime：豁免顺延上限（连续 ≤2 次 / 顺延总时长 ≤ �
       transport.spawn('间歇出声', { timeoutMs: 5_000, idleTimeoutMs: 30 })
     );
     await spinUntil(() => fake.calls.length === 1);
+    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效）。
+    fake.pushStdout(ASSISTANT_LINE);
+    await jest.advanceTimersByTimeAsync(0);
 
     await jest.advanceTimersByTimeAsync(60); // 连续豁免 2 次
     expect(fake.kills).toEqual([]);

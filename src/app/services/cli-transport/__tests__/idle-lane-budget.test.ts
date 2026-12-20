@@ -42,6 +42,18 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
+/**
+ * 一行**真实产出**（claude 的 assistant 文本 ⇒ 上送 `message` 事件 ⇒ 计入整轮产出计数）。
+ *
+ * why 需要它（@since task_1797807603173_21）：零输出硬顶的判据是「整轮有没有产出过」——
+ *   **零输出**的 run 到点即判死（不进豁免顺延）；下面这条用例钉的是**缺省体制的连豁上限**
+ *   （第 3 拍强收），所以夹具必须先产出一行，让硬顶不生效、连豁上限**逐字不变**地跑。
+ */
+const ASSISTANT_LINE = JSON.stringify({
+  type: 'assistant',
+  message: { content: [{ type: 'text', text: '开工了' }] },
+});
+
 // ============================================================================
 // ① 车道体制：预算内顺延不杀（进程树活 + 连豁上限不再先到）
 // ============================================================================
@@ -130,6 +142,9 @@ describe('runtime：无车道画像 —— 缺省豁免封顶逐字不变', () =
       transport.spawn('缺省体制口径', { timeoutMs: 60_000, idleTimeoutMs: 30 })
     );
     await spinUntil(() => fake.calls.length === 1);
+    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效 ⇒ 连豁上限照旧生效）。
+    fake.pushStdout(ASSISTANT_LINE);
+    await jest.advanceTimersByTimeAsync(0);
 
     // 前两拍顺延（豁免 1、2）。
     await jest.advanceTimersByTimeAsync(60);
@@ -141,7 +156,8 @@ describe('runtime：无车道画像 —— 缺省豁免封顶逐字不变', () =
     expect(fake.kills).toEqual(['SIGTERM']);
 
     const events: readonly TransportEvent[] = await pumping;
-    expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    // 终局是 idle_timeout（前面那条 assistant 产出事件在它之前）。
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'idle_timeout' });
   });
 
   test('钩子给不出预算（undefined / 非法值 / 抛错）⇒ 回落缺省体制，不崩 spawn', async () => {

@@ -70,6 +70,7 @@ import {
 import { resolveDshGlobalNodeBinDir } from '../../app/services/cli-transport/dsh-node-runtime';
 import { laneOf } from '../../app/services/cli-transport/lane-warmup';
 import type { SpawnOptions, TransportEvent } from '../../app/services/cli-transport/transport';
+import { createPreheatDegradePolicyReader } from '../../app/services/dispatch-policy-service';
 import type { GoalPumpHooks } from '../../app/services/goal-service';
 import { MISSION_SETTLEMENT_FILE_NAME } from '../../app/services/mission-settlement-ledger';
 import {
@@ -324,6 +325,28 @@ export function parseOpenclawExecSwitch(value: string | undefined): OpenclawExec
 }
 
 /**
+ * **派单参数层**的 env 名（@since task_1797807603173_21）：
+ * `STRATIX_PREHEAT_DEGRADE_ALLOWED=1` ⇒ 车道预热探针如实报败时**降级放行**（不拒派）。
+ * 缺省 / 留空 / 其它取值 ⇒ **关**（预热失败即拒派）。
+ *
+ * why 这一层走 env（而不是 core 的任务字段）：逐单覆盖要动 core 的任务契约
+ * （`core/types` 的 CharacterTask + `core/task` 的派单面），不在本单写域；
+ * 这一层要的是**服务级**的派单参数 —— env 是仓内既有的组合根口径
+ * （如 `STRATIX_RATE_LIMIT_QUOTA_GROUPS` / `STRATIX_OPENCLAW_EXEC`）。
+ */
+export const PREHEAT_DEGRADE_ALLOWED_ENV_VAR = 'STRATIX_PREHEAT_DEGRADE_ALLOWED';
+
+/**
+ * 解析派单参数层的 env 取值（**纯函数**，不读环境 —— 取值由调用方传进来）：
+ * 缺省 / 空白 ⇒ 关；`1`（首尾空白不计）⇒ 开；其它取值 ⇒ **当没开**（不报错 ——
+ * 这一层的缺省语义是「关 ⇒ 预热失败即拒派」，认错成开会把失败派单放出去，认错成关最多多拒一次）。
+ */
+export function parsePreheatDegradeAllowed(value: string | undefined): boolean {
+  if (value === undefined) return false;
+  return value.trim() === '1';
+}
+
+/**
  * 仓内 MCP stdio 入口的**缺省命令解析**（@since task_1797613062251_3）：
  * 本模块与 bin/stratix-mcp.js 同仓 ⇒ 用 `__dirname` 相对推导仓根 ——
  *   源码布局（src/stratix-gateway/service）与构建布局（dist/stratix-gateway/service）
@@ -495,6 +518,15 @@ export function resolveServiceAdapterOptions(
  */
 export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): TaskService {
   const dataDir = deps.dataDir ?? resolveRuntimePaths().dataDir;
+  /**
+   * **派单参数层**的生效值（@since task_1797807603173_21）：
+   *   组合根显式给的 `deps.preheatDegradeAllowed` 优先（显式 false ⇒ 就是关）；
+   *   没给 ⇒ 读 env（`STRATIX_PREHEAT_DEGRADE_ALLOWED=1` ⇒ 开；其它 ⇒ 关）。
+   *
+   * 缺省是**关** ⇒ 车道预热探针如实报败即拒派（验收 §1 的缺省口径）。
+   */
+  const preheatDegradeAllowed =
+    deps.preheatDegradeAllowed ?? parsePreheatDegradeAllowed(process.env[PREHEAT_DEGRADE_ALLOWED_ENV_VAR]);
   const rescueTaskArtifacts = deps.rescueTaskArtifacts ?? createNodeTaskArtifactRescue({
     dataDir,
     logger: deps.logger,
@@ -606,6 +638,13 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     //   经它回 running（既有 reopen 路径）并留一条审计检查点。给了才传（缺省 ⇒ 扫描关闭）。
     ...(deps.missionReassign ? { missionReassign: deps.missionReassign } : {}),
     pushNotice: deps.pushNotice,
+    // —— 车道预热失败后的降级放行：两层 opt-in（@since task_1797807603173_21）——
+    //   - **dispatch-policy 配置层**：<dataDir>/dispatch-policy.json 的 app 自有段
+    //     `preheat.degradeAllowed`（本组合根默认接上 ⇒ 这一层在生产里**可达**）；
+    //   - **派单参数层**：组合根显式给的 `preheatDegradeAllowed`（缺省关）。
+    // 任一层为 true 才放行降级派单；两层缺省关 ⇒ 预热探针如实报败即**拒派**。
+    preheatDegradeAllowedByPolicy: createPreheatDegradePolicyReader({ dataDir }),
+    ...(preheatDegradeAllowed ? { preheatDegradeAllowed: true } : {}),
     // goal 爬山泵钩子（SAC E15）：给了才传 —— 门禁出结果 / 裁决落定 / 无裁决收场时推进一轮。
     ...(deps.goalRounds ? { goalRounds: deps.goalRounds } : {}),
     onTaskChunk: deps.onTaskChunk,

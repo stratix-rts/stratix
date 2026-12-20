@@ -301,7 +301,14 @@ describe('TaskService 车道：预热探针 + 池容量 + 冷启动宽限', () =
    *   - 任务显式值压过车道值（优先级链第一位）。
    */
   test('⑥ 车道 idle 窗口接线：qwen 角色带 360s 窗；plain 角色不带；任务显式值压过车道值', async () => {
-    const h = makeHarness([scripted(DONE), scripted(DONE), scripted(DONE)]);
+    // @since task_1797807603173_21：预热 ping 的夹具**必须回一句**（探针的口径是
+    //   「拿到 message 才算成功」）—— 只吐 done 的 ping 是**如实报败**，按 R2 验收
+    //   §1（预热失败缺省拒派）这条活根本派不出去，本用例就钉不到车道 idle 窗口了。
+    const h = makeHarness([
+      scripted({ type: 'message', text: '好' }, DONE),
+      scripted(DONE),
+      scripted(DONE),
+    ]);
     h.start();
 
     // 千问车道角色：首个 spawn 是预热 ping；**正式活**才带车道 idle 窗口。

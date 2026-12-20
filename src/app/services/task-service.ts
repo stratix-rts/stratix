@@ -369,9 +369,13 @@ import {
   type ChannelObservationStatus,
 } from './channel-heartbeat';
 import {
+  decideLaneWarmupDisposition,
   laneOf,
+  laneWarmupRejectReason,
   runLaneWarmup,
   type LaneRule,
+  type LaneWarmupDegradeOptIn,
+  type LaneWarmupDisposition,
   type LaneWarmupOutcome,
 } from './cli-transport/lane-warmup';
 import {
@@ -642,6 +646,21 @@ export const LANE_TABLE: readonly LaneRule[] = Object.freeze([
     idleExemptionBudgetMs: LANE_QWEN_IDLE_EXEMPTION_BUDGET_MS,
   },
 ]);
+
+/**
+ * **一次车道预热的结果**（@since task_1797807603173_21 · mission_1797807517607_21）——
+ *   探针回执 + 处置口径（proceed / degrade-allow / reject）。
+ *
+ * why 两样一起给：调用方（派单链）要的**不是**「探针成没成」而是「这条派单还发不发」——
+ *   成没成在 `outcome.ok` 里，发不发在 `disposition` 里；合成一处免得两处各判一次
+ *   （两处判迟早会不一致 —— 不一致的时候人查不出来）。
+ */
+export interface LaneWarmupRun {
+  /** 探针回执（如实报事实）。 */
+  readonly outcome: LaneWarmupOutcome;
+  /** 处置口径：`proceed` 放行 / `degrade-allow` 降级放行 / `reject` 拒派。 */
+  readonly disposition: LaneWarmupDisposition;
+}
 
 // ============================================================================
 // 端口与常量
@@ -2792,6 +2811,29 @@ export interface TaskServiceDeps {
   /** 输出事件预算的服务级默认值；任务自身值优先。缺省 undefined = 不限。 */
   readonly maxOutputEvents?: number;
   /**
+   * **派单参数层**：车道预热失败后**允许降级放行**（@since task_1797807603173_21）。
+   *
+   * 口径：缺省（不设 / false）= **不放行** ⇒ 预热探针如实报败即**拒派**
+   *   （任务落 failed，注明车道名与失败原因）。这是 R2 验收口径（覆盖 R1 §1 的「缺省关」提案）。
+   *
+   * why 是「派单参数」而不是车道画像开关：放行与否是**这一次派单的决定**，
+   *   不是车道的属性 —— 车道画像描述的是端点形态（该不该预热、预热多久）。
+   *
+   * 逐单覆盖（按任务点名）需要 core 的 CharacterTask 字段（写范围外）⇒
+   *   本层当前是**服务级**派单参数；接线见 reports/design/task_1797804683497_5.md。
+   */
+  readonly preheatDegradeAllowed?: boolean;
+  /**
+   * **dispatch-policy 配置层**：调度策略里显式允许预热失败后降级放行
+   *   （@since task_1797807603173_21）。
+   *
+   * 口径：缺省（不接这个口）= 这一层**恒关**；读口抛错也按关处理（fail closed ——
+   *   配置读不出来时宁可拒派，也不猜着放行）。
+   *
+   * 与 {@link preheatDegradeAllowed} 的关系：**任一层为 true 才放行**（两层都是显式意图）。
+   */
+  readonly preheatDegradeAllowedByPolicy?: () => boolean;
+  /**
    * 硬超时兜底巡检周期（@since task_1797217288472_1 收尾）。缺省 =
    *   `TASK_TIMEOUT_REAPER_SWEEP_INTERVAL_MS`（真机 5s，行为不变）；单测注入 200ms
    *   把「到点 → settle ≤ 一个巡检周期」的断言压进 jest 预算。≤ 0 / 非有限数回落缺省
@@ -4444,6 +4486,33 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
+   * **降级放行的两层 opt-in 取值口**（@since task_1797807603173_21）——
+   *   派单参数层 + dispatch-policy 配置层，**任一层为 true 才放行**。
+   *
+   * 口径（两条都要守住）：
+   *   - 两层缺省（都没接 / 都是 false）⇒ **拒派**（预热如实报败就别派）；
+   *   - dispatch-policy 读口抛错 ⇒ 按**关**处理（fail closed：读不出来时宁可拒派，
+   *     也不猜着放行一条注定浪费的派单）。
+   */
+  const preheatDegradeOptIn = (): LaneWarmupDegradeOptIn => {
+    let policyAllowed = false;
+    if (deps.preheatDegradeAllowedByPolicy !== undefined) {
+      try {
+        policyAllowed = deps.preheatDegradeAllowedByPolicy() === true;
+      } catch (error) {
+        logger(
+          `[task-service] dispatch-policy 预热降级读口抛错（按关处理 ⇒ 预热失败即拒派）：${describe(error)}`
+        );
+        policyAllowed = false;
+      }
+    }
+    return {
+      dispatchParameter: deps.preheatDegradeAllowed === true,
+      dispatchPolicy: policyAllowed,
+    };
+  };
+
+  /**
    * **派单侧预热探针**（@since task_1797483518554_3）—— 车道闲置超过阈值后，
    * **首单派前**发一个 1-token ping 把端点叫醒（挂载完成才放正式 spawn）。
    *
@@ -4451,9 +4520,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    *   - 不属任何车道 / 没配预热档案 ⇒ **什么都不做**（零行为变更）；
    *   - 不闲置 ⇒ 什么都不做（零行为变更）；
    *   - 闲置 ⇒ 先发 ping（**有界**等待 ≤ `pingTimeoutMs`），**等它回话再放正式 spawn**；
-   *   - ping 超时 / 失败 ⇒ **直接放行**（如实记一行日志）—— 挂载慢不拖死派单，
-   *     正式 spawn 之后的冷启动等待由**看门狗侧的宽限窗**兜底；
+   *   - ping **失败 / 超时 ⇒ 缺省拒派**（@since task_1797807603173_21）：任务落 failed，
+   *     错误注明车道名与失败原因；**降级放行改显式 opt-in** —— 派单参数 /
+   *     dispatch-policy 配置**任一层**为 true 才放行（两层缺省关）；
    *   - ping **不碰工作区**（不带 cwd / 工作区段 / 执行环境）—— 它只是把端点叫醒。
+   *
+   * @returns 预热结果（没预热 ⇒ null）：回执 + 处置口径（proceed / degrade-allow / reject）。
    */
   const warmupLaneIfIdle = async (input: {
     readonly lane: LaneRule | null;
@@ -4462,15 +4534,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     readonly signal: AbortSignal | undefined;
     /** 会话埋点（可选）：把预热过程如实记进任务会话面。 */
     readonly note?: (label: string, detail: string) => void;
-  }): Promise<void> => {
+  }): Promise<LaneWarmupRun | null> => {
     const lane = input.lane;
     const profile = lane?.warmup;
-    if (lane === null || lane === undefined || profile === undefined) return;
+    if (lane === null || lane === undefined || profile === undefined) return null;
     const now = Date.now();
     const lastUsed = laneLastUsedAt.get(lane.lane);
     // 本进程没有该车道的使用记录 ⇒ 按闲置处理（宁可多预热一次，也不让首单撞冷启动）。
     const idleMs = lastUsed === undefined ? Number.POSITIVE_INFINITY : now - lastUsed;
-    if (idleMs < profile.idleThresholdMs) return;
+    if (idleMs < profile.idleThresholdMs) return null;
     // 先记「用过」：并发派单时不重复预热（后一个看到的是刚记下的时刻 ⇒ 直接跳过）。
     laneLastUsedAt.set(lane.lane, now);
     const idleText = lastUsed === undefined ? '本进程无使用记录' : `${Math.round(idleMs)}ms`;
@@ -4494,7 +4566,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         },
       });
     } catch (error) {
-      // 探针本身抛错（不该发生）⇒ 如实降级为直接放行，绝不把派单带崩。
+      // 探针本身抛错（不该发生）⇒ 如实报败（探针抛错也是一种「如实报败」）。
       outcome = {
         attempted: true,
         ok: false,
@@ -4503,15 +4575,25 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       };
     }
     laneLastUsedAt.set(lane.lane, Date.now());
+    // 处置口径（纯函数）：探针成功 ⇒ 放行；失败 ⇒ 看两层 opt-in（缺省 = 拒派）。
+    const disposition = decideLaneWarmupDisposition(outcome, preheatDegradeOptIn());
     logger(
       outcome.ok
         ? `[task-service] 车道 ${lane.lane} 预热完成（${outcome.elapsedMs}ms）：${outcome.detail}`
-        : `[task-service] 车道 ${lane.lane} 预热未完成（${outcome.elapsedMs}ms）：${outcome.detail} —— 如实降级为直接放行`
+        : `[task-service] 车道 ${lane.lane} 预热未完成（${outcome.elapsedMs}ms）：${outcome.detail} —— ` +
+          (disposition === 'reject'
+            ? '**拒派**（缺省口径：预热已报败还派单就是烧满超时；放行需显式 opt-in）'
+            : '如实降级为直接放行（显式 opt-in 生效）')
     );
     input.note?.(
-      outcome.ok ? '车道预热完成' : '车道预热未完成（降级放行）',
+      outcome.ok
+        ? '车道预热完成'
+        : disposition === 'reject'
+          ? '车道预热未完成（拒派）'
+          : '车道预热未完成（降级放行）',
       `${outcome.detail}（${outcome.elapsedMs}ms）`
     );
+    return { outcome, disposition };
   };
 
   /**
@@ -8266,15 +8348,29 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       });
       // —— 车道预热探针（@since task_1797483518554_3）——
       //   车道闲置超过阈值 ⇒ **首单派前**先发 1-token ping 等端点挂载完成，**再**放正式 spawn。
-      //   预热失败 / 超时 ⇒ 如实降级为直接放行（挂载慢不拖死派单；后续冷启动由看门狗宽限窗兜底）。
+      //   预热失败 / 超时 ⇒ **缺省拒派**（@since task_1797807603173_21）：探针已经如实报败
+      //   （端点挂载没成）⇒ 这次派单注定空转 ⇒ 当场失败，注明车道名与失败原因；
+      //   **降级放行改显式 opt-in**（派单参数 / dispatch-policy 配置任一层为 true 才放行）。
       const taskLane = laneOfCharacter(task.characterId, kind);
-      await warmupLaneIfIdle({
+      const warmup = await warmupLaneIfIdle({
         lane: taskLane,
         kind,
         model: character.model ?? null,
         signal: activeRuns.get(task.characterId)?.controller.signal,
         note: (label, detail) => recorder.step(task.id, label, detail),
       });
+      if (warmup !== null && warmup.disposition === 'reject') {
+        // 拒派（fail-fast，不是 fail-silent）：任务落 failed，原因**指名道姓**
+        //   （车道名 + 探针给的失败原因）—— 值班的人要一眼看出是哪条车道坏了。
+        //   编组照常走既有失败收尾（通道病改道 / 人工复核）：单据不丢。
+        await failTaskWithRescue(
+          task,
+          laneWarmupRejectReason(taskLane?.lane ?? '未知车道', warmup.outcome),
+          cwd,
+          workspaceLease,
+        );
+        return 'settled';
+      }
       // 车道**刚被用过**（这一条正在跑）⇒ 刷新最近使用时刻（下一条不再按「闲置」处理）。
       if (taskLane !== null) laneLastUsedAt.set(taskLane.lane, Date.now());
       // 常规首发仍是新会话；仅开机对账写入 restartResume 标记的任务按落库 session 续接。

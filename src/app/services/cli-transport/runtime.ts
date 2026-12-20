@@ -1891,6 +1891,22 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     let sawFirstOutput = false;
 
     /**
+     * **整轮输出事件数**（@since task_1797807603173_21 · mission_1797807517607_21）——
+     *   「这一轮从拉起到现在，worker 到底产出过没有」的计数。
+     *
+     * 口径（只数**产出类**事件）：`message` / `tool_use` / `tool_result`。
+     *   - 不数 `session`（会话 id 在初始化时就到 —— 数它等于「每个 run 都算有输出」，
+     *     零输出硬顶就永远不生效）；
+     *   - 不数 `done` / `error`（终局事件：到它们的时候这一轮已经结束了）。
+     *
+     * why 不能复用 `outputEventCount`（输出预算那个计数，@see admitOutputEvent）：
+     *   那个计数**只在配了 maxOutputEvents 时才累加** ⇒ 没配预算的 run 它恒为 0 ⇒
+     *   拿它当「整轮零输出」的判据会把**所有**没配预算的静默 run 一次性判死。
+     */
+    let runOutputEventCount = 0;
+
+
+    /**
      * **冷启动宽限窗的剩余时长**（ms；@since task_1797483518554_3）——
      *   null = 不在宽限窗内（没配 / 已经有首 token / 窗口已过）。
      *
@@ -2122,6 +2138,49 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           // 本次观察到的 HEAD 就是最新的锚（没动也一样 —— 锚要反映「最新已知提交」）。
           observedHead = gitActivity.head;
         }
+      }
+      // —— 零输出硬顶（@since task_1797807603173_21 · mission_1797807517607_21）——
+      //   本轮**整轮零输出**（`runOutputEventCount === 0`）且本拍到点（静默 ≥ idle_timeout）
+      //   ⇒ **不进任何豁免顺延路径**，直接按真静默收尸（`idle_timeout`）。
+      //
+      //   why：「这条通道从拉起到现在什么都没产出过」是**强信号** —— 实证基线
+      //   task_1797749894989_3：worker 全程零输出（output_len = 0）却因子进程存活
+      //   连续顺延 4 次、烧满 40 分钟墙钟。子进程活着只说明「进程还在」，
+      //   不说明「它在产出」—— 拿它当活性证据放行，等于让一次注定空转的派单烧满超时。
+      //
+      //   口径三条：
+      //     ① **整轮**口径（不是「本窗」）—— 「这一轮什么都没产出过」比「这一拍没吐」强；
+      //        逐窗判会把「偶尔一拍没吐」的正常流也卷进来；
+      //     ② **输出事件 > 0 ⇒ 现行豁免语义逐字不变**（下面那些顺延路径照走）；
+      //     ③ **缓冲型通道与车道体制不进硬顶**（R1 §2 的取舍，本单沿用并推广）：
+      //        - **车道体制**（命中车道画像、配了 `idleExemptionBudgetMs`）：千问 exec 形态
+      //          缓冲 stdout 到退出才吐 ⇒ 整轮输出事件恒为 0，那是**正常形态**不是挂死；
+      //          车道画像的 30 分钟豁免预算正是为它设的（守卫见 idle-lane-budget.test.ts）。
+      //          判死能力并未让渡：顺延总时长到预算顶**仍必杀**（idle_timeout）；
+      //        - **缓冲型通道**（`adapter.outputMode !== 'jsonl'`：openclaw 的整篇 JSON 文档、
+      //          aider / custom / kimi 的纯文本）：runtime 在**进程退出后**才解析整段 stdout
+      //          ⇒ 整轮输出事件**恒为 0** —— 这同样是正常形态（不是挂死）。
+      //          换句话说：硬顶只对**流式通道**成立（流式通道里「一个字节都没吐」= 真挂死）。
+      //
+      //   位置：**冷启动宽限窗之后、git 提交活性之后、探活裁决之前**。
+      //     - 冷启动宽限窗先于本段（上面 warming 分支已经 return）：「挂载中 ≠ 死亡」不动；
+      //     - git 提交活性先于本段：**新提交是比「零输出」更强的活性证据**（worker 交了成果）
+      //       ⇒ 照旧豁免顺延；没有新提交的沉默才落到本段；
+      //     - 探活裁决之后：子进程活 / 会话事件活 / CLI 状态活这些「还活着但没产出」的
+      //       形态**正是本段要收掉的那一类** ⇒ 本段必须走在它们前面。
+      if (
+        runOutputEventCount === 0 &&
+        laneIdleExemptionBudgetMs === null &&
+        adapter.outputMode === 'jsonl'
+      ) {
+        logger(
+          `[cli-transport] idle ${effective.idleTimeoutMs}ms 到点：整轮**零输出**` +
+            `（runOutputEventCount = 0，从拉起到现在什么都没产出）—— ` +
+            `零输出硬顶：不进豁免顺延，按真静默收尸（idle_timeout）`
+        );
+        reportIdleCheck('kill');
+        terminate('idle_timeout');
+        return;
       }
       // —— 探活（判死双条件的前半段 · @since task_1797480027087_12）——
       //   判死 = **输出静默 AND 探活失败**；探活活着 ⇒ 顺延（记豁免计数，豁免上限防永久悬死）。
@@ -2486,6 +2545,10 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           yield { ...event, deathChain: formatDeathSourceChain(assembleRateLimitChain()), ...phaseField('running') };
           return; // 本批到此为止（后面的事件不再上送）
         }
+        if (event.type === 'message' || event.type === 'tool_use' || event.type === 'tool_result') {
+          // 整轮产出计数（零输出硬顶的判据，见 runOutputEventCount 的口径注释）。
+          runOutputEventCount += 1;
+        }
         if (!admitOutputEvent()) continue;
         if (event.type === 'error') failed = true;
         yield event;
@@ -2554,6 +2617,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
               // 预算已终止：不把整段文本再当作一条正常回复上送。
             } else {
               lastText = whole;
+              runOutputEventCount += 1; // 整轮产出计数（文本形态的回复也算产出）。
               yield { type: 'message', text: whole };
             }
           } else {
