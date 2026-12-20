@@ -164,7 +164,7 @@ test('超时 + git 未提交改动：四份现场落盘，失败 output 追加�
     dataDir,
     script: [
       { type: 'message', text: '已经写了一半' },
-      { type: 'error', code: 'timeout', message: '调用超时，已终止进程' },
+      { type: 'error', code: 'timeout', message: '墙钟超时，已终止进程' },
     ],
   });
   const task = h.manager.assignTask({ characterId: 'ch-1', prompt: '写代码' });
@@ -173,7 +173,8 @@ test('超时 + git 未提交改动：四份现场落盘，失败 output 追加�
 
   const directory = path.join(dataDir, 'task-artifacts', task.id);
   const notice = `工作区 ${cwd} 有 2 处未提交改动，现场已保存到 ${directory}`;
-  const originalReason = taskErrorText('timeout', '调用超时，已终止进程');
+  // runtime 墙钟文案「墙钟超时，…」被 transportFailureText 改落任务级前缀（剥掉 runtime 头，不叠词）。
+  const originalReason = '墙钟超时：已终止进程';
   const failedOutput = h.settled[0]?.output ?? '';
   expect(failedOutput).toBe(`${originalReason}\n${notice}`);
   expect(h.persisted[h.persisted.length - 1]?.output).toBe(failedOutput);
@@ -200,12 +201,12 @@ test('非 git 目录：不生成现场，原失败原因不变', async () => {
   const h = makeHarness({
     cwd,
     dataDir,
-    script: [{ type: 'error', code: 'timeout', message: '调用超时，已终止进程' }],
+    script: [{ type: 'error', code: 'timeout', message: '墙钟超时，已终止进程' }],
   });
   h.manager.assignTask({ characterId: 'ch-1', prompt: '写代码' });
   await waitFor(() => h.settled.length === 1, '非 git 任务收尾');
 
-  expect(h.settled[0]?.output).toBe(taskErrorText('timeout', '调用超时，已终止进程'));
+  expect(h.settled[0]?.output).toBe('墙钟超时：已终止进程');
   expect(existsSync(path.join(dataDir, 'task-artifacts'))).toBe(false);
 });
 

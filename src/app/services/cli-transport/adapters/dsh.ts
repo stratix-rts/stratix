@@ -108,6 +108,7 @@ import {
   asRecord,
   asString,
   buildRateLimitEvidence,
+  CALL_TIMEOUT_CODE,
   tryParseJson,
   type CliAdapter,
   type SpawnOptions,
@@ -310,6 +311,17 @@ export function isDshRateLimitMessage(message: string): boolean {
 }
 
 /**
+ * dsh 错误文案是不是「CLI 上游调用超时」语境（@since task_1797796927240_3）。
+ *
+ * 真机形状（dsh 的上游调用看门狗，120s 无输出）：`调用超时:120000ms 无输出`。
+ * 口径（宁窄勿宽）：「调用超时」起头且带毫秒读数 —— 认错会把普通 CLI 报错记成超时；
+ *   认漏只是维持今天的 cli_error 分类（不会更坏）。冒号全角/半角都认。
+ */
+export function isDshCallTimeoutMessage(message: string): boolean {
+  return /^调用超时[:：]\d+ms/.test(message);
+}
+
+/**
  * 从文案里刨出内嵌 JSON 对象的 `type` / `code` 字符串值（结构化类型码的载体）。
  *
  * 口径：只认「从某个 `{` 到**最后一个** `}`」能整体解析成对象的那一段（dsh 的文案形状是
@@ -358,6 +370,11 @@ function extractEmbeddedTypeCodes(message: string): readonly string[] {
 export function dshErrorEvent(message: string, fallback: string): TransportEvent {
   const text = message.length > 0 ? message : fallback;
   if (!isDshRateLimitMessage(text)) {
+    if (isDshCallTimeoutMessage(text)) {
+      // CLI 上游调用超时（@since task_1797796927240_3）：code 仍是 timeout（词表逐字不动），
+      // callTimeout marker 让上层不解析文案就能把「上游不干活」与「预算用完」分开。
+      return { type: 'error', message: text, code: 'timeout', callTimeout: CALL_TIMEOUT_CODE };
+    }
     return { type: 'error', message: text, code: 'cli_error' };
   }
 

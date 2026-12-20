@@ -214,6 +214,24 @@ export const ORPHAN_EXECUTION_FAILURE_CODE = 'execution_body_lost';
 export const ORPHAN_EXECUTION_FAILURE_PREFIX = '执行体失联';
 
 /**
+ * 合同墙钟到点的失败分类码（@since task_1797796927240_3）。
+ *
+ * what：**driver 自己的墙钟**到点把任务截断（SpawnOptions.timeoutMs / timeoutDeadlineAt，
+ *   含 adapter 看门狗取严后的那一拍）⇒ 失败原因前缀「墙钟超时：」⇒ 落本码。
+ * why 与既有 `timeout` 分开：transport 词表（TaskTransportErrorCode）是引擎包与 app 传输实现
+ *   的**镜像契约**（成员逐字相同 + 穷举映射 + 词表钉死断言），往里加成员会跨层传导
+ *   （R1 教训先例，见 cli-transport-response-schema-p0.test.ts 文件头）——
+ *   而「合同墙钟到点」与「CLI 上游调用超时」是两个不同的死因：
+ *   前者是**预算用完**（配置 3600s 就活了 3600s），后者是**上游不干活**（120s 无输出）。
+ *   ⇒ 走 marker-field 设计（先例：ADAPTER_CAPABILITY_UNSUPPORTED_CODE / PROXY_REJECTED）：
+ *   前缀 ⇒ 码判据照旧（taskFailureCode 靠 output 首句前缀反推），运行码面一个字不改。
+ */
+export const WALL_CLOCK_TIMEOUT_FAILURE_CODE = 'wall_clock_timeout';
+
+/** {@link WALL_CLOCK_TIMEOUT_FAILURE_CODE} 的人话前缀（**契约**：首句前缀 ⇒ 上面的码）。 */
+export const WALL_CLOCK_TIMEOUT_FAILURE_PREFIX = '墙钟超时';
+
+/**
  * 失败任务 → 失败分类码（**分类码**，不是任务相位；相位词表不变）。
  *
  * why 靠 output 的人话前缀判定：失败原因文本是各写入方的人话，前缀表把「人话」映射成
@@ -266,6 +284,11 @@ export function taskFailureCode(record: {
     //   （「隔离工作区创建失败」既不是别的前缀、别的也不是它的前缀）⇒ 表内次序不影响判定。
     ['隔离工作区创建失败', WORKSPACE_UNAVAILABLE_FAILURE_CODE],
     ['执行超时', 'timeout'],
+    // 「墙钟超时：」= **合同墙钟到点**（@since task_1797796927240_3）——
+    //   既有「执行超时」前缀收窄为「CLI 上游调用超时」（上游自报，码仍 timeout）；
+    //   driver 自己的墙钟预算用完改落新码 wall_clock_timeout（前缀由本文件统一给出）。
+    //   顺序安全：与「执行超时」第三个字就分岔（执/墙），互不为前缀 ⇒ 判定不受次序影响。
+    [WALL_CLOCK_TIMEOUT_FAILURE_PREFIX, WALL_CLOCK_TIMEOUT_FAILURE_CODE],
     ['CLI 异常退出', 'nonzero_exit'],
     ['CLI 报错', 'cli_error'],
     ['CLI 触发上游限流', 'rate_limited'],

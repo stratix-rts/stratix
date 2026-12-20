@@ -216,6 +216,15 @@ export interface DeathTimerState {
   /** wall-clock 超时计时器是否已触发。 */
   readonly wallClockFired: boolean;
   /**
+   * 调用维度的墙钟是否**已武装**（@since task_1797796927240_3）——
+   * 当前实现里调用维度与合同墙钟共用同一条计时器（取更严的那一拍）⇒ 恒等于
+   * wallClockArmed 的读数；单独成字段是为了链上能如实区分「预算到点」与
+   * 「上游调用超时」（后者不走这条计时器，见 {@link CALL_TIMEOUT_CODE}）。
+   */
+  readonly callArmed: boolean;
+  /** 调用维度的墙钟是否**已触发**（口径同 {@link DeathTimerState.callArmed}）。 */
+  readonly callFired: boolean;
+  /**
    * 终止原因（aborted / timeout / idle_timeout / output_budget_exceeded / rate_limited）；没有 ⇒ null。
    * rate_limited 是 R5 补的一档：结构化限流终局不走 terminate()，但同样是「driver 动手」的语义。
    */
@@ -324,6 +333,7 @@ export function formatDeathSourceChain(chain: DeathSourceChain): string {
   const timers =
     `idle=${chain.timers.idleArmed ? (chain.timers.idleFired ? 'f' : 'a') : '0'}` +
     `;wall=${chain.timers.wallClockArmed ? (chain.timers.wallClockFired ? 'f' : 'a') : '0'}` +
+    `;call=${chain.timers.callArmed ? (chain.timers.callFired ? 'f' : 'a') : '0'}` +
     `;reason=${chain.timers.terminateReason ?? 'none'}`;
   const sender =
     chain.senderPid === null
@@ -350,7 +360,12 @@ export function formatDeathSourceChain(chain: DeathSourceChain): string {
   const candidates: readonly Record<string, unknown>[] = [
     slim({ exit, cat: category, at, sig: chain.signalNumber, name: chain.signal, lo, sender, via: chain.senderVia, paths, timers }),
     slim({ exit, cat: category, at, sig: chain.signalNumber, name: chain.signal, lo, via: chain.senderVia, paths, timers }),
-    slim({ exit, cat: category, at, sig: chain.signalNumber, name: chain.signal, lo, paths, timers }),
+    // —— 三态细分（@since task_1797796927240_3）——timers 串加 `;call=` 段后整链 +7 码点，
+    //   旧阶梯会把 lo 挤出局（R7 首要目的落空）。补两级「先剥可反推的 sig（exit=128+N 能
+    //   反查信号）、保住不可复得的 lo」，再落到旧的「剥 lo」档 —— 信号名的人话版仍在
+    //   deathSourceChainNotes 里，结构化面丢 sig 不丢证据。
+    slim({ exit, cat: category, at, name: chain.signal, lo, paths, timers }),
+    slim({ exit, cat: category, at, lo, paths, timers }),
     slim({ exit, cat: category, at, sig: chain.signalNumber, lo, paths, timers }),
     slim({ exit, cat: category, at, sig: chain.signalNumber, paths, timers }),
     slim({ exit, cat: category, at, paths, timers }),
@@ -410,6 +425,8 @@ export function formatSpawnFailureChain(detail: string): string {
       silenceMs: null,
       wallClockArmed: false,
       wallClockFired: false,
+      callArmed: false,
+      callFired: false,
       terminateReason: null,
     },
   });
@@ -486,8 +503,13 @@ export function describeDeathTimers(timers: DeathTimerState): string {
       ? 'wall已触发'
       : 'wall已武装未触发'
     : 'wall未武装';
+  const call = timers.callArmed
+    ? timers.callFired
+      ? 'call已触发'
+      : 'call已武装未触发'
+    : 'call未武装';
   const silence = timers.silenceMs === null ? '静默未知' : `静默${Math.round(timers.silenceMs / 1000)}s`;
-  return `${idle};${wall};${silence};原因=${timers.terminateReason ?? 'none'}`;
+  return `${idle};${wall};${call};${silence};原因=${timers.terminateReason ?? 'none'}`;
 }
 
 // ============================================================================
@@ -1297,6 +1319,10 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       silenceMs: lastOutputAt === null ? null : Date.now() - lastOutputAt,
       wallClockArmed,
       wallClockFired,
+      // 调用维度当前与合同墙钟共用同一条计时器（取更严的那一拍）⇒ 读数照抄墙钟账本；
+      // 单独成字段是为了未来把「上游调用超时」做成独立计时器时链上口径不用再改。
+      callArmed: wallClockArmed,
+      callFired: wallClockFired,
       terminateReason: reasonOverride ?? terminateReason,
     });
 
@@ -2595,9 +2621,19 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
             source: death.source,
           })
         );
+        // —— 三态细分（@since task_1797796927240_3）——
+        //   driver 墙钟到点 ⇒ 前缀「墙钟超时：」（任务结算面靠前缀反推
+        //   wall_clock_timeout；文案避开「调用超时」字样，不与上游自报超时相撞）。
+        //   reason 尾部如实附合同预算与实际存活时长（不编造：墙钟未武装就不附）。
+        const wallClockBudgetMs =
+          wallClockDeadlineAt !== null ? Math.max(0, wallClockDeadlineAt - startedAt) : null;
+        const wallClockSuffix =
+          wallClockBudgetMs !== null
+            ? `（合同 timeout-ms=${wallClockBudgetMs}，实际存活 ${Math.max(0, Date.now() - startedAt)}ms）`
+            : '';
         const message =
           terminateReason === 'timeout'
-            ? '调用超时，已终止进程'
+            ? `墙钟超时，已终止进程${wallClockSuffix}`
             : terminateReason === 'idle_timeout'
               ? `连续 ${effective.idleTimeoutMs}ms 无输出，已终止进程`
               : terminateReason === 'output_budget_exceeded'
@@ -2626,10 +2662,12 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           );
           note = evidence.confirmed ? evidence.detail : `⚠ 执行体可能仍在运行：${evidence.detail}`;
         }
+        // 远停分支同口径：墙钟到点的文案替换「已终止进程」前先记下原句（前缀判定只看首句）。
+        const remoteStopMessage = `${message.replace('已终止进程', '已终止本地 CLI 进程')}；${note}`;
         yield {
           type: 'error',
           // 「已终止进程」说的是本地 CLI 进程（只是网关的客户端）—— 文案必须说准是谁被终止了。
-          message: `${message.replace('已终止进程', '已终止本地 CLI 进程')}；${note}`,
+          message: remoteStopMessage,
           code: terminateReason,
           deathChain,
           ...phaseField('running'),

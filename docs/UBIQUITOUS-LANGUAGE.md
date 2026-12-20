@@ -84,6 +84,12 @@
 **合同一致性预检** — 派单入口的一道闸：验收命令里 jest（含 `npx jest`）的**位置参数** = 被验证命令显式引用的仓内路径；引用路径必须落在**写范围**（allowedPaths）之内（路径段前缀包含或精确相等），越界即零副作用拒派（不建单、不建工作区、不占角色、不起 CLI）。`allowContractMismatch`（脚本旗标 `--allow-contract-mismatch`）是它的**逃生门**：显式 true 只豁免本预检，放行必须留痕（审计台账 + 回执 `contract_mismatch_exemption` 键），**不豁免 G2**。
 出处：src/stratix-gateway/mcp/tools/contract-consistency.ts:239；src/stratix-gateway/mcp/tools/task.ts:1518；scripts/stratix-dispatch.py:1764；docs/MISSION-GOVERNANCE.md:262。
 
+**墙钟超时（wall_clock_timeout）** — 任务级失败码：**合同墙钟预算用完**（合同到期时进程还活着，driver 到点终止）。runtime 文案「墙钟超时，已终止进程（合同 timeout-ms=…，实际存活 …ms）」被任务结算面剥头接任务级前缀「墙钟超时：」，`taskFailureCode` 据前缀判本码；且进运营死因名单（任务自动降级/复轨的第四档死因）。与「CLI 上游调用超时」是两回事：预算用完 ≠ 上游不干活。失败码词表（`TaskTransportErrorCode` 8 码）**零改动**——本码只活在任务结算面，不进 transport 词表。
+出处：packages/task-engine/src/result.ts:229、packages/task-engine/src/result.ts:291；packages/task-engine/src/mission-deferral.ts:71；src/app/services/task-service.ts:8799-8806；src/app/__tests__/task-failure-three-state.test.ts:1。
+
+**CLI 上游调用超时（call_timeout · marker-field）** — CLI 进程的**上游调用**超时（上游模型不吐 token / 看门狗到点），上游自报形态如「调用超时:120000ms 无输出」。落点仍是 transport 词表的既有成员 `timeout`（legacy 语义收窄为专指这类上游超时），**不改码、不扩词表**；用事件上的结构化标记 `callTimeout: 'call_timeout'`（可选字段，marker 先例 = `adapterCapability`）区分于 driver 墙钟超时。marker-field 而非扩词表的取舍：transport 词表被 chat-service ERROR_LABELS（穷举 Record）与 task-engine 镜像词表（钉死断言）跨层消费，扩成员会编译期传导进改动面之外（R1 教训）。
+出处：src/app/services/cli-transport/transport.ts:288、src/app/services/cli-transport/transport.ts:483；src/app/services/cli-transport/adapters/dsh.ts:320、src/app/services/cli-transport/adapters/dsh.ts:373；src/app/__tests__/task-failure-three-state.test.ts:1。
+
 ---
 
 ## 4. 工作区与交付血统
@@ -279,6 +285,7 @@ src/hud/panels/swimlane.ts:53（`SWIMLANE_REWORK_EVENT`）。
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| v1.6 | 2026-12-21 | 失败语义三态细分（task_1797796927240_3）：补 **墙钟超时（wall_clock_timeout）** / **CLI 上游调用超时（call_timeout · marker-field）** 两个词条（§3）；三态 = 墙钟超时 / CLI 上游调用超时 / 配额限流（rate_limited 口径不动） |
 | v1.5 | 2026-12-20 | 一句话建队（M2 · task_1797772802273_4 · R5 片一）：补 **建队工具面** / **缺省三件套** / **队形模板** 三个词条（§7b） |
 | v1.4 | 2026-12-17 | 一句话建队（M2 · mission_1797440650507_23）：补意图匹配器 / 团队预览 / 编排者 / 工人 / 复核者 / 确认建队六个词条（§7b） |
 | v1.3 | 2026-12-17 | 泳道编排域（swimlane-v3）：补 泳道 / 时序轴 / 段 / 阻断 / 失败 / 返修 六个词条（出处为实现 file:line） |

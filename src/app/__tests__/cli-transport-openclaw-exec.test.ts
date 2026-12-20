@@ -466,6 +466,7 @@ describe('exec 形态：--json 信封解析（纯函数）', () => {
     type: 'error',
     message: 'Agent run timed out',
     code: 'timeout',
+    callTimeout: 'call_timeout',
     usage: USAGE,
     costUsd: 0.0012,
   };
@@ -560,6 +561,7 @@ describe('exec 形态：退出码 2 ⇒ 超时（纯函数）', () => {
       type: 'error',
       message: 'Agent run timed out',
       code: 'timeout',
+      callTimeout: 'call_timeout',
     });
   });
 
@@ -568,11 +570,13 @@ describe('exec 形态：退出码 2 ⇒ 超时（纯函数）', () => {
       type: 'error',
       message: OPENCLAW_EXEC_TIMEOUT_MESSAGE,
       code: 'timeout',
+      callTimeout: 'call_timeout',
     });
     expect(openclawExecExitEvent(OPENCLAW_EXEC_EXIT_TIMEOUT, '  \n \n')).toEqual({
       type: 'error',
       message: OPENCLAW_EXEC_TIMEOUT_MESSAGE,
       code: 'timeout',
+      callTimeout: 'call_timeout',
     });
   });
 
@@ -589,6 +593,7 @@ describe('exec 形态：退出码 2 ⇒ 超时（纯函数）', () => {
       type: 'error',
       message: 'Agent run timed out',
       code: 'timeout',
+      callTimeout: 'call_timeout',
     });
   });
 });
@@ -929,11 +934,16 @@ describe('exec 形态 × runtime（内存替身）', () => {
     expect(fake.kills).toEqual(['SIGTERM']);
   });
 
-  test('超时：同样只杀树、不拉第二条命令；文案是「调用超时，已终止进程」', async () => {
+  test('超时：同样只杀树、不拉第二条命令；文案以「墙钟超时」起头（带合同预算尾巴）', async () => {
     const { events, fake } = await spawnExec({ timeoutMs: 20 }, {}, { autoClose: false });
     // R7 起 error 事件带独立 deathChain 字段（链 JSON 的 cat 按死因如实分派），正文照旧原样透传。
     expect(events).toEqual([
-      { type: 'error', message: '调用超时，已终止进程', code: 'timeout', deathChain: expect.stringContaining('"cat":"timeout"') },
+      {
+        type: 'error',
+        message: expect.stringMatching(/^墙钟超时，已终止进程（合同 timeout-ms=\d+，实际存活 \d+ms）$/),
+        code: 'timeout',
+        deathChain: expect.stringContaining('"cat":"timeout"'),
+      },
     ]);
     expect(fake.calls).toHaveLength(1);
     expect(fake.kills).toEqual(['SIGTERM']);
@@ -945,13 +955,17 @@ describe('exec 形态 × runtime（内存替身）', () => {
       {},
       { stderr: ['加载插件…', 'Agent run timed out'], exitCode: OPENCLAW_EXEC_EXIT_TIMEOUT }
     );
-    expect(events).toEqual([{ type: 'error', message: 'Agent run timed out', code: 'timeout' }]);
+    expect(events).toEqual([
+      { type: 'error', message: 'Agent run timed out', code: 'timeout', callTimeout: 'call_timeout' },
+    ]);
     expect(fake.calls).toHaveLength(1); // 超时归类不去 chat.abort
   });
 
   test('退出码 2、stderr 也是空的 ⇒ 固定文案', async () => {
     const { events } = await spawnExec({}, {}, { exitCode: OPENCLAW_EXEC_EXIT_TIMEOUT });
-    expect(events).toEqual([{ type: 'error', message: OPENCLAW_EXEC_TIMEOUT_MESSAGE, code: 'timeout' }]);
+    expect(events).toEqual([
+      { type: 'error', message: OPENCLAW_EXEC_TIMEOUT_MESSAGE, code: 'timeout', callTimeout: 'call_timeout' },
+    ]);
   });
 
   test('退出码 1 ⇒ 照旧 nonzero_exit（退出码翻译不揽一般失败）', async () => {
@@ -977,6 +991,7 @@ describe('exec 形态 × runtime（内存替身）', () => {
       type: 'error',
       message: 'Agent run timed out',
       code: 'timeout',
+      callTimeout: 'call_timeout',
       usage: USAGE,
       costUsd: 0.0012,
     });
@@ -1113,7 +1128,12 @@ describe('parseExitCode 钩子的 runtime 契约', () => {
     );
     // R7 起 error 事件带独立 deathChain 字段（链 JSON 的 cat 按死因如实分派），正文照旧原样透传。
     expect(timedOut).toEqual([
-      { type: 'error', message: '调用超时，已终止进程', code: 'timeout', deathChain: expect.stringContaining('"cat":"timeout"') },
+      {
+        type: 'error',
+        message: expect.stringMatching(/^墙钟超时，已终止进程（合同 timeout-ms=\d+，实际存活 \d+ms）$/),
+        code: 'timeout',
+        deathChain: expect.stringContaining('"cat":"timeout"'),
+      },
     ]);
 
     const controller = new AbortController();
@@ -1333,7 +1353,9 @@ describe('exec 形态 × runtime（真进程）', () => {
 
     const events = await collect(transport.spawn('列目录', { cwd: worktree, env }));
 
-    expect(events).toEqual([{ type: 'error', message: 'Agent run timed out', code: 'timeout' }]);
+    expect(events).toEqual([
+      { type: 'error', message: 'Agent run timed out', code: 'timeout', callTimeout: 'call_timeout' },
+    ]);
     expect(readInvocations(env.FAKE_OPENCLAW_ARGV_FILE)).toHaveLength(1);
   });
 });

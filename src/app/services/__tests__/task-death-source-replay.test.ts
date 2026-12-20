@@ -183,7 +183,7 @@ describe('死亡来源链：四类死因收口（task_1797343931564_13 · R7）'
     const parsed = JSON.parse(chain as string) as Record<string, unknown>;
     expect(parsed.cat).toBe('idle_timeout');
     expect(parsed.exit).toBe(143);
-    expect(parsed.timers).toBe('idle=f;wall=a;reason=idle_timeout');
+    expect(parsed.timers).toBe('idle=f;wall=a;call=a;reason=idle_timeout');
   });
 
   test('quota_death：结构化限流 ⇒ 同步终局、cat=quota_death、driver 路命中、正文带 quota_exhausted', async () => {
@@ -491,7 +491,9 @@ describe('硬超时到点：死因分类与墙钟锚点对齐（task_17975177625
       //   的原意 —— 「墙钟到点」落 timeout，「人为取消」落 aborted，两条口径本来就该分开。
       const failed = store.getState().tasks?.find((item) => item.id === taskId);
       expect(failed?.status).toBe('failed');
-      expect(failed?.output.startsWith('执行超时：')).toBe(true);
+      //   三态细分（@since task_1797796927240_3）：墙钟到点从「执行超时（timeout）」细分为
+      //   「墙钟超时（wall_clock_timeout）」—— 仍在失败档、不落 aborted，翻转守卫原意不变。
+      expect(failed?.output.startsWith('墙钟超时：')).toBe(true);
     } finally {
       stop();
     }

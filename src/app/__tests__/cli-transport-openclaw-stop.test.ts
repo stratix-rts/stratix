@@ -394,7 +394,10 @@ describe('runtime：终止后收掉远端执行体（内存替身）', () => {
 
     const error = onlyError(events);
     expect(error.code).toBe('timeout');
-    expect(error.message).toBe(`调用超时，已终止本地 CLI 进程；${CONFIRMED_NOTE}`);
+    // 三态细分后 runtime 文案带「（合同 timeout-ms=…，实际存活 …ms）」尾巴 ⇒
+    //   钉前缀（逐字）+ 原附注（逐字）两头，尾巴只钉形状不钉读数。
+    expect(error.message).toMatch(/^墙钟超时，已终止本地 CLI 进程（合同 timeout-ms=\d+，实际存活 \d+ms）；/);
+    expect(error.message.endsWith(CONFIRMED_NOTE)).toBe(true);
 
     // 主命令：--session-id <uuid>（prepare 种的独占会话）。
     expect(fake.calls).toHaveLength(2);
@@ -459,13 +462,15 @@ describe('runtime：终止后收掉远端执行体（内存替身）', () => {
     const error = onlyError(await collect(transport.spawn('你好', { timeoutMs: 20 })));
 
     expect(error.code).toBe('timeout');
-    expect(error.message).toBe(`调用超时，已终止本地 CLI 进程；${UNCONFIRMED_PREFIX}${NOT_HIT_DETAIL}`);
+    expect(error.message).toMatch(/^墙钟超时，已终止本地 CLI 进程（合同 timeout-ms=\d+，实际存活 \d+ms）；/);
+    expect(error.message.endsWith(`${UNCONFIRMED_PREFIX}${NOT_HIT_DETAIL}`)).toBe(true);
     expect(error.message).toContain(`${UNCONFIRMED_PREFIX}中止命令没有命中在跑的 run`);
   });
 
   test('② 补：中止命令报错 / 拉不起来 / 回执看不懂 ⇒ 都按未确认，不炸整条流', async () => {
-    const expected = (detail: string): string =>
-      `调用超时，已终止本地 CLI 进程；${UNCONFIRMED_PREFIX}${detail}`;
+    // 三态细分后 runtime 文案带预算尾巴 ⇒ 钉头（正则）+ 尾（原附注），不钉读数。
+    const expected = (detail: string): RegExp =>
+      /^墙钟超时，已终止本地 CLI 进程（合同 timeout-ms=\d+，实际存活 \d+ms）；⚠ 执行体可能仍在运行：/;
 
     // 网关回了 ok:false + error.message。
     const failing: ProcessScript = {
@@ -480,7 +485,8 @@ describe('runtime：终止后收掉远端执行体（内存替身）', () => {
       )
     );
     expect(failingError.code).toBe('timeout');
-    expect(failingError.message).toBe(expected('中止命令报错：gateway unreachable'));
+    expect(failingError.message).toMatch(expected('中止命令报错：gateway unreachable'));
+    expect(failingError.message.endsWith('中止命令报错：gateway unreachable')).toBe(true);
 
     // 工厂在中止命令上**同步**抛错。
     const throwing = createTwoProcessFactory(SLEEPING_MAIN, CONFIRMED_STOP);
@@ -495,7 +501,8 @@ describe('runtime：终止后收掉远端执行体（内存替身）', () => {
       )
     );
     expect(spawnFailed.code).toBe('timeout');
-    expect(spawnFailed.message).toBe(expected('中止命令拉起失败：spawn openclaw 失败：EACCES'));
+    expect(spawnFailed.message).toMatch(expected('中止命令拉起失败：spawn openclaw 失败：EACCES'));
+    expect(spawnFailed.message.endsWith('中止命令拉起失败：spawn openclaw 失败：EACCES')).toBe(true);
 
     // 钩子抛错。
     const hookThrew = onlyError(
@@ -509,7 +516,8 @@ describe('runtime：终止后收掉远端执行体（内存替身）', () => {
       )
     );
     expect(hookThrew.code).toBe('timeout');
-    expect(hookThrew.message).toBe(expected('中止结果解析失败：boom'));
+    expect(hookThrew.message).toMatch(expected('中止结果解析失败：boom'));
+    expect(hookThrew.message.endsWith('中止结果解析失败：boom')).toBe(true);
 
     // 钩子交回的证据形状不对（confirmed 不是布尔）。
     const malformed = onlyError(
@@ -544,11 +552,14 @@ describe('runtime：终止后收掉远端执行体（内存替身）', () => {
       )
     );
     expect(broken.code).toBe('timeout');
-    expect(broken.message).toBe(
+    expect(broken.message).toMatch(
       expected(
         '中止命令没有给出可解析的结果（退出码 1）；stderr：Gateway call failed: timeout'
       )
     );
+    expect(
+      broken.message.endsWith('中止命令没有给出可解析的结果（退出码 1）；stderr：Gateway call failed: timeout')
+    ).toBe(true);
   });
 
   test('④ 取消路径（AbortSignal）同样执行中止', async () => {
@@ -582,7 +593,8 @@ describe('runtime：终止后收掉远端执行体（内存替身）', () => {
     expect(fake.calls[0]?.args).toContain('--agent');
     const error = onlyError(events);
     expect(error.code).toBe('timeout');
-    expect(error.message).toBe(`调用超时，已终止本地 CLI 进程；${REMOTE_STOP_NO_SESSION_NOTE}`);
+    expect(error.message).toMatch(/^墙钟超时，已终止本地 CLI 进程（合同 timeout-ms=\d+，实际存活 \d+ms）；/);
+    expect(error.message.endsWith(REMOTE_STOP_NO_SESSION_NOTE)).toBe(true);
     expect(REMOTE_STOP_NO_SESSION_NOTE).toBe(`${UNCONFIRMED_PREFIX}本任务没有独占的网关会话，没法安全中止`);
   });
 
@@ -598,7 +610,8 @@ describe('runtime：终止后收掉远端执行体（内存替身）', () => {
     );
 
     expect(fake.calls).toHaveLength(1);
-    expect(onlyError(events).message).toBe(`调用超时，已终止本地 CLI 进程；${REMOTE_STOP_NO_SESSION_NOTE}`);
+    expect(onlyError(events).message).toMatch(/^墙钟超时，已终止本地 CLI 进程（合同 timeout-ms=\d+，实际存活 \d+ms）；/);
+    expect(onlyError(events).message.endsWith(REMOTE_STOP_NO_SESSION_NOTE)).toBe(true);
   });
 
   test('结构化限流那条路径不执行远端中止（run 已随错误信封结束）', async () => {
@@ -630,7 +643,12 @@ describe('runtime：终止后收掉远端执行体（内存替身）', () => {
     );
     // R7 起 error 事件带独立 deathChain 字段（链 JSON 的 cat 按死因如实分派），正文照旧原样透传。
     expect(timeoutEvents).toEqual([
-      { type: 'error', message: '调用超时，已终止进程', code: 'timeout', deathChain: expect.stringContaining('"cat":"timeout"') },
+      {
+        type: 'error',
+        message: expect.stringMatching(/^墙钟超时，已终止进程（合同 timeout-ms=\d+，实际存活 \d+ms）$/),
+        code: 'timeout',
+        deathChain: expect.stringContaining('"cat":"timeout"'),
+      },
     ]);
 
     // idle 超时。
@@ -701,7 +719,7 @@ describe('runtime：终止后收掉远端执行体（内存替身）', () => {
     );
     expect(timeoutError).toEqual({
       type: 'error',
-      message: `调用超时，已终止本地 CLI 进程；${CONFIRMED_NOTE}`,
+      message: expect.stringMatching(/^墙钟超时，已终止本地 CLI 进程（合同 timeout-ms=\d+，实际存活 \d+ms）；网关侧执行体已确认中止/),
       code: 'timeout',
       // R7 起 error 事件带独立 deathChain 字段（链 JSON 的 cat 按死因如实分派），正文照旧原样透传。
       deathChain: expect.stringContaining('"cat":"timeout"'),
@@ -876,7 +894,8 @@ describe('runtime：终止后收掉远端执行体（真进程）', () => {
 
       const error = onlyError(events);
       expect(error.code).toBe('timeout');
-      expect(error.message).toBe(`调用超时，已终止本地 CLI 进程；${CONFIRMED_NOTE}`);
+      expect(error.message).toMatch(/^墙钟超时，已终止本地 CLI 进程（合同 timeout-ms=\d+，实际存活 \d+ms）；/);
+      expect(error.message.endsWith(CONFIRMED_NOTE)).toBe(true);
 
       const calls = readInvocations(env.FAKE_OPENCLAW_ARGV_FILE);
       expect(calls).toHaveLength(2);
@@ -909,9 +928,10 @@ describe('runtime：终止后收掉远端执行体（真进程）', () => {
 
       const error = onlyError(events);
       expect(error.code).toBe('timeout');
-      expect(error.message).toBe(
-        `调用超时，已终止本地 CLI 进程；${UNCONFIRMED_PREFIX}中止命令 ${REMOTE_STOP_TIMEOUT_MS}ms 内未结束，已终止本地中止命令，没法确认`
+      expect(error.message).toMatch(
+        /^墙钟超时，已终止本地 CLI 进程（合同 timeout-ms=\d+，实际存活 \d+ms）；/
       );
+      expect(error.message.endsWith(`${UNCONFIRMED_PREFIX}中止命令 ${REMOTE_STOP_TIMEOUT_MS}ms 内未结束，已终止本地中止命令，没法确认`)).toBe(true);
 
       // 有界：至少等满 REMOTE_STOP_TIMEOUT_MS；至多多出「TERM → 等 KILL_ESCALATION_DELAY_MS → KILL」
       // 这一档（假脚本忽略 TERM，所以走满）+ 进程回收的零头。
