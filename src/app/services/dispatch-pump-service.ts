@@ -62,7 +62,13 @@ import {
   type UnmatchedTask,
   type WakePlan,
 } from '../../core/dispatch';
-import { defaultPolicy, type DispatchPolicy, type DispatchPolicyPool } from '../../core/dispatch-policy';
+import {
+  DEFAULT_PULL_RESERVE_SLOTS,
+  defaultPolicy,
+  pullReserveSlotsOf,
+  type DispatchPolicy,
+  type DispatchPolicyPool,
+} from '../../core/dispatch-policy';
 import {
   appendCopilotEventPacket,
   buildEventPacket,
@@ -147,45 +153,22 @@ export const DEFAULT_POOL_WAKE_MAX_PER_TICK = 1;
 /**
  * 拉取保留槽（拉取式运营件 · ②）：每个池给**拉取式**保底留的并发位。
  *
- * **本单的服务缺省取 0（= 不保留）**，不是这个常量：既有「池满 ⇒ 这一拍不派」是硬回归面
- *   （core 的 `pool_full` 门），保底位缺省开就会放松那条判据 ⇒ 既有泵行为不再逐字不变。
- *   下面这个 1 是 SPEC 建议的缺省值；要「缺省 1」得连带改 core（见交付报告 §5）。
- *   配置面：`DispatchPumpSettings.pullReserveSlots`（显式给 N 才生效；0 = 不保留）。
+ * **R4 起这一件落在 core 的池容量门里**（`src/core/dispatch/match.ts` 的 `poolCapacityLimitFor`）：
+ *   C = 池的总容量（策略 `pools.*.concurrency`，口径不变）、N = 保留槽数（缺省 1，可配 0 关闭）；
+ *   **派单式（push）只能用 C−N**（份额让位给保留槽），**拉取式（pull）用满 C**。
+ * 服务层只**读**出 N 递给 core（纯读口）—— 不再改策略。
  *
- * why 有这一件：池的并发上限（策略 `pools.*.concurrency`）是**一池总账**；派单式（push）
- * 把 WIP 占满时，拉取式（pull）在池里结构性饿死（2026-12-20 试点实证：WIP 4/4 全被 push 占满）。
- * 保留槽的语义 = 「池的容量里给拉取式留 N 个位」⇒ 池满时拉取式仍进得来。
+ * why 服务层不再改策略（R4 相对上一单的关键改动）：上一单的 `withPullReserveSlots`
+ *   一边读一边**兼写**策略（把 N 加进每个池的 concurrency）⇒ 那不是「保留」，是「扩容」：
+ *   池的总容量口径被悄悄改掉（派单式与拉取式都能用到那 N 个位），而且它放松了既有
+ *   「池满 ⇒ 这一拍不派」的判据（core 的 `pool_full` 硬门）⇒ 保留槽只能做成显式开。
+ *   改成 core 自己按「C−N」判之后：拉取式那一侧的尺子**逐字不变**（既有断言照旧成立），
+ *   保留槽才敢**缺省 1**。
  *
- * 本单写域不含 core（池容量门 `pool_full` 在 `src/core/dispatch/match.ts` 里），
- * 而**泵只派拉取式** ⇒ 服务层把「拉取保底位」加在**拉取可见的池容量**上：
- * 传给 `decide()` 的策略里每个池的 concurrency + N。效果 = 池被占满时拉取式不被池容量门挡死；
- * N = 0（关闭保留）时逐字回到今天的行为（容量就是策略里的原值）。
+ * 读口与缺省值的唯一出处：`core/dispatch-policy/pull-reserve.ts`（`pullReserveSlotsOf` /
+ *   `DEFAULT_PULL_RESERVE_SLOTS`）—— 判据只有一处（LAW-5 契约单一事实源）。
  */
-export const DEFAULT_PULL_RESERVE_SLOTS = 1;
-
-
-/**
- * 给泵用的策略：每个池的并发上限加上拉取保留槽（纯函数；不改入参）。
- *
- * 语义：拉取可见的池容量 = 策略容量 + 保留槽。**策略里没写这个池** ⇒ 容量由登记表汇总得出，
- * 泵那侧无从加 ⇒ 原样返回（保留槽对该池不生效，如实不假装）。
- *
- * @param policy 此刻生效的策略（缺省那张）。
- * @param slots 保留槽数（≤0 = 关闭保留 ⇒ 原样返回）。
- */
-export function withPullReserveSlots(policy: DispatchPolicy, slots: number): DispatchPolicy {
-  if (!Number.isFinite(slots) || slots <= 0) return policy;
-  const pools = policy.pools ?? {};
-  let changed = false;
-  const nextPools: Record<string, DispatchPolicyPool> = {};
-  for (const [pool, config] of Object.entries(pools)) {
-    const capacity = config.concurrency + slots;
-    if (capacity !== config.concurrency) changed = true;
-    nextPools[pool] = { ...config, concurrency: capacity };
-  }
-  if (!changed) return policy;
-  return { ...policy, pools: nextPools };
-}
+export { DEFAULT_PULL_RESERVE_SLOTS, pullReserveSlotsOf };
 
 /** {@link parseWakeSwitch} 的结果（形状照 openclaw exec 开关的解析）。 */
 export type WakeSwitchParseResult =
@@ -421,9 +404,11 @@ export interface DispatchPumpSettings {
     readonly maxPerTick?: number;
   };
   /**
-   * 拉取保留槽（拉取式运营件 ②；**缺省 0 = 不保留**，显式给 N 才生效）：
-   * 每个池给拉取式保底留的并发位 —— 池被占满时拉取式仍进得来（不再被池容量门挡死）。
-   * 0 = 不保留（逐字回到今天的行为；也是本单的缺省，理由见常量注释与交付报告 §5）。
+   * 拉取保留槽（拉取式运营件 ②；**缺省 1**，可配 0 关闭）：
+   * 每个池给拉取式保底留的并发位 —— 池容量门按「派单式 C−N」判（core/dispatch/match.ts 的
+   * `poolCapacityLimitFor`）：派单式（push）只能用 C−N，拉取式（pull）用满 C。
+   * **没给 = 读策略里的 `pullReserveSlots`（策略里也没写 = 缺省 1）**；显式给 0 = 关闭保留
+   * （派单式与拉取式同用 C，逐字回到旧口径）。
    */
   readonly pullReserveSlots?: number;
   /** 唤醒 worker 的实现（缺省按 `STRATIX_DISPATCH_WAKE` 开关切：关 = 只打日志并记事件；开 = 真唤醒 adapter）。 */
@@ -739,14 +724,13 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
     0,
     Math.floor(options.poolWake?.maxPerTick ?? DEFAULT_POOL_WAKE_MAX_PER_TICK),
   );
-  // 缺省取 0（= 不开保留）：既有「池满 ⇒ 不派」是硬回归面（core 的池容量门 pool_full），
-  //   保底位一旦缺省开，那条判据就被放松 ⇒ 既有泵行为不再是逐字不变。
-  //   ⇒ 本单把保底位做成**显式开**的运营件（pullReserveSlots: N），缺省 0；
-  //   SPEC 建议的「缺省 1」与既有判据冲突，这条取舍写在交付报告里（不瞒着）。
-  const pullReserveSlots = Math.max(
-    0,
-    Math.floor(options.pullReserveSlots ?? 0),
-  );
+  // 拉取保留槽（R4「派单式 C−N」口径）：**缺省 1**，可配 0 关闭。
+  //   缺省 1 现在是安全的 —— 保留槽不再改池容量（上一单那个「兼写」已退成纯读口）：
+  //   它只让**派单式**少用 N 个位（份额让位给保留槽），拉取式那一侧的尺子逐字不变
+  //   ⇒ 既有「池满 ⇒ 这一拍不派」的判据（core 的 pool_full 硬门）照旧成立。
+  //   覆盖值留 undefined 时读策略里的 `pullReserveSlots`（策略里也没写 = 缺省 1）；
+  //   解析在 core/dispatch-policy/pull-reserve.ts（纯读口，唯一出处）。
+  const pullReserveSlots = options.pullReserveSlots;
   const ttlMs = leaderLeaseTtlMs(intervalMs);
   const leaseStore = options.leaseStore ?? createFileLeaseStore(options.dataDir);
   // ---- 缺省 wake 的开关（SAC B05b）：显式注入优先；没注入按 STRATIX_DISPATCH_WAKE 切 ----
@@ -1247,8 +1231,10 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
       // 回执唯一绑定（SAC FIX5 · R4-01）：泵每拍先校验绑定票的回执，再看这一拍派什么 ——
       // 校验掉的票不再占并发位 / 软预留，绑定任务当拍就能重排。
       tickets = reconcileBoundTickets(tasks, at);
-      // ② 拉取保留槽：给泵的策略加保底位（拉取可见的池容量 = 策略容量 + 保留槽；0 = 关闭保留）。
-      const pumpPolicy = withPullReserveSlots(readPolicy(), pullReserveSlots);
+      // ② 拉取保留槽（R4「派单式 C−N」口径）：**策略原样递给 core**（不再改池容量 ——
+      //   上一单那个「加保底位」的兼写已退成纯读口）；保留槽数作为覆盖值递给 core，
+      //   core 的池容量门按「派单式 C−N / 拉取式满 C」判。
+      const pumpPolicy = readPolicy();
       const registry = readRegistry();
       const decision = decide(
         {
@@ -1261,6 +1247,7 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
           spend: options.readSpend?.(),
           pools,
           workerWakeAt,
+          ...(pullReserveSlots === undefined ? {} : { pullReserveSlots }),
         },
         at,
         tuning

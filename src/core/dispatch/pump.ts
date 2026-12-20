@@ -237,6 +237,13 @@ export interface PumpState {
   readonly pools?: Readonly<Record<string, PoolRuntime>>;
   /** 各并发位最近一次被唤醒的时刻（没在里面 = 从没唤醒过）。 */
   readonly workerWakeAt?: Readonly<Record<string, number>>;
+  /**
+   * 拉取保留槽数的**运行期覆盖值**（R4「派单式 C−N」口径；没给 = 读策略里的
+   * `pullReserveSlots`，策略里也没写 = 缺省 1）。
+   * 池容量门按它判：派单式只能用 C−N，拉取式用满 C（见 core/dispatch/match.ts 的
+   * `poolCapacityLimitFor`）。
+   */
+  readonly pullReserveSlots?: number;
 }
 
 // ============================================================================
@@ -963,6 +970,7 @@ export function decide(state: PumpState, now: number, tuning: PumpTuning = DEFAU
     knownPools: poolNames,
     served,
     exclusions,
+    ...(state.pullReserveSlots === undefined ? {} : { pullReserveSlots: state.pullReserveSlots }),
   };
   const baseContext: MatchContext = {
     now,
@@ -974,6 +982,7 @@ export function decide(state: PumpState, now: number, tuning: PumpTuning = DEFAU
     knownPools: poolNames,
     served: baseServed,
     exclusions,
+    ...(state.pullReserveSlots === undefined ? {} : { pullReserveSlots: state.pullReserveSlots }),
   };
 
   /** 已点名：本拍已选的首选、已点作备选的任务、软预留还没过的活票首选。 */

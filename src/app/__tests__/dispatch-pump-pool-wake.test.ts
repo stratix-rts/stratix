@@ -1,7 +1,9 @@
 /**
  * 文件职责：**池唤醒（①）+ 拉取保留槽（②）**的单测 —— 拉取式运营闭环那两块服务层运营件。
  *   · `planPoolWakes`：纯函数 —— 车道空着 + 拉取池非空 + 该池这一拍没有唤醒计划 ⇒ 补一次点名；
- *   · `withPullReserveSlots`：纯函数 —— 给泵的策略加拉取保底位（0 = 关闭保留）；
+ *   · 拉取保留槽（R4「派单式 C−N」口径）：**服务层只读不改** —— 池容量门在 core
+ *     （core/dispatch/match.ts 的 `poolCapacityLimitFor`；口径与尺子的单测在
+ *     src/core/dispatch/__tests__/match-pull-reserve.test.ts），这里钉的是「服务不再改池容量」；
  *   · 服务层集成：一拍里池唤醒真的签了票、叫了人（票落 A1 的真票台、事件进事件环）。
  * 输入：临时目录（leader 租约真落盘）+ 注入的时钟与端口 + A1 的真票台。
  * 输出：jest 断言。
@@ -28,7 +30,7 @@ import { PULL_TASK_UNASSIGNED_CHARACTER_ID, type CharacterTask } from '../../cor
 import {
   createDispatchPumpService,
   planPoolWakes,
-  withPullReserveSlots,
+  pullReserveSlotsOf,
   type DispatchPumpService,
   type DispatchPumpWake,
   type PumpTickReport,
@@ -224,28 +226,22 @@ describe('池唤醒（①）：车道空着 + 拉取池非空 ⇒ 点名一次',
   });
 });
 
-describe('拉取保留槽（②）：池容量里的拉取保底位', () => {
-  test('保留 1 个位 ⇒ 每个池的并发上限 +1（策略里写了容量的池）', () => {
-    const policy = policyWith();
-    const bumped = withPullReserveSlots(policy, 1);
-    expect(bumped.pools?.mini?.concurrency).toBe(5);
-    expect(bumped.pools?.pro?.concurrency).toBe(3);
-    // 入参不被改（纯函数）。
-    expect(policy.pools.mini.concurrency).toBe(4);
+describe('拉取保留槽（②）：R4「派单式 C−N」口径 —— 服务层只读不改', () => {
+  test('读口是 core 的那一份（服务层只转出，不另抄一份口径）', () => {
+    // 缺省 1；策略里写了以策略为准；运行期覆盖值优先（含显式 0 = 关闭）。
+    expect(pullReserveSlotsOf(policyWith())).toBe(1);
+    expect(pullReserveSlotsOf(policyWith({ pullReserveSlots: 3 }))).toBe(3);
+    expect(pullReserveSlotsOf(policyWith({ pullReserveSlots: 3 }), 0)).toBe(0);
   });
 
-  test('保留 0 ⇒ 原样返回（关闭保留 = 逐字回到今天的行为）', () => {
-    const policy = policyWith();
-    expect(withPullReserveSlots(policy, 0)).toBe(policy);
-  });
-
-  test('策略里没写这个池 ⇒ 原样返回（保底位无从加起，如实不假装）', () => {
-    const policy: DispatchPolicy = { ...defaultPolicy(), pools: {} };
-    expect(withPullReserveSlots(policy, 1)).toBe(policy);
+  test('策略里没写这个池也不假装：保留槽是**每个池**的让位，不是某个池的扩容', () => {
+    const empty: DispatchPolicy = { ...defaultPolicy(), pools: {} };
+    expect(pullReserveSlotsOf(empty)).toBe(1);
+    expect(empty.pools).toEqual({});
   });
 });
 
-describe('服务层：池唤醒真的签票 + 叫人；保留槽真的让池满时拉取仍能进', () => {
+describe('服务层：池唤醒真的签票 + 叫人；保留槽只读不改（池容量不被扩容）', () => {
   let root: string;
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-pump-pool-wake-'));
@@ -287,8 +283,25 @@ describe('服务层：池唤醒真的签票 + 叫人；保留槽真的让池满�
     expect(h.wakes).toHaveLength(0);
   });
 
-  test('池满（池容量 1、那条位被认领中的活占着）：保留槽 = 1 ⇒ 拉取仍进得来；保留槽 = 0 ⇒ 进不来', async () => {
-    // 两条车道（登记表的并发位），但池容量只给 1 ⇒ 池满；保底位让池多出一席给拉取式。
+  test('保留槽不再改池容量：池的容量读数就是策略里的原值（1，不是 2）', async () => {
+    // 上一单的 `withPullReserveSlots` 会把 N 加进每个池的 concurrency（兼写）⇒ 池容量读数会是 2。
+    // R4 起它退成纯读口：策略原样递给 core，容量读数就是策略里的 1。
+    const h = harness({
+      dataDir: path.join(root, 'reserve-readonly'),
+      holderId: 'pump-reserve-readonly',
+      tasks: [task('queued')],
+      registry: [record('mini', { concurrency: 2 })],
+      policy: policyWith({ pools: { mini: { modelFamilies: ['mini'], concurrency: 1 } } }),
+      pullReserveSlots: 1,
+    });
+    const report = await tickOf(h.service);
+    // 容量读数 = 策略里的 1（上一单的兼写会是 2）；在办 1 = 刚签出去的那张唤醒票。
+    expect(report.pools.find((view) => view.pool === 'mini')).toMatchObject({ capacity: 1, inFlight: 1 });
+  });
+
+  test('池满（池容量 1、那条位被认领中的活占着）：拉取式仍进不来（保留槽不放宽拉取式那一侧）', async () => {
+    // R4 口径：拉取式用满 C（= 策略里的 concurrency），保留槽只让**派单式**让位（C−N）。
+    // ⇒ 既有「池满 ⇒ 这一拍不派」的判据逐字不变（core 的 pool_full 硬门）。
     const withReserve = harness({
       dataDir: path.join(root, 'reserve-on'),
       holderId: 'pump-reserve-on',
@@ -297,11 +310,12 @@ describe('服务层：池唤醒真的签票 + 叫人；保留槽真的让池满�
       policy: policyWith({ pools: { mini: { modelFamilies: ['mini'], concurrency: 1 } } }),
       pullReserveSlots: 1,
     });
-    await tickOf(withReserve.service);
-    expect(withReserve.wakes).toHaveLength(1);
-    expect(withReserve.wakes[0].plan.taskId).toBe('queued');
-    expect(withReserve.wakes[0].plan.worker.id).toBe('openclaw+mini#1');
+    const report = await tickOf(withReserve.service);
+    expect(report.plans).toEqual([]);
+    expect(report.decision).toMatchObject({ blocked: { pool_full: 1 } });
+    expect(withReserve.wakes).toHaveLength(0);
 
+    // 保留槽 = 0 ⇒ 同一把尺（逐字回到旧口径）。
     const withoutReserve = harness({
       dataDir: path.join(root, 'reserve-off'),
       holderId: 'pump-reserve-off',
