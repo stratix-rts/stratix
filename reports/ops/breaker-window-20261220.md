@@ -163,6 +163,7 @@ state.cooldownUntil = Math.max(state.cooldownUntil, state.quotaProbeAt);
 | `npx tsc -p tsconfig.build-backend.json --noEmit` | **0 error**（exit 0，零输出） |
 | `npx jest --maxWorkers=1 --shard=1/3`（**字面命令**，宿主默认 node v24.22.1） | **1 套件红**：`src/stratix-gateway/mcp/__tests__/multi-instance-aggregate.test.ts` 报「Test suite failed to run / worker 被 SIGTERM 杀掉」—— 日志里是 `FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory`（V8 堆打满 1019 MB 后 abort）⇒ **堆上限问题，不是回归**（与 `reports/ops/test-infra-20261219.md` §8.5 记的同一现象：机器默认堆上限跑全量时，红在哪个套件是随机的） |
 | 同上，改用仓内标准全量跑法（`scripts/jest-full-logged.mjs`：worker 堆上限 4096 MB + 标准 5 条 `testPathIgnorePatterns`），node 23.11.1（仓库 `.nvmrc` 钉版） | **exit 0，0 失败**（逐 shard 数据见 §8） |
+| `npm run build:backend`（本 worktree 首次构建后端产物，`dist/`、`packages/*/dist` 均 gitignored） | exit 0，18 s；`git status` 仍干净（tracked 文件零改动）。**补的是一条测试夹具的前置料**，不是改动源码（见 §8.2 R2） |
 
 **关于那条红灯的口径**：本机 node 的默认堆上限只有 1120 MB（`v8.getHeapStatistics().heap_size_limit`），
 而 `jest.config.js` 的 `workerIdleMemoryLimit = 2 GiB` 是在**跨套件回收**时判定 ——
@@ -185,21 +186,41 @@ env PATH="/home/hotjp/.local/share/mise/installs/node/23.11.1/bin:$PATH" \
 （`scripts/jest-full-logged.mjs` = 仓内标准全量跑法：worker 堆上限 4096 MB + 标准 5 条
 `testPathIgnorePatterns`；`cpu-lock.sh` 串行化本机其它 agent 的重命令，避免 CPU 互相踩。）
 
-### 8.1 逐 shard 实测
+### 8.1 逐 shard 实测（最终一轮：node 23.11.1 + 仓内标准全量跑法 + 后端产物已构建）
 
-| shard | 墙钟 | Test Suites | Tests | 失败套件 | 失败用例 | 退出码 |
-|---|---|---|---|---|---|---|
-| 1/3 | 207.6 s（jest 自报）/ 208 s（外层计时） | 326 passed + 1 skipped = 327 | 4666 passed + 8 skipped = 4674 | **0** | **0** | 0 |
-| 2/3 | 待填 | 待填 | 待填 | 待填 | 待填 | 待填 |
-| 3/3 | 待填 | 待填 | 待填 | 待填 | 待填 | 待填 |
+| shard | 墙钟（jest 自报） | Test Suites | Tests | Snapshots | 失败套件 | 失败用例 | 退出码 |
+|---|---|---|---|---|---|---|---|
+| 1/3 | 115.3 s | 326 passed + 1 skipped = 327 | 4666 passed + 8 skipped = 4674 | 0 | **0** | **0** | 0 |
+| 2/3 | 125.8 s | 327 passed = 327 | 5167 passed + 4 skipped = 5171 | 0 | **0** | **0** | 0 |
+| 3/3 | 194.2 s | 327 passed = 327 | 4978 passed + 8 skipped = 4986 | 1 passed | **0** | **0** | 0 |
+| **合计** | **435.3 s** | **980 passed + 1 skipped = 981** | **14811 passed + 20 skipped = 14831** | 1 passed | **0** | **0** | **全 0** |
 
 （每 shard 的套件总数由 jest 按哈希分配决定，三片合计覆盖全量；各 shard 数字不必相等。）
 
-### 8.2 原始日志落点
+### 8.2 过程中出现过的两条红（**都不是本单的回归**，已定位并归零）
 
-- `/tmp/r2-shard1-full.log`、`/tmp/r2-shard1-summary.json`（完整 jest 输出 + 机器可读摘要）
-- `/tmp/r2-shard1.log`（**字面命令**那一轮：node v24.22.1 + 默认堆上限 ⇒ 1 条堆打满假红，详见 §7.2）
+| # | 出现在 | 现象 | 定位 | 处置 |
+|---|---|---|---|---|
+| R1 | shard 1/3 首轮（**字面命令** `npx jest --maxWorkers=1 --shard=1/3`，宿主默认 node v24.22.1） | `multi-instance-aggregate.test.ts` 报「Test suite failed to run / worker 被 SIGTERM 杀掉」 | 日志里是 `FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory` —— 本机 node 默认堆上限只有 **1120 MB**，比 `jest.config.js` 的 `workerIdleMemoryLimit = 2 GiB`（跨套件回收阈值）先到 ⇒ worker 先被 V8 abort（红在哪个套件随机） | 改走仓内标准全量跑法（worker 堆上限抬到 **4096 MB**）后全绿 ⇒ 与 `reports/ops/test-infra-20261219.md` §8.5 记的同一现象 |
+| R2 | shard 2/3 首轮 | `task-engine-package-dir.test.ts` **2 条红**，报「缺 dist（先 npm run build）—— 集成夹具没有建起来」 | 该用例的 `beforeAll` 夹具要 `dist/stratix-gateway/index.js`；**本 worktree 是新克隆，没有后端构建产物**（`dist/` 下只有 `frontend`）⇒ 属**缺前置料**，与熔断改动无关 | 在本 worktree 跑 `npm run build:backend`（只落 gitignored 的 `dist/`、`packages/*/dist`，tracked 文件零改动，`git status` 仍干净）后重跑 ⇒ shard 2 全绿 |
+
+R1 的重跑轮次（`/tmp/r2-shard1-full.log`，node 23.11.1、无后端产物）本已全绿（326 passed + 1 skipped / 4666 passed + 8 skipped / 0 失败）；
+为了让三片处于**同一环境状态**，shard 1 又在补产物后复跑了一遍（表中数字即复跑轮）。
+
+### 8.3 原始日志落点
+
+- `/tmp/r2-shard1b-full.log`、`/tmp/r2-shard1b-summary.json`（shard 1/3 最终轮）
+- `/tmp/r2-shard2b-full.log`、`/tmp/r2-shard2b-summary.json`（shard 2/3 最终轮）
+- `/tmp/r2-shard3-full.log`、`/tmp/r2-shard3-summary.json`（shard 3/3）
+- `/tmp/r2-shard1.log`（**字面命令**那一轮：node v24.22.1 + 默认堆上限 ⇒ R1 假红）
+- `/tmp/r2-shard2-full.log`（shard 2 首轮 ⇒ R2 缺 dist）
+- `/tmp/r2-build.log`（`npm run build:backend` 输出）
 
 > 注：本仓 `.gitignore` 拦 `*.log`，故原始日志不进 git，路径在此留痕。
+
+### 8.4 结论
+
+**全量 jest 三片串行，0 失败套件、0 失败用例、退出码全 0** ⇒ 本单的源码改动（探针失败不再刷新 `cooldownUntil`；
+派单拒绝时的快照单次读 + `retryAt`）**未引入任何回归**。
 
 ---
