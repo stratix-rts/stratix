@@ -342,11 +342,17 @@ write_scope_violation）—— 允许写入 ≠ 允许交付；这与 §逃生�
 - **路径段前缀比**：`src/app` 压住 `src/app/x` 但**不**压住 `src/application/x`。
 - 判不出仓内相对路径形态的 token（绝对路径、`~`、`$`、glob、含 `..` 的）一律不提取。
 - **两层的生效写范围差一组**：MCP 层派单时还会并进「组合根接线缺省写域」
-  （`src/core/dispatch/delivery-contract.ts` 的 `DEFAULT_WIRING_SCOPE_PATHS`，九个
+  （`src/core/dispatch/delivery-contract.ts` 的 `DEFAULT_WIRING_SCOPE_PATHS`，**八个**
   组合根接线**文件**），脚本层的本地预检没有这份清单（Python 侧没有同一份派生）
-  ⇒ 脚本层可能比 MCP 层**多拒一次**（引用到那九个文件之一时）。这九个条目都是
+  ⇒ 脚本层可能比 MCP 层**多拒一次**（引用到那八个文件之一时）。这八个条目都是
   实现文件（不是测试文件），jest 命令引用它们的形态极罕见；真撞上了，按拒收提示
   把它补进 `--allowed-path` 即可（MCP 侧本来也允许写它）。MCP 层是权威兜底。
+  - **八条的原因**（@since task_1797781905615_36 · 拆仓后的事实）：原先九条里的
+    `src/electron/main.ts` 已随 `src/electron/**` 物理迁到 `stratix-world` 仓 ——
+    本仓不跟踪它、且 `.gitignore` 把 `/src/electron/` 整目录豁免 ⇒ 它在本仓写不进 git。
+    留在缺省写域清单里 ⇒ **每次派单**都被「写范围 × .gitignore 冲突」预检判成假冲突
+    （与派单方无关的 `entry_ignored`）⇒ 真风险警告被噪声淹没。清单只列**本仓拥有的**接线文件；
+    World 仓自己那份清单仍保留这条（那边它是被跟踪的真文件）。
 
 ## 交付门禁的基线漂移复核（task_1797688376238_38）
 
