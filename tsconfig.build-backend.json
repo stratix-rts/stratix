@@ -64,5 +64,45 @@
         "../packages/task-engine/dist/cjs/index.js"
       ]
     }
-  }
+  },
+  "exclude": [
+    "node_modules",
+    "dist",
+    "**/*.test.ts",
+    "**/*.spec.ts",
+        // >>> repo-split build face (generated) >>>
+    "src/hud/**",
+    "src/world/**",
+    "src/electron/**",
+    "src/app/main/**",
+    "src/app/dev/**",
+    "src/app/demo/**",
+    "src/app/fx/**",
+    "src/app/services/remote-store/**",
+    "src/app/services/session-history/**",
+    "src/app/__tests__/helpers/creation-assembly.ts",
+    "src/app/services/agent-manifest-client.ts",
+    "src/app/services/appearance-environment.ts",
+    "src/app/services/appearance-preview-game.ts",
+    "src/app/services/appearance-preview-service.ts",
+    "src/app/services/atlas-gateway-port.ts",
+    "src/app/services/character-bake-service.ts",
+    "src/app/services/character-bake-store.ts",
+    "src/app/services/chat-transport-bridge.ts",
+    "src/app/services/copilot-agent-client.ts",
+    "src/app/services/day-replay.ts",
+    "src/app/services/gateway-link.ts",
+    "src/app/services/persistence/agent-health-record.ts",
+    "src/app/services/persistence/chat-history.ts",
+    "src/app/services/persistence/exp-record.ts",
+    "src/app/services/persistence/game-save-coordinator.ts",
+    "src/app/services/persistence/pipeline-record.ts",
+    "src/app/services/persistence/session-external-ref-client.ts",
+    "src/app/services/task-board-client.ts",
+    "src/app/services/team-plan-client.ts",
+    "src/app/services/unit-sprite-source.ts",
+    "src/app/services/world-focus-navigation.ts",
+    "src/app/services/world-navigation-preferences.ts",
+    // <<< repo-split build face (generated) <<<
+  ]
 }
