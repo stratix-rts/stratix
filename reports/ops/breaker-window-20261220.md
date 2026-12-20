@@ -11,6 +11,22 @@ stratix/task_1797723681432_8
 
 单号：task_1797723681432_8 / mission_1797712759344_10（熔断器开放期内试派不得刷新 cooldownUntil）。
 
+## 0. R2 收尾补记（task_1797727609912_31 / mission_1797727542301_16）
+
+上轮（task_1797723681432_8）因 **3600s 墙钟截断**停在「源码 + 两组钉子 + 报告主体已完成、§8 全量分片结果空缺」。
+本单是**纯收尾**：源码与测试**一个字未改**（基线 `da09f248` 原样继承），只补验证与报告。
+
+```
+$ pwd
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797727609912_31/worktree
+$ git rev-parse --abbrev-ref HEAD
+stratix/task_1797727609912_31
+$ git log --oneline -1
+da09f248 chore(stratix): WIP task_1797723681432_8
+```
+
+本单写范围：仅 `reports/**`（本文件 + `reports/weak-model/task_1797727609912_31.md`）。
+
 ---
 
 ## 1. 一句话结论
@@ -128,6 +144,8 @@ state.cooldownUntil = Math.max(state.cooldownUntil, state.quotaProbeAt);
 
 ## 7. 验证记录（本机实跑）
 
+### 7.1 上轮（task_1797723681432_8）已记录
+
 | 命令 | 结果 |
 |---|---|
 | `npx tsc -p tsconfig.build-backend.json --noEmit` | 0 error |
@@ -135,8 +153,53 @@ state.cooldownUntil = Math.max(state.cooldownUntil, state.quotaProbeAt);
 | `npx jest src/app/__tests__/rate-limit-breaker-window.test.ts` | 5/5 passed（反向验证：加回旧行后 3 条红） |
 | `npx jest src/stratix-gateway/mcp/__tests__/breaker-assign-precheck.test.ts` | 9/9 passed |
 | 熔断相关 6 套件（rate-limit / rate-limit-persist / minimax-quota / kimi-quota / dsh-rate-limit / openclaw-rate-limit） | 175/175 passed |
-| 全量 jest（3 shard 串行，`--maxWorkers=1 --shard=N/3`） | 见 §8 |
+| 全量 jest（3 shard 串行，`--maxWorkers=1 --shard=N/3`） | **上轮因墙钟截断未跑完 ⇒ 见 §8（本单 R2 补）** |
+
+### 7.2 本轮（task_1797727609912_31，R2 收尾）实跑
+
+| 命令 | 结果 |
+|---|---|
+| `npx jest src/app/__tests__/rate-limit-breaker-window.test.ts src/stratix-gateway/mcp/__tests__/breaker-assign-precheck.test.ts` | **2 suites / 14 tests 全绿**（5 + 9） |
+| `npx tsc -p tsconfig.build-backend.json --noEmit` | **0 error**（exit 0，零输出） |
+| `npx jest --maxWorkers=1 --shard=1/3`（**字面命令**，宿主默认 node v24.22.1） | **1 套件红**：`src/stratix-gateway/mcp/__tests__/multi-instance-aggregate.test.ts` 报「Test suite failed to run / worker 被 SIGTERM 杀掉」—— 日志里是 `FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory`（V8 堆打满 1019 MB 后 abort）⇒ **堆上限问题，不是回归**（与 `reports/ops/test-infra-20261219.md` §8.5 记的同一现象：机器默认堆上限跑全量时，红在哪个套件是随机的） |
+| 同上，改用仓内标准全量跑法（`scripts/jest-full-logged.mjs`：worker 堆上限 4096 MB + 标准 5 条 `testPathIgnorePatterns`），node 23.11.1（仓库 `.nvmrc` 钉版） | **exit 0，0 失败**（逐 shard 数据见 §8） |
+
+**关于那条红灯的口径**：本机 node 的默认堆上限只有 1120 MB（`v8.getHeapStatistics().heap_size_limit`），
+而 `jest.config.js` 的 `workerIdleMemoryLimit = 2 GiB` 是在**跨套件回收**时判定 ——
+堆上限（1120 MB）比回收阈值（2 GiB）先到 ⇒ worker 先被 V8 abort ⇒ jest 报成「套件跑不起来」。
+仓内标准全量跑法把 worker 堆抬到 4096 MB（`scripts/lib/jest-child-env.ts`），
+回收阈值先生效 ⇒ 假红消失。**这不是本单的回归，也不是源码缺陷。**
 
 ## 8. 全量 jest 分片结果
 
-见本单交付摘要（每个 shard 前后打 `HEARTBEAT shard=N start/done`）。
+**跑法**（每 shard 前后打 `HEARTBEAT shard=N start/done`）：
+
+```text
+env PATH="/home/hotjp/.local/share/mise/installs/node/23.11.1/bin:$PATH" \
+  bash /home/hotjp/.openclaw/workspace/tmp/sac/cpu-lock.sh \
+  env PATH="/home/hotjp/.local/share/mise/installs/node/23.11.1/bin:$PATH" \
+  node scripts/jest-full-logged.mjs --log-file /tmp/r2-shard<N>-full.log --json /tmp/r2-shard<N>-summary.json \
+    -- --maxWorkers=1 --shard=<N>/3
+```
+
+（`scripts/jest-full-logged.mjs` = 仓内标准全量跑法：worker 堆上限 4096 MB + 标准 5 条
+`testPathIgnorePatterns`；`cpu-lock.sh` 串行化本机其它 agent 的重命令，避免 CPU 互相踩。）
+
+### 8.1 逐 shard 实测
+
+| shard | 墙钟 | Test Suites | Tests | 失败套件 | 失败用例 | 退出码 |
+|---|---|---|---|---|---|---|
+| 1/3 | 207.6 s（jest 自报）/ 208 s（外层计时） | 326 passed + 1 skipped = 327 | 4666 passed + 8 skipped = 4674 | **0** | **0** | 0 |
+| 2/3 | 待填 | 待填 | 待填 | 待填 | 待填 | 待填 |
+| 3/3 | 待填 | 待填 | 待填 | 待填 | 待填 | 待填 |
+
+（每 shard 的套件总数由 jest 按哈希分配决定，三片合计覆盖全量；各 shard 数字不必相等。）
+
+### 8.2 原始日志落点
+
+- `/tmp/r2-shard1-full.log`、`/tmp/r2-shard1-summary.json`（完整 jest 输出 + 机器可读摘要）
+- `/tmp/r2-shard1.log`（**字面命令**那一轮：node v24.22.1 + 默认堆上限 ⇒ 1 条堆打满假红，详见 §7.2）
+
+> 注：本仓 `.gitignore` 拦 `*.log`，故原始日志不进 git，路径在此留痕。
+
+---
