@@ -394,6 +394,35 @@ export function formatContractMismatchViolation(
 //
 // 跨语言同源：本节判定**只在 MCP 层**（需要读仓；脚本层无仓视图）—— 脚本层
 //   派单仍由既有「合同一致性预检」把关，两层分工在 docs/MCP-SPEC.md 写明。
+//
+// ── declared_path 降噪（@since task_1797747068496_21 · mission_1797747068496_21）──
+//
+// 反面实证（2026-12-20 双实证，5 连误报）：declared_path 启发式把 SPEC 正文里的
+//   **纯读引用**误报成「worker 必须动」的强制写触点，每单都弹「补合同后重派」建议，
+//   照做反而**错误扩写域**（警报疲劳 ⇒ 真漏列警告被淹）：
+//   ① `tsconfig.build-backend.json` —— tsc --noEmit **只读**，永不该进写域；
+//   ② `docs/UBIQUITOUS-LANGUAGE.md` —— 「术语按 XX」纯引用；
+//   ③ `reports/design/whitebox-readiness-20261220.md` —— 背景引用；
+//   ④ `packages/task-engine` —— 正文提及目录 ≠ 要写全目录
+//      （实际只写 packages/task-engine/package.json 且已在 allowed）；
+//   ⑤ import_closure **连坐**：把引用了 docs/UBIQUITOUS-LANGUAGE 的 src/ 下测试文件
+//      标成「强制触点落在 forbiddenPaths 内 ⇒ 合同自相矛盾」，全为误报。
+//
+// 降噪判据（**只降噪、不放宽红线**、不自动改合同）：
+//   1. **意图分档**（红线 / 只读 / 写域声明 / 写）：与 deliverable-intent 的
+//      读/写分档同源，判据只有一份；
+//   2. **纯读引用不判强制触点**：只读动词短语（跑 / 读 / 参照 / 按 XX 文档 /
+//      术语按 / 对照 / 实证引用）、命令参数形态（`npx tsc -p tsconfig.x.json`）、
+//      「按 XX 文档」⇒ 降级成纯读引用（结果里**看得见**，但不进差集、不连坐）；
+//   3. **目录级提及被精确路径收窄**：正文同时点名了目录下的精确文件路径 ⇒
+//      只对精确路径生效，**不推断整目录**是强制触点；
+//   4. **连坐只从「必须写」的种子发起**：纯读来源**不连坐**（import_closure /
+//      test_impact / route_mount 连带面都从真强制触点发起）。
+//
+// 双向钉死（回归见 __tests__/task-contract-consistency-noise-reduction.test.ts）：
+//   ① 2026-12-20 两单 SPEC 重放 = **零误报告警**；
+//   ② 历史真实漏列三例（adapters/dsh.ts / 零残留验收 4 文件 / 真机证据目录）
+//      **仍要被抓到**（降噪不许降过头 ⇒ 不许把真漏列一起吞掉）。
 
 /** 一条**强制触点**的成因分类。 */
 export type ContractAcceptanceTouchKind =
@@ -428,6 +457,14 @@ export interface ContractAcceptanceGap {
   readonly forbiddenConflicts: readonly ContractAcceptanceTouchPoint[];
   /** 建议补进 allowedPaths 的条目（**不含** forbidden 冲突项 —— 红线不放宽）。 */
   readonly suggestedAllowedPaths: readonly string[];
+  /**
+   * 被降噪掉的**纯读引用**（术语表 / 背景文档 / 验收命令参数 / 被精确路径收窄的目录提及）。
+   *
+   * why 留在结果里：这摞路径**不是**强制触点（不进差集、不连坐），但降噪降了什么
+   *   必须**看得见** —— 否则「为什么这条没报」没人能答（2026-12-20 的 5 连误报就是
+   *   因为「为什么老报这条」没人答得上来）。
+   */
+  readonly readReferences: readonly DeclaredReadReference[];
 }
 
 /**
@@ -624,15 +661,18 @@ function hasPlaceholderCharacter(value: string): boolean {
 }
 
 /**
- * 交付要求文本里点名的**落点路径词**。
+ * 交付要求文本里点名的**落点路径词**（**写语义**）。
  *
- * 三条纪律：
+ * 四条纪律：
  *   1. **只认仓内相对形态**（含 `/` 的多段路径，或带扩展名的单文件名）；
- *      绝对路径、含 `@`（`node@23.11.1`、`@deepseek-ai/dsh`）、占位符一律不提取；
- *   2. **禁改语境不算落点**：token 前后一个短窗口里出现「禁改 / 不得改 / 零改动 /
- *      不动 / 禁伪造」这类词 ⇒ 该 token 是**红线**不是落点（实证 case 1 合同里
- *      「package.json、vendor、src/core 禁改」——那是禁止项，不是要动的地方）；
- *   3. **读语义不算落点**（「先读 docs/X.md」是参考，不是写落点）。
+ *      绝对路径、含 `@`（`node@23.11.1`、`@deepseek-ai/dsh`）、占位符一律不提取
+ *      （路径词**后面**紧跟占位符也不提取：`reports/weak-model/<任务id>.md` 判不了落点）；
+ *   2. **禁改语境不算落点**：「禁改 / 不得改 / 零改动 / 不动 / 禁伪造」这类词 ⇒ 该 token
+ *      是**红线**不是落点（实证 case 1 合同里「package.json、vendor、src/core 禁改」——
+ *      那是禁止项，不是要动的地方）；红线标记管**整个列表**（「禁改：A、B、C」三样全中）。
+ *   3. **读语义不算落点**（「先读 docs/X.md」是参考，不是写落点）；纯读引用降级成
+ *      {@link DeclaredReadReference}，**不进**强制触点（降噪，见文件头）。
+ *   4. **写域声明不算落点**（「只许动：X、Y」是许可范围，不是「必须动」的地方）。
  */
 export interface DeclaredPathToken {
   /** 归一后的路径词（未解析成仓内绝对落点）。 */
@@ -641,17 +681,447 @@ export interface DeclaredPathToken {
   readonly evidence: string;
 }
 
-/** 「这条不许动」的语境标记（短窗口命中即把 token 判成红线而非落点）。 */
-const FORBIDDEN_INTENT_PATTERN =
-  /禁改|不得改|禁止改|禁动|勿改|不动|零改动|禁伪造|不连坐|不引|禁止|不可改|只读|先读|仅读|通读|阅读|查阅|参考|参照|遵循|依照|比照|依据|参见/;
+/**
+ * 交付要求文本里的**纯读引用**（被降噪掉的路径词）。
+ *
+ * why 单列一摞：纯读引用（术语表 / 背景文档 / 验收命令参数）**不是**强制触点 ——
+ *   它们连「差集」都不该进（进了就弹「补合同后重派」，派单方照做反而错误扩写域：
+ *   2026-12-20 的 5 连误报就是这么来的）。留一摞是为了**可核对**：
+ *   降噪降掉了哪些路径，派单方一眼看得见。
+ */
+export interface DeclaredReadReference {
+  /** 归一后的路径词。 */
+  readonly token: string;
+  /** 证据：所在子句（截断）。 */
+  readonly evidence: string;
+}
 
 /** 路径词形态：带扩展名的（`a.ts` / `a/b.test.ts`）。 */
 const FILE_TOKEN_PATTERN = /[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_.-]+)*\.[A-Za-z][A-Za-z0-9]*/g;
 /** 路径词形态：目录型（`a/b` / `a/b/`）。 */
 const DIR_TOKEN_PATTERN = /[A-Za-z0-9_][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_.-]+)+\/?/g;
 
+// ══════════════════════════════════════════════════════════════════════════
+// 意图分档（红线 / 读 / 写）—— declared_path 降噪的判据
+// ══════════════════════════════════════════════════════════════════════════
+
 /**
- * 抽取交付要求文本里的落点路径词（保序去重）。
+ * 意图分档的结果。
+ *
+ * why 分三档而不是两档：红线（「不许动」）与只读（「只看不改」）都**排除落点**，
+ *   但语义不同 —— 红线是派单方的禁区（还要报 forbiddenPaths 矛盾），
+ *   只读是参考来源（什么都不该报）。
+ */
+type DeclaredIntent = 'redline' | 'read' | 'scope' | 'write';
+
+/**
+ * 红线标记（「这条不许动」）：命中即**不是落点**。
+ *
+ * why 单独成表：禁改语境在**列表**里要能管住整串（「禁改：package.json、vendor、
+ *   src/core」）—— 旧口径只认 token 前后 24 字的短窗口，列表第 2、3 项就漏了
+ *   （实测：`vendor` / `packages` 被误判成落点 ⇒ 预检弹「补合同后重派」）。
+ */
+const REDLINE_INTENT_MARKERS: readonly string[] = [
+  '禁改', '不得改', '禁止改', '不可改', '勿改', '不改', '别改',
+  '禁动', '勿动', '不动', '零改动', '禁伪造',
+  '禁止', '禁', '不连坐', '不引', '禁写', '不写',
+];
+
+/**
+ * 写域声明标记（「只许动 / 只改 / 允许改 …」）。
+ *
+ * why 单列一档：写域声明列的是**许可范围**，不是**必须动的地方** ——
+ *   「只许动：src/app/services/x.ts」说的是「你只能改它」，不是「你要改它」。
+ *   把它当落点 ⇒ 预检会拿合同自己的写范围去反推「合同漏列」⇒ 自我误报
+ *   （2026-12-20 两单 SPEC 的 §4「边界」段全是这一形态）。
+ * why 只认**许可**措辞（「只许动 / 允许改 / 写范围」）：裸「只改 / 只动 / 只写」
+ *   多半是「唯一要动的是它」⇒ **是**落点（「实际只写 packages/task-engine/package.json」）。
+ */
+const SCOPE_INTENT_MARKERS: readonly string[] = [
+  '只许动', '只允许动', '只允许改', '只许改', '只许写', '只允许写',
+  '允许改', '允许动', '允许写', '可改', '可动', '可写',
+  '写范围', '改范围', '写域',
+];
+
+/**
+ * 只读语义标记（**双向**作用：出现在路径前 ⇒ 该路径是读来源；出现在路径后 ⇒ 同）。
+ *
+ * why 双向：「先读 docs/X.md」与「docs/X.md —— 只读」是同一件事（都只读不改）。
+ *   2026-12-20 双实证的 5 连误报里有三条落在这里：`docs/UBIQUITOUS-LANGUAGE.md`
+ *   （「术语按 XX」纯引用）、`reports/design/whitebox-readiness-20261220.md`
+ *   （背景引用）、`tsconfig.build-backend.json`（tsc --noEmit 只读）。
+ */
+const READ_INTENT_MARKERS: readonly string[] = [
+  '先读', '只读', '仅读', '通读', '阅读', '查阅', '参考', '参照', '遵循', '依照', '比照',
+  '依据', '参见', '详见', '另见', '术语按', '术语以', '对照', '引用',
+];
+
+/**
+ * 动词类只读标记（**只向前**作用）。
+ *
+ * why 不双向：「跑 npx jest src/a.test.ts」里的「跑」说的是**命令**，不是路径 ——
+ *   实证 mission_1797713884137_13 的正文里「agent-detector.ts:98 … 只跑 npx …」
+ *   那个 agent-detector.ts 恰恰是**要改的落点**；双向作用会把它误吞（真漏列）。
+ */
+const FORWARD_ONLY_READ_MARKERS: readonly string[] = ['跑', '执行', '运行'];
+
+/**
+ * 写语义标记（出现在路径之前 ⇒ 该路径是写语义落点）。
+ *
+ * why 比 deliverable-intent 的清单多「改 / 修 / 动」：读语义标记一旦先出现，
+ *   后面的路径会被误判成读来源 ——「先读 docs/A.md，改 src/B.ts」里的 src/B.ts
+ *   恰恰是写落点（定档靠**最近的前驱标记**，写标记必须能被认出来）。
+ */
+const WRITE_INTENT_MARKERS: readonly string[] = [
+  '交付', '产出', '输出', '生成', '新建', '创建', '修改', '改动', '改写', '删除', '追加',
+  '提交', '发布', '合入', '落地', '写入', '写', '改', '修', '动',
+];
+
+/** 标记词表（分类 + 能否向后作用）。 */
+const INTENT_MARKER_TABLES: readonly {
+  readonly intent: DeclaredIntent;
+  readonly backwardApplies: boolean;
+  readonly words: readonly string[];
+}[] = [
+  { intent: 'redline', backwardApplies: true, words: REDLINE_INTENT_MARKERS },
+  { intent: 'scope', backwardApplies: true, words: SCOPE_INTENT_MARKERS },
+  { intent: 'read', backwardApplies: true, words: READ_INTENT_MARKERS },
+  { intent: 'read', backwardApplies: false, words: FORWARD_ONLY_READ_MARKERS },
+  { intent: 'write', backwardApplies: false, words: WRITE_INTENT_MARKERS },
+];
+
+/**
+ * 中性复合词（既不是读也不是写，**且不切断**前一个标记的作用域）。
+ *
+ * why 需要：「读/写意图分档」这种术语里的「写」是**复合词的一部分**，不是写意图 ——
+ *   认成写标记会把整串「先读：A（读/写意图分档）、B」里的 B 判成写落点
+ *   （B 恰恰是只读来源）。当中性词处理 ⇒ 前面的「先读」作用域照旧。
+ */
+const NEUTRAL_COMPOUND_PATTERN = /^读\s*\/\s*写/;
+
+/** 标记词首字集合（扫描加速：首字不命中就跳过整表）。 */
+const INTENT_MARKER_FIRST_CHARS: ReadonlySet<string> = (() => {
+  const chars = new Set<string>();
+  for (const table of INTENT_MARKER_TABLES) {
+    for (const word of table.words) chars.add(word[0]);
+  }
+  return chars;
+})();
+
+/** 一处意图标记（词 + 位置 + 分类 + 能否向后作用）。 */
+interface DeclaredIntentMarker {
+  /** 标记词起点（相对子句文本）。 */
+  readonly index: number;
+  /** 标记词终点（相对子句文本）。 */
+  readonly end: number;
+  readonly intent: DeclaredIntent;
+  /** 能否**向后**作用（出现在路径之后也算数）。 */
+  readonly backwardApplies: boolean;
+}
+
+/**
+ * 扫出一个子句里的全部意图标记。
+ *
+ * why 同位置取**最长**词：`不改`（红线）必须压过 `改`（写）、`不动`（红线）必须
+ *   压过 `动`（写）—— 否则「不改 src/a.ts」会被当成「改 src/a.ts」（写落点）。
+ */
+function scanDeclaredIntentMarkers(text: string): DeclaredIntentMarker[] {
+  const markers: DeclaredIntentMarker[] = [];
+  let index = 0;
+  while (index < text.length) {
+    // 中性复合词（「读/写」）：整段吃掉，**不发标记**（前一个标记的作用域照旧）。
+    const neutral = NEUTRAL_COMPOUND_PATTERN.exec(text.slice(index));
+    if (neutral !== null) {
+      index += neutral[0].length;
+      continue;
+    }
+    if (!INTENT_MARKER_FIRST_CHARS.has(text[index])) {
+      index += 1;
+      continue;
+    }
+    let bestWord = '';
+    let bestIntent: DeclaredIntent = 'write';
+    let bestBackward = false;
+    for (const table of INTENT_MARKER_TABLES) {
+      for (const word of table.words) {
+        if (word.length <= bestWord.length) continue;
+        if (!text.startsWith(word, index)) continue;
+        bestWord = word;
+        bestIntent = table.intent;
+        bestBackward = table.backwardApplies;
+      }
+    }
+    if (bestWord.length === 0) {
+      index += 1;
+      continue;
+    }
+    markers.push({
+      index,
+      end: index + bestWord.length,
+      intent: bestIntent,
+      backwardApplies: bestBackward,
+    });
+    index += bestWord.length;
+  }
+  return markers;
+}
+
+/** 子句分隔符（句级）。 */
+const CLAUSE_DELIMITER_CHARS: ReadonlySet<string> = new Set(['。', '；', '！', '？', '!', '?', '\n']);
+
+/**
+ * 把交付要求文本切成子句。
+ *
+ * why **不**按逗号切：逗号只是句内停顿，标记作用域要跨逗号（「禁改：A、B、C」
+ *   是一个子句；「先读 docs/A.md，改 src/B.ts」里 src/B.ts 要靠**最近的前驱标记**
+ *   才能定成写）。句号/分号/换行才是作用域边界。
+ */
+function splitDeclaredClauses(text: string): { start: number; end: number }[] {
+  const clauses: { start: number; end: number }[] = [];
+  let start = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (!CLAUSE_DELIMITER_CHARS.has(text[index])) continue;
+    clauses.push({ start, end: index });
+    start = index + 1;
+  }
+  clauses.push({ start, end: text.length });
+  return clauses;
+}
+
+/** 后向窗口长度（路径**之后**多远内的标记还算数）。 */
+const BACKWARD_INTENT_WINDOW = 24;
+
+/** 命令形态回看长度（路径之前多远内的命令词还算数）。 */
+const COMMAND_LOOKBACK_WINDOW = 48;
+
+/**
+ * 命令词（验收/构建命令的可执行名）。
+ *
+ * why 认它：`npx tsc -p tsconfig.build-backend.json --noEmit` 里那个
+ *   tsconfig 是**命令参数**（tsc 只读它），不是「要改的落点」—— 2026-12-20 双实证
+ *   的 5 连误报第一条就栽在这儿（tsc --noEmit 只读，永不该进写域）。
+ */
+const COMMAND_WORD_PATTERN =
+  /(?:^|[\s`"'([])(?:npx|npm|pnpm|yarn|node|jest|vitest|tsc|eslint|prettier|git|bash|sh|zsh|python3?|make|deno|bun|rg|grep|cd|ls|cat|find|pytest)(?=$|[\s`"'()\];&|])/;
+
+/** 文档型扩展名（「按 XX 文档」⇒ 文档是**来源**不是落点）。 */
+const DOC_LIKE_EXTENSIONS: readonly string[] = [
+  '.md', '.mdx', '.markdown', '.txt', '.rst', '.adoc', '.pdf',
+];
+
+/** 这个路径词像不像一份文档。 */
+function isDocLikeToken(token: string): boolean {
+  const last = token.split('/').pop() ?? '';
+  const lower = last.toLowerCase();
+  return DOC_LIKE_EXTENSIONS.some((extension) => lower.endsWith(extension));
+}
+
+/** 路径前紧邻的这些词（隔空格也算）⇒ 路径是「按 XX」的来源。 */
+function isPrecededByAny(text: string, tokenStart: number, words: readonly string[]): boolean {
+  const before = text.slice(Math.max(0, tokenStart - 8), tokenStart).replace(/\s+$/, '');
+  return words.some((word) => before.endsWith(word));
+}
+
+/**
+ * 这个路径是不是**命令参数**（长在命令形态里 ⇒ 被验证对象，不是落点）。
+ *
+ * why 写标记优先：显式说「改 X」时即便 X 长在命令形态里也按写落点算。
+ */
+function isCommandArgument(
+  clauseText: string,
+  tokenStart: number,
+  markers: readonly DeclaredIntentMarker[],
+): boolean {
+  const lookbackStart = Math.max(0, tokenStart - COMMAND_LOOKBACK_WINDOW);
+  const window = clauseText.slice(lookbackStart, tokenStart);
+  if (window.length === 0) return false;
+  const match = COMMAND_WORD_PATTERN.exec(window);
+  if (match === null) return false;
+  const commandEnd = lookbackStart + match.index + match[0].length;
+  // 命令词与路径之间还有写标记 ⇒ 那是显式写落点，不按命令参数算。
+  for (const marker of markers) {
+    if (marker.intent !== 'write') continue;
+    if (marker.index >= commandEnd && marker.end <= tokenStart) return false;
+  }
+  return true;
+}
+
+/**
+ * 给一个路径词定意图档（红线 / 读 / 写）。
+ *
+ * 定档顺序（谁压谁）：
+ *   1. **最近的前驱标记**定档（标记管到下一个标记为止）——
+ *      「先读 A、改 B」⇒ A 读、B 写；「禁改：A、B、C」⇒ 三个全是红线；
+ *   2. 「按 XX 文档」压过写标记（「界面改动按 docs/X.md」⇒ 文档是来源）；
+ *   3. **后向窗口**（路径后 24 字内）里的红线/只读标记补刀
+ *      （「A、B 禁改」这种红线在列表尾巴的写法）；
+ *   4. 都没有 ⇒ 看是不是**命令参数**（被验证对象）⇒ 读；再没有 ⇒ 写（默认落点）。
+ */
+function classifyDeclaredIntent(
+  clauseText: string,
+  tokenStart: number,
+  tokenEnd: number,
+  markers: readonly DeclaredIntentMarker[],
+  token: string,
+): DeclaredIntent {
+  let before: DeclaredIntentMarker | undefined;
+  for (const marker of markers) {
+    if (marker.end <= tokenStart) before = marker;
+    else break;
+  }
+  let nearestAfter: DeclaredIntentMarker | undefined;
+  for (const marker of markers) {
+    if (marker.index < tokenEnd) continue;
+    if (marker.index > tokenEnd + BACKWARD_INTENT_WINDOW) break;
+    nearestAfter = marker;
+    break;
+  }
+  const after = nearestAfter?.backwardApplies === true ? nearestAfter : undefined;
+
+  if (before?.intent === 'redline') return 'redline';
+  if (before === undefined && after?.intent === 'redline') return 'redline';
+  if (isDocLikeToken(token) && isPrecededByAny(clauseText, tokenStart, ['按'])) return 'read';
+  if (before?.intent === 'read' || before?.intent === 'scope') return 'read';
+  if (before?.intent === 'write') return 'write';
+  if (after?.intent === 'read' || after?.intent === 'scope') return 'read';
+  if (isCommandArgument(clauseText, tokenStart, markers)) return 'read';
+  return 'write';
+}
+
+/** 一个被分析过的路径词（已定档）。 */
+interface AnalyzedDeclaredPath {
+  readonly token: string;
+  readonly evidence: string;
+  readonly intent: 'read' | 'write';
+}
+
+/** 抽出一段文本里的原始路径词（带位置；不过滤意图）。 */
+function collectRawPathTokens(text: string): {
+  readonly token: string;
+  readonly start: number;
+  readonly end: number;
+  readonly isFileForm: boolean;
+}[] {
+  const items: {
+    readonly token: string;
+    readonly start: number;
+    readonly end: number;
+    readonly isFileForm: boolean;
+  }[] = [];
+  const patterns: readonly { readonly pattern: RegExp; readonly isFileForm: boolean }[] = [
+    { pattern: FILE_TOKEN_PATTERN, isFileForm: true },
+    { pattern: DIR_TOKEN_PATTERN, isFileForm: false },
+  ];
+  for (const entry of patterns) {
+    const pattern = entry.pattern;
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null = pattern.exec(text);
+    while (match !== null) {
+      const raw = match[0];
+      const start = match.index;
+      const end = start + raw.length;
+      match = pattern.exec(text);
+      if (raw.includes('@')) continue;
+      if (hasPlaceholderCharacter(raw)) continue;
+      if (/^\d/.test(raw)) continue;
+      // 路径词后面紧跟占位符（`reports/weak-model/<任务id>.md`）⇒ 判不了落点。
+      if (hasPlaceholderCharacter(text.slice(end, end + 1))) continue;
+      const normalized = normalizeRepoRelativePath(raw);
+      if (normalized === null) continue;
+      items.push({ token: normalized, start, end, isFileForm: entry.isFileForm });
+    }
+  }
+  return items;
+}
+
+/** 证据片段（路径词前后各 24 字，压平空白）。 */
+function makeDeclaredEvidence(text: string, start: number, end: number): string {
+  return text
+    .slice(Math.max(0, start - 24), Math.min(text.length, end + 24))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * 分析交付要求文本里的路径词，分**写落点**与**纯读引用**两摞。
+ *
+ * why 分两摞而不是一摞 + 过滤：纯读引用（术语表、背景文档、验收命令参数）**根本不是**
+ *   强制触点 —— 它们连「差集」都不该进（进了就会弹「补合同后重派」，派单方照做反而
+ *   错误扩写域：2026-12-20 的 5 连误报就是这么来的）。留一摞纯读引用是为了**可核对**：
+ *   降噪掉的到底是哪些路径，派单方一眼看得见。
+ */
+function analyzeDeclaredPaths(texts: readonly string[]): {
+  readonly writes: AnalyzedDeclaredPath[];
+  readonly reads: AnalyzedDeclaredPath[];
+} {
+  const writes = new Map<string, AnalyzedDeclaredPath>();
+  const reads = new Map<string, AnalyzedDeclaredPath>();
+
+  for (const text of texts) {
+    if (!text) continue;
+    /** 本条正文里点名的路径词（带意图档）。 */
+    const perText: {
+      readonly token: string;
+      readonly intent: 'read' | 'write';
+      readonly evidence: string;
+      readonly isFileForm: boolean;
+    }[] = [];
+    for (const clause of splitDeclaredClauses(text)) {
+      const clauseText = text.slice(clause.start, clause.end);
+      if (clauseText.length === 0) continue;
+      const markers = scanDeclaredIntentMarkers(clauseText);
+      for (const item of collectRawPathTokens(clauseText)) {
+        const intent = classifyDeclaredIntent(
+          clauseText,
+          item.start,
+          item.end,
+          markers,
+          item.token,
+        );
+        if (intent === 'redline') continue;
+        perText.push({
+          token: item.token,
+          intent: intent === 'read' ? 'read' : 'write',
+          evidence: makeDeclaredEvidence(text, clause.start + item.start, clause.start + item.end),
+          isFileForm: item.isFileForm,
+        });
+      }
+    }
+    // 目录级提及的**收窄**：正文同时点名了目录下的精确文件路径 ⇒
+    //   只对精确路径生效，**不推断整目录**是强制触点
+    //   （实证：正文提及 `packages/task-engine`（实际只写 packages/task-engine/package.json
+    //   且已在 allowed）—— 目录形态被误判成「要写全目录」⇒ 误报告警）。
+    const preciseFiles = perText
+      .filter((item) => item.isFileForm)
+      .map((item) => item.token);
+    // 被同正文的精确文件路径**收窄**的目录形态：降级成纯读引用（不是强制触点）。
+    const narrowedTokens = new Set<string>();
+    for (const item of perText) {
+      if (item.isFileForm) continue;
+      if (!preciseFiles.some((file) => file.startsWith(`${item.token}/`))) continue;
+      narrowedTokens.add(item.token);
+    }
+    for (const item of perText) {
+      const intent = narrowedTokens.has(item.token) ? 'read' : item.intent;
+      const bucket = intent === 'write' ? writes : reads;
+      const existing = bucket.get(item.token);
+      if (existing !== undefined) {
+        // 写语义优先于读语义（同一路径在别处被点名要改 ⇒ 仍是落点）。
+        if (intent === 'write' && existing.intent === 'read') {
+          writes.set(item.token, { token: item.token, intent: 'write', evidence: item.evidence });
+          reads.delete(item.token);
+        }
+        continue;
+      }
+      bucket.set(item.token, { token: item.token, intent, evidence: item.evidence });
+    }
+  }
+
+  return { writes: [...writes.values()], reads: [...reads.values()] };
+}
+
+/**
+ * 抽取交付要求文本里的落点路径词（**写语义**；保序去重）。
  *
  * why 子句切分用「整段文本 + 邻近窗口」而不是「按句号切段再整体判定」：
  *   实证 case 2 的需求正文是一整段（「…runtime dsh.ts:141 已认本机 PATH 有 dsh 并留
@@ -659,35 +1129,20 @@ const DIR_TOKEN_PATTERN = /[A-Za-z0-9_][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_.-]+)+\/?/g
  *   把段尾的「不连坐」误判成段首 `dsh.ts` 的红线 ⇒ 真强制触点被吞掉。
  */
 export function extractDeclaredPathTokens(texts: readonly string[]): DeclaredPathToken[] {
-  const tokens: DeclaredPathToken[] = [];
-  const seen = new Set<string>();
-  for (const text of texts) {
-    if (!text) continue;
-    for (const pattern of [FILE_TOKEN_PATTERN, DIR_TOKEN_PATTERN]) {
-      pattern.lastIndex = 0;
-      let match: RegExpExecArray | null = pattern.exec(text);
-      while (match !== null) {
-        const raw = match[0];
-        const start = match.index;
-        const end = start + raw.length;
-        match = pattern.exec(text);
-        if (raw.includes('@')) continue;
-        if (hasPlaceholderCharacter(raw)) continue;
-        if (/^\d/.test(raw)) continue;
-        const normalized = normalizeRepoRelativePath(raw);
-        if (normalized === null) continue;
-        const window = text.slice(Math.max(0, start - 12), end + 24);
-        if (FORBIDDEN_INTENT_PATTERN.test(window)) continue;
-        if (seen.has(normalized)) continue;
-        seen.add(normalized);
-        const evidence = text.slice(Math.max(0, start - 24), Math.min(text.length, end + 24))
-          .replace(/\s+/g, ' ')
-          .trim();
-        tokens.push({ token: normalized, evidence });
-      }
-    }
-  }
-  return tokens;
+  const { writes } = analyzeDeclaredPaths(texts);
+  return writes.map((entry) => ({ token: entry.token, evidence: entry.evidence }));
+}
+
+/**
+ * 抽取交付要求文本里的**纯读引用**（降噪后不判强制触点）。
+ *
+ * why 单列一摞：这摞是「被降噪掉的纯读来源」（术语表 / 背景文档 / 验收命令参数）——
+ *   它们**不参与连坐**（import_closure 只从「必须写」的种子发起），
+ *   但要能列出来核对（降噪降了什么，得看得见）。
+ */
+export function extractDeclaredReadReferences(texts: readonly string[]): DeclaredReadReference[] {
+  const { reads } = analyzeDeclaredPaths(texts);
+  return reads.map((entry) => ({ token: entry.token, evidence: entry.evidence }));
 }
 
 /** 路由挂载字面量（`/api/xxx` / `/health/xxx` / `/mcp/xxx`）。 */
@@ -860,6 +1315,9 @@ export function findContractAcceptanceGaps(
   const existingFiles = new Set(input.repo.files);
   const touchPoints: ContractAcceptanceTouchPoint[] = [];
   const seen = new Set<string>();
+  // 纯读引用（降噪掉的那摞）：**不是**强制触点 ⇒ 不进 touchPoints、不参与连坐。
+  const readReferences = extractDeclaredReadReferences(input.requirementTexts);
+  const readOnlyPaths = new Set(readReferences.map((entry) => entry.token));
   const push = (path: string, kind: ContractAcceptanceTouchKind, evidence: string): void => {
     if (path.length === 0 || seen.has(path)) return;
     seen.add(path);
@@ -943,6 +1401,10 @@ export function findContractAcceptanceGaps(
   for (const touchPoint of [...touchPoints]) {
     if (expansion >= CONTRACT_ACCEPTANCE_EXPANSION_BUDGET) break;
     if (isCovered(touchPoint.path)) continue;
+    // 连坐只从「必须写」的种子发起（2026-12-20 降噪）：纯读来源（术语表 / 背景文档 /
+    //   验收命令参数）**不是**强制触点 ⇒ 不连坐 —— 否则「引用了 docs/X 的测试文件」
+    //   会被连坐成「强制触点落在 forbiddenPaths 内 ⇒ 合同自相矛盾」（实测全为误报）。
+    if (readOnlyPaths.has(touchPoint.path)) continue;
     expansion += 1;
     if (looksLikeTestPath(touchPoint.path)) continue;
     // 3b：被拆/被改路由的挂载字面量 ⇒ 钉着该挂载点的文件（组合根 + 契约测试）必须跟着改。
@@ -988,7 +1450,7 @@ export function findContractAcceptanceGaps(
         .map((touchPoint) => touchPoint.path),
     ),
   ];
-  return { touchPoints, uncovered, forbiddenConflicts, suggestedAllowedPaths };
+  return { touchPoints, uncovered, forbiddenConflicts, suggestedAllowedPaths, readReferences };
 }
 
 /**
