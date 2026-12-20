@@ -125,6 +125,9 @@ describeIfLinux('R3-04：缺省门禁执行口的 argv 与 env 白名单（mock 
       persistTask: (): void => undefined,
       now: (): number => 5_000,
       dataDir,
+      // env 来源显式给：抹掉宿主导出的 STRATIX_WORLD_PATH ⇒ 门禁的 world 路径探测不靠
+      //   宿主 env ⇒ 本例的 env 键集合断言在任何机器上都确定（不许拿宿主 env 的有无当口径）。
+      env: { ...process.env, STRATIX_WORLD_PATH: undefined },
       runGit: git,
       workspaceWaitMs: 40,
       workspacePollMs: 10,

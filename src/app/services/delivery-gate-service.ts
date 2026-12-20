@@ -29,11 +29,21 @@
  *   非 Linux 没有 bwrap/PID namespace，记录可见降级说明后直接执行；证据中的 wrapper 如实记 unavailable。
  *   开关：`STRATIX_SANDBOX_RO=1` 缺省开；`=0` 回退旧形态（沙箱外 + 全量 env）。
  *
+ * ============ 门禁 env 的 world 路径自持（STRATIX_WORLD_PATH）============
+ *   门禁跑的是 worker 写的代码，而 worker 的工作区（task-workspaces/<id>/worktree）与
+ *   **检出根**（sourceRoot）是兄弟目录 ⇒ sync-dev-fallback 的回退链（env → <仓>/stratix-world
+ *   → <仓父目录>/stratix-world）在任务工区里常常三层全空 ⇒ 门禁的 typecheck 前置必红、
+ *   任务被冤死（实测 task_1797781201079_33）。合同只能逐条内联 `STRATIX_WORLD_PATH=`，
+ *   内联最容易漏 ⇒ 改成**门禁执行口自持**：buildGateEnv 解析 world 路径并注入 requestEnv
+ *   （键名与现行内联口径一致）。显式配置（<dataDir>/gate-world.json）优先、可覆盖也可关闭；
+ *   否则按 env → <仓>/stratix-world → <仓父目录>/stratix-world 探测，命中才注入。
+ *   **不命中就不注入** —— 门禁 env 与今天逐字一致，不掩盖真红。
+ *
  * @since SAC C07（门禁执行器、保护路径、返修轮）；沙箱形态：@since SAC B06b。
  */
 
 import { execFile, spawn } from 'child_process';
-import { promises as fs } from 'fs';
+import { existsSync, promises as fs, statSync } from 'fs';
 import path from 'path';
 
 import { normalizeRepoRelativePath } from '@stratix/task-engine';
@@ -142,6 +152,45 @@ async function loadGateTableConfig(
 }
 
 /**
+ * 读 `<dataDir>/gate-world.json`（运行时显式配置面）：`{"worldPath": "<绝对路径>"}` = 覆盖、
+ *   `{"worldPath": false}` = 关闭（即便回退链命中也不注入）；缺席 / 坏文件 = 未配置（走回退链）。
+ * why 独立一个文件、不塞进 pipeline-config.json：那份是**门禁表**配置，
+ *   缺 `gates` 键会按空表处理（所有 kind 落到 delivery 合同）⇒ 只想改 world 路径却顺手
+ *   把门禁表清空是事故。world 路径与门禁表两件事、两处配置。
+ */
+async function loadWorldConfig(
+  dataDir: string,
+  logger: (line: string) => void,
+): Promise<string | null | undefined> {
+  const configPath = path.join(dataDir, WORLD_CONFIG_FILE);
+  let raw: string;
+  try {
+    raw = await fs.readFile(configPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return undefined;
+    logger(`[delivery-gate] ${WORLD_CONFIG_FILE} 读取失败，按未配置处理：${describe(error)}`);
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    logger(`[delivery-gate] ${WORLD_CONFIG_FILE} 不是合法 JSON，按未配置处理：${describe(error)}`);
+    return undefined;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    logger(`[delivery-gate] ${WORLD_CONFIG_FILE} 不是对象，按未配置处理`);
+    return undefined;
+  }
+  const value = (parsed as { worldPath?: unknown }).worldPath;
+  if (value === undefined) return undefined;
+  if (value === false || value === null) return null; // 关闭
+  if (typeof value === 'string') return value === '' ? null : value; // 空串 = 关闭
+  logger(`[delivery-gate] ${WORLD_CONFIG_FILE} 的 worldPath 不是字符串/布尔，按未配置处理`);
+  return undefined;
+}
+
+/**
  * 门禁命令的 env 白名单（SAC B06b · REVIEW3 R3-04）：门禁跑的是 **worker 写的代码**，
  *   以前带着网关进程的**完整环境变量**在沙箱外跑（凭据、令牌、内部地址全在里头）。
  *   沙箱形态下只给这四个：PATH（找 npm/npx）、HOME（npm 缓存与配置）、LANG（字符集）、
@@ -149,6 +198,87 @@ async function loadGateTableConfig(
  *   另加命令自带的 `SAC_*` 注入（基点提交号 / 任务 id / 改动清单文件路径）。
  */
 export const GATE_ENV_WHITELIST: readonly string[] = Object.freeze(['PATH', 'HOME', 'LANG', 'TMPDIR']);
+
+/**
+ * world 仓路径的环境变量键名（**键名与现行内联口径一致**）：合同里手写的
+ *   `STRATIX_WORLD_PATH=<对端仓>`、scripts/sync-dev-fallback.mjs 读的是同一个键，
+ *   门禁注入的就是它 ⇒ 门禁命令与合同内联拿到的是同一份口径。
+ */
+export const WORLD_PATH_ENV_VAR = 'STRATIX_WORLD_PATH';
+
+/**
+ * world 仓的**判定标记**（目录里得有这一层才算数）。
+ * why 不用「目录存在」当判据：本仓里 `stratix-world` 是一个**未初始化的 gitlink**
+ *   （mode 160000、仓内没有 .gitmodules 映射）⇒ 检出后它在工作树里是个**空目录**。
+ *   只判「目录存在」会把那个空壳当命中 ⇒ 注入进去的路径没有 World 面 ⇒
+ *   sync-dev-fallback 照样报「找不到 stratix-world 仓」⇒ 门禁照红（等于没修）。
+ *   同一把尺：scripts/sync-dev-fallback.mjs 的 resolveWorldRoot 也是判 `src/hud` 在不在。
+ */
+const WORLD_MARKER_DIR = path.join('src', 'hud');
+
+/**
+ * 运行时显式配置文件名（落在 `<dataDir>`，不进 git）：
+ *   `{"worldPath": "<绝对路径>"}` = 覆盖（不探测）；`{"worldPath": false}` = 关闭（不注入）。
+ * 缺席 = 未配置 ⇒ 走回退链探测。
+ */
+const WORLD_CONFIG_FILE = 'gate-world.json';
+
+/** world 路径的解析输入（显式配置 + env 取值来源 + 回退链的仓根候选）。 */
+export interface GateWorldPathOptions {
+  /** env 取值来源（缺省 `process.env`）。 */
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  /** 显式配置：非空字符串 = 覆盖（不探测）；null / 空串 = 关闭（不注入）；缺省 = 走回退链探测。 */
+  readonly worldPath?: string | null;
+  /** 回退链的「仓根」候选（按序）：每个仓根探 `<root>/stratix-world` → `<root>/../stratix-world`。 */
+  readonly repoRoots?: readonly string[];
+}
+
+/** 这个候选是不是一个 world 仓（目录存在 + 标记层在；见 WORLD_MARKER_DIR 的 why）。 */
+function isWorldRepo(candidate: string): boolean {
+  try {
+    if (!existsSync(path.join(candidate, WORLD_MARKER_DIR))) return false;
+    return statSync(candidate).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 解析门禁要注入的 world 仓路径（**门禁 env 自持**：门禁命令自己带 STRATIX_WORLD_PATH，
+ *   不再靠合同逐条内联 —— 内联最容易漏，漏一次就冤死一单）。
+ *   ① 显式配置优先：给了路径就覆盖（**不探测、也不校验存在** —— 路径写错时门禁照实红，
+ *      不拿别的仓顶替）；给了 null / 空串就**关闭**（即便回退链命中也不注入）；
+ *   ② 否则按 env → `<仓>/stratix-world` → `<仓父目录>/stratix-world` 顺序探测，
+ *      命中（是 world 仓，见 isWorldRepo）即注入。
+ * 探测不中 ⇒ 返回 null ⇒ 门禁 env 与今天逐字一致（不掩盖真红）。
+ */
+export function resolveGateWorldPath(options: GateWorldPathOptions): string | null {
+  const explicit = options.worldPath;
+  if (explicit !== undefined) {
+    const trimmed = explicit === null ? '' : explicit.trim();
+    if (trimmed === '') return null;
+    return path.resolve(trimmed);
+  }
+  const source = options.env ?? process.env;
+  const candidates: string[] = [];
+  const fromEnv = source[WORLD_PATH_ENV_VAR];
+  if (typeof fromEnv === 'string' && fromEnv.trim() !== '') candidates.push(fromEnv.trim());
+  for (const root of options.repoRoots ?? []) {
+    if (typeof root !== 'string' || root.trim() === '') continue;
+    candidates.push(path.join(root, 'stratix-world'));
+    candidates.push(path.join(path.dirname(root), 'stratix-world'));
+  }
+  for (const candidate of candidates) {
+    if (isWorldRepo(candidate)) return path.resolve(candidate);
+  }
+  return null;
+}
+
+/** world 路径的注入项（命中才有；显式关闭时是空对象）。 */
+function worldPathEnv(options: GateWorldPathOptions): Record<string, string> {
+  const resolved = resolveGateWorldPath(options);
+  return resolved === null ? {} : { [WORLD_PATH_ENV_VAR]: resolved };
+}
 
 /** 命令执行口的装配选项。 */
 export interface GateCommandRunnerOptions {
@@ -162,6 +292,10 @@ export interface GateCommandRunnerOptions {
   readonly logger?: (line: string) => void;
   /** 平台覆盖（测试用；缺省取当前进程平台）。 */
   readonly platform?: NodeJS.Platform;
+  /** world 仓路径的显式配置（覆盖 / 关闭）；缺省按回退链探测（见 resolveGateWorldPath）。 */
+  readonly worldPath?: string | null;
+  /** 回退链探测用的仓根候选（任务工作区目录 / 检出根）；缺省没有仓根 ⇒ 只探 env。 */
+  readonly repoRoots?: readonly string[];
 }
 
 /** 门禁命令的环境变量（白名单 + 命令自带注入；沙箱形态下**不再**继承网关的全量 env）。 */
@@ -179,6 +313,9 @@ function buildGateEnv(
   // TMPDIR 钉 `<dataDir>/tmp`：它必定在可写白名单里（白名单缺省就含它），
   //   跟宿主那个不一定在白名单里的 TMPDIR 走 ⇒ 命令写临时文件会撞只读根。
   env.TMPDIR = path.join(options.dataDir, 'tmp');
+  // world 路径自持：命中才注入（不命中 ⇒ env 与今天逐字一致，不掩盖真红）；
+  //   命令自带的 requestEnv 后写 ⇒ 逐命令显式给的 STRATIX_WORLD_PATH 更优先。
+  Object.assign(env, worldPathEnv(options));
   for (const [key, value] of Object.entries(requestEnv ?? {})) env[key] = value;
   return env;
 }
@@ -239,7 +376,7 @@ export function createGateCommandRunner(options: GateCommandRunnerOptions): Gate
     }
     const env = sandboxOn
       ? buildGateEnv(options, request.env)
-      : { ...source, ...(request.env ?? {}) };
+      : { ...source, ...worldPathEnv(options), ...(request.env ?? {}) };
     return await new Promise((resolve) => {
       const child = spawn(spawnCommand, [...spawnArgs], {
         cwd: request.cwd,
@@ -503,6 +640,19 @@ export async function runDeliveryGatePipeline(
   await fs.mkdir(gateTmpDir, { recursive: true });
   const changedFilesPath = path.join(gatesDirectory, `changed-files-r${attempt}-${runIndex}.txt`);
   await fs.writeFile(changedFilesPath, `${changedFiles.join('\n')}\n`, 'utf8');
+  // ---- world 路径自持（门禁 env 自己带 STRATIX_WORLD_PATH，不靠合同逐条内联）----
+  //   显式配置（<dataDir>/gate-world.json）优先；否则按 env → <仓>/stratix-world →
+  //   <仓父目录>/stratix-world 探测。仓根候选 = 任务工作区目录 + 检出根（sourceRoot）：
+  //   任务工作区是检出根的**兄弟**（task-workspaces/<id>/worktree），world 仓通常挨着
+  //   **检出根**（<检出根父目录>/stratix-world）⇒ 两组仓根都要探，否则在任务工区里永远探不到。
+  const worldConfig = await loadWorldConfig(dataDir, logger);
+  const worldOptions: GateWorldPathOptions = {
+    ...(input.env !== undefined ? { env: input.env } : {}),
+    ...(worldConfig !== undefined ? { worldPath: worldConfig } : {}),
+    repoRoots: [entry.directory, entry.sourceRoot],
+  };
+  const resolvedWorldPath = resolveGateWorldPath(worldOptions);
+
   const summary = await runGates({
     gates,
     cwd: entry.directory,
@@ -512,6 +662,8 @@ export async function runDeliveryGatePipeline(
         dataDir,
         ...(input.env !== undefined ? { env: input.env } : {}),
         ...(input.logger ? { logger: input.logger } : {}),
+        ...(worldConfig !== undefined ? { worldPath: worldConfig } : {}),
+        repoRoots: worldOptions.repoRoots,
       }),
     env: {
       SAC_BASE_COMMIT: entry.baseCommit,
@@ -549,6 +701,8 @@ export async function runDeliveryGatePipeline(
       SAC_TASK_ID: task.id,
       SAC_CHANGED_FILES_FILE: changedFilesPath,
     },
+    // world 路径注入结果（null = 没命中，门禁 env 与今天逐字一致）。
+    worldPath: resolvedWorldPath,
     sandbox: {
       wrapper: sandboxEvidence.available ? 'bwrap-pid-namespace' : 'unavailable',
       ...(sandboxEvidence.available
