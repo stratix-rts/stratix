@@ -122,7 +122,14 @@ const FORMATION_SOURCE_LABEL: Readonly<Record<FormationSource, string>> = Object
  */
 const MAX_IDEMPOTENCY_RECORDS = 32;
 
-/** 幂等台账（key → 首次回执的数据段）。 */
+/**
+ * 幂等台账（key → 首次回执的数据段）。
+ *
+ * **作用域 = 进程内**（网关重启即清空）—— 这是台账的边界，不是它的 bug：
+ *   本单不新增任何存储面（护栏合同落既有 mission brief），台账也就不落盘。
+ *   ⇒ 重启后同一个 idempotency_key 会**再建一队**（拟名带「一」后缀，名册里多出「工人一」这种名字）。
+ *   工具描述里已如实写明这条边界（不拿「幂等」两个字了事）；跨重启幂等留给后续切片（需接持久面）。
+ */
 const idempotencyRecords = new Map<string, Record<string, unknown>>();
 
 /**
@@ -978,6 +985,8 @@ export const teamCreateTool: ToolSpec = {
     '（GET /api/team-guardrails/:missionId）；允许写范围**刻意为空**（不得虚构默认白名单）。',
     '硬前置（与界面向导同一套守门，不是本工具另加的）：本项目要有**活跃 driver**（确认者）与**非空名册**。',
     '幂等：同一个 idempotencyKey 重复调用回放首次回执（不再建第二支队）；台账有界（32 条 FIFO）。',
+    '台账在**进程内**（网关重启即清空）：重启后同键会再建一队 —— 名册里会出现「…工人一」这种后缀名。',
+    '要跨重启幂等：换一个键，或先用 stratix_world_snapshot 看这个目标是不是已经建过队。',
     '错误：invalid_arguments（目标为空 / 超长 / 歧义句 / 队形与句中信号不一致 / 名册为空 / 名册已满 /',
     '人数撑不起队形）/ driver_not_active（本项目没有活跃 driver）/ internal_error。',
   ].join('\n'),
@@ -1008,7 +1017,7 @@ export const teamCreateTool: ToolSpec = {
       idempotencyKey: {
         type: 'string',
         maxLength: 200,
-        description: '幂等键（选填）。同一个键重复调用回放首次回执，不再建第二支队。',
+        description: '幂等键（选填）。同一个键重复调用回放首次回执，不再建第二支队。台账在进程内 —— 网关重启后不保留（重启后同键会再建一队）。',
       },
     },
     required: ['goal'],

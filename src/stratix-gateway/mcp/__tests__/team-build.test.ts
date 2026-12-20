@@ -50,7 +50,7 @@ interface BuildData {
   readonly template: string;
   readonly template_source: string;
   readonly formation: { readonly size: number; readonly seats: readonly { readonly role: string; readonly count: number }[] };
-  readonly members: readonly { readonly role: string; readonly name: string }[];
+  readonly members: readonly { readonly role: string; readonly name: string; readonly persona: string }[];
   readonly guardrails: {
     readonly wip_limit: number;
     readonly verification_commands: readonly { readonly name: string; readonly command: string }[];
@@ -82,6 +82,31 @@ async function expectToolError(
     return error as McpToolError;
   }
   throw new Error('期望工具抛业务失败，但它成功了');
+}
+
+/**
+ * 角色职责句的**钉住字面量**（漂移守卫的锚）。
+ *
+ * why 钉在这里：MCP 工具面自带一份三件套生成路径（既有生成链认不出队形时的兜底档），
+ *   那份路径里的职责句与既有生成链各存一份 —— MCP 是没有人看的那一侧，漂移不会被发现。
+ *   ⇒ 这里把字面量钉住：任一边改了职责句，这条守卫即红（不是「看起来一致」，是逐字相同）。
+ */
+const PINNED_ROLE_DUTY = Object.freeze({
+  orchestrator: '负责拆解目标、派工与汇总',
+  worker: '负责执行分配的子工作',
+  reviewer: '负责按验收标准独立复核产出',
+} as const);
+
+/**
+ * 从 persona 里抽出角色职责句。
+ *
+ * why 用固定的模板形状抽（persona 模板两条路径同款：
+ *   `【<角色标签>】围绕目标「<目标>」按「<模板名>」模板协作：<职责句>。队形：<队形说明>。<职责补充>`）
+ *   —— 抽出来的是**职责句本身**，不是整句 persona（整句含模板名与队形说明，两条路径本就该不同）。
+ */
+function dutySentenceOf(persona: string): string {
+  const matched = /模板协作：(.+?)。队形：/u.exec(persona);
+  return matched?.[1] ?? '';
 }
 
 describe('stratix_team_create', () => {
@@ -200,6 +225,44 @@ describe('stratix_team_create', () => {
     expect(data.template).toBe('implement-review-copilot');
     expect(data.template_source).toBe('explicit');
     expect(data.members.map((member) => member.role)).toEqual(['orchestrator', 'worker', 'reviewer']);
+  });
+
+  it('漂移守卫：两条生成路径的拟名口径与角色职责句逐字一致（既有生成链 vs MCP 本地三件套档）', async () => {
+    // 路径一：既有生成链（句中信号认出的「你看着分工（编排者-工人）」= 1 编排者 + 2 工人）。
+    const wizard = await callBuild(makeHost(), { goal: '把搜索页也顺手做掉，你看着分工' });
+    expect(wizard.template).toBe('orchestrator-workers');
+
+    // 路径二：MCP 工具面自带的三件套档（显式指定）。
+    //   目标句换后 8 字但**词根同**（前 8 码点都是「把搜索页也顺手做」）⇒ 两条路径的拟名口径可比。
+    //   「四个人」⇒ 工人位 2（与既有生成链的默认两名工人同数）⇒ 中文序号口径也可比。
+    const trio = await callBuild(makeHost(), {
+      goal: '把搜索页也顺手做掉，四个人',
+      formation: 'implement-review-copilot',
+    });
+    expect(trio.template).toBe('implement-review-copilot');
+    expect(trio.formation.size).toBe(4);
+
+    // (1) 拟名口径：同一个词根 + 同一个角色标签 ⇒ 两条路径逐字相同（含中文序号）。
+    const namesOf = (data: BuildData, role: string): string[] =>
+      data.members.filter((member) => member.role === role).map((member) => member.name);
+
+    expect(namesOf(wizard, 'orchestrator')).toEqual(['把搜索页也顺手做编排者']);
+    expect(namesOf(trio, 'orchestrator')).toEqual(namesOf(wizard, 'orchestrator'));
+    expect(namesOf(wizard, 'worker')).toEqual(['把搜索页也顺手做工人一', '把搜索页也顺手做工人二']);
+    expect(namesOf(trio, 'worker')).toEqual(namesOf(wizard, 'worker'));
+
+    // (2) 角色职责句：同一角色在两条路径里逐字相同，且等于钉住的字面量（任一边漂移即红）。
+    for (const role of ['orchestrator', 'worker'] as const) {
+      const wizardDuty = dutySentenceOf(wizard.members.find((m) => m.role === role)?.persona ?? '');
+      const trioDuty = dutySentenceOf(trio.members.find((m) => m.role === role)?.persona ?? '');
+      expect(wizardDuty).not.toBe('');
+      expect(trioDuty).toBe(wizardDuty);
+      expect(trioDuty).toBe(PINNED_ROLE_DUTY[role]);
+    }
+
+    // (3) 复核者位只在三件套档有 —— 它的职责句同样要等于钉住的字面量。
+    const reviewerDuty = dutySentenceOf(trio.members.find((m) => m.role === 'reviewer')?.persona ?? '');
+    expect(reviewerDuty).toBe(PINNED_ROLE_DUTY.reviewer);
   });
 
   it('歧义句 ⇒ invalid_arguments（名册一个字没多）', async () => {
