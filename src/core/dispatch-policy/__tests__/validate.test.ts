@@ -174,7 +174,7 @@ describe('调度策略 · 校验', () => {
       'priority.first',
       'reserve.glm.until',
     ]);
-    expect(nested.text).toContain('pools.local.perHour 不是已知字段（这一层只认：modelFamilies / concurrency / wakeIntervalMs）');
+    expect(nested.text).toContain('pools.local.perHour 不是已知字段（这一层只认：modelFamilies / concurrency / wakeIntervalMs / usageClass）');
     expect(nested.text).toContain('reserve.glm.until 不是已知字段（这一层只认：onlyFor）');
     expect(nested.text).toContain('budgets.plan-b.perDay 不是已知字段（这一层只认：perHour / reserveFor）');
     expect(nested.text).toContain('priority.first 不是已知字段（这一层只认：default / byKind）');
@@ -225,6 +225,26 @@ describe('调度策略 · 校验', () => {
       section(policy, 'pools').glm = { modelFamilies: ['glm'], concurrency: 2, wakeIntervalMs: '5s' };
     }));
     expect(notNumber).toBe('pools.glm.wakeIntervalMs 必须是数字（收到 字符串）');
+  });
+
+  it('池用途 usageClass：三个受控值原样保留，词表外取值按字段路径拒绝', () => {
+    const valid = validatePolicy(patched((policy) => {
+      section(policy, 'pools').local = { modelFamilies: ['qwen'], concurrency: 2, usageClass: 'pinned-only' };
+      section(policy, 'pools').glm = { modelFamilies: ['glm'], concurrency: 2, usageClass: 'vision-review' };
+    }));
+    expect(valid.ok).toBe(true);
+    if (!valid.ok) return;
+    expect(valid.policy.pools.local.usageClass).toBe('pinned-only');
+    expect(valid.policy.pools.glm.usageClass).toBe('vision-review');
+    expect(valid.policy.pools['plan-b'].usageClass).toBeUndefined();
+    expect(Object.keys(valid.policy.pools.local)).toEqual([
+      'modelFamilies', 'concurrency', 'usageClass',
+    ]);
+
+    const { text } = expectInvalid(patched((policy) => {
+      section(policy, 'pools').local = { modelFamilies: ['qwen'], concurrency: 2, usageClass: 'fallback' };
+    }));
+    expect(text).toBe('pools.local.usageClass 只能是：standard / pinned-only / vision-review（收到 fallback）');
   });
 
   it('嵌套的必填字段也一样：池的 modelFamilies / concurrency、priority 的 default / byKind、reserve 的 onlyFor', () => {
@@ -411,7 +431,7 @@ describe('调度策略 · 校验', () => {
       policy.priority = { default: 'local', byKind: [] };
       policy.weights = null;
     }));
-    expect(text).toContain('pools 必须是对象（池名 → { modelFamilies, concurrency, wakeIntervalMs? }；收到 数组）');
+    expect(text).toContain('pools 必须是对象（池名 → { modelFamilies, concurrency, wakeIntervalMs?, usageClass? }；收到 数组）');
     expect(text).toContain('priority.default 必须是数组（收到 字符串）');
     expect(text).toContain('priority.byKind 必须是对象（收到 数组）');
     expect(text).toContain('weights 必须是对象（收到 null）');

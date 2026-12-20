@@ -32,6 +32,7 @@ import {
 import {
   DISPATCH_POLICY_BALANCE_MODES,
   DISPATCH_POLICY_TIERS,
+  DISPATCH_POLICY_USAGE_CLASSES,
   DISPATCH_POLICY_VERSION,
   type DispatchPolicy,
   type DispatchPolicyBalance,
@@ -43,6 +44,7 @@ import {
   type DispatchPolicyReserve,
   type DispatchPolicyTier,
   type DispatchPolicyTierFloor,
+  type DispatchPolicyUsageClass,
   type FanoutLimits,
   type FanoutPolicyFanout,
 } from './types';
@@ -130,7 +132,7 @@ interface MapSpec<V> {
   /**
    * 这一层该长什么样的白话说明（可选）—— 出现在「必须是对象」的错误文案里。
    * why 要这句：模型看到「pools 必须是对象」时不知道该给什么形状；说清「池名 → { modelFamilies, concurrency, wakeIntervalMs? }」
-   * 它就能一次改对，不用来回试。
+   * 它就能一次改对，不用来回试。池条目可另带 wakeIntervalMs / usageClass。
    */
   readonly shapeHint?: string;
   readonly validateKey: (
@@ -546,7 +548,12 @@ function validatePoolEntry(
       { integer: true }
     );
   if (modelFamilies === null || concurrency === null) return null;
-  const pool: { modelFamilies: string[]; concurrency: number; wakeIntervalMs?: number } = {
+  const pool: {
+    modelFamilies: string[];
+    concurrency: number;
+    wakeIntervalMs?: number;
+    usageClass?: DispatchPolicyUsageClass;
+  } = {
     modelFamilies,
     concurrency,
   };
@@ -555,6 +562,18 @@ function validatePoolEntry(
     const wakeIntervalMs = positiveNumber(collector, `${poolPath}.wakeIntervalMs`, entry.wakeIntervalMs);
     if (wakeIntervalMs === null) return null;
     pool.wakeIntervalMs = wakeIntervalMs;
+  }
+  if (policyHasOwn(entry, 'usageClass') && entry.usageClass !== undefined) {
+    const usageClass = entry.usageClass;
+    if (typeof usageClass !== 'string' || !(DISPATCH_POLICY_USAGE_CLASSES as readonly string[]).includes(usageClass)) {
+      report(
+        collector,
+        `${poolPath}.usageClass`,
+        `${poolPath}.usageClass 只能是：${DISPATCH_POLICY_USAGE_CLASSES.join(' / ')}（收到 ${preview(usageClass)}）`
+      );
+      return null;
+    }
+    pool.usageClass = usageClass as DispatchPolicyUsageClass;
   }
   return pool;
 }
@@ -845,7 +864,7 @@ function validateRoot(input: unknown, collector: Collector): DispatchPolicy | nu
       {
         maxEntries: DISPATCH_POLICY_MAX_POOLS,
         entryUnit: '个池',
-        shapeHint: '池名 → { modelFamilies, concurrency, wakeIntervalMs? }',
+        shapeHint: '池名 → { modelFamilies, concurrency, wakeIntervalMs?, usageClass? }',
         validateKey: (keyCollector, keyPath, key) => poolNameKey(keyCollector, keyPath, key),
         validateEntry: (entryCollector, keyPath, entryValue) =>
           validatePoolEntry(entryCollector, keyPath, entryValue),

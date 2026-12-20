@@ -350,6 +350,124 @@ describe('调度泵决策：策略门（SPEC 验收点名）', () => {
     expect(decision.summary.blocked).toEqual({ pool_hint: 1 });
   });
 
+  test('非钉死任务改道候选永不含 kimi：按 minimax > dsh > glm 回退，standard 全满则排队', () => {
+    const pools: DispatchPolicy['pools'] = {
+      minimax: { modelFamilies: ['minimax'], concurrency: 1 },
+      dsh: { modelFamilies: ['glm'], concurrency: 1 },
+      glm: { modelFamilies: ['glm'], concurrency: 1 },
+      kimi: { modelFamilies: ['kimi'], concurrency: 1 },
+    };
+    const policy = policyWith({
+      pools,
+      priority: { default: ['minimax', 'dsh', 'glm', 'kimi'], byKind: {} },
+    });
+    const registry = [record('minimax'), record('dsh'), record('glm'), record('kimi')];
+    const busy = (pool: string): CharacterTask => running(task(`busy-${pool}`), `openclaw+${pool}#0`);
+
+    const minimaxFull = decide(
+      state({ tasks: [busy('minimax'), task('ordinary')], registry, policy }),
+      T0,
+    );
+    expect(minimaxFull.plans.map((plan) => plan.worker.pool)).toEqual(['dsh']);
+
+    const dshFull = decide(
+      state({ tasks: [busy('minimax'), busy('dsh'), task('ordinary')], registry, policy }),
+      T0,
+    );
+    expect(dshFull.plans.map((plan) => plan.worker.pool)).toEqual(['glm']);
+
+    const standardFull = decide(
+      state({
+        tasks: [
+          busy('minimax'),
+          busy('dsh'),
+          busy('glm'),
+          task('waiting', { createdAt: T0 - 700_000 }),
+        ],
+        registry,
+        policy,
+      }),
+      T0,
+    );
+    expect(standardFull.plans).toEqual([]);
+    expect(standardFull.unmatched).toEqual([]);
+    expect(standardFull.poolViews.find((view) => view.pool === 'kimi')).toMatchObject({ inFlight: 0, planned: 0 });
+  });
+
+  test('钉死 kimi 任务在 kimi 满时排队不改道，kimi 有空位后才派给 kimi', () => {
+    const pools: DispatchPolicy['pools'] = {
+      minimax: { modelFamilies: ['minimax'], concurrency: 1 },
+      dsh: { modelFamilies: ['glm'], concurrency: 1 },
+      glm: { modelFamilies: ['glm'], concurrency: 1 },
+      kimi: { modelFamilies: ['kimi'], concurrency: 1 },
+    };
+    const policy = policyWith({
+      pools,
+      priority: { default: ['minimax', 'dsh', 'glm', 'kimi'], byKind: {} },
+    });
+    const registry = [record('minimax'), record('dsh'), record('glm'), record('kimi')];
+    const pinned = task('pinned-kimi', { poolHint: ['kimi'], createdAt: T0 - 700_000 });
+    const waiting = decide(
+      state({
+        tasks: [running(task('busy-kimi'), 'openclaw+kimi#0'), pinned],
+        registry,
+        policy,
+      }),
+      T0,
+    );
+    expect(waiting.plans).toEqual([]);
+    expect(waiting.summary.blocked).toEqual({ pool_hint: 1 });
+    expect(waiting.unmatched).toEqual([]);
+
+    const available = decide(state({ tasks: [pinned], registry, policy }), T0);
+    expect(available.plans.map((plan) => plan.worker.pool)).toEqual(['kimi']);
+  });
+
+  test('看图评审可进 kimi；pools.kimi.usageClass=standard 时普通任务也可进 kimi', () => {
+    const pools: DispatchPolicy['pools'] = {
+      minimax: { modelFamilies: ['minimax'], concurrency: 1 },
+      dsh: { modelFamilies: ['glm'], concurrency: 1 },
+      glm: { modelFamilies: ['glm'], concurrency: 1 },
+      kimi: { modelFamilies: ['kimi'], concurrency: 1 },
+    };
+    const priority = { default: ['minimax', 'dsh', 'glm', 'kimi'], byKind: {} };
+    const registry = [
+      record('minimax'),
+      record('dsh'),
+      record('glm'),
+      record('kimi', { modalities: { vision: { native: true } } }),
+    ];
+    const visualReview = task('visual-review', { labels: { kind: 'review' }, needs: ['vision'] });
+    const review = decide(
+      state({ tasks: [visualReview], registry, policy: policyWith({ pools, priority }) }),
+      T0,
+    );
+    expect(review.plans.map((plan) => plan.worker.pool)).toEqual(['kimi']);
+
+    const standard = policyWith({
+      pools: { ...pools, kimi: { ...pools.kimi, usageClass: 'standard' } },
+      priority: { default: ['kimi', 'minimax', 'dsh', 'glm'], byKind: {} },
+    });
+    const ordinary = decide(state({ tasks: [task('ordinary-kimi')], registry, policy: standard }), T0);
+    expect(ordinary.plans.map((plan) => plan.worker.pool)).toEqual(['kimi']);
+  });
+
+  test('pools.dsh.usageClass=vision-review：普通任务跳过 dsh，看图评审按策略序落在 dsh', () => {
+    const pools: DispatchPolicy['pools'] = {
+      minimax: { modelFamilies: ['minimax'], concurrency: 1 },
+      dsh: { modelFamilies: ['glm'], concurrency: 1, usageClass: 'vision-review' },
+    };
+    const policy = policyWith({ pools, priority: { default: ['dsh', 'minimax'], byKind: {} } });
+    const modalities = { vision: { native: true } };
+    const registry = [record('dsh', { modalities }), record('minimax', { modalities })];
+    const ordinary = decide(state({ tasks: [task('ordinary')], registry, policy }), T0);
+    expect(ordinary.plans.map((plan) => plan.worker.pool)).toEqual(['minimax']);
+
+    const visualReview = task('visual-review', { labels: { kind: 'review' }, needs: ['vision'] });
+    const review = decide(state({ tasks: [visualReview], registry, policy }), T0);
+    expect(review.plans.map((plan) => plan.worker.pool)).toEqual(['dsh']);
+  });
+
   test('池级唤醒节流：同一个池两次唤醒之间至少隔 poolWakeIntervalMs', () => {
     const one = [record('mini')];
     const tuning: PumpTuning = { ...DEFAULT_PUMP_TUNING, poolWakeIntervalMs: 9_000 };

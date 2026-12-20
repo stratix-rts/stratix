@@ -4,7 +4,7 @@
  *   （budgets），外加认领窗口、无人可领多久叫副驾、各难度够得着的档位。副驾与人商量后经 MCP 改它，
  *   引擎只执行（调度代码化设计 DESIGN.md §6）。本文件只有类型与常量，零运行期逻辑。
  * 输入：无。
- * 输出：DispatchPolicy 及子结构；三张受控词表（分摊模式 / 难度 / 档位）；策略格式版本号。
+ * 输出：DispatchPolicy 及子结构；受控词表（分摊模式 / 难度 / 档位 / 池用途）；策略格式版本号。
  * 禁止事项：
  *   1. 内置任何具体池名 / 模型族 / 任务类别 —— 通用工具不内置池，池由使用者部署时写入（DESIGN §3）；
  *   2. 放运行期逻辑 —— 校验在 validate.ts、缺省值在 defaults.ts、差异清单在 diff.ts；
@@ -58,7 +58,16 @@ export const DISPATCH_POLICY_TIERS: readonly DispatchPolicyTier[] = [
   'unknown',
 ];
 
-/** 一个池：包含哪些模型族、同时能跑几个、可选的池级唤醒间隔。 */
+/** 池可承接的任务用途：普通任务、仅钉死任务（看图评审例外）、仅看图评审。 */
+export type DispatchPolicyUsageClass = 'standard' | 'pinned-only' | 'vision-review';
+
+export const DISPATCH_POLICY_USAGE_CLASSES: readonly DispatchPolicyUsageClass[] = [
+  'standard',
+  'pinned-only',
+  'vision-review',
+];
+
+/** 一个池：包含哪些模型族、同时能跑几个、可选的池级唤醒间隔与用途。 */
 export interface DispatchPolicyPool {
   /**
    * 模型族（按提供方分族，如 qwen / minimax / glm）：这个池收哪些族的模型。
@@ -73,6 +82,8 @@ export interface DispatchPolicyPool {
    * 来自策略」）。不写 = 用泵的全局可调项（`tuning.poolWakeIntervalMs`，服务按节拍填）。
    */
   readonly wakeIntervalMs?: number;
+  /** 不写 = kimi 池为 pinned-only，其余池为 standard（读口见 usage-class.ts）。 */
+  readonly usageClass?: DispatchPolicyUsageClass;
 }
 
 /** 谁先领。 */
