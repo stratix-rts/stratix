@@ -1,0 +1,16 @@
+HEARTBEAT jest-targeted start
+v23.11.1
+PASS src/stratix-gateway/mcp/__tests__/task-node-modules-dependency.test.ts
+  stratix_task_assign 的依赖形态登记接线
+    ✓ 缺省：合同不带该键（未登记 ≠ 已豁免） (60 ms)
+    ✓ 合法值 exempt_real：落进合同（派单方能声明豁免了） (63 ms)
+    ✓ 合法值 symlink：落进合同（形态登记不构成豁免，但也不能被吞掉） (59 ms)
+    ✓ 非法值：零副作用拒收（不能悄悄当成「未登记」） (1 ms)
+    ✓ schema 声明的词表与合同词表一致（两处枚举同源） (1 ms)
+
+Test Suites: 12 passed, 12 total
+Tests:       352 passed, 352 total
+Snapshots:   0 total
+Time:        14.204 s, estimated 25 s
+JEST_EXIT=0
+HEARTBEAT jest-targeted done

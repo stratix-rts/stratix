@@ -1,0 +1,422 @@
+HEARTBEAT jest-targeted start
+v23.11.1
+COMMAND: npx jest --silent --testPathPattern "task-baseline-preflight|task-contract-consistency|task-deliverable-scope|mcp/__tests__/task"
+PASS src/stratix-gateway/mcp/__tests__/task-contract-consistency.test.ts (11.034 s)
+  验收命令引用提取（纯函数）
+    ✓ 判定向量「npx jest src/app/__tests__/… src/stratix-gateway/api/routes/__tests__/team-previews.test.ts --silent」 (5 ms)
+    ✓ 判定向量「jest src/app/__tests__/x.test.ts」
+    ✓ 判定向量「npx jest src/app/__tests__/x.test.ts」 (1 ms)
+    ✓ 判定向量「./node_modules/.bin/jest src/app/__tests__/x.test.ts」
+    ✓ 判定向量「npx jest src/app/__tests__」
+    ✓ 判定向量「npx jest ./src/app/__tests__/x.test.ts」 (1 ms)
+    ✓ 判定向量「npx jest src//app/__tests__/x.test.ts」
+    ✓ 判定向量「npx jest src/app/__tests__/」
+    ✓ 判定向量「npx jest --silent src/app/__tests__/x.test.ts」
+    ✓ 判定向量「npx jest --config jest.config.js src/app/__tests__/x.test.ts」 (1 ms)
+    ✓ 判定向量「npx jest --config config/jest.config.js src/app/__tests__/x.test.ts」
+    ✓ 判定向量「npm run typecheck」
+    ✓ 判定向量「npm test」
+    ✓ 判定向量「npx tsc --noEmit」
+    ✓ 判定向量「node scripts/check-python-selftests.mjs」
+    ✓ 判定向量「npm run typecheck && npx jest src/app/__tests__/x.test.ts」 (1 ms)
+    ✓ 判定向量「npx jest src/app/__tests__/x.test.ts && npm run build」
+    ✓ 判定向量「npx jest /etc/passwd」
+    ✓ 判定向量「npx jest ~/notes.md」
+    ✓ 判定向量「npx jest $HOME/notes.md」
+    ✓ 判定向量「npx jest "src/app/**/*.test.ts"」
+    ✓ 判定向量「npx jest ../outside/x.test.ts」 (1 ms)
+    ✓ 判定向量「npx jest __tests__」
+    ✓ 判定向量「npx jest root.test.ts」 (3 ms)
+    ✓ 判定向量「npx jest src/app/__tests__/x.test.ts 2>/dev/null」
+    ✓ 判定向量「npx jest 2>/dev/null src/app/__tests__/x.test.ts」
+    ✓ 判定向量「npx jest src/app/__tests__/x.test.ts > out.txt」
+    ✓ 判定向量「npx jest src/app/__tests__/x.test.ts 2>&1」 (1 ms)
+    ✓ 判定向量「! npx jest src/app/__tests__/x.test.ts」
+    ✓ typecheck / npm run 这类不带路径的命令不算引用
+  合同一致性判定（纯函数）
+    ✓ 判定向量（命令 ["npx jest src/app/__tests__/… src/stratix-gateway/api/routes/__tests__/team-previews.test.ts --silent"] / 合同 ["src/app/services", "src/app/__tests__", "src/hud/lib", "src/hud/__tests__", "src/hud/panels", "reports/weak-model"]） (1 ms)
+    ✓ 判定向量（命令 ["npx jest src/app/__tests__/x.test.ts"] / 合同 ["src/app"]）
+    ✓ 判定向量（命令 ["npx jest src/app/__tests__/x.test.ts"] / 合同 ["src/app/__tests__/x.test.ts"]）
+    ✓ 判定向量（命令 ["npx jest src/app/__tests__"] / 合同 ["src/app"]）
+    ✓ 判定向量（命令 ["npx jest src/app/__tests__/x.test.ts"] / 合同 ["src/app/**"]） (1 ms)
+    ✓ 判定向量（命令 ["npx jest src/application/x.test.ts"] / 合同 ["src/app"]）
+    ✓ 判定向量（命令 ["npx jest src/a/x.test.ts src/b/y.test.ts src/c/z.test.ts"] / 合同 ["src/a"]）
+    ✓ 判定向量（命令 ["npm run typecheck", "npm test", "npx tsc --noEmit"] / 合同 ["src/app"]）
+    ✓ 判定向量（命令 ["npx jest ./src/app/__tests__/x.test.ts"] / 合同 ["src/app"]） (1 ms)
+    ✓ 判定向量（命令 ["npx jest ./src/other/x.test.ts"] / 合同 ["src/app"]）
+    ✓ 判定向量（命令 ["npx jest src/app/__tests__/x.test.ts 2>/dev/null"] / 合同 ["src/app"]）
+    ✓ 判定向量（命令 ["npx jest 2>/dev/null src/app/__tests__/x.test.ts"] / 合同 ["src/app"]）
+    ✓ 判定向量（命令 ["npx jest src/app/__tests__/x.test.ts > out.txt"] / 合同 ["src/app"]） (1 ms)
+    ✓ 判定向量（命令 ["npx jest src/other/x.test.ts 2>/dev/null"] / 合同 ["src/app"]）
+    ✓ 越界项带出命不中的 allowedPaths（details 要点名那把尺子） (1 ms)
+    ✓ 两层判定与文案逐字同源（脚本层 ↔ MCP 层） (257 ms)
+  stratix_task_assign 的合同一致性预检
+    ✓ 越界引用：零副作用拒派并逐条点名 (13 ms)
+    ✓ 多路径部分越界：只点名越界的那条（在合同内的不误伤） (1 ms)
+    ✓ 合法路径：照派（零键，回执形状不变） (123 ms)
+    ✓ typecheck 类命令不误伤：照派 (146 ms)
+    ✓ ./ 前缀归一：归一后落在合同内 ⇒ 照派 (114 ms)
+    ✓ 显式豁免：放行 + 回执留痕（谁/何时/哪些越界路径） (135 ms)
+    ✓ 显式豁免：审计台账追加一行（谁、何时、哪些越界路径） (114 ms)
+    ✓ 不豁免：豁免键缺省（false）时仍然拒派 (3 ms)
+  脚本层（scripts/stratix-dispatch.py）的合同一致性预检
+    ✓ 越界引用：零副作用拒派（不发 driver_claim / assign） (160 ms)
+    ✓ 合法路径：放行（仍走到 driver_claim） (200 ms)
+    ✓ 显式豁免（--allow-contract-mismatch）：放行 + stderr 留痕一行 (75 ms)
+
+PASS src/stratix-gateway/mcp/tools/__tests__/task-deliverable-scope-preflight.test.ts (11.121 s)
+  deliverables 路径覆盖纯函数
+    ✓ MCP 判定 0 (12 ms)
+    ✓ MCP 判定 1 (1 ms)
+    ✓ MCP 判定 2 (1 ms)
+    ✓ MCP 判定 3
+    ✓ MCP 判定 4 (1 ms)
+    ✓ MCP 判定 5 (1 ms)
+    ✓ MCP 判定 6 (1 ms)
+    ✓ MCP 判定 7 (1 ms)
+    ✓ MCP 判定 8
+    ✓ MCP 判定 9
+    ✓ MCP 判定 10 (1 ms)
+    ✓ MCP 判定 11
+    ✓ MCP 判定 12
+    ✓ MCP 判定 13 (1 ms)
+    ✓ MCP 判定 14
+    ✓ MCP 判定 15
+    ✓ MCP 判定 16 (1 ms)
+    ✓ MCP 判定 17
+    ✓ MCP 判定 18 (1 ms)
+    ✓ MCP 判定 19
+    ✓ MCP 判定 20
+    ✓ MCP 判定 21 (1 ms)
+    ✓ MCP 判定 22
+    ✓ MCP 判定 23
+    ✓ MCP 判定 24
+    ✓ MCP 判定 25 (1 ms)
+    ✓ 两侧拒收文案逐字同源（占位形态按前缀目录归口校验） (201 ms)
+    ✓ 脚本层对同一组合同向量给出逐字相同的结果 (212 ms)
+  stratix_task_assign 的 deliverables 写范围预检
+    ✓ task_1797148263427_15 事故形态：漏列 reports/weak-model 时拒收并点名，零副作用 (756 ms)
+    ✓ 目录前缀全覆盖时放行 (725 ms)
+    ✓ 不带 mission_id 的派单不受 brief 预检影响 (100 ms)
+    ✓ 只读 deliverables，不扫描 requirements / acceptance 全文 (225 ms)
+    ✓ 脚本层用本地 brief JSON 拦截事故形态，未发 driver_claim / assign (94 ms)
+    ✓ 脚本层全覆盖时通过本地预检，仍未真发 assign (81 ms)
+
+PASS src/stratix-gateway/mcp/tools/__tests__/task-contract-consistency-acceptance.test.ts
+  零残留 grep 断言的抽取
+    ✓ 认否定式（! git grep / && exit 1 / -z "$(git grep …"） (1 ms)
+    ✓ 不把「列一下命中」形态当成零残留断言 (1 ms)
+  交付要求里的落点词抽取
+    ✓ 禁改语境不算落点（package.json、vendor、src/core 禁改）
+    ✓ 需求段点名的 dsh.ts 是落点（带行号也不怕）
+    ✓ 占位符与仓外路径不提取
+  实证① task_1797684978433_28（R4 一句话建队向导）
+    ✓ 反推出真机证据目录（合同外）
+    ✓ 反推出需求点名的新路由文件（合同外） (1 ms)
+    ✓ A/B 拼图目录已在合同内 ⇒ 不报（差集只报真差）
+    ✓ 红线目录（vendor / src/core / package.json）不因「禁改」被当成落点
+    ✓ 补合同建议逐条点名差集
+  实证② mission_1797713884137_13 R1（合同漏列 adapters/dsh.ts）
+    ✓ 反推出被漏列的 adapters/dsh.ts
+    ✓ ★ forbidden 永不被预检放宽：既不进建议，也不进并入清单 (1 ms)
+    ✓ 已在合同内的探测面文件不报
+  实证③ mission_1797693619888_90（零残留验收强制改合同外文件）
+    ✓ 反推出零残留验收逼出来的四个合同外文件
+    ✓ 合同内的链文件不报（lra-bridge / gateway/lra / agent 面） (4 ms)
+    ✓ 散文（docs/reports）不判零残留面
+    ✓ 交付物落点都在合同内 ⇒ 不进差集
+  零差集 ⇒ 零干扰
+    ✓ 差集为空时没有 findings、没有建议、没有红线冲突 (1 ms)
+
+PASS src/stratix-gateway/mcp/__tests__/task-deliverable-gitignore-preflight.test.ts
+  brief.deliverables × .gitignore 冲突警告（非阻断）
+    ✓ 交付物命中忽略规则：回执带 deliverable_ignore_conflict 警告键，派单照旧成立 (99 ms)
+    ✓ 交付物不被忽略：回执不带该键（零命中时形状不变） (84 ms)
+    ✓ 同一落点 allowedPaths 已报过 gitignore_conflict ⇒ 不叠第二层警告（去重） (97 ms)
+    ✓ 不带 mission_id：brief 没有入口 ⇒ 行为与旧版逐字一致（零新键零告警） (58 ms)
+
+PASS src/stratix-gateway/mcp/__tests__/task-precheck-shell-gitignore.test.ts
+  派单前验收命令预检：操作符与重定向目标不进校验
+    ✓ 首词 `!`（shell 逻辑非）：不当可执行文件名，照派 (79 ms)
+    ✓ 首词 `!` 且后续是 python -m：模块探测照常（不是「缺失首词」拒单） (98 ms)
+    ✓ 重定向目标 `2>/dev/null`：不是仓内路径引用，不要求补进 allowedPaths (60 ms)
+    ✓ 重定向目标在引用之前：照样提取真正的引用路径，不误判成越界 (63 ms)
+    ✓ 真越界的引用仍然拒派（重定向修正不放宽覆盖判定） (1 ms)
+  派单前 .gitignore 冲突警告（非阻断）
+    ✓ allowedPaths 落在被忽略的目录内：回执带非阻断警告，派单照旧成立 (68 ms)
+    ✓ 没有冲突：回执不带该键（零命中时形状不变） (56 ms)
+
+PASS src/stratix-gateway/mcp/__tests__/task-deliverable-scope-preflight.test.ts
+  deliverables 路径覆盖纯函数
+    ✓ MCP 判定 0 (1 ms)
+    ✓ MCP 判定 1
+    ✓ MCP 判定 2
+    ✓ MCP 判定 3
+    ✓ MCP 判定 4
+    ✓ MCP 判定 5 (1 ms)
+    ✓ MCP 判定 6
+    ✓ MCP 判定 7
+    ✓ MCP 判定 8
+    ✓ MCP 判定 9
+    ✓ MCP 判定 10 (1 ms)
+    ✓ MCP 判定 11
+    ✓ MCP 判定 12
+    ✓ MCP 判定 13
+    ✓ MCP 判定 14
+    ✓ MCP 判定 15
+    ✓ MCP 判定 16
+    ✓ MCP 判定 17
+    ✓ MCP 判定 18 (1 ms)
+    ✓ MCP 判定 19
+    ✓ MCP 判定 20
+    ✓ MCP 判定 21
+    ✓ MCP 判定 22
+    ✓ MCP 判定 23
+    ✓ MCP 判定 24 (8 ms)
+    ✓ MCP 判定 25 (1 ms)
+    ✓ 两侧拒收文案逐字同源（占位形态按前缀目录归口校验） (82 ms)
+    ✓ 脚本层对同一组合同向量给出逐字相同的结果 (80 ms)
+  stratix_task_assign 的 deliverables 写范围预检
+    ✓ task_1797148263427_15 事故形态：漏列 reports/weak-model 时拒收并点名，零副作用 (79 ms)
+    ✓ 目录前缀全覆盖时放行 (102 ms)
+    ✓ 不带 mission_id 的派单不受 brief 预检影响 (71 ms)
+    ✓ 只读 deliverables，不扫描 requirements / acceptance 全文 (71 ms)
+    ✓ 脚本层用本地 brief JSON 拦截事故形态，未发 driver_claim / assign (74 ms)
+    ✓ 脚本层全覆盖时通过本地预检，仍未真发 assign (72 ms)
+
+PASS src/stratix-gateway/mcp/__tests__/task-deliverable-intent-preflight.test.ts
+  交付路径的读 / 写意图分档（纯函数）
+    ✓ 分档：写语义：交付清单（无标记）按旧口径判写 (1 ms)
+    ✓ 分档：读语义：先读 ⇒ 参考路径不判写授权
+    ✓ 分档：读语义：术语按 / 遵循 / 只读 / 参考 都算读
+    ✓ 分档：混合行：读标记在前、写标记在后 ⇒ 各归各 (1 ms)
+    ✓ 分档：混合行：写标记在前、读标记在后 ⇒ 读路径仍归读
+    ✓ 分档：显式 readPaths 段：段内路径一律读语义
+    ✓ 分档：显式 readPaths 围栏块：块内路径一律读语义
+    ✓ 分档：目录形式（尾斜杠）无标记 ⇒ 写语义 (1 ms)
+    ✓ 分档：认不出的路径不提取（http / 绝对路径 / ..）
+    ✓ 读语义路径不进未覆盖清单；写语义路径进 (1 ms)
+  allowedPaths 尾缀通配语义（dir/** 折叠，task_1797458489606_9）
+    ✓ 钉A：reports/** 覆盖 reports/weak-model/x.md 与 reports/y.md（2026-12-17 真实误拒样例）
+    ✓ 钉B：裸前缀回归 —— reports 压 reports/a.md、不压 reports-x/a.md（路径段边界不回退）
+    ✓ 钉C：reports/* 单星按字面 —— 不展开、覆盖不到任何真实路径（与 docs/MCP-SPEC.md §2.2「仅支持尾缀 /**，其余按字面」逐字一致） (1 ms)
+    ✓ 钉D：裸 ** 与无斜杠尾缀 ** 的折叠 —— 裸 ** = 仓根全仓覆盖，dir** 与 dir/** 同效 (8 ms)
+    ✓ 钉E：G2 审计侧同效 —— 合同条目 reports/** 经任务引擎归一展开为 reports（判定结果等价）
+    ✓ 钉F：forbiddenPaths 尾缀 /** 生效（G2 审计侧：forbidden 归一同尺、优先于 allowed） (1 ms)
+    ✓ 钉G：forbidden 侧共享同一份判定 —— isPathPrefix 对 forbidden 条目同样折叠尾缀（task.ts 自洽预检与续 WIP 交集自动生效）
+  占位形态路径：按前缀目录归口校验（task_1797514271846_72）
+    ✓ 钉A：前缀目录没被 allowedPaths 覆盖 ⇒ 拦下并点名缺失目录
+    ✓ 钉B：前缀目录被覆盖（前缀本身 / 父目录 / 尾缀 glob）⇒ 放行
+    ✓ 钉C：完全解析不了（占位段在首段 ⇒ 没有已知目录前缀）⇒ fail-open + 警告 (1 ms)
+    ✓ 钉D：占位段在中间段 ⇒ 已知前缀是它之前的目录段
+    ✓ 钉E：读语义占位路径不判写授权（先读 …）
+    ✓ 钉F：占位路径与普通路径并存 ⇒ 各判各的；普通路径文案逐字不变
+    ✓ 钉G：拒收文案点名「占位形态按前缀目录归口校验」并给出缺失目录
+  stratix_task_assign 的交付路径预检（读 / 写意图区分）
+    ✓ 钉一：读语义路径（先读 / 术语按）放行 —— 不判写授权 (102 ms)
+    ✓ 钉一之二：显式 readPaths 段放行 (371 ms)
+    ✓ 钉二：写语义路径照旧拒（零副作用 + 点名 + 读路径分开记账） (58 ms)
+    ✓ 钉二之二：既有拒单场景回归（task_1797148263427_15 事故形态）—— 漏列 reports/weak-model 仍拒 (51 ms)
+    ✓ 钉三：G2 交付审计语义不变 —— 读路径不是写授权（真写它仍判越界） (3 ms)
+    ✓ 钉四：allowedPaths 尾缀 /** —— reports/** 覆盖 brief 交付路径（真实误拒样例放行，零副作用受理） (77 ms)
+    ✓ 钉五：裸前缀路径段边界回归 —— allowedPaths reports 不覆盖 reports-x 交付（既有拒单口径不回退） (56 ms)
+    ✓ 钉六：单星 allowedPaths reports/* 在合同面被拒（invalid_arguments 点名原条目，不到判定层） (1 ms)
+    ✓ 钉七：forbidden 侧同语义 —— allowed reports/** 撞 forbidden reports/secret 是收窄（放行） (80 ms)
+    ✓ 钉七之二：forbidden 压住尾缀 glob 合同 —— allowed reports/** 撞 forbidden reports 判自相矛盾拒收 (2 ms)
+    ✓ 钉八：占位形态交付路径的目录没进合同 ⇒ 拒收并点名缺失目录，零副作用 (55 ms)
+    ✓ 钉八之二：前缀目录进了合同 ⇒ 放行（不冤杀占位形态交付物） (78 ms)
+
+PASS src/stratix-gateway/mcp/__tests__/task-contract-acceptance-consistency.test.ts
+  stratix_task_assign 的合同↔验收一致性预检
+    ✓ 差集为空 ⇒ 零干扰（回执连键都不带） (62 ms)
+    ✓ 差集非空 ⇒ 警告 + 补合同建议（不拦派单），回执带键 (58 ms)
+    ✓ ★ 开关缺省关：不给 autoExtendAllowedPaths ⇒ 合同一个字节都不动 (57 ms)
+    ✓ 显式 autoExtendAllowedPaths=true ⇒ 强制触点并进合同的 allowedPaths (58 ms)
+    ✓ ★ forbidden 永不被放宽：红线里的强制触点只报矛盾，even 显式 true 也不并 (65 ms)
+
+PASS src/stratix-gateway/mcp/__tests__/task-approval.test.ts
+  stratix_task_approve / stratix_task_reject（mission_1796679285548_11）
+    ✓ 批准：待批准 → running（core 状态机裁决，任务真的回到在跑） (2 ms)
+    ✓ 驳回：保持待批准并写 rejectedAt（计划原文留在 task.plan，可重提） (1 ms)
+    ✓ 重复调用被状态机拒绝：批准过一次的任务再来一次 → illegal_transition (9 ms)
+    ✓ 不在待批准相位 → illegal_transition（queued 的任务没有可批的计划，一条命令都不发） (1 ms)
+    ✓ 任务不存在 → task_not_found
+    ✓ driver 不是活跃驱动者 → driver_not_active（审批是编排动作） (1 ms)
+    ✓ 本进程没有 core 运行时接管命令 → internal_error（不假装批准成功）
+    ✓ 守门抛的是 McpToolError 本体（不是子类），信封四元组齐整 (1 ms)
+
+PASS src/stratix-gateway/mcp/__tests__/task-node-modules-dependency.test.ts
+  stratix_task_assign 的依赖形态登记接线
+    ✓ 缺省：合同不带该键（未登记 ≠ 已豁免） (64 ms)
+    ✓ 合法值 exempt_real：落进合同（派单方能声明豁免了） (67 ms)
+    ✓ 合法值 symlink：落进合同（形态登记不构成豁免，但也不能被吞掉） (59 ms)
+    ✓ 非法值：零副作用拒收（不能悄悄当成「未登记」） (1 ms)
+    ✓ schema 声明的词表与合同词表一致（两处枚举同源） (1 ms)
+
+PASS src/stratix-gateway/mcp/tools/__tests__/task-baseline-preflight.test.ts (14.118 s)
+  派单前验收命令基线预检
+    ✓ R3 事故合同原文被静态预检拒派，零副作用 (82 ms)
+    ✓ R4 事故合同原文被静态预检拒派，零副作用 (47 ms)
+    ✓ 合法 ESLint 合同（off 档只过静态预检）照常派出，回执形状不变 (62 ms)
+    ✓ baselinePreflight 缺省 fast：jest 类命令（非快速档）不被预跑，零副作用照常派单 (69 ms)
+    ✓ baselinePreflight=fast：typecheck 类命令基线红时拒派，附各条退出码 (502 ms)
+    ✓ baselinePreflight=fast：快速档基线绿照常派出，临时基线 worktree 清理 (450 ms)
+    ✓ baselinePreflight=all：jest 类命令也被预跑，基线红拒派 (127 ms)
+    ✓ baselinePreflight=all：全部实跑基线绿照常派出，临时产物与工作区清理 (190 ms)
+    ✓ baseline_command_timeout_ms：慢命令在足够限时下预检通过 (1627 ms)
+    ✓ baseline_command_timeout_ms：同一慢命令超时，零副作用拒收且 timedOut=true (1054 ms)
+    ✓ baseline_command_timeout_ms=0 非法，零副作用拒收 (1 ms)
+    ✓ baseline_command_timeout_ms=-1 非法，零副作用拒收 (1 ms)
+    ✓ baseline_command_timeout_ms=600001 非法，零副作用拒收
+    ✓ baseline_command_timeout_ms=1.5 非法，零副作用拒收 (1 ms)
+    ✓ baselinePreflight=off：完全不预跑，快速档红命令也照常派单（回退口径） (35 ms)
+    ✓ baselinePreflight 旧拼写 true 按未知值拒收 (19 ms)
+    ✓ baselinePreflight 旧拼写 false 按未知值拒收 (18 ms)
+    ✓ schema 门同样拒收旧拼写 true（server 层，业务 handler 零执行） (16 ms)
+    ✓ 不带 verificationCommands：沿用既有 invalid_arguments，不进入预检
+    ✓ baselinePreflight 参数进入 tools/list 广播 schema（string 枚举，缺省 fast） (11 ms)
+  快速档前缀表（确定性整词前缀，测试逐项钉住）
+    ✓ 快速档："npm run typecheck"
+    ✓ 快速档："npm run typecheck -- --pretty false" (1 ms)
+    ✓ 快速档："  npm run typecheck  "
+    ✓ 快速档："tsc"
+    ✓ 快速档："tsc --noEmit"
+    ✓ 快速档："  tsc --noEmit	"
+    ✓ 快速档："npx tsc --noEmit"
+    ✓ 快速档："npx eslint src/a.ts"
+    ✓ 快速档："eslint"
+    ✓ 快速档："eslint --max-warnings 0 src/index.ts"
+    ✓ 非快速档："npm run typecheck:clean" (1 ms)
+    ✓ 非快速档："npm run typecheckx"
+    ✓ 非快速档："tsclint --fix"
+    ✓ 非快速档："npm run lint"
+    ✓ 非快速档："npm test"
+    ✓ 非快速档："npm run build"
+    ✓ 非快速档："npx jest --silent"
+    ✓ 非快速档："npx vue-tsc --noEmit"
+    ✓ 非快速档："node -e \"process.exit(9)\""
+    ✓ 非快速档："node scripts/check.js"
+    ✓ 非快速档："jest --ci"
+    ✓ 非快速档：""
+
+PASS src/stratix-gateway/mcp/__tests__/task.test.ts (16.905 s)
+  stratix_task_assign / stratix_task_status
+    ✓ G1 缺 prompt、workspace、allowedPaths、verificationCommands 或路径非法均零副作用拒单 (23 ms)
+    ✓ G1 合法合同完整落入 core 快照与回执 (139 ms)
+    ✓ G1 合同只展开结尾 dir/**，其它通配形态点名拒收 (135 ms)
+    ✓ 派单落进 core 状态，回执含标识 + 角色 + 状态 + 查法 (166 ms)
+    ✓ idle_timeout_ms / max_output_events 随派单落地；0 展开为推荐默认值 (407 ms)
+    ✓ workspace 经 MCP → runtime → core 落地，缺省 branch/base_ref/retain 可回读 (171 ms)
+    ✓ idle / 输出预算越界 → invalid_arguments，且零派单副作用 (1 ms)
+    ✓ origin 缺省记 mcp，显式传 agent 记 agent，显式传 ui 被拒 (363 ms)
+    ✓ timeout_ms=1800000 随命令落到任务，回执回显实际值 (100 ms)
+    ✓ timeout_ms 越界 → invalid_arguments，且零派单副作用 (1 ms)
+    ✓ origin 显式传 mcp 也合法（与缺省同义；schema 的 default 必须在 enum 内） (80 ms)
+    ✓ 角色不在档 → unknown_character；未绑 agent → character_unbound (347 ms)
+    ✓ 角色离线 → character_offline（可重试），不落到任务里 (51 ms)
+    ✓ 命令没人接管时如实报 internal_error，不假装派单成功 (54 ms)
+    ✓ include_output=false 回摘要，true 回全文（全文不可得时回落摘要并标 truncated） (56 ms)
+    ✓ 任务不存在 → task_not_found (1 ms)
+    ✓ 同一 idempotencyKey 重复派单返回原 task id，core 只建单一次 (85 ms)
+    ✓ mission_id 不存在 → mission_not_found（不可重试 + hint 指路），零副作用 (32 ms)
+    ✓ mission_id 存在 → 派单落地，回执回显该 id（真链路不回归） (78 ms)
+    ✓ 下划线 mission_id 不再被静默忽略 —— 归一成 missionId 后关联键真的落库（task_201_05 事故的正解） (93 ms)
+    ✓ 真未知字段经统一门一律 invalid_arguments，零副作用（mission 不动、不建单） (28 ms)
+    ✓ 已声明键的下划线写法经统一门放行（拼写归一层：timeout_ms / idle_timeout_ms / max_output_events） (70 ms)
+    ✓ 统一 schema 门不拦合法调用：全字段与 idempotencyKey 经同一门放行；下划线拼写 idempotency_key 同样放行（task_201_06 · mcp-interface-layering-r1 · task_1797576437869_4） (139 ms)
+    ✓ 合法全字段一次传入 → 全部生效落地（白名单不漏任何真实字段） (63 ms)
+    ✓ mission 关联存活到终态：completed 后 missionId 仍在任务记录上（app 层终态回报链的钥匙不丢） (68 ms)
+    ✓ prompt 为空 / 超长 → invalid_arguments (25 ms)
+    ✓ 星平面字符（😀）按码点算长度：19999 个照常派单成功（此前被 core 按 UTF-16 单元拒收 → 误报 internal_error） (70 ms)
+    ✓ core 拒收（派单时发「任务指令过长」Notice 且不建单）→ 工具回 invalid_arguments 并透出 core 原句 (73 ms)
+    ✓ 派单前就有的旧「任务指令过长」Notice 不当成本次的拒收原因：这次派单正常落地 ⇒ 不受影响 (64 ms)
+    ✓ 「本次派单刚产生」的判定有界：旧 Notice 在场、这次没落地且无新 Notice ⇒ 仍是 internal_error（不误判成 core 拒收） (67 ms)
+    ✓ title 给了：派单命令的 prompt = "# <标题>" + 空行 + prompt 原文，回执 title 回显 trim 后的标题 (55 ms)
+    ✓ title 不给（缺省或显式 undefined）：派单命令的 prompt 与入参原文（trim 后）逐字节相等，回执 title 为 null (137 ms)
+    ✓ title 非法（trim 后为空 / 含换行 / 超 80 码点）→ invalid_arguments 且文案逐字如合同，零派单命令、零建单 (145 ms)
+    ✓ title 非法经真实 MCP 分发路径（统一 schema 门 → handler）同样拒收：invalid_arguments、零派单命令 (87 ms)
+    ✓ title + 接近上限的 prompt：拼接后超过 MAX_TASK_PROMPT_LEN → invalid_arguments（信息含「拼接」），零派单；恰好等于上限则放行 (425 ms)
+    ✓ inputSchema：title 是可选字符串（type: string），长度不在 schema 里判，required 里没有 title (1 ms)
+    ✓ 门与 handler 同一把尺子：同一批边界输入在「真实 MCP 分发」与「直调 handler」两条路径上结论一致 (491 ms)
+    ✓ 目标标题上限是单一来源：GOAL_TITLE_MAX（= 80）即派单标题上限，schema 不再自带一份 (75 ms)
+    ✓ title 给了但 prompt 是空白 → 仍报 prompt 不能为空（与不带 title 时同一条错误、同一 hint），零派单命令 (6 ms)
+    ✓ title 给了但不是字符串（显式 null / 数字 / 布尔 / 对象 / 数组）→ invalid_arguments，零派单命令 (139 ms)
+    ✓ title 长度按码点算且 trim 后回显：80 个汉字 / 80 个 emoji 放行，81 个 emoji 拒 (177 ms)
+    ✓ 幂等重放同样回显本次调用给的 title：带同样标题回显；重放时不带就如实回 null；core 只建单一次 (152 ms)
+    ✓ 幂等重放走持久层读口（内存快照里没有那条任务）时同样回显本次调用给的 title，且不发派单命令 (39 ms)
+    ✓ 统一 schema 门不拦 title：全字段（含 title）经真实 MCP 分发路径放行，落库的需求全文首行是标题 (51 ms)
+  stratix_task_assign：容量守门与 core 同一把尺子（task_277）
+    ✓ 事故复现：99 条终态历史 + 1 条在办 ⇒ 派单成功（终态历史不算占位子） (51 ms)
+    ✓ 真的满了仍拒：100 条在办任务（running / queued）⇒ task_capacity_exceeded，零派单命令 (49 ms)
+    ✓ 副本口径：别的副本的任务（终态或在办各验一组）不占本副本的位子 ⇒ 派单成功 (84 ms)
+    ✓ 副本口径：别的副本的 100 条**终态历史**也不占本副本的位子 ⇒ 派单成功 (55 ms)
+    ✓ 边界：99 条在办 + 0 条终态 ⇒ 成功（腾位子后 99 < 100）；100 条在办 ⇒ 拒 (109 ms)
+  stratix_task_cancel
+    ✓ queued 相位可取消：回执带落点、前相位与查法 (54 ms)
+    ✓ running 相位：不再 task_not_cancellable，改走受控停止（task_252） (52 ms)
+    ✓ 终态不可取消：重复取消被状态机拒绝（幂等要求） (60 ms)
+    ✓ 任务不存在 → task_not_found (1 ms)
+    ✓ 命令没人接管时如实报 internal_error（不假装取消成功） (57 ms)
+  stratix_task_cancel：受控停止在跑的任务（task_252）
+    ✓ running 相位：受控停止（不再 task_not_cancellable）→ abort → 收尾 → 终态 failed (68 ms)
+    ✓ 无权 driver → driver_not_active（不是活跃编排者就停不了） (1 ms)
+    ✓ 跨副本的任务 → task_not_found（别的项目的活儿不归这个 driver 管） (1 ms)
+    ✓ 重复停止幂等：第二次回 idempotent=true，且只收尾一次 (51 ms)
+    ✓ awaiting_approval：受控停止 → 释放审批占位 → 终态 failed（无 CLI 在跑也不假停） (2 ms)
+    ✓ 挂着进行中的评估自循环 → 拒绝普通停止（自循环的停止仍走既有 evaluation halt） (1 ms)
+    ✓ 自循环读口抛错 → fail-closed：拒绝停止（internal_error），停止口零调用
+    ✓ 自循环读口缺席（宿主没挂 taskResults）→ 同样 fail-closed：停止口零调用 (5 ms)
+    ✓ 读口明确回报没有自循环 → 放行（普通停止照走） (52 ms)
+    ✓ 本进程没有执行环 → internal_error（如实说清，绝不假装停掉了）
+  stratix_task_assign：在档但被换出活跃副本 ⇒ character_not_in_active_instance（mission_1796650494948_11 R2）
+    ✓ ① 宿主挂了 findCharacterRecord、角色在档但不在 state.characters ⇒ character_not_in_active_instance（details 三字段 + message 逐字） (66 ms)
+    ✓ 大厅态（活跃副本为 null）：message 写「大厅」；details 里的 null 字段在 compact 投影下整键丢掉 (58 ms)
+    ✓ ② 两处都没有（store 与 characters 表都查不到）⇒ 仍是 unknown_character，文案与今天逐字相同（对照） (55 ms)
+    ✓ ③ 宿主没挂 findCharacterRecord ⇒ 被换出的角色仍回 unknown_character（旧行为逐字不变） (51 ms)
+  stratix_task_status / stratix_task_result · scope_token 入参声明（SAC FIX5 · R3-03 半边）
+    ✓ inputSchema：两件工具都收可选的 scope_token（B05b 同一形状）；task_id 不再必填（带作用域令牌时可省） (1 ms)
+  stratix_task_assign：referenceFiles（参考图）派单前零副作用拒收
+    ✓ 缺省（不给 referenceFiles）：派单命令逐字不变 —— 连键都不带（零变化钉子） (54 ms)
+    ✓ 合法路径：minimax 派单命令带上**归一后**的 referenceFiles (67 ms)
+    ✓ 其余 7 类 adapter：合法图片也在建单前 unsupported_kind 拒收，错误码/hint 稳定且零副作用 (1270 ms)
+    ✓ 形状不合法（非数组 / 空数组 / 元素非字符串）→ invalid_arguments，零派单命令、零建单 (107 ms)
+    ✓ 超过条数上限 → invalid_arguments（零副作用） (20 ms)
+    ✓ 路径不合法（相对路径 / 不存在 / 目录外 / 非图片 / 软链逃逸）→ invalid_arguments，零副作用 (101 ms)
+    ✓ 宿主没接校验端口 → invalid_arguments「当前宿主不支持 referenceFiles」（fail-closed，不放行） (20 ms)
+    ✓ 端口校验失败 → invalid_arguments 并透出原因（零副作用） (21 ms)
+    ✓ 经真实 MCP 分发路径（统一 schema 门 → handler）同样拒收：invalid_arguments、零派单命令 (26 ms)
+    ✓ inputSchema：referenceFiles 是可选的字符串数组，required 里没有它 (1 ms)
+  stratix_task_steer：运行中追加指令（mission_1797008960193_18 S3）
+    ✓ running 相位：受理追加指令 → 回执带 mode / at / instructionChars（有会话 id ⇒ resume） (54 ms)
+    ✓ 没有会话 id 时 mode = restart（重发原合同那一档） (51 ms)
+    ✓ 任务不存在 → task_not_found (1 ms)
+    ✓ 不在当前副本的任务 → task_not_found（归属闸，与 task_cancel 同一口径）
+    ✓ 追加方不是该项目的活跃 driver → driver_not_active (1 ms)
+    ✓ allowed_paths 分路只调补授权端口：透传理由与路径，返回同一工作区的 G2 复验结果 (1 ms)
+    ✓ 补授权参数互斥且理由必填；宿主没接端口时如实 internal_error (1 ms)
+    ✓ 入参非法各档一律 invalid_arguments（缺 instruction / 空白 / 超 8000 码点 / by 缺失 / by 含空白） (1 ms)
+    ✓ 没在跑的任务（awaiting_approval）→ task_not_steerable（details 带拒因原文） (3 ms)
+    ✓ 已终态的任务 → task_not_steerable（终态不改写历史） (2 ms)
+    ✓ 宿主没有执行环（没接 steerTask 端口）→ internal_error（不假装追加成功）
+    ✓ 副驾白名单放行：stratix_task_steer 在白名单里，副驾端点也装配得出（无悬空项） (3 ms)
+    stratix_task_steer 回执投递结局（task_1797364262794_1）
+      ✓ delivered：续轮 CLI 真接了（吐文本）⇒ 回执 deliveryOutcome = delivered (2 ms)
+      ✓ queued：进 busy 等待队列后任务被停 ⇒ 最终档不会来 ⇒ 回执如实回 queued (3 ms)
+      ✓ bounced：重投窗口耗尽、指令退回受理表 ⇒ 回执带 bounced + 退回原因 + 重投指引 (2 ms)
+      ✓ host 没接读口 ⇒ 不等待、回执 deliveryOutcome 如实 null（可空字段，不造默认值） (2 ms)
+  createCoreMcpHost 组装断言：steerTask 键挂 / 不挂（mission_1797017875280_20 R4）
+    ✓ options 给了 steerTask ⇒ host 有该键（且就是同一个函数引用） (1 ms)
+    ✓ options 没给 steerTask ⇒ host 没有该键（工具据此如实报 internal_error）
+    ✓ authorizeTaskPaths 端口同样按 options 透传，缺省不伪装可用
+  stratix_task_steer：invalid_arguments 一次性带全参数契约（mission_1797294524849_7）
+    ✓ 场景一：字段名写错（message ≠ instruction）→ 未知字段 hint + 全量契约同发 (26 ms)
+    ✓ 场景二：缺必填 by → 缺失 hint + 全量契约同发
+    ✓ 场景三：instruction 与 allowed_paths 同给 → handler 拒收带全量契约（不再只说互斥） (1 ms)
+    ✓ 契约与 tools/list description 同口径：description 明写必填与二选一
+
+Test Suites: 12 passed, 12 total
+Tests:       352 passed, 352 total
+Snapshots:   0 total
+Time:        17.474 s, estimated 26 s
+JEST_EXIT=0
+HEARTBEAT jest-targeted done

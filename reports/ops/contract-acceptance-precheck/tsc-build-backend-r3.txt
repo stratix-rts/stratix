@@ -1,0 +1,5 @@
+HEARTBEAT tsc-backend start
+v23.11.1
+COMMAND: npx tsc -p tsconfig.build-backend.json --noEmit
+TSC_EXIT=0
+HEARTBEAT tsc-backend done

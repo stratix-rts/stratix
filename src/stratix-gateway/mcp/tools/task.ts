@@ -118,7 +118,7 @@
 // dropSettledTasks（@since task_277）：任务域「什么算终态」只有包里那一份定义 —— 这里
 //   **不另写**一份终态口径（抄一份必然漂移：core 丢终态、工具不丢，两边对不齐）。
 import { exec, execFile, spawnSync } from 'child_process';
-import { accessSync, constants, existsSync, promises as fs, statSync } from 'fs';
+import { accessSync, constants, existsSync, promises as fs, readFileSync, statSync } from 'fs';
 import os from 'os';
 import path from 'path';
 
@@ -253,10 +253,23 @@ import {
 //   本预检判的是**验收命令引用的文件**（输入面）；verification-output-scope 判的是
 //   **验收命令自己的输出落点**（输出面）—— 两者互补，共用同一把覆盖尺。
 //   判定口径见 contract-consistency.ts 文件头；脚本层同名判定逐字同源。
+// 合同↔**验收一致性**预检（@since task_1797734010972_71 · mission_1797725381009_5）：
+//   事故三连 —— ① task_1797684978433_28 真机证据目录 reports/live/** 不在合同；
+//   ② mission_1797713884137_13 R1 合同漏列 adapters/dsh.ts（还把它列进了
+//   forbiddenPaths）；③ mission_1797693619888_90 的零残留验收强制改 4 个合同外文件。
+//   本预检从**验收命令 + 交付要求**反推强制触点，与 allowedPaths 求差 ⇒ 差集非空时
+//   **警告 + 补合同建议**（非阻断）；自动并入合同是缺省关的开关（autoExtendAllowedPaths）；
+//   forbiddenPaths 里的强制触点只报「合同自相矛盾」，**永不放宽红线**。
+//   判定口径见 contract-consistency.ts 文件头「合同↔验收一致性预检」一节。
 import {
+  findContractAcceptanceGaps,
   findContractMismatchFindings,
+  formatContractAcceptanceAutoExtend,
+  formatContractAcceptanceWarning,
   formatContractMismatchExemption,
   formatContractMismatchViolation,
+  type ContractAcceptanceGap,
+  type ContractAcceptanceRepoView,
   type ContractMismatchFinding,
 } from './contract-consistency';
 // 合同一致性豁免的**审计台账**（append-only jsonl）—— 显式豁免是「明知矛盾仍然派单」
@@ -1717,6 +1730,90 @@ function findDeliverableIgnoreConflicts(
   return findings;
 }
 
+/**
+ * 合同↔验收一致性预检的**仓视图**（git 背书）。
+ *
+ * why 走 git 而不自己扫盘：① `git grep` 复用索引、快且**尊重 .gitignore**；
+ *   ② `git ls-files` 给出「仓内真实文件」清单（仓外文件不算落点）。
+ *   判不了（不在 git 仓 / git 不可用 / 超时）⇒ **空视图** ⇒ 预检只判文本面
+ *   （交付要求点名的落点），零误伤。
+ *
+ * why 同步（spawnSync）：受理路径的「门前全同步」口径不能破（见 findGitignoreConflicts
+ *   的 why 段）—— 预检不引入 await 让点。
+ */
+function createContractAcceptanceRepoView(cwd: string): ContractAcceptanceRepoView {
+  const topLevel = runGitForIgnoreCheck(['rev-parse', '--show-toplevel'], cwd);
+  const repoRoot = topLevel && topLevel.code === 0 ? topLevel.stdout.trim() : '';
+  const files = repoRoot.length === 0 ? [] : listTrackedFiles(repoRoot);
+  const cache = new Map<string, readonly string[]>();
+  return {
+    files,
+    grep(literals: readonly string[]): readonly string[] {
+      if (repoRoot.length === 0 || literals.length === 0) return [];
+      const key = [...literals].sort().join('\u0000');
+      const cached = cache.get(key);
+      if (cached) return cached;
+      const args = ['grep', '-l', '-F'];
+      for (const literal of literals) args.push('-e', literal);
+      const result = runGitForIgnoreCheck(args, repoRoot);
+      // git grep 退出码：0 = 有命中；1 = 无命中；≥2 = 判不了（⇒ 当空清单）。
+      const hits = result && result.code <= 1
+        ? result.stdout
+          .split('\n')
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0)
+        : [];
+      cache.set(key, hits);
+      return hits;
+    },
+    read(relativePath: string): string | null {
+      if (repoRoot.length === 0) return null;
+      try {
+        return readFileSync(path.join(repoRoot, relativePath), 'utf8');
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+
+/** 仓内被 git 跟踪的文件清单（repo-relative，posix）。 */
+function listTrackedFiles(repoRoot: string): string[] {
+  const result = runGitForIgnoreCheck(['ls-files', '-z'], repoRoot);
+  if (!result || result.code !== 0) return [];
+  return result.stdout.split('\u0000').filter((line) => line.length > 0);
+}
+
+/**
+ * 把「补合同建议」并进合同的 allowedPaths（`autoExtendAllowedPaths=true` 时）。
+ *
+ * why 判不了就**不并**（返回 null）：并进去的路径若与 forbiddenPaths 冲突
+ *   （含「并进去的目录盖住 forbidden 条目」这一形态），合同会自相矛盾 —— 与其产一份
+ *   自相矛盾的合同，不如不并（照旧报「合同自相矛盾」让派单方裁决）。
+ *
+ * why 不放宽 forbidden：forbiddenPaths 里的强制触点**根本不会进建议清单**
+ *   （见 contract-consistency.ts 的 findContractAcceptanceGaps）—— 红线只由派单方改。
+ */
+function mergeAcceptanceSuggestions(
+  delivery: ReturnType<typeof normalizeTaskDeliveryContract>,
+  suggestions: readonly string[],
+): ReturnType<typeof normalizeTaskDeliveryContract> | null {
+  const additions = suggestions.filter(
+    (entry) => entry.length > 0 && !delivery.allowedPaths.includes(entry),
+  );
+  if (additions.length === 0) return null;
+  try {
+    const merged = normalizeTaskDeliveryContract({
+      ...delivery,
+      allowedPaths: [...delivery.allowedPaths, ...additions],
+    });
+    if (findScopeConsistencyConflict(merged.allowedPaths, merged.forbiddenPaths)) return null;
+    return merged;
+  } catch {
+    return null;
+  }
+}
+
 /** 交付物忽略冲突的警告文案（非阻断：警告放行，不拦派单；带上策略行的原文与出路）。 */
 function formatDeliverableIgnoreConflictWarning(
   findings: readonly GitignoreConflictFinding[],
@@ -1900,6 +1997,11 @@ export const taskAssignTool: ToolSpec = {
         default: false,
         description: '显式 true 时豁免「派单合同一致性预检」：验收命令里 jest（含 npx jest）的位置参数 = 被验证命令显式引用的仓内路径；引用路径不在 allowedPaths 内也照派（console.warn 留痕、审计台账追加一行、回执 contract_mismatch_exemption 记 allowed_contract_mismatch 与越界清单）。只豁免本预检 —— 交付门禁 G2 仍按同一份合同判越界（越界文件照样 write_scope_violation）。缺省 false。',
       },
+      autoExtendAllowedPaths: {
+        type: 'boolean',
+        default: false,
+        description: '「合同↔验收一致性预检」的自动并入开关：显式 true 时，把验收命令 / 交付要求蕴含的强制触点（零残留 grep 命中面、点名的落点、路由挂载连带面、编译依赖闭包、测试影响面）自动并进 allowedPaths（回执 contract_acceptance_consistency 记 auto_extended 与并入清单）。缺省 false = 只警告 + 给补合同建议，不改合同。forbiddenPaths 里的强制触点**永不放宽**（只报「合同自相矛盾」，请派单方裁决）。差集为空 ⇒ 零告警、回执连键都不带。',
+      },
       origin: {
         type: 'string',
         enum: [...ORIGIN_VALUES],
@@ -2025,6 +2127,50 @@ export const taskAssignTool: ToolSpec = {
       }
       contractMismatchExemption = contractMismatchFindings;
     }
+    // ── 合同↔验收一致性预检（@since task_1797734010972_71 · mission_1797725381009_5）──
+    //   从**验收命令 + 交付要求**反推「必须动」的文件（强制触点），与生效 allowedPaths
+    //   求差。判定口径见 contract-consistency.ts 文件头「合同↔验收一致性预检」一节：
+    //     ① 零残留 `git grep` 的命中面（验收命令蕴含的必改文件）；
+    //     ② 交付要求点名的落点（任务指令 / brief 三段）；
+    //     ③ 路由挂载连带面（被拆路由的挂载点、需求点名的新路由文件）；
+    //     ④ 编译依赖闭包（强制触点的引用方）；⑤ 验收 0 失败波及的测试。
+    //   差集非空 ⇒ **警告 + 补合同建议**（非阻断：派单方可能有正当理由让某文件落在
+    //   合同外，硬拒会把合法合同打死 —— 与 gitignore 冲突预检同一口径）；差集为空 ⇒
+    //   零干扰零告警（回执**连键都不带**，形状与旧版逐字不变）。
+    //   事故三连：① task_1797684978433_28 真机证据目录 reports/live/** 不在合同；
+    //   ② mission_1797713884137_13 R1 合同漏列 adapters/dsh.ts（还列进了 forbiddenPaths）；
+    //   ③ mission_1797693619888_90 零残留验收强制改 4 个合同外文件。
+    //   autoExtendAllowedPaths（缺省 false）= 把建议**自动并进**合同的开关；
+    //   forbiddenPaths 里的强制触点**永不放宽**（只报「合同自相矛盾」，派单方裁决）。
+    //   why 判定要读仓（git grep 命中面）⇒ 排在合同一致性预检之后、基线预检之后：
+    //   它是**建议**不是判决，不该为它多花一次基线实跑。
+    const autoExtendAllowedPaths = optionalBoolean(args, 'autoExtendAllowedPaths', false);
+    let acceptanceGap: ContractAcceptanceGap | null = null;
+    let acceptanceExtendedPaths: readonly string[] = [];
+    const runContractAcceptancePrecheck = (requirementTexts: readonly string[]): void => {
+      if (acceptanceGap !== null) return;
+      const gap = findContractAcceptanceGaps({
+        verificationCommands: workspace.delivery?.verificationCommands ?? [],
+        requirementTexts,
+        repo: createContractAcceptanceRepoView(process.cwd()),
+        allowedPaths: workspace.delivery?.allowedPaths ?? [],
+        forbiddenPaths: workspace.delivery?.forbiddenPaths ?? [],
+      });
+      acceptanceGap = gap;
+      if (gap.uncovered.length === 0) return;
+      if (autoExtendAllowedPaths) {
+        const merged = mergeAcceptanceSuggestions(workspace.delivery, gap.suggestedAllowedPaths);
+        if (merged) {
+          workspace.delivery = merged;
+          acceptanceExtendedPaths = gap.suggestedAllowedPaths;
+          console.warn(
+            `[Stratix][gateway] ${formatContractAcceptanceAutoExtend(gap, acceptanceExtendedPaths)}`,
+          );
+          return;
+        }
+      }
+      console.warn(`[Stratix][gateway] ${formatContractAcceptanceWarning(gap)}`);
+    };
     // ── 验收命令输出副作用预检（@since task_1797515427097_81 · mission_1797506992990_50）──
     //   合同面读两样东西：验收命令原文 + 生效的 allowedPaths（已归一，含组合根缺省写域）。
     //   分型（详见 verification-output-scope.ts 文件头）：
@@ -2311,6 +2457,19 @@ export const taskAssignTool: ToolSpec = {
         mission.brief,
         readMissionMetadataLedger(host).missions[mission.id]?.brief,
       );
+      // 合同↔验收一致性预检（brief 三段是「交付要求」的一部分）：**排在交付物写范围
+      //   预检之前** —— autoExtendAllowedPaths 并进来的路径要能顺带满足交付物落点。
+      //   why brief 三段都进（requirements / acceptance / deliverables）：需求段点名
+      //   的改动面、验收段点名的零残留口径、交付段点名的落点，三者都是「必须动」的线索
+      //   （实证 mission_1797708716575_2：需求段点名 runtime dsh.ts ⇒ 合同却把该文件
+      //   列进 forbiddenPaths ⇒ 合同自相矛盾）。
+      //   why **不取** constraints 段：constraints 是禁止项（红线），不是落点。
+      runContractAcceptancePrecheck([
+        promptRaw,
+        effectiveBrief?.requirements ?? '',
+        effectiveBrief?.acceptance ?? '',
+        effectiveBrief?.deliverables ?? '',
+      ]);
       // 读 / 写意图分档（@since task_1797386391433_32）：读语义路径（先读 / 参考 / 术语按 / 遵循 …）
       //   不判写授权；写语义路径照旧判 —— 既有拒单场景一个都不放宽。
       const scope = splitDeliverablePaths(effectiveBrief?.deliverables);
@@ -2345,6 +2504,10 @@ export const taskAssignTool: ToolSpec = {
         console.warn(`[Stratix][gateway] ${deliverableIgnoreWarning}`);
       }
     }
+    // 不带 mission_id 的普通派发：交付要求只有任务指令本身（brief 三段没有）⇒ 照样跑
+    //   一遍合同↔验收一致性预检（已跑过的 mission 路径由 acceptanceGap 判重短路）。
+    //   判不出差集 ⇒ 零告警、回执形状不变（与旧版逐字一致）。
+    runContractAcceptancePrecheck([promptRaw]);
 
     // ── 前置守门（与 app 层 guardTaskCharacter 同一份判定口径；app 层出队时仍会再守一次）──
     //   findCharacterRecord（mission_1796650494948_11 R2）：store 里没有时回查在档角色 ——
@@ -2794,6 +2957,29 @@ export const taskAssignTool: ToolSpec = {
             warning: formatVerificationOutputScopeWarning(verificationOutputWarnings),
           }
         : null;
+    // ── 合同↔验收一致性预检的留痕（@since task_1797734010972_71 · mission_1797725381009_5）──
+    //   差集非空 ⇒ 带键（findings = 差集逐条点名 + 补合同建议 + 红线冲突）；
+    //   差集为空 ⇒ **连键都不带**（回执形状与旧版逐字不变 —— 零干扰）。
+    //   auto_extended = 本次是否把建议**自动并进**了合同（开关缺省关）。
+    // why 用断言把声明类型读回来：TS 的控制流分析不跟踪「闭包里赋值」的窄化 ——
+    //   直接读 acceptanceGap 会被窄成 null（可预检其实跑过了、结果就在变量里）。
+    const acceptanceGapForReceipt = acceptanceGap as ContractAcceptanceGap | null;
+    const contractAcceptanceConsistency = acceptanceGapForReceipt
+      && acceptanceGapForReceipt.uncovered.length > 0
+      ? {
+          status: 'warned' as const,
+          findings: acceptanceGapForReceipt.uncovered,
+          forbidden_conflicts: acceptanceGapForReceipt.forbiddenConflicts,
+          suggested_allowed_paths: acceptanceGapForReceipt.suggestedAllowedPaths,
+          auto_extended: acceptanceExtendedPaths.length > 0,
+          ...(acceptanceExtendedPaths.length > 0
+            ? { extended_allowed_paths: acceptanceExtendedPaths }
+            : {}),
+          warning: acceptanceExtendedPaths.length > 0
+            ? formatContractAcceptanceAutoExtend(acceptanceGapForReceipt, acceptanceExtendedPaths)
+            : formatContractAcceptanceWarning(acceptanceGapForReceipt),
+        }
+      : null;
     // ── 合同一致性豁免的审计留痕（@since task_1797528857056_6）──
     //   显式豁免放行是「明知合同自相矛盾仍然派单」的决定 ⇒ 事后要能核对
     //   「谁、何时、豁免了哪几条越界路径」：台账一行（append-only）+ 回执键 + console.warn。
@@ -2879,6 +3065,11 @@ export const taskAssignTool: ToolSpec = {
           : {}),
         ...(contractMismatchExemptionReceipt
           ? { contract_mismatch_exemption: contractMismatchExemptionReceipt }
+          : {}),
+        // ── 合同↔验收一致性预检的留痕（@since task_1797734010972_71）──
+        //   差集非空才带这个键（零差集 ⇒ **连键都不带** —— 回执形状与旧版逐字不变）。
+        ...(contractAcceptanceConsistency
+          ? { contract_acceptance_consistency: contractAcceptanceConsistency }
           : {}),
       },
     });

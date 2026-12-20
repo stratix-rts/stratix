@@ -1,0 +1,231 @@
+
+══════════════════════════════════════════════════════════════════════════════
+实证① R4 一句话建队向导（真机证据目录越界 + 新路由文件）
+  task=task_1797684978433_28  mission=mission_1797679815521_32
+  仓视图 rev=9f3e3e89（该任务的 baseCommit（派单时的仓状态））
+  历史结局：status=failed  failureCode=write_scope_violation
+══════════════════════════════════════════════════════════════════════════════
+  仓视图规模：7455 个被跟踪文件
+
+  ── ① 预检差集（uncovered）───────────────────────────────
+    · reports/live/2026-12-19-team-wizard-r4
+        成因=declared_path  证据=看板 / 项目抽屉同时可见。 - 真机证据目录：reports/live/2026-12-19-team-wizard-r4/（含 README.md、看板截图、missio
+    · src/stratix-gateway/api/routes/team-guardrails.ts
+        成因=route_mount  证据=路由挂载点 /api/team-guardrails
+
+  ── ② 红线冲突（forbidden_conflicts）──────────────────────
+    （空）
+
+  ── ③ 补合同建议（suggested_allowed_paths）──────────────────
+    · reports/live/2026-12-19-team-wizard-r4
+    · src/stratix-gateway/api/routes/team-guardrails.ts
+
+  ── ④ 警告文案原文（回执 contract_acceptance_consistency.warning）──
+    合同↔验收一致性预检（警告放行，不拦派单）：以下文件由验收命令 / 交付要求蕴含「必须动」，但合同的 allowedPaths 没覆盖 —— worker 无权写 ⇒ 交付时会被写范围门禁判越界（实证：task_1797684978433_28 真机证据目录越界、mission_1797713884137_13 R1 合同漏列 adapters/dsh.ts、mission_1797693619888_90 零残留验收强制改 4 个合同外文件）。
+      · reports/live/2026-12-19-team-wizard-r4（成因：declared_path；证据：看板 / 项目抽屉同时可见。 - 真机证据目录：reports/live/2026-12-19-team-wizard-r4/（含 README.md、看板截图、missio）
+      · src/stratix-gateway/api/routes/team-guardrails.ts（成因：route_mount；证据：路由挂载点 /api/team-guardrails）
+    补合同建议：把 reports/live/2026-12-19-team-wizard-r4、src/stratix-gateway/api/routes/team-guardrails.ts 补进 allowedPaths（或它们的目录前缀）后重派；本预检不自动改合同。
+
+  ── ⑤ SPEC 点名路径的覆盖裁决 ─────────────────────────────
+    · reports/live/2026-12-19-team-wizard-r4
+        未被覆盖，已被预检点名（建议清单命中）
+    · reports/ui-ab/2026-12-19-team-wizard-r4
+        已被 allowedPaths「reports/ui-ab」覆盖 ⇒ 已在合同内，**不需要**补（不报、不建议）
+
+  ── ⑥ 与 G2 真实越界清单的逐条比对 ────────────────────────
+    真实越界 15 条 —— 预检命中 13 / 漏报 2
+      ✓ 命中：reports/live/2026-12-19-team-wizard-r4/README.md
+      ✓ 命中：reports/live/2026-12-19-team-wizard-r4/board-and-drawer.png
+      ✓ 命中：reports/live/2026-12-19-team-wizard-r4/board-evidence.html
+      ✓ 命中：reports/live/2026-12-19-team-wizard-r4/board-evidence.ts
+      ✓ 命中：reports/live/2026-12-19-team-wizard-r4/capture-board.mjs
+      ✓ 命中：reports/live/2026-12-19-team-wizard-r4/mission-status.json
+      ✓ 命中：reports/live/2026-12-19-team-wizard-r4/registry-after.json
+      ✓ 命中：reports/live/2026-12-19-team-wizard-r4/task-result.json
+      ✓ 命中：reports/live/2026-12-19-team-wizard-r4/task-status.json
+      ✓ 命中：reports/live/2026-12-19-team-wizard-r4/team-guardrails-list.json
+      ✓ 命中：reports/live/2026-12-19-team-wizard-r4/team-guardrails-readback.json
+      ✓ 命中：reports/live/2026-12-19-team-wizard-r4/vite.live.mjs
+      ✓ 命中：src/stratix-gateway/api/routes/team-guardrails.ts
+      ✗ 漏报：src/stratix-gateway/api/routes/__tests__/team-guardrails.test.ts
+      ✗ 漏报：src/stratix-gateway/api/routes/__tests__/team-previews.test.ts
+    多报：0 条
+
+══════════════════════════════════════════════════════════════════════════════
+实证② R1 dsh 探测双通道（合同漏列 adapters/dsh.ts 且列入 forbiddenPaths ⇒ 合同自相矛盾）
+  task=task_1797712743974_1  mission=mission_1797713884137_13
+  仓视图 rev=5b7354b6（该任务的 baseCommit（派单时的仓状态））
+  历史结局：status=failed  failureCode=write_scope_violation
+══════════════════════════════════════════════════════════════════════════════
+  仓视图规模：7597 个被跟踪文件
+
+  ── ① 预检差集（uncovered）───────────────────────────────
+    · src/app/services/cli-transport/adapters/dsh.ts
+        成因=declared_path  证据=。名单按「无本地安装」优化，但 runtime dsh.ts:141 已认本机 PATH 有 dsh 并留快
+    · scripts/dsh-endpoint-smoke.ts
+        成因=import_closure  证据=引用 src/app/services/cli-transport/adapters/dsh
+    · scripts/repo-split/manifest.json
+        成因=import_closure  证据=引用 src/app/services/cli-transport/adapters/dsh
+
+  ── ② 红线冲突（forbidden_conflicts）──────────────────────
+    · src/app/services/cli-transport/adapters/dsh.ts  ⇒ 合同自相矛盾；**永不放宽**，不进建议清单
+
+  ── ③ 补合同建议（suggested_allowed_paths）──────────────────
+    · scripts/dsh-endpoint-smoke.ts
+    · scripts/repo-split/manifest.json
+
+  ── ④ 警告文案原文（回执 contract_acceptance_consistency.warning）──
+    合同↔验收一致性预检（警告放行，不拦派单）：以下文件由验收命令 / 交付要求蕴含「必须动」，但合同的 allowedPaths 没覆盖 —— worker 无权写 ⇒ 交付时会被写范围门禁判越界（实证：task_1797684978433_28 真机证据目录越界、mission_1797713884137_13 R1 合同漏列 adapters/dsh.ts、mission_1797693619888_90 零残留验收强制改 4 个合同外文件）。
+      · src/app/services/cli-transport/adapters/dsh.ts（成因：declared_path；证据：。名单按「无本地安装」优化，但 runtime dsh.ts:141 已认本机 PATH 有 dsh 并留快）
+      · scripts/dsh-endpoint-smoke.ts（成因：import_closure；证据：引用 src/app/services/cli-transport/adapters/dsh）
+      · scripts/repo-split/manifest.json（成因：import_closure；证据：引用 src/app/services/cli-transport/adapters/dsh）
+    以下强制触点同时落在 forbiddenPaths 内 —— 合同自相矛盾（要求动却禁改）：src/app/services/cli-transport/adapters/dsh.ts。本预检**不放宽** forbidden（越界红线不动），请派单方裁决：要么把该路径从 forbiddenPaths 移除并补进 allowedPaths，要么改需求/验收口径让该文件不必动。
+    补合同建议：把 scripts/dsh-endpoint-smoke.ts、scripts/repo-split/manifest.json 补进 allowedPaths（或它们的目录前缀）后重派；本预检不自动改合同。
+
+  ── ⑤ SPEC 点名路径的覆盖裁决 ─────────────────────────────
+    · src/app/services/cli-transport/adapters/dsh.ts
+        落在 forbiddenPaths「src/app/services/cli-transport/adapters/dsh.ts」内 ⇒ 合同自相矛盾（红线不放宽）
+
+  ── ⑥ 与 G2 真实越界清单的逐条比对 ────────────────────────
+    真实越界 1 条 —— 预检命中 1 / 漏报 0
+      ✓ 命中：src/app/services/cli-transport/adapters/dsh.ts
+    多报（预检更保守，实际未越界）：2 条
+      · scripts/dsh-endpoint-smoke.ts
+      · scripts/repo-split/manifest.json
+
+══════════════════════════════════════════════════════════════════════════════
+实证②续 R2 dsh 探测双通道（合同补列 adapters/dsh.ts ⇒ 零差集零告警）
+  task=task_1797713924615_4  mission=mission_1797713884137_13
+  仓视图 rev=5b7354b6（与 R1 同一 baseCommit（对照：只改合同面，不改仓状态））
+  历史结局：status=passed  failureCode=null
+══════════════════════════════════════════════════════════════════════════════
+  仓视图规模：7597 个被跟踪文件
+
+  ── ① 预检差集（uncovered）───────────────────────────────
+    （空 ⇒ 零新键零告警）
+
+  ── ② 红线冲突（forbidden_conflicts）──────────────────────
+    （空）
+
+  ── ③ 补合同建议（suggested_allowed_paths）──────────────────
+    （空）
+
+  ── ④ 警告文案原文（回执 contract_acceptance_consistency.warning）──
+    （零差集 ⇒ 不产告警，回执**连键都不带**）
+
+  ── ⑤ SPEC 点名路径的覆盖裁决 ─────────────────────────────
+    · src/app/services/cli-transport/adapters/dsh.ts
+        已被 allowedPaths「src/app/services/cli-transport/adapters/dsh.ts」覆盖 ⇒ 已在合同内，**不需要**补（不报、不建议）
+
+  ── ⑥ 与 G2 真实越界清单的逐条比对 ────────────────────────
+    真实越界 0 条 —— 预检命中 0 / 漏报 0
+    多报：0 条
+
+══════════════════════════════════════════════════════════════════════════════
+实证③ LRA 遗留链下线（零残留验收逼出 4 个合同外文件）
+  task=task_1797723473637_3  mission=mission_1797693619888_90
+  仓视图 rev=c29e7313（该任务的 baseCommit（派单时的仓状态））
+  历史结局：status=failed  failureCode=write_scope_violation
+══════════════════════════════════════════════════════════════════════════════
+  仓视图规模：7603 个被跟踪文件
+
+  ── ① 预检差集（uncovered）───────────────────────────────
+    · scripts/dead-code-scan.ts
+        成因=grep_residue  证据=bash -c '! git grep -nE "stratix-lra-bridge|LRAClient|LRAService" -- src'
+    · scripts/repo-split/manifest.json
+        成因=grep_residue  证据=bash -c '! git grep -nE "stratix-lra-bridge|LRAClient|LRAService" -- src'
+    · src/stratix-gateway/api/routes/lra.ts
+        成因=grep_residue  证据=bash -c '! git grep -nE "stratix-lra-bridge|LRAClient|LRAService" -- src'
+    · tests/stratix-gateway/AgentOrchestrationService.test.ts
+        成因=grep_residue  证据=bash -c '! git grep -nE "stratix-lra-bridge|LRAClient|LRAService" -- src'
+    · tsconfig.electron.json
+        成因=grep_residue  证据=bash -c '! git grep -nE "stratix-lra-bridge|LRAClient|LRAService" -- src'
+    · scripts/repo-split/gen-manifest.mjs
+        成因=import_closure  证据=引用 scripts/repo-split/manifest
+    · scripts/repo-split/pack-server.mjs
+        成因=import_closure  证据=引用 scripts/repo-split/manifest
+    · scripts/repo-split/verify-move-manifest.mjs
+        成因=import_closure  证据=引用 scripts/repo-split/manifest
+    · docs/project-management/phase3/PHASE3_LRA_REFACTORING_COMPLETE.md
+        成因=route_mount  证据=挂载点 /api/lra（路由 src/stratix-gateway/api/routes/lra.ts）
+    · docs/review/stratix-gateway-review.md
+        成因=route_mount  证据=挂载点 /api/lra（路由 src/stratix-gateway/api/routes/lra.ts）
+    · docs/review/stratix-lra-bridge-review.md
+        成因=route_mount  证据=挂载点 /api/lra（路由 src/stratix-gateway/api/routes/lra.ts）
+    · reports/design/repo-split/PLAN.md
+        成因=route_mount  证据=挂载点 /api/lra（路由 src/stratix-gateway/api/routes/lra.ts）
+    · reports/design/split-m2/ci-gates.md
+        成因=route_mount  证据=挂载点 /api/lra（路由 src/stratix-gateway/api/routes/lra.ts）
+    · tests/contract/rest-face.test.ts
+        成因=route_mount  证据=挂载点 /api/lra（路由 src/stratix-gateway/api/routes/lra.ts）
+
+  ── ② 红线冲突（forbidden_conflicts）──────────────────────
+    （空）
+
+  ── ③ 补合同建议（suggested_allowed_paths）──────────────────
+    · scripts/dead-code-scan.ts
+    · scripts/repo-split/manifest.json
+    · src/stratix-gateway/api/routes/lra.ts
+    · tests/stratix-gateway/AgentOrchestrationService.test.ts
+    · tsconfig.electron.json
+    · scripts/repo-split/gen-manifest.mjs
+    · scripts/repo-split/pack-server.mjs
+    · scripts/repo-split/verify-move-manifest.mjs
+    · docs/project-management/phase3/PHASE3_LRA_REFACTORING_COMPLETE.md
+    · docs/review/stratix-gateway-review.md
+    · docs/review/stratix-lra-bridge-review.md
+    · reports/design/repo-split/PLAN.md
+    · reports/design/split-m2/ci-gates.md
+    · tests/contract/rest-face.test.ts
+
+  ── ④ 警告文案原文（回执 contract_acceptance_consistency.warning）──
+    合同↔验收一致性预检（警告放行，不拦派单）：以下文件由验收命令 / 交付要求蕴含「必须动」，但合同的 allowedPaths 没覆盖 —— worker 无权写 ⇒ 交付时会被写范围门禁判越界（实证：task_1797684978433_28 真机证据目录越界、mission_1797713884137_13 R1 合同漏列 adapters/dsh.ts、mission_1797693619888_90 零残留验收强制改 4 个合同外文件）。
+      · scripts/dead-code-scan.ts（成因：grep_residue；证据：bash -c '! git grep -nE "stratix-lra-bridge|LRAClient|LRAService" -- src'）
+      · scripts/repo-split/manifest.json（成因：grep_residue；证据：bash -c '! git grep -nE "stratix-lra-bridge|LRAClient|LRAService" -- src'）
+      · src/stratix-gateway/api/routes/lra.ts（成因：grep_residue；证据：bash -c '! git grep -nE "stratix-lra-bridge|LRAClient|LRAService" -- src'）
+      · tests/stratix-gateway/AgentOrchestrationService.test.ts（成因：grep_residue；证据：bash -c '! git grep -nE "stratix-lra-bridge|LRAClient|LRAService" -- src'）
+      · tsconfig.electron.json（成因：grep_residue；证据：bash -c '! git grep -nE "stratix-lra-bridge|LRAClient|LRAService" -- src'）
+      · scripts/repo-split/gen-manifest.mjs（成因：import_closure；证据：引用 scripts/repo-split/manifest）
+      · scripts/repo-split/pack-server.mjs（成因：import_closure；证据：引用 scripts/repo-split/manifest）
+      · scripts/repo-split/verify-move-manifest.mjs（成因：import_closure；证据：引用 scripts/repo-split/manifest）
+      · docs/project-management/phase3/PHASE3_LRA_REFACTORING_COMPLETE.md（成因：route_mount；证据：挂载点 /api/lra（路由 src/stratix-gateway/api/routes/lra.ts））
+      · docs/review/stratix-gateway-review.md（成因：route_mount；证据：挂载点 /api/lra（路由 src/stratix-gateway/api/routes/lra.ts））
+      · docs/review/stratix-lra-bridge-review.md（成因：route_mount；证据：挂载点 /api/lra（路由 src/stratix-gateway/api/routes/lra.ts））
+      · reports/design/repo-split/PLAN.md（成因：route_mount；证据：挂载点 /api/lra（路由 src/stratix-gateway/api/routes/lra.ts））
+      · reports/design/split-m2/ci-gates.md（成因：route_mount；证据：挂载点 /api/lra（路由 src/stratix-gateway/api/routes/lra.ts））
+      · tests/contract/rest-face.test.ts（成因：route_mount；证据：挂载点 /api/lra（路由 src/stratix-gateway/api/routes/lra.ts））
+    补合同建议：把 scripts/dead-code-scan.ts、scripts/repo-split/manifest.json、src/stratix-gateway/api/routes/lra.ts、tests/stratix-gateway/AgentOrchestrationService.test.ts、tsconfig.electron.json、scripts/repo-split/gen-manifest.mjs、scripts/repo-split/pack-server.mjs、scripts/repo-split/verify-move-manifest.mjs、docs/project-management/phase3/PHASE3_LRA_REFACTORING_COMPLETE.md、docs/review/stratix-gateway-review.md、docs/review/stratix-lra-bridge-review.md、reports/design/repo-split/PLAN.md、reports/design/split-m2/ci-gates.md、tests/contract/rest-face.test.ts 补进 allowedPaths（或它们的目录前缀）后重派；本预检不自动改合同。
+
+  ── ⑤ SPEC 点名路径的覆盖裁决 ─────────────────────────────
+    · src/stratix-gateway/api/routes/lra.ts
+        未被覆盖，已被预检点名（建议清单命中）
+    · tests/contract/rest-face.test.ts
+        未被覆盖，已被预检点名（建议清单命中）
+    · tests/stratix-gateway/AgentOrchestrationService.test.ts
+        未被覆盖，已被预检点名（建议清单命中）
+    · scripts/dead-code-scan.ts
+        未被覆盖，已被预检点名（建议清单命中）
+
+  ── ⑥ 与 G2 真实越界清单的逐条比对 ────────────────────────
+    真实越界 4 条 —— 预检命中 4 / 漏报 0
+      ✓ 命中：scripts/dead-code-scan.ts
+      ✓ 命中：src/stratix-gateway/api/routes/lra.ts
+      ✓ 命中：tests/contract/rest-face.test.ts
+      ✓ 命中：tests/stratix-gateway/AgentOrchestrationService.test.ts
+    多报（预检更保守，实际未越界）：10 条
+      · scripts/repo-split/manifest.json
+      · tsconfig.electron.json
+      · scripts/repo-split/gen-manifest.mjs
+      · scripts/repo-split/pack-server.mjs
+      · scripts/repo-split/verify-move-manifest.mjs
+      · docs/project-management/phase3/PHASE3_LRA_REFACTORING_COMPLETE.md
+      · docs/review/stratix-gateway-review.md
+      · docs/review/stratix-lra-bridge-review.md
+      · reports/design/repo-split/PLAN.md
+      · reports/design/split-m2/ci-gates.md
+
+══════════════════════════════════════════════════════════════════════════════
+差集为空 ⇒ 零新键零告警（对照用例）
+══════════════════════════════════════════════════════════════════════════════
+  uncovered=0  suggested=0  forbidden=0
+  ⇒ 零差集：回执不带 contract_acceptance_consistency 键（形状与旧版逐字不变）

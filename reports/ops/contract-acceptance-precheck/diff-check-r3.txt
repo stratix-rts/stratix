@@ -1,0 +1,25 @@
+HEARTBEAT diff-check start
+COMMAND: git diff --check master..HEAD
+DIFF_CHECK_EXIT=0
+--- git log master..HEAD ---
+0384d48d feat(dispatch): 修 contract-acceptance-precheck 实录的 EOF 空行（git diff --check 归零）
+8762c70e feat(dispatch): 派单前合同↔验收一致性预检（cherry-pick 386f2288 收口 + 三实证例演示）
+--- git diff --stat master..HEAD ---
+ docs/MCP-SPEC.md                                   |   3 +
+ reports/ops/contract-acceptance-precheck.md        | 408 ++++++++++++
+ .../contract-acceptance-precheck/contracts.json    | 237 +++++++
+ .../contract-acceptance-precheck/demo-output.txt   | 231 +++++++
+ .../contract-acceptance-precheck/demo-precheck.ts  | 210 +++++++
+ .../contract-acceptance-precheck/jest-targeted.txt |  16 +
+ .../tsc-build-backend.txt                          |   4 +
+ reports/weak-model/task_1797736881270_8.md         | 187 ++++++
+ .../task-contract-acceptance-consistency.test.ts   | 195 ++++++
+ .../task-contract-consistency-acceptance.test.ts   | 353 +++++++++++
+ .../mcp/tools/contract-consistency.ts              | 686 +++++++++++++++++++++
+ src/stratix-gateway/mcp/tools/task.ts              | 193 +++++-
+ 12 files changed, 2722 insertions(+), 1 deletion(-)
+--- git status --short ---
+?? reports/ops/contract-acceptance-precheck/diff-check-r3.txt
+?? reports/ops/contract-acceptance-precheck/jest-targeted-r3.txt
+?? reports/ops/contract-acceptance-precheck/tsc-build-backend-r3.txt
+HEARTBEAT diff-check done
