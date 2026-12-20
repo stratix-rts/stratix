@@ -11,7 +11,9 @@
  */
 export const DEFAULT_WIRING_SCOPE_PATHS: readonly string[] = [
   'src/app/main/main-entry.ts',            // 渲染进程组合根
-  'src/electron/main.ts',                 // Electron 组合根
+  // （原 'src/electron/main.ts' · Electron 组合根 已删）2026-12-21 拆仓后 src/electron/
+  //   整目录随 Electron 壳物理出树（归 stratix-world 仓，根 .gitignore 整目录忽略），
+  //   缺省可写它只会让派单预检报 entry_ignored 幽灵冲突 —— 主仓派单不再缺省可写。
   'src/stratix-gateway/index.ts',         // 网关组合根
   'src/stratix-gateway/service/boot.ts',  // 服务启动接线
   'src/stratix-gateway/service/task-execution.ts', // 任务执行接线
