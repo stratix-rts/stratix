@@ -52,6 +52,7 @@ import type { ReviewService } from '../../app/services/review-service';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '@stratix/contracts';
+import type { ExecutionSiteState } from '@stratix/task-engine';
 import type { SteerDeliveryOutcome,
   PullClaimOutcome,
   PullClaimRequest,
@@ -73,7 +74,7 @@ import type { MissionManager } from '../../core/mission';
 import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
 import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot';
 import type { SessionReadPort } from '../../core/session/types';
-import type { CharacterView, HudCommand, ProjectInstanceId, WorldState } from '../../core/types';
+import type { CharacterView, HudCommand, ProjectInstanceId, TaskStatus, WorldState } from '../../core/types';
 import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/delivery-merge-node';
 import type { ReconcileDeathReceipt } from '../../stratix-gateway/service/reconcile-death-channel';
 import type { ReconcileReportSnapshot } from './reconcile-report';
@@ -713,6 +714,34 @@ export interface EvalOptimizeDecisionPort {
 }
 
 /**
+ * 孤儿任务受控收尾的结构化结果（@since task_1797792082052_2 · mission_103 SPEC P1）。
+ *
+ * why 不用 `CharacterTask | null`：收尾要能区分**为什么没收成**
+ *   （任务不存在 / 已经是终态 / 本进程没这条写面），null 装不下这几种失败面 ——
+ *   与 `TaskStopOutcome` 同一设计口径。
+ */
+export type TaskOrphanSettleOutcome =
+  | {
+      readonly ok: true;
+      readonly taskId: string;
+      /** 收尾后的相位（恒为 `failed` —— 既有终态，不新增相位）。 */
+      readonly status: TaskStatus;
+      /** 收尾前的相位（恒为 `running` —— 收尾只对在跑的任务生效）。 */
+      readonly previousStatus: TaskStatus;
+      /** 失败原因（落 failed.output；首句带契约前缀 ⇒ 失败码可反查）。 */
+      readonly reason: string;
+    }
+  | {
+      readonly ok: false;
+      /** not-found：任务不在状态里；not-running：已经不在跑（终态 / 排队）；no-write-port：本进程没这条收尾通道。 */
+      readonly code: 'not-found' | 'not-running' | 'no-write-port';
+      /** 被拒时的当前相位（not-found 时为 null）。 */
+      readonly status: TaskStatus | null;
+      /** 面向人的一句话（工具据此如实回，不编造）。 */
+      readonly message: string;
+    };
+
+/**
  * 数据面端口（MCP 侧对 core 总线与状态的**唯一**依赖面）。
  *
  * why 是端口而不是直接 import core/store：工具语义与「状态从哪来、命令往哪投」解耦，
@@ -875,6 +904,37 @@ export interface McpHost {
    * 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 工具如实报 internal_error，绝不假装停掉了。
    */
   readonly stopTask?: (taskId: string, reason: string) => Promise<TaskStopOutcome>;
+  /**
+   * **执行体在场的只读探针**（@since task_1797792082052_2 · mission_103 SPEC P1）——
+   * 「这条任务此刻还有没有在跑的 worker 进程」。
+   *
+   * why 是**端口**（同 `stopTask` 的纪律，但**只读**）：worker 进程死亡后任务永 running，
+   *   而 `stopTask` 只停「本进程有执行现场」的任务 ⇒ 孤儿任务两个入口都堵死
+   *   （真机事故 2026-12-21 02:2x，task_1797783332028_44）。要给孤儿任务一个受控出口，
+   *   得先有一个**只读**的「现场在不在」事实面 —— `stopTask` 的 `no-active-run` 结局
+   *   也是这个事实，但它是**终态动作**（真停一次就 abort 了一轮），当探针反复用会把
+   *   还在跑的活儿先停掉 ⇒ 探针必须是纯读。
+   *
+   * 契约：纯读（不改状态 / 不发事件 / 不杀进程）；`unknown` 绝不等于「死了」
+   *   （判不了就不判 —— 宁可漏收，不可误杀正在跑的活儿）。
+   * 权威实现 = app 层 task-service 的 `taskExecutionSite`（唯一一份语义）。
+   * 缺省 = 宿主没有这个探针（stdio 等）⇒ 工具层按「判不了」处理（孤儿收尾不生效，
+   * 行为与现状逐字不变）。
+   */
+  readonly taskExecutionSite?: (taskId: string) => Promise<ExecutionSiteState>;
+  /**
+   * **孤儿任务的受控收尾**（@since task_1797792082052_2 · mission_103 SPEC P1）——
+   * 把「执行体已死、仍写着 running」的任务落 failed（既有终态，不新增相位）。
+   *
+   * why 是**端口**而不是 HudCommand：落 failed 要经 core 的任务写面（相位裁决只有那一份），
+   *   而 core 的命令对等账本里**没有** `task.fail`（失败只能由执行环程序化上报）——
+   *   与代位拒收（task_1797772843838_10）的窄口端口同一纪律：不改总线契约，
+   *   不让 MCP 层绕过 core 的写面。
+   *
+   * 契约：幂等（已终态 ⇒ 不改写历史，回 `ok:false` + 既有相位）；成功 ⇒ 回落后的相位。
+   * 缺省 = 宿主没有这条写面 ⇒ 工具层如实报「本进程没有这条收尾通道」，不假装收掉了。
+   */
+  readonly settleOrphanTask?: (taskId: string, reason: string) => Promise<TaskOrphanSettleOutcome>;
   /**
    * **跨重启对账判死回执的只读读口**（@since task_1797404420493_35）——
    *   `stratix_task_status` 的 `reconcile_death` 字段数据面。

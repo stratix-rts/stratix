@@ -19,6 +19,7 @@ import type { PoolUsageTaskFact } from '../../app/services/dispatch-instance-sta
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
 // M1-a：契约类型改从 @stratix/contracts 读。
 import type { EvalOptimizeLoopReader } from '@stratix/contracts';
+import type { ExecutionSiteState } from '@stratix/task-engine';
 import type { GapLedger } from '../../app/services/gap-ledger';
 import type { CapabilityStore } from '../../app/services/persistence/capability-store';
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
@@ -81,7 +82,7 @@ import type {
   TaskPathAuthorizationOutcome,
 } from '../service/task-path-authorization';
 
-import type { DeliveryCommitGateProbe , EvalOptimizeDecisionPort , GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, MissionAggregateSettler, MissionLineageReevaluator, ProgramMcpPort, TaskReferenceFileProbe, WipTouchedFilesProbe } from './types';
+import type { DeliveryCommitGateProbe , EvalOptimizeDecisionPort , GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, MissionAggregateSettler, MissionLineageReevaluator, ProgramMcpPort, TaskReferenceFileProbe, TaskOrphanSettleOutcome, WipTouchedFilesProbe } from './types';
 
 
 
@@ -200,6 +201,24 @@ export interface CoreMcpHostOptions {
    *   绝不"改个状态就算停掉了"（那会留下一条死任务 + 还在跑的进程）。
    */
   readonly stopTask?: (taskId: string, reason: string) => Promise<TaskStopOutcome>;
+  /**
+   * **执行体在场只读探针**（@since task_1797792082052_2 · mission_103 SPEC P1）。
+   *
+   * 生产实现 = app 层 task-service 的 `taskExecutionSite`（权威语义只有那一份：它握着
+   *   `activeRuns` 与认领租约）。缺省 = 本进程没有这个探针 ⇒ 工具层按「判不了」处理
+   *   （孤儿收尾不生效，行为与现状逐字不变）。
+   */
+  readonly taskExecutionSite?: (taskId: string) => Promise<ExecutionSiteState>;
+  /**
+   * **孤儿任务受控收尾**（@since task_1797792082052_2 · mission_103 SPEC P1）——
+   * 把「执行体已死、仍写着 running」的任务落 failed。
+   *
+   * why 默认就在本文件装（不接外部注入）：收尾要走 core 的**任务写面**（相位裁决只有那一份），
+   *   而本文件已经用同一份 store 构造了 `taskWriter`（core 的 task manager，代位拒收走的就是它）
+   *   ⇒ 收尾与代位拒收共用**同一个**写面，语义天然一致。
+   * 缺省 = 没有任务写面（纯读宿主）⇒ 工具如实报「本进程没有这条收尾通道」。
+   */
+  readonly settleOrphanTask?: (taskId: string, reason: string) => Promise<TaskOrphanSettleOutcome>;
   /**
    * **运行中追加一条指令**口（mission_1797008960193_18 S3 / mission_1797015750171_1 R2）——
    * 外部 driver 唯一的 steer 入口。
@@ -597,6 +616,44 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
   //   why 不是 HudCommand：task.fail 不在命令对等账本（失败只能由执行环程序化上报），
   //   与 missionWriter 同一条窄口端口纪律 —— 不改总线契约，不让 MCP 层绕过 core 的写面。
   const taskWriter = createTaskManager({ store });
+  // 孤儿任务受控收尾（@since task_1797792082052_2 · mission_103 SPEC P1）：把「执行体已死、
+  // 仍写着 running」的任务落 failed（既有终态，不新增相位）。
+  // why 与代位拒收共用 `taskWriter`（core 的 task manager）：失败只能由执行环程序化上报，
+  //   `task.fail` 不在命令对等账本 ⇒ 窄口端口纪律（同上）；相位裁决只有 core 那一份。
+  // why 幂等：core 的状态机「终态一律拒」⇒ 已终态的任务不会被改写（回 not-running）。
+  // why 落库不由本函数负责：`task.failed` 事件回环到 app 层 task-service ⇒ 既有落库 /
+  //   认领簿记清理 / 工作区收尾 / 队列续跑全走老路（与代位拒收同一套）。
+  const settleOrphanTask = options.settleOrphanTask
+    ?? (async (taskId: string, reason: string): Promise<TaskOrphanSettleOutcome> => {
+      const before = (store.getState().tasks ?? []).find((task) => task.id === taskId);
+      if (!before) {
+        return { ok: false, code: 'not-found', status: null, message: `任务「${taskId}」不存在` };
+      }
+      if (before.status !== 'running') {
+        return {
+          ok: false,
+          code: 'not-running',
+          status: before.status,
+          message: `任务「${taskId}」当前是 ${before.status} 相位，没有可收尾的执行`,
+        };
+      }
+      const failed = taskWriter.failTask(taskId, reason);
+      if (!failed) {
+        return {
+          ok: false,
+          code: 'not-running',
+          status: before.status,
+          message: `任务「${taskId}」没能落 failed（相位未走动）`,
+        };
+      }
+      return {
+        ok: true,
+        taskId,
+        status: failed.status,
+        previousStatus: before.status,
+        reason,
+      };
+    });
 
   const host: McpHost & MissionTokenHistoryPort = {
     getWorldState: () => store.getState(),
@@ -657,6 +714,11 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(options.missionAggregateSettler ? { missionAggregateSettler: options.missionAggregateSettler } : {}),
     // 受控停止端口（@since task_252）：缺省不挂这个键 —— 工具据此如实报"本进程没有执行环"。
     ...(options.stopTask ? { stopTask: options.stopTask } : {}),
+    // 执行体在场只读探针（@since task_1797792082052_2）：缺省不挂这个键 —— 没有执行环的宿主
+    //   按「判不了」处理（孤儿收尾不生效，行为与现状逐字不变）。
+    ...(options.taskExecutionSite ? { taskExecutionSite: options.taskExecutionSite } : {}),
+    // 孤儿任务受控收尾（@since task_1797792082052_2）：缺省装（core 的任务写面在本文件里就有）。
+    settleOrphanTask,
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   缺省不挂这个键 —— 工具据此如实报"本进程没有任务执行环"（internal_error），
     //   绝不假装追加成功。

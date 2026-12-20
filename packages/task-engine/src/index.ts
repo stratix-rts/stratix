@@ -1,6 +1,8 @@
 export * from './types';
 export * from './task-machine';
 export * from './mission-machine';
+// @since task_1797792082052_2：执行体在场判据与孤儿任务收尾语义（mission_103 SPEC · P1）。
+export * from './orphan-execution';
 // @since mission_1797729295653_32：运营死因改道的判据与留痕文案（编组相位语义）。
 export * from './mission-deferral';
 export * from './decomposition';

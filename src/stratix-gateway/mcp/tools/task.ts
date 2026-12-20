@@ -226,6 +226,10 @@ import { beginInFlightPlacement, endInFlightPlacement } from './mission';
 //   stratix_mission_status 读回的那份**同一份**（世界态 ⊕ 账本覆盖）—— 两处口径不一致
 //   就会出现「status 说改好了、预检还按旧正文拒」的漂移。
 import { mergeMissionBrief, readMissionMetadataLedger } from './mission-metadata-store';
+// 孤儿任务（执行体已死、仍写着 running）的受控收尾接线（@since task_1797792082052_2 ·
+//   mission_103 SPEC P1）：`stratix_task_cancel` 与 `stratix_mission_cancel` 共用同一份
+//   事实收集与收尾动作（判据在 @stratix/task-engine 的 orphan-execution.ts，本模块只喂事实）。
+import { isOrphanSettledTask, settleOrphanTaskIfEligible } from './orphan-settle';
 import { SCOPE_TOKEN_ARG_PROPERTY } from './pull';
 // 按池均衡派单（@since task_1797497594922_5 · mission_1797470205184_134）：点名单位的在办深度
 //   到了上限就挪到别的空闲单位 —— 判据只有一份，在 tools/unit-balance.ts。
@@ -3762,6 +3766,27 @@ export const taskCancelTool: ToolSpec = {
     //    **例外**：这条任务刚被停过 ⇒ 那不是"又停一次"，而是同一次停止的第二次观测
     //    （幂等）—— 判据在权威实现手里（stopTask 记得受理记录）⇒ 问它，不在这里另判。
     if (before.status !== 'running' && before.status !== 'awaiting_approval') {
+      // ④b 孤儿收尾过的任务（@since task_1797792082052_2 · mission_103 SPEC P1）：
+      //     「worker 执行体没了 ⇒ 落 failed」这条收尾路径已经走过一遍 ⇒ 重复取消是
+      //     同一次收尾的第二次观测（幂等），**不是**「又停一次」。
+      //     判据看失败码（execution_body_lost）不看文案 —— 文案变体不影响判定。
+      if (isOrphanSettledTask(before)) {
+        return toToolResult({
+          ok: true,
+          data: {
+            task_id: taskId,
+            status: before.status,
+            previous_status: 'running',
+            stopped: true,
+            /** true = 这条任务此前已按孤儿收过尾（重复取消是幂等观测，不二次收尾）。 */
+            idempotent: true,
+            orphan_settled: true,
+            reason: before.output ?? '',
+            output: before.output ?? '',
+            poll: { tool: 'stratix_task_status', args: { task_id: taskId } },
+          },
+        });
+      }
       if (!host.stopTask) {
         throw new McpToolError(
           'task_not_cancellable',
@@ -3803,6 +3828,31 @@ export const taskCancelTool: ToolSpec = {
         throw new McpToolError('task_not_found', outcome.message, {
           hint: '用 stratix_world_snapshot 确认任务 id',
         });
+      }
+      // ⑤b 无现场收尾（@since task_1797792082052_2 · mission_103 SPEC P1）：
+      //     「本进程没有执行现场」有两种：执行在别处（活的，别碰）或执行体没了（孤儿）。
+      //     事实判据在 @stratix/task-engine（classifyExecutionSite）；本工具层只喂事实、收一次尾。
+      //     判不了的（unknown）⇒ 维持既有拒绝措辞（宁可不收，不可误杀正在跑的活儿）。
+      if (outcome.code === 'no-active-run') {
+        const settled = await settleOrphanTaskIfEligible(host, before, {
+          detail: 'worker 执行体没了（进程死亡 / 执行现场消失）—— 取消按孤儿收尾',
+        });
+        if (settled.settled) {
+          return toToolResult({
+            ok: true,
+            data: {
+              task_id: taskId,
+              status: settled.status ?? 'failed',
+              previous_status: 'running',
+              stopped: true,
+              /** true = 这条任务是按「执行体没了」收的尾（不是本进程停掉的活儿）。 */
+              orphan_settled: true,
+              idempotent: false,
+              reason: settled.reason ?? '',
+              poll: { tool: 'stratix_task_status', args: { task_id: taskId } },
+            },
+          });
+        }
       }
       throw new McpToolError('task_not_cancellable', outcome.message, {
         retryable: false,

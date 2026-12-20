@@ -186,6 +186,7 @@ import { worldStore, type CoreStore } from '../../core/store';
 import {
   DEFAULT_TASK_DRIVER,
   createRunPolicyRegistry,
+  createTaskManager,
   deriveRunToolPolicy,
   type RunPolicyRegistry,
   type TaskFanoutLimitsProvider,
@@ -201,6 +202,10 @@ import {
 import { ATLAS_COPILOT_MCP_TOOL_NAMES } from '../mcp/copilot';
 
 import { startAgentDetection, type ServiceAgentDetection } from './agent-detection';
+import {
+  createOrphanTaskReconcileNode,
+  type OrphanTaskReconcileNode,
+} from './orphan-task-reconcile';
 import {
   createLostContactProbe,
   createProbeActivityFeed,
@@ -1551,6 +1556,33 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       })
     : null;
   workspaceReclaimer?.start();
+
+  // ===== ②-b-2-b 孤儿任务周期对账（@since task_1797792082052_2 · mission_103 SPEC P1）=====
+  // 事故形状（2026-12-21 02:2x，task_1797783332028_44）：外部 worker 进程死亡 ⇒ 它的任务
+  //   永远停在 running（租约到期只标过期、**不改相位** —— 既有口径一个字不动）⇒ 占死车道、
+  //   编组任务撤不掉（cancel 与 mission_cancel 两条入口互相堵死）。
+  // 本巡检是那条「**自动**收尾」的腿：执行体确实没了（引擎判据）⇒ 落 failed（既有终态）。
+  // 宽限期一个租约周期（宁可不收，不可误杀还在跑的外 worker）；判不了的（探针缺席 / 读不到）
+  //   一条也不收（不猜成「没了」）。
+  // 写面：core 的任务 manager（`task.fail` 不在命令对等账本 ⇒ 窄口纪律，与代位拒收同一套；
+  //   `createTaskManager` 是纯构造 —— 双实例安全，写口仍是 store 的单写口）。
+  const orphanTaskWriter = createTaskManager({ store });
+  const orphanTaskReconciler: OrphanTaskReconcileNode = createOrphanTaskReconcileNode({
+    getWorldState: () => store.getState(),
+    // 执行体在不在 ⇒ 问**执行环**（app 层 task-service 握着 activeRuns / 认领租约）。
+    //   没有执行环（stdio 等）⇒ 判不了（null）⇒ 本巡检一条也不收。
+    executionSiteOf: (taskId) => service.taskService?.taskExecutionSite?.(taskId) ?? null,
+    settle: (taskId, reason) => orphanTaskWriter.failTask(taskId, reason) !== null,
+    logger,
+  });
+  // 起巡检的时机：**等开机孤儿对账收完再起** —— 两条面各判各的（开机对账管「进程换过一代」
+  //   的 running 行，本巡检管「这一代还活着但 worker 没了」的行）；同一拍里两面对同一条
+  //   行各判各的会打架（现场保存只该有一条路做）。
+  if (orphanReconcile) {
+    void orphanReconcile.then(() => orphanTaskReconciler.start());
+  } else {
+    orphanTaskReconciler.start();
+  }
 
   // ===== ②-b-3 运行中子 agent 失联探测（probe-dispatch，@since task_1797645439789_15）=====
   // why 放在回收器之后同一取向：housekeeping 观测环 —— 起不来不挡 boot（缺省根本不起）。

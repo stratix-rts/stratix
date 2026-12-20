@@ -183,6 +183,10 @@ import {
   type MissionBriefPatch,
   type MissionMetadataEntry,
 } from './mission-metadata-store';
+// 孤儿挂载任务的级联收尾（@since task_1797792082052_2 · mission_103 SPEC P1）：
+//   worker 进程死亡 ⇒ 挂载任务永远 running ⇒ 编组任务撤不掉（死锁）。
+//   判据在 @stratix/task-engine（planMissionCancelCascade）；本模块只喂事实与收尾动作。
+import { settleOrphanMountedTasks } from './orphan-settle';
 // units 入参解析（mission_1797351184284_76）：角色 id → 战场单位 id 的确定性映射 + 明确拒绝。
 import { resolveUnitsArgument } from './unit-roster';
 
@@ -2784,7 +2788,7 @@ export const missionCancelTool: ToolSpec = {
     'internal_error',
   ],
   readOnly: false,
-  handler: (args, host) => {
+  handler: async (args, host) => {
     const missionId = requireString(args, 'mission_id');
     // 取消原因：审计可见的一行事实（回执带出）。core 的 mission.cancel / mission.remove 不带原因字段
     //   （core 契约不动），要留痕得另记一行 checkpoint —— 这里只保证"回执里看得见为什么撤"。
@@ -2829,7 +2833,26 @@ export const missionCancelTool: ToolSpec = {
     // 需求门放弃出口**优先**于它：门卡住时不能因为「还有活儿在跑」就把出口堵死 —— 那是 R1 的现状，
     //   本单一个字不动（回归保护）；下面的挂载检查只管「没挂门 / 门已过」这一路。
     const releasable = before.phase === 'running' || before.phase === 'awaiting_review';
-    const mounted = mountedTaskState(world, missionId);
+    let mounted = mountedTaskState(world, missionId);
+
+    // ── 孤儿级联收尾（@since task_1797792082052_2 · mission_103 SPEC P1）─────────────
+    // 名下挂载任务的执行体死了（worker 进程死亡）⇒ 那条挂载任务永远 running ⇒
+    // 「撤任务不等于撤活儿」那道守门永远堵着 ⇒ 编组任务也撤不掉 ⇒ 两条入口互相堵死。
+    // 这里先把**判死了**的挂载任务收掉（落 failed，既有终态），再走既有的撤编组任务口径。
+    // 不放宽守门：判不了的（执行体在不在读不出来）照旧挡着 —— 宁可如实说「还差哪几条」，
+    //   不可把还活着的活儿连坐掉。
+    const cascadeSettledTaskIds: string[] = [];
+    if (releasable && mounted.active.length > 0) {
+      const mountedTasks = (host.getWorldState().tasks ?? []).filter(
+        (task) => (task.missionId ?? null) === missionId,
+      );
+      const cascade = await settleOrphanMountedTasks(host, missionId, mountedTasks);
+      cascadeSettledTaskIds.push(...cascade.settledTaskIds);
+      if (cascade.settledTaskIds.length > 0) {
+        // 收完重读一次挂载态（收尾是同步落状态的 ⇒ 这一读就是收尾后的真态）。
+        mounted = mountedTaskState(host.getWorldState(), missionId);
+      }
+    }
     const abandoning = gateBlocked || (releasable && mounted.active.length === 0);
 
     // 挂载任务没收尾 ⇒ 维持现行拒绝（撤任务不等于撤活儿），并且**一条命令都不发**。
@@ -2839,7 +2862,10 @@ export const missionCancelTool: ToolSpec = {
     if (releasable && !abandoning) {
       throw new McpToolError(
         'illegal_transition',
-        `编组任务「${before.title}」当前是 ${before.phase} 相位，名下还有 ${mounted.active.length} 条挂载任务没收尾（${describeActiveMountedTasks(mounted.active)}）—— 撤任务不等于撤活儿`,
+        `编组任务「${before.title}」当前是 ${before.phase} 相位，名下还有 ${mounted.active.length} 条挂载任务没收尾（${describeActiveMountedTasks(mounted.active)}）—— 撤任务不等于撤活儿`
+          + (cascadeSettledTaskIds.length > 0
+            ? `（其中 ${cascadeSettledTaskIds.length} 条执行体已没了的挂载任务已按孤儿收尾）`
+            : ''),
         {
           hint: '撤任务不等于撤活儿 —— 先让挂载任务收尾：用 stratix_task_cancel 停掉在跑的 / 撤掉排队的挂载任务；它们全部收尾后再取消这条编组任务（挂载结清时本工具会放行，任务转 cancelled 留墓碑）',
         }
@@ -2912,6 +2938,9 @@ export const missionCancelTool: ToolSpec = {
           released: true,
           ...(reason !== undefined ? { reason } : {}),
           mounted_tasks: { total: mounted.total, active: 0 },
+          // 孤儿级联收尾（@since task_1797792082052_2 · mission_103 SPEC P1）：
+          //   撤编组任务前按「执行体没了」收尾的挂载任务（空数组 = 本次没有级联收尾）。
+          ...(cascadeSettledTaskIds.length > 0 ? { orphan_settled_tasks: cascadeSettledTaskIds } : {}),
           ...(gate ? { gate: { kind: gate.kind, status: gate.status } } : {}),
           note:
             before.phase === 'awaiting_review'

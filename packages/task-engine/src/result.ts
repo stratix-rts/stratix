@@ -192,6 +192,28 @@ export const RESTART_RECONCILED_FAILURE_CODE = 'reconciled_after_restart';
 export const RESTART_RECONCILED_FAILURE_PREFIX = '重启对账判死';
 
 /**
+ * 孤儿收尾（执行体没了）的任务级失败分类码（@since task_1797792082052_2）。
+ *
+ * what：worker 进程死亡后任务由对账 / 受控取消落 failed 时的分类码。
+ * why 单列一码：它既不是「这单做砸了」（`task_failed`），也不是「车道压根没起来」
+ *   （`spawn_failed`）—— 是「活儿干到一半，执行体没了」⇒ 归因是执行体，
+ *   编组任务**不连带烧掉**（留在原相位，可重派；判据见 mission-machine.ts 的
+ *   `missionDispositionForTaskFailure`）。
+ * where：前缀常量与本码同处 result.ts（失败码词表的唯一出处；前缀表靠首句前缀反推码）——
+ *   orphan-execution.ts（收尾语义）反过来 import 本文件 ⇒ 包内无环
+ *   （orphan-execution → result → delivery-gates/worker-result，result 不回头 import 它）。
+ */
+export const ORPHAN_EXECUTION_FAILURE_CODE = 'execution_body_lost';
+
+/**
+ * 孤儿收尾的失败原因前缀（**契约**：首句前缀 ⇒ `taskFailureCode` 反推出上面的码）。
+ *
+ * why 前缀不与既有前缀互为前缀（「执行体失联」vs「执行超时」：第三个字就分岔）——
+ *   `taskFailureCode` 的前缀表按串首匹配，前缀互扰会判错死因。
+ */
+export const ORPHAN_EXECUTION_FAILURE_PREFIX = '执行体失联';
+
+/**
  * 失败任务 → 失败分类码（**分类码**，不是任务相位；相位词表不变）。
  *
  * why 靠 output 的人话前缀判定：失败原因文本是各写入方的人话，前缀表把「人话」映射成
@@ -211,6 +233,12 @@ export function taskFailureCode(record: {
     [ZERO_CHANGE_FAILURE_PREFIX, ZERO_CHANGE_FAILURE_CODE],
     [TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX, TURN_ENDED_WITHOUT_DELIVERY_FAILURE_CODE],
     [RESTART_RECONCILED_FAILURE_PREFIX, RESTART_RECONCILED_FAILURE_CODE],
+    // 「执行体失联」= worker 进程死亡后的孤儿收尾（@since task_1797792082052_2）：
+    //   执行体（那一轮执行）没了，任务不再永 running —— 归因是「执行体没了」，
+    //   不是「这单做砸了」，也不是「车道压根没起来」（那是 spawn_failed）。
+    //   前缀由 orphan-execution.ts 的 ORPHAN_EXECUTION_FAILURE_PREFIX 统一给出；
+    //   与表内其余前缀互不为前缀（「执行体失联」vs「执行超时」第三个字就分岔）⇒ 顺序不影响判定。
+    [ORPHAN_EXECUTION_FAILURE_PREFIX, ORPHAN_EXECUTION_FAILURE_CODE],
     // 「父会话拒收」= 代位拒收（@since task_1797772843838_10 · 拒收路径落地）：
     //   交付网关验证跑完、任务已 completed，父会话（非活跃 driver 的外部会话身份）
     //   经 stratix_task_reject 拒收这条交付 —— 门禁与验证本身没红，红的是复核意见
