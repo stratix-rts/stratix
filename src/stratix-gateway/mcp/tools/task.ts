@@ -2813,7 +2813,8 @@ export const taskAssignTool: ToolSpec = {
               hint:
                 '同一批 base 上既压着本单合同要写的路径、又压着合同外的改动 —— 这单接手续写会与越界改动碰撞' +
                 '（交付时 G2 判 write_scope_violation）。要么把缺失路径补进 allowedPaths 后重派，' +
-                '要么显式传 allowForeign=true 放行 —— 放行只豁免本预检，G2 的事后审计仍按同一份合同判越界',
+                '要么显式传 allowForeign=true 放行 —— 放行只豁免本预检，G2 的事后审计仍按同一份合同判越界；' +
+                '要么用 stratix_task_discard_delivery 作废压着改动的交付后重派（completed 与 failed 交付都可走交付作废正门）',
               details: {
                 reason: 'wip_touched_outside_allowed',
                 baseCommit: probe.baseCommit,

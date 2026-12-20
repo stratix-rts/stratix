@@ -182,7 +182,10 @@ describe('续 WIP 派单预检（task_1797257833770_50）', () => {
     expect(thrown.details?.foreign).toEqual(['src/app/inside-contract.ts']);
     expect(String(thrown.message)).toContain('src/app/inside-contract.ts');
     expect(String(thrown.message)).not.toContain('docs/governance-note.md');
-    expect(String(thrown.hint)).toContain('allowForeign');
+    expect(String(thrown.hint)).toContain('allowedPaths');
+    expect(String(thrown.hint)).toContain('allowForeign=true');
+    expect(String(thrown.hint)).toContain('stratix_task_discard_delivery');
+    expect(String(thrown.hint)).toContain('completed 与 failed 交付都可走交付作废正门');
     expect(thrown.details?.allowedPaths).toEqual(['src']);
     // 零副作用铁律：一条单都没建；探针拿到的是缺省基点 HEAD。
     expect(store.getState().tasks ?? []).toEqual([]);
