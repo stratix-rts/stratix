@@ -189,6 +189,7 @@ describe('跨重启对账分流与死因信封', () => {
   test.each([
     ['CLI 触发上游限流：配额耗尽', 'rate_limited'],
     ['执行超时：超过任务时限', 'timeout'],
+    ['墙钟超时：合同 3600s，实际存活 3600s', 'wall_clock_timeout'],
     ['CLI 异常退出：exitCode=1', 'nonzero_exit'],
   ])('其它 worker 死因同样进入结果信封：%s', async (output, failureCode) => {
     upsertTask(db, task('worker-dead', 'failed', { output, endedAt: NOW }));

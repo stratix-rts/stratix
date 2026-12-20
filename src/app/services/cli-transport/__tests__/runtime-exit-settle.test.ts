@@ -278,7 +278,7 @@ describe('runtime：硬超时分类闭环 —— 迟到 abort 不许改写超时
     expect(fake.kills).toEqual(['SIGTERM']);
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ type: 'error', code: 'timeout' });
-    expect(String((events[0] as { message?: string }).message)).toContain('调用超时');
+    expect(String((events[0] as { message?: string }).message)).toContain('墙钟超时');
   });
 
   test('deadline 未到的人为取消：照旧 aborted（分类闭环不改变取消语义）', async () => {

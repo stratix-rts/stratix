@@ -2,7 +2,7 @@ import { onWorldEvent } from '../../core/bus';
 import type { CharacterTask, WorldEvent, WorldState } from '../../core/types';
 
 import type { TaskResultEnvelope } from './task-result';
-import { taskFailureCode } from './task-result';
+import { taskFailureCode, WALL_CLOCK_TIMEOUT_FAILURE_CODE } from './task-result';
 import {
   classifyTaskKind,
   type WorkerRecordSample,
@@ -80,7 +80,11 @@ export function createWorkerRecordSample(input: WorkerRecordSampleInput): Worker
     firstAttemptPassed: status === 'completed' && rounds === 0 && !outOfScope && result?.g2?.status !== 'failed',
     reworkRounds: rounds,
     outOfScope,
-    timedOut: (result?.failureCode ?? taskFailureCode(task)) === 'timeout',
+    // 超时样本 = **预算用完**（task_1797796927240_3 三态细分）：合同墙钟到点（wall_clock_timeout）
+    //   或上游调用超时（timeout）都算；「这单做砸了」的其它死因不算。
+    timedOut:
+      (result?.failureCode ?? taskFailureCode(task)) === 'timeout' ||
+      (result?.failureCode ?? taskFailureCode(task)) === WALL_CLOCK_TIMEOUT_FAILURE_CODE,
     durationMs: startedAtMs === null ? 0 : Math.max(0, endedAtMs - startedAtMs),
     kind: mission ? classifyTaskKind(mission.title, labels) : 'other',
     model: agentKindOf(result) ?? agentKindOf(task) ?? agentKindOf(character) ?? WORKER_RECORD_UNKNOWN_MODEL,

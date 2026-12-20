@@ -96,6 +96,7 @@ import {
   asRecord,
   asString,
   buildRateLimitEvidence,
+  CALL_TIMEOUT_CODE,
   tryParseJson,
   type CliAdapter,
   type RemoteStopEvidence,
@@ -446,7 +447,7 @@ function execVisibleText(doc: Record<string, unknown>): string | null {
  * | `final`（可见回复）| `message` |
  * | `usage` / `costUsd` | 挂在上面那条 message（失败时挂 error）上的可选字段 |
  * | `error: {message, kind}` | `error`（经 {@link openclawErrorEvent}：限流语境照旧 `rate_limited`） |
- * | `kind === 'timeout'` / `status === 'timeout'` | 那条 error 的码改成 `timeout`（上层按超时归类） |
+ * | `kind === 'timeout'` / `status === 'timeout'` | 那条 error 的码改成 `timeout` 并带 callTimeout 标记（上层按超时归类） |
  *
  * **不上送 session 事件**：exec 一轮一会话，信封里的 `sessionId` 活不过这一轮 —— 报出去只会诱导上层续接。
  */
@@ -467,9 +468,13 @@ export function parseOpenclawExecOutput(text: string): readonly TransportEvent[]
     const event = openclawErrorEvent(message);
     if (event.type === 'error') {
       // 超时归类只改「普通 CLI 报错」那一档：限流（rate_limited）比超时更具体，不动。
+      // callTimeout 标记（@since task_1797796927240_3）：这是**上游自报**的调用超时，
+      // 不是 driver 墙钟到点 —— 上层分类据此把两个死因分开（词表零改动）。
       const timedOut = error.kind === 'timeout' || doc.status === 'timeout';
       events.push({
-        ...(timedOut && event.code === 'cli_error' ? { ...event, code: 'timeout' as const } : event),
+        ...(timedOut && event.code === 'cli_error'
+          ? { ...event, code: 'timeout' as const, callTimeout: CALL_TIMEOUT_CODE }
+          : event),
         ...usageFields,
       });
     }
@@ -502,10 +507,12 @@ export function openclawExecExitEvent(exitCode: number, stderrTailText: string):
   // 其余退出码（0 / 1 / 信号）不是这里要翻译的：一般失败交给既有的 nonzero_exit。
   if (exitCode !== OPENCLAW_EXEC_EXIT_TIMEOUT) return null;
   // 2 = 超时（上游约定：信封 status === 'timeout' ⇒ 退出码 2）。文案优先用 stderr 的最后一行。
+  // callTimeout 标记（@since task_1797796927240_3）：退出码 2 = 上游自报超时（非 driver 墙钟）。
   return {
     type: 'error',
     message: lastNonEmptyLine(stderrTailText) ?? OPENCLAW_EXEC_TIMEOUT_MESSAGE,
     code: 'timeout',
+    callTimeout: CALL_TIMEOUT_CODE,
   };
 }
 

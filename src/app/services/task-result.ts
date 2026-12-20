@@ -14,6 +14,7 @@ export {
   taskFailureCode,
   taskResultTiming,
   taskVerificationCounts,
+  WALL_CLOCK_TIMEOUT_FAILURE_CODE,
 } from '@stratix/task-engine';
 export type {
   TaskBlockedBy,

@@ -389,7 +389,7 @@ describe('runtime：AbortSignal → 终止进程树', () => {
       code: 'idle_timeout',
       message: '连续 20ms 无输出，已终止进程',
     });
-    expect(events[0]).not.toMatchObject({ code: 'timeout', message: '调用超时，已终止进程' });
+    expect(events[0]).not.toMatchObject({ code: 'timeout', message: expect.stringMatching(/^墙钟超时，/) });
   });
 
   test('持续输出的长任务总时长超过 idle 阈值也不会被误杀', async () => {
@@ -477,7 +477,7 @@ describe('runtime：死因分类如实分派（cat / timers 各说各的真话�
     expect(events[0]).toMatchObject({ type: 'error', code: 'timeout' });
     const chain = chainOf(events[0] as TransportEvent);
     expect(chain.cat).toBe('timeout');
-    expect(chain.timers).toBe('idle=0;wall=f;reason=timeout');
+    expect(chain.timers).toBe('idle=0;wall=f;call=f;reason=timeout');
   });
 
   test('人为取消 ⇒ cat=cancelled，账本 reason 仍如实是 aborted', async () => {
@@ -495,7 +495,7 @@ describe('runtime：死因分类如实分派（cat / timers 各说各的真话�
     const chain = chainOf(events[0] as TransportEvent);
     expect(chain.cat).toBe('cancelled');
     // reason 字段**如实不变**：终止原因仍是 aborted（不为迁就新 cat 改写成 cancelled）。
-    expect(chain.timers).toBe('idle=0;wall=0;reason=aborted');
+    expect(chain.timers).toBe('idle=0;wall=0;call=0;reason=aborted');
   });
 
   test('空闲看门狗真判死 ⇒ cat=idle_timeout（不回退），账本记 idle=f', async () => {
@@ -510,7 +510,7 @@ describe('runtime：死因分类如实分派（cat / timers 各说各的真话�
     expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
     const chain = chainOf(events[0] as TransportEvent);
     expect(chain.cat).toBe('idle_timeout');
-    expect(chain.timers).toBe('idle=f;wall=a;reason=idle_timeout');
+    expect(chain.timers).toBe('idle=f;wall=a;call=a;reason=idle_timeout');
   });
 
   test('兜底巡检的收尸 abort（带 TASK_TIMEOUT_REAP_REASON）⇒ cat=timeout，不靠时钟翻转', async () => {
@@ -531,7 +531,7 @@ describe('runtime：死因分类如实分派（cat / timers 各说各的真话�
     expect(events[0]).toMatchObject({ type: 'error', code: 'timeout' });
     const chain = chainOf(events[0] as TransportEvent);
     expect(chain.cat).toBe('timeout');
-    expect(chain.timers).toBe('idle=0;wall=f;reason=timeout');
+    expect(chain.timers).toBe('idle=0;wall=f;call=f;reason=timeout');
   });
 
   test('abort 原因**等值**才算收尸：人为停止的原因哪怕含同款字样也不许被记成 timeout（B-2 边界）', async () => {
@@ -563,7 +563,7 @@ describe('runtime：死因分类如实分派（cat / timers 各说各的真话�
     expect(chain.cat).toBe('cancelled');
     // 墙钟虽已武装（timeoutMs 给了 600_000）但**未到点也未触发**：人为停止不许把 wall 记成 f
     //   （wall=f 是「墙钟到点」的账本事实，记了就是把超时事故栽给手动停止）。reason 如实是 aborted。
-    expect(chain.timers).toBe('idle=0;wall=a;reason=aborted');
+    expect(chain.timers).toBe('idle=0;wall=a;call=a;reason=aborted');
   });
 
   test('拉起失败 ⇒ cat=spawn_failed（进程压根没起来，不与「起来后崩了」混）', async () => {

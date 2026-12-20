@@ -6,6 +6,8 @@ import {
   taskVerificationCounts,
   TURN_ENDED_WITHOUT_DELIVERY_FAILURE_CODE,
   TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX,
+  WALL_CLOCK_TIMEOUT_FAILURE_CODE,
+  WALL_CLOCK_TIMEOUT_FAILURE_PREFIX,
   WORKSPACE_UNAVAILABLE_FAILURE_CODE,
   ZERO_CHANGE_FAILURE_CODE,
   type TaskResultEnvelope,
@@ -163,7 +165,7 @@ describe('task result envelope', () => {
     const otherPrefixes = [
       '零改动交付', '写范围越界', '交付验证失败', '交付证据不完整', '空闲超时', '输出预算耗尽',
       'CLI 拉起失败', '隔离工作区创建失败', '执行超时', 'CLI 异常退出', 'CLI 报错',
-      'CLI 触发上游限流', '重启中断', '已中断',
+      'CLI 触发上游限流', '重启中断', '已中断', '墙钟超时',
     ];
     for (const prefix of otherPrefixes) {
       expect(TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX.startsWith(prefix)).toBe(false);
@@ -245,6 +247,7 @@ describe('task result envelope', () => {
       'CLI 报错',
       '重启中断',
       '已中断',
+      '墙钟超时',
     ];
     const workspace = '隔离工作区创建失败';
     for (const prefix of otherPrefixes) {
@@ -258,6 +261,16 @@ describe('task result envelope', () => {
       .toBe('workspace_unavailable');
     // 没带前缀的普通失败仍是泛化码（不放宽既有口径）。
     expect(taskFailureCode({ status: 'failed', output: '工作区创建失败但没带前缀' })).toBe('task_failed');
+  });
+
+  // task_1797796927240_3 · 三态细分：合同墙钟到点有自己的失败分类码（前缀 ⇒ 码）。
+  it('maps the wall-clock budget prefix to wall_clock_timeout and keeps the legacy timeout pin', () => {
+    expect(WALL_CLOCK_TIMEOUT_FAILURE_PREFIX).toBe('墙钟超时');
+    expect(WALL_CLOCK_TIMEOUT_FAILURE_CODE).toBe('wall_clock_timeout');
+    expect(taskFailureCode({ status: 'failed', output: '墙钟超时：合同 3600s，实际存活 3600s' }))
+      .toBe('wall_clock_timeout');
+    // 既有「执行超时」前缀照旧判 timeout（运行码面收窄为「CLI 上游调用超时」的落点，不放宽）。
+    expect(taskFailureCode({ status: 'failed', output: '执行超时：超过任务时限' })).toBe('timeout');
   });
 
   it.each([

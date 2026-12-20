@@ -14,7 +14,8 @@
  * why 错误码词表在本包再写一份（app 层 cli-transport/transport.ts 有一份同成员的
  *   `TransportErrorCode`）：引擎包不能反向依赖 app 层传输实现（包内零 app 依赖铁律）
  *   ⇒ 本包持有「码 → 人话」这张表，app 层那条 `TransportErrorCode` 仍是传输实现的词汇表
- *   （两边成员逐字相同，迁移前后调用面零改动）。
+ *   （两边成员逐字相同，迁移前后调用面零改动；app 侧运行时追加的细分码走 marker-field，
+ *   不进本词表 —— 见 result.ts 的 WALL_CLOCK_TIMEOUT_FAILURE_CODE 注释块）。
  *
  * @since v3.11（task_155）起 taskErrorText 在 src/app/services/task-service.ts。
  * @since task-engine-extract-s2 自 src/app/services/task-service.ts 原样迁入本包

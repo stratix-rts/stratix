@@ -5,7 +5,7 @@
  *   claude-code / dsh 通道恰点强收，openclaw 通道却挂到用户手工取消 —— 缺的正是
  *   「openclaw 形态也吃 deadline 看门狗」这颗钉子。本文件把三通道各钉一例：
  *   进程拉起后零输出僵挂（born-silent，idle 看门狗故意不触发）⇒ 墙钟到点 ⇒ SIGTERM 杀树
- *   ⇒ 终局 error{timeout}（文案带「调用超时」）⇒ collect() 自然返回（零残留 promise）。
+ *   ⇒ 终局 error{timeout}（文案带「墙钟超时」）⇒ collect() 自然返回（零残留 promise）。
  */
 
 import { createClaudeAdapter } from '../adapters/claude';
@@ -93,7 +93,7 @@ describe('墙钟强收三通道同律（task_1797397222409_4 · 门禁钉子）'
       const events = await pumping;
       expect(events).toHaveLength(1);
       expect(events[0]).toMatchObject({ type: 'error', code: 'timeout' });
-      expect(String((events[0] as { message?: string }).message)).toContain('调用超时');
+      expect(String((events[0] as { message?: string }).message)).toContain('墙钟超时');
     });
   }
 });

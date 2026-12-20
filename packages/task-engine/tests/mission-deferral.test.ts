@@ -21,6 +21,7 @@ import {
   missionDeferralDecision,
   missionDispositionForTaskFailure,
   missionKeptRunningNote,
+  WALL_CLOCK_TIMEOUT_FAILURE_CODE,
   type MissionPhase,
   type MissionView,
 } from '@stratix/task-engine';
@@ -39,17 +40,19 @@ function missionAt(phase: MissionPhase, patch: Partial<MissionView> = {}): Missi
 }
 
 describe('运营死因改道（mission_1797729295653_32）', () => {
-  it('白名单就是三码：车道拉起失败 / 输出预算耗尽 / 墙钟截断（idle_timeout 不在内）', () => {
+  it('白名单就是四码：车道拉起失败 / 输出预算耗尽 / 上游调用超时 / 合同墙钟到点（idle_timeout 不在内）', () => {
     expect([...OPERATIONAL_FAILURE_CODES].sort()).toEqual([
       'output_budget_exceeded',
       'spawn_failed',
       'timeout',
+      'wall_clock_timeout',
     ]);
     // idle_timeout 有专属改道语义（通道病自动改道 + 达限转人工），不进本名单。
     expect(OPERATIONAL_FAILURE_CODES.has('idle_timeout')).toBe(false);
   });
 
   it('① 白名单死因 + 无其他在跑 ⇒ 相位回 pending（brief / units / labels 原样保留）', () => {
+    expect(OPERATIONAL_FAILURE_CODES.has(WALL_CLOCK_TIMEOUT_FAILURE_CODE)).toBe(true);
     for (const code of OPERATIONAL_FAILURE_CODES) {
       const decision = missionDeferralDecision({ failureCode: code, otherMountedTaskStatuses: [] });
       expect(decision).toBe('deferred');

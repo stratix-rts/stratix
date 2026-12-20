@@ -30,7 +30,7 @@
  *   相位机那份是**相位迁移**；判据被 core 的编组写入面与 app 侧编排点共用一份。
  */
 
-import { SPAWN_FAILED_FAILURE_CODE } from './result';
+import { SPAWN_FAILED_FAILURE_CODE, WALL_CLOCK_TIMEOUT_FAILURE_CODE } from './result';
 import type { MissionView } from './types';
 
 /**
@@ -58,7 +58,12 @@ export const OUTPUT_BUDGET_EXCEEDED_FAILURE_CODE = 'output_budget_exceeded' as c
  * - `output_budget_exceeded` —— 输出预算耗尽（误配预算 60；真机实证 mission_1797679097860_13）
  *   ⇒ 死因是**预算配错**，不是工作质量。
  * - `timeout` —— 墙钟截断（3600s 到点；真机实证 mission_1797712759344_10）
- *   ⇒ 死因是**时序预算**，不是工作质量。
+ *   ⇒ 死因是**时序预算**，不是工作质量。task_1797796927240_3 起该码收窄为
+ *   「CLI 上游调用超时」的落点；合同墙钟到点改落 `wall_clock_timeout`（下一成员）。
+ * - `wall_clock_timeout` —— 合同墙钟到点（task_1797796927240_3 细分后新落码）：
+ *   死因同样是**时序预算**（配置给多少就活多久），不是工作质量 ⇒ 同样不连坐。
+ *   ⚠ 漏名单的后果：改道判据回 `not-operational` ⇒ 墙钟到点会重新连坐 cancelled
+ *   （回归 task_1797729310912_44 之前的墓碑事故）—— 名单与新码必须同单交付。
  *
  * why 这三类进名单、其余不进：其余分类码（交付验收失败 / 越界 / 零改动 / 限流 …）
  *   说的是「这一单没做成」，连坐中止是既有语义（`abort`），一个字不改。
@@ -67,6 +72,8 @@ export const OPERATIONAL_FAILURE_CODES: ReadonlySet<string> = new Set([
   SPAWN_FAILED_FAILURE_CODE,
   TIMEOUT_FAILURE_CODE,
   OUTPUT_BUDGET_EXCEEDED_FAILURE_CODE,
+  // 合同墙钟到点（task_1797796927240_3）：与 timeout 同为时序预算死因，见上面成员注。
+  WALL_CLOCK_TIMEOUT_FAILURE_CODE,
 ]);
 
 /** 失败分类码 ∈ 运营死因名单？ */

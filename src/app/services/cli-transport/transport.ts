@@ -273,6 +273,23 @@ export const ADAPTER_CAPABILITY_UNSUPPORTED_CODE = 'capability_unsupported' as c
 export type TransportCapabilityCode = typeof ADAPTER_CAPABILITY_UNSUPPORTED_CODE;
 
 /**
+ * 「CLI 上游调用超时」的**结构化标记**（@since task_1797796927240_3）。
+ *
+ * what：adapter / 上游**自报**的调用超时（dsh 的「调用超时:120000ms 无输出」、
+ *   openclaw exec 的退出码 2 超时信封 / status=timeout）落本标记；`code` 恒为 `'timeout'`。
+ * why 不扩 {@link TransportErrorCode}：它与 {@link ADAPTER_CAPABILITY_UNSUPPORTED_CODE}
+ *   同一处境 —— 词表被 chat-service ERROR_LABELS（穷举 Record）与 task-engine 镜像词表
+ *   （穷举映射 + 词表钉死断言）跨层消费，加成员会编译期传导进本轮改动面之外（R1 教训）。
+ *   marker-field 让认识新字段的消费方精确分类（任务结算改前缀「墙钟超时：」等为墙钟专属，
+ *   上游超时保留 timeout 口径），不认识的旧消费方零影响（code 仍是 timeout，文案仍是上游原话）。
+ * why 上游超时与 driver 墙钟是两个死因：上游超时说明**上游不干活**（换通道重试才有意义），
+ *   墙钟到点说明**预算用完**（活儿干了一半被截断）—— 上层分类与重试决策需要分得开。
+ */
+export const CALL_TIMEOUT_CODE = 'call_timeout' as const;
+/** {@link CALL_TIMEOUT_CODE} 的类型面（当前只有一个成员，扩成员只动这里）。 */
+export type TransportCallTimeoutCode = typeof CALL_TIMEOUT_CODE;
+
+/**
  * **死亡来源链**在会话 step 事件里的标签（@since task_1797332800898_54 · R5）。
  *
  * why 放词汇表（transport.ts）而不是 runtime.ts：消费方（task-service 的埋点、
@@ -462,6 +479,8 @@ export type TransportEvent =
       readonly phase?: TransportPhase;
       /** 能力错配的结构化标记（仅门禁拒收时出现；见 {@link ADAPTER_CAPABILITY_UNSUPPORTED_CODE}）。 */
       readonly adapterCapability?: TransportCapabilityCode;
+      /** CLI 上游调用超时的结构化标记（仅上游自报超时的失败出现；见 {@link CALL_TIMEOUT_CODE}）。 */
+      readonly callTimeout?: TransportCallTimeoutCode;
     } & TransportUsageFields & TransportRunContext);
 
 // ============================================================================

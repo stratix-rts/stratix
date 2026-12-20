@@ -237,6 +237,8 @@ import {
   MAX_TASK_SUMMARY_LEN,
   silentExitFailureText,
   taskErrorText,
+  WALL_CLOCK_TIMEOUT_FAILURE_CODE,
+  WALL_CLOCK_TIMEOUT_FAILURE_PREFIX,
   type CliCrashButGatesGreen,
   type ExecutionSiteState,
   type MissionDeferralResult,
@@ -8793,8 +8795,24 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       !stop || event.code !== 'aborted'
         ? taskErrorText(event.code, event.message)
         : stoppedFailureText(stop.reason, event.message);
-    if (event.code !== 'rate_limited' || !event.evidence) return base;
-    return `${base}\n上游原文：${event.evidence}`;
+    // —— 三态细分（@since task_1797796927240_3）——
+    //   runtime 墙钟到点的失败文案以「墙钟超时」开头（前缀即判据的一半）——
+    //   这里改落任务级前缀「墙钟超时：」（WALL_CLOCK_TIMEOUT_FAILURE_PREFIX），
+    //   taskFailureCode 据此判成 wall_clock_timeout（预算用完），不再落 timeout
+    //   （transport 词表的 timeout 在运行码面收窄为「CLI 上游调用超时」的落点）。
+    //   只认 event.message 串首（runtime 墙钟文案以「墙钟超时，」起头；上游自报超时的
+    //   文案是「调用超时:…」等上游原话，天然不命中）⇒ 认漏 ⇒ 维持 timeout（不会更坏）。
+    //   命中时剥掉 runtime 文案头再接任务级前缀（避免「墙钟超时：墙钟超时，…」叠词）。
+    const wallClockMessageHead = `${WALL_CLOCK_TIMEOUT_FAILURE_PREFIX}，`;
+    const wallClockBody = event.message.startsWith(wallClockMessageHead)
+      ? event.message.slice(wallClockMessageHead.length)
+      : null;
+    const rebased =
+      event.code === 'timeout' && wallClockBody !== null
+        ? `${WALL_CLOCK_TIMEOUT_FAILURE_PREFIX}：${wallClockBody}`
+        : base;
+    if (event.code !== 'rate_limited' || !event.evidence) return rebased;
+    return `${rebased}\n上游原文：${event.evidence}`;
   };
 
   /**
