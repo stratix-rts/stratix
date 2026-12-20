@@ -1,0 +1,139 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "tool_count": 77,
+    "tool_names": [
+      "stratix_world_snapshot",
+      "stratix_driver_status",
+      "stratix_driver_claim",
+      "stratix_project_register",
+      "stratix_project_list",
+      "stratix_project_update",
+      "stratix_project_archive",
+      "stratix_task_assign",
+      "stratix_task_status",
+      "stratix_task_result",
+      "stratix_task_list",
+      "stratix_task_wait",
+      "stratix_unmerged_deliveries",
+      "stratix_task_events",
+      "stratix_reconcile_report",
+      "stratix_task_discard_delivery",
+      "stratix_delivery_merge",
+      "stratix_task_cancel",
+      "stratix_task_steer",
+      "stratix_task_approve",
+      "stratix_task_reject",
+      "stratix_mission_create",
+      "stratix_mission_decompose",
+      "stratix_mission_dualtrack",
+      "stratix_dualtrack_synthesize",
+      "stratix_mission_status",
+      "stratix_mission_update",
+      "stratix_mission_checkpoint",
+      "stratix_mission_confirm",
+      "stratix_mission_withdraw",
+      "stratix_mission_cancel",
+      "stratix_mission_complete",
+      "stratix_mission_reopen",
+      "stratix_mission_halt",
+      "stratix_chat_send",
+      "stratix_mission_ready",
+      "stratix_copilot_status",
+      "stratix_usage_list",
+      "stratix_registry",
+      "stratix_session_list",
+      "stratix_session_get",
+      "stratix_session_interrupt",
+      "stratix_session_resume",
+      "stratix_session_fork",
+      "stratix_character_create",
+      "stratix_character_delete",
+      "stratix_character_edit",
+      "stratix_context_get",
+      "stratix_context_append",
+      "stratix_context_compact",
+      "stratix_dispatch_policy_get",
+      "stratix_dispatch_policy_set",
+      "stratix_label_define",
+      "stratix_capability_get",
+      "stratix_worker_profile_set",
+      "stratix_task_enqueue",
+      "stratix_task_claim",
+      "stratix_task_heartbeat",
+      "stratix_task_complete",
+      "stratix_task_fail",
+      "stratix_task_question",
+      "stratix_review_submit",
+      "stratix_goal_get",
+      "stratix_goal_propose",
+      "stratix_goal_advance",
+      "stratix_program_create",
+      "stratix_program_get",
+      "stratix_program_advance",
+      "stratix_camera_enter_overview",
+      "stratix_camera_exit_overview",
+      "stratix_camera_center",
+      "stratix_camera_focus_unit",
+      "stratix_vision_describe",
+      "stratix_eval_confirm",
+      "stratix_release_deploy",
+      "stratix_escalate_report",
+      "stratix_team_create"
+    ],
+    "stratix_team_create": {
+      "name": "stratix_team_create",
+      "description": "一句话建队：给一句人话目标，自动选队形模板、批量生成 agent 角色（名字 / 人设 / 绑定 CLI 走既有角色契约）、\n落一条带护栏合同的编组任务并接单开工 —— 队伍随即出现在名册（stratix_registry）、战场与看板上，且每个角色都能接单。\n何时用：手上有一句目标（「把搜索页也顺手做掉」「做完自己改到通过」）需要一支能自己干活的队伍时；\n名册空着、或者现有人手不够分工时。\n何时不用：只想看现有名册 —— 用 stratix_registry；只想派一条活给现成的角色 —— 用 stratix_task_assign；\n只想规划不想落盘 —— 同一件工具把 confirm 留成 false（缺省）就是零写的计划面。\n队形模板（formation）：\n· auto（缺省）—— 从这句话里认建队方式（按步骤来 / 几件事一起干 / 你看着分工 / 做完自己改到通过）；\n  认不出就落**默认三件套**（一名工人 + 一名复核者 + 一名编排者），并在回执里标 template_source；\n· implement-review-copilot —— 显式要那套三件套；\n· step-by-step / parallel / orchestrator-workers / evaluator-optimizer —— 显式要四类向导模板之一。\n人数与职责写在**目标句**里（「三人队」「负责前端」）就会生效，不用另传参数。\n边界：goal 必填（一句话，≤ 200 字）；confirm 缺省 false = **零写**（只回计划：队形 / 成员 / 护栏 / 将要派发的命令），\nconfirm=true 才落盘（建档 ×N + 立编组 + 接单开工）；instanceId 缺省为当前活跃项目；\nidempotencyKey 缺省自生成 —— 传同一个 key 重复调用会**回放首次回执**、不再建第二支队（台账有界，满了淘汰最老的一条）。\n硬前置（如实说清）：建队需要本项目有**活跃 driver**（确认者；用 stratix_driver_claim 接管）与**非空名册**\n（拟名要查重、绑定 CLI 从现有名册继承）—— 与界面向导同一套守门，不是本工具另加的。\n护栏：在制品上限 / 验收命令 / 写范围随队生成并写进编组任务的 brief ⇒ 落进世界态，重启后仍读得回\n（读回口 GET /api/team-guardrails/:missionId）；**允许写范围刻意为空**（白名单须按任务真实目标给定，不得虚构默认值）。\n写后失败如实回执：建档被拒就说清是哪一位、已建了几个角色，不回滚、不编造 id。\n错误：invalid_arguments（目标为空 / 超长 / 认出多类建队方式 / 队形人数不合法 / 名册为空 / 拟名被拒 / 名册已满）、\ndriver_not_active（没有活跃 driver 或确认者对不上）、internal_error（core 没接管命令）。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "goal": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "一句话建队目标（必填）。≤ 200 字；人数与职责写在句子里（「三人队」「负责前端」）就会生效；建队方式写在句子里会被自动认出。"
+          },
+          "formation": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "implement-review-copilot",
+              "step-by-step",
+              "parallel",
+              "orchestrator-workers",
+              "evaluator-optimizer"
+            ],
+            "default": "auto",
+            "description": "队形模板。auto（缺省）= 从目标句里认，认不出落默认三件套；其余为显式指定。"
+          },
+          "confirm": {
+            "type": "boolean",
+            "default": false,
+            "description": "false（缺省）= **零写**，只回计划（队形 / 成员 / 护栏 / 将要派发的命令）；true = 按计划落盘（建档 + 立编组 + 接单开工）。"
+          },
+          "instanceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "项目实例 id；缺省为当前活跃实例。"
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "幂等键（选填）。同一个 key 重复调用 ⇒ 回放首次回执、不再建第二支队；缺省自生成（不跨调用去重）。"
+          },
+          "debug": {
+            "type": "boolean",
+            "description": "投影开关（可选）：true 时返回**全量**投影（含 null 字段、poll 回显与冗余派生字段）；缺省 = compact 投影（默认去掉 null 字段、poll 回显与冗余派生字段）。"
+          }
+        },
+        "required": [
+          "goal"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

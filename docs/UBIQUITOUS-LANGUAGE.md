@@ -218,6 +218,19 @@
 `character.create` ×4 与 `mission.create`（新角色单位 id 由 core 同帧投影，形状 `unit_<characterId>`）。
 出处：src/app/services/team-preview-service.ts:353、src/core/character/unit-projection.ts:42。
 
+**建队工具面** — 一句话建队在 **MCP 工具面**的入口（`stratix_team_create`，§2.74）：一句人话目标 ⇒
+自动选队形模板 ⇒ 批量生成角色 ⇒ 落一条带护栏合同的编组任务并接单开工。队形 / 拟名 / 人设 / 护栏 /
+plannedCommands **全部**由既有团队预览服务产出；工具层只做「一句话 → 队形模板」的翻译与宿主适配
+（core 总线 ↔ 那三个写面端口）。`confirm` 缺省 false = **零写**（只回计划），true 才落盘。
+出处：src/stratix-gateway/mcp/tools/team.ts、docs/MCP-SPEC.md §2.74。
+
+**缺省三件套** — 认不出建队方式时的**默认队形**（一名工人 + 一名复核者 + 一名编排者 = 实现 / 复核 / 副驾）：
+句子里没认出模板信号时落它，并在回执里如实标 `template_source = default-trio`（「说了算了」是本仓点名的缺口）。
+出处：src/stratix-gateway/mcp/tools/team.ts、docs/AGENT-LOOPS.md §2。
+
+**队形模板** — 建队面可显式指定的队形（`formation` 入参）：四类向导模板（顺序链 / 并行 / 编排者-工人 /
+评估-优化）+ 缺省三件套；`auto` = 从目标句里认（认不出落缺省三件套）。出处：src/stratix-gateway/mcp/tools/team.ts。
+
 **护栏合同** — 一句话建队**随队生成**的那份结构化护栏（在制品上限 / 验收命令 / 写范围）。
 每个数值与每条命令都**只引用既有事实源**，不另造数：在制品上限 ← `DEFAULT_MISSION_WIP_LIMIT`（task-engine）；
 验收命令 ← core 的本部署缺省门禁表 `CODE_LIGHT_GATES`；禁改红线 ← `DEFAULT_PROTECTED_PATHS`；
@@ -266,6 +279,7 @@ src/hud/panels/swimlane.ts:53（`SWIMLANE_REWORK_EVENT`）。
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| v1.5 | 2026-12-20 | 一句话建队（M2 · task_1797772802273_4 · R5 片一）：补 **建队工具面** / **缺省三件套** / **队形模板** 三个词条（§7b） |
 | v1.4 | 2026-12-17 | 一句话建队（M2 · mission_1797440650507_23）：补意图匹配器 / 团队预览 / 编排者 / 工人 / 复核者 / 确认建队六个词条（§7b） |
 | v1.3 | 2026-12-17 | 泳道编排域（swimlane-v3）：补 泳道 / 时序轴 / 段 / 阻断 / 失败 / 返修 六个词条（出处为实现 file:line） |
 | v1.2 | 2026-12-15 | 项目域（project-register-r1）：登记「项目（Project）」为规范名，标注「实例（instance / wsp）」为迁移期内部兼容别名（对外表面禁用）；补项目 id / 旧 id 映射 / 项目注册表 / 项目数据根 / 账本分域 / 派单根 / 注册校验七个词条 |

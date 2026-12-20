@@ -134,15 +134,15 @@ const SUBMIT_ARGS = {
 // ============================================================================
 
 describe('stratix_review_submit：登记与 inputSchema（契约面）', () => {
-  it('在默认清单的 B04 段末尾（位次 29.93，排在 question 之后；其后只有 E15 的三件 goal 工具、W4 的三件 program 工具、相机域四件与 vision 域一件）；task 域写工具；声明的错误码都在目录里', () => {
+  it('在默认清单的 B04 段末尾（位次 29.93，排在 question 之后；其后只有 E15 的三件 goal 工具、W4 的三件 program 工具、相机域四件、vision / eval / release / escalate 各一件与 team 域一件）；task 域写工具；声明的错误码都在目录里', () => {
     const names = DEFAULT_MCP_TOOLS.map((tool) => tool.name);
     // SAC E15 在 B04 段之后追加了三件 goal 工具（29.94–29.96）、W4 又追加三件 program 工具（29.97–29.99）、
     //   mission_1796679285548_11 首批在清单末尾追加相机四件（30–30.3），task_1797212020026_48 再追加 vision 一件（31）
     //   task_1797248612698_26 再追加 eval 确认一件（32）；task_1797332795253_52 再追加编排原语四件
     //   （task_events 3.45 / delivery_merge 3.55 / release_deploy 33 / escalate_report 34）
     //   ⇒ review_submit 不再是清单末位，但「B04 五件的段尾」这一位次合同不变（追加按排序位插，不动既有位次）。
-    expect(names.indexOf('stratix_review_submit')).toBe(names.length - 15);
-    expect(names.slice(-14)).toEqual([
+    expect(names.indexOf('stratix_review_submit')).toBe(names.length - 16);
+    expect(names.slice(-15)).toEqual([
       'stratix_goal_get',
       'stratix_goal_propose',
       'stratix_goal_advance',
@@ -157,6 +157,7 @@ describe('stratix_review_submit：登记与 inputSchema（契约面）', () => {
       'stratix_eval_confirm',
       'stratix_release_deploy',
       'stratix_escalate_report',
+      'stratix_team_create', // task_1797772802273_4（team 域：排序位 36，清单末位）
     ]);
     expect(reviewSubmitTool.order).toBe(29.93);
     expect(reviewSubmitTool.domain).toBe('task');
