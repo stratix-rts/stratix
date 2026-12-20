@@ -1,0 +1,1438 @@
+{
+  "schemaVersion": 1,
+  "worldRoot": "stratix-world",
+  "files": [
+    {
+      "path": "src/electron/main.ts",
+      "source": "src/electron/main.ts",
+      "sourceBlob": "8bb730d80ad7b4ee1e11b4464c24a8c43a340d67"
+    },
+    {
+      "path": "src/electron/preload.ts",
+      "source": "src/electron/preload.ts",
+      "sourceBlob": "bbcbd451078fd2c779b3cc8d2caadbf8c7344c48"
+    },
+    {
+      "path": "src/hud/README.md",
+      "source": "src/hud/README.md",
+      "sourceBlob": "ece14849b2219334c60aad68e75470f1f58aed29"
+    },
+    {
+      "path": "src/hud/__tests__/helpers/jsdom-styles.ts",
+      "source": "src/hud/__tests__/helpers/jsdom-styles.ts",
+      "sourceBlob": "8ac634388e9b5cfe9f6dd06dc2923fd1f0266edd"
+    },
+    {
+      "path": "src/hud/__tests__/helpers/shadow-widget.ts",
+      "source": "src/hud/__tests__/helpers/shadow-widget.ts",
+      "sourceBlob": "f07aa5addd4a0d0843232dba5095efae36300d65"
+    },
+    {
+      "path": "src/hud/bridge/bus-adapter.ts",
+      "source": "src/hud/bridge/bus-adapter.ts",
+      "sourceBlob": "bfe2a02c0eeb628d233e2bedd15d866192db31a4"
+    },
+    {
+      "path": "src/hud/bridge/gateway-link-port.ts",
+      "source": "src/hud/bridge/gateway-link-port.ts",
+      "sourceBlob": "c2e9a7656a8347aee46276bbab7cc2aec7ce6136"
+    },
+    {
+      "path": "src/hud/bridge/team-preview-client.ts",
+      "source": "src/hud/bridge/team-preview-client.ts",
+      "sourceBlob": "6c32f81f80afb381f2dc0884d6855ca51350a606"
+    },
+    {
+      "path": "src/hud/components/battlefield-approval-tray/approval-tray-catalog.ts",
+      "source": "src/hud/components/battlefield-approval-tray/approval-tray-catalog.ts",
+      "sourceBlob": "b756005253a1417ef9e975e7e5fec85ca32540f2"
+    },
+    {
+      "path": "src/hud/components/battlefield-approval-tray/battlefield-approval-tray.ts",
+      "source": "src/hud/components/battlefield-approval-tray/battlefield-approval-tray.ts",
+      "sourceBlob": "9800aa71b4d367beb95754c484dc24b3815a1d1d"
+    },
+    {
+      "path": "src/hud/components/battlefield-dispatch-dialog/battlefield-dispatch-dialog.ts",
+      "source": "src/hud/components/battlefield-dispatch-dialog/battlefield-dispatch-dialog.ts",
+      "sourceBlob": "eb40781399cece2d1a46abcf5b0d57a5ae056f92"
+    },
+    {
+      "path": "src/hud/components/battlefield-empty/battlefield-empty.ts",
+      "source": "src/hud/components/battlefield-empty/battlefield-empty.ts",
+      "sourceBlob": "72a3fdf1200a13aa1a13a9182e35346da7879aff"
+    },
+    {
+      "path": "src/hud/components/battlefield-task-dialog/battlefield-task-dialog.ts",
+      "source": "src/hud/components/battlefield-task-dialog/battlefield-task-dialog.ts",
+      "sourceBlob": "ed9e8991cc44d3842013b81d1e706fd89ba5e448"
+    },
+    {
+      "path": "src/hud/components/chat-drawer/chat-catalog.ts",
+      "source": "src/hud/components/chat-drawer/chat-catalog.ts",
+      "sourceBlob": "4f7006e4c44f66048e1207a0a31342929a7e5467"
+    },
+    {
+      "path": "src/hud/components/chat-drawer/chat-drawer.ts",
+      "source": "src/hud/components/chat-drawer/chat-drawer.ts",
+      "sourceBlob": "83b76bcea8dc651565f1f5255ce250a234b6680e"
+    },
+    {
+      "path": "src/hud/components/chat-drawer/demo-fake-stream.ts",
+      "source": "src/hud/components/chat-drawer/demo-fake-stream.ts",
+      "sourceBlob": "c26fa62ad17a5a709df28f925f5753558500dfb0"
+    },
+    {
+      "path": "src/hud/components/command-palette/command-palette.ts",
+      "source": "src/hud/components/command-palette/command-palette.ts",
+      "sourceBlob": "ce6904452c21283f3e2533f2a28d3a2359fd072c"
+    },
+    {
+      "path": "src/hud/components/demo-mode/battle-report.ts",
+      "source": "src/hud/components/demo-mode/battle-report.ts",
+      "sourceBlob": "6afb1d7ed1db5f8974f331f46a778c572274910d"
+    },
+    {
+      "path": "src/hud/components/demo-mode/demo-candidates.ts",
+      "source": "src/hud/components/demo-mode/demo-candidates.ts",
+      "sourceBlob": "7d7878567c58c5a3563d99831b85ea859d522a1e"
+    },
+    {
+      "path": "src/hud/components/demo-mode/demo-playback.ts",
+      "source": "src/hud/components/demo-mode/demo-playback.ts",
+      "sourceBlob": "a8df2d511f1847758f84fcc4e5da1cdecf3a3c43"
+    },
+    {
+      "path": "src/hud/components/demo-mode/demo-registry.ts",
+      "source": "src/hud/components/demo-mode/demo-registry.ts",
+      "sourceBlob": "b5218c301bd9242f85c3f570023e0497a9157410"
+    },
+    {
+      "path": "src/hud/components/demo-mode/demo-replay-controller.ts",
+      "source": "src/hud/components/demo-mode/demo-replay-controller.ts",
+      "sourceBlob": "eaaddfd5909841d2b81766a7e9a5eeb5cc5b4f73"
+    },
+    {
+      "path": "src/hud/components/demo-mode/demo-scenario.ts",
+      "source": "src/hud/components/demo-mode/demo-scenario.ts",
+      "sourceBlob": "138056de156e0654219c55361b08d6485e12085d"
+    },
+    {
+      "path": "src/hud/components/demo-mode/demo-session.ts",
+      "source": "src/hud/components/demo-mode/demo-session.ts",
+      "sourceBlob": "894933f05d26c5caac30c52d323df7a90766f776"
+    },
+    {
+      "path": "src/hud/components/demo-mode/demo-task-replay.ts",
+      "source": "src/hud/components/demo-mode/demo-task-replay.ts",
+      "sourceBlob": "503bc6696e57de9a2b52e0b2413d417707b2038f"
+    },
+    {
+      "path": "src/hud/components/empty-state/empty-state.ts",
+      "source": "src/hud/components/empty-state/empty-state.ts",
+      "sourceBlob": "73292df9e38092cabc7c3f52d845e76167bcd6b0"
+    },
+    {
+      "path": "src/hud/components/gateway-banner/gateway-banner.ts",
+      "source": "src/hud/components/gateway-banner/gateway-banner.ts",
+      "sourceBlob": "af69bc426a6a78119167d18a368f5414f2ee4834"
+    },
+    {
+      "path": "src/hud/components/growth-chart/growth-chart.ts",
+      "source": "src/hud/components/growth-chart/growth-chart.ts",
+      "sourceBlob": "889d35b0a21219794b80d45ae29395532d6b991c"
+    },
+    {
+      "path": "src/hud/components/marquee/marquee-catalog.ts",
+      "source": "src/hud/components/marquee/marquee-catalog.ts",
+      "sourceBlob": "82eb9d274d1e874aeec101e3c4c9ff45900982e4"
+    },
+    {
+      "path": "src/hud/components/marquee/marquee.ts",
+      "source": "src/hud/components/marquee/marquee.ts",
+      "sourceBlob": "cd776dda20b209e966bb1291a2864203fe7e721d"
+    },
+    {
+      "path": "src/hud/components/marquee/milestone.ts",
+      "source": "src/hud/components/marquee/milestone.ts",
+      "sourceBlob": "dd1f376483dfee10d4e432935213c48384472270"
+    },
+    {
+      "path": "src/hud/components/minimap/minimap-projection.ts",
+      "source": "src/hud/components/minimap/minimap-projection.ts",
+      "sourceBlob": "9554f5cc4a0bb8a78d49c2a44300008df0bcd3b7"
+    },
+    {
+      "path": "src/hud/components/minimap/minimap.ts",
+      "source": "src/hud/components/minimap/minimap.ts",
+      "sourceBlob": "38e7a8485f04973c393fbc6f6cfbf649b8f29a91"
+    },
+    {
+      "path": "src/hud/components/mode-strip/mode-strip.ts",
+      "source": "src/hud/components/mode-strip/mode-strip.ts",
+      "sourceBlob": "bb11f6cd4ade34b6a5b3c9194634677a1f12ffe9"
+    },
+    {
+      "path": "src/hud/components/new-task-dialog/dispatch-budget.ts",
+      "source": "src/hud/components/new-task-dialog/dispatch-budget.ts",
+      "sourceBlob": "06e95086eae5324b0ffc73bb6e88f2b7448ff342"
+    },
+    {
+      "path": "src/hud/components/new-task-dialog/new-task-dialog.ts",
+      "source": "src/hud/components/new-task-dialog/new-task-dialog.ts",
+      "sourceBlob": "ebca99206c690e3f14a7c95be381e7061177a0c7"
+    },
+    {
+      "path": "src/hud/components/onboarding-tour/onboarding-tour-catalog.ts",
+      "source": "src/hud/components/onboarding-tour/onboarding-tour-catalog.ts",
+      "sourceBlob": "f6ba236f27e896edfd20739a4d9d5426c141786f"
+    },
+    {
+      "path": "src/hud/components/onboarding-tour/onboarding-tour.ts",
+      "source": "src/hud/components/onboarding-tour/onboarding-tour.ts",
+      "sourceBlob": "6c5243cccf45d1e572e9c5dafb0bb233874ff16a"
+    },
+    {
+      "path": "src/hud/components/reading-column/reading-column.ts",
+      "source": "src/hud/components/reading-column/reading-column.ts",
+      "sourceBlob": "4205a2751a2d97c85bdcb17156a537413a5356d0"
+    },
+    {
+      "path": "src/hud/components/reading-column/reading-logic.ts",
+      "source": "src/hud/components/reading-column/reading-logic.ts",
+      "sourceBlob": "254ac23f2a93a3762057942161a7149f561ff9b1"
+    },
+    {
+      "path": "src/hud/components/replay/day-replay.ts",
+      "source": "src/hud/components/replay/day-replay.ts",
+      "sourceBlob": "1743fed40be6c488caf5b4dd65850803da350c88"
+    },
+    {
+      "path": "src/hud/components/replay/replay-catalog.ts",
+      "source": "src/hud/components/replay/replay-catalog.ts",
+      "sourceBlob": "3ba6476c58a5031e289e7db3cf1435a7d1cfaf16"
+    },
+    {
+      "path": "src/hud/components/replay/replay-clock.ts",
+      "source": "src/hud/components/replay/replay-clock.ts",
+      "sourceBlob": "013dfe8017cf74cec898410a9fc273f7d3157025"
+    },
+    {
+      "path": "src/hud/components/replay/replay-controller.ts",
+      "source": "src/hud/components/replay/replay-controller.ts",
+      "sourceBlob": "cb3324b418d847c8df88807c1089c822be441124"
+    },
+    {
+      "path": "src/hud/components/replay/replay-projection.ts",
+      "source": "src/hud/components/replay/replay-projection.ts",
+      "sourceBlob": "46c808f14d2fe6825b75154bf39a357172704238"
+    },
+    {
+      "path": "src/hud/components/rts-focus-search/rts-focus-search.ts",
+      "source": "src/hud/components/rts-focus-search/rts-focus-search.ts",
+      "sourceBlob": "3d96e21b266f17be48e624a061d15aab3a64f86c"
+    },
+    {
+      "path": "src/hud/components/screen-fx/error-glow.ts",
+      "source": "src/hud/components/screen-fx/error-glow.ts",
+      "sourceBlob": "f76679fbc8340caa8309c643624d030ba320da02"
+    },
+    {
+      "path": "src/hud/components/screen-fx/scan-band.ts",
+      "source": "src/hud/components/screen-fx/scan-band.ts",
+      "sourceBlob": "ad9404b3181c07dd93ed482f389968fd9b5c2cff"
+    },
+    {
+      "path": "src/hud/components/screen-fx/screen-fx-catalog.ts",
+      "source": "src/hud/components/screen-fx/screen-fx-catalog.ts",
+      "sourceBlob": "25ef016ab373bd949d428dc3f032648d53b74f9a"
+    },
+    {
+      "path": "src/hud/components/sfx/sfx-service.ts",
+      "source": "src/hud/components/sfx/sfx-service.ts",
+      "sourceBlob": "7a2124d09de80d224535eaa5923887390cf50c08"
+    },
+    {
+      "path": "src/hud/components/shortcuts/shortcut-catalog.ts",
+      "source": "src/hud/components/shortcuts/shortcut-catalog.ts",
+      "sourceBlob": "8c30c8ea9480adf89a05e7e4d88021182c0cb12b"
+    },
+    {
+      "path": "src/hud/components/shortcuts/shortcut-help.ts",
+      "source": "src/hud/components/shortcuts/shortcut-help.ts",
+      "sourceBlob": "a23286892439362c50b25f4b9e8fa66c8eb161ca"
+    },
+    {
+      "path": "src/hud/components/shortcuts/shortcut-manager.ts",
+      "source": "src/hud/components/shortcuts/shortcut-manager.ts",
+      "sourceBlob": "03ee86e977c4a8f9acc5d4c2f90cf8777b995a34"
+    },
+    {
+      "path": "src/hud/components/task-output/task-output-catalog.ts",
+      "source": "src/hud/components/task-output/task-output-catalog.ts",
+      "sourceBlob": "0dff28deb30ff9c41eebb61e08c7c4ac603e07f6"
+    },
+    {
+      "path": "src/hud/components/task-output/task-output-panel.ts",
+      "source": "src/hud/components/task-output/task-output-panel.ts",
+      "sourceBlob": "e4596215cba2464934a14c0babec24a8bcdcb8c5"
+    },
+    {
+      "path": "src/hud/components/team-onboarding/team-onboarding.ts",
+      "source": "src/hud/components/team-onboarding/team-onboarding.ts",
+      "sourceBlob": "09007a4acf2493bac07a681962dfffdf876fd93f"
+    },
+    {
+      "path": "src/hud/components/team-wizard/team-wizard-port.ts",
+      "source": "src/hud/components/team-wizard/team-wizard-port.ts",
+      "sourceBlob": "8e1deacba1e1283bf9ee4e2f0ce3f8618b9cdc43"
+    },
+    {
+      "path": "src/hud/components/team-wizard/team-wizard.ts",
+      "source": "src/hud/components/team-wizard/team-wizard.ts",
+      "sourceBlob": "6bc9b02d200d4565f5267f6d811d08077e792a43"
+    },
+    {
+      "path": "src/hud/components/toast/toast-host.ts",
+      "source": "src/hud/components/toast/toast-host.ts",
+      "sourceBlob": "4fe814116069be35d0c5892b1920b260d4cafa54"
+    },
+    {
+      "path": "src/hud/dev/hud-dev-entry.ts",
+      "source": "src/hud/dev/hud-dev-entry.ts",
+      "sourceBlob": "80a3a86b8975d2b419a37983af5b5a20877a01a2"
+    },
+    {
+      "path": "src/hud/dev/hud-dev.html",
+      "source": "src/hud/dev/hud-dev.html",
+      "sourceBlob": "cb39180f9360d6baa4349104cda73fbad9a277d7"
+    },
+    {
+      "path": "src/hud/global.d.ts",
+      "source": "src/hud/global.d.ts",
+      "sourceBlob": "f962cf06ccec3f22362daf7fe4b74bcec68a11dc"
+    },
+    {
+      "path": "src/hud/layers/info-layer.ts",
+      "source": "src/hud/layers/info-layer.ts",
+      "sourceBlob": "3071f005bfc378b4d9e8723240fe10b78a512cae"
+    },
+    {
+      "path": "src/hud/layers/layer-switch.ts",
+      "source": "src/hud/layers/layer-switch.ts",
+      "sourceBlob": "3c2fc5cae07336e38151d72b5e27eb07b5b0b054"
+    },
+    {
+      "path": "src/hud/layers/occlusion.ts",
+      "source": "src/hud/layers/occlusion.ts",
+      "sourceBlob": "61d8f4d59884421b8fb70e8ce6dc15b729e60e38"
+    },
+    {
+      "path": "src/hud/layout/battle-reserve.ts",
+      "source": "src/hud/layout/battle-reserve.ts",
+      "sourceBlob": "b31ff7d8a22536a23b33b64a2f47d00ff0dd5993"
+    },
+    {
+      "path": "src/hud/layout/hud-layout.ts",
+      "source": "src/hud/layout/hud-layout.ts",
+      "sourceBlob": "f7495daa102ca0cb12f60258fcb533cf2266caed"
+    },
+    {
+      "path": "src/hud/layout/narrow-viewport.ts",
+      "source": "src/hud/layout/narrow-viewport.ts",
+      "sourceBlob": "f631216bc8f5cc2465038772d588746ef61eb881"
+    },
+    {
+      "path": "src/hud/lib/app-actions.ts",
+      "source": "src/hud/lib/app-actions.ts",
+      "sourceBlob": "9f59a356bced94452122aead1f4d7e1e7b0232dc"
+    },
+    {
+      "path": "src/hud/lib/atlas-focus-event.ts",
+      "source": "src/hud/lib/atlas-focus-event.ts",
+      "sourceBlob": "4134c42ebc6ff883278ecccbc90da8537b1abe9b"
+    },
+    {
+      "path": "src/hud/lib/atlas-move-command.ts",
+      "source": "src/hud/lib/atlas-move-command.ts",
+      "sourceBlob": "1d862ea4cb66648bc1d80cfaf3c933e2891b6755"
+    },
+    {
+      "path": "src/hud/lib/command-registry.ts",
+      "source": "src/hud/lib/command-registry.ts",
+      "sourceBlob": "98005c99006c7206aa756cee9d141e37a34d94d0"
+    },
+    {
+      "path": "src/hud/lib/draft-store.ts",
+      "source": "src/hud/lib/draft-store.ts",
+      "sourceBlob": "b107c85340cac64d7f25acd1283a1294f46f7e82"
+    },
+    {
+      "path": "src/hud/lib/markdown.ts",
+      "source": "src/hud/lib/markdown.ts",
+      "sourceBlob": "5098579cff5f83e9359bd52728ba7adcc7734aa1"
+    },
+    {
+      "path": "src/hud/lib/recent-commands.ts",
+      "source": "src/hud/lib/recent-commands.ts",
+      "sourceBlob": "65e7208d67e16705982f1b5329a5ee7dcef32887"
+    },
+    {
+      "path": "src/hud/lib/team-builder.ts",
+      "source": "src/hud/lib/team-builder.ts",
+      "sourceBlob": "621008de6ea4db5a8ec346fc97d915e50164e258"
+    },
+    {
+      "path": "src/hud/panels/agent-catalog.ts",
+      "source": "src/hud/panels/agent-catalog.ts",
+      "sourceBlob": "73590876f28c242f73b1098bde9739765b11cbe7"
+    },
+    {
+      "path": "src/hud/panels/agent-panel.ts",
+      "source": "src/hud/panels/agent-panel.ts",
+      "sourceBlob": "4beea44053f08854140b88eea8eba6d03915aa7a"
+    },
+    {
+      "path": "src/hud/panels/atlas-catalog.ts",
+      "source": "src/hud/panels/atlas-catalog.ts",
+      "sourceBlob": "e7a93aab8e15cc0add17bc1dd0b68687f26464a6"
+    },
+    {
+      "path": "src/hud/panels/command-catalog.ts",
+      "source": "src/hud/panels/command-catalog.ts",
+      "sourceBlob": "5866749c3ac3049cb2a146a2bd1f0610621988a9"
+    },
+    {
+      "path": "src/hud/panels/command-panel.ts",
+      "source": "src/hud/panels/command-panel.ts",
+      "sourceBlob": "99509070aff91ae3453530b995bf1da4ddadd656"
+    },
+    {
+      "path": "src/hud/panels/command-registry.ts",
+      "source": "src/hud/panels/command-registry.ts",
+      "sourceBlob": "2bf098c3fa2f207e58bc30be854a27f731e21b4d"
+    },
+    {
+      "path": "src/hud/panels/copilot-toolbar-model.ts",
+      "source": "src/hud/panels/copilot-toolbar-model.ts",
+      "sourceBlob": "b4c579bd32b0bfac268b55075ac9cc50f2988d9f"
+    },
+    {
+      "path": "src/hud/panels/focus-fire-cooldown.ts",
+      "source": "src/hud/panels/focus-fire-cooldown.ts",
+      "sourceBlob": "5f1f8ed4ba265b29ba48fa6e1c1640f193a8f832"
+    },
+    {
+      "path": "src/hud/panels/log-catalog.ts",
+      "source": "src/hud/panels/log-catalog.ts",
+      "sourceBlob": "18c65f9b2c365f773699fdaa637a51e0e553a3a2"
+    },
+    {
+      "path": "src/hud/panels/log-drawer.ts",
+      "source": "src/hud/panels/log-drawer.ts",
+      "sourceBlob": "2a9fffabecdcd3b3e075c739ff9046f24f8e3495"
+    },
+    {
+      "path": "src/hud/panels/mission-confirm.ts",
+      "source": "src/hud/panels/mission-confirm.ts",
+      "sourceBlob": "e5c00920e82fd4097008452810935dd37ac23deb"
+    },
+    {
+      "path": "src/hud/panels/needs-you-catalog.ts",
+      "source": "src/hud/panels/needs-you-catalog.ts",
+      "sourceBlob": "5b3bbc2fd0808e96cdd1d86d96100daed080332c"
+    },
+    {
+      "path": "src/hud/panels/needs-you-inbox.ts",
+      "source": "src/hud/panels/needs-you-inbox.ts",
+      "sourceBlob": "0a9fdd8078a92762bfd6b4559d1c8ee2ccf5c73a"
+    },
+    {
+      "path": "src/hud/panels/pipeline-catalog.ts",
+      "source": "src/hud/panels/pipeline-catalog.ts",
+      "sourceBlob": "b19e7d2516bfe3eaaa3afbf51995202c20b318c8"
+    },
+    {
+      "path": "src/hud/panels/project-drawer-catalog.ts",
+      "source": "src/hud/panels/project-drawer-catalog.ts",
+      "sourceBlob": "cb6a6dc6a07c1f2a10ac3b658cc69ca36210a0d3"
+    },
+    {
+      "path": "src/hud/panels/project-drawer.ts",
+      "source": "src/hud/panels/project-drawer.ts",
+      "sourceBlob": "0259b3ad0f6c36fa36fc3f27ac6b4abfc24827c3"
+    },
+    {
+      "path": "src/hud/panels/prompt-composer.ts",
+      "source": "src/hud/panels/prompt-composer.ts",
+      "sourceBlob": "d093d5eee444a0e38ca20c0de35bb3b5aef57edd"
+    },
+    {
+      "path": "src/hud/panels/session-catalog.ts",
+      "source": "src/hud/panels/session-catalog.ts",
+      "sourceBlob": "5f4c58706e7b2ab501d0b2a4a27f1642f67c52ee"
+    },
+    {
+      "path": "src/hud/panels/session-panel.ts",
+      "source": "src/hud/panels/session-panel.ts",
+      "sourceBlob": "245ccb1aa371bd994e725ea426de8389672efa17"
+    },
+    {
+      "path": "src/hud/panels/swimlane-catalog.ts",
+      "source": "src/hud/panels/swimlane-catalog.ts",
+      "sourceBlob": "e7891bfffd9150da114a201cf7cc8052fe1f6847"
+    },
+    {
+      "path": "src/hud/panels/swimlane-timeline.ts",
+      "source": "src/hud/panels/swimlane-timeline.ts",
+      "sourceBlob": "e5bdd094c0f202a459c8035f7e2664cc4ac68222"
+    },
+    {
+      "path": "src/hud/panels/swimlane.ts",
+      "source": "src/hud/panels/swimlane.ts",
+      "sourceBlob": "9ae3c2044e4694080bd1d17d0036cf144a0ac6c1"
+    },
+    {
+      "path": "src/hud/panels/task-assign-catalog.ts",
+      "source": "src/hud/panels/task-assign-catalog.ts",
+      "sourceBlob": "bd654c58b071e2dccc6a67b515ecea9322b32e07"
+    },
+    {
+      "path": "src/hud/panels/task-board-catalog.ts",
+      "source": "src/hud/panels/task-board-catalog.ts",
+      "sourceBlob": "58929748b5f515204496a0777eba8a619fcb335b"
+    },
+    {
+      "path": "src/hud/panels/task-board.ts",
+      "source": "src/hud/panels/task-board.ts",
+      "sourceBlob": "4abc0f718a0db7758d8242c2f60852b3dd55c2ca"
+    },
+    {
+      "path": "src/hud/panels/task-status-line.ts",
+      "source": "src/hud/panels/task-status-line.ts",
+      "sourceBlob": "88001081558a851caf23bde3b356ff11570bc2eb"
+    },
+    {
+      "path": "src/hud/panels/trophy-catalog.ts",
+      "source": "src/hud/panels/trophy-catalog.ts",
+      "sourceBlob": "3440afa4c24e47d9c0cb4757048333d4bdb98822"
+    },
+    {
+      "path": "src/hud/panels/trophy-wall.ts",
+      "source": "src/hud/panels/trophy-wall.ts",
+      "sourceBlob": "cb70d6b3cf2bbf890c4f8b508ba5e601a8d348af"
+    },
+    {
+      "path": "src/hud/screens/agent-manifest-port.ts",
+      "source": "src/hud/screens/agent-manifest-port.ts",
+      "sourceBlob": "ae30d65a6c0f76b3e00e034f2ee42c7d34db1320"
+    },
+    {
+      "path": "src/hud/screens/appearance-preview-port.ts",
+      "source": "src/hud/screens/appearance-preview-port.ts",
+      "sourceBlob": "8a289fc74909a4c6a332c42816add12f721f8957"
+    },
+    {
+      "path": "src/hud/screens/appearance-unlock-catalog.ts",
+      "source": "src/hud/screens/appearance-unlock-catalog.ts",
+      "sourceBlob": "1d0e45b47974997eae4acc20e23e905246a5d43e"
+    },
+    {
+      "path": "src/hud/screens/backend-preferences-port.ts",
+      "source": "src/hud/screens/backend-preferences-port.ts",
+      "sourceBlob": "816cf3804ed1edaedad0cac0606e0a2cf44a42de"
+    },
+    {
+      "path": "src/hud/screens/character-catalog.ts",
+      "source": "src/hud/screens/character-catalog.ts",
+      "sourceBlob": "1e0f491d5f7d7d6e6469fd7d1b3c902caaeac0ce"
+    },
+    {
+      "path": "src/hud/screens/character-experience.ts",
+      "source": "src/hud/screens/character-experience.ts",
+      "sourceBlob": "6eed69ccb5cc052ebca461d2859a2e744e43ee65"
+    },
+    {
+      "path": "src/hud/screens/character-growth-data.ts",
+      "source": "src/hud/screens/character-growth-data.ts",
+      "sourceBlob": "c6aafc8b16def374e7d582fa883507d0c9b7997c"
+    },
+    {
+      "path": "src/hud/screens/character-screen-chrome.ts",
+      "source": "src/hud/screens/character-screen-chrome.ts",
+      "sourceBlob": "42f7556983a28a14218bbf340e9f25dcb1e54190"
+    },
+    {
+      "path": "src/hud/screens/character-screen-events.ts",
+      "source": "src/hud/screens/character-screen-events.ts",
+      "sourceBlob": "9856f47ec924959d07ab31fc4ad509cc77b28f77"
+    },
+    {
+      "path": "src/hud/screens/character-screen-templates.ts",
+      "source": "src/hud/screens/character-screen-templates.ts",
+      "sourceBlob": "313404270eebb9ebe68859f82f429f0946dae25a"
+    },
+    {
+      "path": "src/hud/screens/character-screen.ts",
+      "source": "src/hud/screens/character-screen.ts",
+      "sourceBlob": "200223f4a6e04b1bf7ee7b9befe7dbf9147b7f47"
+    },
+    {
+      "path": "src/hud/screens/copilot-agent-port.ts",
+      "source": "src/hud/screens/copilot-agent-port.ts",
+      "sourceBlob": "8495c71ef43f64627f7e9a951361363f03679153"
+    },
+    {
+      "path": "src/hud/screens/custom-agents-port.ts",
+      "source": "src/hud/screens/custom-agents-port.ts",
+      "sourceBlob": "82043028c8aa8077cba9d77b88cb4cecb4e51d3f"
+    },
+    {
+      "path": "src/hud/screens/growth-catalog.ts",
+      "source": "src/hud/screens/growth-catalog.ts",
+      "sourceBlob": "b4e75271397ec024dfb14a26bc5a2795822707bb"
+    },
+    {
+      "path": "src/hud/screens/lobby-catalog.ts",
+      "source": "src/hud/screens/lobby-catalog.ts",
+      "sourceBlob": "6857df35ce1dfae1ba05ef5b2f67434a7de3c89b"
+    },
+    {
+      "path": "src/hud/screens/lobby-panel.ts",
+      "source": "src/hud/screens/lobby-panel.ts",
+      "sourceBlob": "26c02905bf1ec46c891b4206b102336ff2b21732"
+    },
+    {
+      "path": "src/hud/screens/main-screen-controls.ts",
+      "source": "src/hud/screens/main-screen-controls.ts",
+      "sourceBlob": "ed26b2a85c8e9a029536851601b5cc19ff4f3315"
+    },
+    {
+      "path": "src/hud/screens/main-screen-layout.ts",
+      "source": "src/hud/screens/main-screen-layout.ts",
+      "sourceBlob": "c51140981d096f74bb7162327096acf792629139"
+    },
+    {
+      "path": "src/hud/screens/main-screen-panels.ts",
+      "source": "src/hud/screens/main-screen-panels.ts",
+      "sourceBlob": "83eaaf5d6160f3ac378438df23c6d29a3a54f6df"
+    },
+    {
+      "path": "src/hud/screens/main-screen-style.ts",
+      "source": "src/hud/screens/main-screen-style.ts",
+      "sourceBlob": "7394db5a931eab23b927bee0c216c6ecdcbe0de1"
+    },
+    {
+      "path": "src/hud/screens/main-screen-view.ts",
+      "source": "src/hud/screens/main-screen-view.ts",
+      "sourceBlob": "6e4b3ae0645049e732a3a57d54d63fd730b1e0f2"
+    },
+    {
+      "path": "src/hud/screens/main-screen.ts",
+      "source": "src/hud/screens/main-screen.ts",
+      "sourceBlob": "00f27aa3ec69e17454d414a177cf1d615a7a53db"
+    },
+    {
+      "path": "src/hud/screens/onboarding-catalog.ts",
+      "source": "src/hud/screens/onboarding-catalog.ts",
+      "sourceBlob": "a602977ce9e65d9f882a30098ab37066c9b40dc8"
+    },
+    {
+      "path": "src/hud/screens/onboarding-screen.ts",
+      "source": "src/hud/screens/onboarding-screen.ts",
+      "sourceBlob": "5c800b848623ae6690711e3099cc9c04e2283e31"
+    },
+    {
+      "path": "src/hud/screens/persona-presets.ts",
+      "source": "src/hud/screens/persona-presets.ts",
+      "sourceBlob": "d54cd7a108a9c5a3b1a6826afd5e943586c2d98f"
+    },
+    {
+      "path": "src/hud/screens/settings-screen.ts",
+      "source": "src/hud/screens/settings-screen.ts",
+      "sourceBlob": "5ac102414c1f5ce0adb03d4e897afbeb39c77dc6"
+    },
+    {
+      "path": "src/hud/screens/status-catalog.ts",
+      "source": "src/hud/screens/status-catalog.ts",
+      "sourceBlob": "121141b993db8b2290fbad4ac489fb679791bfbc"
+    },
+    {
+      "path": "src/hud/screens/status-screen.ts",
+      "source": "src/hud/screens/status-screen.ts",
+      "sourceBlob": "72aa914efd1d3e81f964048f09a18aa756355b10"
+    },
+    {
+      "path": "src/hud/sound-engine.ts",
+      "source": "src/hud/sound-engine.ts",
+      "sourceBlob": "9dfe2176b626de47a49c5a08179105c8e6c590d5"
+    },
+    {
+      "path": "src/hud/theme/__tests__/css-token-parser.ts",
+      "source": "src/hud/theme/__tests__/css-token-parser.ts",
+      "sourceBlob": "c52b8c5a2a7eb4a15f33a62873f64bf3f44bd295"
+    },
+    {
+      "path": "src/hud/theme/__tests__/playwright.config.ts",
+      "source": "src/hud/theme/__tests__/playwright.config.ts",
+      "sourceBlob": "be45142ffe62ecd19957ac0406435590c0278141"
+    },
+    {
+      "path": "src/hud/theme/__tests__/surface-token-cases.ts",
+      "source": "src/hud/theme/__tests__/surface-token-cases.ts",
+      "sourceBlob": "f7a4c7022cc1f184c6676c62ebaf261c247d8026"
+    },
+    {
+      "path": "src/hud/theme/demo-mode.ts",
+      "source": "src/hud/theme/demo-mode.ts",
+      "sourceBlob": "116d402cf5ff57afce3f3731c97ea519576579ae"
+    },
+    {
+      "path": "src/hud/theme/demo-readonly.ts",
+      "source": "src/hud/theme/demo-readonly.ts",
+      "sourceBlob": "5fe4e8bef8a99e8226a3e43f948afcd966479e6c"
+    },
+    {
+      "path": "src/hud/theme/fx-palette-reader.ts",
+      "source": "src/hud/theme/fx-palette-reader.ts",
+      "sourceBlob": "0d44ca572aa077940772bfe157669828f8241abe"
+    },
+    {
+      "path": "src/hud/theme/layer-tokens.ts",
+      "source": "src/hud/theme/layer-tokens.ts",
+      "sourceBlob": "fb1969a98cf1056f0d700bba7e1a73b877419da4"
+    },
+    {
+      "path": "src/hud/theme/motion-tokens.ts",
+      "source": "src/hud/theme/motion-tokens.ts",
+      "sourceBlob": "8fe676ea86fac22217828b442d3b5c2a897cd8ae"
+    },
+    {
+      "path": "src/hud/theme/pixel-font.ts",
+      "source": "src/hud/theme/pixel-font.ts",
+      "sourceBlob": "0c45541ad8152efe8dc7918842179aee9c1d0886"
+    },
+    {
+      "path": "src/hud/theme/skin-icons.ts",
+      "source": "src/hud/theme/skin-icons.ts",
+      "sourceBlob": "2917dde23dbde6a8444199d30fa001cab31a53d2"
+    },
+    {
+      "path": "src/hud/theme/skin-pixel-layer.css",
+      "source": "src/hud/theme/skin-pixel-layer.css",
+      "sourceBlob": "e04cefaf629031e8b9a1212008e2720ef00374dc"
+    },
+    {
+      "path": "src/hud/theme/surface-tokens.ts",
+      "source": "src/hud/theme/surface-tokens.ts",
+      "sourceBlob": "628dd753267cd2647abd284b8eb096627ce6fa57"
+    },
+    {
+      "path": "src/hud/theme/theme-controller.ts",
+      "source": "src/hud/theme/theme-controller.ts",
+      "sourceBlob": "7e100fb31dd6bf296c02baa9c0d074aa4e9e07ba"
+    },
+    {
+      "path": "src/hud/theme/tokens-aurora.css",
+      "source": "src/hud/theme/tokens-aurora.css",
+      "sourceBlob": "391b801efcb9a9711404098ed79d8cc3af9e1816"
+    },
+    {
+      "path": "src/hud/theme/tokens-crimson.css",
+      "source": "src/hud/theme/tokens-crimson.css",
+      "sourceBlob": "6978370e29ba933654958a778c349c551c52e273"
+    },
+    {
+      "path": "src/hud/theme/tokens-default.css",
+      "source": "src/hud/theme/tokens-default.css",
+      "sourceBlob": "a4103cf17659b14c5f70af3b6b34a3e983fcd432"
+    },
+    {
+      "path": "src/hud/theme/tokens-forest.css",
+      "source": "src/hud/theme/tokens-forest.css",
+      "sourceBlob": "7fbb5295bf72ae678451d5e1cff22e03a10a1e35"
+    },
+    {
+      "path": "src/hud/theme/tokens-mono.css",
+      "source": "src/hud/theme/tokens-mono.css",
+      "sourceBlob": "2f83c5e1d74f14cdcbbb78750b459e532395340b"
+    },
+    {
+      "path": "src/hud/theme/tokens-ocean.css",
+      "source": "src/hud/theme/tokens-ocean.css",
+      "sourceBlob": "949170b48eb878b6047a8a058d7f313a55f77ccf"
+    },
+    {
+      "path": "src/hud/theme/tokens-pixel.css",
+      "source": "src/hud/theme/tokens-pixel.css",
+      "sourceBlob": "0e47b612841a391ac58ab7ba7801efdbe68e2536"
+    },
+    {
+      "path": "src/hud/theme/tokens-sunset.css",
+      "source": "src/hud/theme/tokens-sunset.css",
+      "sourceBlob": "7ff91b8417e7a38bbcb61728d31d26ba09400232"
+    },
+    {
+      "path": "src/hud/theme/type-scale.ts",
+      "source": "src/hud/theme/type-scale.ts",
+      "sourceBlob": "d3e8daa2c1b1572e0afc7d06ce44bcf6b057df43"
+    },
+    {
+      "path": "src/hud/theme/visual-tokens.ts",
+      "source": "src/hud/theme/visual-tokens.ts",
+      "sourceBlob": "ff682385fa558b06c635297cb27c4e9b777ebe7c"
+    },
+    {
+      "path": "src/hud/widgets/icon-set.ts",
+      "source": "src/hud/widgets/icon-set.ts",
+      "sourceBlob": "e4510b2e533e41bf333b5a037ee0de68a97ff41a"
+    },
+    {
+      "path": "src/hud/widgets/strat-button.ts",
+      "source": "src/hud/widgets/strat-button.ts",
+      "sourceBlob": "4bd7544b93ba29e86978a992b94bd30a382173a1"
+    },
+    {
+      "path": "src/world/README.md",
+      "source": "src/world/README.md",
+      "sourceBlob": "e64592684773946796bc46638c84a3c8f1e0b7ab"
+    },
+    {
+      "path": "src/world/appearance/__tests__/helpers/bake-fixture.ts",
+      "source": "src/world/appearance/__tests__/helpers/bake-fixture.ts",
+      "sourceBlob": "cefcbc9e64ee1b14f622fb5dcd27fe1b9109be2d"
+    },
+    {
+      "path": "src/world/appearance/__tests__/helpers/building-sample-recipes.ts",
+      "source": "src/world/appearance/__tests__/helpers/building-sample-recipes.ts",
+      "sourceBlob": "6644e7e1f56791d54a27800a8ca61e7fb58653e7"
+    },
+    {
+      "path": "src/world/appearance/__tests__/helpers/building-sample-writer.ts",
+      "source": "src/world/appearance/__tests__/helpers/building-sample-writer.ts",
+      "sourceBlob": "f507a5de895928739d794a4817b022d5f27e665f"
+    },
+    {
+      "path": "src/world/appearance/__tests__/helpers/composer-version-hash.ts",
+      "source": "src/world/appearance/__tests__/helpers/composer-version-hash.ts",
+      "sourceBlob": "9968353b6be1ca85d744e6cac6053b82bbd25d4b"
+    },
+    {
+      "path": "src/world/appearance/__tests__/helpers/fakes.ts",
+      "source": "src/world/appearance/__tests__/helpers/fakes.ts",
+      "sourceBlob": "2503a8e6f9653b908b0a9818913cbc089d5f1d28"
+    },
+    {
+      "path": "src/world/appearance/__tests__/helpers/scenery-sample-recipes.ts",
+      "source": "src/world/appearance/__tests__/helpers/scenery-sample-recipes.ts",
+      "sourceBlob": "a13bda0c42a0291318b048ac0fabaa63bd05524c"
+    },
+    {
+      "path": "src/world/appearance/__tests__/helpers/scenery-sample-writer.ts",
+      "source": "src/world/appearance/__tests__/helpers/scenery-sample-writer.ts",
+      "sourceBlob": "065dd857289f06182a86ab3ac9b013ffd851d293"
+    },
+    {
+      "path": "src/world/appearance/appearance-randomizer.ts",
+      "source": "src/world/appearance/appearance-randomizer.ts",
+      "sourceBlob": "23b4be6f616784f65363ab53612a97aa6c65a626"
+    },
+    {
+      "path": "src/world/appearance/bake-cache-key.ts",
+      "source": "src/world/appearance/bake-cache-key.ts",
+      "sourceBlob": "ddf7c27956fd26ac41bb642fe6b1f010b76afa9b"
+    },
+    {
+      "path": "src/world/appearance/bake-sheet-meta.ts",
+      "source": "src/world/appearance/bake-sheet-meta.ts",
+      "sourceBlob": "2ace449d2e4f5293a8a725f673ce9b92f1955b3f"
+    },
+    {
+      "path": "src/world/appearance/brand-presets.ts",
+      "source": "src/world/appearance/brand-presets.ts",
+      "sourceBlob": "a37ca743088a70d652fae8db1613b2b06e82c845"
+    },
+    {
+      "path": "src/world/appearance/building-bake-cache-key.ts",
+      "source": "src/world/appearance/building-bake-cache-key.ts",
+      "sourceBlob": "ecd800a53d98c73a9635e105dc5dcaf6833205c7"
+    },
+    {
+      "path": "src/world/appearance/building-composer-version.ts",
+      "source": "src/world/appearance/building-composer-version.ts",
+      "sourceBlob": "a74bea248e9e30a9a4f0f99c9b81b414946e4465"
+    },
+    {
+      "path": "src/world/appearance/building-composer.ts",
+      "source": "src/world/appearance/building-composer.ts",
+      "sourceBlob": "c3e7472c031161cd1ef68374d6a1484e58a35d6d"
+    },
+    {
+      "path": "src/world/appearance/building-part-registry.ts",
+      "source": "src/world/appearance/building-part-registry.ts",
+      "sourceBlob": "e9da315c0047b066e1d1a6164589c3d17252d833"
+    },
+    {
+      "path": "src/world/appearance/building-recipe-schema.ts",
+      "source": "src/world/appearance/building-recipe-schema.ts",
+      "sourceBlob": "4cc4dc955a144c2402100b39ff7a33dcce26cece"
+    },
+    {
+      "path": "src/world/appearance/building-render-pipeline.ts",
+      "source": "src/world/appearance/building-render-pipeline.ts",
+      "sourceBlob": "d86b85ef0faccd0edf2abf8c53dcd1e2dd7228fc"
+    },
+    {
+      "path": "src/world/appearance/building-sprite-png.ts",
+      "source": "src/world/appearance/building-sprite-png.ts",
+      "sourceBlob": "0e9d1300c17d62ebd5817af1eaf6afda5032bcdd"
+    },
+    {
+      "path": "src/world/appearance/building-sprite-raster.ts",
+      "source": "src/world/appearance/building-sprite-raster.ts",
+      "sourceBlob": "264d064e55263c518ea30e02e0603a6f2c2c80c5"
+    },
+    {
+      "path": "src/world/appearance/character-composer.ts",
+      "source": "src/world/appearance/character-composer.ts",
+      "sourceBlob": "86c52f41f6b4f48eb7ec89c5f7ef26792fa79b44"
+    },
+    {
+      "path": "src/world/appearance/character-look.ts",
+      "source": "src/world/appearance/character-look.ts",
+      "sourceBlob": "bb99b0ba1e11081f73d0b16d5740ad6410253d80"
+    },
+    {
+      "path": "src/world/appearance/code-fx-policy.ts",
+      "source": "src/world/appearance/code-fx-policy.ts",
+      "sourceBlob": "0c5f4d4dda287317e54d06d05370cf73d3b83146"
+    },
+    {
+      "path": "src/world/appearance/code-fx-routing.ts",
+      "source": "src/world/appearance/code-fx-routing.ts",
+      "sourceBlob": "4ac2ae97fe29789b1774531b294e7707823188fc"
+    },
+    {
+      "path": "src/world/appearance/code-fx-sources.ts",
+      "source": "src/world/appearance/code-fx-sources.ts",
+      "sourceBlob": "9b306631fc39d5e06faa8e4d712c87278891555b"
+    },
+    {
+      "path": "src/world/appearance/composer-version.ts",
+      "source": "src/world/appearance/composer-version.ts",
+      "sourceBlob": "3d157eb20406d51775d011d544a1908d818f633a"
+    },
+    {
+      "path": "src/world/appearance/constants.ts",
+      "source": "src/world/appearance/constants.ts",
+      "sourceBlob": "cc7b0adf46ab6ec24ea1ce722b1d826cdd59aa4b"
+    },
+    {
+      "path": "src/world/appearance/fx-asset-path.ts",
+      "source": "src/world/appearance/fx-asset-path.ts",
+      "sourceBlob": "e84a6ddae1e9c4c7567d69f3059d98a67a847fe2"
+    },
+    {
+      "path": "src/world/appearance/fx-atlas.ts",
+      "source": "src/world/appearance/fx-atlas.ts",
+      "sourceBlob": "5df3ddc563e3df9e0422c701e7dd681041adbda3"
+    },
+    {
+      "path": "src/world/appearance/fx-palette.ts",
+      "source": "src/world/appearance/fx-palette.ts",
+      "sourceBlob": "07908dcf8629e8f06f094c3706a78df217446174"
+    },
+    {
+      "path": "src/world/appearance/fx-sources.generated.ts",
+      "source": "src/world/appearance/fx-sources.generated.ts",
+      "sourceBlob": "29e094644eedbff0eb655dac14cca73460fc6c8a"
+    },
+    {
+      "path": "src/world/appearance/fx-variants.ts",
+      "source": "src/world/appearance/fx-variants.ts",
+      "sourceBlob": "4a91b464cb0d2b9fe50e734c82dfab9fd7d1b22d"
+    },
+    {
+      "path": "src/world/appearance/image-cache.ts",
+      "source": "src/world/appearance/image-cache.ts",
+      "sourceBlob": "da0cbc5cbe80d9bd60418b67abdb058e1287b44c"
+    },
+    {
+      "path": "src/world/appearance/part-config.ts",
+      "source": "src/world/appearance/part-config.ts",
+      "sourceBlob": "072b896f7c1503727cac3f03c2d91e5fdc804dbf"
+    },
+    {
+      "path": "src/world/appearance/part-registry.ts",
+      "source": "src/world/appearance/part-registry.ts",
+      "sourceBlob": "c0aedcc3fe9a943b873af4c6892d26923442dc09"
+    },
+    {
+      "path": "src/world/appearance/phase-animation.ts",
+      "source": "src/world/appearance/phase-animation.ts",
+      "sourceBlob": "24985901643e14c69ae7fe4d88d1dbf8a5810ce8"
+    },
+    {
+      "path": "src/world/appearance/scenery-generators.ts",
+      "source": "src/world/appearance/scenery-generators.ts",
+      "sourceBlob": "a9eb535cea9844fab8bcd5955e06c30127f25ef5"
+    },
+    {
+      "path": "src/world/appearance/spritesheet-path.ts",
+      "source": "src/world/appearance/spritesheet-path.ts",
+      "sourceBlob": "cacc7a871d353edc78154fbec319e6e7dda739b5"
+    },
+    {
+      "path": "src/world/appearance/task-animation.ts",
+      "source": "src/world/appearance/task-animation.ts",
+      "sourceBlob": "a969d64e28ee9c5b80a6bdca6a1ef0db3465739c"
+    },
+    {
+      "path": "src/world/appearance/types.ts",
+      "source": "src/world/appearance/types.ts",
+      "sourceBlob": "d33683f8d3336b52b73ead6a61e6d74c57bf1a29"
+    },
+    {
+      "path": "src/world/appearance/unit-animation.ts",
+      "source": "src/world/appearance/unit-animation.ts",
+      "sourceBlob": "98c781207288ea631cd72a58be9818f607c3d199"
+    },
+    {
+      "path": "src/world/bridge/bus-adapter.ts",
+      "source": "src/world/bridge/bus-adapter.ts",
+      "sourceBlob": "73a8c3fdef79af5a468d386b31a15225bcdac736"
+    },
+    {
+      "path": "src/world/bridge/personality-index.ts",
+      "source": "src/world/bridge/personality-index.ts",
+      "sourceBlob": "801a97b4faad71c3743b76130dc36ec43dedffd9"
+    },
+    {
+      "path": "src/world/camera/camera-controller.ts",
+      "source": "src/world/camera/camera-controller.ts",
+      "sourceBlob": "5bbd36378b40c9c0b1936af2d275957a74f4e12f"
+    },
+    {
+      "path": "src/world/camera/camera-math.ts",
+      "source": "src/world/camera/camera-math.ts",
+      "sourceBlob": "2796e95d5850200e14861d780f4636edc064312c"
+    },
+    {
+      "path": "src/world/camera/camera-nav.ts",
+      "source": "src/world/camera/camera-nav.ts",
+      "sourceBlob": "b1aeeb6d1a8f9528436130a2602b1d92f3ed5efa"
+    },
+    {
+      "path": "src/world/camera/director-policy.ts",
+      "source": "src/world/camera/director-policy.ts",
+      "sourceBlob": "f082c5527ac10c72377694e78afdae78f6116c41"
+    },
+    {
+      "path": "src/world/camera/director.ts",
+      "source": "src/world/camera/director.ts",
+      "sourceBlob": "2b97bb411c2f91e43709dcde5248fe1bc80e267b"
+    },
+    {
+      "path": "src/world/camera/index.ts",
+      "source": "src/world/camera/index.ts",
+      "sourceBlob": "f466c904889760edc07ee4fcaef00f5c10a3ba36"
+    },
+    {
+      "path": "src/world/camera/project-overview-layout.ts",
+      "source": "src/world/camera/project-overview-layout.ts",
+      "sourceBlob": "9f17c0e4d882b55d5ce3ac2768454aa5cd5fc840"
+    },
+    {
+      "path": "src/world/camera/project-overview-marker.ts",
+      "source": "src/world/camera/project-overview-marker.ts",
+      "sourceBlob": "133a3f2ef36d838ff2fb22c967f30055ecfabe26"
+    },
+    {
+      "path": "src/world/click-semantics.ts",
+      "source": "src/world/click-semantics.ts",
+      "sourceBlob": "ea15dca7341c913468cb1c81b4f23ae20ea9b04c"
+    },
+    {
+      "path": "src/world/dev/animation-dev-scene.ts",
+      "source": "src/world/dev/animation-dev-scene.ts",
+      "sourceBlob": "40408ef868e78b4c8e5d4bf9642a0cc5835e728b"
+    },
+    {
+      "path": "src/world/dev/animation-dev.html",
+      "source": "src/world/dev/animation-dev.html",
+      "sourceBlob": "af6daeaa0bb663858ba1099bd76bb947d05095f9"
+    },
+    {
+      "path": "src/world/dev/animation-main.ts",
+      "source": "src/world/dev/animation-main.ts",
+      "sourceBlob": "c74a4c6ab3e46ca5b72f78afe0f094fd289d2b18"
+    },
+    {
+      "path": "src/world/dev/fx-dev-main.ts",
+      "source": "src/world/dev/fx-dev-main.ts",
+      "sourceBlob": "b06ee2eb622ba8dee8d3d1c4fec3fe965b79e97a"
+    },
+    {
+      "path": "src/world/dev/fx-dev.html",
+      "source": "src/world/dev/fx-dev.html",
+      "sourceBlob": "4303827d3e71af7e513882732017b20b55d42490"
+    },
+    {
+      "path": "src/world/dev/main.ts",
+      "source": "src/world/dev/main.ts",
+      "sourceBlob": "a44316070238f83681911f5c72baa774cda0fba0"
+    },
+    {
+      "path": "src/world/dev/speech-dev-scene.ts",
+      "source": "src/world/dev/speech-dev-scene.ts",
+      "sourceBlob": "abcff332939c5602a7b9c79f7c42a1524d62d26e"
+    },
+    {
+      "path": "src/world/dev/speech-dev.html",
+      "source": "src/world/dev/speech-dev.html",
+      "sourceBlob": "47bc547d722a85933e84f644eb114c66d8b096e6"
+    },
+    {
+      "path": "src/world/dev/speech-main.ts",
+      "source": "src/world/dev/speech-main.ts",
+      "sourceBlob": "9423f276bfa323bbf033069d70fba36e2a863569"
+    },
+    {
+      "path": "src/world/dev/world-dev.html",
+      "source": "src/world/dev/world-dev.html",
+      "sourceBlob": "cf3a0a1b84deb4c2049cfa6338433b199f238ca8"
+    },
+    {
+      "path": "src/world/input-focus.ts",
+      "source": "src/world/input-focus.ts",
+      "sourceBlob": "ddf1f886bc0be014fe79b0735c58257da8246524"
+    },
+    {
+      "path": "src/world/keyboard-priority.ts",
+      "source": "src/world/keyboard-priority.ts",
+      "sourceBlob": "cd1cffbc40c5b87baaf0363b9c8334cfc2362bf8"
+    },
+    {
+      "path": "src/world/motion.ts",
+      "source": "src/world/motion.ts",
+      "sourceBlob": "ac95398ee7df783255de582bb19781a3cd5262d1"
+    },
+    {
+      "path": "src/world/objects/ambience-layout.ts",
+      "source": "src/world/objects/ambience-layout.ts",
+      "sourceBlob": "d0ce62006d6b0e5fa5c499ccd14e6aa0b9aa2423"
+    },
+    {
+      "path": "src/world/objects/building-layer.ts",
+      "source": "src/world/objects/building-layer.ts",
+      "sourceBlob": "f96fedd5a6b06d2742b852af412d5e36beea9292"
+    },
+    {
+      "path": "src/world/objects/cloud-layer.ts",
+      "source": "src/world/objects/cloud-layer.ts",
+      "sourceBlob": "a87ad50ff1ced6269e211345964d1a4755dfa3eb"
+    },
+    {
+      "path": "src/world/objects/code-fx-layer.ts",
+      "source": "src/world/objects/code-fx-layer.ts",
+      "sourceBlob": "8e022d03adbb618d346bcc4063d3b2b0378d03f6"
+    },
+    {
+      "path": "src/world/objects/dependency-flow-layer.ts",
+      "source": "src/world/objects/dependency-flow-layer.ts",
+      "sourceBlob": "2997315fbb82e768b42139245a8f61de2001394d"
+    },
+    {
+      "path": "src/world/objects/dependency-flow.ts",
+      "source": "src/world/objects/dependency-flow.ts",
+      "sourceBlob": "d38b0a2cbd18927fc405c7ebcc4417db8f88bb1c"
+    },
+    {
+      "path": "src/world/objects/director-frame-layer.ts",
+      "source": "src/world/objects/director-frame-layer.ts",
+      "sourceBlob": "3dad06c86c108b2fc256be2f24ae181b3e869543"
+    },
+    {
+      "path": "src/world/objects/director-frame.ts",
+      "source": "src/world/objects/director-frame.ts",
+      "sourceBlob": "d2829eca5f35d039b4b2a98f0020285f514fa7a1"
+    },
+    {
+      "path": "src/world/objects/focus-link-layer.ts",
+      "source": "src/world/objects/focus-link-layer.ts",
+      "sourceBlob": "dbe8b95d9e1b1479e109fa454db2bc339a6b32ad"
+    },
+    {
+      "path": "src/world/objects/focus-link.ts",
+      "source": "src/world/objects/focus-link.ts",
+      "sourceBlob": "ed83ddd5067a83ed763e69a0f4612ef4eb625197"
+    },
+    {
+      "path": "src/world/objects/fx-router.ts",
+      "source": "src/world/objects/fx-router.ts",
+      "sourceBlob": "1acdec4bd1711d6142089e515c5de72ed125cc25"
+    },
+    {
+      "path": "src/world/objects/ground-layer.ts",
+      "source": "src/world/objects/ground-layer.ts",
+      "sourceBlob": "b6a6233b5fc446ec224f3ac2b211be042e90c752"
+    },
+    {
+      "path": "src/world/objects/ground-layout.ts",
+      "source": "src/world/objects/ground-layout.ts",
+      "sourceBlob": "c272baed3c497c81e85bd584d7a057f6caf5db0d"
+    },
+    {
+      "path": "src/world/objects/instance-nameplate.ts",
+      "source": "src/world/objects/instance-nameplate.ts",
+      "sourceBlob": "0c8a5def9fc74c95de2296df3d40e72fe9240427"
+    },
+    {
+      "path": "src/world/objects/personality-cue.ts",
+      "source": "src/world/objects/personality-cue.ts",
+      "sourceBlob": "c50c52f341d28fce7a38fd7be99e1b9da7fa8f9b"
+    },
+    {
+      "path": "src/world/objects/pose-projection.ts",
+      "source": "src/world/objects/pose-projection.ts",
+      "sourceBlob": "57ef53afac846bc80cf193803547915f0f9b6332"
+    },
+    {
+      "path": "src/world/objects/project-overview-layer.ts",
+      "source": "src/world/objects/project-overview-layer.ts",
+      "sourceBlob": "4f7c4c3e2f1b7674ee806d6f08a5c7b7456ba758"
+    },
+    {
+      "path": "src/world/objects/replay-board.ts",
+      "source": "src/world/objects/replay-board.ts",
+      "sourceBlob": "09d04cab7556c6a239aab2558ca5ab04b8b80939"
+    },
+    {
+      "path": "src/world/objects/replay-layer.ts",
+      "source": "src/world/objects/replay-layer.ts",
+      "sourceBlob": "3107c8fd264bd26f679ab93c5810d03bb986f12f"
+    },
+    {
+      "path": "src/world/objects/replay-priority.ts",
+      "source": "src/world/objects/replay-priority.ts",
+      "sourceBlob": "1ab04feced5f3b8c13150016a3214f89973f2fb1"
+    },
+    {
+      "path": "src/world/objects/selection-box.ts",
+      "source": "src/world/objects/selection-box.ts",
+      "sourceBlob": "e04d02e51484678ee35dde3f3e01a0e04dc97335"
+    },
+    {
+      "path": "src/world/objects/speech-bubble-layer.ts",
+      "source": "src/world/objects/speech-bubble-layer.ts",
+      "sourceBlob": "c82b671cf96a25e418398e09d07483d55e062150"
+    },
+    {
+      "path": "src/world/objects/speech-bubble.ts",
+      "source": "src/world/objects/speech-bubble.ts",
+      "sourceBlob": "a0641c63f426069483c36cb77880912f4114f398"
+    },
+    {
+      "path": "src/world/objects/speech-trigger.ts",
+      "source": "src/world/objects/speech-trigger.ts",
+      "sourceBlob": "56115983b8c0596e41d2d46f33563c36c3ca7426"
+    },
+    {
+      "path": "src/world/objects/sprite-fx-layer.ts",
+      "source": "src/world/objects/sprite-fx-layer.ts",
+      "sourceBlob": "879f43b33453bed0fc9909e749dcdad5a1a0348d"
+    },
+    {
+      "path": "src/world/objects/task-building.ts",
+      "source": "src/world/objects/task-building.ts",
+      "sourceBlob": "a42b2f1158794c89bf484a7a54b7da56b2a86513"
+    },
+    {
+      "path": "src/world/objects/task-fx-layer.ts",
+      "source": "src/world/objects/task-fx-layer.ts",
+      "sourceBlob": "a4336177266ef07ddf2a844dcdee430aabb1632e"
+    },
+    {
+      "path": "src/world/objects/task-fx.ts",
+      "source": "src/world/objects/task-fx.ts",
+      "sourceBlob": "4a0553479f5ec0973c874f2950ca9277b581b880"
+    },
+    {
+      "path": "src/world/objects/timeline-replay.ts",
+      "source": "src/world/objects/timeline-replay.ts",
+      "sourceBlob": "1372eb7cdc3b6089f050efb1c39e06b1fca23227"
+    },
+    {
+      "path": "src/world/objects/unit-entrance.ts",
+      "source": "src/world/objects/unit-entrance.ts",
+      "sourceBlob": "75cb52a3e50ab9641dfbbd8b417910a7a8e3a7f7"
+    },
+    {
+      "path": "src/world/objects/unit-frame-runner.ts",
+      "source": "src/world/objects/unit-frame-runner.ts",
+      "sourceBlob": "0b40fcb351e80bf53b1a0f0150d283be7a462ee5"
+    },
+    {
+      "path": "src/world/objects/unit-layer.ts",
+      "source": "src/world/objects/unit-layer.ts",
+      "sourceBlob": "7a50f210515c41676f21b2a19d12b9e218352f2e"
+    },
+    {
+      "path": "src/world/objects/unit-object.ts",
+      "source": "src/world/objects/unit-object.ts",
+      "sourceBlob": "23988b775994a92deed8815ec1c0d2313f0e5f9e"
+    },
+    {
+      "path": "src/world/objects/unit-presence.ts",
+      "source": "src/world/objects/unit-presence.ts",
+      "sourceBlob": "2cc695f89fcfe13a386f76f57c365cf24da1db89"
+    },
+    {
+      "path": "src/world/objects/unit-registry.ts",
+      "source": "src/world/objects/unit-registry.ts",
+      "sourceBlob": "843a29bbdc73890e7a6be83a7d4a8984cd849e07"
+    },
+    {
+      "path": "src/world/objects/unit-sprite-sheet.ts",
+      "source": "src/world/objects/unit-sprite-sheet.ts",
+      "sourceBlob": "61aca1ad5f835f5b650773c1e6949d240b0feda2"
+    },
+    {
+      "path": "src/world/objects/unit-sprite-source.ts",
+      "source": "src/world/objects/unit-sprite-source.ts",
+      "sourceBlob": "cfcd9d81114da1f728c37aa9ab8b198c9a2c34c5"
+    },
+    {
+      "path": "src/world/pixel-constitution.ts",
+      "source": "src/world/pixel-constitution.ts",
+      "sourceBlob": "97a5884de498b13c9d45105cd8f0084f9a8a1d97"
+    },
+    {
+      "path": "src/world/scenes/BattlefieldScene.ts",
+      "source": "src/world/scenes/BattlefieldScene.ts",
+      "sourceBlob": "411bff487af0c42035ce4b6705c4191bf494e109"
+    },
+    {
+      "path": "src/world/scenes/LobbyScene.ts",
+      "source": "src/world/scenes/LobbyScene.ts",
+      "sourceBlob": "021c2d7235c9f579f3dd27e2297e089d9686797a"
+    },
+    {
+      "path": "src/world/scenes/fx-asset-scene.ts",
+      "source": "src/world/scenes/fx-asset-scene.ts",
+      "sourceBlob": "67ae95447891022808ee8dbe4b9171add523b8b1"
+    },
+    {
+      "path": "src/world/scenes/scene-switch.ts",
+      "source": "src/world/scenes/scene-switch.ts",
+      "sourceBlob": "29f84582749ae16ae1e6144f03978dbf2fb105aa"
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-atlas.ts",
+      "source": "src/world/scenes/spike/lod/lod-atlas.ts",
+      "sourceBlob": "27c77e7e08a97d4b75b87c43ec9247099f1bebb9"
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-canvas2d.ts",
+      "source": "src/world/scenes/spike/lod/lod-canvas2d.ts",
+      "sourceBlob": "a5d22d259c84ee1186e61f968ae80e63ed39a93b"
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-main.ts",
+      "source": "src/world/scenes/spike/lod/lod-main.ts",
+      "sourceBlob": "a5b1115d66111cfd0261dc23fcb57af4d06c3316"
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-map.html",
+      "source": "src/world/scenes/spike/lod/lod-map.html",
+      "sourceBlob": "862563dec723ccedcc5ba6e400ba6c6e2e0051be"
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-palette.ts",
+      "source": "src/world/scenes/spike/lod/lod-palette.ts",
+      "sourceBlob": "d6a307f04760d28199d7ddfb0f70665aa29f8751"
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-pixels.ts",
+      "source": "src/world/scenes/spike/lod/lod-pixels.ts",
+      "sourceBlob": "e2e746dcbb2a793798a2f4e028b440ef9114fa17"
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-recipe.ts",
+      "source": "src/world/scenes/spike/lod/lod-recipe.ts",
+      "sourceBlob": "88864611a36e04ebf7c7ce40d859c38cc23632ca"
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-rng.ts",
+      "source": "src/world/scenes/spike/lod/lod-rng.ts",
+      "sourceBlob": "1fa1eccf2cff9d82c9d91dfe9b4bbdcc9cfca7c5"
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-scene.ts",
+      "source": "src/world/scenes/spike/lod/lod-scene.ts",
+      "sourceBlob": "f27d4b4e94e80292893181ac29ae4dbe0d481c93"
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-town.ts",
+      "source": "src/world/scenes/spike/lod/lod-town.ts",
+      "sourceBlob": "cca287f63131b374e11913c250d84ff7ab8ef578"
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-view.ts",
+      "source": "src/world/scenes/spike/lod/lod-view.ts",
+      "sourceBlob": "02fd33dc5993ba31d88b215b1fe0105fc46740af"
+    },
+    {
+      "path": "src/world/scenes/spike/spike-assets.ts",
+      "source": "src/world/scenes/spike/spike-assets.ts",
+      "sourceBlob": "382c021be692a4c3e45d8759df6a6070c75f166a"
+    },
+    {
+      "path": "src/world/scenes/spike/spike-core.ts",
+      "source": "src/world/scenes/spike/spike-core.ts",
+      "sourceBlob": "2addcf84ad464be8af31ff06bfce484cb061634b"
+    },
+    {
+      "path": "src/world/scenes/spike/spike-main.ts",
+      "source": "src/world/scenes/spike/spike-main.ts",
+      "sourceBlob": "e2916061106d4134a88baf1e5df76b4e7f5ab428"
+    },
+    {
+      "path": "src/world/scenes/spike/spike-measure.ts",
+      "source": "src/world/scenes/spike/spike-measure.ts",
+      "sourceBlob": "0bc0164b2b684a9a449f86434be590e0565f0227"
+    },
+    {
+      "path": "src/world/scenes/spike/spike-phaser.html",
+      "source": "src/world/scenes/spike/spike-phaser.html",
+      "sourceBlob": "f3931b10c6dc742c3c8e3ad34ee7daf2cdde93b7"
+    },
+    {
+      "path": "src/world/scenes/spike/spike-scene.ts",
+      "source": "src/world/scenes/spike/spike-scene.ts",
+      "sourceBlob": "c957a50102f322df49ce61c842c53ac304959647"
+    },
+    {
+      "path": "src/world/speech-spec.ts",
+      "source": "src/world/speech-spec.ts",
+      "sourceBlob": "82d95064b213d80d1f20f6a90fb02b0a6819d0c1"
+    },
+    {
+      "path": "src/world/theme.ts",
+      "source": "src/world/theme.ts",
+      "sourceBlob": "47bbe4d16db5ac199dab539adb4afd576f2b9337"
+    },
+    {
+      "path": "src/world/time-mode.ts",
+      "source": "src/world/time-mode.ts",
+      "sourceBlob": "8fef15790a394aee8044fa65eaf64e75ad35d04d"
+    },
+    {
+      "path": "src/world/visual-spec.ts",
+      "source": "src/world/visual-spec.ts",
+      "sourceBlob": "4a70286a13f523e63825ef317e2cad9166f34449"
+    }
+  ],
+  "worldCommit": "164c4b8bfc5c2cae7d4ff99774db4ea64f03fe85",
+  "fileCount": 286
+}

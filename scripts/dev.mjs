@@ -181,6 +181,23 @@ async function httpOk(url) {
   return response.ok;
 }
 
+/**
+ * 物理出树之后，主仓不再跟踪 src/{electron,hud,world}。
+ * 渲染侧组合根（src/app/main/main-entry.ts 等）用相对路径 import World 模块
+ * ⇒ 开发期必须先把对端仓（stratix-world）的 World 面物化回工作树，否则 vite/tsc 直接红。
+ * 物化的副本不进 git（本地 info/exclude 排除），生产包里也不会出现。
+ */
+function syncDevFallback() {
+  const script = path.join(root, 'scripts/sync-dev-fallback.mjs');
+  if (!fs.existsSync(script)) return;
+  const result = spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8' });
+  const output = `${result.stdout || ''}${result.stderr || ''}`.trim();
+  if (output) console.log(output.split('\n').map((line) => `[sync] ${line}`).join('\n'));
+  if (result.status !== 0) {
+    throw new Error('World 面（stratix-world 仓）物化失败，开发链无法启动。请确认对端仓可用（npm run sync:dev-fallback）。');
+  }
+}
+
 function prepareDemo(env) {
   demoDir = path.join(paths.stateDir, 'demo');
   const binDir = path.join(demoDir, 'bin');
@@ -211,6 +228,8 @@ async function run() {
       throw new Error(`Port ${port} is occupied. Stop the other service or inspect with npm run dev:ports; Stratix will not kill it.`);
     }
   }
+
+  syncDevFallback();
 
   const env = { ...process.env, PORT: '7524', WS_PORT: '7525', BIND_ADDRESS: '127.0.0.1', DATA_DIR: paths.dataDir, STRATIX_LOG_DIR: paths.logDir };
   if (demo) prepareDemo(env);

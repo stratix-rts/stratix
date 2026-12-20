@@ -48,6 +48,13 @@
 
 import path from 'path';
 
+// 时间线版本盖章（task-214 §10-2 · R3）：包/配方版本号随事件落库 —— 与 app 侧写口共用同一份合并实现。
+// why 直接取契约包（@since 拆仓 G3 断边）：src/world/** 已物理出树到 stratix-world 仓，
+//   server 侧不得再 import World 面的模块（会形成 server→world 的运行时依赖边，
+//   拆仓后服务端直接 MODULE_NOT_FOUND）。本体早已下沉到 @stratix/contracts，
+//   src/world/objects/replay-priority.ts 只是它的兼容 shim。
+import { withTimelineVersionFields } from '@stratix/contracts';
+
 // 账本投影（SAC 域一 L1）：任务落库成功后 best-effort 同步 md 投影（<dataDir>/ledger）。
 import {
   createLedgerProjectionService,
@@ -127,8 +134,6 @@ import { ledgerTaskRowFromRecord } from '../../core/ledger/ledger-projection';
 import { MAX_EXTERNAL_SESSION_ID_LEN } from '../../core/types';
 import type { ManualPlacementRecord, ProjectInstanceId, TaskTimelineEntry } from '../../core/types';
 import { getDatabase, initializeDatabase } from '../../stratix-database';
-// 时间线版本盖章（task-214 §10-2 · R3）：包/配方版本号随事件落库 —— 与 app 侧写口共用同一份合并实现。
-import { withTimelineVersionFields } from '../../world/objects/replay-priority';
 
 import type { StratixExpEventInsert } from './stratix-service';
 
