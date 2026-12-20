@@ -66,6 +66,22 @@ export const EXEMPT_SRC_ARTIFACTS = [
     path: 'src/app/services/cli-transport/adapters/__fixtures__/task-1797539918077_27/stdin-echo.js',
     reason: '手写测试夹具：stdin/argv 接线证据脚本（node 直跑，task_1797539918077_27），不是任何 TS 的编译产物',
   },
+  {
+    path: 'src/app/services/cli-transport/adapters/__fixtures__/task-1797729270906_42/argv-echo.js',
+    reason: '手写测试夹具：CLI argv 直拼证据脚本（node 直跑，task_1797729270906_42），不是任何 TS 的编译产物',
+  },
+  {
+    path: 'src/app/services/cli-transport/adapters/__fixtures__/task-1797729270906_42/permission-probe.js',
+    reason: '手写测试夹具：CLI 权限旗标透传证据脚本（node 直跑，task_1797729270906_42），不是任何 TS 的编译产物',
+  },
+  {
+    path: 'src/app/services/cli-transport/adapters/__fixtures__/task-1797729270906_42/schema-target.js',
+    reason: '手写测试夹具：custom JSON/schema 校验证据脚本（node 直跑，task_1797729270906_42），不是任何 TS 的编译产物',
+  },
+  {
+    path: 'src/app/services/cli-transport/adapters/__fixtures__/task-1797729270906_42/stdin-json-echo.js',
+    reason: '手写测试夹具：stdin JSON 回显证据脚本（node 直跑，task_1797729270906_42），不是任何 TS 的编译产物',
+  },
 ];
 
 /** 目录存在且可读（readdir 试探，不额外 stat）。 */

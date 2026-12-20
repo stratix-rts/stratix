@@ -153,7 +153,12 @@ test('判定口径：纯 JS 源 .js 无同名 .ts 缺位 ⇒ 也算产物（孤�
 test('豁免清单防腐：清单路径都真实存在、无条目对应孤儿路径，且真仓对本守卫保持绿', () => {
   const repoRoot = path.resolve(path.dirname(GUARD_PATH), '..');
   const exemptPaths = sortedExemptPaths();
-  assert.ok(exemptPaths.length > 0, '豁免清单为空时本防腐测试无事可做（当前仓有 5 条，应非空）');
+  assert.equal(exemptPaths.length, 9, '当前仓豁免清单应恰有 9 条');
+  assert.equal(
+    new Set(exemptPaths).size,
+    exemptPaths.length,
+    '豁免清单路径必须唯一，确保条目与实文件一一对应'
+  );
   for (const rel of exemptPaths) {
     assert.ok(
       existsSync(path.join(repoRoot, rel)),
@@ -162,7 +167,7 @@ test('豁免清单防腐：清单路径都真实存在、无条目对应孤儿�
   }
   const result = runGuard(GUARD_PATH);
   assert.equal(result.status, 0, `真仓 src 树必须保持绿；stderr=${result.stderr}`);
-  assert.match(result.stdout, /豁免清单命中 5 处/, '真仓绿行要留豁免命中留痕');
+  assert.match(result.stdout, /豁免清单命中 9 处/, '真仓绿行要留豁免命中留痕');
 });
 
 test('豁免生效钉住：把豁免文件复制进沙箱 src ⇒ 不判红且计入豁免命中', () => {
