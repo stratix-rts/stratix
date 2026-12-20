@@ -159,4 +159,15 @@ export const LINT_WAIVERS: readonly LintWaiver[] = [
       'env 同时开 node 与 browser（脚本里既用 fs 也用 canvas），parserOptions.project=null（纯 JS，不进类型工程）。',
     followUp: '与 L-10 一起评估。',
   },
+  {
+    id: 'L-12',
+    kind: 'ignore-pattern',
+    scopes: ['src/electron/**', 'src/hud/**', 'src/world/**'],
+    reason:
+      '**拆仓物化外部源目录**（@since 081a8298 / task_1797783332028_44 交付，父会话补登记）：拆仓后 ' +
+      'src/{electron,hud,world} 的源码归 stratix-world 独立仓（master 0e0bc8bf 起），主仓不再跟踪这三个目录；' +
+      'pretypecheck 的 scripts/sync-dev-fallback.mjs 会把 World 面副本物化回主仓工作树（dev 回退，供 tsc/build 编译用），' +
+      '这些副本不是主仓跟踪面，其 spike/ 场景存量债不该由主仓 lint 背。ESLint 8 不读 .gitignore ⇒ 显式忽略。',
+    followUp: '物化边界变化（目录不再物化或纳入主仓 lint 工程）时，与 ignorePatterns 一并删除本条。',
+  },
 ];

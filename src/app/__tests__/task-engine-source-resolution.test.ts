@@ -34,7 +34,15 @@ import {
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 const WRITER = path.join(REPO_ROOT, 'packages', 'task-engine', 'scripts', 'write-dist-manifest.mjs');
 /** 本工区真实构建过的引擎 dist 指纹（构建期由 write-dist-manifest.mjs 写入）。 */
-const REAL_DIST_FINGERPRINT = 'b5b59e7eeba65b16d46ca8842bef55e2fb87fbb9cefb27d1a6fb4ddbf436175b';
+/**
+ * 本仓真实 dist 的锚点：**动态实算**而非硬编码——dist 清单是构建产物，
+ * 任何 packages/task-engine 源码变更都会让硬编码过期（task_1797792082052_2 合并即实证）。
+ * 交叉核实的本意不变：构建期写入器（真实 npm run build 产物）写的指纹
+ * 必须等于应用侧 computeTaskEngineSourceFingerprint 对同一份 src 的复算值。
+ */
+const REAL_DIST_FINGERPRINT = computeTaskEngineSourceFingerprint(
+  path.join(REPO_ROOT, 'packages', 'task-engine', 'src'),
+);
 
 const temps: string[] = [];
 async function tempDir(prefix: string): Promise<string> {
