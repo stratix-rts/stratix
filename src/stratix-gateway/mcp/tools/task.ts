@@ -2385,14 +2385,17 @@ export const taskAssignTool: ToolSpec = {
     //   （回执字段形状不变），另有一行日志留痕（为什么挪、挪给了谁）。
     // why 找不到空闲单位就照旧派：均衡是「别让车道空着」，不是「不许干活」—— 宁可排队也不卡死。
     const balanceLimit = unitQueueLimit();
+    // 熔断快照**只读一次**（@since mission_1797712759344_10）：按池均衡与后面的熔断前置拒绝
+    //   必须看**同一份**窗口 —— 两次读之间时刻会走，剩余冷却对不上号，
+    //   派单方看到的「窗口」就不是同一个数（这是「窗口每次都在变」的一半来源）。
+    const breakerSnapshot = host.rateLimitSnapshot?.();
     if (balanceLimit !== null) {
       const balanceFacts = unitBalanceFacts(drivingState);
       const balanceExcluded: string[] = [];
-      const balanceSnapshot = host.rateLimitSnapshot?.();
       for (const fact of balanceFacts) {
         if (!fact.runnable || fact.kind === null) continue;
         // 通道在熔断冷却 ⇒ 挪过去必被守门拒（白派一次）：不作候选。
-        if (breakerGateBlock(balanceSnapshot, fact.kind) !== null) {
+        if (breakerGateBlock(breakerSnapshot, fact.kind) !== null) {
           balanceExcluded.push(fact.id);
           continue;
         }
@@ -2477,16 +2480,20 @@ export const taskAssignTool: ToolSpec = {
     //   本文件零状态、不另算冷却、不新增熔断判据（口径见 tools/breaker-gate.ts）。
     //   错误码复用 `character_offline`（附录 A 既有码，retryable=true）：语义 = 「这个角色
     //   现在跑不了，等会儿再来」；真实原因（熔断 / 冷却剩余）写进 message 与 details。
-    const breakerBlock = breakerGateBlock(host.rateLimitSnapshot?.(), character?.agentKind ?? null);
+    const breakerBlock = breakerGateBlock(breakerSnapshot, character?.agentKind ?? null);
     if (breakerBlock) {
       const seconds = Math.ceil(breakerBlock.retryAfterMs / 1000);
       const limitReason = breakerBlock.rateLimitKind === 'quota_exhausted' ? '上游配额耗尽' : '上游限流';
+      // 恢复点给**绝对时刻**（@since mission_1797712759344_10）：拒绝**不改变窗口**，
+      //   所以窗口结束前这个时刻一直是同一个数 —— 派单方按它安排重试即可，
+      //   不用去追一个每次都在变的「还剩多少秒」。
+      const retryAtIso = new Date(breakerBlock.cooldownUntil).toISOString();
       throw new McpToolError(
         'character_offline',
-        `角色「${character?.name ?? characterId}」绑定的 CLI 通道「${breakerBlock.channel}」正在熔断（${limitReason}），冷却还剩约 ${seconds} 秒 —— 本次不派单`,
+        `角色「${character?.name ?? characterId}」绑定的 CLI 通道「${breakerBlock.channel}」正在熔断（${limitReason}），冷却到 ${retryAtIso}（还剩约 ${seconds} 秒）—— 本次不派单`,
         {
           retryable: true,
-          hint: `等冷却结束后再派单（details.retryAfterMs 毫秒后重试）；别换角色绕开 —— 同一配额分组内的通道共用一份配额`,
+          hint: `等冷却结束（details.retryAt 那个时刻；details.retryAfterMs 是它还剩的毫秒）再派单 —— 这次被拒不改变窗口，同一窗口内反复试都是同一个时刻；别换角色绕开 —— 同一配额分组内的通道共用一份配额`,
           details: {
             reason: 'rate_limit_breaker_open',
             channel: breakerBlock.channel,
@@ -2494,6 +2501,8 @@ export const taskAssignTool: ToolSpec = {
             agentKind: character?.agentKind ?? null,
             retryAfterMs: breakerBlock.retryAfterMs,
             cooldownUntil: breakerBlock.cooldownUntil,
+            /** 下次可试时刻（绝对 ms）—— 与 cooldownUntil 同一个数，单独起名是为了让派单方直接照它排重试。 */
+            retryAt: breakerBlock.cooldownUntil,
             rateLimitKind: breakerBlock.rateLimitKind,
           },
         }
