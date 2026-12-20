@@ -1,8 +1,11 @@
 /**
- * 文件职责：**确认撤回**（confirmed → pending，@since mission_1797317009199_101）的 core 侧守卫 ——
+ * 文件职责：**确认撤回**（→ pending，@since mission_1797317009199_101；task_1797796910300_1
+ *   放行「running 且零挂载」）的 core 侧守卫 ——
  *   ① 零挂载：撤回落 pending、可再次确认（可逆，非终态）；
  *   ② 名下有未结算挂载任务：拒绝（withdraw-mount-not-settled），相位纹丝不动；
- *   ③ 相位机只认 confirmed：其余相位（running 等）回退被拒（illegal-transition）。
+ *   ③ 相位判据单源 missionWithdrawDecision：confirmed 一律可撤；running 只认零挂载
+ *     （confirm 是 decide+start 合并迁移 —— start 被车道熔断拒后 decide 已生效，编组任务
+ *     停在 running 且名下零挂载，旧口径既派不出又撤不回）；其余相位被拒（illegal-transition）。
  *
  * 输入：真 core store + 真 core mission manager（不打桩 —— 撤回要真的过一遍相位机）。
  * 输出：jest 断言。
@@ -18,6 +21,9 @@ import {
 import { createStore, type CoreStore } from '../../store';
 import type { CoreCommandRejection } from '../../command-rejection';
 import type { CharacterTask, MissionView, TaskStatus, UnitView } from '../../types';
+// WIP 断言走两个真相源：计数（引擎 buildMissionQueue）与可读明细（core buildWipOccupancy）。
+import { buildMissionQueue } from '@stratix/task-engine';
+import { buildWipOccupancy } from '../wip';
 
 const UNITS: UnitView[] = [
   { id: 'u1', name: 'Neo', status: 'idle', missionId: null, power: 3 },
@@ -151,17 +157,71 @@ describe('withdrawMissionConfirmation（mission_1797317009199_101）：确认撤
     expect(withdrawn?.phase).toBe('pending');
   });
 
-  it('相位机只认 confirmed：running 等其余相位回退被拒（illegal-transition）', () => {
-    // running 造法：预算不超阈值的普通单 —— decide+start 合并直接落 running。
+  it('task_1797796910300_1：零挂载的 running 可撤回（车道熔断卡 running 的派单困局出口）', () => {
+    // running 造法：预算不超阈值的普通单 —— decide+start 合并直接落 running（本单缺口 =
+    // start 被熔断拒后 decide 已生效的这条：相位 running、名下零挂载、派不进新活儿）。
     const created = manager.createMission({ title: '普通单', unitIds: ['u1'] });
     const running = manager.decideMission((created as MissionView).id, 'accept');
     expect(running?.phase).toBe('running');
 
+    const withdrawn = manager.withdrawMissionConfirmation(running!.id);
+    expect(withdrawn?.phase).toBe('pending');
+    expect(rejections).toHaveLength(0);
+    // 检查点留痕不甩掉旧账：这条编组的来龙去脉（含卡 running 那一拍）仍在名册里。
+    const notes = withdrawn?.checkpoints?.map((item) => item.note) ?? [];
+    expect(notes.some((note) => note.includes('已撤回确认'))).toBe(true);
+
+    // 回 pending 后可再次确认：正常预算 ⇒ decide+start 合并重新开工（可逆回退，非终态）。
+    const again = manager.decideMission(running!.id, 'accept');
+    expect(again?.phase).toBe('running');
+  });
+
+  it('task_1797796910300_1：零挂载的 running 撤回后名额真释放（WIP 计数归零、回到 ready）', () => {
+    // 缺口的痛点在 WIP：running 占一个在制名额且派不进活儿（占用理由 not_dispatched 正是
+    // 本单要解的形态）—— 撤回的真验收：计数真相源（引擎 buildMissionQueue）与可读明细
+    // （core 的 buildWipOccupancy）一起回到解放前。
+    const created = manager.createMission({ title: '熔断单', unitIds: ['u1'] });
+    const running = manager.decideMission((created as MissionView).id, 'accept');
+    expect(running?.phase).toBe('running');
+
+    // 卡住那一拍：在制 1，占用理由是「没派出活儿、名额白占」。
+    const before = store.getState().missions;
+    expect(buildMissionQueue(before).inProgress).toBe(1);
+    const stuck = buildWipOccupancy({ missions: before, tasks: store.getState().tasks ?? [] });
+    expect(stuck.count).toBe(1);
+    expect(stuck.occupants[0]?.reason).toBe('not_dispatched');
+
+    expect(manager.withdrawMissionConfirmation(running!.id)?.phase).toBe('pending');
+
+    // 撤回后：在制归零（pending 不计数），ready 重新收下这条单 —— 名额立刻可用。
+    const after = store.getState().missions;
+    expect(buildMissionQueue(after).inProgress).toBe(0);
+    expect(buildMissionQueue(after).ready.some((item) => item.id === running?.id)).toBe(true);
+    expect(buildWipOccupancy({ missions: after, tasks: store.getState().tasks ?? [] }).count).toBe(0);
+  });
+
+  it('其余相位回退被拒（illegal-transition）—— running 有挂载走挂载码（已开工的活儿不跟着回退）', () => {
+    // running 且名下有未结算挂载：不是相位困局，是真有活儿在跑 —— 挂载守门拦下并点名挂载码。
+    const created = manager.createMission({ title: '挂载单', unitIds: ['u1'] });
+    const running = manager.decideMission((created as MissionView).id, 'accept');
+    expect(running?.phase).toBe('running');
+    store.setState((state) => ({
+      ...state,
+      tasks: [...(state.tasks ?? []), roleTask('task_busy', running!.id, 'running')],
+    }));
     expect(manager.withdrawMissionConfirmation(running!.id)).toBeNull();
-    expect(rejections.some((item) => item.code === 'illegal-transition')).toBe(true);
+    expect(rejections.some((item) => item.code === 'withdraw-mount-not-settled')).toBe(true);
     expect(
       (store.getState().missions ?? []).find((item) => item.id === running?.id)?.phase
     ).toBe('running');
+
+    // 零挂载的 pending 没有可撤回的确认 —— 回退边只认 confirmed / 零挂载 running。
+    const pendingOnly = manager.createMission({ title: '待确认单', unitIds: ['u1'] });
+    expect(manager.withdrawMissionConfirmation((pendingOnly as MissionView).id)).toBeNull();
+    expect(rejections.some((item) => item.code === 'illegal-transition')).toBe(true);
+    expect(
+      (store.getState().missions ?? []).find((item) => item.id === (pendingOnly as MissionView).id)?.phase
+    ).toBe('pending');
   });
 
   it('任务不存在：静默拒绝（not-found 上报，无 Notice 正文）', () => {

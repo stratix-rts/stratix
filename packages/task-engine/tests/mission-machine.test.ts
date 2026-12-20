@@ -18,6 +18,7 @@ import {
   isTerminalPhase,
   missionDispositionForTaskFailure,
   missionBlocksTaskMount,
+  missionWithdrawDecision,
   missionHoldNote,
   nextAutoReassignUnit,
   normalizeBrief,
@@ -424,12 +425,49 @@ describe('withdraw-confirm rewinds confirmed -> pending', () => {
     expect(step.next.unitIds).toEqual(confirmed.unitIds);
   });
 
-  it('rejects withdraw-confirm everywhere except confirmed (no new edge, none removed)', () => {
-    for (const phase of ['draft', 'pending', 'running', 'awaiting_review', 'done', 'cancelled'] as const) {
+  it('task_1797796910300_1: rewinds a running mission with zero mounted tasks back to pending', () => {
+    // 缺口：confirm 是 decide+start 合并迁移 —— start 被车道熔断拒后 decide 已生效，
+    // 编组任务停在 running 且名下零挂载；旧口径「撤回只认 confirmed」让这单既派不出
+    // 又撤不回，白占在制名额。零挂载 running 是同一张既有回退边（→ pending）。
+    const running = missionAt('running');
+    const step = applyMissionAction(running, { type: 'withdraw-confirm', mountedTaskCount: 0 });
+    expect(step.changed).toBe(true);
+    expect(step.error).toBeUndefined();
+    expect(step.next.phase).toBe('pending');
+    // 词表不变：落点是既有 pending，其余字段原样保留。
+    expect(step.next.id).toBe(running.id);
+    expect(step.next.unitIds).toEqual(running.unitIds);
+  });
+
+  it('task_1797796910300_1: running with mounted tasks stays put (work does not rewind)', () => {
+    // 已开工的活儿不跟着回退：有挂载（含缺省 = 没喂事实）一律非法迁移。
+    for (const mountedTaskCount of [1, 3, undefined]) {
+      expect(
+        applyMissionAction(missionAt('running'), { type: 'withdraw-confirm', mountedTaskCount })
+      ).toMatchObject({ changed: false, error: 'illegal-transition' });
+    }
+  });
+
+  it('rejects withdraw-confirm everywhere except confirmed and zero-mount running', () => {
+    for (const phase of ['draft', 'pending', 'awaiting_review', 'done', 'cancelled'] as const) {
       expect(applyMissionAction(missionAt(phase), { type: 'withdraw-confirm' })).toMatchObject({
         changed: false,
         error: 'illegal-transition',
       });
+    }
+  });
+
+  it('missionWithdrawDecision: the ruling table in one place (manager feeds the facts)', () => {
+    // confirmed 一律放行（与挂载无关 —— 挂载守门另行在 manager）。
+    expect(missionWithdrawDecision({ phase: 'confirmed' })).toBe('yes');
+    expect(missionWithdrawDecision({ phase: 'confirmed', mountedTaskCount: 2 })).toBe('yes');
+    // running 只认零挂载；没喂事实按「未结算」处理（fail-closed，宁拒不放）。
+    expect(missionWithdrawDecision({ phase: 'running', mountedTaskCount: 0 })).toBe('yes');
+    expect(missionWithdrawDecision({ phase: 'running', mountedTaskCount: 1 })).toBe('no');
+    expect(missionWithdrawDecision({ phase: 'running' })).toBe('no');
+    // 其余相位不认。
+    for (const phase of ['draft', 'pending', 'awaiting_review', 'done', 'cancelled'] as const) {
+      expect(missionWithdrawDecision({ phase })).toBe('no');
     }
   });
 

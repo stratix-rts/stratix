@@ -1024,3 +1024,43 @@ internal_error 绝不「在 MCP 层改状态」），回执带 `substitute: true
 透传 `by` 落 `rejectedBy`）当时不在原合同写范围内 —— 定性为**合同漏域**（非逻辑错误，原编组已
 cancelled）。本单 R2 合同把该域核定并入：`src/core/task/manager.ts` 已在合同内，两笔保全提交
 （`7cf81dc4` 合同内 WIP + `fbfe01fa` 管道残留）的内容按原样落地，未改动任何已保全的实现。
+
+## running 相位的占坑语义与 withdraw 放行条件（task_1797796910300_1 → task_1797798586612_13）
+
+> 场景：`stratix_mission_confirm` 是 **decide+start 合并迁移**（pending → confirmed → running
+> 一拍落地）。当 start 被车道熔断拒（spawn_failed 等），decide 已生效、派单从未落地 —— 编组任务
+> 停在 `running` 且名下零挂载。旧口径「撤回只认 confirmed」让这条单既派不出（零挂载没有可重派的
+> 活儿）又撤不回（相位不对），白占一个在制名额。
+
+### 占坑语义（WIP 计数真相源）
+
+- 在制名额数的是 **confirmed / running** 两相位（core 侧 `buildWipOccupancy` 的
+  `isWipCountedPhase`，引擎侧 `buildMissionQueue` 的 `inProgress`，两处口径一致、用例钉死）；
+- 占用理由按「最强的活儿信号」分级（`src/core/mission/wip.ts` 的 `occupancyReason`）：
+  在跑（active_work）> 待批准 > 排队 > **没派（not_dispatched = 零挂载，名额白占）** > 全收尾
+  （settled_not_closed）；
+- `not_dispatched` 在 confirmed 上只该是 confirm→start 之间的一瞬；它停在 **running** 上不消失，
+  就是本节要解的僵尸坑。
+
+### withdraw 放行条件（裁决表单源）
+
+`missionWithdrawDecision`（`packages/task-engine/src/mission-machine.ts`，@since
+task_1797796910300_1）是唯一裁决表，core 的 manager 只喂事实（`findUnsettledMissionTasks`
+计数，判据单源 `isTerminalTaskStatus`）不另写相位规则：
+
+- `confirmed` → 放行（与挂载无关 —— 挂载守门另行在 manager 拦）；
+- `running` 且 `mountedTaskCount === 0` → 放行（派单从未落地：没有活儿在跑，回退不叫停任何
+  工作 —— 与 defer 的 running→pending 同一条既有回退边）；
+- `running` 且有挂载 → 拒（`withdraw-mount-not-settled`：已开工的活儿不跟着回退，归
+  `stratix_mission_halt` / 逐条 `stratix_task_cancel` 收尾的领地）；
+- 其余相位 → 拒（`illegal-transition`：pending 没确认过可撤；awaiting_review / 终态各有收口）。
+
+manager 缺事实按未结算 fail-closed（宁拒不放）：放行 running 回退必须有意核过挂载账。
+
+### 对 WIP 计数的影响
+
+放行的撤回是 `running → pending` 的**可逆**回退（不进终态、不留墓碑、不甩检查点旧账）：
+pending 不计在制 ⇒ 名额**立即释放**，单据回 ready 队列，`stratix_mission_confirm` 可再次派单
+（占坑理由 `not_dispatched` 随之消失）。检查点留痕「已撤回确认（… → pending，可再次确认）」，
+来龙去脉可查。工具面 `stratix_mission_withdraw` 只发 `mission.withdraw-confirm` 命令，回读核对
+before/after 相位 —— 挂载驱动的拒绝与相位拒绝在回执文案里分流，不把拒绝误报成成功。
