@@ -638,6 +638,20 @@ interface AgentError {
    明确报 capability 缺失（属**如实**，能力确实还没接）。
 3. 安装 Gemini 后采真实事件样例再接；Aider 以 generic text/edit Adapter 接入，不抬升能力等级。
 4. 扩展 `custom.ts` 的声明式 dialect，但仍不经 shell；会话、stdin、schema、权限均按 capability 开放。
+   **进展（task_1797729270906_42 核验）**：四面声明式接线落地（`adapters/custom.ts`，全部**不经 shell**）——
+   面① session（`session: {kind:'resume-flag', flag}` 声明 ⇒ `<flag> <sessionId>` 成对进 argv；
+   未声明 ⇒ 旧逐字「buildArgs 忽略 sessionId」）/ 面② stdin（`stdinPayload:true` ⇒ prompt 走 stdin 管道，
+   P1-4 既有接线）/ 面③ schema（`responseSchema` ⇒ parseLine **本地校验**，失败返 error 事件；
+   **不声明 `responseSchemaSupport`** —— CLI 旗标能力没有旗标事实不许声明）/ 面④ permission
+   （`permission: {mode}`，词表 `deny|ask|scoped-allow` 对齐 §7.3；custom 是**如实记账**面 ——
+   本仓不代注入权限旗标，权限执行归 CLI 本体）。每面带门禁纯函数：声明 → 放行；未声明 →
+   结构化拒（`capability_unsupported`，与 transport 拒码同字面量）。registry/manifest 同步：
+   `deriveCustomCapabilityFacts`（探针反推「声明 ↔ 代码一致」）+ `verifyCustomCapabilityConsistency` +
+   `projectCustomManifestCapabilities`（五值证据状态投影；不冒充、未声明面一律 unsupported）。
+   契约测试 `adapters/__tests__/custom-p1-four-faces.test.ts`（4 面 × 放行/拒 = 23 断言，**零真 spawn**
+   纯函数直调）；基线钉子保持（custom-dialect / adapter-capability-contract / custom-p1-4-wiring /
+   cli-transport-manifest 全绿）。**未接**：生产装配（main.ts / chat-service 禁改）与 session/permission
+   的 runtime 传导（runtime/transport 禁改），与本条 P1-4 先例同口径 —— 声明面已开，传导归后续接线单。
 5. 将 persona、项目 AGENTS、动态任务上下文分载体并设预算；Skills 按需加载且记录 revision。
 
 ### P2：持久 harness、ACP 与按需 A2A Client
