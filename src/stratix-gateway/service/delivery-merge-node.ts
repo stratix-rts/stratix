@@ -32,6 +32,13 @@
  *      缺省退回分支自身）的树与当前 HEAD 树**完全一致** ⇒ 已经并回去了（内容早在基线里，
  *      只是提交历史不同 —— 实证里那份交付早已由另一个 commit 上了 master），返回 already_merged，
  *      不再产一个同树的空合并提交。
+ *   8. **开发检出的回落根**（@since task_1797783090699_42 · mission_1797782119156_51 缺口）——
+ *      主根 detached 时，**配了回落根**（`fallbackCwd`）且回落检出可用（git 仓 + HEAD 在分支上）
+ *      ⇒ 在回落检出里执行**同一套**守卫与 no-ff 合并流（守卫语义一条不松：dirty 只认 tracked、
+ *      同树幂等、失败不清洗现场、本文件不写审计）；回执 `scene` 写实际合并根（回落检出），
+ *      `detail` 写「主根 detached at <sha> → 回落 <开发检出>」。**没配回落根 ⇒ 行为照旧拒绝**
+ *      （上面第 6 条逐字不变，不静默放宽）；配了但回落检出不可用（不在分支上 / 判不了）
+ *      ⇒ 同样 failed，死因写明回落检出的毛病 —— 回落是配置说了算的正门，不是猜出来的旁门。
  *
  * @since task_1797327504494_37
  * @since task_1797523891956_9 · detached HEAD 守卫 + 同树 already_merged 幂等
@@ -80,6 +87,14 @@ export interface MergeDeliveryInput {
 export interface MergeDeliveryNodeOptions {
   /** git 命令的工作目录（活跃实例的项目根；组合根传 `() => booted.resolveDispatchRoot()`）。 */
   readonly cwd: string | (() => string);
+  /**
+   * **开发检出的回落根**（可选；@since task_1797783090699_42）—— 主根 HEAD 不在分支上
+   * （detached，发版部署把项目根置于游离头是有意行为）时，合并改在**这个检出**里执行
+   * （同一套守卫 + 同一套 no-ff 合并流）；没配（undefined / null / 空白）⇒ 主根 detached
+   * 照旧拒绝，行为逐字不变。回落检出自身也要过分支态守卫：不在分支上 / 判不了
+   * ⇒ 不回落，照 failed 落（不猜）。getter 形态（组合根接线）允许返回 null = 此刻没配。
+   */
+  readonly fallbackCwd?: string | null | (() => string | null);
   /** 子进程超时毫秒；缺省 15000。 */
   readonly timeoutMs?: number;
   /** 测试注入口；缺省 child_process.spawnSync。 */
@@ -269,6 +284,97 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const runner = options.runner ?? spawnSync;
   const cwdOf = (): string => (typeof options.cwd === 'function' ? options.cwd() : options.cwd);
+  /** 回落根（@since task_1797783090699_42）：显式配置才回落；undefined / null / 空白 = 没配（null）。 */
+  const fallbackCwdOf = (): string | null => {
+    if (options.fallbackCwd === undefined || options.fallbackCwd === null) return null;
+    const value = typeof options.fallbackCwd === 'function' ? options.fallbackCwd() : options.fallbackCwd;
+    if (value === null) return null;
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  };
+
+  /**
+   * **同一套**守卫 + 合并流（门一 dirty / 门二 merge-base 幂等 / 门三 同树幂等 / no-ff 合并），
+   * 在给定根里执行 —— 主根正路与回落正路走的是这一份，不存在第二把尺子。
+   * 前置：该根的 HEAD 分支态已由调用方判过（门零留在 merge() 里，含回落裁定）。
+   */
+  const mergeIn = (root: string, input: MergeDeliveryInput): DeliveryMergeReceipt => {
+    const base: Pick<DeliveryMergeReceipt, 'branch' | 'baseCommit'> = {
+      branch: input.branch,
+      baseCommit: input.baseCommit,
+    };
+
+    // 门一：working tree 只认 tracked 改动 —— 有 tracked 未提交改动就停手，绝不碰别人的现场；
+    // 纯 `??` 未跟踪文件不算（新口径，见 hasTrackedChanges）。
+    const dirty = run(runner, root, ['status', '--porcelain'], timeoutMs);
+    if (dirty.status === null) {
+      return {
+        ...base,
+        outcome: 'failed',
+        mergeCommit: null,
+        detail: tail(dirty.stderr) ?? 'git status 探测失败（git 不在或仓不可读）',
+        scene: null,
+      };
+    }
+    if (dirty.stdout.trim().length > 0 && hasTrackedChanges(dirty.stdout)) {
+      return {
+        ...base,
+        outcome: 'dirty_tree',
+        mergeCommit: null,
+        detail: 'working tree 有 tracked 未提交改动，合并停手（绝不 stash / checkout / reset）',
+        scene: root,
+      };
+    }
+    // 门二：已并回就幂等返回（merge-base --is-ancestor 与 deliveryLineage 探针同口径）。
+    if (mergeBaseIsAncestor(runner, root, input.branch, input.baseCommit, timeoutMs)) {
+      return { ...base, outcome: 'already_merged', mergeCommit: null, detail: null, scene: null };
+    }
+
+    // 门三：**同树幂等**（@since task_1797523891956_9）—— 交付头提交的树与当前 HEAD 树完全一致
+    //   ⇒ 内容早已在基线里（实证：那份交付早已由另一个 commit 上了 master，交付分支本身不是
+    //   基线祖先，merge-base 判不出来），再并一次只会产一个同树的空合并提交。
+    //   ⇒ 判 already_merged，不产新提交、HEAD 不动。
+    //   比不了（探针崩了）⇒ 按纪律落 failed（判不了 ≠ 判没了）；对象解不出来（不是探针崩）
+    //   ⇒ 落回既有路径（merge 真要并一个不存在的分支，git 自己会报错走 failed）。
+    const sameTree = probeSameTree(runner, root, input, timeoutMs);
+    if (sameTree.kind === 'probe_failed') {
+      return {
+        ...base,
+        outcome: 'failed',
+        mergeCommit: null,
+        detail: sameTree.detail ?? '同树比对探针失败（判不了，不猜）',
+        scene: root,
+      };
+    }
+    if (sameTree.kind === 'same') {
+      return {
+        ...base,
+        outcome: 'already_merged',
+        mergeCommit: null,
+        detail: '交付头树与当前 HEAD 树一致（同树，已并回）',
+        scene: null,
+      };
+    }
+
+    const merged = run(runner, root, ['merge', '--no-ff', '--no-edit', input.branch], timeoutMs);
+    const mergedOk = merged.status === 0;
+    let mergeCommit: string | null = null;
+    if (mergedOk) {
+      const commit = run(runner, root, ['rev-parse', 'HEAD'], timeoutMs);
+      mergeCommit = commit.status === 0 ? commit.stdout.trim() : null;
+    }
+    if (mergedOk) {
+      return { ...base, outcome: 'merged', mergeCommit, detail: null, scene: null };
+    }
+    return {
+      ...base,
+      outcome: 'failed',
+      mergeCommit: null,
+      detail: tail(merged.stderr || merged.stdout) ?? 'git merge 失败（无 stderr）',
+      // git 探测本身没跑成（status null）= 没有「现场」可言；跑成了但失败 = 现场就是该根。
+      scene: merged.status === null ? null : root,
+    };
+  };
 
   return {
     /**
@@ -298,6 +404,43 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
         };
       }
       if (headState.onBranch === false) {
+        // 开发检出的回落（@since task_1797783090699_42 · mission_1797782119156_51 缺口）：
+        //   **只认显式配置** —— 没配回落根就走下面这条既有拒绝路（第 6 条守卫语义逐字不变，
+        //   不静默放宽：没有引用指向的孤儿合并提交照旧不产）。
+        const fallbackRoot = fallbackCwdOf();
+        if (fallbackRoot !== null) {
+          const whyDetached = `主根 detached at ${headState.sha ?? 'unknown'}`;
+          // 回落检出自身也要过**同一道**分支态守卫：不在分支上 / 判不了 ⇒ 不回落，照 failed 落。
+          const devHead = probeHeadState(runner, fallbackRoot, timeoutMs);
+          if (devHead.onBranch === null) {
+            // 判不了（git 不在 / 仓不可读）⇒ 没有「现场」可言，scene=null（不猜）。
+            return {
+              ...base,
+              outcome: 'failed',
+              mergeCommit: null,
+              detail: `${whyDetached} → 回落检出判不了分支态（${fallbackRoot}）：${devHead.detail ?? '不猜'}`,
+              scene: null,
+            };
+          }
+          if (devHead.onBranch === false) {
+            return {
+              ...base,
+              outcome: 'failed',
+              mergeCommit: null,
+              detail: `${whyDetached} → 回落检出也不在分支上（detached at ${devHead.sha ?? 'unknown'}，${fallbackRoot}），不回落`,
+              scene: cwd,
+            };
+          }
+          // 回落成立：在开发检出里跑**同一套**守卫 + no-ff 合并流（mergeIn，不存在第二把尺子）。
+          const receipt = mergeIn(fallbackRoot, input);
+          const via = `${whyDetached} → 回落 ${fallbackRoot}`;
+          return {
+            ...receipt,
+            // 成功 / 幂等也写实际合并根（回落检出）；失败路 receipt.scene 已是回落根或 null，原样保留。
+            scene: receipt.scene ?? fallbackRoot,
+            detail: receipt.detail === null ? via : `${via}：${receipt.detail}`,
+          };
+        }
         return {
           ...base,
           outcome: 'failed',
@@ -307,76 +450,9 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
         };
       }
 
-      // 门一：working tree 只认 tracked 改动 —— 有 tracked 未提交改动就停手，绝不碰别人的现场；
-      // 纯 `??` 未跟踪文件不算（新口径，见 hasTrackedChanges）。
-      const dirty = run(runner, cwd, ['status', '--porcelain'], timeoutMs);
-      if (dirty.status === null) {
-        return {
-          ...base,
-          outcome: 'failed',
-          mergeCommit: null,
-          detail: tail(dirty.stderr) ?? 'git status 探测失败（git 不在或仓不可读）',
-          scene: null,
-        };
-      }
-      if (dirty.stdout.trim().length > 0 && hasTrackedChanges(dirty.stdout)) {
-        return {
-          ...base,
-          outcome: 'dirty_tree',
-          mergeCommit: null,
-          detail: 'working tree 有 tracked 未提交改动，合并停手（绝不 stash / checkout / reset）',
-          scene: cwd,
-        };
-      }
-      // 门二：已并回就幂等返回（merge-base --is-ancestor 与 deliveryLineage 探针同口径）。
-      if (mergeBaseIsAncestor(runner, cwd, input.branch, input.baseCommit, timeoutMs)) {
-        return { ...base, outcome: 'already_merged', mergeCommit: null, detail: null, scene: null };
-      }
-
-      // 门三：**同树幂等**（@since task_1797523891956_9）—— 交付头提交的树与当前 HEAD 树完全一致
-      //   ⇒ 内容早已在基线里（实证：那份交付早已由另一个 commit 上了 master，交付分支本身不是
-      //   基线祖先，merge-base 判不出来），再并一次只会产一个同树的空合并提交。
-      //   ⇒ 判 already_merged，不产新提交、HEAD 不动。
-      //   比不了（探针崩了）⇒ 按纪律落 failed（判不了 ≠ 判没了）；对象解不出来（不是探针崩）
-      //   ⇒ 落回既有路径（merge 真要并一个不存在的分支，git 自己会报错走 failed）。
-      const sameTree = probeSameTree(runner, cwd, input, timeoutMs);
-      if (sameTree.kind === 'probe_failed') {
-        return {
-          ...base,
-          outcome: 'failed',
-          mergeCommit: null,
-          detail: sameTree.detail ?? '同树比对探针失败（判不了，不猜）',
-          scene: cwd,
-        };
-      }
-      if (sameTree.kind === 'same') {
-        return {
-          ...base,
-          outcome: 'already_merged',
-          mergeCommit: null,
-          detail: '交付头树与当前 HEAD 树一致（同树，已并回）',
-          scene: null,
-        };
-      }
-
-      const merged = run(runner, cwd, ['merge', '--no-ff', '--no-edit', input.branch], timeoutMs);
-      const mergedOk = merged.status === 0;
-      let mergeCommit: string | null = null;
-      if (mergedOk) {
-        const commit = run(runner, cwd, ['rev-parse', 'HEAD'], timeoutMs);
-        mergeCommit = commit.status === 0 ? commit.stdout.trim() : null;
-      }
-      if (mergedOk) {
-        return { ...base, outcome: 'merged', mergeCommit, detail: null, scene: null };
-      }
-      return {
-        ...base,
-        outcome: 'failed',
-        mergeCommit: null,
-        detail: tail(merged.stderr || merged.stdout) ?? 'git merge 失败（无 stderr）',
-        // git 探测本身没跑成（status null）= 没有「现场」可言；跑成了但失败 = 现场就是 cwd。
-        scene: merged.status === null ? null : cwd,
-      };
+      // 门一/二/三 + no-ff 合并：**同一套**合并流（mergeIn）在主根里走一遍 ——
+      //   分支态守卫（门零）留在上面（含回落裁定），主根正路与回落正路共用一份合并流。
+      return mergeIn(cwd, input);
     },
 
     /** 已并回判定（毫秒级只读；探测不了按「没有」落地 —— merge-base 的退出码口径）。 */

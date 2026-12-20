@@ -1018,9 +1018,12 @@ export async function startGatewayService(
   // 交付并回口（@since task_1797332795253_52 · v1.64）：stratix_delivery_merge 的生产实现 ——
   //   git merge --no-ff（超时 15s + 现场只保留不清洗），cwd 问 booted.resolveDispatchRoot
   //   （与分支探针 / 血统探针同一个解析口：活跃实例的项目根）。
+  //   回落根（@since task_1797783090699_42 · mission_1797782119156_51）：主根 detached 时合并
+  //   改在开发检出里跑同一套 no-ff 合并流；没配（null）⇒ 既有 detached 拒收语义逐字不变。
   //   公共端点与副驾端点**同一个实例**（动作口无共享态 —— 串行化归 MCP 工具层的 promise 链）。
   const mergeDeliveryNode = createDeliveryMergeNode({
     cwd: () => booted.resolveDispatchRoot(),
+    fallbackCwd: () => booted.resolveDeliveryMergeDevCheckout(),
   });
   // 端口窄口：host.mergeDelivery 只要「给分支与基线 → 回执」，node 的 isMerged 读口不进 host
   //   （那是 stratix_unmerged_deliveries 既有探针的职责 —— 血统判定只有一份）。

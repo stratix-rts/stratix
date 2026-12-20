@@ -90,6 +90,38 @@ function commitCount(dir: string): number {
   return Number(git(dir, ['rev-list', '--all', '--count']));
 }
 
+interface FallbackFixture {
+  /** 主根（makeRepo 的原仓），测前已直写 .git/HEAD ⇒ detached（发版部署的有意行为）。 */
+  readonly main: string;
+  /** 开发检出（`git worktree add` 出的同一仓另一个 worktree，HEAD 在 master 上）。 */
+  readonly dev: string;
+  /** master 的提交（两仓共享的基线）。 */
+  readonly base: string;
+  /** 交付分支 autopilot/task_1 的 head（树与 base 不同 —— 真有新内容）。 */
+  readonly deliveryHead: string;
+}
+
+/**
+ * 回落场景的临时布局（**同仓双 worktree** 模拟发版部署的真实形态，task_1797783090699_42）：
+ *   - `main` = 主根（makeRepo 的原仓），测前把 .git/HEAD 直写成提交号 ⇒ detached；
+ *   - `dev`  = **开发检出**（`git worktree add` 出的同一仓另一个 worktree，HEAD 在 master 上）——
+ *     why 同仓而不是 clone：交付分支是部署根仓的 ref（任务工作区 = 部署根 `git worktree add`
+ *     出来的检出），只有同仓检出才天然看得到交付分支；clone 看不到本地分支（只有
+ *     remote-tracking），回落合并会扑空 —— 不是本特性要模拟的形态。
+ * worktree add 是 fixture 物化（同 clone 的待遇）：只建新目录与 .git/worktrees 元数据，
+ * 不改任何 ref、不动主根的工作区与索引；游离头照旧直写 .git/HEAD，零 stash。
+ */
+function makeFallbackFixture(dirs: string[]): FallbackFixture {
+  const source = makeRepo();
+  const dev = `${source.dir}-dev`;
+  // 顺序敏感：**先**把主根直写成游离头，master 分支才腾得出来给开发检出
+  // （同一分支不能同时被两个 worktree 检出 —— 恰好就是发版部署的真实形态）。
+  fs.writeFileSync(path.join(source.dir, '.git', 'HEAD'), `${source.base}\n`);
+  git(source.dir, ['worktree', 'add', '-q', dev, 'master']);
+  dirs.push(source.dir, dev);
+  return { main: source.dir, dev, base: source.base, deliveryHead: source.deliveryHead };
+}
+
 describe('delivery_merge 两处守卫 + 同树幂等（task_1797523891956_9）', () => {
   const dirs: string[] = [];
   const makeFixture = (): RepoFixture => {
@@ -217,5 +249,93 @@ describe('delivery_merge 两处守卫 + 同树幂等（task_1797523891956_9）',
     expect(receipt.mergeCommit).toBeNull();
     expect(receipt.scene).toBeNull();
     expect(receipt.detail).toContain('ENOENT');
+  });
+
+  /* ════════ 开发检出的回落根（@since task_1797783090699_42 · mission_1797782119156_51） ════════ */
+
+  test('⑦ 回落正门：主根 detached + 配回落根 ⇒ 合并落开发检出，回执 scene=开发检出、detail 写回落路径', async () => {
+    const fx = makeFallbackFixture(dirs);
+    const mainRefsBefore = git(fx.main, ['for-each-ref', '--format=%(refname)']);
+    const node = createDeliveryMergeNode({ cwd: fx.main, fallbackCwd: fx.dev, timeoutMs: 15_000 });
+    const receipt = await node.merge({ branch: 'autopilot/task_1', baseCommit: fx.base, headCommit: fx.deliveryHead });
+    // 合并真的落在了开发检出：merged + delivered.txt 出现在 dev 的工作树里。
+    expect(receipt.outcome).toBe('merged');
+    expect(receipt.mergeCommit).toBe(git(fx.dev, ['rev-parse', 'HEAD']));
+    expect(git(fx.dev, ['symbolic-ref', '--short', 'HEAD'])).toBe('master');
+    expect(fs.readFileSync(path.join(fx.dev, 'delivered.txt'), 'utf8')).toBe('delivered\n');
+    // 回执口径：scene = 实际合并根（开发检出）；detail 写明「主根 detached at <sha> → 回落 <开发检出>」。
+    expect(receipt.scene).toBe(fx.dev);
+    expect(receipt.detail).toContain('主根 detached at');
+    expect(receipt.detail).toContain(fx.base);
+    expect(receipt.detail).toContain(fx.dev);
+    // 主根零污染：HEAD 不动、零引用变化、零提交（孤儿合并提交照旧不产）。
+    expect(git(fx.main, ['rev-parse', 'HEAD'])).toBe(fx.base);
+    expect(git(fx.main, ['for-each-ref', '--format=%(refname)'])).toBe(mainRefsBefore);
+    // 红线：不 stash / 不 checkout / 不 reset（主根与开发检出都查一遍）。
+    expect(git(fx.main, ['stash', 'list'])).toBe('');
+    expect(git(fx.dev, ['stash', 'list'])).toBe('');
+  });
+
+  test('⑧ 没配回落根 ⇒ 照旧拒收：死因还是「不在分支上」，行为与既有守卫逐字一致', async () => {
+    const fx = makeFallbackFixture(dirs);
+    const node = createDeliveryMergeNode({ cwd: fx.main, timeoutMs: 15_000 });
+    const receipt = await node.merge({ branch: 'autopilot/task_1', baseCommit: fx.base, headCommit: fx.deliveryHead });
+    expect(receipt.outcome).toBe('failed');
+    expect(receipt.mergeCommit).toBeNull();
+    expect(receipt.detail).toContain('不在分支上');
+    expect(receipt.detail).toContain('detached');
+    // 开发检出没被动过：交付内容没有落进去。
+    expect(fs.existsSync(path.join(fx.dev, 'delivered.txt'))).toBe(false);
+    expect(git(fx.dev, ['rev-parse', 'HEAD'])).toBe(fx.base);
+  });
+
+  test('⑨ 回落根显式空串 = 没配（getter 返回空白也照旧拒收，不猜路径）', async () => {
+    const fx = makeFallbackFixture(dirs);
+    const node = createDeliveryMergeNode({ cwd: fx.main, fallbackCwd: '   ', timeoutMs: 15_000 });
+    const receipt = await node.merge({ branch: 'autopilot/task_1', baseCommit: fx.base });
+    expect(receipt.outcome).toBe('failed');
+    expect(receipt.detail).toContain('不在分支上');
+    expect(fs.existsSync(path.join(fx.dev, 'delivered.txt'))).toBe(false);
+  });
+
+  test('⑩ 回落检出自己也在分支上但 tracked 脏 ⇒ dirty_tree，scene=开发检出（同一套守卫）', async () => {
+    const fx = makeFallbackFixture(dirs);
+    fs.writeFileSync(path.join(fx.dev, 'README.md'), 'dirty\n', 'utf8');
+    const node = createDeliveryMergeNode({ cwd: fx.main, fallbackCwd: fx.dev, timeoutMs: 15_000 });
+    const receipt = await node.merge({ branch: 'autopilot/task_1', baseCommit: fx.base, headCommit: fx.deliveryHead });
+    expect(receipt.outcome).toBe('dirty_tree');
+    expect(receipt.mergeCommit).toBeNull();
+    expect(receipt.scene).toBe(fx.dev);
+    expect(receipt.detail).toContain('主根 detached at');
+    expect(receipt.detail).toContain('tracked');
+    expect(git(fx.dev, ['rev-parse', 'HEAD'])).toBe(fx.base);
+  });
+
+  test('⑪ 回落检出自己也 detached ⇒ 不回落：failed + 死因写明「回落检出也不在分支上」', async () => {
+    const fx = makeFallbackFixture(dirs);
+    // 开发检出也造游离头：linked worktree 的 HEAD 落在 .git/worktrees/<name>/HEAD，
+    // 这里按 fixture 纪律直写 gitfile（.git 文件内容 = gitdir 指针）指过去太绕，
+    // 改用 git -C <dev> checkout --detach（fixture 物化同 clone 待遇，不动 ref、不 stash）。
+    git(fx.dev, ['checkout', '--detach']);
+    const node = createDeliveryMergeNode({ cwd: fx.main, fallbackCwd: fx.dev, timeoutMs: 15_000 });
+    const receipt = await node.merge({ branch: 'autopilot/task_1', baseCommit: fx.base, headCommit: fx.deliveryHead });
+    expect(receipt.outcome).toBe('failed');
+    expect(receipt.mergeCommit).toBeNull();
+    expect(receipt.detail).toContain('回落检出也不在分支上');
+    expect(receipt.detail).toContain('detached');
+    expect(receipt.scene).toBe(fx.main);
+    expect(fs.existsSync(path.join(fx.dev, 'delivered.txt'))).toBe(false);
+  });
+
+  test('⑫ 回落检出同树幂等照样生效：交付内容已在开发检出基线 ⇒ already_merged，detail 仍写回落路径', async () => {
+    const fx = makeFallbackFixture(dirs);
+    // dev 的 HEAD 树与交付分支（autopilot/same）的树同树 ⇒ 同树幂等在回落根里判定。
+    const node = createDeliveryMergeNode({ cwd: fx.main, fallbackCwd: fx.dev, timeoutMs: 15_000 });
+    const receipt = await node.merge({ branch: 'autopilot/same', baseCommit: fx.base });
+    expect(receipt.outcome).toBe('already_merged');
+    expect(receipt.mergeCommit).toBeNull();
+    expect(receipt.detail).toContain('主根 detached at');
+    expect(receipt.detail).toContain(fx.dev);
+    expect(git(fx.dev, ['rev-parse', 'HEAD'])).toBe(fx.base);
   });
 });
