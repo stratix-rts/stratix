@@ -46,6 +46,7 @@ import {
   readNeedsYou,
   unmergedDeliveriesTool,
 } from '../tools/governance';
+import { DELIVERY_MERGES_AUDIT_FILE_NAME } from '../tools/orchestration';
 import type { McpHost, ToolSpec } from '../types';
 
 function mission(
@@ -1310,6 +1311,10 @@ describe('未并回交付（task_1797175679268_3）', () => {
       readonly returned: number;
       readonly unmerged_count: number;
       readonly discarded_excluded_count: number;
+      /** 合并台账排除条数（@since mission_1797805713196_13）：恒有键 —— 台账降级 / 没记录时恒 0。 */
+      readonly merged_excluded_count: number;
+      /** 合并台账状态（@since mission_1797805713196_13）：ok / missing / degraded / unavailable。 */
+      readonly merge_ledger_state: 'ok' | 'missing' | 'degraded' | 'unavailable';
       readonly unknown_count: number;
       readonly scanned_count: number;
       readonly discard_ledger_state: string;
@@ -1351,6 +1356,8 @@ describe('未并回交付（task_1797175679268_3）', () => {
       expect(data.returned).toBe(1);
       expect(data.unmerged_count).toBe(1);
       expect(data.discarded_excluded_count).toBe(0);
+      expect(data.merged_excluded_count).toBe(0);
+      expect(data.merge_ledger_state).toBe('unavailable');
       expect(data.unknown_count).toBe(1);
       expect(data.scanned_count).toBe(3);
       expect(data.next_cursor).toBeUndefined();
@@ -1408,6 +1415,158 @@ describe('未并回交付（task_1797175679268_3）', () => {
         expect(data.discarded_excluded_count).toBe(0);
         expect(data.unmerged_count).toBe(1);
         expect(data.discard_ledger_state).toBe('missing');
+      } finally {
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      }
+    });
+
+    it('合并台账（第二类排除事实）：台账记了已并回且台账提交在基线血统上 ⇒ 不列，merged_excluded_count 如实报数', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      // task-cherry 的信封 head 不在基线血统（探针首轮判「未并回」）—— 但 stratix_delivery_merge
+      //   把它 cherry-pick 并回了：台账 mergeCommit 自己在基线血统上 ⇒ 这份交付真落了基线。
+      const { host } = harness(store, [
+        delivered('task-cherry'),
+        delivered('task-hot'),
+      ]);
+      const wired: McpHost = {
+        ...host,
+        deliveryLineage: probeOf({
+          // 首轮血统判定：两份交付的信封 head 都不在基线血统上（未并回）。
+          'head-task-cherry→base-task-cherry': false,
+          'head-task-hot→base-task-hot': false,
+          // 二次探针（只问台账 mergeCommit）：task-cherry 的并回提交在当前基线血统上。
+          'merge-task-cherry→base-task-cherry': true,
+        }),
+      };
+      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-unmerged-merge-'));
+      try {
+        // 真实台账行形（写侧 appendAuditLine）：只认 outcome=merged/already_merged 的账；
+        //   failed 行混在里面 = 本轮没并成，不是排除事实（读口跳过不认）。
+        fs.writeFileSync(
+          path.join(dataDir, DELIVERY_MERGES_AUDIT_FILE_NAME),
+          [
+            JSON.stringify({
+              kind: 'delivery_merge',
+              at: 1_700_000_000_000,
+              actor: 'xunji',
+              taskId: 'task-cherry',
+              branch: 'stratix/task-cherry',
+              baseCommit: 'base-task-cherry',
+              mergeCommit: 'merge-task-cherry',
+              outcome: 'merged',
+            }),
+            JSON.stringify({
+              kind: 'delivery_merge',
+              at: 1_700_000_000_000,
+              actor: 'xunji',
+              taskId: 'task-hot',
+              branch: 'stratix/task-hot',
+              baseCommit: 'base-task-hot',
+              mergeCommit: null,
+              outcome: 'failed',
+            }),
+          ].join('\n') + '\n',
+        );
+
+        const data = await call<UnmergedData>(unmergedDeliveriesTool, { ...wired, dataDir }, { instance_id: 'project-a' });
+
+        expect(data.items.map((item) => item.task_id)).toEqual(['task-hot']);
+        expect(data.merged_excluded_count).toBe(1);
+        expect(data.unmerged_count).toBe(1);
+        expect(data.unknown_count).toBe(0);
+        expect(data.scanned_count).toBe(2);
+        expect(data.merge_ledger_state).toBe('ok');
+      } finally {
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      }
+    });
+
+    it('台账没记录的交付照列（有记录才认 —— 台账是滚动的，掉了行的旧交付不假装记得）；状态如实报 missing', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store, [delivered('task-a')]);
+      const wired: McpHost = {
+        ...host,
+        deliveryLineage: probeOf({ 'head-task-a→base-task-a': false }),
+      };
+      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-unmerged-merge-'));
+      try {
+        // 台账里只有别的任务的账：task-a 没记录 ⇒ 照列（信封 head 不在血统 = 未并回照报）。
+        fs.writeFileSync(
+          path.join(dataDir, DELIVERY_MERGES_AUDIT_FILE_NAME),
+          JSON.stringify({
+            kind: 'delivery_merge',
+            at: 1_700_000_000_000,
+            actor: 'xunji',
+            taskId: 'task-other',
+            branch: 'stratix/task-other',
+            baseCommit: 'base-task-other',
+            mergeCommit: 'merge-task-other',
+            outcome: 'merged',
+          }) + '\n',
+        );
+
+        const data = await call<UnmergedData>(unmergedDeliveriesTool, { ...wired, dataDir }, { instance_id: 'project-a' });
+
+        expect(data.items.map((item) => item.task_id)).toEqual(['task-a']);
+        expect(data.merged_excluded_count).toBe(0);
+        expect(data.unmerged_count).toBe(1);
+        expect(data.merge_ledger_state).toBe('ok');
+      } finally {
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      }
+    });
+
+    it('台账有记录但台账提交判不了 / 不在基线血统上 ⇒ 照列不假绿（只有二次探针 true 才排除）', async () => {
+      const store = createStore({ activeInstanceId: 'project-a' });
+      const { host } = harness(store, [
+        delivered('task-a'),
+        delivered('task-b'),
+      ]);
+      const wired: McpHost = {
+        ...host,
+        deliveryLineage: probeOf({
+          'head-task-a→base-task-a': false,
+          'head-task-b→base-task-b': false,
+          // 二次探针：task-a 的台账提交不在当前基线血统上（基线又走了 / 记错了）⇒ 不排除。
+          'merge-task-a→base-task-a': false,
+          // task-b 的台账提交键故意不给（替身抛错 = 判不了）⇒ 不排除（也不计 unknown）。
+        }),
+      };
+      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-unmerged-merge-'));
+      try {
+        fs.writeFileSync(
+          path.join(dataDir, DELIVERY_MERGES_AUDIT_FILE_NAME),
+          [
+            JSON.stringify({
+              kind: 'delivery_merge',
+              at: 1_700_000_000_000,
+              actor: 'xunji',
+              taskId: 'task-a',
+              branch: 'stratix/task-a',
+              baseCommit: 'base-task-a',
+              mergeCommit: 'merge-task-a',
+              outcome: 'merged',
+            }),
+            JSON.stringify({
+              kind: 'delivery_merge',
+              at: 1_700_000_000_000,
+              actor: 'xunji',
+              taskId: 'task-b',
+              branch: 'stratix/task-b',
+              baseCommit: 'base-task-b',
+              mergeCommit: 'merge-task-b',
+              outcome: 'already_merged',
+            }),
+          ].join('\n') + '\n',
+        );
+
+        const data = await call<UnmergedData>(unmergedDeliveriesTool, { ...wired, dataDir }, { instance_id: 'project-a' });
+
+        expect(data.items.map((item) => item.task_id)).toEqual(['task-a', 'task-b']);
+        expect(data.merged_excluded_count).toBe(0);
+        expect(data.unmerged_count).toBe(2);
+        expect(data.unknown_count).toBe(0);
+        expect(data.merge_ledger_state).toBe('ok');
       } finally {
         fs.rmSync(dataDir, { recursive: true, force: true });
       }
@@ -1559,11 +1718,15 @@ describe('未并回交付（task_1797175679268_3）', () => {
       });
 
       // 现状回执的键集（逐字）：多了 excluded_count 就算行为变了。
+      //   merged_excluded_count / merge_ledger_state（@since mission_1797805713196_13）是恒有键
+      //   （第二类排除事实的对账口径），不属「行为变了」—— 行为变化只盯 excluded_count。
       expect(Object.keys(withoutKey).sort()).toEqual([
         'discard_ledger_state',
         'discarded_excluded_count',
         'instance_id',
         'items',
+        'merge_ledger_state',
+        'merged_excluded_count',
         'returned',
         'scanned_count',
         'unknown_count',
@@ -1574,6 +1737,7 @@ describe('未并回交付（task_1797175679268_3）', () => {
       expect(withEmptyArray).toEqual(withoutKey);
       expect(withoutKey.items.map((item) => item.task_id)).toEqual(['task-a', 'task-b']);
       expect(withoutKey.unmerged_count).toBe(2);
+      expect(withoutKey.merged_excluded_count).toBe(0);
     });
 
     it('处置过滤在分页之前：被排除的条目不占页位，游标在过滤后的清单上定位（不重不漏）', async () => {
