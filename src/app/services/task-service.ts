@@ -54,10 +54,11 @@
  *   **行为与今天逐字节一致**（S6b 接入活跃实例后才给值）。
  *
  * ============ 任务工作区块（@since task_1796751133278_9）============
- * 每条派单信封带一段【任务工作区】（任务号 + 工作区绝对路径 + 分支名；路径与分支各通道同源）——
+ * 每条派单信封带一段【任务工作区】（任务号 + 工作区绝对路径 + 分支名；路径与分支各通道同源；
+ *   锁文件不一致时追加依赖缺席告知）——
  *   why：各通道 exec 的初始目录不统一（Claude Code 通道 = 任务 worktree；OpenClaw 通道 =
  *   OpenClaw 自己的工作区），信封不带路径时 worker 只能猜，猜错就把交付写进别的任务的工作区。
- *   块文本由 buildTaskWorkspaceBlock 渲染（纯函数）；runTask 在**租约准备好之后**才拼 prompt
+ *   基础块文本由 buildTaskWorkspaceBlock 渲染（纯函数），可选告知取自租约；runTask 在**租约准备好之后**才拼 prompt
  *   （路径与分支取自租约，不另存一份任务状态）；session 丢失的重讲（buildResumedTaskPrompt）
  *   同样带。没有独立工作区也出一段（写明「无独立工作区」并要 worker 回报 pwd）——
  *   worker 分不清「信封没写」和「不建 worktree」；同 session 的短续段不动。
@@ -494,6 +495,22 @@ export type {
 function workspaceSegmentOf(lease: TaskWorkspaceLease | null): SpawnOptions['workspace'] {
   if (lease === null) return null;
   return { path: lease.cwd, branch: lease.branch, baseCommit: lease.baseCommit };
+}
+
+function workspacePromptBlockOf(
+  taskId: string,
+  lease: TaskWorkspaceLease | null,
+  snapshotOnly: boolean,
+): string {
+  const block = buildTaskWorkspaceBlock({
+    taskId,
+    cwd: lease?.cwd ?? null,
+    branch: lease?.branch ?? null,
+    snapshotOnly,
+  });
+  return lease?.nodeModulesDependencyNotice
+    ? `${block}\n\n${lease.nodeModulesDependencyNotice}`
+    : block;
 }
 
 // ============================================================================
@@ -5527,12 +5544,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       undefined,
       {
         projectBlock: resolveProjectContextBlock(deps.provideProjectContext, logger, character.id) || undefined,
-        workspaceBlock: buildTaskWorkspaceBlock({
-          taskId,
-          cwd: lease?.cwd ?? null,
-          branch: lease?.branch ?? null,
-          snapshotOnly: kind === 'dsh',
-        }),
+        workspaceBlock: workspacePromptBlockOf(taskId, lease, kind === 'dsh'),
       }
     );
 
@@ -7332,12 +7344,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       {
         askTitle: titlePending,
         projectBlock: resolveProjectContextBlock(deps.provideProjectContext, logger, character.id) || undefined,
-        workspaceBlock: buildTaskWorkspaceBlock({
-          taskId: task.id,
-          cwd: workspaceLease?.cwd ?? null,
-          branch: workspaceLease?.branch ?? null,
-          snapshotOnly: kind === 'dsh',
-        }),
+        workspaceBlock: workspacePromptBlockOf(task.id, workspaceLease, kind === 'dsh'),
       }
     );
 
@@ -7942,12 +7949,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             // 【任务工作区】块（task_1796751133278_9）要带：重讲 = 新开一条没有历史的会话，
             //   首发信封里的工作区段不在上下文里；路径与分支取续段**实际要用**的那份租约。
             {
-              workspaceBlock: buildTaskWorkspaceBlock({
-                taskId: task.id,
-                cwd: lease?.cwd ?? null,
-                branch: lease?.branch ?? null,
-                snapshotOnly: kind === 'dsh',
-              }),
+              workspaceBlock: workspacePromptBlockOf(task.id, lease, kind === 'dsh'),
             }
           );
     let output = '';
