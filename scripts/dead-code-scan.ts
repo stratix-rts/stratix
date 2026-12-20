@@ -81,13 +81,6 @@ const KEPT_DEAD_FILES: ReadonlyMap<string, { reason: string; followUp: string }>
     },
   ],
   [
-    'src/stratix-lra-bridge/LRAWatcher.ts',
-    {
-      reason: 'LRA 任务列表轮询监听器。LRAClient 在用，Watcher 尚未接线。',
-      followUp: '另开单：接线到 LRA 任务流；接完即可删。',
-    },
-  ],
-  [
     'src/stratix-orchestration/context/ContextCompressionService.ts',
     {
       reason:

@@ -2,17 +2,23 @@ import { budgetController } from '@stratix-core/budget/BudgetController';
 import type { TokenUsage } from '@stratix-core/budget/types';
 
 import { StratixAgentConfig } from '../../../stratix-core';
-import { LRAClient } from '../../../stratix-lra-bridge/LRAClient';
-import type { LraTask } from '../../../stratix-lra-bridge/types';
 import { createOpenClawAdapter, OpenClawAdapterInterface } from '../../../stratix-openclaw-adapter';
 import { TaskQueueService } from '../../../stratix-orchestration/task-queue/TaskQueueService';
 
 import { AgentInterface, AgentState } from './types';
 
+/**
+ * 文件职责：**Zone 编组任务的执行体**（任务源 = `TaskQueueService`）。
+ *
+ * ============ LRA 任务源已拆除（@since mission_90 / task_1797723473637_3）============
+ *   本类此前有**两条**任务源：① Zone 编组任务（`TaskQueueService`，现役）
+ *   ② 旧 LRA 任务（axios '/api/lra'，后端进程里恒抛「Invalid URL」⇒ 死的）。
+ *   ②连同它的认领 / 心跳 / 状态回写 / publish 一并拆除；**①任务源逐字保留**。
+ *   心跳（30s）原本只为续旧 LRA 的任务锁 ⇒ 随锁一起走，无锁无心跳。
+ */
 export class LLMAgent implements AgentInterface {
   private agentConfig: StratixAgentConfig;
   private zoneId: string;
-  private lraClient: LRAClient;
   private adapter: OpenClawAdapterInterface;
   private _workDirOverride: string | undefined;
   private _effectiveInstancePath: string;
@@ -20,25 +26,22 @@ export class LLMAgent implements AgentInterface {
   private shouldStop = false;
   private isPaused = false;
   private currentTaskId: string | null = null;
-  private heartbeatInterval: NodeJS.Timeout | null = null;
   private startedAt?: Date;
   private totalTokenUsage: TokenUsage = { totalTokens: 0, promptTokens: 0, completionTokens: 0 };
-  
+
   constructor(
     agentConfig: StratixAgentConfig,
     instancePath: string,
-    zoneId: string,
-    lraClient: LRAClient
+    zoneId: string
   ) {
     this.agentConfig = agentConfig;
     this.effectiveInstancePath = instancePath;
     this.zoneId = zoneId;
-    this.lraClient = lraClient;
-    
+
     if (!agentConfig.openClawConfig) {
       throw new Error('OpenClaw configuration is required for LLMAgent');
     }
-    
+
     this.adapter = createOpenClawAdapter(agentConfig.openClawConfig);
   }
 
@@ -86,7 +89,7 @@ export class LLMAgent implements AgentInterface {
 
         if (this.shouldStop) break;
 
-        // Priority 1: Check Zone tasks from TaskQueueService (ZoneCoordinator delegated tasks)
+        // 任务源 = Zone 编组任务（TaskQueueService / ZoneCoordinator 派下来的）
         try {
           const zoneTasks = await taskQueue.getTasksByAgent(this.agentConfig.agentId);
           const pendingZoneTask = zoneTasks.find(t => t.status === 'assigned' || t.status === 'pending');
@@ -95,8 +98,6 @@ export class LLMAgent implements AgentInterface {
             this.currentTaskId = pendingZoneTask.taskId;
             console.log(`[LLMAgent] Processing Zone task ${pendingZoneTask.taskId}: ${pendingZoneTask.name}`);
 
-            this.startHeartbeat(pendingZoneTask.taskId);
-
             try {
               await this.processZoneTask(pendingZoneTask);
               await taskQueue.updateTask(pendingZoneTask.taskId, { status: 'completed' });
@@ -104,7 +105,6 @@ export class LLMAgent implements AgentInterface {
               console.error(`[LLMAgent] Zone task failed:`, taskError);
               await taskQueue.updateTask(pendingZoneTask.taskId, { status: 'failed', error: String(taskError) });
             } finally {
-              this.stopHeartbeat();
               this.currentTaskId = null;
             }
 
@@ -112,36 +112,11 @@ export class LLMAgent implements AgentInterface {
           }
         } catch (zoneError) {
           console.warn(`[LLMAgent] Zone task polling error:`, zoneError);
-          // Fall through to LRA polling
+          // 问不动就歇一轮再问（不猜任务、不回落成别的真相源）
         }
 
-        // Priority 2: Check LRA tasks (original behavior)
-        const tasks = await this.lraClient.listTasks(this.effectiveInstancePath);
-        const pendingTask = tasks.find(t => t.status === 'pending');
-
-        if (!pendingTask) {
-          await this.sleep(5000);
-          continue;
-        }
-
-        this.currentTaskId = pendingTask.id;
-        console.log(`[LLMAgent] Processing LRA task ${pendingTask.id}`);
-
-        await this.lraClient.claimTask(this.effectiveInstancePath, pendingTask.id);
-        await this.lraClient.setTaskStatus(this.effectiveInstancePath, pendingTask.id, 'in_progress');
-
-        this.startHeartbeat(pendingTask.id);
-
-        try {
-          await this.processTask(pendingTask);
-          await this.lraClient.setTaskStatus(this.effectiveInstancePath, pendingTask.id, 'completed');
-        } catch (taskError) {
-          console.error(`[LLMAgent] Task failed:`, taskError);
-          await this.lraClient.setTaskStatus(this.effectiveInstancePath, pendingTask.id, 'failed');
-        } finally {
-          this.stopHeartbeat();
-          this.currentTaskId = null;
-        }
+        // 没有待办 Zone 任务 ⇒ 歇一轮再问（节流口径与拆除前的轮询节拍一致）
+        await this.sleep(5000);
 
       } catch (error) {
         console.error('[LLMAgent] Error:', error);
@@ -150,13 +125,6 @@ export class LLMAgent implements AgentInterface {
     }
 
     console.log(`[LLMAgent] ${this.agentConfig.name} stopped`);
-  }
-  
-  private async processTask(task: LraTask): Promise<void> {
-    const soul = this.agentConfig.soul?.identity || 'You are a helpful assistant.';
-    const prompt = `${soul}\n\nTask: ${task.description}\n\nProject: ${this.effectiveInstancePath}`;
-    await this.executeWithBudget(prompt, task.id);
-    await this.lraClient.publish(this.effectiveInstancePath, task.id);
   }
 
   private async executeWithBudget(prompt: string, taskId: string): Promise<string> {
@@ -221,31 +189,8 @@ export class LLMAgent implements AgentInterface {
     }
   }
 
-  private startHeartbeat(taskId: string): void {
-    this.heartbeatInterval = setInterval(async () => {
-      try {
-        await this.lraClient.heartbeat(this.effectiveInstancePath, taskId);
-      } catch (error) {
-        console.error('[LLMAgent] Heartbeat failed:', error);
-      }
-    }, 30000);
-  }
-  
-  private stopHeartbeat(): void {
-    if (this.heartbeatInterval) {
-      clearInterval(this.heartbeatInterval);
-      this.heartbeatInterval = null;
-    }
-  }
-  
   async stop(): Promise<void> {
     this.shouldStop = true;
-    this.stopHeartbeat();
-    
-    if (this.currentTaskId) {
-      await this.lraClient.setTaskStatus(this.effectiveInstancePath, this.currentTaskId, 'pending');
-    }
-    
     await this.adapter.disconnect();
   }
   

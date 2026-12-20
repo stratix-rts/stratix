@@ -118,7 +118,6 @@ import commandRoutes, { setStatusSyncService as setCommandStatusSyncService } fr
 import { createCopilotEventsRoutes } from './api/routes/copilot-events';
 import { createEscalationChainRoutes } from './api/routes/escalation-chain';
 import { createDriverRoutes } from './api/routes/drivers';
-import lraRoutes from './api/routes/lra';
 import { createNeedsYouRoutes } from './api/routes/needs-you';
 import openclawRoutes, { initWebSocketServer, initConnectionStore, destroyOpenClawWebSockets } from './api/routes/openclaw';
 import { createPreferencesRoutes } from './api/routes/preferences';
@@ -1259,7 +1258,6 @@ export async function startGatewayService(
   app.use('/api/stratix/config/template', templateRoutes);
   app.use('/api/stratix/texture', textureRoutes);
   app.use('/api/stratix/openclaw', openclawRoutes);
-  app.use('/api/lra', lraRoutes);
   app.use('/api/tasks', createTaskResultRoutes(taskResults, booted.evalLoops, workerContextHydrator));
   // 限流熔断的只读读口（@since task_264）：把熔断器当前状态摊平成 JSON。
   //   taskService 未附着 ⇒ 挂一个恒回 503「服务未接」的实例（如实说没接，不冒充空列表）。

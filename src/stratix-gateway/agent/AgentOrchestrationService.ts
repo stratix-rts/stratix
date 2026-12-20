@@ -11,13 +11,18 @@
  * ============ dsh 双面向 ============
  *   - **用**：dsh 的 session 归属按 `header.cwd` 判定 ⇒ 「一个副本一个 path」与之同构；
  *   - **暴露**：宿主可见控制面 —— 派单 cwd 语义统一后，宿主换副本 = 换 instanceId。
+ *
+ * ============ LRA 耦合已拆除（@since mission_90 / task_1797723473637_3）============
+ *   编排服务此前持有**旧 LRA 桥的 HTTP 客户端**（axios 走 '/api/lra' 死链）并把它注入 agent ——
+ *   后端进程里该调用恒抛「Invalid URL」（相对 URL 无 baseURL）⇒ 任务源是死的。
+ *   现役任务源 = `TaskQueueService`（Zone 编组任务，见 agents/LLMAgent）。
+ *   拆除只解耦，**编排职责（单例 / 解析口注入 / 状态 / 路由执行口）逐字保留**。
  */
 
 import type { ProjectInstanceId } from '../../core/types';
 import { StratixAgentConfig } from '../../stratix-core';
 import { AgentRouter, agentRouter } from '../../stratix-core/agent/AgentRouter';
 import type { AgentTask } from '../../stratix-core/agent/types';
-import { LRAClient } from '../../stratix-lra-bridge/LRAClient';
 import { loadApiKey } from '../api/apiKeyStore';
 
 import { LLMAgent } from './agents/LLMAgent';
@@ -51,14 +56,12 @@ export class AgentOrchestrationService {
   private agents: Map<string, AgentInterface> = new Map();
   private agentStates: Map<string, AgentState> = new Map();
   private usageStats: Map<string, UsageStats> = new Map();
-  private lraClient: LRAClient;
   private agentConfigs: Map<string, StratixAgentConfig> = new Map();
   private router: AgentRouter;
   /** 实例路径解析口（@since v3.3，task_206 / M2-09）—— 组合根注入，见 `setInstancePathResolver`。 */
   private resolveInstancePath: InstancePathResolver | undefined;
 
   private constructor() {
-    this.lraClient = new LRAClient();
     this.router = agentRouter;
 
     // Wire router executor to this service's agent start logic
@@ -158,15 +161,13 @@ export class AgentOrchestrationService {
       agent = new OpenClawAgent(
         configWithApiKey,
         instancePath,
-        zoneId,
-        this.lraClient
+        zoneId
       );
     } else {
       agent = new LLMAgent(
         configWithApiKey,
         instancePath,
-        zoneId,
-        this.lraClient
+        zoneId
       );
     }
 

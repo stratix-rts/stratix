@@ -36,7 +36,8 @@ const REQUIRED_MOUNTS = [
   '/mcp',
   '/mcp/copilot',
   // 业务面
-  '/api/lra',
+  //   ('/api/lra' 已于 mission_90 / task_1797723473637_3 下线 —— LRA 遗留链退役，
+  //    契约面随之收缩；见 docs/deprecated/lra-bridge-removal.md)
   '/api/tasks',
   '/api/agents',
   '/api/agents/orchestration',

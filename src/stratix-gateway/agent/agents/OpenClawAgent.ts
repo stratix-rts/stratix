@@ -2,42 +2,43 @@ import { budgetController } from '@stratix-core/budget/BudgetController';
 import type { TokenUsage } from '@stratix-core/budget/types';
 
 import { StratixAgentConfig } from '../../../stratix-core';
-import { LRAClient } from '../../../stratix-lra-bridge/LRAClient';
-import type { LraTask } from '../../../stratix-lra-bridge/types';
 import { createOpenClawAdapter, OpenClawAdapterInterface } from '../../../stratix-openclaw-adapter';
 
 import { AgentInterface, AgentState, ProjectChannelMessage } from './types';
 
+/**
+ * 文件职责：**OpenClaw 后端 agent 的生命周期体**（连接 / 状态 / channel @提及应答）。
+ *
+ * ============ LRA 任务源已拆除（@since mission_90 / task_1797723473637_3）============
+ *   本类此前**唯一**的任务源是旧 LRA（axios '/api/lra'，后端进程里恒抛
+ *   「Invalid URL」⇒ 死的）。它连同认领 / 心跳 / 状态回写 / publish 一并拆除；
+ *   活职责（adapter 连接与断开、状态上报、channel @提及应答、预算守门）逐字保留。
+ */
 export class OpenClawAgent implements AgentInterface {
   private agentConfig: StratixAgentConfig;
   private instancePath: string;
   private zoneId: string;
-  private lraClient: LRAClient;
   private adapter: OpenClawAdapterInterface;
   private _workDirOverride: string | undefined;
 
   private shouldStop = false;
   private isPaused = false;
-  private currentTaskId: string | null = null;
-  private heartbeatInterval: NodeJS.Timeout | null = null;
   private startedAt?: Date;
   private totalTokenUsage: TokenUsage = { totalTokens: 0, promptTokens: 0, completionTokens: 0 };
-  
+
   constructor(
     agentConfig: StratixAgentConfig,
     instancePath: string,
-    zoneId: string,
-    lraClient: LRAClient
+    zoneId: string
   ) {
     this.agentConfig = agentConfig;
     this.instancePath = instancePath;
     this.zoneId = zoneId;
-    this.lraClient = lraClient;
-    
+
     if (!agentConfig.openClawConfig) {
       throw new Error('OpenClaw configuration is required');
     }
-    
+
     this.adapter = createOpenClawAdapter(agentConfig.openClawConfig);
   }
 
@@ -59,72 +60,38 @@ export class OpenClawAgent implements AgentInterface {
       name: this.agentConfig.name,
       zoneId: this.zoneId,
       status: this.shouldStop ? 'stopping' : (this.isPaused ? 'paused' : 'working'),
-      currentTaskId: this.currentTaskId || undefined,
       startedAt: this.startedAt
     };
   }
-  
+
   async start(): Promise<void> {
     console.log(`[OpenClawAgent] ${this.agentConfig.name} starting`);
-    
+
     await this.adapter.connect();
     console.log('[OpenClawAgent] Connected to OpenClaw');
-    
+
     this.startedAt = new Date();
-    
+
     // 订阅 channel 提及消息
-    
+
+    // LRA 任务源已拆（mission_90）⇒ 本类不再有轮询任务源，只守生命周期。
+    //   活职责（连接 / 应答 @提及 / 断开）不变；没有任务源就不假装有。
     while (!this.shouldStop) {
       try {
         while (this.isPaused && !this.shouldStop) {
           await this.sleep(1000);
         }
-        
+
         if (this.shouldStop) break;
-        
-        const tasks = await this.lraClient.listTasks(this.effectiveInstancePath);
-        const pendingTask = tasks.find(t => t.status === 'pending');
-        
-        if (!pendingTask) {
-          console.log('[OpenClawAgent] No pending tasks, waiting...');
-          await this.sleep(5000);
-          continue;
-        }
-        
-        this.currentTaskId = pendingTask.id;
-        console.log(`[OpenClawAgent] Claiming task ${pendingTask.id}: ${pendingTask.description}`);
-        
-        await this.lraClient.claimTask(this.effectiveInstancePath, pendingTask.id);
 
-        await this.lraClient.setTaskStatus(this.effectiveInstancePath, pendingTask.id, 'in_progress');
-
-        this.startHeartbeat(pendingTask.id);
-
-        try {
-          await this.processTask(pendingTask);
-          await this.lraClient.setTaskStatus(this.effectiveInstancePath, pendingTask.id, 'completed');
-          console.log(`[OpenClawAgent] Task ${pendingTask.id} completed`);
-        } catch (taskError) {
-          console.error(`[OpenClawAgent] Task ${pendingTask.id} failed:`, taskError);
-          await this.lraClient.setTaskStatus(this.effectiveInstancePath, pendingTask.id, 'failed');
-        } finally {
-          this.stopHeartbeat();
-          this.currentTaskId = null;
-        }
-        
+        await this.sleep(5000);
       } catch (error) {
         console.error('[OpenClawAgent] Error in work loop:', error);
         await this.sleep(5000);
       }
     }
-    
+
     console.log(`[OpenClawAgent] ${this.agentConfig.name} stopped`);
-  }
-  
-  private async processTask(task: LraTask): Promise<void> {
-    const prompt = `You are working on task: ${task.description}\n\nProject context: ${this.effectiveInstancePath}\n\nPlease complete this task and save any output files.`;
-    await this.executeWithBudget(prompt, task.id);
-    await this.lraClient.publish(this.effectiveInstancePath, task.id);
   }
 
   private async executeWithBudget(prompt: string, taskId: string): Promise<string> {
@@ -162,34 +129,12 @@ export class OpenClawAgent implements AgentInterface {
     return content;
   }
   
-  private startHeartbeat(taskId: string): void {
-    this.heartbeatInterval = setInterval(async () => {
-      try {
-        await this.lraClient.heartbeat(this.effectiveInstancePath, taskId);
-      } catch (error) {
-        console.error('[OpenClawAgent] Heartbeat failed:', error);
-      }
-    }, 30000);
-  }
-  
-  private stopHeartbeat(): void {
-    if (this.heartbeatInterval) {
-      clearInterval(this.heartbeatInterval);
-      this.heartbeatInterval = null;
-    }
-  }
-  
   async stop(): Promise<void> {
     console.log(`[OpenClawAgent] ${this.agentConfig.name} stopping`);
     this.shouldStop = true;
-    this.stopHeartbeat();
-    
+
     // 取消订阅提及消息
-    
-    if (this.currentTaskId) {
-      await this.lraClient.setTaskStatus(this.effectiveInstancePath, this.currentTaskId, 'pending');
-    }
-    
+
     await this.adapter.disconnect();
   }
   
