@@ -341,6 +341,18 @@ export interface CharacterTask {
    * awaiting_approval，可修订后重提；null / 缺省 = 从未驳回（老数据按缺省）。
    */
   readonly rejectedAt?: number | null;
+  /**
+   * 最近一次计划驳回的**代位拒收方**（@since task_1797772843838_10 · 拒收路径落地）。
+   *
+   * what：`stratix_task_reject` 以「非活跃 driver 的外部会话身份」拒收 completed 任务时
+   *   记下的真实调用方标识（driver 名册之外的代位方，如 external:mcp 的父会话端点）；
+   *   活跃 driver 自己驳回的走既有口径，这个键**缺省不带**。
+   * why 是契约字段而不是只落在回执里：审计面（rejectedBy 谁拒的）要能从任务本体查证，
+   *   不能只活在一次 MCP 回执里（终态不改写历史，回执翻篇就没处问了）。
+   * 形状：非空字符串（调用方未标识时缺省 external:mcp，见 task.ts 的代位分支）；
+   *   null / 缺省 = 从未代位拒收（老数据按缺省，不炸）。
+   */
+  readonly rejectedBy?: string | null;
   /** 计划重提次数（task-214 契约增补⑦）；每次重提同时追加 resubmitted 时间线事件。 */
   readonly resubmissionCount?: number;
   /**

@@ -1,4 +1,8 @@
 import { DELIVERY_SIZE_FAILURE_PREFIX } from './delivery-gates';
+import {
+  PROXY_REJECTED_FAILURE_CODE,
+  PROXY_REJECTED_FAILURE_PREFIX,
+} from './worker-result';
 import type {
   TaskDeliveryFailureCode,
   TaskDeliveryVerificationRecord,
@@ -207,6 +211,12 @@ export function taskFailureCode(record: {
     [ZERO_CHANGE_FAILURE_PREFIX, ZERO_CHANGE_FAILURE_CODE],
     [TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX, TURN_ENDED_WITHOUT_DELIVERY_FAILURE_CODE],
     [RESTART_RECONCILED_FAILURE_PREFIX, RESTART_RECONCILED_FAILURE_CODE],
+    // 「父会话拒收」= 代位拒收（@since task_1797772843838_10 · 拒收路径落地）：
+    //   交付网关验证跑完、任务已 completed，父会话（非活跃 driver 的外部会话身份）
+    //   经 stratix_task_reject 拒收这条交付 —— 门禁与验证本身没红，红的是复核意见
+    //   ⇒ 单开一码，不混进 verification_failed（那是门禁自己红的口径）。
+    //   前缀由 worker-result.ts 的 PROXY_REJECTED_FAILURE_PREFIX 统一给出。
+    [PROXY_REJECTED_FAILURE_PREFIX, PROXY_REJECTED_FAILURE_CODE],
     ['写范围越界', 'write_scope_violation'],
     // 「交付体积超限」= G2 体积守卫拒收（@since task_1797390045006_1 · 事故 GH001）：
     //   前缀由 DELIVERY_SIZE_FAILURE_PREFIX 统一给出（delivery-gates.ts）。

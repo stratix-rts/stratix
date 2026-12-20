@@ -250,6 +250,67 @@ export function pipelineAfterQuestionTimeout(pipeline: TaskPipeline | undefined)
   };
 }
 
+/* ------------------------------------------------------------------ *
+ * 代位拒收（@since task_1797772843838_10 · 拒收路径落地）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 代位拒收的失败前缀（= 失败分类码的钥匙）。
+ *
+ * why 走既有前缀表：`result.ts` 的 {@link taskFailureCode} 靠 output 串首前缀判码 ——
+ *   「门禁与验证跑过、但父会话说不行」不在既有词表里，本单给它一个专属码
+ *   `proxy_rejected`，词表互不为前缀（新增安全）；空网关验证失败走既有
+ *   verification_failed（词表逐字不动）。
+ */
+export const PROXY_REJECTED_FAILURE_PREFIX = '父会话拒收';
+export const PROXY_REJECTED_FAILURE_CODE = 'proxy_rejected';
+
+/**
+ * 代位拒收是否对**这个任务**身份豁免（方案 A 的语义判定，唯一出处）。
+ *
+ * 实证（2026-12-20，task_1797768477783_30 / mission_1797769995279_15）：交付网关验证失败
+ * 但任务落 completed；父会话经 stratix-mcp.py 调 stratix_task_reject 被 driver_not_active 拒
+ * （活跃 driver 是派单脚本身份 external:xunji，父会话的 MCP 身份不是 driver）——
+ * 编组任务只能弃置（墓碑），复核意见里多一句「工具面拒不了」。
+ *
+ * 身份豁免的边界（全有才豁免）：
+ *   1. 任务已 completed（终态交付的裁决面，不是计划面）；
+ *   2. 调用方身份**不是**本项目的活跃 driver（名册之内照旧走普通计划驳回的守门，
+ *      禁改一字 —— 名册身份的裁决面本来就在）；
+ *   3. 项目有活跃 driver **在册**（调用方转译：名册里**显式接管过**的 driver 才算 ——
+ *      `updatedAt` 为空的缺省占位（从未 stratix_driver_claim）传 `null` ⇒ 豁免**不成立**。
+ *      那情形没有「可代位的人」—— 调用方自己 claim 之后以自身身份拒收即可，
+ *      全审计路径本来就在；代位只对「有明确活跃者、只是不在调用现场」开口）。
+ *
+ * why 驳回保持 awaiting_approval 的计划**永远不豁免**：那是给执行者的可修订机会
+ *   （改计划重提再干），身份纪律一字不松；这里只对「活已经干完」的交付裁决开口。
+ */
+export function isProxyRejectionExempted(input: {
+  readonly status: TaskStatus;
+  /** 名册里显式接管过的活跃 driver（updatedAt 非 null）；缺省占位传 null。 */
+  readonly activeDriver: string | null;
+  readonly callerDriver: string;
+}): boolean {
+  return (
+    input.status === 'completed' &&
+    input.activeDriver !== null &&
+    input.callerDriver !== input.activeDriver
+  );
+}
+
+/**
+ * 代位拒收的 output 正文（= 失败原因原文，人话可读、机器可辨）。
+ *
+ * 形状：`父会话拒收：<reason>；拒收方=<callerDriver>；活跃 driver=<activeDriver>`。
+ * why 尾注两个身份：分类码只说「这是代位拒收」，审计面要的「谁拒的、彼时活跃者是谁」
+ *   就落在原文里 —— 任务本体与 DB 落库各有一份，终态不改写历史。
+ */
+export function proxyRejectionOutput(reason: string, callerDriver: string, activeDriver: string): string {
+  const trimmed = reason.trim();
+  const body = trimmed.length > 0 ? trimmed : '未提供原因（默认标注：调用方未携带）';
+  return `${PROXY_REJECTED_FAILURE_PREFIX}：${body}；拒收方=${callerDriver}；活跃 driver=${activeDriver}`;
+}
+
 /** 回合结束没有结局：attempts + 1，lastError 同步（阶段不动）。 */
 export function pipelineAfterRoundEnd(pipeline: TaskPipeline | undefined): TaskPipeline {
   const base = baseOf(pipeline);

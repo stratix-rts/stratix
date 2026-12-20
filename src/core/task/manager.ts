@@ -238,6 +238,19 @@ export interface TaskManager {
   /** queued | running → failed：失败收尾（含守门拦截的直达路径）。**不自动重试**（规格）。 */
   failTask(taskId: string, reason: string): CharacterTask | null;
   /**
+   * 代位拒收（@since task_1797772843838_10 · 拒收路径落地，方案 A 定稿）：completed 交付
+   * 照实落 failed —— 状态机唯一的受控终态开口（task-engine 的 `proxyReject` 动作）。
+   *
+   * why 不复用 {@link failTask}：failTask 走 `fail` 动作，终态一律被状态机拒（历史不改写
+   *   的既有契约）；代位拒收恰恰要在 completed 上开口 —— 单开一条动作，边界（只认
+   *   completed、只进 failed、不回活态）由状态机裁决，manager 只管管道（task.failed 事件
+   *   + warn Notice + 单位忙闲回收，与其它收尾同一条 transition 管道）。
+   * `reason` = 失败原因原文（网关给的是 proxyRejectionOutput：前缀「父会话拒收」⇒ 分类码
+   *   proxy_rejected，正文带拒收方与彼时活跃 driver）；`by` = 拒收方标识（落 rejectedBy）。
+   * 返回 null = 任务不存在 / 非 completed（含已终态）⇒ 调用方（网关）报 internal_error。
+   */
+  proxyRejectTask(taskId: string, options: { readonly reason: string; readonly by: string }): CharacterTask | null;
+  /**
    * queued → cancelled：排队取消（@since v3.23，task_047）。结构化结果（见 TaskCancelOutcome）：
    * running 拒（不强杀，Notice 提示「先停止」）；终态拒（幂等拒绝，不改写历史）。
    * 成功后发 task.cancelled（消费者：task-service 剔除队列 + 落库）。
@@ -260,6 +273,14 @@ export interface TaskManager {
    * 写 rejectedAt 并发 task.rejected；不进入 failed、不释放审批挂单，可修订后重提。
    */
   rejectTask(taskId: string): CharacterTask | null;
+  /**
+   * 计划驳回（task-214 契约增补⑦）—— @since task_1797772843838_10 拒收路径落地：
+   *   可选 `options.by` = 拒收方标识（代位拒收必带，落任务契约 `rejectedBy`；
+   *   活跃 driver 的普通计划驳回缺省不带，老口径逐字不变）。
+   *   语义判定（completed 可代拒、waiting 不可代拒）在 @stratix/task-engine 的
+   *   {@link isProxyRejectionExempted}（调用方在网关工具层）—— manager 只落契约字段。
+   */
+  rejectTask(taskId: string, options?: { readonly by?: string }): CharacterTask | null;
   /** 驳回后的计划重提：更新计划、递增 resubmissionCount，并发 task.resubmitted。 */
   resubmitTask(taskId: string, plan: string): CharacterTask | null;
   /**
@@ -633,6 +654,20 @@ class Manager implements TaskManager {
     });
   }
 
+  proxyRejectTask(
+    taskId: string,
+    options: { readonly reason: string; readonly by: string }
+  ): CharacterTask | null {
+    return this.transition(taskId, {
+      type: 'proxyReject', at: this.now(), reason: options.reason, by: options.by,
+    }, {
+      event: 'task.failed',
+      syncWorking: false,
+      notice: (task, character) =>
+        this.notify('warn', `「${character?.name ?? task.characterId}」交付被父会话拒收：${firstLine(task.output)}`),
+    });
+  }
+
   /**
    * 取消不走通用 transition 管道：它的失败面要区分 not-found / running / 终态三种文案
    * （transition 的 null 装不下），且成功时**不碰单位忙闲**（busy 只由 running 派生，
@@ -806,9 +841,16 @@ class Manager implements TaskManager {
   /**
    * 计划驳回（task-214 契约增补⑦）：保持 awaiting_approval，记录 rejectedAt。
    * 驳回不是任务失败，不发 task.failed，也不触发终态回流。
+   *
+   * @since task_1797772843838_10 拒收路径落地：`options.by` 给了就透传给动作
+   *   （代位拒收 ⇒ 契约落 `rejectedBy`；不给 ⇒ 动作不带 by，既有口径逐字不变）。
    */
-  rejectTask(taskId: string): CharacterTask | null {
-    const task = this.transition(taskId, { type: 'reject', at: this.now() }, {
+  rejectTask(taskId: string, options?: { readonly by?: string }): CharacterTask | null {
+    const task = this.transition(taskId, {
+      type: 'reject',
+      at: this.now(),
+      ...(options?.by !== undefined ? { by: options.by } : {}),
+    }, {
       event: 'task.rejected',
       syncWorking: false,
       notice: (task, character) =>
