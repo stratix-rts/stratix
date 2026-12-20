@@ -7,7 +7,9 @@
  *
  * 修复：task-service 兜底巡检（`reapTimedOutTasks`）—— 到点未结算的 running 任务，
  *   至多一个巡检周期内被**既有停止链**补杀（abort ⇒ runtime 杀树 ⇒ error 事件 ⇒
- *   failTaskWithRescue ⇒ task.failed 事件 ⇒ settle）。终态码、文案、落库与回流全走老路。
+ *   failTaskWithRescue ⇒ task.failed 事件 ⇒ settle）。
+ *   （终态码与文案的口径随 R2 换词：墙钟到点改落任务级前缀「墙钟超时：」⇒ 分类码
+ *     wall_clock_timeout（@since task_1797796927240_3）；落库与回流仍走老路。）
  *
  * 覆盖三块：
  *   ① 主合同：runtime 真超时终止 + 兜底巡检双保险下，到点 → settle 的延迟 ≤ 1 个巡检周期
@@ -99,11 +101,15 @@ describe('task-service：硬超时到点结算的延迟上界（task_17972130203
       const settleLag = Date.now() - deadlineAt;
       expect(settleLag).toBeLessThanOrEqual(budgetMs);
 
-      // 双保险二选一：runtime 定时器先到点（timeout）或兜底巡检先动手（aborted）。都合法。
+      // 双保险二选一：runtime 定时器先到点，或兜底巡检收尸先动手 —— 两条路在 transport 层
+      //   都归 timeout（收尸 abort 带「硬超时到点仍未结算，兜底巡检强制收尾」，runtime 按首因
+      //   timeout 收尾），app 结算面统一改落任务级前缀「墙钟超时：」
+      //   （@since task_1797796927240_3 · R2：wall_clock_timeout 分类码）。
+      //   why 钉前缀而不是「包含某个词」：前缀即判据的一半（taskFailureCode 靠首句前缀反推码）
+      //   ⇒ 断言收紧到前缀本身，才真在钉「墙钟到点 ⇒ 结算文案前缀『墙钟超时：』」。
+      //   （R2 之前的「执行超时 / 已中断 / 兜底巡检」三词已随之退场，本用例不再放行它们。）
       const output = current()?.output ?? '';
-      expect(
-        output.includes('执行超时') || output.includes('已中断') || output.includes('兜底巡检')
-      ).toBe(true);
+      expect(output.startsWith('墙钟超时：')).toBe(true);
 
       // 终态副作用恰好一次：回流回调与 task.failed 事件（settle）各至多一条。
       expect(settled).toEqual([`${task.id}:failed`]);
