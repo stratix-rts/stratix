@@ -2,7 +2,11 @@ import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
 
-import { prepareWorktreeIgnoredFiles } from '../services/task-workspace-lifecycle-node';
+import {
+  prepareWorktreeIgnoredFiles,
+  WORKTREE_NODE_MODULES_ABSENT_NOTICE,
+  WORKTREE_NODE_MODULES_SYMLINK_NOTICE,
+} from '../services/task-workspace-lifecycle-node';
 
 const temps: string[] = [];
 
@@ -148,7 +152,10 @@ describe('prepareWorktreeIgnoredFiles 的 package-lock 软链闸', () => {
 
     expect((await fs.lstat(path.join(directory, 'node_modules'))).isSymbolicLink()).toBe(true);
     expect(dependencies).toEqual(['symlink']);
-    expect(notices).toEqual([]);
+    expect(notices).toEqual([WORKTREE_NODE_MODULES_SYMLINK_NOTICE]);
+    expect(notices[0]).toContain('禁止在本工作区执行 npm ci、npm install');
+    expect(notices[0]).toContain('隔离副本');
+    expect(notices[0]).not.toContain('exempt_real');
   });
 
   it('lockfile 字节不一致时不建 node_modules，报告 exempt_real', async () => {
@@ -166,11 +173,12 @@ describe('prepareWorktreeIgnoredFiles 的 package-lock 软链闸', () => {
 
     await expect(fs.lstat(path.join(directory, 'node_modules'))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(dependencies).toEqual(['exempt_real']);
-    expect(notices).toHaveLength(1);
+    expect(notices).toEqual([WORKTREE_NODE_MODULES_ABSENT_NOTICE]);
     expect(notices[0]).toContain('absent');
     expect(notices[0]).toContain('npm ci');
     expect(notices[0]).toContain('real_directory');
     expect(notices[0]).toContain('exempt_real');
+    expect(notices[0]).not.toContain('依赖软链告知');
     expect(logs).toContain(`[task-workspace] ${notices[0]}`);
   });
 

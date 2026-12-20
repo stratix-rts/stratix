@@ -60,6 +60,11 @@ export const WORKTREE_NODE_MODULES_ABSENT_NOTICE =
   + '本地实装形成的 real_directory 已由本任务的 exempt_real 登记豁免：交付审计会记录该豁免，'
   + '不会仅因 real_directory 形态拒收。';
 
+export const WORKTREE_NODE_MODULES_SYMLINK_NOTICE =
+  '【依赖软链告知】package-lock.json 与共享检出一致，本工作区 node_modules 是指向共享检出的软链。'
+  + '禁止在本工作区执行 npm ci、npm install 等会改写共享依赖的操作；如确需本地实装，'
+  + '请复制工作区到隔离副本后在副本内验证，不得写入共享检出。';
+
 export interface TaskWorkspaceRegistryEntry {
   readonly taskId: string;
   readonly sourceRoot: string;
@@ -367,14 +372,15 @@ export async function classifyWorktreeNodeModules(cwd: string): Promise<Worktree
 /**
  * 依赖形态的**豁免登记**（@since task_1797274250204_3）—— 交付复核前把豁免写进登记处。
  *
- * 三条来源，任一为真即视为「已登记豁免」：
+ * 四条来源，任一为真即视为「已登记豁免」：
  *   ① 登记处已登记 'exempt_real'（既有口径：锁文件不一致 ⇒ 本地实装豁免）；
  *   ② 交付合同自带豁免登记（contract.nodeModulesDependency === 'exempt_real'）；
- *   ③ 现场取证为 overlay 形态（依赖集仍是共享那份的物化）⇒ 本次**登记**豁免。
+ *   ③ 现场取证为 overlay 形态（依赖集仍是共享那份的物化）⇒ 本次**登记**豁免；
+ *   ④ prep 已登记 'symlink'，复核时同一路径演变为 'real_directory' ⇒ 本次**登记**豁免。
  *
  * why ③ 可以自动登记：overlay 与正常软链形态**依赖集相同**（顶层以下全是软链），
- * 门禁跑的依赖与共享那份一致 ⇒ 结论可比；门禁真正要拦的是依赖集分叉的本地实装，
- * 那一种取证结果是 'real_directory' ⇒ 照旧拒收（既有行为零变更）。
+ * 门禁跑的依赖与共享那份一致 ⇒ 结论可比。④ 只认 prep 留下的软链事实，补齐任务中途
+ * 合法 npm 操作删链建实目录的语义缝；没有 prep 软链登记的实目录仍照旧拒收。
  */
 async function resolveNodeModulesDependency(
   cwd: string,
@@ -387,6 +393,13 @@ async function resolveNodeModulesDependency(
   if (form === 'overlay') {
     logger(
       `[task-workspace] 依赖实目录取证为本地 overlay（依赖集仍是共享那份、引擎指向工作区自有），登记豁免：`
+      + `${path.join(cwd, 'node_modules')}`
+    );
+    return 'exempt_real';
+  }
+  if (registered === 'symlink' && form === 'real_directory') {
+    logger(
+      `[task-workspace] 依赖形态由 prep 软链演变为 real_directory，按本任务软链登记转记 exempt_real：`
       + `${path.join(cwd, 'node_modules')}`
     );
     return 'exempt_real';
@@ -415,9 +428,9 @@ export async function prepareWorktreeIgnoredFiles(
   } else if (await pathExists(sourceModules)) {
     if (!(await pathExists(targetModules))) {
       await fs.symlink(await fs.realpath(sourceModules), targetModules, 'dir');
-      onNodeModulesDependency('symlink');
+      onNodeModulesDependency('symlink', WORKTREE_NODE_MODULES_SYMLINK_NOTICE);
     } else if (await isSymbolicLink(targetModules)) {
-      onNodeModulesDependency('symlink');
+      onNodeModulesDependency('symlink', WORKTREE_NODE_MODULES_SYMLINK_NOTICE);
     }
   }
 

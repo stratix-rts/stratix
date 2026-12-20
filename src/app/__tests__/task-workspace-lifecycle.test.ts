@@ -21,6 +21,7 @@ import {
   createNodeTaskWorkspaceLifecycle,
   readTaskWorkspaceRegistry,
   WORKTREE_NODE_MODULES_ABSENT_NOTICE,
+  WORKTREE_NODE_MODULES_SYMLINK_NOTICE,
 } from '../services/task-workspace-lifecycle-node';
 
 const detected: DetectedAgent = {
@@ -189,6 +190,7 @@ test('派单创建固定基点的 worktree，agent cwd 指向它；成功保留 
   expect(existsSync(path.join(cwd!, 'main-only.txt'))).toBe(false); // base 被固定，而非跟随主 HEAD
   expect((await lstat(path.join(cwd!, 'node_modules'))).isSymbolicLink()).toBe(true);
   expect(h.prompts).toHaveLength(1);
+  expect(h.prompts[0]).toContain(WORKTREE_NODE_MODULES_SYMLINK_NOTICE);
   expect(h.prompts[0]).not.toContain('依赖缺席告知');
   await expect(readFile(path.join(cwd!, '.env'), 'utf8')).resolves.toBe('TOKEN=from-main\n');
 
@@ -277,6 +279,7 @@ test('lockfile 不一致时 worker prompt 告知依赖自装路径与 real_direc
   await expect(lstat(path.join(cwd!, 'node_modules'))).rejects.toMatchObject({ code: 'ENOENT' });
   expect(h.prompts).toHaveLength(1);
   expect(h.prompts[0]).toContain(WORKTREE_NODE_MODULES_ABSENT_NOTICE);
+  expect(h.prompts[0]).not.toContain(WORKTREE_NODE_MODULES_SYMLINK_NOTICE);
   expect(h.prompts[0]).toContain('npm ci');
   expect(h.prompts[0]).toContain('real_directory');
   const [entry] = await readTaskWorkspaceRegistry(dataDir);
@@ -339,12 +342,17 @@ test('本地 overlay 形态的实目录 ⇒ 复核前取证登记豁免，G2 放
   expect(logs.some((line) => line.includes('取证为本地 overlay'))).toBe(true);
 });
 
-test('本地实装形态的实目录（含真实文件）⇒ 照旧拒收，登记处不登记豁免', async () => {
+test('锁文件一致 + prep 软链 → 模拟 npm ci 实目录 ⇒ 按演变登记豁免，G2 放行并留痕', async () => {
   const repo = await makeRepo();
   const dataDir = await tempDir('stratix-worktree-real-install-data-');
+  await writeFile(path.join(repo, 'package-lock.json'), '{"lockfileVersion":3}\n', 'utf8');
+  git(repo, 'add', 'package-lock.json');
+  git(repo, 'commit', '-m', 'add matching lockfile');
+  const logs: string[] = [];
   const lifecycle = createNodeTaskWorkspaceLifecycle({
     dataDir,
     rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+    logger: (line) => logs.push(line),
   });
 
   const lease = await lifecycle.prepare({
@@ -361,17 +369,31 @@ test('本地实装形态的实目录（含真实文件）⇒ 照旧拒收，登�
     },
   });
 
-  // 本地实装：实目录里有**真实文件**（依赖集已与共享那份分叉）⇒ 门禁必须照旧拒。
   const modulesDir = path.join(lease.cwd, 'node_modules');
+  expect((await lstat(modulesDir)).isSymbolicLink()).toBe(true);
+  expect(lease.nodeModulesDependencyNotice).toBe(WORKTREE_NODE_MODULES_SYMLINK_NOTICE);
+  const [prepared] = await readTaskWorkspaceRegistry(dataDir);
+  expect(prepared).toMatchObject({
+    nodeModulesDependency: 'symlink',
+    nodeModulesDependencyNotice: WORKTREE_NODE_MODULES_SYMLINK_NOTICE,
+  });
+
+  // 模拟 npm ci：删掉 prep 建立的软链，在同一路径建立含真实包的实目录。
   await unlink(modulesDir);
   await mkdir(path.join(modulesDir, 'react'), { recursive: true });
   await writeFile(path.join(modulesDir, 'react', 'index.js'), 'module.exports = {};\n', 'utf8');
 
   const review = await lease.reviewDelivery();
-  expect(review).toMatchObject({ status: 'failed', failureCode: 'node_modules_real_directory' });
-  expect(review?.audit.nodeModules?.exemption).toBeNull();
+  expect(review).toMatchObject({ status: 'passed', failureCode: null });
+  expect(review?.audit.nodeModules).toEqual({
+    status: 'real_directory',
+    path: modulesDir,
+    exemption: 'exempt_real',
+  });
   const [reviewed] = await readTaskWorkspaceRegistry(dataDir);
-  expect(reviewed.nodeModulesDependency).toBe('symlink');
+  expect(reviewed.nodeModulesDependency).toBe('exempt_real');
+  expect(reviewed.deliveryAudit?.nodeModules?.exemption).toBe('exempt_real');
+  expect(logs.some((line) => line.includes('由 prep 软链演变为 real_directory'))).toBe(true);
 });
 
 test.each(['task-workspace', 'broken', 'missing'] as const)(
