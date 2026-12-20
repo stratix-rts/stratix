@@ -1,0 +1,91 @@
+{
+  "probedAt": "2026-12-20T00:03:18.329Z",
+  "node": {
+    "pinnedVersion": "26.14.0"
+  },
+  "baseline": {
+    "description": "生产形态 spawn，未注入 adapter 的两腿统一 env",
+    "status": 0,
+    "stdout": "0.8.3",
+    "legs": [
+      {
+        "version": "v24.22.1",
+        "abi": "137",
+        "execPath": "/home/hotjp/.openclaw/tools/node-v24.22.1/bin/node",
+        "argv1": "/home/hotjp/.local/share/mise/installs/node/26.14.0/bin/npx",
+        "native": "load-fail: The module '/home/hotjp/.npm/_npx/8b417379897a03ba/node_modules/better-sqlite3/build/Release/better_sqlite3.node' | was compiled against a different Node.js version using | NODE_MODULE_VERSION 131. This version of Node.js requires"
+      },
+      {
+        "version": "v24.22.1",
+        "abi": "137",
+        "execPath": "/home/hotjp/.openclaw/tools/node-v24.22.1/bin/node",
+        "argv1": "/home/hotjp/.npm/_npx/8b417379897a03ba/node_modules/.bin/mcode",
+        "native": "load-fail: The module '/home/hotjp/.npm/_npx/8b417379897a03ba/node_modules/better-sqlite3/build/Release/better_sqlite3.node' | was compiled against a different Node.js version using | NODE_MODULE_VERSION 131. This version of Node.js requires"
+      }
+    ]
+  },
+  "pinned": {
+    "description": "生产形态 spawn，env 来自 adapter.prepare（生产代码）",
+    "spawnEnvPathHead": "/home/hotjp/.local/share/mise/installs/node/26.14.0/bin",
+    "spawnEnvMiseActivateAggressive": "1",
+    "status": 0,
+    "stdout": "0.8.3",
+    "legs": [
+      {
+        "version": "v26.14.0",
+        "abi": "147",
+        "execPath": "/home/hotjp/.local/share/mise/installs/node/26.14.0/bin/node",
+        "argv1": "/home/hotjp/.local/share/mise/installs/node/26.14.0/bin/npx",
+        "native": "load-fail: The module '/home/hotjp/.npm/_npx/8b417379897a03ba/node_modules/better-sqlite3/build/Release/better_sqlite3.node' | was compiled against a different Node.js version using | NODE_MODULE_VERSION 131. This version of Node.js requires"
+      },
+      {
+        "version": "v26.14.0",
+        "abi": "147",
+        "execPath": "/home/hotjp/.local/share/mise/installs/node/26.14.0/bin/node",
+        "argv1": "/home/hotjp/.npm/_npx/8b417379897a03ba/node_modules/.bin/mcode",
+        "native": "load-fail: The module '/home/hotjp/.npm/_npx/8b417379897a03ba/node_modules/better-sqlite3/build/Release/better_sqlite3.node' | was compiled against a different Node.js version using | NODE_MODULE_VERSION 131. This version of Node.js requires"
+      }
+    ]
+  },
+  "misePathRewrite": {
+    "description": "mise exec 会改写子进程 PATH：垫在首位的 mise node 目录会被摘掉",
+    "innerPathWithoutPin": "/home/hotjp/.local/share/mise/command-wrappers/bin:/home/hotjp/.claude/rm-guard/f07badcb6e5f669cfc7825e0edd8b77d:/home/hotjp/Work/stratix-autopilot/node_modules/.bin:/home/hotjp/Work/node_modules/.bin:/home/hotjp/node_modules/.bin:/home/node_modules/.bin:/node_modules/.bin:/home/hotjp/.openclaw/tmp/agent-cli:/home/hotjp/.openclaw/tmp/agent-git:/home/hotjp/.openclaw/tools/node-v24.22.1/bin:/usr/local/bin:/usr/bin:/bin:/home/hotjp/.local/bin:/home/hotjp/.npm-global/bin:/home/hotjp/bin:/home/hotjp/.nix-profile/bin:/home/hotjp/.local/share/mise/installs/node/26.14.0/bin:/home/hotjp/.local/share/mise/installs/gemini-cli/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/go/1.27.4/bin:/home/hotjp/.local/share/mise/installs/python/latest/bin:/home/hotjp/.local/share/mise/installs/amp/0.0.1797681644-gfa46c7/node_modules/.bin:/home/hotjp/.local/share/mise/installs/claude/latest:/home/hotjp/.local/share/mise/installs/codex/latest/bin:/home/hotjp/.local/share/mise/installs/copilot/latest:/home/hotjp/.local/share/mise/installs/crush/latest/crush_1.1.0_Linux_x86_64:/home/hotjp/.local/share/mise/installs/cursor-agent/latest/.mise-bins:/home/hotjp/.local/share/mise/installs/gh/latest/gh_2.106.0_linux_amd64/bin:/home/hotjp/.local/share/mise/installs/grok/latest:/home/hotjp/.local/share/mise/installs/npm-deepseek-ai-dsh/0.3.0-rc.4/node_modules/.bin:/home/hotjp/.local/share/mise/installs/npm-minimax-ai-code/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/npm-moonshot-ai-kimi-code/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/opencode/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/qwen/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/uv/latest/.mise-bins:/home/hotjp/.local/share/mise/shims",
+    "innerPathWithPin": "/home/hotjp/.local/share/mise/command-wrappers/bin:/home/hotjp/.claude/rm-guard/f07badcb6e5f669cfc7825e0edd8b77d:/home/hotjp/Work/stratix-autopilot/node_modules/.bin:/home/hotjp/Work/node_modules/.bin:/home/hotjp/node_modules/.bin:/home/node_modules/.bin:/node_modules/.bin:/home/hotjp/.openclaw/tmp/agent-cli:/home/hotjp/.openclaw/tmp/agent-git:/home/hotjp/.openclaw/tools/node-v24.22.1/bin:/usr/local/bin:/usr/bin:/bin:/home/hotjp/.local/bin:/home/hotjp/.npm-global/bin:/home/hotjp/bin:/home/hotjp/.nix-profile/bin:/home/hotjp/.local/share/mise/installs/node/26.14.0/bin:/home/hotjp/.local/share/mise/installs/gemini-cli/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/go/1.27.4/bin:/home/hotjp/.local/share/mise/installs/python/latest/bin:/home/hotjp/.local/share/mise/installs/amp/0.0.1797681644-gfa46c7/node_modules/.bin:/home/hotjp/.local/share/mise/installs/claude/latest:/home/hotjp/.local/share/mise/installs/codex/latest/bin:/home/hotjp/.local/share/mise/installs/copilot/latest:/home/hotjp/.local/share/mise/installs/crush/latest/crush_1.1.0_Linux_x86_64:/home/hotjp/.local/share/mise/installs/cursor-agent/latest/.mise-bins:/home/hotjp/.local/share/mise/installs/gh/latest/gh_2.106.0_linux_amd64/bin:/home/hotjp/.local/share/mise/installs/grok/latest:/home/hotjp/.local/share/mise/installs/npm-deepseek-ai-dsh/0.3.0-rc.4/node_modules/.bin:/home/hotjp/.local/share/mise/installs/npm-minimax-ai-code/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/npm-moonshot-ai-kimi-code/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/opencode/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/qwen/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/uv/latest/.mise-bins:/home/hotjp/.local/share/mise/shims",
+    "identical": true,
+    "innerPathWithAggressive": "/home/hotjp/.local/share/mise/command-wrappers/bin:/home/hotjp/.local/share/mise/installs/node/26.14.0/bin:/home/hotjp/.local/share/mise/installs/gemini-cli/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/go/1.27.4/bin:/home/hotjp/.local/share/mise/installs/python/latest/bin:/home/hotjp/.local/share/mise/installs/amp/0.0.1797681644-gfa46c7/node_modules/.bin:/home/hotjp/.local/share/mise/installs/claude/latest:/home/hotjp/.local/share/mise/installs/codex/latest/bin:/home/hotjp/.local/share/mise/installs/copilot/latest:/home/hotjp/.local/share/mise/installs/crush/latest/crush_1.1.0_Linux_x86_64:/home/hotjp/.local/share/mise/installs/cursor-agent/latest/.mise-bins:/home/hotjp/.local/share/mise/installs/gh/latest/gh_2.106.0_linux_amd64/bin:/home/hotjp/.local/share/mise/installs/grok/latest:/home/hotjp/.local/share/mise/installs/npm-deepseek-ai-dsh/0.3.0-rc.4/node_modules/.bin:/home/hotjp/.local/share/mise/installs/npm-minimax-ai-code/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/npm-moonshot-ai-kimi-code/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/opencode/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/qwen/latest/node_modules/.bin:/home/hotjp/.local/share/mise/installs/uv/latest/.mise-bins:/home/hotjp/.claude/rm-guard/f07badcb6e5f669cfc7825e0edd8b77d:/home/hotjp/Work/stratix-autopilot/node_modules/.bin:/home/hotjp/Work/node_modules/.bin:/home/hotjp/node_modules/.bin:/home/node_modules/.bin:/node_modules/.bin:/home/hotjp/.openclaw/tmp/agent-cli:/home/hotjp/.openclaw/tmp/agent-git:/home/hotjp/.openclaw/tools/node-v24.22.1/bin:/usr/local/bin:/usr/bin:/bin:/home/hotjp/.local/bin:/home/hotjp/.npm-global/bin:/home/hotjp/bin:/home/hotjp/.nix-profile/bin:/home/hotjp/.local/share/mise/shims"
+  },
+  "rebuildTarget": {
+    "description": "合同给的 rebuild 命令里，npm 实际跑在哪颗 node 上（决定产物 ABI）",
+    "command": "cd /home/hotjp/.npm/_npx/8b417379897a03ba && mise exec node@26.14.0 -- npm rebuild better-sqlite3",
+    "npmVersion": "11.21.3",
+    "npmLegs": [
+      {
+        "version": "v26.14.0",
+        "abi": "147",
+        "execPath": "/home/hotjp/.local/share/mise/installs/node/26.14.0/bin/node",
+        "argv1": "/home/hotjp/.local/share/mise/installs/node/26.14.0/lib/node_modules/npm/bin/npm-cli.js",
+        "native": "load-fail: The module '/home/hotjp/.npm/_npx/8b417379897a03ba/node_modules/better-sqlite3/build/Release/better_sqlite3.node' | was compiled against a different Node.js version using | NODE_MODULE_VERSION 131. This version of Node.js requires"
+      }
+    ]
+  },
+  "nativeArtifact": {
+    "description": "npx 缓存里当前 better-sqlite3 原生产物的编译 ABI 与各候选 node 的可加载性",
+    "binary": "/home/hotjp/.npm/_npx/8b417379897a03ba/node_modules/better-sqlite3/build/Release/better_sqlite3.node",
+    "mtime": "2026-12-19T23:40:00.169Z",
+    "pinnedNode": {
+      "binary": "/home/hotjp/.local/share/mise/installs/node/26.14.0/bin/node",
+      "id": "v26.14.0 abi=147",
+      "load": "load-fail: The module '/home/hotjp/.npm/_npx/8b417379897a03ba/node_modules/better-sqlite3/build/Release/better_sqlite3.node' | was compiled against a different Node.js version using | NODE_MODULE_VERSION 131. This version of Node.js requires"
+    },
+    "pathLegNode": {
+      "binary": "/home/hotjp/.openclaw/tools/node-v24.22.1/bin/node",
+      "id": "v24.22.1 abi=137",
+      "load": "load-fail: The module '/home/hotjp/.npm/_npx/8b417379897a03ba/node_modules/better-sqlite3/build/Release/better_sqlite3.node' | was compiled against a different Node.js version using | NODE_MODULE_VERSION 131. This version of Node.js requires"
+    }
+  },
+  "nativePreflight": {
+    "description": "生产探测器（createNativePreflightProbe）在钉版 env 下的结论",
+    "kind": "blocked",
+    "reason": "worker native 依赖 ABI 失配：better-sqlite3 的原生模块不能被本次运行用的 node 加载 ⇒ 已在拉起前拦截（不建工作区、不落产物、不静默重试）。\n上游原文：The module '/home/hotjp/.npm/_npx/8b417379897a03ba/node_modules/better-sqlite3/build/Release/better_sqlite3.node'\nwas compiled against a different Node.js version using\nNODE_MODULE_VERSION 131. This version of Node.js requires\nNODE_MODULE_VERSION 147. Please try re-compiling or re-installing\nthe module (for instance, using `npm rebuild` or `npm install`).\n修复：cd /home/hotjp/.npm/_npx/8b417379897a03ba && mise exec node@26.14.0 -- npm rebuild better-sqlite3\n口径：目标 node = v26.14.0（node@26.14.0，运行时要求 NODE_MODULE_VERSION 147）；该原生模块编于 NODE_MODULE_VERSION 131；重编后两者应一致。\n本次 spawn 实际会用到 2 颗不同的 node（**每颗都要能加载它**；只重编探到的那颗会立刻复发）：\n  · mise exec node@26.14.0 腿（实测 v26.14.0 / NODE_MODULE_VERSION 147）（本次失配的腿） ⇒ cd /home/hotjp/.npm/_npx/8b417379897a03ba && mise exec node@26.14.0 -- npm rebuild better-sqlite3\n  · PATH node /home/hotjp/.local/share/mise/installs/node/26.14.0/bin/node 腿（实测 v26.14.0 / NODE_MODULE_VERSION 147） ⇒ cd /home/hotjp/.npm/_npx/8b417379897a03ba && env PATH=\"/home/hotjp/.local/share/mise/installs/node/26.14.0/bin:$PATH\" npm rebuild better-sqlite3"
+  }
+}
