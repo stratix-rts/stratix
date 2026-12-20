@@ -168,8 +168,12 @@ function main() {
     const ls = gitFiles(worldRoot, ['ls-files', '-s']) ?? '';
     for (const line of ls.split('\n')) {
       if (!line.trim()) continue;
-      const [meta, , path] = line.split('\t');
-      const sha = meta.split(/\s+/)[1];
+      // why 只拆两段：`git ls-files -s` 的行格式是
+      //   `<mode> <objectname> <stage>\t<path>` —— **一个 tab**，stage 在 meta 段里。
+      //   拆三段（`[meta, , path]`）会把 path 取成 undefined ⇒ blob sha 永远是 null
+      //   ⇒ 清单里「来源 blob sha」这一栏形同虚设（实测：286 条全是 null）。
+      const [meta, path] = line.split('\t');
+      const sha = meta?.split(/\s+/)[1];
       if (path && sha) blobShas.set(path, sha);
     }
   } catch { /* 对端不是 git 仓也不致命 */ }

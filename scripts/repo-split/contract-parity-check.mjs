@@ -9,7 +9,7 @@
  *   ① 只保证「各自的断言都绿」，不保证「断言的是同一份契约」——
  *   两边各自漂移、但各自内部自洽时，两边照样全绿。② 才是真正的「同一事实源」。
  *
- * 本脚本核对三件事（全部只读）：
+ * 本脚本核对四件事（全部只读）：
  *   1. **契约测试文件逐字节相同**：server 仓的 `packages/contracts/tests/contracts.test.ts`
  *      与 World 仓的那一份 sha256 必须一致（World 仓放行 `packages/contracts/tests/` 专门为此）。
  *   2. **契约包源码逐字节相同**：World 仓工作树里物化过来的 `packages/contracts/src/**`
@@ -17,6 +17,11 @@
  *      这条核对是**对物化脚本的回归守卫** —— 哪天它开始改写字节，这里立刻红）。
  *   3. **解析口径同源**：两仓的 tsconfig `paths` 与 jest `moduleNameMapper` 都把
  *      `@stratix/contracts` 指到 `packages/contracts/src/index.ts`（**源码**口径，不走 dist 产物）。
+ *   4. **dev 回退树可核对**：server 仓 `scripts/repo-split/dev-fallback-manifest.json` 里
+ *      每一条的 `sourceBlob` 必须同时等于 ① World 仓对应路径的**跟踪 blob**
+ *      ② server 仓工作树里那份物化副本的**实际内容哈希**（`git hash-object`）。
+ *      ⇒ 「主仓工作树里跑的确实是 World 仓的那份源码」这条断言变成**逐条可验**的事实，
+ *      而不是「物化脚本说是就是」。
  *
  * 用法：
  *   node scripts/repo-split/contract-parity-check.mjs [--world <stratix-world 仓路径>]
@@ -26,6 +31,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -179,6 +185,54 @@ function main() {
     notes.push(`${alias} 的 jest 映射两侧同源：${localMapper[0]}`);
   }
 
+  // ---- 4) dev 回退树可核对（清单 blob ↔ World 仓跟踪 blob ↔ 工作树实际内容）
+  const manifestPath = join(REPO_ROOT, 'scripts', 'repo-split', 'dev-fallback-manifest.json');
+  if (!existsSync(manifestPath)) {
+    failures.push('缺 dev 回退清单：scripts/repo-split/dev-fallback-manifest.json（先跑 npm run sync:dev-fallback）');
+  } else {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    const entries = Array.isArray(manifest.files) ? manifest.files : [];
+    if (entries.length === 0) {
+      failures.push('dev 回退清单里没有条目');
+    } else {
+      // World 仓的跟踪 blob（`git ls-files -s`：`<mode> <sha> <stage>\t<path>`）
+      const worldBlobs = new Map();
+      const ls = execFileSync('git', ['-C', worldRoot, 'ls-files', '-s'], { encoding: 'utf8', maxBuffer: 1 << 28 });
+      for (const line of ls.split('\n')) {
+        if (!line.trim()) continue;
+        const [meta, path] = line.split('\t');
+        const sha = meta?.split(/\s+/)[1];
+        if (path && sha) worldBlobs.set(path, sha);
+      }
+      let ok = 0;
+      for (const entry of entries) {
+        if (!entry.sourceBlob) {
+          failures.push(`回退清单缺来源 blob sha：${entry.path}（清单生成逻辑可能又坏了）`);
+          continue;
+        }
+        const worldBlob = worldBlobs.get(entry.source);
+        if (worldBlob !== entry.sourceBlob) {
+          failures.push(`回退清单与 World 仓跟踪 blob 不一致：${entry.path}`);
+          continue;
+        }
+        const abs = join(REPO_ROOT, entry.path);
+        if (!existsSync(abs)) {
+          failures.push(`回退副本不在工作树里：${entry.path}`);
+          continue;
+        }
+        const actual = execFileSync('git', ['hash-object', '--', abs], { encoding: 'utf8' }).trim();
+        if (actual !== entry.sourceBlob) {
+          failures.push(`回退副本内容与来源 blob 不一致：${entry.path}`);
+          continue;
+        }
+        ok += 1;
+      }
+      if (ok === entries.length) {
+        notes.push(`dev 回退树逐条可核对（${ok}/${entries.length} 条：清单 blob = World 仓跟踪 blob = 工作树内容哈希）`);
+      }
+    }
+  }
+
   // ---- 输出
   console.log(`[contract-parity] server 仓 = ${REPO_ROOT}`);
   console.log(`[contract-parity] World 仓  = ${worldRoot}`);
@@ -189,7 +243,7 @@ function main() {
     process.exitCode = 1;
     return;
   }
-  console.log('[contract-parity] 三项核对全过 —— 两仓消费的是同一份契约。');
+  console.log('[contract-parity] 四项核对全过 —— 两仓消费的是同一份契约，回退树逐条可核对。');
 }
 
 main();

@@ -24,6 +24,7 @@
 | World 侧 `typecheck` | ✅ 跑过 | ✅ 重跑 |
 | World 侧 `typecheck:tests` | ❌ **从未跑过**（一跑就红：TS2304） | ✅ 修完绿 |
 | 契约测试两侧都过 | ❌ 只有 server 侧有契约用例 | ✅ **同一份文件**两仓各跑 + 字节级核对脚本 |
+| dev 回退清单的「来源 blob sha」 | ❌ **286 条全是 `null`**（解析 `git ls-files -s` 的行格式错了） | ✅ 286/286 条真实 blob，且与 World 仓跟踪 blob + 工作树内容哈希三方对上 |
 | World 仓 `package.json` 依赖声明 | 缺 vite / @vitejs/plugin-vue 等构建面依赖 | ✅ 补齐（按实际 import 闭包算） |
 | World 仓 dev 回退的 server 路径默认解析 | 只认 `../stratix` | ✅ 认「父目录」等三种布局 |
 
@@ -151,16 +152,18 @@ server 仓自己的 `tsconfig.test.json` 早就把这两条排除了：
 
 ### 2.4 字节级一致性核对（新脚本）
 
-`scripts/repo-split/contract-parity-check.mjs`（server 仓侧，新增）核对三件事，全部只读：
+`scripts/repo-split/contract-parity-check.mjs`（server 仓侧，新增）核对四件事，全部只读：
 
 | # | 核对项 | 判据 |
 | --- | --- | --- |
 | 1 | 契约用例两侧同一份 | 两仓 `packages/contracts/tests/contracts.test.ts` 的 sha256 相等 |
 | 2 | 契约包源码两侧同一份 | World 仓物化过来的 `packages/contracts/src/**` 与 server 仓同名文件 sha256 逐个相等 |
 | 3 | 解析口径同源 | 两仓 tsconfig `paths` 与 jest `moduleNameMapper` 都把 `@stratix/contracts` 指到 `packages/contracts/src/index.ts`（**源码**口径，不走 dist 产物） |
+| 4 | dev 回退树逐条可核对 | 清单每条的 `sourceBlob` 必须同时等于 **World 仓的跟踪 blob** 与 **server 仓工作树里那份副本的实际内容哈希** |
 
 第 2 项是**对物化脚本的回归守卫** —— 哪天物化脚本开始改写字节（加换行、格式化），这里立刻红。
 第 3 项保证「同一份源码」在两仓是**同一个解析入口**（否则一份源码两个解析路径 = 两个事实源）。
+第 4 项把「主仓工作树里跑的确实是 World 仓的那份源码」从「物化脚本说是就是」变成**逐条可验**。
 
 ```bash
 $ npm run check:contract-parity
@@ -170,7 +173,8 @@ $ npm run check:contract-parity
   ✓ 契约包源码两侧逐字节相同（12/12 个文件）：packages/contracts/src/**
   ✓ @stratix/contracts 的 tsconfig paths 两侧同源：packages/contracts/src/index.ts
   ✓ @stratix/contracts 的 jest 映射两侧同源：<rootDir>/packages/contracts/src/index.ts
-[contract-parity] 三项核对全过 —— 两仓消费的是同一份契约。
+  ✓ dev 回退树逐条可核对（286/286 条：清单 blob = World 仓跟踪 blob = 工作树内容哈希）
+[contract-parity] 四项核对全过 —— 两仓消费的是同一份契约，回退树逐条可核对。
 ```
 
 ### 2.5 World 仓的依赖声明补齐
@@ -197,7 +201,39 @@ $ npm run check:contract-parity
 三种常见布局（同级目录 / 嵌在 server 工作树里 / 独立克隆）都不必传参。
 本轮所有 World 侧门禁就是**不传参**跑出来的（`npm run typecheck` / `npm test` 的 `pre*` 钩子自动物化）。
 
-### 2.7 两仓 README / AGENTS 的边界与契约
+### 2.8 dev 回退清单的「来源 blob sha」一直是空的（本轮修的第二个暗坑）
+
+上一轮的清单 `scripts/repo-split/dev-fallback-manifest.json` 声称「每份副本记来源路径 + 来源 blob sha，
+可逐条核对」。接手后逐条查，发现 **286 条的 `sourceBlob` 全是 `null`** ——
+这一栏从来没有过内容，「可逐条核对」是句空话。
+
+根因是**解析 `git ls-files -s` 的行格式错了**：
+
+```
+$ git -C stratix-world ls-files -s | head -1
+100644 5047dba27c0e4efbf81250e54ff937a149cd8607 0	.github/workflows/ci.yml
+```
+
+行格式是 `<mode> <objectname> <stage>\t<path>` —— **只有一个 tab**，stage 在 meta 段里。
+而两仓的脚本都写成 `const [meta, , path] = line.split('\t')`（拆**三**段）
+⇒ `path` 恒为 `undefined` ⇒ `blobShas` 恒为空 ⇒ `sourceBlob` 恒为 `null`。
+
+修法：拆两段（`const [meta, path] = line.split('\t')`）。修后：
+
+```bash
+$ node scripts/sync-dev-fallback.mjs
+[sync-dev-fallback] 已物化 286 份 World 面副本（不进 git）
+$ node -e "…manifest.files.filter(f=>f.sourceBlob).length"
+286
+```
+
+（World 仓那份脚本踩的是**同一个坑**，一并修了：562/562 条有 blob sha。）
+
+补上这一栏之后，「主仓工作树里跑的确实是 World 仓的那份源码」才第一次成为**逐条可验**的事实 ——
+见 §2.4 第 4 项核对：清单里的 `sourceBlob` 必须同时等于 **World 仓的跟踪 blob** 与
+**server 仓工作树里那份副本的实际内容哈希**（`git hash-object`），**286/286 条全部对上**。
+
+### 2.9 两仓 README / AGENTS 的边界与契约
 
 | 文件 | 本轮改动 |
 | --- | --- |
