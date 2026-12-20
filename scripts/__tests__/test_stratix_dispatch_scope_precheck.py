@@ -952,6 +952,130 @@ def test_write_deliverable_still_requires_allowed_paths_coverage():
         "「docs/WEAK-MODEL-EVAL.md」 —— 本次不派单")
 
 
+# --- ⑨ 基线漂移警告（task_1797804696360_7 · mission_1797769994841_9）---------
+#
+# 实证 task_1797768477783_30：父会话本地合并未 push 即派补丁单 ⇒ worktree 被切到
+# origin/master（旧 master）⇒ worker 改动引用新引擎类型 ⇒ 网关验证 TS 全红。
+# 预检在「未显式 --base-ref 且 baseCommit ≠ 本地 master HEAD」时出一行警告（含两 sha
+# + 钉本地头提示），不阻断；显式 --base-ref 与无漂移时不出警告。
+
+def make_repo_with_master(base_content: str = "x\n") -> tuple[str, str]:
+    """造带本地 master 与 refs/remotes/origin/master 的临时仓，回报 (仓根, HEAD sha)。"""
+    repo, sha = make_repo({"fixture.txt": base_content})
+    # 本地 master 与伪 origin/master 都钉在基提交上（无漂移起点）。
+    subprocess.run(["git", "-C", repo, "update-ref", "refs/heads/master", sha],
+                   check=True)
+    subprocess.run(
+        ["git", "-C", repo, "update-ref", "refs/remotes/origin/master", sha],
+        check=True)
+    return repo, sha
+
+
+def advance_master(repo: str, name: str, content: str) -> str:
+    """在仓里追加一次提交并把本地 master 推到它，回报新 sha。"""
+    target = Path(repo) / name
+    target.write_text(content, encoding="utf-8")
+    subprocess.run(["git", "-C", repo, "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t",
+         "-c", "commit.gpgsign=false", "commit", "-q", "-m", "ahead"],
+        check=True)
+    sha = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"],
+                         check=True, capture_output=True, text=True).stdout.strip()
+    subprocess.run(["git", "-C", repo, "update-ref", "refs/heads/master", sha],
+                   check=True)
+    return sha
+
+
+def assign_argv_for_drift(*extra: str) -> list[str]:
+    return [
+        "assign", "--instance", "wsp_test", "--character", "character_test",
+        "--prompt-file", prompt_file("修个东西"),
+        "--allowed-path", "reports/weak-model",
+        "--verification-command", "npm test",
+        *extra,
+    ]
+
+
+def test_drift_warning_unit_lists_both_short_shas():
+    """⑨-① 单元级：本地 master 领先 ⇒ 警告含两侧短 sha 与钉本地头提示。"""
+    repo, base_sha = make_repo_with_master()
+    ahead_sha = advance_master(repo, "ahead.txt", "y\n")
+    warning = dispatch.find_base_ref_drift_warning(repo, "origin/master", False)
+    assert warning is not None
+    assert base_sha[:8] in warning, warning
+    assert ahead_sha[:8] in warning, warning
+    assert "--base-ref 钉本地头" in warning, warning
+    # 显式 --base-ref ⇒ 调用方已自行选择 ⇒ 不出警告。
+    assert dispatch.find_base_ref_drift_warning(repo, "origin/master", True) is None
+    # 无漂移（origin/master == 本地 master HEAD）⇒ 不出警告。
+    repo2, _sha2 = make_repo_with_master()
+    assert dispatch.find_base_ref_drift_warning(repo2, "origin/master", False) is None
+
+
+def test_drift_warning_missing_refs_stay_silent():
+    """⑨-② 判不了不猜：无 origin/master 或无本地 master ⇒ 静默跳过（不刷噪音）。"""
+    repo, _sha = make_repo_with_master()
+    # 无本地 master 分支 ⇒ 静默。
+    subprocess.run(["git", "-C", repo, "update-ref", "-d", "refs/heads/master"],
+                   check=True)
+    assert dispatch.find_base_ref_drift_warning(repo, "origin/master", False) is None
+    # 无 origin/master ⇒ 静默（解析失败已有预检 A 的 fail-open 警告，不重复刷行）。
+    repo2, _sha2 = make_repo({"fixture.txt": "x\n"})
+    assert dispatch.find_base_ref_drift_warning(repo2, "origin/master", False) is None
+
+
+def test_assign_warns_baseline_drift_without_blocking():
+    """⑨-③ 流程级：未显式 --base-ref 且本地 master 领先 ⇒ 警告出现且含两 sha，
+    但不阻断（照常走到 discover，缺省基线语义不变）。"""
+    repo, base_sha = make_repo_with_master()
+    ahead_sha = advance_master(repo, "ahead.txt", "y\n")
+    spec_file = prompt_file("修个东西")
+    try:
+        argv = assign_argv_for_drift()
+        argv[argv.index("--prompt-file") + 1] = spec_file
+        code, _stdout, stderr, reached = run_assign(argv, repo_root=repo)
+        assert "基线漂移警告" in stderr, stderr
+        assert base_sha[:8] in stderr, stderr
+        assert ahead_sha[:8] in stderr, stderr
+        assert "--base-ref 钉本地头" in stderr, stderr
+        # 不阻断：警告后照常走到 discover（哨兵）。
+        assert reached, f"未走到 discover：stderr={stderr}"
+        assert code == 0, f"退出码 {code}（预期 0），stderr={stderr}"
+    finally:
+        os.unlink(spec_file)
+
+
+def test_assign_explicit_base_ref_suppresses_drift_warning():
+    """⑨-④ 流程级：同样漂移，显式 --base-ref（即使是 origin/master）⇒ 无警告。"""
+    repo, _base_sha = make_repo_with_master()
+    advance_master(repo, "ahead.txt", "y\n")
+    spec_file = prompt_file("修个东西")
+    try:
+        for explicit in ("master", "origin/master"):
+            argv = assign_argv_for_drift("--base-ref", explicit)
+            argv[argv.index("--prompt-file") + 1] = spec_file
+            _code, _stdout, stderr, reached = run_assign(argv, repo_root=repo)
+            assert "基线漂移警告" not in stderr, (explicit, stderr)
+            assert reached, f"显式 --base-ref {explicit} 未走到 discover：{stderr}"
+    finally:
+        os.unlink(spec_file)
+
+
+def test_assign_no_warning_when_local_master_equals_origin():
+    """⑨-⑤ 流程级：本地 master = origin/master ⇒ 无警告（缺省姿势零新增噪音）。"""
+    repo, _sha = make_repo_with_master()
+    spec_file = prompt_file("修个东西")
+    try:
+        argv = assign_argv_for_drift()
+        argv[argv.index("--prompt-file") + 1] = spec_file
+        _code, _stdout, stderr, reached = run_assign(argv, repo_root=repo)
+        assert "基线漂移警告" not in stderr, stderr
+        assert reached, f"未走到 discover：stderr={stderr}"
+    finally:
+        os.unlink(spec_file)
+
+
 def main():
     tests = [value for name, value in sorted(globals().items())
              if name.startswith("test_") and callable(value)]
