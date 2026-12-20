@@ -85,6 +85,13 @@ for 分支 in --branches（串行）：
   表缺失 / 破损按全部无合同处理并写明原因。查表只是**停止前多输出信息**，冲突即停、abort 还原的
   语义一个字不改。解完冲突跑 `node scripts/sac-conflict-contracts.mjs check <file>` 逐项核对。
 - **门禁串行**：一条红就停，不跑后面的分支。合并提交留在目标检出上（可人工回退）。
+- **全量 jest 终裁跑法（冷缓存纪律，写死）**：列车内建门禁序列里的 `npx jest --maxWorkers=4` 是迭代档；
+  验收 / 合并的**终裁只认 `node scripts/jest-full-logged.mjs`**（冷缓存默认开：每次跑注入全新
+  `--cacheDirectory`，套件级编译错必重编必暴露），列车全绿后在目标检出里以它再跑一遍作终裁。
+  裸 `npx jest` 没有冷缓存纪律，**不得当验收跑**；`--no-clear-cache` 仅调试档逃生口（脚本会打 ⚠，
+  验收门禁不得用此档）；shard 抽验不可替代全量。
+  why（ts-jest 暖缓存假绿实证）与机制细节见 [RELEASE-ACCEPTANCE.md](RELEASE-ACCEPTANCE.md)
+  §6「jest 全量门禁与缓存纪律」，此处不重复展开。
 - **幂等**：`git merge-base --is-ancestor <分支> HEAD` 为真就跳过这条分支。
   所以中断后重跑 = 接着上次的地方继续。
 - **波级终评（W6 · 合同 `specs/W6-final-review-in-train.md`）**：今天每波手动排终评（R5/R6/R7 模式），
