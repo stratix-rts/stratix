@@ -121,14 +121,25 @@ describe('cli-transport：会话静默三症状（task_1797069712533_30）', () 
     });
     const pumping = collect(transport.spawn('顺延后子代理退净', { timeoutMs: 500, idleTimeoutMs: 40 }));
 
+    // 先产出一行真实产出（@since task_1797807603173_21 零输出硬顶）：整轮**零输出**的 run
+    //   到点即判死（不进豁免顺延）—— 本用例钉的是「顺延重新计时 + 下一周期照杀」，
+    //   所以夹具必须先产出一行，让硬顶不生效、顺延语义**逐字不变**地跑。
+    fake.pushStdout(
+      JSON.stringify({
+        type: 'assistant',
+        message: { content: [{ type: 'text', text: '开工了' }] },
+      })
+    );
+
     await waitFor(() => probes >= 1);
     await delay(20);
     expect(fake.kills).toEqual([]);
     activeChildren = 0;
     await waitFor(() => fake.kills.length > 0);
-    expect(await pumping).toEqual([
-      expect.objectContaining({ type: 'error', code: 'idle_timeout' }),
-    ]);
+    // 终局是 idle_timeout（前面那条 assistant 产出事件在它之前）。
+    expect((await pumping).at(-1)).toEqual(
+      expect.objectContaining({ type: 'error', code: 'idle_timeout' })
+    );
 
     const throwingFake = createFakeProcessFactory({ autoClose: false, pid: 424252 });
     const throwingTransport = createCliTransport(createClaudeAdapter(), {

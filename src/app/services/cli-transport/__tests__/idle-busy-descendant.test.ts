@@ -67,7 +67,19 @@ function waitSpawned(child: {
  *   **exec 优化**掉（包装壳自己变成 `yes`）⇒ 就没有「包装壳 + 孙进程」两层了。
  * why 不用 `exec`：`exec` 同样会把包装壳替换掉。
  */
-const BUSY_GRANDCHILD_TREE = 'sh -c "yes > /dev/null 2>/dev/null; true" & wait';
+/**
+ * 一行**真实产出**（claude 的 assistant 文本 ⇒ 适配器上送 `message` 事件 ⇒ 计入整轮产出计数）。
+ *
+ * why 需要它（@since task_1797807603173_21）：零输出硬顶的判据是「整轮有没有产出过」——
+ *   **零输出**的 run 到点即判死（不进豁免顺延）；下面这两条真机用例钉的是**忙树顺延**
+ *   （子树在烧 CPU ⇒ 顺延），所以夹具必须先产出一行，让硬顶不生效、忙树语义**逐字不变**地跑。
+ */
+const ASSISTANT_LINE_JSON = JSON.stringify({
+  type: 'assistant',
+  message: { content: [{ type: 'text', text: '开工了' }] },
+});
+
+const BUSY_GRANDCHILD_TREE = `printf '%s\\n' '${ASSISTANT_LINE_JSON}'; sh -c "yes > /dev/null 2>/dev/null; true" & wait`;
 
 /**
  * 「忙树中途停止 productive」的对照树（真进程，非打桩）：
@@ -85,6 +97,7 @@ const BUSY_GRANDCHILD_TREE = 'sh -c "yes > /dev/null 2>/dev/null; true" & wait';
  *   busy 恒 1 一路顺延到墙钟 —— 首轮实证，探针时间线抓的现行）。
  */
 const BUSY_TREE_STOP_MIDWAY_TREE =
+  `printf '%s\\n' '${ASSISTANT_LINE_JSON}'; ` +
   "sh -c 'yes > /dev/null 2>/dev/null & busy=$!; sleep 2.5; kill $busy 2>/dev/null; sleep 30'";
 
 /**
@@ -196,7 +209,8 @@ describe('runtime：静默但子树里有活干 ⇒ 忙树顺延 + 墙钟兜底�
       expect(elapsed).toBeGreaterThanOrEqual(timeoutMs * 0.8);
       // ③ 新契约终态：忙树期间持续顺延，timeoutMs 墙钟兜底收尸（code=timeout），
       //    不是旧契约的 idle_timeout —— 判死只推迟、不取消。
-      expect(events[0]).toMatchObject({ type: 'error', code: 'timeout' });
+      //    （终局事件在那条 assistant 产出事件**之后** —— 产出计数正是它顶掉零输出硬顶的原因。）
+      expect(events.at(-1)).toMatchObject({ type: 'error', code: 'timeout' });
     },
     60_000
   );
@@ -229,7 +243,8 @@ describe('runtime：静默但子树里有活干 ⇒ 忙树顺延 + 墙钟兜底�
       // —— 防「顺延」被误读成永生豁免（真走到那，终态 code 必是 timeout，这里双保险）。
       // 余量 2s = 墙钟到点后的有界收尾链（KILL 兜底 2s + exit 排干 250ms + 取证开销）。
       expect(elapsed).toBeLessThan(timeoutMs + 2_000);
-      expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+      // 终局事件在那条 assistant 产出事件之后（见上）。
+      expect(events.at(-1)).toMatchObject({ type: 'error', code: 'idle_timeout' });
     },
     60_000
   );

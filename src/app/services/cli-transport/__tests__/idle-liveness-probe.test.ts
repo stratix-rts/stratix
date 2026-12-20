@@ -51,6 +51,19 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
+/**
+ * 一行**真实产出**（claude 的 assistant 文本 ⇒ 上送 `message` 事件 ⇒ 计入整轮产出计数）。
+ *
+ * why 需要它（@since task_1797807603173_21）：零输出硬顶的判据是「整轮有没有产出过」——
+ *   **零输出**的 run 到点即判死（不进豁免顺延）；下面这些用例钉的是**豁免机制本身**
+ *   （探活判活 ⇒ 顺延、连豁上限 ⇒ 强收），所以夹具必须先产出一行，
+ *   让硬顶不生效、现行豁免语义**逐字不变**地跑。
+ */
+const ASSISTANT_LINE = JSON.stringify({
+  type: 'assistant',
+  message: { content: [{ type: 'text', text: '开工了' }] },
+});
+
 // ============================================================================
 // ① 静默但探活活着 ⇒ 顺延
 // ============================================================================
@@ -81,6 +94,9 @@ describe('runtime：判死双条件 —— 静默但探活活着则顺延（不�
       transport.spawn('静默但在干活', { timeoutMs: 5_000, idleTimeoutMs: 30 })
     );
     await spinUntil(() => fake.calls.length === 1);
+    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效 ⇒ 下面验的是**现行豁免语义**）。
+    fake.pushStdout(ASSISTANT_LINE);
+    await jest.advanceTimersByTimeAsync(0);
 
     // 第一个整窗到点：输出静默，但探活判活 ⇒ 不杀（顺延）。
     await jest.advanceTimersByTimeAsync(30);
@@ -116,6 +132,9 @@ describe('runtime：判死双条件 —— 静默但探活活着则顺延（不�
       transport.spawn('静默但还在烧 CPU', { timeoutMs: 5_000, idleTimeoutMs: 30 })
     );
     await spinUntil(() => fake.calls.length === 1);
+    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效）。
+    fake.pushStdout(ASSISTANT_LINE);
+    await jest.advanceTimersByTimeAsync(0);
     await jest.advanceTimersByTimeAsync(30);
     expect(fake.kills).toEqual([]);
 
@@ -223,6 +242,9 @@ describe('runtime：探活豁免的上限 —— 超上限仍判死（防永久�
       transport.spawn('一直活着但一直静默', { timeoutMs: 60_000, idleTimeoutMs: 30 })
     );
     await spinUntil(() => fake.calls.length === 1);
+    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效 ⇒ 下面验的是连豁上限本身）。
+    fake.pushStdout(ASSISTANT_LINE);
+    await jest.advanceTimersByTimeAsync(0);
 
     // 前两个整窗：探活判活 ⇒ 顺延（豁免计数 1、2）。
     await jest.advanceTimersByTimeAsync(60);
@@ -233,7 +255,8 @@ describe('runtime：探活豁免的上限 —— 超上限仍判死（防永久�
     expect(fake.kills).toEqual(['SIGTERM']);
 
     const events: readonly TransportEvent[] = await pumping;
-    expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    // 终局是 idle_timeout（前面那条 assistant 产出事件在它之前 —— 产出计数正是它顶掉硬顶的原因）。
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'idle_timeout' });
     expect(IDLE_EXEMPTION_MAX_CONSECUTIVE).toBe(2);
   });
 });

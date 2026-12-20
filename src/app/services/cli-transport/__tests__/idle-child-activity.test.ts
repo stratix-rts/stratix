@@ -52,6 +52,18 @@ afterEach(() => {
   jest.useRealTimers(); // 假定时器不外泄：/proc 真实探测那组用例依赖真时钟
 });
 
+/**
+ * 一行**真实产出**（claude 的 assistant 文本 ⇒ 上送 `message` 事件 ⇒ 计入整轮产出计数）。
+ *
+ * why 需要它（@since task_1797807603173_21）：零输出硬顶的判据是「整轮有没有产出过」——
+ *   **零输出**的 run 到点即判死（不进豁免顺延）；下面这几条用例钉的是**豁免机制本身**
+ *   （子进程活 ⇒ 顺延），所以夹具必须先产出一行，让硬顶不生效、现行豁免语义**逐字不变**地跑。
+ */
+const ASSISTANT_LINE = JSON.stringify({
+  type: 'assistant',
+  message: { content: [{ type: 'text', text: '开工了' }] },
+});
+
 describe('runtime：空闲看门狗的子进程活跃豁免（task_1797063003098_3）', () => {
   test('主进程静默但子进程活跃：超过 idle 阈值也不杀，顺延等待（合同路径①）', async () => {
     // 根活着、名下挂着 1 个「子代理」子进程 —— 快照每次都这么答。
@@ -68,6 +80,9 @@ describe('runtime：空闲看门狗的子进程活跃豁免（task_1797063003098
     jest.useFakeTimers();
     const pumping = collect(transport.spawn('等子代理回报', { timeoutMs: 5_000, idleTimeoutMs: 30 }));
     await spinUntil(() => fake.calls.length === 1);
+    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效 ⇒ 下面验的是现行豁免语义）。
+    fake.pushStdout(ASSISTANT_LINE);
+    await jest.advanceTimersByTimeAsync(0);
 
     // 静默横跨多个 idle 周期（90ms >> 30ms）：每一次到点都被快照豁免、顺延。
     await jest.advanceTimersByTimeAsync(90);
@@ -140,6 +155,9 @@ describe('runtime：空闲看门狗的子进程活跃豁免（task_1797063003098
     jest.useFakeTimers();
     const pumping = collect(transport.spawn('子代理收工', { timeoutMs: 5_000, idleTimeoutMs: 30 }));
     await spinUntil(() => fake.calls.length === 1);
+    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效）。
+    fake.pushStdout(ASSISTANT_LINE);
+    await jest.advanceTimersByTimeAsync(0);
 
     await jest.advanceTimersByTimeAsync(70); // 前两个周期有子进程 ⇒ 顺延
     expect(fake.kills).toEqual([]);
@@ -149,7 +167,8 @@ describe('runtime：空闲看门狗的子进程活跃豁免（task_1797063003098
     expect(fake.kills).toEqual(['SIGTERM']);
     const events = await pumping;
 
-    expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    // 终局是 idle_timeout（前面那条 assistant 产出事件在它之前 —— 产出计数正是它顶掉硬顶的原因）。
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'idle_timeout' });
   });
 
   test('探测口抛错：按「真静默」照杀（fail closed，绝不因探测挂掉而漏杀）', async () => {
@@ -251,6 +270,9 @@ describe('runtime：空闲看门狗的取证回执钩子 onIdleCheck（task_1797
       })
     );
     await spinUntil(() => fake.calls.length === 1);
+    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效 ⇒ 回执仍是 exempt）。
+    fake.pushStdout(ASSISTANT_LINE);
+    await jest.advanceTimersByTimeAsync(0);
     await jest.advanceTimersByTimeAsync(25); // 首个 idle 周期到点
 
     expect(receipts).toHaveLength(1); // 恰好一次到点裁决（预算 4 × 25ms 未到顶）

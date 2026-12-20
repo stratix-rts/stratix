@@ -118,6 +118,16 @@ describe('runtime：keepalive 不刷新 idle 计时（task_1797595459003_1 · R3
     );
     await waitFor(() => fake.calls.length === 1);
 
+    // 先产出一行真实产出（@since task_1797807603173_21 零输出硬顶）：整轮**零输出**的 run
+    //   到点即判死（不进豁免顺延）—— 本用例钉的是**豁免封顶**（连豁 2 次 ⇒ 第 3 拍强收），
+    //   所以夹具必须先产出一行，让硬顶不生效、封顶语义**逐字不变**地跑。
+    fake.pushStdout(
+      JSON.stringify({
+        type: 'assistant',
+        message: { content: [{ type: 'text', text: '开工了' }] },
+      })
+    );
+
     const heartbeat = setInterval(() => fake.pushStdout(retryNoticeLine()), windowMs / 2);
     try {
       await waitFor(() => fake.kills.length > 0, 2_500);
@@ -130,8 +140,8 @@ describe('runtime：keepalive 不刷新 idle 计时（task_1797595459003_1 · R3
     }
 
     const events: readonly TransportEvent[] = await pumping;
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    // 终局是 idle_timeout（前面那条 assistant 产出事件在它之前）。
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'idle_timeout' });
   });
 
   test('② retry 心跳与真实产出交错：真实产出照旧刷新计时，正常收尾不误杀', async () => {

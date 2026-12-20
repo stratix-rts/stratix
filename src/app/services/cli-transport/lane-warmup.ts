@@ -14,10 +14,15 @@
  *   2. **如实**：成功就是成功，失败/超时都**如实记一行**（不编造「挂载完成」）；
  *   3. **不干预会话**：ping 只发一句 1-token 提示，不写工作区、不碰会话内容。
  *
- * ============ 降级口径 ============
- *   ping 超时 / 失败 ⇒ **直接放行**正式 spawn（如实记一行日志）——
- *   挂载慢不该拖死派单；正式 spawn 之后的冷启动等待由**看门狗侧**的宽限窗兜底
- *   （见 runtime.ts 的 coldStartGraceMs）。
+ * ============ 失败后的处置口径 ============
+ *   ping 超时 / 失败 ⇒ **缺省拒派**（任务落 failed，注明车道名与失败原因）——
+ *   预热已经报败还继续派 ⇒ 这次派单注定浪费（实证基线 task_1797749894989_3：
+ *   预热失败后降级放行继续派单，worker 全程零输出却因子进程存活连续顺延 4 次、
+ *   烧满 40 分钟墙钟）。
+ *   **降级放行改显式 opt-in**：派单参数 / dispatch-policy 配置**任一层**为 true 才放行
+ *   （两层缺省关 ⇒ 拒派生效）。放行时仍如实记一行，挂载等待由**看门狗侧**的宽限窗兜底
+ *   （见 runtime.ts 的 coldStartGraceMs）。处置口径的纯函数见本文件末
+ *   {@link decideLaneWarmupDisposition}。
  *
  * 禁止事项：
  *   1. 在这里 spawn 真实进程 —— 本模块只经**注入的 transport 口**发起（进程归 runtime.ts）；
@@ -25,6 +30,7 @@
  *   3. 把 ping 的输出当成任务输出 —— ping 的事件流**只用于判成败**，不落任务面。
  *
  * @since task_1797483518554_3
+ * @since task_1797807603173_21（失败处置口径：缺省拒派 + 两层 opt-in 放行）
  */
 
 import type { AgentKind } from '../../../core/types';
@@ -318,4 +324,84 @@ export async function runLaneWarmup(request: LaneWarmupRequest): Promise<LaneWar
 function describeError(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);
+}
+
+// ============================================================================
+// 预热失败后的处置（fail-fast 语义面 · @since task_1797807603173_21）
+// ============================================================================
+
+/**
+ * **预热失败后的处置口径**（@since task_1797807603173_21 · mission_1797807517607_21）。
+ *
+ *   - `proceed`：探针报成功（`outcome.ok === true`）⇒ 照常派单；
+ *   - `degrade-allow`：探针**如实报败**，但**显式 opt-in** 放行 ⇒ 降级放行
+ *     （2026-12-20 之前的既有语义：挂载慢不拖死派单，由看门狗冷启动宽限窗兜底）；
+ *   - `reject`：探针**如实报败**且**没有**任何一层 opt-in ⇒ **拒派**
+ *     （任务落 failed，错误注明车道名与 `outcome.detail`）。
+ *
+ * why 缺省是「拒派」而不是「放行」（R2 验收口径，覆盖 R1 §1 的「缺省关」提案）：
+ *   实证基线 task_1797749894989_3 —— 预热 1-token ping 失败后**降级放行继续派单**，
+ *   worker 全程零输出却因子进程存活连续顺延 4 次、烧满 40 分钟墙钟：
+ *   预热已经报败（端点挂载没成）还继续派 ⇒ 这次派单注定浪费 ⇒ 应当**当场拒派**，
+ *   让编组照常走通道病改道 / 人工复核（fail-fast 不是 fail-silent：单据不丢）。
+ *
+ * **对误杀的防护**：只对探针**如实报败**（`ok === false`）拒派 ——
+ *   「没发 ping」「探测口交 null」等无法取证的形态不产生新的拒派依据；
+ *   fail-fast 换掉的是「预热已报败还放行烧满超时」这一种浪费，
+ *   不是「挂载等待」本身（冷启动宽限窗与看门狗照常武装）。
+ */
+export type LaneWarmupDisposition = 'proceed' | 'degrade-allow' | 'reject';
+
+/**
+ * **降级放行的两层 opt-in**（@since task_1797807603173_21）。
+ *
+ *   - `dispatchParameter`：**派单参数**层（本次派单显式要求降级放行）；
+ *   - `dispatchPolicy`：**dispatch-policy 配置**层（调度策略里显式允许降级放行）。
+ *
+ * 口径：**两层任一为 true 才放行**；两层缺省（都没有 / 都是 false）⇒ 拒派生效。
+ * why 是「或」而不是「与」：两层都是**显式意图**（人明确说了「这条车道预热失败也放行」），
+ *   任一层给了就够了；反过来要求两层同时给 ⇒ 想放行的人得改两处配置，
+ *   少改一处就变成拒派（配置面变成迷宫）。
+ */
+export interface LaneWarmupDegradeOptIn {
+  /** 层一：派单参数（缺省 = 关）。 */
+  readonly dispatchParameter?: boolean;
+  /** 层二：dispatch-policy 配置（缺省 = 关）。 */
+  readonly dispatchPolicy?: boolean;
+}
+
+/**
+ * 两层 opt-in 合成（**纯函数**）：任一层为 true ⇒ 允许降级放行。
+ *
+ * why 只认 `=== true`：配置面里出现的其它取值（字符串、数字、null）一律当「没给」——
+ *   宁可拒派（缺省语义）也不猜；猜错的代价是**放行一条注定浪费的派单**。
+ */
+export function resolveLaneWarmupDegradeAllowed(
+  optIn: LaneWarmupDegradeOptIn | null | undefined
+): boolean {
+  if (optIn === null || optIn === undefined) return false;
+  return optIn.dispatchParameter === true || optIn.dispatchPolicy === true;
+}
+
+/**
+ * 预热回执 ⇒ 处置口径（**纯函数**，@since task_1797807603173_21）。
+ *
+ * 探针成功 ⇒ `proceed`；探针失败 ⇒ 看两层 opt-in（放行 / 拒派）。
+ */
+export function decideLaneWarmupDisposition(
+  outcome: LaneWarmupOutcome,
+  optIn?: LaneWarmupDegradeOptIn | null
+): LaneWarmupDisposition {
+  if (outcome.ok) return 'proceed';
+  return resolveLaneWarmupDegradeAllowed(optIn) ? 'degrade-allow' : 'reject';
+}
+
+/**
+ * 拒派时写进任务失败原因的那一行（**纯函数**）。
+ *
+ * 口径：必须**指名道姓** —— 车道名（哪条车道坏了）+ 探针给的 `outcome.detail`
+ *   （为什么坏：ping 超时 / 抛错 / 拿到什么失败答复）。不指名 ⇒ 值班的人看不懂这条 failed。
+ */
+export function laneWarmupRejectReason(lane: string, outcome: LaneWarmupOutcome): string {
+  return `车道预热失败（车道 ${lane}）：${outcome.detail}`;
 }

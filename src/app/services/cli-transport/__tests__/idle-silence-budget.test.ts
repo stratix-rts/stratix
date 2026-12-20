@@ -36,6 +36,18 @@ async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void
   }
 }
 
+/**
+ * 一行**真实产出**（claude 的 assistant 文本 ⇒ 上送 `message` 事件 ⇒ 计入整轮产出计数）。
+ *
+ * why 需要它（@since task_1797807603173_21）：零输出硬顶的判据是「整轮有没有产出过」——
+ *   **零输出**的 run 到点即判死（不进豁免顺延）；下面这两条用例钉的是**静默预算机制本身**
+ *   （预算内顺延 / 撞预算判死），所以夹具必须先产出一行，让硬顶不生效、既有预算语义**逐字不变**地跑。
+ */
+const ASSISTANT_LINE = JSON.stringify({
+  type: 'assistant',
+  message: { content: [{ type: 'text', text: '开工了' }] },
+});
+
 describe('runtime：静默豁免预算 —— 超 idle_timeout_ms 必判死（task_1797213020364_51）', () => {
   test('① 静默 + 活子进程：预算内顺延放行，不提前判死', async () => {
     const probe: ChildProcessActivityProbe = () => ({ rootAlive: true, activeChildren: 1 });
@@ -47,6 +59,9 @@ describe('runtime：静默豁免预算 —— 超 idle_timeout_ms 必判死（ta
 
     const pumping = collect(transport.spawn('子代理长推理中', { timeoutMs: 5_000, idleTimeoutMs: 50 }));
     await waitFor(() => fake.calls.length === 1);
+    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效 ⇒ 下面验的是静默预算本身）。
+    fake.pushStdout(ASSISTANT_LINE);
+    await delay(20);
 
     // 100ms 静默 = 2 个整窗的到点（预算 = 4 × 50 = 200ms）—— 每一次都必须放行。
     // 与预算的余量（200 − 100 = 100ms）同时是 CI 抖动的容差：慢机器上也不许误杀。
@@ -78,6 +93,9 @@ describe('runtime：静默豁免预算 —— 超 idle_timeout_ms 必判死（ta
     const startedAt = Date.now();
     const pumping = collect(transport.spawn('永沉的子代理', { timeoutMs: 5_000, idleTimeoutMs: windowMs }));
     await waitFor(() => fake.calls.length === 1);
+    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效 ⇒ 静默账从这一刻起算）。
+    fake.pushStdout(ASSISTANT_LINE);
+    await delay(20);
 
     // 静默期无任何输出 ⇒ 账只增不清；预算到顶的那次到点裁决必须动手。
     await waitFor(() => fake.kills.length > 0, 2_500);
@@ -88,9 +106,9 @@ describe('runtime：静默豁免预算 —— 超 idle_timeout_ms 必判死（ta
     expect(probes).toBeGreaterThanOrEqual(IDLE_EXEMPTION_SILENCE_FACTOR);
 
     const events: readonly TransportEvent[] = await pumping;
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    // 终局是 idle_timeout（前面那条 assistant 产出事件在它之前）。
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'idle_timeout' });
     // 终态文案沿用既有 idle 口径（真静默收尸 = 同一句人话，不另造码）。
-    expect((events[0] as { readonly message?: string }).message ?? '').toContain('无输出');
+    expect((events.at(-1) as { readonly message?: string }).message ?? '').toContain('无输出');
   });
 });

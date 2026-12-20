@@ -177,6 +177,17 @@ describe('runtime：转写里有「一步」⇒ ②级探活判活 ⇒ 第一个
 
     await spinUntil(() => fake.calls.length === 1);
 
+    // stdout 也产出一行（@since task_1797807603173_21 零输出硬顶）：真机形状里
+    //   「转写里有一步」与「stdout 有产出」是同一件事（CLI 边干边吐）；
+    //   整轮零输出的 run 会被零输出硬顶判死（不进豁免顺延）。
+    fake.pushStdout(
+      JSON.stringify({
+        type: 'assistant',
+        message: { content: [{ type: 'text', text: '在读文件' }] },
+      })
+    );
+    await jest.advanceTimersByTimeAsync(0);
+
     await jest.advanceTimersByTimeAsync(IDLE_WINDOW_MS);
     expect(fake.kills).toEqual([]); // 有一步 ⇒ 豁免顺延（不误杀）
     fake.pushStdout(JSON.stringify({ type: 'result', is_error: false }));

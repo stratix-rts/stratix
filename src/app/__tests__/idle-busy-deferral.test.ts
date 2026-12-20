@@ -41,6 +41,19 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
+/**
+ * 一行**真实产出**（claude 的 assistant 文本 ⇒ 上送 `message` 事件 ⇒ 计入整轮产出计数）。
+ *
+ * why 需要它（@since task_1797807603173_21）：零输出硬顶的判据是「整轮有没有产出过」——
+ *   **零输出**的 run 到点即判死（不进豁免顺延）；本文件钉的是**忙树顺延**（子树在烧 CPU
+ *   ⇒ 顺延）与**真挂死按时杀**（探活失败 ⇒ 第一拍收尸），所以夹具必须先产出一行，
+ *   让硬顶不生效、下面这些用例钉的语义**逐字不变**地跑。
+ */
+const ASSISTANT_LINE = JSON.stringify({
+  type: 'assistant',
+  message: { content: [{ type: 'text', text: '开工了' }] },
+});
+
 describe('runtime：忙树顺延 —— 强收封顶感知 CPU 活性（task_1797725358178_24）', () => {
   test('① 长命令存活：封顶全到顶 + busyDescendants>0 ⇒ 不判死，顺延继续', async () => {
     const lines: string[] = [];
@@ -62,6 +75,9 @@ describe('runtime：忙树顺延 —— 强收封顶感知 CPU 活性（task_179
     jest.useFakeTimers();
     const pumping = collect(transport.spawn('忙树长跑', { timeoutMs: 5_000, idleTimeoutMs: windowMs }));
     await spinUntil(() => fake.calls.length === 1);
+    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效 ⇒ 下面验的是忙树顺延 / 探活判死本身）。
+    fake.pushStdout(ASSISTANT_LINE);
+    await jest.advanceTimersByTimeAsync(0);
 
     // 连跑 10 个整窗（300ms）：顺延上限（2×窗=60ms）、连豁上限（2 次）、静默预算
     //   （4×窗=120ms）早在第 2~4 拍就全部到顶 —— busyDescendants>0 ⇒ 每一拍忙树顺延。
@@ -107,13 +123,17 @@ describe('runtime：忙树顺延 —— 强收封顶感知 CPU 活性（task_179
     const startedAt = Date.now();
     const pumping = collect(transport.spawn('真挂死', { timeoutMs: 5_000, idleTimeoutMs: windowMs }));
     await spinUntil(() => fake.calls.length === 1);
+    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效 ⇒ 下面验的是忙树顺延 / 探活判死本身）。
+    fake.pushStdout(ASSISTANT_LINE);
+    await jest.advanceTimersByTimeAsync(0);
 
     await jest.advanceTimersByTimeAsync(windowMs);
     expect(fake.kills).toEqual(['SIGTERM']);
 
     const events: readonly TransportEvent[] = await pumping;
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    // 事件流里多了一条产出事件（夹具先产出的那行 assistant 文本）⇒ 终局事件取末尾。
+    expect(events).toHaveLength(2);
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'idle_timeout' });
     // 按时杀：死在第一个整窗到点，远早于任何封顶预算（busy=0 时忙树顺延根本不生效）。
     expect(Date.now() - startedAt).toBeLessThan(windowMs * IDLE_EXEMPTION_SILENCE_FACTOR);
   });
@@ -138,6 +158,9 @@ describe('runtime：忙树顺延 —— 强收封顶感知 CPU 活性（task_179
     jest.useFakeTimers();
     const pumping = collect(transport.spawn('静默的真静默', { timeoutMs: 5_000, idleTimeoutMs: windowMs }));
     await spinUntil(() => fake.calls.length === 1);
+    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效 ⇒ 下面验的是忙树顺延 / 探活判死本身）。
+    fake.pushStdout(ASSISTANT_LINE);
+    await jest.advanceTimersByTimeAsync(0);
 
     // 前两拍（预算内）：既有豁免行为逐字保留，不杀。
     await jest.advanceTimersByTimeAsync(windowMs * 2);
@@ -150,8 +173,9 @@ describe('runtime：忙树顺延 —— 强收封顶感知 CPU 活性（task_179
     expect(lines.some((line) => line.includes('忙树顺延'))).toBe(false);
 
     const events: readonly TransportEvent[] = await pumping;
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    // 事件流里多了一条产出事件（夹具先产出的那行 assistant 文本）⇒ 终局事件取末尾。
+    expect(events).toHaveLength(2);
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'idle_timeout' });
   });
 
   test('④ 下一拍重新裁决：忙树停了（busy 回 0）⇒ 封顶到顶的那拍照样收尸（不是免死金牌）', async () => {
@@ -174,6 +198,9 @@ describe('runtime：忙树顺延 —— 强收封顶感知 CPU 活性（task_179
     jest.useFakeTimers();
     const pumping = collect(transport.spawn('忙到一半', { timeoutMs: 5_000, idleTimeoutMs: windowMs }));
     await spinUntil(() => fake.calls.length === 1);
+    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效 ⇒ 下面验的是忙树顺延 / 探活判死本身）。
+    fake.pushStdout(ASSISTANT_LINE);
+    await jest.advanceTimersByTimeAsync(0);
 
     // 第 3 拍（90ms）：连豁/顺延封顶到顶 + busy=1 ⇒ 忙树顺延，本拍不收尸。
     await jest.advanceTimersByTimeAsync(windowMs * 3);
@@ -186,8 +213,9 @@ describe('runtime：忙树顺延 —— 强收封顶感知 CPU 活性（task_179
     expect(fake.kills).toEqual(['SIGTERM']);
 
     const events: readonly TransportEvent[] = await pumping;
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+    // 事件流里多了一条产出事件（夹具先产出的那行 assistant 文本）⇒ 终局事件取末尾。
+    expect(events).toHaveLength(2);
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'idle_timeout' });
   });
 
   test('⑤ 忙树也有尽：一路忙树顺延到 timeoutMs 总时长，墙钟兜底照样 terminate', async () => {
@@ -211,6 +239,9 @@ describe('runtime：忙树顺延 —— 强收封顶感知 CPU 活性（task_179
     const startedAt = Date.now();
     const pumping = collect(transport.spawn('忙到天荒地老', { timeoutMs, idleTimeoutMs: windowMs }));
     await spinUntil(() => fake.calls.length === 1);
+    // 先产出一行（整轮产出计数 = 1 ⇒ 零输出硬顶不生效 ⇒ 下面验的是忙树顺延 / 探活判死本身）。
+    fake.pushStdout(ASSISTANT_LINE);
+    await jest.advanceTimersByTimeAsync(0);
 
     // 忙树顺延硬扛所有封顶（远超连豁/顺延/静默预算），但 spawn 的 timeoutMs 是绝对上界。
     await jest.advanceTimersByTimeAsync(timeoutMs + windowMs * 2);
@@ -219,9 +250,10 @@ describe('runtime：忙树顺延 —— 强收封顶感知 CPU 活性（task_179
     expect(lines.some((line) => line.includes('忙树顺延'))).toBe(true);
 
     const events: readonly TransportEvent[] = await pumping;
-    expect(events).toHaveLength(1);
+    // 事件流里多了一条产出事件（夹具先产出的那行 assistant 文本）⇒ 终局事件取末尾。
+    expect(events).toHaveLength(2);
     // 墙钟兜底的分类是 timeout（spawn 总时长到点），不是 idle_timeout —— 判死只推迟不取消。
-    expect(events[0]).toMatchObject({ type: 'error', code: 'timeout' });
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'timeout' });
     // 死亡时刻被钉在 timeoutMs 总时长上（−5ms = 计时取样偏差的容差）。
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(timeoutMs - 5);
   });
