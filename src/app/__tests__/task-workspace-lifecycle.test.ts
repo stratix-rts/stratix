@@ -20,6 +20,7 @@ import type { TaskWorkspaceLeaseRef } from '../services/task-workspace-lifecycle
 import {
   createNodeTaskWorkspaceLifecycle,
   readTaskWorkspaceRegistry,
+  WORKTREE_NODE_MODULES_ABSENT_NOTICE,
 } from '../services/task-workspace-lifecycle-node';
 
 const detected: DetectedAgent = {
@@ -93,6 +94,7 @@ function makeHarness(options: HarnessOptions): {
   readonly settled: TaskPersistRecord[];
   readonly missionSettled: TaskPersistRecord[];
   readonly spawns: Array<SpawnOptions | undefined>;
+  readonly prompts: string[];
 } {
   resetBus();
   idSeq = 0;
@@ -105,9 +107,11 @@ function makeHarness(options: HarnessOptions): {
   const settled: TaskPersistRecord[] = [];
   const missionSettled: TaskPersistRecord[] = [];
   const spawns: Array<SpawnOptions | undefined> = [];
+  const prompts: string[] = [];
   let index = 0;
   const createTransport: TaskTransportFactory = () => ({
-    spawn: (_prompt: string, spawnOptions?: SpawnOptions): AsyncIterable<TransportEvent> => {
+    spawn: (prompt: string, spawnOptions?: SpawnOptions): AsyncIterable<TransportEvent> => {
+      prompts.push(prompt);
       spawns.push(spawnOptions);
       const script = options.scripts[Math.min(index++, options.scripts.length - 1)];
       const run = script(spawnOptions);
@@ -123,7 +127,7 @@ function makeHarness(options: HarnessOptions): {
     onMissionSettled: (record) => missionSettled.push(record),
   });
   stops.push(service.start());
-  return { manager, store, settled, missionSettled, spawns };
+  return { manager, store, settled, missionSettled, spawns, prompts };
 }
 
 async function waitFor(predicate: () => boolean, label: string): Promise<void> {
@@ -184,6 +188,8 @@ test('派单创建固定基点的 worktree，agent cwd 指向它；成功保留 
   expect(git(cwd!, 'show', '--format=%s', '--no-patch', 'HEAD').trim()).toBe(`chore(stratix): WIP ${task.id}`);
   expect(existsSync(path.join(cwd!, 'main-only.txt'))).toBe(false); // base 被固定，而非跟随主 HEAD
   expect((await lstat(path.join(cwd!, 'node_modules'))).isSymbolicLink()).toBe(true);
+  expect(h.prompts).toHaveLength(1);
+  expect(h.prompts[0]).not.toContain('依赖缺席告知');
   await expect(readFile(path.join(cwd!, '.env'), 'utf8')).resolves.toBe('TOKEN=from-main\n');
 
   const [entry] = await readTaskWorkspaceRegistry(dataDir);
@@ -229,8 +235,13 @@ test('lockfile 不一致时登记本地实装豁免，G2 放行实目录并留�
   });
 
   await expect(lstat(path.join(lease.cwd, 'node_modules'))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(lease.nodeModulesDependencyNotice).toBe(WORKTREE_NODE_MODULES_ABSENT_NOTICE);
   const [prepared] = await readTaskWorkspaceRegistry(dataDir);
-  expect(prepared).toMatchObject({ state: 'active', nodeModulesDependency: 'exempt_real' });
+  expect(prepared).toMatchObject({
+    state: 'active',
+    nodeModulesDependency: 'exempt_real',
+    nodeModulesDependencyNotice: WORKTREE_NODE_MODULES_ABSENT_NOTICE,
+  });
 
   await mkdir(path.join(lease.cwd, 'node_modules'));
   const review = await lease.reviewDelivery();
@@ -242,6 +253,37 @@ test('lockfile 不一致时登记本地实装豁免，G2 放行实目录并留�
   });
   const [reviewed] = await readTaskWorkspaceRegistry(dataDir);
   expect(reviewed.deliveryAudit?.nodeModules?.exemption).toBe('exempt_real');
+});
+
+test('lockfile 不一致时 worker prompt 告知依赖自装路径与 real_directory 豁免', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-notice-data-');
+  await writeFile(path.join(repo, 'package-lock.json'), '{"lockfileVersion":3}\n', 'utf8');
+  git(repo, 'add', 'package-lock.json');
+  git(repo, 'commit', '-m', 'add lockfile');
+  await writeFile(path.join(repo, 'package-lock.json'), '{"lockfileVersion":3,"changed":true}\n', 'utf8');
+  const h = makeHarness({ repo, dataDir, scripts: [async function* () {
+    yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+  }] });
+  const task = h.manager.assignTask({
+    characterId: 'ch-1',
+    prompt: '依赖缺席告知任务',
+    workspace: { branch: 'agent/node-modules-notice', retain: true },
+  });
+  if (!task) throw new Error('派单失败');
+  await waitFor(() => h.settled.length === 1, '依赖缺席告知任务收尾');
+
+  const cwd = h.spawns[0]?.cwd;
+  await expect(lstat(path.join(cwd!, 'node_modules'))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(h.prompts).toHaveLength(1);
+  expect(h.prompts[0]).toContain(WORKTREE_NODE_MODULES_ABSENT_NOTICE);
+  expect(h.prompts[0]).toContain('npm ci');
+  expect(h.prompts[0]).toContain('real_directory');
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({
+    nodeModulesDependency: 'exempt_real',
+    nodeModulesDependencyNotice: WORKTREE_NODE_MODULES_ABSENT_NOTICE,
+  });
 });
 
 test('本地 overlay 形态的实目录 ⇒ 复核前取证登记豁免，G2 放行（事故单同款形态不再冤死）', async () => {

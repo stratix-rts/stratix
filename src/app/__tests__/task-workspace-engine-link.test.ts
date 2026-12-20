@@ -139,11 +139,16 @@ describe('prepareWorktreeIgnoredFiles 的 package-lock 软链闸', () => {
     await fs.writeFile(path.join(sourceRoot, 'package-lock.json'), '{"lockfileVersion":3}\n');
     await fs.writeFile(path.join(directory, 'package-lock.json'), '{"lockfileVersion":3}\n');
     const dependencies: string[] = [];
+    const notices: string[] = [];
 
-    await prepareWorktreeIgnoredFiles(sourceRoot, directory, () => undefined, (value) => dependencies.push(value));
+    await prepareWorktreeIgnoredFiles(sourceRoot, directory, () => undefined, (value, notice) => {
+      dependencies.push(value);
+      if (notice) notices.push(notice);
+    });
 
     expect((await fs.lstat(path.join(directory, 'node_modules'))).isSymbolicLink()).toBe(true);
     expect(dependencies).toEqual(['symlink']);
+    expect(notices).toEqual([]);
   });
 
   it('lockfile 字节不一致时不建 node_modules，报告 exempt_real', async () => {
@@ -151,11 +156,22 @@ describe('prepareWorktreeIgnoredFiles 的 package-lock 软链闸', () => {
     await fs.writeFile(path.join(sourceRoot, 'package-lock.json'), '{"lockfileVersion":3}\n');
     await fs.writeFile(path.join(directory, 'package-lock.json'), '{"lockfileVersion":2}\n');
     const dependencies: string[] = [];
+    const notices: string[] = [];
+    const logs: string[] = [];
 
-    await prepareWorktreeIgnoredFiles(sourceRoot, directory, () => undefined, (value) => dependencies.push(value));
+    await prepareWorktreeIgnoredFiles(sourceRoot, directory, (line) => logs.push(line), (value, notice) => {
+      dependencies.push(value);
+      if (notice) notices.push(notice);
+    });
 
     await expect(fs.lstat(path.join(directory, 'node_modules'))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(dependencies).toEqual(['exempt_real']);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain('absent');
+    expect(notices[0]).toContain('npm ci');
+    expect(notices[0]).toContain('real_directory');
+    expect(notices[0]).toContain('exempt_real');
+    expect(logs).toContain(`[task-workspace] ${notices[0]}`);
   });
 
   it('sourceRoot 缺 lockfile 时维持旧软链行为', async () => {

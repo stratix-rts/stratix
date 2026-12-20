@@ -54,6 +54,12 @@ export type NodeTaskDeliveryReviewer = (
 export type TaskWorkspaceRegistryState = 'active' | 'retained' | 'recycled' | 'reclaimed';
 export type TaskWorkspaceNodeModulesDependency = 'symlink' | 'exempt_real';
 
+export const WORKTREE_NODE_MODULES_ABSENT_NOTICE =
+  '【依赖缺席告知】package-lock.json 与共享检出不一致，本工作区未自动供给 node_modules（新建 worktree 为 absent）。'
+  + '验证前请在本工作区执行 npm ci；或将共享检出的 node_modules 安全物化到本工作区，不得写入共享检出。'
+  + '本地实装形成的 real_directory 已由本任务的 exempt_real 登记豁免：交付审计会记录该豁免，'
+  + '不会仅因 real_directory 形态拒收。';
+
 export interface TaskWorkspaceRegistryEntry {
   readonly taskId: string;
   readonly sourceRoot: string;
@@ -62,6 +68,7 @@ export interface TaskWorkspaceRegistryEntry {
   readonly baseRef: string;
   readonly baseCommit: string;
   readonly nodeModulesDependency?: TaskWorkspaceNodeModulesDependency;
+  readonly nodeModulesDependencyNotice?: string;
   readonly retainRequested: boolean;
   /**
    * 任务**显式**要求保留工作区（@since task_1797157995728_13）。
@@ -392,7 +399,10 @@ export async function prepareWorktreeIgnoredFiles(
   sourceRoot: string,
   directory: string,
   logger: (line: string) => void = () => undefined,
-  onNodeModulesDependency: (dependency: TaskWorkspaceNodeModulesDependency) => void = () => undefined,
+  onNodeModulesDependency: (
+    dependency: TaskWorkspaceNodeModulesDependency,
+    notice?: string,
+  ) => void = () => undefined,
 ): Promise<void> {
   await ensureSharedStratixLinkFamily(sourceRoot, logger);
 
@@ -400,7 +410,8 @@ export async function prepareWorktreeIgnoredFiles(
   const targetModules = path.join(directory, 'node_modules');
   if (!(await packageLockfilesMatch(sourceRoot, directory, logger))) {
     logger('[task-workspace] package-lock.json 与基线不一致，跳过 node_modules 软链并登记本地实装豁免');
-    onNodeModulesDependency('exempt_real');
+    logger(`[task-workspace] ${WORKTREE_NODE_MODULES_ABSENT_NOTICE}`);
+    onNodeModulesDependency('exempt_real', WORKTREE_NODE_MODULES_ABSENT_NOTICE);
   } else if (await pathExists(sourceModules)) {
     if (!(await pathExists(targetModules))) {
       await fs.symlink(await fs.realpath(sourceModules), targetModules, 'dir');
@@ -1106,11 +1117,15 @@ export function createNodeTaskWorkspaceLifecycle(
       }
       created = true;
       let nodeModulesDependency: TaskWorkspaceNodeModulesDependency | undefined;
+      let nodeModulesDependencyNotice: string | undefined;
       await prepareWorktreeIgnoredFiles(
         sourceRoot,
         directory,
         (line) => options.logger?.(line),
-        (dependency) => { nodeModulesDependency = dependency; },
+        (dependency, notice) => {
+          nodeModulesDependency = dependency;
+          nodeModulesDependencyNotice = notice;
+        },
       );
       const executionRoot = path.join(dataDir, 'task-workspaces', taskId, 'execution');
       const executionEnvironment = {
@@ -1126,6 +1141,7 @@ export function createNodeTaskWorkspaceLifecycle(
         retainExplicit,
         state: 'active', createdAt: new Date().toISOString(),
         ...(nodeModulesDependency ? { nodeModulesDependency } : {}),
+        ...(nodeModulesDependencyNotice ? { nodeModulesDependencyNotice } : {}),
         ...(input.workspace.delivery ? { delivery: input.workspace.delivery } : {}),
         ...(input.referenceFiles !== undefined ? { referenceFiles: [...input.referenceFiles] } : {}),
       };
@@ -1211,6 +1227,9 @@ export function createNodeTaskWorkspaceLifecycle(
       cwd: current.directory,
       branch: current.branch,
       baseCommit: current.baseCommit,
+      ...(current.nodeModulesDependencyNotice
+        ? { nodeModulesDependencyNotice: current.nodeModulesDependencyNotice }
+        : {}),
       executionEnvironment,
       reviewDelivery: (): Promise<TaskWorkspaceDeliveryReview | null> => {
         if (!current.delivery) return Promise.resolve(null);
