@@ -1,0 +1,15 @@
+# 证据：构建面漂移门禁 + 测试类型检查
+
+$ node scripts/repo-split/backend-face.mjs --check
+注：manifest 未收录的盘面文件 16 个（面树内 0 / 树外 16）⇒ 按 gen-manifest 缺省归属处理：树外按 server（不进排除面），树内按位置归面。
+构建面漂移门禁通过：排除区块 32 条与 manifest 派生值逐条一致；roots 676 条中面文件 0 条、服务端文件未被踢出。
+(exit 0)
+
+$ npm run typecheck:tests
+
+
+> @stratix/task-engine@0.1.0 build
+> tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
+
+[task-engine dist] 清单已写入 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797741547726_13/worktree/packages/task-engine/dist/build-manifest.json fingerprint=c3d7b993da39e1b0def44abc545e6b97f94d495f3012006eccdbb323f8be0624 files=29
+(exit 0)

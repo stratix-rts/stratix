@@ -1,0 +1,7 @@
+# 证据：git diff --check（空白/冲突标记检查）
+
+$ git diff --check
+(无输出，exit 0)
+
+$ git diff --cached --check
+(无输出，exit 0)

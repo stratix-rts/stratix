@@ -1,0 +1,13 @@
+
+> stratix@0.1.2 typecheck:tests
+> npm run build:task-engine && NODE_OPTIONS='--max-old-space-size=6144' tsc -p tsconfig.test.json --noEmit
+
+
+> stratix@0.1.2 build:task-engine
+> npm --prefix packages/task-engine run build
+
+
+> @stratix/task-engine@0.1.0 build
+> tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e "require('node:fs').writeFileSync('dist/esm/package.json', '{\"type\":\"module\"}\n')" && node scripts/write-dist-manifest.mjs
+
+[task-engine dist] 清单已写入 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797739741390_8/worktree/packages/task-engine/dist/build-manifest.json fingerprint=c3d7b993da39e1b0def44abc545e6b97f94d495f3012006eccdbb323f8be0624 files=29

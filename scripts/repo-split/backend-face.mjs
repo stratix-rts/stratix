@@ -29,6 +29,16 @@
  *               须等下一趟才成孤儿 ⇒ 陈旧 dist 上单命令不收敛、verify 报 world 残留 ⇒ exit 非 0。
  *   --verify  产物面复算：全 dist 面扫描 + 入口闭包复算，断言 0 命中（world=0 口径同 mission_78）
  *
+ * ★ R3（mission_1797736736583_10）：**孤儿 map（\*.map）收口**。
+ *   事故：发版重启切 sha 后，dist 里留着上一时代的孤儿源映射（\*.d.ts.map / \*.js.map，
+ *   宿主产物早已被剪掉）。旧口径下 verify 的 classify 把「不认识的路径」按面树前缀兜底判成
+ *   stratix-world ⇒「产物面仍有 world 归属文件 246 个」误红 ⇒ 重启脚本快速失败、服务起不来。
+ *   本次修两处（口径都在本脚本内，剪枝核心 face-prune.mjs 不动）：
+ *     ① classify 对 \*.map 按「去 .map 后缀的产物归属」判（x.d.ts.map → x.d.ts → x.ts），
+ *        **不再走面树兜底**（兜底只对真实产物路径生效）；
+ *     ② 剪枝把 \*.map 与**宿主产物同生命周期**处理：宿主被剪 ⇒ 同名/对应 .map 同剪；
+ *        宿主缺失（孤儿 map）⇒ 直接剪（按「对应产物缺失」判定）。
+ *
  * 用法：
  *   node scripts/repo-split/backend-face.mjs --gen
  *   node scripts/repo-split/backend-face.mjs --check
@@ -255,12 +265,24 @@ const manifest = readJson(MANIFEST_PATH);
 const ownership = new Map(manifest.files.map((f) => [f.path, f.ownership]));
 const faceSet = deriveFaceSet(manifest);
 
-/** dist 相对路径 → 归属标签（manifest 命中优先；漂移文件按面树规则兜底）。 */
+/**
+ * dist 相对路径 → 归属标签（manifest 命中优先；未收录的按面树位置兜底）。
+ *
+ * ★ \*.map 口径（R3 · mission_1797736736583_10 §2.2）：源映射是**宿主产物的附属产物**，
+ *   归属必须跟着宿主走：x.d.ts.map → x.d.ts → x.ts、x.js.map → x.js → x.ts。
+ *   why 不能走面树兜底：旧口径把 map **自身的路径**当源码路径（src/world/x.d.ts.map）
+ *   ⇒ 落进面树前缀 ⇒ 判成 stratix-world ⇒ 陈旧孤儿 map 把 verify 打成红（发版闸误杀）。
+ *   新口径：先还原宿主产物再走产物归属链；manifest 查不到 ⇒ 归属未知（unknown），
+ *   **面树兜底只对真实产物路径生效**（map 不再兜底）。
+ */
 function classify(distRel) {
-  const rel = distRel.replace(/^dist\//, '').replace(/\.d\.ts$/, '.ts').replace(/\.js$/, '.ts');
-  const src = `src/${rel}`;
+  const rel = distRel.replace(/^dist\//, '');
+  const isMap = rel.endsWith('.map');
+  const artifact = isMap ? rel.slice(0, -'.map'.length) : rel;
+  const src = `src/${artifact.replace(/\.d\.ts$/, '.ts').replace(/\.js$/, '.ts')}`;
   const hit = ownership.get(src);
   if (hit) return { src, ownership: hit, manifestHit: true };
+  if (isMap) return { src, ownership: 'unknown', manifestHit: false };
   const inFaceTree = FACE_TREES.some((prefix) => src.startsWith(prefix));
   return {
     src,
@@ -289,9 +311,28 @@ function listDistFiles(dir = DIST_DIR, acc = []) {
 /**
  * dist 全量静态 require 边 ⇒ 被运行期 require 的产物集合。
  * （实现见 face-prune.mjs —— require 扫描口径的**单一事实源**；本脚本只做「dist 目录 ⇒ 相对路径集合」的接线。）
+ *
+ * ★ R3（mission_1797736736583_10 §2.1）：返回的是**留存集合** ——
+ *   运行期必需产物 ∪「宿主模块在运行期必需」的 map 附属产物（x.js.map / x.d.ts.map）。
+ *   why：源映射与宿主产物**同生命周期** —— 宿主被剪 ⇒ 同名/对应 .map 同剪；
+ *   宿主留着 ⇒ map 留着（正常产物的 map 不被误剪）。
+ *   判据落在「宿主是否运行期必需」上 ⇒ map 与宿主共用同一句判据。
+ *   宿主缺失（孤儿 map）⇒ 不进留存集合 ⇒ 剪枝按孤儿处理（直接剪）。
  */
-function computeRuntimeRequired(distFiles) {
-  return computeRequiredSet(ROOT, distFiles);
+function computeRetainedSet(distFiles) {
+  const retained = computeRequiredSet(ROOT, distFiles);
+  const fileSet = new Set(distFiles);
+  for (const rel of [...retained]) {
+    if (!rel.endsWith('.js')) continue;
+    const stem = rel.slice(0, -'.js'.length);
+    for (const [host, map] of [
+      [`${stem}.js`, `${stem}.js.map`],
+      [`${stem}.d.ts`, `${stem}.d.ts.map`],
+    ]) {
+      if (fileSet.has(host) && fileSet.has(map)) retained.add(map);
+    }
+  }
+  return retained;
 }
 
 /** 入口闭包（server 运行期入口 → 静态 require 闭包）。 */
@@ -393,6 +434,23 @@ function runCheck() {
 }
 
 /**
+ * 剪枝候选判定（面侧产物）。
+ *   ① 归属源路径在 manifest 的面归属集合（faceSet）里 ⇒ 候选（维持原口径，不扩大剪枝面）；
+ *   ② `*.map` 且**宿主产物已不在盘上**（孤儿 map）⇒ 按「宿主路径的位置」判面侧：
+ *      孤儿的源码可能已从仓内删除 ⇒ manifest 查不到 ⇒ 用面树位置兜底
+ *      （只对 map 生效：非 map 产物的剪枝面维持原口径）。
+ */
+function isFaceCandidate(distRel) {
+  const src = classify(distRel).src;
+  if (faceSet.has(src)) return true;
+  if (!distRel.endsWith('.map')) return false;
+  const host = distRel.slice(0, -'.map'.length);
+  if (fs.existsSync(path.join(ROOT, host))) return false; // 宿主在位 ⇒ 随宿主走（不是孤儿）
+  const hostSrc = classify(host).src;
+  return FACE_TREES.some((prefix) => hostSrc.startsWith(prefix));
+}
+
+/**
  * --prune：把 dist/ 里的面文件（运行期不需要的）删掉。
  *
  * ★ R2（mission_1797726637901_8）：**迭代到不动点**。
@@ -406,7 +464,9 @@ function runPrune() {
   const result = pruneToFixpoint({
     rootDir: ROOT,
     listFiles: () => listDistFiles(),
-    isCandidate: (rel) => faceSet.has(classify(rel).src),
+    isCandidate: isFaceCandidate,
+    // ★ R3：留存判据带上 map 附属产物 ⇒ *.map 与宿主同生命周期（宿主必需 ⇒ map 留）
+    computeRequired: (_rootDir, files) => computeRetainedSet(files),
     removeFile: (rel) => fs.rmSync(path.join(ROOT, rel), { force: true }),
     maxPasses: DEFAULT_MAX_PRUNE_PASSES,
     onPass: ({ pass, removedCount }) => {
@@ -457,7 +517,7 @@ function runVerify() {
   }
 
   const closure = computeEntryClosure(SERVER_ENTRY);
-  const closureByOwnership = { server: 0, 'stratix-world': 0, contracts: 0 };
+  const closureByOwnership = { server: 0, 'stratix-world': 0, contracts: 0, unknown: 0 };
   for (const rel of closure) {
     const info = classify(rel);
     closureByOwnership[info.ownership] = (closureByOwnership[info.ownership] ?? 0) + 1;
@@ -482,7 +542,8 @@ function runVerify() {
     problems.push(`入口闭包 world≠0（${closureByOwnership['stratix-world']} 个）`);
   }
   // 面树路径命中必须全部是「运行期必需」的文件（被产物 require）
-  const required = computeRuntimeRequired(distFiles);
+  //   ★ R3：留存集合含「宿主模块必需」的 map 附属产物 ⇒ 正常产物的 map 不被判成「应当被剪掉」
+  const required = computeRetainedSet(distFiles);
   // 面树路径命中按「模块」判定：模块的 .js 被运行期 require ⇒ 该模块（.js + .d.ts）整体豁免
   const faceModules = new Map();
   for (const rel of faceHits) {
@@ -496,6 +557,9 @@ function runVerify() {
       problems.push(`面树路径产物 ${files.join(', ')} 运行期无引用 ⇒ 应当被剪掉`);
       continue;
     }
+    // ★ R3：map 附属产物单独成组（moduleStem 不吃 .map）⇒ 它没有自己的 .d.ts，
+    //   类型面完整性由**宿主模块**那一组负责 ⇒ 这里跳过。
+    if (stem.endsWith('.map')) continue;
     // 运行期必需的面产物，其同名 .d.ts 也必须在位（类型面完整，不留悬空引用）
     const dts = `${stem}.d.ts`;
     if (!distFiles.includes(dts)) {
