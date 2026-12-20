@@ -195,23 +195,54 @@ getResolvedModules 源码取证):
 
 1. 复现实验对照齐全:E3(暖缓存 shard 复跑——假绿未复现、编译错暴露,机制源码取证)/ E4(冷缓存对照暴露)/
    E7(修后门禁脚本:干净树绿 + 破坏重注入红)——见 §2。
-2. 涉及面全绿:
-   - `npx jest src/stratix-gateway/mcp/__tests__/breaker-assign-precheck.test.ts --silent` ⇒ (E5 后复跑结果填这里)
-   - `npx jest tests/jest-full-logged.test.ts --silent` ⇒ 23/23 passed(脚本自带回归,冷缓存改动不破坏既有契约:
-     退出码透传/日志落盘/摘要/ignorePatterns/堆上限用例全过)
-   - `npm run typecheck` ⇒ (结果填这里)
+2. 涉及面全绿（R2 task_1797804664236_3 于 2026-12-21 06:1x 复跑填定,node v23.11.1 钉定）：
+   - `npx jest src/stratix-gateway/mcp/__tests__/breaker-assign-precheck.test.ts --silent` ⇒
+     **1 passed / 9 passed / Time 7.399 s / exit 0**（E5 还原后复跑,R2 再证一遍）
+   - `npx jest tests/jest-full-logged.test.ts --silent` ⇒ **23/23 passed / Time 4.41 s / exit 0**
+     (脚本自带回归,冷缓存改动不破坏既有契约:退出码透传/日志落盘/摘要/ignorePatterns/堆上限用例全过)
+   - `npm run typecheck` ⇒ **exit 0,0 错**(R2 实跑)。
+     ⚠ 环境注:本工作区跑 typecheck 前必须 `STRATIX_WORLD_PATH=/home/hotjp/Work/stratix-world`
+     ——pretypecheck 钩子 sync-dev-fallback 的候选路径(<本仓>/stratix-world、<本仓父目录>/stratix-world)
+     在任务工作区里都不存在,不设该环境变量会 exit 1(环境问题,非代码错;钩子找不到仓即拒跑)。
+     钩子跑完 `git status` 干净,manifest 无残留,不进交付。
 3. `git diff --stat origin/master..HEAD` ⇒ 只落上表允许路径(scripts/ 门禁入口脚本、docs/ 验收门禁指南、
    reports/design/、reports/weak-model/)。
 
 ### E8 耗时实测汇总
 
-| 跑法 | 命令 | Test Suites | 墙钟(脚本 durationMs) | jest 自报 Time | 退出码 |
-|---|---|---|---|---|---|
-| 冷缓存(修后默认) | `node scripts/jest-full-logged.mjs` | (填) | (填) | (填) | (填) |
-| 暖缓存(`--no-clear-cache`) | `node scripts/jest-full-logged.mjs --no-clear-cache` | (填) | (填) | (填) | (填) |
+**全量跑数字按本单时间纪律(SPEC「不跑全量 jest 取证,父会话复核时才跑全量」)留给父会话复核时填;
+下表是 R2 用代表性子集(`src/stratix-gateway/mcp`,101 套件,与 §2 E1 片 A 同域,差 1 套件是
+默认 ignorePatterns 排掉的 character-edit)实测的冷/暖对照**,量级供外推参考:
 
-冷缓存门禁的代价 = 两行墙钟差(填);对照仓内既有口径:`reports/ops/test-infra-20261219.md` §3.2 记
-全量门禁 973 套件约 270 s(暖)。
+| 跑法 | 命令(子集) | Test Suites | 墙钟(脚本 durationMs) | jest 自报 Time | 退出码 |
+|---|---|---|---|---|---|
+| 冷缓存(修后默认) | `node scripts/jest-full-logged.mjs -- src/stratix-gateway/mcp --silent` | 101 passed / 1630 tests | 36.0 s | 35.655 s | 0 |
+| 暖缓存(`--no-clear-cache`) | 同上 + `--no-clear-cache` | 101 passed / 1630 tests | 38.6 s | 38.268 s | 0 |
+
+- 冷/暖差在噪声内(36.0 vs 38.6 s,冷反而略快):该子集墙钟由**测试执行**主导,全仓重编只占小头。
+  暖跑确用共享缓存(TMPDIR/jest_rs 21GB 实存),但跨检出的 mtime 键意味着主检出攒的变换缓存
+  对本工作区文件本就不易命中——冷缓存门禁的**正确性收益**(编译错必暴露)不依赖耗时差。
+- 冷目录跑完即删已复核:跑后 tmp 下**无 `jest-gate-cold-*` 残留**。
+- 全量口径对照(仓内既有):`reports/ops/test-infra-20261219.md` §3.2 记全量门禁 973 套件约 270 s(暖);
+  冷缓存全量的两行墙钟差由父会话复核时用 `node scripts/jest-full-logged.mjs`(冷) vs
+  `--no-clear-cache`(暖)各跑一次填定。
+
+## 6. R2 定稿记录(task_1797804664236_3 · mission m12-R2 · 2026-12-21)
+
+- **起点**:上轮 task_1797799314065_22 被 60 分钟墙钟打断(failureCode=timeout,非验收不达标),
+  WIP commit `580f9a15`(报告 +223 行 / 脚本 +57 行)。R2 `git cherry-pick 580f9a15` ⇒ 本分支 `3ee7381b`,
+  **未重做实验**,按本报告已论证结论(方案一:全量门禁默认冷缓存)收尾。
+- **R2 补完的缺口**:
+  1. `docs/RELEASE-ACCEPTANCE.md` 新增 **§6「jest 全量门禁与缓存纪律」**(上轮实现清单里列了但没落盘):
+     纪律一句话、三个缓存键洞、修法与 `--clearCache` 不用字面量的理由、使用口径(验收只认冷缓存全量跑、
+     `--no-clear-cache` 是调试逃生口、裸 `npx jest` 不得当验收跑、增量快门不背此纪律)。
+  2. §4 自验占位全部填定(E5 复跑 / 脚本回归 23/23 / typecheck 0 错 + STRATIX_WORLD_PATH 环境注)。
+  3. E8 耗时表:子集冷/暖实测定量 + 全量数字按时间纪律留给父会话复核填(见上)。
+  4. `reports/weak-model/task_1797804664236_3.md` 弱模型指标记录。
+- **R2 复核结论**:上轮实验证据完整(E0–E8 齐全),无需补做对照组;修法语义未变;
+  本轮新跑的三个验证(§4 第 2 条 + E8)全绿/exit 0。
+- **定稿**:本报告与脚本改动、docs §6、weak-model 记录一起落 R2 单 commit(禁 amend,上轮 WIP
+  cherry-pick commit 保留为独立 commit)。
 
 ## 5. 剩余风险与后续建议(不在本单写域内,只记录)
 
