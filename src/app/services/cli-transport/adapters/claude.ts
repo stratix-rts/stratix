@@ -26,11 +26,18 @@
  * @since v3.8（task_023）
  */
 
+import path from 'path';
+
 import {
   readLatestClaudeApiError,
   resolveClaudeConfigDir,
   type ClaudeApiErrorRecord,
 } from '../claude-transcript';
+import {
+  CLAUDE_MCP_CONFIG_FILE,
+  type ClaudeMcpClientConfig,
+} from '../claude-mcp-client';
+import { ensureClaudeMcpConfig } from '../claude-mcp-client-node';
 import {
   classifyRateLimitKind,
   hasQuotaStructuredEvidence,
@@ -485,6 +492,18 @@ export interface ClaudeAdapterOptions {
    * （子进程环境 `CLAUDE_CONFIG_DIR` > 主进程环境 > `~/.claude`）。
    */
   readonly claudeConfigDir?: string;
+  /**
+   * worker 面 MCP client 配置（@since task_1797781999698_38；mission_1797776848820_17 ③）——
+   *   配了 ⇒ argv 追加 `--mcp-config <覆盖层文件>`：CC 的 worker 才有 worker 工具入口
+   *   （认领 `stratix_task_claim` 等；工具可见面由服务端 `WORKER_MCP_TOOL_NAMES` 裁决，
+   *   本层不设白名单）。**缺省 = 不配 ⇒ argv 与今天逐字相同**。
+   */
+  readonly claudeMcpClient?: ClaudeMcpClientConfig;
+  /**
+   * 覆盖层目录（那份 JSON 落在这里）。缺省 = 不落盘 ⇒ 装配前必配（配了 client 却没给目录 ⇒
+   *   不推 `--mcp-config`，如实不加旗标，不假装接上了）。
+   */
+  readonly claudeMcpConfigDir?: string;
 }
 
 /** 解析一行 stream-json。 */
@@ -665,6 +684,11 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): CliAdap
       //   位置：会话旗标之后、流尾 —— schema 旗标不与 session 语义抢位置，紧挨调用方意图最直观。
       const schema = spawnOptions.responseSchema;
       if (schema) args.push('--json-schema', JSON.stringify(schema));
+      // worker 面 MCP client（@since task_1797781999698_38）：CC 认得的形态是 `--mcp-config <JSON 文件>`；
+      //   覆盖层文件由 prepare 落盘（这里只拼路径）。**没配 ⇒ 一个旗标都不加**（argv 与今天逐字相同）。
+      if (options.claudeMcpClient && options.claudeMcpConfigDir) {
+        args.push('--mcp-config', path.join(options.claudeMcpConfigDir, CLAUDE_MCP_CONFIG_FILE));
+      }
       return args;
     },
     /**
@@ -680,6 +704,12 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): CliAdap
     isRetryNotice: isClaudeRetryNotice,
     diagnoseRetry: (line, context) => diagnoseClaudeRetry(line, context, options.claudeConfigDir),
     async prepare(spawnOptions: SpawnOptions): Promise<SpawnOptions> {
+      // 覆盖层落盘放在 prepare（adapter 契约：拼参是纯函数，IO 只走 prepare 钩子）；
+      //   写失败 ⇒ 抛 ⇒ runtime 报 error{code:'spawn_failed'}（绝不吞错、绝不假成功）。
+      const mcpClient = options.claudeMcpClient;
+      if (mcpClient && options.claudeMcpConfigDir) {
+        await ensureClaudeMcpConfig({ configDir: options.claudeMcpConfigDir, config: mcpClient });
+      }
       return { ...spawnOptions, env: { ...extraEnv, ...(spawnOptions.env ?? {}) } };
     },
   };

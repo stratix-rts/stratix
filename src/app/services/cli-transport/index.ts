@@ -74,6 +74,14 @@ export {
   type DshGlobalNodeRuntimeInput,
 } from './dsh-node-runtime';
 export {
+  parseClaudeMcpClient,
+  renderClaudeMcpConfig,
+  CLAUDE_MCP_CLIENT_ENV_VAR,
+  CLAUDE_MCP_CONFIG_FILE,
+  type ClaudeMcpClientConfig,
+  type ClaudeMcpClientParseResult,
+} from './claude-mcp-client';
+export {
   createKimiAdapter,
   parseKimiOutput,
   parseKimiStderrLine,

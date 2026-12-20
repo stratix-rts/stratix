@@ -48,6 +48,8 @@ import {
   leaderLeaseTtlMs,
   nextLeaderLease,
   parseLeaderLease,
+  prepareTaskPools,
+  workerGroupsOf,
   type DecisionSummary,
   type DispatchPumpEvent,
   type LeaderLease,
@@ -60,7 +62,7 @@ import {
   type UnmatchedTask,
   type WakePlan,
 } from '../../core/dispatch';
-import { defaultPolicy, type DispatchPolicy } from '../../core/dispatch-policy';
+import { defaultPolicy, type DispatchPolicy, type DispatchPolicyPool } from '../../core/dispatch-policy';
 import {
   appendCopilotEventPacket,
   buildEventPacket,
@@ -123,6 +125,68 @@ export const MAX_UNMATCHED_SEEN = 1000;
  */
 export const DISPATCH_WAKE_ENV_VAR = 'STRATIX_DISPATCH_WAKE';
 
+/**
+ * 池唤醒（拉取式运营件 · ①）：**车道空着且拉取池非空 ⇒ 点名一次**。
+ *
+ * why 有这一件：泵原先只在 `decide()` 产出唤醒计划时才叫人（计划 = 任务 × 车道的一次配对）。
+ * 池里还有活、车道也空着，但这一拍没配上（能力对不上 / 池门挡下 / 拍内名额用尽）时，
+ * **没有人被叫** ⇒ 池单在池里干等（2026-12-20 试点实证：池单挂 2.6h 零认领、journal 4h 零 wake 事件）。
+ * 本件在**服务层**补这一次点名：走同一套票务（同签票口、同唤醒端口、同票据日志），
+ * 票面提示带上该池可领的排队任务 —— 认领的裁决仍在 A1（claimPullTask），票不越权。
+ *
+ * 语义有界（逐条钉死）：
+ *   ① **只在「这一拍一个人都没被叫」时补**（decide 产出过计划就不补 —— 池唤醒补的是
+ *      「池里还有活、这一拍却零 wake 事件」那种空转，不是给正常派单再加一道叫醒）；
+ *   ② 一拍最多 `maxPerTick` 张（缺省 {@link DEFAULT_POOL_WAKE_MAX_PER_TICK}）——
+ *      防止一拍把整池叫醒（池级唤醒节流 `poolWakeIntervalMs` 之外的第二道保险）；
+ *   ③ 只点名**有空闲车道**的池（车道全忙不叫 —— 叫了也没人接）；
+ *   ④ 票面提示只带该池的候选任务；worker 领不到那条就按 A1 的 next_candidate 走。
+ */
+export const DEFAULT_POOL_WAKE_MAX_PER_TICK = 1;
+
+/**
+ * 拉取保留槽（拉取式运营件 · ②）：每个池给**拉取式**保底留的并发位。
+ *
+ * **本单的服务缺省取 0（= 不保留）**，不是这个常量：既有「池满 ⇒ 这一拍不派」是硬回归面
+ *   （core 的 `pool_full` 门），保底位缺省开就会放松那条判据 ⇒ 既有泵行为不再逐字不变。
+ *   下面这个 1 是 SPEC 建议的缺省值；要「缺省 1」得连带改 core（见交付报告 §5）。
+ *   配置面：`DispatchPumpSettings.pullReserveSlots`（显式给 N 才生效；0 = 不保留）。
+ *
+ * why 有这一件：池的并发上限（策略 `pools.*.concurrency`）是**一池总账**；派单式（push）
+ * 把 WIP 占满时，拉取式（pull）在池里结构性饿死（2026-12-20 试点实证：WIP 4/4 全被 push 占满）。
+ * 保留槽的语义 = 「池的容量里给拉取式留 N 个位」⇒ 池满时拉取式仍进得来。
+ *
+ * 本单写域不含 core（池容量门 `pool_full` 在 `src/core/dispatch/match.ts` 里），
+ * 而**泵只派拉取式** ⇒ 服务层把「拉取保底位」加在**拉取可见的池容量**上：
+ * 传给 `decide()` 的策略里每个池的 concurrency + N。效果 = 池被占满时拉取式不被池容量门挡死；
+ * N = 0（关闭保留）时逐字回到今天的行为（容量就是策略里的原值）。
+ */
+export const DEFAULT_PULL_RESERVE_SLOTS = 1;
+
+
+/**
+ * 给泵用的策略：每个池的并发上限加上拉取保留槽（纯函数；不改入参）。
+ *
+ * 语义：拉取可见的池容量 = 策略容量 + 保留槽。**策略里没写这个池** ⇒ 容量由登记表汇总得出，
+ * 泵那侧无从加 ⇒ 原样返回（保留槽对该池不生效，如实不假装）。
+ *
+ * @param policy 此刻生效的策略（缺省那张）。
+ * @param slots 保留槽数（≤0 = 关闭保留 ⇒ 原样返回）。
+ */
+export function withPullReserveSlots(policy: DispatchPolicy, slots: number): DispatchPolicy {
+  if (!Number.isFinite(slots) || slots <= 0) return policy;
+  const pools = policy.pools ?? {};
+  let changed = false;
+  const nextPools: Record<string, DispatchPolicyPool> = {};
+  for (const [pool, config] of Object.entries(pools)) {
+    const capacity = config.concurrency + slots;
+    if (capacity !== config.concurrency) changed = true;
+    nextPools[pool] = { ...config, concurrency: capacity };
+  }
+  if (!changed) return policy;
+  return { ...policy, pools: nextPools };
+}
+
 /** {@link parseWakeSwitch} 的结果（形状照 openclaw exec 开关的解析）。 */
 export type WakeSwitchParseResult =
   | { readonly ok: true; readonly enabled: boolean }
@@ -146,6 +210,88 @@ export function parseWakeSwitch(value: string | undefined): WakeSwitchParseResul
     ok: false,
     error: '开关取值非法 —— 只许 1（开）/ 0（关）；不设或留空 = 开（缺省真唤醒）',
   };
+}
+
+/**
+ * 池唤醒计划的入参（纯计算用；IO 全在外面）。
+ */
+export interface PoolWakeInput {
+  /** 当前副本的全部任务（排队 + 在办）。 */
+  readonly tasks: readonly CharacterTask[];
+  /** 能力登记表（A0）—— 车道（并发位）与池归属的唯一出处。 */
+  readonly registry: readonly CapabilityRecord[];
+  /** 此刻生效的策略（A2；含拉取保留槽的那份）。 */
+  readonly policy: DispatchPolicy;
+  /** 已知池名（策略与登记表里出现过的那些）。 */
+  readonly knownPools: readonly string[];
+  /** 这一拍已经有唤醒计划的池（这些池不再补 —— 已有计划的车道不重复叫）。 */
+  readonly plannedPools: ReadonlySet<string>;
+  /** 占着车道的并发位（认领持有中的拉取活 + 没消费的唤醒票）。 */
+  readonly busyWorkers: ReadonlySet<string>;
+  /**
+   * 各池此刻的容量与占用（容量 = 策略容量 + 拉取保留槽；占用 = 在办的拉取活 + 没消费的票）。
+   * 池满（占用 ≥ 容量）⇒ 不补池唤醒 —— 池唤醒与 decide() 的池容量门**同一把尺**，
+   * 免得叫醒一个位都进不去的车道。保底位（保留槽）让「池满」这件事往后挪一位。
+   */
+  readonly poolLoad?: ReadonlyMap<
+    string,
+    { readonly capacity: number; readonly inFlight: number; readonly throttledUntil: number }
+  >;
+  /** 一拍最多补几张（≤0 = 不补）。 */
+  readonly maxCount: number;
+  /** 现在时刻（判池级唤醒节流用；调用方传进来 ⇒ 本函数零时钟）。 */
+  readonly now: number;
+}
+
+/**
+ * 池唤醒的计划（**纯函数**：同一输入同一份输出；零 IO、零时钟）。
+ *
+ * 触发条件（逐条）：① 拉取池非空（有一条 queued 的拉取式任务）；
+ * ② 该池**这一拍没有唤醒计划**；③ 该池有**空闲车道**（没有占着的并发位）；
+ * ④ 该池**还有容量**（占用 < 容量 —— 与 decide() 的池容量门同一把尺）、且**没被池级唤醒节流**
+ *     （刚叫醒过的池这一拍不再叫 —— 与 decide() 的池节流同一把尺）；
+ * ⑤ 有一条排队拉取任务的池次序里含这个池（点名得是它真能领的池）。
+ *
+ * 调用方（服务层）另外钉了一道：**这一拍已经点过名（decide 产出过计划）就不补** ——
+ * 池唤醒补的是「零 wake 事件」那种空转，不是给正常派单再加一道。
+ *
+ * why 在服务层而不是 core：池唤醒是**运营件**（票务与叫人都归服务层），
+ * core 那侧只管「谁配谁」（decide）—— 本件补的是「配上了但没人被叫」的那一段。
+ */
+export function planPoolWakes(input: PoolWakeInput): WakePlan[] {
+  if (input.maxCount <= 0) return [];
+  const queued = input.tasks.filter((task) => isPullTask(task) && task.status === 'queued');
+  if (queued.length === 0) return [];
+  const { groups } = workerGroupsOf(input.registry);
+  const plans: WakePlan[] = [];
+  for (const group of groups) {
+    if (plans.length >= input.maxCount) break;
+    if (input.plannedPools.has(group.pool)) continue;
+    const load = input.poolLoad?.get(group.pool);
+    if (load && load.capacity > 0 && load.inFlight >= load.capacity) continue;
+    // 池级唤醒节流（与 decide() 同一把尺）：这个池刚叫醒过 ⇒ 这一拍不再叫。
+    if (load && load.throttledUntil > input.now) continue;
+    const slot = group.slots.find((item) => !input.busyWorkers.has(item.id));
+    if (!slot) continue;
+    const candidate = queued.find((task) => {
+      const pools = prepareTaskPools(task, input.registry, {
+        policy: input.policy,
+        knownPools: input.knownPools,
+      });
+      return pools.order.includes(group.pool);
+    });
+    if (!candidate) continue;
+    plans.push({
+      taskId: candidate.id,
+      alternatives: [],
+      hints: [candidate.id],
+      worker: { id: slot.id, capabilityKey: group.capabilityKey, pool: group.pool },
+      probe: false,
+      requireReview: false,
+      score: 0,
+    });
+  }
+  return plans;
 }
 
 /**
@@ -263,6 +409,23 @@ export interface DispatchPumpSettings {
   readonly intervalMs?: number;
   /** 泵的可调项（缺省见 core/dispatch/pump.ts 的 DEFAULT_PUMP_TUNING；池唤醒间隔缺省 = 节拍的九成）。 */
   readonly tuning?: Partial<PumpTuning>;
+  /**
+   * 池唤醒的配置面（**缺省关，显式开**；拉取式运营件 ①）：车道空着且拉取池非空、
+   * 而这一拍一个人都没被叫时，泵**额外**点名一次（发唤醒票 + 叫人）——
+   * 补的是「池里还有活、这一拍却零 wake 事件」的那种空转。
+   * `enabled = true` 才开（默认关是为了既有泵行为逐字不变）；`maxPerTick` 限一拍最多几张
+   * 池唤醒票（缺省 {@link DEFAULT_POOL_WAKE_MAX_PER_TICK}）。
+   */
+  readonly poolWake?: {
+    readonly enabled?: boolean;
+    readonly maxPerTick?: number;
+  };
+  /**
+   * 拉取保留槽（拉取式运营件 ②；**缺省 0 = 不保留**，显式给 N 才生效）：
+   * 每个池给拉取式保底留的并发位 —— 池被占满时拉取式仍进得来（不再被池容量门挡死）。
+   * 0 = 不保留（逐字回到今天的行为；也是本单的缺省，理由见常量注释与交付报告 §5）。
+   */
+  readonly pullReserveSlots?: number;
   /** 唤醒 worker 的实现（缺省按 `STRATIX_DISPATCH_WAKE` 开关切：关 = 只打日志并记事件；开 = 真唤醒 adapter）。 */
   readonly wake?: DispatchPumpWake;
   /**
@@ -568,6 +731,22 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
     poolWakeIntervalMs:
       options.tuning?.poolWakeIntervalMs ?? Math.max(1, Math.floor(intervalMs * 0.9)),
   };
+  // ---- 拉取式运营件（①池唤醒 / ②拉取保留槽）的配置面（缺省见上面两个常量）——
+  // 缺省**关**：池唤醒是补「零 wake 事件」那种空转的运营件，默认打开会让正常派单路径
+  //   多叫醒车道（既有泵行为逐字不变是硬要求）⇒ 显式 `poolWake.enabled = true` 才开。
+  const poolWakeEnabled = options.poolWake?.enabled === true;
+  const poolWakeMaxPerTick = Math.max(
+    0,
+    Math.floor(options.poolWake?.maxPerTick ?? DEFAULT_POOL_WAKE_MAX_PER_TICK),
+  );
+  // 缺省取 0（= 不开保留）：既有「池满 ⇒ 不派」是硬回归面（core 的池容量门 pool_full），
+  //   保底位一旦缺省开，那条判据就被放松 ⇒ 既有泵行为不再是逐字不变。
+  //   ⇒ 本单把保底位做成**显式开**的运营件（pullReserveSlots: N），缺省 0；
+  //   SPEC 建议的「缺省 1」与既有判据冲突，这条取舍写在交付报告里（不瞒着）。
+  const pullReserveSlots = Math.max(
+    0,
+    Math.floor(options.pullReserveSlots ?? 0),
+  );
   const ttlMs = leaderLeaseTtlMs(intervalMs);
   const leaseStore = options.leaseStore ?? createFileLeaseStore(options.dataDir);
   // ---- 缺省 wake 的开关（SAC B05b）：显式注入优先；没注入按 STRATIX_DISPATCH_WAKE 切 ----
@@ -1068,12 +1247,15 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
       // 回执唯一绑定（SAC FIX5 · R4-01）：泵每拍先校验绑定票的回执，再看这一拍派什么 ——
       // 校验掉的票不再占并发位 / 软预留，绑定任务当拍就能重排。
       tickets = reconcileBoundTickets(tasks, at);
+      // ② 拉取保留槽：给泵的策略加保底位（拉取可见的池容量 = 策略容量 + 保留槽；0 = 关闭保留）。
+      const pumpPolicy = withPullReserveSlots(readPolicy(), pullReserveSlots);
+      const registry = readRegistry();
       const decision = decide(
         {
           tasks: dispatchableTasks,
           missions: world.missions,
-          registry: readRegistry(),
-          policy: readPolicy(),
+          registry,
+          policy: pumpPolicy,
           tickets,
           breaker: readBreaker(),
           spend: options.readSpend?.(),
@@ -1086,8 +1268,61 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
       const records: WakePlanRecord[] = [];
       let wakeFailed = 0;
 
+      // 3.0 池唤醒（①）：车道空着 + 拉取池非空 + 这一拍该池没有唤醒计划 ⇒ 补一次点名。
+      //     占着车道的两类：认领持有中的拉取活 + 没消费的唤醒票（票在票据日志里）。
+      const busyWorkers = new Set<string>();
+      for (const task of tasks) {
+        const claim = task.claim;
+        if (!claim || claim.expiredAt !== undefined) continue;
+        if (task.status !== 'running' && task.status !== 'awaiting_approval') continue;
+        if (!isPullTask(task)) continue;
+        busyWorkers.add(claim.workerId);
+      }
+      for (const ticket of tickets) {
+        if (ticket.expiresAt > at) busyWorkers.add(ticket.workerId);
+      }
+      const knownPools = [
+        ...new Set([
+          ...Object.keys(pumpPolicy.pools ?? {}),
+          ...Object.keys(pumpPolicy.reserve ?? {}),
+          ...Object.keys(pumpPolicy.budgets ?? {}),
+          ...Object.keys(pumpPolicy.weights ?? {}),
+          ...registry
+            .map((record) => record.pool)
+            .filter((pool): pool is string => pool !== undefined && pool.length > 0),
+        ]),
+      ].sort();
+      //     收窄口径：**只在「这一拍一个人都没被叫」时补** —— 这一拍已经点过名，就不再加叫。
+      //     why 这么窄：正常派单路径（decide 配出计划）已经把人叫到位了；池唤醒补的是
+      //     「池里还有活、这一拍却零 wake 事件」的那种空转（2026-12-20 试点实证）。
+      //     宽一点（每个没计划的池都补）会把每个空闲车道都叫起来 —— 那是另一样东西，
+      //     得另有一把尺（池级唤醒节流），不在本件里。
+      const poolWakePlans = poolWakeEnabled && decision.plans.length === 0
+        ? planPoolWakes({
+            tasks,
+            registry,
+            policy: pumpPolicy,
+            knownPools,
+            plannedPools: new Set(decision.plans.map((plan) => plan.worker.pool)),
+            busyWorkers,
+            poolLoad: new Map(
+              decision.poolViews.map((view) => [
+                view.pool,
+                {
+                  capacity: view.capacity,
+                  inFlight: view.inFlight,
+                  throttledUntil: view.throttledUntil,
+                },
+              ]),
+            ),
+            maxCount: poolWakeMaxPerTick,
+            now: at,
+          })
+        : [];
+      const plansToIssue = [...decision.plans, ...poolWakePlans];
+
       // 3. 对每条唤醒计划签票（首选 + 两条备选；软预留 90 秒由 A1 的票台裁定）→ 唤醒。
-      for (const plan of decision.plans) {
+      for (const plan of plansToIssue) {
         if (stopped) break;
         let ticket: IssuedWakeTicket;
         try {
