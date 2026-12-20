@@ -2,7 +2,7 @@
  * 文件职责：`stratix_task_assign`（派单）/ `stratix_task_status`（查单）/ `stratix_task_cancel`（取消）
  *   —— 角色任务域的写面。
  * 输入：assign = character / prompt / title / referenceFiles / mission_id / timeout_ms /
- *      idle_timeout_ms / max_output_events / baselinePreflight / origin；status = task_id / include_output；
+ *      idle_timeout_ms / max_output_events / baselinePreflight / baseline_command_timeout_ms / origin；status = task_id / include_output；
  *      cancel = task_id / reason / driver；
  *      approve / reject = task_id / driver（计划批准与驳回 —— mission_1796679285548_11）。
  * 输出：受理回执（标识 + 状态 + 查法 poll）或任务状态与结果摘要 / 全文。
@@ -670,7 +670,10 @@ interface BaselineProcessError extends Error {
   readonly signal?: string | null;
 }
 
-const BASELINE_COMMAND_TIMEOUT_MS = 60_000;
+const MIN_BASELINE_COMMAND_TIMEOUT_MS = 1_000;
+const MAX_BASELINE_COMMAND_TIMEOUT_MS = 600_000;
+// 全树 npx tsc -p tsconfig.build-backend.json --noEmit 实测约 60–90 秒，缺省 300 秒留出环境波动余量。
+const DEFAULT_BASELINE_COMMAND_TIMEOUT_MS = 300_000;
 const BASELINE_COMMAND_MAX_BUFFER = 16 * 1024 * 1024;
 /**
  * baselinePreflight 三档取值（mission_1797349682683_64 · baseline-preflight-default-fast）：
@@ -1364,12 +1367,13 @@ function runBaselineVerificationCommand(
   command: string,
   cwd: string,
   temporaryDirectory: string,
+  timeoutMs: number,
 ): Promise<Omit<BaselineVerificationResult, 'commandIndex'>> {
   return new Promise((resolve) => {
     exec(command, {
       cwd,
       env: { ...process.env, TMPDIR: temporaryDirectory },
-      timeout: BASELINE_COMMAND_TIMEOUT_MS,
+      timeout: timeoutMs,
       maxBuffer: BASELINE_COMMAND_MAX_BUFFER,
       windowsHide: true,
       encoding: 'utf8',
@@ -1386,6 +1390,7 @@ function runBaselineVerificationCommand(
 async function runBaselinePreflight(
   commands: readonly string[],
   baseRef: string,
+  timeoutMs: number,
 ): Promise<void> {
   const baselineRoot = process.cwd();
   const temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'stratix-baseline-preflight-'));
@@ -1399,20 +1404,20 @@ async function runBaselinePreflight(
     await fs.mkdir(commandTmp, { recursive: true });
     const results: BaselineVerificationResult[] = [];
     for (let index = 0; index < commands.length; index += 1) {
-      const result = await runBaselineVerificationCommand(commands[index], worktreeDirectory, commandTmp);
+      const result = await runBaselineVerificationCommand(commands[index], worktreeDirectory, commandTmp, timeoutMs);
       results.push({ commandIndex: index + 1, ...result });
     }
     const failures = results.filter((result) => result.exitCode !== 0 || result.timedOut);
     if (failures.length > 0) {
       const summary = results.map((result) =>
-        `第 ${result.commandIndex} 条=${result.timedOut ? '超时' : result.exitCode}`
+        `第 ${result.commandIndex} 条=${result.timedOut ? '命令超时' : `退出码 ${result.exitCode}`}`
       ).join('，');
       throw new McpToolError(
         'invalid_arguments',
         `baselinePreflight 基线实跑未通过（${summary}）—— 本次不派单`,
         {
           retryable: false,
-          hint: '先在基线工作区修复验收命令或其依赖，再重新派单；每条命令独立限时 60 秒并串行执行',
+          hint: `先在基线工作区修复验收命令或其依赖，再重新派单；每条命令独立限时 ${timeoutMs} 毫秒并串行执行，超时可调大 baseline_command_timeout_ms`,
           details: { reason: 'baseline_verification_failed', results },
         },
       );
@@ -1442,13 +1447,14 @@ async function runBaselinePreflight(
  * fast 档只把「快速档前缀表」判中的命令送进基线 worktree 实跑，其余命令跳过（不实跑、
  * 不算失败、不进回执 details.results）；all / off 与旧 boolean 语义逐字一致。
  * 被跳过的命令在派单完成后照旧由 G2 交付门禁在任务 worktree 内真实执行 —— 预检跳过
- * ≠ 验收放水。60 秒限时与拒派回执形状（invalid_arguments +
- * details.reason=baseline_verification_failed）不变。
+ * ≠ 验收放水。限时由 baseline_command_timeout_ms 控制；拒派回执保持 invalid_arguments +
+ * details.reason=baseline_verification_failed，每条 results 以 timedOut 区分超时与真失败。
  */
 async function preflightVerificationCommands(
   commands: readonly string[],
   baselinePreflight: BaselinePreflightMode,
   baseRef: string,
+  timeoutMs: number,
 ): Promise<void> {
   const baselineRoot = process.cwd();
   for (let commandIndex = 0; commandIndex < commands.length; commandIndex += 1) {
@@ -1485,7 +1491,7 @@ async function preflightVerificationCommands(
   if (baselinePreflight === 'off') return;
   const preflightCommands =
     baselinePreflight === 'all' ? commands : commands.filter(isFastBaselineCommand);
-  if (preflightCommands.length > 0) await runBaselinePreflight(preflightCommands, baseRef);
+  if (preflightCommands.length > 0) await runBaselinePreflight(preflightCommands, baseRef, timeoutMs);
 }
 
 /**
@@ -1760,7 +1766,7 @@ export const taskAssignTool: ToolSpec = {
     '派单前合同一致性预检：验收命令里 jest（含 npx jest）的**位置参数**（不以 - 开头的参数）= 被验证命令显式引用的仓内路径；**重定向目标与 shell 操作符除外**（`2>/dev/null` 里的目标、`!` 等不是被验证的文件 —— task_1797569090089_52，同日实测的冤杀）；`typecheck` / `npm run` 这类不带路径的命令不算引用。引用路径做 posix 归一（去 ./ 前缀、折叠重复斜杠、去尾斜杠），允许是文件或目录；每条引用路径必须落在至少一个 allowedPaths 条目之内（路径段前缀包含或精确相等 —— 与写范围门禁同一把尺）。越界 ⇒ invalid_arguments 零副作用拒派（不建单、不建工作区、不占角色、不起 CLI），message 与 details 逐条点名越界路径与命不中的 allowedPaths（实证 task_1797527722434_1：验收命令要跑 src/stratix-gateway/api/routes/__tests__/team-previews.test.ts，合同 allowedPaths 不含 src/stratix-gateway/** ⇒ worker 无权改那份测试文件 ⇒ 任务注定 failed、白烧 10 分钟，还连坐取消编组 mission_1797527718292_1）。allowContractMismatch 缺省 false；显式 true 时放行但**必须留痕**（console.warn + 审计台账追加一行 + 回执 contract_mismatch_exemption 键），只豁免本预检 —— G2 交付审计的事后裁决语义一字不动。',
     '派单前验收命令环境预检：逐条检查首词可执行文件是否在 PATH；复合命令按 &&、;、|| 在单双引号与转义之外切段，逐段执行同一检查。Python -m 形态另有单段最长 10 秒、总计最长 30 秒的模块可导入性探测。确认缺失即 invalid_arguments 零副作用拒收，复合命令点名段序号且 details 带 segmentIndex；超时或探测失败仅记 skipped 日志，不误拒。**首词的 `!`（shell 逻辑非）与重定向目标不是可执行文件名** —— 剥掉后再查 PATH（task_1797569090089_52：`! npm test` 曾被当成「可执行文件「!」不可用」而拒单）。',
     '派单前写范围 × .gitignore 冲突检查：allowedPaths 命中仓库 git 忽略规则（目录级忽略压制内部文件那一类）时**不拒单** —— 派单方可能就是要写白名单文件，但风险必须看得见：console.warn 留痕 + 回执带 gitignore_conflict 键（status=warned / findings / warning 原文）；零命中时连键都不带（回执形状与旧版逐字不变）。事故 task_1797561107765_5：交付落点落在整目录忽略内，worker 写完无法提交 ⇒ 任务 idle 判死、连坐编组取消。判据只读**仓库真实规则**（git check-ignore），不复制 gitignore 语义；判不了（不在 git 仓 / git 不可用）⇒ 静默放行。',
-    'baselinePreflight 是基线预检档位（fast / all / off，缺省 fast）：fast 只在 base_ref 对应的临时基线 worktree 串行实跑快速档命令（npm run typecheck / tsc / npx tsc / npx eslint / eslint 整词前缀，确定性前缀表判定），jest / npm test / build 这类长套件跳过不实跑；all 全部实跑（旧 true 语义，长套件场景显式选它）；off 完全不跑（旧 false 语义）。实跑的每条上限 60 秒，任一条非 0 或超时即零副作用拒收，回执带各条退出码；临时工作区与产物用后即清。true / false 旧拼写不收（invalid_arguments，键名逐字纪律同样适用于取值）。',
+    'baselinePreflight 是基线预检档位（fast / all / off，缺省 fast）：fast 只在 base_ref 对应的临时基线 worktree 串行实跑快速档命令（npm run typecheck / tsc / npx tsc / npx eslint / eslint 整词前缀，确定性前缀表判定），jest / npm test / build 这类长套件跳过不实跑；all 全部实跑（旧 true 语义，长套件场景显式选它）；off 完全不跑（旧 false 语义）。baseline_command_timeout_ms 控制实跑的每条命令独立上限，合法区间 [1000, 600000]，缺省 300000 毫秒（全树 npx tsc -p tsconfig.build-backend.json --noEmit 实测约 60–90 秒）；任一条非 0 或超时即零副作用拒收，回执带各条退出码与 timedOut 归因，message 区分命令超时与退出码失败；临时工作区与产物用后即清。true / false 旧拼写不收（invalid_arguments，键名逐字纪律同样适用于取值）。',
     'worker 返回 done 后，G2 会在 worktree 内真实逐条执行验证并审计 baseCommit 到当前工作区的已跟踪/untracked 文件；forbidden 优先，越界或验证失败均走 failed。',
     '派单前续 WIP 预检：受理时若探到同一 baseCommit 上已压着未提交改动（登记处里目录还在的保留 worktree）或已提交未合并改动（同名分支视角），逐文件比对本次交付合同，只看「触点 ∩ 合同」的交集 —— 交集里落在合同之外的触点（forbidden 命中，或没有任何 allowed 前缀覆盖）即 invalid_arguments 零副作用拒收（不建单、不建工作区、不占角色、不起 CLI），details 逐文件点名 —— 这些文件在本单合同内却越着界，这单 worker 接手或碰撞得到，派了就是注定越界的废单。与本单合同零交集的既有触点（别的单压着的 docs 笔记等）不构成这单的越界证据：不拒单、不警示、回执也不带 wipPreflight 键。探针缺席 / 判不了（基点不可达、git 不在）/ 无 WIP ⇒ 行为与回执形状逐字不变。',
     'allowForeign（缺省 false）只豁免本预检：显式 true 时「触点 ∩ 合同」的交集里存在越界触点也放行派单，但 console.warn 警示留痕、回执 wipPreflight 记 allowed_foreign 与交集内的越界清单；与本单合同零交集的既有触点照旧静默放行（不进清单、不警示）。交付门禁 G2 的事后审计语义一字不动 —— 允许写入 ≠ 允许交付，越界文件在交付时仍判 write_scope_violation。缺省 false 时本参数不改变任何既有行为。',
@@ -1778,7 +1784,7 @@ export const taskAssignTool: ToolSpec = {
     '目标角色绑定的 CLI 通道正在熔断（上游限流 / 配额耗尽，冷却未过）→ **直接拒收**：错误信封带 details.retryAfterMs（冷却剩余毫秒）与 details.channel（可重试）—— 本次不建单、不起 CLI、不动编组任务相位；等冷却结束后再派单。',
     '错误：unknown_character / character_not_in_active_instance / character_unbound / agent_not_installed / character_offline（可重试 —— 含通道熔断，details 带 retryAfterMs）/ illegal_transition（mission_id 指向 pending 未确认的编组任务，details.reason=mission_pending_not_confirmed）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/ unsupported_kind（目标 CLI 不支持 referenceFiles，不可重试）/',
-    `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、referenceFiles 非数组 / 空 / 超 ${MAX_REFERENCE_FILES} 个 / 路径不合法 / 不在允许目录 / 不是图片 / 超体积、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 下划线拼写（mission_id / timeout_ms）会被拼写归一层归一成驼峰后照收，schema 之外的真未知字段一律拒收）。`,
+    `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、referenceFiles 非数组 / 空 / 超 ${MAX_REFERENCE_FILES} 个 / 路径不合法 / 不在允许目录 / 不是图片 / 超体积、timeout_ms / idle_timeout_ms / max_output_events / baseline_command_timeout_ms 越界、origin 非法、顶层未知字段 —— 下划线拼写（mission_id / timeout_ms）会被拼写归一层归一成驼峰后照收，schema 之外的真未知字段一律拒收）。`,
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -1875,7 +1881,14 @@ export const taskAssignTool: ToolSpec = {
         type: 'string',
         enum: [...BASELINE_PREFLIGHT_MODES],
         default: DEFAULT_BASELINE_PREFLIGHT_MODE,
-        description: '基线预检档位：fast（缺省）只在临时基线 worktree 实跑快速档命令（npm run typecheck / tsc / npx tsc / npx eslint / eslint 整词前缀，每条 60 秒上限），jest / npm test 等长套件跳过不实跑；all 全部实跑（长套件场景显式选它）；off 完全不跑。任一实跑命令非 0 或超时即 invalid_arguments 零副作用拒收，details.results 带各条退出码。true / false 旧拼写拒收。',
+        description: '基线预检档位：fast（缺省）只在临时基线 worktree 实跑快速档命令（npm run typecheck / tsc / npx tsc / npx eslint / eslint 整词前缀），jest / npm test 等长套件跳过不实跑；all 全部实跑（长套件场景显式选它）；off 完全不跑。任一实跑命令非 0 或超时即 invalid_arguments 零副作用拒收，details.results 带各条退出码与 timedOut 归因。true / false 旧拼写拒收。',
+      },
+      baseline_command_timeout_ms: {
+        type: 'integer',
+        minimum: MIN_BASELINE_COMMAND_TIMEOUT_MS,
+        maximum: MAX_BASELINE_COMMAND_TIMEOUT_MS,
+        default: DEFAULT_BASELINE_COMMAND_TIMEOUT_MS,
+        description: '基线预检每条实跑命令的独立上限（毫秒），合法区间 [1000, 600000]，缺省 300000。全树 npx tsc -p tsconfig.build-backend.json --noEmit 实测约 60–90 秒，缺省 300 秒可留出环境波动余量。非整数或越界即 invalid_arguments 零副作用拒收。',
       },
       allowForeign: {
         type: 'boolean',
@@ -1937,6 +1950,10 @@ export const taskAssignTool: ToolSpec = {
     let deliverableIgnoreConflicts: GitignoreConflictFinding[] = [];
     let deliverableIgnoreWarning: string | null = null;
     const requestedTimeout = optionalInteger(args, 'timeout_ms', { min: 1000, max: MAX_TASK_TIMEOUT_MS });
+    const baselineCommandTimeoutMs = optionalInteger(args, 'baseline_command_timeout_ms', {
+      min: MIN_BASELINE_COMMAND_TIMEOUT_MS,
+      max: MAX_BASELINE_COMMAND_TIMEOUT_MS,
+    }) ?? DEFAULT_BASELINE_COMMAND_TIMEOUT_MS;
     const requestedIdleTimeout = optionalInteger(args, 'idle_timeout_ms', {
       min: 0,
       max: MAX_TASK_IDLE_TIMEOUT_MS,
@@ -1976,7 +1993,7 @@ export const taskAssignTool: ToolSpec = {
     //   worker 无权改那份测试文件 ⇒ 任务注定 failed、白烧 10 分钟，还连坐取消编组。
     //   越界 ⇒ invalid_arguments 零副作用拒派（不建单、不建工作区、不占角色、不起 CLI）。
     //   why 排在基线预检**之前**：这条预检是纯判定（零副作用、零 IO），
-    //   而基线预检要建临时 worktree 真跑命令（每条 60 秒上限）—— 注定失败的合同
+    //   而基线预检要建临时 worktree 真跑命令（每条按 baseline_command_timeout_ms 限时）—— 注定失败的合同
     //   先在这里拒掉，不浪费基线实跑。
     const contractMismatchFindings: ContractMismatchFinding[] = findContractMismatchFindings(
       workspace.delivery?.verificationCommands ?? [],
@@ -2014,7 +2031,7 @@ export const taskAssignTool: ToolSpec = {
     //     B 显式输出路径（命令把仓内路径写死成输出、且不在 allowedPaths 内）⇒ **零副作用拒派**；
     //     A 已知脚本的缺省报告根（不在 allowedPaths 内）⇒ **警告放行 + 回执点名**。
     //   why 排在基线预检**之前**：这条预检是纯判定（零副作用、零 IO），
-    //   而基线预检要建临时 worktree 真跑命令（每条 60 秒上限）—— 注定越界的合同
+    //   而基线预检要建临时 worktree 真跑命令（每条按 baseline_command_timeout_ms 限时）—— 注定越界的合同
     //   先在这里拒掉，不浪费基线实跑。
     const verificationOutputFindings: VerificationOutputScopeFinding[] =
       findVerificationOutputScopeFindings(
@@ -2071,6 +2088,7 @@ export const taskAssignTool: ToolSpec = {
       workspace.delivery?.verificationCommands ?? [],
       baselinePreflight,
       workspace.baseRef ?? 'HEAD',
+      baselineCommandTimeoutMs,
     );
     const idempotencyKey = optionalString(args, 'idempotencyKey');
     if (idempotencyKey && idempotencyKey.length > 200) {
