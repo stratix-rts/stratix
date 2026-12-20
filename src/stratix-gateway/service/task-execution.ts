@@ -49,12 +49,15 @@ import path from 'path';
 import {
   createNodeProcessFactory,
   createTransportFor,
+  parseClaudeMcpClient,
   parseDshModelEndpoint,
   parseDshMcpClient,
   parseDshRunner,
+  CLAUDE_MCP_CLIENT_ENV_VAR,
   DSH_MODEL_ENDPOINT_ENV_VAR,
   DSH_MCP_CLIENT_ENV_VAR,
   DSH_RUNNER_ENV_VAR,
+  type ClaudeMcpClientConfig,
   type CliAdapterOptions,
   type DshModelEndpoint,
   type DshMcpClientConfig,
@@ -366,6 +369,8 @@ export function resolveServiceAdapterOptions(
     dshModelEndpoint?: DshModelEndpoint;
     dshMcpClient?: DshMcpClientConfig;
     dshPatchDir?: string;
+    claudeMcpClient?: ClaudeMcpClientConfig;
+    claudeMcpConfigDir?: string;
     exec?: boolean;
     tmpDir?: string;
   } = {};
@@ -425,6 +430,35 @@ export function resolveServiceAdapterOptions(
     } else {
       logger(
         `[task-execution] ${DSH_MCP_CLIENT_ENV_VAR} 配置无效，dsh 按无 MCP 工具面运行：${parsed.error}`
+      );
+    }
+  }
+
+  // —— Claude Code 车道的 MCP client（@since task_1797781999698_38；mission_1797776848820_17 ③）——
+  //   与 dsh 那层同一款机制、同一份校验（形状一样），只是落点按 CC 认得的 `--mcp-config` 走。
+  //   JSON 只给 serverName ⇒ 补**缺省命令**：用本仓 node 跑仓内 stdio 入口
+  //   （bin/stratix-mcp.js --transport stdio）—— 工具可见面由服务端 WORKER_MCP_TOOL_NAMES 裁决。
+  //   取值非法 ⇒ 告警 + **不配**（CC 按今天一样跑，无 MCP 工具面）—— 不吞错也不假装配好了。
+  const rawClaudeMcpClient = env[CLAUDE_MCP_CLIENT_ENV_VAR];
+  if (rawClaudeMcpClient !== undefined && rawClaudeMcpClient.trim().length > 0) {
+    const parsed = parseClaudeMcpClient(rawClaudeMcpClient);
+    if (parsed.ok && parsed.config) {
+      const config = parsed.config;
+      const nodeBinDir = resolveDshGlobalNodeBinDir();
+      result.claudeMcpClient = {
+        serverName: config.serverName,
+        command: config.command ?? path.join(nodeBinDir, 'node'),
+        args: config.args ?? [path.join(resolveRepoRootForMcpBin(), 'bin', 'stratix-mcp.js'), '--transport', 'stdio'],
+        ...(config.env !== undefined ? { env: config.env } : {}),
+        ...(config.cwd !== undefined ? { cwd: config.cwd } : {}),
+      };
+      // 覆盖层落点：跟着数据目录走（便于运维查看 / 清理）。
+      if (sources.dataDir) result.claudeMcpConfigDir = path.join(sources.dataDir, 'claude');
+    } else if (parsed.ok) {
+      // config = null 只在空白输入出现 ⇒ 上面 trim 分支已排除，走不到这里；按不配处理。
+    } else {
+      logger(
+        `[task-execution] ${CLAUDE_MCP_CLIENT_ENV_VAR} 配置无效，Claude Code 按无 MCP 工具面运行：${parsed.error}`
       );
     }
   }
