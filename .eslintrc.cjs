@@ -71,6 +71,14 @@ module.exports = {
     // tmp/ 是 gitignore 掉的本地草稿区（探针脚本/截图），ESLint 8 不读 .gitignore ⇒ 显式忽略，
     // 否则 `eslint .` 会因为这些文件不在任何 tsconfig 工程里而报解析错（@since task_223 / QA-03）。
     'tmp',
+    // 拆仓后 src/{electron,hud,world} 的源码归 stratix-world 独立仓，主仓不再跟踪这三个目录
+    // （master 0e0bc8bf 起）。但 pretypecheck 的 scripts/sync-dev-fallback.mjs 会把 World 面副本
+    // 物化回主仓工作树（dev 回退，供 tsc/build 编译用）⇒ 这些副本不是主仓跟踪面，
+    // 其 spike/ 场景存量债不该由主仓 lint 背。
+    // why 显式忽略而不是靠 .gitignore：ESLint 8 不读 .gitignore（与上面的 tmp/ 同理）。
+    'src/electron/**',
+    'src/hud/**',
+    'src/world/**',
   ],
   rules: {
     '@typescript-eslint/no-explicit-any': 'off',
