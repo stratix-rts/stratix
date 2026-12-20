@@ -162,3 +162,48 @@ node scripts/check-python-selftests.mjs --repo <被测树> --out <报告.md> --j
 两条边界：白名单只覆盖目录的**直接子级**（`reports/release-acceptance/sub/x.md` 不放行）；
 运行产物 md（`python-selftests-*`）被单独点名**仍忽略** ——
 `scripts/tests/test_stratix_artifact_sink.py` 钉住这条（`git check-ignore` 退出码 0）。
+
+## 6. jest 全量门禁与缓存纪律（@since task_1797799314065_22 / R2 task_1797804664236_3）
+
+**纪律一句话：验收/合并的终裁只认 `scripts/jest-full-logged.mjs` 的冷缓存全量跑；shard 抽验不可替代全量。**
+
+### 6.1 为什么
+
+2026-12-20「观察态+心跳」合并后，`breaker-assign-precheck.test.ts` 带套件级编译错
+（TS2322 对不上新类型）却在 shard 复跑里被暖缓存当成绿的（ts-jest 变换缓存命中 ⇒ 不重编 ⇒
+诊断不重跑 ⇒ 假绿）。全量 jest 曾是唯一抓到它的防线——但那条防线自己若在暖缓存下跑，
+同样可能被骗过。可复现实验与机制源码取证见
+`reports/design/ts-jest-cache-false-green-task_1797799314065_22.md`。
+
+ts-jest 29.4.6 的变换缓存键掺了「直接依赖 + 一层嵌套依赖」的 mtime，但仍有源码可证的洞：
+
+1. **≥2 跳依赖不失效**：依赖图只展开到直接 import 的再下一层；类型定义藏在第 2 跳以外时，
+   其变更不进缓存键 ⇒ 缓存命中、编译错不暴露。
+2. **解析失败的 import 被静默排除**：tsconfig 解析不了的模块名（如 jest moduleNameMapper 里的
+   `pixelfx` 别名）不进依赖列表 ⇒ 其变更永不失效缓存。
+3. **tsconfig 文件内容不在缓存键里**：改 `tsconfig.test.json` 的 compilerOptions 本身不使既有缓存键失效。
+
+⇒「暖缓存下任何跑法都必暴露编译错」这个保证**不成立**。
+
+### 6.2 修法：验收跑前统一冷缓存（已落地）
+
+`scripts/jest-full-logged.mjs` 默认给每次跑注入**全新** `--cacheDirectory`
+（`<TMPDIR>/jest-gate-cold-<时间戳>-<pid>`，跑完即删）⇒ 变换缓存不可能命中 ⇒ 套件编译错必重编必暴露。
+不用字面 `jest --clearCache`：那会清掉**全机共享**的暖缓存（本机 TMPDIR 下已积 20GB），
+拖慢所有其它跑法的下一跑，是不可逆的共享状态破坏；全新目录等效冷且零破坏。
+代价是全量门禁每跑多付一次全仓重编（实测数字见同一份设计报告 §4）。
+
+### 6.3 使用口径
+
+- **验收 / 合并终裁**：`node scripts/jest-full-logged.mjs`（默认冷缓存）。退出码原样透传 jest。
+- **调试 / 迭代**：`--no-clear-cache` 逃生口（沿用共享缓存，快）——脚本会在 stderr 打 ⚠，
+  **验收门禁不得用此档**。
+- 调用方显式给了 `--cacheDirectory` 时脚本尊重之（冷/暖由调用方保证），验收路径不要这么绕。
+- **绕过脚本即绕过保证**：裸 `npx jest` 没有冷缓存纪律，不得当验收跑。
+- 增量快门 `scripts/jest-changed-since.mjs` 定位是「提前拦截层、不替代全量」，不背冷缓存纪律。
+
+### 6.4 相关落点
+
+- 实现：`scripts/jest-full-logged.mjs`（文件头「冷缓存门禁」注释含 why）。
+- 回归：`tests/jest-full-logged.test.ts`（退出码透传 / 日志落盘 / 摘要 / ignorePatterns / 堆上限契约）。
+- 设计报告与实验证据：`reports/design/ts-jest-cache-false-green-task_1797799314065_22.md`。
