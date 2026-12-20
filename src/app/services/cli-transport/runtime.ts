@@ -1106,6 +1106,12 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         : {}),
     });
     for (const warning of envAssembly.warnings) logger(`[cli-transport] ${warning}`);
+    // —— native 预检的 node 对照报告（@since task_1797770011520_7）——
+    //   探测面（探针实测的那颗 node）⇄ 真实 exec 路径（CLI 进程实际会用的那颗 node）：
+    //   **双方路径与版本**。单列一行而不塞进 warnings：`ok` 的既有口径是零告警
+    //   （warnings 必须为空）⇒ 报告不能冒充告警；但这两行必须看得见
+    //   （探针一致性回归时第一眼要看的就是「探的是哪颗 / 跑的是哪颗」）。
+    if (envAssembly.report !== undefined) logger(`[cli-transport] ${envAssembly.report}`);
     // —— 开工预检快速失败（@since task_1797267467672_83）——
     //   mise 的 tracked-configs 目标目录不可写**且**没有可写备选 ⇒ 这里就带可读原因失败，
     //   不拉起子进程（否则 CLI 会以 exit=1 + 一句 mise WARN 收场，根因被 stderr 截断吃掉）。

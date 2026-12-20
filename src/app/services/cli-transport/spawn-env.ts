@@ -89,6 +89,16 @@ export interface SpawnEnvAssembly {
    *   不存在 = 预检放行（要么本来就可写，要么已注入免跟踪配置）。
    */
   readonly blocked?: { readonly reason: string } | undefined;
+  /**
+   * **native 预检的 node 对照报告**（@since task_1797770011520_7）——
+   *   探测面（探针实测的那颗 node）⇄ 真实 exec 路径（CLI 进程实际会用的那颗 node）：
+   *   **双方路径与版本**。
+   *
+   * why 单列一个字段而不是塞进 warnings：`ok` 的既有口径是**零注入、零告警**
+   *   （warnings 必须为空）⇒ 报告不能冒充告警；但「探测用哪颗 node / 实跑用哪颗 node」
+   *   必须看得见（探针一致性回归时第一眼要看的就是这两行）。
+   */
+  readonly report?: string | undefined;
 }
 
 /**
@@ -297,13 +307,16 @@ function applyNativePreflight(
       `${error instanceof Error ? error.message : String(error)}）`;
     return { ...assembly, warnings: [...assembly.warnings, reason] };
   }
-  if (result.kind === 'ok') return assembly;
+  // node 对照报告随结论走（ok / unknown / blocked 都带）⇒ 调用方打印时一眼看到双方路径与版本。
+  const withReport = (base: SpawnEnvAssembly): SpawnEnvAssembly =>
+    result.report === undefined ? base : { ...base, report: result.report };
+  if (result.kind === 'ok') return withReport(assembly);
   if (result.kind === 'unknown') {
-    return { ...assembly, warnings: [...assembly.warnings, result.reason] };
+    return withReport({ ...assembly, warnings: [...assembly.warnings, result.reason] });
   }
-  return {
+  return withReport({
     env: assembly.env,
     warnings: [...assembly.warnings, result.reason],
     blocked: { reason: result.reason },
-  };
+  });
 }

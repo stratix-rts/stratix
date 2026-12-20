@@ -22,12 +22,30 @@
  * 产品缺口：派发**前**没有这道预检 ⇒ 每次都要人肉考古（且第一轮修复还探错了 node）。
  *
  * ============ 本模块干三件事（各一件，不越界）============
- *   1. **解析这次 spawn 实际会用的全部 node 运行时（多腿）**（考据链：mise exec 钉版腿 +
- *      子进程 PATH 扫描腿；
- *      **绝不用 shell 默认 node** —— 探错 node 等于没探）；
+ *   1. **解析这次 spawn 真实 exec 路径上会用的那颗 node**（与生产链**同一套解析函数** ——
+ *      `#!/usr/bin/env node` 的 PATH 扫描口径；**绝不用 shell 默认 node** —— 探错 node 等于没探）；
  *   2. **解析这次 spawn 实际用的包根**（npx 缓存目录；或**能证明**的 node_modules 包目录）；
- *   3. **可加载性探测**：用**每一颗**候选 node 腿去 `require()` 包根里的原生模块（.node）；
- *      **任一腿**确证 ABI 失配 ⇒ blocked，指引按**各腿各自的 ABI 与 rebuild 口径**逐腿列全。
+ *   3. **可加载性探测**：用**真实 exec 路径那颗** node 去 `require()` 包根里的原生模块（.node）
+ *      ⇒ ABI 判定只认**实跑那颗** node（不认探测侧的另一个）；确证失配 ⇒ blocked，
+ *      指引按**那一颗的 ABI 与 rebuild 口径**给。
+ *
+ * ============ 探测面一致性（@since task_1797770011520_7 · mission_1797749809583_5）============
+ *   v1（task_1797679788322_16）把「同一条命令里活着两颗 node」按**多腿覆盖**解决：探针逐腿探、
+ *   任一腿失配 ⇒ 拦。**残留债**：探针的腿是**它自己解析出来的**，而生产链真正加载原生模块的是
+ *   **CLI 进程** —— 那颗 node 由 **CLI 进程看到的 PATH** 决定（mise 会**改写**子进程 PATH ⇒
+ *   spawn env 的 PATH ≠ CLI 进程看到的 PATH；真机实证见 reports/ops/preflight-probe-vs-exec-node.md §二
+ *   与 reports/ops/minimax-node-legs-unified.md §三）⇒ 探针可能探的是**另一颗** node
+ *   ⇒ **探测绿、实跑崩**。
+ *   ⇒ 本版口径（四条）：
+ *     ① **同源**：真实 exec  leg = 用**生产链同一套解析函数**（resolveExecutableInPath）扫
+ *        **CLI 进程看到的 PATH** 得来的那颗 node（mise 调用 ⇒ 跑一次同款 mise 腿观测它的
+ *        process.env.PATH = 内层 PATH；非 mise ⇒ 就是 spawn env 的 PATH）；
+ *     ② **ABI 判定只认真实 exec 路径**：判定只由那一颗 node 的加载结果给出（探测侧的 /
+ *        钉版侧的另一个**不算数**）；
+ *     ③ **fail-loud**：真实 exec 腿与链路上其它腿（mise 钉版腿 / spawn env PATH 腿）
+ *        **不是同一颗 node**（实测版本或 ABI 不同）⇒ blocked，文案给全「两边各是什么、
+ *        差在哪、怎么对齐」；
+ *     ④ **报告**：探测结论带 node 对照报告（**双方路径与版本**）⇒ 调用方可见。
  *
  * ============ 三态口径（与 mise-tracked-configs.ts 同一套说法）============
  *   - `ok`：没有原生模块可探，或探了但都加载得了 ⇒ **零注入、零告警**（行为与今天逐字一致）；
@@ -90,11 +108,11 @@ export interface NativePreflightProbeInput {
  */
 export type NativePreflightProbeResult =
   /** 没有可探的原生模块 / 探了都加载得了 ⇒ 零注入、零告警。 */
-  | { readonly kind: 'ok'; readonly reason: string }
+  | { readonly kind: 'ok'; readonly reason: string; readonly report?: string }
   /** 确证 ABI 失配 ⇒ spawn 前快速失败（reason = 可行动指引）。 */
-  | { readonly kind: 'blocked'; readonly reason: string }
+  | { readonly kind: 'blocked'; readonly reason: string; readonly report?: string }
   /** 探测器自身出错 ⇒ fail-open 放行 + 一行 warning。 */
-  | { readonly kind: 'unknown'; readonly reason: string };
+  | { readonly kind: 'unknown'; readonly reason: string; readonly report?: string };
 
 /** 探测器端口（依赖注入；生产实现见 {@link createNativePreflightProbe}）。 */
 export type NativePreflightProbe = (input: NativePreflightProbeInput) => NativePreflightProbeResult;
@@ -126,6 +144,41 @@ export interface NativeNodeRunOutput {
 
 /** 跑 node 的口（依赖注入；单测注入假实现 ⇒ 不依赖真机 npx 缓存与真 node）。 */
 export type NativeNodeRunner = (input: NativeNodeRunInput) => NativeNodeRunOutput;
+
+// ============================================================================
+// node 腿的身份与同源判据（@since task_1797770011520_7 · mission_1797749809583_5）
+// ============================================================================
+
+/**
+ * 一颗 node 的身份（**路径 + 实测版本/ABI**）。
+ *
+ * why 路径与版本都要：mise 的 shim 与它背后的真二进制是**两条路径**但**同一颗 node**
+ *   （shim exec 的就是它）⇒ 只比路径会把「同一颗」误判成「两颗」⇒ 误拦可用通道；
+ *   而 NODE_MODULE_VERSION 是编译期常量 ⇒ 版本/ABI 不同 ⇒ 同一份 .node 不可能同时满足
+ *   ⇒ 那就是运行链漂移（见 reports/ops/preflight-probe-vs-exec-node.md §七）。
+ */
+export interface NativeNodeIdentity {
+  /** node 二进制的绝对路径（探针没给 ⇒ 空串）。 */
+  readonly binary: string;
+  /** 实测 process.version（探针没给 ⇒ 空串）。 */
+  readonly version: string;
+  /** 实测 process.versions.modules（探针没给 ⇒ 空串）。 */
+  readonly abi: string;
+}
+
+/**
+ * 有没有证据说这两颗 node **不是同一颗**（同源判据）。
+ *
+ * 口径：**两边都实测到版本**才下判断 —— 版本不同 ⇒ 不是同一颗；版本同但 ABI 不同 ⇒ 也不是；
+ *   有一边测不到 ⇒ **判不准 ⇒ 不据此拦**（「探不了 ≠ 坏了」，与三态口径同源）。
+ * why 不拿路径当判据：shim 与它背后的真二进制路径不同却是同一颗 node（见上）。
+ */
+export function hasNodeLegDrift(a: NativeNodeIdentity, b: NativeNodeIdentity): boolean {
+  if (a.version.length === 0 || b.version.length === 0) return false;
+  if (a.version !== b.version) return true;
+  if (a.abi.length > 0 && b.abi.length > 0 && a.abi !== b.abi) return true;
+  return false;
+}
 
 /** 生产探测器的依赖面。 */
 export interface NativePreflightProbeDeps {
@@ -165,7 +218,13 @@ const PROBE_SCRIPT = [
   '}',
   'process.stdout.write(',
   '  "STRATIX_NATIVE_PROBE_JSON:" +',
-  '  JSON.stringify({ version: process.version, abi: process.versions.modules, results: results })',
+  '  JSON.stringify({',
+  '    version: process.version,',
+  '    abi: process.versions.modules,',
+  '    execPath: process.execPath,',
+  '    path: process.env.PATH,',
+  '    results: results',
+  '  })',
   ');',
 ].join('\n');
 
@@ -180,6 +239,10 @@ interface ProbeFileResult {
 interface ProbePayload {
   readonly version?: string;
   readonly abi?: string;
+  /** 该腿进程自己的 node 二进制路径（process.execPath）。 */
+  readonly execPath?: string;
+  /** 该腿进程看到的 PATH（mise 腿 = **内层 PATH**；路径腿 = spawn env 的 PATH）。 */
+  readonly path?: string;
   readonly results?: readonly ProbeFileResult[];
 }
 
@@ -563,6 +626,8 @@ export function createNativePreflightProbe(
   const runNode = deps.runNode ?? defaultNodeRunner;
   /** 探测结果缓存（有界；文件指纹变了就失效 ⇒ rebuild 后能重判）。 */
   const cache = new Map<string, ProbeFileResult>();
+  /** node 身份实测缓存（key = node 二进制路径；有界）。 */
+  const identityCache = new Map<string, NativeNodeIdentity>();
 
   const remember = (key: string, value: ProbeFileResult): void => {
     if (cache.size >= MAX_NATIVE_PROBE_CACHE) {
@@ -604,7 +669,7 @@ export function createNativePreflightProbe(
     }
     if (candidates.length === 0) return { kind: 'ok', reason: '' };
 
-    // —— ③ 解析 runner 实际会用的全部 node 腿（多腿；只探一条会假放行）——
+    // —— ③ 解析这次 spawn 实际会用的 node 腿（能拿来跑探测的 node）——
     const runtimes = resolveRunnerNodeRuntimes(argv, input.env);
     if (runtimes.length === 0) {
       return {
@@ -615,29 +680,300 @@ export function createNativePreflightProbe(
       };
     }
 
-    // —— ④ 可加载性探测（逐腿；**任一腿**确证 ABI 失配 ⇒ blocked）——
-    const outcome = probeFiles(runtimes, candidates, runNode, cache, remember);
-    for (const leg of outcome.legs) {
-      for (const result of leg.results) {
-        if (result.ok) continue;
-        const message = result.message ?? '';
-        if (!isAbiMismatch(message)) continue;
-        const root = roots.find((candidate) => result.file.startsWith(candidate.dir));
-        return {
-          kind: 'blocked',
-          reason: buildBlockedReason({
-            file: result.file,
-            message,
-            runtime: leg.runtime,
-            rootDir: root?.dir ?? path.dirname(result.file),
-            nodeVersion: leg.nodeVersion,
-            legs: outcome.legs,
-          }),
-        };
-      }
+    // —— ④ 观测 CLI 进程真正看到的 PATH（= 真实 exec 路径的那份 PATH）——
+    //   why 必须**观测**、不能推：mise 会**改写**子进程 PATH（把自己管的 node 目录摘掉、
+    //   再按自己的次序插回去 —— 见 mise exec --help 的 activate_aggressive 说明）
+    //   ⇒ spawn env 的 PATH ≠ CLI 进程看到的 PATH ⇒ 拿 spawn env 的 PATH 当「CLI 会用哪颗
+    //   node」⇒ 探的是**另一颗** node ⇒ 探测绿、实跑崩（真机实证见
+    //   reports/ops/preflight-probe-vs-exec-node.md §二 与 reports/ops/minimax-node-legs-unified.md §三）。
+    const observed = observeEffectivePath(runtimes, input.env, runNode);
+    if (observed.kind === 'unknown') {
+      return { kind: 'unknown', reason: observed.reason };
     }
-    return { kind: 'ok', reason: '' };
+    const observation = observed.observation;
+
+    // —— ⑤ 解析真实 exec 腿（= CLI 进程实际会用的那颗 node）——
+    //   **与生产链同一套解析函数**（resolveExecutableInPath = `#!/usr/bin/env node` 的
+    //   扫描口径）⇒ 探测面与真实 exec 路径**同源**（不再各写一份口径 ⇒ 不再各探各的）。
+    const execBinary = resolveExecutableInPath('node', { PATH: observation.effectivePath });
+    if (execBinary === null) {
+      return {
+        kind: 'unknown',
+        reason:
+          'native 依赖预检未完成（放行）：判不准真实 exec 路径上的 node —— ' +
+          'CLI 进程看到的 PATH 里没有 node（不猜）',
+      };
+    }
+
+    // —— ⑥ ABI 判定：**只认真实 exec 路径**（就这一颗 node）——
+    //   why 只认这一颗：native 模块是**CLI 进程**加载的 ⇒ 加载它的那颗 node 就是真实
+    //   exec 路径那颗 ⇒ 拿别的腿（探测侧的 / 钉版侧的）去判 ⇒ 判的是「那颗 node 能不能
+    //   加载」，不是「这次 spawn 会不会崩」⇒ 那正是「探测绿、实跑崩」的老病灶。
+    const verdict = probeFiles(
+      [{ kind: 'path', binary: execBinary }],
+      candidates,
+      runNode,
+      cache,
+      remember
+    );
+    const execLeg = verdict.legs[0];
+    const execIdentity: NativeNodeIdentity = {
+      binary: execBinary,
+      version: execLeg?.nodeVersion ?? '',
+      abi: execLeg?.abi ?? '',
+    };
+
+    // —— ⑦ 一致性核对（**fail-loud**）：真实 exec 腿 vs 链路上其它腿 ——
+    //   why 要核：同一份原生模块只能满足一个 ABI ⇒ 两腿不是同一颗 ⇒ 必有一腿加载不了 ⇒
+    //   放行等于把「探测绿、实跑崩」留给实跑期（reports/ops/preflight-probe-vs-exec-node.md §七）。
+    const otherLegs: { readonly label: string; readonly identity: NativeNodeIdentity }[] = [];
+    if (observation.pinned !== undefined) {
+      otherLegs.push({
+        label: 'mise 钉版腿（exec 层解析 · rebuild 指引跑在它上面）',
+        identity: observation.pinned,
+      });
+    }
+    const advertisedBinary = resolveExecutableInPath('node', input.env);
+    if (advertisedBinary !== null) {
+      otherLegs.push({
+        label: 'spawn env PATH 腿（环境对外声明的那颗）',
+        identity:
+          advertisedBinary === execBinary
+            ? execIdentity
+            : measureNodeIdentity(advertisedBinary, runNode, identityCache),
+      });
+    }
+    const report = buildNodeReport({
+      exec: execIdentity,
+      legs: otherLegs,
+      candidateCount: candidates.length,
+    });
+    for (const leg of otherLegs) {
+      if (!hasNodeLegDrift(execIdentity, leg.identity)) continue;
+      const rootDir = roots.find((candidate) => candidates[0]?.startsWith(candidate.dir))?.dir
+        ?? roots[0]?.dir
+        ?? '';
+      return {
+        kind: 'blocked',
+        reason: buildNodeMismatchReason({
+          exec: execIdentity,
+          other: leg,
+          target: moduleNameFromPath(candidates[0] ?? '') ?? '该包',
+          rebuild: rebuildCommandForExecLeg({
+            exec: execIdentity,
+            pinned: observation.pinned,
+            pinnedVersion: observation.pinnedVersion,
+            rootDir,
+            target: moduleNameFromPath(candidates[0] ?? '') ?? '该包',
+          }),
+        }),
+        report,
+      };
+    }
+
+    // —— ⑧ ABI 失配 ⇒ blocked（可行动指引；判据只来自真实 exec 路径那颗 node）——
+    for (const result of execLeg?.results ?? []) {
+      if (result.ok) continue;
+      const message = result.message ?? '';
+      if (!isAbiMismatch(message)) continue;
+      const root = roots.find((candidate) => result.file.startsWith(candidate.dir));
+      return {
+        kind: 'blocked',
+        reason: buildBlockedReason({
+          file: result.file,
+          message,
+          rootDir: root?.dir ?? path.dirname(result.file),
+          exec: execIdentity,
+          pinned: observation.pinned,
+          pinnedVersion: observation.pinnedVersion,
+        }),
+        report,
+      };
+    }
+
+    // —— ⑨ 全都加载得了 ⇒ ok（零注入零告警；带 node 对照报告）——
+    return { kind: 'ok', reason: '', report };
   };
+}
+
+// ============================================================================
+// 真实 exec 路径：观测 / 解析 / 对照（@since task_1797770011520_7）
+// ============================================================================
+
+/** 内层 PATH 观测结果（mise 腿的一次跑腿 = 唯一能看到 mise 内层 PATH 的办法）。 */
+interface InnerPathObservation {
+  /** CLI 进程真正看到的 PATH（= 真实 exec 路径的那份 PATH）。 */
+  readonly effectivePath: string;
+  /** mise 钉版腿的身份（exec 层解析的那颗 node；实测）。 */
+  readonly pinned?: NativeNodeIdentity;
+  /** mise 钉版腿的版本（命令行里钉的那个；rebuild 口径要用）。 */
+  readonly pinnedVersion?: string;
+}
+
+/**
+ * 观测 CLI 进程真正看到的 PATH（真实 exec 路径的那份）。
+ *
+ * why 必须**观测**、不能推：mise 会**改写**子进程 PATH（把自己管的 node 目录摘掉、再按自己的
+ *   次序插回去 —— mise exec --help 的 activate_aggressive 说明原文）⇒ spawn env 的 PATH
+ *   ≠ CLI 进程看到的 PATH ⇒ 拿 spawn env 的 PATH 当「CLI 会用哪颗 node」⇒ 探的是**另一颗**
+ *   node ⇒ 探测绿、实跑崩。
+ *   ⇒ 观测办法：跑一次**同款** mise 腿（同一颗 node、同一份 env）⇒ 它的 process.env.PATH
+ *      就是内层 PATH（逐字相同）。
+ * 非 mise 调用：没有第二层改写 ⇒ CLI 进程看到的就是 spawn env 的 PATH。
+ *
+ * why **不缓存**这次观测：内层 PATH 由 **mise 的配置**（全局配置 + 项目级 .mise.toml）与
+ *   **工作目录**共同决定 ⇒ 探针手里没有 cwd、也读不全配置 ⇒ 缓存键覆盖不了 ⇒ 缓存一旦命中
+ *   就是**过期的内层 PATH** ⇒ 探针会用错的 exec 腿 ⇒ 又回到「探测绿、实跑崩」。
+ *   ⇒ 宁可每次多跑一次观测（每次派单一次、有 5s 超时兜底），也不吃一个过期的口径。
+ */
+function observeEffectivePath(
+  runtimes: readonly NativeNodeRuntime[],
+  env: Readonly<Record<string, string | undefined>>,
+  runNode: NativeNodeRunner
+): { readonly kind: 'ok'; readonly observation: InnerPathObservation } | { readonly kind: 'unknown'; readonly reason: string } {
+  const miseLeg = runtimes.find((runtime) => runtime.kind === 'mise');
+  if (miseLeg === undefined) {
+    return { kind: 'ok', observation: { effectivePath: env.PATH ?? '' } };
+  }
+  // 跑一次同款 mise 腿（**不加载任何原生模块** ⇒ 这一跑只取身份 + 它看到的 PATH）。
+  const output = runNode({ runtime: miseLeg, files: [] });
+  const payload = parseProbePayload(output.stdout);
+  const effectivePath = payload?.path ?? '';
+  if (effectivePath.length === 0) {
+    return {
+      kind: 'unknown',
+      reason:
+        'native 依赖预检未完成（放行）：判不准真实 exec 路径 —— ' +
+        'mise 腿探不到内层 PATH（mise 跑不起来 / 探针输出不成 JSON）⇒ 不猜 CLI 会用哪颗 node',
+    };
+  }
+  return {
+    kind: 'ok',
+    observation: {
+      effectivePath,
+      pinned: {
+        binary: payload?.execPath ?? '',
+        version: payload?.version ?? '',
+        abi: payload?.abi ?? '',
+      },
+      pinnedVersion: miseLeg.version,
+    },
+  };
+}
+
+/** 实测一颗 node 的身份（版本 / ABI）；跑不出来 ⇒ 空身份（判不准 ⇒ 不据此拦）。 */
+function measureNodeIdentity(
+  binary: string,
+  runNode: NativeNodeRunner,
+  cache: Map<string, NativeNodeIdentity>
+): NativeNodeIdentity {
+  const cached = cache.get(binary);
+  if (cached !== undefined) return cached;
+  const output = runNode({ runtime: { kind: 'path', binary }, files: [] });
+  const payload = parseProbePayload(output.stdout);
+  const identity: NativeNodeIdentity = {
+    binary,
+    version: payload?.version ?? '',
+    abi: payload?.abi ?? '',
+  };
+  if (cache.size >= MAX_NATIVE_PROBE_CACHE) {
+    const oldest = cache.keys().next();
+    if (!oldest.done) cache.delete(oldest.value);
+  }
+  cache.set(binary, identity);
+  return identity;
+}
+
+/** 一条 node 腿的展示（路径 + 实测版本/ABI；探针没给 ⇒ 如实写探不到）。 */
+function describeNodeIdentity(identity: NativeNodeIdentity): string {
+  const binary = identity.binary.length > 0 ? identity.binary : '（路径探不到）';
+  const measured =
+    identity.version.length > 0
+      ? `（实测 ${identity.version}${identity.abi.length > 0 ? ` / NODE_MODULE_VERSION ${identity.abi}` : ''}）`
+      : '（探针未给出版本）';
+  return `${binary}${measured}`;
+}
+
+/** 两腿的差在哪（人话；只有判出漂移时才会用到）。 */
+function describeNodeDrift(a: NativeNodeIdentity, b: NativeNodeIdentity): string {
+  const parts: string[] = [];
+  if (a.version.length > 0 && b.version.length > 0 && a.version !== b.version) {
+    parts.push(`版本不同（${a.version} ⇄ ${b.version}）`);
+  }
+  if (a.abi.length > 0 && b.abi.length > 0 && a.abi !== b.abi) {
+    parts.push(`ABI 不同（NODE_MODULE_VERSION ${a.abi} ⇄ ${b.abi}）`);
+  }
+  if (parts.length === 0) parts.push('版本/ABI 不同（探针没给全 ⇒ 以路径为准）');
+  return parts.join('；');
+}
+
+/** 探测面 node 对照报告（**双方路径与版本**）。 */
+function buildNodeReport(input: {
+  readonly exec: NativeNodeIdentity;
+  readonly legs: readonly { readonly label: string; readonly identity: NativeNodeIdentity }[];
+  readonly candidateCount: number;
+}): string {
+  const lines = [
+    'native 预检 node 对照（探测面 ⇄ 真实 exec 路径）：',
+    `  · exec 侧（真实 exec 路径 · CLI 进程实际会用的 node）= ${describeNodeIdentity(input.exec)}`,
+  ];
+  for (const leg of input.legs) {
+    lines.push(`  · ${leg.label} = ${describeNodeIdentity(leg.identity)}`);
+  }
+  lines.push(`  · 原生模块判定：${input.candidateCount} 个候选逐个在 exec 侧 node 上试加载`);
+  return lines.join('\n');
+}
+
+/**
+ * 两腿不是同一颗 node ⇒ blocked（**fail-loud**：两边 node 各是什么、差在哪、怎么对齐）。
+ *
+ * why 必须拦：同一份原生模块只能满足一个 ABI ⇒ 两腿不一致 ⇒ 必有一腿加载不了 ⇒
+ *   放行等于把「探测绿、实跑崩」留给实跑期（reports/ops/preflight-probe-vs-exec-node.md §七）。
+ *   文案必须给全三样：两边各是什么 / 差在哪 / 怎么对齐 —— 少了任何一样，用户都只能猜。
+ */
+function buildNodeMismatchReason(input: {
+  readonly exec: NativeNodeIdentity;
+  readonly other: { readonly label: string; readonly identity: NativeNodeIdentity };
+  readonly rebuild: string;
+  readonly target: string;
+}): string {
+  return [
+    'worker native 依赖探测不一致（拉起前拦截）：真实 exec 路径上的 node 与链路上另一条腿不是同一颗 ⇒ ' +
+      '探测面与实跑面不同源 ⇒ 探测绿、实跑崩的口子没堵上（同一份原生模块只能满足一个 ABI ⇒ 必有一腿加载不了）。',
+    `${EVIDENCE_MARKER}exec 侧 = ${describeNodeIdentity(input.exec)}；${input.other.label} = ${describeNodeIdentity(input.other.identity)}`,
+    `差在哪：${describeNodeDrift(input.exec, input.other.identity)}`,
+    '怎么对齐：把真实 exec 腿的 node 顶到 spawn env 的 PATH 首位' +
+      '（mise 调用还要设 MISE_ACTIVATE_AGGRESSIVE=1 ⇒ mise 内层 PATH 首位也是它）⇒ 两条腿合一。',
+    `对齐之后再重编（产物 ABI = 真实 exec 腿的 ABI）：${input.rebuild}（目标 = ${input.target}）`,
+  ].join('\n');
+}
+
+/**
+ * 真实 exec 腿的 rebuild 口径（**产物 ABI 必须是这一颗 node 的 ABI**）。
+ *
+ * 口径：
+ *   - 真实 exec 腿就是 mise 钉版腿 ⇒ `mise exec node@X -- npm rebuild`（exec 层解析 npm ⇒ 钉版 ABI）；
+ *   - 否则 ⇒ 把真实 exec 腿的 node 顶到 PATH 最前重编（产物 = 那颗 node 的 ABI）。
+ * why 不再一律 mise 前缀：产物 ABI 要跟着**实跑**那颗 node 走 ⇒ 一律 mise 前缀会编出另一条腿的
+ *   ABI ⇒ 重编完立刻复发（「重编了还崩」的复发根因，见 reports/ops/preflight-probe-vs-exec-node.md §一）。
+ */
+function rebuildCommandForExecLeg(input: {
+  readonly exec: NativeNodeIdentity;
+  readonly pinned: NativeNodeIdentity | undefined;
+  readonly pinnedVersion: string | undefined;
+  readonly rootDir: string;
+  readonly target: string;
+}): string {
+  const prefix = `cd ${input.rootDir} &&`;
+  const sameAsPinned =
+    input.pinned !== undefined &&
+    input.pinnedVersion !== undefined &&
+    !hasNodeLegDrift(input.exec, input.pinned);
+  if (sameAsPinned) {
+    return `${prefix} mise exec node@${input.pinnedVersion} -- npm rebuild ${input.target}`;
+  }
+  const dir = input.exec.binary.length > 0 ? path.dirname(input.exec.binary) : '';
+  return `${prefix} env PATH="${dir}:$PATH" npm rebuild ${input.target}`;
 }
 
 /** 单条 node 腿的探测结论（该腿各文件的加载结果 + 该腿实测的 node 版本 / ABI）。 */
@@ -927,64 +1263,41 @@ function findPackageRoot(file: string): string | null {
 }
 
 /**
- * 每条腿各自的 rebuild 口径（**各编各的 ABI**）：
- *   - mise 钉版腿：`mise exec node@X -- npm rebuild`（mise exec 层解析 npm ⇒ 产物 = 钉版 ABI）；
- *   - PATH 腿：把该 node 所在 bin 目录顶到 PATH 最前 ⇒ npm 解析到同一套 node（产物 = 该腿 ABI）。
- *     旧指引一律 mise 前缀 ⇒ PATH 腿编出错 ABI（「重编了还崩」的复发根因）。
+ * 造 blocked reason（**可行动指引**：确切 rebuild 命令 + 目标 node 路径/版本 + 两个 ABI 数字）。
+ *
+ * 口径（@since task_1797770011520_7）：判据只来自**真实 exec 路径**那颗 node ⇒
+ *   「目标 node」就是它 ⇒ rebuild 口径也按它给（**产物 ABI 必须 = 实跑那颗 node 的 ABI**）。
  */
-function rebuildCommandForLeg(runtime: NativeNodeRuntime, rootDir: string, target: string): string {
-  if (runtime.kind === 'mise') {
-    return `cd ${rootDir} && mise exec node@${runtime.version} -- npm rebuild ${target}`;
-  }
-  return `cd ${rootDir} && env PATH="${path.dirname(runtime.binary)}:$PATH" npm rebuild ${target}`;
-}
-
-/** 单条腿的展示名（实测版本 / ABI；探针没给出 ⇒ 如实写探不到）。 */
-function describeProbeLeg(leg: ProbeLegOutcome): string {
-  const measured =
-    leg.nodeVersion.length > 0
-      ? `实测 ${leg.nodeVersion}${leg.abi.length > 0 ? ` / NODE_MODULE_VERSION ${leg.abi}` : ''}`
-      : '探针未给出版本';
-  return leg.runtime.kind === 'mise'
-    ? `mise exec node@${leg.runtime.version} 腿（${measured}）`
-    : `PATH node ${leg.runtime.binary} 腿（${measured}）`;
-}
-
-/** 造 blocked reason（**可行动指引**：确切 rebuild 命令 + 目标 node 版本 + 两个 ABI 数字）。 */
 function buildBlockedReason(input: {
   readonly file: string;
   readonly message: string;
-  readonly runtime: NativeNodeRuntime;
   readonly rootDir: string;
-  readonly nodeVersion: string;
-  readonly legs: readonly ProbeLegOutcome[];
+  readonly exec: NativeNodeIdentity;
+  readonly pinned: NativeNodeIdentity | undefined;
+  readonly pinnedVersion: string | undefined;
 }): string {
   const moduleName = moduleNameFromPath(input.file);
   const abi = parseAbiNumbers(input.message);
-  const runnerPrefix =
-    input.runtime.kind === 'mise' ? `mise exec node@${input.runtime.version} -- ` : '';
-  const targetNode = input.runtime.kind === 'mise' ? `node@${input.runtime.version}` : 'PATH 上的 node';
-  const nodeVersion = input.nodeVersion.length > 0 ? input.nodeVersion : targetNode;
   const rebuildTarget = moduleName ?? '该包';
+  const rebuild = rebuildCommandForExecLeg({
+    exec: input.exec,
+    pinned: input.pinned,
+    pinnedVersion: input.pinnedVersion,
+    rootDir: input.rootDir,
+    target: rebuildTarget,
+  });
+  const measured =
+    input.exec.version.length > 0
+      ? `实测 ${input.exec.version}${input.exec.abi.length > 0 ? ` / NODE_MODULE_VERSION ${input.exec.abi}` : ''}`
+      : '探针未给出版本';
   const lines = [
-    `worker native 依赖 ABI 失配：${rebuildTarget} 的原生模块不能被本次运行用的 node 加载 ⇒ ` +
+    `worker native 依赖 ABI 失配：${rebuildTarget} 的原生模块不能被**真实 exec 路径**上的 node 加载 ⇒ ` +
       '已在拉起前拦截（不建工作区、不落产物、不静默重试）。',
     `${EVIDENCE_MARKER}${input.message}`,
-    `修复：cd ${input.rootDir} && ${runnerPrefix}npm rebuild ${rebuildTarget}`,
-    `口径：目标 node = ${nodeVersion}（${targetNode}，运行时要求 NODE_MODULE_VERSION ${abi.requiredAbi ?? '?'}）；` +
+    `修复：${rebuild}`,
+    `口径：目标 node = ${input.exec.binary}（${measured}，运行时要求 NODE_MODULE_VERSION ${abi.requiredAbi ?? '?'}）；` +
       `该原生模块编于 NODE_MODULE_VERSION ${abi.compiledAbi ?? '?'}；重编后两者应一致。`,
   ];
-  if (input.legs.length > 1) {
-    lines.push(
-      `本次 spawn 实际会用到 ${input.legs.length} 颗不同的 node（**每颗都要能加载它**；只重编探到的那颗会立刻复发）：`
-    );
-    for (const leg of input.legs) {
-      const marker = leg.runtime === input.runtime ? '（本次失配的腿）' : '';
-      lines.push(
-        `  · ${describeProbeLeg(leg)}${marker} ⇒ ${rebuildCommandForLeg(leg.runtime, input.rootDir, rebuildTarget)}`
-      );
-    }
-  }
   return lines.join('\n');
 }
 
