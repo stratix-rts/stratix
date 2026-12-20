@@ -797,11 +797,3 @@ export const escalateReportTool: ToolSpec = {
     });
   },
 };
-
-/** 四件原语的清单序（server.ts 的 DEFAULT_MCP_TOOLS 按 order 排）。 */
-export const ORCHESTRATION_MCP_TOOLS: readonly ToolSpec[] = [
-  taskEventsTool,
-  deliveryMergeTool,
-  releaseDeployTool,
-  escalateReportTool,
-];
