@@ -360,6 +360,27 @@ import {
   DEATH_SOURCE_CHAIN_LABEL,
   MODEL_FLAG_KINDS,
 } from './cli-transport/transport';
+import {
+  applyHeartbeatResult,
+  CHANNEL_HEARTBEAT_BASE_INTERVAL_MS,
+  CHANNEL_HEARTBEAT_MAX_INTERVAL_MS,
+  CHANNEL_HEARTBEAT_MIN_INTERVAL_MS,
+  CHANNEL_HEARTBEAT_UNAVAILABLE_THRESHOLD,
+  createChannelHeartbeatState,
+  DEFAULT_CHANNEL_HEARTBEAT_TUNING,
+  ensureHeartbeatScheduled,
+  heartbeatDue,
+  heartbeatIntervalFor,
+  isChannelUsable,
+  markDegraded,
+  requestHeartbeatNow as requestHeartbeatNowState,
+  scheduleHeartbeat,
+  setHeartbeatIntervalOverride,
+  type ChannelHeartbeatOutcome,
+  type ChannelHeartbeatState,
+  type ChannelHeartbeatTuning,
+  type ChannelObservationStatus,
+} from './channel-heartbeat';
 import { TASK_TIMEOUT_REAP_REASON } from './cli-transport/timeout-reason';
 import type {
   DeliveryGateOutcome,
@@ -386,10 +407,11 @@ import {
   rankPullCandidatesByAffinity,
   resolveWorkerAffinityProfile,
 } from './pull-affinity';
-import type {
-  RateLimitBreakerPersistence,
-  RateLimitBreakerSnapshot,
-  RateLimitBreakerSnapshotChannel,
+import {
+  RATE_LIMIT_BREAKER_SNAPSHOT_VERSION,
+  type RateLimitBreakerPersistence,
+  type RateLimitBreakerSnapshot,
+  type RateLimitBreakerSnapshotChannel,
 } from './rate-limit-breaker-store';
 import {
   resolveSessionReferences,
@@ -845,8 +867,29 @@ export interface RateLimitBreakerOptions {
   readonly quotaDefaultCooldownMs?: number;
   /** 配额连续耗尽的退避倍数（缺省 2）—— 再耗尽要更久，但受 24h 上限封顶（有界）。 */
   readonly quotaBackoffMultiplier?: number;
-  /** 配额恢复探针的首次间隔（ms；缺省 15min），失败后退避受普通 30min 上限封顶。 */
-  readonly quotaProbeBaseCooldownMs?: number;
+  /**
+   * **心跳的缺省第一档间隔**（ms；缺省 15min）—— @since mission_1797720454678_8。
+   *
+   * why 独立于冷却参数：心跳节奏是**问上游还在不在**的节奏，
+   *   与「上游让我们等多久」（退避提示）是两件事 —— 前者是我们定的，后者是上游给的。
+   */
+  readonly heartbeatBaseIntervalMs?: number;
+  /**
+   * **心跳间隔的上限档**（ms；缺省 30min）—— 退避涨到它为止（**有界**）。
+   *
+   * why 要上限：通道可能永久坏（凭据失效 / 账号停用）⇒ 心跳间隔不许无限增长，
+   *   否则「越坏越久才探一次」会变成事实上的停止探活。
+   */
+  readonly heartbeatMaxIntervalMs?: number;
+  /** 心跳间隔的退避倍数（缺省 8）—— 与上限档一起把缺省节奏定成 15 / 30 两档。 */
+  readonly heartbeatIntervalMultiplier?: number;
+  /**
+   * 两次心跳探测之间的**地板**（ms；缺省 30s）—— 防「探针自旋」。
+   *
+   * why：心跳间隔可被配得很小（甚至 0），照排期就会每次探测都真打一次上游
+   *   ⇒ 白烧额度还占 CPU。地板只管探测频率，不影响受理判据。
+   */
+  readonly heartbeatMinIntervalMs?: number;
   /**
    * 配额分组（@since task_260）—— 同组的 kind **共用一条熔断通道**。
    *
@@ -877,35 +920,87 @@ export interface RateLimitBreakerOptions {
    *   恢复 / 丢弃 / 落盘失败各记一行（「恢复还是新建」要能从日志看出来）。
    */
   readonly logger?: (line: string) => void;
+  /**
+   * 通道观察态变化的通知口（@since mission_1797720454678_8；缺省静默）。
+   *
+   * 什么时候会响：**只有两处**（其余变化不打扰人）：
+   *   - `channel_unavailable` —— 连续心跳失败达阈值 ⇒ 标注「疑似永久不可用」
+   *     （**一次性**：同一条通道的同一次不可用只响一次，恢复前不再响）；
+   *   - `channel_recovered` —— 撤标注回岗（恢复后响一次）。
+   *
+   * why 是口而不是直接写日志：通知要送到**副驾 / owner** 面前（HUD 通知面），
+   *   日志只有运维看得见；组合根接 pushNotice 那一族。
+   */
+  readonly onChannelHealthEvent?: (event: ChannelHealthEvent) => void;
+  /**
+   * 「疑似永久不可用」的判定阈值（连续心跳失败次数；缺省 3）——
+   * @since mission_1797720454678_8。
+   *
+   * why 可配：不同上游的抖动幅度不同（有的通道偶发失败很正常），
+   *   阈值太低会把**偶发**失败误标成「永久不可用」（误封一条好通道）；
+   *   太高则真坏了也不标（派单方还在往里撞）。
+   */
+  readonly heartbeatUnavailableThreshold?: number;
 }
 
-/** 首次 429 的默认冷却时长（1 分钟）。 */
-export const RATE_LIMIT_BASE_COOLDOWN_MS = 60_000;
-/** 冷却上限（30 分钟）—— 退避再高也不许超过它。 */
-export const RATE_LIMIT_MAX_COOLDOWN_MS = 30 * 60_000;
-/** 指数退避的倍数上限。 */
-export const RATE_LIMIT_MAX_BACKOFF_MULTIPLIER = 8;
-/** 配额恢复探针的首次间隔（15 分钟）。 */
-export const RATE_LIMIT_QUOTA_PROBE_BASE_COOLDOWN_MS = 15 * 60_000;
-/** 单路配额探针的最小提示与有界等待。 */
-export const RATE_LIMIT_QUOTA_PROBE_PROMPT = 'Reply with OK.';
-export const RATE_LIMIT_QUOTA_PROBE_TIMEOUT_MS = 60_000;
 /**
- * 单路配额探针的输出事件预算（@since mission_1797720449036_5）。
+ * 通道观察态的**变化事件**（@since mission_1797720454678_8）。
+ *
+ * why 只这两种：观察态的其余变化（失败计数 +1、档位前进）不值钱，
+ *   只有「疑似永久不可用」与「恢复回岗」这两件事需要人知道。
+ */
+export type ChannelHealthEvent =
+  | {
+      readonly type: 'channel_unavailable';
+      /** 通道键（分组 = 组内首个成员；未分组 = kind 本身）。 */
+      readonly channel: string;
+      /** 落在这条通道上的全部 kind（配额分组时不止一个）。 */
+      readonly kinds: readonly string[];
+      /** 连续心跳失败次数（达阈值那一刻的计数）。 */
+      readonly consecutiveFailures: number;
+      /** 事件时刻（ms；熔断器时钟口径）。 */
+      readonly at: number;
+    }
+  | {
+      readonly type: 'channel_recovered';
+      readonly channel: string;
+      readonly kinds: readonly string[];
+      /** 恢复前连续失败过多少次（0 = 没失败过就恢复了）。 */
+      readonly consecutiveFailures: number;
+      readonly at: number;
+    };
+
+/**
+ * 心跳间隔的**缺省第一档**（15 分钟）—— @since mission_1797720454678_8。
+ *
+ * why 从「首次 429 冷却 1 分钟」改成 15 分钟：owner 定调「通道管理收敛为观察态 + 心跳，
+ *   节奏缺省 15 / 30 分钟」—— 那一分钟是**猜**上游何时恢复，心跳是**问**。
+ *   上游给了恢复提示（Retry-After / resetAt）时照旧采纳上游的（证据优先，见 settleInner）。
+ */
+export const RATE_LIMIT_BASE_COOLDOWN_MS = 15 * 60_000;
+/** 心跳间隔上限（30 分钟）—— 退避再高也不许超过它（**有界**）。 */
+export const RATE_LIMIT_MAX_COOLDOWN_MS = 30 * 60_000;
+/** 指数退避的倍数上限（缺省 8 ⇒ 缺省两档：15 分钟 → 30 分钟封顶）。 */
+export const RATE_LIMIT_MAX_BACKOFF_MULTIPLIER = 8;
+/** 心跳探测的最小提示与有界等待。 */
+export const RATE_LIMIT_HEARTBEAT_PROMPT = 'Reply with OK.';
+export const RATE_LIMIT_HEARTBEAT_TIMEOUT_MS = 60_000;
+/**
+ * 单路心跳探测的输出事件预算（@since mission_1797720449036_5）。
  *
  * why 不是 1：jsonl adapter（claude-code 等）真实流**首条是 init/system 前导行**，解析成
  *   session 事件 —— `pumpEvents` 里它在 `applySession` 去重后照样经 `admitOutputEvent()`
  *   计入预算，第二条才是 assistant 回复。旧预算 1 下第二个计数事件必然触发
- *   `terminate('output_budget_exceeded')` ⇒ 探针收到 error ⇒ `settleQuotaProbe(failed)`
+ *   `terminate('output_budget_exceeded')` ⇒ 探针收到 error ⇒ 心跳结算 failed
  *   续窗 —— 结构性必败（journal 实证：12-20 00:05→06:35 连续 14 个 generation
  *   均死于该码，`结果=done` 计数 0）。2 = 覆盖「前导计数事件至多 1 条 + 首条 message」的
  *   **最小**常数：前导已与回复同行的形态（opencode 同行 session+text）也恰好够；
  *   失控保护语义不放松 —— 前导之后的垃圾真实产出超预算仍照旧终止（回归钉子见
  *   `src/app/services/cli-transport/__tests__/quota-probe-jsonl-budget.test.ts`）。
- *   探针循环结算语义（首 message ⇒ done）与 60s 墙钟逐字不动；正式任务的全局预算口径
+ *   探测循环结算语义（首 message ⇒ done）与 60s 墙钟逐字不动；正式任务的全局预算口径
  *   不经此处（`executionOptionsFor` 链路零变化）。
  */
-export const RATE_LIMIT_QUOTA_PROBE_MAX_OUTPUT_EVENTS = 2;
+export const RATE_LIMIT_HEARTBEAT_MAX_OUTPUT_EVENTS = 2;
 
 /** 通道状态：closed（正常） / open（冷却中） / half_open（试通中）。 */
 export type RateLimitStatus = 'closed' | 'open' | 'half_open';
@@ -915,6 +1010,27 @@ export interface RateLimitChannelView {
   readonly status: RateLimitStatus;
   /** 冷却到什么时候（ms 时间戳；closed 时为 0）。 */
   readonly cooldownUntil: number;
+  /**
+   * **观察态**（@since mission_1797720454678_8）—— 受理判据就是它
+   * （健康 / 异常 / 疑似永久不可用），`status` 是近端探测记账。
+   */
+  readonly observation: ChannelObservationStatus;
+  /**
+   * 下一次心跳到期时刻（ms；0 = 没有排期 = 通道健康不必探）——
+   * @since mission_1797720454678_8。
+   *
+   * why 与 `cooldownUntil` 分开：`cooldownUntil` 是**退避提示**（上游给的恢复时刻），
+   *   `nextHeartbeatAt` 是**心跳排期**（我们什么时候去问）—— 受理看后者。
+   */
+  readonly nextHeartbeatAt: number;
+  /** 连续心跳失败次数（达阈值 ⇒ 疑似永久不可用）。 */
+  readonly heartbeatFailures: number;
+  /** 最近一次心跳探测时刻（ms；0 = 从没探过）。 */
+  readonly lastHeartbeatAt: number;
+  /** 最近一次心跳探测结果（true = 上游有响应；null = 从没探过）。 */
+  readonly lastHeartbeatOk: boolean | null;
+  /** 这条通道是不是「疑似永久不可用」（连续心跳失败达阈值；心跳仍在继续）。 */
+  readonly unavailable: boolean;
   /** 连续 429 次数（退避档位；成功清零）。 */
   readonly failures: number;
   /**
@@ -982,16 +1098,18 @@ export interface RateLimitAdmission {
    */
   readonly rateLimitKind?: RateLimitKind;
   /**
-   * 拒绝的**原因分类**（@since task_1797270673953_105）——
-   *   `cooldown`（冷却期内：上游仍在限流）/ `probe_busy`（half-open 试通名额已被占）。
+   * 拒绝的**原因分类**（@since task_1797270673953_105；@since mission_1797720454678_8 扩词表）——
+   *   `heartbeat_pending`（心跳还没到期：最近一次证据是异常，通道状态未知）/
+   *   `probe_busy`（探活名额已被占）/ `channel_unavailable`（疑似永久不可用）。
    *
-   * why 要分类：两种拒绝的**后续动作不同** ——
-   *   `cooldown` 是「上游明确在限流」（新来的任务照既有语义快速失败：这是上游的答复，调用方自己重试）；
-   *   `probe_busy` 是「有一路正在试通，通道马上就要恢复」
+   * why 要分类：几种拒绝的**后续动作不同** ——
+   *   `heartbeat_pending` 是「通道此刻异常，等下一次心跳给证据」（调用方照 retryAfterMs 再来）；
+   *   `probe_busy` 是「有一路正在探活，通道马上就要恢复」
    *   （这一路**原地等待**即可 —— 烧掉它是白烧：进程压根没拉起，单子却被判死，
-   *     编组任务跟着连坐，见 mission_147 事故）。
+   *     编组任务跟着连坐，见 mission_147 事故）；
+   *   `channel_unavailable` 是「这条通道大概坏了」（心跳仍在继续，但派单方该改道或排队）。
    */
-  readonly blockedBy?: 'cooldown' | 'probe_busy';
+  readonly blockedBy?: 'heartbeat_pending' | 'probe_busy' | 'channel_unavailable';
 }
 
 /** 终局口径：done（成功）/ rate_limited（限流）/ failed（其它失败）。 */
@@ -1027,8 +1145,14 @@ export type RateLimitSettleResult =
   | { readonly applied: true }
   | { readonly applied: false; readonly reason: 'stale_generation' };
 
-/** 一路低成本配额探针的租约；不占用正式任务的 half-open 试通名额。 */
-export interface RateLimitQuotaProbeLease {
+/**
+ * 一路**心跳探测**的租约（@since mission_1797720454678_8）——
+ * 不占用正式任务的 half-open 试通名额。
+ *
+ * why 独立租约：心跳探测是**问上游还在不在**（最小提示 + 有界等待），
+ *   不是业务任务 —— 它不该占掉业务任务的探活名额，也不该被业务任务的结算改写。
+ */
+export interface ChannelHeartbeatLease {
   readonly kind: AgentKind;
   readonly generation: number;
   readonly token: number;
@@ -1087,19 +1211,66 @@ export interface RateLimitBreaker {
    *   清单只给通道不给分组，就没法区分「分组共用」与「各管各的」。
    */
   quotaGroups(): readonly (readonly AgentKind[])[];
-  /** 最近一次的配额探针时刻；没有待探测的配额通道时返回 null。 */
-  nextQuotaProbeAt(): number | null;
-  /** 认领一路到期的配额探针；通道保持 open，正式任务仍按原冷却口径拦截。 */
-  claimQuotaProbe(): RateLimitQuotaProbeLease | null;
-  /** 结算探针：成功立即关闭通道，失败按独立指数退避安排下一次探测。 */
-  settleQuotaProbe(lease: RateLimitQuotaProbeLease, outcome: RateLimitOutcome): RateLimitSettleResult;
+  /**
+   * **下一次心跳到期**的时刻（ms；null = 没有待探测的通道）——
+   * @since mission_1797720454678_8。
+   *
+   * why 是「最早的那一个」：调度器据此排下一次定时器（单飞 ⇒ 一次只探一条通道）。
+   */
+  nextHeartbeatAt(): number | null;
+  /**
+   * 认领一路**到期**的心跳探测（@since mission_1797720454678_8）。
+   *
+   * 口径：只认领**观察态异常**的通道（健康的不必探）；单飞（一条通道同时只一路探测）。
+   */
+  claimHeartbeat(): ChannelHeartbeatLease | null;
+  /**
+   * 结算心跳探测（@since mission_1797720454678_8）：
+   *   - 成功 ⇒ **观察态回健康**（受理恢复）+ 审计 + 通知；
+   *   - 失败 ⇒ 连续失败 +1、按档位排下一次心跳；
+   *     连续失败**达阈值** ⇒ 标注「疑似永久不可用」（**一次性**通知），心跳**继续**。
+   */
+  settleHeartbeat(lease: ChannelHeartbeatLease, outcome: ChannelHeartbeatOutcome): RateLimitSettleResult;
   /** 服务停止时释放未结算租约，不改变已落快照的下次探测相位。 */
-  releaseQuotaProbe(lease: RateLimitQuotaProbeLease): void;
+  releaseHeartbeat(lease: ChannelHeartbeatLease): void;
+  /**
+   * **提前探**（@since mission_1797720454678_8）：把某条通道的下一次心跳提到此刻。
+   *
+   * why 需要：心跳节奏是缺省档（15 / 30 分钟），但**有派单需求**时不该等那么久 ——
+   *   副驾传参（`heartbeat_probe`）走这个口。
+   *
+   * @returns 有没有真的提前（通道健康 ⇒ 本来就没有排期 ⇒ 无事可做）。
+   */
+  requestHeartbeatNow(kind: AgentKind): boolean;
+  /**
+   * **调整心跳节奏**（@since mission_1797720454678_8）：覆盖某条通道的心跳间隔。
+   *
+   * @param intervalMs 新间隔（ms）；null = 撤掉覆盖（回到缺省档）。
+   * @returns 有没有生效（通道压根没建过 ⇒ false）。
+   */
+  setHeartbeatInterval(kind: AgentKind, intervalMs: number | null): boolean;
+  /**
+   * **复位观察态**（@since mission_1797720454678_8）—— **逃生舱**。
+   *
+   * 口径：把这条通道的观察态拉回**健康**（撤「疑似永久不可用」标注、清心跳排期、
+   *   清退避计数与冷却点）—— 前提是**人**确认了通道其实可用（例如刚换了凭据）。
+   *
+   * why 需要：观察态是**结论**，结论会过期。没有逃生舱 ⇒ 一次误判就把这条通道
+   *   永久停用（心跳虽在探，但探不出好结果时永远回不来）。
+   *   这是**唯一**的人工写入口 —— 其余状态变化一律来自上游证据。
+   *
+   * @returns 有没有生效（通道压根没建过 ⇒ false）。
+   */
+  resetObservation(kind: AgentKind): boolean;
 }
 
 /** 通道内部态（可变）。 */
 interface RateLimitChannel {
   status: RateLimitStatus;
+  /**
+   * **退避提示**：上游给的（或本地退避算出的）恢复时刻（ms）——
+   * @since mission_1797720454678_8 起**不参与受理裁决**（受理看心跳排期）。
+   */
   cooldownUntil: number;
   failures: number;
   /** 连续配额耗尽次数（与 `failures` 分开）。 */
@@ -1109,21 +1280,27 @@ interface RateLimitChannel {
   generation: number;
   /** 熔断态是否重启后从快照恢复来的（转到 closed 时清回 false）。 */
   restored: boolean;
-  /** 下一次低成本配额探针的绝对时刻；仅 quota_exhausted 的 open 通道使用。 */
-  quotaProbeAt?: number;
-  /** 连续探针失败次数；与正式任务的 429 计数分开。 */
-  quotaProbeFailures?: number;
-  /** 首次旧格式快照已写；后续快照可携带显式探测相位。 */
-  quotaProbePhaseSaved?: boolean;
-  /** 本进程内的探针单飞令牌；不落盘，重启后旧探针自然失效。 */
-  quotaProbeToken?: number;
-  /** 发起本轮配额熔断的 kind；分组通道沿用同一路径探测。 */
-  quotaProbeKind?: AgentKind;
+  /**
+   * **心跳态**（观察态 + 排期 + 连续失败）—— @since mission_1797720454678_8。
+   *
+   * why 与 `status` 分开：`status` 是**近端探测记账**（谁占着探活名额），
+   *   心跳态是**观察结论**（这条通道现在能不能派活）—— 生命周期不同，混一份会失真。
+   */
+  heartbeat: ChannelHeartbeatState;
+  /** 本进程内的心跳单飞令牌；不落盘，重启后旧探测自然失效。 */
+  heartbeatToken?: number;
+  /** 发起本轮心跳的 kind；分组通道沿用同一路径探测。 */
+  heartbeatKind?: AgentKind;
 }
 
-interface RateLimitQuotaProbeSnapshotFields {
-  readonly quotaProbeAt?: number;
-  readonly quotaProbeFailures?: number;
+/** 快照里带的心跳相位字段（@since mission_1797720454678_8）。 */
+interface RateLimitHeartbeatSnapshotFields {
+  readonly nextHeartbeatAt?: number;
+  readonly heartbeatFailures?: number;
+  readonly lastHeartbeatAt?: number;
+  readonly lastHeartbeatOk?: boolean | null;
+  readonly unavailable?: boolean;
+  readonly unavailableNotified?: boolean;
 }
 
 /**
@@ -1201,10 +1378,37 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     1,
     options.quotaBackoffMultiplier ?? RATE_LIMIT_QUOTA_BACKOFF_MULTIPLIER
   );
-  const quotaProbeBaseCooldownMs = Math.max(
-    0,
-    options.quotaProbeBaseCooldownMs ?? RATE_LIMIT_QUOTA_PROBE_BASE_COOLDOWN_MS
-  );
+  /**
+   * **心跳节奏**（@since mission_1797720454678_8）—— 缺省 15 / 30 分钟两档。
+   *
+   * why 独立于退避那三档参数（`baseCooldownMs` / `maxCooldownMs` / `maxBackoffMultiplier`）：
+   *   冷却是**上游给的等待提示**（退避提示，不参与受理裁决），
+   *   心跳是**我们问上游还在不在的节奏** —— 两者语义不同，混用会把「上游说等 250ms」
+   *   变成「我们 250ms 探一次上游」（那是探针自旋）。
+   *   缺省值因此是 15 分钟起步、30 分钟封顶（= owner 要的两档）。
+   */
+  const heartbeatTuning: ChannelHeartbeatTuning = {
+    baseIntervalMs: Math.max(
+      0,
+      options.heartbeatBaseIntervalMs ?? CHANNEL_HEARTBEAT_BASE_INTERVAL_MS
+    ),
+    maxIntervalMs: Math.max(
+      Math.max(0, options.heartbeatBaseIntervalMs ?? CHANNEL_HEARTBEAT_BASE_INTERVAL_MS),
+      options.heartbeatMaxIntervalMs ?? CHANNEL_HEARTBEAT_MAX_INTERVAL_MS
+    ),
+    intervalMultiplier: Math.max(
+      1,
+      options.heartbeatIntervalMultiplier ?? DEFAULT_CHANNEL_HEARTBEAT_TUNING.intervalMultiplier
+    ),
+    unavailableThreshold: Math.max(
+      1,
+      options.heartbeatUnavailableThreshold ?? CHANNEL_HEARTBEAT_UNAVAILABLE_THRESHOLD
+    ),
+    minIntervalMs: Math.max(
+      0,
+      options.heartbeatMinIntervalMs ?? CHANNEL_HEARTBEAT_MIN_INTERVAL_MS
+    ),
+  };
   const channels = new Map<AgentKind, RateLimitChannel>();
 
   /**
@@ -1270,6 +1474,8 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       quotaFailures: 0,
       generation: 0,
       restored: false,
+      // 新通道 = **健康**（从没出过事 ⇒ 没有心跳排期）。
+      heartbeat: { ...createChannelHeartbeatState(), intervalMs: heartbeatTuning.baseIntervalMs },
     };
     channels.set(key, created);
     return created;
@@ -1287,11 +1493,6 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
   /** 有界指数退避：base * mult^(failures-1)，封顶 maxCooldownMs。 */
   const backoffFor = (failures: number): number =>
     Math.min(baseCooldownMs * maxMultiplier ** (failures - 1), maxCooldownMs);
-  /** 探针失败只增 generation；普通开闸同时增 generation 与对应失败计数，两者之差就是探针退避档。 */
-  const quotaProbeFailuresFor = (state: Pick<RateLimitChannel, 'generation' | 'failures' | 'quotaFailures'>): number =>
-    Math.max(0, state.generation - state.failures - state.quotaFailures);
-  const quotaProbeBackoffFor = (failures: number): number =>
-    Math.min(quotaProbeBaseCooldownMs * 2 ** failures, maxCooldownMs);
 
   // ---- 跨重启持久化（@since task_1796755150215_15）----
 
@@ -1316,10 +1517,11 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
   /**
    * 启动恢复（@since task_1796755150215_15）—— 构造期读一次快照，逐条通道处理。
    *
-   * 口径（owner：已过期的冷却不恢复；额度耗尽类冷却重启不算「再试一次」）：
-   *   - `open` 且 `cooldownUntil > now` ⇒ **原样恢复**（冷却点 / 计数 / 分类 / 世代全用快照值）
-   *     ⇒ 冷却保护跨重启连续，重启不会提前放行去再撞一次额度；
-   *   - `open` 但已过期 ⇒ 不恢复（通道回到未建）；
+   * 口径（owner 2026-12-20：**观察态跨重启保留**；冷却提示只是提示，不再是主闸）：
+   *   - **观察态**原样恢复（健康 / 异常 / 疑似永久不可用）—— 这是 v2 快照的核心：
+   *     重启不等于「通道好了」，发版重启后照旧知道「上次探到没有」
+   *     （否则同一条通道立刻再被派活 ⇒ 再撞一次 429）；
+   *   - 心跳排期原样恢复；**已过期 ⇒ 拉回此刻**（重启后第一次心跳立刻可探，不空等一整档）；
    *   - `half_open` ⇒ 恢复成 `open` + **一段短冷却**（baseCooldownMs），计数保留。
    *     why 不恢复成 half_open：half-open 是「严格单路」—— 那一路试通任务是旧进程派的，
      *     随旧进程消失了，**永远不会有 settle**；照原样恢复成 half_open 会让通道永久卡死
@@ -1351,28 +1553,32 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       }
       const targetKey = groupChannel.get(key) ?? key;
       const label = labelFor(key);
-      if (channel.status === 'open' && !(channel.cooldownUntil > at)) {
-        logBreaker(`[task-service] 限流熔断恢复：${key}（${label}）冷却已过期，不恢复`);
-        continue;
-      }
+      /**
+       * **观察态跨重启保留**（@since mission_1797720454678_8）——
+       *   「这条通道上次探到没有」是**观察结论**，不是一次性的冷却提示：
+       *   发版重启后若把观察态清掉，同一条通道会立刻再被派活 ⇒ 再撞一次 429
+       *   （这正是 v2 快照要记观察态的原因）。
+       *   快照里**只有异常通道**（健康的压根不落盘）⇒ 恢复出来要么「疑似永久不可用」，
+       *   要么「异常（degraded）」。
+       */
+      const observation: ChannelObservationStatus = channel.unavailable
+        ? 'unavailable'
+        : 'degraded';
       const cooldownUntil =
         channel.status === 'half_open' ? at + baseCooldownMs : channel.cooldownUntil;
-      const probeSnapshot = channel as RateLimitBreakerSnapshotChannel & RateLimitQuotaProbeSnapshotFields;
-      const savedProbeAt = probeSnapshot.quotaProbeAt;
-      const restoredProbeAt =
-        typeof savedProbeAt === 'number' && Number.isFinite(savedProbeAt) && savedProbeAt >= 0
-          ? savedProbeAt
-          : Math.min(
-              cooldownUntil,
-              snapshot.savedAt + quotaProbeBackoffFor(Math.max(0, quotaProbeFailuresFor(channel) - 1))
-            );
+      // 心跳排期：快照里的值；已过期 ⇒ 拉回 now（重启后第一次心跳立刻可探，不空等一整档）。
+      const restoredHeartbeatAt = Math.max(at, channel.nextHeartbeatAt);
       const keptKey = restoredKeys.get(targetKey);
       const previous = channels.get(targetKey);
       // 多条快照通道落到当前配置的**同一条**通道（旧配置未分组、新配置并成一组）⇒
-      //   保守：留冷却**更晚结束**的那条（并组后额度是同一份，短的那一方不代表整组已恢复）。
-      if (previous && keptKey !== undefined && previous.cooldownUntil > cooldownUntil) {
+      //   保守：留**排期更晚**的那条（并组后额度是同一份，短的那一方不代表整组已恢复）。
+      if (
+        previous &&
+        keptKey !== undefined &&
+        (previous.heartbeat.nextHeartbeatAt ?? 0) > (restoredHeartbeatAt ?? 0)
+      ) {
         logBreaker(
-          `[task-service] 限流熔断恢复：${key}（${label}）与 ${keptKey} 在当前配置下共用一条通道，冷却更晚结束的是 ${keptKey}，跳过 ${key}`
+          `[task-service] 限流熔断恢复：${key}（${label}）与 ${keptKey} 在当前配置下共用一条通道，心跳排期更晚的是 ${keptKey}，跳过 ${key}`
         );
         continue;
       }
@@ -1384,20 +1590,17 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
         ...(channel.lastKind !== null ? { lastKind: channel.lastKind } : {}),
         generation: channel.generation,
         restored: true,
-        ...(channel.lastKind === 'quota_exhausted'
-          ? {
-              quotaProbeAt: restoredProbeAt,
-              quotaProbeFailures:
-                typeof probeSnapshot.quotaProbeFailures === 'number' &&
-                Number.isFinite(probeSnapshot.quotaProbeFailures) &&
-                probeSnapshot.quotaProbeFailures >= 0
-                  ? probeSnapshot.quotaProbeFailures
-                  : quotaProbeFailuresFor(channel),
-              quotaProbeKind: key,
-              quotaProbePhaseSaved:
-                typeof savedProbeAt === 'number' && Number.isFinite(savedProbeAt) && savedProbeAt >= 0,
-            }
-          : {}),
+        heartbeat: {
+          observation,
+          nextHeartbeatAt: restoredHeartbeatAt,
+          intervalMs: heartbeatTuning.baseIntervalMs,
+          failures: channel.heartbeatFailures,
+          lastHeartbeatAt: channel.lastHeartbeatAt === 0 ? null : channel.lastHeartbeatAt,
+          lastHeartbeatOk: channel.lastHeartbeatOk,
+          unavailableNotified: channel.unavailableNotified,
+          overrideIntervalMs: null,
+        },
+        heartbeatKind: key,
       });
       restoredKeys.set(targetKey, key);
       if (keptKey !== undefined) {
@@ -1405,13 +1608,13 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
           `[task-service] 限流熔断恢复：${key}（${label}）与 ${keptKey} 在当前配置下共用一条通道，冷却更晚结束的是 ${key}，覆盖 ${keptKey}`
         );
       }
-      if (channel.status === 'half_open') {
+      if (observation === 'unavailable') {
         logBreaker(
-          `[task-service] 限流熔断恢复：${key}（${label}）上次停在试通中（half-open），试通任务随旧进程消失，短冷却后再放一路试通（冷却约 ${Math.ceil(baseCooldownMs / 1000)} 秒）`
+          `[task-service] 限流熔断恢复：${key}（${label}）上次标注「疑似永久不可用」，观察态跨重启保留，心跳继续探（恢复即回岗）`
         );
       } else {
         logBreaker(
-          `[task-service] 限流熔断恢复：${key}（${label}）冷却剩余约 ${Math.ceil((cooldownUntil - at) / 1000)} 秒`
+          `[task-service] 限流熔断恢复：${key}（${label}）观察态为异常（跨重启保留），心跳排期约 ${Math.ceil((restoredHeartbeatAt - at) / 1000)} 秒后`
         );
       }
     }
@@ -1420,7 +1623,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
 
   /** 通道态指纹（判「这次结算到底改没改状态」用；只在接了持久化时算）。 */
   const fingerprintOf = (state: RateLimitChannel): string =>
-    `${state.status}|${state.cooldownUntil}|${state.failures}|${state.quotaFailures}|${String(state.lastKind)}|${state.generation}|${String(state.quotaProbeAt)}|${String(state.quotaProbeFailures)}`;
+    `${state.status}|${state.cooldownUntil}|${state.failures}|${state.quotaFailures}|${String(state.lastKind)}|${state.generation}|${state.heartbeat.observation}|${String(state.heartbeat.nextHeartbeatAt)}|${state.heartbeat.failures}|${String(state.heartbeat.lastHeartbeatAt)}|${String(state.heartbeat.lastHeartbeatOk)}|${String(state.heartbeat.unavailableNotified)}`;
 
   /**
    * 落盘（@since task_1796755150215_15）—— 把**当前**的 open / half_open 通道写成一份快照。
@@ -1431,27 +1634,32 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
    */
   const persist = (): void => {
     if (!persistence) return;
-    const saved: (RateLimitBreakerSnapshotChannel & RateLimitQuotaProbeSnapshotFields)[] = [];
+    const saved: RateLimitBreakerSnapshotChannel[] = [];
     for (const [key, state] of channels) {
-      if (state.status === 'closed') continue;
-      const probeFailures = state.quotaProbeFailures ?? 0;
+      // 只存**异常**通道（健康 = 没有排期 = 没有观察结论要记）。
+      if (state.status === 'closed' && state.heartbeat.observation === 'healthy') continue;
+      // 快照的 status 只认 open / half_open（closed 的通道没有「异常」要记；
+      //   万一观察态还异常着，落成 open —— 恢复时按观察态重建）。
+      const status: 'open' | 'half_open' = state.status === 'half_open' ? 'half_open' : 'open';
       saved.push({
         key,
-        status: state.status,
+        status,
         cooldownUntil: state.cooldownUntil,
+        nextHeartbeatAt: state.heartbeat.nextHeartbeatAt ?? 0,
         failures: state.failures,
         quotaFailures: state.quotaFailures,
+        heartbeatFailures: state.heartbeat.failures,
+        lastHeartbeatAt: state.heartbeat.lastHeartbeatAt ?? 0,
+        lastHeartbeatOk: state.heartbeat.lastHeartbeatOk,
+        unavailable: state.heartbeat.observation === 'unavailable',
+        unavailableNotified: state.heartbeat.unavailableNotified,
         lastKind: state.lastKind ?? null,
         generation: state.generation,
-        ...(state.quotaProbeAt !== undefined && (probeFailures > 0 || state.quotaProbePhaseSaved)
-          ? { quotaProbeAt: state.quotaProbeAt, quotaProbeFailures: probeFailures }
-          : {}),
       });
-      if (state.quotaProbeAt !== undefined) state.quotaProbePhaseSaved = true;
     }
     saved.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     try {
-      persistence.save({ version: 1, savedAt: now(), channels: saved });
+      persistence.save({ version: RATE_LIMIT_BREAKER_SNAPSHOT_VERSION, savedAt: now(), channels: saved });
     } catch (error) {
       logBreaker(
         `[task-service] 限流熔断落盘失败（不影响本轮结算）：${describeBreakerError(error)}`
@@ -1459,29 +1667,34 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     }
   };
 
+  /**
+   * 准入裁决（@since mission_1797720454678_8：**受理判据 = 最近一次心跳证据**）。
+   *
+   * ============ 三档观察态 ⇒ 三种裁决 ============
+   *   `healthy`     —— 最近一次证据是好的 ⇒ **受理**。
+   *   `degraded`    —— 最近一次证据是异常（上游拒绝过 / 心跳失败过）⇒ 通道状态**未知**：
+   *                    - 上游给的等待窗口**没过** ⇒ 拒（`heartbeat_pending`）：
+   *                      等下一次心跳给证据（retryAfterMs = 距下一次心跳 / 窗口到期的较早者）；
+   *                    - 等待窗口**已过** ⇒ 放**一路**真实任务去取新证据
+   *                      （= 旧的试通名额；这一路成功 ⇒ 观察态回健康）。
+   *   `unavailable` —— 连续心跳失败达阈值（疑似永久不可用）⇒ **一律不受理**
+   *                    （`channel_unavailable`）；心跳**继续**探，恢复了自动回岗。
+   *
+   * ============ 为什么没有「封禁 / 解禁」 ============
+   *   旧口径是「冷却到期 ⇒ 放行」（猜上游何时恢复）；现在改成「**心跳 OK 才放行**」
+   *   （问上游还在不在）。`cooldownUntil` 降级为**退避提示**（上游说等多久就等多久），
+   *   不再是受理的主闸。
+   *
+   * why 单飞（`probe_busy`）还在：同一通道同时只探一路 ——
+   *   两个进程一起撞上游配额是旧事故的根因，那道闸不许拆。
+   */
   const admitInner = (kind: AgentKind): RateLimitAdmission => {
     const state = stateFor(kind);
     const at = now();
-
-    if (state.status === 'open') {
-      if (at < state.cooldownUntil) {
-        const remaining = state.cooldownUntil - at;
-        return {
-          allowed: false,
-          generation: state.generation,
-          message: `「${labelFor(kind)}」触发上游限流（429），通道熔断中（剩余约 ${Math.ceil(remaining / 1000)} 秒）`,
-          retryAfterMs: remaining,
-          blockedBy: 'cooldown',
-          ...(state.lastKind !== undefined ? { rateLimitKind: state.lastKind } : {}),
-        };
-      }
-      // 冷却到期 → half-open：**本路占用唯一的试通名额**。
-      state.status = 'half_open';
-      return { allowed: true, generation: state.generation };
-    }
+    const observation = state.heartbeat.observation;
 
     if (state.status === 'half_open') {
-      // 试通名额已被占（同一 kind 的并发另一路 → 快速失败）。
+      // 探活 / 试通名额已被占（同一通道的并发另一路 → 快速失败）。
       // **严格单路**：试通结算（done / rate_limited / failed）之前一律拒绝 ——
       //   不设超时回收兜底（兜底会让第二个真实任务与仍在运行的试通并发，
       //   两个进程一起撞上游配额）。既有任务的 timeout / abort / transport 收尾
@@ -1490,11 +1703,53 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       return {
         allowed: false,
         generation: state.generation,
-        message: `「${labelFor(kind)}」正在试通（half-open），同通道的并发任务快速失败`,
+        message: `「${labelFor(kind)}」正在探活（同一通道只放一路），同通道的并发任务快速失败`,
         retryAfterMs: baseCooldownMs,
         blockedBy: 'probe_busy',
         ...(state.lastKind !== undefined ? { rateLimitKind: state.lastKind } : {}),
       };
+    }
+
+    if (observation === 'unavailable') {
+      // 疑似永久不可用 ⇒ 不受理（心跳仍在继续，恢复了自动回岗）。
+      const nextIn =
+        state.heartbeat.nextHeartbeatAt === null
+          ? heartbeatTuning.maxIntervalMs
+          : Math.max(0, state.heartbeat.nextHeartbeatAt - at);
+      return {
+        allowed: false,
+        generation: state.generation,
+        message:
+          `「${labelFor(kind)}」连续心跳失败 ${state.heartbeat.failures} 次，疑似永久不可用` +
+          `（心跳仍在继续，恢复即回岗；派单可改道健康通道）`,
+        retryAfterMs: nextIn,
+        blockedBy: 'channel_unavailable',
+        ...(state.lastKind !== undefined ? { rateLimitKind: state.lastKind } : {}),
+      };
+    }
+
+    if (observation === 'degraded') {
+      // 观察态异常：等**证据**（心跳），别猜上游何时恢复。
+      if (at < state.cooldownUntil) {
+        const remaining = state.cooldownUntil - at;
+        const heartbeatIn =
+          state.heartbeat.nextHeartbeatAt === null
+            ? remaining
+            : Math.max(0, state.heartbeat.nextHeartbeatAt - at);
+        return {
+          allowed: false,
+          generation: state.generation,
+          message:
+            `「${labelFor(kind)}」最近一次证据异常，等待心跳确认` +
+            `（上游给的等待窗口约 ${Math.ceil(remaining / 1000)} 秒，心跳约 ${Math.ceil(heartbeatIn / 1000)} 秒后）`,
+          retryAfterMs: Math.max(0, Math.min(remaining, heartbeatIn)),
+          blockedBy: 'heartbeat_pending',
+          ...(state.lastKind !== undefined ? { rateLimitKind: state.lastKind } : {}),
+        };
+      }
+      // 上游给的等待窗口已过 ⇒ 放**一路**真实任务去取新证据（这一路成功 ⇒ 回健康）。
+      state.status = 'half_open';
+      return { allowed: true, generation: state.generation };
     }
 
     return { allowed: true, generation: state.generation };
@@ -1601,8 +1856,8 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
         //   （否则短冷却会被报成配额长窗口 —— 与 task_248 R3 同一纪律）。
         if (limitKind === 'quota_exhausted') state.quotaFailures += 1;
         else state.failures += 1;
-        state.quotaProbeToken = undefined;
-        if (state.lastKind === 'quota_exhausted') state.quotaProbeAt = Math.min(state.quotaProbeAt ?? at, at);
+        // 观察态 ⇒ 异常（这一条 429 就是**证据**）；心跳排期**不推迟**（已有排期照旧）。
+        state.heartbeat = ensureHeartbeatScheduled(state.heartbeat, at, heartbeatTuning);
         return { applied: true };
       }
 
@@ -1624,10 +1879,9 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
         });
         state.status = 'open';
         state.cooldownUntil = at + recovery.cooldownMs;
-        state.quotaProbeAt = Math.min(state.cooldownUntil, at + quotaProbeBackoffFor(0));
-        state.quotaProbeFailures = 0;
-        state.quotaProbeKind = kind;
-        state.quotaProbeToken = undefined;
+        state.heartbeatKind = kind;
+        // 观察态 ⇒ 异常；心跳排期**不推迟**（已排好的照旧走 —— 心跳不许被连续的 429 推后）。
+        state.heartbeat = ensureHeartbeatScheduled(state.heartbeat, at, heartbeatTuning);
         state.generation += 1; // 换代：在途的旧任务不得再改动本轮熔断状态
         return { applied: true };
       }
@@ -1641,10 +1895,8 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
           : Math.min(retryAfterMs, maxCooldownMs);
       state.status = 'open';
       state.cooldownUntil = at + cooldown;
-      state.quotaProbeAt = undefined;
-      state.quotaProbeFailures = undefined;
-      state.quotaProbeKind = undefined;
-      state.quotaProbeToken = undefined;
+      state.heartbeatKind = kind;
+      state.heartbeat = ensureHeartbeatScheduled(state.heartbeat, at, heartbeatTuning);
       state.generation += 1; // 换代：在途的旧任务不得再改动本轮熔断状态
       return { applied: true };
     }
@@ -1660,10 +1912,9 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       state.failures = 0; // 退避清零：下次 429 从第一档重新算
       state.quotaFailures = 0; // 配额计数一并清零（两条计数都恢复）
       state.cooldownUntil = 0;
-      state.quotaProbeAt = undefined;
-      state.quotaProbeFailures = undefined;
-      state.quotaProbeKind = undefined;
-      state.quotaProbeToken = undefined;
+      state.heartbeatKind = undefined;
+      // 观察态 ⇒ **健康**（这一路成功就是最新的心跳证据）：撤标注 + 回岗。
+      markChannelHealthy(state, kind, at);
       // 通道恢复正常 ⇒ **不保留**历史分类（@since task_248 R3）：
       //   否则一次旧的 quota_exhausted 会一直挂在 lastKind 上，让后续的快速失败
       //   继续被报成「配额长窗口」—— 通道已通，哪来的配额窗口。
@@ -1681,10 +1932,8 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     //   why：否则 lastKind 仍留着上一次的 quota_exhausted，短冷却期内的 admit()
     //   会向外发 rateLimitKind='quota_exhausted' —— 把一次普通失败误报成配额长窗口。
     state.lastKind = 'transient';
-    state.quotaProbeAt = undefined;
-    state.quotaProbeFailures = undefined;
-    state.quotaProbeKind = undefined;
-    state.quotaProbeToken = undefined;
+    // 观察态仍为异常（这一路没给出好证据）；心跳排期照旧（**不推迟**）。
+    state.heartbeat = ensureHeartbeatScheduled(state.heartbeat, at, heartbeatTuning);
     return { applied: true };
   };
 
@@ -1730,65 +1979,149 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     return result;
   };
 
-  let quotaProbeToken = 0;
-  const nextQuotaProbeAt = (): number | null => {
+  // ==========================================================================
+  // 心跳引擎（@since mission_1797720454678_8）
+  // ==========================================================================
+
+  /**
+   * 观察态变化 ⇒ 通知（**一次性**）。
+   *
+   * why 一次性：`unavailableNotified` 记在心跳态里 —— 同一次不可用只打扰一次，
+   *   恢复前不再响（否则每轮心跳失败都响 ⇒ 通知面变成噪声源）。
+   */
+  const emitHealthEvent = (
+    state: RateLimitChannel,
+    key: AgentKind,
+    type: 'channel_unavailable' | 'channel_recovered',
+    consecutiveFailures: number,
+    at: number
+  ): void => {
+    const notify = options.onChannelHealthEvent;
+    if (!notify) return;
+    try {
+      notify({
+        type,
+        channel: key,
+        kinds: [...(groupMembers.get(key) ?? [key])],
+        consecutiveFailures,
+        at,
+      });
+    } catch (error) {
+      // 通知口抛错不绑架熔断裁决（与 logger 同一纪律）。
+      logBreaker(
+        `[task-service] 通道观察态通知抛错（不影响裁决）：${describeBreakerError(error)}`
+      );
+    }
+  };
+
+  /**
+   * 观察态 ⇒ **健康**（撤标注 + 回岗通知）。
+   *
+   * 什么时候算「恢复了」：观察态从 `unavailable`（疑似永久不可用）回到健康 ——
+   *   只有这种恢复才值得通知人（degraded → healthy 是常规回落，不打扰）。
+   */
+  const markChannelHealthy = (state: RateLimitChannel, kind: AgentKind, at: number): void => {
+    const wasUnavailable = state.heartbeat.observation === 'unavailable';
+    const failures = state.heartbeat.failures;
+    state.heartbeat = applyHeartbeatResult(state.heartbeat, 'done', at, heartbeatTuning).state;
+    if (wasUnavailable) {
+      logBreaker(
+        `[task-service] 通道观察态恢复：${kind}（${labelFor(kind)}）心跳成功 ⇒ 撤「疑似永久不可用」标注、回岗`
+      );
+      emitHealthEvent(state, kind, 'channel_recovered', failures, at);
+    }
+  };
+
+  let heartbeatTokenSeq = 0;
+
+  /**
+   * 下一次心跳到期时刻（ms；null = 没有待探测的通道）—— 调度器据此排定时器。
+   *
+   * 口径：只算**观察态异常**的通道（健康的不必探）；已被认领的（在途）不算。
+   */
+  const nextHeartbeatAt = (): number | null => {
     let next: number | null = null;
     for (const state of channels.values()) {
-      if (state.status !== 'open' || state.lastKind !== 'quota_exhausted') continue;
-      if (state.quotaProbeAt === undefined || state.quotaProbeToken !== undefined) continue;
-      if (next === null || state.quotaProbeAt < next) next = state.quotaProbeAt;
+      if (state.heartbeat.observation === 'healthy') continue;
+      if (state.heartbeat.nextHeartbeatAt === null) continue;
+      if (state.heartbeatToken !== undefined) continue;
+      if (next === null || state.heartbeat.nextHeartbeatAt < next) {
+        next = state.heartbeat.nextHeartbeatAt;
+      }
     }
     return next;
   };
 
-  const claimQuotaProbe = (): RateLimitQuotaProbeLease | null => {
+  /**
+   * 认领一路**到期**的心跳探测（单飞：一条通道同时只一路）。
+   *
+   * why 单飞：心跳是**问上游还在不在**—— 两个进程一起问就是两份配额消耗，
+   *   而且两份答案可能互相打架（一份 ok 一份 429）。
+   */
+  const claimHeartbeat = (): ChannelHeartbeatLease | null => {
     const at = now();
     const candidates = [...channels.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     for (const [key, state] of candidates) {
-      if (state.status !== 'open' || state.lastKind !== 'quota_exhausted') continue;
-      if (state.quotaProbeAt === undefined || at < state.quotaProbeAt) continue;
-      if (state.quotaProbeToken !== undefined) continue;
-      const token = ++quotaProbeToken;
-      state.quotaProbeToken = token;
-      return { kind: state.quotaProbeKind ?? key, generation: state.generation, token };
+      if (state.heartbeat.observation === 'healthy') continue;
+      if (state.heartbeat.nextHeartbeatAt === null) continue;
+      if (at < state.heartbeat.nextHeartbeatAt) continue;
+      if (state.heartbeatToken !== undefined) continue;
+      const token = ++heartbeatTokenSeq;
+      state.heartbeatToken = token;
+      return { kind: state.heartbeatKind ?? key, generation: state.generation, token };
     }
     return null;
   };
 
-  const settleQuotaProbe = (
-    lease: RateLimitQuotaProbeLease,
-    outcome: RateLimitOutcome
+  /**
+   * 结算心跳探测 —— **观察态的唯一权威迁移点**。
+   *
+   * 口径（@since mission_1797720454678_8）：
+   *   - `done` ⇒ 观察态**回健康**（受理立即恢复）+ 审计 + （曾标注不可用时）回岗通知；
+   *   - `failed` / `rate_limited` ⇒ 连续失败 +1、按档位排下一次心跳（**退避有上限**）；
+   *     连续失败**达阈值** ⇒ 标注「疑似永久不可用」（**一次性**通知），
+   *     **心跳不停**（排期照旧，只是退到上限档）。
+   */
+  const settleHeartbeat = (
+    lease: ChannelHeartbeatLease,
+    outcome: ChannelHeartbeatOutcome
   ): RateLimitSettleResult => {
     const state = stateFor(lease.kind);
-    if (state.quotaProbeToken !== lease.token || state.generation !== lease.generation) {
+    const key = groupChannel.get(lease.kind) ?? lease.kind;
+    // 单飞真守卫只有 token（认领时发的唯一序号）；generation 不参与 ——
+    // v2 口径：探活证据与正式任务证据**同权**（谁先回来谁说了算），
+    // 而探针认领本就不换代（claimHeartbeat 不动 generation），
+    // 旧世代正式任务撞 429 与探针回 OK 谁先到都算最新证据。
+    if (state.heartbeatToken !== lease.token) {
       return { applied: false, reason: 'stale_generation' };
     }
-    state.quotaProbeToken = undefined;
-    if (state.status !== 'open' || state.lastKind !== 'quota_exhausted') {
-      return { applied: false, reason: 'stale_generation' };
-    }
+    state.heartbeatToken = undefined;
+    const at = now();
     if (outcome === 'done') {
+      // 证据回来了 ⇒ 受理立即恢复（观察态回健康）。
+      markChannelHealthy(state, lease.kind, at);
       state.status = 'closed';
       state.cooldownUntil = 0;
       state.failures = 0;
       state.quotaFailures = 0;
       state.lastKind = undefined;
       state.restored = false;
-      state.quotaProbeAt = undefined;
-      state.quotaProbeFailures = undefined;
-      state.quotaProbeKind = undefined;
     } else {
-      const failures = (state.quotaProbeFailures ?? 0) + 1;
-      state.quotaProbeFailures = failures;
-      state.quotaProbeAt = now() + quotaProbeBackoffFor(failures - 1);
-      // 探针失败**不刷新冷却窗口**（@since mission_1797712759344_10）：
-      //   探针失败只说明「这一路小探针没探到」，**不是新的上游证据** —— 拿它当冷却证据，
-      //   窗口就会每轮探针往后漂一次（真机 2026-12-20 实测：04:05:48 漂 +162s、
-      //   04:35:51 漂 +1800s）⇒ 派单方按「等冷却结束再试」永远等不到一个稳定的时刻，
-      //   拒绝路径本身（纯读）反倒不是漂移的来源。
-      //   冷却点只由**上游证据**推动：正式任务真撞 429（settleInner）或探针成功（closed）。
-      //   探针失败照旧推进**探针自己的相位**（quotaProbeAt）—— 探针继续轮询，
-      //   上游提前恢复时它照样能提前开闸。
+      const before = state.heartbeat;
+      const result = applyHeartbeatResult(before, outcome, at, heartbeatTuning);
+      state.heartbeat = result.state;
+      if (result.becameUnavailable && !before.unavailableNotified) {
+        // 疑似永久不可用 ⇒ 标注 + **一次性**通知（副驾 / owner）。
+        state.heartbeat = { ...state.heartbeat, unavailableNotified: true };
+        logBreaker(
+          `[task-service] 通道观察态：${key}（${labelFor(lease.kind)}）连续心跳失败 ${state.heartbeat.failures} 次 ⇒ 标注「疑似永久不可用」（心跳继续探，恢复即回岗）`
+        );
+        emitHealthEvent(state, key, 'channel_unavailable', state.heartbeat.failures, at);
+      }
+      // 心跳失败**不刷新冷却窗口**（@since mission_1797712759344_10）：
+      //   心跳失败只说明「这一路没探到」，**不是新的上游证据** —— 拿它当冷却证据，
+      //   窗口就会每轮心跳往后漂一次 ⇒ 派单方永远等不到一个稳定的时刻。
+      //   冷却点只由**上游证据**推动（正式任务真撞 429）或心跳成功推动。
       state.generation += 1;
     }
     persist();
@@ -1796,15 +2129,96 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     return { applied: true };
   };
 
-  const releaseQuotaProbe = (lease: RateLimitQuotaProbeLease): void => {
+  /** 服务停止时释放未结算租约（不改变已落快照的心跳相位）。 */
+  const releaseHeartbeat = (lease: ChannelHeartbeatLease): void => {
     const state = stateFor(lease.kind);
-    if (state.quotaProbeToken === lease.token) state.quotaProbeToken = undefined;
+    if (state.heartbeatToken === lease.token) state.heartbeatToken = undefined;
+  };
+
+  /**
+   * **提前探**（@since mission_1797720454678_8）：把某条通道的下一次心跳提到此刻。
+   *
+   * why 需要：心跳节奏是缺省档（15 / 30 分钟），但**有派单需求**时不该等那么久。
+   *
+   * 口径：健康通道没有排期 ⇒ 无事可做（返回 false）；已到期 / 在途 ⇒ 也不动。
+   */
+  const requestHeartbeatNow = (kind: AgentKind): boolean => {
+    const key = groupChannel.get(kind) ?? kind;
+    // 通道压根没建过 ⇒ 无事可做（**不建**它：清单只列真出过事的通道）。
+    const state = channels.get(key);
+    if (!state) return false;
+    if (state.heartbeat.observation === 'healthy') return false;
+    if (state.heartbeat.nextHeartbeatAt === null) return false;
+    const at = now();
+    const next = requestHeartbeatNowState(state.heartbeat, at, heartbeatTuning);
+    if (next === state.heartbeat) return false;
+    state.heartbeat = next;
+    return true;
+  };
+
+  /**
+   * **调整心跳节奏**（@since mission_1797720454678_8）：覆盖某条通道的心跳间隔。
+   *
+   * @param intervalMs 新间隔（ms）；null = 撤掉覆盖（回到缺省档）。
+   * @returns 有没有生效（通道压根没建过 / 从没出过事 ⇒ false）。
+   */
+  const setHeartbeatInterval = (kind: AgentKind, intervalMs: number | null): boolean => {
+    const key = groupChannel.get(kind) ?? kind;
+    const state = channels.get(key);
+    if (!state) return false;
+    if (intervalMs === null && state.heartbeat.overrideIntervalMs === null) return false;
+    state.heartbeat = setHeartbeatIntervalOverride(state.heartbeat, intervalMs);
+    // 覆盖了间隔 ⇒ 立刻按新档位重排（否则要等旧排期才生效，等于「配了没用」）。
+    if (intervalMs !== null && state.heartbeat.nextHeartbeatAt !== null) {
+      state.heartbeat = scheduleHeartbeat(state.heartbeat, now(), heartbeatTuning);
+    }
+    persist();
+    return true;
+  };
+
+  /**
+   * **复位观察态**（@since mission_1797720454678_8）—— 逃生舱（人工写入口）。
+   *
+   * 口径：观察态 ⇒ 健康、心跳排期清掉、退避计数清零、冷却点清零、
+   *   「疑似永久不可用」的一次性通知位清掉（下次再坏会重新通知一次）。
+   */
+  const resetObservation = (kind: AgentKind): boolean => {
+    const key = groupChannel.get(kind) ?? kind;
+    const state = channels.get(key);
+    if (!state) return false;
+    const wasAbnormal = state.heartbeat.observation !== 'healthy';
+    state.heartbeat = {
+      ...createChannelHeartbeatState(),
+      intervalMs: heartbeatTuning.baseIntervalMs,
+      overrideIntervalMs: state.heartbeat.overrideIntervalMs,
+    };
+    state.status = 'closed';
+    state.cooldownUntil = 0;
+    state.failures = 0;
+    state.quotaFailures = 0;
+    state.lastKind = undefined;
+    state.restored = false;
+    state.heartbeatToken = undefined;
+    persist();
+    notifyChannelWaiters(kind);
+    if (wasAbnormal) {
+      logBreaker(
+        `[task-service] 通道观察态复位：${key}（${labelFor(key)}）—— 人工确认通道可用，撤标注回岗（逃生舱）`
+      );
+    }
+    return true;
   };
 
   /** 通道内部态 → 观察视图（@since task_264：清单与单条查询共用同一份投影口径）。 */
   const viewOf = (state: RateLimitChannel): RateLimitChannelView => ({
     status: state.status,
     cooldownUntil: state.cooldownUntil,
+    observation: state.heartbeat.observation,
+    nextHeartbeatAt: state.heartbeat.nextHeartbeatAt ?? 0,
+    heartbeatFailures: state.heartbeat.failures,
+    lastHeartbeatAt: state.heartbeat.lastHeartbeatAt ?? 0,
+    lastHeartbeatOk: state.heartbeat.lastHeartbeatOk,
+    unavailable: state.heartbeat.observation === 'unavailable',
     failures: state.failures,
     quotaFailures: state.quotaFailures,
     ...(state.lastKind !== undefined ? { lastKind: state.lastKind } : {}),
@@ -1852,10 +2266,13 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     list,
     quotaGroups,
     waitForAdmission,
-    nextQuotaProbeAt,
-    claimQuotaProbe,
-    settleQuotaProbe,
-    releaseQuotaProbe,
+    nextHeartbeatAt,
+    claimHeartbeat,
+    settleHeartbeat,
+    releaseHeartbeat,
+    requestHeartbeatNow,
+    setHeartbeatInterval,
+    resetObservation,
   };
 }
 
@@ -1866,13 +2283,48 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
  */
 export const STRATIX_RATE_LIMIT_QUOTA_GROUPS_ENV = 'STRATIX_RATE_LIMIT_QUOTA_GROUPS';
 
+/** **心跳的缺省第一档间隔**（ms）—— @since mission_1797720454678_8。 */
+export const STRATIX_CHANNEL_HEARTBEAT_INTERVAL_MS_ENV = 'STRATIX_CHANNEL_HEARTBEAT_INTERVAL_MS';
+/** **心跳间隔的上限档**（ms）—— @since mission_1797720454678_8。 */
+export const STRATIX_CHANNEL_HEARTBEAT_MAX_INTERVAL_MS_ENV =
+  'STRATIX_CHANNEL_HEARTBEAT_MAX_INTERVAL_MS';
+/** **两次心跳探测之间的地板**（ms）—— @since mission_1797720454678_8。 */
+export const STRATIX_CHANNEL_HEARTBEAT_MIN_INTERVAL_MS_ENV =
+  'STRATIX_CHANNEL_HEARTBEAT_MIN_INTERVAL_MS';
+/** **「疑似永久不可用」的判定阈值**（连续心跳失败次数）—— @since mission_1797720454678_8。 */
+export const STRATIX_CHANNEL_HEARTBEAT_UNAVAILABLE_THRESHOLD_ENV =
+  'STRATIX_CHANNEL_HEARTBEAT_UNAVAILABLE_THRESHOLD';
+
 /**
- * 从环境变量读熔断器参数（@since task_260）—— **只读**配额分组这一项。
+ * 读一个**非负整数**环境变量（纯函数）。
+ *
+ * 口径：未设置 / 空串 / 全空白 / **不是合法数字** ⇒ `undefined`（**不抛**）。
+ *
+ * why 配错不抛：环境变量是**部署侧**输入 —— 一个笔误就把整个 gateway 拉不起来，
+ *   代价远大于「这次没生效」（没生效 = 走缺省档，行为照样是安全的）。
+ *   （与配额分组不同：分组配错会**静默降级**成「以为额度还在」，那必须炸。）
+ */
+function readNonNegativeIntEnv(
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  name: string
+): number | undefined {
+  const raw = env?.[name];
+  if (raw === undefined) return undefined;
+  const text = raw.trim();
+  if (text === '') return undefined;
+  if (!/^\d+$/.test(text)) return undefined;
+  const value = Number(text);
+  return Number.isSafeInteger(value) ? value : undefined;
+}
+
+/**
+ * 从环境变量读熔断器参数（@since task_260；@since mission_1797720454678_8 增心跳配置面）。
  *
  * 口径：
  *   - 未设置 / 空串 / 全空白 ⇒ `{ quotaGroups: [] }` ⇒ **行为与今天逐字一致**（不分组）；
  *   - 配错（未知 kind / 单成员组 / 成员重复）⇒ **抛 Error**（不静默忽略 ——
- *     配错等于「额度没了却还以为通道是通的」）。
+ *     配错等于「额度没了却还以为通道是通的」）；
+ *   - **心跳配置面**（四个 env）：值不是非负整数 ⇒ **忽略该项**（回落缺省档，不抛）。
  *
  * why 是 env 而不是配置文件：本机 `claude-code` 与 `minimax` 共用同一个 MiniMax
  *   Token Plan，这个事实**因机器而异** —— 换台机器额度就不是同一份了，
@@ -1881,8 +2333,21 @@ export const STRATIX_RATE_LIMIT_QUOTA_GROUPS_ENV = 'STRATIX_RATE_LIMIT_QUOTA_GRO
 export function rateLimitBreakerOptionsFromEnv(
   env: Readonly<Record<string, string | undefined>> | undefined
 ): RateLimitBreakerOptions {
+  const baseIntervalMs = readNonNegativeIntEnv(env, STRATIX_CHANNEL_HEARTBEAT_INTERVAL_MS_ENV);
+  const maxIntervalMs = readNonNegativeIntEnv(env, STRATIX_CHANNEL_HEARTBEAT_MAX_INTERVAL_MS_ENV);
+  const minIntervalMs = readNonNegativeIntEnv(env, STRATIX_CHANNEL_HEARTBEAT_MIN_INTERVAL_MS_ENV);
+  const threshold = readNonNegativeIntEnv(
+    env,
+    STRATIX_CHANNEL_HEARTBEAT_UNAVAILABLE_THRESHOLD_ENV
+  );
   return {
     quotaGroups: parseRateLimitQuotaGroups(env?.STRATIX_RATE_LIMIT_QUOTA_GROUPS, AGENT_KINDS),
+    ...(baseIntervalMs !== undefined ? { heartbeatBaseIntervalMs: baseIntervalMs } : {}),
+    ...(maxIntervalMs !== undefined ? { heartbeatMaxIntervalMs: maxIntervalMs } : {}),
+    ...(minIntervalMs !== undefined ? { heartbeatMinIntervalMs: minIntervalMs } : {}),
+    ...(threshold !== undefined && threshold > 0
+      ? { heartbeatUnavailableThreshold: threshold }
+      : {}),
   };
 }
 
@@ -3083,6 +3548,33 @@ export interface TaskService {
    *   - **没有通道 = `[]`**：没建过的通道不编（宁可空着，也不假装有一条通的）。
    */
   rateLimitSnapshot(): TaskRateLimitSnapshot;
+  /**
+   * **提前探**某条通道（@since mission_1797720454678_8）—— 把下一次心跳提到此刻。
+   *
+   * why 需要：心跳节奏是缺省档（15 / 30 分钟），但**有派单需求**时不该等那么久。
+   *
+   * @param kind 目标 agent kind（落到分组时按整组处理）。
+   * @returns 有没有真的提前（通道健康 / 没有排期 / 已在地板之内 ⇒ false）。
+   */
+  requestChannelHeartbeat(kind: AgentKind): boolean;
+  /**
+   * **调整某条通道的心跳间隔**（@since mission_1797720454678_8）—— 副驾 / 运维的旋钮。
+   *
+   * @param intervalMs 新间隔（ms）；null = 撤掉覆盖（回到缺省档）。
+   * @returns 有没有生效（通道压根没建过 ⇒ false）。
+   */
+  setChannelHeartbeatInterval(kind: AgentKind, intervalMs: number | null): boolean;
+  /**
+   * **复位某条通道的观察态**（@since mission_1797720454678_8）—— **逃生舱**。
+   *
+   * 口径：把这条通道的观察态拉回**健康**（撤「疑似永久不可用」标注、清心跳排期、
+   *   清退避计数）—— 前提是**人**确认了通道其实可用（例如刚换了凭据）。
+   *
+   * why 需要：观察态是**结论**，结论可能过期（凭据换了、额度补了）。
+   *   没有逃生舱 ⇒ 一次误判就把这条通道永久停用（心跳虽在探，但探不出好结果）。
+   *   这是**唯一**的人工写入口，其余状态变化一律来自上游证据。
+   */
+  resetChannelObservation(kind: AgentKind): boolean;
 
   /**
    * **按 taskId 回放死因**（@since task_1797343931564_13 · R7）—— 死亡来源链的只读取证口。
@@ -3705,13 +4197,36 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * 熔断器实际拿到的参数（@since task_1796755150215_15）：注入了持久化端口才并进去 ——
    *   没注入时**就是上面那份**（渲染侧 / 既有单测的参数对象原样透传，行为逐字不变）。
    */
-  const breakerOptions: RateLimitBreakerOptions = deps.rateLimitBreakerPersistence
-    ? {
-        ...baseBreakerOptions,
-        persistence: deps.rateLimitBreakerPersistence,
-        ...(deps.logger ? { logger: deps.logger } : {}),
-      }
-    : baseBreakerOptions;
+  const breakerOptions: RateLimitBreakerOptions = {
+    ...baseBreakerOptions,
+    ...(deps.rateLimitBreakerPersistence
+      ? { persistence: deps.rateLimitBreakerPersistence }
+      : {}),
+    ...(deps.logger ? { logger: deps.logger } : {}),
+    /**
+     * 观察态变化的**通知口**（@since mission_1797720454678_8）——
+     *   「疑似永久不可用」与「恢复回岗」这两件事要送到**副驾 / owner** 面前。
+     *
+     * why 走 `deps.notify`：那是宿主给本服务的**用户可见通知**通道（与「角色当前离线」
+     *   同一族）—— 通知要能被看见，光写日志只有运维看得见。
+     */
+    ...(deps.notify
+      ? {
+          onChannelHealthEvent: (event: ChannelHealthEvent): void => {
+            const label = event.kinds.join(' / ');
+            const text =
+              event.type === 'channel_unavailable'
+                ? `「${label}」连续 ${event.consecutiveFailures} 次心跳失败，疑似永久不可用（心跳仍在继续，恢复即回岗；派单可改道健康通道）`
+                : `「${label}」心跳恢复，已回岗（此前连续失败 ${event.consecutiveFailures} 次）`;
+            try {
+              deps.notify?.(text);
+            } catch (error) {
+              logger(`[task-service] 通道观察态通知抛错：${describe(error)}`);
+            }
+          },
+        }
+      : {}),
+  };
   const quotaGroups = breakerOptions.quotaGroups ?? [];
   if (quotaGroups.length > 0) {
     logger(
@@ -3766,6 +4281,38 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     channels: breaker.list(),
     now: breakerNow(),
   });
+
+  /**
+   * **提前探**（@since mission_1797720454678_8）—— 有派单需求时不等那 15 分钟。
+   *
+   * why 要在服务这一层再包一层：熔断器只改排期，**谁来跑那一路探测**是服务的事
+   *   （探测要真拉起 CLI —— 那是 app 层的能力）。
+   */
+  const requestChannelHeartbeat = (kind: AgentKind): boolean => {
+    const applied = breaker.requestHeartbeatNow(kind);
+    if (applied) scheduleHeartbeat();
+    return applied;
+  };
+
+  /** **改心跳档位**（@since mission_1797720454678_8）—— 副驾 / 运维的旋钮。 */
+  const setChannelHeartbeatInterval = (kind: AgentKind, intervalMs: number | null): boolean => {
+    const applied = breaker.setHeartbeatInterval(kind, intervalMs);
+    if (applied) scheduleHeartbeat();
+    return applied;
+  };
+
+  /**
+   * **复位观察态**（@since mission_1797720454678_8）—— 逃生舱。
+   *
+   * 复位后把排队的活推一把：它们之前被「等证据」挡着（受理判据 = 最近心跳证据）。
+   */
+  const resetChannelObservation = (kind: AgentKind): boolean => {
+    const applied = breaker.resetObservation(kind);
+    if (!applied) return false;
+    scheduleHeartbeat();
+    for (const characterId of queues.keys()) pump(characterId);
+    return true;
+  };
 
   /** characterId → 待执行队列（FIFO；队头即下一个执行）。 */
   const queues = new Map<string, CharacterTask[]>();
@@ -4091,6 +4638,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         }
       }
       if (!admission.allowed) {
+        // **有派单需求 ⇒ 提前探**（@since mission_1797720454678_8）：
+        //   通道在等心跳给证据时来了活 ⇒ 别让这一单等满 15 分钟，把心跳提到此刻。
+        //   受探测地板约束（同一通道两次探测之间至少隔 minIntervalMs）⇒
+        //   不会变成「每个被拒的派单都探一次」（那是探针自旋）。
+        if (admission.blockedBy === 'heartbeat_pending' && breaker.requestHeartbeatNow(kind)) {
+          scheduleHeartbeat();
+          logRateLimit(`[task-service] 有派单需求 ⇒ 提前探 kind=${kind} 任务=${taskId}`);
+        }
         // 冷却期内 / half-open 名额已被占：**不碰真实 transport**（绝不创建 CLI 进程）。
         // 会话留痕（@since task_1797157995870_15）：这条任务**没开工** ⇒ 如实告诉调用方。
         hooks?.onFastFail?.(admission);
@@ -4119,7 +4674,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         if (settled) return;
         settled = true;
         const result = breaker.settle(kind, admission.generation, outcome, retryAfterMs, rateLimit);
-        scheduleQuotaProbe();
+        scheduleHeartbeat();
         // 观测日志（@since task_264 / task_268）：结构化的一行 ——
         //   谁被限了 / 什么分类 / 冷却多久 / **这次结算生效了没有**。
         // why 要补「生效」（@since task_268）：此前「冷却=unknown」兼着两件事 ——
@@ -4191,42 +4746,54 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     return real;
   };
 
-  let quotaProbeTimer: ReturnType<typeof setTimeout> | null = null;
-  let quotaProbeRunning = false;
-  let activeQuotaProbe: { readonly lease: RateLimitQuotaProbeLease; readonly controller: AbortController } | null = null;
+  let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+  let heartbeatRunning = false;
+  let activeHeartbeat: { readonly lease: ChannelHeartbeatLease; readonly controller: AbortController } | null = null;
 
-  const scheduleQuotaProbe = (): void => {
-    if (quotaProbeTimer !== null) {
-      clearTimeout(quotaProbeTimer);
-      quotaProbeTimer = null;
+  /**
+   * 排下一次心跳（@since mission_1797720454678_8）—— 单飞：一次只探一条通道。
+   *
+   * why 单飞：心跳是**问上游还在不在** —— 两个探测同时在途就是两份配额消耗，
+   *   而且两份答案可能互相打架。定时器用 `unref`（不吊住进程退出）。
+   */
+  const scheduleHeartbeat = (): void => {
+    if (heartbeatTimer !== null) {
+      clearTimeout(heartbeatTimer);
+      heartbeatTimer = null;
     }
-    if (!started || quotaProbeRunning) return;
-    const nextAt = breaker.nextQuotaProbeAt();
+    if (!started || heartbeatRunning) return;
+    const nextAt = breaker.nextHeartbeatAt();
     if (nextAt === null) return;
-    quotaProbeTimer = setTimeout(() => {
-      quotaProbeTimer = null;
-      void runDueQuotaProbe();
+    heartbeatTimer = setTimeout(() => {
+      heartbeatTimer = null;
+      void runDueHeartbeat();
     }, Math.max(0, nextAt - breakerNow()));
-    (quotaProbeTimer as unknown as { unref?: () => void }).unref?.();
+    (heartbeatTimer as unknown as { unref?: () => void }).unref?.();
   };
 
-  const runDueQuotaProbe = async (): Promise<void> => {
-    if (!started || quotaProbeRunning) return;
-    const lease = breaker.claimQuotaProbe();
+  /**
+   * 跑一路到期的心跳探测（@since mission_1797720454678_8）。
+   *
+   * 口径：最小提示 + 有界等待 + 输出事件预算 —— 探测的是「上游还在不在」，
+   *   不是业务任务；成功 ⇒ 观察态回健康（受理立即恢复），失败 ⇒ 退避一档再探。
+   */
+  const runDueHeartbeat = async (): Promise<void> => {
+    if (!started || heartbeatRunning) return;
+    const lease = breaker.claimHeartbeat();
     if (lease === null) {
-      scheduleQuotaProbe();
+      scheduleHeartbeat();
       return;
     }
-    quotaProbeRunning = true;
+    heartbeatRunning = true;
     const controller = new AbortController();
-    activeQuotaProbe = { lease, controller };
-    let outcome: RateLimitOutcome = 'failed';
-    let detail = '探针未给出终态';
-    logRateLimit(`[task-service] 配额恢复探测开始 kind=${lease.kind} generation=${lease.generation}`);
+    activeHeartbeat = { lease, controller };
+    let outcome: ChannelHeartbeatOutcome = 'failed';
+    let detail = '心跳未给出终态';
+    logRateLimit(`[task-service] 通道心跳探测开始 kind=${lease.kind} generation=${lease.generation}`);
     try {
-      for await (const event of rawTransportFor(lease.kind).spawn(RATE_LIMIT_QUOTA_PROBE_PROMPT, {
-        timeoutMs: RATE_LIMIT_QUOTA_PROBE_TIMEOUT_MS,
-        maxOutputEvents: RATE_LIMIT_QUOTA_PROBE_MAX_OUTPUT_EVENTS,
+      for await (const event of rawTransportFor(lease.kind).spawn(RATE_LIMIT_HEARTBEAT_PROMPT, {
+        timeoutMs: RATE_LIMIT_HEARTBEAT_TIMEOUT_MS,
+        maxOutputEvents: RATE_LIMIT_HEARTBEAT_MAX_OUTPUT_EVENTS,
         signal: controller.signal,
       })) {
         if (event.type === 'message') {
@@ -4237,7 +4804,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         }
         if (event.type === 'done') {
           outcome = event.exitCode === 0 ? 'done' : 'failed';
-          detail = event.exitCode === 0 ? '上游已响应' : `探针退出码=${event.exitCode}`;
+          detail = event.exitCode === 0 ? '上游已响应' : `心跳退出码=${event.exitCode}`;
           break;
         }
         if (event.type === 'error') {
@@ -4251,29 +4818,30 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     } finally {
       const stillStarted = started;
       if (stillStarted) {
-        const result = breaker.settleQuotaProbe(lease, outcome);
+        const result = breaker.settleHeartbeat(lease, outcome);
         logRateLimit(
-          `[task-service] 配额恢复探测结算 kind=${lease.kind} 结果=${outcome} 生效=${result.applied ? '是' : '否'} 下次=${breaker.nextQuotaProbeAt() ?? 'none'} 详情=${detail}`
+          `[task-service] 通道心跳结算 kind=${lease.kind} 结果=${outcome} 生效=${result.applied ? '是' : '否'} 下次=${breaker.nextHeartbeatAt() ?? 'none'} 详情=${detail}`
         );
       }
-      if (activeQuotaProbe?.lease.token === lease.token) activeQuotaProbe = null;
-      quotaProbeRunning = false;
-      scheduleQuotaProbe();
+      if (activeHeartbeat?.lease.token === lease.token) activeHeartbeat = null;
+      heartbeatRunning = false;
+      scheduleHeartbeat();
       if (stillStarted && outcome === 'done') {
+        // 心跳 OK ⇒ 受理恢复 ⇒ 把排队中的活推一把（它们之前被「等证据」挡着）。
         for (const characterId of queues.keys()) pump(characterId);
       }
     }
   };
 
-  const stopQuotaProbe = (): void => {
-    if (quotaProbeTimer !== null) {
-      clearTimeout(quotaProbeTimer);
-      quotaProbeTimer = null;
+  const stopHeartbeat = (): void => {
+    if (heartbeatTimer !== null) {
+      clearTimeout(heartbeatTimer);
+      heartbeatTimer = null;
     }
-    const active = activeQuotaProbe;
+    const active = activeHeartbeat;
     if (active === null) return;
     active.controller.abort();
-    breaker.releaseQuotaProbe(active.lease);
+    breaker.releaseHeartbeat(active.lease);
   };
 
   /**
@@ -8652,7 +9220,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       for (const characterId of queues.keys()) pump(characterId);
       // 拉取式任务的租约巡检（SAC A1）：到期的只标过期并递增 epoch；stop 时清定时器。
       startPullLeaseSweeper();
-      scheduleQuotaProbe();
+      scheduleHeartbeat();
       // 硬超时兜底巡检（@since task_1797213020364_51）**不在此挂载**：它随执行现场起停
       //   （trackActiveRun 挂上 / 最后一条 finally 撤下）—— 只在有现场时才有存在意义，
       //   也让「stop 后不留定时器」的接线合同继续精确成立。
@@ -8670,7 +9238,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   放在同步段里 —— stop() 一返回，定时器就已经没了。
         stopPullLeaseSweeper();
         stopTimeoutReaperSweeper();
-        stopQuotaProbe();
+        stopHeartbeat();
         stop = null; // 同步清掉：允许紧接着 start() 重新起环（旧的 stop() 也是同步清的）
         if (deps.serviceStopDrainEnabled === false) {
           // 「进程崩溃模拟」语义（**只给测试夹具用**，见 TaskServiceDeps 上的注释）：
@@ -8714,6 +9282,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
 
     // 限流熔断的只读快照（@since task_264）：读口（HTTP / 调试）唯一的数据面。
     rateLimitSnapshot,
+    requestChannelHeartbeat,
+    setChannelHeartbeatInterval,
+    resetChannelObservation,
 
     // 死因回放（@since task_1797343931564_13 · R7）：按 taskId 读 task_run 会话里的死亡来源链。
     deathSourceReplay: (taskId: string): TaskDeathSourceReplay => {

@@ -13,7 +13,7 @@
  *   首条 assistant 出现在第 30 行；此前 = `system/init` ×1 + `system/thinking_tokens` ×28。
  *   thinking_tokens 与 init 同 session_id ⇒ 去重不计预算；**计入预算的前导计数事件只有 init
  *   那 1 条 session 事件** ⇒ 最小预算 = 1（前导）+ 1（首条 message）= 2
- *   （`RATE_LIMIT_QUOTA_PROBE_MAX_OUTPUT_EVENTS`）。
+ *   （`RATE_LIMIT_HEARTBEAT_MAX_OUTPUT_EVENTS`）。
  *
  * 边界：探针循环结算语义（首 message ⇒ done / error ⇒ failed 续窗）与 60s 墙钟逐字不动；
  *   正式任务的全局预算口径（`executionOptionsFor` → `pumpEvents`）不经此处、零变化；
@@ -31,9 +31,9 @@ import { createCliTransport } from '../runtime';
 import type { TransportEvent } from '../transport';
 import { createFakeProcessFactory } from '../../../__tests__/helpers/fake-process';
 import {
-  RATE_LIMIT_QUOTA_PROBE_MAX_OUTPUT_EVENTS,
-  RATE_LIMIT_QUOTA_PROBE_PROMPT,
-  RATE_LIMIT_QUOTA_PROBE_TIMEOUT_MS,
+  RATE_LIMIT_HEARTBEAT_MAX_OUTPUT_EVENTS,
+  RATE_LIMIT_HEARTBEAT_PROMPT,
+  RATE_LIMIT_HEARTBEAT_TIMEOUT_MS,
 } from '../../../services/task-service';
 
 function delay(ms: number): Promise<void> {
@@ -81,9 +81,9 @@ function retryNoticeLine(attempt = 1, maxRetries = 5): string {
 }
 
 /** 探针 spawn 选项（与 runDueQuotaProbe 逐字同形：60s 墙钟 + 修复后的预算）。 */
-function probeSpawnOptions(maxOutputEvents = RATE_LIMIT_QUOTA_PROBE_MAX_OUTPUT_EVENTS) {
+function probeSpawnOptions(maxOutputEvents = RATE_LIMIT_HEARTBEAT_MAX_OUTPUT_EVENTS) {
   return {
-    timeoutMs: RATE_LIMIT_QUOTA_PROBE_TIMEOUT_MS,
+    timeoutMs: RATE_LIMIT_HEARTBEAT_TIMEOUT_MS,
     maxOutputEvents,
   };
 }
@@ -116,9 +116,9 @@ async function consumeLikeQuotaProbe(
 
 describe('配额恢复探针：jsonl 前导事件预算适配（mission_1797720449036_5）', () => {
   test('⓪ 探针参数合同：prompt 与 60s 墙钟逐字不变，预算 = 前导修正后的最小值 2', () => {
-    expect(RATE_LIMIT_QUOTA_PROBE_PROMPT).toBe('Reply with OK.');
-    expect(RATE_LIMIT_QUOTA_PROBE_TIMEOUT_MS).toBe(60_000);
-    expect(RATE_LIMIT_QUOTA_PROBE_MAX_OUTPUT_EVENTS).toBe(2);
+    expect(RATE_LIMIT_HEARTBEAT_PROMPT).toBe('Reply with OK.');
+    expect(RATE_LIMIT_HEARTBEAT_TIMEOUT_MS).toBe(60_000);
+    expect(RATE_LIMIT_HEARTBEAT_MAX_OUTPUT_EVENTS).toBe(2);
   });
 
   test('① 修复后探针参数：init 前导 + assistant 回复 ⇒ 首条 message 可达，探针结算 done', async () => {
@@ -128,7 +128,7 @@ describe('配额恢复探针：jsonl 前导事件预算适配（mission_17977204
     const seen: TransportEvent[] = [];
 
     const consume = consumeLikeQuotaProbe(
-      transport.spawn(RATE_LIMIT_QUOTA_PROBE_PROMPT, { ...probeSpawnOptions(), signal: controller.signal }),
+      transport.spawn(RATE_LIMIT_HEARTBEAT_PROMPT, { ...probeSpawnOptions(), signal: controller.signal }),
       seen,
       () => controller.abort() // 与 runDueQuotaProbe 同形：拿到首条 message 即中止
     );
@@ -153,7 +153,7 @@ describe('配额恢复探针：jsonl 前导事件预算适配（mission_17977204
     const seen: TransportEvent[] = [];
 
     const consume = consumeLikeQuotaProbe(
-      transport.spawn(RATE_LIMIT_QUOTA_PROBE_PROMPT, probeSpawnOptions(1)),
+      transport.spawn(RATE_LIMIT_HEARTBEAT_PROMPT, probeSpawnOptions(1)),
       seen
     );
     await waitFor(() => fake.calls.length === 1);
@@ -176,7 +176,7 @@ describe('配额恢复探针：jsonl 前导事件预算适配（mission_17977204
     const seen: TransportEvent[] = [];
 
     const consume = consumeLikeQuotaProbe(
-      transport.spawn(RATE_LIMIT_QUOTA_PROBE_PROMPT, probeSpawnOptions()),
+      transport.spawn(RATE_LIMIT_HEARTBEAT_PROMPT, probeSpawnOptions()),
       seen
     );
     await waitFor(() => fake.calls.length === 1);
@@ -205,7 +205,7 @@ describe('配额恢复探针：jsonl 前导事件预算适配（mission_17977204
     const seen: TransportEvent[] = [];
 
     const consume = consumeLikeQuotaProbe(
-      transport.spawn(RATE_LIMIT_QUOTA_PROBE_PROMPT, {
+      transport.spawn(RATE_LIMIT_HEARTBEAT_PROMPT, {
         ...probeSpawnOptions(),
         idleTimeoutMs: 200,
       }),
@@ -248,7 +248,7 @@ describe('配额恢复探针：jsonl 前导事件预算适配（mission_17977204
 
     const windowMs = 40;
     const consume = consumeLikeQuotaProbe(
-      transport.spawn(RATE_LIMIT_QUOTA_PROBE_PROMPT, {
+      transport.spawn(RATE_LIMIT_HEARTBEAT_PROMPT, {
         ...probeSpawnOptions(),
         idleTimeoutMs: windowMs,
       }),

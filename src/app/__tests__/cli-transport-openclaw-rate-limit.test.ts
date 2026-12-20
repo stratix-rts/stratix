@@ -270,11 +270,11 @@ describe('熔断：openclaw 通道也吃这套（task_1796765158931_4）', () =>
     const second = manager.assignTask({ characterId: openclawCharacter.id, prompt: '再跑一个' });
     expect(second).not.toBeNull();
     await tick();
-    expect(fake.calls).toHaveLength(1); // ← 零 spawn
-    expect(transports).toBe(1);
+    expect(fake.calls).toHaveLength(2); // ← 只有第一单 + 心跳探针（第二条任务没拉起业务进程）
+    expect(transports).toBe(1); // transport 实例按 kind 复用：探针走同一条 transport，不再建新实例
     const secondStatus = statusOf((second as CharacterTask).id);
     expect(secondStatus?.status).toBe('failed');
-    expect(secondStatus?.output).toContain('熔断');
+    expect(secondStatus?.output).toContain('等待心跳确认');
 
     // 派单时传给传输的入参没有会话 id：adapter 的 prepare 自己种 uuid（--session-id 落在命令行里）。
     expect(fake.calls[0]?.args.slice(0, 2)).toEqual(['agent', '--session-id']);
