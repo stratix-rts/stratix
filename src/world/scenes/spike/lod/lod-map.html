@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Stratix LOD 大地图远景 spike（roofClosed 整镇 + 缩放切换实测）</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: #0f131b;
+        color: #cbd5e1;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+      }
+      #lod-host canvas {
+        display: block;
+        image-rendering: pixelated;
+      }
+      #legend {
+        padding: 8px 10px;
+        background: rgba(15, 19, 27, 0.9);
+        border: 1px solid #3a4557;
+        line-height: 1.7;
+        white-space: pre;
+      }
+    </style>
+  </head>
+  <body>
+    <!--
+      LOD 大地图远景 spike（task_1797596315167_3）。
+      模式（?mode=）：
+        far    —— 远景整镇出图（roofClosed + 角色小点 + 圆圈聚合标识）
+        near   —— 近景 roofOpen 出图（掀顶 + 工位 + worker 位点）
+        perf   —— 压测（帧耗时 p50/p95 + 渲染调用数 + 堆内存增量）
+        switch —— 切档实测（远景跑一段 → 帧内切近景 → 近景跑一段）
+      渲染档（?renderer=）：
+        canvas2d —— A 档候选：纯 Canvas2D 直渲
+        webgl    —— Phaser 3.90 WebGL 批渲染
+      常用组合：
+        ?mode=far&renderer=webgl&n=1000
+        ?mode=perf&renderer=canvas2d&n=1000&frames=240
+        ?mode=switch&renderer=webgl&n=1000&frames=180&switchAt=60
+      本页**不进 scene-switch 注册表**，只是 demo 页自己 new 出来的独立渲染器。
+    -->
+    <div id="lod-host"></div>
+    <div id="legend">LOD 大地图 spike
+
+远景 far   = roofClosed 整镇（相机 zoom=1，1:1 零重采样）
+              + 角色小点 + 圆圈聚合标识（「屋里有人」）
+近景 near  = roofOpen 单建筑（相机 zoom=3，整数比）
+              掀顶露出工位 / worker 位点
+
+主指标 = 每帧「渲染 + 强制同步」耗时
+         WebGL 同步 = gl.readPixels(1px) · canvas2d 同步 = getImageData(1px)
+渲染调用数 = WebGL: 真实 drawArrays/drawElements 计数
+             canvas2d: 每帧 drawImage/fillRect 次数
+帧预算 = 66ms/帧（按 p95 判）</div>
+
+    <script type="module" src="./lod-main.ts"></script>
+  </body>
+</html>

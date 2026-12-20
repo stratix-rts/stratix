@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Stratix ply2d 适配器 spike（Phaser 3.90 落地实测）</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: #0f131b;
+        color: #cbd5e1;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+      }
+      #page {
+        display: flex;
+        gap: 12px;
+        padding: 12px;
+        align-items: flex-start;
+      }
+      #phaser-host canvas {
+        display: block;
+        image-rendering: pixelated;
+      }
+      #core-host {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      #core-host canvas {
+        display: block;
+        background: #171d29;
+        image-rendering: pixelated;
+      }
+      #legend {
+        padding: 8px 10px;
+        background: rgba(15, 19, 27, 0.9);
+        border: 1px solid #3a4557;
+        line-height: 1.7;
+        white-space: pre;
+      }
+    </style>
+  </head>
+  <body>
+    <!--
+      ply2d Phaser 适配器 spike（task_1797584415990_20）。
+      两种模式：
+        /src/world/scenes/spike/spike-phaser.html?mode=ab    —— A/B 出图（适配器 vs core）
+        /src/world/scenes/spike/spike-phaser.html?mode=perf&n=60 —— 同屏 N 个的压测
+      左侧是真实 Phaser 3.90 场景（适配器侧），右侧是 ply2d core 渲染器出的对照图。
+    -->
+    <div id="page">
+      <div id="phaser-host"></div>
+      <div id="core-host"></div>
+      <div id="legend">ply2d 适配器 spike
+
+左 = Phaser 3.90 场景（上游 adapters/phaser/SpriteStack.js）
+右 = ply2d core 渲染器（applyOutlines / drawVolumeInverse）
+
+yaw=45° squash=0.68 spacing=1 scale=4（两边同尺度）
+
+mode=ab   → A/B 拼图 + 像素采样
+mode=perf → 同屏 N 个 SpriteStack 的帧耗时/内存</div>
+    </div>
+
+    <script type="module" src="./spike-main.ts"></script>
+  </body>
+</html>
