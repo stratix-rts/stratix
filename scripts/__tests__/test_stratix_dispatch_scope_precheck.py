@@ -921,6 +921,37 @@ def test_placeholder_deliverable_passes_dispatch_when_prefix_covered():
         os.unlink(spec_file)
 
 
+# --- ⑧ 读 / 写意图分档（task_1797798855141_17）-----------------------------
+
+READ_REFERENCE_DELIVERABLE = "先读 docs/WEAK-MODEL-EVAL.md（只读参考不修改）"
+WRITE_DELIVERABLE = "交付物：docs/WEAK-MODEL-EVAL.md"
+
+
+def test_read_reference_with_trailing_read_only_qualifier_is_not_a_deliverable():
+    """⑧-① 「先读 …（只读参考不修改）」是读语义，allowedPaths 不含 docs/ 也放行。"""
+    split = dispatch.split_deliverable_paths(READ_REFERENCE_DELIVERABLE)
+    assert split == {
+        "writePaths": [],
+        "readPaths": ["docs/WEAK-MODEL-EVAL.md"],
+    }, split
+    assert dispatch.find_uncovered_deliverables(
+        READ_REFERENCE_DELIVERABLE, ["scripts/"]) == []
+
+
+def test_write_deliverable_still_requires_allowed_paths_coverage():
+    """⑧-② 「交付物：…」是写语义，allowedPaths 未覆盖时照旧拒派。"""
+    split = dispatch.split_deliverable_paths(WRITE_DELIVERABLE)
+    assert split == {
+        "writePaths": ["docs/WEAK-MODEL-EVAL.md"],
+        "readPaths": [],
+    }, split
+    uncovered = dispatch.find_uncovered_deliverables(WRITE_DELIVERABLE, ["scripts/"])
+    assert uncovered == ["docs/WEAK-MODEL-EVAL.md"], uncovered
+    assert dispatch.deliverable_scope_violation_message(uncovered) == (
+        "brief.deliverables 交付路径未被 allowedPaths 覆盖："
+        "「docs/WEAK-MODEL-EVAL.md」 —— 本次不派单")
+
+
 def main():
     tests = [value for name, value in sorted(globals().items())
              if name.startswith("test_") and callable(value)]

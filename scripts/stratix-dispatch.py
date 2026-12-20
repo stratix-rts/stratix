@@ -1386,18 +1386,11 @@ def _placeholder_scope_warning(path: str) -> str:
             f"（占位形态按前缀目录归口校验判不了）—— 放行（fail-open）")
 
 
-def extract_deliverable_paths(deliverables) -> list[str]:
-    """保守提取文件（带扩展名）与目录（带尾斜杠），识别不出就不拦。
-
-    占位形态路径（reports/weak-model/task_<id>.md）**也**提取 —— 「识别不出即
-    放行」正是 task_1797504099445_16 的盲区（归口判定见
-    find_uncovered_deliverable_entries）。
-    """
-    if not isinstance(deliverables, str):
-        return []
+def _extract_deliverable_path_candidates(text: str) -> list[tuple[int, str]]:
+    """抽出文本里的全部路径字面量（保序，带位置）。"""
     found: list[tuple[int, str]] = []
     placeholder_spans: list[tuple[int, int]] = []
-    for match in _DELIVERABLE_PLACEHOLDER_TOKEN.finditer(deliverables):
+    for match in _DELIVERABLE_PLACEHOLDER_TOKEN.finditer(text):
         candidate = match.group(1)
         if "http" in candidate.lower():
             continue
@@ -1408,7 +1401,7 @@ def extract_deliverable_paths(deliverables) -> list[str]:
         start = match.start(1)
         placeholder_spans.append((start, start + len(candidate)))
         found.append((start, candidate))
-    for match in _DELIVERABLE_PATH_TOKEN.finditer(deliverables):
+    for match in _DELIVERABLE_PATH_TOKEN.finditer(text):
         candidate = match.group(1)
         if "http" in candidate.lower():
             continue
@@ -1425,21 +1418,133 @@ def extract_deliverable_paths(deliverables) -> list[str]:
         if not directory and not _looks_like_file_entry(normalized.rsplit("/", 1)[-1]):
             continue
         found.append((start, candidate))
+    return sorted(found, key=lambda item: item[0])
+
+
+# 读 / 写意图词表与 MCP 侧 deliverable-intent.ts 同源；认不出时默认判写。
+_READ_INTENT_MARKERS = (
+    "先读", "只读", "仅读", "通读", "阅读", "查阅", "参考", "参照",
+    "术语按", "术语以", "遵循", "依照", "比照",
+)
+_WRITE_INTENT_MARKERS = (
+    "交付", "产出", "输出", "生成", "新建", "创建", "修改", "改动", "改写",
+    "删除", "追加", "提交", "发布", "合入", "落地", "写入", "写",
+)
+_READ_PATHS_KEY_RE = re.compile(
+    r"^\s*(?:[-*+]\s+)?(?:readPaths|read_paths|只读路径|读路径)\s*[:：=＝]",
+    re.IGNORECASE)
+_READ_PATHS_FENCE_RE = re.compile(r"^\s*```\s*([A-Za-z_][A-Za-z0-9_]*)?\s*$")
+
+
+def _find_intent_markers(line: str) -> list[tuple[int, str]]:
+    """扫一行里的全部意图标记；同一位置命中多个词时取更长的那个。"""
+    by_index: dict[int, tuple[str, int]] = {}
+    for kind, words in (("read", _READ_INTENT_MARKERS),
+                        ("write", _WRITE_INTENT_MARKERS)):
+        for word in words:
+            start = 0
+            while True:
+                index = line.find(word, start)
+                if index < 0:
+                    break
+                existing = by_index.get(index)
+                if existing is None or len(word) > existing[1]:
+                    by_index[index] = (kind, len(word))
+                start = index + len(word)
+    return [(index, kind) for index, (kind, _length) in sorted(by_index.items())]
+
+
+def split_deliverable_paths(deliverables) -> dict[str, list[str]]:
+    """把 deliverables 拆成写语义与读语义两摞，口径同 MCP 侧预检。"""
+    empty = {"writePaths": [], "readPaths": []}
+    if not isinstance(deliverables, str):
+        return empty
+    write: list[str] = []
+    read: list[str] = []
+    seen_write: set[str] = set()
+    seen_read: set[str] = set()
+
+    def push(bucket: list[str], seen: set[str], path: str) -> None:
+        if path not in seen:
+            seen.add(path)
+            bucket.append(path)
+
+    in_read_paths_fence = False
+    read_paths_continuation = False
+    for raw_line in deliverables.split("\n"):
+        line = raw_line.removesuffix("\r")
+        fence = _READ_PATHS_FENCE_RE.match(line)
+        if fence:
+            if in_read_paths_fence:
+                in_read_paths_fence = False
+                continue
+            if fence.group(1) and re.fullmatch(
+                    r"read_?paths", fence.group(1), re.IGNORECASE):
+                in_read_paths_fence = True
+                continue
+            continue
+        if in_read_paths_fence:
+            for _index, candidate in _extract_deliverable_path_candidates(line):
+                push(read, seen_read, candidate)
+            continue
+
+        key = _READ_PATHS_KEY_RE.match(line)
+        if key:
+            for _index, candidate in _extract_deliverable_path_candidates(line[key.end():]):
+                push(read, seen_read, candidate)
+            read_paths_continuation = True
+            continue
+        if read_paths_continuation:
+            if not line.strip():
+                read_paths_continuation = False
+                continue
+            if re.match(r"\s", line):
+                for _index, candidate in _extract_deliverable_path_candidates(line):
+                    push(read, seen_read, candidate)
+                continue
+            read_paths_continuation = False
+
+        markers = _find_intent_markers(line)
+        has_write = any(kind == "write" for _index, kind in markers)
+        has_read = any(kind == "read" for _index, kind in markers)
+        for index, candidate in _extract_deliverable_path_candidates(line):
+            if has_write:
+                before = None
+                for marker_index, kind in markers:
+                    if marker_index >= index:
+                        break
+                    before = kind
+                if before == "read":
+                    push(read, seen_read, candidate)
+                else:
+                    push(write, seen_write, candidate)
+                continue
+            if has_read:
+                push(read, seen_read, candidate)
+                continue
+            push(write, seen_write, candidate)
+    return {"writePaths": write, "readPaths": read}
+
+
+def extract_deliverable_paths(deliverables) -> list[str]:
+    """保守提取全部路径字面量；预检的读 / 写分档见 split_deliverable_paths。"""
+    if not isinstance(deliverables, str):
+        return []
     paths: list[str] = []
     seen: set[str] = set()
-    for _start, candidate in sorted(found, key=lambda item: item[0]):
-        if candidate in seen:
-            continue
-        seen.add(candidate)
-        paths.append(candidate)
+    for _start, candidate in _extract_deliverable_path_candidates(deliverables):
+        if candidate not in seen:
+            seen.add(candidate)
+            paths.append(candidate)
     return paths
 
 
 def find_uncovered_deliverable_entries(deliverables,
                                        allowed_paths: list[str]) -> tuple[list[str], list[str]]:
-    """交付物未覆盖判定 —— 返回 (未覆盖路径清单, 警告清单)。
+    """写语义交付物未覆盖判定 —— 返回 (未覆盖路径清单, 警告清单)。
 
-    覆盖判定走 _path_covers（认写范围条目的尾缀 glob，与 MCP 侧 isPathPrefix
+    读语义路径只分档记账，不判写授权；覆盖判定走 _path_covers（认写范围条目的
+    尾缀 glob，与 MCP 侧 isPathPrefix
     同一把尺，@since task_1797464265460_23）—— `dir/**` / `dir**` / 裸 `**`
     折叠为等价裸目录前缀参与覆盖；报错点名仍用 deliverables 原文。
 
@@ -1454,7 +1559,7 @@ def find_uncovered_deliverable_entries(deliverables,
     ]
     uncovered: list[str] = []
     warnings: list[str] = []
-    for candidate in extract_deliverable_paths(deliverables):
+    for candidate in split_deliverable_paths(deliverables)["writePaths"]:
         if _is_placeholder_path(candidate):
             prefix = _placeholder_directory_prefix(candidate)
             if prefix is None:
@@ -1477,9 +1582,9 @@ def find_uncovered_deliverables(deliverables,
 
 
 def find_placeholder_scope_warnings(deliverables) -> list[str]:
-    """占位路径解析不出已知目录前缀时的 fail-open 警告（与 MCP 侧逐字同源）。"""
+    """写语义占位路径解析不出已知目录前缀时的 fail-open 警告（与 MCP 侧同源）。"""
     warnings: list[str] = []
-    for candidate in extract_deliverable_paths(deliverables):
+    for candidate in split_deliverable_paths(deliverables)["writePaths"]:
         if not _is_placeholder_path(candidate):
             continue
         if _placeholder_directory_prefix(candidate) is not None:
