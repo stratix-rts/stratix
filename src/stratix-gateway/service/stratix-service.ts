@@ -79,6 +79,8 @@
  *        mission_1796737326195_6 S2 追加改绑 / 解绑（updateModel）写穿（角色级模型绑定改完即落库）。
  */
 
+import type { TaskResultEnvelope } from '@stratix/contracts';
+
 import {
   createDispatchPumpService,
   type DispatchPumpService,
@@ -95,7 +97,6 @@ import { sessionCompressThresholdFromEnv } from '../../app/services/session-comp
 import type { TaskDriverService } from '../../app/services/task-driver';
 import { createTaskReportHandler } from '../../app/services/task-report';
 // M1-a：契约类型改从 @stratix/contracts 读。
-import type { TaskResultEnvelope } from '@stratix/contracts';
 import { taskEventToRecord, type TaskService, type TaskTransportFactory } from '../../app/services/task-service';
 import { createWorkerRecordService } from '../../app/services/worker-record-service';
 import { createNodeWorkerRecordStore } from '../../app/services/worker-record-store-node';

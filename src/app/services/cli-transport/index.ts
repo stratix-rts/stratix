@@ -357,12 +357,12 @@ import { createAdapter, type CliAdapterOptions, type CustomAgentAdapterSpec } fr
 import { createAiderAdapter } from './adapters/aider';
 import { createCustomAdapter } from './adapters/custom';
 import { createCliStatusLivenessProbe } from './cli-status-liveness';
+import type { NativePreflightProbe } from './native-preflight';
 import { createNodeProcessFactory } from './node-process';
 import { createProcChildProcessActivityProbe } from './proc-activity';
 import { createCliTransport } from './runtime';
 import type { LaneIdleProfileResolver } from './runtime';
 import { createSessionEventLivenessProbe } from './session-event-liveness';
-import type { NativePreflightProbe } from './native-preflight';
 import type {
   ChildProcessActivityProbe,
   CliStatusLivenessProbe,

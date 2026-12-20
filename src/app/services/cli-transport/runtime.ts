@@ -98,6 +98,12 @@ import {
   classifySessionEventLiveness,
   formatLivenessAssessment,
 } from './liveness-probe';
+import { resolveMiseFallbackDirs } from './mise-tracked-configs';
+import {
+  createNativePreflightProbe,
+  type NativePreflightCommand,
+  type NativePreflightProbe,
+} from './native-preflight';
 import { parseSandboxRoSwitch, SANDBOX_RO_ENV_VAR } from './pid-namespace-command';
 import type { ReapReport } from './proc-reaper';
 import {
@@ -108,12 +114,6 @@ import {
 } from './sandbox-whitelist';
 import { SESSION_EVENT_STEP_TOLERANCE_MS } from './session-event-liveness';
 import { resolveSpawnEnv } from './spawn-env';
-import { resolveMiseFallbackDirs } from './mise-tracked-configs';
-import {
-  createNativePreflightProbe,
-  type NativePreflightCommand,
-  type NativePreflightProbe,
-} from './native-preflight';
 import { buildSpawnFailureReason } from './spawn-failure-evidence';
 import { isTimeoutReapReason, TASK_TIMEOUT_REAP_REASON } from './timeout-reason';
 import {
@@ -531,7 +531,7 @@ export const DEATH_LOG_PROBE_LINE_CHARS = 160;
 const DEATH_LOG_HIT_PATTERN = /kill|oom|out of memory|signal|sigterm|sigkill|fatal|panic/i;
 
 /** journal 行的前缀（`短精确` 输出）：`2026-12-15 14:12:33.123456 host systemd[1]: 消息`。 */
-const JOURNAL_LINE_PATTERN = /^\S+ \S+ (?<proc>[^\s\[]+)\[(?<pid>\d+)\]: (?<msg>.*)$/;
+const JOURNAL_LINE_PATTERN = /^\S+ \S+ (?<proc>[^\s[]+)\[(?<pid>\d+)\]: (?<msg>.*)$/;
 
 /**
  * 造**真实**的死亡来源探针（拉 journalctl / dmesg 两条命令）。

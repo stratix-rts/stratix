@@ -86,7 +86,6 @@ import { MAX_WAKE_TICKETS, type IssuedWakeTicket } from '../../core/task';
 import type { CharacterTask, MissionView, TaskLinkRecord } from '../../core/types';
 
 import { createNodeProcessFactory, type ProcessFactory } from './cli-transport';
-import { createDispatchPolicyService } from './dispatch-policy-service';
 import { type ContractQuestion } from './dispatch-contract-question';
 import {
   appendContractQuestionAudit,
@@ -94,6 +93,7 @@ import {
   readContractQuestion,
   writeContractAnswer,
 } from './dispatch-contract-question-node';
+import { createDispatchPolicyService } from './dispatch-policy-service';
 import { createNodeCapabilityStore } from './persistence/capability-store';
 import {
   readTaskWorkspaceRegistry,

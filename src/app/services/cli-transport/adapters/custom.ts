@@ -60,6 +60,7 @@ import {
   type SpawnOptions,
   type TransportEvent,
 } from '../transport';
+
 import { type CustomAdapterCapability } from './capability';
 
 // ============================================================================

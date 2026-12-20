@@ -227,6 +227,16 @@ import {
   taskFailureCode,
   ZERO_CHANGE_FAILURE_CODE,
   TURN_ENDED_WITHOUT_DELIVERY_FAILURE_PREFIX,
+  buildResumedTaskPrompt,
+  buildSteerRestartBlock,
+  buildSteerResumePrompt,
+  buildTaskPrompt,
+  buildTaskWorkspaceBlock,
+  extractGeneratedTaskTitle,
+  extractPlanDraft,
+  MAX_TASK_SUMMARY_LEN,
+  silentExitFailureText,
+  taskErrorText,
   type CliCrashButGatesGreen,
   type ExecutionSiteState,
   type MissionDeferralResult,
@@ -240,9 +250,11 @@ import { personaPlanFirst } from '../../core/character/persona';
 import {
   evaluateMissionDeliveryLineage,
   setMissionDeliveryLineageGuard,
+  setMissionSettlementLedger,
   type MissionDeliveryEvidence,
   type MissionLineageProbe,
   type MissionLineageProbeResult,
+  type MissionSettlementLedgerPort,
 } from '../../core/mission';
 import { filterInstanceScope } from '../../core/project/entity-scope';
 import {
@@ -325,10 +337,7 @@ import {
   TASK_PLAN_WAIT_MARKER,
   taskTimelineDay,
 } from '../../core/types';
-import {
-  setMissionSettlementLedger,
-  type MissionSettlementLedgerPort,
-} from '../../core/mission';
+import type { UsageEvent } from '../../core/usage/usage-extract';
 
 export {
   DEFAULT_TASK_IDLE_TIMEOUT_MS,
@@ -336,32 +345,6 @@ export {
   DEFAULT_TASK_TIMEOUT_MS,
 } from '../../core/types';
 
-import {
-  laneOf,
-  runLaneWarmup,
-  type LaneRule,
-  type LaneWarmupOutcome,
-} from './cli-transport/lane-warmup';
-import {
-  RATE_LIMIT_QUOTA_BACKOFF_MULTIPLIER,
-  RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS,
-  RATE_LIMIT_QUOTA_MAX_COOLDOWN_MS,
-  parseRateLimitQuotaGroups,
-  resolveQuotaRecovery,
-} from './cli-transport/rate-limit-breaker';
-import type {
-  IdleCheckInfo,
-  RateLimitKind,
-  SpawnOptions,
-  TransportErrorCode,
-  TransportEvent,
-  TransportUsage,
-} from './cli-transport/transport';
-import {
-  buildRateLimitEvidence,
-  DEATH_SOURCE_CHAIN_LABEL,
-  MODEL_FLAG_KINDS,
-} from './cli-transport/transport';
 import {
   applyHeartbeatResult,
   CHANNEL_HEARTBEAT_BASE_INTERVAL_MS,
@@ -383,18 +366,44 @@ import {
   type ChannelHeartbeatTuning,
   type ChannelObservationStatus,
 } from './channel-heartbeat';
+import {
+  laneOf,
+  runLaneWarmup,
+  type LaneRule,
+  type LaneWarmupOutcome,
+} from './cli-transport/lane-warmup';
+import {
+  RATE_LIMIT_QUOTA_BACKOFF_MULTIPLIER,
+  RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS,
+  RATE_LIMIT_QUOTA_MAX_COOLDOWN_MS,
+  parseRateLimitQuotaGroups,
+  resolveQuotaRecovery,
+} from './cli-transport/rate-limit-breaker';
 import { TASK_TIMEOUT_REAP_REASON } from './cli-transport/timeout-reason';
+import type {
+  IdleCheckInfo,
+  RateLimitKind,
+  SpawnOptions,
+  TransportErrorCode,
+  TransportEvent,
+  TransportUsage,
+} from './cli-transport/transport';
+import {
+  buildRateLimitEvidence,
+  DEATH_SOURCE_CHAIN_LABEL,
+  MODEL_FLAG_KINDS,
+} from './cli-transport/transport';
 import type {
   DeliveryGateOutcome,
   DeliveryGatePipelineInput,
   DeliveryGateRunner,
 } from './delivery-gate';
+import { buildContractQuestionPromptBlock } from './dispatch-contract-question';
 import {
   defaultDispatchCwdProvider,
   resolveDispatchCwd,
   type DispatchCwdProvider,
 } from './dispatch-cwd';
-import { buildContractQuestionPromptBlock } from './dispatch-contract-question';
 import { defaultExpWeight } from './exp-config';
 import type { GoalPumpHooks } from './goal-service';
 import {
@@ -416,6 +425,11 @@ import {
   type RateLimitBreakerSnapshotChannel,
 } from './rate-limit-breaker-store';
 import {
+  createSelfAuthoredTaskService,
+  type SelfAuthoredTaskProposalInput,
+  type SelfAuthoredTaskProposalOutcome,
+} from './self-authored-task-service';
+import {
   resolveSessionReferences,
   type SessionReferenceService,
 } from './session-reference';
@@ -431,11 +445,6 @@ import {
   createTaskClaimLockService,
   type TaskClaimLockAuditEntry,
 } from './task-claim-lock-service';
-import {
-  createSelfAuthoredTaskService,
-  type SelfAuthoredTaskProposalInput,
-  type SelfAuthoredTaskProposalOutcome,
-} from './self-authored-task-service';
 import {
   TASK_CONTINUATION_VERSION,
   type TaskContinuationEntry,
@@ -463,7 +472,6 @@ import type {
   WorkspaceLifecycleReclaimPort,
   WorkspaceLifecycleTrigger,
 } from './workspace-lifecycle-reclaim';
-import type { UsageEvent } from '../../core/usage/usage-extract';
 
 // ============================================================================
 // prompt-shaping 纯逻辑族的薄适配（@since task-engine-extract-s2）
@@ -472,19 +480,6 @@ import type { UsageEvent } from '../../core/usage/usage-extract';
 // 已迁入 @stratix/task-engine（packages/task-engine/src/prompt-shaping.ts / task-failure-text.ts /
 // steer-prompt.ts，逐字迁移）。本文件**只做再导出**（消费方 import 路径一律不变），
 // 内部照常调用包内那一份 —— 两边各判一次必然漂移（一边追加计划指令、另一边不追加 ⇒ 审批门形同虚设）。
-import {
-  buildResumedTaskPrompt,
-  buildSteerRestartBlock,
-  buildSteerResumePrompt,
-  buildTaskPrompt,
-  buildTaskWorkspaceBlock,
-  extractGeneratedTaskTitle,
-  extractPlanDraft,
-  MAX_TASK_SUMMARY_LEN,
-  silentExitFailureText,
-  taskErrorText,
-} from '@stratix/task-engine';
-
 export {
   buildResumedTaskPrompt,
   buildTaskPrompt,

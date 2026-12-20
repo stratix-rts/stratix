@@ -142,11 +142,6 @@ import {
   type MissionDecompositionSpec,
   type MissionDeferralResult,
 } from './machine';
-import type {
-  MissionSettlementLedgerPort,
-  MissionSettlementRecord,
-} from './settlement';
-import { getMissionSettlementLedger } from './settlement';
 import {
   decideLineageProbeOutcome,
   describeMergedLineageCommits,
@@ -155,6 +150,11 @@ import {
   type MissionLineageReevaluationCode,
   type MissionLineageReevaluationResult,
 } from './reevaluation';
+import type {
+  MissionSettlementLedgerPort,
+  MissionSettlementRecord,
+} from './settlement';
+import { getMissionSettlementLedger } from './settlement';
 
 /** 命令/调用被拒的机器可读原因。 */
 export type MissionRejectionCode =

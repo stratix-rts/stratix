@@ -80,7 +80,7 @@ const ARG_MAX_LEN = 4096;
 /** 允许出现在配置里的键（出现任何**其它**键 ⇒ 报错并点名那个键）。 */
 const ALLOWED_KEYS: ReadonlySet<string> = new Set(['serverName', 'command', 'args', 'env', 'cwd']);
 /** 禁出现在 argv / cwd 里的字符（换行会让覆盖层 YAML 与 ps 审计双双失真）。 */
-const CONTROL_RE = /[\r\n\u0000]/;
+const CONTROL_RE = /[\r\n\0]/;
 
 /**
  * 把一个键名洗成**可安全进日志**的形状（截断 + 去掉控制字符）—— 照 dsh-endpoint.ts 的 safeKey。

@@ -2,12 +2,13 @@
 
 import { Router, type Request, type Response } from 'express';
 
+import type { TeamPlanService } from '@stratix/contracts';
+
 import {
   MAX_TEAM_PLAN_RESPONSE_BYTES,
   TeamPlanError,
 } from '../../../app/services/team-plan';
 // M1-a：TeamPlanError 的运行时标识（instanceof）由 app service 持有；接口类型走 contracts。
-import type { TeamPlanService } from '@stratix/contracts';
 import {
   TeamPlanExecutionError,
   type TeamPlanExecutionService,

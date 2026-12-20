@@ -2,6 +2,13 @@ import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import path from 'path';
 
+import {
+  filterByExcludedTaskIds,
+  UNMERGED_DELIVERIES_DEFAULT_LIMIT,
+  UNMERGED_DELIVERIES_MAX_LIMIT,
+  type EvalOptimizeLoopState,
+  type UnmergedDeliveriesRequest,
+ TaskResultEnvelope } from '@stratix/contracts';
 import { deriveGoalTitle } from '@stratix/task-engine';
 
 // M1-a：契约类型改从 @stratix/contracts 读。
@@ -9,20 +16,12 @@ import { deriveGoalTitle } from '@stratix/task-engine';
 //   请求形状（UnmergedDeliveriesRequest）与过滤口径（filterByExcludedTaskIds）都在契约包里，
 //   工具层只做入参翻译与拼装 —— 同一件事不许有两个口径。
 // 一条 import 读完（同一模块不拆两条 —— import/no-duplicates）。
-import {
-  filterByExcludedTaskIds,
-  UNMERGED_DELIVERIES_DEFAULT_LIMIT,
-  UNMERGED_DELIVERIES_MAX_LIMIT,
-  type EvalOptimizeLoopState,
-  type UnmergedDeliveriesRequest,
-} from '@stratix/contracts';
 import { GAP_LEDGER_DEFAULT_LIMIT, type GapLedgerAggregate } from '../../../app/services/gap-ledger';
 import type {
   RequirementGateKind,
   RequirementGateState,
   RequirementGateStatus,
 } from '../../../app/services/requirement-gate';
-import type { TaskResultEnvelope } from '@stratix/contracts';
 import { resolveMissionWipLimit } from '../../../core/dispatch-policy';
 import {
   buildMissionQueue,

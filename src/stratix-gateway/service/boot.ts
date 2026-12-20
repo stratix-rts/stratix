@@ -26,6 +26,12 @@
 
 import path from 'path';
 
+import type {
+  EvalOptimizeDriverConfirmInput,
+  EvalOptimizeLoopService,
+  EvalOptimizeReconcileEntry,
+} from '@stratix/contracts';
+
 import {
   createAtlasAgentMoveService,
   type AtlasAgentMoveService,
@@ -84,11 +90,6 @@ import {
   EvalOptimizeRepairableOutputError,
 } from '../../app/services/eval-optimize-loop';
 // M1-a：契约类型改从 @stratix/contracts 读；运行时值（错误类 / 工厂）留 app 路径。
-import type {
-  EvalOptimizeDriverConfirmInput,
-  EvalOptimizeLoopService,
-  EvalOptimizeReconcileEntry,
-} from '@stratix/contracts';
 import type { GoalPumpHooks } from '../../app/services/goal-service';
 import type { IntegrationPipeline } from '../../app/services/integration-pipeline';
 import { createNodeIntegrationPipeline } from '../../app/services/integration-pipeline-node';

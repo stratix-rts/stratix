@@ -30,7 +30,6 @@ import { copilotStatusTool, deliveryDiscardTool, missionReadyTool, unmergedDeliv
 import { labelDefineTool } from './tools/labels';
 import { missionCreateTool, missionCancelTool, missionCompleteTool, missionCheckpointTool, missionConfirmTool, missionDecomposeTool, missionDualTrackTool, missionHaltTool, missionReopenTool, missionStatusTool, missionUpdateTool, missionWithdrawTool, dualTrackSynthesizeTool } from './tools/mission';
 import { deliveryMergeTool, escalateReportTool, releaseDeployTool, taskEventsTool } from './tools/orchestration';
-import { reconcileReportTool } from './tools/reconcile';
 import { PROGRAM_MCP_TOOLS } from './tools/program';
 import { PROJECT_MCP_TOOLS } from './tools/project';
 import {
@@ -42,10 +41,11 @@ import {
   taskQuestionTool,
   reviewSubmitTool,
 } from './tools/pull';
+import { reconcileReportTool } from './tools/reconcile';
 import { registryTool } from './tools/registry';
 import { sessionGetTool, sessionInterruptTool, sessionListTool, sessionResumeTool, sessionForkTool } from './tools/session';
-import { teamCreateTool } from './tools/team';
 import { taskApproveTool, taskAssignTool, taskCancelTool, taskListTool, taskRejectTool, taskResultTool, taskStatusTool, taskSteerTool, taskWaitTool } from './tools/task';
+import { teamCreateTool } from './tools/team';
 import { usageListTool } from './tools/usage';
 import { VISION_MCP_TOOLS } from './tools/vision';
 import { worldSnapshotTool } from './tools/world';

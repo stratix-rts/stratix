@@ -28,13 +28,13 @@
 import type { BuiltinAgentKind } from '../../../core/types';
 import type { AgentProbeReadback, InstallSourceKind } from '../agent-detector';
 
+import { CLI_ADAPTER_FACTORIES, type CliAdapterOptions } from './adapters';
 import {
   CUSTOM_PERMISSION_MODES,
   isCustomPermissionMode,
   type CustomAgentAdapterSpec,
   type CustomPermissionMode,
 } from './adapters/custom';
-import { CLI_ADAPTER_FACTORIES, type CliAdapterOptions } from './adapters';
 import type { CliAdapter, CliOutputMode } from './transport';
 
 // ============================================================================

@@ -28,11 +28,11 @@ import path from 'path';
 
 import { isTerminalPhase, type MissionPhase } from '@stratix/task-engine';
 
-import { deleteBranch } from '../../app/services/task-workspace-reclaim-node';
 import {
   readTaskWorkspaceRegistry,
   type TaskWorkspaceRegistryEntry,
 } from '../../app/services/task-workspace-lifecycle-node';
+import { deleteBranch } from '../../app/services/task-workspace-reclaim-node';
 
 // ============================================================================
 // 常量（护栏）

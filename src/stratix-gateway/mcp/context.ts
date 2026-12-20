@@ -10,16 +10,13 @@
  *   4. 依赖具体传输 —— 本文件与 stdio / HTTP 无关（两种模式共享同一份 handler）。
  */
 
+// M1-a：契约类型改从 @stratix/contracts 读。
+import type { EvalOptimizeLoopReader, TaskResultService } from '@stratix/contracts';
+import type { ExecutionSiteState } from '@stratix/task-engine';
+
 import type { ContextFileStore } from '../../app/services/context-file';
-import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/delivery-merge-node';
-import type { ReconcileDeathReceipt } from '../../stratix-gateway/service/reconcile-death-channel';
-import type { ReconcileReportSnapshot } from './reconcile-report';
-import type { ReleaseDeployReceipt } from '../../stratix-gateway/service/release-deploy-node';
 import type { PoolUsageTaskFact } from '../../app/services/dispatch-instance-stagger';
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
-// M1-a：契约类型改从 @stratix/contracts 读。
-import type { EvalOptimizeLoopReader } from '@stratix/contracts';
-import type { ExecutionSiteState } from '@stratix/task-engine';
 import type { GapLedger } from '../../app/services/gap-ledger';
 import type { CapabilityStore } from '../../app/services/persistence/capability-store';
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
@@ -43,7 +40,6 @@ import type { ReviewService } from '../../app/services/review-service';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
-import type { TaskResultService } from '@stratix/contracts';
 import type {
   PullClaimOutcome,
   PullClaimRequest,
@@ -76,14 +72,17 @@ import { worldStore, type CoreStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
 import { DEFAULT_INSTANCE_ID, type CharacterView, type HudCommand, type ProjectInstanceId } from '../../core/types';
 import { getDatabase } from '../../stratix-database';
+import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/delivery-merge-node';
+import type { ReconcileDeathReceipt } from '../../stratix-gateway/service/reconcile-death-channel';
+import type { ReleaseDeployReceipt } from '../../stratix-gateway/service/release-deploy-node';
 import { readTaskOutputFromDb } from '../service/storage';
 import type {
   TaskPathAuthorizationInput,
   TaskPathAuthorizationOutcome,
 } from '../service/task-path-authorization';
 
+import type { ReconcileReportSnapshot } from './reconcile-report';
 import type { DeliveryCommitGateProbe , EvalOptimizeDecisionPort , GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, MissionAggregateSettler, MissionLineageReevaluator, ProgramMcpPort, TaskReferenceFileProbe, TaskOrphanSettleOutcome, WipTouchedFilesProbe } from './types';
-
 
 
 export interface CoreMcpHostOptions {

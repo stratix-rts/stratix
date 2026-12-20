@@ -21,6 +21,10 @@
 import fs from 'fs';
 import path from 'path';
 
+import type {
+  MissionSettlementLedgerPort,
+  MissionSettlementRecord,
+} from '../../../core/mission/settlement';
 import {
   MISSION_SETTLEMENT_FILE_NAME,
   mergeMissionSettlements,
@@ -30,10 +34,6 @@ import {
   type MissionSettlementLedgerView,
   type MissionSettlementInput,
 } from '../mission-settlement-ledger';
-import type {
-  MissionSettlementLedgerPort,
-  MissionSettlementRecord,
-} from '../../../core/mission/settlement';
 
 export interface NodeMissionSettlementLedgerOptions {
   readonly dataDir: string;

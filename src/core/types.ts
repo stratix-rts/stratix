@@ -17,101 +17,14 @@
  * 版本约定：新增字段走 `@since v3.x` 注释，不改已有字段语义，保证 world/hud 两层可并行开发。
  */
 
-import type {
-  CharacterTask,
-  ConfirmDecision,
-  MissionBrief,
-  MissionDecompositionSpec,
-  MissionPriority,
-  MissionView,
-  ProjectInstanceId,
-  TaskWorkspaceSpec,
-  // task-214 契约增补⑤：成果物清单（正式契约字段）。
-  TaskArtifacts,
-  // SAC A1：task.assign 的拉取式入队字段（形状与词表由 @stratix/task-engine 持有）。
-  TaskDifficulty,
-  TaskFamily,
-  TaskLabels,
-  TaskPipeline,
-  TaskRisk,
-  TaskSource,
-  TaskSpec,
-  // 相位词表（站位投影的 phase 字段用它；@since mission_1796651148231_9）。
-  TaskStatus,
-} from '@stratix/task-engine';
-
 /**
  * M1-a 兼容 shim：本文件的全部契约面已抽到 @stratix/contracts（拷贝语义副本），
  * 这里原样再导出，hud / world / gateway / 测试的旧 import 路径不受影响。
- * 显式再导出逐名保留：显式导出优先于 export *，保证导出面与原文件完全一致（零行为变化）。
+ *
+ * 出口只留这一条：@stratix/contracts 已经逐名再导出了 @stratix/task-engine 持有的
+ * task / mission 域类型与常量（同一份声明、同一批符号），本文件若再逐名补一遍
+ * `export ... from '@stratix/task-engine'`，同一名字就会被本模块导出两次
+ * （eslint-plugin-import 的 import/export 规则报 "Multiple exports of name"）。
+ * 显式那份与 export * 指向的是同一份声明 ⇒ 删掉显式那份，导出面逐名不变（零行为变化）。
  */
 export * from '@stratix/contracts';
-
-export {
-  DEFAULT_MISSION_PRIORITY,
-  DEFAULT_MISSION_WIP_LIMIT,
-  MAX_MISSION_DEPENDENCIES,
-  MISSION_PRIORITIES,
-} from '@stratix/task-engine';
-export type {
-  CharacterTask,
-  TaskDeliveryContract,
-  TaskWorkspaceSpec,
-} from '@stratix/task-engine';
-export type {
-  TaskArtifactFile,
-  TaskArtifacts,
-  TaskTimelineEntry,
-  TaskTimelineEventType,
-} from '@stratix/task-engine';
-export {
-  DEFAULT_TASK_KIND,
-  EMPTY_TASK_ARTIFACTS,
-  TASK_TIMELINE_EVENT_TYPES,
-  isTaskTimelineEventType,
-  resolveTaskKind,
-  taskTimelineDay,
-} from '@stratix/task-engine';
-export {
-  DEFAULT_CLAIM_LEASE_MS,
-  PULL_TASK_UNASSIGNED_CHARACTER_ID,
-  TASK_DIFFICULTIES,
-  TASK_FAMILIES,
-  TASK_RISKS,
-} from '@stratix/task-engine';
-export type {
-  TaskClaim,
-  TaskDifficulty,
-  TaskFamily,
-  TaskLabels,
-  TaskPipeline,
-  TaskRisk,
-  TaskSource,
-  TaskSpec,
-} from '@stratix/task-engine';
-export {
-  DEFAULT_GOAL_MAX_ROUNDS,
-  GOAL_PHASES,
-  MAX_GOAL_RATIONALE_LEN,
-  MAX_GOAL_ROUNDS,
-  MAX_GOAL_TEXT_LEN,
-  isGoalPhase,
-} from '@stratix/task-engine';
-export { MAX_SELECTION_SIZE } from '@stratix/task-engine';
-export { MAX_MISSION_CHECKPOINTS } from '@stratix/task-engine';
-export type { MissionPriority } from '@stratix/task-engine';
-export { MAX_TASK_SUMMARY_LEN } from '@stratix/task-engine';
-export type { MissionPhase } from '@stratix/task-engine';
-export type { MissionBrief } from '@stratix/task-engine';
-export type { MissionCheckpoint } from '@stratix/task-engine';
-export type { ConfirmDecision, MissionView } from '@stratix/task-engine';
-export type { MissionDecompositionSpec } from '@stratix/task-engine';
-export type { MissionDecompositionRecord } from '@stratix/task-engine';
-export { MAX_DECOMPOSITION_CHILDREN } from '@stratix/task-engine';
-export type { TaskStatus };
-export { MAX_TASK_PLAN_LEN } from '@stratix/task-engine';
-export type { GoalPhase, TaskGoal } from '@stratix/task-engine';
-export { LINK_STATES, isLinkState } from '@stratix/task-engine';
-export type { LinkState, TaskLinkRecord } from '@stratix/task-engine';
-export type { ProjectInstanceId } from '@stratix/task-engine';
-export { DEFAULT_INSTANCE_ID } from '@stratix/task-engine';

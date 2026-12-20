@@ -10,6 +10,15 @@
  *   4. 在这里复制 core 的状态形状 —— 世界态只有 core/types.ts 一份真相，本文件只引用它。
  */
 
+// M1-a：契约类型改从 @stratix/contracts 读（拷贝语义副本）；app 路径保留给运行时值与实现。
+import type {
+  EvalOptimizeDriverDecision,
+  EvalOptimizeLoopReader,
+  EvalOptimizeLoopState,
+  TaskResultService,
+} from '@stratix/contracts';
+import type { ExecutionSiteState } from '@stratix/task-engine';
+
 import type {
   AtlasAgentMoveInput,
   AtlasAgentMoveResult,
@@ -28,12 +37,6 @@ import type { PoolUsageTaskFact } from '../../app/services/dispatch-instance-sta
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
 import type {
 } from '../../app/services/eval-optimize-loop';
-// M1-a：契约类型改从 @stratix/contracts 读（拷贝语义副本）；app 路径保留给运行时值与实现。
-import type {
-  EvalOptimizeDriverDecision,
-  EvalOptimizeLoopReader,
-  EvalOptimizeLoopState,
-} from '@stratix/contracts';
 import type { GapLedger, GapRejectionInput } from '../../app/services/gap-ledger';
 import type { GoalService } from '../../app/services/goal-service';
 import type {
@@ -51,8 +54,6 @@ import type { RequirementGateLedger } from '../../app/services/requirement-gate'
 import type { ReviewService } from '../../app/services/review-service';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
-import type { TaskResultService } from '@stratix/contracts';
-import type { ExecutionSiteState } from '@stratix/task-engine';
 import type { SteerDeliveryOutcome,
   PullClaimOutcome,
   PullClaimRequest,
@@ -77,12 +78,13 @@ import type { SessionReadPort } from '../../core/session/types';
 import type { CharacterView, HudCommand, ProjectInstanceId, TaskStatus, WorldState } from '../../core/types';
 import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/delivery-merge-node';
 import type { ReconcileDeathReceipt } from '../../stratix-gateway/service/reconcile-death-channel';
-import type { ReconcileReportSnapshot } from './reconcile-report';
 import type { ReleaseDeployReceipt } from '../../stratix-gateway/service/release-deploy-node';
 import type {
   TaskPathAuthorizationInput,
   TaskPathAuthorizationOutcome,
 } from '../service/task-path-authorization';
+
+import type { ReconcileReportSnapshot } from './reconcile-report';
 
 /** 缺口账本「记一笔」的入参（转发自 app/services/gap-ledger.ts —— 协议层只认这个形状，不拉数据面依赖）。 */
 export type { GapRejectionInput };
