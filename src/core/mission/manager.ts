@@ -132,9 +132,15 @@ import {
   renameMission,
   shortMissionId,
   validateMissionDecomposition,
+  // @since mission_1797729295653_32：运营死因改道的判据与留痕文案（包函数，原样转发）。
+  DEFERRAL_BLOCKING_TASK_STATUSES,
+  applyMissionDeferral,
+  missionDeferNote,
+  missionKeptRunningNote,
   type MissionAction,
   type MissionDecompositionIssue,
   type MissionDecompositionSpec,
+  type MissionDeferralResult,
 } from './machine';
 import type {
   MissionSettlementLedgerPort,
@@ -439,6 +445,27 @@ export interface MissionManager {
    *   不发 Notice —— 与 reopenMission 的「高频路径不噪音」同一口径）。
    */
   settleMissionForChannelFailure(missionId: string, taskId: string): MissionView | null;
+  /**
+   * **运营死因改道**（@since mission_1797729295653_32）：角色任务 failed 且失败分类码 ∈
+   * 运营死因名单（`spawn_failed` 车道拉起失败 / `output_budget_exceeded` 输出预算耗尽 /
+   * `timeout` 墙钟截断）时，编组任务**不连坐 cancelled** ——
+   * 落回 `pending`（待确认，可再次 `stratix_mission_confirm` 重派），保留 brief / units / labels。
+   *
+   * why 归在这一层：编组账的真相源只有本 manager（相位写入权唯一），
+   *   而「还有没有别的在办挂载任务」这件事只有**任务账**知道（`state.tasks`）——
+   *   判据在包函数（`missionDeferralDecision`，单一真相源），取数与写入在本层。
+   *
+   * @param taskId 触发改道的角色任务 id（写进检查点留痕；也是「其他挂载任务」的排除项）。
+   * @param options.failureCode 失败分类码（`taskFailureCode(...)` 的结果）；不在运营死因名单
+   *   ⇒ 判 `not-operational`、相位一个字不动。
+   * @returns 改道回执：`deferred`（相位已回 pending）/ `kept-running`（还有在办兄弟任务，
+   *   相位不动）/ `not-operational`（不是运营死因）/ `rejected`（编组不存在或不在 running）。
+   */
+  deferMission(
+    missionId: string,
+    taskId: string,
+    options?: { readonly failureCode?: string | null }
+  ): MissionDeferralResult;
   /**
    * **一次原子拆解**（@since task_201_02）：把父任务拆成 2..6 个子任务，父子树一次落库。
    *
@@ -1270,6 +1297,85 @@ class Manager implements MissionManager {
       );
     }
     return settled;
+  }
+
+  /**
+   * **运营死因改道**（@since mission_1797729295653_32）：running → pending。
+   *
+   * what：角色任务 failed 且失败分类码 ∈ 运营死因名单（`spawn_failed` / `output_budget_exceeded` /
+   *   `timeout`）⇒ 归因在车道 / 预算 / 时序，不在「这单做砸了」⇒ **编组不连坐 cancelled**：
+   *   同编组下没有别的在办挂载任务 ⇒ 相位回 `pending`（可再次 confirm 重派）；
+   *   还有在跑的兄弟任务 ⇒ 相位不动（那批活儿还得干完）。
+   *
+   * why 判据在包函数、取数与写入在本层：**相位写入权唯一在 core 的 mission manager**
+   *   （编组账真相源），而「还有没有别的在办挂载任务」只有**任务账**知道（`state.tasks`）——
+   *   判据本身（哪些码算运营死因、什么算「在办」）由 `@stratix/task-engine` 的
+   *   `missionDeferralDecision` 一份给出，本层不另抄一份。
+   *
+   * why 不静默：改道成功 / 未改道（还有在跑的兄弟任务）都写一条检查点留痕
+   *   （事件名 `mission_deferred`），否则板上看不出「这里本该改道」。
+   */
+  deferMission(
+    missionId: string,
+    taskId: string,
+    options: { readonly failureCode?: string | null } = {}
+  ): MissionDeferralResult {
+    const current = this.store.getState().missions.find((item) => item.id === missionId);
+    if (!current) {
+      this.reportRejection('mission.defer', 'not-found', missionId);
+      return { outcome: 'rejected', mission: null };
+    }
+    if (current.phase !== 'running') {
+      this.reportRejection('mission.defer', 'illegal-transition', missionId);
+      this.notify(
+        'warn',
+        `任务「${current.title}」当前是 ${current.phase}，只有在跑的编组任务能因运营死因退回待确认`
+      );
+      return { outcome: 'rejected', mission: null };
+    }
+    const code = options.failureCode ?? 'unknown';
+    const tasks = this.store.getState().tasks ?? [];
+    const siblings = tasks.filter((task) => task.missionId === missionId && task.id !== taskId);
+    const blocking = siblings.filter((task) => DEFERRAL_BLOCKING_TASK_STATUSES.has(task.status));
+    // 判据 + 相位迁移同源（@stratix/task-engine 的 applyMissionDeferral）：本层不另抄一份。
+    const applied = applyMissionDeferral(current, {
+      failureCode: options.failureCode ?? null,
+      otherMountedTaskStatuses: siblings.map((task) => task.status),
+    });
+    if (applied.outcome === 'not-operational') {
+      // 不是运营死因 ⇒ 走既有处置（一个字不改），本层不碰相位。
+      this.reportRejection('mission.defer', 'illegal-transition', missionId);
+      return { outcome: 'not-operational', mission: null };
+    }
+    if (applied.outcome === 'kept-running') {
+      // 还有在办的兄弟任务 ⇒ 相位不动，但**留痕**（绝不静默）。
+      this.checkpointMission(
+        missionId,
+        missionKeptRunningNote({ code, taskId, missionId, blockingTaskIds: blocking.map((task) => task.id) })
+      );
+      return { outcome: 'kept-running', mission: current };
+    }
+    if (applied.outcome === 'rejected') {
+      this.reportRejection('mission.defer', 'illegal-transition', missionId);
+      this.notify(
+        'warn',
+        `任务「${current.title}」当前是 ${current.phase}，只有在跑的编组任务能因运营死因退回待确认`
+      );
+      return { outcome: 'rejected', mission: null };
+    }
+    const deferred = this.finish(
+      this.commit(missionId, [{ type: 'defer' }]),
+      undefined,
+      'mission.defer',
+      missionId
+    );
+    if (!deferred) return { outcome: 'rejected', mission: null };
+    this.checkpointMission(missionId, missionDeferNote({ code, taskId, missionId }));
+    this.notify(
+      'info',
+      `任务「${deferred.title}」因运营死因（${code}）退回待确认（pending）—— 可再次确认重派`
+    );
+    return { outcome: 'deferred', mission: deferred };
   }
 
   /**

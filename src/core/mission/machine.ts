@@ -136,6 +136,15 @@ export {
   resolveMissionDependencies,
   shortMissionId,
   validateMissionDecomposition,
+  // @since mission_1797729295653_32：运营死因改道的判据与留痕文案（原样转发，判据仍只有一份）。
+  DEFERRAL_BLOCKING_TASK_STATUSES,
+  MISSION_DEFERRED_AUDIT_EVENT,
+  OPERATIONAL_FAILURE_CODES,
+  applyMissionDeferral,
+  isOperationalFailureCode,
+  missionDeferNote,
+  missionDeferralDecision,
+  missionKeptRunningNote,
 } from '@stratix/task-engine';
 export type {
   MissionAction,
@@ -152,4 +161,9 @@ export type {
   MissionDecompositionSpec,
   MissionDecompositionValidation,
   ParentMissionCompletionDecision,
+  // @since mission_1797729295653_32：运营死因改道的裁决类型。
+  MissionDeferralDecisionInput,
+  MissionDeferralOutcome,
+  MissionDeferralResult,
+  MissionDeferralResultOutcome,
 } from '@stratix/task-engine';

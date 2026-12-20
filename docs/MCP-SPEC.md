@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.80）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.82）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -13,7 +13,7 @@
 - [0. 设计前提](#0-设计前提)：[0.1 消费者与心智模型](#01-消费者与心智模型)｜[0.2 权威依据](#02-权威依据)｜[0.3 范围与非目标](#03-范围与非目标)｜[0.4 术语](#04-术语)｜[0.5 拓扑定位](#05-拓扑定位新旧拓扑对比)
 - [1. 工具设计五原则](#1-工具设计五原则)：[1.1 动词 + 资源命名，单动作工具](#11-原则一动词--资源命名单动作工具)｜[1.2 合并发生在工具内部](#12-原则二合并发生在工具内部)｜[1.3 返回 meaningful context](#13-原则三返回-meaningful-context)｜[1.4 token 效率](#14-原则四token-效率)｜[1.5 描述工程](#15-原则五描述工程)
 - [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)（[2.0.1 参数方言](#201-参数方言camelcase-硬切换)｜[2.0.2 返回投影](#202-返回投影compact-缺省--debug-全量)｜[2.0.3 双视图](#203-双视图toolslist-按调用方身份分面)）｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 taskStatus](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)｜[2.23 context_get](#223-stratix_context_get)｜[2.24 context_append](#224-stratix_context_append)｜[2.25 context_compact](#225-stratix_context_compact)｜[2.26 dispatch_policy_get](#226-stratix_dispatch_policy_get)｜[2.27 dispatch_policy_set](#227-stratix_dispatch_policy_set)｜[2.28 label_define](#228-stratix_label_define)｜[2.29 capability_get](#229-stratix_capability_get)｜[2.30 worker_profile_set](#230-stratix_worker_profile_set)｜[2.31 task_enqueue](#231-stratix_task_enqueue)｜[2.32 task_claim](#232-stratix_task_claim)｜[2.33 task_heartbeat](#233-stratix_task_heartbeat)｜[2.34 task_complete](#234-stratix_task_complete)｜[2.35 task_fail](#235-stratix_task_fail)｜[2.36 task_question](#236-stratix_task_question)｜[2.37 review_submit](#237-stratix_review_submit)｜[2.38 goal_get](#238-stratix_goal_get)｜[2.39 goal_propose](#239-stratix_goal_propose)｜[2.40 goal_advance](#240-stratix_goal_advance)｜[2.41 program_create](#241-stratix_program_create)｜[2.42 program_get](#242-stratix_program_get)｜[2.43 program_advance](#243-stratix_program_advance)｜[2.44 task_steer](#244-stratix_task_steer)｜[2.45 mission_halt](#245-stratix_mission_halt)｜[2.46 task_approve](#246-stratix_task_approve)｜[2.47 task_reject](#247-stratix_task_reject)｜[2.48 camera_enter_overview](#248-stratix_camera_enter_overview)｜[2.49 camera_exit_overview](#249-stratix_camera_exit_overview)｜[2.50 camera_center](#250-stratix_camera_center)｜[2.51 camera_focus_unit](#251-stratix_camera_focus_unit)｜[2.52 task_result](#252-stratix_task_result)｜[2.53 task_list](#253-stratix_task_list)｜[2.54 task_wait](#254-stratix_task_wait)｜[2.55 unmerged_deliveries](#255-stratix_unmerged_deliveries)｜[2.56 mission_dualtrack](#256-stratix_mission_dualtrack)｜[2.57 dualtrack_synthesize](#257-stratix_dualtrack_synthesize)｜[2.72 mission_reopen](#272-stratix_mission_reopen)｜[2.73 reconcile_report](#273-stratix_reconcile_report)
-- [3. 一致性铁律](#3-一致性铁律)：[3.1 投影而非新功能层](#31-投影而非新功能层)｜[3.2 状态机约束](#32-状态机约束对-mcp-同样生效)｜[3.3 不暴露的能力](#33-mcp-不暴露的能力)｜[3.4 只读与写的分界](#34-只读面与写面的分界)｜[3.5 任务工作区回收口径](#35-任务工作区回收口径)
+- [3. 一致性铁律](#3-一致性铁律)：[3.1 投影而非新功能层](#31-投影而非新功能层)｜[3.2 状态机约束](#32-状态机约束对-mcp-同样生效)｜[3.3 不暴露的能力](#33-mcp-不暴露的能力)｜[3.4 只读与写的分界](#34-只读面与写面的分界)｜[3.5 任务工作区回收口径](#35-任务工作区回收口径)｜[3.6 编组相位语义：运营死因改道](#36-编组相位语义运营死因改道)
 - [4. 扩展规范](#4-扩展规范)：[4.1 工具注册表架构](#41-工具注册表架构)｜[4.2 域前缀与命名位](#42-域前缀与命名位)｜[4.3 新工具上线流程](#43-新工具提案到上线的流程)｜[4.4 MCP server 接入方式](#44-mcp-server-的接入方式)｜[4.5 作用域令牌与中央 scope guard](#45-作用域令牌与中央-scope-guard)｜[4.6 端点鉴权（可选 Bearer token）](#46-端点鉴权可选-bearer-token)｜[4.7 任务契约字段增补（task-214）](#47-任务契约字段增补task-214)
 - [5. 版本与演进](#5-版本与演进)：[5.1 变更原则](#51-工具面变更原则)｜[5.2 重命名与废弃](#52-重命名与废弃)｜[5.3 变更分类](#53-变更分类与流程)｜[5.4 维护责任](#54-规范文档的维护责任)｜[5.5 演进记录](#55-版本演进记录只加不删)
 - [6. v2 设计章](#6-v2-设计章四条工程模式草案--未实现)（**未实现**）：[6.0 四模式总览](#60-四模式总览)｜[6.1 waterfall 工具管线](#61-waterfall-工具管线)｜[6.2 capability seam 三件套](#62-capability-seam-三件套)｜[6.3 事件日志 + 投影](#63-事件日志--投影)｜[6.4 可逆注册](#64-可逆注册)｜[6.5 交叉约束与落地顺序](#65-四模式的交叉约束与落地顺序)
@@ -4553,6 +4553,52 @@ app 层服务 + CLI（运维手动跑）；gateway **产品路径**那条（开�
 - 翻译与接线的实现：`src/stratix-gateway/service/retained-workspace-reclaim-config.ts`
   （纯函数，判据本体与 boot 选项定义一字未动）。
 
+### 3.6 编组相位语义：运营死因改道（v1.82 新增 · mission_1797729295653_32）
+
+**这一节记的是**「编组任务（mission）的相位在什么情况下会回 `pending`」——
+工具面**零新增**（tools/list 七十六件不变），但**一个既有工具的行为口径变了**。
+
+**问题**：角色任务 failed 时，既有语义是**连坐** —— 编组任务被打成 `cancelled` 墓碑。
+但有三类失败的死因在**环境 / 预算 / 时序**，不在「这单做砸了」：
+
+| 分类码 | 归因 | 真机实证 |
+|---|---|---|
+| `spawn_failed` | 车道拉起失败（CLI 压根没起来，worker 一步没跑） | `mission_1797729184028_24` |
+| `timeout` | 墙钟截断（3600s 到点） | `mission_1797712759344_10` |
+| `output_budget_exceeded` | 输出预算耗尽（误配预算 60） | `mission_1797679097860_13` |
+
+**白名单成员（运营死因名单，单源）**：`spawn_failed` / `timeout` / `output_budget_exceeded`
+（`OPERATIONAL_FAILURE_CODES`，`packages/task-engine/src/mission-deferral.ts`）。
+`idle_timeout` **不在**名单里 —— 它另有治理语义（通道病自动改道 → `awaiting_review` +
+改道计数 + 达上限转人工），挪进来会丢掉那道守门。
+
+**相位语义（改道条件）**：失败分类码 ∈ 名单 **且** 该编组下**无其他在办挂载任务**
+（在办 = `running` / `awaiting_approval`）⇒ 编组相位**回 `pending`**，**保留 brief / units / labels**；
+同编组下还有在办挂载任务 ⇒ **相位不动**（那一单死因不连坐，但整条编组继续跑）。
+
+**改了哪个工具的行为**：
+
+| 工具 | 变化 |
+|------|------|
+| `stratix_mission_confirm`（§2.14） | **入参 / 返回形状 / 迁移规则一律不变**（仍只认 `pending` → `running`）。变化在**可确认的来源变多了**：`pending` 现在还可能是「运营死因改道」退回来的 ⇒ 父会话可对**同一条编组任务**再次确认并重派（同一份 brief、同一批单位），不必重建编组 |
+| `stratix_mission_status`（§2.6） | 读回**不变**（相位仍是既有词表 `draft` / `pending` / `confirmed` / `running` / `awaiting_review` / `done` / `cancelled`）。改道后的编组读回来是 `phase=pending` + 检查点里一条含 `mission_deferred` 的留痕 |
+| `stratix_mission_cancel`（§2.15）/ `stratix_mission_halt`（§2.45） | **不变**（撤掉 / 叫停的相位守卫逐字未动） |
+| 其余全部工具 | **不变**（工具名 / 入参 / 语义 / 返回形状全不变；未新增错误码 / HudCommand） |
+
+**审计事件名**：`mission_deferred`（编组任务的检查点留痕里；文案同时带死因分类码、任务 id、编组 id）。
+同编组下还有在办任务而**未改道**时，留痕文案**不含**这个事件名（没改道就不冒事件名）。
+
+**其余 failed 的连坐语义逐字不变**：交付验收失败 / 越界 / 零改动 / 限流 … 仍然
+「任务 failed ⇒ 编组任务 `cancelled`」。
+
+**判据与写面**：判据（名单 + 改道条件）住在 `@stratix/task-engine`
+（`missionDeferralDecision` / `applyMissionDeferral`）；编组账的写入只有一处
+（core 的 mission manager 的 `deferMission`）；app 层 `task-service.ts` 只做编排，
+**不走**那条会把编组打成 cancelled 的回报路径。真实宿主（desktop / gateway）都把整个 core
+mission manager 当窄口传进 `missionReassign` 端口 ⇒ 自动接线，组合根零改动。
+
+治理口径见 [docs/MISSION-GOVERNANCE.md「运营死因改道」小节](MISSION-GOVERNANCE.md)。
+
 ---
 
 ## 4. 扩展规范
@@ -4986,6 +5032,7 @@ tool_count 恒等注册表件数（76）、结果面唯一性（result 动词只
 
 | 版本 | 日期 | 变更 | 兼容性 |
 | --- | --- | --- | --- |
+| v1.82 | 2026-12-20 | **编组相位语义：运营死因改道（§3.6 新增 · tools/list 七十六件不变）**（task_1797729310912_44 · mission_1797729295653_32）：角色任务 failed 的连坐语义对**运营死因**（`spawn_failed` 车道拉起失败 / `timeout` 墙钟截断 / `output_budget_exceeded` 输出预算耗尽 —— 真机实证 mission_1797729184028_24 / mission_1797712759344_10 / mission_1797679097860_13）**不再烧掉整条编组**：失败分类码 ∈ 运营死因名单且该编组下无其他在办挂载任务（`running` / `awaiting_approval`）⇒ 编组相位**回 `pending`**（保留 brief / units / labels，可再次 `stratix_mission_confirm` 重派）；还有在办挂载任务 ⇒ 相位不动。审计事件名 `mission_deferred`。工具面零新增：`stratix_mission_confirm` 的入参 / 返回 / 迁移规则逐字不变（只认 `pending` → `running`），变化在**可确认的来源**多了一种；`stratix_mission_status` 读回形状不变（`phase=pending` + 一条含 `mission_deferred` 的检查点）；其余 failed（交付验收失败 / 越界 / 零改动 / 限流 …）的连坐 `cancelled` 语义逐字不变；`idle_timeout` 不进名单（通道病自动改道另有治理，挪进来会丢掉「连死三次转人工」那道守门）；处置词表四值不变（`missionDispositionForTaskFailure` 一字未动）⇒ 别的域行为逐字不变。判据单源在 `@stratix/task-engine`（`mission-deferral.ts`），写面在 core 的 mission manager，编排点在 app 侧 `task-service.ts`；真实宿主把 core mission manager 当窄口传进 `missionReassign` ⇒ 自动接线，组合根零改动。守卫在 `packages/task-engine/tests/mission-deferral.test.ts`（七例）与 `src/app/__tests__/task-service-mission-deferral.test.ts`（五例）；报告见 `reports/weak-model/task_1797729310912_44.md` |
 | v1.81 | 2026-12-19 | **分支清扫删支闸配置面接线（§3.5 补配置面 · tools/list 七十六件不变）**（task_1797643767869_3 · mission_1797642147855_13）：分支清扫删支闸（`sweepTerminalBranches` 的 `options.branchSweep.deleteBranches`，缺省 false = **只出清单不删**，设计稿 §4.3）此前在真机没有配置入口 —— 判据本体 `branch-sweep.ts` 与回收器 `retained-workspace-reclaim.ts` 早已支持并透传，缺口在 boot 选项块与组合根翻译层。现补上：① 配置翻译 `retained-workspace-reclaim-config.ts` 的 `RetainedWorkspaceReclaimConfig` 加 `branchSweep?: { deleteBranches?: boolean }` 子形状 + 新环境变量后备 `STRATIX_RECLAIM_BRANCH_SWEEP_DELETE`（复用 `parseBooleanEnv`；`0/false/no/off` = 关；认不出来的值按「没配置」处理并留 `[reclaim-config]` 告警；显式入参优先于环境变量；解析为缺省时 `branchSweep` 键不进 resolved）；② `boot.ts` 选项块 `retainedWorkspaceReclaim` 加同名子形状（只收 `deleteBranches`，`limit` / `gate2Enabled` 不从配置面接 —— gate2 0 正样本不放闸）并在 `createRetainedWorkspaceReclaimer` 接线处条件透传；组合根 `index.ts` 经既有 `resolveRetainedWorkspaceReclaimConfig` 零改动自动覆盖 | ✅ 纯增量：工具面零变更（七十六件工具的名字 / 入参 / 语义 / 返回形状全不变；未新增错误码 / HudCommand）；判据本体与回收器**一字未动**（本单只接线）；⚠️ 行为变更一处（**须显式配置才发生**）：`branchSweep.deleteBranches=true`（显式入参或环境变量）⇒ 已回收工作区的未合并分支从「只出清单」变**真删** —— owner 2026-12-19 已拍板放闸（存量分支当日手工处置完毕），运维侧经环境变量开启即可常驻自动删，本单只接线不启用；缺省（不配置）⇒ `branchSweep` 键不进 resolved、boot 不透传 ⇒ 删支闸仍缺省关，行为与现状逐字一致；守卫在 `src/stratix-gateway/service/__tests__/retained-workspace-reclaim-config.test.ts` 增例 8 个（env 四态 / 显式入参 true·false / 显式赢过 env / 缺省钉），既有用例零改动；报告见 `reports/weak-model/task_1797643767869_3.md` |
 | v1.80 | 2026-12-19 | **保留工作区回收调度参数接入组合根（§3.5 补配置面 · tools/list 七十六件不变）**（task_1797613105450_7 · 回收停摆修复②）：`boot.ts` 早有 `retainedWorkspaceReclaim.honorExplicitRetain` 选项，但组装根 `src/stratix-gateway/index.ts` **从不传**这个配置块 ⇒ 该开关在真机上是死代码（`reports/ops/workspace-reclaim-stall.md` §4 修法②）。现把配置面接上：`GatewayServiceOptions.retainedWorkspaceReclaim`（`enabled` / `intervalMs` / `graceMs` / `limit` / `dryRun` / `honorExplicitRetain`）经新模块 `src/stratix-gateway/service/retained-workspace-reclaim-config.ts` 翻译成 boot 参数块传下去；缺省（不配置 / 环境变量没设）⇒ **一个键都不传** ⇒ boot 走既有缺省、行为与现状逐字一致；环境变量后备 `STRATIX_RECLAIM_HONOR_EXPLICIT_RETAIN`（运维口径开关；显式入参优先；认不出来的值按「没配置」处理并留告警） | ✅ 纯增量：工具面零变更（七十六件工具的名字 / 入参 / 语义 / 返回形状全不变；未新增错误码 / HudCommand）；判据本体与 `boot.ts` 选项定义**一字未动**（本单只接线）；⚠️ 行为变更一处（**须显式配置才发生**）：`honorExplicitRetain=false` ⇒ 显式 `retain` 的工作区也进回收考察 —— 本单只接线不启用，批量清理属 owner 拍板后的运维动作；缺省行为与现状逐字一致；守卫新增 `src/stratix-gateway/service/__tests__/retained-workspace-reclaim-config.test.ts` 11 例（配置 false ⇒ 判据真收到 false 的真链路钉 / 缺省零变化钉 / 组合根接线钉）；报告见 `reports/weak-model/task_1797613105450_7.md` |
 | v1.79 | 2026-12-18 | **MCP 入参拼写归一（camel 广播 + 双拼写收 · §2.0.1 改写 · tools/list 七十六件不变）**（task_1797576437869_4）：**广播面不变、解析面收下划线拼写**。事故（2026-12-18 部署 859ae7b2 之后派单链阻断）：对外广播的 schema 由契约包 TS 类型驱动、键名是驼峰（`missionId` / `timeoutMs`），而 `scripts/stratix-dispatch.py` 实发的是下划线拼写（`mission_id` / `timeout_ms` / `workspace.base_ref`）—— `additionalProperties:false` 的运行期 schema 门照旧拒收下划线拼写 ⇒ 派单请求被 `invalid_arguments` 拒在受理之前（"参数 mission_id 不是已知字段"）。两种口径都不是错（驼峰是对外契约、下划线是脚本层既成事实）⇒ **协议边界上收两种拼写**是唯一不改动任一侧既有代码的收法：广播仍只驼峰（契约类型口径不变、`tools/list` 一字未改），脚本层一个字不动（不把 snake 改回 camel）。① **归一层**（新文件 `src/stratix-gateway/mcp/arg-spelling.ts`）：在统一 schema 门**之前**把下划线键归一成驼峰；归一表**从已声明的驼峰键推出来**（`snake(已声明键)`），不是猜的 —— 表外的键（`mission_ids` / `missionID` / `allowedpaths`）原样透传，由门照旧回 `invalid_arguments`（"不静默忽略、不猜、不兜底"这条铁律不变）；逐层递归（嵌套对象与数组元素同款，`workspace.base_ref` 这类一并归一）；一处覆盖全部契约驱动工具，不逐工具打补丁。② **两拼写同时给 ⇒ 取驼峰并回执留痕**：取驼峰（与广播 schema 同一口径），回执载荷带 `argument_spelling` 键（`status=resolved` + 逐条 `conflicts`：驼峰键 / 下划线键 / 参数路径 / `chosen=camel`）—— 静默取一个 = 调用方以为自己改的那份生效了。③ **守卫用例**（新文件 `src/stratix-gateway/mcp/__tests__/arg-spelling.test.ts`）钉三方一致：schema 广播键 ⇄ 归一后实现收键 ⇄ `scripts/stratix-dispatch.py` 实发键（snake）—— 三件代表工具 `stratix_mission_status`（`mission_id` / `missionId`）、`stratix_task_assign`（`allowedPaths` / `allowed_paths` 双写）、`stratix_unmerged_deliveries`（`excludedTaskIds` / `excluded_task_ids`）；脚本侧**真跑一遍**取实发键（抄一份就变成"用断言验证断言"），逐键断言落在广播键或其下划线别名里。④ **广播面仍只有驼峰**：逐工具钉住"广播 schema 里下划线拼写一个都不许剩"与"不同时出现某驼峰键与它的下划线写法"（撞名会让归一表歧义）两条不变量 | ⚠️ **行为变更（放宽拼写面）**：此前按旧拼写发一次会**看得见失败**（`invalid_arguments`），现在**照收**并归一后进实现（`mission_id` = `missionId`）；⚠️ **真未知字段仍拒收**（`mission_ids` / `missionID` / `allowedpaths` 等表外键一律 `invalid_arguments`，零副作用不变）；⚠️ **两拼写同时给时回执多一个 `argument_spelling` 键**（此前无此键 —— 逐字比对回执形状的调用方需同步）；⚠️ **既有断言跟着改**：`stratix_task_assign` / `stratix_unmerged_deliveries` / `stratix_worker_profile_set` 三处"下划线拼写被拒"的旧用例改为"下划线拼写被归一接受"（旧用例钉的正是本单要改的那条契约）；⚠️ **未新增错误码**（复用 `invalid_arguments`，全在附录 A 总表内）；**tools/list 七十六件、注册序、错误码总表均未动**；不改任何工具的业务语义与实现逻辑；`scripts/stratix-dispatch.py` **一个字未动** |

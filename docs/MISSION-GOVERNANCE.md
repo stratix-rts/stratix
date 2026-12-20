@@ -584,9 +584,64 @@ app 侧 `task-service.ts` / 组合根 `main-entry.ts`）都调它，没有第二
 （`src/core/mission/lineage.ts` 的 `BLOCKING_CHECKPOINT_RULES`）照样认它、照样挡自动关单。
 
 **不动的口径**：`spawn_failed` **不进** `CLI_CRASH_FAILURE_CODES`（CLI 没起来 ⇒ 无进程可崩 ⇒
-无验尸现场；崩溃改判**禁碰**它）；内容类失败码（`timeout` / `rate_limited` / `verification_failed` /
+无验尸现场；崩溃改判**禁碰**它）；内容类失败码（`rate_limited` / `verification_failed` /
 `write_scope_violation` / `nonzero_exit` / `cli_error` …）的 `abort` 连坐语义**逐字不变**；
 `idle_timeout` 仍走 `reassign`（通道病自动改道）。探针侧（`src/app/services/cli-transport/**`）不在本单。
+
+> ⚠️ 后续修订（mission_1797729295653_32）：`timeout` 已从上面那份「内容类失败码」清单里移出 ——
+> 墙钟截断归**运营死因**（见下面「运营死因改道」小节）。`spawn_failed` 本身也进了运营死因名单
+> （车道拉起失败），但**留原相位**这条口径不变 —— 改道与否还要看同编组下有没有别的在办挂载任务。
+
+## 运营死因改道（车道拉起失败 / 输出预算耗尽 / 墙钟截断 → 回 pending 可重派，mission_1797729295653_32）
+
+**问题**：三起真机事故里，编组任务被**连坐**烧成 `cancelled` 墓碑 —— 而死因全在**环境 / 预算 / 时序**，
+不在「这单做砸了」：
+
+| 分类码 | 归因 | 真机实证 |
+|---|---|---|
+| `spawn_failed` | 车道拉起失败（minimax ABI 未解禁，`native-preflight` 在**拉起前**拦下，worker 一步没跑） | `mission_1797729184028_24` |
+| `output_budget_exceeded` | 输出预算耗尽（误配预算 60） | `mission_1797679097860_13` |
+| `timeout` | 墙钟截断（3600s 到点） | `mission_1797712759344_10` |
+
+**口径（判据只有一份）**：失败分类码 ∈ **运营死因名单**（`OPERATIONAL_FAILURE_CODES`，
+`packages/task-engine/src/mission-deferral.ts`）⇒ 这条失败**不连坐**编组任务。
+名单三个成员：`spawn_failed` / `timeout` / `output_budget_exceeded`。
+
+**改道条件**：失败分类码 ∈ 名单 **且** 该编组下**无其他在办挂载任务**
+（在办 = `running` / `awaiting_approval`，见 `DEFERRAL_BLOCKING_TASK_STATUSES`）⇒
+编组相位**回 `pending`**（待确认），**保留 brief / units / labels** ⇒ 父会话可再次
+`stratix_mission_confirm` 重派（同一份需求、同一批人）。
+同编组下**还有**在办挂载任务 ⇒ **相位不动**（那批活儿还得干完；这一单只是死因不连坐）。
+判据与相位迁移都在 `@stratix/task-engine`（`missionDeferralDecision` / `applyMissionDeferral`），
+**编组账的写入只有一处**（core 的 mission manager）—— app 侧 `task-service.ts` 只做编排。
+
+**留痕（审计事件名 `mission_deferred`）**：改道成功 ⇒ 编组任务上记一条**检查点**，
+文案含 `事件=mission_deferred` + 死因分类码 + 任务 id + 编组 id（`missionDeferNote`）；
+同编组下还有在办任务（未改道）⇒ 记一条「未改道（留原相位）」检查点，文案**不含** `mission_deferred`
+（没改道就不冒事件名 —— `missionKeptRunningNote`）。
+
+**`idle_timeout` 为什么不进名单**：它早有自己的治理语义 —— 通道病自动改道
+（落 `awaiting_review` + 记一次改道计数 + 达上限转人工，见上面「通道病自动改道」小节）。
+它本来就不连坐 `cancelled`；把它挪进运营死因名单会**丢掉「连死三次转人工」那道守门** ——
+拿新语义盖掉旧治理，比少一条白名单成员更糟。
+
+**不动的口径（一字不改）**：
+- 其余 failed（交付验收失败 / 越界 / 零改动 / 限流 …）⇒ **仍走既有连坐 `cancelled` 语义**；
+- `missionDispositionForTaskFailure` 的**处置词表四值不变**（`abort` / `hold` / `awaiting_review` /
+  `reassign`）—— 运营死因由**上层的改道判据先拦**（`isOperationalFailureCode`），
+  不靠改处置词表 ⇒ 别的域（gateway 编组回报面）行为逐字不变；
+- `spawn_failed` 的「留原相位可重派」口径不变（它也在运营死因名单里，但改道还要看有没有别的在办活儿）；
+- `CLI_CRASH_FAILURE_CODES` / 崩溃改判 / 取消审计链 / 聚合验收门 / 血统重评守卫：一律不动。
+
+**改道后怎么接着干**：`pending` 相位**不可**再挂 `mission_id` 的角色任务
+（`missionBlocksTaskMount`，见上面「pending 编组任务不可被挂 mission_id 角色」小节）⇒
+先 `stratix_mission_confirm`（`pending` → `running`），再派活重派。
+
+**本单的落点**：判据与文案在 `@stratix/task-engine`（`mission-deferral.ts` + `mission-machine.ts`），
+写面在 `src/core/mission/manager.ts` 的 `deferMission`（编组账真相源），
+编排点在 `src/app/services/task-service.ts`（**不走** `onMissionSettled` —— 那一路会把编组打成 cancelled）。
+真实宿主（desktop / gateway）都把整个 core mission manager 当窄口传进 `missionReassign` 端口
+（`main-entry.ts` / `stratix-service.ts`）⇒ 新方法**自动接线**，组合根零改动。
 
 ## 取消审计链口径（task_1797480260230_14）
 

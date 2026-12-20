@@ -325,6 +325,10 @@ function makeHarness(options: HarnessOptions = {}): Harness {
         missionManager.noteTaskFailure(record.missionId, record.id, record.output);
       }
     },
+    // 编组域写口（@since mission_1797729295653_32）：与真实宿主同款 ——
+    //   main-entry.ts:2578 / stratix-service.ts:705 都把整个 core mission manager 当窄口传进来，
+    //   于是「运营死因 ⇒ 编组回 pending」这条新语义在夹具里也真跑得到（不接 ⇒ 退留痕档）。
+    missionReassign: missionManager,
     pushNotice: (notice) => store.pushNotice(notice),
     onTaskChunk: options.onTaskChunk ?? ((characterId, chunk) => chunks.push({ characterId, chunk })),
     expWeight: options.expWeight,
@@ -698,9 +702,12 @@ describe('mission 终态回报（task_076）', () => {
     ]));
   });
 
-  test('failed → 保持 running + 检查点含任务 id 与原因（mission_1796617843257_126），Notice 关联 mission', async () => {
+  test('failed（内容类）→ 保持 running + 检查点含任务 id 与原因（mission_1796617843257_126），Notice 关联 mission', async () => {
     const h = makeHarness({
-      scripts: [scripted({ type: 'error', message: '超时', code: 'timeout' })],
+      // 内容类失败（CLI 报错）⇒ 既有连坐语义：一个字不改（mission_1796617843257_126）。
+      //   why 不用 timeout：timeout 自 mission_1797729295653_32 起是**运营死因** ⇒ 走改道档
+      //   （下面那条用例钉它），本用例继续钉「内容类失败 ⇒ 保持 running + 检查点」这条既有口径。
+      scripts: [scripted({ type: 'error', message: '干砸了', code: 'cli_error' })],
     });
     h.setState({
       missions: [{ id: 'mission-2', title: '守住西门', phase: 'running', unitIds: [], createdAt: 1 }],
@@ -714,13 +721,41 @@ describe('mission 终态回报（task_076）', () => {
     expect(mission.phase).toBe('running');
     expect(mission.checkpoints).toHaveLength(1);
     expect(mission.checkpoints?.[0].note).toContain(task!.id);
-    expect(mission.checkpoints?.[0].note).toContain('超时');
+    expect(mission.checkpoints?.[0].note).toContain('干砸了');
     expect(h.store.getState().notices).toEqual(expect.arrayContaining([
       expect.objectContaining({
         source: 'app/task-service',
         missionId: 'mission-2',
         level: 'warn',
         text: expect.stringContaining('保持 running'),
+      }),
+    ]));
+  });
+
+  test('failed（运营死因 timeout）→ 编组**不连坐**：相位回 pending + 留痕含 mission_deferred（mission_1797729295653_32）', async () => {
+    const h = makeHarness({
+      scripts: [scripted({ type: 'error', message: '等了 3600 秒', code: 'timeout' })],
+    });
+    h.setState({
+      missions: [{ id: 'mission-2', title: '守住西门', phase: 'running', unitIds: [], createdAt: 1 }],
+    });
+
+    const task = h.manager.assignTask({ characterId: 'ch-1', prompt: '增援西门', missionId: 'mission-2' });
+    await flush();
+
+    const mission = h.store.getState().missions[0];
+    expect(h.store.getState().tasks![0].status).toBe('failed');
+    // 墙钟截断归因在时序、不在「这单做砸了」⇒ 编组**不连坐 cancelled**：相位回 pending（可再次 confirm 重派）。
+    expect(mission.phase).toBe('pending');
+    expect(mission.checkpoints).toHaveLength(1);
+    expect(mission.checkpoints?.[0].note).toContain('mission_deferred');
+    expect(mission.checkpoints?.[0].note).toContain(task!.id);
+    expect(h.store.getState().notices).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        source: 'app/task-service',
+        missionId: 'mission-2',
+        level: 'warn',
+        text: expect.stringContaining('mission_deferred'),
       }),
     ]));
   });

@@ -1,6 +1,8 @@
 export * from './types';
 export * from './task-machine';
 export * from './mission-machine';
+// @since mission_1797729295653_32：运营死因改道的判据与留痕文案（编组相位语义）。
+export * from './mission-deferral';
 export * from './decomposition';
 export * from './mission-queue';
 export * from './delivery-gates';

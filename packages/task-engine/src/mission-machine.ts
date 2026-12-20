@@ -1,5 +1,12 @@
 import { filterInstanceScope, scopeOf } from './entity-scope';
 import {
+  missionDeferralDecision,
+  OUTPUT_BUDGET_EXCEEDED_FAILURE_CODE,
+  TIMEOUT_FAILURE_CODE,
+  type MissionDeferralDecisionInput,
+  type MissionDeferralResultOutcome,
+} from './mission-deferral';
+import {
   SPAWN_FAILED_FAILURE_CODE,
   WORKSPACE_UNAVAILABLE_FAILURE_CODE,
   ZERO_CHANGE_FAILURE_CODE,
@@ -68,6 +75,24 @@ export type MissionAction =
   | { type: 'complete' }
   | { type: 'cancel' }
   /**
+   * `defer` —— running → pending（@since mission_1797729295653_32）。
+   *
+   * why：运营死因（车道拉起失败 / 输出预算耗尽 / 墙钟截断）不该把整条编组烧成墓碑 ——
+   *   编组**退回 `pending`**（待确认），保留 brief / units / labels，
+   *   父会话可再次 `stratix_mission_confirm` 重派（同一份需求、同一批人）。
+   *
+   * why 不是新相位：`pending` 是既有相位词（`MISSION_PHASES`），语义现成 —— 待确认、
+   *   可再次 confirm；造一个 `deferred` 相位会让相位词表多一格、读回面多一态。
+   *
+   * why 只认 `running`：改道的前提是「这条编组已经开跑、且这一单死因不是它做砸了」；
+   *   其它相位的改道要么无意义（`done` / `cancelled` 是终态），要么该走别的路
+   *   （`confirmed` 还没派活；`awaiting_review` 是待复核，父会话正在看它）。
+   *
+   * 判据（哪些失败分类码算「运营死因」）不在本动作里 —— 在
+   *   `mission-deferral.ts` 的 `missionDeferralDecision`（单一真相源）；本动作只管相位合法性。
+   */
+  | { type: 'defer' }
+  /**
    * `withdraw-confirm` —— confirmed → pending（@since mission_1797317009199_101）。
    * why 是受控回退而不是新相位：confirmed 与 pending 都是**既有**相位词，本动作
    *   不往词表里加任何字 —— 只是把「已确认、还没开工」的决定收回去。
@@ -133,6 +158,13 @@ export const MISSION_BRIEF_FIELDS = ['requirements', 'acceptance', 'deliverables
  *   零改动交付则没有可复核的交付物，两者都不能推动编组收尾。连带 cancel 还会把同编组下**已完成待复核**的
  *   任务一并打死（真机事故 2026-12-12 22:5x：任务因 `git worktree add -b` 失败即落 failed，
  *   编组任务 mission_1797084794236_11 被连带打成 cancelled，而它下面的 R5 任务已完成待复核）。
+ *
+ * @since mission_1797729295653_32 **运营死因**（车道拉起失败 / 输出预算耗尽 / 墙钟截断）
+ *   **不进本函数**：那三类归因在环境与预算，不在「这单做砸了」⇒ 由上层的**改道**判据
+ *   先拦下（`mission-deferral.ts` 的 `isOperationalFailureCode` + `missionDeferralDecision`），
+ *   编组回 `pending`（可再次 confirm 重派）。本函数的**取值逐字不变** ——
+ *   它答的是「**编组回报面**（gateway 那条路）怎么处置这次失败」，是改道判据之外的兜底口径：
+ *   认不认识运营死因的宿主，行为与此前一字不差（缺省 = 老规矩）。
  * - `awaiting_review` —— **崩溃改判**（@since task_1797268131392_88）：仅在执行环已核对
  *   「CLI/transport 崩溃类 + 验尸真门禁绿 + 交付非空」并写下受信标注 `cli_crash_but_gates_green`
  *   时命中。任务**仍**如实落 failed（failed 取值不动），编组改落既有 `awaiting_review` 相位
@@ -159,6 +191,7 @@ export type MissionTaskFailureDisposition = 'abort' | 'hold' | 'awaiting_review'
  *
  * why 是名单不是单条 if：可重派失败不止工作区基础设施故障，挂单零改动也没有交付物可复核；
  * 名单是它们的唯一登记处 —— 判据仍然只有 `taskFailureCode` 一份。
+ *
  */
 const HOLD_ON_TASK_FAILURE_CODES: ReadonlySet<string> = new Set([
   WORKSPACE_UNAVAILABLE_FAILURE_CODE,
@@ -329,6 +362,12 @@ export interface MissionHoldNoteInput {
  *    可对**同一编组任务**重派；
  *  - 其余 hold 码（`workspace_unavailable`）：工作区没腾出来 ⇒ 同上。
  *
+ * @since mission_1797729295653_32：另补两档**运营死因**文案（`timeout` 墙钟截断 /
+ *   `output_budget_exceeded` 输出预算耗尽）—— 这两码的死因**不在干活之前**（工作区起来了、
+ *   CLI 也起来了），兜底文案「失败发生在干活之前」对它们是**假话** ⇒ 各自给一句实话。
+ *   这两码在生产路径上的留痕由改道档出（`missionDeferNote`），本函数这两档服务的是
+ *   「编组回报面直接收到这类失败、只走 hold 留痕」的路径。
+ *
  * why 基础设施两档都保留「基础设施相位失败」这五个字：core 的血统重评守卫
  *   （`src/core/mission/lineage.ts` 的 BLOCKING_CHECKPOINT_RULES）靠这条字样认
  *   「还没过门」⇒ 挡自动关单。换词会让 spawn_failed 的留痕绕过那道门禁（比照
@@ -348,9 +387,57 @@ export function missionHoldNote(input: MissionHoldNoteInput): string {
     return `基础设施相位失败（${input.code}）：任务「${input.taskId}」的工作区未建出来（失败发生在干活之前）` +
       `—— 编组任务「${input.missionId}」**不连带中止**（留在原相位，可重派）`;
   }
+  // 运营死因两档（@since mission_1797729295653_32）：死因**不在干活之前** ——
+  //   兜底文案「失败发生在干活之前」对它们是假话 ⇒ 各自给一句实话。
+  if (input.code === TIMEOUT_FAILURE_CODE) {
+    return `执行超时（${input.code}）：任务「${input.taskId}」被墙钟截断（死因在时序预算，不在工作质量）` +
+      `—— 编组任务「${input.missionId}」**不连带中止**（可重派）`;
+  }
+  if (input.code === OUTPUT_BUDGET_EXCEEDED_FAILURE_CODE) {
+    return `输出预算耗尽（${input.code}）：任务「${input.taskId}」的输出预算被打满（死因在预算配置，不在工作质量）` +
+      `—— 编组任务「${input.missionId}」**不连带中止**（可重派）`;
+  }
   // 兜底：名单里的码将来增加时，先按「基础设施相位失败」通用措辞留痕（不丢门禁字样）。
   return `基础设施相位失败（${input.code}）：任务「${input.taskId}」失败发生在干活之前` +
     `—— 编组任务「${input.missionId}」**不连带中止**（留在原相位，可重派）`;
+}
+
+/**
+ * 运营死因改道的**编排**（纯函数，@since mission_1797729295653_32）。
+ *
+ * what：把「失败分类码 + 同编组下其他挂载任务的相位」变成「编组视图要不要动、往哪动」。
+ *   —— 判据来自 `mission-deferral.ts`（单一真相源），相位迁移走本文件既有的 `defer` 动作。
+ *
+ * why 单独一个编排函数（而不是让调用方自己 if）：调用方（core 的编组写入面）需要
+ *   **同一个答案**去做两件事 —— 判「该不该改道」和「写成什么相位」；
+ *   分成两处判就迟早漂（判据一份、迁移一份，中间那步手写）。
+ *
+ * @param current 当前编组视图。
+ * @param input 失败分类码 + 同编组下**其他**挂载任务的相位。
+ * @returns `next` = 改道后的视图（未改道时逐字等于 `current`）；`outcome` 见
+ *   {@link MissionDeferralResultOutcome}；`changed` = 相位有没有动。
+ */
+export function applyMissionDeferral(
+  current: MissionView,
+  input: MissionDeferralDecisionInput,
+): {
+  readonly next: MissionView;
+  readonly outcome: MissionDeferralResultOutcome;
+  readonly changed: boolean;
+} {
+  const decision = missionDeferralDecision(input);
+  if (decision === 'not-operational') {
+    return { next: current, outcome: 'not-operational', changed: false };
+  }
+  if (decision === 'kept-running') {
+    return { next: current, outcome: 'kept-running', changed: false };
+  }
+  const step = applyMissionAction(current, { type: 'defer' });
+  if (step.error || !step.changed) {
+    // 相位不认这一跳（只有 running 能改道）⇒ 什么都没动，如实回「被拒」。
+    return { next: current, outcome: 'rejected', changed: false };
+  }
+  return { next: step.next, outcome: 'deferred', changed: true };
 }
 
 /**
@@ -645,6 +732,13 @@ export function applyMissionAction(current: MissionView, action: MissionAction):
     }
     case 'cancel': {
       return move(current, 'cancelled');
+    }
+    // running → pending（@since mission_1797729295653_32）：运营死因改道。
+    //   只改相位（`move` 不带补丁 ⇒ brief / units / labels / checkpoints 全部原样保留）——
+    //   退回待确认后父会话可再次 confirm 重派。
+    case 'defer': {
+      if (current.phase !== 'running') return reject(current);
+      return move(current, 'pending');
     }
   }
 }
