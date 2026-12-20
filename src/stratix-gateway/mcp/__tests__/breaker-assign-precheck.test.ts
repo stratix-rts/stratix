@@ -88,6 +88,12 @@ function channelView(overrides: Partial<RateLimitChannelView> = {}): RateLimitCh
     quotaFailures: 1,
     generation: 1,
     restored: false,
+    observation: 'healthy',
+    nextHeartbeatAt: 0,
+    heartbeatFailures: 0,
+    lastHeartbeatAt: 0,
+    lastHeartbeatOk: null,
+    unavailable: false,
     ...overrides,
   };
 }
@@ -376,7 +382,7 @@ describe('熔断期间的派单前置拒绝（task_1797090875678_1）', () => {
         now: () => at,
         baseCooldownMs: 60_000,
         maxCooldownMs: 30 * 60_000,
-        quotaProbeBaseCooldownMs: 15 * 60_000,
+        heartbeatBaseIntervalMs: 15 * 60_000,
       });
       const admission = breaker.admit('kimi');
       breaker.settle('kimi', admission.generation, 'rate_limited', QUOTA_WINDOW_MS, {
@@ -402,10 +408,10 @@ describe('熔断期间的派单前置拒绝（task_1797090875678_1）', () => {
         for (let round = 0; round < 3; round += 1) {
           if (round === 1) {
             // 真机 2026-12-20 04:05:48 的那一步：探针在窗口内失败（老口径会把窗口往后拖）。
-            at = breaker.nextQuotaProbeAt() as number;
-            const lease = breaker.claimQuotaProbe();
+            at = breaker.nextHeartbeatAt() as number;
+            const lease = breaker.claimHeartbeat();
             expect(lease).not.toBeNull();
-            expect(breaker.settleQuotaProbe(lease!, 'failed')).toEqual({ applied: true });
+            expect(breaker.settleHeartbeat(lease!, 'failed')).toEqual({ applied: true });
             expect(breaker.stateOf('kimi').cooldownUntil).toBe(window0);
           }
           at += 60_000; // 每次试派隔一分钟
