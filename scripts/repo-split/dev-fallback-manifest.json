@@ -1,0 +1,1438 @@
+{
+  "schemaVersion": 1,
+  "worldRoot": "stratix-world",
+  "files": [
+    {
+      "path": "src/electron/main.ts",
+      "source": "src/electron/main.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/electron/preload.ts",
+      "source": "src/electron/preload.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/README.md",
+      "source": "src/hud/README.md",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/__tests__/helpers/jsdom-styles.ts",
+      "source": "src/hud/__tests__/helpers/jsdom-styles.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/__tests__/helpers/shadow-widget.ts",
+      "source": "src/hud/__tests__/helpers/shadow-widget.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/bridge/bus-adapter.ts",
+      "source": "src/hud/bridge/bus-adapter.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/bridge/gateway-link-port.ts",
+      "source": "src/hud/bridge/gateway-link-port.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/bridge/team-preview-client.ts",
+      "source": "src/hud/bridge/team-preview-client.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/battlefield-approval-tray/approval-tray-catalog.ts",
+      "source": "src/hud/components/battlefield-approval-tray/approval-tray-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/battlefield-approval-tray/battlefield-approval-tray.ts",
+      "source": "src/hud/components/battlefield-approval-tray/battlefield-approval-tray.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/battlefield-dispatch-dialog/battlefield-dispatch-dialog.ts",
+      "source": "src/hud/components/battlefield-dispatch-dialog/battlefield-dispatch-dialog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/battlefield-empty/battlefield-empty.ts",
+      "source": "src/hud/components/battlefield-empty/battlefield-empty.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/battlefield-task-dialog/battlefield-task-dialog.ts",
+      "source": "src/hud/components/battlefield-task-dialog/battlefield-task-dialog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/chat-drawer/chat-catalog.ts",
+      "source": "src/hud/components/chat-drawer/chat-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/chat-drawer/chat-drawer.ts",
+      "source": "src/hud/components/chat-drawer/chat-drawer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/chat-drawer/demo-fake-stream.ts",
+      "source": "src/hud/components/chat-drawer/demo-fake-stream.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/command-palette/command-palette.ts",
+      "source": "src/hud/components/command-palette/command-palette.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/demo-mode/battle-report.ts",
+      "source": "src/hud/components/demo-mode/battle-report.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/demo-mode/demo-candidates.ts",
+      "source": "src/hud/components/demo-mode/demo-candidates.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/demo-mode/demo-playback.ts",
+      "source": "src/hud/components/demo-mode/demo-playback.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/demo-mode/demo-registry.ts",
+      "source": "src/hud/components/demo-mode/demo-registry.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/demo-mode/demo-replay-controller.ts",
+      "source": "src/hud/components/demo-mode/demo-replay-controller.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/demo-mode/demo-scenario.ts",
+      "source": "src/hud/components/demo-mode/demo-scenario.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/demo-mode/demo-session.ts",
+      "source": "src/hud/components/demo-mode/demo-session.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/demo-mode/demo-task-replay.ts",
+      "source": "src/hud/components/demo-mode/demo-task-replay.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/empty-state/empty-state.ts",
+      "source": "src/hud/components/empty-state/empty-state.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/gateway-banner/gateway-banner.ts",
+      "source": "src/hud/components/gateway-banner/gateway-banner.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/growth-chart/growth-chart.ts",
+      "source": "src/hud/components/growth-chart/growth-chart.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/marquee/marquee-catalog.ts",
+      "source": "src/hud/components/marquee/marquee-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/marquee/marquee.ts",
+      "source": "src/hud/components/marquee/marquee.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/marquee/milestone.ts",
+      "source": "src/hud/components/marquee/milestone.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/minimap/minimap-projection.ts",
+      "source": "src/hud/components/minimap/minimap-projection.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/minimap/minimap.ts",
+      "source": "src/hud/components/minimap/minimap.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/mode-strip/mode-strip.ts",
+      "source": "src/hud/components/mode-strip/mode-strip.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/new-task-dialog/dispatch-budget.ts",
+      "source": "src/hud/components/new-task-dialog/dispatch-budget.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/new-task-dialog/new-task-dialog.ts",
+      "source": "src/hud/components/new-task-dialog/new-task-dialog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/onboarding-tour/onboarding-tour-catalog.ts",
+      "source": "src/hud/components/onboarding-tour/onboarding-tour-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/onboarding-tour/onboarding-tour.ts",
+      "source": "src/hud/components/onboarding-tour/onboarding-tour.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/reading-column/reading-column.ts",
+      "source": "src/hud/components/reading-column/reading-column.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/reading-column/reading-logic.ts",
+      "source": "src/hud/components/reading-column/reading-logic.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/replay/day-replay.ts",
+      "source": "src/hud/components/replay/day-replay.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/replay/replay-catalog.ts",
+      "source": "src/hud/components/replay/replay-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/replay/replay-clock.ts",
+      "source": "src/hud/components/replay/replay-clock.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/replay/replay-controller.ts",
+      "source": "src/hud/components/replay/replay-controller.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/replay/replay-projection.ts",
+      "source": "src/hud/components/replay/replay-projection.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/rts-focus-search/rts-focus-search.ts",
+      "source": "src/hud/components/rts-focus-search/rts-focus-search.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/screen-fx/error-glow.ts",
+      "source": "src/hud/components/screen-fx/error-glow.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/screen-fx/scan-band.ts",
+      "source": "src/hud/components/screen-fx/scan-band.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/screen-fx/screen-fx-catalog.ts",
+      "source": "src/hud/components/screen-fx/screen-fx-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/sfx/sfx-service.ts",
+      "source": "src/hud/components/sfx/sfx-service.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/shortcuts/shortcut-catalog.ts",
+      "source": "src/hud/components/shortcuts/shortcut-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/shortcuts/shortcut-help.ts",
+      "source": "src/hud/components/shortcuts/shortcut-help.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/shortcuts/shortcut-manager.ts",
+      "source": "src/hud/components/shortcuts/shortcut-manager.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/task-output/task-output-catalog.ts",
+      "source": "src/hud/components/task-output/task-output-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/task-output/task-output-panel.ts",
+      "source": "src/hud/components/task-output/task-output-panel.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/team-onboarding/team-onboarding.ts",
+      "source": "src/hud/components/team-onboarding/team-onboarding.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/team-wizard/team-wizard-port.ts",
+      "source": "src/hud/components/team-wizard/team-wizard-port.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/team-wizard/team-wizard.ts",
+      "source": "src/hud/components/team-wizard/team-wizard.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/components/toast/toast-host.ts",
+      "source": "src/hud/components/toast/toast-host.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/dev/hud-dev-entry.ts",
+      "source": "src/hud/dev/hud-dev-entry.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/dev/hud-dev.html",
+      "source": "src/hud/dev/hud-dev.html",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/global.d.ts",
+      "source": "src/hud/global.d.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/layers/info-layer.ts",
+      "source": "src/hud/layers/info-layer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/layers/layer-switch.ts",
+      "source": "src/hud/layers/layer-switch.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/layers/occlusion.ts",
+      "source": "src/hud/layers/occlusion.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/layout/battle-reserve.ts",
+      "source": "src/hud/layout/battle-reserve.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/layout/hud-layout.ts",
+      "source": "src/hud/layout/hud-layout.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/layout/narrow-viewport.ts",
+      "source": "src/hud/layout/narrow-viewport.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/lib/app-actions.ts",
+      "source": "src/hud/lib/app-actions.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/lib/atlas-focus-event.ts",
+      "source": "src/hud/lib/atlas-focus-event.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/lib/atlas-move-command.ts",
+      "source": "src/hud/lib/atlas-move-command.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/lib/command-registry.ts",
+      "source": "src/hud/lib/command-registry.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/lib/draft-store.ts",
+      "source": "src/hud/lib/draft-store.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/lib/markdown.ts",
+      "source": "src/hud/lib/markdown.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/lib/recent-commands.ts",
+      "source": "src/hud/lib/recent-commands.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/lib/team-builder.ts",
+      "source": "src/hud/lib/team-builder.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/agent-catalog.ts",
+      "source": "src/hud/panels/agent-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/agent-panel.ts",
+      "source": "src/hud/panels/agent-panel.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/atlas-catalog.ts",
+      "source": "src/hud/panels/atlas-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/command-catalog.ts",
+      "source": "src/hud/panels/command-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/command-panel.ts",
+      "source": "src/hud/panels/command-panel.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/command-registry.ts",
+      "source": "src/hud/panels/command-registry.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/copilot-toolbar-model.ts",
+      "source": "src/hud/panels/copilot-toolbar-model.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/focus-fire-cooldown.ts",
+      "source": "src/hud/panels/focus-fire-cooldown.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/log-catalog.ts",
+      "source": "src/hud/panels/log-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/log-drawer.ts",
+      "source": "src/hud/panels/log-drawer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/mission-confirm.ts",
+      "source": "src/hud/panels/mission-confirm.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/needs-you-catalog.ts",
+      "source": "src/hud/panels/needs-you-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/needs-you-inbox.ts",
+      "source": "src/hud/panels/needs-you-inbox.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/pipeline-catalog.ts",
+      "source": "src/hud/panels/pipeline-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/project-drawer-catalog.ts",
+      "source": "src/hud/panels/project-drawer-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/project-drawer.ts",
+      "source": "src/hud/panels/project-drawer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/prompt-composer.ts",
+      "source": "src/hud/panels/prompt-composer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/session-catalog.ts",
+      "source": "src/hud/panels/session-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/session-panel.ts",
+      "source": "src/hud/panels/session-panel.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/swimlane-catalog.ts",
+      "source": "src/hud/panels/swimlane-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/swimlane-timeline.ts",
+      "source": "src/hud/panels/swimlane-timeline.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/swimlane.ts",
+      "source": "src/hud/panels/swimlane.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/task-assign-catalog.ts",
+      "source": "src/hud/panels/task-assign-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/task-board-catalog.ts",
+      "source": "src/hud/panels/task-board-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/task-board.ts",
+      "source": "src/hud/panels/task-board.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/task-status-line.ts",
+      "source": "src/hud/panels/task-status-line.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/trophy-catalog.ts",
+      "source": "src/hud/panels/trophy-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/panels/trophy-wall.ts",
+      "source": "src/hud/panels/trophy-wall.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/agent-manifest-port.ts",
+      "source": "src/hud/screens/agent-manifest-port.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/appearance-preview-port.ts",
+      "source": "src/hud/screens/appearance-preview-port.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/appearance-unlock-catalog.ts",
+      "source": "src/hud/screens/appearance-unlock-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/backend-preferences-port.ts",
+      "source": "src/hud/screens/backend-preferences-port.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/character-catalog.ts",
+      "source": "src/hud/screens/character-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/character-experience.ts",
+      "source": "src/hud/screens/character-experience.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/character-growth-data.ts",
+      "source": "src/hud/screens/character-growth-data.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/character-screen-chrome.ts",
+      "source": "src/hud/screens/character-screen-chrome.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/character-screen-events.ts",
+      "source": "src/hud/screens/character-screen-events.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/character-screen-templates.ts",
+      "source": "src/hud/screens/character-screen-templates.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/character-screen.ts",
+      "source": "src/hud/screens/character-screen.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/copilot-agent-port.ts",
+      "source": "src/hud/screens/copilot-agent-port.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/custom-agents-port.ts",
+      "source": "src/hud/screens/custom-agents-port.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/growth-catalog.ts",
+      "source": "src/hud/screens/growth-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/lobby-catalog.ts",
+      "source": "src/hud/screens/lobby-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/lobby-panel.ts",
+      "source": "src/hud/screens/lobby-panel.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/main-screen-controls.ts",
+      "source": "src/hud/screens/main-screen-controls.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/main-screen-layout.ts",
+      "source": "src/hud/screens/main-screen-layout.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/main-screen-panels.ts",
+      "source": "src/hud/screens/main-screen-panels.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/main-screen-style.ts",
+      "source": "src/hud/screens/main-screen-style.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/main-screen-view.ts",
+      "source": "src/hud/screens/main-screen-view.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/main-screen.ts",
+      "source": "src/hud/screens/main-screen.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/onboarding-catalog.ts",
+      "source": "src/hud/screens/onboarding-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/onboarding-screen.ts",
+      "source": "src/hud/screens/onboarding-screen.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/persona-presets.ts",
+      "source": "src/hud/screens/persona-presets.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/settings-screen.ts",
+      "source": "src/hud/screens/settings-screen.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/status-catalog.ts",
+      "source": "src/hud/screens/status-catalog.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/screens/status-screen.ts",
+      "source": "src/hud/screens/status-screen.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/sound-engine.ts",
+      "source": "src/hud/sound-engine.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/__tests__/css-token-parser.ts",
+      "source": "src/hud/theme/__tests__/css-token-parser.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/__tests__/playwright.config.ts",
+      "source": "src/hud/theme/__tests__/playwright.config.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/__tests__/surface-token-cases.ts",
+      "source": "src/hud/theme/__tests__/surface-token-cases.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/demo-mode.ts",
+      "source": "src/hud/theme/demo-mode.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/demo-readonly.ts",
+      "source": "src/hud/theme/demo-readonly.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/fx-palette-reader.ts",
+      "source": "src/hud/theme/fx-palette-reader.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/layer-tokens.ts",
+      "source": "src/hud/theme/layer-tokens.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/motion-tokens.ts",
+      "source": "src/hud/theme/motion-tokens.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/pixel-font.ts",
+      "source": "src/hud/theme/pixel-font.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/skin-icons.ts",
+      "source": "src/hud/theme/skin-icons.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/skin-pixel-layer.css",
+      "source": "src/hud/theme/skin-pixel-layer.css",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/surface-tokens.ts",
+      "source": "src/hud/theme/surface-tokens.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/theme-controller.ts",
+      "source": "src/hud/theme/theme-controller.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/tokens-aurora.css",
+      "source": "src/hud/theme/tokens-aurora.css",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/tokens-crimson.css",
+      "source": "src/hud/theme/tokens-crimson.css",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/tokens-default.css",
+      "source": "src/hud/theme/tokens-default.css",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/tokens-forest.css",
+      "source": "src/hud/theme/tokens-forest.css",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/tokens-mono.css",
+      "source": "src/hud/theme/tokens-mono.css",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/tokens-ocean.css",
+      "source": "src/hud/theme/tokens-ocean.css",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/tokens-pixel.css",
+      "source": "src/hud/theme/tokens-pixel.css",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/tokens-sunset.css",
+      "source": "src/hud/theme/tokens-sunset.css",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/type-scale.ts",
+      "source": "src/hud/theme/type-scale.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/theme/visual-tokens.ts",
+      "source": "src/hud/theme/visual-tokens.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/widgets/icon-set.ts",
+      "source": "src/hud/widgets/icon-set.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/hud/widgets/strat-button.ts",
+      "source": "src/hud/widgets/strat-button.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/README.md",
+      "source": "src/world/README.md",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/__tests__/helpers/bake-fixture.ts",
+      "source": "src/world/appearance/__tests__/helpers/bake-fixture.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/__tests__/helpers/building-sample-recipes.ts",
+      "source": "src/world/appearance/__tests__/helpers/building-sample-recipes.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/__tests__/helpers/building-sample-writer.ts",
+      "source": "src/world/appearance/__tests__/helpers/building-sample-writer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/__tests__/helpers/composer-version-hash.ts",
+      "source": "src/world/appearance/__tests__/helpers/composer-version-hash.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/__tests__/helpers/fakes.ts",
+      "source": "src/world/appearance/__tests__/helpers/fakes.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/__tests__/helpers/scenery-sample-recipes.ts",
+      "source": "src/world/appearance/__tests__/helpers/scenery-sample-recipes.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/__tests__/helpers/scenery-sample-writer.ts",
+      "source": "src/world/appearance/__tests__/helpers/scenery-sample-writer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/appearance-randomizer.ts",
+      "source": "src/world/appearance/appearance-randomizer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/bake-cache-key.ts",
+      "source": "src/world/appearance/bake-cache-key.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/bake-sheet-meta.ts",
+      "source": "src/world/appearance/bake-sheet-meta.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/brand-presets.ts",
+      "source": "src/world/appearance/brand-presets.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/building-bake-cache-key.ts",
+      "source": "src/world/appearance/building-bake-cache-key.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/building-composer-version.ts",
+      "source": "src/world/appearance/building-composer-version.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/building-composer.ts",
+      "source": "src/world/appearance/building-composer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/building-part-registry.ts",
+      "source": "src/world/appearance/building-part-registry.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/building-recipe-schema.ts",
+      "source": "src/world/appearance/building-recipe-schema.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/building-render-pipeline.ts",
+      "source": "src/world/appearance/building-render-pipeline.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/building-sprite-png.ts",
+      "source": "src/world/appearance/building-sprite-png.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/building-sprite-raster.ts",
+      "source": "src/world/appearance/building-sprite-raster.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/character-composer.ts",
+      "source": "src/world/appearance/character-composer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/character-look.ts",
+      "source": "src/world/appearance/character-look.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/code-fx-policy.ts",
+      "source": "src/world/appearance/code-fx-policy.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/code-fx-routing.ts",
+      "source": "src/world/appearance/code-fx-routing.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/code-fx-sources.ts",
+      "source": "src/world/appearance/code-fx-sources.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/composer-version.ts",
+      "source": "src/world/appearance/composer-version.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/constants.ts",
+      "source": "src/world/appearance/constants.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/fx-asset-path.ts",
+      "source": "src/world/appearance/fx-asset-path.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/fx-atlas.ts",
+      "source": "src/world/appearance/fx-atlas.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/fx-palette.ts",
+      "source": "src/world/appearance/fx-palette.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/fx-sources.generated.ts",
+      "source": "src/world/appearance/fx-sources.generated.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/fx-variants.ts",
+      "source": "src/world/appearance/fx-variants.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/image-cache.ts",
+      "source": "src/world/appearance/image-cache.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/part-config.ts",
+      "source": "src/world/appearance/part-config.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/part-registry.ts",
+      "source": "src/world/appearance/part-registry.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/phase-animation.ts",
+      "source": "src/world/appearance/phase-animation.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/scenery-generators.ts",
+      "source": "src/world/appearance/scenery-generators.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/spritesheet-path.ts",
+      "source": "src/world/appearance/spritesheet-path.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/task-animation.ts",
+      "source": "src/world/appearance/task-animation.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/types.ts",
+      "source": "src/world/appearance/types.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/appearance/unit-animation.ts",
+      "source": "src/world/appearance/unit-animation.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/bridge/bus-adapter.ts",
+      "source": "src/world/bridge/bus-adapter.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/bridge/personality-index.ts",
+      "source": "src/world/bridge/personality-index.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/camera/camera-controller.ts",
+      "source": "src/world/camera/camera-controller.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/camera/camera-math.ts",
+      "source": "src/world/camera/camera-math.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/camera/camera-nav.ts",
+      "source": "src/world/camera/camera-nav.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/camera/director-policy.ts",
+      "source": "src/world/camera/director-policy.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/camera/director.ts",
+      "source": "src/world/camera/director.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/camera/index.ts",
+      "source": "src/world/camera/index.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/camera/project-overview-layout.ts",
+      "source": "src/world/camera/project-overview-layout.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/camera/project-overview-marker.ts",
+      "source": "src/world/camera/project-overview-marker.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/click-semantics.ts",
+      "source": "src/world/click-semantics.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/dev/animation-dev-scene.ts",
+      "source": "src/world/dev/animation-dev-scene.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/dev/animation-dev.html",
+      "source": "src/world/dev/animation-dev.html",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/dev/animation-main.ts",
+      "source": "src/world/dev/animation-main.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/dev/fx-dev-main.ts",
+      "source": "src/world/dev/fx-dev-main.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/dev/fx-dev.html",
+      "source": "src/world/dev/fx-dev.html",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/dev/main.ts",
+      "source": "src/world/dev/main.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/dev/speech-dev-scene.ts",
+      "source": "src/world/dev/speech-dev-scene.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/dev/speech-dev.html",
+      "source": "src/world/dev/speech-dev.html",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/dev/speech-main.ts",
+      "source": "src/world/dev/speech-main.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/dev/world-dev.html",
+      "source": "src/world/dev/world-dev.html",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/input-focus.ts",
+      "source": "src/world/input-focus.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/keyboard-priority.ts",
+      "source": "src/world/keyboard-priority.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/motion.ts",
+      "source": "src/world/motion.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/ambience-layout.ts",
+      "source": "src/world/objects/ambience-layout.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/building-layer.ts",
+      "source": "src/world/objects/building-layer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/cloud-layer.ts",
+      "source": "src/world/objects/cloud-layer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/code-fx-layer.ts",
+      "source": "src/world/objects/code-fx-layer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/dependency-flow-layer.ts",
+      "source": "src/world/objects/dependency-flow-layer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/dependency-flow.ts",
+      "source": "src/world/objects/dependency-flow.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/director-frame-layer.ts",
+      "source": "src/world/objects/director-frame-layer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/director-frame.ts",
+      "source": "src/world/objects/director-frame.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/focus-link-layer.ts",
+      "source": "src/world/objects/focus-link-layer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/focus-link.ts",
+      "source": "src/world/objects/focus-link.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/fx-router.ts",
+      "source": "src/world/objects/fx-router.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/ground-layer.ts",
+      "source": "src/world/objects/ground-layer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/ground-layout.ts",
+      "source": "src/world/objects/ground-layout.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/instance-nameplate.ts",
+      "source": "src/world/objects/instance-nameplate.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/personality-cue.ts",
+      "source": "src/world/objects/personality-cue.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/pose-projection.ts",
+      "source": "src/world/objects/pose-projection.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/project-overview-layer.ts",
+      "source": "src/world/objects/project-overview-layer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/replay-board.ts",
+      "source": "src/world/objects/replay-board.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/replay-layer.ts",
+      "source": "src/world/objects/replay-layer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/replay-priority.ts",
+      "source": "src/world/objects/replay-priority.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/selection-box.ts",
+      "source": "src/world/objects/selection-box.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/speech-bubble-layer.ts",
+      "source": "src/world/objects/speech-bubble-layer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/speech-bubble.ts",
+      "source": "src/world/objects/speech-bubble.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/speech-trigger.ts",
+      "source": "src/world/objects/speech-trigger.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/sprite-fx-layer.ts",
+      "source": "src/world/objects/sprite-fx-layer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/task-building.ts",
+      "source": "src/world/objects/task-building.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/task-fx-layer.ts",
+      "source": "src/world/objects/task-fx-layer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/task-fx.ts",
+      "source": "src/world/objects/task-fx.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/timeline-replay.ts",
+      "source": "src/world/objects/timeline-replay.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/unit-entrance.ts",
+      "source": "src/world/objects/unit-entrance.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/unit-frame-runner.ts",
+      "source": "src/world/objects/unit-frame-runner.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/unit-layer.ts",
+      "source": "src/world/objects/unit-layer.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/unit-object.ts",
+      "source": "src/world/objects/unit-object.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/unit-presence.ts",
+      "source": "src/world/objects/unit-presence.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/unit-registry.ts",
+      "source": "src/world/objects/unit-registry.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/unit-sprite-sheet.ts",
+      "source": "src/world/objects/unit-sprite-sheet.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/objects/unit-sprite-source.ts",
+      "source": "src/world/objects/unit-sprite-source.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/pixel-constitution.ts",
+      "source": "src/world/pixel-constitution.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/BattlefieldScene.ts",
+      "source": "src/world/scenes/BattlefieldScene.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/LobbyScene.ts",
+      "source": "src/world/scenes/LobbyScene.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/fx-asset-scene.ts",
+      "source": "src/world/scenes/fx-asset-scene.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/scene-switch.ts",
+      "source": "src/world/scenes/scene-switch.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-atlas.ts",
+      "source": "src/world/scenes/spike/lod/lod-atlas.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-canvas2d.ts",
+      "source": "src/world/scenes/spike/lod/lod-canvas2d.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-main.ts",
+      "source": "src/world/scenes/spike/lod/lod-main.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-map.html",
+      "source": "src/world/scenes/spike/lod/lod-map.html",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-palette.ts",
+      "source": "src/world/scenes/spike/lod/lod-palette.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-pixels.ts",
+      "source": "src/world/scenes/spike/lod/lod-pixels.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-recipe.ts",
+      "source": "src/world/scenes/spike/lod/lod-recipe.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-rng.ts",
+      "source": "src/world/scenes/spike/lod/lod-rng.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-scene.ts",
+      "source": "src/world/scenes/spike/lod/lod-scene.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-town.ts",
+      "source": "src/world/scenes/spike/lod/lod-town.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/spike/lod/lod-view.ts",
+      "source": "src/world/scenes/spike/lod/lod-view.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/spike/spike-assets.ts",
+      "source": "src/world/scenes/spike/spike-assets.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/spike/spike-core.ts",
+      "source": "src/world/scenes/spike/spike-core.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/spike/spike-main.ts",
+      "source": "src/world/scenes/spike/spike-main.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/spike/spike-measure.ts",
+      "source": "src/world/scenes/spike/spike-measure.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/spike/spike-phaser.html",
+      "source": "src/world/scenes/spike/spike-phaser.html",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/scenes/spike/spike-scene.ts",
+      "source": "src/world/scenes/spike/spike-scene.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/speech-spec.ts",
+      "source": "src/world/speech-spec.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/theme.ts",
+      "source": "src/world/theme.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/time-mode.ts",
+      "source": "src/world/time-mode.ts",
+      "sourceBlob": null
+    },
+    {
+      "path": "src/world/visual-spec.ts",
+      "source": "src/world/visual-spec.ts",
+      "sourceBlob": null
+    }
+  ],
+  "worldCommit": "2ffd66b7d716a9c1507323816dbb2a3accf1e997",
+  "fileCount": 286
+}
