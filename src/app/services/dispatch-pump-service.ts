@@ -28,7 +28,14 @@ import { randomUUID } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
-import { DEFAULT_CLAIM_LEASE_MS, deriveGoalTitle } from '@stratix/task-engine';
+import {
+  DEFAULT_CLAIM_LEASE_MS,
+  deriveGoalTitle,
+  isPullTask,
+  matchesPathPrefix,
+  pipelineAfterQuestion,
+  type TaskPipeline,
+} from '@stratix/task-engine';
 
 import type { CapabilityRecord } from '../../core/capability';
 import {
@@ -72,9 +79,28 @@ import type { CharacterTask, MissionView, TaskLinkRecord } from '../../core/type
 
 import { createNodeProcessFactory, type ProcessFactory } from './cli-transport';
 import { createDispatchPolicyService } from './dispatch-policy-service';
+import { type ContractQuestion } from './dispatch-contract-question';
+import {
+  appendContractQuestionAudit,
+  archiveContractQuestion,
+  readContractQuestion,
+  writeContractAnswer,
+} from './dispatch-contract-question-node';
 import { createNodeCapabilityStore } from './persistence/capability-store';
+import {
+  readTaskWorkspaceRegistry,
+  type TaskWorkspaceRegistryEntry,
+} from './task-workspace-lifecycle-node';
 import { createUsageLedger } from './usage-ledger-node';
 import { createWakeAdapter, type WakeProcessExitInfo } from './wake-adapter';
+
+/**
+ * 一条提问抬升失败后的**最大重试次数**（@since task_1797742123403_1 · 合同修订回路）。
+ *
+ * why 有界：抬升被拒（没人持有 / epoch 对不上）多是**这一拍的状态问题**，下一拍可能就好了 ⇒ 给重试；
+ * 但无限重试就是每 10 秒刷一次同样的告警（把真告警淹掉）⇒ 到顶就停，靠审计留痕说清「问过、被拒过」。
+ */
+export const MAX_CONTRACT_QUESTION_ATTEMPTS = 3;
 
 /** 缺省节拍（SPEC：10 秒一拍）。 */
 export const DEFAULT_PUMP_INTERVAL_MS = 10_000;
@@ -194,6 +220,41 @@ export interface DispatchPumpPorts {
    * 组合根递 goal-service 的 readLatestGoalTrailLine；缺省 = 无分数信号（链终止判据 1 永不触发）。
    */
   readonly readTaskScore?: (taskId: string) => { readonly score: number; readonly at: number } | null;
+  /**
+   * 提问抬升口（@since task_1797742123403_1 · 合同修订回路）：泵把工作区里的提问文件抬成一条
+   * **真提问** —— 走 worker 协议里同一条记账路径（askPullTaskQuestion：记 task.question_asked
+   * 事件、pipeline.question、阻塞的 stage = needs_copilot）⇒ 父会话在「需要你」里看得到，
+   * 与 worker 直接调 stratix_task_question 的可见面**逐字同款**。
+   *
+   * 结构化类型（不 import task-service）：组合根递 `executionLoop.askPullTaskQuestion` 即可。
+   * workerId / claimEpoch 由泵从**任务当下的认领记录**里取（提问文件落在该任务自己的工作区里
+   * ⇒ 提问人就是当前持有者；没有认领记录 ⇒ 不抬升，见泵内处置）。
+   *
+   * 不给这一口 ⇒ 合同修订回路**不启用**（提问文件照旧被读，但只记日志不抬升 —— 绝不假装有人看见了）。
+   */
+  readonly askPullTaskQuestion?: (request: {
+    readonly taskId: string;
+    readonly workerId: string;
+    readonly claimEpoch: number;
+    readonly question: string;
+    readonly blocking: boolean;
+    readonly assumption?: string;
+  }) =>
+    | { readonly ok: true; readonly task_id: string }
+    | { readonly ok: false; readonly code: string; readonly message: string };
+  /**
+   * 任务流水线写口（@since task_1797742123403_1 · 合同修订回路）：把提问挂到 pipeline 上。
+   *
+   * why 需要这一口：**派单式**任务（CC / DSH / minimax 通道现在真正走的那条路）没有认领 /
+   *   持有概念，worker 协议那条记账路（askPullTaskQuestion）的持有校验只认 pull 任务
+   *   （adjudicatePullTaskHolder 的 not_pull）⇒ 派单式任务走那条路只会被拒。
+   *   而「父会话在需要你里看得到」这件事，投影读的就是 pipeline.stage = needs_copilot +
+   *   pipeline.question ⇒ 派单式任务把同样形状的 pipeline 挂上去，可见面与 worker 协议那条路
+   *   **逐字同款**（纯函数 pipelineAfterQuestion 共用，不另抄一份口径）。
+   *
+   * 结构化类型（不 import task-service）：组合根递「写 store 世界态 + 落库」那一步即可。
+   */
+  readonly patchTaskPipeline?: (taskId: string, pipeline: TaskPipeline) => void;
 }
 
 /** 组合根可给的泵设置（StratixServiceOptions.dispatchPump 与这里同一个形状）。 */
@@ -638,6 +699,252 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
 
   const unmatchedSignature = (item: UnmatchedTask): string => `${item.reason}|${[...item.blocks].sort().join(',')}`;
 
+  // —— 合同修订回路（@since task_1797742123403_1 · mission_1797734977554_72）——
+  //   提问的进程内状态：键 = 任务号，值 = 这条提问抬到哪一步了。
+  //   why 进程内而不是落盘：泵重启后从「任务事件」那份权威事实恢复状态不现实；而重复抬升的代价
+  //   只是多一条事件（幂等口径），漏抬的代价是 worker 干等 ⇒ 宁重不漏。
+  const contractQuestions = new Map<
+    string,
+    { readonly signature: string; attempts: number; raised: boolean }
+  >();
+
+  /**
+   * **非法提问**的留痕预算（R2 返修补 · @since task_1797744577259_7）：键 = 任务号 + 拒绝码。
+   *
+   * why 要单独一份（不并进上面那份抬升状态）：两份状态管的不是一回事 —— 上面那份记「这条提问抬到
+   *   哪一步了」（去重 + 有界重试），这份记「这个非法提问被拒了几次」（留痕预算）。并成一份会让
+   *   「提问被拒 → worker 修好 → 同一提问重新抬升」丢上去重状态（同一提问被抬两次）。
+   *
+   * why 必须有界：提问文件是 **worker 写的**，泵不替人删证据（文件留着不动）⇒ 一个写坏的文件会
+   *   一直躺在盘上 ⇒ 若每拍都写一行留痕 + 报一次警，这条 jsonl 与告警流就是**无界增长**
+   *   （10 秒一拍 ⇒ 一天 8,640 行/条任务）⇒ 真告警被淹掉、审计文件撑大（性能硬约束：数据不许无限长）。
+   *
+   * 口径与「抬升被拒」那条路同款：同一个拒绝码最多留 MAX_CONTRACT_QUESTION_ATTEMPTS 段，到顶就
+   *   静默（审计里已经查得到「问过、被拒过」）；换一个拒绝码 = 新的一段，重新计预算。
+   */
+  const contractQuestionRejections = new Map<string, number>();
+
+  /** 一条提问的去重签名（问题原文 + 所请路径：同一条问题改一次路径就是新的一条）。 */
+  const contractQuestionSignature = (question: ContractQuestion): string =>
+    `${question.question}\u0000${question.requestedPaths.join(',')}`;
+
+  /**
+   * 合同修订回路的轮询（@since task_1797742123403_1）：工作区里有提问文件 ⇒ 抬升 + 等裁决。
+   *
+   * 三段：
+   *   ① 拾取：读 `<工作区>/.stratix-scratch/contract-question.json`（提问人 = 当前认领持有者）；
+   *   ② 抬升：走 askPullTaskQuestion（worker 协议同一条记账路径）⇒ 父会话在「需要你」里看得到；
+   *   ③ 回执：合同此刻的写范围已覆盖所请路径 ⇒ 写 `contract-answer.json`（worker 读到就继续干）。
+   *
+   * 失败处置一律**不打断这一拍**（旁路口径，与副驾事件包落盘同款）：读不到登记册 / 文件读不出来 /
+   * 抬升被拒 ⇒ 告警 + 留痕，下一拍再来。
+   */
+  const pollContractQuestions = async (at: number): Promise<void> => {
+    const ask = options.ports.askPullTaskQuestion;
+    const patchPipeline = options.ports.patchTaskPipeline;
+    // 回路没接线（两个口都没有）⇒ 一拍都不多做（零行为变更：不读盘、不抬升、不告警）。
+    // why 看两个口而不是一个：拉取式任务走 worker 协议那条口，派单式任务走 pipeline 写口 ——
+    //   只接了一个也照样能服务对应形态的任务。
+    if (ask === undefined && patchPipeline === undefined) return;
+    const tasks = options.ports.getState().tasks ?? [];
+    if (tasks.length === 0) return;
+    const byId = new Map(tasks.map((task) => [task.id, task]));
+    let entries: readonly TaskWorkspaceRegistryEntry[];
+    try {
+      entries = await readTaskWorkspaceRegistry(options.dataDir);
+    } catch (error) {
+      warn(`[dispatch-pump] 读工作区登记册失败（合同修订回路本拍跳过）：${describeError(error)}`);
+      return;
+    }
+    for (const entry of entries) {
+      // 只有「活着的」工作区才可能有提问（retained / recycled / reclaimed 的工作区不再接活）。
+      if (entry.state !== 'active') continue;
+      const task = byId.get(entry.taskId);
+      if (task === undefined || task.status !== 'running') continue;
+      await pollOneContractQuestion(entry, task, ask, patchPipeline, at);
+    }
+  };
+
+  /**
+   * 把一条提问抬进任务记录（@since task_1797742123403_1 · 合同修订回路）。
+   *
+   * 两条路，按任务形态分：
+   *   · 拉取式任务（source = pull）⇒ 走 worker 协议那条记账路径（askPullTaskQuestion）：
+   *     持有校验（只有当前认领持有者能问）+ 会话事件（task.question_asked）+ pipeline；
+   *   · 派单式任务（source ≠ pull）⇒ 直接把提问挂到 pipeline（pipelineAfterQuestion）。
+   *
+   * why 派单式任务不走 worker 协议那条路：那条路的持有校验只认 pull 任务
+   *   （adjudicatePullTaskHolder 的 not_pull）⇒ 硬走只会拿到「不是拉取式任务」的拒。
+   *   而派单式任务恰恰是 CC / DSH / minimax 通道现在真正走的那条路 —— 那正是本单要救的现场。
+   *
+   * why 两条路的父会话可见面一致：「需要你」投影读的就是 pipeline.stage = needs_copilot +
+   *   pipeline.question（core/needs-you/needs-you-summary.ts 的 questionDrafts，**不看** source）
+   *   ⇒ 挂上同样形状的 pipeline，父会话看到的条目逐字同款（同一个 kind：task_question）。
+   */
+  const raiseContractQuestion = (
+    task: CharacterTask,
+    question: ContractQuestion,
+    ask: DispatchPumpPorts['askPullTaskQuestion'],
+    patchPipeline: DispatchPumpPorts['patchTaskPipeline'],
+    at: number,
+  ): { readonly ok: true } | { readonly ok: false; readonly code: string; readonly message: string } => {
+    if (isPullTask(task)) {
+      if (ask === undefined) {
+        return {
+          ok: false,
+          code: 'internal_error',
+          message: '本进程没有 worker 协议提问口（合同修订回路没接线）',
+        };
+      }
+      const claim = task.claim;
+      if (claim === undefined) {
+        // 没有认领记录 ⇒ 这条任务当下没人持有 ⇒ 不抬升（worker 协议那把尺：持有才生效）。
+        return {
+          ok: false,
+          code: 'task_not_held',
+          message: '拉取式任务没有认领记录：没人持有，这条提问不成立',
+        };
+      }
+      return ask({
+        taskId: task.id,
+        workerId: claim.workerId,
+        claimEpoch: claim.epoch,
+        question: question.question,
+        blocking: question.blocking,
+        ...(question.assumption !== undefined ? { assumption: question.assumption } : {}),
+      });
+    }
+    if (patchPipeline === undefined) {
+      return {
+        ok: false,
+        code: 'internal_error',
+        message: '本进程没有任务流水线写口（合同修订回路没接线）',
+      };
+    }
+    patchPipeline(
+      task.id,
+      pipelineAfterQuestion(
+        task.pipeline,
+        {
+          text: question.question,
+          ...(question.assumption !== undefined ? { assumption: question.assumption } : {}),
+          askedAt: at,
+        },
+        question.blocking,
+      ),
+    );
+    return { ok: true };
+  };
+
+  /** 一条工作区里的提问：抬升 + 等裁决回执。 */
+  const pollOneContractQuestion = async (
+    entry: TaskWorkspaceRegistryEntry,
+    task: CharacterTask,
+    ask: DispatchPumpPorts['askPullTaskQuestion'],
+    patchPipeline: DispatchPumpPorts['patchTaskPipeline'],
+    at: number,
+  ): Promise<void> => {
+    const read = await readContractQuestion(entry.directory, task.id);
+    if (!read.ok) {
+      if (read.code === 'absent') {
+        // 没有提问文件：提问收口了（或还没人问）⇒ 这条状态不留（下一条新提问能重新抬升）。
+        contractQuestions.delete(task.id);
+        // 非法提问的留痕预算也一并清掉（同一个任务号下的每一段都清）⇒ 状态表只留「活着的」任务。
+        for (const key of [...contractQuestionRejections.keys()]) {
+          if (key.startsWith(`${task.id}\u0000`)) contractQuestionRejections.delete(key);
+        }
+        return;
+      }
+      // 非法提问：不抬升、留痕、告警（文件留着不动 —— 留给人看，别替人删证据）。
+      //
+      // why 留痕与告警都有界（R2 返修补的真 bug）：文件留着不动 ⇒ 写坏的文件会一直躺在盘上 ⇒
+      //   每拍都写一行留痕 + 报一次警就是无界增长（一天 8,640 行/条任务）⇒ 真告警被淹掉。
+      //   口径与「抬升被拒」同款：同一个拒绝码最多留 MAX_CONTRACT_QUESTION_ATTEMPTS 段，到顶静默。
+      const rejectKey = `${task.id}\u0000${read.code}`;
+      const attempts = (contractQuestionRejections.get(rejectKey) ?? 0) + 1;
+      if (attempts > MAX_CONTRACT_QUESTION_ATTEMPTS) return;
+      contractQuestionRejections.set(rejectKey, attempts);
+      warn(`[dispatch-pump] 合同提问不合法（任务=${task.id}）：${read.code} —— ${read.message}`);
+      await appendContractQuestionAudit(options.dataDir, task.id, {
+        version: 1,
+        taskId: task.id,
+        at,
+        outcome: 'rejected',
+        code: read.code,
+        detail: read.message,
+        attempts,
+      });
+      return;
+    }
+
+    const question = read.question;
+    const signature = contractQuestionSignature(question);
+    const known = contractQuestions.get(task.id);
+    const sameQuestion = known !== undefined && known.signature === signature;
+    const alreadyRaised = sameQuestion && known.raised;
+    const exhausted = sameQuestion && !known.raised && known.attempts >= MAX_CONTRACT_QUESTION_ATTEMPTS;
+
+    // ② 抬升（新提问，或同一条还没抬成功）。
+    if (!alreadyRaised && !exhausted) {
+      const outcome = raiseContractQuestion(task, question, ask, patchPipeline, at);
+      if (outcome.ok) {
+        contractQuestions.set(task.id, {
+          signature,
+          attempts: (sameQuestion ? known.attempts : 0) + 1,
+          raised: true,
+        });
+        pushEvent({
+          type: 'task.contract_question_raised',
+          at,
+          taskId: task.id,
+          blocking: question.blocking,
+          requestedPaths: question.requestedPaths,
+        });
+      } else {
+        // 被拒（没人持有 / epoch 对不上 / 任务不在办）⇒ 留痕 + 有界重试（不无限刷屏）。
+        const attempts = (sameQuestion ? known.attempts : 0) + 1;
+        contractQuestions.set(task.id, { signature, attempts, raised: false });
+        warn(
+          `[dispatch-pump] 合同提问抬升被拒（任务=${task.id}）：${outcome.code} —— ${outcome.message}`,
+        );
+        await appendContractQuestionAudit(options.dataDir, task.id, {
+          version: 1,
+          taskId: task.id,
+          at,
+          outcome: 'not_raised',
+          code: outcome.code,
+          detail: outcome.message,
+          attempts,
+        });
+        return;
+      }
+    }
+
+    // ③ 回执：父会话裁决（stratix_task_steer 的补授权模式）已把写范围扩开 ⇒ 回执给 worker。
+    //   只问事不指名路径的那种（requestedPaths 空）不回执：那种靠父会话追加指令回话。
+    if (question.requestedPaths.length === 0) return;
+    const allowedPaths =
+      entry.delivery?.allowedPaths ?? task.workspace?.delivery?.allowedPaths ?? [];
+    const granted = question.requestedPaths.filter((candidate) =>
+      allowedPaths.some((prefix) => matchesPathPrefix(candidate, prefix)),
+    );
+    if (granted.length === 0) return;
+    const missing = question.requestedPaths.filter((candidate) => !granted.includes(candidate));
+    await writeContractAnswer(entry.directory, {
+      taskId: task.id,
+      verdict: missing.length === 0 ? 'granted' : 'partial',
+      allowedPaths,
+      grantedPaths: granted,
+      missingPaths: missing,
+      at,
+    });
+    if (missing.length === 0) {
+      // 全覆盖 ⇒ 收口：提问文件归档，下一拍不会重复抬升这一条。
+      await archiveContractQuestion(entry.directory);
+      contractQuestions.delete(task.id);
+    }
+  };
+
   /**
    * 回执唯一绑定校验（SAC FIX5 · R4-01）：绑定票被换成了绑定之外的任务 ⇒ 回执作废。
    * 判据是事实，不是推测：任务表里有认领记录挂着这张票（claim.wakeTicketId = 票 id），而那条任务
@@ -924,6 +1231,16 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
         }),
         at,
       );
+
+      // 4.6 合同修订回路（@since task_1797742123403_1 · mission_1797734977554_72）：
+      //     worker 在自己的工作区写下提问文件 ⇒ 泵每拍拾取 ⇒ 抬成一条真提问（父会话在「需要你」
+      //     里看得到）⇒ 等父会话扩域后写回执给 worker。**旁路口径**：这一段出错只告警，
+      //     绝不让整拍作废（与副驾事件包落盘同款纪律）。
+      try {
+        await pollContractQuestions(at);
+      } catch (error) {
+        warn(`[dispatch-pump] 合同修订回路本拍出错（下一拍照常）：${describeError(error)}`);
+      }
 
       // 5. 各池的运行态带进下一拍；票据日志：过期的清掉，超上限时最老的让位（与 A1 票台满时的做法一致）。
       pools = decision.pools;

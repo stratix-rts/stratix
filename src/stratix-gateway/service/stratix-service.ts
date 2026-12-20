@@ -908,6 +908,31 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
                 const task = store.getState().tasks?.find((item) => item.id === taskId);
                 return task === undefined ? null : readLatestGoalTrailLine(pumpDataDir, task);
               },
+              // 合同修订回路（@since task_1797742123403_1）：泵把工作区里的提问文件抬成一条真提问。
+              //   走 worker 协议里**同一条**记账路径（askPullTaskQuestion）⇒ 父会话在「需要你」里
+              //   看得到，与 worker 直接调 stratix_task_question 的可见面逐字同款。
+              askPullTaskQuestion: (request) => executionLoop.askPullTaskQuestion(request),
+              // 派单式任务没有认领概念 ⇒ 合同提问直接挂到 pipeline（与 worker 协议那条路同一份纯函数）。
+              //   写 store 世界态（真相唯一，铁律 1）+ 落库（与 task-service 的 persistTask 同来源）。
+              patchTaskPipeline: (taskId, pipeline) => {
+                const next = store.setState((state) => ({
+                  ...state,
+                  tasks: state.tasks
+                    ? state.tasks.map((item) => (item.id === taskId ? { ...item, pipeline } : item))
+                    : state.tasks,
+                }));
+                const updated = next.tasks?.find((item) => item.id === taskId);
+                if (updated === undefined || persistLinkTask === undefined) return;
+                try {
+                  persistLinkTask(taskEventToRecord(updated));
+                } catch (error) {
+                  warn(
+                    `[Stratix][service] 合同提问落库失败（任务=${taskId}）：${
+                      error instanceof Error ? error.message : String(error)
+                    }`,
+                  );
+                }
+              },
             },
           });
           dispatchPump = pump;
