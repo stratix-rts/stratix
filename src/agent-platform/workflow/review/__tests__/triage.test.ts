@@ -7,6 +7,7 @@
  *     ③ 只审新增 diff（范围外 = 既有问题，不怪本单作者）+ 复审不重复报告；
  *     ④ 阈值可配。
  */
+// @deprecated 2026-12-20 —— agent-platform 编排域已退役（裁决在 core service）。下线文档：docs/deprecations/agent-platform-langchain.md。禁止新增引用；删除按该文档清单执行。
 
 import { triageFindings } from '../index';
 import type { DiffHunk, ReviewFinding } from '../index';

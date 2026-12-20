@@ -3,6 +3,7 @@
  *
  *   覆盖：指纹格式、路径归一化、行距窗口合并、投票按不同 reviewer 计数。
  */
+// @deprecated 2026-12-20 —— agent-platform 编排域已退役（裁决在 core service）。下线文档：docs/deprecations/agent-platform-langchain.md。禁止新增引用；删除按该文档清单执行。
 
 import { aggregateFindings, fingerprintOf, isSameIssue, normalizePath } from '../index';
 import type { ReviewFinding } from '../index';

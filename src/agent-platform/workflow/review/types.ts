@@ -8,6 +8,7 @@
  *   术语对齐 `docs/UBIQUITOUS-LANGUAGE.md`：本模块不涉及界面屏 / 面板，
  *   只用领域概念 —— 审查发现、投票、基线、既有问题、复审去重、评测样本。
  */
+// @deprecated 2026-12-20 —— agent-platform 编排域已退役（裁决在 core service）。下线文档：docs/deprecations/agent-platform-langchain.md。禁止新增引用；删除按该文档清单执行。
 
 /* ------------------------------------------------------------------ *
  * 输入：单路 reviewer 交上来的一条发现
