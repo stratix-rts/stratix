@@ -166,4 +166,21 @@ export interface DispatchPolicy {
    *   （缺字段不补缺省的纪律只对「写了的段」生效：不写的段走代码里的缺省上限）。
    */
   readonly missionWip?: DispatchPolicyMissionWip;
+  /**
+   * 拉取保留槽（**可选段**，R4「派单式 C−N」口径）：每个池给**拉取式**保底留的并发位
+   * （非负整数；不写 = 缺省 1（core/dispatch-policy/pull-reserve.ts 的 DEFAULT_PULL_RESERVE_SLOTS）；
+   *   写 0 = 关闭保留 ⇒ 派单式与拉取式同用 C，逐字回到旧口径）。
+   *
+   * 池容量门（core/dispatch/match.ts 的 poolGate）按这把尺判：
+   *   C = 池的总容量（`pools.*.concurrency`，口径不变）；
+   *   N = 本段的值（保留槽数）；
+   *   **派单式（push）请求只能用 C−N**（份额让位给保留槽）；
+   *   **拉取式（pull）请求用满 C**（保留槽就是给它留的）。
+   *
+   * why 派单式让位：池的并发额度是**一池总账**。派单式（push，角色直派）把在办占满时，
+   *   拉取式（pull，待领池）结构性饿死（2026-12-20 试点实证：WIP 4/4 全被 push 占满）⇒
+   *   保留槽是给拉取式保底的位。拉取式那一侧的口径**逐字不变**（满 C 才挡）——
+   *   既有「池满 ⇒ 这一拍不派」的判据不受保留槽影响。
+   */
+  readonly pullReserveSlots?: number;
 }

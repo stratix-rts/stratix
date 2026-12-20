@@ -307,6 +307,35 @@ function positiveNumber(
 }
 
 /**
+ * 非负整数（有限、≥ 0、整数）：R4「派单式 C−N」口径的拉取保留槽数用它。
+ * why 0 合法而负数不合法：0 = 关闭保留（派单式与拉取式同用 C，逐字回到旧口径）；
+ *   负数没有含义（保留槽是「让位」，不是「扩容」）⇒ 报错，不静悄悄地夹成 0。
+ */
+function nonNegativeInteger(collector: Collector, path: string, value: unknown): number | null {
+  if (typeof value !== 'number') {
+    report(collector, path, `${path} 必须是数字（收到 ${describeValue(value)}）`);
+    return null;
+  }
+  if (!Number.isFinite(value)) {
+    report(collector, path, `${path} 必须是有限数字（收到 ${String(value)}）`);
+    return null;
+  }
+  if (!Number.isInteger(value)) {
+    report(collector, path, `${path} 必须是整数（收到 ${String(value)}）`);
+    return null;
+  }
+  if (value < 0) {
+    report(collector, path, `${path} 不能是负数（收到 ${String(value)}）`);
+    return null;
+  }
+  if (value > DISPATCH_POLICY_MAX_NUMBER) {
+    report(collector, path, `${path} 不能超过 ${DISPATCH_POLICY_MAX_NUMBER}（收到 ${String(value)}）`);
+    return null;
+  }
+  return value;
+}
+
+/**
  * 一列名字：数组、每项过校验、不重复。
  * emptyMessage：空数组的报错文案；给 null 表示空数组合法（如没有池时的 priority.default）。
  */
@@ -923,6 +952,17 @@ function validateRoot(input: unknown, collector: Collector): DispatchPolicy | nu
     : validateMissionWip(collector, rawMissionWip);
   if (missionWip === null) return null;
 
+  // pullReserveSlots 是可选段（R4「派单式 C−N」口径）：没写不出键（旧档照旧合法），
+  //   写了就整段验（非负整数；0 = 关闭保留）。没写不出键 —— 缺省值在读口（pull-reserve.ts），
+  //   不在这里补（缺字段不补缺省的纪律）。
+  const rawPullReserveSlots = policyHasOwn(input, 'pullReserveSlots') && input.pullReserveSlots !== undefined
+    ? input.pullReserveSlots
+    : undefined;
+  const pullReserveSlots = rawPullReserveSlots === undefined
+    ? undefined
+    : nonNegativeInteger(collector, 'pullReserveSlots', rawPullReserveSlots);
+  if (pullReserveSlots === null) return null;
+
   if (
     !versionOk
     || pools === null
@@ -952,6 +992,7 @@ function validateRoot(input: unknown, collector: Collector): DispatchPolicy | nu
     tierFloor,
     ...(fanout === undefined ? {} : { fanout }),
     ...(missionWip === undefined ? {} : { missionWip }),
+    ...(pullReserveSlots === undefined ? {} : { pullReserveSlots }),
   });
 }
 

@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "pools": {
+    "sandbox": {
+      "modelFamilies": [
+        "sandbox"
+      ],
+      "concurrency": 2
+    }
+  },
+  "priority": {
+    "default": [
+      "sandbox"
+    ],
+    "byKind": {}
+  },
+  "reserve": {},
+  "claimGraceMs": 60000,
+  "balance": "cheapest-first",
+  "weights": {},
+  "budgets": {},
+  "unmatchedTimeoutMs": 600000,
+  "respectPoolHint": false,
+  "tierFloor": {
+    "simple": [
+      "simple",
+      "medium",
+      "hard",
+      "unknown"
+    ],
+    "medium": [
+      "medium",
+      "hard"
+    ],
+    "hard": [
+      "hard"
+    ]
+  },
+  "fanout": {
+    "maxDepth": 3,
+    "maxFanoutPerLevel": 8,
+    "byPool": {}
+  },
+  "pullReserveSlots": 1
+}

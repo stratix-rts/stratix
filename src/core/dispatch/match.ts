@@ -40,6 +40,9 @@
  *   pool_breaker_open    限流熔断器那边这条通道还在冷却（复用它的读口）；
  *   pool_half_open       退避期满的半开态：只放一个探活名额，名额已被占；
  *   pool_full            池的在办数（含没消费的唤醒票）到了策略的 concurrency；
+ *                        口径（R4「派单式 C−N」）：C = 池的总容量（concurrency），
+ *                        N = 拉取保留槽数（缺省 1，可配 0 关闭）——
+ *                        **拉取式（pull）用满 C，派单式（push）只能用 C−N**（份额让位给保留槽）；
  *   pool_budget          本小时预算用尽 ⇒ 停派；
  *   pool_budget_reserved  只剩保留份额（四分之一）⇒ 只放 reserveFor 点名的活。
  *
@@ -66,8 +69,9 @@ import {
   type CompetenceTier,
   type Modality,
 } from '../capability';
-import { DEFAULT_TIER_FLOOR, type DispatchPolicy, type DispatchPolicyDifficulty } from '../dispatch-policy';
+import { DEFAULT_TIER_FLOOR, pullReserveSlotsOf, type DispatchPolicy, type DispatchPolicyDifficulty } from '../dispatch-policy';
 import {
+  isPullTask,
   pullCandidateExclusion,
   type PullCandidateExclusion,
   type WakeTicketHold,
@@ -182,6 +186,13 @@ export interface MatchContext {
   readonly knownPools: readonly string[];
   /** 各池累计派出去的单数（weighted 分摊用）。 */
   readonly served: Readonly<Record<string, number>>;
+  /**
+   * 拉取保留槽数的**运行期覆盖值**（R4「派单式 C−N」口径；没给 = 读策略里的
+   * `pullReserveSlots`，策略里也没写 = 缺省 1）。
+   * why 是覆盖值而不是直接写进策略：策略是落盘的快照，服务层的配置面（泵设置）不改它 ——
+   *   保留槽是**读口**（core/dispatch-policy/pull-reserve.ts 的 `pullReserveSlotsOf`）。
+   */
+  readonly pullReserveSlots?: number;
   /**
    * 调用方已经算过的 A1 排除结论（任务 id → 原因，或 null = 没被排除）。给了就不再重算 ——
    * 泵一条任务要对全部 worker 各判一次，依赖 / 互斥那部分与 worker 无关，算一次就够。
@@ -332,6 +343,37 @@ function poolStructurallyOpen(task: CharacterTask, pool: string, policy: Dispatc
   return !(reserve && reserve.onlyFor.length > 0 && !taskIsNamedFor(task, reserve.onlyFor));
 }
 
+/**
+ * 池容量门该用哪把尺（R4「派单式 C−N」口径）—— **池满判据的唯一出处**。
+ *
+ *   C = 池的总容量（`state.capacity` = 策略里的 `pools.*.concurrency`；口径不变）；
+ *   N = 拉取保留槽数（`pullReserveSlotsOf` 读出来；缺省 1，可配 0 关闭）；
+ *   **派单式（push）请求只能用 C−N**（份额让位给保留槽）；
+ *   **拉取式（pull）请求用满 C**（保留槽就是给它留的）。
+ *
+ * why 派单式让位：池的并发额度是**一池总账**。派单式（push，角色直派）把在办占满时，
+ *   拉取式（pull，待领池）结构性饿死（2026-12-20 试点实证：WIP 4/4 全被 push 占满）⇒
+ *   保留槽是给拉取式保底的位。
+ * why 拉取式那一侧逐字不变：既有「池满 ⇒ 这一拍不派」的判据（core 的 `pool_full` 硬门，
+ *   泵服务与 core 的单测都钉着它）判的是**拉取式**的活 —— 保留槽不得放松它。
+ *   ⇒ 保留槽缺省 1 之所以敢开，是因为它根本不动拉取式这一侧的尺子。
+ * why 保留槽是 N 个「位」而不是一份额度：它只让**派单式**少用 N 个位，池的总容量 C 不变
+ *   （在办数是同一个计数器 ⇒ 两边的门都对着它判 ⇒ 池的在办永远不超过 C）。
+ *
+ * 返回值 = 这条请求此刻能占的上限（在办数达到它就挡）：
+ *   0 = 一个位都没有（派单式被保留槽挤没了 ⇒ 恒挡）；
+ *   capacity ≤ 0 = 不限（池不在策略里 / 没配上限 —— 沿用既有口径，不拦）。
+ */
+export function poolCapacityLimitFor(
+  task: Pick<CharacterTask, 'source'>,
+  capacity: number,
+  reserveSlots: number
+): number {
+  if (capacity <= 0) return capacity; // 0 = 不限（既有口径：池没配上限就不拦）
+  if (isPullTask(task)) return capacity; // 拉取式：满 C（保留槽是给它的）
+  return Math.max(0, capacity - reserveSlots); // 派单式：C−N
+}
+
 /** 这条任务的有效池次序（见 `TaskPools.order`）。 */
 export function effectivePoolOrder(
   task: Pick<CharacterTask, 'labels' | 'poolHint'>,
@@ -467,8 +509,17 @@ function poolGate(
   if (state.probeBusy) {
     return { block: 'pool_half_open', detail: `池 ${pool} 半开：探活名额已被占` };
   }
-  if (state.capacity > 0 && state.inFlight >= state.capacity) {
-    return { block: 'pool_full', detail: `池 ${pool} 在办已到上限 ${state.capacity}` };
+  if (state.capacity > 0) {
+    // R4「派单式 C−N」口径：拉取式用满 C，派单式只能用 C−N（份额让位给保留槽）。
+    const limit = poolCapacityLimitFor(task, state.capacity, pullReserveSlotsOf(context.policy, context.pullReserveSlots));
+    if (state.inFlight >= limit) {
+      return {
+        block: 'pool_full',
+        detail: isPullTask(task)
+          ? `池 ${pool} 在办已到上限 ${state.capacity}`
+          : `池 ${pool} 在办已到上限 ${limit}（总容量 ${state.capacity}，派单式让位保留槽 ${state.capacity - limit}）`,
+      };
+    }
   }
   const budget = policy.budgets?.[pool];
   if (budget?.perHour !== undefined && budget.perHour > 0) {

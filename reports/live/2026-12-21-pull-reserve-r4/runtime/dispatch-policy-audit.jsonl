@@ -1,0 +1,1 @@
+{"at":1797793040376,"actor":"r4-live-worker","reason":"R4 真机取证：给池 sandbox 配并发 2 + 拉取保留槽 1（C−N 口径）","diff":[{"path":"pools.sandbox","kind":"added","after":{"modelFamilies":["sandbox"],"concurrency":2}},{"path":"priority.default","kind":"changed","before":[],"after":["sandbox"]},{"path":"pullReserveSlots","kind":"added","after":1}]}

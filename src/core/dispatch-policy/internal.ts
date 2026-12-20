@@ -27,6 +27,8 @@ export const DISPATCH_POLICY_TOP_LEVEL_FIELDS: readonly string[] = [
   'fanout',
   // 在制上限段（task_1797184030939_47）：可选段，只许末尾追加（同样为了落盘字节稳定）。
   'missionWip',
+  // 拉取保留槽（R4「派单式 C−N」口径）：可选段，只许末尾追加（同样为了落盘字节稳定）。
+  'pullReserveSlots',
 ];
 
 /** pools 里一个池的字段（SAC FIX3 · A2-5 起追加池级唤醒间隔；只许末尾追加，不改顺序）。 */

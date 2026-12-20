@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "taskId": "task_1797793062273_1",
+  "attempt": 1,
+  "run": 1,
+  "kind": "tests",
+  "gateSource": "delivery",
+  "workspace": {
+    "directory": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797792209647_9/worktree/.stratix-live/data/task-workspaces/task_1797793062273_1/worktree",
+    "branch": "stratix/task_1797793062273_1",
+    "baseCommit": "081a8298a5cff1f2f11b001cbdd0821ac90279b2"
+  },
+  "baseCommit": "081a8298a5cff1f2f11b001cbdd0821ac90279b2",
+  "changedFilesPath": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797792209647_9/worktree/.stratix-live/data/task-artifacts/task_1797793062273_1/gates/changed-files-r1-1.txt",
+  "changedFiles": [
+    "r4-live-proof.txt"
+  ],
+  "protectedPathHits": [],
+  "env": {
+    "SAC_BASE_COMMIT": "081a8298a5cff1f2f11b001cbdd0821ac90279b2",
+    "SAC_TASK_ID": "task_1797793062273_1",
+    "SAC_CHANGED_FILES_FILE": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797792209647_9/worktree/.stratix-live/data/task-artifacts/task_1797793062273_1/gates/changed-files-r1-1.txt"
+  },
+  "worldPath": "/home/hotjp/Work/stratix-world",
+  "sandbox": {
+    "wrapper": "bwrap-pid-namespace",
+    "tmpDir": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797792209647_9/worktree/.stratix-live/data/tmp",
+    "envWhitelist": [
+      "PATH",
+      "HOME",
+      "LANG",
+      "TMPDIR"
+    ]
+  },
+  "startedAt": "2026-12-20T18:58:33.184Z",
+  "finishedAt": "2026-12-20T18:58:33.190Z",
+  "passed": true,
+  "score": 1,
+  "gates": [
+    {
+      "name": "verification:1",
+      "command": "node -v",
+      "required": true,
+      "weight": 1,
+      "exit": 0,
+      "timedOut": false,
+      "durationMs": 39,
+      "logTail": "v23.11.1\n"
+    }
+  ],
+  "logFiles": [
+    {
+      "name": "verification:1",
+      "file": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797792209647_9/worktree/.stratix-live/data/task-artifacts/task_1797793062273_1/gates/r1-1.log"
+    }
+  ]
+}
