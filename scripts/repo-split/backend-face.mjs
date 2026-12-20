@@ -39,6 +39,16 @@
  *     ② 剪枝把 \*.map 与**宿主产物同生命周期**处理：宿主被剪 ⇒ 同名/对应 .map 同剪；
  *        宿主缺失（孤儿 map）⇒ 直接剪（按「对应产物缺失」判定）。
  *
+ * ★ R4（mission_1797729320629_36）：**unknown-src 真陈旧残留 fail-loud 是特性（评审结论 A）**。
+ *   dist 里出现「src 已从仓内删除」的产物（classify → src 不在 manifest ⇒ unknown-src）时：
+ *   classify 走面树位置兜底判成 stratix-world ⇒ verify 红且带精确清单；但剪枝候选判据
+ *   isFaceCandidate 只认 manifest 面归属（faceSet）⇒ unknown-src 永远 0 剪。
+ *   这是**保守语义的刻意设计**（manifest 面归属 = 可复算闭集；「manifest 之外不自动动」；
+ *   unknown 还可能是盘面漂移/衍生产物，opt-in 自动删不可逆）：不新增 --prune-unknown 剪枝面，
+ *   verify 报错文案里给「已知不可自动剪 ⇒ 按清单人工删」指引。
+ *   评审全文 + runbook + 重评触发条件：
+ *   docs/design/dist-prune-unknown-src-semantics.md
+ *
  * 用法：
  *   node scripts/repo-split/backend-face.mjs --gen
  *   node scripts/repo-split/backend-face.mjs --check
@@ -537,7 +547,25 @@ function runVerify() {
   );
 
   const problems = [];
-  if (worldHits.length > 0) problems.push(`产物面仍有 world 归属文件 ${worldHits.length} 个：${worldHits.slice(0, 10).join(', ')}`);
+  if (worldHits.length > 0) {
+    problems.push(
+      `产物面仍有 world 归属文件 ${worldHits.length} 个：${worldHits.slice(0, 10).join(', ')}`,
+    );
+    // ★ R4（mission_1797729320629_36 · 评审结论 A）：unknown-src 真陈旧残留**已知不可自动剪**。
+    //   剪枝候选 = manifest 面归属（可复算闭集），unknown-src（src 不在 manifest）不在其内 ⇒
+    //   prune 永不触及；fail-loud 是特性。处置：核对清单 → 收录或人工删 → 重跑。
+    const unknownSrcHits = worldHits
+      .filter((rel) => !manifestPathInManifest.has(classify(rel).src))
+      .sort();
+    if (unknownSrcHits.length > 0) {
+      problems.push(
+        `其中 ${unknownSrcHits.length} 个属「已知不可自动剪」（对应 src 不在 manifest，` +
+          `多为 src 已删除的真陈旧产物）：fail-loud 是特性，剪枝不会清它们 ⇒ ` +
+          `先核对是否盘面漂移（是则补 manifest 重跑），确属陈旧则按上面清单人工删除后重跑构建。` +
+          `语义评审与 runbook：docs/design/dist-prune-unknown-src-semantics.md`,
+      );
+    }
+  }
   if (closureByOwnership['stratix-world'] > 0) {
     problems.push(`入口闭包 world≠0（${closureByOwnership['stratix-world']} 个）`);
   }
