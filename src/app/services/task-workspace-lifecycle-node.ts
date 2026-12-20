@@ -17,6 +17,10 @@ import type { TaskArtifactRescue } from './task-artifact-rescue';
 import type { TaskDeliveryReview } from './task-delivery';
 import { auditTaskWriteScope } from './task-delivery';
 import { createNodeTaskDeliveryReviewer, STRATIX_SCRATCH_DIR, type NodeTaskDeliveryReviewInput } from './task-delivery-node';
+import {
+  compareTaskEngineDistToWorkspaceSource,
+  resolveTaskEnginePackageDirUnder,
+} from './task-engine-source-fingerprint-node';
 import type { TaskExecutionEnvironment } from './task-execution-environment';
 import type {
   TaskWorkspaceLease,
@@ -29,10 +33,6 @@ import type {
   TaskDeliveryAuditRecord,
   TaskWorkspaceDeliveryReview,
 } from './task-workspace-lifecycle';
-import {
-  compareTaskEngineDistToWorkspaceSource,
-  resolveTaskEnginePackageDirUnder,
-} from './task-engine-source-fingerprint-node';
 import { ensureStratixLinkFamily } from './task-workspace-stratix-links-node';
 import { ledgerWorkspaceClaimed, ledgerWorkspaceDestroyed } from './workspace-lifecycle-ledger-node';
 
