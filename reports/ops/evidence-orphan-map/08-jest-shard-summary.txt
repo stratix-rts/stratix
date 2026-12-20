@@ -1,0 +1,26 @@
+# 全量 jest 分片结果（R3 · mission_1797736736583_10）
+
+命令（每片前后 HEARTBEAT，三片**串行**，避免吃满 CPU）：
+
+```text
+export PATH="$(mise where node@23.11.1)/bin:$PATH"
+export NODE_OPTIONS='--max-old-space-size=4096'      # 仓内已知：worker 用机器默认堆上限跑全量会堆打满 ⇒ 报成假红
+for s in 1 2 3; do
+  echo "=== HEARTBEAT shard=$s start $(date +%T) ==="
+  npx jest --maxWorkers=1 --shard=$s/3 2>&1 | tail -6
+  echo "=== HEARTBEAT shard=$s done exit=$? $(date +%T) ==="
+done
+```
+
+| shard | 套件 | 用例 | 失败 | exit | 耗时 | HEARTBEAT |
+|---|---|---|---|---|---|---|
+| 1/3 | 330 passed（+1 skipped）/ 331 | 4699 passed / 8 skipped | **0** | **0** | 215.9 s | start 12:25:53 → done 12:29:31 |
+| 2/3 | 331 passed / 331 | 5236 passed / 4 skipped | **0** | **0** | 215.3 s | start 12:29:31 → done 12:33:08 |
+| 3/3 | 330 passed / 330（+1 snapshot passed） | 5002 passed / 8 skipped | **0** | **0** | 230.3 s | start 12:33:08 → done 12:37:01 |
+| **合计** | **991 套件通过（+1 skipped）** | **14937 用例通过（20 skipped）** | **0** | 全绿 | 661.5 s | 三片串行 |
+
+本单新增用例 `tests/contract/backend-face-orphan-map.test.ts`（6 条）落在 shard 内，与既有
+`tests/contract/backend-face-prune.test.ts`（R2 的 5 条）合计 **11/11 通过**（单跑见 `06-jest-face-tests.txt`）。
+
+> 三片**零失败**、零 FAIL 行、零套件 failed to run ⇒ 本单改动（只碰 `scripts/repo-split/backend-face.mjs`
+> 与新增 1 个用例文件）**未引入回归**。

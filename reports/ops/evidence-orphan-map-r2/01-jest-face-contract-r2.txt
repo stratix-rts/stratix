@@ -1,0 +1,22 @@
+PASS tests/contract/backend-face-orphan-map.test.ts
+  build-face 孤儿 map 收口（R3 · mission_1797736736583_10）
+    ✓ 孤儿 map（宿主缺失）被剪掉 ⇒ 剪枝后 verify 转绿 (164 ms)
+    ✓ 宿主被剪 ⇒ 同名/对应 .map 同剪（同一趟剪掉，不留半拉子） (156 ms)
+    ✓ 正常产物（有宿主）的 map 不被误剪：运行期必需模块（contracts shim）+ 服务端产物的 map 全留 (159 ms)
+    ✓ classify：*.map 按宿主产物归属归属，源码已删除的孤儿 map 不再被面树兜底判成 world (146 ms)
+    ✓ classify：宿主是 world 归属的 map 仍按 world 判（不被新口径放过） (149 ms)
+    ✓ 脚本接线：classify 走宿主产物归属链 + 剪枝带 map 留存判据 (1 ms)
+
+PASS tests/contract/backend-face-prune.test.ts
+  build-face 剪枝收敛性（R2）
+    ✓ 最小场景：单次 pruneToFixpoint() 后 A、B 两个模块都被剪掉 (32 ms)
+    ✓ 对照组：同一夹具单跑一趟时 B 仍在 ⇒ 迭代不可省（R1 缺陷被钉住） (30 ms)
+    ✓ 上限保护：趟数用尽仍有删除 ⇒ converged=false + 明确报错文案 (62 ms)
+    ✓ 运行期必需的面产物不被剪：服务端入口 require 的面模块及其依赖全留 (27 ms)
+    ✓ 脚本接线：backend-face.mjs 用迭代剪枝 + 上限 + 未收敛即报错退出 (1 ms)
+
+Test Suites: 2 passed, 2 total
+Tests:       11 passed, 11 total
+Snapshots:   0 total
+Time:        5.097 s
+Ran all test suites matching /tests\/contract\/backend-face-orphan-map.test.ts|tests\/contract\/backend-face-prune.test.ts/i.

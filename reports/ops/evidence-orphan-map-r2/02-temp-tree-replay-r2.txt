@@ -1,0 +1,72 @@
+
+==============================================================================
+S1 控制组（修复前原件 · --verify）：孤儿 map 把产物面复算打成红
+==============================================================================
+夹具：孤儿 map 80 个（宿主一律不生成）+ 3 组生命周期对照物
+---- 原样输出（exit 1）----
+--- 产物面复算（dist/ 全量扫描）---
+dist 文件（后端构建面区）: 91
+  world 归属命中: 84 -> dist/app/demo/demo-task-port.d.ts.map, dist/app/demo/demo-task-port.js.map, dist/app/dev/fx-code-dev-main.d.ts.map, dist/app/dev/fx-code-dev-main.js.map, dist/app/dev/fx-code-dev.html.d.ts.map, dist/app/dev/fx-code-dev.html.js.map, dist/app/dev/global.d.d.ts.map, dist/app/dev/global.d.js.map, dist/app/dev/hello-loop-entry.d.ts.map, dist/app/dev/hello-loop-entry.js.map, dist/app/dev/hello-loop-panel.d.ts.map, dist/app/dev/hello-loop-panel.js.map, dist/app/dev/hello-loop.html.d.ts.map, dist/app/dev/hello-loop.html.js.map, dist/app/fx/code-fx-sources.d.ts.map, dist/app/fx/code-fx-sources.js.map, dist/app/fx/fx-code-pixelfx.d.ts.map, dist/app/fx/fx-code-pixelfx.js.map, dist/app/fx/pixelfx.d.d.ts.map, dist/app/fx/pixelfx.d.js.map, dist/app/main/__tests__/client-import-graph.test.d.ts.map, dist/app/main/__tests__/client-import-graph.test.js.map, dist/app/main/camera-view-port.d.ts.map, dist/app/main/camera-view-port.js.map, dist/app/main/custom-agents-bridge.d.ts.map, dist/app/main/custom-agents-bridge.js.map, dist/app/main/day-night-preference.d.ts.map, dist/app/main/day-night-preference.js.map, dist/app/main/dev-flags.d.ts.map, dist/app/main/dev-flags.js.map, dist/app/main/input-focus.d.ts.map, dist/app/main/input-focus.js.map, dist/app/main/main-entry.d.ts.map, dist/app/main/main-entry.js.map, dist/app/main/needs-you-port.d.ts.map, dist/app/main/needs-you-port.js.map, dist/app/main/onboarding-host.d.ts.map, dist/app/main/onboarding-host.js.map, dist/app/main/onboarding-tour-launch.d.ts.map, dist/app/main/onboarding-tour-launch.js.map, dist/app/main/onboarding-trigger.d.ts.map, dist/app/main/onboarding-trigger.js.map, dist/app/main/team-formation-alignment.d.ts.map, dist/app/main/team-formation-alignment.js.map, dist/app/services/persistence/chat-history.d.ts, dist/app/services/persistence/chat-history.js, dist/app/services/remote-store/__tests__/m1-15-missing-project-instances.test.d.ts.map, dist/app/services/remote-store/__tests__/m1-15-missing-project-instances.test.js.map, dist/app/services/remote-store/__tests__/remote-seam-task-buildings.test.d.ts.map, dist/app/services/remote-store/__tests__/remote-seam-task-buildings.test.js.map, dist/app/services/remote-store/__tests__/remote-store-refresh-recovery.test.d.ts.map, dist/app/services/remote-store/__tests__/remote-store-refresh-recovery.test.js.map, dist/app/services/remote-store/__tests__/remote-store.test.d.ts.map, dist/app/services/remote-store/__tests__/remote-store.test.js.map, dist/app/services/remote-store/index.d.ts.map, dist/app/services/remote-store/index.js.map, dist/app/services/remote-store/remote-store.d.ts.map, dist/app/services/remote-store/remote-store.js.map, dist/app/services/session-history/session-history.d.ts.map, dist/app/services/session-history/session-history.js.map, dist/hud/README.md.d.ts.map, dist/hud/README.md.js.map, dist/hud/__tests__/agent-catalog.test.d.ts.map, dist/hud/__tests__/agent-catalog.test.js.map, dist/hud/__tests__/agent-panel-pipeline.test.d.ts.map, dist/hud/__tests__/agent-panel-pipeline.test.js.map, dist/hud/__tests__/agent-panel.test.d.ts.map, dist/hud/__tests__/agent-panel.test.js.map, dist/hud/__tests__/appearance-unlock-catalog.test.d.ts.map, dist/hud/__tests__/appearance-unlock-catalog.test.js.map, dist/hud/__tests__/approval-tray-catalog.test.d.ts.map, dist/hud/__tests__/approval-tray-catalog.test.js.map, dist/hud/__tests__/battle-report.test.d.ts.map, dist/hud/__tests__/battle-report.test.js.map, dist/hud/__tests__/battle-reserve-band.test.d.ts.map, dist/hud/__tests__/battle-reserve-band.test.js.map, dist/hud/__tests__/battlefield-approval-tray.e2e.test.d.ts.map, dist/hud/__tests__/battlefield-approval-tray.e2e.test.js.map, dist/hud/__tests__/battlefield-approval-tray.test.d.ts.map, dist/hud/__tests__/battlefield-approval-tray.test.js.map, dist/hud/__tests__/battlefield-dispatch-dialog.test.d.ts.map, dist/hud/__tests__/battlefield-dispatch-dialog.test.js.map, dist/world/objects/replay-priority.d.ts.map, dist/world/objects/replay-priority.js.map
+  面树路径命中: 2 -> dist/world/objects/replay-priority.d.ts, dist/world/objects/replay-priority.js（面树内只剩 contracts 归属的下沉 shim ⇒ 属运行期必需，见下）
+--- 入口闭包复算（dist/stratix-gateway/index.js）---
+  闭包 2 文件：server 1 / contracts 1 / stratix-world 0
+产物面复算失败（1 项）：
+  - 产物面仍有 world 归属文件 84 个：dist/app/demo/demo-task-port.d.ts.map, dist/app/demo/demo-task-port.js.map, dist/app/dev/fx-code-dev-main.d.ts.map, dist/app/dev/fx-code-dev-main.js.map, dist/app/dev/fx-code-dev.html.d.ts.map, dist/app/dev/fx-code-dev.html.js.map, dist/app/dev/global.d.d.ts.map, dist/app/dev/global.d.js.map, dist/app/dev/hello-loop-entry.d.ts.map, dist/app/dev/hello-loop-entry.js.map
+---- 结束 ----
+  ✓ 控制组 verify 误红（exit 1） —— 实际 exit 1
+  ✓ 控制组报「产物面仍有 world 归属文件」
+  ✓ 控制组把孤儿 map 判成 world 命中（误杀机制成立） —— 命中 84（孤儿 map 80 个）
+  ✓ 控制组命中清单含孤儿 map 样本 —— dist/app/demo/demo-task-port.js.map
+
+==============================================================================
+S2 修复后（--prune --verify）：同一夹具 ⇒ 剪枝后 verify 绿
+==============================================================================
+---- 原样输出（exit 0）----
+第 1 趟：剪掉 84 个面产物
+第 2 趟：剪掉 0 个面产物
+剪枝收敛：2 趟（含末趟零删除），共剪掉 84 个面产物（运行期无引用）：dist/app/demo/demo-task-port.d.ts.map, dist/app/demo/demo-task-port.js.map, dist/app/dev/fx-code-dev-main.d.ts.map, dist/app/dev/fx-code-dev-main.js.map, dist/app/dev/fx-code-dev.html.d.ts.map, dist/app/dev/fx-code-dev.html.js.map, dist/app/dev/global.d.d.ts.map, dist/app/dev/global.d.js.map, dist/app/dev/hello-loop-entry.d.ts.map, dist/app/dev/hello-loop-entry.js.map, dist/app/dev/hello-loop-panel.d.ts.map, dist/app/dev/hello-loop-panel.js.map …
+保留 4 个面产物（被产物 require ⇒ 运行期必需）：dist/world/objects/replay-priority.d.ts, dist/world/objects/replay-priority.d.ts.map, dist/world/objects/replay-priority.js, dist/world/objects/replay-priority.js.map
+--- 产物面复算（dist/ 全量扫描）---
+dist 文件（后端构建面区）: 7
+  world 归属命中: 0
+  面树路径命中: 4 -> dist/world/objects/replay-priority.d.ts, dist/world/objects/replay-priority.d.ts.map, dist/world/objects/replay-priority.js, dist/world/objects/replay-priority.js.map（面树内只剩 contracts 归属的下沉 shim ⇒ 属运行期必需，见下）
+--- 入口闭包复算（dist/stratix-gateway/index.js）---
+  闭包 2 文件：server 1 / contracts 1 / stratix-world 0
+产物面复算通过：world=0、入口闭包 world=0、面树路径命中皆为运行期必需。
+---- 结束 ----
+  ✓ 修复后剪枝+verify 通过（exit 0） —— 实际 exit 0
+  ✓ verify 打印「产物面复算通过」
+  ✓ 修复后 world 归属命中 = 0 —— 命中 0
+  ✓ 孤儿 map 全部消失 —— 残留：dist/server/util.js.map, dist/world/objects/replay-priority.d.ts.map, dist/world/objects/replay-priority.js.map
+  ✓ 宿主被剪 ⇒ 宿主与 map 同剪 —— 残留：（无）
+  ✓ 运行期必需 ⇒ 宿主与 map 全留
+  ✓ 服务端产物与 map 全留
+  ✓ 第 1 趟剪掉 84 个（80 孤儿 map + doomed 的 4 个） —— 第 1 趟：剪掉 84 个面产物
+
+==============================================================================
+S3 修复后（--verify 单跑 · 不剪枝）：源码已从仓内删除的孤儿 map 不误红
+==============================================================================
+---- 修复前原件（exit 1）----
+--- 产物面复算（dist/ 全量扫描）---
+dist 文件（后端构建面区）: 2
+  world 归属命中: 2 -> dist/world/deleted-source.d.ts.map, dist/world/deleted-source.js.map
+  面树路径命中: 0（面树内只剩 contracts 归属的下沉 shim ⇒ 属运行期必需，见下）
+--- 入口闭包复算（dist/stratix-gateway/index.js）---
+  闭包 0 文件：server 0 / contracts 0 / stratix-world 0
+产物面复算失败（1 项）：
+  - 产物面仍有 world 归属文件 2 个：dist/world/deleted-source.d.ts.map, dist/world/deleted-source.js.map
+---- 修复后（exit 0）----
+--- 产物面复算（dist/ 全量扫描）---
+dist 文件（后端构建面区）: 2
+  world 归属命中: 0
+  面树路径命中: 0（面树内只剩 contracts 归属的下沉 shim ⇒ 属运行期必需，见下）
+--- 入口闭包复算（dist/stratix-gateway/index.js）---
+  闭包 0 文件：server 0 / contracts 0 / stratix-world 0
+产物面复算通过：world=0、入口闭包 world=0、面树路径命中皆为运行期必需。
+---- 结束 ----
+  ✓ 修复前原件误红（exit 1） —— 实际 exit 1
+  ✓ 修复后 verify 不红（exit 0） —— 实际 exit 0
+  ✓ 修复后 world 归属命中 = 0
+  ✓ 修复后打印「产物面复算通过」
+
+复演结论：三个场景全部符合预期（R2 cherry-pick 后孤儿 map 事故场景已收口）。
