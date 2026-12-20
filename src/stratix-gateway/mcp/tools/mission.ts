@@ -2788,7 +2788,7 @@ export const missionCancelTool: ToolSpec = {
     'internal_error',
   ],
   readOnly: false,
-  handler: (args, host) => {
+  handler: async (args, host) => {
     const missionId = requireString(args, 'mission_id');
     // 取消原因：审计可见的一行事实（回执带出）。core 的 mission.cancel / mission.remove 不带原因字段
     //   （core 契约不动），要留痕得另记一行 checkpoint —— 这里只保证"回执里看得见为什么撤"。
