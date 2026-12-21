@@ -541,6 +541,62 @@ export function missionBlocksTaskMount(phase: MissionPhase): boolean {
   return phase === 'pending';
 }
 
+/**
+ * 编组任务**终态的展示名**（含时间用的口径小节名，docs/MISSION-GOVERNANCE.md 对齐）。
+ *
+ * why 单独一张表而不就地写字面量：终态挂载守卫的拒收文案（stratix_task_assign）
+ * 与契约测试要对「终态相位怎么说」有一份共识 —— 相位词表将来若增删，
+ * 文案与测试同源改一处（isTerminalPhase 同文件，真相源不分家）。
+ */
+const TERMINAL_PHASE_LABELS = {
+  done: '已收尾（done）',
+  cancelled: '已中止（cancelled）',
+} as const;
+
+/** 终态相位的展示名；非终态相位不在本函数职责内（调用方只在 isTerminalPhase 之后用）。 */
+export function missionTerminalPhaseLabel(phase: MissionPhase): string {
+  return TERMINAL_PHASE_LABELS[phase as 'done' | 'cancelled'] ?? phase;
+}
+
+/**
+ * 编组任务**终态挂载守卫**的裁决（task_1797877176498_81，方案①）。
+ *
+ * 事故（task_1797861844521_48，2026-12-21）：phase=cancelled 的**终态**编组任务
+ * （mission_1797861351400_68，22:37 因 t44 aborted 被连坐取消）在 22:45 仍被
+ * `stratix_task_assign` 受理挂载 —— 终态没有「任务终态回报」的迁移边
+ * （`settle` 只认 running；`appendMissionCheckpoint` 对终态拒写 ⇒ 回报连检查点
+ * 都留不下），交付与回报**无处可落**：交付或成孤儿，收割要手工补账。
+ *
+ * why 方案①（拒收）而不是方案②（要求显式 reopen）：
+ *  - 相位机**没有**终态 → 非终态的既有迁移边（applyMissionAction 对终态一律 reject，
+ *    「终态历史不改写」是 core 的铁律）—— 方案② 要么发明第三种出路（契约禁止），
+ *    要么要求先改相位机（扩大改动面且违反「历史不改写」纪律）；
+ *  - 终态编组任务的既定出路是**新开一条编组任务**（stratix_mission_reopen / cancel /
+ *    halt 工具对终态的既有口径都是 mission_terminal + 「要继续就新建一条编组任务」）；
+ *  - 口径 B 的先例（missionBlocksTaskMount）：校验前移、受理前零副作用拒收 ——
+ *    本守卫同形状，工具侧不另写相位判定。
+ *
+ * 纯函数：只读相位词表，不写状态；写入面（闸门的接线）在 stratix-gateway 的 stratix_task_assign。
+ */
+export function missionTerminalMountRejection(phase: MissionPhase): MissionTerminalMountRejection | null {
+  if (!isTerminalPhase(phase)) return null;
+  return {
+    code: phase === 'cancelled' ? 'mission_terminal_cancelled' : 'mission_terminal_done',
+    label: missionTerminalPhaseLabel(phase),
+    hint: '终态编组任务不接受任务终态回报（历史不改写）；要继续就新建一条编组任务（stratix_mission_create + stratix_mission_confirm）后挂 mission_id 派单',
+  };
+}
+
+/** 终态挂载守卫的裁决形状：code 进 details.reason，label 进人话文案。 */
+export interface MissionTerminalMountRejection {
+  /** 拒收细分码：done / cancelled 各一档（派单方一眼看出「这单是怎么终的」）。 */
+  readonly code: 'mission_terminal_done' | 'mission_terminal_cancelled';
+  /** 终态相位的展示名（「已收尾（done）」/「已中止（cancelled）」）。 */
+  readonly label: string;
+  /** 给人话的下一步（与 stratix_mission_reopen 对终态的既有口径同一句）。 */
+  readonly hint: string;
+}
+
 // ============================================================================
 // 取消审计链（@since task_1797480260230_14）
 // ============================================================================
