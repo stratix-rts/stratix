@@ -39,7 +39,9 @@ import {
   type DeliveryLineageProbe,
   type DeliveryLineageSubject,
   hasDeliveryLineageSubject,
+  hasFailedDeliveryLineageSubject,
   probeDeliveryLineage,
+  probeFailedDeliveryLineage,
   type NeedsYouEvalLoopInput,
   type NeedsYouSummary,
   type NeedsYouUnmergedDeliveryInput,
@@ -827,11 +829,37 @@ async function readCompletedResultsWindow(
   instanceId: string,
   limit: number
 ): Promise<readonly TaskResultEnvelope[]> {
+  return readResultsWindow(host, instanceId, 'done', limit);
+}
+
+/**
+ * 翻一页页 failed 信封拼出有界窗口（@since task_1797854573942_16）——
+ *   failed 任务也可能留下交付快照（真机 m35：门禁全绿后死在写交付报告步）⇒
+ *   那笔交付是**悬空的交付**，与 completed 交付同一把尺（并回 / 废弃二选一）。
+ *
+ * why 单独一扇窗而不是与 done 混读：两者的资格门不同（status 不同），
+ *   混读会让人分不清「没资格」与「判不了」；分窗读、各自判、各自报数。
+ */
+async function readFailedResultsWindow(
+  host: NeedsYouReadHost,
+  instanceId: string,
+  limit: number
+): Promise<readonly TaskResultEnvelope[]> {
+  return readResultsWindow(host, instanceId, 'failed', limit);
+}
+
+/** 有界窗口读口（分页 + 上限 + 提前停；两扇窗共用同一把尺）。 */
+async function readResultsWindow(
+  host: NeedsYouReadHost,
+  instanceId: string,
+  view: 'done' | 'failed',
+  limit: number
+): Promise<readonly TaskResultEnvelope[]> {
   const results: TaskResultEnvelope[] = [];
   let cursor: string | undefined;
   while (results.length < limit) {
     const page = await host.taskResults!.list({
-      view: 'done',
+      view,
       instanceId,
       limit: Math.min(TASK_RESULT_PAGE_LIMIT, limit - results.length),
       ...(cursor ? { cursor } : {}),
@@ -847,13 +875,38 @@ async function readCompletedResultsWindow(
 type JudgedDelivery =
   | { readonly verdict: 'unmerged'; readonly entry: NeedsYouUnmergedDeliveryInput }
   | { readonly verdict: 'unknown' }
+  /** @since task_1797854573942_16：failed 任务**没留下交付快照** ⇒ 压根没有交付可谈
+   *  （不是「判不了」—— 判不了的是血统，压根没交付是另一回事，不混进 unknown_count）。 */
+  | { readonly verdict: 'no_delivery' }
   | { readonly verdict: 'merged' };
 
-/** 单条已完成信封 → 未并回交付的判定；unmerged 才翻成收件箱入参（带分支 / 基线 / 完成时间）。 */
+/**
+ * 单条信封 → 未并回交付的判定；unmerged 才翻成收件箱入参（带分支 / 基线 / 完成时间）。
+ *
+ * @since task_1797854573942_16：failed 任务也进判定 —— 这次失败**留下了交付快照**的
+ *   （工作区分支长出过提交）同样是悬空交付（真机 m35），与 completed 交付同一把尺。
+ *   资格门与血统判定各自一份（core/needs-you/delivery-lineage.ts 的
+ *   hasFailedDeliveryLineageSubject / probeFailedDeliveryLineage）。
+ */
 function judgeDeliveryEnvelope(result: TaskResultEnvelope, probe: DeliveryLineageProbe): JudgedDelivery {
   const head = result.workspace?.headCommit ?? null;
   const base = result.workspace?.baseCommit ?? null;
   const subject: DeliveryLineageSubject = { status: result.status, headCommit: head, baseCommit: base };
+  if (result.status === 'failed' || result.status === 'cancelled') {
+    if (!hasFailedDeliveryLineageSubject(subject)) return { verdict: 'no_delivery' };
+    const failedVerdict = probeFailedDeliveryLineage(subject, probe);
+    if (failedVerdict !== 'unmerged') return { verdict: failedVerdict };
+    return {
+      verdict: 'unmerged',
+      entry: {
+        id: result.taskId,
+        title: result.goalTitle ?? null,
+        branch: result.workspace?.branch ?? null,
+        baseCommit: base,
+        since: result.timing?.completedAt ?? result.endedAt ?? null,
+      },
+    };
+  }
   if (!hasDeliveryLineageSubject(subject)) return { verdict: 'unknown' };
   const verdict = probeDeliveryLineage(subject, probe);
   if (verdict !== 'unmerged') return { verdict };
@@ -887,7 +940,13 @@ async function unmergedDeliveryScan(host: NeedsYouReadHost, instanceId: string):
   }
   let windowResults: readonly TaskResultEnvelope[];
   try {
-    windowResults = await readCompletedResultsWindow(host, instanceId, UNMERGED_DELIVERY_SCAN_LIMIT);
+    // 两扇窗（@since task_1797854573942_16）：done（已完成交付）+ failed（**留下了交付快照**的
+    //   失败交付 —— 真机 m35 那类：门禁全绿后死在写交付报告步，交付悬空没人管）。
+    //   读不动哪扇窗都当整个扫描不可用（不吞错）。
+    windowResults = [
+      ...await readCompletedResultsWindow(host, instanceId, UNMERGED_DELIVERY_SCAN_LIMIT),
+      ...await readFailedResultsWindow(host, instanceId, UNMERGED_DELIVERY_SCAN_LIMIT),
+    ];
   } catch (error) {
     return {
       status: 'unavailable',
@@ -924,12 +983,15 @@ async function unmergedDeliveryScan(host: NeedsYouReadHost, instanceId: string):
     const judged = judgeDeliveryEnvelope(result, probe);
     if (judged.verdict !== 'unmerged') {
       if (judged.verdict === 'unknown') unknown += 1;
+      // 'no_delivery'（failed 任务没留快照）：压根没有交付 → 不进清单、也不混进 unknown 账。
       continue;
     }
     // 台账排除（第二类事实，在血统判定之后）：探针判「未并回」但台账记了「已并回」的，
     //   拿台账 mergeCommit 过同一道资格门（非空、≠ 基线）再问同一探针 —— mergeCommit 在
     //   当前基线血统上 ⇒ 这份交付真落了基线（cherry-pick 并回的 head 不在血统上也会被认出）；
     //   mergeCommit 判不了（null / 抛错 / 不合格）⇒ 不排除，照列（不假绿）。
+    //   @since task_1797854573942_16：failed 交付也吃这条排除（原生并回通道写的就是这张台账
+    //   ⇒ 并回后那份失败交付照旧被排除出清单）。
     const mergeRecord = mergeLedger.records.get(result.taskId);
     if (mergeRecord) {
       const mergeSubject: DeliveryLineageSubject = {
@@ -1320,7 +1382,12 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
   readonly discardedExcluded: number;
   readonly mergedExcluded: number;
 }> {
-  const windowResults = await readCompletedResultsWindow(host, options.instanceId, UNMERGED_DELIVERY_SCAN_LIMIT);
+  const windowResults = [
+    ...await readCompletedResultsWindow(host, options.instanceId, UNMERGED_DELIVERY_SCAN_LIMIT),
+    // @since task_1797854573942_16：failed 窗口也进清单（**留下了交付快照**的失败交付
+    //   —— 真机 m35 那类：门禁全绿后死在写交付报告步，交付悬空没人管）。
+    ...await readFailedResultsWindow(host, options.instanceId, UNMERGED_DELIVERY_SCAN_LIMIT),
+  ];
   const probe = host.deliveryLineage!;
   const all: UnmergedDeliveryEntry[] = [];
   let unknown = 0;
@@ -1390,6 +1457,7 @@ export const unmergedDeliveriesTool: ToolSpec = {
   errors: ['invalid_arguments', 'internal_error'],
   description: [
     '列出已完成但尚未并回当前基线的任务交付（未并回 = 交付提交不是当前基线（origin/master）的祖先，git merge-base --is-ancestor 判定；**例外**：stratix_delivery_merge 的合并台账（@since mission_1797805713196_13）记了该任务已并回、且台账里的并回提交自己就在当前基线血统上 ⇒ 判「已并回」不列 —— cherry-pick 并回的交付信封 head 永远不在血统上，只有台账记得它真落了基线；只读判定，不合并、不推送）。',
+    'failed 交付也进清单（@since task_1797854573942_16）：failed 任务若**留下了交付快照**（工作区分支长出过提交 —— 典型形态：门禁全绿后死在「写交付报告」步，真机 m35），那笔交付同样悬空 ⇒ 照列（判据与 completed 交付同一把尺，只是资格门的 status 不同）；failed 任务**没留快照**的压根没有交付，不列、也不混进 unknown_count。并回这批交付用 stratix_delivery_merge 的 merge_failed=true（原生并回通道）；宣告作废用 stratix_task_discard_delivery。',
     '何时用：收尾盘点哪些任务的活儿干完了但分支还悬着没并回（如父会话复核后忘了合并）、或交付前确认当前副本没有悬空交付；何时不用：看单份任务的完整结果信封用 stratix_task_result，看是否已并回之外的收尾状态用 stratix_copilot_status。',
     '边界：只读；按 instance_id 隔离；每条带任务号 / 标题 / 分支 / 交付时基线与末端提交 / 完成时间与 verdict=unmerged（判据对照的是服务侧当前基线 origin/master；条目里的 base_commit 是这条交付自己的分叉点，仅供定位分支）；已并回的不列，探针判不了（基线或提交不可达、git 不可用、信封没记提交）的也不列、只在 unknown_count 如实报数（不猜结论）；完成时间缺失的条目 age_unknown=true、排序时排最后（不编造时间）；**已被宣告废弃的交付不列**（@since mission_1797525504779_18：discard 账本是第一类排除事实 —— task_id 在 discards 里即判已废弃，无论 reason；本轮排除条数见 discarded_excluded_count，账本状态见 discard_ledger_state）；**合并台账记了已并回的也不列**（@since mission_1797805713196_13：delivery-merges-audit 台账是第二类排除事实 —— 台账 outcome=merged/already_merged 且台账并回提交经同一探针判「在当前基线血统上」才排除；台账没记录、或台账提交判不了 / 不在血统上 ⇒ 照列不假绿；本轮排除条数见 merged_excluded_count，台账状态见 merge_ledger_state，读不动时降级照旧按分支实况报）——两类排除事实都只收窄清单：排除的事实留在账本与审计里，不丢。',
     '上限与分页：单次最多返回 200 条（缺省 50），扫描窗口最多翻 200 条已完成结果；返回带 next_cursor，非空则还有下一页，用返回的 cursor 原样续读；支持 completed_after / completed_before 按完成时间（毫秒时间戳）过滤；判成 unmerged 且未被两类排除事实排除的总数见 unmerged_count（本轮废弃排除条数见 discarded_excluded_count，本轮合并台账排除条数见 merged_excluded_count）。',

@@ -109,6 +109,15 @@
 **写面** — 改状态的入口：HudCommand 写命令或 core manager 窄口端口；「读口不依赖 worktree 存在」「写面一次原子落库」是两条常引用的纪律。
 出处：docs/UNMERGED-DELIVERY.md:43（读面拼装）、docs/MCP-SPEC.md:3489（写面窄口）、docs/MCP-SPEC.md:3616。
 
+**交付状态（failed 交付的交付状态维）** — 一次失败**留下了什么**：三态 `formed`（快照已成形：工作区分支长出过提交，`head ≠ base`）/ `none`（零交付：`head == base`）/ `unknown`（判不了：提交指称不可用）。它是编组相位判据的第二维（第一维 = 失败分类码）：零交付 ⇒ 编组回 `pending` 可重派（不连坐 `cancelled`）；快照已成形 ⇒ 编组落 `awaiting_review` 待父会话裁决。
+出处：src/core/mission/failed-delivery-disposition.ts:41（类型）、src/core/mission/failed-delivery-disposition.ts:67（`failedDeliveryState`）、src/core/mission/failed-delivery-disposition.ts:142（`failedDeliveryVerdict`）、src/core/mission/failed-delivery-disposition.ts:233（`missionDispositionForFailedTask`）；docs/MISSION-GOVERNANCE.md「failed 交付的编组相位判据（交付状态维度）」小节。
+
+**原生并回（failed 交付）** — 把一次**失败**留下的交付快照并回基线的产品动作：`stratix_delivery_merge` 带 `merge_failed=true` ⇒ 产品自己 `git merge --no-ff` 并记台账（回执 `source=failed_merged`），取代「父会话手工合并 + `rescue=true` 补台账」两步绕路。资格门三道：快照成形 / 门禁证据**不是红的**（g2 或 postMortem 段存在且 status ≠ passed ⇒ 拒；没有门禁段 ⇒ 放行，由父会话这次显式调用裁决）/ 失败码不是门禁红。
+出处：src/stratix-gateway/mcp/tools/orchestration.ts:447（`judgeFailedGateEvidence`）、src/stratix-gateway/mcp/tools/orchestration.ts:758（通道分支）；docs/MCP-SPEC.md §2.64。
+
+**报告落盘纪律（边跑边写）** — 派单面与 worker 面的写作纪律：**报告在门禁通过后、快照前落盘（边跑边写）** —— 门禁一过就写第一版报告、提交前把报告落盘、全程边跑边写，不要攒到最后一次写。why：真机 m35 门禁全绿后死在「写交付报告」步，快照已成形但报告还没落盘。
+出处：docs/MCP-SPEC.md §2.2（派单面）、docs/MISSION-GOVERNANCE.md「报告落盘口径（边跑边写）」小节。
+
 ---
 
 ## 5. 方案双轨（dualtrack）
