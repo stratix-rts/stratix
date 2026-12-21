@@ -2,15 +2,18 @@
  * 文件职责：编组任务对**运营死因**（operational failure）的改道判据 + 留痕文案
  *   （@since mission_1797729295653_32 · task_1797729310912_44）。
  *
- * 背景（真机三类事故，归因都在**环境 / 预算 / 时序**，不在「这单做砸了」）：
+ * 背景（真机四类事故，归因都在**环境 / 预算 / 时序 / 上游容量**，不在「这单做砸了」）：
  *   - `spawn_failed` —— 车道拉起失败（minimax ABI 未解禁，native-preflight 在拉起前拦下；
  *     实证 mission_1797729184028_24）：worker 一步没跑，交付压根不存在；
  *   - `output_budget_exceeded` —— 输出预算耗尽（误配预算 60；实证 mission_1797679097860_13）；
- *   - `timeout` —— 墙钟截断（3600s 到点；实证 mission_1797712759344_10）。
- *   既有口径里「任务 failed ⇒ 编组任务连坐 cancelled」⇒ 这三类纯运营原因会把整条编组烧成墓碑。
+ *   - `timeout` —— 墙钟截断（3600s 到点；实证 mission_1797712759344_10）；
+ *   - `rate_limited` —— 上游限流（CC 计划级 429；2026-12-21 夜实证 74 条失败任务涉 50 条编组，
+ *     留存的世界快照里 7 条涉限流编组全是 `cancelled` 连坐墓碑）—— 归因在**上游容量**，
+ *     等额度恢复就能重派，不是工作质量。
+ *   既有口径里「任务 failed ⇒ 编组任务连坐 cancelled」⇒ 这四类纯运营原因会把整条编组烧成墓碑。
  *
  * 口径（判据只有一份，就在本文件）：
- *   ① **运营死因名单**（`OPERATIONAL_FAILURE_CODES`）：上面三类；
+ *   ① **运营死因名单**（`OPERATIONAL_FAILURE_CODES`）：上面四类；
  *   ② **改道条件**：失败分类码 ∈ 名单 **且** 该编组下**无其他在办挂载任务**
  *      （在办 = `running` / `awaiting_approval`，见 `DEFERRAL_BLOCKING_TASK_STATUSES`）
  *      ⇒ 编组相位回 `pending`（保留 brief / units / labels，可再次 `stratix_mission_confirm` 重派）；
@@ -49,9 +52,16 @@ export const TIMEOUT_FAILURE_CODE = 'timeout' as const;
 export const OUTPUT_BUDGET_EXCEEDED_FAILURE_CODE = 'output_budget_exceeded' as const;
 
 /**
- * **运营死因**分类码名单 —— 归因在车道 / 预算 / 时序，不在「这单做砸了」。
+ * 上游限流的失败分类码（人话前缀「CLI 触发上游限流：」）。
  *
- * 三个成员逐个列明依据：
+ * why 同上：前缀判据仍只有 `taskFailureCode` 一份。
+ */
+export const RATE_LIMITED_FAILURE_CODE = 'rate_limited' as const;
+
+/**
+ * **运营死因**分类码名单 —— 归因在车道 / 预算 / 时序 / 上游容量，不在「这单做砸了」。
+ *
+ * 五个成员逐个列明依据：
  * - `spawn_failed` —— CLI **压根没起来**（binary 缺失 / 无权限 / 车道环境起不来 /
  *   native-preflight 在拉起前拦下）⇒ worker 一步没跑 ⇒ 没有交付物可复核，
  *   更谈不上「这单做砸了」（真机实证 mission_1797729184028_24）。
@@ -64,9 +74,24 @@ export const OUTPUT_BUDGET_EXCEEDED_FAILURE_CODE = 'output_budget_exceeded' as c
  *   死因同样是**时序预算**（配置给多少就活多久），不是工作质量 ⇒ 同样不连坐。
  *   ⚠ 漏名单的后果：改道判据回 `not-operational` ⇒ 墙钟到点会重新连坐 cancelled
  *   （回归 task_1797729310912_44 之前的墓碑事故）—— 名单与新码必须同单交付。
+ * - `rate_limited` —— 上游限流（**第四类**，@since task_1797879747092_6 ·
+ *   task_1797882798390_22 收编进本名单）：死因是**上游容量**（CC 计划级 429，计划用量上限），
+ *   不是工作质量 ⇒ 同样不连坐（回 `pending` 可重派，不自动换车道）。
+ *   依据（真机取证，2026-12-21 夜）：**74 条** `rate_limited` 失败任务（`artifacts` 全空 ⇒
+ *   没有交付物可复核）涉 **50 条**编组；留存的世界快照里 **7 条**涉限流编组**全部**是
+ *   `cancelled` 墓碑（连坐原因清一色「分类码=rate_limited」）；**同一条编组**上
+ *   `wall_clock_timeout` 已经能回 `pending`、紧接着的 `rate_limited` 却连坐烧掉 ——
+ *   同一条编组两类死因待遇相反，就是本名单要治的口子。
+ *   ⚠ 漏名单的后果同上：改道判据回 `not-operational` ⇒ 限流会重新连坐 cancelled（墓碑复发）。
  *
- * why 这三类进名单、其余不进：其余分类码（交付验收失败 / 越界 / 零改动 / 限流 …）
+ * why 这五类进名单、其余不进：其余分类码（交付验收失败 / 越界 / 零改动 …）
  *   说的是「这一单没做成」，连坐中止是既有语义（`abort`），一个字不改。
+ *
+ * why 名单只有这一份（@since task_1797882798390_22）：第四类原先只落在 `src/` 侧的扩展名单
+ *   （包内名单 + `rate_limited`，见 `src/core/mission/failed-delivery-disposition.ts`），
+ *   于是「什么算运营死因」出现**两个出处** —— 包内判据认不了第四类，src 侧先请包内判、
+ *   `not-operational` 时再补判（能跑，但两处各写一份必然漂）。本单把它收编回本名单 ⇒
+ *   **包内判据即完整判据**，src 侧那份退役为别名 / 转发（消费面 import 名一个字不改）。
  */
 export const OPERATIONAL_FAILURE_CODES: ReadonlySet<string> = new Set([
   SPAWN_FAILED_FAILURE_CODE,
@@ -74,6 +99,8 @@ export const OPERATIONAL_FAILURE_CODES: ReadonlySet<string> = new Set([
   OUTPUT_BUDGET_EXCEEDED_FAILURE_CODE,
   // 合同墙钟到点（task_1797796927240_3）：与 timeout 同为时序预算死因，见上面成员注。
   WALL_CLOCK_TIMEOUT_FAILURE_CODE,
+  // 第四类：上游限流（task_1797879747092_6 · task_1797882798390_22 收编进包内名单 —— 单一出处）。
+  RATE_LIMITED_FAILURE_CODE,
 ]);
 
 /** 失败分类码 ∈ 运营死因名单？ */

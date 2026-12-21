@@ -320,7 +320,19 @@ describe('worker 合同质询对派单方可见（四态：提问 ⇒ 可见 ⇒
       });
       expect(data.tasks).toHaveLength(1);
       expect(data.tasks[0]).toMatchObject({ id: 'task_light_q' });
-      expect(data.tasks[0]?.pending_question).toEqual(data.mission.pending_question);
+      // 两块投影的 waiting_ms 由**两次独立的 Date.now()** 计算（mission.ts:1767）⇒ 允许毫秒级漂移。
+      // why 不逐字比：那是同一份事实的两次读表，差 1ms 是时钟噪声不是事实分歧（2026-12-21 全量
+      //   jest 跑出 waiting_ms 差 1 的偶发红；事实字段逐字比，漂移量卡在 1s 内）。
+      const missionQuestion = data.mission.pending_question;
+      const taskQuestion = data.tasks[0]?.pending_question;
+      expect(taskQuestion).toMatchObject({
+        task_id: missionQuestion?.task_id,
+        question: missionQuestion?.question,
+        asked_at: missionQuestion?.asked_at,
+      });
+      expect(
+        Math.abs((taskQuestion?.waiting_ms ?? 0) - (missionQuestion?.waiting_ms ?? 0)),
+      ).toBeLessThanOrEqual(1_000);
     });
 
     test('态①/④ 的对照面：没有提问时 pending_question 键整体消失（无幽灵键）', () => {

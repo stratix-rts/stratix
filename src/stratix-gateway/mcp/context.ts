@@ -17,8 +17,8 @@ import type { ExecutionSiteState } from '@stratix/task-engine';
 import type { ContextFileStore } from '../../app/services/context-file';
 import type { PendingContractQuestionsReading } from '../../app/services/dispatch-contract-question';
 import type { PoolUsageTaskFact } from '../../app/services/dispatch-instance-stagger';
-import type { DispatchPumpSnapshot } from '../../app/services/dispatch-pump-service';
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
+import type { DispatchPumpSnapshot } from '../../app/services/dispatch-pump-service';
 import type { GapLedger } from '../../app/services/gap-ledger';
 import type { CapabilityStore } from '../../app/services/persistence/capability-store';
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
@@ -79,6 +79,7 @@ import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/deliver
 import type { ReconcileDeathReceipt } from '../../stratix-gateway/service/reconcile-death-channel';
 import type { ReleaseDeployReceipt } from '../../stratix-gateway/service/release-deploy-node';
 import { readTaskOutputFromDb } from '../service/storage';
+import type { TaskOutputActivityReading } from '../service/task-output-activity';
 import type {
   TaskPathAuthorizationInput,
   TaskPathAuthorizationOutcome,
@@ -162,6 +163,14 @@ export interface CoreMcpHostOptions {
   readonly pendingContractQuestions?: (
     taskId: string,
   ) => Promise<PendingContractQuestionsReading | null>;
+  /**
+   * **任务输出活动读口**（@since task_1797857393388_25 · mission_1797857356161_36）—— 接到
+   *   `host.taskOutputActivity`：`stratix_task_status` 的 `output_activity` 段用
+   *   （「这条任务最近一次被观测到还在产出」的时刻 ⇒ 派单方能算出输出冻结了多久）。
+   *   生产实现 = gateway 组合根持有的进程内有界台账（service/task-output-activity.ts）。
+   *   缺省 = 不挂这个键 ⇒ `output_activity` 恒 null（= 未知，行为逐字不变）。
+   */
+  readonly taskOutputActivity?: (taskId: string) => TaskOutputActivityReading | null;
   /**
    * **交付血统探针**（@since task_1797175679268_3）—— 接到 `host.deliveryLineage`：
    *   已完成交付是否已并回基线的只读判定（stratix_unmerged_deliveries 工具与 needs_you 的
@@ -718,6 +727,11 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     //   没有工作区通路的宿主（stdio 等）`pending_questions` 恒空数组，行为逐字不变。
     ...(options.pendingContractQuestions
       ? { pendingContractQuestions: options.pendingContractQuestions }
+      : {}),
+    // 输出活动读口（@since task_1797857393388_25）：没给就不挂这个键 ——
+    //   没有台账的宿主（stdio 等）`output_activity` 恒 null（未知），行为逐字不变。
+    ...(options.taskOutputActivity
+      ? { taskOutputActivity: options.taskOutputActivity }
       : {}),
     ...(missionTokenHistory
       ? { readMissionTokenHistory: missionTokenHistory }

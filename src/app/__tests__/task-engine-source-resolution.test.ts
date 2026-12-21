@@ -23,6 +23,7 @@ import {
   settleTaskEngineDistStaleness,
   TASK_ENGINE_MANIFEST_ALGORITHM,
   TASK_ENGINE_MANIFEST_FILENAME,
+  type TaskEngineStaleness,
 } from '../services/task-engine-source-fingerprint-node';
 import {
   createNodeTaskWorkspaceLifecycle,
@@ -31,6 +32,7 @@ import {
   WORKTREE_TASK_ENGINE_STALENESS_NOTICE,
   WORKTREE_TASK_ENGINE_STALENESS_UNVERIFIED_NOTICE,
 } from '../services/task-workspace-lifecycle-node';
+import { resolveLoadBudget } from './helpers/load-budget';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 const WRITER = path.join(REPO_ROOT, 'packages', 'task-engine', 'scripts', 'write-dist-manifest.mjs');
@@ -44,6 +46,29 @@ const WRITER = path.join(REPO_ROOT, 'packages', 'task-engine', 'scripts', 'write
 const REAL_DIST_FINGERPRINT = computeTaskEngineSourceFingerprint(
   path.join(REPO_ROOT, 'packages', 'task-engine', 'src'),
 );
+
+/**
+ * 本工区真实 dist 的**等落定**预算（@since task_1797854254594_12）。
+ *
+ * why 需要这一层（2026-12-21 负载伪红实测复现）：
+ *   服务层 settleTaskEngineDistStaleness 对「清单不可读」只给 1s 宽限
+ *   （staleGraceMs 默认值，src/app/services/task-engine-source-fingerprint-node.ts:403）
+ *   ⇒ 另一个进程正在重建 dist（构建清单被整份重写）且写入者被抢占时，
+ *   撕裂窗口一超宽限期就交还「不可读」结论 ⇒ 门禁假红。
+ *   实测复现（探针：清单截断 3s / 写回 200ms，模拟写入进程被抢占）：
+ *     ✕ 跨实现一致性：本工区真实构建的 dist 清单指纹可被本实现复算核实
+ *       Expected: "fresh" / Received: "dist-manifest-unreadable"
+ *   ⇒ 本层把「不可读 / 重建中」当**未落定的中间态**继续等（预算随负载伸缩），
+ *     而「滞后」(stale) 仍**立即交还**（棘轮不放宽 ⇒ 真滞后照样判红）。
+ */
+const REAL_DIST_SETTLE_BASE_MS = 60_000;
+const REAL_DIST_SETTLE_MAX_FACTOR = 3;
+/** 两次落定探测之间的间隔（毫秒）。 */
+const REAL_DIST_SETTLE_POLL_MS = 250;
+/** 用例自身的 jest 超时：必须大于最坏预算（60s × 3）+ 余量。 */
+const REAL_DIST_SETTLE_TEST_TIMEOUT_MS = 240_000;
+/** 读构建清单的基准预算（毫秒）—— 撕裂窗口的默认容忍度（@since task_1797854254594_12）。 */
+const MANIFEST_READ_BUDGET_BASE_MS = 1_000;
 
 const temps: string[] = [];
 async function tempDir(prefix: string): Promise<string> {
@@ -164,16 +189,19 @@ describe('compareTaskEngineDistStaleness（A 腿指纹对比）', () => {
     // why 先等落定（@since task_1797822442958_5）：本工区的 dist 可能正被**别的进程**
     //   重建（全量 jest 里 browser-node-build-gate 套件并发跑 `npm run build:task-engine`）
     //   ⇒ 读到半成品时不能直接下结论 ⇒ 等构建落定再核实（判 stale 是假警）。
-    const verdict = await settleTaskEngineDistStaleness(() => compareTaskEngineDistStaleness(packageDir));
+    // why 再加一层负载感知（@since task_1797854254594_12）：服务层的宽限只有 1s，
+    //   机器被并发任务挤满时「清单被撕裂」的窗口会超过它 ⇒ 假红（实测复现见上方注释）。
+    const verdict = await settleRealDistFresh(packageDir);
     expect(verdict.status).toBe('fresh');
     const manifest = await readManifestTolerantly(
       path.join(packageDir, 'dist', TASK_ENGINE_MANIFEST_FILENAME),
+      resolveLoadBudget({ baseMs: REAL_DIST_SETTLE_BASE_MS, maxFactor: REAL_DIST_SETTLE_MAX_FACTOR }).budgetMs,
     );
     expect(manifest.algorithm).toBe(TASK_ENGINE_MANIFEST_ALGORITHM);
     expect(manifest.fingerprint).toBe(REAL_DIST_FINGERPRINT);
     expect(computeTaskEngineSourceFingerprint(path.join(packageDir, 'src')))
       .toBe(REAL_DIST_FINGERPRINT);
-  }, 45_000);
+  }, REAL_DIST_SETTLE_TEST_TIMEOUT_MS);
 });
 
 // ---------------------------------------------------------------------------
@@ -183,13 +211,17 @@ describe('compareTaskEngineDistStaleness（A 腿指纹对比）', () => {
 /**
  * 读构建清单：容忍并发写入造成的半成品（读到写完为止）。
  * why 需要：构建期写入器是「截断 → 写入」两步 ⇒ 并发读者可能读到空/半截文件。
+ *
+ * @since task_1797854254594_12：预算从「固定 40 次尝试」改成**预算毫秒**（可随负载伸缩）——
+ *   固定次数在机器被挤满时不够（写入者被抢占 ⇒ 撕裂窗口被拉长）⇒ 假红。
  */
 async function readManifestTolerantly(
   manifestPath: string,
-  attempts = 40,
+  budgetMs = MANIFEST_READ_BUDGET_BASE_MS,
 ): Promise<{ algorithm: string; fingerprint: string }> {
+  const deadline = Date.now() + budgetMs;
   let lastError: unknown = null;
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
+  while (Date.now() < deadline) {
     try {
       return JSON.parse(readFileSync(manifestPath, 'utf8')) as { algorithm: string; fingerprint: string };
     } catch (error) {
@@ -198,6 +230,39 @@ async function readManifestTolerantly(
     }
   }
   throw lastError;
+}
+
+/**
+ * 等本工区真实 dist 的判定**落定**（负载感知版）。
+ *
+ * 三档处置（棘轮不放宽）：
+ *   · `fresh` ⇒ 落定且一致 ⇒ 交还（绿）；
+ *   · `stale` ⇒ 真滞后 ⇒ **立即交还**（红；不等、不吞）；
+ *   · `dist-rebuild-in-progress` / `dist-manifest-unreadable` ⇒ **未落定的中间态**
+ *     （别的进程正在重建 / 读到撕裂的半成品）⇒ 继续等，直到负载感知预算耗尽。
+ */
+async function settleRealDistFresh(packageDir: string): Promise<TaskEngineStaleness> {
+  const budget = resolveLoadBudget({
+    baseMs: REAL_DIST_SETTLE_BASE_MS,
+    maxFactor: REAL_DIST_SETTLE_MAX_FACTOR,
+  });
+  const deadline = Date.now() + budget.budgetMs;
+  const probe = () => compareTaskEngineDistStaleness(packageDir);
+  let verdict = await settleTaskEngineDistStaleness(probe, {
+    timeoutMs: Math.min(budget.budgetMs, 30_000),
+  });
+  while (
+    Date.now() < deadline
+    && (verdict.status === 'dist-rebuild-in-progress' || verdict.status === 'dist-manifest-unreadable')
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, REAL_DIST_SETTLE_POLL_MS));
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    verdict = await settleTaskEngineDistStaleness(probe, {
+      timeoutMs: Math.min(remaining, 30_000),
+    });
+  }
+  return verdict;
 }
 
 function delay(ms: number): Promise<void> {
@@ -298,6 +363,65 @@ describe('并发重建窗口内的指纹判定（不假红）', () => {
     await exited;
     expect(compareTaskEngineDistStaleness(fixture).status).toBe('fresh');
   }, 30_000);
+});
+
+// ---------------------------------------------------------------------------
+// ②′ 稳定损坏的清单是「判不了」的确定性中间态（@since task_1797856409561_20）
+// ---------------------------------------------------------------------------
+
+describe('清单稳定损坏（不可读 ≠ 滞后，确定性落定）', () => {
+  /** 最小引擎夹具：src 一个文件 + dist 一份「必然滞后」的合法清单。 */
+  async function makeFixture(prefix: string): Promise<string> {
+    const fixture = await tempDir(prefix);
+    await mkdir(path.join(fixture, 'src'), { recursive: true });
+    await mkdir(path.join(fixture, 'dist'), { recursive: true });
+    await writeFile(path.join(fixture, 'src', 'only.ts'), 'export const v = 1;\n', 'utf8');
+    await writeFile(
+      path.join(fixture, 'dist', TASK_ENGINE_MANIFEST_FILENAME),
+      JSON.stringify({
+        packageName: '@stratix/task-engine',
+        algorithm: TASK_ENGINE_MANIFEST_ALGORITHM,
+        fingerprint: '4'.repeat(64),
+        fileCount: 0,
+      }),
+      'utf8',
+    );
+    return fixture;
+  }
+
+  it('映射层：稳定损坏的清单判「不可读」，即便 dist 里还有更新的产物', async () => {
+    const fixture = await makeFixture('stratix-staleness-corrupt-');
+    // dist 里放一个比清单更新的产物：证明 unreadable 短路于 rebuild 判定（mtime 不参与），
+    // 不会因为「像在重建」而被吞成重建中——稳定损坏是独立形态，必须如实可见。
+    const artifact = path.join(fixture, 'dist', 'cjs', 'only.js');
+    await mkdir(path.dirname(artifact), { recursive: true });
+    await writeFile(artifact, '// tsc 产物\n', 'utf8');
+    const newer = new Date(Date.now() + 1_000);
+    await utimes(artifact, newer, newer);
+
+    await writeFile(path.join(fixture, 'dist', TASK_ENGINE_MANIFEST_FILENAME), '{broken', 'utf8');
+    // 连续多次结论一致 ⇒ 是稳定损坏，不是并发写入的撕裂读（撕裂会在几轮内自愈）。
+    for (let round = 0; round < 4; round += 1) {
+      const verdict = compareTaskEngineDistStaleness(fixture);
+      expect(verdict.status).toBe('dist-manifest-unreadable');
+      expect(verdict.fresh).toBeNull();
+      await delay(20);
+    }
+  });
+
+  it('时间行为：稳定损坏不让 settle 等满重建预算，短宽限即如实交还「不可读」', async () => {
+    const fixture = await makeFixture('stratix-staleness-corruptsettle-');
+    await writeFile(path.join(fixture, 'dist', TASK_ENGINE_MANIFEST_FILENAME), '{broken', 'utf8');
+    // 给 30s 预算 + 100ms 宽限：损坏若被当成「等落定的中间态」就会吃满预算 ⇒ 用例超时红；
+    // 确定性路径约 100ms 内交还「不可读」。交还它不是假红：内容真的损坏，判不了就是判不了。
+    const startedAt = Date.now();
+    const verdict = await settleTaskEngineDistStaleness(
+      () => compareTaskEngineDistStaleness(fixture),
+      { timeoutMs: 30_000, staleGraceMs: 100 },
+    );
+    expect(verdict.status).toBe('dist-manifest-unreadable');
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -517,7 +641,7 @@ describe('prepare 的引擎 dist 滞后核对（只读告警腿）', () => {
     }
   }, 45_000);
 
-  it('永不落定（重建窗口全程覆盖）：预算耗尽 ⇒ 如实存疑告知，不冒充 fresh 也不报滞后', async () => {
+  it('清单稳定损坏（判不了的中间态）：存疑窗口内如实存疑告知，不冒充 fresh 也不报滞后', async () => {
     const repo = await makeRepo();
     const engineDir = path.join(repo, 'packages', 'task-engine');
     await mkdir(path.join(engineDir, 'src'), { recursive: true });
@@ -535,19 +659,24 @@ describe('prepare 的引擎 dist 滞后核对（只读告警腿）', () => {
     );
     git(repo, 'add', 'packages/task-engine/src', 'packages/task-engine/dist');
     git(repo, 'commit', '-m', 'engine src with outdated manifest');
-    // 产物 mtime 钉在 10 分钟后 ⇒ 整个等待预算内都是「重建中」⇒ 判不了。
-    const artifact = path.join(engineDir, 'dist', 'cjs', 'index.js');
-    await mkdir(path.dirname(artifact), { recursive: true });
-    await writeFile(artifact, '// tsc 产物\n', 'utf8');
-    const farFuture = new Date(Date.now() + 10 * 60_000);
-    await utimes(artifact, farFuture, farFuture);
-
     const dataDir = await tempDir('stratix-staleness-neverdata-');
     const lifecycle = await makeLifecycle(dataDir);
+    // why 把清单覆写成稳定损坏的 JSON（提交后、prepare 前）：旧版用「产物 mtime 钉在
+    //   远未来」把重建中窗口钉满整个预算 ⇒ 服务层 settle 对「重建中」等满预算
+    //   （负载封顶 3 倍预算下最长 180s，远超用例自身超时）⇒ 用例超时假红。
+    //   稳定损坏的清单落在 `dist-manifest-unreadable`：映射层短路于 rebuild 判定
+    //   （mtime 无关），settle 只给它 staleGraceMs（默认 1s）宽限 ⇒ 约 1s 确定性落定，
+    //   prepare 把它与「重建中」映射到同一条存疑告知 ⇒ 断言语义不变（判不了 ⇒ 存疑），
+    //   但时间行为确定。why 是覆写而不是删文件：「缺清单」是独立形态（missing 不发
+    //   存疑告知，见下方用例），删文件会换成另一条断言路径。why 不动产物 mtime：
+    //   unreadable 短路于 rebuild 判定，产物新旧根本不参与这次判定。
+    await writeFile(path.join(engineDir, 'dist', TASK_ENGINE_MANIFEST_FILENAME), '{broken', 'utf8');
     const lease = await lifecycle.prepare(prepareInput(repo));
     // 判不了 ≠ 滞后 ≠ fresh：存疑告知（不冒充、不假警、不沉默）。
     expect(lease.nodeModulesStalenessNotice).toBe(WORKTREE_TASK_ENGINE_STALENESS_UNVERIFIED_NOTICE);
-  }, 60_000);
+    // why 负载感知超时：prepare 链路含真 git 检出，基准 45s × 负载系数（封顶 3 倍），
+    //   与上方「重建落定」用例的预算口径一致；断言一条没松，等不到照样判红。
+  }, resolveLoadBudget({ baseMs: 45_000, maxFactor: 3 }).budgetMs);
 
   it('缺清单场景：主检出没有 dist 构建清单 ⇒ 无正向证据，不告警', async () => {
     const repo = await makeRepo();

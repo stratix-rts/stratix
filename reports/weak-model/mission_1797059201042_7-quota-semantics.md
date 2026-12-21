@@ -101,5 +101,7 @@ MISSION-GOVERNANCE.md 与 UBIQUITOUS-LANGUAGE.md，commit 70384c83 引入 WEAK-M
 
 - MISSION-GOVERNANCE / UBIQUITOUS-LANGUAGE / WEAK-MODEL-EVAL 行号按 **docs/product-atlas 分支**
   版本给出；若后续单把这三份文档合进主线，行号需按主线版本复核。
+  （校订注 2026-12-22：`docs/WEAK-MODEL-EVAL.md` 已并入 master，行号复核结论——§2 指标表 :14-25、
+  §4 红线 :38、§5 工程含义 :65-69、§6 评审输出短小 :76、全文 :1-77 **全部不变**，本节引用继续有效。）
 - 「配额探针复活」只作为 resume 合法触发源被承认，探针机制本身建议另开一单（设计文档 §5.2）。
 - suspended 上限是否独立常量/可配，交 owner 裁决（设计文档 §5.1）。

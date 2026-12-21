@@ -219,9 +219,7 @@ import {
   claimLeaseStateOf,
   DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT,
   IDLE_TIMEOUT_FAILURE_CODE,
-  isOperationalFailureCode,
   MISSION_DEFERRED_AUDIT_EVENT,
-  missionDispositionForTaskFailure,
   missionHoldNote,
   nextAutoReassignUnit,
   taskFailureCode,
@@ -254,6 +252,13 @@ import {
   evaluateMissionDeliveryLineage,
   setMissionDeliveryLineageGuard,
   setMissionSettlementLedger,
+  // @since task_1797854573942_16：failed 任务的编组相位判据（分类码维 + **交付状态维**）——
+  //   判据单一出处（core 侧 failed-delivery-disposition.ts）；本模块只做分流与留痕，不另抄一份判据。
+  failedDeliveryState,
+  isOperationalFailureCodeExtended,
+  missionDispositionForFailedTask,
+  RATE_LIMITED_FAILURE_CODE,
+  type FailedDeliveryFacts,
   type MissionDeliveryEvidence,
   type MissionLineageProbe,
   type MissionLineageProbeResult,
@@ -296,6 +301,8 @@ import {
   type PullTaskNotHeldReason,
   type PullCandidateExcluded,
   type PullCandidateExclusion,
+  // 钉死独立回执通道（引擎侧产出；m127 接线到认领失败面 —— taskId + detail 原样透传，不自造措辞）
+  type PullCandidateUnitsPinnedExcluded,
   type TaskManager,
   type TaskQueueReasonResult,
   type WakeTicketRecord,
@@ -712,6 +719,17 @@ export interface TaskPersistRecord {
    *   只有执行环内部算出来的才能带上这个键。
    */
   readonly failureReviewReason?: CliCrashButGatesGreen;
+  /**
+   * **交付事实**（@since task_1797854573942_16）—— 这次失败留下了什么交付物。
+   *
+   * what：零交付（`none`）/ 快照已成形（`formed`）/ 判不了（`unknown`）+ 指名哪笔 head 提交 ——
+   *   编组相位判据的**交付状态维**输入（零交付 ⇒ 编组回 pending 可重派；
+   *   快照已成形 ⇒ 编组不连坐 cancelled，落待复核等父会话并回）。
+   * why 随终态记录走：结算事实（工作区 head 提交 vs 登记基点）只有执行环拿得到，
+   *   终态事件里没有 —— 换乘一次（`failedDeliveries` 换乘表，取走即删），
+   *   不落库（它是**这次失败**的判据输入，不是任务状态）。
+   */
+  readonly failedDelivery?: FailedDeliveryFacts;
   readonly createdAt: number;
   readonly startedAt: number | null;
   readonly endedAt: number | null;
@@ -2571,6 +2589,36 @@ export interface MissionReassignPort {
     taskId: string,
     options?: { readonly failureCode?: string | null }
   ) => MissionDeferralResult;
+  /**
+   * **零交付改道**（@since task_1797854573942_16；**可选** —— 缺省 = 该宿主没接这条写面）。
+   *
+   * what：角色任务 failed 且这次失败**没留下任何交付物**（零改动零快照）⇒ 编组任务
+   *   **不连坐 cancelled**，相位回 `pending`（待确认，可再次确认重派）。
+   *
+   * why 可选：与 `deferMission` 同一纪律 —— 缺省不注入 = 编组相位照旧（不连坐也不改道），
+   *   行为与此前逐字一致；写权仍只有 core 的 mission manager 一处。
+   *
+   * @returns 改道回执：`deferred`（相位已回 pending）/ `kept-running`（还有在办的兄弟任务，
+   *   相位不动）/ `rejected`（编组不存在或不在 running）。
+   */
+  readonly deferMissionForEmptyDelivery?: (
+    missionId: string,
+    taskId: string,
+    options?: { readonly failureCode?: string | null }
+  ) => MissionDeferralResult;
+  /**
+   * **快照已成形失败的落待复核**（@since task_1797854573942_16；**可选** —— 缺省 = 该宿主没接这条写面）。
+   *
+   * what：角色任务 failed 且这次失败**留下了交付快照** ⇒ 编组任务**不连坐 cancelled**，
+   *   相位落 `awaiting_review`（待复核），交付可经 `stratix_delivery_merge` 原生并回。
+   *
+   * @returns 落相位后的编组视图；null = 没落（编组不存在 / 当前相位不接受）。
+   */
+  readonly settleMissionForDeliveryReview?: (
+    missionId: string,
+    taskId: string,
+    options?: { readonly failureCode?: string | null; readonly headCommit?: string | null }
+  ) => MissionView | null;
 }
 
 export interface TaskServiceDeps {
@@ -3193,8 +3241,12 @@ export interface PullClaimCandidateView {
   readonly waitingMs: number;
 }
 
-/** 票面任务的去向（claim_conflict / task_not_claimable 的 details.tasks 里逐条给出）。 */
-export type PullHintDisposition = PullCandidateExclusion | 'claimed_by_other' | 'unavailable';
+/**
+ * 票面任务的去向（claim_conflict / task_not_claimable 的 details.tasks 里逐条给出）。
+ * `units_pinned`（m127）：编组钉死名单拦下的认领资格拒绝（引擎侧独立通道的线上名；
+ * PullCandidateExclusion 是三值穷举联合，钉死不进它 —— 派单面按穷举消费，扩值 = 破环）。
+ */
+export type PullHintDisposition = PullCandidateExclusion | 'claimed_by_other' | 'unavailable' | 'units_pinned';
 
 export type PullClaimFailureCode =
   /** 票未知 / 已过期 / 已回收，或与同时给出的 worker_id 不是同一个 worker。 */
@@ -3247,6 +3299,12 @@ export type PullClaimOutcome =
       readonly reason?: 'no_candidates' | 'all_excluded';
       /** 被排除的排队任务及原因。 */
       readonly excluded?: readonly PullCandidateExcluded[];
+      /**
+       * 被编组钉死名单拦下的排队任务（m127 认领回执面接线，独立于 excluded 的三值词表）：
+       * taskId + 人话 detail **原样透传**（引擎侧措辞，不自造）；非空才出现在回执 details 里 ——
+       * 无钉死 / 名册没给（钉死闸不启用）⇒ 无此键，回执形状逐字不变（零回归）。
+       */
+      readonly units_pinned?: readonly PullCandidateUnitsPinnedExcluded[];
       /** 票面任务的逐条去向（`claim_conflict` / `task_not_claimable` 时带）。 */
       readonly tasks?: readonly { readonly task_id: string; readonly reason: PullHintDisposition }[];
       /** 「输了不白跑」：此刻对这名 worker 最合适的下一条候选（没有 = null）。 */
@@ -4250,18 +4308,28 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       : DEFAULT_QUESTION_TIMEOUT_MS;
   const executionOptionsFor = (task: CharacterTask): Pick<
     SpawnOptions,
-    'timeoutMs' | 'idleTimeoutMs' | 'maxOutputEvents' | 'timeoutDeadlineAt'
+    'timeoutMs' | 'idleTimeoutMs' | 'maxOutputEvents' | 'timeoutDeadlineAt' | 'extraWritableDirs'
   > => {
     const idleTimeoutMs = task.idleTimeoutMs ?? deps.idleTimeoutMs;
     const maxOutputEvents = task.maxOutputEvents ?? deps.maxOutputEvents;
     // —— 绝对到期时刻（B-2）—— 墙钟与兜底巡检同一拍（口径见 absoluteDeadlineAt）。
     //   没有开工时刻 / 无硬超时 ⇒ 这个键不存在 ⇒ 传输层回退「spawn 时刻 + timeoutMs」（既有口径不变）。
     const deadlineAt = absoluteDeadlineAt(task.id);
+    // —— 附加可写仓（@since task_1797877158370_79）——
+    //   来源 = 任务合同的 `workspace.extraRwPaths`（派单入参 workspace.extra_rw_paths
+    //   → TaskWorkspaceSpec.extraRwPaths → core 的 task.assign 原样带过 → 任务快照）。
+    //   这里把它翻成传输层的 `extraWritableDirs`，cli-transport 的 runtime 据此在 bwrap
+    //   bind 清单里给那些仓各开一个可写洞（worker 在里面 git switch / commit 不撞只读根）。
+    //   **缺省不物化**：合同没声明 ⇒ 这个键不出现 ⇒ 沙箱 bind 清单逐字不变（零回归）。
+    const extraRwPaths = task.workspace?.extraRwPaths;
     return {
       timeoutMs: task.timeoutMs ?? defaultTimeoutMs,
       ...(deadlineAt !== undefined ? { timeoutDeadlineAt: deadlineAt } : {}),
       ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
       ...(maxOutputEvents !== undefined ? { maxOutputEvents } : {}),
+      ...(extraRwPaths !== undefined && extraRwPaths.length > 0
+        ? { extraWritableDirs: [...extraRwPaths] }
+        : {}),
     };
   };
   /**
@@ -5340,16 +5408,24 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   /** 不带票（或票面没有任务提示）时「没有可领」的回答：无候选 / 全被排除，附逐条原因。 */
   const pullNothingClaimable = (
     selection: ReturnType<typeof selectPullCandidates>,
-  ): PullClaimOutcome => ({
-    ok: false,
-    code: 'no_claimable_task',
-    message: selection.excluded.length === 0
-      ? '当前没有排队的拉取式任务'
-      : '排队的拉取式任务都领不了（依赖未满足 / 写范围与在办任务互斥 / 被别的 worker 软预留）',
-    reason: selection.excluded.length === 0 ? 'no_candidates' : 'all_excluded',
-    excluded: selection.excluded,
-    next_candidate: null,
-  });
+  ): PullClaimOutcome => {
+    // 钉死通道非空才进失败面（m127）：无钉死 ⇒ 无 units_pinned 键、message 判据结果与此前逐字一致。
+    const unitsPinned = selection.unitsPinnedOut;
+    const withUnitsPinned = unitsPinned !== undefined && unitsPinned.length > 0;
+    return {
+      ok: false,
+      code: 'no_claimable_task',
+      // 「什么都没有」的判据 = 没有被排除的、也**没有**被钉死拦下的 —— 否则明明有任务因钉死拒绝，
+      //   却对 worker 说「当前没有排队的拉取式任务」（回执自相矛盾）。无钉死路径：短路项恒 false，判据不变。
+      message: selection.excluded.length === 0 && !withUnitsPinned
+        ? '当前没有排队的拉取式任务'
+        : '排队的拉取式任务都领不了（依赖未满足 / 写范围与在办任务互斥 / 被别的 worker 软预留）',
+      reason: selection.excluded.length === 0 && !withUnitsPinned ? 'no_candidates' : 'all_excluded',
+      excluded: selection.excluded,
+      ...(withUnitsPinned ? { units_pinned: unitsPinned } : {}),
+      next_candidate: null,
+    };
+  };
 
   /**
    * 票面的任务一条都领不了时的回答（DESIGN §9.5「输了不白跑」）：
@@ -5364,6 +5440,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     now: number,
   ): PullClaimOutcome => {
     const excludedBy = new Map(selection.excluded.map((entry) => [entry.taskId, entry.reason]));
+    // 票面任务被钉死拦下的映射（m127）：钉死独立通道按 taskId 建索引 —— 去向词表扩 'units_pinned'。
+    const pinnedBy = new Map(
+      (selection.unitsPinnedOut ?? []).map((entry) => [entry.taskId, entry]),
+    );
     const tasks = hints.map((hint) => {
       const task = pullScopedTasks(state).find((item) => item.id === hint);
       let reason: PullHintDisposition;
@@ -5373,7 +5453,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         // running / awaiting_approval：租约已过期的也算 —— 旧 worker 可能还在写，保守按「在别人手里」报。
         reason = 'claimed_by_other';
       } else {
-        reason = excludedBy.get(hint) ?? 'unavailable';
+        // 钉死拦下的优先报（认领资格拒绝 —— 比三值互斥更早命中，引擎侧闸就在那三道之前）。
+        const pinned = pinnedBy.get(hint);
+        reason = pinned !== undefined ? 'units_pinned' : (excludedBy.get(hint) ?? 'unavailable');
       }
       return { task_id: hint, reason };
     });
@@ -5381,20 +5463,26 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     // 票面的任务都领不了 ⇒ 候选里只剩票面之外的；头一条就是「下一条候选」。
     const next = selection.candidates[0];
     const next_candidate = next ? pullCandidateView(next, now) : null;
+    // 钉死通道原样透传（m127）：非空才带 —— 无钉死路径的回执无此键（零回归）。
+    const unitsPinnedOut = selection.unitsPinnedOut;
+    const withUnitsPinned = unitsPinnedOut !== undefined && unitsPinnedOut.length > 0;
+    const conflictBody = {
+      ...(withUnitsPinned ? { units_pinned: unitsPinnedOut } : {}),
+      tasks,
+      next_candidate,
+    };
     return lost
       ? {
           ok: false,
           code: 'claim_conflict',
           message: '票面上的任务已被别的 worker 领走或占住',
-          tasks,
-          next_candidate,
+          ...conflictBody,
         }
       : {
           ok: false,
           code: 'task_not_claimable',
           message: '票面上的任务都领不了（依赖未满足 / 写范围与在办任务互斥 / 已不在排队）',
-          tasks,
-          next_candidate,
+          ...conflictBody,
         };
   };
 
@@ -5732,8 +5820,21 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     const now = pullNow();
     const state = deps.getState();
     // ② 重读任务 + 重算候选与互斥（纯函数；软预留来自票台）。
+    // 名册随名册字段原样传入（m127）：钉死闸是**认领资格**判定，认领面有人可认 ⇒ 必须启用；
+    //   名册按副本过滤由 pullCandidateContextOf 自己做。名册缺失（老快照）⇒ 闸不启用（引擎侧既有口径：
+    //   认不出人就不拦 —— 不误伤任何既有认领）。
     const rawSelection = selectPullCandidates(
-      pullCandidateContextOf(state, { now, workerId, holds: wakeTickets.listWakeTicketHolds() }),
+      pullCandidateContextOf(
+        // 名册字段按 state 形参原样传入（m127）：钉死闸是**认领资格**判定，认领面有人可认 ⇒ 必须启用；
+        //   副本过滤由 pullCandidateContextOf 自己做。名册缺失（老快照）⇒ 闸不启用（引擎侧既有口径：
+        //   认不出人就不拦 —— 不误伤任何既有认领）。
+        {
+          ...state,
+          characters: state.characters,
+          units: state.units,
+        },
+        { now, workerId, holds: wakeTickets.listWakeTicketHolds() },
+      ),
       ticket?.taskHints ?? [],
     );
     // ②' 人设倾向排序（@since task_1797240350850_1，悬赏制）：**只改次序，不构成硬门槛** ——
@@ -5750,12 +5851,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       .map((taskId) => affinityRanked.find((task) => task.id === taskId))
       .filter((task): task is (typeof affinityRanked)[number] => task !== undefined);
     const hintedTaskIds = new Set(hintedCandidates.map((task) => task.id));
+    // 回执重建原样携带钉死独立通道（m127）：引擎侧非空才给 ⇒ 无钉死时无此键（既有形状零回归）。
     const selection: typeof rawSelection = {
       candidates: [
         ...hintedCandidates,
         ...affinityRanked.filter((task) => !hintedTaskIds.has(task.id)),
       ],
       excluded: rawSelection.excluded,
+      ...(rawSelection.unitsPinnedOut !== undefined ? { unitsPinnedOut: rawSelection.unitsPinnedOut } : {}),
     };
     if (request.claim === false) {
       return Promise.resolve({
@@ -6807,6 +6910,18 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    */
   const failureReviewReasons = new Map<string, CliCrashButGatesGreen>();
 
+  /**
+   * **交付状态换乘表**（@since task_1797854573942_16）：失败任务这次留下了什么交付物。
+   *
+   * what：零交付（零改动零快照）/ 快照已成形 / 判不了 —— 编组相位的**交付状态维**判据的输入。
+   * why 需要换乘表：结算（`settleTaskWorkspace`）在 `failTaskWithRescue` 里跑，
+   *   而编组分流在 `task.failed` 事件处理器里跑 —— 两处之间只能靠任务 id 传递事实
+   *   （与 `failureReviewReasons` 同一款换乘表纪律：一次性、取走即删、不落库、不跨任务残留）。
+   * why 不会无限增长：写入与取出都在**同一次失败收尾**里（取出即删），
+   *   且表按任务 id 唯一 ⇒ 同一任务重复失败只会覆盖同一个键。
+   */
+  const failedDeliveryStates = new Map<string, FailedDeliveryFacts>();
+
   const recordTaskSession = (record: TaskPersistRecord): void => {
     const completed = record.status === 'completed';
     recorder.finish({
@@ -6844,8 +6959,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   ): Promise<{
     readonly output: string;
     readonly failureReviewReason: CliCrashButGatesGreen | null;
+    /** 复核判红的分类码（null = 没判红 / 没跑过复核）—— 交付状态维的输入之一。 */
+    readonly gateFailureCode: string | null;
+    /** 内容级判空（null = 判不了）—— 交付状态维的输入之一。 */
+    readonly hasContent: boolean | null;
   }> => {
-    const unchanged = { output, failureReviewReason: null } as const;
+    const unchanged = {
+      output,
+      failureReviewReason: null,
+      gateFailureCode: null,
+      hasContent: null,
+    } as const;
     if (transportCode !== 'nonzero_exit' && transportCode !== 'cli_error') return unchanged;
     if (!settlement || settlement.error) return unchanged;
     if (settlement.headCommit === lease.baseCommit) return unchanged;
@@ -6867,6 +6991,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             `${reviewNotice}；见 ${audit.auditPath}`,
         ),
         failureReviewReason,
+        // 交付状态维的两项复核事实（@since task_1797854573942_16）：验尸判红 ⇒ 这份交付
+        //   被门禁否决（连坐语义逐字不变）；改动清单为空 ⇒ 交付**没有内容**（零交付档）。
+        gateFailureCode: audit.failureCode ?? null,
+        hasContent: audit.changes.length > 0,
       };
     } catch (error) {
       logger(`[task-service] 验尸门禁抛错（${task.id}）：${describe(error)}`);
@@ -6920,9 +7048,21 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     //   验尸在**结算之前**跑（见 appendPostMortemNotice），判据齐备与否都在这里定；
     //   标注只在「崩溃类 + 真门禁绿 + 交付非空」三条同时成立时才有值，否则恒 null。
     let failureReviewReason: CliCrashButGatesGreen | null = null;
+    // 交付状态维的两项复核事实（@since task_1797854573942_16）：门禁判红码 + 内容级判空。
+    //   null = 判不了（复核没跑过）—— 判不了 ≠ 判没了，判据落回既有口径。
+    let deliveryGateFailureCode: string | null = null;
+    let deliveryHasContent: boolean | null = null;
     if (workspaceLease) {
       const settled = await settleTaskWorkspace(task, workspaceLease, 'failed', reason);
       output = settled.output;
+      // 交付状态（@since task_1797854573942_16）：这次失败留下了什么 ——
+      //   结算落下的 head 提交 vs 登记基点：相等 ⇒ 零交付；不等 ⇒ 快照已成形。
+      //   判据单源（core 侧 failed-delivery-disposition.ts）；本模块只取事实、只换乘一次。
+      const deliveryState = failedDeliveryState({
+        headCommit: settled.settlement?.headCommit ?? null,
+        baseCommit: workspaceLease.baseCommit,
+      });
+      const deliveryHeadCommit = settled.settlement?.headCommit ?? null;
       if (deliveryReview && settled.settlement) {
         // 交付证据补记（@since task_1797829722931_18）：failed 也照记 —— 收割收尾要靠
         //   交付台账里的证据判「已并回基线血统」；此前只有崩溃改判档（验尸内）补记，
@@ -6931,12 +7071,25 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         recordDeliveryEvidence(task, deliveryReview, settled.settlement);
         const earlyTurnReason = turnEndedWithoutDeliveryReason(deliveryReview, settled.settlement);
         if (earlyTurnReason) output = `${earlyTurnReason}\n${settled.output}`;
+        // 交付复核（completed 路径那道门禁）已经跑过 ⇒ 它的判红结论与内容判空同样是事实。
+        deliveryGateFailureCode = deliveryReview.audit.failureCode ?? null;
+        deliveryHasContent = deliveryReview.audit.changes.length > 0;
       }
       const postMortem = await appendPostMortemNotice(
         task, workspaceLease, settled.settlement, transportCode, output,
       );
       output = postMortem.output;
       failureReviewReason = postMortem.failureReviewReason;
+      // 验尸的事实（判红码 / 内容判空）比交付复核更晚拿到 ⇒ 以验尸为准（同一份事实，取最新的）。
+      if (postMortem.gateFailureCode !== null) deliveryGateFailureCode = postMortem.gateFailureCode;
+      if (postMortem.hasContent !== null) deliveryHasContent = postMortem.hasContent;
+      // 换乘表纪律（同 failureReviewReasons）：一次性，取走即删、不落库、不跨任务残留。
+      failedDeliveryStates.set(task.id, {
+        state: deliveryState,
+        headCommit: deliveryHeadCommit,
+        gateFailureCode: deliveryGateFailureCode,
+        hasContent: deliveryHasContent,
+      });
     } else if (deps.rescueTaskArtifacts && cwd) {
       try {
         recordTaskSession({
@@ -7173,50 +7326,105 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       //   （组合根分流：main-entry / stratix-service 各接一份），task-service 不自判相位。
       // 其余失败（worker 干砸了）⇒ mission_1796617843257_126：记检查点并保持 running。
       const failureCode = taskFailureCode({ status: record.status, output: record.output });
-      const disposition = missionDispositionForTaskFailure(
+      // 编组处置判据（@since task_1797854573942_16）：**分类码维 + 交付状态维**合一的唯一一份
+      //   （core 侧 failed-delivery-disposition.ts 的 missionDispositionForFailedTask）。
+      //   交付状态维的输入是这次失败留下的**结算事实**（工作区 head 提交 vs 登记基点）——
+      //   事实拿不到（老信封 / 没有托管工作区）⇒ 落回既有结论，一个字不变。
+      const deliveryState = record.failedDelivery?.state ?? 'unknown';
+      const disposition = missionDispositionForFailedTask({
         failureCode,
-        record.failureReviewReason ?? null,
-      );
+        failureReviewReason: record.failureReviewReason ?? null,
+        deliveryState,
+        deliveryGateFailureCode: record.failedDelivery?.gateFailureCode ?? null,
+        deliveryHasContent: record.failedDelivery?.hasContent ?? null,
+      });
+      // 崩溃改判档（既有）单独认出来：那一档的留痕文案与落点都在组合根（onMissionSettled），
+      //   本单新增的「快照已成形」档走的是另一条路（端口直写相位 + 本单自己的留痕）。
+      const crashMarkerDisposition = disposition === 'awaiting_review'
+        && record.failureReviewReason === 'cli_crash_but_gates_green';
       const zeroChange = failureCode === ZERO_CHANGE_FAILURE_CODE;
+      // 死因文案（@since task_1797879747092_6）：第四类要指名「上游限流」——
+      //   文案与死因必须对上（审计链不许说假话）；其余码逐字不变。
+      const causeText = failureCode === RATE_LIMITED_FAILURE_CODE
+        ? `${failureCode}（上游限流）`
+        : (failureCode ?? 'unknown');
       // 运营死因（@since mission_1797729295653_32）：失败分类码 ∈ 运营死因名单
-      //   （spawn_failed 车道拉起失败 / output_budget_exceeded 输出预算耗尽 / timeout 墙钟截断）
-      //   ⇒ 归因在**车道 / 预算 / 时序**，不在「这单做砸了」⇒ 编组**不连坐 cancelled**：
+      //   （spawn_failed 车道拉起失败 / output_budget_exceeded 输出预算耗尽 / timeout 墙钟截断
+      //   / **rate_limited 上游限流**（第四类，@since task_1797879747092_6））
+      //   ⇒ 归因在**车道 / 预算 / 时序 / 上游容量**，不在「这单做砸了」⇒ 编组**不连坐 cancelled**：
       //   没有别的在办挂载任务 ⇒ 相位回 pending（可再次 confirm 重派）；还有在跑的兄弟任务
       //   ⇒ 相位不动。
       // 判据与相位迁移都在 @stratix/task-engine（单一真相源）；写面在 core 的 mission manager
       //   （编组账真相源）—— 本服务只编排：**不**走 onMissionSettled（那一路会把编组打成 cancelled）。
       let operationalNoticeText: string | null = null;
-      if (isOperationalFailureCode(failureCode)) {
-        const deferOutcome = deps.missionReassign?.deferMission?.(missionId, record.id, {
-          failureCode,
-        });
+      // 快照已成形档（本单新增）的留痕文案（落待复核，不连坐 cancelled）。
+      let snapshotNoticeText: string | null = null;
+      /**
+       * 本单新增两档（零交付回 pending / 交付可复核落待复核）的**兜底**：宿主没接直接写面
+       * （`missionReassign`）或写面没落地时，交给**下游回报面**按**同一条判据**裁决 ——
+       * 回报面拿到的是同一份判据（`record.failedDelivery` 透传）+ 完整的编组写面 ⇒ 结论一致，
+       * 且它那一档**绝不连坐**（既有 abort 档才连坐）。
+       *
+       * why 不直接退成 hold 留痕：那样编组会停在原相位（running）—— 父会话看不到
+       * 「这条该重派 / 该复核」的信号，白留一条墓碑式的死单。
+       *
+       * @returns 有没有把裁决交出去（交出去了就不必再补 hold 留痕）。
+       */
+      const fallbackToReportFace = (): boolean => {
+        if (!deps.onMissionSettled) return false;
+        try {
+          deps.onMissionSettled(record);
+          return true;
+        } catch (error) {
+          logger(`[task-service] mission 回报抛错（${record.id}/${missionId}）：${describe(error)}`);
+          return false;
+        }
+      };
+      if (disposition === 'defer_pending') {
+        // 两档都落 pending，但**写面不同**（判据不同 ⇒ 留痕文案也不同）：
+        //   运营死因（既有三类 + 第四类上游限流）→ deferMission；零交付（本单新增）→
+        //   deferMissionForEmptyDelivery。名单取 src 侧扩展份（core 侧判据单源）。
+        const operationalCause = isOperationalFailureCodeExtended(failureCode);
+        const deferOutcome = operationalCause
+          ? deps.missionReassign?.deferMission?.(missionId, record.id, { failureCode })
+          : deps.missionReassign?.deferMissionForEmptyDelivery?.(missionId, record.id, { failureCode });
         const deferOutcomeKind = deferOutcome?.outcome ?? 'rejected';
         if (deferOutcomeKind === 'deferred') {
-          operationalNoticeText =
-            `运营死因改道（${MISSION_DEFERRED_AUDIT_EVENT}）：任务因 ${failureCode ?? 'unknown'} 落 failed` +
-            ' —— 关联 mission 回 pending（可再次确认重派）';
+          operationalNoticeText = operationalCause
+            ? `运营死因改道（${MISSION_DEFERRED_AUDIT_EVENT}）：任务因 ${causeText} 落 failed` +
+              ' —— 关联 mission 回 pending（可再次确认重派）'
+            : `零交付改道（${MISSION_DEFERRED_AUDIT_EVENT}）：任务因 ${failureCode ?? 'unknown'} 落 failed，` +
+              '这次失败没留下任何交付物 —— 关联 mission 回 pending（可再次确认重派）';
           logger(
-            `[task-service] 运营死因改道（${MISSION_DEFERRED_AUDIT_EVENT}）：任务 ${record.id} 因 ` +
-              `${failureCode ?? 'unknown'} 落 failed —— 编组任务「${missionId}」回 pending（可再次确认重派）`
+            `[task-service] ${operationalCause ? '运营死因' : '零交付'}改道（${MISSION_DEFERRED_AUDIT_EVENT}）：` +
+              `任务 ${record.id} 因 ${failureCode ?? 'unknown'} 落 failed —— ` +
+              `编组任务「${missionId}」回 pending（可再次确认重派）`
           );
         } else if (deferOutcomeKind === 'kept-running') {
-          operationalNoticeText =
-            `运营死因未改道：任务因 ${failureCode ?? 'unknown'} 落 failed —— ` +
-            '关联 mission 下还有在跑的挂载任务，相位不动（不连坐）';
+          operationalNoticeText = operationalCause
+            ? `运营死因未改道：任务因 ${causeText} 落 failed —— ` +
+              '关联 mission 下还有在跑的挂载任务，相位不动（不连坐）'
+            : `零交付未改道：任务因 ${failureCode ?? 'unknown'} 落 failed 且没留下任何交付物 —— ` +
+              '关联 mission 下还有在跑的挂载任务，相位不动（不连坐）';
           logger(
-            `[task-service] 运营死因未改道：任务 ${record.id} 因 ${failureCode ?? 'unknown'} 落 failed —— ` +
+            `[task-service] ${operationalCause ? '运营死因' : '零交付'}未改道：任务 ${record.id} 因 ` +
+              `${failureCode ?? 'unknown'} 落 failed —— ` +
               `编组任务「${missionId}」下还有在跑的挂载任务，相位不动`
           );
         } else {
-          // 改道没发生（宿主没接编组写面 / 编组不在 running）⇒ 退回 hold 档留痕：
-          //   相位一个字不动，但**绝不**改走连坐（宁可不动也不烧掉），且留痕不许丢。
-          if (deps.onMissionInfrastructureFailure) {
-            try {
-              deps.onMissionInfrastructureFailure(record);
-            } catch (error) {
-              logger(
-                `[task-service] 运营死因留痕抛错（${record.id}/${missionId}）：${describe(error)}`
-              );
+          // 改道没发生（宿主没接编组写面 / 编组不在 running）⇒ 交给**下游回报面**按同一条
+          //   判据裁决（回报面拿的是同一份判据 + 完整的编组写面 ⇒ 结论一致，且它那一档
+          //   **绝不连坐**）；下游也没有 ⇒ 退回 hold 档留痕（相位一个字不动，绝不烧掉）。
+          if (!fallbackToReportFace()) {
+            if (deps.onMissionInfrastructureFailure) {
+              try {
+                deps.onMissionInfrastructureFailure(record);
+              } catch (error) {
+                logger(
+                  `[task-service] ${operationalCause ? '运营死因' : '零交付'}留痕抛错` +
+                    `（${record.id}/${missionId}）：${describe(error)}`
+                );
+              }
             }
           }
           // 留痕文案走 hold 档那份（写明「不连带中止、可重派」）—— 与既有口径同一把尺。
@@ -7226,8 +7434,52 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             missionId,
           });
           logger(
-            `[task-service] 运营死因改道未落地（${deferOutcomeKind}）：任务 ${record.id} 因 ` +
-              `${failureCode ?? 'unknown'} 落 failed —— 编组任务「${missionId}」相位未变（不连坐）`
+            `[task-service] ${operationalCause ? '运营死因' : '零交付'}改道未落地（${deferOutcomeKind}）：` +
+              `任务 ${record.id} 因 ${failureCode ?? 'unknown'} 落 failed —— ` +
+              `编组任务「${missionId}」相位未变（不连坐）`
+          );
+        }
+      } else if (disposition === 'awaiting_review' && !crashMarkerDisposition) {
+        // 快照已成形（@since task_1797854573942_16）：这次失败留下了交付快照 ⇒
+        //   编组**不连坐 cancelled**，落待复核（awaiting_review）等父会话复核 / 并回。
+        // 为什么不走 onMissionSettled：那一路（组合根的 failed 分支）会把编组打成 cancelled
+        //   —— 那正是本单要治的连坐误伤；落待复核的写面在 core 的 mission manager
+        //   （settleMissionForDeliveryReview），本服务只编排。
+        const settled = deps.missionReassign?.settleMissionForDeliveryReview?.(missionId, record.id, {
+          failureCode,
+          headCommit: record.failedDelivery?.headCommit ?? null,
+        });
+        if (settled) {
+          snapshotNoticeText =
+            `交付快照已成形：任务因 ${failureCode ?? 'unknown'} 落 failed，但这次失败留下了交付快照 —— ` +
+            '关联 mission 落待复核（awaiting_review），交付可经 stratix_delivery_merge 原生并回';
+          logger(
+            `[task-service] 交付快照已成形：任务 ${record.id} 因 ${failureCode ?? 'unknown'} 落 failed —— ` +
+              `编组任务「${missionId}」落 ${settled.phase}（待复核，不连坐 cancelled）`
+          );
+        } else {
+          // 没落成（宿主没接这条写面 / 编组不在 running）⇒ 交给**下游回报面**按同一条判据
+          //   裁决（它拿到的是同一份判据 + 完整的编组写面 ⇒ 结论一致，且它那一档**绝不连坐**）；
+          //   下游也没有 ⇒ 退回 hold 档留痕（相位一个字不动，绝不烧掉）。
+          if (!fallbackToReportFace()) {
+            if (deps.onMissionInfrastructureFailure) {
+              try {
+                deps.onMissionInfrastructureFailure(record);
+              } catch (error) {
+                logger(
+                  `[task-service] 快照留痕抛错（${record.id}/${missionId}）：${describe(error)}`
+                );
+              }
+            }
+          }
+          snapshotNoticeText = missionHoldNote({
+            code: failureCode ?? 'unknown',
+            taskId: record.id,
+            missionId,
+          });
+          logger(
+            `[task-service] 快照待复核未落地：任务 ${record.id} 因 ${failureCode ?? 'unknown'} 落 failed —— ` +
+              `编组任务「${missionId}」相位未变（不连坐）`
           );
         }
       } else if (disposition === 'hold') {
@@ -7261,7 +7513,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             level: record.status === 'completed' ? 'info' : 'warn',
             text: record.status === 'completed'
               ? '角色任务已完成，已回报关联 mission'
-              : disposition === 'awaiting_review'
+              : crashMarkerDisposition
                 ? 'CLI 崩溃但验尸门禁全绿且交付非空：任务仍 failed，关联 mission 落 awaiting_review，待父会话复核（cli_crash_but_gates_green）'
                 : disposition === 'reassign'
                   ? '通道病自动改道（空闲超时）：任务执行体判死零产出 —— 关联 mission 落 awaiting_review 等待复核'
@@ -7269,15 +7521,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                     // 运营死因改道（@since mission_1797729295653_32）：车道拉起失败 / 输出预算耗尽 /
                     //   墙钟截断 ⇒ 编组**不连坐 cancelled**，回 pending 可再次确认重派。
                     //   三档文案（已改道 / 未改道 / 没改道机会）都在上面那条分支里定好。
+                    // 零交付改道（@since task_1797854573942_16）：同一段文字位，两档各有各的死因。
                     ? operationalNoticeText
-                    : zeroChange
-                      ? '角色任务零改动交付，落 failed —— 关联 mission **不收尾**（留在原相位，补交非空交付物后重派）'
-                      : disposition === 'hold'
-                        // 留痕文案共用一份（@stratix/task-engine 的 missionHoldNote）：hold 档的码
-                        //   （workspace_unavailable / zero_change）不再各写一句人话，
-                        //   「工作区没腾出来 ⇒ 可重派」由文案源统一给出。
-                        ? missionHoldNote({ code: failureCode ?? 'unknown', taskId: record.id, missionId })
-                        : '角色任务失败，关联 mission 收到失败回报；running 相位追加检查点并保持 running，可返修重派',
+                    : snapshotNoticeText !== null
+                      // 快照已成形档（@since task_1797854573942_16）：落待复核，不连坐 cancelled。
+                      ? snapshotNoticeText
+                      : zeroChange
+                        ? '角色任务零改动交付，落 failed —— 关联 mission **不收尾**（留在原相位，补交非空交付物后重派）'
+                        : disposition === 'hold'
+                          // 留痕文案共用一份（@stratix/task-engine 的 missionHoldNote）：hold 档的码
+                          //   （workspace_unavailable / zero_change）不再各写一句人话，
+                          //   「工作区没腾出来 ⇒ 可重派」由文案源统一给出。
+                          ? missionHoldNote({ code: failureCode ?? 'unknown', taskId: record.id, missionId })
+                          : '角色任务失败，关联 mission 收到失败回报；running 相位追加检查点并保持 running，可返修重派',
             createdAt: at,
             expiresAt: at + NOTICE_TTL_MS,
             source: 'app/task-service',
@@ -7422,10 +7678,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   没有标注时 key 缺失 ⇒ 不给记录带这个键（记录形状与旧的一字不差）。
         const failureReviewReason = failureReviewReasons.get(event.task.id) ?? null;
         failureReviewReasons.delete(event.task.id);
+        // 交付事实（@since task_1797854573942_16）：换乘一次，取走即删（不留残留）。
+        const failedDeliveryFacts = failedDeliveryStates.get(event.task.id) ?? null;
+        failedDeliveryStates.delete(event.task.id);
         persist(taskEventToRecord(event.task));
         settle({
           ...taskEventToRecord(event.task),
           ...(failureReviewReason ? { failureReviewReason } : {}),
+          ...(failedDeliveryFacts ? { failedDelivery: failedDeliveryFacts } : {}),
         }, 'task_failed');
         return;
       }

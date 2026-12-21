@@ -1,0 +1,66 @@
+[
+  {
+    "mode": "bare",
+    "node": "v23.11.1",
+    "vmRssKb": 49692,
+    "rssKb": 49692,
+    "pssKb": 10453,
+    "rssAnonKb": 7168,
+    "rssFileKb": 42524,
+    "memoryUsage": {
+      "rss": 50364416,
+      "heapTotal": 6811648,
+      "heapUsed": 3843960,
+      "external": 1515955,
+      "arrayBuffers": 10475
+    }
+  },
+  {
+    "mode": "express",
+    "node": "v23.11.1",
+    "vmRssKb": 69364,
+    "rssKb": 69364,
+    "pssKb": 22075,
+    "rssAnonKb": 17680,
+    "rssFileKb": 51684,
+    "memoryUsage": {
+      "rss": 70303744,
+      "heapTotal": 17297408,
+      "heapUsed": 7802408,
+      "external": 1914585,
+      "arrayBuffers": 18635
+    }
+  },
+  {
+    "mode": "sqljs",
+    "node": "v23.11.1",
+    "vmRssKb": 54724,
+    "rssKb": 54724,
+    "pssKb": 13260,
+    "rssAnonKb": 9752,
+    "rssFileKb": 44972,
+    "memoryUsage": {
+      "rss": 55410688,
+      "heapTotal": 7335936,
+      "heapUsed": 4410616,
+      "external": 23720160,
+      "arrayBuffers": 11503
+    }
+  },
+  {
+    "mode": "express-sqljs",
+    "node": "v23.11.1",
+    "vmRssKb": 72536,
+    "rssKb": 72536,
+    "pssKb": 23812,
+    "rssAnonKb": 19504,
+    "rssFileKb": 53032,
+    "memoryUsage": {
+      "rss": 73596928,
+      "heapTotal": 18083840,
+      "heapUsed": 8204448,
+      "external": 24070187,
+      "arrayBuffers": 19663
+    }
+  }
+]

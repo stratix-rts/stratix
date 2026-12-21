@@ -1,0 +1,13 @@
+# 生产模式进程清单实证（dsh 通道 PID namespace 内全量 /proc 枚举）
+# 时刻: 2026-12-21T15:12:36.922Z  模式: prod-cli  note: 采样点 3 时点快照
+# namespace 内全部进程（pid ppid comm cmdline）：
+1	0	bwrap	bwrap --unshare-pid --unshare-uts --unshare-ipc --ro-bind / / --bind /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797865388930_53/worktree /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797865388930_53/worktr
+2	1	kimi-code	kimi-code
+2665	2	MainThread	node scripts/perf/perf-baseline.mjs --mode prod-cli --samples 4 --interval 5 --gw-port 17624 --cdp-port 19222 --out reports/design/memory-profile/v8-flags-48
+2694	2665	MainThread	/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797865388930_53/worktree/bin/stratix.js start
+2701	2694	MainThread	/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797865388930_53/worktree/dist/stratix-gateway/index.js
+# ---- 测量进程树（root 归属）----
+[tree:worker-cli] 2694	2665	MainThread	/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797865388930_53/worktree/bin/stratix.js start
+[tree:worker-cli] 2701	2694	MainThread	/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797865388930_53/worktree/dist/stratix-gateway/index.js
+# ---- 断言 ----
+ASSERT PASS：生产模式测量树内无 vite / tsx / nodemon 常驻进程

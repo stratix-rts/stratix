@@ -141,6 +141,59 @@ class DispatchTest(unittest.TestCase):
         self.assertNotIn("characterId", args)
         self.assertNotIn("worktreePath", args)
 
+    def test_assign_extra_rw_paths_repeatable_in_order(self):
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1"})
+
+        code, _, _ = self.run_main([
+            "assign", "--instance", "wsp_1", "--character", "character_kimi",
+            "--prompt-file", self.prompt_file(),
+            "--allowed-path", "src/app", "--verification-command", "npm test",
+            "--extra-rw-path", "/home/user/Work/stratix-world",
+            "--extra-rw-path", "/home/user/Work/lpc-assets",
+        ], server)
+
+        self.assertEqual(code, 0)
+        _, args = server.calls[1]
+        # 按序进 workspace.extra_rw_paths（append 顺序即 argv 顺序）；同单未给
+        # --branch / --no-retain ⇒ 那两个键照旧不出现，workspace 只有 base_ref 与新键。
+        self.assertEqual(args["workspace"], {
+            "base_ref": "origin/master",
+            "extra_rw_paths": [
+                "/home/user/Work/stratix-world",
+                "/home/user/Work/lpc-assets",
+            ],
+        })
+
+    def test_assign_without_extra_rw_path_omits_request_key(self):
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1"})
+
+        code, _, _ = self.run_main([
+            "assign", "--instance", "wsp_1", "--character", "character_kimi",
+            "--prompt-file", self.prompt_file(),
+            "--allowed-path", "src/app", "--verification-command", "npm test",
+        ], server)
+
+        self.assertEqual(code, 0)
+        _, args = server.calls[1]
+        # 不传 ⇒ 请求体不出现 extra_rw_paths 键（workspace 内外都不出现 —— 零回归）。
+        self.assertNotIn("extra_rw_paths", args["workspace"])
+        self.assertNotIn("extra_rw_paths", args)
+
+    def test_extra_rw_path_is_assign_only(self):
+        server = self.server(["stratix_driver_status"])
+
+        with self.assertRaises(SystemExit) as caught:
+            self.run_main(["status", "--extra-rw-path", "/home/user/Work/stratix-world"],
+                          server)
+
+        # ap.error 的退出码是 2，且发生在 discover 之前（零副作用，不触网）。
+        self.assertEqual(caught.exception.code, 2)
+        self.assertEqual(server.calls, [])
+
     def test_claim_failure_stops_before_assign(self):
         server = self.server()
         server.respond("stratix_driver_claim", structured={

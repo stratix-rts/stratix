@@ -24,5 +24,7 @@ export type {
   PullCandidateContext,
   PullCandidateExcluded,
   PullCandidateExclusion,
+  // 钉死独立回执通道（@since task_1797867063521_64 引擎侧产出；m127 接线到认领失败面）
+  PullCandidateUnitsPinnedExcluded,
   PullCandidateSelection,
 } from '@stratix/task-engine';

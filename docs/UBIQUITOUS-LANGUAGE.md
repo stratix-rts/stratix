@@ -111,8 +111,11 @@ src/stratix-gateway/service/mission-report.ts:482（completed ⇒ settleMission�
 **合同一致性预检** — 派单入口的一道闸：验收命令里 jest（含 `npx jest`）的**位置参数** = 被验证命令显式引用的仓内路径；引用路径必须落在**写范围**（allowedPaths）之内（路径段前缀包含或精确相等），越界即零副作用拒派（不建单、不建工作区、不占角色、不起 CLI）。`allowContractMismatch`（脚本旗标 `--allow-contract-mismatch`）是它的**逃生门**：显式 true 只豁免本预检，放行必须留痕（审计台账 + 回执 `contract_mismatch_exemption` 键），**不豁免 G2**。
 出处：src/stratix-gateway/mcp/tools/contract-consistency.ts:239；src/stratix-gateway/mcp/tools/task.ts:1518；scripts/stratix-dispatch.py:1764；docs/MISSION-GOVERNANCE.md:262。
 
-**墙钟超时（wall_clock_timeout）** — 任务级失败码：**合同墙钟预算用完**（合同到期时进程还活着，driver 到点终止）。runtime 文案「墙钟超时，已终止进程（合同 timeout-ms=…，实际存活 …ms）」被任务结算面剥头接任务级前缀「墙钟超时：」，`taskFailureCode` 据前缀判本码；且进运营死因名单（任务自动降级/复轨的第四档死因）。与「CLI 上游调用超时」是两回事：预算用完 ≠ 上游不干活。失败码词表（`TaskTransportErrorCode` 8 码）**零改动**——本码只活在任务结算面，不进 transport 词表。
-出处：packages/task-engine/src/result.ts:229、packages/task-engine/src/result.ts:291；packages/task-engine/src/mission-deferral.ts:71；src/app/services/task-service.ts:8799-8806；src/app/__tests__/task-failure-three-state.test.ts:1。
+**墙钟超时（wall_clock_timeout）** — 任务级失败码：**合同墙钟预算用完**（合同到期时进程还活着，driver 到点终止）。runtime 文案「墙钟超时，已终止进程（合同 timeout-ms=…，实际存活 …ms）」被任务结算面剥头接任务级前缀「墙钟超时：」，`taskFailureCode` 据前缀判本码；且进运营死因名单（该名单的第 4 个成员：车道拉起失败 / 输出预算耗尽 / 墙钟截断之后；第 5 个成员是**上游限流 `rate_limited`**）。与「CLI 上游调用超时」是两回事：预算用完 ≠ 上游不干活。失败码词表（`TaskTransportErrorCode` 8 码）**零改动**——本码只活在任务结算面，不进 transport 词表。
+出处：packages/task-engine/src/result.ts:229、packages/task-engine/src/result.ts:291；packages/task-engine/src/mission-deferral.ts:96（运营死因名单**单一出处**）；src/app/services/task-service.ts:8799-8806；src/app/__tests__/task-failure-three-state.test.ts:1。
+
+**上游限流（rate_limited）** — 任务级失败码：**上游模型端限流 / 配额耗尽**（HTTP 429；计划级配额耗尽时上游带厂商尾码 2056「已达到 Token Plan 用量上限」）。任务失败输出首句「CLI 触发上游限流：」⇒ `taskFailureCode` 据前缀判本码；**归因在「上游容量」，不在「这单做砸了」** ⇒ 进**运营死因名单第四类** ⇒ 角色任务 failed 时**编组相位回 `pending` 可再次重派**（不连坐 `cancelled`；**不自动换车道**，改派决策留父会话）。失败码词表（`TaskTransportErrorCode` 8 码）**零改动**——本码活在 transport 词表与任务结算面两处既有位置。
+出处：packages/task-engine/src/result.ts:294、packages/task-engine/src/task-failure-text.ts:65；src/app/services/cli-transport/rate-limit-breaker.ts:55；packages/task-engine/src/mission-deferral.ts:96（**名单单一出处**，@since task_1797882798390_22）；src/core/mission/failed-delivery-disposition.ts:156（src 侧别名）、:366；docs/MISSION-GOVERNANCE.md:679。
 
 **CLI 上游调用超时（call_timeout · marker-field）** — CLI 进程的**上游调用**超时（上游模型不吐 token / 看门狗到点），上游自报形态如「调用超时:120000ms 无输出」。落点仍是 transport 词表的既有成员 `timeout`（legacy 语义收窄为专指这类上游超时），**不改码、不扩词表**；用事件上的结构化标记 `callTimeout: 'call_timeout'`（可选字段，marker 先例 = `adapterCapability`）区分于 driver 墙钟超时。marker-field 而非扩词表的取舍：transport 词表被 chat-service ERROR_LABELS（穷举 Record）与 task-engine 镜像词表（钉死断言）跨层消费，扩成员会编译期传导进改动面之外（R1 教训）。
 出处：src/app/services/cli-transport/transport.ts:288、src/app/services/cli-transport/transport.ts:483；src/app/services/cli-transport/adapters/dsh.ts:320、src/app/services/cli-transport/adapters/dsh.ts:373；src/app/__tests__/task-failure-three-state.test.ts:1。
@@ -127,6 +130,9 @@ src/stratix-gateway/service/mission-report.ts:482（completed ⇒ settleMission�
 **收尾快照（WIP 快照）** — 任务终态时在托管目录自动执行的 WIP commit 及其证据（`commit.txt` / `workspace.diff` / `session.log`）；只发生在托管目录，主检出不执行 `git add/commit`。
 出处：docs/TASK-WORKSPACE-LIFECYCLE.md:21、docs/TASK-WORKSPACE-LIFECYCLE.md:22。
 
+**附加可写仓** — 任务合同里点名的、**任务工作区之外**的那些仓（world 仓 / LPC 素材仓）；沙箱给它们各开一个**可写**洞（bwrap `--bind`），worker 在里面 `git switch -c` / `git commit` 写 `.git/refs` 才不撞只读根。派单入参 `workspace.extra_rw_paths`（广播拼写 `extraRwPaths`）⇒ 落进任务合同 `TaskWorkspaceSpec.extraRwPaths` ⇒ 经 `executionOptionsFor` 进 `SpawnOptions.extraWritableDirs` ⇒ 进沙箱可写清单。口径：缺省**不物化**（不带 ⇒ 沙箱清单逐字不变）；路径必须绝对路径、禁 `..` 段、禁 `.git` 段、禁 `/`、禁落在 `/proc`·`/dev` 之下（非法 ⇒ 派单面零副作用拒收）。它只扩**可写面**，不改写范围审计（G2 仍只判任务工作区内的越界）。
+出处：packages/task-engine/src/types.ts（`TaskWorkspaceSpec.extraRwPaths`）；src/stratix-gateway/mcp/tools/task.ts（`readExtraRwPaths`）；src/app/services/cli-transport/sandbox-whitelist.ts（`checkExtraWritablePath` / `buildSandboxWhitelist`）；src/app/services/task-service.ts（`executionOptionsFor`）；docs/SAC-SANDBOX.md §2.1。
+
 **血统（delivery lineage）** — 一份已完成交付是否已并回基线的判定：`git merge-base --is-ancestor <head> <base>`，head/base 取每条交付**自己的**结果信封 `workspace`（不拿 origin/master 一刀切）；三态 merged / unmerged / unknown，判不了不猜。
 出处：docs/UNMERGED-DELIVERY.md:1、docs/UNMERGED-DELIVERY.md:3、docs/UNMERGED-DELIVERY.md:13-19；src/app/services/task-service.ts:2705（`createGitDeliveryLineageProbe`）。
 
@@ -135,6 +141,15 @@ src/stratix-gateway/service/mission-report.ts:482（completed ⇒ settleMission�
 
 **写面** — 改状态的入口：HudCommand 写命令或 core manager 窄口端口；「读口不依赖 worktree 存在」「写面一次原子落库」是两条常引用的纪律。
 出处：docs/UNMERGED-DELIVERY.md:43（读面拼装）、docs/MCP-SPEC.md:3489（写面窄口）、docs/MCP-SPEC.md:3616。
+
+**交付状态（failed 交付的交付状态维）** — 一次失败**留下了什么**：三态 `formed`（快照已成形：工作区分支长出过提交，`head ≠ base`）/ `none`（零交付：`head == base`）/ `unknown`（判不了：提交指称不可用）。它是编组相位判据的第二维（第一维 = 失败分类码）：零交付 ⇒ 编组回 `pending` 可重派（不连坐 `cancelled`）；快照已成形 ⇒ 编组落 `awaiting_review` 待父会话裁决。
+出处：src/core/mission/failed-delivery-disposition.ts:41（类型）、src/core/mission/failed-delivery-disposition.ts:67（`failedDeliveryState`）、src/core/mission/failed-delivery-disposition.ts:142（`failedDeliveryVerdict`）、src/core/mission/failed-delivery-disposition.ts:233（`missionDispositionForFailedTask`）；docs/MISSION-GOVERNANCE.md「failed 交付的编组相位判据（交付状态维度）」小节。
+
+**原生并回（failed 交付）** — 把一次**失败**留下的交付快照并回基线的产品动作：`stratix_delivery_merge` 带 `merge_failed=true` ⇒ 产品自己 `git merge --no-ff` 并记台账（回执 `source=failed_merged`），取代「父会话手工合并 + `rescue=true` 补台账」两步绕路。资格门三道：快照成形 / 门禁证据**不是红的**（g2 或 postMortem 段存在且 status ≠ passed ⇒ 拒；没有门禁段 ⇒ 放行，由父会话这次显式调用裁决）/ 失败码不是门禁红。
+出处：src/stratix-gateway/mcp/tools/orchestration.ts:447（`judgeFailedGateEvidence`）、src/stratix-gateway/mcp/tools/orchestration.ts:758（通道分支）；docs/MCP-SPEC.md §2.64。
+
+**报告落盘纪律（边跑边写）** — 派单面与 worker 面的写作纪律：**报告在门禁通过后、快照前落盘（边跑边写）** —— 门禁一过就写第一版报告、提交前把报告落盘、全程边跑边写，不要攒到最后一次写。why：真机 m35 门禁全绿后死在「写交付报告」步，快照已成形但报告还没落盘。
+出处：docs/MCP-SPEC.md §2.2（派单面）、docs/MISSION-GOVERNANCE.md「报告落盘口径（边跑边写）」小节。
 
 ---
 
@@ -308,10 +323,56 @@ src/hud/panels/swimlane.ts:53（`SWIMLANE_REWORK_EVENT`）。
 
 ---
 
-## 9. 变更
+## 9. 测试判据域（负载伪红定性）
+
+> 本节词条来自 2026-12-21 三例同族负载伪红治理（task_1797854254594_12 · mission_1797853634206_10）。
+> 判据正文见 [MISSION-GOVERNANCE.md § 负载伪红定性判据（隔离复跑 ×2）](MISSION-GOVERNANCE.md) —— 那是**权威出处**。
+
+**负载伪红** — 红由**并发进程对共享可变路径的改写**或**机器负载挤压固定时间预算**引起，与被测代码语义无关；
+只有「隔离复跑 ×2 全绿」+「共享可变路径未被改写」+「红的是用例断言而非套件级错误」三条硬条件全中才允许这么判。
+出处：docs/MISSION-GOVERNANCE.md:1087、docs/MISSION-GOVERNANCE.md:1101。
+
+**隔离复跑** — 把目标套件从「全量并发 + 同检出其它进程」里摘出来，在**独立 worktree**、**无并发改写**的条件下
+重跑 ≥2 轮（每轮 = 各套件单跑 + 合跑，jest 并发 ≤2）；可执行口径 = `node scripts/isolate-replay-check.mjs --rounds 2`。
+出处：docs/MISSION-GOVERNANCE.md:1109；scripts/lib/isolation-replay-plan.ts:20。
+
+**真红** — 隔离复跑里同样红 ⇒ 被测代码/断言的回归，按常规回归处理；不得拿「隔离复跑绿过」当免责。
+出处：docs/MISSION-GOVERNANCE.md:1088、docs/MISSION-GOVERNANCE.md:1125。
+
+**判不了** — 第三态：环境不齐（夹具缺失、检出不可写、共享路径仍被改写）或红的是**套件级错误**
+⇒ **既不判伪红也不判真红**，先补环境再复跑，不许当作「绿」放过（与 §2 血统「判不了」同一纪律：判不了也要留痕）。
+出处：docs/MISSION-GOVERNANCE.md:1089、docs/MISSION-GOVERNANCE.md:1125。
+
+**共享可变路径** — 「会被同检出内其它进程改写」的路径族（构建产物 / dev 回退物化副本）；
+复跑期间被改写 ⇒ 那轮结果**判不了**。本仓清单 = `packages/task-engine/dist`、`src/hud`、`src/world`、`src/electron`。
+出处：scripts/lib/isolation-replay-plan.ts:37。
+
+**负载退让** — 让被测路径**按负载伸缩**而不是按固定墙钟：等待预算 = 基准 × 负载系数（封顶 3 倍）；
+只放宽等待、**不放宽断言**（等不到照样判红）。
+出处：src/app/__tests__/helpers/load-budget.ts:73（resolveLoadBudget）；
+src/app/__tests__/battlefield-play-layer.e2e.test.ts:49（e2e 等待基准 20s）；
+src/app/__tests__/task-engine-source-resolution.test.ts:64（指纹套件等落定基准 60s）。
+
+**夹具加固** — 改**夹具/等待口径**让套件在并发载荷下仍稳定（等「落定」而不是读中间态、预算随负载伸缩），
+**不许**用 skip / 放宽断言 / 删断言来换绿（机器判据：契约测试扫 `.skip` / `.only` / `.todo`）。
+出处：src/app/__tests__/load-false-red-isolation-protocol.test.ts:41（skip/only/todo 判据）。
+
+## 10. Worker 内存调度域
+
+**Worker 内存预算** — 调度泵为本机全部 worker 进程树保留的内存上限；与既有池费用预算独立，在签唤醒票前生效，不改任务相位。出处：docs/design/worker-memory-budget-scheduling.md:14-18、docs/design/worker-memory-budget-scheduling.md:20-34。
+
+**内存档** — 按机器有效余量与滞后计数裁决的 `ample` / `constrained` / `paused` 三档；收紧或暂停只延后新唤醒，余量恢复后继续排队匹配。出处：docs/design/worker-memory-budget-scheduling.md:17、docs/design/worker-memory-budget-scheduling.md:118-124。
+
+**空闲收割** — 对无在办工作、无有效认领租约、无未消费唤醒票、无未结算工具调用的常驻 worker 进程树做有审计的受控退出；不是任务取消，活跃任务中止仍走既有受控停止与留证链。出处：docs/design/worker-memory-budget-scheduling.md:150-162。
+
+## 11. 变更
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| v1.10 | 2026-12-22 | 运营死因名单**单一出处**（task_1797882798390_22）：第四类 `rate_limited` 收编进**包内**名单（`packages/task-engine/src/mission-deferral.ts` 的 `OPERATIONAL_FAILURE_CODES`，五个成员）⇒ 包内 `missionDeferralDecision` 原生认第四类；src 侧 `OPERATIONAL_FAILURE_CODES_EXTENDED` 降级为**别名**（同一对象），消费面 import 面与留痕文案逐字不变 |
+| v1.9 | 2026-12-21 | 运营死因第四类（task_1797879747092_6）：补 **上游限流（rate_limited）** 词条（§3）—— 进运营死因名单，编组相位回 `pending` 可重派，不连坐 `cancelled` |
+| v1.8 | 2026-12-21 | Worker 内存调度域（task_1797865388930_53）：补 **Worker 内存预算** / **内存档** / **空闲收割** 三个设计词条（§10） |
+| v1.7 | 2026-12-21 | 测试判据域（task_1797854254594_12）：补 **负载伪红** / **隔离复跑** / **真红** / **判不了** / **共享可变路径** / **负载退让** / **夹具加固** 七个词条（§9） |
 | v1.6 | 2026-12-21 | 失败语义三态细分（task_1797796927240_3）：补 **墙钟超时（wall_clock_timeout）** / **CLI 上游调用超时（call_timeout · marker-field）** 两个词条（§3）；三态 = 墙钟超时 / CLI 上游调用超时 / 配额限流（rate_limited 口径不动） |
 | v1.5 | 2026-12-20 | 一句话建队（M2 · task_1797772802273_4 · R5 片一）：补 **建队工具面** / **缺省三件套** / **队形模板** 三个词条（§7b） |
 | v1.4 | 2026-12-17 | 一句话建队（M2 · mission_1797440650507_23）：补意图匹配器 / 团队预览 / 编排者 / 工人 / 复核者 / 确认建队六个词条（§7b） |

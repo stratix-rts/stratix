@@ -404,6 +404,16 @@ write_scope_violation）—— 允许写入 ≠ 允许交付；这与 §逃生�
 - **复核的墙钟与首跑同量级**（每条命令同一份 timeout；首跑红时同环境复跑一次）——
   门禁红且集成分支领先基点时，本单交付要多花一遍门禁的墙钟。
 
+**快照基点链上溯**（task_1797871583165_73 · t22/t62 两连实证）：登记基点是快照/WIP 提交
+（不在集成分支祖先链上）时，方向一「共同祖先是登记基点的后代」永不成立 ⇒ 一律落保守
+方向二 ⇒ 快照续跑单合法并 master 后，merge 带入的集成分支历史增量被误判
+`write_scope_violation`。现按登记基点的第一父链上溯，取它与集成分支头的最近公共提交为
+**锚点**（快照链的 master 侧父），方向一闸放宽为「共同祖先是锚点的后代」——快照基点 +
+合法并 master 的形态审计只判 worker 自身文件（merge 增量不进 violations，走
+`baselineDrift` 留痕）。无公共祖先 / 锚点解析不到 / 锚点后混入他人提交的形态维持保守闸
+不动（判不了 ≠ 判没了）；判据落点 `detectSnapshotBaselineDrift`
+（`src/app/services/task-delivery-node.ts`），审计 `baselineDrift.anchorCommit` 留痕。
+
 ## MULTI-INSTANCE-DRIVING（多副本统一调度面）
 
 > 本节管的是「**一个驾驶面同时看多本项目副本**」这件事：怎么看（聚合视图）、
@@ -527,8 +537,9 @@ write_scope_violation）—— 允许写入 ≠ 允许交付；这与 §逃生�
 `reassign` 处置 —— 失败分类码等于 `IDLE_TIMEOUT_FAILURE_CODE`（`idle_timeout`，常量落
 mission-machine.ts；result.ts 是禁改区，前缀判据仍只有 result.ts 一份）⇒ `reassign`。
 崩溃改判优先级不变（`idle_timeout` 不在崩溃类枚举里，两者天然互斥）；`hold` 名单、
-`abort` 词表、null/未知码判据**逐字不变** —— 内容类失败码（timeout / rate_limited /
-其余词表）的中止语义零变更。
+`abort` 词表、null/未知码判据**逐字不变** —— 内容类失败码（timeout / 其余词表）的中止语义零变更。
+> ⚠️ 后续修订（task_1797879747092_6）：`rate_limited` 已从「内容类」清单里移出 ——
+> 它是**第四类运营死因**（上游限流）⇒ 归 `pending` 可重派，不连坐 `cancelled`（见「运营死因改道」小节）。
 
 **机内动作**：`settle-channel-reassign`（mission-machine.ts 的 `MissionAction` 新成员）——
 running / awaiting_review → awaiting_review，`automaticReassignCount` +1；达上限那拍
@@ -584,7 +595,7 @@ app 侧 `task-service.ts` / 组合根 `main-entry.ts`）都调它，没有第二
 （`src/core/mission/lineage.ts` 的 `BLOCKING_CHECKPOINT_RULES`）照样认它、照样挡自动关单。
 
 **不动的口径**：`spawn_failed` **不进** `CLI_CRASH_FAILURE_CODES`（CLI 没起来 ⇒ 无进程可崩 ⇒
-无验尸现场；崩溃改判**禁碰**它）；内容类失败码（`rate_limited` / `verification_failed` /
+无验尸现场；崩溃改判**禁碰**它）；内容类失败码（`verification_failed` /
 `write_scope_violation` / `nonzero_exit` / `cli_error` …）的 `abort` 连坐语义**逐字不变**；
 `idle_timeout` 仍走 `reassign`（通道病自动改道）。探针侧（`src/app/services/cli-transport/**`）不在本单。
 
@@ -592,9 +603,9 @@ app 侧 `task-service.ts` / 组合根 `main-entry.ts`）都调它，没有第二
 > 墙钟截断归**运营死因**（见下面「运营死因改道」小节）。`spawn_failed` 本身也进了运营死因名单
 > （车道拉起失败），但**留原相位**这条口径不变 —— 改道与否还要看同编组下有没有别的在办挂载任务。
 
-## 运营死因改道（车道拉起失败 / 输出预算耗尽 / 墙钟截断 → 回 pending 可重派，mission_1797729295653_32）
+## 运营死因改道（车道拉起失败 / 输出预算耗尽 / 墙钟截断 / **上游限流** → 回 pending 可重派，mission_1797729295653_32 · 第四类 task_1797879747092_6 · 名单单一出处 task_1797882798390_22）
 
-**问题**：三起真机事故里，编组任务被**连坐**烧成 `cancelled` 墓碑 —— 而死因全在**环境 / 预算 / 时序**，
+**问题**：真机事故里，编组任务被**连坐**烧成 `cancelled` 墓碑 —— 而死因全在**环境 / 预算 / 时序 / 上游容量**，
 不在「这单做砸了」：
 
 | 分类码 | 归因 | 真机实证 |
@@ -602,10 +613,27 @@ app 侧 `task-service.ts` / 组合根 `main-entry.ts`）都调它，没有第二
 | `spawn_failed` | 车道拉起失败（minimax ABI 未解禁，`native-preflight` 在**拉起前**拦下，worker 一步没跑） | `mission_1797729184028_24` |
 | `output_budget_exceeded` | 输出预算耗尽（误配预算 60） | `mission_1797679097860_13` |
 | `timeout` | 墙钟截断（3600s 到点） | `mission_1797712759344_10` |
+| `wall_clock_timeout` | 合同墙钟到点（合同 timeout-ms 用尽；`timeout` 的细分） | `task_1797854573942_16` |
+| **`rate_limited`（第四类）** | **上游限流**（CC / openclaw 上游 429；计划级配额耗尽尾码 2056） | `task_1797858479300_30` / `task_1797691693486_44`（t44） |
 
-**口径（判据只有一份）**：失败分类码 ∈ **运营死因名单**（`OPERATIONAL_FAILURE_CODES`，
-`packages/task-engine/src/mission-deferral.ts`）⇒ 这条失败**不连坐**编组任务。
-名单三个成员：`spawn_failed` / `timeout` / `output_budget_exceeded`。
+**口径（判据只有一份）**：失败分类码 ∈ **运营死因名单** ⇒ 这条失败**不连坐**编组任务。
+名单**只有一份**，在包内（`@stratix/task-engine`）：
+
+| 名单 | 成员 | 出处（file:line 为准） |
+|---|---|---|
+| **包内名单（单一出处）** | `spawn_failed` / `timeout` / `output_budget_exceeded` / `wall_clock_timeout` / **`rate_limited`（第四类）** | `OPERATIONAL_FAILURE_CODES`（`packages/task-engine/src/mission-deferral.ts:96`） |
+| src 侧那份（**别名**，不是第二份名单） | 与包内**同一个对象**（导出名保留 ⇒ 消费面 import 面不改） | `OPERATIONAL_FAILURE_CODES_EXTENDED`（`src/core/mission/failed-delivery-disposition.ts:156`） |
+
+**why 名单回到包内（@since task_1797882798390_22）**：第四类原先只落在 src 侧扩展名单
+（包内名单 + `rate_limited`）—— 当时 `packages/task-engine/**` 是 m62 的**红线**（禁改），
+于是「什么算运营死因」出现**两个出处**：包内 `missionDeferralDecision` 认不了第四类，
+src 侧先请包内判、`not-operational` 时再补判（能跑，但两处各写一份必然漂）。
+本单撤掉那条红线 ⇒ 第四类收编进**包内**名单 ⇒ **包内判据即完整判据**
+（`missionDeferralDecision` 原生认第四类），src 侧那份**降级为别名**
+（同一个 `Set` 对象 ⇒ 结构上不可能再漂；消费面 import 面一个字不改）。
+「两份名单逐项相等」由 `src/core/mission/__tests__/operational-failure-codes-contract.test.ts` 钉。
+消费面与写面读的都是这一份：`src/app/services/task-service.ts:7387`、
+`src/stratix-gateway/service/mission-report.ts:425`、`src/core/mission/manager.ts:1635`。
 
 **改道条件**：失败分类码 ∈ 名单 **且** 该编组下**无其他在办挂载任务**
 （在办 = `running` / `awaiting_approval`，见 `DEFERRAL_BLOCKING_TASK_STATUSES`）⇒
@@ -626,7 +654,8 @@ app 侧 `task-service.ts` / 组合根 `main-entry.ts`）都调它，没有第二
 拿新语义盖掉旧治理，比少一条白名单成员更糟。
 
 **不动的口径（一字不改）**：
-- 其余 failed（交付验收失败 / 越界 / 零改动 / 限流 …）⇒ **仍走既有连坐 `cancelled` 语义**；
+- 其余 failed（交付验收失败 / 越界 / 零改动 …）⇒ **仍走既有连坐 `cancelled` 语义**；
+  （⚠️ `限流` 已于 task_1797879747092_6 移出本行列 —— 它是**第四类运营死因**，见下面「第四类」小节）；
 - `missionDispositionForTaskFailure` 的**处置词表四值不变**（`abort` / `hold` / `awaiting_review` /
   `reassign`）—— 运营死因由**上层的改道判据先拦**（`isOperationalFailureCode`），
   不靠改处置词表 ⇒ 别的域（gateway 编组回报面）行为逐字不变；
@@ -642,6 +671,69 @@ app 侧 `task-service.ts` / 组合根 `main-entry.ts`）都调它，没有第二
 编排点在 `src/app/services/task-service.ts`（**不走** `onMissionSettled` —— 那一路会把编组打成 cancelled）。
 真实宿主（desktop / gateway）都把整个 core mission manager 当窄口传进 `missionReassign` 端口
 （`main-entry.ts` / `stratix-service.ts`）⇒ 新方法**自动接线**，组合根零改动。
+
+> ⚠️ 后续修订（task_1797854573942_16）：**运营死因改道的前提是「这次失败没留下可复核的东西」** ——
+> 零交付的运营死因回 `pending` 既有口径**逐字不变**（m5-R1：墙钟判死、零交付 ⇒ 回 `pending` 可重派）；
+> 但**交付快照已成形**时重派就是重复劳动（活儿已经干出成果了）⇒ 落 `awaiting_review` 待父会话裁决
+> （并回 / 废弃 / 复核），而不是把成果扔掉重跑（m35：门禁全绿后死在「写交付报告」步、快照 `d3d0f3a9` 在册）。
+> 判据与次序见下面「failed 交付的编组相位判据（交付状态维度）」小节
+> （`src/core/mission/failed-delivery-disposition.ts:316`）。**分类码维的名单一个字没动**，
+> 动的只是**次序**：交付状态维先于运营死因。
+
+### 第四类：上游限流（`rate_limited` · task_1797879747092_6）
+
+**问题**：2026-12-21 夜 CC 计划级 429 ⇒ 角色任务 failed（`failureCode=rate_limited`）⇒
+编组任务被**连坐**烧成 `cancelled` 墓碑 —— 而死因在**上游容量**（额度用尽），
+不在「这单做砸了」⇒ 夜间不可恢复、交付悬空，父会话只能手工 `mission_cancel` 释放名额再重建。
+
+**failureCode 尾码识别证据（判据链，逐条 file:line）**：
+1. **前缀 ⇒ 码**：`packages/task-engine/src/result.ts:294` 的前缀表 `['CLI 触发上游限流', 'rate_limited']`；
+   `taskFailureCode` 以 `output.startsWith(`${label}：`)` 匹配（`result.ts:302-303`，锚定串首）
+   ⇒ 任务失败输出首句是「CLI 触发上游限流：」时落 `rate_limited`；
+2. **上游尾码 2056**：`src/app/services/cli-transport/rate-limit-breaker.ts:55`
+   `QUOTA_EXHAUSTED_ERROR_CODE = 2056`（MiniMax Token Plan 用量上限）；文本判据
+   （`rate-limit-breaker.ts:85-95`）只认「配额 / 用量 / 额度语义 + 耗尽 / 超限语义」的**组合**
+   ⇒ **裸 429 只算 transient**，而「已达到 Token Plan 用量上限 (2056)」命中**配额耗尽**；
+3. **证据有界**：`src/app/services/cli-transport/transport.ts:59` `RATE_LIMIT_EVIDENCE_MAX_CHARS = 500`
+   （上游原文摘录封顶，凭据抹除）；真机原文断言见
+   `src/app/__tests__/cli-transport-adapters.test.ts:400-411`（2056 ⇒ `rate_limited` + `quota_exhausted`）。
+
+**归路（与既有三类同路复用，不另起炉灶）**：`rate_limited` 进 **⑥ 运营死因档**
+（`src/core/mission/failed-delivery-disposition.ts:320` 的 `missionDispositionForFailedTask`）
+⇒ **回 `pending`（可再次 `stratix_mission_confirm` 重派），不再连坐 `cancelled`**；
+**不自动换车道** —— 归 pending 后的改派决策留父会话。
+交付状态维的次序照样在前面（`task_1797854573942_16` 的口径逐字不变）：
+**零交付 / 事实拿不到** ⇒ `pending`；**交付快照已成形** ⇒ 落 `awaiting_review` 待父会话裁决
+（与既有三类同一把尺 —— 有交付物时重派是重复劳动）。
+留痕文案指名死因（「死因=rate_limited（运营死因：上游限流）」，
+`src/core/mission/failed-delivery-disposition.ts:433`）—— 文案与死因必须对上。
+
+**真机实证**：
+- **连坐面**：全量统计（`character_tasks` 表）**74 条** `rate_limited` 失败任务（输出统一是
+  「CLI 触发上游限流：429 已达到 Token Plan 用量上限…(2056)」，`artifacts` 全空）涉 **50** 条编组；
+  world-snapshot 仍留存的 7 条涉限流编组**全部**是 `cancelled` 墓碑（连坐原因清一色
+  「挂载任务 … failed 连坐中止（…分类码=rate_limited…）」）：`mission_1797792137036_6` /
+  `mission_1797792312046_11` / `mission_1797793475539_21` / `mission_1797813004766_3` /
+  `mission_1797818111358_25` / `mission_1797854362789_18` / `mission_1797854548508_21`；
+- **同编组对照（决定性）**：`mission_1797854548508_21` 的两条检查点 ——
+  先一条 `wall_clock_timeout`（运营死因）⇒「延后（pending）：事件=mission_deferred；
+  死因=wall_clock_timeout（运营死因）；任务=task_1797854573942_16」—— **同一个编组上运营死因
+  已经能回 pending**；紧接着一条 `rate_limited`（`task_1797858479300_30`）⇒
+  「取消（cancelled）：来源=task-failed；原因=挂载任务 task_1797858479300_30 failed 连坐中止
+  （…分类码=rate_limited…）」—— **同一条编组上两类死因待遇相反，就是本单要治的口子**；
+- **t44**：`task_1797691693486_44`（`mission_1797679426625_21`）同形态（CC 计划级 429 尾码 2056）；
+- **m50（父会话的代价）**：`mission_1797860457732_50` 的检查点「取消（cancelled）：来源=mission-cancel；
+  原因=units 钉死 CC 车道，CC(new-api 计划级 429 2056)夜间无充值不可用；brief 已存档待 CC 恢复重建，
+  先释放 WIP 名额给可执行车道」⇒ 父会话只能手工 cancel 释放名额，再重建
+  `mission_1797877196002_136` —— 这正是「回 pending 可重派」要省掉的手工绕行。
+
+**契约测试（四类各自归路，逐类钉死）**：`src/core/mission/__tests__/failed-delivery-disposition.test.ts`
+的「运营死因四类归路契约」块（零交付 / 事实判不了 ⇒ `pending`；快照成形 ⇒ `awaiting_review`；
+既有三类逐字不变）；**名单单一出处**（src 侧 ≡ 包内，逐项相等 + 同一对象）由
+`src/core/mission/__tests__/operational-failure-codes-contract.test.ts` 钉
+（@since task_1797882798390_22）；app 侧生产路径 `src/app/__tests__/task-service-mission-deferral.test.ts`、
+gateway 侧 `src/stratix-gateway/service/__tests__/mission-report-delivery-failure.test.ts`。
+
 
 ## 取消审计链口径（task_1797480260230_14）
 
@@ -687,7 +779,12 @@ failed 连坐这条自动中止链打死，也会堵死放弃 / 叫停出口；�
 | `idle_timeout` | `reassign` | `settleMissionForChannelFailure`：awaiting_review 记一次自动改道；达上限（缺省 3）落 `manualReviewReason` 转人工 | 否（不可改道时回报 `rejected`，编组不动） |
 | `cancelled`（任务被人工撤） | — | 不触发连坐 | 否 |
 | null（无前缀可辨） | `abort` | cancelled 连坐 | **是**（审计链 `task-failed`） |
-| 其余词表（`timeout` / `rate_limited` / `nonzero_exit` / `cli_error` / …） | `abort` | cancelled 连坐 | **是**（审计链 `task-failed`） |
+| `rate_limited`（上游限流，**第四类运营死因**） | `abort`（分类码维的既有四值不变） | **改道回 `pending`**（可再次 confirm 重派）；零交付 / 事实判不了 ⇒ `pending`，快照成形 ⇒ `awaiting_review` | **否**（审计链 `mission_deferred`） |
+| 其余词表（`timeout` / `nonzero_exit` / `cli_error` / …） | `abort` | cancelled 连坐 | **是**（审计链 `task-failed`） |
+
+> ⚠️ 后续修订（task_1797879747092_6）：上表 `rate_limited` 一行**新增** —— 它是第四类运营死因
+> （上游限流），归 `pending` 可重派、不连坐 `cancelled`；分类码维的 `abort` 四值本身**一个字没动**
+> （运营死因由**上层的改道判据先拦**，见「运营死因改道」小节）。
 
 **守卫**：`packages/task-engine/tests/mission-cancel-audit.test.ts`（正文 builder）、
 `src/stratix-gateway/service/__tests__/mission-cancel-audit.test.ts`（连坐先检查点后 cancelled +
@@ -1108,3 +1205,204 @@ before/after 相位 —— 挂载驱动的拒绝与相位拒绝在回执文案�
 
 在跑 / 待批准 / 排队档、以及挂载没收尾的占用：建议**原样透传** core 投影，一个字不覆写
 （先逐条收挂载任务，再收编组 —— 该口径不变）。
+
+## failed 交付的编组相位判据（交付状态维度 · task_1797854573942_16 R2）
+
+> 场景：三起同族死亡 + 两套互相打架的判据。
+> - **m5-R1**（`task_1797822442958_5`）：墙钟判死（验证排程太贵）⇒ 运营死因 ⇒ 编组回 `pending`；
+> - **m35**（`task_1797849834803_21`）：门禁全绿后死在「写交付报告」步（38min 墙钟判死）——
+>   **交付快照已成形**（登记处 head 提交 `d3d0f3a9` 在册），父会话只能手工
+>   `git merge --no-ff` + `stratix_delivery_merge rescue=true` 梯二补台账绕行；
+> - **R1**（`task_1797853659237_7`）：dsh 车道凭据缺失 ⇒ CLI `nonzero_exit`、**零改动零快照** ——
+>   分类码既不在 hold 名单也不在运营死因名单 ⇒ 既有 `abort` 档 ⇒ 编组被连坐烧成 `cancelled`
+>   （真机证据 `mission-settlements.jsonl`：`{"missionId":"mission_1797853604548_2","phase":"cancelled"}`）。
+>
+> 这与 m33-R2 的既有结论「零改动 failed ⇒ 编组回 `pending` 可重派」**直接打架**：
+> R1 同样是零改动 failed，却走了连坐 `cancelled`。矛盾的根因不是 worker，是**判据缺了一维**。
+
+### 缺的那一维：交付状态（这次失败留下了什么）
+
+既有判据**只看失败分类码**（答「谁的责任」），看不见**交付状态**（答「留下了什么」）。
+两维合起来才是完整的相位判据：
+
+| 维度 | 问的问题 | 判据单源 | 档位 |
+|---|---|---|---|
+| 分类码维（既有，逐字不变） | 谁的责任？环境 / 门禁 / 人为否决 / 通道病 | `packages/task-engine/src/mission-machine.ts:396` 的 `missionDispositionForTaskFailure`；运营死因名单 `packages/task-engine/src/mission-deferral.ts:96` 的 `OPERATIONAL_FAILURE_CODES`（**单一出处**，含第四类 `rate_limited`；src 侧 `src/core/mission/failed-delivery-disposition.ts:156` 的 `OPERATIONAL_FAILURE_CODES_EXTENDED` 只是它的**别名**） | `abort` / `hold` / `awaiting_review` / `reassign`（既有四值不动） |
+| 交付状态维（本单新增） | 这次失败留下了什么？ | `src/core/mission/failed-delivery-disposition.ts:73` 的 `failedDeliveryState` | 追加两档：`defer_pending`（零交付）/ `awaiting_review`（快照成形） |
+
+### 交付状态三态（判据的形状，file:line 为准）
+
+`src/core/mission/failed-delivery-disposition.ts:73` ——
+提交指称可判定（`head`/`base` 非空白、非 null、非字面量 `"null"`）且 `head ≠ base`
+⇒ **快照已成形**（`formed`）；`head == base`（分叉点起没长过任何提交）⇒ **零交付**（`none`）；
+两者任一不可判定 ⇒ **判不了**（`unknown`，≠ 判没了）。
+
+判据落在 **head/base 提交指称**上，不看改动清单：失败任务的改动清单可能缺（现场已回收），
+而 head/base 是**登记处结算落点**（`task-workspaces/registry.json`）与信封 `workspace` 段里
+**终态也写**的事实。
+
+### 相位判据总表（形状 × 快照有无 ⇒ 编组相位）
+
+> 处置词表五值：`abort`（连坐 `cancelled`）/ `hold`（留原相位可重派）/
+> `defer_pending`（回 `pending`，可再次 confirm 重派）/ `awaiting_review`（落待复核等父会话裁决）/
+> `reassign`（通道病自动改道）。
+> 判定次序与逐条依据：`src/core/mission/failed-delivery-disposition.ts:320` 的
+> `missionDispositionForFailedTask`。
+
+| 失败形状 | 分类码 | 快照 | 编组相位 | 判据出处（file:line） |
+|---|---|---|---|---|
+| 墙钟截断（运营死因） | `timeout` / `wall_clock_timeout` / `output_budget_exceeded` | 零交付 | `pending`（可重派） | `packages/task-engine/src/mission-deferral.ts:96`（`OPERATIONAL_FAILURE_CODES`）+ `src/core/mission/failed-delivery-disposition.ts:366` |
+| 墙钟判死但落在交付报告步 | `wall_clock_timeout` / `timeout` | 成形 | `awaiting_review`（**不连坐**、不重派） | `src/core/mission/failed-delivery-disposition.ts:362` |
+| 车道拉起失败 | `spawn_failed` | 零交付 | `pending`（可重派） | `packages/task-engine/src/mission-deferral.ts:96` + `src/app/services/task-service.ts:7387` |
+| **上游限流（第四类运营死因）** | `rate_limited` | 零交付 / **判不了（事实拿不到）** | `pending`（可重派，**不连坐** `cancelled`；改派决策留父会话，不自动换车道） | `packages/task-engine/src/mission-deferral.ts:96`（`OPERATIONAL_FAILURE_CODES` —— **单一出处**）+ `src/core/mission/failed-delivery-disposition.ts:366`（⑥）/ `src/stratix-gateway/service/mission-report.ts:355`（回报面无交付事实时的补判） |
+| **上游限流（第四类）但交付已成形** | `rate_limited` | 成形 | `awaiting_review`（**不连坐**、不重派）—— 与既有三类同一把尺 | `src/core/mission/failed-delivery-disposition.ts:362` |
+| 通道病判死 | `idle_timeout` | 任意 | `reassign`（自动改道 / 落待复核） | `packages/task-engine/src/mission-machine.ts:410` |
+| CLI 崩溃 + 验尸绿（有改动） | `nonzero_exit` / `cli_error` | 成形 | `awaiting_review`（崩溃改判，既有） | `packages/task-engine/src/mission-machine.ts:396` |
+| CLI 崩溃（**无**验尸绿、无改动） | `nonzero_exit` / `cli_error` | 零交付 | `pending`（**R1 的定性**：判据新分支，不是 worker 的错） | `src/core/mission/failed-delivery-disposition.ts:366` |
+| 零改动交付 | `zero_change` | 零交付 / 成形但空 | `pending`（可重派） | `src/core/mission/failed-delivery-disposition.ts:357` |
+| 门禁红 / 人为否决 | `verification_failed` / `write_scope_violation` / `delivery_evidence_incomplete` / `size_limit_exceeded` / `proxy_rejected` / `aborted` | 任意 | `cancelled`（连坐，**逐字不变**） | `src/core/mission/failed-delivery-disposition.ts:95`（`FAILED_ABORT_EXEMPT_FAILURE_CODES`） |
+| 工作区没腾出来 / 执行体没了 | `workspace_unavailable` / `execution_body_lost` | 任意 | 留原相位（hold，既有） | `packages/task-engine/src/mission-machine.ts:411` |
+| 事实拿不到（老信封 / 直调回报面） | 任意 | `unknown` | **app 侧无托管工作区**：运营死因仍按既有口径改道（`defer_pending`）；**回报面**（直调、老信封）：既有兜底逐字不变（`zero_change` ⇒ hold，其余 ⇒ `abort`），**唯第四类 `rate_limited` 补判为 `defer_pending`**（真机墓碑就是在这条路上诞生的 ⇒ 不连坐） | `src/core/mission/failed-delivery-disposition.ts:366`（⑥）/ `:369`（兜底）+ `src/stratix-gateway/service/mission-report.ts:355`（回报面补判） |
+| 复核说改动清单是空的（**内容级判空**） | 任意 | 成形但无内容 | `pending`（空提交不算交付物） | `src/core/mission/failed-delivery-disposition.ts:224`（`failedDeliveryVerdict`）→ `:357` |
+| 复核把**这份交付**判死（**交付级门禁红**） | 任意（任务级分类码可能看不出） | 任意 | `cancelled`（连坐，被否定的交付不落待复核） | `src/core/mission/failed-delivery-disposition.ts:333` |
+
+**why 零改动交付排在交付状态维之前**：交付状态维看的是「分支长没长过提交」（**提交级**），
+零改动交付看的是「有没有内容」（**内容级**）—— worker 落一个**空提交**也会让 `head ≠ base`，
+但那份交付没有内容，按内容判才准（真机夹具「全部提交都是空提交」那一态）。
+
+**why 门禁红优先于交付状态维**：门禁红是「这份交付**不可接受**」的结论；交付状态维说的是
+「有没有交付物」—— 两者不是一回事，新维度不许把门禁红的交付从「连坐中止」里捞出来。
+
+**新维度只在事实拿得到时生效**（`deliveryState !== 'unknown'`）：拿不到事实的调用方一律落回既有结论 ——
+新维度是**追加**，不是替换（既有档位在没有新事实时逐字不变）。
+
+### 消费面（两处消费同一份判据）
+
+| 消费面 | 位置 | 落点 |
+|---|---|---|
+| app 侧生产决策点 | `src/app/services/task-service.ts:7334`（`settle()` 里的分流） | 事实取自结算落点（`src/app/services/task-service.ts:7014` / `:7018`），经 `MissionReassignPort` 落编组账 |
+| gateway 回报面 | `src/stratix-gateway/service/mission-report.ts:397` | 同一条判据，回执新档 `kind='deferred'`（`src/stratix-gateway/service/mission-report.ts:435`）；**事实缺省时落回分类码维的既有四值**（`missionDispositionForTaskFailure`）—— 连坐语义逐字不变（连坐审计链 / 收割档因此原样可达），**唯第四类 `rate_limited` 补判为 `defer_pending`**（`src/stratix-gateway/service/mission-report.ts:355`） |
+
+编组账的写入只有一处（core 的 mission manager）：`src/core/mission/manager.ts:1726`
+（`deferMissionForEmptyDelivery` —— 零交付回 `pending`）与 `src/core/mission/manager.ts:1795`
+（`settleMissionForDeliveryReview` —— 快照成形落待复核）；运营死因改道仍走 `src/core/mission/manager.ts:1635`
+（`deferMission` —— 既有三类 + **第四类上游限流**同路复用）。
+留痕文案共用一份（`src/core/mission/failed-delivery-disposition.ts:379` / `:394` / `:412`）；
+第四类运营死因的留痕文案另指名前缀「运营死因：上游限流」（`:433` / `:459`）—— 文案与死因必须对上。
+
+**绝不连坐**：新维度命中的两档都**不**走连坐 `cancelled`；拿不到新事实时既有 `abort` 档逐字不变
+（回报面照旧连坐；app 侧无托管工作区时运营死因仍按既有口径改道 —— 两处各守自己的既有口径）。
+
+### 原生并回通道（取代「父会话手工合并 + rescue=true 补台账」）
+
+m35 的绕行是两步：父会话手工 `git merge --no-ff`，再用 `stratix_delivery_merge rescue=true`
+补一条台账行（那个窄门**只补台账、绝不跑 git**）。本单开一条**产品原生**通道：
+`stratix_delivery_merge merge_failed=true`（工具 `src/stratix-gateway/mcp/tools/orchestration.ts:760`）。
+
+资格门三道，缺一不可（`src/stratix-gateway/mcp/tools/orchestration.ts:762` 起）：
+
+1. **快照成形** —— 信封 `workspace.headCommit ≠ baseCommit`（`failedDeliveryState(...) === 'formed'`）；
+2. **门禁证据不是红的** —— `src/stratix-gateway/mcp/tools/orchestration.ts:457` 的
+   `judgeFailedGateEvidence`：信封里有 `g2` / `postMortem` 段且 `status !== 'passed'` ⇒ **拒**
+   （这份交付被门禁判死了，不是「没验过」）；**没有门禁段 ⇒ 放行**，由父会话用 `merge_failed=true`
+   这一显式动作裁决（**不回落到** completed 路径那把「必须有绿证据」的尺 —— failed 任务多半死在
+   交付复核之前，压根没有机器可核的门禁段：真机 m35 就是这一形态，worker 自跑门禁全绿但信封里
+   没有 `g2` 段，要求绿证据等于把这条通道做成永远走不到的死路）；
+3. **失败码不是门禁红 / 人为否决** —— 同 `FAILED_ABORT_EXEMPT_FAILURE_CODES`。
+
+过了 ⇒ 产品自己把交付并回基线（`git merge --no-ff`）并记台账（`<dataDir>/delivery-merges-audit.jsonl`），
+回执带 `source='failed_merged'`；任一不满足 ⇒ `illegal_transition` 拒收，**零 git 动作、零台账**。
+`rescue=true` 的既有窄门**逐字不变**（不传 `merge_failed` 时，failed 交付的拒收文案与错误码照旧）。
+
+并回之后，这条 failed 交付在 `stratix_unmerged_deliveries` 里**不再出现**：
+failed 交付也进未并回清单（`src/stratix-gateway/mcp/tools/governance.ts:948` 扫 failed 窗口），
+台账行是**第二类排除事实**（台账记了已并回且台账提交在基线血统上 ⇒ 不列）。
+
+### 报告落盘口径（边跑边写）
+
+**派给 worker 的一句话**：**报告在门禁通过后、快照前落盘（边跑边写）** ——
+
+- **门禁通过后**写第一版报告（不要等全部收尾再写）；
+- **快照前**把报告落盘（提交前报告已在仓里 ⇒ 快照里就带着报告）；
+- 全程**边跑边写**（每推进一段就更新报告，不要攒到最后一次写）。
+
+**why**：m35 的死法是「门禁全绿 ⇒ 停在写交付报告这一步 ⇒ 38min 墙钟判死」——
+那一刻**交付快照已经成形**（代码在仓里），但**报告还没落盘**，父会话手里只有一份口头交代；
+若报告先落盘，交付快照里就带着报告，复核与并回都有据可依。
+这条口径是**派单面与 worker 面的写作纪律**，不改变任何门禁判定。
+
+写在哪（SPEC 模板面）：
+- 任务合同的**交付物段**（`brief.deliverables` / 任务指令的交付要求）里写明报告落点
+  （如 `reports/weak-model/<taskId>.md`）—— 四段 brief 的契约见 [MCP-SPEC §2.14](MCP-SPEC.md)；
+- 报告在仓内 ⇒ 落点必须在写范围（`allowedPaths`）里，否则撞 `write_scope_violation`（既有门禁，语义不动）。
+
+## 负载伪红定性判据（隔离复跑 ×2）
+
+<!-- load-false-red-criteria -->
+
+> **权威出处（章节号）**：`docs/MISSION-GOVERNANCE.md` § 负载伪红定性判据（隔离复跑 ×2）——**本节**。
+> 引用这条判据时一律写这一行，不写「文档里那节」。
+> **可执行口径**：`node scripts/isolate-replay-check.mjs --rounds 2`（命令原样可跑；执行器 `scripts/isolate-replay-check.mjs`）。
+> 口径由契约测试 `src/app/__tests__/load-false-red-isolation-protocol.test.ts` 逐条钉住（文档 ⇄ 脚本 ⇄ 夹具不许漂移）。
+
+**为什么有这道门**：2026-12-21 三例同族负载伪红（mission_1797853634206_10）——
+主检出全量在 worker 并发载荷下，`src/app/__tests__/task-engine-source-resolution.test.ts`（指纹套件）
+与 `src/app/__tests__/battlefield-play-layer.e2e.test.ts`（battlefield e2e）集火冷却红；
+隔离复跑 ×2 全绿（22/22、4/4、合跑 26/26），同代码在两个 worktree 全量 0 红。
+父会话当时靠经验做隔离复跑定性 —— 判据没入文档、夹具没加固 ⇒ 每轮重交学费。
+
+### 1. 术语（三态，不是二态）
+
+| 词 | 含义 |
+|---|---|
+| **负载伪红** | 红由**并发进程对共享可变路径的改写**或**机器负载挤压固定时间预算**引起，与被测代码语义无关。 |
+| **真红** | 隔离复跑里同样红 ⇒ 被测代码/断言的回归。 |
+| **判不了** | 环境不齐（夹具缺失、检出不可写、共享路径仍被改写）⇒ **既不判伪红也不判真红**，先补环境再复跑。 |
+
+### 2. 两类根因（本仓实测复现，2026-12-21）
+
+| 根因 | 共享可变路径 | 现象 | 复现探针 |
+|---|---|---|---|
+| ① 别的进程正在重建 task-engine dist | `packages/task-engine/dist/**`（`npm run build:task-engine` 的产物；构建清单是最后一步写的，见 `packages/task-engine/package.json:22`） | 指纹套件红：`Expected: "fresh"` / `Received: "dist-manifest-unreadable"` —— 写入者被抢占 ⇒ 清单撕裂；服务层只给 1s 宽限（`src/app/services/task-engine-source-fingerprint-node.ts:403`） | 清单截断 3s / 写回 200ms 循环 |
+| ② 别的进程正在重写 World 面 dev 回退物化副本 | `src/{hud,world,electron}/**`（`scripts/sync-dev-fallback.mjs`；任何 `npm run typecheck` / `npm test` 的 pre 钩子都会整树重写，见 `package.json:45-50`） | e2e 套件红：`Test suite failed to run` + `TS2306: … is not a module`（ts-jest 读到半个文件） | 物化文件截断 400ms / 写回 100ms 循环 |
+
+⇒ **同一族**：红点不在被测代码上，而在**被测代码旁边那条会被别人改写的路径**上。
+⇒ 本节的判据就是「先分清是哪一族」，而不是「看到红就修」。
+
+### 3. 何时允许判「负载伪红」（三条硬条件，缺一不可）
+
+- **硬条件 ①**：隔离复跑 ×2 **全绿**（命令原样可跑，输出留档）；
+- **硬条件 ②**：复跑期间**被测的共享可变路径未被改写**（脚本自动前后核对目录摘要）；
+- **硬条件 ③**：全量那轮红的是**用例断言**，不是**套件级错误**（compile error / worker OOM / `Test suite failed to run`）。
+
+三条全中才允许写「负载伪红」；缺任一条 ⇒ 走 §5 的「判不了」分支（**不许**当绿放过）。
+
+### 4. 隔离复跑命令（原样可跑）
+
+```bash
+node scripts/isolate-replay-check.mjs --rounds 2
+```
+
+脚本按「每轮 = 各套件**单跑**（隔离）+ **合跑**」执行，jest 并发 ≤2，
+逐条打印三条硬条件的结论与最终判定。退出码：
+`0` 可判负载伪红候选 / `1` 真红线索 / `2` 环境未备 / `3` 判不了（共享路径被改写或套件级错误）。
+
+**复跑前置**（脚本自动补齐；补不了就报「环境未备」，不判红）：
+
+- 指纹套件要 `packages/task-engine/dist/build-manifest.json` 在位（任务工作区默认没有 ⇒ 先 `npm run build:task-engine`）；
+- e2e 套件要 World 面物化（`node scripts/sync-dev-fallback.mjs`）⇒ 否则 `TS2307` 编译红，**那是环境型红、不是回归**；
+- 复跑要在**独立 worktree** 里跑（脚本会检出形态并提示）：共享主检出里别的进程会改写上面那两条共享可变路径。
+
+### 5. 伪红与真红的后续动作分叉
+
+| 判定 | 后续动作 |
+|---|---|
+| **负载伪红**（三条硬条件全中） | ① 不许记成回归、不许据此回滚交付；② 把隔离复跑命令与输出、共享路径核对结果留档；③ 走**夹具加固 / 负载退让**（等待预算随负载伸缩、等「落定」而不是读中间态），**不许 skip 放宽、不许删断言**；④ 在低负载或独立 worktree 下补一次全量，确认 0 红。 |
+| **真红**（隔离复跑里同样红） | 按常规回归处理：定位到用例 ⇒ 修代码或修断言 ⇒ 重跑全量；**不得**拿「隔离复跑绿过」当免责。 |
+| **判不了**（硬条件缺任一条） | 先补环境（物化 / 构建 / 换独立 worktree）再复跑；**既不判伪红也不判真红**，也不许当作「绿」放过。 |
+
+### 6. 与既有纪律的关系
+
+- 本节只管**红的定性**，不放宽任何门禁：门禁全绿才算过（见 [SAC-GATES.md](SAC-GATES.md)）。
+- 「判不了」沿用本文件既有第三态纪律（血统重评的 `probe-unknown`、滞后核对的存疑告知）——**判不了也要留痕**。
+- 判据的执行面（夹具加固 + 执行器 + 契约测试 + 实测输出）见 `reports/weak-model/task_1797854254594_12.md`。

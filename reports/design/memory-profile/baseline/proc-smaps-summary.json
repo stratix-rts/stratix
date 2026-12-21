@@ -1,0 +1,271 @@
+{
+  "groups": {
+    "node-binary": {
+      "mappings": 6,
+      "rssKb": 52668,
+      "pssKb": 5013,
+      "anonymousKb": 144
+    },
+    "anonymous-and-special": {
+      "mappings": 216,
+      "rssKb": 62784,
+      "pssKb": 62768,
+      "anonymousKb": 62768
+    },
+    "shared-libraries": {
+      "mappings": 36,
+      "rssKb": 4328,
+      "pssKb": 175,
+      "anonymousKb": 140
+    },
+    "other-files": {
+      "mappings": 6,
+      "rssKb": 84,
+      "pssKb": 84,
+      "anonymousKb": 0
+    }
+  },
+  "topMappings": [
+    {
+      "pathname": "/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node",
+      "rssKb": 29740,
+      "pssKb": 2738,
+      "anonymousKb": 0
+    },
+    {
+      "pathname": "/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node",
+      "rssKb": 13500,
+      "pssKb": 1289,
+      "anonymousKb": 0
+    },
+    {
+      "pathname": "/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node",
+      "rssKb": 9260,
+      "pssKb": 841,
+      "anonymousKb": 0
+    },
+    {
+      "pathname": "[heap]",
+      "rssKb": 7332,
+      "pssKb": 7332,
+      "anonymousKb": 7332
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 3420,
+      "pssKb": 3420,
+      "anonymousKb": 3420
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 2060,
+      "pssKb": 2060,
+      "anonymousKb": 2060
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 1348,
+      "pssKb": 1348,
+      "anonymousKb": 1348
+    },
+    {
+      "pathname": "/usr/lib/libc.so.6",
+      "rssKb": 1196,
+      "pssKb": 6,
+      "anonymousKb": 0
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 1148,
+      "pssKb": 1148,
+      "anonymousKb": 1148
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 1028,
+      "pssKb": 1028,
+      "anonymousKb": 1028
+    },
+    {
+      "pathname": "/usr/lib/libstdc++.so.6.0.36",
+      "rssKb": 896,
+      "pssKb": 15,
+      "anonymousKb": 0
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 856,
+      "pssKb": 856,
+      "anonymousKb": 856
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 648,
+      "pssKb": 648,
+      "anonymousKb": 648
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 648,
+      "pssKb": 648,
+      "anonymousKb": 648
+    },
+    {
+      "pathname": "/usr/lib/libstdc++.so.6.0.36",
+      "rssKb": 616,
+      "pssKb": 8,
+      "anonymousKb": 0
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 512,
+      "pssKb": 512,
+      "anonymousKb": 512
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 476,
+      "pssKb": 476,
+      "anonymousKb": 476
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 420,
+      "pssKb": 420,
+      "anonymousKb": 420
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 416,
+      "pssKb": 416,
+      "anonymousKb": 416
+    },
+    {
+      "pathname": "/usr/lib/libm.so.6",
+      "rssKb": 384,
+      "pssKb": 3,
+      "anonymousKb": 0
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 360,
+      "pssKb": 360,
+      "anonymousKb": 360
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 296,
+      "pssKb": 296,
+      "anonymousKb": 296
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 276,
+      "pssKb": 276,
+      "anonymousKb": 276
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 260,
+      "pssKb": 260,
+      "anonymousKb": 260
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 256,
+      "pssKb": 256,
+      "anonymousKb": 256
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 256,
+      "pssKb": 256,
+      "anonymousKb": 256
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 256,
+      "pssKb": 256,
+      "anonymousKb": 256
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 256,
+      "pssKb": 256,
+      "anonymousKb": 256
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 256,
+      "pssKb": 256,
+      "anonymousKb": 256
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 256,
+      "pssKb": 256,
+      "anonymousKb": 256
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 256,
+      "pssKb": 256,
+      "anonymousKb": 256
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 256,
+      "pssKb": 256,
+      "anonymousKb": 256
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 256,
+      "pssKb": 256,
+      "anonymousKb": 256
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 256,
+      "pssKb": 256,
+      "anonymousKb": 256
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 256,
+      "pssKb": 256,
+      "anonymousKb": 256
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 256,
+      "pssKb": 256,
+      "anonymousKb": 256
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 256,
+      "pssKb": 256,
+      "anonymousKb": 256
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 256,
+      "pssKb": 256,
+      "anonymousKb": 256
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 256,
+      "pssKb": 256,
+      "anonymousKb": 256
+    },
+    {
+      "pathname": "(anonymous)",
+      "rssKb": 256,
+      "pssKb": 256,
+      "anonymousKb": 256
+    }
+  ],
+  "caveat": "Anonymous V8/WASM allocations cannot be attributed to individual JS modules from smaps alone."
+}

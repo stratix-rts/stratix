@@ -45,7 +45,11 @@
  *   core（`settleMissionForChannelFailure`），本文件只判「要不要走这条路」（判据只有一份，
  *   `missionDispositionForTaskFailure` ⇒ `reassign`）并留日志；编组不可改道（已终态 /
  *   已达限待人工）时返回 `rejected`（与既有 rejected 同口径：core 已发过 Notice，这里只补日志）。
- *   内容类失败码（timeout / rate_limited / 其余词表）的中止语义**逐字不变**。
+ *   内容类失败码（timeout / 其余词表）的中止语义**逐字不变**。
+ *   ⚠️ 后续修订（task_1797879747092_6）：**`rate_limited` 不再是「内容类」** —— 它是**第四类
+ *   运营死因**（上游限流）⇒ 归因在**上游容量**，不在「这单做砸了」⇒ 编组**不连坐 cancelled**，
+ *   回 `pending` 可重派（判据：`src/core/mission/failed-delivery-disposition.ts` 的
+ *   `OPERATIONAL_FAILURE_CODES_EXTENDED` —— 名单只有一份）。
  *
  * @since task_1797691693486_44：hold 档多一档 **spawn_failed（车道拉起失败）** ——
  *   CLI 压根没起来 ⇒ worker 一步没跑 ⇒ 编组任务**不连带中止**（留在原相位，
@@ -62,6 +66,7 @@ import {
   missionHoldNote,
   taskFailureCode,
   type CliCrashButGatesGreen,
+  type MissionTaskFailureDisposition,
   type MissionView,
 } from '@stratix/task-engine';
 
@@ -71,7 +76,13 @@ import {
   type RequirementGateLedger,
   type RequirementGateStatus,
 } from '../../app/services/requirement-gate';
-import type { MissionManager } from '../../core/mission';
+import {
+  isOperationalFailureCodeExtended,
+  missionDispositionForFailedTask,
+  RATE_LIMITED_FAILURE_CODE,
+  type FailedDeliveryFacts,
+  type MissionManager,
+} from '../../core/mission';
 import type { CoreStore } from '../../core/store';
 import { NOTICE_TTL_MS, type MissionPhase } from '../../core/types';
 
@@ -99,6 +110,16 @@ export interface MissionReportInput {
    *   只有执行环内部算出来的才能带上；缺省 = 没有标注 = 走既有连坐语义。
    */
   readonly failureReviewReason?: CliCrashButGatesGreen;
+  /**
+   * **交付事实**（@since task_1797854573942_16）—— 这次失败留下了什么交付物。
+   *
+   * what：零交付（`none`）/ 快照已成形（`formed`）/ 判不了（`unknown`）+ 指名哪笔 head 提交。
+   * why 需要它：既有判据**只看失败分类码**（答「谁的责任」），看不见交付状态（答「留下了什么」）
+   *   —— 零交付的失败连坐烧掉整个编组是误伤（真机 R1：dsh 车道凭据缺失 ⇒ nonzero_exit 零快照
+   *   ⇒ 编组被 cancelled），快照成形的失败被连坐烧掉则让交付白留（真机 m35）。
+   * 缺省 = 没有事实 ⇒ 落回既有口径（一个字不变）。
+   */
+  readonly failedDelivery?: FailedDeliveryFacts;
 }
 
 /**
@@ -161,6 +182,20 @@ export type MissionReportOutcome =
       readonly kind: 'infrastructure_failure';
       readonly missionId: string;
       readonly taskId: string;
+      readonly code: string;
+    }
+  /**
+   * **改道回待确认**（@since task_1797854573942_16）：任务 failed 且**这次失败没留下任何交付物**
+   *   （零交付）⇒ 编组任务**不连坐 `cancelled`**，相位回 `pending`（待确认，可再次确认重派）。
+   *   运营死因改道（既有口径）走同一档。
+   *
+   * `phase` 如实报落点：`pending`（已改道）/ `running`（还有在办的兄弟任务 ⇒ 相位不动，不连坐）。
+   */
+  | {
+      readonly kind: 'deferred';
+      readonly missionId: string;
+      readonly taskId: string;
+      readonly phase: MissionPhase;
       readonly code: string;
     }
   /**
@@ -294,6 +329,34 @@ export function holdMissionForInfrastructureFailure(
 }
 
 /**
+ * 回报面**拿不到交付事实**时的兜底处置（@since task_1797879747092_6 补第四类）。
+ *
+ * what：老信封 / 直调回报面的调用方拿不到「这次失败留下了什么」⇒ 落回分类码维的既有四值
+ *   （`missionDispositionForTaskFailure`）—— **包内三类一个字不改**（既有测试
+ *   `mission-cancel-audit.test.ts` 钉着「`timeout` 无交付事实 ⇒ 连坐 cancelled」）。
+ *
+ * **第四类**（上游限流 `rate_limited`）在这里补判：包内那份判据认不了它
+ *   （`packages/task-engine/**` 是本单红线，禁改）⇒ 归因在**上游容量**，不在「这单做砸了」
+ *   ⇒ 回 `pending` 可重派，**不连坐 cancelled**。
+ *
+ * why 这条补判不是装饰（真机墓碑就是在这条路上诞生的）：没有托管工作区 ⇒ 没有交付事实
+ *   ⇒ 落回 `abort` ⇒ 取消审计链「取消（cancelled）：来源=task-failed；…分类码=rate_limited」
+ *   ⇒ 编组被烧成墓碑（2026-12-21 夜 CC 计划级 429：6 条编组任务全部如此）。
+ *
+ * why 只补新类、其余码逐字不变：本单只动新维度；包内三类在这条路上的既有口径是**既有契约**，
+ *   改了就是越权改判（docs/MISSION-GOVERNANCE.md 相位判据总表「事实拿不到」那一行同步订正）。
+ */
+function reportFaceFallbackDisposition(
+  failureCode: string | null,
+  failureReviewReason: string | null,
+): MissionTaskFailureDisposition | 'defer_pending' {
+  const packaged = missionDispositionForTaskFailure(failureCode, failureReviewReason);
+  if (packaged !== 'abort') return packaged;
+  if (failureCode === RATE_LIMITED_FAILURE_CODE) return 'defer_pending';
+  return packaged;
+}
+
+/**
  * 把一条任务终态回报给它的编组任务。
  *
  * @returns 回报结果（见 MissionReportOutcome）。
@@ -316,11 +379,36 @@ export function settleMissionFromTaskReport(
     return reportUnknownMission(deps, report, missionId, logger, now);
   }
 
+  // 判据只有一份（@since task_1797854573942_16）：**分类码维 + 交付状态维**合一的
+  //   missionDispositionForFailedTask（core 侧 failed-delivery-disposition.ts）——
+  //   交付状态维的输入 = 这次失败留下的交付事实（执行环收尾时算好的结算事实）。
+  //
+  //   **事实缺省（老信封 / 直接调回报面的调用方）⇒ 落回既有口径，一个字不变**：
+  //   交付状态维是**追加**的一维（docs/MISSION-GOVERNANCE.md 的相位判据总表「事实拿不到」那一行：
+  //   `zero_change` ⇒ hold，其余 ⇒ abort）—— 拿不到事实就没有第二维可判，
+  //   此时走分类码维的既有四值（`missionDispositionForTaskFailure`），连坐语义逐字不变
+  //   （既有的连坐审计链 / 收割档因此原样可达）。
+  const failureCode = report.status === 'failed'
+    ? taskFailureCode({ status: 'failed', output: report.output ?? '' })
+    : null;
+  const deliveryFacts = report.failedDelivery ?? null;
+  const disposition = report.status === 'failed'
+    ? (deliveryFacts
+        ? missionDispositionForFailedTask({
+          failureCode,
+          failureReviewReason: report.failureReviewReason ?? null,
+          deliveryState: deliveryFacts.state,
+          deliveryGateFailureCode: deliveryFacts.gateFailureCode ?? null,
+          deliveryHasContent: deliveryFacts.hasContent ?? null,
+        })
+        : reportFaceFallbackDisposition(failureCode, report.failureReviewReason ?? null))
+    : null;
+
   // —— 基础设施相位失败：**不把编组任务打成 cancelled**（@since task_1797096446632_29）——
   //   失败分类码 `workspace_unavailable`（工作区创建失败）/ `spawn_failed`（车道拉起失败，
   //   @since task_1797691693486_44）⇒ 失败发生在干活之前，
   //   归因不是 worker ⇒ 编组任务留在原相位（可重派），检查点 + Notice 留痕。
-  //   判据只有一份（missionDispositionForTaskFailure），其余分类码照旧中止。
+  //   判据只有一份（missionDispositionForFailedTask），其余分类码照旧中止。
   //
   // —— 崩溃改判（@since task_1797268131392_88）——
   //   受信标注 `cli_crash_but_gates_green` 在位（执行环已核对：CLI/transport 崩溃类失败 +
@@ -328,11 +416,57 @@ export function settleMissionFromTaskReport(
   //   改落既有 awaiting_review 相位等父会话复核（检查点写明改判原因）。
   //   真门禁红与其余失败路径逐字不变（仍走下面的 cancelMission 连坐）。
   if (report.status === 'failed') {
-    const failureCode = taskFailureCode({ status: 'failed', output: report.output ?? '' });
-    const disposition = missionDispositionForTaskFailure(
-      failureCode,
-      report.failureReviewReason ?? null,
-    );
+    // —— 零交付 / 运营死因 ⇒ 相位回 `pending`（可再次确认重派），**不连坐 cancelled** ——
+    //   零交付（@since task_1797854573942_16）：这次失败没留下任何交付物 ⇒ 没有可复核的东西 ⇒
+    //   连坐烧掉整个编组是误伤（真机 R1：dsh 车道凭据缺失 ⇒ nonzero_exit 零快照 ⇒ 编组被 cancelled）。
+    //   运营死因（既有口径）：app 侧 task-service 那一拍已经改道 ⇒ 这里同一把尺（口径对齐）。
+    if (disposition === 'defer_pending') {
+      // 名单取 src 侧扩展份（含第四类上游限流 rate_limited）—— 判据单源。
+      const operational = isOperationalFailureCodeExtended(failureCode);
+      const deferOutcome = operational
+        ? deps.mission.deferMission(missionId, report.taskId, { failureCode })
+        : deps.mission.deferMissionForEmptyDelivery(missionId, report.taskId, { failureCode });
+      if (deferOutcome.outcome === 'deferred' || deferOutcome.outcome === 'kept-running') {
+        logger(
+          `[Stratix][service] ${operational ? '运营死因' : '零交付'}改道：编组任务「${missionId}」` +
+            `落 ${deferOutcome.mission?.phase ?? 'pending'}（任务 ${report.taskId}：${failureCode ?? 'unknown'}）`
+        );
+        return {
+          kind: 'deferred',
+          missionId,
+          taskId: report.taskId,
+          phase: deferOutcome.mission?.phase ?? 'pending',
+          code: failureCode ?? 'unknown',
+        };
+      }
+      // 改道没落地（编组不在 running / 相位机拒）⇒ 退回 hold 档留痕（绝不连坐）。
+      logger(
+        `[Stratix][service] ${operational ? '运营死因' : '零交付'}改道未落地（${deferOutcome.outcome}）：` +
+          `编组任务「${missionId}」相位未变（不连坐）`
+      );
+      return holdMissionForInfrastructureFailure(deps, report);
+    }
+    // —— 快照已成形 ⇒ 落待复核（awaiting_review），**不连坐 cancelled** ——
+    //   这次失败留下了交付快照 ⇒ 父会话要复核的是**那份交付**（并回 / 废弃），不是把编组烧掉。
+    //   崩溃改判档（`cli_crash_but_gates_green`）走既有分支（留痕文案与落点逐字不变）。
+    if (disposition === 'awaiting_review'
+      && report.failureReviewReason !== 'cli_crash_but_gates_green') {
+      const settled = deps.mission.settleMissionForDeliveryReview(missionId, report.taskId, {
+        failureCode,
+        headCommit: report.failedDelivery?.headCommit ?? null,
+      });
+      if (settled) {
+        logger(
+          `[Stratix][service] 交付快照已成形：编组任务「${missionId}」落 ${settled.phase}` +
+            `（任务 ${report.taskId}：${failureCode ?? 'unknown'}；待复核，不连坐 cancelled）`
+        );
+        return { kind: 'settled', missionId, phase: settled.phase };
+      }
+      logger(
+        `[Stratix][service] 快照待复核未落地：编组任务「${missionId}」当前相位不接受（任务 ${report.taskId}）`
+      );
+      return { kind: 'rejected', missionId, taskId: report.taskId, status: report.status };
+    }
     if (disposition === 'hold') {
       return holdMissionForInfrastructureFailure(deps, report);
     }
@@ -361,11 +495,7 @@ export function settleMissionFromTaskReport(
   //   （空闲超时的人话前缀不是 CC 框架提示，归不了 channel_transient）。
   //   why 不再发 Notice：settle 成功路径 core 已发通道改道 Notice，这里再发就是双条；
   //   rejected 路径（编组不可改道）若因已达限，core 刚发过转人工 Notice，同样不重复。
-  if (report.status === 'failed'
-    && missionDispositionForTaskFailure(
-      taskFailureCode({ status: 'failed', output: report.output ?? '' }),
-      report.failureReviewReason ?? null,
-    ) === 'reassign') {
+  if (report.status === 'failed' && disposition === 'reassign') {
     const reassigned = deps.mission.settleMissionForChannelFailure(missionId, report.taskId);
     if (!reassigned) {
       logger(

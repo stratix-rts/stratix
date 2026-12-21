@@ -1,5 +1,5 @@
-import Anthropic from '@anthropic-ai/sdk';
-import OpenAI from 'openai';
+import type Anthropic from '@anthropic-ai/sdk';
+import type OpenAI from 'openai';
 
 import { retryPolicyEngine } from '../../stratix-core/retry';
 import { LLMConfig, GenerateResult, ChatMessage, ToolDefinition, ToolUseRequest, SkillDefinition } from '../types';
@@ -14,6 +14,8 @@ export class LLMConnector {
   private anthropicApiKey: string;
   private openaiClient: OpenAI | null;
   private anthropicClient: Anthropic | null;
+  private openaiClientLoading: Promise<OpenAI> | null;
+  private anthropicClientLoading: Promise<Anthropic> | null;
 
   constructor(config: LLMConfig) {
     this.config = config;
@@ -21,35 +23,52 @@ export class LLMConnector {
     this.anthropicApiKey = config.apiKey || '';
     this.openaiClient = null;
     this.anthropicClient = null;
+    this.openaiClientLoading = null;
+    this.anthropicClientLoading = null;
   }
 
   private isAnthropic(): boolean {
     return this.config.provider === 'anthropic';
   }
 
-  private getOpenAIClient(): OpenAI {
-    if (!this.openaiClient) {
-      const baseUrl = this.config.baseUrl || this.getDefaultBaseUrl();
-      this.openaiClient = new OpenAI({
-        apiKey: this.openaiApiKey,
-        baseURL: baseUrl,
+  private getOpenAIClient(): Promise<OpenAI> {
+    if (this.openaiClient) return Promise.resolve(this.openaiClient);
+    if (!this.openaiClientLoading) {
+      this.openaiClientLoading = import('openai').then(({ default: OpenAI }) => {
+        const client = new OpenAI({
+          apiKey: this.openaiApiKey,
+          baseURL: this.config.baseUrl || this.getDefaultBaseUrl(),
+        });
+        // Secure: clear apiKey from memory after client initialization
+        this.openaiApiKey = '';
+        this.openaiClient = client;
+        return client;
+      }).catch((error: unknown) => {
+        this.openaiClientLoading = null;
+        throw error;
       });
-      // Secure: clear apiKey from memory after client initialization
-      this.openaiApiKey = '';
     }
-    return this.openaiClient;
+    return this.openaiClientLoading;
   }
 
-  private getAnthropicClient(): Anthropic {
-    if (!this.anthropicClient) {
-      this.anthropicClient = new Anthropic({
-        apiKey: this.anthropicApiKey,
-        baseURL: this.config.baseUrl || this.getDefaultBaseUrl(),
+  private getAnthropicClient(): Promise<Anthropic> {
+    if (this.anthropicClient) return Promise.resolve(this.anthropicClient);
+    if (!this.anthropicClientLoading) {
+      this.anthropicClientLoading = import('@anthropic-ai/sdk').then(({ default: Anthropic }) => {
+        const client = new Anthropic({
+          apiKey: this.anthropicApiKey,
+          baseURL: this.config.baseUrl || this.getDefaultBaseUrl(),
+        });
+        // Secure: clear apiKey from memory after client initialization
+        this.anthropicApiKey = '';
+        this.anthropicClient = client;
+        return client;
+      }).catch((error: unknown) => {
+        this.anthropicClientLoading = null;
+        throw error;
       });
-      // Secure: clear apiKey from memory after client initialization
-      this.anthropicApiKey = '';
     }
-    return this.anthropicClient;
+    return this.anthropicClientLoading;
   }
 
   private getDefaultBaseUrl(): string {
@@ -152,7 +171,7 @@ export class LLMConnector {
   }
 
   private async generateAnthropic(messages: ChatMessage[]): Promise<GenerateResult> {
-    const client = this.getAnthropicClient();
+    const client = await this.getAnthropicClient();
     const systemMessage = messages.find(m => m.role === 'system');
     const conversationMessages = messages.filter(m => m.role !== 'system');
 
@@ -193,7 +212,7 @@ export class LLMConnector {
   }
 
   private async generateOpenAICompatible(messages: ChatMessage[]): Promise<GenerateResult> {
-    const client = this.getOpenAIClient();
+    const client = await this.getOpenAIClient();
 
     const request = async () => client.chat.completions.create({
       model: this.config.model,
@@ -225,7 +244,7 @@ export class LLMConnector {
     messages: ChatMessage[],
     tools: ToolDefinition[]
   ): Promise<GenerateResult> {
-    const client = this.getAnthropicClient();
+    const client = await this.getAnthropicClient();
 
     // 转换为 Anthropic 格式
     const anthropicTools = tools.map(tool => ({
@@ -290,7 +309,7 @@ export class LLMConnector {
     messages: ChatMessage[],
     tools: ToolDefinition[]
   ): Promise<GenerateResult> {
-    const client = this.getOpenAIClient();
+    const client = await this.getOpenAIClient();
 
     // 转换为 OpenAI 格式
     const openaiTools = tools.map(tool => ({
@@ -373,7 +392,7 @@ export class LLMConnector {
       return result;
     }
 
-    const client = this.getOpenAIClient();
+    const client = await this.getOpenAIClient();
     let usage: GenerateResult['usage'];
     try {
       const stream = await client.chat.completions.create({

@@ -241,6 +241,23 @@ export interface TaskWorkspaceSpec {
   readonly branch?: string;
   readonly retain?: boolean;
   readonly delivery?: TaskDeliveryContract;
+  /**
+   * 附加可写仓路径（绝对路径数组；@since task_1797877158370_79）。
+   *
+   * why 落在工作区声明上：这条任务要在**任务 worktree 之外**的另一个仓里干活
+   *   （world 仓 / LPC 素材仓）—— 那个仓不在只读根的白名单里 ⇒ worker 的
+   *   `git switch -c` 写 .git/refs 撞 EROFS（只读文件系统），一条交付都落不下
+   *   （事故 task_1797865668123_59：父会话只能手工把 world 仓克隆进
+   *   execution/data/world-clone 才解堵）。派单方在合同里点名这些仓路径
+   *   ⇒ 沙箱给它们各开一个**可写**洞（bwrap --bind），git 写 refs 就不撞只读根了。
+   *
+   * 口径：
+   *   - 缺省 = **不带**（键都不物化）⇒ 沙箱 bind 清单与本字段引入前**逐字相同**（零回归）；
+   *   - 每项必须是**绝对路径**、禁 `..` 段、禁 `.git` 段、禁 `/`、禁落在
+   *     `/proc`·`/dev` 之下（校验在派单面**零副作用拒收**，沙箱侧纵深防御再判一次）；
+   *   - 只影响**可写面**，不改写范围审计（G2 仍按 delivery.allowedPaths 判仓内越界）。
+   */
+  readonly extraRwPaths?: readonly string[];
 }
 
 export interface CharacterTask {

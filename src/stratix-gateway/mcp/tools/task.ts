@@ -130,6 +130,7 @@ import {
   auditTaskWriteScope,
   isProxyRejectionExempted,
   missionBlocksTaskMount,
+  missionTerminalMountRejection,
   proxyRejectionOutput,
   summarizeTaskOutput,
   taskFailureCode,
@@ -142,6 +143,9 @@ import {
   parseDshModelEndpoint,
 } from '../../../app/services/cli-transport/dsh-endpoint';
 import { manifestForKind } from '../../../app/services/cli-transport/manifest';
+// 附加可写仓路径的**校验尺**（@since task_1797877158370_79）—— 派单面与沙箱面共用同一把
+// （sandbox-whitelist.ts 是它的实现处；抄一份必然漂 ⇒ 派单收得下、沙箱却不开洞）。
+import { checkExtraWritablePath } from '../../../app/services/cli-transport/sandbox-whitelist';
 import { REFERENCE_FILE_FLAG_KINDS } from '../../../app/services/cli-transport/transport';
 import type { SqliteDatabaseLike } from '../../../app/services/persistence/game-save-dao';
 import {
@@ -273,7 +277,10 @@ import {
 import { SCOPE_TOKEN_ARG_PROPERTY } from './pull';
 import {
   chooseSpreadUnit,
+  type MissionSpreadMetadata,
   missionRosterCharacterIds,
+  pinnedOnlyEligibleForSpread,
+  type SpreadExclusion,
   unitBalanceFacts,
   unitQueueLimit,
 } from './unit-balance';
@@ -395,6 +402,9 @@ function assignmentReceipt(
       allowed_paths: workspace.delivery?.allowedPaths ?? null,
       forbidden_paths: workspace.delivery?.forbiddenPaths ?? null,
       verification_commands: workspace.delivery?.verificationCommands ?? null,
+      // 附加可写仓路径（@since task_1797877158370_79）：**只在显式声明时**带这个键 ——
+      //   没声明的任务回执逐字不变（零回归）；声明了才看得到「沙箱会为哪些仓开可写洞」。
+      ...(workspace.extraRwPaths !== undefined ? { extra_rw_paths: [...workspace.extraRwPaths] } : {}),
     } : null,
     queued_at: task.createdAt,
     poll: { tool: 'stratix_task_status', args: { task_id: task.id } },
@@ -472,11 +482,51 @@ function optionalWorkspace(args: Readonly<Record<string, unknown>>): TaskWorkspa
     value.retain === undefined || value.retain === null
       ? undefined
       : optionalBoolean(value, 'retain', false);
+  // —— 附加可写仓（@since task_1797877158370_79）—— 缺省**不物化**（键不出现）。
+  const extraRwPaths = readExtraRwPaths(value);
   return {
     ...(baseRef !== undefined ? { baseRef } : {}),
     ...(branch !== undefined ? { branch } : {}),
     ...(retain !== undefined ? { retain } : {}),
+    ...(extraRwPaths !== undefined ? { extraRwPaths } : {}),
   };
+}
+
+/**
+ * 读取并校验**附加可写仓路径**（`workspace.extra_rw_paths`；@since task_1797877158370_79）。
+ *
+ * why 校验落在派单面：路径不合法 ⇒ **零副作用拒收**（不建单、不建工作区、不占角色、不起 CLI）——
+ *   等到 worker 在沙箱里撞 EROFS 才暴露，代价是整轮白跑（事故 task_1797865668123_59：
+ *   worker 连提两问阻塞，父会话只能手工把 world 仓克隆进 execution/data/world-clone 才解堵）。
+ * why 复用 app 层那把尺（cli-transport/sandbox-whitelist.ts 的 `checkExtraWritablePath`）：
+ *   派单面与沙箱面**同一把尺** —— 抄一份必然漂（漂了就出现「派单收得下、沙箱却不开洞」）。
+ *
+ * 口径：缺省 / 空数组 ⇒ **不物化**（键不出现 ⇒ 落库 spec 与沙箱清单逐字不变）；
+ *   给了 ⇒ 逐条校验并把归一后的路径带进合同（`TaskWorkspaceSpec.extraRwPaths`）。
+ *
+ * @returns 声明了且非空 ⇒ 归一后的绝对路径数组；没声明 / 空数组 ⇒ undefined（不物化）。
+ */
+function readExtraRwPaths(
+  workspace: Readonly<Record<string, unknown>>
+): readonly string[] | undefined {
+  const raw = optionalStringArray(workspace, 'extra_rw_paths');
+  if (raw === undefined || raw.length === 0) return undefined;
+  const checked: string[] = [];
+  for (const [index, candidate] of raw.entries()) {
+    const result = checkExtraWritablePath(candidate);
+    if (!result.ok) {
+      throw new McpToolError(
+        'invalid_arguments',
+        `参数 workspace.extra_rw_paths[${index}] 非法：${result.reason}`,
+        {
+          hint:
+            '附加可写仓路径必须是最简的绝对路径：以 / 开头、禁 ".." 段、禁 ".git" 段、禁 "/"、禁落在 /proc 与 /dev 之下；例：/home/user/Work/stratix-world',
+        }
+      );
+    }
+    checked.push(result.path);
+  }
+  return checked;
 }
 
 /**
@@ -1975,6 +2025,7 @@ export const taskAssignTool: ToolSpec = {
     'workspace.retain 缺省 true（保留目录）；false 会在自动 WIP commit、保存 commit/diff/log/交付审计后回收目录，分支与登记记录保留。**缺省 ≠ 显式保留**：不给这个键 ⇒ 请求里不出现 retain ⇒ 登记处不记「显式保留」⇒ 回收判据可正常考察这条工作区；显式给 true ⇒ 人明确说了「别删」⇒ 永不被回收判据触碰。',
     'mission_id 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务落到待复核（awaiting_review），父会话复核后用 stratix_mission_complete 显式关单；失败 → 按中止收尾（cancelled））。',
     'mission_id 指向的编组任务必须已确认开工：phase=pending（建单给了名单但还没 stratix_mission_confirm）时挂载被拒（illegal_transition / 零副作用，details.reason=mission_pending_not_confirmed）—— 待确认的编组任务接不了任务终态回报，先 confirm（确认即开工）再派单。',
+    'mission_id 指向的编组任务已终态（phase=done / phase=cancelled）时同样拒收（mission_terminal / 零副作用，details.reason=mission_terminal_done / mission_terminal_cancelled）：终态编组任务接不了任务终态回报（历史不改写），挂了就是把交付挂到孤儿上 —— 要继续就新建一条编组任务（stratix_mission_create + stratix_mission_confirm）后挂 mission_id 派单。',
     'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）—— 编组任务不存在时一律拒收（mission_not_found），零副作用：不建单、不派活、不起 CLI。',
     'origin 是审计来源（合法取值 mcp / agent / script）：缺省记 mcp；由 agent 经 MCP 派单时必须显式传 origin="agent"（区分"人派的单"与"agent 派的单"）。',
     'idempotencyKey 是幂等派单键：重复提交返回同一 task_id，不再次入队或执行；回执可用 stratix_task_wait 等待终态。',
@@ -1984,7 +2035,7 @@ export const taskAssignTool: ToolSpec = {
     '角色在档但不在当前活跃副本的世界态里（有客户端切走了副本）→ character_not_in_active_instance（不可重试）：错误信封带 details（character_id / character_instance / active_instance）；',
     '让界面切回该角色所在的副本，不要换 id 重试。',
     '目标角色绑定的 CLI 通道正在熔断（上游限流 / 配额耗尽，冷却未过）→ **直接拒收**：错误信封带 details.retryAfterMs（冷却剩余毫秒）与 details.channel（可重试）—— 本次不建单、不起 CLI、不动编组任务相位；等冷却结束后再派单。',
-    '错误：unknown_character / character_not_in_active_instance / character_unbound / agent_not_installed / character_offline（可重试 —— 含通道熔断，details 带 retryAfterMs）/ illegal_transition（mission_id 指向 pending 未确认的编组任务，details.reason=mission_pending_not_confirmed）/',
+    '错误：unknown_character / character_not_in_active_instance / character_unbound / agent_not_installed / character_offline（可重试 —— 含通道熔断，details 带 retryAfterMs）/ illegal_transition（mission_id 指向 pending 未确认的编组任务，details.reason=mission_pending_not_confirmed）/ mission_terminal（mission_id 指向终态（done / cancelled）编组任务，details.reason=mission_terminal_done / mission_terminal_cancelled）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/ unsupported_kind（目标 CLI 不支持 referenceFiles，不可重试）/',
     `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、referenceFiles 非数组 / 空 / 超 ${MAX_REFERENCE_FILES} 个 / 路径不合法 / 不在允许目录 / 不是图片 / 超体积、timeout_ms / idle_timeout_ms / max_output_events / baseline_command_timeout_ms 越界、origin 非法、顶层未知字段 —— 下划线拼写（mission_id / timeout_ms）会被拼写归一层归一成驼峰后照收，schema 之外的真未知字段一律拒收）。`,
   ].join('\n'),
@@ -2015,7 +2066,7 @@ export const taskAssignTool: ToolSpec = {
       mission_id: {
         type: ['string', 'null'],
         description:
-          '关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 普通派发。id 不存在 → mission_not_found（拒收，不建单）；id 存在但还在 pending（未确认）→ illegal_transition（拒收，零副作用）—— 先 stratix_mission_confirm 再挂单。键名写 missionId 或等价的下划线拼写 mission_id 都收（拼写归一层归一后进实现）；两个拼写同时给取 missionId 并在回执里点名。',
+          '关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 普通派发。id 不存在 → mission_not_found（拒收，不建单）；id 存在但还在 pending（未确认）→ illegal_transition（拒收，零副作用）—— 先 stratix_mission_confirm 再挂单；id 存在但已终态（done / cancelled）→ mission_terminal（拒收，零副作用）—— 终态历史不改写，要继续就新建一条编组任务。键名写 missionId 或等价的下划线拼写 mission_id 都收（拼写归一层归一后进实现）；两个拼写同时给取 missionId 并在回执里点名。',
       },
       timeout_ms: {
         type: 'integer',
@@ -2049,6 +2100,12 @@ export const taskAssignTool: ToolSpec = {
             default: true,
             description:
               '终态后是否保留目录；缺省（不给这个键）= 保留目录，但**不算「显式保留」**（回收判据仍会正常考察这条工作区）；显式 true = 人明确说了「别删」⇒ 回收判据永不动；false = 保存现场后回收（分支与登记不删）。',
+          },
+          extra_rw_paths: {
+            type: 'array',
+            items: { type: 'string', minLength: 1 },
+            description:
+              '附加可写仓路径（绝对路径数组，可选）：这条任务要在**任务工作区之外**的另一个仓里干活（world 仓 / LPC 素材仓）时点名它 —— 沙箱给这些仓各开一个**可写**洞（worker 在里面 git switch / commit 写 .git/refs 不再撞只读根）。校验：必须绝对路径、禁 ".." 段、禁 ".git" 段、禁 "/"、禁落在 /proc 与 /dev 之下；非法即 invalid_arguments 零副作用拒收（不建单、不建工作区、不起 CLI）。缺省（不给这个键）= 不带 ⇒ 沙箱可写清单与本字段引入前逐字相同。',
           },
         },
         additionalProperties: false,
@@ -2143,6 +2200,7 @@ export const taskAssignTool: ToolSpec = {
     'driver_not_active',
     'mission_not_found',
     'illegal_transition',
+    'mission_terminal',
     'internal_error',
   ],
   readOnly: false,
@@ -2593,6 +2651,53 @@ export const taskAssignTool: ToolSpec = {
       //   与 mission_terminal / illegal_transition 的分档说法同一口径。
       //   why 仍受理不带 mission_id 的普通派发：那是普通任务，与编组回报链路无关（行为逐字不变）。
       //   判据只有一份：mission-blocks-task-mount（@stratix/task-engine），工具侧不另写相位判定。
+      // ── 终态编组任务的挂载闸（task_1797877176498_81，方案①：拒收）──
+      //   事故（task_1797861844521_48，2026-12-21）：phase=cancelled 的**终态**编组任务
+      //   （mission_1797861351400_68，22:37 因 t44 aborted 被连坐取消）在 22:45 仍被受理挂载
+      //   —— 任务真跑完 completed 时，相位机没有终态 ← 任务回报 的迁移边（settle 只认 running），
+      //   且 appendMissionCheckpoint 对终态拒写 ⇒ 回报连检查点都留不下：交付或成孤儿，
+      //   收割要手工补账。方案②（要求显式 stratix_mission_reopen）不取：相位机没有
+      //   终态 → 非终态的既有迁移边（applyMissionAction 对终态一律 reject，「终态历史不改写」
+      //   是 core 铁律），reopen 工具对终态的既有口径也是 mission_terminal + 「要继续就新建」。
+      //   why 拒收码是 mission_terminal 不是 illegal_transition：与 stratix_mission_reopen /
+      //   halt / cancel / complete 对终态的既有拒绝码同一口径（终态不改写历史）；
+      //   done / cancelled 各给一档细分 reason（details.reason），人话文案带终态相位。
+      //   why 仍受理不带 mission_id 的普通派发：那是普通任务，与编组回报链路无关（行为逐字不变）。
+      //   判据只有一份：missionTerminalMountRejection（@stratix/task-engine），工具侧不另写相位判定。
+      const terminalMountRejection = missionTerminalMountRejection(mission.phase);
+      if (terminalMountRejection !== null) {
+        // 终态时间：MissionView 没有终态时间戳字段（相位机不记终态时间）——
+        //   如实给「最近一条检查点」的时间与原文当线索：检查点对终态拒写（appendMissionCheckpoint
+        //   终态 reject），最后一条必落在终态**之前** —— 它不是终态时刻本身，
+        //   是「这个编组任务最后一次留下痕迹是什么时候」的可查事实，绝不冒充终态时间。
+        const checkpoints = mission.checkpoints ?? [];
+        const lastCheckpoint = checkpoints[checkpoints.length - 1] ?? null;
+        throw new McpToolError(
+          'mission_terminal',
+          `编组任务「${missionId}」已终态（${terminalMountRejection.label}），不能挂载带 mission_id 的角色任务` +
+            ` —— 任务终态回报无处可落（终态没有回报的迁移边，检查点也对终态拒写）` +
+            (lastCheckpoint
+              ? `；最近留痕：${lastCheckpoint.note}（${new Date(lastCheckpoint.at).toISOString()}，终态前的最后一条检查点，非终态时刻）`
+              : ''),
+          {
+            retryable: false,
+            hint: terminalMountRejection.hint,
+            details: {
+              reason: terminalMountRejection.code,
+              missionId,
+              missionPhase: mission.phase,
+              ...(lastCheckpoint
+                ? {
+                    missionPhaseLastCheckpoint: {
+                      at: lastCheckpoint.at,
+                      note: lastCheckpoint.note,
+                    },
+                  }
+                : {}),
+            },
+          },
+        );
+      }
       if (missionBlocksTaskMount(mission.phase)) {
         throw new McpToolError(
           'illegal_transition',
@@ -2725,6 +2830,23 @@ export const taskAssignTool: ToolSpec = {
     //   （回执字段形状不变），另有一行日志留痕（为什么挪、挪给了谁）。
     // why 找不到空闲单位就照旧派：均衡是「别让车道空着」，不是「不许干活」—— 宁可排队也不卡死。
     const balanceLimit = unitQueueLimit();
+
+    // pinned-only 闸的依据收集（@since task_1797874799075_76）：均衡面能拿到的任务侧信号只有
+    //   mission 关联 —— assign 入参没有 kind / labels / poolHint（inputSchema additionalProperties:false）。
+    //   策略没挂（宿主缺省不挂 dispatchPolicy）⇒ 闸不设、挪单行为逐字不变（fail-open）。
+    const spreadPolicy = host.dispatchPolicy?.get().policy;
+    let spreadMission: MissionSpreadMetadata | undefined;
+    const missionRecord = missionId
+      ? (drivingState.missions ?? []).find((item) => item.id === missionId)
+      : undefined;
+    if (missionRecord) {
+      spreadMission = {
+        labels: missionRecord.labels,
+        rosterKinds: missionRosterCharacterIds(drivingState, missionId)
+          .map((id) => drivingState.characters.find((item) => item.id === id)?.agentKind ?? null)
+          .filter((kind): kind is NonNullable<typeof kind> => kind !== null),
+      };
+    }
     // 熔断快照**只读一次**（@since mission_1797712759344_10）：按池均衡与后面的熔断前置拒绝
     //   必须看**同一份**窗口 —— 两次读之间时刻会走，剩余冷却对不上号，
     //   派单方看到的「窗口」就不是同一个数（这是「窗口每次都在变」的一半来源）。
@@ -2732,6 +2854,7 @@ export const taskAssignTool: ToolSpec = {
     if (balanceLimit !== null) {
       const balanceFacts = unitBalanceFacts(drivingState);
       const balanceExcluded: string[] = [];
+      const balanceGateExcluded: SpreadExclusion[] = [];
       for (const fact of balanceFacts) {
         if (!fact.runnable || fact.kind === null) continue;
         // 通道在熔断冷却 ⇒ 挪过去必被守门拒（白派一次）：不作候选。
@@ -2744,23 +2867,64 @@ export const taskAssignTool: ToolSpec = {
           balanceExcluded.push(fact.id);
         }
       }
+      const pinnedOnlyExcluded = balanceFacts.filter(
+        (fact) =>
+          fact.id !== characterId &&
+          fact.backlog === 0 &&
+          fact.runnable &&
+          !balanceExcluded.includes(fact.id) &&
+          !pinnedOnlyEligibleForSpread({
+            kind: fact.kind,
+            policy: spreadPolicy,
+            mission: spreadMission,
+          })
+      );
+      if (pinnedOnlyExcluded.length > 0) {
+        balanceGateExcluded.push(
+          ...pinnedOnlyExcluded.map((fact) => ({
+            id: fact.id,
+            reason: `pinned-only 池（${fact.kind}）未显式点名：owner 配额令（2026-12-13 22:39）只放行钉死该池的任务与按 byKind 命中其评审类的任务`,
+          }))
+        );
+      }
       const spread = chooseSpreadUnit({
         facts: balanceFacts,
         targetId: characterId,
         limit: balanceLimit,
         rosterIds: missionRosterCharacterIds(drivingState, missionId),
         excludedIds: balanceExcluded,
+        policy: spreadPolicy,
+        mission: spreadMission,
+        onExcluded: (exclusion) => {
+          if (!balanceGateExcluded.some((item) => item.id === exclusion.id)) {
+            balanceGateExcluded.push(exclusion);
+          }
+        },
       });
+      // 留痕（@since task_1797874799075_76）：挪与不挪都要写明「闸排除了谁、为什么」——
+      //   挪了（选入依据 = spread.reason + 排除依据），没挪成（宁排队的依据）。
+      const gateTrace =
+        balanceGateExcluded.length > 0
+          ? `（pinned-only 闸排除：${balanceGateExcluded
+              .map((item) => `${item.id}（${item.reason}）`)
+              .join('；')}）`
+          : '';
       if (spread !== null) {
         const fromName = character?.name ?? characterId;
         const toFact = balanceFacts.find((fact) => fact.id === spread.to);
         console.warn(
           `[stratix_task_assign] 按池均衡：点名单位「${fromName}」在办已到上限（${balanceLimit}），` +
-            `本单改落到「${toFact?.name ?? spread.to}」（${spread.reason}）`
+            `本单改落到「${toFact?.name ?? spread.to}」（${spread.reason}）${gateTrace}`
         );
         characterId = spread.to;
         character = drivingState.characters.find((item) => item.id === characterId);
         agentKind = character?.agentKind ?? null;
+      } else if (balanceGateExcluded.length > 0) {
+        // 宁排队不越闸：候选被 pinned-only 闸清空（或闸减员后无家可归）⇒ 留痕排除依据。
+        console.warn(
+          `[stratix_task_assign] 按池均衡：点名单位「${character?.name ?? characterId}」在办已到上限（${balanceLimit}），` +
+            `${gateTrace} —— 本单宁排队（留在点名单位），不挪进未点名的 pinned-only 池`
+        );
       }
     }
 
@@ -3556,6 +3720,9 @@ export const taskStatusTool: ToolSpec = {
     'contract-question.json）时实时带出 —— question 提问原文、blocking 是否阻塞、asked_at 提问落盘毫秒时间、',
     'requested_paths 声称漏列的落点；提问被裁决后（改名 .answered 归档）自动回落为空数组。读不干净时',
     '（文件坏 / 超限）额外带一行 pending_questions_warning，提问按无提问处理，查询本身不受影响。',
+    'output_activity 恒在（null = 未知）：这条任务最近一次被观测到「还在产出」的时刻 ——',
+    'last_output_at（ms 时间戳）。拿它与当前时刻相减即得「多久没产出」；没观测到（本进程没跑过这条',
+    '任务的落库观测 / 服务重启后台账清空）⇒ null，如实当未知，不当成 0 或当前时刻。',
     '错误：task_not_found（store 与库行都不存在，含 GC 已删除）/ internal_error（库读失败）。',
   ].join('\n'),
   inputSchema: {
@@ -3638,6 +3805,12 @@ export const taskStatusTool: ToolSpec = {
     const pendingQuestions = pendingQuestionsReading?.questions ?? [];
     const pendingQuestionsWarning = pendingQuestionsReading?.warning;
 
+    // 输出活动读数（@since task_1797857393388_25）：「这条任务最近一次被观测到还在产出」的时刻 ——
+    //   派单方据此能算出**输出冻结了多久**（上游静默挂起时信封尾部会冻结，而 idle 看门狗
+    //   被 `api-request` 这类会话事件喂活、硬顶不触发 ⇒ 只有这个读面能让机器看见冻结）。
+    //   缺口如实：读口缺席 / 没观测到 ⇒ null（**未知**，绝不拿 0 或当前时刻冒充「对过账」）。
+    const outputActivity = host.taskOutputActivity ? host.taskOutputActivity(task.id) : null;
+
     return toToolResult({
       ok: true,
       data: {
@@ -3665,6 +3838,14 @@ export const taskStatusTool: ToolSpec = {
           ...(item.assumption !== undefined ? { assumption: item.assumption } : {}),
         })),
         ...(pendingQuestionsWarning ? { pending_questions_warning: pendingQuestionsWarning } : {}),
+        // 输出活动读数（@since task_1797857393388_25）：**恒有**这个键（没观测到 ⇒ null = 未知）。
+        //   last_output_at = 最近一次被观测到「运行中 + 有产出」的时刻（ms 时间戳）；
+        //   消费方拿它与自己的当前时刻相减即得「多久没产出」。
+        //   why null 而不是缺键：compact 投影会把 null 字段丢键（mcp/compact.ts）⇒
+        //   线面上「键不存在」与「键为 null」同义；这里在 handler 层面保留 null 以便如实表达未知。
+        output_activity: outputActivity
+          ? { last_output_at: outputActivity.lastOutputAt }
+          : null,
         created_at: task.createdAt,
         started_at: task.startedAt,
         ended_at: task.endedAt,
@@ -3679,6 +3860,10 @@ export const taskStatusTool: ToolSpec = {
               allowed_paths: task.workspace.delivery?.allowedPaths ?? null,
               forbidden_paths: task.workspace.delivery?.forbiddenPaths ?? null,
               verification_commands: task.workspace.delivery?.verificationCommands ?? null,
+              // 附加可写仓路径（@since task_1797877158370_79）：只在显式声明时带这个键。
+              ...(task.workspace.extraRwPaths !== undefined
+                ? { extra_rw_paths: [...task.workspace.extraRwPaths] }
+                : {}),
             }
           : null,
         poll: {

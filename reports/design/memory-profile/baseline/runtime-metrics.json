@@ -1,0 +1,623 @@
+{
+  "capturedAt": "2026-12-21T15:13:34.827Z",
+  "node": "v23.11.1",
+  "platform": "linux/x64",
+  "pid": 3066,
+  "execArgv": [
+    "--require",
+    "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797865388930_53/worktree/reports/design/memory-profile/profile-preload.cjs"
+  ],
+  "memoryUsage": {
+    "rss": 122544128,
+    "heapTotal": 47497216,
+    "heapUsed": 44772392,
+    "external": 26340311,
+    "arrayBuffers": 720164
+  },
+  "heapStatistics": {
+    "total_heap_size": 47497216,
+    "total_heap_size_executable": 1572864,
+    "total_physical_size": 47489024,
+    "total_available_size": 1054036896,
+    "used_heap_size": 44777096,
+    "heap_size_limit": 1098907648,
+    "malloced_memory": 1081456,
+    "peak_malloced_memory": 24995112,
+    "does_zap_garbage": 0,
+    "number_of_native_contexts": 1,
+    "number_of_detached_contexts": 0,
+    "total_global_handles_size": 8192,
+    "used_global_handles_size": 4064,
+    "external_memory": 26340351
+  },
+  "heapSpaceStatistics": [
+    {
+      "space_name": "read_only_space",
+      "space_size": 0,
+      "space_used_size": 0,
+      "space_available_size": 0,
+      "physical_space_size": 0
+    },
+    {
+      "space_name": "new_space",
+      "space_size": 1048576,
+      "space_used_size": 29920,
+      "space_available_size": 1018592,
+      "physical_space_size": 1048576
+    },
+    {
+      "space_name": "old_space",
+      "space_size": 35385344,
+      "space_used_size": 34443016,
+      "space_available_size": 890392,
+      "physical_space_size": 35385344
+    },
+    {
+      "space_name": "code_space",
+      "space_size": 1572864,
+      "space_used_size": 1161856,
+      "space_available_size": 410816,
+      "physical_space_size": 1572864
+    },
+    {
+      "space_name": "shared_space",
+      "space_size": 0,
+      "space_used_size": 0,
+      "space_available_size": 0,
+      "physical_space_size": 0
+    },
+    {
+      "space_name": "trusted_space",
+      "space_size": 3928064,
+      "space_used_size": 3688664,
+      "space_available_size": 238840,
+      "physical_space_size": 3928064
+    },
+    {
+      "space_name": "shared_trusted_space",
+      "space_size": 0,
+      "space_used_size": 0,
+      "space_available_size": 0,
+      "physical_space_size": 0
+    },
+    {
+      "space_name": "new_large_object_space",
+      "space_size": 0,
+      "space_used_size": 0,
+      "space_available_size": 1048576,
+      "physical_space_size": 0
+    },
+    {
+      "space_name": "large_object_space",
+      "space_size": 4513792,
+      "space_used_size": 4472768,
+      "space_available_size": 0,
+      "physical_space_size": 4513792
+    },
+    {
+      "space_name": "code_large_object_space",
+      "space_size": 0,
+      "space_used_size": 0,
+      "space_available_size": 0,
+      "physical_space_size": 0
+    },
+    {
+      "space_name": "shared_large_object_space",
+      "space_size": 0,
+      "space_used_size": 0,
+      "space_available_size": 0,
+      "physical_space_size": 0
+    },
+    {
+      "space_name": "shared_trusted_large_object_space",
+      "space_size": 0,
+      "space_used_size": 0,
+      "space_available_size": 0,
+      "physical_space_size": 0
+    },
+    {
+      "space_name": "trusted_large_object_space",
+      "space_size": 0,
+      "space_used_size": 0,
+      "space_available_size": 0,
+      "physical_space_size": 0
+    }
+  ],
+  "moduleCount": 1145,
+  "moduleGroups": {
+    "dist/app": {
+      "modules": 212,
+      "sourceBytes": 3378520
+    },
+    "dist/core": {
+      "modules": 108,
+      "sourceBytes": 1111042
+    },
+    "dist/stratix-agent": {
+      "modules": 42,
+      "sourceBytes": 315123
+    },
+    "dist/stratix-core": {
+      "modules": 23,
+      "sourceBytes": 93551
+    },
+    "dist/stratix-data-store": {
+      "modules": 7,
+      "sourceBytes": 36264
+    },
+    "dist/stratix-database": {
+      "modules": 10,
+      "sourceBytes": 158015
+    },
+    "dist/stratix-gateway": {
+      "modules": 130,
+      "sourceBytes": 2555853
+    },
+    "dist/stratix-nocodb": {
+      "modules": 2,
+      "sourceBytes": 11556
+    },
+    "dist/stratix-openclaw-adapter": {
+      "modules": 6,
+      "sourceBytes": 53998
+    },
+    "dist/stratix-orchestration": {
+      "modules": 8,
+      "sourceBytes": 72925
+    },
+    "dist/cjs": {
+      "modules": 72,
+      "sourceBytes": 655486
+    },
+    "other": {
+      "modules": 1,
+      "sourceBytes": 3483
+    },
+    "node_modules/@anthropic-ai/sdk": {
+      "modules": 52,
+      "sourceBytes": 252404
+    },
+    "node_modules/@noble/ed25519": {
+      "modules": 1,
+      "sourceBytes": 40054
+    },
+    "node_modules/accepts": {
+      "modules": 1,
+      "sourceBytes": 5253
+    },
+    "node_modules/mime-db": {
+      "modules": 10,
+      "sourceBytes": 1002187
+    },
+    "node_modules/mime-types": {
+      "modules": 9,
+      "sourceBytes": 27835
+    },
+    "node_modules/asynckit": {
+      "modules": 10,
+      "sourceBytes": 8230
+    },
+    "node_modules/axios": {
+      "modules": 1,
+      "sourceBytes": 261413
+    },
+    "node_modules/agent-base": {
+      "modules": 2,
+      "sourceBytes": 8405
+    },
+    "node_modules/https-proxy-agent": {
+      "modules": 3,
+      "sourceBytes": 10880
+    },
+    "node_modules/body-parser": {
+      "modules": 7,
+      "sourceBytes": 18269
+    },
+    "node_modules/content-type": {
+      "modules": 3,
+      "sourceBytes": 16516
+    },
+    "node_modules/bytes": {
+      "modules": 1,
+      "sourceBytes": 3613
+    },
+    "node_modules/call-bind-apply-helpers": {
+      "modules": 5,
+      "sourceBytes": 1119
+    },
+    "node_modules/call-bound": {
+      "modules": 1,
+      "sourceBytes": 687
+    },
+    "node_modules/combined-stream": {
+      "modules": 1,
+      "sourceBytes": 4687
+    },
+    "node_modules/content-disposition": {
+      "modules": 1,
+      "sourceBytes": 10551
+    },
+    "node_modules/cookie-signature": {
+      "modules": 1,
+      "sourceBytes": 1413
+    },
+    "node_modules/cookie": {
+      "modules": 1,
+      "sourceBytes": 8166
+    },
+    "node_modules/cors": {
+      "modules": 1,
+      "sourceBytes": 6587
+    },
+    "node_modules/debug": {
+      "modules": 3,
+      "sourceBytes": 11957
+    },
+    "node_modules/delayed-stream": {
+      "modules": 1,
+      "sourceBytes": 2319
+    },
+    "node_modules/depd": {
+      "modules": 1,
+      "sourceBytes": 10932
+    },
+    "node_modules/dotenv": {
+      "modules": 2,
+      "sourceBytes": 12391
+    },
+    "node_modules/dunder-proto": {
+      "modules": 1,
+      "sourceBytes": 980
+    },
+    "node_modules/ee-first": {
+      "modules": 1,
+      "sourceBytes": 1684
+    },
+    "node_modules/electron": {
+      "modules": 1,
+      "sourceBytes": 659
+    },
+    "node_modules/encodeurl": {
+      "modules": 1,
+      "sourceBytes": 1578
+    },
+    "node_modules/es-define-property": {
+      "modules": 1,
+      "sourceBytes": 288
+    },
+    "node_modules/es-errors": {
+      "modules": 7,
+      "sourceBytes": 524
+    },
+    "node_modules/es-object-atoms": {
+      "modules": 1,
+      "sourceBytes": 67
+    },
+    "node_modules/es-set-tostringtag": {
+      "modules": 1,
+      "sourceBytes": 1213
+    },
+    "node_modules/escape-html": {
+      "modules": 1,
+      "sourceBytes": 1362
+    },
+    "node_modules/etag": {
+      "modules": 1,
+      "sourceBytes": 2479
+    },
+    "node_modules/express": {
+      "modules": 7,
+      "sourceBytes": 61497
+    },
+    "node_modules/finalhandler": {
+      "modules": 1,
+      "sourceBytes": 5818
+    },
+    "node_modules/follow-redirects": {
+      "modules": 2,
+      "sourceBytes": 21876
+    },
+    "node_modules/form-data": {
+      "modules": 2,
+      "sourceBytes": 15318
+    },
+    "node_modules/forwarded": {
+      "modules": 1,
+      "sourceBytes": 1578
+    },
+    "node_modules/fresh": {
+      "modules": 1,
+      "sourceBytes": 2705
+    },
+    "node_modules/fs-extra": {
+      "modules": 28,
+      "sourceBytes": 41635
+    },
+    "node_modules/function-bind": {
+      "modules": 2,
+      "sourceBytes": 2169
+    },
+    "node_modules/get-intrinsic": {
+      "modules": 1,
+      "sourceBytes": 14439
+    },
+    "node_modules/get-proto": {
+      "modules": 3,
+      "sourceBytes": 1127
+    },
+    "node_modules/gopd": {
+      "modules": 2,
+      "sourceBytes": 303
+    },
+    "node_modules/graceful-fs": {
+      "modules": 4,
+      "sourceBytes": 25972
+    },
+    "node_modules/handlebars": {
+      "modules": 33,
+      "sourceBytes": 656487
+    },
+    "node_modules/has-flag": {
+      "modules": 1,
+      "sourceBytes": 330
+    },
+    "node_modules/has-symbols": {
+      "modules": 2,
+      "sourceBytes": 2369
+    },
+    "node_modules/has-tostringtag": {
+      "modules": 1,
+      "sourceBytes": 189
+    },
+    "node_modules/hasown": {
+      "modules": 1,
+      "sourceBytes": 206
+    },
+    "node_modules/http-errors": {
+      "modules": 1,
+      "sourceBytes": 6430
+    },
+    "node_modules/iconv-lite": {
+      "modules": 4,
+      "sourceBytes": 11035
+    },
+    "node_modules/inherits": {
+      "modules": 1,
+      "sourceBytes": 250
+    },
+    "node_modules/ipaddr.js": {
+      "modules": 1,
+      "sourceBytes": 19333
+    },
+    "node_modules/is-promise": {
+      "modules": 1,
+      "sourceBytes": 201
+    },
+    "node_modules/jsonfile": {
+      "modules": 2,
+      "sourceBytes": 2512
+    },
+    "node_modules/math-intrinsics": {
+      "modules": 8,
+      "sourceBytes": 781
+    },
+    "node_modules/media-typer": {
+      "modules": 1,
+      "sourceBytes": 3090
+    },
+    "node_modules/merge-descriptors": {
+      "modules": 1,
+      "sourceBytes": 616
+    },
+    "node_modules/mitt": {
+      "modules": 1,
+      "sourceBytes": 349
+    },
+    "node_modules/ms": {
+      "modules": 1,
+      "sourceBytes": 3024
+    },
+    "node_modules/negotiator": {
+      "modules": 5,
+      "sourceBytes": 18504
+    },
+    "node_modules/object-assign": {
+      "modules": 1,
+      "sourceBytes": 2108
+    },
+    "node_modules/object-inspect": {
+      "modules": 2,
+      "sourceBytes": 19101
+    },
+    "node_modules/on-finished": {
+      "modules": 1,
+      "sourceBytes": 4430
+    },
+    "node_modules/once": {
+      "modules": 1,
+      "sourceBytes": 935
+    },
+    "node_modules/openai": {
+      "modules": 115,
+      "sourceBytes": 385317
+    },
+    "node_modules/parseurl": {
+      "modules": 1,
+      "sourceBytes": 2809
+    },
+    "node_modules/path-to-regexp": {
+      "modules": 1,
+      "sourceBytes": 14528
+    },
+    "node_modules/proxy-addr": {
+      "modules": 1,
+      "sourceBytes": 7340
+    },
+    "node_modules/qs": {
+      "modules": 5,
+      "sourceBytes": 51730
+    },
+    "node_modules/range-parser": {
+      "modules": 1,
+      "sourceBytes": 2900
+    },
+    "node_modules/raw-body": {
+      "modules": 1,
+      "sourceBytes": 7171
+    },
+    "node_modules/router": {
+      "modules": 3,
+      "sourceBytes": 25354
+    },
+    "node_modules/safer-buffer": {
+      "modules": 1,
+      "sourceBytes": 2110
+    },
+    "node_modules/send": {
+      "modules": 1,
+      "sourceBytes": 20341
+    },
+    "node_modules/serve-static": {
+      "modules": 1,
+      "sourceBytes": 4489
+    },
+    "node_modules/setprototypeof": {
+      "modules": 1,
+      "sourceBytes": 407
+    },
+    "node_modules/side-channel-list": {
+      "modules": 1,
+      "sourceBytes": 3289
+    },
+    "node_modules/side-channel-map": {
+      "modules": 1,
+      "sourceBytes": 1981
+    },
+    "node_modules/side-channel-weakmap": {
+      "modules": 1,
+      "sourceBytes": 2708
+    },
+    "node_modules/side-channel": {
+      "modules": 1,
+      "sourceBytes": 1222
+    },
+    "node_modules/source-map": {
+      "modules": 11,
+      "sourceBytes": 101736
+    },
+    "node_modules/sql.js": {
+      "modules": 1,
+      "sourceBytes": 46406
+    },
+    "node_modules/statuses": {
+      "modules": 2,
+      "sourceBytes": 4399
+    },
+    "node_modules/supports-color": {
+      "modules": 1,
+      "sourceBytes": 2748
+    },
+    "node_modules/toidentifier": {
+      "modules": 1,
+      "sourceBytes": 504
+    },
+    "node_modules/type-is": {
+      "modules": 1,
+      "sourceBytes": 5396
+    },
+    "node_modules/universalify": {
+      "modules": 1,
+      "sourceBytes": 706
+    },
+    "node_modules/unpipe": {
+      "modules": 1,
+      "sourceBytes": 1118
+    },
+    "node_modules/vary": {
+      "modules": 1,
+      "sourceBytes": 2930
+    },
+    "node_modules/wrappy": {
+      "modules": 1,
+      "sourceBytes": 905
+    },
+    "node_modules/ws": {
+      "modules": 14,
+      "sourceBytes": 135690
+    },
+    "node_modules/zod": {
+      "modules": 95,
+      "sourceBytes": 1010773
+    }
+  },
+  "worldState": {
+    "fields": {
+      "units": {
+        "kind": "array",
+        "entries": 0,
+        "serializedBytes": 2
+      },
+      "missions": {
+        "kind": "array",
+        "entries": 0,
+        "serializedBytes": 2
+      },
+      "selection": {
+        "kind": "object",
+        "entries": null,
+        "serializedBytes": 47
+      },
+      "characters": {
+        "kind": "array",
+        "entries": 0,
+        "serializedBytes": 2
+      },
+      "notices": {
+        "kind": "array",
+        "entries": 0,
+        "serializedBytes": 2
+      },
+      "links": {
+        "kind": "array",
+        "entries": 0,
+        "serializedBytes": 2
+      },
+      "messages": {
+        "kind": "array",
+        "entries": 0,
+        "serializedBytes": 2
+      },
+      "detectedAgents": {
+        "kind": "array",
+        "entries": 13,
+        "serializedBytes": 2009
+      },
+      "tasks": {
+        "kind": "array",
+        "entries": 0,
+        "serializedBytes": 2
+      },
+      "selectionGroups": {
+        "kind": "Map",
+        "entries": 0,
+        "serializedBytes": 2
+      },
+      "sessions": {
+        "kind": "array",
+        "entries": 0,
+        "serializedBytes": 2
+      },
+      "projectInstances": {
+        "kind": "array",
+        "entries": 2,
+        "serializedBytes": 537
+      },
+      "activeInstanceId": {
+        "kind": "object",
+        "entries": null,
+        "serializedBytes": 4
+      }
+    },
+    "serializedBytes": 2794
+  }
+}

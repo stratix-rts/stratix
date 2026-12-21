@@ -1060,6 +1060,199 @@ describe('G2 写范围判官 · 有效基点两向语义（合法前移基点不
   }, 60_000);
 });
 
+// ── 快照基点链上溯（@since task_1797871583165_73 · t22/t62 两连实证）────────────────────
+// 登记基点是快照/WIP 提交（不在集成分支祖先链上）时，方向一旧闸（共同祖先是登记基点的
+// 后代）永不成立 ⇒ 一律落保守方向二 ⇒ 快照续跑单合法并 master 后，merge 带入的集成分支
+// 历史增量被误判 write_scope_violation。放宽后：沿登记基点第一父链上溯找锚点（快照链的
+// master 侧父），方向一闸改为「共同祖先是锚点的后代」。四态钉死：
+//   ① 快照基点 + 并 master ⇒ merge 增量假阳消失，真越界照判死；
+//   ② 合法前移基点（登记基点在链上 ⇒ 锚点就是它自己）⇒ 与旧闸逐字等价（零回归）；
+//   ③ 登记基点与集成分支无公共祖先 ⇒ 锚点 null ⇒ 保守方向二（现状不变）；
+//   ④ 登记基点是快照合并提交（锚点 == 共同祖先）且其后混入越界提交 ⇒ merge 增量
+//     假阳消失（不误伤）、越界提交仍从 ② 与基点差量两条腿照判死（不放过）。
+describe('G2 写范围判官 · 快照基点链上溯（快照基点 + 并 master 不误伤）', () => {
+  it('① 快照基点 + 合法并 master ⇒ merge 增量假阳消失、worker 真越界照判死', async () => {
+    const fixture = await makeEffectiveBaselineFixture('write-scope-snapshot-anchor-');
+    try {
+      // 快照链：交付分支从登记基点长出，先落一个快照提交 S1（此后登记基点不再在
+      // 集成分支祖先链上——集成分支头 B 与 S1 平行），再并集成分支头 ⇒ t62 形态。
+      // 登记基点传**快照提交 S1**（不在链上）：旧闸（共同祖先是登记基点的后代）在此
+      // 形态永不成立 ⇒ 落保守方向二 ⇒ merge 增量被误判（正是 t22/t62 的假阳）。
+      const deliveryCwd = addDeliveryWorktree(fixture, 'stratix/task-snapshot', fixture.registeredBase);
+      await fs.writeFile(
+        path.join(deliveryCwd, 'reports/perf/measure.md'),
+        '# 测量口径（快照存档）\n',
+        'utf8',
+      );
+      git(deliveryCwd, ['add', '-A']);
+      git(deliveryCwd, ['commit', '-m', 'snapshot wip']);
+      const snapshotCommit = git(deliveryCwd, ['rev-parse', 'HEAD']);
+      git(deliveryCwd, ['merge', '--no-edit', fixture.integrationHead]);
+      // worker 在并完 master 的分支上落本次交付（真越界照判）。
+      await fs.writeFile(
+        path.join(deliveryCwd, 'src/app/services/worker-guard.ts'),
+        'export const WORKER_GUARD = 1;\n',
+        'utf8',
+      );
+      git(deliveryCwd, ['add', '-A']);
+      git(deliveryCwd, ['commit', '-m', 'worker delivery']);
+
+      const result = await reviewEffectiveBaseline(
+        deliveryCwd,
+        snapshotCommit,
+        'write_scope_snapshot_anchor',
+      );
+
+      // 快照基点 + 合法并 master ⇒ 审计只判 worker 自身文件：merge 带入的
+      // master 增量不再混进判罚（t22/t62 的假阳消失）。
+      expect(result.status).toBe('failed');
+      expect(result.failureCode).toBe('write_scope_violation');
+      expect(result.audit.writeScope.violations).toContain('src/app/services/worker-guard.ts');
+      expect(result.audit.writeScope.violations).not.toContain('src/app/services/pool-guard.ts');
+      expect(result.audit.writeScope.violations).not.toContain('docs/repo-split/move-manifest.md');
+      // 留痕：锚点 = 快照提交沿第一父链上溯到的 master 侧父（= 登记基点的父 A），
+      // 有效基点前移到共同祖先（集成分支头）。
+      expect(result.audit.baselineDrift?.anchorCommit).toBe(fixture.registeredBase);
+      expect(result.audit.baselineDrift?.mergeBase).toBe(fixture.integrationHead);
+      expect(result.audit.baselineDrift?.effectiveBase).toBe(fixture.integrationHead);
+      // 共同祖先差量只剩 worker 自身提交，不含 master 增量（留痕语义自洽）。
+      expect(result.audit.baselineDrift?.mergeBasePaths).toContain('src/app/services/worker-guard.ts');
+      expect(result.audit.baselineDrift?.mergeBasePaths).not.toContain('docs/repo-split/move-manifest.md');
+    } finally {
+      await destroyFixtureRepo(fixture.sourceRoot);
+    }
+  }, 60_000);
+
+  it('② 登记基点在集成分支祖先链上 ⇒ 锚点就是登记基点（与旧闸逐字等价）', async () => {
+    const fixture = await makeEffectiveBaselineFixture('write-scope-anchor-normal-');
+    try {
+      // 既有「合法前移基点」用例的同一拓扑（共同祖先领先 ⇒ 方向一成立），这里只钉
+      // 锚点留痕：登记基点在链上 ⇒ 锚点 == 登记基点 ⇒ 判定与旧闸逐字等价。
+      const deliveryCwd = addDeliveryWorktree(fixture, 'stratix/task-anchor-normal', fixture.integrationHead);
+      await fs.writeFile(
+        path.join(deliveryCwd, 'src/app/services/worker-guard.ts'),
+        'export const WORKER_GUARD = 1;\n',
+        'utf8',
+      );
+      git(deliveryCwd, ['add', '-A']);
+      git(deliveryCwd, ['commit', '-m', 'worker delivery']);
+
+      const result = await reviewEffectiveBaseline(
+        deliveryCwd,
+        fixture.registeredBase,
+        'write_scope_anchor_normal',
+      );
+
+      expect(result.status).toBe('failed');
+      expect(result.failureCode).toBe('write_scope_violation');
+      expect(result.audit.writeScope.violations).toContain('src/app/services/worker-guard.ts');
+      expect(result.audit.baselineDrift?.anchorCommit).toBe(fixture.registeredBase);
+      expect(result.audit.baselineDrift?.mergeBase).toBe(fixture.integrationHead);
+      expect(result.audit.baselineDrift?.effectiveBase).toBe(fixture.integrationHead);
+    } finally {
+      await destroyFixtureRepo(fixture.sourceRoot);
+    }
+  }, 60_000);
+
+  it('③ 登记基点与集成分支无公共祖先 ⇒ 锚点 null ⇒ 保守方向二（现状不变）', async () => {
+    const fixture = await makeEffectiveBaselineFixture('write-scope-anchor-orphan-');
+    try {
+      // 孤儿基点：不共享任何历史的独立根提交（`--orphan` 检出后提交 ⇒ 与集成分支
+      // 无公共祖先 ⇒ 锚点解析为空 ⇒ 闸不放行）。
+      const orphanRoot = path.join(fixture.sourceRoot, 'orphan');
+      await fs.mkdir(orphanRoot, { recursive: true });
+      git(fixture.sourceRoot, ['worktree', 'add', '--detach', orphanRoot, fixture.integrationHead]);
+      git(orphanRoot, ['checkout', '--orphan', 'orphan-base']);
+      await fs.rm(path.join(orphanRoot, 'reports'), { recursive: true, force: true });
+      await fs.rm(path.join(orphanRoot, 'src'), { recursive: true, force: true });
+      await fs.writeFile(path.join(orphanRoot, 'orphan.txt'), 'orphan root\n', 'utf8');
+      git(orphanRoot, ['add', '-A']);
+      git(orphanRoot, ['commit', '-m', 'orphan root']);
+      const orphanBase = git(orphanRoot, ['rev-parse', 'HEAD']);
+      git(fixture.sourceRoot, ['worktree', 'remove', orphanRoot]);
+
+      // 交付分支并孤儿基点 ⇒ 登记基点与集成分支头无公共祖先 ⇒ 锚点为空 ⇒
+      // 方向一闸不放行，落保守方向二。
+      const deliveryCwd = addDeliveryWorktree(fixture, 'stratix/task-orphan', fixture.integrationHead);
+      git(deliveryCwd, ['merge', '--no-edit', '--allow-unrelated-histories', orphanBase]);
+      await fs.writeFile(
+        path.join(deliveryCwd, 'reports/perf/measure.md'),
+        '# 测量口径（本次交付）\n',
+        'utf8',
+      );
+      git(deliveryCwd, ['add', '-A']);
+      git(deliveryCwd, ['commit', '-m', 'worker delivery on orphan base']);
+
+      const result = await reviewEffectiveBaseline(
+        deliveryCwd,
+        orphanBase,
+        'write_scope_anchor_orphan',
+      );
+
+      // 保守方向行为不变（判别式）：有效基点 = 孤儿登记基点 ⇒ 相对差异是整棵并进来的
+      // 正常树（master 增量照旧进判罚）；若方向一闸被错误放行，有效基点会前移到共同
+      // 祖先（集成分支头），差量只剩 orphan.txt ⇒ 反而放行。判死正是「锚点 null ⇒
+      // 闸不放行」的证据；无漂移证据留痕（hiddenPaths / mergeBasePaths 皆空 ⇒ 无键）。
+      expect(result.status).toBe('failed');
+      expect(result.failureCode).toBe('write_scope_violation');
+      expect(result.audit.writeScope.violations).toContain('src/app/services/pool-guard.ts');
+      expect(result.audit.baselineDrift ?? null).toBeNull();
+    } finally {
+      await destroyFixtureRepo(fixture.sourceRoot);
+    }
+  }, 60_000);
+
+  it('④ 登记基点为快照合并提交（锚点 == 共同祖先）且其后混入越界提交 ⇒ 不误伤且越界照判死', async () => {
+    const fixture = await makeEffectiveBaselineFixture('write-scope-anchor-foreign-');
+    try {
+      // 快照合并提交 M1（双父：快照 S1 + 集成分支头 B）⇒ 锚点 = merge-base(B, M1) = B。
+      // 分支与集成分支的共同祖先同样由 HEAD 血统算出 = B ⇒ candidate == anchor。
+      // 旧闸在此形态判 is-ancestor(M1, B) 假 ⇒ 落保守方向二 ⇒ M1 并 master 带入的
+      // 集成分支增量被误判（误伤形态）；放宽后方向一成立 ⇒ 假阳消失，且 M1 之后
+      // 混入的越界提交仍从 ②（工作树 vs 分支 HEAD）与基点相对差量两条腿进判罚。
+      const deliveryCwd = addDeliveryWorktree(fixture, 'stratix/task-anchor-foreign', fixture.registeredBase);
+      await fs.writeFile(
+        path.join(deliveryCwd, 'reports/perf/measure.md'),
+        '# 测量口径（快照存档）\n',
+        'utf8',
+      );
+      git(deliveryCwd, ['add', '-A']);
+      git(deliveryCwd, ['commit', '-m', 'snapshot wip']);
+      git(deliveryCwd, ['merge', '--no-edit', fixture.integrationHead]);
+      const snapshotMerge = git(deliveryCwd, ['rev-parse', 'HEAD']);
+      // M1 之后混入的「他人」越界提交（审计必须照判，不得因锚点 == 候选而放过）。
+      await fs.writeFile(
+        path.join(deliveryCwd, 'src/app/services/worker-guard.ts'),
+        'export const WORKER_GUARD = 1;\n',
+        'utf8',
+      );
+      git(deliveryCwd, ['add', '-A']);
+      git(deliveryCwd, ['commit', '-m', 'foreign out-of-scope commit']);
+
+      const result = await reviewEffectiveBaseline(
+        deliveryCwd,
+        snapshotMerge,
+        'write_scope_anchor_foreign',
+      );
+
+      // 假阳不误伤：M1 并 master 带入的集成分支增量不进判罚（放宽闸的价值面）。
+      expect(result.audit.writeScope.violations).not.toContain('src/app/services/pool-guard.ts');
+      expect(result.audit.writeScope.violations).not.toContain('docs/repo-split/move-manifest.md');
+      // 真越界照判死：锚点 == 候选 ⇒ 相对候选的差量看不见 M1 之后的提交，但越界仍从
+      // ②（工作树 vs 分支 HEAD）与基点相对差量两条腿进判罚，不得因闸放宽而放过。
+      expect(result.status).toBe('failed');
+      expect(result.failureCode).toBe('write_scope_violation');
+      expect(result.audit.writeScope.violations).toContain('src/app/services/worker-guard.ts');
+      // 留痕：锚点 == 共同祖先 == 集成分支头（放宽闸咬合最紧的那一态）。
+      expect(result.audit.baselineDrift?.anchorCommit).toBe(fixture.integrationHead);
+      expect(result.audit.baselineDrift?.mergeBase).toBe(fixture.integrationHead);
+      expect(result.audit.baselineDrift?.effectiveBase).toBe(fixture.integrationHead);
+    } finally {
+      await destroyFixtureRepo(fixture.sourceRoot);
+    }
+  }, 60_000);
+});
+
 describe('G2 写域外未跟踪文件单列（快照交付 R2 修面 · task_1797829760952_20）', () => {
   it('untracked 合同外 ⇒ 放行不判死：审计单列 observed_untracked 明细，changes 送审集合不变', async () => {
     const fixture = await makeFixtureRepo();

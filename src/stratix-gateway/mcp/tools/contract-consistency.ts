@@ -423,6 +423,25 @@ export function formatContractMismatchViolation(
 //   ① 2026-12-20 两单 SPEC 重放 = **零误报告警**；
 //   ② 历史真实漏列三例（adapters/dsh.ts / 零残留验收 4 文件 / 真机证据目录）
 //      **仍要被抓到**（降噪不许降过头 ⇒ 不许把真漏列一起吞掉）。
+//
+// ── 读意图降噪 R1 + 影响面降提示面（@since task_1797859800715_34）──────────
+//
+// 实证 task_1797854243999_10（mission_1797836469395_41，纯调研单）：SPEC 的
+//   「必读清单」列了 adapters/custom.ts、capability-registry.ts、claude.ts、
+//   manifest.ts、claude-mcp-client.ts、src/core/custom-agent.ts、
+//   packages/contracts/src/core/types.ts 与 docs 三件；合同 forbiddenPaths =
+//   src/**、packages/**。派单预检却把这些**只读引用**判成 declared_path
+//   「必须写」⇒ 连带 27 条 import_closure / test_impact 影响面全被报成
+//   「验收蕴含必须动但合同没覆盖 / 合同自相矛盾」—— 噪音盖住真缺陷。
+//
+// 本轮两条改动（各管一头，**都不放宽红线**）：
+//   ① **读意图补口**：「必读」进只读标记表（双向）、裸「读」进只向前标记表 ——
+//      「必读清单：X、Y」整串判读来源（「必读」整词优先，不与内嵌的「读」双算）；
+//   ② **影响面降提示面**：import_closure / test_impact 是「会被波及」的文件，
+//      **不是**写目标 ⇒ 一律不进 uncovered / forbiddenConflicts /
+//      suggestedAllowedPaths，改走 `impactAdvisories`（结果数据 + 警告文本的
+//      信息段，能回答「这条为什么没报」）。种子成因（declared_path /
+//      grep_residue / route_mount）判定**一字不动** ⇒ 真漏列仍要被抓到。
 
 /** 一条**强制触点**的成因分类。 */
 export type ContractAcceptanceTouchKind =
@@ -447,9 +466,53 @@ export interface ContractAcceptanceTouchPoint {
   readonly evidence: string;
 }
 
+/**
+ * **影响面**成因（「会被波及」而不是「必须写」）。
+ *
+ * why 单列一档：这两条成因推出来的是强制触点的**引用方 / 测试波及面** ——
+ *   它们「编译或验收会被波及」，但**不是**「worker 必须写」的落点。
+ */
+export type ContractAcceptanceImpactKind = 'import_closure' | 'test_impact';
+
+/**
+ * 一条**影响面**提示（不进差集、不判红线矛盾、不建议补合同）。
+ *
+ * why 单列一档（@since task_1797859800715_34）：实证 task_1797854243999_10
+ *   （mission_1797836469395_41，纯调研单）里，SPEC 的「必读清单」被误判成
+ *   「必须写」⇒ 连带 27 条 import_closure / test_impact 影响面全被报成
+ *   「验收蕴含必须动但合同没覆盖 / 合同自相矛盾」—— **噪音盖住真缺陷**。
+ *   影响面不是写目标 ⇒ 一律不进 `uncovered` / `forbiddenConflicts` /
+ *   `suggestedAllowedPaths`；但**必须看得见**（否则「这条为什么没报」没人答）。
+ *
+ * why 降提示面 ≠ 降过头：种子成因（`declared_path` / `grep_residue` /
+ *   `route_mount`）的判定**一字不动**，历史真实漏列仍要被抓到。
+ */
+export interface ContractAcceptanceImpactAdvisory {
+  /** 仓内相对路径（posix 归一后）。 */
+  readonly path: string;
+  /** 成因（影响面的来源）。 */
+  readonly kind: ContractAcceptanceImpactKind;
+  /** 证据（命中面说明）。 */
+  readonly evidence: string;
+  /** 为什么它没进差集（机器可读地回答「这条为什么没报」）。 */
+  readonly reason: string;
+}
+
+/** 影响面成因 ⇒ 提示文案里的「为什么没报」（单一出处）。 */
+const IMPACT_ADVISORY_REASON: Readonly<Record<ContractAcceptanceImpactKind, string>> = {
+  import_closure: '编译依赖闭包（引用了强制触点）—— 是「会被波及」的影响面，不是写目标',
+  test_impact: '验收 0 失败波及的测试文件 —— 是「会被波及」的影响面，不是写目标',
+};
+
 /** 合同↔验收一致性预检的判定结果（纯数据，无副作用）。 */
 export interface ContractAcceptanceGap {
-  /** 全部强制触点（保序去重）。 */
+  /**
+   * 全部**强制触点**（保序去重）—— 「必须动」的落点。
+   *
+   * why 不含影响面（@since task_1797859800715_34）：影响面（`import_closure` /
+   *   `test_impact`）不是写目标，混进来会让「强制触点 ⊆ 差集」这条不变量失真；
+   *   它们另走 {@link ContractAcceptanceGap.impactAdvisories} 一档。
+   */
   readonly touchPoints: readonly ContractAcceptanceTouchPoint[];
   /** 没被 allowedPaths 覆盖的那些（= 差集）。 */
   readonly uncovered: readonly ContractAcceptanceTouchPoint[];
@@ -465,6 +528,15 @@ export interface ContractAcceptanceGap {
    *   因为「为什么老报这条」没人答得上来）。
    */
   readonly readReferences: readonly DeclaredReadReference[];
+  /**
+   * **影响面**提示（`import_closure` / `test_impact` 成因 ⇒ 不进差集）。
+   *
+   * 只收**没被 allowedPaths 覆盖**的那些（已被合同覆盖的影响面没人关心）。
+   * 它们**不进** `uncovered` / `forbiddenConflicts` / `suggestedAllowedPaths` ——
+   * 是「会被波及」的文件，不是「你必须写」的落点（连落在 forbiddenPaths 内也
+   * **不构成**合同自相矛盾）。
+   */
+  readonly impactAdvisories: readonly ContractAcceptanceImpactAdvisory[];
 }
 
 /**
@@ -750,10 +822,16 @@ const SCOPE_INTENT_MARKERS: readonly string[] = [
  *   2026-12-20 双实证的 5 连误报里有三条落在这里：`docs/UBIQUITOUS-LANGUAGE.md`
  *   （「术语按 XX」纯引用）、`reports/design/whitebox-readiness-20261220.md`
  *   （背景引用）、`tsconfig.build-backend.json`（tsc --noEmit 只读）。
+ *
+ * why 加「必读」（@since task_1797859800715_34）：实证 task_1797854243999_10
+ *   （mission_1797836469395_41，纯调研单）的 SPEC 正文是「必读清单：A、B、C」——
+ *   「必读」不在本表 ⇒ 整串清单被判「必须写」⇒ 连带 27 条 import_closure /
+ *   test_impact 影响面全被报成「验收蕴含必须动但合同没覆盖 / 合同自相矛盾」，
+ *   噪音盖住真缺陷。「必读」与「先读 / 只读 / 阅读」同类（双向）。
  */
 const READ_INTENT_MARKERS: readonly string[] = [
   '先读', '只读', '仅读', '通读', '阅读', '查阅', '参考', '参照', '遵循', '依照', '比照',
-  '依据', '参见', '详见', '另见', '术语按', '术语以', '对照', '引用',
+  '依据', '参见', '详见', '另见', '术语按', '术语以', '对照', '引用', '必读',
 ];
 
 /**
@@ -762,8 +840,18 @@ const READ_INTENT_MARKERS: readonly string[] = [
  * why 不双向：「跑 npx jest src/a.test.ts」里的「跑」说的是**命令**，不是路径 ——
  *   实证 mission_1797713884137_13 的正文里「agent-detector.ts:98 … 只跑 npx …」
  *   那个 agent-detector.ts 恰恰是**要改的落点**；双向作用会把它误吞（真漏列）。
+ *
+ * why 加裸「读」（@since task_1797859800715_34）：纯调研单/对照单的正文常用
+ *   「读 A、B、C」这种不带前缀的形态（「先读」是带前缀的）—— 不认裸「读」⇒
+ *   整串清单被判「必须写」。裸「读」与「跑 / 执行 / 运行」同类：**只向前**作用
+ *   （路径**之后**的裸「读」不回头判读，避免「A 改完读 B 确认」这类正文里
+ *   B 被误吞）。
+ *
+ * why 不入「调研 / 研究」（同单裁决）：调研单里这两个词后面跟的路径**常常**就是
+ *   要落笔的产物（结论报告落点），入表会吞真落点；「必读 + 裸读」两条已覆盖
+ *   实证的清单形态 ⇒ 不加词、少误吞。
  */
-const FORWARD_ONLY_READ_MARKERS: readonly string[] = ['跑', '执行', '运行'];
+const FORWARD_ONLY_READ_MARKERS: readonly string[] = ['跑', '执行', '运行', '读'];
 
 /**
  * 写语义标记（出现在路径之前 ⇒ 该路径是写语义落点）。
@@ -824,6 +912,13 @@ interface DeclaredIntentMarker {
  *
  * why 同位置取**最长**词：`不改`（红线）必须压过 `改`（写）、`不动`（红线）必须
  *   压过 `动`（写）—— 否则「不改 src/a.ts」会被当成「改 src/a.ts」（写落点）。
+ *
+ * why 这条纪律同时兜住「必读」与裸「读」（@since task_1797859800715_34）：
+ *   「必读」两字里第二个字就是「读」—— 若两条都被认成标记，「必读清单：X、Y」
+ *   会先吃到「必读」（双向）再吃到「读」（只向前），**双算**两个标记。
+ *   但「必读」的**首字在前** ⇒ 扫描到「必」时同位置最长词就是「必读」（len 2），
+ *   命中后 `index += bestWord.length` **跳过内嵌的「读」** ⇒ 只发一个标记、
+ *   且是「必读」整词（双向）—— 不双算、不降级。
  */
 function scanDeclaredIntentMarkers(text: string): DeclaredIntentMarker[] {
   const markers: DeclaredIntentMarker[] = [];
@@ -1303,25 +1398,52 @@ function quotesModule(content: string, tails: readonly string[]): boolean {
  *   1. `grep_residue`：验收命令里的零残留 `git grep` ⇒ 命中文件必须改；
  *   2. `declared_path`：交付要求点名的落点（路径词 / 唯一 basename 文件）；
  *   3. `route_mount`：需求点名的新路由文件 + 被拆路由的挂载字面量连带面；
- *   4. `import_closure`：强制触点的引用方（编译依赖闭包）；
- *   5. `test_impact`：引用强制触点的测试（验收 0 失败波及面）。
+ *   4. `import_closure`：强制触点的引用方（编译依赖闭包）—— **影响面**；
+ *   5. `test_impact`：引用强制触点的测试（验收 0 失败波及面）—— **影响面**。
  *
  * 差集 = 强制触点里没被 allowedPaths 覆盖的那些 ⇒ 警告 + 补合同建议。
  * 落在 forbiddenPaths 里的 ⇒ 判「合同自相矛盾」，**不进建议**（红线不放宽）。
+ *
+ * 规则 4 / 5 是**影响面**（「会被波及」），不是写目标 ⇒ 一律不进差集 / 红线矛盾 /
+ *   补合同建议，改走 `impactAdvisories`（@since task_1797859800715_34，见文件头）。
  */
 export function findContractAcceptanceGaps(
   input: ContractAcceptanceInput,
 ): ContractAcceptanceGap {
   const existingFiles = new Set(input.repo.files);
-  const touchPoints: ContractAcceptanceTouchPoint[] = [];
-  const seen = new Set<string>();
+  // 强制触点（种子成因：declared_path / grep_residue / route_mount）与
+  // **影响面**（import_closure / test_impact）分两摞存 —— 后者不是写目标，
+  // 一律不进差集 / 红线矛盾 / 补合同建议（@since task_1797859800715_34）。
+  const seedTouchPoints = new Map<string, ContractAcceptanceTouchPoint>();
+  const impactTouchPoints = new Map<string, ContractAcceptanceImpactAdvisory>();
   // 纯读引用（降噪掉的那摞）：**不是**强制触点 ⇒ 不进 touchPoints、不参与连坐。
   const readReferences = extractDeclaredReadReferences(input.requirementTexts);
   const readOnlyPaths = new Set(readReferences.map((entry) => entry.token));
+  /**
+   * 记一条触点。
+   *
+   * why 影响面与强制触点分摞、且**种子优先**：影响面是「会被波及」的文件，
+   *   强制触点是「你必须写」的落点 —— 同一个文件若两处都命中，按**种子**判
+   *   （旧口径里它进差集；新口径不许把真漏列降成影响面 ⇒ 红线不动）。
+   */
   const push = (path: string, kind: ContractAcceptanceTouchKind, evidence: string): void => {
-    if (path.length === 0 || seen.has(path)) return;
-    seen.add(path);
-    touchPoints.push({ path, kind, evidence });
+    if (path.length === 0) return;
+    if (kind === 'import_closure' || kind === 'test_impact') {
+      if (seedTouchPoints.has(path)) return;
+      if (!impactTouchPoints.has(path)) {
+        impactTouchPoints.set(path, {
+          path,
+          kind,
+          evidence,
+          reason: IMPACT_ADVISORY_REASON[kind],
+        });
+      }
+      return;
+    }
+    impactTouchPoints.delete(path);
+    if (!seedTouchPoints.has(path)) {
+      seedTouchPoints.set(path, { path, kind, evidence });
+    }
   };
 
   // ── 规则 1：零残留 grep 命中面 ────────────────────────────────────────────
@@ -1398,7 +1520,7 @@ export function findContractAcceptanceGaps(
   //   全算成「必须动」）。差集里的种子才是真缺口 ⇒ 它的连带面才是真强制触点。
   const mountMap = readRouteMountMap(input.repo);
   let expansion = 0;
-  for (const touchPoint of [...touchPoints]) {
+  for (const touchPoint of [...seedTouchPoints.values()]) {
     if (expansion >= CONTRACT_ACCEPTANCE_EXPANSION_BUDGET) break;
     if (isCovered(touchPoint.path)) continue;
     // 连坐只从「必须写」的种子发起（2026-12-20 降噪）：纯读来源（术语表 / 背景文档 /
@@ -1441,6 +1563,7 @@ export function findContractAcceptanceGaps(
     }
   }
 
+  const touchPoints = [...seedTouchPoints.values()];
   const uncovered = touchPoints.filter((touchPoint) => !isCovered(touchPoint.path));
   const forbiddenConflicts = uncovered.filter((touchPoint) => isForbidden(touchPoint.path));
   const suggestedAllowedPaths = [
@@ -1450,7 +1573,23 @@ export function findContractAcceptanceGaps(
         .map((touchPoint) => touchPoint.path),
     ),
   ];
-  return { touchPoints, uncovered, forbiddenConflicts, suggestedAllowedPaths, readReferences };
+  // 影响面提示（@since task_1797859800715_34）：只收**没被合同覆盖**的那些 ——
+  //   已被 allowedPaths 覆盖的影响面没人关心；未覆盖的才需要回答
+  //   「这条为什么没报」（它是影响面，不是写目标 ⇒ 不进差集 / 不判红线矛盾 /
+  //   不建议补合同 —— 连落在 forbiddenPaths 内也不构成「合同自相矛盾」）。
+  const impactAdvisories: ContractAcceptanceImpactAdvisory[] = [];
+  for (const advisory of impactTouchPoints.values()) {
+    if (isCovered(advisory.path)) continue;
+    impactAdvisories.push(advisory);
+  }
+  return {
+    touchPoints,
+    uncovered,
+    forbiddenConflicts,
+    suggestedAllowedPaths,
+    readReferences,
+    impactAdvisories,
+  };
 }
 
 /**
@@ -1484,6 +1623,23 @@ export function formatContractAcceptanceWarning(gap: ContractAcceptanceGap): str
         + '（或它们的目录前缀）后重派；本预检不自动改合同。',
     );
   }
+  // ── 影响面信息段（@since task_1797859800715_34）──────────────────────────
+  //   why 要有这一段：影响面（import_closure / test_impact）从差集里拿掉之后，
+  //   「这条为什么没报」必须有人答得上来 —— 否则降噪又变成「悄悄少报」。
+  if (gap.impactAdvisories.length > 0) {
+    lines.push(
+      `影响面提示（**不进差集**，共 ${gap.impactAdvisories.length} 条）：以下文件是强制触点的`
+        + '编译依赖闭包 / 验收波及测试 —— 它们是「会被波及」的影响面，**不是**「你必须写」的落点 ⇒ '
+        + '本预检不把它们计入差集、不判「合同自相矛盾」、也不建议补进 allowedPaths'
+        + '（即便它们落在 forbiddenPaths 内也**不构成**合同自相矛盾）：',
+    );
+    for (const advisory of gap.impactAdvisories) {
+      lines.push(
+        `  · 影响面：${advisory.path}（成因：${advisory.kind}；证据：${advisory.evidence}；`
+          + `没报原因：${advisory.reason}）`,
+      );
+    }
+  }
   // 与 worker 侧「合同修订回路」的接口（@since task_1797742123403_1 · mission_1797734977554_72）：
   //   本预检管**派单方**的合同缺口（派单那一刻就能看出来）；回路管**worker 侧**才发现的缺口
   //   （合同漏列的落点要等干活时才知道）。两者互为兜底：预检说「补进 allowedPaths」，回路说
@@ -1514,6 +1670,12 @@ export function formatContractAcceptanceAutoExtend(
     lines.push(
       `forbiddenPaths 内的强制触点未并入（红线不放宽）：`
         + gap.forbiddenConflicts.map((touchPoint) => touchPoint.path).join('、'),
+    );
+  }
+  if (gap.impactAdvisories.length > 0) {
+    lines.push(
+      `影响面未并入（不是写目标，共 ${gap.impactAdvisories.length} 条）：`
+        + gap.impactAdvisories.map((advisory) => advisory.path).join('、'),
     );
   }
   return lines.join('\n');

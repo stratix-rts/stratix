@@ -107,6 +107,18 @@ import {
   type DualTrackTrackSpec,
   type MissionDualTrackRecord,
 } from './dualtrack';
+// @since task_1797854573942_16：零交付改道的留痕文案（判据在 ./failed-delivery-disposition.ts，
+//   本层只写相位；文案与判据同源，免得同一死因两种说法）。
+import {
+  failedEmptyDeliveryDeferNote,
+  failedEmptyDeliveryKeptRunningNote,
+  failedSnapshotReviewNote,
+  // @since task_1797879747092_6：第四类运营死因（上游限流 rate_limited）的判据与留痕文案
+  //   —— 名单只有一份（./failed-delivery-disposition.ts），本层只写相位。
+  operationalFailureCauseLabel,
+  operationalFailureDeferNote,
+  operationalFailureKeptRunningNote,
+} from './failed-delivery-disposition';
 import {
   describeLineageViolation,
   findBlockingCheckpointNote,
@@ -134,10 +146,10 @@ import {
   shortMissionId,
   validateMissionDecomposition,
   // @since mission_1797729295653_32：运营死因改道的判据与留痕文案（包函数，原样转发）。
+  //   @since task_1797879747092_6：留痕文案改走 src 侧的 operationalFailure*（第四类上游限流
+  //   要指名死因）⇒ 包内那两份文案在本层不再直接引用（判据仍由 applyMissionDeferral 原样转发）。
   DEFERRAL_BLOCKING_TASK_STATUSES,
   applyMissionDeferral,
-  missionDeferNote,
-  missionKeptRunningNote,
   // @since task_1797796910300_1：撤回判据单源（相位合法性一份出处，manager 只喂挂载计数）。
   missionWithdrawDecision,
   // @since task_1797829722931_18：收割判据单源（相位合法性一份出处，manager 只喂并回计数）。
@@ -484,16 +496,21 @@ export interface MissionManager {
   /**
    * **运营死因改道**（@since mission_1797729295653_32）：角色任务 failed 且失败分类码 ∈
    * 运营死因名单（`spawn_failed` 车道拉起失败 / `output_budget_exceeded` 输出预算耗尽 /
-   * `timeout` 墙钟截断）时，编组任务**不连坐 cancelled** ——
+   * `timeout` 墙钟截断 / **`rate_limited` 上游限流**（第四类，@since task_1797879747092_6））时，
+   * 编组任务**不连坐 cancelled** ——
    * 落回 `pending`（待确认，可再次 `stratix_mission_confirm` 重派），保留 brief / units / labels。
    *
    * why 归在这一层：编组账的真相源只有本 manager（相位写入权唯一），
    *   而「还有没有别的在办挂载任务」这件事只有**任务账**知道（`state.tasks`）——
    *   判据在包函数（`missionDeferralDecision`，单一真相源），取数与写入在本层。
    *
+   * why 第四类走同一个方法（不另起炉灶）：第四类是**同一种归因**（环境 / 上游容量，不是工作质量）
+   *   ⇒ 相位写入路径、留痕纪律、通知口径全部同路复用；包内名单认不了它（包是本单红线），
+   *   判据落在 src 侧的扩展名单（`./failed-delivery-disposition.ts` —— 名单只有一份）。
+   *
    * @param taskId 触发改道的角色任务 id（写进检查点留痕；也是「其他挂载任务」的排除项）。
    * @param options.failureCode 失败分类码（`taskFailureCode(...)` 的结果）；不在运营死因名单
-   *   ⇒ 判 `not-operational`、相位一个字不动。
+   *   （含 src 侧扩展名单）⇒ 判 `not-operational`、相位一个字不动。
    * @returns 改道回执：`deferred`（相位已回 pending）/ `kept-running`（还有在办兄弟任务，
    *   相位不动）/ `not-operational`（不是运营死因）/ `rejected`（编组不存在或不在 running）。
    */
@@ -502,6 +519,42 @@ export interface MissionManager {
     taskId: string,
     options?: { readonly failureCode?: string | null }
   ): MissionDeferralResult;
+  /**
+   * **零交付失败的改道**（@since task_1797854573942_16）：角色任务 failed 且**这次失败没留下
+   *   任何交付物**（零改动零快照）⇒ 编组任务**不连坐 `cancelled`** ⇒ 相位回 `pending`
+   *   （待确认，可再次 `stratix_mission_confirm` 重派），保留 brief / units / labels。
+   *
+   * why 与 `deferMission`（运营死因改道）分两个方法：判据不同（分类码名单 vs 交付状态维），
+   *   相位写入路径相同 —— 判据只有一份（`./failed-delivery-disposition.ts` 的
+   *   `missionDispositionForFailedTask`），调用方判好后传进来，本层只写相位。
+   *
+   * @param taskId 触发改道的角色任务 id（留痕 + 「其他挂载任务」的排除项）。
+   * @returns 改道回执：`deferred`（相位已回 pending）/ `kept-running`（还有在办兄弟任务，
+   *   相位不动）/ `rejected`（编组不存在或不在 running）。
+   */
+  deferMissionForEmptyDelivery(
+    missionId: string,
+    taskId: string,
+    options?: { readonly failureCode?: string | null }
+  ): MissionDeferralResult;
+  /**
+   * **快照已成形失败的落待复核**（@since task_1797854573942_16）：角色任务 failed 且这次失败
+   *   **留下了交付快照**（工作区分支长出过提交）⇒ 编组任务**不连坐 `cancelled`** ——
+   *   落 `awaiting_review`（待复核），交付可经 `stratix_delivery_merge` 原生并回。
+   *
+   * why 落待复核而不是回 `pending`：有交付物就**不是**「这单没干活」—— 父会话要复核的是
+   *   那份交付（并回 / 废弃），不是重派同一单（重派会把已交付的东西再做一遍）。
+   *
+   * @param taskId 触发落相位的角色任务 id（写进检查点留痕）。
+   * @param options.failureCode 失败分类码（留痕用）；options.headCommit 交付快照的 head 提交
+   *   （留痕指名哪一笔交付；缺省写「未知提交」）。
+   * @returns 落相位后的编组任务；编组不存在 / 当前相位不接受 ⇒ null（静默，由调用方留痕）。
+   */
+  settleMissionForDeliveryReview(
+    missionId: string,
+    taskId: string,
+    options?: { readonly failureCode?: string | null; readonly headCommit?: string | null }
+  ): MissionView | null;
   /**
    * **一次原子拆解**（@since task_201_02）：把父任务拆成 2..6 个子任务，父子树一次落库。
    *
@@ -1561,7 +1614,8 @@ class Manager implements MissionManager {
    * **运营死因改道**（@since mission_1797729295653_32）：running → pending。
    *
    * what：角色任务 failed 且失败分类码 ∈ 运营死因名单（`spawn_failed` / `output_budget_exceeded` /
-   *   `timeout`）⇒ 归因在车道 / 预算 / 时序，不在「这单做砸了」⇒ **编组不连坐 cancelled**：
+   *   `timeout` / **`rate_limited` 上游限流**，第四类 @since task_1797879747092_6）
+   *   ⇒ 归因在车道 / 预算 / 时序 / 上游容量，不在「这单做砸了」⇒ **编组不连坐 cancelled**：
    *   同编组下没有别的在办挂载任务 ⇒ 相位回 `pending`（可再次 confirm 重派）；
    *   还有在跑的兄弟任务 ⇒ 相位不动（那批活儿还得干完）。
    *
@@ -1569,6 +1623,11 @@ class Manager implements MissionManager {
    *   （编组账真相源），而「还有没有别的在办挂载任务」只有**任务账**知道（`state.tasks`）——
    *   判据本身（哪些码算运营死因、什么算「在办」）由 `@stratix/task-engine` 的
    *   `missionDeferralDecision` 一份给出，本层不另抄一份。
+   *
+   * why 第四类（`rate_limited`）也归这一档：**同一种归因**（环境 / 上游容量）⇒ 判据结构、
+   *   相位写入路径、留痕纪律全部同路复用（不另起炉灶）。第四类已收编进**包内**名单
+   *   （@since task_1797882798390_22 ⇒ 单一出处回到 `@stratix/task-engine`），
+   *   包内判据原生就认它 ⇒ 本层**不必再补判**。
    *
    * why 不静默：改道成功 / 未改道（还有在跑的兄弟任务）都写一条检查点留痕
    *   （事件名 `mission_deferred`），否则板上看不出「这里本该改道」。
@@ -1595,25 +1654,31 @@ class Manager implements MissionManager {
     const tasks = this.store.getState().tasks ?? [];
     const siblings = tasks.filter((task) => task.missionId === missionId && task.id !== taskId);
     const blocking = siblings.filter((task) => DEFERRAL_BLOCKING_TASK_STATUSES.has(task.status));
+    const otherMountedTaskStatuses = siblings.map((task) => task.status);
     // 判据 + 相位迁移同源（@stratix/task-engine 的 applyMissionDeferral）：本层不另抄一份。
     const applied = applyMissionDeferral(current, {
       failureCode: options.failureCode ?? null,
-      otherMountedTaskStatuses: siblings.map((task) => task.status),
+      otherMountedTaskStatuses,
     });
-    if (applied.outcome === 'not-operational') {
+    // **第四类运营死因**（上游限流 `rate_limited`）已收编进**包内**名单
+    //   （@since task_1797882798390_22）⇒ `applyMissionDeferral`（= 包内 `missionDeferralDecision`）
+    //   原生就认它 ⇒ 这里**不必再补判**（相位写入路径与包内三类**完全同路**：同一个 defer 动作、
+    //   同一条留痕纪律）。行为逐字不变：旧结构下那一支补判对第四类也只是回同样的结论。
+    const outcome: 'deferred' | 'kept-running' | 'not-operational' | 'rejected' = applied.outcome;
+    if (outcome === 'not-operational') {
       // 不是运营死因 ⇒ 走既有处置（一个字不改），本层不碰相位。
       this.reportRejection('mission.defer', 'illegal-transition', missionId);
       return { outcome: 'not-operational', mission: null };
     }
-    if (applied.outcome === 'kept-running') {
+    if (outcome === 'kept-running') {
       // 还有在办的兄弟任务 ⇒ 相位不动，但**留痕**（绝不静默）。
       this.checkpointMission(
         missionId,
-        missionKeptRunningNote({ code, taskId, missionId, blockingTaskIds: blocking.map((task) => task.id) })
+        operationalFailureKeptRunningNote({ code, taskId, missionId, blockingTaskIds: blocking.map((task) => task.id) })
       );
       return { outcome: 'kept-running', mission: current };
     }
-    if (applied.outcome === 'rejected') {
+    if (outcome === 'rejected') {
       this.reportRejection('mission.defer', 'illegal-transition', missionId);
       this.notify(
         'warn',
@@ -1628,12 +1693,135 @@ class Manager implements MissionManager {
       missionId
     );
     if (!deferred) return { outcome: 'rejected', mission: null };
-    this.checkpointMission(missionId, missionDeferNote({ code, taskId, missionId }));
+    this.checkpointMission(missionId, operationalFailureDeferNote({ code, taskId, missionId }));
     this.notify(
       'info',
-      `任务「${deferred.title}」因运营死因（${code}）退回待确认（pending）—— 可再次确认重派`
+      `任务「${deferred.title}」因${operationalFailureCauseLabel(code)}（${code}）退回待确认（pending）—— 可再次确认重派`
     );
     return { outcome: 'deferred', mission: deferred };
+  }
+
+  /**
+   * **零交付失败的改道**（@since task_1797854573942_16）：running → pending。
+   *
+   * what：角色任务 failed 且**这次失败没留下任何交付物**（零改动零快照）⇒ 编组任务
+   *   **不连坐 `cancelled`**（那是误伤：没有交付物就没有可复核的东西）⇒ 相位回 `pending`
+   *   （待确认），保留 brief / units / labels，父会话可再次 `stratix_mission_confirm` 重派。
+   *
+   * why 与既有 `deferMission`（运营死因改道）**分成两个方法**而不是并成一个：
+   *   两者的**判据不同**（运营死因 = 分类码 ∈ 名单；零交付 = 交付状态维），
+   *   而**相位写入路径完全相同**（running → pending + 留痕 + 通知）。
+   *   本方法只做写入面；判据由调用方（app 侧 `task-service`）用
+   *   `missionDispositionForFailedTask`（`./failed-delivery-disposition.ts` —— 交付状态维的
+   *   单一出处）判好后传进来 —— **判据不在本方法里**（与既有 deferMission 同一纪律）。
+   *
+   * why 判据落在 `src/` 而不是包内：`packages/task-engine/**` 是本单红线（禁改）——
+   *   交付状态维是新维度，只能在 `src/` 侧落一份（两处各写一份必然漂）。
+   *
+   * @param taskId 触发改道的角色任务 id（留痕 + 「其他挂载任务」的排除项）。
+   * @param options.failureCode 失败分类码（`taskFailureCode(...)` 的结果）；缺省 `unknown`。
+   * @returns 改道回执：`deferred`（相位已回 pending）/ `kept-running`（还有在办兄弟任务，
+   *   相位不动）/ `rejected`（编组不存在或不在 running）。
+   */
+  deferMissionForEmptyDelivery(
+    missionId: string,
+    taskId: string,
+    options: { readonly failureCode?: string | null } = {}
+  ): MissionDeferralResult {
+    const current = this.store.getState().missions.find((item) => item.id === missionId);
+    if (!current) {
+      this.reportRejection('mission.defer', 'not-found', missionId);
+      return { outcome: 'rejected', mission: null };
+    }
+    if (current.phase !== 'running') {
+      this.reportRejection('mission.defer', 'illegal-transition', missionId);
+      this.notify(
+        'warn',
+        `任务「${current.title}」当前是 ${current.phase}，只有在跑的编组任务能因零交付退回待确认`
+      );
+      return { outcome: 'rejected', mission: null };
+    }
+    const code = options.failureCode ?? 'unknown';
+    const tasks = this.store.getState().tasks ?? [];
+    const siblings = tasks.filter((task) => task.missionId === missionId && task.id !== taskId);
+    const blocking = siblings.filter((task) => DEFERRAL_BLOCKING_TASK_STATUSES.has(task.status));
+    // 还有在办的兄弟任务 ⇒ 相位不动（那批活儿还得干完），但**留痕**（绝不静默）。
+    // 与运营死因改道同一把尺（`DEFERRAL_BLOCKING_TASK_STATUSES` 来自包内，判据不另抄）。
+    if (blocking.length > 0) {
+      this.checkpointMission(
+        missionId,
+        failedEmptyDeliveryKeptRunningNote({
+          code,
+          taskId,
+          missionId,
+          blockingTaskIds: blocking.map((task) => task.id),
+        })
+      );
+      return { outcome: 'kept-running', mission: current };
+    }
+    const deferred = this.finish(
+      this.commit(missionId, [{ type: 'defer' }]),
+      undefined,
+      'mission.defer',
+      missionId
+    );
+    if (!deferred) return { outcome: 'rejected', mission: null };
+    this.checkpointMission(missionId, failedEmptyDeliveryDeferNote({ code, taskId, missionId }));
+    this.notify(
+      'info',
+      `任务「${deferred.title}」因零交付（${code}）退回待确认（pending）—— 可再次确认重派`
+    );
+    return { outcome: 'deferred', mission: deferred };
+  }
+
+  /**
+   * **快照已成形失败的落待复核**（@since task_1797854573942_16）：running → awaiting_review。
+   *
+   * what：角色任务 failed 且这次失败**留下了交付快照**（工作区分支长出过提交）⇒
+   *   编组任务**不连坐 `cancelled`**（那是误伤：交付已经成形，父会话要复核的是那份交付）⇒
+   *   相位落待复核，等父会话裁决（并回 / 废弃 / 返修）。
+   *
+   * why 与 `settleMission`（completed 回报的落点）复用同一条相位写入路径（`{type:'settle'}`）：
+   *   相位机只有一个 settle 动作，本层不另造动作（相位裁决在 machine.ts，判据单源）。
+   *
+   * why 判据不在本方法里：判据只有一份（`./failed-delivery-disposition.ts` 的
+   *   `missionDispositionForFailedTask` —— 交付状态维），调用方判好后传进来。
+   *
+   * @param taskId 触发落相位的角色任务 id（写进检查点留痕）。
+   * @param options.failureCode 失败分类码（留痕用）；options.headCommit 交付快照的 head 提交
+   *   （留痕指名哪一笔交付；缺省写「未知提交」）。
+   * @returns 落相位后的编组任务；编组不存在 / 当前相位不接受 ⇒ null（静默，由调用方留痕）。
+   */
+  settleMissionForDeliveryReview(
+    missionId: string,
+    taskId: string,
+    options: { readonly failureCode?: string | null; readonly headCommit?: string | null } = {}
+  ): MissionView | null {
+    const current = this.store.getState().missions.find((item) => item.id === missionId);
+    if (!current) {
+      this.reportRejection('mission.settle', 'not-found', missionId);
+      return null;
+    }
+    // 已在待复核：幂等（同一条编组下的第二个失败任务回报照样落地 —— 与 settleMission 同口径）。
+    if (current.phase === 'awaiting_review') return current;
+    const settled = this.finish(
+      this.commit(missionId, [{ type: 'settle' }]),
+      undefined,
+      'mission.settle',
+      missionId
+    );
+    if (!settled) return null;
+    this.noteDeliveryLineageOnSettle(missionId, settled);
+    this.checkpointMission(
+      missionId,
+      failedSnapshotReviewNote({
+        code: options.failureCode ?? 'unknown',
+        taskId,
+        missionId,
+        headCommit: options.headCommit ?? null,
+      })
+    );
+    return settled;
   }
 
   /**
