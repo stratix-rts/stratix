@@ -19,6 +19,36 @@ mcode 的启动命令是 `mise exec node@26.14.0 -- npx -y -p @minimax-ai/code@0
 两腿漂移 ⇒ 同一份 better-sqlite3 原生产物只可能满足一个 ABI ⇒ 车道不可用。
 **修复目标永远是「腿同源」，不是把 preflight 拦截调松。**
 
+### 0.1 两腿的解析位在哪（file:line · @since task_1797879777872_8 · m65）
+
+派单方要复核「两腿是不是同一来源解析的」，看这张表就够（**每一行都是生产代码的落点**）：
+
+> **术语别名**：本节的「**worker spec env 腿**」= §0 表里的「**spawn env PATH 腿**」
+> （同一条腿：环境对外声明的那颗 node）——§0 用的是探针口径的名字，本节用派单口径的名字。
+
+| 腿 | 解析位（file:line） | 读的是什么 |
+|---|---|---|
+| **worker spec env 腿**（环境对外声明的那颗） | ① `src/app/services/cli-transport/adapters/minimax.ts:617-632`（`prepare`：把 PATH 首位钉到钉版腿的 node bin 目录 + 注入 `MISE_ACTIVATE_AGGRESSIVE=1`）<br>② `src/app/services/cli-transport/adapters/minimax.ts:236-250`（`resolveMinimaxNodeBinDir`：`<mise 数据目录>/installs/node/<版本>/bin`）<br>③ `src/app/services/cli-transport/native-preflight.ts:758`（`resolveExecutableInPath('node', input.env)`） | ① 从**命令行里钉的那个 node 版本**算出 bin 目录；③ 按 `#!/usr/bin/env node` 的扫描口径扫 spawn env 的 PATH |
+| **exec 腿**（CLI 进程真正会用的那颗） | ① `src/app/services/cli-transport/native-preflight.ts:851-887`（`observeEffectivePath`：真跑一次同款 mise 观测腿，取它回报的**内层 PATH**）<br>② `src/app/services/cli-transport/native-preflight.ts:719`（`resolveExecutableInPath('node', { PATH: observation.effectivePath })`）<br>③ `src/app/services/cli-transport/native-preflight.ts:1333-1355`（`defaultNodeRunner`：`spawnSync` 必带这次 spawn 的最终 env） | ① 内层 PATH = mise 改写后的那份（**观测**来的，不是推的）；② 同一套扫描口径 |
+
+**同源的两个保证**（缺任一条，两腿就可能分叉）：
+
+1. **同一个解析函数**：两条腿都用 `resolveExecutableInPath`（`native-preflight.ts:446`）——
+   同一套「`#!/usr/bin/env node` 逐目录扫 PATH」口径，不许一处一套算法；
+2. **同一份配置读数**：env 侧算 bin 目录用的 `nodeVersion`（`minimax.ts:618`）与
+   命令行里钉的 `node@<版本>`（`minimax.ts:159-168`）**是同一个变量** ⇒ 版本不可能各读各的；
+   配套开关 `MISE_ACTIVATE_AGGRESSIVE=1`（`minimax.ts:631`）保证 mise 改写内层 PATH 时
+   把自己的工具目录排到最前 ⇒ 内层 PATH 的第一个 node 就是钉版腿。
+
+**判定与诊断的落点**（漂移时人话从哪来）：
+
+- 漂移判据：`native-preflight.ts:197-202`（`hasNodeLegDrift`：版本不同 ⇒ 漂移；版本同但 ABI 不同 ⇒ 也算漂移）；
+- 诊断文案：`native-preflight.ts:960-975`（`buildNodeMismatchReason`）——「双方各是什么 / 差在哪 / 怎么对齐」三段齐全；
+- 放行 / 拦截的出口：`src/app/services/cli-transport/spawn-env.ts:295-322`（三态：ok / blocked / unknown）+ `src/app/services/cli-transport/runtime.ts:1183-1192`（blocked ⇒ 拉起前快速失败，不 spawn 子进程）。
+
+**契约测试（钉这条不变量）**：`src/stratix-gateway/service/__tests__/minimax-lane-node-legs.test.ts`
+（① 同源 ⇒ 同值 ⇒ 放行；② 漂移 ⇒ 诊断字段齐全 ⇒ 拦；③ 两腿同一解析函数 + 同一配置读数）。
+
 ## 1. 入口命令（漂移确诊后按序执行）
 
 ```bash
