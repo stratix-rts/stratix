@@ -15,6 +15,7 @@ import type { EvalOptimizeLoopReader, TaskResultService } from '@stratix/contrac
 import type { ExecutionSiteState } from '@stratix/task-engine';
 
 import type { ContextFileStore } from '../../app/services/context-file';
+import type { PendingContractQuestionsReading } from '../../app/services/dispatch-contract-question';
 import type { PoolUsageTaskFact } from '../../app/services/dispatch-instance-stagger';
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
 import type { GapLedger } from '../../app/services/gap-ledger';
@@ -150,6 +151,15 @@ export interface CoreMcpHostOptions {
   readonly adoptResidualTask?: (taskId: string) => ResidualAdoptionOutcome;
   /** 同进程任务结果读口；stdio 等无 service 的宿主不挂。 */
   readonly taskResults?: TaskResultService;
+  /**
+   * **未裁决合同提问读口**（@since task_1797841297758_5）—— 接到 `host.pendingContractQuestions`：
+   *   `stratix_task_status` 的 `pending_questions` 段用（实时读工作区提问文件现场）。
+   *   生产实现 = app 层 `createPendingContractQuestionReader`（组合根接线见
+   *   stratix-gateway/index.ts）。缺省 = 不挂这个键 ⇒ `pending_questions` 恒空数组（行为逐字不变）。
+   */
+  readonly pendingContractQuestions?: (
+    taskId: string,
+  ) => Promise<PendingContractQuestionsReading | null>;
   /**
    * **交付血统探针**（@since task_1797175679268_3）—— 接到 `host.deliveryLineage`：
    *   已完成交付是否已并回基线的只读判定（stratix_unmerged_deliveries 工具与 needs_you 的
@@ -683,6 +693,11 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
       return loadTaskByIdempotencyKey(db, key);
     },
     ...(taskResults ? { taskResults } : {}),
+    // 未裁决合同提问读口（@since task_1797841297758_5）：没给就不挂这个键 ——
+    //   没有工作区通路的宿主（stdio 等）`pending_questions` 恒空数组，行为逐字不变。
+    ...(options.pendingContractQuestions
+      ? { pendingContractQuestions: options.pendingContractQuestions }
+      : {}),
     ...(missionTokenHistory
       ? { readMissionTokenHistory: missionTokenHistory }
       : {}),

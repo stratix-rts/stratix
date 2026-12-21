@@ -291,3 +291,35 @@ export function contractAnswerPath(cwd: string): string {
 export function contractQuestionArchivePath(cwd: string): string {
   return `${cwd}/${CONTRACT_SCRATCH_DIR}${CONTRACT_QUESTION_ARCHIVED_FILE}`;
 }
+
+/**
+ * 读口侧的一条**未裁决**合同提问摘要（@since task_1797841297758_5）——
+ *   `stratix_task_status` / `stratix_task_list` / `stratix_task_result` 信封
+ *   `pendingQuestions` 字段的元素形状（字段名取驼峰，与信封其余驼峰字段同一风格；
+ *   语义与 worker 写下的蛇形提问文件一一对应）。
+ *
+ * why 放**纯模块**：它与 `ContractQuestion` 是同一件事的两个视角（一个蛇形落盘、一个
+ *   驼峰出读口），放同一份文件才不会漂；且 MCP 工具层（types.ts）与渲染 bundle
+ *   （task-result.ts 被 app/main 静态导入图带进去）都要 import 它 —— 那两边不许碰 Node 内建，
+ *   纯模块是唯一落点。
+ */
+export interface PendingContractQuestionSummary {
+  /** 提问原文（worker 写什么就出什么 —— 摘要口径是「原文即摘要」，读口不二次截断）。 */
+  readonly question: string;
+  /** worker 声明的阻塞性：true = 没裁决就干不下去（派单方要优先看这条）。 */
+  readonly blocking: boolean;
+  /** 提问落盘时刻（提问文件的 mtime 毫秒）；读不到 mtime ⇒ null（不编时间）。 */
+  readonly askedAt: number | null;
+  /** worker 报上来的「合同漏列的落点」（repo-relative）；只问事不指名路径 ⇒ 空数组。 */
+  readonly requestedPaths: readonly string[];
+  /** worker 的工作假设（可选；没写 ⇒ 键不出现）。 */
+  readonly assumption?: string;
+}
+
+/** 读口一次读出的一批提问（questions 恒有，空数组兜底）+ 可选的一行人话警告。 */
+export interface PendingContractQuestionsReading {
+  /** 当前**未裁决**的提问（已回答/已归档/没有提问/读不出来 ⇒ 空数组）。 */
+  readonly questions: readonly PendingContractQuestionSummary[];
+  /** 读不干净时的一行人话（解析失败 / 超限 / 盘面异常）；读干净 ⇒ 键不出现。 */
+  readonly warning?: string;
+}

@@ -35,6 +35,7 @@ import type { AtlasProjectionService } from '../../app/services/atlas-projection
 import type { ContextFileStore } from '../../app/services/context-file';
 import type { PoolUsageTaskFact } from '../../app/services/dispatch-instance-stagger';
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
+import type { PendingContractQuestionsReading } from '../../app/services/dispatch-contract-question';
 import type {
 } from '../../app/services/eval-optimize-loop';
 import type { GapLedger, GapRejectionInput } from '../../app/services/gap-ledger';
@@ -938,6 +939,24 @@ export interface McpHost {
   readonly adoptResidualTask?: (taskId: string) => ResidualAdoptionOutcome;
   /** Agent 任务结果信封/批量/等待读口；与 HTTP 共用同一服务实例。 */
   readonly taskResults?: TaskResultService;
+  /**
+   * **未裁决合同提问读口**（@since task_1797841297758_5）—— `stratix_task_status` 的
+   * `pending_questions` 段用：实时读任务工作区 `.stratix-scratch/contract-question.json` 的现场。
+   *
+   * why 是**端口**：提问文件落在任务工作区里（磁盘面），MCP 工具层零 fs（见本文件头纪律）
+   *   —— 权威实现见 app/services/dispatch-contract-question-node.ts 的
+   *   `createPendingContractQuestionReader`，组合根接线见 src/stratix-gateway/index.ts。
+   *
+   * 契约：
+   *   - **只读** —— 读口不许写任何文件（读一次 status 不该在盘上多出东西）；
+   *   - 读口不炸：一切异常折叠成 `{ questions: [], warning? }`，不向调用方抛；
+   *   - 返回 `null` = 这一拍查不到（没有这个任务的工作区登记）⇒ 工具按空数组兜底。
+   *
+   * 缺省 = 本进程没有工作区通路（stdio 等宿主）⇒ 不挂这个键 ⇒ `pending_questions` 恒空数组。
+   */
+  readonly pendingContractQuestions?: (
+    taskId: string,
+  ) => Promise<PendingContractQuestionsReading | null>;
   /**
    * **交付血统探针**（@since task_1797175679268_3）—— 已完成交付是否已并回基线的只读判定口
    *   （git merge-base --is-ancestor <head> <base>，三态：true 已并回 / false 未并回 / null 判不了）。

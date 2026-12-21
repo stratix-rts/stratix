@@ -75,6 +75,7 @@ import { createNodeTaskClaimCredentialService } from '../app/services/task-claim
 import { createNodeTaskReferenceFileProbe } from '../app/services/task-reference-files-node';
 import { createNodeTaskResultService } from '../app/services/task-result-node';
 import { taskEventToRecord, type TaskTransportFactory } from '../app/services/task-service';
+import { createPendingContractQuestionReader } from '../app/services/dispatch-contract-question-node';
 import { probeBranchAvailability } from '../app/services/task-workspace-lifecycle-node';
 import { createTeamPlanService } from '../app/services/team-plan';
 import { createTeamPlanExecutionService } from '../app/services/team-plan-execution';
@@ -812,6 +813,11 @@ export async function startGatewayService(
     jointDebug: booted.jointDebug,
     evaluationLoops: booted.evalLoops,
   });
+  // 未裁决合同提问读口（@since task_1797841297758_5）：status 工具与结果信封共用的
+  //   只读口 —— 按 taskId 自查 registry 定位工作区目录，实时读提问文件现场；
+  //   读不炸（异常折叠成空数组 + warning），且绝不写盘（只读面不留痕）。
+  //   公共端点与副驾端点**同一个实例** —— 同一把尺子（两个端点都放行了 stratix_task_status）。
+  const pendingContractQuestions = createPendingContractQuestionReader({ dataDir });
   // task_209 R2：worker context 的生产水合口 ——「id 由调用方给、事实由服务端水合」。
   // 父 mission 读 service 进程那份 core store 的真实 MissionView；task 记录先读内存态、
   // 缺了再读 SQLite（与 jointDebug 的 getTask 同一口径）；兄弟结果信封复用同一个
@@ -1093,6 +1099,8 @@ export async function startGatewayService(
   const mcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,
+    // 未裁决合同提问读口（@since task_1797841297758_5）：公共端点与副驾端点同一个实例。
+    pendingContractQuestions,
     deliveryLineage,
     // 交付血统重评口（@since mission_1797347877314_48 · R3）：公共端点与副驾端点同一个实例。
     missionLineageReevaluator,
@@ -1174,6 +1182,8 @@ export async function startGatewayService(
   const copilotMcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,
+    // 同一个读口实例（@since task_1797841297758_5）：副驾端点 stratix_task_status 与公共端点同一把尺子。
+    pendingContractQuestions,
     // 同一个探针实例（@since task_1797175679268_3）：正结论缓存跨两个端点存活。
     deliveryLineage,
     // 交付血统重评口（@since mission_1797347877314_48 · R3）：副驾端点与公共端点同一个实例。
