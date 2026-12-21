@@ -9,6 +9,7 @@
       --allowed-path PATH [--allowed-path PATH ...] \
       [--forbidden-path PATH ...] --verification-command CMD [--verification-command CMD ...] \
       [--extra-verify-glob GLOB ...] \
+      [--extra-rw-path PATH ...] \
       [--timeout-ms MS] [--wait] [--idle-timeout-ms MS] [--max-output-events N]
   stratix-dispatch.py result --task-id task_xxx
   stratix-dispatch.py result --task-id task_xxx --wait [--wait-timeout SEC]
@@ -115,7 +116,22 @@ character_ 前缀的值一律视为 id 直传，原样透传，不做二次查�
                              jest 只写了 src/app/services/cli-transport，漏掉同域既有
                              契约 src/app/__tests__/cli-transport-adapters.test.ts
                              （--attach 旧契约守卫），父会话全量 jest 才抓到 ——
-                             显式把「改动域同层 __tests__ 契约」并进定向验收即可堵住。
+                              显式把「改动域同层 __tests__ 契约」并进定向验收即可堵住。
+
+附加可写仓（仅 assign 生效；缺省不发送，保持公开默认）：
+  --extra-rw-path PATH   可重复：每出现一次，就把 PATH 按序追加进发给 MCP 的
+                         workspace.extra_rw_paths（字符串数组，线上键名 snake_case 零映射）。
+                         适用：任务要写任务工作区**之外**的那些仓 —— world 仓 / LPC
+                         素材仓（例：--extra-rw-path /home/user/Work/stratix-world）。
+                         沙箱给每条路径各开一个**可写**洞，worker 才能在里面
+                         git switch -c / git commit（否则写 .git/refs 撞只读根 EROFS）；
+                         术语与合同字段链路见 docs/UBIQUITOUS-LANGUAGE.md「附加可写仓」。
+                         只放**仓根**：必须绝对路径（/ 开头）、禁 ".." 段、禁 ".git" 段、
+                         禁 "/" 本身、禁落在 /proc·/dev 之下 —— 与派单面同一把尺
+                         （sandbox-whitelist.ts 的 checkExtraWritablePath），
+                         非法路径由 MCP 派单面零副作用拒收（不建单不派活）；
+                         脚本不自行复制这套门禁 —— 权威裁决留在 MCP。
+                         不传 ⇒ 请求体**不出现** extra_rw_paths 键（既有请求形状逐字不变）。
 
 真源版本自查（仅 assign 生效；本单 task_1797622832672_7 · mission_1797619143755_5 R2）：
   assign 起手（driver_claim 之后、发 assign 请求之前）对照 origin/master 自查
@@ -2495,6 +2511,18 @@ def parser() -> argparse.ArgumentParser:
                          "给了这个旗标 ⇒ 请求里显式带 retain=false；"
                          "不给 ⇒ 请求里**不出现** retain 键（缺省保留目录，且不算「显式保留」，"
                          "回收判据仍可正常考察这条工作区）")
+    # workspace.extra_rw_paths（m128 · task_1797882307161_18）：附加可写仓路径。
+    # 旗标名 kebab（--extra-rw-path）、请求键 snake（extra_rw_paths）—— 线上名零映射
+    # （MCP schema 就是 workspace.extra_rw_paths，见 src/stratix-gateway/mcp/tools/task.ts
+    # 的 readExtraRwPaths）。缺省 [] ⇒ 请求体不出现该键（与 retain 同一形态：缺省不物化）。
+    ap.add_argument("--extra-rw-path", dest="extra_rw_path", action="append", default=[],
+                    metavar="PATH",
+                    help="附加可写仓路径：任务工作区**之外**的仓根**绝对路径**"
+                         "（world 仓 / LPC 素材仓写域场景，例 /home/user/Work/stratix-world）；"
+                         "可重复，每出现一次按序追加一条进 workspace.extra_rw_paths；"
+                         "只放仓根（禁 .. 段 / .git 段 / / 本身 / /proc·/dev 之下），"
+                         "非法路径由 MCP 派单面零副作用拒收；"
+                         "不传 ⇒ 请求体不出现该键（既有请求形状逐字不变）")
     ap.add_argument("--allowed-path", action="append", default=[],
                     help="允许写入的 repo-relative 文件或目录前缀；可重复，至少一次；"
                          "每条额外派生一条「同目录树 __tests__」缺省白名单并入合同"
@@ -2602,7 +2630,8 @@ def main(argv: list[str] | None = None) -> int:
                             ("--max-output-events", a.max_output_events),
                             ("--title", a.title),
                             ("--mission-id", a.mission_id),
-                            ("--extra-verify-glob", a.extra_verify_glob or None)):
+                            ("--extra-verify-glob", a.extra_verify_glob or None),
+                            ("--extra-rw-path", a.extra_rw_path or None)):
             if value is not None:
                 ap.error(f"{flag} 只适用于 assign")
     else:
@@ -2820,6 +2849,11 @@ def main(argv: list[str] | None = None) -> int:
         workspace["retain"] = a.retain
     if a.branch:
         workspace["branch"] = a.branch
+    # 附加可写仓（m128 · task_1797882307161_18）：只在显式给旗标时拼进请求 ——
+    # workspace.extra_rw_paths 线上键名 snake_case 零映射（append 顺序即 argv 顺序）；
+    # 不传 ⇒ 键不出现，既有请求形状逐字不变（零回归）。
+    if a.extra_rw_path:
+        workspace["extra_rw_paths"] = a.extra_rw_path
     # 写范围缺省：显式条目原样保留（既有行为零改动），再并入派生出来的
     # 「同目录树 __tests__」白名单 —— 只补白名单，forbidden 判定不动。
     # （显式/派生两份清单在上面自洽预检那一步已算好，这里直接复用。）
@@ -2899,6 +2933,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"allowed_paths (explicit): {', '.join(explicit_allowed_paths) or 'none'}")
     print(f"allowed_paths (derived): {', '.join(derived_allowed_paths) or 'none'}")
     print(f"allowed_paths (rubric default): {', '.join(rubric_default_paths) or 'none'}")
+    # 附加可写仓回显：显式给了才打一行，调用方一眼核对进合同的 extra_rw_paths。
+    if a.extra_rw_path:
+        print(f"extra_rw_paths: {', '.join(a.extra_rw_path)}")
     if a.wait:
         if not task_id:
             print("assign 回执缺少 task_id，无法等待", file=sys.stderr)
