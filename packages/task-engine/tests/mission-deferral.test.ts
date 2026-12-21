@@ -1,11 +1,12 @@
 /**
  * 文件职责：**运营死因改道**（@since mission_1797729295653_32）的引擎侧单测。
  *
- * 覆盖合同四条：
+ * 覆盖合同五条：
  *   ① 白名单死因 + 无其他在跑 ⇒ 相位回 `pending`（保留 brief / units / labels）；
  *   ② 白名单死因 + 编组下还有在跑任务 ⇒ 相位不动；
  *   ③ 非白名单死因 ⇒ 仍是既有连坐（`abort` ⇒ cancelled）语义，一个字不改；
- *   ④ `pending` 后可再次 confirm 并接受新挂载任务。
+ *   ④ 第四类（上游限流 `rate_limited`）⇒ **包内判据原生认** ⇒ 回 `pending` 可重派；
+ *   ⑤ `pending` 后可再次 confirm 并接受新挂载任务。
  *
  * 纯函数层（不碰 store、不碰 IO）：判据与相位迁移都在 @stratix/task-engine。
  */
@@ -14,8 +15,10 @@ import {
   DEFERRAL_BLOCKING_TASK_STATUSES,
   MISSION_DEFERRED_AUDIT_EVENT,
   OPERATIONAL_FAILURE_CODES,
+  RATE_LIMITED_FAILURE_CODE,
   applyMissionAction,
   applyMissionDeferral,
+  isOperationalFailureCode,
   missionBlocksTaskMount,
   missionDeferNote,
   missionDeferralDecision,
@@ -40,15 +43,19 @@ function missionAt(phase: MissionPhase, patch: Partial<MissionView> = {}): Missi
 }
 
 describe('运营死因改道（mission_1797729295653_32）', () => {
-  it('白名单就是四码：车道拉起失败 / 输出预算耗尽 / 上游调用超时 / 合同墙钟到点（idle_timeout 不在内）', () => {
+  it('白名单就是五码：车道拉起失败 / 输出预算耗尽 / 上游调用超时 / 合同墙钟到点 / 上游限流（idle_timeout 不在内）', () => {
     expect([...OPERATIONAL_FAILURE_CODES].sort()).toEqual([
       'output_budget_exceeded',
+      'rate_limited',
       'spawn_failed',
       'timeout',
       'wall_clock_timeout',
     ]);
     // idle_timeout 有专属改道语义（通道病自动改道 + 达限转人工），不进本名单。
     expect(OPERATIONAL_FAILURE_CODES.has('idle_timeout')).toBe(false);
+    // 第四类（上游限流）收编进**包内**名单（@since task_1797882798390_22）：单一出处回到包内，
+    // src 侧那份扩展名单退役为别名 / 转发。
+    expect(OPERATIONAL_FAILURE_CODES.has(RATE_LIMITED_FAILURE_CODE)).toBe(true);
   });
 
   it('① 白名单死因 + 无其他在跑 ⇒ 相位回 pending（brief / units / labels 原样保留）', () => {
@@ -111,7 +118,9 @@ describe('运营死因改道（mission_1797729295653_32）', () => {
   });
 
   it('③ 非白名单死因 ⇒ 仍是既有连坐（abort）语义，一个字不改', () => {
-    for (const code of ['verification_failed', 'write_scope_violation', 'zero_change', 'rate_limited']) {
+    // why 不含 `rate_limited`：它已于 task_1797882798390_22 收编进运营死因名单（第四类）
+    //   ⇒ 它不再走「非白名单 ⇒ 连坐」这一列，改由 ④ 那条判据接管。
+    for (const code of ['verification_failed', 'write_scope_violation', 'zero_change']) {
       expect(missionDeferralDecision({ failureCode: code, otherMountedTaskStatuses: [] }))
         .toBe('not-operational');
       const applied = applyMissionDeferral(missionAt('running'), {
@@ -132,7 +141,26 @@ describe('运营死因改道（mission_1797729295653_32）', () => {
     expect(missionDispositionForTaskFailure(null)).toBe('abort');
   });
 
-  it('④ pending 后可再次 confirm 并接受新挂载任务', () => {
+  it('④ 第四类（上游限流）：包内判据原生认 ⇒ 回 pending 可重派（@since task_1797882798390_22）', () => {
+    expect(isOperationalFailureCode(RATE_LIMITED_FAILURE_CODE)).toBe(true);
+    expect(missionDeferralDecision({ failureCode: RATE_LIMITED_FAILURE_CODE, otherMountedTaskStatuses: [] }))
+      .toBe('deferred');
+    // 同编组下还有在跑的兄弟任务 ⇒ 相位不动（只留痕）—— 与既有三类同一把尺。
+    expect(missionDeferralDecision({ failureCode: RATE_LIMITED_FAILURE_CODE, otherMountedTaskStatuses: ['running'] }))
+      .toBe('kept-running');
+    const applied = applyMissionDeferral(missionAt('running'), {
+      failureCode: RATE_LIMITED_FAILURE_CODE,
+      otherMountedTaskStatuses: [],
+    });
+    expect(applied.outcome).toBe('deferred');
+    expect(applied.changed).toBe(true);
+    expect(applied.next.phase).toBe('pending');
+    // 处置词表四值不变：分类码维仍是 abort —— 运营死因由**上层的改道判据先拦**（既有纪律），
+    //   改处置词表就得动别的域（gateway 编组回报面逐字消费它）。
+    expect(missionDispositionForTaskFailure(RATE_LIMITED_FAILURE_CODE)).toBe('abort');
+  });
+
+  it('⑤ pending 后可再次 confirm 并接受新挂载任务', () => {
     const deferred = applyMissionDeferral(missionAt('running'), {
       failureCode: 'output_budget_exceeded',
       otherMountedTaskStatuses: [],
