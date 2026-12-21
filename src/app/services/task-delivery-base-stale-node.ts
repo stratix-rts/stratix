@@ -42,6 +42,7 @@ import {
 } from './task-delivery-base-stale';
 import {
   BASE_STALE_DISK_SHORT_CODE,
+  BASE_STALE_FALLBACK_ROOT_ENV,
   describeDiskShort,
   decideDiskPrecheck,
   type BaseStaleDiskPrecheckDecision,
@@ -72,9 +73,11 @@ const MAX_UNTRACKED_BYTES = 32 * 1024 * 1024;
  * 复核落点换盘可配置项（缺省仍 os.tmpdir()，行为与历史一致）：
  *   非空 ⇒ 作为**第二候选**落点（持久盘），tmpdir 装不下时换过去。
  * why 环境变量不是 `STRATIX_...`：换盘落点是**部署机属性**（盘在哪、多大），
- *   跟 Stratix 运行时行为无关，按部署环境变量命名（TBD_FALLBACK 换真实名）。
+ *   跟 Stratix 运行时行为无关；变量名单一出处存于契约面
+ *   （`BASE_STALE_FALLBACK_ROOT_ENV`）—— `describeDiskShort` 的清理线索提示的就是这个名字，
+ *   运维照人话配，配了就生效。
  */
-const BASE_STALE_FALLBACK_ROOT = (process.env.TBD_FALLBACK_ROOT ?? '').trim();
+const BASE_STALE_FALLBACK_ROOT = (process.env[BASE_STALE_FALLBACK_ROOT_ENV] ?? '').trim();
 /** 预检与归类用的落点可用空间探测：`df -k -P`，解析 Available 列（KB）。 */
 async function statFreeKb(root: string): Promise<number | null> {
   const result = await execText('df', ['-k', '-P', '--', root], root, 5_000).catch(() => null);

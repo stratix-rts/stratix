@@ -23,6 +23,15 @@
 /** 分类码：复核落点空间不足、且没有可用的换盘落点 —— 明确拒绝，不给「半途 ENOSPC」的机会。 */
 export const BASE_STALE_DISK_SHORT_CODE = 'disk_short';
 
+/**
+ * 复核落点换盘的部署环境变量名（@since task_1797867045533_62）：非空 ⇒ 作为 tmpdir 之后的
+ *   第二候选落点（持久盘）。导出常量而非裸字符串：实现（-node 读 env）与清理线索
+ *   （`describeDiskShort` 的人话提示）引用同一份 —— 运维照着人话里的名字配，配了就生效，
+ *   不靠两处字符串恰好同步。
+ * why 部署机属性命名（非 STRATIX_ 前缀）：盘在哪、多大是部署机的事，与 Stratix 运行时行为无关。
+ */
+export const BASE_STALE_FALLBACK_ROOT_ENV = 'BASE_STALE_FALLBACK_ROOT';
+
 /** 磁盘满失败的 stderr 命中词表（跨语言/跨工具的最小公共集，大小写不敏感）。 */
 const ENOSPC_PATTERNS: readonly RegExp[] = [
   /\bENOSPC\b/i,
@@ -138,7 +147,8 @@ export function describeDiskShort(
   return `复核工作区落点磁盘满（ENOSPC）：git worktree add 写不进去。当时空间读数——${readings}；` +
     `复核工作区约需 ${formatKb(reading.requiredKb)}。建议清理对象：/tmp 下 stratix-base-stale-* ` +
     `与 stratix-worktree-* 残留、jest/husky 缓存（/tmp 为 tmpfs 时重启即清）、` +
-    `以及交付工作区里未跟踪的大文件；或配置复核落点换持久盘后再交付。`;
+    `以及交付工作区里未跟踪的大文件；或设置 ${BASE_STALE_FALLBACK_ROOT_ENV}=<持久盘路径> ` +
+    `换落点后重跑复核。`;
 }
 
 /** KB 的人话格式（无读数显式说探不到，不写 0B 冒充）。 */

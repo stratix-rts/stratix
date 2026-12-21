@@ -1,4 +1,5 @@
 import {
+  BASE_STALE_FALLBACK_ROOT_ENV,
   DISK_PRECHECK_DEFAULT_SAFETY_MULTIPLIER,
   describeDiskShort,
   decideDiskPrecheck,
@@ -131,6 +132,11 @@ describe('磁盘满失败的人话归类（ENOSPC 词表命中）', () => {
   it('命中 ENOSPC 与中文形态（设备上没有空间）也算磁盘满', () => {
     expect(describeDiskShort('写文件失败: ENOSPC', reading)).not.toBeNull();
     expect(describeDiskShort('fatal: 设备上没有空间', reading)).not.toBeNull();
+  });
+
+  it('清理线索提示的换盘环境变量名与实现读的是同一个名字（运维照人话配，配了就生效）', () => {
+    const line = describeDiskShort('fatal: No space left on device', reading);
+    expect(line).toContain(`${BASE_STALE_FALLBACK_ROOT_ENV}=<持久盘路径>`);
   });
 
   it('未命中词表 ⇒ null（不把别的失败误标成磁盘满）', () => {

@@ -224,6 +224,27 @@ describe('交付门禁的基线漂移复核', () => {
       await destroyFixture(fixture);
     }
   });
+
+  it('disk_short 证据的人话出口：复述磁盘满 reason，分类码是 disk_short，不错挂成判不了', () => {
+    const evidence = {
+      code: BASE_STALE_DISK_SHORT_CODE,
+      baseCommit: 'a'.repeat(40),
+      masterRef: 'refs/remotes/origin/master',
+      masterHead: 'b'.repeat(40),
+      driftedCommits: ['c'.repeat(40)],
+      driftedCommitCount: 1,
+      driftedCommitsTruncated: false,
+      mergedHead: null,
+      recheck: [],
+      reason: '复核工作区落点磁盘满（ENOSPC）：git worktree add 写不进去。建议清理对象：…',
+    } as const;
+    const notice = baseStaleNotice(evidence);
+    expect(notice).toContain(`（${BASE_STALE_DISK_SHORT_CODE}）`);
+    expect(notice).toContain('磁盘满');
+    expect(notice).toContain('建议清理对象');
+    // 错挂回归钉：磁盘满是「判得出、拒绝做」，不许落进判不了（unavailable）分支。
+    expect(notice).not.toContain('base_stale_unavailable');
+  });
 });
 
 /**
