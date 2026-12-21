@@ -198,7 +198,7 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 
 **排序位 ≠ 本文档的条目号**：两者**不再逐一对应**，是两套编号。条目号按「只加不删」递增（新条目永远追加在末尾，如 §2.9）；排序位按**域聚拢**（`mission` 域的工具挨在一起）。新增工具时：条目号取当前最大条目号 +1，排序位插进自己域的位置 —— 既有工具之间的相对次序不变。
 
-**注册工具矩阵（77 件）**：下表由 `DEFAULT_MCP_TOOLS` 经 `buildToolRegistry` 的实际排序生成，`src/stratix-gateway/mcp/__tests__/registry.test.ts` 逐行钉住；不要手改。在仓库根目录运行以下命令，用输出替换标记之间的内容：
+**注册工具矩阵（78 件）**：下表由 `DEFAULT_MCP_TOOLS` 经 `buildToolRegistry` 的实际排序生成，`src/stratix-gateway/mcp/__tests__/registry.test.ts` 逐行钉住；不要手改。在仓库根目录运行以下命令，用输出替换标记之间的内容：
 
 ```bash
 npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'; import { buildToolRegistry } from './src/stratix-gateway/mcp/registry'; const tools = buildToolRegistry(DEFAULT_MCP_TOOLS).listTools(); console.log('| 位次 | MCP 工具 | 域 | 动作 | 排序位 | 读写 |'); console.log('|---:|---|---|---|---:|---|'); tools.forEach((tool, index) => console.log('| ' + (index + 1) + ' | \`' + tool.name + '\` | ' + (tool.domain ?? '—') + ' | ' + (tool.verb ?? '—') + ' | ' + (tool.order ?? '—') + ' | ' + (tool.readOnly ? '只读' : '写') + ' |'));"
@@ -222,68 +222,69 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
 | 13 | `stratix_unmerged_deliveries` | task | unmerged_deliveries | 3.4 | 只读 |
 | 14 | `stratix_task_events` | task | events | 3.45 | 只读 |
 | 15 | `stratix_reconcile_report` | task | report | 3.46 | 只读 |
-| 16 | `stratix_task_discard_delivery` | task | discard | 3.5 | 写 |
-| 17 | `stratix_delivery_merge` | task | merge | 3.55 | 写 |
-| 18 | `stratix_task_cancel` | task | cancel | 4 | 写 |
-| 19 | `stratix_task_steer` | task | steer | 4.1 | 写 |
-| 20 | `stratix_task_approve` | task | approve | 4.2 | 写 |
-| 21 | `stratix_task_reject` | task | reject | 4.3 | 写 |
-| 22 | `stratix_mission_create` | mission | create | 5 | 写 |
-| 23 | `stratix_mission_decompose` | mission | decompose | 5.5 | 写 |
-| 24 | `stratix_mission_dualtrack` | mission | dualtrack | 5.6 | 写 |
-| 25 | `stratix_dualtrack_synthesize` | dualtrack | synthesize | 5.7 | 写 |
-| 26 | `stratix_mission_status` | mission | status | 6 | 只读 |
-| 27 | `stratix_mission_update` | mission | update | 6.5 | 写 |
-| 28 | `stratix_mission_checkpoint` | mission | checkpoint | 7 | 写 |
-| 29 | `stratix_mission_confirm` | mission | confirm | 8 | 写 |
-| 30 | `stratix_mission_withdraw` | mission | withdraw | 8.5 | 写 |
-| 31 | `stratix_mission_cancel` | mission | cancel | 9 | 写 |
-| 32 | `stratix_mission_complete` | mission | complete | 9.1 | 写 |
-| 33 | `stratix_mission_reopen` | mission | reopen | 9.15 | 写 |
-| 34 | `stratix_mission_halt` | mission | halt | 9.2 | 写 |
-| 35 | `stratix_chat_send` | chat | send | 10 | 写 |
-| 36 | `stratix_mission_ready` | mission | ready | 10.1 | 只读 |
-| 37 | `stratix_copilot_status` | copilot | status | 10.2 | 只读 |
-| 38 | `stratix_usage_list` | usage | list | 10.3 | 只读 |
-| 39 | `stratix_registry` | registry | list | 11 | 只读 |
-| 40 | `stratix_session_list` | session | list | 12 | 只读 |
-| 41 | `stratix_session_get` | session | get | 13 | 只读 |
-| 42 | `stratix_session_interrupt` | session | interrupt | 14 | 写 |
-| 43 | `stratix_session_resume` | session | resume | 15 | 写 |
-| 44 | `stratix_session_fork` | session | fork | 16 | 写 |
-| 45 | `stratix_character_create` | character | create | 17 | 写 |
-| 46 | `stratix_character_delete` | character | delete | 18 | 写 |
-| 47 | `stratix_character_edit` | character | edit | 19 | 写 |
-| 48 | `stratix_context_get` | context | get | 28.1 | 只读 |
-| 49 | `stratix_context_append` | context | append | 28.2 | 写 |
-| 50 | `stratix_context_compact` | context | compact | 28.3 | 写 |
-| 51 | `stratix_dispatch_policy_get` | dispatch_policy | get | 29.1 | 只读 |
-| 52 | `stratix_dispatch_policy_set` | dispatch_policy | set | 29.2 | 写 |
-| 53 | `stratix_label_define` | label | define | 29.3 | 写 |
-| 54 | `stratix_capability_get` | capability | get | 29.4 | 只读 |
-| 55 | `stratix_worker_profile_set` | worker | set | 29.5 | 写 |
-| 56 | `stratix_task_enqueue` | task | enqueue | 29.6 | 写 |
-| 57 | `stratix_task_claim` | task | claim | 29.7 | 写 |
-| 58 | `stratix_task_heartbeat` | task | heartbeat | 29.8 | 写 |
-| 59 | `stratix_task_complete` | task | complete | 29.9 | 写 |
-| 60 | `stratix_task_fail` | task | fail | 29.91 | 写 |
-| 61 | `stratix_task_question` | task | question | 29.92 | 写 |
-| 62 | `stratix_review_submit` | task | review | 29.93 | 写 |
-| 63 | `stratix_goal_get` | task | get | 29.94 | 只读 |
-| 64 | `stratix_goal_propose` | task | propose | 29.95 | 写 |
-| 65 | `stratix_goal_advance` | task | advance | 29.96 | 写 |
-| 66 | `stratix_program_create` | program | create | 29.97 | 写 |
-| 67 | `stratix_program_get` | program | get | 29.98 | 只读 |
-| 68 | `stratix_program_advance` | program | advance | 29.99 | 写 |
-| 69 | `stratix_camera_enter_overview` | camera | enter | 30 | 写 |
-| 70 | `stratix_camera_exit_overview` | camera | exit | 30.1 | 写 |
-| 71 | `stratix_camera_center` | camera | center | 30.2 | 写 |
-| 72 | `stratix_camera_focus_unit` | camera | focus | 30.3 | 写 |
-| 73 | `stratix_vision_describe` | vision | describe | 31 | 只读 |
-| 74 | `stratix_eval_confirm` | eval | confirm | 32 | 写 |
-| 75 | `stratix_release_deploy` | release | deploy | 33 | 写 |
-| 76 | `stratix_escalate_report` | escalate | report | 34 | 写 |
-| 77 | `stratix_team_create` | team | create | 36 | 写 |
+| 16 | `stratix_queue_status` | task | status | 3.47 | 只读 |
+| 17 | `stratix_task_discard_delivery` | task | discard | 3.5 | 写 |
+| 18 | `stratix_delivery_merge` | task | merge | 3.55 | 写 |
+| 19 | `stratix_task_cancel` | task | cancel | 4 | 写 |
+| 20 | `stratix_task_steer` | task | steer | 4.1 | 写 |
+| 21 | `stratix_task_approve` | task | approve | 4.2 | 写 |
+| 22 | `stratix_task_reject` | task | reject | 4.3 | 写 |
+| 23 | `stratix_mission_create` | mission | create | 5 | 写 |
+| 24 | `stratix_mission_decompose` | mission | decompose | 5.5 | 写 |
+| 25 | `stratix_mission_dualtrack` | mission | dualtrack | 5.6 | 写 |
+| 26 | `stratix_dualtrack_synthesize` | dualtrack | synthesize | 5.7 | 写 |
+| 27 | `stratix_mission_status` | mission | status | 6 | 只读 |
+| 28 | `stratix_mission_update` | mission | update | 6.5 | 写 |
+| 29 | `stratix_mission_checkpoint` | mission | checkpoint | 7 | 写 |
+| 30 | `stratix_mission_confirm` | mission | confirm | 8 | 写 |
+| 31 | `stratix_mission_withdraw` | mission | withdraw | 8.5 | 写 |
+| 32 | `stratix_mission_cancel` | mission | cancel | 9 | 写 |
+| 33 | `stratix_mission_complete` | mission | complete | 9.1 | 写 |
+| 34 | `stratix_mission_reopen` | mission | reopen | 9.15 | 写 |
+| 35 | `stratix_mission_halt` | mission | halt | 9.2 | 写 |
+| 36 | `stratix_chat_send` | chat | send | 10 | 写 |
+| 37 | `stratix_mission_ready` | mission | ready | 10.1 | 只读 |
+| 38 | `stratix_copilot_status` | copilot | status | 10.2 | 只读 |
+| 39 | `stratix_usage_list` | usage | list | 10.3 | 只读 |
+| 40 | `stratix_registry` | registry | list | 11 | 只读 |
+| 41 | `stratix_session_list` | session | list | 12 | 只读 |
+| 42 | `stratix_session_get` | session | get | 13 | 只读 |
+| 43 | `stratix_session_interrupt` | session | interrupt | 14 | 写 |
+| 44 | `stratix_session_resume` | session | resume | 15 | 写 |
+| 45 | `stratix_session_fork` | session | fork | 16 | 写 |
+| 46 | `stratix_character_create` | character | create | 17 | 写 |
+| 47 | `stratix_character_delete` | character | delete | 18 | 写 |
+| 48 | `stratix_character_edit` | character | edit | 19 | 写 |
+| 49 | `stratix_context_get` | context | get | 28.1 | 只读 |
+| 50 | `stratix_context_append` | context | append | 28.2 | 写 |
+| 51 | `stratix_context_compact` | context | compact | 28.3 | 写 |
+| 52 | `stratix_dispatch_policy_get` | dispatch_policy | get | 29.1 | 只读 |
+| 53 | `stratix_dispatch_policy_set` | dispatch_policy | set | 29.2 | 写 |
+| 54 | `stratix_label_define` | label | define | 29.3 | 写 |
+| 55 | `stratix_capability_get` | capability | get | 29.4 | 只读 |
+| 56 | `stratix_worker_profile_set` | worker | set | 29.5 | 写 |
+| 57 | `stratix_task_enqueue` | task | enqueue | 29.6 | 写 |
+| 58 | `stratix_task_claim` | task | claim | 29.7 | 写 |
+| 59 | `stratix_task_heartbeat` | task | heartbeat | 29.8 | 写 |
+| 60 | `stratix_task_complete` | task | complete | 29.9 | 写 |
+| 61 | `stratix_task_fail` | task | fail | 29.91 | 写 |
+| 62 | `stratix_task_question` | task | question | 29.92 | 写 |
+| 63 | `stratix_review_submit` | task | review | 29.93 | 写 |
+| 64 | `stratix_goal_get` | task | get | 29.94 | 只读 |
+| 65 | `stratix_goal_propose` | task | propose | 29.95 | 写 |
+| 66 | `stratix_goal_advance` | task | advance | 29.96 | 写 |
+| 67 | `stratix_program_create` | program | create | 29.97 | 写 |
+| 68 | `stratix_program_get` | program | get | 29.98 | 只读 |
+| 69 | `stratix_program_advance` | program | advance | 29.99 | 写 |
+| 70 | `stratix_camera_enter_overview` | camera | enter | 30 | 写 |
+| 71 | `stratix_camera_exit_overview` | camera | exit | 30.1 | 写 |
+| 72 | `stratix_camera_center` | camera | center | 30.2 | 写 |
+| 73 | `stratix_camera_focus_unit` | camera | focus | 30.3 | 写 |
+| 74 | `stratix_vision_describe` | vision | describe | 31 | 只读 |
+| 75 | `stratix_eval_confirm` | eval | confirm | 32 | 写 |
+| 76 | `stratix_release_deploy` | release | deploy | 33 | 写 |
+| 77 | `stratix_escalate_report` | escalate | report | 34 | 写 |
+| 78 | `stratix_team_create` | team | create | 36 | 写 |
 <!-- MCP-TOOL-MATRIX:END -->
 
 
@@ -354,7 +355,7 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
   （`status=resolved` + 逐条 `conflicts`：驼峰键 / 下划线键 / 参数路径 / `chosen=camel`）——
   静默取一个 = 调用方以为自己改的那份生效了。
 
-**落在协议边界，不落在 77 份工具实现里**：对外广播的 schema（`tools/list`）与运行期 schema 门用的是**同一份驼峰 schema**
+**落在协议边界，不落在 78 份工具实现里**：对外广播的 schema（`tools/list`）与运行期 schema 门用的是**同一份驼峰 schema**
 （`src/stratix-gateway/mcp/dialect.ts` 的 `planDialect`）；工具实现内部读什么键是实现细节（core 侧的数据面本来就是 camelCase）。
 门放行之后，方言层把驼峰键转回实现内部的键（`toInternal`），业务代码一个字不动 —— 换契约不必换 21k 行工具代码。
 归一层（协议边界另一侧）负责把下划线拼写收进驼峰口径 —— 一处覆盖全部契约驱动工具，不逐工具打补丁。
@@ -374,7 +375,7 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
 以及值为 `null` 的字段（"没这个事实"不必占一个键）。去掉的是**键**，不是事实：同一件事在 `debug: true` 下仍能取到。
 
 **`debug: true` 取全量**：每件工具都接受可选的 `debug` 布尔入参（写进广播的 schema，调用方看得见），带它就回全量投影。
-投影做在**协议层一处**（`src/stratix-gateway/mcp/compact.ts`），不是逐工具各写一套 —— 77 份口径必然漂移。
+投影做在**协议层一处**（`src/stratix-gateway/mcp/compact.ts`），不是逐工具各写一套 —— 78 份口径必然漂移。
 
 ### 2.0.3 双视图（tools/list 按调用方身份分面）
 
@@ -382,7 +383,7 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
 |---|---|---|---|
 | worker 面 | stdio（`src/stratix-gateway/mcp/bin/stratix-mcp.ts`） | 十件 worker 协议工具（`WORKER_MCP_TOOL_NAMES`） | 拉一条活、干完、报结局的 worker |
 | 副驾面 | HTTP `/mcp/copilot` | `ATLAS_COPILOT_MCP_TOOL_NAMES` | 编排者：派单 / 编组 / 收尾 |
-| 主面 | HTTP `/mcp` | 全量（`DEFAULT_MCP_TOOLS`，77 件） | 开发与父会话 |
+| 主面 | HTTP `/mcp` | 全量（`DEFAULT_MCP_TOOLS`，78 件） | 开发与父会话 |
 
 worker 面的可见集是**显式白名单**（不是"全量减去黑名单"）：新增工具默认**不**给 worker 看，要开是人显式开一条。
 worker 看不见：编组任务面（`stratix_mission_*`）、世界快照、用量台账、驱动者状态、调度策略、编排写面
@@ -440,7 +441,7 @@ vendored 产物（如 ply2d 的 `dist/`，task_1797591970648_7 实证 48 文件�
 
 { "ok": true, "data": {
   "taken_at": 1754000000000, "totals": { "units": 6, "missions": 2, "tasks": 3, "characters": 4 },
-  "server": { "build": "df1069a9", "started_at": 1754000000000, "tool_count": 77 },
+  "server": { "build": "df1069a9", "started_at": 1754000000000, "tool_count": 78 },
   "units": { "returned": 6, "total": 6, "truncated": false, "items": [
     { "id": "unit_kimi", "name": "Kimi", "status": "busy", "online": true, "character_id": "ch_kimi", "mission_id": "mission_1753..._1" } ] },
   "missions": { "returned": 2, "total": 2, "truncated": false, "items": [
@@ -5105,7 +5106,7 @@ approved / completed / failed / cancelled / artifacts）此前**只走总线**�
      不落配置明文）⇒ **逐字用注入值**（部署指纹优先于 git 推断）；没注入 ⇒ 回**组合根启动时捕获的 git
      commit**；两者都拿不到 ⇒ `unknown`（与 `/api/health` 的 version `unknown` 同口径，不编造指纹）。
    - `started_at` —— 进程启动时刻（epoch ms，`captureRuntimeIdentity` 的 `startedAt`）。
-   - `tool_count` —— 注册表件数（= `tools/list` 会列出的件数，当前 77）。
+   - `tool_count` —— 注册表件数（= `tools/list` 会列出的件数，当前 78）。
    端口缺席形态只有一种：宿主没挂 `McpHost.serverIdentity`（可选端口）⇒ 回执不发 `server` 键；
    挂了端口则三字段**全部在场**（build 拿不到兜 `unknown`，绝不丢字段 —— compact 投影丢 null 值键）。
 2. **initialize 的 `serverInfo`**：MCP 握手回执的 `serverInfo`（`MCP_SERVER_NAME` / `MCP_SERVER_VERSION`）——
@@ -5122,7 +5123,7 @@ approved / completed / failed / cancelled / artifacts）此前**只走总线**�
 
 | 入口 | 传输 | 工具面 | world_snapshot 版本面 |
 | --- | --- | --- | --- |
-| `/mcp`（主面） | HTTP `POST` JSON（Streamable HTTP；GET 回 405） | 全套 77 件 | ✅ 有 `server` 段（挂了取值器） |
+| `/mcp`（主面） | HTTP `POST` JSON（Streamable HTTP；GET 回 405） | 全套 78 件 | ✅ 有 `server` 段（挂了取值器） |
 | `/mcp/copilot`（副驾面） | HTTP `POST` JSON（同一台 HTTP 路由） | 副驾白名单（`ATLAS_COPILOT_MCP_TOOL_NAMES`，含 world_snapshot） | ✅ 有 `server` 段（同一个取值器） |
 | `stratix-mcp --transport stdio`（worker 面） | stdio | worker 白名单 10 件 | ——（白名单不含 world_snapshot，看不见这段） |
 
@@ -5131,7 +5132,7 @@ approved / completed / failed / cancelled / artifacts）此前**只走总线**�
 
 **验收面**：`src/stratix-gateway/mcp/__tests__/server-version.test.ts` —— 指纹判定三态（注入跟随 / 回
 commit / 双缺回 null）、server 段形状与 `unknown` 兜底、端口缺席不发键、compact 后三键存活、
-tool_count 恒等注册表件数（77）、结果面唯一性（result 动词只有一件，无第二个读结果工具）。
+tool_count 恒等注册表件数（78）、结果面唯一性（result 动词只有一件，无第二个读结果工具）。
 
 ### 5.5 版本演进记录（只加不删）
 
