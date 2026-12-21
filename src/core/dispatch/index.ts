@@ -13,6 +13,7 @@
  */
 
 export * from './delivery-contract';
+export * from './extra-repo-audit';
 export * from './fanout-gate';
 export * from './match';
 export * from './pump';

@@ -162,6 +162,10 @@ import {
 } from '../../../app/services/task-service';
 import { prepareWorktreeIgnoredFiles } from '../../../app/services/task-workspace-lifecycle-node';
 import { deriveDefaultWiringScopePaths } from '../../../core/dispatch';
+import {
+  normalizeExtraRepoScopeDeclarations,
+  type ExtraRepoScopeDeclaration,
+} from '../../../core/dispatch/extra-repo-audit';
 import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
 import {
   DEFAULT_EXTERNAL_TASK_DRIVER,
@@ -472,7 +476,21 @@ function optionalReferenceFiles(args: Readonly<Record<string, unknown>>): readon
  *   显式 `retain: true` 仍永不被回收判据触碰。
  *   收尾行为一点不变：`workspace.retain ?? true`（`retainRequested`）仍是 true ⇒ 目录照旧保留。
  */
-function optionalWorkspace(args: Readonly<Record<string, unknown>>): TaskWorkspaceSpec | undefined {
+/** 派单面读出来的工作区参数：合同 spec + 附加仓的**写域声明**（不进 task-engine 的 spec）。 */
+interface OptionalWorkspaceResult {
+  /** 落进任务合同的工作区 spec（`TaskWorkspaceSpec`）。 */
+  readonly workspace: TaskWorkspaceSpec;
+  /**
+   * 附加仓的写域声明（仓内允许改动的子路径；@since task_1797886639168_12 · m4）。
+   *
+   * why 不落进 `TaskWorkspaceSpec`：那个类型在 packages/task-engine（派单红线禁改），
+   *   而「附加仓内允许改动的子路径」是**本单新增的合同语义** —— 走 sidecar 承载
+   *   （`task-extra-rw/<taskId>.json`，与基线同落点），审计留痕里逐字记着。
+   */
+  readonly extraRwScope: readonly ExtraRepoScopeDeclaration[];
+}
+
+function optionalWorkspace(args: Readonly<Record<string, unknown>>): OptionalWorkspaceResult | undefined {
   const value = optionalObject(args, 'workspace');
   if (!value) return undefined;
   const baseRef = optionalString(value, 'base_ref');
@@ -484,12 +502,67 @@ function optionalWorkspace(args: Readonly<Record<string, unknown>>): TaskWorkspa
       : optionalBoolean(value, 'retain', false);
   // —— 附加可写仓（@since task_1797877158370_79）—— 缺省**不物化**（键不出现）。
   const extraRwPaths = readExtraRwPaths(value);
+  // —— 附加仓的写域声明（@since task_1797886639168_12 · m4）—— 缺省**不物化**（空数组）。
+  const extraRwScope = readExtraRwScope(value, extraRwPaths ?? []);
   return {
-    ...(baseRef !== undefined ? { baseRef } : {}),
-    ...(branch !== undefined ? { branch } : {}),
-    ...(retain !== undefined ? { retain } : {}),
-    ...(extraRwPaths !== undefined ? { extraRwPaths } : {}),
+    workspace: {
+      ...(baseRef !== undefined ? { baseRef } : {}),
+      ...(branch !== undefined ? { branch } : {}),
+      ...(retain !== undefined ? { retain } : {}),
+      ...(extraRwPaths !== undefined ? { extraRwPaths } : {}),
+    },
+    extraRwScope,
   };
+}
+
+/**
+ * 读取并校验**附加仓的写域声明**（`workspace.extra_rw_scope`；@since task_1797886639168_12 · m4）。
+ *
+ * 语义：声明「某个附加仓里允许改动的子路径」—— 交付时的附加仓审计据此判越界
+ *   （落在声明之外 ⇒ 越界；没声明的仓 ⇒ 整仓合法，只留痕不判死）。
+ *
+ * why 校验落在派单面：声明与仓对不上（声明了不在 `extra_rw_paths` 里的仓）⇒
+ *   **零副作用拒收**（不建单、不建工作区、不占角色、不起 CLI）——
+ *   等到交付时才发现「这个仓根本没开可写洞」，代价是整轮白跑。
+ *
+ * 口径：
+ *   - 缺省 / 空数组 ⇒ 不物化（回执与合同形状与本单引入前逐字相同，零回归）；
+ *   - 每条声明的 `repo` 必须是**已点名**的附加仓（否则 invalid_arguments）；
+ *   - `scope_paths` 是**仓内相对**路径前缀（`dir/**` 折成 `dir`；禁绝对路径 / `..` / 通配）。
+ */
+function readExtraRwScope(
+  workspace: Readonly<Record<string, unknown>>,
+  declaredRepos: readonly string[],
+): readonly ExtraRepoScopeDeclaration[] {
+  const raw = workspace.extra_rw_scope;
+  if (raw === undefined || raw === null) return [];
+  const normalized = normalizeExtraRepoScopeDeclarations(raw);
+  if (!normalized.ok) {
+    throw new McpToolError(
+      'invalid_arguments',
+      `参数 workspace.extra_rw_scope 非法：${normalized.detail}`,
+      {
+        hint:
+          '附加仓写域声明的形状是 [{ repo: \'/abs/path\', scope_paths: [\'assets\', \'src/foo/**\'] }]；'
+          + 'repo 必须是绝对路径且**已列进** workspace.extra_rw_paths；scope_paths 是仓内相对路径前缀。',
+      },
+    );
+  }
+  for (const declaration of normalized.declarations) {
+    if (!declaredRepos.includes(declaration.repo)) {
+      throw new McpToolError(
+        'invalid_arguments',
+        `参数 workspace.extra_rw_scope 声明的仓未在 workspace.extra_rw_paths 里点名：${declaration.repo}`,
+        {
+          hint:
+            '写域声明只能针对已点名的附加可写仓（沙箱只给 extra_rw_paths 点名的仓开可写洞）；'
+            + '要么把该仓补进 extra_rw_paths，要么删掉这条声明。',
+          details: { repo: declaration.repo, extra_rw_paths: [...declaredRepos] },
+        },
+      );
+    }
+  }
+  return normalized.declarations;
 }
 
 /**
@@ -2107,6 +2180,29 @@ export const taskAssignTool: ToolSpec = {
             description:
               '附加可写仓路径（绝对路径数组，可选）：这条任务要在**任务工作区之外**的另一个仓里干活（world 仓 / LPC 素材仓）时点名它 —— 沙箱给这些仓各开一个**可写**洞（worker 在里面 git switch / commit 写 .git/refs 不再撞只读根）。校验：必须绝对路径、禁 ".." 段、禁 ".git" 段、禁 "/"、禁落在 /proc 与 /dev 之下；非法即 invalid_arguments 零副作用拒收（不建单、不建工作区、不起 CLI）。缺省（不给这个键）= 不带 ⇒ 沙箱可写清单与本字段引入前逐字相同。',
           },
+          extra_rw_scope: {
+            type: 'array',
+            description:
+              '附加仓的**写域声明**（可选，@since task_1797886639168_12）：声明某个附加可写仓里**允许改动的子路径** —— 交付时对附加仓的改动扫描按这份声明判越界（落在声明之外 ⇒ 越界并留痕；没声明的仓 ⇒ 整仓合法，只留痕不判死）。形状：[{ repo: "/abs/path", scope_paths: ["assets", "src/foo/**"] }]；repo 必须**已列进** extra_rw_paths（没点名过的仓沙箱不开洞），scope_paths 是**仓内相对**路径前缀（尾缀 /** 折成目录前缀；禁绝对路径 / ".." 段 / 其它通配）。缺省（不给这个键）= 不声明 ⇒ 各附加仓整仓合法。',
+            items: {
+              type: 'object',
+              properties: {
+                repo: { type: 'string', minLength: 1, description: '附加仓绝对路径（必须已列进 extra_rw_paths）。' },
+                // why 键名是 scope_paths 而不是 allowed_paths：方言层的键映射是**全工具一张表**
+                //   （camel → 内部键），嵌套的 allowed_paths 驼峰化成 allowedPaths 后会**盖掉**
+                //   顶层同一个 allowedPaths（派单合同那把尺）—— 顶层键会被误转译成下划线拼写，
+                //   派单合同当场读不到 allowedPaths（实证：allowedPaths 必须是非空…）。
+                //   换名即绕开撞名（同款撞名坑见 mcp/dialect.ts 的键映射表）。
+                scope_paths: {
+                  type: 'array',
+                  items: { type: 'string', minLength: 1 },
+                  description: '该仓内允许改动的路径前缀（仓内相对；尾缀 /** 折成目录前缀）。',
+                },
+              },
+              required: ['repo', 'scope_paths'],
+              additionalProperties: false,
+            },
+          },
         },
         additionalProperties: false,
       },
@@ -2247,13 +2343,16 @@ export const taskAssignTool: ToolSpec = {
           : requestedMaxOutputEvents;
     // 按池下限可能抬升（均衡块之后）⇒ 可变；初始值仍是上面那条既有归一链的产出。
     let maxOutputEventsEffective = maxOutputEvents;
-    const workspaceValue = optionalWorkspace(args);
-    if (!workspaceValue) {
+    const workspaceParsed = optionalWorkspace(args);
+    if (!workspaceParsed) {
       throw new McpToolError('invalid_arguments', '外部派单必须声明托管 workspace', {
         hint: '传入 workspace:{}（可选 base_ref/branch/retain），由 Stratix 创建并托管独立 worktree；不要传本地绝对路径',
       });
     }
-    let workspace = { ...workspaceValue, delivery: requiredDelivery(args) };
+    let workspace = { ...workspaceParsed.workspace, delivery: requiredDelivery(args) };
+    // 附加仓的写域声明（@since task_1797886639168_12 · m4）：不进任务合同的 spec，
+    //   走 sidecar 承载（与基线同落点）—— 交付时的附加仓审计据此判越界。
+    const extraRwScope = workspaceParsed.extraRwScope;
     // ── 续 WIP 派单（continueFromTaskId · @since task_1797841741629_8）──
     //   语义：新任务的基点 = **被续任务登记处的 WIP 快照提交**；分支名照常
     //   stratix/<新任务号>（缺省），交付门禁 G2 的有效基点也随之变成那个 WIP 提交。
@@ -3272,6 +3371,30 @@ export const taskAssignTool: ToolSpec = {
         '派单未落地：本进程没有 core 运行时接管这条命令',
         { hint: '确认 Stratix 运行时在本进程已启动后再派单' }
       );
+    }
+
+    // ── 附加可写仓的基线采集（@since task_1797886639168_12 · m4）──
+    //   合同点名了 `workspace.extra_rw_paths` ⇒ 建单**当场**给每个附加仓采一份基线
+    //   （HEAD + 当时已脏的路径），落 sidecar（`task-extra-rw/<taskId>.json`）。
+    //   why 派单时采：附加仓是**共享检出**（world 仓本来就挂着老脏文件）——
+    //     交付时才知道的脏文件分不清是本单留下的还是别人的；只有派单时的快照能当归属的分界线。
+    //   另一层：worker 把改动**提交**进附加仓时（m119 的正常用法）交付时工作树是干净的
+    //     ⇒ 不看提交面就一个字都看不见（交付失明）。
+    //   why 失败不打死派单：基线采不到只是「提交面判不了」（审计据此不判越界），
+    //     不是派单本身的错 —— 门禁那侧 fail-open，这里同理（fail-closed 会让派单链被探针拖死）。
+    if (host.extraRepoBaseline && workspace.extraRwPaths && workspace.extraRwPaths.length > 0) {
+      try {
+        await host.extraRepoBaseline({
+          taskId: created.id,
+          repos: [...workspace.extraRwPaths],
+          ...(extraRwScope.length > 0 ? { declarations: [...extraRwScope] } : {}),
+        });
+      } catch (error) {
+        console.warn(
+          `[stratix_task_assign] 附加仓基线采集失败（${created.id}）：`
+          + `${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     }
 
     // 回执证据（@since task_1797257833770_50）：预检说话时才挂 wipPreflight 键 ——
