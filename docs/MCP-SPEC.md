@@ -356,7 +356,7 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
   （`status=resolved` + 逐条 `conflicts`：驼峰键 / 下划线键 / 参数路径 / `chosen=camel`）——
   静默取一个 = 调用方以为自己改的那份生效了。
 
-**落在协议边界，不落在 78 份工具实现里**：对外广播的 schema（`tools/list`）与运行期 schema 门用的是**同一份驼峰 schema**
+**落在协议边界，不落在 79 份工具实现里**：对外广播的 schema（`tools/list`）与运行期 schema 门用的是**同一份驼峰 schema**
 （`src/stratix-gateway/mcp/dialect.ts` 的 `planDialect`）；工具实现内部读什么键是实现细节（core 侧的数据面本来就是 camelCase）。
 门放行之后，方言层把驼峰键转回实现内部的键（`toInternal`），业务代码一个字不动 —— 换契约不必换 21k 行工具代码。
 归一层（协议边界另一侧）负责把下划线拼写收进驼峰口径 —— 一处覆盖全部契约驱动工具，不逐工具打补丁。
@@ -376,14 +376,14 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
 以及值为 `null` 的字段（"没这个事实"不必占一个键）。去掉的是**键**，不是事实：同一件事在 `debug: true` 下仍能取到。
 
 **`debug: true` 取全量**：每件工具都接受可选的 `debug` 布尔入参（写进广播的 schema，调用方看得见），带它就回全量投影。
-投影做在**协议层一处**（`src/stratix-gateway/mcp/compact.ts`），不是逐工具各写一套 —— 78 份口径必然漂移。
+投影做在**协议层一处**（`src/stratix-gateway/mcp/compact.ts`），不是逐工具各写一套 —— 79 份口径必然漂移。
 
 ### 2.0.3 双视图（tools/list 按调用方身份分面）
 
 | 面 | 入口 | 工具集 | 面向 |
 |---|---|---|---|
-| worker 面 | stdio（`src/stratix-gateway/mcp/bin/stratix-mcp.ts`） | 十件 worker 协议工具（`WORKER_MCP_TOOL_NAMES`） | 拉一条活、干完、报结局的 worker |
-| 副驾面 | HTTP `/mcp/copilot` | `ATLAS_COPILOT_MCP_TOOL_NAMES` | 编排者：派单 / 编组 / 收尾 |
+| worker 面 | stdio（`src/stratix-gateway/mcp/bin/stratix-mcp.ts`） | 10 件 worker 协议工具（`WORKER_MCP_TOOL_NAMES`） | 拉一条活、干完、报结局的 worker |
+| 副驾面 | HTTP `/mcp/copilot` | 副驾白名单 60 件（`ATLAS_COPILOT_MCP_TOOL_NAMES`，含 world_snapshot） | 编排者：派单 / 编组 / 收尾 |
 | 主面 | HTTP `/mcp` | 全量（`DEFAULT_MCP_TOOLS`，79 件） | 开发与父会话 |
 
 worker 面的可见集是**显式白名单**（不是"全量减去黑名单"）：新增工具默认**不**给 worker 看，要开是人显式开一条。
@@ -442,7 +442,7 @@ vendored 产物（如 ply2d 的 `dist/`，task_1797591970648_7 实证 48 文件�
 
 { "ok": true, "data": {
   "taken_at": 1754000000000, "totals": { "units": 6, "missions": 2, "tasks": 3, "characters": 4 },
-  "server": { "build": "df1069a9", "started_at": 1754000000000, "tool_count": 78 },
+  "server": { "build": "df1069a9", "started_at": 1754000000000, "tool_count": 79 },
   "units": { "returned": 6, "total": 6, "truncated": false, "items": [
     { "id": "unit_kimi", "name": "Kimi", "status": "busy", "online": true, "character_id": "ch_kimi", "mission_id": "mission_1753..._1" } ] },
   "missions": { "returned": 2, "total": 2, "truncated": false, "items": [
@@ -5218,7 +5218,7 @@ approved / completed / failed / cancelled / artifacts）此前**只走总线**�
      不落配置明文）⇒ **逐字用注入值**（部署指纹优先于 git 推断）；没注入 ⇒ 回**组合根启动时捕获的 git
      commit**；两者都拿不到 ⇒ `unknown`（与 `/api/health` 的 version `unknown` 同口径，不编造指纹）。
    - `started_at` —— 进程启动时刻（epoch ms，`captureRuntimeIdentity` 的 `startedAt`）。
-   - `tool_count` —— 注册表件数（= `tools/list` 会列出的件数，当前 78）。
+   - `tool_count` —— 注册表件数（= `tools/list` 会列出的件数，当前 79）。
    端口缺席形态只有一种：宿主没挂 `McpHost.serverIdentity`（可选端口）⇒ 回执不发 `server` 键；
    挂了端口则三字段**全部在场**（build 拿不到兜 `unknown`，绝不丢字段 —— compact 投影丢 null 值键）。
 2. **initialize 的 `serverInfo`**：MCP 握手回执的 `serverInfo`（`MCP_SERVER_NAME` / `MCP_SERVER_VERSION`）——
@@ -5231,12 +5231,16 @@ approved / completed / failed / cancelled / artifacts）此前**只走总线**�
 **构建**」，本行答的是「讲的是哪版**协议**」（构建指纹会随每次发布变，协议版本只随协议演进变）。
 外部 agent 判断兼容性的一号事实即此行，公布表见 `docs/agent-compat-matrix.md` §1。
 
+**协议版本暴露面**：`initialize` 回执的 `protocolVersion` 字段是**唯一**一处 —— world_snapshot 的 `server` 段
+（`build` / `started_at` / `tool_count` 三键）与 `GET /api/health`（`version` / `commit`）**都不带**协议版本。
+why：协议版本只随协议演进变、不随发版变，放进「跑的是哪个构建」那一族会误导读者；它自己的位置就是握手回执。
+
 **传输矩阵三视图**（同一套工具语义，三个入口；server 段口径一致 —— 挂了版本发现口的宿主都能报）：
 
 | 入口 | 传输 | 工具面 | world_snapshot 版本面 |
 | --- | --- | --- | --- |
 | `/mcp`（主面） | HTTP `POST` JSON（Streamable HTTP；GET 回 405） | 全套 79 件 | ✅ 有 `server` 段（挂了取值器） |
-| `/mcp/copilot`（副驾面） | HTTP `POST` JSON（同一台 HTTP 路由） | 副驾白名单（`ATLAS_COPILOT_MCP_TOOL_NAMES`，含 world_snapshot） | ✅ 有 `server` 段（同一个取值器） |
+| `/mcp/copilot`（副驾面） | HTTP `POST` JSON（同一台 HTTP 路由） | 副驾白名单 60 件（`ATLAS_COPILOT_MCP_TOOL_NAMES`，含 world_snapshot） | ✅ 有 `server` 段（同一个取值器） |
 | `stratix-mcp --transport stdio`（worker 面） | stdio | worker 白名单 10 件 | ——（白名单不含 world_snapshot，看不见这段） |
 
 三种入口共享同一份 handler（server.ts 单一分发），工具语义完全一致；worker stdio 面的版本事实走

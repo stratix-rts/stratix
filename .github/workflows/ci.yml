@@ -33,6 +33,13 @@ jobs:
           node-version: 23.11.1
           cache: npm
       - run: npm ci
+      # 传输矩阵公布面门（S5 · task_1797894463867_8）：
+      #   docs/MCP-SPEC.md 与 docs/agent-compat-matrix.md 公布的**主面 / 副驾 / worker 三视图件数**、
+      #   **包版本**、**MCP server 版本**、**MCP 协议版本暴露面** ↔ 代码事实逐字对照。
+      # why 挂在 contract（而不是 verify）：纯读文件 + 文本对照，秒级、不依赖 build，
+      #   公布面漂移该分钟级出红 —— 此前这条命令只挂在 npm scripts 上，
+      #   「没人想起来跑就没人发现漂移」（master 上就曾长期红着 78/79 不一致）。
+      - run: npm run check:compat-matrix
       - run: npx jest tests/contract --runInBand
   verify:
     runs-on: ubuntu-24.04
