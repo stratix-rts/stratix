@@ -4113,6 +4113,28 @@ export const taskSteerTool: ToolSpec = {
       });
     }
 
+    // 阻塞提问的回答（mode = answered）：没有执行现场、没有续轮 ⇒ 没有「投递结局」可等 ——
+    //   照常走 waitForSteerDeliveryOutcome 只会白等 85s（登记口从没开过）。指令已在服务层落账
+    //   （task.question_answered）并清了 pipeline 上的提问（阶段回 implementing），worker 读到
+    //   就继续原 run。早返回回执带 answered 语义 + 状态查询指引。
+    if (outcome.mode === 'answered') {
+      return toToolResult({
+        ok: true,
+        data: {
+          taskId: outcome.taskId,
+          mode: outcome.mode,
+          at: Date.now(),
+          instructionChars: countCodePoints(instruction),
+          /** answered = 这条指令作为阻塞提问的回答落账，提问已清（不再等投递结局 —— 没有续轮）。 */
+          deliveryOutcome: null,
+          poll: {
+            tool: 'stratix_task_status',
+            args: { task_id: outcome.taskId },
+          },
+        },
+      });
+    }
+
     // 投递结局读口（task_1797364262794_1）：受理是同步的，投递要等被中止的首轮退出、续轮
     // 真正向 CLI 投出去才知道 —— 非阻塞快照 + 有界轮询（85s 上限 / 50ms 一拍，上限盖过
     // 投递重投窗口 79s），等**最终档**（delivered / bounced）收口；宿主没接读口 ⇒

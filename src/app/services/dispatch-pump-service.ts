@@ -34,6 +34,7 @@ import {
   isPullTask,
   matchesPathPrefix,
   pipelineAfterQuestion,
+  pipelineAfterSteerAnswer,
   type TaskPipeline,
 } from '@stratix/task-engine';
 
@@ -1105,6 +1106,13 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
       // 全覆盖 ⇒ 收口：提问文件归档，下一拍不会重复抬升这一条。
       await archiveContractQuestion(entry.directory);
       contractQuestions.delete(task.id);
+      // 收口同时把 pipeline 上的阻塞提问挪出去（stage 回 implementing、question 键剔除）——
+      //   补授权是经 stratix_task_steer 落的，裁决即回答：worker 读到回执就继续原 run，
+      //   父会话的「需要你」不该再挂这条（mission_status 的 pending_question 同口径）。
+      //   patchPipeline 端口可能没接（回路只接了 ask 那条口）⇒ 防空，接线了才写。
+      if (patchPipeline !== undefined) {
+        patchPipeline(task.id, pipelineAfterSteerAnswer(task.pipeline));
+      }
     }
   };
 

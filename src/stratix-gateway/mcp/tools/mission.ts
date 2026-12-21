@@ -80,6 +80,7 @@ import {
   GATE_DEPENDENCY_NOT_PASSED,
   isTerminalTaskStatus,
   MAX_MISSION_LABELS,
+  PIPELINE_STAGE_NEEDS_COPILOT,
   missionCancelAuditNote,
   type MissionDuplicateDeliveredTask,
   type MissionGateDependencyOptions,
@@ -149,6 +150,7 @@ import {
   type MissionPriority,
   type MissionView,
   type WorldState,
+  type CharacterTask,
 } from '../../../core/types';
 import {
   countCodePoints,
@@ -1734,6 +1736,61 @@ function settleParentsOnAggregation(
   }
 }
 
+/* ------------------------------------------------------------------ *
+ * 挂起的阻塞提问（@since mission_1797807522734_24 · 质询可见）
+ * ------------------------------------------------------------------ */
+
+/** mission_status 的 pending_question 回执形状（任务号 + 问题摘要 + 等待时长，无则不出现该键）。 */
+export interface MissionPendingQuestion {
+  readonly task_id: string;
+  readonly question: string;
+  /** 提问时刻（任务域时钟的毫秒时间戳，实体上的 askedAt 原样回）。 */
+  readonly asked_at: number;
+  /** 等待时长（ms，从提问时刻到读面时刻）。 */
+  readonly waiting_ms: number;
+}
+
+/**
+ * 挂起的阻塞提问投影（判据与 needs-you 的 questionDrafts 同源：running + stage needs_copilot +
+ * question.text 非空 —— **不**判 source：泵的派单式抬升路径同样把提问挂到 pipeline 上，
+ * needs-you 有意不区分形态，读面保持同一口径）。空白提问不编造（与 questionDrafts 同款）。
+ */
+export function pendingQuestionOf(task: CharacterTask): MissionPendingQuestion | null {
+  const question = task.pipeline?.question;
+  if (task.status !== 'running' || task.pipeline?.stage !== PIPELINE_STAGE_NEEDS_COPILOT || !question) return null;
+  const text = question.text?.trim();
+  if (!text) return null;
+  return {
+    task_id: task.id,
+    question: text,
+    asked_at: question.askedAt,
+    waiting_ms: Math.max(0, Date.now() - question.askedAt),
+  };
+}
+
+/**
+ * 一条编组任务名下挂起的最早提问（按 askedAt 早 → 晚，同刻按任务 id 兜底保稳定序）。
+ * 没有任何挂载任务挂着提问 ⇒ null（读面缺省即无键）。
+ */
+export function earliestPendingQuestionOfMission(
+  tasks: readonly CharacterTask[],
+  missionId: string,
+): MissionPendingQuestion | null {
+  let earliest: CharacterTask | null = null;
+  for (const task of tasks) {
+    if (task.missionId !== missionId) continue;
+    if (pendingQuestionOf(task) === null) continue;
+    if (
+      earliest === null
+      || (task.pipeline?.question?.askedAt ?? Number.MAX_SAFE_INTEGER)
+        < (earliest.pipeline?.question?.askedAt ?? Number.MAX_SAFE_INTEGER)
+      || ((task.pipeline?.question?.askedAt ?? 0) === (earliest.pipeline?.question?.askedAt ?? 0)
+        && task.id < earliest.id)
+    ) earliest = task;
+  }
+  return earliest === null ? null : pendingQuestionOf(earliest);
+}
+
 export const missionStatusTool: ToolSpec = {
   name: 'stratix_mission_status',
   domain: 'mission',
@@ -1926,11 +1983,24 @@ export const missionStatusTool: ToolSpec = {
                   },
                 }
               : {}),
+            // 挂起的阻塞提问（mission_1797807522734_24）：名下挂载任务里最早 askedAt 的一条
+            //   （任务号 + 问题摘要 + 等待时长）。没有 ⇒ 缺省即无键（与 parent_id 同一口径）。
+            //   回答走 stratix_task_steer（对挂着提问的任务，指令即回答）。
+            ...((() => {
+              const pending = earliestPendingQuestionOfMission(state.tasks ?? [], mission.id);
+              return pending ? { pending_question: pending } : {};
+            })()),
           },
           tasks: tasks.map((task) => ({
             id: task.id,
             character: { id: task.characterId, name: characterName(state, task.characterId) },
             status: task.status,
+            // 挂着阻塞提问的任务带 pending_question（有才出现）：问题摘要 + 等待时长，
+            //   与 mission 块的 pending_question 同一份投影 —— 派单方不必点开单条就知道谁在问。
+            ...((() => {
+              const pending = pendingQuestionOf(task);
+              return pending ? { pending_question: pending } : {};
+            })()),
           })),
           task_totals: {
             total: tasks.length,
@@ -1944,6 +2014,14 @@ export const missionStatusTool: ToolSpec = {
 
     // 列模式：按创建时间倒序（同一毫秒内保持既有顺序 —— 排序稳定，不让同刻条目乱跳）。
     const ordered = [...effective].sort((a, b) => b.createdAt - a.createdAt);
+    // 挂起提问计数（mission_1797807522734_24）：mission id → 名下挂着阻塞提问的条数。
+    //   先扫一遍 tasks 建索引，避免列表投影里对每条 mission 全量扫 tasks（O(m×t) → O(m+t)）。
+    const pendingQuestionCounts = new Map<string, number>();
+    for (const task of state.tasks ?? []) {
+      const pending = pendingQuestionOf(task);
+      if (pending === null || !task.missionId) continue;
+      pendingQuestionCounts.set(task.missionId, (pendingQuestionCounts.get(task.missionId) ?? 0) + 1);
+    }
     const total = ordered.length;
     const items = ordered.slice(0, limit);
     return toToolResult({
@@ -1971,6 +2049,11 @@ export const missionStatusTool: ToolSpec = {
               depends_on: [...(mission.dependsOn ?? [])],
               ...(mission.parentId ? { parent_id: mission.parentId } : {}),
               ...(childCount > 0 ? { child_count: childCount } : {}),
+              // 挂起的阻塞提问条数（mission_1797807522734_24，有才出现）：>0 时派单方知道
+              //   这条编组名下有 worker 在等人回话；详情用单条模式（带任务号与问题原文）。
+              ...((pendingQuestionCounts.get(mission.id) ?? 0) > 0
+                ? { pending_question_count: pendingQuestionCounts.get(mission.id) }
+                : {}),
             };
           }),
         },
