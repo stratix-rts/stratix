@@ -143,6 +143,9 @@ import {
   parseDshModelEndpoint,
 } from '../../../app/services/cli-transport/dsh-endpoint';
 import { manifestForKind } from '../../../app/services/cli-transport/manifest';
+// 附加可写仓路径的**校验尺**（@since task_1797877158370_79）—— 派单面与沙箱面共用同一把
+// （sandbox-whitelist.ts 是它的实现处；抄一份必然漂 ⇒ 派单收得下、沙箱却不开洞）。
+import { checkExtraWritablePath } from '../../../app/services/cli-transport/sandbox-whitelist';
 import { REFERENCE_FILE_FLAG_KINDS } from '../../../app/services/cli-transport/transport';
 import type { SqliteDatabaseLike } from '../../../app/services/persistence/game-save-dao';
 import {
@@ -399,6 +402,9 @@ function assignmentReceipt(
       allowed_paths: workspace.delivery?.allowedPaths ?? null,
       forbidden_paths: workspace.delivery?.forbiddenPaths ?? null,
       verification_commands: workspace.delivery?.verificationCommands ?? null,
+      // 附加可写仓路径（@since task_1797877158370_79）：**只在显式声明时**带这个键 ——
+      //   没声明的任务回执逐字不变（零回归）；声明了才看得到「沙箱会为哪些仓开可写洞」。
+      ...(workspace.extraRwPaths !== undefined ? { extra_rw_paths: [...workspace.extraRwPaths] } : {}),
     } : null,
     queued_at: task.createdAt,
     poll: { tool: 'stratix_task_status', args: { task_id: task.id } },
@@ -476,11 +482,51 @@ function optionalWorkspace(args: Readonly<Record<string, unknown>>): TaskWorkspa
     value.retain === undefined || value.retain === null
       ? undefined
       : optionalBoolean(value, 'retain', false);
+  // —— 附加可写仓（@since task_1797877158370_79）—— 缺省**不物化**（键不出现）。
+  const extraRwPaths = readExtraRwPaths(value);
   return {
     ...(baseRef !== undefined ? { baseRef } : {}),
     ...(branch !== undefined ? { branch } : {}),
     ...(retain !== undefined ? { retain } : {}),
+    ...(extraRwPaths !== undefined ? { extraRwPaths } : {}),
   };
+}
+
+/**
+ * 读取并校验**附加可写仓路径**（`workspace.extra_rw_paths`；@since task_1797877158370_79）。
+ *
+ * why 校验落在派单面：路径不合法 ⇒ **零副作用拒收**（不建单、不建工作区、不占角色、不起 CLI）——
+ *   等到 worker 在沙箱里撞 EROFS 才暴露，代价是整轮白跑（事故 task_1797865668123_59：
+ *   worker 连提两问阻塞，父会话只能手工把 world 仓克隆进 execution/data/world-clone 才解堵）。
+ * why 复用 app 层那把尺（cli-transport/sandbox-whitelist.ts 的 `checkExtraWritablePath`）：
+ *   派单面与沙箱面**同一把尺** —— 抄一份必然漂（漂了就出现「派单收得下、沙箱却不开洞」）。
+ *
+ * 口径：缺省 / 空数组 ⇒ **不物化**（键不出现 ⇒ 落库 spec 与沙箱清单逐字不变）；
+ *   给了 ⇒ 逐条校验并把归一后的路径带进合同（`TaskWorkspaceSpec.extraRwPaths`）。
+ *
+ * @returns 声明了且非空 ⇒ 归一后的绝对路径数组；没声明 / 空数组 ⇒ undefined（不物化）。
+ */
+function readExtraRwPaths(
+  workspace: Readonly<Record<string, unknown>>
+): readonly string[] | undefined {
+  const raw = optionalStringArray(workspace, 'extra_rw_paths');
+  if (raw === undefined || raw.length === 0) return undefined;
+  const checked: string[] = [];
+  for (const [index, candidate] of raw.entries()) {
+    const result = checkExtraWritablePath(candidate);
+    if (!result.ok) {
+      throw new McpToolError(
+        'invalid_arguments',
+        `参数 workspace.extra_rw_paths[${index}] 非法：${result.reason}`,
+        {
+          hint:
+            '附加可写仓路径必须是最简的绝对路径：以 / 开头、禁 ".." 段、禁 ".git" 段、禁 "/"、禁落在 /proc 与 /dev 之下；例：/home/user/Work/stratix-world',
+        }
+      );
+    }
+    checked.push(result.path);
+  }
+  return checked;
 }
 
 /**
@@ -2054,6 +2100,12 @@ export const taskAssignTool: ToolSpec = {
             default: true,
             description:
               '终态后是否保留目录；缺省（不给这个键）= 保留目录，但**不算「显式保留」**（回收判据仍会正常考察这条工作区）；显式 true = 人明确说了「别删」⇒ 回收判据永不动；false = 保存现场后回收（分支与登记不删）。',
+          },
+          extra_rw_paths: {
+            type: 'array',
+            items: { type: 'string', minLength: 1 },
+            description:
+              '附加可写仓路径（绝对路径数组，可选）：这条任务要在**任务工作区之外**的另一个仓里干活（world 仓 / LPC 素材仓）时点名它 —— 沙箱给这些仓各开一个**可写**洞（worker 在里面 git switch / commit 写 .git/refs 不再撞只读根）。校验：必须绝对路径、禁 ".." 段、禁 ".git" 段、禁 "/"、禁落在 /proc 与 /dev 之下；非法即 invalid_arguments 零副作用拒收（不建单、不建工作区、不起 CLI）。缺省（不给这个键）= 不带 ⇒ 沙箱可写清单与本字段引入前逐字相同。',
           },
         },
         additionalProperties: false,
@@ -3808,6 +3860,10 @@ export const taskStatusTool: ToolSpec = {
               allowed_paths: task.workspace.delivery?.allowedPaths ?? null,
               forbidden_paths: task.workspace.delivery?.forbiddenPaths ?? null,
               verification_commands: task.workspace.delivery?.verificationCommands ?? null,
+              // 附加可写仓路径（@since task_1797877158370_79）：只在显式声明时带这个键。
+              ...(task.workspace.extraRwPaths !== undefined
+                ? { extra_rw_paths: [...task.workspace.extraRwPaths] }
+                : {}),
             }
           : null,
         poll: {

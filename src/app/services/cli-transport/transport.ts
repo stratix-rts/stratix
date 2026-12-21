@@ -648,6 +648,20 @@ export interface SpawnOptions {
   readonly env?: Readonly<Record<string, string>>;
   /** 任务进程的最终环境边界；普通聊天缺省不启用。 */
   readonly executionEnvironment?: TaskExecutionEnvironment;
+  /**
+   * **附加可写仓路径**（@since task_1797877158370_79）—— 任务合同点名的、任务 worktree 之外的
+   * 那些仓（world 仓 / LPC 素材仓）；沙箱给它们各开一个可写洞（bwrap `--bind <仓> <仓>`），
+   * worker 在里面 `git switch -c` / `git commit` 写 .git/refs 不再撞只读根。
+   *
+   * 来源字段 = 派单入参 `workspace.extra_rw_paths` → `TaskWorkspaceSpec.extraRwPaths`
+   *   → app/services/task-service.ts 的 executionOptionsFor（任务 → worker spec 的唯一拼装点）
+   *   → 本字段 → runtime.ts 的 resolveSandboxPolicy → sandbox-whitelist.ts 的清单。
+   *
+   * 缺省 = 不带 ⇒ 键**不出现** ⇒ 沙箱 bind 清单与本字段引入前**逐字相同**（零回归）。
+   * 校验依据 = sandbox-whitelist.ts 的 `checkExtraWritablePath`（绝对路径 / 禁 .. / 禁 .git /
+   *   禁 / / 禁 /proc·/dev 之下）—— 传输层**只带不判**，判在派单面 + 白名单构造处。
+   */
+  readonly extraWritableDirs?: readonly string[];
   /** opencode 专用：探测到本地 serve 端口时带上 --attach（否则走 run 降级）。 */
   readonly attachUrl?: string | null;
   /**

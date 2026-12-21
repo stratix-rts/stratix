@@ -982,6 +982,7 @@ function resolveSandboxPolicy(input: {
   readonly cwd?: string;
   readonly executionEnvironment?: TaskExecutionEnvironment;
   readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly extraWritableDirs?: readonly string[];
 }): SandboxPolicy | undefined {
   if (!input.executionEnvironment) return undefined;
   if (!isSandboxRoChannel(input.kind)) return undefined;
@@ -997,6 +998,13 @@ function resolveSandboxPolicy(input: {
       workspacePath,
       executionDirs,
       env: input.env,
+      // —— 附加可写仓（@since task_1797877158370_79）——
+      //   来源字段 = 派单合同 `workspace.extra_rw_paths`（→ TaskWorkspaceSpec.extraRwPaths
+      //   → task-service 的 executionOptionsFor → SpawnOptions.extraWritableDirs → 这里）；
+      //   校验依据 = sandbox-whitelist.ts 的 checkExtraWritablePath（绝对路径 / 禁 .. /
+      //   禁 .git / 禁 / / 禁 /proc·/dev 之下）+ 白名单构造处的存在性过滤（bwrap 碰到
+      //   不存在的 bind 源会整体起不来）。缺省不带 ⇒ 清单逐字不变（零回归）。
+      ...(input.extraWritableDirs !== undefined ? { extraWritableDirs: input.extraWritableDirs } : {}),
     }),
   };
 }
@@ -1220,6 +1228,12 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         cwd: spawnCwd,
         executionEnvironment,
         env: envAssembly.env,
+        // —— 附加可写仓（@since task_1797877158370_79）——
+        //   来源 = SpawnOptions.extraWritableDirs（任务合同 workspace.extra_rw_paths 经
+        //   task-service 的 executionOptionsFor 带下来）；键缺席 ⇒ 沙箱清单逐字不变。
+        ...(effective.extraWritableDirs !== undefined
+          ? { extraWritableDirs: effective.extraWritableDirs }
+          : {}),
       })
       : undefined;
     try {
