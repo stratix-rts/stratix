@@ -9,14 +9,16 @@
 |----|----|----------|
 | Stratix MCP server 名 | `stratix` | `src/stratix-gateway/mcp/server.ts`（`MCP_SERVER_NAME`） |
 | Stratix MCP server 版本 | `0.1.0` | `src/stratix-gateway/mcp/server.ts`（`MCP_SERVER_VERSION`） |
+| MCP 协议版本（protocolVersion） | `2024-11-05` | `src/stratix-gateway/mcp/server.ts`（`MCP_PROTOCOL_VERSION`；`initialize` 回执的 `protocolVersion` 逐字同值） |
 | 构建指纹 buildId | `STRATIX_BUILD_ID` 环境变量优先，否则组合根捕获的 git commit；都拿不到 ⇒ null（工具层投影兜 `unknown`，不编造） | `src/stratix-gateway/mcp/server-version.ts`（`resolveBuildId`） |
 | 包版本 | `0.1.0` | `package.json`（`version`） |
 
 **传输矩阵来源**：本表由 `src/app/services/cli-transport/adapters/` 各家 `*_ADAPTER_CAPABILITY`
 声明与 `capability-registry.ts` 反推事实生成，登记基点 commit
 `8c1acb5575a4de45c0f902aedd260a944b0fd20d`（2026-12-18）。
-**生成/校对命令**：`node scripts/design/compat-matrix-check.mjs`
-（从 adapter 源码抽取能力声明与本表逐字段对照 + 校验全部证据路径真实存在；不一致非零退出）。
+**生成/校对命令**：`node scripts/design/compat-matrix-check.mjs`（等价入口：`npm run check:compat-matrix`）
+（从 adapter 源码抽取能力声明与本表逐字段对照 + 校验全部证据路径真实存在 + 核对 MCP-SPEC 公布的
+工具件数 / worker 白名单件数 / MCP 协议版本与代码一致；不一致非零退出）。
 
 ## 2. 口径说明：「六家」还是「七家」
 
@@ -36,11 +38,16 @@
 |------|--------|-----------|--------|--------|------------|--------|-------|----------|--------------------------|
 | `claude-code` | `claude` | `line-events` | `wired` | `session-id-flag` | `--resume` | `local-kill` | `none` | 2.1.348 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/claude-code-2.1.348-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/claude-code-2.1.348-help.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-217-01/claude-stream-json-2.1.337-glm-5.3-flash.jsonl`、`src/app/__tests__/cli-transport-adapters.test.ts` |
 | `codex` | `codex` | `line-events` | `wired` | `session-id-flag` | `resume` | `local-kill` | `none` | 0.178.0 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/codex-0.178.0-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/codex-0.178.0-exec-help.txt`、`src/app/__tests__/cli-transport-adapters.test.ts` |
-| `opencode` | `opencode` | `line-events` | `unsupported` | `session-id-flag` | `--session` | `local-kill` | `none` | 2.5.1 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/opencode-2.5.1-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/opencode-2.5.1-run-help.txt`、`src/app/services/cli-transport/__tests__/opencode-attach-drift.test.ts`、`src/app/__tests__/cli-transport-adapters.test.ts` |
+| `opencode` | `opencode` | `line-events` | `unsupported` | `session-id-flag` | `--session` | `local-kill` | `none` | 2.6.4 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-run-help.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-run-exec-turn.jsonl`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-run-free-model-exec-turn.jsonl`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-auth-list.txt`、`src/app/services/cli-transport/adapters/__tests__/opencode-e2e-fixtures.test.ts`、`src/app/services/cli-transport/__tests__/opencode-attach-drift.test.ts`、`src/app/__tests__/cli-transport-adapters.test.ts` |
 | `kimi` | `kimi` | `line-events` | `unsupported` | `session-id-flag` | `--session` | `local-kill` | `none` | 2.10.1 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/kimi-2.10.1-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/kimi-2.10.1-help.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-217-01/kimi-stream-json-2.9.0.jsonl`、`src/app/__tests__/cli-transport-adapters.test.ts` |
 | `openclaw` | `openclaw` | `whole-document` | `unsupported` | `session-id-flag` | `--session-id` | `local-kill-plus-remote-stop` | `none` | 2026.12.1 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/openclaw-2026.12.1-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/openclaw-2026.12.1-agent-help.txt`、`src/app/__tests__/cli-transport-adapters.test.ts`、`src/app/__tests__/cli-transport-openclaw-stop.test.ts` |
 | `dsh` | `npx` | `line-events` | `unsupported` | `session-id-flag` | `--session-id` | `local-kill` | `none` | 0.3.0-rc.2 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/dsh-0.3.0-rc.2-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/dsh-0.3.0-rc.2-headless-help.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-219/dsh-0.2.2-rc.5-openai-gateway.jsonl`、`src/app/services/cli-transport/adapters/__fixtures__/task-219/dsh-0.2.2-rc.5-openai-gateway-requests.json`、`src/app/__tests__/cli-transport-dsh.test.ts` |
 | `minimax` | `mise` | `line-events` | `cli-supported-not-wired` | `session-id-flag` | `--session` | `local-kill` | `none` | 0.8.3 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/mcode-0.8.3-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/mcode-0.8.3-exec-help.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-217-01/mcode-exec-nocredentials-0.8.3.txt`、`reports/agent-compat/task-217-01/probe.json`、`src/app/__tests__/cli-transport-adapters.test.ts` |
+
+opencode 的两代样例并存（旧的**不删**，那是历史证据）：2.5.1 时代的样例仍在
+`src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/`，2.6.4 时代的样例在
+`src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/`；本表与
+`OPENCODE_ADAPTER_CAPABILITY` 声明**只认 2.6.4 这一份**（`src/app/services/cli-transport/adapters/opencode.ts`）。
 
 列语义速记：
 
@@ -66,6 +73,8 @@
 | 空闲超时 | `src/app/services/cli-transport/transport.ts`（`SpawnOptions.idleTimeoutMs`；`TransportErrorCode` 含 `idle_timeout`）；判定与豁免（冷启动宽限 / 工作区 git 活动 / 输出事件喂狗）在 `src/app/services/cli-transport/runtime.ts` | `src/app/services/cli-transport/__tests__/idle-cold-start-grace.test.ts`、`src/app/services/cli-transport/__tests__/wall-clock-three-channel-guard.test.ts` |
 | 输出预算 | `src/app/services/cli-transport/transport.ts`（`SpawnOptions.maxOutputEvents`；`TransportErrorCode` 含 `output_budget_exceeded`）；计数与终止在 `src/app/services/cli-transport/runtime.ts` | `src/app/__tests__/cli-transport.test.ts` |
 | 杀树 | `src/app/services/cli-transport/transport.ts`（`ManagedProcess.killTree` 合同：只 kill 直接子进程会留孤儿，必须杀整棵树；bwrap/PID namespace 形态见 `src/app/services/cli-transport/pid-namespace-command.ts`）；`src/app/services/cli-transport/runtime.ts`（TERM ⇒ 有限 grace ⇒ KILL 升级 + 收割） | `src/app/services/cli-transport/__tests__/runtime-exit-settle.test.ts`、`src/app/__tests__/task-process-cleanup.test.ts` |
+| MCP 通知（`notifications/initialized` / `notifications/cancelled`） | `src/stratix-gateway/mcp/server.ts`（两个通知**都按 no-op 处理**：回 `null`、不回包、不改任何状态；未知方法的提示里点名这两个通知） | `src/stratix-gateway/mcp/server.ts`（方法提示里列出本端点支持的方法与两个通知类方法） |
+| MCP 取消（`notifications/cancelled` 的真实语义） | `src/stratix-gateway/mcp/server.ts`（收到 `notifications/cancelled` **不取消在途工具调用**、不回包；中止在途执行体的口径是 transport 层 `terminate` / `killTree`，见上「取消无孤儿」「杀树」两行 —— 两者不是同一条链路） | `src/app/__tests__/cli-transport-run-context-p0.test.ts`（传输层相位与终止口径） |
 
 ## 5. 与 AGENT-COMPAT §8 P0 验收行逐条对齐
 
@@ -78,8 +87,8 @@
 | 内置 Adapter 的能力表与代码一致 | 本文 §3 主表 = 各家 `*_ADAPTER_CAPABILITY` 声明（`scripts/design/compat-matrix-check.mjs` 钉住；声明 ↔ 代码反推另有 `src/app/services/cli-transport/adapters/capability-registry.ts` 的 `verifyAdapterCapabilityConsistency` + `src/app/__tests__/cli-transport-compat-contract-p0.test.ts`）。注：验收行说「六家」，仓库实际词表为七家（见 §2），本表按实际七家公布 |
 | 每家至少一个真实版本样例 | §3 证据列每行都含该家 `--version` / `--help` 实测 fixture（`__fixtures__/task-1797400632662_18/`，2026-12-16 采集原样入仓）；minimax/dsh/kimi/claude 另有真机归档（`task-217-01` / `task-219`） |
 | 取消无孤儿进程 | §4「取消无孤儿」「杀树」两行：`killTree` 全树终止 + openclaw 远端 `chat.abort`；测试 `task-stop-real-process.test.ts` / `cli-transport-openclaw-stop.test.ts` / `runtime-exit-settle.test.ts` |
-| 重复 idempotency key 不重复派单 | 存储写路由按 `idempotencyKey` 去重（`src/stratix-gateway/service/storage-write-routes.ts`、校验在 `src/stratix-gateway/service/storage.ts`）；测试 `src/stratix-gateway/service/__tests__/storage-write-routes.test.ts`（同 key 不同 id 的快照不错误落库） |
-| accepted 不被 UI 显示为完成 | 传输层语义已钉死：`TransportRunReceipt.status` 恒 `'accepted'`（受理 ≠ 完成），accepted 与 done 在同一条成功流并存 —— `src/app/__tests__/cli-transport-run-context-p0.test.ts` 第②例。**如实说明**：全仓检索（`src/hud/`、`src/app/` 非测试代码）未发现直接消费传输层 `TransportAcceptedEvent` 的展示代码；HUD 的 demo 回放有独立的「accepted/接单」阶段词表（`src/hud/components/demo-mode/demo-task-replay.ts`，与 terminal 阶段分离，接单阶段不冒充完成阶段），API 层 `status: 'accepted'`（`src/stratix-gateway/api/routes/command.ts`）是 HTTP 受理应答、不消费传输事件 —— 即「UI 不误显示」现状成立是因为尚无传输事件消费方；后续 UI 接事件流时必须遵守 accepted ≠ done 同一口径 |
+| 重复 idempotency key 不重复派单 | **派单级**幂等（发布口径以此为准）：`src/core/task/manager.ts`（幂等**先于**其它守门 —— 命中 `findTaskByIdempotencyKey` 即返回既有 task、**不发 `task.queued`** ⇒ 执行环不重复启动）+ `src/stratix-gateway/mcp/tools/task.ts`（MCP 工具层：入参校验 → 内存查 → SQLite 回查 → 在途挂载占位（防并发误判）→ 命中回放既有回执）；底层查重 `packages/task-engine/src/task-guard.ts`（`findTaskByIdempotencyKey`）；测试 `src/core/task/__tests__/manager-claim.test.ts`、`src/stratix-gateway/mcp/__tests__/task.test.ts`。（另：存储**写**层的 `idempotencyKey` 去重在 `src/stratix-gateway/service/storage-write-routes.ts`、校验在 `src/stratix-gateway/service/storage.ts`、测试 `src/stratix-gateway/service/__tests__/storage-write-routes.test.ts` —— 那是快照写入去重，**不是**派单级幂等） |
+| accepted 不被 UI 显示为完成 | 传输层语义已钉死：`TransportRunReceipt.status` 恒 `'accepted'`（受理 ≠ 完成），accepted 与 done 在同一条成功流并存 —— `src/app/__tests__/cli-transport-run-context-p0.test.ts` 第②例。**如实说明**：全仓检索（`src/app/` 非测试代码）未发现直接消费传输层 `TransportAcceptedEvent` 的展示代码；HUD 展示面**不在本仓**（已由 commit `2af89f9f` 从主仓物理移出，现由兄弟仓 `stratix-world` 以 dev fallback 形式物化，物化脚本 `scripts/sync-dev-fallback.mjs`），其 demo 回放有独立的「accepted/接单」阶段词表（兄弟仓 `stratix-world/src/hud/components/demo-mode/demo-task-replay.ts`，与 terminal 阶段分离，接单阶段不冒充完成阶段）；API 层 `status: 'accepted'`（`src/stratix-gateway/api/routes/command.ts`）是 HTTP 受理应答、不消费传输事件 —— 即「UI 不误显示」现状成立是因为尚无传输事件消费方；后续 UI 接事件流时必须遵守 accepted ≠ done 同一口径 |
 
 ## 6. 附录：aider 与 custom（不在内置词表内）
 
@@ -111,7 +120,8 @@ responseSchemaDeclared / watchdogTimeoutMs）。形状见 `capability.ts` 的 `C
 ## 7. 维护规则
 
 1. 改任何一家的 argv / 输出模式 / schema 接线 ⇒ 必须同步改该家 `*_ADAPTER_CAPABILITY` 声明与本文 §3 行；
-   `node scripts/design/compat-matrix-check.mjs` 会红（声明 ↔ 本文逐字段对照）。
+   `npm run check:compat-matrix`（= `node scripts/design/compat-matrix-check.mjs`）会红（声明 ↔ 本文逐字段对照）。
+   改 MCP 工具面 / worker 白名单 / MCP 协议版本 ⇒ 同一脚本还会红（`docs/MCP-SPEC.md` 公布的件数与版本 ↔ 代码）。
 2. 新增内置家 ⇒ `BuiltinAgentKind` 词表、`CLI_ADAPTER_FACTORIES`、声明、注册表、契约测试、本文五处同动。
 3. 本文不写「期望」，只写现状；证据状态分级（verified / documented / unknown / unsupported / blocked）
    的权威在 `src/app/services/cli-transport/manifest.ts`，本文不复制那套分级、不冒充。

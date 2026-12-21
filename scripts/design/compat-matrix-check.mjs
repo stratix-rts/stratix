@@ -15,6 +15,9 @@
  *      校对命令在文档中有公布；
  *   6. aider 附录表：字段与 AIDER_ADAPTER_CAPABILITY 声明对照（**fatal**），
  *      证据路径按声明拼接解析 —— 已知声明侧死链（见文档 §6），解析不到只 WARN 不 fatal。
+ *   7. 代码事实 ↔ 公布数字：MCP 协议版本（§1 公布表 + MCP-SPEC）、工具注册表件数
+ *      （MCP-SPEC §5.6 / §2.0.3 / §2.1 示例 / MCP-TOOL-MATRIX 矩阵块行数）、
+ *      worker 白名单件数（MCP-SPEC §5.6），外加 package.json 的 npm 入口。
  *
  * 禁止事项：
  *   1. 不 spawn 任何外部二进制、不跑 git —— 纯读文件 + 文本对照；
@@ -40,7 +43,8 @@ const fail = (msg) => problems.push(msg);
 // ---------------------------------------------------------------------------
 const capSrc = read('src/app/services/cli-transport/adapters/capability.ts');
 function dirConst(name) {
-  const m = capSrc.match(new RegExp(`export const ${name} = '([^']+)'`));
+  // why 允许 `\s*=\s*`（含换行）：目录常量可能写成两行（`export const X =\n  '...'`）。
+  const m = capSrc.match(new RegExp(`export const ${name}\\s*=\\s*'([^']+)'`));
   if (!m) fail(`capability.ts 里找不到目录常量 ${name}`);
   return m ? m[1] : '';
 }
@@ -48,6 +52,7 @@ const FIXTURE_DIRS = {
   compatFixture: dirConst('COMPAT_FIXTURE_DIR'),
   legacyFixture: dirConst('LEGACY_FIXTURE_DIR'),
   dshFixture: dirConst('DSH_FIXTURE_DIR'),
+  opencodeE2eFixture: dirConst('OPENCODE_E2E_FIXTURE_DIR'),
 };
 
 // ---------------------------------------------------------------------------
@@ -91,7 +96,7 @@ function resumeFlagOf(block) {
 function evidenceOf(block) {
   const m = block.match(/evidence:\s*\[([\s\S]*?)\]/);
   if (!m) return [];
-  return [...m[1].matchAll(/(compatFixture|legacyFixture|dshFixture)\('([^']+)'\)|'([^']+)'/g)]
+  return [...m[1].matchAll(/(compatFixture|legacyFixture|dshFixture|opencodeE2eFixture)\('([^']+)'\)|'([^']+)'/g)]
     .map((x) => (x[1] ? FIXTURE_DIRS[x[1]] + x[2] : x[3]));
 }
 
@@ -275,12 +280,40 @@ if (aiderRows.length === 0) {
 
 // ---------------------------------------------------------------------------
 // 5. 全局：文档里所有仓内路径引用必须真实存在
+//    （`stratix-world/` 前缀 = 兄弟仓路径：本仓没有该目录，按兄弟仓核验；
+//      兄弟仓不在本机时只 WARN —— 查不到不等于写错）
 // ---------------------------------------------------------------------------
+const SIBLING_PREFIX = 'stratix-world/';
+function siblingRoot() {
+  const env = process.env.STRATIX_WORLD_PATH;
+  if (env && fs.existsSync(env)) return env;
+  let dir = path.dirname(REPO_ROOT);
+  for (let i = 0; i < 6; i += 1) {
+    const cand = path.join(dir, 'stratix-world');
+    if (fs.existsSync(cand)) return cand;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+const SIBLING_ROOT = siblingRoot();
 for (const m of docSrc.matchAll(/`((?:src|reports|scripts|docs)\/[^`]+)`/g)) {
   const p = m[1].replace(/[#\s].*$/, '');
   if (!p) continue;
   if (!fs.existsSync(path.join(REPO_ROOT, p))) {
     fail(`文档引用的仓内路径不存在：${p}`);
+  }
+}
+for (const m of docSrc.matchAll(/`(stratix-world\/[^`]+)`/g)) {
+  const p = m[1].replace(/[#\s].*$/, '');
+  if (!p) continue;
+  if (!SIBLING_ROOT) {
+    warns.push(`文档引用了兄弟仓路径但本机找不到兄弟仓（跳过存在性核验）：${p}`);
+    continue;
+  }
+  if (!fs.existsSync(path.join(SIBLING_ROOT, p.slice(SIBLING_PREFIX.length)))) {
+    fail(`文档引用的兄弟仓路径不存在：${p}（在 ${SIBLING_ROOT} 下找不到）`);
   }
 }
 
@@ -319,6 +352,171 @@ for (const { cells } of transportRows) {
 }
 
 // ---------------------------------------------------------------------------
+// 8. 代码事实 ↔ 公布数字（MCP 协议版本 / 工具件数 / worker 白名单 / npm 入口）
+//    why 单独一节：§3 之外，docs/MCP-SPEC.md 也公布同一批数字（件数、协议版本），
+//    两份公布面一起钉在同一份代码事实上，数字漂移即红。
+// ---------------------------------------------------------------------------
+const SPEC = 'docs/MCP-SPEC.md';
+const specSrc = read(SPEC);
+
+// ---- 8.1 注册表件数：从 DEFAULT_MCP_TOOLS 静态推导（展开 spread 组） ----
+function bracketBody(src, constName) {
+  const m = src.match(new RegExp(`export\\s+const\\s+${constName}[^=]*=\\s*\\[`));
+  if (!m) return null;
+  const start = m.index + m[0].length - 1;
+  let depth = 0;
+  let quote = null;
+  for (let i = start; i < src.length; i += 1) {
+    const c = src[i];
+    if (quote) {
+      if (c === '\\') { i += 1; continue; }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') { quote = c; continue; }
+    if (c === '[') depth += 1;
+    else if (c === ']') {
+      depth -= 1;
+      if (depth === 0) return src.slice(start + 1, i);
+    }
+  }
+  return null;
+}
+
+function splitTopLevel(body) {
+  const out = [];
+  let depth = 0;
+  let quote = null;
+  let cur = '';
+  for (let i = 0; i < body.length; i += 1) {
+    const c = body[i];
+    if (quote) {
+      cur += c;
+      if (c === '\\') { cur += body[i + 1] ?? ''; i += 1; continue; }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') { quote = c; cur += c; continue; }
+    if (c === '(' || c === '{' || c === '[') depth += 1;
+    else if (c === ')' || c === '}' || c === ']') depth -= 1;
+    if (c === ',' && depth === 0) { out.push(cur.trim()); cur = ''; continue; }
+    cur += c;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out.filter(Boolean);
+}
+
+const TOOLS_DIR = 'src/stratix-gateway/mcp/tools';
+const toolSrcByFile = {};
+for (const f of fs.readdirSync(path.join(REPO_ROOT, TOOLS_DIR)).filter((x) => x.endsWith('.ts'))) {
+  toolSrcByFile[f] = read(`${TOOLS_DIR}/${f}`);
+}
+
+function registryToolCount() {
+  const body = bracketBody(serverSrc, 'DEFAULT_MCP_TOOLS');
+  if (body === null) {
+    fail('server.ts 里解析不到 DEFAULT_MCP_TOOLS 数组');
+    return null;
+  }
+  const entries = splitTopLevel(body.replace(/\/\/[^\n]*/g, ''));
+  let count = 0;
+  for (const entry of entries) {
+    const spread = entry.match(/^\.\.\.([A-Z][A-Z0-9_]*)$/);
+    if (!spread) { count += 1; continue; }
+    const groupName = spread[1];
+    let groupSrc = null;
+    for (const [file, src] of Object.entries(toolSrcByFile)) {
+      if (new RegExp(`export\\s+const\\s+${groupName}\\b`).test(src)) { groupSrc = src; break; }
+    }
+    if (!groupSrc) {
+      fail(`DEFAULT_MCP_TOOLS 里展开的 ${groupName} 组找不到声明文件`);
+      return null;
+    }
+    const groupBody = bracketBody(groupSrc, groupName);
+    if (groupBody === null) {
+      fail(`${groupName} 组解析不到数组字面量`);
+      return null;
+    }
+    count += splitTopLevel(groupBody.replace(/\/\/[^\n]*/g, '')).length;
+  }
+  return count;
+}
+
+const registryCount = registryToolCount();
+
+// ---- 8.2 worker 白名单件数 ----
+const workerSrc = read('src/stratix-gateway/mcp/worker.ts');
+const workerBody = bracketBody(workerSrc, 'WORKER_MCP_TOOL_NAMES');
+const workerCount = workerBody === null ? null : splitTopLevel(workerBody).length;
+if (workerCount === null) fail('worker.ts 里解析不到 WORKER_MCP_TOOL_NAMES 数组');
+
+// ---- 8.3 公布数字 ↔ 代码事实 ----
+function expectNumber(label, src, regex, expected) {
+  if (expected === null || expected === undefined) return;
+  const m = src.match(regex);
+  if (!m) {
+    fail(`${label}：文档里找不到可核对的数字（${regex}）`);
+    return;
+  }
+  if (Number(m[1]) !== expected) {
+    fail(`${label}：文档=「${m[1]}」，代码=「${expected}」`);
+  }
+}
+
+if (registryCount !== null) {
+  expectNumber('MCP-SPEC §5.6 tool_count', specSrc, /`tool_count` —— 注册表件数（= `tools\/list` 会列出的件数，当前 (\d+)/, registryCount);
+  expectNumber('MCP-SPEC §5.6 验收面 tool_count', specSrc, /tool_count 恒等注册表件数（(\d+)）/, registryCount);
+  expectNumber('MCP-SPEC §5.6 主面工具件数', specSrc, /\| 全套 (\d+) 件 \|/, registryCount);
+  expectNumber('MCP-SPEC §2.0.3 主面工具件数', specSrc, /全量（`DEFAULT_MCP_TOOLS`，(\d+) 件）/, registryCount);
+  expectNumber('MCP-SPEC §2.1 server 段示例 tool_count', specSrc, /"tool_count": (\d+)/, registryCount);
+  // MCP-TOOL-MATRIX 矩阵块行数（由 registry.test.ts 逐行钉住；这里只核件数不漂）
+  const matrixBlock = specSrc.match(/<!-- MCP-TOOL-MATRIX:START -->([\s\S]*?)<!-- MCP-TOOL-MATRIX:END -->/);
+  if (!matrixBlock) {
+    fail('MCP-SPEC.md 里找不到 MCP-TOOL-MATRIX 矩阵块');
+  } else {
+    const rows = matrixBlock[1].split('\n').filter((l) => /^\|\s*\d+\s*\|/.test(l));
+    if (rows.length !== registryCount) {
+      fail(`MCP-TOOL-MATRIX 矩阵块行数=${rows.length}，注册表件数=${registryCount}`);
+    }
+  }
+}
+expectNumber('MCP-SPEC §5.6 worker 白名单件数', specSrc, /worker 白名单 (\d+) 件/, workerCount);
+
+// ---- 8.4 MCP 协议版本 ----
+const mcpProtocolVersion = (serverSrc.match(/MCP_PROTOCOL_VERSION = '([^']+)'/) || [])[1];
+if (!mcpProtocolVersion) {
+  fail('server.ts 里解析不到 MCP_PROTOCOL_VERSION');
+} else {
+  const versionRows = sectionRows(docSrc, '## 1.').filter(({ cells }) => cells[0].includes('协议版本'));
+  if (versionRows.length === 0) {
+    fail('文档 §1 版本公布表缺「协议版本」行');
+  } else {
+    const published = versionRows[0].cells[1].replace(/`/g, '').trim();
+    if (published !== mcpProtocolVersion) {
+      fail(`文档 §1 协议版本=「${published}」，server.ts=「${mcpProtocolVersion}」`);
+    }
+    if (!versionRows[0].cells[2].includes('MCP_PROTOCOL_VERSION')) {
+      fail('文档 §1 协议版本行没有注明代码出处 MCP_PROTOCOL_VERSION');
+    }
+  }
+  if (!specSrc.includes(mcpProtocolVersion)) fail(`MCP-SPEC.md 里没有公布 MCP 协议版本 ${mcpProtocolVersion}`);
+  if (!specSrc.includes('MCP_PROTOCOL_VERSION')) fail('MCP-SPEC.md 里没有公布 MCP_PROTOCOL_VERSION 出处');
+  if (!specSrc.includes('protocolVersion')) fail('MCP-SPEC.md 里没有公布 protocolVersion 字段');
+}
+
+// ---- 8.5 npm scripts 入口 ----
+const pkg = JSON.parse(read('package.json'));
+const scriptEntry = pkg.scripts?.['check:compat-matrix'];
+if (!scriptEntry) {
+  fail("package.json 的 scripts 里没有 'check:compat-matrix' 入口");
+} else if (!scriptEntry.includes('scripts/design/compat-matrix-check.mjs')) {
+  fail(`package.json 的 check:compat-matrix 没有指向本脚本（实际：${scriptEntry}）`);
+}
+if (!docSrc.includes('npm run check:compat-matrix')) {
+  fail('文档 §1 没有公布 npm run check:compat-matrix 入口');
+}
+
+// ---------------------------------------------------------------------------
 // 输出
 // ---------------------------------------------------------------------------
 for (const w of warns) console.log(`WARN: ${w}`);
@@ -329,5 +527,7 @@ if (problems.length > 0) {
 }
 console.log(
   `compat-matrix-check：OK —— 内置 ${Object.keys(declarations).length} 家声明 ↔ 文档 §3 逐字段一致；` +
-  `aider 附录字段一致；全部仓内路径引用存在；版本公布段与 server.ts 一致。`
+  `aider 附录字段一致；全部仓内路径引用存在；版本公布段与 server.ts 一致；` +
+  `MCP 协议版本 ${mcpProtocolVersion} / 工具件数 ${registryCount} / worker 白名单 ${workerCount} 件 ` +
+  `↔ docs/MCP-SPEC.md 公布一致。`
 );
