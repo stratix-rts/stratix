@@ -463,7 +463,11 @@ describe('Claude 2.1.337 合同：stream-json 机器事件 / result 信封 / 模
     expect(manifest.capabilities.model).toMatchObject({ status: 'verified' });
     expect(manifest.capabilities.model.note ?? '').toContain('glm-5.3-flash');
     expect(manifest.auth).toMatchObject({ status: 'unknown', value: null });
-    expect(manifest.auth.note ?? '').toContain('不执行认证探测');
+    // 口径更正（@since task_1797894913622_12）：旧文案「现有探测器不执行认证探测 ⇒ auth 恒 unknown」
+    //   与代码事实矛盾 —— 探测器**确实**做认证观测（只查存在性），当时缺的是投影层丢字段。
+    //   现在的口径：认证面只做存在性观测；**未观测到时** auth 保持 unknown。
+    expect(manifest.auth.note ?? '').toContain('存在性观测');
+    expect(manifest.auth.note ?? '').toContain('观测未到位时 auth 保持 unknown');
   });
 });
 
