@@ -59,6 +59,7 @@ import {
   CLI_CRASH_BUT_GATES_GREEN,
   isOperationalFailureCode,
   missionCancelAuditNote,
+  missionDispositionForTaskFailure,
   missionHoldNote,
   taskFailureCode,
   type CliCrashButGatesGreen,
@@ -347,18 +348,26 @@ export function settleMissionFromTaskReport(
   // 判据只有一份（@since task_1797854573942_16）：**分类码维 + 交付状态维**合一的
   //   missionDispositionForFailedTask（core 侧 failed-delivery-disposition.ts）——
   //   交付状态维的输入 = 这次失败留下的交付事实（执行环收尾时算好的结算事实）。
-  //   事实缺省（老信封 / 直接调回报面的调用方）⇒ 落回既有口径，一个字不变。
+  //
+  //   **事实缺省（老信封 / 直接调回报面的调用方）⇒ 落回既有口径，一个字不变**：
+  //   交付状态维是**追加**的一维（docs/MISSION-GOVERNANCE.md 的相位判据总表「事实拿不到」那一行：
+  //   `zero_change` ⇒ hold，其余 ⇒ abort）—— 拿不到事实就没有第二维可判，
+  //   此时走分类码维的既有四值（`missionDispositionForTaskFailure`），连坐语义逐字不变
+  //   （既有的连坐审计链 / 收割档因此原样可达）。
   const failureCode = report.status === 'failed'
     ? taskFailureCode({ status: 'failed', output: report.output ?? '' })
     : null;
+  const deliveryFacts = report.failedDelivery ?? null;
   const disposition = report.status === 'failed'
-    ? missionDispositionForFailedTask({
-      failureCode,
-      failureReviewReason: report.failureReviewReason ?? null,
-      deliveryState: report.failedDelivery?.state ?? 'unknown',
-      deliveryGateFailureCode: report.failedDelivery?.gateFailureCode ?? null,
-      deliveryHasContent: report.failedDelivery?.hasContent ?? null,
-    })
+    ? (deliveryFacts
+        ? missionDispositionForFailedTask({
+          failureCode,
+          failureReviewReason: report.failureReviewReason ?? null,
+          deliveryState: deliveryFacts.state,
+          deliveryGateFailureCode: deliveryFacts.gateFailureCode ?? null,
+          deliveryHasContent: deliveryFacts.hasContent ?? null,
+        })
+        : missionDispositionForTaskFailure(failureCode, report.failureReviewReason ?? null))
     : null;
 
   // —— 基础设施相位失败：**不把编组任务打成 cancelled**（@since task_1797096446632_29）——

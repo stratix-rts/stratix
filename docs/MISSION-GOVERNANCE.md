@@ -1127,7 +1127,7 @@ before/after 相位 —— 挂载驱动的拒绝与相位拒绝在回执文案�
 | 零改动交付 | `zero_change` | 零交付 / 成形但空 | `pending`（可重派） | `src/core/mission/failed-delivery-disposition.ts:270` |
 | 门禁红 / 人为否决 | `verification_failed` / `write_scope_violation` / `delivery_evidence_incomplete` / `size_limit_exceeded` / `proxy_rejected` / `aborted` | 任意 | `cancelled`（连坐，**逐字不变**） | `src/core/mission/failed-delivery-disposition.ts:89`（`FAILED_ABORT_EXEMPT_FAILURE_CODES`） |
 | 工作区没腾出来 / 执行体没了 | `workspace_unavailable` / `execution_body_lost` | 任意 | 留原相位（hold，既有） | `packages/task-engine/src/mission-machine.ts:411` |
-| 事实拿不到（老信封 / 直调回报面） | 任意 | `unknown` | 既有兜底逐字不变（`zero_change` ⇒ hold，其余 ⇒ `abort`） | `src/core/mission/failed-delivery-disposition.ts:279` |
+| 事实拿不到（老信封 / 直调回报面） | 任意 | `unknown` | **回报面**：既有兜底逐字不变（`zero_change` ⇒ hold，其余 ⇒ `abort`）；**app 侧无托管工作区**：运营死因仍按既有口径改道（`defer_pending`） | `src/core/mission/failed-delivery-disposition.ts:277`（⑥）/ `:279`（⓿ 兜底） |
 | 复核说改动清单是空的（**内容级判空**） | 任意 | 成形但无内容 | `pending`（空提交不算交付物） | `src/core/mission/failed-delivery-disposition.ts:142`（`failedDeliveryVerdict`）→ `:274` |
 | 复核把**这份交付**判死（**交付级门禁红**） | 任意（任务级分类码可能看不出） | 任意 | `cancelled`（连坐，被否定的交付不落待复核） | `src/core/mission/failed-delivery-disposition.ts:241` |
 
@@ -1146,14 +1146,15 @@ before/after 相位 —— 挂载驱动的拒绝与相位拒绝在回执文案�
 | 消费面 | 位置 | 落点 |
 |---|---|---|
 | app 侧生产决策点 | `src/app/services/task-service.ts:7276`（`settle()` 里的分流） | 事实取自结算落点（`src/app/services/task-service.ts:7003` / `:7029`），经 `MissionReassignPort` 落编组账 |
-| gateway 回报面 | `src/stratix-gateway/service/mission-report.ts:355` | 同一条判据，回执新档 `kind='deferred'`（`src/stratix-gateway/service/mission-report.ts:188`） |
+| gateway 回报面 | `src/stratix-gateway/service/mission-report.ts:355` | 同一条判据，回执新档 `kind='deferred'`（`src/stratix-gateway/service/mission-report.ts:188`）；**事实缺省时落回分类码维的既有四值**（`missionDispositionForTaskFailure`）—— 连坐语义逐字不变（连坐审计链 / 收割档因此原样可达） |
 
 编组账的写入只有一处（core 的 mission manager）：`src/core/mission/manager.ts:1704`
 （`deferMissionForEmptyDelivery` —— 零交付回 `pending`）与 `src/core/mission/manager.ts:1773`
 （`settleMissionForDeliveryReview` —— 快照成形落待复核）。
 留痕文案共用一份（`src/core/mission/failed-delivery-disposition.ts:290` / `:305` / `:323`）。
 
-**绝不连坐**：新维度命中的两档都**不**走连坐 `cancelled`；拿不到新事实时既有 `abort` 档逐字不变。
+**绝不连坐**：新维度命中的两档都**不**走连坐 `cancelled`；拿不到新事实时既有 `abort` 档逐字不变
+（回报面照旧连坐；app 侧无托管工作区时运营死因仍按既有口径改道 —— 两处各守自己的既有口径）。
 
 ### 原生并回通道（取代「父会话手工合并 + rescue=true 补台账」）
 

@@ -7,11 +7,12 @@
  *   1. 不 mock 状态机 —— 任务相位、失败分类码、编组任务相位都要真过一遍；
  *   2. 不断言「别的口径」—— 本单只钉运营死因这一档（其余失败码走既有路径，见用例三）。
  *
- * 口径（判据在 @stratix/task-engine）：
+ * 口径（判据在 @stratix/task-engine + core 的交付状态维）：
  *   - 运营死因（spawn_failed 车道拉起失败 / output_budget_exceeded 输出预算耗尽 /
  *     timeout 墙钟截断）+ 编组下没有别的在办挂载任务 ⇒ 编组回 `pending`（可再次 confirm 重派）；
  *   - 还有在跑的兄弟任务 ⇒ 相位不动；
- *   - 其余失败码 ⇒ 既有路径照旧。
+ *   - 零交付（这次失败没留下任何交付物）的**其余**失败码 ⇒ 同样回 `pending`
+ *     （交付状态维 · task_1797854573942_16 R2：没有可复核的东西 ⇒ 连坐是误伤）。
  */
 
 import { resetBus } from '../../core/bus';
@@ -137,10 +138,16 @@ function makeHarness(options: {
       baseCommit: 'base-commit-1',
       executionEnvironment: { dataDir: '/tmp/fake-exec/data', logDir: '/tmp/fake-exec/logs' },
       reviewDelivery: async () => null,
+      // 结算落点 = 登记基点 ⇒ **零交付**（这次失败没留下任何交付物）。
+      // why 这么写（@since task_1797858479300_30）：交付状态维（R2）看的是「结算落下的 head
+      //   提交 vs 登记基点」—— 假工作区从头到尾没长出过任何提交 ⇒ 交付状态 = `none`
+      //   （零交付），而不是「有一个快照」。此前夹具写的 `head-commit-1` ≠ `base-commit-1`
+      //   会被读成「快照已成形」，那是夹具的偶然取值、不是这些场景的事实（车道拉起失败 /
+      //   墙钟截断 / 输出预算耗尽这三个场景在真机上恰恰都没留下交付物）。
       settle: async () => ({
         directory: '/tmp/fake-worktree',
         branch: 'stratix/fake',
-        headCommit: 'head-commit-1',
+        headCommit: 'base-commit-1',
         retained: true,
         artifactDirectory: '/tmp/fake-artifacts',
       }),
@@ -280,7 +287,12 @@ describe('运营死因连坐改道（mission_1797729295653_32）', () => {
     expect(mission?.checkpoints?.some((cp) => cp.note.includes('未改道'))).toBe(true);
   });
 
-  it('非运营死因（cli_error）⇒ 既有路径照旧（走连坐回报口，不改道）', async () => {
+  it('非运营死因（cli_error）但**零交付** ⇒ 回 pending（零交付改道，不连坐）', async () => {
+    // 行为变更（@since task_1797858479300_30，交付状态维 R2）：本用例原来钉的是
+    //   「非运营死因 ⇒ 既有路径照旧（走连坐回报口、不改道）」—— 交付状态维补上以后，
+    //   **零交付**的失败（这次失败没留下任何交付物）不再连坐烧掉编组：
+    //   没有可复核的东西 ⇒ 回 `pending` 可再次重派（R1 的定性：判据新分支，不是 worker 的错）。
+    //   连坐只剩两类：门禁红 / 人为否决（⓿ 档）与「事实拿不到」的既有兜底。
     const h = makeHarness({
       transportError: { code: 'cli_error', message: 'CLI 报错：worker 崩了' },
     });
@@ -294,12 +306,16 @@ describe('运营死因连坐改道（mission_1797729295653_32）', () => {
     await flush();
 
     const mission = h.store.getState().missions?.[0];
-    // 仍走 onMissionSettled（由组合根记失败检查点并保持 running）。
-    expect(h.settled.map((record) => record.id)).toContain(task!.id);
-    expect(mission?.phase).toBe('running');
-    expect(mission?.checkpoints?.[0].note).toContain(task!.id);
+    // 相位回 pending（**不是** cancelled）—— 可再次 confirm 重派。
+    expect(mission?.phase).toBe('pending');
+    // **没有**走连坐回报口（那一路会把编组打成 cancelled）。
+    expect(h.settled.map((record) => record.id)).not.toContain(task!.id);
     expect(h.infraFailures).toHaveLength(0);
-    // 没有改道留痕（这一档没发生）。
-    expect(mission?.checkpoints?.some((cp) => cp.note.includes('mission_deferred'))).toBe(false);
+    // 留痕：零交付改道（事件名 mission_deferred）+ 检查点指名触发任务。
+    expect(mission?.checkpoints?.some((cp) => cp.note.includes('mission_deferred'))).toBe(true);
+    expect(mission?.checkpoints?.some((cp) => cp.note.includes(task!.id))).toBe(true);
+    // Notice 说清「零交付改道」与「回 pending」。
+    expect(h.notices.some((text) => text.includes('零交付改道'))).toBe(true);
+    expect(h.notices.some((text) => text.includes('pending'))).toBe(true);
   });
 });
