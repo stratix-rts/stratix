@@ -78,6 +78,7 @@ import { getDatabase } from '../../stratix-database';
 import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/delivery-merge-node';
 import type { ReconcileDeathReceipt } from '../../stratix-gateway/service/reconcile-death-channel';
 import type { ReleaseDeployReceipt } from '../../stratix-gateway/service/release-deploy-node';
+import type { ReleaseDriftOutcome } from '../../stratix-gateway/service/release-drift-node';
 import { readTaskOutputFromDb } from '../service/storage';
 import type { TaskOutputActivityReading } from '../service/task-output-activity';
 import type {
@@ -319,6 +320,14 @@ export interface CoreMcpHostOptions {
     readonly actor: string;
     readonly projectRoot: string;
   }) => Promise<ReleaseDeployReceipt>;
+  /**
+   * 发版漂移读口（@since task_1797886721654_14）—— `stratix_release_drift` 的数据面。
+   *
+   * 生产实现 = `createReleaseDriftNode({ runtimeCommit })`（stratix-gateway/index.ts 组合根接线，
+   *   runtimeCommit 与 health.commit 同源；公共端点与副驾端点同一个实例）。
+   * 缺省 = 本进程没有仓检出（stdio 等宿主）⇒ 不挂这个键 ⇒ 工具如实报 internal_error。
+   */
+  readonly releaseDrift?: () => Promise<ReleaseDriftOutcome>;
   /** G2 写范围补授权与同一工作区复验口；缺省不挂时工具如实报 internal_error。 */
   readonly authorizeTaskPaths?: (
     input: TaskPathAuthorizationInput,
@@ -805,6 +814,9 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     // 发版部署口（task_1797332795253_52 · v1.64）：缺省不挂这个键 —— 没有执行环的宿主
     //   保持旧口径（stratix_release_deploy 报 internal_error，绝不假装发过版）。
     ...(options.releaseDeploy ? { releaseDeploy: options.releaseDeploy } : {}),
+    // 发版漂移读口（@since task_1797886721654_14）：缺省不挂这个键 —— 没有仓检出的宿主
+    //   保持旧口径（stratix_release_drift 报 internal_error，绝不冒充「同步」）。
+    ...(options.releaseDrift ? { releaseDrift: options.releaseDrift } : {}),
     ...(options.authorizeTaskPaths ? { authorizeTaskPaths: options.authorizeTaskPaths } : {}),
     // 会话读口：默认同进程直读 SQLite（会话历史本体不进广播 —— 见 readSessionsFromDatabase）。
     readSessions,
