@@ -5,8 +5,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '../../..');
-const outDir = path.join(__dirname, 'baseline');
-const stateDir = path.join(root, 'tmp', 'memory-profile-task53', 'baseline');
+const label = process.argv[2] || 'baseline';
+const outDir = path.join(__dirname, label);
+const stateDir = path.join(root, 'tmp', 'memory-profile-task53', label);
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
 fs.mkdirSync(stateDir, { recursive: true });
