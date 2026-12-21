@@ -38,6 +38,10 @@ import {
   type AuthObservation,
   type ExistsFn,
 } from './agent-detector-auth';
+// 认证观测面（AuthObservation）在本文件转出去：Manifest 投影层（cli-transport/manifest.ts）要用它
+//   把 auth 字段从「静态 unknown」换成「探测器观测值」（@since task_1797894913622_12）。
+//   why 只转**类型**：不引运行时依赖，也不改本文件的既有导出面。
+export type { AuthObservation, AuthObservationStatus } from './agent-detector-auth';
 // minimax 的启动常量（启动器 / mcode 版本 argv）—— 直接引叶子模块，避免与 cli-transport/index 形成环。
 import {
   DSH_LOCAL_PROBE_BINARY,
@@ -707,6 +711,11 @@ export async function detectAgent(
  * @since task_1797400632662_18：读回形状**零变更**（仍是三字段）——
  *   补齐的 launchPath / 认证观测 / 逐阶段耗时在 {@link AgentProbeRecord} 上，
  *   由 {@link detectAgentRecord} 提供；既有消费面（Manifest 投影、gateway 接线）不受影响。
+ *
+ * @since task_1797894913622_12：**读回面仍是三字段（逐字节不变），新增「记录面」**：
+ *   认证观测（auth）与逐阶段耗时 / 降级路径（stages）随 {@link AgentProbeRecord} 走
+ *   {@link DetectAllAgentsOptions.onRecord} 进生产消费面（gateway 落盘 + Manifest 的 auth 观测化）；
+ *   本函数与既有三字段调用方（manifest.ts 的 withProbeFacts）一个字都没改。
  */
 export async function detectAgentReadback(
   target: AgentDetectionTarget,
@@ -842,6 +851,10 @@ export interface DetectAllAgentsOptions extends DetectAgentOptions {
    *
    * why 与 onReadback **并存**：onReadback 是既有消费面（Manifest 投影拿三字段读回），
    *   记录是**新事实面**（要落盘 / 要看板的那份）。既有调用方不传这个回调 ⇒ 零改动。
+   *
+   * @since task_1797894913622_12：**这个回调有了生产调用方** —— service 侧探测接线
+   *   （stratix-gateway/service/agent-detection.ts）用它把 auth 观测与逐阶段耗时落盘，
+   *   并把 auth 观测并进 Manifest（manifest.ts 的 withAuthObservation）。
    */
   readonly onRecord?: (record: AgentProbeRecord) => void;
   /** 日志回调；缺省打到 console.log（真机跑一次就能看到探测日志）。 */

@@ -13,6 +13,10 @@
  *   4. **原子写** —— 先写 `.tmp` 再 rename：断电 / 并发读不会读到半截 JSON。
  *
  * 运行位置：Node 环境（Electron 主进程 / 纯 Node 皆可）。
+ *
+ * @since task_1797894913622_12：**有了生产调用方** —— service 侧探测接线
+ *   （stratix-gateway/service/agent-detection.ts）在拿到探测记录面（onRecord）时落盘，
+ *   于是 auth 观测与逐阶段耗时 / 降级路径在生产上**可见**（此前只有测试调用本模块）。
  */
 
 import fs from 'fs';
@@ -126,6 +130,31 @@ export function persistProbeRecord(
   fs.writeFileSync(tmp, serializeProbeRecord(record), 'utf8');
   fs.renameSync(tmp, file);
   return file;
+}
+
+/**
+ * 落盘结果（不抛版本 —— 生产接线用）。
+ * why 另起一个不抛的入口：探测是后台跑的，落盘失败**不许掀翻整轮探测**，
+ *   但也**不许静默丢档** ⇒ 失败带原因回来，由调用方记日志。
+ */
+export type ProbeRecordPersistResult =
+  | { readonly ok: true; readonly file: string }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * 落一份探测档案，**不抛错**（失败把原因带回来）。
+ * why 与 {@link persistProbeRecord} 并存：抛错版给「必须落成功」的调用方（测试），
+ *   不抛版给生产接线（后台探测不该因一次 IO 失败而中断）。
+ */
+export function tryPersistProbeRecord(
+  record: AgentProbeRecord,
+  options: PersistProbeRecordOptions
+): ProbeRecordPersistResult {
+  try {
+    return { ok: true, file: persistProbeRecord(record, options) };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 /**

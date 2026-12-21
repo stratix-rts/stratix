@@ -556,6 +556,23 @@ interface AgentError {
    （只记可观察面的认证观测）、`agent-detector-record.ts`（落盘）；本任务补**守卫测试**
    `src/app/__tests__/cli-transport-compat-contract-p0.test.ts`（四样事实逐项落位 + 密钥值不进
    record / serialize / persist 输出）。
+   **进展（task_1797894913622_12 核验）**：本条从「探测器算得出」推进到「**生产消费面真的看得见**」——
+   ① **auth 与 stages 进生产消费面**：service 侧探测接线
+   （`src/stratix-gateway/service/agent-detection.ts`）订阅**记录面**
+   （`DetectAllAgentsOptions.onRecord`，此前零生产调用方）⇒ 逐条落盘到
+   `<dataDir>/agent-probes/<kind>.json`（`agent-detector-record.ts` 的落盘器**首次有了生产调用方**），
+   auth 观测与逐阶段耗时 / 降级路径在生产上可见；
+   ② **Manifest 的 auth 面观测化**（`manifest.ts` 新增 `withAuthObservation`）：按五值证据状态词表映射 ——
+   `indicator-present ⇒ verified`（只实测「指示面在位」，存在 ≠ 凭据有效 ≠ 已登录）、
+   `indicator-absent / no-indicator ⇒ unknown`（证据不足，不冒充 unsupported）、
+   `not-installed ⇒ unsupported`（与 launchPath 同口径）；**未观测到 ⇒ 保持 unknown**，
+   静态 `blocked`（minimax）不被观测覆盖（只补 note）；
+   ③ **零回退**：既有三字段读回面（`onReadback` / `withProbeFacts`）逐字节不变 —— 认证观测走**另一条面**，
+   既有调用方一个字没改；
+   ④ **口径更正**：旧注释「现有探测器不执行认证探测 ⇒ auth 恒 unknown」与代码事实矛盾
+   （探测器确实观测，只查存在性；当时缺的是**投影层丢字段**），已在 `manifest.ts` 更正。
+   守卫：`src/app/__tests__/cli-transport-compat-contract-p0.test.ts`（auth 观测映射 / blocked 不被覆盖 /
+   三字段面零回退 / 落盘 auth 段只有名与状态、密钥值被涂掉）。
 2. - [x] 保留 `CliAdapter`，为每家补 manifest/capability；用固定版本 JSONL/stderr fixtures 做契约测试。
    **进展（task_1797444860067_17 核验）**：七家 manifest（`manifest.ts` 静态证据表）与能力声明
    （`capability-registry.ts`）已由 task_1797400632662_18 落地；本任务补齐**每家 ≥1 的

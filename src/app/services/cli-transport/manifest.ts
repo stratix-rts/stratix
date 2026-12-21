@@ -10,8 +10,9 @@
  *   1. 在这里做 IO —— 本文件纯 TS（类型 + 纯函数 + 静态证据表），探测读回由调用方注入；
  *   2. 把 help / 文档声明写成 verified —— 证据状态词表五值语义见下，绝不混淆；
  *   3. 把未探测写成 unsupported —— 没证据就 unknown；unsupported 只给「明确没有」的能力；
- *   4. 读取 / 输出 / 持久化任何 token / key / cookie —— auth 缺省恒 unknown
- *      （现有探测器不执行认证探测，读回里也没有 auth 结论）；
+ *   4. 读取 / 输出 / 持久化任何 token / key / cookie —— 认证面**只查存在性**
+ *      （指示文件在不在 / 环境变量名在不在，绝不读凭据内容）；观测未到位时 auth 保持
+ *      unknown，观测值的口径见 {@link withAuthObservation}（不许被「猜」成 verified）；
  *   5. 认识自定义 agent —— 自定义段（`custom:<id>`）不属于七家内置合同，进来就抛。
  *
  * 证据状态词表（五值，固定；语义互斥）：
@@ -26,7 +27,7 @@
  */
 
 import type { BuiltinAgentKind } from '../../../core/types';
-import type { AgentProbeReadback, InstallSourceKind } from '../agent-detector';
+import type { AgentProbeReadback, AuthObservation, InstallSourceKind } from '../agent-detector';
 
 import { CLI_ADAPTER_FACTORIES, type CliAdapterOptions } from './adapters';
 import {
@@ -198,8 +199,10 @@ export interface AdapterManifest {
   /** 版本（本机事实：版本命令实测解析；缺省 unknown/null）。 */
   readonly version: ManifestValueField<string>;
   /**
-   * 认证方式：**缺省恒 unknown** —— 现有探测器不执行认证探测。
-   * 观察到的认证线索（枚举名 / 自报方式）只进 note，不升级状态、更不存任何凭据值。
+   * 认证方式：**未观测到时恒 unknown**（@since task_1797894913622_12 更正口径 ——
+   * 探测器**确实**做认证观测（只查存在性），当时缺的是投影层丢字段，不是「探测器不探」；
+   * 本单已把观测接进生产消费面，见 {@link withAuthObservation}）。
+   * 观察到的认证线索（枚举名 / 自报方式）只进 note，不存任何凭据值。
    */
   readonly auth: ManifestValueField<string>;
   /** 探测诊断摘要（有界 + 脱敏；干净成功 = 空数组）。 */
@@ -247,7 +250,16 @@ interface AdapterCapabilityEvidence {
   readonly capabilities: AdapterCapabilities;
 }
 
-const AUTH_UNPROBED_NOTE = '现有探测器不执行认证探测 ⇒ auth 恒 unknown；线索只进 note，不存凭据值';
+/**
+ * 未观测到时的 auth 口径（@since task_1797894913622_12 更正）。
+ *
+ * why 更正：旧文案写「现有探测器不执行认证探测 ⇒ auth 恒 unknown」—— **与代码事实矛盾**
+ *   （探测器确实做认证观测，见 agent-detector.ts 的 observeAuthStatus；当时缺的是**投影层丢字段**，
+ *   不是「探测器不探」）。现在的口径：认证面**只做存在性观测**（不读凭据内容、不跑真实认证调用）；
+ *   观测未到位 ⇒ unknown；观测到位 ⇒ 由 {@link withAuthObservation} 按词表映射。
+ */
+const AUTH_UNPROBED_NOTE =
+  '认证面只做存在性观测（只查指示文件 / 环境变量名在不在，不读凭据内容）；观测未到位时 auth 保持 unknown，线索只进 note，不存凭据值';
 
 const WORKER_COMMIT_DELIVERY_CAPABILITIES = {
   canCommit: {
@@ -634,7 +646,9 @@ export function manifestForKind(
  *   - not-installed（which 明确没找到）⇒ unsupported（明确没有，不是 unknown）；
  *   - timeout / failed / 版本读不出 ⇒ unknown（未确认 ≠ 没装，绝不自动升 verified）；
  *   - installSource 分类为 other ⇒ unknown（路径真实但来源模式未定）；
- *   - auth 与六项能力声明**原样保留**（探测器不探认证，读回也不改能力证据）。
+ *   - auth 与六项能力声明**原样保留**（本函数**不改 auth**，也不改能力证据；认证观测走
+ *     **另一条面** —— {@link withAuthObservation}，由生产接线在拿到记录面之后单独并入，
+ *     这样既有三字段读回面的调用方一个字都不用改）。
  */
 export function withProbeFacts(manifest: AdapterManifest, readback: AgentProbeReadback): AdapterManifest {
   if (readback.detection.kind !== manifest.kind) {
@@ -684,4 +698,85 @@ export function withProbeFacts(manifest: AdapterManifest, readback: AgentProbeRe
     version: versionField,
     probeDiagnostics: readback.diagnostics,
   };
+}
+
+/**
+ * 把一次**认证观测**并进 Manifest 的 auth 字段（@since task_1797894913622_12）。
+ *
+ * why 另起一个函数、而不是塞进 {@link withProbeFacts}：既有三字段读回面必须**逐字节不变**
+ *   （零回退 —— gateway 的 onReadback 接线一个字都不用改），而认证观测随**记录面**
+ *   （AgentProbeRecord：launchPath / auth / stages / 耗时）抵达 —— 两面分开走。
+ *
+ * 映射表（观测结论 → 五值证据状态词表；语义互斥）：
+ *   - indicator-present ⇒ **verified**：实测到指示面在位（值 = 'indicator-present'）；
+ *   - indicator-absent  ⇒ **unknown**：负向观测只覆盖**已登记的候选面**，证据不足以断言
+ *     「该 CLI 不支持认证」⇒ 按 unknown 记（不冒充 unsupported —— 文件头第 3 条禁令）；
+ *   - no-indicator      ⇒ **unknown**：该 CLI 未登记可观察面（T2/T3 只探测注册）⇒ 不猜、不编；
+ *   - not-installed     ⇒ **unsupported**：本机未安装该 CLI ⇒ 认证面不适用（与 launchPath 同口径）。
+ *
+ * 两条红线（不可放宽）：
+ *   1. **观测不得覆盖更强的静态事实**：静态 auth 为 'blocked'（minimax 实测 mcode exec 仍要求
+ *      登录）时维持 blocked，只在 note 里补观测摘要 —— 指示面在位 ≠ 已登录。
+ *   2. **未观测到 ⇒ 保持 unknown**：本函数不被调用时 auth 仍是静态 unknown，
+ *      不许因为「装了」就把它猜成 verified。
+ *
+ * @param observation 探测器的一次认证观测（只含状态 + 文件名 / 变量**名**；绝不含凭据值）。
+ */
+export function withAuthObservation(manifest: AdapterManifest, observation: AuthObservation): AdapterManifest {
+  // 红线 1：blocked 是更强的实测事实（mcode exec 仍要求登录）—— 观测只补 note，不改状态。
+  if (manifest.auth.status === 'blocked') {
+    return {
+      ...manifest,
+      auth: {
+        ...manifest.auth,
+        note:
+          `${manifest.auth.note ?? ''} 观测补充（${observation.status}）：指示面在位 ≠ 已登录 —— 维持 blocked。`,
+      },
+    };
+  }
+  switch (observation.status) {
+    case 'indicator-present':
+      return {
+        ...manifest,
+        auth: {
+          status: 'verified',
+          value: observation.status,
+          note: '探测观测：认证指示面在位（指示文件存在 / 环境变量名在位）；**未读取任何凭据内容** —— 存在 ≠ 凭据有效 ≠ 已登录。',
+          evidence: [
+            'src/app/services/agent-detector-auth.ts',
+            'src/app/services/agent-detector.ts',
+          ],
+        },
+      };
+    case 'indicator-absent':
+      return {
+        ...manifest,
+        auth: {
+          status: 'unknown',
+          value: null,
+          note: '探测观测：已登记的候选指示文件与环境变量名都不在位（本机看起来没留下登录态）；**不据此断言该 CLI 不支持认证** —— 证据不足，仍按 unknown 记。',
+        },
+      };
+    case 'no-indicator':
+      return {
+        ...manifest,
+        auth: {
+          status: 'unknown',
+          value: null,
+          note: '探测观测：该 CLI 未登记可观察的认证指示面（T2/T3 只探测注册）⇒ 不猜、不编。',
+        },
+      };
+    case 'not-installed':
+      return {
+        ...manifest,
+        auth: {
+          status: 'unsupported',
+          value: null,
+          note: '本机未安装该 CLI（或安装状态未确认）⇒ 认证面不适用（与 launchPath 的 not-installed 同口径）。',
+        },
+      };
+    default:
+      // 词表外的观测结论：不猜、不编 —— 保持原样。
+      return manifest;
+  }
 }

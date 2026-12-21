@@ -24,6 +24,9 @@ import {
   classifyInstallSource,
   detectAgentRecord,
   type AgentDetectionTarget,
+  type AgentProbeReadback,
+  type AuthObservation,
+  type AuthObservationStatus,
   type ExecFn,
   type ExecOutcome,
 } from '../services/agent-detector';
@@ -39,7 +42,12 @@ import { parseKimiStreamJsonLine } from '../services/cli-transport/adapters/kimi
 import { createMinimaxAdapter, parseMinimaxLine, parseMinimaxStderrLine } from '../services/cli-transport/adapters/minimax';
 import { createOpenclawAdapter, parseOpenclawOutput } from '../services/cli-transport/adapters/openclaw';
 import { parseOpencodeLine } from '../services/cli-transport/adapters/opencode';
-import { ADAPTER_MANIFEST_EVIDENCE, manifestForKind } from '../services/cli-transport/manifest';
+import {
+  ADAPTER_MANIFEST_EVIDENCE,
+  manifestForKind,
+  withAuthObservation,
+  withProbeFacts,
+} from '../services/cli-transport/manifest';
 import { createCliTransport } from '../services/cli-transport/runtime';
 import type { TransportEvent } from '../services/cli-transport/transport';
 import { collect, createFakeProcessFactory } from './helpers/fake-process';
@@ -382,5 +390,133 @@ describe('探测记录守卫（launchPath / installSource / version / auth）', 
     expect(record.stages.map((stage) => stage.stage)).toEqual(['locate', 'version', 'auth']);
     expect(record.stages.slice(1).map((stage) => stage.outcome)).toEqual(['skipped', 'skipped']);
     expect(JSON.stringify(record)).not.toContain(SECRET_VALUE);
+  });
+});
+
+// ============================================================================
+// 4. 探测记录的**生产消费面**守卫（@since task_1797894913622_12）
+//    auth 观测 → Manifest 的 auth 字段；落盘档案只留「名 + 状态」；
+//    既有三字段读回面（withProbeFacts）逐字节不变。
+// ============================================================================
+
+/** 一次认证观测（夹具）：status + 文件名 / 变量**名** + 一句话口径（绝不含凭据值）。 */
+function authObservation(status: AuthObservationStatus): AuthObservation {
+  return {
+    status,
+    presentFiles: status === 'indicator-present' ? ['~/.kimi-code/credentials'] : [],
+    presentEnvVars: status === 'indicator-present' ? ['ANTHROPIC_API_KEY'] : [],
+    note: '夹具观测（只含名与状态）',
+  };
+}
+
+describe('探测记录生产消费面（auth 观测化 + 落盘脱敏 + 零回退）', () => {
+  test('auth 面观测化：指示面在位 ⇒ verified；负向观测 ⇒ unknown；未装 ⇒ unsupported', () => {
+    const present = withAuthObservation(manifestForKind('kimi'), authObservation('indicator-present'));
+    expect(present.auth.status).toBe('verified');
+    expect(present.auth.value).toBe('indicator-present');
+    // verified 必须带证据引用（仓库纪律：无引用的状态不许可）。
+    expect(present.auth.evidence?.length ?? 0).toBeGreaterThan(0);
+
+    // 负向观测只覆盖**已登记的候选面** ⇒ 证据不足以断言「该 CLI 不支持认证」⇒ 仍 unknown。
+    const absent = withAuthObservation(manifestForKind('kimi'), authObservation('indicator-absent'));
+    expect(absent.auth).toMatchObject({ status: 'unknown', value: null });
+    expect(absent.auth.note ?? '').toContain('不据此断言');
+
+    // 未登记可观察面（T2/T3 只探测注册）⇒ 不猜、不编。
+    const noIndicator = withAuthObservation(manifestForKind('kimi'), authObservation('no-indicator'));
+    expect(noIndicator.auth).toMatchObject({ status: 'unknown', value: null });
+
+    // 本机未装 ⇒ 认证面不适用（与 launchPath 的 not-installed 同口径）。
+    const notInstalled = withAuthObservation(manifestForKind('kimi'), authObservation('not-installed'));
+    expect(notInstalled.auth).toMatchObject({ status: 'unsupported', value: null });
+  });
+
+  test('观测不得覆盖更强的静态事实：minimax 的 blocked 维持 blocked（指示面在位 ≠ 已登录）', () => {
+    const blocked = withAuthObservation(manifestForKind('minimax'), authObservation('indicator-present'));
+    expect(blocked.auth.status).toBe('blocked');
+    expect(blocked.auth.value).toBeNull();
+    expect(blocked.auth.note ?? '').toContain('维持 blocked');
+  });
+
+  test('未观测到 ⇒ 保持 unknown（不许被「猜」成 verified）：manifestForKind 的静态 auth 原样', () => {
+    // 探测之前 / 观测缺席 ⇒ 静态 unknown，一字不动。
+    expect(manifestForKind('kimi').auth).toMatchObject({ status: 'unknown', value: null });
+    expect(manifestForKind('claude-code').auth).toMatchObject({ status: 'unknown', value: null });
+  });
+
+  test('零回退：既有三字段读回面（withProbeFacts）逐字节不变 —— auth 仍是同一个对象', () => {
+    const manifest = manifestForKind('kimi');
+    const readback: AgentProbeReadback = {
+      detection: {
+        kind: 'kimi',
+        tier: 'T1',
+        installed: true,
+        status: 'installed',
+        version: '2.9.0',
+        path: '/usr/local/bin/kimi',
+      },
+      installSource: { kind: 'mise', note: 'mise 管理的安装' },
+      diagnostics: ['which kimi exit 0'],
+    };
+    const merged = withProbeFacts(manifest, readback);
+
+    // auth 与能力声明**原样保留**（同一引用 ⇒ 一个字都没动）。
+    expect(merged.auth).toBe(manifest.auth);
+    expect(merged.auth.status).toBe('unknown');
+    expect(merged.capabilities).toBe(manifest.capabilities);
+    // 本机事实照旧落位（既有语义不变）。
+    expect(merged.launchPath).toMatchObject({ status: 'verified', value: '/usr/local/bin/kimi' });
+    expect(merged.installSource).toMatchObject({ status: 'verified', value: 'mise' });
+    expect(merged.version).toMatchObject({ status: 'verified', value: '2.9.0' });
+    expect(merged.probeDiagnostics).toEqual(['which kimi exit 0']);
+  });
+
+  test('落盘档案：auth 段只有名与状态，密钥值一律涂掉（redactSecretShapedText）', async () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-compat-p0-auth-'));
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-compat-p0-auth-data-'));
+    const credFile = path.join(homeDir, '.claude', '.credentials.json');
+    fs.mkdirSync(path.dirname(credFile), { recursive: true });
+    fs.writeFileSync(credFile, JSON.stringify({ accessToken: SECRET_VALUE }), 'utf8');
+
+    const record = await detectAgentRecord(CLAUDE_TARGET, {
+      execFn: fakeExec({
+        'which claude': { code: 0, stdout: '/usr/local/bin/claude\n', stderr: '' },
+        // 版本命令失败 ⇒ 诊断里带**秘密形状**的一行（落盘前必须被涂掉）。
+        '/usr/local/bin/claude --version': {
+          code: 2,
+          stdout: '',
+          stderr: `error: ANTHROPIC_API_KEY=${SECRET_VALUE}\n`,
+        },
+      }),
+      now: fakeClock(),
+      existsFn: (candidate) => candidate === credFile,
+      env: { ANTHROPIC_API_KEY: SECRET_VALUE },
+      homeDir,
+    });
+
+    // 认证观测只记「名」：文件路径 + 变量名，**没有任何值**。
+    expect(record.auth.status).toBe('indicator-present');
+    expect(record.auth.presentFiles).toEqual(['~/.claude/.credentials.json']);
+    expect(record.auth.presentEnvVars).toEqual(['ANTHROPIC_API_KEY']);
+
+    const persistedPath = persistProbeRecord(record, { dataDir });
+    const persistedRaw = fs.readFileSync(persistedPath, 'utf8');
+    const persisted = JSON.parse(persistedRaw) as {
+      auth: { status: string; presentFiles: string[]; presentEnvVars: string[]; note: string };
+      stages: { stage: string; durationMs: number; outcome: string; reason: string | null; fallback: string | null }[];
+    };
+
+    // ① 密钥值在整个档案里搜不到（record / 序列化 / 落盘三层都不许有）。
+    expect(persistedRaw).not.toContain(SECRET_VALUE);
+    expect(persistedRaw).toContain('[redacted]');
+    // ② auth 段只有「状态 + 名」：没有值、没有 key=value 形状。
+    expect(Object.keys(persisted.auth).sort()).toEqual(['note', 'presentEnvVars', 'presentFiles', 'status']);
+    expect(persisted.auth.presentEnvVars).toEqual(['ANTHROPIC_API_KEY']);
+    expect(persisted.auth.presentFiles).toEqual(['~/.claude/.credentials.json']);
+    expect(JSON.stringify(persisted.auth)).not.toMatch(/=\s*\S+/);
+    expect(JSON.stringify(persisted.auth)).not.toMatch(/sk-[A-Za-z0-9_-]{8,}/);
+    // ③ 逐阶段耗时与降级路径也落盘（生产可见的新事实面）。
+    expect(persisted.stages.map((stage) => stage.stage)).toEqual(['locate', 'version', 'auth']);
+    expect(persisted.stages.every((stage) => typeof stage.durationMs === 'number')).toBe(true);
   });
 });
