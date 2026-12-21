@@ -273,7 +273,10 @@ import {
 import { SCOPE_TOKEN_ARG_PROPERTY } from './pull';
 import {
   chooseSpreadUnit,
+  type MissionSpreadMetadata,
   missionRosterCharacterIds,
+  pinnedOnlyEligibleForSpread,
+  type SpreadExclusion,
   unitBalanceFacts,
   unitQueueLimit,
 } from './unit-balance';
@@ -2725,6 +2728,23 @@ export const taskAssignTool: ToolSpec = {
     //   （回执字段形状不变），另有一行日志留痕（为什么挪、挪给了谁）。
     // why 找不到空闲单位就照旧派：均衡是「别让车道空着」，不是「不许干活」—— 宁可排队也不卡死。
     const balanceLimit = unitQueueLimit();
+
+    // pinned-only 闸的依据收集（@since task_1797874799075_76）：均衡面能拿到的任务侧信号只有
+    //   mission 关联 —— assign 入参没有 kind / labels / poolHint（inputSchema additionalProperties:false）。
+    //   策略没挂（宿主缺省不挂 dispatchPolicy）⇒ 闸不设、挪单行为逐字不变（fail-open）。
+    const spreadPolicy = host.dispatchPolicy?.get().policy;
+    let spreadMission: MissionSpreadMetadata | undefined;
+    const missionRecord = missionId
+      ? (drivingState.missions ?? []).find((item) => item.id === missionId)
+      : undefined;
+    if (missionRecord) {
+      spreadMission = {
+        labels: missionRecord.labels,
+        rosterKinds: missionRosterCharacterIds(drivingState, missionId)
+          .map((id) => drivingState.characters.find((item) => item.id === id)?.agentKind ?? null)
+          .filter((kind): kind is NonNullable<typeof kind> => kind !== null),
+      };
+    }
     // 熔断快照**只读一次**（@since mission_1797712759344_10）：按池均衡与后面的熔断前置拒绝
     //   必须看**同一份**窗口 —— 两次读之间时刻会走，剩余冷却对不上号，
     //   派单方看到的「窗口」就不是同一个数（这是「窗口每次都在变」的一半来源）。
@@ -2732,6 +2752,7 @@ export const taskAssignTool: ToolSpec = {
     if (balanceLimit !== null) {
       const balanceFacts = unitBalanceFacts(drivingState);
       const balanceExcluded: string[] = [];
+      const balanceGateExcluded: SpreadExclusion[] = [];
       for (const fact of balanceFacts) {
         if (!fact.runnable || fact.kind === null) continue;
         // 通道在熔断冷却 ⇒ 挪过去必被守门拒（白派一次）：不作候选。
@@ -2744,23 +2765,64 @@ export const taskAssignTool: ToolSpec = {
           balanceExcluded.push(fact.id);
         }
       }
+      const pinnedOnlyExcluded = balanceFacts.filter(
+        (fact) =>
+          fact.id !== characterId &&
+          fact.backlog === 0 &&
+          fact.runnable &&
+          !balanceExcluded.includes(fact.id) &&
+          !pinnedOnlyEligibleForSpread({
+            kind: fact.kind,
+            policy: spreadPolicy,
+            mission: spreadMission,
+          })
+      );
+      if (pinnedOnlyExcluded.length > 0) {
+        balanceGateExcluded.push(
+          ...pinnedOnlyExcluded.map((fact) => ({
+            id: fact.id,
+            reason: `pinned-only 池（${fact.kind}）未显式点名：owner 配额令（2026-12-13 22:39）只放行钉死该池的任务与按 byKind 命中其评审类的任务`,
+          }))
+        );
+      }
       const spread = chooseSpreadUnit({
         facts: balanceFacts,
         targetId: characterId,
         limit: balanceLimit,
         rosterIds: missionRosterCharacterIds(drivingState, missionId),
         excludedIds: balanceExcluded,
+        policy: spreadPolicy,
+        mission: spreadMission,
+        onExcluded: (exclusion) => {
+          if (!balanceGateExcluded.some((item) => item.id === exclusion.id)) {
+            balanceGateExcluded.push(exclusion);
+          }
+        },
       });
+      // 留痕（@since task_1797874799075_76）：挪与不挪都要写明「闸排除了谁、为什么」——
+      //   挪了（选入依据 = spread.reason + 排除依据），没挪成（宁排队的依据）。
+      const gateTrace =
+        balanceGateExcluded.length > 0
+          ? `（pinned-only 闸排除：${balanceGateExcluded
+              .map((item) => `${item.id}（${item.reason}）`)
+              .join('；')}）`
+          : '';
       if (spread !== null) {
         const fromName = character?.name ?? characterId;
         const toFact = balanceFacts.find((fact) => fact.id === spread.to);
         console.warn(
           `[stratix_task_assign] 按池均衡：点名单位「${fromName}」在办已到上限（${balanceLimit}），` +
-            `本单改落到「${toFact?.name ?? spread.to}」（${spread.reason}）`
+            `本单改落到「${toFact?.name ?? spread.to}」（${spread.reason}）${gateTrace}`
         );
         characterId = spread.to;
         character = drivingState.characters.find((item) => item.id === characterId);
         agentKind = character?.agentKind ?? null;
+      } else if (balanceGateExcluded.length > 0) {
+        // 宁排队不越闸：候选被 pinned-only 闸清空（或闸减员后无家可归）⇒ 留痕排除依据。
+        console.warn(
+          `[stratix_task_assign] 按池均衡：点名单位「${character?.name ?? characterId}」在办已到上限（${balanceLimit}），` +
+            `${gateTrace} —— 本单宁排队（留在点名单位），不挪进未点名的 pinned-only 池`
+        );
       }
     }
 

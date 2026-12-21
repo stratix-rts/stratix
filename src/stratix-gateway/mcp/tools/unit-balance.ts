@@ -29,7 +29,16 @@
  *   4. **不猜人设** —— 候选只看「通道 + 空闲」两条事实；人设差异不在这层的判据里。
  */
 
+import { poolUsageClassOf } from '../../../core/dispatch-policy';
+import type { DispatchPolicy } from '../../../core/dispatch-policy';
 import type { AgentKind, CharacterTask, WorldState } from '../../../core/types';
+
+// ── owner 配额令（2026-12-13 22:39）─────────────────────────────────────
+//   kimi 通道只接两类活：**钉死 kimi 的任务**（poolHint / 编组名单显式点名 kimi 角色）与
+//   **看图评审**（labels.kind 命中策略 byKind 的评审类）。其余任务一律不落 kimi 池——
+//   按池均衡挪单也不例外：dsh 深度到上限时宁可排队（留在点名单位），也不把单挪进 kimi。
+//   判据与拉取面同一把尺（core/dispatch/match.ts 的 poolUsageAllows → poolUsageClassOf），
+//   本文件不另抄一份池用途词表。
 
 /** 单个单位的在办深度上限（缺省 2）：同池可排串行（保依赖），到上限就溢出到别的空闲单位。 */
 export const DEFAULT_UNIT_QUEUE_LIMIT = 2;
@@ -72,6 +81,22 @@ export interface UnitBalanceFact {
 
 /** 挪动的理由（进日志 / 报告；不新增回执字段）。 */
 export type SpreadReason = 'mission_roster' | 'other_pool' | 'same_pool';
+
+/** 挪单候选的编组任务元数据（assign 入参没有 kind / labels ⇒ 信号只有 mission 关联这一条路）。 */
+export interface MissionSpreadMetadata {
+  /** 编组任务 labels（`kind:*` 命名空间标签——策略 byKind 的键）。 */
+  readonly labels?: readonly string[];
+  /** 编组 units 显式点名的角色所在池（名单角色的 agent kind；有它 = 池对这条单「钉死开放」）。 */
+  readonly rosterKinds?: readonly string[];
+}
+
+/** 一条「为什么被排除」的留痕（进 spread.reason 日志；不新增回执字段）。 */
+export interface SpreadExclusion {
+  /** 被排除的单位 id。 */
+  readonly id: string;
+  /** 排除依据（机器可读短词 + 人话，一条字符串）。 */
+  readonly reason: string;
+}
 
 /** 一次挪动的决定。 */
 export interface SpreadDecision {
@@ -141,6 +166,43 @@ export function missionRosterCharacterIds(state: WorldState, missionId: string |
 }
 
 /**
+ * 这个候选单位所在的池，这次挪单**进不进候选**（按池均衡面的 pinned-only 闸）。
+ *
+ * 口径与拉取面同一把尺（core/dispatch/match.ts:337 poolUsageAllows 的均衡面孪生判据）：
+ *   - 策略没挂 / 池名不在策略里 ⇒ 不设闸（fail-open，挪单行为逐字不变 —— 宿主缺省不挂策略服务）；
+ *   - 池用途是 standard / vision-review ⇒ 照旧可入候选；
+ *   - 池用途是 **pinned-only** ⇒ 默认不挪进去（owner 配额令 2026-12-13 22:39），
+ *     除非满足下面任一条「显式点名」：
+ *     ① **编组 units 显式含该池角色** —— 名单角色的池（rosterKinds）里含该 kind；
+ *     ② **任务按 byKind 命中其评审类** —— labels 里有 `kind:<k>`，且策略
+ *        `priority.byKind[k]` 含该池（如 kind:ui → [glm, kimi] ⇒ kimi 池对这类活开放）。
+ *   - why 不看 poolHint：assign 入参没有 kind / labels / poolHint 字段（inputSchema 已核对，
+ *     additionalProperties:false），均衡面能拿到的任务侧信号只有 mission 关联这一条路。
+ */
+export function pinnedOnlyEligibleForSpread(input: {
+  /** 候选单位绑定的通道（池键）；未绑定 = null（不进任何池，无闸可言）。 */
+  readonly kind: AgentKind | null;
+  /** 当前生效策略（可空 = 策略没挂 ⇒ fail-open）。 */
+  readonly policy?: DispatchPolicy;
+  /** 编组任务元数据（可空 = 无 mission 关联 ⇒ 无「显式点名」依据）。 */
+  readonly mission?: MissionSpreadMetadata;
+}): boolean {
+  const { kind, policy, mission } = input;
+  if (kind === null || !policy) return true; // 未绑定 / 策略没挂 ⇒ 无闸（fail-open）。
+  const usageClass = poolUsageClassOf(kind, policy);
+  if (usageClass !== 'pinned-only') return true; // standard / vision-review 池照旧。
+  // ① 编组 units 显式含该池角色 ⇒ 池对这条单「钉死开放」（与 poolHint 同义的均衡面读法）。
+  if ((mission?.rosterKinds ?? []).includes(kind)) return true;
+  // ② labels 的 kind:* 命中策略 byKind ⇒ byKind 把该池对这类活开放（评审类）。
+  for (const label of mission?.labels ?? []) {
+    if (!label.startsWith('kind:')) continue;
+    const byKind = policy.priority.byKind[label.slice('kind:'.length)];
+    if (byKind?.includes(kind)) return true;
+  }
+  return false;
+}
+
+/**
  * 该不该挪、挪给谁。
  *
  * @param facts 各单位的均衡事实（同一本副本）。
@@ -148,6 +210,9 @@ export function missionRosterCharacterIds(state: WorldState, missionId: string |
  * @param limit 在办深度上限（null = 不限 ⇒ 永不挪）。
  * @param rosterIds 同编组任务名单上的角色（可空）。
  * @param excludedIds 明确不作为候选的单位（可空；如熔断冷却中 / 不支持本次参考图的通道）。
+ * @param policy 当前生效策略（可空 = 策略没挂 ⇒ 不设 pinned-only 闸，行为逐字不变）。
+ * @param mission 编组任务元数据（labels / 名单角色 id；pinned-only 池的「显式点名」判据）。
+ * @param onExcluded pinned-only 闸排除候选时的留痕回调（可空；不新增回执字段）。
  * @returns 挪的决定；不挪 = null。
  */
 export function chooseSpreadUnit(input: {
@@ -156,6 +221,9 @@ export function chooseSpreadUnit(input: {
   readonly limit: number | null;
   readonly rosterIds?: readonly string[];
   readonly excludedIds?: readonly string[];
+  readonly policy?: DispatchPolicy;
+  readonly mission?: MissionSpreadMetadata;
+  readonly onExcluded?: (exclusion: SpreadExclusion) => void;
 }): SpreadDecision | null {
   const { facts, targetId, limit } = input;
   if (limit === null) return null; // 守门关闭 ⇒ 逐字旧行为。
@@ -165,10 +233,32 @@ export function chooseSpreadUnit(input: {
 
   const excluded = new Set(input.excludedIds ?? []);
   const roster = new Set(input.rosterIds ?? []);
-  // 候选 = 别的单位 + 空闲（backlog = 0）+ 可接活 + 没被排除。
+  // 候选 = 别的单位 + 空闲（backlog = 0）+ 可接活 + 没被排除 + 过得了 pinned-only 闸。
   const candidates = facts.filter(
-    (fact) =>
-      fact.id !== targetId && fact.backlog === 0 && fact.runnable && !excluded.has(fact.id)
+    (fact) => {
+      if (
+        fact.id === targetId ||
+        fact.backlog !== 0 ||
+        !fact.runnable ||
+        excluded.has(fact.id)
+      ) {
+        return false;
+      }
+      if (
+        !pinnedOnlyEligibleForSpread({
+          kind: fact.kind,
+          policy: input.policy,
+          mission: input.mission,
+        })
+      ) {
+        input.onExcluded?.({
+          id: fact.id,
+          reason: `pinned-only 池（${fact.kind}）未显式点名：owner 配额令（2026-12-13 22:39）只放行钉死该池的任务与按 byKind 命中其评审类的任务 —— 本单都不沾，宁可排队不挪`,
+        });
+        return false;
+      }
+      return true;
+    }
   );
   if (candidates.length === 0) return null; // 没有可挪的 ⇒ 照旧派给点名单位（fail-open）。
 
