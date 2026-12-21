@@ -45,6 +45,15 @@
  *   （memory.max 超限）⇒ 这一轮照既有语义结算（传输层的非零退出 / 既有超时口径）。
  *   本模块只负责**留痕**：把「为什么死的」连同 cgroup 证据（peak / events）写进既有日志口。
  *
+ * ============ oomd 压力击杀（不是内核 OOM）============
+ *   限额挡得住**内核 MEMCG 超限**，挡不住 **systemd-oomd 的内存压力击杀** ——
+ *   后者看 PSI 压力、与 memory.max 无关（真机两单：exit=137，交付全绿却被杀，
+ *   见 oomd-exemption.ts 的事故记录）。
+ *   ⇒ 建组时**额外**给这个组打上 `user.oomd_omit`（systemd 的
+ *   `ManagedOOMPreference=omit`，= 不作为 oomd 的击杀候选）。
+ *   口径：豁免**只作用于本组**（不碰 app.slice / user.slice 的全局策略），
+ *   豁免失败**不废掉限额**（限额照设、照生效），只留一条痕。
+ *
  * 禁止事项：
  *   1. 发明平行的任务状态 / 新的失败码 —— 结算走既有语义；
  *   2. 把 gateway 主进程或既有服务挪进受限组 —— 受限组只装 worker；
@@ -55,6 +64,7 @@
 import { accessSync, constants as fsConstants, mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'fs';
 import path from 'path';
 
+import { applyOomdKillExemption, type OomdExemptionResult, type OomdXattrPort } from './oomd-exemption';
 import type { SpawnOptions, TransportEvent } from './transport';
 
 /**
@@ -413,6 +423,13 @@ export interface WorkerCgroupHandle {
   readonly memoryHighBytes: number | null;
   /** 失败原因（ok 时为 null）。 */
   readonly reason: string | null;
+  /**
+   * oomd 压力击杀的**豁免**结果（@since task_1797812985830_6）——
+   *   没给 ⇒ 这条路径没做豁免（老调用方 / 单测替身）。
+   *   豁免失败**不影响**限额（memory.max / high 照设照生效），只是这轮 worker
+   *   仍暴露在 systemd-oomd 的压力击杀下（留痕里写明）。
+   */
+  readonly oomdExemption?: OomdExemptionResult;
 }
 
 /** 建组参数。 */
@@ -434,6 +451,16 @@ export interface CreateWorkerCgroupOptions {
    *   这一轮干净地走到既有失败语义（不再有「半死不活」的挂死）。
    */
   readonly oomGroup?: boolean;
+  /**
+   * 是否给这个组打 **oomd 不作为候选** 的标记（`user.oomd_omit`；缺省 true）。
+   * why 默认开：systemd-oomd 的压力击杀与 memory.max 无关（真机两单 exit=137 的根因），
+   *   限额挡不住它 ⇒ 限额与豁免**成对**才有意义（限额防跑飞，豁免防被杀）。
+   */
+  readonly oomdExempt?: boolean;
+  /** 扩展属性端口（单测注入假实现；缺省 = 真实实现）。 */
+  readonly oomdXattr?: OomdXattrPort;
+  /** 日志口（豁免留痕用；缺省静默）。 */
+  readonly logger?: (line: string) => void;
 }
 
 /**
@@ -506,6 +533,20 @@ export function createWorkerCgroup(options: CreateWorkerCgroupOptions): WorkerCg
       `限额读回不一致（max=${readBackMax.trim()} high=${readBackHigh.trim()}，期望 max=${options.memoryMaxBytes} high=${options.memoryHighBytes}）`
     );
   }
+
+  // —— oomd 压力击杀豁免（@since task_1797812985830_6）——
+  //   限额只防内核 MEMCG 超限；systemd-oomd 的**压力**击杀与 memory.max 无关
+  //   （真机两单：exit=137、交付全绿、限额未触）⇒ 给本组打 `user.oomd_omit`。
+  //   fail soft：豁免失败**不废掉限额**（memory.max / high 照设照生效），
+  //   但必须留痕（这轮 worker 仍暴露在 oomd 压力击杀下）。
+  const oomdExemption =
+    options.oomdExempt === false
+      ? { applied: false, method: 'skipped', reason: '按调用方要求跳过 oomd 豁免' }
+      : applyOomdKillExemption(mountPath, {
+          ...(options.oomdXattr !== undefined ? { xattr: options.oomdXattr } : {}),
+          ...(options.logger !== undefined ? { logger: options.logger } : {}),
+        });
+
   return {
     ok: true,
     cgroupPath,
@@ -513,6 +554,7 @@ export function createWorkerCgroup(options: CreateWorkerCgroupOptions): WorkerCg
     memoryMaxBytes: options.memoryMaxBytes,
     memoryHighBytes: options.memoryHighBytes,
     reason: null,
+    oomdExemption,
   };
 }
 
@@ -743,6 +785,8 @@ export function wrapTransportWithWorkerCgroupLimit<T extends WorkerCgroupLimitTr
         name,
         memoryMaxBytes: config.memoryMaxBytes,
         memoryHighBytes: config.memoryHighBytes,
+        // 豁免的留痕走既有日志口（运维一条 grep 就能看到「这轮豁免上没」）。
+        logger,
       });
       if (!handle.ok || handle.mountPath === null) {
         if (!unavailableLogged) {
@@ -753,7 +797,7 @@ export function wrapTransportWithWorkerCgroupLimit<T extends WorkerCgroupLimitTr
         return;
       }
       logger(
-        `${CGROUP_LIMIT_TRAIL_PREFIX} applied cgroup=${handle.cgroupPath} memory.max=${handle.memoryMaxBytes} memory.high=${handle.memoryHighBytes}`
+        `${CGROUP_LIMIT_TRAIL_PREFIX} applied cgroup=${handle.cgroupPath} memory.max=${handle.memoryMaxBytes} memory.high=${handle.memoryHighBytes} oomd-exempt=${handle.oomdExemption?.applied === true ? 'yes' : `no（${handle.oomdExemption?.reason ?? '未知原因'}）`}`
       );
 
       const env: Record<string, string> = {

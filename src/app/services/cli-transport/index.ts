@@ -249,6 +249,35 @@ export {
 } from './death-evidence';
 
 export {
+  applyOomdKillExemption,
+  createSystemXattrPort,
+  OOMD_OMIT_XATTR,
+  type ApplyOomdExemptionOptions,
+  type OomdExemptionResult,
+  type OomdXattrPort,
+  type OomdXattrSetResult,
+} from './oomd-exemption';
+
+export {
+  createOomdKillEvidenceProbe,
+  formatOomdKillConclusion,
+  oomdKillLineTargetsGroup,
+  parseOomdKillLine,
+  readCgroupOomKillCount,
+  toUnifiedCgroupPath,
+  OOMD_CGROUP_ROOT,
+  OOMD_CONCLUSION_LABEL,
+  OOMD_EXCERPT_MAX_CHARS,
+  OOMD_JOURNAL_MAX_LINES,
+  OOMD_JOURNAL_TIMEOUT_MS,
+  type OomdKillEvidence,
+  type OomdKillEvidenceProbe,
+  type OomdKillEvidenceProbeOptions,
+  type OomdKillEvidenceQuery,
+  type OomdKillVerdict,
+} from './oomd-kill-evidence';
+
+export {
   assembleSpawnEnv,
   resolveSpawnEnv,
   CLI_ENV_JSON_VAR,

@@ -78,6 +78,7 @@ import { readFileSync } from 'fs';
 
 import { resolveTaskExecutionEnv, type TaskExecutionEnvironment } from '../task-execution-environment';
 
+import { WORKER_CGROUP_PATH_ENV_VAR } from './cgroup-limit';
 import {
   agentSenderProcessName,
   createDeathEvidenceProbe,
@@ -104,6 +105,11 @@ import {
   type NativePreflightCommand,
   type NativePreflightProbe,
 } from './native-preflight';
+import {
+  createOomdKillEvidenceProbe,
+  type OomdKillEvidence,
+  type OomdKillEvidenceProbe,
+} from './oomd-kill-evidence';
 import { parseSandboxRoSwitch, SANDBOX_RO_ENV_VAR } from './pid-namespace-command';
 import type { ReapReport } from './proc-reaper';
 import {
@@ -876,6 +882,16 @@ export interface CliTransportDeps {
    */
   readonly deathSourceProbe?: DeathSourceProbe;
   /**
+   * **oomd 根因取证探针**（@since task_1797812985830_6 · mission_1797810656313_32）——
+   *   exit ∈ [128,192]（信号死亡族，SIGKILL=137 在内）时：读 worker cgroup 的
+   *   `memory.events`（oom_kill 计数）+ journal 里的 systemd-oomd 击杀行 ⇒
+   *   结论句写进失败原因（真机两单：交付全绿却被 oomd 压力杀掉，任务面只看得见 exit=137）。
+   *   缺省 = 生产实现（经**注入的 ProcessFactory** 拉 journalctl，有界 2s）；
+   *   单测可注入假实现（不拉真命令）。
+   *   探针坏了**不许**把失败路径搞炸：查不到 ⇒ 如实写「读不到」（**不编造**）。
+   */
+  readonly oomdKillEvidenceProbe?: OomdKillEvidenceProbe;
+  /**
    * 失败后诊断钩子的**有界等待**（ms）—— @since task_253。
    * 缺省 {@link FAILURE_DIAGNOSIS_TIMEOUT_MS}；单测可注入小值（「钩子永不 resolve」那条用例）。
    * @since mission_1796622577507_9：重试通知诊断（`diagnoseRetry`）共用同一个值（没有另开一个旋钮）。
@@ -1014,6 +1030,13 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
    * why 装配在传输层：取证要的是**子进程自己的**环境事实（pid / 存活窗口），传输层才拿得到。
    */
   const deathSourceProbe = deps.deathSourceProbe ?? createLogDeathSourceProbe(deps.factory);
+  /**
+   * oomd 根因取证探针（@since task_1797812985830_6）—— 缺省 = 生产实现
+   *   （读 worker cgroup 的 memory.events + 经注入的 ProcessFactory 拉 journalctl）。
+   *   why 装配在传输层：worker cgroup 的路径只有传输层拿得到（它注入 spawn env）。
+   */
+  const oomdKillEvidenceProbe =
+    deps.oomdKillEvidenceProbe ?? createOomdKillEvidenceProbe({ factory: deps.factory, logger });
   /**
    * native 依赖探针（@since task_1797326082335_28）—— 缺省 = 生产实现；
    *   单测可注入假探针（不依赖真机 npx 缓存状态与真 node）。
@@ -1304,6 +1327,34 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         facts,
         source,
       };
+    };
+
+    /**
+     * 采集 **oomd 根因证据**（@since task_1797812985830_6 · mission_1797810656313_32）。
+     *
+     * 口径（逐条都是「读事实，不编造」）：
+     *   - 退出码**不在** [128,192]（信号死亡族）⇒ 不取（普通非 0 退出与本单无关）；
+     *   - 这一轮**没有** worker cgroup 路径（没进限额组）⇒ 不取（无从判「是不是这个组被杀」）；
+     *   - 取到了 ⇒ 探针读 worker cgroup 的 `memory.events` + journal 的 oomd 击杀行 ⇒ 结论句；
+     *   - 探针抛错 ⇒ 按「读不到」处理（**不编造**）。
+     *
+     * why 要这一段：真机两单（task_1797807603173_21 / task_1797807627021_23）交付全绿却被
+     *   systemd-oomd 以内存压力杀掉，任务面只有「exit=137」—— 根因要人肉翻 journal。
+     */
+    const collectOomdEvidence = async (exitCode: number): Promise<OomdKillEvidence | null> => {
+      if (!Number.isInteger(exitCode) || exitCode < 128 || exitCode > 192) return null;
+      const cgroupMountPath = effective.env?.[WORKER_CGROUP_PATH_ENV_VAR];
+      if (typeof cgroupMountPath !== 'string' || cgroupMountPath.length === 0) return null;
+      try {
+        return await oomdKillEvidenceProbe.collect({
+          cgroupMountPath,
+          since: startedAt,
+          until: Date.now(),
+        });
+      } catch (error) {
+        logger(`[cli-transport] oomd 取证失败（按「读不到」处理）：${describe(error)}`);
+        return null;
+      }
     };
 
     /**
@@ -2878,6 +2929,11 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
             //   信号死亡 ⇒ 带四要素（信号名 / 来源判定 / 存活时长 / 死前输出）；
             //   普通非 0 退出 ⇒ null ⇒ 既有信封**逐字不变**。
             death: death.evidence,
+            // —— oomd 根因（@since task_1797812985830_6）——
+            //   exit ∈ [128,192] 且这一轮在限额组里 ⇒ 带上结论句
+            //   （「worker cgroup 被 systemd-oomd 以内存压力击杀：…」/「读不到 oomd 证据（…）」）。
+            //   其它退出码 ⇒ null ⇒ 既有信封**逐字不变**。
+            oomd: await collectOomdEvidence(exitCode),
           }),
           code: 'nonzero_exit',
           deathChain,

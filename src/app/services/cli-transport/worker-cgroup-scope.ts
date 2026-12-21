@@ -113,6 +113,14 @@ export interface WorkerCgroupScopeIsolation {
   readonly memoryMaxBytes: number | null;
   /** 没建起来的原因（applied 时为 null）—— 运维看得见「为什么没限上」。 */
   readonly reason: string | null;
+  /**
+   * **oomd 压力击杀豁免**是否生效（@since task_1797812985830_6）——
+   *   限额只防内核 MEMCG 超限；systemd-oomd 的压力击杀另算（真机两单 exit=137 的根因）。
+   *   undefined = 这一轮没建组（不可用路径，不谈豁免）。
+   */
+  readonly oomdExempted?: boolean;
+  /** 豁免没生效的原因（生效时为 null）。 */
+  readonly oomdExemptionReason?: string | null;
 }
 
 /** 一轮 worker 的 cgroup 隔离作用域。 */
@@ -196,6 +204,8 @@ export function openWorkerCgroupScope(input: WorkerCgroupScopeInput): WorkerCgro
     name,
     memoryMaxBytes: config.memoryMaxBytes,
     memoryHighBytes: config.memoryHighBytes,
+    // 豁免的留痕走既有日志口（与 CLI 通道同一前缀 ⇒ 运维一条 grep 看全）。
+    logger,
   });
   const mountPath = handle.mountPath;
   const cgroupPath = handle.cgroupPath;
@@ -204,7 +214,7 @@ export function openWorkerCgroupScope(input: WorkerCgroupScopeInput): WorkerCgro
   }
 
   logger(
-    `${TRAIL_PREFIX} scope applied cgroup=${cgroupPath} memory.max=${handle.memoryMaxBytes} memory.high=${handle.memoryHighBytes}`
+    `${TRAIL_PREFIX} scope applied cgroup=${cgroupPath} memory.max=${handle.memoryMaxBytes} memory.high=${handle.memoryHighBytes} oomd-exempt=${handle.oomdExemption?.applied === true ? 'yes' : `no（${handle.oomdExemption?.reason ?? '未知原因'}）`}`
   );
 
   const env: Record<string, string> = useGuardEnv
@@ -218,6 +228,9 @@ export function openWorkerCgroupScope(input: WorkerCgroupScopeInput): WorkerCgro
     cgroupPath,
     memoryMaxBytes: handle.memoryMaxBytes,
     reason: null,
+    // —— oomd 豁免的结论（回执口径：运维看得见「这轮豁免上没」）——
+    oomdExempted: handle.oomdExemption?.applied === true,
+    oomdExemptionReason: handle.oomdExemption?.applied === true ? null : handle.oomdExemption?.reason ?? '未知原因',
     env,
     writableDirs,
     join(pid: number): boolean {
