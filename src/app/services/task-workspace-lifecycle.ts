@@ -17,6 +17,11 @@ export type TaskDeliveryAuditRecord = TaskDeliveryAudit & {
    * 没发生过 ⇒ 键不存在（形状不变纪律，空则不写）。
    */
   readonly baseStale?: BaseStaleEvidence;
+  /**
+   * 写域外**未跟踪**文件单列（快照交付 R2 修面 · task_1797829760952_20）。
+   * 判定不进 writeScope.violations；仅确有时写键（形状不变纪律）。
+   */
+  readonly observed_untracked?: readonly string[];
 };
 
 export type TaskWorkspaceDeliveryReview = Omit<TaskDeliveryReview, 'audit'> & {
@@ -54,6 +59,12 @@ export interface TaskWorkspaceSettlement {
   readonly artifactDirectory: string | null;
   /** 未进入自动 WIP 提交的范围外文件；仅非空时携带，不表示越界违规。 */
   readonly outOfScopeFiles?: readonly string[];
+  /**
+   * 写域外**未跟踪**文件单列（快照交付 R2 修面 · task_1797829760952_20）。
+   * 判据与 G2/验尸执行器同一腿（`ls-files --others --exclude-standard`）；仅非空时携带。
+   * 语义与 outOfScopeFiles 相同：范围外交接保留、不表示越界违规。
+   */
+  readonly outOfScopeUntracked?: readonly string[];
   /** 仅发生 index.lock 重试时携带。 */
   readonly wipSnapshot?: TaskWorkspaceWipSnapshotRecord;
   readonly error?: string;

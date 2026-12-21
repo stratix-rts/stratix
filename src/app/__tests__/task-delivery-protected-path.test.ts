@@ -106,6 +106,10 @@ describe('受保护路径命中走升档不硬拒（task_1797456478581_3）', ()
     try {
       await fs.mkdir(path.join(fixture.root, 'src'), { recursive: true });
       await fs.writeFile(path.join(fixture.root, 'src/foo.ts'), 'export const foo = 1;\n', 'utf8');
+      // R2 修面（task_1797829760952_20）后 untracked 合同外文件单列不判死 ⇒ 本钉改走
+      // committed 腿（worker 自行提交越界）；untracked 放行语义由 scope-failure 套件新钉守护。
+      git(fixture.root, ['add', 'src/foo.ts']);
+      git(fixture.root, ['commit', '-m', 'worker committed out of scope']);
 
       const review = await deliver(fixture, 'task_plain_path_still_rejected', {
         allowedPaths: ['src/app/services'],
@@ -175,6 +179,10 @@ describe('受保护路径命中走升档不硬拒（task_1797456478581_3）', ()
       await fs.mkdir(path.dirname(report), { recursive: true });
       await fs.writeFile(report, '# 自评报告\n', 'utf8');
       await fs.writeFile(path.join(fixture.root, 'src/foo.ts'), 'export const foo = 1;\n', 'utf8');
+      // R2 修面（task_1797829760952_20）后 untracked 合同外文件单列不判死 ⇒ 越界腿改走
+      // committed（git add + commit）；docs/rubric 保持 untracked 守护 protectedPathHits 升档留痕。
+      git(fixture.root, ['add', 'src/foo.ts']);
+      git(fixture.root, ['commit', '-m', 'worker committed out of scope']);
 
       const review = await deliver(fixture, 'task_protected_path_mixed', {
         allowedPaths: ['src/app/services'],
@@ -244,6 +252,10 @@ describe('三链路守卫：自评纳入交付证据链（task_1797477898078_3�
       await fs.writeFile(path.join(fixture.root, 'src/foo.ts'), 'export const foo = 1;\n', 'utf8');
       await fs.mkdir(path.join(fixture.root, 'docs/notes'), { recursive: true });
       await fs.writeFile(path.join(fixture.root, 'docs/notes/plan.md'), '# 计划\n', 'utf8');
+      // R2 修面（task_1797829760952_20）后 untracked 合同外文件单列不判死 ⇒ 两条越界改走
+      // committed 腿（git add + commit）；violation 词表与失败文案逐字断言保持不动。
+      git(fixture.root, ['add', 'src/foo.ts', 'docs/notes/plan.md']);
+      git(fixture.root, ['commit', '-m', 'worker committed out of scope']);
 
       const review = await deliver(fixture, 'task_chain2_out_of_scope', {
         allowedPaths: ['src/app/services'],

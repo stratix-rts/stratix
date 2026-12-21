@@ -404,7 +404,11 @@ describe('G2 node_modules 实目录门禁', () => {
     try {
       await fs.rm(path.join(fixture.root, 'node_modules'));
       await fs.mkdir(path.join(fixture.root, 'node_modules'));
+      // 越界文件必须走 committed 腿：untracked 合同外文件已改单列留痕（R2 修面），
+      // 不再触发 write_scope_violation；本测试守护的是「优先级」语义本身。
       await fs.writeFile(path.join(fixture.root, 'outside.txt'), 'outside\n');
+      git(fixture.root, ['add', '--', 'outside.txt']);
+      git(fixture.root, ['commit', '-m', 'out of scope']);
 
       const review = await runReview(fixture, {
         allowedPaths: ['src/app', 'node_modules'],
@@ -800,6 +804,11 @@ describe('通道工具产物目录排除（.git-shadow 误伤案）', () => {
       await fs.writeFile(path.join(fixture.root, '.git-shadow', 'notes.md'), 'plain dir\n', 'utf8');
       // 写范围外再放一个普通业务文件，确认越界判定语义没有被排除逻辑放松。
       await fs.writeFile(path.join(fixture.root, 'outside.txt'), 'outside\n', 'utf8');
+      // R2 修面：untracked 合同外文件改单列留痕、不再判死 ⇒ 「越界照旧判罚」断言改由
+      // committed 腿（outside.txt 提交）守护；notes.md 保持 untracked —— 逐文件枚举探针
+      // 仍有效，且经 observed_untracked 单列对照（枚举不折叠、排除逻辑不碰它）。
+      git(fixture.root, ['add', '--', 'outside.txt']);
+      git(fixture.root, ['commit', '-m', 'out of scope plain shadow']);
 
       const review = await runReview(fixture, {
         allowedPaths: ['src/app/services'],
@@ -811,9 +820,10 @@ describe('通道工具产物目录排除（.git-shadow 误伤案）', () => {
         .toContain('.git-shadow/notes.md');
       expect(review.status).toBe('failed');
       expect(review.failureCode).toBe('write_scope_violation');
-      expect(review.audit.writeScope.violations).toEqual(
-        expect.arrayContaining(['.git-shadow/notes.md', 'outside.txt']),
-      );
+      // committed 腿照旧判死；untracked 的 notes.md 走单列（逐文件枚举 ⇒ 明细精确到文件，
+      // 不是「.git-shadow/」折叠条目）。
+      expect(review.audit.writeScope.violations).toEqual(['outside.txt']);
+      expect(review.audit.observed_untracked).toEqual(['.git-shadow/notes.md']);
       // 确有排除才写字段：这次零排除 ⇒ 审计不出现 toolArtifactExclusions（形状不变）。
       expect(Object.keys(review.audit).some((key) => key === 'toolArtifactExclusions')).toBe(false);
     } finally {
@@ -1046,6 +1056,63 @@ describe('G2 写范围判官 · 有效基点两向语义（合法前移基点不
       expect(result.audit.baselineDrift?.mergeBase ?? null).toBeNull();
     } finally {
       await destroyFixtureRepo(fixture.sourceRoot);
+    }
+  }, 60_000);
+});
+
+describe('G2 写域外未跟踪文件单列（快照交付 R2 修面 · task_1797829760952_20）', () => {
+  it('untracked 合同外 ⇒ 放行不判死：审计单列 observed_untracked 明细，changes 送审集合不变', async () => {
+    const fixture = await makeFixtureRepo();
+    try {
+      // 合同内 tracked 改动 + 合同外 untracked 新文件（**不 add**，就是 untracked）。
+      await fs.writeFile(
+        path.join(fixture.root, 'src/app/services/delivery-ping.ts'),
+        'export interface DeliveryPing { note?: string; version?: number }\n',
+        'utf8',
+      );
+      await fs.writeFile(path.join(fixture.root, 'handoff-only.md'), 'handoff\n', 'utf8');
+
+      const review = await runReview(fixture, {
+        allowedPaths: ['src/app/services'],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      }, 'task_untracked_handoff_executor', 30_000);
+
+      // 合同内 tracked 改动照常过；untracked 合同外不再判死。
+      expect(review.status).toBe('passed');
+      expect(review.failureCode).toBeNull();
+      expect(review.audit.writeScope.status).toBe('passed');
+      expect(review.audit.writeScope.violations).toEqual([]);
+      // 单列留痕：明细在手，父会话复核看得见留下了什么。
+      expect(review.audit.observed_untracked).toEqual(['handoff-only.md']);
+      // changes 仍含该文件（送审集合语义不动：文件仍可见、仍进 evidence）。
+      expect(review.audit.changes).toContain('handoff-only.md');
+    } finally {
+      await destroyFixtureRepo(fixture.root);
+    }
+  }, 60_000);
+
+  it('committed 合同外 ⇒ 照旧判死：write_scope_violation，审计不出现 observed_untracked 键', async () => {
+    const fixture = await makeFixtureRepo();
+    try {
+      // 同一文件走 committed 腿（显式 add + commit，非 add -A）⇒ 走基点差量腿，判定不变。
+      await fs.writeFile(path.join(fixture.root, 'handoff-only.md'), 'handoff\n', 'utf8');
+      git(fixture.root, ['add', '--', 'handoff-only.md']);
+      git(fixture.root, ['commit', '-m', 'out of scope handoff']);
+
+      const review = await runReview(fixture, {
+        allowedPaths: ['src/app/services'],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      }, 'task_untracked_handoff_committed_executor', 30_000);
+
+      // 越界照判：committed 腿判定逐字不变，零放宽。
+      expect(review.status).toBe('failed');
+      expect(review.failureCode).toBe('write_scope_violation');
+      expect(review.audit.writeScope.status).toBe('failed');
+      expect(review.audit.writeScope.violations).toEqual(['handoff-only.md']);
+      // 只有 untracked 腿才单列：这条审计不出现 observed_untracked（形状不变纪律）。
+      expect(Object.keys(review.audit).some((key) => key === 'observed_untracked')).toBe(false);
+    } finally {
+      await destroyFixtureRepo(fixture.root);
     }
   }, 60_000);
 });

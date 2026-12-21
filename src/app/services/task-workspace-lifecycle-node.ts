@@ -154,6 +154,8 @@ export interface TaskWorkspaceRegistryEntry {
   readonly referenceFiles?: readonly string[];
   readonly deliveryAudit?: TaskDeliveryAuditRecord;
   readonly outOfScopeFiles?: readonly string[];
+  /** 写域外**未跟踪**文件单列（R2 修面）；仅非空时写键（形状不变纪律）。 */
+  readonly outOfScopeUntracked?: readonly string[];
   readonly wipSnapshot?: TaskWorkspaceWipSnapshotRecord;
 }
 
@@ -1691,6 +1693,7 @@ export function createNodeTaskWorkspaceLifecycle(
     let retained = true;
     let errorText: string | undefined;
     let outOfScopeFiles: readonly string[] = [];
+    let outOfScopeUntracked: readonly string[] = [];
     let indexLockRetries = 0;
     let indexLockWaitMs = 0;
     try {
@@ -1720,8 +1723,21 @@ export function createNodeTaskWorkspaceLifecycle(
         ]);
         const changes = [...nullSeparatedPaths(tracked), ...nullSeparatedPaths(untracked)]
           .filter((file) => file !== 'node_modules' || !nodeModulesSymlink);
+        // 写域外**未跟踪**文件单列（快照交付 R2 修面 · task_1797829760952_20）：
+        // 本链路既有口径本来就是「范围外单列、不判死」（outOfScopeFiles 语义：未进自动
+        // WIP 的范围外交接保留），但 untracked 腿混在 changes 里 ⇒ 一批文件的归属由
+        // allowedPaths 前缀决定「进 WIP / 单列」。修面后两腿分审：tracked（含 staged）
+        // 腿判定照旧；untracked 合同外单列 outOfScopeUntracked（既有保留语义不变，
+        // 只是不再混进同一清单）。与 G2/验尸执行器同一判据：`ls-files --others` 腿。
+        const untrackedPaths = nullSeparatedPaths(untracked)
+          .filter((file) => file !== 'node_modules' || !nodeModulesSymlink);
+        const trackedPaths = changes.filter((file) => !untrackedPaths.includes(file));
         outOfScopeFiles = auditTaskWriteScope(
-          changes,
+          trackedPaths,
+          { allowedPaths, forbiddenPaths: [] },
+        ).violations;
+        outOfScopeUntracked = auditTaskWriteScope(
+          untrackedPaths,
           { allowedPaths, forbiddenPaths: [] },
         ).violations;
       }
@@ -1841,6 +1857,7 @@ export function createNodeTaskWorkspaceLifecycle(
       headCommit,
       artifactDirectory,
       ...(outOfScopeFiles.length > 0 ? { outOfScopeFiles } : {}),
+      ...(outOfScopeUntracked.length > 0 ? { outOfScopeUntracked } : {}),
       ...(indexLockRetries > 0 ? { wipSnapshot: { indexLockRetries, indexLockWaitMs } } : {}),
       ...(errorText ? { error: errorText } : {}),
     };
@@ -1858,6 +1875,7 @@ export function createNodeTaskWorkspaceLifecycle(
     return {
       directory: lease.cwd, branch: lease.branch, headCommit, retained, artifactDirectory,
       ...(outOfScopeFiles.length > 0 ? { outOfScopeFiles } : {}),
+      ...(outOfScopeUntracked.length > 0 ? { outOfScopeUntracked } : {}),
       ...(indexLockRetries > 0 ? { wipSnapshot: { indexLockRetries, indexLockWaitMs } } : {}),
       ...(errorText ? { error: errorText } : {}),
     };

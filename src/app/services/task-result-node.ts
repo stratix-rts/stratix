@@ -74,6 +74,8 @@ const MAX_AGGREGATE_TASKS_PER_INSTANCE = 5;
 
 type NodeTaskResultEnvelope = TaskResultEnvelope & {
   readonly outOfScopeFiles?: readonly string[];
+  /** 写域外**未跟踪**文件单列（R2 修面）；来自 settle 采集，仅非空时写键。 */
+  readonly outOfScopeUntracked?: readonly string[];
 };
 
 function fromCore(task: CharacterTask): TaskResultRecord {
@@ -274,7 +276,10 @@ function decodeCursor(raw: string, view: string, instanceId: string | undefined,
  *   两处各抄一遍字段映射 ⇒ 以后加字段必漏一处 ⇒ 信封两段悄悄漂移。
  */
 function projectDeliveryAudit(
-  audit: TaskDeliveryAudit & { readonly referenceFiles?: readonly string[] },
+  audit: TaskDeliveryAudit & {
+    readonly referenceFiles?: readonly string[];
+    readonly observed_untracked?: readonly string[];
+  },
 ): TaskResultG2 {
   return {
     status: audit.status,
@@ -285,6 +290,9 @@ function projectDeliveryAudit(
     verification: audit.verification,
     auditPath: audit.auditPath,
     ...(audit.referenceFiles !== undefined ? { referenceFiles: audit.referenceFiles } : {}),
+    ...(audit.observed_untracked !== undefined
+      ? { observed_untracked: audit.observed_untracked.length }
+      : {}),
   };
 }
 
@@ -496,6 +504,9 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       } : null,
       changes,
       ...(entry?.outOfScopeFiles !== undefined ? { outOfScopeFiles: entry.outOfScopeFiles } : {}),
+      ...(entry?.outOfScopeUntracked !== undefined
+        ? { outOfScopeUntracked: entry.outOfScopeUntracked }
+        : {}),
       verification,
       writeScope: deliveryAudit ? {
         status: deliveryAudit.writeScope.status,
