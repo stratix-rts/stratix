@@ -1,0 +1,564 @@
+{
+  "input": "gateway.heapsnapshot",
+  "totalSelfSizeBytes": 64146778,
+  "byType": [
+    {
+      "name": "native",
+      "nodes": 227,
+      "selfSizeBytes": 23082410
+    },
+    {
+      "name": "string",
+      "nodes": 61443,
+      "selfSizeBytes": 21709640
+    },
+    {
+      "name": "code",
+      "nodes": 86565,
+      "selfSizeBytes": 7146168
+    },
+    {
+      "name": "array",
+      "nodes": 15222,
+      "selfSizeBytes": 4266552
+    },
+    {
+      "name": "object shape",
+      "nodes": 25512,
+      "selfSizeBytes": 2327648
+    },
+    {
+      "name": "object",
+      "nodes": 45355,
+      "selfSizeBytes": 2186320
+    },
+    {
+      "name": "closure",
+      "nodes": 27767,
+      "selfSizeBytes": 1680496
+    },
+    {
+      "name": "hidden",
+      "nodes": 22182,
+      "selfSizeBytes": 925440
+    },
+    {
+      "name": "concatenated string",
+      "nodes": 15705,
+      "selfSizeBytes": 502560
+    },
+    {
+      "name": "sliced string",
+      "nodes": 7468,
+      "selfSizeBytes": 238976
+    },
+    {
+      "name": "regexp",
+      "nodes": 805,
+      "selfSizeBytes": 45080
+    },
+    {
+      "name": "symbol",
+      "nodes": 593,
+      "selfSizeBytes": 14232
+    },
+    {
+      "name": "number",
+      "nodes": 884,
+      "selfSizeBytes": 14144
+    },
+    {
+      "name": "synthetic",
+      "nodes": 42,
+      "selfSizeBytes": 5528
+    },
+    {
+      "name": "bigint",
+      "nodes": 59,
+      "selfSizeBytes": 1584
+    }
+  ],
+  "topNames": [
+    {
+      "name": "system / JSArrayBufferData",
+      "type": "native",
+      "nodes": 50,
+      "selfSizeBytes": 23004460
+    },
+    {
+      "name": "(object properties)",
+      "type": "array",
+      "nodes": 2203,
+      "selfSizeBytes": 2295448
+    },
+    {
+      "name": "",
+      "type": "synthetic",
+      "nodes": 6214,
+      "selfSizeBytes": 1658056
+    },
+    {
+      "name": "\"use strict\";\nvar __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {\n    if (k2 === undefined) k2 = k;\n    var desc = Object.getOwnPropertyDescriptor(m, k);\n    if (!desc || (\"get\" in desc ? !m.__esModule : desc.writable || desc.configurable)) {\n      desc = { enumerable: true, get: function() { return m[k]; } };\n    }\n    Object.defineProperty(o, k2, desc);\n}) : (function(o, m, k, k2) {\n    if (k2 === undefined) k2 = k;\n    o[k2] = m[k];\n}));\nvar __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {\n    Object.defineProperty(o, \"default\", { enumerable: true, value: v });\n}) : function(o, v) {\n    o[\"default\"] = v;\n});\nvar __importStar = (this && this.__importStar) || function (mod) {\n    if (mod && mod.__esModule) return mod;\n    var result = {};\n    if (mod != null) for (var k in mod) if (k !== \"default\" && Object.prototype.hasOwnProperty.call(mod, k)) __createBinding(result, mod, k);\n    __setModuleDefault(result, mod);\n    r",
+      "type": "string",
+      "nodes": 76,
+      "selfSizeBytes": 1500720
+    },
+    {
+      "name": "system / Map",
+      "type": "hidden",
+      "nodes": 19137,
+      "selfSizeBytes": 1377864
+    },
+    {
+      "name": "Object",
+      "type": "string",
+      "nodes": 19630,
+      "selfSizeBytes": 853560
+    },
+    {
+      "name": "system / BytecodeArray",
+      "type": "code",
+      "nodes": 4262,
+      "selfSizeBytes": 829944
+    },
+    {
+      "name": "(object elements)",
+      "type": "array",
+      "nodes": 10115,
+      "selfSizeBytes": 818696
+    },
+    {
+      "name": "system / DescriptorArray",
+      "type": "object shape",
+      "nodes": 4417,
+      "selfSizeBytes": 813024
+    },
+    {
+      "name": "system / ScopeInfo",
+      "type": "code",
+      "nodes": 5899,
+      "selfSizeBytes": 726200
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：**角色任务执行服务**（task_037）—— 每角色 FIFO 队列、并发 1，把 core/task 派出的\n *   queued 任务经 CLI transport 执行完一个回合，并把相位回报给 core（start / complete / fail）。\n * 输入：core 总线上的 task.* 生命周期事件（task.queued 出队；TeamPlan evaluation lane 不进 FIFO，\n *   由执行单显式准备 worktree、开工并交给 EvalOptimizeLoopService，终态仍走本服务收尾；其余转发落库）；\n *   WorldState 快照（characters + detectedAgents，守门用）；注入的 transport 工厂。\n * 输出：core TaskManager 的相位迁移调用（写 WorldState.tasks + 单位忙闲派生 + 再发事件）；\n *   任务落库回调（tasks 表：状态快照随事件落，**全文输出**随 complete 落 —— 状态里只有摘要）。\n * 禁止事项：\n *   1. import child_process / node-process / cli-transport 的**实现**文件 —— 本模块**不碰子进程**：\n *      两种宿主（渲染进程：子进程在 Electron 主进程经 IPC 桥跑；service 进程：子进程在本进程跑，\n *      见 service-split A2 / task_078）都由调用方注入 transport 工厂，本模块只 import\n *      transport.ts 的纯类型；\n *   2. 在这里认识任何一家 CLI 的字段 —— 事件翻译在 adapters，这里只认公共 TransportEvent 词表；\n *   3. 引入新依赖 —— core 契约 + 注入端口，仅此而已；\n *   4. 自动重试失败任务 —— 规格⑤明确：failed 即终态，手动重派是 038 的 UI 动作（新任务）。\n *      **唯一例外（@since task_1797546021157_1 · 2026-12-18 事故）**：上游**瞬时过载**\n *      （`",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 659672
+    },
+    {
+      "name": "system / TrustedByteArray",
+      "type": "code",
+      "nodes": 6522,
+      "selfSizeBytes": 593712
+    },
+    {
+      "name": "system / Context",
+      "type": "object",
+      "nodes": 8685,
+      "selfSizeBytes": 554496
+    },
+    {
+      "name": "/*! Axios v1.21.1 Copyright (c) 2026 Matt Zabriskie and contributors */\n'use strict';\n\nvar FormData$1 = require('form-data');\nvar crypto = require('crypto');\nvar url = require('url');\nvar HttpsProxyAgent = require('https-proxy-agent');\nvar http = require('http');\nvar https = require('https');\nvar http2 = require('http2');\nvar util = require('util');\nvar path = require('path');\nvar followRedirects = require('follow-redirects');\nvar zlib = require('zlib');\nvar stream = require('stream');\nvar events = require('events');\n\n/**\n * Create a bound version of a function with a specified `this` context\n *\n * @param {Function} fn - The function to bind\n * @param {*} thisArg - The value to be passed as the `this` parameter\n * @returns {Function} A new function that will call the original function with the specified `this` context\n */\nfunction bind(fn, thisArg) {\n  return function wrap() {\n    return fn.apply(thisArg, arguments);\n  };\n}\n\n// utils is a library of generic helper functions non-specific to axios\n\nconst {\n  to",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 522760
+    },
+    {
+      "name": "(concatenated string)",
+      "type": "concatenated string",
+      "nodes": 15705,
+      "selfSizeBytes": 502560
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：`stratix_task_assign`（派单）/ `stratix_task_status`（查单）/ `stratix_task_cancel`（取消）\n *   —— 角色任务域的写面。\n * 输入：assign = character / prompt / title / referenceFiles / mission_id / timeout_ms /\n *      idle_timeout_ms / max_output_events / baselinePreflight / baseline_command_timeout_ms / origin；status = task_id / include_output；\n *      cancel = task_id / reason / driver；\n *      approve / reject = task_id / driver（计划批准与驳回 —— mission_1796679285548_11）。\n * 输出：受理回执（标识 + 状态 + 查法 poll）或任务状态与结果摘要 / 全文。\n * 禁止事项：\n *   1. 绕过 core 总线直接写状态 —— 派单只发 HudCommand.task.assign，由 core 状态机裁决落库；\n *   2. 自己判\"能不能派\" —— 前置守门走 common.ts 的 guardCharacter（与 app 层 guardTaskCharacter\n *      同一份判定口径），**不改变 app 层出队时的裁决权**；熔断前置拒绝（breaker-gate.ts）\n *      同样只**读**熔断器的快照，不另写熔断判据、不放宽它；\n *   3. 回显角色人设全文 —— 人设不进回执（那是角色自己的设定，不是这次派单的结果）；\n *   4. 把 origin 当鉴权凭据 —— origin 是审计留痕（调用方自称），不构成任何信任；\n *   5. 在工具侧另写一套相位判定 —— 排队取消能不能成由 core 状态机裁决，工具只读回结果；\n *      受控停止（@since task_252）的相位裁决同样不在工具侧另写：能不能停由 app 层的\n *      `TaskService.stopTas",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 427296
+    },
+    {
+      "name": "system / FeedbackCell",
+      "type": "code",
+      "nodes": 16470,
+      "selfSizeBytes": 395280
+    },
+    {
+      "name": "get",
+      "type": "string",
+      "nodes": 5928,
+      "selfSizeBytes": 380080
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：`stratix_mission_create`（建编组任务）、`stratix_mission_decompose`（一次拆解成子任务树）、\n *   `stratix_mission_status`（查编组任务）、`stratix_mission_checkpoint`（记检查点）、\n *   `stratix_mission_confirm`（确认并开工）、`stratix_mission_withdraw`（确认撤回 confirmed → pending）、\n *   `stratix_mission_cancel`（撤掉没开工的编组任务；\n *   需求门卡住的 running 任务经它放弃）、`stratix_mission_complete`（复核后显式关单）、\n *   `stratix_mission_reopen`（受控重开 awaiting_review → running，返修回路）、\n *   `stratix_mission_halt`（通用叫停）—— 战场编组域的十个工具。\n * 输入：create = title / units / auto_confirm / brief / depends_on；\n *      decompose = mission_id / children（key / title / units / priority / instance_id / brief / depends_on_keys）；\n *      status = mission_id（缺省即列表）/ limit；checkpoint = mission_id / note；\n *      confirm / withdraw / cancel / complete / halt = mission_id；reopen = mission_id / reason / task_id?。\n * 输出：受理回执（标识 + 相位 + 查法 poll）或编组任务与其名下角色任务的摘要。\n * 禁止事项：\n *   1. 绕过 core 总线直接写状态 —— 建任务只发 HudCommand.mission.*，由 core 状态机裁决；\n *   2. 自己判\"能不能确认\" —— confirm 只认 pending 相位是 core 的",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 366088
+    },
+    {
+      "name": "Array",
+      "type": "string",
+      "nodes": 11426,
+      "selfSizeBytes": 365792
+    },
+    {
+      "name": "(constant pool)",
+      "type": "code",
+      "nodes": 3964,
+      "selfSizeBytes": 356440
+    },
+    {
+      "name": "\"use strict\";\nvar __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {\n    if (k2 === undefined) k2 = k;\n    var desc = Object.getOwnPropertyDescriptor(m, k);\n    if (!desc || (\"get\" in desc ? !m.__esModule : desc.writable || desc.configurable)) {\n      desc = { enumerable: true, get: function() { return m[k]; } };\n    }\n    Object.defineProperty(o, k2, desc);\n}) : (function(o, m, k, k2) {\n    if (k2 === undefined) k2 = k;\n    o[k2] = m[k];\n}));\nvar __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {\n    Object.defineProperty(o, \"default\", { enumerable: true, value: v });\n}) : function(o, v) {\n    o[\"default\"] = v;\n});\nvar __importStar = (this && this.__importStar) || (function () {\n    var ownKeys = function(o) {\n        ownKeys = Object.getOwnPropertyNames || function (o) {\n            var ar = [];\n            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;\n            return ar;\n        };\n",
+      "type": "string",
+      "nodes": 10,
+      "selfSizeBytes": 317000
+    },
+    {
+      "name": "system / UncompiledDataWithoutPreparseData",
+      "type": "code",
+      "nodes": 12192,
+      "selfSizeBytes": 292608
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：**传输运行时** —— 把「adapter（纯解析）」与「子进程（IO）」缝在一起，\n *   产出 `AsyncIterable<TransportEvent>`。进程生命周期（拉起 / 读行 / 取消 / 杀树 / 收尾）\n *   在这一层**统一实现一次**，各家 adapter 不重复实现。\n * 输入：一个 CliAdapter + 一个注入的 ProcessFactory + prompt / SpawnOptions。\n * 输出：事件流（见 transport.ts 的 TransportEvent 词汇表）。\n * 禁止事项：\n *   1. 在本文件里认识任何一家 CLI 的字段 —— 翻译一律交给 adapter.parseLine；\n *   2. 在本文件里 import child_process —— 子进程只经注入的 ProcessFactory；\n *   3. 吞掉错误 —— 失败必须以 error 事件出流（否则调用方会一直等一个永不来的 done）。\n *\n * 取消语义（AGENT-MATRIX「集成要点」第 5 条）：\n *   AbortSignal → 立刻 killTree（**整个进程树**）→ 流以 error{code:'aborted'} 收尾。\n *   超时走同一条路径，只是错误码不同（wall-clock=timeout / idle=idle_timeout /\n *   输出预算=output_budget_exceeded）—— 各条路径的清理动作完全一样，不分叉。\n *   TERM 之后还有**有界 KILL 兜底**（@since task_241）：CLI 忽略 SIGTERM 时，\n *   边界必须仍能被强杀收掉 —— 否则本任务拉起的 detached 后代会一直活（占端口）。\n *\n * 终止后收掉远端执行体（@since task_1796765158931_4）：有的 CLI 本地进程只是**网关的客户端**\n *   （openclaw：`openclaw agent` 把活交给 gateway 侧的 agent run）—— killTree 杀掉的只是这个客户端。\n *   故 adapter **成对提供** buildStopArgs / parseStopO",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 278872
+    },
+    {
+      "name": "system / WeakFixedArray",
+      "type": "hidden",
+      "nodes": 2032,
+      "selfSizeBytes": 259872
+    },
+    {
+      "name": "'use strict';\n\nexports.__esModule = true;\n// istanbul ignore next\n\nfunction _interopRequireDefault(obj) { return obj && obj.__esModule ? obj : { 'default': obj }; }\n\nvar _base = require('../base');\n\nvar _exception = require('../exception');\n\nvar _exception2 = _interopRequireDefault(_exception);\n\nvar _utils = require('../utils');\n\nvar _codeGen = require('./code-gen');\n\nvar _codeGen2 = _interopRequireDefault(_codeGen);\n\nfunction Literal(value) {\n  this.value = value;\n}\n\nfunction JavaScriptCompiler() {}\n\nJavaScriptCompiler.prototype = {\n  // PUBLIC API: You can override these methods in a subclass to provide\n  // alternative compiled forms for name lookup and buffering semantics\n  nameLookup: function nameLookup(parent, name /*,  type */) {\n    return this.internalNameLookup(parent, name);\n  },\n  depthedLookup: function depthedLookup(name) {\n    return [this.aliasable('container.lookup'), '(depths, ', this.quotedString(name), ')'];\n  },\n\n  compilerInfo: function compilerInfo() {\n    var revision = _base.COMPILER",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 249160
+    },
+    {
+      "name": "(sliced string)",
+      "type": "sliced string",
+      "nodes": 7468,
+      "selfSizeBytes": 238976
+    },
+    {
+      "name": "// File ignored in coverage tests via setting in .istanbul.yml\n/* Jison generated parser */\n\"use strict\";\n\nexports.__esModule = true;\nvar handlebars = (function () {\n    var parser = { trace: function trace() {},\n        yy: {},\n        symbols_: { \"error\": 2, \"root\": 3, \"program\": 4, \"EOF\": 5, \"program_repetition0\": 6, \"statement\": 7, \"mustache\": 8, \"block\": 9, \"rawBlock\": 10, \"partial\": 11, \"partialBlock\": 12, \"content\": 13, \"COMMENT\": 14, \"CONTENT\": 15, \"openRawBlock\": 16, \"rawBlock_repetition0\": 17, \"END_RAW_BLOCK\": 18, \"OPEN_RAW_BLOCK\": 19, \"helperName\": 20, \"openRawBlock_repetition0\": 21, \"openRawBlock_option0\": 22, \"CLOSE_RAW_BLOCK\": 23, \"openBlock\": 24, \"block_option0\": 25, \"closeBlock\": 26, \"openInverse\": 27, \"block_option1\": 28, \"OPEN_BLOCK\": 29, \"openBlock_repetition0\": 30, \"openBlock_option0\": 31, \"openBlock_option1\": 32, \"CLOSE\": 33, \"OPEN_INVERSE\": 34, \"openInverse_repetition0\": 35, \"openInverse_option0\": 36, \"openInverse_option1\": 37, \"openInverseChain\": 38, \"OPEN_INVERSE_CHAIN\": 39, \"openInver",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 205688
+    },
+    {
+      "name": "system / FeedbackVector",
+      "type": "code",
+      "nodes": 801,
+      "selfSizeBytes": 191176
+    },
+    {
+      "name": "(shared function info)",
+      "type": "code",
+      "nodes": 2465,
+      "selfSizeBytes": 177480
+    },
+    {
+      "name": "\"use strict\";\n/**\n * Stratix Gateway 服务\n *\n * 支持独立运行和嵌入式运行两种模式：\n * - 独立模式：作为 HTTP 服务运行，监听指定端口\n * - 嵌入式模式：在 Electron 内部运行，仅本地访问\n *\n * 启动序列（前后端分离 A4 / task_080）：**先挂活体健康路由，再 boot service，最后挂业务路由**——\n *   ① GET /api/health（不依赖 SQLite 与业务服务，body 用 booted 区分启动相位，\n *     version / commit 随响应携带运行身份 —— 发版验收探针不再被迫改走 git log 核验）；\n *   ② SQLite 初始化 + 存储件（A3）；\n *   ③ boot service（A1 组合根 + A2 执行环 + A3 存储 + 世界态恢复 + agent 探测）；\n *   ④ 挂业务路由（含 /mcp —— 其数据面指向**本进程** service 的那份 core store）。\n *   boot 失败即进程退出：半启动的 gateway（业务路由已挂但大脑没醒）比不启动更糟。\n */\nvar __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {\n    if (k2 === undefined) k2 = k;\n    var desc = Object.getOwnPropertyDescriptor(m, k);\n    if (!desc || (\"get\" in desc ? !m.__esModule : desc.writable || desc.configurable)) {\n      desc = { enumerable: true, get: function() { return m[k]; } };\n    }\n    Object.defineProperty(o, k2, desc);\n}) : (function(o, m, k, k2) {\n    if (k2 === undefined) k2 = k;\n    o[k2] = m[k];\n}));\nvar __setModul",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 164776
+    },
+    {
+      "name": "system / AccessorPair",
+      "type": "hidden",
+      "nodes": 6774,
+      "selfSizeBytes": 162576
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：**任务域的写入面** —— 把 HudCommand（mission.create / assign / confirm / cancel）\n *   与程序化调用翻译成状态机动作，并把结果**投影进 store**（WorldState.missions + units 的占用字段）。\n *   相位裁决全在 machine.ts（纯函数），本文件只做三件事：找对象 → 跑动作 → 写库 + 上报。\n *   来源：docs/REFACTOR_PLAN_V3.md §2「mission/ 任务分解 / 指派 / 回报状态机」。\n * 输入：core/store 的 CoreStore；core/runtime 转译好的 mission.* 命令参数（title/unitIds/decision…）。\n * 输出：WorldState.missions 与 WorldState.units[].missionId 的写入；失败时的 Notice。\n * 禁止事项：\n *   1. 自己订阅总线 / 自己 emitState —— 状态广播的唯一出口是 core/runtime.ts 的 store 订阅\n *      （与 agent-link 同一铁律，否则一次变更广播两遍，两侧白重渲染一次）；\n *   2. 在这里判定相位合法性 —— 那是 machine.ts 的职责，两处判定必然漂移；\n *      （@since v3.6 task_120「撤掉未开工的任务」也一样：判据在 machine.ts 的 canRemoveMission）\n *   3. 在命令里抛异常 —— 命令总线是同步的，抛异常会打断整轮广播；一切失败都转成 Notice；\n *   4. 让 missions 无限增长 —— 超过 MAX_MISSIONS 先丢终态历史（见 pruneMissions）；\n *   5. 改单位忙闲（UnitView.status）—— 那份真相由 world / agent-link 投影，本模块只碰 missionId。\n *\n * 为什么本文件不自己订阅命令通道（与 agent-link 的做法不同）：agent-link 持有长驻连接（外部资源，\n * 必须随 runtime 起停），而任务域是纯内存投影，没有资源可清理；让 cor",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 158000
+    },
+    {
+      "name": "\"use strict\";\nvar __importDefault = (this && this.__importDefault) || function (mod) {\n    return (mod && mod.__esModule) ? mod : { \"default\": mod };\n};\nObject.defineProperty(exports, \"__esModule\", { value: true });\nexports.deliveryDiscardTool = exports.MAX_DELIVERY_DISCARD_REASON_CODE_POINTS = exports.MAX_DELIVERY_DISCARD_AUDIT_LINES = exports.MAX_DELIVERY_DISCARDS = exports.DELIVERY_DISCARD_AUDIT_FILE_NAME = exports.DELIVERY_DISCARDS_FILE_NAME = exports.unmergedDeliveriesTool = exports.copilotStatusTool = exports.missionReadyTool = void 0;\nexports.readNeedsYou = readNeedsYou;\nexports.readCopilotEvents = readCopilotEvents;\nexports.emptyDeliveryDiscardsLedger = emptyDeliveryDiscardsLedger;\nexports.deliveryDiscardsPath = deliveryDiscardsPath;\nexports.deliveryDiscardAuditPath = deliveryDiscardAuditPath;\nexports.parseDeliveryDiscardsLedger = parseDeliveryDiscardsLedger;\nexports.readDeliveryDiscards = readDeliveryDiscards;\nexports.markDeliveryDiscard = markDeliveryDiscard;\nconst crypto_1 = require(\"crypto\");\ncons",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 157272
+    },
+    {
+      "name": "data:application/json;charset=utf-8;base64,eyJ2ZXJzaW9uIjozLCJzb3VyY2VzIjpbIi4uLy4uLy4uLy4uL2xpYi9oYW5kbGViYXJzL2NvbXBpbGVyL3BhcnNlci5qcyJdLCJuYW1lcyI6W10sIm1hcHBpbmdzIjoiOzs7OztBQUVBLElBQUksVUFBVSxHQUFHLENBQUMsWUFBVTtBQUM1QixRQUFJLE1BQU0sR0FBRyxFQUFDLEtBQUssRUFBRSxTQUFTLEtBQUssR0FBSSxFQUFHO0FBQzFDLFVBQUUsRUFBRSxFQUFFO0FBQ04sZ0JBQVEsRUFBRSxFQUFDLE9BQU8sRUFBQyxDQUFDLEVBQUMsTUFBTSxFQUFDLENBQUMsRUFBQyxTQUFTLEVBQUMsQ0FBQyxFQUFDLEtBQUssRUFBQyxDQUFDLEVBQUMscUJBQXFCLEVBQUMsQ0FBQyxFQUFDLFdBQVcsRUFBQyxDQUFDLEVBQUMsVUFBVSxFQUFDLENBQUMsRUFBQyxPQUFPLEVBQUMsQ0FBQyxFQUFDLFVBQVUsRUFBQyxFQUFFLEVBQUMsU0FBUyxFQUFDLEVBQUUsRUFBQyxjQUFjLEVBQUMsRUFBRSxFQUFDLFNBQVMsRUFBQyxFQUFFLEVBQUMsU0FBUyxFQUFDLEVBQUUsRUFBQyxTQUFTLEVBQUMsRUFBRSxFQUFDLGNBQWMsRUFBQyxFQUFFLEVBQUMsc0JBQXNCLEVBQUMsRUFBRSxFQUFDLGVBQWUsRUFBQyxFQUFFLEVBQUMsZ0JBQWdCLEVBQUMsRUFBRSxFQUFDLFlBQVksRUFBQyxFQUFFLEVBQUMsMEJBQTBCLEVBQUMsRUFBRSxFQUFDLHNCQUFzQixFQUFDLEVBQUUsRUFBQyxpQkFBaUIsRUFBQyxFQUFFLEVBQUMsV0FBVyxFQUFDLEVBQUUsRUFBQyxlQUFlLEVBQUMsRUFBRSxFQUFDLFlBQVksRUFBQyxFQUFFL",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 156904
+    },
+    {
+      "name": "Module",
+      "type": "string",
+      "nodes": 1154,
+      "selfSizeBytes": 156272
+    },
+    {
+      "name": "system / FeedbackMetadata",
+      "type": "code",
+      "nodes": 4078,
+      "selfSizeBytes": 150744
+    },
+    {
+      "name": "system / PropertyArray",
+      "type": "hidden",
+      "nodes": 2457,
+      "selfSizeBytes": 145560
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：拉取式任务的六件工具（SAC A1 三件 + SAC B04 三件）——\n *   `stratix_task_enqueue`（副驾入队：只把 SPEC 放进待领池，不派给任何角色）/\n *   `stratix_task_claim`（worker 原子认领：一步到位拿到 SPEC + 交付合同 + 隔离工作区）/\n *   `stratix_task_heartbeat`（给认领持有中的任务续租）；\n *   worker 协议（结局只能由 worker 显式声明，回合结束不算交付）：\n *   `stratix_task_complete`（交付：收尾成 completed）/\n *   `stratix_task_fail`（干不成：收尾成 failed，带原因码）/\n *   `stratix_task_question`（提问：阻塞的进「需要你」，非阻塞的只记事件、worker 继续干）。\n * 输入：enqueue = title / prompt（SPEC 全文）/ kind / 标签与档位 / 交付合同；\n *      claim = 唤醒票（wake_ticket）或自报的 worker_id；heartbeat = task_id；\n *      结局三件 = task_id + 各自载荷（summary / reason_code + detail / question + blocking）+ 与 claim 同一把尺的身份。\n * 输出：入队回执（标识 + 状态 + 查法 + 认领入口）/ 认领回执或候选清单 / 续租后的租约 / 结局回执。\n * 禁止事项：\n *   1. 绕过 core 总线直接写状态 —— 入队只发 HudCommand.task.assign（source = 'pull'），建单与相位由 core 裁决；\n *   2. 在工具侧另写一套认领裁决 —— 读-判-写在 app 层 task-service 的 claimPullTask（一次同步段）里，\n *      工具只做入参校验、鉴权回落与结果映射；\n *   3. 把唤醒票的 secret 回显进回执 / Notice —— 票是凭据，只进不出；\n *   4. 在这里查标签词表 —— 词表归调度代码化 A0，本工具只经可注入的 host.l",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 145440
+    },
+    {
+      "name": "(context local names)",
+      "type": "code",
+      "nodes": 37,
+      "selfSizeBytes": 144840
+    },
+    {
+      "name": "system / ObjectBoilerplateDescription",
+      "type": "code",
+      "nodes": 1777,
+      "selfSizeBytes": 140544
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 任务级 git worktree 的 Node 实现：task → workspace → branch。\n *\n * 主检出只被读取并用于 `git worktree add/remove`；所有 add/commit 都在租约目录执行。\n * 登记处 = <dataDir>/task-workspaces/registry.json；GC 把登记迁成 reclaimed，终态回收剪掉已回收条目。\n */\nvar __importDefault = (this && this.__importDefault) || function (mod) {\n    return (mod && mod.__esModule) ? mod : { \"default\": mod };\n};\nObject.defineProperty(exports, \"__esModule\", { value: true });\nexports.DEFAULT_WORKSPACE_GC_CONFIG = exports.MATERIALIZATION_DIGEST_KEY = exports.MATERIALIZED_OWNED_MANIFEST_PATH = exports.WORKTREE_TASK_ENGINE_STALENESS_UNVERIFIED_NOTICE = exports.WORKTREE_TASK_ENGINE_STALENESS_NOTICE = exports.WORKTREE_NODE_MODULES_SYMLINK_NOTICE = exports.WORKTREE_NODE_MODULES_ABSENT_NOTICE = void 0;\nexports.wipCommitSubject = wipCommitSubject;\nexports.canonicalMaterializationBody = canonicalMaterializationBody;\nexports.computeMaterializationDigest = computeMaterializationDigest;\nexports.normalizeMaterializedOwnedFiles = normalizeMaterializedOwnedFiles;\nexports.cla",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 133304
+    },
+    {
+      "name": "\"use strict\";\nObject.defineProperty(exports, \"__esModule\", { value: true });\nexports.scopeOf = exports.GATE_DEPENDENCY_NOT_PASSED = exports.GATE_SEMANTIC_FAILURE_CODES = exports.CLI_CRASH_FAILURE_CODES = exports.CLI_CRASH_BUT_GATES_GREEN = exports.IDLE_TIMEOUT_FAILURE_CODE = exports.MISSION_BRIEF_FIELDS = void 0;\nexports.isTerminalPhase = isTerminalPhase;\nexports.isDependencyStatusSatisfied = isDependencyStatusSatisfied;\nexports.canRemoveMission = canRemoveMission;\nexports.isActivePhase = isActivePhase;\nexports.missionWithdrawDecision = missionWithdrawDecision;\nexports.missionHarvestDecision = missionHarvestDecision;\nexports.normalizeUnitIds = normalizeUnitIds;\nexports.cliCrashReviewReason = cliCrashReviewReason;\nexports.missionDispositionForTaskFailure = missionDispositionForTaskFailure;\nexports.missionHoldNote = missionHoldNote;\nexports.applyMissionDeferral = applyMissionDeferral;\nexports.missionBlocksTaskMount = missionBlocksTaskMount;\nexports.missionCancelAuditNote = missionCancelAuditNote;\nexports.normal",
+      "type": "string",
+      "nodes": 2,
+      "selfSizeBytes": 128064
+    },
+    {
+      "name": "(BASELINE instruction stream)",
+      "type": "code",
+      "nodes": 162,
+      "selfSizeBytes": 121344
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：**service 进程的启动接线**（前后端分离 A4 / task_080）——\n *   把 A1 组合根 / A2 执行环 / A3 存储三件在**进程启动时**装起来，\n *   并补上两件「进程起来才有」的事：世界态恢复（角色 → 单位）与本地 CLI agent 探测。\n * 输入：可选的存储件（A3）/ 库句柄（恢复用）/ 可选开关（是否探测）。\n * 输出：一个可停的 service 句柄（{ service, restore, detection, stop }）。\n * 禁止事项：\n *   1. 在这里做业务判断（等级曲线 / 任务相位 / 角色合法性）—— 那些真相在 core，本模块只接线；\n *   2. 自己开库 —— 开库归存储件工厂（service/storage.ts）与 stratix-database 的进程内单例，\n *      本模块只拿现成的句柄用（不重复开同一个文件）；\n *   3. 吞掉 boot 失败 —— 组合根装不起来就是装不起来，调用方（gateway 启动序列）据此退出进程，\n *      不裸奔一个「路由已挂但大脑没醒」的半启动状态；\n *   4. 在这里塞渲染层 / 宿主层的东西（DOM / ipc / preload）—— 本模块必须能在纯 node 里跑。\n *\n * 装配顺序（why 这个顺序）：\n *   ⓪ 默认沙盒物化 + 副本端口（M1-07）：注册表恒含默认沙盒（path = 进程 cwd 快照）\n *      ⇒ 实例清单随第一帧广播就位（大厅有卡）、`project.enter(DEFAULT_INSTANCE_ID)` 能进；\n *      排在组合根之前是因为它俩是**组合根的输入件**（runtime 起来就握在手里）；\n *   ① 组合根（A1）：core runtime 起来 → 命令开始落地（这是「大脑醒了」的那一刻）；\n *   ② 世界态恢复（A4）：角色档案从库里回来 → 写进同一份 store（MCP 立刻见真世界态）；\n *   ③ agent 探测（A4，后台）：detectedAgents 逐条进 store → 执行环的出队守门才认得出\n *      「这个 CLI 装了没」——放最后是因为它最慢（最坏 11×10s），不该挡住 bo",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 121312
+    },
+    {
+      "name": "\"use strict\";\n/**\n * task_186 / task_187：评估-优化自循环（evaluator-optimizer）与活跃副驾确认。\n *\n * 独立编排器，不改变普通 TaskService「failed 即终态」的纪律。调用方提供同一任务已\n * 创建的 worktree/branch；所有返修都在该目录续作。本服务没有 merge/rebase/push/cleanup\n * 端口，验证通过后也必须由当前活跃 driver 确认，因而不能自行合并或丢现场。\n *\n * 停止条件 = 全部真实验证命令 exit 0 + 不同 reviewer 的 pass。实现者自述完成只是审计\n * 字段，绝不参与完成判定。reviewer 在测试失败时说 pass 会被强制降为 rework。\n *\n * 所有阶段共享一个 deadline、输出事件预算与可选成本单位预算；每轮不重算。halt 通过\n * AbortSignal 立即中止当前阶段并保留已落盘轮次、diff、测试输出和 worktree 路径。\n * 审计只写结构化摘要/差异/真实进程输出，不定义或保存原始思维链字段。\n */\nObject.defineProperty(exports, \"__esModule\", { value: true });\nexports.EvalOptimizeRepairableOutputError = exports.MAX_EVAL_REPAIR_ROUNDS = exports.MAX_EVAL_REWORK_EVIDENCE_LENGTH = exports.MAX_EVAL_SUMMARY_LENGTH = exports.MAX_EVAL_OPTIMIZE_ATTEMPTS = exports.DEFAULT_EVAL_OPTIMIZE_TIMEOUT_MS = exports.DEFAULT_EVAL_OPTIMIZE_MAX_ATTEMPTS = void 0;\nexports.createMemoryEvalOptimizeLoopStore = createMemoryEvalOptimizeLoopStore;\nexports.evalOptimizeVerificationPassed = evalOptimizeVerificationPassed;\nexports.bui",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 119792
+    },
+    {
+      "name": "system / FunctionTemplateInfo",
+      "type": "hidden",
+      "nodes": 976,
+      "selfSizeBytes": 117120
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责:core 运行时 -- 把「状态机」与「总线」接成一条闭环:\n *   store 变更 → state 广播给 world / hud;HudCommand / WorldEvent → 选择状态机 → store。\n *   Phase 1 三件套(types / bus / store+unit)各自可用但互不相连,本文件是它们之间唯一的接线。\n *   方案来源:docs/REFACTOR_PLAN_V3.md §1 通信铁律 + §6 Phase 1「HUD 按钮 → command → core → state → 场景」。\n * 输入:core/bus 的 command / world 两个通道;core/store 的订阅回调。\n * 输出:WorldState 广播(state 通道);store 里的选择集变更。\n * 禁止事项:\n *   1. import world / hud / phaser / vue -- core 是依赖图的底层,渲染细节一律不许上浮(架构扫描项);\n *   2. 持有第二份状态 -- 业务真相只在 store,本文件只做「事件 → 状态机 → store」的三段翻译;\n *   3. 静默吞掉看不懂的事件 -- 未落地的命令/事件一律转交 onUnhandled,dev 入口用它打观测面板;\n *   4. 一次用户操作打多次 state -- 动作 + 对账合并在同一次 setState 里(perf:广播有成本);\n *   5. 在这里算坐标 -- core 不持有单位位置,框选命中判定在 world/objects/unit-registry.ts;\n *   6. 在这里 emitState 之外再开广播口 -- state 通道的唯一出口就是本文件的 store 订阅,\n *      子模块(agent-link / mission)只写 store,由本文件统一广播,避免一次变更广播两遍。\n *\n * @since v3.1 外部 agent 连接(core/agent-link)接入:manager 注入本运行时后,\n *   link.open / link.resume / link.reconnect / link.close 与 chat.send 由 manager 消费;\n ",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 115512
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：调度泵服务（SAC B05）—— 「有可领任务、有能力对得上的空位、池可用」三者同时满足时，\n *   由代码自动安排唤醒一个 worker（不再依赖副驾）。\n *   每拍：取 / 续 leader 租约 → 读队列与在办 → 写范围合同预检（坏条目记审计、不派）→\n *   `decide`（core/dispatch/pump.ts，纯函数）→\n *   对每条唤醒计划签一张唤醒票（A1 的 `issueWakeTicket`：首选 + 两条备选、90 秒软预留）→\n *   经端口 `wake(plan, ticket)` 叫醒 worker。\n * 输入：数据目录（leader 租约文件落在这里；策略与能力登记表缺省也从这里读）+ 端口（世界态读口、签票口、\n *   限流熔断器读口……全部可注入）。\n * 输出：DispatchPumpService —— start / stop / tick（手动触发一拍）/ snapshot（读口 `GET /api/dispatch/pump`\n *   的数据面）/ httpResponse（与框架无关的响应）。\n *   副驾侧：每拍把这一拍的「派单失配」清单整份写进进程内收件箱（core/needs-you/unmatched-inbox.ts），\n *   「需要你」投影从那儿读出、画成收件箱条目（@since task_1797204510300_27；needs-you 保持纯读投影）。\n * 禁止事项：\n *   1. 重复起 worker 进程 / 起不该起的 —— 缺省 wake 端口是**真唤醒 adapter**（SAC FIX4b · R3-01 起\n *      `STRATIX_DISPATCH_WAKE` 缺省开，SAC B05b 接的 src/app/services/wake-adapter.ts：openclaw 通道\n *      嵌入式 exec 形态、票的 secret 进 prompt；其它通道 adapter 如实回 channel_not_supported）；\n *      显式 `STRATIX_DISPATCH_WAKE=0`（或注入 `wake`）才回退成只打日志的日志实现；\n *   2. 不持有 leader 租约就泵 —— 每拍先取 / 续租",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 102216
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：角色任务的 SQLite DAO（task_037）—— character_tasks 一张表的建表 / upsert / 按角色读最近 N 条。\n *   **只做数据搬运**：序列化、参数绑定、行映射。\n * 输入：一个 better-sqlite3 兼容的数据库连接（SqliteDatabaseLike）+ 持久化记录。\n * 输出：行 ↔ 记录（PersistedTaskRecord）的映射。\n * 禁止事项：\n *   1. import fs / path / electron —— 本文件不知道连接从哪来（生产 = stratix-database 单例，\n *      测试 = 内存/临时文件库），才能同时跑在主进程与单测里；\n *   2. 认识 hud / core 类型 —— 行映射的输入输出是**纯持久化形状**，\n *      「库行 ↔ CharacterTask」的翻译归调用方（task-service 的 TaskPersistRecord 与之同构）；\n *   3. 在这里定业务规则（何时写入、守门拦截）—— 时机与守门归 task-service；\n *   4. 拼 SQL 字符串 —— 一律参数绑定（?），表名常量不出现在插值里。\n *\n * why 独立表而不落 character_chat_messages（task_037 规格二选一，选独立表；表名从 tasks 调整为\n * character_tasks：v1 起已有一张 agent 平台的 tasks 表（task_id 主键），同名必撞）：\n *   任务与聊天是两条审计通道 —— 聊天是「人 ↔ 角色对话」（role 词表 / 会话回执 / 回填抽屉），\n *   任务是「派发 → 执行 → 产出」（状态机时间戳 / 全文输出 / 队列审计）。混进一张表\n *   要么给聊天表加一堆任务专用列（role 词表被撑破），要么把任务输出伪装成 assistant 消息\n *   （聊天历史回填时真假对话混流）。分离后两边各自的窗口、索引、审计语义都干净。\n *\n * 表名 character_tasks（why 不叫 tasks 见 CHARACTER_TASKS_TABLE 注释）。\n * 表结构与 src/stratix-database/Stra",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 101848
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：**派单合同一致性预检** —— 验收命令里显式引用的仓内路径，\n *   必须落在合同的 allowedPaths 之内；越界 ⇒ 派单入口零副作用拒派。\n *\n * 事故形态（task_1797527722434_1 · mission_1797527718292_1，2026-12-18 01:18）：\n *   派单把验收命令钉成\n *     `npx jest src/app/__tests__/… src/stratix-gateway/api/routes/__tests__/team-previews.test.ts --silent`，\n *   同一份合同的 allowedPaths 只有\n *     src/app/services、src/app/__tests__、src/hud/lib、src/hud/__tests__、src/hud/panels、reports/weak-model\n *   —— **不含 src/stratix-gateway/**。那条套件要编译通过就得改 team-previews.test.ts，\n *   worker 无权写 ⇒ 任务注定 failed（白烧 10 分钟），还把编组 mission_1797527718292_1\n *   连坐打成 cancelled。**合同自相矛盾（要求验一个无权修的文件）应当在派单入口被拦下**，\n *   而不是让 worker 烧完超时才知道。\n *\n * 判据（纯判定、零副作用、零 IO —— 排在基线预检**之前**，不浪费基线实跑）：\n *   1. **引用提取**：从验收命令里取 jest（含 `npx jest`）的**位置参数**\n *      （不以 `-` 开头的参数），视为被验证命令引用的仓内相对路径；\n *      `typecheck` / `npm run` 这类不带路径的命令**不算引用**；\n *   2. **归一化**：路径做 posix 归一（去掉 `./` 前缀、折叠重复斜杠、去尾斜杠），\n *      允许是文件或目录；\n *   3. **覆盖判定**：每条引用路径必须落在至少一个 allowedPath 之内\n *      （路径段前缀包含或精确相等 —— 与写范围门禁**同一把尺** isPathP",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 96944
+    },
+    {
+      "name": "(host-defined options)",
+      "type": "code",
+      "nodes": 1049,
+      "selfSizeBytes": 92312
+    },
+    {
+      "name": "data:application/json;charset=utf-8;base64,eyJ2ZXJzaW9uIjozLCJzb3VyY2VzIjpbIi4uLy4uLy4uLy4uL2xpYi9oYW5kbGViYXJzL2NvbXBpbGVyL2phdmFzY3JpcHQtY29tcGlsZXIuanMiXSwibmFtZXMiOltdLCJtYXBwaW5ncyI6Ijs7Ozs7OztvQkFBb0QsU0FBUzs7eUJBQ3ZDLGNBQWM7Ozs7cUJBQ1osVUFBVTs7dUJBQ08sWUFBWTs7OztBQUVyRCxTQUFTLE9BQU8sQ0FBQyxLQUFLLEVBQUU7QUFDdEIsTUFBSSxDQUFDLEtBQUssR0FBRyxLQUFLLENBQUM7Q0FDcEI7O0FBRUQsU0FBUyxrQkFBa0IsR0FBRyxFQUFFOztBQUVoQyxrQkFBa0IsQ0FBQyxTQUFTLEdBQUc7OztBQUc3QixZQUFVLEVBQUUsb0JBQVMsTUFBTSxFQUFFLElBQUksZUFBZTtBQUM5QyxXQUFPLElBQUksQ0FBQyxrQkFBa0IsQ0FBQyxNQUFNLEVBQUUsSUFBSSxDQUFDLENBQUM7R0FDOUM7QUFDRCxlQUFhLEVBQUUsdUJBQVMsSUFBSSxFQUFFO0FBQzVCLFdBQU8sQ0FDTCxJQUFJLENBQUMsU0FBUyxDQUFDLGtCQUFrQixDQUFDLEVBQ2xDLFdBQVcsRUFDWCxJQUFJLENBQUMsWUFBWSxDQUFDLElBQUksQ0FBQyxFQUN2QixHQUFHLENBQ0osQ0FBQztHQUNIOztBQUVELGNBQVksRUFBRSx3QkFBVztBQUN2QixRQUFNLFFBQVEsMEJBQW9CO1FBQ2hDLFFBQVEsR0FBRyx1QkFBaUIsUUFBUSxDQUFDLENBQUM7QUFDeEMsV0FBTyxDQUFDLFFBQVEsRUFBRSxRQUFRLENBQUMsQ0FBQztHQUM3Qjs7QUFFRCxnQkFBYyxFQUFFLHdCQUFTLE1BQU0sRUFBRSxRQUFRLEVBQUUsUUFBU",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 88544
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：**worker 通道 native 依赖（原生模块）可加载性预检**\n *   （@since task_1797326082335_28 / mission_1797324320647_30）。\n *\n * ============ 为什么需要这一层（真机事故链）============\n * 2026-12-15，mission_1797324320647_30 的 R1/R2 两连败（留证 task_1797323982312_14 与\n *   task_1797324398876_20）：mcode 实跑的是\n *   `mise exec node@26.14.0 -- npx -y -p @minimax-ai/code@0.8.3 mcode exec …`\n *   ；npx 缓存 `~/.npm/_npx/<hash>/node_modules/better-sqlite3/build/Release/better_sqlite3.node`\n *   最初是**编于 node24（NODE_MODULE_VERSION 137）**的产物\n *   ⇒ 派单启动 7 秒即 failed exit=4，报错是一堆 ABI 技术细节、**不指向修复动作**。\n * 【task_1797679788322_16 双口径定案】「CLI 侧跑的 node 是 26.14.0」这个旧说法**只对了一条腿**：\n *   同一条命令里活着**两颗** node —— npx 腿走 mise exec 层解析（node@26.14.0，ABI 147），\n *   而 mcode bin 腿是 `#!/usr/bin/env node` shebang，沿 spawn env 的 PATH 逐目录扫描\n *   （本机 PATH 第 8 位是 ~/.openclaw/tools/node-v24.22.1/bin，远早于第 17 位的\n *   mise node@26.14.0）⇒ 解析到 openclaw 的 node-v24.22.1（ABI 137）。\n *   NODE_OPTIONS=--require hook 实测：生产形态全链 npx 腿 v24.22.1/137、\n *   `mise exec node@26.14.0 -- nod",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 87344
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：**分支清扫** —— 终态任务分支的退役出口（gate0 候选 + 三桶判据 + 登记册回填）。\n *\n * 背景（SPEC · 分支生命周期托管，设计稿 `docs/design/branch-lifecycle.md`，mission_1797605240693_4）：\n *   2026-12-19 真机批量回收 451 条保留工作区后，登记册 `state='retained'` 归零 ⇒\n *   只考察 retained 的旧口径把分支清扫的候选集清成 0 条 —— **批量回收反而把分支清扫弄瞎**。\n *   本模块按设计稿 §1.0 重建候选集：`state ∈ {retained, reclaimed}` + 任务终态 + 编组终相 +\n *   静默期已过 + 分支存在 + 未被任何工作区 checkout + 形态白名单。\n *\n * 分层（与既有 Node 侧模块同款）：\n *   - **判据**（纯函数）：`decideBranchSweepCandidate`（gate0 候选）+ `classifyBranchSweep`（三桶归类）；\n *   - **事实与动作**在本模块（git + fs + 登记处回填 + 审计行）。\n *\n * 纪律（设计稿 §4.3 熔断 / 护栏 —— 本单最要紧的一条）：\n *   1. **删支闸缺省全关**：判据照跑、清单照出，删除动作只有 owner 明确放闸才开\n *      （`deleteBranches` 缺省 false ⇒ 本单上线形态 = 干跑清单）；\n *   2. **gate2 恒关**：设计稿 §6.3-2 实测 0/362 正样本 ⇒ 没有安全证据就不放（`gate2Enabled` 缺省 false）；\n *   3. **fail-closed**：git 非零 / 超时 ⇒ error 桶，绝不自动删；\n *   4. **dry-run 只读**：不删分支、不写登记册、不写审计；\n *   5. **形态白名单**：形态外（人建的 master / release / feature）永不进候选，哪怕 tip 是 master 祖先。\n *\n * @since task_1797614876281_11（mission_1797614575424_12 ",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 84040
+    },
+    {
+      "name": "/*! noble-ed25519 - MIT License (c) 2019 Paul Miller (paulmillr.com) */\n/**\n * 5KB JS implementation of ed25519 EdDSA signatures.\n * Targets RFC8032, FIPS 186-5, and ZIP215 behavior.\n * @module\n * @example\n * ```js\nimport * as ed from '@noble/ed25519';\n(async () => {\n  const secretKey = ed.utils.randomSecretKey();\n  const message = Uint8Array.from([0xab, 0xbc, 0xcd, 0xde]);\n  const pubKey = await ed.getPublicKeyAsync(secretKey); // Sync methods are also present\n  const signature = await ed.signAsync(message, secretKey);\n  const isValid = await ed.verifyAsync(signature, message, pubKey);\n})();\n```\n */\n/**\n * Curve params. edwards25519 uses the RFC equation `-x² + y² = 1 + dx²y²`.\n * The stored `a` literal below is `p - 1`, i.e. the field-element encoding of RFC `a = -1`.\n * * P = `2n**255n - 19n` // field over which calculations are done\n * * N = `2n**252n + 27742317777372353535851937790883648493n` // prime-order subgroup order\n * * h = 8 // cofactor\n * * a = `Fp.create(BigInt(-1))` // equation param, stored h",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 80024
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：编排原语四件 MCP 工具（@since task_1797327504494_37 · v1.64）——\n *   `stratix_task_events`（终态事件非阻塞清单）/ `stratix_delivery_merge`（门禁证据齐了才并回）、\n *   `stratix_release_deploy`（重启本实例 + health.commit 核对）、`stratix_escalate_report`\n *   （事件向副驾 / 人类通道的受控投递 + 留痕）。\n * 输入：调用方参数（task_ids / instance / cursor / limit / task_id / expected_commit / event /\n *   level / context）与 host 端口（taskResults / mergeDelivery / releaseDeploy / dataDir）。\n * 输出：统一信封回执（ok.data）或 McpToolError（失败信封）。\n * 禁止事项：\n *   1. 新增错误码 —— 附录 A 总表是关死的（§5.4：实现与规范同单），本单复用既有码，\n *      新语义走 message + hint + details 说清楚；\n *   2. 在工具层另写门禁判据 —— 门禁证据核对只**读**信封里的现成结论（g2 / verification），\n *      不重新跑 typecheck / jest（那是 G2 门禁自己的事，重跑就把工具变成门禁的平行宇宙）；\n *   3. 合并 / 发版失败的现场不清洗 —— 错误信封如实带死因与现场，不自动重试、不静默回滚\n *      （failed_is_truth）；\n *   4. 审计不记就不算落账 —— discard 同款纪律（审计 append-only ≤500 行滚动、进程内 promise\n *      链串行化）；git 合并 / 发版这类**不可回退**的世界动作（动作已发生）只补记不拦；\n *      纯落盘写口（escalate）仍守「账本先写、审计记不上⇒账本回退」；\n *   5. 不预置 DAG 模板 / 角色流水线 —— 本单只给编排原语，怎么串是调用方（DAG runner）的事。\n ",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 79696
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：**视觉常量的唯一事实源** —— 调色板（七色语义色）/ 尺寸 / 时长 / easing / 演示模式参数。\n *   来源：docs/DEMO-PLAN.md §1（调色板与 Design Token）+ §8（演示模式）。\n * 输入：无（纯静态常量；零 IO、零 DOM、零 import）。\n * 输出：VISUAL_PALETTE（色值）/ VISUAL_METRICS（尺寸·时长·easing）/ UNIT_ANIMATION_METRICS（单位动画八态度量）\n *      / DEMO_MODE（演示模式参数）/ HUD_LAYER_METRICS（信息三层级的对比口径）\n *      / TOPBAR_METRICS（顶栏 Z1 的高度与元素封顶口径）/ CONTROL_ISLAND_METRICS（控制岛 Z4 的宽高与间距口径）\n *      / PALETTE_CSS_VARS（语义色 → CSS 变量名的映射）/ hexToNumber（色值换算）\n *      / blendOver（前景按 alpha 叠背景）/ contrastRatio（WCAG 对比度）。\n * 禁止事项：\n *   1. import world / hud / phaser / 任何 DOM —— 本模块是**叶子常量**，谁都能引，谁都不许它引；\n *   2. 依赖运行时状态（时间、随机、localStorage）—— 常量必须是常量；\n *   3. 在本模块内做「按皮肤改色」的推导 —— 皮肤是 chrome 层，场景调色板是场景层，两层分开；\n *   4. 复制第二份色表 —— 世界侧门面在 src/world/visual-spec.ts，HUD 侧注入在\n *      src/hud/theme/visual-tokens.ts，两者都从这里取色，不各自抄一份。\n *\n * ★ 关于「同域叶子常量模块」的再导出（@since task_1797423991219_21）：\n *   本文件是**色值 token 的唯一出口**：GBA 画风主盘 32 色与场景子盘的实际色值写在\n *   同域叶子模块 src/core/theme/pixel-palette.ts（零 IO / 零 DOM / 零 import），\n *   由",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 78688
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：cli-transport 模块的**对外出口** —— 上层只 import 这里。\n *   模块分层（自底向上）：\n *     transport.ts   词汇表与端口（CliAdapter / CliTransport / ProcessFactory）—— 纯类型 + 纯函数\n *     runtime.ts     进程生命周期（spawn / 读行 / 取消 / 杀树）—— 依赖注入的 ProcessFactory\n *     spawn-env.ts   spawn env 组装（STRATIX_CLI_ENV > 代理类透传）—— 纯函数（task_090）\n *     node-process.ts真实 child_process 工厂（生产用）+ 进程树 kill\n *     adapters/*     各家 CLI 的纯适配器（拼参数 + 解析一行）\n * 输入 / 输出：见各文件。\n * 禁止事项：\n *   1. 在这里做业务判断 —— 这里只做转发；\n *   2. 让上层直接 import adapters/ 内部文件 —— 出口只有一个。\n *\n * @since v3.8（task_023）\n */\nObject.defineProperty(exports, \"__esModule\", { value: true });\nexports.parseMinimaxStderrLine = exports.parseMinimaxLine = exports.minimaxVersionArgv = exports.minimaxMcodeArgv = exports.minimaxLaunchArgv = exports.createMinimaxAdapter = exports.assertMinimaxPermission = exports.parseKimiStreamJsonLine = exports.parseKimiStderrLine = exports.parseKimiOutput = exports.createKimiAdapter = exports.CLAUDE_MCP_CONFIG_FILE = exports.CLAUDE_MCP_CLIENT_ENV_VAR = export",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 76856
+    },
+    {
+      "name": "\"use strict\";\nObject.defineProperty(exports, \"__esModule\", { value: true });\nexports.CONSTANT_CATCH = exports.Class = exports.BIGINT_FORMAT_RANGES = exports.NUMBER_FORMAT_RANGES = exports.primitiveTypes = exports.propertyKeyTypes = exports.getParsedType = exports.allowsEval = exports.captureStackTrace = void 0;\nexports.assertEqual = assertEqual;\nexports.assertNotEqual = assertNotEqual;\nexports.toZod = toZod;\nexports.assertIs = assertIs;\nexports.assertNever = assertNever;\nexports.assert = assert;\nexports.getEnumValues = getEnumValues;\nexports.joinValues = joinValues;\nexports.jsonStringifyReplacer = jsonStringifyReplacer;\nexports.cached = cached;\nexports.nullish = nullish;\nexports.cleanRegex = cleanRegex;\nexports.floatSafeRemainder = floatSafeRemainder;\nexports.defineLazy = defineLazy;\nexports.objectClone = objectClone;\nexports.assignProp = assignProp;\nexports.rawShape = rawShape;\nexports.mergeDefs = mergeDefs;\nexports.cloneDef = cloneDef;\nexports.getElementAtPath = getElementAtPath;\nexports.promiseAllObject = ",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 75240
+    },
+    {
+      "name": "/* eslint-disable new-cap */\n\n'use strict';\n\nexports.__esModule = true;\nexports.Compiler = Compiler;\nexports.precompile = precompile;\nexports.compile = compile;\n// istanbul ignore next\n\nfunction _interopRequireDefault(obj) { return obj && obj.__esModule ? obj : { 'default': obj }; }\n\nvar _exception = require('../exception');\n\nvar _exception2 = _interopRequireDefault(_exception);\n\nvar _utils = require('../utils');\n\nvar _ast = require('./ast');\n\nvar _ast2 = _interopRequireDefault(_ast);\n\nvar _nodeTypes = require('./node-types');\n\nvar slice = [].slice;\n\nfunction Compiler() {}\n\n// the foundHelper register will disambiguate helper lookup from finding a\n// function in a context. This is necessary for mustache compatibility, which\n// requires that context functions in blocks are evaluated by blockHelperMissing,\n// and then proceed as if the resulting value was provided to blockHelperMissing.\n\nCompiler.prototype = {\n  compiler: Compiler,\n\n  equals: function equals(other) {\n    var len = this.opcodes.length;\n    if (o",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 73968
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：`stratix_team_create` —— **一句话建队**（M2 · docs/AGENT-LOOPS §2 / §3）的\n *   **服务端 MCP 工具面**：一句人话目标 ⇒ 自动选队形模板 ⇒ 批量生成角色 ⇒ 落一条带护栏合同的\n *   编组任务 ⇒ 队伍随即在 MCP 注册表与看板里可见，且生成的角色**可接单**。\n *\n * ============ 这件工具做什么 ============\n *   一句话（goal）→ 队形模板（formation）→ 队形成员（名字 / 人设 / 绑定 CLI）→ 建档 ×N\n *   → 立一条编组任务（brief 带护栏合同块）→ 接单开工 ⇒ 名册、世界态、看板三面同时可见。\n *\n * ============ 两条生成路径（为什么不是一条）============\n *   · **四类向导模板**（顺序链 / 并行 / 编排者-工人 / 评估-优化）：**由既有生成链产出**\n *     （app/services/team-preview-service.ts）—— 队形解析 / 拟名 / 人设 / 护栏 / plannedCommands\n *     一个字都不在这里重写。本工具只做三件事：把「一句话」翻译成队形模板 id、把 MCP 宿主\n *     适配成该服务要的三个写面端口、把回执翻译成 snake_case。\n *   · **缺省三件套**（实现 / 复核 / 副驾 = 工人 + 复核者 + 编排者）：**本文件自带一份最小生成路径**。\n *     why 不复用既有链：既有链的队形**只能**由意图匹配器从句子里认（认不出 ⇒ no-template-match），\n *     表达不了「认不出 ⇒ 落缺省三件套」这一档。扩既有链要改 `src/app/services/team-*.ts`\n *     —— **超出本单合同写范围**（已按合同修订回路提问，未获回执 ⇒ 不硬写）。\n *     ⇒ 这一档在 MCP 工具面自带一份最小实现；四类向导模板**仍走既有链**（不重写）。\n *     两条路径的**命名口径与角色职责句逐字一致**（守卫钉住，见 `__tests__/team-build.test.ts`）。\n *\n * ======",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 73928
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：**headless 组合根**（前后端分离 A1 / task_077，A2 / task_078 扩展）——\n *   在**没有渲染进程**的进程里装配 core runtime（命令 → 状态机 → store → 广播），\n *   让 service 进程自己持有世界态；A2 起还可以在**本进程**跑任务执行环（直接 spawn CLI）。\n *   装配内容照抄渲染侧组合根（src/app/main/main-entry.ts 的 core 段），顺序也照抄：\n *     ① 四个写入面（character / mission / task / session manager）—— 同一份 store；\n *     ② core runtime —— 命令分发的唯一裁决点（runtime 后起）；\n *     ③ 养成回路（progression-service）—— exp.gained → 角色成长 + 升级广播；\n *     ④ 任务执行环（A2，可选接入）—— task.queued → FIFO 出队 → 并发 1 → spawn CLI → 相位回报；\n *     ⑤ 调度泵（SAC B05，可选接入）—— 定时一拍：匹配排队中的拉取式任务 → 签唤醒票 → 叫 worker。\n * 输入：可选注入端口（store / pipeline / persistExpEvent / persistSession / taskExecution /\n *   onUnhandled / logger）—— 缺省即缺省范式。\n * 输出：一个可独立 boot 的 StratixService：\n *   { store, runtime, character, mission, task, session, taskService, stop }。\n * 禁止事项：\n *   1. import 渲染层 / 宿主层的东西（DOM、ipc、preload、浏览器全局）—— 本模块必须能在纯 node 里跑；\n *   2. 直接改 store —— 写操作一律走 HudCommand，由 core 状态机裁决（铁律：裁决在 core）；\n *   3. 在这里做业务判断（等级曲线 / 任务相位 / 合法性）—— 那些真相在 core，本",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 73024
+    },
+    {
+      "name": "\"use strict\";\nvar __importDefault = (this && this.__importDefault) || function (mod) {\n    return (mod && mod.__esModule) ? mod : { \"default\": mod };\n};\nObject.defineProperty(exports, \"__esModule\", { value: true });\nexports.STRATIX_SCRATCH_DIR = void 0;\nexports.extractFailureSummary = extractFailureSummary;\nexports.readTaskDeliveryAudit = readTaskDeliveryAudit;\nexports.createNodeTaskDeliveryReviewer = createNodeTaskDeliveryReviewer;\nconst child_process_1 = require(\"child_process\");\nconst fs_1 = require(\"fs\");\nconst path_1 = __importDefault(require(\"path\"));\nconst gate_table_1 = require(\"../../core/pipeline/gate-table\");\nconst task_delivery_1 = require(\"./task-delivery\");\nconst task_delivery_base_stale_1 = require(\"./task-delivery-base-stale\");\nconst task_delivery_base_stale_node_1 = require(\"./task-delivery-base-stale-node\");\nconst task_delivery_coupling_1 = require(\"./task-delivery-coupling\");\nconst task_execution_environment_1 = require(\"./task-execution-environment\");\n/**\n * 脚手架临时目录（@since task_17976099653",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 71920
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：切副本的 **node 侧 IO 适配**（task_179 / M1-05）—— 给 `InstanceLoaderPort`\n *   实现（instance-loader.ts）提供两件有 IO 的零件：\n *   ① 路径可达性判定（`nodePathExists`）；\n *   ② 实例数据源（`createSqliteInstanceDataSource`）—— 恢复前先把本副本的孤儿 running\n *      任务对账为 queued 待续或 failed（对账实现住在本文件的 `reconcileOrphanedTasks`，开机恢复也用它），\n *      再从**真实的 SQLite 行**读出 characters / units / sessions / tasks，\n *      配上**内存态**的 missions，整份交给 store。\n * 输入：一个 better-sqlite3 兼容的数据库连接（SqliteDatabaseLike）+ mission 来源口。\n * 输出：InstanceDataSource 实现 / 路径判定函数。\n * 禁止事项：\n *   1. 在这里做业务判断（副本能不能进、任务能不能派）—— 那是 core 裁决 + 端口实现的职责；\n *   2. 改表结构 / 加列 —— **M1 零 DDL**（design §7.1 M1-16 验收③）：\n *      库里没有 instance_id 列，行按「全局行」进出（默认沙盒 = 现有全部数据）；\n *   3. 造数据 —— 读不到就是读不到（空集合），不编造角色 / 任务 / 会话；\n *   4. 直接写 store —— 内存态仍只由端口实现经 store.replaceEntities 落（一次写入一次广播）；\n *      这里唯一的写是 SQLite 孤儿任务对账（对账件自己的写），不执行任务、不发执行事件。\n *\n * why 行 → 视图的翻译住在这里而不是 DAO：DAO 只搬数据（行 ↔ 持久化记录），\n *   「持久化记录 ↔ core 视图」是**core 契约的形状**，归 app 层的翻译件（与 character-record.ts 同源纪律）。\n *\n * ============ 副本维度：",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 70360
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：**真唤醒 adapter**（SAC B05b · F-01 / F-07 闭环）—— 把泵签的唤醒票真递给一个\n *   无头 worker 进程：取 plan 首选任务，拼一份 ≤4000 字的开工 prompt（票 id + 票密钥、任务 id 与\n *   标题、任务 worktree 路径、交付协议一句话），按能力登记表记录的通道起 worker 进程。\n *   通道 = 能力键 `<通道>+<模型>` 的通道段（parseCapabilityKey，第一个 + 处切）；B05b 只接\n *   **openclaw**，且恒用 B06a 的**嵌入式 exec 形态**（`openclaw agent exec`，argv 由\n *   `buildOpenclawExecArgs` 拼 —— exec 是 wake 自己的参数，不读 STRATIX_OPENCLAW_EXEC 的\n *   service 级开关：那口开关管的是既有执行环的形态，两者语义不同）。\n * 输入：WakePlan + IssuedWakeTicket + 数据目录（worktree / tmp 的确定性落点）+ 任务读口 +\n *   进程工厂（缺省 = Linux bwrap PID namespace 包裹的组合根真工厂；非 Linux 留可见降级说明后直跑；\n *   单测注入假 shim）。\n * 输出：wake 函数 —— 成功回 `{ channel }`（泵据此记 `task.wake_spawned`）；通道不支持 / 任务缺失 /\n *   同一计划已在跑 / 重试一次仍失败 ⇒ 抛错（泵撤票、记 `task.wake_failed`、下一拍重排）。\n * 禁止事项：\n *   1. 等 worker 跑完 —— 泵是逐条 await 唤醒的：真等等于把整个节拍押在一份长任务上。\n *      这里只做「启动确认」（短窗口内退出非 0 ⇒ 失败可报）；窗口过后立即返回，\n *      进程自己跑完自己经 MCP 认领 / 交付（票的 secret 在 prompt 里，凭据投递即唤醒）。\n *      但「不等」不等于「不管」：跑过确认窗口的进程退出会经 `onProcessExit` 上报\n *      （SAC FIX4b · R3-0",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 68440
+    },
+    {
+      "name": "system / BytecodeWrapper",
+      "type": "hidden",
+      "nodes": 4262,
+      "selfSizeBytes": 68192
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：**交付门禁执行服务的 Node 实现**（SAC C07，DESIGN §8.2 G1 / §8.5）—— pull 任务显式交付且相位落到\n *   completed 之后，由代码（不是 worker）按门禁表跑验证命令、落证据、做裁决：\n *   required 全过 ⇒ 放行（pipeline.stage = gates_passed）；没过且轮次未用尽 ⇒ 返修（spec 追加附注、\n *   任务重置回 queued、旧租约作废、上一轮工作区归档保留不销毁）；轮次用尽 ⇒ 转副驾（needs_copilot + 「需要你」条目）。\n *   改动清单碰保护路径 ⇒ 风险升档（task.risk 与 pipeline.risk 双写 + riskEscalated）。\n * 输入：完成的任务快照、core store 写面、按快照落库口、dataDir（缺省按运行时路径解析）、\n *   可注入的命令执行口 / git 口 / 时钟 / 日志 / kind 词表。\n * 输出：结构化裁决（skipped / workspace_missing / gates_passed / rework / needs_copilot）；\n *   证据落 `<dataDir>/task-artifacts/<taskId>/gates/r<attempt>-<n>.log` + `gates.json`。\n * 禁止事项：\n *   1. 在这里判「交付好不好」以外的内容 —— 门禁只跑配置与 delivery 合同里的命令；\n *   2. 把 worker 可控的文本拼进命令行 —— 命令字符串只来自 pipeline-config.json 与\n *      `task.workspace.delivery.verificationCommands`；worker 改动的文件清单经\n *      `SAC_CHANGED_FILES_FILE` 环境变量指向的清单文件交给命令（`xargs -0` 进 argv，\n *      不经 shell 展开；SAC_BASE_COMMIT / SAC_TASK_ID 同法注入）—— 防注入边界，docs/SAC-GATES.md；\n *   3. 新增任务相位 —— 返修回 queued / 转副驾挂 r",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 66568
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：**拉取式任务的结局裁决**（SAC B04，DESIGN §7 / §8.2）—— 纯函数：只回答两件事 ——\n *   ① 「这个调用方此刻是不是持有这条在办的 pull 任务」（complete / fail / question 三件工具共用的持有校验）；\n *   ② 「worker 的回合结束了，这条任务该怎么收」（回合结束不算交付）。\n *   另外给出三件工具落 pipeline 时的下一份 pipeline（阶段 / lastError / 提问 / 提交号）。\n * 输入：任务快照（只读）、调用方的身份（worker id / 认领 epoch）、回合的输出尾部、时钟。\n * 输出：裁决结果（成功面带认领记录；失败面带码与原因）与下一份 pipeline。\n * 禁止事项：\n *   1. 写状态 / 发事件 / IO / 时钟 —— 读-判-写的「写」只有 app 层 task-service 一处（core 零 IO）；\n *   2. 新增任务相位 —— 相位仍只有现有六个；「等副驾回答」只落 pipeline.stage = needs_copilot；\n *   3. 在这里判「交付好不好」—— 评审 / 门禁不在本切片（stratix_task_complete 说交付就是交付）；\n *   4. 把回合结束当交付 —— 没有显式 complete / fail 的回合一律按失败收（阻塞提问挂起时除外，见下）。\n *\n * ============ 持有校验（按先后报第一个命中的）============\n *   - task_not_found：任务不在状态里；\n *   - task_not_held：不是 pull 任务 / 不在 running / 没有认领记录 / 认领在别的 worker 名下；\n *   - claim_epoch_mismatch：租约已过期（epoch 已被递增，调用方手里的必然是旧的）、调用**没带** epoch，或给的 epoch 对不上\n *     （DESIGN §9.6：旧 epoch 的 complete / fail / 令牌一律拒）。fencing 是必选项（SAC FIX2 · F-04）：\n *     认领记录上有 epoch，调用就必须带一个对的 —— 不带的调用无从",
+      "type": "string",
+      "nodes": 2,
+      "selfSizeBytes": 66480
+    },
+    {
+      "name": "Node / parser_buffer",
+      "type": "native",
+      "nodes": 1,
+      "selfSizeBytes": 65560
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：`stratix_character_create` —— **名册供给**（在战场上建一个 agent 角色档案）。\n *   没有它，MCP 只能读名册不能建名册：空实例上 agent 连派单都发不出去\n *   （task_assign 必然 unknown_character，mission_create 只能造永不开工的 draft）。\n * 输入：name（必填）+ archetype（角色原型 = 绑定的本地 CLI agent 种类）+ persona（人设提示词）\n *      + skin_id（皮肤资源键）—— 后三者皆可选，缺省各有合理默认。\n * 输出：受理回执 —— character_id + 完整角色对象 + 它上场的战场单位 id + 下一步指引。\n * 禁止事项：\n *   1. 绕过 core 总线直接写状态 —— 建档只发 HudCommand.character.create；落库、名册投影、\n *      战场单位投影全由 core 的 character manager 裁决（core/character/manager.ts）；\n *   2. 自己写一套\"重名 / 上限\"规则 —— 工具只在发命令**前**做一次准入快筛（口径直接复用 core 的\n *      hasDuplicateCharacterName），权威裁决仍在 core 的同一次 setState 内（防并发抢名）；\n *   3. 编造初始等级 / 经验 —— core 建档口径恒为 level 1 / exp 0（契约如此），MCP 不另设参数；\n *   4. 把人设全文无界地灌进回执 —— 人设随 WorldState 全量广播，必须有界（core 上限 32000，\n *      MCP 侧再自设一层更紧的上限，见 MAX_PERSONA_LEN）。\n *\n * @since task_254_01 角色级模型绑定（**只做契约与读写面**）：\n *   - `stratix_character_create` 增可选 `model`；回执带 `model`（没绑定 = null）；\n *   - `stratix_character_edit` 把 `model` 列入可改字段（`model: null` = 解绑）；\n *",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 65472
+    },
+    {
+      "name": "AGFzbQEAAAABJwdgAX8Bf2ADf39/AX9gAX8AYAJ/fwBgBH9/f38Bf2AAAGADf39/AALLAQgDZW52GHdhc21fb25faGVhZGVyc19jb21wbGV0ZQAEA2VudhV3YXNtX29uX21lc3NhZ2VfYmVnaW4AAANlbnYLd2FzbV9vbl91cmwAAQNlbnYOd2FzbV9vbl9zdGF0dXMAAQNlbnYUd2FzbV9vbl9oZWFkZXJfZmllbGQAAQNlbnYUd2FzbV9vbl9oZWFkZXJfdmFsdWUAAQNlbnYMd2FzbV9vbl9ib2R5AAEDZW52GHdhc21fb25fbWVzc2FnZV9jb21wbGV0ZQAAAy0sBQYAAAIAAAAAAAACAQIAAgICAAADAAAAAAMDAwMBAQEBAQEBAQEAAAIAAAAEBQFwARISBQMBAAIGCAF/AUGA1AQLB9EFIgZtZW1vcnkCAAtfaW5pdGlhbGl6ZQAIGV9faW5kaXJlY3RfZnVuY3Rpb25fdGFibGUBAAtsbGh0dHBfaW5pdAAJGGxsaHR0cF9zaG91bGRfa2VlcF9hbGl2ZQAvDGxsaHR0cF9hbGxvYwALBm1hbGxvYwAxC2xsaHR0cF9mcmVlAAwEZnJlZQAMD2xsaHR0cF9nZXRfdHlwZQANFWxsaHR0cF9nZXRfaHR0cF9tYWpvcgAOFWxsaHR0cF9nZXRfaHR0cF9taW5vcgAPEWxsaHR0cF9nZXRfbWV0aG9kABAWbGxodHRwX2dldF9zdGF0dXNfY29kZQAREmxsaHR0cF9nZXRfdXBncmFkZQASDGxsaHR0cF9yZXNldAATDmxsaHR0cF9leGVjdXRlABQUbGxodHRwX3NldHRpbmdzX2luaXQAFQ1sbGh0dHBfZmluaXNoABYMbGxodHRwX3BhdXNlABcNbGxodHRwX3Jlc3VtZQAYG2xsaHR0cF9yZXN1bWVfYWZ0ZXJfdXBncmFkZQAZEGxsaHR0cF9nZXRfZXJybm8AGhdsbGh0dHBfZ2V0X2Vycm9yX3Jl",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 64880
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：一句话建队③（M2 · mission_1797440650507_23，试锋）—— 团队预览服务。\n * 匹配成功 → 生成团队预览（§2 队形 + §3 护栏全带）；**确认前零写**：预览是纯值，\n * `confirmed: true` 后才按 plannedCommands 逐字执行真实写面（character.create /\n * mission.create，全是既有 core 通道）。\n * 合同：预写守门抛错（TeamPreviewError），写后失败如实回执（不回滚、不编造 id）。\n * 护栏数值全部引用既有常量（eval-optimize-loop / task-engine / core/types），不另造数。\n *\n * ============ 队形随模板变（mission_1797517259944_119 · R2）============\n * 队形与护栏**不再写死**：队形（角色位构成 / 人数）、模板特有护栏条目、任务约束句\n * 全部来自 team-intent-matcher 的队形规格表（TEAM_TEMPLATE_SPECS）——\n * 四类模板产出四种不同的队伍与护栏，而不是「只换标签的固定 4 人队」。\n *\n * ============ 人数 / 职责进队形（G5 · task_1797526561036_18）============\n * 解析层（team-request-parser）此前**没有消费方** —— 用户说「三人队」「负责前端」零生效。\n * 现在预览链把 parser 的结果接进队形生成：\n *   · **人数**：明说的人数逐字等于队形人数（超单次上限钳制并如实标 clamped）；\n *     只点职责时人数按职责数反推（模板固定角色位另计）；没说 ⇒ 模板默认。\n *   · **职责**：用户点名的职责词进角色 persona；parser 兜底补的通用成员**如实标 generic**。\n *   · **回执**：新增 headcountSource（用户指定 vs 模板默认）与逐位 dutySource。\n *   · 模板语义不许伸缩的（评估-优化：一名工人 + 一名复核者固定对）⇒ **拒**，不硬改模板语义。\n *\n * ============ 确认链",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 64616
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：**OpenClaw** 的 adapter —— `openclaw agent --message \"<prompt>\" --json` 的输出翻译。\n *   契约依据：docs/AGENT-MATRIX.md T1 行（headless 走「sessions API（本机 gateway）」，\n *   本实现落在 CLI 侧：openclaw 的 CLI 会打到同一个 gateway，会话体系原生）。\n * 输入：openclaw 的 stdout（**一个 pretty-print 的 JSON 文档**，runtime 整段收下）。\n * 输出：TransportEvent[]。\n * 禁止事项：\n *   1. 在这里 spawn 进程 —— 纯函数，进程生命周期归 runtime.ts；\n *   2. 把输出当 JSONL 逐行解 —— openclaw 的 `--json` 是 **pretty-print**（缩进换行），\n *      逐行解会每行都解析失败（这是 openclaw 独有的坑，故它是 json 模式而不是 jsonl）。\n *\n * 输出信封（两代形状都认）：\n *   ① gateway 实测形状（2026-10-25，openclaw 2026.4.2 真机两轮验证）：\n *      {\"runId\":\"...\",\"status\":\"ok\",\"summary\":\"completed\",\n *       \"result\":{\"payloads\":[{\"text\":\"...\"}],\"meta\":{\"durationMs\":...,\n *       \"agentMeta\":{\"sessionId\":\"...\",\"provider\":\"...\",\"model\":\"...\"},\"aborted\":false}}}\n *      —— 文本在 result.payloads[].text，会话 id 在 result.meta.agentMeta.sessionId。\n *      （task_035 时只认顶层扁平信封，两处都解析不到 —— 实证 bug，task_055 修。）\n *   ② 扁平简形（历史兼容）：{\"payloads\":[{\"text\":\"...\"}],\"meta\":{...},\"deliver",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 64184
+    },
+    {
+      "name": "system / IrRegExpData",
+      "type": "hidden",
+      "nodes": 569,
+      "selfSizeBytes": 63728
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：调度策略的校验 —— validatePolicy() 把一份来路不明的值（MCP 入参 / 磁盘上的 JSON）\n *   判成「合法策略（规范化后的冻结快照）」或「逐字段的问题清单」。纯函数、零 IO。\n * 输入：任意值（通常是 JSON.parse 的产物，或 MCP 调用里的 arguments.policy）。\n * 输出：DispatchPolicyValidation —— ok:true 带 policy（只含已知字段、键序固定、深冻结）；\n *   ok:false 带 errors（中文、指明字段，可直接展示）。\n * 禁止事项：\n *   1. 碰 IO / 时钟 / 随机 —— 同样的输入必得同样的结论（core 是零 IO 纯逻辑层，LAW-2）；\n *   2. 静默兜底 —— 缺字段不补缺省、未知字段不丢弃、非法数字不取整：一律报出来，由调用方改\n *      （悄悄替调用方圆场，等于让一份它没写过的策略生效）；\n *   3. 走原型链取值 —— 池名一类的外部字符串当键用，查表只认自有键（policyHasOwn）；\n *   4. 无界输出 —— 问题清单有条数上限，免得一份烂输入刷出几千行。\n */\nObject.defineProperty(exports, \"__esModule\", { value: true });\nexports.DISPATCH_POLICY_MAX_ISSUES = exports.DISPATCH_POLICY_MAX_NUMBER = exports.DISPATCH_POLICY_MAX_LIST_ITEMS = exports.DISPATCH_POLICY_MAX_FAMILY_CODE_POINTS = exports.DISPATCH_POLICY_MAX_INSTANCES = exports.DISPATCH_POLICY_MAX_KINDS = exports.DISPATCH_POLICY_MAX_POOLS = exports.DISPATCH_POLICY_POOL_NAME_MAX_LENGTH = exports.DISPATCH_POLICY_POOL_NAME_PATTERN = exports.DISPATCH_POLICY_NAME_PATTERN = ",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 62328
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：**调度泵的决策**（SAC B05，DESIGN §5.3 / §9.3 / §9.4 / §9.7）—— 纯函数：\n *   这一拍叫醒哪些 worker、叫它们去领哪条任务（首选 + 两条备选）、哪些任务等太久仍无人可领、\n *   各池的退避 / 半开 / 节流状态怎么往前走。\n * 输入：当前副本的任务与编组任务、能力登记表（A0）、现在生效的策略（A2）、泵自己签过的唤醒票、\n *   限流熔断器的读口快照、各池上一拍的运行态、现在时刻。\n * 输出：`Decision` —— 唤醒计划（`WakePlan[]`）+ 决策摘要 + 无人可领清单 + 各池 / 各并发位下一拍的运行态。\n * 禁止事项：\n *   1. IO / 时钟 / 随机 —— `now` 由调用方传入（core 零 IO；同一份输入永远同一份输出）；\n *   2. 签票、叫人、发事件、读写租约 —— 那是 app/services/dispatch-pump-service.ts 的事，\n *      本文件只算「该怎么做」，一件也不做；\n *   3. 另写一份「可领」—— 原样调 match.ts（它再原样调 A1 的排除判法）：泵点的名必须是\n *      worker 去认领那一刻能领到的，否则叫醒了也白叫；\n *   4. 内置任何具体池名 / 模型族 / 任务类别 —— 池由策略给（DESIGN §3）。\n *\n * ============ 一拍的算法 ============\n *   1. 票据日志：泵自己签过、没过期、没被消费的票 =「已点名等认领」。票面第一条（首选）在签发后\n *      90 秒内是软预留（与 A1 票台同一句判法，`holdsOfPumpTickets`）—— 被软预留的任务本拍不再派；\n *      持票人那个并发位算占着（否则同一个 worker 会被叫第二次，而 A1 的认领口径是\n *      「同一 worker 同时只有一条在办」）。\n *   2. 并发位：一条能力记录的每个位置是一个 worker（`${记录键}#${序号}`）。占位 = 认领持有中的在办\n *      任务（认领记录没过期的）+ 没消费的票；两个都没有 = 有空位。\n *   3. 各池运行态往前走一格（`advancePoolRunt",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 61520
+    },
+    {
+      "name": "\"use strict\";\n/** Node 侧任务结果投影：SQLite + git/worktree registry + 现场 + Atlas 编排，即时读不写。 */\nvar __importDefault = (this && this.__importDefault) || function (mod) {\n    return (mod && mod.__esModule) ? mod : { \"default\": mod };\n};\nObject.defineProperty(exports, \"__esModule\", { value: true });\nexports.resolveEnvelopePhase = resolveEnvelopePhase;\nexports.createNodeTaskResultService = createNodeTaskResultService;\nconst child_process_1 = require(\"child_process\");\nconst fs_1 = require(\"fs\");\nconst path_1 = __importDefault(require(\"path\"));\nconst task_engine_1 = require(\"../../../packages/task-engine/dist/cjs/index.js\");\nconst task_1 = require(\"../../core/task\");\nconst machine_1 = require(\"../../core/task/machine\");\nconst types_1 = require(\"../../core/types\");\nconst eval_optimize_loop_1 = require(\"./eval-optimize-loop\");\nconst task_record_dao_1 = require(\"./persistence/task-record-dao\");\nconst task_artifacts_1 = require(\"./task-artifacts\");\nconst dispatch_contract_question_node_1 = require(\"./dispatch-contract-question",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 61464
+    },
+    {
+      "name": "\"use strict\";\n/**\n * 文件职责：**service 进程的存储归一**（前后端分离 A3 / task_079）——\n *   SQLite 在 service 侧的**唯一 owner**：打开 / 初始化 + 三个落库点（任务全文 / chat /\n *   exp_events）的写入 + 读 API 用的读取口。\n * 输入：一个可选的 dataDir（缺省 = 沿用进程内已初始化的库单例，不重复开库）+ 日志口。\n * 输出：ServiceStorage —— { persistTask, persistChatMessage, persistExpEvent,\n *        readTaskOutput, loadChatMessages, loadEarlierChatMessages,\n *        readSessions, readSessionEvents, persistSession, persistSessionEvent }。\n * 禁止事项：\n *   1. 在这里做业务判断（相位裁决 / 等级曲线 / 消息词表合法性）—— 那些真相在 core 与既有\n *      DAO；本模块只负责「把已经裁决好的东西写进库 / 从库里取出来」；\n *   2. 让写失败打断业务回路 —— 落库失败只记一行警告（与渲染侧 persister 同一口径：\n *      任务执行 / 对话回路的可用性优先于历史完整性）；\n *   3. 在 Electron / 渲染进程里 import 本模块 —— 本模块住在 service 侧（铁律 6：\n *      SQLite 只由 service 进程打开写，其余进程经 API 读）；\n *   4. 改表结构 / 加列 —— 三张表（character_tasks / character_chat_messages / exp_events）\n *      结构不变（零数据迁移）；会话两张表（sessions / session_events）是**新表**（task_092），\n *      结构归既有 DAO，本模块只调 DAO；\n *   4b. 认 core 的会话写入面 —— 本模块只认**持久化行**（PersistedSessionRecord /\n *      SessionEventI",
+      "type": "string",
+      "nodes": 1,
+      "selfSizeBytes": 61416
+    },
+    {
+      "name": "_TstNode",
+      "type": "string",
+      "nodes": 945,
+      "selfSizeBytes": 60456
+    }
+  ],
+  "caveat": "Shallow/self sizes only; no retained-size or module attribution claim. External, native, WASM and mapped pages are outside this total."
+}
