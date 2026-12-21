@@ -1,5 +1,6 @@
 import { execFileSync } from 'child_process';
 import { promises as fs } from 'fs';
+import os from 'os';
 import path from 'path';
 
 import {
@@ -7,6 +8,8 @@ import {
   BASE_STALE_RESOLVED_CODE,
   baseStaleNotice,
 } from '../services/task-delivery-base-stale';
+import { BASE_STALE_DISK_SHORT_CODE } from '../services/task-delivery-base-stale-disk';
+import { resolveBaseStaleEvidence } from '../services/task-delivery-base-stale-node';
 import { createNodeTaskDeliveryReviewer } from '../services/task-delivery-node';
 
 /**
@@ -217,6 +220,138 @@ describe('交付门禁的基线漂移复核', () => {
       // 判不了 ⇒ 落 unavailable（不下「漂移已排除」的结论）。
       expect(result.audit.baseStale?.code).toBe('base_stale_unavailable');
       expect(baseStaleNotice(result.audit.baseStale)).toContain('判不了');
+    } finally {
+      await destroyFixture(fixture);
+    }
+  });
+});
+
+/**
+ * 集成层守卫：**磁盘预检与 ENOSPC 归类接进复核主流程**（@since task_1797859118148_32 ·
+ *   事故 task_1797854261305_14）。
+ *
+ * 钉住的裁决（真复核入口 `resolveBaseStaleEvidence` + 注入面，不真塞盘）：
+ *   ① 预检通过路径：落点装得下 ⇒ worktree 真建在缺省落点下（历史行为不变）；
+ *   ② 换盘路径：缺省落点装不下、持久盘装得下 ⇒ worktree 真建到持久盘、用完即清；
+ *   ③ 拒绝路径：所有落点都装不下 ⇒ disk_short（不下结论、明确拒绝 + 清理线索）；
+ *   ④ 归类路径：worktree add 真失败且 stderr 命中 ENOSPC ⇒ code=disk_short + 人话 reason
+ *      （PATH 垫片伪造 git 失败形态，不真塞盘）。
+ */
+describe('基线漂移复核的磁盘预检与失败归类', () => {
+  /** 复核最小入参（fixture 与既有用例同源；runCommand 打桩 —— 预检/建树阶段就分岔，跑不到验证命令）。 */
+  async function recheck(
+    fixture: StaleFixture,
+    options: {
+      diskRoots?: string[];
+      statFreeKb?: (root: string) => Promise<number | null>;
+      worktreeCommandEnv?: Record<string, string>;
+    },
+  ): Promise<{ code: string; reason?: string; mergedHead: string | null } | null> {
+    return resolveBaseStaleEvidence({
+      cwd: fixture.deliveryCwd,
+      baseCommit: fixture.baseCommit,
+      headCommit: git(fixture.deliveryCwd, ['rev-parse', 'HEAD']),
+      contractCommands: [RED_LINE_COMMAND],
+      sweepCommand: null,
+      env: {},
+      timeoutMs: 60_000,
+      maxBuffer: 1024 * 1024,
+      maxOutputChars: 4000,
+      runCommand: async () => ({ exitCode: 0, timedOut: false, durationMs: 1 }),
+      ...options,
+    });
+  }
+
+  it('预检通过路径：落点装得下 ⇒ 复核正常走通（worktree 落在缺省落点）', async () => {
+    const fixture = await makeFixture('base-stale-disk-default-');
+    try {
+      const evidence = await recheck(fixture, {
+        statFreeKb: async () => 10 * 1024 * 1024, // 10GB ≥ 仓估算 × 1.5 ⇒ 装得下
+      });
+      expect(evidence?.code).toBe(BASE_STALE_RESOLVED_CODE);
+      expect(evidence?.mergedHead).toBeTruthy();
+    } finally {
+      await destroyFixture(fixture);
+    }
+  });
+
+  it('换盘路径：缺省落点装不下、持久盘装得下 ⇒ worktree 真建到持久盘、用完即清', async () => {
+    const fixture = await makeFixture('base-stale-disk-fallback-');
+    try {
+      const fallback = await fs.mkdtemp(path.join(REPO_ROOT, 'tmp', 'base-stale-fallback-'));
+      try {
+        const evidence = await recheck(fixture, {
+          diskRoots: [os.tmpdir(), fallback],
+          statFreeKb: async (root) => (root === os.tmpdir() ? 1 : 10 * 1024 * 1000),
+        });
+        expect(evidence?.code).toBe(BASE_STALE_RESOLVED_CODE);
+        // 残留为 0：临时根建在换盘落点下，也要清干净。
+        expect(await fs.readdir(fallback)).toEqual([]);
+      } finally {
+        await fs.rm(fallback, { recursive: true, force: true });
+      }
+    } finally {
+      await destroyFixture(fixture);
+    }
+  });
+
+  it('拒绝路径：所有落点都装不下 ⇒ disk_short（不下结论、给清理线索）', async () => {
+    const fixture = await makeFixture('base-stale-disk-reject-');
+    try {
+      const evidence = await recheck(fixture, {
+        diskRoots: [os.tmpdir(), '/mnt/persist'],
+        // 读数全 0：任何 requiredKb ≥ 1 都判不足 ⇒ 必走 reject（不依赖仓体积估算的具体值）。
+        statFreeKb: async () => 0,
+      });
+      expect(evidence?.code).toBe(BASE_STALE_DISK_SHORT_CODE);
+      expect(evidence?.reason).toContain('磁盘满');
+      expect(evidence?.reason).toContain('建议清理对象');
+      expect(evidence?.reason).toContain('/mnt/persist 可用 0KB');
+      expect(evidence?.mergedHead).toBeNull();
+    } finally {
+      await destroyFixture(fixture);
+    }
+  });
+
+  it('归类路径：worktree add 真失败且 stderr 命中 ENOSPC ⇒ disk_short + 人话（垫片伪造，不真塞盘）', async () => {
+    const fixture = await makeFixture('base-stale-disk-enospc-');
+    try {
+      const shim = await fs.mkdtemp(path.join(REPO_ROOT, 'tmp', 'base-stale-shim-'));
+      try {
+        // 真 git 的绝对路径（垫片放行时 exec 它 —— PATH 里垫片在前也不能自唤）。
+        const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        // 垫片 git：`worktree add` 就吐事故现场同形态的 ENOSPC stderr（部分写入失败）并退出非零；
+        //   其余子命令全部放行给真 git（预检的 ls-tree、集成分支解析等都要真跑）。
+        await fs.writeFile(
+          path.join(shim, 'git'),
+          '#!/bin/sh\n' +
+            `echo "git \$*" >> ${shim}/calls.log\n` +
+            'if [ "$1" = "worktree" ] && [ "$2" = "add" ]; then\n' +
+            '  echo "fatal: unable to write file scripts/foo.ts: No space left on device" >&2\n' +
+            '  echo "fatal: unable to write file vendor/pixelfx/foo: No space left on device" >&2\n' +
+            '  echo "fatal: 无法重置索引文件至版本 HEAD" >&2\n' +
+            '  exit 128\n' +
+            'fi\n' +
+            `exec '${realGit}' "$@"\n`,
+          'utf8',
+        );
+        await fs.chmod(path.join(shim, 'git'), 0o755);
+        // 经 `worktreeCommandEnv` 注入垫片 PATH（只影响 `git worktree add` 这一条调用 ——
+        // jest worker 的进程级 PATH 改动不保证传导到库内 spawn，垫片必须走显式注入面）。
+        const evidence = await recheck(fixture, {
+          statFreeKb: async () => 10 * 1024 * 1024, // 预检放行 ⇒ 失败发生在建树阶段
+          worktreeCommandEnv: { PATH: `${shim}:${process.env.PATH ?? ''}` },
+        });
+        expect(evidence?.code).toBe(BASE_STALE_DISK_SHORT_CODE);
+        expect(evidence?.mergedHead).toBeNull();
+        expect(evidence?.reason).toContain('磁盘满');
+        expect(evidence?.reason).toContain('可用');
+        expect(evidence?.reason).toContain('建议清理对象');
+        // 不再是裸报错串：事故现场的原始行不该原样透传成 reason。
+        expect(evidence?.reason).not.toContain('无法重置索引文件至版本 HEAD');
+      } finally {
+        await fs.rm(shim, { recursive: true, force: true });
+      }
     } finally {
       await destroyFixture(fixture);
     }
