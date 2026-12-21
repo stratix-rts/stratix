@@ -130,6 +130,9 @@ src/stratix-gateway/service/mission-report.ts:482（completed ⇒ settleMission�
 **收尾快照（WIP 快照）** — 任务终态时在托管目录自动执行的 WIP commit 及其证据（`commit.txt` / `workspace.diff` / `session.log`）；只发生在托管目录，主检出不执行 `git add/commit`。
 出处：docs/TASK-WORKSPACE-LIFECYCLE.md:21、docs/TASK-WORKSPACE-LIFECYCLE.md:22。
 
+**续 WIP 派单（continueFromTaskId）** — 基点的另一种说法：给出**上一轮任务的任务号**，新任务从该任务**登记处**的 WIP 快照提交起（基点 = 那笔提交，分支名照常 `stratix/<新任务号>`），交付门禁 G2 的有效基点随之变成那笔提交。用途：续 WIP / 返修链免去「手抄上轮 WIP sha → 走 `--base-ref`」那条**绕开登记处防伪造校验**的路（基点由调用方自报 ⇒ 登记处那道闸形同虚设）。基点**只认登记处的 WIP 快照提交**（防伪造基点）：登记处没有可续的 WIP（零改动 / 还没落终态 / 收尾提交是 worker 自己的提交 / 该提交在当前派单根不可达）⇒ 零副作用拒收并指路改用 `workspace.base_ref`。与 `workspace.base_ref` **互斥**（基点只有一个说法）—— 派单入口旗标 `--continue-from-task-id`（m45 · task_1797884560491_8）与 `--base-ref` 同给即在**入口预检**拒收（退出码 2、零 MCP 调用）；给了旗标 ⇒ 请求体里**不出现** `workspace.base_ref` 键，不给 ⇒ 请求体里**不出现** `continueFromTaskId` 键（既有请求形状逐字不变）。续接单的写范围由本单合同自声明，续 WIP 预检（同基压着越界改动那道闸）对续接单整段跳过 —— 那批改动已经**在基点里**了，不是压在上面；G2 的事后审计口径一字不动。
+出处：src/stratix-gateway/mcp/tools/task.ts:539（readContinueFromTaskId）、:575（resolveContinueBase）、:2113（schema）、:2282（与 base_ref 互斥）；scripts/stratix-dispatch.py:2551（旗标）、:2686（入口互斥预检）、:2942（请求里不发 base_ref）、:2970（透传 continueFromTaskId）；docs/TASK-WORKSPACE-LIFECYCLE.md:23。
+
 **附加可写仓** — 任务合同里点名的、**任务工作区之外**的那些仓（world 仓 / LPC 素材仓）；沙箱给它们各开一个**可写**洞（bwrap `--bind`），worker 在里面 `git switch -c` / `git commit` 写 `.git/refs` 才不撞只读根。派单入参 `workspace.extra_rw_paths`（广播拼写 `extraRwPaths`）⇒ 落进任务合同 `TaskWorkspaceSpec.extraRwPaths` ⇒ 经 `executionOptionsFor` 进 `SpawnOptions.extraWritableDirs` ⇒ 进沙箱可写清单。口径：缺省**不物化**（不带 ⇒ 沙箱清单逐字不变）；路径必须绝对路径、禁 `..` 段、禁 `.git` 段、禁 `/`、禁落在 `/proc`·`/dev` 之下（非法 ⇒ 派单面零副作用拒收）。它只扩**可写面**，不改写范围审计（G2 仍只判任务工作区内的越界）。
 出处：packages/task-engine/src/types.ts（`TaskWorkspaceSpec.extraRwPaths`）；src/stratix-gateway/mcp/tools/task.ts（`readExtraRwPaths`）；src/app/services/cli-transport/sandbox-whitelist.ts（`checkExtraWritablePath` / `buildSandboxWhitelist`）；src/app/services/task-service.ts（`executionOptionsFor`）；docs/SAC-SANDBOX.md §2.1。
 
@@ -369,6 +372,7 @@ src/app/__tests__/task-engine-source-resolution.test.ts:64（指纹套件等落�
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| v1.11 | 2026-12-22 | 续 WIP 派单（task_1797884560491_8 · m45）：补 **续 WIP 派单（continueFromTaskId）** 词条（§4）—— 基点由登记处解析（防伪造），与 `workspace.base_ref` 互斥；派单入口旗标 `--continue-from-task-id` 落地（透传 + 入口互斥预检 + 缺省零键零回归） |
 | v1.10 | 2026-12-22 | 运营死因名单**单一出处**（task_1797882798390_22）：第四类 `rate_limited` 收编进**包内**名单（`packages/task-engine/src/mission-deferral.ts` 的 `OPERATIONAL_FAILURE_CODES`，五个成员）⇒ 包内 `missionDeferralDecision` 原生认第四类；src 侧 `OPERATIONAL_FAILURE_CODES_EXTENDED` 降级为**别名**（同一对象），消费面 import 面与留痕文案逐字不变 |
 | v1.9 | 2026-12-21 | 运营死因第四类（task_1797879747092_6）：补 **上游限流（rate_limited）** 词条（§3）—— 进运营死因名单，编组相位回 `pending` 可重派，不连坐 `cancelled` |
 | v1.8 | 2026-12-21 | Worker 内存调度域（task_1797865388930_53）：补 **Worker 内存预算** / **内存档** / **空闲收割** 三个设计词条（§10） |
