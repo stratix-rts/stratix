@@ -18,6 +18,7 @@
 
 import * as path from 'path';
 
+import { auditLawWaivers } from '../src/architecture/law-waiver-audit';
 import { allFindings, scanArchitecture, type LawFinding, type ScanReport } from '../src/architecture/law-scanner';
 import { LAW_WAIVERS, type LawWaiver } from '../src/architecture/law-waivers';
 
@@ -64,13 +65,26 @@ function printReport(report: ScanReport): { unwaived: LawFinding[]; waived: LawF
     }
   }
 
-  // 过期豁免（账本里记了、但实际已经没有对应违规）—— 只提示，不阻断。
-  const liveKeys = new Set(report.results.flatMap((r) => r.findings).map((f) => waiverKey(f.lawId, f.file, f.symbol)));
-  const stale = LAW_WAIVERS.filter((w) => !liveKeys.has(waiverKey(w.lawId, w.file, w.symbol)));
+  // 豁免账本账实核对（@since task_1797822442958_5）：三档口径共用 law-waiver-audit.ts。
+  //   live        = 仍扫到对应违规（豁免仍需要）；
+  //   stale       = 已覆盖该路径却没扫到违规（真过期，可清理账本）；
+  //   unverifiable= 本检出没覆盖到这棵树（dev 回退物化面缺席 / 软链被跳过）⇒ 判不了，不记过期。
+  const audit = auditLawWaivers(report);
+  const stale = audit.filter((entry) => entry.verdict === 'stale');
+  const unverifiable = audit.filter((entry) => entry.verdict === 'unverifiable');
   if (stale.length > 0) {
     console.log('');
     console.log('过期豁免（对应违规已消失，可清理账本）：');
-    for (const w of stale) console.log(`  - ${w.id}  ${w.lawId} ${w.file} ${w.symbol}`);
+    for (const entry of stale) {
+      console.log(`  - ${entry.waiver.id}  ${entry.waiver.lawId} ${entry.waiver.file} ${entry.waiver.symbol}`);
+    }
+  }
+  if (unverifiable.length > 0) {
+    console.log('');
+    console.log('判不了的豁免（本检出未覆盖该路径，未物化 / 软链被跳过 ⇒ 不记为过期）：');
+    for (const entry of unverifiable) {
+      console.log(`  ? ${entry.waiver.id}  ${entry.waiver.lawId} ${entry.waiver.file} ${entry.waiver.symbol}`);
+    }
   }
 
   console.log('');

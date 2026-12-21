@@ -60,12 +60,34 @@ export interface LawResult {
   /** 规则原文（人可读，报告里直接打出来）。 */
   readonly rule: string;
   readonly findings: readonly LawFinding[];
+  /**
+   * 本条铁律**实际覆盖**的仓内相对目录（posix）——@since task_1797822442958_5。
+   *
+   * why 按铁律分别记：不同铁律的扫描面不同（LAW-1 扫 src/hud + src/world，
+   *   LAW-5 扫整个 src/ + scripts/）⇒ 「这条豁免对应的违规有没有被扫过」必须按
+   *   **该铁律自己的覆盖面**回答，不能拿别的铁律的覆盖面代替
+   *   （任务工作区里 src/hud 是软链：LAW-1 直接进这个目录会跟着软链走，
+   *   LAW-5 从 src/ 往下走则跳过软链 ⇒ 两个覆盖面不一样）。
+   */
+  readonly coveredDirs: readonly string[];
+  /** 本条铁律**实际覆盖**的仓内相对源文件（posix）。 */
+  readonly coveredFiles: readonly string[];
 }
 
 /** 一轮扫描的完整报告。 */
 export interface ScanReport {
   readonly repoRoot: string;
   readonly results: readonly LawResult[];
+  /**
+   * 本轮**实际覆盖**的仓内相对目录（posix，全铁律并集）——@since task_1797822442958_5。
+   *
+   * why 要覆盖面：豁免账本的「账实核对」必须区分两件事 ——
+   *   「已覆盖但没扫到违规」（真过期 ⇒ 判 stale）与「压根没覆盖到这棵树」（判不了）。
+   *   任务工作区里 dev 回退物化面是软链、扫描器按口径跳过 ⇒ 该路径不在覆盖面里。
+   */
+  readonly coveredDirs: readonly string[];
+  /** 本轮**实际覆盖**的仓内相对源文件（posix，全铁律并集）。 */
+  readonly coveredFiles: readonly string[];
 }
 
 /* ------------------------------------------------------------------ *
@@ -170,10 +192,22 @@ function isUnder(absPath: string, absDir: string): boolean {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
-/** 递归列目录下的 .ts / .tsx（不含 .d.ts）。 */
-function listTsFiles(absDir: string): string[] {
+/**
+ * 递归列目录下的 .ts / .tsx（不含 .d.ts），并回报**走过的目录**。
+ *
+ * why 回报目录：豁免账本要区分「已覆盖但没违规」与「压根没覆盖到这棵树」
+ *   （@since task_1797822442958_5）—— 覆盖面是豁免判定的输入。
+ *
+ * 口径（why 不跟软链）：扫描面 = **本检出**的源码树。任务工作区里 dev 回退物化面
+ *   （src/hud 等）是软链、指向检出外的另一棵树 ⇒ 跟进去扫等于把「检出外的状态」
+ *   当成本检出的源码事实（结论会随共享检出的物化内容漂移）⇒ 不跟。
+ *   豁免账本对「没覆盖到的路径」另有交代（判不了 ≠ 过期，见 law-waiver-audit.ts）。
+ */
+function listTsFiles(absDir: string): { readonly files: string[]; readonly dirs: string[] } {
   const out: string[] = [];
+  const dirs: string[] = [];
   const walk = (dir: string): void => {
+    dirs.push(dir);
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -194,7 +228,7 @@ function listTsFiles(absDir: string): string[] {
     }
   };
   walk(absDir);
-  return out.sort();
+  return { files: out.sort(), dirs };
 }
 
 /** 一个文件的解析结果（懒解析，用到才建）。 */
@@ -216,6 +250,10 @@ interface ImportRef {
 /** 仓库索引：文件清单 + 解析缓存。 */
 export class RepoIndex {
   private readonly cache = new Map<string, ParsedFile | null>();
+  /** 本轮走过的目录（仓内相对 posix）—— 豁免账本的覆盖面判据（@since task_1797822442958_5）。 */
+  private readonly coveredDirs = new Set<string>();
+  /** 本轮扫到的源文件（仓内相对 posix）。 */
+  private readonly coveredFiles = new Set<string>();
 
   /** 共用的仓内源码索引（模块解析 + re-export 追踪）。 */
   readonly source: SourceIndex;
@@ -226,7 +264,7 @@ export class RepoIndex {
 
   /** 目录下的 .ts 文件（仓库相对 posix 路径）。 */
   filesUnder(relDir: string): string[] {
-    return listTsFiles(path.join(this.repoRoot, relDir)).map((abs) => toRepoPath(this.repoRoot, abs));
+    return this.absorb(listTsFiles(path.join(this.repoRoot, relDir)));
   }
 
   /** 全部源码文件（src/ + scripts/，仓库相对 posix 路径）。 */
@@ -235,9 +273,33 @@ export class RepoIndex {
     for (const dir of ['src', 'scripts']) {
       const abs = path.join(this.repoRoot, dir);
       if (!fs.existsSync(abs)) continue;
-      out.push(...listTsFiles(abs).map((f) => toRepoPath(this.repoRoot, f)));
+      out.push(...this.absorb(listTsFiles(abs)));
     }
     return out;
+  }
+
+  /** 把一次目录遍历的结果并进覆盖面账本，返回仓内相对文件清单。 */
+  private absorb(listing: { readonly files: string[]; readonly dirs: string[] }): string[] {
+    for (const dir of listing.dirs) this.coveredDirs.add(toRepoPath(this.repoRoot, dir));
+    const rels = listing.files.map((abs) => toRepoPath(this.repoRoot, abs));
+    for (const rel of rels) this.coveredFiles.add(rel);
+    return rels;
+  }
+
+  /** 本轮覆盖到的仓内相对目录（posix，排序）。 */
+  coveredDirList(): readonly string[] {
+    return [...this.coveredDirs].sort();
+  }
+
+  /** 本轮覆盖到的仓内相对源文件（posix，排序）。 */
+  coveredFileList(): readonly string[] {
+    return [...this.coveredFiles].sort();
+  }
+
+  /** 清空覆盖面账本（按铁律分别记覆盖面时用）。 */
+  resetCoverage(): void {
+    this.coveredDirs.clear();
+    this.coveredFiles.clear();
   }
 
   /** 取（并缓存）一个文件的解析结果。 */
@@ -786,13 +848,32 @@ const LAW_META: ReadonlyArray<{ lawId: LawId; title: string; rule: string; scan:
 /** 跑一轮扫描（仓库根目录）。 */
 export function scanArchitecture(repoRoot: string): ScanReport {
   const index = new RepoIndex(repoRoot);
-  const results: LawResult[] = LAW_META.map((meta) => ({
-    lawId: meta.lawId,
-    title: meta.title,
-    rule: meta.rule,
-    findings: meta.scan(index),
-  }));
-  return { repoRoot, results };
+  // 按铁律分别记覆盖面（@since task_1797822442958_5）：不同铁律的扫描面不同，
+  //   豁免账本的「判得了/判不了」必须按该铁律自己的覆盖面回答。
+  const results: LawResult[] = LAW_META.map((meta) => {
+    index.resetCoverage();
+    const findings = meta.scan(index);
+    return {
+      lawId: meta.lawId,
+      title: meta.title,
+      rule: meta.rule,
+      findings,
+      coveredDirs: index.coveredDirList(),
+      coveredFiles: index.coveredFileList(),
+    };
+  });
+  const coveredDirs = new Set<string>();
+  const coveredFiles = new Set<string>();
+  for (const result of results) {
+    for (const dir of result.coveredDirs) coveredDirs.add(dir);
+    for (const file of result.coveredFiles) coveredFiles.add(file);
+  }
+  return {
+    repoRoot,
+    results,
+    coveredDirs: [...coveredDirs].sort(),
+    coveredFiles: [...coveredFiles].sort(),
+  };
 }
 
 /** 报告里所有违规（扁平）。 */
