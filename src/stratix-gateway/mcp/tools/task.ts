@@ -153,6 +153,7 @@ import { canonicalInstanceId, canonicalProjectId } from '../../../app/services/p
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
 import {
   MAX_TASK_STEER_INSTRUCTION_LEN,
+  MAX_TASK_TIMEOUT_EXTENSION_MS,
   type SteerDeliveryOutcome,
 } from '../../../app/services/task-service';
 import { prepareWorktreeIgnoredFiles } from '../../../app/services/task-workspace-lifecycle-node';
@@ -188,6 +189,7 @@ import {
   optionalString,
   optionalStringArray,
   optionalStringOrNull,
+  requireNumber,
   requireString,
 } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
@@ -4089,9 +4091,10 @@ export const taskCancelTool: ToolSpec = {
  */
 const STEER_ARGUMENT_CONTRACT =
   '本工具参数契约（一次列全）：必填 taskId、by。' +
-  'instruction 与 allowed_paths+reason 二选一，不可同时给出。' +
+  'instruction / allowed_paths+reason / timeout_ms+reason 三选一，不可同时给出。' +
   `普通追加 = instruction（trim 后 1..${MAX_TASK_STEER_INSTRUCTION_LEN} 码点）；` +
   '补授权 = allowed_paths（非空 repo-relative 路径数组，禁绝对路径、..、反斜杠、.git）+ reason（1..2000 码点，写进授权审计）。' +
+  `墙钟延长 = timeout_ms（1..${MAX_TASK_TIMEOUT_EXTENSION_MS} 的整数毫秒，只延不缩）+ reason（1..2000 码点，写进授权审计）。` +
   'by = 追加者标识，不含空白与控制字符，最长 100 字（如 external:mcp）。';
 
 export const taskSteerTool: ToolSpec = {
@@ -4101,12 +4104,13 @@ export const taskSteerTool: ToolSpec = {
   order: 4.1,
   argumentContract: STEER_ARGUMENT_CONTRACT,
   description: [
-    '给任务追加一条指令，或为 G2 写范围合同增补 allowed_paths。',
+    '给任务追加一条指令、为 G2 写范围合同增补 allowed_paths，或延长运行中任务的墙钟（timeout_ms）。',
     '必填 taskId、by；instruction 与 allowed_paths+reason 二选一不可同给 —— 写错时 invalid_arguments 的 hint 会一次性带全参数契约，照它改一轮就能对，不用试错。',
     '普通追加（instruction）：中止当前那一轮，按新指令再跑一轮（同会话续一轮 resume / 重发原合同 restart），任务全程仍是 running。',
     '补授权（allowed_paths + reason）：只增量合并允许写入的 repo-relative 路径，不删除既有条目、不修改 forbiddenPaths；落授权审计。已有 G2 审计时，在同一 worktree 重跑全部 verificationCommands 与写范围门禁。',
-    '何时用：运行中改口径用 instruction；SPEC 漏授权导致或可能导致 write_scope_violation 时用 allowed_paths。',
-    '何时不用：两种字段不能同时给；任务还没开跑（queued）或已经收尾且不是 G2 写范围失败 —— 不接追加（task_not_steerable）；要停一条任务用 stratix_task_cancel；要新派一条用 stratix_task_assign。',
+    '墙钟延长（timeout_ms + reason）：只延不缩 —— 收的是增量，合同期限只会更晚；延限 1..3600000ms，只认运行中且算得出绝对到期时刻的任务；受理即落授权审计（与补授权同一写口）。',
+    '何时用：运行中改口径用 instruction；SPEC 漏授权导致或可能导致 write_scope_violation 时用 allowed_paths；worker 快到墙钟还在干活时用 timeout_ms。',
+    '何时不用：三种字段不能同时给；任务还没开跑（queued）或已经收尾且不是 G2 写范围失败 —— 不接追加（task_not_steerable）；要停一条任务用 stratix_task_cancel；要新派一条用 stratix_task_assign。',
     '边界：只对当前副本生效；普通追加还要求本进程有执行现场。补授权接受 running、所属编组 awaiting_review，或已有 write_scope_violation 审计的 failed 交付；其它失败不能借补授权翻绿。',
     '门禁不放宽：增补只覆盖列出的 allowed_paths；清单外路径、forbiddenPaths 命中、验证命令失败或证据不完整仍然 failed。复验不改写任务相位或原失败历史，只更新最新 G2 审计。',
     '追加指令最长 8000 码点；补授权理由最长 2000 码点；同一时刻只受理一条普通追加指令。',
@@ -4141,6 +4145,12 @@ export const taskSteerTool: ToolSpec = {
         maxLength: MAX_TASK_DRIVER_LENGTH,
         description: '追加者标识（= 发起方 driver，会写进审计）；不含空白与控制字符，最长 100 字。',
       },
+      timeout_ms: {
+        type: 'integer',
+        minimum: 1,
+        maximum: MAX_TASK_TIMEOUT_EXTENSION_MS,
+        description: `墙钟延长毫秒数（增量，只延不缩）；与 instruction / allowed_paths 三选一，必带 reason。1..${MAX_TASK_TIMEOUT_EXTENSION_MS}。`,
+      },
     },
     required: ['task_id', 'by'],
     additionalProperties: false,
@@ -4155,10 +4165,22 @@ export const taskSteerTool: ToolSpec = {
   readOnly: false,
   handler: async (args, host) => {
     const taskId = requireString(args, 'task_id');
-    const pathAuthorization = args.allowed_paths !== undefined || args.reason !== undefined;
+    // 分派旗标只看 allowed_paths：reason 是「allowed_paths 与 timeout_ms 两条分路共用」的参数
+    //   （补授权必填、墙钟延长也必填），拿它当旗标会把 timeout_ms + reason 的合法组合
+    //   撞进三条互斥门（task_1797844996618_12 接线复验时实证修正）。
+    const pathAuthorization = args.allowed_paths !== undefined;
+    const timeoutExtension = args.timeout_ms !== undefined;
     const additionalPaths = optionalStringArray(args, 'allowed_paths');
     const by = requireString(args, 'by');
     let reason: string | undefined;
+    if (timeoutExtension) {
+      if (args.instruction !== undefined || pathAuthorization) {
+        throw new McpToolError('invalid_arguments', 'instruction、allowed_paths、timeout_ms 三者只能给一个', {
+          hint: STEER_ARGUMENT_CONTRACT,
+        });
+      }
+      reason = requireString(args, 'reason');
+    }
     if (pathAuthorization) {
       if (args.instruction !== undefined) {
         throw new McpToolError('invalid_arguments', 'instruction 与 allowed_paths 不能同时给出', {
@@ -4177,7 +4199,8 @@ export const taskSteerTool: ToolSpec = {
         });
       }
     }
-    const instruction = pathAuthorization ? '' : requireString(args, 'instruction');
+    // 只有普通追加分路要求 instruction；补授权与墙钟延长两条分路不带它。
+    const instruction = pathAuthorization || timeoutExtension ? '' : requireString(args, 'instruction');
 
     // 指令长度：码点上限（与 app 层那份**同一个常量** —— 不抄第二份）。
     if (!pathAuthorization && countCodePoints(instruction) > MAX_TASK_STEER_INSTRUCTION_LEN) {
@@ -4224,7 +4247,46 @@ export const taskSteerTool: ToolSpec = {
       });
     }
 
-    // ④ 补授权与普通 steer 分路：前者不杀进程，只在同一工作区更新合同并复验 G2。
+    // ④ 补授权 / 墙钟延长 / 普通 steer 三路分派：前两者不杀进程 —— 补授权只更新合同并复验 G2，
+    //   延时走执行环的 extendTaskTimeout（改合同墙钟 + 审计 + 在飞轮次续期）。
+    if (timeoutExtension) {
+      if (!host.extendTaskTimeout) {
+        throw new McpToolError('internal_error', '本进程没有任务执行环，无法延长在跑任务的墙钟', {
+          hint: '墙钟延长需要与执行环同进程（MCP 与 service 同进程时可用）',
+        });
+      }
+      const outcome = await host.extendTaskTimeout(taskId, requireNumber(args, 'timeout_ms'), reason ?? '', driver);
+      if (!outcome.ok) {
+        if (outcome.code === 'not-found') {
+          throw new McpToolError('task_not_found', outcome.message, {
+            hint: '用 stratix_world_snapshot 确认任务 id',
+          });
+        }
+        if (outcome.code === 'invalid-input') {
+          throw new McpToolError('invalid_arguments', outcome.message, {
+            hint: `timeout_ms 要 1..${MAX_TASK_TIMEOUT_EXTENSION_MS} 的整数毫秒，reason trim 后 1..2000 码点`,
+          });
+        }
+        // 其余拒因（not-running / no-deadline）统一 task_not_steerable：details 带拒因原文。
+        throw new McpToolError('task_not_steerable', outcome.message, {
+          retryable: false,
+          hint: '先查 stratix_task_status 看当前相位：只有运行中且算得出绝对到期时刻的任务能延长墙钟',
+          details: { code: outcome.code, reason: outcome.message },
+        });
+      }
+      return toToolResult({
+        ok: true,
+        data: {
+          taskId: outcome.taskId,
+          taskStatus: outcome.taskStatus,
+          oldDeadlineAt: outcome.oldDeadlineAt,
+          newDeadlineAt: outcome.newDeadlineAt,
+          addedMs: outcome.addedMs,
+          at: outcome.at,
+          poll: { tool: 'stratix_task_status', args: { task_id: outcome.taskId } },
+        },
+      });
+    }
     if (pathAuthorization) {
       if (!host.authorizeTaskPaths) {
         throw new McpToolError('internal_error', '本进程没有 G2 补授权执行环', {

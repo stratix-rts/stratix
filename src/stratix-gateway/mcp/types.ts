@@ -65,6 +65,7 @@ import type { SteerDeliveryOutcome,
   PullHeartbeatOutcome,
   PullQuestionOutcome,
   PullQuestionRequest,
+  TaskTimeoutExtendOutcome,
   TaskRateLimitSnapshot,
   TaskSteerOutcome,
   TaskStopOutcome,
@@ -1068,6 +1069,19 @@ export interface McpHost {
    * 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 工具如实报 internal_error，绝不假装追加成功。
    */
   readonly steerTask?: (taskId: string, instruction: string, by: string) => Promise<TaskSteerOutcome>;
+  /**
+   * **运行中延长墙钟**口（steer 延时模式，@since task_1797841281754_3）——
+   * `stratix_task_steer` 的第三分支（`timeout_ms` + `reason`）的数据面。
+   *
+   * 权威实现 = app/services/task-service.ts 的 `TaskService.extendTaskTimeout`（唯一一份语义：
+   * 合同写 + 审计 + 在飞轮次续期）。缺省 = 本进程没有执行环 ⇒ 工具如实报 internal_error。
+   */
+  readonly extendTaskTimeout?: (
+    taskId: string,
+    timeoutMs: number,
+    reason: string,
+    by: string
+  ) => Promise<TaskTimeoutExtendOutcome>;
   /**
    * steer 投递结局读口（task_1797364262794_1）—— `stratix_task_steer` 受理回执的
    * `deliveryOutcome` 字段数据面。权威实现 = app 层 TaskService 的同名读口（受理登记 →

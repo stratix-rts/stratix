@@ -168,7 +168,10 @@ import {
   withTaskEngineBuildEvidence,
 } from './service/task-engine-build-evidence';
 import { resolveTaskEnginePackageDirFromModuleDir } from './service/task-engine-package-dir';
-import { createTaskPathAuthorizationService } from './service/task-path-authorization';
+import {
+  appendTaskTimeoutExtensionAudit,
+  createTaskPathAuthorizationService,
+} from './service/task-path-authorization';
 import { createWipBaseResolverNode } from './service/wip-base';
 import { createWipTouchedFilesProbeNode } from './service/wip-touched-files';
 
@@ -627,6 +630,26 @@ export async function startGatewayService(
         // 追加指令审计口（steer S2b / mission_1796770596115_10）：受理一条追加指令时落一行审计。
         // 与 goal 泵钩子同一条穿线路径（boot options → 执行环 → task-service）。
         onTaskSteer: (entry) => taskSteerAudit.append(entry),
+        // 墙钟延长审计口（steer 延时模式，@since task_1797841281754_3）：受理一次延长落一行审计 ——
+        //   与路径补授权同一个文件、同一个写口（appendTaskTimeoutExtensionAudit，
+        //   `kind: 'timeout_extension'` 区分两类授权行）。fire-and-forget：落盘失败不影响
+        //   受理结果，只留一行 warn（与 steer 审计同一条口径）。
+        onTaskTimeoutExtend: (entry) => {
+          void appendTaskTimeoutExtensionAudit(dataDir, {
+            taskId: entry.taskId,
+            characterId: entry.characterId,
+            who: entry.who,
+            at: entry.at,
+            old_deadline_at: entry.oldDeadlineAt,
+            new_deadline_at: entry.newDeadlineAt,
+            reason: entry.reason,
+          }).catch((error: unknown) => {
+            console.warn(
+              `[task-timeout-extend] 审计落盘失败（${entry.taskId}）：` +
+                `${error instanceof Error ? error.message : String(error)}`
+            );
+          });
+        },
         db: db.getDatabase() as unknown as SqliteDatabaseLike,
         snapshotPath,
         // 日志口穿线（task_1797552281228_25）：启动对账缺口行这类周期类目经降噪门窗口
@@ -850,6 +873,16 @@ export async function startGatewayService(
    */
   const steerTask = service.taskService
     ? (taskId: string, instruction: string, by: string) => service.taskService!.steerTask(taskId, instruction, by)
+    : undefined;
+  /**
+   * 运行中延长墙钟口（steer 延时模式，@since task_1797841281754_3）—— `stratix_task_steer`
+   * 第三分支（`timeout_ms`）的数据面。接的是**执行环**（app 层 task-service）：合同写、
+   * 审计与在飞轮次续期都只有它做得成。没接执行环的宿主 ⇒ 不挂这个键 ⇒ 工具如实报
+   * internal_error，绝不假装延长。与 steerTask 同纪律。
+   */
+  const extendTaskTimeout = service.taskService
+    ? (taskId: string, timeoutMs: number, reason: string, by: string) =>
+        service.taskService!.extendTaskTimeout(taskId, timeoutMs, reason, by)
     : undefined;
   /**
    * steer 投递结局读口（task_1797364262794_1）—— `stratix_task_steer` 受理回执
@@ -1155,6 +1188,9 @@ export async function startGatewayService(
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   公共端点挂上 —— 外部 driver 从这里给在跑的任务追加一条指令。
     ...(steerTask ? { steerTask } : {}),
+    // 运行中延长墙钟口（steer 延时模式，@since task_1797841281754_3）：公共端点挂上 ——
+    //   外部 driver 从这里给在跑的任务续命（stratix_task_steer 第三分支的数据面）。
+    ...(extendTaskTimeout ? { extendTaskTimeout } : {}),
     // steer 投递结局读口（task_1797364262794_1）：与 steerTask 同接执行环 —— 回执
     //   deliveryOutcome 字段的数据面；没接执行环的宿主不挂这个键 ⇒ 回执如实 null。
     ...(steerDeliveryOutcome ? { steerDeliveryOutcome } : {}),
@@ -1241,6 +1277,9 @@ export async function startGatewayService(
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   副驾端点一并挂上（与 stopTask 同款）—— 数据面保持同一份，将来开白名单不必再补接线。
     ...(steerTask ? { steerTask } : {}),
+    // 运行中延长墙钟口（steer 延时模式，@since task_1797841281754_3）：副驾端点一并挂上
+    //   （与 steerTask 同款）—— 数据面保持同一份，将来开白名单不必再补接线。
+    ...(extendTaskTimeout ? { extendTaskTimeout } : {}),
     // steer 投递结局读口（task_1797364262794_1）：与 steerTask 同接执行环 —— 回执
     //   deliveryOutcome 字段的数据面；没接执行环的宿主不挂这个键 ⇒ 回执如实 null。
     ...(steerDeliveryOutcome ? { steerDeliveryOutcome } : {}),

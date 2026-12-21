@@ -583,6 +583,23 @@ export interface SpawnOptions {
    */
   readonly timeoutDeadlineAt?: number;
   /**
+   * 墙钟**续期**钩子（steer 延时模式，@since task_1797841281754_3）——
+   *   本轮墙钟武装完成后，runtime 把「把到期时刻往后推」的句柄递给派单侧
+   *   （`extendDeadlineAt(at)`：受理成功返回 true、拒收返回 false）。
+   *   派单侧在追加授权受理后调用它 ⇒ 本进程的墙钟计时器与外层兜底巡检**继续共用同一到期时刻**
+   *   （B-2 的锚点合一教训在这里的延伸：续期后两边也必须同一拍）。
+   *
+   * 口径：
+   *   - 缺省 = 不注 ⇒ 零行为变更（增强缺席 = 零行为变更，与 `workspace` / `onIdleCheck` 同一条既有先例）；
+   *   - 只延不缩：`at` 不比当前到期时刻更晚 ⇒ 句柄拒收（返回 false）；
+   *   - 已触发 / 未武装 ⇒ 拒收（返回 false）：事后回填没有意义，也不许复活已到点的墙钟；
+   *   - 钩子本身抛错由 runtime 捕获只记日志（不影响本轮 spawn 的既有行为）。
+   */
+  readonly onWallClockArmed?: (api: {
+    /** 把墙钟到期时刻推进到 `at`（epoch ms）。返回是否受理（false = 拒收，调用方只记日志）。 */
+    readonly extendDeadlineAt: (at: number) => boolean;
+  }) => void;
+  /**
    * 空闲超时（ms）：连续这么久没有非空 stdout 活动即终止；缺省 / 非正数 = 不启用。
    * 与 timeoutMs 正交：前者看「是否还在产出」，后者看「总耗时」。
    */

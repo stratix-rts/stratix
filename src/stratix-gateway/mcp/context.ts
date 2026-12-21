@@ -51,6 +51,7 @@ import type {
   PullHeartbeatOutcome,
   PullQuestionOutcome,
   PullQuestionRequest,
+  TaskTimeoutExtendOutcome,
   TaskRateLimitSnapshot,
   TaskSteerOutcome,
   TaskStopOutcome,
@@ -245,6 +246,18 @@ export interface CoreMcpHostOptions {
    *   internal_error，绝不「改个状态就算追加过了」（那会让 worker 拿着旧口径继续跑）。
    */
   readonly steerTask?: (taskId: string, instruction: string, by: string) => Promise<TaskSteerOutcome>;
+  /**
+   * **运行中延长墙钟**口（steer 延时模式，@since task_1797841281754_3）——
+   * `stratix_task_steer` 的第三分支（`timeout_ms` + `reason`）的数据面。
+   * 生产实现 = app 层 task-service 的 `extendTaskTimeout`（权威语义只有那一份）。
+   * 缺省 = 本进程没有执行环 ⇒ 工具如实报 internal_error，绝不假装延长成功。
+   */
+  readonly extendTaskTimeout?: (
+    taskId: string,
+    timeoutMs: number,
+    reason: string,
+    by: string
+  ) => Promise<TaskTimeoutExtendOutcome>;
   /**
    * steer 投递结局读口（task_1797364262794_1）—— `stratix_task_steer` 受理回执
    * `deliveryOutcome` 字段的数据面。生产实现 = app 层 TaskService 的同名读口（受理登记 →
@@ -749,6 +762,9 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     //   缺省不挂这个键 —— 工具据此如实报"本进程没有任务执行环"（internal_error），
     //   绝不假装追加成功。
     ...(options.steerTask ? { steerTask: options.steerTask } : {}),
+    // 运行中延长墙钟口（steer 延时模式，@since task_1797841281754_3）：缺省不挂这个键 ——
+    //   工具据此如实报"本进程没有任务执行环"（internal_error），绝不假装延长成功。
+    ...(options.extendTaskTimeout ? { extendTaskTimeout: options.extendTaskTimeout } : {}),
     // steer 投递结局读口（task_1797364262794_1）：缺省不挂这个键 —— 宿主没接 ⇒ 工具回执
     //   deliveryOutcome 如实 null（可空字段，绝不造默认值假装投过）。
     ...(options.steerDeliveryOutcome ? { steerDeliveryOutcome: options.steerDeliveryOutcome } : {}),

@@ -178,7 +178,11 @@ import { createTaskDriverService, type TaskDriverService } from '../../app/servi
 import type { TaskResultService } from '../../app/services/task-result';
 import { createNodeTaskResultService } from '../../app/services/task-result-node';
 import { runTaskRetry } from '../../app/services/task-retry';
-import type { TaskSteerAuditEntry, TaskTransportFactory } from '../../app/services/task-service';
+import type {
+  TaskSteerAuditEntry,
+  TaskTimeoutExtendAuditEntry,
+  TaskTransportFactory,
+} from '../../app/services/task-service';
 import { readTaskWorkspaceRegistry } from '../../app/services/task-workspace-lifecycle-node';
 import { onWorldEvent } from '../../core/bus';
 import type { CommandRejectionPort } from '../../core/command-rejection';
@@ -417,6 +421,13 @@ export interface ServiceBootOptions {
    * 缺省 = 不注：追加指令照常受理，只是没有审计留痕（行为与该端口存在前逐字一致）。
    */
   readonly onTaskSteer?: (entry: TaskSteerAuditEntry) => void;
+  /**
+   * 墙钟延长审计口（steer 延时模式，@since task_1797841281754_3）—— 透传给执行环 ——
+   *   受理一次墙钟延长时把审计条目交给它（组合根给的是落盘实现，一行一条 JSON，
+   *   与路径补授权同写口）。缺省 = 不注：延长照常受理，只是没有审计留痕
+   *   （行为与该端口存在前逐字一致）。
+   */
+  readonly onTaskTimeoutExtend?: (entry: TaskTimeoutExtendAuditEntry) => void;
   /**
    * 扇出闸的生效上限读口（SAC W1）：透传给 createStratixService → 任务管理器 ——
    * 带 parent 的入队在 core 入队分支按它给的上限复审。组合根给的闭包读 A2 的调度策略文件
@@ -1066,6 +1077,8 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       ...(options.goalRounds ? { goalRounds: options.goalRounds } : {}),
       // 追加指令审计口（steer S2b）：给了才传 —— 受理一条追加指令时落一行审计。
       ...(options.onTaskSteer ? { onTaskSteer: options.onTaskSteer } : {}),
+      // 墙钟延长审计口（steer 延时模式）：给了才传 —— 受理一次延长落一行审计。
+      ...(options.onTaskTimeoutExtend ? { onTaskTimeoutExtend: options.onTaskTimeoutExtend } : {}),
       rescueTaskArtifacts,
       // 普通派单仍等价于继承 service cwd；声明 workspace 时这里同时是 git 基点所在项目根。
       cwdProvider: resolveDispatchRoot,
