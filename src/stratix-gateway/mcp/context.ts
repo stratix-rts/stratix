@@ -82,7 +82,7 @@ import type {
 } from '../service/task-path-authorization';
 
 import type { ReconcileReportSnapshot } from './reconcile-report';
-import type { DeliveryCommitGateProbe , EvalOptimizeDecisionPort , GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, MissionAggregateSettler, MissionLineageReevaluator, ProgramMcpPort, TaskReferenceFileProbe, TaskOrphanSettleOutcome, WipTouchedFilesProbe } from './types';
+import type { DeliveryCommitGateProbe , EvalOptimizeDecisionPort , GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, MissionAggregateSettler, MissionLineageReevaluator, ProgramMcpPort, TaskReferenceFileProbe, TaskOrphanSettleOutcome, WipBaseProbe, WipTouchedFilesProbe } from './types';
 
 
 export interface CoreMcpHostOptions {
@@ -124,6 +124,14 @@ export interface CoreMcpHostOptions {
    * 缺省 = 不挂这个键 ⇒ 派单行为逐字不变（没有执行环 / 没有 git 的宿主）。
    */
   readonly wipTouchedFiles?: WipTouchedFilesProbe;
+  /**
+   * **续 WIP 基点解析口**（@since task_1797841741629_8）—— 接到 `host.wipBase`：
+   * 派单带 `continueFromTaskId` 时据此解析「登记处的 WIP 快照提交」当新任务基点
+   * （解析不出 ⇒ 零副作用拒收并指路改用 base-ref）。
+   * 生产实现 = stratix-gateway/service/wip-base.ts（登记处 + git 的只读解析口）。
+   * 缺省 = 不挂这个键 ⇒ 不带 continueFromTaskId 的派单行为逐字不变。
+   */
+  readonly wipBase?: WipBaseProbe;
   /**
    * **交付提交态守卫**（@since task_1797555065214_35）—— 接到 `host.deliveryCommitGate`：
    * worker 报交付（`stratix_task_complete`）**之前**先问一句「工作区的改动有没有落成提交」——
@@ -693,6 +701,10 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     //   （同一 baseCommit 上 touched − allowedPaths 差集非空 ⇒ 零副作用拒收）；
     //   没给就不挂这个键 —— 派单行为逐字不变。
     ...(options.wipTouchedFiles ? { wipTouchedFiles: options.wipTouchedFiles } : {}),
+    // 续 WIP 基点解析口（@since task_1797841741629_8）：派单带 continueFromTaskId 时
+    //   据此解析「登记处的 WIP 快照提交」当新任务基点；没给就不挂这个键 ——
+    //   不带 continueFromTaskId 的派单行为逐字不变。
+    ...(options.wipBase ? { wipBase: options.wipBase } : {}),
     // 交付提交态守卫（@since task_1797555065214_35）：worker 报交付前的「有没有落成提交」前置；
     //   没给就不挂这个键 —— 交付行为逐字不变。
     ...(options.deliveryCommitGate ? { deliveryCommitGate: options.deliveryCommitGate } : {}),

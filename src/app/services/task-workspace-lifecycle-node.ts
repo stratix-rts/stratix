@@ -93,6 +93,18 @@ export const WORKTREE_TASK_ENGINE_STALENESS_UNVERIFIED_NOTICE =
   + '如遇来源不明的运行时行为，可在交付合同自带 npm run build:task-engine 前置，'
   + '不得直接写入共享检出的 node_modules。';
 
+/**
+ * **WIP 快照提交的主题**（单一事实源 · @since task_1797841741629_8）——
+ *   收尾快照用它造提交，续 WIP 基点解析口（gateway/service/wip-base.ts）用它认提交。
+ *
+ * why 抽成函数而不是各写各的字面量：读口与写口必须逐字一致 ——
+ *   主题差一个字，续 WIP 的基点解析就会把「worker 自己的提交」当成 WIP 快照（或反过来），
+ *   判据漂在两处 ⇒ 迟早对不上。
+ */
+export function wipCommitSubject(taskId: string): string {
+  return `chore(stratix): WIP ${taskId}`;
+}
+
 export interface TaskWorkspaceRegistryEntry {
   readonly taskId: string;
   readonly sourceRoot: string;
@@ -1816,7 +1828,7 @@ export function createNodeTaskWorkspaceLifecycle(
           if (staged) {
             await runGit(directory, [
               '-c', 'user.name=Stratix', '-c', 'user.email=stratix@localhost',
-              'commit', '-m', `chore(stratix): WIP ${taskId}`,
+              'commit', '-m', wipCommitSubject(taskId),
             ], gitOptions);
           }
           break;

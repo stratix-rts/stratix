@@ -168,6 +168,7 @@ import {
 } from './service/task-engine-build-evidence';
 import { resolveTaskEnginePackageDirFromModuleDir } from './service/task-engine-package-dir';
 import { createTaskPathAuthorizationService } from './service/task-path-authorization';
+import { createWipBaseResolverNode } from './service/wip-base';
 import { createWipTouchedFilesProbeNode } from './service/wip-touched-files';
 
 
@@ -999,6 +1000,17 @@ export async function startGatewayService(
       ?? loadTaskById(db.getDatabase() as unknown as SqliteDatabaseLike, taskId)?.characterId,
     logger: (message) => console.warn(`[Stratix][gateway] ${message}`),
   });
+  // 续 WIP 基点解析口（@since task_1797841741629_8）：派单带 continueFromTaskId 时，
+  //   答「被续任务登记处里有没有一笔可当新任务基点的 WIP 快照提交」——
+  //   事实源 = 工作区登记处（+ git 核对提交主题与可达性），不猜、不替派单方挑基点。
+  //   cwd 问 booted.resolveDispatchRoot（与分支探针 / 触点探针同一个解析口）：
+  //   新工作区就建在那儿 ⇒ WIP 提交必须在**那儿**解析得出，否则建不出工作区。
+  //   公共端点与副驾端点**同一个实例**（只读口，无共享态）。
+  const wipBase = createWipBaseResolverNode({
+    repoCwd: () => booted.resolveDispatchRoot(),
+    dataDir: () => dataDir,
+    logger: (message) => console.warn(`[Stratix][gateway] ${message}`),
+  });
   // 交付提交态守卫（@since task_1797555065214_35）：worker 报交付**之前**问一句
   //   「工作区的改动有没有落成提交」—— 工作区压着未提交改动、而 HEAD 仍停在登记基点
   //   ⇒ 拒绝收付并给「如何正确交付」的一行指引。
@@ -1125,6 +1137,9 @@ export async function startGatewayService(
     // 续 WIP 触点探针（@since task_1797257833770_50）：派单受理前的续 WIP 预检据此生效
     //   （本角色续用范围的同 base 触点 − allowedPaths 差集非空 ⇒ 零副作用拒收）。公共端点与副驾端点同一把尺子。
     wipTouchedFiles,
+    // 续 WIP 基点解析口（@since task_1797841741629_8）：派单带 continueFromTaskId 时
+    //   据此把「登记处的 WIP 快照提交」当新任务基点。公共端点与副驾端点同一把尺子。
+    wipBase,
     // 交付提交态守卫（@since task_1797555065214_35）：worker 报交付前的「有没有落成提交」前置
     //   （工作区压着未提交改动且没有新增 commit ⇒ 拒绝收付）。公共端点与副驾端点同一把尺子。
     deliveryCommitGate,
@@ -1206,6 +1221,9 @@ export async function startGatewayService(
     // 续 WIP 触点探针（@since task_1797257833770_50）：副驾端点与公共端点同一把尺子
     //   （副驾白名单里也有 stratix_task_assign —— 不挂这个键 ⇒ 副驾端点的续 WIP 预检缺席）。
     wipTouchedFiles,
+    // 续 WIP 基点解析口（@since task_1797841741629_8）：副驾端点与公共端点同一把尺子
+    //   （不挂这个键 ⇒ 副驾端点派不了续 WIP 单：continueFromTaskId 会被拒收并指路）。
+    wipBase,
     // 交付提交态守卫（@since task_1797555065214_35）：副驾端点与公共端点同一把尺子
     //   （不挂这个键 ⇒ 副驾端点的交付前置缺席，交付行为逐字不变）。
     deliveryCommitGate,
