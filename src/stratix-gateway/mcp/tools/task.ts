@@ -3556,6 +3556,9 @@ export const taskStatusTool: ToolSpec = {
     'contract-question.json）时实时带出 —— question 提问原文、blocking 是否阻塞、asked_at 提问落盘毫秒时间、',
     'requested_paths 声称漏列的落点；提问被裁决后（改名 .answered 归档）自动回落为空数组。读不干净时',
     '（文件坏 / 超限）额外带一行 pending_questions_warning，提问按无提问处理，查询本身不受影响。',
+    'output_activity 恒在（null = 未知）：这条任务最近一次被观测到「还在产出」的时刻 ——',
+    'last_output_at（ms 时间戳）。拿它与当前时刻相减即得「多久没产出」；没观测到（本进程没跑过这条',
+    '任务的落库观测 / 服务重启后台账清空）⇒ null，如实当未知，不当成 0 或当前时刻。',
     '错误：task_not_found（store 与库行都不存在，含 GC 已删除）/ internal_error（库读失败）。',
   ].join('\n'),
   inputSchema: {
@@ -3638,6 +3641,12 @@ export const taskStatusTool: ToolSpec = {
     const pendingQuestions = pendingQuestionsReading?.questions ?? [];
     const pendingQuestionsWarning = pendingQuestionsReading?.warning;
 
+    // 输出活动读数（@since task_1797857393388_25）：「这条任务最近一次被观测到还在产出」的时刻 ——
+    //   派单方据此能算出**输出冻结了多久**（上游静默挂起时信封尾部会冻结，而 idle 看门狗
+    //   被 `api-request` 这类会话事件喂活、硬顶不触发 ⇒ 只有这个读面能让机器看见冻结）。
+    //   缺口如实：读口缺席 / 没观测到 ⇒ null（**未知**，绝不拿 0 或当前时刻冒充「对过账」）。
+    const outputActivity = host.taskOutputActivity ? host.taskOutputActivity(task.id) : null;
+
     return toToolResult({
       ok: true,
       data: {
@@ -3665,6 +3674,14 @@ export const taskStatusTool: ToolSpec = {
           ...(item.assumption !== undefined ? { assumption: item.assumption } : {}),
         })),
         ...(pendingQuestionsWarning ? { pending_questions_warning: pendingQuestionsWarning } : {}),
+        // 输出活动读数（@since task_1797857393388_25）：**恒有**这个键（没观测到 ⇒ null = 未知）。
+        //   last_output_at = 最近一次被观测到「运行中 + 有产出」的时刻（ms 时间戳）；
+        //   消费方拿它与自己的当前时刻相减即得「多久没产出」。
+        //   why null 而不是缺键：compact 投影会把 null 字段丢键（mcp/compact.ts）⇒
+        //   线面上「键不存在」与「键为 null」同义；这里在 handler 层面保留 null 以便如实表达未知。
+        output_activity: outputActivity
+          ? { last_output_at: outputActivity.lastOutputAt }
+          : null,
         created_at: task.createdAt,
         started_at: task.startedAt,
         ended_at: task.endedAt,
