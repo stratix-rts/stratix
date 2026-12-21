@@ -34,6 +34,7 @@ import type {
 import type { AtlasProjectionService } from '../../app/services/atlas-projection-service';
 import type { ContextFileStore } from '../../app/services/context-file';
 import type { PoolUsageTaskFact } from '../../app/services/dispatch-instance-stagger';
+import type { DispatchPumpSnapshot } from '../../app/services/dispatch-pump-service';
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
 import type { PendingContractQuestionsReading } from '../../app/services/dispatch-contract-question';
 import type {
@@ -940,6 +941,23 @@ export interface McpHost {
   readonly adoptResidualTask?: (taskId: string) => ResidualAdoptionOutcome;
   /** Agent 任务结果信封/批量/等待读口；与 HTTP 共用同一服务实例。 */
   readonly taskResults?: TaskResultService;
+  /**
+   * 调度泵快照读口（@since task_1797849834803_21）—— `stratix_queue_status` 的池容量段数据面：
+   * 各池「在办数（inFlight）/ 在办上限（capacity）」来自泵上一拍的池视图（PoolView，
+   * 见 src/core/dispatch/pump.ts 的 PoolView / poolCapacityOf —— 上限的权威判据在那里）。
+   *
+   * why 是端口：泵实例与租约是 app/service 层的运行期事实，MCP 工具层零 fs、不持泵引用
+   * （见本文件头纪律）—— 组合根（src/stratix-gateway/index.ts）挂
+   * `() => booted.service.dispatchPump?.snapshot() ?? null` 即可，公共端点与副驾端点同一把尺子。
+   *
+   * 契约：
+   *   - **只读** —— 读的是泵内存快照，不触发泵拍、不写任何状态；
+   *   - 返回 `null` = 本进程没接泵（没起执行环 / `dispatchPump: false` / 开关关）⇒
+   *     工具按「池容量不可知」如实投影，绝不编一份 0/0 冒充「池空着」。
+   *
+   * 缺省 = 本进程没有泵读口（stdio 等宿主）⇒ 不挂这个键 ⇒ 工具行为与「没接泵」同口径。
+   */
+  readonly dispatchPumpSnapshot?: () => DispatchPumpSnapshot | null;
   /**
    * **未裁决合同提问读口**（@since task_1797841297758_5）—— `stratix_task_status` 的
    * `pending_questions` 段用：实时读任务工作区 `.stratix-scratch/contract-question.json` 的现场。
