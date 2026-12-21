@@ -159,6 +159,7 @@ import {
 } from './service/reconcile-death-channel';
 import { feedReconcileSuggestions } from './service/reconcile-suggestion-feeder';
 import { createReleaseDeployNode } from './service/release-deploy-node';
+import { createReleaseDriftNode } from './service/release-drift-node';
 import {
   resolveRetainedWorkspaceReclaimConfig,
   type RetainedWorkspaceReclaimConfig,
@@ -1133,6 +1134,16 @@ export async function startGatewayService(
   // 端口窄口：host.releaseDeploy 只要「给期望提交 → 回执」（actor / projectRoot 由工具层带）。
   const releaseDeploy = (input: { readonly expectedCommit?: string; readonly actor: string; readonly projectRoot: string }) =>
     releaseDeployNode.deploy(input);
+  // 发版漂移只读探针（@since task_1797886721654_14）：stratix_release_drift 的数据面 ——
+  //   运行中实例的提交（**与 health.commit 同源**：runtimeIdentity 这同一份）vs origin/master
+  //   的落后合并清单。只读 git（rev-parse / merge-base --is-ancestor / log；绝不 fetch）、
+  //   不重启、不改任何引用 —— 执行面仍是 stratix_release_deploy。
+  //   公共端点与副驾端点**同一个实例**（同一把尺子）。
+  const releaseDriftNode = createReleaseDriftNode({
+    runtimeCommit: runtimeIdentity.commit,
+    cwd: process.cwd(),
+  });
+  const releaseDrift = () => releaseDriftNode.drift();
   // 交付血统重评口（@since mission_1797347877314_48 · R3）：待复核态里「唯一未过检查点是交付血统」的
   //   编组任务，在读路径（stratix_mission_status）上重新问一遍血统 —— 已并回就受控关单。
   //   落点是 service 进程持有的 core mission manager（与 stratix_mission_complete 同一条相位机、
@@ -1258,6 +1269,9 @@ export async function startGatewayService(
     //   走收尾三步；公共端点留同一把尺子给外部 driver）。
     mergeDelivery,
     releaseDeploy,
+    // 发版漂移只读口（@since task_1797886721654_14）：公共端点挂上（外部 driver 从这里看
+    //   实例落后主线几个合并 —— 漂移可观测，不自动重启）。
+    releaseDrift,
     authorizeTaskPaths: (input) => taskPathAuthorization.authorize(input),
     ...(pullClaims ? pullClaims : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
@@ -1354,6 +1368,9 @@ export async function startGatewayService(
     //   副驾白名单里这四件编排工具已开，收尾三步（并回 → 发版 → 升级上报）在副驾端点走。
     mergeDelivery,
     releaseDeploy,
+    // 发版漂移只读口（@since task_1797886721654_14）：副驾端点一并挂上（公共端点同一把尺子）——
+    //   数据面保持同一份探针；副驾白名单未开这件工具，端口先挂着（将来开白名单不必再补接线）。
+    releaseDrift,
     // 服务端版本发现口（@since task_1797448002857_5）：副驾端点的 world_snapshot 同样可查
     //   版本面 —— 副驾白名单里也有 world_snapshot（ATLAS_COPILOT_MCP_TOOL_NAMES 第一条）。
     serverIdentity: mcpServerIdentity,

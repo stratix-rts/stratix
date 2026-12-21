@@ -86,6 +86,7 @@ import type { CharacterView, HudCommand, ProjectInstanceId, TaskStatus, WorldSta
 import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/delivery-merge-node';
 import type { ReconcileDeathReceipt } from '../../stratix-gateway/service/reconcile-death-channel';
 import type { ReleaseDeployReceipt } from '../../stratix-gateway/service/release-deploy-node';
+import type { ReleaseDriftOutcome } from '../../stratix-gateway/service/release-drift-node';
 import type { TaskOutputActivityReading } from '../service/task-output-activity';
 import type {
   TaskPathAuthorizationInput,
@@ -1575,6 +1576,21 @@ export interface McpHost {
     readonly actor: string;
     readonly projectRoot: string;
   }) => Promise<ReleaseDeployReceipt>;
+
+  /**
+   * 发版漂移读口（@since task_1797886721654_14）—— `stratix_release_drift` 的数据面：
+   * 运行中实例的提交（与 health.commit 同源）vs origin/master 的落后合并清单。
+   *
+   * why 是**端口**：git 只读命令要跑在有仓检出的宿主里（工具层零子进程 ——
+   *   mcp/tools/release.ts 只投影端口给的快照）；漂移是**活事实**（随 origin/master 前移而变），
+   *   不是开机快照，所以不能挂在 reconcile_report 那类一次性内存快照上。
+   *
+   * 权威实现 = stratix-gateway/service/release-drift-node.ts 的 `createReleaseDriftNode`
+   *   （只读 git：rev-parse / merge-base --is-ancestor / log；**绝不 fetch**）。
+   * 缺省 = 本进程没有仓检出（stdio 等宿主）⇒ 不挂这个键 ⇒ 工具如实报 internal_error，
+   *   绝不回「清单为空 + 计数 0」冒充同步。
+   */
+  readonly releaseDrift?: () => Promise<ReleaseDriftOutcome>;
 
   /**
    * 服务端版本发现口（@since task_1797448002857_5 · Agent 兼容 P0-5）—— world_snapshot

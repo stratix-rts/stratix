@@ -43,6 +43,7 @@ import {
   reviewSubmitTool,
 } from './tools/pull';
 import { reconcileReportTool } from './tools/reconcile';
+import { releaseDriftTool } from './tools/release';
 import { registryTool } from './tools/registry';
 import { sessionGetTool, sessionInterruptTool, sessionListTool, sessionResumeTool, sessionForkTool } from './tools/session';
 import { taskApproveTool, taskAssignTool, taskCancelTool, taskListTool, taskRejectTool, taskResultTool, taskStatusTool, taskSteerTool, taskWaitTool } from './tools/task';
@@ -172,6 +173,7 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   ...VISION_MCP_TOOLS, //   §2.58（task_1797212020026_48：vision 域新开 —— 白名单内截图给视觉模型看，位次排在相机域之后）
   evalConfirmTool, //       §2.61（自循环 needs_driver 副驾确认 —— eval 域新开，位次排在末尾）
   releaseDeployTool, //     §2.65（task_1797332795253_52：release 域新开 —— 发版动作口，排序位 33 排在末段）
+  releaseDriftTool, //      §2.76（task_1797886721654_14：release 域只读面 —— 实例提交 vs origin/master 的落后合并清单，排序位 33.5 紧跟发版动作口）
   escalateReportTool, //    §2.66（task_1797332795253_52：escalate 域新开 —— 升级上报受控投递，排序位 34 排在末尾）
   teamCreateTool, //      §2.74（task_1797772802273_4：team 域新开 —— 一句话建队服务端工具面，排序位 36 排在末段）
 ];
