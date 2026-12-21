@@ -159,6 +159,10 @@ import {
 } from './transport';
 import { isSameCommit } from './workspace-git-activity';
 
+// —— 交付成形缺省探针（@since task_1797817991848_18）——
+//   单一真相在 transport.ts 词汇表层；runtime 只转口缺省值（与 defaultCwdProvider 同款纪律）。
+import { defaultDeliveryFormProbe, type DeliveryFormProbe } from './transport';
+
 // —— 词汇表常量的单一来源在 transport.ts（R5 · task_1797332800898_54）——
 //   消费方（task-service 埋点 / death-source-replay 回放）只许 import 词汇表层，
 //   不许 import 传输实现文件 —— 所以标签常量搬进 transport.ts，这里转口保持 R2 出口不变。
@@ -933,6 +937,13 @@ export interface CliTransportDeps {
    */
   readonly workspaceGitActivityProbe?: WorkspaceGitActivityProbe;
   /**
+   * 交付成形探针（@since task_1797817991848_18 · mission_1797817978810_17）——
+   *   超预算裁决时问一次「挂载任务工作区的交付是否已成形」（HEAD 相对派单基点已前移）。
+   * 缺省 = {@link defaultDeliveryFormProbe}（恒 null = 判不了 ⇒ 按未成形）⇒
+   *   不注入时预算击杀语义与今日逐字一致（既有守卫用例零改动断言全绿）。
+   */
+  readonly deliveryFormProbe?: DeliveryFormProbe;
+  /**
    * 会话事件流探活口（@since task_1797480027087_12 · ②级探活）—— 空闲看门狗判死**之前**问一次
    *   「这个 CLI 会话最近还有没有事件」（转写 / 会话状态的最近事件时间）。
    *   判死双条件 = **输出静默 AND 探活失败**：这一级判「活」⇒ 静默不算挂死 ⇒ 豁免顺延。
@@ -1625,6 +1636,17 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
      *   随后的非 0 退出（killTree 造成的 143）也不许改写分类。
      */
     let rateLimited = false;
+
+    /**
+     * 预算优雅收尾的**状态账本**（@since task_1797817991848_18 · mission_1797817978810_17）。
+     *
+     * - `budgetGracefulStarted`：裁决的幂等闸 —— 成形判定**只问一次**（探针有 IO，
+     *   事件风暴里不逐条重问）；已裁决过 ⇒ 后续 admit 一律走「已裁决」的快路径。
+     * - `budgetGracefulComplete`：true = 「交付已成形 + 超预算」的优雅收尾成立 ——
+     *   击杀被豁免，终局由收尾链按 exit 0 补 done（带 budgetGracefulComplete 标记）。
+     */
+    let budgetGracefulStarted = false;
+    let budgetGracefulComplete = false;
 
     /**
      * 记下会话 id；**重复的同一个 id 不再上送**。
@@ -2476,10 +2498,69 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       if (terminateReason !== null) return false;
       if (effective.maxOutputEvents === undefined || effective.maxOutputEvents <= 0) return true;
       if (outputEventCount >= effective.maxOutputEvents) {
-        terminate('output_budget_exceeded');
+        // —— 预算击杀前的交付成形豁免（@since task_1797817991848_18 · mission_1797817978810_17）——
+        //   成形 ⇒ 不击杀，转优雅收尾：停输入（后续产出类事件不再上送）、停看门狗，
+        //   等进程自然退出，照现行回执链补 done(exit 0)，带 `budgetGracefulComplete` 标记
+        //   ⇒ 上层照既有 complete 路径正常收尾，manifest / 回执面能看出超预算收尾。
+        //   判不了（无工作区 / 探针缺席 / null / false / 抛错）⇒ 照旧击杀（fail closed，
+        //   与改动前逐字一致）。裁决只问一次（幂等闸）；裁决在途的 admit 一律 false（停输入）。
+        if (budgetGracefulStarted) return false;
+        budgetGracefulStarted = true;
+        void tryBudgetGracefulShutdown().then((granted) => {
+          if (granted) return; // 优雅收尾链已接管终局（等进程自然退出，见 run 收尾）。
+          terminate('output_budget_exceeded'); // 未成形 / 判不了 ⇒ 现行击杀语义逐字恢复。
+        });
         return false;
       }
       outputEventCount += 1;
+      return true;
+    };
+
+    /**
+     * 预算击杀前的**交付成形裁决**（@since task_1797817991848_18 · mission_1797817978810_17）。
+     *
+     * 事实源 = 挂载任务工作区段（`options.workspace`，同空闲看门狗的 git 活性信号源）：
+     *   注入的交付成形探针回答「HEAD 是否相对派单基点已前移」（交付 commit 成形；
+     *   报告落盘由收尾 WIP 快照随 commit 一并裹进，commit 前移已覆盖成形判定）。
+     * 三态收口成二态：判不了（null / 探针缺席 / 无工作区 / 抛错）一律按**未成形**
+     *   （fail closed：优雅收尾是放宽面，探针坏了绝不把击杀语义放跑）。
+     * return true = 优雅收尾成立（本函数内已停输入/停看门狗并接管终局）；
+     * return false = 照旧击杀（调用方必须立刻 `terminate('output_budget_exceeded')`）。
+     */
+    const tryBudgetGracefulShutdown = async (): Promise<boolean> => {
+      // 成形 + 超预算 + 进程已退出：没有可等的自然退出（等不到 exit 事件）⇒ 退回击杀，
+      //   不制造「优雅收尾但永远没有 done」的悬死形态。
+      if (processHasExited) return false;
+      const workspace = options.workspace ?? null;
+      let deliveryFormed = false;
+      if (workspace !== null) {
+        try {
+          const form = await deps.deliveryFormProbe?.({
+            workspacePath: workspace.path,
+            baseline: workspace.baseCommit,
+          });
+          deliveryFormed = form === true;
+        } catch (error) {
+          // 探针抛错 = 判不了 ⇒ 按未成形（不编造结论），击杀语义照旧。
+          logger(`[cli-transport] 交付成形探测失败（按未成形处理，预算击杀照旧）：${describe(error)}`);
+        }
+      }
+      if (!deliveryFormed) return false;
+      // —— 优雅收尾成立 ——
+      //   同步竞态守卫：探针 IO 期间墙钟 / abort / idle 可能已赢下首因裁决
+      //   （terminateReason 已设、进程正在被收）⇒ 优雅收尾让位，绝不覆盖首因。
+      //   此检查到赋值之间无 await（同步段），判定即生效。
+      if (terminateReason !== null) return false;
+      budgetGracefulComplete = true;
+      //   看门狗（墙钟 / idle / abort）**全部保留**：优雅窗口通常只是收尾前的自静默
+      //   （worker 在落最后一段状态），几秒内自然退出；万一进程悬挂不退，既有看门狗
+      //   照旧到点收尸（terminate → killTree），终局分类仍由优雅账本判 done
+      //   （交付已成形）—— 兜底能力从不让渡，不制造「优雅收尾 + 永不退出」的悬死形态。
+      logger(
+        `[cli-transport] 输出事件数到预算 ${effective.maxOutputEvents}，但交付已成形 ` +
+          `（工作区 HEAD 已前移）—— 不击杀，转优雅收尾：停输入，等进程自然退出，` +
+          `照常回执 complete（budget_overflow_graceful）`
+      );
       return true;
     };
 
@@ -2715,6 +2796,34 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         //   这里只在流收尾前补等收割结算（此刻 exitCode 已可用、进程已死），
         //   保证「判死已结算」时整棵树确实收干净了。
         await settleReap();
+        return;
+      }
+
+      // —— 输出预算的优雅收尾（@since task_1797817991848_18 · mission_1797817978810_17）——
+      //   到位判定：本分支必须走在终止原因分支**之前** —— 因为它**就是**终止原因
+      //   「output_budget_exceeded」的豁免形态（终止裁决位已被占，但**没有杀树**）。
+      //   上面的限流分支不命中（没走 rate_limited 路径）；此处不截胡就会掉进下面的
+      //   `if (terminateReason)` 分支被翻成 error{output_budget_exceeded} 失败终局。
+      //   分类依据只认优雅账本（budgetGracefulComplete），不读 terminateReason ——
+      //   优雅裁决**不经过** terminate()（不杀树、不发死亡链）；此刻进程已自然退出，
+      //   退出码如实透传（exit 143 等也不翻失败 —— 成形判据成立时交付已完成）。
+      if (budgetGracefulComplete) {
+        logger(
+          `[cli-transport] 输出预算优雅收尾结算：进程自然退出（exitCode=${exitCode}），` +
+            `补 done 回执（budget_overflow_graceful，交付 commit 已成形）`
+        );
+        yield {
+          type: 'done',
+          exitCode,
+          text: lastText,
+          sessionId,
+          ...(usageFields()),
+          budgetGracefulComplete: {
+            eventsSeen: effective.maxOutputEvents ?? 0,
+            budget: effective.maxOutputEvents ?? 0,
+            deliveryEvidence: 'workspace-head-advanced',
+          },
+        };
         return;
       }
 
@@ -2965,6 +3074,14 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       if (killTimer !== undefined) clearTimeout(killTimer);
       if (exitDrainTimer !== undefined) clearTimeout(exitDrainTimer);
       if (effective.signal) effective.signal.removeEventListener('abort', onAbort);
+      // 输出预算优雅收尾的**审计留痕**（@since task_1797817991848_18）：只要优雅账本成立，
+      //   无论终局从哪条路收（正常 done / finally 提前收），都留一行结构化事实。
+      if (budgetGracefulComplete) {
+        logger(
+          `[cli-transport] budget_overflow_graceful：输出事件到预算 ${effective.maxOutputEvents}，` +
+            `交付已成形（工作区 HEAD 已前移），进程自然退出，未杀树`
+        );
+      }
       // 用量日志（@since B06a）：本轮见到过用量才打、只打一行 —— 成功 / 自报失败 / 非零退出同一口径。
       if (seenUsage !== undefined) {
         logger(

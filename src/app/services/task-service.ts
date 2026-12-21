@@ -8476,6 +8476,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           // 标题回写（@since v3.11，task_155）：收尾前把生成标题落上去 ——
           //   任务一收尾，任务单就进终态，终态不再改写（core/mission 的铁律）。
           applyGeneratedTitle(output, true);
+          // —— 输出预算优雅收尾的留痕（@since task_1797817991848_18 · mission_1797817978810_17）——
+          //   done 带了 budgetGracefulComplete ⇒ 这笔交付是「交付成形后再超预算，转优雅收尾」来的：
+          //   击杀被豁免、终局照旧走 complete —— 这里只补一行会话 step 把口径说出来，
+          //   settle → complete 链逐字不动（回执自然带 complete + 本 step 留痕可审计）。
+          if (event.budgetGracefulComplete !== undefined) {
+            recorder.step(
+              task.id,
+              '输出预算优雅收尾',
+              `maxOutputEvents=${event.budgetGracefulComplete.budget}；` +
+                `交付=工作区 HEAD 已前移（${event.budgetGracefulComplete.deliveryEvidence}）；` +
+                `标记 budget_overflow_graceful`,
+            );
+          }
           // task_049：挂起检测 —— 只对被指示过「先出计划」的任务生效（没指令就没有协议
           // 义务，普通任务碰巧输出标记行也只是文本）。命中 → 挂起占位，return 'awaiting'
           //（不释放 busy、不 settle —— 门等的是用户裁决，不是时钟）。
@@ -8750,6 +8763,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             return;
           }
           if (event.sessionId !== null) rememberTaskSessionId(task.id, kind, event.sessionId); // steer S1
+          // —— 输出预算优雅收尾的留痕（@since task_1797817991848_18 · mission_1797817978810_17）——
+          //   续段环与首发环同一口径（见 runTask done 分支的同名注释）：补一行 step，链不动。
+          if (event.budgetGracefulComplete !== undefined) {
+            recorder.step(
+              task.id,
+              '输出预算优雅收尾',
+              `maxOutputEvents=${event.budgetGracefulComplete.budget}；` +
+                `交付=工作区 HEAD 已前移（${event.budgetGracefulComplete.deliveryEvidence}）；` +
+                `标记 budget_overflow_graceful`,
+            );
+          }
           let fullText = output.length > 0 ? output : '（任务完成，无文本输出）';
           // 会话埋点（@since v3.46，task_105）：输出尾部（尾 500 字）—— 记在收尾之前。
           recorder.outputTail(task.id, output);
