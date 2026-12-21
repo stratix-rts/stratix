@@ -26,6 +26,7 @@ import { ensureDirSync } from 'fs-extra';
 import { createAtlasInstanceService } from '../app/services/atlas-instance-service';
 import type { ChatTransportPort } from '../app/services/chat-service';
 import { createGitDeliveryLineageProbeNode } from '../app/services/delivery-lineage-node';
+import { createPendingContractQuestionReader } from '../app/services/dispatch-contract-question-node';
 import { createDispatchPolicyService } from '../app/services/dispatch-policy-service';
 import { gapRejectionOfCore } from '../app/services/gap-ledger-core-bridge';
 import { createGoalService } from '../app/services/goal-service';
@@ -54,7 +55,7 @@ import {
 } from '../app/services/persistence/project-archive-node';
 import { createNodeRequirementGateLedger } from '../app/services/persistence/requirement-gate-node';
 import { createSessionEventArchiver } from '../app/services/persistence/session-event-archive';
-import { loadTaskById } from '../app/services/persistence/task-record-dao';
+import { loadTaskById, type PersistedTaskRecord } from '../app/services/persistence/task-record-dao';
 import { createNodeTaskSteerAudit } from '../app/services/persistence/task-steer-audit-node';
 import { createProgramService } from '../app/services/program-service';
 import {
@@ -75,7 +76,6 @@ import { createNodeTaskClaimCredentialService } from '../app/services/task-claim
 import { createNodeTaskReferenceFileProbe } from '../app/services/task-reference-files-node';
 import { createNodeTaskResultService } from '../app/services/task-result-node';
 import { taskEventToRecord, type TaskTransportFactory } from '../app/services/task-service';
-import { createPendingContractQuestionReader } from '../app/services/dispatch-contract-question-node';
 import { probeBranchAvailability } from '../app/services/task-workspace-lifecycle-node';
 import { createTeamPlanService } from '../app/services/team-plan';
 import { createTeamPlanExecutionService } from '../app/services/team-plan-execution';
@@ -160,7 +160,7 @@ import {
   type RetainedWorkspaceReclaimConfig,
 } from './service/retained-workspace-reclaim-config';
 import { captureRuntimeIdentity, withRuntimeIdentity } from './service/runtime-identity';
-import { createServiceStorage } from './service/storage';
+import { createServiceStorage, type ServiceStorage } from './service/storage';
 import { createStorageWriteRoutes } from './service/storage-write-routes';
 import { createRequirementGateCompletionGuard } from './service/stratix-service';
 import {
@@ -168,6 +168,7 @@ import {
   withTaskEngineBuildEvidence,
 } from './service/task-engine-build-evidence';
 import { resolveTaskEnginePackageDirFromModuleDir } from './service/task-engine-package-dir';
+import { createTaskOutputActivityLedger } from './service/task-output-activity';
 import {
   appendTaskTimeoutExtensionAudit,
   createTaskPathAuthorizationService,
@@ -504,13 +505,27 @@ export async function startGatewayService(
   // logger 穿线（task_1797552281228_25）：容量护栏归档行这类周期类目经降噪门窗口合并；
   // sink 保持 storage 既有缺省的 console.warn（门开时只合并命中模式的行，其余逐条照旧；
   // 门关时与不传 logger 的现状逐字一致）。归档本体照旧落 history/，降噪不动持久层。
-  const serviceStorage = await createServiceStorage({
+  const baseStorage = await createServiceStorage({
     dataDir,
     sessionEventGuard,
     logger: (line) => {
       if (logNoiseGate.observePeriodic(line)) console.warn(line);
     },
   });
+  // 输出活动台账（@since task_1797857393388_25 · mission_1797857356161_36）——
+  //   观测「运行中产出快照落库」⇒ 派单方读面能算出这条任务多久没产出（**输出冻结可见**）。
+  //   why 挂在存储件的落库口：service 进程内**唯一**的任务快照落库写口 ——
+  //   执行环（task-service 的 persistTask 依赖注入）/ goal 服务 / program 服务 / 评审服务 /
+  //   路径授权服务五条写路径都经它（stratix-service.ts:596 + 本文件各落库接线）⇒ 观测点单一事实源。
+  //   why 不动 app 层：本单的写范围只有 src/stratix-gateway/**（app 层判死口径一个字不动）。
+  const outputActivity = createTaskOutputActivityLedger();
+  const serviceStorage: ServiceStorage = {
+    ...baseStorage,
+    persistTask: (record: PersistedTaskRecord): void => {
+      outputActivity.observe(record);
+      baseStorage.persistTask(record);
+    },
+  };
 
   // ===== 启动 service（A4 / task_080）——**先 boot，后挂业务路由** =====
   // 顺序是本单的核心：业务路由挂上去的那一刻，MCP 的数据面就已经指向**本进程**的
@@ -1129,11 +1144,17 @@ export async function startGatewayService(
       toolCount: mcpToolCountCache,
     };
   };
+  // 输出活动读口（@since task_1797857393388_25）：`stratix_task_status` 的 output_activity 段数据面 ——
+  //   「这条任务最近一次被观测到还在产出」的时刻（没观测过 ⇒ null = 未知，不假装对过账）。
+  //   公共端点与副驾端点**同一个实例**（同一把尺子）。
+  const taskOutputActivity = (taskId: string) => outputActivity.read(taskId);
   const mcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,
     // 未裁决合同提问读口（@since task_1797841297758_5）：公共端点与副驾端点同一个实例。
     pendingContractQuestions,
+    // 输出活动读口（@since task_1797857393388_25）：公共端点与副驾端点同一个实例。
+    taskOutputActivity,
     deliveryLineage,
     // 交付血统重评口（@since mission_1797347877314_48 · R3）：公共端点与副驾端点同一个实例。
     missionLineageReevaluator,
@@ -1223,6 +1244,8 @@ export async function startGatewayService(
     taskResults,
     // 同一个读口实例（@since task_1797841297758_5）：副驾端点 stratix_task_status 与公共端点同一把尺子。
     pendingContractQuestions,
+    // 同一个读口实例（@since task_1797857393388_25）：副驾端点的 output_activity 段与公共端点同一把尺子。
+    taskOutputActivity,
     // 同一个探针实例（@since task_1797175679268_3）：正结论缓存跨两个端点存活。
     deliveryLineage,
     // 交付血统重评口（@since mission_1797347877314_48 · R3）：副驾端点与公共端点同一个实例。

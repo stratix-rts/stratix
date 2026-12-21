@@ -33,10 +33,10 @@ import type {
 } from '../../app/services/atlas-joint-debug-service';
 import type { AtlasProjectionService } from '../../app/services/atlas-projection-service';
 import type { ContextFileStore } from '../../app/services/context-file';
-import type { PoolUsageTaskFact } from '../../app/services/dispatch-instance-stagger';
-import type { DispatchPumpSnapshot } from '../../app/services/dispatch-pump-service';
-import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
 import type { PendingContractQuestionsReading } from '../../app/services/dispatch-contract-question';
+import type { PoolUsageTaskFact } from '../../app/services/dispatch-instance-stagger';
+import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
+import type { DispatchPumpSnapshot } from '../../app/services/dispatch-pump-service';
 import type {
 } from '../../app/services/eval-optimize-loop';
 import type { GapLedger, GapRejectionInput } from '../../app/services/gap-ledger';
@@ -82,6 +82,7 @@ import type { CharacterView, HudCommand, ProjectInstanceId, TaskStatus, WorldSta
 import type { DeliveryMergeReceipt } from '../../stratix-gateway/service/delivery-merge-node';
 import type { ReconcileDeathReceipt } from '../../stratix-gateway/service/reconcile-death-channel';
 import type { ReleaseDeployReceipt } from '../../stratix-gateway/service/release-deploy-node';
+import type { TaskOutputActivityReading } from '../service/task-output-activity';
 import type {
   TaskPathAuthorizationInput,
   TaskPathAuthorizationOutcome,
@@ -976,6 +977,25 @@ export interface McpHost {
   readonly pendingContractQuestions?: (
     taskId: string,
   ) => Promise<PendingContractQuestionsReading | null>;
+  /**
+   * **任务输出活动读口**（@since task_1797857393388_25 · mission_1797857356161_36）——
+   *   `stratix_task_status` 的 `output_activity` 段数据面：「这条任务最近一次被观测到还在产出」
+   *   的时刻 —— 派单方据此能算出**输出冻结多久**（m33-R2 的现场：上游静默挂起时信封尾部冻结
+   *   ~38 分钟，而 idle 看门狗被 `api-request` 喂活、从未触发 ⇒ 机器读不到这个时长）。
+   *
+   * why 是**端口**：输出活动台账是 gateway 组合根持有的**进程内、有界**快照
+   *   （service/task-output-activity.ts；上限 512 条，超限丢最久没观测到的）——
+   *   MCP 工具层零 fs、零状态（见本文件头纪律），只经这个只读口拿读数。
+   *
+   * 契约：
+   *   - **只读、纯内存、零 IO**：读一次 status 不碰磁盘、不改任何状态；
+   *   - 返回 `null` = **没观测到**（本进程没跑过这条任务的落库观测 / 观测已被 LRU 淘汰 /
+   *     服务重启后台账清空）⇒ 工具如实回 null，**绝不拿 0 / 拿当前时刻冒充「对过账」**；
+   *   - 返回读数 = 最近一次被观测到「运行中 + 有产出」的时刻（ms 时间戳）。
+   *
+   * 缺省 = 宿主没接这个口（stdio 等）⇒ 工具回执的 `output_activity` 恒 null（行为逐字不变）。
+   */
+  readonly taskOutputActivity?: (taskId: string) => TaskOutputActivityReading | null;
   /**
    * **交付血统探针**（@since task_1797175679268_3）—— 已完成交付是否已并回基线的只读判定口
    *   （git merge-base --is-ancestor <head> <base>，三态：true 已并回 / false 未并回 / null 判不了）。
