@@ -1198,3 +1198,74 @@ failed 交付也进未并回清单（`src/stratix-gateway/mcp/tools/governance.t
 - 任务合同的**交付物段**（`brief.deliverables` / 任务指令的交付要求）里写明报告落点
   （如 `reports/weak-model/<taskId>.md`）—— 四段 brief 的契约见 [MCP-SPEC §2.14](MCP-SPEC.md)；
 - 报告在仓内 ⇒ 落点必须在写范围（`allowedPaths`）里，否则撞 `write_scope_violation`（既有门禁，语义不动）。
+
+## 负载伪红定性判据（隔离复跑 ×2）
+
+<!-- load-false-red-criteria -->
+
+> **权威出处（章节号）**：`docs/MISSION-GOVERNANCE.md` § 负载伪红定性判据（隔离复跑 ×2）——**本节**。
+> 引用这条判据时一律写这一行，不写「文档里那节」。
+> **可执行口径**：`node scripts/isolate-replay-check.mjs --rounds 2`（命令原样可跑；执行器 `scripts/isolate-replay-check.mjs`）。
+> 口径由契约测试 `src/app/__tests__/load-false-red-isolation-protocol.test.ts` 逐条钉住（文档 ⇄ 脚本 ⇄ 夹具不许漂移）。
+
+**为什么有这道门**：2026-12-21 三例同族负载伪红（mission_1797853634206_10）——
+主检出全量在 worker 并发载荷下，`src/app/__tests__/task-engine-source-resolution.test.ts`（指纹套件）
+与 `src/app/__tests__/battlefield-play-layer.e2e.test.ts`（battlefield e2e）集火冷却红；
+隔离复跑 ×2 全绿（22/22、4/4、合跑 26/26），同代码在两个 worktree 全量 0 红。
+父会话当时靠经验做隔离复跑定性 —— 判据没入文档、夹具没加固 ⇒ 每轮重交学费。
+
+### 1. 术语（三态，不是二态）
+
+| 词 | 含义 |
+|---|---|
+| **负载伪红** | 红由**并发进程对共享可变路径的改写**或**机器负载挤压固定时间预算**引起，与被测代码语义无关。 |
+| **真红** | 隔离复跑里同样红 ⇒ 被测代码/断言的回归。 |
+| **判不了** | 环境不齐（夹具缺失、检出不可写、共享路径仍被改写）⇒ **既不判伪红也不判真红**，先补环境再复跑。 |
+
+### 2. 两类根因（本仓实测复现，2026-12-21）
+
+| 根因 | 共享可变路径 | 现象 | 复现探针 |
+|---|---|---|---|
+| ① 别的进程正在重建 task-engine dist | `packages/task-engine/dist/**`（`npm run build:task-engine` 的产物；构建清单是最后一步写的，见 `packages/task-engine/package.json:22`） | 指纹套件红：`Expected: "fresh"` / `Received: "dist-manifest-unreadable"` —— 写入者被抢占 ⇒ 清单撕裂；服务层只给 1s 宽限（`src/app/services/task-engine-source-fingerprint-node.ts:403`） | 清单截断 3s / 写回 200ms 循环 |
+| ② 别的进程正在重写 World 面 dev 回退物化副本 | `src/{hud,world,electron}/**`（`scripts/sync-dev-fallback.mjs`；任何 `npm run typecheck` / `npm test` 的 pre 钩子都会整树重写，见 `package.json:45-50`） | e2e 套件红：`Test suite failed to run` + `TS2306: … is not a module`（ts-jest 读到半个文件） | 物化文件截断 400ms / 写回 100ms 循环 |
+
+⇒ **同一族**：红点不在被测代码上，而在**被测代码旁边那条会被别人改写的路径**上。
+⇒ 本节的判据就是「先分清是哪一族」，而不是「看到红就修」。
+
+### 3. 何时允许判「负载伪红」（三条硬条件，缺一不可）
+
+- **硬条件 ①**：隔离复跑 ×2 **全绿**（命令原样可跑，输出留档）；
+- **硬条件 ②**：复跑期间**被测的共享可变路径未被改写**（脚本自动前后核对目录摘要）；
+- **硬条件 ③**：全量那轮红的是**用例断言**，不是**套件级错误**（compile error / worker OOM / `Test suite failed to run`）。
+
+三条全中才允许写「负载伪红」；缺任一条 ⇒ 走 §5 的「判不了」分支（**不许**当绿放过）。
+
+### 4. 隔离复跑命令（原样可跑）
+
+```bash
+node scripts/isolate-replay-check.mjs --rounds 2
+```
+
+脚本按「每轮 = 各套件**单跑**（隔离）+ **合跑**」执行，jest 并发 ≤2，
+逐条打印三条硬条件的结论与最终判定。退出码：
+`0` 可判负载伪红候选 / `1` 真红线索 / `2` 环境未备 / `3` 判不了（共享路径被改写或套件级错误）。
+
+**复跑前置**（脚本自动补齐；补不了就报「环境未备」，不判红）：
+
+- 指纹套件要 `packages/task-engine/dist/build-manifest.json` 在位（任务工作区默认没有 ⇒ 先 `npm run build:task-engine`）；
+- e2e 套件要 World 面物化（`node scripts/sync-dev-fallback.mjs`）⇒ 否则 `TS2307` 编译红，**那是环境型红、不是回归**；
+- 复跑要在**独立 worktree** 里跑（脚本会检出形态并提示）：共享主检出里别的进程会改写上面那两条共享可变路径。
+
+### 5. 伪红与真红的后续动作分叉
+
+| 判定 | 后续动作 |
+|---|---|
+| **负载伪红**（三条硬条件全中） | ① 不许记成回归、不许据此回滚交付；② 把隔离复跑命令与输出、共享路径核对结果留档；③ 走**夹具加固 / 负载退让**（等待预算随负载伸缩、等「落定」而不是读中间态），**不许 skip 放宽、不许删断言**；④ 在低负载或独立 worktree 下补一次全量，确认 0 红。 |
+| **真红**（隔离复跑里同样红） | 按常规回归处理：定位到用例 ⇒ 修代码或修断言 ⇒ 重跑全量；**不得**拿「隔离复跑绿过」当免责。 |
+| **判不了**（硬条件缺任一条） | 先补环境（物化 / 构建 / 换独立 worktree）再复跑；**既不判伪红也不判真红**，也不许当作「绿」放过。 |
+
+### 6. 与既有纪律的关系
+
+- 本节只管**红的定性**，不放宽任何门禁：门禁全绿才算过（见 [SAC-GATES.md](SAC-GATES.md)）。
+- 「判不了」沿用本文件既有第三态纪律（血统重评的 `probe-unknown`、滞后核对的存疑告知）——**判不了也要留痕**。
+- 判据的执行面（夹具加固 + 执行器 + 契约测试 + 实测输出）见 `reports/weak-model/task_1797854254594_12.md`。
