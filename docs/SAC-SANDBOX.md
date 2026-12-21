@@ -49,6 +49,36 @@ worktree 内。
 不存在的目录**不进**白名单：bwrap 碰到不存在的 bind 源会**整体起不来**（整条沙箱报废），
 宁可少给一个洞。`/proc`、`/dev` 永远不给（那两处归 bwrap 自己管，盖掉会伤守卫）。
 
+## 2.1 附加可写仓路径（任务合同点名 · @since task_1797877158370_79）
+
+白名单第 ⑥ 项：**任务合同点名的、任务 worktree 之外的那些仓**（world 仓 / LPC 素材仓）。
+
+| 环节 | 落点 |
+|---|---|
+| 派单入参 | `stratix_task_assign` 的 `workspace.extra_rw_paths`（广播拼写 `extraRwPaths`） |
+| 任务合同 | `TaskWorkspaceSpec.extraRwPaths`（随 `task_meta` 落库，跨重启读回） |
+| worker spec | `src/app/services/task-service.ts` 的 `executionOptionsFor` → `SpawnOptions.extraWritableDirs` |
+| 沙箱构造 | `src/app/services/cli-transport/runtime.ts` 的 `resolveSandboxPolicy` → `buildSandboxWhitelist` → bwrap `--bind <仓> <仓>` |
+
+**为什么需要它**：只读根下 `git switch -c` 要写 `.git/refs` —— 那个仓不在白名单里就是 EROFS
+（只读文件系统），worker 干完活一条交付都落不下（真机事故 `task_1797865668123_59`：m97
+「工作区即 world 仓」任务连提两问阻塞，父会话只能手工把 world 仓克隆进
+`execution/data/world-clone` 才解堵）。
+
+**口径**：
+
+- 缺省（不给这个键）⇒ **不物化**（键不出现）⇒ 沙箱 bind 清单与本字段引入前**逐字相同**（零回归）；
+- 给了 ⇒ 清单**末尾**多一条可写洞（其余条目一字不动）；
+- 路径校验（派单面与沙箱面**同一把尺**，实现见 `sandbox-whitelist.ts` 的
+  `checkExtraWritablePath`）：必须**绝对路径**、禁 `..` 段、禁 `.git` 段、禁 `/`、
+  禁落在 `/proc`·`/dev` 之下；非法 ⇒ 派单面 `invalid_arguments` **零副作用拒收**
+  （不建单、不建工作区、不占角色、不起 CLI），沙箱面纵深防御再挡一次（不给洞）；
+- 不存在的路径**不给洞**（bwrap 碰到不存在的 bind 源会整体起不来）。
+
+> 只影响**可写面**，不改写范围审计：G2 仍按 `delivery.allowedPaths` 判**任务 worktree 内**的
+> 越界 —— 附加可写仓里的改动不在 worktree 的 diff 里，G2 看不见它（那条仓的交付由那条仓自己的
+> 流程验收，见 §3.4）。
+
 ## 3. 白名单漏项的症状与排查入口
 
 ### 3.1 症状：worker 提交失败
@@ -107,3 +137,6 @@ worktree 内。
   会失败 —— 证据是**服务进程**写的（不在沙箱里），门禁命令自己不需要写那里。
 - **HOME 是只读的**：`npm` 写 `~/.npm/_logs` 会失败（npm 容忍，只告警）。要装包 / 要缓存，
   把 `HOME` 指到白名单里的可写目录，或把 `TMPDIR` 指到 `<dataDir>/tmp`。
+- **附加可写仓的改动不进 G2 审计**：G2 按**任务 worktree** 的 diff 判写范围越界（§2.1）；
+  附加可写仓（world 仓 / LPC 素材仓）里的改动不在那个 diff 里 ⇒ G2 看不见它。
+  那种仓的交付由那条仓自己的流程验收（world 仓有自己的提交与合并流程）。

@@ -4295,18 +4295,28 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       : DEFAULT_QUESTION_TIMEOUT_MS;
   const executionOptionsFor = (task: CharacterTask): Pick<
     SpawnOptions,
-    'timeoutMs' | 'idleTimeoutMs' | 'maxOutputEvents' | 'timeoutDeadlineAt'
+    'timeoutMs' | 'idleTimeoutMs' | 'maxOutputEvents' | 'timeoutDeadlineAt' | 'extraWritableDirs'
   > => {
     const idleTimeoutMs = task.idleTimeoutMs ?? deps.idleTimeoutMs;
     const maxOutputEvents = task.maxOutputEvents ?? deps.maxOutputEvents;
     // —— 绝对到期时刻（B-2）—— 墙钟与兜底巡检同一拍（口径见 absoluteDeadlineAt）。
     //   没有开工时刻 / 无硬超时 ⇒ 这个键不存在 ⇒ 传输层回退「spawn 时刻 + timeoutMs」（既有口径不变）。
     const deadlineAt = absoluteDeadlineAt(task.id);
+    // —— 附加可写仓（@since task_1797877158370_79）——
+    //   来源 = 任务合同的 `workspace.extraRwPaths`（派单入参 workspace.extra_rw_paths
+    //   → TaskWorkspaceSpec.extraRwPaths → core 的 task.assign 原样带过 → 任务快照）。
+    //   这里把它翻成传输层的 `extraWritableDirs`，cli-transport 的 runtime 据此在 bwrap
+    //   bind 清单里给那些仓各开一个可写洞（worker 在里面 git switch / commit 不撞只读根）。
+    //   **缺省不物化**：合同没声明 ⇒ 这个键不出现 ⇒ 沙箱 bind 清单逐字不变（零回归）。
+    const extraRwPaths = task.workspace?.extraRwPaths;
     return {
       timeoutMs: task.timeoutMs ?? defaultTimeoutMs,
       ...(deadlineAt !== undefined ? { timeoutDeadlineAt: deadlineAt } : {}),
       ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
       ...(maxOutputEvents !== undefined ? { maxOutputEvents } : {}),
+      ...(extraRwPaths !== undefined && extraRwPaths.length > 0
+        ? { extraWritableDirs: [...extraRwPaths] }
+        : {}),
     };
   };
   /**

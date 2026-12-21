@@ -15,7 +15,10 @@
  *   ③ 任务执行数据/日志目录（`executionEnvironment` 给的那两个）；
  *   ④ `/tmp`；
  *   ⑤ 各通道 spawn 代码里**已经出现过**的包/工具缓存（HOME 下按精确路径逐个开洞）；
- *   ⑤' **六通道各自的 HOME 状态目录**（见 {@link SANDBOX_CHANNEL_STATE_DIRS}）。
+ *   ⑤' **六通道各自的 HOME 状态目录**（见 {@link SANDBOX_CHANNEL_STATE_DIRS}）；
+ *   ⑥ **附加可写仓路径**（@since task_1797877158370_79）—— 任务合同
+ *      （`workspace.extra_rw_paths`）点名的、任务 worktree **之外**的那些仓
+ *      （world 仓 / LPC 素材仓）。不带这个键 ⇒ 清单逐字不变；带了 ⇒ 末尾多一条可写洞。
  * 其余一律只读：其它任务工作区、主检出、owner dev 检出、HOME 非白名单部分。
  *
  * 边界（本文件只做「算清单」；落地是 node-process.ts 的 bwrap 参数）：
@@ -68,6 +71,58 @@ export interface SandboxWhitelistInput {
   readonly env?: Readonly<Record<string, string | undefined>>;
   /** 主目录覆盖（测试用；缺省 `os.homedir()`）。 */
   readonly homeDir?: string;
+  /**
+   * **附加可写仓路径**（@since task_1797877158370_79）—— 任务合同点名的、任务 worktree 之外的
+   * 那些仓（world 仓 / LPC 素材仓）：它们要各开一个**可写**洞，否则 worker 在里面
+   * `git switch -c` 写 .git/refs 撞只读根（EROFS），一条交付都落不下。
+   *
+   * 来源字段 = 派单入参 `workspace.extra_rw_paths` → `TaskWorkspaceSpec.extraRwPaths`
+   *   → `SpawnOptions.extraWritableDirs`（app/services/task-service.ts 的 executionOptionsFor 接线）
+   *   → 本文件的清单。
+   * 校验依据 = {@link checkExtraWritablePath}（**与派单面同一把尺**；这里再判一次是纵深防御）。
+   * 缺省 = 不带 ⇒ 清单与本字段引入前**逐字相同**（零回归）。
+   */
+  readonly extraWritableDirs?: readonly string[];
+}
+
+/**
+ * 附加可写仓路径的**形状校验**（@since task_1797877158370_79）—— 一把尺两处用：
+ *   派单面（gateway 的 stratix_task_assign）用它**零副作用拒收**非法路径；
+ *   沙箱面（{@link buildSandboxWhitelist}）再用它兜一次（纵深防御：清单里绝不出现非法路径）。
+ *
+ * 口径（与既有交付合同路径同一把尺，只是把「必须 repo-relative」换成「必须绝对路径」——
+ *   附加可写仓**本来就在仓外**，给相对路径等于没给）：
+ *   ① 非空；
+ *   ② **绝对路径**（以 `/` 开头）；
+ *   ③ 禁 `..` 路径段（不许借上级目录越界）；
+ *   ④ 禁 `.git` 路径段（只放**仓根**，不放 git 目录本身 —— 那是白名单里 git 目录那条的职责）；
+ *   ⑤ 禁 `/` 本身（把整根挂成可写 = 沙箱作废）；
+ *   ⑥ 禁落在 `/proc`·`/dev` 之下（那两处归 bwrap 自管，盖掉会伤守卫）。
+ *
+ * @returns 合法 ⇒ `{ ok: true, path }`（**归一后**的路径：去尾斜杠）；非法 ⇒ `{ ok: false, reason }`。
+ */
+export function checkExtraWritablePath(
+  candidate: string
+): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly reason: string } {
+  const trimmed = candidate.trim();
+  if (trimmed.length === 0) return { ok: false, reason: '路径不能为空' };
+  if (!trimmed.startsWith('/')) return { ok: false, reason: '必须是绝对路径（以 / 开头）' };
+  if (trimmed.includes('\\')) return { ok: false, reason: '不许含反斜杠' };
+  const segments = trimmed.split('/').filter((segment) => segment.length > 0);
+  if (segments.length === 0) {
+    return { ok: false, reason: '不许是根目录 /（那会让整根文件系统可写，等于没有沙箱）' };
+  }
+  if (segments.some((segment) => segment === '..')) {
+    return { ok: false, reason: '不许含 ".." 路径段' };
+  }
+  if (segments.some((segment) => segment === '.git')) {
+    return { ok: false, reason: '不许含 ".git" 路径段（只放仓根，不放 git 目录本身）' };
+  }
+  if (segments[0] === 'proc' || segments[0] === 'dev') {
+    return { ok: false, reason: '不许落在 /proc 或 /dev 之下（那两处归 bwrap 自管）' };
+  }
+  // 尾斜杠去掉：清单按**字符串**去重（sanitizeWritableDirs），留着尾斜杠会多出一条重复洞。
+  return { ok: true, path: trimmed.replace(/\/+$/, '') };
 }
 
 /** 路径是否在 `root` 之内（不含 root 本身；`..` 与绝对路径都算「不在内」）。 */
@@ -198,6 +253,16 @@ export function buildSandboxWhitelist(input: SandboxWhitelistInput): readonly st
   candidates.push('/tmp');
   // ⑤ 包/工具缓存
   candidates.push(...toolCacheDirs(input.homeDir ?? os.homedir(), input.env));
+  // ⑥ 附加可写仓路径（@since task_1797877158370_79）—— 排在**最后**：
+  //   缺省不带这个键 ⇒ 清单与本单之前**逐字相同**（零回归）；
+  //   带了这个键 ⇒ 清单末尾**多一条**可写洞（bwrap --bind <仓> <仓>）——
+  //   worker 在那个仓里 git switch / commit 写 refs 不再撞只读根。
+  //   非法路径**不给洞**（派单面已零副作用拒收；这里是纵深防御 —— 清单里绝不出现非法路径）。
+  for (const dir of input.extraWritableDirs ?? []) {
+    const checked = checkExtraWritablePath(dir);
+    if (!checked.ok) continue;
+    candidates.push(checked.path);
+  }
   return sanitizeWritableDirs(candidates.filter((candidate) => existsForBind(candidate)));
 }
 

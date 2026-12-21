@@ -100,6 +100,9 @@
 **收尾快照（WIP 快照）** — 任务终态时在托管目录自动执行的 WIP commit 及其证据（`commit.txt` / `workspace.diff` / `session.log`）；只发生在托管目录，主检出不执行 `git add/commit`。
 出处：docs/TASK-WORKSPACE-LIFECYCLE.md:21、docs/TASK-WORKSPACE-LIFECYCLE.md:22。
 
+**附加可写仓** — 任务合同里点名的、**任务工作区之外**的那些仓（world 仓 / LPC 素材仓）；沙箱给它们各开一个**可写**洞（bwrap `--bind`），worker 在里面 `git switch -c` / `git commit` 写 `.git/refs` 才不撞只读根。派单入参 `workspace.extra_rw_paths`（广播拼写 `extraRwPaths`）⇒ 落进任务合同 `TaskWorkspaceSpec.extraRwPaths` ⇒ 经 `executionOptionsFor` 进 `SpawnOptions.extraWritableDirs` ⇒ 进沙箱可写清单。口径：缺省**不物化**（不带 ⇒ 沙箱清单逐字不变）；路径必须绝对路径、禁 `..` 段、禁 `.git` 段、禁 `/`、禁落在 `/proc`·`/dev` 之下（非法 ⇒ 派单面零副作用拒收）。它只扩**可写面**，不改写范围审计（G2 仍只判任务工作区内的越界）。
+出处：packages/task-engine/src/types.ts（`TaskWorkspaceSpec.extraRwPaths`）；src/stratix-gateway/mcp/tools/task.ts（`readExtraRwPaths`）；src/app/services/cli-transport/sandbox-whitelist.ts（`checkExtraWritablePath` / `buildSandboxWhitelist`）；src/app/services/task-service.ts（`executionOptionsFor`）；docs/SAC-SANDBOX.md §2.1。
+
 **血统（delivery lineage）** — 一份已完成交付是否已并回基线的判定：`git merge-base --is-ancestor <head> <base>`，head/base 取每条交付**自己的**结果信封 `workspace`（不拿 origin/master 一刀切）；三态 merged / unmerged / unknown，判不了不猜。
 出处：docs/UNMERGED-DELIVERY.md:1、docs/UNMERGED-DELIVERY.md:3、docs/UNMERGED-DELIVERY.md:13-19；src/app/services/task-service.ts:2705（`createGitDeliveryLineageProbe`）。
 
