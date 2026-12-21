@@ -157,6 +157,9 @@ src/stratix-gateway/service/mission-report.ts:482（completed ⇒ settleMission�
 **报告落盘纪律（边跑边写）** — 派单面与 worker 面的写作纪律：**报告在门禁通过后、快照前落盘（边跑边写）** —— 门禁一过就写第一版报告、提交前把报告落盘、全程边跑边写，不要攒到最后一次写。why：真机 m35 门禁全绿后死在「写交付报告」步，快照已成形但报告还没落盘。
 出处：docs/MCP-SPEC.md §2.2（派单面）、docs/MISSION-GOVERNANCE.md「报告落盘口径（边跑边写）」小节。
 
+**基点重叠面（baseline overlap，m12）** — 沙箱只读 `.git` 语义下 worker 替代「合并基线」的**只读记录义务**：开工基点（`git merge-base HEAD <基线>` 的 sha）、与基线的 behind/ahead（`git rev-list --count` 两侧）、重叠面论证（自己改动的文件对照基线上未并回提交的改动文件）——**零重叠或论证充分即交付**；基线落后由父会话 union 合并兜底，是预期路径。worker **不执行** git merge / fetch（沙箱 `.git` 只读、物理不可达，实证 task_1797881328461_13），也不把 merge 失败记成任务失败。
+出处：scripts/stratix-dispatch.py:782（`WORKER_MERGE_STEP_GUIDANCE` 标准文案）、scripts/stratix-dispatch.py:809（基线漂移警告判定）、scripts/stratix-dispatch.py:829（警告文案）、docs/MISSION-GOVERNANCE.md「沙箱只读 .git 语义：worker 不做基线合并（m12）」小节。
+
 ---
 
 ## 5. 方案双轨（dualtrack）

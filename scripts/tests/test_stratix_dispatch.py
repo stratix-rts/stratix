@@ -3,6 +3,8 @@ import importlib.util
 import io
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 import tempfile
 import threading
@@ -1213,6 +1215,93 @@ class DispatchTest(unittest.TestCase):
         # 互斥口径（基点只有一个说法）与缺省不物化。
         self.assertIn("互斥", help_text)
         self.assertIn("缺省不发送", help_text)
+
+
+class MergeGuidanceTest(unittest.TestCase):
+    """钉住「派单合同不再要求 worker 执行 git merge」（m12 · task_179788224957_17）。
+
+    实证 task_1797881328461_13：沙箱内任务工作区的 .git 对共享检出只读，
+    git merge / git fetch 物理不可达 —— 要求 worker merge 的合同步骤白烧两轮。
+    产品化口径：worker 只做如实记录（merge-base / behind-ahead / 重叠面论证），
+    基线落后由父会话 union 合并兜底（预期路径）；基线漂移警告族文案同步指路。
+    """
+
+    def test_worker_merge_step_guidance_never_requires_git_merge(self):
+        guidance = dispatch.WORKER_MERGE_STEP_GUIDANCE
+        # 不再要求 worker 执行 git merge / fetch（指令句不得出现）。
+        self.assertNotIn("执行 git merge", guidance)
+        self.assertNotIn("git fetch", guidance)
+        self.assertIn("不要尝试合并基线", guidance)
+        self.assertIn("不要把 merge 失败", guidance)
+        # 改要求的三件事：merge-base、behind/ahead、重叠面论证。
+        self.assertIn("merge-base", guidance)
+        self.assertIn("behind/ahead", guidance)
+        self.assertIn("重叠面论证", guidance)
+        # 零重叠或论证充分即交付；父会话 union 合并兜底是预期路径。
+        self.assertIn("零重叠或论证充分", guidance)
+        self.assertIn("父会话 union 合并兜底", guidance)
+        self.assertIn("预期路径", guidance)
+
+    def make_drift_repo(self) -> str:
+        """造一个 origin/master 落后于本地 master 的临时 git 仓，回报仓根。"""
+        directory = tempfile.mkdtemp(prefix="stratix-merge-guidance-")
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+
+        def git(*args):
+            subprocess.run(
+                ["git", "-C", directory, "-c", "user.email=t@example.test",
+                 "-c", "user.name=t", *args],
+                check=True, capture_output=True)
+
+        subprocess.run(["git", "init", "-q", "-b", "master", directory], check=True)
+        (Path(directory) / "a.txt").write_text("a\n", encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-q", "-m", "base")
+        # origin/master 钉在第一个提交上；本地 master 再长一个 ⇒ 两点漂移。
+        base_sha = subprocess.run(
+            ["git", "-C", directory, "rev-parse", "HEAD"],
+            check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", directory, "update-ref",
+                        "refs/remotes/origin/master", base_sha], check=True)
+        (Path(directory) / "b.txt").write_text("b\n", encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-q", "-m", "local-ahead")
+        return directory
+
+    def test_drift_warning_documents_union_fallback(self):
+        """落后基点 ⇒ 警告明说父会话 union 兜底为预期路径、worker 不必 merge。"""
+        warning = dispatch.find_base_ref_drift_warning(
+            self.make_drift_repo(), dispatch.BASE_REF_DEFAULT, False)
+        self.assertIsNotNone(warning)
+        self.assertIn("基线漂移警告", warning)
+        # 既有指引逐字保留：钉本地头的动作指引与实证锚点。
+        self.assertIn("--base-ref 钉本地头", warning)
+        self.assertIn("task_1797768477783_30", warning)
+        # m12 补的 union 兜底指引。
+        self.assertIn("父会话 union 合并兜底是预期路径", warning)
+        self.assertIn("不必让 worker 尝试 merge", warning)
+        self.assertIn("merge-base 与重叠面论证", warning)
+
+    def test_drift_warning_untriggered_cases_stay_silent(self):
+        """无漂移 / 显式基点 / 判不了 ⇒ 无警告（判不了不猜，既有口径不变）。"""
+        repo = self.make_drift_repo()
+        self.assertIsNone(dispatch.find_base_ref_drift_warning(
+            repo, dispatch.BASE_REF_DEFAULT, True))  # 显式 --base-ref ⇒ 不出警告
+        empty = tempfile.mkdtemp(prefix="stratix-merge-guidance-empty-")
+        self.addCleanup(shutil.rmtree, empty, ignore_errors=True)
+        subprocess.run(["git", "init", "-q", "-b", "master", empty], check=True)
+        self.assertIsNone(dispatch.find_base_ref_drift_warning(
+            empty, dispatch.BASE_REF_DEFAULT, False))  # 解析不出 ⇒ 静默
+
+    def test_base_ref_help_documents_union_fallback(self):
+        help_text = dispatch.parser().format_help()
+        self.assertIn("--base-ref", help_text)
+        # 既有口径逐字保留。
+        self.assertIn("对外安全缺省", help_text)
+        self.assertIn("基线漂移警告", help_text)
+        # m12 补的 union 兜底指引。
+        self.assertIn("父会话 union 合并兜底", help_text)
+        self.assertIn("预期路径", help_text)
 
 
 if __name__ == "__main__":

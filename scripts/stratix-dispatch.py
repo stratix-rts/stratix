@@ -153,6 +153,14 @@ character_ 前缀的值一律视为 id 直传，原样透传，不做二次查�
                          不给 ⇒ 请求体里**不出现** continueFromTaskId 键（既有请求形状
                          逐字不变，零回归）。
 
+基线与合并指引（m12 · task_179788224957_17）：
+  派单合同不再要求 worker 执行 git merge / fetch —— 沙箱内任务工作区的 .git 对共享
+  检出只读，merge 物理不可达（实证 task_1797881328461_13：fetch / ORIG_HEAD.lock
+  全拒，worker 白烧两轮）。worker 侧只做如实记录：merge-base、behind/ahead、
+  重叠面论证（零重叠或论证充分即交付）；基线落后由父会话 union 合并兜底 ——
+  预期路径，不是 worker 的失败。标准文案见 WORKER_MERGE_STEP_GUIDANCE；
+  基线漂移警告族文案同步指路（只提醒派单方钉基点，不要求 worker merge）。
+
 真源版本自查（仅 assign 生效；本单 task_1797622832672_7 · mission_1797619143755_5 R2）：
   assign 起手（driver_claim 之后、发 assign 请求之前）对照 origin/master 自查
   入口真源检出的版本：dispatch 的执行真相在**部署检出**（薄包装
@@ -759,6 +767,29 @@ def resolve_base_commit(repo_root: str, base_ref: str) -> tuple[str | None, str]
     return out.strip().splitlines()[0].strip(), ""
 
 
+# ── worker 合并步骤指引（m12 · task_179788224957_17）──────────────────────────
+#
+# 背景（实证 task_1797881328461_13，2026-12-22）：SPEC 要求「git merge origin/master」
+# 在当前沙箱形态**物理不可达** —— 任务工作区的 .git 指向共享检出的内核级只读挂载，
+# fetch / ORIG_HEAD.lock / refs 写全拒，worker 两次尝试后只能给等效性论证、由父会话
+# union 合并兜底。要求 worker 执行 merge 的合同步骤 = 浪费 worker 轮次。
+#
+# 口径（产品化）：派单合同不再要求 worker 执行 git merge / fetch；worker 侧只做
+# **如实记录**：merge-base（开工基点 sha）、与基线的 behind/ahead、重叠面论证
+# （改了哪些文件、与基线上未 push 的本地提交是否重叠 —— 零重叠或论证充分即交付）。
+# 基线落后基点的合并由**父会话 union 合并**兜底 —— 那是预期路径，不是 worker 的失败。
+# 该指引文案是派单 SPEC 模板的标准段（随派单面一起产品化），worker 可直接引用。
+WORKER_MERGE_STEP_GUIDANCE = (
+    "基线与合并（沙箱只读 .git 语义）：任务工作区的 .git 对共享检出只读，"
+    "merge 与 fetch 类操作在沙箱内物理不可达 —— 不要尝试合并基线，也不要把 merge 失败"
+    "记成任务失败；改用只读 git 命令（merge-base / rev-list / diff）如实记录："
+    "① 开工基点（merge-base HEAD 与基线）；② 与基线的 behind/ahead 提交数；"
+    "③ 重叠面论证：你改动的文件与基线上未并回的本地提交是否重叠 —— 零重叠或论证充分"
+    "（改不到同一批行 / 语义无交叠）即达成交付；基线落后由父会话 union 合并兜底，"
+    "那是预期路径，不是你的失败。"
+)
+
+
 # ── 基线漂移警告（基线漂移警告 · task_1797804696360_7 · mission_1797769994841_9）────
 #
 # 背景（实证 task_1797768477783_30，2026-12-20）：父会话本地合并未 push 即派补丁单，
@@ -769,6 +800,8 @@ def resolve_base_commit(repo_root: str, base_ref: str) -> tuple[str | None, str]
 # 对外不可见，切过去才安全）；本警告只提醒派单方：本地 master 领先且未 push 时，
 # 必须显式 --base-ref 钉本地头，否则 worktree 切在旧基线上。warn-and-continue，
 # 不阻断派单；显式 --base-ref ⇒ 调用方已自行选择 ⇒ 不出警告。
+# 派单方没钉本地头时（worktree 切在旧基线上）worker 侧的预期路径见
+# WORKER_MERGE_STEP_GUIDANCE：不做 merge，记录重叠面论证，父会话 union 兜底。
 BASE_REF_DEFAULT = "origin/master"
 LOCAL_MASTER_REF = "master"
 
@@ -797,7 +830,10 @@ def find_base_ref_drift_warning(repo_root: str, base_ref: str,
             f"本地 master HEAD = {local_commit[:8]} —— "
             f"本地合并未 push 时必须 --base-ref 钉本地头（如 --base-ref master）；"
             f"派单 worktree 缺省从 {base_ref} 切出，落后于本地头时 worker 改动"
-            f"引用新代码会让验收全红（实证 task_1797768477783_30）")
+            f"引用新代码会让验收全红（实证 task_1797768477783_30）；"
+            f"没钉本地头也不必让 worker 尝试 merge —— 沙箱 .git 只读、merge 不可达，"
+            f"worker 记录 merge-base 与重叠面论证即可，父会话 union 合并兜底是预期路径"
+            f"（task_1797881328461_13 实证后产品化）")
 
 
 # ── 真源版本自查（@since R1 task_1797619157775_3 · R2 收紧 task_1797622832672_7 ──
@@ -2543,7 +2579,10 @@ def parser() -> argparse.ArgumentParser:
                     help="派单基线 ref（缺省 origin/master —— 对外安全缺省，语义不变）；"
                          "未显式给出且 origin/master 解析值 ≠ 本地 master HEAD 时，"
                          "预检打一行基线漂移警告（不阻断派单）；"
-                         "本地合并未 push 时必须用本旗标钉本地头（如 --base-ref master）")
+                         "本地合并未 push 时必须用本旗标钉本地头（如 --base-ref master）；"
+                         "没钉也不必让 worker 尝试 merge —— 沙箱 .git 只读、merge 不可达，"
+                         "worker 记录 merge-base 与重叠面论证即可，父会话 union 合并兜底"
+                         "是预期路径")
     # --continue-from-task-id（m45 · task_1797884560491_8）：续 WIP 派单入口。
     # 旗标名 kebab（--continue-from-task-id）、请求键 camel（continueFromTaskId）——
     # 线上名零映射（MCP schema 就是 continueFromTaskId，见 src/stratix-gateway/mcp/tools/task.ts
