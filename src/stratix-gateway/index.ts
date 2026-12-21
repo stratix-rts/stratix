@@ -1197,6 +1197,9 @@ export async function startGatewayService(
     // 跨重启对账报告读口（task_1797418339990_4）：stratix_reconcile_report 的数据面 ——
     //   公共端点挂上（restore 对账跑完 ⇒ 最近一次报告的四桶全景从这里可查）。
     taskReconcileReport: readReconcileReportSnapshot,
+    // 调度泵快照读口（@since task_1797849834803_21）：stratix_queue_status 的池容量段数据面 ——
+    //   公共端点挂上（泵没接 / 没跑过一拍 ⇒ 回 null，读口如实投影，不编 0/0）。
+    dispatchPumpSnapshot: () => booted.service.dispatchPump?.snapshot() ?? null,
     // 跨重启对账判死回执读口（task_1797404420493_35）：stratix_task_status 的
     //   reconcile_death 字段数据面 —— 公共端点挂上（外部 driver 从这里看到谁被判死、
     //   为何、走的哪条既有通道）。
@@ -1286,6 +1289,9 @@ export async function startGatewayService(
     // 跨重启对账报告读口（task_1797418339990_4）：副驾端点一并挂上（与 taskReconcileDeaths
     //   同款纪律）—— 数据面保持同一份快照，副驾白名单里的 stratix_reconcile_report 直接可见。
     taskReconcileReport: readReconcileReportSnapshot,
+    // 调度泵快照读口（@since task_1797849834803_21）：副驾端点一并挂上（公共端点同一把尺子）——
+    //   泵没接 / 没跑过一拍 ⇒ 回 null，读口如实投影。
+    dispatchPumpSnapshot: () => booted.service.dispatchPump?.snapshot() ?? null,
     // 跨重启对账判死回执读口（task_1797404420493_35）：副驾端点一并挂上（与 stopTask 同款
     //   纪律）—— 数据面保持同一份，副驾白名单里的 stratix_task_status 直接可见。
     taskReconcileDeaths: readReconcileDeathReceipts,

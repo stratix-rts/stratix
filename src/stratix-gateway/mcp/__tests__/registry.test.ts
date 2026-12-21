@@ -64,7 +64,7 @@ describe('MCP 工具注册表', () => {
     expect(registry.listTools().map((tool) => tool.name)).toEqual(registered);
   });
 
-  it('工具面按清单位次返回（七十七件，顺序固定）', () => {
+  it('工具面按清单位次返回（七十八件，顺序固定）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     expect(registry.listTools().map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot', // §2.1
@@ -82,6 +82,7 @@ describe('MCP 工具注册表', () => {
       'stratix_unmerged_deliveries', // §2.55（task_1797175679268_3：未并回交付只读清单，位次紧跟 task_wait）
       'stratix_task_events', //        §2.63（task_1797332795253_52：终态事件非阻塞清单，排序位 3.45 紧跟 unmerged_deliveries）
       'stratix_reconcile_report', //   §2.73（task_1797418339990_4：跨重启对账报告只读快照，排序位 3.46 紧跟 task_events）
+      'stratix_queue_status', //       §2.75（task_1797849834803_21：派单泵排队可观测只读读口，排序位 3.47 紧跟 reconcile_report）
       'stratix_task_discard_delivery', // §2.62（task_1797304699299_13：交付废弃受控标记口，位次紧跟 unmerged_deliveries）
       'stratix_delivery_merge', //      §2.64（task_1797332795253_52：交付并回动作口，排序位 3.55 紧跟 discard）
       'stratix_task_cancel', //    §2.4

@@ -17,6 +17,7 @@ import type { ExecutionSiteState } from '@stratix/task-engine';
 import type { ContextFileStore } from '../../app/services/context-file';
 import type { PendingContractQuestionsReading } from '../../app/services/dispatch-contract-question';
 import type { PoolUsageTaskFact } from '../../app/services/dispatch-instance-stagger';
+import type { DispatchPumpSnapshot } from '../../app/services/dispatch-pump-service';
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
 import type { GapLedger } from '../../app/services/gap-ledger';
 import type { CapabilityStore } from '../../app/services/persistence/capability-store';
@@ -278,6 +279,13 @@ export interface CoreMcpHostOptions {
    * internal_error，行为逐字不变。
    */
   readonly taskReconcileReport?: () => Promise<ReconcileReportSnapshot | null>;
+  /**
+   * 调度泵快照读口（@since task_1797849834803_21）—— 接到 `host.dispatchPumpSnapshot`：
+   * `stratix_queue_status` 的池容量段据此读各池在办数与上限（泵真实约束的读面）。
+   * 生产实现 = 组合根挂 `() => booted.service.dispatchPump?.snapshot() ?? null`。
+   * 缺省 = 不挂这个键（stdio 等宿主没接泵）⇒ 工具按「池容量不可知」如实投影，行为可预期。
+   */
+  readonly dispatchPumpSnapshot?: () => DispatchPumpSnapshot | null;
   /**
    * 交付并回口（@since task_1797332795253_52 · v1.64）—— `stratix_delivery_merge` 的执行面。
    *
@@ -774,6 +782,9 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     // 跨重启对账报告读口（task_1797418339990_4）：缺省不挂这个键 —— 宿主没跑对账通道
     //   ⇒ stratix_reconcile_report 如实报 internal_error（不回空报告冒充对过账）。
     ...(options.taskReconcileReport ? { taskReconcileReport: options.taskReconcileReport } : {}),
+    // 调度泵快照读口（@since task_1797849834803_21）：没给就不挂这个键 —— 没接泵的宿主
+    //   按「池容量不可知」如实投影（不编 0/0），行为可预期。
+    ...(options.dispatchPumpSnapshot ? { dispatchPumpSnapshot: options.dispatchPumpSnapshot } : {}),
     // 交付并回口（task_1797332795253_52 · v1.64）：缺省不挂这个键 —— 没有执行环的宿主
     //   保持旧口径（stratix_delivery_merge 报 internal_error，绝不假装并了）。
     ...(options.mergeDelivery ? { mergeDelivery: options.mergeDelivery } : {}),
