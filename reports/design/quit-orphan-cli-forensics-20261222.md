@@ -262,7 +262,7 @@ gateway 关停预算   10000ms   src/stratix-gateway/index.ts:1622
 
 | 断言 | 判定 | 证据 |
 |---|---|---|
-| 「存在 `will-quit` 钩子但没传播」 | **不存在该钩子** | 全仓 grep `will-quit` / `before-quit`：`before-quit` **零命中**（主仓已无 electron 源码）；`world src/electron/main.ts` grep `will-quit` **零命中** —— 只有 `before-quit`（`:1513`）与 `window-all-closed`（`:1503`） |
+| 「存在 `will-quit` 钩子但没传播」 | **不存在该钩子** | `world src/electron/main.ts` grep `will-quit` **零命中**；`grep -rn "will-quit" world/src/` **零命中**。该文件里的退出相关钩子只有三处：`app.quit()`（`:1490`，启动失败路径）、`app.on('window-all-closed')`（`:1503`）、`app.on('before-quit')`（`:1513`）—— **没有 `will-quit`，也没有 `app.exit`** |
 | 「Electron 与 service 是父子，退出时应连带收掉」 | **不是父子** | world `src/electron/main.ts` **从不 spawn service**（§2.4）；`before-quit`（`:1513-1539`）也没有任何 service 相关动作 ⇒ **不存在可传播的「service 进程组」** |
 | 「service 应当随 Electron 退出而退出」 | **与架构铁律冲突** | service 是独立 daemon（本机 systemd user 单元 `stratix-autopilot.service` → `npm run start:verified`）；CLAUDE.md 的拆仓铁律「service 常驻持有大脑，Electron 退化为可关可换的视图壳」；`world src/electron/main.ts:162-174` 的迁移说明亦同 |
 
