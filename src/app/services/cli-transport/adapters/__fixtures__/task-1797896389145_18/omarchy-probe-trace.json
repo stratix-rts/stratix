@@ -1,0 +1,27 @@
+{
+  "$fixture": "omarchy-probe-trace",
+  "version": 1,
+  "taskId": "task_1797896389145_18",
+  "scenario": "claude-code 装在 omarchy 发行目录（/usr/share/omarchy/bin/claude）—— 探测链只发两条命令：locate 阶段 which <binary>，version 阶段 <解析出的绝对路径> + --version。",
+  "provenance": "命令形状取自 src/app/services/agent-detector.ts 的 probeAgentRecord（locate：which <binary>；version：runGuarded(execFn, path, versionArgs)）。stdout 的版本文本是合成的，只为让版本解析有确定输入 —— 本单未跑任何真机 CLI。",
+  "steps": [
+    {
+      "command": "which",
+      "args": [
+        "claude"
+      ],
+      "exitCode": 0,
+      "stdout": "/usr/share/omarchy/bin/claude\n",
+      "stderr": ""
+    },
+    {
+      "command": "/usr/share/omarchy/bin/claude",
+      "args": [
+        "--version"
+      ],
+      "exitCode": 0,
+      "stdout": "2.1.348 (Claude Code)\n",
+      "stderr": ""
+    }
+  ]
+}

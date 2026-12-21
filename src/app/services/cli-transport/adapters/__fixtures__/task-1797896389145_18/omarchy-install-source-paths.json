@@ -1,0 +1,130 @@
+{
+  "$fixture": "omarchy-install-source-paths",
+  "version": 1,
+  "taskId": "task_1797896389145_18",
+  "purpose": "Omarchy 真实路径形态样例：① 断言 classifyInstallSource 判 omarchy；② 判据优先级守卫 —— 同路径形态下 mise / npm-global / system-path 判据不回退。",
+  "provenance": "路径形态取自 docs/AGENT-COMPAT.md §6（本机 Omarchy 4.5.0，Arch 系；发行目录 /usr/share/omarchy/，用户级变体 ~/.local/share/omarchy/）与 src/app/services/agent-detector.ts 的 OMARCHY_PATH_MARKERS / SYSTEM_PATH_PREFIXES 判据。本单未跑任何真机 CLI，未做 Omarchy 登录态实测。",
+  "neutralization": "判据优先级守卫的中性化规则：把路径里的 omarchy 标记 /usr/share/omarchy/ 换成 /usr/share/（同形态、不带 omarchy 标记）⇒ 若判据优先级回退，该形态会被竞品判据吃掉；竞品判据在原路径上同样是活的（否则守卫空转）。",
+  "rows": [
+    {
+      "id": "omarchy-release-bin-claude",
+      "rowKind": "omarchy-real",
+      "path": "/usr/share/omarchy/bin/claude",
+      "expectedKind": "omarchy",
+      "note": "omarchy 发行目录自带 CLI 的真实形态（判据：OMARCHY_PATH_MARKERS 命中 /usr/share/omarchy/）。"
+    },
+    {
+      "id": "omarchy-release-bin-kimi",
+      "rowKind": "omarchy-real",
+      "path": "/usr/share/omarchy/bin/kimi",
+      "expectedKind": "omarchy",
+      "note": "同上形态，换一个二进制名 —— 判据只看路径文本，不看二进制名。"
+    },
+    {
+      "id": "omarchy-release-bin-opencode",
+      "rowKind": "omarchy-real",
+      "path": "/usr/share/omarchy/bin/opencode",
+      "expectedKind": "omarchy",
+      "note": "同上形态，换一个二进制名。"
+    },
+    {
+      "id": "omarchy-user-bin-claude",
+      "rowKind": "omarchy-real",
+      "path": "/home/u/.local/share/omarchy/bin/claude",
+      "expectedKind": "omarchy",
+      "note": "用户级变体（OMARCHY_PATH_MARKERS 命中 /.local/share/omarchy/）。"
+    },
+    {
+      "id": "collision-mise-shim",
+      "rowKind": "omarchy-collision",
+      "path": "/usr/share/omarchy/bin/mise/shims/kimi",
+      "competitorKind": "mise",
+      "competitorNeutralPath": "/usr/share/bin/mise/shims/kimi",
+      "expectedKind": "omarchy",
+      "note": "判据优先级：omarchy 发行目录里也可能出现 mise 装的 wrapper（agent-detector.ts 的 why 原文）⇒ 同形态下 mise 判据是活的，但 omarchy 判据更具体、先命中。"
+    },
+    {
+      "id": "collision-npm-bin",
+      "rowKind": "omarchy-collision",
+      "path": "/usr/share/omarchy/bin/node_modules/.bin/kimi",
+      "competitorKind": "npm-global",
+      "competitorNeutralPath": "/usr/share/bin/node_modules/.bin/kimi",
+      "expectedKind": "omarchy",
+      "note": "判据优先级：同一物理路径可能命中多条模式（agent-detector.ts 的 why 原文）⇒ npm-global 判据不抢 omarchy 的路径。"
+    },
+    {
+      "id": "collision-system-path",
+      "rowKind": "omarchy-collision",
+      "path": "/usr/bin/../usr/share/omarchy/bin/claude",
+      "competitorKind": "system-path",
+      "competitorNeutralPath": "/usr/bin/../usr/share/bin/claude",
+      "expectedKind": "omarchy",
+      "note": "判据优先级：合成碰撞形态（带 .. 的路径）—— 让 system-path 的 startsWith 判据与 omarchy 的 includes 判据同时成立，证明「先判更具体的来源」是顺序决定，不是两者互斥。"
+    },
+    {
+      "id": "collision-npx-basename",
+      "rowKind": "omarchy-collision",
+      "path": "/usr/share/omarchy/bin/npx",
+      "competitorKind": "npx-runner",
+      "competitorNeutralPath": "/usr/local/bin/npx",
+      "expectedKind": "npx-runner",
+      "note": "顺序事实（不是 omarchy 胜出）：basename==npx 的判据排在 omarchy 之前（agent-detector.ts 固定顺序 npx → omarchy → mise → npm bin → 系统路径）⇒ 这一行钉住「npx 入口先判」。"
+    },
+    {
+      "id": "control-mise-installs",
+      "rowKind": "control",
+      "path": "/home/u/.local/share/mise/installs/kimi/latest/bin/kimi",
+      "expectedKind": "mise",
+      "note": "反向守卫（不过度捕获）：不带 omarchy 标记的 mise 形态仍判 mise。"
+    },
+    {
+      "id": "control-mise-shims",
+      "rowKind": "control",
+      "path": "/home/u/.local/share/mise/shims/claude",
+      "expectedKind": "mise",
+      "note": "反向守卫：mise shim 形态仍判 mise。"
+    },
+    {
+      "id": "control-npm-bin",
+      "rowKind": "control",
+      "path": "/home/u/node_modules/.bin/kimi",
+      "expectedKind": "npm-global",
+      "note": "反向守卫：npm 包 bin 形态仍判 npm-global。"
+    },
+    {
+      "id": "control-system-usr-bin",
+      "rowKind": "control",
+      "path": "/usr/bin/claude",
+      "expectedKind": "system-path",
+      "note": "反向守卫：发行版包路径仍判 system-path。"
+    },
+    {
+      "id": "control-system-usr-local-bin",
+      "rowKind": "control",
+      "path": "/usr/local/bin/claude",
+      "expectedKind": "system-path",
+      "note": "反向守卫：/usr/local/bin 形态仍判 system-path。"
+    },
+    {
+      "id": "control-npx-runner",
+      "rowKind": "control",
+      "path": "/usr/local/bin/npx",
+      "expectedKind": "npx-runner",
+      "note": "反向守卫：npx 运行器形态仍判 npx-runner。"
+    },
+    {
+      "id": "control-other",
+      "rowKind": "control",
+      "path": "/opt/tools/bin/kimi",
+      "expectedKind": "other",
+      "note": "反向守卫：PATH 兜底形态仍判 other（来源未定，调用方按 unknown 处理）。"
+    },
+    {
+      "id": "control-no-path",
+      "rowKind": "control",
+      "path": null,
+      "expectedKind": null,
+      "note": "反向守卫：没有路径可分类 ⇒ kind 为 null（未装 / 未定位到）。"
+    }
+  ]
+}
