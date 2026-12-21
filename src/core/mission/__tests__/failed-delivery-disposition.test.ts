@@ -178,9 +178,10 @@ describe('运营死因四类归路契约（第四类 = 上游限流 rate_limited
     { code: 'rate_limited', label: '第四类（新增）：上游限流' },
   ];
 
-  it('名单只有一份：src 侧扩展份 = 包内名单 + 第四类（rate_limited）', () => {
-    // 包内那份（packages/task-engine/src/mission-deferral.ts）一个字没动（禁改区）——
-    //   新维度只能落 src 侧，但**只有一份**（两处各写一份必然漂）。
+  it('名单只有一份：src 侧那份 = 包内名单（含第四类 rate_limited）', () => {
+    // 第四类已于 task_1797882798390_22 收编进**包内**名单（packages/task-engine/src/mission-deferral.ts）
+    //   ⇒ 单一出处回到包内；src 侧那份降级为**别名**（同一个 Set 对象，结构上不可能再漂）。
+    //   「两份名单逐项相等」由 src/core/mission/__tests__/operational-failure-codes-contract.test.ts 钉。
     for (const cause of OPERATIONAL_CAUSES) {
       expect(OPERATIONAL_FAILURE_CODES_EXTENDED.has(cause.code)).toBe(true);
       expect(isOperationalFailureCodeExtended(cause.code)).toBe(true);

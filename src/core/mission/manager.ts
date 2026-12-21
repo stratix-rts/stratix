@@ -117,7 +117,6 @@ import {
   //   —— 名单只有一份（./failed-delivery-disposition.ts），本层只写相位。
   operationalFailureCauseLabel,
   operationalFailureDeferNote,
-  operationalFailureDeferralDecision,
   operationalFailureKeptRunningNote,
 } from './failed-delivery-disposition';
 import {
@@ -1626,10 +1625,9 @@ class Manager implements MissionManager {
    *   `missionDeferralDecision` 一份给出，本层不另抄一份。
    *
    * why 第四类（`rate_limited`）也归这一档：**同一种归因**（环境 / 上游容量）⇒ 判据结构、
-   *   相位写入路径、留痕纪律全部同路复用（不另起炉灶）。包内名单认不了它
-   *   （`packages/task-engine/**` 是本单红线，禁改）⇒ 名单落 src 侧
-   *   （`./failed-delivery-disposition.ts` 的 `OPERATIONAL_FAILURE_CODES_EXTENDED` —— 只有一份），
-   *   包内三类仍走包内判据（逐字不变）。
+   *   相位写入路径、留痕纪律全部同路复用（不另起炉灶）。第四类已收编进**包内**名单
+   *   （@since task_1797882798390_22 ⇒ 单一出处回到 `@stratix/task-engine`），
+   *   包内判据原生就认它 ⇒ 本层**不必再补判**。
    *
    * why 不静默：改道成功 / 未改道（还有在跑的兄弟任务）都写一条检查点留痕
    *   （事件名 `mission_deferred`），否则板上看不出「这里本该改道」。
@@ -1662,17 +1660,11 @@ class Manager implements MissionManager {
       failureCode: options.failureCode ?? null,
       otherMountedTaskStatuses,
     });
-    // **第四类运营死因**（上游限流 `rate_limited`，@since task_1797879747092_6）：
-    //   包内那份名单认不了它（`packages/task-engine/**` 是本单红线，禁改）⇒ 包内判据回
-    //   `not-operational` 时落 src 侧的扩展名单判据（./failed-delivery-disposition.ts ——
-    //   名单只有一份）。相位写入路径与包内三类**完全同路**（同一个 defer 动作、同一条留痕纪律）。
-    const outcome: 'deferred' | 'kept-running' | 'not-operational' | 'rejected' =
-      applied.outcome === 'not-operational'
-        ? operationalFailureDeferralDecision({
-          failureCode: options.failureCode ?? null,
-          otherMountedTaskStatuses,
-        })
-        : applied.outcome;
+    // **第四类运营死因**（上游限流 `rate_limited`）已收编进**包内**名单
+    //   （@since task_1797882798390_22）⇒ `applyMissionDeferral`（= 包内 `missionDeferralDecision`）
+    //   原生就认它 ⇒ 这里**不必再补判**（相位写入路径与包内三类**完全同路**：同一个 defer 动作、
+    //   同一条留痕纪律）。行为逐字不变：旧结构下那一支补判对第四类也只是回同样的结论。
+    const outcome: 'deferred' | 'kept-running' | 'not-operational' | 'rejected' = applied.outcome;
     if (outcome === 'not-operational') {
       // 不是运营死因 ⇒ 走既有处置（一个字不改），本层不碰相位。
       this.reportRejection('mission.defer', 'illegal-transition', missionId);

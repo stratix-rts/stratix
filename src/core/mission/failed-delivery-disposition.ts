@@ -22,10 +22,14 @@
  *     快照已成形 ⇒ 有东西可复核 / 可并回 ⇒ 编组**不连坐 `cancelled`**（落 `awaiting_review` 待父会话裁决）。
  *
  * 判据单源：本文件是交付状态维的**唯一**判据（消费面：app 侧 `task-service` 的编组分流、
- *   gateway 侧 `mission-report` 的回报面）。既有分类码维的判据仍在包内（禁改区，一个字没动）。
+ *   gateway 侧 `mission-report` 的回报面）。既有分类码维的判据仍在包内
+ *   （`missionDispositionForTaskFailure` 的处置词表四值一个字没动）。
  *
- * 为什么不把新维度塞进包里的 `missionDispositionForTaskFailure`：`packages/task-engine/**`
- *   是本单的禁改区（红线）—— 新维度只能落在 `src/` 侧，但它必须**只有一份**（两处各写一份必然漂）。
+ * 为什么不把新维度塞进包里的 `missionDispositionForTaskFailure`：交付状态维是**新增**的一维，
+ *   当时的落点纪律是「新维度只能落在 `src/` 侧，但它必须**只有一份**（两处各写一份必然漂）」
+ *   （`packages/task-engine/**` 那时是禁改区）。分类码维的**运营死因名单**已于
+ *   task_1797882798390_22 收编进包内（单一出处），但**交付状态维**仍留在本文件 ——
+ *   它判的是「留下了什么」，与分类码维是**两把尺**，不许互相覆盖。
  *
  * 术语（照 docs/UBIQUITOUS-LANGUAGE.md）：「交付」= 角色任务在托管工作区里留下的成果；
  *   「收尾快照（WIP 快照）」= 任务终态时自动落的 WIP commit（`task-workspace-lifecycle-node.ts`）；
@@ -33,13 +37,14 @@
  */
 
 import {
-  DEFERRAL_BLOCKING_TASK_STATUSES,
   MISSION_DEFERRED_AUDIT_EVENT,
   missionDeferNote,
   missionDeferralDecision,
   missionKeptRunningNote,
   OPERATIONAL_FAILURE_CODES,
+  RATE_LIMITED_FAILURE_CODE as PACKAGED_RATE_LIMITED_FAILURE_CODE,
   ZERO_CHANGE_FAILURE_CODE,
+  isOperationalFailureCode,
 } from '@stratix/task-engine';
 
 /** 失败任务留下的交付状态（交付状态维的取值）。 */
@@ -102,15 +107,21 @@ export const FAILED_ABORT_EXEMPT_FAILURE_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * **上游限流**的失败分类码（人话前缀「CLI 触发上游限流：」）。
+ * **上游限流**的失败分类码（人话前缀「CLI 触发上游限流：」）—— **转发包内那份**
+ * （@since task_1797882798390_22：单一出处回到包内 `mission-deferral.ts` 的
+ * `RATE_LIMITED_FAILURE_CODE`，本文件不再就地写死字面量）。
  *
- * why 就地写死而不从 `result.ts` 引：`result.ts` 的前缀表只给字面量，没有导出常量；
- *   判据（前缀 ⇒ 码）仍只有 `taskFailureCode` 一份，本常量不重复判前缀。
+ * why 保留这个名字：消费面（app 侧 `task-service` / gateway 侧 `mission-report`）的 import 面
+ *   **一个字不改**（导出名不变，只是实现从「就地写死」换成「转发包内」）。
+ *
+ * 判据（前缀 ⇒ 码）仍只有 `taskFailureCode` 一份，本常量不重复判前缀。
  */
-export const RATE_LIMITED_FAILURE_CODE = 'rate_limited' as const;
+export const RATE_LIMITED_FAILURE_CODE = PACKAGED_RATE_LIMITED_FAILURE_CODE;
 
 /**
- * **运营死因名单（src 侧扩展份）** = 包内名单 + **第四类：上游限流**（@since task_1797879747092_6）。
+ * **运营死因名单（src 侧别名）** = **包内那份名单本身**（@since task_1797882798390_22：
+ * 第四类「上游限流」已收编进包内 ⇒ 单一出处回到 `@stratix/task-engine`；
+ * 本文件的导出名保留，消费面 import 面一个字不改）。
  *
  * what：失败分类码 ∈ 这份名单 ⇒ 归因在**车道 / 预算 / 时序 / 上游容量**，不在「这单做砸了」
  *   ⇒ 这条失败**不连坐**编组任务（连坐 ⇒ 编组被烧成 `cancelled` 墓碑，夜间不可恢复、
@@ -135,46 +146,40 @@ export const RATE_LIMITED_FAILURE_CODE = 'rate_limited' as const;
  *   brief 已存档待 CC 恢复重建，先释放 WIP 名额给可执行车道」），再重建
  *   （`mission_1797877196002_136`）—— 这正是「回 pending 可重派」要省掉的手工绕行。
  *
- * why 名单落在 `src/` 而不是包内：`packages/task-engine/**` 是本单**红线**（禁改）——
- *   包内那份 `OPERATIONAL_FAILURE_CODES` 一个字没动（包内两份测试钉着它的成员集）；
- *   新维度只能落 `src/` 侧，但它必须**只有一份**（两处各写一份必然漂）⇒ 就是本文件这一份，
- *   消费面（app 侧 `task-service` / gateway 侧 `mission-report`）与写面（core 的 mission manager）
- *   **只读这一份**。
+ * why 本文件这份现在是**别名**而不是第二份名单（@since task_1797882798390_22）：
+ *   第四类 `rate_limited` 已收编进**包内** `OPERATIONAL_FAILURE_CODES`
+ *   （`packages/task-engine/src/mission-deferral.ts`）⇒ 「什么算运营死因」回到**单一出处**。
+ *   本文件保留导出名（消费面 import 面一个字不改），但它指向的是**同一个 Set 对象**
+ *   ⇒ 结构上不可能再漂；包内判据即完整判据（`missionDeferralDecision` 原生认第四类）。
+ *
+ * why 第四类当初落在 `src/` 而不是包内（历史留档）：`packages/task-engine/**` 当时是 m62 的
+ *   **红线**（禁改）—— 包内那份 `OPERATIONAL_FAILURE_CODES` 与钉着它的包内测试一个字没动；
+ *   新维度只能落 `src/` 侧，但它必须**只有一份**（两处各写一份必然漂）⇒ 就是本文件这一份。
+ *   本单（task_1797882798390_22）撤掉那条红线 ⇒ 第四类收编回包内，本文件那份降级为别名。
  */
-export const OPERATIONAL_FAILURE_CODES_EXTENDED: ReadonlySet<string> = new Set([
-  ...OPERATIONAL_FAILURE_CODES,
-  RATE_LIMITED_FAILURE_CODE,
-]);
+export const OPERATIONAL_FAILURE_CODES_EXTENDED: ReadonlySet<string> = OPERATIONAL_FAILURE_CODES;
 
-/** 失败分类码 ∈ 运营死因名单（src 侧扩展份，含第四类上游限流）？ */
+/** 失败分类码 ∈ 运营死因名单？（转发包内那份 —— 名单只有一处） */
 export function isOperationalFailureCodeExtended(code: string | null): boolean {
-  return code !== null && OPERATIONAL_FAILURE_CODES_EXTENDED.has(code);
+  return isOperationalFailureCode(code);
 }
 
 /**
- * **运营死因改道的裁决**（src 侧扩展份，@since task_1797879747092_6）。
+ * **运营死因改道的裁决**（转发包内那份，@since task_1797882798390_22）。
  *
- * what：失败分类码 ∈ 运营死因名单（扩展份）**且**该编组下**无其他在办挂载任务**
+ * what：失败分类码 ∈ 运营死因名单**且**该编组下**无其他在办挂载任务**
  *   ⇒ 相位回 `pending`（可再次 confirm 重派）；还有在办兄弟任务 ⇒ 相位不动（只留痕）。
  *
- * why 不直接用包内 `missionDeferralDecision` 了事：包内那份只认包内名单（认不了第四类）。
- *   但**包内三类不另抄一份** —— 先请包内那份判（它的结论对包内三类逐字权威），
- *   只有它回 `not-operational` 时才落到扩展名单的补判；「什么算在办」也仍用包内那份
- *   `DEFERRAL_BLOCKING_TASK_STATUSES`（不另抄一把尺）。
+ * why 现在直接转发包内 `missionDeferralDecision`（**行为逐字不变**）：
+ *   第四类 `rate_limited` 已收编进**包内名单** ⇒ **包内判据即完整判据**，
+ *   不再需要「先请包内判、`not-operational` 时再补判」那套两层判据。
+ *   「什么算在办」仍用包内那份 `DEFERRAL_BLOCKING_TASK_STATUSES`（不另抄一把尺）。
  */
 export function operationalFailureDeferralDecision(input: {
   readonly failureCode: string | null;
   readonly otherMountedTaskStatuses: readonly string[];
 }): 'deferred' | 'kept-running' | 'not-operational' {
-  const packaged = missionDeferralDecision({
-    failureCode: input.failureCode,
-    otherMountedTaskStatuses: input.otherMountedTaskStatuses,
-  });
-  if (packaged !== 'not-operational') return packaged;
-  if (!isOperationalFailureCodeExtended(input.failureCode)) return 'not-operational';
-  const blocking = input.otherMountedTaskStatuses.filter((status) =>
-    DEFERRAL_BLOCKING_TASK_STATUSES.has(status));
-  return blocking.length > 0 ? 'kept-running' : 'deferred';
+  return missionDeferralDecision(input);
 }
 
 /**
@@ -292,8 +297,8 @@ export interface FailedTaskDispositionInput {
  *      交付已成形、值得父会话复核并经 `stratix_delivery_merge` 原生并回（m35 的定性）；
  *    - 判不了（提交指称不可用 / 复核没跑过）⇒ 落回既有兜底 —— **判不了 ≠ 判没了**，逐字沿用既有结论。
  * ⑥ **运营死因**（既有三类 + **第四类上游限流**）：分类码 ∈ **运营死因名单**
- *    （src 侧扩展份 `OPERATIONAL_FAILURE_CODES_EXTENDED` —— 包内 `OPERATIONAL_FAILURE_CODES`
- *    加上 `rate_limited`；@since task_1797879747092_6）⇒ `defer_pending`（回 `pending` 可重派）。
+ *    （**包内那份** `OPERATIONAL_FAILURE_CODES` —— 第四类 `rate_limited` 已收编进包内，
+ *    单一出处；@since task_1797879747092_6 + task_1797882798390_22）⇒ `defer_pending`（回 `pending` 可重派）。
  *    注意 `spawn_failed` 同在这份名单里。
  *    **第四类 `rate_limited`**（上游限流，2026-12-21 夜 CC 计划级 429 实证）：归因在**上游容量**，
  *    不在「这单做砸了」⇒ 编组**不连坐 `cancelled`**（真机 6 条编组被连坐烧成墓碑，
@@ -361,7 +366,7 @@ export function missionDispositionForFailedTask(
   if (verdict === 'reviewable') return 'awaiting_review';
   // ⑥ 运营死因（既有三类 + **第四类上游限流** @since task_1797879747092_6）：
   //    回 pending 可重派（零交付的运营死因既有口径逐字不变）。
-  //    名单取 src 侧扩展份（包内名单 + rate_limited）—— 名单只有一份（./failed-delivery-disposition.ts）。
+  //    名单取**包内**那份（@since task_1797882798390_22 单一出处）—— src 侧那份已退役为别名。
   if (isOperationalFailureCodeExtended(code)) return 'defer_pending';
   // 判不了 / 未知码 ⇒ 既有兜底（零改动交付留在 hold 名单：事实不明时逐字沿用既有结论）。
   if (code === ZERO_CHANGE_FAILURE_CODE) return 'hold';
@@ -424,8 +429,8 @@ export function failedSnapshotReviewNote(input: {
 /**
  * 运营死因的**归因标签**（留痕 / 通知里指名死因类别）。
  *
- * why 要分开：第四类的死因是「上游限流」（CC 计划级 429 之类）—— 与包内三类
- *   （车道拉起失败 / 输出预算耗尽 / 墙钟截断）不是一回事；泛称「运营死因」虽不算假话，
+ * why 要分开：第四类的死因是「上游限流」（CC 计划级 429 之类）—— 与包内其余四类
+ *   （车道拉起失败 / 输出预算耗尽 / 上游调用超时 / 墙钟截断）不是一回事；泛称「运营死因」虽不算假话，
  *   却让板上看不出「这是上游容量问题、等额度恢复就能重派」。文案与死因必须对上
  *   （审计链不许说假话）。
  */
@@ -438,7 +443,7 @@ export function operationalFailureCauseLabel(code: string | null): string {
  *
  * why 第四类另写一份而不复用包内的 `missionDeferNote`：那份文案写死「（运营死因）」，
  *   第四类的死因是**上游限流** —— 文案要指名，否则板上看不出「这条该等额度恢复后重派」
- *   而不是「这单做砸了」。**包内三类仍走包内那份文案（逐字不变）**。
+ *   而不是「这单做砸了」。**包内其余四类仍走包内那份文案（逐字不变）**。
  */
 export function operationalFailureDeferNote(input: {
   readonly code: string;

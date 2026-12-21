@@ -85,10 +85,10 @@
 出处：src/stratix-gateway/mcp/tools/contract-consistency.ts:239；src/stratix-gateway/mcp/tools/task.ts:1518；scripts/stratix-dispatch.py:1764；docs/MISSION-GOVERNANCE.md:262。
 
 **墙钟超时（wall_clock_timeout）** — 任务级失败码：**合同墙钟预算用完**（合同到期时进程还活着，driver 到点终止）。runtime 文案「墙钟超时，已终止进程（合同 timeout-ms=…，实际存活 …ms）」被任务结算面剥头接任务级前缀「墙钟超时：」，`taskFailureCode` 据前缀判本码；且进运营死因名单（该名单的第 4 个成员：车道拉起失败 / 输出预算耗尽 / 墙钟截断之后；第 5 个成员是**上游限流 `rate_limited`**）。与「CLI 上游调用超时」是两回事：预算用完 ≠ 上游不干活。失败码词表（`TaskTransportErrorCode` 8 码）**零改动**——本码只活在任务结算面，不进 transport 词表。
-出处：packages/task-engine/src/result.ts:229、packages/task-engine/src/result.ts:291；packages/task-engine/src/mission-deferral.ts:71；src/app/services/task-service.ts:8799-8806；src/app/__tests__/task-failure-three-state.test.ts:1。
+出处：packages/task-engine/src/result.ts:229、packages/task-engine/src/result.ts:291；packages/task-engine/src/mission-deferral.ts:96（运营死因名单**单一出处**）；src/app/services/task-service.ts:8799-8806；src/app/__tests__/task-failure-three-state.test.ts:1。
 
 **上游限流（rate_limited）** — 任务级失败码：**上游模型端限流 / 配额耗尽**（HTTP 429；计划级配额耗尽时上游带厂商尾码 2056「已达到 Token Plan 用量上限」）。任务失败输出首句「CLI 触发上游限流：」⇒ `taskFailureCode` 据前缀判本码；**归因在「上游容量」，不在「这单做砸了」** ⇒ 进**运营死因名单第四类** ⇒ 角色任务 failed 时**编组相位回 `pending` 可再次重派**（不连坐 `cancelled`；**不自动换车道**，改派决策留父会话）。失败码词表（`TaskTransportErrorCode` 8 码）**零改动**——本码活在 transport 词表与任务结算面两处既有位置。
-出处：packages/task-engine/src/result.ts:294、packages/task-engine/src/task-failure-text.ts:65；src/app/services/cli-transport/rate-limit-breaker.ts:55；src/core/mission/failed-delivery-disposition.ts:141、:362；docs/MISSION-GOVERNANCE.md:679。
+出处：packages/task-engine/src/result.ts:294、packages/task-engine/src/task-failure-text.ts:65；src/app/services/cli-transport/rate-limit-breaker.ts:55；packages/task-engine/src/mission-deferral.ts:96（**名单单一出处**，@since task_1797882798390_22）；src/core/mission/failed-delivery-disposition.ts:156（src 侧别名）、:366；docs/MISSION-GOVERNANCE.md:679。
 
 **CLI 上游调用超时（call_timeout · marker-field）** — CLI 进程的**上游调用**超时（上游模型不吐 token / 看门狗到点），上游自报形态如「调用超时:120000ms 无输出」。落点仍是 transport 词表的既有成员 `timeout`（legacy 语义收窄为专指这类上游超时），**不改码、不扩词表**；用事件上的结构化标记 `callTimeout: 'call_timeout'`（可选字段，marker 先例 = `adapterCapability`）区分于 driver 墙钟超时。marker-field 而非扩词表的取舍：transport 词表被 chat-service ERROR_LABELS（穷举 Record）与 task-engine 镜像词表（钉死断言）跨层消费，扩成员会编译期传导进改动面之外（R1 教训）。
 出处：src/app/services/cli-transport/transport.ts:288、src/app/services/cli-transport/transport.ts:483；src/app/services/cli-transport/adapters/dsh.ts:320、src/app/services/cli-transport/adapters/dsh.ts:373；src/app/__tests__/task-failure-three-state.test.ts:1。
@@ -342,6 +342,7 @@ src/app/__tests__/task-engine-source-resolution.test.ts:64（指纹套件等落�
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| v1.10 | 2026-12-22 | 运营死因名单**单一出处**（task_1797882798390_22）：第四类 `rate_limited` 收编进**包内**名单（`packages/task-engine/src/mission-deferral.ts` 的 `OPERATIONAL_FAILURE_CODES`，五个成员）⇒ 包内 `missionDeferralDecision` 原生认第四类；src 侧 `OPERATIONAL_FAILURE_CODES_EXTENDED` 降级为**别名**（同一对象），消费面 import 面与留痕文案逐字不变 |
 | v1.9 | 2026-12-21 | 运营死因第四类（task_1797879747092_6）：补 **上游限流（rate_limited）** 词条（§3）—— 进运营死因名单，编组相位回 `pending` 可重派，不连坐 `cancelled` |
 | v1.8 | 2026-12-21 | Worker 内存调度域（task_1797865388930_53）：补 **Worker 内存预算** / **内存档** / **空闲收割** 三个设计词条（§10） |
 | v1.7 | 2026-12-21 | 测试判据域（task_1797854254594_12）：补 **负载伪红** / **隔离复跑** / **真红** / **判不了** / **共享可变路径** / **负载退让** / **夹具加固** 七个词条（§9） |
