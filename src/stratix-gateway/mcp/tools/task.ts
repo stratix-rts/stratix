@@ -130,6 +130,7 @@ import {
   auditTaskWriteScope,
   isProxyRejectionExempted,
   missionBlocksTaskMount,
+  missionTerminalMountRejection,
   proxyRejectionOutput,
   summarizeTaskOutput,
   taskFailureCode,
@@ -1978,6 +1979,7 @@ export const taskAssignTool: ToolSpec = {
     'workspace.retain 缺省 true（保留目录）；false 会在自动 WIP commit、保存 commit/diff/log/交付审计后回收目录，分支与登记记录保留。**缺省 ≠ 显式保留**：不给这个键 ⇒ 请求里不出现 retain ⇒ 登记处不记「显式保留」⇒ 回收判据可正常考察这条工作区；显式给 true ⇒ 人明确说了「别删」⇒ 永不被回收判据触碰。',
     'mission_id 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务落到待复核（awaiting_review），父会话复核后用 stratix_mission_complete 显式关单；失败 → 按中止收尾（cancelled））。',
     'mission_id 指向的编组任务必须已确认开工：phase=pending（建单给了名单但还没 stratix_mission_confirm）时挂载被拒（illegal_transition / 零副作用，details.reason=mission_pending_not_confirmed）—— 待确认的编组任务接不了任务终态回报，先 confirm（确认即开工）再派单。',
+    'mission_id 指向的编组任务已终态（phase=done / phase=cancelled）时同样拒收（mission_terminal / 零副作用，details.reason=mission_terminal_done / mission_terminal_cancelled）：终态编组任务接不了任务终态回报（历史不改写），挂了就是把交付挂到孤儿上 —— 要继续就新建一条编组任务（stratix_mission_create + stratix_mission_confirm）后挂 mission_id 派单。',
     'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）—— 编组任务不存在时一律拒收（mission_not_found），零副作用：不建单、不派活、不起 CLI。',
     'origin 是审计来源（合法取值 mcp / agent / script）：缺省记 mcp；由 agent 经 MCP 派单时必须显式传 origin="agent"（区分"人派的单"与"agent 派的单"）。',
     'idempotencyKey 是幂等派单键：重复提交返回同一 task_id，不再次入队或执行；回执可用 stratix_task_wait 等待终态。',
@@ -1987,7 +1989,7 @@ export const taskAssignTool: ToolSpec = {
     '角色在档但不在当前活跃副本的世界态里（有客户端切走了副本）→ character_not_in_active_instance（不可重试）：错误信封带 details（character_id / character_instance / active_instance）；',
     '让界面切回该角色所在的副本，不要换 id 重试。',
     '目标角色绑定的 CLI 通道正在熔断（上游限流 / 配额耗尽，冷却未过）→ **直接拒收**：错误信封带 details.retryAfterMs（冷却剩余毫秒）与 details.channel（可重试）—— 本次不建单、不起 CLI、不动编组任务相位；等冷却结束后再派单。',
-    '错误：unknown_character / character_not_in_active_instance / character_unbound / agent_not_installed / character_offline（可重试 —— 含通道熔断，details 带 retryAfterMs）/ illegal_transition（mission_id 指向 pending 未确认的编组任务，details.reason=mission_pending_not_confirmed）/',
+    '错误：unknown_character / character_not_in_active_instance / character_unbound / agent_not_installed / character_offline（可重试 —— 含通道熔断，details 带 retryAfterMs）/ illegal_transition（mission_id 指向 pending 未确认的编组任务，details.reason=mission_pending_not_confirmed）/ mission_terminal（mission_id 指向终态（done / cancelled）编组任务，details.reason=mission_terminal_done / mission_terminal_cancelled）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/ unsupported_kind（目标 CLI 不支持 referenceFiles，不可重试）/',
     `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、referenceFiles 非数组 / 空 / 超 ${MAX_REFERENCE_FILES} 个 / 路径不合法 / 不在允许目录 / 不是图片 / 超体积、timeout_ms / idle_timeout_ms / max_output_events / baseline_command_timeout_ms 越界、origin 非法、顶层未知字段 —— 下划线拼写（mission_id / timeout_ms）会被拼写归一层归一成驼峰后照收，schema 之外的真未知字段一律拒收）。`,
   ].join('\n'),
@@ -2018,7 +2020,7 @@ export const taskAssignTool: ToolSpec = {
       mission_id: {
         type: ['string', 'null'],
         description:
-          '关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 普通派发。id 不存在 → mission_not_found（拒收，不建单）；id 存在但还在 pending（未确认）→ illegal_transition（拒收，零副作用）—— 先 stratix_mission_confirm 再挂单。键名写 missionId 或等价的下划线拼写 mission_id 都收（拼写归一层归一后进实现）；两个拼写同时给取 missionId 并在回执里点名。',
+          '关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 普通派发。id 不存在 → mission_not_found（拒收，不建单）；id 存在但还在 pending（未确认）→ illegal_transition（拒收，零副作用）—— 先 stratix_mission_confirm 再挂单；id 存在但已终态（done / cancelled）→ mission_terminal（拒收，零副作用）—— 终态历史不改写，要继续就新建一条编组任务。键名写 missionId 或等价的下划线拼写 mission_id 都收（拼写归一层归一后进实现）；两个拼写同时给取 missionId 并在回执里点名。',
       },
       timeout_ms: {
         type: 'integer',
@@ -2146,6 +2148,7 @@ export const taskAssignTool: ToolSpec = {
     'driver_not_active',
     'mission_not_found',
     'illegal_transition',
+    'mission_terminal',
     'internal_error',
   ],
   readOnly: false,
@@ -2596,6 +2599,53 @@ export const taskAssignTool: ToolSpec = {
       //   与 mission_terminal / illegal_transition 的分档说法同一口径。
       //   why 仍受理不带 mission_id 的普通派发：那是普通任务，与编组回报链路无关（行为逐字不变）。
       //   判据只有一份：mission-blocks-task-mount（@stratix/task-engine），工具侧不另写相位判定。
+      // ── 终态编组任务的挂载闸（task_1797877176498_81，方案①：拒收）──
+      //   事故（task_1797861844521_48，2026-12-21）：phase=cancelled 的**终态**编组任务
+      //   （mission_1797861351400_68，22:37 因 t44 aborted 被连坐取消）在 22:45 仍被受理挂载
+      //   —— 任务真跑完 completed 时，相位机没有终态 ← 任务回报 的迁移边（settle 只认 running），
+      //   且 appendMissionCheckpoint 对终态拒写 ⇒ 回报连检查点都留不下：交付或成孤儿，
+      //   收割要手工补账。方案②（要求显式 stratix_mission_reopen）不取：相位机没有
+      //   终态 → 非终态的既有迁移边（applyMissionAction 对终态一律 reject，「终态历史不改写」
+      //   是 core 铁律），reopen 工具对终态的既有口径也是 mission_terminal + 「要继续就新建」。
+      //   why 拒收码是 mission_terminal 不是 illegal_transition：与 stratix_mission_reopen /
+      //   halt / cancel / complete 对终态的既有拒绝码同一口径（终态不改写历史）；
+      //   done / cancelled 各给一档细分 reason（details.reason），人话文案带终态相位。
+      //   why 仍受理不带 mission_id 的普通派发：那是普通任务，与编组回报链路无关（行为逐字不变）。
+      //   判据只有一份：missionTerminalMountRejection（@stratix/task-engine），工具侧不另写相位判定。
+      const terminalMountRejection = missionTerminalMountRejection(mission.phase);
+      if (terminalMountRejection !== null) {
+        // 终态时间：MissionView 没有终态时间戳字段（相位机不记终态时间）——
+        //   如实给「最近一条检查点」的时间与原文当线索：检查点对终态拒写（appendMissionCheckpoint
+        //   终态 reject），最后一条必落在终态**之前** —— 它不是终态时刻本身，
+        //   是「这个编组任务最后一次留下痕迹是什么时候」的可查事实，绝不冒充终态时间。
+        const checkpoints = mission.checkpoints ?? [];
+        const lastCheckpoint = checkpoints[checkpoints.length - 1] ?? null;
+        throw new McpToolError(
+          'mission_terminal',
+          `编组任务「${missionId}」已终态（${terminalMountRejection.label}），不能挂载带 mission_id 的角色任务` +
+            ` —— 任务终态回报无处可落（终态没有回报的迁移边，检查点也对终态拒写）` +
+            (lastCheckpoint
+              ? `；最近留痕：${lastCheckpoint.note}（${new Date(lastCheckpoint.at).toISOString()}，终态前的最后一条检查点，非终态时刻）`
+              : ''),
+          {
+            retryable: false,
+            hint: terminalMountRejection.hint,
+            details: {
+              reason: terminalMountRejection.code,
+              missionId,
+              missionPhase: mission.phase,
+              ...(lastCheckpoint
+                ? {
+                    missionPhaseLastCheckpoint: {
+                      at: lastCheckpoint.at,
+                      note: lastCheckpoint.note,
+                    },
+                  }
+                : {}),
+            },
+          },
+        );
+      }
       if (missionBlocksTaskMount(mission.phase)) {
         throw new McpToolError(
           'illegal_transition',

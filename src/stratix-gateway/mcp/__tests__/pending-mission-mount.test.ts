@@ -4,6 +4,8 @@
  *   受理前直接拒收（illegal_transition），**零副作用**：不建单、不建工作区、不占角色、
  *   不起 CLI、不动编组相位；既有合法路径（running 挂载、confirm 后挂载、draft 挂载、
  *   不带 mission_id 的普通派发）逐字不变。
+ *   （task_1797877176498_81 追加）终态（done / cancelled）编组任务的挂载闸：方案①拒收
+ *   （mission_terminal / 零副作用）—— 终态没有任务终态回报的迁移边，挂了就是把交付挂到孤儿上。
  * 输入：真实 core 运行时（createCoreRuntime + createStore + core 总线 emitCommand，不打桩）；
  *      事故复现形状：pending 编组任务 + 带 mission_id 的派单。
  * 输出：jest 断言。
@@ -17,7 +19,7 @@ import { emitCommand } from '../../../core/bus';
 import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
 import type { WorldState } from '../../../core/types';
-import { missionBlocksTaskMount } from '@stratix/task-engine';
+import { missionBlocksTaskMount, missionTerminalMountRejection } from '@stratix/task-engine';
 import { createCoreMcpHost } from '../context';
 import { McpToolError } from '../envelope';
 import { taskAssignTool } from '../tools/task';
@@ -188,5 +190,108 @@ describe('pending 编组任务的挂载闸（mission_1796755167290_8 · 口径 B
     expect(missionBlocksTaskMount('awaiting_review')).toBe(false);
     expect(missionBlocksTaskMount('done')).toBe(false);
     expect(missionBlocksTaskMount('cancelled')).toBe(false);
+  });
+});
+
+// ── 终态编组任务的挂载闸（task_1797877176498_81 · 方案①：拒收）────────────────
+//   事故（task_1797861844521_48，2026-12-21）：phase=cancelled 的**终态**编组任务
+//   mission_1797861351400_68 于 22:37 因 t44 aborted 被连坐取消，22:45 仍被受理挂载
+//   —— 任务真跑完 completed 时相位机没有终态 ← 任务回报 的迁移边（settle 只认 running），
+//   检查点也对终态拒写 ⇒ 交付或成孤儿，收割要手工补账。
+describe('终态编组任务的挂载闸（task_1797877176498_81 · 方案①拒收）', () => {
+  it('事故复现：cancelled 终态编组任务挂 mission_id ⇒ mission_terminal 拒收，零副作用（不建单、相位不动、单位不占）', async () => {
+    const store = makeStore([
+      missionView({
+        phase: 'cancelled',
+        checkpoints: [
+          { at: 1_000, note: '取消（cancelled）：来源=task-failed；原因=t44 aborted 连坐' },
+        ],
+      }),
+    ]);
+    const host = makeTrackedHost(store);
+
+    let thrown: McpToolError | null = null;
+    try {
+      await assignCall(host, {
+        character: 'ch_kimi',
+        prompt: '往墓碑上挂单（事故同形状）',
+        mission_id: PENDING_MISSION_ID,
+      });
+    } catch (error) {
+      thrown = error as McpToolError;
+    }
+
+    expect(thrown).toBeInstanceOf(McpToolError);
+    expect(thrown?.code).toBe('mission_terminal');
+    expect(thrown?.retryable).toBe(false);
+    expect(thrown?.details?.reason).toBe('mission_terminal_cancelled');
+    expect(thrown?.details?.missionId).toBe(PENDING_MISSION_ID);
+    expect(thrown?.details?.missionPhase).toBe('cancelled');
+    // 终态时间线索：终态相位没有时间戳字段 —— 如实给最近一条检查点（终态前的最后留痕），
+    //   且文案点明它不是终态时刻（不冒充）。
+    expect(thrown?.details?.missionPhaseLastCheckpoint).toMatchObject({
+      at: 1_000,
+      note: '取消（cancelled）：来源=task-failed；原因=t44 aborted 连坐',
+    });
+    expect(String(thrown?.message)).toContain('cancelled');
+    expect(String(thrown?.message)).toContain('非终态时刻');
+    expect(String(thrown?.hint)).toContain('stratix_mission_create');
+
+    // 零副作用铁律：一条任务都没建，编组相位原样，单位没被占上。
+    expect(store.getState().tasks ?? []).toEqual([]);
+    expect(store.getState().missions?.[0]).toMatchObject({ id: PENDING_MISSION_ID, phase: 'cancelled' });
+    expect(store.getState().units?.[0]).toMatchObject({ id: 'unit_kimi', missionId: null });
+  });
+
+  it('done 终态编组任务挂 mission_id ⇒ mission_terminal 拒收（details.reason=mission_terminal_done）', async () => {
+    const store = makeStore([missionView({ phase: 'done' })]);
+    const host = makeTrackedHost(store);
+
+    let thrown: McpToolError | null = null;
+    try {
+      await assignCall(host, {
+        character: 'ch_kimi',
+        prompt: '往关单的编组上挂单',
+        mission_id: PENDING_MISSION_ID,
+      });
+    } catch (error) {
+      thrown = error as McpToolError;
+    }
+
+    expect(thrown).toBeInstanceOf(McpToolError);
+    expect(thrown?.code).toBe('mission_terminal');
+    expect(thrown?.details?.reason).toBe('mission_terminal_done');
+    expect(thrown?.details?.missionPhase).toBe('done');
+    expect(String(thrown?.message)).toContain('done');
+    expect(store.getState().tasks ?? []).toEqual([]);
+    expect(store.getState().missions?.[0]).toMatchObject({ phase: 'done' });
+  });
+
+  it('非终态形态零回归：running / awaiting_review（返修回路）照旧受理', async () => {
+    for (const phase of ['running', 'awaiting_review'] as const) {
+      const store = makeStore([missionView({ id: `mission_${phase}_1`, phase, unitIds: [] })]);
+      const host = makeTrackedHost(store);
+      await assignCall(host, {
+        character: 'ch_kimi',
+        prompt: `${phase} 编组的正常挂载（终态闸不误伤）`,
+        mission_id: `mission_${phase}_1`,
+      });
+      expect(store.getState().tasks ?? []).toHaveLength(1);
+    }
+  });
+
+  it('不带 mission_id 的普通派发在终态编组在场时照旧受理（与回报链路无关，行为不变）', async () => {
+    const store = makeStore([missionView({ phase: 'cancelled' })]);
+    const host = makeTrackedHost(store);
+
+    await assignCall(host, { character: 'ch_kimi', prompt: '普通派单不挂编组' });
+    expect(store.getState().tasks ?? []).toHaveLength(1);
+  });
+
+  it('纯函数判据：只有终态被终态闸拦；pending 仍归 pending 闸（口径 B 不回归）', () => {
+    expect(missionTerminalMountRejection('done')).not.toBeNull();
+    expect(missionTerminalMountRejection('cancelled')).not.toBeNull();
+    expect(missionTerminalMountRejection('pending')).toBeNull();
+    expect(missionBlocksTaskMount('pending')).toBe(true);
   });
 });

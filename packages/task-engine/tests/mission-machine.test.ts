@@ -19,6 +19,7 @@ import {
   missionDispositionForTaskFailure,
   missionBlocksTaskMount,
   missionHarvestDecision,
+  missionTerminalMountRejection,
   missionWithdrawDecision,
   missionHoldNote,
   nextAutoReassignUnit,
@@ -408,6 +409,56 @@ describe('pending mission blocks mission_id task mount', () => {
       changed: false,
       error: 'illegal-transition',
     });
+  });
+});
+
+// task_1797877176498_81（方案①：拒收）：终态（done / cancelled）编组任务同样不可被挂
+// mission_id 角色 —— 终态没有「任务终态回报」的迁移边（settle 只认 running），检查点也对
+// 终态拒写 ⇒ 交付与回报无处可落（task_1797861844521_48 实证：m68 22:37 被连坐取消后
+// 22:45 仍受理挂载）。方案②（要求显式 reopen）不取：相位机没有终态 → 非终态的迁移边。
+describe('terminal mission blocks mission_id task mount', () => {
+  it('rejects mounting onto a cancelled mission (m68 incident shape)', () => {
+    const verdict = missionTerminalMountRejection('cancelled');
+    expect(verdict).not.toBeNull();
+    expect(verdict?.code).toBe('mission_terminal_cancelled');
+    expect(verdict?.label).toContain('cancelled');
+    expect(verdict?.hint).toContain('stratix_mission_create');
+  });
+
+  it('rejects mounting onto a done mission', () => {
+    const verdict = missionTerminalMountRejection('done');
+    expect(verdict).not.toBeNull();
+    expect(verdict?.code).toBe('mission_terminal_done');
+    expect(verdict?.label).toContain('done');
+  });
+
+  it('keeps every non-terminal phase mountable (pending handled by the pending gate)', () => {
+    for (const phase of [
+      'draft', 'pending', 'confirmed', 'running', 'awaiting_review',
+    ] as const) {
+      expect(missionTerminalMountRejection(phase)).toBeNull();
+    }
+  });
+
+  it('matches the phase-machine terminal word list exactly (isTerminalPhase)', () => {
+    // 判据与相位机共用一份终态词表：isTerminalPhase 判真 ⇔ 本守卫拒收，两处不漂。
+    for (const phase of [
+      'draft', 'pending', 'confirmed', 'running', 'awaiting_review', 'done', 'cancelled',
+    ] as const) {
+      expect(missionTerminalMountRejection(phase) !== null).toBe(isTerminalPhase(phase));
+    }
+  });
+
+  it('leaves the phase machine untouched: terminal stays rejected for settle (no new edge, none removed)', () => {
+    // 口径 B 的契约底线（与 pending 闸同款）：相位机迁移规则不新增不删除 ——
+    //   终态上 settle（任务完成回报）仍是非法迁移；闸门拦在挂载之前，
+    //   「回报无路可走」的局面从源头不存在，终态历史也不改写。
+    for (const phase of ['done', 'cancelled'] as const) {
+      expect(applyMissionAction(missionAt(phase), { type: 'settle' })).toMatchObject({
+        changed: false,
+        error: 'illegal-transition',
+      });
+    }
   });
 });
 
