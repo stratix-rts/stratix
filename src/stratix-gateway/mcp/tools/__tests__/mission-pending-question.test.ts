@@ -305,12 +305,12 @@ describe('worker 合同质询对派单方可见（四态：提问 ⇒ 可见 ⇒
       return rig.store.getState().tasks![0]!;
     }
 
-    test('态② 可见：单条 mission_status 的 mission 块与 tasks 列表都带 pending_question', () => {
+    test('态② 可见：单条 mission_status 的 mission 块与 tasks 列表都带 pending_question', async () => {
       putQuestion(T0 + 1_000);
       const data = asData<{
         mission: { pending_question?: MissionPendingQuestion };
         tasks: Array<{ id: string; pending_question?: MissionPendingQuestion }>;
-      }>(missionStatusTool.handler({ mission_id: rig.missionId }, rig.host()));
+      }>(await missionStatusTool.handler({ mission_id: rig.missionId }, rig.host()));
 
       expect(data.mission.pending_question).toEqual({
         task_id: 'task_light_q',
@@ -335,20 +335,20 @@ describe('worker 合同质询对派单方可见（四态：提问 ⇒ 可见 ⇒
       ).toBeLessThanOrEqual(1_000);
     });
 
-    test('态①/④ 的对照面：没有提问时 pending_question 键整体消失（无幽灵键）', () => {
+    test('态①/④ 的对照面：没有提问时 pending_question 键整体消失（无幽灵键）', async () => {
       const data = asData<{
         mission: { pending_question?: unknown };
         tasks: Array<{ pending_question?: unknown }>;
-      }>(missionStatusTool.handler({ mission_id: rig.missionId }, rig.host()));
+      }>(await missionStatusTool.handler({ mission_id: rig.missionId }, rig.host()));
       expect('pending_question' in data.mission).toBe(false);
       expect(data.tasks.every((task) => !('pending_question' in task))).toBe(true);
     });
 
-    test('态② 可见：列表 mission_status 的 items 带 pending_question_count', () => {
+    test('态② 可见：列表 mission_status 的 items 带 pending_question_count', async () => {
       putQuestion(T0 + 1_000);
       const data = asData<{
         missions: { items: Array<{ id: string; pending_question_count?: number }> };
-      }>(missionStatusTool.handler({}, rig.host()));
+      }>(await missionStatusTool.handler({}, rig.host()));
       expect(data.missions.items).toHaveLength(1);
       expect(data.missions.items[0]).toMatchObject({ id: rig.missionId, pending_question_count: 1 });
     });
@@ -371,7 +371,7 @@ describe('worker 合同质询对派单方可见（四态：提问 ⇒ 可见 ⇒
       expect(pendingQuestionOf(rig.store.getState().tasks![0]!)?.task_id).toBe('task_light_q');
     });
 
-    test('判定边界：非 needs_copilot / 无 question 文本 / 非 running 的任务不投影', () => {
+    test('判定边界：非 needs_copilot / 无 question 文本 / 非 running 的任务不投影', async () => {
       const at = T0 + 1_000;
       rig.store.setState((state) => ({
         ...state,
@@ -394,7 +394,7 @@ describe('worker 合同质询对派单方可见（四态：提问 ⇒ 可见 ⇒
         ],
       }));
       const data = asData<{ pending_question?: unknown; tasks: Array<{ id: string; pending_question?: unknown }> }>(
-        missionStatusTool.handler({ mission_id: rig.missionId }, rig.host()),
+        await missionStatusTool.handler({ mission_id: rig.missionId }, rig.host()),
       );
       expect('pending_question' in data).toBe(false);
       expect(data.tasks.every((task) => !('pending_question' in task))).toBe(true);
@@ -423,7 +423,7 @@ describe('worker 合同质询对派单方可见（四态：提问 ⇒ 可见 ⇒
       const before = asData<{
         mission: { pending_question?: MissionPendingQuestion };
         tasks: Array<{ id: string; pending_question?: MissionPendingQuestion }>;
-      }>(missionStatusTool.handler({ mission_id: rig.missionId }, rig.host()));
+      }>(await missionStatusTool.handler({ mission_id: rig.missionId }, rig.host()));
       expect(before.mission.pending_question?.task_id).toBe(asked.id);
       expect(before.tasks[0]?.pending_question?.question).toBe('合并前要不要先跑全量测试？');
 
@@ -445,7 +445,7 @@ describe('worker 合同质询对派单方可见（四态：提问 ⇒ 可见 ⇒
       const after = asData<{
         mission: { pending_question?: unknown };
         tasks: Array<{ pending_question?: unknown }>;
-      }>(missionStatusTool.handler({ mission_id: rig.missionId }, rig.host()));
+      }>(await missionStatusTool.handler({ mission_id: rig.missionId }, rig.host()));
       expect('pending_question' in after.mission).toBe(false);
       expect(after.tasks.every((task) => !('pending_question' in task))).toBe(true);
     });
