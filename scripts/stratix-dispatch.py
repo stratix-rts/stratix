@@ -6,6 +6,7 @@
   stratix-dispatch.py assign --instance wsp_xxx --character character_<id> --prompt-file spec.md \
       [--base-ref origin/master] [--branch BRANCH] [--no-retain] [--title TITLE] \
       [--mission-id ID] [--allow-empty-delivery] \
+      [--continue-from-task-id TASK_ID] \
       --allowed-path PATH [--allowed-path PATH ...] \
       [--forbidden-path PATH ...] --verification-command CMD [--verification-command CMD ...] \
       [--extra-verify-glob GLOB ...] \
@@ -132,6 +133,25 @@ character_ 前缀的值一律视为 id 直传，原样透传，不做二次查�
                          非法路径由 MCP 派单面零副作用拒收（不建单不派活）；
                          脚本不自行复制这套门禁 —— 权威裁决留在 MCP。
                          不传 ⇒ 请求体**不出现** extra_rw_paths 键（既有请求形状逐字不变）。
+
+续 WIP 派单（仅 assign 生效；缺省不发送，保持公开默认）：
+  --continue-from-task-id TASK_ID   给出**上一轮任务的任务号**：新任务从该任务**登记处**的
+                         WIP 快照提交起（基点 = 那笔提交，分支名照常 stratix/<新任务号>）。
+                         用途：续 WIP / 返修链免去「手抄上轮 WIP sha → 走 --base-ref」
+                         那条**绕开登记处防伪造校验**的路（2026-12-21 晚 m21-R2 续跑收尾
+                         只能手抄 sha：功能等价，但基点是调用方自报的，登记处的防伪造
+                         校验形同虚设）。给了就把 trim 后的任务号原样透传给 MCP 的
+                         continueFromTaskId；基点由**登记处**解析（只认登记处的 WIP 快照
+                         提交）—— 登记处没有可续的 WIP（零改动 / 还没落终态 / 收尾提交是
+                         worker 自己的提交 / 该提交在当前派单根不可达）⇒ MCP 侧零副作用
+                         拒收并指路改用 --base-ref。
+                         与 --base-ref **互斥**（基点只有一个说法）：同给 ⇒ 入口预检即拒
+                         （退出码 2，零 MCP 调用）。二选一：要续接上一轮的 WIP 就只给
+                         --continue-from-task-id（基点由登记处定）；要自己指定基点就只给
+                         --base-ref。
+                         给了 ⇒ 请求体里**不出现** workspace.base_ref 键（基点归登记处）；
+                         不给 ⇒ 请求体里**不出现** continueFromTaskId 键（既有请求形状
+                         逐字不变，零回归）。
 
 真源版本自查（仅 assign 生效；本单 task_1797622832672_7 · mission_1797619143755_5 R2）：
   assign 起手（driver_claim 之后、发 assign 请求之前）对照 origin/master 自查
@@ -355,6 +375,28 @@ def mission_id_text(value: str) -> str:
     if len(trimmed) > MAX_MISSION_ID_CODE_POINTS:
         raise argparse.ArgumentTypeError(
             f"不能超过 {MAX_MISSION_ID_CODE_POINTS} 码点（收到 {len(trimmed)} 码点）")
+    return trimmed
+
+
+def continue_task_id_text(value: str) -> str:
+    """把 --continue-from-task-id 校验成一条可透传的续 WIP 源任务号：trim 后非空。
+
+    与 title_text / mission_id_text 同一口径 —— **派单前直接拒收**（argparse 退出码 2，
+    零副作用：不 discover、不 driver_claim、不建单不派活）。
+
+    口径逐条对应 MCP 侧 task.ts 的 readContinueFromTaskId：
+      - 空值判 **trim 后**（空串与没给是两回事：没给 = 普通派单；空串 = 一次失手，
+        按缺省处理会让这条单悄悄按普通派发派出去，落点与调用方以为的不一样）；
+      - 长度 / 字符集不在入口设限（源任务号存不存在、是不是任务号，登记处裁决，
+        脚本不猜、不代答）。
+
+    返回 trim 后的任务号，调用方原样透传，脚本不替 MCP 做业务裁决。
+    """
+    raw = str(value)
+    trimmed = raw.strip()
+    if not trimmed:
+        raise argparse.ArgumentTypeError(
+            "不能为空（--continue-from-task-id 要么不给，要么给一条非空任务号）")
     return trimmed
 
 
@@ -2502,6 +2544,19 @@ def parser() -> argparse.ArgumentParser:
                          "未显式给出且 origin/master 解析值 ≠ 本地 master HEAD 时，"
                          "预检打一行基线漂移警告（不阻断派单）；"
                          "本地合并未 push 时必须用本旗标钉本地头（如 --base-ref master）")
+    # --continue-from-task-id（m45 · task_1797884560491_8）：续 WIP 派单入口。
+    # 旗标名 kebab（--continue-from-task-id）、请求键 camel（continueFromTaskId）——
+    # 线上名零映射（MCP schema 就是 continueFromTaskId，见 src/stratix-gateway/mcp/tools/task.ts
+    # 的 readContinueFromTaskId）。缺省 None ⇒ 请求体不出现该键（既有请求形状逐字不变）。
+    ap.add_argument("--continue-from-task-id", dest="continue_from_task_id",
+                    type=continue_task_id_text, metavar="TASK_ID", default=None,
+                    help="续 WIP 派单：给出上一轮任务的**任务号**，新任务从该任务"
+                         "**登记处**的 WIP 快照提交起（基点由登记处解析，带防伪造校验）——"
+                         "续 WIP / 返修链免去手抄上轮 WIP sha 走 --base-ref 那条绕开"
+                         "登记处校验的路；"
+                         "例：--continue-from-task-id task_1797841741629_8；"
+                         "与 --base-ref 互斥（基点只有一个说法）：同给即入口拒收；"
+                         "不传 ⇒ 请求体不出现 continueFromTaskId 键")
     ap.add_argument("--branch")
     # --no-retain 缺省 None（不是 True）：「没给这个旗标」与「显式给了 false」是两回事 ——
     #   缺省 ⇒ 请求里不出现 retain 键（不被物化成「显式保留」）；
@@ -2609,6 +2664,10 @@ def main(argv: list[str] | None = None) -> int:
     # 缺省基线语义不变：请求体 workspace.base_ref 照发 origin/master。
     base_ref_explicit = a.base_ref is not None
     base_ref = a.base_ref if base_ref_explicit else BASE_REF_DEFAULT
+    # 续 WIP 派单标记（m45 · task_1797884560491_8）：给了 --continue-from-task-id
+    # ⇒ 基点由**登记处**解析（请求里不发 workspace.base_ref），下面几处按基点口径的
+    # 本地预检（基线漂移警告 / 预检 A）改走跳过分支（各自留痕，不静默）。
+    continue_order = a.continue_from_task_id is not None
     if a.wait_timeout is not None and a.wait_timeout <= 0:
         ap.error("--wait-timeout 必须大于 0")
     if a.cmd == "assign" and not all([a.instance, a.character, a.prompt_file]):
@@ -2619,6 +2678,15 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("assign 至少需要一个显式 --verification-command；脚本不会伪造默认测试命令")
     if a.cmd == "assign" and a.timeout_ms is not None and a.timeout_ms <= 0:
         ap.error("--timeout-ms 必须大于 0")
+    # 续 WIP 派单与 --base-ref 互斥（m45 · task_1797884560491_8）：
+    #   基点只有一个说法 —— 要续接上一轮的 WIP 就只给 --continue-from-task-id
+    #   （基点由登记处解析，带防伪造校验）；要自己指定基点就只给 --base-ref。
+    #   语义同 MCP 侧 task.ts 的 continue_from_conflicts_with_base_ref；入口提前拒收
+    #   （discover 之前 ⇒ 零副作用：不触网、不 driver_claim、不建单不派活）。
+    if a.cmd == "assign" and continue_order and base_ref_explicit:
+        ap.error("--continue-from-task-id 与 --base-ref 不能同时给（基点只有一个说法）—— "
+                 "二选一：要续接上一轮的 WIP 就只给 --continue-from-task-id"
+                 "（基点由登记处解析）；要自己指定基点就只给 --base-ref")
     if a.cmd == "result" and not a.task_id:
         ap.error("result 需要 --task-id")
     # 预算参数门禁：必须在 discover / driver_claim 之前拒收，保证零副作用
@@ -2631,7 +2699,8 @@ def main(argv: list[str] | None = None) -> int:
                             ("--title", a.title),
                             ("--mission-id", a.mission_id),
                             ("--extra-verify-glob", a.extra_verify_glob or None),
-                            ("--extra-rw-path", a.extra_rw_path or None)):
+                            ("--extra-rw-path", a.extra_rw_path or None),
+                            ("--continue-from-task-id", a.continue_from_task_id)):
             if value is not None:
                 ap.error(f"{flag} 只适用于 assign")
     else:
@@ -2673,7 +2742,13 @@ def main(argv: list[str] | None = None) -> int:
         # 不发 MCP 请求、不 discover、不 driver_claim）。判不了 ⇒ 静默跳过
         # （origin/master 解析失败已有预检 A 的 fail-open 警告，不重复刷行）。
         drift_repo_root, _drift_reason = resolve_repo_root()
-        if drift_repo_root is not None:
+        if continue_order:
+            # 基线漂移警告不适用于续 WIP 派单：那条警告劝的是「改用 --base-ref 钉本地头」，
+            # 而两参互斥（基点只有一个说法）—— 把调用方引进一条走不通的路。
+            # 留一行说明，不静默（stderr，与既有警告同一出口）。
+            print("# 基线漂移警告跳过：续 WIP 派单（--continue-from-task-id）的基点由登记处解析，"
+                  "不按 --base-ref 口径比漂移", file=sys.stderr)
+        elif drift_repo_root is not None:
             drift_warning = find_base_ref_drift_warning(
                 drift_repo_root, base_ref, base_ref_explicit)
             if drift_warning:
@@ -2689,13 +2764,24 @@ def main(argv: list[str] | None = None) -> int:
         except OSError as error:
             print(f"读不到 prompt 文件 {a.prompt_file}: {error}", file=sys.stderr)
             return 2
-        reference_violations, reference_warnings = precheck_reference_coverage(
-            [prompt], effective_allowed_paths, base_ref)
-        for warning in reference_warnings:
-            print(warning, file=sys.stderr)
-        if reference_violations:
-            print(reference_scope_violation_message(reference_violations), file=sys.stderr)
-            return 2
+        if continue_order:
+            # 预检 A 跳过（续 WIP 派单）：预检 A 判的是「合同点名的删除/改名标识符在
+            #   **基线**上的引用处」，而续接单的基线由登记处解析（入口无从得知那个 sha）。
+            #   拿 origin/master 当基线跑这道闸 = 判错了东西：拒收文案会指向一个与本单
+            #   无关的基线，把合法的续接单卡死（返修链最容易踩 —— 上一轮 WIP 已经动过
+            #   那些引用处，origin/master 上的旧引用仍在）。
+            #   口径同 MCP 侧：续 WIP 预检对续接单整段跳过；G2 事后审计口径一字不动。
+            print("# 预检 A 跳过：续 WIP 派单（--continue-from-task-id）的基点由登记处解析，"
+                  "入口无从得知该基点 —— fail-open 放行（G2 事后审计口径不变）",
+                  file=sys.stderr)
+        else:
+            reference_violations, reference_warnings = precheck_reference_coverage(
+                [prompt], effective_allowed_paths, base_ref)
+            for warning in reference_warnings:
+                print(warning, file=sys.stderr)
+            if reference_violations:
+                print(reference_scope_violation_message(reference_violations), file=sys.stderr)
+                return 2
         # 验收命令 cwd 合同预检（warn-and-continue，本单 task_1797443908028_9）：
         # verification_commands 一律从 worktree 仓根执行；命令里写了仓根不可达的
         # .py 相对路径（典型：缺 scripts/ 前缀）⇒ stderr 打警告 + 修正建议，
@@ -2794,15 +2880,17 @@ def main(argv: list[str] | None = None) -> int:
         requirements = brief.get("requirements") if isinstance(brief, dict) else None
         # 预检 A 也扫编组任务的 brief（requirements / constraints）—— worker 看到的
         # 需求正文与约束段同样会点名「要删/要改名的标识符」，那份文本漏列的登记处
-        # 同样会让 worker 不越界做不到。
-        brief_violations, brief_warnings = precheck_reference_coverage(
-            [text for text in (requirements, constraints) if isinstance(text, str)],
-            effective_allowed_paths, base_ref)
-        for warning in brief_warnings:
-            print(warning, file=sys.stderr)
-        if brief_violations:
-            print(reference_scope_violation_message(brief_violations), file=sys.stderr)
-            return 2
+        # 同样会让 worker 不越界做不到。续 WIP 派单同样跳过（基点由登记处解析，
+        # 入口无从得知；跳过说明已在上面打过一行，不重复刷行）。
+        if not continue_order:
+            brief_violations, brief_warnings = precheck_reference_coverage(
+                [text for text in (requirements, constraints) if isinstance(text, str)],
+                effective_allowed_paths, base_ref)
+            for warning in brief_warnings:
+                print(warning, file=sys.stderr)
+            if brief_violations:
+                print(reference_scope_violation_message(brief_violations), file=sys.stderr)
+                return 2
         constraint_violations, constraint_warnings = precheck_constraint_coverage(
             [text for text in (constraints, prompt) if isinstance(text, str)],
             effective_allowed_paths)
@@ -2844,7 +2932,13 @@ def main(argv: list[str] | None = None) -> int:
     #   显式 --no-retain ⇒ retain=false 原样发出（显式 false 与缺省同义：都要被回收判据考察）。
     #   why 以前要物化：派单脚本过去一律发 retain=true（缺省也是 true）⇒ 登记处把「缺省保留」
     #   记成「人明确说了别删」⇒ 整批工作区在回收判据第一道就被挡下（reports/ops/workspace-reclaim-stall.md）。
-    workspace = {"base_ref": base_ref}
+    # 续 WIP 派单（m45 · task_1797884560491_8）：基点由**登记处**解析 ⇒ 请求里
+    # **不出现** workspace.base_ref 键（MCP 侧 continueFromTaskId 与
+    # workspace.base_ref 互斥，同给即 invalid_arguments 拒收 —— 入口已把
+    # 「显式 --base-ref 与 --continue-from-task-id 同给」提前拒掉，这里是形状上的
+    # 另一半：不发基点，基点由登记处说了算）。
+    # 不给 --continue-from-task-id ⇒ 照旧发 workspace.base_ref（既有形状逐字不变）。
+    workspace = {} if continue_order else {"base_ref": base_ref}
     if a.retain is not None:
         workspace["retain"] = a.retain
     if a.branch:
@@ -2868,6 +2962,11 @@ def main(argv: list[str] | None = None) -> int:
         "origin": a.origin,
         "driver": a.driver,
     }
+    # 续 WIP 源任务号（m45 · task_1797884560491_8）：只在显式给旗标时透传
+    # （trim 后的原值），缺省不发送 —— 请求体里不出现 continueFromTaskId 键
+    # （既有请求形状逐字不变，零回归）。
+    if continue_order:
+        args["continueFromTaskId"] = a.continue_from_task_id
     # 定向门禁补强：只在调用方显式给了旗标时把 glob 追加进 verification_commands
     # 尾部（顺序保持、原样透传）；缺省不追加 —— 请求体与既有公开默认行为逐字一致。
     if a.extra_verify_glob:
@@ -2936,6 +3035,9 @@ def main(argv: list[str] | None = None) -> int:
     # 附加可写仓回显：显式给了才打一行，调用方一眼核对进合同的 extra_rw_paths。
     if a.extra_rw_path:
         print(f"extra_rw_paths: {', '.join(a.extra_rw_path)}")
+    # 续 WIP 源任务号回显：显式给了才打一行，调用方一眼核对进请求的 continueFromTaskId。
+    if continue_order:
+        print(f"continue_from_task_id: {a.continue_from_task_id}")
     if a.wait:
         if not task_id:
             print("assign 回执缺少 task_id，无法等待", file=sys.stderr)

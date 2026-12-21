@@ -1080,5 +1080,140 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("自相矛盾", stderr.getvalue())
 
 
+    # ── m45 · task_1797884560491_8：续 WIP 派单入口（--continue-from-task-id）──
+    #
+    # 口径与 MCP 侧 task.ts 的 continueFromTaskId 对齐（@since task_1797841741629_8）：
+    #   基点由**登记处**解析 ⇒ 与 workspace.base_ref 互斥；入口只做透传与本地预检。
+
+    def test_assign_passes_continue_from_task_id_verbatim(self):
+        """三态之一：单独给 ⇒ 请求键 continueFromTaskId 原样透传（trim 后）。"""
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1"})
+
+        code, stdout, _ = self.run_main(self.assign_argv(
+            "--continue-from-task-id", "  task_1797841741629_8  ",
+        ), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        # 线上键名 camelCase 零映射；trim 后原样透传（脚本不代 MCP 裁决存在性）。
+        self.assertEqual(args["continueFromTaskId"], "task_1797841741629_8")
+        # 基点归登记处 ⇒ 请求里不出现 workspace.base_ref（MCP 侧两键互斥，
+        # 同给即 invalid_arguments 拒收 —— 入口这侧要先把基点从请求里摘掉）。
+        self.assertNotIn("base_ref", args["workspace"])
+        self.assertEqual(args["workspace"], {})
+        # stdout 回显一行，调用方一眼核对进请求。
+        self.assertIn("continue_from_task_id: task_1797841741629_8", stdout)
+
+    def test_continue_from_task_id_with_base_ref_is_rejected_before_any_mcp_call(self):
+        """三态之二：与 --base-ref 同给 ⇒ 入口预检即拒（零 MCP 调用）。"""
+        server = self.server()
+        discover = mock.Mock(return_value=server.url)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(dispatch, "discover", discover):
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                with self.assertRaises(SystemExit) as raised:
+                    dispatch.main(self.assign_argv(
+                        "--continue-from-task-id", "task_1797841741629_8",
+                        "--base-ref", "origin/master",
+                    ))
+        self.assertEqual(raised.exception.code, 2)
+        # 零副作用：discover 之前就拒了（不触网、不 driver_claim、不建单不派活）。
+        discover.assert_not_called()
+        self.assertEqual(server.calls, [])
+        # 人话说清二选一（基点只有一个说法）。
+        self.assertIn("二选一", stderr.getvalue())
+        self.assertIn("基点只有一个说法", stderr.getvalue())
+
+    def test_assign_omits_continue_from_task_id_key_by_default(self):
+        """三态之三：不传 ⇒ 请求体里不出现 continueFromTaskId 键（零回归）。"""
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1"})
+
+        code, stdout, _ = self.run_main(self.assign_argv(), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        # 不传 ⇒ 请求体里不出现 continueFromTaskId 键（workspace 内外都不出现）。
+        self.assertNotIn("continueFromTaskId", args)
+        self.assertNotIn("continueFromTaskId", args["workspace"])
+        # 既有请求形状逐字不变：base_ref 照旧发 origin/master。
+        self.assertEqual(args["workspace"], {"base_ref": "origin/master"})
+        self.assertNotIn("continue_from_task_id", stdout)
+
+    def test_continue_from_task_id_changes_nothing_else_in_the_request_body(self):
+        """给了旗标 ⇒ 除 continueFromTaskId 与 base_ref 外，其余键逐字一致。"""
+        with_flag = self.server()
+        with_flag.respond("stratix_driver_claim", {"changed": True})
+        with_flag.respond("stratix_task_assign", {"task_id": "task_1"})
+        code, _, _ = self.run_main(self.assign_argv(
+            "--continue-from-task-id", "task_1797841741629_8",
+        ), with_flag)
+        self.assertEqual(code, 0)
+
+        without_flag = self.server()
+        without_flag.respond("stratix_driver_claim", {"changed": True})
+        without_flag.respond("stratix_task_assign", {"task_id": "task_1"})
+        code, _, _ = self.run_main(self.assign_argv(), without_flag)
+        self.assertEqual(code, 0)
+
+        flagged_args = dict(with_flag.calls[1][1])
+        plain_args = dict(without_flag.calls[1][1])
+        self.assertEqual(flagged_args.pop("continueFromTaskId"),
+                         "task_1797841741629_8")
+        # 基点从「调用方自报」换成「登记处解析」⇒ 请求里的 base_ref 键消失。
+        self.assertEqual(flagged_args.pop("workspace"), {})
+        self.assertEqual(plain_args.pop("workspace"), {"base_ref": "origin/master"})
+        # 其余键逐字一致（不多不少）。
+        self.assertEqual(flagged_args, plain_args)
+
+    def test_continue_from_task_id_is_assign_only(self):
+        for cmd_args in (["status"], ["result", "--task-id", "task_1"]):
+            with self.subTest(cmd=cmd_args[0]):
+                server = self.server()
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with mock.patch.object(dispatch, "discover",
+                                       mock.Mock(return_value=server.url)):
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as raised:
+                            dispatch.main([*cmd_args, "--continue-from-task-id", "task_1"])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertEqual(server.calls, [])
+
+    def test_empty_continue_from_task_id_is_rejected_before_any_mcp_call(self):
+        """空串（含全空白）⇒ 派单前拒收（零副作用），不当缺省处理。"""
+        for value in ("", "   "):
+            with self.subTest(value=repr(value)):
+                server = self.server()
+                discover = mock.Mock(return_value=server.url)
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with mock.patch.object(dispatch, "discover", discover):
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as raised:
+                            dispatch.main(self.assign_argv(
+                                "--continue-from-task-id", value))
+                self.assertEqual(raised.exception.code, 2)
+                discover.assert_not_called()
+                self.assertEqual(server.calls, [])
+
+    def test_continue_from_task_id_help_documents_usage_and_example(self):
+        help_text = dispatch.parser().format_help()
+        self.assertIn("--continue-from-task-id TASK_ID", help_text)
+        # 用途：续 WIP / 返修链免手抄 sha、走登记处防伪造校验。
+        self.assertIn("登记处", help_text)
+        self.assertIn("防伪造", help_text)
+        self.assertIn("续 WIP", help_text)
+        # 示例：给一个真实的上一轮任务号。
+        self.assertIn("task_1797841741629_8", help_text)
+        # 互斥口径（基点只有一个说法）与缺省不物化。
+        self.assertIn("互斥", help_text)
+        self.assertIn("缺省不发送", help_text)
+
+
 if __name__ == "__main__":
     unittest.main()
