@@ -41,6 +41,7 @@ import {
   type CharacterTask,
   type MissionPriority,
   type MissionView,
+  type ProjectInstanceId,
   type TaskDeliveryContract,
 } from './types';
 import type { WakeTicketHold } from './wake-ticket';
@@ -55,11 +56,63 @@ export interface PullCandidateExcluded {
   readonly reason: PullCandidateExclusion;
 }
 
+/**
+ * 认法用的**最小角色形状**（CharacterView 的子集）—— 只取认领者身份认法用得到的字段。
+ * 结构化兼容：WorldState.characters（完整 CharacterView）可直接传入，不需要投影。
+ * @since task_1797867063521_64（认领资格判定面读名册）。
+ */
+export interface PullClaimCharacterLike {
+  readonly id: string;
+  readonly name?: string | null;
+  /** 外部会话 id（worker 以会话身份自报时可能拿它对上角色）。 */
+  readonly externalSessionId?: string | null;
+  readonly instanceId?: ProjectInstanceId | null;
+}
+
+/**
+ * 认法用的**最小单位形状**（UnitView 的子集）—— 把编组钉死名单里的 unitId 投影回角色。
+ * 结构化兼容：WorldState.units（完整 UnitView）可直接传入，不需要投影。
+ * @since task_1797867063521_64（认领资格判定面读名册）。
+ */
+export interface PullClaimUnitLike {
+  readonly id: string;
+  readonly characterId?: string | null;
+  readonly instanceId?: ProjectInstanceId | null;
+}
+
+/**
+ * 被编组钉死名单拦下的一条候选（**独立回执通道**，不走 `PullCandidateExcluded`）。
+ *
+ * why 不进 `excluded`：`PullCandidateExclusion` 是三值穷举联合，派单面
+ *   （core/dispatch/match.ts 的 EXCLUSION_DETAIL、pump.ts 的窄 Map）按穷举消费 ——
+ *   多一个值 = 禁写文件的类型面破环。钉死是**认领资格**判定（「这条活是不是给你的」），
+ *   不是候选互斥（「两条活能不能同时办」），语义上也不该混进同一张表。
+ * @since task_1797867063521_64。
+ */
+export interface PullCandidateUnitsPinnedExcluded {
+  readonly taskId: string;
+  readonly reason: 'units_pinned';
+  /** 人话原因：任务钉的是谁、来的是谁（回执 details 原样透出）。 */
+  readonly detail: string;
+}
+
 export interface PullCandidateContext {
   /** 当前副本内的全部任务（调用方已按副本过滤）。 */
   readonly tasks: readonly CharacterTask[];
   /** 编组任务名册（判依赖用；调用方已按副本过滤）。 */
   readonly missions?: readonly MissionView[];
+  /**
+   * 角色名册（认领者身份认法用；调用方已按副本过滤）。
+   * 不给 ⇒ 钉死闸不启用（认不出人就不拦 —— 不误伤任何既有认领）。
+   * @since task_1797867063521_64。
+   */
+  readonly characters?: readonly PullClaimCharacterLike[];
+  /**
+   * 单位名册（把编组钉死名单 unitId 投影回角色用；调用方已按副本过滤）。
+   * 不给 ⇒ 同上，钉死闸不启用。
+   * @since task_1797867063521_64。
+   */
+  readonly units?: readonly PullClaimUnitLike[];
   readonly now: number;
   /** 认领者的 worker id；不带身份（只看候选）时不给 ⇒ 任何软预留都拦。 */
   readonly workerId?: string;
@@ -72,6 +125,11 @@ export interface PullCandidateSelection {
   readonly candidates: readonly CharacterTask[];
   /** 被排除的 queued pull 任务及原因。 */
   readonly excluded: readonly PullCandidateExcluded[];
+  /**
+   * 被编组钉死名单拦下的 queued pull 任务（独立回执通道；可为空数组）。
+   * @since task_1797867063521_64。
+   */
+  readonly unitsPinnedOut?: readonly PullCandidateUnitsPinnedExcluded[];
 }
 
 /** 在办 = running 或 awaiting_approval（终态与排队都不算）。 */
@@ -85,6 +143,73 @@ export function isInFlightTask(task: Pick<CharacterTask, 'status'>): boolean {
  */
 export function pullTaskTitle(task: Pick<CharacterTask, 'prompt'>): string {
   return deriveGoalTitle(task.prompt);
+}
+
+/**
+ * 认领者的角色认法：worker id 对名册里的角色（id / 名字 / 外部会话 id 三种认法）。
+ * 与 app 层 pull-affinity.resolveWorkerAffinityProfile **同一口径、同一顺序** ——
+ *   那边认得出人设的 worker，这边认得出资格；那边认不出的，这边也不拦（不误伤）。
+ * 认不出 ⇒ null（调用方按「钉死闸不启用」处理，不猜身份）。
+ * @since task_1797867063521_64。
+ */
+export function resolvePullClaimCharacter(
+  characters: readonly PullClaimCharacterLike[] | null | undefined,
+  workerId: string,
+): PullClaimCharacterLike | null {
+  const roster = characters ?? [];
+  return (
+    roster.find((character) => character.id === workerId) ??
+    roster.find((character) => character.name === workerId) ??
+    roster.find((character) => character.externalSessionId === workerId) ??
+    null
+  );
+}
+
+/**
+ * 编组钉死名单的认领资格判定：任务经 missionId 挂编组、编组挂了单位（`MissionView.unitIds`
+ * 非空）⇒ 这条活**钉死**给名单里的角色；认领者（经三认法对上角色）不在名单内 ⇒ 不资格领。
+ *
+ * 判据与放行口径（每一档都是「证据不足不拦」—— 资格闸只拦**确证不匹配**）：
+ *   - 任务没挂编组 / 编组不在名册 ⇒ 不钉死（与 dependency_unmet 的「没信息不拦」同款）；
+ *   - 编组 `unitIds` 为空 ⇒ 没钉死（没挂单位 = 全员可领）；
+ *   - 没给认领者身份（workerId 缺省）⇒ 不比（候选列举面只看池，无从谈起「给你的」）；
+ *   - workerId 认不上任何角色 ⇒ 不比（与 pull-affinity 同口径：认不出就不启用）；
+ *   - 认领者角色 **在** 钉死名单（unitId → characterId）内 ⇒ 放行；
+ *   - 其余（名单非空且认领者不在其中）⇒ 返回人话 detail（钉的是谁 / 来的是谁）。
+ *
+ * 返回 null = 不因钉死拦（「能不能领」的其余判据照走 `pullCandidateExclusion`）。
+ * @since task_1797867063521_64。
+ */
+export function unitsPinnedExclusion(
+  task: CharacterTask,
+  context: Pick<PullCandidateContext, 'missions' | 'units' | 'characters' | 'workerId'>,
+): string | null {
+  const missionId = task.missionId;
+  if (!missionId) return null;
+  const mission = (context.missions ?? []).find((item) => item.id === missionId);
+  if (!mission) return null;
+  const unitIds = mission.unitIds;
+  if (!unitIds || unitIds.length === 0) return null;
+  const workerId = context.workerId;
+  if (workerId === undefined || workerId.length === 0) return null;
+  const character = resolvePullClaimCharacter(context.characters, workerId);
+  if (!character) return null;
+  const roster = context.units ?? [];
+  const resolved: { readonly characterId: string }[] = [];
+  for (const unitId of unitIds) {
+    const unit = roster.find((item) => item.id === unitId);
+    const characterId = unit?.characterId;
+    // 名单里的单位在名册里对不上 / 没绑角色（老快照 / 名册不全）⇒ 投影不出完整名单
+    //   ⇒ 无法确证认领者不在名单内 ⇒ 不拦（资格闸只拦**确证**不匹配，不误伤）。
+    if (unit === undefined || typeof characterId !== 'string' || characterId.length === 0) return null;
+    resolved.push({ characterId });
+  }
+  const characterIds = new Set(resolved.map((item) => item.characterId));
+  if (characterIds.has(character.id)) return null;
+  const pinned = resolved
+    .map(({ characterId }) => context.characters?.find((item) => item.id === characterId)?.name ?? characterId)
+    .join('、');
+  return `任务钉死给 ${pinned}（编组 ${mission.id} 的单位名单），认领者 ${workerId}（角色 ${character.id}）不在名单内`;
 }
 
 function priorityRank(priority: MissionPriority | undefined): number {
@@ -206,8 +331,16 @@ export function selectPullCandidates(
 ): PullCandidateSelection {
   const candidates: CharacterTask[] = [];
   const excluded: PullCandidateExcluded[] = [];
+  const unitsPinnedOut: PullCandidateUnitsPinnedExcluded[] = [];
   for (const task of context.tasks) {
     if (!isPullTask(task) || task.status !== 'queued') continue;
+    // 钉死闸先走（认领资格），命中的进独立回执通道 —— 不进 excluded 的三值穷举词表，
+    //   派单面（match.ts / pump.ts 按穷举消费）看不到这个通道，天然零回归。
+    const pinnedDetail = unitsPinnedExclusion(task, context);
+    if (pinnedDetail !== null) {
+      unitsPinnedOut.push({ taskId: task.id, reason: 'units_pinned', detail: pinnedDetail });
+      continue;
+    }
     const reason = pullCandidateExclusion(task, context);
     if (reason) excluded.push({ taskId: task.id, reason });
     else candidates.push(task);
@@ -221,7 +354,10 @@ export function selectPullCandidates(
     hinted.push(task);
     byId.delete(hint);
   }
-  return { candidates: [...hinted, ...byId.values()], excluded };
+  // 钉死通道只在非空时出现：无钉死（或名册没给）的回执里**没有这个键** ——
+  //   旧消费方（泵面 / 派单面 / 既有精确断言）看到的回执形状逐字不变（零回归）。
+  const selection: PullCandidateSelection = { candidates: [...hinted, ...byId.values()], excluded };
+  return unitsPinnedOut.length > 0 ? { ...selection, unitsPinnedOut } : selection;
 }
 
 /** 副本口径的候选上下文：只看当前副本的任务与编组任务（上限与互斥都是每副本的）。 */
@@ -229,6 +365,8 @@ export function pullCandidateContextOf(
   state: {
     readonly tasks?: readonly CharacterTask[];
     readonly missions?: readonly MissionView[];
+    readonly characters?: readonly PullClaimCharacterLike[];
+    readonly units?: readonly PullClaimUnitLike[];
     readonly activeInstanceId?: string | null;
   },
   options: {
@@ -240,6 +378,8 @@ export function pullCandidateContextOf(
   return {
     tasks: filterInstanceScope(state.tasks ?? [], state.activeInstanceId),
     missions: filterInstanceScope(state.missions ?? [], state.activeInstanceId),
+    characters: filterInstanceScope(state.characters ?? [], state.activeInstanceId),
+    units: filterInstanceScope(state.units ?? [], state.activeInstanceId),
     now: options.now,
     ...(options.workerId !== undefined ? { workerId: options.workerId } : {}),
     ...(options.holds ? { holds: options.holds } : {}),
