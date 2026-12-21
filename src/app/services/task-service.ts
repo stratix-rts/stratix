@@ -235,6 +235,7 @@ import {
   extractGeneratedTaskTitle,
   extractPlanDraft,
   MAX_TASK_SUMMARY_LEN,
+  pipelineAfterSteerAnswer,
   silentExitFailureText,
   taskErrorText,
   WALL_CLOCK_TIMEOUT_FAILURE_CODE,
@@ -3035,8 +3036,9 @@ export type TaskSteerOutcome =
       readonly taskId: string;
       /** 受理追加指令那一刻的相位（仍是 running：当前轮正在退，续轮尚未开始）。 */
       readonly status: TaskStatus;
-      /** resume = 中止当前轮后同会话续一轮；restart = 没有会话 id，重发原合同并带追加指令。 */
-      readonly mode: 'resume' | 'restart';
+      /** resume = 中止当前轮后同会话续一轮；restart = 没有会话 id，重发原合同并带追加指令；
+       *  answered = 没有执行现场的阻塞提问任务：这条指令就是回答，清标记后 worker 继续原 run（不续轮）。 */
+      readonly mode: 'resume' | 'restart' | 'answered';
     }
   | {
       readonly ok: false;
@@ -9237,6 +9239,23 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     }
     const active = activeRuns.get(task.characterId);
     if (!active || active.taskId !== taskId) {
+      // 挂着阻塞提问的 pull 任务没有执行现场 —— 它不是「没法接指令」，而是「停下来等人答」。
+      //   这条指令就是那个回答：记账 + 把阶段挪出 needs_copilot（question 键剔除）+ 顺手续一次租
+      //   （L5128 既有注释预言了这条切片：要把阶段挪出 needs_copilot，并顺手续一次租）。
+      //   不建 SteerRequest、不 abort、不开投递登记 —— 没有「续轮投递」这回事，worker 拿到
+      //   清了提问的 pipeline 就继续原 run。租约续不上不阻断清标记（sweep 会按既有时限收，
+      //   与提问不计租的口径一致：这里只负责把「答完」落账，不替 sweep 做裁决）。
+      if (isPullTask(task) && task.pipeline?.stage === PIPELINE_STAGE_NEEDS_COPILOT && task.pipeline.question) {
+        const at = Date.now();
+        recordPullResultEvent(task, 'task.question_answered', {
+          task_id: taskId,
+          answer: instruction,
+          at,
+        });
+        patchPullTaskPipeline(taskId, pipelineAfterSteerAnswer(task.pipeline));
+        manager.renewTaskLease(taskId, DEFAULT_CLAIM_LEASE_MS);
+        return { ok: true, taskId, status: task.status, mode: 'answered' };
+      }
       return {
         ok: false,
         code: 'no-active-run',
@@ -9258,6 +9277,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       }
     }
     recorder.step(task.id, '已追加指令', `mode=${mode}`);
+    // 挂着阻塞提问的任务（push 或 pull-with-run）：受理即先清标记 —— 这条 steer 的正文就是回答。
+    //   why 在 abort 前清：指令经续轮投递给 worker，提问已得到答案，阶段不该在续轮开始前还停在
+    //   needs_copilot（「需要你」读到就是幽灵条目）。pull 任务的 lease 续租由续轮口径兜，不在此处。
+    if (task.pipeline?.stage === PIPELINE_STAGE_NEEDS_COPILOT && task.pipeline.question) {
+      recordPullResultEvent(task, 'task.question_answered', {
+        task_id: taskId,
+        answer: instruction,
+        at: request.at,
+      });
+      patchPullTaskPipeline(taskId, pipelineAfterSteerAnswer(task.pipeline));
+    }
     active.controller.abort(TASK_STEER_ABORT_REASON);
     return { ok: true, taskId, status: task.status, mode };
   };

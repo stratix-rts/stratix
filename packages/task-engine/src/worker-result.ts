@@ -490,3 +490,26 @@ export function pipelineAfterGatesExhausted(
     question: { text: question.text, askedAt: question.askedAt },
   };
 }
+
+/**
+ * 阻塞提问得到回答：把阶段挪出 needs_copilot、**剔除**挂起的 question 键。
+ *
+ * why 解构剔除而不是 spread 覆盖：`{ ...pipeline, question: undefined }` 只是把值置空，
+ *   键还挂在 pipeline 上 —— `pipeline?.question` 仍命中，questionDrafts 会把这条任务当成
+ *   还挂着一条空提问。要的是把键整个拿掉。
+ *
+ * 口径（与 {@link isPullQuestionTimedOut} 同源判据的清除面）：
+ *   - 阶段回 implementing（worker 继续原 run，不是重开一轮 ⇒ attempts 用 baseOf 原值，不加）；
+ *   - question 键整体剔除；其余字段（lastError / commit / risk …）原样保留；
+ *   - 入参不在办（stage 不是 needs_copilot 或没有 question）时结果与原值等价 —— 幂等，调用方
+ *     不必自己再判一遍。
+ *
+ * 与 {@link pipelineAfterGatesExhausted} 的边界：两者共用 question 这个槽位（门禁返修用尽时
+ *   挂的是门禁失败摘要，不是 worker 的提问）。本函数只做「挪阶段 + 剔键」，不区分挂的是谁 ——
+ *   清除面两者语义一致（父会话给了裁决/答复，就该继续干活），needs-you 读面自行区分正文。
+ */
+export function pipelineAfterSteerAnswer(pipeline: TaskPipeline | undefined): TaskPipeline {
+  if (pipeline?.stage !== PIPELINE_STAGE_NEEDS_COPILOT || !pipeline.question) return pipeline ?? baseOf(pipeline);
+  const { question: _question, ...rest } = pipeline;
+  return { ...rest, attempts: rest.attempts, stage: 'implementing' };
+}

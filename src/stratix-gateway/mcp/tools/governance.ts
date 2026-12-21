@@ -72,7 +72,7 @@ import {
 // 需求门依赖的判定信息（task_1797091811197_5）：就绪队列要认门 —— 门没过的那条**不算 ready**
 //   （门真相在需求门账本里；mission.ts 从账本读出门依赖的 id / kind）。
 import { CALLER_DRIVER_ARG_PROPERTY, resolveCallerDriver } from './driver-identity';
-import { gateDependencyOptions } from './mission';
+import { earliestPendingQuestionOfMission, gateDependencyOptions } from './mission';
 // 编组任务元数据账本（@since mission_1797126419047_14 R2）：就绪队列要用**有效**优先级
 //   （改过的优先级不并进队列 = 批量调优先级只改了账本、排序还是旧值 —— 等于没生效）。
 import { mergeMissionMetadata, readMissionMetadataLedger } from './mission-metadata-store';
@@ -157,13 +157,25 @@ function readWipLimit(
   return policyMissionWipLimit(host, instanceId);
 }
 
-function missionItem(mission: MissionView) {
+function missionItem(
+  mission: MissionView,
+  tasks?: readonly CharacterTask[],
+) {
   return {
     id: mission.id,
     title: mission.title,
     phase: mission.phase,
     priority: missionPriorityOf(mission),
     created_at: mission.createdAt,
+    // 挂起的阻塞提问（mission_1797807522734_24，有才出现）：名下挂载任务里最早 askedAt 的
+    //   一条 —— 派单方在就绪/复核/阻塞清单里就能看到「谁在等人回话」，不必再查单条 status。
+    //   调用方没给 tasks（或名下没人挂着提问）⇒ 缺省即无键。
+    ...(tasks
+      ? (() => {
+          const pending = earliestPendingQuestionOfMission(tasks, mission.id);
+          return pending ? { pending_question: pending } : {};
+        })()
+      : {}),
   };
 }
 
@@ -282,11 +294,11 @@ function readyData(
     wip_limit: queue.limit,
     capacity_available: Math.max(0, queue.limit - queue.inProgress),
     returned: items.length,
-    items: items.map(missionItem),
+    items: items.map((mission) => missionItem(mission, state.tasks ?? [])),
     // 待复核段（@since task_1797009318241_10）：不占在制名额、不在 ready 队列里，单列如实报。
     awaiting_review: {
       count: awaitingReview.length,
-      items: awaitingReview.map(missionItem),
+      items: awaitingReview.map((mission) => missionItem(mission, state.tasks ?? [])),
     },
     // 在制口径说明（@since task_1797121255183_7）：数字能被人一句话解释。
     in_progress_basis: {
@@ -1143,17 +1155,23 @@ export const copilotStatusTool: ToolSpec = {
       ok: true,
       data: {
         instance_id: instanceId,
-        ready: { count: confirmableReady(queue).length, items: confirmableReady(queue).map(missionItem) },
-        running: { count: running.length, items: running.map(missionItem) },
+        ready: {
+          count: confirmableReady(queue).length,
+          items: confirmableReady(queue).map((mission) => missionItem(mission, state.tasks ?? [])),
+        },
+        running: { count: running.length, items: running.map((mission) => missionItem(mission, state.tasks ?? [])) },
         // 在制占用明细（@since task_1797121255183_7）：count === in_progress；每条带占用理由与收尾通道。
         wip_occupants: wipOccupantsSection(state, occupancy),
         // 待复核档（@since task_1797009318241_10）：done 只认显式关单，所以「活儿干完但还没拍板」
         // 这一档必须如实单列 —— 少了它，看板上就会把「没关单」读成「还没干完」。
-        awaiting_review: { count: awaitingReview.length, items: awaitingReview.map(missionItem) },
+        awaiting_review: {
+          count: awaitingReview.length,
+          items: awaitingReview.map((mission) => missionItem(mission, state.tasks ?? [])),
+        },
         blocked: {
           count: queue.blocked.length,
           items: queue.blocked.map((blockage) => ({
-            ...missionItem(blockage.mission),
+            ...missionItem(blockage.mission, state.tasks ?? []),
             blocked_by_dependencies: blockage.dependencies.map((dependency) => ({
               id: dependency.id,
               title: dependency.title,
@@ -1161,7 +1179,7 @@ export const copilotStatusTool: ToolSpec = {
             })),
           })),
         },
-        done: { count: done.length, items: done.map(missionItem) },
+        done: { count: done.length, items: done.map((mission) => missionItem(mission, state.tasks ?? [])) },
         in_progress: queue.inProgress,
         wip_limit: queue.limit,
         // 在制口径说明（@since task_1797121255183_7）：与 stratix_mission_ready 同一份说明。
