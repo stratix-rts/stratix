@@ -62,6 +62,10 @@ import type { McpHost, ToolSpec } from '../types';
 
 // 角色名回查（在制占用明细里的「承接角色」要给人话名字）—— 与 mission.ts 同款取法。
 import { characterName } from './common';
+
+import {
+  judgeFailedRescue,
+} from './orchestration';
 // 合并台账读口（@since mission_1797805713196_13）：delivery-merges-audit.jsonl 的只读解析
 //   —— stratix_unmerged_deliveries 判「未并回」时要认 stratix_delivery_merge 记下的第二类排除事实。
 import {
@@ -2056,6 +2060,24 @@ export const deliveryDiscardTool: ToolSpec = {
           { hint: '等它跑到终态再决定并回还是废弃' }
         );
       }
+    }
+    // 台账冲突判定（@since task_1797812968636_3）：failed 信封 + 合并台账记了已并回 + 探针证实
+    //   台账提交在当前基线血统上 ⇒ 这笔并回已是既成事实 —— 废弃它改变不了基线血统，还打脸台账，
+    //   给专门冲突文案（比 probe 通用拒收说得准：报出台账里的 merge_commit）。判定复用
+    //   orchestration.judgeFailedRescue 同一份实现（信封按形状取 workspace 段；failed 挡在调用侧）；
+    //   completed 信封不走这段（judgeDeliveryEnvelope 已有自己的 merged 拒收，逐字不变）；
+    //   台账没账 / 探针判不出 ⇒ 判不了冲突，照旧往下走（verdict=unknown 如实报，不假绿）。
+    const rescueConflicted = envelope.status === 'failed'
+      ? await judgeFailedRescue(host, envelope, taskId)
+      : null;
+    if (rescueConflicted) {
+      throw new McpToolError(
+        'illegal_transition',
+        `任务 ${taskId} 的交付已并回当前基线（合并台账记有 merge_commit=${rescueConflicted.mergeCommit}）—— 已并回的交付没有可废弃的东西`,
+        {
+          hint: '这笔并回已是事实（rescue 补录口径），废弃动作改变不了基线血统 —— 交付侧无事可做；要修的是任务状态与台账语义，那不是本工具的事',
+        }
+      );
     }
     // 并回判定：已并回 ⇒ 没有可废弃的东西（拒收）；判不了 ⇒ 照标，回执里如实标 verdict=unknown。
     const judged = judgeDeliveryEnvelope(envelope, host.deliveryLineage);
