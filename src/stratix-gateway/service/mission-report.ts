@@ -162,6 +162,19 @@ export type MissionReportOutcome =
       readonly missionId: string;
       readonly taskId: string;
       readonly code: string;
+    }
+  /**
+   * **收割收尾**（@since task_1797829722931_18）：任务 failed，但交付已并回基线血统
+   *   ⇒ 编组任务按收割直接关单（pending → done，跳过 awaiting_review）——
+   *   **已并回血统的交付事实强于归因不足的失败疑点**。收割判据与门序全在 core
+   *   （harvestMission：结算门 / 挡门检查点 / 需求门 / 血统判据），没收成 ⇒ 逐字落回
+   *   原有分档（channel_transient / cancelled 照旧），本 kind 只在关单落地时出现。
+   */
+  | {
+      readonly kind: 'harvested';
+      readonly missionId: string;
+      readonly taskId: string;
+      readonly phase: 'done';
     };
 
 /** 兜底所需的端口。 */
@@ -366,6 +379,37 @@ export function settleMissionFromTaskReport(
         `（任务 ${report.taskId}：空闲超时；第 ${reassigned.automaticReassignCount ?? 0}/${reassigned.automaticReassignLimit ?? 0} 次自动改道）`
     );
     return { kind: 'settled', missionId, phase: reassigned.phase };
+  }
+
+  // —— 收割收尾（@since task_1797829722931_18）：failed 回报的收割档 ——
+  //   位置钉死在 reassign 块**之后**、channel_transient **之前**：交付已并回基线血统的
+  //   交付事实强于归因不足的疑点（channel_transient 只覆盖「失败原因里只剩框架提示」
+  //   的归因不足 —— 若交付已并回，疑点不挡关单）。判据与门序全在 core 的 harvestMission
+  //   （结算门 / 挡门检查点（豁免触发任务自身的失败检查点）/ 需求门 / 血统判据），
+  //   没收成（返 null）就逐字落回原逻辑 —— channel_transient / cancelled 一字不改；
+  //   联动原单同样在 core 的 harvestMission 里完成，gateway 层不重复做。
+  if (report.status === 'failed') {
+    // 只在 pending 相位尝试收割（其它相位连门都不进 —— 常规 failed → cancel 路径
+    //   一次探针都不白跑、不播任何收割警告通知，通知队列纪律与「高频不响」同一口径）；
+    //   相位合法性最终仍由 core 的相位机兜底（判据单源 missionHarvestDecision）。
+    const phase = (deps.store.getState().missions ?? []).find(
+      (candidate) => candidate.id === missionId
+    )?.phase;
+    if (phase === 'pending') {
+      const harvested = deps.mission.harvestMission(missionId, {
+        sourceTaskId: report.taskId,
+        trigger: 'task-failed 回报（交付已并回基线血统）',
+      });
+      if (harvested?.phase === 'done') {
+        logger(
+          `[Stratix][service] 收割收尾：编组任务「${missionId}」关单（pending → done）` +
+            `（任务 ${report.taskId}：交付已并回基线血统）`
+        );
+        return { kind: 'harvested', missionId, taskId: report.taskId, phase: 'done' };
+      }
+      // 没收成：不拦 —— 贯穿落回原分档（下面的 channel_transient 判档与 cancelled
+      //   连坐逐字原样），交付事实不足时失败照旧中止，一字不改。
+    }
   }
 
   // 需求门（mission_1796617749310_16 R2）：任务完成 ≠ 门通过。

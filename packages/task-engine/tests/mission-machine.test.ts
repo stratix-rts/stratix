@@ -18,6 +18,7 @@ import {
   isTerminalPhase,
   missionDispositionForTaskFailure,
   missionBlocksTaskMount,
+  missionHarvestDecision,
   missionWithdrawDecision,
   missionHoldNote,
   nextAutoReassignUnit,
@@ -558,5 +559,47 @@ describe('withdraw-confirm rewinds confirmed -> pending', () => {
         }), { failedCharacterId: 'a', isCharacterAvailable: everyoneOnline })
       ).toBeNull();
     });
+  });
+});
+
+describe('harvest-complete · 收割收尾（@since task_1797829722931_18）', () => {
+  it('pending 且有并回事实 ⇒ 关单（done，既有终态词，不添新相位）', () => {
+    const step = applyMissionAction(missionAt('pending'), {
+      type: 'harvest-complete',
+      mergedDeliveryCount: 2,
+    });
+    expect(step.changed).toBe(true);
+    expect(step.error).toBeUndefined();
+    expect(step.next.phase).toBe('done');
+    expect(step.next.id).toBe('mission_1');
+    expect(step.next.unitIds).toEqual(['unit_1']);
+  });
+
+  it('判据单源 missionHarvestDecision：pending + count>0 才放行，没喂事实 fail-closed', () => {
+    expect(missionHarvestDecision({ phase: 'pending', mergedDeliveryCount: 1 })).toBe('yes');
+    expect(missionHarvestDecision({ phase: 'pending', mergedDeliveryCount: 0 })).toBe('no');
+    // 没喂事实 = 没证据：宁关不了不空关。
+    expect(missionHarvestDecision({ phase: 'pending' })).toBe('no');
+    // 其余相位不认 —— running 有活儿在跑属 cancel 的领地；awaiting_review 走 complete。
+    for (const phase of ['draft', 'confirmed', 'running', 'awaiting_review', 'done', 'cancelled'] as const) {
+      expect(missionHarvestDecision({ phase, mergedDeliveryCount: 3 })).toBe('no');
+    }
+  });
+
+  it('count=0 / 缺事实 ⇒ 拒（illegal-transition，不空关）', () => {
+    expect(
+      applyMissionAction(missionAt('pending'), { type: 'harvest-complete', mergedDeliveryCount: 0 })
+    ).toMatchObject({ changed: false, error: 'illegal-transition' });
+    expect(
+      applyMissionAction(missionAt('pending'), { type: 'harvest-complete' })
+    ).toMatchObject({ changed: false, error: 'illegal-transition' });
+  });
+
+  it('running / awaiting_review 等相位 ⇒ 拒（动作只开 pending 一条边）', () => {
+    for (const phase of ['draft', 'confirmed', 'running', 'awaiting_review', 'done', 'cancelled'] as const) {
+      expect(
+        applyMissionAction(missionAt(phase), { type: 'harvest-complete', mergedDeliveryCount: 2 })
+      ).toMatchObject({ changed: false, error: 'illegal-transition' });
+    }
   });
 });

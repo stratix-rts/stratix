@@ -105,7 +105,19 @@ export type MissionAction =
    *   **可逆**回退（回 pending 可再次 confirm，不产生终态历史）。
    */
   | { type: 'withdraw-confirm'; /** 名下未结算挂载任务数（running 相位要事实才裁决；缺省 0 —— confirmed 用例零改动）。 */
-      mountedTaskCount?: number };
+      mountedTaskCount?: number }
+  /**
+   * `harvest-complete` —— pending → done（@since task_1797829722931_18 收割收尾）。
+   * why 是终态而不是新相位：done 与 cancelled 都是**既有**终态词，本动作不往词表里加任何字
+   *   —— 只是把「名下任务全部收尾、交付事实已并回基线血统」的编组任务直接关单。
+   * why 只开 pending 这一条边（形状对齐 withdraw 的单源判据）：running 背后可能有活儿在跑，
+   *   收割叫停工作属于 cancel 的领地（判不了照旧 cancel）；awaiting_review / 终态各有各的
+   *   收口（complete / 已关）。判据单源 = missionHarvestDecision —— 相位机不知道 tasks / git，
+   *   交付证据与血统探针由 core/mission/manager.ts 喂事实（mergedDeliveryCount = 已并回
+   *   基线血统的交付 commit 数）。
+   */
+  | { type: 'harvest-complete'; /** 已并回基线血统的交付 commit 数（count > 0 才算有收割事实；缺省 0 = 没喂事实，fail-closed）。 */
+      mergedDeliveryCount?: number };
 
 /** 终态只有 done / cancelled —— `awaiting_review` 是**在办**相位（等父会话复核，不是 worker 的活在制）。 */
 const TERMINAL_PHASES: readonly MissionPhase[] = ['done', 'cancelled'];
@@ -154,6 +166,29 @@ export function missionWithdrawDecision(input: {
 }): MissionWithdrawDecision {
   if (input.phase === 'confirmed') return 'yes';
   if (input.phase === 'running') return (input.mountedTaskCount ?? -1) === 0 ? 'yes' : 'no';
+  return 'no';
+}
+
+/** harvest-complete 的裁决取值：`yes` 放行关单（pending → done）；`no` 非法迁移（illegal-transition）。 */
+export type MissionHarvestDecision = 'yes' | 'no';
+
+/**
+ * harvest-complete 的裁决表（@since task_1797829722931_18 收割收尾，形状对齐 missionWithdrawDecision）。
+ *
+ * - `pending` 且 `mergedDeliveryCount > 0` → `yes`：名下任务已全部收尾、交付已并回基线血统，
+ *   编组任务可以不经过 awaiting_review 直接关单 —— 交付事实强于归因不足的疑点；
+ * - 其余（含 pending 但没喂事实 / count = 0）→ `no`：相位不对交给 manager 的动作判据挡，
+ *   相位对但没喂事实按「没证据」处理 —— 宁关不了不空关（fail-closed），与 withdraw
+ *   「受控放行必须有意喂事实」同一纪律。
+ *
+ * why 判据进相位机而事实由 manager 喂：相位机不知道 tasks / git，但**迁移规则**（收割
+ *   什么时候可关单）必须单一出处 —— manager 只喂数字不另写规则。
+ */
+export function missionHarvestDecision(input: {
+  readonly phase: MissionPhase;
+  readonly mergedDeliveryCount?: number;
+}): MissionHarvestDecision {
+  if (input.phase === 'pending' && (input.mergedDeliveryCount ?? 0) > 0) return 'yes';
   return 'no';
 }
 
@@ -778,6 +813,16 @@ export function applyMissionAction(current: MissionView, action: MissionAction):
         return reject(current);
       }
       return move(current, 'pending');
+    }
+    // pending → done（@since task_1797829722931_18 收割收尾）：交付已并回基线血统的
+    //   编组任务直接关单 —— 与 withdraw-confirm 同一形状（受控动作 + 单源判据喂事实）。
+    //   只开 pending 这一条边：running 背后可能有活儿在跑，叫停工作属于 cancel 的领地；
+    //   awaiting_review / 终态各有各的收口（complete / 已关）。
+    case 'harvest-complete': {
+      if (missionHarvestDecision({ phase: current.phase, mergedDeliveryCount: action.mergedDeliveryCount }) !== 'yes') {
+        return reject(current);
+      }
+      return move(current, 'done');
     }
     case 'cancel': {
       return move(current, 'cancelled');
