@@ -77,18 +77,34 @@ export function stubAbiMismatchMessage(
   );
 }
 
-/** 假 runNode 的应答表（mise 腿一条 + 各条路径腿各一条）。 */
+/**
+ * 假 runNode 的应答表（mise 腿一条 + 各条路径腿各一条）。
+ *
+ * env 应答表（@since task_1797821517227_1）可选：给了 ⇒ **mise 腿按「跑腿时拿到的 env.PATH」
+ *   查表**，查不到 ⇒ 无应答（那条腿没被灌 spawn env ⇒ 探针用法错了）。不给 ⇒ 与旧版同形
+ *   （不按 env 分）。加载腿的应答不按 env 分（加载结论与观测腿的 env 区分无关）。
+ */
 export interface StubNodeRunnerOptions {
   /** mise 腿（exec 层解析的那颗 node；它的 `path` = mise **内层 PATH**）。 */
   readonly mise?: StubNodeLeg;
   /** 路径腿：按 node 二进制**绝对路径**给身份与加载结论。 */
   readonly paths?: Readonly<Record<string, StubNodeLeg>>;
+  /**
+   * mise 腿**按 env 应答**（@since task_1797821517227_1）：key = 跑腿时 `input.env.PATH`
+   *   的逐字值，value = 那份 env 下 mise 观测出的内层 PATH（其余身份字段共用 `mise`）。
+   *   why 可选：老用例不关心 env；新钉子（env 未灌 ⇒ 观测必错）才需要它。
+   */
+  readonly miseByEnvPath?: Readonly<Record<string, StubNodeLeg>>;
 }
 
 /** 假 runNode 的记录（每条腿各被探了哪些文件）。 */
 export interface StubNodeRunnerSeen {
   /** mise 腿各次被探的文件列表。 */
   readonly mise: string[][];
+  /** mise 腿各次被跑时的 env.PATH（@since task_1797821517227_1；回归钉用）。 */
+  readonly miseEnvPaths: string[];
+  /** mise 腿各次被跑时的完整 env 浅拷贝（@since task_1797821517227_1；回归钉用）。 */
+  readonly miseEnvs: Readonly<Record<string, string | undefined>>[];
   /** 各条路径腿各次被探的文件列表（key = node 二进制路径）。 */
   readonly paths: Record<string, string[][]>;
 }
@@ -107,11 +123,23 @@ export function createStubNodeRunner(options: StubNodeRunnerOptions): {
   readonly run: NativeNodeRunner;
   readonly seen: StubNodeRunnerSeen;
 } {
-  const seen: { mise: string[][]; paths: Record<string, string[][]> } = { mise: [], paths: {} };
+  const seen: {
+    mise: string[][];
+    miseEnvPaths: string[];
+    miseEnvs: Readonly<Record<string, string | undefined>>[];
+    paths: Record<string, string[][]>;
+  } = { mise: [], miseEnvPaths: [], miseEnvs: [], paths: {} };
   const run = (input: NativeNodeRunInput): NativeNodeRunOutput => {
     const isMise = input.runtime.kind === 'mise';
     const binary = isMise ? '' : input.runtime.binary;
-    const leg = isMise ? options.mise : options.paths?.[binary];
+    const envPath = input.env.PATH ?? '';
+    if (isMise) {
+      seen.miseEnvPaths.push(envPath);
+      seen.miseEnvs.push({ ...input.env });
+    }
+    const byEnv =
+      isMise && options.miseByEnvPath !== undefined ? options.miseByEnvPath[envPath] : undefined;
+    const leg = isMise ? (byEnv ?? options.mise) : options.paths?.[binary];
     const bucket = isMise ? seen.mise : (seen.paths[binary] ??= []);
     bucket.push([...input.files]);
     if (leg === undefined) {
@@ -127,7 +155,7 @@ export function createStubNodeRunner(options: StubNodeRunnerOptions): {
       version: leg.version,
       abi: leg.abi,
       execPath: leg.execPath ?? binary,
-      path: leg.path ?? '',
+      path: leg.path ?? (isMise && byEnv !== undefined ? envPath : ''),
       results,
     };
     return {
