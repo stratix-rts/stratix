@@ -10,6 +10,7 @@
  */
 
 export * from './dualtrack';
+export * from './failed-delivery-disposition';
 export * from './lineage';
 export * from './machine';
 export * from './manager';

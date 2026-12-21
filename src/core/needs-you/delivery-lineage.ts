@@ -98,3 +98,40 @@ export function probeDeliveryLineage(subject: DeliveryLineageSubject, probe: Del
     return 'unknown';
   }
 }
+
+/**
+ * **failed 交付**的判定资格（@since task_1797854573942_16）——
+ *   failed 任务也可能**留下交付快照**（工作区分支长出过提交）：典型形态是「门禁全绿后死在
+ *   写交付报告步」（真机 m35）。那笔交付一样是**悬空的交付**，父会话要么并回、要么废弃 ——
+ *   与 completed 交付同一把尺，只是资格门槛的 status 那一项不同。
+ *
+ * 口径与 {@link hasDeliveryLineageSubject} 同款，只有一处不同：status 认 `failed`
+ *   （`cancelled` 也算 —— 取消的挂载任务若已落快照，同样是悬空交付）。
+ *
+ * why 不放宽提交指称那两道门：不可判定的 head/base 与 head === base 都不是交付
+ *   （后者 = 分支从基线起没长过任何提交，没有「并没并回」可言）。
+ */
+export function hasFailedDeliveryLineageSubject(subject: DeliveryLineageSubject): boolean {
+  if (subject.status !== 'failed' && subject.status !== 'cancelled') return false;
+  if (!isUsableCommit(subject.headCommit) || !isUsableCommit(subject.baseCommit)) return false;
+  return subject.headCommit.trim() !== subject.baseCommit.trim();
+}
+
+/**
+ * 判一份 failed 交付并没并回（三态，纯函数）—— 与 {@link probeDeliveryLineage} 同款口径，
+ *   只把资格门换成 {@link hasFailedDeliveryLineageSubject}。
+ *
+ * why 单独一份而不是给 {@link probeDeliveryLineage} 加参数：既有两处消费面（completed 交付
+ *   的清单扫描）一个字不动；failed 交付是新维度，判据只有这一份。
+ */
+export function probeFailedDeliveryLineage(subject: DeliveryLineageSubject, probe: DeliveryLineageProbe): DeliveryLineageVerdict {
+  if (!hasFailedDeliveryLineageSubject(subject)) return 'unknown';
+  try {
+    const merged = probe(subject.headCommit as string, subject.baseCommit as string);
+    if (merged === true) return 'merged';
+    if (merged === false) return 'unmerged';
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}

@@ -653,6 +653,10 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
               ...(record.failureReviewReason
                 ? { failureReviewReason: record.failureReviewReason }
                 : {}),
+              // @since task_1797854573942_16：**交付事实**透传（这次失败留下了什么交付物）——
+              //   编组相位判据的交付状态维输入（零交付 ⇒ 回 pending 可重派；快照已成形 ⇒ 落待复核，
+              //   不连坐 cancelled）。没有就不带这个键（判据落回既有口径）。
+              ...(record.failedDelivery ? { failedDelivery: record.failedDelivery } : {}),
             }
           );
         }),

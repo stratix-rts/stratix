@@ -85,8 +85,10 @@ describe('settleMissionFromTaskReport：可重派失败不中止编组任务', (
     expect(notices.some((notice) => notice.missionId === 'mission_ws_1')).toBe(true);
   });
 
-  it('车道拉起失败（spawn_failed）⇒ 不 cancelled + 不调 cancelMission + 检查点 + Notice', () => {
+  it('车道拉起失败（spawn_failed）⇒ 不 cancelled + 不调 cancelMission + 相位回 pending + 检查点 + Notice', () => {
     // task_1797691693486_44：CLI 压根没起来 ⇒ 归因是车道不是这单做砸了 ⇒ 编组不连带中止。
+    // @since task_1797854573942_16：回报面与 app 侧 task-service **同一把尺** ——
+    //   spawn_failed 属运营死因名单 ⇒ 相位回 pending（可再次确认重派），不再留在原相位。
     const store = makeStore([MISSION]);
     const mission = createMissionManager({ store });
     // spy（不是 mock）：断言连坐那条路**根本没走**，实现本身仍在（防回归钉子仍是真的）。
@@ -99,24 +101,24 @@ describe('settleMissionFromTaskReport：可重派失败不中止编组任务', (
       output: SPAWN_FAILURE_OUTPUT,
     });
 
-    // 回报落点是「基础设施相位失败」，不是「已结算成 cancelled」。
+    // 回报落点是「改道回待确认」，不是「已结算成 cancelled」。
     expect(outcome).toMatchObject({
-      kind: 'infrastructure_failure',
+      kind: 'deferred',
       missionId: 'mission_ws_1',
       code: 'spawn_failed',
     });
     // 连坐那条路没走：cancelMission 一次都没调。
     expect(cancelSpy).not.toHaveBeenCalled();
-    // 编组任务**没有**被中止（还在 running，可对同一编组任务重派）。
-    expect(store.getState().missions[0]?.phase).toBe('running');
-    // 检查点落账：写明「车道拉起失败」与「可对同一编组任务重派」。
+    // 编组任务**没有**被中止（回 pending，可再次确认重派）。
+    expect(store.getState().missions[0]?.phase).toBe('pending');
+    // 检查点落账：写明死因（分类码）与改道事件（@since task_1797854573942_16：走运营死因改道
+    //   那条留痕 —— 文案源是包内的 missionDeferNote）。
     const checkpoints = store.getState().missions[0]?.checkpoints ?? [];
     const note = checkpoints[checkpoints.length - 1]?.note ?? '';
-    expect(note).toContain('车道拉起失败');
-    expect(note).toContain('可对同一编组任务重派');
-    expect(note).toContain('基础设施相位失败');
+    expect(note).toContain('spawn_failed');
+    expect(note).toContain('pending');
     // 留痕：Notice 进世界态（绝不静默）。
-    expect(store.getState().notices.some((notice) => notice.text.includes('车道拉起失败'))).toBe(true);
+    expect(store.getState().notices.length).toBeGreaterThan(0);
   });
 
   it('普通 worker 失败 ⇒ 照旧中止（cancelled），既有口径不变（防回归钉子）', () => {
