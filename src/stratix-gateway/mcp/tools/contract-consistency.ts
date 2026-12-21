@@ -442,6 +442,36 @@ export function formatContractMismatchViolation(
 //      suggestedAllowedPaths，改走 `impactAdvisories`（结果数据 + 警告文本的
 //      信息段，能回答「这条为什么没报」）。种子成因（declared_path /
 //      grep_residue / route_mount）判定**一字不动** ⇒ 真漏列仍要被抓到。
+//
+// ── 引文降噪 R2（@since task_1797893597171_1 · mission_1797886693053_12）────
+//
+// 实证（2026-12-22 m4 · mission_1797884550449_4 派单）：m4 的 brief 正文里
+//   「交付信封 changes=[]、workspace.diff 空」这句**实证陈述**提到裸词 workspace.diff
+//   —— 那是**交付信封的字段名**，不是仓内路径；但预检的「裸词 ⇒ 仓内唯一同名文件」
+//   解析把它落到了仓里**唯一**叫 workspace.diff 的文件上：
+//   reports/live/2026-12-21-pull-reserve-r4/artifacts/task_1797793062273_1/workspace.diff
+//   —— 一份**历史探针工件** ⇒ 被判成 declared_path「必须动」⇒ 建议「补进 allowedPaths」。
+// 实为**引文非写落点**：建议失真且**诱导扩权**（预检自身不自动改合同，但建议本身
+//   就是错误信号 —— 照做会把写域扩到一份历史工件上）。
+//
+// 本轮在**既有意图分档**上加一档「引文」（不是另起炉灶，判据仍只有一份）：
+//   1. **形态**：候选路径是**历史证据工件**形态 ——
+//      reports/**/artifacts/<task_id>/…（历史探针工件目录）或
+//      reports/**/<task_id>.<ext>（历史轮次产物，如 reports/weak-model/task_<id>.md）；
+//      候选路径 = 路径词本身（带斜杠的）或它**唯一同名**解析出来的仓内文件（裸词）；
+//   2. **语境**：所在句是**引用语境** —— 实证 / 背景 / 历史 / 上一轮 / 引文 …
+//      **语气**，**或**只读作用域（如「动手前必读：…」清单里）；
+//   两条**同时**成立 ⇒ 降为**只读引用**（进 readReferences，**不进** uncovered /
+//      forbiddenConflicts / suggestedAllowedPaths，**不进**告警文案）。
+//
+// why 两条都要：只看形态会把**本轮的写落点**一起吞掉（「产出
+//   reports/weak-model/task_<本任务id>.md」也是那个形态）；只看语气则会把普通路径词
+//   也降掉（v1.86 已经降过一轮纯读引用，本轮只补「历史工件形态」这一类）。
+//
+// 写标记**直接支配**该路径时（标记与路径之间只隔着分隔符，如「产出 reports/x.md」）
+//   ⇒ 那是真写落点，**降噪不许吞**（真漏列仍要被抓到）；写标记**非支配**时
+//   （如「交付信封 changes=[]、workspace.diff 空」——「交付」支配的是「信封」，
+//   不是那个字段名）⇒ 交给引文档判。
 
 /** 一条**强制触点**的成因分类。 */
 export type ContractAcceptanceTouchKind =
@@ -766,6 +796,14 @@ export interface DeclaredReadReference {
   readonly token: string;
   /** 证据：所在子句（截断）。 */
   readonly evidence: string;
+  /**
+   * 这一条是不是**引文**（历史证据引用）降下来的（@since task_1797893597171_1）。
+   *
+   * why 带这个标记：引文与纯读引用**都不进**强制触点，但引文多一条判据
+   *   （历史工件形态 + 实证/背景语气）⇒ 降噪降了什么、为什么降，要能核对
+   *   （纯读引用那一摞没有形态判据，标不出来）。
+   */
+  readonly citation?: boolean;
 }
 
 /** 路径词形态：带扩展名的（`a.ts` / `a/b.test.ts`）。 */
@@ -783,8 +821,13 @@ const DIR_TOKEN_PATTERN = /[A-Za-z0-9_][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_.-]+)+\/?/g
  * why 分三档而不是两档：红线（「不许动」）与只读（「只看不改」）都**排除落点**，
  *   但语义不同 —— 红线是派单方的禁区（还要报 forbiddenPaths 矛盾），
  *   只读是参考来源（什么都不该报）。
+ *
+ * why 再加一档「引文」（@since task_1797893597171_1）：引文也是**排除落点**的一档，
+ *   但它与纯读引用不同 —— 纯读引用是「这句话在讲**这份文档**」，引文是
+ *   「这句话在**引用一份历史证据**」（历史探针工件 / 历史轮次产物）。
+ *   两者都不进强制触点；引文这一档额外带着「形态 + 语气」两条判据（可核对）。
  */
-type DeclaredIntent = 'redline' | 'read' | 'scope' | 'write';
+type DeclaredIntent = 'redline' | 'read' | 'scope' | 'citation' | 'write';
 
 /**
  * 红线标记（「这条不许动」）：命中即**不是落点**。
@@ -1041,8 +1084,130 @@ function isCommandArgument(
   return true;
 }
 
+// ══════════════════════════════════════════════════════════════════════════
+// 引文档（历史证据引用）—— declared_path 降噪 R2 的判据
+// ══════════════════════════════════════════════════════════════════════════
+
 /**
- * 给一个路径词定意图档（红线 / 读 / 写）。
+ * **历史任务号段**形态（task_1797793062273_1 / mission_1797884550449_4）。
+ *
+ * why 认**段形态**而不认具体 id：换一轮任务 id 不改判据（判据要跨轮次稳）。
+ */
+const HISTORICAL_TASK_ID_SEGMENT = /^(?:task|mission)_[0-9]+_[0-9]+$/;
+
+/**
+ * 这个仓内路径是不是**历史证据工件**形态（过去某轮任务产出的工件，不是本轮写落点）。
+ *
+ * 两条窄规则（实证 m4 · mission_1797884550449_4）：
+ *   ① reports 之下、artifacts 目录里以历史任务号命名的工件目录 ——
+ *      reports/live/2026-12-21-pull-reserve-r4/artifacts/task_1797793062273_1/workspace.diff；
+ *   ② reports 之下、文件名就是历史任务号的产物文件 ——
+ *      reports/weak-model/task_1797793062273_1.md。
+ *
+ * why **不**把 reports/live 下的「日期-…」目录（真机证据目录）算进来：那是
+ *   **本轮要写**的落点形态 —— task_1797684978433_28 的真机证据目录漏列是
+ *   **历史真实漏列**之一，降噪不许把它一起吞掉（判据只认上面那两条窄规则）。
+ */
+export function isHistoricalArtifactPath(path: string): boolean {
+  const segments = path.split('/').filter((segment) => segment.length > 0);
+  if (segments.length < 2 || segments[0] !== 'reports') return false;
+  for (let index = 0; index + 1 < segments.length; index += 1) {
+    if (segments[index] === 'artifacts' && HISTORICAL_TASK_ID_SEGMENT.test(segments[index + 1])) {
+      return true;
+    }
+  }
+  const base = (segments[segments.length - 1] ?? '').replace(/\.[A-Za-z0-9]+$/, '');
+  return HISTORICAL_TASK_ID_SEGMENT.test(base);
+}
+
+/**
+ * **实证 / 背景引用**语气标记（引文语境）。
+ *
+ * why 是「语气」而不是路径形态单独定案：历史工件形态的路径**也可能是本轮的写落点**
+ *   （「产出 reports/weak-model/task_<本任务id>.md」）—— 只看形态会把真落点一起吞掉。
+ */
+const CITATION_TONE_MARKERS: readonly string[] = [
+  '实证', '背景', '历史', '既往', '早前', '上一轮', '上轮', '前轮',
+  '引文', '复现', '重放', '溯源', '佐证', '记载', '据实',
+];
+
+/** 这个子句是不是「实证 / 背景引用」语气。 */
+function hasCitationTone(clauseText: string): boolean {
+  return CITATION_TONE_MARKERS.some((word) => clauseText.includes(word));
+}
+
+/**
+ * 这个路径所在的位置是不是「引文 / 引用语境」。
+ *
+ * 两条出处（任一成立即可）：
+ *   ① **实证 / 背景语气**（实证 / 背景 / 历史 / 上一轮 / 引文 …）—— 整句在讲**往事**；
+ *   ② **只读作用域**里 —— 「动手前必读：A、交付信封组装面（B）」里的 B 仍属那份
+ *      必读清单（m4 实证：workspace.diff 的**第二处**就在这种必读清单里）。
+ *      ②要求**没有写标记直接支配**这个路径 —— 那样的是真写落点（判据见
+ *      classifyDeclaredIntent 的写标记分支：直接支配 ⇒ 写落点，优先于本判据）。
+ *
+ * why 要②：写标记也会出现在**非支配**位置（「交付」支配的是「信封」不是
+ *   「task-delivery-node / workspace.diff」）—— 只看语气会漏掉必读清单里的那一处。
+ */
+function hasCitationContext(
+  clauseText: string,
+  markers: readonly DeclaredIntentMarker[],
+  tokenStart: number,
+): boolean {
+  if (hasCitationTone(clauseText)) return true;
+  return markers.some(
+    (marker) =>
+      marker.intent === 'read' && marker.backwardApplies && marker.end <= tokenStart,
+  );
+}
+
+/**
+ * 「标记 → 路径」之间**只隔着分隔符** ⇒ 该标记**直接支配**这个路径。
+ *
+ * why 需要这道闸：写标记也会出现在**非支配**位置 —— m4 实证的
+ *   「交付信封 changes=[]、workspace.diff 空」里，「交付」支配的是「信封」
+ *   （交付信封这个**名词短语**），不是那个 workspace.diff（交付信封的**字段名**）。
+ *   不分「支配 / 非支配」就分不出「真写落点」与「实证句里的字段名提及」。
+ */
+const SEPARATOR_GAP_PATTERN = /^[\s:：,，、。;；!！?？「」『』（）()\[\]【】"'~～—\-\/]*$/;
+
+function isDirectlyGoverned(clauseText: string, markerEnd: number, tokenStart: number): boolean {
+  return SEPARATOR_GAP_PATTERN.test(clauseText.slice(markerEnd, tokenStart));
+}
+
+/**
+ * **裸路径词**的仓内解析器：把不带斜杠的路径词解析成仓内**唯一同名**的文件
+ * （解析不了 ⇒ null）。
+ *
+ * why 需要它：裸词（如 workspace.diff）本身看不出是不是历史工件，但它在仓里
+ *   **唯一同名**的那个文件能看出来（m4 实证：仓里唯一叫 workspace.diff 的文件
+ *   恰是历史探针工件 ⇒ 那个裸词是「交付信封的字段名」，不是路径）。
+ */
+export type DeclaredPathResolver = (token: string) => string | null;
+
+/**
+ * 这个路径是不是「引文语境的历史证据引用」（⇒ 降为只读引用，不进补合同建议）。
+ *
+ * 两条**同时**成立才算（少一条都判不成立 ⇒ 宁多报一次，也不吞真落点）：
+ *   ① **形态**：候选路径是历史证据工件形态（isHistoricalArtifactPath）；
+ *      候选路径 = 路径词本身（带斜杠的）或它**唯一同名**解析出来的仓内文件（裸词）；
+ *   ② **语境**：所在句是引用语境（hasCitationContext：实证 / 背景语气，或只读作用域）。
+ */
+function isHistoricalCitation(
+  clauseText: string,
+  markers: readonly DeclaredIntentMarker[],
+  tokenStart: number,
+  token: string,
+  resolvedPath: string | null,
+): boolean {
+  const candidate = token.includes('/') ? token : resolvedPath;
+  if (candidate === null) return false;
+  if (!isHistoricalArtifactPath(candidate)) return false;
+  return hasCitationContext(clauseText, markers, tokenStart);
+}
+
+/**
+ * 给一个路径词定意图档（红线 / 读 / 引文 / 写）。
  *
  * 定档顺序（谁压谁）：
  *   1. **最近的前驱标记**定档（标记管到下一个标记为止）——
@@ -1051,6 +1216,13 @@ function isCommandArgument(
  *   3. **后向窗口**（路径后 24 字内）里的红线/只读标记补刀
  *      （「A、B 禁改」这种红线在列表尾巴的写法）；
  *   4. 都没有 ⇒ 看是不是**命令参数**（被验证对象）⇒ 读；再没有 ⇒ 写（默认落点）。
+ *
+ * why 写标记这一档要**再分「支配 / 非支配」（@since task_1797893597171_1）：
+ *   写标记**直接支配**该路径（标记与路径之间只隔着分隔符，如「产出 reports/x.md」）
+ *   ⇒ 那是真写落点，**引文降噪不许吞**；写标记**非支配**（中间隔着别的词，如
+ *   「交付信封 changes=[]、workspace.diff 空」——「交付」支配的是「信封」）
+ *   ⇒ 这条路径可能是实证句里的**字段名提及** ⇒ 交给引文档判。
+ *   口径**只在写标记这一档**分叉，其余各档与 v1.86 逐字一致（零回归）。
  */
 function classifyDeclaredIntent(
   clauseText: string,
@@ -1058,6 +1230,7 @@ function classifyDeclaredIntent(
   tokenEnd: number,
   markers: readonly DeclaredIntentMarker[],
   token: string,
+  resolvedPath: string | null,
 ): DeclaredIntent {
   let before: DeclaredIntentMarker | undefined;
   for (const marker of markers) {
@@ -1077,9 +1250,23 @@ function classifyDeclaredIntent(
   if (before === undefined && after?.intent === 'redline') return 'redline';
   if (isDocLikeToken(token) && isPrecededByAny(clauseText, tokenStart, ['按'])) return 'read';
   if (before?.intent === 'read' || before?.intent === 'scope') return 'read';
-  if (before?.intent === 'write') return 'write';
+  if (before?.intent === 'write') {
+    // 写标记**直接支配**这个路径 ⇒ 真写落点（引文降噪不许吞）。
+    if (isDirectlyGoverned(clauseText, before.end, tokenStart)) return 'write';
+    // 写标记**非支配**（中间隔着别的词）⇒ 这条路径可能是实证句里的**字段名提及**
+    //   （m4 实证：「交付信封 changes=[]、workspace.diff 空」）⇒ 交给引文档判；
+    //   判不中（形态 / 语气不成立）⇒ 仍是写落点（其余口径一字不动）。
+    if (isHistoricalCitation(clauseText, markers, tokenStart, token, resolvedPath)) {
+      return 'citation';
+    }
+    return 'write';
+  }
   if (after?.intent === 'read' || after?.intent === 'scope') return 'read';
   if (isCommandArgument(clauseText, tokenStart, markers)) return 'read';
+  // 无前驱写标记 ⇒ 也可能是引文（历史工件形态 + 实证/背景/只读作用域语境）。
+  if (isHistoricalCitation(clauseText, markers, tokenStart, token, resolvedPath)) {
+    return 'citation';
+  }
   return 'write';
 }
 
@@ -1088,6 +1275,13 @@ interface AnalyzedDeclaredPath {
   readonly token: string;
   readonly evidence: string;
   readonly intent: 'read' | 'write';
+  /**
+   * 这一条是不是**引文**（历史证据引用）降下来的（@since task_1797893597171_1）。
+   *
+   * why 单独带一个标记：引文与纯读引用**都不进**强制触点，但引文多带一条判据
+   *   （历史工件形态 + 引用语境）⇒ 降噪降了什么、为什么降，要能核对。
+   */
+  readonly citation: boolean;
 }
 
 /** 抽出一段文本里的原始路径词（带位置；不过滤意图）。 */
@@ -1144,8 +1338,16 @@ function makeDeclaredEvidence(text: string, start: number, end: number): string 
  *   强制触点 —— 它们连「差集」都不该进（进了就会弹「补合同后重派」，派单方照做反而
  *   错误扩写域：2026-12-20 的 5 连误报就是这么来的）。留一摞纯读引用是为了**可核对**：
  *   降噪掉的到底是哪些路径，派单方一眼看得见。
+ *
+ * why 收一个**解析器**（@since task_1797893597171_1）：引文档要判「裸路径词是不是
+ *   历史工件」—— 裸词本身看不出来，得看它在仓里**唯一同名**的那个文件是什么
+ *   （m4 实证：仓里唯一叫 workspace.diff 的文件恰是历史探针工件）。
+ *   解析器由调用方注入（仓视图在判定层之外），不给 ⇒ 只判路径词本身（带斜杠的）。
  */
-function analyzeDeclaredPaths(texts: readonly string[]): {
+function analyzeDeclaredPaths(
+  texts: readonly string[],
+  resolver?: DeclaredPathResolver,
+): {
   readonly writes: AnalyzedDeclaredPath[];
   readonly reads: AnalyzedDeclaredPath[];
 } {
@@ -1158,6 +1360,7 @@ function analyzeDeclaredPaths(texts: readonly string[]): {
     const perText: {
       readonly token: string;
       readonly intent: 'read' | 'write';
+      readonly citation: boolean;
       readonly evidence: string;
       readonly isFileForm: boolean;
     }[] = [];
@@ -1166,17 +1369,23 @@ function analyzeDeclaredPaths(texts: readonly string[]): {
       if (clauseText.length === 0) continue;
       const markers = scanDeclaredIntentMarkers(clauseText);
       for (const item of collectRawPathTokens(clauseText)) {
+        // 裸路径词 ⇒ 查仓内唯一同名的文件（引文档的候选路径）；带斜杠的 ⇒ 它自己。
+        const resolvedPath = item.token.includes('/')
+          ? null
+          : (resolver?.(item.token) ?? null);
         const intent = classifyDeclaredIntent(
           clauseText,
           item.start,
           item.end,
           markers,
           item.token,
+          resolvedPath,
         );
         if (intent === 'redline') continue;
         perText.push({
           token: item.token,
-          intent: intent === 'read' ? 'read' : 'write',
+          intent: intent === 'write' ? 'write' : 'read',
+          citation: intent === 'citation',
           evidence: makeDeclaredEvidence(text, clause.start + item.start, clause.start + item.end),
           isFileForm: item.isFileForm,
         });
@@ -1203,12 +1412,24 @@ function analyzeDeclaredPaths(texts: readonly string[]): {
       if (existing !== undefined) {
         // 写语义优先于读语义（同一路径在别处被点名要改 ⇒ 仍是落点）。
         if (intent === 'write' && existing.intent === 'read') {
-          writes.set(item.token, { token: item.token, intent: 'write', evidence: item.evidence });
+          writes.set(item.token, {
+            token: item.token,
+            intent: 'write',
+            evidence: item.evidence,
+            citation: false,
+          });
           reads.delete(item.token);
         }
         continue;
       }
-      bucket.set(item.token, { token: item.token, intent, evidence: item.evidence });
+      bucket.set(item.token, {
+        token: item.token,
+        intent,
+        evidence: item.evidence,
+        // 目录级收窄（narrowedTokens）把写语义降成读语义时，**不算**引文
+        //   （它是「目录提及被精确文件收窄」，与引文两码事）。
+        citation: item.citation && !narrowedTokens.has(item.token),
+      });
     }
   }
 
@@ -1223,8 +1444,11 @@ function analyzeDeclaredPaths(texts: readonly string[]): {
  *   快路径——探测与运行两张皮。方向：双通道探测＝…不连坐 node 图。」）—— 段级判定会
  *   把段尾的「不连坐」误判成段首 `dsh.ts` 的红线 ⇒ 真强制触点被吞掉。
  */
-export function extractDeclaredPathTokens(texts: readonly string[]): DeclaredPathToken[] {
-  const { writes } = analyzeDeclaredPaths(texts);
+export function extractDeclaredPathTokens(
+  texts: readonly string[],
+  resolver?: DeclaredPathResolver,
+): DeclaredPathToken[] {
+  const { writes } = analyzeDeclaredPaths(texts, resolver);
   return writes.map((entry) => ({ token: entry.token, evidence: entry.evidence }));
 }
 
@@ -1235,9 +1459,17 @@ export function extractDeclaredPathTokens(texts: readonly string[]): DeclaredPat
  *   它们**不参与连坐**（import_closure 只从「必须写」的种子发起），
  *   但要能列出来核对（降噪降了什么，得看得见）。
  */
-export function extractDeclaredReadReferences(texts: readonly string[]): DeclaredReadReference[] {
-  const { reads } = analyzeDeclaredPaths(texts);
-  return reads.map((entry) => ({ token: entry.token, evidence: entry.evidence }));
+export function extractDeclaredReadReferences(
+  texts: readonly string[],
+  resolver?: DeclaredPathResolver,
+): DeclaredReadReference[] {
+  const { reads } = analyzeDeclaredPaths(texts, resolver);
+  return reads.map((entry) => ({
+    token: entry.token,
+    evidence: entry.evidence,
+    // 引文（历史证据引用）额外带标记 ⇒ 降噪降了什么、为什么降，可核对。
+    ...(entry.citation ? { citation: true } : {}),
+  }));
 }
 
 /** 路由挂载字面量（`/api/xxx` / `/health/xxx` / `/mcp/xxx`）。 */
@@ -1416,8 +1648,26 @@ export function findContractAcceptanceGaps(
   // 一律不进差集 / 红线矛盾 / 补合同建议（@since task_1797859800715_34）。
   const seedTouchPoints = new Map<string, ContractAcceptanceTouchPoint>();
   const impactTouchPoints = new Map<string, ContractAcceptanceImpactAdvisory>();
+  // basename 索引（裸路径词 ⇒ 仓内**唯一同名**的文件）：两处同尺一份索引 ——
+  //   ① 规则②的落点解析（裸词 ⇒ 唯一同名文件才算落点）；
+  //   ② 引文档的候选路径解析（裸词 ⇒ 唯一同名文件恰是历史工件 ⇒ 那条裸词是
+  //      「实证句里的字段名提及」，不是路径 —— m4 实证）。
+  const basenameIndex = new Map<string, string[]>();
+  for (const file of input.repo.files) {
+    const base = file.split('/').pop() ?? '';
+    if (base.length === 0) continue;
+    const bucket = basenameIndex.get(base);
+    if (bucket) bucket.push(file);
+    else basenameIndex.set(base, [file]);
+  }
+  /** 裸路径词 ⇒ 仓内唯一同名文件（同名多个 ⇒ 判不了 ⇒ null）。 */
+  const resolveBareToken = (token: string): string | null => {
+    const bucket = basenameIndex.get(token);
+    if (bucket && bucket.length === 1) return bucket[0];
+    return null;
+  };
   // 纯读引用（降噪掉的那摞）：**不是**强制触点 ⇒ 不进 touchPoints、不参与连坐。
-  const readReferences = extractDeclaredReadReferences(input.requirementTexts);
+  const readReferences = extractDeclaredReadReferences(input.requirementTexts, resolveBareToken);
   const readOnlyPaths = new Set(readReferences.map((entry) => entry.token));
   /**
    * 记一条触点。
@@ -1455,20 +1705,13 @@ export function findContractAcceptanceGaps(
   }
 
   // ── 规则 2：交付要求点名的落点 ────────────────────────────────────────────
-  const basenameIndex = new Map<string, string[]>();
-  for (const file of input.repo.files) {
-    const base = file.split('/').pop() ?? '';
-    if (base.length === 0) continue;
-    const bucket = basenameIndex.get(base);
-    if (bucket) bucket.push(file);
-    else basenameIndex.set(base, [file]);
-  }
+  //   basenameIndex 已在上面建好（规则②与引文档共用一份，见上）。
   const topLevelDirs = new Set<string>();
   for (const file of input.repo.files) {
     const head = file.split('/')[0];
     if (head.length > 0) topLevelDirs.add(head);
   }
-  for (const declared of extractDeclaredPathTokens(input.requirementTexts)) {
+  for (const declared of extractDeclaredPathTokens(input.requirementTexts, resolveBareToken)) {
     const token = declared.token;
     if (!token.includes('/')) {
       // 单段词：只认**仓内唯一**的同名文件（`dsh.ts` ⇒ adapters/dsh.ts；
