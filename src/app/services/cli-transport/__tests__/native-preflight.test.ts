@@ -44,7 +44,9 @@ import { collect, createFakeProcessFactory } from '../../../__tests__/helpers/fa
 import {
   createStubNodeRunner,
   stubAbiMismatchMessage,
+  type StubNodeLeg,
 } from '../../../__tests__/helpers/native-preflight-stub';
+import type { NativeNodeRunner } from '../native-preflight';
 
 /** 本文件造过的临时根（afterEach 统一清）。 */
 const roots: string[] = [];
@@ -795,5 +797,148 @@ describe('native preflight：runtime 接线', () => {
 
     // 子进程没起来 ⇒ 没有 CLI 产物；dataDir 里最多只有 mise 那道闸自己建的兜底状态目录。
     expect(fs.readdirSync(dataDir).filter((name) => name !== 'mise-state')).toEqual([]);
+  });
+});
+
+// ============================================================================
+// 跑腿 env 同源（@since task_1797821517227_1 · 12-21 真机复发）
+//   —— 探针的**每一次跑腿**（mise 观测腿 / 加载腿）都必须带上这次 spawn 的最终 env。
+//   12-21 实证（task_1797792104028_4）：defaultNodeRunner 不传 env ⇒ mise 观测腿继承
+//   gateway 进程 env ⇒ 观测出的「内层 PATH」不是 CLI 进程将看到的那份 ⇒ exec 腿解析成
+//   openclaw node-v24.22.1/137，而 spawn env PATH 腿是钉版 26.14.0/147 ⇒ 双腿漂移 blocked。
+//   两态钉子：「双腿一致 ⇒ 放行」「漂移 ⇒ blocked 照旧（不放宽）」，另加「env 未灌」回归钉。
+// ============================================================================
+
+describe('native preflight：跑腿 env 同源（12-21 双腿漂移复发的根因）', () => {
+  /** 复用上块的假 node 造法。 */
+  function fakeNodeIn(dir: string): string {
+    const binary = path.join(dir, 'node');
+    fs.writeFileSync(binary, '#!/bin/sh\n');
+    fs.chmodSync(binary, 0o755);
+    return binary;
+  }
+
+  /**
+   * 造一个「env 分岔」场景：同一份 spawn env PATH 有两种观测结果 ——
+   *   - **带 spawn env**（含 MISE_ACTIVATE_AGGRESSIVE=1）跑观测腿 ⇒ mise 内层 PATH 首位
+   *     就是钉版 bin 目录 ⇒ exec 腿 = 钉版 node（双腿一致，这是修好后的真实形态）；
+   *   - **不带 spawn env**（= 12-21 的 bug：继承 gateway env）跑观测腿 ⇒ 内层 PATH 不含
+ *     钉版目录 ⇒ exec 腿 = 外来 node（双腿漂移）。
+   */
+  function envSplitScenario() {
+    const { cacheDir, nativeFile } = fakeNpxCache('@minimax-ai/code@0.8.3');
+    // spawn env PATH：首位 = 钉版 bin 目录（adapter.prepare 垫的），后面是外来 node。
+    const pinnedDir = tempRoot('stratix-legs-pinned-');
+    const pinnedBinary = fakeNodeIn(pinnedDir);
+    const foreignDir = tempRoot('stratix-legs-foreign-');
+    const foreignBinary = fakeNodeIn(foreignDir);
+    const spawnPath = `${pinnedDir}${path.delimiter}${foreignDir}`;
+    // 假 mise 放在 foreignDir：两条 PATH（spawn env / gateway）都包含它 ⇒ 两个场景都解析得到 mise 腿。
+    const miseBinary = path.join(foreignDir, 'mise');
+    fs.writeFileSync(miseBinary, '#!/bin/sh\n');
+    fs.chmodSync(miseBinary, 0o755);
+    // gateway env PATH：没有钉版目录（12-21 形态）。
+    const gatewayPath = `${foreignDir}${path.delimiter}/usr/bin`;
+
+    const okLeg: StubNodeLeg = {
+      version: 'v26.14.0',
+      abi: '147',
+      execPath: pinnedBinary,
+    };
+    // 带 spawn env（内层 PATH 首位 = 钉版 bin）⇒ mise 观测腿如实回报它看到的 PATH。
+    const withSpawnEnvLeg: StubNodeLeg = { ...okLeg, path: spawnPath };
+    // 不带 spawn env（gateway env）⇒ mise 按 gateway env 改写 ⇒ 内层 PATH 里没有钉版目录
+    //   （第一段被 mise 摘掉、插回原位 ⇒ 解析落外来 node —— 12-21 的实际形态）。
+    const withoutSpawnEnvLeg: StubNodeLeg = { ...okLeg, path: foreignDir };
+
+    const runner = createStubNodeRunner({
+      mise: okLeg,
+      miseByEnvPath: {
+        [spawnPath]: withSpawnEnvLeg,
+        [gatewayPath]: withoutSpawnEnvLeg,
+      },
+      paths: {
+        [pinnedBinary]: { ...okLeg, execPath: pinnedBinary },
+        [foreignBinary]: { version: 'v24.22.1', abi: '137', execPath: foreignBinary },
+      },
+    });
+    const probe = createNativePreflightProbe({ runNode: runner.run, npmCacheDir: cacheDir });
+    return {
+      probe,
+      runner,
+      nativeFile,
+      pinnedBinary,
+      foreignBinary,
+      spawnPath,
+      gatewayPath,
+      command: {
+        binary: 'mise',
+        args: [
+          'exec',
+          'node@26.14.0',
+          '--',
+          'npx',
+          '-y',
+          '-p',
+          '@minimax-ai/code@0.8.3',
+          'mcode',
+          'exec',
+          'hi',
+        ],
+      },
+    };
+  }
+
+  test('双腿一致（spawn env 灌进跑腿）⇒ ok 放行（零注入零告警）', () => {
+    const scenario = envSplitScenario();
+    const result = scenario.probe({
+      command: scenario.command,
+      env: { PATH: scenario.spawnPath, MISE_ACTIVATE_AGGRESSIVE: '1' },
+    });
+
+    expect(result.kind).toBe('ok');
+    if (result.kind !== 'ok') throw new Error('不是 ok');
+    expect(result.reason).toBe('');
+    // 观测腿拿到的 env.PATH 逐字 = spawn env 的 PATH（同源的证据）。
+    expect(scenario.runner.seen.miseEnvPaths[0]).toBe(scenario.spawnPath);
+    // 观测腿拿到的 env 带 spawn env 的开关（mise 改写内层 PATH 的依据也是它）。
+    expect(scenario.runner.seen.miseEnvs[0]?.MISE_ACTIVATE_AGGRESSIVE).toBe('1');
+    // 报告里 exec 腿与钉版腿是同一颗（路径一致）。
+    expect(result.report).toContain(scenario.pinnedBinary);
+  });
+
+  test('双腿漂移（观测腿没拿到 spawn env ⇒ exec 腿落外来 node）⇒ blocked 照旧（不放宽）', () => {
+    const scenario = envSplitScenario();
+    // 12-21 的 bug 形态：观测腿只拿到 gateway env（没有钉版目录、没有开关）⇒
+    //   mise 观测出的内层 PATH = 外来目录 ⇒ exec 腿 = 外来 node（v24.22.1/137）。
+    const result = scenario.probe({
+      command: scenario.command,
+      env: { PATH: scenario.gatewayPath },
+    });
+
+    expect(result.kind).toBe('blocked');
+    if (result.kind !== 'blocked') throw new Error('不是 blocked');
+    // fail-loud 三样都在：双方各是什么 / 差在哪 / 怎么对齐。
+    expect(result.reason).toContain('v24.22.1');
+    expect(result.reason).toContain('NODE_MODULE_VERSION 137');
+    expect(result.reason).toContain('v26.14.0');
+    expect(result.reason).toContain('NODE_MODULE_VERSION 147');
+    expect(result.reason).toContain('差在哪');
+    expect(result.reason).toContain('怎么对齐');
+    expect(result.reason).toContain('MISE_ACTIVATE_AGGRESSIVE');
+  });
+
+  test('回归钉：观测腿与加载腿的跑腿 env 必须就是 spawn env（缺省继承 gateway env ⇒ 必现漂移）', () => {
+    const scenario = envSplitScenario();
+    // 用修好后的生产形态（spawn env 灌进探测）跑一次；
+    const spawnEnv = { PATH: scenario.spawnPath, MISE_ACTIVATE_AGGRESSIVE: '1' };
+    scenario.probe({ command: scenario.command, env: spawnEnv });
+    // 观测腿每次跑的 env.PATH 都必须逐字等于 spawn env 的 PATH（不许有 gateway env 的跑法）。
+    expect(scenario.runner.seen.miseEnvPaths.length).toBeGreaterThan(0);
+    for (const observed of scenario.runner.seen.miseEnvPaths) {
+      expect(observed).toBe(scenario.spawnPath);
+    }
+    // 完整 env 里带 spawn env 独有的键（ = env 整体被灌进去了，不只是 PATH）。
+    expect(scenario.runner.seen.miseEnvs[0]?.MISE_ACTIVATE_AGGRESSIVE).toBe('1');
   });
 });

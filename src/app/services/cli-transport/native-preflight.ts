@@ -47,6 +47,18 @@
  *        差在哪、怎么对齐」；
  *     ④ **报告**：探测结论带 node 对照报告（**双方路径与版本**）⇒ 调用方可见。
  *
+ * ============ 跑腿 env 必须同源（@since task_1797821517227_1 · 12-21 真机复发）============
+ *   2026-12-21 03:4x 实证（task_1797792104028_4，native-preflight blocked）：上面这套
+ *   判定**本身没坏**，坏在**观测腿跑错了环境** —— `defaultNodeRunner` 的 spawnSync
+ *   **没有传 env** ⇒ mise 观测腿继承的是 **gateway 进程自己的 env**（它的 PATH 没有
+ *   adapter 在 spawn env 里垫的钉版 node 目录，也没有 MISE_ACTIVATE_AGGRESSIVE=1）⇒
+ *   mise 按 gateway env 改写出的「内层 PATH」**不是** CLI 进程将要看到的那份 ⇒
+ *   「真实 exec 腿」从这份假内层 PATH 里解析 ⇒ 探测面又一次与实跑面分叉（同一老病灶
+ *   换了个渗漏点复发）。修法：**探测脚本的每一次跑腿都必须带上这次 spawn 的最终 env**
+ *   （`NativeNodeRunInput.env`，必填）—— 观测腿带它才能观测出真的内层 PATH；加载腿带它
+ *   才能探「CLI 进程同款环境」下的加载结果。这是腿同源的最后一环：判定同源（③④）
+ *   + 解析同源（①）+ **跑腿 env 同源（本段）**。
+ *
  * ============ 三态口径（与 mise-tracked-configs.ts 同一套说法）============
  *   - `ok`：没有原生模块可探，或探了但都加载得了 ⇒ **零注入、零告警**（行为与今天逐字一致）；
  *   - `blocked`：**确证** ABI 失配 ⇒ spawn 前快速失败，reason 是可行动指引
@@ -128,6 +140,15 @@ export type NativeNodeRuntime =
 export interface NativeNodeRunInput {
   /** 用哪个 node 跑（**必须是 runner 实际会用的那个**）。 */
   readonly runtime: NativeNodeRuntime;
+  /**
+   * **这次探测所属 spawn 的最终 env**（必填；@since task_1797821517227_1）。
+   *
+   * why 必填且必须给：mise 观测腿要靠它才能观测出 **CLI 进程将要看到的那份内层 PATH**
+   *   （mise 按 env 改写 PATH —— 给错 env ⇒ 观测出另一份内层 PATH ⇒ exec 腿解析错 node，
+   *   12-21 真机复发实证见文件头「跑腿 env 必须同源」段）；加载腿要靠它才能在
+   *   「CLI 进程同款环境」下探加载结果。**缺省继承 gateway 进程 env 是被禁止的形态**。
+   */
+  readonly env: Readonly<Record<string, string | undefined>>;
   /** 要探的原生模块文件（`.node`）。 */
   readonly files: readonly string[];
 }
@@ -712,6 +733,7 @@ export function createNativePreflightProbe(
     const verdict = probeFiles(
       [{ kind: 'path', binary: execBinary }],
       candidates,
+      input.env,
       runNode,
       cache,
       remember
@@ -740,7 +762,7 @@ export function createNativePreflightProbe(
         identity:
           advertisedBinary === execBinary
             ? execIdentity
-            : measureNodeIdentity(advertisedBinary, runNode, identityCache),
+            : measureNodeIdentity(advertisedBinary, input.env, runNode, identityCache),
       });
     }
     const report = buildNodeReport({
@@ -836,7 +858,10 @@ function observeEffectivePath(
     return { kind: 'ok', observation: { effectivePath: env.PATH ?? '' } };
   }
   // 跑一次同款 mise 腿（**不加载任何原生模块** ⇒ 这一跑只取身份 + 它看到的 PATH）。
-  const output = runNode({ runtime: miseLeg, files: [] });
+  // why 带上 spawn env（@since task_1797821517227_1）：mise 按 **env** 改写内层 PATH ——
+  //   给哪份 env 就观测出哪份内层 PATH；不带（=继承 gateway 进程 env）⇒ 观测的是
+  //   CLI 进程根本不会看到的那份 PATH ⇒ exec 腿解析错 node（12-21 真机复发实证）。
+  const output = runNode({ runtime: miseLeg, env, files: [] });
   const payload = parseProbePayload(output.stdout);
   const effectivePath = payload?.path ?? '';
   if (effectivePath.length === 0) {
@@ -864,12 +889,13 @@ function observeEffectivePath(
 /** 实测一颗 node 的身份（版本 / ABI）；跑不出来 ⇒ 空身份（判不准 ⇒ 不据此拦）。 */
 function measureNodeIdentity(
   binary: string,
+  env: Readonly<Record<string, string | undefined>>,
   runNode: NativeNodeRunner,
   cache: Map<string, NativeNodeIdentity>
 ): NativeNodeIdentity {
   const cached = cache.get(binary);
   if (cached !== undefined) return cached;
-  const output = runNode({ runtime: { kind: 'path', binary }, files: [] });
+  const output = runNode({ runtime: { kind: 'path', binary }, env, files: [] });
   const payload = parseProbePayload(output.stdout);
   const identity: NativeNodeIdentity = {
     binary,
@@ -993,6 +1019,7 @@ interface ProbeOutcome {
 function probeFiles(
   runtimes: readonly NativeNodeRuntime[],
   candidates: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
   runNode: NativeNodeRunner,
   cache: Map<string, ProbeFileResult>,
   remember: (key: string, value: ProbeFileResult) => void
@@ -1013,7 +1040,7 @@ function probeFiles(
     let nodeVersion = '';
     let abi = '';
     if (pending.length > 0) {
-      const outcome = runNodeWithFallback(runtime, pending, runNode);
+      const outcome = runNodeWithFallback(runtime, pending, env, runNode);
       nodeVersion = outcome.nodeVersion;
       abi = outcome.abi;
       for (const result of outcome.results) {
@@ -1036,13 +1063,14 @@ function probeFiles(
 function runNodeWithFallback(
   runtime: NativeNodeRuntime,
   files: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
   runNode: NativeNodeRunner
 ): {
   readonly results: readonly ProbeFileResult[];
   readonly nodeVersion: string;
   readonly abi: string;
 } {
-  const output = runNode({ runtime, files });
+  const output = runNode({ runtime, files, env });
   const payload = parseProbePayload(output.stdout);
   if (payload !== null) {
     const byFile = new Map(payload.results?.map((result) => [result.file, result]) ?? []);
@@ -1057,7 +1085,7 @@ function runNodeWithFallback(
   let nodeVersion = '';
   let abi = '';
   for (const file of files) {
-    const single = runNode({ runtime, files: [file] });
+    const single = runNode({ runtime, env, files: [file] });
     const singlePayload = parseProbePayload(single.stdout);
     if (singlePayload === null) {
       // 这个文件把探测进程带崩了 ⇒ **不判失配**（探不了 ≠ 坏了）⇒ 当作没结论。
@@ -1310,6 +1338,10 @@ function defaultNodeRunner(input: NativeNodeRunInput): NativeNodeRunOutput {
       : [runtime.binary, '-e', PROBE_SCRIPT, ...files];
   const result = spawnSync(argv[0], argv.slice(1), {
     encoding: 'utf-8',
+    // —— 跑腿 env 同源（@since task_1797821517227_1）：**必须带这次 spawn 的最终 env** ——
+    //   不传 ⇒ 子进程继承 gateway 进程 env ⇒ mise 观测腿按 gateway env 改写内层 PATH ⇒
+    //   观测出的不是 CLI 进程将要看到的那份 PATH ⇒ exec 腿解析错 node（12-21 真机复发）。
+    env: { ...input.env },
     timeout: NATIVE_PROBE_TIMEOUT_MS,
     maxBuffer: 4 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
