@@ -30,6 +30,7 @@ import {
   missionPriorityOf,
   type MissionQueue,
   type WipOccupancy,
+  type WipOccupancyReason,
   type WipOccupant,
 } from '../../../core/mission';
 import {
@@ -209,6 +210,53 @@ function awaitingReviewMissions(
 }
 
 /**
+ * 「白占名额」的两档占用理由（@since task_1797856647383_22）：
+ *   - not_dispatched —— 确认后从未派出角色任务（名下 0 挂载）；
+ *   - settled_not_closed —— 挂载全部终态、编组没收尾。
+ * 修正建议只对这两档给：它们才是「名额白占、可以改派 / 可以收」的占用。
+ */
+const IDLE_OCCUPANCY_REASONS: readonly WipOccupancyReason[] = ['not_dispatched', 'settled_not_closed'];
+
+/**
+ * 占用明细的**逐条建议投影**（@since task_1797856647383_22）—— core 的 settle.note
+ * 只说收（cancel / halt），不提改派；本函数在**回执层**把「派不出去」的修正口径补上
+ * （改派口径的出处：docs/UBIQUITOUS-LANGUAGE.md「编组单位名单（units）」词条 ——
+ * units 是记名不是派单闸，`stratix_task_assign` 挂 mission_id 不校验名单）：
+ *
+ *   - 白占名额（not_dispatched / settled_not_closed）且挂载已结清（无没收尾任务）⇒
+ *     **先给改派出口**：`stratix_task_assign` 带 mission_id 指定别的角色（跨车道改派），
+ *     或 `stratix_mission_withdraw` 撤回重派 —— 「真死单」才落回 cancel / halt 兜底；
+ *   - 其余（在跑 / 待批准 / 排队；或挂载没收尾）⇒ 建议**原样透传**，一个字不覆写。
+ *
+ * why 覆写而不是增补：同一编组同时出现「改派试试」与「cancel 收掉」两句话会打架；
+ *   把 note 换成一句有优先级的行动指引（改派 → 撤回重派 → 兜底收尾），建议才可执行。
+ *   不覆写时 note 与 core 投影逐字一致（在跑 / 待批准 / 排队 / 有没收尾挂载的分支零变化）。
+ */
+function occupantAdvice(
+  state: WorldState,
+  occupant: WipOccupant
+): { readonly note: string; readonly cross_lane_reassign: boolean; readonly mission_withdraw: boolean } {
+  if (!IDLE_OCCUPANCY_REASONS.includes(occupant.reason) || occupant.active_task_ids.length > 0) {
+    return { note: occupant.settle.note, cross_lane_reassign: false, mission_withdraw: false };
+  }
+  const roster = occupant.units
+    .map((unitId) => (state.units ?? []).find((unit) => unit.id === unitId)?.characterId ?? null)
+    .filter((id): id is string => id !== null);
+  // 名单里第一个有档案的角色就是「点名单内角色」的示例；名单为空 / 空档（characterId 缺）时
+  //   示例退化为跨车道点名（占位 id），口径不变 —— 示例是给读回执的人看的，不是可执行断言。
+  const exampleCharacter = roster[0] ?? 'ch_<别的角色>';
+  const base =
+    '名额白占。units 名单只是记名，不是派单闸 —— stratix_task_assign 带 mission_id ' +
+    `跨车道派给名单外的角色照样受理（如：stratix_task_assign { character: "${exampleCharacter}", prompt: "…", mission_id: "${occupant.id}" }）；` +
+    '不想派了再收：running + 名下挂载已结清可用 stratix_mission_withdraw 撤回重派，';
+  const tail =
+    occupant.settle.mission_cancel
+      ? 'stratix_mission_cancel 撤掉（转 cancelled 留墓碑，名额立即归还）'
+      : 'stratix_mission_cancel 撤不掉（confirmed 相位），只能 stratix_mission_halt 叫停（转 cancelled 留墓碑，名额立即归还）';
+  return { note: base + tail, cross_lane_reassign: true, mission_withdraw: occupant.phase === 'running' };
+}
+
+/**
  * 在制占用的**明细投影**（core 的纯投影 → 回执形状；@since task_1797121255183_7）。
  *
  * why 要把「谁占着名额」摊开（真机事故 2026-12-12 00:35–00:50 的核心症状）：
@@ -241,12 +289,20 @@ function occupantProjection(state: WorldState, occupant: WipOccupant) {
     // 没收尾的挂载任务（任务通道要收的就是这几条）。
     active_task_ids: [...occupant.active_task_ids],
     // 收尾通道：每条占用者都能被收掉（任务通道 → 编组通道）。
-    settle: {
-      task_cancel: [...occupant.settle.task_cancel],
-      mission_cancel: occupant.settle.mission_cancel,
-      mission_halt: occupant.settle.mission_halt,
-      note: occupant.settle.note,
-    },
+    // @since task_1797856647383_22：白占名额（not_dispatched / settled_not_closed）的条目
+    //   追加改派出口（cross_lane_reassign / mission_withdraw + 覆写后的建议）——
+    //   旧的 task_cancel / mission_cancel / mission_halt 布尔形状逐字不动（纯增量，不破坏调用方）。
+    settle: (() => {
+      const advice = occupantAdvice(state, occupant);
+      return {
+        task_cancel: [...occupant.settle.task_cancel],
+        mission_cancel: occupant.settle.mission_cancel,
+        mission_halt: occupant.settle.mission_halt,
+        cross_lane_reassign: advice.cross_lane_reassign,
+        mission_withdraw: advice.mission_withdraw,
+        note: advice.note,
+      };
+    })(),
   };
 }
 

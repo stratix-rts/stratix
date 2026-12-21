@@ -1064,3 +1064,47 @@ pending 不计在制 ⇒ 名额**立即释放**，单据回 ready 队列，`stra
 （占坑理由 `not_dispatched` 随之消失）。检查点留痕「已撤回确认（… → pending，可再次确认）」，
 来龙去脉可查。工具面 `stratix_mission_withdraw` 只发 `mission.withdraw-confirm` 命令，回读核对
 before/after 相位 —— 挂载驱动的拒绝与相位拒绝在回执文案里分流，不把拒绝误报成成功。
+
+## units 记名判据与跨车道 assign 语义（task_1797856647383_22）
+
+> 判据的**权威出处**在 [UBIQUITOUS-LANGUAGE.md §2a](UBIQUITOUS-LANGUAGE.md)（「编组单位名单
+> （units）」词条）；本小节是治理面的同一口径复述 + settle 建议的落点，两处不自相矛盾。
+
+### units 是记名，不是派单闸
+
+- **建单记名**：`stratix_mission_create` 的 units 入参归一成 `unitIds` 随 `mission.create` 落库，
+  core 对账（去重 / 剔未知单位）；名单同步到 `units[].missionId`，让「已指派」在单位侧可见 ——
+  可见性需求，不是约束需求；
+- **派单不校验名单**：`stratix_task_assign` 挂 `mission_id` 只查存在性与相位（pending 拒，
+  `mission_pending_not_confirmed`）；承接角色与 units 名单的关系 core 完全不裁决；
+- **名单只影响两处偏好**：派单面的按池均衡优先同编组名单（unit-balance），通道病自动改道
+  按 `unitIds` 顺序选人（mission-machine 的 `nextAutoReassignUnit`）—— 偏好与候选序，
+  不是闸门；
+- **确认后名单不可改**：`stratix_mission_update` 只收 priority / labels / brief ——
+  「换人」的合法通道是跨车道 `stratix_task_assign`（派给名单外角色）或
+  `stratix_mission_withdraw` 撤回重派，不存在「改 units 字段」这条路。
+
+### 跨车道挂载的聚合语义（不变）
+
+跨车道 assign 挂同一 `mission_id` 后，聚合与收尾语义与名单内挂载**完全一致**：
+任务 completed ⇒ 编组走既有 settle（running → awaiting_review，`done` 仍只认显式
+`stratix_mission_complete`）；任务 failed 的连坐 / 改道 / hold 分档判据也不看名单。
+契约测试钉在 `src/stratix-gateway/mcp/__tests__/cross-lane-mission-assign.test.ts`。
+
+### not_dispatched / settled_not_closed 占用的 settle 建议（改派优先）
+
+这两档是「名额白占」：`not_dispatched` = 确认后从未派出角色任务（名下 0 挂载）；
+`settled_not_closed` = 挂载全部终态但编组没收尾。`stratix_mission_ready` 回执
+`wip_occupants[].settle` 对这两档**追加改派出口**（`cross_lane_reassign` /
+`mission_withdraw` 两个布尔键 + 覆写的 `note`，工具层投影 `src/stratix-gateway/mcp/tools/governance.ts`
+的 `occupantAdvice`，core 的 `buildWipOccupancy` 一字不动）：
+
+1. **改派**（第一优先）：`stratix_task_assign` 带 `mission_id` 指定别的角色 —— 记名判据的直接
+   应用：units 不是闸，名单外角色照样受理；
+2. **撤回重派**（running 专属）：`stratix_mission_withdraw` 放行「running 且挂载已结清」，
+   running → pending 可逆回退，名额立即释放（见上节 withdraw 放行条件）；
+3. **cancel / halt 兜底**：真死单（确认这条单不要了）才走 —— `mission_cancel` 只认
+   draft / pending 与挂载结清的 running / awaiting_review，confirmed 只能 `mission_halt`。
+
+在跑 / 待批准 / 排队档、以及挂载没收尾的占用：建议**原样透传** core 投影，一个字不覆写
+（先逐条收挂载任务，再收编组 —— 该口径不变）。
