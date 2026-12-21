@@ -8,6 +8,9 @@
  * 客户端入口的静态 import 图里看不见本文件（`client-import-graph.test.ts` 钉着）。
  *
  * 复核工作区怎么建（临时 worktree，在系统临时目录下）：
+ *   ⓪ **磁盘预检**（@since task_1797859118148_32）：建之前查落点可用空间 vs 仓检出估算
+ *      体积；不足 ⇒ 换配置的持久盘落点，全都不足 ⇒ 明确拒绝（disk_short + 清理线索）——
+ *      不再「建到一半 ENOSPC」（契约面见 `./task-delivery-base-stale-disk.ts`）；
  *   ① `git worktree add --detach <tmp>/merged <交付头>`（交付头 = 交付树 HEAD）；
  *   ② 把交付工作区**未提交**的现场搬过去（tracked 走 patch、untracked 走复制）——
  *      不搬就不是同一个现场，复跑结论不可比；
@@ -26,6 +29,7 @@
 
 import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
+import { rm as fsRm } from 'fs/promises';
 import os from 'os';
 import path from 'path';
 
@@ -36,7 +40,18 @@ import {
   type BaseStaleEvidence,
   type BaseStaleRecheckCommand,
 } from './task-delivery-base-stale';
+import {
+  BASE_STALE_DISK_SHORT_CODE,
+  describeDiskShort,
+  decideDiskPrecheck,
+  type BaseStaleDiskPrecheckDecision,
+} from './task-delivery-base-stale-disk';
 import { ensureStratixLinkFamily } from './task-workspace-stratix-links-node';
+
+/**
+ * 磁盘满分类码的重导出（门禁调用侧从此处取码，与复核本体的依赖同源 —— 不复制第二份 import）。
+ */
+export { BASE_STALE_DISK_SHORT_CODE };
 
 /** 集成分支候选引用（按「已发布血统优先、就新者胜」的次序判定）。 */
 const INTEGRATION_REFS: readonly string[] = ['refs/remotes/origin/master', 'refs/heads/master'];
@@ -53,6 +68,42 @@ export const MAX_DRIFT_COMMITS = 200;
 const MAX_UNTRACKED_FILES = 500;
 /** 搬现场时允许复制的未跟踪文件总字节上限。 */
 const MAX_UNTRACKED_BYTES = 32 * 1024 * 1024;
+/**
+ * 复核落点换盘可配置项（缺省仍 os.tmpdir()，行为与历史一致）：
+ *   非空 ⇒ 作为**第二候选**落点（持久盘），tmpdir 装不下时换过去。
+ * why 环境变量不是 `STRATIX_...`：换盘落点是**部署机属性**（盘在哪、多大），
+ *   跟 Stratix 运行时行为无关，按部署环境变量命名（TBD_FALLBACK 换真实名）。
+ */
+const BASE_STALE_FALLBACK_ROOT = (process.env.TBD_FALLBACK_ROOT ?? '').trim();
+/** 预检与归类用的落点可用空间探测：`df -k -P`，解析 Available 列（KB）。 */
+async function statFreeKb(root: string): Promise<number | null> {
+  const result = await execText('df', ['-k', '-P', '--', root], root, 5_000).catch(() => null);
+  if (!result || result.status !== 0) return null;
+  const lines = result.stdout.split('\n').map((line) => line.trim()).filter((line) => line.length > 0);
+  if (lines.length < 2) return null;
+  const columns = lines[lines.length - 1]!.split(/\s+/);
+  // POSIX 形态：Filesystem 1024-blocks Used Available Capacity Mounted-on ⇒ Available 是倒数第 3 列。
+  const available = columns.length >= 4 ? Number.parseInt(columns[columns.length - 3] ?? '', 10) : Number.NaN;
+  return Number.isFinite(available) && available >= 0 ? available : null;
+}
+
+/** 仓检出估算体积（KB）：`git ls-tree -r -l` 的 blob 尺寸求和 + 每文件 1KB 落盘开销。 */
+async function estimateRepoKb(cwd: string): Promise<number | null> {
+  const result = await git(cwd, ['ls-tree', '-r', '-l', 'HEAD']);
+  if (result.status !== 0) return null;
+  let totalKb = 0;
+  let files = 0;
+  for (const line of result.stdout.split('\n')) {
+    // ls-tree -l 行形态：<mode> blob <sha>␣…␣<size>\t<path>（size 列右对齐补空格，实测 sha 与
+    //   size 之间 4 个空格）⇒ 用 \s+ 吞掉对齐填充。
+    const match = /^\d+ blob [0-9a-f]{40}\s+(\d+)\t/.exec(line);
+    if (!match) continue;
+    totalKb += Number.parseInt(match[1] ?? '0', 10) / 1024;
+    files += 1;
+  }
+  if (files === 0) return null;
+  return Math.ceil(totalKb + files / 1024);
+}
 
 /** 一条复核命令的执行结果（只取门禁判定要用的三项）。 */
 export interface BaseStaleCommandOutcome {
@@ -71,7 +122,9 @@ export type BaseStaleCommandRunner = (
   maxOutputChars: number,
 ) => Promise<BaseStaleCommandOutcome>;
 
-/** 复核的入参（由交付门禁注入）。 */
+/**
+ * 复核的入参（由交付门禁注入）。
+ */
 export interface BaseStaleRecheckInput {
   /** 交付工作区目录（门禁的 cwd）。 */
   readonly cwd: string;
@@ -92,6 +145,23 @@ export interface BaseStaleRecheckInput {
   readonly runCommand: BaseStaleCommandRunner;
   /** 日志口（旁路事实留痕；不记文件内容、不记环境变量值）。 */
   readonly logger?: (line: string) => void;
+  /**
+   * 复核落点候选（@since task_1797859118148_32）：[0] 缺省（os.tmpdir()），
+   * 之后是配置的换盘持久盘路径。不传 ⇒ 缺省单落点，行为与历史版本一致。
+   */
+  readonly diskRoots?: readonly string[];
+  /**
+   * 磁盘预检与落点空间探测（注入面）：不传 ⇒ 生产实现（真跑 df）。
+   * 预检判据本身在契约面的纯函数里，契约测试注入假读数钉住判定路径（不真塞盘）。
+   */
+  readonly statFreeKb?: (root: string) => Promise<number | null>;
+  /**
+   * `git worktree add` 的专用环境（@since task_1797859118148_32）：不传 ⇒ 继承进程环境。
+   * why 只有这一条调用拿到专用 env：它是**唯一直接往复核落点写文件**的 git 调用
+   *   （ENOSPC 的「写不进去」就发生在它身上）；契约测试经它注入 PATH 垫片伪造
+   *   ENOSPC stderr —— 不依赖改进程 PATH（jest worker 的进程 env 改动不保证传导）。
+   */
+  readonly worktreeCommandEnv?: Readonly<Record<string, string>>;
 }
 
 interface GitResult {
@@ -108,6 +178,7 @@ async function git(
   cwd: string,
   args: readonly string[],
   timeoutMs: number = GIT_TIMEOUT_MS,
+  commandEnv?: Readonly<Record<string, string>>,
 ): Promise<GitResult> {
   return new Promise((resolve) => {
     execFile(
@@ -119,6 +190,7 @@ async function git(
         maxBuffer: GIT_MAX_BUFFER,
         windowsHide: true,
         encoding: 'utf8',
+        ...(commandEnv ? { env: { ...commandEnv } } : {}),
       },
       (error, stdout, stderr) => {
         const code = (error as { code?: unknown } | null)?.code;
@@ -136,6 +208,44 @@ async function git(
 async function gitSucceeds(cwd: string, args: readonly string[]): Promise<boolean> {
   const result = await git(cwd, args);
   return result.status === 0;
+}
+
+/**
+ * 单条文本命令的最低限度执行器（`df` 这类非 git 探测用；复用 git() 的超时/缓冲口径）。
+ * cwd 探不到时退回进程 cwd —— df 的 cwd 不参与判定（`--` 后面的 root 才是）。
+ */
+async function execText(
+  command: string,
+  args: readonly string[],
+  cwd: string,
+  timeoutMs: number,
+): Promise<GitResult> {
+  return new Promise((resolve) => {
+    execFile(
+      command,
+      [...args],
+      {
+        cwd: cwdOrProcessCwd(cwd),
+        timeout: timeoutMs,
+        maxBuffer: GIT_MAX_BUFFER,
+        windowsHide: true,
+        encoding: 'utf8',
+      },
+      (error, stdout, stderr) => {
+        const code = (error as { code?: unknown } | null)?.code;
+        resolve({
+          status: error ? (typeof code === 'number' ? code : 1) : 0,
+          stdout: stdout ?? '',
+          stderr: stderr ?? '',
+        });
+      },
+    );
+  });
+}
+
+/** cwd 兜底：传空串时退回进程 cwd（execFile 不接受空串 cwd）。 */
+function cwdOrProcessCwd(cwd: string): string {
+  return cwd.length > 0 ? cwd : process.cwd();
 }
 
 /**
@@ -360,13 +470,52 @@ export async function resolveBaseStaleEvidence(
   ];
   if (commands.length === 0) return null;
 
-  const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'stratix-base-stale-'));
+  // 磁盘预检（只补输入端健壮性，不改判定语义）：建 worktree **之前**判「落点装不装得下」。
+  //   装不下 ⇒ 换配置的持久盘落点；所有落点都装不下 ⇒ 明确拒绝（disk_short，附清理线索）；
+  //   探不出读数 ⇒ 维持历史行为（照旧建，失败由 worktree add 的 stderr 归类兜住）。
+  const roots: string[] = input.diskRoots?.length
+    ? [...input.diskRoots]
+    : [os.tmpdir()];
+  if (BASE_STALE_FALLBACK_ROOT.length > 0 && !roots.includes(BASE_STALE_FALLBACK_ROOT)) {
+    roots.push(BASE_STALE_FALLBACK_ROOT);
+  }
+  const requiredKb = await estimateRepoKb(input.cwd);
+  const decision = await decideDiskPrecheck({
+    requiredKb: requiredKb ?? 0,
+    roots,
+    statFreeKb: input.statFreeKb ?? statFreeKb,
+  });
+  if (decision.verdict === 'reject') {
+    const line = describeDiskShort('ENOSPC', decision) ?? '复核落点空间不足';
+    logger(`[task-delivery] ${line}`);
+    return { ...base, code: BASE_STALE_DISK_SHORT_CODE, reason: line };
+  }
+
+  const temporaryRoot = await fs.mkdtemp(path.join(decision.root, 'stratix-base-stale-'));
   const mergedDir = path.join(temporaryRoot, 'merged');
   let worktreeAdded = false;
   try {
-    const added = await git(input.cwd, ['worktree', 'add', '--detach', '--', mergedDir, input.headCommit]);
+    const added = await git(
+      input.cwd,
+      ['worktree', 'add', '--detach', '--', mergedDir, input.headCommit],
+      GIT_TIMEOUT_MS,
+      input.worktreeCommandEnv,
+    );
     if (added.status !== 0) {
-      return { ...base, reason: `建不出复核工作区：${describe(added.stderr).trim() || 'git worktree add 失败'}` };
+      // 失败归类（只加人话，不改结论）：stderr 命中磁盘满词表 ⇒ 写「哪里满、差多少、建议清什么」；
+      //   未命中 ⇒ 维持裸 git 报错串（不把别的失败误标成磁盘满）。
+      const stderr = describe(added.stderr).trim();
+      // 走到这里 decision 必非 reject（reject 已提前返回）⇒ 读数取当前落点那份。
+      const reading = {
+        requiredKb: requiredKb ?? 0,
+        candidates: [{ root: decision.root, availableKb: decision.availableKb }],
+      };
+      const diskReason = describeDiskShort(stderr, reading);
+      return {
+        ...base,
+        ...(diskReason ? { code: BASE_STALE_DISK_SHORT_CODE } : {}),
+        reason: diskReason ?? `建不出复核工作区：${stderr || 'git worktree add 失败'}`,
+      };
     }
     worktreeAdded = true;
     await prepareMergedWorktree(input.cwd, mergedDir, logger);
@@ -407,7 +556,7 @@ export async function resolveBaseStaleEvidence(
     try {
       if (worktreeAdded) await git(input.cwd, ['worktree', 'remove', '--force', mergedDir]);
     } finally {
-      await fs.rm(temporaryRoot, { recursive: true, force: true });
+      await fsRm(temporaryRoot, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 }
