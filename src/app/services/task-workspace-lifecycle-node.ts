@@ -20,6 +20,7 @@ import { createNodeTaskDeliveryReviewer, STRATIX_SCRATCH_DIR, type NodeTaskDeliv
 import {
   compareTaskEngineDistToWorkspaceSource,
   resolveTaskEnginePackageDirUnder,
+  settleTaskEngineDistStaleness,
 } from './task-engine-source-fingerprint-node';
 import type { TaskExecutionEnvironment } from './task-execution-environment';
 import type {
@@ -84,10 +85,10 @@ export const WORKTREE_TASK_ENGINE_STALENESS_NOTICE =
   + '如需让 jest 运行时吃到新引擎代码，请在交付合同自带 npm run build:task-engine 前置，'
   + '不得直接写入共享检出的 node_modules。';
 
-/** 同上，但证据缺失（缺 manifest / 清单损坏）⇒ 如实说「无法核实」，不冒充 fresh。 */
+/** 同上，但证据缺失（缺 manifest / 清单损坏 / 正在重建）⇒ 如实说「无法核实」，不冒充 fresh。 */
 export const WORKTREE_TASK_ENGINE_STALENESS_UNVERIFIED_NOTICE =
   '【引擎构建存疑告知】本工作区 node_modules 软链指向共享检出的 @stratix/task-engine，'
-  + '但无法核实其 dist 构建产物是否与本工作区源码一致（缺构建清单或清单不可读）。'
+  + '但无法核实其 dist 构建产物是否与本工作区源码一致（缺构建清单 / 清单不可读 / 正在重建中）。'
   + '类型解析已钉死到本工作区源码（根 tsconfig paths），类型门禁不受影响；'
   + '如遇来源不明的运行时行为，可在交付合同自带 npm run build:task-engine 前置，'
   + '不得直接写入共享检出的 node_modules。';
@@ -1433,6 +1434,9 @@ export function createNodeTaskWorkspaceLifecycle(
       // A 腿（@since task_1797792191637_7）：软链形态时核对引擎 dist 相对本工区源码是否滞后。
       // why 只告警：判定异常一律兜住（no-throw 纪律），不得把已成功的 prepare 翻成失败；
       //   源码本身缺席（老夹具/无引擎仓库）⇒ 无从对比 ⇒ 不发告警。
+      // why 等落定（@since task_1797822442958_5）：dist 可能是**别的进程**正在重建
+      //   （例：共享检出里的 typecheck / build 与本单并发）⇒ 半成品指纹不等于「滞后」
+      //   ⇒ 先等构建落定再下结论，别在并发窗口里报假警。
       let nodeModulesStalenessNotice: string | undefined;
       try {
         if (nodeModulesDependency === 'symlink') {
@@ -1444,10 +1448,15 @@ export function createNodeTaskWorkspaceLifecycle(
           );
           if (workspacePackageDir !== null && mainPackageDir !== null && targetsSharedCheckout) {
             // 核对对象：软链目标（主检出）的 dist 清单 vs 本工区 src —— 运行时真正吃到的那份。
-            const staleness = compareTaskEngineDistToWorkspaceSource(mainPackageDir, workspacePackageDir);
+            const staleness = await settleTaskEngineDistStaleness(
+              () => compareTaskEngineDistToWorkspaceSource(mainPackageDir, workspacePackageDir),
+            );
             if (staleness.status === 'stale') {
               nodeModulesStalenessNotice = WORKTREE_TASK_ENGINE_STALENESS_NOTICE;
-            } else if (staleness.status === 'dist-manifest-unreadable') {
+            } else if (
+              staleness.status === 'dist-manifest-unreadable' ||
+              staleness.status === 'dist-rebuild-in-progress'
+            ) {
               nodeModulesStalenessNotice = WORKTREE_TASK_ENGINE_STALENESS_UNVERIFIED_NOTICE;
             }
             if (nodeModulesStalenessNotice !== undefined) {

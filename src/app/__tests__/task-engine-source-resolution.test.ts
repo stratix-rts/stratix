@@ -9,9 +9,9 @@
  * 滞后/无法核实 ⇒ 登记处/租约带告知；不改链、不阻断 prepare。
  */
 
-import { execFileSync } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
 import { existsSync, readFileSync } from 'fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'fs/promises';
 import os from 'os';
 import path from 'path';
 
@@ -20,6 +20,7 @@ import {
   compareTaskEngineDistStaleness,
   compareTaskEngineDistToWorkspaceSource,
   computeTaskEngineSourceFingerprint,
+  settleTaskEngineDistStaleness,
   TASK_ENGINE_MANIFEST_ALGORITHM,
   TASK_ENGINE_MANIFEST_FILENAME,
 } from '../services/task-engine-source-fingerprint-node';
@@ -158,16 +159,145 @@ describe('compareTaskEngineDistStaleness（A 腿指纹对比）', () => {
     expect(compareTaskEngineDistStaleness(fixture).fresh).toBe(true);
   });
 
-  it('跨实现一致性：本工区真实构建的 dist 清单指纹可被本实现复算核实', () => {
-    const manifest = JSON.parse(
-      readFileSync(path.join(REPO_ROOT, 'packages', 'task-engine', 'dist', TASK_ENGINE_MANIFEST_FILENAME), 'utf8'),
-    ) as { algorithm: string; fingerprint: string };
+  it('跨实现一致性：本工区真实构建的 dist 清单指纹可被本实现复算核实', async () => {
+    const packageDir = path.join(REPO_ROOT, 'packages', 'task-engine');
+    // why 先等落定（@since task_1797822442958_5）：本工区的 dist 可能正被**别的进程**
+    //   重建（全量 jest 里 browser-node-build-gate 套件并发跑 `npm run build:task-engine`）
+    //   ⇒ 读到半成品时不能直接下结论 ⇒ 等构建落定再核实（判 stale 是假警）。
+    const verdict = await settleTaskEngineDistStaleness(() => compareTaskEngineDistStaleness(packageDir));
+    expect(verdict.status).toBe('fresh');
+    const manifest = await readManifestTolerantly(
+      path.join(packageDir, 'dist', TASK_ENGINE_MANIFEST_FILENAME),
+    );
     expect(manifest.algorithm).toBe(TASK_ENGINE_MANIFEST_ALGORITHM);
     expect(manifest.fingerprint).toBe(REAL_DIST_FINGERPRINT);
-    expect(computeTaskEngineSourceFingerprint(path.join(REPO_ROOT, 'packages', 'task-engine', 'src')))
+    expect(computeTaskEngineSourceFingerprint(path.join(packageDir, 'src')))
       .toBe(REAL_DIST_FINGERPRINT);
-    expect(compareTaskEngineDistStaleness(path.join(REPO_ROOT, 'packages', 'task-engine')).status).toBe('fresh');
+  }, 45_000);
+});
+
+// ---------------------------------------------------------------------------
+// ② 并发重建窗口：构建期半成品不得被判成「滞后」（@since task_1797822442958_5）
+// ---------------------------------------------------------------------------
+
+/**
+ * 读构建清单：容忍并发写入造成的半成品（读到写完为止）。
+ * why 需要：构建期写入器是「截断 → 写入」两步 ⇒ 并发读者可能读到空/半截文件。
+ */
+async function readManifestTolerantly(
+  manifestPath: string,
+  attempts = 40,
+): Promise<{ algorithm: string; fingerprint: string }> {
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      return JSON.parse(readFileSync(manifestPath, 'utf8')) as { algorithm: string; fingerprint: string };
+    } catch (error) {
+      lastError = error;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+  throw lastError;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+describe('并发重建窗口内的指纹判定（不假红）', () => {
+  it('构建进行中（dist 里有比清单更新的产物）⇒ 判「重建中」，不是 stale', async () => {
+    const fixture = await tempDir('stratix-staleness-rebuilding-');
+    await mkdir(path.join(fixture, 'src'), { recursive: true });
+    await mkdir(path.join(fixture, 'dist', 'cjs'), { recursive: true });
+    await writeFile(path.join(fixture, 'src', 'only.ts'), 'export const v = 1;\n', 'utf8');
+    // 清单是「上次构建」的产物（指纹对不上当前源码）。
+    await writeFile(
+      path.join(fixture, 'dist', TASK_ENGINE_MANIFEST_FILENAME),
+      `${JSON.stringify({
+        packageName: '@stratix/task-engine',
+        algorithm: TASK_ENGINE_MANIFEST_ALGORITHM,
+        fingerprint: '0'.repeat(64),
+        fileCount: 1,
+        files: [],
+      })}\n`,
+      'utf8',
+    );
+    // 构建进行中：清单写完之后 tsc 又落了产物 ⇒ 产物比清单新。
+    const artifact = path.join(fixture, 'dist', 'cjs', 'only.js');
+    await writeFile(artifact, '// 重建中\n', 'utf8');
+    const newer = new Date(Date.now() + 1_000);
+    await utimes(artifact, newer, newer);
+
+    const verdict = compareTaskEngineDistStaleness(fixture);
+    expect(verdict.status).toBe('dist-rebuild-in-progress');
+    expect(verdict.fresh).toBeNull();
   });
+
+  it('构建落定（清单是最新产物且指纹对得上）⇒ 判 fresh；真滞后（无重建迹象）仍判 stale', async () => {
+    const fixture = await tempDir('stratix-staleness-settled-');
+    await mkdir(path.join(fixture, 'src'), { recursive: true });
+    await mkdir(path.join(fixture, 'dist'), { recursive: true });
+    await writeFile(path.join(fixture, 'src', 'only.ts'), 'export const v = 1;\n', 'utf8');
+    // 落定态：清单 = 当前源码指纹（真实写入器产物）。
+    run(process.execPath, [WRITER, '--package-dir', fixture]);
+    expect(compareTaskEngineDistStaleness(fixture).status).toBe('fresh');
+
+    // 真滞后：改源码不重建，且 dist 里没有比清单更新的产物 ⇒ 仍判 stale（棘轮不放宽）。
+    await writeFile(path.join(fixture, 'src', 'only.ts'), 'export const v = 2;\n', 'utf8');
+    expect(compareTaskEngineDistStaleness(fixture).status).toBe('stale');
+  });
+
+  it('构建期并发改写清单（撕裂读）⇒ 不报假 stale；落定后判 fresh', async () => {
+    const fixture = await tempDir('stratix-staleness-tearing-');
+    await mkdir(path.join(fixture, 'src'), { recursive: true });
+    await mkdir(path.join(fixture, 'dist'), { recursive: true });
+    await writeFile(path.join(fixture, 'src', 'only.ts'), 'export const v = 1;\n', 'utf8');
+    run(process.execPath, [WRITER, '--package-dir', fixture]);
+    const manifestPath = path.join(fixture, 'dist', TASK_ENGINE_MANIFEST_FILENAME);
+
+    // 子进程模拟「慢盘上的写入」：截断清单 → 空窗 60ms → 写回（撕裂窗口比读还宽）。
+    const hammer = spawn(
+      process.execPath,
+      [
+        '-e',
+        [
+          "const fs=require('fs');",
+          'const p=process.argv[1];',
+          'const rounds=Number(process.argv[2]);',
+          'const buf=fs.readFileSync(p);',
+          'let i=0;',
+          'const tick=()=>{',
+          'const fd=fs.openSync(p,"w");',
+          'setTimeout(()=>{fs.writeSync(fd,buf);fs.closeSync(fd);',
+          'i+=1;if(i<rounds)setTimeout(tick,120);else process.exit(0);},60);',
+          '};',
+          'tick();',
+        ].join(''),
+        manifestPath,
+        '12',
+      ],
+      { stdio: 'ignore' },
+    );
+    const exited = new Promise<void>((resolve) => hammer.on('exit', () => resolve()));
+    try {
+      // 撕裂窗口内：判定不得报「滞后」（只能 fresh 或「不可读」——两者都不是假滞后）。
+      for (let round = 0; round < 8; round += 1) {
+        const verdict = compareTaskEngineDistStaleness(fixture);
+        expect(verdict.status).not.toBe('stale');
+        await delay(20);
+      }
+      // 等构建落定 ⇒ 结论回到 fresh（不惊扰）。
+      const settled = await settleTaskEngineDistStaleness(
+        () => compareTaskEngineDistStaleness(fixture),
+        { timeoutMs: 10_000 },
+      );
+      expect(settled.status).toBe('fresh');
+    } finally {
+      hammer.kill();
+    }
+    await exited;
+    expect(compareTaskEngineDistStaleness(fixture).status).toBe('fresh');
+  }, 30_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -279,6 +409,145 @@ describe('prepare 的引擎 dist 滞后核对（只读告警腿）', () => {
     const lease = await lifecycle.prepare(prepareInput(repo));
     expect(lease.nodeModulesStalenessNotice).toBe(WORKTREE_TASK_ENGINE_STALENESS_UNVERIFIED_NOTICE);
   });
+
+  it('并发重建落定：dist 重建窗口内 prepare 等落定 ⇒ 不发滞后告警（并发不报假红）', async () => {
+    const repo = await makeRepo();
+    const engineDir = path.join(repo, 'packages', 'task-engine');
+    await mkdir(path.join(engineDir, 'src'), { recursive: true });
+    await writeFile(path.join(engineDir, 'src', 'index.ts'), 'export const v = 1;\n', 'utf8');
+    await mkdir(path.join(engineDir, 'dist'), { recursive: true });
+    // 重建起点：旧清单（指纹对不上当前 src）＝「重建刚开始」的中间态。
+    await writeFile(
+      path.join(engineDir, 'dist', TASK_ENGINE_MANIFEST_FILENAME),
+      `${JSON.stringify({
+        packageName: '@stratix/task-engine',
+        algorithm: TASK_ENGINE_MANIFEST_ALGORITHM,
+        fingerprint: '1'.repeat(64),
+        fileCount: 0,
+      })}\n`,
+      'utf8',
+    );
+    git(repo, 'add', 'packages/task-engine/src', 'packages/task-engine/dist');
+    git(repo, 'commit', '-m', 'engine src with outdated manifest');
+    // dist 里还有一个比清单更新的产物（清单写完还有 tsc 产物）⇒ 重建中窗口；
+    // 1.5s 后构建收尾：真实写入器重写清单（新清单比产物新）⇒ 落定 ⇒ fresh。
+    const artifact = path.join(engineDir, 'dist', 'cjs', 'index.js');
+    await mkdir(path.dirname(artifact), { recursive: true });
+    await writeFile(artifact, '// tsc 产物\n', 'utf8');
+    const newer = new Date(Date.now() + 1_000);
+    await utimes(artifact, newer, newer);
+    const finisher = spawn(
+      process.execPath,
+      [
+        '-e',
+        'const cp=require("child_process");setTimeout(()=>{cp.execFileSync(process.execPath,[process.argv[1],"--package-dir",process.argv[2]]);},1500);',
+        WRITER,
+        engineDir,
+      ],
+      { stdio: 'ignore' },
+    );
+    // why 立即挂 exit 监听：用例若先于 finisher 退出（超时被杀），延迟挂监听会永远等不到
+  //   exit ⇒ 收尾 await 挂死。先挂监听再干活，kill 后必归。
+    const exited = new Promise<void>((resolve) => finisher.on('exit', () => resolve()));
+    try {
+      const dataDir = await tempDir('stratix-staleness-rebuilddata-');
+      const lifecycle = await makeLifecycle(dataDir);
+      const lease = await lifecycle.prepare(prepareInput(repo));
+      // 重建窗口内不判 stale ⇒ 无滞后告警（全量并发下的假红归零）。
+      expect(lease.nodeModulesStalenessNotice).toBeUndefined();
+      // 落定后同源 fresh（等落定口径，不吃中间态结论）。
+      const settled = await settleTaskEngineDistStaleness(() =>
+        compareTaskEngineDistToWorkspaceSource(engineDir, path.join(lease.cwd, 'packages', 'task-engine')));
+      expect(settled.status).toBe('fresh');
+    } finally {
+      finisher.kill();
+      await exited;
+    }
+  }, 45_000);
+
+  it('重建落定后仍滞后：窗口过去、清单指纹还是对不上 ⇒ 仍发滞后告知（棘轮不放宽）', async () => {
+    const repo = await makeRepo();
+    const engineDir = path.join(repo, 'packages', 'task-engine');
+    await mkdir(path.join(engineDir, 'src'), { recursive: true });
+    await writeFile(path.join(engineDir, 'src', 'index.ts'), 'export const v = 1;\n', 'utf8');
+    await mkdir(path.join(engineDir, 'dist'), { recursive: true });
+    await writeFile(
+      path.join(engineDir, 'dist', TASK_ENGINE_MANIFEST_FILENAME),
+      `${JSON.stringify({
+        packageName: '@stratix/task-engine',
+        algorithm: TASK_ENGINE_MANIFEST_ALGORITHM,
+        fingerprint: '2'.repeat(64),
+        fileCount: 0,
+      })}\n`,
+      'utf8',
+    );
+    git(repo, 'add', 'packages/task-engine/src', 'packages/task-engine/dist');
+    git(repo, 'commit', '-m', 'engine src with outdated manifest');
+    // 短重建窗口：产物比清单新 1s；无收尾写入 ⇒ 窗口过去后清单仍落后 = 真滞后。
+    const artifact = path.join(engineDir, 'dist', 'cjs', 'index.js');
+    await mkdir(path.dirname(artifact), { recursive: true });
+    await writeFile(artifact, '// tsc 产物\n', 'utf8');
+    const newer = new Date(Date.now() + 1_000);
+    await utimes(artifact, newer, newer);
+
+    const dataDir = await tempDir('stratix-staleness-reallystaledata-');
+    const lifecycle = await makeLifecycle(dataDir);
+    // why 收尾写「错指纹」清单：窗口必须**真正落定**（清单重新成为 dist 里最新产物），
+    //   否则「产物永远比清单新」在机制上是永不结束的重建迹象 ⇒ 判不了（存疑告知），
+    //   那是机制在正确防假红，不是真滞后。窗口落定且指纹对不上 ⇒ 才是真滞后。
+    const finisher = spawn(
+      process.execPath,
+      [
+        '-e',
+        'const fs=require("fs");setTimeout(()=>{fs.writeFileSync(process.argv[1],JSON.stringify({packageName:"@stratix/task-engine",algorithm:process.argv[2],fingerprint:process.argv[3],fileCount:0})+"\\n");},1500);',
+        path.join(engineDir, 'dist', TASK_ENGINE_MANIFEST_FILENAME),
+        TASK_ENGINE_MANIFEST_ALGORITHM,
+        '2'.repeat(64),
+      ],
+      { stdio: 'ignore' },
+    );
+    const exited = new Promise<void>((resolve) => finisher.on('exit', () => resolve()));
+    try {
+      const lease = await lifecycle.prepare(prepareInput(repo));
+      // 「等落定」只吞掉半成品窗口；窗口落定后指纹仍对不上 ⇒ 真滞后照样判 stale ⇒ 滞后告知不缺席。
+      expect(lease.nodeModulesStalenessNotice).toBe(WORKTREE_TASK_ENGINE_STALENESS_NOTICE);
+    } finally {
+      finisher.kill();
+      await exited;
+    }
+  }, 45_000);
+
+  it('永不落定（重建窗口全程覆盖）：预算耗尽 ⇒ 如实存疑告知，不冒充 fresh 也不报滞后', async () => {
+    const repo = await makeRepo();
+    const engineDir = path.join(repo, 'packages', 'task-engine');
+    await mkdir(path.join(engineDir, 'src'), { recursive: true });
+    await writeFile(path.join(engineDir, 'src', 'index.ts'), 'export const v = 1;\n', 'utf8');
+    await mkdir(path.join(engineDir, 'dist'), { recursive: true });
+    await writeFile(
+      path.join(engineDir, 'dist', TASK_ENGINE_MANIFEST_FILENAME),
+      `${JSON.stringify({
+        packageName: '@stratix/task-engine',
+        algorithm: TASK_ENGINE_MANIFEST_ALGORITHM,
+        fingerprint: '3'.repeat(64),
+        fileCount: 0,
+      })}\n`,
+      'utf8',
+    );
+    git(repo, 'add', 'packages/task-engine/src', 'packages/task-engine/dist');
+    git(repo, 'commit', '-m', 'engine src with outdated manifest');
+    // 产物 mtime 钉在 10 分钟后 ⇒ 整个等待预算内都是「重建中」⇒ 判不了。
+    const artifact = path.join(engineDir, 'dist', 'cjs', 'index.js');
+    await mkdir(path.dirname(artifact), { recursive: true });
+    await writeFile(artifact, '// tsc 产物\n', 'utf8');
+    const farFuture = new Date(Date.now() + 10 * 60_000);
+    await utimes(artifact, farFuture, farFuture);
+
+    const dataDir = await tempDir('stratix-staleness-neverdata-');
+    const lifecycle = await makeLifecycle(dataDir);
+    const lease = await lifecycle.prepare(prepareInput(repo));
+    // 判不了 ≠ 滞后 ≠ fresh：存疑告知（不冒充、不假警、不沉默）。
+    expect(lease.nodeModulesStalenessNotice).toBe(WORKTREE_TASK_ENGINE_STALENESS_UNVERIFIED_NOTICE);
+  }, 60_000);
 
   it('缺清单场景：主检出没有 dist 构建清单 ⇒ 无正向证据，不告警', async () => {
     const repo = await makeRepo();

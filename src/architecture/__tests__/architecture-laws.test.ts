@@ -15,8 +15,9 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { allFindings, scanArchitecture, type LawFinding, type LawId } from '../law-scanner';
-import { LAW_WAIVERS } from '../law-waivers';
+import { scanArchitecture, type LawFinding, type LawId } from '../law-scanner';
+import { auditLawWaivers } from '../law-waiver-audit';
+import { LAW_WAIVERS, type LawWaiver } from '../law-waivers';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 
@@ -152,15 +153,100 @@ describe('本仓架构铁律现状', () => {
   );
 
   test('豁免账本账实一致：账本里的每条都还对应着一条真实违规', () => {
-    const live = new Set(allFindings(report).map((f) => waiverKey(f.lawId, f.file, f.symbol)));
-    const stale = LAW_WAIVERS.filter((w) => !live.has(waiverKey(w.lawId, w.file, w.symbol)));
+    // 口径（@since task_1797822442958_5）：只有「已覆盖该路径却没扫到违规」才判过期；
+    //   「本检出没覆盖到这棵树」（dev 回退物化面缺席 / 软链被跳过）判「判不了」，
+    //   不误判 stale —— 否则软链物化的工作区里，W-07 这类豁免会被误杀成假红。
+    const audit = auditLawWaivers(report);
+    const stale = audit.filter((entry) => entry.verdict === 'stale');
     expect(
-      stale.map((w) => `${w.id}（${w.lawId} ${w.file} ${w.symbol}）—— 对应违规已消失，请从 src/architecture/law-waivers.ts 删除该条`)
+      stale.map((entry) => `${entry.waiver.id}（${entry.waiver.lawId} ${entry.waiver.file} ${entry.waiver.symbol}）—— 对应违规已消失，请从 src/architecture/law-waivers.ts 删除该条`)
     ).toEqual([]);
   });
 
   test('豁免账本没有重复键', () => {
     const keys = LAW_WAIVERS.map((w) => waiverKey(w.lawId, w.file, w.symbol));
     expect(keys.length).toBe(new Set(keys).size);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ * ③ 豁免账本的覆盖面语义（@since task_1797822442958_5）
+ *
+ *   事故形态：任务工作区里 dev 回退物化面（src/hud 等）是**软链**，扫描器按
+ *   「只扫普通文件/目录」的口径跳过 ⇒ 该路径上的违规一条都扫不到 ⇒ 账本里那条
+ *   豁免看起来「对应违规已消失」⇒ 门禁假红（真实违规一直都在，只是被软链挡住）。
+ *
+ *   两态必须同时成立：
+ *     · 软链物化的工作区 ⇒ 判「判不了」（unverifiable），**不**判 stale；
+ *     · 真违规消失（路径在位、违规没了）⇒ 仍判 stale（棘轮不放宽）。
+ * ------------------------------------------------------------------ */
+
+/** 测试用豁免（LAW-5：契约名第二处独立定义）。 */
+const WAIVER_FIXTURE: LawWaiver = {
+  id: 'W-TEST',
+  lawId: 'LAW-5',
+  file: 'src/hud/screens/dup.ts',
+  symbol: 'HudCommand',
+  reason: '测试用豁免。',
+  followUp: '测试用。',
+};
+
+/** 契约名的第二处独立定义（LAW-5 违规）。 */
+const DUPLICATE_DECLARATION = 'export interface HudCommand { readonly other: string; }\n';
+
+/**
+ * 造一个「契约名第二处定义」的小仓库，三种形态共用：
+ * - 'real'    ：违规文件在普通目录里（扫描器扫得到）；
+ * - 'symlink' ：dev 回退物化面以**软链**形态存在（扫描器跳过 ⇒ 判不了）；
+ * - 'deleted' ：目录在位但违规文件没了（已覆盖却没违规 ⇒ 真过期）。
+ */
+function buildWaiverFixture(hud: 'real' | 'symlink' | 'deleted'): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-arch-waiver-'));
+  const write = (rel: string, content: string): void => {
+    const abs = path.join(root, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content, 'utf8');
+  };
+  write('src/core/types.ts', 'export interface HudCommand { readonly kind: string; }\n');
+  if (hud === 'symlink') {
+    write('materialized/screens/dup.ts', DUPLICATE_DECLARATION);
+    fs.symlinkSync(path.join(root, 'materialized'), path.join(root, 'src', 'hud'), 'dir');
+    return root;
+  }
+  write('src/hud/screens/other.ts', 'export const OTHER = 1;\n');
+  if (hud === 'real') write('src/hud/screens/dup.ts', DUPLICATE_DECLARATION);
+  return root;
+}
+
+describe('豁免账本的覆盖面语义（软链物化工作区 vs 真过期）', () => {
+  const roots: string[] = [];
+
+  afterAll(() => {
+    for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('软链物化的工作区：扫描器跳过该路径 ⇒ 判「判不了」，不误判 stale', () => {
+    const root = buildWaiverFixture('symlink');
+    roots.push(root);
+    const report = scanArchitecture(root);
+    const [entry] = auditLawWaivers(report, [WAIVER_FIXTURE]);
+    expect(entry.verdict).toBe('unverifiable');
+    expect(entry.verdict).not.toBe('stale');
+  });
+
+  it('物化面在位（普通目录）⇒ 扫得到违规，豁免仍有效', () => {
+    const root = buildWaiverFixture('real');
+    roots.push(root);
+    const report = scanArchitecture(root);
+    const [entry] = auditLawWaivers(report, [WAIVER_FIXTURE]);
+    expect(entry.verdict).toBe('live');
+  });
+
+  it('真违规消失（路径已覆盖但扫不到违规）⇒ 仍判 stale（棘轮不放宽）', () => {
+    const root = buildWaiverFixture('deleted');
+    roots.push(root);
+    const report = scanArchitecture(root);
+    const [entry] = auditLawWaivers(report, [WAIVER_FIXTURE]);
+    expect(entry.verdict).toBe('stale');
   });
 });
