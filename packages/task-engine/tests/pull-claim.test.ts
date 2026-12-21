@@ -15,6 +15,7 @@ import {
   rankPullTasks,
   selectPullCandidates,
   type PullCandidateContext,
+  type PullCandidateSelection,
 } from '../src/pull-claim';
 import { isPullTask } from '../src/pull-task';
 import { createQueuedTask } from '../src/task-machine';
@@ -369,5 +370,188 @@ describe('pullCandidateContextOf：只看当前副本', () => {
     expect(other.tasks.map((task) => task.id)).toEqual(['task_other']);
     expect(other.workerId).toBeUndefined();
     expect(other.holds).toBeUndefined();
+  });
+});
+
+// ============================================================================
+// 编组钉死名单（units_pinned）：认领资格判定（@since task_1797867063521_64）
+// 契约三态：名单外 worker ⇒ 拒（独立通道，不进 excluded 的三值词表）；
+//   名单内 worker（id / 名字 / 外部会话 id 三认法）⇒ 放行；无钉死 ⇒ 按池序不变（零回归）。
+// ============================================================================
+
+/** 钉死测试用的角色 / 单位名册（两角色，各自带一种认法字段都齐的最小形状）。 */
+const PINNED_ROSTER = {
+  characters: [
+    { id: 'char_dsh', name: 'DSH', externalSessionId: 'sess_dsh', instanceId: DEFAULT_INSTANCE_ID },
+    { id: 'char_kimi', name: 'Kimi', externalSessionId: 'sess_kimi', instanceId: DEFAULT_INSTANCE_ID },
+  ],
+  units: [
+    { id: 'unit_dsh', characterId: 'char_dsh', instanceId: DEFAULT_INSTANCE_ID },
+    { id: 'unit_kimi', characterId: 'char_kimi', instanceId: DEFAULT_INSTANCE_ID },
+  ],
+};
+
+/** 钉死给 DSH 的编组（unitIds 非空 = 钉死名单）。 */
+function pinnedMission(id = 'mission_pinned'): MissionView {
+  return mission(id, { unitIds: ['unit_dsh'] });
+}
+
+describe('编组钉死名单：认领资格判定', () => {
+  test('钉死任务被名单外 worker 认领 ⇒ 不进候选、不进 excluded，进 unitsPinnedOut（带人话 detail）', () => {
+    const task = pullTask('task_pinned', { missionId: 'mission_pinned' });
+    const selection = selectPullCandidates(
+      context({
+        tasks: [task],
+        missions: [pinnedMission()],
+        characters: PINNED_ROSTER.characters,
+        units: PINNED_ROSTER.units,
+        workerId: 'char_kimi',
+      }),
+    );
+    expect(selection.candidates).toEqual([]);
+    // 三值穷举词表不扩 —— 钉死不进 excluded（match.ts / pump.ts 按穷举消费，多一个值 = 破环）
+    expect(selection.excluded).toEqual([]);
+    expect(selection.unitsPinnedOut).toHaveLength(1);
+    expect(selection.unitsPinnedOut?.[0]?.taskId).toBe('task_pinned');
+    expect(selection.unitsPinnedOut?.[0]?.reason).toBe('units_pinned');
+    // 人话 detail：钉的是谁（角色名）+ 来的是谁（workerId 与角色）
+    expect(selection.unitsPinnedOut?.[0]?.detail).toContain('DSH');
+    expect(selection.unitsPinnedOut?.[0]?.detail).toContain('char_kimi');
+  });
+
+  test('钉死任务被名单内 worker（id / 名字 / 外部会话 id 三认法各一）认领 ⇒ 放行进候选', () => {
+    const task = pullTask('task_pinned', { missionId: 'mission_pinned' });
+    for (const workerId of ['char_dsh', 'DSH', 'sess_dsh']) {
+      const selection = selectPullCandidates(
+        context({
+          tasks: [task],
+          missions: [pinnedMission()],
+          characters: PINNED_ROSTER.characters,
+          units: PINNED_ROSTER.units,
+          workerId,
+        }),
+      );
+      expect(selection.candidates.map((item) => item.id)).toEqual(['task_pinned']);
+      // 名单内放行 ⇒ 通道为空 ⇒ 键缺省（回执形状与旧路径逐字一致）
+      expect(selection.unitsPinnedOut).toBeUndefined();
+      expect(selection.excluded).toEqual([]);
+    }
+  });
+
+  test('无钉死 / 证据不足 ⇒ 按池序不变、unitsPinnedOut 恒空（零回归）', () => {
+    const a = pullTask('task_a', { createdAt: 1_001 });
+    const pinned = pullTask('task_b', { missionId: 'mission_pinned', createdAt: 1_002 });
+    const pinnedWithRoster = context({
+      tasks: [a, pinned],
+      missions: [pinnedMission()],
+      characters: PINNED_ROSTER.characters,
+      units: PINNED_ROSTER.units,
+    });
+    // 没挂编组、编组空名单：没钉死，谁都能领
+    const free = pullTask('task_free', { missionId: 'mission_free', createdAt: 1_003 });
+    expect(
+      selectPullCandidates(context({ tasks: [a, free], missions: [mission('mission_free')], workerId: 'char_kimi' })).candidates.map(
+        (task) => task.id,
+      ),
+    ).toEqual(['task_a', 'task_free']);
+    // 挂了钉死编组但没给名册 ⇒ 闸不启用（认不出人就不拦 —— 不误伤既有认领）
+    expect(selectPullCandidates(context({ tasks: [a, pinned], missions: [pinnedMission()], workerId: 'char_kimi' })).candidates.map((task) => task.id)).toEqual([
+      'task_a',
+      'task_b',
+    ]);
+    // 没给 workerId（候选列举面）⇒ 不比
+    expect(selectPullCandidates(pinnedWithRoster).candidates.map((task) => task.id)).toEqual(['task_a', 'task_b']);
+    // workerId 认不上任何角色（泵并发位形状 `<runtime>+<model>#<n>`）⇒ 不比
+    expect(
+      selectPullCandidates({ ...pinnedWithRoster, workerId: 'openclaw+kimi#0' }).candidates.map((task) => task.id),
+    ).toEqual(['task_a', 'task_b']);
+    // 名单里的 unit 在单位名册对不上角色（roster 缺 units）⇒ 无法确证 ⇒ 不拦
+    expect(
+      selectPullCandidates({ ...pinnedWithRoster, workerId: 'char_kimi', units: undefined }).candidates.map(
+        (task) => task.id,
+      ),
+    ).toEqual(['task_a', 'task_b']);
+    // unitsPinnedOut 是可选通道，仅非空时出现：无钉死的回执形状逐字不变（零回归面）
+    const legacy: PullCandidateSelection = { candidates: [], excluded: [] };
+    expect(legacy.unitsPinnedOut).toBeUndefined();
+    expect(selectPullCandidates(context({ tasks: [a], missions: [pinnedMission()], workerId: 'char_kimi' }))).toEqual({
+      candidates: [a],
+      excluded: [],
+    });
+  });
+
+  test('钉死闸前置不改既有三道过滤：闸放行（名单内 worker）后 dependency_unmet / scope_conflict / held_for_other 照拦', () => {
+    const task = pullTask('task_pinned', { missionId: 'mission_pinned' });
+    // dependency_unmet：钉死编组自身挂着未满足的依赖（名单内 worker 也照拦）
+    const parent = mission('mission_parent', { phase: 'pending' });
+    const pinnedChild = { ...pinnedMission('mission_pinned_child'), dependsOn: ['mission_parent'] };
+    const roster = {
+      characters: PINNED_ROSTER.characters,
+      units: PINNED_ROSTER.units,
+      workerId: 'char_dsh',
+    };
+    const depUnmet = selectPullCandidates(
+      context({ tasks: [pullTask('task_dep', { missionId: 'mission_pinned_child' })], missions: [pinnedChild, parent], ...roster }),
+    );
+    expect(depUnmet.unitsPinnedOut).toBeUndefined();
+    expect(depUnmet.excluded.map((item) => item.taskId)).toEqual(['task_dep']);
+    expect(depUnmet.excluded[0]?.reason).toBe('dependency_unmet');
+    // scope_conflict：钉死放行后与在办任务写范围前缀重叠照拦（干净钉死编组，不带 dependsOn）
+    const runner = atStatus(pullTask('task_run', scope(['src/stratix-gateway'])), 'running');
+    const conflicting = pullTask('task_conflict', {
+      missionId: 'mission_pinned',
+      ...scope(['src/stratix-gateway/mcp']),
+    });
+    const scopeClash = selectPullCandidates(
+      context({ tasks: [conflicting, runner], missions: [pinnedMission()], ...roster }),
+    );
+    expect(scopeClash.excluded.find((item) => item.taskId === 'task_conflict')?.reason).toBe('scope_conflict');
+    // held_for_other：钉死放行后软预留照拦
+    const held = selectPullCandidates(
+      context({
+        tasks: [task],
+        missions: [pinnedMission()],
+        ...roster,
+        holds: new Map([hold('task_pinned', 'worker-other')]),
+      }),
+    );
+    expect(held.excluded[0]?.reason).toBe('held_for_other');
+  });
+});
+
+describe('pullCandidateContextOf 透传名册（钉死闸的数据面）', () => {
+  test('characters / units 照副本口径过滤并进 context；不给名册 ⇒ 缺省空数组（闸自动不启用）', () => {
+    const ctx = pullCandidateContextOf(
+      {
+        tasks: [],
+        missions: [],
+        characters: [
+          { id: 'char_in', name: 'A', instanceId: DEFAULT_INSTANCE_ID },
+          { id: 'char_out', name: 'B', instanceId: 'wsp_other' },
+        ],
+        units: [
+          { id: 'unit_in', characterId: 'char_in', instanceId: DEFAULT_INSTANCE_ID },
+          { id: 'unit_out', characterId: 'char_out', instanceId: 'wsp_other' },
+        ],
+        activeInstanceId: DEFAULT_INSTANCE_ID,
+      },
+      { now: NOW, workerId: 'char_in' },
+    );
+    expect(ctx.characters?.map((character) => character.id)).toEqual(['char_in']);
+    expect(ctx.units?.map((unit) => unit.id)).toEqual(['unit_in']);
+
+    const bare = pullCandidateContextOf({ tasks: [], activeInstanceId: null }, { now: NOW });
+    expect(bare.characters).toEqual([]);
+    expect(bare.units).toEqual([]);
+  });
+
+  test('泵面形状（state 不带 characters/units）⇒ 即便带 workerId 也不启用钉死闸（派单面零回归）', () => {
+    const task = pullTask('task_pinned', { missionId: 'mission_pinned' });
+    // PumpState 只带 tasks / missions（结构化兼容 —— 不带名册字段照样能传进来）
+    const pumpState = { tasks: [task], missions: [pinnedMission()], activeInstanceId: null };
+    const scope = pullCandidateContextOf(pumpState, { now: NOW, workerId: 'char_kimi' });
+    const selection = selectPullCandidates(scope);
+    expect(selection.candidates.map((item) => item.id)).toEqual(['task_pinned']);
+    expect(selection.unitsPinnedOut).toBeUndefined();
   });
 });
