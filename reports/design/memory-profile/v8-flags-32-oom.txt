@@ -1,0 +1,18 @@
+
+<--- Last few GCs --->
+
+[2658:0xf842000]      459 ms: Mark-Compact (reduce) 30.3 (32.4) -> 29.5 (32.1) MB, pooled: 0 MB, 3.37 / 0.00 ms  (+ 0.2 ms in 0 steps since start of marking, biggest step 0.0 ms, walltime since start of marking 20 ms) (average mu = 0.941, current mu = 0.9[2658:0xf842000]      479 ms: Mark-Compact (reduce) 30.8 (32.6) -> 29.4 (33.1) MB, pooled: 0 MB, 3.45 / 0.00 ms  (+ 0.1 ms in 0 steps since start of marking, biggest step 0.0 ms, walltime since start of marking 12 ms) (average mu = 0.914, current mu = 0.8
+
+<--- JS stacktrace --->
+
+FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory
+----- Native stack trace -----
+
+ 1: 0xe98a91 node::OOMErrorHandler(char const*, v8::OOMDetails const&) [/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node]
+ 2: 0x12a7710 v8::Utils::ReportOOMFailure(v8::internal::Isolate*, char const*, v8::OOMDetails const&) [/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node]
+ 3: 0x12a7aac v8::internal::V8::FatalProcessOutOfMemory(v8::internal::Isolate*, char const*, v8::OOMDetails const&) [/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node]
+ 4: 0x150a9e5  [/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node]
+ 5: 0x151de12 v8::internal::Heap::CollectGarbage(v8::internal::AllocationSpace, v8::internal::GarbageCollectionReason, v8::GCCallbackFlags) [/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node]
+ 6: 0x1464fe8 v8::internal::StackGuard::HandleInterrupts(v8::internal::StackGuard::InterruptLevel) [/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node]
+ 7: 0x194f6be v8::internal::Runtime_StackGuardWithGap(int, unsigned long*, v8::internal::Isolate*) [/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node]
+ 8: 0x20b8276  [/home/hotjp/.local/share/mise/installs/node/23.11.1/bin/node]

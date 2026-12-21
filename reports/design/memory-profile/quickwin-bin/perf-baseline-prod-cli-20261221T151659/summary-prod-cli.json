@@ -1,0 +1,61 @@
+{
+  "runId": "perf-baseline-prod-cli-20261221T151659",
+  "mode": "prod-cli",
+  "startedAt": "2026-12-21T15:17:07.340Z",
+  "samples": 6,
+  "intervalS": 5,
+  "bootSeconds": {
+    "worker-cli": 0.8
+  },
+  "components": {
+    "worker-cli": {
+      "pids": [
+        3922
+      ],
+      "rssKb": {
+        "min": 129444,
+        "med": 129444,
+        "max": 129444
+      },
+      "pssKb": {
+        "min": 77612,
+        "med": 77612,
+        "max": 77612
+      },
+      "threadsMax": 11,
+      "pidCount": 1,
+      "cpuPctWindow": {
+        "perPid": [
+          {
+            "pid": 3922,
+            "cpuPct": 0
+          }
+        ],
+        "sum": 0
+      }
+    }
+  },
+  "prodProcessAssert": true,
+  "env": {
+    "node": "v23.11.1",
+    "electron": "33.4.11",
+    "platform": "Linux 7.2.15-4-omarchy",
+    "cpus": 20,
+    "loadavg": [
+      4.49,
+      3.12,
+      2.5
+    ],
+    "memTotalKb": 65391860,
+    "memAvailKb": 40768331776,
+    "cgroup": {
+      "path": "/user.slice/user-1000.slice/user@1000.service/app.slice/stratix-worker-task_1797865388930_53",
+      "memoryMax": "3221225472",
+      "memoryHigh": "2147483648",
+      "memoryCurrent": "2034040832"
+    },
+    "head": "2f22510a",
+    "branch": "stratix/task_1797865388930_53",
+    "CLK_TCK": 100
+  }
+}
