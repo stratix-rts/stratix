@@ -1,0 +1,148 @@
+{
+  "tool": "isolate-replay-check",
+  "canonicalCommand": "node scripts/isolate-replay-check.mjs --rounds 2",
+  "node": "v23.11.1",
+  "repoRoot": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797865388930_53/worktree",
+  "checkout": {
+    "kind": "linked-worktree",
+    "detail": "git-dir=/home/hotjp/Work/stratix/.git/worktrees/worktree4 common-dir=/home/hotjp/Work/stratix/.git"
+  },
+  "rounds": 2,
+  "maxWorkers": 2,
+  "suites": [
+    "src/app/__tests__/task-workspace-stratix-link-family.test.ts",
+    "src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts",
+    "tests/asset-pipeline/vite-watch-ignores.test.ts"
+  ],
+  "steps": [
+    {
+      "label": "第 1 轮 · 隔离：src/app/__tests__/task-workspace-stratix-link-family.test.ts",
+      "kind": "single",
+      "command": "node node_modules/jest/bin/jest.js src/app/__tests__/task-workspace-stratix-link-family.test.ts --maxWorkers=2",
+      "suites": [
+        "src/app/__tests__/task-workspace-stratix-link-family.test.ts"
+      ],
+      "exitCode": 0,
+      "durationMs": 3728,
+      "testsSummary": "14 passed, 14 total",
+      "suitesSummary": "1 passed, 1 total",
+      "failedTests": [],
+      "suiteErrors": [],
+      "failedToRun": false
+    },
+    {
+      "label": "第 1 轮 · 隔离：src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts",
+      "kind": "single",
+      "command": "node node_modules/jest/bin/jest.js src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts --maxWorkers=2",
+      "suites": [
+        "src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts"
+      ],
+      "exitCode": 0,
+      "durationMs": 4807,
+      "testsSummary": "4 passed, 4 total",
+      "suitesSummary": "1 passed, 1 total",
+      "failedTests": [],
+      "suiteErrors": [],
+      "failedToRun": false
+    },
+    {
+      "label": "第 1 轮 · 隔离：tests/asset-pipeline/vite-watch-ignores.test.ts",
+      "kind": "single",
+      "command": "node node_modules/jest/bin/jest.js tests/asset-pipeline/vite-watch-ignores.test.ts --maxWorkers=2",
+      "suites": [
+        "tests/asset-pipeline/vite-watch-ignores.test.ts"
+      ],
+      "exitCode": 0,
+      "durationMs": 143963,
+      "testsSummary": "6 passed, 6 total",
+      "suitesSummary": "1 passed, 1 total",
+      "failedTests": [],
+      "suiteErrors": [],
+      "failedToRun": false
+    },
+    {
+      "label": "第 1 轮 · 合跑：3 套件",
+      "kind": "combined",
+      "command": "node node_modules/jest/bin/jest.js src/app/__tests__/task-workspace-stratix-link-family.test.ts src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts tests/asset-pipeline/vite-watch-ignores.test.ts --maxWorkers=2",
+      "suites": [
+        "src/app/__tests__/task-workspace-stratix-link-family.test.ts",
+        "src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts",
+        "tests/asset-pipeline/vite-watch-ignores.test.ts"
+      ],
+      "exitCode": 0,
+      "durationMs": 24417,
+      "testsSummary": "24 passed, 24 total",
+      "suitesSummary": "3 passed, 3 total",
+      "failedTests": [],
+      "suiteErrors": [],
+      "failedToRun": false
+    },
+    {
+      "label": "第 2 轮 · 隔离：src/app/__tests__/task-workspace-stratix-link-family.test.ts",
+      "kind": "single",
+      "command": "node node_modules/jest/bin/jest.js src/app/__tests__/task-workspace-stratix-link-family.test.ts --maxWorkers=2",
+      "suites": [
+        "src/app/__tests__/task-workspace-stratix-link-family.test.ts"
+      ],
+      "exitCode": 0,
+      "durationMs": 3838,
+      "testsSummary": "14 passed, 14 total",
+      "suitesSummary": "1 passed, 1 total",
+      "failedTests": [],
+      "suiteErrors": [],
+      "failedToRun": false
+    },
+    {
+      "label": "第 2 轮 · 隔离：src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts",
+      "kind": "single",
+      "command": "node node_modules/jest/bin/jest.js src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts --maxWorkers=2",
+      "suites": [
+        "src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts"
+      ],
+      "exitCode": 0,
+      "durationMs": 5580,
+      "testsSummary": "4 passed, 4 total",
+      "suitesSummary": "1 passed, 1 total",
+      "failedTests": [],
+      "suiteErrors": [],
+      "failedToRun": false
+    },
+    {
+      "label": "第 2 轮 · 隔离：tests/asset-pipeline/vite-watch-ignores.test.ts",
+      "kind": "single",
+      "command": "node node_modules/jest/bin/jest.js tests/asset-pipeline/vite-watch-ignores.test.ts --maxWorkers=2",
+      "suites": [
+        "tests/asset-pipeline/vite-watch-ignores.test.ts"
+      ],
+      "exitCode": 0,
+      "durationMs": 166624,
+      "testsSummary": "6 passed, 6 total",
+      "suitesSummary": "1 passed, 1 total",
+      "failedTests": [],
+      "suiteErrors": [],
+      "failedToRun": false
+    },
+    {
+      "label": "第 2 轮 · 合跑：3 套件",
+      "kind": "combined",
+      "command": "node node_modules/jest/bin/jest.js src/app/__tests__/task-workspace-stratix-link-family.test.ts src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts tests/asset-pipeline/vite-watch-ignores.test.ts --maxWorkers=2",
+      "suites": [
+        "src/app/__tests__/task-workspace-stratix-link-family.test.ts",
+        "src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts",
+        "tests/asset-pipeline/vite-watch-ignores.test.ts"
+      ],
+      "exitCode": 0,
+      "durationMs": 146679,
+      "testsSummary": "24 passed, 24 total",
+      "suitesSummary": "3 passed, 3 total",
+      "failedTests": [],
+      "suiteErrors": [],
+      "failedToRun": false
+    }
+  ],
+  "sharedPathsStable": true,
+  "allGreen": true,
+  "noSuiteLevelError": true,
+  "verdict": "可判「负载伪红」候选",
+  "exitCode": 0
+}
