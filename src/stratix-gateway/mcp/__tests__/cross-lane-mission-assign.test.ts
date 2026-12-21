@@ -11,7 +11,8 @@
  *   1. units 记名不约束：跨车道角色 assign 挂同一 mission_id 受理成功（相位与单位面板如实变化）；
  *   2. units 记名不约束：聚合不受跨车道影响 —— 跨车道任务 completed ⇒ running → awaiting_review
  *      （done 仍只认显式 stratix_mission_complete，本测显式断言「不是 done」）；
- *   3. not_dispatched 占用的 settle 建议含跨车道改派出口，不再只给 halt/cancel
+ *   3. 白占名额（not_dispatched / settled_not_closed）的 settle 建议含跨车道改派出口，
+ *      不再只给 halt/cancel
  *      （active_work 等有活儿在干的占用原样透传 core 建议 —— 一个字不覆写）。
  *
  * 输入：真 core 运行时（createCoreRuntime + emitCommand + createCoreMcpHost，不打桩）；
@@ -191,7 +192,7 @@ async function readReady(host: McpHost): Promise<ReadyView> {
   return result.structuredContent?.data as ReadyView;
 }
 
-describe('not_dispatched 占用的 settle 建议含跨车道改派出口（task_1797856647383_22）', () => {
+describe('白占名额（not_dispatched / settled_not_closed）的 settle 建议含跨车道改派出口（task_1797856647383_22）', () => {
   it('not_dispatched + confirmed 占用的 settle 建议含跨车道改派出口，不再只给 halt/cancel', async () => {
     const store = makeStore([
       missionView({ id: 'mission_stuck', title: '确认后零挂载', phase: 'confirmed', unitIds: ['unit_ada'] }),
@@ -265,6 +266,50 @@ describe('not_dispatched 占用的 settle 建议含跨车道改派出口（task_
           '（在跑 / 待批准的那几条是受控停止，需要该副本的活跃 driver）；' +
           '结清后用 stratix_mission_cancel 撤掉这条编组任务（或用 stratix_mission_halt 叫停）'
       );
+    } finally {
+      stopRuntime();
+    }
+  });
+
+  it('settled_not_closed 占用（挂载全部终态、编组没收尾）⇒ settle 建议含跨车道改派出口与 withdraw 撤回重派', async () => {
+    const store = makeStore([
+      missionView({ id: 'mission_zombie', title: '挂载全收尾', phase: 'running', unitIds: ['unit_ada'] }),
+    ]);
+    // 挂一条已终态（completed）的挂载任务 ⇒ occupancyReason = settled_not_closed
+    //   （活儿干完了但编组没收尾的僵尸占用；判定出处 src/core/mission/wip.ts 的 occupancyReason）。
+    store.setState((prev) => ({
+      ...prev,
+      tasks: [
+        {
+          id: 'task_done_1',
+          characterId: 'ch_ada',
+          prompt: '干完的活儿',
+          status: 'completed',
+          createdAt: 2,
+          startedAt: 2,
+          endedAt: 3,
+          output: '',
+          missionId: 'mission_zombie',
+        },
+      ],
+    }));
+    const runtime = createCoreRuntime({ store });
+    const stopRuntime = runtime.start();
+    try {
+      const host = createCoreMcpHost({ store, dispatch: emitCommand });
+      const ready = await readReady(host);
+      const occupant = ready.wip_occupants.items.find((item) => item.id === 'mission_zombie');
+      expect(occupant?.reason).toBe('settled_not_closed');
+
+      // 改派出口（第一优先）+ running 档的 withdraw 撤回重派都在；
+      //   兜底真话照旧：running + 挂载已结清 ⇒ mission_cancel 可撤。
+      expect(occupant?.settle.cross_lane_reassign).toBe(true);
+      expect(occupant?.settle.mission_withdraw).toBe(true);
+      expect(occupant?.settle.mission_cancel).toBe(true);
+      expect(occupant?.settle.note).toContain('stratix_task_assign');
+      expect(occupant?.settle.note).toContain('mission_id: "mission_zombie"');
+      expect(occupant?.settle.note).toContain('stratix_mission_withdraw');
+      expect(occupant?.settle.note).toContain('stratix_mission_cancel');
     } finally {
       stopRuntime();
     }
