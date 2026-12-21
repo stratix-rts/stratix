@@ -470,6 +470,7 @@ vendored 产物（如 ply2d 的 `dist/`，task_1797591970648_7 实证 48 文件�
 > **派单前验收命令输出副作用预检**（v1.78，@since task_1797515427097_81 · mission_1797506992990_50）：验收命令**自己**往仓里写文件同样撞写范围审计 —— 实证 `task_1797504576321_19`：worker 按合同跑 `scripts/check-python-selftests.mjs`，该脚本自身往仓内 `reports/release-acceptance/` 落了 10 份取证文件；合同 `allowedPaths` 未含该根 ⇒ `write_scope_violation` ⇒ 任务 failed、编组 `mission_1797503725679_13` 连坐 cancelled（整轮白跑约 18 分钟）。既有交付路径预检只看 `brief.deliverables`，看不见验收命令自己的落点（fail-open 盲区）。判据只有一份（`src/stratix-gateway/mcp/tools/verification-output-scope.ts`；脚本层 `scripts/stratix-dispatch.py` 同名判定与文案**逐字同源**），按**分型**裁：① **显式输出路径**（`default_root` 之外的 `explicit_output` 分型：命令用 `--out` / `--json` 把仓内路径写死成输出、且该路径不在 `allowedPaths` 内）⇒ `invalid_arguments` **零副作用**拒派，`details.reason=verification_output_scope_violation`、`details.findings` 逐条点名（命令 / 脚本 / 输出路径）；② **已知检查脚本的缺省报告根**（命令触发的脚本，其仓内报告输出根不在 `allowedPaths` 内 —— 起步映射：`scripts/check-python-selftests.mjs` ⇒ `reports/release-acceptance`，别名 `verify:python-selftests`）⇒ **警告放行**（脚本落点随 `STRATIX_DATA_DIR` 与参数变，预检判不准它会不会真写进仓 —— 宁少支持、不误杀），`console.warn` 留痕且回执带 `verification_output_scope` 键（`status=warned` / `findings` / `warning` 原文）；零命中时**连键都不带**（回执形状与旧版逐字不变）。识别不出已知脚本 ⇒ 零命中（放行，不误伤既有合同）。G2 交付审计（`auditTaskWriteScope`）的事后裁决语义一字不动。
 > **派单前合同↔验收一致性预检**（v1.83，@since task_1797734010972_71 · mission_1797725381009_5）：从**验收命令 + 交付要求**反推「必须动」的**强制触点**，与生效 `allowedPaths` 求差 —— 差集非空 ⇒ **警告 + 补合同建议**（**非阻断**，单照派；`console.warn` 留痕 + 回执带 `contract_acceptance_consistency` 键：`status=warned` / `findings`（逐条点名路径 + 成因 + 证据）/ `forbidden_conflicts` / `suggested_allowed_paths` / `auto_extended` / `warning` 原文），差集为空 ⇒ 零干扰零告警（回执**连键都不带**，形状与旧版逐字不变）。判据只有一份（`src/stratix-gateway/mcp/tools/contract-consistency.ts` 的「合同↔验收一致性预检」一节 —— 纯判定层，仓内容由调用方注入的仓视图提供），五条反推规则：① **零残留 `git grep` 命中面**（验收命令里的否定式断言 `! git grep …` / `git grep … && exit 1` / `-z "$(git grep …"` ⇒ 命中文件必须改；散文目录 `docs/**` / `reports/**` 不判）；② **交付要求点名的落点**（任务指令 + `brief` 的 requirements / acceptance / deliverables 三段；**意图分档**（与 `deliverable-intent.ts` 的读/写分档同源）：禁改语境（红线）与**纯读引用**（跑 / 读 / 参照 / 按 XX 文档 / 术语按 / 对照 / 实证引用、命令参数形态如 `npx tsc -p tsconfig.x.json`）**都不算落点**；写域声明（「只许动：…」= 许可范围）也不算落点；**目录级提及被同正文的精确文件路径收窄**（不推断整目录是强制触点）；占位符与仓外路径不提取。纯读引用降级成 `readReferences`（**看得见但不进差集、不连坐**）；③ **路由挂载连带面**（需求点名的新路由文件按网关约定落 `src/stratix-gateway/api/routes/<name>.ts`；被拆路由的挂载字面量 ⇒ 钉着该挂载点的文件）；④ **编译依赖闭包**（真的 `import` / `jest.mock` 了强制触点模块的文件）；⑤ **验收 0 失败波及的测试**（引用强制触点模块的测试文件）。事故三连：① `task_1797684978433_28`（R4 一句话建队向导）真机证据目录 `reports/live/**` 不在合同 ⇒ 15 个文件越界、编组连坐 cancelled；② `mission_1797713884137_13` R1（`task_1797712743974_1`）合同漏列 `adapters/dsh.ts`（还把它列进了 `forbiddenPaths`）⇒ 合同自相矛盾；③ `mission_1797693619888_90`（`task_1797723473637_3`）零残留验收强制改 `api/routes/lra.ts` / `tests/contract/rest-face.test.ts` / `tests/stratix-gateway/AgentOrchestrationService.test.ts` 三个合同外文件。**红线不动**：落在 `forbiddenPaths` 内的强制触点只报「合同自相矛盾」，**永不放宽**、也不并进 `allowedPaths`。**自动并入**是可选开关 `autoExtendAllowedPaths`（布尔，**缺省 false** = 只警告不改合同；显式 true 才把建议并进 `allowedPaths`，并的只是写范围，红线项照旧不并）。判不了（不在 git 仓 / git 不可用）⇒ 空仓视图 ⇒ 只判文本面、零误伤。G2 交付审计（`auditTaskWriteScope`）的事后裁决语义一字不动。
 > **基线预检 `baselinePreflight`**（v1.67，@since mission_1797349682683_64 · baseline-preflight-default-fast）：字符串枚举 `fast | all | off`，**缺省 `fast`**。`fast` 只在 `baseRef` 对应的临时基线 worktree 里串行实跑「快速档」验收命令 —— 判据是确定性前缀表（trim 后整词前缀）：`npm run typecheck` / `tsc` / `npx tsc` / `npx eslint` / `eslint` 五条；`npm run typecheck:clean` 这类只共享前缀字符的命令不算（脚本名词表开放，秒级无法静态担保）；jest / `npm test` / build 等长套件一律跳过（不实跑、不算失败），它们仍由 G2 交付门禁在任务 worktree 内真实执行 —— 预检跳过 ≠ 验收放水。`all` 全部命令实跑（旧 `true` 语义，长套件场景显式选它）；`off` 完全不跑（旧 `false` 语义，回退口径）。**`baselineCommandTimeoutMs`**（下划线别名 `baseline_command_timeout_ms`）控制实跑的每条命令独立上限：整数，合法区间 **[1000, 600000] 毫秒**，缺省 **300000**；全树 `npx tsc -p tsconfig.build-backend.json --noEmit` 实测约 60–90 秒，缺省 300 秒用于容纳环境波动。非整数或越界即 `invalid_arguments` 零副作用拒收。任一实跑命令非 0 或超时同样零副作用拒派，`details.reason=baseline_verification_failed` 不变，`details.results` 带每条序号 / 命令 / 退出码 / `timedOut`（超时杀为 `true`，真失败为 `false`），失败 message 区分「命令超时」与「退出码」；临时基线 worktree 与产物用后即清。`true` / `false` 旧拼写按未知值 `invalid_arguments` 拒收（键名逐字纪律同样适用于取值，不做静默兼容）。
+> **报告落盘纪律（边跑边写 · v1.88 补 · @since task_1797854573942_16）**：任务指令 / `brief.deliverables` 里点名报告落点（如 `reports/weak-model/<taskId>.md`）时，同时写明「**报告在门禁通过后、快照前落盘（边跑边写）**」—— 门禁一过就写第一版报告、提交前把报告落盘、全程边跑边写，不要攒到最后一次写。why：真机 m35（`task_1797849834803_21`）门禁全绿后死在「写交付报告」步（墙钟 38min 判死）——那一刻**交付快照已成形**（登记处 head 提交 `d3d0f3a9` 在册）但**报告还没落盘**，父会话手里只有一份口头交代；报告先落盘 ⇒ 快照里就带着报告，复核与并回都有据可依。落点必须在 `allowedPaths` 里，否则撞 `write_scope_violation`（门禁裁决语义一字不动）。相位判据与并回通道见 §3.8 与 §2.64。
 > **凭据预检**：claude-code 属登录态/配置文件通道，`requiredEnv` 为空名单；本机 Claude CLI 认证由 `~/.claude/settings.json` 的 env 提供，不依赖服务进程环境变量。
 > **写路径参数化 `instance`**（@since task_1797322410195_8 · mission_1797235013353_49）：显式给出 = 本次派单要落在**哪本项目副本** —— 按那一本副本取名册、判容量（每副本口径）、判驱动权；并要求承接角色**确实归属**那一本，不是 ⇒ `invalid_arguments` **零副作用**拒收（`details.reason=character_instance_mismatch`，details 带 `requested_instance` / `character_instance` / `characterId`）—— 派下去落在别的副本 = 写路径失真。**不给 = 沿用既有口径**（按角色归属副本解析），行为与回执**逐字不变**（回执里没有 `instanceId` 这个键）。空串按参数错误拒收（空串 ≠ 缺省：缺省会悄悄按角色归属派出去）。落点仍由 core 的规则说了算（`target.instanceId ?? scopeOf(state.activeInstanceId)`，`src/core/task/manager.ts`）—— 本参数是**显式声明 + 校验**，不改 core 契约。
 > **角色「不存在」分两档**（v1.22）：`unknown_character` = `state.characters` 与 characters 表两处都查不到；`character_not_in_active_instance` = 角色**在档**、但不在当前活跃副本的世界态里（有界面客户端切走了副本 / 退到大厅，整份替换把它换出了 store）。两档**都是拒绝**（守门不放宽）；后者 `retryable:false`，失败信封的 `error` 在四元组之外带 `details`（`characterId` / `character_instance` / `active_instance`，后两者可为 `null`），hint =「让界面切回该角色所在的副本，或重启服务（开机会从快照与库整份恢复名册）；不要换 id 重试」。
@@ -3468,6 +3469,7 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 > 列出已完成（`completed`）但尚未并回基线的任务交付：交付提交不是交付时基线的祖先（`git merge-base --is-ancestor` 判定）。每条带任务号 / 标题 / 工作区分支 / 基线与末端提交 / 完成时间与 `verdict=unmerged`。只读判定：不合并、不推送、不改任何引用。
 > **何时用**：收尾盘点哪些任务的活儿干完了但分支还悬着没并回（如父会话复核后忘了合并）；交付前确认当前副本没有悬空交付。
 > **何时不用**：读单份任务的完整结果信封 —— 用 `stratix_task_result`；看收尾状态总览 —— 用 `stratix_copilot_status`；手动确认要不要合并 —— 那是人的裁决，工具只给证据。
+> **failed 交付也进清单（v1.88 补 · @since task_1797854573942_16）**：失败但**留下了交付快照**的任务（`workspace.headCommit ≠ baseCommit`）同样进未并回清单 —— 这类交付不是「没做完」，是「做完了但任务死在交付报告那一步」（真机 m35：门禁全绿、快照 `d3d0f3a9` 在册，父会话靠手工 `git merge` + `stratix_delivery_merge rescue=true` 补台账才并回）。现在这类交付可经 `stratix_delivery_merge merge_failed=true` **产品原生并回**（§2.64）；并回后台账行是**第二类排除事实** ⇒ 该交付随即不再出现在清单里。failed 任务**没有**快照的（零交付）不进清单、也不混进 `unknown_count`（压根没有交付）。
 > **边界**：只读；按 `instanceId` 隔离；**上限与分页**：单页 `limit` 1..200（缺省 50），扫描窗口最多翻 200 条已完成结果，`next_cursor` 非空则原样传入续读；`completedAfter` / `completedBefore`（毫秒时间戳）按完成时间过滤；已并回的不列，探针判不了（基线不可达、git 不可用、信封没记提交）的也不列，只在 `unknown_count` 如实报数（不猜结论）；完成时间缺失的条目 `age_unknown=true`、排序时排最后（不编造时间）。宿主未接任务结果读口或血统探针回 `internal_error`。
 > **错误**：`invalid_arguments` / `internal_error`。
 
@@ -3985,6 +3987,7 @@ scripts/stratix-dispatch.py assign \
 > **边界**：只在 working tree 干净时动手 —— 绝不 stash / checkout / reset 别人的现场；不 push、不改引用、不重写历史；合并失败的现场（冲突 / 未合并路径）原样保留，错误信封带 detail + scene（现场目录），人工接手后重试；同一时刻只放一个合并进仓（进程内串行化）。
 > **鉴权**：与 `stratix_task_assign` 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 `driver_not_active`（不可重试）；任务信封不在当前副本作用域按 `task_not_found` 拒收。**身份取「driver 入参 → 端点的缺省 driver」**（都没给按公共端点 external:mcp / 副驾端点 ui-copilot 算），**审计行的 actor 就是过鉴权的那个身份**。
 > **driver 入参（可选 · v1.72 补 · task_1797399499333_14）**：`driver`（string，1..100 码点）—— 行使身份。端点缺省身份是**端点属性**、不是调用方属性：公共端点被外部 agent（父会话）复用时它不是项目的活跃 driver ⇒ 真实调用方被挡死（2026-12-16 真机事故）。给了就按它判，不给就回落端点缺省身份。**形状不合规当场 `invalid_arguments`**（不静默回落成端点身份）。
+> **failed 交付的原生并回通道（v1.88 补 · @since task_1797854573942_16）**：任务已 failed 但这次失败**留下了交付快照**（工作区分支长出过提交）⇒ 交付是可以并回基线的（典型形态：门禁全绿后死在「写交付报告」步，真机 m35）—— 传 `merge_failed=true`，本产品直接把交付并回基线并记台账，**取代**「父会话手工 git merge + rescue=true 补台账」两步绕路，回执带 `source=failed_merged`。资格门三道缺一不可：① **快照成形**（信封 `workspace.headCommit ≠ baseCommit`）；② **门禁证据不是红的**（信封里有 `g2` / `postMortem` 段且 `status ≠ 'passed'` ⇒ 拒；**没有**门禁段 ⇒ **放行**，由父会话用 `merge_failed=true` 这一显式动作裁决 —— failed 任务多半死在交付复核之前，压根没有机器可核的门禁段，真机 m35 就是这一形态：worker 自跑门禁全绿但信封里没有 `g2` 段；这与 completed 主路那把「必须有绿证据」的尺**故意不同**）；③ **失败分类码不是门禁红 / 人为否决**（`verification_failed` / `write_scope_violation` / `delivery_evidence_incomplete` / `size_limit_exceeded` / `proxy_rejected` / `aborted`）。任一不满足即拒（`illegal_transition`）—— **被门禁判死**的失败交付绝不进主线（但「没验过」不拒）。**`rescue=true` 的既有窄门（只补台账、绝不跑 git）逐字不变**：不传 `merge_failed` 时 failed 交付的拒收文案与错误码照旧。
 > **错误**：`driver_not_active` / `task_not_found`（没有这条任务，或它不在当前副本作用域）/ `illegal_transition`（任务没跑完 / 门禁证据不足 / 信封缺 workspace / 合并失败 —— 现场保留）/ `invalid_arguments`（taskId 缺失）/ `internal_error`（本进程没有合并端口或任务结果读口）。
 
 **inputSchema**
@@ -3995,7 +3998,8 @@ scripts/stratix-dispatch.py assign \
     "taskId": { "type": "string", "minLength": 1,
       "description": "要并回的交付的任务号（stratix_unmerged_deliveries 清单里的 taskId）" },
     "instance": { "type": "string", "description": "可选：切到指定项目实例的作用域（缺省 = 本端点服务的那本副本）" },
-    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份（公共端点 external:mcp，副驾端点 ui-copilot）。" }
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份（公共端点 external:mcp，副驾端点 ui-copilot）。" },
+    "mergeFailed": { "type": "boolean", "default": false, "description": "可选：true = failed 交付的原生并回（这次失败留下了交付快照 ⇒ 直接并回基线并记台账；没快照 / 门禁判死（门禁证据是红的）/ 失败码被门禁或人工否决一律拒；没有门禁证据 ⇒ 由你这次显式调用裁决）。缺省 false = 既有主路（completed 交付并回），failed 交付照旧拒收。" }
   },
   "required": ["taskId"]
 }
@@ -4009,6 +4013,11 @@ scripts/stratix-dispatch.py assign \
   "audit_file": "delivery-merges-audit.jsonl",
   "poll": { "tool": "stratix_task_result", "args": { "taskId": "task_1797..._7" } } } }
 ```
+
+failed 原生并回（`mergeFailed=true`）的回执形状与上面**逐字同款**，只多两个键：
+`"source": "failed_merged"`（回执来源标记；completed 主路不带 `source` 键）与
+`"poll": { "tool": "stratix_unmerged_deliveries", "args": {} }`
+（并回后的下一步是「确认它已从未并回清单里排除」，不是再读一次任务结果）。
 
 `status` = `merged`（真合并了）/ `already_merged`（已在基线里，幂等回执）/ `dirty_tree`（工作区不干净，拒收不动手）。合并失败的**错误信封**：`illegal_transition` + `details.taskId` / `branch` / `base_commit` / `scene`（现场目录）—— 现场只保留不清洗（绝不自动 reset / stash / checkout），人工接手后重试。
 
@@ -4702,6 +4711,59 @@ why：提问文件是 **worker 写的**，泵**不替人删证据**（文件留�
 补授权通道裁决（父会话仍是唯一裁决方，worker 不自批）；不动 forbiddenPaths（红线不动）；
 不改任何工具的入参 / 返回 / 错误码（tools/list 七十六件不变）。
 
+### 3.8 编组相位语义：交付状态维度（failed 交付 · v1.88 新增 · task_1797854573942_16）
+
+**这一节记的是**「角色任务 failed 时，编组任务（mission）落哪个相位」——
+工具面**零新增**（tools/list 七十七件不变），但**既有工具的行为口径变了**（多一维判据 + 一条并回通道）。
+
+**缺口**：既有判据**只看失败分类码**（答「谁的责任」），看不见**交付状态**（答「留下了什么」）——
+两维合起来才是完整的相位判据。真机三连：
+
+| 真机 | 形状 | 旧口径 | 新口径 |
+|---|---|---|---|
+| R1（`task_1797853659237_7`） | dsh 车道凭据缺失 ⇒ `nonzero_exit`、**零改动零快照** | `abort` ⇒ 编组连坐 `cancelled` 墓碑 | `pending`（可再次确认重派）—— 零交付没有可复核的东西，连坐是误伤 |
+| m35（`task_1797849834803_21`） | 门禁全绿后死在「写交付报告」步（墙钟判死）、**快照已成形** | 运营死因改道 ⇒ `pending`（成果被留在原地、重派等于重跑一遍），父会话靠手工 `git merge` + `rescue=true` 补台账才并回 | `awaiting_review`（不重派、不连坐）+ 交付可经 `stratix_delivery_merge merge_failed=true` **原生并回** |
+| m5-R1（`task_1797822442958_5`） | 墙钟判死、**零交付** | 运营死因改道 ⇒ `pending` | `pending`（既有口径逐字不变） |
+
+**判据单源**：`src/core/mission/failed-delivery-disposition.ts`
+（`failedDeliveryState` 判三态：`formed` 快照成形 / `none` 零交付 / `unknown` 判不了；
+`missionDispositionForFailedTask` 出最终档位）。分类码维的判据**一个字没动**
+（`packages/task-engine/src/mission-machine.ts` 的 `missionDispositionForTaskFailure` 与
+`packages/task-engine/src/mission-deferral.ts` 的 `OPERATIONAL_FAILURE_CODES`）——
+新维度只**追加**档位，既有档位在没有新事实时逐字不变。逐条判据表与 file:line 出处见
+[MISSION-GOVERNANCE](MISSION-GOVERNANCE.md)「failed 交付的编组相位判据（交付状态维度）」小节。
+
+**相位词表不变**（`draft` / `pending` / `confirmed` / `running` / `awaiting_review` / `done` / `cancelled`）——
+只是「哪些 failed 会落到哪个相位」的判据多了一维。
+
+**交付事实不止「有没有提交」这一条**（v1.88 补 · @since task_1797854573942_16）：
+复核对每次失败还能给出两条**更硬**的事实，两条都进判据（判据单源同上一段那个文件）：
+
+| 事实 | 含义 | 效果 |
+|---|---|---|
+| 内容级判空（`hasContent=false`） | 复核说**改动清单是空的** | 内容比提交数权威 ⇒ 哪怕分支上长过一个**空提交**（`head ≠ base`），这份交付仍算**零交付** ⇒ 回 `pending` 可重派 |
+| 交付级门禁红（`gateFailureCode`） | 验尸 / 交付复核把**这份交付**判死了 | 被否定的交付不落待复核 ⇒ 照旧连坐 `cancelled`（任务级分类码看不出门禁红时，这条事实兜底） |
+
+两条事实**只在复核真跑过时**才有值（null = 判不了 = 落回既有结论）。
+
+**改了哪个工具的行为**：
+
+| 工具 | 变化 |
+|------|------|
+| `stratix_mission_confirm`（§2.14） | **入参 / 返回形状 / 迁移规则一律不变**（仍只认 `pending` → `running`）。变化在**可确认的来源变多了**：零交付的 failed 也会把编组退回 `pending` ⇒ 父会话可对**同一条编组任务**再次确认并重派 |
+| `stratix_mission_status`（§2.6） | 读回**不变**（相位仍是既有词表）。改道后读回来是 `phase=pending` + 检查点里一条含 `mission_deferred` 的留痕；快照成形那次读回来是 `phase=awaiting_review` + 一条指名交付提交的留痕 |
+| `stratix_delivery_merge`（§2.64） | **新增一个可选入参** `mergeFailed`（布尔，缺省 false）⇒ failed 交付的**原生并回**通道（§2.64 新增段落）；既有 completed 主路与 `rescue=true` 窄门**逐字不变** |
+| `stratix_unmerged_deliveries`（§2.55） | 扫描窗口**多看 failed 结果**（此前只扫 `done`）：失败但有快照的交付也进清单；并回后（台账行）随即被排除 |
+| `stratix_mission_cancel`（§2.15）/ `stratix_mission_halt`（§2.45） | **不变**（撤掉 / 叫停的相位守卫逐字未动） |
+| 其余全部工具 | **不变**（工具名 / 入参 / 语义 / 返回形状全不变；未新增错误码 / HudCommand） |
+
+**留痕**：零交付改道记检查点（文案含 `事件=mission_deferred` + 死因分类码 + 任务 id + 编组 id）；
+快照成形那次记检查点并**指名交付提交**（审计链不许只说「有交付」）。两档都**不连坐 `cancelled`**。
+
+**边界**：判据要落在**终态也拿得到的事实**上（登记处结算落点的 head 提交 vs 基点）——
+拿不到事实的调用方（老信封 / 直接调回报面的调用方）一律落回既有结论（`zero_change` ⇒ hold，其余 ⇒ abort），
+**判不了 ≠ 判没了**。
+
 ---
 
 ## 4. 扩展规范
@@ -5140,6 +5202,7 @@ tool_count 恒等注册表件数（78）、结果面唯一性（result 动词只
 
 | 版本 | 日期 | 变更 | 兼容性 |
 | --- | --- | --- | --- |
+| v1.88 | 2026-12-21 | **failed 交付的编组相位判据（交付状态维度）+ 原生并回通道（§2.55 补边界 / §2.64 新增可选入参 / §2.2 补报告落盘纪律 / §3.8 新增 · tools/list 七十七件不变）**（task_1797854573942_16 · mission_1797854548508_21 R2）：① **相位判据多一维**（§3.8 新增）：既有判据只看失败分类码（答「谁的责任」），看不见交付状态（答「留下了什么」）⇒ 真机三连打架 —— R1（`task_1797853659237_7`，dsh 车道凭据缺失 ⇒ `nonzero_exit`、零改动零快照）落 `abort` ⇒ 编组被连坐烧成 `cancelled` 墓碑，与 m33-R2 的「零改动 failed ⇒ 编组回 `pending` 可重派」**直接矛盾**；m35（`task_1797849834803_21`）门禁全绿后死在「写交付报告」步（墙钟判死）、**快照已成形** ⇒ 运营死因改道回 `pending`（成果留在原地、重派等于重跑），父会话只能手工 `git merge` + `stratix_delivery_merge rescue=true` 梯二补台账绕行。判据单源 = `src/core/mission/failed-delivery-disposition.ts`（`failedDeliveryState` 三态：formed / none / unknown；`missionDispositionForFailedTask` 出档位）：**零交付 ⇒ `pending`（可再次确认重派，不连坐）；快照已成形 ⇒ `awaiting_review`（不连坐、不重派，交付等父会话裁决）；复核对每次失败还给两条更硬的事实：**内容级判空**（复核说改动清单是空的 ⇒ 空提交也不算交付物 ⇒ 仍是零交付 ⇒ `pending`）与 **交付级门禁红**（验尸 / 交付复核把这份交付判死 ⇒ 照旧连坐 `cancelled`；任务级分类码看不出门禁红时由它兜底）；门禁红 / 人为否决（`verification_failed` / `write_scope_violation` / `delivery_evidence_incomplete` / `size_limit_exceeded` / `proxy_rejected` / `aborted`）⇒ 逐字不变仍连坐 `cancelled`；分类码维（`missionDispositionForTaskFailure` / `OPERATIONAL_FAILURE_CODES`）**一个字没动**，新维度只**追加**档位、既有档位在没有新事实时逐字不变（判不了 ≠ 判没了）。② **原生并回通道**（§2.64）：`stratix_delivery_merge` 新增**可选入参** `mergeFailed`（布尔，缺省 false）—— failed 但**留下了交付快照**的交付可由产品直接并回基线并记台账（回执 `source=failed_merged`），**取代**「父会话手工 git merge + rescue=true 补台账」两步绕路；资格门三道缺一不可（快照成形 / **门禁证据不是红的**（g2 或 postMortem 段存在且 `status ≠ 'passed'` ⇒ 拒；**没有门禁段 ⇒ 放行**，由父会话用 `merge_failed=true` 这一显式动作裁决 —— failed 任务多半死在交付复核之前，压根没有机器可核的门禁段，真机 m35 就是这一形态；**不回落到** completed 路径那把老尺）/ 失败码不是门禁红），任一不满足即 `illegal_transition`（零 git 动作、零台账）；**`rescue=true` 的既有窄门逐字不变**。③ **未并回清单纳入 failed 交付**（§2.55）：failed 但有快照的交付也进清单（此前只扫 `done`），并回后台账行是第二类排除事实 ⇒ 该交付随即被排除；零交付的 failed 不进清单、也不混进 `unknown_count`。④ **报告落盘纪律**（§2.2）：任务指令 / `brief.deliverables` 点名报告落点时写明「**报告在门禁通过后、快照前落盘（边跑边写）**」—— m35 死在「写交付报告」步那一刻快照已成形但报告还没落盘，父会话手里只有口头交代 | ⚠️ **行为变更两处**：① failed 交付的编组相位（零交付 ⇒ `pending`、快照成形 ⇒ `awaiting_review`，门禁红 / 人为否决与事实判不了那几档逐字不变）；② failed 但有快照的交付**进**未并回清单（此前只扫 `done`）；✅ **纯增量**：新增**一个可选入参** `mergeFailed`（缺省 false = 既有主路逐字不变）；⚠️ **未新增工具**（tools/list 七十七件不变）/ **未新增错误码**（复用 `illegal_transition`）/ HudCommand / 相位词表；✅ 新维度只追加档位：分类码维判据（`@stratix/task-engine`）与既有连坐语义一字未动；报告见 `reports/weak-model/task_1797854573942_16.md` |
 | v1.87 | 2026-12-20 | **一句话建队的服务端 MCP 工具面（§2.74 新增 · tools/list 七十六件 → 七十七件）**（task_1797772802273_4）：M2「一句话建队」此前只有**界面向导**（HUD）与 REST 端点（`/api/team-previews`）两条入口 —— 外部 agent 在 MCP 工具面**看不到**建队这件事（只能一句句手工 `stratix_character_create`）。现新增 `stratix_team_create`（**新增域** `team`；动词取既有受控词表的 `create`）：① **队形解析**复用既有意图匹配器（`team-intent-matcher`），认不出建队方式时落**缺省三件套**（实现 / 复核 / 副驾）并在回执里标 `template_source`（如实说清队形怎么来的）；② **四类向导模板**（按步骤来 / 几件事一起干 / 你看着分工 / 做完自己改到通过）的队形 / 拟名 / 人设 / 护栏 / plannedCommands **全部由既有团队预览服务产出**（app 层 `team-preview-service`）—— 工具层只把 MCP 宿主（core 总线 + 世界态）适配成该服务要的三个写面端口，**不新造写面、不新造状态源**；**缺省三件套**（认不出建队方式时的那一档）因既有链表达不了该档、而扩既有链超出本单合同写范围（合同修订回路未获回执 ⇒ 不硬写），在 MCP 工具面自带一份**最小生成路径**（口径与既有链逐字对齐，守卫钉住）—— 取舍见 `reports/design/one-sentence-team-r5.md`；③ **护栏合同**（在制品上限 / 验收命令 / 写范围）随编组任务 brief 落进世界态 ⇒ 重启后仍读得回（`GET /api/team-guardrails/:missionId`，R4 已有）；④ **零写 / 写面两段**：`confirm` 缺省 false = 只回计划（零写），true 才按计划落盘（建档 ×N + 立编组 + 接单开工）；⑤ **幂等台账**有界（32 条 FIFO 淘汰）—— 同一个 `idempotency_key` 重复调用回放首次回执、不再建第二支队；⚠️ **台账在进程内**（网关重启即清空 ⇒ 重启后同键会再建一队，边界已写进工具描述与入参说明；跨重启幂等见 `reports/design/one-sentence-team-r5.md` §7.3） | ⚠️ **新增一件工具 + 一个新域**（`team`）：tools/list 七十六件 → 七十七件，既有七十六件的名字 / 入参 / 语义 / 次序**逐字未变**；✅ **零新增错误码**（复用 `invalid_arguments` / `driver_not_active` / `internal_error`，全在附录 A 总表内）；✅ **不新增状态通道 / 持久化表 / 状态机**：写面走既有 `HudCommand.character.create` / `mission.create` / `mission.confirm`，护栏合同落在既有 mission brief 上（不另起一张表）；⚠️ **新增两个可选入参**（`formation` / `confirm` / `instance_id` / `idempotency_key` 均为选填，缺省行为见 §2.74）；⚠️ **硬前置如实写在工具描述里**：建队需要本项目有活跃 driver 与非空名册（与界面向导同一套守门，不是本工具另加的）；报告见 `reports/design/one-sentence-team-r5.md` |
 | v1.86 | 2026-12-20 | **派单合同↔验收一致性预检的 declared_path 降噪（§2.2 规则② 收紧 · tools/list 七十六件不变）**（task_1797747068496_21 · mission_1797747068496_21）：v1.83 那条预检的反推规则②「交付要求点名的落点」用**短窗口**判「禁改 / 只读」语境 ⇒ 把 SPEC 正文里的**纯读引用**误报成「worker 必须动」的强制写触点，每单都弹「补合同后重派」建议，照做反而**错误扩写域**（警报疲劳 ⇒ 真漏列警告被淹）。2026-12-20 双实证的 **5 连误报**：① `tsconfig.build-backend.json`（tsc --noEmit 只读）；② `docs/UBIQUITOUS-LANGUAGE.md`（「术语按 XX」纯引用）；③ `reports/design/whitebox-readiness-20261220.md`（背景引用）；④ `packages/task-engine`（正文提及目录 ≠ 要写全目录，实际只写 `packages/task-engine/package.json` 且已在 allowed）；⑤ **import_closure 连坐**（把引用了 `docs/UBIQUITOUS-LANGUAGE` 的 src/ 下测试文件标成「强制触点落在 forbiddenPaths 内 ⇒ 合同自相矛盾」，全为误报）。现把规则②从「短窗口关键词」改成**意图分档**（红线 / 只读 / 写域声明 / 写，判据与 `deliverable-intent.ts` 的读/写分档同源）：纯读动词短语（跑 / 读 / 参照 / 按 XX 文档 / 术语按 / 对照 / 实证引用）与**命令参数形态**降级成纯读引用；**目录级提及**被同正文的**精确文件路径**收窄（不推断整目录）；**连坐（import_closure / test_impact / route_mount 连带面）只从「必须写」的种子发起**（纯读来源不连坐） | ✅ **工具面零变更**：tools/list 七十六件不变、未新增错误码、未改任何工具的入参 / 返回；✅ **只建议不自动改合同**语义一字不动（`autoExtendAllowedPaths` 缺省 false；差集为空 ⇒ 回执**连键都不带**）；✅ **红线不动**：落在 `forbiddenPaths` 内的强制触点只报「合同自相矛盾」，**永不放宽**、也不并进 `allowedPaths`；✅ **G2 交付审计语义一字不动**；⚠️ **行为变更一处（收紧）**：正文里**纯读引用**不再进强制触点 ⇒ 差集变小 ⇒ 预检不再为纯读来源弹「补合同后重派」（降噪掉的是误报；真漏列三例仍被抓到）；⚠️ **新增一个只读结果字段** `readReferences`（纯判定层内部字段，**不进回执、不进告警文案** ⇒ 回执形状逐字不变）——降噪降了什么要看得见，便于核对；守卫新增 `src/stratix-gateway/mcp/tools/__tests__/task-contract-consistency-noise-reduction.test.ts` 14 例（**双向**钉死：① 2026-12-20 两单 SPEC 重放 = 零误报告警；② 历史真实漏列三例 `adapters/dsh.ts` / 零残留验收 4 文件 / 真机证据目录仍被抓到）；报告见 `reports/design/task_1797747068496_21.md` |
 | v1.85 | 2026-12-20 | **合同修订回路的「非法提问」留痕与告警有界（R2 返修补 · tools/list 七十六件不变）**（task_1797744577259_7 · mission_1797744577259_7 · R2 返修，承接 471dbdcd）：上一轮（v1.84）的回路**抬升被拒**那条路有界（`MAX_CONTRACT_QUESTION_ATTEMPTS` = 3，到顶不再每拍重试），但**提问文件本身不合法**那条路（串号 / 非法路径 / 不是 JSON / 超字节上限 ⇒ 解析拒收）**没有界**：提问文件是 **worker 写的**，泵**不替人删证据**（文件留着不动等人看）⇒ 写坏的文件会一直躺在盘上 ⇒ 每拍（10 秒）都往 `contract-questions.jsonl` 追加一行留痕 + 报一次警 ⇒ **无界增长**（一天 8,640 行/条任务）⇒ 真告警被淹掉、审计文件撑大（实证：探针实测 10 拍 ⇒ 10 行留痕 + 10 次告警）。现补：同一个拒绝码最多留 3 段留痕、3 次告警，到顶静默（换一个拒绝码 = 新的一段，重新计预算）；拒绝预算**单独一份状态表**（不并进抬升那一份 ⇒ 免得「被拒 → worker 修好 → 同一提问被抬两次」）；提问文件消失时按任务号清掉该任务的拒绝预算（状态表只留活着的任务） | ✅ **工具面零变更**：tools/list 七十六件不变、未新增错误码、未改任何工具的入参 / 返回；✅ **回路语义不变**：合法提问的拾取 / 抬升 / 裁决 / 回传 / 归档逐字未动，父会话可见面不变（`needs_you` 里仍是同一条 `task_question`）；✅ **归口与「抬升被拒」同款**（同一个 `MAX_CONTRACT_QUESTION_ATTEMPTS` 预算，两条路各自计）；⚠️ **行为变更一处（收紧）**：同一个拒绝码的留痕与告警从「每拍一条」改为「至多 3 条」⇒ 留痕行数变少（**审计仍查得到「问过、被拒过」**，且每行新增 `attempts` 字段可数）；守卫在 `src/app/__tests__/dispatch-pump-contract-question.test.ts` 增例 1（留痕与告警都到顶即止）；另在 `src/stratix-gateway/mcp/tools/__tests__/task-contract-consistency-acceptance.test.ts` 增例 3（预检与回路的接口：预检文案点名运行时兜底、预检仍然只建议不改合同、回路的落盘文件不进预检强制触点 ⇒ 两套机制互不重叠）；报告见 `reports/weak-model/task_1797744577259_7.md` |

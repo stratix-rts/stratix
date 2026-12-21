@@ -61,3 +61,26 @@ spawnSync + 5000ms 超时 + `windowsHide`，**正结论（已并回）缓存**�
 `stratix_unmerged_deliveries`（只读）：按副本 / 时间窗列出未并回交付，**默认 50、上限 200、cursor 分页**
 （单页账本上限 100 ⇒ 单次读口翻两页）。探针实例挂在 McpHost（`deliveryLineage` 可选口，缺省不挂 = 行为不变），
 正结论缓存跨调用存活。
+
+
+## 6. failed 交付也进清单（@since task_1797854573942_16）
+
+> 口径补白：§2 的资格门槛原本只认 `completed` 状态的任务（`hasDeliveryLineageSubject`）。
+> 本单起**failed 任务也进清单** —— 失败但**留下了交付快照**的交付，恰恰是最需要被人看见的一类：
+> 任务死在「写交付报告」步（真机 m35），活儿其实干完了（门禁全绿、快照 `d3d0f3a9` 在册），
+> 之前只能靠父会话手工 `git merge` + `stratix_delivery_merge rescue=true` 补台账才并回。
+
+- 资格门槛 `hasFailedDeliveryLineageSubject`（`src/core/needs-you/delivery-lineage.ts:114`）：
+  `status` ∈ {`failed`, `cancelled`}、head/base 都是**可判定的非空提交指称**、且 `head ≠ base`。
+  不满足 ⇒ **无资格**：不算 unmerged，也不算 unknown（压根没有交付）；
+- 判定 `probeFailedDeliveryLineage`（同文件 :127）：探针 true ⇒ merged / false ⇒ unmerged /
+  null 或抛错 ⇒ unknown —— 与 completed 路径**同一把尺**（`git merge-base --is-ancestor`）。
+- 扫描窗口：未并回清单此前只扫 `done` 视图的结果窗；本单起**另开一个 `failed` 结果窗**
+  （`src/stratix-gateway/mcp/tools/governance.ts:843` 的 `readFailedResultsWindow`），
+  两个窗口合起来扫（:948）。
+- **排除事实照旧两类**：① discard 账本（第一类）；② 合并台账（第二类 —— 台账记了已并回且
+  台账提交在基线血统上 ⇒ 不列）。failed 交付走**产品原生并回**（`stratix_delivery_merge
+  merge_failed=true`）后落的那行台账，就是第二类排除事实 ⇒ **并回后该交付随即不再出现在清单里**
+  （契约三态之三）。
+- 零交付的 failed（`head == base`）**不进清单**，也**不混进 `unknown_count`** ——
+  清单里的一行就是「有一笔交付悬着」，零交付没有悬着的交付。
