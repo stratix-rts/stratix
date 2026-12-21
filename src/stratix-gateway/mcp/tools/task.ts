@@ -3391,6 +3391,10 @@ export const taskStatusTool: ToolSpec = {
     '任务死于跨重启对账（failureCode=reconciled_after_restart）且宿主挂了对账判死读口时，额外返回 reconcile_death',
     '（判死回执 details：走的哪条通道、死因码、三方证据摘要、applied/terminal_before_channel 区分「本通道落的库」',
     '与「既有通道已落终态只留痕」）。',
+    'pending_questions 恒在（空数组 = 没有待裁决提问）：worker 在执行中问「合同漏了」（写在工作区的',
+    'contract-question.json）时实时带出 —— question 提问原文、blocking 是否阻塞、asked_at 提问落盘毫秒时间、',
+    'requested_paths 声称漏列的落点；提问被裁决后（改名 .answered 归档）自动回落为空数组。读不干净时',
+    '（文件坏 / 超限）额外带一行 pending_questions_warning，提问按无提问处理，查询本身不受影响。',
     '错误：task_not_found（store 与库行都不存在，含 GC 已删除）/ internal_error（库读失败）。',
   ].join('\n'),
   inputSchema: {
@@ -3463,6 +3467,16 @@ export const taskStatusTool: ToolSpec = {
       ? ((await host.taskReconcileDeaths(task.id))?.[0] ?? null)
       : null;
 
+    // 未裁决合同提问（@since task_1797841297758_5）：实时读工作区提问文件的现场 ——
+    //   worker 在执行中问「合同漏了」时，派单方查单就能看到，不用等任务收尾。
+    //   读口缺席（stdio 等宿主）/ 查无工作区登记 ⇒ 按空数组兜底（**恒有**这个键，
+    //   消费方 `length === 0` 即「没有待裁决提问」）；读口不炸：异常已折叠在读口内。
+    const pendingQuestionsReading = host.pendingContractQuestions
+      ? await host.pendingContractQuestions(task.id)
+      : null;
+    const pendingQuestions = pendingQuestionsReading?.questions ?? [];
+    const pendingQuestionsWarning = pendingQuestionsReading?.warning;
+
     return toToolResult({
       ok: true,
       data: {
@@ -3478,6 +3492,18 @@ export const taskStatusTool: ToolSpec = {
         driver: task.driver ?? null,
         // 未显式传 timeout_ms 时才带（b 方案）：与受理回执的 timeout_default_warning 同名同文案。
         ...(timeoutDefaultWarning ? { timeout_default_warning: timeoutDefaultWarning } : {}),
+        // 未裁决合同提问（@since task_1797841297758_5）：**恒有**这个键（空数组兜底 ——
+        //   读口缺席 / 无提问 / 已回答 / 工作区已回收都落到这里），消费方 `length === 0`
+        //   即「没有待裁决提问」，不用判 undefined；warning 读不干净才带，一行人话、
+        //   不回显文件内容（内容是 worker 的现场，读口不替它发言）。
+        pending_questions: pendingQuestions.map((item) => ({
+          question: item.question,
+          blocking: item.blocking,
+          asked_at: item.askedAt,
+          requested_paths: item.requestedPaths,
+          ...(item.assumption !== undefined ? { assumption: item.assumption } : {}),
+        })),
+        ...(pendingQuestionsWarning ? { pending_questions_warning: pendingQuestionsWarning } : {}),
         created_at: task.createdAt,
         started_at: task.startedAt,
         ended_at: task.endedAt,

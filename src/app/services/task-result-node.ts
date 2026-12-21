@@ -26,6 +26,7 @@ import {
   type TaskPageCursor,
 } from './persistence/task-record-dao';
 import { parseTaskArtifacts, parseTaskArtifactsJson } from './task-artifacts';
+import { readPendingContractQuestionIn } from './dispatch-contract-question-node';
 import type { TaskDeliveryAudit } from './task-delivery';
 import { readTaskDeliveryAudit } from './task-delivery-node';
 import { markTaskEnvelopeRead } from './task-envelope-read';
@@ -422,6 +423,17 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       entry?.artifactDirectory ?? path.join(options.dataDir, 'task-artifacts', task.id),
     );
     const workspace = await workspaceChanges(entry, task, rescueDir);
+    // 未裁决合同提问（@since task_1797841297758_5）：**实时**读工作区的提问文件现场 ——
+    //   只看文件在不在，不做 status 过滤（任务跑着时 worker 也可能已经把问题写下了，
+    //   派单方恰恰要在这时看到）。读口不炸：一切异常在 readPendingContractQuestionIn
+    //   内折叠成空数组 + warning；工作区已回收 / 目录不在 ⇒ 这里的 read 直接 ENOENT ⇒ 空数组。
+    //   warning 不进信封（细目只走 stratix_task_status 的 pending_questions_warning）。
+    //   **恒写键**（空数组兜底）：批量视图与单条读口走同一个 project() ⇒ task_267 契约
+    //   「除 goalPrompt 外逐字段一致」自动保住。
+    const pendingQuestions = entry
+      && entry.state !== 'recycled' && entry.state !== 'reclaimed'
+      ? (await readPendingContractQuestionIn(entry.directory, task.id)).questions
+      : [];
     const diffPath = rescueDir
       ? await existingPath(path.join(rescueDir, 'workspace.diff'))
         ?? await existingPath(path.join(rescueDir, 'uncommitted.diff'))
@@ -537,6 +549,9 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       ...(projection.includeGoalPrompt
         ? { goalPrompt: task.prompt.trim().length > 0 ? task.prompt : null }
         : {}),
+      // 未裁决合同提问（@since task_1797841297758_5）：**恒有**这个键（空数组兜底）——
+      //   消费方 `length === 0` 即「没有待裁决提问」，不用判 undefined。
+      pendingQuestions,
     };
   };
 

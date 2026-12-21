@@ -6,6 +6,7 @@ import type {
 
 import type { TaskQueueReason } from '../../core/task';
 
+import type { PendingContractQuestionSummary } from './dispatch-contract-question';
 import type { TaskResultEvaluation } from './eval-optimize-loop';
 import type { ShellActivityAnnotation } from './task-shell-ledger';
 
@@ -78,6 +79,19 @@ export type TaskResultEnvelope = Omit<EngineTaskResultEnvelope<TaskResultEvaluat
    * 缺省 = 没有残留记录（字段整个不出现；消费方按「无附注」处理）。
    */
   readonly shells?: ShellActivityAnnotation | null;
+  /**
+   * 当前**未裁决**的合同提问（@since task_1797841297758_5）—— 实时读任务工作区
+   *   `.stratix-scratch/contract-question.json`（worker 问「合同漏了」用的盘面通道）。
+   *
+   * 语义（**读口不炸**原则）：
+   *   - 没问过 / 已回答（改名 `.answered` 归档）/ 工作区已回收 ⇒ **空数组**（投影恒写键 ——
+   *     消费方不用判 `undefined`，`length === 0` 即「没有待裁决的提问」）；
+   *   - 坏文件 / 超限 / 盘面异常 ⇒ 空数组兜底（异常细目只走 `stratix_task_status` 的
+   *     `pending_questions_warning`，信封侧不携带）；
+   *   - 本类型**可选**（`?`）纯为兼容字段落地前的既有夹具；生产投影（task-result-node）
+   *     恒写键 —— 「字段恒在」由投影与契约测试钉住，不由类型系统的可选性代言。
+   */
+  readonly pendingQuestions?: readonly PendingContractQuestionSummary[];
 };
 
 export interface TaskResultRelation {
