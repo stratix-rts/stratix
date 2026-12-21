@@ -612,7 +612,11 @@ interface AgentError {
    ⇒ **server 段当前即已对外可见**（主面与副驾端点的 world_snapshot 实测均带三键），真正待下次重启才变的是
    `build` 指纹本身；本次未重启任何服务。**遗留**：§5.6 传输矩阵表把 worker 件数写成「11 件」，与实现（10）
    及 §2.0.3（「十件」）不符 —— 纯文档笔误，在本任务写范围（`docs/AGENT-COMPAT.md` + `reports/weak-model/**`）
-   之外，留待文档修订任务更正。
+   之外，留待文档修订任务更正。**已更正（task_1797848993008_18 · 文档修订单）**：`docs/MCP-SPEC.md` §5.6 的
+   worker 白名单已改「10 件」、`tool_count` 已改「77 件」，并新增 MCP 协议版本 `2024-11-05` 一行；
+   当前口径以 `docs/MCP-SPEC.md` §5.6 与 `docs/agent-compat-matrix.md` §1 为准（`npm run check:compat-matrix` 钉住）。
+   本条上面的「主面 76 / 副驾 60 / worker 10」是 2026-12 那次真机实测的**当时**件数、原样保留不改
+   （工具面此后按 §5.5 只加不删增到 77 件；副驾白名单另按 `src/stratix-gateway/mcp/copilot.ts` 独立维护，现 56 件）。
 6. - [x] Omarchy 只接公开探测与安装/登录入口；执行仍走受控 Adapter。
    **进展（task_1797444860067_17 核验）**：公开探测面已落 —— 探测词表 `omarchy`（installSource
    分类 `/usr/share/omarchy/`、`~/.local/share/omarchy/` 一族）+ 认证指示面登记
