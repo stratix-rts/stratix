@@ -74,3 +74,80 @@ adapter 钉 26.14.0 是**车道级缺省**（`MINIMAX_NODE_VERSION`）。per-cha
 2. 派一条试墨冒烟任务（minimax 车道），应不再出现 native-preflight blocked；
 3. 若仍 blocked：读 blocked reason 里的「双方各是什么 / 差在哪 / 怎么对齐」三段，
    按分流表（§2b）归类处理；禁止放宽 preflight 判定来「修」它。
+
+## 4. 2026-12-21 重建后实录
+
+> 实录对象：**task_1797841244810_1**（冒烟单「试墨 minimax 车道真机链路 + MINIMAX-LANE-REBUILD 补实录」）。
+> 执行体 = 试墨（`characters.kind=minimax`）⇒ 本节数据是 **minimax 车道上的真机数据**，不是复现、不是推断。
+> **本单没做 rebuild**（按 §2b 分流表：12-21 这个形态属「观测腿 env 未同源」⇒ 升级 gateway 后重派即可，不必重编）。
+
+### 4.1 派发记录（`stratix.db.sqlite` · `character_tasks` 行）
+
+| 字段 | 值 |
+|---|---|
+| `id` | `task_1797841244810_1` |
+| `character_id` | `character_1796571327440_3`（试墨，`characters.kind=minimax`） |
+| `instance_id` | `wsp_sandbox` |
+| `driver` | `external:xunji`（派单方 driver 身份，非执行通道） |
+| `session_id` | `mvs_851490332bf64690a4741d97d5a5e76a`（= 本 worker 会话） |
+| `created_at` / `started_at` | `1797841244810`（2026-12-21T16:20:44+08:00） / `1797841244819`（+9s） |
+| `timeout_ms` / `idle_timeout_ms` | `1200000` / `600000` |
+
+### 4.2 探测面：native-preflight 未拦截（对比修复前的 blocked）
+
+- 修复前**同车道同角色**的实测（`task_1797792104028_4`，2026-12-21T02:41:44+08:00，failed），`output` 原文：
+  「CLI 拉起失败：worker native 依赖探测不一致（拉起前拦截）：真实 exec 路径上的 node 与链路上另一条腿不是同一颗
+  ⇒ 探测面与实跑面不同源 …… 差在哪：版本不同（v24.22.1 ⇄ v26.14.0）；ABI 不同（NODE_MODULE_VERSION 137 ⇄ 147）」
+  ⇒ 旧形态 = **被拦在拉起前**，CLI 根本没起来。
+- 本单：CLI 被真机拉起并跑（§4.3 的进程树就是该 CLI 自身）⇒ **未被 native-preflight 拦截**。
+- 探测跑腿 env 同源修复（task_1797821517227_1）已在本仓基线内：
+  `src/app/services/cli-transport/native-preflight.ts:151`（`NativeNodeRunInput.env` 必填）、
+  `:1344`（`defaultNodeRunner` 的 `spawnSync` 带 `env: { ...input.env }`），
+  随该单 WIP 提交 `ba98736f` 落进 origin/master（`git merge-base --is-ancestor ba98736f HEAD` ⇒ 真）。
+- **未取回的证据**：本单走的是「双腿一致 ⇒ ok 放行」还是「探针 unknown ⇒ 放行 + warning」两条放行路径中的哪一条，
+  worker 侧看不到 gateway 日志（本任务 `execution/logs/` 为空），**故不下断言**。
+  能确认的只有「未被拦截」这一结果本身。
+
+### 4.3 执行面：§0 双腿表在本单上的实测对照
+
+实跑命令（`ps` 读到的 worker 自身 argv）：
+`mise exec node@26.14.0 -- npx -y -p @minimax-ai/code@0.8.3 mcode exec <prompt> --output-format stream-json --permission smart`
+进程链：`bwrap → sh → npm exec mcode exec … → minimax-code`。
+
+| 腿 | 本单实测 | §0 表「正常形态」 | 对齐 |
+|---|---|---|---|
+| spawn env PATH 腿（PATH 上第一个 node） | `/home/hotjp/.local/share/mise/installs/node/26.14.0/bin/node`（worker 进程 env 的 PATH 第 16/47 段；其前 15 段**均无** node） | mise 钉版 node@26.14.0（ABI 147） | 是 |
+| exec 腿（真跑进程） | `node -v` = `v26.14.0`；`process.versions.modules` = `147` | 同一颗 26.14.0/147 | 是 |
+
+- 旧形态里的外来腿（node-v24.22.1 / ABI 137）**本单已不在 PATH 上**：PATH 上的 node 候选只有
+  钉版 `26.14.0`、mise shims（→ 26.14.0）、`/usr/bin/node` `v26.12.0`（ABI 同为 147）。
+  ⇒ 本次 spawn env 上**不具备产生 ABI 漂移的条件**（间接证据，非探测面自证）。
+- `MISE_ACTIVATE_AGGRESSIVE=1` 在本 worker 进程 env 里实测存在（由 adapter `prepare` 置位，
+  `src/app/services/cli-transport/adapters/minimax.ts:595` 起）—— 这是 §0 里 exec 腿要同源的前提之一。
+
+### 4.4 产物 ABI 复核（§1 ④ 的只读等价实测）
+
+两个 npx 缓存目录的 better-sqlite3 **12.11.1** 原生 binding 在 26.14.0（`abi=147`）下 **load-ok**：
+`~/.npm/_npx/8b417379897a03ba/…`、`~/.npm/_npx/96a4c4767ab25d09/…`。
+
+**§1 ④ 命令的勘误（不影响判定）**：better-sqlite3 12.11.1 的 `module.exports` 就是 `Database` 构造器本身，
+`require('better-sqlite3')` 的返回值上**没有** `.Database` 属性 ⇒ §1 ④ 抄的 `new D.Database(':memory:')`
+会抛 `TypeError: D.Database is not a constructor`（此时原生 binding **已加载成功**，报错发生在取属性那一步）。
+本单实测写法：`new (require('<包根>'))(':memory:').exec('create table t(a)')` ⇒ 通过。
+
+### 4.5 「修复后首条冒烟」的时间序
+
+| 时刻（+08:00） | 任务 | 车道 / driver | 结果 |
+|---|---|---|---|
+| 2026-12-21 02:41:44 | `task_1797792104028_4` | 试墨（minimax） | failed —— native-preflight **blocked**（v24.22.1 ⇄ v26.14.0 / ABI 137 ⇄ 147） |
+| 2026-12-21 06:31:33 | `task_1797805893679_15` | driver=dsh（非 minimax adapter） | completed |
+| 2026-12-21 10:51:57 | `task_1797821517227_1` | 修复单（跑腿 env 同源） | — |
+| 2026-12-21 16:20:44 | **`task_1797841244810_1`（本单）** | 试墨（minimax） | **派得出 → 跑得完**（探测未拦截、CLI 真跑） |
+
+试墨（`kind=minimax`）在修复单之后的**第一条**任务即本单 ⇒ **探测跑腿 env 同源修复（task_1797821517227_1）后的首条冒烟通过**。
+
+### 4.6 交付形态
+
+本单交付物 = 本节 + `reports/weak-model/task_1797841244810_1.md`。
+**工作树留痕；未 commit / 未 push / 未开 PR / 未 merge / 未写主检出**
+（写范围：`docs/MINIMAX-LANE-REBUILD.md`、`reports/weak-model/**`）。
