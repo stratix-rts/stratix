@@ -651,6 +651,9 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     // 追加指令审计口（steer S2b / mission_1796770596115_10）：给了才传 ——
     //   受理一条追加指令时落一行审计（组合根给的落盘实现）。缺省 = 不注（行为不变）。
     ...(deps.onTaskSteer ? { onTaskSteer: deps.onTaskSteer } : {}),
+    // 墙钟延长审计口（steer 延时模式，@since task_1797841281754_3）：给了才传 ——
+    //   受理一次墙钟延长落一行审计（组合根给的落盘实现）。缺省 = 不注（行为不变）。
+    ...(deps.onTaskTimeoutExtend ? { onTaskTimeoutExtend: deps.onTaskTimeoutExtend } : {}),
     expWeight: deps.expWeight,
     provideContext: deps.provideContext,
     // M0 端口（@since v3.3，task_172 / DESIGN-workspace §8「M0-02」「M0-06」行）：

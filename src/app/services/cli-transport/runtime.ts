@@ -1881,7 +1881,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       adapter.watchdogTimeoutMs > 0
         ? startedAt + adapter.watchdogTimeoutMs
         : null;
-    const wallClockDeadlineAt: number | null =
+    let wallClockDeadlineAt: number | null =
       callerDeadlineAt === null
         ? adapterDeadlineAt
         : adapterDeadlineAt === null
@@ -1895,6 +1895,47 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         wallClockFired = true;
         terminate('timeout');
       }, delayMs);
+    }
+
+    /**
+     * 墙钟**续期**句柄（steer 延时模式，@since task_1797841281754_3）——
+     *   追加授权受理后，派单侧（task-service）把合同墙钟的到期时刻往后推；
+     *   本单已武装的 timer 必须跟着同一个时刻走，否则外层巡检已按新期限放行、
+     *   本进程的 timer 还按旧期限到点杀（两端锚点再度分叉，B-2 的教训同款）。
+     * 口径（四条，硬）：
+     *   1. **只延不缩**：`at` 不比当前到期时刻更晚 ⇒ 拒（返回 false）——「缩」在受理层就不可表达；
+     *   2. **已触发 ⇒ 拒**：墙钟已到点（含收尸 abort 记账的那一路），事后回填没有意义；
+     *   3. **未武装 / 非有限 ⇒ 拒**：没有墙钟的单不凭空造一个；时刻不合法不收；
+     *   4. 受理成功 ⇒ 清旧 timer、按新到期时刻重排**同一条** terminate('timeout') 通路
+     *      （不另建计时器体系，与 P1-4 adapter 看门狗共用既有 wall-clock 通道）。
+     * 返回是否受理（false = 调用方只记日志、不视为失败）。
+     */
+    const extendDeadlineAt = (at: number): boolean => {
+      if (wallClockFired || !wallClockArmed) return false;
+      if (!Number.isFinite(at)) return false;
+      if (wallClockDeadlineAt !== null && at <= wallClockDeadlineAt) return false;
+      const previousDeadlineAt = wallClockDeadlineAt;
+      wallClockDeadlineAt = Math.max(previousDeadlineAt ?? at, at);
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => {
+        wallClockFired = true;
+        terminate('timeout');
+      }, Math.max(0, wallClockDeadlineAt - Date.now()));
+      logger(
+        `[cli-transport] ${adapter.kind} wall-clock 续期受理：到期时刻 ` +
+          `${previousDeadlineAt} → ${wallClockDeadlineAt}（同一条 timeout 通路重排）`
+      );
+      return true;
+    };
+    // 派单侧登记续期句柄的钩子：武装裁定完成后递出（缺省 = 不注 ⇒ 零行为变更，
+    //   与 `workspace` / `onIdleCheck` 同一条既有先例）。钩子抛错只记日志——
+    //   登记失败不影响本轮 spawn 的既有行为（与收割回执钩子的口径一致）。
+    if (effective.onWallClockArmed !== undefined) {
+      try {
+        effective.onWallClockArmed({ extendDeadlineAt });
+      } catch (error) {
+        logger(`[cli-transport] wall-clock 武装钩子抛错（忽略，不改行为）：${describe(error)}`);
+      }
     }
 
     let idleTimer: ReturnType<typeof setTimeout> | undefined;

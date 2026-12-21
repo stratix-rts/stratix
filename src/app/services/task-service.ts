@@ -2686,6 +2686,11 @@ export interface TaskServiceDeps {
   /** 追加指令的审计口（steer S2，缺省不记）：每受理一条调一次；抛错只记日志。 */
   readonly onTaskSteer?: (entry: TaskSteerAuditEntry) => void;
   /**
+   * 墙钟延长的审计口（steer 延时模式，@since task_1797841281754_3；缺省不记）：
+   * 每受理一次延长调一次；抛错只记日志（与 {@link TaskServiceDeps.onTaskSteer} 同一条口径）。
+   */
+  readonly onTaskTimeoutExtend?: (entry: TaskTimeoutExtendAuditEntry) => void;
+  /**
    * **拉取式回合的 usage 落账口**（SAC L2 · v1.60；缺省不接 = 不落账，行为逐字不变）。
    *
    * why 是口而不是服务内直写账本：落盘目录（dataDir）归 service 进程管，执行环可能住在
@@ -3060,10 +3065,49 @@ export interface TaskSteerAuditEntry {
   readonly mode: 'resume' | 'restart';
 }
 
+/** 墙钟延长的受理结果（与 TaskSteerOutcome 同一设计口径：失败面装进 code，不抛）。 */
+export type TaskTimeoutExtendOutcome =
+  | {
+      readonly ok: true;
+      readonly taskId: string;
+      /** 受理延长那一刻的相位（只有 running 受理 ⇒ 恒 'running'）。 */
+      readonly taskStatus: TaskStatus;
+      /** 延长前的绝对到期时刻（epoch ms）。 */
+      readonly oldDeadlineAt: number;
+      /** 延长后的绝对到期时刻（epoch ms；= old + timeoutMs）。 */
+      readonly newDeadlineAt: number;
+      /** 本受理加上的毫秒数（= 调用方给的 timeoutMs）。 */
+      readonly addedMs: number;
+      readonly at: number;
+    }
+  | {
+      readonly ok: false;
+      /** not-found：任务不存在；not-running：只有 running 受理；no-deadline：未开工或无硬超时（没有可延的期限）；
+       *  invalid-input：时长 / 理由不合法。 */
+      readonly code: 'not-found' | 'not-running' | 'no-deadline' | 'invalid-input';
+      readonly status: TaskStatus | null;
+      readonly message: string;
+    };
+
+/** 审计：每受理一次墙钟延长记一条（组合根落 task-artifacts/<taskId>/path-authorizations.jsonl）。 */
+export interface TaskTimeoutExtendAuditEntry {
+  readonly taskId: string;
+  readonly characterId: string;
+  readonly who: string;
+  readonly at: number;
+  readonly oldDeadlineAt: number;
+  readonly newDeadlineAt: number;
+  readonly reason: string;
+}
+
 /** abort 的原因（只进日志 / signal.reason；不进任务失败原因 —— 续轮不算失败）。 */
 export const TASK_STEER_ABORT_REASON = '追加指令：中止当前轮后续一轮';
 /** 追加指令长度上限（码点）；超长拒收，不静默截断。 */
 export const MAX_TASK_STEER_INSTRUCTION_LEN = 8000;
+/** 墙钟单次延长上限（ms，@since task_1797841281754_3）：与工具 schema maximum 同一口径。 */
+export const MAX_TASK_TIMEOUT_EXTENSION_MS = 3600000;
+/** 延长理由长度上限（码点）；超长拒收，不静默截断（与追加指令同一策略）。 */
+export const MAX_TASK_TIMEOUT_REASON_LEN = 2000;
 // @since task-engine-extract-s2：以下三个（尾部上限 + resume/restart 两段续轮文案）迁入
 //   @stratix/task-engine（packages/task-engine/src/steer-prompt.ts，逐字迁移）—— 本文件只做再导出，
 //   消费方 import 路径不变。
@@ -3596,6 +3640,18 @@ export interface TaskService {
    * 没有就重发原合同并带上追加指令；状态全程保持 running。只认 running 且本进程有执行现场的任务。
    */
   steerTask(taskId: string, instruction: string, by: string): Promise<TaskSteerOutcome>;
+  /**
+   * 运行中延长合同墙钟（steer 延时模式，@since task_1797841281754_3）：把任务的有效硬超时
+   * 从当前期限起再加 `timeoutMs`（**只延不缩**——收的是增量，合同期限只会更晚），全程保持 running。
+   * 只认 running 且本进程算得出绝对到期时刻的任务；受理即落一条审计（走
+   * {@link TaskServiceDeps.onTaskTimeoutExtend}）并给在飞轮次的墙钟重排同一到期时刻。
+   */
+  extendTaskTimeout(
+    taskId: string,
+    timeoutMs: number,
+    reason: string,
+    by: string
+  ): Promise<TaskTimeoutExtendOutcome>;
   /**
    * steer 投递结局读口（task_1797364262794_1）—— 消费最近一次受理追加指令的**投递层**结局
    * （**非阻塞快照**，立即回、不挂起；`queued` 是投递中间态，最终以 delivered / bounced 为准）：
@@ -4392,9 +4448,31 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     readonly controller: AbortController;
     readonly done: Promise<void>;
     readonly finish: () => void;
+    /**
+     * 本轮墙钟的**续期句柄**（steer 延时模式，@since task_1797841281754_3）——
+     *   spawn 时经 {@link SpawnOptions.onWallClockArmed} 由 runtime 递进来（见
+     *   {@link wallClockRegistrarFor}）。缺省 undefined = 本轮没登记到（轮次收尾后、
+     *   或没走带钩子的现场）⇒ 延长照常受理，只是没有在飞计时器可重排（下一轮自会按新合同武装）。
+     */
+    extendDeadlineAt?: (at: number) => boolean;
   }
   /** characterId → 实际 transport 轮次；stopForAssignmentMove 等待它完整收尾后才返回。 */
   const activeRuns = new Map<string, ActiveTaskRun>();
+  /**
+   * 墙钟续期句柄的**登记器**（steer 延时模式，@since task_1797841281754_3）——
+   *   四个任务轮 spawn 现场（首发 / 续段 / steer 续轮 / pull 轮）统一传
+   *   `onWallClockArmed: wallClockRegistrarFor(task)`：runtime 墙钟武装完成后，这里把
+   *   `extendDeadlineAt` 记到**同一把钥匙**（characterId）下、且 taskId 相符的那一条 activeRuns 上。
+   *   why 经 characterId 而不是闭包直写：轮次对象是 spawn 现场里 inline 建的，句柄要在
+   *   `extendTaskTimeout`（完全不同的调用栈）里被找到 ⇒ 只能经服务级的 activeRuns 这个共同锚点。
+   *   心跳轮不登记（非任务轮，没有「合同期限」可言）。
+   */
+  const wallClockRegistrarFor =
+    (task: CharacterTask) =>
+    (api: { readonly extendDeadlineAt: (at: number) => boolean }): void => {
+      const run = activeRuns.get(task.characterId);
+      if (run && run.taskId === task.id) run.extendDeadlineAt = api.extendDeadlineAt;
+    };
   /** kind → **真实** transport 缓存（IPC 桥的 transport 无状态可缓存；省一次工厂往返）。 */
   const transports = new Map<AgentKind, TaskTransportPort>();
 
@@ -6270,6 +6348,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           ? { idleTimeoutMs: pullLane.idleTimeoutMs }
           : {}),
         onIdleCheck,
+        // 墙钟续期句柄登记（steer 延时模式）：延长受理后，在飞轮次的计时器跟着新期限重排。
+        onWallClockArmed: wallClockRegistrarFor(task),
         cwd,
         executionEnvironment: lease?.executionEnvironment ?? {},
         // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
@@ -8133,6 +8213,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                     ? { idleTimeoutMs: steerLane.idleTimeoutMs }
                     : {}),
                   onIdleCheck,
+                  // 墙钟续期句柄登记（steer 延时模式）：延长受理后，在飞轮次的计时器跟着新期限重排。
+                  onWallClockArmed: wallClockRegistrarFor(task),
                   cwd,
                   executionEnvironment: workspaceLease?.executionEnvironment ?? {},
                   // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
@@ -8422,6 +8504,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                   ? { idleTimeoutMs: taskLane.idleTimeoutMs }
                   : {}),
                 onIdleCheck,
+                // 墙钟续期句柄登记（steer 延时模式）：延长受理后，在飞轮次的计时器跟着新期限重排。
+                onWallClockArmed: wallClockRegistrarFor(task),
                 cwd,
                 executionEnvironment: workspaceLease?.executionEnvironment ?? {},
                 // 挂载任务的工作区段（@since task_1797277180972_7）：看门狗的 git 提交活性信号源。
@@ -8724,6 +8808,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                   ? { idleTimeoutMs: continuationLane.idleTimeoutMs }
                   : {}),
                 onIdleCheck,
+                // 墙钟续期句柄登记（steer 延时模式）：延长受理后，在飞轮次的计时器跟着新期限重排。
+                onWallClockArmed: wallClockRegistrarFor(task),
                 // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 同 runTask 一口径。
                 cwd,
                 executionEnvironment: lease?.executionEnvironment ?? {},
@@ -9321,6 +9407,123 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     return { ok: true, taskId, status: task.status, mode };
   };
 
+  /**
+   * 运行中延长合同墙钟（steer 延时模式，@since task_1797841281754_3）——
+   *   口径（与 steerTask 同一条受理链的形状：校验 → 状态写 → 审计 → 现场生效，失败面装进 code 不抛）：
+   *   1. **入参校验**：timeoutMs 必须是 1..MAX_TASK_TIMEOUT_EXTENSION_MS 的正整数（收的是**增量**，
+   *      ⇒ new 必然晚于 old，「缩」在这条口径下**不可表达**——状态②的「缩 / 非法」由工具层对
+   *      非法入参的拒收覆盖）；reason trim 后 1..MAX_TASK_TIMEOUT_REASON_LEN 码点，进审计留痕。
+   *   2. **只认 running**：其余相位拒 `not-running`（现行 steer 文案口径一致，不扩面）。
+   *   3. **期限可算才受理**：`absoluteDeadlineAt` 算不出（没开工 / 无硬超时）⇒ 拒 `no-deadline`
+   *      —— 没有可延的期限不凭空造一个。
+   *   4. **合同写**：`task.timeoutMs` 在**当前值**上累加（缺省按 defaultTimeoutMs 记账），
+   *      setState + persist 同一拍；兜底巡检（reapTimedOutTasks）读的是状态面的同一份账
+   *      ⇒ 下一拍巡检自动按新期限放行，无需另改。
+   *   5. **审计**：`deps.onTaskTimeoutExtend` try/catch 仿 steer 的样板（抛错只记日志，不回滚受理）。
+   *   6. **在飞轮次生效**：`activeRuns` 命中且 taskId 相符时调登记进来的 `extendDeadlineAt`
+   *      —— runtime 拒收（已触发 / 未武装）只记日志，**不判失败**：合同已经改了，
+   *      下一轮 spawn 自会按新期限武装；在飞计时器若已到点，杀是它应得的裁决。
+   */
+  const extendTaskTimeout = async (
+    taskId: string,
+    rawTimeoutMs: number,
+    rawReason: string,
+    rawBy: string
+  ): Promise<TaskTimeoutExtendOutcome> => {
+    const reason = rawReason.trim();
+    const by = rawBy.trim() || 'unknown';
+    const validTimeoutMs =
+      typeof rawTimeoutMs === 'number' &&
+      Number.isInteger(rawTimeoutMs) &&
+      rawTimeoutMs >= 1 &&
+      rawTimeoutMs <= MAX_TASK_TIMEOUT_EXTENSION_MS;
+    const validReason =
+      reason.length > 0 && Array.from(reason).length <= MAX_TASK_TIMEOUT_REASON_LEN;
+    if (!validTimeoutMs || !validReason) {
+      return {
+        ok: false,
+        code: 'invalid-input',
+        status: null,
+        message:
+          `延长时长必须是 1..${MAX_TASK_TIMEOUT_EXTENSION_MS} 的整数毫秒，` +
+          `理由 trim 后须为 1..${MAX_TASK_TIMEOUT_REASON_LEN} 个码点`,
+      };
+    }
+    const task = coreTaskById(taskId);
+    if (!task) {
+      return { ok: false, code: 'not-found', status: null, message: `任务「${taskId}」不存在` };
+    }
+    if (task.status !== 'running') {
+      return {
+        ok: false,
+        code: 'not-running',
+        status: task.status,
+        message: `任务「${taskId}」当前是 ${task.status} 相位，只有运行中的任务能延长墙钟`,
+      };
+    }
+    const oldDeadlineAt = absoluteDeadlineAt(taskId);
+    if (oldDeadlineAt === undefined) {
+      return {
+        ok: false,
+        code: 'no-deadline',
+        status: task.status,
+        message: `任务「${taskId}」没有可延的墙钟期限（未开工或没有配置硬超时）`,
+      };
+    }
+    const at = Date.now();
+    const newDeadlineAt = oldDeadlineAt + rawTimeoutMs;
+    const updated: CharacterTask = {
+      ...task,
+      timeoutMs: (task.timeoutMs ?? defaultTimeoutMs) + rawTimeoutMs,
+    };
+    manager.store.setState((state) => ({
+      ...state,
+      tasks: state.tasks
+        ? state.tasks.map((candidate) => (candidate.id === taskId ? updated : candidate))
+        : state.tasks,
+    }));
+    persist(taskEventToRecord(updated));
+    recorder.step(task.id, '已延长墙钟', `+${rawTimeoutMs}ms → ${new Date(newDeadlineAt).toISOString()}`);
+    if (deps.onTaskTimeoutExtend) {
+      try {
+        deps.onTaskTimeoutExtend({
+          taskId,
+          characterId: task.characterId,
+          who: by,
+          at,
+          oldDeadlineAt,
+          newDeadlineAt,
+          reason,
+        });
+      } catch (error) {
+        logger(`[task-service] 墙钟延长审计回调抛错（${taskId}）：${describe(error)}`);
+      }
+    }
+    const run = activeRuns.get(task.characterId);
+    if (run && run.taskId === taskId && run.extendDeadlineAt !== undefined) {
+      try {
+        const accepted = run.extendDeadlineAt(newDeadlineAt);
+        if (!accepted) {
+          logger(
+            `[task-service] 墙钟延长已入账，但在飞轮次拒收续期（${taskId}）：` +
+              `计时器未武装或已触发 —— 下一轮 spawn 自会按新期限武装`
+          );
+        }
+      } catch (error) {
+        logger(`[task-service] 墙钟续期句柄抛错（${taskId}）：${describe(error)}`);
+      }
+    }
+    return {
+      ok: true,
+      taskId,
+      taskStatus: task.status,
+      oldDeadlineAt,
+      newDeadlineAt,
+      addedMs: rawTimeoutMs,
+      at,
+    };
+  };
+
   const evaluationWorkspacePreparations = new Map<string, Promise<TaskWorkspaceLease>>();
   const evaluationWorkspaces = new Map<string, TaskWorkspaceLease>();
   const evaluationSettlements = new Map<string, Promise<CharacterTask | null>>();
@@ -9500,6 +9703,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     // 执行体在场只读探针（@since task_1797792082052_2 · mission_103 P1）：孤儿任务的受控出口靠它。
     taskExecutionSite,
     steerTask,
+    // 墙钟延长（steer 延时模式，@since task_1797841281754_3）：运行中受理 → 合同改 → 审计 → 现场续期。
+    extendTaskTimeout,
 
     // steer 投递结局读口（task_1797364262794_1）：受理登记 → 续轮投递现场落账 → 这里消费。
     steerDeliveryOutcome,

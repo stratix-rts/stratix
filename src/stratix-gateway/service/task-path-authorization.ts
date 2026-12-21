@@ -100,6 +100,46 @@ async function appendAudit(filePath: string, entry: unknown): Promise<void> {
   await fs.appendFile(filePath, `${JSON.stringify(entry)}\n`, 'utf8');
 }
 
+/** steer 延时模式的审计行形状（@since task_1797841281754_3；与 TaskTimeoutExtendAuditEntry 同源）。 */
+export interface TaskTimeoutExtensionAuditRecord {
+  readonly taskId: string;
+  readonly characterId: string;
+  /** 谁授权的延长（driver 名 / 用户标识）。 */
+  readonly who: string;
+  /** 受理时刻（epoch ms）。 */
+  readonly at: number;
+  /** 延长前的绝对到期时刻（epoch ms）。 */
+  readonly old_deadline_at: number;
+  /** 延长后的绝对到期时刻（epoch ms；= old + timeout_ms）。 */
+  readonly new_deadline_at: number;
+  /** 授权理由（1..2000 码点，受理时已 trim）。 */
+  readonly reason: string;
+}
+
+/**
+ * 墙钟延长的审计落盘（steer 延时模式，@since task_1797841281754_3）——
+ *   **与路径扩权审计同一个文件、同一个写口**：`task-artifacts/<taskId>/path-authorizations.jsonl`，
+ *   复用 {@link authorizationAuditPath} + {@link appendAudit}（mkdir recursive + 一行一条 JSON 追加）。
+ *   用 `kind` 键区分两类授权行（路径扩权行不带 kind，延时行 `kind: 'timeout_extension'`），
+ *   其余字段与既有行的「谁 / 何时 / 对什么 / 凭什么」风格对齐。
+ * 调用方（组合根）fire-and-forget：落盘失败不影响受理结果（与 steer 审计同一条口径）。
+ */
+export async function appendTaskTimeoutExtensionAudit(
+  dataDir: string,
+  entry: TaskTimeoutExtensionAuditRecord
+): Promise<void> {
+  await appendAudit(authorizationAuditPath(dataDir, entry.taskId), {
+    kind: 'timeout_extension',
+    taskId: entry.taskId,
+    characterId: entry.characterId,
+    who: entry.who,
+    at: entry.at,
+    old_deadline_at: entry.old_deadline_at,
+    new_deadline_at: entry.new_deadline_at,
+    reason: entry.reason,
+  });
+}
+
 function projectG2(review: TaskDeliveryReview): TaskPathAuthorizationG2 {
   return {
     status: review.status,

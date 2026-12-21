@@ -2852,6 +2852,109 @@ describe('stratix_task_steer：运行中追加指令（mission_1797008960193_18 
     }
   });
 
+  it('timeout_ms 分路只调墙钟延长端口：受理回执带新旧期限，合同只延不缩且落审计', async () => {
+    const h = makeSteerHarness();
+    try {
+      const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活', timeoutMs: 3000 });
+      await flush();
+      const calls: unknown[] = [];
+      const extendTaskTimeout: NonNullable<McpHost['extendTaskTimeout']> = async (taskId, timeoutMs, reason, by) => {
+        calls.push({ taskId, timeoutMs, reason, by });
+        return {
+          ok: true,
+          taskId,
+          taskStatus: 'running',
+          oldDeadlineAt: 1000,
+          newDeadlineAt: 1000 + timeoutMs,
+          addedMs: timeoutMs,
+          at: 1234,
+        };
+      };
+      const host: McpHost = {
+        ...h.host,
+        steerTask: async () => { throw new Error('墙钟延长不得中止执行轮'); },
+        extendTaskTimeout,
+      };
+      const result = await taskSteerTool.handler({
+        task_id: task!.id,
+        timeout_ms: 1000,
+        reason: 'worker 还在干活，墙钟不够',
+        by: STEER_DRIVER,
+      }, host);
+      expect(result.structuredContent).toMatchObject({
+        ok: true,
+        data: {
+          taskId: task!.id,
+          taskStatus: 'running',
+          oldDeadlineAt: 1000,
+          newDeadlineAt: 2000,
+          addedMs: 1000,
+          at: 1234,
+          poll: { tool: 'stratix_task_status', args: { task_id: task!.id } },
+        },
+      });
+      expect(calls).toEqual([{
+        taskId: task!.id,
+        timeoutMs: 1000,
+        reason: 'worker 还在干活，墙钟不够',
+        by: STEER_DRIVER,
+      }]);
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('墙钟延长参数互斥且理由必填；宿主没接端口与没在跑的任务都如实拒', async () => {
+    const h = makeSteerHarness();
+    try {
+      const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+      await flush();
+      const mixed = await callSteerExpectError(h.host, {
+        task_id: task!.id,
+        instruction: '同时给两种操作',
+        timeout_ms: 1000,
+        reason: '不应受理',
+        by: STEER_DRIVER,
+      });
+      expect(mixed.code).toBe('invalid_arguments');
+      const mixedPaths = await callSteerExpectError(h.host, {
+        task_id: task!.id,
+        allowed_paths: ['src/shared'],
+        timeout_ms: 1000,
+        reason: '不应受理',
+        by: STEER_DRIVER,
+      });
+      expect(mixedPaths.code).toBe('invalid_arguments');
+      const missingReason = await callSteerExpectError(h.host, {
+        task_id: task!.id,
+        timeout_ms: 1000,
+        by: STEER_DRIVER,
+      });
+      expect(missingReason.code).toBe('invalid_arguments');
+      const missingPort = await callSteerExpectError(h.host, {
+        task_id: task!.id,
+        timeout_ms: 1000,
+        reason: '续命',
+        by: STEER_DRIVER,
+      });
+      expect(missingPort.code).toBe('internal_error');
+      expect(missingPort.message).toContain('墙钟');
+      const notRunning = await callSteerExpectError(
+        { ...h.host, extendTaskTimeout: async () => ({
+          ok: false as const,
+          code: 'not-running' as const,
+          status: 'queued' as const,
+          message: '任务「x」当前是 queued 相位，只有运行中的任务能延长墙钟',
+        }) },
+        { task_id: task!.id, timeout_ms: 1000, reason: '续命', by: STEER_DRIVER },
+      );
+      expect(notRunning.code).toBe('task_not_steerable');
+      expect(notRunning.details?.code).toBe('not-running');
+    } finally {
+      h.stop();
+    }
+  });
+
   it('入参非法各档一律 invalid_arguments（缺 instruction / 空白 / 超 8000 码点 / by 缺失 / by 含空白）', async () => {
     const h = makeSteerHarness();
     try {
@@ -3155,7 +3258,7 @@ describe('stratix_task_steer：invalid_arguments 一次性带全参数契约（m
       expect(err.message).toBe('参数 message 不是已知字段');
       // 逐字断言：首因（这一层只收哪些键）在前、契约全文在后 —— 同一条 hint 里不用二次请求。
       expect(err.hint).toBe(
-        `本工具这一层只接受这些参数：task_id / instruction / allowed_paths / reason / by；`
+        `本工具这一层只接受这些参数：task_id / instruction / allowed_paths / reason / by / timeout_ms；`
         + `键名按 tools/list 广播的 schema 写（驼峰口径；对应的下划线拼写会被归一接受，不在这一层的就是未知字段）；${contractOf()}`,
       );
       // 契约里必须同时说清必填与互斥 —— 三轮试错的另两问都在第一发答完。
