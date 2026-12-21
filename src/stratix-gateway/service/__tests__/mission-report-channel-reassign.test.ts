@@ -6,7 +6,10 @@
  * 禁止事项：
  *   1. 不 mock mission 写入面；
  *   2. 不断言「编组任务必须被取消」—— 通道病改道下**恰恰不能**整单取消（达限也是转人工，不是 cancelled）；
- *   3. 不动内容类失败码（timeout / rate_limited / 普通报错）的既有中止语义。
+ *   3. 不动内容类失败码（timeout / 普通报错）的既有中止语义。
+ *      ⚠️ 后续修订（@since task_1797879747092_6）：`rate_limited` **不再是「内容类」** ——
+ *      它是**第四类运营死因**（上游限流）⇒ 归 `pending` 可重派，不连坐 `cancelled`；
+ *      钉子在 `mission-report-delivery-failure.test.ts`（本文件仍只钉通道病那一档）。
  */
 
 import { createMissionManager } from '../../../core/mission';

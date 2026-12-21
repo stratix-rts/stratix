@@ -20,7 +20,11 @@
 import {
   FAILED_ABORT_EXEMPT_FAILURE_CODES,
   failedDeliveryState,
+  isOperationalFailureCodeExtended,
   missionDispositionForFailedTask,
+  OPERATIONAL_FAILURE_CODES_EXTENDED,
+  operationalFailureDeferralDecision,
+  RATE_LIMITED_FAILURE_CODE,
   type FailedDeliveryState,
 } from '../failed-delivery-disposition';
 
@@ -147,5 +151,99 @@ describe('编组处置判据（分类码维 + 交付状态维）', () => {
       deliveryState: 'formed',
       deliveryHasContent: true,
     })).toBe('awaiting_review');
+  });
+});
+/**
+ * **运营死因四类归路契约**（@since task_1797879747092_6）。
+ *
+ * what：把「运营死因名单」逐类钉死 —— 既有三类（车道拉起失败 / 输出预算耗尽 / 墙钟截断）
+ *   与**第四类（上游限流 rate_limited）**各自归哪条路，钉成机器可验的契约：
+ *   - **零交付 / 事实拿不到** ⇒ 回 `pending`（可重派），**无一连坐 `cancelled`**；
+ *   - **交付快照已成形** ⇒ 落 `awaiting_review`（待复核，不连坐）—— 四类同一把尺。
+ *
+ * why 这条钉子重要：2026-12-21 夜 CC 计划级 429（`rate_limited`）把 6 条编组任务
+ *   全部连坐烧成 `cancelled` 墓碑（父会话只能手工 cancel 释放名额再重建 —— m50 实证）。
+ *   根因就是第四类当时不在名单里 ⇒ 落 `abort` ⇒ 连坐。
+ */
+describe('运营死因四类归路契约（第四类 = 上游限流 rate_limited）', () => {
+  const dispositionOf = (failureCode: string | null, deliveryState: FailedDeliveryState) =>
+    missionDispositionForFailedTask({ failureCode, deliveryState });
+
+  /** 运营死因名单的五个成员：既有三类 + 合同墙钟到点（第三类的细分）+ 第四类上游限流。 */
+  const OPERATIONAL_CAUSES: readonly { readonly code: string; readonly label: string }[] = [
+    { code: 'spawn_failed', label: '既有第一类：车道拉起失败' },
+    { code: 'output_budget_exceeded', label: '既有第二类：输出预算耗尽' },
+    { code: 'timeout', label: '既有第三类：墙钟截断' },
+    { code: 'wall_clock_timeout', label: '既有第三类的细分：合同墙钟到点' },
+    { code: 'rate_limited', label: '第四类（新增）：上游限流' },
+  ];
+
+  it('名单只有一份：src 侧扩展份 = 包内名单 + 第四类（rate_limited）', () => {
+    // 包内那份（packages/task-engine/src/mission-deferral.ts）一个字没动（禁改区）——
+    //   新维度只能落 src 侧，但**只有一份**（两处各写一份必然漂）。
+    for (const cause of OPERATIONAL_CAUSES) {
+      expect(OPERATIONAL_FAILURE_CODES_EXTENDED.has(cause.code)).toBe(true);
+      expect(isOperationalFailureCodeExtended(cause.code)).toBe(true);
+    }
+    expect(isOperationalFailureCodeExtended(RATE_LIMITED_FAILURE_CODE)).toBe(true);
+    expect(isOperationalFailureCodeExtended('nonzero_exit')).toBe(false);
+    expect(isOperationalFailureCodeExtended(null)).toBe(false);
+  });
+
+  it('四类归路一致：零交付 ⇒ 回 pending（可重派），无一连坐 cancelled', () => {
+    for (const cause of OPERATIONAL_CAUSES) {
+      expect(dispositionOf(cause.code, 'none')).toBe('defer_pending');
+    }
+  });
+
+  it('第四类（rate_limited）事实拿不到 ⇒ 回 pending（不是 abort / cancelled）', () => {
+    // 真机形态：429 限流失败的任务**没有托管工作区** ⇒ 没有交付事实 ⇒ 判不了（unknown）。
+    //   旧口径落 abort ⇒ 取消审计链「来源=task-failed；…分类码=rate_limited」⇒ 编组成墓碑。
+    expect(dispositionOf('rate_limited', 'unknown')).toBe('defer_pending');
+    // 与其余三类同一把尺（既有三类逐字不变）。
+    expect(dispositionOf('rate_limited', 'unknown')).toBe(dispositionOf('spawn_failed', 'unknown'));
+    expect(dispositionOf('rate_limited', 'unknown')).toBe(dispositionOf('timeout', 'unknown'));
+    expect(dispositionOf('rate_limited', 'unknown')).toBe(dispositionOf('output_budget_exceeded', 'unknown'));
+  });
+
+  it('四类归路一致：交付快照已成形 ⇒ 落待复核（awaiting_review，不连坐 cancelled）', () => {
+    // 有交付物就**不是**「这单没干活」⇒ 重派是重复劳动 ⇒ 父会话先裁决（并回 / 废弃）。
+    for (const cause of OPERATIONAL_CAUSES) {
+      expect(dispositionOf(cause.code, 'formed')).toBe('awaiting_review');
+    }
+  });
+
+  it('第四类不进 abort 豁免名单（门禁红 / 人为否决那一档逐字不变）', () => {
+    expect(FAILED_ABORT_EXEMPT_FAILURE_CODES.has(RATE_LIMITED_FAILURE_CODE)).toBe(false);
+  });
+
+  it('改道裁决：第四类回 pending（deferred）；有在办兄弟任务 ⇒ 相位不动（kept-running）', () => {
+    expect(operationalFailureDeferralDecision({
+      failureCode: RATE_LIMITED_FAILURE_CODE,
+      otherMountedTaskStatuses: [],
+    })).toBe('deferred');
+    // 同编组下还有在跑的兄弟任务 ⇒ 那批活儿还得干完 ⇒ 相位不动（只留痕）。
+    expect(operationalFailureDeferralDecision({
+      failureCode: RATE_LIMITED_FAILURE_CODE,
+      otherMountedTaskStatuses: ['running'],
+    })).toBe('kept-running');
+    // 非运营死因 ⇒ 走既有处置（一个字不改）。
+    expect(operationalFailureDeferralDecision({
+      failureCode: 'nonzero_exit',
+      otherMountedTaskStatuses: [],
+    })).toBe('not-operational');
+  });
+
+  it('改道裁决：既有三类逐字不变（仍是同一把尺）', () => {
+    for (const code of ['spawn_failed', 'output_budget_exceeded', 'timeout', 'wall_clock_timeout']) {
+      expect(operationalFailureDeferralDecision({
+        failureCode: code,
+        otherMountedTaskStatuses: [],
+      })).toBe('deferred');
+      expect(operationalFailureDeferralDecision({
+        failureCode: code,
+        otherMountedTaskStatuses: ['awaiting_approval'],
+      })).toBe('kept-running');
+    }
   });
 });

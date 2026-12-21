@@ -219,7 +219,6 @@ import {
   claimLeaseStateOf,
   DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT,
   IDLE_TIMEOUT_FAILURE_CODE,
-  isOperationalFailureCode,
   MISSION_DEFERRED_AUDIT_EVENT,
   missionHoldNote,
   nextAutoReassignUnit,
@@ -256,7 +255,9 @@ import {
   // @since task_1797854573942_16：failed 任务的编组相位判据（分类码维 + **交付状态维**）——
   //   判据单一出处（core 侧 failed-delivery-disposition.ts）；本模块只做分流与留痕，不另抄一份判据。
   failedDeliveryState,
+  isOperationalFailureCodeExtended,
   missionDispositionForFailedTask,
+  RATE_LIMITED_FAILURE_CODE,
   type FailedDeliveryFacts,
   type MissionDeliveryEvidence,
   type MissionLineageProbe,
@@ -7342,9 +7343,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       const crashMarkerDisposition = disposition === 'awaiting_review'
         && record.failureReviewReason === 'cli_crash_but_gates_green';
       const zeroChange = failureCode === ZERO_CHANGE_FAILURE_CODE;
+      // 死因文案（@since task_1797879747092_6）：第四类要指名「上游限流」——
+      //   文案与死因必须对上（审计链不许说假话）；其余码逐字不变。
+      const causeText = failureCode === RATE_LIMITED_FAILURE_CODE
+        ? `${failureCode}（上游限流）`
+        : (failureCode ?? 'unknown');
       // 运营死因（@since mission_1797729295653_32）：失败分类码 ∈ 运营死因名单
-      //   （spawn_failed 车道拉起失败 / output_budget_exceeded 输出预算耗尽 / timeout 墙钟截断）
-      //   ⇒ 归因在**车道 / 预算 / 时序**，不在「这单做砸了」⇒ 编组**不连坐 cancelled**：
+      //   （spawn_failed 车道拉起失败 / output_budget_exceeded 输出预算耗尽 / timeout 墙钟截断
+      //   / **rate_limited 上游限流**（第四类，@since task_1797879747092_6））
+      //   ⇒ 归因在**车道 / 预算 / 时序 / 上游容量**，不在「这单做砸了」⇒ 编组**不连坐 cancelled**：
       //   没有别的在办挂载任务 ⇒ 相位回 pending（可再次 confirm 重派）；还有在跑的兄弟任务
       //   ⇒ 相位不动。
       // 判据与相位迁移都在 @stratix/task-engine（单一真相源）；写面在 core 的 mission manager
@@ -7375,15 +7382,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       };
       if (disposition === 'defer_pending') {
         // 两档都落 pending，但**写面不同**（判据不同 ⇒ 留痕文案也不同）：
-        //   运营死因（既有）→ deferMission；零交付（本单新增）→ deferMissionForEmptyDelivery。
-        const operationalCause = isOperationalFailureCode(failureCode);
+        //   运营死因（既有三类 + 第四类上游限流）→ deferMission；零交付（本单新增）→
+        //   deferMissionForEmptyDelivery。名单取 src 侧扩展份（core 侧判据单源）。
+        const operationalCause = isOperationalFailureCodeExtended(failureCode);
         const deferOutcome = operationalCause
           ? deps.missionReassign?.deferMission?.(missionId, record.id, { failureCode })
           : deps.missionReassign?.deferMissionForEmptyDelivery?.(missionId, record.id, { failureCode });
         const deferOutcomeKind = deferOutcome?.outcome ?? 'rejected';
         if (deferOutcomeKind === 'deferred') {
           operationalNoticeText = operationalCause
-            ? `运营死因改道（${MISSION_DEFERRED_AUDIT_EVENT}）：任务因 ${failureCode ?? 'unknown'} 落 failed` +
+            ? `运营死因改道（${MISSION_DEFERRED_AUDIT_EVENT}）：任务因 ${causeText} 落 failed` +
               ' —— 关联 mission 回 pending（可再次确认重派）'
             : `零交付改道（${MISSION_DEFERRED_AUDIT_EVENT}）：任务因 ${failureCode ?? 'unknown'} 落 failed，` +
               '这次失败没留下任何交付物 —— 关联 mission 回 pending（可再次确认重派）';
@@ -7394,7 +7402,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           );
         } else if (deferOutcomeKind === 'kept-running') {
           operationalNoticeText = operationalCause
-            ? `运营死因未改道：任务因 ${failureCode ?? 'unknown'} 落 failed —— ` +
+            ? `运营死因未改道：任务因 ${causeText} 落 failed —— ` +
               '关联 mission 下还有在跑的挂载任务，相位不动（不连坐）'
             : `零交付未改道：任务因 ${failureCode ?? 'unknown'} 落 failed 且没留下任何交付物 —— ` +
               '关联 mission 下还有在跑的挂载任务，相位不动（不连坐）';

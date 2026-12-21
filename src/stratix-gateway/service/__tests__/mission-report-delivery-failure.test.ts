@@ -5,7 +5,9 @@
  * what：钉住三态里的前两态（回报面这一侧）：
  *   - 零交付 failed ⇒ 编组**回 pending**（可再次确认重派），不连坐 cancelled；
  *   - 快照已成形 failed ⇒ 编组**落 awaiting_review**（待复核，不连坐 cancelled）；
- *   - 没有交付事实 ⇒ 既有口径逐字不变（普通失败照旧连坐 cancelled）。
+ *   - 没有交付事实 ⇒ 既有口径逐字不变（普通失败照旧连坐 cancelled）；
+ *   - **第四类运营死因**（上游限流 `rate_limited`，@since task_1797879747092_6）⇒ 回 pending：
+ *     有交付事实 / 没有交付事实**都不连坐**（真机 6 条编组就是被它连坐烧成墓碑的）。
  *
  * 输入：真实 core store + core mission 写入面（不打桩 —— 相位裁决必须真过一遍 core 状态机）。
  * 输出：jest 断言。
@@ -89,6 +91,48 @@ describe('settleMissionFromTaskReport：交付状态维（零交付 / 快照已�
 
     expect(outcome).toMatchObject({ kind: 'settled', phase: 'cancelled' });
     expect(store.getState().missions[0]?.phase).toBe('cancelled');
+  });
+
+  it('上游限流（rate_limited，第四类运营死因）⇒ 相位回 pending（不连坐 cancelled）', () => {
+    // 真机形态（2026-12-21 夜 CC 计划级 429）：CLI 报「CLI 触发上游限流：429 已达到 Token Plan
+    //   用量上限（2056）」⇒ 归因在**上游容量** ⇒ 编组不连坐 cancelled，回 pending 等父会话改派。
+    const store = makeStore([MISSION]);
+    const mission = createMissionManager({ store });
+
+    const outcome = settleMissionFromTaskReport({ store, mission }, {
+      taskId: 'task_rate_limited',
+      status: 'failed',
+      missionId: MISSION.id,
+      output: 'CLI 触发上游限流：429 已达到 Token Plan 用量上限（2056）',
+      failedDelivery: { state: 'none', headCommit: null },
+    });
+
+    expect(outcome).toMatchObject({ kind: 'deferred', missionId: MISSION.id, phase: 'pending' });
+    expect(store.getState().missions[0]?.phase).toBe('pending');
+    // 留痕指名死因（文案与死因必须对上）：事件名 + 上游限流 + 分类码。
+    const checkpoints = store.getState().missions[0]?.checkpoints ?? [];
+    expect(checkpoints.some((cp) => cp.note.includes('mission_deferred'))).toBe(true);
+    expect(checkpoints.some((cp) => cp.note.includes('上游限流'))).toBe(true);
+    expect(checkpoints.some((cp) => cp.note.includes('rate_limited'))).toBe(true);
+  });
+
+  it('上游限流（rate_limited）**没有交付事实** ⇒ 仍回 pending（真机墓碑就是在这条路上诞生的）', () => {
+    // 没有托管工作区 ⇒ 拿不到「这次失败留下了什么」⇒ 交付状态判不了。
+    //   旧口径落 abort ⇒ 取消审计链「来源=task-failed；…分类码=rate_limited」⇒ 编组成墓碑
+    //   （2026-12-21 夜 6 条编组全部如此）。第四类归运营死因 ⇒ 判不了也**不连坐**。
+    //   ⚠️ 既有三类在这条路上仍照旧连坐（既有测试钉着，逐字不变）。
+    const store = makeStore([MISSION]);
+    const mission = createMissionManager({ store });
+
+    const outcome = settleMissionFromTaskReport({ store, mission }, {
+      taskId: 'task_rate_limited_legacy',
+      status: 'failed',
+      missionId: MISSION.id,
+      output: 'CLI 触发上游限流：429 已达到 Token Plan 用量上限（2056）',
+    });
+
+    expect(outcome).toMatchObject({ kind: 'deferred', phase: 'pending' });
+    expect(store.getState().missions[0]?.phase).toBe('pending');
   });
 
   it('零改动交付且有交付事实 ⇒ 相位回 pending（补交非空交付物后可重派）', () => {

@@ -45,7 +45,11 @@
  *   core（`settleMissionForChannelFailure`），本文件只判「要不要走这条路」（判据只有一份，
  *   `missionDispositionForTaskFailure` ⇒ `reassign`）并留日志；编组不可改道（已终态 /
  *   已达限待人工）时返回 `rejected`（与既有 rejected 同口径：core 已发过 Notice，这里只补日志）。
- *   内容类失败码（timeout / rate_limited / 其余词表）的中止语义**逐字不变**。
+ *   内容类失败码（timeout / 其余词表）的中止语义**逐字不变**。
+ *   ⚠️ 后续修订（task_1797879747092_6）：**`rate_limited` 不再是「内容类」** —— 它是**第四类
+ *   运营死因**（上游限流）⇒ 归因在**上游容量**，不在「这单做砸了」⇒ 编组**不连坐 cancelled**，
+ *   回 `pending` 可重派（判据：`src/core/mission/failed-delivery-disposition.ts` 的
+ *   `OPERATIONAL_FAILURE_CODES_EXTENDED` —— 名单只有一份）。
  *
  * @since task_1797691693486_44：hold 档多一档 **spawn_failed（车道拉起失败）** ——
  *   CLI 压根没起来 ⇒ worker 一步没跑 ⇒ 编组任务**不连带中止**（留在原相位，
@@ -57,12 +61,12 @@
 
 import {
   CLI_CRASH_BUT_GATES_GREEN,
-  isOperationalFailureCode,
   missionCancelAuditNote,
   missionDispositionForTaskFailure,
   missionHoldNote,
   taskFailureCode,
   type CliCrashButGatesGreen,
+  type MissionTaskFailureDisposition,
   type MissionView,
 } from '@stratix/task-engine';
 
@@ -73,7 +77,9 @@ import {
   type RequirementGateStatus,
 } from '../../app/services/requirement-gate';
 import {
+  isOperationalFailureCodeExtended,
   missionDispositionForFailedTask,
+  RATE_LIMITED_FAILURE_CODE,
   type FailedDeliveryFacts,
   type MissionManager,
 } from '../../core/mission';
@@ -323,6 +329,34 @@ export function holdMissionForInfrastructureFailure(
 }
 
 /**
+ * 回报面**拿不到交付事实**时的兜底处置（@since task_1797879747092_6 补第四类）。
+ *
+ * what：老信封 / 直调回报面的调用方拿不到「这次失败留下了什么」⇒ 落回分类码维的既有四值
+ *   （`missionDispositionForTaskFailure`）—— **包内三类一个字不改**（既有测试
+ *   `mission-cancel-audit.test.ts` 钉着「`timeout` 无交付事实 ⇒ 连坐 cancelled」）。
+ *
+ * **第四类**（上游限流 `rate_limited`）在这里补判：包内那份判据认不了它
+ *   （`packages/task-engine/**` 是本单红线，禁改）⇒ 归因在**上游容量**，不在「这单做砸了」
+ *   ⇒ 回 `pending` 可重派，**不连坐 cancelled**。
+ *
+ * why 这条补判不是装饰（真机墓碑就是在这条路上诞生的）：没有托管工作区 ⇒ 没有交付事实
+ *   ⇒ 落回 `abort` ⇒ 取消审计链「取消（cancelled）：来源=task-failed；…分类码=rate_limited」
+ *   ⇒ 编组被烧成墓碑（2026-12-21 夜 CC 计划级 429：6 条编组任务全部如此）。
+ *
+ * why 只补新类、其余码逐字不变：本单只动新维度；包内三类在这条路上的既有口径是**既有契约**，
+ *   改了就是越权改判（docs/MISSION-GOVERNANCE.md 相位判据总表「事实拿不到」那一行同步订正）。
+ */
+function reportFaceFallbackDisposition(
+  failureCode: string | null,
+  failureReviewReason: string | null,
+): MissionTaskFailureDisposition | 'defer_pending' {
+  const packaged = missionDispositionForTaskFailure(failureCode, failureReviewReason);
+  if (packaged !== 'abort') return packaged;
+  if (failureCode === RATE_LIMITED_FAILURE_CODE) return 'defer_pending';
+  return packaged;
+}
+
+/**
  * 把一条任务终态回报给它的编组任务。
  *
  * @returns 回报结果（见 MissionReportOutcome）。
@@ -367,7 +401,7 @@ export function settleMissionFromTaskReport(
           deliveryGateFailureCode: deliveryFacts.gateFailureCode ?? null,
           deliveryHasContent: deliveryFacts.hasContent ?? null,
         })
-        : missionDispositionForTaskFailure(failureCode, report.failureReviewReason ?? null))
+        : reportFaceFallbackDisposition(failureCode, report.failureReviewReason ?? null))
     : null;
 
   // —— 基础设施相位失败：**不把编组任务打成 cancelled**（@since task_1797096446632_29）——
@@ -387,7 +421,8 @@ export function settleMissionFromTaskReport(
     //   连坐烧掉整个编组是误伤（真机 R1：dsh 车道凭据缺失 ⇒ nonzero_exit 零快照 ⇒ 编组被 cancelled）。
     //   运营死因（既有口径）：app 侧 task-service 那一拍已经改道 ⇒ 这里同一把尺（口径对齐）。
     if (disposition === 'defer_pending') {
-      const operational = isOperationalFailureCode(failureCode);
+      // 名单取 src 侧扩展份（含第四类上游限流 rate_limited）—— 判据单源。
+      const operational = isOperationalFailureCodeExtended(failureCode);
       const deferOutcome = operational
         ? deps.mission.deferMission(missionId, report.taskId, { failureCode })
         : deps.mission.deferMissionForEmptyDelivery(missionId, report.taskId, { failureCode });
