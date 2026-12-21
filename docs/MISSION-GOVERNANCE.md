@@ -1384,6 +1384,41 @@ failed 交付也进未并回清单（`src/stratix-gateway/mcp/tools/governance.t
   （如 `reports/weak-model/<taskId>.md`）—— 四段 brief 的契约见 [MCP-SPEC §2.14](MCP-SPEC.md)；
 - 报告在仓内 ⇒ 落点必须在写范围（`allowedPaths`）里，否则撞 `write_scope_violation`（既有门禁，语义不动）。
 
+## 沙箱只读 .git 语义：worker 不做基线合并（m12 · task_1797888224957_17）
+
+**实证**（task_1797881328461_13，2026-12-22）：SPEC 要求 worker「git merge origin/master」
+在当前沙箱形态**物理不可达** —— 任务工作区的 `.git` 指向共享检出的内核级只读挂载
+（`findmnt` 显示 `ro`），fetch / `ORIG_HEAD.lock` / refs 写全拒；worker 两次尝试后只能给
+等效性论证、由父会话 union 合并兜底。该步骤在合同里就是达不到的，要求进 SPEC 就是浪费
+worker 轮次。返修链 / 续 WIP 派单最容易踩：上一轮 WIP 已落后基点，worker 看到基线漂移
+就想 merge —— 本节把「不做 merge」产品化为合同语义，不是权宜绕行。
+
+**worker 侧口径（合同语义）**：
+- **不执行** git merge / fetch：沙箱内 `.git` 只读，merge 物理不可达，试了必失败 ——
+  也**不要把 merge 失败记成任务失败**；
+- 改做**如实记录**（全部只读命令）：
+  1. 开工基点：`git merge-base HEAD <基线>` 的 sha（贴进报告）；
+  2. 落后/领先：`git rev-list --count HEAD..<基线>` 与 `git rev-list --count <基线>..HEAD`；
+  3. **重叠面论证**：列出你改动的文件，对照基线上未并回提交的改动文件 ——
+     **零重叠或论证充分**（改不到同一批行 / 语义无交叠）即达成交付。
+- 基线落后由**父会话 union 合并兜底**：那是预期路径，不是 worker 的失败。
+
+**派单面口径**：
+- SPEC/预检文案不再要求 worker 执行 merge（标准文案：`scripts/stratix-dispatch.py:782`
+  的 `WORKER_MERGE_STEP_GUIDANCE`，随派单合同产品化）；
+- 基线漂移警告族只提醒派单方钉基点，不要求 worker merge；文案明说父会话 union 兜底
+  是预期路径（`scripts/stratix-dispatch.py:809` 判定、`scripts/stratix-dispatch.py:829-836`
+  文案；`scripts/stratix-dispatch.py:2583-2585` `--base-ref` help 同步）；
+- 续 WIP 派单（`--continue-from-task-id`）不受影响：基点由登记处解析（m45 语义逐字不变），
+  那条基点**就是**上一轮的 WIP 快照提交，worker 照样只做重叠面记录，不做 merge。
+
+**边界（逐字保留的既有行为）**：
+- 缺省基线语义不变：origin/master 仍是对外安全缺省；`--base-ref` 显式钉基点的既有指引
+  逐字保留（警告第一句仍是「本地合并未 push 时必须 --base-ref 钉本地头」）；
+- 父会话侧的合并工具面（`stratix_delivery_merge` / 手工 union 合并 / m30-R2 并回重 settle）
+  一个字未动 —— 本单只修 worker 侧合同语义与指引；
+- m45 的 `--continue-from-task-id` 旗标、互斥预检、跳过留痕、幂等键逐字不变。
+
 ## 负载伪红定性判据（隔离复跑 ×2）
 
 <!-- load-false-red-criteria -->
