@@ -426,6 +426,28 @@ export type TransportEvent =
         readonly pathValue: string;
         readonly lifetimeMs: number;
       };
+      /**
+       * 输出预算**优雅收尾**标记（@since task_1797817991848_18 · mission_1797817978810_17）。
+       *
+       * 背景：同日三单被 `output_budget_exceeded` 击杀，其中两单交付 commit 已完整成形
+       *   （击杀发生在交付之后的过程刷屏阶段）⇒ 父会话只能走 failed 收割手工并回。
+       * 本字段只在「交付已成形后再超预算」的优雅收尾上出现：
+       *   - 交付未成形 + 超预算 ⇒ 既有击杀语义逐字不变（error{output_budget_exceeded}）；
+       *   - 成形 + 未超预算 ⇒ 普通 done（无此字段，行为零变化）。
+       *
+       * 走**独立可选字段**而不是新错误码：done 的顶层形状是既有消费方的读取契约
+       *   （与 usage / silentExit / runId 同一扩展纪律）—— 不认识本字段的旧消费方
+       *   照旧按 exit 0 收尾 complete，行为零变化；认识的消费方（任务面 / 回执面）
+       *   据此把「这笔交付是超预算收尾的」露出来。
+       */
+      readonly budgetGracefulComplete?: {
+        /** 超预算时已见到的事件数（= 生效预算值；留证用）。 */
+        readonly eventsSeen: number;
+        /** 生效的事件数预算（派单合同原值，本通道不回显抬升面）。 */
+        readonly budget: number;
+        /** 成形判据：此刻工作区 HEAD 相对派单基点**已有新提交**。 */
+        readonly deliveryEvidence: 'workspace-head-advanced';
+      };
     } & TransportUsageFields & TransportRunContext)
   /**
    * 失败。
@@ -1060,6 +1082,34 @@ export type WorkspaceGitActivityProbe = (input: {
  * why 单独导出：让「缺省行为」有**唯一一份真相**（与 {@link defaultChildProcessActivityProbe} 同款纪律）。
  */
 export const defaultWorkspaceGitActivityProbe: WorkspaceGitActivityProbe = () => null;
+
+// ============================================================================
+// 交付成形探针（注入点 —— @since task_1797817991848_18 · mission_1797817978810_17）
+// ============================================================================
+
+/**
+ * **交付成形事实**（@since task_1797817991848_18）—— 只报事实，不做裁决。
+ *
+ * 口径取 runtime 现状（与空闲看门狗的 git 提交活性同一判据）：
+ *   挂载任务工作区的 HEAD 相对**派单基点**（`workspace.baseCommit`）有前移
+ *   ⇒ worker 已提交过交付（交付 commit 成形）。
+ * 报告落盘**不做独立判定**：交付 commit 由收尾的 WIP 快照自动把报告一并裹进去
+ *   （本通道的收尾契约），commit 前移已覆盖「报告落盘」这一半。
+ *
+ * 三态与缺省（同 {@link WorkspaceGitActivityProbe} 的纪律）：
+ *   - `true` / `false`：拿到了事实；
+ *   - `null`：判不了（无挂载工作区 / 基点缺失 / 探测失败）⇒ 裁决按「未成形」处理
+ *     （fail closed：优雅收尾是放宽面，探针坏了绝不把击杀语义放跑）。
+ *
+ * 缺省实现 = 恒 null（= 判不了）⇒ 不注入时预算击杀语义与今日逐字一致。
+ */
+export type DeliveryFormProbe = (input: {
+  readonly workspacePath: string;
+  readonly baseline: string;
+}) => Promise<boolean | null>;
+
+/** 缺省交付成形探针：恒 null（= 判不了 ⇒ 按未成形 ⇒ 击杀语义照旧）。 */
+export const defaultDeliveryFormProbe: DeliveryFormProbe = async () => null;
 
 // ============================================================================
 // 看门狗探活口（注入点 —— @since task_1797480027087_12 · mission_1797470197963_122）

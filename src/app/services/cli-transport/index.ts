@@ -397,10 +397,12 @@ import type {
   CliStatusLivenessProbe,
   CliTransport,
   CwdProvider,
+  DeliveryFormProbe,
   ProcessFactory,
   SessionEventLivenessProbe,
   WorkspaceGitActivityProbe,
 } from './transport';
+import { createDeliveryFormProbe } from './delivery-form-probe';
 import { createWorkspaceGitActivityProbe } from './workspace-git-activity';
 
 /** 一站式造 transport 的依赖面（子进程工厂 / 工作目录供给口 / 日志口）。 */
@@ -427,6 +429,12 @@ export interface TransportDeps {
    *   （没有新提交时真静默仍到点杀）。
    */
   readonly workspaceGitActivityProbe?: WorkspaceGitActivityProbe;
+  /**
+   * 交付成形探针（@since task_1797817991848_18 · mission_1797817978810_17）：缺省 = 生产实现
+   *   {@link createDeliveryFormProbe}（只读 rev-parse HEAD，不写工作区，抛错/失败降级 null）；
+   *   单测注入假探针。判不了（null）⇒ 按未成形 ⇒ 预算击杀语义与今日逐字一致（fail closed）。
+   */
+  readonly deliveryFormProbe?: DeliveryFormProbe;
   /**
    * 会话事件流探活口（@since task_1797480027087_12 · ②级探活）：缺省 = 生产实现
    *   {@link createSessionEventLivenessProbe}（只读：定位 CLI 自己的会话事件流，取最近事件时间）；
@@ -487,6 +495,7 @@ export function createTransportFor(
     ...(deps.laneIdleProfileFor ? { laneIdleProfileFor: deps.laneIdleProfileFor } : {}),
     childProcessActivityProbe: deps.childProcessActivityProbe ?? createProcChildProcessActivityProbe(),
     workspaceGitActivityProbe: deps.workspaceGitActivityProbe ?? createWorkspaceGitActivityProbe(),
+    deliveryFormProbe: deps.deliveryFormProbe ?? createDeliveryFormProbe(),
     sessionEventLivenessProbe: deps.sessionEventLivenessProbe ?? createSessionEventLivenessProbe(),
     cliStatusLivenessProbe: deps.cliStatusLivenessProbe ?? createCliStatusLivenessProbe(),
     ...(deps.nativePreflightProbe ? { nativePreflightProbe: deps.nativePreflightProbe } : {}),
@@ -512,6 +521,7 @@ export function createTransportForCustomAgent(
     ...(deps.laneIdleProfileFor ? { laneIdleProfileFor: deps.laneIdleProfileFor } : {}),
     childProcessActivityProbe: deps.childProcessActivityProbe ?? createProcChildProcessActivityProbe(),
     workspaceGitActivityProbe: deps.workspaceGitActivityProbe ?? createWorkspaceGitActivityProbe(),
+    deliveryFormProbe: deps.deliveryFormProbe ?? createDeliveryFormProbe(),
     sessionEventLivenessProbe: deps.sessionEventLivenessProbe ?? createSessionEventLivenessProbe(),
     cliStatusLivenessProbe: deps.cliStatusLivenessProbe ?? createCliStatusLivenessProbe(),
     ...(deps.nativePreflightProbe ? { nativePreflightProbe: deps.nativePreflightProbe } : {}),
