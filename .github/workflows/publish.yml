@@ -67,7 +67,7 @@ jobs:
         run: npm publish "$TARBALL" --provenance --dry-run
 
       - name: 上传构建产物（无论是否 publish 都留存）
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: stratix-tarball-${{ github.ref_name }}
           path: ${{ env.TARBALL }}
