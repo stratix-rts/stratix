@@ -43,6 +43,7 @@ import {
   formatDeathOutputLines,
   type DeathEvidence,
 } from './death-evidence';
+import { OOMD_CONCLUSION_LABEL, type OomdKillEvidence } from './oomd-kill-evidence';
 
 /**
  * 启动失败死因信封的**证据窗**上限（码点）。
@@ -110,6 +111,18 @@ export interface SpawnFailureReasonInput {
    *   正是本单事故（2026-12-14 16:32，task_1797235389754_46）的形态。
    */
   readonly death?: DeathEvidence | null;
+  /**
+   * **oomd 根因证据**（@since task_1797812985830_6 · mission_1797810656313_32）——
+   *   exit ∈ [128,192]（信号死亡族）时带上：结论句进失败原因
+   *   （「worker cgroup 被 systemd-oomd 以内存压力击杀：…」/「读不到 oomd 证据（…）」）。
+   *
+   * why 需要：真机两单（task_1797807603173_21 / task_1797807627021_23）交付全绿却被
+   *   systemd-oomd 以内存压力杀掉 —— 任务面只有「exit=137」，根因要人肉翻 journal。
+   *   读不到证据时**如实说读不到**（本模块不编造）。
+   *
+   * 其它退出码 ⇒ 不给（null / 缺省）⇒ 既有信封**逐字不变**。
+   */
+  readonly oomd?: OomdKillEvidence | null;
 }
 
 /**
@@ -126,17 +139,29 @@ export interface SpawnFailureReasonInput {
  * @returns 失败原因文本（≤ {@link MAX_SPAWN_FAILURE_BODY_CHARS} 码点，除非 stderr 本来就短）。
  */
 export function buildSpawnFailureReason(input: SpawnFailureReasonInput): string {
+  // —— oomd 根因段（@since task_1797812985830_6）——
+  //   有证据才挂（调用方只在 exit ∈ [128,192] 时给）⇒ 其它退出码的既有信封逐字不变。
+  const oomdSection =
+    input.oomd !== undefined && input.oomd !== null
+      ? `${OOMD_CONCLUSION_LABEL}${input.oomd.conclusion}`
+      : '';
   // —— 信号死亡（@since task_1797237493981_51）——
   //   走「死亡证据」信封：既有记录格式（信封头 + 段 + 留证行）不变，只是多挂一段
   //   「死亡证据 + 死前输出」。普通非 0 退出**不走这里**（既有信封逐字不变）。
   if (input.death !== undefined && input.death !== null) {
-    return buildDeathEnvelope(input, input.death);
+    return buildDeathEnvelope(input, input.death, oomdSection);
   }
   const stderr = input.stderr.trim();
   // stderr 为空 ⇒ 没有证据可留（不编造）：退回既有兜底文案。
-  if (stderr.length === 0) return `${input.binary} 退出码 ${input.exitCode}`;
+  if (stderr.length === 0) {
+    const fallback = `${input.binary} 退出码 ${input.exitCode}`;
+    return oomdSection.length > 0 ? `${fallback}\n${oomdSection}` : fallback;
+  }
   // 短 stderr ⇒ 原样透传（零变化钉子：既有文案、既有归类、既有断言都不动）。
-  if (stderr.length <= SPAWN_FAILURE_EVIDENCE_THRESHOLD) return stderr;
+  //   例外：带了 oomd 根因证据 ⇒ 追加那一行（根因不能被「透传」吞掉）。
+  if (stderr.length <= SPAWN_FAILURE_EVIDENCE_THRESHOLD) {
+    return oomdSection.length > 0 ? `${stderr}\n${oomdSection}` : stderr;
+  }
 
   const header = `启动失败留证 ts=${new Date(input.failedAt).toISOString()} exit=${input.exitCode}`;
   const firstLineFull = stderr.split('\n', 1)[0] ?? '';
@@ -146,8 +171,14 @@ export function buildSpawnFailureReason(input: SpawnFailureReasonInput): string 
       : `${firstLineFull.slice(0, MAX_SPAWN_FAILURE_FIRST_LINE_CHARS)}…（首行超长，已截）`;
 
   // 尾部摘录的**最大**预算（先按「没有首行段」算 ⇒ 尾部能拿到最多）。
+  const oomdBudget = oomdSection.length > 0 ? oomdSection.length + 1 : 0;
   const maxTailBudget =
-    MAX_SPAWN_FAILURE_BODY_CHARS - header.length - 1 - TAIL_LABEL.length - ELISION_RESERVE;
+    MAX_SPAWN_FAILURE_BODY_CHARS -
+    header.length -
+    1 -
+    TAIL_LABEL.length -
+    ELISION_RESERVE -
+    oomdBudget;
 
   // 首行**已经落在尾部摘录里**（stderr 整体塞得下）⇒ 不再单列一段：
   //   同一段证据抄两遍只会白占预算（真机上就是 mise WARN 那行出现两次）。
@@ -164,6 +195,7 @@ export function buildSpawnFailureReason(input: SpawnFailureReasonInput): string 
 
   const sections = [header];
   if (!firstLineInsideTail) sections.push(`${FIRST_LINE_LABEL}${firstLineKept}`);
+  if (oomdSection.length > 0) sections.push(oomdSection);
   sections.push(`${TAIL_LABEL}${elision}${tail}`);
   const body = sections.join('\n');
   // 兜底闸：预算算错时也不许越界（正常路径到不了这里 —— 上面已把标签/换行都算进预算）。
@@ -188,20 +220,29 @@ const DEATH_TAIL_RESERVE = 400;
  * 段序（与既有信封同族）：
  *   1. 信封头：`异常退出留证 ts=<ISO> exit=<退出码>`；
  *   2. `死亡证据：signal=… 来源=… 存活=… 死前输出=N 条`（四要素齐全）；
- *   3. `死前输出：` + 死前最后 N 条原文（编号列出）；
- *   4. `上游原文：` + stderr 尾部有界摘录（**必须**用 core 的留证前缀 ——
+ *   3. `oomd 结论：…`（@since task_1797812985830_6 · 有 oomd 根因证据时才有这一段）——
+ *      真机两单就是被 systemd-oomd 以内存压力杀的，根因必须落在失败原因里；
+ *   4. `死前输出：` + 死前最后 N 条原文（编号列出）；
+ *   5. `上游原文：` + stderr 尾部有界摘录（**必须**用 core 的留证前缀 ——
  *      core 据此放行 2000 档 ⇒ 整份证据一字不丢地落进 session.log 的 failed 事件）。
  *
  * why 段 4 保留 stderr 尾部：信号死亡前 CLI 打在 stderr 上的最后几行
  *   （如「shutting down」）常是唯一的现场线索。
  */
-function buildDeathEnvelope(input: SpawnFailureReasonInput, death: DeathEvidence): string {
+function buildDeathEnvelope(
+  input: SpawnFailureReasonInput,
+  death: DeathEvidence,
+  oomdSection: string
+): string {
   const stderr = input.stderr.trim();
   const header = `${DEATH_ENVELOPE_LABEL} ts=${new Date(input.failedAt).toISOString()} exit=${input.exitCode}`;
   const evidenceLine = formatDeathEvidenceLine(death);
 
   // —— 预算：先给「死前输出」段留够（≥10 条），剩下的给 stderr 尾部 ——
+  //   oomd 根因段（@since task_1797812985830_6）**先扣掉**：它是根因，
+  //   比 stderr 尾巴更该留在失败原因里。
   const tailReserve = Math.min(stderr.length, DEATH_TAIL_RESERVE);
+  const oomdBudget = oomdSection.length > 0 ? oomdSection.length + 1 : 0;
   const outputBudget =
     MAX_SPAWN_FAILURE_BODY_CHARS -
     header.length -
@@ -213,13 +254,16 @@ function buildDeathEnvelope(input: SpawnFailureReasonInput, death: DeathEvidence
     1 -
     TAIL_LABEL.length -
     ELISION_RESERVE -
-    tailReserve;
+    tailReserve -
+    oomdBudget;
   const outputSection =
     death.lastOutput.length > 0
       ? formatDeathOutputLines(death.lastOutput, Math.max(0, outputBudget))
       : '';
 
   const sections: string[] = [header, evidenceLine];
+  // —— oomd 根因段（@since task_1797812985830_6）：紧跟死亡证据行（根因优先于现场输出）——
+  if (oomdSection.length > 0) sections.push(oomdSection);
   if (outputSection.length > 0) sections.push(`${DEATH_OUTPUT_LABEL}\n${outputSection}`);
 
   // —— stderr 尾部摘录（与既有信封同一段、同一留证前缀 ⇒ core 走 2000 档）——
