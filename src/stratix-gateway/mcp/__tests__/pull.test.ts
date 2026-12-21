@@ -463,6 +463,47 @@ function enqueueArgs(
   return args;
 }
 
+/**
+ * 钉死池夹具（m127 契约测试共用）：编组挂单位名单（unitId → ch_kimi）+ 池里一条挂编组的
+ * queued pull 任务 + 名册补一个名单外角色（ch_rogue）。回传任务的真实 id（core 分配，不假设）。
+ * `patch.unitIds` 摘掉名单 = 两态对照的「没钉死」态（判据里唯一差别）；
+ * `patch.parentPhase` 给编组挂一个停在该相位的父编组（造依赖未满足的失败面用，与钉死闸无关）。
+ */
+async function seedPinnedPool(
+  h: PullHarness,
+  patch: { unitIds?: readonly string[]; parentPhase?: MissionView['phase'] } = {},
+): Promise<string> {
+  const parent = patch.parentPhase
+    ? { id: 'mission-parent', title: '编组 父', phase: patch.parentPhase, unitIds: [] as string[], createdAt: BASE, parentId: null }
+    : null;
+  const mission: MissionView = {
+    id: 'mission-pinned',
+    title: '编组 钉死池',
+    phase: 'running',
+    unitIds: [...(patch.unitIds ?? ['u-dsh-1'])],
+    createdAt: BASE,
+    parentId: parent ? parent.id : null,
+    // 依赖闸认的是**显式** dependsOn 列表（不是 parent 链）：挂上未就绪的父 ⇒ dependency_unmet。
+    ...(parent ? { dependsOn: [parent.id] } : {}),
+  };
+  h.store.setState((state) => ({
+    ...state,
+    missions: [...(state.missions ?? []), ...(parent ? [parent] : []), mission],
+    units: [
+      ...(state.units ?? []),
+      // UnitView 最小形（只带钉死闸要读的字段）：单位绑 ch_kimi ⇒ 名单投影出「Kimi」。
+      { id: 'u-dsh-1', name: 'DSH', status: 'idle' as const, missionId: null, power: 0, characterId: 'ch_kimi' },
+    ],
+    characters: [
+      ...(state.characters ?? []),
+      // 名单外的认领者角色：workerId 用 ch_rogue（三认法按 id 对上）。
+      { id: 'ch_rogue', name: 'Rogue', persona: '', level: 1, experience: 0, agentKind: 'kimi' },
+    ],
+  }));
+  const task = seedQueued(h, { missionId: mission.id });
+  return task.id;
+}
+
 type McpEnvelope<T> =
   | { readonly ok: true; readonly data: T }
   | { readonly ok: false; readonly error: McpErrorPayload };
@@ -1721,6 +1762,72 @@ describe('stratix_task_claim：没有可领的 / 入参 / 鉴权', () => {
     // 持票人自己不受软预留限制。
     const held = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [String(enqueued.task_id)] });
     expect(await successData(h.server, 'stratix_task_claim', { wakeTicket: held.secret })).toMatchObject({ task_id: enqueued.task_id });
+  });
+
+  it('编组钉死名单拦下（票面认领）⇒ task_not_claimable + details.tasks 去向 units_pinned + details.units_pinned 逐条透传', async () => {
+    const h = makeHarness({ workspace: true });
+    const taskId = await seedPinnedPool(h);
+    const ticket = h.service.issueWakeTicket({ workerId: 'ch_rogue', taskHints: [taskId] });
+
+    const error = await failureOf(h.server, 'stratix_task_claim', { wakeTicket: ticket.secret });
+
+    expect(error.code).toBe('task_not_claimable');
+    expect(error.details).toEqual({
+      // 钉死闸先行：任务进独立通道，不进三值 excluded、不进候选 ⇒ 没有下一条候选（null ⇒ 键不存在）。
+      tasks: [{ task_id: taskId, reason: 'units_pinned' }],
+      units_pinned: [
+        {
+          taskId,
+          reason: 'units_pinned',
+          // 引擎侧人话措辞**原样透传**（不自造）：钉的是谁 / 来的是谁。
+          detail: '任务钉死给 Kimi（编组 mission-pinned 的单位名单），认领者 ch_rogue（角色 ch_rogue）不在名单内',
+        },
+      ],
+    });
+    expect(coreTask(h, taskId)).toMatchObject({ status: 'queued' });
+    expect(coreTask(h, taskId)).not.toHaveProperty('claim');
+  });
+
+  it('编组钉死名单拦下（无票自报 worker_id）⇒ no_claimable_task + reason all_excluded + details.units_pinned 非空；任务仍 queued', async () => {
+    const h = makeHarness({ workspace: true });
+    const taskId = await seedPinnedPool(h);
+
+    const error = await failureOf(h.server, 'stratix_task_claim', { workerId: 'ch_rogue' });
+
+    expect(error).toEqual({
+      code: 'no_claimable_task',
+      // 「没有可领」的判据（m127）：被钉死拦下 ≠ 池里没任务 —— 明明有钉死拒绝就不再说「当前没有排队的」。
+      message: '排队的拉取式任务都领不了（依赖未满足 / 写范围与在办任务互斥 / 被别的 worker 软预留）',
+      retryable: true,
+      hint: dialectHint('no_claimable_task'),
+      details: {
+        reason: 'all_excluded',
+        // 钉死通道独立于三值 excluded：excluded 为空、钉死明细单列。
+        excluded: [],
+        units_pinned: [
+          {
+            taskId,
+            reason: 'units_pinned',
+            detail: '任务钉死给 Kimi（编组 mission-pinned 的单位名单），认领者 ch_rogue（角色 ch_rogue）不在名单内',
+          },
+        ],
+      },
+    });
+    expect(coreTask(h, taskId)).toMatchObject({ status: 'queued' });
+    expect(coreTask(h, taskId)).not.toHaveProperty('claim');
+  });
+
+  it('编组不挂 unitIds ⇒ 没有钉死：认领失败回执 details 精确无 units_pinned 键（两态对照）', async () => {
+    const h = makeHarness({ workspace: true });
+    // 同一编组、同一任务，只把钉死名单摘掉：unitIds 空 = 全员可领 ⇒ 钉死闸不拦（两态对照的「没钉死」态）。
+    // 父编组停在 draft ⇒ 依赖闸把任务挡下（造出 task_not_claimable 的失败面，与钉死闸无关、又同为不可重试码）。
+    const taskId = await seedPinnedPool(h, { unitIds: [], parentPhase: 'draft' });
+
+    const ticket = h.service.issueWakeTicket({ workerId: 'ch_rogue', taskHints: [taskId] });
+    const error = await failureOf(h.server, 'stratix_task_claim', { wakeTicket: ticket.secret });
+
+    expect(error.code).toBe('task_not_claimable');
+    expect(error.details).toEqual({ tasks: [{ task_id: taskId, reason: 'dependency_unmet' }] });
   });
 
   it('既没有票也没有 worker_id ⇒ invalid_arguments（claim:false 也要身份：候选对每名 worker 不一样）', async () => {

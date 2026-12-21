@@ -790,8 +790,12 @@ function claimFailureDetails(
   const details: Record<string, unknown> = {};
   if (outcome.reason !== undefined) details.reason = outcome.reason;
   if (outcome.excluded !== undefined) details.excluded = outcome.excluded.map(excludedView);
+  // 钉死独立通道（m127）：taskId + detail **原样透传**（引擎侧人话措辞，不自造、不转拼写）——
+  //   服务非空才给 ⇒ 无钉死 / 名册没给的回执 details 无此键（零回归）。
+  if (outcome.units_pinned !== undefined) details.units_pinned = outcome.units_pinned;
   if (outcome.tasks !== undefined) details.tasks = outcome.tasks;
-  if (outcome.next_candidate !== undefined) details.next_candidate = outcome.next_candidate;
+  // next_candidate 同款（既有精确断言「没有 ⇒ 键不存在」逐字保持）：null = 没有下一条，不出这个键。
+  if (outcome.next_candidate) details.next_candidate = outcome.next_candidate;
   return Object.keys(details).length === 0 ? undefined : details;
 }
 
@@ -863,8 +867,8 @@ export const taskClaimTool: ToolSpec = {
     'limit（1–3，缺省 1）只在 claim:false 时生效：最多回几条候选；返回带 returned / total / truncated。',
     '错误：wake_ticket_invalid（票未知 / 过期 / 已回收，或与 worker_id 不是同一个 worker；不可重试）/',
     'claim_conflict（可重试：票面的任务已被别人领走或占住；details.next_candidate 是此刻最合适的下一条，带 worker_id 或新票重新认领）/',
-    'task_not_claimable（不可重试：票面的任务都领不了 —— 依赖未满足 / 写范围互斥 / 已不在排队，见 details.tasks）/',
-    'no_claimable_task（可重试：没有可领的 —— 无候选或全被排除，details.reason 说明是哪种）/',
+    'task_not_claimable（不可重试：票面的任务都领不了 —— 依赖未满足 / 写范围互斥 / 已不在排队，见 details.tasks；被编组钉死名单拦下的任务去向标 units_pinned，明细在 details.units_pinned）/',
+    'no_claimable_task（可重试：没有可领的 —— 无候选或全被排除，details.reason 说明是哪种；details.units_pinned 是被编组钉死名单拦下的逐条 taskId + detail，原样透传）/',
     'wake_receipt_mismatch（不可重试：票绑定的任务与这次认领对不上，回执作废、票未消费 —— 向编排方报告换票，别拿同一张票反复重试）/',
     'driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error（工作区托管器缺失或同步落库失败：任务原样留在池里）。',
   ].join('\n'),

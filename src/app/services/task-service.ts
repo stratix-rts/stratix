@@ -300,6 +300,8 @@ import {
   type PullTaskNotHeldReason,
   type PullCandidateExcluded,
   type PullCandidateExclusion,
+  // 钉死独立回执通道（引擎侧产出；m127 接线到认领失败面 —— taskId + detail 原样透传，不自造措辞）
+  type PullCandidateUnitsPinnedExcluded,
   type TaskManager,
   type TaskQueueReasonResult,
   type WakeTicketRecord,
@@ -3238,8 +3240,12 @@ export interface PullClaimCandidateView {
   readonly waitingMs: number;
 }
 
-/** 票面任务的去向（claim_conflict / task_not_claimable 的 details.tasks 里逐条给出）。 */
-export type PullHintDisposition = PullCandidateExclusion | 'claimed_by_other' | 'unavailable';
+/**
+ * 票面任务的去向（claim_conflict / task_not_claimable 的 details.tasks 里逐条给出）。
+ * `units_pinned`（m127）：编组钉死名单拦下的认领资格拒绝（引擎侧独立通道的线上名；
+ * PullCandidateExclusion 是三值穷举联合，钉死不进它 —— 派单面按穷举消费，扩值 = 破环）。
+ */
+export type PullHintDisposition = PullCandidateExclusion | 'claimed_by_other' | 'unavailable' | 'units_pinned';
 
 export type PullClaimFailureCode =
   /** 票未知 / 已过期 / 已回收，或与同时给出的 worker_id 不是同一个 worker。 */
@@ -3292,6 +3298,12 @@ export type PullClaimOutcome =
       readonly reason?: 'no_candidates' | 'all_excluded';
       /** 被排除的排队任务及原因。 */
       readonly excluded?: readonly PullCandidateExcluded[];
+      /**
+       * 被编组钉死名单拦下的排队任务（m127 认领回执面接线，独立于 excluded 的三值词表）：
+       * taskId + 人话 detail **原样透传**（引擎侧措辞，不自造）；非空才出现在回执 details 里 ——
+       * 无钉死 / 名册没给（钉死闸不启用）⇒ 无此键，回执形状逐字不变（零回归）。
+       */
+      readonly units_pinned?: readonly PullCandidateUnitsPinnedExcluded[];
       /** 票面任务的逐条去向（`claim_conflict` / `task_not_claimable` 时带）。 */
       readonly tasks?: readonly { readonly task_id: string; readonly reason: PullHintDisposition }[];
       /** 「输了不白跑」：此刻对这名 worker 最合适的下一条候选（没有 = null）。 */
@@ -5395,16 +5407,24 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   /** 不带票（或票面没有任务提示）时「没有可领」的回答：无候选 / 全被排除，附逐条原因。 */
   const pullNothingClaimable = (
     selection: ReturnType<typeof selectPullCandidates>,
-  ): PullClaimOutcome => ({
-    ok: false,
-    code: 'no_claimable_task',
-    message: selection.excluded.length === 0
-      ? '当前没有排队的拉取式任务'
-      : '排队的拉取式任务都领不了（依赖未满足 / 写范围与在办任务互斥 / 被别的 worker 软预留）',
-    reason: selection.excluded.length === 0 ? 'no_candidates' : 'all_excluded',
-    excluded: selection.excluded,
-    next_candidate: null,
-  });
+  ): PullClaimOutcome => {
+    // 钉死通道非空才进失败面（m127）：无钉死 ⇒ 无 units_pinned 键、message 判据结果与此前逐字一致。
+    const unitsPinned = selection.unitsPinnedOut;
+    const withUnitsPinned = unitsPinned !== undefined && unitsPinned.length > 0;
+    return {
+      ok: false,
+      code: 'no_claimable_task',
+      // 「什么都没有」的判据 = 没有被排除的、也**没有**被钉死拦下的 —— 否则明明有任务因钉死拒绝，
+      //   却对 worker 说「当前没有排队的拉取式任务」（回执自相矛盾）。无钉死路径：短路项恒 false，判据不变。
+      message: selection.excluded.length === 0 && !withUnitsPinned
+        ? '当前没有排队的拉取式任务'
+        : '排队的拉取式任务都领不了（依赖未满足 / 写范围与在办任务互斥 / 被别的 worker 软预留）',
+      reason: selection.excluded.length === 0 && !withUnitsPinned ? 'no_candidates' : 'all_excluded',
+      excluded: selection.excluded,
+      ...(withUnitsPinned ? { units_pinned: unitsPinned } : {}),
+      next_candidate: null,
+    };
+  };
 
   /**
    * 票面的任务一条都领不了时的回答（DESIGN §9.5「输了不白跑」）：
@@ -5419,6 +5439,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     now: number,
   ): PullClaimOutcome => {
     const excludedBy = new Map(selection.excluded.map((entry) => [entry.taskId, entry.reason]));
+    // 票面任务被钉死拦下的映射（m127）：钉死独立通道按 taskId 建索引 —— 去向词表扩 'units_pinned'。
+    const pinnedBy = new Map(
+      (selection.unitsPinnedOut ?? []).map((entry) => [entry.taskId, entry]),
+    );
     const tasks = hints.map((hint) => {
       const task = pullScopedTasks(state).find((item) => item.id === hint);
       let reason: PullHintDisposition;
@@ -5428,7 +5452,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         // running / awaiting_approval：租约已过期的也算 —— 旧 worker 可能还在写，保守按「在别人手里」报。
         reason = 'claimed_by_other';
       } else {
-        reason = excludedBy.get(hint) ?? 'unavailable';
+        // 钉死拦下的优先报（认领资格拒绝 —— 比三值互斥更早命中，引擎侧闸就在那三道之前）。
+        const pinned = pinnedBy.get(hint);
+        reason = pinned !== undefined ? 'units_pinned' : (excludedBy.get(hint) ?? 'unavailable');
       }
       return { task_id: hint, reason };
     });
@@ -5436,20 +5462,26 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     // 票面的任务都领不了 ⇒ 候选里只剩票面之外的；头一条就是「下一条候选」。
     const next = selection.candidates[0];
     const next_candidate = next ? pullCandidateView(next, now) : null;
+    // 钉死通道原样透传（m127）：非空才带 —— 无钉死路径的回执无此键（零回归）。
+    const unitsPinnedOut = selection.unitsPinnedOut;
+    const withUnitsPinned = unitsPinnedOut !== undefined && unitsPinnedOut.length > 0;
+    const conflictBody = {
+      ...(withUnitsPinned ? { units_pinned: unitsPinnedOut } : {}),
+      tasks,
+      next_candidate,
+    };
     return lost
       ? {
           ok: false,
           code: 'claim_conflict',
           message: '票面上的任务已被别的 worker 领走或占住',
-          tasks,
-          next_candidate,
+          ...conflictBody,
         }
       : {
           ok: false,
           code: 'task_not_claimable',
           message: '票面上的任务都领不了（依赖未满足 / 写范围与在办任务互斥 / 已不在排队）',
-          tasks,
-          next_candidate,
+          ...conflictBody,
         };
   };
 
@@ -5787,8 +5819,21 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     const now = pullNow();
     const state = deps.getState();
     // ② 重读任务 + 重算候选与互斥（纯函数；软预留来自票台）。
+    // 名册随名册字段原样传入（m127）：钉死闸是**认领资格**判定，认领面有人可认 ⇒ 必须启用；
+    //   名册按副本过滤由 pullCandidateContextOf 自己做。名册缺失（老快照）⇒ 闸不启用（引擎侧既有口径：
+    //   认不出人就不拦 —— 不误伤任何既有认领）。
     const rawSelection = selectPullCandidates(
-      pullCandidateContextOf(state, { now, workerId, holds: wakeTickets.listWakeTicketHolds() }),
+      pullCandidateContextOf(
+        // 名册字段按 state 形参原样传入（m127）：钉死闸是**认领资格**判定，认领面有人可认 ⇒ 必须启用；
+        //   副本过滤由 pullCandidateContextOf 自己做。名册缺失（老快照）⇒ 闸不启用（引擎侧既有口径：
+        //   认不出人就不拦 —— 不误伤任何既有认领）。
+        {
+          ...state,
+          characters: state.characters,
+          units: state.units,
+        },
+        { now, workerId, holds: wakeTickets.listWakeTicketHolds() },
+      ),
       ticket?.taskHints ?? [],
     );
     // ②' 人设倾向排序（@since task_1797240350850_1，悬赏制）：**只改次序，不构成硬门槛** ——
@@ -5805,12 +5850,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       .map((taskId) => affinityRanked.find((task) => task.id === taskId))
       .filter((task): task is (typeof affinityRanked)[number] => task !== undefined);
     const hintedTaskIds = new Set(hintedCandidates.map((task) => task.id));
+    // 回执重建原样携带钉死独立通道（m127）：引擎侧非空才给 ⇒ 无钉死时无此键（既有形状零回归）。
     const selection: typeof rawSelection = {
       candidates: [
         ...hintedCandidates,
         ...affinityRanked.filter((task) => !hintedTaskIds.has(task.id)),
       ],
       excluded: rawSelection.excluded,
+      ...(rawSelection.unitsPinnedOut !== undefined ? { unitsPinnedOut: rawSelection.unitsPinnedOut } : {}),
     };
     if (request.claim === false) {
       return Promise.resolve({
