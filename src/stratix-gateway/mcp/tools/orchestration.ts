@@ -493,8 +493,18 @@ const serializedMerge = serializer(async (
 });
 
 /**
- * failed 交付的救援补录判定（@since task_1797812968636_3）：failed 信封 + 台账里已有该 taskId 的
- *   merged 账目 + 探针证实「台账 mergeCommit 在当前基线血统上」⇒ 这笔并回已是既成事实。
+ * failed 交付的救援补录判定（@since task_1797812968636_3）：failed 信封 + 「已并回基线」可证
+ *   ⇒ 这笔并回已是既成事实，放行补录。已并回证据**两梯**（@since task_1797822358372_3，鸡蛋
+ *   死锁修复）：
+ *   - 梯一（台账）：台账里已有该 taskId 的 merged 账目 + 探针证实「台账 mergeCommit 在当前
+ *     基线血统上」⇒ 采台账的 mergeCommit（既有口径，逐字不变）；
+ *   - 梯二（探针直证，本单新增）：台账**没账**（手工并回的 failed 交付全宇宙没有产生首行账的
+ *     路径 —— 台账写口只通 completed 主路与 rescue 成功后，rescue 要首行账才能开 ⇒ 恒死锁）
+ *     时，对信封 workspace.headCommit（交付分支头 commit）跑同一血统探针：交付 commit 在
+ *     当前基线血统上 ⇒ git 事实「已并回」可证，视为已并回，mergeCommit 用探得的 head
+ *     （真 merge --no-ff 并回后信封 head 本身就在基线血统上 —— 2026-12-21 git 级实证；
+ *     cherry-pick 形态信封 head 恰在血统上，同样走这条梯）。
+ *   两梯共守：探针证不出（false / null）⇒ null ⇒ 调用方拒收文案逐字不变。
  *
  * why 探针再证一遍而不是光信台账：台账是**人写的账**，账上写了不等于仓里真有 —— 与未并回清单
  *   「台账 + 血统双证才排除」同一把尺（governance.ts 未并回扫描），宁可拒收也不把没并回的
@@ -504,7 +514,7 @@ const serializedMerge = serializer(async (
  *   - orchestration.ts 的 stratix_delivery_merge handler（rescue=true 窄门）⇒ 拿结果补台账；
  *   - governance.ts 的 stratix_task_discard_delivery handler ⇒ 拿「非 null」直接给台账冲突拒收。
  *
- * 返回 null = 没有可补的账（缺 dataDir / 台账读不动 / 台账没账 / 探针证不出 / 信封缺 workspace
+ * 返回 null = 没有可补的账（缺探针 / 台账读不动 / 两梯都证不出 / 信封缺 workspace
  *   —— 调用方按各自场景给拒收文案，判定与文案分层）。信封取 unknown：JsonRecord 是
  *   orchestration.ts 的文件私型，governance 的信封形状来自 @stratix/contracts，同一函数两侧通用。
  */
@@ -513,12 +523,6 @@ export async function judgeFailedRescue(
   envelope: unknown,
   taskId: string,
 ): Promise<{ branch: string; baseCommit: string; mergeCommit: string } | null> {
-  if (!host.dataDir || !host.deliveryLineage) return null;
-  const ledger = await readDeliveryMergeLedger(host.dataDir);
-  if (ledger.state !== 'ok') return null;
-  const record = ledger.records.get(taskId);
-  // mergeCommit 非空由台账读口把关（toLedgerEntry 拒空），这里不再重复判。
-  if (!record) return null;
   // 信封形状两侧不同源（orchestration 的 JsonRecord vs governance 的 contracts 信封），
   //   只按形状取 workspace 段 —— 不判 status（调用方各自已把 failed 挡在前面）。
   const envelopeRecord = typeof envelope === 'object' && envelope !== null ? envelope as Record<string, unknown> : null;
@@ -528,11 +532,36 @@ export async function judgeFailedRescue(
   const branch = typeof ws.branch === 'string' && ws.branch.length > 0 ? ws.branch : null;
   const baseCommit = typeof ws.baseCommit === 'string' && ws.baseCommit.length > 0 ? ws.baseCommit : null;
   if (!branch || !baseCommit) return null;
-  // 探针第二参 = 交付自己的 baseCommit（与未并回扫描的 mergeSubject 同款取法）—— 生产探针
-  //   对照**当前基线**判「已并回」，不取第二参当基线（delivery-merge-node.ts 口径修正段：
-  //   第二参只是契约形状位）；测试替身探针按 (head, base) 键判。
-  const merged = host.deliveryLineage(record.mergeCommit, baseCommit);
-  return merged === true ? { branch, baseCommit, mergeCommit: record.mergeCommit } : null;
+  // 探针缺席（stdio 等宿主）= 两梯都开不了 ⇒ null（调用方照旧拒）。
+  if (!host.deliveryLineage) return null;
+  const probe = host.deliveryLineage;
+  // 梯一（台账）：台账读不动 = degraded = 整档坏 ⇒ 没有可信的账，不拿坏账当「没账」。
+  //   有账才走台账梯；台账没账（missing 或该任务无记录）落到梯二 —— 手工并回的 failed 交付
+  //   全宇宙没有产生首行账的路径（台账写口只通 completed 主路与 rescue 成功后），只认台账
+  //   就是鸡蛋死锁（rescue 要首行账才能开，而首行账只有 rescue 能写）。
+  if (host.dataDir) {
+    const ledger = await readDeliveryMergeLedger(host.dataDir);
+    if (ledger.state === 'ok') {
+      const record = ledger.records.get(taskId);
+      // mergeCommit 非空由台账读口把关（toLedgerEntry 拒空），这里不再重复判。
+      if (record) {
+        // 探针第二参 = 交付自己的 baseCommit（与未并回扫描的 mergeSubject 同款取法）—— 生产探针
+        //   对照**当前基线**判「已并回」，不取第二参当基线（delivery-merge-node.ts 口径修正段：
+        //   第二参只是契约形状位）；测试替身探针按 (head, base) 键判。
+        const merged = probe(record.mergeCommit, baseCommit);
+        return merged === true ? { branch, baseCommit, mergeCommit: record.mergeCommit } : null;
+      }
+    }
+  }
+  // 梯二（探针直证，@since task_1797822358372_3）：台账没账 ⇒ 对信封 workspace.headCommit
+  //   （交付分支头 commit）跑同一血统探针 —— 证得「交付 commit 在当前基线血统上」就是已并回的
+  //   git 事实，不欠账也能救（cherry-pick 形态的并回信封 head 恰在血统上，正走这条梯）。
+  //   证不出（false / null）照旧 null —— 拒收文案逐字不变。
+  const headCommit = typeof ws.headCommit === 'string' && ws.headCommit.trim().length > 0 ? ws.headCommit.trim() : null;
+  if (!headCommit) return null;
+  return probe(headCommit, baseCommit) === true
+    ? { branch, baseCommit, mergeCommit: headCommit }
+    : null;
 }
 
 /**
@@ -567,7 +596,7 @@ export const deliveryMergeTool: ToolSpec = {
     '把一条已交付任务的分支并回基线（git merge --no-ff）：先核对信封里的 G2 门禁证据（status=passed 且 verification 有 exitCode=0 的记录），过了才真正动手 —— 证据不足就拒收，绝不并没验过的交付。',
     '何时用：任务 completed、交付门禁已过、要把成果收进主线时（编排链的收尾步）；何时不用：任务还在跑或刚失败（先 stratix_task_result 看证据）、门禁证据缺失或未过（那是 illegal_transition，要先补验）、或只是想看并没并回（用 stratix_unmerged_deliveries 只读清单）。',
     '怎么用：task_id 必填；working tree 不干净（有未提交改动）会回 status=dirty_tree 拒收 —— 先处理现场再来；已并回回 status=already_merged（幂等回执，动作不重发）；交付内容已在基线里（交付头树与当前 HEAD 树同树）也回 already_merged（不产同树的空合并提交）。',
-    '救援窄门（@since task_1797812968636_3，rescue=true）：任务已 failed 但交付**已被并回基线**（父会话手工 merge 后本工具因 failed 拒收过 ⇒ 台账没记）—— 传 rescue=true 允许**补台账**：合并台账里有该任务 outcome=merged 的账目且探针证实台账提交在当前基线血统上 ⇒ 记一笔 outcome=merged 的台账行（台账读口原样认账，未并回清单的排除立即生效），回执带 source=failed_rescued；三块证缺一块（没账 / 探针证不出 / 信封缺 workspace）照旧拒 —— 补录不跑 git，只记账，账上没写的并回这里救不了。',
+    '救援窄门（@since task_1797812968636_3，rescue=true；两梯证据 @since task_1797822358372_3）：任务已 failed 但交付**已被并回基线** —— 传 rescue=true 允许**补台账**（不重跑 git merge），证据两梯任一证得即放行 —— 梯一：合并台账里有该任务 outcome=merged 的账目且探针证实台账提交在当前基线血统上（merge_commit 采台账那笔）；梯二：台账没账时对信封 workspace.headCommit（交付分支头）跑同一血统探针，交付 commit 在当前基线血统上 ⇒ 已并回的 git 事实可证（merge_commit 采信封 head —— cherry-pick 手工并回的 failed 交付走这条梯，正是台账永远欠着首行账的那批）⇒ 记一笔 outcome=merged 的台账行（台账读口原样认账，未并回清单的排除立即生效），回执带 source=failed_rescued；探针证不出（不在血统 / 判不了）或信封缺 workspace 照旧拒 —— 补录不跑 git、不猜结论，git 里证不出的并回这里救不了。',
     '边界：只在 working tree 干净时动手 —— 绝不 stash / checkout / reset 别人的现场；不 push、不改引用、不重写历史；合并失败的现场（冲突 / 未合并路径）原样保留，错误信封带 detail + scene（现场目录），人工接手后重试；同一时刻只放一个合并进仓（进程内串行化）。',
     '边界二（@since task_1797523891956_9）：HEAD 不在分支上（detached，发版部署后的项目根就是）⇒ 直接拒收（不产没有引用指向的孤儿合并提交）；同树（交付头树 == 当前 HEAD 树）⇒ already_merged 幂等。',
     '鉴权：与 stratix_task_assign 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 driver_not_active（不可重试；身份取「driver 入参 → 端点的缺省 driver」，都没给按公共端点 external:mcp 算；审计行的 actor 就是过鉴权的那个身份）；任务信封不在当前副本作用域（instance 对不上）按 task_not_found 拒收。',
@@ -580,7 +609,7 @@ export const deliveryMergeTool: ToolSpec = {
       task_id: { type: 'string', minLength: 1, description: '要并回的交付的任务号（stratix_unmerged_deliveries 清单里的 task_id）' },
       // rescue 入参（@since task_1797812968636_3）：failed + 已并回事实的台账补录窄门 —— 缺省 false，
       //   既有调用方（completed 主路）不传它，行为与回执形状逐字不变。
-      rescue: { type: 'boolean', description: '可选：true = failed 交付的救援补录（台账有账 + 血统证实才放行；只补台账不重跑 git）', default: false },
+      rescue: { type: 'boolean', description: '可选：true = failed 交付的救援补录（血统探针证得「已并回」才放行 —— 台账有账，或台账没账时信封交付分支头在当前基线血统上；只补台账不重跑 git）', default: false },
       instance: { type: 'string', description: '可选：切到指定项目实例的作用域（缺省 = 本端点服务的那本副本）' },
       // driver 入参（@since task_1797399499333_14）：身份取「driver 入参 → 端点缺省」——
       //   端点缺省身份是**端点属性**，不是调用方属性（公共端点 external:mcp 被外部 agent 复用时，
