@@ -127,6 +127,25 @@ type TaskDeliveryAuditWithScratchExclusions = TaskDeliveryAudit & {
 };
 
 /**
+ * 写域外**未跟踪**文件在审计里的单列留痕（快照交付 R2 修面 · task_1797829760952_20）。
+ *
+ * why 单列不判死：验尸（事后取证）与救援（范围外交接保留）两条既有链路对「写域外但
+ * 未跟踪」的文件只**单列清点**、从不判 write_scope_violation；G2 交付门禁却把同一批
+ * 文件判死 ⇒ 三条链路口径分裂：合法救援现场被 G2 误杀（untracked dev-fallback 软链、
+ * 诊断 scratch txt 均为此形态）。修面后的口径与既有两链对齐：
+ *   - untracked-only 文件（`ls-files --others` 腿）不再计入 writeScope.violations，
+ *     改单列 `observed_untracked` 留痕（仅确有时写键，形状不变纪律）；
+ *   - tracked 腿（基点相对差量、基线漂移三眼差量）判定**逐字不变**，越界照旧判死 ——
+ *     `write_scope_violation` 行为零放宽，已提交越界不因本修面洗白；
+ *   - staged 未提交（`git add` 过）走基点差量腿 ⇒ 照旧判死（staging ≠ untracked）。
+ * 明细口径：只记「untracked 且合同外」；untracked 合同内新文件合法进 changes 判定，
+ * 不算 observed_untracked；scratch / 工具产物目录在枚举点已剔除，不在此列。
+ */
+type TaskDeliveryAuditWithObservedUntracked = TaskDeliveryAudit & {
+  readonly observed_untracked?: readonly string[];
+};
+
+/**
  * 基线漂移复核在审计里的留痕字段（@since task_1797688376238_38 · 事故 task_1797678972802_5）。
  * 仅在**复核确实发生过**时出现（resolved / excluded / unavailable 三种结论）；
  * 没发生复核（没有漂移 / 判不了集成分支头）⇒ **不写键**（形状不变纪律，空则不写）。
@@ -735,7 +754,8 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
   return async (
     input: NodeTaskDeliveryReviewInput,
   ): Promise<TaskDeliveryReview & {
-    readonly audit: TaskDeliveryAuditWithBaselineDrift & TaskDeliveryAuditWithBaseStale;
+    readonly audit: TaskDeliveryAuditWithBaselineDrift & TaskDeliveryAuditWithBaseStale
+      & TaskDeliveryAuditWithObservedUntracked;
   }> => {
     const startedAt = new Date().toISOString();
     let contract: TaskDeliveryContract;
@@ -884,6 +904,20 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
         ...writeScope,
         status: remainingViolations.length === 0 ? 'passed' : 'failed',
         violations: remainingViolations,
+      };
+    }
+
+    // ── 写域外未跟踪文件单列（快照交付 R2 修面 · task_1797829760952_20）──────────────
+    // 受保护路径重分类**之后**执行：protectedPathHits 先摘出留痕，这里再从剩余 violations
+    // 摘 untracked 腿 ⇒ 两个重分类互不吞并（protectedPathHits 留痕不受影响）。
+    // 只摘「untracked 且合同外」；tracked 越界照旧留在 violations 判死（零放宽）。
+    const untrackedSet = new Set(untrackedFiles);
+    const observedUntracked = writeScope.violations.filter((violation) => untrackedSet.has(violation));
+    if (observedUntracked.length > 0) {
+      writeScope = {
+        ...writeScope,
+        status: writeScope.violations.length === observedUntracked.length ? 'passed' : 'failed',
+        violations: writeScope.violations.filter((violation) => !untrackedSet.has(violation)),
       };
     }
     // ── G2 交付体积守卫（task_1797390045006_1 · 事故 GH001）──────────────────────────
@@ -1049,7 +1083,8 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
 
     const audit: TaskDeliveryAuditWithTypeCouplingSweep & TaskDeliveryAuditWithToolArtifactExclusions
       & TaskDeliveryAuditWithSizeGuard & TaskDeliveryAuditWithBaselineDrift
-      & TaskDeliveryAuditWithScratchExclusions & TaskDeliveryAuditWithBaseStale = {
+      & TaskDeliveryAuditWithScratchExclusions & TaskDeliveryAuditWithBaseStale
+      & TaskDeliveryAuditWithObservedUntracked = {
       version: 1,
       taskId: input.taskId,
       status: failureCode ? 'failed' : 'passed',
@@ -1073,6 +1108,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       ...(sizeGuard ? { sizeGuard } : {}),
       ...(baselineDrift ? { baselineDrift } : {}),
       ...(protectedPathHits.length > 0 ? { protectedPathHits } : {}),
+      ...(observedUntracked.length > 0 ? { observed_untracked: observedUntracked } : {}),
       ...(scratchExclusionTrace.length > 0 ? { scratchExclusions: scratchExclusionTrace } : {}),
       ...(baseStale ? { baseStale } : {}),
       auditPath: input.auditPath,

@@ -671,7 +671,7 @@ test('G2 forbidden 优先于 allowed，越界任务 failed、mission 不 done �
   expect(existsSync(entry.artifactDirectory!)).toBe(true);
 });
 
-test('G2 验证命令写入越界文件后，最终采集仍判定 write_scope_violation', async () => {
+test('G2 验证命令写入 untracked 合同外文件 ⇒ 单列留痕不判死（R2 修面）', async () => {
   const repo = await makeRepo();
   const dataDir = await tempDir('stratix-g2-verification-scope-data-');
   const h = makeHarness({ repo, dataDir, scripts: [async function* () {
@@ -691,31 +691,102 @@ test('G2 验证命令写入越界文件后，最终采集仍判定 write_scope_v
   await waitFor(() => h.settled.length === 1, 'G2 验证命令越界收尾');
 
   expect(h.settled).toHaveLength(1);
-  expect(h.settled[0]).toMatchObject({ status: 'failed' });
-  expect(h.settled[0].output).toContain('写范围越界：verification-only.txt');
-  expect(h.settled.filter((record) => record.status === 'completed')).toEqual([]);
+  // R2 修面（task_1797829760952_20）：验证命令写出的文件未 add ⇒ untracked 腿单列留痕，
+  // 不再判 write_scope_violation；committed 腿判定不变（见下一测试）。
+  expect(h.settled[0].status).toBe('completed');
   expect(h.missionSettled).toHaveLength(1);
-  expect(h.missionSettled[0].status).toBe('failed');
-  expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('failed');
+  expect(h.missionSettled[0].status).toBe('completed');
+  expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('completed');
   const [entry] = await readTaskWorkspaceRegistry(dataDir);
-  expect(entry).toMatchObject({ outcome: 'failed', deliveryAudit: {
-    status: 'failed', failureCode: 'write_scope_violation',
+  expect(entry).toMatchObject({ outcome: 'completed', deliveryAudit: {
+    status: 'passed', failureCode: null,
     changes: ['verification-only.txt'],
-    writeScope: { status: 'failed', violations: ['verification-only.txt'] },
+    writeScope: { status: 'passed', violations: [] },
   } });
+  // 单列留痕：明细在审计与 registry 条目里，父会话复核看得见留下了什么。
+  expect(entry.deliveryAudit?.observed_untracked).toEqual(['verification-only.txt']);
+  expect(entry.outOfScopeUntracked).toEqual(['verification-only.txt']);
   const verification = entry.deliveryAudit?.verification ?? [];
   expect(contractVerification(verification)).toMatchObject([
     { command: verificationCommand, exitCode: 0, timedOut: false },
   ]);
   expectBuiltinWhitespace(verification);
   const audit = JSON.parse(await readFile(entry.deliveryAudit!.auditPath, 'utf8')) as {
-    failureCode: string; changes: string[]; writeScope: { violations: string[] };
+    failureCode: string | null; changes: string[]; writeScope: { violations: string[] };
+    observed_untracked?: string[];
   };
   expect(audit).toMatchObject({
-    failureCode: 'write_scope_violation',
+    failureCode: null,
     changes: ['verification-only.txt'],
-    writeScope: { violations: ['verification-only.txt'] },
+    writeScope: { violations: [] },
   });
+  expect(audit.observed_untracked).toEqual(['verification-only.txt']);
+});
+
+test('G2 worker 提交合同外文件 ⇒ 照旧 write_scope_violation（committed 腿零放宽）', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-g2-committed-scope-data-');
+  const h = makeHarness({ repo, dataDir, scripts: [async function* (options) {
+    await writeFile(path.join(options!.cwd!, 'outside.txt'), 'violation\n', 'utf8');
+    execFileSync('git', ['add', 'outside.txt'], { cwd: options!.cwd });
+    execFileSync('git', ['commit', '-m', 'worker delivery'], { cwd: options!.cwd });
+    yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+  }] });
+  const task = h.manager.assignTask({
+    characterId: 'ch-1', prompt: 'committed 越界', missionId: 'mission_committed_scope', workspace: {
+      branch: 'agent/g2-committed-scope', retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'], forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+  if (!task) throw new Error('派单失败');
+  await waitFor(() => h.settled.length === 1, 'G2 committed 越界收尾');
+
+  expect(h.settled[0]).toMatchObject({ status: 'failed' });
+  expect(h.settled[0].output).toContain('写范围越界：outside.txt');
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry.deliveryAudit).toMatchObject({
+    status: 'failed', failureCode: 'write_scope_violation',
+    writeScope: { status: 'failed', violations: ['outside.txt'] },
+  });
+  // committed 腿不单列：审计与 settlement 都不出现 observed_untracked / outOfScopeUntracked。
+  expect(entry.deliveryAudit && 'observed_untracked' in entry.deliveryAudit).toBe(false);
+  expect(entry.outOfScopeUntracked).toBeUndefined();
+});
+
+test('G2 untracked 合同外文件单列：审计留痕、settlement 单列 outOfScopeUntracked', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-g2-untracked-handoff-data-');
+  const h = makeHarness({ repo, dataDir, scripts: [async function* (options) {
+    await writeFile(path.join(options!.cwd!, 'tracked.txt'), 'allowed change\n', 'utf8');
+    await writeFile(path.join(options!.cwd!, 'handoff-only.md'), 'handoff\n', 'utf8');
+    yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+  }] });
+  const task = h.manager.assignTask({
+    characterId: 'ch-1', prompt: 'untracked 单列', missionId: 'mission_untracked', workspace: {
+      branch: 'agent/g2-untracked', retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'], forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+  if (!task) throw new Error('派单失败');
+  await waitFor(() => h.settled.length === 1, 'G2 untracked 单列收尾');
+
+  expect(h.settled[0].status).toBe('completed');
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry.deliveryAudit).toMatchObject({
+    status: 'passed', failureCode: null,
+    changes: ['handoff-only.md', 'tracked.txt'],
+    writeScope: { status: 'passed', violations: [] },
+  });
+  expect(entry.deliveryAudit?.observed_untracked).toEqual(['handoff-only.md']);
+  // settlement：untracked 腿单列；outOfScopeFiles（tracked 腿）保持缺席。
+  expect(entry.outOfScopeUntracked).toEqual(['handoff-only.md']);
+  expect(entry.outOfScopeFiles).toBeUndefined();
 });
 
 test('G2 真实验证非零退出即 failed，保留输出且绝不采用 worker 自述', async () => {

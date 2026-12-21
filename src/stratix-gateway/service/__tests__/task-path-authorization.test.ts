@@ -62,6 +62,14 @@ async function makeHarness(
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, `export const ${path.basename(file, '.ts')} = true;\n`);
   }
+  // R5（task_1797839936052_37）：「违例」夹具必须走 committed 腿 —— changedFiles 写完即
+  // git add + commit（照上方 README 提交同款）。快照交付 R2 修面后，合同外 untracked 文件
+  // 单列 observed_untracked 放行、不再判 write_scope_violation；不提交则补授权流的
+  // 「原违例」前提塌掉（previousG2 拿不到失败码）。断言逐字不动。
+  if (changedFiles.length > 0) {
+    git(workspace, ['add', ...changedFiles]);
+    git(workspace, ['commit', '-m', 'fixture: 补授权前置违例（committed 腿）']);
+  }
 
   const contract: TaskDeliveryContract = {
     allowedPaths: roots,
