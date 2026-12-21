@@ -47,6 +47,9 @@ import { readDeliveryMergeLedger } from './delivery-merge-ledger';
 // 调用方身份取法（@since task_1797399499333_14）：「driver 入参 → 端点缺省」共用同一份实现
 //   （tools/driver-identity.ts；stratix_dispatch_policy_* 两件也用它 —— 判法只此一份）。
 import { CALLER_DRIVER_ARG_PROPERTY, resolveCallerDriver } from './driver-identity';
+// 纯报告豁免交付的并回重 settle（m30-R2 · task_1797884477841_3）：并回**成功**（merged /
+//   already_merged，回执落定之后）对交付挂的编组任务跑一次豁免重评 —— 判据与留痕口径只此一份。
+import { settleExemptDeliveriesOnMerge } from './mission-exempt-settle';
 import { authorizeDriver } from './pull';
 
 /** 合并审计账本文件名（`<dataDir>/` 下；append-only，500 行滚动）。 */
@@ -728,7 +731,9 @@ export const deliveryMergeTool: ToolSpec = {
             mergeCommit: rescue.mergeCommit,
             outcome: 'merged',
           });
-          return toToolResult(ok({
+          // 豁免重 settle（m30-R2）：账补上了（= 并回成功）就评一次交付挂的编组任务 ——
+          //   纯报告豁免单在这里就能受控关单（判不了 ⇒ 相位不动）。
+          const rescueReceipt = toToolResult(ok({
             task_id: taskId,
             status: 'merged' as const,
             source: 'failed_rescued',
@@ -740,6 +745,8 @@ export const deliveryMergeTool: ToolSpec = {
             audit_file: DELIVERY_MERGES_AUDIT_FILE_NAME,
             poll: { tool: 'stratix_unmerged_deliveries', args: {} },
           }));
+          await settleExemptDeliveriesOnMerge(host, taskId);
+          return rescueReceipt;
         }
         // 走到这 = 三块证缺了一块（台账没账 / 探针判不出 / 信封缺 workspace）—— 照旧拒。
         //   文案与既有拒绝同型：failed 但没证实「已并回」⇒ 没有可合并的交付。
@@ -783,17 +790,25 @@ export const deliveryMergeTool: ToolSpec = {
             hint: '门禁判死的交付不进主线；先让 worker 补齐交付物再重派（或走 stratix_task_discard_delivery 废弃）',
           });
         }
-        return serializedMerge(host, record, taskId, driver, {
+        // 豁免重 settle（m30-R2）：原生并回成功（serializedMerge 失败时抛 McpToolError，
+        //   走不到 settle —— 失败现场不评、不关单）。
+        const failedMergeReceipt = await serializedMerge(host, record, taskId, driver, {
           gateEvidence: gate,
           receiptSource: 'failed_merged',
           pollTool: 'stratix_unmerged_deliveries',
         });
+        await settleExemptDeliveriesOnMerge(host, taskId);
+        return failedMergeReceipt;
       }
       throw new McpToolError('illegal_transition', `任务 ${taskId} 还没跑完（当前状态 ${envelope.status}）—— 交付还没成形`, {
         hint: '等它到 completed 再并；失败交付走 stratix_task_discard_delivery',
       });
     }
-    return serializedMerge(host, envelope as JsonRecord, taskId, driver);
+    // 豁免重 settle（m30-R2）：completed 主路并回成功后再评一次交付挂的编组任务 ——
+    //   serializedMerge 失败时抛 McpToolError，走不到这里（失败不评、不关单）。
+    const receipt = await serializedMerge(host, envelope as JsonRecord, taskId, driver);
+    await settleExemptDeliveriesOnMerge(host, taskId);
+    return receipt;
   },
 };
 

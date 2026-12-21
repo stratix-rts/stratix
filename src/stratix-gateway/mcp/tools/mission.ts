@@ -171,6 +171,9 @@ import {
   type DualTrackSynthesisTrack,
 } from '../dualtrack-store';
 import { McpToolError, toToolResult } from '../envelope';
+// 纯报告豁免交付的并回重 settle（m30-R2 · task_1797884477841_3）：读路径触发面在本文件旁的
+//   mission-exempt-settle.ts —— 判据与留痕口径只此一份，status 工具只管「什么时候评」。
+import { settleExemptDeliveriesOnStatusRead } from './mission-exempt-settle';
 import type { McpHost, ToolSpec } from '../types';
 
 import { characterName } from './common';
@@ -1838,7 +1841,7 @@ export const missionStatusTool: ToolSpec = {
   },
   errors: ['mission_not_found', 'invalid_arguments'],
   readOnly: true,
-  handler: (args, host) => {
+  handler: async (args, host) => {
     const missionId = optionalStringOrNull(args, 'mission_id') ?? null;
     const limit = optionalInteger(args, 'limit', { min: 1, max: MAX_LIMIT }) ?? DEFAULT_LIMIT;
 
@@ -1852,6 +1855,16 @@ export const missionStatusTool: ToolSpec = {
     // 聚合放行结算（@since task_1797656063636_3）：同样在读状态快照**之前**触发 ——
     //   回执要反映放行后的相位（被放行的父单在这里就是 awaiting_review 了）。
     settleParentsOnAggregation(
+      host,
+      host.getWorldState().missions ?? [],
+      missionId
+    );
+    // 纯报告豁免交付的并回重 settle（m30-R2 · task_1797884477841_3）：同样在读快照**之前**——
+    //   回执要反映关单后的相位（被自动关掉的豁免单在这里就是 done 了）。
+    //   与既有血统惰性重评互补：那条路只救「卡在血统检查点上」的单（豁免交付 settle 时
+    //   verdict.ok=true 不留检查点 ⇒ 判 no-lineage-checkpoint 直返）—— 这里补支路。
+    //   （handler 转 async：ToolHandler 允许返回 Promise，全部调用面本就 await。）
+    await settleExemptDeliveriesOnStatusRead(
       host,
       host.getWorldState().missions ?? [],
       missionId
