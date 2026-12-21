@@ -233,6 +233,10 @@ async function runTaskToTerminal(options: {
           ...(record.failureReviewReason
             ? { failureReviewReason: record.failureReviewReason }
             : {}),
+          // @since task_1797854573942_16：**交付事实**透传（这次失败留下了什么交付物）——
+          //   与生产接线同款（stratix-service.ts 的 onMissionSettled）：编组相位判据的
+          //   交付状态维要靠它（零交付 ⇒ 回 pending 可重派；交付可复核 ⇒ 落待复核，不连坐）。
+          ...(record.failedDelivery ? { failedDelivery: record.failedDelivery } : {}),
         },
       );
     },
@@ -339,7 +343,10 @@ describe('D1｜task-service 的验尸门禁触发面', () => {
     expect(run.missionNotes[0]).not.toContain('cli_crash_but_gates_green');
   });
 
-  test('崩溃 + 绿验尸但**交付为空** ⇒ 无标注，编组仍 cancelled', async () => {
+  // @since task_1797854573942_16（交付状态维）：绿验尸但**改动清单为空** ⇒ 这份交付
+  //   **没有内容** ⇒ 没有可复核的东西 ⇒ 编组**回 pending**（可再次确认重派），不连坐 cancelled。
+  //   （旧口径：cancelled —— 与 m33-R2 的「零改动 failed ⇒ 回 pending 可重派」矛盾，本单修掉。）
+  test('崩溃 + 绿验尸但**交付为空** ⇒ 无标注，编组回 pending（零交付可重派），不连坐 cancelled', async () => {
     const run = await runTaskToTerminal({
       events: [{ type: 'error', message: 'CLI 收尾时崩溃', code: 'nonzero_exit' }],
       lifecycle: makeFakeLifecycle({
@@ -356,10 +363,13 @@ describe('D1｜task-service 的验尸门禁触发面', () => {
 
     expect(run.status).toBe('failed');
     expect(run.output).not.toContain('cli_crash_but_gates_green');
-    expect(run.missionPhase).toBe('cancelled');
+    expect(run.missionPhase).toBe('pending');
   });
 
-  test('崩溃 + 没有验尸口 ⇒ 无标注，编组仍 cancelled（没证据不改判）', async () => {
+  // @since task_1797854573942_16（交付状态维）：失败**留下了交付快照**（现场保存提交非空）
+  //   ⇒ 交付值得父会话复核（并回 / 废弃）⇒ 编组落 awaiting_review，**不连坐 cancelled**。
+  //   （旧口径：cancelled —— 「交付报告落盘失败不该连坐编组 cancelled」正是 m35 的教训。）
+  test('崩溃 + 没有验尸口 ⇒ 无标注，编组落待复核（快照已成形，不连坐 cancelled）', async () => {
     const run = await runTaskToTerminal({
       events: [{ type: 'error', message: 'CLI 收尾时崩溃', code: 'nonzero_exit' }],
       lifecycle: makeFakeLifecycle({
@@ -372,10 +382,10 @@ describe('D1｜task-service 的验尸门禁触发面', () => {
 
     expect(run.status).toBe('failed');
     expect(run.output).not.toContain('cli_crash_but_gates_green');
-    expect(run.missionPhase).toBe('cancelled');
+    expect(run.missionPhase).toBe('awaiting_review');
   });
 
-  test('非崩溃类失败（限流）⇒ 压根不跑验尸，编组仍 cancelled', async () => {
+  test('非崩溃类失败（限流）⇒ 压根不跑验尸，编组落待复核（快照已成形，不连坐 cancelled）', async () => {
     const postMortem = jest.fn(async () => fakeReview('/tmp/fake-artifacts/post-mortem.json'));
     const run = await runTaskToTerminal({
       events: [{ type: 'error', message: '上游限流', code: 'rate_limited' }],
@@ -386,7 +396,7 @@ describe('D1｜task-service 的验尸门禁触发面', () => {
     expect(postMortem).not.toHaveBeenCalled();
     expect(run.status).toBe('failed');
     expect(run.output).not.toContain('cli_crash_but_gates_green');
-    expect(run.missionPhase).toBe('cancelled');
+    expect(run.missionPhase).toBe('awaiting_review');
   });
 
   test('现场保存提交为空（headCommit === baseCommit）⇒ 不跑验尸；输出与「没有验尸口」时逐字相同', async () => {

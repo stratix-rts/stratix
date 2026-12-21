@@ -144,6 +144,10 @@ function makeHarness(options: HarnessOptions) {
       }
     },
     onMissionInfrastructureFailure: (record) => heldReports.push(record),
+    // 编组写入面（@since task_1797854573942_16）：交付状态维的两条写面都走它 ——
+    //   零交付 ⇒ 相位回 pending（可再次确认重派）；快照已成形 ⇒ 相位落待复核。
+    //   缺了这张面，零交付的失败只能留痕（不连坐），编组相位不动。
+    missionReassign: missionManager,
     workspaceLifecycle,
     cwdProvider: () => '/tmp/project-root',
   };
@@ -182,7 +186,7 @@ describe('挂单任务的零改动 completed 不得触发编组收尾', () => {
   it.each([
     { scenario: '没有任何提交', headCommit: BASE_COMMIT },
     { scenario: '全部提交都是空提交', headCommit: 'empty-commit' },
-  ])('$scenario ⇒ failed/zero_change，编组保持 running', async ({ headCommit }) => {
+  ])('$scenario ⇒ failed/zero_change，编组回 pending（可再次确认重派），不连坐', async ({ headCommit }) => {
     const h = makeHarness({ headCommit, changes: [] });
     try {
       const task = assignWorkspaceTask(h.manager, MISSION_ID);
@@ -194,9 +198,11 @@ describe('挂单任务的零改动 completed 不得触发编组收尾', () => {
       expect(stored?.output).toContain('零交付一律失败');
       expect(stored?.output).toContain('重派');
       expect(taskFailureCode({ status: 'failed', output: stored?.output ?? '' })).toBe('zero_change');
-      expect(h.store.getState().missions[0]?.phase).toBe('running');
+      // @since task_1797854573942_16（交付状态维）：零交付 ⇒ 编组**回 pending**（可再次确认重派），
+      //   不是连坐 cancelled、也不是留在原相位 —— 没有交付物就没有可复核的东西。
+      expect(h.store.getState().missions[0]?.phase).toBe('pending');
       expect(h.missionReports).toHaveLength(0);
-      expect(h.heldReports.map((record) => record.id)).toEqual([task.id]);
+      expect(h.heldReports).toHaveLength(0);
       expect(h.workspaceSettlements.map((input) => input.outcome)).toEqual(['failed']);
       expect(h.settled.at(-1)).toMatchObject({ id: task.id, status: 'failed' });
     } finally {
@@ -232,8 +238,11 @@ describe('挂单任务的零改动 completed 不得触发编组收尾', () => {
       expect(stored?.output).toContain('存活时长=42ms');
       expect(stored?.output).not.toContain('零改动交付');
       expect(taskFailureCode({ status: 'failed', output: stored?.output ?? '' })).toBe('cli_error');
+      // @since task_1797854573942_16（交付状态维）：cli_error + 零交付 ⇒ 同属「零交付」那一档 ⇒
+      //   编组回 pending（可再次确认重派），不连坐 cancelled。
+      expect(h.store.getState().missions[0]?.phase).toBe('pending');
       expect(h.heldReports).toHaveLength(0);
-      expect(h.missionReports.map((record) => record.status)).toEqual(['failed']);
+      expect(h.missionReports).toHaveLength(0);
       expect(h.workspaceSettlements.map((input) => input.outcome)).toEqual(['failed']);
     } finally {
       h.stop();
