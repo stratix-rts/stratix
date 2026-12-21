@@ -13,6 +13,8 @@
  *   - 还有在跑的兄弟任务 ⇒ 相位不动；
  *   - 零交付（这次失败没留下任何交付物）的**其余**失败码 ⇒ 同样回 `pending`
  *     （交付状态维 · task_1797854573942_16 R2：没有可复核的东西 ⇒ 连坐是误伤）。
+ *   - **第四类运营死因**（上游限流 `rate_limited`，@since task_1797879747092_6）⇒ 回 `pending`：
+ *     有托管工作区（零交付）/ 没有托管工作区（事实判不了）**两种形态都不连坐** `cancelled`。
  */
 
 import { resetBus } from '../../core/bus';
@@ -257,6 +259,76 @@ describe('运营死因连坐改道（mission_1797729295653_32）', () => {
       .toBe('output_budget_exceeded');
     expect(h.store.getState().missions?.[0]?.phase).toBe('pending');
     expect(h.settled).toHaveLength(0);
+  });
+
+  it('上游限流（rate_limited，第四类运营死因）⇒ 编组回 pending（不是 cancelled）+ 留痕指名上游限流', async () => {
+    // 真机形态（2026-12-21 夜 CC 计划级 429）：CLI 报「CLI 触发上游限流：429 已达到 Token Plan
+    //   用量上限（2056）」⇒ 归因在**上游容量**，不在「这单做砸了」⇒ 编组不连坐 cancelled，
+    //   回 pending 等父会话改派（不自动换车道）。
+    const h = makeHarness({
+      transportError: {
+        code: 'rate_limited',
+        message: 'CLI 触发上游限流：429 已达到 Token Plan 用量上限（2056）',
+      },
+    });
+    const task = h.manager.assignTask({
+      characterId: CHARACTER.id,
+      prompt: '在车道上干活，被上游限流',
+      missionId: MISSION_ID,
+      workspace: { branch: 'stratix/task_rate_limited', retain: true },
+    });
+    expect(task).not.toBeNull();
+    await flush();
+
+    const stored = h.store.getState().tasks!.find((item) => item.id === task!.id);
+    expect(stored?.status).toBe('failed');
+    expect(taskFailureCode({ status: 'failed', output: stored?.output ?? '' })).toBe('rate_limited');
+
+    const mission = h.store.getState().missions?.[0];
+    // 相位回 pending（**不是** cancelled）—— 可再次 confirm 重派。
+    expect(mission?.phase).toBe('pending');
+    // brief / units / labels 原样保留。
+    expect(mission?.brief?.requirements).toBe('需求');
+    // **没有**走连坐回报口（那一路会把编组打成 cancelled）。
+    expect(h.settled).toHaveLength(0);
+    // 留痕：事件名 + 死因指名「上游限流」（文案与死因必须对上）。
+    expect(mission?.checkpoints?.some((cp) => cp.note.includes('mission_deferred'))).toBe(true);
+    expect(mission?.checkpoints?.some((cp) => cp.note.includes('上游限流'))).toBe(true);
+    expect(mission?.checkpoints?.some((cp) => cp.note.includes('rate_limited'))).toBe(true);
+    // Notice 说清「运营死因改道」与「回 pending 可再次确认重派」。
+    expect(h.notices.some((text) => text.includes('运营死因改道'))).toBe(true);
+    expect(h.notices.some((text) => text.includes('上游限流'))).toBe(true);
+    expect(h.notices.some((text) => text.includes('pending'))).toBe(true);
+
+    // pending 后可再次 confirm ⇒ 回到 running（改派决策留父会话，系统不自动换车道）。
+    const confirmed = h.missionManager.decideMission(MISSION_ID, 'accept');
+    expect(confirmed?.phase).toBe('running');
+  });
+
+  it('上游限流（rate_limited）**没有托管工作区**（事实拿不到）⇒ 仍回 pending（不是 cancelled）', async () => {
+    // 真机形态之二：429 限流失败的任务压根没有托管工作区 ⇒ 拿不到「这次失败留下了什么」
+    //   （交付状态判不了）⇒ 旧口径落 abort ⇒ 连坐烧成 cancelled 墓碑（真机 6 条编组全部如此）。
+    //   第四类归运营死因 ⇒ 事实判不了也**不连坐**，回 pending 可重派。
+    const h = makeHarness({
+      transportError: {
+        code: 'rate_limited',
+        message: 'CLI 触发上游限流：429 已达到 Token Plan 用量上限（2056）',
+      },
+    });
+    const task = h.manager.assignTask({
+      characterId: CHARACTER.id,
+      prompt: '没有托管工作区，被上游限流',
+      missionId: MISSION_ID,
+    });
+    expect(task).not.toBeNull();
+    await flush();
+
+    const stored = h.store.getState().tasks!.find((item) => item.id === task!.id);
+    expect(taskFailureCode({ status: 'failed', output: stored?.output ?? '' })).toBe('rate_limited');
+    const mission = h.store.getState().missions?.[0];
+    expect(mission?.phase).toBe('pending');
+    expect(h.settled).toHaveLength(0);
+    expect(mission?.checkpoints?.some((cp) => cp.note.includes('mission_deferred'))).toBe(true);
   });
 
   it('编组下还有在跑的兄弟任务 ⇒ 相位不动（只留痕，不连坐）', async () => {

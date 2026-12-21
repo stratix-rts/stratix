@@ -113,6 +113,12 @@ import {
   failedEmptyDeliveryDeferNote,
   failedEmptyDeliveryKeptRunningNote,
   failedSnapshotReviewNote,
+  // @since task_1797879747092_6：第四类运营死因（上游限流 rate_limited）的判据与留痕文案
+  //   —— 名单只有一份（./failed-delivery-disposition.ts），本层只写相位。
+  operationalFailureCauseLabel,
+  operationalFailureDeferNote,
+  operationalFailureDeferralDecision,
+  operationalFailureKeptRunningNote,
 } from './failed-delivery-disposition';
 import {
   describeLineageViolation,
@@ -141,10 +147,10 @@ import {
   shortMissionId,
   validateMissionDecomposition,
   // @since mission_1797729295653_32：运营死因改道的判据与留痕文案（包函数，原样转发）。
+  //   @since task_1797879747092_6：留痕文案改走 src 侧的 operationalFailure*（第四类上游限流
+  //   要指名死因）⇒ 包内那两份文案在本层不再直接引用（判据仍由 applyMissionDeferral 原样转发）。
   DEFERRAL_BLOCKING_TASK_STATUSES,
   applyMissionDeferral,
-  missionDeferNote,
-  missionKeptRunningNote,
   // @since task_1797796910300_1：撤回判据单源（相位合法性一份出处，manager 只喂挂载计数）。
   missionWithdrawDecision,
   // @since task_1797829722931_18：收割判据单源（相位合法性一份出处，manager 只喂并回计数）。
@@ -491,16 +497,21 @@ export interface MissionManager {
   /**
    * **运营死因改道**（@since mission_1797729295653_32）：角色任务 failed 且失败分类码 ∈
    * 运营死因名单（`spawn_failed` 车道拉起失败 / `output_budget_exceeded` 输出预算耗尽 /
-   * `timeout` 墙钟截断）时，编组任务**不连坐 cancelled** ——
+   * `timeout` 墙钟截断 / **`rate_limited` 上游限流**（第四类，@since task_1797879747092_6））时，
+   * 编组任务**不连坐 cancelled** ——
    * 落回 `pending`（待确认，可再次 `stratix_mission_confirm` 重派），保留 brief / units / labels。
    *
    * why 归在这一层：编组账的真相源只有本 manager（相位写入权唯一），
    *   而「还有没有别的在办挂载任务」这件事只有**任务账**知道（`state.tasks`）——
    *   判据在包函数（`missionDeferralDecision`，单一真相源），取数与写入在本层。
    *
+   * why 第四类走同一个方法（不另起炉灶）：第四类是**同一种归因**（环境 / 上游容量，不是工作质量）
+   *   ⇒ 相位写入路径、留痕纪律、通知口径全部同路复用；包内名单认不了它（包是本单红线），
+   *   判据落在 src 侧的扩展名单（`./failed-delivery-disposition.ts` —— 名单只有一份）。
+   *
    * @param taskId 触发改道的角色任务 id（写进检查点留痕；也是「其他挂载任务」的排除项）。
    * @param options.failureCode 失败分类码（`taskFailureCode(...)` 的结果）；不在运营死因名单
-   *   ⇒ 判 `not-operational`、相位一个字不动。
+   *   （含 src 侧扩展名单）⇒ 判 `not-operational`、相位一个字不动。
    * @returns 改道回执：`deferred`（相位已回 pending）/ `kept-running`（还有在办兄弟任务，
    *   相位不动）/ `not-operational`（不是运营死因）/ `rejected`（编组不存在或不在 running）。
    */
@@ -1604,7 +1615,8 @@ class Manager implements MissionManager {
    * **运营死因改道**（@since mission_1797729295653_32）：running → pending。
    *
    * what：角色任务 failed 且失败分类码 ∈ 运营死因名单（`spawn_failed` / `output_budget_exceeded` /
-   *   `timeout`）⇒ 归因在车道 / 预算 / 时序，不在「这单做砸了」⇒ **编组不连坐 cancelled**：
+   *   `timeout` / **`rate_limited` 上游限流**，第四类 @since task_1797879747092_6）
+   *   ⇒ 归因在车道 / 预算 / 时序 / 上游容量，不在「这单做砸了」⇒ **编组不连坐 cancelled**：
    *   同编组下没有别的在办挂载任务 ⇒ 相位回 `pending`（可再次 confirm 重派）；
    *   还有在跑的兄弟任务 ⇒ 相位不动（那批活儿还得干完）。
    *
@@ -1612,6 +1624,12 @@ class Manager implements MissionManager {
    *   （编组账真相源），而「还有没有别的在办挂载任务」只有**任务账**知道（`state.tasks`）——
    *   判据本身（哪些码算运营死因、什么算「在办」）由 `@stratix/task-engine` 的
    *   `missionDeferralDecision` 一份给出，本层不另抄一份。
+   *
+   * why 第四类（`rate_limited`）也归这一档：**同一种归因**（环境 / 上游容量）⇒ 判据结构、
+   *   相位写入路径、留痕纪律全部同路复用（不另起炉灶）。包内名单认不了它
+   *   （`packages/task-engine/**` 是本单红线，禁改）⇒ 名单落 src 侧
+   *   （`./failed-delivery-disposition.ts` 的 `OPERATIONAL_FAILURE_CODES_EXTENDED` —— 只有一份），
+   *   包内三类仍走包内判据（逐字不变）。
    *
    * why 不静默：改道成功 / 未改道（还有在跑的兄弟任务）都写一条检查点留痕
    *   （事件名 `mission_deferred`），否则板上看不出「这里本该改道」。
@@ -1638,25 +1656,37 @@ class Manager implements MissionManager {
     const tasks = this.store.getState().tasks ?? [];
     const siblings = tasks.filter((task) => task.missionId === missionId && task.id !== taskId);
     const blocking = siblings.filter((task) => DEFERRAL_BLOCKING_TASK_STATUSES.has(task.status));
+    const otherMountedTaskStatuses = siblings.map((task) => task.status);
     // 判据 + 相位迁移同源（@stratix/task-engine 的 applyMissionDeferral）：本层不另抄一份。
     const applied = applyMissionDeferral(current, {
       failureCode: options.failureCode ?? null,
-      otherMountedTaskStatuses: siblings.map((task) => task.status),
+      otherMountedTaskStatuses,
     });
-    if (applied.outcome === 'not-operational') {
+    // **第四类运营死因**（上游限流 `rate_limited`，@since task_1797879747092_6）：
+    //   包内那份名单认不了它（`packages/task-engine/**` 是本单红线，禁改）⇒ 包内判据回
+    //   `not-operational` 时落 src 侧的扩展名单判据（./failed-delivery-disposition.ts ——
+    //   名单只有一份）。相位写入路径与包内三类**完全同路**（同一个 defer 动作、同一条留痕纪律）。
+    const outcome: 'deferred' | 'kept-running' | 'not-operational' | 'rejected' =
+      applied.outcome === 'not-operational'
+        ? operationalFailureDeferralDecision({
+          failureCode: options.failureCode ?? null,
+          otherMountedTaskStatuses,
+        })
+        : applied.outcome;
+    if (outcome === 'not-operational') {
       // 不是运营死因 ⇒ 走既有处置（一个字不改），本层不碰相位。
       this.reportRejection('mission.defer', 'illegal-transition', missionId);
       return { outcome: 'not-operational', mission: null };
     }
-    if (applied.outcome === 'kept-running') {
+    if (outcome === 'kept-running') {
       // 还有在办的兄弟任务 ⇒ 相位不动，但**留痕**（绝不静默）。
       this.checkpointMission(
         missionId,
-        missionKeptRunningNote({ code, taskId, missionId, blockingTaskIds: blocking.map((task) => task.id) })
+        operationalFailureKeptRunningNote({ code, taskId, missionId, blockingTaskIds: blocking.map((task) => task.id) })
       );
       return { outcome: 'kept-running', mission: current };
     }
-    if (applied.outcome === 'rejected') {
+    if (outcome === 'rejected') {
       this.reportRejection('mission.defer', 'illegal-transition', missionId);
       this.notify(
         'warn',
@@ -1671,10 +1701,10 @@ class Manager implements MissionManager {
       missionId
     );
     if (!deferred) return { outcome: 'rejected', mission: null };
-    this.checkpointMission(missionId, missionDeferNote({ code, taskId, missionId }));
+    this.checkpointMission(missionId, operationalFailureDeferNote({ code, taskId, missionId }));
     this.notify(
       'info',
-      `任务「${deferred.title}」因运营死因（${code}）退回待确认（pending）—— 可再次确认重派`
+      `任务「${deferred.title}」因${operationalFailureCauseLabel(code)}（${code}）退回待确认（pending）—— 可再次确认重派`
     );
     return { outcome: 'deferred', mission: deferred };
   }
