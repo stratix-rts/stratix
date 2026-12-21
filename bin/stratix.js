@@ -93,16 +93,8 @@ function main() {
       process.stderr.write(`stratix：找不到 ${entry} —— 服务端产物缺失，请先 npm run build:backend 后重装/重打包\n`);
       process.exit(1);
     }
-    const child = spawn(process.execPath, [entry], { stdio: 'inherit' });
-    const forward = (signal) => {
-      try { child.kill(signal); } catch { /* already exited */ }
-    };
-    process.once('SIGINT', () => forward('SIGINT'));
-    process.once('SIGTERM', () => forward('SIGTERM'));
-    child.on('exit', (code, signal) => {
-      if (signal) process.kill(process.pid, signal);
-      else process.exit(code ?? 1);
-    });
+    process.env.STANDALONE_MODE = 'true';
+    require(entry);
     return;
   }
 

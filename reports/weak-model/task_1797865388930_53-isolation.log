@@ -1,0 +1,58 @@
+(node:25847) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:25847) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797865388930_53/worktree/scripts/lib/jest-child-env.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797865388930_53/worktree/package.json.
+[isolation-replay] 权威口径：node scripts/isolate-replay-check.mjs --rounds 2
+[isolation-replay] 判据出处：docs/MISSION-GOVERNANCE.md § 负载伪红定性判据（隔离复跑 ×2）
+[isolation-replay] node = v23.11.1
+[isolation-replay] 检出 = /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797865388930_53/worktree
+[isolation-replay] 检出形态 = linked-worktree（git-dir=/home/hotjp/Work/stratix/.git/worktrees/worktree4 common-dir=/home/hotjp/Work/stratix/.git）
+[isolation-replay] 前置：引擎构建清单在位（packages/task-engine/dist/build-manifest.json）
+[isolation-replay] 前置：World 面物化副本在位（src/hud/components/battlefield-task-dialog/battlefield-task-dialog.ts）
+[isolation-replay] 轮次 = 2 · jest 并发 = 2 · 套件 = 3
+[isolation-replay] 共享可变路径（复跑期间被改写 ⇒ 判不了）：packages/task-engine/dist / src/hud / src/world / src/electron
+
+[isolation-replay] ▶ 第 1 轮 · 隔离：src/app/__tests__/task-workspace-stratix-link-family.test.ts
+[isolation-replay] $ node node_modules/jest/bin/jest.js src/app/__tests__/task-workspace-stratix-link-family.test.ts --maxWorkers=2
+[isolation-replay]   → Tests: 14 passed, 14 total · Test Suites: 1 passed, 1 total · 用时 3.7s · 退出码 0
+
+[isolation-replay] ▶ 第 1 轮 · 隔离：src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts
+[isolation-replay] $ node node_modules/jest/bin/jest.js src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts --maxWorkers=2
+[isolation-replay]   → Tests: 4 passed, 4 total · Test Suites: 1 passed, 1 total · 用时 4.8s · 退出码 0
+
+[isolation-replay] ▶ 第 1 轮 · 隔离：tests/asset-pipeline/vite-watch-ignores.test.ts
+[isolation-replay] $ node node_modules/jest/bin/jest.js tests/asset-pipeline/vite-watch-ignores.test.ts --maxWorkers=2
+[isolation-replay]   → Tests: 6 passed, 6 total · Test Suites: 1 passed, 1 total · 用时 144.0s · 退出码 0
+
+[isolation-replay] ▶ 第 1 轮 · 合跑：3 套件
+[isolation-replay] $ node node_modules/jest/bin/jest.js src/app/__tests__/task-workspace-stratix-link-family.test.ts src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts tests/asset-pipeline/vite-watch-ignores.test.ts --maxWorkers=2
+[isolation-replay]   → Tests: 24 passed, 24 total · Test Suites: 3 passed, 3 total · 用时 24.4s · 退出码 0
+
+[isolation-replay] ✓ 本轮共享可变路径未被改写
+
+[isolation-replay] ▶ 第 2 轮 · 隔离：src/app/__tests__/task-workspace-stratix-link-family.test.ts
+[isolation-replay] $ node node_modules/jest/bin/jest.js src/app/__tests__/task-workspace-stratix-link-family.test.ts --maxWorkers=2
+[isolation-replay]   → Tests: 14 passed, 14 total · Test Suites: 1 passed, 1 total · 用时 3.8s · 退出码 0
+
+[isolation-replay] ▶ 第 2 轮 · 隔离：src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts
+[isolation-replay] $ node node_modules/jest/bin/jest.js src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts --maxWorkers=2
+[isolation-replay]   → Tests: 4 passed, 4 total · Test Suites: 1 passed, 1 total · 用时 5.6s · 退出码 0
+
+[isolation-replay] ▶ 第 2 轮 · 隔离：tests/asset-pipeline/vite-watch-ignores.test.ts
+[isolation-replay] $ node node_modules/jest/bin/jest.js tests/asset-pipeline/vite-watch-ignores.test.ts --maxWorkers=2
+[isolation-replay]   → Tests: 6 passed, 6 total · Test Suites: 1 passed, 1 total · 用时 166.6s · 退出码 0
+
+[isolation-replay] ▶ 第 2 轮 · 合跑：3 套件
+[isolation-replay] $ node node_modules/jest/bin/jest.js src/app/__tests__/task-workspace-stratix-link-family.test.ts src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts tests/asset-pipeline/vite-watch-ignores.test.ts --maxWorkers=2
+[isolation-replay]   → Tests: 24 passed, 24 total · Test Suites: 3 passed, 3 total · 用时 146.7s · 退出码 0
+
+[isolation-replay] ✓ 本轮共享可变路径未被改写
+
+=== 隔离复跑判定 ===
+[isolation-replay] 硬条件 ① 隔离复跑 ×2 全绿：✅
+[isolation-replay] 硬条件 ② 共享可变路径未被改写：✅
+[isolation-replay] 硬条件 ③ 不是套件级错误（compile error / worker OOM / suite failed to run）：✅
+[isolation-replay] 判定：可判「负载伪红」候选
+[isolation-replay] 后续动作见 docs/MISSION-GOVERNANCE.md § 负载伪红定性判据（隔离复跑 ×2）
+[isolation-replay] 判定结果已落盘：reports/weak-model/task_1797865388930_53-isolation.json

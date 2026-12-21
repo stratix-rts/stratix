@@ -324,10 +324,19 @@ src/app/__tests__/task-engine-source-resolution.test.ts:64（指纹套件等落�
 **不许**用 skip / 放宽断言 / 删断言来换绿（机器判据：契约测试扫 `.skip` / `.only` / `.todo`）。
 出处：src/app/__tests__/load-false-red-isolation-protocol.test.ts:41（skip/only/todo 判据）。
 
-## 10. 变更
+## 10. Worker 内存调度域
+
+**Worker 内存预算** — 调度泵为本机全部 worker 进程树保留的内存上限；与既有池费用预算独立，在签唤醒票前生效，不改任务相位。出处：docs/design/worker-memory-budget-scheduling.md:14-18、docs/design/worker-memory-budget-scheduling.md:20-34。
+
+**内存档** — 按机器有效余量与滞后计数裁决的 `ample` / `constrained` / `paused` 三档；收紧或暂停只延后新唤醒，余量恢复后继续排队匹配。出处：docs/design/worker-memory-budget-scheduling.md:17、docs/design/worker-memory-budget-scheduling.md:118-124。
+
+**空闲收割** — 对无在办工作、无有效认领租约、无未消费唤醒票、无未结算工具调用的常驻 worker 进程树做有审计的受控退出；不是任务取消，活跃任务中止仍走既有受控停止与留证链。出处：docs/design/worker-memory-budget-scheduling.md:150-162。
+
+## 11. 变更
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| v1.8 | 2026-12-21 | Worker 内存调度域（task_1797865388930_53）：补 **Worker 内存预算** / **内存档** / **空闲收割** 三个设计词条（§10） |
 | v1.7 | 2026-12-21 | 测试判据域（task_1797854254594_12）：补 **负载伪红** / **隔离复跑** / **真红** / **判不了** / **共享可变路径** / **负载退让** / **夹具加固** 七个词条（§9） |
 | v1.6 | 2026-12-21 | 失败语义三态细分（task_1797796927240_3）：补 **墙钟超时（wall_clock_timeout）** / **CLI 上游调用超时（call_timeout · marker-field）** 两个词条（§3）；三态 = 墙钟超时 / CLI 上游调用超时 / 配额限流（rate_limited 口径不动） |
 | v1.5 | 2026-12-20 | 一句话建队（M2 · task_1797772802273_4 · R5 片一）：补 **建队工具面** / **缺省三件套** / **队形模板** 三个词条（§7b） |
