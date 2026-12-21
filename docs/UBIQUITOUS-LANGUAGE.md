@@ -281,10 +281,45 @@ src/hud/panels/swimlane.ts:53（`SWIMLANE_REWORK_EVENT`）。
 
 ---
 
-## 9. 变更
+## 9. 测试判据域（负载伪红定性）
+
+> 本节词条来自 2026-12-21 三例同族负载伪红治理（task_1797854254594_12 · mission_1797853634206_10）。
+> 判据正文见 [MISSION-GOVERNANCE.md § 负载伪红定性判据（隔离复跑 ×2）](MISSION-GOVERNANCE.md) —— 那是**权威出处**。
+
+**负载伪红** — 红由**并发进程对共享可变路径的改写**或**机器负载挤压固定时间预算**引起，与被测代码语义无关；
+只有「隔离复跑 ×2 全绿」+「共享可变路径未被改写」+「红的是用例断言而非套件级错误」三条硬条件全中才允许这么判。
+出处：docs/MISSION-GOVERNANCE.md:1087、docs/MISSION-GOVERNANCE.md:1101。
+
+**隔离复跑** — 把目标套件从「全量并发 + 同检出其它进程」里摘出来，在**独立 worktree**、**无并发改写**的条件下
+重跑 ≥2 轮（每轮 = 各套件单跑 + 合跑，jest 并发 ≤2）；可执行口径 = `node scripts/isolate-replay-check.mjs --rounds 2`。
+出处：docs/MISSION-GOVERNANCE.md:1109；scripts/lib/isolation-replay-plan.ts:20。
+
+**真红** — 隔离复跑里同样红 ⇒ 被测代码/断言的回归，按常规回归处理；不得拿「隔离复跑绿过」当免责。
+出处：docs/MISSION-GOVERNANCE.md:1088、docs/MISSION-GOVERNANCE.md:1125。
+
+**判不了** — 第三态：环境不齐（夹具缺失、检出不可写、共享路径仍被改写）或红的是**套件级错误**
+⇒ **既不判伪红也不判真红**，先补环境再复跑，不许当作「绿」放过（与 §2 血统「判不了」同一纪律：判不了也要留痕）。
+出处：docs/MISSION-GOVERNANCE.md:1089、docs/MISSION-GOVERNANCE.md:1125。
+
+**共享可变路径** — 「会被同检出内其它进程改写」的路径族（构建产物 / dev 回退物化副本）；
+复跑期间被改写 ⇒ 那轮结果**判不了**。本仓清单 = `packages/task-engine/dist`、`src/hud`、`src/world`、`src/electron`。
+出处：scripts/lib/isolation-replay-plan.ts:37。
+
+**负载退让** — 让被测路径**按负载伸缩**而不是按固定墙钟：等待预算 = 基准 × 负载系数（封顶 3 倍）；
+只放宽等待、**不放宽断言**（等不到照样判红）。
+出处：src/app/__tests__/helpers/load-budget.ts:73（resolveLoadBudget）；
+src/app/__tests__/battlefield-play-layer.e2e.test.ts:49（e2e 等待基准 20s）；
+src/app/__tests__/task-engine-source-resolution.test.ts:64（指纹套件等落定基准 60s）。
+
+**夹具加固** — 改**夹具/等待口径**让套件在并发载荷下仍稳定（等「落定」而不是读中间态、预算随负载伸缩），
+**不许**用 skip / 放宽断言 / 删断言来换绿（机器判据：契约测试扫 `.skip` / `.only` / `.todo`）。
+出处：src/app/__tests__/load-false-red-isolation-protocol.test.ts:41（skip/only/todo 判据）。
+
+## 10. 变更
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| v1.7 | 2026-12-21 | 测试判据域（task_1797854254594_12）：补 **负载伪红** / **隔离复跑** / **真红** / **判不了** / **共享可变路径** / **负载退让** / **夹具加固** 七个词条（§9） |
 | v1.6 | 2026-12-21 | 失败语义三态细分（task_1797796927240_3）：补 **墙钟超时（wall_clock_timeout）** / **CLI 上游调用超时（call_timeout · marker-field）** 两个词条（§3）；三态 = 墙钟超时 / CLI 上游调用超时 / 配额限流（rate_limited 口径不动） |
 | v1.5 | 2026-12-20 | 一句话建队（M2 · task_1797772802273_4 · R5 片一）：补 **建队工具面** / **缺省三件套** / **队形模板** 三个词条（§7b） |
 | v1.4 | 2026-12-17 | 一句话建队（M2 · mission_1797440650507_23）：补意图匹配器 / 团队预览 / 编排者 / 工人 / 复核者 / 确认建队六个词条（§7b） |

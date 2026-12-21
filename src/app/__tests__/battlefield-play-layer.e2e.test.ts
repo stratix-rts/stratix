@@ -27,12 +27,43 @@ import {
 import { createTaskBoardClient } from '../services/task-board-client';
 import type { TaskResultEnvelope, TaskResultService } from '../services/task-result';
 import { runTaskRetry } from '../services/task-retry';
+import { formatLoadBudget, resolveLoadBudget } from './helpers/load-budget';
 
 const NO_MODS = { shift: false, ctrl: false, meta: false, alt: false };
 let cleanups: Array<() => void> = [];
 
+/**
+ * 等待预算：**随机器负载伸缩**（@since task_1797854254594_12）。
+ *
+ * why 需要它（2026-12-21 负载伪红的一族成因）：
+ *   本套件的等待预算原先写死 5s（`Date.now() - start > 5000`）—— 与机器负载无关。
+ *   而被等的那个条件是「一次本地 HTTP 往返 + 几轮 Promise 推进」
+ *   （确认卡 → runTaskRetry → task-board-client → express 路由 → eval-optimize 落库 → 回写浮层）。
+ *   机器被并发任务挤满时（本仓常态：多 agent 同机跑 jest/tsc），这段往返被抢占拉长，
+ *   固定 5s 就会从「够用」变成「判红的地方」⇒ 用例级假红。
+ *   ⇒ 预算 = 基准 × 负载系数（机器越挤等得越久，封顶 3 倍）；**断言一条没松**，
+ *     等不到照样抛错 ⇒ 真问题仍然判红。
+ *
+ * 判据见 docs/MISSION-GOVERNANCE.md § 负载伪红定性判据（隔离复跑 ×2）。
+ */
+const E2E_WAIT_BASE_MS = 20_000;
+const E2E_WAIT_MAX_FACTOR = 3;
+/** jest 自身超时 = 等待预算上限 + 余量（余量留给启动与收尾）。 */
+const E2E_JEST_TIMEOUT_SLACK_MS = 60_000;
+
+const WAIT_BUDGET = resolveLoadBudget({ baseMs: E2E_WAIT_BASE_MS, maxFactor: E2E_WAIT_MAX_FACTOR });
+
+// jest 的缺省用例超时（15s）小于本套件的等待预算上限 ⇒ 显式对齐，否则 jest 会先掐断用例。
+jest.setTimeout(WAIT_BUDGET.budgetMs + E2E_JEST_TIMEOUT_SLACK_MS);
+
+/** retry 域失败事件（task.retry.failed）的捕获位：判「失败面」用（见 retry 用例内 why）。 */
+let taskRetryFailed = false;
+let taskRetryFailureMessage = '';
+
 beforeEach(() => {
   resetBus();
+  taskRetryFailed = false;
+  taskRetryFailureMessage = '';
   cleanups = [];
 });
 
@@ -42,11 +73,27 @@ afterEach(() => {
   resetBus();
 });
 
-async function waitFor(predicate: () => boolean, label: string): Promise<void> {
-  const start = Date.now();
+/**
+ * 等一个条件成立（预算随负载伸缩，@since task_1797854254594_12）。
+ *
+ * @param predicate 条件（轮询式）
+ * @param label 超时时的报错标签
+ * @param deadlineMs 截止时刻（默认 = 现在 + 负载感知预算）；同一条用例的多次等待
+ *   传同一个 deadline ⇒ 整条用例的等待总时长封顶在预算内（而不是每次各等一份）。
+ */
+async function waitFor(
+  predicate: () => boolean,
+  label: string,
+  deadlineMs: number = Date.now() + WAIT_BUDGET.budgetMs,
+): Promise<void> {
+  let intervalMs = 5;
   while (!predicate()) {
-    if (Date.now() - start > 5000) throw new Error(`等待超时：${label}`);
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    if (Date.now() > deadlineMs) {
+      throw new Error(`等待超时：${label}（预算 ${formatLoadBudget(WAIT_BUDGET)}）`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    // 退避到 25ms 封顶：轮询本身别去抢事件循环的CPU（负载高时这是自伤）。
+    intervalMs = Math.min(intervalMs * 2, 25);
   }
 }
 
@@ -76,7 +123,11 @@ function coreHarness(taskRetry?: TaskRetryPort): CoreHarness {
   const offEvents = onWorldEvent((event) => {
     if (event.type === 'task.retry.requested') dialog.openRetry(event.task);
     else if (event.type === 'task.retry.succeeded') dialog.completeRetry(event.result);
-    else if (event.type === 'task.retry.failed') dialog.failRetry(event.taskId, event.message);
+    else if (event.type === 'task.retry.failed') {
+      taskRetryFailed = true;
+      taskRetryFailureMessage = event.message;
+      dialog.failRetry(event.taskId, event.message);
+    }
   });
   cleanups.push(offEvents);
   return { store, tasks, character: created.character, unit, dialog };
@@ -310,17 +361,31 @@ test('端到端：右键失败单位，经确认卡提交 continue + additionalA
   expect(h.dialog.getAttribute('data-mode')).toBe('retry');
   click(h.dialog, 'retry');
 
+  // 同一用例的两次等待共用一份截止时刻 ⇒ 整条用例的等待总时长封顶在预算内。
+  const waitDeadline = Date.now() + WAIT_BUDGET.budgetMs;
+  // why 只等「confirmation 落库」，不把浮层 error 槽当失败信号（@fix task_1797856409561_20）：
+  //   提交即消耗冷却（确认卡在 dispatch 前就 cooldown.start(characterId)），而完成渲染
+  //   （completeRetry → render）的文案回退链是 `error 槽 ← this._error ?? coolingActive.reason`
+  //   —— 成功路径的完成渲染也会把「冷却中 · 剩余 60s」灌进 error 槽（approval/retry 共用
+  //   同一条 role="alert" 槽，text() 直写覆写）。负载下 waitFor 的轮询恰好落在
+  //   「HTTP 确认已落库 + 完成渲染已发生」的合并窗口时，旧判据
+  //   `(落库) || (error 槽非空)` 两个条件同时成立 ⇒ 读到冷却文案当失败 ⇒ 负载伪红；
+  //   空载时轮询落在纯 HTTP 窗口（error=''）⇒ 假绿。失败的真实信号是 retry 域事件
+  //   （task.retry.failed，runTaskRetry 的 catch 分支）；error 槽只留作超时诊断参考。
   await waitFor(
-    () => (server.loops.getForTask(task.id)?.confirmations?.length ?? 0) === 1
-      || (h.dialog.shadowRoot?.querySelector('[data-role="error"]')?.textContent?.length ?? 0) > 0,
+    () => (server.loops.getForTask(task.id)?.confirmations?.length ?? 0) === 1,
     'confirmation 落库',
+    waitDeadline,
   );
-  const failure = h.dialog.shadowRoot?.querySelector('[data-role="error"]')?.textContent;
-  if (failure) throw new Error(`confirmation 失败：${failure}`);
+  // 失败面复核：确认已落库而 retry 域已报失败 = 两条信号矛盾 ⇒ 如实上抛（真红不吞）。
+  if (taskRetryFailed) throw new Error(`confirmation 失败：${taskRetryFailureMessage}`);
   const evaluation = server.loops.getForTask(task.id);
   expect(evaluation).toMatchObject({ currentAttempt: 2, maxAttempts: 2 });
   expect(evaluation?.confirmations?.[0]).toMatchObject({ decision: 'continue', additionalAttempts: 1 });
-  await waitFor(() => h.dialog.shadowRoot?.querySelector('[data-role="result"]')?.textContent?.includes('上限 2') === true, '浮层显示真实轮次');
+  await waitFor(
+    () => h.dialog.shadowRoot?.querySelector('[data-role="result"]')?.textContent?.includes('上限 2') === true,
+    '浮层显示真实轮次',
+    waitDeadline,
+  );
   expect(h.dialog.shadowRoot?.querySelector('[data-role="result"]')?.textContent).toContain(`当前第 ${evaluation?.currentAttempt} 轮`);
 });
-
