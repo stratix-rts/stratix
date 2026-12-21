@@ -1,0 +1,17 @@
+=== ① worker spec env（adapter.prepare 的产物 · 生产代码）===
+PATH 首位 = /home/hotjp/.local/share/mise/installs/node/26.14.0/bin
+MISE_ACTIVATE_AGGRESSIVE = 1
+worker spec env 腿（生产解析口径 resolveExecutableInPath）= /home/hotjp/.local/share/mise/installs/node/26.14.0/bin/node
+
+=== ② 这次 spawn 的命令行（生产 buildArgs 的产物）===
+mise exec node@26.14.0 -- npx -y -p @minimax-ai/code@0.8.3 mcode exec ping --output-format stream-json --permission smart
+
+=== ③ 生产探测器（native-preflight）的结论 ===
+kind = ok
+reason = 
+report =
+native 预检 node 对照（探测面 ⇄ 真实 exec 路径）：
+  · exec 侧（真实 exec 路径 · CLI 进程实际会用的 node）= /home/hotjp/.local/share/mise/installs/node/26.14.0/bin/node（实测 v26.14.0 / NODE_MODULE_VERSION 147）
+  · mise 钉版腿（exec 层解析 · rebuild 指引跑在它上面） = /home/hotjp/.local/share/mise/installs/node/26.14.0/bin/node（实测 v26.14.0 / NODE_MODULE_VERSION 147）
+  · spawn env PATH 腿（环境对外声明的那颗） = /home/hotjp/.local/share/mise/installs/node/26.14.0/bin/node（实测 v26.14.0 / NODE_MODULE_VERSION 147）
+  · 原生模块判定：5 个候选逐个在 exec 侧 node 上试加载
