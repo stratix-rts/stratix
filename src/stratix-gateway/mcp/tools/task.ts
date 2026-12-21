@@ -191,7 +191,7 @@ import {
   requireString,
 } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
-import type { McpHost, ToolSpec } from '../types';
+import type { McpHost, McpWipBase, ToolSpec } from '../types';
 
 import { breakerGateBlock } from './breaker-gate';
 import {
@@ -475,6 +475,102 @@ function optionalWorkspace(args: Readonly<Record<string, unknown>>): TaskWorkspa
     ...(branch !== undefined ? { branch } : {}),
     ...(retain !== undefined ? { retain } : {}),
   };
+}
+
+/**
+ * 读取可选的**续 WIP 源任务号**（`continueFromTaskId`，@since task_1797841741629_8）。
+ *
+ * why 自己写而不用 optionalString：空串是「我明明指定了源任务」的一次失手 ——
+ *   当缺省处理会让这条单悄悄按普通派发派出去（基点变成 HEAD，落点与调用方以为的不一样）。
+ *   空串按参数错误拒收（零副作用），与 `instance` 的空串口径同款。
+ */
+function readContinueFromTaskId(args: Readonly<Record<string, unknown>>): string | undefined {
+  const value = args.continueFromTaskId;
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') {
+    throw new McpToolError('invalid_arguments', '参数 continueFromTaskId 必须是字符串');
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    throw new McpToolError('invalid_arguments', '参数 continueFromTaskId 不能是空串', {
+      hint: '不给这个键 = 普通派单（基点照 workspace.base_ref 走）；给了就必须是真实的任务号',
+    });
+  }
+  return trimmed;
+}
+
+/**
+ * 解析**续 WIP 的新任务基点**（@since task_1797841741629_8）的结果。
+ *
+ * ok=true ⇒ 拿到基点（那个 WIP 快照提交）；
+ * ok=false ⇒ 拿不到 —— 带一个**已经构造好的**拒收错误（调用方决定何时抛）。
+ */
+type ContinueBaseOutcome =
+  | { readonly ok: true; readonly baseRef: string }
+  | { readonly ok: false; readonly error: McpToolError };
+
+/**
+ * 解析**续 WIP 的新任务基点**（@since task_1797841741629_8）。
+ *
+ * 语义：新任务的基点 = 被续任务**登记处**的 WIP 快照提交（不是手工 git diff → git apply）。
+ * why 解析不出来就拒收（不给「任意 commit 都能当 base」开口子）：没有登记处的 WIP
+ *   就没有「据以续接」的事实 —— 放行等于允许伪造基点（红线）。
+ * why 拒收而不是放行：基点猜错了的后果不是「跑偏一点」，而是 worker 在错的基线上干完活、
+ *   交付时 G2 按错基点判越界 —— 白烧一轮。
+ * why 返回结果而不是直接抛：幂等重放要能拿回**首次**那条单（哪怕源任务的登记条目后来被回收），
+ *   抛错的时机交给调用方（重放检查之后）。
+ */
+async function resolveContinueBase(host: McpHost, sourceTaskId: string): Promise<ContinueBaseOutcome> {
+  const probe = host.wipBase;
+  if (!probe) {
+    return {
+      ok: false,
+      error: new McpToolError('invalid_arguments', '当前宿主不支持 continueFromTaskId（没有续 WIP 基点解析口）', {
+        retryable: false,
+        hint: '改用 workspace.base_ref 自指定基点；或换用挂了续 WIP 基点解析口的宿主（service 进程）',
+        details: { reason: 'continue_from_unsupported', sourceTaskId },
+      }),
+    };
+  }
+  let resolved: McpWipBase;
+  try {
+    resolved = await probe.resolve({ taskId: sourceTaskId });
+  } catch (error) {
+    return {
+      ok: false,
+      error: new McpToolError(
+        'invalid_arguments',
+        `续 WIP 基点解析失败：${error instanceof Error ? error.message : String(error)} —— 本次不派单`,
+        {
+          retryable: false,
+          hint: '登记处读不出来或 git 不可用时判不了续接基点：改用 workspace.base_ref 自指定基点',
+          details: { reason: 'continue_from_unresolvable', sourceTaskId },
+        },
+      ),
+    };
+  }
+  if (!resolved.wipCommit) {
+    return {
+      ok: false,
+      error: new McpToolError(
+        'invalid_arguments',
+        `任务「${sourceTaskId}」没有可续的 WIP 快照提交：${resolved.reason ?? '判不出'} —— 本次不派单`,
+        {
+          retryable: false,
+          hint:
+            '续接的基点只认**登记处**的 WIP 快照提交（零改动 / 还没落终态 / 收尾提交是 worker 自己的提交 / '
+            + '该提交在当前派单根不可达 ⇒ 都没有可续的基点）：改用 workspace.base_ref 自指定基点，'
+            + '或先让上一轮任务落成 WIP 快照再续',
+          details: {
+            reason: resolved.reasonCode,
+            sourceTaskId,
+            available: resolved.available,
+          },
+        },
+      ),
+    };
+  }
+  return { ok: true, baseRef: resolved.wipCommit };
 }
 
 /**
@@ -1857,6 +1953,7 @@ export const taskAssignTool: ToolSpec = {
     'idle_timeout_ms 是连续无输出判死阈值：缺省不启用（保持旧行为）；传 0 启用推荐默认 180000ms，正整数表示自定义阈值。',
     'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；claude-code 池显式传入低于 2000 的值会被抬升为 2000（合法长任务实证下限，task_1797584415990_20：400 条 ≈ 26 分钟即截杀）；超额以 output_budget_exceeded 失败。回执回显生效值。',
     'workspace 必填并声明隔离工作区：base_ref 缺省 HEAD，branch 缺省 stratix/<task_id>；Stratix 创建 git worktree 并以其为 agent cwd。',
+    'continueFromTaskId 是**续 WIP 派单**的入口（可选）：给出上一轮任务的任务号，新任务从该任务**登记处**的 WIP 快照提交起（基点 = 那笔提交，分支名照常 stratix/<新任务号>）—— 免去「手工找上轮 WIP commit → git diff 出 patch → git apply」的返修链开销（2026-12-21 实测：m5-R2 / m39-R4 / m36-R5 三条链都靠手工 apply，每轮烧 5–10 分钟）。基点**只认登记处的 WIP 快照提交**（防伪造基点）：登记处没有可续的 WIP（零改动 / 还没落终态 / 收尾提交是 worker 自己的提交 / 该提交在当前派单根不可达）⇒ 零副作用拒收并指路改用 base_ref；与 workspace.base_ref 不能同时给。续接单的写范围由本单合同自声明，续 WIP 预检（同基压着越界改动那道闸）对续接单整段跳过 —— 那批改动已经**在基点里**了，不是压在上面；G2 的事后审计口径一字不动。',
     'allowedPaths（非空）与 verificationCommands（非空）必填，forbiddenPaths 可缺省 []：它们是持久化交付合同，不是提示词建议。写范围路径使用纯前缀；唯一的 glob 例外是 dir/**，归一化时展开为等价前缀 dir，其它含 * 或 ? 的形态均 invalid_arguments 拒收并点名原条目。',
     'nodeModulesDependency 是依赖形态登记（缺省不传）：symlink = 声明 node_modules 以符号链接形态提供（不构成豁免）；exempt_real = 本任务已登记豁免，允许 node_modules 是本地实目录（真实 npm 实装）—— G2 交付审计据此放行并在审计里留痕（audit.nodeModules.exemption）。词表外取值 invalid_arguments 零副作用拒收（不能悄悄当成「未登记」，否则派单方以为豁免生效了、交付时照样被拒）。',
     '组合根接线缺省写域：合同面缺省放行一组「接线常客」文件（渲染/Electron 组合根、网关组合根、服务启动与任务执行接线、MCP 工具注册与端口类型）—— 显式清单已盖住的不重复追加，forbidden 盖住（或落在其内）的不放行（forbidden 压制优先），其余按普通路径前缀授权：门禁的 forbidden 优先与越界判死语义一字不动。',
@@ -1953,6 +2050,12 @@ export const taskAssignTool: ToolSpec = {
           },
         },
         additionalProperties: false,
+      },
+      continueFromTaskId: {
+        type: 'string',
+        minLength: 1,
+        description:
+          '续 WIP 派单（可选）：给出**上一轮任务的任务号**，新任务从该任务**登记处**的 WIP 快照提交起 —— 基点 = 那笔提交，分支名照常 stratix/<新任务号>，交付门禁 G2 的有效基点也随之变成那笔提交（免去「手工找上轮 WIP commit → git diff 出 patch → git apply」）。登记处里没有可续的 WIP（零改动 / 还没落终态 / 收尾提交是 worker 自己的提交 / 该提交在当前派单根不可达）⇒ 零副作用拒收并指路（改用 workspace.base_ref 自指定基点）。与 workspace.base_ref 不能同时给（基点只有一个说法）。键名写 continue_from_task_id 也收（拼写归一层归一后进实现）。',
       },
       allowedPaths: {
         type: 'array',
@@ -2090,7 +2193,46 @@ export const taskAssignTool: ToolSpec = {
         hint: '传入 workspace:{}（可选 base_ref/branch/retain），由 Stratix 创建并托管独立 worktree；不要传本地绝对路径',
       });
     }
-    const workspace = { ...workspaceValue, delivery: requiredDelivery(args) };
+    let workspace = { ...workspaceValue, delivery: requiredDelivery(args) };
+    // ── 续 WIP 派单（continueFromTaskId · @since task_1797841741629_8）──
+    //   语义：新任务的基点 = **被续任务登记处的 WIP 快照提交**；分支名照常
+    //   stratix/<新任务号>（缺省），交付门禁 G2 的有效基点也随之变成那个 WIP 提交。
+    //   why 落到 baseRef 而不是新增 core 字段：core 的 task.assign 命令形状不在本单写域内 ——
+    //   而「基点」本来就是 workspace.baseRef 这一件事（派发时固定成 commit），
+    //   续接只是把「谁来定这个基点」从派单方换成登记处。
+    //   why 在基线预检**之前**解析：基线预检要真跑命令，基点得先定下来 ——
+    //   否则预检跑的是 HEAD 而不是续接基点（白跑一遍，还验错了东西）。
+    const continueFromTaskId = readContinueFromTaskId(args);
+    // 续 WIP 派单的解析失败**不当场抛**（@since task_1797841741629_8）：
+    //   幂等重放要能拿回**首次**那条单 —— 哪怕源任务的登记条目后来被回收了（解析不出 WIP）。
+    //   失败先记下来：基线预检跳过（注定失败的合同不必真跑命令），
+    //   抛错推迟到幂等重放检查之后（重放命中 ⇒ 直接返回首次那条单，不抛）。
+    let continueFailure: McpToolError | null = null;
+    if (continueFromTaskId !== undefined) {
+      if (workspace.baseRef !== undefined) {
+        throw new McpToolError(
+          'invalid_arguments',
+          'continueFromTaskId（续 WIP 派单）与 workspace.base_ref 不能同时给 —— 基点只有一个说法',
+          {
+            retryable: false,
+            hint:
+              '二选一：要续接上一轮的 WIP 就只给 continueFromTaskId（基点由登记处定）；'
+              + '要自己指定基点就只给 workspace.base_ref',
+            details: {
+              reason: 'continue_from_conflicts_with_base_ref',
+              sourceTaskId: continueFromTaskId,
+              baseRef: workspace.baseRef,
+            },
+          },
+        );
+      }
+      const outcome = await resolveContinueBase(host, continueFromTaskId);
+      if (outcome.ok) {
+        workspace = { ...workspace, baseRef: outcome.baseRef };
+      } else {
+        continueFailure = outcome.error;
+      }
+    }
     // ── 派单合同一致性预检（@since task_1797528857056_6 · mission_1797528823832_9）──
     //   合同面读两样东西：验收命令原文 + 生效的 allowedPaths（已归一，含组合根缺省写域）。
     //   判据（详见 contract-consistency.ts 文件头）：验收命令里 jest（含 npx jest）的
@@ -2236,12 +2378,16 @@ export const taskAssignTool: ToolSpec = {
     }
     const baselinePreflight =
       optionalEnum(args, 'baselinePreflight', BASELINE_PREFLIGHT_MODES) ?? DEFAULT_BASELINE_PREFLIGHT_MODE;
-    await preflightVerificationCommands(
-      workspace.delivery?.verificationCommands ?? [],
-      baselinePreflight,
-      workspace.baseRef ?? 'HEAD',
-      baselineCommandTimeoutMs,
-    );
+    // 续接单的基点解析已经失败 ⇒ 这单注定被拒（抛错推迟到幂等重放之后）⇒
+    //   基线预检不必真跑命令（基点都不存在，跑它验的是错的东西）。
+    if (continueFailure === null) {
+      await preflightVerificationCommands(
+        workspace.delivery?.verificationCommands ?? [],
+        baselinePreflight,
+        workspace.baseRef ?? 'HEAD',
+        baselineCommandTimeoutMs,
+      );
+    }
     const idempotencyKey = optionalString(args, 'idempotencyKey');
     if (idempotencyKey && idempotencyKey.length > 200) {
       throw new McpToolError('invalid_arguments', 'idempotencyKey 不能超过 200 字符');
@@ -2414,6 +2560,11 @@ export const taskAssignTool: ToolSpec = {
         });
       }
     }
+
+    // 幂等重放没命中 ⇒ 续接单的解析失败在此拒收（零副作用：不建单、不建工作区、不占角色）。
+    // why 抛在这里（重放之后）：重放命中时直接返回**首次**那条单 —— 哪怕源任务的登记条目
+    //   后来被回收了（WIP 解析不出来），重放也不该把调用方挡在门外。
+    if (continueFailure !== null) throw continueFailure;
 
     // ── mission_id 存在性校验（@since v3.8 / task_143）：**先验后派**，零副作用 ──
     // why 必须先验：mission_id 是**引用型入参**，此前是裸通道 —— 手滑一位（mission_R1_ID）
@@ -2764,7 +2915,15 @@ export const taskAssignTool: ToolSpec = {
           readonly discardedSkipped: number;
         }
       | null = null;
-    if (host.wipTouchedFiles) {
+    // 续接单**天然绕开**本预检（@since task_1797841741629_8）：
+    //   本预检的判据是「同一 baseCommit 上**压着**未提交/未合并改动」；续接单的基点
+    //   **就是**被续任务的那笔 WIP 快照提交 —— 那批改动已经**在基点里**了，不是压在上面。
+    //   why 必须显式跳过而不是「碰巧不触发」：同一笔 WIP 被**两单**续接（兄弟单）时，
+    //   后一单的探针会把前一单工作区里那批未落盘的改动当成「同基越界触点」拒单
+    //   （实证 m36-R5：同基未并分支并集触发 wip_touched_outside_allowed，靠 allowForeign 放行）。
+    //   续接单的写范围由**本单合同**自声明（合同外的触点照旧由 G2 事后审计判越界），
+    //   本预检在这里没有判据可施 ⇒ 整段跳过（不放宽 G2，也不改本预检的既有语义）。
+    if (host.wipTouchedFiles && continueFromTaskId === undefined) {
       let probe: Awaited<ReturnType<NonNullable<McpHost['wipTouchedFiles']>['probe']>> | null = null;
       try {
         // 废弃跳过（@since task_1797304699299_13）：已宣告废弃的交付留下的工作区不再枚举

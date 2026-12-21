@@ -570,6 +570,51 @@ export interface McpBranchAvailability {
 }
 
 /**
+ * 续 WIP 基点解析的判因（穷举词表 · @since task_1797841741629_8）。
+ *
+ * why 是穷举词表而不是自由字符串：工具层要按判因决定「以它为基点」还是
+ *   「拒收并指路（改用 base-ref）」，判据散在字符串里最容易漂。
+ */
+export type WipBaseReasonCode =
+  /** 解析成功：拿到 WIP 快照提交。 */
+  | 'resolved'
+  /** 登记处里没有该任务的工作区条目。 */
+  | 'task_not_found'
+  /** 该任务没有 WIP 快照提交（没落终态 / 零改动 / 收尾提交是 worker 自己的提交）。 */
+  | 'no_wip_commit'
+  /** WIP 提交在当前派单根里解析不出（换了检出 / 对象已被回收）。 */
+  | 'wip_commit_unreachable'
+  /** 登记处读不出来（判不了）。 */
+  | 'registry_unreadable';
+
+/**
+ * 续 WIP 基点解析的一次结果（@since task_1797841741629_8）。
+ *
+ * `wipCommit` = 可以拿来当新任务基点的**登记处 WIP 快照提交**；
+ *   null = 没有可续的基点（工具层据此拒收并指路改用 base-ref）。
+ */
+export interface McpWipBase {
+  /** true = 判出来了（wipCommit 仍可能是 null = 判出来确实没有）；false = 判不了（看 reason）。 */
+  readonly available: boolean;
+  /** 解析出的 WIP 快照提交（没有可续基点时为 null）。 */
+  readonly wipCommit: string | null;
+  /** 判因（穷举词表）。 */
+  readonly reasonCode: WipBaseReasonCode;
+  /** 人话原因（给派单方看；解析成功为 null）。 */
+  readonly reason: string | null;
+  /** 源任务号（被续接的那一条）。 */
+  readonly sourceTaskId: string;
+}
+
+/**
+ * 续 WIP 基点解析口的端口形状（@since task_1797841741629_8）——
+ * `host.wipBase` 的类型；生产实现见 stratix-gateway/service/wip-base.ts。
+ */
+export interface WipBaseProbe {
+  readonly resolve: (input: { readonly taskId: string }) => Promise<McpWipBase>;
+}
+
+/**
  * 续 WIP 触点枚举探针的一次结果（@since task_1797257833770_50）。
  *
  * `touched` = 同一 baseCommit 上探到的全部触点文件（路径已排序去重）；
@@ -845,6 +890,25 @@ export interface McpHost {
    *   - 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 不挂这个键 ⇒ 派单行为逐字不变。
    */
   readonly wipTouchedFiles?: WipTouchedFilesProbe;
+  /**
+   * **续 WIP 基点解析口**（@since task_1797841741629_8）—— 派单**受理前**答一句：
+   * 「任务 X 的登记处里有没有一个能当**新任务基点**的 WIP 快照提交？」
+   *
+   * why 是端口：解析要读工作区登记处 + 问 git（rev-parse / show）——
+   *   MCP 工具层零 fs / 零子进程（见本文件头纪律），问不到就不问。
+   *   权威实现见 stratix-gateway/service/wip-base.ts，组合根接线见
+   *   src/stratix-gateway/index.ts。
+   *
+   * 契约：
+   *   - **只读** —— 不 checkout、不 stash、不 commit、不建引用、不写登记处；
+   *   - **只认登记处的 WIP 快照提交** —— 不给「任意 commit 都能当 base」开口子
+   *     （防伪造基点：worker 自己提交的提交、别的任务的提交都不算数）；
+   *   - **判不了就说判不了**（`available: false`）—— 工具层据此拒收并指路
+   *     （改用 base-ref 自指定基点），不替派单方猜一个基点；
+   *   - 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 不挂这个键 ⇒
+   *     「不带 continueFromTaskId 的派单」行为逐字不变。
+   */
+  readonly wipBase?: WipBaseProbe;
   /**
    * **交付提交态守卫**（@since task_1797555065214_35）—— worker 报交付
    * （`stratix_task_complete`）**之前**先问一句「工作区的改动有没有落成提交」：
