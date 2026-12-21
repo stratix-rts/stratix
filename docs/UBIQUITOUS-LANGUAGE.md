@@ -154,7 +154,16 @@ src/stratix-gateway/service/mission-report.ts:482（completed ⇒ settleMission�
 **报告落盘纪律（边跑边写）** — 派单面与 worker 面的写作纪律：**报告在门禁通过后、快照前落盘（边跑边写）** —— 门禁一过就写第一版报告、提交前把报告落盘、全程边跑边写，不要攒到最后一次写。why：真机 m35 门禁全绿后死在「写交付报告」步，快照已成形但报告还没落盘。
 出处：docs/MCP-SPEC.md §2.2（派单面）、docs/MISSION-GOVERNANCE.md「报告落盘口径（边跑边写）」小节。
 
+## 4b. 发版漂移与发版执行面（task_1797886721654_14 增补）
+
+**发版漂移** — 运行中的实例相对集成分支（`origin/master` / `master` **就新者胜**）**落后几个合并**的活事实：运行提交取 `captureRuntimeIdentity()` 的 `commit`（与 `GET /api/health` 的 `health.commit` **同一份**）；计数单位 = 基线**首父链**上并进来的合并提交（master 并了谁）；清单 = 短 sha + subject 摘要，最多 20 条（超出置截断标记，**计数仍是全量真数**）。**只读**：不 fetch（基线是本地已知的 origin/master，不是远端实时状态）、不重启、不改任何 git 引用。**算不出就报算不出**（`internal_error` + `details.reason`），不回「清单为空 + 计数 0」冒充同步。
+出处：src/stratix-gateway/service/release-drift-node.ts:34（上限 20）、:46（两条基线引用）、:161（清单解析）、:219（漂移判定）；src/stratix-gateway/mcp/tools/release.ts:34（工具）；src/stratix-gateway/index.ts:1119（接线，runtime_commit 与 health.commit 同源于 runtime-identity.ts:23）；docs/MCP-SPEC.md §2.76。
+
+**发版执行面** — 把运行中的实例切到新提交的动作：`stratix_release_deploy`（重启通道 + health.commit 固定预算核对；核对失败现场保留、绝不自动回滚）。它与**发版漂移**（只读查询面）**分开立、互不越界**：漂移读口**绝不自动触发发版**（读面必须零副作用），发版面也不负责回答「落后几个」。
+出处：src/stratix-gateway/mcp/tools/orchestration.ts:856（`releaseDeployTool`）；src/stratix-gateway/service/release-deploy-node.ts:116（`createReleaseDeployNode`）；docs/MCP-SPEC.md §2.65；docs/MISSION-GOVERNANCE.md「发版漂移可观测与发版执行面」小节。
+
 ---
+
 
 ## 5. 方案双轨（dualtrack）
 
@@ -372,6 +381,7 @@ src/app/__tests__/task-engine-source-resolution.test.ts:64（指纹套件等落�
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| v1.12 | 2026-12-22 | 发版漂移与发版执行面（task_1797886721654_14 · task_1797890981150_22 续）：补 **发版漂移** / **发版执行面** 两个词条（§4b）—— 漂移读口与发版写面分开立、互不越界 |
 | v1.11 | 2026-12-22 | 续 WIP 派单（task_1797884560491_8 · m45）：补 **续 WIP 派单（continueFromTaskId）** 词条（§4）—— 基点由登记处解析（防伪造），与 `workspace.base_ref` 互斥；派单入口旗标 `--continue-from-task-id` 落地（透传 + 入口互斥预检 + 缺省零键零回归） |
 | v1.10 | 2026-12-22 | 运营死因名单**单一出处**（task_1797882798390_22）：第四类 `rate_limited` 收编进**包内**名单（`packages/task-engine/src/mission-deferral.ts` 的 `OPERATIONAL_FAILURE_CODES`，五个成员）⇒ 包内 `missionDeferralDecision` 原生认第四类；src 侧 `OPERATIONAL_FAILURE_CODES_EXTENDED` 降级为**别名**（同一对象），消费面 import 面与留痕文案逐字不变 |
 | v1.9 | 2026-12-21 | 运营死因第四类（task_1797879747092_6）：补 **上游限流（rate_limited）** 词条（§3）—— 进运营死因名单，编组相位回 `pending` 可重派，不连坐 `cancelled` |

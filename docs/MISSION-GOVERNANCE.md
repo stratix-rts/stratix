@@ -414,6 +414,64 @@ write_scope_violation）—— 允许写入 ≠ 允许交付；这与 §逃生�
 不动（判不了 ≠ 判没了）；判据落点 `detectSnapshotBaselineDrift`
 （`src/app/services/task-delivery-node.ts`），审计 `baselineDrift.anchorCommit` 留痕。
 
+## 发版漂移可观测与发版执行面（`stratix_release_drift` vs `stratix_release_deploy` · task_1797886721654_14）
+
+**事故**（2026-12-22 04:18 真机）：实例重启到 `aaa92507` 后 30 分钟内 master 又并了
+m78-R2.1(`078b9a21`) 与 m45(`5f32c790`)，**运行中的实例落后 2 个合并** —— 父会话只能手
+curl `/api/health` 对照 `git log` 才发现 ⇒「合并后第一空窗换新版」这条纪律**没有产品支撑**：
+漂移不可见 ⇒ 带着旧语义派新单。产品缺口：**漂移没有查询面**。
+
+**两条面，分开立，互不越界**：
+
+| 面 | 工具 | 性质 | 回答的问题 | 会不会动运行实例 |
+| --- | --- | --- | --- | --- |
+| 漂移**读口** | `stratix_release_drift` | 只读 | 跑着的实例落后主线几个合并、分别是谁 | **绝不**（不重启 / 不 fetch / 不改任何 git 引用） |
+| 发版**执行面** | `stratix_release_deploy` | 写 | 把实例切到新提交，并留下 health.commit 核对回执 | 会（重启通道 + 固定预算核对） |
+
+**硬纪律**：漂移读口**绝不自动触发发版** —— 查一次漂移就把实例重启掉 = 又一起事故
+（读面必须零副作用）。反过来，发版执行面也**不负责回答「落后几个」** —— 它的回执只报
+`observed_commit` / `commit_matched`，不拉清单、不做计数。两面各自一把尺，谁都不越界。
+
+**漂移读口的口径**（逐条钉死，判不了就报算不出）：
+
+- **运行提交同源**：`runtime_commit` 取 `captureRuntimeIdentity()` 的 `commit` —— 与
+  `GET /api/health` 的 `health.commit` **同一份**（不另跑 git 解析：两把尺子不许有两副）。
+- **基线引用**：`refs/remotes/origin/master` 与 `refs/heads/master` **就新者胜**
+  （本地 master 常比 origin/master 新 —— 本地合并不 push ⇒ 追踪引用陈旧）。与
+  §交付门禁的基线漂移复核 **同一口径**（那节也只认这两条）。
+- **计数单位** = 基线**首父链**上并进来的**合并提交**（master 并了谁）—— 与「合并」这个
+  发版单位对齐；普通提交不计入漂移计数。
+- **有上限**：落后合并清单最多回 20 条（超出置 `behind_merges_truncated=true` 并如实标注
+  残缺）；**计数仍是全量真数**（25 个合并 ⇒ 计数 25、清单 20 条 + 截断标记）。
+- **不 fetch**：基线是**本地已知的** origin/master，**不是远端实时状态** —— 想知道远端实时
+  ⇒ 人工 fetch。探针**绝不代劳**（fetch 会改远端追踪引用 ⇒ 越界）。
+- **不造默认值**：拿不到实例提交 / 拿不到基线引用 / 实例提交不在本仓 / git 失败 ⇒
+  一律 `internal_error` + `details.reason`，**不回「清单为空 + 计数 0」冒充同步**。
+  （`compact` 投影会丢 `null` 键 ⇒ 用 `null` 表示「不可知」会让两份回执形状不同 ⇒ 成功路径
+  七键恒定，落后态与同步态逐字同构。）
+
+**与 §交付门禁的基线漂移复核 的区别**（别把两节当成一件事）：那一节管的是「**交付门禁
+红了，是不是基线漂移的锅**」（单任务作用域、事后复核、结论落到分类码 `base_stale_resolved` /
+`base_stale_excluded` / `base_stale_unavailable`）；本节管的是「**运行中的实例落后主线几个
+合并**」（全局作用域、活事实、只读查询）。两者都用只读 git、都用「就新者胜」口径，但
+**作用域、触发时机、产出形状**都不同：一个是判定分类码，一个是回执快照。
+
+**落点**：探针 `src/stratix-gateway/service/release-drift-node.ts:181`（`createReleaseDriftNode`；
+上限 `:34`、基线引用 `:46`、漂移判定 `:219`、清单解析 `:161`）+ 工具
+`src/stratix-gateway/mcp/tools/release.ts:34`（`releaseDriftTool`）+ 接线
+`src/stratix-gateway/index.ts:1119`（`runtimeCommit: runtimeIdentity.commit`；health 同源在
+`:371`）—— 公共端点与副驾端点**同一个探针实例**（同一把尺子）。发版执行面在
+`src/stratix-gateway/mcp/tools/orchestration.ts:856` + `src/stratix-gateway/service/release-deploy-node.ts:116`。
+
+**已知边界**：
+
+- **不自动重启**：漂移只报不动进程 —— 要动进程只有 `stratix_release_deploy` 一条路。
+- **不 fetch**：基线是本地已知状态（见上）；远端实时状态要人工 fetch。
+- **实例提交不在本仓**（被 rebase 掉 / 强推过 / 来自另一份检出）⇒ 区间查不了 ⇒ 报
+  `runtime_commit_not_in_repo`，不猜清单。
+- **无仓检出的宿主**（stdio 等）没有漂移读口 ⇒ 报 `internal_error`，不冒充同步。
+- **副驾白名单未开这件工具**（端口先挂着，将来开白名单不必再补接线）。
+
 ## MULTI-INSTANCE-DRIVING（多副本统一调度面）
 
 > 本节管的是「**一个驾驶面同时看多本项目副本**」这件事：怎么看（聚合视图）、

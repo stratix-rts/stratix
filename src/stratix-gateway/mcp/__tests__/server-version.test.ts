@@ -68,9 +68,9 @@ describe('resolveBuildId（构建指纹判定）', () => {
 describe('world_snapshot 的 server 段（挂 / 不挂端口）', () => {
   it('挂了端口 ⇒ 回执带 server 段三键；buildId 为 null 时兜 unknown（不丢字段）', async () => {
     const data = await callSnapshot(
-      makeHost(makeState(), () => ({ buildId: null, startedAt: 1754000000000, toolCount: 78 })),
+      makeHost(makeState(), () => ({ buildId: null, startedAt: 1754000000000, toolCount: 79 })),
     );
-    expect(data.server).toEqual({ build: 'unknown', started_at: 1754000000000, tool_count: 78 });
+    expect(data.server).toEqual({ build: 'unknown', started_at: 1754000000000, tool_count: 79 });
   });
 
   it('挂了端口且注入指纹 ⇒ build 逐字回注入值；tool_count 与注册表一致', async () => {
@@ -91,19 +91,19 @@ describe('world_snapshot 的 server 段（挂 / 不挂端口）', () => {
   });
 
   it('server 段三键在 compact 投影后全部存活（三字段全非 null 兜底）', async () => {
-    const host = makeHost(makeState(), () => ({ buildId: null, startedAt: 1754000000000, toolCount: 78 }));
+    const host = makeHost(makeState(), () => ({ buildId: null, startedAt: 1754000000000, toolCount: 79 }));
     const result = await worldSnapshotTool.handler({}, host);
     // server.ts 的 tools/call 路径对非 debug 调用统一走 compactToolResult。
     const { compactToolResult } = jest.requireActual('../compact') as typeof import('../compact');
     const compacted = compactToolResult(result);
     const envelope = compacted.structuredContent as { ok: boolean; data: SnapshotData };
-    expect(envelope.data.server).toEqual({ build: 'unknown', started_at: 1754000000000, tool_count: 78 });
+    expect(envelope.data.server).toEqual({ build: 'unknown', started_at: 1754000000000, tool_count: 79 });
   });
 });
 
 describe('版本面事实（注册表 / 结果面唯一性）', () => {
-  it('toolCount 的取值来源恒等注册表件数（七十八件）', () => {
-    expect(buildToolRegistry(DEFAULT_MCP_TOOLS).size).toBe(78);
+  it('toolCount 的取值来源恒等注册表件数（七十九件）', () => {
+    expect(buildToolRegistry(DEFAULT_MCP_TOOLS).size).toBe(79);
   });
 
   it('结果面唯一：result 动词只有 stratix_task_result 一件；list / wait 各就各位', () => {
@@ -116,6 +116,6 @@ describe('版本面事实（注册表 / 结果面唯一性）', () => {
     // 不许出现第二个「读一条任务结果」面工具（如 stratix_task_read 之类的名字）。
     expect(names).not.toContain('stratix_task_read');
     expect(names.filter((name) => name.startsWith('stratix_task_result'))).toEqual(['stratix_task_result']);
-    expect(registry.listTools()).toHaveLength(78);
+    expect(registry.listTools()).toHaveLength(79);
   });
 });

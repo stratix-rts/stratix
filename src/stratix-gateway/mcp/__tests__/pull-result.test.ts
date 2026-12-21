@@ -174,14 +174,14 @@ const QUESTION_ARGS = { taskId: TASK, question: '用哪个分支？', blocking: 
 // ============================================================================
 
 describe('worker 协议：登记与 inputSchema（契约面）', () => {
-  it('三件都在 B04 段末尾（位次 29.9 / 29.91 / 29.92，排在 heartbeat 之后；其后只有 C08 / E15 / W4、相机域、vision 域与 eval 域的追加）；都是写工具、task 域', () => {
+  it('三件都在 B04 段末尾（位次 29.9 / 29.91 / 29.92，排在 heartbeat 之后；其后只有 C08 / E15 / W4、相机域、vision 域、eval 域与 release 域两件的追加）；都是写工具、task 域', () => {
     const names = DEFAULT_MCP_TOOLS.map((tool) => tool.name);
     // mission_1796679285548_11 首批在清单末尾追加了相机四件（排序位 30–30.3），task_1797212020026_48 再追加 vision 一件（31），
     //   task_1797248612698_26 再追加 eval 确认一件（32），task_1797332795253_52 再追加编排原语四件
     //   （task_events 3.45 / delivery_merge 3.55 / release_deploy 33 / escalate_report 34）
     //   task_1797772802273_4 再追加 team 域一件（team_create 36，清单末位）
     //   ⇒ B04 收尾段往后挪十位，段内相对次序不变。
-    expect(names.slice(-20)).toEqual([
+    expect(names.slice(-21)).toEqual([
       'stratix_task_heartbeat',
       'stratix_task_complete',
       'stratix_task_fail',
@@ -200,6 +200,7 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
       'stratix_vision_describe',
       'stratix_eval_confirm', // §2.61（v1.61）：排序位 32，追加在 vision 之后 —— 清单末位
       'stratix_release_deploy', // §2.65（v1.64）：排序位 33
+      'stratix_release_drift', // §2.76（task_1797886721654_14）：排序位 33.5
       'stratix_escalate_report', // §2.66（v1.64）：排序位 34
       'stratix_team_create', //     §2.74（task_1797772802273_4）：排序位 36，清单末位
     ]);
