@@ -282,6 +282,14 @@ function nulLines(text: string): string[] {
 //   共同祖先 == 分支 HEAD 时（分支自身就是集成分支的尖端：worker 直接在集成分支上提交、
 //   或分支 HEAD 被挪到集成分支提交上），相对它算差量**看不见 worker 已提交的改动**
 //   ⇒ 那种形态的有效基点仍是登记基点，否则等于把 worker 的提交从写范围审计里抹掉。
+//
+// 方向一判据的快照基点链上溯放宽（@since task_1797871583165_73 · t22/t62 两连实证）：
+//   登记基点是**快照/WIP 提交**（不在集成分支祖先链上）时，「共同祖先是登记基点的后代」
+//   永不成立 ⇒ 一律落保守方向二 ⇒ 快照续跑单合法并 master 后，merge 带入的集成分支
+//   历史增量混进基点相对差量被误判 write_scope_violation。放宽：沿登记基点的第一父链
+//   上溯，取它与集成分支头的最近公共提交为**锚点**（= 快照链的 master 侧父），判据改为
+//   「共同祖先是锚点的后代」。登记基点在集成分支祖先链上时锚点就是登记基点本身
+//   ⇒ 与旧闸逐字等价；无公共祖先 / 锚点解析不到 ⇒ 维持保守方向二（现状不变）。
 
 /** 落基线检测的判定结果（快照交付基线漂移）。 */
 export interface SnapshotBaselineDrift {
@@ -293,6 +301,13 @@ export interface SnapshotBaselineDrift {
   readonly integrationHead: string | null;
   /** 交付分支与集成分支的共同祖先；解析不到 = null。 */
   readonly mergeBase: string | null;
+  /**
+   * 快照基点锚点（@since task_1797871583165_73）：登记基点沿第一父链上溯到集成分支
+   * 血统的最近公共提交（`git merge-base <integrationHead> <baseCommit>`）。
+   * 登记基点在集成分支祖先链上时就是登记基点本身；无公共祖先 / 解析失败 = null
+   * （null 时方向一闸不放行，锚点不参与裁决，只作留痕）。
+   */
+  readonly anchorCommit: string | null;
   /**
    * 写范围审计实际采用的**有效基点**（方向一 = 共同祖先；方向二 = 登记基点）。
    * 留痕用：事后复盘能一眼看出「这单到底按哪个基点判的」。
@@ -347,7 +362,8 @@ async function gitSucceeds(cwd: string, args: readonly string[], maxBuffer: numb
  *      抓「工作树停在过期基线、分支 HEAD 已被挪到集成分支新提交」的形态（事故原形）。
  *   ③ 交付树相对**与集成分支的共同祖先**的差异（`git diff <mergeBase> --`）——
  *      抓「过期内容已被提交进分支历史」的形态（此时工作树 == 分支 HEAD，② 看不见）。
- *      闸：共同祖先必须是登记基点的后代，否则跳过（避免把集成分支自己的历史增量误当越界）。
+ *      闸：共同祖先必须是**有效基点锚点**的后代（登记基点沿第一父链上溯到集成分支血统的
+ *      最近公共提交，正常形态即登记基点本身），否则跳过（避免把集成分支自己的历史增量误当越界）。
  *
  * 两向语义（方向一 / 方向二，见本文件上方的口径注释）：共同祖先是登记基点的后代时，
  *   **以共同祖先为有效基点重算差量**（只见 worker 自身提交）；否则有效基点仍是登记基点。
@@ -379,6 +395,8 @@ async function detectSnapshotBaselineDrift(input: {
   // ③ 交付树相对共同祖先的落差 ＋ 有效基点（两向语义）。
   const integrationHead = await resolveIntegrationHead(input.cwd, input.maxBuffer);
   let mergeBase: string | null = null;
+  // 快照基点锚点：登记基点与集成分支头的最近公共提交（见上方口径注释 · 快照基点链上溯）。
+  let anchorCommit: string | null = null;
   let mergeBasePaths: string[] = [];
   // 方向二的默认：有效基点 = 登记基点，差量 = 基点相对差异（既有口径，逐字不变）。
   let effectiveBase = input.baseCommit;
@@ -391,12 +409,29 @@ async function detectSnapshotBaselineDrift(input: {
     )).trim();
     // 共同祖先 == 登记基点 ⇒ 与基点相对差异同解，不重复判。
     if (candidate.length > 0 && candidate !== input.baseCommit) {
-      const baseIsAncestor = await gitSucceeds(
+      // 锚点解析：登记基点不在集成分支祖先链上（快照/WIP 提交）时，沿第一父链上溯到
+      //   快照链的 master 侧父；登记基点在链上时就是登记基点本身。无公共祖先（两棵
+      //   不相交的提交树）/ 解析失败 ⇒ null ⇒ 闸不放行，维持保守方向二（现状不变）。
+      try {
+        const anchor = (await git(
+          input.cwd,
+          ['merge-base', integrationHead, input.baseCommit],
+          input.maxBuffer,
+        )).trim();
+        anchorCommit = anchor.length > 0 ? anchor : null;
+      } catch {
+        anchorCommit = null;
+      }
+      // 方向一闸（快照基点链上溯放宽）：共同祖先必须是**锚点**的后代。登记基点在
+      //   集成分支祖先链上 ⇒ 锚点 == 登记基点，与旧闸逐字等价；登记基点是快照提交
+      //   ⇒ 锚点是快照链的 master 侧父，快照基点 + 合法并 master 的形态不再一律落
+      //   保守方向二（否则 merge 带入的集成分支历史增量会被误判成 worker 越界）。
+      const anchorQualifies = anchorCommit !== null && await gitSucceeds(
         input.cwd,
-        ['merge-base', '--is-ancestor', input.baseCommit, candidate],
+        ['merge-base', '--is-ancestor', anchorCommit, candidate],
         input.maxBuffer,
       );
-      if (baseIsAncestor) {
+      if (anchorQualifies) {
         mergeBase = candidate;
         mergeBasePaths = [...new Set(nulLines(await git(
           input.cwd,
@@ -419,7 +454,7 @@ async function detectSnapshotBaselineDrift(input: {
           effectivePaths = [...new Set([...mergeBasePaths, ...input.untrackedPaths])].sort();
         }
       }
-      // 方向二（共同祖先不比登记基点更新 / 无祖先关系）：维持现闸 —— 跳过 ③，
+      // 方向二（共同祖先不比锚点更新：无祖先关系 / 锚点解析不到）：维持现闸 —— 跳过 ③，
       //   有效基点仍是登记基点（保守：判不了 ≠ 判没了）。
     }
   }
@@ -431,6 +466,7 @@ async function detectSnapshotBaselineDrift(input: {
       headCommit: input.headCommit,
       integrationHead,
       mergeBase,
+      anchorCommit,
       effectiveBase,
       hiddenPaths,
       mergeBasePaths,

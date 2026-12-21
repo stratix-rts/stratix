@@ -404,6 +404,16 @@ write_scope_violation）—— 允许写入 ≠ 允许交付；这与 §逃生�
 - **复核的墙钟与首跑同量级**（每条命令同一份 timeout；首跑红时同环境复跑一次）——
   门禁红且集成分支领先基点时，本单交付要多花一遍门禁的墙钟。
 
+**快照基点链上溯**（task_1797871583165_73 · t22/t62 两连实证）：登记基点是快照/WIP 提交
+（不在集成分支祖先链上）时，方向一「共同祖先是登记基点的后代」永不成立 ⇒ 一律落保守
+方向二 ⇒ 快照续跑单合法并 master 后，merge 带入的集成分支历史增量被误判
+`write_scope_violation`。现按登记基点的第一父链上溯，取它与集成分支头的最近公共提交为
+**锚点**（快照链的 master 侧父），方向一闸放宽为「共同祖先是锚点的后代」——快照基点 +
+合法并 master 的形态审计只判 worker 自身文件（merge 增量不进 violations，走
+`baselineDrift` 留痕）。无公共祖先 / 锚点解析不到 / 锚点后混入他人提交的形态维持保守闸
+不动（判不了 ≠ 判没了）；判据落点 `detectSnapshotBaselineDrift`
+（`src/app/services/task-delivery-node.ts`），审计 `baselineDrift.anchorCommit` 留痕。
+
 ## MULTI-INSTANCE-DRIVING（多副本统一调度面）
 
 > 本节管的是「**一个驾驶面同时看多本项目副本**」这件事：怎么看（聚合视图）、
