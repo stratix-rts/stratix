@@ -115,6 +115,7 @@ import {
   MISSION_LINEAGE_CHECKPOINT_PREFIX,
   MISSION_LINEAGE_UNDECIDED_CHECKPOINT_PREFIX,
   type MissionDeliveryLineageGuard,
+  type MissionLineageOnMaster,
   type MissionLineageVerdict,
 } from './lineage';
 import {
@@ -139,6 +140,8 @@ import {
   missionKeptRunningNote,
   // @since task_1797796910300_1：撤回判据单源（相位合法性一份出处，manager 只喂挂载计数）。
   missionWithdrawDecision,
+  // @since task_1797829722931_18：收割判据单源（相位合法性一份出处，manager 只喂并回计数）。
+  missionHarvestDecision,
   type MissionAction,
   type MissionDecompositionIssue,
   type MissionDecompositionSpec,
@@ -370,6 +373,34 @@ export interface MissionManager {
    */
   withdrawMissionConfirmation(missionId: string): MissionView | null;
   /**
+   * **收割收尾**（@since task_1797829722931_18）：pending 相位的编组任务在名下任务**全部
+   * 收尾**、交付**已并回基线血统**时，跳过 awaiting_review 直接关单（pending → done）。
+   *
+   * 触发面：failed 回报通道（mission-report.ts 的收割档）—— 交付事实已并回基线时，
+   *   归因不足的失败疑点不挡关单（交付事实强于疑点）。
+   *
+   * 门序（任一门拒 ⇒ 返 null + Notice + 结构化拒绝，**不写拒绝检查点**）：
+   *   ① 任务存在（not-found）② 名下任务全部结算（withdraw-mount-not-settled —— 挂载
+   *   未结清就别谈收割）③ 挡门检查点扫描（other-checkpoint-open —— 排除**触发任务自身**
+   *   的失败检查点：那正是本次收割要收掉的疑点）④ manualReviewReason ⑤ 关单守门
+   *   completionGuard（fail closed，pending 相位不会跑 completeMission 的守门 —— 在此自跑）
+   *   ⑥ 交付血统探针（ harvesting 判据：verdict 非空 + violations 空 + onMaster 非空；
+   *   判不了 ⇒ 不收割，走现行 cancel 语义）⑦ 相位闸 pending（illegal-transition）。
+   *
+   * 记账顺序（@since task_1797829722931_18）：**先检查点后 commit** —— 终态拒追加检查点
+   *   （appendMissionCheckpoint 对终态拒写），倒过来检查点就写不上了；与血统重评自动关单
+   *   同序（withdraw 先 commit 后检查点是因为它落 pending 非终态，不可照抄）。检查点
+   *   前缀「收割收尾：」—— 不撞 findBlockingCheckpointRules 的任何行首标记。
+   *
+   * @param opts.trigger 留痕用触发时机（进收割检查点正文）；缺省 = 未注明。
+   * @param opts.sourceTaskId 触发本次收割的角色任务 id —— 其失败检查点在挡门扫描中豁免。
+   * @returns 关单后的 MissionView（done 相位）；null = 没收割成（拒绝原因已播 Notice 并上报）。
+   */
+  harvestMission(
+    missionId: string,
+    opts?: { readonly trigger?: string; readonly sourceTaskId?: string }
+  ): MissionView | null;
+  /**
    * running → done：任务回报完成。
    * 回报链路已落地（初版注释「没有命令能到达它」已成历史）：挂 mission_id 的角色任务
    * completed 后自动把编组任务推到 awaiting_review，父会话复核后经
@@ -585,6 +616,33 @@ export function syncUnitMissions(units: readonly UnitView[], mission: MissionVie
   return changed ? next : (units as UnitView[]);
 }
 
+/**
+ * 收割联动的原单提取（@since task_1797829722931_18）：从编组任务的 brief 里找
+ *   `派生自 mission_<ts>_<n>` 的关联单 id，取**第一个 ≠ 自身**的（只联动一条）。
+ * why 只认派生句式：联动的前提是「这单是从原单返修来的」—— 派生句式是返修链的
+ *   留痕出处；brief 其它字段提到 mission id 不构成派生关系，不联动。
+ * 没写派生句式 / 没找到 ≠ 自身的 id ⇒ null（不联动）。
+ */
+export function pickLinkedOriginMissionId(
+  brief: MissionBrief | undefined,
+  selfMissionId: string
+): string | null {
+  const text = [
+    brief?.requirements,
+    brief?.acceptance,
+    brief?.deliverables,
+    brief?.constraints,
+  ]
+    .filter((value): value is string => typeof value === 'string' && value.length > 0)
+    .join('\n');
+  if (text.length === 0) return null;
+  const matches = text.match(/mission_\d+_\d+/g) ?? [];
+  for (const candidate of matches) {
+    if (candidate !== selfMissionId) return candidate;
+  }
+  return null;
+}
+
 class Manager implements MissionManager {
   readonly store: CoreStore;
 
@@ -604,6 +662,11 @@ class Manager implements MissionManager {
    *   但历史 id 会一直留在表里 ⇒ 超过阈值按插入序淘汰最旧的（与台账同一纪律：内存有界）。
    */
   private readonly lineageReevaluationAt = new Map<string, number>();
+  /**
+   * 收割联动链上的在途原单 id（防派生环递归：互为「派生自」的 brief 会让联动互相触发）。
+   * why 有界：进出成对（try/finally），峰值 = 最深派生链长度。
+   */
+  private readonly harvestLinkChain = new Set<string>();
   private seq = 0;
 
   constructor(options: MissionManagerOptions = {}) {
@@ -779,6 +842,190 @@ class Manager implements MissionManager {
     // commit 快照里还没有它）；万一没记上（概率极低的写入竞态），退回 commit 快照不空手。
     const checkpointed = this.checkpointMission(missionId, '已撤回确认（confirmed → pending，可再次确认）');
     return checkpointed ?? mission;
+  }
+
+  /**
+   * 收割收尾（@since task_1797829722931_18）：pending 关单的受控入口。
+   *
+   * why 是**收割**而不是 cancel：任务账上名下任务已全部收尾、血统探针已判到交付并回
+   *   基线 —— 「交付已落地」这个事实比「失败回报归因不足」这个疑点更强，按 cancel
+   *   留墓碑会把已交付的活儿记成「没成」，账就记歪了。判不了（探针缺位 / 越线 /
+   *   名下没并回事实）就**不收**，调用方走现行 cancel —— 宁不收不空收（fail-closed）。
+   *
+   * 门序对齐血统重评（evaluateLineageReevaluation）： unsettled → 挡门检查点 →
+   *   manualReviewReason → completionGuard → 探针，相位置换为 pending。
+   */
+  harvestMission(
+    missionId: string,
+    opts?: { readonly trigger?: string; readonly sourceTaskId?: string }
+  ): MissionView | null {
+    const current = this.store.getState().missions.find((item) => item.id === missionId);
+    if (!current) {
+      // 与 withdrawMissionConfirmation 同一纪律：不存在的不打扰（调用方自己查），说清码即可。
+      this.reportRejection('mission.harvest', 'not-found', missionId);
+      return null;
+    }
+    const tasks = this.store.getState().tasks ?? [];
+    const unsettled = findUnsettledMissionTasks(tasks, missionId);
+    // ② 结算门：名下还有没收尾的任务 ⇒ 没到收割的时候（与 withdraw 的账同一份）。
+    if (unsettled.length > 0) {
+      const summary = unsettled
+        .map((id) => {
+          const task = tasks.find((item) => item.id === id);
+          return task ? `${task.id}（${task.status}）` : id;
+        })
+        .join('、');
+      this.notify(
+        'warn',
+        `任务「${current.title}」不能收割收尾：名下还有 ${unsettled.length} 条未结算的挂载任务（${summary}）—— 先收尾或叫停它们再收割`
+      );
+      this.reportRejection('mission.harvest', 'withdraw-mount-not-settled', missionId);
+      return null;
+    }
+    // ③ 挡门检查点扫描：唯一豁免 = **触发任务自身**的失败检查点 —— 那正是本次收割要收掉的
+    //   疑点（文案精确对齐 noteMissionTaskFailure：`角色任务 ${taskId.trim()} 失败：…`）。
+    //   豁免是「跳过该条继续扫」不是「整体放行」：findBlockingCheckpointNote 命中即停，
+    //   直接喂全量检查点会漏掉豁免条之后的第二道门 ⇒ 逐条扫，豁免条 continue，其余照判。
+    //   其余挡门标记（需求门 / 基础设施 / 零改动 / 人工评审）照旧挡 —— 收割不绕任何门。
+    const trigger = opts?.sourceTaskId?.trim() ?? '';
+    const triggerFailurePrefix = `角色任务 ${trigger} 失败：`;
+    const blocker =
+      (current.checkpoints ?? [])
+        .map((checkpoint) => checkpoint.note.trim())
+        .filter((note) => note.length > 0)
+        .filter((note) => !(trigger.length > 0 && note.startsWith(triggerFailurePrefix)))
+        .map((note) => findBlockingCheckpointNote([{ at: 0, note }]))
+        .find((hit) => hit !== null) ?? null;
+    if (blocker) {
+      this.notify('warn', `任务「${current.title}」不能收割收尾：${blocker.label}（检查点：${blocker.note}）`);
+      this.reportRejection('mission.harvest', 'other-checkpoint-open', missionId);
+      return null;
+    }
+    // ④ 人工评审待办：收割绕不过人（与重评同一立场）。
+    if (current.manualReviewReason) {
+      this.notify('warn', `任务「${current.title}」不能收割收尾：人工评审待办（${current.manualReviewReason}）`);
+      this.reportRejection('mission.harvest', 'other-checkpoint-open', missionId);
+      return null;
+    }
+    // ⑤ 关单守门（fail closed）：pending 关单不会经过 completeMission 的守门（那只问
+    //   awaiting_review），收割在此自跑同一道 —— 判不出就是没过，不空关。
+    if (this.completionGuard) {
+      let guard: MissionCompletionGuardResult;
+      try {
+        guard = this.completionGuard(current);
+      } catch (error) {
+        guard = {
+          ok: false,
+          code: 'requirement-gate-not-passed',
+          detail: `守门判定出错：${error instanceof Error ? error.message : String(error)}`,
+        };
+      }
+      if (!guard.ok) {
+        this.notify('warn', `任务「${current.title}」不能收割收尾：${guard.detail}`);
+        this.reportRejection('mission.harvest', 'requirement-gate-not-passed', missionId);
+        return null;
+      }
+    }
+    // ⑥ 交付血统判据：verdict 非空 && violations 空 && onMaster 非空 —— 「已并回基线血统」
+    //   要**有交付事实**（onMaster 为空的 ok verdict 不是收割证据）；判不了（verdict null /
+    //   guard 抛错已折成 null）一律不收，调用方走现行 cancel。
+    const verdict = this.evaluateDeliveryLineage(current);
+    if (!verdict || verdict.violations.length > 0 || verdict.onMaster.length === 0) {
+      this.notify(
+        'warn',
+        `任务「${current.title}」不能收割收尾：交付未判到已并回基线血统（无并回事实）—— 走现行收尾语义`
+      );
+      this.reportRejection('mission.harvest', 'other-checkpoint-open', missionId);
+      return null;
+    }
+    // ⑦ 相位闸（判据单源 missionHarvestDecision，显式喂并回计数）：放在检查点**之前** ——
+    //   错相位上写了收割检查点、commit 又拒，检查点就成了孤账；gateway 层另有 pending 门
+    //   （非 pending 连探针都不进），这里只是最后一道（commit 里的相位机仍是权威兜底）。
+    if (missionHarvestDecision({ phase: current.phase, mergedDeliveryCount: verdict.onMaster.length }) !== 'yes') {
+      this.notify('warn', `任务「${current.title}」不在待确认相位（当前 ${current.phase}），不能收割收尾`);
+      this.reportRejection('mission.harvest', 'illegal-transition', missionId);
+      return null;
+    }
+    // ⑧ 联动原单收尾（@since task_1797829722931_18；R5 前置重排 task_1797837997190_30）：
+    //   门序（①—⑦）已全过、收割已然成立 —— 联动执行在**本单终态迁移之前**：此刻本单还是
+    //   pending 非终态、原单也是非终态（pending / awaiting_review），『收割联动：…』检查点
+    //   写得上（appendMissionCheckpoint 对终态拒写 —— 旧序在本单落 done **之后**才执行联动
+    //   并写痕，痕永远落不上，即 R4 的「联动检查点写不上」根因）。联动被原单门序拒了不回滚
+    //   本单：结果照旧记痕（「未能…本单不受影响」）。
+    this.harvestLinkChain.add(missionId);
+    let linkedNote: string | null = null;
+    try {
+      linkedNote = this.linkOriginMissionOnHarvest(missionId, current.brief);
+    } finally {
+      this.harvestLinkChain.delete(missionId);
+    }
+    if (linkedNote) {
+      this.checkpointMission(missionId, linkedNote);
+    }
+    // 记账顺序：**先检查点后 commit** —— 终态拒追加检查点（appendMissionCheckpoint 对终态
+    //   拒写），倒过来检查点就写不上了；与血统重评自动关单同序。正文带 trigger + sourceTaskId
+    //   + 交付 commit 点名（「哪笔合并关掉了哪条编组」，R4 同款可审计口径）。
+    const merged = describeMergedLineageCommits(verdict.onMaster as readonly MissionLineageOnMaster[]);
+    const triggerNote = opts?.trigger ? `（触发时机：${opts.trigger}）` : '';
+    const sourceNote = opts?.sourceTaskId ? `（触发任务：${opts.sourceTaskId}）` : '';
+    const checkpointed = this.checkpointMission(
+      missionId,
+      `收割收尾：${triggerNote}${sourceNote}名下任务已全部结算，交付已并回基线血统` +
+        (merged.length > 0 ? `（${merged}）` : '') +
+        '，跳过复核直接关单（pending → done）'
+    );
+    // 检查点没记上（终态竞态等）：不收割（账要带得上痕迹才算收）—— 调用方走现行 cancel。
+    if (!checkpointed) {
+      this.notify('warn', `任务「${current.title}」不能收割收尾：检查点未能写入`);
+      this.reportRejection('mission.harvest', 'illegal-transition', missionId);
+      return null;
+    }
+    // 相位闸已过（⑦），commit 里的相位机再兜一道（判据单源 missionHarvestDecision ——
+    //   拒了走 finish 的非法迁移拒绝路径，留痕口径与其它命令同一份）。
+    // 终态迁移落地（commit 终态记账免费吃到：移册尾 / 解锁下游 / 收尾台账上报）。
+    return this.finish(
+      this.commit(missionId, [{ type: 'harvest-complete', mergedDeliveryCount: verdict.onMaster.length }]),
+      undefined,
+      'mission.harvest',
+      missionId
+    );
+  }
+
+  /**
+   * 联动原单收尾（@since task_1797829722931_18；R5 抽出并前置 task_1797837997190_30）——
+   * 只联动一条（brief 提到的第一个 ≠ 自身的 mission id）：
+   *   原单 pending ⇒ 递归收割（trigger = 收割联动，同一套门序兜底）；
+   *   原单 awaiting_review ⇒ 既有 completeMission（正常复核路径）；
+   *   其余相位不动（人 / 上层各自的收口管辖）。联动失败不回滚本单。
+   *
+   * why 返回留痕文案而不就地写：调用方（harvestMission）此刻仍在自身非终态窗口内，
+   *   由它把『收割联动：…』写在本单上；本助手只管联动执行与结果文案。
+   * why 派生环护栏：R5 把联动前置后，递归收割发生在本单终态**之前** —— 互为「派生自」的
+   *   brief 会让联动互相触发无限递归（R4 旧序靠终态天然止递归，前置后得自己拦）。
+   *   harvestMission 调用前把自身压入在途链 harvestLinkChain（finally 释放）；链上任一 id
+   *   都不再被联动 —— 环在第一步即断（无重复收割），链深 ≤ 名册上限，内存峰值 = 链长。
+   */
+  private linkOriginMissionOnHarvest(
+    missionId: string,
+    brief: MissionBrief | undefined
+  ): string | null {
+    const originId = pickLinkedOriginMissionId(brief, missionId);
+    if (!originId) return null;
+    if (this.harvestLinkChain.has(originId)) return null; // 链上在途（含派生环）：不再联动
+    const origin = this.store.getState().missions.find((item) => item.id === originId);
+    if (origin?.phase === 'pending') {
+      const linked = this.harvestMission(originId, { trigger: '收割联动（交付已并回基线血统）' });
+      return linked
+        ? `收割联动：原单 ${originId} 已同步收割关单（pending → done）`
+        : `收割联动：原单 ${originId} 未能收割关单（按其门序拒绝原因处理），本单不受影响`;
+    }
+    if (origin?.phase === 'awaiting_review') {
+      const closed = this.completeMission(originId);
+      return closed
+        ? `收割联动：原单 ${originId} 已同步显式关单（awaiting_review → done）`
+        : `收割联动：原单 ${originId} 未能关单（按其门序拒绝原因处理），本单不受影响`;
+    }
+    return null; // 其余相位：人 / 上层各自的收口管辖，不联动不留痕
   }
 
   /**
@@ -1865,7 +2112,13 @@ class Manager implements MissionManager {
       // 也吃同一个函数 —— 读回与关单完全同源。
       // 放在相位裁决**之后**：非法迁移（draft 上 complete 等）仍按 illegal-transition 说话，
       // 优先级不变；叫停（cancel）不守这道门 —— 收不了尾也得能撤。
-      if (actions.some((action) => action.type === 'complete')) {
+      // @since task_1797829722931_18 收割收尾（harvest-complete）同守这道门：收割同样把
+      //   编组任务推进 done，子任务没收尾的照样不许空关 —— 与 complete 一份口径。
+      if (
+        actions.some(
+          (action) => action.type === 'complete' || action.type === 'harvest-complete'
+        )
+      ) {
         const decision = evaluateParentMissionCompletionWithSettlementRuling(
           next,
           state.missions,

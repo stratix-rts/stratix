@@ -6844,6 +6844,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       const settled = await settleTaskWorkspace(task, workspaceLease, 'failed', reason);
       output = settled.output;
       if (deliveryReview && settled.settlement) {
+        // 交付证据补记（@since task_1797829722931_18）：failed 也照记 —— 收割收尾要靠
+        //   交付台账里的证据判「已并回基线血统」；此前只有崩溃改判档（验尸内）补记，
+        //   常规 failed 的交付证据白白丢掉，收割判据就永远没有输入。
+        //   幂等（同任务覆盖）、headCommit 为空不记（recordDeliveryEvidence 自带口径）。
+        recordDeliveryEvidence(task, deliveryReview, settled.settlement);
         const earlyTurnReason = turnEndedWithoutDeliveryReason(deliveryReview, settled.settlement);
         if (earlyTurnReason) output = `${earlyTurnReason}\n${settled.output}`;
       }

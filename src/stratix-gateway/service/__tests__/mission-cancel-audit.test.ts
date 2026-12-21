@@ -107,3 +107,75 @@ describe('settleMissionFromTaskReport · failed 连坐的取消审计链（task_
     expect(checkpoint?.note).toContain('来源=task-failed');
   });
 });
+
+describe('settleMissionFromTaskReport · failed 收割档（task_1797829722931_18）', () => {
+  /** pending 相位的编组（收割只认 pending —— 其它相位连门都不进）。 */
+  const PENDING: MissionView = { ...MISSION, phase: 'pending' };
+
+  function setup(options: {
+    readonly merged: boolean;
+    readonly missions?: readonly MissionView[];
+  }) {
+    const store = makeStore(options.missions ?? [PENDING]);
+    const guard = () => ({
+      ok: true,
+      violations: [],
+      skipped: [],
+      onMaster: options.merged ? [{ taskId: 'task_h_1', commit: 'merged-head' }] : [],
+    });
+    const mission = createMissionManager({ store, deliveryLineageGuard: guard });
+    return { store, mission };
+  }
+
+  it('failed + pending + 交付已并回 ⇒ 收割关单（kind harvested，pending → done）', () => {
+    const { store, mission } = setup({ merged: true });
+
+    const outcome = settleMissionFromTaskReport({ store, mission }, {
+      taskId: 'task_h_1',
+      status: 'failed',
+      missionId: PENDING.id,
+      output: '执行超时：交付已并回基线血统',
+    });
+
+    expect(outcome).toMatchObject({ kind: 'harvested', missionId: PENDING.id, taskId: 'task_h_1', phase: 'done' });
+    expect(store.getState().missions[0]?.phase).toBe('done');
+    // 审计痕：收割检查点（不是取消检查点）。
+    const notes = checkpointNotes(store);
+    expect(notes.some((note) => note.startsWith('收割收尾：'))).toBe(true);
+    expect(notes.some((note) => note.includes('取消（cancelled）'))).toBe(false);
+  });
+
+  it('failed + pending + 交付未判到并回 ⇒ 逐字落回现行连坐（cancelled 照旧）', () => {
+    const { store, mission } = setup({ merged: false });
+
+    const outcome = settleMissionFromTaskReport({ store, mission }, {
+      taskId: 'task_h_2',
+      status: 'failed',
+      missionId: PENDING.id,
+      output: '执行超时：worker 超过 30 分钟没有产出',
+    });
+
+    // 连坐语义逐字不变：failed ⇒ cancelled（收割档不改变现行收尾语义）。
+    expect(outcome).toMatchObject({ kind: 'settled', missionId: PENDING.id, phase: 'cancelled' });
+    const notes = checkpointNotes(store);
+    expect(notes.some((note) => note.includes('取消（cancelled）'))).toBe(true);
+    expect(notes.some((note) => note.startsWith('收割收尾：'))).toBe(false);
+  });
+
+  it('failed + 非 pending（running）⇒ 相位预检直接跳过收割（不白跑探针，连坐照旧）', () => {
+    // 相位预检在先 ⇒ 探针不会被调用；merged 给 false 兜底（若实现误跑探针，计数为零照样落回连坐档）。
+    const { store, mission } = setup({ merged: false, missions: [{ ...MISSION, phase: 'running' }] });
+
+    const outcome = settleMissionFromTaskReport({ store, mission }, {
+      taskId: 'task_h_3',
+      status: 'failed',
+      missionId: MISSION.id,
+      output: '执行超时：worker 超过 30 分钟没有产出',
+    });
+
+    expect(outcome).toMatchObject({ kind: 'settled', phase: 'cancelled' });
+    // 相位预检在先：没有任何收割检查点 / 收割警告落账。
+    const notes = checkpointNotes(store);
+    expect(notes.some((note) => note.startsWith('收割收尾：'))).toBe(false);
+  });
+});
