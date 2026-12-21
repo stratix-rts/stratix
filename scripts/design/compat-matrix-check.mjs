@@ -18,6 +18,13 @@
  *   7. 代码事实 ↔ 公布数字：MCP 协议版本（§1 公布表 + MCP-SPEC）、工具注册表件数
  *      （MCP-SPEC §5.6 / §2.0.3 / §2.1 示例 / MCP-TOOL-MATRIX 矩阵块行数）、
  *      worker 白名单件数（MCP-SPEC §5.6），外加 package.json 的 npm 入口。
+ *   8. 四道传输矩阵公布面守卫（@since task_1797894463867_8 · S5）：
+ *      ① 副驾面件数 —— 静态解析 copilot.ts 的 ATLAS_COPILOT_MCP_TOOL_NAMES，
+ *         **展开 ...MEMO_MCP_TOOL_NAMES**（取的是展开后的有效件数，不是 56 的字面量）；
+ *      ② package.json 的 version ↔ docs/agent-compat-matrix.md §1 公布值；
+ *      ③ MCP_SERVER_VERSION ↔ 包版本（两者同值；发版同 PR 同改）；
+ *      ④ MCP_PROTOCOL_VERSION 的暴露面口径 —— 唯一暴露点是 initialize 回执，
+ *         world_snapshot 的 server 段与 GET /api/health 都不带协议版本。
  *
  * 禁止事项：
  *   1. 不 spawn 任何外部二进制、不跑 git —— 纯读文件 + 文本对照；
@@ -469,6 +476,9 @@ if (registryCount !== null) {
   expectNumber('MCP-SPEC §5.6 主面工具件数', specSrc, /\| 全套 (\d+) 件 \|/, registryCount);
   expectNumber('MCP-SPEC §2.0.3 主面工具件数', specSrc, /全量（`DEFAULT_MCP_TOOLS`，(\d+) 件）/, registryCount);
   expectNumber('MCP-SPEC §2.1 server 段示例 tool_count', specSrc, /"tool_count": (\d+)/, registryCount);
+  // §2.0.2 的两处散文件数（「78 份工具实现」/「78 份口径」）也是公布面 —— 一并钉住
+  expectNumber('MCP-SPEC §2.0.2 工具实现份数', specSrc, /不落在 (\d+) 份工具实现里/, registryCount);
+  expectNumber('MCP-SPEC §2.0.2 compact 投影口径份数', specSrc, /—— (\d+) 份口径必然漂移/, registryCount);
   // MCP-TOOL-MATRIX 矩阵块行数（由 registry.test.ts 逐行钉住；这里只核件数不漂）
   const matrixBlock = specSrc.match(/<!-- MCP-TOOL-MATRIX:START -->([\s\S]*?)<!-- MCP-TOOL-MATRIX:END -->/);
   if (!matrixBlock) {
@@ -481,6 +491,7 @@ if (registryCount !== null) {
   }
 }
 expectNumber('MCP-SPEC §5.6 worker 白名单件数', specSrc, /worker 白名单 (\d+) 件/, workerCount);
+expectNumber('MCP-SPEC §2.0.3 worker 面件数', specSrc, /\| worker 面 \| stdio（`src\/stratix-gateway\/mcp\/bin\/stratix-mcp.ts`） \| (\d+) 件 worker 协议工具/, workerCount);
 
 // ---- 8.4 MCP 协议版本 ----
 const mcpProtocolVersion = (serverSrc.match(/MCP_PROTOCOL_VERSION = '([^']+)'/) || [])[1];
@@ -517,6 +528,233 @@ if (!docSrc.includes('npm run check:compat-matrix')) {
 }
 
 // ---------------------------------------------------------------------------
+// 9. 四道传输矩阵公布面守卫（S5 · task_1797894463867_8）
+//
+// why 单独一节：§8 钉的是「代码事实 ↔ MCP-SPEC 的公布数字」，本节钉的是**另外四个
+// 公布面缺口**（m1 盘点 §2.5 / §4.5 抓到的四件）：副驾白名单的件数从来没公布过、
+// 包版本与 MCP server 版本各自漂过、协议版本的暴露面没人写清。
+// 每道守卫都是「代码事实 ↔ 公布面」的逐字对照：文档撒谎或代码漂了都红。
+// ---------------------------------------------------------------------------
+
+// ---- 9.0 解析用索引：MCP 目录下的常量声明位置与「ToolSpec 常量 → 工具名」 ----
+const MCP_DIR = 'src/stratix-gateway/mcp';
+const mcpFiles = [];
+(function walkMcp(dir) {
+  for (const entry of fs.readdirSync(path.join(REPO_ROOT, dir), { withFileTypes: true })) {
+    const rel = `${dir}/${entry.name}`;
+    if (entry.isDirectory()) {
+      if (entry.name === '__tests__') continue;
+      walkMcp(rel);
+      continue;
+    }
+    if (entry.name.endsWith('.ts')) mcpFiles.push(rel);
+  }
+})(MCP_DIR);
+
+// 常量名 → 声明所在文件（同名取先声明者）
+const constDeclIndex = new Map();
+for (const f of mcpFiles) {
+  const src = read(f);
+  for (const m of src.matchAll(/export\s+const\s+([A-Za-z_$][\w$]*)/g)) {
+    if (!constDeclIndex.has(m[1])) constDeclIndex.set(m[1], { file: f, src });
+  }
+}
+
+// 文件 → (ToolSpec 常量名 → 工具 name)
+// why 取值窗口止于下一个 export const：否则会把邻接常量的 name 认领过来。
+const specNameByFile = new Map();
+for (const f of mcpFiles) {
+  const src = read(f);
+  const decls = [...src.matchAll(/export\s+const\s+([A-Za-z_$][\w$]*)\s*(?::[^=]*)?=\s*\{/g)];
+  const map = new Map();
+  for (let i = 0; i < decls.length; i += 1) {
+    const seg = src.slice(decls[i].index, i + 1 < decls.length ? decls[i + 1].index : src.length);
+    const nm = seg.match(/name:\s*'(stratix_[a-z0-9_]+)'/);
+    if (nm) map.set(decls[i][1], nm[1]);
+  }
+  specNameByFile.set(f, map);
+}
+
+// tools/ 下定义过的全部工具名（用来验白名单里的每个名字都真有实现）
+const knownToolNames = new Set();
+for (const src of Object.values(toolSrcByFile)) {
+  for (const m of src.matchAll(/name:\s*'(stratix_[a-z0-9_]+)'/g)) knownToolNames.add(m[1]);
+}
+
+// 解析一个「名字清单常量」：数组字面量（字面量 / ToolSpec 标识符 / ...展开）
+// 与 `X.map((tool) => tool.name)` 两种形态都吃。**展开必须真展开** ——
+// 副驾面的 60 件 = 56 件字面量 + ...MEMO_MCP_TOOL_NAMES 展开的 4 件。
+function resolveNameList(constName, depth = 0) {
+  if (depth > 8) return null;
+  const decl = constDeclIndex.get(constName);
+  if (!decl) return null;
+  const { file, src } = decl;
+  const body = bracketBody(src, constName);
+  if (body !== null) {
+    const cleaned = body.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    const out = [];
+    for (const entry of splitTopLevel(cleaned)) {
+      const lit = entry.match(/^'([^']+)'$/);
+      if (lit) { out.push(lit[1]); continue; }
+      const spread = entry.match(/^\.\.\.([A-Za-z_$][\w$]*)$/);
+      if (spread) {
+        const sub = resolveNameList(spread[1], depth + 1);
+        if (sub === null) return null;
+        out.push(...sub);
+        continue;
+      }
+      const ident = entry.match(/^([A-Za-z_$][\w$]*)$/);
+      if (ident) {
+        const nm = (specNameByFile.get(file) || new Map()).get(ident[1]);
+        if (!nm) return null;
+        out.push(nm);
+        continue;
+      }
+      return null;
+    }
+    return out;
+  }
+  // X.map((tool) => tool.name) 形态（MEMO_MCP_TOOL_NAMES 就是这一种）
+  const mapM = src.match(new RegExp(`export\\s+const\\s+${constName}\\b[^=]*=\\s*([A-Za-z_$][\\w$]*)\\.map\\(`));
+  if (mapM) return resolveNameList(mapM[1], depth + 1);
+  return null;
+}
+
+function braceBodyAfter(src, marker) {
+  const at = src.indexOf(marker);
+  if (at < 0) return null;
+  const start = src.indexOf('{', at + marker.length - 1);
+  if (start < 0) return null;
+  let depth = 0;
+  let quote = null;
+  for (let i = start; i < src.length; i += 1) {
+    const c = src[i];
+    if (quote) {
+      if (c === '\\') { i += 1; continue; }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') { quote = c; continue; }
+    if (c === '{') depth += 1;
+    else if (c === '}') {
+      depth -= 1;
+      if (depth === 0) return src.slice(start + 1, i);
+    }
+  }
+  return null;
+}
+
+// ---- 守卫 ①：副驾面件数（展开后的有效件数） ----
+const copilotNames = resolveNameList('ATLAS_COPILOT_MCP_TOOL_NAMES');
+let copilotCount = null;
+if (copilotNames === null) {
+  fail('copilot.ts 里解析不到 ATLAS_COPILOT_MCP_TOOL_NAMES 的展开后名单');
+} else {
+  const distinct = new Set(copilotNames);
+  if (distinct.size !== copilotNames.length) {
+    fail(`副驾白名单有重名（展开后 ${copilotNames.length} 条、去重后 ${distinct.size} 条）`);
+  }
+  for (const name of copilotNames) {
+    if (!knownToolNames.has(name)) fail(`副驾白名单里的 ${name} 在 tools/ 下找不到对应工具实现`);
+  }
+  copilotCount = distinct.size;
+}
+if (copilotCount !== null) {
+  expectNumber('MCP-SPEC §2.0.3 副驾面件数', specSrc, /\| 副驾面 \| HTTP `\/mcp\/copilot` \| 副驾白名单 (\d+) 件/, copilotCount);
+  expectNumber('MCP-SPEC §5.6 副驾面件数', specSrc, /\| `\/mcp\/copilot`（副驾面） \| HTTP `POST` JSON（同一台 HTTP 路由） \| 副驾白名单 (\d+) 件/, copilotCount);
+}
+
+// ---- 守卫 ①b：主面 / 副驾 / worker 三视图三行都有数、且都被钉住 ----
+for (const face of [
+  { label: '主面', count: registryCount },
+  { label: '副驾面', count: copilotCount },
+  { label: 'worker 面', count: workerCount },
+]) {
+  if (face.count === null || face.count === undefined) continue;
+  const rows = sectionRows(docSrc, '## 1.').filter(({ cells }) => cells[0].replace(/`/g, '').trim() === face.label);
+  if (rows.length === 0) {
+    fail(`文档 §1 传输矩阵三视图缺「${face.label}」行`);
+    continue;
+  }
+  const m = (rows[0].cells[2] || '').match(/(\d+)\s*件/);
+  if (!m) {
+    fail(`文档 §1 传输矩阵三视图「${face.label}」行没有公布件数`);
+    continue;
+  }
+  if (Number(m[1]) !== face.count) {
+    fail(`文档 §1 传输矩阵三视图「${face.label}」件数：文档=「${m[1]}」，代码=「${face.count}」`);
+  }
+}
+
+// ---- 守卫 ②：package.json 的 version ↔ 文档 §1 公布值 ----
+const pkgVersion = typeof pkg.version === 'string' ? pkg.version : null;
+if (!pkgVersion) {
+  fail('package.json 里读不到 version 字段');
+} else {
+  const pkgRows = sectionRows(docSrc, '## 1.').filter(({ cells }) => cells[0].includes('包版本'));
+  if (pkgRows.length === 0) {
+    fail('文档 §1 版本公布表缺「包版本」行');
+  } else {
+    const published = (pkgRows[0].cells[1] || '').replace(/`/g, '').trim();
+    if (published !== pkgVersion) {
+      fail(`文档 §1 包版本=「${published}」，package.json=「${pkgVersion}」`);
+    }
+  }
+}
+
+// ---- 守卫 ③：MCP_SERVER_VERSION ↔ 包版本（两者同值） ----
+if (mcpVersion && pkgVersion && mcpVersion !== pkgVersion) {
+  fail(`MCP_SERVER_VERSION=「${mcpVersion}」与 package.json 的 version=「${pkgVersion}」不同值 —— MCP server 就装在这个包里，两者必须同值（发版同 PR 同改）`);
+}
+{
+  const serverVerRows = sectionRows(docSrc, '## 1.').filter(({ cells }) => cells[0].includes('Stratix MCP server 版本'));
+  if (serverVerRows.length === 0) {
+    fail('文档 §1 版本公布表缺「Stratix MCP server 版本」行');
+  } else if (mcpVersion) {
+    const published = (serverVerRows[0].cells[1] || '').replace(/`/g, '').trim();
+    if (published !== mcpVersion) {
+      fail(`文档 §1 MCP server 版本=「${published}」，server.ts=「${mcpVersion}」`);
+    }
+  }
+}
+
+// ---- 守卫 ④：MCP_PROTOCOL_VERSION 的暴露面口径（唯一暴露点 = initialize 回执） ----
+{
+  const worldSrc = read('src/stratix-gateway/mcp/tools/world.ts');
+  const worldServerBody = braceBodyAfter(worldSrc, 'data.server =');
+  if (worldServerBody === null) {
+    fail('world.ts 里解析不到 data.server 投影（server 段三键）');
+  } else {
+    const keys = [...worldServerBody.matchAll(/([A-Za-z_][\w]*)\s*:/g)].map((m) => m[1]);
+    if (keys.some((k) => /protocol/i.test(k))) {
+      fail(`world_snapshot 的 server 段带了协议版本键（实际键：${keys.join(' / ')}）—— 协议版本的唯一暴露点是 initialize 回执`);
+    }
+  }
+  const healthSrc = read('src/stratix-gateway/service/health-routes.ts');
+  const healthBody = braceBodyAfter(healthSrc, '.json(');
+  if (healthBody === null) {
+    fail('health-routes.ts 里解析不到 /api/health 的响应体');
+  } else if (/protocol/i.test(healthBody)) {
+    fail('/api/health 的响应体里出现了协议版本字段 —— 协议版本的唯一暴露点是 initialize 回执');
+  }
+  if (!/protocolVersion:\s*MCP_PROTOCOL_VERSION/.test(serverSrc)) {
+    fail('server.ts 里找不到 initialize 回执的 protocolVersion: MCP_PROTOCOL_VERSION（唯一暴露点）');
+  }
+  const exposureRows = sectionRows(docSrc, '## 1.').filter(({ cells }) => cells[0].includes('协议版本暴露面'));
+  if (exposureRows.length === 0) {
+    fail('文档 §1 版本公布表缺「MCP 协议版本暴露面」行');
+  } else {
+    const value = exposureRows[0].cells[1] || '';
+    if (!value.includes('initialize')) fail('文档 §1「协议版本暴露面」行没写清唯一暴露点是 initialize 回执');
+    if (!/唯一|仅/.test(value)) fail('文档 §1「协议版本暴露面」行没有声明「唯一」这一口径');
+    if (!(exposureRows[0].cells[2] || '').includes('server.ts')) fail('文档 §1「协议版本暴露面」行没有注明代码出处');
+  }
+  if (!specSrc.includes('协议版本暴露面')) {
+    fail('MCP-SPEC.md 里没有「协议版本暴露面」口径小段');
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 输出
 // ---------------------------------------------------------------------------
 for (const w of warns) console.log(`WARN: ${w}`);
@@ -529,5 +767,7 @@ console.log(
   `compat-matrix-check：OK —— 内置 ${Object.keys(declarations).length} 家声明 ↔ 文档 §3 逐字段一致；` +
   `aider 附录字段一致；全部仓内路径引用存在；版本公布段与 server.ts 一致；` +
   `MCP 协议版本 ${mcpProtocolVersion} / 工具件数 ${registryCount} / worker 白名单 ${workerCount} 件 ` +
-  `↔ docs/MCP-SPEC.md 公布一致。`
+  `↔ docs/MCP-SPEC.md 公布一致；` +
+  `四道公布面守卫：副驾面 ${copilotCount} 件（展开后）↔ MCP-SPEC §2.0.3/§5.6 与本文 §1 三视图、` +
+  `包版本 ${pkgVersion} ↔ 本文 §1、MCP_SERVER_VERSION ${mcpVersion} ↔ 包版本、协议版本暴露面 = initialize 回执。`
 );

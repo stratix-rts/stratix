@@ -65,7 +65,15 @@ import type {
 /** 协议版本（与 MCP 2024-11-05 握手一致；第一期只做 initialize + tools/list + tools/call）。 */
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
 export const MCP_SERVER_NAME = 'stratix';
-export const MCP_SERVER_VERSION = '0.1.0';
+/**
+ * MCP server 版本（= `package.json` 的 `version`）。
+ *
+ * why 同值：MCP server 就装在 `stratix` 这个包里，`serverInfo.version` 报的就是这个包的版本；
+ * 另立一个会各自漂移的号（历史上此处停在 `0.1.0`，而工具面已从 76 件长到 79 件），
+ * 公布面就会撒谎。发版改 `package.json` 的 `version` 时**必须同 PR 改这里**，
+ * `scripts/design/compat-matrix-check.mjs` 会把两者钉死（不一致即红）。
+ */
+export const MCP_SERVER_VERSION = '0.1.2';
 
 /** JSON-RPC 2.0 标准错误码。 */
 export const JSON_RPC_ERRORS = {
@@ -79,7 +87,7 @@ export const JSON_RPC_ERRORS = {
 export interface McpServerOptions {
   /** 数据面端口（读世界态 / 投命令 / 读全文输出 / 读会话 / 跑一轮对话）。 */
   readonly host: McpHost;
-  /** 工具注册表；缺省 = 全套七十八件工具（按清单位次注册）。 */
+  /** 工具注册表；缺省 = 全套七十九件工具（按清单位次注册）。 */
   readonly registry?: ToolRegistry;
   /** serverInfo（握手应答里回给 client）。 */
   readonly serverInfo?: { readonly name: string; readonly version: string };
@@ -97,7 +105,7 @@ export interface McpServer {
 }
 
 /**
- * 工具面（七十八件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
+ * 工具面（七十九件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
  *
  * why 注册序 = 清单序：tools/list 的顺序是**客户端提示词缓存**的一部分，抖动会让缓存失效。
  * 顺序写在每件工具自己的 `order` 字段里（= 工具在清单里的位次），注册表按它排序；
@@ -529,7 +537,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 }
 
 /**
- * 装配默认 server（七十八件工具 + 调用方给的数据面端口）。
+ * 装配默认 server（七十九件工具 + 调用方给的数据面端口）。
  * host 由组合根注入（生产 = context.ts 的 createCoreMcpHost；单测 = 隔离的 store / dispatcher）。
  */
 export function createDefaultMcpServer(host: McpHost): McpServer {

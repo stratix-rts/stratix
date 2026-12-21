@@ -8,17 +8,31 @@
 | 项 | 值 | 代码位置 |
 |----|----|----------|
 | Stratix MCP server 名 | `stratix` | `src/stratix-gateway/mcp/server.ts`（`MCP_SERVER_NAME`） |
-| Stratix MCP server 版本 | `0.1.0` | `src/stratix-gateway/mcp/server.ts`（`MCP_SERVER_VERSION`） |
+| Stratix MCP server 版本 | `0.1.2` | `src/stratix-gateway/mcp/server.ts`（`MCP_SERVER_VERSION`；与 `package.json` 的 `version` **同值** —— server 就装在这个包里，发版时同 PR 同改） |
 | MCP 协议版本（protocolVersion） | `2024-11-05` | `src/stratix-gateway/mcp/server.ts`（`MCP_PROTOCOL_VERSION`；`initialize` 回执的 `protocolVersion` 逐字同值） |
+| MCP 协议版本暴露面 | `initialize` 回执的 `protocolVersion` 字段（**唯一**一处）；world_snapshot 的 `server` 段（`build` / `started_at` / `tool_count` 三键）与 `GET /api/health`（`version` / `commit`）**都不带**协议版本 | `src/stratix-gateway/mcp/server.ts`（`initialize` 分支） |
 | 构建指纹 buildId | `STRATIX_BUILD_ID` 环境变量优先，否则组合根捕获的 git commit；都拿不到 ⇒ null（工具层投影兜 `unknown`，不编造） | `src/stratix-gateway/mcp/server-version.ts`（`resolveBuildId`） |
-| 包版本 | `0.1.0` | `package.json`（`version`） |
+| 包版本 | `0.1.2` | `package.json`（`version`） |
+
+**传输矩阵三视图（tools/list 按调用方身份分面 · 件数）**：
+
+| 面 | 入口 | 工具件数 | 白名单事实源 |
+|----|------|----------|--------------|
+| 主面 | HTTP `/mcp` | 79 件 | `DEFAULT_MCP_TOOLS`（`src/stratix-gateway/mcp/server.ts`） |
+| 副驾面 | HTTP `/mcp/copilot` | 60 件 | `ATLAS_COPILOT_MCP_TOOL_NAMES`（`src/stratix-gateway/mcp/copilot.ts`；含 `...MEMO_MCP_TOOL_NAMES` 展开的备忘录 4 件） |
+| worker 面 | stdio | 10 件 | `WORKER_MCP_TOOL_NAMES`（`src/stratix-gateway/mcp/worker.ts`） |
+
+三行件数由 `npm run check:compat-matrix` 钉住（脚本静态解析上表「白名单事实源」列指向的源码，取**展开后**的
+有效件数 —— 副驾面的 60 = 56 件字面量 + `...MEMO_MCP_TOOL_NAMES` 展开的 4 件，少一行展开即红）。
 
 **传输矩阵来源**：本表由 `src/app/services/cli-transport/adapters/` 各家 `*_ADAPTER_CAPABILITY`
 声明与 `capability-registry.ts` 反推事实生成，登记基点 commit
 `8c1acb5575a4de45c0f902aedd260a944b0fd20d`（2026-12-18）。
 **生成/校对命令**：`node scripts/design/compat-matrix-check.mjs`（等价入口：`npm run check:compat-matrix`）
 （从 adapter 源码抽取能力声明与本表逐字段对照 + 校验全部证据路径真实存在 + 核对 MCP-SPEC 公布的
-工具件数 / worker 白名单件数 / MCP 协议版本与代码一致；不一致非零退出）。
+工具件数 / worker 白名单件数 / MCP 协议版本与代码一致 + 核对本文 §1 的包版本、`MCP_SERVER_VERSION`
+与包版本的一致性、以及上表三视图的展开后件数 + 核对协议版本暴露面口径；不一致非零退出）。
+该命令已挂在 CI 上（`.github/workflows/ci.yml` 的 `contract` 作业）—— 公布面漂移不必等人想起来才被发现。
 
 ## 2. 口径说明：「六家」还是「七家」
 
@@ -122,6 +136,15 @@ responseSchemaDeclared / watchdogTimeoutMs）。形状见 `capability.ts` 的 `C
 1. 改任何一家的 argv / 输出模式 / schema 接线 ⇒ 必须同步改该家 `*_ADAPTER_CAPABILITY` 声明与本文 §3 行；
    `npm run check:compat-matrix`（= `node scripts/design/compat-matrix-check.mjs`）会红（声明 ↔ 本文逐字段对照）。
    改 MCP 工具面 / worker 白名单 / MCP 协议版本 ⇒ 同一脚本还会红（`docs/MCP-SPEC.md` 公布的件数与版本 ↔ 代码）。
-2. 新增内置家 ⇒ `BuiltinAgentKind` 词表、`CLI_ADAPTER_FACTORIES`、声明、注册表、契约测试、本文五处同动。
-3. 本文不写「期望」，只写现状；证据状态分级（verified / documented / unknown / unsupported / blocked）
+2. 改 MCP 工具面 ⇒ 同 PR 改 `docs/MCP-SPEC.md` 的主面件数（§2.0.3 / §2.1 / §5.6）、本文 §1 三视图的
+   「主面」行、并在 `docs/MCP-SPEC.md` §5.5 版本演进记录**追加**一行（只加不删）。
+3. 改副驾白名单（`src/stratix-gateway/mcp/copilot.ts`）⇒ 同 PR 改本文 §1 三视图的「副驾面」行与
+   `docs/MCP-SPEC.md` §2.0.3 / §5.6 的副驾行（脚本取**展开后**的有效件数；忘了加
+   `...MEMO_MCP_TOOL_NAMES` 这类展开 ⇒ 公布数对不上 ⇒ 红）。
+4. 发版改 `package.json` 的 `version` ⇒ 同 PR 改 `src/stratix-gateway/mcp/server.ts` 的 `MCP_SERVER_VERSION`
+   与本文 §1 的两行版本号（脚本钉住三者同值；此前这两个号各自漂过 —— server 版本停在 `0.1.0` 而包已到 `0.1.2`）。
+5. 改 MCP 协议版本的暴露面 ⇒ 同 PR 改本文 §1 的「MCP 协议版本暴露面」行与 `docs/MCP-SPEC.md` §5.6 的
+   「协议版本暴露面」小段（脚本核对代码事实：暴露点只能有一个，且必须写在握手回执上）。
+6. 新增内置家 ⇒ `BuiltinAgentKind` 词表、`CLI_ADAPTER_FACTORIES`、声明、注册表、契约测试、本文五处同动。
+7. 本文不写「期望」，只写现状；证据状态分级（verified / documented / unknown / unsupported / blocked）
    的权威在 `src/app/services/cli-transport/manifest.ts`，本文不复制那套分级、不冒充。
