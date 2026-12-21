@@ -141,6 +141,10 @@ import { importSystemdCredentials } from './service/credential-import';
 import { createDeliveryCommitGateNode } from './service/delivery-commit-gate';
 import { createDeliveryMergeNode } from './service/delivery-merge-node';
 import { createEscalationChainService } from './service/escalation-chain';
+import {
+  createExtraRepoAuditNode,
+  createExtraRepoBaselineNode,
+} from './service/extra-repo-audit';
 import { createHealthRoutes } from './service/health-routes';
 import { createLabelReferenceCounter, createLabelValidator } from './service/label-ports';
 import { createLogNoiseGate } from './service/log-noise';
@@ -1073,6 +1077,26 @@ export async function startGatewayService(
   //   failed(verification_failed)（死因指向别的命令），血统检查随后失真。
   //   生产实现 = service/delivery-commit-gate.ts（git + 工作区登记处的只读探针）：
   //   判不了 / 零改动 / 有新提交 / 合同带 allowEmptyDelivery 豁免 ⇒ 一律放行（不猜、不打死链路）。
+  // 附加可写仓的基线采集（@since task_1797886639168_12 · m4）：派单合同点名了
+  //   `workspace.extra_rw_paths` 时当场采一份基线（HEAD + 当时已脏的路径）。
+  //   why 派单时采：附加仓是共享检出（world 仓本来就挂着老脏文件）—— 交付时才知道的
+  //   脏文件分不清是本单留下的还是别人的；只有派单时的快照能当归属的分界线。
+  //   另一层：worker 把改动提交进附加仓时交付时工作树是干净的 ⇒ 不看提交面就一个字
+  //   都看不见（交付失明）。公共端点与副驾端点**同一个实例**（只读口、无共享态）。
+  const extraRepoBaseline = createExtraRepoBaselineNode({
+    dataDir: () => dataDir,
+    logger: (message) => console.warn(`[Stratix][gateway] ${message}`),
+  });
+  // 附加可写仓的改动审计（@since task_1797886639168_12 · m4）：交付时扫各附加仓的
+  //   改动（提交面 + 脏污面），按合同声明判越界，结论落 `task-artifacts/<id>/extra-rw-audit.json`。
+  //   附加仓清单读口 = 世界态里的活任务合同（`task.workspace.extraRwPaths`）——
+  //   与 `deliveryCommitGate` 的豁免位读口同一份合同的同一处落点。
+  const extraRepoAudit = createExtraRepoAuditNode({
+    dataDir: () => dataDir,
+    resolveExtraRwPaths: (taskId) =>
+      service.store.getState().tasks?.find((task) => task.id === taskId)?.workspace?.extraRwPaths,
+    logger: (message) => console.warn(`[Stratix][gateway] ${message}`),
+  });
   const deliveryCommitGate = createDeliveryCommitGateNode({
     dataDir: () => dataDir,
     // 豁免位读口：世界态里的活任务合同（task.workspace.delivery.allowEmptyDelivery）——
@@ -1205,6 +1229,10 @@ export async function startGatewayService(
     // 交付提交态守卫（@since task_1797555065214_35）：worker 报交付前的「有没有落成提交」前置
     //   （工作区压着未提交改动且没有新增 commit ⇒ 拒绝收付）。公共端点与副驾端点同一把尺子。
     deliveryCommitGate,
+    // 附加可写仓的基线采集 + 改动审计（@since task_1797886639168_12 · m4）：
+    //   公共端点与副驾端点同一把尺子（不挂 ⇒ 附加仓审计缺席，交付行为逐字不变）。
+    extraRepoBaseline,
+    extraRepoAudit,
     ...(stopTask ? { stopTask } : {}),
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   公共端点挂上 —— 外部 driver 从这里给在跑的任务追加一条指令。
@@ -1299,6 +1327,10 @@ export async function startGatewayService(
     // 交付提交态守卫（@since task_1797555065214_35）：副驾端点与公共端点同一把尺子
     //   （不挂这个键 ⇒ 副驾端点的交付前置缺席，交付行为逐字不变）。
     deliveryCommitGate,
+    // 附加可写仓的基线采集 + 改动审计（@since task_1797886639168_12 · m4）：
+    //   公共端点与副驾端点同一把尺子（不挂 ⇒ 附加仓审计缺席，交付行为逐字不变）。
+    extraRepoBaseline,
+    extraRepoAudit,
     ...(stopTask ? { stopTask } : {}),
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   副驾端点一并挂上（与 stopTask 同款）—— 数据面保持同一份，将来开白名单不必再补接线。

@@ -86,7 +86,7 @@ import type {
 } from '../service/task-path-authorization';
 
 import type { ReconcileReportSnapshot } from './reconcile-report';
-import type { DeliveryCommitGateProbe , EvalOptimizeDecisionPort , GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, MissionAggregateSettler, MissionLineageReevaluator, ProgramMcpPort, TaskReferenceFileProbe, TaskOrphanSettleOutcome, WipBaseProbe, WipTouchedFilesProbe } from './types';
+import type { DeliveryCommitGateProbe , ExtraRepoAuditProbe, ExtraRepoBaselineCapture, EvalOptimizeDecisionPort , GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, MissionAggregateSettler, MissionLineageReevaluator, ProgramMcpPort, TaskReferenceFileProbe, TaskOrphanSettleOutcome, WipBaseProbe, WipTouchedFilesProbe } from './types';
 
 
 export interface CoreMcpHostOptions {
@@ -146,6 +146,23 @@ export interface CoreMcpHostOptions {
    * 缺省 = 不挂这个键 ⇒ 交付行为逐字不变（没有执行环 / 没有 git 的宿主）。
    */
   readonly deliveryCommitGate?: DeliveryCommitGateProbe;
+  /**
+   * **附加可写仓的基线采集口**（@since task_1797886639168_12 · m4）—— 接到 `host.extraRepoBaseline`：
+   * 派单合同点名了 `workspace.extra_rw_paths` 时，派单**当场**给每个附加仓采一份基线
+   * （HEAD + 当时已脏的路径）。共享检出的存量脏文件不算本单的改动 —— 只有派单时的
+   * 快照能当归属的分界线。
+   * 生产实现 = stratix-gateway/service/extra-repo-audit.ts（只读探针 + sidecar 落盘）。
+   * 缺省 = 不挂这个键 ⇒ 派单行为逐字不变（没有执行环 / 没有 git 的宿主）。
+   */
+  readonly extraRepoBaseline?: ExtraRepoBaselineCapture;
+  /**
+   * **附加可写仓的改动审计口**（@since task_1797886639168_12 · m4）—— 接到 `host.extraRepoAudit`：
+   * worker 报交付时，对合同点名的每个附加仓扫改动（提交面 + 脏污面），按合同声明判越界，
+   * 并把「计数 + 明细路径」落进审计留痕（零改动如实记零）。
+   * 生产实现 = stratix-gateway/service/extra-repo-audit.ts（只读探针 + 留痕落盘）。
+   * 缺省 = 不挂这个键 ⇒ 交付行为逐字不变（没有执行环 / 没有 git 的宿主）。
+   */
+  readonly extraRepoAudit?: ExtraRepoAuditProbe;
   /**
    * 残单收编口（@since task_1797086285215_18）—— 接到 `host.adoptResidualTask`：
    * 把「账本里在办、世界态里没有」的行收编进世界态（三口径对齐用）。
@@ -758,6 +775,12 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     // 交付提交态守卫（@since task_1797555065214_35）：worker 报交付前的「有没有落成提交」前置；
     //   没给就不挂这个键 —— 交付行为逐字不变。
     ...(options.deliveryCommitGate ? { deliveryCommitGate: options.deliveryCommitGate } : {}),
+    // 附加可写仓的基线采集口（@since task_1797886639168_12 · m4）：派单时采基线；
+    //   没给就不挂这个键 —— 派单行为逐字不变。
+    ...(options.extraRepoBaseline ? { extraRepoBaseline: options.extraRepoBaseline } : {}),
+    // 附加可写仓的改动审计口（@since task_1797886639168_12 · m4）：交付时扫附加仓改动；
+    //   没给就不挂这个键 —— 交付行为逐字不变。
+    ...(options.extraRepoAudit ? { extraRepoAudit: options.extraRepoAudit } : {}),
     // 残单收编口（@since task_1797086285215_18）：缺省不挂这个键 —— 没有账本通路的宿主
     //   保持旧口径（status / cancel 只认世界态里已有的任务）。
     ...(options.adoptResidualTask ? { adoptResidualTask: options.adoptResidualTask } : {}),

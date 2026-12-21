@@ -1406,3 +1406,85 @@ node scripts/isolate-replay-check.mjs --rounds 2
 - 本节只管**红的定性**，不放宽任何门禁：门禁全绿才算过（见 [SAC-GATES.md](SAC-GATES.md)）。
 - 「判不了」沿用本文件既有第三态纪律（血统重评的 `probe-unknown`、滞后核对的存疑告知）——**判不了也要留痕**。
 - 判据的执行面（夹具加固 + 执行器 + 契约测试 + 实测输出）见 `reports/weak-model/task_1797854254594_12.md`。
+
+## 附加仓改动审计（extra repo audit · task_1797886639168_12 · m4）
+
+### 为什么要有这一节
+
+**附加可写仓**（见 `docs/UBIQUITOUS-LANGUAGE.md`）扩的是**沙箱可写面**，不改写范围审计 ——
+后果在 2026-12-22 的发布探针 `task_1797884483745_5` 上被实证：那条任务 `extra_rw_paths=[stratix-world]`，
+worker 在 world 仓里 touch / ls / rm 全都做得到，而**交付信封里 `changes=[]`、`workspace.diff` 空** ——
+附加仓的改动**既不进 g2 写域审计、也不进交付快照**。于是合法的 world 仓改动（LPC 素材）有两种下场：
+要么**交付失明**（素材丢了没人知道），要么**越界改动没人看见**。
+
+本节定的是**第三件事的留痕口径**：附加仓里到底改了什么，**按仓、按路径、按计数**如实记下来。
+
+### 与既有写域审计的关系（两件事，不合并）
+
+| | 写范围审计（G2 / `delivery.allowedPaths`） | 附加仓改动审计（本节） |
+|---|---|---|
+| 管谁 | **任务工作区**内的文件 | **附加可写仓**里的文件 |
+| 判据 | 合同声明的 `allowed_paths`（仓内相对路径） | 派单时基线（差集）+ 可选的按仓写域声明 |
+| 时机 | 交付/收尾时事后裁决 | 派单时拍基线 ⇒ 交付/收尾时算差集 |
+| 失败语义 | 越界 ⇒ 交付被裁 | 越界 ⇒ **记留痕 + 记越界项**，不单独判失败 |
+| 留痕落点 | `task-artifacts/<id>/delivery.json` | `task-artifacts/<id>/extra-rw-audit.json` |
+
+两条**不互相顶替**：G2 依旧只判仓内越界（一个字没动）；附加仓的改动不再靠 G2 顺带看见，
+而是**自己**扫、自己留痕。附加仓审计**不**把 G2 的判据搬到自己身上 —— 附加仓是共享检出，
+它在任务开始前就可能带着别人的脏改，拿「工作树干净不干净」判越界会冤杀。
+
+### 口径五条
+
+1. **归因靠派单时基线**：派单瞬间拍一张基线（HEAD + 脏路径）存 `task-extra-rw/<任务号>.json`；
+   交付时拿**当前面 − 基线面**算这条任务的账。基线**不进交付证据目录** ——
+   `task-artifacts/<id>/` 下的非空文件会被回收器当成「有交付证据」，基线放那儿会把没交付的任务说成有交付。
+2. **提交面必看**：worker 在附加仓里 `git commit` 过 ⇒ 交付时工作树是干净的 ⇒ 只看 `git status` 会全漏。
+   所以并上 `git diff --name-only <基线HEAD>..<当前HEAD>` 的提交面路径（未提交 + 已提交两段都要）。
+3. **写域声明可对齐合同**：派单合同可按仓点名「这个仓只许改这些子路径」（`workspace.extra_rw_scope`）；
+   声明了 ⇒ 该仓按声明判在界/越界并记越界项；没声明 ⇒ 该仓按整仓口径判（改动全算在界，不冤判）。
+   声明里点了**没在 `extra_rw_paths` 里点名**的仓 ⇒ 派单面零副作用拒收（`invalid_arguments`，不建单）。
+4. **判不了就说判不了**：仓不是 git 仓 / git 不可用 / 超时 ⇒ 该仓记「不可用」，**不猜**、
+   也不判越界（与本文件既有第三态纪律同口径）。
+   **派单时没采到基线**（老任务 / 采基线失败）是另一种「判不了」：改动**无法归属**
+   （当前那点脏文件分不清是本单留的还是别人早就在的；worker 提交过的面更是无从算起）
+   ⇒ 该仓记「不可用」，**既不说零也不说改动** —— 存量脏账记到本单头上是误伤，说零是撒谎。
+   **提交面 `git diff` 失败**（基线提交不可达 / 仓库被重写）也是「判不了」：
+   把提交面留空当「没改」= 把「看不见」说成「没有」⇒ 那半边不判越界，整体结论按判不了走。
+   整体结论三档：**有越界 ⇒ `failed`**（越界信号优先，不被「判不了」稀释）；
+   **有任一仓判不了或判不完整 ⇒ `unknown`**（不许被整体「通过」盖过去）；全判得出来且无越界 ⇒ `passed`。
+5. **零改动形状不变**：附加仓没改动时，交付回执**不带**这个键、审计留痕记零 ——
+   探针式零改动任务的交付形状**逐字不变**（探针 `task_1797884483745_5` 的交付形状必须逐字一致）。
+6. **计数照实、明细封顶**：单仓明细路径条数上限 200 条（`EXTRA_REPO_AUDIT_PATH_CAP`），
+   超出只留前 N 条并打上 `truncated`；**计数（`changed_count`）永远是真的**
+   （封的是「列出来的那些条」，不是「有多少条」）。仓数上限 32、单次 git 超时 10s
+   —— 按 `docs/PERFORMANCE_GUIDELINES.md`：留痕不会无限增长。
+
+### 消费面
+
+- **交付回执**（`stratix_task_complete`）：改动存在 ⇒ 回执带 `extra_rw` 键（计数 + 明细路径 + 摘要 + 留痕落点）；
+  没改动 ⇒ **不带键**。
+- **回收判据**（`retained-workspace-reclaim.ts`）：读 `extra-rw-audit.json` ⇒ 回收审计行带 `extraRw` 键
+  （status / 改动的仓数 / 改动的路径数 / 各仓明细）；**没有留痕 ⇒ 不带键**（形状不变）。
+- **交付信封 / 结果信封**（`src/app/services/task-delivery-node.ts` / `task-result*.ts`）：
+  **不在本单写面内**（见下节「已知缺口」）。
+
+### 已知缺口（如实记，不粉饰）
+
+交付信封（`delivery.json` 的 `changes` / `workspace.diff`）与 `stratix_task_result` 的结果信封落在
+`src/app/**`，而本单写面是 `src/stratix-gateway/**` + `src/core/**` + `docs/**`；
+`packages/task-engine/**` 更是明令禁改 —— 故**附加仓的改动事实目前只进交付回执与回收审计行，
+还没进 `delivery.json` 的 `changes` / `workspace.diff`**。本单为此提了合同问题
+（`.stratix-scratch/contract-question.json`），按回执的 `allowed_paths` 续做；**回执未到前不硬写**。
+
+### 判据与落点（file:line 为准）
+
+- 判据（纯语义，零 IO）：`src/core/dispatch/extra-repo-audit.ts` ——
+  `parseGitPorcelainEntries`:140、`diffExtraRepoChanges`:210、`normalizeExtraRepoScopeDeclaration`:312、
+  `auditExtraRepo`:410、`auditExtraRepos`:442、`describeExtraRepoAudit`:466。
+- 跑 git 的一层：`src/stratix-gateway/service/extra-repo-audit.ts` ——
+  `captureExtraRepoBaseline`:166、`scanExtraRepo`:185、`createExtraRepoBaselineNode`:259、
+  `createExtraRepoAuditNode`:325、`readExtraRepoAuditArtifact`:410。
+- 派单面：`src/stratix-gateway/mcp/tools/task.ts:533`（`readExtraRwScope`）、`:2183`（schema）、
+  `:3385`（派单后拍基线）。
+- 交付面：`src/stratix-gateway/mcp/tools/pull.ts:1237`（`auditExtraReposOnDelivery`）、`:1384`（回执挂键）。
+- 回收面：`src/stratix-gateway/service/retained-workspace-reclaim.ts:527`（读留痕）、`:650`（挂键）。

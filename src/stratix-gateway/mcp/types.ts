@@ -73,6 +73,10 @@ import type { SteerDeliveryOutcome,
 } from '../../app/services/task-service';
 import type { UsageLedgerReader } from '../../app/services/usage-reading';
 import type { VisionDescribeService } from '../../app/services/vision-describe-service';
+import type {
+  ExtraRepoAudit,
+  ExtraRepoScopeDeclaration,
+} from '../../core/dispatch/extra-repo-audit';
 import type { LabelReferenceCount } from '../../core/labels';
 import type { MissionManager } from '../../core/mission';
 import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
@@ -731,6 +735,68 @@ export type DeliveryCommitGateProbe = (
   input: { readonly taskId: string },
 ) => Promise<DeliveryCommitGateVerdict>;
 
+/**
+ * 附加可写仓（`workspace.extra_rw_paths`）的**改动审计**结论（@since task_1797886639168_12 · m4）——
+ * `host.extraRepoAudit` 的类型；生产实现见
+ * stratix-gateway/service/extra-repo-audit.ts。
+ *
+ * 背景（2026-12-22 探针 task_1797884483745_5 实证）：附加仓在 worker 沙箱里真可写，
+ *   但交付信封完全看不见它（`changes: []`、`workspace.diff` 空）⇒ 素材类任务合法改世界仓
+ *   就会**交付失明**（素材丢了没人知道），乱改则**越界失察**。
+ *
+ * 口径：
+ *   - `declared=false` ⇒ 该任务没声明附加仓 ⇒ 整个审计**缺席**（不改任何形状）；
+ *   - `status='unknown'` ⇒ 全都**判不了**（探针坏掉 / 仓不在）⇒ **不判越界**（判不了 ≠ 判没了）；
+ *   - `status='failed'` ⇒ 改动落在合同声明之外（越界）。
+ */
+export interface ExtraRepoAuditOutcome {
+  /** 是否判出了结论（false = 全都判不了；此时不判越界、不判失败）。 */
+  readonly ok: boolean;
+  /** 该任务是否声明了附加仓（没声明 ⇒ 整个审计缺席，形状不变）。 */
+  readonly declared: boolean;
+  /** 结论：passed（无越界）/ failed（有越界）/ unknown（判不了）。 */
+  readonly status: 'passed' | 'failed' | 'unknown';
+  /** 审计本体（判不出来时为 null）。 */
+  readonly audit: ExtraRepoAudit | null;
+  /** 审计留痕的落点（没落盘时为 null）。 */
+  readonly auditPath: string | null;
+  /** 人话摘要。 */
+  readonly summary: string;
+}
+
+/**
+ * 附加可写仓的**改动审计**端口形状（@since task_1797886639168_12 · m4）——
+ * `host.extraRepoAudit` 的类型；生产实现见
+ * stratix-gateway/service/extra-repo-audit.ts。
+ *
+ * 契约：
+ *   - **只读** git（rev-parse / status / diff）+ 只写自家审计留痕；
+ *   - **fail-open**：判不出来 ⇒ status='unknown'，不判越界、不判失败；
+ *   - **零改动如实记零**：没有改动也落审计（各仓 0 条明细）。
+ */
+export type ExtraRepoAuditProbe = (
+  input: { readonly taskId: string },
+) => Promise<ExtraRepoAuditOutcome>;
+
+/**
+ * 附加可写仓的**基线采集**端口形状（@since task_1797886639168_12 · m4）——
+ * `host.extraRepoBaseline` 的类型；生产实现见
+ * stratix-gateway/service/extra-repo-audit.ts。
+ *
+ * why 派单时要采基线：附加仓是**共享检出**（world 仓本来就挂着老脏文件）——
+ *   交付时才知道的脏文件分不清是本单留下的还是别人的；只有派单时的快照能当归属的分界线。
+ *
+ * 契约：
+ *   - **只读** git（rev-parse / status）+ 只写自家 sidecar（**不是**证据目录 ——
+ *     证据目录非空会让回收器误判「证据已落盘」，基线不是交付证据）；
+ *   - 判不出来 ⇒ 该仓基线记 headCommit=null（后续差量据此判「提交面判不了」⇒ 不判越界）。
+ */
+export type ExtraRepoBaselineCapture = (input: {
+  readonly taskId: string;
+  readonly repos: readonly string[];
+  readonly declarations?: readonly ExtraRepoScopeDeclaration[];
+}) => Promise<void>;
+
 /** Atlas 全局 MCP 的窄服务面；实现复用 HTTP/Atlas 已有的同一批服务实例。 */
 export interface AtlasMcpHost {
   readonly projection: Pick<AtlasProjectionService, 'snapshot'>;
@@ -922,6 +988,33 @@ export interface McpHost {
    * 缺省 = 不挂这个键 ⇒ 交付行为逐字不变（没有执行环 / 没有 git 的宿主）。
    */
   readonly deliveryCommitGate?: DeliveryCommitGateProbe;
+  /**
+   * **附加可写仓的基线采集口**（@since task_1797886639168_12 · m4）—— 接到
+   * `host.extraRepoBaseline`：派单合同点名了 `workspace.extra_rw_paths` 时，
+   * 派单**当场**给每个附加仓采一份基线（HEAD + 当时已脏的路径）。
+   *
+   * why 要在派单时采：附加仓是**共享检出**（world 仓本来就挂着老脏文件）——
+   *   交付时才知道的脏文件分不清是本单留下的还是别人的；只有派单时的快照能当归属的分界线。
+   *   另有一层：worker 把改动**提交**进附加仓时（m119 的正常用法）交付时工作树是干净的，
+   *   不看提交面就一个字都看不见（交付失明）。
+   *
+   * 生产实现 = stratix-gateway/service/extra-repo-audit.ts（只读探针 + sidecar 落盘）。
+   * 缺省 = 不挂这个键 ⇒ 派单行为逐字不变（没有执行环 / 没有 git 的宿主）。
+   */
+  readonly extraRepoBaseline?: ExtraRepoBaselineCapture;
+  /**
+   * **附加可写仓的改动审计口**（@since task_1797886639168_12 · m4）—— 接到
+   * `host.extraRepoAudit`：worker 报交付（`stratix_task_complete`）时，
+   * 对合同点名的每个附加仓扫一遍改动（提交面 + 脏污面），按合同声明判越界，
+   * 并把「计数 + 明细路径」落进审计留痕（零改动如实记零）。
+   *
+   * why 这道闸在交付口：附加仓的改动**不进**任务工作区的写范围审计（`changes` 只扫
+   *   任务 worktree）⇒ 素材类任务合法改世界仓时，交付面一个字都看不见。
+   *
+   * 生产实现 = stratix-gateway/service/extra-repo-audit.ts（只读探针 + 留痕落盘）。
+   * 缺省 = 不挂这个键 ⇒ 交付行为逐字不变（没有执行环 / 没有 git 的宿主）。
+   */
+  readonly extraRepoAudit?: ExtraRepoAuditProbe;
   /**
    * **残单收编**（@since task_1797086285215_18）—— 把「账本里在办、世界态里没有」的任务行
    * 收编进世界态，让 `stratix_task_status` / `stratix_task_cancel` / `stratix_world_snapshot`

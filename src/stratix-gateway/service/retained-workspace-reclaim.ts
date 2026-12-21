@@ -60,6 +60,7 @@ import {
   sweepTerminalBranches,
   type BranchSweepReport,
 } from './branch-sweep';
+import { readExtraRepoAuditArtifact } from './extra-repo-audit';
 
 /** 终态任务相位词表（与 app 层 GC / 生命周期回收同一份：completed / failed / cancelled）。 */
 const TERMINAL_TASK_STATUSES: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled']);
@@ -505,6 +506,17 @@ export async function sweepRetainedWorkspaces(
     let directoryExists = false;
     let directoryManaged = false;
     let evidenceExists = false;
+    // 附加仓实况（@since task_1797886639168_12 · m4）：任务在**附加可写仓**里留下的改动
+    //   不在任务工作区里（工作区被回收后，那批改动仍在 world 仓里）⇒ 回收留痕必须带上它，
+    //   否则「素材丢了」这件事在回收记录里查无实据。
+    //   读的是交付时落的审计留痕（`extra-rw-audit.json`）；读不到 = 这条任务没声明附加仓
+    //   （或审计缺席）⇒ 不写这个键（形状不变纪律）。
+    let extraRwFacts: {
+      readonly status: string;
+      readonly changedRepoCount: number;
+      readonly changedPathCount: number;
+      readonly repos: readonly string[];
+    } | null = null;
     try {
       const facts = await resolve(options.getTaskFacts(entry.taskId));
       status = facts.status;
@@ -512,6 +524,24 @@ export async function sweepRetainedWorkspaces(
       directoryExists = await pathExists(entry.directory);
       directoryManaged = managedWorkspaceDirectory(options.dataDir, entry) !== null;
       evidenceExists = await hasEvidenceFile(evidenceDirectory);
+      const extraRwArtifact = await readExtraRepoAuditArtifact(options.dataDir, entry.taskId);
+      if (extraRwArtifact !== null) {
+        const repos = Array.isArray(extraRwArtifact.repos)
+          ? (extraRwArtifact.repos as { repo?: unknown }[])
+            .map((item) => typeof item.repo === 'string' ? item.repo : null)
+            .filter((item): item is string => item !== null)
+          : [];
+        extraRwFacts = {
+          status: typeof extraRwArtifact.status === 'string' ? extraRwArtifact.status : 'unknown',
+          changedRepoCount: typeof extraRwArtifact.changedRepoCount === 'number'
+            ? extraRwArtifact.changedRepoCount
+            : 0,
+          changedPathCount: typeof extraRwArtifact.changedPathCount === 'number'
+            ? extraRwArtifact.changedPathCount
+            : 0,
+          repos,
+        };
+      }
     } catch (error) {
       // 事实查不出来 ⇒ 如实跳过，不凭登记处的 outcome 猜终态。
       skipped.push({
@@ -615,6 +645,9 @@ export async function sweepRetainedWorkspaces(
         registryStateBefore: entry.state,
         registryStateAfter: 'reclaimed',
         branchDeleted: false,
+        // 附加仓实况（@since task_1797886639168_12 · m4）：只在有附加仓审计留痕时带这个键
+        //   （没声明附加仓的任务 ⇒ 键不出现，回执行形状逐字不变）。
+        ...(extraRwFacts ? { extraRw: extraRwFacts } : {}),
       });
       reclaimed.push({ ...item, executed: true });
       logger(

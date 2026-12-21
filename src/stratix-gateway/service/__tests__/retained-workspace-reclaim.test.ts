@@ -242,6 +242,52 @@ describe('保留工作区回收 · 一轮清扫', () => {
     expect(audit).toContain('"taskStatus":"completed"');
   });
 
+  it('附加仓实况进回收审计行（有留痕才带这个键）', async () => {
+    // 任务在**附加可写仓**（world 仓之类）里留下了改动 —— 那批改动不在任务工作区里，
+    //   工作区被回收后它仍在 ⇒ 回收留痕必须带上它，否则「素材丢了」查无实据。
+    await seedRetainedWorkspace('task_extra_rw');
+    const evidenceDirectory = await seedEvidence('task_extra_rw');
+    await fs.writeFile(
+      path.join(evidenceDirectory, 'extra-rw-audit.json'),
+      `${JSON.stringify({
+        version: 1,
+        taskId: 'task_extra_rw',
+        status: 'passed',
+        repos: [{ repo: '/home/hotjp/Work/stratix-world', changedCount: 2 }],
+        violations: [],
+        changedRepoCount: 1,
+        changedPathCount: 2,
+      })}\n`,
+      'utf8',
+    );
+
+    const report = await sweepRetainedWorkspaces({
+      dataDir,
+      getTaskFacts: () => ({ status: 'completed', missionPhase: null }),
+      now: () => NOW,
+    });
+
+    expect(report.reclaimed).toEqual([expect.objectContaining({ taskId: 'task_extra_rw', executed: true })]);
+    const audit = await fs.readFile(workspaceReclaimAuditPath(dataDir), 'utf8');
+    expect(audit).toContain('"extraRw"');
+    expect(audit).toContain('"changedPathCount":2');
+    expect(audit).toContain('/home/hotjp/Work/stratix-world');
+  });
+
+  it('没有附加仓审计留痕 ⇒ 回收审计行不带 extraRw 键（形状不变）', async () => {
+    await seedRetainedWorkspace('task_no_extra_rw');
+    await seedEvidence('task_no_extra_rw');
+
+    await sweepRetainedWorkspaces({
+      dataDir,
+      getTaskFacts: () => ({ status: 'completed', missionPhase: null }),
+      now: () => NOW,
+    });
+
+    const audit = await fs.readFile(workspaceReclaimAuditPath(dataDir), 'utf8');
+    expect(audit).not.toContain('"extraRw"');
+  });
+
   it('在制 ⇒ 跳过：目录、登记、分支全不动，也没有审计行', async () => {
     const entry = await seedRetainedWorkspace('task_running');
     await seedEvidence('task_running');

@@ -1201,6 +1201,77 @@ const RESULT_ERRORS = [
  */
 const COMPLETE_ERRORS = [...RESULT_ERRORS, 'illegal_transition'] as const;
 
+/**
+ * 交付口的附加仓审计回执段（@since task_1797886639168_12 · m4）。
+ *
+ * 形状（回执里 `extra_rw` 键）：计数 + 明细路径 + 人话摘要 + 留痕落点。
+ * 明细按仓分组：提交面（新提交动过的路径）与脏污面（新弄脏的路径）分开列 ——
+ *   两者都算本单的改动，但形状不同（提交面 = 已落成提交，脏污面 = 还在工作区里）。
+ */
+interface ExtraRepoDeliveryReceipt {
+  readonly status: 'passed' | 'failed' | 'unknown';
+  readonly changed_repo_count: number;
+  readonly changed_path_count: number;
+  readonly repos: readonly {
+    readonly repo: string;
+    readonly state: 'clean' | 'changed' | 'unavailable';
+    /** 该仓的判定是否完整（false ⇒ 有半边判不了，如提交面看不见）。 */
+    readonly known: boolean;
+    readonly changed_count: number;
+    readonly committed_paths: readonly string[];
+    readonly dirty_paths: readonly string[];
+    readonly violations: readonly string[];
+  }[];
+  readonly summary: string;
+  readonly audit_path: string | null;
+}
+
+/**
+ * 交付口跑一次附加仓审计（@since task_1797886639168_12 · m4）。
+ *
+ * 口径：
+ *   - 宿主没挂这个端口 ⇒ **缺席**（返回 null ⇒ 回执不带键，形状逐字不变）；
+ *   - 审计抛错 ⇒ 缺席（fail-open：探针坏掉不该把交付打死）；
+ *   - 任务没声明附加仓 ⇒ 缺席；
+ *   - 声明了但**零改动** ⇒ 缺席（零改动的事实落审计留痕 `extra-rw-audit.json`，
+ *     回执不因为「查过了、什么都没有」而多一个键 —— 形状不变纪律）。
+ */
+async function auditExtraReposOnDelivery(
+  host: McpHost,
+  taskId: string,
+): Promise<ExtraRepoDeliveryReceipt | null> {
+  if (!host.extraRepoAudit) return null;
+  try {
+    const outcome = await host.extraRepoAudit({ taskId });
+    if (!outcome.declared || outcome.audit === null) return null;
+    const audit = outcome.audit;
+    const hasSomething = audit.changedPathCount > 0
+      || audit.violations.length > 0
+      || outcome.status === 'unknown'
+      || audit.repos.some((entry) => entry.state === 'unavailable' || !entry.known);
+    if (!hasSomething) return null;
+    return {
+      status: outcome.status,
+      changed_repo_count: audit.changedRepoCount,
+      changed_path_count: audit.changedPathCount,
+      repos: audit.repos.map((entry) => ({
+        repo: entry.repo,
+        state: entry.state,
+        known: entry.known,
+        changed_count: entry.changedCount,
+        committed_paths: [...entry.committedPaths],
+        dirty_paths: [...entry.dirtyPaths],
+        violations: [...entry.violations],
+      })),
+      summary: outcome.summary,
+      audit_path: outcome.auditPath,
+    };
+  } catch {
+    // 判不了 ≠ 判没了：审计坏掉不改变交付结局（留痕缺口由审计面自己如实标）。
+    return null;
+  }
+}
+
 export const taskCompleteTool: ToolSpec = {
   name: 'stratix_task_complete',
   domain: 'task',
@@ -1290,6 +1361,17 @@ export const taskCompleteTool: ToolSpec = {
     // 没给的可选键不落 undefined（请求对象里只留真给了的字段）。
     const outcome = host.completePullTask({ taskId, summary, ...(commit === undefined ? {} : { commit }), ...identity });
     if (!outcome.ok) throwResultFailure(outcome, taskId);
+    // ── 附加可写仓的改动审计（@since task_1797886639168_12 · m4）──
+    //   附加仓（`workspace.extra_rw_paths` 点名的那些仓）在 worker 沙箱里真可写，
+    //   但**不进**任务工作区的写范围审计（`changes` 只扫任务 worktree）⇒
+    //   素材类任务合法改世界仓时，交付面一个字都看不见（实证 task_1797884483745_5：
+    //   探针在 world 仓 touch/ls/rm 全程，交付信封仍是 changes=[] / workspace.diff 空）。
+    //   这里在交付口扫一遍附加仓的改动（提交面 + 脏污面），按合同声明判越界，
+    //   结论落 `task-artifacts/<taskId>/extra-rw-audit.json`（零改动也如实记零）。
+    //   why 不在这里**拒收**：附加仓审计是留痕面（越界清单进审计留痕），
+    //   交付成败仍由既有门禁（提交态守卫 + G2）裁决 —— 这里另起一条拒收链会
+    //   把「附加仓越界」变成第二种死因（失败码词表一字不动是硬纪律）。
+    const extraRepo = await auditExtraReposOnDelivery(host, taskId);
     return toToolResult({
       ok: true,
       data: {
@@ -1300,6 +1382,9 @@ export const taskCompleteTool: ToolSpec = {
         claim_epoch: outcome.claim_epoch,
         identity: outcome.identity,
         result: { tool: 'stratix_task_result', args: { task_id: outcome.task_id } },
+        // 附加仓改动事实（@since task_1797886639168_12 · m4）：**只在有话说时**带这个键 ——
+        //   没声明附加仓 / 零改动 ⇒ 回执形状与本单引入前逐字不变（零回归）。
+        ...(extraRepo ? { extra_rw: extraRepo } : {}),
       },
     });
   },
