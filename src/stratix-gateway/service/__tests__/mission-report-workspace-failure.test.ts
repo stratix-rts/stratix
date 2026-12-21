@@ -87,6 +87,12 @@ describe('settleMissionFromTaskReport：可重派失败不中止编组任务', (
 
   it('车道拉起失败（spawn_failed）⇒ 不 cancelled + 不调 cancelMission + 检查点 + Notice', () => {
     // task_1797691693486_44：CLI 压根没起来 ⇒ 归因是车道不是这单做砸了 ⇒ 编组不连带中止。
+    //
+    // @since task_1797858479300_30（本轮 R2 收尾）：本条回报**没有交付事实**
+    //   （老信封 / 直调回报面的调用方拿不到「这次失败留下了什么」）⇒ 交付状态维不生效，
+    //   落回分类码维的既有四值（`missionDispositionForTaskFailure`）：`spawn_failed` ∈ hold 名单
+    //   ⇒ 留原相位 + 基础设施相位失败留痕（**连坐语义逐字不变**，docs/MISSION-GOVERNANCE.md
+    //   相位判据总表「事实拿不到」那一行）。带交付事实的那条路（app 侧生产决策点）才走改道。
     const store = makeStore([MISSION]);
     const mission = createMissionManager({ store });
     // spy（不是 mock）：断言连坐那条路**根本没走**，实现本身仍在（防回归钉子仍是真的）。

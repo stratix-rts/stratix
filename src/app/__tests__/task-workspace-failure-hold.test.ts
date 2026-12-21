@@ -113,10 +113,15 @@ function makeHarness(options: {
         baseCommit: 'base-commit-1',
         executionEnvironment: { dataDir: '/tmp/fake-exec/data', logDir: '/tmp/fake-exec/logs' },
         reviewDelivery: async () => null,
+        // 结算落点 = 登记基点 ⇒ **零交付**（这次失败没留下任何交付物）。
+        // why 这么写（@since task_1797858479300_30）：交付状态维（R2）看的是「结算落下的 head
+        //   提交 vs 登记基点」—— 假工作区从头到尾没长出过任何提交 ⇒ 交付状态 = `none`。
+        //   此前夹具写的 `head-commit-1` ≠ `base-commit-1` 会被读成「快照已成形」，
+        //   那是夹具的偶然取值、不是这些场景的事实（车道压根没起来 ⇒ 一步没跑 ⇒ 零交付）。
         settle: async () => ({
           directory: '/tmp/fake-worktree',
           branch: 'stratix/fake',
-          headCommit: 'head-commit-1',
+          headCommit: 'base-commit-1',
           retained: true,
           artifactDirectory: '/tmp/fake-artifacts',
         }),
@@ -203,8 +208,16 @@ describe('工作区创建失败 ⇒ 编组任务不被连带取消（task_179709
 
     // 编组任务**没有被连带取消**（留在 running，可对同一编组任务重派）。
     expect(h.store.getState().missions?.[0]?.phase).toBe('running');
-    // 留痕：可重派失败端口收到这条终态 + Notice 写明「车道拉起失败 / 可对同一编组任务重派」。
-    expect(h.infraFailures.map((record) => record.id)).toContain(task!.id);
+    // 留痕：改道没落地（夹具没接编组写面 ⇒ deferMission 落不了地）⇒ 交给**下游回报面**按同一条
+    //   判据裁决 —— 编组履历上留下失败检查点（可重派），可重派失败端口不再收这一条
+    //   （两条留痕不许重复：谁接手谁留）。
+    //   行为变更（@since task_1797858479300_30）：本用例原来钉的是「可重派失败端口收到这条终态」，
+    //   那是**改道没落地**时的兜底留痕通道；交付状态维（R2）落地后，改道类失败（运营死因 /
+    //   零交付）先走改道写面，写面没落地才交给回报面。
+    expect(h.store.getState().missions?.[0]?.checkpoints?.some((cp) => cp.note.includes(task!.id)))
+      .toBe(true);
+    expect(h.infraFailures).toHaveLength(0);
+    // Notice 写明「车道拉起失败 / 可对同一编组任务重派」。
     expect(h.notices.some((text) => text.includes('车道拉起失败'))).toBe(true);
     expect(h.notices.some((text) => text.includes('可对同一编组任务重派'))).toBe(true);
   });
