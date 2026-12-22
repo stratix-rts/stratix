@@ -145,15 +145,58 @@ async function placeRelativeLink(
       }
       throw error;
     }
-    const resolved = await fs.realpath(linkPath).catch(() => null);
-    if (resolved !== realPackage) {
-      throw new Error(`@stratix 软链指向异常：期望 ${realPackage}，实得 ${resolved}`);
+    const check = await resolvePlacedLink(linkPath, realPackage);
+    if (check.kind === 'missing') {
+      // 链被**同伴供给**摘走（摘链与建链之间的并发窗口）⇒ 重新核对现场再决定，不当失败。
+      continue;
+    }
+    if (check.kind === 'mismatch') {
+      throw new Error(`@stratix 软链指向异常：期望 ${realPackage}，实得 ${check.resolved}`);
     }
     return 'placed';
   }
   throw new Error(
     `@stratix 软链建立失败（并发重试 ${LINK_PLACE_MAX_ATTEMPTS} 次仍未就位）：${linkPath}`,
   );
+}
+
+/**
+ * 放链后的核对次数上限（链被同伴供给摘走时重核）。
+ */
+const LINK_VERIFY_MAX_ATTEMPTS = 4;
+
+/** 放链后核对的结论。 */
+type PlacedLinkCheck =
+  /** 链在位且落在期望的包上。 */
+  | { readonly kind: 'ok'; readonly resolved: string }
+  /** 链不在（被同伴供给摘走 / 尚未建出）—— 并发窗口，不是失败。 */
+  | { readonly kind: 'missing' }
+  /** 链在位但指向别处 —— 真异常，重核无意义。 */
+  | { readonly kind: 'mismatch'; readonly resolved: string };
+
+/**
+ * 放链后核对链是否落在本检出的包上，**容忍并发摘链**。
+ *
+ * why 需要它：摘链与建链**不是原子的**（`placeRelativeLink` 先 unlink 再 symlink），
+ * 同伴供给在窗口里把链摘走时，`realpath` 读到的链**不存在**（ENOENT）——
+ * 旧实现不容忍 ENOENT，当场抛「软链指向异常」，把**别人的摘链**算成自己的失败。
+ * 这里改成**有界重核**：链不在就稍后再核（同伴多半会把它建回去），
+ * 核到位为止；确实不在 ⇒ 交回调用方按「链确实没了」处理（重放一次放链再核）。
+ */
+async function resolvePlacedLink(linkPath: string, realPackage: string): Promise<PlacedLinkCheck> {
+  for (let attempt = 1; attempt <= LINK_VERIFY_MAX_ATTEMPTS; attempt += 1) {
+    const resolved = await fs.realpath(linkPath).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    });
+    if (resolved !== null) {
+      return resolved === realPackage
+        ? { kind: 'ok', resolved }
+        : { kind: 'mismatch', resolved };
+    }
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
+  }
+  return { kind: 'missing' };
 }
 
 /**
