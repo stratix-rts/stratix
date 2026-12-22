@@ -11,6 +11,7 @@
       [--forbidden-path PATH ...] --verification-command CMD [--verification-command CMD ...] \
       [--extra-verify-glob GLOB ...] \
       [--extra-rw-path PATH ...] \
+      [--whitespace-exempt-path PATH ...] \
       [--timeout-ms MS] [--wait] [--idle-timeout-ms MS] [--max-output-events N]
   stratix-dispatch.py result --task-id task_xxx
   stratix-dispatch.py result --task-id task_xxx --wait [--wait-timeout SEC]
@@ -152,6 +153,25 @@ character_ 前缀的值一律视为 id 直传，原样透传，不做二次查�
                          给了 ⇒ 请求体里**不出现** workspace.base_ref 键（基点归登记处）；
                          不给 ⇒ 请求体里**不出现** continueFromTaskId 键（既有请求形状
                          逐字不变，零回归）。
+
+G2 空白豁免（仅 assign 生效；缺省不发送，保持公开默认）：
+  --whitespace-exempt-path PATH   可重复：每出现一次，就把 PATH 按序追加进发给
+                          MCP 的 whitespaceExemptPaths（字符串数组，顶层键
+                          camelCase 零映射）。
+                          口径：**仅豁免交付门禁 G2 的内置空白检查
+                          （git diff --check）** —— 真机捕获样例的合法尾随空白
+                          撞上判罚时，命中条目的判罚行从判罚集合摘出并在 G2
+                          审计留痕（audit.whitespaceCheck.exempted），其余路径
+                          照旧判罚，红线零放宽。
+                          条目是确定性路径前缀：文件路径逐字相等，或 `目录/`
+                          前缀匹配该目录内全部判罚行；**条目禁冒号**（判罚行
+                          定位是 `文件:行` 形状，含 ":" 的条目 MCP 零副作用
+                          拒收）。
+                          透传模式与 --extra-rw-path 同形：trim 后透传，
+                          append 顺序即 argv 顺序，不本地判业务（前缀形态的
+                          权威裁决留在 MCP）。
+                          不传 ⇒ 请求体**不出现** whitespaceExemptPaths 键
+                          （既有请求形状逐字不变）。
 
 基线与合并指引（m12 · task_179788224957_17）：
   派单合同不再要求 worker 执行 git merge / fetch —— 沙箱内任务工作区的 .git 对共享
@@ -405,6 +425,28 @@ def continue_task_id_text(value: str) -> str:
     if not trimmed:
         raise argparse.ArgumentTypeError(
             "不能为空（--continue-from-task-id 要么不给，要么给一条非空任务号）")
+    return trimmed
+
+
+def whitespace_exempt_path_text(value: str) -> str:
+    """把 --whitespace-exempt-path 校验成一条可透传的 G2 空白豁免路径前缀。
+
+    透传模式与 --extra-rw-path 同形：trim 后透传，不本地判业务（文件路径
+    逐字相等 / `目录/` 前缀匹配的形态裁决留在 MCP）。入口只设两条门禁
+    （argparse 退出码 2，零副作用：不 discover、不 driver_claim、不建单不派活）：
+      - trim 后非空（与 MCP 侧 optionalStringArray 同口径：空串条目当场拒收）；
+      - 条目禁冒号（与 MCP 侧 task.ts 同一把尺：判罚行定位是 `文件:行` 形状，
+        含 ":" 的条目在交付面无法判定 —— 与其进合同静默失效不如当场拒收）。
+    """
+    trimmed = str(value).strip()
+    if not trimmed:
+        raise argparse.ArgumentTypeError(
+            "不能为空（--whitespace-exempt-path 要么不给，要么给一条非空路径前缀）")
+    if ":" in trimmed:
+        raise argparse.ArgumentTypeError(
+            "不能包含 \":\"（G2 空白豁免条目是确定性路径前缀 —— 文件路径逐字相等，"
+            "或 `目录/` 前缀匹配；判罚行定位是 `文件:行` 形状，含冒号的条目会被 "
+            "MCP 零副作用拒收）")
     return trimmed
 
 
@@ -2617,6 +2659,24 @@ def parser() -> argparse.ArgumentParser:
                          "只放仓根（禁 .. 段 / .git 段 / / 本身 / /proc·/dev 之下），"
                          "非法路径由 MCP 派单面零副作用拒收；"
                          "不传 ⇒ 请求体不出现该键（既有请求形状逐字不变）")
+    # whitespaceExemptPaths（G2 空白豁免 · task_1797978468578_15）：G2 内置空白
+    # 检查（git diff --check）的豁免登记。旗标名 kebab（--whitespace-exempt-path）、
+    # 请求键 camel（whitespaceExemptPaths）—— 线上名零映射（MCP schema 就是
+    # whitespaceExemptPaths，见 src/stratix-gateway/mcp/tools/task.ts 的
+    # optionalStringArray(args, 'whitespaceExemptPaths')）。
+    # 缺省 [] ⇒ 请求体不出现该键（与 extra_rw_paths 同一形态：缺省不物化）。
+    ap.add_argument("--whitespace-exempt-path", dest="whitespace_exempt_path",
+                    action="append", default=[], type=whitespace_exempt_path_text,
+                    metavar="PATH",
+                    help="仅 G2 内置空白检查（git diff --check）豁免："
+                         "真机捕获样例的合法尾随空白撞判罚时，命中条目的判罚行"
+                         "从判罚集合摘出并留痕（audit.whitespaceCheck.exempted），"
+                         "其余路径照旧判罚，红线零放宽；"
+                         "条目是确定性路径前缀（文件路径逐字相等，或 `目录/` 前缀"
+                         "匹配），禁冒号（判罚行定位是 `文件:行` 形状）；"
+                         "可重复，每出现一次按序追加一条进 whitespaceExemptPaths"
+                         "（trim 后透传，形态裁决留在 MCP）；"
+                         "不传 ⇒ 请求体不出现该键（既有请求形状逐字不变）")
     ap.add_argument("--allowed-path", action="append", default=[],
                     help="允许写入的 repo-relative 文件或目录前缀；可重复，至少一次；"
                          "每条额外派生一条「同目录树 __tests__」缺省白名单并入合同"
@@ -2739,6 +2799,7 @@ def main(argv: list[str] | None = None) -> int:
                             ("--mission-id", a.mission_id),
                             ("--extra-verify-glob", a.extra_verify_glob or None),
                             ("--extra-rw-path", a.extra_rw_path or None),
+                            ("--whitespace-exempt-path", a.whitespace_exempt_path or None),
                             ("--continue-from-task-id", a.continue_from_task_id)):
             if value is not None:
                 ap.error(f"{flag} 只适用于 assign")
@@ -3049,6 +3110,11 @@ def main(argv: list[str] | None = None) -> int:
     # 请求体里不出现 allowContractMismatch 键（MCP 侧缺省 false，越界即零副作用拒派）。
     if a.allow_contract_mismatch:
         args["allowContractMismatch"] = True
+    # G2 空白豁免（task_1797978468578_15）：只在调用方显式给旗标时拼进请求 ——
+    # whitespaceExemptPaths 线上键名 camelCase 零映射（trim 后的条目、append
+    # 顺序即 argv 顺序）；不传 ⇒ 键不出现，既有请求形状逐字不变（零回归）。
+    if a.whitespace_exempt_path:
+        args["whitespaceExemptPaths"] = a.whitespace_exempt_path
     out = call(base, "stratix_task_assign", args)
     print_json(out)
     task_id = task_id_of(out)
@@ -3074,6 +3140,9 @@ def main(argv: list[str] | None = None) -> int:
     # 附加可写仓回显：显式给了才打一行，调用方一眼核对进合同的 extra_rw_paths。
     if a.extra_rw_path:
         print(f"extra_rw_paths: {', '.join(a.extra_rw_path)}")
+    # G2 空白豁免回显：显式给了才打一行，调用方一眼核对进合同的 whitespaceExemptPaths。
+    if a.whitespace_exempt_path:
+        print(f"whitespaceExemptPaths: {', '.join(a.whitespace_exempt_path)}")
     # 续 WIP 源任务号回显：显式给了才打一行，调用方一眼核对进请求的 continueFromTaskId。
     if continue_order:
         print(f"continue_from_task_id: {a.continue_from_task_id}")
