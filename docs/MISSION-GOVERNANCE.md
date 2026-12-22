@@ -462,6 +462,44 @@ write_scope_violation）—— 允许写入 ≠ 允许交付；这与 §逃生�
 不动（判不了 ≠ 判没了）；判据落点 `detectSnapshotBaselineDrift`
 （`src/app/services/task-delivery-node.ts`），审计 `baselineDrift.anchorCommit` 留痕。
 
+## 验收命令可用环境变量（m18 SPEC · task_1797895777786_15）
+
+**事故**（真机 2026-12-22，task_1797894311128_5 / mission_1797894045032_5）：
+两份交付文件都已落 WIP 提交，但验收命令
+`test -f reports/weak-model/$STRATIX_TASK_ID.md && …` 判 exit=1（`verification_failed`）
+⇒ 编组连坐 cancelled。根因：契约验收命令的执行环境里**没有** `STRATIX_TASK_ID` ——
+`$STRATIX_TASK_ID` 展开成空串，命令实际变成 `test -f reports/weak-model/.md`。
+产品缺口，不是 worker 过错。
+
+**规则**：契约验收命令（合同命令 + 类型耦合扫聚合命令）的执行环境在
+`resolveTaskExecutionEnv`（`src/app/services/task-execution-environment.ts`，口径不变）
+之上叠加 **`STRATIX_TASK_ID` = 该任务 id**（`input.taskId`，门禁登记的那个）：
+
+| 变量 | 来源 | 说明 |
+|---|---|---|
+| `STRATIX_TASK_ID` | 门禁注入（本次新增） | 任务 id；SPEC 作者可据此引用任务域落点，例：`reports/weak-model/$STRATIX_TASK_ID.md` |
+| `PATH` / `HOME` / `LANG` / `TMPDIR` 等 | 宿主继承（`resolveTaskExecutionEnv` 既有口径） | 找 node/npm、npm 缓存与配置、字符集、临时文件等；完整继承面以 `resolveTaskExecutionEnv` 实际口径为准（屏蔽词表 `STRATIX_DATA_DIR` / `DATA_DIR` / `STRATIX_LOG_DIR` / `PORT` / `WS_PORT` / `STRATIX_CLI_ENV` 不透传；登记的 `dataDir` / `logDir` 以 `STRATIX_DATA_DIR` / `DATA_DIR` / `STRATIX_LOG_DIR` 形式注入） |
+
+- **生效面**：只对**契约验收命令环境**生效（合同命令循环与类型耦合扫两处调用点共用
+  `withContractCommandEnv` 一个 helper，`src/app/services/task-delivery-node.ts`）。
+  与 SAC 门禁 runner（`delivery-gate-service.ts`）的 `buildGateEnv` 白名单是两张面 ——
+  那边已有命令自带的 `SAC_TASK_ID` 注入，本次不动它。
+- **不生效面**：内置空白检查（`git diff --check`，确定性命令，不收 env 语义）的执行 env
+  与此前逐字一致，不注入。
+- **四条腿一致**：首跑、同环境复跑、类型耦合扫、基线漂移复核（它复用合同命令循环外
+  resolve 的同一份 env）看到的 `STRATIX_TASK_ID` 同值 —— 同一条验收命令不会在
+  复跑 / 聚合扫 / 漂移复核腿上突然丢变量。
+- **缺任务 id 的行为**：helper 对空 / 缺 taskId **抛错**（不静默注入空值、也不静默跳过
+  —— 后者正是本次事故的形态）。`input.taskId` 是必填字段，走到这里还缺 id 只可能是
+  调用侧编程错误 ⇒ 门禁当场拒绝（fail-fast），不跑任何验收命令。
+- **对 SPEC 作者**：验收命令里可以引用任务域落点了；但注意变量由**运行中的门禁服务**
+  注入，旧版运行服务上引用它会展开成空串（假红）—— SPEC 里引用前先确认运行面已带
+  本修复（`task_1797894311128_5` 的实证即此前车之鉴）。
+
+**判据落点**：`src/app/services/task-delivery-node.ts`（`withContractCommandEnv` +
+两处调用点）与 `src/app/services/task-execution-environment.ts`（宿主 env 口径，本次未改）；
+守卫测试 `src/app/__tests__/delivery-gate-env-injection.test.ts`。
+
 ## 发版漂移可观测与发版执行面（`stratix_release_drift` vs `stratix_release_deploy` · task_1797886721654_14）
 
 **事故**（2026-12-22 04:18 真机）：实例重启到 `aaa92507` 后 30 分钟内 master 又并了
