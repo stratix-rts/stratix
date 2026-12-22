@@ -3,11 +3,21 @@
  * worker 与 reviewer 分别按 characterId 解析真实角色；reviewer 仅接受严格 JSON 摘要。
  * task_209：实现者收集 transport 真实会话 id 并在同任务返修轮续会话；分层上下文只进实现者
  * prompt（人设 → 项目目标 → 父任务 → 已完成兄弟 → 本子任务合同 → 返修差异），reviewer 独立会话。
+ * task_1797914438765_3（S3）：reviewer 的最终结果口径**写死**为两条面之一 ——
+ *   「schema 面」（绑定的 CLI adapter 声明 inline-schema 能力 ⇒ 生产路径真传
+ *   SpawnOptions.responseSchema）或「严格 JSON 校验面」（其余 adapter：不传 schema，
+ *   靠本地严格校验 + 修复轮兜底）。判据与决策点只有一个（resolveEvalOptimizeReviewSchemaMode）。
  */
 
 import type { CharacterView } from '../../core/types';
 
-import type { SpawnOptions, TransportErrorCode } from './cli-transport/transport';
+import { CLI_ADAPTER_FACTORIES, type CliAdapterOptions } from './cli-transport/adapters';
+import {
+  adapterResponseSchemaSupport,
+  type CliAdapter,
+  type SpawnOptions,
+  type TransportErrorCode,
+} from './cli-transport/transport';
 import {
   EvalOptimizeRepairableOutputError,
   type EvalOptimizeImplementer,
@@ -29,6 +39,78 @@ export interface TaskEvalOptimizeAgentOptions {
 /** task_251：原输出的有界上限（只作格式修复证据，不进审计正文）。 */
 const MAX_REPAIR_OUTPUT_LENGTH = 4_000;
 
+/**
+ * reviewer 最终结果的 JSON Schema（@since task_1797914438765_3 · S3）——
+ *   「schema 面」要交给 CLI 的那份合同（**单一事实源**：与 prompt 里那行 JSON 合同同形）。
+ *
+ * why 与 prompt 合同同形：CLI 按 schema 约束模型 ⇒ 产出形状与本地严格校验的形状一致；
+ *   两层都在（schema 不是本地校验的替代品）—— schema 面少一轮格式返修，严格校验面仍兜底。
+ * why `path` 允许 null：合同原文就是「文件路径或 null」。
+ */
+export const EVAL_OPTIMIZE_REVIEW_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  properties: {
+    decision: { type: 'string', enum: ['pass', 'rework'] },
+    summary: { type: 'string' },
+    differences: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          path: { type: ['string', 'null'] },
+          expected: { type: 'string' },
+          actual: { type: 'string' },
+        },
+        required: ['path', 'expected', 'actual'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['decision', 'summary', 'differences'],
+  additionalProperties: false,
+};
+
+/**
+ * reviewer 最终结果的两条口径（@since task_1797914438765_3 · S3）—— **写死，不许两可**。
+ *
+ * - `schema`：**schema 面**。生产路径真传 {@link SpawnOptions.responseSchema}
+ *   （adapter 声明 `responseSchemaSupport.form === 'inline-schema'` 时）⇒ CLI 自己按 schema
+ *   约束输出形状；本地仍走严格 JSON 校验（两层都在，不是二选一）。
+ * - `strict-json`：**严格 JSON 校验面**。不传 schema（adapter 未接线，或它的旗标只吃文件路径
+ *   ——本单口径下 reviewer 不在生产路径落盘 schema 文件）⇒ 只靠本地严格 JSON 校验 + 修复轮。
+ */
+export type EvalOptimizeReviewSchemaMode = 'schema' | 'strict-json';
+
+/**
+ * 读某个 agent 种类的 schema 接线声明（**纯函数、零 IO**）。
+ *
+ * why 从 adapter 注册表反推而不是手写白名单：接不接 schema 是**每家 CLI 自己的事实**，
+ *   唯一来源是 adapter 的 `responseSchemaSupport` 声明（transport.ts 有专门的读点）。
+ *   动态段（`custom:<id>` / aider）不在内置七家表里 ⇒ 按「未接线」处理（strict-json 面）。
+ */
+function reviewSchemaSupportOf(
+  agentKind: string,
+): { readonly flag: string; readonly form: 'inline-schema' | 'file-path' } | null {
+  const factories = CLI_ADAPTER_FACTORIES as Readonly<
+    Partial<Record<string, (options?: CliAdapterOptions) => CliAdapter>>
+  >;
+  const factory = factories[agentKind];
+  if (!factory) return null;
+  return adapterResponseSchemaSupport(factory({}));
+}
+
+/**
+ * reviewer 的 schema 口径判据（@since task_1797914438765_3 · S3）—— **唯一的决策点**。
+ *
+ * 判据：绑定的 CLI adapter 声明了 **inline-schema** 能力 ⇒ `schema` 面；否则 ⇒ `strict-json` 面。
+ * why 只认 inline-schema：codex 的 `--output-schema <FILE>` 吃**文件路径**，要让它走 schema 面
+ *   就得在生产路径落盘 schema 文件（新的临时文件生命周期面）—— 本单不做（另立单）。
+ *   其余五家（kimi / opencode / openclaw / dsh / minimax）与动态段（custom / aider）未接线 ⇒ strict-json。
+ */
+export function resolveEvalOptimizeReviewSchemaMode(agentKind: string): EvalOptimizeReviewSchemaMode {
+  return reviewSchemaSupportOf(agentKind)?.form === 'inline-schema' ? 'schema' : 'strict-json';
+}
+
 /** task_251：有界化原输出（敏感原文按既有 bounded 口径截断）。 */
 function boundedOutput(value: string): string {
   const trimmed = value.trim();
@@ -39,6 +121,10 @@ function boundedOutput(value: string): string {
 
 interface AgentRunResult {
   readonly text: string;
+  /** 逐条 message 事件文本（schema 面下「终局结构化输出」是最后一条）。 */
+  readonly messages: readonly string[];
+  /** 本轮实际走的 reviewer 口径（实现者为 null）。 */
+  readonly schemaMode: EvalOptimizeReviewSchemaMode | null;
   /** transport 真实回传的外部会话 id（session / done.sessionId）；没有则为 null。 */
   readonly sessionId: string | null;
   readonly usage: { readonly outputEvents: number; readonly costUnits: number };
@@ -273,11 +359,18 @@ export function createTaskEvalOptimizeAgent(
     cwd: string,
     sessionId: string | null,
     contextBlock: string | null,
+    wantsReviewSchema: boolean,
   ): Promise<AgentRunResult> => {
     const character = options.resolveCharacter(characterId);
     if (!character) throw new Error(`找不到自循环角色：${characterId}`);
     if (!character.agentKind) throw new Error(`自循环角色未绑定 CLI agent：${characterId}`);
     const transport = options.createTransport(character.agentKind);
+    // reviewer 的 schema 口径（写死的单一决策点，@since task_1797914438765_3 · S3）：
+    //   绑定的 adapter 声明 inline-schema 能力 ⇒ schema 面（真传 responseSchema）；
+    //   否则 ⇒ strict-json 面（不传 schema，靠本地严格校验 + 修复轮）。
+    const schemaMode = wantsReviewSchema
+      ? resolveEvalOptimizeReviewSchemaMode(character.agentKind)
+      : null;
     const spawnOptions: SpawnOptions = {
       // task_209：会话凭据由 loop 按「同一 task 上一轮实现者会话 id」显式传入；
       // 首轮 / 跨 task、loop / reviewer 一律 null，这里不做任何按 characterId 的跨任务复用。
@@ -286,15 +379,22 @@ export function createTaskEvalOptimizeAgent(
       timeoutMs: phase.remainingMs,
       ...(phase.remainingOutputEvents !== null ? { maxOutputEvents: phase.remainingOutputEvents } : {}),
       cwd,
+      // schema 面：生产路径**第一次**真传 SpawnOptions.responseSchema（此前零生产调用方传过）。
+      //   strict-json 面 / 实现者 ⇒ 这个键**不存在** ⇒ argv 与接线前逐字相同。
+      ...(schemaMode === 'schema' ? { responseSchema: EVAL_OPTIMIZE_REVIEW_SCHEMA } : {}),
     };
     let text = '';
+    const messages: string[] = [];
     let capturedSessionId: string | null = null;
     let outputEvents = 0;
     const usage = (): AgentRunResult['usage'] => ({ outputEvents, costUnits: 0 });
     try {
       for await (const event of transport.spawn(characterPrompt(character, instruction, contextBlock), spawnOptions)) {
         if (event.type !== 'done') outputEvents += 1;
-        if (event.type === 'message') text += event.text;
+        if (event.type === 'message') {
+          text += event.text;
+          messages.push(event.text);
+        }
         // task_209：session / done.sessionId 的真实会话 id 原样收集，作为该轮实现者会话凭据；
         // done.sessionId 是收尾值，优先于流中的 session 事件。
         if (event.type === 'session' && event.sessionId.trim()) capturedSessionId = event.sessionId.trim();
@@ -308,7 +408,7 @@ export function createTaskEvalOptimizeAgent(
       if (error instanceof AgentRunError) throw error;
       throw new AgentRunError(error instanceof Error ? error.message : String(error), 'cli_error', usage());
     }
-    return { text, sessionId: capturedSessionId, usage: usage() };
+    return { text, messages, schemaMode, sessionId: capturedSessionId, usage: usage() };
   };
 
   return {
@@ -320,6 +420,7 @@ export function createTaskEvalOptimizeAgent(
         : null;
       const result = await runAgent(
         input.implementerId, input.prompt, input, input.workspace.cwd, input.sessionId, contextBlock,
+        false,
       );
       return {
         summary: result.text.trim() || 'CLI 已结束，但没有文本摘要；以 diff 与真实验证为准',
@@ -336,18 +437,43 @@ export function createTaskEvalOptimizeAgent(
       const repair = input.repair ?? null;
       const instruction = repair ? reviewRepairPrompt(repair) : reviewPrompt(input);
       const sessionId = repair ? repair.sessionId : null;
-      const result = await runAgent(input.reviewerId, instruction, input, input.workspace.cwd, sessionId, null);
-      let parsed: ReturnType<typeof parseReview>;
-      try {
-        parsed = parseReview(result.text);
-      } catch (error) {
+      const result = await runAgent(
+        input.reviewerId, instruction, input, input.workspace.cwd, sessionId, null,
+        // reviewer 要 schema 面（判据在 runAgent 内按绑定的 adapter 能力裁决）。
+        true,
+      );
+      // 交付物的取法随口径而变（**严格性不减**：候选仍要过 parseReview 全量校验）：
+      //   schema 面：CLI 的终局结构化输出是**最后一条 message**（claude adapter 把 result 信封里的
+      //     structured_output 上送成最后一条 message；真机证据见 adapters/__fixtures__/task-1797914438765_3）。
+      //     从后往前找第一条满足合同的 —— 不把模型的散文当交付物，也不因前面有半句 JSON 就整轮作废。
+      //   strict-json 面：既有口径（全文拼接后整段解析），逐字不变。
+      const candidates = result.schemaMode === 'schema'
+        ? [...result.messages].reverse()
+        : [result.text];
+      let parsed: ReturnType<typeof parseReview> | null = null;
+      let failure: string | null = null;
+      for (const candidate of candidates) {
+        try {
+          parsed = parseReview(candidate);
+          break;
+        } catch (error) {
+          // 只记**第一条**失败（最新那条候选 = 真正的终局输出）的错因。
+          if (failure === null) failure = error instanceof Error ? error.message : String(error);
+        }
+      }
+      if (!parsed) {
         // 只有「已收到文本但纯 JSON / schema 校验没过」才是可修复的结构化坏输出；
         // 传输类失败（spawn / 非零退出 / abort / 预算耗尽）在 runAgent 里就抛了，不是修复机会。
-        const message = error instanceof Error ? error.message : String(error);
+        const message = failure ?? '独立复核者未返回纯 JSON，拒绝放行';
+        // 修复轮看到的原输出：schema 面 = CLI 的终局输出（最后一条 message）；
+        //   strict-json 面 = 全文拼接（既有口径，逐字不变）。
+        const lastOutput = result.schemaMode === 'schema'
+          ? (result.messages[result.messages.length - 1] ?? result.text)
+          : result.text;
         throw new EvalOptimizeRepairableOutputError(message, {
           kind: 'review',
           error: message,
-          output: boundedOutput(result.text),
+          output: boundedOutput(lastOutput),
           sessionId: result.sessionId,
           usage: result.usage,
         });

@@ -1,0 +1,11 @@
+-p
+只输出一个 JSON 对象：{"decision":"rework","summary":"续会话探针","differences":[]}。不要输出任何其他内容。
+--output-format
+stream-json
+--verbose
+--permission-mode
+bypassPermissions
+--resume
+f7480e8d-87f0-47bc-a9b5-3fd4712c32c4
+--json-schema
+{"type":"object","properties":{"decision":{"type":"string","enum":["pass","rework"]},"summary":{"type":"string"},"differences":{"type":"array","items":{"type":"object","properties":{"path":{"type":["string","null"]},"expected":{"type":"string"},"actual":{"type":"string"}},"required":["path","expected","actual"],"additionalProperties":false}}},"required":["decision","summary","differences"],"additionalProperties":false}

@@ -23,6 +23,12 @@
  *   {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"..."}]}}
  *   {"type":"result","subtype":"success","is_error":false,"result":"...","session_id":"<uuid>"}
  *
+ * schema 面（@since task_1797914438765_3 · S3）：调用方给了 `--json-schema <JSON>` 时，
+ *   成功回合的 result 信封**多带一个 `structured_output` 字段**（对象，最终 JSON 的结构化形态）：
+ *   {"type":"result","subtype":"success","is_error":false,"result":"<JSON 串>","structured_output":{...}}
+ *   真机证据：adapters/__fixtures__/task-1797914438765_3/claude-code-2.1.354-json-schema-reviewer-turn.jsonl
+ *   （claude 2.1.354 · exit 0 · subtype=success · is_error=false）。
+ *
  * @since v3.8（task_023）
  */
 
@@ -624,6 +630,18 @@ function parseResult(event: Record<string, unknown>): readonly TransportEvent[] 
     const message = asString(event.result) ?? asString(event.subtype) ?? 'claude 执行失败';
     return [{ type: 'error', message, code: 'cli_error' }];
   }
+  // schema 面（@since task_1797914438765_3 · S3）：调用方给了 `--json-schema` ⇒ 成功回合的
+  //   result 信封带 `structured_output`（对象）。**必须上送** —— 真机（claude 2.1.354）显示
+  //   assistant **未必**把 JSON 写进正文（模型可以只调 StructuredOutput 工具就收尾），
+  //   不上送就没有「最终结构化结果」可取，调用方只能拿到空正文。
+  //   上送成 message（不新造事件类型）：公共事件面零扩词，调用方拿到的就是 CLI 的终局 JSON 文本。
+  //   why 允许与 assistant 正文重复：正文与 structured_output 同值时会有两条 message ——
+  //   取「最后一条 message」的调用方（reviewer 的 schema 面）天然拿到终局那份；
+  //   不传 schema 的调用方（implementer）行为逐字不变（CLI 不会回 structured_output）。
+  const structured = asRecord(event.structured_output);
+  if (structured && Object.keys(structured).length > 0) {
+    return [{ type: 'message', text: JSON.stringify(structured) }];
+  }
   return [];
 }
 
@@ -722,7 +740,10 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): CliAdap
  *   - 流式：outputMode='jsonl' ⇒ 逐行机器事件；
  *   - schema：CLI 侧**有** `--json-schema`（claude --help 2.1.348 实读），本 adapter 已接线
  *     （@since task_1797456457006_1 · P0-3）：SpawnOptions.responseSchema 存在 ⇒ buildArgs
- *     push `--json-schema <JSON串>`；装配有单测证实，但**无真实运行样例**（不冒充 verified）；
+ *     push `--json-schema <JSON串>`；装配有单测证实，**真实运行样例已入仓**
+ *     （@since task_1797914438765_3 · S3）：claude 2.1.354 真机回合的 result 信封带
+ *     `structured_output`（对象）⇒ 本 adapter 把它上送成 message（终局结构化结果可取）；
+ *     manifest 的 finalStructuredOutput 升档不在本单写域（manifest 只读），另立单；
  *   - resume：buildArgs 把 sessionId 原样透传给 `--resume`（UUID 语义）；
  *   - cancel：只有本地杀进程树（没有远端执行体可收）；
  *   - steer：没有这个钩子。
@@ -743,11 +764,13 @@ export const CLAUDE_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
     compatFixture('claude-code-2.1.348-version.txt'),
     compatFixture('claude-code-2.1.348-help.txt'),
     legacyFixture('claude-stream-json-2.1.337-glm-5.3-flash.jsonl'),
+    // 真机 schema 面样例（task_1797914438765_3 · S3）：claude 2.1.354 带 `--json-schema` 的成功回合。
+    'src/app/services/cli-transport/adapters/__fixtures__/task-1797914438765_3/claude-code-2.1.354-json-schema-reviewer-turn.jsonl',
     'src/app/__tests__/cli-transport-adapters.test.ts',
   ],
   notes: [
     '流式=逐行 JSONL（system/assistant/user/result 四类事件）。',
-    'schema=--json-schema <JSON串>（help 实读 + 装配单测证实；无真实运行样例，不冒充 verified）。',
+    'schema=--json-schema <JSON串>（help 实读 + 装配单测证实 + 真机回合样例：result 信封带 structured_output，本 adapter 上送成 message；manifest 升档另立单）。',
     'resume=--resume <uuid>（session id 原样透传）。',
     'cancel=本地 killTree；无远端执行体（claude 进程即执行体）。',
     'steer=无（CliAdapter 契约里没有 steer 钩子）。',

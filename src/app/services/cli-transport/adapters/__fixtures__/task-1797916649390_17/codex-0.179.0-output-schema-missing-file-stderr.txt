@@ -1,0 +1,2 @@
+Reading additional input from stdin. Close stdin to start the turn.
+Failed to read output schema file /tmp/s3-codex-capture/absent.schema.json: No such file or directory (os error 2)

@@ -621,6 +621,26 @@ interface AgentError {
    守卫测试 `src/app/__tests__/cli-transport-response-schema-p0.test.ts`（11 例）。声明等级为
    「装配有单测证实、无真实运行样例」—— claude/codex 的 manifest `finalStructuredOutput`
    note 同步此口径，不升 verified。
+   **进展（task_1797914438765_3 + task_1797916649390_17 核验 · S3：接生产调用方 + 真机样例）**：
+   ① **生产路径第一次真传 schema** —— reviewer（`src/app/services/eval-optimize-agent.ts`）在
+   **schema 面**上真传 `SpawnOptions.responseSchema`（此前零生产调用方传过）；**实现者与
+   strict-json 面的调用方逐字不变**（那个键不存在 ⇒ argv 与接线前逐字相同）。
+   ② **reviewer 口径写死成二选一（不许两可）** —— 判据只有一个：绑定的 adapter 声明了
+   **inline-schema** 能力 ⇒ schema 面；否则 ⇒ 严格 JSON 校验面（`resolveEvalOptimizeReviewSchemaMode`，
+   adapter 声明是唯一真相源，不是手写白名单）。逐 kind 落定：**claude-code ⇒ schema 面**；
+   **codex / kimi / opencode / openclaw / dsh / minimax + 动态段（`custom:<id>` / aider）⇒ 严格 JSON
+   校验面**。codex 归 strict-json 的**机器级依据**：`--output-schema` 吃**文件路径**
+   （codex 0.179.0 help 实读 + schema 文件缺席时 codex 自报「Failed to read output schema file」）
+   ⇒ 要走 schema 面就得上生产路径落盘 schema 文件（新临时文件生命周期面）—— 本轮不做，另立单。
+   ③ **真机样例已入仓**（此前口径「无真实运行样例」作废）——
+   `adapters/__fixtures__/task-1797914438765_3/`（claude 2.1.354 · `--json-schema` 一条成功回合 +
+   一条 `--resume` 续会话回合；终局结构化结果在 result 信封的 `structured_output`，assistant 正文
+   **可能没有 JSON** ⇒ claude adapter 把它上送成最后一条 message）、
+   `adapters/__fixtures__/task-1797916649390_17/`（codex 0.179.0 · `--output-schema <FILE>` 一条成功回合；
+   终局 JSON 在 `agent_message` 正文里）。守卫测试同一文件（**20 例** = 11 例 + S3 9 例）。
+   ④ **manifest 升档**：claude 的 `finalStructuredOutput` 早就是 verified；codex 的**升档条件已满足**
+   （真机成功回合样例已入仓），但 manifest 与 capability-registry 本轮**只读** ⇒ 升档另立单。
+
 4. - [x] 将 runId、seq、accepted receipt、错误 phase 加入 transport 上层；保留现有总/空闲超时、输出预算和杀树。
    **进展（task_1797448002479_1 核验）**：transport 上层已落 —— `TransportPhase`（prepare /
    launch / running / settling / cleanup 词表，probe 归 detector 层不越界）、`TransportRunReceipt`

@@ -1,0 +1,6 @@
+exec
+--json
+--output-schema
+/tmp/s3-codex-capture/review-response.schema.json
+--skip-git-repo-check
+只输出一个 JSON 对象，不要输出任何其他内容：{"decision":"pass","summary":"codex 真机探针","differences":[]}

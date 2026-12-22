@@ -174,6 +174,15 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): CliAdapte
       //   调用方给了 `responseSchemaPath` ⇒ push `--output-schema <FILE>`（help 原文吃**文件路径**，
       //   且与 review 模式互斥 —— adapter 只原样拼路径，落盘归调用方，本文件零文件 IO）。
       //   **没给 ⇒ 一个旗标都不加**，argv 与接线前逐字相同（增强缺席 = 零行为变更）。
+      //   旗标形态（@since task_1797916649390_17 · S3）：**真机复核**（codex 0.179.0）——
+      //   help 实读 `--output-schema <FILE>` =「Path to a JSON Schema file … Not supported with review」；
+      //   反证更硬：schema 文件缺席时 codex 自己报「Failed to read output schema file …: No such file
+      //   or directory」⇒ 参数**确定是文件路径**（不是内联 JSON 串）。
+      //   证据：__fixtures__/task-1797916649390_17/（codex-0.179.0-exec-help.txt /
+      //   codex-0.179.0-output-schema-missing-file-stderr.txt）。
+      //   ⇒ 由此 codex 的 reviewer 口径**写死为「严格 JSON 校验面」**：本形态要在生产路径落盘 schema
+      //   文件（新的临时文件生命周期面），本单不做（§4.3 另立单）——
+      //   口径落点见 src/app/services/eval-optimize-agent.ts 的 resolveEvalOptimizeReviewSchemaMode。
       const schemaPath = spawnOptions.responseSchemaPath;
       if (schemaPath) args.push('--output-schema', schemaPath);
       args.push(prompt);
@@ -200,7 +209,11 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): CliAdapte
  *   - schema：CLI 侧**有** `--output-schema <FILE>`（codex exec --help 0.178.0 实读；吃文件路径、
  *     与 review 模式互斥），本 adapter 已接线（@since task_1797456457006_1 · P0-3）：
  *     SpawnOptions.responseSchemaPath 存在 ⇒ buildArgs push `--output-schema <路径>`；
- *     装配有单测证实，但**无真实运行样例**（不冒充 verified）；
+ *     装配有单测证实；**真机成功回合样例已入仓**（@since task_1797916649390_17 · S3）：
+ *     codex 0.179.0 带 `--output-schema <FILE>` 跑成功（exit 0 · turn.completed），
+ *     终局消息（`item.completed` → `agent_message`）符合 schema —— 样例见
+ *     `__fixtures__/task-1797916649390_17/`（manifest 升档与该样例并入下方 evidence 列，
+ *     都因 manifest 只读而**另立单**：见 evidence 处的维度①守卫注释）；
  *   - resume：buildArgs 把 sessionId 透传给 `exec resume <id>`；
  *   - cancel：只有本地杀进程树；
  *   - steer：没有这个钩子。
@@ -218,11 +231,23 @@ export const CODEX_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
   evidence: [
     compatFixture('codex-0.178.0-version.txt'),
     compatFixture('codex-0.178.0-exec-help.txt'),
+    // S3（task_1797916649390_17）：codex 侧真机样例 —— 旗标形态（吃文件路径）+ 一条成功回合。
+    //   why **不引那条 .jsonl 回合样例**：维度①守卫（cli-transport-compat-contract-p0.test.ts）
+    //   要求「声明引用的真机事件流样例」必须**同时**出现在 manifest 的 machineEvents 证据里
+    //   （声明与投影同源）—— 而 manifest 本轮**只读**（升档另立单）⇒ 引了就是红的。
+    //   回合样例本身在仓内（__fixtures__/task-1797916649390_17/codex-0.179.0-output-schema-turn.jsonl），
+    //   由守卫测试当**契约重放**样例用（cli-transport-response-schema-p0.test.ts 第⑲例）；
+    //   等 manifest 那单把 codex 的 machineEvents / finalStructuredOutput 证据补齐后再并入本列。
+    'src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-version.txt',
+    'src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-exec-help.txt',
+    'src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-output-schema-argv.txt',
+    'src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-output-schema-missing-file-stderr.txt',
     'src/app/__tests__/cli-transport-adapters.test.ts',
   ],
   notes: [
     '流式=逐行 JSONL（rollout v2 的 type/item.* 与旧 msg.* 双代兼容）。',
-    'schema=--output-schema <FILE>（help 实读 + 装配单测证实；吃文件路径、与 review 模式互斥 —— 调用方落盘，adapter 零 IO；无真实运行样例，不冒充 verified）。',
+    'schema=--output-schema <FILE>（help 实读 + 装配单测证实 + 真机成功回合样例：codex 0.179.0 exit 0；吃文件路径——codex 自己报「Failed to read output schema file」——且与 review 模式互斥 ⇒ 调用方落盘，adapter 零 IO；manifest 升档另立单）。',
+    'reviewer 口径=严格 JSON 校验面（不是 schema 面）：旗标吃文件路径 ⇒ 生产路径不落盘 schema 文件；claude-code 才是 schema 面（内联形态）——判据见 eval-optimize-agent.ts 的 resolveEvalOptimizeReviewSchemaMode。',
     'resume=exec resume <id>（session id 原样透传）。',
     'cancel=本地 killTree；codex 进程即执行体，无远端可收。',
     'steer=无（CliAdapter 契约里没有 steer 钩子）。',
