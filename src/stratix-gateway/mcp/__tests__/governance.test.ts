@@ -1304,9 +1304,14 @@ describe('未并回交付（task_1797175679268_3）', () => {
         readonly base_commit: string | null;
         readonly head_commit: string | null;
         readonly completed_at: number | null;
-        readonly verdict: 'unmerged';
+        readonly verdict: 'unmerged' | 'superseded' | 'adopted';
         readonly age_unknown: boolean;
         readonly discarded: boolean;
+        /** 跨链收编的辅助判定（@since task_1797970009553_8）。 */
+        readonly adoption: {
+          readonly verdict: string;
+          readonly signals: ReadonlyArray<{ readonly kind: string; readonly detail: string }>;
+        };
       }>;
       readonly returned: number;
       readonly unmerged_count: number;
@@ -1315,6 +1320,16 @@ describe('未并回交付（task_1797175679268_3）', () => {
       readonly merged_excluded_count: number;
       /** 合并台账状态（@since mission_1797805713196_13）：ok / missing / degraded / unavailable。 */
       readonly merge_ledger_state: 'ok' | 'missing' | 'degraded' | 'unavailable';
+      /** 同 mission 链接替掉的条数（@since task_1797970009553_8）：恒有键。 */
+      readonly superseded_count: number;
+      /** 收编强证据判成 adopted 的条数（@since task_1797970009553_8）：恒有键。 */
+      readonly adopted_excluded_count: number;
+      /** 本轮实际做了收编探针的条数（@since task_1797970009553_8）。 */
+      readonly adoption_checked_count: number;
+      /** 本轮没探到的条数（@since task_1797970009553_8）。 */
+      readonly adoption_unchecked_count: number;
+      /** 归属台账状态（@since task_1797970009553_8）。 */
+      readonly mission_binding_ledger_state: string;
       readonly unknown_count: number;
       readonly scanned_count: number;
       readonly discard_ledger_state: string;
@@ -1352,6 +1367,8 @@ describe('未并回交付（task_1797175679268_3）', () => {
         age_unknown: false,
         // 清单里只剩未废弃条（@since mission_1797525504779_18）：未废弃条恒 false（回执形状逐字兼容）。
         discarded: false,
+        // 收编辅助判定（@since task_1797970009553_8）：本宿主没有 git 探针 / 归属台账 ⇒ 判不了（unknown，不猜）。
+        adoption: { verdict: 'unknown', signals: [] },
       });
       expect(data.returned).toBe(1);
       expect(data.unmerged_count).toBe(1);
@@ -1720,15 +1737,23 @@ describe('未并回交付（task_1797175679268_3）', () => {
       // 现状回执的键集（逐字）：多了 excluded_count 就算行为变了。
       //   merged_excluded_count / merge_ledger_state（@since mission_1797805713196_13）是恒有键
       //   （第二类排除事实的对账口径），不属「行为变了」—— 行为变化只盯 excluded_count。
+      //   superseded_count / adopted_excluded_count / adoption_checked_count / adoption_unchecked_count /
+      //   mission_binding_ledger_state（@since task_1797970009553_8）同样是**恒有键**（收敛与收编辅助判定的
+      //   对账口径）：它们只报账，不改「处置过滤」那条不变式。
       expect(Object.keys(withoutKey).sort()).toEqual([
+        'adopted_excluded_count',
+        'adoption_checked_count',
+        'adoption_unchecked_count',
         'discard_ledger_state',
         'discarded_excluded_count',
         'instance_id',
         'items',
         'merge_ledger_state',
         'merged_excluded_count',
+        'mission_binding_ledger_state',
         'returned',
         'scanned_count',
+        'superseded_count',
         'unknown_count',
         'unmerged_count',
       ]);
