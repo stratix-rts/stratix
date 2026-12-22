@@ -234,6 +234,21 @@ export interface TaskDeliveryContract {
    * 缺省 = 未登记 ⇒ 实目录依赖照旧拒收；显式 'exempt_real' ⇒ 该任务已获豁免。
    */
   readonly nodeModulesDependency?: TaskNodeModulesDependency;
+  /**
+   * G2 内置空白检查（`git diff --check`）的**豁免登记**（@since task_1797919170023_24）。
+   *
+   * why 落在合同上：与 allowLargeFiles / nodeModulesDependency 同模式 —— 真机捕获样例
+   * （如 Windows 环境落库的行尾差异）会在已提交内容里产生合法的尾随空白，G2 的内置
+   * 检查逐行判罚 ⇒ 整单被误判 verification_failed。派单方在合同上显式登记豁免路径，
+   * G2 才把命中的判罚行从判罚集合里摘出（其余路径照旧判罚，红线零放宽）。
+   *
+   * 口径：
+   * - 仅作用于 G2 内置空白检查这一条门禁，不影响任何合同命令判定；
+   * - 条目为确定性路径前缀：`文件路径`（逐字相等）或 `目录`/`目录/`（目录前缀匹配）；
+   * - 条目不得包含 `:`（判罚行定位 `文件:行` 用它切分，含冒号的条目无法判定）；
+   * - 缺省不传 = 无豁免 = 判定行为逐字不变。
+   */
+  readonly whitespaceExemptPaths?: readonly string[];
 }
 
 export interface TaskWorkspaceSpec {
