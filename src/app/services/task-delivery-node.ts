@@ -147,6 +147,22 @@ type TaskDeliveryAuditWithObservedUntracked = TaskDeliveryAudit & {
 };
 
 /**
+ * G2 内置空白检查合同级豁免在审计里的留痕字段（@since task_1797919170023_24）。
+ *
+ * 仅在**合同显式登记了 `whitespaceExemptPaths`** 时出现（形状不变纪律：无豁免声明
+ * ⇒ 键永不出现，同 typeCouplingSweep / sizeGuard）；`invalidEntries` 非空同样写键
+ * —— 豁免条目非法必须留痕，不能静默吞（同 .git-shadow 误伤案的豁免留痕纪律）。
+ */
+type TaskDeliveryAuditWithWhitespaceCheck = TaskDeliveryAudit & {
+  readonly whitespaceCheck?: {
+    /** 命中豁免被摘出的完整判罚行（`文件:行`），保序去重。 */
+    readonly exempted: readonly string[];
+    /** 无法判定的豁免条目（空串 / 含 `:`）；留痕不判死，判定按未豁免口径走。 */
+    readonly invalidEntries: readonly string[];
+  };
+};
+
+/**
  * 基线漂移复核在审计里的留痕字段（@since task_1797688376238_38 · 事故 task_1797678972802_5）。
  * 仅在**复核确实发生过**时出现（resolved / excluded / unavailable 三种结论）；
  * 没发生复核（没有漂移 / 判不了集成分支头）⇒ **不写键**（形状不变纪律，空则不写）。
@@ -930,7 +946,14 @@ async function runCommittedWhitespaceCheck(
   timeoutMs: number,
   maxBuffer: number,
   maxOutputChars: number,
-): Promise<TaskDeliveryVerificationRecordWithKind> {
+): Promise<{
+  record: TaskDeliveryVerificationRecordWithKind;
+  /** 合同登记了豁免才携带；无豁免声明 ⇒ undefined（审计不出键，判定行为逐字不变）。 */
+  exemption?: {
+    readonly exempted: readonly string[];
+    readonly invalidEntries: readonly string[];
+  };
+}> {
   const command = `git diff --check ${input.baseCommit}..HEAD`;
   const record = await runVerificationCommand(
     command,
@@ -949,12 +972,58 @@ async function runCommittedWhitespaceCheck(
       /^(.+:\d+): (?:trailing whitespace|space before tab in indent)\.\r?$/gm,
     )].map((match) => match[1]!),
   )];
+
+  // ── G2 内置空白检查合同级豁免（@since task_1797919170023_24 · 误杀案 task_1797916649390_17）──
+  // 真机捕获样例（Windows 环境落库的行尾差异）在已提交内容里带合法尾随空白，内置检查
+  // 逐行判罚 ⇒ 整单被误判 verification_failed。合同 `whitespaceExemptPaths` 显式登记的
+  // 确定性路径前缀（`文件` 逐字相等 / `目录/` 前缀）命中 ⇒ 该判罚行从判罚集合摘出，
+  // 其余路径照旧判罚 —— 红线零放宽。必须读**归一前的原始合同**（input.contract）：
+  // normalizeTaskDeliveryContract 是白名单归一，会剥掉未列出的键（delivery-gates.ts）。
+  // 非法条目（空串 / 含 `:`，后者与判罚行定位的 `文件:行` 形状冲突）不判定、留痕
+  // invalidEntries，按未豁免口径走 —— 不静默吞。
+  const declared = input.contract.whitespaceExemptPaths;
+  let exemption: {
+    readonly exempted: readonly string[];
+    readonly invalidEntries: readonly string[];
+  } | undefined;
+  let punishedLocations = locations;
+  let exitCode = record.exitCode;
+  if (declared && declared.length > 0) {
+    const validEntries: string[] = [];
+    const invalidEntries: string[] = [];
+    for (const entry of declared) {
+      if (typeof entry === 'string' && entry.length > 0 && !entry.includes(':')) {
+        // 尾斜杠容忍：`目录/` 与 `目录` 同义（判罚行 path 是 repo-relative、不带尾斜杠）。
+        validEntries.push(entry.replace(/\/+$/u, ''));
+      } else invalidEntries.push(String(entry));
+    }
+    const exempted: string[] = [];
+    const punished: string[] = [];
+    for (const location of locations) {
+      const filePath = location.slice(0, location.lastIndexOf(':'));
+      if (validEntries.some((entry) => filePath === entry || filePath.startsWith(`${entry}/`))) {
+        exempted.push(location);
+      } else {
+        punished.push(location);
+      }
+    }
+    exemption = { exempted, invalidEntries };
+    punishedLocations = punished;
+    // 判罚集合被豁免摘空 ⇒ 这条内置检查的失败正是登记过的误杀形态，判罚撤掉
+    // （exitCode 改 0，stdout/stderr 原文不动 —— 两次证据都留档）。超时不在此列：
+    // 检查没跑完不算「摘干净」，维持原判定。
+    if (punished.length === 0 && record.exitCode !== 0 && !record.timedOut) exitCode = 0;
+  }
   return {
-    ...record,
-    kind: 'builtin-whitespace',
-    stdout: stdout.text,
-    ...(stdout.truncated ? { stdoutTruncated: true } : {}),
-    locations,
+    record: {
+      ...record,
+      exitCode,
+      kind: 'builtin-whitespace',
+      stdout: stdout.text,
+      ...(stdout.truncated ? { stdoutTruncated: true } : {}),
+      locations: punishedLocations,
+    },
+    ...(exemption ? { exemption } : {}),
   };
 }
 
@@ -1081,7 +1150,18 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       evidenceError = `无法采集 base/head/changes：${describe(error)}`;
     }
 
-    verification.push(await runCommittedWhitespaceCheck(input, timeoutMs, maxBuffer, maxOutputChars));
+    // G2 内置空白检查（@since task_1797919170023_24）：合同登记豁免 ⇒ 判罚行摘出留痕；
+    // 无豁免声明 / 声明了但既无命中也无非法条目 ⇒ 不写留痕键，判定行为逐字不变。
+    const whitespaceCheckResult = await runCommittedWhitespaceCheck(input, timeoutMs, maxBuffer, maxOutputChars);
+    verification.push(whitespaceCheckResult.record);
+    let whitespaceCheck: TaskDeliveryAuditWithWhitespaceCheck['whitespaceCheck'];
+    if (
+      whitespaceCheckResult.exemption
+      && (whitespaceCheckResult.exemption.exempted.length > 0
+        || whitespaceCheckResult.exemption.invalidEntries.length > 0)
+    ) {
+      whitespaceCheck = whitespaceCheckResult.exemption;
+    }
 
     // ── 落基线检测（快照交付基线漂移 · 事故 task_1797381283775_12 / task_1797381363436_13）──
     // 基点相对差异（changes）看不见「工作树停在过期基线、分支 HEAD 已挪到集成分支新提交」
@@ -1346,7 +1426,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     const audit: TaskDeliveryAuditWithTypeCouplingSweep & TaskDeliveryAuditWithToolArtifactExclusions
       & TaskDeliveryAuditWithSizeGuard & TaskDeliveryAuditWithBaselineDrift
       & TaskDeliveryAuditWithScratchExclusions & TaskDeliveryAuditWithBaseStale
-      & TaskDeliveryAuditWithObservedUntracked = {
+      & TaskDeliveryAuditWithObservedUntracked & TaskDeliveryAuditWithWhitespaceCheck = {
       version: 1,
       taskId: input.taskId,
       status: failureCode ? 'failed' : 'passed',
@@ -1372,6 +1452,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       ...(protectedPathHits.length > 0 ? { protectedPathHits } : {}),
       ...(observedUntracked.length > 0 ? { observed_untracked: observedUntracked } : {}),
       ...(scratchExclusionTrace.length > 0 ? { scratchExclusions: scratchExclusionTrace } : {}),
+      ...(whitespaceCheck ? { whitespaceCheck } : {}),
       ...(baseStale ? { baseStale } : {}),
       auditPath: input.auditPath,
       startedAt,

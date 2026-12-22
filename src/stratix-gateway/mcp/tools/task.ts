@@ -838,6 +838,16 @@ function requiredDelivery(args: Readonly<Record<string, unknown>>) {
     'nodeModulesDependency',
     NODE_MODULES_DEPENDENCY_VALUES,
   );
+  // G2 内置空白检查豁免登记（@since task_1797919170023_24 · 误杀案 task_1797916649390_17）：
+  // 真机捕获样例的合法尾随空白会撞 G2 内置检查 ⇒ 派单方在合同上显式登记豁免路径。
+  // 条目含 `:` 当场 invalid_arguments 拒收（零副作用）—— 判罚行定位是 `文件:行` 形状，
+  // 含冒号的条目在交付面无法判定，与其放进去静默失效不如当场拒收。
+  const whitespaceExemptPaths = optionalStringArray(args, 'whitespaceExemptPaths');
+  if (whitespaceExemptPaths?.some((entry) => entry.includes(':'))) {
+    throw new McpToolError('invalid_arguments', 'whitespaceExemptPaths 条目不能包含 ":"', {
+      hint: '条目是确定性路径前缀（文件路径逐字相等，或 `目录/` 前缀匹配），例如 whitespaceExemptPaths:["tests/fixtures/capture-20261217.txt"]',
+    });
+  }
   if (!allowedPaths || allowedPaths.length === 0) {
     throw new McpToolError('invalid_arguments', 'allowedPaths 必须是非空 repo-relative 路径数组', {
       hint: '声明允许写入的精确文件或目录前缀，例如 allowedPaths:["src/app", "scripts/tool.py"]',
@@ -855,10 +865,14 @@ function requiredDelivery(args: Readonly<Record<string, unknown>>) {
       forbiddenPaths,
       verificationCommands,
       ...(args.allowEmptyDelivery !== undefined ? { allowEmptyDelivery } : {}),
-      // 缺省**不出键**（与 allowEmptyDelivery 同纪律）：未登记 = 未豁免，
-      // 既有全形状断言不因新键而红。
       ...(nodeModulesDependency !== undefined ? { nodeModulesDependency } : {}),
     });
+    // 豁免登记缺省不出键（未登记 = 无豁免，既有全形状断言不因新键而红）。
+    // 贴回必须落在**归一产物**上：normalizeTaskDeliveryContract 是白名单归一，
+    // 写进入参的未列键会在产物里被剥掉（实测首跑交付合同 undefined 的根因）。
+    if (whitespaceExemptPaths !== undefined) {
+      delivery = { ...delivery, whitespaceExemptPaths };
+    }
   } catch (error) {
     throw new McpToolError('invalid_arguments', error instanceof Error ? error.message : String(error), {
       hint: '路径只接受非空 repo-relative POSIX 文件/目录前缀；仅 dir/** 会展开为 dir，其它 * 或 ? 形态拒收；禁止绝对路径、..、反斜杠和 .git',
@@ -875,6 +889,10 @@ function requiredDelivery(args: Readonly<Record<string, unknown>>) {
       ...delivery,
       allowedPaths: [...delivery.allowedPaths, ...wiringDefaults],
     });
+    // 二次归一会再把豁免登记键洗掉 ⇒ 同样贴回产物（与初次归一同一纪律）。
+    if (whitespaceExemptPaths !== undefined) {
+      delivery = { ...delivery, whitespaceExemptPaths };
+    }
   }
   // 自洽预检（mission_1797119057482_6）：放在归一**之后**判 —— 归一后的路径
   // 才是真正落库、门禁真正比对的形态（尾斜杠、空白都在归一里去掉）。
@@ -2048,12 +2066,17 @@ function mergeAcceptanceSuggestions(
   );
   if (additions.length === 0) return null;
   try {
+    // 豁免登记键透传（@since task_1797919170023_24）：入参 delivery 里若已贴回该键，
+    // 重归一会把它洗掉 ⇒ 重归一**产物**上再贴回（白名单归一的剥键发生在产物侧）。
+    const whitespaceExemptPaths = 'whitespaceExemptPaths' in delivery
+      ? delivery.whitespaceExemptPaths
+      : undefined;
     const merged = normalizeTaskDeliveryContract({
       ...delivery,
       allowedPaths: [...delivery.allowedPaths, ...additions],
     });
     if (findScopeConsistencyConflict(merged.allowedPaths, merged.forbiddenPaths)) return null;
-    return merged;
+    return whitespaceExemptPaths !== undefined ? { ...merged, whitespaceExemptPaths } : merged;
   } catch {
     return null;
   }
@@ -2317,6 +2340,11 @@ export const taskAssignTool: ToolSpec = {
         type: 'string',
         enum: [...NODE_MODULES_DEPENDENCY_VALUES],
         description: '依赖目录形态的登记：symlink = 声明 node_modules 以符号链接形态提供（不构成豁免）；exempt_real = 本任务已登记豁免，允许 node_modules 是本地实目录（真实 npm 实装），G2 交付审计据此放行并在审计留痕。缺省 = 未登记（实目录依赖照旧被拒收）。词表外取值 invalid_arguments 零副作用拒收。',
+      },
+      whitespaceExemptPaths: {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        description: 'G2 内置空白检查（git diff --check）的豁免登记（缺省不传 = 无豁免，行为逐字不变）：真机捕获样例（如 Windows 环境落库的行尾差异）会在已提交内容里产生合法尾随空白，G2 逐行判罚会把整单误判 verification_failed。条目为确定性路径前缀 —— 文件路径逐字相等，或 `目录/` 前缀匹配该目录内全部判罚行；条目不能包含 ":"（判罚行定位是 `文件:行` 形状，含冒号的条目 invalid_arguments 零副作用拒收）。命中豁免的判罚行从判罚集合摘出并在 G2 审计留痕（audit.whitespaceCheck.exempted），其余路径照旧判罚，红线零放宽。',
       },
       baselinePreflight: {
         type: 'string',
