@@ -20,6 +20,50 @@ import {
 
 const temps: string[] = [];
 
+/**
+ * 清理期仍在飞的并发供给句柄。
+ *
+ * why 需要登记（@since task_1797970014288_10）：本套件「并发供给不互踩」用例一次起 6 路供给，
+ * 跑在同一 scope 目录上。若其中一路先失败，`Promise.all` 会**提前 reject**，其余几路供给
+ * 仍在往 scope 目录里写链 —— 清理若与它们抢同一个目录，rm 遍历完、rmdir 之前又冒出新条目，
+ * 于是 rmdir 得 ENOTEMPTY（实测：等这些供给各自结束后再删，该错归零）。
+ */
+const inflightSupplies: Promise<unknown>[] = [];
+
+/** 登记并发供给，供清理期等待它们各自结束（登记用的句柄自身不吞错误，只为等待）。 */
+function trackSupplies(supplies: readonly Promise<unknown>[]): void {
+  for (const supply of supplies) {
+    inflightSupplies.push(supply.then(() => undefined, () => undefined));
+  }
+}
+
+/** 删除临时目录时的有限重试上限（ENOTEMPTY 才会走到重试）。 */
+const TEMP_RM_MAX_ATTEMPTS = 5;
+
+/** 重试间隔基数（毫秒）；第 n 次重试等 TEMP_RM_RETRY_DELAY_MS * n。 */
+const TEMP_RM_RETRY_DELAY_MS = 20;
+
+/**
+ * 删除临时目录，容忍 ENOTEMPTY（目录在 rm 遍历后、rmdir 前又冒出新条目）。
+ *
+ * why 不只靠 `fs.rm` 的 force：force 只容忍 ENOENT（路径不存在），目录非空照样抛。
+ * 这里对 ENOTEMPTY 做有限重试，是清理期最后一道兜底（第一道是「等供给各自结束」）。
+ */
+async function removeTempTree(directory: string): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await fs.rm(directory, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOTEMPTY' || attempt >= TEMP_RM_MAX_ATTEMPTS) throw error;
+      await new Promise((resolve) => {
+        setTimeout(resolve, TEMP_RM_RETRY_DELAY_MS * attempt);
+      });
+    }
+  }
+}
+
 async function tempDir(prefix: string): Promise<string> {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
   temps.push(directory);
@@ -54,9 +98,10 @@ function scopeLink(root: string, scope: 'root' | 'src', shortName: string): stri
 }
 
 afterEach(async () => {
-  await Promise.all(temps.splice(0).map((directory) =>
-    fs.rm(directory, { recursive: true, force: true })
-  ));
+  // ① 先等并发供给各自结束（否则 rm 与仍在写的供给抢目录 ⇒ rmdir ENOTEMPTY）。
+  await Promise.allSettled(inflightSupplies.splice(0));
+  // ② 再删临时目录（ENOTEMPTY 时有限重试兜底）。
+  await Promise.all(temps.splice(0).map((directory) => removeTempTree(directory)));
 });
 
 describe('@stratix 软链族：必需集合动态推导', () => {
@@ -341,14 +386,17 @@ describe('@stratix 软链族：并发供给不互踩', () => {
       await fs.symlink(`../../packages/gone-${name}`, scopeLink(root, 'root', name), 'dir');
     }
 
-    const reports = await Promise.all(
-      Array.from({ length: 6 }, () => ensureStratixLinkFamily({
-        scopeDir: path.join(root, 'node_modules', '@stratix'),
-        packagesRoot: root,
-        scopeLabel: '共享',
-        linkNoun: '链',
-      })),
-    );
+    const supplies = Array.from({ length: 6 }, () => ensureStratixLinkFamily({
+      scopeDir: path.join(root, 'node_modules', '@stratix'),
+      packagesRoot: root,
+      scopeLabel: '共享',
+      linkNoun: '链',
+    }));
+    // 登记句柄：若其中一路先失败，Promise.all 提前 reject 后其余供给仍在飞 ——
+    // 清理期必须等它们各自结束，否则 rm 与供给抢目录（ENOTEMPTY）。
+    trackSupplies(supplies);
+
+    const reports = await Promise.all(supplies);
 
     expect(reports).toHaveLength(6);
     for (const name of family) {
