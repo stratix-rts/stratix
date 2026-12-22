@@ -186,3 +186,301 @@ describe('P0-4 守卫：runId / seq / accepted receipt / 错误 phase（task_179
     await iterator.return?.();
   });
 });
+
+// ============================================================================
+// S4 生产接线（@since task_1797896411455_20）：派单侧生成 runId + 任务面回执
+// ============================================================================
+//
+// 上面①②③钉的是**传输层**的合同；这里钉的是**生产接线**：
+//   ⑧ 派单侧（task-service）生成 runId 并注入 `SpawnOptions.runId` ⇒ 本轮事件带 runId + seq；
+//      任务面回执（进程内 + 落库快照）拿到该轮 runId 与 seq 跨度。
+//   ⑨ 受理 ≠ 完成在**回执面**可辨：只受理没完成的一轮回执 state='accepted'（不是 'done'）。
+//   ⑩ 幂等键 → runId 可回查（AGENT-COMPAT §7.6「受理结果未知时查原 run」）：进程内读口 +
+//      落库读口（DAO）两处都能指回那一轮。
+//   ⑪ 零回退：不带 run 回执的快照落库 ⇒ **连表都不建**（老库结构逐字不变）。
+
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+import { resetBus } from '../../core/bus';
+import { createStore, type CoreStore } from '../../core/store';
+import { createTaskManager } from '../../core/task';
+import type { AgentKind, CharacterTask, CharacterView, DetectedAgent } from '../../core/types';
+import { Database } from '@/stratix-database/sqlite-adapter';
+
+import type { SpawnOptions } from '../services/cli-transport/transport';
+import {
+  createTaskService,
+  type TaskPersistRecord,
+  type TaskRunReceipt,
+  type TaskTransportFactory,
+} from '../services/task-service';
+import {
+  ensureCharacterTasksTable,
+  loadRunReceiptByIdempotencyKey,
+  loadRunReceiptByTaskId,
+  upsertTask,
+  type PersistedTaskRecord,
+} from '../services/persistence/task-record-dao';
+
+const CHEN: CharacterView = {
+  id: 'ch-chen',
+  name: '沉舟',
+  persona: '测试用角色。',
+  level: 1,
+  experience: 0,
+  agentKind: 'claude-code',
+  model: null,
+  skinId: null,
+  externalSessionId: null,
+};
+
+const DETECTED: DetectedAgent = {
+  kind: 'claude-code',
+  tier: 'T1',
+  installed: true,
+  status: 'installed',
+  version: '2.1.0',
+  path: '/usr/local/bin/claude',
+};
+
+/**
+ * 打桩 transport：**照传输层真实口径**回放 run 上下文 ——
+ *   注入了 runId ⇒ 流首 accepted + 每条事件盖 runId + seq（严格从 1）；
+ *   没注入 ⇒ 旧形状（无 runId / seq / accepted）。
+ */
+function stubTransport(
+  options: SpawnOptions | undefined,
+  settle: 'done' | 'accepted-only',
+): AsyncGenerator<TransportEvent> {
+  const runId = options?.runId;
+  if (runId === undefined || runId === '') {
+    return (async function* legacy(): AsyncGenerator<TransportEvent> {
+      yield { type: 'message', text: 'ok' };
+      yield { type: 'done', exitCode: 0, text: 'ok', sessionId: null };
+    })();
+  }
+  return (async function* withRunContext(): AsyncGenerator<TransportEvent> {
+    yield {
+      type: 'accepted',
+      receipt: { status: 'accepted', runId, kind: 'claude-code', binary: 'claude', startedAt: Date.now() },
+      runId,
+      seq: 1,
+    };
+    yield { type: 'message', text: 'ok', runId, seq: 2 };
+    if (settle === 'done') {
+      yield { type: 'done', exitCode: 0, text: 'ok', sessionId: null, runId, seq: 3 };
+    }
+  })();
+}
+
+interface Harness {
+  readonly service: ReturnType<typeof createTaskService>;
+  readonly manager: ReturnType<typeof createTaskManager>;
+  readonly store: CoreStore;
+  readonly spawnOptions: SpawnOptions[];
+  readonly persisted: TaskPersistRecord[];
+  start(): void;
+  seed(prompt: string, idempotencyKey?: string): CharacterTask;
+  statusOf(taskId: string): CharacterTask['status'] | undefined;
+}
+
+const harnessStops: Array<() => void> = [];
+
+function makeHarness(settle: 'done' | 'accepted-only'): Harness {
+  resetBus();
+  const store = createStore();
+  store.setState((state) => ({
+    ...state,
+    characters: [CHEN],
+    detectedAgents: [DETECTED],
+    units: [],
+  }));
+  const manager = createTaskManager({ store, now: () => 0 });
+  const spawnOptions: SpawnOptions[] = [];
+  const persisted: TaskPersistRecord[] = [];
+  const factory: TaskTransportFactory = (kind: AgentKind) => ({
+    spawn: (prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> => {
+      spawnOptions.push(options ?? {});
+      const run = stubTransport(options, settle);
+      return { [Symbol.asyncIterator]: () => run };
+    },
+  });
+  const service = createTaskService({
+    getState: () => store.getState(),
+    createTransport: factory,
+    taskManager: manager,
+    persistTask: (record) => {
+      persisted.push(record);
+    },
+    logger: () => { /* 测试不收日志 */ },
+  });
+  return {
+    service,
+    manager,
+    store,
+    spawnOptions,
+    persisted,
+    start: () => {
+      harnessStops.push(service.start());
+    },
+    seed: (prompt: string, idempotencyKey?: string) => {
+      const task = manager.assignTask(
+        idempotencyKey === undefined ? { characterId: CHEN.id, prompt } : { characterId: CHEN.id, prompt, idempotencyKey },
+      );
+      if (!task) throw new Error(`派发失败：${prompt}`);
+      return task;
+    },
+    statusOf: (taskId) => store.getState().tasks?.find((task) => task.id === taskId)?.status,
+  };
+}
+
+/** 让微任务跑几拍（执行环是 fire-and-forget 的异步链路）。 */
+async function flush(times = 40): Promise<void> {
+  for (let i = 0; i < times; i += 1) await Promise.resolve();
+}
+
+/** 等条件成立（带超时 —— 条件不成立时给一句人话，不挂死）。 */
+async function waitFor(predicate: () => boolean, label: string, timeoutMs = 5000): Promise<void> {
+  const start = Date.now();
+  while (!predicate()) {
+    if (Date.now() - start > timeoutMs) throw new Error(`等待超时：${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+}
+
+describe('S4 生产接线：派单侧 runId + 任务面回执（task_1797896411455_20）', () => {
+  afterEach(() => {
+    harnessStops.splice(0).forEach((stop) => stop());
+    resetBus();
+  });
+
+  test('⑧ 派单侧生成 runId 并注入 SpawnOptions.runId；回执带该轮 runId 与 seq 跨度', async () => {
+    const h = makeHarness('done');
+    h.start();
+
+    const task = h.seed('跑一轮');
+    await waitFor(() => h.statusOf(task.id) === 'completed', '任务收尾');
+
+    // 派单装配处确实注入了 runId（非空串）。
+    expect(h.spawnOptions).toHaveLength(1);
+    const injected = h.spawnOptions[0]?.runId;
+    expect(typeof injected).toBe('string');
+    expect((injected ?? '').length).toBeGreaterThan(0);
+
+    // 任务面回执：拿到**那一轮**的 runId + seq 跨度（accepted=1 / message=2 / done=3）。
+    const receipt = h.service.runReceipt?.(task.id) as TaskRunReceipt;
+    expect(receipt).not.toBeNull();
+    expect(receipt.runId).toBe(injected);
+    expect(receipt.firstRunId).toBe(injected);
+    expect(receipt.state).toBe('done');
+    expect(receipt.seqMax).toBe(3);
+    expect(receipt.eventCount).toBe(3);
+    expect(receipt.acceptedAt).toEqual(expect.any(Number));
+
+    // 落库快照上也带着同一份回执（受理那一刻就落 ⇒ 任务在跑时也能查原 run）。
+    const withReceipt = h.persisted.filter((record) => record.runReceipt !== undefined);
+    expect(withReceipt.length).toBeGreaterThan(0);
+    expect(withReceipt[withReceipt.length - 1]?.runReceipt?.runId).toBe(injected);
+  });
+
+  test('⑨ 受理 ≠ 完成：只受理没完成的一轮，回执 state=accepted（**不是** done）', async () => {
+    const h = makeHarness('accepted-only');
+    h.start();
+
+    const task = h.seed('只受理');
+    // 流自然结束却没有 done ⇒ 任务既有失败收尾（不是完成）。
+    await waitFor(() => h.statusOf(task.id) === 'failed', '任务失败收尾');
+
+    const receipt = h.service.runReceipt?.(task.id) as TaskRunReceipt;
+    expect(receipt).not.toBeNull();
+    expect(receipt.state).toBe('accepted');
+    expect(receipt.state).not.toBe('done');
+    // 受理事件到了（seq 1）、完成事件没来 ⇒ seq 跨度停在 2。
+    expect(receipt.seqMax).toBe(2);
+  });
+
+  test('⑩ 幂等键 → runId 可回查（进程内读口 + 落库读口）：受理结果未知时查原 run', async () => {
+    const h = makeHarness('done');
+    h.start();
+
+    const key = 'idem-s4-1';
+    const task = h.seed('幂等派单', key);
+    await waitFor(() => h.statusOf(task.id) === 'completed', '任务收尾');
+
+    const injected = h.spawnOptions[0]?.runId ?? '';
+
+    // 进程内读口：按幂等键能指回那一轮（原 run = firstRunId）。
+    const byKey = h.service.runReceiptByIdempotencyKey?.(key) as TaskRunReceipt;
+    expect(byKey).not.toBeNull();
+    expect(byKey.firstRunId).toBe(injected);
+    expect(byKey.idempotencyKey).toBe(key);
+
+    // 落库读口：同一口径（跨重启可查）—— 用真实 sql.js 适配器落一遍再读。
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-run-receipt-'));
+    const db = new Database(path.join(dir, 'receipt.sqlite'));
+    try {
+      await db.initialize();
+      ensureCharacterTasksTable(db);
+      const record: PersistedTaskRecord = {
+        id: task.id,
+        characterId: CHEN.id,
+        prompt: '幂等派单',
+        status: 'completed',
+        output: 'ok',
+        createdAt: 1,
+        startedAt: 2,
+        endedAt: 3,
+        idempotencyKey: key,
+        runReceipt: byKey,
+      };
+      upsertTask(db, record);
+
+      const loaded = loadRunReceiptByIdempotencyKey(db, key);
+      expect(loaded).not.toBeNull();
+      expect(loaded?.runId).toBe(injected);
+      expect(loaded?.firstRunId).toBe(injected);
+      expect(loaded?.state).toBe('done');
+      expect(loaded?.seqMax).toBe(3);
+      expect(loaded?.taskId).toBe(task.id);
+      // 按任务 id 也读得到同一行。
+      expect(loadRunReceiptByTaskId(db, task.id)?.runId).toBe(injected);
+    } finally {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('⑪ 零回退：不带 run 回执的快照落库 ⇒ 连回执表都不建（老库结构逐字不变）', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-run-receipt-zero-'));
+    const db = new Database(path.join(dir, 'zero.sqlite'));
+    try {
+      await db.initialize();
+      ensureCharacterTasksTable(db);
+      const record: PersistedTaskRecord = {
+        id: 'task_legacy',
+        characterId: CHEN.id,
+        prompt: '没有 run 上下文的老快照',
+        status: 'completed',
+        output: 'ok',
+        createdAt: 1,
+        startedAt: 2,
+        endedAt: 3,
+      };
+      upsertTask(db, record);
+
+      expect(
+        db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_run_receipts'")
+          .all(),
+      ).toEqual([]);
+      // 读口在表不存在时如实回 null（不抛）。
+      expect(loadRunReceiptByIdempotencyKey(db, 'idem-none')).toBeNull();
+      expect(loadRunReceiptByTaskId(db, 'task_legacy')).toBeNull();
+    } finally {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

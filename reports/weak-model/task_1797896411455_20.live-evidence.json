@@ -1,0 +1,98 @@
+{
+  "taskId": "task_1797898870919_1",
+  "finalStatus": "completed",
+  "injectedRunId": "run_mxxykfbj_1_dzm7b6",
+  "injectedRunIdCount": 1,
+  "eventTypes": [
+    "accepted",
+    "session",
+    "tool_use",
+    "tool_result",
+    "message",
+    "done"
+  ],
+  "seqs": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "distinctRunIds": [
+    "run_mxxykfbj_1_dzm7b6"
+  ],
+  "receiptObservations": [
+    {
+      "at": "2026-12-22T00:21:10.926Z",
+      "state": null,
+      "runId": null,
+      "seqMax": null
+    },
+    {
+      "at": "2026-12-22T00:21:10.977Z",
+      "state": "accepted",
+      "runId": "run_mxxykfbj_1_dzm7b6",
+      "seqMax": 1
+    },
+    {
+      "at": "2026-12-22T00:21:14.550Z",
+      "state": "done",
+      "runId": "run_mxxykfbj_1_dzm7b6",
+      "seqMax": 6
+    }
+  ],
+  "sawAcceptedDuringRun": true,
+  "finalReceipt": {
+    "taskId": "task_1797898870919_1",
+    "runId": "run_mxxykfbj_1_dzm7b6",
+    "firstRunId": "run_mxxykfbj_1_dzm7b6",
+    "idempotencyKey": "live-s4-run-context-1",
+    "kind": "claude-code",
+    "state": "done",
+    "seqMax": 6,
+    "eventCount": 6,
+    "acceptedAt": 1797898870931,
+    "settledAt": 1797898874538,
+    "updatedAt": 1797898874538
+  },
+  "receiptByIdempotencyKey": {
+    "taskId": "task_1797898870919_1",
+    "runId": "run_mxxykfbj_1_dzm7b6",
+    "firstRunId": "run_mxxykfbj_1_dzm7b6",
+    "idempotencyKey": "live-s4-run-context-1",
+    "kind": "claude-code",
+    "state": "done",
+    "seqMax": 6,
+    "eventCount": 6,
+    "acceptedAt": 1797898870931,
+    "settledAt": 1797898874538,
+    "updatedAt": 1797898874538
+  },
+  "dbReceiptByIdempotencyKey": {
+    "taskId": "task_1797898870919_1",
+    "runId": "run_mxxykfbj_1_dzm7b6",
+    "firstRunId": "run_mxxykfbj_1_dzm7b6",
+    "idempotencyKey": "live-s4-run-context-1",
+    "kind": "claude-code",
+    "state": "done",
+    "seqMax": 6,
+    "eventCount": 6,
+    "acceptedAt": 1797898870931,
+    "settledAt": 1797898874538,
+    "updatedAt": 1797898874538
+  },
+  "dbReceiptByTaskId": {
+    "taskId": "task_1797898870919_1",
+    "runId": "run_mxxykfbj_1_dzm7b6",
+    "firstRunId": "run_mxxykfbj_1_dzm7b6",
+    "idempotencyKey": "live-s4-run-context-1",
+    "kind": "claude-code",
+    "state": "done",
+    "seqMax": 6,
+    "eventCount": 6,
+    "acceptedAt": 1797898870931,
+    "settledAt": 1797898874538,
+    "updatedAt": 1797898874538
+  }
+}

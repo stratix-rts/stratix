@@ -231,6 +231,17 @@ export interface PersistedTaskRecord {
   /** 计划重提次数与真实前置依赖（task-214 契约增补⑦⑧，`task_meta` JSON）。 */
   readonly resubmissionCount?: number;
   readonly dependsOn?: readonly string[];
+  /**
+   * **run 回执**（@since task_1797896411455_20 · Agent 兼容 S4）—— 本条快照所属那一轮的
+   *   run 事实：runId + 受理 / 完成两态 + 观测到的 seq 跨度。
+   *
+   * why 不落 `character_tasks` 的列：那张表的 DDL 与 `src/stratix-database/StratixDatabase.ts`
+   *   **同构且两处同步改**（见本文件 CHARACTER_TASKS_DDL 注释），加列要连那份镜像与
+   *   「两处 DDL 同构」的断言一起动 —— 那是另一条线的写域。run 回执是**独立表**
+   *   （`task_run_receipts`，见下），一行 = 一条任务当前这一轮的受理事实。
+   * 缺省 = 这条快照不带 run 上下文（老写方逐字不变 ⇒ 不写回执行）。
+   */
+  readonly runReceipt?: PersistedTaskRunReceipt;
 }
 
 /** 词表导出给 IPC 校验层用（主进程拒绝表外 status，别让脏词进 CHECK 约束炸 IPC）。 */
@@ -698,6 +709,240 @@ export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord):
     record.cancelledAt ?? null,
     record.rejectedAt ?? null
   );
+  // —— run 回执（@since S4）——
+  //   随任务快照**旁挂**落一行（一任务一行，覆盖写；见 TASK_RUN_RECEIPTS_TABLE 注释）。
+  //   why 形状不对就跳过而不是抛：任务行已经落成功，回执是**辅助事实** ——
+  //   宁可没有回执（读口按缺省），也不要把任务快照的落库判成失败。
+  if (record.runReceipt !== undefined) {
+    const receipt = normalizeRunReceipt(record.runReceipt);
+    if (receipt !== null) upsertTaskRunReceipt(db, receipt);
+  }
+}
+
+// ============================================================================
+// run 回执（@since task_1797896411455_20 · Agent 兼容 S4）
+// ============================================================================
+
+/**
+ * **run 回执表**（Agent 兼容 S4）—— 一行 = 一条任务**当前这一轮**的 run 受理事实。
+ *
+ * why 独立表而不给 `character_tasks` 加列：那张表的 DDL 与
+ *   `src/stratix-database/StratixDatabase.ts` **同构且两处同步改**（加列要连那份镜像一起动，
+ *   那是另一条线的写域）；run 回执是**旁挂**事实（一任务一行、可独立回查），塞进任务行
+ *   会把「任务快照」与「run 受理记录」两种语义搅在一行。
+ * why 一任务一行（不是一行一个 run）：一条任务可能有多轮（首发 / 续段 / steer / 拉取回合），
+ *   一轮一个 run ⇒ 按 run 落行会**随轮次无界增长**（性能红线：数据不许无限长）。
+ *   按任务落行 ⇒ 行数上界 = 任务数；每轮覆盖同一行（run_id / state / seq 跨度刷新）。
+ *
+ * 建表口径：IF NOT EXISTS + **懒建**（第一次写回执时才建）——
+ *   不进 `ensureCharacterTasksTable` 的开机路径 ⇒ 不带 run 上下文的库**表结构逐字不变**
+ *   （零回退：不启用 run 上下文的老库连多一张表都没有）。
+ */
+export const TASK_RUN_RECEIPTS_TABLE = 'task_run_receipts';
+
+/**
+ * run 回执的终态词表（@since S4）——
+ *   `accepted` = **已受理**（进程已拉起、本轮在跑，**≠ 完成**）；
+ *   `done` = **已完成**（本轮成功收尾）；`error` = 出错收尾。
+ * why 这三个值：与传输层事件词表逐字同源（`accepted` / `done` / `error`）——
+ *   受理 ≠ 完成是 AGENT-COMPAT §7.3 的硬口径，回执面不许另造近义词。
+ */
+export const TASK_RUN_STATES = ['accepted', 'done', 'error'] as const;
+
+/** run 回执的终态（见 {@link TASK_RUN_STATES}）。 */
+export type TaskRunState = (typeof TASK_RUN_STATES)[number];
+
+/** run 回执表的一行（= 一条任务当前这一轮的受理事实）。 */
+export interface PersistedTaskRunReceipt {
+  /** 任务 id（行键）。 */
+  readonly taskId: string;
+  /** 本轮（最近一次派发）的 runId —— 传输层事件上的 runId 就是它。 */
+  readonly runId: string;
+  /**
+   * 该任务**首次**派发的 runId（幂等重放口径：AGENT-COMPAT §7.6「同一 idempotencyKey
+   *   重放返回首次 task/run」⇒ 回查要能指回**原 run**，不是最新那次）。
+   */
+  readonly firstRunId: string;
+  /** 幂等派单键（回查索引列）；缺省 = 这条任务没有幂等键。 */
+  readonly idempotencyKey?: string;
+  /** agent 种类（受理时的 adapter 种类）。 */
+  readonly kind: string;
+  /** 终态：accepted = 已受理（≠ 完成）/ done = 已完成 / error = 出错收尾。 */
+  readonly state: TaskRunState;
+  /** 该 run 观测到的最大 seq（流内从 1 连续递增 —— 传输层保证）。 */
+  readonly seqMax: number;
+  /** 该 run 观测到的事件条数。 */
+  readonly eventCount: number;
+  /** 受理时刻（accepted 回执的 startedAt）。 */
+  readonly acceptedAt?: number;
+  /** 收尾时刻（done / error 被观测到的时刻）。 */
+  readonly settledAt?: number;
+  /** 回执更新时间（落库时刻）。 */
+  readonly updatedAt: number;
+}
+
+/** run 回执的形状校验（写侧闸）：形状不对 ⇒ 不落（宁可没有回执，不要半条回执）。 */
+function normalizeRunReceipt(value: unknown): PersistedTaskRunReceipt | null {
+  if (value === null || typeof value !== 'object') return null;
+  const raw = value as Partial<PersistedTaskRunReceipt>;
+  if (typeof raw.taskId !== 'string' || raw.taskId.length === 0) return null;
+  if (typeof raw.runId !== 'string' || raw.runId.length === 0) return null;
+  if (typeof raw.firstRunId !== 'string' || raw.firstRunId.length === 0) return null;
+  if (typeof raw.state !== 'string' || !(TASK_RUN_STATES as readonly string[]).includes(raw.state)) return null;
+  const state = raw.state as TaskRunState;
+  const seqMax = typeof raw.seqMax === 'number' && Number.isFinite(raw.seqMax) ? raw.seqMax : 0;
+  const eventCount =
+    typeof raw.eventCount === 'number' && Number.isFinite(raw.eventCount) ? raw.eventCount : 0;
+  const updatedAt = typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0;
+  return {
+    taskId: raw.taskId,
+    runId: raw.runId,
+    firstRunId: raw.firstRunId,
+    ...(typeof raw.idempotencyKey === 'string' && raw.idempotencyKey.length > 0
+      ? { idempotencyKey: raw.idempotencyKey }
+      : {}),
+    kind: typeof raw.kind === 'string' ? raw.kind : '',
+    state,
+    seqMax,
+    eventCount,
+    ...(typeof raw.acceptedAt === 'number' && Number.isFinite(raw.acceptedAt)
+      ? { acceptedAt: raw.acceptedAt }
+      : {}),
+    ...(typeof raw.settledAt === 'number' && Number.isFinite(raw.settledAt)
+      ? { settledAt: raw.settledAt }
+      : {}),
+    updatedAt,
+  };
+}
+
+/** 建回执表 + 回查索引（IF NOT EXISTS：幂等；懒建 ⇒ 只有真跑过 run 的库才有这张表）。 */
+export function ensureTaskRunReceiptsTable(db: SqliteDatabaseLike): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ${TASK_RUN_RECEIPTS_TABLE} (
+      task_id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL,
+      first_run_id TEXT NOT NULL,
+      idempotency_key TEXT,
+      kind TEXT NOT NULL DEFAULT '',
+      state TEXT NOT NULL CHECK (state IN ('accepted', 'done', 'error')),
+      seq_max INTEGER NOT NULL DEFAULT 0,
+      event_count INTEGER NOT NULL DEFAULT 0,
+      accepted_at INTEGER,
+      settled_at INTEGER,
+      updated_at INTEGER NOT NULL
+    )`);
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_${TASK_RUN_RECEIPTS_TABLE}_idempotency
+    ON ${TASK_RUN_RECEIPTS_TABLE} (idempotency_key)`);
+}
+
+/**
+ * 落一条 run 回执（一任务一行 ⇒ 覆盖写）。
+ *
+ * why 覆盖写而不是追加：同一任务多轮共用一行（见本节表注释的「一任务一行」口径）。
+ * why `first_run_id` 用 COALESCE 口径外的直写：它**只增不改**（首次派发那一轮定下的），
+ *   写方带的就是首次值 ⇒ 直写即可（写方缺这个键时保留旧值）。
+ */
+export function upsertTaskRunReceipt(db: SqliteDatabaseLike, receipt: PersistedTaskRunReceipt): void {
+  const normalized = normalizeRunReceipt(receipt);
+  if (normalized === null) throw new Error('run 回执形状非法');
+  ensureTaskRunReceiptsTable(db);
+  db.prepare(`
+    INSERT INTO ${TASK_RUN_RECEIPTS_TABLE}
+      (task_id, run_id, first_run_id, idempotency_key, kind, state, seq_max, event_count, accepted_at, settled_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(task_id) DO UPDATE SET
+      run_id = excluded.run_id,
+      first_run_id = CASE WHEN excluded.first_run_id <> '' THEN excluded.first_run_id
+        ELSE ${TASK_RUN_RECEIPTS_TABLE}.first_run_id END,
+      idempotency_key = COALESCE(excluded.idempotency_key, ${TASK_RUN_RECEIPTS_TABLE}.idempotency_key),
+      kind = excluded.kind,
+      state = excluded.state,
+      seq_max = excluded.seq_max,
+      event_count = excluded.event_count,
+      accepted_at = COALESCE(excluded.accepted_at, ${TASK_RUN_RECEIPTS_TABLE}.accepted_at),
+      settled_at = excluded.settled_at,
+      updated_at = excluded.updated_at
+  `).run(
+    normalized.taskId,
+    normalized.runId,
+    normalized.firstRunId,
+    normalized.idempotencyKey ?? null,
+    normalized.kind,
+    normalized.state,
+    normalized.seqMax,
+    normalized.eventCount,
+    normalized.acceptedAt ?? null,
+    normalized.settledAt ?? null,
+    normalized.updatedAt,
+  );
+}
+
+/** 回执行 → 记录（读口宽容：坏行按缺省字段归一，不抛）。 */
+function toRunReceiptRow(row: unknown): PersistedTaskRunReceipt | null {
+  if (row === null || typeof row !== 'object') return null;
+  const raw = row as Record<string, unknown>;
+  if (typeof raw.task_id !== 'string' || typeof raw.run_id !== 'string') return null;
+  const state = typeof raw.state === 'string' && (TASK_RUN_STATES as readonly string[]).includes(raw.state)
+    ? (raw.state as TaskRunState)
+    : 'accepted';
+  return {
+    taskId: raw.task_id,
+    runId: raw.run_id,
+    firstRunId: typeof raw.first_run_id === 'string' ? raw.first_run_id : raw.run_id,
+    ...(typeof raw.idempotency_key === 'string' && raw.idempotency_key.length > 0
+      ? { idempotencyKey: raw.idempotency_key }
+      : {}),
+    kind: typeof raw.kind === 'string' ? raw.kind : '',
+    state,
+    seqMax: typeof raw.seq_max === 'number' ? raw.seq_max : 0,
+    eventCount: typeof raw.event_count === 'number' ? raw.event_count : 0,
+    ...(typeof raw.accepted_at === 'number' ? { acceptedAt: raw.accepted_at } : {}),
+    ...(typeof raw.settled_at === 'number' ? { settledAt: raw.settled_at } : {}),
+    updatedAt: typeof raw.updated_at === 'number' ? raw.updated_at : 0,
+  };
+}
+
+/**
+ * 按任务 id 读 run 回执（读口宽容：表还没建 / 读失败 ⇒ null，不抛）。
+ *
+ * why 不抛：回执是**旁挂**事实 —— 读不到回执不该把调用方的回路打断
+ *   （与本文件其余读口「坏数据按缺省」同一条纪律）。
+ */
+export function loadRunReceiptByTaskId(
+  db: SqliteDatabaseLike,
+  taskId: string,
+): PersistedTaskRunReceipt | null {
+  try {
+    const row = db
+      .prepare(`SELECT * FROM ${TASK_RUN_RECEIPTS_TABLE} WHERE task_id = ?`)
+      .get(taskId);
+    return toRunReceiptRow(row);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 按**幂等派单键**读 run 回执（AGENT-COMPAT §7.6「受理结果未知时查原 run」的可执行落点）。
+ *
+ * 口径：命中**该幂等键下最早落的那条**（原 run）—— 重放按「首次 task/run」返回，
+ *   回查也要能指回同一个 run，不是最新那次。
+ */
+export function loadRunReceiptByIdempotencyKey(
+  db: SqliteDatabaseLike,
+  idempotencyKey: string,
+): PersistedTaskRunReceipt | null {
+  try {
+    const row = db
+      .prepare(
+        `SELECT * FROM ${TASK_RUN_RECEIPTS_TABLE} WHERE idempotency_key = ? ORDER BY rowid ASC LIMIT 1`,
+      )
+      .get(idempotencyKey);
+    return toRunReceiptRow(row);
+  } catch {
+    return null;
+  }
 }
 
 /** `task_meta` 列的键集（SAC A1）：记录上的结构化字段 ↔ 一段可空 JSON。 */

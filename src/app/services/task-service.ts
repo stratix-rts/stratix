@@ -424,6 +424,13 @@ import {
   resolveMemoContextBlock,
   type MemoContextSource,
 } from './memo-context-block';
+// run 回执的**持久化形状**（@since task_1797896411455_20 · Agent 兼容 S4）——
+//   类型单向引用（import type ⇒ 运行期无依赖边 ⇒ 不进客户端静态 import 图）；
+//   形状的**唯一出处**在 DAO（落点那侧），任务面只搬运不另立一份。
+import type {
+  PersistedTaskRunReceipt,
+  TaskRunState as PersistedTaskRunState,
+} from './persistence/task-record-dao';
 import {
   resolveProjectContextBlock,
   type ProjectContextSource,
@@ -819,7 +826,31 @@ export interface TaskPersistRecord {
    * 与 core 的 CharacterTask.programId 一一对应，随快照搬运；缺省 = 不属于任何 program。
    */
   readonly programId?: string;
+  /**
+   * **run 回执**（@since task_1797896411455_20 · Agent 兼容 S4）—— 本条快照所属那一轮的
+   *   run 事实：runId + 受理 / 完成两态 + 观测到的 seq 跨度。
+   *
+   * why 走独立表（不落 character_tasks 的列）：那张表的 DDL 与 StratixDatabase **同构**、
+   *   两处同步改（加列要连那份镜像一起动 —— 那是另一条线的写域）；run 回执是**旁挂**事实。
+   * 缺省 = 这条快照不带 run 上下文（老写方逐字不变 ⇒ 落库面逐字不变）。
+   */
+  readonly runReceipt?: TaskRunReceipt;
 }
+
+/**
+ * **run 回执终态**（@since task_1797896411455_20 · Agent 兼容 S4）——
+ *   `accepted` = **已受理**（进程已拉起、本轮在跑 —— **≠ 完成**）；
+ *   `done` = **已完成**；`error` = 出错收尾。
+ * why 与传输层事件词表逐字同源（accepted / done / error）：受理 ≠ 完成是 AGENT-COMPAT §7.3
+ *   的硬口径，回执面不许另造近义词。
+ */
+export type TaskRunState = PersistedTaskRunState;
+
+/**
+ * **任务面 run 回执**（@since task_1797896411455_20 · Agent 兼容 S4）——
+ *   一条任务**当前这一轮**的 run 受理事实（形状 = 落库那一行，见 task_run_receipts）。
+ */
+export type TaskRunReceipt = PersistedTaskRunReceipt;
 
 // ---- 守门与占位文案（导出供单测断言，别在测试里抄一遍字符串）----
 
@@ -3694,6 +3725,24 @@ export interface TaskService {
    */
   taskExecutionSite?(taskId: string): ExecutionSiteState;
   /**
+   * **run 回执读口**（@since task_1797896411455_20 · Agent 兼容 S4）——
+   *   该任务**当前这一轮**的受理事实：runId + 受理 / 完成两态 + 观测到的 seq 跨度。
+   *
+   * 口径：`accepted` = **已受理**（进程已拉起、本轮在跑 —— **≠ 完成**）/ `done` = 已完成 /
+   *   `error` = 出错收尾；没跑过 run（还没派发 / 派发被熔断器拒了）⇒ null（如实说「没有」）。
+   * 缺省 = 不接（宿主没这个读口时，调用方如实回「没有回执」）。
+   */
+  runReceipt?(taskId: string): TaskRunReceipt | null;
+  /**
+   * **按幂等派单键查原 run**（@since task_1797896411455_20 · S4）——
+   *   AGENT-COMPAT §7.6「受理结果未知时查原 request/run，不能新建一单碰运气」的进程内落点。
+   *
+   * 口径：命中该幂等键**首次派发**的那一轮（`firstRunId`）⇒ 回执里同时带着
+   *   `firstRunId`（原 run）与 `runId`（当前轮）；没这个幂等键 ⇒ null。
+   * 跨重启的落点见 DAO 的 `loadRunReceiptByIdempotencyKey`（同口径）。
+   */
+  runReceiptByIdempotencyKey?(idempotencyKey: string): TaskRunReceipt | null;
+  /**
    * 运行中追加一条指令（steer，mission_1796770596115_10 S2）：中止当前轮，有会话 id 就同会话续一轮，
    * 没有就重发原合同并带上追加指令；状态全程保持 running。只认 running 且本进程有执行现场的任务。
    */
@@ -5205,7 +5254,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   const persist = (record: TaskPersistRecord): void => {
     if (!deps.persistTask) return;
     try {
-      deps.persistTask(withTaskSessionId(record));
+      // 快照带上 run 回执（@since S4）：回执是快照上的**可选字段** ⇒ 没跑过 run 的任务
+      //   快照逐字不变（零回退）；跑过的任务回执随快照落库（受理那一刻就落 ⇒ 在跑也能查）。
+      deps.persistTask(withTaskSessionId(withRunReceipt(record)));
     } catch (error) {
       logger(`[task-service] 任务落库回调抛错（${record.id}/${record.status}）：${describe(error)}`);
     }
@@ -5279,6 +5330,194 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         ? accumulated.slice(accumulated.length - MAX_TASK_SUMMARY_LEN)
         : accumulated;
     persist({ ...taskEventToRecord(current), output: tail });
+  };
+
+  // ==========================================================================
+  // run 上下文：派单侧生成 runId + 任务面回执（@since task_1797896411455_20 · Agent 兼容 S4）
+  // ==========================================================================
+  //
+  // 口径总览（AGENT-COMPAT §7.3 / §7.4 / §7.6）：
+  //   ① **分配权在派单侧**：传输层只透传 `SpawnOptions.runId`、不生成不改写
+  //      （见 SpawnOptions.runId 的注释）；本层在**派单装配处**生成。
+  //   ② **粒度 = 一次 transport 派发（一个 run）**：一个 runId 对应一条事件流，
+  //      该流内 `seq` 从 1 连续递增、无重复（传输层保证）。
+  //      why 不按「任务回合」给：瞬时过载退避会**重拉同一回合**（多次派发）⇒ 一个回合可能
+  //      多个 runId；按派发给 ⇒ 每个 runId 的 seq 口径始终自洽（不会出现同一 runId 下 seq 重复）。
+  //   ③ **受理 ≠ 完成**：`accepted` 只表示「进程已拉起、本轮在跑」；`done` 才表示本轮完成。
+  //      任务面把两态分别记进回执（state = accepted / done / error）—— 不许把受理渲染成完成。
+
+  /**
+   * 派单侧生成 runId（@since S4）—— 传输层不分配（见上 ①）。
+   *
+   * 形状：`run_<时刻36>_<序号36>_<随机36>` —— 时刻给人读、序号保证同进程内不重复、
+   *   随机段保证跨进程/跨时刻不撞（同一条任务的重试轮次各拿一个）。
+   */
+  let runIdSeq = 0;
+  const nextRunId = (): string => {
+    runIdSeq += 1;
+    const stamp = (deps.now?.() ?? Date.now()).toString(36);
+    const salt = Math.random().toString(36).slice(2, 8);
+    return `run_${stamp}_${runIdSeq.toString(36)}_${salt}`;
+  };
+
+  /**
+   * run 回执台账（进程内）：taskId → 该任务当前这一轮的受理事实。
+   *
+   * why 有界：任务可以无限制地派（性能红线：数据不许无限长）⇒ 超过
+   *   {@link MAX_TASK_RUN_RECEIPTS} 就淘汰**最老**的那条（Map 的插入序 = 写入序）。
+   *   落库那份（`task_run_receipts`）按任务数封顶，不受这个上限约束。
+   */
+  const MAX_TASK_RUN_RECEIPTS = 200;
+  const taskRunReceipts = new Map<string, TaskRunReceipt>();
+  /**
+   * 幂等派单键 → 任务 id（进程内索引；AGENT-COMPAT §7.6「受理结果未知时查原 run」的进程内落点）。
+   * 落库那份索引在 `task_run_receipts.idempotency_key` 上（跨重启可查）。
+   */
+  const runTaskIdByIdempotencyKey = new Map<string, string>();
+
+  /** 台账淘汰（超上限时丢最老的一条，并清掉指向它的幂等索引）。 */
+  const trimRunReceipts = (): void => {
+    while (taskRunReceipts.size > MAX_TASK_RUN_RECEIPTS) {
+      const oldest = taskRunReceipts.keys().next();
+      if (oldest.done) break;
+      taskRunReceipts.delete(oldest.value);
+      for (const [key, taskId] of runTaskIdByIdempotencyKey) {
+        if (taskId === oldest.value) runTaskIdByIdempotencyKey.delete(key);
+      }
+    }
+  };
+
+  /**
+   * 一轮派发的 run 观察器（@since S4）——
+   *   消费 transport 事件时把「受理 / 完成 / 出错」与 seq 跨度记进台账。
+   */
+  interface RunObserver {
+    /** 本轮 runId（注入 `SpawnOptions.runId` 的那个）。 */
+    readonly runId: string;
+    /** 观测一条 transport 事件（不属于本轮的事件一律忽略 —— 见下「归属判据」）。 */
+    observe(event: TransportEvent): void;
+  }
+
+  /**
+   * 开一轮 run（派单装配处调用）：建观察器 + 备好回执骨架。
+   *
+   * 归属判据：**只有带上本轮 runId 的事件**才算本轮的事件 ——
+   *   熔断器快失败事件（rate_limited，自己造的、不经 transport）与退避环的合成事件
+   *   都**没有** runId ⇒ 不算本轮事件（那一轮压根没起进程，回执不该冒充「跑过一轮」）。
+   */
+  const beginRun = (task: CharacterTask, kind: AgentKind, runId: string): RunObserver => {
+    const taskId = task.id;
+    const idempotencyKey = task.idempotencyKey;
+    /** 该任务**首次**派发的 runId（幂等重放口径：§7.6「返回首次 task/run」）。 */
+    const firstRunId = taskRunReceipts.get(taskId)?.firstRunId ?? runId;
+    let state: TaskRunState = 'accepted';
+    let seqMax = 0;
+    let eventCount = 0;
+    let acceptedAt: number | undefined;
+    let settledAt: number | undefined;
+    /** 期望的下一个 seq（流内从 1 连续递增 —— 断了要如实说）。 */
+    let expectedSeq = 1;
+
+    /** 回执快照（不可变对象 —— 每次变更重建一份，台账里不留可变引用）。 */
+    const snapshot = (): TaskRunReceipt => ({
+      taskId,
+      runId,
+      firstRunId,
+      ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+      kind,
+      state,
+      seqMax,
+      eventCount,
+      ...(acceptedAt !== undefined ? { acceptedAt } : {}),
+      ...(settledAt !== undefined ? { settledAt } : {}),
+      updatedAt: Date.now(),
+    });
+
+    /** 把回执写进台账（+ 幂等索引）。 */
+    const publish = (): void => {
+      taskRunReceipts.set(taskId, snapshot());
+      if (idempotencyKey !== undefined && !runTaskIdByIdempotencyKey.has(idempotencyKey)) {
+        runTaskIdByIdempotencyKey.set(idempotencyKey, taskId);
+      }
+      trimRunReceipts();
+    };
+
+    return {
+      runId,
+      observe: (event: TransportEvent): void => {
+        if (event.runId !== runId) return; // 不属于本轮的事件（熔断器 / 合成事件）—— 忽略
+        eventCount += 1;
+        if (typeof event.seq === 'number') {
+          if (event.seq !== expectedSeq) {
+            // seq 断裂（重复 / 跳号）—— 如实记一行，不静默吞（传输层保证从 1 连续递增）。
+            logger(`[task-service] run 事件 seq 断裂（${taskId}/${runId}）：期望 ${expectedSeq}，实到 ${event.seq}`);
+          }
+          expectedSeq = event.seq + 1;
+          if (event.seq > seqMax) seqMax = event.seq;
+        }
+        if (event.type === 'accepted') {
+          // 受理：**只表示进程已拉起、本轮在跑**（≠ 完成）。
+          state = 'accepted';
+          acceptedAt = event.receipt.startedAt;
+          publish();
+          // 受理那一刻就把回执落库 —— 「受理结果未知时查原 run」要能查得到（§7.6）。
+          persistRunReceipt(taskId);
+          return;
+        }
+        if (event.type === 'done') {
+          state = 'done';
+          settledAt = Date.now();
+          publish();
+          return;
+        }
+        if (event.type === 'error') {
+          state = 'error';
+          settledAt = Date.now();
+          publish();
+          return;
+        }
+        // 中间事件（message / tool_use / tool_result / session）：进度如实记进回执
+        //   （seq 跨度是**观测到**的当前值 —— 收尾时随终态快照一起落库）。
+        publish();
+      },
+    };
+  };
+
+  /** 快照带上该任务的 run 回执（没跑过 run ⇒ 不带这个键 ⇒ 老快照逐字不变）。 */
+  const withRunReceipt = (record: TaskPersistRecord): TaskPersistRecord => {
+    const receipt = taskRunReceipts.get(record.id);
+    if (!receipt) return record;
+    return { ...record, runReceipt: receipt };
+  };
+
+  /**
+   * 把当前回执连同任务快照落库（受理那一刻就落 ⇒ 任务**在跑时**也能查原 run）。
+   *
+   * why 走既有落库口（persist）：那是任务快照的唯一写路径；回执是快照上的**可选字段** ⇒
+   *   落库层（DAO）顺带写回执行 —— 不另开一条写通道（两处写 = 两份真相）。
+   */
+  const persistRunReceipt = (taskId: string): void => {
+    const current = coreTaskById(taskId);
+    if (!current) return;
+    persist(taskEventToRecord(current));
+  };
+
+  /**
+   * run 回执读口（按任务 id）：该任务当前这一轮的受理事实；没跑过 run ⇒ null。
+   *
+   * why 读口在服务上而不只在库里：库那份要经 DAO 读（跨重启可查），这份是**进程内即时**读口
+   *   （运行中的任务问「这一轮受理了没」不必绕库）。
+   */
+  const runReceipt = (taskId: string): TaskRunReceipt | null => taskRunReceipts.get(taskId) ?? null;
+
+  /**
+   * run 回执读口（按**幂等派单键**）—— AGENT-COMPAT §7.6「受理结果未知时查原 request/run，
+   * 不能新建一单碰运气」的可执行落点（进程内版；跨重启版见 DAO 的 loadRunReceiptByIdempotencyKey）。
+   */
+  const runReceiptByIdempotencyKey = (idempotencyKey: string): TaskRunReceipt | null => {
+    const taskId = runTaskIdByIdempotencyKey.get(idempotencyKey);
+    if (taskId === undefined) return null;
+    return taskRunReceipts.get(taskId) ?? null;
   };
 
   // ==========================================================================
@@ -6442,9 +6681,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             `；裁决 ${info.action === 'kill' ? '判死 idle_timeout' : '豁免顺延'}`
         );
       };
+      // run 上下文（@since task_1797896411455_20 · S4）：派单侧生成 runId 并注入 ——
+      //   本轮事件流因此带上 runId + seq，流首多一条 accepted 受理事件（受理 ≠ 完成）。
+      const pullRunId = nextRunId();
+      const pullRun = beginRun(task, kind, pullRunId);
       for await (const event of transport.spawn(prompt, {
         sessionId: null,
         ...executionOptionsFor(task),
+        runId: pullRunId,
         // 车道画像 idle 窗口（@since task_1797493732943_7）：与首发同一优先级链
         //   （任务值 > 车道值 > deps > 不启用）；键缺省不设 = 行为不变。
         ...(task.idleTimeoutMs === undefined && pullLane?.idleTimeoutMs !== undefined
@@ -6459,6 +6703,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         workspace: workspaceSegmentOf(lease ?? null),
         referenceFiles: task.referenceFiles,
       })) {
+        // run 回执观测（@since S4）：受理 / 完成两态 + seq 跨度（先观测，再走既有分支）。
+        pullRun.observe(event);
         if (event.type === 'message') {
           output += event.text;
           const now = Date.now();
@@ -8460,6 +8706,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
            *   （**不加任何生成器包装** ⇒ 正常路径的微任务跳数与 R2 之前逐字相同）；
            *   合成轮 = 退避环裁决出来的单事件流（耗尽 / 等待期间被中止）。
            */
+          // run 上下文（@since S4）：**每次派发**一个 runId（重拉 = 新的一次派发 ⇒ 新 runId；
+          //   每个 runId 内的 seq 从 1 连续递增 —— 见本文件「run 上下文」小节口径 ②）。
+          const steerRunId = nextRunId();
+          const steerRun = beginRun(task, kind, steerRunId);
           const source =
             syntheticEvent !== null
               ? singleEventStream(syntheticEvent)
@@ -8467,6 +8717,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                   sessionId: steer.mode === 'resume' ? (taskSessionIds.get(task.id) ?? null) : null,
                   signal: round.controller.signal,
                   ...executionOptionsFor(task),
+                  runId: steerRunId,
                   // 车道画像 idle 窗口（@since task_1797493732943_7）：与首发同一优先级链
                   //   （任务值 > 车道值 > deps > 不启用）；键缺省不设 = 行为不变。
                   ...(task.idleTimeoutMs === undefined && steerLane?.idleTimeoutMs !== undefined
@@ -8483,6 +8734,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                   referenceFiles: task.referenceFiles,
                 });
           for await (const event of source) {
+            // run 回执观测（@since S4）：受理 / 完成两态 + seq 跨度（**先观测**：瞬时过载那条
+            //   error 也是本轮事件，回执要如实记它出过错；再走既有分支）。
+            steerRun.observe(event);
             if (syntheticEvent === null && isTransientOverloadEvent(event)) {
               // 瞬时过载 ⇒ 这一轮**不上送**（由退避环处置：要么重拉，要么带累计证据上送）。
               transientFailure = event;
@@ -8749,6 +9003,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
          * 本轮的数据源（@since task_1797551191227_17_17）：正常轮 = `transport.spawn(...)` 本身；
          *   合成轮 = 退避环裁决出来的单事件流（耗尽 / 等待期间被中止）。
          */
+        // run 上下文（@since S4）：**每次派发**一个 runId（重拉 = 新的一次派发 ⇒ 新 runId；
+        //   每个 runId 内的 seq 从 1 连续递增 —— 见本文件「run 上下文」小节口径 ②）。
+        const firstRoundRunId = nextRunId();
+        const firstRoundRun = beginRun(task, kind, firstRoundRunId);
         const source =
           syntheticEvent !== null
             ? singleEventStream(syntheticEvent)
@@ -8756,6 +9014,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                 sessionId: restartResume?.sessionId ?? null,
                 signal: activeRuns.get(task.characterId)?.controller.signal,
                 ...executionOptionsFor(task),
+                // run 上下文（@since S4）：派单侧生成的 runId（本轮注入 ⇒ 事件带 runId + seq）。
+                runId: firstRoundRunId,
                 // 车道画像 idle 窗口（@since task_1797493732943_7）：优先级
                 //   任务显式值 > 车道画像 > 服务级 deps > 缺省不启用 —— 任务值已在
                 //   executionOptionsFor 里展开，这里只在「任务没点名」时补车道值（不覆盖任务值）；
@@ -8784,6 +9044,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                   : {}),
               });
         for await (const event of source) {
+          // run 回执观测（@since S4）：受理 / 完成两态 + seq 跨度（**先观测**：瞬时过载那条
+          //   error 也是本轮事件，回执要如实记它出过错；再走既有分支）。
+          firstRoundRun.observe(event);
           if (syntheticEvent === null && isTransientOverloadEvent(event)) {
             // 瞬时过载 ⇒ 这一轮**不上送**（由退避环处置：要么重拉，要么带累计证据上送）。
             transientFailure = event;
@@ -9055,6 +9318,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
          * 本轮的数据源（@since task_1797551191227_17_17）：正常轮 = `transport.spawn(...)` 本身；
          *   合成轮 = 退避环裁决出来的单事件流（耗尽 / 等待期间被中止）。
          */
+        // run 上下文（@since S4）：**每次派发**一个 runId（重拉 = 新的一次派发 ⇒ 新 runId；
+        //   每个 runId 内的 seq 从 1 连续递增 —— 见本文件「run 上下文」小节口径 ②）。
+        const continuationRunId = nextRunId();
+        const continuationRun = beginRun(task, kind, continuationRunId);
         const source =
           syntheticEvent !== null
             ? singleEventStream(syntheticEvent)
@@ -9062,6 +9329,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                 sessionId,
                 signal: activeRuns.get(task.characterId)?.controller.signal,
                 ...executionOptionsFor(task),
+                // run 上下文（@since S4）：派单侧生成的 runId（本轮注入 ⇒ 事件带 runId + seq）。
+                runId: continuationRunId,
                 // 车道画像 idle 窗口（@since task_1797493732943_7）：与首发同一优先级链
                 //   （任务值 > 车道值 > deps > 不启用）；键缺省不设 = 行为不变。
                 ...(task.idleTimeoutMs === undefined && continuationLane?.idleTimeoutMs !== undefined
@@ -9087,6 +9356,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                   : {}),
               });
         for await (const event of source) {
+          // run 回执观测（@since S4）：受理 / 完成两态 + seq 跨度（**先观测**：瞬时过载那条
+          //   error 也是本轮事件，回执要如实记它出过错；再走既有分支）。
+          continuationRun.observe(event);
           if (syntheticEvent === null && isTransientOverloadEvent(event)) {
             // 瞬时过载 ⇒ 这一轮**不上送**（由退避环处置：要么重拉，要么带累计证据上送）。
             transientFailure = event;
@@ -9962,6 +10234,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     stopTask,
     // 执行体在场只读探针（@since task_1797792082052_2 · mission_103 P1）：孤儿任务的受控出口靠它。
     taskExecutionSite,
+    // run 回执读口（@since task_1797896411455_20 · Agent 兼容 S4）：受理 ≠ 完成两态 + 幂等键回查。
+    runReceipt,
+    runReceiptByIdempotencyKey,
     steerTask,
     // 墙钟延长（steer 延时模式，@since task_1797841281754_3）：运行中受理 → 合同改 → 审计 → 现场续期。
     extendTaskTimeout,
