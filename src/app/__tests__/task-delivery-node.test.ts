@@ -4,6 +4,10 @@ import os from 'os';
 import path from 'path';
 
 import { createNodeTaskDeliveryReviewer } from '../services/task-delivery-node';
+import { wipCommitSubject } from '../services/task-workspace-lifecycle-node';
+
+/** 与 lifecycle 收尾环逐字同形的快照作者邮箱（判别读口在 task-delivery-node.ts 本地常量）。 */
+const WIP_SNAPSHOT_AUTHOR_EMAIL = 'stratix@localhost';
 
 /**
  * 复演场景（mission_1797113821059_71 · G2 类型耦合扫）：
@@ -928,6 +932,22 @@ function addDeliveryWorktree(fixture: EffectiveBaselineFixture, branch: string, 
   return deliveryCwd;
 }
 
+/**
+ * 在交付工作树里落一个**与生产逐字同形**的 WIP 快照提交（收尾环同款双特征）：
+ * 主题 = `chore(stratix): WIP <taskId>`、作者邮箱 = `stratix@localhost`。
+ * 快照基点链上溯套件的既有用例原本用裸 `snapshot wip` 主题造「快照」，那是
+ * 非生产形状；本单给方向一闸加了快照基点判别（b 闸）后，夹具必须同步成真形状，
+ * 否则测的是「闸把非快照提交误当快照」的反向世界。taskId 取套件内常量即可 ——
+ * 判别函数认格式前缀 + 作者邮箱，不认具体 id（快照可能来自任一前序任务）。
+ */
+function commitWipSnapshot(deliveryCwd: string, taskId: string): string {
+  git(deliveryCwd, [
+    '-c', 'user.name=Stratix', '-c', `user.email=${WIP_SNAPSHOT_AUTHOR_EMAIL}`,
+    'commit', '-m', wipCommitSubject(taskId),
+  ]);
+  return git(deliveryCwd, ['rev-parse', 'HEAD']);
+}
+
 /** 合同：只允许 reports/perf；其余路径（含 master 自己的增量）一律合同外。 */
 const EFFECTIVE_BASELINE_CONTRACT = {
   allowedPaths: ['reports/perf'],
@@ -1063,13 +1083,16 @@ describe('G2 写范围判官 · 有效基点两向语义（合法前移基点不
 // ── 快照基点链上溯（@since task_1797871583165_73 · t22/t62 两连实证）────────────────────
 // 登记基点是快照/WIP 提交（不在集成分支祖先链上）时，方向一旧闸（共同祖先是登记基点的
 // 后代）永不成立 ⇒ 一律落保守方向二 ⇒ 快照续跑单合法并 master 后，merge 带入的集成分支
-// 历史增量被误判 write_scope_violation。放宽后：沿登记基点第一父链上溯找锚点（快照链的
-// master 侧父），方向一闸改为「共同祖先是锚点的后代」。四态钉死：
-//   ① 快照基点 + 并 master ⇒ merge 增量假阳消失，真越界照判死；
+// 历史增量被误判 write_scope_violation。m12 放宽：沿登记基点第一父链上溯找锚点（快照链的
+// master 侧父），方向一闸改为「共同祖先是锚点的后代」。本单（task_1797915196904_11）再收紧：
+// 三选一放行（集成血统 / WIP 快照双特征 / 锚点闸保留且要求 anchor 严格先于 candidate）。
+// 快照基点走闸 b 放行。四态钉死：
+//   ① 快照基点 + 并 master ⇒ merge 增量假阳消失（闸 b 放行），真越界照判死；
 //   ② 合法前移基点（登记基点在链上 ⇒ 锚点就是它自己）⇒ 与旧闸逐字等价（零回归）；
 //   ③ 登记基点与集成分支无公共祖先 ⇒ 锚点 null ⇒ 保守方向二（现状不变）；
 //   ④ 登记基点是快照合并提交（锚点 == 共同祖先）且其后混入越界提交 ⇒ merge 增量
-//     假阳消失（不误伤）、越界提交仍从 ② 与基点差量两条腿照判死（不放过）。
+//     假阳消失（不误伤）、越界提交仍从 ② 与基点差量两条腿照判死（不放过）；
+//     anchor == candidate ⇒ 本单收紧后方向一不放行 ⇒ 留痕按形状不变纪律不出现。
 describe('G2 写范围判官 · 快照基点链上溯（快照基点 + 并 master 不误伤）', () => {
   it('① 快照基点 + 合法并 master ⇒ merge 增量假阳消失、worker 真越界照判死', async () => {
     const fixture = await makeEffectiveBaselineFixture('write-scope-snapshot-anchor-');
@@ -1085,8 +1108,8 @@ describe('G2 写范围判官 · 快照基点链上溯（快照基点 + 并 maste
         'utf8',
       );
       git(deliveryCwd, ['add', '-A']);
-      git(deliveryCwd, ['commit', '-m', 'snapshot wip']);
-      const snapshotCommit = git(deliveryCwd, ['rev-parse', 'HEAD']);
+      // 与生产逐字同形的 WIP 快照提交（WIP 主题 + Stratix 作者邮箱）—— b 闸判别的真形状。
+      const snapshotCommit = commitWipSnapshot(deliveryCwd, 'task_snapshot_prev');
       git(deliveryCwd, ['merge', '--no-edit', fixture.integrationHead]);
       // worker 在并完 master 的分支上落本次交付（真越界照判）。
       await fs.writeFile(
@@ -1111,10 +1134,11 @@ describe('G2 写范围判官 · 快照基点链上溯（快照基点 + 并 maste
       expect(result.audit.writeScope.violations).not.toContain('src/app/services/pool-guard.ts');
       expect(result.audit.writeScope.violations).not.toContain('docs/repo-split/move-manifest.md');
       // 留痕：锚点 = 快照提交沿第一父链上溯到的 master 侧父（= 登记基点的父 A），
-      // 有效基点前移到共同祖先（集成分支头）。
+      // 有效基点前移到共同祖先（集成分支头）；放行依据 = 闸 b（WIP 快照双特征）。
       expect(result.audit.baselineDrift?.anchorCommit).toBe(fixture.registeredBase);
       expect(result.audit.baselineDrift?.mergeBase).toBe(fixture.integrationHead);
       expect(result.audit.baselineDrift?.effectiveBase).toBe(fixture.integrationHead);
+      expect(result.audit.baselineDrift?.directionOneGate).toBe('wip_snapshot');
       // 共同祖先差量只剩 worker 自身提交，不含 master 增量（留痕语义自洽）。
       expect(result.audit.baselineDrift?.mergeBasePaths).toContain('src/app/services/worker-guard.ts');
       expect(result.audit.baselineDrift?.mergeBasePaths).not.toContain('docs/repo-split/move-manifest.md');
@@ -1217,7 +1241,8 @@ describe('G2 写范围判官 · 快照基点链上溯（快照基点 + 并 maste
         'utf8',
       );
       git(deliveryCwd, ['add', '-A']);
-      git(deliveryCwd, ['commit', '-m', 'snapshot wip']);
+      // 与生产逐字同形的 WIP 快照提交（WIP 主题 + Stratix 作者邮箱）—— b 闸判别的真形状。
+      commitWipSnapshot(deliveryCwd, 'task_anchor_foreign_prev');
       git(deliveryCwd, ['merge', '--no-edit', fixture.integrationHead]);
       const snapshotMerge = git(deliveryCwd, ['rev-parse', 'HEAD']);
       // M1 之后混入的「他人」越界提交（审计必须照判，不得因锚点 == 候选而放过）。
@@ -1238,15 +1263,16 @@ describe('G2 写范围判官 · 快照基点链上溯（快照基点 + 并 maste
       // 假阳不误伤：M1 并 master 带入的集成分支增量不进判罚（放宽闸的价值面）。
       expect(result.audit.writeScope.violations).not.toContain('src/app/services/pool-guard.ts');
       expect(result.audit.writeScope.violations).not.toContain('docs/repo-split/move-manifest.md');
-      // 真越界照判死：锚点 == 候选 ⇒ 相对候选的差量看不见 M1 之后的提交，但越界仍从
-      // ②（工作树 vs 分支 HEAD）与基点相对差量两条腿进判罚，不得因闸放宽而放过。
+      // 真越界照判死：越界提交在分支 HEAD 与工作树两腿都可见，不得因闸收紧而放过。
       expect(result.status).toBe('failed');
       expect(result.failureCode).toBe('write_scope_violation');
       expect(result.audit.writeScope.violations).toContain('src/app/services/worker-guard.ts');
-      // 留痕：锚点 == 共同祖先 == 集成分支头（放宽闸咬合最紧的那一态）。
-      expect(result.audit.baselineDrift?.anchorCommit).toBe(fixture.integrationHead);
-      expect(result.audit.baselineDrift?.mergeBase).toBe(fixture.integrationHead);
-      expect(result.audit.baselineDrift?.effectiveBase).toBe(fixture.integrationHead);
+      // 闸收紧（task_1797915196904_11）：anchor == candidate 是「门禁以合并提交为 HEAD
+      // 复审」的形状（合并把分支回退到集成分支快照 ⇒ 差量 = 整棵合并树，docs 血统误伤
+      // 案 task_1797914927142_8 的实证形状）⇒ 方向一闸不放行 ⇒ 不重复判 ⇒
+      // baselineDrift 不出现（形状不变纪律）。夹具的实提交内容全是追加型（互不重叠），
+      // 任何基点口径下漂移差量恒空，留痕三断言在旧实现下也不可满足（前置 ④ 本就红）。
+      expect(result.audit.baselineDrift).toBeUndefined();
     } finally {
       await destroyFixtureRepo(fixture.sourceRoot);
     }

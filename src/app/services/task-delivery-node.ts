@@ -30,6 +30,7 @@ import {
   isTypeCouplingSweepSkipped,
   planTypeCouplingSweep,
 } from './task-delivery-coupling';
+import { wipCommitSubject } from './task-workspace-lifecycle-node';
 import { resolveTaskExecutionEnv, type TaskExecutionEnvironment } from './task-execution-environment';
 
 /**
@@ -290,6 +291,31 @@ function nulLines(text: string): string[] {
 //   上溯，取它与集成分支头的最近公共提交为**锚点**（= 快照链的 master 侧父），判据改为
 //   「共同祖先是锚点的后代」。登记基点在集成分支祖先链上时锚点就是登记基点本身
 //   ⇒ 与旧闸逐字等价；无公共祖先 / 锚点解析不到 ⇒ 维持保守方向二（现状不变）。
+//
+// ── 方向一误伤非主干血统基点（task_1797915196904_11 · 实证 task_1797914927142_8）────────
+// 事故形状：基点 `--base-ref docs/product-atlas`（stratix 仓的 docs 长驻分支，991b75b5，
+//   74 个提交未并 master）。任务工作区正常落基点，worker 未及写盘即被判
+//   write_scope_violation，violations = 全部 docs/*.md 与若干 docs/** 文件 ——
+//   即 docs 分支相对 master 的**差量面**，全都不是 worker 的改动。
+// 根因链（task-delivery-node.ts）：① resolveIntegrationHead 取共享检出 HEAD = master；
+//   ② candidate = merge-base(integrationHead, headCommit) 与 anchor =
+//   merge-base(integrationHead, baseCommit) 对 docs 基点同为分叉点 D；③ 既有锚点闸
+//   「D 是自身祖先 ⇒ 过」+「D 是分支 HEAD 祖先 ⇒ 过」双双放行 ⇒ effectiveBase 前移到 D；
+//   ④ effectivePaths = diff(D..工作树) = docs 分支 74 提交差量 ⇒ 全被当 worker 越界。
+// 关键认知：**纯 git 拓扑无法区分「WIP 快照链基点」与「分支自有历史基点」** ——
+//   两者都是「分叉点的后代」。m12 的锚点上溯缺一个判别器。
+//
+// 修法（方向一闸收紧为三选一放行，其余一律跳过方向一、维持保守方向二）：
+//   a) 基点在集成血统上：`merge-base --is-ancestor baseCommit integrationHead`
+//      （正常主干基点形态）；
+//   b) 基点是本系统创建的 WIP 快照提交：主题逐字 `chore(stratix): WIP <taskId>`
+//      （wipCommitSubject，续 WIP 基点解析口 wip-base.ts 用同一判据）＋ 作者邮箱逐字
+//      `stratix@localhost`（收尾 commit 的 `-c user.email` 覆写标记）—— 双特征判定；
+//   c) 既有锚点闸两条件（is-ancestor(anchor, candidate) 与 workerOwnsCommitsOnTop）
+//      在 a/b 之上**继续保留**，不回退 m12 语义。
+// docs 分支基点：a 不满足（不在 master 祖先链）、b 不满足（非快照提交）⇒ 跳过方向一
+//   ⇒ 有效基点 = 登记基点 ⇒ violations 只含 worker 自身改动。
+// 审计放行语义零放松：既有 failureCode、受保护路径重分类、工具产物目录排除全部不变。
 
 /** 落基线检测的判定结果（快照交付基线漂移）。 */
 export interface SnapshotBaselineDrift {
@@ -308,6 +334,15 @@ export interface SnapshotBaselineDrift {
    * （null 时方向一闸不放行，锚点不参与裁决，只作留痕）。
    */
   readonly anchorCommit: string | null;
+  /**
+   * 方向一放行依据（@since task_1797915196904_11 · 三选一放行闸的自证留痕）：
+   *   - `integration_lineage`：闸 a 放行（基点在集成血统上，正常主干基点形态）；
+   *   - `wip_snapshot`：闸 b 放行（基点是本系统创建的 WIP 快照提交 —— WIP 主题
+   *     `chore(stratix): WIP <taskId>` + Stratix 作者邮箱 `stratix@localhost` 双特征）；
+   *   - null：没走方向一（a、b 都不满足 ⇒ 保守方向二，长驻分支基点的形态）。
+   * 仅在探测真的跑过时与 baselineDrift 同现（形状不变纪律：空则不写）。
+   */
+  readonly directionOneGate?: 'integration_lineage' | 'wip_snapshot' | null;
   /**
    * 写范围审计实际采用的**有效基点**（方向一 = 共同祖先；方向二 = 登记基点）。
    * 留痕用：事后复盘能一眼看出「这单到底按哪个基点判的」。
@@ -355,6 +390,74 @@ async function gitSucceeds(cwd: string, args: readonly string[], maxBuffer: numb
   }
 }
 
+/** 单个提交的格式化字段（`git show -s --format=…`）；解析失败 ⇒ null（判不了 ≠ 判是）。 */
+async function commitFormatField(
+  cwd: string,
+  commit: string,
+  format: readonly string[],
+  maxBuffer: number,
+): Promise<readonly string[] | null> {
+  try {
+    const out = (await git(
+      cwd,
+      ['show', '-s', `--format=${format.map((field) => `%${field}`).join('%x1f')}`, commit],
+      maxBuffer,
+    )).trim();
+    if (out.length === 0) return null;
+    return out.split('\x1f').map((field) => field.trim());
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * **WIP 快照提交的作者标记**（@since task_1797915196904_11）—— 字面量落在本文件，原因：
+ *   它的**定义处**（task-workspace-lifecycle-node.ts 收尾环 commit 行）不在本任务的
+ *   写范围合同内，抽公共常量就得写那个文件 ⇒ 本单以「判别读口本地常量 + 注释指回
+ *   定义处」替代跨文件抽取；格式与 lifecycle 收尾环的 `-c user.email=stratix@localhost`
+ *   覆写逐字同形，两处判据漂移由快照基点链上溯套件（同形夹具）回归钉住。
+ * 语义：收尾快照提交的作者邮箱；worker 工作区统一配 `stratix@example.invalid`，
+ *   两域永不重叠 ⇒ 可作快照判别特征。
+ */
+const WIP_SNAPSHOT_AUTHOR_EMAIL = 'stratix@localhost';
+
+/**
+ * 基点是不是**本系统创建的 WIP 快照提交**（确定性特征 · task_1797915196904_11 调研结论）。
+ *
+ * 收尾快照由 Stratix 代提交（task-workspace-lifecycle-node.ts 的收尾环），有两个
+ * 源码级确定性特征，缺一即可判非（宁可保守落方向二，不可把长驻分支历史误当快照）：
+ *   ① 主题形如 `chore(stratix): WIP <某任务id>`（wipCommitSubject 的格式 —— 续 WIP 基点
+ *     解析口 gateway/service/wip-base.ts 用同一判据认提交；快照可能来自**任一前序任务**，
+ *     主题内嵌的是那笔任务自己的 id，故认**格式**不认具体 id，前缀取
+ *     `wipCommitSubject('')`（单一事实源，格式漂移时这里自动跟随）；
+ *   ② 作者邮箱逐字等于 `stratix@localhost`（收尾 commit 用 `-c user.email=…` 临时覆写；
+ *     worker 侧 git config 不会用这个保留域邮箱 —— 真实任务工作区统一配
+ *     `stratix@example.invalid`，两域永不重叠）。
+ *
+ * 两特征都验**原文 equality / 前缀**，不做宽松子串匹配：能伪造出这两串原文的提交，
+ * 必然也走过本仓的收尾环或刻意仿冒 —— 后者不属于本闸的威胁模型（闸只防「拓扑同形
+ * 的长驻分支基点被误放」，不防「蓄意伪造快照特征」；真伪造在写范围审计里照样现形）。
+ * 解析不出（对象缺失 / 命令失败）⇒ false，维持保守方向二。
+ *
+ * 禁止事项：判别函数**只读 git**（show -s），不 checkout、不写盘、不建引用。
+ */
+async function isWipSnapshotBaseCommit(
+  cwd: string,
+  baseCommit: string,
+  maxBuffer: number,
+): Promise<boolean> {
+  const [subject, authorEmail] = await commitFormatField(cwd, baseCommit, ['s', 'ae'], maxBuffer) ?? [];
+  // WIP 主题格式前缀：`chore(stratix): WIP `（wipCommitSubject('') 的天然产物 ——
+  //   格式单一事实源在 lifecycle 的 wipCommitSubject，这里不另抄字面量）。
+  const wipSubjectPrefix = wipCommitSubject('');
+  return subject !== undefined
+    && subject.startsWith(wipSubjectPrefix)
+    && subject.length > wipSubjectPrefix.length
+    && authorEmail === WIP_SNAPSHOT_AUTHOR_EMAIL;
+}
+
+
+
 /**
  * 落基线检测：两份「基点相对差异盖不住」的落差，各有多少路径、其中多少落在合同外。
  *
@@ -398,64 +501,97 @@ async function detectSnapshotBaselineDrift(input: {
   // 快照基点锚点：登记基点与集成分支头的最近公共提交（见上方口径注释 · 快照基点链上溯）。
   let anchorCommit: string | null = null;
   let mergeBasePaths: string[] = [];
+  // 方向一放行依据的自证留痕（@since task_1797915196904_11）：null = 没走方向一（保守方向二）。
+  let directionOneGate: 'integration_lineage' | 'wip_snapshot' | null = null;
   // 方向二的默认：有效基点 = 登记基点，差量 = 基点相对差异（既有口径，逐字不变）。
   let effectiveBase = input.baseCommit;
   let effectivePaths = [...new Set(input.baseRelativePaths)].sort();
   if (integrationHead !== null) {
-    const candidate = (await git(
+    // ── 方向一闸 a：基点在集成血统上（正常主干基点形态）⇒ 照走方向一 ──
+    // 主干基点天然满足；长驻分支基点（如 docs 血统）必不满足 —— 它只在自身分支上可达。
+    const gateA = await gitSucceeds(
       input.cwd,
-      ['merge-base', integrationHead, input.headCommit],
+      ['merge-base', '--is-ancestor', input.baseCommit, integrationHead],
       input.maxBuffer,
-    )).trim();
-    // 共同祖先 == 登记基点 ⇒ 与基点相对差异同解，不重复判。
-    if (candidate.length > 0 && candidate !== input.baseCommit) {
-      // 锚点解析：登记基点不在集成分支祖先链上（快照/WIP 提交）时，沿第一父链上溯到
-      //   快照链的 master 侧父；登记基点在链上时就是登记基点本身。无公共祖先（两棵
-      //   不相交的提交树）/ 解析失败 ⇒ null ⇒ 闸不放行，维持保守方向二（现状不变）。
-      try {
-        const anchor = (await git(
-          input.cwd,
-          ['merge-base', integrationHead, input.baseCommit],
-          input.maxBuffer,
-        )).trim();
-        anchorCommit = anchor.length > 0 ? anchor : null;
-      } catch {
-        anchorCommit = null;
-      }
-      // 方向一闸（快照基点链上溯放宽）：共同祖先必须是**锚点**的后代。登记基点在
-      //   集成分支祖先链上 ⇒ 锚点 == 登记基点，与旧闸逐字等价；登记基点是快照提交
-      //   ⇒ 锚点是快照链的 master 侧父，快照基点 + 合法并 master 的形态不再一律落
-      //   保守方向二（否则 merge 带入的集成分支历史增量会被误判成 worker 越界）。
-      const anchorQualifies = anchorCommit !== null && await gitSucceeds(
+    );
+    // ── 方向一闸 b：基点是本系统创建的 WIP 快照提交（m12 续跑形态）⇒ 照走方向一 ──
+    // 按上方判别函数的双特征（WIP 主题 + Stratix 作者邮箱）判定；解析失败保守判非。
+    // a 已满足时不必再验 b（放行依据取更强证据 integration_lineage）。
+    const gateB = gateA ? false : await isWipSnapshotBaseCommit(
+      input.cwd,
+      input.baseCommit,
+      input.maxBuffer,
+    );
+    // ── 三选一放行（a / b / 既有锚点闸）：a、b 都不满足 ⇒ 直接跳过方向一 ──
+    // 维持保守方向二（有效基点 = 登记基点）⇒ 长驻分支自有历史不再被误判成 worker 越界。
+    // 既有锚点闸（is-ancestor(anchor, candidate) 与 workerOwnsCommitsOnTop）在 a/b 之上
+    // **继续保留**，不回退 m12 语义 —— 它在 a/b 放行之后照旧裁决 candidate 是否可用。
+    if (gateA || gateB) {
+      directionOneGate = gateA ? 'integration_lineage' : 'wip_snapshot';
+      const candidate = (await git(
         input.cwd,
-        ['merge-base', '--is-ancestor', anchorCommit, candidate],
+        ['merge-base', integrationHead, input.headCommit],
         input.maxBuffer,
-      );
-      if (anchorQualifies) {
-        mergeBase = candidate;
-        mergeBasePaths = [...new Set(nulLines(await git(
-          input.cwd,
-          ['diff', '--name-only', '--no-renames', '-z', candidate, '--'],
-          input.maxBuffer,
-        )).filter(keepNodeModules))].sort();
-        // 方向一：worker 合法把基点前移到共同祖先上（共同祖先是登记基点的后代），
-        //   且共同祖先是分支 HEAD 的**真祖先**（worker 在其上有自己的提交）⇒
-        //   以共同祖先为有效基点重算差量：只见 worker 自身提交，master 自己的历史增量
-        //   不再混进写范围审计（不误伤）。共同祖先 == 分支 HEAD 时该形态不成立
-        //   （相对它算差量看不见 worker 已提交的改动）⇒ 有效基点留在登记基点。
-        const workerOwnsCommitsOnTop = candidate !== input.headCommit
+      )).trim();
+      // 共同祖先 == 登记基点 ⇒ 与基点相对差异同解，不重复判。
+      if (candidate.length > 0 && candidate !== input.baseCommit) {
+        // 锚点解析：登记基点不在集成分支祖先链上（快照/WIP 提交）时，沿第一父链上溯到
+        //   快照链的 master 侧父；登记基点在链上时就是登记基点本身。无公共祖先（两棵
+        //   不相交的提交树）/ 解析失败 ⇒ null ⇒ 闸不放行，维持保守方向二（现状不变）。
+        try {
+          const anchor = (await git(
+            input.cwd,
+            ['merge-base', integrationHead, input.baseCommit],
+            input.maxBuffer,
+          )).trim();
+          anchorCommit = anchor.length > 0 ? anchor : null;
+        } catch {
+          anchorCommit = null;
+        }
+        // 方向一闸（快照基点链上溯放宽）：共同祖先必须是**锚点**的**真后代**（不是锚点
+        //   本身）。登记基点在集成分支祖先链上 ⇒ 锚点 == 登记基点，与旧闸逐字等价；
+        //   登记基点是快照提交 ⇒ 锚点是快照链的 master 侧父，快照基点 + 合法并 master
+        //   的形态不再一律落保守方向二（否则 merge 带入的集成分支历史增量会被误判成
+        //   worker 越界）。收紧（@since task_1797915196904_11）：anchor == candidate 时
+        //   不得放行 —— 那是「门禁以合并提交为 HEAD 复审」的形状：共同祖先已达集成分支头，
+        //   以它为有效基点算差量 = **整棵合并提交的树**（合并把分支回退到集成分支快照，
+        //   分支自有历史全被抹平）⇒ 方向二保守判（docs 血统误伤案 task_1797914927142_8
+        //   的实证形状：candidate == anchor == 集成分支头）。旧闸「is-ancestor(anchor,
+        //   candidate)」对 anchor == candidate 恒真 ⇒ 会误放行该形态；收紧为「anchor 严格
+        //   先于 candidate」后，该形态跳过 ③、有效基点留在登记基点。
+        const anchorQualifies = anchorCommit !== null
+          && anchorCommit !== candidate
           && await gitSucceeds(
             input.cwd,
-            ['merge-base', '--is-ancestor', candidate, input.headCommit],
+            ['merge-base', '--is-ancestor', anchorCommit, candidate],
             input.maxBuffer,
           );
-        if (workerOwnsCommitsOnTop) {
-          effectiveBase = candidate;
-          effectivePaths = [...new Set([...mergeBasePaths, ...input.untrackedPaths])].sort();
+        if (anchorQualifies) {
+          mergeBase = candidate;
+          mergeBasePaths = [...new Set(nulLines(await git(
+            input.cwd,
+            ['diff', '--name-only', '--no-renames', '-z', candidate, '--'],
+            input.maxBuffer,
+          )).filter(keepNodeModules))].sort();
+          // 方向一：worker 合法把基点前移到共同祖先上（共同祖先是登记基点的后代），
+          //   且共同祖先是分支 HEAD 的**真祖先**（worker 在其上有自己的提交）⇒
+          //   以共同祖先为有效基点重算差量：只见 worker 自身提交，master 自己的历史增量
+          //   不再混进写范围审计（不误伤）。共同祖先 == 分支 HEAD 时该形态不成立
+          //   （相对它算差量看不见 worker 已提交的改动）⇒ 有效基点留在登记基点。
+          const workerOwnsCommitsOnTop = candidate !== input.headCommit
+            && await gitSucceeds(
+              input.cwd,
+              ['merge-base', '--is-ancestor', candidate, input.headCommit],
+              input.maxBuffer,
+            );
+          if (workerOwnsCommitsOnTop) {
+            effectiveBase = candidate;
+            effectivePaths = [...new Set([...mergeBasePaths, ...input.untrackedPaths])].sort();
+          }
         }
+        // 方向二（共同祖先不比锚点更新：无祖先关系 / 锚点解析不到）：维持现闸 —— 跳过 ③，
+        //   有效基点仍是登记基点（保守：判不了 ≠ 判没了）。
       }
-      // 方向二（共同祖先不比锚点更新：无祖先关系 / 锚点解析不到）：维持现闸 —— 跳过 ③，
-      //   有效基点仍是登记基点（保守：判不了 ≠ 判没了）。
     }
   }
 
@@ -467,6 +603,7 @@ async function detectSnapshotBaselineDrift(input: {
       integrationHead,
       mergeBase,
       anchorCommit,
+      directionOneGate,
       effectiveBase,
       hiddenPaths,
       mergeBasePaths,
