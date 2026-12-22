@@ -48,7 +48,7 @@ import type {
 import type { CapabilityStore } from '../../app/services/persistence/capability-store';
 import type { LabelStore } from '../../app/services/persistence/label-store';
 import type { MemoStore } from '../../app/services/persistence/memo-store';
-import type { PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
+import type { PersistedTaskRecord, PersistedTaskRunReceipt } from '../../app/services/persistence/task-record-dao';
 import type { ResidualAdoptionOutcome } from '../../app/services/persistence/task-world-adoption';
 import type { ProgramService } from '../../app/services/program-service';
 import type { ProjectRegistryService } from '../../app/services/project-registry';
@@ -899,6 +899,30 @@ export interface McpHost {
   readonly readTaskOutput?: (taskId: string) => Promise<string | null>;
   /** 幂等派单键的跨重启反查；仅在请求携带 key 时调用。 */
   readonly findTaskByIdempotencyKey?: (key: string) => Promise<PersistedTaskRecord | null>;
+  /**
+   * **run 回执读口**（@since task_1797970004686_6 · Agent 兼容 S4 读面接线）——
+   *   该任务**当前这一轮**的受理事实：runId（当前轮）+ firstRunId（首次派发那一轮）+
+   *   受理 / 完成两态 + 观测到的 seq 跨度。
+   *
+   * 口径：`accepted` = **已受理**（进程已拉起、本轮在跑 —— **≠ 完成**）/ `done` = 已完成 /
+   *   `error` = 出错收尾；没跑过 run（还没派发 / 派发被熔断器拒了）⇒ null
+   *   （**如实说「没有」**，绝不造一份默认回执）。
+   *
+   * why 是端口：受理 / 完成两态与 seq 跨度只有**握着 transport 事件流的那一份**说得准 ——
+   *   它住在 app 层 task-service 的进程内台账（组合根注入，见 src/stratix-gateway/index.ts）。
+   * 缺省 = 宿主没有执行环（stdio 等）⇒ 不挂这个键 ⇒ 工具层如实回「没有回执」
+   *   （跨重启那份走持久层，见 tools/task.ts 的回执行读口）。
+   */
+  readonly runReceipt?: (taskId: string) => PersistedTaskRunReceipt | null;
+  /**
+   * **按幂等派单键查原 run**（@since task_1797970004686_6 · Agent 兼容 S4 读面接线）——
+   *   AGENT-COMPAT §7.6「受理结果未知时查原 request/run，不能新建一单碰运气」的**进程内**落点。
+   *
+   * 口径：命中该幂等键**首次派发**的那一轮（`firstRunId`）⇒ 回执里同时带着
+   *   `firstRunId`（原 run）与 `runId`（当前轮）；没这个幂等键 ⇒ null。
+   * 跨重启的那份在持久层（`task_run_receipts` 表，见 tools/task.ts 的回执行读口）。
+   */
+  readonly runReceiptByIdempotencyKey?: (idempotencyKey: string) => PersistedTaskRunReceipt | null;
   /**
    * 只读：按 id 查**在档**角色（@since mission_1796650494948_11 R2）—— store 里没有就回库查
    * （characters 表）；两处都没有返回 undefined（不编造）。

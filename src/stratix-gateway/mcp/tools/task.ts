@@ -149,8 +149,12 @@ import { checkExtraWritablePath } from '../../../app/services/cli-transport/sand
 import { REFERENCE_FILE_FLAG_KINDS } from '../../../app/services/cli-transport/transport';
 import type { SqliteDatabaseLike } from '../../../app/services/persistence/game-save-dao';
 import {
+  loadRunReceiptByIdempotencyKey,
+  loadRunReceiptByTaskId,
   loadTaskById,
   type PersistedTaskRecord,
+  type PersistedTaskRunReceipt,
+  type TaskRunState,
 } from '../../../app/services/persistence/task-record-dao';
 import { aggregateByProject } from '../../../app/services/project-aggregate';
 import { canonicalInstanceId, canonicalProjectId } from '../../../app/services/project-data-paths';
@@ -397,6 +401,15 @@ function assignmentReceipt(
    * 幂等重放的回执**不带**本段（重放返回的是首次那条单，预估在 usage 账本里可回查）。
    */
   fanoutSection: FanoutReceiptSection | null = null,
+  /**
+   * **run 回执段**（@since task_1797970004686_6 · Agent 兼容 S4 读面接线）——
+   *   这一轮 run 的受理事实（runId / 首次 runId / 受理-完成两态 / seq 跨度）。
+   *
+   * why 是**参数**而不是回执主体里的固定键：回执主体是「这张单是什么」，回执段是
+   *   「这一轮跑过没有、跑到哪」—— 没跑过 run 的单**没有这段**（键整个缺席，零回退）。
+   * 幂等重放那一条才有它（那条单**已经跑过** ⇒ 原 run 查得到）。
+   */
+  runReceipt: RunReceiptProjection | null = null,
 ) {
   const character = state.characters.find((item) => item.id === task.characterId);
   const workspace = 'workspace' in task ? task.workspace : undefined;
@@ -430,6 +443,8 @@ function assignmentReceipt(
       ...(workspace.extraRwPaths !== undefined ? { extra_rw_paths: [...workspace.extraRwPaths] } : {}),
     } : null,
     ...(fanoutSection !== null ? fanoutSection : {}),
+    // run 回执段（@since task_1797970004686_6）：**有回执才出键**（有才出、无则整个缺席）。
+    ...(runReceipt !== null ? { run_receipt: runReceipt } : {}),
     queued_at: task.createdAt,
     poll: { tool: 'stratix_task_status', args: { task_id: task.id } },
     wait: { tool: 'stratix_task_wait', args: { task_id: task.id } },
@@ -2853,12 +2868,21 @@ export const taskAssignTool: ToolSpec = {
       }
       const existing = inMemory ?? persisted;
       if (existing) {
+        // 幂等命中的 run 回执（@since task_1797970004686_6 · Agent 兼容 S4 读面接线）——
+        //   这条单**跑过 run** 时如实带回那一轮的受理事实（runId / 首次 runId /
+        //   受理-完成两态 / seq 跨度）：「受理结果未知时查原 run，不能新建一单碰运气」
+        //   （AGENT-COMPAT §7.6）的读面。两腿：进程内台账（宿主挂的读口）→
+        //   跨重启的 task_run_receipts 表（按幂等键查 —— 命中的是**首次**那一轮）。
+        //   没跑过 run ⇒ 这段整个缺席（零回退：回执形状与此前逐字不变）。
+        const runReceipt =
+          readRunReceiptByIdempotencyKey(host, idempotencyKey) ?? readRunReceipt(host, existing.id);
         return toToolResult({
           ok: true,
           // 幂等重放：title 回显**本次调用**给的值（重放时调用方一般带同样的 title；
           // 没带就如实回 null —— 回执只说本次调用说了什么，不替既有任务编标题）。
           data: assignmentReceipt(existing, readCharacterWorldState(host, existing.characterId), origin, true, title,
-            timeoutWarningFor(existing), explicitInstance),
+            timeoutWarningFor(existing), explicitInstance, null,
+            runReceipt === null ? null : runReceiptProjection(runReceipt)),
         });
       }
     }
@@ -4032,6 +4056,90 @@ function findPersistedTaskForRead(host: McpHost, taskId: string): PersistedTaskR
     });
   }
 }
+/**
+ * **run 回执的对外投影**（@since task_1797970004686_6 · Agent 兼容 S4 读面接线）——
+ *   一条任务**当前这一轮**的受理事实：runId（当前轮）/ firstRunId（首次派发那一轮）+
+ *   受理 / 完成两态 + 观测到的 seq 跨度。
+ *
+ * why 投影成 snake_case：MCP 数据面的键名口径（`task_id` / `created_at` / `output_activity`…）。
+ * why 单独一段而不是把字段摊平进任务详情：回执是**这一轮**的事实，任务相位是**这条任务**的事实 ——
+ *   两者的生命周期不同（一条任务可以有多轮；摊平会让人分不清「相位」与「这一轮的受理事实」）。
+ */
+interface RunReceiptProjection {
+  readonly run_id: string;
+  readonly first_run_id: string;
+  readonly state: TaskRunState;
+  readonly kind: string;
+  readonly seq_max: number;
+  readonly event_count: number;
+  readonly accepted_at?: number;
+  readonly settled_at?: number;
+  readonly updated_at: number;
+}
+
+/** 回执 → 对外投影（纯投影：不加工、不补默认值 —— 缺的就是缺的）。 */
+function runReceiptProjection(receipt: PersistedTaskRunReceipt): RunReceiptProjection {
+  return {
+    run_id: receipt.runId,
+    first_run_id: receipt.firstRunId,
+    state: receipt.state,
+    kind: receipt.kind,
+    seq_max: receipt.seqMax,
+    event_count: receipt.eventCount,
+    ...(receipt.acceptedAt !== undefined ? { accepted_at: receipt.acceptedAt } : {}),
+    ...(receipt.settledAt !== undefined ? { settled_at: receipt.settledAt } : {}),
+    updated_at: receipt.updatedAt,
+  };
+}
+
+/**
+ * 读一条任务的 run 回执（**两腿**）：
+ *   ① 进程内腿 —— 宿主挂的 `runReceipt` 读口（app 层 TaskService 的进程内台账）；
+ *   ② 跨重启腿 —— 直读 `task_run_receipts` 表（持久层；进程重启后①空，②才有）。
+ *
+ * 两腿都没有 ⇒ null（如实说「没有」）—— **绝不造一份默认回执**：没跑过 run 的任务，
+ *   回执段必须整个缺席（零回退：老任务的回执 / 详情形状逐字不变）。
+ */
+function readRunReceipt(host: McpHost, taskId: string): PersistedTaskRunReceipt | null {
+  const inProcess = host.runReceipt?.(taskId) ?? null;
+  if (inProcess !== null) return inProcess;
+  return readRunReceiptFromLedger(host, (db) => loadRunReceiptByTaskId(db, taskId));
+}
+
+/**
+ * 按**幂等派单键**读 run 回执（两腿同上；跨重启那腿按键查 ——
+ *   「受理结果未知时查原 run」按幂等键查才是 AGENT-COMPAT §7.6 的口径）。
+ */
+function readRunReceiptByIdempotencyKey(
+  host: McpHost,
+  idempotencyKey: string,
+): PersistedTaskRunReceipt | null {
+  const inProcess = host.runReceiptByIdempotencyKey?.(idempotencyKey) ?? null;
+  if (inProcess !== null) return inProcess;
+  return readRunReceiptFromLedger(host, (db) => loadRunReceiptByIdempotencyKey(db, idempotencyKey));
+}
+
+/**
+ * 跨重启腿：直读 `task_run_receipts` 表（DAO 的两个读口，坏行按缺省字段归一、不抛）。
+ *
+ * why 只在「宿主有账本通路」时回库：回执表与任务账本同库（tasks.sqlite）——
+ *   宿主压根没有账本通路（stdio worker 等）⇒ 那张表在它眼里不存在 ⇒ 不必开库
+ *   （开库是有副作用的动作：会打开 / 创建数据目录里的库文件）。
+ * 读不出来（表还没建 / 库不可用 / 行坏了）⇒ null（如实说「没有回执」），**不打断查询**
+ *   （回执是**旁挂**事实 —— 与 DAO 读口同一条纪律）。
+ */
+function readRunReceiptFromLedger(
+  host: McpHost,
+  read: (db: SqliteDatabaseLike) => PersistedTaskRunReceipt | null,
+): PersistedTaskRunReceipt | null {
+  if (!host.taskResults) return null;
+  try {
+    const db = getDatabase().getDatabase() as unknown as SqliteDatabaseLike;
+    return read(db);
+  } catch {
+    return null;
+  }
+}
 
 export const taskStatusTool: ToolSpec = {
   name: 'stratix_task_status',
@@ -4144,6 +4252,11 @@ export const taskStatusTool: ToolSpec = {
     //   缺口如实：读口缺席 / 没观测到 ⇒ null（**未知**，绝不拿 0 或当前时刻冒充「对过账」）。
     const outputActivity = host.taskOutputActivity ? host.taskOutputActivity(task.id) : null;
 
+    // run 回执（@since task_1797970004686_6 · Agent 兼容 S4 读面接线）—— 这条任务**跑过 run** 时
+    //   如实带回那一轮的受理事实（两腿：进程内台账 → 跨重启的 task_run_receipts 表）。
+    //   没跑过 run ⇒ 整个键**缺席**（零回退：没回执的任务详情形状逐字不变）。
+    const runReceipt = readRunReceipt(host, task.id);
+
     return toToolResult({
       ok: true,
       data: {
@@ -4179,6 +4292,8 @@ export const taskStatusTool: ToolSpec = {
         output_activity: outputActivity
           ? { last_output_at: outputActivity.lastOutputAt }
           : null,
+        // run 回执段（@since task_1797970004686_6）：**有回执才出键**（无则整个缺席）。
+        ...(runReceipt !== null ? { run_receipt: runReceiptProjection(runReceipt) } : {}),
         created_at: task.createdAt,
         started_at: task.startedAt,
         ended_at: task.endedAt,
