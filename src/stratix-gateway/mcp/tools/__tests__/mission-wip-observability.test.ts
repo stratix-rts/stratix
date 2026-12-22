@@ -134,6 +134,9 @@ interface OccupantView {
   readonly phase: string;
   readonly reason: string;
   readonly active_task_ids: readonly string[];
+  /** 空占未派出告警（@since task_1797942340730_12）：有内容才出键（不成立时这两个键不存在）。 */
+  readonly stale_undispatched?: boolean;
+  readonly stale_advice?: string;
   readonly settle: {
     readonly task_cancel: readonly string[];
     readonly mission_cancel: boolean;
@@ -392,18 +395,55 @@ describe('在制占用可观测（真库真开机真工具）', () => {
     }
   });
 
-  test('⑤ 事故链复测：WIP 是**展示口径、不是确认守门** ⇒ confirm 仍然成功（口径解释，不是计数错）', async () => {
+  test('⑤ 事故链复测：**在制上限成了受理守门** —— 在制已满（恰好等于上限）⇒ confirm 被拒（零副作用）', async () => {
     const store = createStore();
     const booted = boot(store);
     try {
-      // 在制已满（2/2，capacity_available=0）。
+      // 在制已满（2/2，capacity_available=0；上限取调度策略，这台没接策略 ⇒ 缺省 2）。
       seed(store, [mission('m-a', 'running'), mission('m-b', 'running'), mission('m-pending', 'pending')], []);
       const host = hostOf(store, booted);
 
       const ready = await readReady(host);
       expect(ready.capacity_available).toBe(0);
+      expect(ready.in_progress).toBe(2);
+      expect(ready.wip_limit).toBe(2);
 
-      // 确认一条 pending 的编组任务：确认守门**不看在制名额**（口径如此，file:line 见报告）。
+      // 确认一条 pending 的编组任务：在制闸拒收（>= 上限即满 —— **恰好等于也拒**）。
+      const confirmed = await callTool(
+        missionConfirmTool as never,
+        { mission_id: 'm-pending' },
+        host,
+      );
+      expect(confirmed.ok).toBe(false);
+      expect(confirmed.error?.code).toBe('invalid_arguments');
+      // 错误带当前占用明细（occupant id + 相位 + 占用理由）。
+      expect(confirmed.error?.message).toContain('m-a');
+      expect(confirmed.error?.message).toContain('m-b');
+      expect(confirmed.error?.message).toContain('running');
+      expect(confirmed.error?.message).toContain('wip_limit=2');
+
+      // 零副作用：状态机一步不动（在制数没变、pending 那条还在 pending、名册里不多一条）。
+      const after = await readReady(host);
+      expect(after.in_progress).toBe(2);
+      expect(after.wip_occupants.count).toBe(2);
+      expect(after.wip_occupants.items.map((item) => item.id)).toEqual(['m-a', 'm-b']);
+      const still = (host.getWorldState().missions ?? []).find((item) => item.id === 'm-pending');
+      expect(still?.phase).toBe('pending');
+    } finally {
+      booted.stop();
+    }
+  });
+
+  test('⑤′ 在制未满（1/2）⇒ confirm 照常成功（闸只拦满的，不拦正常的）', async () => {
+    const store = createStore();
+    const booted = boot(store);
+    try {
+      seed(store, [mission('m-a', 'running'), mission('m-pending', 'pending')], []);
+      const host = hostOf(store, booted);
+
+      const ready = await readReady(host);
+      expect(ready.capacity_available).toBe(1);
+
       const confirmed = await callTool(
         missionConfirmTool as never,
         { mission_id: 'm-pending' },
@@ -411,6 +451,125 @@ describe('在制占用可观测（真库真开机真工具）', () => {
       );
       expect(confirmed.ok).toBe(true);
       expect(confirmed.data).toMatchObject({ mission_id: 'm-pending', phase: 'running' });
+    } finally {
+      booted.stop();
+    }
+  });
+
+  test('⑤″ 在制已满时，confirmed 相位那条的二次确认**不被在制闸误拒**（自己的名额不重复计数）', async () => {
+    const store = createStore();
+    const booted = boot(store);
+    try {
+      // 在制已满（2/2）：m-a 在跑、m-b 已确认（token 预算闸那一步），另有一条 pending。
+      seed(store, [mission('m-a', 'running'), mission('m-b', 'confirmed'), mission('m-pending', 'pending')], []);
+      const host = hostOf(store, booted);
+
+      const ready = await readReady(host);
+      expect(ready.in_progress).toBe(2);
+      expect(ready.capacity_available).toBe(0);
+
+      // ① 已占名额的那条（confirmed → running）：**不新增**在制名额 ⇒ 闸不该拿它开刀
+      //    （否则在制满时 token 预算闸的第二步永远放不出来 —— 那就是活锁）。
+      const released = await callTool(missionConfirmTool as never, { mission_id: 'm-b' }, host);
+      expect(released.ok).toBe(false);
+      expect(released.error?.message).not.toContain('在制名额已满');
+
+      // ② 还没占名额的那条（pending → running）：新增一个名额 ⇒ 在制已满时被拒。
+      const blocked = await callTool(missionConfirmTool as never, { mission_id: 'm-pending' }, host);
+      expect(blocked.ok).toBe(false);
+      expect(blocked.error?.message).toContain('在制名额已满');
+    } finally {
+      booted.stop();
+    }
+  });
+
+  test('空占未派出告警：confirmed + 名下 0 挂载 + 超过 2 小时 ⇒ 明细里点名（stale_undispatched）', async () => {
+    const store = createStore();
+    const booted = boot(store);
+    try {
+      const threeHoursAgo = Date.now() - 3 * 60 * 60 * 1000;
+      seed(
+        store,
+        [
+          mission('m-stale', 'confirmed', { createdAt: threeHoursAgo }),
+          mission('m-fresh', 'confirmed'),
+        ],
+        [],
+      );
+      const host = hostOf(store, booted);
+
+      const ready = await readReady(host);
+      const stale = ready.wip_occupants.items.find((item) => item.id === 'm-stale');
+      const fresh = ready.wip_occupants.items.find((item) => item.id === 'm-fresh');
+
+      // 超时的：显式标记 + 建议处置文案（引用 stratix_mission_cancel 收口通道）。
+      expect(stale?.stale_undispatched).toBe(true);
+      expect(stale?.stale_advice).toContain('stratix_mission_cancel');
+      expect(stale?.stale_advice).toContain('stratix_mission_withdraw');
+
+      // 没超时的：这两把键**不存在**（有内容才出键 —— 键集不变，不打扰老调用方）。
+      expect(fresh).toBeDefined();
+      expect(Object.keys(fresh as object)).not.toContain('stale_undispatched');
+      expect(Object.keys(fresh as object)).not.toContain('stale_advice');
+      // 非空占条目的键集与既有形状逐字一致（新增告警键不进老键集）。
+      expect(Object.keys(fresh as object).sort()).toEqual([
+        'active_task_ids',
+        'created_at',
+        'id',
+        'phase',
+        'priority',
+        'reason',
+        'reason_text',
+        'roles',
+        'settle',
+        'tasks',
+        'title',
+        'units',
+      ]);
+      // 超时条目的键集 = 老键集 + 两把告警键。
+      expect(Object.keys(stale as object).sort()).toEqual([
+        'active_task_ids',
+        'created_at',
+        'id',
+        'phase',
+        'priority',
+        'reason',
+        'reason_text',
+        'roles',
+        'settle',
+        'stale_advice',
+        'stale_undispatched',
+        'tasks',
+        'title',
+        'units',
+      ]);
+    } finally {
+      booted.stop();
+    }
+  });
+
+  test('空占未派出告警只认「confirmed + 0 挂载」：在跑的、挂载没撤干净的都不点名', async () => {
+    const store = createStore();
+    const booted = boot(store);
+    try {
+      const threeHoursAgo = Date.now() - 3 * 60 * 60 * 1000;
+      seed(
+        store,
+        [
+          mission('m-running-old', 'running', { createdAt: threeHoursAgo }),
+          mission('m-confirmed-mounted', 'confirmed', { createdAt: threeHoursAgo }),
+        ],
+        [task('t-queued', { missionId: 'm-confirmed-mounted', status: 'queued' })],
+      );
+      const host = hostOf(store, booted);
+
+      const ready = await readReady(host);
+      for (const id of ['m-running-old', 'm-confirmed-mounted']) {
+        const item = ready.wip_occupants.items.find((entry) => entry.id === id);
+        expect(item).toBeDefined();
+        expect(Object.keys(item as object)).not.toContain('stale_undispatched');
+        expect(Object.keys(item as object)).not.toContain('stale_advice');
+      }
     } finally {
       booted.stop();
     }
