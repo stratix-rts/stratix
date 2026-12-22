@@ -501,7 +501,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
       vision: { status: 'unknown', note: '未探测，无文档线索。' },
       model: {
         status: 'verified',
-        note: '真实信封 result.meta.agentMeta 携带 provider/model 归属（task_055 样例内嵌于测试；TransportEvent 公共词表不含 model，模型信息不进事件流）。',
+        note: '真实信封 result.meta.agentMeta 携带 provider/model 归属（task_055 样例内嵌于测试；TransportEvent 公共词表自 task_1797910368377_15 起带可选 model 键（实跑模型），但**网关路径**的解析器不填它 —— 只有 exec 信封顶层那个 model 会进事件流）。',
         evidence: [ADAPTERS_TEST],
       },
     },

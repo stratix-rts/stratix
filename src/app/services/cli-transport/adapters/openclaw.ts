@@ -411,8 +411,12 @@ function asNonNegativeNumber(value: unknown): number | null {
 /**
  * 从 exec 信封里取用量字段（见文件头「嵌入式 exec 形态」）。
  *   - `usage` 的三个计数**齐全**才带 `usage`（缺一个就整个不带 —— 不拿两个数冒充一份用量）；
- *   - `costUsd` 独立判断（0 是合法值：本地模型 / 免费额度）。
- * 两者都没有 ⇒ `{}`（展开进事件后，事件形状与不带用量时逐字相同）。
+ *   - `costUsd` 独立判断（0 是合法值：本地模型 / 免费额度）；
+ *   - `model` 是**实跑模型**（@since task_1797910368377_15）：信封顶层那个模型 id
+ *     （上游 exec 信封的键序在 `usage → costUsd → … → model → provider` 一带，
+ *     见 `src/core/usage/usage-envelope-scan.ts` 的同款现场记录）。
+ *     只搬运**上游自报的**那个 —— 没报就没有这个键（**绝不拿请求的模型冒充实跑**）。
+ * 三者都没有 ⇒ `{}`（展开进事件后，事件形状与不带用量时逐字相同）。
  */
 export function parseOpenclawExecUsage(doc: Record<string, unknown>): TransportUsageFields {
   const raw = asRecord(doc.usage);
@@ -420,9 +424,11 @@ export function parseOpenclawExecUsage(doc: Record<string, unknown>): TransportU
   const output = asNonNegativeNumber(raw?.output);
   const total = asNonNegativeNumber(raw?.total);
   const costUsd = asNonNegativeNumber(doc.costUsd);
+  const model = asString(doc.model);
   return {
     ...(input !== null && output !== null && total !== null ? { usage: { input, output, total } } : {}),
     ...(costUsd !== null ? { costUsd } : {}),
+    ...(model !== null ? { model } : {}),
   };
 }
 

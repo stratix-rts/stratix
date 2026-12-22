@@ -1681,15 +1681,25 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
      */
     let seenUsage: TransportUsage | undefined;
     let seenCostUsd: number | undefined;
+    /**
+     * 本轮**最后见到**的实跑模型（@since task_1797910368377_15）—— CLI 自报的
+     *   `model`（usage 回执 / 信封顶层）。带进收尾 `done`，这样只看 done 的调用方
+     *   （落账 / 面板）不必再逐条翻 message / error。
+     * why 跟 usage 同一套纪律：**只搬运上游自报的**，没见到就不带这个键
+     *   （绝不拿「请求的模型」冒充实跑）。
+     */
+    let seenModel: string | undefined;
     const noteUsage = (event: TransportEvent): void => {
       if (event.type !== 'message' && event.type !== 'error') return;
       if (event.usage !== undefined) seenUsage = event.usage;
       if (event.costUsd !== undefined) seenCostUsd = event.costUsd;
+      if (event.model !== undefined) seenModel = event.model;
     };
     /** 带进收尾 done 的用量字段（一个都没见到 ⇒ `{}`，done 形状与改动前逐字相同）。 */
     const usageFields = (): TransportUsageFields => ({
       ...(seenUsage !== undefined ? { usage: seenUsage } : {}),
       ...(seenCostUsd !== undefined ? { costUsd: seenCostUsd } : {}),
+      ...(seenModel !== undefined ? { model: seenModel } : {}),
     });
     /**
      * 读本轮主进程 pid（@since task_1797063003098_3）：句柄是拉起后才造出来的，
