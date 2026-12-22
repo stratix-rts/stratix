@@ -1,6 +1,9 @@
 {
   "appId": "com.stratix.app",
   "productName": "Stratix",
+  "extraMetadata": {
+    "main": "dist/electron/electron/main.js"
+  },
   "directories": {
     "output": "release"
   },

@@ -82,12 +82,91 @@ owner 2026-12-22 11:12 定调：**npm 只发服务，Electron/视图层归 strat
 
 ## 4. 遗留与风险（交给父会话裁决）
 
-1. **`package.json` 的 `main` 字段**：现值 `dist/electron/electron/main.js`，
-   而 Electron 产物已不在 npm 发布面 ⇒ 该字段在 npm 包内悬空。
-   **本单不动它**（electron-builder 以根 `package.json` 的 `main` 作为应用入口，
-   改了会打坏 `npm run electron:build`）。建议由根治单把它移进 `electron.config.json` / World 仓 manifest。
-2. **`types` 字段**：现值 `dist/index.d.ts` —— 该文件**从来不由 `npm run build` 产出**（历史遗留，
-   非本单引入）。同上，归根治单。
+1. ~~**`package.json` 的 `main` 字段**~~ —— **已由 `task_1797916618951_15` 根治**（见 §5）：
+   根 `main` 已改指 CLI 真实入口 `dist/stratix-gateway/index.js`，Electron 入口改由
+   `electron.config.json` 的 `extraMetadata.main` 独立钉住 ⇒ npm 发布面与桌面打包面彻底解耦。
+2. ~~**`types` 字段**~~ —— 同单根治：`types` 改指 `dist/stratix-gateway/index.d.ts`，
+   与 `main` **同目录同口径**（该文件确由 `npm run build:backend` 产出，且随 `dist/stratix-gateway/`
+   白名单随包发布）。旧值 `dist/index.d.ts` 是历史遗留、**从来不由构建产出**。
 3. **`stratix demo` 子命令**：它依赖 `src/` 源码树 + `vite`/`tsx`（构建期工具，不随 npm 包安装），
    因此**在装出来的 npm 包里本就不可用**（本单未改变这一事实，见报告 §4）。
    桌面端一旦在 World 仓成型，`demo` 的定位应由桌面端自己接管。
+
+## 5. npm 恒打包 `main`：事实、取证与解耦修法（`task_1797916618951_15` 根治单）
+
+> 本节是 §4 遗留风险 1、2 的**根治交付**：根 `package.json#main` 不再指向 Electron 壳，
+> Electron 入口改由 `electron.config.json` 独立钉住 ⇒ npm 发布面与桌面打包面**不再共用一个字段**。
+> 落地证据见 [`reports/weak-model/task_1797916618951_15.md`](../../reports/weak-model/task_1797916618951_15.md)。
+
+### 5.1 事实：npm 恒打包 `main`，`files` 白名单反选压不住
+
+**npm 恒打包 `package.json`「main」指向的文件**——这不是 npm 的疏漏，而是 npm-packlist 的**明文规则**：
+
+- npm-packlist 的 `processPackage()` 会把 `main`（以及 `bin` 的每一项、`browser`）推进 **strict 规则**：
+  `strict.push('!/${main}')`（`npm/node_modules/npm-packlist/lib/index.js`）。
+- strict 规则的**优先级高于** `files` 白名单 ⇒ 只要 `main` 指到 `dist/electron/**`，
+  这条路径就**必定**出现在 `npm pack` 的清单里，`files` 里再怎么反选都压不住。
+
+**取证（父侧主检出，含 `dist/electron` 产物）**：`npm pack --dry-run` 清单实测含
+`dist/electron/electron/main.js`（6.1 MB 的 Electron 壳）⇒ **npm 包仍在发 Electron 壳**。
+
+本单工作树本身无 `dist/` 产物，故**从父侧主检出拷真实构建产物**进工作树
+（`dist/stratix-gateway/index.js` 110290 B、`dist/stratix-gateway/index.d.ts` 7058 B，
+另置一个 `dist/electron/electron/main.js` 占位），**只切 `main` 一个字段**做同树 A/B：
+
+| 口径（同一工作树、同一份产物） | `main` 取值 | 清单总条数 | `npm pack --dry-run --json` 清单里的 `dist/electron/**` |
+|---|---|---|---|
+| 改前 | `dist/electron/electron/main.js` | 101 | **1 条**（`dist/electron/electron/main.js`）⇒ 泄漏 |
+| 改后 | `dist/stratix-gateway/index.js` | 100 | **0 条** ✓（且 `main`/`types`/`bin` 三者均在包内） |
+
+复现命令（`--ignore-scripts` 避开 prepare 生命周期噪音；stdout 从首个 `[` 起切 JSON）：
+
+```bash
+npm pack --dry-run --json --ignore-scripts > out.json 2>/dev/null
+node -e "const fs=require('fs');const raw=fs.readFileSync('out.json','utf8');\
+const j=JSON.parse(raw.slice(raw.indexOf('[')));console.log(j[0].files.filter(f=>f.path.startsWith('dist/electron')))"
+```
+
+另有**夹具包**等价干检（用根 manifest 真实 `main`/`types`/`bin`/`files` 造等价包 + 假 Electron 产物），
+已固化成契约测试，见 §5.3。
+
+### 5.2 修法：两个发布面各自持有自己的入口
+
+根因不是「白名单没写全」，而是**两个发布面共用了根 `package.json#main` 一个字段**。
+解法是**把字段拆开**，而不是继续和 `files` 白名单搏斗：
+
+| 面 | 入口由谁决定 | 取值 | 为什么这样安全 |
+|---|---|---|---|
+| npm 发布面（服务） | 根 `package.json#main` | `dist/stratix-gateway/index.js` | npm 恒打包它，但它**在**白名单内（`dist/stratix-gateway/`）⇒ 恒打包不产生额外泄漏；且它是 CLI 真实入口（`bin/stratix.js` 的 `start` 子命令 require 的同一文件） |
+| 桌面打包面（Electron） | `electron.config.json#extraMetadata.main` | `dist/electron/electron/main.js` | electron-builder 打包时用 `info.metadata.main` 当**应用入口**（`app-builder-lib/out/platformPackager.js:542`：`mainFile = ... \|\| this.info.metadata.main`），而 `extraMetadata` 会 deepAssign 进 metadata（`app-builder-lib/out/packager.js:284`）⇒ **根 `main` 改成什么，都不再影响 Electron 打包入口** |
+
+配套：根 `types` 同口径改为 `dist/stratix-gateway/index.d.ts`——与 `main` 同目录、
+**确由 `npm run build:backend` 产出**、随 `dist/stratix-gateway/` 白名单随包发布；
+旧值 `dist/index.d.ts` 是历史遗留、从来不由构建产出（§4 风险 2 原文）。
+
+### 5.3 门禁：`src/app/__tests__/npm-publish-electron-shell-gate.test.ts`
+
+新契约测试（7 例，全绿）钉住上述语义：
+
+- **静态断言**：根 `main` ⇒ CLI 入口且不在 `dist/electron/` 下；`types` 与 `main` 同目录；
+  `files` 白名单不含 `dist/electron/**`；npm 恒打包的那几个路径（`main`/`bin`）都不在 `dist/electron/` 下；
+  `electron.config.json#extraMetadata.main` 显式钉住 Electron 入口且 ≠ 根 `main`。
+- **等价干检**（工作树无产物时也能钉住语义）：在**夹具目录**里用根 manifest 的真实
+  `main`/`types`/`bin`/`files` 取值造等价包，放入**假 Electron 产物**
+  `dist/electron/electron/main.js`，跑 `npm pack --dry-run --json` ⇒ 断言清单里 **0 条 `dist/electron/**`**，
+  且 CLI 入口/声明文件/`bin/stratix.js` **确实在包里**（证明白名单本身是通的，0 条不是「什么都没装」）。
+- **阳性对照**（门禁自身有鉴别力）：同一夹具把 `main` 改指 `dist/electron/electron/main.js` ⇒
+  断言清单**确实带出**它 ⇒ 这条门禁不是空跑，真钉住了「npm 恒打包 main」这条事实。
+
+### 5.4 一处残留（不改、只记录）
+
+**Electron 开发态启动路径依赖根 `main`**：`npm run electron` / `scripts/dev.mjs` 走
+`electron . --config electron.config.json`，Electron 的 default_app 解析应用入口时读的是**根
+`package.json#main`**（实测：`Module._resolveFilename(cwd)` ⇒ 根 `main` 指向的文件）。
+故根 `main` 改指 CLI 入口后，**开发态 `electron .` 会解析到 CLI 入口而非 Electron 入口**。
+
+- 这**只影响开发态启动**（`npm run electron:dev` / `npm run electron`），**不影响 electron-builder 打包**（§5.2）。
+- 桌面端已物理出树到 stratix-world 仓（`src/electron` 不在本仓 git 内）⇒ 桌面分发渠道归 World 仓；
+  本仓开发态 Electron 启动属于**过渡期 dev 回退**。修法（World 仓 `package.json#main` 或
+  `electron --app` 显式指入口）属**根治单 / World 仓范围**，本单按写域不擅自改 `scripts/`、`.gitignore` 之外的
+  启动面，也不改 World 仓。
