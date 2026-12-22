@@ -24,6 +24,20 @@
  *   （见 runtime.ts 的 coldStartGraceMs）。处置口径的纯函数见本文件末
  *   {@link decideLaneWarmupDisposition}。
  *
+ * ============ R2 返修：冷启动慢 ≠ 上游死（@since task_1797921089825_27）============
+ *   实证（2026-12-22 08:39）：千问车道闲置 1h 后，首单派前的 1-token ping 在
+ *   `pingTimeoutMs=40000` 上限被取消（40946ms，AbortError）⇒ 预热报败 ⇒ 缺省拒派；
+ *   同窗口父会话直连**同一条链路** HTTP 200 耗时 0s ⇒ **上游没死，是冷启动窗口超限**。
+ *   本次返修把「ping 超时」拆成两种可能，各走各的口径：
+ *     - **冷启动慢**（超时）：允许**一次**有界复探（窗口按车道可配）⇒ 窗口内拿到
+ *       回复就照常放行（冷启动的真实形态就是「多等一会儿就热了」）；
+ *     - **上游死**（硬失败：报错 / 抛错）：**不复探**（复探只是白等）；
+ *     - 复探窗口内**仍超时** ⇒ 才拒派，且死因**写明两种可能**（不替值班的人编结论）。
+ *   有界纪律不变：复探**只发生一次**，复探预算 = min(复探窗口, 首 ping 预算)
+ *   ⇒ 探针总墙钟 ≤ 2×首 ping 预算 + 2×收尾余量。
+ *   **红线未松**：缺省仍是「预热报败即拒派」；本次只加了一个**有界**复探窗口 ——
+ *   复探成功才放行，复探仍败照旧拒派。
+ *
  * 禁止事项：
  *   1. 在这里 spawn 真实进程 —— 本模块只经**注入的 transport 口**发起（进程归 runtime.ts）；
  *   2. 无限等待 —— 任何等待都必须有上限；
@@ -31,6 +45,7 @@
  *
  * @since task_1797483518554_3
  * @since task_1797807603173_21（失败处置口径：缺省拒派 + 两层 opt-in 放行）
+ * @since task_1797921089825_27（冷启动 vs 上游死：ping 超时 ⇒ 一次有界复探；上限按车道可配）
  */
 
 import type { AgentKind } from '../../../core/types';
@@ -53,6 +68,15 @@ export interface LaneWarmupProfile {
   readonly idleThresholdMs: number;
   readonly pingTimeoutMs: number;
   readonly pingPrompt: string;
+  /**
+   * **超时后的有界复 ping 窗口**（ms，@since task_1797921089825_27）——
+   * 首 ping **超时**后允许再等一次（复探）的上限；复探窗口内拿到回复 ⇒ 照常放行。
+   *
+   * 缺省 = **不复探**（键缺省不设 = 行为不变 ⇒ 没配的车道逐字不动）。
+   * 只有**超时**才复探；硬失败（报错 / 抛错）**不复探**。
+   * 生效值还要过一遍按车道调参（{@link LANE_WARMUP_TUNING}）与缺省兜底。
+   */
+  readonly pingRetryWindowMs?: number;
 }
 
 /**
@@ -187,6 +211,108 @@ export function laneOf(
 }
 
 // ============================================================================
+// 按车道的预热调参与解析（配置面 · @since task_1797921089825_27）
+// ============================================================================
+
+/**
+ * **按车道的预热调参**（@since task_1797921089825_27）—— 预热探针的**按车道**配置面。
+ *
+ * 口径（**没配就往下落**，逐层回落，判据只此一处）：
+ *   1. **按车道调参**（{@link LANE_WARMUP_TUNING}）：这条车道的单独覆盖；
+ *   2. **预热档案**（{@link LaneWarmupProfile}，车道表那一行自带）；
+ *   3. **缺省常量**：ping 上限 = {@link LANE_WARMUP_DEFAULT_PING_TIMEOUT_MS}（40s，不变）；
+ *      复探窗口 = **不复探**（键缺省不设 = 行为不变）。
+ *
+ * why 分「调参 + 档案」两层：档案是**车道表那一行自带**的值，调参是「这条车道单独再调一下」
+ *   的覆盖口 —— 两层各写一处最容易「改了档案忘了改调参」（两处判迟早会不一致），
+ *   故**优先级写死在本文件**，解析层是唯一判据（调用方不许自己判）。
+ */
+export interface LaneWarmupTuning {
+  /** 覆盖档案的 ping 有界等待上限（ms）。非正数 = 当没配（回落档案）。 */
+  readonly pingTimeoutMs?: number;
+  /** 覆盖档案的复 ping 窗口（ms）。**0 = 明确关**（不复探）；没配 = 回落档案。 */
+  readonly pingRetryWindowMs?: number;
+}
+
+/**
+ * **按车道调参表**（@since task_1797921089825_27）—— 预热探针的按车道配置。
+ *
+ * qwen（千问车道：openclaw × 千问模型）：
+ *   - `pingRetryWindowMs = 30_000`：**冷启动慢**就给一次有界复探。
+ *     why 是 30s：真机事实是千问端点闲置 1h 后重新挂载要 30–40s，而 40s 上限**贴着**
+ *     那个区间设的 ⇒ 实测（2026-12-22 08:39）ping 在 40946ms 被中止（AbortError），
+ *     同窗口同链路直连 HTTP 200 耗时 0s ⇒ 上游没死，是冷启动窗口超限。
+ *     再给 30s 的复探窗：窗口内热了就照常放行，仍超时才拒派（死因写明两种可能）。
+ *   - `pingTimeoutMs` **故意不配**：千问档案（车道表那一行，40s）是这一行的唯一真相源；
+ *     在这里重写一遍就成「两处判」（改了档案忘了改这里，或反之）⇒ 守卫用例把
+ *     「千问车道的有效 ping 上限 = 40_000」钉死，谁想改必须先动那条断言。
+ */
+export const LANE_WARMUP_TUNING: Readonly<Record<string, LaneWarmupTuning>> = Object.freeze({
+  qwen: {
+    pingRetryWindowMs: 30_000,
+  },
+});
+
+/**
+ * 预热 ping 的**缺省**有界等待上限（ms）—— 档案与调参都没给（或给了非法值）时的兜底。
+ *
+ * why 是 40s 且**不改**：真机挂载要 30–40s 才出首 token ⇒ 40s 刚好够等完；
+ * 本单（task_1797921089825_27）加的是「冷启动慢就复探一次」的有界窗口，
+ * **不是**把缺省上限悄悄拉长（那会让所有车道的探针都变慢）。
+ */
+export const LANE_WARMUP_DEFAULT_PING_TIMEOUT_MS = 40_000;
+
+/**
+ * 读一个「毫秒数」配置：**没配 = null**；配了 0 = 0（明确关）；非法值（非数 / 非有限）= 当没配。
+ */
+function readConfiguredMs(value: number | undefined): number | null {
+  if (value === undefined || value === null) return null;
+  if (!Number.isFinite(value)) return null;
+  return Math.max(0, Math.floor(value));
+}
+
+/**
+ * **某条车道的有效 ping 上限**（ms，纯函数；@since task_1797921089825_27）。
+ *
+ * 口径：调参 > 档案 > 缺省 40s（见 {@link LaneWarmupTuning}）。
+ * why 兜底 40s 而不是报错：探针失败**不许**把派单带崩（探针永远 resolve），
+ *   一个非法配置值不该变成「派单炸掉」，退回缺省即可（如实记一行在 detail 里）。
+ */
+export function resolveLaneWarmupPingTimeoutMs(
+  lane: string,
+  profile: LaneWarmupProfile,
+  tuning: Readonly<Record<string, LaneWarmupTuning>> = LANE_WARMUP_TUNING
+): number {
+  const entry: LaneWarmupTuning | undefined = tuning[lane];
+  const tuned = readConfiguredMs(entry?.pingTimeoutMs);
+  if (tuned !== null && tuned > 0) return tuned;
+  const archived = readConfiguredMs(profile.pingTimeoutMs);
+  if (archived !== null && archived > 0) return archived;
+  return LANE_WARMUP_DEFAULT_PING_TIMEOUT_MS;
+}
+
+/**
+ * **某条车道的有效复 ping 窗口**（ms，纯函数；@since task_1797921089825_27）。
+ *
+ * 口径：调参 > 档案 > **0（不复探）**。0 是**明确关**（配了 0 就不复探），
+ *   非法值（非数 / 非有限）当没配 ⇒ 回落档案。
+ * 缺省 0 的理由：**键缺省不设 = 行为不变** —— 没显式配复探的车道，
+ *   探针的行为与本单之前逐字一致（不多发一次 ping）。
+ */
+export function resolveLaneWarmupPingRetryWindowMs(
+  lane: string,
+  profile: LaneWarmupProfile,
+  tuning: Readonly<Record<string, LaneWarmupTuning>> = LANE_WARMUP_TUNING
+): number {
+  const entry: LaneWarmupTuning | undefined = tuning[lane];
+  const tuned = readConfiguredMs(entry?.pingRetryWindowMs);
+  if (tuned !== null) return tuned;
+  const archived = readConfiguredMs(profile.pingRetryWindowMs);
+  if (archived !== null) return archived;
+  return 0;
+}
+
+// ============================================================================
 // 预热探针（机制面）
 // ============================================================================
 
@@ -208,6 +334,17 @@ export interface LaneWarmupOutcome {
   readonly ok: boolean;
   readonly elapsedMs: number;
   readonly detail: string;
+  /**
+   * 这一轮是不是**超时**（@since task_1797921089825_27）——
+   * 超时 ⇒ 走复探口径（冷启动慢 / 上游死，两种可能都写进 `detail`）；
+   * 硬失败（报错 / 抛错）⇒ 不复探。**缺省 = 不是超时**。
+   */
+  readonly timedOut?: boolean;
+  /**
+   * 有没有真的发起过**复探**（第二次 ping，@since task_1797921089825_27）。
+   * 缺省 = 没复探（首次即成 / 硬失败 / 该车道没配复探窗口）。
+   */
+  readonly retried?: boolean;
 }
 
 /** 预热探针的输入。 */
@@ -250,10 +387,48 @@ const WARMUP_SETTLE_GRACE_MS = 1000;
  *
  * @returns 预热回执（永远 resolve —— 探针失败**不许**把派单带崩）。
  */
-export async function runLaneWarmup(request: LaneWarmupRequest): Promise<LaneWarmupOutcome> {
-  const now = request.now ?? Date.now;
-  const startedAt = now();
-  const budgetMs = Math.max(1, Math.floor(request.profile.pingTimeoutMs));
+/**
+ * **一次 ping 的内部结果**（机制面私有；对外只出 {@link LaneWarmupOutcome}）。
+ *
+ * `timedOut` 是本单（task_1797921089825_27）加的事实位：**超时** ⇒ 走复探口径
+ * （冷启动慢 / 上游死，两种可能都写进 detail）；**硬失败**（报错 / 抛错）⇒ 不复探。
+ */
+interface WarmupAttempt {
+  /** 拿到回复（挂载已就绪）？ */
+  readonly ok: boolean;
+  /** 这一轮是不是**超时**（超时 ⇒ 可复探；硬失败 ⇒ 不复探）。 */
+  readonly timedOut: boolean;
+  /** 一行人话（如实报事实）。 */
+  readonly detail: string;
+}
+
+/**
+ * **收尾余量按本轮预算封顶**（@since task_1797921089825_27）。
+ *
+ * why：余量是**收尾零头**（给传输层收手的时间），不是等挂载的窗口 —— 探针的总等待
+ *   必须始终有界（≤ 2×ping 预算 + 2×余量）；预算越小的探针越不该让派单多等。
+ *   生产档（ping 预算 ≥ 1s）余量仍是 1s，与本单之前逐字一致。
+ */
+function warmupSettleGraceMs(budgetMs: number): number {
+  return Math.max(0, Math.min(WARMUP_SETTLE_GRACE_MS, Math.floor(budgetMs)));
+}
+
+/**
+ * 发一次 **1-token ping** 并等它回话（@since task_1797483518554_3）。
+ *
+ * 口径：
+ *   - **有界**：等待上限 = 本轮的 `budgetMs`；到点 ⇒ 中止 + 如实报「超时」；
+ *   - **双保险**：`timeoutMs` 交给传输层（真实 runtime 到点杀进程树）+ 本模块的
+ *     `AbortController`（传输层不认 timeoutMs 时也能收手）；
+ *   - **如实**：拿到 `message` 事件才算成功；`error` 事件 / 抛错 / 超时都算失败并写清原因；
+ *   - **不落任务面**：事件流只用来判成败，文本不进任务输出。
+ *
+ * @returns 这一轮的结果（永远 resolve —— 探针失败**不许**把派单带崩）。
+ */
+async function runWarmupAttempt(
+  request: LaneWarmupRequest,
+  budgetMs: number
+): Promise<WarmupAttempt> {
   const controller = new AbortController();
   /** 上游取消信号（任务被中止时，ping 也该收手）。 */
   const upstream = request.spawnOptions?.signal ?? null;
@@ -302,24 +477,101 @@ export async function runLaneWarmup(request: LaneWarmupRequest): Promise<LaneWar
     // 到点没收尾 ⇒ 中止（真实 runtime 会杀进程树），再给一次**有界**的收尾机会。
     controller.abort();
     detail = `预热 ping 超过 ${budgetMs}ms 未收尾（已中止）`;
-    let settleTimer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      iteration,
-      new Promise<void>((resolve) => {
-        settleTimer = setTimeout(resolve, WARMUP_SETTLE_GRACE_MS);
-      }),
-    ]);
-    if (settleTimer !== undefined) clearTimeout(settleTimer);
+    await settleWarmupIteration(iteration, budgetMs);
     clearTimeout(budgetTimer);
     upstream?.removeEventListener('abort', onUpstreamAbort);
-    return { attempted: true, ok: false, elapsedMs: Math.max(0, now() - startedAt), detail };
+    return { ok: false, timedOut: true, detail };
   }
 
   clearTimeout(budgetTimer);
   upstream?.removeEventListener('abort', onUpstreamAbort);
-  return { attempted: true, ok, elapsedMs: Math.max(0, now() - startedAt), detail };
+  return { ok, timedOut: false, detail };
 }
 
+/** 等「已经放弃的迭代」自己收手（有界；到点就走 —— 不吊住事件循环）。 */
+async function settleWarmupIteration(iteration: Promise<void>, budgetMs: number): Promise<void> {
+  const graceMs = warmupSettleGraceMs(budgetMs);
+  if (graceMs <= 0) return;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    iteration,
+    new Promise<void>((resolve) => {
+      settleTimer = setTimeout(resolve, graceMs);
+    }),
+  ]);
+  if (settleTimer !== undefined) clearTimeout(settleTimer);
+}
+
+/**
+ * 发一次 **1-token ping** 并等它回话（@since task_1797483518554_3）——
+ * 超时后**最多**再复探一次（@since task_1797921089825_27）。
+ *
+ * 口径：
+ *   - **有界**：首 ping 上限 = 有效 `pingTimeoutMs`（按车道解析，缺省 40s）；
+ *     复探**只发生一次**，复探预算 = min(复探窗口, 首 ping 预算)
+ *     ⇒ 探针总墙钟 ≤ 2×首 ping 预算 + 2×收尾余量；
+ *   - **只超时才复探**：硬失败（`error` 事件 / 抛错）⇒ **不复探**（复探只是白等）；
+ *   - **复探成功 ⇒ 照常放行**（冷启动慢的真实形态就是「多等一会儿就热了」）；
+ *   - **复探仍超时 ⇒ 如实报败**，死因**写明两种可能**（上游死 / 冷启动慢）——
+ *     不替值班的人编结论；
+ *   - **不落任务面**：事件流只用来判成败，文本不进任务输出。
+ *
+ * @returns 预热回执（永远 resolve —— 探针失败**不许**把派单带崩）。
+ */
+export async function runLaneWarmup(request: LaneWarmupRequest): Promise<LaneWarmupOutcome> {
+  const now = request.now ?? Date.now;
+  const startedAt = now();
+  const elapsed = (): number => Math.max(0, now() - startedAt);
+  /** 首 ping 的有界等待上限（按车道解析；缺省 40s 不变）。 */
+  const budgetMs = resolveLaneWarmupPingTimeoutMs(request.lane, request.profile);
+  /** 复 ping 窗口（按车道解析；缺省 = 不复探 ⇒ 行为与本单之前逐字一致）。 */
+  const retryWindowMs = resolveLaneWarmupPingRetryWindowMs(request.lane, request.profile);
+
+  const first = await runWarmupAttempt(request, budgetMs);
+  if (first.ok) {
+    return { attempted: true, ok: true, elapsedMs: elapsed(), detail: first.detail };
+  }
+
+  /** 复探预算 = min(复探窗口, 首 ping 预算) ⇒ 探针总墙钟有界。 */
+  const retryBudgetMs = Math.min(retryWindowMs, budgetMs);
+  /** 上游已中止（任务被取消）⇒ 不复探（白等 + 抢收尾）。 */
+  const upstreamAborted = request.spawnOptions?.signal?.aborted === true;
+  if (!first.timedOut || retryBudgetMs <= 0 || upstreamAborted) {
+    return {
+      attempted: true,
+      ok: false,
+      elapsedMs: elapsed(),
+      detail: first.detail,
+      ...(first.timedOut ? { timedOut: true } : {}),
+    };
+  }
+
+  // —— 超时 ⇒ 复探一次（有界）：冷启动慢就在窗口里热好了；上游死则复探仍超时。 ——
+  const second = await runWarmupAttempt(request, retryBudgetMs);
+  if (second.ok) {
+    return {
+      attempted: true,
+      ok: true,
+      elapsedMs: elapsed(),
+      detail:
+        `预热 ping 超过 ${budgetMs}ms 未收尾（已中止）；` +
+        `复探 ${retryBudgetMs}ms 窗口内拿到回复（挂载已就绪）`,
+      timedOut: true,
+      retried: true,
+    };
+  }
+  return {
+    attempted: true,
+    ok: false,
+    elapsedMs: elapsed(),
+    detail:
+      `预热 ping 超过 ${budgetMs}ms 未收尾（已中止）；` +
+      `复探 ${retryBudgetMs}ms 仍未收尾（已中止）；` +
+      '死因两种可能：① 上游确实死了（端点不可达 / 挂载失败）；② 冷启动慢过窗口（端点还在挂载，本次窗口不够）',
+    timedOut: true,
+    retried: true,
+  };
+}
 /** 把异常翻成一行人话（不编造）。 */
 function describeError(error: unknown): string {
   if (error instanceof Error) return error.message;
