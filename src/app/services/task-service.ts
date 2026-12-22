@@ -240,6 +240,7 @@ import {
   WALL_CLOCK_TIMEOUT_FAILURE_PREFIX,
   type CliCrashButGatesGreen,
   type ExecutionSiteState,
+  type TaskDeliveryExtraRwChange,
   type MissionDeferralResult,
   type MissionView,
   type SelfAuthoredTaskRecord,
@@ -535,6 +536,13 @@ export type {
   TaskPromptOptions,
   TaskWorkspaceBlockInput,
 } from '@stratix/task-engine';
+
+// 附加可写仓（extra_rw_paths）差量条目的类型出口（@since task_1797950282510_19 · R2 补齐）：
+//   task-delivery-node 的审计键 `extraRwChanges` 吃的就是它 —— 类型经 @stratix/task-engine
+//   （delivery-gates.ts）→ 本文件再导出 → task-delivery.ts 出面，消费方 import 路径不变
+//   （`from './task-delivery'`）。R1 断点正是缺这一段再导出 ⇒ TS2305（module has no
+//   exported member 'TaskDeliveryExtraRwChange'）编译不过。
+export type { TaskDeliveryExtraRwChange } from '@stratix/task-engine';
 
 /**
  * 挂载任务的工作区段（@since task_1797277180972_7）——
@@ -7414,6 +7422,31 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    */
   const failedDeliveryStates = new Map<string, FailedDeliveryFacts>();
 
+  /**
+   * 零改动交付判定（@since task_1797950282510_19 · R2 补齐）。
+   *
+   * what：工作区零改动 **且** 所有已声明 extra_rw 仓的差量腿（known=true 且
+   *   attributable=true 的仓）也零改动，才算整单零改动 —— G2 的 `changes` 只看
+   *   任务工作区，worker 在附加仓里的提交面（committedPaths）与脏污面（dirtyPaths）
+   *   在旧判定 `changes.length === 0` 里失明，合法素材任务被误判 zero_change。
+   *
+   * 红线不放宽：known=false（现场判不出 / 提交面 git diff 失败）与 attributable=false
+   *   （派单时没采到基线）的仓**只留痕、不参与判定** —— 判定不了 ≠ 用它把 zero_change
+   *   救回来（口径与 core 的 dispatch/extra-repo-audit 一致：判不了不说零也不说改动）。
+   *
+   * why 抽 helper：三处消费点（completed 零改动门 / 交付复核的内容级判空 / 验尸的
+   *   内容级判空）必须同一把尺，各写一份必然漂移。
+   */
+  const deliveryZeroChange = (audit: TaskWorkspaceDeliveryReview['audit']): boolean => {
+    if (audit.changes.length > 0) return false;
+    const extraRw = audit.extraRwChanges;
+    if (extraRw === undefined) return true;
+    return extraRw.every((change) =>
+      change.known !== true
+      || change.attributable !== true
+      || (change.committedPaths.length === 0 && change.dirtyPaths.length === 0));
+  };
+
   const recordTaskSession = (record: TaskPersistRecord): void => {
     const completed = record.status === 'completed';
     recorder.finish({
@@ -7486,7 +7519,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         // 交付状态维的两项复核事实（@since task_1797854573942_16）：验尸判红 ⇒ 这份交付
         //   被门禁否决（连坐语义逐字不变）；改动清单为空 ⇒ 交付**没有内容**（零交付档）。
         gateFailureCode: audit.failureCode ?? null,
-        hasContent: audit.changes.length > 0,
+        // 内容级判空走统一判定（@since task_1797950282510_19）：extra_rw 差量腿计入，
+        //   附加仓里的改动也算「有内容」（判定不了的那半边不参与，红线不放宽）。
+        hasContent: !deliveryZeroChange(audit),
       };
     } catch (error) {
       logger(`[task-service] 验尸门禁抛错（${task.id}）：${describe(error)}`);
@@ -7565,7 +7600,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         if (earlyTurnReason) output = `${earlyTurnReason}\n${settled.output}`;
         // 交付复核（completed 路径那道门禁）已经跑过 ⇒ 它的判红结论与内容判空同样是事实。
         deliveryGateFailureCode = deliveryReview.audit.failureCode ?? null;
-        deliveryHasContent = deliveryReview.audit.changes.length > 0;
+        // 内容级判空走统一判定（@since task_1797950282510_19）：同 appendPostMortemNotice 处。
+        deliveryHasContent = !deliveryZeroChange(deliveryReview.audit);
       }
       const postMortem = await appendPostMortemNotice(
         task, workspaceLease, settled.settlement, transportCode, output,
@@ -7672,11 +7708,20 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       );
       return null;
     }
-    if (review && review.audit.changes.length === 0 && task.workspace?.delivery?.allowEmptyDelivery !== true) {
+    if (review && task.workspace?.delivery?.allowEmptyDelivery !== true && deliveryZeroChange(review.audit)) {
+      // 区分句（@since task_1797950282510_19）：到这里必然整单零改动 —— 纯工作区零改动与
+      //   「附加仓差量现场判不出（known/attributable 为假），只留痕不参与判定」两种情形
+      //   对返修的含义不同（后者审计里有 extraRwChanges 条目却没救成判定），文案里点名条数
+      //   —— 父会话复核与返修都能一眼看见「判不了的那半边」。前缀到「审计：<路径>」逐字不变。
+      const unjudgeableExtraRwCount = review.audit.extraRwChanges
+        ?.filter((change) => change.known !== true || change.attributable !== true).length ?? 0;
       await failTaskWithRescue(
         task,
         '零改动交付：相对基线没有非空合并 diff；未声明 allowEmptyDelivery=true 时零交付一律失败，' +
-          `请补交交付物或显式允许空交付后重派；审计：${review.auditPath}`,
+          `请补交交付物或显式允许空交付后重派；审计：${review.auditPath}` +
+          (unjudgeableExtraRwCount > 0
+            ? `；另有 ${unjudgeableExtraRwCount} 条附加可写仓差量现场判不了（known/attributable 为假），只留痕不参与判定（见审计 extraRwChanges）`
+            : ''),
         cwd,
         lease,
       );

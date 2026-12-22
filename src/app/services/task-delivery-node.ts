@@ -7,6 +7,14 @@ import {
   findProtectedPathHits,
   matchesPathPrefix,
 } from '../../core/pipeline/gate-table';
+import {
+  diffExtraRepoChanges,
+  isIgnoredPorcelainEntry,
+  parseGitPorcelainEntries,
+  type ExtraRepoBaseline,
+  type ExtraRepoDeltaResult,
+  type ExtraRepoFact,
+} from '../../core/dispatch/extra-repo-audit';
 import type { TaskDeliveryContract } from '../../core/types';
 
 import {
@@ -17,6 +25,7 @@ import {
   normalizeTaskDeliveryContract,
   type TaskDeliveryAudit,
   type TaskDeliveryAuditWithSizeGuard,
+  type TaskDeliveryExtraRwChange,
   type TaskDeliveryFailureCode,
   type TaskDeliveryReview,
   type TaskDeliveryVerificationRecord,
@@ -172,6 +181,14 @@ export type TaskDeliveryAuditWithBaseStale = TaskDeliveryAudit & {
 };
 
 /**
+ * 附加可写仓差量在审计里的形状（@since task_1797950282510_19）：仅声明过附加仓时
+ * 出现 `extraRwChanges` 键，零改动也如实记 —— 审计形状不变纪律，同 typeCouplingSweep。
+ */
+type TaskDeliveryAuditWithExtraRwChanges = TaskDeliveryAudit & {
+  readonly extraRwChanges?: readonly TaskDeliveryExtraRwChange[];
+};
+
+/**
  * 脚手架临时目录（@since task_1797609965342_7 · .git-shadow 误伤案同款纪律）：
  * 验证脚手架临时文件约定落 `<仓根>/.stratix-scratch/`，该目录**允许产生、不入交付、收尾清理**。
  * 写范围审计在送审前从未跟踪枚举与基点差量里剔除以该目录为前缀的条目；
@@ -229,6 +246,13 @@ export interface NodeTaskDeliveryReviewInput {
    * 「健康交付被误判失败」救回来 —— 旁路不判死活，就不必再花一遍门禁的墙钟。
    */
   readonly baseStaleRecheck?: boolean;
+  /**
+   * 附加可写仓（extra_rw_paths）的**派单时基线**（@since task_1797950282510_19）。
+   * 给了 ⇒ 逐仓扫交付时现场、与基线算差量，审计写 `extraRwChanges` 键
+   * （零改动也如实记；工作区合同没点名附加仓 ⇒ 不扫、不写键，形状不变）。
+   * 没给但点名过附加仓 ⇒ 该仓记「不可归属」（老条目，不猜 —— 不拿它救零改动判定）。
+   */
+  readonly extraRwBaselines?: readonly ExtraRepoBaseline[];
 }
 
 const DEFAULT_TIMEOUT_MS = 15 * 60_000;
@@ -254,6 +278,103 @@ function git(cwd: string, args: readonly string[], maxBuffer: number): Promise<s
 function nulLines(text: string): string[] {
   return text.split('\0').filter((item) => item.length > 0);
 }
+
+// ── 附加可写仓（extra_rw_paths）交付时差量（@since task_1797950282510_19）────────────
+// 取数参数镜像 gateway 的 extra-repo-audit（rev-parse HEAD / status --porcelain -z /
+// diff --name-only --no-renames -z）；差量**判定**只有 core 那一份（diffExtraRepoChanges），
+// 这里只取数 —— 另写一份判定口径必然漂。全 no-throw：单仓判不出 ⇒ known=false 留痕，
+// 不把门禁翻失败（附加仓审计是旁路留痕）。
+
+/** 扫一个附加仓的交付时现场（HEAD + 脏路径 + 基线..当前提交动过的路径）。 */
+const scanExtraRwRepo = async (
+  repo: string,
+  baselineHead: string | null,
+  maxBuffer: number,
+): Promise<ExtraRepoFact> => {
+  let headCommit: string;
+  try {
+    headCommit = (await git(repo, ['rev-parse', 'HEAD'], maxBuffer)).trim();
+  } catch (error) {
+    return {
+      repo,
+      state: 'unavailable',
+      headCommit: null,
+      dirtyPaths: [],
+      committedPaths: [],
+      detail: `读不出 HEAD：${describe(error)}`,
+    };
+  }
+  if (headCommit.length === 0) {
+    return {
+      repo,
+      state: 'unavailable',
+      headCommit: null,
+      dirtyPaths: [],
+      committedPaths: [],
+      detail: 'HEAD 是空串',
+    };
+  }
+  let dirtyPaths: readonly string[];
+  try {
+    const status = await git(repo, ['status', '--porcelain', '-z'], maxBuffer);
+    dirtyPaths = [...new Set(
+      parseGitPorcelainEntries(status)
+        .filter((entry) => !isIgnoredPorcelainEntry(entry))
+        .map((entry) => entry.path),
+    )].sort();
+  } catch (error) {
+    return {
+      repo,
+      state: 'unavailable',
+      headCommit,
+      dirtyPaths: [],
+      committedPaths: [],
+      detail: `读不出状态：${describe(error)}`,
+    };
+  }
+  let committedPaths: readonly string[] = [];
+  let committedFaceDetail: string | undefined;
+  if (baselineHead !== null && baselineHead !== headCommit) {
+    try {
+      const diff = await git(
+        repo,
+        ['diff', '--name-only', '--no-renames', '-z', `${baselineHead}..${headCommit}`],
+        maxBuffer,
+      );
+      committedPaths = diff.split('\0').filter((item) => item.length > 0);
+    } catch (error) {
+      // diff 失败（基线提交不可达 / 仓库被重写）⇒ 提交面判不了：headCommit 置 null
+      //   （差量侧据此 known=false ⇒ 提交面那条腿不参与判定），脏污面照旧可归属。
+      committedFaceDetail = `提交面判不了（git diff 失败）：${describe(error)}`;
+    }
+  }
+  return {
+    repo,
+    state: 'scanned',
+    headCommit: committedFaceDetail ? null : headCommit,
+    dirtyPaths,
+    committedPaths,
+    ...(committedFaceDetail ? { detail: committedFaceDetail } : {}),
+  };
+};
+
+/**
+ * 逐仓取交付时现场并与派单基线算差量。
+ *
+ * 输入基线为空（声明过但登记条目没基线 —— 老条目/采集失败）⇒ 仍逐仓扫现场：
+ *   差量侧判「不可归属」（known=false attributable=false），留痕但不参与判定（不猜）。
+ */
+const diffExtraRwRepos = async (
+  baselines: readonly ExtraRepoBaseline[],
+  maxBuffer: number,
+): Promise<readonly { readonly delta: ExtraRepoDeltaResult; readonly headCommitTo: string | null }[]> => {
+  const deltas: { readonly delta: ExtraRepoDeltaResult; readonly headCommitTo: string | null }[] = [];
+  for (const baseline of baselines) {
+    const fact = await scanExtraRwRepo(baseline.repo, baseline.headCommit, maxBuffer);
+    deltas.push({ delta: diffExtraRepoChanges(baseline, fact), headCommitTo: fact.headCommit });
+  }
+  return deltas;
+};
 
 // ── 落基线检测（快照交付基线漂移 · 事故 task_1797381283775_12 / task_1797381363436_13）────
 //
@@ -1179,6 +1300,28 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       whitespaceCheck = whitespaceCheckResult.exemption;
     }
 
+    // 附加可写仓差量（@since task_1797950282510_19）：登记条目带基线才扫（缺省 = 工作区
+    //   合同没点名附加仓 ⇒ 不扫、审计不写键，形状逐字不变）。no-throw：扫描抛错按
+    //   「该批判不了」留痕，门禁照常出结论。
+    let extraRwDeltas: readonly { readonly delta: ExtraRepoDeltaResult; readonly headCommitTo: string | null }[] | undefined;
+    if (input.extraRwBaselines !== undefined && input.extraRwBaselines.length > 0) {
+      try {
+        extraRwDeltas = await diffExtraRwRepos(input.extraRwBaselines, maxBuffer);
+      } catch (error) {
+        extraRwDeltas = input.extraRwBaselines.map((baseline) => ({
+          delta: {
+            repo: baseline.repo,
+            committedPaths: [],
+            dirtyPaths: [],
+            known: false,
+            attributable: false,
+            detail: `附加仓扫描抛错：${describe(error)}`,
+          },
+          headCommitTo: null,
+        }));
+      }
+    }
+
     // ── 落基线检测（快照交付基线漂移 · 事故 task_1797381283775_12 / task_1797381363436_13）──
     // 基点相对差异（changes）看不见「工作树停在过期基线、分支 HEAD 已挪到集成分支新提交」
     // 这一批落差：过期基线与工作树内容一致 ⇒ 合同外路径在基点两侧都不出现 ⇒ 全绿放行。
@@ -1442,7 +1585,8 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     const audit: TaskDeliveryAuditWithTypeCouplingSweep & TaskDeliveryAuditWithToolArtifactExclusions
       & TaskDeliveryAuditWithSizeGuard & TaskDeliveryAuditWithBaselineDrift
       & TaskDeliveryAuditWithScratchExclusions & TaskDeliveryAuditWithBaseStale
-      & TaskDeliveryAuditWithObservedUntracked & TaskDeliveryAuditWithWhitespaceCheck = {
+      & TaskDeliveryAuditWithObservedUntracked & TaskDeliveryAuditWithWhitespaceCheck
+      & TaskDeliveryAuditWithExtraRwChanges = {
       version: 1,
       taskId: input.taskId,
       status: failureCode ? 'failed' : 'passed',
@@ -1470,6 +1614,22 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       ...(scratchExclusionTrace.length > 0 ? { scratchExclusions: scratchExclusionTrace } : {}),
       ...(whitespaceCheck ? { whitespaceCheck } : {}),
       ...(baseStale ? { baseStale } : {}),
+      // 附加仓差量（@since task_1797950282510_19）：仅声明过附加仓才写键（形状不变纪律）；
+      //   零改动也如实记 —— 消费侧（task-service 零改动判定）按 known 条目的腿算。
+      ...(extraRwDeltas !== undefined && extraRwDeltas.length > 0
+        ? {
+          extraRwChanges: extraRwDeltas.map(({ delta, headCommitTo }) => ({
+            repo: delta.repo,
+            headCommitFrom: input.extraRwBaselines?.find((item) => item.repo === delta.repo)?.headCommit ?? null,
+            headCommitTo,
+            committedPaths: delta.committedPaths,
+            dirtyPaths: delta.dirtyPaths,
+            known: delta.known,
+            attributable: delta.attributable,
+            ...(delta.detail ? { detail: delta.detail } : {}),
+          })),
+        }
+        : {}),
       auditPath: input.auditPath,
       startedAt,
       endedAt: new Date().toISOString(),

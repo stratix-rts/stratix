@@ -32,6 +32,46 @@ export interface TaskDeliveryNodeModulesAudit {
   readonly exemption: 'exempt_real' | null;
 }
 
+/**
+ * 单个附加可写仓（extra_rw_paths）的交付差量条目（快照交付 · @since task_1797950282510_19）。
+ *
+ * 背景：附加仓在 worker 沙箱里真可写，但 G2 的 `changes` 只看任务工作区 ⇒ worker 在
+ *   world 仓里的交付性改动（提交或新弄脏）在「零改动交付」判定里失明 ——
+ *   合法素材任务被误判 zero_change（验收 G2：判定必须计入 extraRw 各仓的 commit + 工作树改动）。
+ *
+ * why 独立审计键而不是并进 `changes`：`changes` 是任务工作区相对基点的差量清单，
+ *   写范围审计 / 体积守卫 / 类型耦合扫都吃它 —— 附加仓路径混进去会被当成工作区路径
+ *   重新判一遍（误伤），故另立一把尺，只加不减（G2 词表与失败码一字不动）。
+ *
+ * 差量口径（与 core 的 dispatch/extra-repo-audit 同语义）：派单时基线 → 交付时现场，
+ *   ① 提交面（committedPaths：基线 HEAD..当前 HEAD 提交动过的路径）；
+ *   ② 脏污面（dirtyPaths：当前脏路径 − 基线脏路径；存量脏文件不算本单的）。
+ * 判不了的口径（不猜）：`known=false` ⇒ 只留痕，**不参与**「零改动交付」的内容判定
+ *   （保守 —— 红线不放宽：判不了 ≠ 用它把 zero_change 救回来）。
+ */
+export interface TaskDeliveryExtraRwChange {
+  /** 附加仓绝对路径（合同 `workspace.extraRwPaths` 的那一条）。 */
+  readonly repo: string;
+  /** 派单时该仓的 HEAD；null = 派单时判不出来。 */
+  readonly headCommitFrom: string | null;
+  /** 交付时该仓的 HEAD；null = 交付时判不出来（提交面判不了 ⇒ known=false）。 */
+  readonly headCommitTo: string | null;
+  /** 本单在该仓**新提交**动过的路径（仓内相对路径，已排序）。 */
+  readonly committedPaths: readonly string[];
+  /** 本单在该仓**新弄脏**的路径（仓内相对路径，已排序；存量不在其中）。 */
+  readonly dirtyPaths: readonly string[];
+  /**
+   * 差量是否**可信**（提交面与脏污面都判得出来）。false ⇒ 只留痕，不据此救/判任何东西。
+   */
+  readonly known: boolean;
+  /**
+   * 差量**能不能归属到本单**（派单时有没有基线可减）。false ⇒ 一条路径都不算本单的改动。
+   */
+  readonly attributable: boolean;
+  /** 判不出（半边）时的原因（人话）。 */
+  readonly detail?: string;
+}
+
 export interface TaskDeliveryAudit {
   readonly version: 1;
   readonly taskId: string;
@@ -44,6 +84,12 @@ export interface TaskDeliveryAudit {
   readonly verification: readonly TaskDeliveryVerificationRecord[];
   readonly writeScope: TaskDeliveryWriteScopeAudit;
   readonly nodeModules?: TaskDeliveryNodeModulesAudit;
+  /**
+   * 附加可写仓（extra_rw_paths）的差量留痕（@since task_1797950282510_19）。
+   * 仅**声明过**附加仓时写出；仓内零改动也如实记（state 判定在消费侧按腿算）。
+   * 与 `changes` 互不混装（见 TaskDeliveryExtraRwChange 的 why）。
+   */
+  readonly extraRwChanges?: readonly TaskDeliveryExtraRwChange[];
   readonly auditPath: string;
   readonly startedAt: string;
   readonly endedAt: string;
