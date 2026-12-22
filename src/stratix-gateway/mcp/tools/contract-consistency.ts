@@ -69,6 +69,13 @@ export interface ContractMismatchFinding {
  *
  * why 只列 jest 自己的 CLI 旗标：本模块认的是 `jest` 这个可执行名
  *   （jest / npx jest / node_modules/.bin/jest），别的 runner 的旗标不在本表里。
+ *
+ * why `--testPathPatterns`（复数，jest 现役拼写）也在表里
+ *   （@since task_1797926196239_11 · m17 SPEC）：旗标值**按旗标值整体处理** ——
+ *   `--testPathPatterns "src/a.test.ts|src/b.test.ts"` 的值是**一条正则**，
+ *   不是位置参数；不跳过它就会被当引用路径抽出去（拆成半截假路径 / 或整条
+ *   含 `|` 的怪路径报进越界名单）。正则串的**半截**形态由
+ *   collectRawPathTokens 的「`|` 分支不算路径」判据挡掉（见下）。
  */
 const JEST_VALUE_FLAGS: readonly string[] = [
   '--cacheDirectory', '--changedSince', '--collectCoverageFrom', '--config',
@@ -80,8 +87,8 @@ const JEST_VALUE_FLAGS: readonly string[] = [
   '--roots', '--runner', '--selectProjects', '--setupFiles', '--setupFilesAfterEnv',
   '--snapshotFormat', '--snapshotResolver', '--testEnvironment',
   '--testEnvironmentOptions', '--testMatch', '--testPathIgnorePatterns',
-  '--testPathPattern', '--testRegex', '--testResultsProcessor', '--transform',
-  '--watchPathIgnorePatterns', '--workerIdleMemoryLimit',
+  '--testPathPattern', '--testPathPatterns', '--testRegex', '--testResultsProcessor',
+  '--transform', '--watchPathIgnorePatterns', '--workerIdleMemoryLimit',
   '-c', '-r', '-t',
 ];
 
@@ -262,6 +269,9 @@ export function normalizeRepoRelativePath(value: string): string | null {
   if (trimmed.startsWith('/') || trimmed.startsWith('~') || trimmed.startsWith('$')) return null;
   if (/[*?"'`]/.test(trimmed)) return null;
   if (/[\s\\]/.test(trimmed)) return null;
+  // 仓内路径不可能含 `|`（正则交替）或 `=`（旗标赋值）⇒ 含它们的 token 是
+  //   正则串 / 旗标值，不是路径 ⇒ 不提取（m17 SPEC：正则不拆假路径）。
+  if (/[|=]/.test(trimmed)) return null;
   const segments: string[] = [];
   for (const segment of trimmed.split('/')) {
     if (segment === '') continue;
@@ -275,46 +285,214 @@ export function normalizeRepoRelativePath(value: string): string | null {
 }
 
 /**
- * 这条验收命令显式引用了哪些仓内路径（jest 的位置参数；保序去重）。
+ * 这条验收命令显式引用了哪些仓内路径（保序去重）。
  *
  * 判不准的形态一律**不提取**（识别不出 ⇒ 不当引用）—— 与既有预检同一纪律：
  * 只在**可证**的命令文本上作判定，不猜。
+ *
+ * @since task_1797926196239_11（m17 SPEC）：返回值含**读写形状** ——
+ *   读形状（跑测试 / 跑检查时被**读**的路径）不再要求进写域；
+ *   写形状（命令**往仓里写**的落点）仍要求进写域（既有拦截不放松）。
+ *   需要形状时用 {@link extractVerificationReferences}。
  */
 export function extractVerificationPathReferences(command: string): string[] {
+  return extractVerificationReferences(command).map((reference) => reference.path);
+}
+
+/**
+ * 一条验收命令里的仓内路径引用（带**读写形状**）。
+ *
+ * @since task_1797926196239_11（m17 SPEC）。
+ */
+export interface VerificationPathReference {
+  /** 仓内相对路径（posix 归一后）。 */
+  readonly path: string;
+  /**
+   * 形状：
+   *   `read`  = 命令**只读**它（跑测试 / 跑检查的被验证对象）—— 不要求进写域；
+   *   `write` = 命令**往仓里写**它（重定向落点 / tee / mkdir / touch / cp|mv 的目标）
+   *             —— **要求**进写域（worker 无权写 ⇒ 命令注定失败）。
+   */
+  readonly shape: 'read' | 'write';
+}
+
+/**
+ * **落盘形态**命令（其路径参数是**写落点**）。
+ *
+ * why 是「起步映射表」而不是「所有命令」：判「这个 token 是写落点」要能**证** ——
+ *   只有明确的落盘命令（tee / mkdir / touch / cp / mv）+ 重定向目标才算；
+ *   其余泛泛路径 token 判不出落点 ⇒ 不提取（与既有预检同一纪律）。
+ */
+const WRITE_FORM_COMMANDS: ReadonlySet<string> = new Set([
+  'tee', 'mkdir', 'touch', 'cp', 'mv',
+]);
+
+/**
+ * 落盘形态命令的**路径参数个数**（写落点落在哪个参数上）。
+ *
+ *   tee / mkdir / touch = 全部路径参数都是写落点；
+ *   cp / mv = **最后一个**路径参数是目标（前面的是源，只读）。
+ */
+const WRITE_FORM_TAIL_ONLY_COMMANDS: ReadonlySet<string> = new Set(['cp', 'mv']);
+
+/** 落盘形态命令里取值型旗标（旗标值不是路径参数）。 */
+const WRITE_FORM_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '-o', '--output', '-m', '--mode', '-d', '--directory',
+]);
+
+/**
+ * 这个写落点像不像**仓内**路径（带目录段的仓内相对路径）。
+ *
+ * why 要求带目录段：仓根下的裸文件名（`out.txt`）落点**判不准** ——
+ *   命令可能在子目录里跑、也可能落在临时目录 ⇒ 判不准就不提取（既有纪律）；
+ *   带目录段的（`reports/x.json`、`src/a.ts`）才是可证的仓内落点。
+ */
+function isRepoTreeWriteTarget(path: string): boolean {
+  return path.includes('/');
+}
+
+/**
+ * 抽出这条验收命令里的**写落点**（落盘形态命令的目标 + 重定向目标；保序去重）。
+ *
+ * why 重定向目标也在这条通道里：`npx jest x > reports/out.json` 里的
+ *   `reports/out.json` 是命令**往仓里写**的落点 ⇒ 它必须在写域内
+ *   （worker 无权写 ⇒ 命令注定失败）—— 与读形状的引用（被验证的测试文件）
+ *   分开记账。
+ */
+function extractWriteShapeReferences(command: string): string[] {
   const references: string[] = [];
+  const push = (value: string): void => {
+    const normalized = normalizeRepoRelativePath(value);
+    if (normalized === null) return;
+    if (!isRepoTreeWriteTarget(normalized)) return;
+    if (!references.includes(normalized)) references.push(normalized);
+  };
   const tokens = tokenize(command);
-  const jestIndex = tokens.findIndex(
-    (token) => token.kind === 'word' && isJestExecutable(token.text),
-  );
-  if (jestIndex < 0) return references;
-  for (let index = jestIndex + 1; index < tokens.length; index += 1) {
+  /** 上一枚操作符（重定向的**方向**靠它判：`>` 写、`<` 读）。 */
+  let previousOperator = '';
+  for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
-    // 切段操作符（`&&` `||` `;` `|`）之后是另一条命令 ⇒ 引用提取到此为止；
-    //   重定向操作符不切段（`npx jest src/a 2>/dev/null` 仍是一条 jest 命令）。
-    if (token.kind === 'operator' && !isRedirectOperator(token.text)) break;
-    // 重定向目标（`2>/dev/null` 里的 /dev/null）与操作符都不是被验证的文件引用。
-    if (token.kind !== 'word') continue;
-    if (token.text.startsWith('-')) {
-      // 取值型旗标：跳过它的值（值不是位置参数）。
-      if (JEST_VALUE_FLAGS.includes(token.text)) index += 1;
+    // 切段操作符之后是另一条命令 ⇒ 落点归属重新开始（重定向操作符不切段）。
+    if (token.kind === 'operator' && !isRedirectOperator(token.text)) {
+      previousOperator = token.text;
       continue;
     }
-    const normalized = normalizeRepoRelativePath(token.text);
-    if (normalized === null) continue;
-    if (!references.includes(normalized)) references.push(normalized);
+    if (token.kind === 'operator') {
+      previousOperator = token.text;
+      continue;
+    }
+    // 重定向目标（`> reports/out.json`）= 写落点（`2>/dev/null` 判不成仓内路径 ⇒ 跳过）；
+    //   **输入**重定向（`< src/a.ts`）是**读** ⇒ 不是落点（源文件不需要写权限）。
+    if (token.kind === 'redirect_target') {
+      if (previousOperator.includes('>')) push(token.text);
+      continue;
+    }
+    if (token.kind !== 'word') continue;
+    const name = token.text.split('/').pop() ?? token.text;
+    if (!WRITE_FORM_COMMANDS.has(name)) continue;
+    // 收集该落盘命令的路径参数（跳过旗标与操作符）。
+    const args: string[] = [];
+    let cursor = index + 1;
+    while (cursor < tokens.length) {
+      const arg = tokens[cursor];
+      if (arg.kind !== 'word') break;
+      if (arg.text.startsWith('-')) {
+        // 取值型旗标（`dd of=…` 之类）跳过它的值。
+        if (WRITE_FORM_VALUE_FLAGS.has(arg.text)) cursor += 1;
+        cursor += 1;
+        continue;
+      }
+      args.push(arg.text);
+      cursor += 1;
+    }
+    if (args.length === 0) continue;
+    if (WRITE_FORM_TAIL_ONLY_COMMANDS.has(name)) {
+      push(args[args.length - 1]);
+    } else {
+      for (const arg of args) push(arg);
+    }
+    index = cursor - 1;
   }
   return references;
 }
 
 /**
- * 合同一致性判定（纯函数，无副作用）：哪些引用路径没被 allowedPaths 覆盖。
+ * 这条验收命令引用了哪些仓内路径，及其**读写形状**（保序去重）。
+ *
+ * why 分形状是本轮的核心（@since task_1797926196239_11 · m17 SPEC）：
+ *   预检的拦截理由是「worker 无权写这些路径，验收命令注定失败」——
+ *   而**跑测试 / 跑检查只需要读**（`npx jest <测试路径>` 读那份测试文件，
+ *   跑完不改它）⇒ 把只读回归目录扩进写域是**污染最小写域**（实证 S1 三次 +
+ *   m18 一次派单：验收命令被收缩到写域内单文件，目录级回归退回父会话收割跑）。
+ *   写形状（重定向 / tee / mkdir / touch / cp|mv 目标）才是真落盘 ⇒ 仍要求进写域。
+ */
+export function extractVerificationReferences(command: string): VerificationPathReference[] {
+  const references: VerificationPathReference[] = [];
+  const index = new Map<string, number>();
+  const push = (path: string, shape: 'read' | 'write'): void => {
+    const existing = index.get(path);
+    if (existing !== undefined) {
+      // 同一路径**既读又写**（`npx jest x > x`）⇒ 按**写**算 ——
+      //   写落点必须进写域（读形状放行只对「只读」的路径成立）。
+      if (shape === 'write' && references[existing].shape === 'read') {
+        references[existing] = { path, shape: 'write' };
+      }
+      return;
+    }
+    index.set(path, references.length);
+    references.push({ path, shape });
+  };
+
+  // ── 读形状：jest 的位置参数（被验证对象；只读）──
+  const tokens = tokenize(command);
+  const jestIndex = tokens.findIndex(
+    (token) => token.kind === 'word' && isJestExecutable(token.text),
+  );
+  if (jestIndex >= 0) {
+    for (let index = jestIndex + 1; index < tokens.length; index += 1) {
+      const token = tokens[index];
+      // 切段操作符（`&&` `||` `;` `|`）之后是另一条命令 ⇒ 引用提取到此为止；
+      //   重定向操作符不切段（`npx jest src/a 2>/dev/null` 仍是一条 jest 命令）。
+      if (token.kind === 'operator' && !isRedirectOperator(token.text)) break;
+      // 重定向目标（`2>/dev/null` 里的 /dev/null）与操作符都不是被验证的文件引用。
+      if (token.kind !== 'word') continue;
+      if (token.text.startsWith('-')) {
+        // 取值型旗标：跳过它的值（值不是位置参数；旗标值**按整体**处理，
+        //   正则串不按 `|` 拆成多条路径）。
+        if (JEST_VALUE_FLAGS.includes(token.text)) index += 1;
+        continue;
+      }
+      const normalized = normalizeRepoRelativePath(token.text);
+      if (normalized === null) continue;
+      push(normalized, 'read');
+    }
+  }
+
+  // ── 写形状：落盘形态命令的目标 + 重定向目标 ──
+  for (const path of extractWriteShapeReferences(command)) {
+    push(path, 'write');
+  }
+
+  return references;
+}
+
+/**
+ * 合同一致性判定（纯函数，无副作用）：哪些**写形状**引用路径没被 allowedPaths 覆盖。
  *
  * 覆盖判定走 isPathPrefix（与写范围门禁、交付路径预检同一把尺：尾缀 glob 条目
  * `dir/**` 折叠为等价裸目录前缀，路径段前缀比）。
  *
+ * why 只判**写形状**引用（@since task_1797926196239_11 · m17 SPEC）：
+ *   本预检的拦截理由是「worker 无权写这些路径，验收命令注定失败」——
+ *   而**跑测试 / 跑检查只需要读**（`npx jest <测试路径>` 读那份测试文件、跑完不改它）
+ *   ⇒ 把只读回归目录扩进写域是**污染最小写域**（实证 S1 三次 + m18 一次派单：
+ *   验收命令被收缩到写域内单文件，目录级回归退回父会话收割跑 —— 本应 worker 自验）。
+ *   写形状（重定向落点 / tee / mkdir / touch / cp|mv 目标）才是真落盘 ⇒ 仍要求进写域，
+ *   既有拦截零回归（该拦的照样拦）。
+ *
  * @param commands 验收命令原文数组（合同面）
  * @param allowedPaths 合同面生效的写范围条目（归一后的目录前缀）
- * @returns 越界引用清单（保序去重）；识别不出引用 ⇒ 空数组（放行，不说话）
+ * @returns 越界**写落点**清单（保序去重）；识别不出写落点 ⇒ 空数组（放行，不说话）
  */
 export function findContractMismatchFindings(
   commands: readonly string[],
@@ -326,11 +504,14 @@ export function findContractMismatchFindings(
   const findings: ContractMismatchFinding[] = [];
   const seen = new Set<string>();
   for (const command of commands) {
-    for (const path of extractVerificationPathReferences(command)) {
-      if (seen.has(path)) continue;
-      seen.add(path);
-      if (normalizedAllowed.some((allowed) => isPathPrefix(allowed, path))) continue;
-      findings.push({ command, path, allowedPaths: normalizedAllowed });
+    for (const reference of extractVerificationReferences(command)) {
+      // 读形状引用（被验证对象）**不要求**进写域 ⇒ 不进差集（放行 + 留痕，
+      //   留痕在合同↔验收一致性预检的 readReferences 档）。
+      if (reference.shape !== 'write') continue;
+      if (seen.has(reference.path)) continue;
+      seen.add(reference.path);
+      if (normalizedAllowed.some((allowed) => isPathPrefix(allowed, reference.path))) continue;
+      findings.push({ command, path: reference.path, allowedPaths: normalizedAllowed });
     }
   }
   return findings;
@@ -804,6 +985,15 @@ export interface DeclaredReadReference {
    *   （纯读引用那一摞没有形态判据，标不出来）。
    */
   readonly citation?: boolean;
+  /**
+   * 这一条是不是**红线**（禁改声明里的路径）降下来的
+   *   （@since task_1797926196239_11 · m17 SPEC）。
+   *
+   * why 带这个标记：禁改声明里的路径**绝不允许**被建议「补进 allowedPaths」
+   *   （照做等于把禁改的东西授权出去）—— 它进引用档留痕，但要能核对出
+   *   「这条是禁改的、不是普通参考」。
+   */
+  readonly redline?: boolean;
 }
 
 /** 路径词形态：带扩展名的（`a.ts` / `a/b.test.ts`）。 */
@@ -871,10 +1061,23 @@ const SCOPE_INTENT_MARKERS: readonly string[] = [
  *   「必读」不在本表 ⇒ 整串清单被判「必须写」⇒ 连带 27 条 import_closure /
  *   test_impact 影响面全被报成「验收蕴含必须动但合同没覆盖 / 合同自相矛盾」，
  *   噪音盖住真缺陷。「必读」与「先读 / 只读 / 阅读」同类（双向）。
+ *
+ * why 再加否定语义与案例引用四类
+ *   （@since task_1797926196239_11 · m17 SPEC；实证 m18 r4 · task_1797895777786_15）：
+ *   ① **否定语义**（「验收不依赖 X」「不依赖 X」「不涉及 X」「无需改动 X」）——
+ *      这些路径是「**不必动**」的 ⇒ 判成读引用（进 readReferences，不进差集、
+ *      不进补合同建议）。不认 ⇒ 「验收不依赖 `src/x.ts`」里的 x.ts 被判成
+ *      「必须动」⇒ 预检建议把它补进写域（建议失真 ⇒ 诱导扩权）。
+ *   ② **案例引用**（「案例文件 X」「案例引用 X」「证据引用 X」）—— SPEC 背景段
+ *      拿某个源文件当**实证案例**引用时，那个文件是**来源**不是落点。
  */
 const READ_INTENT_MARKERS: readonly string[] = [
   '先读', '只读', '仅读', '通读', '阅读', '查阅', '参考', '参照', '遵循', '依照', '比照',
   '依据', '参见', '详见', '另见', '术语按', '术语以', '对照', '引用', '必读',
+  // 否定语义（m17 SPEC）：路径是「不必动 / 不依赖」的 ⇒ 读引用。
+  '验收不依赖', '不依赖', '不涉及', '无需改动',
+  // 案例引用（m17 SPEC）：SPEC 背景段拿源文件当实证案例引用 ⇒ 来源，不是落点。
+  '案例文件', '案例引用', '证据引用',
 ];
 
 /**
@@ -1231,6 +1434,7 @@ function classifyDeclaredIntent(
   markers: readonly DeclaredIntentMarker[],
   token: string,
   resolvedPath: string | null,
+  trailingRedline: boolean,
 ): DeclaredIntent {
   let before: DeclaredIntentMarker | undefined;
   for (const marker of markers) {
@@ -1248,6 +1452,16 @@ function classifyDeclaredIntent(
 
   if (before?.intent === 'redline') return 'redline';
   if (before === undefined && after?.intent === 'redline') return 'redline';
+  // 「X 禁改」清单作用域（@since task_1797926196239_11 · m17 SPEC）：红线标记管住
+  //   它前面的**整串清单** —— 后向 24 字窗口只够管住短清单（实测「禁改：package.json、
+  //   vendor、src/core 禁改」刚好够），长清单（m18 r4 实证：五六个文件一串）里
+  //   排头的几个离标记太远 ⇒ 落回「必须写」⇒ 报差集 + 建议把它们补进写域
+  //   （建议失真 ⇒ 诱导跨车道扩权）。
+  //   但**写标记直接支配**的路径不算红线（那是被点名要改的落点，禁改与它矛盾时
+  //   保守按写处理 ⇒ 不吞真落点）。
+  if (trailingRedline && !isDirectlyGovernedByWrite(clauseText, markers, tokenStart)) {
+    return 'redline';
+  }
   if (isDocLikeToken(token) && isPrecededByAny(clauseText, tokenStart, ['按'])) return 'read';
   if (before?.intent === 'read' || before?.intent === 'scope') return 'read';
   if (before?.intent === 'write') {
@@ -1282,6 +1496,97 @@ interface AnalyzedDeclaredPath {
    *   （历史工件形态 + 引用语境）⇒ 降噪降了什么、为什么降，要能核对。
    */
   readonly citation: boolean;
+  /**
+   * 这一条是不是**红线**（禁改声明里的路径）降下来的
+   *   （@since task_1797926196239_11 · m17 SPEC）。
+   *
+   * why 单独带一个标记：红线路径**绝不允许**出现在补写域建议里（照做会把
+   *   禁改的东西授权出去）—— 它进引用档留痕，但带标记区分于普通读引用。
+   */
+  readonly redline: boolean;
+}
+
+/**
+ * 这个路径词有没有被**写标记直接支配**（⇒ 它是被点名要改的落点）。
+ *
+ * why 需要它：「X 禁改」清单作用域（m17 SPEC）判红线时，得让**真写落点**
+ *   逃出红线作用域 —— 否则「改 A、B 禁改」这种矛盾句里 A 会被当成红线吞掉
+ *   （吞真落点 = 降噪降过头）。
+ */
+function isDirectlyGovernedByWrite(
+  clauseText: string,
+  markers: readonly DeclaredIntentMarker[],
+  tokenStart: number,
+): boolean {
+  for (const marker of markers) {
+    if (marker.intent !== 'write') continue;
+    if (marker.end > tokenStart) continue;
+    if (isDirectlyGoverned(clauseText, marker.end, tokenStart)) return true;
+  }
+  return false;
+}
+
+/**
+ * 清单项之间的**分隔**（两项之间只隔着这些 ⇒ 同一串清单）。
+ *
+ * why 不含「，」：逗号隔开的两项更可能是两句话（「改 A，B 禁改」里的 A 是写落点），
+ *   而顿号 / 斜杠 / 「和与或及」是**同串清单**的连接（m18 r4 实证的禁改声明形态：
+ *   「`a`、`b`、`c` 禁改」）。
+ */
+const REDLINE_LIST_GAP_PATTERN = /^[\s`、/和与或及]*$/;
+
+/**
+ * 「X 禁改」清单作用域：红线标记**管到它前面的整串清单**。
+ *
+ * 事故形态（m18 r4 实证 · task_1797895777786_15）：SPEC 的禁改声明写成
+ *   「`a`、`b`、`c`、`package.json`、`package-lock.json` 禁改」—— 红线标记在
+ *   **列表尾巴**，而后向窗口只有 24 字 ⇒ 排头几项离标记太远 ⇒ 落回「必须写」
+ *   ⇒ 报差集 + 建议把它们补进写域（建议失真 ⇒ 诱导跨车道扩权；实证里建议指向
+ *   另一条在途单正在改的文件）。
+ *
+ * why 只沿**清单链**回溯：两项之间只隔着清单分隔符才算同一串；撞到别的字符
+ *   （逗号 / 括号 / 普通词）就停 ⇒ 不越界吞邻句的写落点。
+ */
+function collectTrailingRedlineScope(
+  clauseText: string,
+  markers: readonly DeclaredIntentMarker[],
+  items: readonly { readonly start: number; readonly end: number }[],
+): Set<number> {
+  const scope = new Set<number>();
+  for (const marker of markers) {
+    if (marker.intent !== 'redline') continue;
+    let position = marker.index;
+    for (;;) {
+      // position 之前最近的那个路径词。
+      let candidate: { readonly start: number; readonly end: number } | undefined;
+      for (const item of items) {
+        if (item.end > position) continue;
+        if (!candidate || item.end > candidate.end) candidate = item;
+      }
+      if (!candidate) break;
+      if (!REDLINE_LIST_GAP_PATTERN.test(clauseText.slice(candidate.end, position))) break;
+      scope.add(candidate.start);
+      position = candidate.start;
+    }
+  }
+  return scope;
+}
+
+/**
+ * 这个路径词是不是**正则交替**（`a|b`）的一个分支 ⇒ 不是路径。
+ *
+ * why（@since task_1797926196239_11 · m17 SPEC）：旗标值（`--testPathPatterns
+ *   "src/a.test.ts|src/b.test.ts"`、`--testMatch` 的通配值）按**整体**处理；
+ *   逐字切在 `|` 上会把一条正则切成两条**半截假路径** ⇒ 它们会被当「必须动」
+ *   报进差集 / 补合同建议（实证：报错信息里出现 `.test.ts` 被切半的假路径）。
+ *
+ * why 只认**紧邻**的 `|`（不跳空白）：带空格的 `a | b` 更可能是正文里的
+ *   并列 / 表格分隔，而不是正则交替 ⇒ 不动它（宁少降噪，不吞真落点）。
+ */
+function isRegexAlternationBranch(text: string, start: number, end: number): boolean {
+  const before = start > 0 ? text[start - 1] : '';
+  const after = end < text.length ? text[end] : '';
+  return before === '|' || after === '|';
 }
 
 /** 抽出一段文本里的原始路径词（带位置；不过滤意图）。 */
@@ -1315,6 +1620,11 @@ function collectRawPathTokens(text: string): {
       if (/^\d/.test(raw)) continue;
       // 路径词后面紧跟占位符（`reports/weak-model/<任务id>.md`）⇒ 判不了落点。
       if (hasPlaceholderCharacter(text.slice(end, end + 1))) continue;
+      // 正则交替（`src/a.test.ts|src/b.test.ts`）的**分支** ⇒ 不是路径
+      //   （@since task_1797926196239_11 · m17 SPEC：正则不拆假路径 ——
+      //   旗标值按**整体**处理，不按 `|` 切成多条路径；否则半截路径会被当
+      //   「必须动」报进差集，错误信息里出现 `.test.ts` 被切半的假路径）。
+      if (isRegexAlternationBranch(text, start, end)) continue;
       const normalized = normalizeRepoRelativePath(raw);
       if (normalized === null) continue;
       items.push({ token: normalized, start, end, isFileForm: entry.isFileForm });
@@ -1361,6 +1671,7 @@ function analyzeDeclaredPaths(
       readonly token: string;
       readonly intent: 'read' | 'write';
       readonly citation: boolean;
+      readonly redline: boolean;
       readonly evidence: string;
       readonly isFileForm: boolean;
     }[] = [];
@@ -1368,7 +1679,10 @@ function analyzeDeclaredPaths(
       const clauseText = text.slice(clause.start, clause.end);
       if (clauseText.length === 0) continue;
       const markers = scanDeclaredIntentMarkers(clauseText);
-      for (const item of collectRawPathTokens(clauseText)) {
+      const clauseItems = collectRawPathTokens(clauseText);
+      // 「X 禁改」清单作用域（m17 SPEC）：红线标记管住它前面的整串清单。
+      const trailingRedline = collectTrailingRedlineScope(clauseText, markers, clauseItems);
+      for (const item of clauseItems) {
         // 裸路径词 ⇒ 查仓内唯一同名的文件（引文档的候选路径）；带斜杠的 ⇒ 它自己。
         const resolvedPath = item.token.includes('/')
           ? null
@@ -1380,12 +1694,15 @@ function analyzeDeclaredPaths(
           markers,
           item.token,
           resolvedPath,
+          trailingRedline.has(item.start),
         );
-        if (intent === 'redline') continue;
         perText.push({
           token: item.token,
           intent: intent === 'write' ? 'write' : 'read',
           citation: intent === 'citation',
+          // 红线档（禁改声明里的路径）也进引用档留痕 —— 但带标记区分，
+          //   且**绝不**进补写域建议（那是红线的底线）。
+          redline: intent === 'redline',
           evidence: makeDeclaredEvidence(text, clause.start + item.start, clause.start + item.end),
           isFileForm: item.isFileForm,
         });
@@ -1417,6 +1734,7 @@ function analyzeDeclaredPaths(
             intent: 'write',
             evidence: item.evidence,
             citation: false,
+            redline: false,
           });
           reads.delete(item.token);
         }
@@ -1429,6 +1747,7 @@ function analyzeDeclaredPaths(
         // 目录级收窄（narrowedTokens）把写语义降成读语义时，**不算**引文
         //   （它是「目录提及被精确文件收窄」，与引文两码事）。
         citation: item.citation && !narrowedTokens.has(item.token),
+        redline: item.redline,
       });
     }
   }
@@ -1469,6 +1788,9 @@ export function extractDeclaredReadReferences(
     evidence: entry.evidence,
     // 引文（历史证据引用）额外带标记 ⇒ 降噪降了什么、为什么降，可核对。
     ...(entry.citation ? { citation: true } : {}),
+    // 红线（禁改声明里的路径）额外带标记 ⇒ 「这条是禁改的」也看得见，
+    //   但它**绝不**进补写域建议（m17 SPEC 的底线）。
+    ...(entry.redline ? { redline: true } : {}),
   }));
 }
 
@@ -1667,8 +1989,27 @@ export function findContractAcceptanceGaps(
     return null;
   };
   // 纯读引用（降噪掉的那摞）：**不是**强制触点 ⇒ 不进 touchPoints、不参与连坐。
-  const readReferences = extractDeclaredReadReferences(input.requirementTexts, resolveBareToken);
-  const readOnlyPaths = new Set(readReferences.map((entry) => entry.token));
+  const proseReadReferences = extractDeclaredReadReferences(
+    input.requirementTexts,
+    resolveBareToken,
+  );
+  // 验收命令里的**读形状**引用（@since task_1797926196239_11 · m17 SPEC）：
+  //   读形状引用**不要求**进写域（跑测试 / 跑检查只需要读）⇒ 放行；留痕进
+  //   readReferences（口径同 m12 引文：降噪降了什么必须看得见 ⇒ 才答得上
+  //   「这条为什么没报」）。
+  const verificationReadReferences: DeclaredReadReference[] = [];
+  for (const command of input.verificationCommands) {
+    for (const reference of extractVerificationReferences(command)) {
+      if (reference.shape !== 'read') continue;
+      if (verificationReadReferences.some((entry) => entry.token === reference.path)) continue;
+      verificationReadReferences.push({ token: reference.path, evidence: command });
+    }
+  }
+  const readReferences = [...proseReadReferences, ...verificationReadReferences];
+  // 连坐的「纯读来源」判据**只看正文那一摞**（口径逐字不变）：验收命令的读引用
+  //   是**另一条通道**的留痕，若拿它挡连坐，会把「同一路径在正文里被点名要改」
+  //   的真漏列的连带面（import_closure / test_impact）一起吞掉。
+  const readOnlyPaths = new Set(proseReadReferences.map((entry) => entry.token));
   /**
    * 记一条触点。
    *

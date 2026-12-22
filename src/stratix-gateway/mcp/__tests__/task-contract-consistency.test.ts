@@ -1,13 +1,22 @@
 /**
  * 文件职责：**派单合同一致性预检**的单测 ——
- *   验收命令里 jest 显式引用的仓内路径必须落在合同的 allowedPaths 之内；
+ *   验收命令里**写形状**的落点（命令往仓里写的路径）必须落在合同的 allowedPaths 之内；
  *   越界 ⇒ 派单入口零副作用拒派；显式豁免 ⇒ 放行但必须留痕。
+ *
+ * 口径变更（@since task_1797926196239_11 · m17 SPEC）：
+ *   预检的拦截理由是「worker 无权写这些路径，验收命令注定失败」—— 而**跑测试 /
+ *   跑检查只需要读**（`npx jest <测试路径>` 读那份测试文件、跑完不改它）
+ *   ⇒ **只读引用不再要求进写域**（放行 + 留痕进 readReferences）；**写形状**
+ *   （重定向 / tee / mkdir / touch / cp|mv 的目标）仍要求进写域，拦截零回归。
+ *   实证：S1 派单三次 + m18 派单一次（四例真机）—— 只读回归目录被硬塞进写域，
+ *   验收命令被迫收缩到写域内单文件，目录级回归退回父会话收割跑（本应 worker 自验）。
  *
  * 事故形态（task_1797527722434_1 · mission_1797527718292_1，2026-12-18 01:18）：
  *   验收命令钉成
  *     `npx jest src/app/__tests__/… src/stratix-gateway/api/routes/__tests__/team-previews.test.ts --silent`，
- *   而同一份合同的 allowedPaths 不含 src/stratix-gateway/** ⇒ worker 无权改那份测试文件
- *   ⇒ 任务注定 failed（白烧 10 分钟），还连坐取消编组。
+ *   而同一份合同的 allowedPaths 不含 src/stratix-gateway/** ⇒ **当年的拦截理由**
+ *   是「worker 无权改那份测试文件」—— 按本轮口径，这条是**只读引用** ⇒ 放行
+ *   （写落点那侧仍然拦，见 WRITE_SHAPE_* 用例）。
  *
  * 输入：真实 core 运行时（createCoreRuntime + createStore）+ core 总线（emitCommand）。
  * 输出：jest 断言。
@@ -30,6 +39,7 @@ import { McpToolError } from '../envelope';
 import type { McpHost, ToolCallResult } from '../types';
 import {
   extractVerificationPathReferences,
+  extractVerificationReferences,
   findContractMismatchFindings,
   formatContractMismatchExemption,
   formatContractMismatchViolation,
@@ -53,6 +63,18 @@ const ACCIDENT_ALLOWED_PATHS = [
   'src/hud/panels',
   'reports/weak-model',
 ];
+
+/**
+ * **写形状**验收命令：命令往仓里**写**一个落点（重定向到 reports/release/）。
+ *
+ * why 单列：m17 SPEC 之后，只读引用（jest 的被验证对象）不再要求进写域；
+ *   真正要拦的是**写落点** —— worker 无权写它 ⇒ 命令注定失败。
+ */
+const WRITE_SHAPE_COMMAND =
+  'npx jest src/app/__tests__/x.test.ts > reports/release/out.json';
+
+/** 写形状落点（不在合同面里）。 */
+const WRITE_SHAPE_PATH = 'reports/release/out.json';
 
 interface ReferenceVector {
   readonly command: string;
@@ -130,13 +152,16 @@ interface MismatchVector {
   readonly expected: readonly string[];
 }
 
-const MISMATCH_VECTORS: readonly MismatchVector[] = [
-  // 事故原型：多路径部分越界（第一个在合同内、第二个在合同外）。
-  {
-    commands: [ACCIDENT_COMMAND],
-    allowedPaths: ACCIDENT_ALLOWED_PATHS,
-    expected: ['src/stratix-gateway/api/routes/__tests__/team-previews.test.ts'],
-  },
+/**
+ * **两侧口径一致**的判定向量（脚本层 ↔ MCP 层「逐字同源」的比对面）。
+ *
+ * why 只留两侧必然一致的向量（m17 SPEC 之后）：MCP 层放行**只读引用**、
+ *   只拦**写落点**；脚本层（scripts/stratix-dispatch.py）本轮**未获授权同步**
+ *   （合同修订回路回执：missing_paths）⇒ 脚本层仍按旧口径拦 jest 只读引用。
+ *   两层规则**分叉**的那一段由下面的「已知分叉」用例单独钉住（钉当前事实，
+ *   谁同步脚本层时它会红 ⇒ 提醒把口径一并改过去）。
+ */
+const SHARED_MISMATCH_VECTORS: readonly MismatchVector[] = [
   // 全部在合同内 ⇒ 零命中。
   {
     commands: ['npx jest src/app/__tests__/x.test.ts'],
@@ -161,18 +186,6 @@ const MISMATCH_VECTORS: readonly MismatchVector[] = [
     allowedPaths: ['src/app/**'],
     expected: [],
   },
-  // 路径段前缀比：src/app 不压 src/application（不误伤）。
-  {
-    commands: ['npx jest src/application/x.test.ts'],
-    allowedPaths: ['src/app'],
-    expected: ['src/application/x.test.ts'],
-  },
-  // 多个引用、多个越界 ⇒ 逐条点名。
-  {
-    commands: ['npx jest src/a/x.test.ts src/b/y.test.ts src/c/z.test.ts'],
-    allowedPaths: ['src/a'],
-    expected: ['src/b/y.test.ts', 'src/c/z.test.ts'],
-  },
   // 不带路径的命令不误伤（typecheck / npm test）。
   {
     commands: ['npm run typecheck', 'npm test', 'npx tsc --noEmit'],
@@ -185,12 +198,7 @@ const MISMATCH_VECTORS: readonly MismatchVector[] = [
     allowedPaths: ['src/app'],
     expected: [],
   },
-  {
-    commands: ['npx jest ./src/other/x.test.ts'],
-    allowedPaths: ['src/app'],
-    expected: ['src/other/x.test.ts'],
-  },
-  // 重定向修正（task_1797569090089_52）：重定向目标不算引用 ⇒ 不产生越界。
+  // 重定向修正（task_1797569090089_52）：重定向目标不算**读引用** ⇒ 不产生越界。
   {
     commands: ['npx jest src/app/__tests__/x.test.ts 2>/dev/null'],
     allowedPaths: ['src/app'],
@@ -206,11 +214,93 @@ const MISMATCH_VECTORS: readonly MismatchVector[] = [
     allowedPaths: ['src/app'],
     expected: [],
   },
-  // 真越界 + 重定向：修正不放宽覆盖判定。
+  // ★ 文案比对面（两侧都命中**同一条**路径 ⇒ 拒收文案逐字可比）：
+  //   写落点与只读引用指向同一个仓外文件 ⇒ MCP 层按写形状拦、脚本层按旧口径
+  //   按 jest 引用拦 ⇒ 两侧点名同一条路径 ⇒ 文案逐字同源这条断言才有内容
+  //   （否则只读引用放行后，两侧文案比对面会空掉）。
+  {
+    commands: ['npx jest src/other/x.test.ts > src/other/x.test.ts'],
+    allowedPaths: ['src/app'],
+    expected: ['src/other/x.test.ts'],
+  },
+];
+
+/**
+ * **只读引用**的向量（MCP 层放行；脚本层本轮未同步 ⇒ 见「已知分叉」用例）。
+ */
+const READ_SHAPE_VECTORS: readonly MismatchVector[] = [
+  // ★ 事故原型原样重放：jest 引用合同外的测试文件 ⇒ **只读引用** ⇒ 放行。
+  {
+    commands: [ACCIDENT_COMMAND],
+    allowedPaths: ACCIDENT_ALLOWED_PATHS,
+    expected: [],
+  },
+  // 路径段前缀比：src/app 不压 src/application —— 只读引用不误伤也不拦。
+  {
+    commands: ['npx jest src/application/x.test.ts'],
+    allowedPaths: ['src/app'],
+    expected: [],
+  },
+  // 多个只读引用、多个在合同外 ⇒ 一条都不拦（跑测试只需要读）。
+  {
+    commands: ['npx jest src/a/x.test.ts src/b/y.test.ts src/c/z.test.ts'],
+    allowedPaths: ['src/a'],
+    expected: [],
+  },
+  {
+    commands: ['npx jest ./src/other/x.test.ts'],
+    allowedPaths: ['src/app'],
+    expected: [],
+  },
   {
     commands: ['npx jest src/other/x.test.ts 2>/dev/null'],
     allowedPaths: ['src/app'],
-    expected: ['src/other/x.test.ts'],
+    expected: [],
+  },
+  // ★ 正则旗标值按**整体**处理：`--testPathPatterns "a|b"` 不拆成两条假路径，
+  //   整条正则也不当成一条「怪路径」⇒ 零命中。
+  {
+    commands: ['npx jest --testPathPatterns "src/a.test.ts|src/b.test.ts"'],
+    allowedPaths: ['src/app'],
+    expected: [],
+  },
+];
+
+/**
+ * **写形状**的向量（命令往仓里写的落点 ⇒ 必须进写域；MCP 层拦）。
+ */
+const WRITE_SHAPE_VECTORS: readonly MismatchVector[] = [
+  {
+    commands: [WRITE_SHAPE_COMMAND],
+    allowedPaths: ACCIDENT_ALLOWED_PATHS,
+    expected: [WRITE_SHAPE_PATH],
+  },
+  // 写落点在合同内 ⇒ 放行（零命中）。
+  {
+    commands: [WRITE_SHAPE_COMMAND],
+    allowedPaths: [...ACCIDENT_ALLOWED_PATHS, 'reports/release'],
+    expected: [],
+  },
+  // tee 的落点 / mkdir 的目录 / touch 的文件 / cp|mv 的目标 ⇒ 都是写落点。
+  {
+    commands: ['tee reports/release/out.json < src/app/a.ts'],
+    allowedPaths: ['src/app'],
+    expected: ['reports/release/out.json'],
+  },
+  {
+    commands: ['mkdir -p reports/release/dir'],
+    allowedPaths: ['src/app'],
+    expected: ['reports/release/dir'],
+  },
+  {
+    commands: ['touch src/other/a.ts'],
+    allowedPaths: ['src/app'],
+    expected: ['src/other/a.ts'],
+  },
+  {
+    commands: ['cp /tmp/x src/other/b.ts'],
+    allowedPaths: ['src/app'],
+    expected: ['src/other/b.ts'],
   },
 ];
 
@@ -319,8 +409,24 @@ describe('验收命令引用提取（纯函数）', () => {
 });
 
 describe('合同一致性判定（纯函数）', () => {
-  it.each(MISMATCH_VECTORS)(
-    '判定向量（命令 $commands / 合同 $allowedPaths）',
+  it.each(SHARED_MISMATCH_VECTORS)(
+    '两侧同源向量（命令 $commands / 合同 $allowedPaths）',
+    ({ commands, allowedPaths, expected }) => {
+      const findings = findContractMismatchFindings(commands, allowedPaths);
+      expect(findings.map((finding) => finding.path)).toEqual(expected);
+    },
+  );
+
+  it.each(READ_SHAPE_VECTORS)(
+    '★ 只读引用不拦（命令 $commands / 合同 $allowedPaths）',
+    ({ commands, allowedPaths, expected }) => {
+      const findings = findContractMismatchFindings(commands, allowedPaths);
+      expect(findings.map((finding) => finding.path)).toEqual(expected);
+    },
+  );
+
+  it.each(WRITE_SHAPE_VECTORS)(
+    '★ 写形状仍拦（命令 $commands / 合同 $allowedPaths）',
     ({ commands, allowedPaths, expected }) => {
       const findings = findContractMismatchFindings(commands, allowedPaths);
       expect(findings.map((finding) => finding.path)).toEqual(expected);
@@ -328,14 +434,33 @@ describe('合同一致性判定（纯函数）', () => {
   );
 
   it('越界项带出命不中的 allowedPaths（details 要点名那把尺子）', () => {
-    const findings = findContractMismatchFindings([ACCIDENT_COMMAND], ACCIDENT_ALLOWED_PATHS);
+    const findings = findContractMismatchFindings([WRITE_SHAPE_COMMAND], ACCIDENT_ALLOWED_PATHS);
     expect(findings).toHaveLength(1);
-    expect(findings[0].command).toBe(ACCIDENT_COMMAND);
-    expect(findings[0].path).toBe('src/stratix-gateway/api/routes/__tests__/team-previews.test.ts');
+    expect(findings[0].command).toBe(WRITE_SHAPE_COMMAND);
+    expect(findings[0].path).toBe(WRITE_SHAPE_PATH);
     expect(findings[0].allowedPaths).toEqual(ACCIDENT_ALLOWED_PATHS);
   });
 
-  it('两层判定与文案逐字同源（脚本层 ↔ MCP 层）', () => {
+  it('★ 只读引用的**形状**看得见（读形状不要求进写域，写形状要）', () => {
+    const references = extractVerificationReferences(
+      'npx jest src/app/__tests__/x.test.ts > reports/release/out.json',
+    );
+    expect(references).toEqual([
+      { path: 'src/app/__tests__/x.test.ts', shape: 'read' },
+      { path: 'reports/release/out.json', shape: 'write' },
+    ]);
+  });
+
+  it('★ 正则旗标值按**整体**处理（不拆假路径、也不当怪路径）', () => {
+    expect(extractVerificationPathReferences(
+      'npx jest --testPathPatterns "src/a.test.ts|src/b.test.ts"',
+    )).toEqual([]);
+    expect(extractVerificationPathReferences(
+      'npx jest --testMatch "**/*.test.ts" src/app/__tests__/x.test.ts',
+    )).toEqual(['src/app/__tests__/x.test.ts']);
+  });
+
+  it('两层判定与文案逐字同源（脚本层 ↔ MCP 层 · 两侧同源子集）', () => {
     const harness = [
       'import importlib.util, json, sys',
       `spec = importlib.util.spec_from_file_location("stratix_dispatch", ${JSON.stringify(DISPATCH_SCRIPT)})`,
@@ -353,7 +478,7 @@ describe('合同一致性判定（纯函数）', () => {
       '    })',
       'print(json.dumps(out, ensure_ascii=False))',
     ].join('\n');
-    const vectors = MISMATCH_VECTORS.map((vector) => ({
+    const vectors = SHARED_MISMATCH_VECTORS.map((vector) => ({
       commands: vector.commands,
       allowedPaths: vector.allowedPaths,
     }));
@@ -378,11 +503,48 @@ describe('合同一致性判定（纯函数）', () => {
     expect(pythonSide).toEqual(tsSide);
     // 拒收文案必须点名越界路径与「本次不派单」；豁免文案必须点名「放行（审计留痕）」。
     const violation = tsSide.find((item) => item.violation !== null)?.violation ?? '';
-    expect(violation).toContain('src/stratix-gateway/api/routes/__tests__/team-previews.test.ts');
+    expect(violation).toContain('src/other/x.test.ts');
     expect(violation).toContain('本次不派单');
     const exemption = tsSide.find((item) => item.exemption !== null)?.exemption ?? '';
-    expect(exemption).toContain('src/stratix-gateway/api/routes/__tests__/team-previews.test.ts');
+    expect(exemption).toContain('src/other/x.test.ts');
     expect(exemption).toContain('放行（审计留痕）');
+  });
+
+  it('★ 已知分叉：脚本层本轮未获授权同步，仍按旧口径拦 jest 只读引用', () => {
+    // why 这条用例是「钉当前事实」：合同修订回路的回执把
+    //   scripts/stratix-dispatch.py 列进 missing_paths（未授权写）⇒ 脚本层仍按
+    //   旧口径（jest 位置参数必须进写域）拦截。MCP 层本轮放行只读引用。
+    //   谁同步脚本层时，这条会红 ⇒ 提醒把口径一并改过去（并把上面那条
+    //   「逐字同源」比对面扩回全量）。
+    const harness = [
+      'import importlib.util, json, sys',
+      `spec = importlib.util.spec_from_file_location("stratix_dispatch", ${JSON.stringify(DISPATCH_SCRIPT)})`,
+      'dispatch = importlib.util.module_from_spec(spec)',
+      'spec.loader.exec_module(dispatch)',
+      'vectors = json.loads(sys.argv[1])',
+      'out = []',
+      'for vector in vectors:',
+      '    findings = dispatch.find_contract_mismatch_findings(',
+      '        vector["commands"], vector["allowedPaths"])',
+      '    out.append([finding["path"] for finding in findings])',
+      'print(json.dumps(out, ensure_ascii=False))',
+    ].join('\n');
+    const vectors = READ_SHAPE_VECTORS.map((vector) => ({
+      commands: vector.commands,
+      allowedPaths: vector.allowedPaths,
+    }));
+    const result = spawnSync('python3', ['-c', harness, JSON.stringify(vectors)], {
+      encoding: 'utf8',
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+    });
+    expect(result.status).toBe(0);
+    const pythonSide = JSON.parse(result.stdout) as string[][];
+    // 脚本层：旧口径 ⇒ 只读引用仍被点名（MCP 层已放行 ⇒ 两层分叉，如实记账）。
+    expect(pythonSide[0]).toEqual([
+      'src/stratix-gateway/api/routes/__tests__/team-previews.test.ts',
+    ]);
+    // MCP 层：只读引用放行 ⇒ 零命中。
+    expect(findContractMismatchFindings([ACCIDENT_COMMAND], ACCIDENT_ALLOWED_PATHS)).toEqual([]);
   });
 });
 
@@ -434,32 +596,59 @@ describe('stratix_task_assign 的合同一致性预检', () => {
     expect(store.getState().units.every((unit) => unit.status === 'idle')).toBe(true);
   }
 
-  it('越界引用：零副作用拒派并逐条点名', async () => {
-    const error = await rejection({
+  it('★ 只读引用不拦：jest 引用合同外的测试目录 ⇒ 照派（零键）', async () => {
+    // m17 SPEC 的核心行为变化：跑测试 / 跑检查**只需要读** ⇒ 只读回归目录
+    //   不必进写域（进写域 = 污染最小写域；实证 S1 三次 + m18 一次派单）。
+    const result = await assign({
       verificationCommands: [ACCIDENT_COMMAND],
       allowedPaths: ACCIDENT_ALLOWED_PATHS,
     });
 
+    const data = (result.structuredContent as { data: Record<string, unknown> }).data;
+    expect(data.contract_mismatch_exemption).toBeUndefined();
+    expect(store.getState().tasks ?? []).toHaveLength(1);
+  });
+
+  it('★ 正则旗标值不拆假路径：`--testPathPatterns "a|b"` ⇒ 照派', async () => {
+    const result = await assign({
+      verificationCommands: ['npx jest --testPathPatterns "src/a.test.ts|src/b.test.ts"'],
+      allowedPaths: ['src/app'],
+    });
+
+    const data = (result.structuredContent as { data: Record<string, unknown> }).data;
+    expect(data.contract_mismatch_exemption).toBeUndefined();
+    expect(store.getState().tasks ?? []).toHaveLength(1);
+  });
+
+  it('★ 写形状仍拦：命令往合同外写 ⇒ 零副作用拒派并逐条点名', async () => {
+    const error = await rejection({
+      verificationCommands: [WRITE_SHAPE_COMMAND],
+      allowedPaths: ACCIDENT_ALLOWED_PATHS,
+    });
+
     expect(error.code).toBe('invalid_arguments');
-    expect(error.message).toContain('src/stratix-gateway/api/routes/__tests__/team-previews.test.ts');
+    expect(error.message).toContain(WRITE_SHAPE_PATH);
     expect(error.message).toContain('本次不派单');
     expect(error.details).toMatchObject({
       reason: 'verification_command_path_outside_allowed',
-      paths: ['src/stratix-gateway/api/routes/__tests__/team-previews.test.ts'],
+      paths: [WRITE_SHAPE_PATH],
     });
     expectZeroSideEffects();
   });
 
   it('多路径部分越界：只点名越界的那条（在合同内的不误伤）', async () => {
     const error = await rejection({
-      verificationCommands: ['npx jest src/app/__tests__/x.test.ts src/hud/panels/y.test.ts'],
+      verificationCommands: [
+        'npx jest src/app/__tests__/x.test.ts > src/app/__tests__/out.json',
+        'tee src/hud/panels/out.json',
+      ],
       allowedPaths: ['src/app/__tests__'],
     });
 
-    expect(error.details).toMatchObject({ paths: ['src/hud/panels/y.test.ts'] });
+    expect(error.details).toMatchObject({ paths: ['src/hud/panels/out.json'] });
     // 拒收文案逐条点名的是**越界**那条（在合同内的那条不单独成句）。
-    expect(error.message).toContain('引用路径 src/hud/panels/y.test.ts');
-    expect(error.message).not.toContain('引用路径 src/app/__tests__/x.test.ts');
+    expect(error.message).toContain('引用路径 src/hud/panels/out.json');
+    expect(error.message).not.toContain('引用路径 src/app/__tests__/out.json');
     expectZeroSideEffects();
   });
 
@@ -498,7 +687,7 @@ describe('stratix_task_assign 的合同一致性预检', () => {
 
   it('显式豁免：放行 + 回执留痕（谁/何时/哪些越界路径）', async () => {
     const result = await assign({
-      verificationCommands: [ACCIDENT_COMMAND],
+      verificationCommands: [WRITE_SHAPE_COMMAND],
       allowedPaths: ACCIDENT_ALLOWED_PATHS,
       allowContractMismatch: true,
     });
@@ -516,8 +705,8 @@ describe('stratix_task_assign 的合同一致性预检', () => {
       exemption: string;
     };
     expect(exemption.status).toBe('allowed_contract_mismatch');
-    expect(exemption.paths).toEqual(['src/stratix-gateway/api/routes/__tests__/team-previews.test.ts']);
-    expect(exemption.commands).toEqual([ACCIDENT_COMMAND]);
+    expect(exemption.paths).toEqual([WRITE_SHAPE_PATH]);
+    expect(exemption.commands).toEqual([WRITE_SHAPE_COMMAND]);
     // 合同面生效的 allowedPaths = 显式条目 ⊕ 组合根接线缺省写域（派生条目也在内）——
     //   显式条目一条不缺地落在里面才算数。
     for (const entry of ACCIDENT_ALLOWED_PATHS) {
@@ -533,7 +722,7 @@ describe('stratix_task_assign 的合同一致性预检', () => {
 
   it('显式豁免：审计台账追加一行（谁、何时、哪些越界路径）', async () => {
     const result = await assign({
-      verificationCommands: [ACCIDENT_COMMAND],
+      verificationCommands: [WRITE_SHAPE_COMMAND],
       allowedPaths: ACCIDENT_ALLOWED_PATHS,
       allowContractMismatch: true,
     });
@@ -555,8 +744,8 @@ describe('stratix_task_assign 的合同一致性预检', () => {
     };
     expect(line.kind).toBe('contract_mismatch_exemption');
     expect(line.taskId).toBe(taskId);
-    expect(line.paths).toEqual(['src/stratix-gateway/api/routes/__tests__/team-previews.test.ts']);
-    expect(line.commands).toEqual([ACCIDENT_COMMAND]);
+    expect(line.paths).toEqual([WRITE_SHAPE_PATH]);
+    expect(line.commands).toEqual([WRITE_SHAPE_COMMAND]);
     for (const entry of ACCIDENT_ALLOWED_PATHS) {
       expect(line.allowedPaths).toContain(entry);
     }
@@ -567,7 +756,7 @@ describe('stratix_task_assign 的合同一致性预检', () => {
 
   it('不豁免：豁免键缺省（false）时仍然拒派', async () => {
     const error = await rejection({
-      verificationCommands: [ACCIDENT_COMMAND],
+      verificationCommands: [WRITE_SHAPE_COMMAND],
       allowedPaths: ACCIDENT_ALLOWED_PATHS,
       allowContractMismatch: false,
     });
@@ -578,9 +767,16 @@ describe('stratix_task_assign 的合同一致性预检', () => {
 });
 
 describe('脚本层（scripts/stratix-dispatch.py）的合同一致性预检', () => {
+  // ⚠️ **已知分叉**（m17 SPEC · task_1797926196239_11）：MCP 层本轮放行**只读引用**
+  //   （跑测试只需要读），但脚本层**本轮未获授权同步**（合同修订回路回执把
+  //   scripts/stratix-dispatch.py 列进 missing_paths）⇒ 脚本层仍按旧口径拦
+  //   jest 的只读引用。下面这三条用例钉的是**脚本层的当前事实**（旧口径）；
+  //   谁同步脚本层时它们会红 ⇒ 提醒把口径一并改过去（并把 MCP 层的
+  //   「逐字同源」比对面扩回全量）。
+  //
   // 说明：桩里 driver_claim 会抛错 ⇒ 放行路径的退出码是 1（driver_claim 失败），
   //   拒派路径的退出码是 2（本地预检拒单）；判定「有没有走到 driver_claim」看 tools。
-  it('越界引用：零副作用拒派（不发 driver_claim / assign）', () => {
+  it('越界引用：零副作用拒派（不发 driver_claim / assign）〔脚本层旧口径〕', () => {
     const result = runDispatchPreflight([ACCIDENT_COMMAND], ACCIDENT_ALLOWED_PATHS);
 
     expect(result.status).toBe(2);
