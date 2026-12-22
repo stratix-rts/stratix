@@ -887,6 +887,28 @@ export async function startGatewayService(
     ? (taskId: string, reason: string) => service.taskService!.stopTask(taskId, reason)
     : undefined;
   /**
+   * run 回执读口（@since task_1797970004686_6 · Agent 兼容 S4 读面接线）——
+   *   「受理结果未知时查原 run，不能新建一单碰运气」（AGENT-COMPAT §7.6）的**进程内**落点：
+   *   app 层 task-service 的那本台账（taskId → 当前这一轮的受理事实：runId / firstRunId /
+   *   受理-完成两态 / 观测到的 seq 跨度）。
+   *
+   * why 接**执行环**：受理 / 完成两态与 seq 跨度只有**握着 transport 事件流的那一份**说得准
+   *   （受理那一刻就落库 ⇒ 任务在跑时也查得到原 run）。
+   *   没接执行环的宿主（不该有）⇒ 这两个键都不挂 ⇒ 工具层如实回「没有回执」，行为逐字不变。
+   * 跨重启的那份在持久层（task_run_receipts 表）—— 工具层按 taskId / 幂等键各有一条读口。
+   */
+  const runReceipt = service.taskService
+    ? (taskId: string) => service.taskService!.runReceipt?.(taskId) ?? null
+    : undefined;
+  const runReceiptByIdempotencyKey = service.taskService
+    ? (idempotencyKey: string) => service.taskService!.runReceiptByIdempotencyKey?.(idempotencyKey) ?? null
+    : undefined;
+  /** 挂到宿主上的 run 回执读口（没接执行环 ⇒ 两个键都不挂 ⇒ 行为逐字不变）。 */
+  const runReceiptPorts = {
+    ...(runReceipt ? { runReceipt } : {}),
+    ...(runReceiptByIdempotencyKey ? { runReceiptByIdempotencyKey } : {}),
+  };
+  /**
    * 运行中追加指令端口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）——
    * 外部 driver 唯一的 steer 入口。
    *
@@ -1187,7 +1209,7 @@ export async function startGatewayService(
   //   「这条任务最近一次被观测到还在产出」的时刻（没观测过 ⇒ null = 未知，不假装对过账）。
   //   公共端点与副驾端点**同一个实例**（同一把尺子）。
   const taskOutputActivity = (taskId: string) => outputActivity.read(taskId);
-  const mcpHost = createCoreMcpHost({
+  const mcpHost = { ...createCoreMcpHost({
     store: service.store,
     taskResults,
     // 未裁决合同提问读口（@since task_1797841297758_5）：公共端点与副驾端点同一个实例。
@@ -1284,8 +1306,8 @@ export async function startGatewayService(
     projectRegistry,
     // 服务端版本发现口（@since task_1797448002857_5）：公共端点与副驾端点同一个取值器。
     serverIdentity: mcpServerIdentity,
-  });
-  const copilotMcpHost = createCoreMcpHost({
+  }), ...runReceiptPorts };
+  const copilotMcpHost = { ...createCoreMcpHost({
     store: service.store,
     taskResults,
     // 同一个读口实例（@since task_1797841297758_5）：副驾端点 stratix_task_status 与公共端点同一把尺子。
@@ -1384,7 +1406,7 @@ export async function startGatewayService(
     // 项目注册表（@since task_1797345040499_19）：副驾端点与公共端点同一个实例 ——
     //   副驾要能纳管新仓库（register）、查清单（list）、改配置（update）、收起项目（archive）。
     projectRegistry,
-  });
+  }), ...runReceiptPorts };
   // /mcp 端点鉴权（A34，可选 Bearer token）：显式入参优先，环境变量 STRATIX_MCP_TOKEN 后备
   //   （systemd 凭据导入的环境同样生效 —— 凭据只走环境，不落配置文件明文）。
   //   未配置 = 不装门（两个端点行为与此前逐字一致）；配置了 = /mcp 与 /mcp/copilot 同一把尺。
