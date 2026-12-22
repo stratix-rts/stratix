@@ -18,7 +18,10 @@
  *  它断言什么（每条都对应一个真实踩过的坑，不是形式检查）：
  *    ① build:backend 退出码 0；② build:frontend 退出码 0；
  *    ③ dist/stratix-gateway/index.js 在位（非空）——后端入口形状（rootDir=./src ⇒ dist/<src 子树>）；
- *    ④ dist/frontend/index.html 在位（非空）——前端入口形状（vite outDir=dist/frontend）；
+ *    ④（已随 task_1797937065440_7 S3 摘除）：dist/frontend/index.html 断言删除——
+ *      「npm 只发服务」定调落地，package.json#files 不再含 index.html 与 dist/frontend/
+ *      ⇒ 前端入口不再是本仓发布面的产物形状要求；build:frontend 本身仍跑（过渡期
+ *      dev 前端面还在主仓），只是不再断言其产物进包；
  *    ⑤ 契约包编译物**不混进 dist 根**（没有 dist/contracts）——它是 packages/contracts/dist，
  *       混进 dist 根说明 rootDir 被放宽成了 '.'，产物形状已经漂了；
  *    ⑥ 产物里**不残留裸 '@stratix/...' 的 require**——tsc-alias 若把别名退化成了
@@ -45,7 +48,6 @@ export const BUILD_STEPS = [
 /** 产物形状断言：路径 → 最小字节数（0 表示只要存在；正数表示还要非空）。 */
 export const ARTIFACTS = [
   { rel: 'dist/stratix-gateway/index.js', label: '后端入口', minBytes: 1 },
-  { rel: 'dist/frontend/index.html', label: '前端入口', minBytes: 1 },
 ];
 
 /**

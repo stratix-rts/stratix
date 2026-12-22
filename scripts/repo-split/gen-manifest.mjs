@@ -4,7 +4,10 @@
  *
  *   输入：
  *     - reports/design/repo-split/PLAN.md（只读事实源：归属盘点 §1 + 阶段 1 机械搬移）
- *     - src/ 全部文件（递归，含所有扩展名）
+ *     - 主仓 src/ 全部文件（递归，含所有扩展名）
+ *     - 对端仓 stratix-world 的 git 索引（--world → STRATIX_WORLD_PATH → <本仓父目录>/stratix-world，
+ *       与 scripts/sync-dev-fallback.mjs 同序）—— src/{electron,hud,world} 物理出树后，
+ *       World 面条目的 tracked 事实只在对端仓索引里，单看主仓索引会静默丢账
  *   输出：
  *     - scripts/repo-split/manifest.json（纯数据，按路径字典序稳定排序，两次生成逐字节一致）
  *     - docs/repo-split/move-manifest.md（人读报告：按目录计数汇总 + 与 PLAN §1 的差异说明）
@@ -23,7 +26,8 @@
  *     3. 不写时间戳等易变字段 —— manifest.json 必须两次生成逐字节一致。
  *
  *   自断言（任一不成立即非零退出并报出）：
- *     - manifest 覆盖 src 全部文件，零遗漏；
+ *     - manifest 覆盖「主仓 tracked ∪ world 仓 tracked」双源集合全部文件，零遗漏
+ *       （对账缺口 ⇒ 非零退出；对端仓不可达 / 索引读不出同样非零退出，不静默降级成单源账本）；
  *     - manifest 零重复路径；
  *     - 归属值全部落在三值词表内；
  *     - contracts 集合非空且含 PLAN 共享符号宿主文件；
@@ -41,12 +45,27 @@ const SRC_DIR = join(REPO_ROOT, 'src');
 const PLAN_PATH = join(REPO_ROOT, 'reports/design/repo-split/PLAN.md');
 const MANIFEST_PATH = join(REPO_ROOT, 'scripts/repo-split/manifest.json');
 const REPORT_PATH = join(REPO_ROOT, 'docs/repo-split/move-manifest.md');
+const WORLD_REPO_PATH = resolveWorldRepoPath();
 
 const OWNERSHIP_VALUES = ['contracts', 'server', 'stratix-world'];
 const FENCE = '```';
 
 const toPosix = (p) => p.split('\\').join('/');
 const relPath = (abs) => toPosix(relative(REPO_ROOT, abs));
+
+/**
+ * 定位对端仓 stratix-world：--world → STRATIX_WORLD_PATH → <本仓父目录>/stratix-world
+ * （与 scripts/sync-dev-fallback.mjs 的解析顺序一致）。找不到返回 null ——
+ * 双源集合缺一整侧时主流程会非零退出，绝不静默降级成单源账本。
+ */
+function resolveWorldRepoPath() {
+  const flagIndex = process.argv.indexOf('--world');
+  if (flagIndex !== -1 && process.argv[flagIndex + 1]) return resolve(process.argv[flagIndex + 1]);
+  if (process.env.STRATIX_WORLD_PATH) return resolve(process.env.STRATIX_WORLD_PATH);
+  const sibling = resolve(REPO_ROOT, '..', 'stratix-world');
+  if (existsSync(join(sibling, '.git'))) return sibling;
+  return null;
+}
 
 /** 递归收集 src/ 下全部普通文件；跳过符号链接（src/node_modules/@stratix/task-engine 是构建期软链）。 */
 function collectSrcFiles(dir, acc = []) {
@@ -72,6 +91,16 @@ function readText(absPath) {
   }
 }
 
+/**
+ * 按归属取文件内容：优先主仓磁盘；world-only 文件（主仓已物理出树）回读对端仓。
+ * 两边都读不到返回空串 —— 该文件的 import 解析为空，不参与引用投票，但账面条目仍在。
+ */
+function readTextFor(relFilePath) {
+  const localPath = join(REPO_ROOT, relFilePath);
+  if (existsSync(localPath)) return readText(localPath);
+  if (WORLD_REPO_PATH) return readText(join(WORLD_REPO_PATH, relFilePath));
+  return '';
+}
 /** 把模块说明符解析成仓内相对路径；解析不出（非仓内模块）返回 null。 */
 function resolveSpecifier(fromRelPath, specifier) {
   let base;
@@ -114,7 +143,7 @@ const importCache = new Map();
 /** 取出文件直接引用的仓内模块（相对路径 + @/ 别名 + @stratix-core/ 别名）。 */
 function localImportsOf(relFilePath) {
   if (importCache.has(relFilePath)) return importCache.get(relFilePath);
-  const text = stripComments(readText(join(REPO_ROOT, relFilePath)));
+  const text = stripComments(readTextFor(relFilePath));
   const specifiers = new Set();
   for (const m of text.matchAll(/(?:\bfrom|\bimport)\s*['"]([^'"]+)['"]/g)) specifiers.add(m[1]);
   for (const m of text.matchAll(/\brequire\(\s*['"]([^'"]+)['"]\s*\)/g)) specifiers.add(m[1]);
@@ -399,8 +428,8 @@ const basenameNoExt = (p) => p.split('/').pop().replace(/\.[^.]+$/, '');
 const testStem = (p) => basenameNoExt(p).replace(/\.test$/, '');
 
 /** 找出测试文件的被测对象：优先同名直引模块，其次唯一直引模块，最后按归属兜底。 */
-function resolveTestSubject(relFilePath, baseOwnership) {
-  const imports = localImportsOf(relFilePath);
+function resolveTestSubject(relFilePath, baseOwnership, diskSet) {
+  const imports = localImportsOf(relFilePath).filter((i) => diskSet.has(i));
   const stem = testStem(relFilePath);
   const candidates = imports.filter((i) => !isTestFile(i) && baseOwnership.has(i));
   const sameName = candidates.filter((i) => basenameNoExt(i) === stem);
@@ -432,7 +461,7 @@ function wholeDirWorldRule(relFilePath) {
 const contractShimRule = (relFilePath) =>
   CONTRACT_SHIM_FILES.has(relFilePath) ? 'S3' : null;
 
-function classifyAll(srcFiles) {
+function classifyAll(srcFiles, diskSet) {
   const base = new Map();
   for (const file of srcFiles) {
     if (!isTestFile(file)) base.set(file, classifyNonTest(file));
@@ -458,7 +487,7 @@ function classifyAll(srcFiles) {
       entries.set(file, { ...base.get(file), subject: null });
       continue;
     }
-    const { subject, basis } = resolveTestSubject(file, base);
+    const { subject, basis } = resolveTestSubject(file, base, diskSet);
     if (subject) {
       const owner = base.get(subject);
       entries.set(file, { ownership: owner.ownership, rule: owner.rule === 'S1' ? 'T1' : owner.rule, subject, basis });
@@ -520,15 +549,11 @@ function isSymlinkPath(relFilePath) {
   }
 }
 
-/**
- * src/ 下 git 跟踪的文件清单 —— 作为「覆盖率」自断言的独立事实源。
- * 生成器自己的扫描结果不能自证完整（漏扫时 manifest 与扫描同样缺，断言查不出来），
- * 所以用 git 索引做交叉核对：git 有而 manifest 没有 = 真遗漏。
- */
-function gitTrackedSrcFiles() {
+/** 指定仓 `src/` 下 git 跟踪的文件清单（tracked = 覆盖率对账的独立事实源；工作树缺文件也照算）。 */
+function gitTrackedSrcFiles(repoRoot) {
   try {
     const out = execFileSync('git', ['ls-files', '-z', '--', 'src/'], {
-      cwd: REPO_ROOT,
+      cwd: repoRoot,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     });
@@ -536,6 +561,22 @@ function gitTrackedSrcFiles() {
   } catch {
     return null;
   }
+}
+
+/**
+ * 双源索引：主仓 tracked ∪ world 仓 tracked。
+ * 单源（只看主仓）在 src/{electron,hud,world} 物理出树后会静默丢掉 World 侧条目
+ * （2026-12-22 基线：538 条），拿这份账本做迁移决策会漏账 —— 所以必须并上对端仓索引。
+ * 任一侧索引读不出（对端仓缺失 / 不是 git 仓）返回 null，主流程非零退出。
+ */
+function dualSourceIndex() {
+  const mainTracked = gitTrackedSrcFiles(REPO_ROOT);
+  if (!mainTracked) return null;
+  const worldTracked = WORLD_REPO_PATH ? gitTrackedSrcFiles(WORLD_REPO_PATH) : null;
+  if (!worldTracked) return null;
+  const union = [...new Set([...mainTracked, ...worldTracked])].sort();
+  const worldOnly = worldTracked.filter((file) => !mainTracked.includes(file));
+  return { mainTracked, worldTracked, union, worldOnly };
 }
 
 /**
@@ -564,7 +605,7 @@ function tableRow(cells) {
 }
 
 function renderReport(ctx) {
-  const { srcFiles, entries, counts, driftRows, uncovered, baselineChanges, baselineSha, mixedTests, spotChecks, trackedFiles, untrackedFiles } = ctx;
+  const { srcFiles, entries, counts, driftRows, uncovered, baselineChanges, baselineSha, mixedTests, spotChecks, trackedFiles, untrackedFiles, dualIndex } = ctx;
   const L = [];
   L.push('# 拆仓 move manifest（src/ 归属清单）');
   L.push('');
@@ -583,7 +624,7 @@ function renderReport(ctx) {
   L.push('');
   L.push('三值互斥、全覆盖：`src/` 每一个文件恰有一个归属值。');
   L.push('');
-  L.push('覆盖率自断言的事实源是 **git 索引**（`git ls-files src`），不是生成器自己的扫描结果 —— 漏扫时 manifest 与扫描结果会同样缺，自证查不出来；用 git 交叉核对才能把「漏文件」变成非零退出。当前 git 跟踪 ' + String(trackedFiles ? trackedFiles.length : srcFiles.length) + ' 个文件，本地未跟踪但已被扫入的 ' + String(untrackedFiles.length) + ' 个。');
+  L.push('覆盖率自断言的事实源是 **双仓 git 索引并集**（主仓 `git ls-files src` ∪ 对端仓 stratix-world `git ls-files src`），不是生成器自己的扫描结果 —— 漏扫时 manifest 与扫描结果会同样缺，自证查不出来；用双源索引交叉核对才能把「漏文件」变成非零退出。当前主仓跟踪 ' + String(trackedFiles ? trackedFiles.length : srcFiles.length) + ' 个、对端仓跟踪 ' + String(dualIndex ? dualIndex.worldTracked.length : 0) + ' 个、并集 ' + String(dualIndex ? dualIndex.union.length : srcFiles.length) + ' 个；本地未跟踪但已被扫入的 ' + String(untrackedFiles.length) + ' 个；仅对端仓跟踪、主仓磁盘已物理出树的 ' + String(dualIndex ? dualIndex.worldOnly.length : 0) + ' 个（内容从对端仓回读参与 import 解析，跳过主仓磁盘存在性要求）。');
   L.push('');
   L.push('## 2. 总量');
   L.push('');
@@ -762,12 +803,24 @@ function writeIfChanged(absPath, content) {
 }
 
 function main() {
+  const dualIndex = dualSourceIndex();
+  if (!dualIndex) {
+    console.error('双源集合建不起来：主仓或对端仓 stratix-world 的 git 索引读不出（对端仓解析顺序：--world → STRATIX_WORLD_PATH → <本仓父目录>/stratix-world）。单源账本会静默丢 World 条目，生成器中止。');
+    process.exit(1);
+  }
   const srcFiles = collectSrcFiles(SRC_DIR).sort();
   if (srcFiles.length === 0) {
     console.error('src/ 下没扫到任何文件，生成器中止（不做空 manifest）。');
     process.exit(1);
   }
-  const entries = classifyAll(srcFiles);
+  const diskSet = new Set(srcFiles);
+  // 双源并集 = manifest 的完整集合；仅对端仓跟踪的文件（主仓磁盘已出树）补进账本，
+  // 深度扫描（import 解析 / 磁盘存在性）按 diskSet 区分，内容从对端仓回读。
+  for (const file of dualIndex.worldOnly) {
+    if (!diskSet.has(file)) srcFiles.push(file);
+  }
+  srcFiles.sort();
+  const entries = classifyAll(srcFiles, diskSet);
 
   const counts = { server: 0, 'stratix-world': 0, contracts: 0 };
   for (const file of srcFiles) counts[entries.get(file).ownership] += 1;
@@ -870,17 +923,19 @@ function main() {
   for (const file of srcFiles) {
     if (!seen.has(file)) problems.push('manifest 遗漏文件：' + file);
   }
-  const trackedFiles = gitTrackedSrcFiles();
+  const trackedFiles = gitTrackedSrcFiles(REPO_ROOT);
+  if (!trackedFiles) {
+    problems.push('主仓 git ls-files src 读不出，覆盖率对账没有事实源');
+  }
   const untrackedFiles = trackedFiles
     ? srcFiles.filter((file) => !trackedFiles.includes(file))
     : [];
-  if (trackedFiles) {
-    for (const file of trackedFiles) {
-      if (seen.has(file)) continue;
-      // 符号链接不在扫描面内（src/node_modules/@stratix/task-engine 是构建期软链）
-      if (isSymlinkPath(file)) continue;
-      problems.push('manifest 遗漏 git 跟踪文件：' + file);
-    }
+  // 覆盖率对账（双源）：主仓 ∪ world 的每一条 tracked 都必须在 manifest 里，缺口 ⇒ 非零退出。
+  for (const file of dualIndex.union) {
+    if (seen.has(file)) continue;
+    // 符号链接不在扫描面内（src/node_modules/@stratix/task-engine 是构建期软链）
+    if (isSymlinkPath(file)) continue;
+    problems.push('manifest 遗漏双源 tracked 文件：' + file + (dualIndex.worldOnly.includes(file) ? '（仅 world 仓跟踪）' : ''));
   }
   if (counts.contracts === 0) problems.push('contracts 集合为空');
   for (const host of SHARED_SYMBOL_HOSTS.keys()) {
@@ -902,13 +957,16 @@ function main() {
 
   const reportText = renderReport({
     srcFiles, entries, counts, driftRows, uncovered, baselineChanges, baselineSha, mixedTests, spotChecks,
-    trackedFiles, untrackedFiles,
+    trackedFiles, untrackedFiles, dualIndex,
   });
 
   const manifestChanged = writeIfChanged(MANIFEST_PATH, manifestText);
   const reportChanged = writeIfChanged(REPORT_PATH, reportText);
 
   console.log('move manifest 生成完成：src/ ' + String(srcFiles.length) + ' 个文件');
+  console.log('  双源集合：主仓 tracked ' + String(dualIndex.mainTracked.length) + ' ∪ world tracked ' +
+    String(dualIndex.worldTracked.length) + ' = 并集 ' + String(dualIndex.union.length) +
+    '（仅 world 仓跟踪 ' + String(dualIndex.worldOnly.length) + '）');
   console.log('  contracts=' + String(counts.contracts) + ' server=' + String(counts.server) +
     ' stratix-world=' + String(counts['stratix-world']));
   console.log('  ' + (manifestChanged ? '已写入' : '未变（内容逐字节相同）') + '：' + relPath(MANIFEST_PATH));

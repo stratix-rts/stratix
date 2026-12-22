@@ -113,10 +113,6 @@ import {
   taskFailureCode,
 } from '@stratix/task-engine';
 
-import {
-  terminalSettlementInputs,
-  wrapMissionSettlementLedgerWithLazyReseed,
-} from '../../app/services/mission-settlement-ledger-reseed';
 import { emitCommand, emitState, emitWorldEvent, onState, onWorldEvent } from '../../core/bus';
 import { createCharacterManager, CHARACTER_UNIT_ID_PREFIX } from '../../core/character';
 import {
@@ -125,6 +121,10 @@ import {
   type MissionSettlementLedgerPort,
 } from '../../core/mission';
 import { expWeightFor } from '../../core/progression';
+import {
+  terminalSettlementInputs,
+  wrapMissionSettlementLedgerWithLazyReseed,
+} from '../../app/services/mission-settlement-ledger-reseed';
 import { scopeOf } from '../../core/project/entity-scope';
 import { createCoreRuntime, type UnhandledChannel } from '../../core/runtime';
 import { createSessionManager } from '../../core/session';
@@ -135,11 +135,11 @@ import { PIXEL_CONSTITUTION } from '../../core/theme/pixel-constitution';
 import { TOPBAR_METRICS } from '../../core/theme/visual-spec';
 import { DEFAULT_INSTANCE_ID, type Bounds, type CameraState, type CharacterAppearance, type CharacterTask, type DetectedAgent, type HudCommand, type Point, type ProjectInstanceId, type UnitView, type ViewportSize, type WorldEvent, type WorldState } from '../../core/types';
 import { createHudBusAdapter } from '../../hud/bridge/bus-adapter';
-import { mountBattlefieldDispatchDialog } from '../../hud/components/battlefield-dispatch-dialog/battlefield-dispatch-dialog';
 // 战场空态覆盖层（@since v3.8，task_136）：0 单位时的「待部署」层（雷达 + 人话 + 两个动作）。
 // 装在 hud-root（画布之上的一层）：按钮要走 HUD 侧的既有能力（向导建档 / 命令行），
 // world 侧没有这条通道（world 只发 WorldEvent）—— 明确不在 world 侧做按钮。
 import { mountBattlefieldEmpty } from '../../hud/components/battlefield-empty/battlefield-empty';
+import { mountBattlefieldDispatchDialog } from '../../hud/components/battlefield-dispatch-dialog/battlefield-dispatch-dialog';
 import { mountBattlefieldTaskDialog } from '../../hud/components/battlefield-task-dialog/battlefield-task-dialog';
 import { mountCharacterChatDrawer, CHARACTER_CHAT_DRAWER_TAG, type StratCharacterChatDrawerElement } from '../../hud/components/chat-drawer/chat-drawer';
 // ⌘K 命令面板（@since v3.9，task_150）：全应用键盘可达 —— 命令定义在共享注册表
@@ -295,9 +295,9 @@ import {
   worldAt as worldPoseAt,
   type ManualPlacement,
 } from '../../world/objects/pose-projection';
+import { BUILDING_SIZE, MapBoard, type MapBuilding } from '../../world/objects/task-building';
 // 时间线版本盖章（task-214 §10-2 · R3）：包/配方版本号随事件落库 —— 合并口径只有 world 这一份。
 import { withTimelineVersionFields } from '../../world/objects/replay-priority';
-import { BUILDING_SIZE, MapBoard, type MapBuilding } from '../../world/objects/task-building';
 // 站位投影（@since mission_1796651148231_9）：回放化身站哪 = 投影（手动摆位 > 设施锚点 > 基地待命位）。
 //   算法只有一份（world 侧）；hud 不许 import world（LAW-1）⇒ 组合根把实现接给 hud 的回放控制器。
 // 站位种子键（@since v3.3，task_185 / M1-11）：**按副本分区** —— 旧全局键只用于一次性迁移，迁完即删。

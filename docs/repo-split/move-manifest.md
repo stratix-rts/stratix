@@ -15,34 +15,34 @@
 
 三值互斥、全覆盖：`src/` 每一个文件恰有一个归属值。
 
-覆盖率自断言的事实源是 **git 索引**（`git ls-files src`），不是生成器自己的扫描结果 —— 漏扫时 manifest 与扫描结果会同样缺，自证查不出来；用 git 交叉核对才能把「漏文件」变成非零退出。当前 git 跟踪 1944 个文件，本地未跟踪但已被扫入的 0 个。
+覆盖率自断言的事实源是 **双仓 git 索引并集**（主仓 `git ls-files src` ∪ 对端仓 stratix-world `git ls-files src`），不是生成器自己的扫描结果 —— 漏扫时 manifest 与扫描结果会同样缺，自证查不出来；用双源索引交叉核对才能把「漏文件」变成非零退出。当前主仓跟踪 1530 个、对端仓跟踪 686 个、并集 2112 个；本地未跟踪但已被扫入的 582 个；仅对端仓跟踪、主仓磁盘已物理出树的 582 个（内容从对端仓回读参与 import 解析，跳过主仓磁盘存在性要求）。
 
 ## 2. 总量
 
 | 归属值 | 文件数 |
 |---|---:|
-| `contracts` | 13 |
-| `server` | 1313 |
-| `stratix-world` | 618 |
-| **合计** | **1944** |
+| `contracts` | 14 |
+| `server` | 1489 |
+| `stratix-world` | 609 |
+| **合计** | **2112** |
 
 ## 3. 按目录计数汇总（对照 PLAN §1）
 
 | 目录 | PLAN §1 归属措辞 | PLAN §1 文件数 | 实际文件数 | 差值 | server | stratix-world | contracts |
 |---|---|---:|---:|---:|---:|---:|---:|
-| `src` | 见上表 | 1792 | 1944 | +152 | 1313 | 618 | 13 |
+| `src` | 见上表 | 1792 | 2112 | +320 | 1489 | 609 | 14 |
 | `src/agent-platform` | server 留守 | 35 | 35 | 0 | 35 | 0 | 0 |
-| `src/app` | **拆分** | 586 | 665 | +79 | 578 | 87 | 0 |
-| `src/architecture` | 按被测对象拆分 | 12 | 13 | +1 | 7 | 0 | 6 |
-| `src/core` | server 留守 + 契约发包 | 229 | 234 | +5 | 231 | 0 | 3 |
+| `src/app` | **拆分** | 586 | 732 | +146 | 653 | 78 | 1 |
+| `src/architecture` | 按被测对象拆分 | 12 | 14 | +2 | 8 | 0 | 6 |
+| `src/core` | server 留守 + 契约发包 | 229 | 246 | +17 | 243 | 0 | 3 |
 | `src/electron` | World 迁移 | 6 | 7 | +1 | 0 | 7 | 0 |
 | `src/hud` | World 迁移 | 293 | 298 | +5 | 0 | 298 | 0 |
 | `src/stratix-agent` | server 留守 | 52 | 52 | 0 | 52 | 0 | 0 |
 | `src/stratix-core` | server 留守 | 50 | 50 | 0 | 50 | 0 | 0 |
 | `src/stratix-data-store` | server 留守 | 8 | 8 | 0 | 8 | 0 | 0 |
 | `src/stratix-database` | server 留守 | 11 | 11 | 0 | 11 | 0 | 0 |
-| `src/stratix-gateway` | server 留守 + 契约发包 | 265 | 305 | +40 | 303 | 0 | 2 |
-| `src/stratix-lra-bridge` | server 留守 | 3 | 3 | 0 | 3 | 0 | 0 |
+| `src/stratix-gateway` | server 留守 + 契约发包 | 265 | 347 | +82 | 345 | 0 | 2 |
+| `src/stratix-lra-bridge` | server 留守 | 3 | 0 | -3 | 0 | 0 | 0 |
 | `src/stratix-nocodb` | server 留守 | 3 | 3 | 0 | 3 | 0 | 0 |
 | `src/stratix-openclaw-adapter` | server 留守 | 10 | 10 | 0 | 10 | 0 | 0 |
 | `src/stratix-orchestration` | server 留守 | 16 | 16 | 0 | 16 | 0 | 0 |
@@ -52,8 +52,8 @@
 | `src/app/dev` | World | 6 | 6 | 0 | 0 | 6 | 0 |
 | `src/app/demo` | World | 1 | 1 | 0 | 0 | 1 | 0 |
 | `src/app/fx` | World | 3 | 3 | 0 | 0 | 3 | 0 |
-| `src/app/services` | 按文件组拆分 | 301 | 359 | +58 | 329 | 30 | 0 |
-| `src/app/__tests__` | 按被测对象拆分 | 262 | 282 | +20 | 247 | 35 | 0 |
+| `src/app/services` | 按文件组拆分 | 301 | 400 | +99 | 370 | 30 | 0 |
+| `src/app/__tests__` | 按被测对象拆分 | 262 | 308 | +46 | 281 | 26 | 1 |
 
 ## 4. contracts 集合展开
 
@@ -63,7 +63,7 @@ PLAN「共享类型与独立发包策略」列出 **129** 个共享符号。生�
 
 | 宿主文件 | 宿主来源 | 符号数 |
 |---|---|---:|
-| `src/core/types.ts` | 仓内再导出面（40 个符号的真正定义在仓外 npm 包 `@stratix/task-engine`，源码在 `packages/task-engine/`） | 129 |
+| `src/core/types.ts` | 仓内定义 | 129 |
 
 结论：**129 个共享符号在被测树 `src/` 内的宿主文件集合为 `src/core/types.ts`**；其余符号的定义随 `@stratix/task-engine` 走，不在 `src/` 扫描面内（PLAN 阶段 1：packages/task-engine 独立构建发包，contracts 以精确版本依赖它）。
 
@@ -84,23 +84,48 @@ PLAN「共享类型与独立发包策略」列出 **129** 个共享符号。生�
 
 ### 5.1 文件数漂移
 
-PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **155** 个文件、删除 **3** 个文件，这就是本表计数差的全部来源（逐条归属见下表）。
+PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **252** 个文件、删除 **514** 个文件，这就是本表计数差的全部来源（逐条归属见下表）。
 
 | 新增文件 | 本 manifest 归属 |
 |---|---|
+| `src/app/__tests__/agent-omarchy-probe-e2e.test.ts` | `server` |
+| `src/app/__tests__/channel-heartbeat.test.ts` | `server` |
+| `src/app/__tests__/cli-transport-claude-mcp-client.test.ts` | `server` |
 | `src/app/__tests__/cli-transport-dsh-mcp-client.test.ts` | `server` |
 | `src/app/__tests__/cli-transport-secretref.test.ts` | `server` |
+| `src/app/__tests__/delivery-gate-env-injection.test.ts` | `server` |
+| `src/app/__tests__/delivery-gate-world-path.test.ts` | `server` |
+| `src/app/__tests__/dispatch-contract-question.test.ts` | `server` |
+| `src/app/__tests__/dispatch-pump-contract-question.test.ts` | `server` |
+| `src/app/__tests__/dispatch-pump-pool-wake.test.ts` | `server` |
+| `src/app/__tests__/failed-delivery-mission-phase.test.ts` | `server` |
 | `src/app/__tests__/helpers/gateway-boot-probe.ts` | `server` |
+| `src/app/__tests__/helpers/load-budget.ts` | `server` |
 | `src/app/__tests__/helpers/native-preflight-stub.ts` | `server` |
+| `src/app/__tests__/idle-busy-deferral.test.ts` | `server` |
+| `src/app/__tests__/load-false-red-isolation-protocol.test.ts` | `server` |
+| `src/app/__tests__/materialized-owned-files.test.ts` | `server` |
 | `src/app/__tests__/mission-settlement-ledger-reseed.test.ts` | `server` |
+| `src/app/__tests__/model-panel-same-source.test.ts` | `server` |
+| `src/app/__tests__/npm-publish-electron-shell-gate.test.ts` | `server` |
 | `src/app/__tests__/persistence/mission-settlement-ledger-node.test.ts` | `server` |
+| `src/app/__tests__/preheat-degrade-wiring.test.ts` | `server` |
+| `src/app/__tests__/rate-limit-breaker-window.test.ts` | `server` |
+| `src/app/__tests__/sandbox-extra-writable-paths.test.ts` | `server` |
 | `src/app/__tests__/secretref-guard.test.ts` | `server` |
 | `src/app/__tests__/secretref-resolver.test.ts` | `server` |
 | `src/app/__tests__/secretref-store-registration.test.ts` | `server` |
+| `src/app/__tests__/task-delivery-base-nonmaster-lineage.test.ts` | `server` |
+| `src/app/__tests__/task-delivery-base-stale-disk.test.ts` | `server` |
 | `src/app/__tests__/task-delivery-base-stale.test.ts` | `server` |
+| `src/app/__tests__/task-delivery-whitespace-exempt.test.ts` | `server` |
+| `src/app/__tests__/task-engine-package-dir.test.ts` | `server` |
+| `src/app/__tests__/task-engine-source-resolution.test.ts` | `server` |
 | `src/app/__tests__/task-envelope-phase-fidelity.test.ts` | `server` |
+| `src/app/__tests__/task-failure-three-state.test.ts` | `server` |
 | `src/app/__tests__/task-output-progress.test.ts` | `server` |
 | `src/app/__tests__/task-service-lane.test.ts` | `server` |
+| `src/app/__tests__/task-service-mission-deferral.test.ts` | `server` |
 | `src/app/__tests__/task-service-settlement-wiring.test.ts` | `server` |
 | `src/app/__tests__/task-shell-ledger.test.ts` | `server` |
 | `src/app/__tests__/task-workspace-stratix-link-family.test.ts` | `server` |
@@ -108,25 +133,43 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **155
 | `src/app/__tests__/team-guardrail-contract.test.ts` | `server` |
 | `src/app/__tests__/team-preview-headcount-duty.test.ts` | `server` |
 | `src/app/__tests__/transient-overload-retry.test.ts` | `server` |
+| `src/app/__tests__/unit-balance-pinned-only.test.ts` | `server` |
 | `src/app/main/team-formation-alignment.ts` | `stratix-world` |
+| `src/app/services/__tests__/dispatch-policy-preheat-section.test.ts` | `server` |
+| `src/app/services/__tests__/task-continue-from-wip-lifecycle.test.ts` | `server` |
+| `src/app/services/__tests__/task-service-preheat-failfast.test.ts` | `server` |
+| `src/app/services/__tests__/task-timeout-extension.test.ts` | `server` |
+| `src/app/services/channel-heartbeat.ts` | `server` |
+| `src/app/services/cli-transport/__tests__/budget-overflow-graceful.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/cc-channel-idle-evidence.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/cgroup-limit-guard.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/custom-p1-4-wiring.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/idle-busy-descendant.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/idle-cold-start-grace.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/idle-lane-budget.test.ts` | `server` |
+| `src/app/services/cli-transport/__tests__/idle-zero-output-hardcap.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/lane-idle-profile-wiring.test.ts` | `server` |
+| `src/app/services/cli-transport/__tests__/lane-warmup-failfast.test.ts` | `server` |
+| `src/app/services/cli-transport/__tests__/lane-warmup-retry.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/lane-warmup.test.ts` | `server` |
+| `src/app/services/cli-transport/__tests__/minimax-node-legs-unified.test.ts` | `server` |
+| `src/app/services/cli-transport/__tests__/model-switch-event.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/native-preflight.test.ts` | `server` |
+| `src/app/services/cli-transport/__tests__/oomd-evidence.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/openclaw-session-event-liveness.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/openclaw-worker-cgroup-guard.test.ts` | `server` |
+| `src/app/services/cli-transport/__tests__/quota-probe-jsonl-budget.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/retry-heartbeat-idle.test.ts` | `server` |
 | `src/app/services/cli-transport/__tests__/transient-overload-recognition.test.ts` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/mission-1796622577507-9/README.md` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/README.md` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797536908460_23/README.md` | `server` |
 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797536908460_23/aider-0.86.2-controlled-json-ack.txt` | `server` |
 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797536908460_23/aider-0.86.2-help.txt` | `server` |
 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797536908460_23/aider-0.86.2-message-nokey-exitcode.txt` | `server` |
 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797536908460_23/aider-0.86.2-message-nokey-stdout.txt` | `server` |
 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797536908460_23/aider-0.86.2-version.txt` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797539918077_27/README.md` | `server` |
 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797539918077_27/stdin-echo.js` | `server` |
 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/README.md` | `server` |
 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-auth-list.txt` | `server` |
@@ -137,19 +180,41 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **155
 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-run-standalone-exec-turn.jsonl` | `server` |
 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-server-bus-events.sse.txt` | `server` |
 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-version.txt` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797729270906_42/README.md` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797729270906_42/argv-echo.js` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797729270906_42/manifest.json` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797729270906_42/permission-probe.js` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797729270906_42/schema-target.js` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797729270906_42/stdin-json-echo.js` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797896389145_18/README.md` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797896389145_18/omarchy-install-source-paths.json` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-1797896389145_18/omarchy-probe-trace.json` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-217-01/README.md` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-219/README.md` | `server` |
+| `src/app/services/cli-transport/adapters/__fixtures__/task-253/README.md` | `server` |
 | `src/app/services/cli-transport/adapters/__tests__/aider-parse-guard.test.ts` | `server` |
 | `src/app/services/cli-transport/adapters/__tests__/aider.test.ts` | `server` |
 | `src/app/services/cli-transport/adapters/__tests__/custom-dialect.test.ts` | `server` |
+| `src/app/services/cli-transport/adapters/__tests__/custom-p1-four-faces.test.ts` | `server` |
 | `src/app/services/cli-transport/adapters/__tests__/opencode-e2e-fixtures.test.ts` | `server` |
 | `src/app/services/cli-transport/adapters/aider.ts` | `server` |
+| `src/app/services/cli-transport/adapters/dsh-probe.ts` | `server` |
 | `src/app/services/cli-transport/cgroup-limit.ts` | `server` |
+| `src/app/services/cli-transport/claude-mcp-client-node.ts` | `server` |
+| `src/app/services/cli-transport/claude-mcp-client.ts` | `server` |
+| `src/app/services/cli-transport/delivery-form-probe.ts` | `server` |
 | `src/app/services/cli-transport/dsh-mcp-client-patch-node.ts` | `server` |
 | `src/app/services/cli-transport/dsh-mcp-client.ts` | `server` |
 | `src/app/services/cli-transport/lane-warmup.ts` | `server` |
 | `src/app/services/cli-transport/native-preflight.ts` | `server` |
+| `src/app/services/cli-transport/oomd-exemption.ts` | `server` |
+| `src/app/services/cli-transport/oomd-kill-evidence.ts` | `server` |
 | `src/app/services/cli-transport/openclaw-session-events.ts` | `server` |
+| `src/app/services/cli-transport/proc-residue-facts.ts` | `server` |
 | `src/app/services/cli-transport/timeout-reason.ts` | `server` |
 | `src/app/services/cli-transport/worker-cgroup-scope.ts` | `server` |
+| `src/app/services/dispatch-contract-question-node.ts` | `server` |
+| `src/app/services/dispatch-contract-question.ts` | `server` |
 | `src/app/services/mission-settlement-ledger-reseed.ts` | `server` |
 | `src/app/services/mission-settlement-ledger.ts` | `server` |
 | `src/app/services/persistence/mission-settlement-ledger-node.ts` | `server` |
@@ -162,89 +227,121 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **155
 | `src/app/services/secretref/store.ts` | `server` |
 | `src/app/services/secretref/target-env.ts` | `server` |
 | `src/app/services/secretref/types.ts` | `server` |
+| `src/app/services/task-delivery-base-stale-disk.ts` | `server` |
 | `src/app/services/task-delivery-base-stale-node.ts` | `server` |
 | `src/app/services/task-delivery-base-stale.ts` | `server` |
+| `src/app/services/task-engine-source-fingerprint-node.ts` | `server` |
 | `src/app/services/task-shell-ledger.ts` | `server` |
 | `src/app/services/task-workspace-stratix-links-node.ts` | `server` |
 | `src/app/services/team-guardrail-contract.ts` | `server` |
 | `src/architecture/contract-source.ts` | `server` |
+| `src/architecture/law-waiver-audit.ts` | `server` |
+| `src/core/dispatch-policy/__tests__/usage-class.test.ts` | `server` |
+| `src/core/dispatch-policy/pull-reserve.ts` | `server` |
+| `src/core/dispatch-policy/usage-class.ts` | `server` |
 | `src/core/dispatch/__tests__/delivery-contract.test.ts` | `server` |
+| `src/core/dispatch/__tests__/extra-repo-audit.test.ts` | `server` |
+| `src/core/dispatch/__tests__/match-pull-reserve.test.ts` | `server` |
+| `src/core/dispatch/extra-repo-audit.ts` | `server` |
+| `src/core/mission/__tests__/failed-delivery-disposition.test.ts` | `server` |
+| `src/core/mission/__tests__/mission-harvest.test.ts` | `server` |
 | `src/core/mission/__tests__/mission-lineage-settle-fallback.test.ts` | `server` |
 | `src/core/mission/__tests__/mission-settlement-ledger.test.ts` | `server` |
 | `src/core/mission/__tests__/mission-settlement-ruling.test.ts` | `server` |
+| `src/core/mission/__tests__/operational-failure-codes-contract.test.ts` | `server` |
+| `src/core/mission/failed-delivery-disposition.ts` | `server` |
 | `src/core/mission/settlement.ts` | `server` |
 | `src/core/needs-you/__tests__/report-checklist.test.ts` | `server` |
 | `src/core/needs-you/report-checklist.ts` | `server` |
 | `src/core/task/run-policy.ts` | `server` |
-| `src/electron/__tests__/custom-agent-capability-wiring.test.ts` | `stratix-world` |
-| `src/hud/__tests__/task-status-line.test.ts` | `stratix-world` |
-| `src/hud/__tests__/team-entry-convergence.test.ts` | `stratix-world` |
-| `src/hud/__tests__/team-wizard-expired.test.ts` | `stratix-world` |
-| `src/hud/panels/__tests__/task-board-mission-progress.test.ts` | `stratix-world` |
-| `src/hud/panels/task-status-line.ts` | `stratix-world` |
+| `src/core/usage/fanout-cost.ts` | `server` |
+| `src/core/usage/model-switch.ts` | `server` |
+| `src/stratix-gateway/__tests__/agent-detection-probe-record.test.ts` | `server` |
 | `src/stratix-gateway/api/routes/__tests__/team-guardrails.test.ts` | `server` |
 | `src/stratix-gateway/api/routes/__tests__/team-previews.test.ts` | `server` |
 | `src/stratix-gateway/api/routes/team-guardrails.ts` | `server` |
 | `src/stratix-gateway/mcp/__tests__/arg-spelling.test.ts` | `server` |
+| `src/stratix-gateway/mcp/__tests__/cross-lane-mission-assign.test.ts` | `server` |
 | `src/stratix-gateway/mcp/__tests__/delivery-merge-dirty-tree.test.ts` | `server` |
+| `src/stratix-gateway/mcp/__tests__/failed-delivery-merge.test.ts` | `server` |
+| `src/stratix-gateway/mcp/__tests__/failed-rescue-fixture.test.ts` | `server` |
 | `src/stratix-gateway/mcp/__tests__/mission-aggregate-settle.test.ts` | `server` |
 | `src/stratix-gateway/mcp/__tests__/mission-cancel-audit.test.ts` | `server` |
+| `src/stratix-gateway/mcp/__tests__/mission-exempt-settle.test.ts` | `server` |
+| `src/stratix-gateway/mcp/__tests__/queue-observability.test.ts` | `server` |
+| `src/stratix-gateway/mcp/__tests__/release-drift.test.ts` | `server` |
+| `src/stratix-gateway/mcp/__tests__/task-contract-acceptance-consistency.test.ts` | `server` |
 | `src/stratix-gateway/mcp/__tests__/task-contract-consistency.test.ts` | `server` |
 | `src/stratix-gateway/mcp/__tests__/task-deliverable-gitignore-preflight.test.ts` | `server` |
 | `src/stratix-gateway/mcp/__tests__/task-deliverable-intent-preflight.test.ts` | `server` |
 | `src/stratix-gateway/mcp/__tests__/task-deliverable-scope-preflight.test.ts` | `server` |
 | `src/stratix-gateway/mcp/__tests__/task-node-modules-dependency.test.ts` | `server` |
 | `src/stratix-gateway/mcp/__tests__/task-precheck-shell-gitignore.test.ts` | `server` |
+| `src/stratix-gateway/mcp/__tests__/task-proxy-reject.test.ts` | `server` |
+| `src/stratix-gateway/mcp/__tests__/task-whitespace-exempt-assign.test.ts` | `server` |
+| `src/stratix-gateway/mcp/__tests__/team-build.test.ts` | `server` |
 | `src/stratix-gateway/mcp/__tests__/unit-balance.test.ts` | `server` |
 | `src/stratix-gateway/mcp/arg-spelling.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/__tests__/fanout-cost-preflight.test.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/__tests__/lost-session-im-stop.test.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/__tests__/mission-pending-question.test.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/__tests__/task-continue-from-wip.test.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/__tests__/task-contract-consistency-acceptance.test.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/__tests__/task-contract-consistency-citation-intent.test.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/__tests__/task-contract-consistency-noise-reduction.test.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/__tests__/task-contract-consistency-read-intent.test.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/__tests__/task-extra-rw-scope.test.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/__tests__/task-extra-writable-paths.test.ts` | `server` |
 | `src/stratix-gateway/mcp/tools/__tests__/task-output-budget-floor.test.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/__tests__/task-status-output-activity.test.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/__tests__/task-status-pending-questions.test.ts` | `server` |
 | `src/stratix-gateway/mcp/tools/__tests__/task-verification-output-scope.test.ts` | `server` |
 | `src/stratix-gateway/mcp/tools/__tests__/task-workspace-retain-explicit.test.ts` | `server` |
 | `src/stratix-gateway/mcp/tools/contract-consistency.ts` | `server` |
 | `src/stratix-gateway/mcp/tools/contract-mismatch-audit.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/delivery-merge-ledger.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/fanout-cost-preflight.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/mission-exempt-settle.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/orphan-settle.ts` | `server` |
 | `src/stratix-gateway/mcp/tools/output-budget.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/queue.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/release.ts` | `server` |
+| `src/stratix-gateway/mcp/tools/team.ts` | `server` |
 | `src/stratix-gateway/mcp/tools/unit-balance.ts` | `server` |
 | `src/stratix-gateway/mcp/tools/verification-output-scope.ts` | `server` |
 | `src/stratix-gateway/service/__tests__/branch-sweep.test.ts` | `server` |
+| `src/stratix-gateway/service/__tests__/contract-question-loop-e2e.test.ts` | `server` |
 | `src/stratix-gateway/service/__tests__/default-wiring-scope.test.ts` | `server` |
 | `src/stratix-gateway/service/__tests__/delivery-gate-uncommitted.test.ts` | `server` |
 | `src/stratix-gateway/service/__tests__/delivery-merge-guards.test.ts` | `server` |
+| `src/stratix-gateway/service/__tests__/extra-repo-audit.test.ts` | `server` |
 | `src/stratix-gateway/service/__tests__/log-noise-guard.test.ts` | `server` |
+| `src/stratix-gateway/service/__tests__/minimax-lane-node-legs.test.ts` | `server` |
 | `src/stratix-gateway/service/__tests__/mission-cancel-audit.test.ts` | `server` |
+| `src/stratix-gateway/service/__tests__/mission-report-delivery-failure.test.ts` | `server` |
 | `src/stratix-gateway/service/__tests__/probe-dispatch.test.ts` | `server` |
+| `src/stratix-gateway/service/__tests__/release-drift-node.test.ts` | `server` |
 | `src/stratix-gateway/service/__tests__/retained-workspace-reclaim-config.test.ts` | `server` |
 | `src/stratix-gateway/service/__tests__/run-tool-policy-boot.test.ts` | `server` |
 | `src/stratix-gateway/service/__tests__/secretref-store-boot.test.ts` | `server` |
 | `src/stratix-gateway/service/__tests__/task-execution-settlement-wiring.test.ts` | `server` |
+| `src/stratix-gateway/service/__tests__/task-output-activity-wiring.test.ts` | `server` |
+| `src/stratix-gateway/service/__tests__/task-output-activity.test.ts` | `server` |
 | `src/stratix-gateway/service/branch-sweep.ts` | `server` |
 | `src/stratix-gateway/service/delivery-commit-gate.ts` | `server` |
+| `src/stratix-gateway/service/extra-repo-audit.ts` | `server` |
 | `src/stratix-gateway/service/log-noise.ts` | `server` |
+| `src/stratix-gateway/service/lost-session-residue.ts` | `server` |
+| `src/stratix-gateway/service/orphan-task-reconcile.ts` | `server` |
 | `src/stratix-gateway/service/probe-dispatch-config.ts` | `server` |
 | `src/stratix-gateway/service/probe-dispatch.ts` | `server` |
+| `src/stratix-gateway/service/release-drift-node.ts` | `server` |
 | `src/stratix-gateway/service/retained-workspace-reclaim-config.ts` | `server` |
-| `src/world/appearance/__tests__/helpers/scenery-sample-recipes.ts` | `stratix-world` |
-| `src/world/appearance/__tests__/helpers/scenery-sample-writer.ts` | `stratix-world` |
-| `src/world/appearance/__tests__/scenery-generators.test.ts` | `stratix-world` |
-| `src/world/appearance/scenery-generators.ts` | `stratix-world` |
-| `src/world/scenes/spike/lod/lod-atlas.ts` | `stratix-world` |
-| `src/world/scenes/spike/lod/lod-canvas2d.ts` | `stratix-world` |
-| `src/world/scenes/spike/lod/lod-main.ts` | `stratix-world` |
-| `src/world/scenes/spike/lod/lod-map.html` | `stratix-world` |
-| `src/world/scenes/spike/lod/lod-palette.ts` | `stratix-world` |
-| `src/world/scenes/spike/lod/lod-pixels.ts` | `stratix-world` |
-| `src/world/scenes/spike/lod/lod-recipe.ts` | `stratix-world` |
-| `src/world/scenes/spike/lod/lod-rng.ts` | `stratix-world` |
-| `src/world/scenes/spike/lod/lod-scene.ts` | `stratix-world` |
-| `src/world/scenes/spike/lod/lod-town.ts` | `stratix-world` |
-| `src/world/scenes/spike/lod/lod-view.ts` | `stratix-world` |
-| `src/world/scenes/spike/spike-assets.ts` | `stratix-world` |
-| `src/world/scenes/spike/spike-core.ts` | `stratix-world` |
-| `src/world/scenes/spike/spike-main.ts` | `stratix-world` |
-| `src/world/scenes/spike/spike-measure.ts` | `stratix-world` |
-| `src/world/scenes/spike/spike-phaser.html` | `stratix-world` |
-| `src/world/scenes/spike/spike-scene.ts` | `stratix-world` |
+| `src/stratix-gateway/service/task-engine-package-dir.ts` | `server` |
+| `src/stratix-gateway/service/task-output-activity.ts` | `server` |
+| `src/stratix-gateway/service/wip-base.ts` | `server` |
 
-基线之后删除的文件：`src/core/__tests__/task-pipeline.test.ts`、`src/core/task/__tests__/claim.test.ts`、`src/core/task/__tests__/wake-ticket.test.ts`
+基线之后删除的文件：`src/core/__tests__/task-pipeline.test.ts`、`src/core/task/__tests__/claim.test.ts`、`src/core/task/__tests__/wake-ticket.test.ts`、`src/electron/__tests__/chat-run-pid-namespace-e2e.test.ts`、`src/electron/__tests__/chat-run-pid-namespace.test.ts`、`src/electron/__tests__/preload-read-channels-kept.test.ts`、`src/electron/__tests__/preload-retired-channels.test.ts`、`src/electron/main.ts`、`src/electron/preload.ts`、`src/hud/README.md`、`src/hud/__tests__/agent-catalog.test.ts`、`src/hud/__tests__/agent-panel-pipeline.test.ts`、`src/hud/__tests__/agent-panel.test.ts`、`src/hud/__tests__/appearance-unlock-catalog.test.ts`、`src/hud/__tests__/approval-tray-catalog.test.ts`、`src/hud/__tests__/battle-report.test.ts`、`src/hud/__tests__/battle-reserve-band.test.ts`、`src/hud/__tests__/battlefield-approval-tray.e2e.test.ts`、`src/hud/__tests__/battlefield-approval-tray.test.ts`、`src/hud/__tests__/battlefield-dispatch-dialog.test.ts`、`src/hud/__tests__/battlefield-task-dialog.cooldown.test.ts`、`src/hud/__tests__/bus-adapter.test.ts`、`src/hud/__tests__/character-appearance-edit.test.ts`、`src/hud/__tests__/character-capabilities.test.ts`、`src/hud/__tests__/character-chat-drawer.test.ts`、`src/hud/__tests__/character-creation-regression-wizard.test.ts`、`src/hud/__tests__/character-editor-tabs.test.ts`、`src/hud/__tests__/character-growth-tab.test.ts`、`src/hud/__tests__/character-screen.test.ts`、`src/hud/__tests__/click-health.test.ts`、`src/hud/__tests__/command-catalog.test.ts`、`src/hud/__tests__/command-line.test.ts`、`src/hud/__tests__/command-palette.test.ts`、`src/hud/__tests__/command-panel-copilot.test.ts`、`src/hud/__tests__/command-panel.test.ts`、`src/hud/__tests__/control-island.test.ts`、`src/hud/__tests__/copilot-toolbar-model.test.ts`、`src/hud/__tests__/current-task-projection.test.ts`、`src/hud/__tests__/day-replay.test.ts`、`src/hud/__tests__/demo-candidate-lister-wiring.test.ts`、`src/hud/__tests__/demo-candidates.test.ts`、`src/hud/__tests__/demo-panel-readability.test.ts`、`src/hud/__tests__/demo-playback.test.ts`、`src/hud/__tests__/demo-scenario.test.ts`、`src/hud/__tests__/demo-session.test.ts`、`src/hud/__tests__/demo-task-replay.test.ts`、`src/hud/__tests__/director-toggle.test.ts`、`src/hud/__tests__/empty-state.test.ts`、`src/hud/__tests__/error-glow.test.ts`、`src/hud/__tests__/focus-fire-cooldown.test.ts`、`src/hud/__tests__/gateway-banner.test.ts`、`src/hud/__tests__/growth-catalog.test.ts`、`src/hud/__tests__/growth-chart.test.ts`、`src/hud/__tests__/helpers/jsdom-styles.ts`、`src/hud/__tests__/helpers/shadow-widget.ts`、`src/hud/__tests__/hud-accepted-receipt-guard.test.ts`、`src/hud/__tests__/hud-layout.test.ts`、`src/hud/__tests__/icon-system.test.ts`、`src/hud/__tests__/immersive-layer.test.ts`、`src/hud/__tests__/interaction-matrix.test.ts`、`src/hud/__tests__/interaction-occlusion.test.ts`、`src/hud/__tests__/lobby-panel.test.ts`、`src/hud/__tests__/log-catalog.test.ts`、`src/hud/__tests__/log-drawer.test.ts`、`src/hud/__tests__/main-screen-narrow-rail-height.test.ts`、`src/hud/__tests__/main-screen-world-sync-status.test.ts`、`src/hud/__tests__/main-screen.test.ts`、`src/hud/__tests__/markdown.test.ts`、`src/hud/__tests__/marquee.test.ts`、`src/hud/__tests__/milestone.test.ts`、`src/hud/__tests__/minimap.test.ts`、`src/hud/__tests__/mission-confirm.test.ts`、`src/hud/__tests__/mission-detail.test.ts`、`src/hud/__tests__/mode-strip.test.ts`、`src/hud/__tests__/motion-signature.test.ts`、`src/hud/__tests__/motion-token-guard.test.ts`、`src/hud/__tests__/narrow-panel-collapse.test.ts`、`src/hud/__tests__/needs-you-catalog.test.ts`、`src/hud/__tests__/needs-you-inbox.test.ts`、`src/hud/__tests__/needs-you-mount.test.ts`、`src/hud/__tests__/new-task-dialog.test.ts`、`src/hud/__tests__/onboarding-appearance.test.ts`、`src/hud/__tests__/onboarding-custom-agent.test.ts`、`src/hud/__tests__/onboarding-screen.test.ts`、`src/hud/__tests__/onboarding-tour-backend.test.ts`、`src/hud/__tests__/onboarding-tour-narrow-geometry.test.ts`、`src/hud/__tests__/onboarding-tour.test.ts`、`src/hud/__tests__/onboarding-wizard-state.test.ts`、`src/hud/__tests__/pipeline-catalog.test.ts`、`src/hud/__tests__/pixel-icon-set.test.ts`、`src/hud/__tests__/project-drawer-catalog.test.ts`、`src/hud/__tests__/project-drawer-polish.test.ts`、`src/hud/__tests__/project-drawer.test.ts`、`src/hud/__tests__/prompt-composer.test.ts`、`src/hud/__tests__/replay-clock.test.ts`、`src/hud/__tests__/scan-band.test.ts`、`src/hud/__tests__/session-catalog-rows.test.ts`、`src/hud/__tests__/session-panel-drawer-layer.test.ts`、`src/hud/__tests__/session-panel-reading-column.test.ts`、`src/hud/__tests__/session-panel.test.ts`、`src/hud/__tests__/settings-screen.test.ts`、`src/hud/__tests__/sfx-service.test.ts`、`src/hud/__tests__/shortcut-catalog.test.ts`、`src/hud/__tests__/shortcut-help.test.ts`、`src/hud/__tests__/shortcut-manager.test.ts`、`src/hud/__tests__/shortcut-matrix.test.ts`、`src/hud/__tests__/skin-switch.test.ts`、`src/hud/__tests__/sound-engine.test.ts`、`src/hud/__tests__/sound-id-contract.test.ts`、`src/hud/__tests__/sound-sync.test.ts`、`src/hud/__tests__/state-view-current-only.test.ts`、`src/hud/__tests__/status-screen.test.ts`、`src/hud/__tests__/strat-button-aria-expanded.test.ts`、`src/hud/__tests__/swimlane-axis-rework.test.ts`、`src/hud/__tests__/swimlane-catalog.test.ts`、`src/hud/__tests__/swimlane-timeline.test.ts`、`src/hud/__tests__/swimlane.test.ts`、`src/hud/__tests__/task-assign-catalog.test.ts`、`src/hud/__tests__/task-board-catalog-backlog.test.ts`、`src/hud/__tests__/task-board-filter.test.ts`、`src/hud/__tests__/task-board-real-data.test.ts`、`src/hud/__tests__/task-board-recovery.test.ts`、`src/hud/__tests__/task-board.test.ts`、`src/hud/__tests__/task-output-catalog.test.ts`、`src/hud/__tests__/task-output-panel.test.ts`、`src/hud/__tests__/team-builder.test.ts`、`src/hud/__tests__/team-command.test.ts`、`src/hud/__tests__/team-onboarding.test.ts`、`src/hud/__tests__/team-wizard.test.ts`、`src/hud/__tests__/toast-host.test.ts`、`src/hud/__tests__/topbar-capsule-anchor.test.ts`、`src/hud/__tests__/topbar-task-shrink.test.ts`、`src/hud/__tests__/trophy-wall.test.ts`、`src/hud/__tests__/v34-feature-matrix.test.ts`、`src/hud/bridge/bus-adapter.ts`、`src/hud/bridge/gateway-link-port.ts`、`src/hud/bridge/team-preview-client.ts`、`src/hud/components/battlefield-approval-tray/approval-tray-catalog.ts`、`src/hud/components/battlefield-approval-tray/battlefield-approval-tray.ts`、`src/hud/components/battlefield-dispatch-dialog/battlefield-dispatch-dialog.ts`、`src/hud/components/battlefield-empty/battlefield-empty.ts`、`src/hud/components/battlefield-task-dialog/battlefield-task-dialog.ts`、`src/hud/components/chat-drawer/chat-catalog.ts`、`src/hud/components/chat-drawer/chat-drawer.ts`、`src/hud/components/chat-drawer/demo-fake-stream.ts`、`src/hud/components/command-palette/command-palette.ts`、`src/hud/components/demo-mode/battle-report.test.ts`、`src/hud/components/demo-mode/battle-report.ts`、`src/hud/components/demo-mode/demo-candidates.ts`、`src/hud/components/demo-mode/demo-playback.ts`、`src/hud/components/demo-mode/demo-registry.ts`、`src/hud/components/demo-mode/demo-replay-controller.ts`、`src/hud/components/demo-mode/demo-scenario.ts`、`src/hud/components/demo-mode/demo-session.ts`、`src/hud/components/demo-mode/demo-task-replay.ts`、`src/hud/components/empty-state/empty-state.ts`、`src/hud/components/gateway-banner/gateway-banner.ts`、`src/hud/components/growth-chart/growth-chart.ts`、`src/hud/components/marquee/marquee-catalog.ts`、`src/hud/components/marquee/marquee.ts`、`src/hud/components/marquee/milestone.ts`、`src/hud/components/minimap/minimap-projection.ts`、`src/hud/components/minimap/minimap.ts`、`src/hud/components/mode-strip/mode-strip.ts`、`src/hud/components/new-task-dialog/dispatch-budget.ts`、`src/hud/components/new-task-dialog/new-task-dialog.ts`、`src/hud/components/onboarding-tour/onboarding-tour-catalog.ts`、`src/hud/components/onboarding-tour/onboarding-tour.ts`、`src/hud/components/reading-column/__tests__/reading-column.test.ts`、`src/hud/components/reading-column/reading-column.ts`、`src/hud/components/reading-column/reading-logic.ts`、`src/hud/components/replay/day-replay.ts`、`src/hud/components/replay/replay-catalog.ts`、`src/hud/components/replay/replay-clock.ts`、`src/hud/components/replay/replay-controller.ts`、`src/hud/components/replay/replay-projection.ts`、`src/hud/components/rts-focus-search/rts-focus-search.test.ts`、`src/hud/components/rts-focus-search/rts-focus-search.ts`、`src/hud/components/screen-fx/error-glow.ts`、`src/hud/components/screen-fx/scan-band.ts`、`src/hud/components/screen-fx/screen-fx-catalog.ts`、`src/hud/components/sfx/sfx-service.ts`、`src/hud/components/shortcuts/shortcut-catalog.ts`、`src/hud/components/shortcuts/shortcut-help.ts`、`src/hud/components/shortcuts/shortcut-manager.ts`、`src/hud/components/task-output/task-output-catalog.ts`、`src/hud/components/task-output/task-output-panel.ts`、`src/hud/components/team-onboarding/team-onboarding.ts`、`src/hud/components/team-wizard/team-wizard-port.ts`、`src/hud/components/team-wizard/team-wizard.ts`、`src/hud/components/toast/toast-host.ts`、`src/hud/dev/hud-dev-entry.ts`、`src/hud/dev/hud-dev.html`、`src/hud/global.d.ts`、`src/hud/layers/__tests__/info-layer.test.ts`、`src/hud/layers/__tests__/layer-switch.test.ts`、`src/hud/layers/__tests__/occlusion.test.ts`、`src/hud/layers/info-layer.ts`、`src/hud/layers/layer-switch.ts`、`src/hud/layers/occlusion.ts`、`src/hud/layout/battle-reserve.ts`、`src/hud/layout/hud-layout.ts`、`src/hud/layout/narrow-viewport.ts`、`src/hud/lib/app-actions.ts`、`src/hud/lib/atlas-focus-event.ts`、`src/hud/lib/atlas-move-command.ts`、`src/hud/lib/command-registry.ts`、`src/hud/lib/draft-store.ts`、`src/hud/lib/markdown.ts`、`src/hud/lib/recent-commands.ts`、`src/hud/lib/team-builder.ts`、`src/hud/panels/agent-catalog.ts`、`src/hud/panels/agent-panel.ts`、`src/hud/panels/atlas-catalog.ts`、`src/hud/panels/command-catalog.ts`、`src/hud/panels/command-panel.ts`、`src/hud/panels/command-registry.ts`、`src/hud/panels/copilot-toolbar-model.ts`、`src/hud/panels/focus-fire-cooldown.ts`、`src/hud/panels/log-catalog.ts`、`src/hud/panels/log-drawer.ts`、`src/hud/panels/mission-confirm.ts`、`src/hud/panels/needs-you-catalog.ts`、`src/hud/panels/needs-you-inbox.ts`、`src/hud/panels/pipeline-catalog.ts`、`src/hud/panels/project-drawer-catalog.ts`、`src/hud/panels/project-drawer.ts`、`src/hud/panels/prompt-composer.ts`、`src/hud/panels/session-catalog.ts`、`src/hud/panels/session-panel.ts`、`src/hud/panels/swimlane-catalog.ts`、`src/hud/panels/swimlane-timeline.ts`、`src/hud/panels/swimlane.ts`、`src/hud/panels/task-assign-catalog.ts`、`src/hud/panels/task-board-catalog.ts`、`src/hud/panels/task-board.ts`、`src/hud/panels/trophy-catalog.ts`、`src/hud/panels/trophy-wall.ts`、`src/hud/screens/agent-manifest-port.ts`、`src/hud/screens/appearance-preview-port.ts`、`src/hud/screens/appearance-unlock-catalog.ts`、`src/hud/screens/backend-preferences-port.ts`、`src/hud/screens/character-catalog.ts`、`src/hud/screens/character-experience.ts`、`src/hud/screens/character-growth-data.ts`、`src/hud/screens/character-screen-chrome.ts`、`src/hud/screens/character-screen-events.ts`、`src/hud/screens/character-screen-templates.ts`、`src/hud/screens/character-screen.ts`、`src/hud/screens/copilot-agent-port.ts`、`src/hud/screens/custom-agents-port.ts`、`src/hud/screens/growth-catalog.ts`、`src/hud/screens/lobby-catalog.ts`、`src/hud/screens/lobby-panel.ts`、`src/hud/screens/main-screen-controls.ts`、`src/hud/screens/main-screen-layout.ts`、`src/hud/screens/main-screen-panels.ts`、`src/hud/screens/main-screen-style.ts`、`src/hud/screens/main-screen-view.ts`、`src/hud/screens/main-screen.ts`、`src/hud/screens/onboarding-catalog.ts`、`src/hud/screens/onboarding-screen.ts`、`src/hud/screens/persona-presets.ts`、`src/hud/screens/settings-screen.ts`、`src/hud/screens/status-catalog.ts`、`src/hud/screens/status-screen.ts`、`src/hud/sound-engine.ts`、`src/hud/theme/__tests__/css-token-parser.ts`、`src/hud/theme/__tests__/demo-mode.test.ts`、`src/hud/theme/__tests__/demo-readonly.test.ts`、`src/hud/theme/__tests__/fx-palette-reader.test.ts`、`src/hud/theme/__tests__/layer-tokens.test.ts`、`src/hud/theme/__tests__/pixel-font.test.ts`、`src/hud/theme/__tests__/playwright.config.ts`、`src/hud/theme/__tests__/skin-tokens.test.ts`、`src/hud/theme/__tests__/surface-token-cases.ts`、`src/hud/theme/__tests__/surface-tokens.browser.spec.ts`、`src/hud/theme/__tests__/surface-tokens.test.ts`、`src/hud/theme/__tests__/theme-controller.test.ts`、`src/hud/theme/__tests__/visual-tokens.test.ts`、`src/hud/theme/demo-mode.ts`、`src/hud/theme/demo-readonly.ts`、`src/hud/theme/fx-palette-reader.ts`、`src/hud/theme/layer-tokens.ts`、`src/hud/theme/motion-tokens.ts`、`src/hud/theme/pixel-font.ts`、`src/hud/theme/skin-icons.ts`、`src/hud/theme/skin-pixel-layer.css`、`src/hud/theme/surface-tokens.ts`、`src/hud/theme/theme-controller.ts`、`src/hud/theme/tokens-aurora.css`、`src/hud/theme/tokens-crimson.css`、`src/hud/theme/tokens-default.css`、`src/hud/theme/tokens-forest.css`、`src/hud/theme/tokens-mono.css`、`src/hud/theme/tokens-ocean.css`、`src/hud/theme/tokens-pixel.css`、`src/hud/theme/tokens-sunset.css`、`src/hud/theme/type-scale.ts`、`src/hud/theme/visual-tokens.ts`、`src/hud/widgets/icon-set.ts`、`src/hud/widgets/strat-button.ts`、`src/stratix-gateway/api/routes/lra.ts`、`src/stratix-gateway/lra/LRAService.ts`、`src/stratix-lra-bridge/LRAClient.ts`、`src/stratix-lra-bridge/LRAWatcher.ts`、`src/stratix-lra-bridge/types.ts`、`src/world/README.md`、`src/world/__tests__/ambience-layout.test.ts`、`src/world/__tests__/battlefield-initial-camera.test.ts`、`src/world/__tests__/battlefield-scene-reset.test.ts`、`src/world/__tests__/battlefield-state-refresh.test.ts`、`src/world/__tests__/bus-adapter.test.ts`、`src/world/__tests__/camera-nav.test.ts`、`src/world/__tests__/camera-overview.test.ts`、`src/world/__tests__/camera-shake.test.ts`、`src/world/__tests__/camera.test.ts`、`src/world/__tests__/click-semantics.test.ts`、`src/world/__tests__/code-fx-production-wiring.test.ts`、`src/world/__tests__/director-frame.test.ts`、`src/world/__tests__/director.test.ts`、`src/world/__tests__/exp-gain-flow.e2e.test.ts`、`src/world/__tests__/focus-link.test.ts`、`src/world/__tests__/focus-unit-wiring.test.ts`、`src/world/__tests__/ground-layout.test.ts`、`src/world/__tests__/info-layer.test.ts`、`src/world/__tests__/input-focus.test.ts`、`src/world/__tests__/instance-ceremony.test.ts`、`src/world/__tests__/interaction-fx.test.ts`、`src/world/__tests__/interaction-matrix.test.ts`、`src/world/__tests__/keyboard-priority.test.ts`、`src/world/__tests__/lobby-scene.test.ts`、`src/world/__tests__/motion.test.ts`、`src/world/__tests__/personality-cue.test.ts`、`src/world/__tests__/personality-index.test.ts`、`src/world/__tests__/personality-wiring.test.ts`、`src/world/__tests__/pixel-constitution.test.ts`、`src/world/__tests__/pixel-palette.test.ts`、`src/world/__tests__/progression-unlocks.test.ts`、`src/world/__tests__/project-overview-wiring.test.ts`、`src/world/__tests__/replay-board.test.ts`、`src/world/__tests__/replay-playback-control.test.ts`、`src/world/__tests__/scene-switch.test.ts`、`src/world/__tests__/spawn-camera-alignment.test.ts`、`src/world/__tests__/speech-bubble.test.ts`、`src/world/__tests__/speech-trigger.test.ts`、`src/world/__tests__/speech-wiring.test.ts`、`src/world/__tests__/task-building-layout-bounds.test.ts`、`src/world/__tests__/task-building-layout-plan.test.ts`、`src/world/__tests__/task-building.test.ts`、`src/world/__tests__/task-fx.test.ts`、`src/world/__tests__/task-queued-badge.test.ts`、`src/world/__tests__/task-speech-snapshot-wiring.test.ts`、`src/world/__tests__/time-mode.test.ts`、`src/world/__tests__/unit-color.test.ts`、`src/world/__tests__/unit-entrance.test.ts`、`src/world/__tests__/unit-position-seed.test.ts`、`src/world/__tests__/unit-presence.test.ts`、`src/world/__tests__/unit-registry.test.ts`、`src/world/__tests__/unit-sprite-sheet.test.ts`、`src/world/__tests__/unit-task-position-wiring.test.ts`、`src/world/__tests__/v34-feature-matrix.test.ts`、`src/world/__tests__/visual-spec.test.ts`、`src/world/appearance/__tests__/appearance-randomizer.test.ts`、`src/world/appearance/__tests__/bake-cache-key.test.ts`、`src/world/appearance/__tests__/brand-presets.test.ts`、`src/world/appearance/__tests__/building-bake-cache-key.test.ts`、`src/world/appearance/__tests__/building-composer-version.test.ts`、`src/world/appearance/__tests__/building-composer.test.ts`、`src/world/appearance/__tests__/building-part-registry.test.ts`、`src/world/appearance/__tests__/building-recipe-schema.test.ts`、`src/world/appearance/__tests__/building-render-pipeline.test.ts`、`src/world/appearance/__tests__/character-bake-fixture.test.ts`、`src/world/appearance/__tests__/character-composer.test.ts`、`src/world/appearance/__tests__/character-look.test.ts`、`src/world/appearance/__tests__/code-fx-policy.test.ts`、`src/world/appearance/__tests__/code-fx-routing.test.ts`、`src/world/appearance/__tests__/composer-version.test.ts`、`src/world/appearance/__tests__/fx-atlas.test.ts`、`src/world/appearance/__tests__/fx-palette.test.ts`、`src/world/appearance/__tests__/fx-variants.test.ts`、`src/world/appearance/__tests__/helpers/bake-fixture.ts`、`src/world/appearance/__tests__/helpers/building-sample-recipes.ts`、`src/world/appearance/__tests__/helpers/building-sample-writer.ts`、`src/world/appearance/__tests__/helpers/composer-version-hash.ts`、`src/world/appearance/__tests__/helpers/fakes.ts`、`src/world/appearance/__tests__/lpc-node-canvas.test.ts`、`src/world/appearance/__tests__/lpc-real-assets.test.ts`、`src/world/appearance/__tests__/part-registry.test.ts`、`src/world/appearance/__tests__/personality-gesture.test.ts`、`src/world/appearance/__tests__/phase-animation.test.ts`、`src/world/appearance/__tests__/spritesheet-path.test.ts`、`src/world/appearance/__tests__/task-animation.test.ts`、`src/world/appearance/__tests__/unit-animation.test.ts`、`src/world/appearance/appearance-randomizer.ts`、`src/world/appearance/bake-cache-key.ts`、`src/world/appearance/bake-sheet-meta.ts`、`src/world/appearance/brand-presets.ts`、`src/world/appearance/building-bake-cache-key.ts`、`src/world/appearance/building-composer-version.ts`、`src/world/appearance/building-composer.ts`、`src/world/appearance/building-part-registry.ts`、`src/world/appearance/building-recipe-schema.ts`、`src/world/appearance/building-render-pipeline.ts`、`src/world/appearance/building-sprite-png.ts`、`src/world/appearance/building-sprite-raster.ts`、`src/world/appearance/character-composer.ts`、`src/world/appearance/character-look.ts`、`src/world/appearance/code-fx-policy.ts`、`src/world/appearance/code-fx-routing.ts`、`src/world/appearance/code-fx-sources.ts`、`src/world/appearance/composer-version.ts`、`src/world/appearance/constants.ts`、`src/world/appearance/fx-asset-path.ts`、`src/world/appearance/fx-atlas.ts`、`src/world/appearance/fx-palette.ts`、`src/world/appearance/fx-sources.generated.ts`、`src/world/appearance/fx-variants.ts`、`src/world/appearance/image-cache.ts`、`src/world/appearance/part-config.ts`、`src/world/appearance/part-registry.ts`、`src/world/appearance/phase-animation.ts`、`src/world/appearance/spritesheet-path.ts`、`src/world/appearance/task-animation.ts`、`src/world/appearance/types.ts`、`src/world/appearance/unit-animation.ts`、`src/world/bridge/bus-adapter.ts`、`src/world/bridge/personality-index.ts`、`src/world/camera/__tests__/project-overview-layout.test.ts`、`src/world/camera/__tests__/project-overview-marker.test.ts`、`src/world/camera/camera-controller.ts`、`src/world/camera/camera-math.ts`、`src/world/camera/camera-nav.ts`、`src/world/camera/director-policy.ts`、`src/world/camera/director.ts`、`src/world/camera/index.ts`、`src/world/camera/project-overview-layout.ts`、`src/world/camera/project-overview-marker.ts`、`src/world/click-semantics.ts`、`src/world/dev/animation-dev-scene.ts`、`src/world/dev/animation-dev.html`、`src/world/dev/animation-main.ts`、`src/world/dev/fx-dev-main.ts`、`src/world/dev/fx-dev.html`、`src/world/dev/main.ts`、`src/world/dev/speech-dev-scene.ts`、`src/world/dev/speech-dev.html`、`src/world/dev/speech-main.ts`、`src/world/dev/world-dev.html`、`src/world/input-focus.ts`、`src/world/keyboard-priority.ts`、`src/world/motion.ts`、`src/world/objects/__tests__/building-layer.test.ts`、`src/world/objects/__tests__/code-fx-layer.test.ts`、`src/world/objects/__tests__/dependency-flow-layer.test.ts`、`src/world/objects/__tests__/dependency-flow.test.ts`、`src/world/objects/__tests__/fx-router.test.ts`、`src/world/objects/__tests__/pose-projection.test.ts`、`src/world/objects/__tests__/project-overview-layer.test.ts`、`src/world/objects/__tests__/projection-replay-consistency.test.ts`、`src/world/objects/__tests__/replay-pose.test.ts`、`src/world/objects/__tests__/replay-priority.test.ts`、`src/world/objects/__tests__/sprite-fx-touchpoints.test.ts`、`src/world/objects/__tests__/task-building-terminal-split.test.ts`、`src/world/objects/__tests__/task-building-visual-state.test.ts`、`src/world/objects/__tests__/timeline-replay.test.ts`、`src/world/objects/__tests__/unit-frame-runner.test.ts`、`src/world/objects/__tests__/window-light.test.ts`、`src/world/objects/ambience-layout.ts`、`src/world/objects/building-layer.ts`、`src/world/objects/cloud-layer.ts`、`src/world/objects/code-fx-layer.ts`、`src/world/objects/dependency-flow-layer.ts`、`src/world/objects/dependency-flow.ts`、`src/world/objects/director-frame-layer.ts`、`src/world/objects/director-frame.ts`、`src/world/objects/focus-link-layer.ts`、`src/world/objects/focus-link.ts`、`src/world/objects/fx-router.ts`、`src/world/objects/ground-layer.ts`、`src/world/objects/ground-layout.ts`、`src/world/objects/instance-nameplate.ts`、`src/world/objects/personality-cue.ts`、`src/world/objects/pose-projection.ts`、`src/world/objects/project-overview-layer.ts`、`src/world/objects/replay-board.ts`、`src/world/objects/replay-layer.ts`、`src/world/objects/replay-priority.ts`、`src/world/objects/selection-box.ts`、`src/world/objects/speech-bubble-layer.ts`、`src/world/objects/speech-bubble.ts`、`src/world/objects/speech-trigger.ts`、`src/world/objects/sprite-fx-layer.ts`、`src/world/objects/task-building.ts`、`src/world/objects/task-fx-layer.ts`、`src/world/objects/task-fx.ts`、`src/world/objects/timeline-replay.ts`、`src/world/objects/unit-entrance.ts`、`src/world/objects/unit-frame-runner.ts`、`src/world/objects/unit-layer.ts`、`src/world/objects/unit-object.ts`、`src/world/objects/unit-presence.ts`、`src/world/objects/unit-registry.ts`、`src/world/objects/unit-sprite-sheet.ts`、`src/world/objects/unit-sprite-source.ts`、`src/world/pixel-constitution.ts`、`src/world/scenes/BattlefieldScene.ts`、`src/world/scenes/LobbyScene.ts`、`src/world/scenes/fx-asset-scene.ts`、`src/world/scenes/scene-switch.ts`、`src/world/speech-spec.ts`、`src/world/theme.ts`、`src/world/time-mode.ts`、`src/world/visual-spec.ts`
 
 ### 5.2 PLAN 子行未覆盖的文件
 
@@ -254,6 +351,55 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **155
 |---|---|---|
 | `src/app/README.md` | `server` | PLAN `src/app` 子目录表未列该文件 |
 | `src/app/entry-paths.ts` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/README.md` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/frame.ts` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/index.html` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/lod.ts` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/main.ts` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/palette.ts` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/perf-results.json` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/pipeline-canvas2d.ts` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/pipeline-ply2d.ts` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/pipeline.ts` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/planet-field.ts` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/run-perf.mjs` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/AB-L0-left-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/AB-L0-right-ply2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/AB-L1-left-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/AB-L1-right-ply2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/AB-L2-left-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/AB-L2-right-ply2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/L0-day-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/L0-day-ply2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/L0-dusk-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/L0-dusk-ply2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/L0-handoff1-mid-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/L0-handoff1-mid-ply2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/L0-night-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/L0-night-ply2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/L1-day-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/L1-day-ply2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/L1-handoff2-mid-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/L1-handoff2-mid-ply2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/L1-night-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/L1-night-ply2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/L2-day-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/L2-day-ply2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/L2-night-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/L2-night-ply2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/recal-AB-L0-day.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/recal-AB-L0-dusk.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/recal-AB-L0-night.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/recal-L0-day-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/recal-L0-dusk-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/recal-L0-handoff1-mid-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/recal-L0-night-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/recal-L1-day-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/recal-L1-handoff2-mid-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/recal-L1-night-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/recal-L2-day-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/screens/recal-L2-night-canvas2d.png` | `server` | PLAN `src/app` 子目录表未列该文件 |
+| `src/spike/planet-lod/volumes.ts` | `server` | PLAN `src/app` 子目录表未列该文件 |
 
 ### 5.3 PLAN 归属与现实冲突（单独列出，不自行改判）
 
@@ -261,7 +407,7 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **155
 |---|---|---|---|
 | 1 | `src/core/store.ts` | 归属盘点写「runtime/store/managers 留 server」；契约化方案写 `@stratix/contracts` 收录「`CoreStore`/`StateListener` 等接口、无 IO 的初始状态」 | 按归属盘点判 `server`；接口与初始状态的抽取件留给 M1 单独立项 |
 | 2 | `src/core/bus.ts` | 归属盘点只点名 `types.ts 等纯契约`；契约化方案把「本地 bus 小运行件」写进 `@stratix/contracts` | 按「等纯契约」并入 `contracts`（零 IO、零禁用依赖） |
-| 3 | `src/app/__tests__` 内同时直引 World 与 server 模块的集成测试（**150** 个） | 阶段 1 写「同时 import server 内部实现的集成测试移到跨仓 e2e，不复制 server 源码进 World 单测」 | 跨仓 e2e 在双仓内没有落点，三值词表装不下；本 manifest 仍按被测对象归属，逐条列在 §5.4，跨仓剧本落地后需改判 |
+| 3 | `src/app/__tests__` 内同时直引 World 与 server 模块的集成测试（**36** 个） | 阶段 1 写「同时 import server 内部实现的集成测试移到跨仓 e2e，不复制 server 源码进 World 单测」 | 跨仓 e2e 在双仓内没有落点，三值词表装不下；本 manifest 仍按被测对象归属，逐条列在 §5.4，跨仓剧本落地后需改判 |
 | 4 | `src/architecture` 的 6 个跨仓规则文件 | 归属盘点写「架构测试随被测模块走；跨仓规则进契约 CI」 | 判 `contracts`（跨仓规则进契约 CI） |
 
 ### 5.4 跨仓 e2e 候选（PLAN 说移到跨仓 e2e，本 manifest 暂记被测对象归属）
@@ -269,17 +415,15 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **155
 | 测试文件 | 本 manifest 归属 | 直引的 server 模块数 | 直引的 World 模块数 |
 |---|---|---:|---:|
 | `src/app/__tests__/atlas-gateway-port.test.ts` | `stratix-world` | 9 | 1 |
-| `src/app/__tests__/battlefield-play-layer.e2e.test.ts` | `server` | 8 | 2 |
-| `src/app/__tests__/camera-view-port.test.ts` | `stratix-world` | 1 | 3 |
+| `src/app/__tests__/battlefield-play-layer.e2e.test.ts` | `server` | 8 | 1 |
+| `src/app/__tests__/camera-view-port.test.ts` | `stratix-world` | 1 | 1 |
 | `src/app/__tests__/chat-transport-bridge.test.ts` | `stratix-world` | 1 | 1 |
-| `src/app/__tests__/cli-transport-dsh.test.ts` | `server` | 2 | 1 |
 | `src/app/__tests__/code-fx-sources.test.ts` | `stratix-world` | 1 | 1 |
 | `src/app/__tests__/copilot-agent-choice.test.ts` | `server` | 6 | 1 |
 | `src/app/__tests__/demo-task-port.test.ts` | `stratix-world` | 1 | 1 |
-| `src/app/__tests__/hello-loop.test.ts` | `stratix-world` | 2 | 7 |
-| `src/app/__tests__/helpers/creation-assembly.ts` | `stratix-world` | 2 | 7 |
-| `src/app/__tests__/m2-12-lobby-card.test.ts` | `server` | 3 | 2 |
-| `src/app/__tests__/onboarding-tour-launch.test.ts` | `stratix-world` | 1 | 2 |
+| `src/app/__tests__/hello-loop.test.ts` | `server` | 2 | 1 |
+| `src/app/__tests__/helpers/creation-assembly.ts` | `server` | 2 | 1 |
+| `src/app/__tests__/onboarding-tour-launch.test.ts` | `stratix-world` | 1 | 1 |
 | `src/app/__tests__/peer-turn-timeout.test.ts` | `server` | 2 | 1 |
 | `src/app/__tests__/persistence/character-schema-v9.test.ts` | `server` | 3 | 1 |
 | `src/app/__tests__/persistence/chat-history.test.ts` | `stratix-world` | 1 | 1 |
@@ -288,136 +432,24 @@ PLAN 的计数锚定 `origin/master@8987c666`。基线之后 `src/` 新增 **155
 | `src/app/__tests__/persistence/exp-service-client.test.ts` | `server` | 1 | 1 |
 | `src/app/__tests__/persistence/game-save-coordinator.test.ts` | `stratix-world` | 2 | 1 |
 | `src/app/__tests__/persistence/pipeline-stamp-service-write.test.ts` | `server` | 2 | 1 |
-| `src/app/__tests__/persistence/position-seed-owner.test.ts` | `server` | 1 | 1 |
 | `src/app/__tests__/persistence/unit-position-instance-id.test.ts` | `server` | 5 | 1 |
-| `src/app/__tests__/remote-scene-state-replay.test.ts` | `stratix-world` | 1 | 2 |
-| `src/app/__tests__/rts-focus-search.test.ts` | `stratix-world` | 1 | 6 |
+| `src/app/__tests__/rts-focus-search.test.ts` | `server` | 1 | 1 |
 | `src/app/__tests__/session-compress-config.test.ts` | `server` | 3 | 1 |
 | `src/app/__tests__/session-history.test.ts` | `stratix-world` | 1 | 2 |
-| `src/app/__tests__/task-214-closed-loop.test.ts` | `stratix-world` | 2 | 3 |
 | `src/app/__tests__/task-board-client.test.ts` | `stratix-world` | 1 | 1 |
-| `src/app/__tests__/task-shell-ledger.test.ts` | `server` | 1 | 1 |
 | `src/app/__tests__/team-plan-client.test.ts` | `stratix-world` | 2 | 1 |
-| `src/app/__tests__/team-preview-guard.test.ts` | `server` | 2 | 2 |
+| `src/app/__tests__/team-preview-guard.test.ts` | `server` | 2 | 1 |
 | `src/app/__tests__/title-provider.test.ts` | `server` | 4 | 1 |
 | `src/app/__tests__/world-focus-navigation-instance-gate.test.ts` | `server` | 1 | 1 |
 | `src/app/__tests__/world-navigation-preferences.test.ts` | `stratix-world` | 1 | 2 |
 | `src/app/services/__tests__/world-focus-navigation.test.ts` | `stratix-world` | 1 | 1 |
-| `src/app/services/remote-store/__tests__/m1-15-missing-project-instances.test.ts` | `stratix-world` | 1 | 2 |
-| `src/app/services/remote-store/__tests__/remote-seam-task-buildings.test.ts` | `stratix-world` | 7 | 3 |
-| `src/app/services/remote-store/__tests__/remote-store-refresh-recovery.test.ts` | `stratix-world` | 1 | 2 |
+| `src/app/services/remote-store/__tests__/m1-15-missing-project-instances.test.ts` | `stratix-world` | 1 | 1 |
+| `src/app/services/remote-store/__tests__/remote-seam-task-buildings.test.ts` | `stratix-world` | 7 | 1 |
+| `src/app/services/remote-store/__tests__/remote-store-refresh-recovery.test.ts` | `stratix-world` | 1 | 1 |
 | `src/app/services/remote-store/__tests__/remote-store.test.ts` | `stratix-world` | 1 | 1 |
-| `src/core/__tests__/facility-vocabulary.test.ts` | `server` | 1 | 1 |
-| `src/core/__tests__/task-contract-seven-eight.test.ts` | `server` | 3 | 1 |
-| `src/hud/__tests__/agent-panel.test.ts` | `stratix-world` | 1 | 3 |
-| `src/hud/__tests__/battlefield-approval-tray.e2e.test.ts` | `stratix-world` | 4 | 1 |
-| `src/hud/__tests__/battlefield-dispatch-dialog.test.ts` | `stratix-world` | 4 | 3 |
-| `src/hud/__tests__/character-appearance-edit.test.ts` | `stratix-world` | 2 | 4 |
-| `src/hud/__tests__/character-capabilities.test.ts` | `stratix-world` | 1 | 6 |
-| `src/hud/__tests__/character-creation-regression-wizard.test.ts` | `stratix-world` | 1 | 4 |
-| `src/hud/__tests__/character-editor-tabs.test.ts` | `stratix-world` | 2 | 4 |
-| `src/hud/__tests__/character-growth-tab.test.ts` | `stratix-world` | 1 | 4 |
-| `src/hud/__tests__/character-screen.test.ts` | `stratix-world` | 2 | 4 |
-| `src/hud/__tests__/click-health.test.ts` | `stratix-world` | 2 | 11 |
-| `src/hud/__tests__/command-panel-copilot.test.ts` | `stratix-world` | 2 | 4 |
-| `src/hud/__tests__/control-island.test.ts` | `stratix-world` | 1 | 4 |
-| `src/hud/__tests__/copilot-toolbar-model.test.ts` | `stratix-world` | 2 | 1 |
-| `src/hud/__tests__/current-task-projection.test.ts` | `stratix-world` | 2 | 6 |
-| `src/hud/__tests__/day-replay.test.ts` | `stratix-world` | 1 | 4 |
-| `src/hud/__tests__/demo-panel-readability.test.ts` | `stratix-world` | 1 | 2 |
-| `src/hud/__tests__/director-toggle.test.ts` | `stratix-world` | 1 | 3 |
-| `src/hud/__tests__/empty-state.test.ts` | `stratix-world` | 2 | 2 |
-| `src/hud/__tests__/error-glow.test.ts` | `stratix-world` | 1 | 2 |
-| `src/hud/__tests__/hud-accepted-receipt-guard.test.ts` | `stratix-world` | 1 | 3 |
-| `src/hud/__tests__/hud-layout.test.ts` | `stratix-world` | 1 | 2 |
-| `src/hud/__tests__/icon-system.test.ts` | `stratix-world` | 1 | 7 |
-| `src/hud/__tests__/immersive-layer.test.ts` | `stratix-world` | 3 | 4 |
-| `src/hud/__tests__/interaction-occlusion.test.ts` | `stratix-world` | 2 | 8 |
-| `src/hud/__tests__/main-screen-world-sync-status.test.ts` | `stratix-world` | 1 | 7 |
-| `src/hud/__tests__/main-screen.test.ts` | `stratix-world` | 2 | 12 |
-| `src/hud/__tests__/marquee.test.ts` | `stratix-world` | 1 | 2 |
-| `src/hud/__tests__/milestone.test.ts` | `stratix-world` | 1 | 1 |
-| `src/hud/__tests__/minimap.test.ts` | `stratix-world` | 1 | 2 |
-| `src/hud/__tests__/mission-confirm.test.ts` | `stratix-world` | 2 | 3 |
-| `src/hud/__tests__/mission-detail.test.ts` | `stratix-world` | 2 | 3 |
-| `src/hud/__tests__/motion-signature.test.ts` | `stratix-world` | 1 | 3 |
-| `src/hud/__tests__/needs-you-catalog.test.ts` | `stratix-world` | 1 | 1 |
-| `src/hud/__tests__/needs-you-mount.test.ts` | `stratix-world` | 1 | 6 |
-| `src/hud/__tests__/onboarding-custom-agent.test.ts` | `stratix-world` | 1 | 3 |
-| `src/hud/__tests__/onboarding-screen.test.ts` | `stratix-world` | 2 | 4 |
-| `src/hud/__tests__/onboarding-tour-backend.test.ts` | `stratix-world` | 1 | 1 |
-| `src/hud/__tests__/onboarding-wizard-state.test.ts` | `stratix-world` | 1 | 3 |
-| `src/hud/__tests__/pipeline-catalog.test.ts` | `stratix-world` | 1 | 1 |
-| `src/hud/__tests__/project-drawer-catalog.test.ts` | `stratix-world` | 2 | 1 |
-| `src/hud/__tests__/project-drawer-polish.test.ts` | `stratix-world` | 2 | 4 |
-| `src/hud/__tests__/project-drawer.test.ts` | `stratix-world` | 3 | 5 |
-| `src/hud/__tests__/replay-clock.test.ts` | `stratix-world` | 1 | 3 |
-| `src/hud/__tests__/scan-band.test.ts` | `stratix-world` | 1 | 1 |
-| `src/hud/__tests__/settings-screen.test.ts` | `stratix-world` | 3 | 9 |
-| `src/hud/__tests__/skin-switch.test.ts` | `stratix-world` | 3 | 3 |
-| `src/hud/__tests__/sound-engine.test.ts` | `stratix-world` | 1 | 1 |
-| `src/hud/__tests__/sound-id-contract.test.ts` | `stratix-world` | 1 | 1 |
-| `src/hud/__tests__/state-view-current-only.test.ts` | `stratix-world` | 1 | 6 |
-| `src/hud/__tests__/swimlane-axis-rework.test.ts` | `stratix-world` | 1 | 4 |
-| `src/hud/__tests__/swimlane-catalog.test.ts` | `stratix-world` | 1 | 1 |
-| `src/hud/__tests__/swimlane-timeline.test.ts` | `stratix-world` | 1 | 3 |
-| `src/hud/__tests__/swimlane.test.ts` | `stratix-world` | 1 | 1 |
-| `src/hud/__tests__/task-board-filter.test.ts` | `stratix-world` | 1 | 2 |
-| `src/hud/__tests__/task-board-real-data.test.ts` | `stratix-world` | 7 | 2 |
-| `src/hud/__tests__/task-board-recovery.test.ts` | `stratix-world` | 1 | 2 |
-| `src/hud/__tests__/task-board.test.ts` | `stratix-world` | 1 | 2 |
-| `src/hud/__tests__/task-status-line.test.ts` | `stratix-world` | 1 | 3 |
-| `src/hud/__tests__/team-entry-convergence.test.ts` | `stratix-world` | 1 | 3 |
-| `src/hud/__tests__/team-onboarding.test.ts` | `stratix-world` | 1 | 2 |
-| `src/hud/__tests__/trophy-wall.test.ts` | `stratix-world` | 1 | 2 |
-| `src/hud/__tests__/v34-feature-matrix.test.ts` | `stratix-world` | 1 | 20 |
-| `src/hud/layers/__tests__/info-layer.test.ts` | `stratix-world` | 2 | 1 |
-| `src/hud/layers/__tests__/occlusion.test.ts` | `stratix-world` | 1 | 2 |
-| `src/hud/panels/__tests__/task-board-mission-progress.test.ts` | `stratix-world` | 1 | 2 |
-| `src/hud/theme/__tests__/fx-palette-reader.test.ts` | `stratix-world` | 1 | 1 |
-| `src/hud/theme/__tests__/surface-tokens.test.ts` | `stratix-world` | 1 | 1 |
-| `src/hud/theme/__tests__/theme-controller.test.ts` | `stratix-world` | 1 | 1 |
-| `src/hud/theme/__tests__/visual-tokens.test.ts` | `stratix-world` | 1 | 1 |
-| `src/stratix-gateway/api/websocket/world-sync/__tests__/ix-02-downlink-e2e.test.ts` | `server` | 4 | 3 |
-| `src/world/__tests__/battlefield-state-refresh.test.ts` | `stratix-world` | 1 | 3 |
-| `src/world/__tests__/bus-adapter.test.ts` | `stratix-world` | 1 | 1 |
-| `src/world/__tests__/camera-overview.test.ts` | `stratix-world` | 3 | 8 |
-| `src/world/__tests__/exp-gain-flow.e2e.test.ts` | `stratix-world` | 2 | 5 |
-| `src/world/__tests__/focus-link.test.ts` | `stratix-world` | 1 | 2 |
-| `src/world/__tests__/focus-unit-wiring.test.ts` | `stratix-world` | 2 | 1 |
-| `src/world/__tests__/instance-ceremony.test.ts` | `stratix-world` | 1 | 3 |
-| `src/world/__tests__/interaction-fx.test.ts` | `stratix-world` | 2 | 1 |
-| `src/world/__tests__/interaction-matrix.test.ts` | `stratix-world` | 1 | 3 |
-| `src/world/__tests__/personality-cue.test.ts` | `stratix-world` | 1 | 3 |
-| `src/world/__tests__/personality-wiring.test.ts` | `stratix-world` | 3 | 6 |
-| `src/world/__tests__/pixel-constitution.test.ts` | `stratix-world` | 1 | 1 |
-| `src/world/__tests__/pixel-palette.test.ts` | `stratix-world` | 1 | 1 |
-| `src/world/__tests__/progression-unlocks.test.ts` | `stratix-world` | 1 | 1 |
-| `src/world/__tests__/speech-bubble.test.ts` | `stratix-world` | 2 | 2 |
-| `src/world/__tests__/speech-trigger.test.ts` | `stratix-world` | 1 | 1 |
-| `src/world/__tests__/speech-wiring.test.ts` | `stratix-world` | 1 | 1 |
-| `src/world/__tests__/task-fx.test.ts` | `stratix-world` | 2 | 5 |
-| `src/world/__tests__/task-queued-badge.test.ts` | `stratix-world` | 1 | 3 |
-| `src/world/__tests__/task-speech-snapshot-wiring.test.ts` | `stratix-world` | 2 | 7 |
-| `src/world/__tests__/time-mode.test.ts` | `stratix-world` | 1 | 1 |
-| `src/world/__tests__/v34-feature-matrix.test.ts` | `stratix-world` | 1 | 9 |
-| `src/world/__tests__/visual-spec.test.ts` | `stratix-world` | 1 | 2 |
-| `src/world/appearance/__tests__/building-render-pipeline.test.ts` | `stratix-world` | 1 | 5 |
-| `src/world/appearance/__tests__/code-fx-policy.test.ts` | `stratix-world` | 1 | 1 |
-| `src/world/appearance/__tests__/fx-atlas.test.ts` | `stratix-world` | 1 | 1 |
-| `src/world/appearance/__tests__/fx-palette.test.ts` | `stratix-world` | 1 | 1 |
-| `src/world/appearance/__tests__/personality-gesture.test.ts` | `stratix-world` | 1 | 1 |
-| `src/world/appearance/__tests__/scenery-generators.test.ts` | `stratix-world` | 2 | 6 |
-| `src/world/appearance/__tests__/spritesheet-path.test.ts` | `stratix-world` | 1 | 1 |
-| `src/world/appearance/__tests__/task-animation.test.ts` | `stratix-world` | 1 | 2 |
-| `src/world/appearance/__tests__/unit-animation.test.ts` | `stratix-world` | 1 | 1 |
-| `src/world/camera/__tests__/project-overview-marker.test.ts` | `stratix-world` | 2 | 2 |
-| `src/world/objects/__tests__/code-fx-layer.test.ts` | `stratix-world` | 1 | 1 |
-| `src/world/objects/__tests__/pose-projection.test.ts` | `stratix-world` | 2 | 3 |
-| `src/world/objects/__tests__/project-overview-layer.test.ts` | `stratix-world` | 1 | 6 |
-| `src/world/objects/__tests__/sprite-fx-touchpoints.test.ts` | `stratix-world` | 1 | 2 |
-| `src/world/objects/__tests__/task-building-terminal-split.test.ts` | `stratix-world` | 2 | 1 |
-| `src/world/objects/__tests__/window-light.test.ts` | `stratix-world` | 1 | 1 |
+| `src/hud/__tests__/task-board-real-data.test.ts` | `stratix-world` | 7 | 1 |
+| `src/hud/__tests__/team-onboarding.test.ts` | `stratix-world` | 1 | 1 |
+| `src/stratix-gateway/api/websocket/world-sync/__tests__/ix-02-downlink-e2e.test.ts` | `server` | 4 | 2 |
 
 ## 6. 抽查表（manifest 归属 vs PLAN §1 归属）
 
