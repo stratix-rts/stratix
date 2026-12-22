@@ -41,6 +41,24 @@
  *   - 本 adapter 的 `--patch` 覆盖层由 dsh-endpoint.ts 渲染、dsh-endpoint-patch-node.ts 落盘
  *     （**本文件只做纯拼参** —— 文件 IO 在 prepare 钩子里走那个单独的 IO 模块）。
  *
+ * ============ dsh 第二层沙箱的接线（@since task_1797964724440_7，dsh 0.3.0-rc.4 真机事故）============
+ *   - 事故：extra_rw 合同单（task_1797962440376_1）worker 在附加仓 stratix-docs 里建目录撞 EROFS，
+ *     write 工具重试 workspace-write → dsh 策略层 `FS_SANDBOX_DENIED`，danger-full-access 无应答方失败；
+ *     与历史成功单的 session 头部事件逐字同构、dsh 版本同为 0.3.0-rc.4 ⇒ 配置与版本都无漂移。
+ *   - 根因：Stratix 这边的沙箱层（node-process → bwrap）拿 `SpawnOptions.extraWritableDirs` 开了洞，
+ *     但 dsh **自带第二层文件沙箱**（dsh-sandbox-local → dsh-util-bwrap + sandbox-policy）按自己的
+ *     policy 独立收口 —— `additionalWritableRoots` 里没有 stratix-docs ⇒ 就在第二层 fence 里被拒。
+ *     bwrap 层的洞只对第一层负责；两层都要开口，任务才写得进。
+ *   - 接线：dsh headless 有启动器旗标 `--add-dir <path>`（可重复，help 原文「allow an additional
+ *     physical absolute directory under workspace-write」）—— 它经 dsh-headless 的 startup 服务
+ *     解析进 `additionalWritableRoots`，bwrap 层对白名单内路径逐个 `--bind root root`（rw）。
+ *     本 adapter 把 `SpawnOptions.extraWritableDirs` 渲染成 N 对 `--add-dir <dir>`：位置在 patch 层
+ *     之后、`--json` 之前（与其它启动器旗标同区，任务文本仍是最后一个位置参数）。
+ *   - 过滤在 **prepare**（IO 口子）不在 buildArgs（纯函数契约）：逐条过
+ *     `checkExtraWritablePath`（与派单面/白名单面同一把尺，纵深防御）+ statSync.isDirectory()
+ *     —— 不存在 / 非目录的路径 dsh bwrap 会抛 SandboxInvalidRootError **整单起不来**，按白名单
+ *     「宁少给洞」的既有口径剔掉，不加旗标。**不带该字段 ⇒ argv 与本单之前逐字相同（零回归）**。
+ *
  * ============ 凭据来源：SecretRef（@since task_1797532214727_9 · AGENT-COMPAT §8 P1-2）============
  *   端点的 `apiKeyEnv` 现在可以是 SecretRef（`env` / `file` / `exec` / `store`）：
  *     - `env` 形状与旧字符串形状**逐字等价**（值由 dsh 自己从继承的环境读 ⇒ 本文件零改动）；
@@ -80,6 +98,7 @@
  * @since v3.33（task_088）
  */
 
+import { statSync } from 'fs';
 import os from 'os';
 import path from 'path';
 
@@ -114,6 +133,7 @@ import {
   type SpawnOptions,
   type TransportEvent,
 } from '../transport';
+import { checkExtraWritablePath } from '../sandbox-whitelist';
 
 import {
   compatFixture,
@@ -460,6 +480,15 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
   const profile = options.profile ?? DSH_HEADLESS_PROFILE;
   const runner: DshRunner = options.dshRunner ?? 'npx';
   const patchDir = options.dshPatchDir ?? path.join(os.tmpdir(), DSH_DEFAULT_PATCH_DIR);
+  /**
+   * dsh 第二层沙箱的附加可写根（@since task_1797964724440_7）—— prepare 里过滤好的那份。
+   *
+   * why 在 prepare 过滤而不是 buildArgs：adapter 契约是 buildArgs 纯函数（拼参不许碰文件系统），
+   *   而过滤要做 `statSync`（判 isDirectory，剔掉 dsh bwrap 会抛 SandboxInvalidRootError 的
+   *   不存在/非目录路径）—— IO 只能落在 prepare 这个唯一的 IO 口子里。
+   * 缺省 = spawnOptions 不带 `extraWritableDirs` ⇒ 列表恒空 ⇒ argv 与本单之前**逐字相同**（零回归）。
+   */
+  let extraDirsForArgs: readonly string[] = [];
 
   return {
     kind: 'dsh',
@@ -486,6 +515,12 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
       if (options.dshMcpClient) {
         args.push('--patch', path.join(patchDir, DSH_MCP_CLIENT_PATCH_FILE));
       }
+      // dsh 第二层沙箱的洞（@since task_1797964724440_7）：`--add-dir <path>` 可重复 ⇒ N 个仓 N 对；
+      //   位置在 patch 层之后、`--json` 之前（启动器旗标区，任务文本仍是最后一个位置参数）。
+      //   列表为空（字段缺省 / 全被过滤）⇒ 一对都不加，argv 逐字不变。
+      for (const dir of extraDirsForArgs) {
+        args.push('--add-dir', dir);
+      }
       args.push('--json');
       // 会话 id 原样透传：dsh 的语义是「认领这个持久化 Session」（未知 id 是 dsh 自己的错）。
       const sessionId = spawnOptions.sessionId;
@@ -497,6 +532,21 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
     parseLine: parseDshLine,
     parseStderrLine: parseDshStderrLine,
     async prepare(spawnOptions: SpawnOptions): Promise<SpawnOptions> {
+      // —— dsh 第二层沙箱：把合同点名仓过滤成可安全交给 `--add-dir` 的列表（@since task_1797964724440_7）——
+      //   同一把尺两道滤网：`checkExtraWritablePath`（绝对路径 / 禁 .. / 禁 .git / 禁 / / 禁 /proc·/dev）
+      //   与白名单构造（sandbox-whitelist.ts）口径一致；`isDirectory()` 再剔掉不存在 / 非目录的路径 ——
+      //   dsh 的 bwrap 层对 additionalWritableRoots 里的坏路径抛 SandboxInvalidRootError 是**整单起不来**，
+      //   按白名单「宁可少给一个洞，也不让整条沙箱报废」的既有口径只剔不加旗标。IO 落在 prepare
+      //   （唯一的 IO 口子），buildArgs 只消费结果 ⇒ 纯函数契约不破。
+      extraDirsForArgs = (spawnOptions.extraWritableDirs ?? []).flatMap((dir) => {
+        const checked = checkExtraWritablePath(dir);
+        if (!checked.ok) return [];
+        try {
+          return statSync(checked.path).isDirectory() ? [checked.path] : [];
+        } catch {
+          return [];
+        }
+      });
       // 模型端点覆盖层（@since task_219）与 mise global node 的 IO 都放在 prepare；
       //   纯解析仍留在 dsh-endpoint.ts。失败 ⇒ runtime 报 error{code:'spawn_failed'}，绝不假成功。
       const endpoint = options.dshModelEndpoint;
@@ -571,6 +621,9 @@ export const DSH_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
   evidence: [
     compatFixture('dsh-0.3.0-rc.2-version.txt'),
     compatFixture('dsh-0.3.0-rc.2-headless-help.txt'),
+    // `--add-dir` 能力证据（@since task_1797964724440_7）：dsh 0.3.0-rc.4 headless help 实采 ——
+    //   第二层沙箱的附加可写根旗标（可重复）。
+    'src/app/services/cli-transport/adapters/__fixtures__/task-1797964724440_7/dsh-0.3.0-rc.4-headless-help.txt',
     dshFixture('dsh-0.2.2-rc.5-openai-gateway.jsonl'),
     dshFixture('dsh-0.2.2-rc.5-openai-gateway-requests.json'),
     'src/app/__tests__/cli-transport-dsh.test.ts',
@@ -581,6 +634,11 @@ export const DSH_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
     'resume=--session-id <id>（认领已持久化 Session；未知 id 时 dsh 写 error 事件并 exit 1）。',
     'cancel=本地 killTree；dsh 进程即执行体，无远端可收。',
     'steer=无（CliAdapter 契约里没有 steer 钩子）。',
+    // （@since task_1797964724440_7）dsh 自带第二层文件沙箱：Stratix 的 bwrap 洞之外，
+    //   还要把合同点名仓经 `--add-dir` 递进 dsh 自己的 sandbox-policy（additionalWritableRoots），
+    //   否则附加仓写入在 dsh fence 层被拒（FS_SANDBOX_DENIED）—— 两层都要开口。
+    'dsh 第二层沙箱：SpawnOptions.extraWritableDirs 逐条渲染成可重复的 `--add-dir <dir>`'
+      + '（过滤在 prepare：checkExtraWritablePath + isDirectory；缺省不带 ⇒ argv 逐字不变）。',
     'dsh 无本地安装：探测器探的是运行器 npx 的版本，不是 dsh 的版本（别混）。',
   ],
   docAnchor: 'DeepSeek Harness (dsh)',
