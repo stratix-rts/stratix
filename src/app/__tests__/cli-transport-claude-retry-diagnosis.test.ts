@@ -1328,9 +1328,17 @@ describe('task-service：配额耗尽经重试诊断收尾 ⇒ 通道 open、长
       const task = harness.assign('跑一个');
       await waitFor(() => harness.statusOf(task.id)?.status === 'failed');
 
-      // ① 事件层：会话 + 恰好一条 error{rate_limited, quota_exhausted}；通知之后 CLI「本该」吐的正文与 result 都没上送。
+      // ① 事件层：受理 + 会话 + 恰好一条 error{rate_limited, quota_exhausted}；通知之后 CLI「本该」吐的正文与 result 都没上送。
+      //   why 流首多一条 accepted（@since task_1797896411455_20 · S4）：任务面派单现在会注入 runId ⇒
+      //   传输层启用 run 上下文 ⇒ 流首必出**受理**事实（受理 ≠ 完成）。受理事实不参与本用例的
+      //   限流裁决（它只认那条 error{rate_limited, quota_exhausted}），断言语义逐字未动。
+      //   why 其余元素用 objectContaining：事件上多出**可选**键 `runId` / `seq` / `phase`
+      //   （传输层 run 上下文；键与值口径见 transport.ts 的 TransportRunContext）⇒
+      //   逐字比对会把「多了可选键」误判成语义变化。事件**词表**（type / sessionId / code /
+      //   rateLimitKind）逐字未动。
       expect(harness.events).toEqual([
-        { type: 'session', sessionId: SESSION_ID },
+        expect.objectContaining({ type: 'accepted', receipt: expect.objectContaining({ status: 'accepted' }) }),
+        expect.objectContaining({ type: 'session', sessionId: SESSION_ID }),
         expect.objectContaining({ type: 'error', code: 'rate_limited', rateLimitKind: 'quota_exhausted' }),
       ]);
       expect(harness.events.some((event) => event.type === 'done')).toBe(false);
