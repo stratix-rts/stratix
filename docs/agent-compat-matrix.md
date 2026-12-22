@@ -34,13 +34,21 @@
 与包版本的一致性、以及上表三视图的展开后件数 + 核对协议版本暴露面口径；不一致非零退出）。
 该命令已挂在 CI 上（`.github/workflows/ci.yml` 的 `contract` 作业）—— 公布面漂移不必等人想起来才被发现。
 
-## 2. 口径说明：「六家」还是「七家」
+## 2. 口径说明：「内置七家 + aider / custom 附录」
 
-`docs/AGENT-COMPAT.md` §8 P0 验收行写的是「**六家**内置 Adapter」，但仓库实际的
-`BuiltinAgentKind` 词表是**七家**：claude-code / codex / opencode / kimi / openclaw / dsh / minimax
-（`src/app/services/cli-transport/adapters/index.ts` 的 `CLI_ADAPTER_FACTORIES`，
-与 `core/types.ts` 的 `AGENT_KINDS` 同词表）。本表如实按**七家**公布，不砍表凑数。
-另有 aider（T3 显式接线工厂，不在 `BuiltinAgentKind` 词表）与 `custom:<id>` 动态段，见 §5 / §6。
+本文的公布面 = **内置七家** Adapter ＋ **附录**（aider 与 `custom:<id>`）。
+
+- **内置七家**：`claude-code` / `codex` / `opencode` / `kimi` / `openclaw` / `dsh` / `minimax`
+  —— 与 `src/app/services/cli-transport/adapters/index.ts` 的 `CLI_ADAPTER_FACTORIES`、
+  `core/types.ts` 的 `AGENT_KINDS` 同词表（`BuiltinAgentKind`）。
+- **附录**：`aider`（T3 显式接线工厂，不在 `BuiltinAgentKind` 词表）与 `custom:<id>`（动态注册段）—— 见 §6。
+
+`docs/AGENT-COMPAT.md` §8 P0 验收行原文写的是「六家内置 Adapter」，那与仓库实际词表不符：
+已归位为「**内置七家**」，并注明 aider / custom 走附录口径（task_1797897779014_23 · S2）。
+仓内凡说「每家」的地方，含义一律是「内置七家」；非七家的一律走附录，且**必须具名登记**
+（`src/app/services/cli-transport/adapters/capability-registry.ts` 的 `ADAPTER_CAPABILITY_EXCLUSIONS`）
+—— 不许沉默缺席：契约测试按「adapters 目录下每个导出 `*_ADAPTER_CAPABILITY` 的文件」穷举扫描，
+谁有能力声明谁就必须被登记（七家注册表 ∪ 具名排除名单），漏登记即红。
 
 ## 3. 内置 Adapter 能力表（七家）
 
@@ -92,13 +100,13 @@ opencode 的两代样例并存（旧的**不删**，那是历史证据）：2.5.
 
 ## 5. 与 AGENT-COMPAT §8 P0 验收行逐条对齐
 
-验收行原文（`/home/hotjp/Work/stratix-docs/docs/AGENT-COMPAT.md` §8 P0）：
-「六家内置 Adapter 的能力表与代码一致；每家至少一个真实版本样例；取消无孤儿进程；
+验收行原文（`docs/AGENT-COMPAT.md` §8 P0，已按 task_1797897779014_23 归位）：
+「**内置七家** Adapter 的能力表与代码一致（aider 与 `custom:<id>` 不在七家词表内，其口径见上方「具名排除」，不许沉默缺席）；每家至少一个真实版本样例；取消无孤儿进程；
 重复 idempotency key 不重复派单；accepted 不被 UI 显示为完成。」
 
 | 验收行 | 落点与证据 |
 |--------|------------|
-| 内置 Adapter 的能力表与代码一致 | 本文 §3 主表 = 各家 `*_ADAPTER_CAPABILITY` 声明（`scripts/design/compat-matrix-check.mjs` 钉住；声明 ↔ 代码反推另有 `src/app/services/cli-transport/adapters/capability-registry.ts` 的 `verifyAdapterCapabilityConsistency` + `src/app/__tests__/cli-transport-compat-contract-p0.test.ts`）。注：验收行说「六家」，仓库实际词表为七家（见 §2），本表按实际七家公布 |
+| 内置 Adapter 的能力表与代码一致 | 本文 §3 主表 = 各家 `*_ADAPTER_CAPABILITY` 声明（`scripts/design/compat-matrix-check.mjs` 钉住；声明 ↔ 代码反推另有 `src/app/services/cli-transport/adapters/capability-registry.ts` 的 `verifyAdapterCapabilityConsistency`；**声明 ↔ manifest 逐能力维度双向一致**另有 `src/app/__tests__/cli-transport-compat-contract-p0.test.ts`：① streaming ↔ machineEvents ② schema ↔ finalStructuredOutput ③ resume ↔ session ④ binary ↔ installSource）。注：验收行已归位为「内置七家」（见 §2）；aider 与 `custom:<id>` 在附录（§6），并已进具名排除名单 |
 | 每家至少一个真实版本样例 | §3 证据列每行都含该家 `--version` / `--help` 实测 fixture（`__fixtures__/task-1797400632662_18/`，2026-12-16 采集原样入仓）；minimax/dsh/kimi/claude 另有真机归档（`task-217-01` / `task-219`） |
 | 取消无孤儿进程 | §4「取消无孤儿」「杀树」两行：`killTree` 全树终止 + openclaw 远端 `chat.abort`；测试 `task-stop-real-process.test.ts` / `cli-transport-openclaw-stop.test.ts` / `runtime-exit-settle.test.ts` |
 | 重复 idempotency key 不重复派单 | **派单级**幂等（发布口径以此为准）：`src/core/task/manager.ts`（幂等**先于**其它守门 —— 命中 `findTaskByIdempotencyKey` 即返回既有 task、**不发 `task.queued`** ⇒ 执行环不重复启动）+ `src/stratix-gateway/mcp/tools/task.ts`（MCP 工具层：入参校验 → 内存查 → SQLite 回查 → 在途挂载占位（防并发误判）→ 命中回放既有回执）；底层查重 `packages/task-engine/src/task-guard.ts`（`findTaskByIdempotencyKey`）；测试 `src/core/task/__tests__/manager-claim.test.ts`、`src/stratix-gateway/mcp/__tests__/task.test.ts`。（另：存储**写**层的 `idempotencyKey` 去重在 `src/stratix-gateway/service/storage-write-routes.ts`、校验在 `src/stratix-gateway/service/storage.ts`、测试 `src/stratix-gateway/service/__tests__/storage-write-routes.test.ts` —— 那是快照写入去重，**不是**派单级幂等） |
@@ -116,13 +124,18 @@ kind 声明为 `'aider' as never`），由调用方显式取 `createAiderAdapter
 |------|--------|-----------|--------|--------|------------|--------|-------|----------|--------------------------|
 | `aider` | `aider` | `plain-text` | `unsupported` | `none` | null | `local-kill` | `none` | 0.86.2 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797536908460_23/aider-0.86.2-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797536908460_23/aider-0.86.2-help.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797536908460_23/aider-0.86.2-message-nokey-stdout.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797536908460_23/aider-0.86.2-message-nokey-exitcode.txt` |
 
-**如实记录（不改，本单禁改 src）**：`aider.ts` 声明里证据引用写作
-`compatFixture('task-1797536908460_23/aider-...')`，按 `capability.ts` 的
-`COMPAT_FIXTURE_DIR`（`.../__fixtures__/task-1797400632662_18/`）拼接后指向
-`__fixtures__/task-1797400632662_18/task-1797536908460_23/` —— 该目录**不存在**
-（真实样例在 `__fixtures__/task-1797536908460_23/`，即本表证据列的路径）。
-aider 不在 `ADAPTER_CAPABILITY_DECLARATIONS` 七家表内，契约测试的存在性校验覆盖不到它，
-所以这条声明侧死链一直没红。本表公布**真实存在**的路径；声明侧修正留给能改 src 的任务。
+**声明侧证据路径（已修正）**：`aider.ts` 的声明原先用 `compatFixture('task-1797536908460_23/aider-...')`
+拼接，按 `capability.ts` 的 `COMPAT_FIXTURE_DIR` 解析会指向不存在的目录（真实样例在
+`__fixtures__/task-1797536908460_23/`，即本表证据列的路径）—— task_1797558052570_45 已改成
+**完整仓内相对路径字面量**，与本表证据列逐字一致（脚本文档路径存在性校验逐条通过）。
+
+**具名排除登记（task_1797897779014_23 · S2）**：aider 不在 `ADAPTER_CAPABILITY_DECLARATIONS`
+七家表内，而「不在七家」这件事以前**没有任何机器可读的落点**（守卫只比七家 ⇒ 漏一家既不红也不可见）。
+现已进 `src/app/services/cli-transport/adapters/capability-registry.ts` 的
+`ADAPTER_CAPABILITY_EXCLUSIONS`：**具名 + 排除理由 + 它自己的能力声明**（排除理由落成机器可读事实 ——
+aider `schema=unsupported`、`resume=none` ⇒ 无 schema / resume 探测面）。
+契约测试按「adapters 目录下每个导出 `*_ADAPTER_CAPABILITY` 的文件」**穷举扫描**：谁有能力声明
+谁就必须被登记（七家注册表 ∪ 具名排除名单），漏登记即红；`custom:<id>` 动态段同样在名单里。
 
 ### custom:<id>（动态段）
 
@@ -148,3 +161,16 @@ responseSchemaDeclared / watchdogTimeoutMs）。形状见 `capability.ts` 的 `C
 6. 新增内置家 ⇒ `BuiltinAgentKind` 词表、`CLI_ADAPTER_FACTORIES`、声明、注册表、契约测试、本文五处同动。
 7. 本文不写「期望」，只写现状；证据状态分级（verified / documented / unknown / unsupported / blocked）
    的权威在 `src/app/services/cli-transport/manifest.ts`，本文不复制那套分级、不冒充。
+8. 改任一家的能力等级（streaming / schema / resume / cancel / steer）或 manifest 的证据状态 ⇒
+   **两侧同动**：`src/app/services/cli-transport/adapters/capability-registry.ts` 的声明 ＋
+   `src/app/services/cli-transport/manifest.ts` 的静态证据表 ＋ 本文 §3 行。
+   契约测试 `src/app/__tests__/cli-transport-compat-contract-p0.test.ts` 按四个能力维度**双向**断言
+   （① streaming ↔ machineEvents ② schema ↔ finalStructuredOutput ③ resume ↔ session
+   ④ binary ↔ installSource），单边改即红（反向矩阵另立一份，不是正向的转置）。
+9. 新增 adapter（自带 `*_ADAPTER_CAPABILITY` 声明）⇒ 必须登记进「七家注册表 ∪ 具名排除名单」
+   （`ADAPTER_CAPABILITY_EXCLUSIONS`）并写清排除理由；漏登记 ⇒ 契约测试红。
+   改 exclusion 名单 ⇒ 同 PR 改 §6 附录口径。
+10. 新增 / 替换 fixture ⇒ 在该目录 README 的「文件清单」里标 `real-machine`（本机真机原始输出，
+    一字未改）|`synthesized`（本仓自造的合成样例 / 探针脚本）。真机样例**一字未改**正是它存在的理由
+    ⇒ 标注只能落在旁注（README），不能落在文件内容里；合成样例不许进能力声明 / manifest 的证据列
+    （守卫逐条查）。

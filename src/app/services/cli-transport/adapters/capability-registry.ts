@@ -26,6 +26,9 @@ import type { BuiltinAgentKind } from '../../../../core/types';
 import { adapterResponseSchemaSupport, type CliAdapter, type CliOutputMode } from '../transport';
 
 import {
+  AIDER_ADAPTER_CAPABILITY,
+} from './aider';
+import {
   type AdapterCancelLevel,
   type AdapterCapabilityDeclaration,
   type AdapterResumeLevel,
@@ -79,6 +82,73 @@ export const ADAPTER_CAPABILITY_DECLARATIONS: Readonly<
   dsh: DSH_ADAPTER_CAPABILITY,
   minimax: MINIMAX_ADAPTER_CAPABILITY,
 };
+
+/**
+ * 一条**具名排除**：某个 adapter 明明有自己的能力声明，却**不进**上面那张七家静态表。
+ *
+ * why 需要这个形状：{@link AdapterCapabilityDeclaration} 的 key 词表是 BuiltinAgentKind
+ *   （七家），而 adapter 工厂却有九种形态 —— aider（T3 显式接线工厂）与
+ *   `custom:<id>`（动态注册段）都**不在**七家词表内 ⇒ 静态表在类型层面就装不下它们。
+ *   以前这两家在「registry ↔ manifest」守卫里**没有任何落点**（守卫只比七家）⇒
+ *   「漏了一家」既不红、也不可见 —— 这就是本单要堵的沉默缺席。
+ */
+export interface ExcludedAdapterCapability {
+  /** adapter 种类（aider 是字面量；custom 段是模板形态 `custom:<id>`）。 */
+  readonly kind: string;
+  /** manifest 合同里有没有它的投影面（false = 不进七家静态证据表）。 */
+  readonly manifestProjected: boolean;
+  /** 排除理由（为什么它不进七家静态表；空理由即违规 —— 守卫会红）。 */
+  readonly reason: string;
+  /**
+   * 它自己的能力声明（aider 有自己的常量；custom 段为 null ——
+   *   它的能力口径由**注册行**在运行时推导，见 custom.ts 的 describeCustomAdapterCapability）。
+   */
+  readonly declaration: AdapterCapabilityDeclaration | null;
+}
+
+/**
+ * 具名排除名单（@since task_1797897779014_23 · S2）——
+ *   「不是内置七家」的 adapter 能力口径**去哪了**：这里逐条点名 + 说清为什么排除。
+ *
+ * 纪律：
+ *   1. **不许沉默缺席** —— 任何有 adapter 工厂的形态都必须在「七家注册表 ∪ 本名单」里出现；
+ *      契约测试（src/app/__tests__/cli-transport-compat-contract-p0.test.ts）按
+ *      「adapters 目录下每个导出 *_ADAPTER_CAPABILITY 的文件」做穷举扫描，漏一条即红；
+ *   2. 每条都要有**机器可读**的能力声明或明确的 null（custom 段）——
+ *      「排除」不等于「没有口径」，口径在别处也要能被查到；
+ *   3. manifest 侧的投影面用 {@link ExcludedAdapterCapability.manifestProjected} 记账：
+ *      false = 不进七家静态证据表（projectAdapterManifest 对它抛错，与七家同口径）。
+ */
+export const ADAPTER_CAPABILITY_EXCLUSIONS: readonly ExcludedAdapterCapability[] = [
+  {
+    kind: 'aider',
+    manifestProjected: false,
+    reason:
+      'aider 在 DETECTABLE_AGENT_KINDS（T3 探测词表）内，不在 BuiltinAgentKind 七家词表内 ⇒ ' +
+      '静态表在类型层面装不下它。能力面上它**无 schema / resume 探测面**：' +
+      '0.86.2 help 实读无任何 JSON Schema 旗标（schema=unsupported）；' +
+      '会话只是 chat-history 文件，没有可透传的会话 id 旗标（resume=none，buildArgs 忽略 sessionId）' +
+      '⇒ 进 manifest 证据表也只能落 unknown/unsupported 噪音，不构成可公布的证据行。' +
+      '它自己的能力口径由 adapters/aider.ts 的 AIDER_ADAPTER_CAPABILITY 单独声明（有真机样例），' +
+      '公布面见 docs/agent-compat-matrix.md §6 附录。',
+    declaration: AIDER_ADAPTER_CAPABILITY,
+  },
+  {
+    kind: 'custom:<id>',
+    manifestProjected: false,
+    reason:
+      '自定义段的 kind 是**动态**的（注册行里的 id），静态表穷举不下；' +
+      '它的能力口径由注册行本身推导（adapters/custom.ts 的 describeCustomAdapterCapability / ' +
+      'deriveCustomCapabilityFacts），manifest 侧另有 projectCustomManifestCapabilities 投影，' +
+      '与七家静态证据表不混。',
+    declaration: null,
+  },
+];
+
+/** 按 kind 查排除名单（查不到即 undefined —— 守卫据此判定「沉默缺席」）。 */
+export function findCapabilityExclusion(kind: string): ExcludedAdapterCapability | undefined {
+  return ADAPTER_CAPABILITY_EXCLUSIONS.find((entry) => entry.kind === kind);
+}
 
 /** 从代码反推出的能力事实（与声明同形，逐项可比）。 */
 export interface AdapterCapabilityFacts {

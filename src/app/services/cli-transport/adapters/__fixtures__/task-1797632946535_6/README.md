@@ -22,16 +22,36 @@ export XDG_DATA_HOME=$PWD/.probe/xdg-data XDG_STATE_HOME=$PWD/.probe/xdg-state \
 
 ## 文件清单
 
-| 文件 | 采集命令（`opencode` v2.6.4） | 内容与用途 |
-| --- | --- | --- |
-| `opencode-2.6.4-version.txt` | `opencode --version` | 版本面：`opencode v2.6.4`（stderr 空）。 |
-| `opencode-2.6.4-help.txt` | `opencode --help` | 顶层命令面（含 `service` / `serve` / `auth` / `run` 子命令清单、`--standalone` / `--server` 全局旗标）。 |
-| `opencode-2.6.4-run-help.txt` | `opencode run --help` | `run` 子命令面：`--format`（choices: default, json）、`--session, -s`、`--model, -m`、`--server`；**无任何 JSON Schema 旗标**、**无 `--attach`**。 |
-| `opencode-2.6.4-auth-list.txt` | `opencode service set port 49375` → `opencode auth list` | 凭据面：两条**环境变量**凭据（Anthropic / DeepSeek）；上游当场拒绝 ⇒ 无可用凭据。 |
-| `opencode-2.6.4-run-exec-turn.jsonl` | `opencode run --format json "Reply with exactly: PONG-1797632946535_6"` | **adapter 的逐字默认 argv**（`buildArgs` 产出 `run --format json <prompt>`）跑出的一轮：`step_start` + `error{type:provider.auth, status:401}`。 |
-| `opencode-2.6.4-run-standalone-exec-turn.jsonl` | `opencode run --standalone --format json "…"` | 私有服务形态的同一轮：`step_start` + `error{type:provider.auth, status:401}`。 |
-| `opencode-2.6.4-run-free-model-exec-turn.jsonl` | `opencode run --standalone --format json --model opencode/deepseek-v4.1-flash-free "…"` | 免费模型形态：`step_start` + `error{type:provider.free-limit, status:429, retryAfterMs:3668000}` —— **唯一带 `retryAfterMs` 的限流帧**。 |
-| `opencode-2.6.4-server-bus-events.sse.txt` | `opencode serve --port 49999` + `curl -N http://127.0.0.1:49999/api/event` | **2.6.4 的 v2 事件总线真机流**（SSE）。用来钉一个事实：**总线信封是 `{id, created, type, location, data, durable}`，载荷在 `data` 里 —— 不是旧 SDK 的 `properties.part`**。这不是 adapter 的输入面（adapter 只吃 `run --format json` 的 stdout），故不进解析重放。 |
+## 真实性标注（real-machine | synthesized）
+
+> 两值互斥，**每份 fixture 必标**。标注落在本 README 的旁注列里，**不改文件名** ——
+> 真机样例「一字未改」正是它存在的理由，改名会改掉引用它的声明与文档。
+>
+> | 标注 | 含义 |
+> |------|------|
+> | `real-machine` | 本机真机执行该 CLI（或其上游）的**原始输出**，一字未改入仓。 |
+> | `synthesized` | 本仓**自造**的合成样例（按某版本事件合同人工构造），或本仓自造的探针/证据脚本 —— **不是** CLI 原始输出。 |
+>
+> 纪律：
+>
+> 1. `synthesized` 样例只能进**契约测试重放**，**不得**充当能力声明
+>    （capability-registry / manifest）的实测证据 —— 守卫
+>    `src/app/__tests__/cli-transport-compat-contract-p0.test.ts` 会逐条查。
+> 2. 守卫逐目录断言：本目录每个 fixture 文件都在下表清单里、真实性列是这两个值之一
+>    （漏标 / 标错 / 清单里写着一个不存在的文件 ⇒ 红）。
+
+## 文件清单
+
+| 文件 | 真实性 | 采集命令（`opencode` v2.6.4） | 内容与用途 |
+| --- | --- | --- | --- |
+| `opencode-2.6.4-version.txt` | `real-machine` | `opencode --version` | 版本面：`opencode v2.6.4`（stderr 空）。 |
+| `opencode-2.6.4-help.txt` | `real-machine` | `opencode --help` | 顶层命令面（含 `service` / `serve` / `auth` / `run` 子命令清单、`--standalone` / `--server` 全局旗标）。 |
+| `opencode-2.6.4-run-help.txt` | `real-machine` | `opencode run --help` | `run` 子命令面：`--format`（choices: default, json）、`--session, -s`、`--model, -m`、`--server`；**无任何 JSON Schema 旗标**、**无 `--attach`**。 |
+| `opencode-2.6.4-auth-list.txt` | `real-machine` | `opencode service set port 49375` → `opencode auth list` | 凭据面：两条**环境变量**凭据（Anthropic / DeepSeek）；上游当场拒绝 ⇒ 无可用凭据。 |
+| `opencode-2.6.4-run-exec-turn.jsonl` | `real-machine` | `opencode run --format json "Reply with exactly: PONG-1797632946535_6"` | **adapter 的逐字默认 argv**（`buildArgs` 产出 `run --format json <prompt>`）跑出的一轮：`step_start` + `error{type:provider.auth, status:401}`。 |
+| `opencode-2.6.4-run-standalone-exec-turn.jsonl` | `real-machine` | `opencode run --standalone --format json "…"` | 私有服务形态的同一轮：`step_start` + `error{type:provider.auth, status:401}`。 |
+| `opencode-2.6.4-run-free-model-exec-turn.jsonl` | `real-machine` | `opencode run --standalone --format json --model opencode/deepseek-v4.1-flash-free "…"` | 免费模型形态：`step_start` + `error{type:provider.free-limit, status:429, retryAfterMs:3668000}` —— **唯一带 `retryAfterMs` 的限流帧**。 |
+| `opencode-2.6.4-server-bus-events.sse.txt` | `real-machine` | `opencode serve --port 49999` + `curl -N http://127.0.0.1:49999/api/event` | **2.6.4 的 v2 事件总线真机流**（SSE）。用来钉一个事实：**总线信封是 `{id, created, type, location, data, durable}`，载荷在 `data` 里 —— 不是旧 SDK 的 `properties.part`**。这不是 adapter 的输入面（adapter 只吃 `run --format json` 的 stdout），故不进解析重放。 |
 
 ## 采不到的（原因如实记录，不编造）
 
