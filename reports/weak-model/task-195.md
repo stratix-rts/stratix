@@ -30,3 +30,8 @@
 - 车道状态：minimax+CC 同配额组熔断至 21:16（quota_exhausted）；dsh 唯一活车道；qwen 勿派不变。
 - gate-fix R1（task_1797931208479_2，试锋/dsh）：墙钟 60min 超时、零落盘、卡拓扑考古。失败 1；R2 返修单重派。
 - gate-fix R2（task_1797935001864_5，试锋/dsh）：steer 澄清后 31 分钟落盘修法+回归 99 行，但 steer 时合同 timeout-ms 被设 1670071（27.8min），19:23 到点被杀（wall_clock_timeout，死在写报告前）。失败 1（运营死因非语义死因）；本体收割。实现偏差=可接受收紧：`candidate === integrationHead` 替代 SPEC 判据 `is-ancestor(baseCommit,candidate)`，放行集是 SPEC 子集且④/rebase 前移仍放行（均推出 C=H），残留假阳形态（候选介于基点与集成头之间）亦被关闸，零放宽。父会话复核：定向 6/6 + 双 typecheck 绿 + 全量 jest 814 套件 11824 例 0 红；ff 合并 master 68362818 已 push；mission_1797927575324_15 checkpoint+complete 关单。冤杀案 task_1797924912724_7 至此闭合。
+
+## 2026-12-22 晚间轮（父会话台账补记）
+- WIP 治理 R1（task_1797942340730_12，验枢/CC）：一次通过。confirm 在制闸零副作用拒收（错误带 occupant 明细）+ confirmed 空占 stale_undispatched 告警，两点全交付。父会话复核：写域 6 文件合规、双 TC 绿、定向 3 套件 28 例绿、全量 814 套件 11831 例 0 红（NODE_OPTIONS 堆余量避开已知 architecture-laws OOM flake，基线同形态）；合并 master 83ba5955 已 push，mission_1797942333708_48 done。越界 0。
+- contract 预检 R3 本体+R5 收尾验尸（task_1797942583998_14，执矩/CC·MiniMax-M3.1-Flash 自报）：本体 c3fcbd30（847 行：验收命令只读引用放行+`|` 正则不拆假路径+prose 引用降档+契约套件），R5 dd7e7aff（修陈旧用例+290 行报告）；墙钟 60min 收尾前杀但交付完整。父会话收割合并 master df4e8f2e 已 push，mission_1797906297173_7 done。一次通过，越界 0。
+- 车道状态：extra_rw R2（task_1797944001849_18，试锋/dsh）在途；21:46 父会话补授权放行守卫文件 src/app/__tests__/persistence/task-pull-fields.test.ts（旧守卫把缺陷钉成契约，属必改配套），泵回执 granted 后 worker 续跑。world/docs/sprites 六条占坑单（mission_20/_24/_28/_32/_36/_40）仍被 _18 阻塞，合并后派发。
