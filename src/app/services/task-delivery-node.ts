@@ -620,6 +620,43 @@ export function extractFailureSummary(stdout: string, stderr: string): TaskDeliv
   };
 }
 
+/**
+ * 契约验收命令环境里的任务 id 变量名（m18 SPEC · task_1797895777786_15）。
+ *
+ * 实证缺口（真机 2026-12-22，task_1797894311128_5）：两份交付文件都已落 WIP 提交，
+ * 但验收命令 `test -f reports/weak-model/$STRATIX_TASK_ID.md && …` 判 exit=1 ——
+ * 契约验收命令的执行环境里没有 `STRATIX_TASK_ID`，`$STRATIX_TASK_ID` 展开成空串，
+ * 命令实际变成 `test -f reports/weak-model/.md` ⇒ 健康交付被判 verification_failed。
+ * 本变量让 SPEC 作者可以在验收命令里引用任务域落点（例：`reports/weak-model/$STRATIX_TASK_ID.md`）。
+ */
+export const CONTRACT_COMMAND_TASK_ID_ENV_VAR = 'STRATIX_TASK_ID';
+
+/**
+ * 给契约验收命令的执行 env 叠加 `STRATIX_TASK_ID`（合同命令循环与 type-coupling
+ * 聚合扫两处调用点共用这一个 helper —— 不许各抄一份，两腿 env 必须一致）。
+ *
+ * 叠加口径：**只加这一个键**，`resolveTaskExecutionEnv` 的既有键（PATH/HOME/LANG/
+ * TMPDIR 与宿主继承面、屏蔽词表、STRATIX_DATA_DIR 等登记注入）逐字不动。
+ *
+ * 空 / 缺 taskId ⇒ **抛错**，不静默跳过注入。why 不选「跳过注入」：
+ * 那正是本次要修的事故形态 —— 变量缺席 ⇒ SPEC 里 `$STRATIX_TASK_ID` 展开空串 ⇒
+ * 假红且难验尸。`input.taskId` 在 `NodeTaskDeliveryReviewInput` 里是必填字段，
+ * 走到这里还缺 id 只可能是调用侧编程错误 ⇒ 宁可门禁当场报错，也不注入空任务 id。
+ */
+export function withContractCommandEnv(
+  env: ReturnType<typeof resolveTaskExecutionEnv>,
+  taskId: string | undefined,
+): Record<string, string> {
+  const id = taskId?.trim() ?? '';
+  if (id.length === 0) {
+    throw new Error(
+      `withContractCommandEnv：taskId 缺失 ⇒ 拒绝构造契约验收命令 env`
+        + `（不静默注入空 ${CONTRACT_COMMAND_TASK_ID_ENV_VAR}，避免验收命令展开成空任务域路径）`,
+    );
+  }
+  return { ...env, [CONTRACT_COMMAND_TASK_ID_ENV_VAR]: id };
+}
+
 function runVerificationCommand(
   command: string,
   cwd: string,
@@ -810,7 +847,13 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     }
 
     const verification: TaskDeliveryVerificationRecordWithKind[] = [];
-    const executionEnv = resolveTaskExecutionEnv(process.env, input.executionEnvironment);
+    // 契约验收命令 env（m18 · task_1797895777786_15）：在 resolveTaskExecutionEnv 之上
+    //   叠加 STRATIX_TASK_ID（本次事故缺口）；合同命令循环与 type-coupling 聚合扫共用
+    //   这一份，内置空白检查不在此列（它是确定性 git diff，不是契约验收命令）。
+    const executionEnv = withContractCommandEnv(
+      resolveTaskExecutionEnv(process.env, input.executionEnvironment),
+      input.taskId,
+    );
     for (const command of contract.verificationCommands) {
       // 合同命令失败 ⇒ 同环境自动复跑一次（偶发红留证；判定取第二次）。
       verification.push(await runContractCommand(
@@ -1030,10 +1073,15 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       } else if (plan.suites.length > 0) {
         const suites = [...plan.suites];
         const command = `npx jest ${suites.join(' ')} --silent`;
+        // type-coupling 聚合扫是**重新 resolve** 的 env（不是复用循环外的变量），
+        //   注入必须走同一个 helper —— 漏掉它注入就不完整（SPEC 已知坑原文）。
         const record = await runContractCommand(
           command,
           input.cwd,
-          resolveTaskExecutionEnv(process.env, input.executionEnvironment),
+          withContractCommandEnv(
+            resolveTaskExecutionEnv(process.env, input.executionEnvironment),
+            input.taskId,
+          ),
           timeoutMs,
           maxBuffer,
           maxOutputChars,
