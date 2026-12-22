@@ -57,7 +57,7 @@
 |---|---|---|---|
 | CLI 纯适配器 | `src/app/services/cli-transport/transport.ts`、`adapters/*.ts` | `buildArgs`、`parseLine`、`parseStderrLine`、`prepare`；进程生命周期与厂商解析分离 | 缺显式 capability / auth / protocol version 描述；部分适配器未跟上本机新版本能力 |
 | 统一运行时 | `cli-transport/runtime.ts`、`node-process.ts` | `AsyncIterable<TransportEvent>`、AbortSignal、总/空闲超时、输出预算、stderr 有界、POSIX/Windows 杀树 | 需要权限中继、背压、终态收据、清理升级和跨重启 reconciliation |
-| 内置与自定义 Agent | `adapters/index.ts`、`adapters/custom.ts`、`core/custom-agent.ts` | 六家内置 Adapter；自定义 argv 不经 shell，字符白名单且渲染时复验 | 自定义模型缺会话/权限/流式能力声明，不能把所有 CLI 都降为同一最低能力 |
+| 内置与自定义 Agent | `adapters/index.ts`、`adapters/custom.ts`、`core/custom-agent.ts` | **内置七家** Adapter（aider / `custom:<id>` 不在七家词表内，见 §8 P0-2 的「具名排除」口径）；自定义 argv 不经 shell，字符白名单且渲染时复验 | 自定义模型缺会话/权限/流式能力声明，不能把所有 CLI 都降为同一最低能力 |
 | 安装探测 | `src/app/services/agent-detector.ts` | `which + --version`、10 秒超时、逐条回调；区分 not-installed / timeout / failed | 还需安装来源（Omarchy/mise/系统包）、真实启动路径、认证状态和版本兼容矩阵 |
 | 外部 Agent 工具面 | `src/stratix-gateway/mcp/server.ts`、`tools/`、`envelope.ts` | stdio + HTTP，共用工具注册表；成功/失败信封、`isError`、结构化回执和 poll/next | 当前握手固定 `2024-11-05`，HTTP 仅 POST JSON、无 SSE；不能宣称“最新 MCP 全兼容” |
 | 任务结果 | `src/app/services/task-result.ts`、`task-result-node.ts` | workspace、changes、verification、artifacts、依赖、driver；单条、批量、wait | 应继续作为唯一结果投影，不为各 Adapter 另建结果真相 |
@@ -573,12 +573,34 @@ interface AgentError {
    （探测器确实观测，只查存在性；当时缺的是**投影层丢字段**），已在 `manifest.ts` 更正。
    守卫：`src/app/__tests__/cli-transport-compat-contract-p0.test.ts`（auth 观测映射 / blocked 不被覆盖 /
    三字段面零回退 / 落盘 auth 段只有名与状态、密钥值被涂掉）。
-2. - [x] 保留 `CliAdapter`，为每家补 manifest/capability；用固定版本 JSONL/stderr fixtures 做契约测试。
+2. - [x] 保留 `CliAdapter`，为**内置七家**补 manifest/capability（aider 与 `custom:<id>` 走附录口径，见下「具名排除」）；用固定版本 JSONL/stderr fixtures 做契约测试。
    **进展（task_1797444860067_17 核验）**：七家 manifest（`manifest.ts` 静态证据表）与能力声明
    （`capability-registry.ts`）已由 task_1797400632662_18 落地；本任务补齐**每家 ≥1 的
    fixture 驱动契约测试**（claude/kimi/dsh 用既有真机归档；codex/opencode/openclaw/minimax 用
    `adapters/__fixtures__/task-1797444860067_17/` 样例，出处见该目录 README）+ registry ↔
    manifest 流式等级一致性守卫 + transport 全链抽查（假工厂，不真拉进程）。
+   **进展（task_1797897779014_23 核验 · S2 守卫加宽）**：
+   - **守卫从 2 项加宽到逐能力维度**：旧守卫只比「key 集合 + streaming」，中间五六个维度没人管。
+     现按四个维度**双向**钉死（正向 registry ⇒ manifest、反向 manifest ⇒ registry，反向矩阵
+     另立一份，不是正向的转置）：① `streaming` ↔ `capabilities.machineEvents`（同一件事：stdout 有没有
+     机器事件流；并带 `drivability=verified ⇒ 必有机器事件证据` 的连带断言）；② `schema` ↔
+     `capabilities.finalStructuredOutput`（不同件但有蕴含：接了 schema 旗标 ⇒ 终局输出必有据）；
+     ③ `resume` ↔ `capabilities.session`（同一件事：会话 id 能否拿到并续接）；
+     ④ `binary`（执行体）↔ `installSource`（来源分类，npx ⇔ npx-runner、mise ⇔ mise）。
+     外加「registry 声明的家 ⊆ manifest 投影的家」四个维度的集合包含断言。
+   - **aider 显式化**：进 `capability-registry.ts` 的**具名排除名单**
+     （`ADAPTER_CAPABILITY_EXCLUSIONS`，含排除理由 + 它自己的能力声明）；守卫按「adapters 目录下
+     每个导出 `*_ADAPTER_CAPABILITY` 的文件」做**穷举扫描** —— 谁有声明谁就必须被登记
+     （七家注册表 ∪ 排除名单），漏登记即红。排除理由落成机器可读事实（aider `schema=unsupported`、
+     `resume=none` ⇒ 无 schema/resume 探测面）。
+   - **fixture 真实性标注**：每个 fixture 目录一份 README 清单，逐文件标 `real-machine`（本机真机
+     原始输出，一字未改）|`synthesized`（本仓自造的合成样例 / 探针脚本）；守卫断言「目录里每个文件
+     都在清单里且标签合法、清单里不许有幽灵文件」，并且**能力声明与 manifest 的证据列不许引用
+     `synthesized` 样例**（合成样例只能进契约测试重放，不许充当实测证据）。
+   - **同单修齐的暴露漂移**：opencode 的 `machineEvents`/`finalStructuredOutput` 与 dsh 的
+     `machineEvents` 投影面原写「仓内无固定真实 fixture」，而能力声明早就在引用 2.6.4 / task-219 的
+     真机样例 ⇒ 声明与投影不同步；本单按真机样例补进证据列并更正文案（**维持 documented 不升
+     verified** —— 真机样例只到信封层，成功回合仍无真机样例）。
 3. - [x] 升级 Kimi stream-json；Claude/Codex 接 response schema；不支持 schema 的 reviewer 继续严格 JSON 校验。
    **进展（task_1797456457006_1 核验）**：Claude/Codex 已接线 —— `SpawnOptions.responseSchema`
    （内联对象，claude ⇒ `--json-schema <JSON串>`）与 `SpawnOptions.responseSchemaPath`
@@ -660,7 +682,7 @@ interface AgentError {
    命令面，omarchy 路径只作数据出现在分类结果里、**不进任何 argv**。
    ⇒ 本条的勾选**不含**「安装 / 登录入口」，也不含任何 Omarchy 登录态实测（§9 相关项仍记未验证）。
 
-**验收**：六家内置 Adapter 的能力表与代码一致；每家至少一个真实版本样例；取消无孤儿进程；重复 idempotency key 不重复派单；accepted 不被 UI 显示为完成。
+**验收**：**内置七家** Adapter 的能力表与代码一致（aider 与 `custom:<id>` 不在七家词表内，其口径见上方「具名排除」，不许沉默缺席）；每家至少一个真实版本样例；取消无孤儿进程；重复 idempotency key 不重复派单；accepted 不被 UI 显示为完成。
 
 ### P1：统一授权、SecretRef 与更多 CLI
 

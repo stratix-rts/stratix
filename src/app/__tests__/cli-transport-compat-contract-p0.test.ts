@@ -33,8 +33,16 @@ import {
 import { persistProbeRecord, serializeProbeRecord } from '../services/agent-detector-record';
 import {
   ADAPTER_CAPABILITY_DECLARATIONS,
+  ADAPTER_CAPABILITY_EXCLUSIONS,
+  findCapabilityExclusion,
   streamingLevelOf,
 } from '../services/cli-transport/adapters/capability-registry';
+import { createAiderAdapter } from '../services/cli-transport/adapters/aider';
+import type {
+  AdapterResumeLevel,
+  AdapterSchemaLevel,
+  AdapterStreamingLevel,
+} from '../services/cli-transport/adapters/capability';
 import { createClaudeAdapter, parseClaudeLine } from '../services/cli-transport/adapters/claude';
 import { parseCodexLine } from '../services/cli-transport/adapters/codex';
 import { parseDshLine } from '../services/cli-transport/adapters/dsh';
@@ -45,8 +53,10 @@ import { parseOpencodeLine } from '../services/cli-transport/adapters/opencode';
 import {
   ADAPTER_MANIFEST_EVIDENCE,
   manifestForKind,
+  projectAdapterManifest,
   withAuthObservation,
   withProbeFacts,
+  type CapabilityEvidenceStatus,
 } from '../services/cli-transport/manifest';
 import { createCliTransport } from '../services/cli-transport/runtime';
 import type { TransportEvent } from '../services/cli-transport/transport';
@@ -224,6 +234,452 @@ describe('registry ↔ manifest 一致性守卫', () => {
     expect(registryKeys).toEqual(['claude-code', 'codex', 'dsh', 'kimi', 'minimax', 'openclaw', 'opencode']);
   });
 });
+// ============================================================================
+// 2b. 逐能力维度守卫（registry ↔ manifest 双向一致 · @since task_1797897779014_23 · S2）
+//
+// 为什么单独一块：旧守卫只有两项（key 集合 + streaming），中间五六个维度没人管 ——
+// 两张表各写一份就能漂移而不红。本块把四个维度逐个钉死，且**双向**：
+//   正向（registry ⇒ manifest）：声明了什么，投影就不许说相反的话；
+//   反向（manifest ⇒ registry）：投影说了什么，声明就不许说相反的话。
+// 反向矩阵**另立一份**，不是正向矩阵的转置 —— 两侧词表不同源（能力等级 vs 证据状态），
+// 转置会把「没有约束」误写成「禁止」。
+// ============================================================================
+
+/** 内置七家的 kind（从注册表取，不另写一份词表）。 */
+type BuiltinKind = keyof typeof ADAPTER_CAPABILITY_DECLARATIONS;
+const BUILTIN_KINDS = Object.keys(ADAPTER_CAPABILITY_DECLARATIONS) as BuiltinKind[];
+
+// ---------------------------------------------------------------------------
+// 维度矩阵
+// ---------------------------------------------------------------------------
+
+/**
+ * 维度①机器事件：registry.streaming ⇒ manifest.capabilities.machineEvents.status。
+ * 语义**同一件事**：stdout 有没有机器可读事件流。
+ */
+const STREAMING_TO_MACHINE_EVENTS: Record<AdapterStreamingLevel, readonly CapabilityEvidenceStatus[]> = {
+  // 逐行机器事件 / 整篇 JSON 文档 ⇒ stdout 必是机器可读 ⇒ 只能落「有据」三值。
+  'line-events': ['verified', 'documented', 'blocked'],
+  'whole-document': ['verified', 'documented', 'blocked'],
+  // 纯文本没有事件粒度 ⇒ 不许声称 verified / documented。
+  'plain-text': ['unknown', 'unsupported'],
+};
+
+/** 维度①反向：manifest 机器事件状态 ⇒ 允许的 registry 流式等级。 */
+const MACHINE_EVENTS_TO_STREAMING: Record<CapabilityEvidenceStatus, readonly AdapterStreamingLevel[]> = {
+  verified: ['line-events', 'whole-document'],
+  documented: ['line-events', 'whole-document'],
+  // blocked = 已知阻塞（**不是**「没有这一面」）⇒ 不约束流式等级。
+  blocked: ['line-events', 'whole-document', 'plain-text'],
+  unknown: ['line-events', 'whole-document', 'plain-text'],
+  // 明确没有机器事件 ⇒ 只能是纯文本。
+  unsupported: ['plain-text'],
+};
+
+/**
+ * 维度②结构化输出：registry.schema ⇒ manifest.capabilities.finalStructuredOutput.status。
+ * 语义**不是同一件事**（schema 讲 JSON Schema 终局校验旗标；finalStructuredOutput 讲终局输出的形状），
+ * 但有蕴含：声明了 schema 接线 ⇒ 终局输出必是结构化的且有据；反过来「终局输出明确没有结构化」
+ * ⇒ CLI 不可能真有 JSON Schema 能力。
+ */
+const SCHEMA_TO_FINAL_OUTPUT: Record<AdapterSchemaLevel, readonly CapabilityEvidenceStatus[]> = {
+  // adapter 装上了 schema 旗标 ⇒ 终局输出必是结构化的 ⇒ 只能落「有据」三值。
+  wired: ['verified', 'documented', 'blocked'],
+  // CLI 侧有旗标、adapter 没接线 ⇒ 终局输出不能判「明确没有结构化输出」（那与「CLI 有这个能力」打架）。
+  'cli-supported-not-wired': ['verified', 'documented', 'blocked', 'unknown'],
+  // CLI 侧根本没有这个旗标 ⇒ 终局输出的**形状**不受约束（纯文本 / result 信封都合法）。
+  unsupported: ['verified', 'documented', 'blocked', 'unknown', 'unsupported'],
+};
+
+/** 维度②反向：manifest 终局输出状态 ⇒ 允许的 registry schema 等级。 */
+const FINAL_OUTPUT_TO_SCHEMA: Record<CapabilityEvidenceStatus, readonly AdapterSchemaLevel[]> = {
+  // 终局输出明确「没有结构化输出」⇒ CLI 不可能支持 JSON Schema。
+  unsupported: ['unsupported'],
+  // 终局输出的口径都还没测出来 ⇒ 不许声称 adapter 已接线。
+  unknown: ['cli-supported-not-wired', 'unsupported'],
+  // 终局输出已实测（形状口径）⇒ 不意味 schema 旗标真被用过（那是另一个事实）。
+  verified: ['wired', 'cli-supported-not-wired', 'unsupported'],
+  documented: ['wired', 'cli-supported-not-wired', 'unsupported'],
+  blocked: ['wired', 'cli-supported-not-wired', 'unsupported'],
+};
+
+/**
+ * 维度③会话：registry.resume ⇒ manifest.capabilities.session.status。
+ * 语义**同一件事**：会话 id 能否拿到并续接。
+ */
+const RESUME_TO_SESSION: Record<AdapterResumeLevel, readonly CapabilityEvidenceStatus[]> = {
+  // adapter 原样透传会话 id ⇒ 会话面必���有据（'unknown' = 连会话 id 都没测到，与「已透传」打架）。
+  'session-id-flag': ['verified', 'documented', 'blocked'],
+  // 恢复由 server 侧会话库承担 ⇒ 会话存在且有据。
+  'server-persistent': ['verified', 'documented'],
+  // 不支持恢复 ⇒ 会话面不许声称 verified / documented。
+  none: ['unknown', 'unsupported'],
+};
+
+/** 维度③反向：manifest 会话状态 ⇒ 允许的 registry resume 等级。 */
+const SESSION_TO_RESUME: Record<CapabilityEvidenceStatus, readonly AdapterResumeLevel[]> = {
+  // 明确没有会话面 / 会话面未知 ⇒ 不许声明能续接。
+  unsupported: ['none'],
+  unknown: ['none'],
+  verified: ['session-id-flag', 'server-persistent'],
+  documented: ['session-id-flag', 'server-persistent'],
+  blocked: ['session-id-flag', 'server-persistent', 'none'],
+};
+
+describe('逐能力维度守卫（registry ↔ manifest 双向一致）', () => {
+  test('维度①机器事件：streaming ↔ machineEvents 正向 + 反向逐家成立', () => {
+    const problems: string[] = [];
+    for (const kind of BUILTIN_KINDS) {
+      const declared = ADAPTER_CAPABILITY_DECLARATIONS[kind].streaming;
+      const projected = manifestForKind(kind).capabilities.machineEvents.status;
+      if (!STREAMING_TO_MACHINE_EVENTS[declared].includes(projected)) {
+        problems.push(
+          `${kind}：registry.streaming=${declared} 不允许 manifest.machineEvents=${projected}`
+        );
+      }
+      if (!MACHINE_EVENTS_TO_STREAMING[projected].includes(declared)) {
+        problems.push(
+          `${kind}：manifest.machineEvents=${projected} 不允许 registry.streaming=${declared}`
+        );
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test('维度①可指挥性：drivability=verified ⇒ 必有机器事件证据（实测过才谈得上「可指挥」）', () => {
+    const problems: string[] = [];
+    for (const kind of BUILTIN_KINDS) {
+      const capabilities = manifestForKind(kind).capabilities;
+      if (capabilities.drivability.status === 'verified' &&
+          !['verified', 'documented'].includes(capabilities.machineEvents.status)) {
+        problems.push(
+          `${kind}：drivability=verified 但 machineEvents=${capabilities.machineEvents.status}（实测不出机器事件就说「可指挥」是空话）`
+        );
+      }
+      // 反向：机器事件已实测 ⇒ 不许说「明确不能指挥」。
+      if (capabilities.machineEvents.status === 'verified' && capabilities.drivability.status === 'unsupported') {
+        problems.push(`${kind}：machineEvents=verified 但 drivability=unsupported（自相矛盾）`);
+      }
+      // registry 侧：有机器事件流 ⇒ 不许投影成「明确不能指挥」。
+      const declared = ADAPTER_CAPABILITY_DECLARATIONS[kind].streaming;
+      if (declared !== 'plain-text' && capabilities.drivability.status === 'unsupported') {
+        problems.push(`${kind}：registry.streaming=${declared} 但 manifest.drivability=unsupported（自相矛盾）`);
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test('维度②结构化输出：schema ↔ finalStructuredOutput 正向 + 反向逐家成立', () => {
+    const problems: string[] = [];
+    for (const kind of BUILTIN_KINDS) {
+      const declared = ADAPTER_CAPABILITY_DECLARATIONS[kind].schema;
+      const projected = manifestForKind(kind).capabilities.finalStructuredOutput.status;
+      if (!SCHEMA_TO_FINAL_OUTPUT[declared].includes(projected)) {
+        problems.push(
+          `${kind}：registry.schema=${declared} 不允许 manifest.finalStructuredOutput=${projected}`
+        );
+      }
+      if (!FINAL_OUTPUT_TO_SCHEMA[projected].includes(declared)) {
+        problems.push(
+          `${kind}：manifest.finalStructuredOutput=${projected} 不允许 registry.schema=${declared}`
+        );
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test('维度③会话：resume ↔ session 正向 + 反向逐家成立', () => {
+    const problems: string[] = [];
+    for (const kind of BUILTIN_KINDS) {
+      const declared = ADAPTER_CAPABILITY_DECLARATIONS[kind].resume;
+      const projected = manifestForKind(kind).capabilities.session.status;
+      if (!RESUME_TO_SESSION[declared].includes(projected)) {
+        problems.push(
+          `${kind}：registry.resume=${declared} 不允许 manifest.session=${projected}`
+        );
+      }
+      if (!SESSION_TO_RESUME[projected].includes(declared)) {
+        problems.push(
+          `${kind}：manifest.session=${projected} 不允许 registry.resume=${declared}`
+        );
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test('维度④安装来源：registry.binary（执行体）↔ manifest.installSource（来源分类）', () => {
+    const problems: string[] = [];
+    for (const kind of BUILTIN_KINDS) {
+      const binary = ADAPTER_CAPABILITY_DECLARATIONS[kind].binary;
+      const installSource = manifestForKind(kind).installSource;
+      // 正向：执行体是运行器 ⇒ 来源分类只能是那个运行器（或还没探测出来 = null）。
+      const allowedByBinary: Record<string, readonly (string | null)[]> = {
+        npx: ['npx-runner', null],
+        mise: ['mise', null],
+      };
+      const allowed = allowedByBinary[binary];
+      if (allowed && !allowed.includes(installSource.value)) {
+        problems.push(
+          `${kind}：registry.binary=${binary} 与 manifest.installSource.value=${String(installSource.value)} 不匹配`
+        );
+      }
+      // 反向：来源分类说自己是某个运行器 ⇒ 执行体必须就是那个运行器。
+      if (installSource.value === 'npx-runner' && binary !== 'npx') {
+        problems.push(`${kind}：manifest.installSource=npx-runner 但 registry.binary=${binary}`);
+      }
+      if (installSource.value === 'mise' && binary !== 'mise') {
+        problems.push(`${kind}：manifest.installSource=mise 但 registry.binary=${binary}`);
+      }
+      // 证据纪律：有据（verified / documented）⇒ 必须带出处且带值；无据 ⇒ 不许带值。
+      if (['verified', 'documented'].includes(installSource.status)) {
+        if ((installSource.evidence ?? []).length === 0) {
+          problems.push(`${kind}：manifest.installSource=${installSource.status} 但没有证据引用`);
+        }
+        if (installSource.value === null) {
+          problems.push(`${kind}：manifest.installSource=${installSource.status} 但值为 null`);
+        }
+      }
+      if (['unknown', 'unsupported', 'blocked'].includes(installSource.status) && installSource.value !== null) {
+        problems.push(
+          `${kind}：manifest.installSource=${installSource.status} 却带着值 ${String(installSource.value)}`
+        );
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test('「registry 声明的家 ⊆ manifest 投影的家」：四个维度逐维度的集合包含关系', () => {
+    const problems: string[] = [];
+    // 维度①：声明有机器事件流的家 ⊆ 投影说「机器事件有据」的家。
+    const declaredMachine = BUILTIN_KINDS.filter(
+      (kind) => ADAPTER_CAPABILITY_DECLARATIONS[kind].streaming !== 'plain-text'
+    );
+    const projectedMachine = BUILTIN_KINDS.filter((kind) =>
+      ['verified', 'documented'].includes(manifestForKind(kind).capabilities.machineEvents.status)
+    );
+    // 维度②：声明有 schema 能力的家 ⊆ 投影说「终局输出有据」的家。
+    const declaredSchema = BUILTIN_KINDS.filter(
+      (kind) => ADAPTER_CAPABILITY_DECLARATIONS[kind].schema !== 'unsupported'
+    );
+    const projectedOutput = BUILTIN_KINDS.filter((kind) =>
+      ['verified', 'documented'].includes(manifestForKind(kind).capabilities.finalStructuredOutput.status)
+    );
+    // 维度③：声明能续接的家 ⊆ 投影说「会话有据」的家。
+    const declaredResume = BUILTIN_KINDS.filter(
+      (kind) => ADAPTER_CAPABILITY_DECLARATIONS[kind].resume !== 'none'
+    );
+    const projectedSession = BUILTIN_KINDS.filter((kind) =>
+      ['verified', 'documented'].includes(manifestForKind(kind).capabilities.session.status)
+    );
+    // 维度④：以运行器为执行体的家 ⊆ 投影说得出「来源分类」的家。
+    const declaredRunner = BUILTIN_KINDS.filter((kind) =>
+      ['npx', 'mise'].includes(ADAPTER_CAPABILITY_DECLARATIONS[kind].binary)
+    );
+    const projectedSource = BUILTIN_KINDS.filter(
+      (kind) => manifestForKind(kind).installSource.value !== null
+    );
+    const contains = (subset: readonly string[], superset: readonly string[]): string[] =>
+      subset.filter((kind) => !superset.includes(kind)).map((kind) => `${kind} 声明有、投影无`);
+    problems.push(...contains(declaredMachine, projectedMachine));
+    problems.push(...contains(declaredSchema, projectedOutput));
+    problems.push(...contains(declaredResume, projectedSession));
+    problems.push(...contains(declaredRunner, projectedSource));
+    expect(problems).toEqual([]);
+  });
+
+  test('维度①证据面：能力声明引用的真机事件流样例，manifest 的机器事件证据必须引同一份', () => {
+    const problems: string[] = [];
+    for (const kind of BUILTIN_KINDS) {
+      const declaredStreams = ADAPTER_CAPABILITY_DECLARATIONS[kind].evidence.filter((ref) =>
+        ref.endsWith('.jsonl')
+      );
+      if (declaredStreams.length === 0) continue;
+      const manifestEvidence = manifestForKind(kind).capabilities.machineEvents.evidence ?? [];
+      if (!declaredStreams.some((ref) => manifestEvidence.includes(ref))) {
+        problems.push(
+          `${kind}：能力声明引用了真机事件流样例（${declaredStreams.join('、')}），manifest 的 machineEvents 证据却没引同一份（声明与投影不同步）`
+        );
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+});
+
+// ============================================================================
+// 2c. aider 显式化 + fixture 真实性标注守卫（@since task_1797897779014_23 · S2）
+// ============================================================================
+
+/** adapters 目录（扫「谁导出了能力声明」用）。 */
+const ADAPTERS_DIR = path.join(__dirname, '../services/cli-transport/adapters');
+/** fixture 根目录（扫「每份 fixture 标没标真实性」用）。 */
+const FIXTURES_ROOT = path.join(ADAPTERS_DIR, '__fixtures__');
+/** fixture 目录里的 README 清单段标题（真实性标注的落点）。 */
+const FIXTURE_LIST_HEADING = '## 文件清单';
+
+/**
+ * 读某 fixture 目录 README 的「文件清单」表 ⇒ { 文件名 → 真实性 }。
+ *
+ * why 只认清单段：README 里还有「真实性标注」词表表（第一列是 `real-machine` / `synthesized`）
+ *   —— 不限定段落就会把词表行当成文件行（把标签读成来源）。
+ */
+function readFixtureReality(dir: string): Map<string, string> {
+  const map = new Map<string, string>();
+  const readme = path.join(FIXTURES_ROOT, dir, 'README.md');
+  if (!fs.existsSync(readme)) return map;
+  const lines = fs.readFileSync(readme, 'utf8').split('\n');
+  let inList = false;
+  for (const line of lines) {
+    if (line.startsWith('## ')) {
+      inList = line.startsWith(FIXTURE_LIST_HEADING);
+      continue;
+    }
+    if (!inList || !line.startsWith('|')) continue;
+    const cells = line.split('|').slice(1, -1).map((cell) => cell.trim());
+    if (cells.length < 2) continue;
+    const name = cells[0].replace(/`/g, '').trim();
+    const tag = cells[1].replace(/`/g, '').trim();
+    if (name.length === 0 || name === '文件' || /^-+$/.test(name)) continue;
+    map.set(name, tag);
+  }
+  return map;
+}
+
+/** 证据引用（仓内相对路径）⇒ 它的真实性标注；不在 fixture 目录里则 null。 */
+function realityOfEvidence(ref: string): string | null {
+  const rel = ref.split('#')[0];
+  const prefix = 'src/app/services/cli-transport/adapters/__fixtures__/';
+  if (!rel.startsWith(prefix)) return null;
+  const rest = rel.slice(prefix.length);
+  const slash = rest.indexOf('/');
+  if (slash < 0) return null;
+  return readFixtureReality(rest.slice(0, slash)).get(rest.slice(slash + 1)) ?? null;
+}
+
+describe('aider 显式化（不许沉默缺席）', () => {
+  test('aider 在具名排除名单里，且排除理由与它的能力声明自洽（无 schema / resume 探测面）', () => {
+    const exclusion = findCapabilityExclusion('aider');
+    expect(exclusion).toBeDefined();
+    expect(exclusion?.manifestProjected).toBe(false);
+    // 理由不许是空话（空理由 = 又一次沉默缺席）。
+    expect(exclusion?.reason ?? '').toMatch(/schema/);
+    expect(exclusion?.reason ?? '').toMatch(/resume/);
+    expect((exclusion?.reason ?? '').length).toBeGreaterThan(40);
+    // 机器可读的自洽：它自己的声明就是「schema 无探测面 + resume 无探测面」。
+    expect(exclusion?.declaration).not.toBeNull();
+    expect(exclusion?.declaration?.schema).toBe('unsupported');
+    expect(exclusion?.declaration?.resume).toBe('none');
+    // 且它确实**不在**七家静态表里（排除是显式的，不是漏的）。
+    expect(Object.keys(ADAPTER_CAPABILITY_DECLARATIONS)).not.toContain('aider');
+  });
+
+  test('custom:<id> 动态段也在具名排除名单里（静态表装不下动态 kind）', () => {
+    const exclusion = findCapabilityExclusion('custom:<id>');
+    expect(exclusion).toBeDefined();
+    expect(exclusion?.manifestProjected).toBe(false);
+    expect(exclusion?.declaration).toBeNull();
+    expect(exclusion?.reason ?? '').toMatch(/动态/);
+  });
+
+  test('排除名单穷举：每个导出能力声明的 adapter 都在「七家注册表 ∪ 排除名单」里（漏登记即红）', () => {
+    const registered = new Set<string>(Object.keys(ADAPTER_CAPABILITY_DECLARATIONS));
+    const excluded = new Set<string>(ADAPTER_CAPABILITY_EXCLUSIONS.map((entry) => entry.kind));
+    const problems: string[] = [];
+    const files = fs.readdirSync(ADAPTERS_DIR).filter((file) => file.endsWith('.ts'));
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const source = fs.readFileSync(path.join(ADAPTERS_DIR, file), 'utf8');
+      const declMatch = source.match(/export const (\w+_ADAPTER_CAPABILITY)\b/);
+      if (!declMatch) continue;
+      // kind 从声明块里取（声明块起点之后第一个 kind: '…'）。
+      const blockStart = source.indexOf(declMatch[0]);
+      const kindMatch = source.slice(blockStart).match(/kind:\s*'([^']+)'/);
+      const kind = kindMatch?.[1] ?? '';
+      if (kind.length === 0) {
+        problems.push(`${file}：导出了 ${declMatch[1]} 但读不出 kind`);
+        continue;
+      }
+      if (!registered.has(kind) && !excluded.has(kind)) {
+        problems.push(`${file}：kind=${kind} 既不在七家注册表、也不在具名排除名单（沉默缺席）`);
+      }
+    }
+    // 反向：排除名单里不许塞一个其实已经进注册表的 kind。
+    for (const kind of excluded) {
+      if (registered.has(kind)) problems.push(`${kind}：同时在七家注册表和排除名单里（口径打架）`);
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test('manifest 侧与排除名单一致：被排除的 adapter 没有 manifest 投影面（projectAdapterManifest 抛错）', () => {
+    expect(() => projectAdapterManifest(createAiderAdapter())).toThrow(/没有 aider 的 Adapter Manifest/);
+    // 反过来：七家每一家的 manifest 投影都在（排除名单不许误伤内置七家）。
+    for (const kind of BUILTIN_KINDS) {
+      expect(() => projectAdapterManifest(manifestForKind(kind))).not.toThrow();
+    }
+  });
+});
+
+describe('fixture 真实性标注（real-machine | synthesized）', () => {
+  test('每个 fixture 目录都有清单，逐文件标了 real-machine / synthesized（漏标即红）', () => {
+    const dirs = fs
+      .readdirSync(FIXTURES_ROOT)
+      .filter((dir) => fs.statSync(path.join(FIXTURES_ROOT, dir)).isDirectory());
+    expect(dirs.length).toBeGreaterThan(0);
+    const problems: string[] = [];
+    for (const dir of dirs) {
+      const files = fs
+        .readdirSync(path.join(FIXTURES_ROOT, dir))
+        .filter((file) => file !== 'README.md');
+      const reality = readFixtureReality(dir);
+      if (reality.size === 0) {
+        problems.push(`${dir}：没有 README 的「${FIXTURE_LIST_HEADING}」清单（真实性无处可查）`);
+        continue;
+      }
+      for (const file of files) {
+        const tag = reality.get(file);
+        if (tag === undefined) {
+          problems.push(`${dir}/${file}：清单里没有它（漏标真实性）`);
+          continue;
+        }
+        if (tag !== 'real-machine' && tag !== 'synthesized') {
+          problems.push(`${dir}/${file}：真实性列=「${tag}」（只能是 real-machine / synthesized）`);
+        }
+      }
+      // 清单里不许写着不存在的文件（清单与目录要一致）。
+      for (const name of reality.keys()) {
+        if (!fs.existsSync(path.join(FIXTURES_ROOT, dir, name))) {
+          problems.push(`${dir}/${name}：清单里写着但文件不存在`);
+        }
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test('能力声明 / manifest 的证据列不许引用 synthesized 样例（合成样例只能进契约测试重放）', () => {
+    const problems: string[] = [];
+    for (const kind of BUILTIN_KINDS) {
+      for (const ref of ADAPTER_CAPABILITY_DECLARATIONS[kind].evidence) {
+        if (realityOfEvidence(ref) === 'synthesized') {
+          problems.push(`${kind} 能力声明引用了合成样例：${ref}`);
+        }
+      }
+      const manifest = manifestForKind(kind);
+      const claims = [
+        manifest.auth,
+        manifest.installSource,
+        ...Object.values(manifest.capabilities),
+      ];
+      for (const claim of claims) {
+        for (const ref of claim.evidence ?? []) {
+          if (realityOfEvidence(ref) === 'synthesized') {
+            problems.push(`${kind} manifest 证据引用了合成样例：${ref}`);
+          }
+        }
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+});
+
 
 describe('transport 全链抽查（fixture 经假工厂跑完 runtime，不真拉进程）', () => {
   test('claude：jsonl 逐行喂入 → session + message + done，无会话入参时不带 --resume 旗标', async () => {

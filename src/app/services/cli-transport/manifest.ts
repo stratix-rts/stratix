@@ -30,6 +30,7 @@ import type { BuiltinAgentKind } from '../../../core/types';
 import type { AgentProbeReadback, AuthObservation, InstallSourceKind } from '../agent-detector';
 
 import { CLI_ADAPTER_FACTORIES, type CliAdapterOptions } from './adapters';
+import { opencodeE2eFixture } from './adapters/capability';
 import {
   CUSTOM_PERMISSION_MODES,
   isCustomPermissionMode,
@@ -164,6 +165,30 @@ export function projectCustomManifestCapabilities(
 
 export type AdapterDeliveryMode = 'worker-commit-and-snapshot' | 'snapshot-only';
 
+/**
+ * ============ 逐能力维度合同（@since task_1797897779014_23 · S2）============
+ *
+ * why 要写在这里：本文件是 manifest 侧的**证据状态**投影，能力声明注册表
+ *   （adapters/capability-registry.ts）是**能力等级**声明 —— 两侧各说一半，
+ *   过去只靠「key 集合 + streaming」两项守卫搭着，中间五六个维度没人管。
+ *   这里把两侧的对照关系**写在数据旁边**，契约测试
+ *   （src/app/__tests__/cli-transport-compat-contract-p0.test.ts）逐维度双向断言。
+ *
+ * 四个维度（registry 侧词表 ⇒ manifest 侧词表）：
+ *
+ * | 维度 | registry 侧（能力等级） | manifest 侧（证据状态） | 语义同一件事吗 |
+ * |------|------------------------|------------------------|----------------|
+ * | ① 机器事件 | `streaming`（line-events / whole-document / plain-text） | `capabilities.machineEvents.status` | **同一件**：stdout 有没有机器可读事件流。line-events/whole-document ⇒ 有；plain-text ⇒ 没有。 |
+ * | ② 结构化输出 | `schema`（wired / cli-supported-not-wired / unsupported） | `capabilities.finalStructuredOutput.status` | **不同件但有蕴含**：schema 讲「JSON Schema 终局校验旗标」，finalStructuredOutput 讲「终局输出的形状」⇒ 前者 wired ⇒ 后者必须有输出证据；但后者 verified 不代表前者被用过。 |
+ * | ③ 会话 | `resume`（session-id-flag / server-persistent / none） | `capabilities.session.status` | **同一件**：会话 id 能否拿到并续接。 |
+ * | ④ 安装来源 | `binary`（执行体） | `installSource`（来源分类） | **同一件**：执行体是谁 ⇒ 来源是什么（binary=npx ⇒ npx-runner；binary=mise ⇒ mise）。 |
+ *
+ * 口径纪律：
+ *   1. 本文件只写**现状**（证据状态），不写期望；
+ *   2. 「反向」不是「transpose」—— 两侧词表不同源，反向断言必须**逐条另立**（见契约测试的矩阵）；
+ *   3. 证据状态五值（verified / documented / unknown / unsupported / blocked）的语义见文件头，
+ *      本表不复制那套分级。
+ */
 /** 能力声明组：可指挥性 / 机器事件 / 最终结构化输出 / session / 视觉 / 模型 / 交付。 */
 export interface AdapterCapabilities {
   /** 可指挥性：headless 非交互能否真跑通（exit 0 级别的实测/文档）。 */
@@ -426,13 +451,13 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
       },
       machineEvents: {
         status: 'documented',
-        note: '事件信封两家族（A 扁平形状为 task_023 时代本机实测记录，B SDK properties.part）；形状凭代码头注与既有测试，仓内无固定真实 fixture ⇒ 不升 verified。',
-        evidence: [ADAPTERS_TEST],
+        note: '2.6.4 **真机信封已入仓**（__fixtures__/task-1797632946535_6/）：事件行 = {type,timestamp,sessionID,载荷}，载荷在**顶层 part**，错误帧载荷是 error（401 provider.auth；429 provider.free-limit 另带 retryAfterMs）。**旧文案「仓内无固定真实 fixture」已失效**（task_1797897779014_23 · S2 修正 —— 能力声明早就引用了这些真机样例，是本投影面没跟上）。维持 documented 不升 verified：真机样例只到**信封层**，**成功回合**（text / tool_use 载荷）仍无真机样例。',
+        evidence: [opencodeE2eFixture('opencode-2.6.4-run-exec-turn.jsonl'), ADAPTERS_TEST],
       },
       finalStructuredOutput: {
         status: 'documented',
-        note: '`run --format json`；无真实样例 fixture。',
-        evidence: [AGENT_MATRIX],
+        note: '`run --format json`；2.6.4 真机样例只到信封层（step_start + error 信封），**成功回合的终局输出仍无真机样例** ⇒ 维持 documented（task_1797897779014_23 · S2 更正旧文案「无真实样例 fixture」）。',
+        evidence: [AGENT_MATRIX, opencodeE2eFixture('opencode-2.6.4-run-exec-turn.jsonl')],
       },
       session: {
         status: 'documented',
@@ -515,8 +540,8 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
       },
       machineEvents: {
         status: 'verified',
-        note: 'NDJSON 运行事件：session/status 实测 + text/thinking/tool_call/tool_result 形状经 dsh-headless@0.2.1-rc.5 源码 projectJsonRun 双向印证；样例回放测试覆盖。',
-        evidence: [DSH_TEST, AGENT_MATRIX],
+        note: 'NDJSON 运行事件：session/status 实测 + text/thinking/tool_call/tool_result 形状经 dsh-headless@0.2.1-rc.5 源码 projectJsonRun 双向印证；样例回放测试覆盖。真机 NDJSON 证据 = task-219 桩上游实测夹具（task_1797897779014_23 · S2 补进证据列：能力声明早就引用它，本投影面没跟上）。',
+        evidence: [DSH_TEST, AGENT_MATRIX, dshEndpointFixture('dsh-0.2.2-rc.5-openai-gateway.jsonl')],
       },
       finalStructuredOutput: {
         status: 'verified',
