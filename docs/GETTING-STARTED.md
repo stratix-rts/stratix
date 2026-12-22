@@ -115,6 +115,34 @@ systemctl --user daemon-reload
 NRestarts=0 **不自动拉起**；配上后复测 8 秒内自动拉起、API 恢复、NRestarts +1。
 `journalctl --user -u stratix-autopilot.service` 看服务日志。
 
+### 1.3.1 单元内存护栏（MemoryHigh / MemoryMax）
+
+自动驾驶服务单元自身**没有 systemd 层内存限额**（实测 `memory.max=max` / `memory.high=max`）：
+2026-12-22 17:10:43 systemd-oomd 因 app.slice 内存压力（52.74% > 50%，持续 > 20s）把本单元
+选为候选并杀掉 35 个进程，单元 `Failed with result 'oom-kill'`，在途任务陪葬（journal 原文见
+[scripts/start-autopilot-memory-guard.md](../scripts/start-autopilot-memory-guard.md) §0）。
+
+护栏取值与落点（**先压 6G / 兜底 9G**，另有击杀顺序与恢复步骤）：
+
+```bash
+# ① 零停机当场生效（不重启、不打断在途任务）
+systemctl --user set-property --runtime stratix-autopilot.service \
+  MemoryHigh=6G MemoryMax=9G
+
+# ② 持久化（跨单元重建；drop-in 生成物见 scripts/apply-autopilot-memory-guard.sh --install）
+#    ~/.config/systemd/user/stratix-autopilot.service.d/memory-guard.conf
+#    [Service] / MemoryAccounting=yes / MemoryHigh=6G / MemoryMax=9G / OOMPolicy=kill / ManagedOOMPreference=avoid
+
+# ③ 启动合同源头（stratix-autopilot-restart.sh 每次重建都带上这两行）
+#    <dataDir>/autopilot-unit-props.extra 追加：MemoryHigh=6G / MemoryMax=9G
+```
+
+生效验证：`systemctl --user show stratix-autopilot.service -p MemoryHigh -p MemoryMax`
+⇒ 期望 `6442450944` / `9663676416`（systemd 以**字节**回显，不回显 6G/9G 字面量）。
+
+> **注意**：transient 单元的 drop-in 只在单元**重建**时重新装载 ⇒ `systemctl --user restart` **不会**
+> 让新的限额生效（它复用同一个 transient 单元定义）；要么走 `set-property`（①），要么重建单元。
+
 ### 1.4 数据目录（已核对解析契约 ✅）
 
 `STRATIX_DATA_DIR`（绝对路径）> `DATA_DIR` > legacy `<cwd>/stratix-data`（存在才用）> 平台目录
