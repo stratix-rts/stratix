@@ -27,6 +27,7 @@ import { createCoreMcpHost } from '../context';
 import { McpToolError } from '../envelope';
 import { dispatchPolicySetTool } from '../tools/dispatch-policy';
 import { copilotStatusTool, missionReadyTool } from '../tools/governance';
+import { missionConfirmTool } from '../tools/mission';
 import type { McpHost, ToolSpec } from '../types';
 
 const OTHER_INSTANCE = 'wsp_other';
@@ -102,6 +103,29 @@ async function callExpectError(
     await tool.handler(args, host);
   } catch (error) {
     if (error instanceof McpToolError) return { code: error.code, message: error.message };
+    throw error;
+  }
+  throw new Error('期望报错，但工具正常返回了');
+}
+
+/**
+ * 同上，但**连 details 一起接住** —— 在制闸的机器码（wip_limit_reached）与结构化事实
+ * （上限、在制数、占用明细）都在 details 里，只看 code / message 看不全。
+ */
+async function callExpectToolError(
+  tool: ToolSpec,
+  args: Record<string, unknown>,
+): Promise<{
+  code: string;
+  message: string;
+  details?: Readonly<Record<string, unknown>>;
+}> {
+  try {
+    await tool.handler(args, host);
+  } catch (error) {
+    if (error instanceof McpToolError) {
+      return { code: error.code, message: error.message, details: error.details };
+    }
     throw error;
   }
   throw new Error('期望报错，但工具正常返回了');
@@ -221,5 +245,54 @@ describe('在制上限 · 走调度策略（task_1797184030939_47）', () => {
     const data = await callData<ReadyData>(missionReadyTool, {});
     expect(data.wip_limit).toBe(2);
     expect(data.capacity_available).toBe(0);
+  });
+});
+
+/**
+ * 在制闸（@since task_1797942340730_12）—— 受理前预检，零副作用拒收。
+ * 钉的是**闸与看板读同一份上限**：看板报 wip_limit 是几，闸就按几判。
+ */
+describe('在制闸 · 确认受理前预检（task_1797942340730_12）', () => {
+  it('策略值 1（在制 3）⇒ confirm 被闸拒：details.code=wip_limit_reached，带占用明细', async () => {
+    await writePolicy(policyWithWip({ limit: 1 }));
+
+    const error = await callExpectToolError(missionConfirmTool, { mission_id: 'm-pending' });
+    expect(error.code).toBe('invalid_arguments');
+    expect(error.details?.code).toBe('wip_limit_reached');
+    // 上限取的是**策略里那个数**（1）—— 缺省是 2，钉住「同一份事实源」。
+    expect(error.details?.wip_limit).toBe(1);
+    expect(error.details?.in_progress).toBe(3);
+    // 错误带当前占用明细（occupant id + 相位 + 占用理由）。
+    expect(error.message).toContain('m-confirmed');
+    expect(error.message).toContain('not_dispatched');
+    const occupants = (error.details?.occupants ?? []) as Array<{
+      id: string;
+      phase: string;
+      reason: string;
+    }>;
+    expect(occupants.map((item) => item.id)).toEqual(['m-confirmed', 'm-confirmed-2', 'm-running']);
+    expect(occupants.every((item) => item.phase !== '' && item.reason !== '')).toBe(true);
+  });
+
+  it('策略值 4（在制 3，未满）⇒ 闸放行：不再报 wip_limit_reached', async () => {
+    await writePolicy(policyWithWip({ limit: 4 }));
+
+    const error = await callExpectToolError(missionConfirmTool, { mission_id: 'm-pending' });
+    // 放行后请求走到 core 那一步（这台 dispatch 是空实现 ⇒ 相位没动 ⇒ core 的相位拒绝）；
+    // 关键：拒绝原因不是「在制名额已满」。
+    expect(error.details?.code).not.toBe('wip_limit_reached');
+  });
+
+  it('闸拒时零副作用：名册里不多一条、状态机一步不动', async () => {
+    await writePolicy(policyWithWip({ limit: 1 }));
+    const before = host.getWorldState().missions ?? [];
+
+    await callExpectToolError(missionConfirmTool, { mission_id: 'm-pending' });
+
+    const after = host.getWorldState().missions ?? [];
+    expect(after.length).toBe(before.length);
+    expect(after.map((item) => `${item.id}:${item.phase}`)).toEqual(
+      before.map((item) => `${item.id}:${item.phase}`),
+    );
   });
 });

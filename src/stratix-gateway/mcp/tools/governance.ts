@@ -22,7 +22,6 @@ import type {
   RequirementGateState,
   RequirementGateStatus,
 } from '../../../app/services/requirement-gate';
-import { resolveMissionWipLimit } from '../../../core/dispatch-policy';
 import {
   buildMissionQueue,
   buildWipOccupancy,
@@ -85,8 +84,18 @@ import { earliestPendingQuestionOfMission, gateDependencyOptions } from './missi
 import { mergeMissionMetadata, readMissionMetadataLedger } from './mission-metadata-store';
 // 活跃 driver 判定（@since task_1797304699299_13 废弃标记口用）：判法只此一份（pull.ts 导出）。
 import { authorizeDriver } from './pull';
+// 在制事实源（@since task_1797942340730_12）：在制上限、空占超时阈值、空占未派出的判定 —— 单一实现，
+//   mission.ts 的在制闸与本文件的在制看板读的是同一份（抄两份必然漂移）。
+import {
+  MISSION_STALE_UNDISPATCHED_MS,
+  readPolicyMissionWipLimit,
+  staleUndispatched,
+} from './wip-facts';
 // 调用方身份取法（@since task_1797399499333_14）：「driver 入参 → 端点缺省」共用同一份实现
 //   （tools/driver-identity.ts；dispatch-policy.ts 两件也用它 —— 判法只此一份）。
+
+// 空占超时阈值（在制事实源里那一份）—— 从治理读口再导出一次，方便调用方 / 用例只认这一个入口。
+export { MISSION_STALE_UNDISPATCHED_MS };
 
 /**
  * 选填有限数字（毫秒时间戳这类量）：args.ts 只给了整数口，时间窗要收任意毫秒时间戳
@@ -131,21 +140,10 @@ function readInstanceId(args: Readonly<Record<string, unknown>>, state: WorldSta
 }
 
 /**
- * 调度策略里的在制上限（task_1797184030939_47）—— 没接策略服务的宿主 / 策略文件坏了 / 策略里
- *   没有这一段，都如实回落缺省上限（2，现行为不变）。
- * why 读不出来不报错：这两个工具是只读读口，主角是「现在有几条在制、还有没有位置派活」，
- *   策略读不出来不该让整个读口挂掉（缺省上限就是明说的保守值）。
+ * 调度策略里的在制上限 —— **单一实现**在 `wip-facts.ts`（task_1797942340730_12）。
+ * why 挪走：本文件与 `mission.ts`（在制闸）都要读它，两处各抄一份必然漂移 ——
+ *   漂了就出现「看板说满了、闸说没满」这种没法自证的场面。
  */
-function policyMissionWipLimit(host: McpHost, instanceId: string): number {
-  const service = host.dispatchPolicy;
-  if (!service) return DEFAULT_MISSION_WIP_LIMIT;
-  try {
-    const snapshot = service.get();
-    return resolveMissionWipLimit(snapshot.policy, instanceId);
-  } catch {
-    return DEFAULT_MISSION_WIP_LIMIT;
-  }
-}
 
 /**
  * 在制上限的取值口径（task_1797184030939_47）：
@@ -161,7 +159,7 @@ function readWipLimit(
 ): number {
   const explicit = optionalInteger(args, 'wip_limit', { min: 0, max: MAX_MISSION_WIP_LIMIT });
   if (explicit !== undefined) return explicit;
-  return policyMissionWipLimit(host, instanceId);
+  return readPolicyMissionWipLimit(host, instanceId);
 }
 
 function missionItem(
@@ -267,7 +265,12 @@ function occupantAdvice(
  *   ⇒ 这段把「被计数的那个集合」原样摊开：id、相位、占用理由、挂载任务、以及**能怎么收**。
  *   形状由 core/mission 的 buildWipOccupancy 决定（口径只有一份，见该文件头）。
  */
-function occupantProjection(state: WorldState, occupant: WipOccupant) {
+function occupantProjection(state: WorldState, occupant: WipOccupant, now: number) {
+  // 空占未派出（@since task_1797942340730_12）：确认后超过阈值仍未派出角色任务（名下 0 挂载）
+  //   ⇒ 白占一个在制名额。这两把键**有内容才出**（不成立时整个键不存在，老调用方的键集不变）。
+  //   why 要点名：真机事故（2026-12-22）里父会话只能自己从 created_at 拼出「这几条空占」——
+  //   治理读数不给这块告警，父会话就得每次人工比对。
+  const stale = staleUndispatched(occupant, now);
   return {
     id: occupant.id,
     title: occupant.title,
@@ -290,6 +293,12 @@ function occupantProjection(state: WorldState, occupant: WipOccupant) {
     })),
     // 没收尾的挂载任务（任务通道要收的就是这几条）。
     active_task_ids: [...occupant.active_task_ids],
+    // 空占未派出告警（@since task_1797942340730_12）：**有内容才出键** ——
+    //   stale_undispatched = 显式标记（true = 白占已超时）；stale_advice = 建议处置文案
+    //   （含 stratix_mission_cancel 收口通道）。不成立时这两把键整个不存在。
+    ...(stale
+      ? { stale_undispatched: stale.stale, stale_advice: stale.advice }
+      : {}),
     // 收尾通道：每条占用者都能被收掉（任务通道 → 编组通道）。
     // @since task_1797856647383_22：白占名额（not_dispatched / settled_not_closed）的条目
     //   追加改派出口（cross_lane_reassign / mission_withdraw + 覆写后的建议）——
@@ -318,9 +327,12 @@ function occupantProjection(state: WorldState, occupant: WipOccupant) {
  *   `stratix_task_cancel` 撤）。不说清的话，调用方会把「明细里没有」读成「没有这活儿」。
  */
 function wipOccupantsSection(state: WorldState, occupancy: WipOccupancy) {
+  // 「现在」只取一次（空占未派出的超时判定用它）—— 同一次读数里所有条目用同一个时刻，
+  //   不然逐条取时钟会让边界条目在同一次回执里自相矛盾。
+  const now = Date.now();
   return {
     count: occupancy.count,
-    items: occupancy.occupants.map((occupant) => occupantProjection(state, occupant)),
+    items: occupancy.occupants.map((occupant) => occupantProjection(state, occupant, now)),
     read_scope: {
       instance: occupancy.instance_id,
       missions_source: 'world_state.missions',
@@ -399,6 +411,12 @@ export const missionReadyTool: ToolSpec = {
       '（confirmed 相位撤不掉时用 stratix_mission_halt 叫停）—— 列出来的每条都能被收掉。',
     '占用明细的口径声明（wip_occupants.read_scope）：明细取自世界态；账本里还没进世界态的排队单' +
       '不在这段里（用 stratix_task_list 读、用 stratix_task_cancel 撤）。',
+    `空占未派出告警（@since task_1797942340730_12）：confirmed 相位 + 名下 0 挂载 + 距创建超过 ${MISSION_STALE_UNDISPATCHED_MS / 3_600_000} 小时的占用者，` +
+      '在明细里多出 stale_undispatched（标记）+ stale_advice（建议处置文案，含 stratix_mission_cancel 收口通道）；' +
+      '不成立时这两把键不存在（键集不变）。',
+    '在制闸（@since task_1797942340730_12）：确认一条 pending 编组任务前会先看在制名额 —— ' +
+      '在制（confirmed / running）达到 wip_limit 时 stratix_mission_confirm 会被拒（零副作用拒收，' +
+      '回执带占用明细），所以本工具报的 capacity_available 就是还能确认几条。',
     '错误：invalid_arguments / internal_error。',
   ].join('\n'),
   inputSchema: {
@@ -1217,6 +1235,8 @@ export const copilotStatusTool: ToolSpec = {
     '在制占用明细（wip_occupants 段）：与 stratix_mission_ready 同口径同一份投影（count === in_progress）—— ' +
       '每条给出占用者 id、相位、占用理由（在跑 / 待批准 / 排队僵尸 / 确认未派出 / 挂载全收尾但没收尾）' +
       '与收尾通道（先 stratix_task_cancel 收挂载任务，再 stratix_mission_cancel 撤编组任务）。',
+    `空占未派出告警（@since task_1797942340730_12）：confirmed 相位 + 名下 0 挂载 + 距创建超过 ${MISSION_STALE_UNDISPATCHED_MS / 3_600_000} 小时的占用者，` +
+      '明细里多出 stale_undispatched（标记）+ stale_advice（建议处置文案，含 stratix_mission_cancel 收口通道）；不成立时这两把键不存在。',
     '缺口账本：gap_ledger 段给出本实例被拒最多的工具 / 错误码（Top 10）与最近样例；读不到时如实报 unavailable，不表示没有缺口。',
     '需求门：requirement_gates 段按实例过滤，只列本实例里还没通过的需求门（哪道门在等回答、哪道门打回了什么，带任务的标题与相位）；已收尾（done / cancelled）或已从战场移除的任务上的门计入 omitted_terminal，别的副本的门计入 omitted_other_instance；本进程没有账本时如实报 not_available，不表示没有门。',
     '需要你（needs_you 段，只读投影）：在等人的事项清单 —— 任务待批准 / 编组待确认 / 需求门没过 / 自循环等副驾或等人 / 拉取式任务的阻塞提问 / 未并回交付（已完成但没并回基线，是否并回等人裁决，清单另见 stratix_unmerged_deliveries）；按已等待时长降序、不知道等了多久的排最后；窗口最多 20 条，其中编组待确认最多 8 条、地图段最多 4 条（积压的编组不把批准 / 提问挤出窗口），counts 按全量；每条带 blockedKind 与 action（处理它的工具名与参数）。',

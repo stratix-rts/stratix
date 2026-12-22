@@ -194,6 +194,9 @@ import {
 import { settleOrphanMountedTasks } from './orphan-settle';
 // units 入参解析（mission_1797351184284_76）：角色 id → 战场单位 id 的确定性映射 + 明确拒绝。
 import { resolveUnitsArgument } from './unit-roster';
+// 在制事实源（@since task_1797942340730_12）：在制上限与在制占用投影 —— 与治理读口同一份实现，
+//   看板与闸读的是同一个集合 / 同一个上限（抄两份必然漂移）。
+import { missionWipOccupancy, readPolicyMissionWipLimit } from './wip-facts';
 
 /**
  * 任务标题的码点上限（MCP 侧自设）。
@@ -2502,6 +2505,62 @@ export const missionCheckpointTool: ToolSpec = {
 };
 
 /**
+ * **在制闸**（@since task_1797942340730_12）：确认**受理前**先看在制名额 —— 满了就零副作用拒收。
+ *
+ * why 有这道闸（真机事故 2026-12-22）：`stratix_mission_ready` 如实报
+ *   `in_progress: 8 / wip_limit: 4 / capacity_available: 0`，六条 P1 编组任务照样 confirm 成功 ——
+ *   在制上限此前只是**展示口径**，不是**受理守门**（死条文）。本闸把同一份上限接回受理路径。
+ *
+ * 口径（与 `stratix_mission_ready` 同一份实现，见 `wip-facts.ts`）：
+ *   - 上限 = 调度策略里的在制上限段（missionWip：逐实例覆盖优先于全局 limit），没策略 ⇒ 缺省 2；
+ *   - 在制 = 本副本 confirmed / running 的编组任务条数（`buildWipOccupancy`，与 in_progress 同集合）；
+ *   - 判据 = 在制 >= 上限 ⇒ 拒（**恰好等于上限也拒** —— 那意味着「再来一条就超了」）；
+ *   - 本次要确认的这条自己若已占名额（confirmed 相位的二次确认 —— token 预算闸那一步），
+ *     **不重复计数**：confirmed → running 不新增在制名额（它已经在占），算两次会把「放行」
+ *     误判成超限 —— 那会让 token 预算闸的第二步永远放不出来。
+ *
+ * 零副作用：判定在 `host.dispatchCommand` **之前**做 —— 拒了就不发命令，名册里不多一条、
+ *   任务里不多一张、状态机一步不动（回读前后逐字相同）。
+ */
+interface WipGateBlock {
+  /** 在制上限（读到的那个数）。 */
+  readonly wip_limit: number;
+  /** 在制条数（口径与 in_progress 一致 —— 含本次要确认的这条自己时也含）。 */
+  readonly in_progress: number;
+  /** 判定用的在制条数（不含本次这条自己占的名额）。 */
+  readonly counted: number;
+  /** 当前占用明细（occupant id + 相位 + 占用理由）—— 回执要能点名「谁占着」。 */
+  readonly occupants: ReadonlyArray<{
+    readonly id: string;
+    readonly phase: string;
+    readonly reason: string;
+  }>;
+}
+
+function wipGateBlock(
+  state: WorldState,
+  mission: MissionView,
+  host: McpHost
+): WipGateBlock | null {
+  const instanceId = scopeOf(mission.instanceId ?? null);
+  const occupancy = missionWipOccupancy(state, instanceId);
+  const wipLimit = readPolicyMissionWipLimit(host, instanceId);
+  const selfCounted = occupancy.occupants.some((item) => item.id === mission.id);
+  const counted = occupancy.count - (selfCounted ? 1 : 0);
+  if (counted < wipLimit) return null;
+  return {
+    wip_limit: wipLimit,
+    in_progress: occupancy.count,
+    counted,
+    occupants: occupancy.occupants.map((item) => ({
+      id: item.id,
+      phase: item.phase,
+      reason: item.reason,
+    })),
+  };
+}
+
+/**
  * `stratix_mission_confirm` —— 确认一条待确认的编组任务（pending）并让它开工。
  *
  * why 独立成工具（@since v3.6，task_120）：此前 auto_confirm=false 造出的 pending 编组任务在 MCP 内是**死路** ——
@@ -2533,8 +2592,9 @@ export const missionConfirmTool: ToolSpec = {
     'details.gates 给结构化事实，hint 给出路：重派问初任务或新建门任务）。原样重试没用（retryable=false）。',
     '确认不派活：确认只是让编组任务开工，具体做什么仍要派带 mission_id 的角色任务。',
     'token 确认闸：拆单预估总量超阈值时首次调用不停在 pending，而停在 confirmed，错误 details.code=token_budget_confirmation_required 并带预估总量、阈值与确认入口；父会话再次调用本工具才放行。未超阈值或拆单传 token_budget_threshold=null 时行为不变。',
+    '在制闸：确认**之前**先看在制名额（与 stratix_mission_ready 同一份口径 —— 上限取调度策略里的在制上限段 missionWip，缺省 2；本副本 confirmed / running 的编组任务各占一个名额）—— 在制达到上限时本次确认被拒（invalid_arguments，details.code=wip_limit_reached，带当前占用明细：id / 相位 / 占用理由），**零副作用**（不发命令、不改状态）；腾出名额后再确认一次即可。',
     '错误：mission_not_found（任务不存在）/ illegal_transition（相位不对：draft 无编组可确认 / 已确认过 / token 超阈值待显式确认）/',
-    'mission_terminal（任务已收尾）/ invalid_arguments（mission_id 为空）。',
+    'mission_terminal（任务已收尾）/ invalid_arguments（mission_id 为空 / 在制名额已满）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -2589,6 +2649,40 @@ export const missionConfirmTool: ToolSpec = {
         : [];
     if (gateBlockers.length > 0) {
       throw gateBlockError(before, gateBlockers);
+    }
+
+    // 在制闸（@since task_1797942340730_12）：受理前预检 —— 名额满了 ⇒ **零副作用拒收**
+    //   （不发命令：名册不多一条、状态机一步不动）。
+    //   why 只对 pending / confirmed 判：draft / running 本来就会被 core 拒（illegal_transition），
+    //   抢在前面报「名额满」会把死因说错（那两条相位与在制名额无关）。
+    if (before.phase === 'pending' || before.phase === 'confirmed') {
+      const wipBlocked = wipGateBlock(host.getWorldState(), before, host);
+      if (wipBlocked) {
+        // 明细点名（occupant id + 相位 + 理由），消息里带前 10 条、details 里带全量。
+        const listed = wipBlocked.occupants
+          .slice(0, 10)
+          .map((item) => `${item.id}（${item.phase} / ${item.reason}）`)
+          .join('、');
+        throw new McpToolError(
+          'invalid_arguments',
+          `在制名额已满（in_progress=${wipBlocked.in_progress} / wip_limit=${wipBlocked.wip_limit}）：` +
+            `本副本 confirmed / running 的编组任务已占满在制上限，确认「${before.title}」被拒（零副作用）。` +
+            `当前占用明细：${listed}${wipBlocked.occupants.length > 10 ? ' 等' : ''}`,
+          {
+            retryable: true,
+            hint:
+              '用 stratix_mission_ready 看在制占用明细（wip_occupants），先收掉腾位再确认；' +
+              '要临时放宽用 stratix_dispatch_policy_set 调在制上限（missionWip）。',
+            details: {
+              code: 'wip_limit_reached',
+              wip_limit: wipBlocked.wip_limit,
+              in_progress: wipBlocked.in_progress,
+              counted_excluding_self: wipBlocked.counted,
+              occupants: wipBlocked.occupants,
+            },
+          },
+        );
+      }
     }
 
     // 确认 —— 只发命令，落相位由 core 裁决（decide + start 在 core 内部合并 → running；
