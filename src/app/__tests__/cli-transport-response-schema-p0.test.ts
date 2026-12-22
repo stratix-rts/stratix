@@ -30,13 +30,31 @@
  *
  * 注入纪律：不真调外部二进制（假 ProcessFactory）、不真碰文件系统（codex 的 schema
  *   路径只是 argv 字面量，adapter 零 IO）；fixtures 只读。
+ *
+ * ── task_1797914438765_3（S3）追加 ──────────────────────────────────────
+ *   6. **生产调用方真传 schema**：reviewer（src/app/services/eval-optimize-agent.ts）在
+ *      「schema 面」上真传 `SpawnOptions.responseSchema`（此前**零**生产调用方传过）。
+ *   7. **reviewer 口径写死**：判据只有一个（绑定的 adapter 声明 inline-schema 能力）
+ *      ——claude-code ⇒ schema 面；其余六家 + 动态段（custom / aider）⇒ 严格 JSON 校验面；
+ *      逐 kind 钉死（第⑫例）。
+ *   8. **真实样例驱动**：claude 2.1.354 真机回合（带 `--json-schema`）的 fixture 经假工厂
+ *      跑完 runtime ⇒ 终局 `structured_output` 上送成最后一条 message（第⑮⑯例）。
+ *
+ * ── task_1797916649390_17（S3 续作）追加 ──────────────────────────────────
+ *   9. **口径不许两可**：reviewer 的口径判定是 adapter 接线声明的**函数**（不是手写白名单）——
+ *      逐 kind 穷举注册表 + 动态段，resolver 输出必须与 `responseSchemaSupport.form`
+ *      逐字一致，且返回值只能是 `schema` / `strict-json` 两个字面量（第⑱例）。
+ *  10. **codex 侧旗标形态真机复核**：codex 0.179.0 的 `--output-schema <FILE>` 吃**文件路径**
+ *      （help 实读 + schema 文件缺席时 codex 自报「读文件失败」的反证）⇒ codex 的 reviewer 口径
+ *      **写死为严格 JSON 校验面**（不是「忘了做」）；真机回合的终局 JSON 在 `agent_message`
+ *      正文里，严格 JSON 校验面直接可用（第⑲⑳例）。
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { AGENT_KINDS } from '../../core/types';
-import { CLI_ADAPTER_FACTORIES } from '../services/cli-transport';
+import { AGENT_KINDS, type CharacterView } from '../../core/types';
+import { CLI_ADAPTER_FACTORIES, type CliAdapterOptions } from '../services/cli-transport';
 import {
   ADAPTER_CAPABILITY_DECLARATIONS,
   deriveAdapterCapabilityFacts,
@@ -52,8 +70,17 @@ import type {
   TransportErrorCode,
   TransportEvent,
 } from '../services/cli-transport/transport';
-import { ADAPTER_CAPABILITY_UNSUPPORTED_CODE } from '../services/cli-transport/transport';
-import { parseEvalOptimizeReviewOutput } from '../services/eval-optimize-agent';
+import {
+  ADAPTER_CAPABILITY_UNSUPPORTED_CODE,
+  adapterResponseSchemaSupport,
+} from '../services/cli-transport/transport';
+import {
+  createTaskEvalOptimizeAgent,
+  EVAL_OPTIMIZE_REVIEW_SCHEMA,
+  parseEvalOptimizeReviewOutput,
+  resolveEvalOptimizeReviewSchemaMode,
+} from '../services/eval-optimize-agent';
+import type { EvalOptimizeReviewInput } from '../services/eval-optimize-loop';
 import { collect, createFakeProcessFactory } from './helpers/fake-process';
 
 const FIX_DIR = path.join(
@@ -345,5 +372,337 @@ describe('P0-3 守卫：response schema 装配 / 能力门禁 / 既有合同零�
     expect(codes).toHaveLength(8);
     const asMember = (code: TransportErrorCode): TransportErrorCode => code;
     for (const code of codes) expect(asMember(code)).toBe(code);
+  });
+});
+
+// ============================================================================
+// 七、S3（task_1797914438765_3）：生产调用方真传 schema + reviewer 口径写死 + 真实样例驱动
+// ============================================================================
+
+/** S3 真机样例目录（claude 2.1.354 · --json-schema）。 */
+const S3_FIX_DIR = path.join(
+  __dirname,
+  '../services/cli-transport/adapters/__fixtures__/task-1797914438765_3'
+);
+
+/** S3 续作真机样例目录（codex 0.179.0 · --output-schema）。 */
+const CODEX_FIX_DIR = path.join(
+  __dirname,
+  '../services/cli-transport/adapters/__fixtures__/task-1797916649390_17'
+);
+
+/** 读某个 fixture 目录里的文本并按行拆（去空行）。 */
+function readFixtureLines(dir: string, name: string): string[] {
+  return fs
+    .readFileSync(path.join(dir, name), 'utf8')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+/** 读 S3 目录（claude 侧）里的 fixture 文本并按行拆（去空行）。 */
+function readS3FixtureLines(name: string): string[] {
+  return readFixtureLines(S3_FIX_DIR, name);
+}
+
+/** 造一个 reviewer 角色（agentKind 决定 reviewer 走哪条口径面）。 */
+function reviewerCharacter(agentKind: string): CharacterView {
+  return { id: 'reviewer', name: 'reviewer', persona: '', level: 1, experience: 0, agentKind } as CharacterView;
+}
+
+/** 复核输入（最小可用形状）。 */
+function reviewInput(overrides: Partial<EvalOptimizeReviewInput> = {}): EvalOptimizeReviewInput {
+  return {
+    signal: new AbortController().signal,
+    remainingMs: 60_000,
+    remainingOutputEvents: 10,
+    remainingCostUnits: null,
+    loopId: 'loop-s3',
+    taskId: 'task-s3',
+    attempt: 1,
+    implementerId: 'worker',
+    reviewerId: 'reviewer',
+    originalPrompt: '把测试修到通过',
+    implementation: {
+      summary: '已修复',
+      usage: { outputEvents: 1, costUnits: 0 },
+      claimedCompleted: true,
+      sessionId: null,
+    },
+    verification: [],
+    verificationPassed: true,
+    diff: {
+      baseCommit: 'base',
+      headCommit: 'head',
+      patch: '',
+      truncated: false,
+      changes: { files: [], untracked: [] },
+    },
+    workspace: { cwd: '/tmp/s3', branch: 'master', baseCommit: 'base' },
+    previousAttempts: [],
+    ...overrides,
+  };
+}
+
+describe('S3 守卫（task_1797914438765_3）：生产调用方真传 schema / 口径写死 / 真实样例驱动', () => {
+  // ==========================================================================
+  // 一、reviewer 口径写死（判据只有一个：adapter 的接线声明）
+  // ==========================================================================
+
+  test('⑫ reviewer 口径表逐 kind 钉死：claude-code ⇒ schema 面；其余六家 + 动态段 ⇒ 严格 JSON 校验面', () => {
+    // schema 面：唯一判据是 adapter 声明了 inline-schema 能力（不是手写白名单）。
+    expect(createClaudeAdapter({}).responseSchemaSupport).toEqual({
+      flag: '--json-schema',
+      form: 'inline-schema',
+    });
+    expect(resolveEvalOptimizeReviewSchemaMode('claude-code')).toBe('schema');
+    // 其余六家：codex 的旗标吃**文件路径**（本单口径不在生产路径落盘 schema 文件），
+    // 另外五家未接线 ⇒ 一律严格 JSON 校验面（不许两可）。
+    for (const kind of ['codex', 'kimi', 'opencode', 'openclaw', 'dsh', 'minimax'] as const) {
+      expect(resolveEvalOptimizeReviewSchemaMode(kind)).toBe('strict-json');
+    }
+    // 动态段（custom:<id> / aider）：不在内置注册表 ⇒ 按「未接线」处理。
+    expect(resolveEvalOptimizeReviewSchemaMode('custom:agent-1')).toBe('strict-json');
+    expect(resolveEvalOptimizeReviewSchemaMode('aider')).toBe('strict-json');
+  });
+
+  // ==========================================================================
+  // 二、生产路径真传 SpawnOptions.responseSchema（此前零生产调用方传过）
+  // ==========================================================================
+
+  test('⑬ claude-code reviewer ⇒ 生产路径真传 responseSchema；argv 逐字含 --json-schema <该 JSON>', async () => {
+    const spawns: Array<{ prompt: string; options?: SpawnOptions }> = [];
+    const agent = createTaskEvalOptimizeAgent({
+      resolveCharacter: (id) => (id === 'reviewer' ? reviewerCharacter('claude-code') : undefined),
+      createTransport: () => ({
+        spawn(prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> {
+          spawns.push({ prompt, options });
+          return (async function *(): AsyncGenerator<TransportEvent> {
+            // schema 面：正文可能带散文，终局结构化结果是**最后一条** message。
+            yield { type: 'message', text: '先说两句过程分析。' };
+            yield {
+              type: 'message',
+              text: JSON.stringify({ decision: 'pass', summary: '守卫齐了', differences: [] }),
+            };
+            yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+          })();
+        },
+      }),
+    });
+
+    const result = await agent.review(reviewInput());
+
+    expect(result.decision).toBe('pass');
+    // 真传：spawnOptions.responseSchema 就是那份合同（逐字相等，不是「差不多」）。
+    expect(spawns).toHaveLength(1);
+    expect(spawns[0]?.options?.responseSchema).toEqual(EVAL_OPTIMIZE_REVIEW_SCHEMA);
+    // 只传内联形态（file-path 形态与「两项同传」都是契约错配 ⇒ runtime 会拒）。
+    expect(spawns[0]?.options?.responseSchemaPath).toBeUndefined();
+    // 旗标形态：claude adapter 真把它装进 argv。
+    const args = createClaudeAdapter({}).buildArgs('hi', {
+      responseSchema: spawns[0]?.options?.responseSchema,
+    });
+    expect(args[args.indexOf('--json-schema') + 1]).toBe(JSON.stringify(EVAL_OPTIMIZE_REVIEW_SCHEMA));
+  });
+
+  test('⑭ strict-json 面（kimi reviewer）⇒ 不传任何 schema；合同仍严格（散文 + JSON 拼接 ⇒ 抛错）', async () => {
+    const spawns: Array<{ prompt: string; options?: SpawnOptions }> = [];
+    const agent = createTaskEvalOptimizeAgent({
+      resolveCharacter: (id) => (id === 'reviewer' ? reviewerCharacter('kimi') : undefined),
+      createTransport: () => ({
+        spawn(prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> {
+          spawns.push({ prompt, options });
+          return (async function *(): AsyncGenerator<TransportEvent> {
+            yield { type: 'message', text: '先说两句过程分析。' };
+            yield {
+              type: 'message',
+              text: JSON.stringify({ decision: 'pass', summary: '守卫齐了', differences: [] }),
+            };
+            yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+          })();
+        },
+      }),
+    });
+
+    // strict-json 面：spawnOptions 里没有 schema 键 ⇒ argv 与接线前逐字相同。
+    expect(spawns).toHaveLength(0);
+    await expect(agent.review(reviewInput())).rejects.toThrow(/纯 JSON|decision\/summary\/differences/);
+    expect(spawns).toHaveLength(1);
+    expect(spawns[0]?.options?.responseSchema).toBeUndefined();
+    expect(spawns[0]?.options?.responseSchemaPath).toBeUndefined();
+  });
+
+  // ==========================================================================
+  // 三、真实样例驱动（claude 2.1.354 真机 · --json-schema）
+  // ==========================================================================
+
+  test('⑮ 真机回合 fixture ⇒ 终局 structured_output 上送成最后一条 message，且过 review 合同', async () => {
+    const lines = readS3FixtureLines('claude-code-2.1.354-json-schema-reviewer-turn.jsonl');
+    const fake = createFakeProcessFactory({ stdout: lines, exitCode: 0 });
+    const transport = createCliTransport(createClaudeAdapter({}), { factory: fake.factory });
+
+    const events = await collect(
+      transport.spawn('你是独立复核者', { runId: 'run-s3', responseSchema: EVAL_OPTIMIZE_REVIEW_SCHEMA })
+    );
+
+    // argv 真装了 schema 旗标，且参数逐字等于生产那份合同。
+    const args = fake.calls[0]?.args ?? [];
+    expect(args[args.indexOf('--json-schema') + 1]).toBe(JSON.stringify(EVAL_OPTIMIZE_REVIEW_SCHEMA));
+    // 事件面：受理 → 会话 → 正文 → 工具 → **终局结构化结果**（structured_output 上送的 message）→ 收尾。
+    expect(events.map((event) => event.type)).toEqual([
+      'accepted',
+      'session',
+      'message',
+      'tool_use',
+      'tool_result',
+      'message',
+      'done',
+    ]);
+    // 最后一条 message = result 信封里的 structured_output（对象序列化）。
+    const messages = events.filter((event) => event.type === 'message');
+    const last = messages[messages.length - 1] as Extract<TransportEvent, { type: 'message' }>;
+    expect(JSON.parse(last.text)).toEqual({
+      decision: 'pass',
+      summary: '改动只加了守卫测试，既有合同零回归。',
+      differences: [],
+    });
+    // 且过本地严格合同（reviewer 的交付物口径不变）。
+    const parsed = parseEvalOptimizeReviewOutput(last.text);
+    expect(parsed.decision).toBe('pass');
+    expect(parsed.differences).toEqual([]);
+  });
+
+  test('⑯ 续会话 fixture（assistant 无正文）⇒ 终局结果仍取得到（structured_output 面）', async () => {
+    const lines = readS3FixtureLines('claude-code-2.1.354-json-schema-resume-turn.jsonl');
+    const fake = createFakeProcessFactory({ stdout: lines, exitCode: 0 });
+    const transport = createCliTransport(createClaudeAdapter({}), { factory: fake.factory });
+
+    const events = await collect(
+      transport.spawn('只做格式修复', {
+        runId: 'run-s3-resume',
+        sessionId: 'f7480e8d-87f0-47bc-a9b5-3fd4712c32c4',
+        responseSchema: EVAL_OPTIMIZE_REVIEW_SCHEMA,
+      })
+    );
+
+    // 修复轮的真实形态：assistant **没有正文**（只调 StructuredOutput 工具）⇒
+    // 终局结果只能从 result 信封的 structured_output 取（这正是 adapter 上送它的理由）。
+    const messages = events.filter((event) => event.type === 'message');
+    expect(messages).toHaveLength(1);
+    const only = messages[0] as Extract<TransportEvent, { type: 'message' }>;
+    expect(JSON.parse(only.text)).toEqual({
+      decision: 'rework',
+      summary: '续会话探针',
+      differences: [],
+    });
+    expect(parseEvalOptimizeReviewOutput(only.text).decision).toBe('rework');
+    // --resume 与 --json-schema 同时在 argv 里（旗标不互斥 ⇒ 修复轮安全）。
+    const args = fake.calls[0]?.args ?? [];
+    expect(args).toContain('--resume');
+    expect(args).toContain('--json-schema');
+  });
+
+  test('⑰ 生产 schema 与真机跑批用的 schema 逐字节相同（单一事实源）', () => {
+    const onDisk = fs.readFileSync(path.join(S3_FIX_DIR, 'review-response.schema.json'), 'utf8').trim();
+    expect(onDisk).toBe(JSON.stringify(EVAL_OPTIMIZE_REVIEW_SCHEMA));
+    // 真机跑批的 argv 里那份也是同一串字节。
+    const argv = fs.readFileSync(path.join(S3_FIX_DIR, 'claude-code-2.1.354-json-schema-argv.txt'), 'utf8');
+    expect(argv.split('\n').filter((line) => line.trim().length > 0)).toContain(onDisk);
+  });
+
+  // ==========================================================================
+  // 四、口径守卫的「不许两可」面（@since task_1797916649390_17 · S3 续作）
+  // ==========================================================================
+
+  test('⑱ 口径判定是 adapter 声明的**函数**（手写白名单会漂移 ⇒ 红）；返回值只能是两个字面量之一', () => {
+    // 判据只有一条：绑定的 adapter 声明了 inline-schema 能力 ⇒ schema 面；否则 strict-json 面。
+    // 逐 kind 穷举「注册表里有的」+「注册表里没有的（动态段 / 排除名单）」——
+    //   resolver 的输出必须与 adapter 声明**逐字一致**（不许第二处真相源）。
+    const registryKinds = Object.keys(CLI_ADAPTER_FACTORIES);
+    const probed: string[] = [...registryKinds, 'aider', 'custom:agent-1', 'aider-not-registered'];
+    for (const kind of probed) {
+      const factory = (CLI_ADAPTER_FACTORIES as Record<string, ((options?: CliAdapterOptions) => CliAdapter) | undefined>)[
+        kind
+      ];
+      const support = factory ? adapterResponseSchemaSupport(factory({})) : null;
+      const expected = support?.form === 'inline-schema' ? 'schema' : 'strict-json';
+      expect({ kind, mode: resolveEvalOptimizeReviewSchemaMode(kind) }).toEqual({ kind, mode: expected });
+      // 返回值只可能是这两个字面量（不许第三态、不许 undefined）。
+      expect(['schema', 'strict-json']).toContain(resolveEvalOptimizeReviewSchemaMode(kind));
+    }
+    // 现状的两条分支各有主：claude-code 是唯一走 schema 面的内置 kind。
+    const schemaKinds = registryKinds.filter((kind) => resolveEvalOptimizeReviewSchemaMode(kind) === 'schema');
+    expect(schemaKinds).toEqual(['claude-code']);
+  });
+
+  test('⑲ codex 侧真机回合（0.179.0 · --output-schema）⇒ 终局 JSON 上送成 message，严格 JSON 校验面直接可用', async () => {
+    const lines = readFixtureLines(CODEX_FIX_DIR, 'codex-0.179.0-output-schema-turn.jsonl');
+    const fake = createFakeProcessFactory({ stdout: lines, exitCode: 0 });
+    const transport = createCliTransport(createCodexAdapter({}), { factory: fake.factory });
+
+    const events = await collect(
+      transport.spawn('你是独立复核者', { runId: 'run-s3-codex', responseSchemaPath: '/tmp/review.schema.json' })
+    );
+
+    // argv：--output-schema 吃**文件路径**（与 claude 的内联 --json-schema 不同形）。
+    const args = fake.calls[0]?.args ?? [];
+    expect(args[args.indexOf('--output-schema') + 1]).toBe('/tmp/review.schema.json');
+    // 事件面：受理 → 会话（thread.started）→ 正文（agent_message）→ 收尾。
+    expect(events.map((event) => event.type)).toEqual(['accepted', 'session', 'message', 'done']);
+    // 真机终局：codex 把符合 schema 的 JSON 放在 agent_message 正文里。
+    const messages = events.filter((event) => event.type === 'message');
+    const only = messages[0] as Extract<TransportEvent, { type: 'message' }>;
+    expect(JSON.parse(only.text)).toEqual({
+      decision: 'pass',
+      summary: 'codex 真机探针',
+      differences: [],
+    });
+    // 严格 JSON 校验面拿到的是同一份终局结果（reviewer 的交付物口径不因走哪条面而放松）。
+    const parsed = parseEvalOptimizeReviewOutput(only.text);
+    expect(parsed.decision).toBe('pass');
+    expect(parsed.differences).toEqual([]);
+  });
+
+  test('⑳ codex 口径写死：旗标形态 = file-path ⇒ reviewer 走严格 JSON 校验面（生产路径不传任何 schema）', async () => {
+    // 机器级依据（真机）：help 原文吃 <FILE>；schema 文件缺席时 codex 自己报「读文件失败」。
+    const help = fs.readFileSync(path.join(CODEX_FIX_DIR, 'codex-0.179.0-exec-help.txt'), 'utf8');
+    expect(help).toMatch(/--output-schema <FILE>/);
+    expect(help).toMatch(/Path to a JSON Schema file/);
+    const missingFile = fs.readFileSync(
+      path.join(CODEX_FIX_DIR, 'codex-0.179.0-output-schema-missing-file-stderr.txt'),
+      'utf8'
+    );
+    expect(missingFile).toMatch(/Failed to read output schema file/);
+    // 声明与真机一致（file-path，不是 inline-schema）。
+    expect(createCodexAdapter({}).responseSchemaSupport).toEqual({
+      flag: '--output-schema',
+      form: 'file-path',
+    });
+    // ⇒ 口径判定落在 strict-json 面（不是「忘了做」，是**写死的第二分支**）。
+    expect(resolveEvalOptimizeReviewSchemaMode('codex')).toBe('strict-json');
+    // ⇒ 生产路径不传 schema（内联与路径两个键都不存在 ⇒ argv 与接线前逐字相同）。
+    const spawns: Array<{ prompt: string; options?: SpawnOptions }> = [];
+    const agent = createTaskEvalOptimizeAgent({
+      resolveCharacter: (id) => (id === 'reviewer' ? reviewerCharacter('codex') : undefined),
+      createTransport: () => ({
+        spawn(prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> {
+          spawns.push({ prompt, options });
+          return (async function *(): AsyncGenerator<TransportEvent> {
+            yield {
+              type: 'message',
+              text: JSON.stringify({ decision: 'pass', summary: '守卫齐了', differences: [] }),
+            };
+            yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+          })();
+        },
+      }),
+    });
+
+    const result = await agent.review(reviewInput());
+
+    expect(result.decision).toBe('pass');
+    expect(spawns).toHaveLength(1);
+    expect(spawns[0]?.options?.responseSchema).toBeUndefined();
+    expect(spawns[0]?.options?.responseSchemaPath).toBeUndefined();
   });
 });

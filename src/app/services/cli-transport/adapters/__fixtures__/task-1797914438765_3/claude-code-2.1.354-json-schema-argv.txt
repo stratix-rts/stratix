@@ -1,0 +1,9 @@
+-p
+只输出一个 JSON 对象，不要 markdown、不要调用任何工具、不要输出任何其他内容：{"decision":"pass","summary":"改动只加了守卫测试，既有合同零回归。","differences":[]}
+--output-format
+stream-json
+--verbose
+--permission-mode
+bypassPermissions
+--json-schema
+{"type":"object","properties":{"decision":{"type":"string","enum":["pass","rework"]},"summary":{"type":"string"},"differences":{"type":"array","items":{"type":"object","properties":{"path":{"type":["string","null"]},"expected":{"type":"string"},"actual":{"type":"string"}},"required":["path","expected","actual"],"additionalProperties":false}}},"required":["decision","summary","differences"],"additionalProperties":false}
