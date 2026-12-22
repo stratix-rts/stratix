@@ -2,7 +2,8 @@ import { execFileSync } from 'child_process';
 import { promises as fs } from 'fs';
 import path from 'path';
 
-import { createNodeTaskDeliveryReviewer } from '../services/task-delivery-node';
+  import { createNodeTaskDeliveryReviewer } from '../services/task-delivery-node';
+  import { wipCommitSubject } from '../services/task-workspace-lifecycle-node';
 
 /**
  * 守卫：**快照交付基线漂移**（落基线检测）—— 事故 task_1797381283775_12（M0）与
@@ -121,6 +122,18 @@ async function review(fixture: DriftFixture, taskId: string) {
   });
 }
 
+/** 同 review，但登记基点由调用方给定（快照合并提交等不在 fixture.baseCommit 上的形态）。 */
+function reviewAt(fixture: DriftFixture, baseCommit: string, taskId: string) {
+  const auditPath = path.join(REPO_ROOT, 'tmp', 'task-artifacts', taskId, 'gates', 'delivery.json');
+  return createNodeTaskDeliveryReviewer({ timeoutMs: 60_000 })({
+    taskId,
+    cwd: fixture.deliveryCwd,
+    baseCommit,
+    contract: CONTRACT,
+    auditPath,
+  });
+}
+
 describe('G2 交付审计 · 快照交付基线漂移（落基线检测）', () => {
   it('M0 形态：工作树停在过期基线、分支 HEAD 在集成分支新提交 ⇒ G2 拒收并点名被整树回退的合同外路径', async () => {
     const fixture = await makeFixture('snapshot-baseline-drift-red-');
@@ -228,6 +241,74 @@ describe('G2 交付审计 · 快照交付基线漂移（落基线检测）', () 
       expect(result.status).toBe('failed');
       expect(result.failureCode).toBe('write_scope_violation');
       expect(result.audit.writeScope.violations).toContain('src/app/services/pool-guard.ts');
+    } finally {
+      await destroyFixture(fixture);
+    }
+  });
+
+  it('R2 落后形态：登记基点是快照合并提交、集成线其后又推进 ⇒ 方向一闸关、保守方向二放行（不冤枉父线改动）', async () => {
+    const fixture = await makeFixture('snapshot-baseline-drift-r2-behind-');
+    try {
+      // 线形（复演冤案 task_1797924912724_7 的拓扑）：
+      //   ① 交付分支从集成分支头长出，先落一笔生产同形的 WIP 快照提交；父线自带
+      //      的**合同外**文件（docs/AGENT-COMPAT.md —— 冤案 task_1797924912724_7 被
+      //      误判的原文路径）随该提交进 M1 第一父；
+      //   ② 再并集成分支头 ⇒ 登记基点成为**快照合并提交 M1**（闸 b 第一父链命中放行）；
+      //   ③ 集成线其后**又独立推进**（集成分支头越过 M1 的第二父）；
+      //   ④ worker 在 M1 之后只改合同内文件（工作树未提交 = 快照交付形态）。
+      // ① 先写合同内快照存档（与 ④ 的交付物内容不同，保证工作树有实差），再落
+      //   生产同形的 WIP 快照提交（`-c` 覆写位置与 commitWipSnapshot 逐字同形）。
+      await fs.writeFile(
+        path.join(fixture.deliveryCwd, 'reports/perf/measure.md'),
+        '# 测量口径（快照存档）\n',
+        'utf8',
+      );
+      // 父线自带的合同外文件（冤案本体）：它属于基点血统，不是本次 worker 的改动 ——
+      // 旧闸下它会随 mergeBasePaths 混进判罚（正是 docs/AGENT-COMPAT.md 冤案机理）。
+      await fs.mkdir(path.join(fixture.deliveryCwd, 'docs'), { recursive: true });
+      await fs.writeFile(
+        path.join(fixture.deliveryCwd, 'docs/AGENT-COMPAT.md'),
+        '# Agent 兼容备忘（父线自带）\n',
+        'utf8',
+      );
+      git(fixture.deliveryCwd, ['add', '-A']);
+      git(fixture.deliveryCwd, [
+        '-c', 'user.name=Stratix', '-c', 'user.email=stratix@localhost',
+        'commit', '-m', wipCommitSubject('task_r2_behind_prev'),
+      ]);
+      git(fixture.deliveryCwd, ['merge', '--no-edit', fixture.integrationCommit]);
+      const registeredBase = git(fixture.deliveryCwd, ['rev-parse', 'HEAD']);
+      // ③ 集成线在 M1 之后继续推进（合同外增量：只进集成分支，不进交付分支）。
+      await fs.writeFile(
+        path.join(fixture.sourceRoot, 'src/app/services/pool-guard.ts'),
+        'export const POOL_GUARD_V2 = 3;\n',
+        'utf8',
+      );
+      await fs.writeFile(
+        path.join(fixture.sourceRoot, 'src/app/__tests__/pool-guard.test.ts'),
+        "it('池容量守卫 v2', () => { expect(1).toBe(1); });\n",
+        'utf8',
+      );
+      git(fixture.sourceRoot, ['add', '-A']);
+      git(fixture.sourceRoot, ['commit', '-m', 'integration increment after snapshot merge']);
+      // ④ worker 从 M1 长出，只改合同内文件（快照存档 ⇒ 本次交付物，工作树实差仅此一条）。
+      await writeDeliveryArtifact(fixture.deliveryCwd);
+
+      const result = await reviewAt(fixture, registeredBase, 'snapshot_drift_r2_behind');
+
+      // 落后形态不冤枉：共同祖先落后于集成头 ⇒ 方向一闸关 ⇒ mergeBase 口径不启动，
+      // M1 第一父自带的快照存档改动不得混进判罚（旧闸在此误放行 ⇒ 假阳）；
+      // 唯一的工作树实差（交付物）落在基点相对差异里 ⇒ hiddenPaths 亦空 ⇒
+      // 按形状不变纪律（空则不写）整个 baselineDrift 键都不落 —— 键缺席即「闸关」
+      // 的确定性探针：闸若误开，mergeBasePaths 会立刻吃进集成分支未吸收的增量并爆红。
+      expect(result.audit.baselineDrift).toBeUndefined();
+      expect(result.audit.writeScope.violations).toEqual([]);
+      // 绿灯：父线自带的合同外文件虽在基点相对差异里可见（它属于基点血统），
+      // 但它不是 worker 的改动 —— 修复后不进判罚（旧闸在此判 write_scope_violation，
+      // violations 含 docs/AGENT-COMPAT.md ⇒ 冤案）。
+      expect(result.status).toBe('passed');
+      expect(result.failureCode).toBeNull();
+      expect(result.audit.changes).toEqual(['reports/perf/measure.md']);
     } finally {
       await destroyFixture(fixture);
     }

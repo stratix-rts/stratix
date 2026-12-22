@@ -618,11 +618,27 @@ async function detectSnapshotBaselineDrift(input: {
         //   ⇒ 该形态在 b41f8bf9 半成品上已实证隔离。「门禁以合并提交为 HEAD 复审」的
         //   形态由 workerOwnsCommitsOnTop（candidate !== headCommit ⇒ 差量看不见 worker
         //   已提交改动 ⇒ 不动判罚）与 ② 工作树腿共同兜底，不靠牺牲④。
+        //   R2 缺口修补（task_1797935001864_5 · 冤案 task_1797924912724_7 docs/AGENT-COMPAT.md）：
+        //   旧判据仍漏一种**落后形态** —— 登记基点是普通提交（其第一父才是快照链，闸 b 上溯
+        //   命中放行），而集成分支其后又独立推进 ⇒ 共同祖先 candidate 是登记基点的**严格
+        //   祖先**（不是后代）：旧闸 `is-ancestor(anchor, candidate)` 里 anchor == candidate
+        //   平凡为真 ⇒ 方向一误放行 ⇒ `diff candidate --` 把登记基点之后混入交付分支的
+        //   父线/集成分支自带改动（如 docs/AGENT-COMPAT.md）整批判成 worker 越界（假阳）。
+        //   落后形态的判别特征：candidate 没跟上集成分支头 —— 共同祖先只有在集成分支头
+        //   **本身**（candidate == integrationHead）才保证集成分支在基点之后的全部增量
+        //   都已被交付分支吸收、diff 里不含第三方改动；candidate 落后（≠ 集成头）⇒
+        //   diff candidate..worktree 必然混入集成分支未吸收增量 ⇒ 闸关，保守落方向二
+        //   （有效基点留在登记基点，与既有方向二语义逐字一致）。
+        //   等价性与零回归：candidate == integrationHead ⇔ `is-ancestor(candidate,
+        //   integrationHead)`（candidate 由 merge-base 解析，必是集成头的祖先），即裁决
+        //   `is-ancestor(baseCommit, candidate)` 想拦的「candidate 落后于基点血统」形态；
+        //   m12 ①④ 两处 `wip_snapshot` 留痕钉在该判据下逐字不变（① 的 candidate 是
+        //   集成头、④ 的 candidate 是快照合并提交吸收的集成头，两者都 == integrationHead）。
         const anchorQualifies = anchorCommit !== null && await gitSucceeds(
             input.cwd,
             ['merge-base', '--is-ancestor', anchorCommit, candidate],
             input.maxBuffer,
-          );
+          ) && candidate === integrationHead;
         if (anchorQualifies) {
           mergeBase = candidate;
           mergeBasePaths = [...new Set(nulLines(await git(
