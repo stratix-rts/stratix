@@ -21,3 +21,12 @@
 - G2 首轮审计虽 passed，但真机结果发现验证后生成/修改的两个字节码文件进入 WIP commit；这是 task_196 修复的系统漏审，不作为本任务 helper 的正确性证据。
 - 父会话仅清理这两个生成物，保留 worker 的两个 helper/test 文件与本报告；`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts.tests.test_stratix_dispatch` 真实 8 tests OK。
 - 两个 helper/test 文件与 master `dfce28b3` 对应版本逐字一致，最终 `git diff` 不含字节码或其它越界文件。
+
+## 2026-12-22 下午轮（父会话台账补记）
+- S3-R4（task_1797924912724_7，试墨/minimax）：报告单一次通过——「已齐不动」判定正确（fixtures 复核 87 例绿+README 标注齐全），但被基线漂移方向一 stacking 误伤冤杀（write_scope_violation 假阳）；本体经父会话收割合并（master 947123ab）。计一次通过，返修 0，越界 0（门禁误报非 worker 越界）。
+- 迁移段一 R1（task_1797922864756_4，试锋/dsh）：idle 300s 判死，零产出。失败 1。
+- 迁移段一 R2（task_1797924944898_9，试锋/dsh）：墙钟 60min 超时判死，仅完成 S0（基线冻结四件+a63fbcf7）。失败 1；已拆段改道 R3a/R3b。
+- contract 预检 R3（task_1797926196239_11，执矩/CC）：上游 429 Token Plan 耗尽 19m51s 判死，本体无损（c3fcbd30，847 行：实现+双套件）。中断 1，R4 续作派出（task_1797929190750_16，dsh）。
+- 车道状态：minimax+CC 同配额组熔断至 21:16（quota_exhausted）；dsh 唯一活车道；qwen 勿派不变。
+- gate-fix R1（task_1797931208479_2，试锋/dsh）：墙钟 60min 超时、零落盘、卡拓扑考古。失败 1；R2 返修单重派。
+- gate-fix R2（task_1797935001864_5，试锋/dsh）：steer 澄清后 31 分钟落盘修法+回归 99 行，但 steer 时合同 timeout-ms 被设 1670071（27.8min），19:23 到点被杀（wall_clock_timeout，死在写报告前）。失败 1（运营死因非语义死因）；本体收割。实现偏差=可接受收紧：`candidate === integrationHead` 替代 SPEC 判据 `is-ancestor(baseCommit,candidate)`，放行集是 SPEC 子集且④/rebase 前移仍放行（均推出 C=H），残留假阳形态（候选介于基点与集成头之间）亦被关闸，零放宽。父会话复核：定向 6/6 + 双 typecheck 绿 + 全量 jest 814 套件 11824 例 0 红；ff 合并 master 68362818 已 push；mission_1797927575324_15 checkpoint+complete 关单。冤杀案 task_1797924912724_7 至此闭合。
