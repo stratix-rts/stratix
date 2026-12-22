@@ -271,6 +271,9 @@ import {
   splitDeliverablePaths,
 } from './deliverable-intent';
 import { readDeliveryDiscards } from './governance';
+// 交付归属台账（@since task_1797970009553_8）：派单时记下「任务 → 编组任务」的归属，
+//   未并回清单判同 mission 链收敛时它是唯一的归属事实源。
+import { appendMissionBinding } from './delivery-convergence';
 import { beginInFlightPlacement, endInFlightPlacement } from './mission';
 import { mergeMissionBrief, readMissionMetadataLedger } from './mission-metadata-store';
 import { isOrphanSettledTask, settleOrphanTaskIfEligible } from './orphan-settle';
@@ -3578,6 +3581,29 @@ export const taskAssignTool: ToolSpec = {
         '派单未落地：本进程没有 core 运行时接管这条命令',
         { hint: '确认 Stratix 运行时在本进程已启动后再派单' }
       );
+    }
+
+    // ── 交付归属台账（@since task_1797970009553_8）──
+    //   记下「这条任务挂在哪个编组任务下」—— 未并回清单判「同 mission 链收敛」时，
+    //   唯一的归属事实源就是这张台账（工具层读不到任务库的 mission_id 列）。
+    //   why 记在派单这一刻：派单是**唯一**知道 mission_id 的入口（core 落库那条路也带 mission_id，
+    //   但工具层拿不到落库回执）；派单不记 ⇒ 这条交付永远查不出归属 ⇒ 永远不参与同链收敛。
+    //   why 记不上只 warn：旁路记账不该绑架派单主路径（回执与任务本身照旧有效）；
+    //     没归属的后果只是「不参与同链收敛」（保持 unmerged，不误标）。
+    if (missionId && host.dataDir) {
+      try {
+        await appendMissionBinding(host.dataDir, {
+          taskId: created.id,
+          missionId,
+          at: Date.now(),
+          instanceId,
+        });
+      } catch (error) {
+        console.warn(
+          `[stratix_task_assign] 交付归属台账记不上（${created.id}）：`
+          + `${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     }
 
     // ── 附加可写仓的基线采集（@since task_1797886639168_12 · m4）──
