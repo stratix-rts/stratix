@@ -1075,6 +1075,49 @@ function effectiveVerificationOutcome(
   return { exitCode: record.exitCode, timedOut: record.timedOut };
 }
 
+// ── 内置空白检查的检查域（@since task_1797978455168_13 · 误杀案 task_1797974053482_23）──
+// continue-from 返修单把 master 并进任务分支后，`base..HEAD` 两点域会把 master 上的
+// 存量空白（前序单落在集成分支里的历史改动）误判为本单新增 ⇒ 误杀健康交付。修法：
+//   - 分支**含 merge** ⇒ 改用 `merge-base(集成分支头, HEAD)..HEAD` 三点域，只看本单
+//     自己的差量（与 task-delivery-base-stale-node「内置空白检查只看本单差量」的既有
+//     口径对齐）；集成分支头解析同 base-stale 口径（refs/remotes/origin/master 优先、
+//     refs/heads/master 就新者胜、互不为祖先取 origin/master）。
+//   - 分支**不含 merge** ⇒ 域与命令字符串逐字不变（既有测试断言的形状不动）。
+//   - 探测/解析/merge-base 任一步判不出 ⇒ 维持原两点域（判不了 ≠ 判没了，保守不放宽）；
+//     任务自身改动里的空白仍逐条判罚 —— 红线零放宽。
+const WHITESPACE_INTEGRATION_REFS: readonly string[] = ['refs/remotes/origin/master', 'refs/heads/master'];
+
+/** 分支是否含合并提交（`rev-list --merges base..HEAD` 非空）。探测失败 ⇒ 视为含
+ * （走集成分支解析的救回路径；解析不成仍回原域，不因探测故障放宽或误杀）。 */
+async function branchContainsMergeCommit(cwd: string, baseCommit: string, maxBuffer: number): Promise<boolean> {
+  try {
+    return (await git(cwd, ['rev-list', '--merges', `${baseCommit}..HEAD`], maxBuffer)).trim().length > 0;
+  } catch {
+    return true;
+  }
+}
+
+/** 集成分支头（与 task-delivery-base-stale-node.resolveIntegrationHead 同口径）：两条 ref 都探、
+ * 就新者胜、互不为祖先取 origin/master；一条都解析不出 ⇒ null（调用方维持原域）。 */
+async function resolveWhitespaceIntegrationHead(cwd: string, maxBuffer: number): Promise<string | null> {
+  const found: string[] = [];
+  for (const ref of WHITESPACE_INTEGRATION_REFS) {
+    try {
+      const head = (await git(cwd, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`], maxBuffer)).trim();
+      if (head.length > 0) found.push(head);
+    } catch {
+      // 该 ref 不存在 ⇒ 跳过（两条都探，同 base-stale）。
+    }
+  }
+  if (found.length === 0) return null;
+  if (found.length === 1) return found[0]!;
+  const [first, second] = found as [string, string];
+  if (first === second) return first;
+  if (await gitSucceeds(cwd, ['merge-base', '--is-ancestor', first, second], maxBuffer)) return second;
+  if (await gitSucceeds(cwd, ['merge-base', '--is-ancestor', second, first], maxBuffer)) return first;
+  return first;
+}
+
 const UNTRACKED_WHITESPACE_SKIP =
   '未跟踪文件：skip（内置检查只覆盖 baseCommit..HEAD 的已提交 diff；未跟踪文件不属于提交，不执行 git add -N）。';
 
@@ -1091,7 +1134,21 @@ async function runCommittedWhitespaceCheck(
     readonly invalidEntries: readonly string[];
   };
 }> {
-  const command = `git diff --check ${input.baseCommit}..HEAD`;
+  let command = `git diff --check ${input.baseCommit}..HEAD`;
+  if (await branchContainsMergeCommit(input.cwd, input.baseCommit, maxBuffer)) {
+    const integrationHead = await resolveWhitespaceIntegrationHead(input.cwd, maxBuffer);
+    if (integrationHead !== null) {
+      try {
+        const mergeBase = (await git(input.cwd, ['merge-base', integrationHead, 'HEAD'], maxBuffer)).trim();
+        // 完整 OID 形状校验：拼坏值进命令字符串 = 判罚域不可信，不如维持原域。
+        if (/^[0-9a-f]{40}$/iu.test(mergeBase)) {
+          command = `git diff --check ${mergeBase}..HEAD`;
+        }
+      } catch {
+        // merge-base 算不出 ⇒ 维持原两点域（判不了 ≠ 判没了）。
+      }
+    }
+  }
   const record = await runVerificationCommand(
     command,
     input.cwd,
