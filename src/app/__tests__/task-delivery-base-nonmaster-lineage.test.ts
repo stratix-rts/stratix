@@ -13,12 +13,18 @@ import { createNodeTaskDeliveryReviewer } from '../services/task-delivery-node';
  * 根因：纯 git 拓扑分不清「WIP 快照链基点」与「分支自有历史基点」（都是「分叉点的
  * 后代」），m12 锚点闸对 anchor == candidate 恒真 ⇒ 方向一放行 ⇒ effectiveBase 前移到
  * 分叉点 ⇒ 整条分支历史被当 worker 越界。修法：方向一闸收紧为三选一放行
- * （集成血统 / WIP 快照双特征 / 既有锚点闸保留），其余一律跳过方向一、维持保守方向二
+ * （集成血统 / WIP 快照血统 / 既有锚点闸保留原语义），其余一律跳过方向一、维持保守方向二
  * （有效基点 = 登记基点 ⇒ 差量只见 worker 自身提交）。
  *
- * 本套件钉「docs 血统基点」两形态（干净放行 + 越界照判死不陪葬）与闸的留痕形状
- * （没走方向一 ⇒ baselineDrift 不出现，形状不变纪律：空则不写）。
+ * 本套件钉三形态：「docs 血统基点」两形态（干净放行 + 越界照判死不陪葬）与「WIP 快照
+ * 合并提交基点」一形态（m12 回归钉④回归：闸 b 第一父链快照血统放行、集成增量不误伤），
+ * 外加闸的留痕形状（没走方向一 ⇒ baselineDrift 不出现，形状不变纪律：空则不写）。
  */
+
+import { wipCommitSubject } from '../services/task-workspace-lifecycle-node';
+
+/** 与 lifecycle 收尾环逐字同形的快照作者邮箱（判别读口在 task-delivery-node.ts 本地常量）。 */
+const WIP_SNAPSHOT_AUTHOR_EMAIL = 'stratix@localhost';
 
 const REPO_ROOT = path.join(__dirname, '..', '..', '..');
 
@@ -150,6 +156,47 @@ describe('G2 写范围判官 · 方向一闸收紧（非主干血统基点不误
       expect(result.audit.writeScope.violations).toEqual(['src/app/services/worker-guard.ts']);
       // 闸留痕：没走方向一 ⇒ baselineDrift 不出现（与干净形态同一形状）。
       expect(result.audit.baselineDrift).toBeUndefined();
+    } finally {
+      await destroyFixtureRepo(fixture.sourceRoot);
+    }
+  }, 60_000);
+
+  it('WIP 快照合并提交基点（m12 形态④）⇒ 闸 b 第一父链快照血统放行，集成增量不误伤', async () => {
+    const fixture = await makeDocsLineageFixture('write-scope-wip-merge-base-');
+    try {
+      // 在 docs 血统夹具的**集成分支**上长出快照链（与生产同形：快照基点链长在主干血统上）：
+      //   交付分支从集成分支头长出 → 落与生产逐字同形的 WIP 快照提交 → 并集成分支头 ⇒
+      //   登记基点 = 快照合并提交 M1（双父：快照 + 集成分支头）。它是 m12 形态④：
+      //   anchor == candidate == 集成分支头，闸 a 不满足（M1 不在共享检出 HEAD 血统上）、
+      //   闸 b 必须沿第一父链上溯找到 Stratix 快照提交才能放行 —— 半成品的 `show -s`
+      //   只看基点自身在这里判非 ⇒ 假阳回归（R2 修复的正是这一态）。
+      const deliveryCwd = path.join(fixture.sourceRoot, 'delivery-wip-merge');
+      git(fixture.sourceRoot, ['worktree', 'add', '-b', 'stratix/task-wip-merge', deliveryCwd, fixture.integrationHead]);
+      await fs.writeFile(
+        path.join(deliveryCwd, 'reports/perf/measure.md'),
+        '# 测量口径（快照存档）\n',
+        'utf8',
+      );
+      git(deliveryCwd, ['add', '-A']);
+      git(deliveryCwd, [
+        '-c', 'user.name=Stratix', '-c', `user.email=${WIP_SNAPSHOT_AUTHOR_EMAIL}`,
+        'commit', '-m', wipCommitSubject('task_wip_merge_prev'),
+      ]);
+      git(deliveryCwd, ['merge', '--no-edit', fixture.integrationHead]);
+      const snapshotMerge = git(deliveryCwd, ['rev-parse', 'HEAD']);
+
+      // worker 只落合同内改动（无越界）⇒ 干净放行：闸 b 放行后有效基点前移到共同祖先
+      // （集成分支头），差量 = diff(集成分支头..HEAD) = 空 ⇒ violations 必须为空。
+      const result = await reviewDocsLineage(deliveryCwd, snapshotMerge, 'write_scope_wip_merge_base');
+
+      expect(result.status).toBe('passed');
+      expect(result.failureCode).toBeNull();
+      expect(result.audit.writeScope.violations).toEqual([]);
+      // 留痕：放行依据 = 闸 b（第一父链快照血统）；锚点 = 候选 = 集成分支头（m12 形态④）。
+      expect(result.audit.baselineDrift?.directionOneGate).toBe('wip_snapshot');
+      expect(result.audit.baselineDrift?.anchorCommit).toBe(fixture.integrationHead);
+      expect(result.audit.baselineDrift?.mergeBase).toBe(fixture.integrationHead);
+      expect(result.audit.baselineDrift?.effectiveBase).toBe(fixture.integrationHead);
     } finally {
       await destroyFixtureRepo(fixture.sourceRoot);
     }

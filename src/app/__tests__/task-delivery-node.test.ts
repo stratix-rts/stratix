@@ -1084,15 +1084,17 @@ describe('G2 写范围判官 · 有效基点两向语义（合法前移基点不
 // 登记基点是快照/WIP 提交（不在集成分支祖先链上）时，方向一旧闸（共同祖先是登记基点的
 // 后代）永不成立 ⇒ 一律落保守方向二 ⇒ 快照续跑单合法并 master 后，merge 带入的集成分支
 // 历史增量被误判 write_scope_violation。m12 放宽：沿登记基点第一父链上溯找锚点（快照链的
-// master 侧父），方向一闸改为「共同祖先是锚点的后代」。本单（task_1797915196904_11）再收紧：
-// 三选一放行（集成血统 / WIP 快照双特征 / 锚点闸保留且要求 anchor 严格先于 candidate）。
-// 快照基点走闸 b 放行。四态钉死：
+// master 侧父），方向一闸改为「共同祖先是锚点的后代」。R2 定稿（task_1797917754811_20）：
+// 三选一放行（集成血统 / WIP 快照血统 / 锚点闸保留原语义）；m12 的「anchor 严格先于
+// candidate」收紧整体回退 —— 它误杀形态④（快照合并提交基点）⇒ 集成增量假阳回归，
+// 该形态的隔离改由闸 b 的第一父链快照血统判别兜住（docs 血统基点第一父链无快照特征提交）。
+// 快照基点（含快照合并提交）走闸 b 放行。四态钉死：
 //   ① 快照基点 + 并 master ⇒ merge 增量假阳消失（闸 b 放行），真越界照判死；
 //   ② 合法前移基点（登记基点在链上 ⇒ 锚点就是它自己）⇒ 与旧闸逐字等价（零回归）；
 //   ③ 登记基点与集成分支无公共祖先 ⇒ 锚点 null ⇒ 保守方向二（现状不变）；
 //   ④ 登记基点是快照合并提交（锚点 == 共同祖先）且其后混入越界提交 ⇒ merge 增量
 //     假阳消失（不误伤）、越界提交仍从 ② 与基点差量两条腿照判死（不放过）；
-//     anchor == candidate ⇒ 本单收紧后方向一不放行 ⇒ 留痕按形状不变纪律不出现。
+//     留痕：anchor == mergeBase == 集成分支头、directionOneGate = wip_snapshot。
 describe('G2 写范围判官 · 快照基点链上溯（快照基点 + 并 master 不误伤）', () => {
   it('① 快照基点 + 合法并 master ⇒ merge 增量假阳消失、worker 真越界照判死', async () => {
     const fixture = await makeEffectiveBaselineFixture('write-scope-snapshot-anchor-');
@@ -1267,12 +1269,20 @@ describe('G2 写范围判官 · 快照基点链上溯（快照基点 + 并 maste
       expect(result.status).toBe('failed');
       expect(result.failureCode).toBe('write_scope_violation');
       expect(result.audit.writeScope.violations).toContain('src/app/services/worker-guard.ts');
-      // 闸收紧（task_1797915196904_11）：anchor == candidate 是「门禁以合并提交为 HEAD
-      // 复审」的形状（合并把分支回退到集成分支快照 ⇒ 差量 = 整棵合并树，docs 血统误伤
-      // 案 task_1797914927142_8 的实证形状）⇒ 方向一闸不放行 ⇒ 不重复判 ⇒
-      // baselineDrift 不出现（形状不变纪律）。夹具的实提交内容全是追加型（互不重叠），
-      // 任何基点口径下漂移差量恒空，留痕三断言在旧实现下也不可满足（前置 ④ 本就红）。
-      expect(result.audit.baselineDrift).toBeUndefined();
+      // violations 只含 worker 自身文件（夹具无其它改动 ⇒ 恰一条）。
+      expect(result.audit.writeScope.violations).toEqual(['src/app/services/worker-guard.ts']);
+      // 留痕（m12 语义保留 · R2 回退半成品收紧）：闸 b 的第一父链快照血统判定放行方向一，
+      // 锚点 == 候选 == 集成分支头；有效基点前移到共同祖先（集成分支头）。
+      expect(result.audit.baselineDrift?.anchorCommit).toBe(fixture.integrationHead);
+      expect(result.audit.baselineDrift?.mergeBase).toBe(fixture.integrationHead);
+      expect(result.audit.baselineDrift?.effectiveBase).toBe(fixture.integrationHead);
+      expect(result.audit.baselineDrift?.directionOneGate).toBe('wip_snapshot');
+      // 共同祖先差量 = M1 之后相对集成分支头的实差：S1 快照存档改写的 measure.md
+      // （合同内）+ worker 越界文件；pool-guard / move-manifest（master 增量）不在其中。
+      expect(result.audit.baselineDrift?.mergeBasePaths).toEqual([
+        'reports/perf/measure.md',
+        'src/app/services/worker-guard.ts',
+      ]);
     } finally {
       await destroyFixtureRepo(fixture.sourceRoot);
     }
