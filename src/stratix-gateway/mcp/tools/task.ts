@@ -292,11 +292,13 @@ import {
   chooseSpreadUnit,
   type MissionSpreadMetadata,
   missionRosterCharacterIds,
+  policyPoolOrderOf,
   pinnedOnlyEligibleForSpread,
   type SpreadExclusion,
   unitBalanceFacts,
   unitQueueLimit,
 } from './unit-balance';
+import type { CapabilityRecord } from '../../../core/capability/types';
 import {
   findVerificationOutputScopeFindings,
   formatVerificationOutputScopeViolation,
@@ -801,6 +803,34 @@ function requiredEnvForAssignment(
     }
   }
   return manifestForKind(agentKind as BuiltinAgentKind).requiredEnv;
+}
+
+/**
+ * 能力画像记录 → **runtime（agent kind）→ 池** 映射（@since task_1797954818655_45）。
+ *
+ * 口径：池归属由画像记录上的 `pool` 标注**逐字**决定（A2-4；capability patch 强制 pool
+ *   必须是策略已定义池名），角色 ↔ 记录的桥是「记录 runtime = 角色 agentKind」——
+ *   池名与 kind 同名是巧合不是契约（生产里砌墨 kind=openclaw 落 qwen 池，全靠画像标注）。
+ * 同 runtime 多条记录取哪个池：**策略池序里最靠前**的那个（确定、可解释；策略没挂 ⇒
+ *   池名码位序第一个兜底）。冲突不另打日志、不打断派单 —— 均衡选路只需要一个确定的池名。
+ */
+function capabilityPoolsByRuntime(
+  records: readonly CapabilityRecord[],
+  policyPoolOrder: readonly string[],
+): Map<string, string> {
+  const rankOf = (pool: string): number => {
+    const index = policyPoolOrder.indexOf(pool);
+    return index === -1 ? Number.MAX_SAFE_INTEGER : index;
+  };
+  const byRuntime = new Map<string, string>();
+  for (const record of records) {
+    if (record.pool === undefined) continue;
+    const known = byRuntime.get(record.runtime);
+    if (known === undefined || rankOf(record.pool) < rankOf(known)) {
+      byRuntime.set(record.runtime, record.pool);
+    }
+  }
+  return byRuntime;
 }
 
 /**
@@ -3059,12 +3089,38 @@ export const taskAssignTool: ToolSpec = {
           .filter((kind): kind is NonNullable<typeof kind> => kind !== null),
       };
     }
+    // 均衡选路的池映射与池序（@since task_1797954818655_45 —— 实证事故 2026-12-22 23:10：
+    //   dsh 满载改道按单位 id 码位序选中织素，其 kind（codex）不在任何策略池里且缺凭据，
+    //   两轮派单全废）：
+    //   ① 池序 = policyPoolOrderOf（labels 按 byKind 命中 → default → 池名码位序垫底，
+    //      点名池垫最前）—— 跨池铺开不再按 id 码位序撞大运；
+    //   ② 每个角色的池出自**能力画像**（capabilityStore.load().records 的 pool 标注，
+    //      记录 runtime = 角色 agentKind 对上号）—— 池名与 kind 同名是巧合不是契约
+    //      （生产里砌墨 kind=openclaw 落 qwen 池，全靠画像标注）。登记表读不到 /
+    //      宿主没挂 capabilityStore ⇒ 没有标注（fail-open：均衡按 kind 当池键的
+    //      兼容口径跑，行为逐字不变）。
+    //   why 这里一次性读：候选裁剪与 chooseSpreadUnit 吃**同一份**映射与**同一份**池序，
+    //     两次读之间落盘变化会让同一次派单看到两张表。
+    const spreadPoolOrder = spreadPolicy
+      ? policyPoolOrderOf({ policy: spreadPolicy, mission: spreadMission })
+      : [];
+    const capabilityRecords = (() => {
+      try {
+        return host.capabilityStore?.load().records;
+      } catch {
+        return undefined; // 登记表读不出 ⇒ 视作没有标注（fail-open，不卡派单）。
+      }
+    })();
+    const characterPools =
+      capabilityRecords !== undefined
+        ? capabilityPoolsByRuntime(capabilityRecords, spreadPoolOrder)
+        : undefined;
     // 熔断快照**只读一次**（@since mission_1797712759344_10）：按池均衡与后面的熔断前置拒绝
     //   必须看**同一份**窗口 —— 两次读之间时刻会走，剩余冷却对不上号，
     //   派单方看到的「窗口」就不是同一个数（这是「窗口每次都在变」的一半来源）。
     const breakerSnapshot = host.rateLimitSnapshot?.();
     if (balanceLimit !== null) {
-      const balanceFacts = unitBalanceFacts(drivingState);
+      const balanceFacts = unitBalanceFacts(drivingState, characterPools);
       const balanceExcluded: string[] = [];
       const balanceGateExcluded: SpreadExclusion[] = [];
       for (const fact of balanceFacts) {
@@ -3077,6 +3133,21 @@ export const taskAssignTool: ToolSpec = {
         // 本次带参考图 ⇒ 只有支持的通道能接（挪过去会被 unsupported_kind 拒）：不作候选。
         if (referenceFiles !== undefined && !REFERENCE_FILE_FLAG_KINDS.includes(fact.kind)) {
           balanceExcluded.push(fact.id);
+          continue;
+        }
+        // 缺凭据的通道挪过去必被凭据门拒（白派一次）：不作候选（@since task_1797954818655_45
+        //   —— 实证 2026-12-22 23:10：织素缺 NEWAPI_API_KEY 被均衡选中，受理后直接拒单，
+        //   浪费两轮派单。均衡挪单此刻就按**与 3284 行凭据门同一份判据**预筛）。
+        const missingEnv = requiredEnvForAssignment(fact.kind).filter((name) => {
+          const value = process.env[name];
+          return value === undefined || value.length === 0;
+        });
+        if (missingEnv.length > 0) {
+          balanceExcluded.push(fact.id);
+          balanceGateExcluded.push({
+            id: fact.id,
+            reason: `missing_required_env：通道（${fact.kind}）缺凭据环境变量 ${missingEnv.join('、')}，挪过去必被凭据门拒`,
+          });
         }
       }
       const pinnedOnlyExcluded = balanceFacts.filter(
@@ -3115,9 +3186,17 @@ export const taskAssignTool: ToolSpec = {
       });
       // 留痕（@since task_1797874799075_76）：挪与不挪都要写明「闸排除了谁、为什么」——
       //   挪了（选入依据 = spread.reason + 排除依据），没挪成（宁排队的依据）。
+      //   标签动态化（@since task_1797954818655_45）：留痕不再只有 pinned-only 闸 ——
+      //   熔断 / 参考图 / 缺凭据 / 非策略池的排除走同一份清单，标签按实际来源写
+      //   （全部排除都是 pinned-only 闸 ⇒ 旧标签逐字不变，既有日志断言不受扰动）。
+      const gateLabel =
+        balanceGateExcluded.length > 0 &&
+        balanceGateExcluded.every((item) => item.reason.includes('pinned-only'))
+          ? 'pinned-only 闸排除'
+          : '均衡排除';
       const gateTrace =
         balanceGateExcluded.length > 0
-          ? `（pinned-only 闸排除：${balanceGateExcluded
+          ? `（${gateLabel}：${balanceGateExcluded
               .map((item) => `${item.id}（${item.reason}）`)
               .join('；')}）`
           : '';
@@ -3132,10 +3211,10 @@ export const taskAssignTool: ToolSpec = {
         character = drivingState.characters.find((item) => item.id === characterId);
         agentKind = character?.agentKind ?? null;
       } else if (balanceGateExcluded.length > 0) {
-        // 宁排队不越闸：候选被 pinned-only 闸清空（或闸减员后无家可归）⇒ 留痕排除依据。
+        // 宁排队不越闸：候选被闸清空（或闸减员后无家可归）⇒ 留痕排除依据。
         console.warn(
           `[stratix_task_assign] 按池均衡：点名单位「${character?.name ?? characterId}」在办已到上限（${balanceLimit}），` +
-            `${gateTrace} —— 本单宁排队（留在点名单位），不挪进未点名的 pinned-only 池`
+            `${gateTrace} —— 本单宁排队（留在点名单位）：候选全被均衡排除，不硬挪`
         );
       }
     }

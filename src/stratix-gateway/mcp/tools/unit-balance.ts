@@ -16,6 +16,10 @@
  *   1. **同池可排串行**：点名单位还在深度上限内 ⇒ **不挪**（同一单位串行保依赖的语义逐字不变）。
  *   2. **到上限就溢出**：点名单位的深度到了上限 ⇒ 找**别的空闲单位**（backlog = 0）接着派；
  *      优先同编组名单 → 再**别的通道池**（跨池并行铺开）→ 最后同池内的空闲单位。
+ *      跨池铺开的**池序**（@since task_1797954818655_45）：策略挂了就按策略 priority
+ *      （byKind 命中 → default → 池名码位序垫底，目标池垫最前）逐池找，不再按单位 id
+ *      码位序撞大运；候选的池以**能力画像的 pool 标注**逐字为准（没有标注的单位走
+ *      fail-open 兜底，仍可作候选 —— 生产里未登记的车道不被误杀）。
  *   3. **找不到就照旧**（fail-open）：没有可挪的空闲单位 ⇒ 仍派给点名单位 ——
  *      均衡是「别让车道空着」，不是「不许干活」；宁可排队也不把活卡死。
  *
@@ -73,6 +77,14 @@ export interface UnitBalanceFact {
   readonly name: string;
   /** 通道池键 = 绑定的 CLI 通道（kind）；未绑定 = null（不进任何池）。 */
   readonly kind: AgentKind | null;
+  /**
+   * 该单位所在的**策略池**（@since task_1797954818655_45）—— 出自能力画像记录上的
+   * `pool` 标注（池归属由画像逐字决定，A2-4 口径；画像记录以 runtime = agentKind
+   * 对上号 —— 同 kind 的角色共享同一个池标注）。没有标注 = undefined（不在任何
+   * 已登记的池里；选路时按 `pool ?? kind` 回退读 —— kind 当池键的兼容口径逐字保留，
+   * 没挂画像的宿主行为不变）。
+   */
+  readonly pool?: string | null;
   /** 在办深度 = 未终态活数。 */
   readonly backlog: number;
   /** 能不能真的接活：绑定了通道 + 该通道已检出 + 战场单位在线。 */
@@ -127,7 +139,10 @@ export function unitBacklog(tasks: readonly CharacterTask[] | undefined, charact
  *     （判据与 tools/common.ts 的 guardCharacter 同一把尺：未绑定 / 未装 / 离线都算不可接）；
  *   - 没有战场单位的角色：按**在线**处理（guardCharacter 那一档只在「有单位且离线」时报离线）。
  */
-export function unitBalanceFacts(state: WorldState): UnitBalanceFact[] {
+export function unitBalanceFacts(
+  state: WorldState,
+  characterPools?: ReadonlyMap<string, string>,
+): UnitBalanceFact[] {
   const installedKinds = new Set(
     (state.detectedAgents ?? []).filter((agent) => agent.installed).map((agent) => agent.kind)
   );
@@ -142,6 +157,10 @@ export function unitBalanceFacts(state: WorldState): UnitBalanceFact[] {
       id: character.id,
       name: character.name,
       kind,
+      // 池标注按键查映射 —— 调用方给**kind → 池**映射（画像记录的 runtime = agentKind
+      //   对上号；同 kind 的所有角色共享同一个池标注）。键位统一为 kind，
+      //   名字保留 characterPools（param 名不进类型面，改动面最小）。
+      pool: kind !== null ? characterPools?.get(kind) : undefined,
       backlog: unitBacklog(state.tasks, character.id),
       runnable:
         kind !== null &&
@@ -149,6 +168,54 @@ export function unitBalanceFacts(state: WorldState): UnitBalanceFact[] {
         !offlineCharacterIds.has(character.id),
     };
   });
+}
+
+/**
+ * 这次挪单的**策略池序**（@since task_1797954818655_45 —— 见文件头口径 2）。
+ *
+ * 口径（与拉取面 effectivePoolOrder 的**读法同源**、职责不同面 —— 那是调度泵的认领序，
+ *   这是均衡挪单的选路序，两边都只读策略、不另写判据）：
+ *   1. mission labels 的 `kind:*` 命中 `priority.byKind` ⇒ 用那份序（评审类任务先评审池）；
+ *      没命中 ⇒ 用 `priority.default`。两处都没挂 ⇒ 空序，由下面的垫底兜住。
+ *   2. 序里**策略 pools 没定义的池名丢弃**（顺序保留）；再把 pools 里没排到的池按
+ *      **池名码位序**垫底（确定性：同一份策略永远同一个次序）。
+ *   3. 目标池（点名单位所在池）在序里时垫**最前** —— 「先铺开别的池、最后才回同池」的
+ *      既有语义不因策略序而变（同池兜底仍在最后）。
+ */
+export function policyPoolOrderOf(input: {
+  /** 当前生效策略（调用方保证已挂 —— 策略没挂的旧路径不走这里）。 */
+  readonly policy: DispatchPolicy;
+  /** 编组任务元数据（可空 = 无 mission 关联 ⇒ 用 default 序）。 */
+  readonly mission?: MissionSpreadMetadata;
+  /** 点名单位所在池（可空 = 未绑定 / 无从判定 ⇒ 不垫前）。 */
+  readonly targetPool?: string | null;
+}): readonly string[] {
+  const { policy, mission, targetPool } = input;
+  let base: readonly string[] = policy.priority.default ?? [];
+  for (const label of mission?.labels ?? []) {
+    if (!label.startsWith('kind:')) continue;
+    const byKind = policy.priority.byKind[label.slice('kind:'.length)];
+    if (byKind !== undefined && byKind.length > 0) {
+      base = byKind;
+      break;
+    }
+  }
+  const ordered: string[] = [];
+  for (const pool of base) {
+    if (policy.pools[pool] !== undefined && !ordered.includes(pool)) ordered.push(pool);
+  }
+  for (const pool of Object.keys(policy.pools).sort()) {
+    if (!ordered.includes(pool)) ordered.push(pool);
+  }
+  if (targetPool !== null && targetPool !== undefined && ordered.includes(targetPool)) {
+    return [targetPool, ...ordered.filter((pool) => pool !== targetPool)];
+  }
+  return ordered;
+}
+
+/** 候选的池键读法：画像标注优先，没有标注回退 kind（兼容口径逐字保留）。 */
+function poolKeyOf(fact: UnitBalanceFact): string | null {
+  return fact.pool ?? fact.kind ?? null;
 }
 
 /** 编组任务名单上的角色 id（mission.unitIds → 单位的 characterId）。 */
@@ -214,6 +281,15 @@ export function pinnedOnlyEligibleForSpread(input: {
  * @param mission 编组任务元数据（labels / 名单角色 id；pinned-only 池的「显式点名」判据）。
  * @param onExcluded pinned-only 闸排除候选时的留痕回调（可空；不新增回执字段）。
  * @returns 挪的决定；不挪 = null。
+ *
+ * @since task_1797954818655_45 两处收紧（实证事故 2026-12-22 23:10：dsh 满载改道按 id
+ *   码位序选中 codex 车道的织素 —— 该 kind 不在任何策略池里且缺 NEWAPI_API_KEY，
+ *   两轮派单全废）：
+ *   ① 候选带**画像池标注**（fact.pool 有值）而标注池不在策略 pools 里 ⇒ 不作候选
+ *      （留痕 reason 含「非策略池」）—— 落进策略之外的池从根上消失；
+ *      没有标注的单位不设这道闸（fail-open：未登记的车道仍可兜底，旧行为逐字保留）。
+ *   ② 策略挂了 ⇒ 跨池铺开按 policyPoolOrderOf 的池序逐池找；策略没挂 ⇒ 旧码位序
+ *      （other_pool → same_pool）逐字不变。
  */
 export function chooseSpreadUnit(input: {
   readonly facts: readonly UnitBalanceFact[];
@@ -233,6 +309,7 @@ export function chooseSpreadUnit(input: {
 
   const excluded = new Set(input.excludedIds ?? []);
   const roster = new Set(input.rosterIds ?? []);
+  const targetPool = poolKeyOf(target);
   // 候选 = 别的单位 + 空闲（backlog = 0）+ 可接活 + 没被排除 + 过得了 pinned-only 闸。
   const candidates = facts.filter(
     (fact) => {
@@ -257,6 +334,20 @@ export function chooseSpreadUnit(input: {
         });
         return false;
       }
+      // 画像标注了池而该池不在策略里（非策略池）⇒ 不作候选（只闸**有标注**的：
+      //   池归属以画像逐字为准；没画像标注的单位无从判定，fail-open 照旧放行）。
+      if (
+        fact.pool !== undefined &&
+        fact.pool !== null &&
+        input.policy &&
+        input.policy.pools[fact.pool] === undefined
+      ) {
+        input.onExcluded?.({
+          id: fact.id,
+          reason: `画像标注池「${fact.pool}」不在策略 pools 里（非策略池）：池归属以能力画像逐字为准，落进去 = 派给策略外的车道 —— 本单不挪`,
+        });
+        return false;
+      }
       return true;
     }
   );
@@ -267,9 +358,36 @@ export function chooseSpreadUnit(input: {
   const ordered = [...candidates].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
   const inRoster = ordered.find((fact) => roster.has(fact.id));
   if (inRoster) return { from: targetId, to: inRoster.id, reason: 'mission_roster' };
-  const otherPool = ordered.find((fact) => fact.kind !== target.kind);
-  if (otherPool) return { from: targetId, to: otherPool.id, reason: 'other_pool' };
-  const samePool = ordered.find((fact) => fact.kind === target.kind);
+  const others = ordered.filter((fact) => poolKeyOf(fact) !== targetPool);
+  if (others.length > 0) {
+    if (input.policy) {
+      // 策略挂了 ⇒ 按策略池序逐池找（byKind 命中 → default → 池名码位序垫底；
+      //   目标池垫前但这里跳过 —— 它留给同池兜底，先铺开别的池的语义不变）。
+      const poolOrder = policyPoolOrderOf({ policy: input.policy, mission: input.mission, targetPool });
+      for (const poolName of poolOrder) {
+        if (poolName === targetPool) continue;
+        const pick = others.find((fact) => poolKeyOf(fact) === poolName);
+        if (pick) return { from: targetId, to: pick.id, reason: 'other_pool' };
+      }
+      // 策略序没接住 ⇒ 只放行**没有画像标注**的候选（fail-open 兜底；有标注的都已
+      //   在策略序里被找过一遍，再按码位序捡会绕过策略序 —— 不捡）。
+      const unannotated = others.find((fact) => fact.pool === undefined || fact.pool === null);
+      if (unannotated) return { from: targetId, to: unannotated.id, reason: 'other_pool' };
+    } else {
+      // 策略没挂 ⇒ 旧行为逐字：候选里码位序第一个「别的池」。
+      const otherPool = others[0];
+      if (otherPool) return { from: targetId, to: otherPool.id, reason: 'other_pool' };
+    }
+  }
+  const samePoolCandidates = ordered.filter((fact) => poolKeyOf(fact) === targetPool);
+  const samePool =
+    samePoolCandidates.find(
+      (fact) =>
+        fact.pool === undefined ||
+        fact.pool === null ||
+        !input.policy ||
+        input.policy.pools[fact.pool] !== undefined,
+    ) ?? samePoolCandidates[0];
   if (samePool) return { from: targetId, to: samePool.id, reason: 'same_pool' };
   return null;
 }
