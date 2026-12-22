@@ -6,7 +6,9 @@
  *   ① 入队往返：core 造的 pull 任务经真实写路径（taskEventToRecord → upsertTask）落库，
  *      关库重开后读回，拉取式字段（来源 / 优先级 / SPEC / 标签 / 流水线 / 交付合同）逐键相同；
  *   ② 旧数据：字段落地前的行读出来 `source = push`（CharacterTask 层显式归一），其余键不带；
- *   ③ 旧的派单式快照落库口径不变：`source` / `task_meta` 列保持 NULL；
+ *   ③ 派单式（push）快照：交付合同 workspace 随快照落进 task_meta（@since task_1797944001849_18
+ *      —— 事故 task_1797937065440_7：push 行落 NULL ⇒ 重启后 extra_rw_paths 可写洞蒸发）；
+ *      source / priority 列保持 NULL；不带 workspace 的行 task_meta 仍 NULL；
  *   ④ 读口宽容：坏 JSON / 词表外的值 ⇒ 对应键不带，读口不抛；
  *   ⑤ 写口保留：后续快照不带这些键 ⇒ 库里的值不被抹掉；承接人只允许「占位值 → 真实 id」一个方向；
  *   ⑥ 认领后的快照（claim / pipeline / 承接人）落库后读回不变；
@@ -257,9 +259,9 @@ describe('character_tasks 拉取式任务字段（SAC A1，schema v19）', () =>
   });
 
   // --------------------------------------------------------------------------
-  // ③ 旧的派单式快照的落库口径不变
+  // ③ 派单式（push）快照：合同随车落库；source / priority 身份列保持 NULL
   // --------------------------------------------------------------------------
-  it('旧的派单式任务：source / priority / task_meta 三列保持 NULL', async () => {
+  it('派单式任务：source / priority 列保持 NULL；workspace 随快照落进 task_meta', async () => {
     const { dir, file } = openTempDb();
     const db = new Database(file);
     try {
@@ -271,7 +273,9 @@ describe('character_tasks 拉取式任务字段（SAC A1，schema v19）', () =>
         prompt: '写周报',
         createdAt: BASE,
         source: 'push',
-        // 派单式任务也带交付合同（task_assign 必填）—— 但它不进 task_meta（落盘口径不变）。
+        // 交付合同随快照落库（@since task_1797944001849_18）——事故 task_1797937065440_7：
+        //   push 行 task_meta 落 NULL ⇒ 重启回读后 workspace 拿不回来 ⇒
+        //   executionOptionsFor 不物化 extraWritableDirs ⇒ bwrap 无可写洞（真机 EROFS）。
         workspace: { baseRef: 'HEAD', delivery: DELIVERY },
       });
       upsertTask(db, taskEventToRecord(push));
@@ -279,10 +283,39 @@ describe('character_tasks 拉取式任务字段（SAC A1，schema v19）', () =>
       const raw = db
         .prepare('SELECT source, priority, task_meta FROM character_tasks WHERE id = ?')
         .get('task_push_1') as Record<string, unknown>;
+      // 身份列：push 的 source 不进独立列（身份不漂，口径不变）。
       expect(raw.source).toBeNull();
       expect(raw.priority).toBeNull();
+      // 合同：workspace 随车落进 task_meta（修复点；读回是结构化合同）。
+      expect(raw.task_meta).not.toBeNull();
+      expect(taskEventToRecord(push).workspace).toEqual({ baseRef: 'HEAD', delivery: DELIVERY });
+      const loaded = loadTaskById(db, 'task_push_1');
+      expect(loaded?.workspace).toEqual({ baseRef: 'HEAD', delivery: DELIVERY });
+    } finally {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('派单式任务不带 workspace：task_meta 仍 NULL（落库形状逐键不变）', async () => {
+    const { dir, file } = openTempDb();
+    const db = new Database(file);
+    try {
+      await db.initialize();
+      ensureCharacterTasksTable(db);
+      const push = createQueuedTask({
+        id: 'task_push_plain',
+        characterId: 'ch-1',
+        prompt: '写周报',
+        createdAt: BASE,
+        source: 'push',
+      });
+      upsertTask(db, taskEventToRecord(push));
+
+      const raw = db
+        .prepare('SELECT task_meta FROM character_tasks WHERE id = ?')
+        .get('task_push_plain') as Record<string, unknown>;
       expect(raw.task_meta).toBeNull();
-      expect(taskEventToRecord(push)).not.toHaveProperty('source');
       expect(taskEventToRecord(push)).not.toHaveProperty('workspace');
     } finally {
       db.close();

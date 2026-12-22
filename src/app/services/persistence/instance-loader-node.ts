@@ -162,7 +162,8 @@ export function toCharacterTask(record: PersistedTaskRecord): CharacterTask {
     ...(record.link !== undefined ? { link: record.link } : {}),
     // program 编组归属（SAC W4）：DAO 读口已滤空值，这里只管带回（program 聚合按它捞叶子）。
     ...(record.programId !== undefined ? { programId: record.programId } : {}),
-    // workspace 只对拉取式任务落盘（task_meta）⇒ 这里带回的也只会是它们的；旧的派单式行照旧不带。
+    // workspace 随快照落盘（task_meta；@since task_1797944001849_18 起 push 任务也落）⇒
+    //   这里只管带回，判源不归本层（DAO 读口 parseTaskMeta 已按形状粗筛）。
     ...(record.workspace !== undefined ? { workspace: record.workspace } : {}),
     // task-214 契约增补：任务类型 / 批准时刻 / 取消时刻 —— DAO 读口已滤空值，这里只管带回
     //   （老行不带这些键 ⇒ 恢复出来的老任务与字段落地前逐字相同）。
@@ -401,7 +402,8 @@ async function inspectWorkspaceEvidence(
       : { leaseRef: null, missing: [] };
   }
   const dataDir = cwd ? workspaceDataDir(task.id, cwd) : null;
-  // 旧的派单式行不把 workspace 写进 task_meta；登记处返回的标准 worktree 路径仍可证明它声明过工作区。
+  // 没带 workspace 的行（含 @since task_1797944001849_18 之前的旧派单式行）：登记处返回的
+  //   标准 worktree 路径仍可证明它声明过工作区 —— 判定照旧，逐字不变。
   if (!task.workspace && !dataDir) return { leaseRef: null, missing: [] };
   if (!cwd || !dataDir) return { leaseRef: null, missing: ['工作区登记缺'] };
 

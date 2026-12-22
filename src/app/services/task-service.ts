@@ -806,8 +806,9 @@ export interface TaskPersistRecord {
    * 拉取式任务字段（SAC A1）：与 core 的 CharacterTask 同名字段一一对应，随快照落库
    * （source / priority 进独立列，其余进 `task_meta` JSON）。
    * 缺省 = 旧的派单式快照（不带键，落库后与字段落地前的行逐列相同）。
-   * workspace 只对拉取式任务携带 —— 交付合同要跨重启保真（认领重算互斥、回执要原样给）；
-   *   旧的派单式快照照旧不带它（落盘口径不变）。
+   * workspace **push 任务也带**（@since task_1797944001849_18）—— 交付合同对两条派发路径
+   *   都要跨重启保真（认领重算互斥 / 回执原样给 / extraRwPaths 的沙箱可写洞）；
+   *   搬运挪进 taskEventToRecord（push / pull 同一车位），不再在这里判源。
    */
   readonly source?: TaskSource;
   readonly priority?: MissionPriority;
@@ -2544,6 +2545,16 @@ export function taskEventToRecord(task: CharacterTask): TaskPersistRecord {
     ...(task.driver !== undefined ? { driver: task.driver } : {}),
     // 拉取式任务字段（SAC A1）：只对 pull 任务搬运 —— 旧的派单式快照不带这些键，落库口径不变。
     ...pullTaskPersistFields(task),
+    // 交付合同（workspace）随快照落库，**push 任务也带**（@since task_1797944001849_18）：
+    //   事故 task_1797937065440_7（R3a）——派单面把 `workspace.extra_rw_paths`（world 仓可写洞）
+    //   原样带进了任务快照，但这里的落库搬运只认 pull 任务 ⇒ push 行的 task_meta 落 NULL，
+    //   重启/回读后 `workspace` 永远拿不回来 ⇒ executionOptionsFor 不物化 extraWritableDirs
+    //   ⇒ 沙箱 bind 清单没有可写洞，worker 在 world 仓 `git switch` 撞 EROFS（真机复现）。
+    //   修法只挪 workspace 这一个键：快照带了就随车落库（push / pull 同一车位；DAO 读口 parseTaskMeta 与
+    //   instance-loader 的 toCharacterTask 早就有 workspace 这一逆过程，读回链零改动）；
+    //   不带 ⇒ 不进 meta（老 push 行 task_meta 仍 NULL，落库口径逐键不变）。source 等其余
+    //   键仍归 pullTaskPersistFields 管（push 行 source 列保持 NULL，身份不漂）。
+    ...(task.workspace !== undefined ? { workspace: task.workspace } : {}),
     // goal 爬山循环（SAC E15）：任务快照带 goal 就随快照落库（push / pull 都可以带）——
     //   状态机每次推进都经 store 快照走这里，与相位快照同一张车；旧写方无此键时 DAO 的
     //   COALESCE 保护库里的值不被清掉。
@@ -2558,14 +2569,15 @@ export function taskEventToRecord(task: CharacterTask): TaskPersistRecord {
 
 /**
  * 拉取式任务快照的附加字段（SAC A1）：来源 / 优先级 / 标签 / 认领记录 / 流水线阶段，
- * 外加交付合同（workspace —— 认领要重算互斥，重启后回执要原样给）。
+ * （workspace 已挪出去：push / pull 都在 taskEventToRecord 里搬运，见上）。
  * 非 pull 任务回空对象：旧的派单式任务的落库记录**逐键不变**（source 列保持 NULL）。
+ * @since task_1797944001849_18：workspace **不再归本函数管** —— push 任务也带合同
+ *   （事故 task_1797937065440_7：push 行 task_meta 落 NULL ⇒ 重启后可写洞蒸发）。
  */
 export function pullTaskPersistFields(task: CharacterTask): Pick<
   TaskPersistRecord,
   | 'source'
   | 'priority'
-  | 'workspace'
   | 'spec'
   | 'labels'
   | 'family'
@@ -2580,7 +2592,6 @@ export function pullTaskPersistFields(task: CharacterTask): Pick<
   return {
     source: 'pull',
     ...(task.priority !== undefined ? { priority: task.priority } : {}),
-    ...(task.workspace !== undefined ? { workspace: task.workspace } : {}),
     ...(task.spec !== undefined ? { spec: task.spec } : {}),
     ...(task.labels !== undefined ? { labels: task.labels } : {}),
     ...(task.family !== undefined ? { family: task.family } : {}),
