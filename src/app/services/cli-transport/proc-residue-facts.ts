@@ -19,7 +19,7 @@
  * @since task_1797909300380_12
  */
 
-import { isProcessAlive, PROC_ROOT, readProcTable } from './proc-fs';
+import { PROC_ROOT, readProcTable } from './proc-fs';
 
 /** 一次进程残留事实的快照。 */
 export interface ProcResidueFacts {
@@ -70,7 +70,11 @@ export function readProcResidueFacts(
     }
   }
 
-  const rootAlive = isProcessAlive(procRoot, rootPid);
+  // 根存活与后代收集**同一次表快照**判（task_1797912527121_21 返修）：不走 isProcessAlive
+  //   —— 它在读不到 stat 时回退 process.kill 探**真机**进程表，会把注入的假 procRoot
+  //   打穿到真根（假世界里 pid 恰好真机存在 ⇒ 误判活）。表里在且非 Z ⇒ 活；不在 ⇒ 死。
+  const rootStat = table.get(rootPid);
+  const rootAlive = rootStat !== undefined && rootStat.state !== 'Z';
   return {
     rootPid,
     rootAlive,
