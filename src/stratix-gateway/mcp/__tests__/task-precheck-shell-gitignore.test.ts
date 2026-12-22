@@ -11,6 +11,12 @@
  *   B. 重定向目标 `2>/dev/null` 被当仓内路径 ⇒ 要求补进 allowedPaths ⇒ 又一次冤杀；
  *   C. allowedPaths 与 .gitignore 语义冲突时静默放行 ⇒ worker 提交不了却没人提示。
  *
+ * ⚠️ 覆盖判定的口径已在 m17 SPEC（task_1797926196239_11）换过一轮：
+ *   「验收命令里的引用」分成**读形状**（跑测试 / 跑检查时被**读**的路径 ⇒ **不要求**
+ *   进写域，放行 + 留痕）与**写形状**（命令**往仓里写**的落点 ⇒ **要求**进写域，
+ *   越界照旧拒派）。本文件里那条「真越界仍然拒派」的用例因此把夹具**平移**到
+ *   **写落点**形态（详见用例上方的口径说明）—— 守的边界没松，只是夹具跟着口径走。
+ *
  * 输入：真实 core 运行时（createCoreRuntime + createStore）+ core 总线（emitCommand）。
  * 输出：jest 断言。
  * 禁止事项：
@@ -142,14 +148,28 @@ describe('派单前验收命令预检：操作符与重定向目标不进校验'
     expect(store.getState().tasks ?? []).toHaveLength(1);
   });
 
-  it('真越界的引用仍然拒派（重定向修正不放宽覆盖判定）', async () => {
+  /**
+   * ★ 口径平移（@since task_1797926196239_11 · m17 SPEC；本单 R5 收尾对齐）：
+   *   这条用例守的仍是**同一件事**——「重定向修正不许放宽覆盖判定」——
+   *   但它原来拿 `npx jest src/other/x.test.ts`（jest 的**位置参数**）当「真越界」，
+   *   那是 **m17 之前**的口径（jest 位置参数必须进 allowedPaths）。
+   *   m17 起「跑测试 / 跑检查**只需要读**」⇒ jest 位置参数是**只读引用** ⇒
+   *   不要求进写域（放行 + 留痕进 readReferences；由
+   *   `task-contract-consistency-readonly-reference.test.ts` 钉住）。
+   *   ⇒ 原夹具**不再是真越界**（照派是 m17 之后的正确行为）⇒ 这条用例恒红。
+   *   本单把夹具**平移**到 m17 之后的真越界形态（**写落点**），守的边界不变：
+   *   重定向修正（`2>/dev/null` 不进校验）不许顺手把**真落盘**也放过去。
+   *   —— 实现侧**零改动**（拦截语义一字未松），动的只是这条用例的夹具口径。
+   */
+  it('真越界的**写落点**仍然拒派（重定向修正不放宽覆盖判定）', async () => {
     const error = await rejection({
-      verificationCommands: ['npx jest src/other/x.test.ts 2>/dev/null'],
+      verificationCommands: ['npx jest src/other/x.test.ts 2>/dev/null > src/other/out.json'],
       allowedPaths: ['src/app'],
     });
 
     expect(error.code).toBe('invalid_arguments');
-    expect(error.message).toContain('src/other/x.test.ts');
+    // 拒收文案点名的是**写落点**；同一条命令里那只读引用按 m17 放行（不进差集）。
+    expect(error.message).toContain('引用路径 src/other/out.json');
     expect(dispatch).not.toHaveBeenCalled();
     expect(store.getState().tasks ?? []).toEqual([]);
   });
