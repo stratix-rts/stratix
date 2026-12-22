@@ -86,6 +86,11 @@ import {
   type TaskSpec,
   type TaskWorkspaceSpec,
 } from '../../../core/types';
+// 模型事实的**形状**（@since task_1797910368377_15）—— 纯类型导入（运行期无依赖边）。
+// why 直接用 core 的形状而不是在本文件另立一份「持久化形状」：模型事实是**同一份事实**
+//   （服务端合并 → 落库 → 面板投影），另立一份就要两份映射、两处漂移；
+//   core 那份是零 import 的纯类型（LAW-2），类型导入不产生运行期依赖边。
+import type { ModelFact, ModelSwitchSource } from '../../../core/usage/model-switch';
 
 import type { SqliteDatabaseLike } from './game-save-dao';
 import {
@@ -242,6 +247,16 @@ export interface PersistedTaskRecord {
    * 缺省 = 这条快照不带 run 上下文（老写方逐字不变 ⇒ 不写回执行）。
    */
   readonly runReceipt?: PersistedTaskRunReceipt;
+  /**
+   * **模型事实**（@since task_1797910368377_15）—— 本条快照所属任务的**双字段模型读数**：
+   *   名义模型（请求的）+ 实跑模型（usage 回执自报的）+ 切换痕迹。
+   *
+   * why 不落 `character_tasks` 的列：同 run 回执 —— 那张表的 DDL 与
+   *   `src/stratix-database/StratixDatabase.ts` 同构且两处同步改（加列要连那份镜像一起动，
+   *   那是另一条线的写域）。模型事实是**独立表**（`task_model_facts`，见下）。
+   * 缺省 = 这条快照不带模型事实（老写方逐字不变 ⇒ 不写回执行）。
+   */
+  readonly modelFact?: ModelFact;
 }
 
 /** 词表导出给 IPC 校验层用（主进程拒绝表外 status，别让脏词进 CHECK 约束炸 IPC）。 */
@@ -716,6 +731,171 @@ export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord):
   if (record.runReceipt !== undefined) {
     const receipt = normalizeRunReceipt(record.runReceipt);
     if (receipt !== null) upsertTaskRunReceipt(db, receipt);
+  }
+  // —— 模型事实（@since task_1797910368377_15）——
+  //   随任务快照**旁挂**落一行（一任务一行，覆盖写；见 TASK_MODEL_FACTS_TABLE 注释）。
+  //   why 形状不对就跳过而不是抛：与 run 回执同一条纪律 —— 任务行已经落成功，
+  //   模型事实是**辅助事实**（宁可没有，也不把任务快照的落库判成失败）。
+  if (record.modelFact !== undefined) {
+    const fact = normalizeModelFact(record.modelFact);
+    if (fact !== null) upsertTaskModelFact(db, fact);
+  }
+}
+
+// ============================================================================
+// 模型事实（@since task_1797910368377_15）
+// ============================================================================
+
+/**
+ * **模型事实表** —— 一行 = 一条任务的**双字段模型读数**（名义 / 实跑 / 切换痕迹）。
+ *
+ * why 独立表：同 run 回执 —— `character_tasks` 的 DDL 与
+ *   `src/stratix-database/StratixDatabase.ts` 同构且两处同步改（加列要连那份镜像一起动，
+ *   那是另一条线的写域）；模型事实是**旁挂**事实（一任务一行、可独立回查、可独立投影给面板）。
+ * why 一任务一行：一条任务可能有多轮 / 多次切换 ⇒ 按事件落行会**随切换次数无界增长**
+ *   （性能红线：数据不许无限长）；按任务落行 ⇒ 行数上界 = 任务数，
+ *   切换次数以 `switch_count` 计数（只增不减），最后一次触发源记 `last_source`。
+ *
+ * 建表口径：IF NOT EXISTS + **懒建**（第一次写模型事实时才建）——
+ *   不进 `ensureCharacterTasksTable` 的开机路径 ⇒ 不用模型事实的库**表结构逐字不变**。
+ */
+export const TASK_MODEL_FACTS_TABLE = 'task_model_facts';
+
+/** 模型事实的形状校验（写侧闸）：形状不对 ⇒ 不落（宁可没有，不要半条事实）。 */
+function normalizeModelFact(value: unknown): ModelFact | null {
+  if (value === null || typeof value !== 'object') return null;
+  const raw = value as Partial<ModelFact>;
+  if (typeof raw.taskId !== 'string' || raw.taskId.length === 0) return null;
+  const nominalModel =
+    typeof raw.nominalModel === 'string' && raw.nominalModel.length > 0 ? raw.nominalModel : null;
+  const actualModel =
+    typeof raw.actualModel === 'string' && raw.actualModel.length > 0 ? raw.actualModel : null;
+  const lastSource =
+    typeof raw.lastSource === 'string' && raw.lastSource.length > 0
+      ? (raw.lastSource as ModelSwitchSource)
+      : null;
+  const switchCount =
+    typeof raw.switchCount === 'number' && Number.isFinite(raw.switchCount) && raw.switchCount > 0
+      ? Math.floor(raw.switchCount)
+      : 0;
+  const updatedAt = typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0;
+  return {
+    taskId: raw.taskId,
+    nominalModel,
+    actualModel,
+    switched: raw.switched === true,
+    switchCount,
+    lastSource,
+    ...(typeof raw.lastDetail === 'string' && raw.lastDetail.length > 0
+      ? { lastDetail: raw.lastDetail }
+      : {}),
+    updatedAt,
+  };
+}
+
+/** 建模型事实表（IF NOT EXISTS：幂等；懒建 ⇒ 只有真写过模型事实的库才有这张表）。 */
+export function ensureTaskModelFactsTable(db: SqliteDatabaseLike): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ${TASK_MODEL_FACTS_TABLE} (
+      task_id TEXT PRIMARY KEY,
+      nominal_model TEXT,
+      actual_model TEXT,
+      switched INTEGER NOT NULL DEFAULT 0,
+      switch_count INTEGER NOT NULL DEFAULT 0,
+      last_source TEXT,
+      last_detail TEXT,
+      updated_at INTEGER NOT NULL
+    )`);
+}
+
+/**
+ * 落一条模型事实（一任务一行 ⇒ 覆盖写）。
+ *
+ * why 覆盖写：模型事实是**当前读数**（不是流水）—— 服务侧已经把事件并进事实了
+ *   （`mergeModelFact`），落库这份就只是「当前读数」的持久化。
+ */
+export function upsertTaskModelFact(db: SqliteDatabaseLike, fact: ModelFact): void {
+  const normalized = normalizeModelFact(fact);
+  if (normalized === null) throw new Error('模型事实形状非法');
+  ensureTaskModelFactsTable(db);
+  db.prepare(`
+    INSERT INTO ${TASK_MODEL_FACTS_TABLE}
+      (task_id, nominal_model, actual_model, switched, switch_count, last_source, last_detail, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(task_id) DO UPDATE SET
+      nominal_model = excluded.nominal_model,
+      actual_model = excluded.actual_model,
+      switched = excluded.switched,
+      switch_count = excluded.switch_count,
+      last_source = excluded.last_source,
+      last_detail = excluded.last_detail,
+      updated_at = excluded.updated_at
+  `).run(
+    normalized.taskId,
+    normalized.nominalModel,
+    normalized.actualModel,
+    normalized.switched ? 1 : 0,
+    normalized.switchCount,
+    normalized.lastSource,
+    normalized.lastDetail ?? null,
+    normalized.updatedAt,
+  );
+}
+
+/** 模型事实行 → 事实（读口宽容：坏行按缺省字段归一，不抛）。 */
+function toModelFactRow(row: unknown): ModelFact | null {
+  if (row === null || typeof row !== 'object') return null;
+  const raw = row as Record<string, unknown>;
+  if (typeof raw.task_id !== 'string' || raw.task_id.length === 0) return null;
+  return {
+    taskId: raw.task_id,
+    nominalModel: typeof raw.nominal_model === 'string' && raw.nominal_model.length > 0 ? raw.nominal_model : null,
+    actualModel: typeof raw.actual_model === 'string' && raw.actual_model.length > 0 ? raw.actual_model : null,
+    switched: raw.switched === 1 || raw.switched === true,
+    switchCount: typeof raw.switch_count === 'number' ? raw.switch_count : 0,
+    lastSource:
+      typeof raw.last_source === 'string' && raw.last_source.length > 0
+        ? (raw.last_source as ModelSwitchSource)
+        : null,
+    ...(typeof raw.last_detail === 'string' && raw.last_detail.length > 0
+      ? { lastDetail: raw.last_detail }
+      : {}),
+    updatedAt: typeof raw.updated_at === 'number' ? raw.updated_at : 0,
+  };
+}
+
+/**
+ * 按任务 id 读模型事实（读口宽容：表还没建 / 读失败 ⇒ null，不抛）。
+ *
+ * why 不抛：模型事实是**旁挂**事实 —— 读不到不该把调用方的回路打断
+ *   （与本文件其余读口「坏数据按缺省」同一条纪律）。
+ */
+export function loadModelFactByTaskId(db: SqliteDatabaseLike, taskId: string): ModelFact | null {
+  try {
+    const row = db.prepare(`SELECT * FROM ${TASK_MODEL_FACTS_TABLE} WHERE task_id = ?`).get(taskId);
+    return toModelFactRow(row);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 读一批模型事实（面板读数投影的原料）—— **有界**（`limit` 封顶 + 默认值）。
+ *
+ * why 要上限：面板可能要看「最近 N 条任务」—— 不封顶就变成全表扫（性能红线）。
+ * 排序：最近更新的在前（`updated_at` 降序）—— 面板关心的是「刚发生的那批」。
+ */
+export function loadModelFacts(db: SqliteDatabaseLike, limit = 50): ModelFact[] {
+  const bounded = Math.max(1, Math.min(500, Math.floor(limit)));
+  try {
+    const rows = db
+      .prepare(`SELECT * FROM ${TASK_MODEL_FACTS_TABLE} ORDER BY updated_at DESC LIMIT ?`)
+      .all(bounded);
+    return rows
+      .map((row) => toModelFactRow(row))
+      .filter((fact): fact is ModelFact => fact !== null);
+  } catch {
+    return [];
   }
 }
 

@@ -347,6 +347,18 @@ import {
   TASK_PLAN_WAIT_MARKER,
   taskTimelineDay,
 } from '../../core/types';
+// 模型切换事实的**纯模型**（@since task_1797910368377_15）—— 判定 / 合并 / 面板投影都在那边；
+//   本文件只做「派单侧接线」：什么时候算一次切换、事件怎么落台账、面板读数从哪读。
+import {
+  mergeModelFact,
+  MODEL_SWITCH_SOURCE_LABELS,
+  noteActualModel,
+  projectModelFact,
+  resolveModelSwitch,
+  type ModelFact,
+  type ModelFactView,
+  type ModelSwitchEvent,
+} from '../../core/usage/model-switch';
 import type { UsageEvent } from '../../core/usage/usage-extract';
 
 export {
@@ -835,6 +847,16 @@ export interface TaskPersistRecord {
    * 缺省 = 这条快照不带 run 上下文（老写方逐字不变 ⇒ 落库面逐字不变）。
    */
   readonly runReceipt?: TaskRunReceipt;
+  /**
+   * **模型事实**（@since task_1797910368377_15）—— 本条快照所属任务的**双字段模型读数**：
+   *   名义模型（请求的）+ 实跑模型（usage 回执自报的）+ 切换痕迹。
+   *
+   * why 走独立表（不落 character_tasks 的列）：同 run 回执 —— 那张表的 DDL 与
+   *   StratixDatabase **同构**、两处同步改（加列要连那份镜像一起动 —— 那是另一条线的写域）；
+   *   模型事实是**旁挂**事实（一任务一行、可独立回查）。
+   * 缺省 = 这条快照不带模型事实（老写方逐字不变 ⇒ 落库面逐字不变）。
+   */
+  readonly modelFact?: ModelFact;
 }
 
 /**
@@ -851,6 +873,20 @@ export type TaskRunState = PersistedTaskRunState;
  *   一条任务**当前这一轮**的 run 受理事实（形状 = 落库那一行，见 task_run_receipts）。
  */
 export type TaskRunReceipt = PersistedTaskRunReceipt;
+
+/**
+ * **任务面模型事实**（@since task_1797910368377_15）——
+ *   一条任务的**双字段模型读数**：名义模型（请求的）+ 实跑模型（usage 回执自报的）+ 切换痕迹。
+ * 形状与落库那一行同源（`task_model_facts`），判定与合并归 core 的纯模型
+ *   （`src/core/usage/model-switch.ts`）—— 任务面只搬运不另立一份口径。
+ */
+export type TaskModelFact = ModelFact;
+
+/**
+ * **面板读数投影**（@since task_1797910368377_15）——
+ *   面板显示「名义 / 实跑 / 有没有换过」的**唯一口径**（纯投影，无自持状态）。
+ */
+export type TaskModelFactView = ModelFactView;
 
 // ---- 守门与占位文案（导出供单测断言，别在测试里抄一遍字符串）----
 
@@ -3743,6 +3779,24 @@ export interface TaskService {
    */
   runReceiptByIdempotencyKey?(idempotencyKey: string): TaskRunReceipt | null;
   /**
+   * **模型事实读口**（@since task_1797910368377_15）——
+   *   该任务**当前**的模型事实：名义模型（请求的）+ 实跑模型（usage 回执自报的）+ 切换痕迹。
+   *
+   * 口径：读不到（没派发过 / 没回执 / 宿主没这个读口）⇒ null（**如实说「没有」**，
+   *   绝不拿请求的模型冒充实跑）。这是「面板同源」的**唯一事实源**（进程内即时读口；
+   *   跨重启的那份见持久层的 `task_model_facts` 表）。
+   */
+  modelFact?(taskId: string): TaskModelFact | null;
+  /**
+   * **面板读数投影读口**（@since task_1797910368377_15）——
+   *   把模型事实投影成面板显示用的读数（名义 / 实跑 / 有没有换过 / 一行文案）。
+   *
+   * why 单独给一个口：面板**只准**用这个投影渲染（口径单源）——
+   *   面板自己拼字段就会出现「Usage 面板一个模型、Messages 面板另一个模型」的互斥
+   *   （codex#69875 的现场）。面板**不许**自持第二份模型状态。
+   */
+  modelFactView?(taskId: string): TaskModelFactView | null;
+  /**
    * 运行中追加一条指令（steer，mission_1796770596115_10 S2）：中止当前轮，有会话 id 就同会话续一轮，
    * 没有就重发原合同并带上追加指令；状态全程保持 running。只认 running 且本进程有执行现场的任务。
    */
@@ -4966,6 +5020,41 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       }
       // 准入通过 ⇒ 进程**真的要拉起**了（会话留痕的「执行开始」只在这一刻记）。
       hooks?.onAdmitted?.();
+      // —— 模型事实（@since task_1797910368377_15）：这一轮的**名义模型** ——
+      //   角色档案里请求的那个（请求侧事实；实跑侧要等 CLI 回执）。
+      const nominalModel = nominalModelOfTask(taskId);
+      // ① **熔断改道**（@since task_1797910368377_15）：这一轮是**探活放行**
+      //   （通道降级后只放一路去取新证据）⇒ 路由变了 ⇒ 必产一条切换事件（不可静默）。
+      //   why 看通道态而不是看 admission：admitInner 在「观察态异常且等待窗已过」那条路上
+      //   把通道置成 half_open 再放行 —— 那一拍就是改道（判据唯一：熔断器自己的状态）。
+      if (breaker.stateOf(kind).status === 'half_open') {
+        const reroute = resolveModelSwitch({
+          taskId,
+          at: Date.now(),
+          source: 'breaker_reroute',
+          nominalModel,
+          actualModel: null,
+          kind,
+          detail: '熔断探活放行（通道降级后的改道；实跑以回执为准）',
+        });
+        if (reroute !== null) recordModelSwitch(taskId, reroute);
+      }
+      // ② **模型绑定未生效**（@since task_1797910368377_15）：角色绑了模型，但这家 CLI
+      //   **不支持指定模型** ⇒ 请求的模型没兑现（CLI 跑它自己的默认模型）⇒ 必产一条事件。
+      //   why 在闸内记而不是只在派单钩子里记：闸是**所有**派发路径的必经口
+      //   （首发 / 续段 / steer / 拉取回合）—— 只在钩子里记会漏掉续段与拉取回合。
+      if (nominalModel !== null && !MODEL_FLAG_KINDS.includes(kind)) {
+        const unsupported = resolveModelSwitch({
+          taskId,
+          at: Date.now(),
+          source: 'binding_unsupported',
+          nominalModel,
+          actualModel: null,
+          kind,
+          detail: `${kind} 的 CLI 不支持指定模型，按该 CLI 的默认模型执行`,
+        });
+        if (unsupported !== null) recordModelSwitch(taskId, unsupported);
+      }
       let settled = false;
       const settleOnce = (
         outcome: RateLimitOutcome,
@@ -4995,6 +5084,26 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       };
       try {
         for await (const event of real.spawn(prompt, options)) {
+          // —— 模型事实（@since task_1797910368377_15）：**实跑模型**自报的那一拍 ——
+          //   CLI 自报了 `model`（usage 回执 / 信封顶层）⇒ 与名义模型比对：
+          //   不一致 ⇒ 静默路由 ⇒ 必产一条切换事件；一致 ⇒ 只把「实跑」这一格填上。
+          if ('model' in event && typeof event.model === 'string' && event.model.length > 0) {
+            const actualModel = event.model;
+            const switched = resolveModelSwitch({
+              taskId,
+              at: Date.now(),
+              source: 'usage_receipt',
+              nominalModel,
+              actualModel,
+              kind,
+              detail: 'usage 回执自报的实跑模型与请求的名义模型不一致',
+            });
+            if (switched !== null) {
+              recordModelSwitch(taskId, switched);
+            } else {
+              noteModelActual(taskId, actualModel, nominalModel);
+            }
+          }
           if (event.type === 'error' && event.code === 'rate_limited') {
             // 限流**当场开闸**：同 kind 的并发任务从这一刻起就快速失败（不等本轮流完）。
             // @since task_248：分类（rateLimitKind）与上游明确的恢复时刻（resetAt）
@@ -5256,7 +5365,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     try {
       // 快照带上 run 回执（@since S4）：回执是快照上的**可选字段** ⇒ 没跑过 run 的任务
       //   快照逐字不变（零回退）；跑过的任务回执随快照落库（受理那一刻就落 ⇒ 在跑也能查）。
-      deps.persistTask(withTaskSessionId(withRunReceipt(record)));
+      // 快照同样带上**模型事实**（@since task_1797910368377_15）：名义 / 实跑双字段
+      //   随快照落库（走同一条写路径 —— 两处写 = 两份真相）。
+      deps.persistTask(withTaskSessionId(withRunReceipt(withModelFact(record))));
     } catch (error) {
       logger(`[task-service] 任务落库回调抛错（${record.id}/${record.status}）：${describe(error)}`);
     }
@@ -5488,6 +5599,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     const receipt = taskRunReceipts.get(record.id);
     if (!receipt) return record;
     return { ...record, runReceipt: receipt };
+  };
+
+  /**
+   * 快照带上该任务的**模型事实**（@since task_1797910368377_15）——
+   *   没记过模型事实 ⇒ 不带这个键 ⇒ 老快照逐字不变（零回退）。
+   */
+  const withModelFact = (record: TaskPersistRecord): TaskPersistRecord => {
+    const fact = taskModelFacts.get(record.id);
+    if (!fact) return record;
+    return { ...record, modelFact: fact };
   };
 
   /**
@@ -7125,6 +7246,120 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     eventCap: deps.taskEventCap,
     logger,
   });
+
+  // ==========================================================================
+  // 模型事实（@since task_1797910368377_15）：名义 / 实跑双记录 + 切换事件必达
+  // ==========================================================================
+  //
+  // 口径总览（SPEC m67「模型切换事件必达：名义/实跑双记录 + 面板同源」）：
+  //   ① **双字段**：名义模型（请求的）= 角色档案里的 `model`；实跑模型（usage 回执自报的）
+  //      = CLI 事件上的 `model`；两者**同时**记进同一份事实（缺一个就写 null —— 不编）。
+  //   ② **切换必达**：四个触发源（usage_receipt / binding_unsupported / channel_fallback /
+  //      breaker_reroute）任一命中 ⇒ 产出一条事件；事件同时进**既有会话事件面**
+  //      （`recorder.step`）与**台账**（`task_model_facts`）⇒ 不可静默。
+  //   ③ **有界**：进程内台账按任务数封顶（超限淘汰最老的一条）；落库那份一任务一行
+  //      （切换次数记在计数列，不按事件无界堆行 —— 性能红线）。
+  //   ④ **同源**：面板读数只经 `modelFactView` 投影（core 的纯投影）——
+  //      面板不许自持第二份模型状态（否则就会出现「Usage 面板一个模型、Messages 面板另一个」）。
+
+  /**
+   * 进程内模型事实台账（taskId → 该任务**当前**的模型事实）。
+   *
+   * why 有界：任务可以无限制地派 ⇒ 进程内台账必须封顶（超限淘汰**最老**的那条）。
+   */
+  const taskModelFacts = new Map<string, ModelFact>();
+  /** 进程内模型事实台账上限（与 run 回执台账同量级）。 */
+  const MAX_TASK_MODEL_FACTS = 200;
+
+  /** 台账淘汰（超上限时丢最老的一条）。 */
+  const trimModelFacts = (): void => {
+    while (taskModelFacts.size > MAX_TASK_MODEL_FACTS) {
+      const oldest = taskModelFacts.keys().next();
+      if (oldest.done) break;
+      taskModelFacts.delete(oldest.value);
+    }
+  };
+
+  /**
+   * 该任务承接角色的**名义模型**（请求的那个）—— 读不到 ⇒ null（**不编**）。
+   *
+   * why 从角色档案取而不是从 spawn 入参取：入参在续段 / steer 路径上未必带 model，
+   *   档案才是「这条任务请求的是哪个模型」的**单一事实源**。
+   */
+  const nominalModelOfTask = (taskId: string): string | null => {
+    const task = coreTaskById(taskId);
+    if (!task) return null;
+    const character = characterById(task.characterId);
+    return character?.model ?? null;
+  };
+
+  /** 模型切换事件的人话摘要（会话埋点 / 日志共用**同一份**文案）。 */
+  const modelSwitchNote = (event: ModelSwitchEvent): string => {
+    const source = MODEL_SWITCH_SOURCE_LABELS[event.source];
+    const nominal = event.nominalModel ?? '未记录';
+    const actual = event.actualModel ?? '未回报';
+    const detail = event.detail !== undefined ? `；${event.detail}` : '';
+    return `来源 ${source}；名义模型 ${nominal}；实跑模型 ${actual}${detail}`;
+  };
+
+  /**
+   * 记一条模型切换事件（**必达**的落点）：并进台账 + 进既有会话事件面 + 随快照落库。
+   *
+   * why 会话面与台账**都要**：会话面是「这件事发生在哪条任务上」的人话流水，
+   *   台账是「当前名义 / 实跑读数」的单一事实源（面板从这儿读）。
+   */
+  const recordModelSwitch = (taskId: string, event: ModelSwitchEvent): void => {
+    const merged = mergeModelFact(taskModelFacts.get(taskId) ?? null, event);
+    taskModelFacts.set(taskId, merged);
+    trimModelFacts();
+    const note = modelSwitchNote(event);
+    // 既有会话事件面（**不可静默**）：一条 step 埋点说清「名义 → 实跑」。
+    recorder.step(taskId, '模型切换', note);
+    logger(`[task-service] 模型切换（任务=${taskId}）：${note}`);
+    persistModelFact(taskId);
+  };
+
+  /**
+   * 只更新「实跑模型」这一格（回执到了但**没构成切换**时）——
+   *   台账的实跑格子要能被回执**独立**填上，不能因为「没切换」就永远空着。
+   */
+  const noteModelActual = (taskId: string, actualModel: string, nominalModel: string | null): void => {
+    const merged = noteActualModel(taskModelFacts.get(taskId) ?? null, {
+      taskId,
+      at: Date.now(),
+      actualModel,
+      nominalModel,
+    });
+    taskModelFacts.set(taskId, merged);
+    trimModelFacts();
+    persistModelFact(taskId);
+  };
+
+  /**
+   * 把当前模型事实随任务快照落库（走既有 `persistTask` 通道 —— **不另开一条写路径**：
+   *   两处写 = 两份真相）。
+   */
+  const persistModelFact = (taskId: string): void => {
+    const current = coreTaskById(taskId);
+    if (!current) return;
+    persist(taskEventToRecord(current));
+  };
+
+  /**
+   * 模型事实读口（按任务 id）—— 该任务**当前**的模型事实；没记过 ⇒ null（如实说「没有」）。
+   */
+  const modelFact = (taskId: string): TaskModelFact | null => taskModelFacts.get(taskId) ?? null;
+
+  /**
+   * 面板读数投影读口 —— 面板显示「名义 / 实跑 / 有没有换过」的**唯一口径**。
+   *
+   * why 投影在 core（纯函数）：面板（兄弟仓）与服务端用的是**同一份**判定与文案 ——
+   *   面板自己拼字段就会出现「两个面板各说各话」（codex#69875 的现场）。
+   */
+  const modelFactView = (taskId: string): TaskModelFactView | null => {
+    const fact = taskModelFacts.get(taskId);
+    return fact === undefined ? null : projectModelFact(fact);
+  };
 
   /**
    * 任务在状态里的产出摘要（成功收尾时给 completed 事件用）。
@@ -8974,6 +9209,21 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         );
         return 'settled';
       }
+      // —— 通道降级放行（@since task_1797910368377_15）——
+      //   车道预热探针**如实报败**，但按显式 opt-in 放行继续派单 ⇒ 这一轮**没走已验证的通道**
+      //   （路由降级）⇒ 必产一条模型切换事件（不可静默；实跑以回执为准）。
+      if (warmup !== null && warmup.disposition === 'degrade-allow') {
+        const degraded = resolveModelSwitch({
+          taskId: task.id,
+          at: Date.now(),
+          source: 'channel_fallback',
+          nominalModel: character.model ?? null,
+          actualModel: null,
+          kind,
+          detail: `车道 ${taskLane?.lane ?? '未知车道'} 预热探针报败，按显式 opt-in 降级放行`,
+        });
+        if (degraded !== null) recordModelSwitch(task.id, degraded);
+      }
       // 车道**刚被用过**（这一条正在跑）⇒ 刷新最近使用时刻（下一条不再按「闲置」处理）。
       if (taskLane !== null) laneLastUsedAt.set(taskLane.lane, Date.now());
       // 常规首发仍是新会话；仅开机对账写入 restartResume 标记的任务按落库 session 续接。
@@ -10237,6 +10487,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     // run 回执读口（@since task_1797896411455_20 · Agent 兼容 S4）：受理 ≠ 完成两态 + 幂等键回查。
     runReceipt,
     runReceiptByIdempotencyKey,
+    // 模型事实读口（@since task_1797910368377_15）：名义 / 实跑双字段 + 面板读数投影（同源）。
+    modelFact,
+    modelFactView,
     steerTask,
     // 墙钟延长（steer 延时模式，@since task_1797841281754_3）：运行中受理 → 合同改 → 审计 → 现场续期。
     extendTaskTimeout,

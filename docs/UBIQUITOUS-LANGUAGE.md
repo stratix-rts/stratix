@@ -122,6 +122,25 @@ src/stratix-gateway/service/mission-report.ts:482（completed ⇒ settleMission�
 
 ---
 
+## 3a. 模型事实域（名义 / 实跑 / 切换事件）　@since task_1797910368377_15
+
+**名义模型（nominal model）** — 任务**请求**的那个模型（角色档案里的 `model`）：请求侧事实。它是「本来打算用谁」，**不等于**实际跑了谁 —— 实跑模型见下条。读不到（角色没绑模型 / 档案缺失）⇒ null（**如实说没有**，绝不拿别的模型冒充实跑）。
+出处：src/core/usage/model-switch.ts:60（`ModelSwitchEvent.nominalModel`）；src/app/services/task-service.ts:7289（`nominalModelOfTask`）。
+
+**实跑模型（actual model）** — CLI **自报**的本次实际使用的模型（usage 回执 / 信封顶层那个 `model`）：实跑侧事实。**只搬运上游自报的** —— CLI 没报就没有这一格（面板显示「实跑未回报」），**绝不拿请求的模型冒充**。落点：transport 事件词表上的可选键 `TransportUsageFields.model`（`done` 事件也带上它，看 `done` 的调用方不必逐条翻 message / error）。
+出处：src/core/usage/model-switch.ts:60（`ModelSwitchEvent.actualModel`）；src/app/services/cli-transport/transport.ts:342；src/app/services/cli-transport/runtime.ts:1699。
+
+**模型切换事件（model switch event）** — 路由**变了**的那一拍产出的结构化事实（**不可静默**）。四个触发源：`usage_receipt`（回执自报的实跑 ≠ 名义）、`binding_unsupported`（角色绑了模型但这家 CLI 不支持指定模型）、`channel_fallback`（车道预热探针报败、按显式 opt-in 降级放行）、`breaker_reroute`（熔断探活放行）。事件的落点有**两处**且同源：既有会话事件面（`recorder.step(taskId, '模型切换', …)`）+ 模型事实台账。
+出处：src/core/usage/model-switch.ts:40（`MODEL_SWITCH_SOURCES`）、:45（`MODEL_SWITCH_SOURCE_LABELS`）、:131（`resolveModelSwitch`）；src/app/services/task-service.ts:7317。
+
+**模型事实（model fact · 台账）** — 一条任务**当前**的模型读数：名义 + 实跑**双字段** + 是否切换过 + 切换次数（切换次数记在计数列，不按事件无界堆行）。合并口径只有一处（`mergeModelFact` / `noteActualModel`，core 纯模型）；落库面是独立表 `task_model_facts`（**一任务一行、覆盖写**；不进 `character_tasks` 的列 —— 那张表的 DDL 与 `StratixDatabase` 镜像同构、加列要连那份一起动）。
+出处：src/core/usage/model-switch.ts:159（`ModelFact`）、:199（`mergeModelFact`）；src/app/services/persistence/task-record-dao.ts:762（`TASK_MODEL_FACTS_TABLE`）、:822（`upsertTaskModelFact`）。
+
+**面板同源（panel same-source）** — 面板显示「名义 / 实跑 / 有没有换过」时**只准**用 `modelFactView` 投影读出来的读数（core 的纯函数 `projectModelFact`，无自持状态）⇒ 面板**不许**自持第二份模型状态（否则就会出现「Usage 面板一个模型、Messages 面板另一个模型」的互斥）。台账那一行变了 ⇒ 面板读数随之变（读口不是快照、不是缓存）。
+出处：src/core/usage/model-switch.ts:255（`ModelFactView`）、:271（`projectModelFact`）；src/app/services/task-service.ts:3798（`modelFactView` 读口）；src/app/__tests__/model-panel-same-source.test.ts:1。
+
+---
+
 ## 4. 工作区与交付血统
 
 **写范围** — 任务合同里允许写入的 repo-relative 路径清单（`allowed`，可派生同目录树 `__tests__` 缺省白名单）与禁止清单（`forbidden`，优先于 allowed）；范围外交接产物只列清单不落盘，收尾快照由机制自动生成。

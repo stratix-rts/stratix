@@ -64,6 +64,13 @@ const OVERRIDE_JSON = JSON.stringify(openclawExecConfigOverride());
 const TEXT = '做完了：README 已改成中文';
 /** 成功信封里的用量。 */
 const USAGE = { input: 120, output: 30, total: 150 };
+/**
+ * 信封自报的**实跑模型**（@since task_1797910368377_15）——
+ *   exec 信封顶层那个 `model` 字段会随事件上送（模型事实面的「实跑」来源）。
+ *   why 另起一个常量（不复用上面那个 MODEL）：上面那个是**请求的**（名义），
+ *   这个是**回执自报的**（实跑）—— 两个角色不能共用一个名字（否则读代码的人分不清）。
+ */
+const ENVELOPE_MODEL = 'provider/envelope-actual-model';
 
 /**
  * 造一份 exec 信封（字段形状照上游 classifyAgentExecResult：文本在顶层 `final`、用量在顶层
@@ -76,7 +83,7 @@ function execEnvelope(overrides: Record<string, unknown> = {}): string {
     payloads: [{ type: 'text', text: TEXT }],
     usage: { input: 120, output: 30, total: 150 },
     costUsd: 0.0012,
-    model: 'provider/role-model-1',
+    model: ENVELOPE_MODEL,
     provider: 'stub',
     sessionId: 'sess-once-1',
     ...overrides,
@@ -389,7 +396,7 @@ describe('exec 形态：--config-override 的内容（工具面按次收窄）',
 describe('exec 形态：--json 信封解析（纯函数）', () => {
   test('成功信封：final ⇒ message；usage / costUsd 挂在这条 message 上', () => {
     expect(parseOpenclawExecOutput(execEnvelope())).toEqual([
-      { type: 'message', text: TEXT, usage: USAGE, costUsd: 0.0012 },
+      { type: 'message', text: TEXT, usage: USAGE, costUsd: 0.0012, model: ENVELOPE_MODEL },
     ]);
   });
 
@@ -406,17 +413,17 @@ describe('exec 形态：--json 信封解析（纯函数）', () => {
 
   test('没给 usage / costUsd ⇒ message 上没有这两个键（事件形状与不带用量时逐字相同）', () => {
     expect(parseOpenclawExecOutput(execEnvelope({ usage: undefined, costUsd: undefined }))).toEqual([
-      { type: 'message', text: TEXT },
+      { type: 'message', text: TEXT, model: ENVELOPE_MODEL },
     ]);
   });
 
   test('usage 三个计数不全 ⇒ 整个 usage 不带；costUsd 独立判断（0 也是合法值）', () => {
     expect(parseOpenclawExecOutput(execEnvelope({ usage: { input: 1, output: 2 }, costUsd: 0 }))).toEqual([
-      { type: 'message', text: TEXT, costUsd: 0 },
+      { type: 'message', text: TEXT, costUsd: 0, model: ENVELOPE_MODEL },
     ]);
     // 用量在、费用缺席 ⇒ 只有 usage。
     expect(parseOpenclawExecOutput(execEnvelope({ costUsd: null }))).toEqual([
-      { type: 'message', text: TEXT, usage: USAGE },
+      { type: 'message', text: TEXT, usage: USAGE, model: ENVELOPE_MODEL },
     ]);
   });
 
@@ -444,6 +451,7 @@ describe('exec 形态：--json 信封解析（纯函数）', () => {
         code: 'cli_error',
         usage: USAGE,
         costUsd: 0.0012,
+        model: ENVELOPE_MODEL,
       },
     ]);
   });
@@ -456,8 +464,8 @@ describe('exec 形态：--json 信封解析（纯函数）', () => {
       )
     );
     expect(events).toEqual([
-      { type: 'message', text: '改到一半', usage: USAGE, costUsd: 0.0012 },
-      { type: 'error', message: 'boom', code: 'cli_error', usage: USAGE, costUsd: 0.0012 },
+      { type: 'message', text: '改到一半', usage: USAGE, costUsd: 0.0012, model: ENVELOPE_MODEL },
+      { type: 'error', message: 'boom', code: 'cli_error', usage: USAGE, costUsd: 0.0012, model: ENVELOPE_MODEL },
     ]);
   });
 
@@ -469,6 +477,7 @@ describe('exec 形态：--json 信封解析（纯函数）', () => {
     callTimeout: 'call_timeout',
     usage: USAGE,
     costUsd: 0.0012,
+    model: ENVELOPE_MODEL,
   };
 
   test('超时：error.kind === "timeout" ⇒ 那条 error 的码是 timeout', () => {
@@ -492,7 +501,7 @@ describe('exec 形态：--json 信封解析（纯函数）', () => {
 
   test('超时文案、但信封既没说 kind 也没说 status ⇒ 就是普通 CLI 报错（不凭文案猜超时）', () => {
     expect(parseOpenclawExecOutput(errorEnvelope({ message: 'Agent run timed out' }))).toEqual([
-      { type: 'error', message: 'Agent run timed out', code: 'cli_error', usage: USAGE, costUsd: 0.0012 },
+      { type: 'error', message: 'Agent run timed out', code: 'cli_error', usage: USAGE, costUsd: 0.0012, model: ENVELOPE_MODEL },
     ]);
   });
 
@@ -512,7 +521,7 @@ describe('exec 形态：--json 信封解析（纯函数）', () => {
 
   test('error 没有 message ⇒ 兜底文案「openclaw 报错」', () => {
     expect(parseOpenclawExecOutput(errorEnvelope({ kind: 'agent_error' }))).toEqual([
-      { type: 'error', message: 'openclaw 报错', code: 'cli_error', usage: USAGE, costUsd: 0.0012 },
+      { type: 'error', message: 'openclaw 报错', code: 'cli_error', usage: USAGE, costUsd: 0.0012, model: ENVELOPE_MODEL },
     ]);
   });
 
@@ -529,7 +538,7 @@ describe('exec 形态：--json 信封解析（纯函数）', () => {
         ],
       })
     );
-    expect(events).toEqual([{ type: 'message', text: '第一段\n第二段', usage: USAGE, costUsd: 0.0012 }]);
+    expect(events).toEqual([{ type: 'message', text: '第一段\n第二段', usage: USAGE, costUsd: 0.0012, model: ENVELOPE_MODEL }]);
   });
 
   test('final 是空串、payloads 里也没有可见文本 ⇒ 一条 message 都不出（不编造空回复）', () => {
@@ -696,6 +705,7 @@ describe('开关关（缺省）：网关路径与改动前逐项相同', () => {
       )
     ).toEqual([{ type: 'session', sessionId: 'sess-1' }, { type: 'message', text: 'hi' }]);
     // 同一份「exec 形状」的信封喂给网关解析器 ⇒ 仍是网关那套读法（本单没动它）。
+    // 网关路径不报实跑模型（信封里的 model 在网关形状里不是这个键）⇒ 事件上没有 model 键。
     expect(gateway.parseLine(execEnvelope())).toEqual([
       { type: 'session', sessionId: 'sess-once-1' },
       { type: 'message', text: TEXT },
@@ -874,8 +884,8 @@ describe('exec 形态 × runtime（内存替身）', () => {
     );
 
     expect(events).toEqual([
-      { type: 'message', text: TEXT, usage: USAGE, costUsd: 0.0012 },
-      { type: 'done', exitCode: 0, text: TEXT, sessionId: null, usage: USAGE, costUsd: 0.0012 },
+      { type: 'message', text: TEXT, usage: USAGE, costUsd: 0.0012, model: ENVELOPE_MODEL },
+      { type: 'done', exitCode: 0, text: TEXT, sessionId: null, usage: USAGE, costUsd: 0.0012, model: ENVELOPE_MODEL },
     ]);
     expect(lines.filter((line) => line.includes('用量'))).toEqual([
       '[cli-transport] openclaw 用量 input=120 output=30 total=150 costUsd=0.0012',
@@ -884,7 +894,7 @@ describe('exec 形态 × runtime（内存替身）', () => {
     expect(fake.kills).toEqual([]); // 正常完成不杀树
   });
 
-  test('没给用量的信封 ⇒ done 上没有 usage / costUsd 键、不打用量日志（形状与改动前逐字相同）', async () => {
+  test('没给用量的信封 ⇒ done 上没有 usage / costUsd 键、不打用量日志（model 键照旧随事件走）', async () => {
     const lines: string[] = [];
     const { events } = await spawnExec(
       {},
@@ -893,8 +903,8 @@ describe('exec 形态 × runtime（内存替身）', () => {
       (line) => lines.push(line)
     );
     expect(events).toEqual([
-      { type: 'message', text: TEXT },
-      { type: 'done', exitCode: 0, text: TEXT, sessionId: null },
+      { type: 'message', text: TEXT, model: ENVELOPE_MODEL },
+      { type: 'done', exitCode: 0, text: TEXT, sessionId: null, model: ENVELOPE_MODEL },
     ]);
     expect(lines.filter((line) => line.includes('用量'))).toEqual([]);
   });
@@ -994,6 +1004,7 @@ describe('exec 形态 × runtime（内存替身）', () => {
       callTimeout: 'call_timeout',
       usage: USAGE,
       costUsd: 0.0012,
+      model: ENVELOPE_MODEL,
     });
     // 没有 done：失败与正常结束是两种语义，不同时出现。
     expect(events.some((event) => event.type === 'done')).toBe(false);
@@ -1190,6 +1201,7 @@ case "\${FAKE_OPENCLAW_EXEC_MODE-}" in
   "payloads": [],
   "usage": { "input": 120, "output": 30, "total": 150 },
   "costUsd": 0.0012,
+  "model": "provider/envelope-actual-model",
   "sessionId": "sess-fake-exec"
 }\\n' "$PWD" "\${TMPDIR-<unset>}"
     exit 0 ;;
@@ -1311,8 +1323,8 @@ describe('exec 形态 × runtime（真进程）', () => {
 
       const text = `pwd=${worktree} tmpdir=${tmpDir}`;
       expect(events).toEqual([
-        { type: 'message', text, usage: USAGE, costUsd: 0.0012 },
-        { type: 'done', exitCode: 0, text, sessionId: null, usage: USAGE, costUsd: 0.0012 },
+        { type: 'message', text, usage: USAGE, costUsd: 0.0012, model: ENVELOPE_MODEL },
+        { type: 'done', exitCode: 0, text, sessionId: null, usage: USAGE, costUsd: 0.0012, model: ENVELOPE_MODEL },
       ]);
     },
     20000

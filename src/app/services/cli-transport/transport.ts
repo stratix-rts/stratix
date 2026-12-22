@@ -319,7 +319,7 @@ export interface TransportUsage {
  * 可选的**用量字段**（@since B06a）—— 挂在 message / error / done 三种事件上，CLI 给了才带。
  *
  * why 是可选字段而不是新事件种类：用量是「这一轮的附属读数」，跟着它所属的那条事件走最自然；
- *   上层不认识这两个键时原样忽略，行为逐字不变（旧适配器 / 旧 fixture 都不带 ⇒ 事件形状零变化）。
+ *   上层不认识这几个键时原样忽略，行为逐字不变（旧适配器 / 旧 fixture 都不带 ⇒ 事件形状零变化）。
  * why done 也带：runtime 把本轮**最后见到**的用量带到收尾事件上 —— 只看 done 的调用方
  *   （统计 / 落库）不必再逐条翻 message / error。
  */
@@ -328,6 +328,18 @@ export interface TransportUsageFields {
   readonly usage?: TransportUsage;
   /** 折算费用（美元，CLI 自报）；CLI 没给 ⇒ 没有这个字段。 */
   readonly costUsd?: number;
+  /**
+   * **实跑模型**（@since task_1797910368377_15）—— 本条事件所属那一轮**实际跑的**模型
+   *   （CLI 自报；如 `openclaw agent exec --json` 信封顶层的 `model`）。
+   *
+   * why 是可选字段：**只有 CLI 自报了才有** —— 没报就是没报（上层记「实跑未回报」，
+   *   绝不拿「请求的模型」或「CLI 默认模型」冒充实跑）。
+   * why 走事件而不是新事件种类：它是「这一轮的附属读数」，与用量同族；
+   *   上层（任务面）拿它与**名义模型**（请求的）比对 ⇒ 两者不一致就是一次模型切换
+   *   （见 `src/core/usage/model-switch.ts` 的 `resolveModelSwitch`）。
+   * ⚠️ 词表纪律：**只上送 CLI 自报的**（解析处负责取值；本层不解释、不校验、不兜底）。
+   */
+  readonly model?: string;
 }
 
 /**
