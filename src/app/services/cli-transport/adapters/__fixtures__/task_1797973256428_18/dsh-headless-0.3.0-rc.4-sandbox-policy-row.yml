@@ -1,0 +1,14 @@
+# dsh-headless 0.3.0-rc.4 bundle 自带的 sandbox-policy 行（**只读考据 fixture**）。
+# 采集来源（本机 2026-12-23）：
+#   ~/.local/share/mise/installs/npm-deepseek-ai-dsh/0.3.0-rc.4/node_modules/.mise/
+#     @deepseek-ai+dsh-headless@0.3.0-rc.4_4a630e5f5ec4bfecdd84cc355f44ddd1/
+#     node_modules/@deepseek-ai/dsh-headless/cordis.patch.yml
+# 用途：dsh-sandbox-patch.ts 渲染的覆盖层行与它**逐字段对齐**（守卫测试③断言）；
+#   行语义 = mission 说的「policy 接线点」（dsh-headless lib/index.js:294-297 的硬校验对象）。
+# Replacing config retains the base mode/root defaults while adding the CLI grants.
+- id: sandbox-policy
+  inject: [headlessStartup]
+  config:
+    mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'
+    workspaceRoot: !!js process.cwd()
+    additionalWritableRoots: !!js ctx.headlessStartup.additionalWritableRoots
