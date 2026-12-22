@@ -152,6 +152,11 @@ describe('派单前通道凭据预检', () => {
     expect(Object.keys(envelope.data).sort()).toEqual([
       'character',
       'driver',
+      // task_1797908333930_10：扇出前成本预估（两档计价）+ 累计消耗口径（显式声明）——
+      //   受理面恒带这两段（回执要把「这单大约要花多少、累计烧到哪了」说出口）。
+      //   键入列本身是这条特性的合法同步点 —— 断言机制（精确清单）不动。
+      'fanout_budget',
+      'fanout_cost_estimate',
       'idempotency_key',
       'idempotent_replay',
       'idle_timeout_ms',
