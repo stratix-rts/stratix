@@ -8,6 +8,7 @@ import type { TaskWorkspaceSpec } from '../../core/types';
 import type { TaskDeliveryAudit, TaskDeliveryReview } from './task-delivery';
 import type { BaseStaleEvidence } from './task-delivery-base-stale';
 import type { TaskExecutionEnvironment } from './task-execution-environment';
+import type { TaskDeliveryExtraRwChange } from '@stratix/task-engine';
 
 export type TaskDeliveryAuditRecord = TaskDeliveryAudit & {
   /** 本次执行实际透传给 CLI 的参考图清单；老审计缺省 = 字段落地前记录。 */
@@ -22,6 +23,12 @@ export type TaskDeliveryAuditRecord = TaskDeliveryAudit & {
    * 判定不进 writeScope.violations；仅确有时写键（形状不变纪律）。
    */
   readonly observed_untracked?: readonly string[];
+  /**
+   * 附加可写仓（extra_rw_paths）的交付差量留痕（@since task_1797950282510_19）。
+   * G2 的 `changes` 看不见附加仓 ⇒ 零改动交付判定要靠这半边救活（判定在 task-service）；
+   * 仅声明过附加仓时写键（形状不变纪律）。
+   */
+  readonly extraRwChanges?: readonly TaskDeliveryExtraRwChange[];
 };
 
 export type TaskWorkspaceDeliveryReview = Omit<TaskDeliveryReview, 'audit'> & {

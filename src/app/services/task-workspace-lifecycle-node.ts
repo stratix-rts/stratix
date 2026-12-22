@@ -11,6 +11,11 @@ import { promises as fs } from 'fs';
 import type { Dirent, Stats } from 'fs';
 import path from 'path';
 
+import {
+  isIgnoredPorcelainEntry,
+  parseGitPorcelainEntries,
+  type ExtraRepoBaseline,
+} from '../../core/dispatch/extra-repo-audit';
 import type { TaskDeliveryContract, TaskStatus } from '../../core/types';
 
 import type { TaskArtifactRescue } from './task-artifact-rescue';
@@ -168,6 +173,13 @@ export interface TaskWorkspaceRegistryEntry {
   readonly outOfScopeFiles?: readonly string[];
   /** 写域外**未跟踪**文件单列（R2 修面）；仅非空时写键（形状不变纪律）。 */
   readonly outOfScopeUntracked?: readonly string[];
+  /**
+   * 附加可写仓（extra_rw_paths）的**派单时基线**（@since task_1797950282510_19）：
+   * 每仓一条（HEAD + 当时已脏的路径）。交付复核据此算差量 ⇒ 附加仓的存量脏文件
+   * 不会被记到本单头上。判不出的仓 headCommit=null（差量侧 known=false ⇒ 不参与判定）。
+   * 仅声明过附加仓时写键（形状不变纪律）；老条目没有 ⇒ 门禁按「无基线」留痕（不猜）。
+   */
+  readonly extraRwBaselines?: readonly ExtraRepoBaseline[];
   readonly wipSnapshot?: TaskWorkspaceWipSnapshotRecord;
 }
 
@@ -214,6 +226,54 @@ function isIndexLockOccupied(error: unknown): boolean {
 function nullSeparatedPaths(text: string): readonly string[] {
   return text.split('\0').filter((item) => item.length > 0);
 }
+
+// ── 附加可写仓（extra_rw_paths）派单基线（@since task_1797950282510_19）──────────────
+// 采集参数与语义镜像 gateway 的 extra-repo-audit（rev-parse HEAD / status --porcelain -z，
+// 过滤 `!!` 已忽略条目）；差量判定语义只有 core 那一份，这里只取数。
+// why 基线必须在**派单时**采：附加仓是共享检出，交付时才知道的脏文件分不清是本单留下的
+//   还是别人早就在的 —— 只有派单时的快照能当归属的分界线（存量脏账不得记到本单头上）。
+// no-throw 纪律：单仓任何失败 ⇒ headCommit=null、脏单为空（差量侧 known=false ⇒
+//   只留痕，不据此判任何东西），绝不把已成功的 prepare 翻成失败。
+
+/** 采一个附加仓的派单时基线：HEAD + 当时已脏的路径（判不了 ⇒ null + 空单，不当成「干净」）。 */
+const captureExtraRwBaseline = async (
+  repo: string,
+  gitOpts: { readonly timeoutMs: number; readonly maxBuffer: number },
+): Promise<ExtraRepoBaseline> => {
+  let headCommit: string | null = null;
+  try {
+    headCommit = (await runGit(repo, ['rev-parse', 'HEAD'], gitOpts)).trim() || null;
+  } catch {
+    headCommit = null;
+  }
+  let dirtyPaths: readonly string[] = [];
+  try {
+    const status = await runGit(repo, ['status', '--porcelain', '-z'], gitOpts);
+    // 派单时就判不出 HEAD 的仓，脏单也不采（差量侧整体判不了，口径一致）。
+    if (headCommit !== null) {
+      dirtyPaths = [...new Set(
+        parseGitPorcelainEntries(status)
+          .filter((entry) => !isIgnoredPorcelainEntry(entry))
+          .map((entry) => entry.path),
+      )].sort();
+    }
+  } catch {
+    dirtyPaths = [];
+  }
+  return { repo, headCommit, dirtyPaths };
+};
+
+/** 采一批附加仓的基线（no-throw per-repo：单仓失败留判不了条目，不翻 prepare 失败）。 */
+const captureExtraRwBaselines = async (
+  repos: readonly string[],
+  gitOpts: { readonly timeoutMs: number; readonly maxBuffer: number },
+): Promise<readonly ExtraRepoBaseline[]> => {
+  const captured: ExtraRepoBaseline[] = [];
+  for (const repo of repos) {
+    captured.push(await captureExtraRwBaseline(repo, gitOpts));
+  }
+  return captured;
+};
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -1424,6 +1484,14 @@ export function createNodeTaskWorkspaceLifecycle(
       gitOptions
     )).trim();
 
+    // 附加可写仓派单基线（@since task_1797950282510_19）：交付时的差量判定要靠
+    //   「派单时 vs 交付时」分归属（存量脏文件不算本单的）。采集失败 ⇒ 该仓记判不了
+    //   （no-throw，不翻 prepare 失败 —— 附加仓审计是旁路留痕，不挡认领）。
+    const extraRwPaths = input.workspace.extraRwPaths ?? [];
+    const extraRwBaselines = extraRwPaths.length > 0
+      ? await captureExtraRwBaselines(extraRwPaths, gitOptions)
+      : undefined;
+
     let created = false;
     try {
       await fs.mkdir(path.dirname(directory), { recursive: true });
@@ -1494,6 +1562,7 @@ export function createNodeTaskWorkspaceLifecycle(
         taskId, sourceRoot, directory, branch, baseRef, baseCommit, retainRequested,
         retainExplicit,
         state: 'active', createdAt: new Date().toISOString(),
+        ...(extraRwBaselines !== undefined && extraRwBaselines.length > 0 ? { extraRwBaselines } : {}),
         ...(nodeModulesDependency ? { nodeModulesDependency } : {}),
         ...(nodeModulesDependencyNotice ? { nodeModulesDependencyNotice } : {}),
         ...(nodeModulesStalenessNotice ? { nodeModulesStalenessNotice } : {}),
@@ -1611,6 +1680,11 @@ export function createNodeTaskWorkspaceLifecycle(
             contract: current.delivery!,
             auditPath: path.join(dataDir, 'task-artifacts', current.taskId, 'delivery.json'),
             executionEnvironment,
+            // 附加仓基线随租约进复核（@since task_1797950282510_19）：恢复路径共用
+            //   buildLease ⇒ 同一份语义自动获得；差量判定在门禁（task-delivery-node）。
+            ...(current.extraRwBaselines !== undefined
+              ? { extraRwBaselines: current.extraRwBaselines }
+              : {}),
             ...(dependency
               ? { nodeModulesDependency: dependency }
               : {}),
@@ -1661,6 +1735,9 @@ export function createNodeTaskWorkspaceLifecycle(
             // 验尸门禁是**旁路**（不改任务终态），不判死活 ⇒ 不做复核，
             // 省一遍门禁的墙钟（复核要建临时 worktree 再跑一遍全套命令）。
             baseStaleRecheck: false,
+            ...(current.extraRwBaselines !== undefined
+              ? { extraRwBaselines: current.extraRwBaselines }
+              : {}),
             ...(dependency
               ? { nodeModulesDependency: dependency }
               : {}),

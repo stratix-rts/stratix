@@ -240,6 +240,7 @@ import {
   WALL_CLOCK_TIMEOUT_FAILURE_PREFIX,
   type CliCrashButGatesGreen,
   type ExecutionSiteState,
+  type TaskDeliveryExtraRwChange,
   type MissionDeferralResult,
   type MissionView,
   type SelfAuthoredTaskRecord,
