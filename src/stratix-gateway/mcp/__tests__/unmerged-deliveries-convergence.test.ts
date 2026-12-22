@@ -37,6 +37,7 @@ interface UnmergedData {
   readonly adopted_excluded_count: number;
   readonly mission_binding_ledger_state: string;
   readonly adoption_checked_count: number;
+  readonly adoption_unchecked_count: number;
 }
 
 function characterTask(id: string, patch: Partial<CharacterTask> = {}): CharacterTask {
@@ -184,6 +185,11 @@ describe('stratix_unmerged_deliveries · 收敛与收编辅助判定', () => {
     expect(r1?.superseded_by).toBe('task-r2');
     expect(r1?.adoption.verdict).toBe('likely_adopted');
     expect(r1?.adoption.signals.map((signal) => signal.kind)).toContain('same_mission_superseded');
+    // 计数口径（@since task_1797973188431_16 续作修正）：unmerged_count 只数真悬空那档 ——
+    //   打开 include_superseded 后清单里混进了 superseded 条，但它**不是**未并回交付；
+    //   照「清单条数」报会让收割核对以为还有 2 条要裁决，实际只有 1 条。
+    expect(withSuperseded.items).toHaveLength(2);
+    expect(withSuperseded.unmerged_count).toBe(1);
   });
 
   it('没有收编证据的历史记录保持 unmerged（不误标）：无归属台账 ⇒ 同链判不出来', async () => {
@@ -197,6 +203,11 @@ describe('stratix_unmerged_deliveries · 收敛与收编辅助判定', () => {
     expect(data.mission_binding_ledger_state).toBe('missing');
     // 判不了就说判不了：没有 git 探针可问 ⇒ adoption=unknown（不猜）。
     expect(data.items[0]?.adoption.verdict).toBe('unknown');
+    // 探针缺口的计数口径（@since task_1797973188431_16 续作修正）：该探却没探成的条
+    //   （这里 = 登记处没有这条任务的仓根）**要**计入 unchecked —— 否则「没探到的都报数」
+    //   这句口径与实际计数对不上（漏报），调用方会以为探过了。
+    expect(data.adoption_checked_count).toBe(0);
+    expect(data.adoption_unchecked_count).toBe(1);
   });
 
   it('收编强证据（cherry-pick 等价）⇒ 默认视图不列，include_adopted=true 才列', async () => {

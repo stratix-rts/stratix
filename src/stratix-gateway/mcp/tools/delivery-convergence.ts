@@ -30,6 +30,7 @@
 import { spawnSync } from 'child_process';
 import { promises as fs } from 'fs';
 import path from 'path';
+import { StringDecoder } from 'string_decoder';
 
 /** 任务→编组归属台账文件名（相对 dataDir）。 */
 export const DELIVERY_MISSION_BINDINGS_FILE_NAME = 'delivery-mission-bindings.jsonl';
@@ -37,14 +38,34 @@ export const DELIVERY_MISSION_BINDINGS_FILE_NAME = 'delivery-mission-bindings.js
 /** 归属台账条数上限（滚动：超了只留最近若干条 —— 落盘体积纪律，与合并台账同款）。 */
 export const MAX_MISSION_BINDING_LINES = 2000;
 
-/** 一次调用里最多做多少次收编探针（每次探针要问 git —— 封顶，不给无界调用留口子）。 */
-export const MAX_ADOPTION_PROBES = 40;
+/**
+ * 一次调用里最多做多少次收编探针（每次探针要问 git —— 封顶，不给无界调用留口子）。
+ *
+ * why 取扫描窗口上限（200）而不是更小的数（@since task_1797973188431_16 续作修正）：
+ *   探针封顶若小于候选条数 ⇒ **排在探不到的那部分条永远判不出收编** ⇒ 它们留在默认视图里
+ *   当「真悬空」⇒ 收割核对还是要人工过一遍**已经被收编**的交付（本单要消灭的那件事）。
+ *   真机 2026-12-23 实测：封顶 40 时 80 条候选里 36 条没探到，其中 15 条独立复核明明有强证据
+ *   （漏标 15）—— 封顶直接变成了「判不全」。
+ *   成本可控：探针在**补丁证据成立时早停**（只问一次 git），真机实测
+ *   `git cherry` ≈ 3 ms、`git log --raw` ≈ 40 ms ⇒ 200 条最坏 ≈ 10 s、典型 ≈ 1 s。
+ *   上界仍然在（探针次数不随数据量无界增长），且与扫描窗口同量级 —— 不给无界调用留口子。
+ */
+export const MAX_ADOPTION_PROBES = 200;
 
 /** 收编探针的 git 超时（毫秒）—— 超时算「判不了」⇒ 如实报 unknown，不猜。 */
 export const ADOPTION_GIT_TIMEOUT_MS = 10_000;
 
 /** 工作区登记处（相对 dataDir）—— 取每条任务所在仓库的根（sourceRoot）。 */
 const TASK_WORKSPACE_REGISTRY_RELATIVE_PATH = path.join('task-workspaces', 'registry.json');
+
+/** 登记处流式扫描的读块大小（256 KiB —— 够快，又不至于把整份登记处读进内存）。 */
+const REGISTRY_SCAN_CHUNK_BYTES = 256 * 1024;
+
+/** 跨块边界的粘尾长度（一个 JSON 字符串值远小于此；超出按坏值处理，不猜）。 */
+const REGISTRY_SCAN_CARRY_CHARS = 512;
+
+/** 登记处里要找的那一对键（紧凑排版与缩进排版都吃）。 */
+const REGISTRY_PAIR_PATTERN = /"(taskId|sourceRoot)"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
 
 // ============================================================================
 // 交付记录数据结构
@@ -411,15 +432,37 @@ export function createGitAdoptionProbe(
         patchEquivalent = true;
         patchDetail = '交付的每个提交在基线里都有等价补丁';
       } else if (minus > 0) {
+        // 混合：有等价补丁的也有没有的 ⇒ 「每个提交都有等价补丁」这个问句的答案是**确定的否**
+        //   （不是「判不了」）—— 报 false 是诚实值，partial 另开一档记「部分有」。
+        patchEquivalent = false;
         partial = true;
         patchDetail = `交付的部分提交在基线里有等价补丁（${minus}/${lines.length}）`;
       } else {
+        // 全是 '+' ⇒ 确定没有等价补丁（查过了，不是查不了）⇒ 报 false，不报 null。
+        //   why 不报 null（@since task_1797973188431_16 续作修正）：null 在本接口的口径里是
+        //   「判不了」（git 跑不通 / 提交不可达）。把「查过了、没有」说成「判不了」，
+        //   会让调用方把一条**已判否**的记录当成待查 —— 证据面的谎。
+        patchEquivalent = false;
         patchDetail = '交付的提交在基线里没有等价补丁';
       }
     } else {
       patchDetail = `补丁等价判不了（git cherry 退出码 ${String(cherry.code)}）`;
     }
-    // ② 内容级收编
+    // ② 内容级收编 —— **补丁证据已成立就早停**（@since task_1797973188431_16 续作修正）：
+    //   「每个提交在基线里都有等价补丁」本身就是强证据（整份交付已被收编），内容级那条是**冗余**的；
+    //   而它是最贵的一步（`git log --raw` 要走该文件在基线上的整段历史，真机实测 ≈ 40 ms，
+    //   而 `git cherry` ≈ 3 ms）⇒ 早停把典型探针成本压到 1/10。
+    //   why 不改判定口径：内容级判定的**结论**（verdict=adopted）在早停前后**一致** ——
+    //   早停只是不重复取证，不是放松取证。
+    if (patchEquivalent === true) {
+      return {
+        patchEquivalent: true,
+        contentAdopted: null,
+        partial: false,
+        detail: `${patchDetail}（补丁等价已成立，内容级复核早停 —— 冗余取证不重复做）`,
+        checkedFiles: 0,
+      };
+    }
     const headTree = runGit(['ls-tree', input.headCommit, '--', ...files], { cwd: input.repoRoot, timeoutMs });
     const tipTree = runGit(['ls-tree', baseline, '--', ...files], { cwd: input.repoRoot, timeoutMs });
     const history = runGit(
@@ -604,31 +647,182 @@ export async function appendMissionBinding(dataDir: string, fact: MissionBinding
  *   任务工作区被回收后目录是空的（只剩 execution/），worktree 路径不再可用 ——
  *   登记处里的 sourceRoot 才是活着的那个仓的根。
  *
+ * why **流式扫描**而不是整份读进来再 JSON.parse（@since task_1797973188431_16 续作修正）：
+ *   登记处是**无界增长**的运行期文件 —— 真机 2026-12-23 实测已达 **72 MB / 数千条目**。
+ *   整份 readFile + JSON.parse 一次要吃掉几百 MB 堆（整份 JSON 对象图常驻到 GC），
+ *   而本读口**只需要 taskId → sourceRoot** 这一对字段 ⇒ 改成**按块流式扫**：
+ *   - 内存有界（只留一个读块 + 一小段粘尾），不随登记处增长；
+ *   - 只认 `"taskId"` 与 `"sourceRoot"` 两个键（紧凑排版与缩进排版都吃），
+ *     不解析整个 JSON ⇒ 解析成本与登记处**条目数**脱钩；
+ *   - 支持**早停**：调用方只关心本轮要探的那几十条 ⇒ 扫到就停，不读后半份。
+ *
+ * why 配对规则是「最近的 taskId 配最近的 sourceRoot」：登记处由 JSON.stringify 写出，
+ *   每条条目里 taskId 在 sourceRoot 之前 ⇒ 顺序即配对；遇到没有 taskId 的 sourceRoot
+ *   （脏条目）直接跳过，**不猜**（宁可少一条收编证据，也不把别的仓配错）。
+ *
  * 读不动 / 没有这一条 ⇒ 空集（调用方据此报「判不了」，不猜）。
+ *
+ * @param wanted 只关心这些任务号时传（早停用）；缺省 = 全量扫描。
  */
-export async function readWorkspaceSourceRoots(dataDir: string): Promise<ReadonlyMap<string, string>> {
-  let raw: string;
+export async function readWorkspaceSourceRoots(
+  dataDir: string,
+  wanted?: ReadonlySet<string>,
+): Promise<ReadonlyMap<string, string>> {
+  const filePath = path.join(dataDir, TASK_WORKSPACE_REGISTRY_RELATIVE_PATH);
+  const signature = await registrySignature(filePath);
+  const cached = sourceRootsCache.get(filePath);
+  // 缓存命中且**覆盖了要的全部任务号** ⇒ 直接复用（登记处没变过）。
+  if (cached && cached.signature === signature && coversAll(cached.roots, wanted)) {
+    return cached.roots;
+  }
+  let scan: SourceRootScanResult;
   try {
-    raw = await fs.readFile(path.join(dataDir, TASK_WORKSPACE_REGISTRY_RELATIVE_PATH), 'utf8');
+    scan = await scanWorkspaceSourceRoots(filePath, wanted);
   } catch {
     return new Map();
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return new Map();
+  // 只有**扫到文件尾**的结果才是全量（可缓存）；早停的结果是残缺的，**不进缓存**
+  //   （进了缓存就会把残缺结果当全量用 —— 后一轮全量查询只拿到半份，静默漏条目）。
+  if (scan.complete) {
+    cacheSourceRoots(filePath, { signature, roots: scan.roots });
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return new Map();
-  const tasks = (parsed as { readonly tasks?: unknown }).tasks;
-  if (!Array.isArray(tasks)) return new Map();
+  return scan.roots;
+}
+
+/**
+ * 这份结果覆盖了要的全部任务号吗（缓存能不能直接复用）。
+ *
+ * why 缺省（不带 wanted）恒真：全量结果当然覆盖「全部」—— 但缺省时缓存只可能来自
+ *   全量扫描（早停的那份不进缓存），所以恒真成立。
+ */
+function coversAll(
+  roots: ReadonlyMap<string, string>,
+  wanted?: ReadonlySet<string>,
+): boolean {
+  if (!wanted || wanted.size === 0) return true;
+  for (const taskId of wanted) {
+    if (!roots.has(taskId)) return false;
+  }
+  return true;
+}
+
+/** 登记处的一次签名（mtime + size）—— 登记处没动就复用上次扫出来的结果。 */
+async function registrySignature(filePath: string): Promise<string> {
+  try {
+    const stat = await fs.stat(filePath);
+    return `${stat.mtimeMs}:${stat.size}`;
+  } catch {
+    return 'missing';
+  }
+}
+
+/** 一次登记处扫描的缓存项（按文件路径存；登记处换了内容签名就变 ⇒ 自动失效）。 */
+interface SourceRootsCacheEntry {
+  readonly signature: string;
+  readonly roots: ReadonlyMap<string, string>;
+}
+
+/** 登记处扫描结果缓存的条目上限（进程内缓存不许无界长 —— 内存纪律）。 */
+const MAX_SOURCE_ROOTS_CACHE_ENTRIES = 4;
+
+/** 登记处扫描结果缓存（进程内、有界：按文件路径存，超上限淘汰最旧的一条）。 */
+const sourceRootsCache = new Map<string, SourceRootsCacheEntry>();
+
+/** 写缓存（超上限就淘汰最旧的一条 —— Map 的插入序 = 时间序）。 */
+function cacheSourceRoots(filePath: string, entry: SourceRootsCacheEntry): void {
+  sourceRootsCache.delete(filePath);
+  sourceRootsCache.set(filePath, entry);
+  while (sourceRootsCache.size > MAX_SOURCE_ROOTS_CACHE_ENTRIES) {
+    const oldest = sourceRootsCache.keys().next();
+    if (oldest.done) break;
+    sourceRootsCache.delete(oldest.value);
+  }
+}
+
+/** 一次流式扫描的结果（取到的映射 + 是否扫到了文件尾）。 */
+interface SourceRootScanResult {
+  readonly roots: ReadonlyMap<string, string>;
+  /** true = 读到了文件尾（这份结果是全量，可缓存）；false = 早停（残缺，不可缓存）。 */
+  readonly complete: boolean;
+}
+
+/** 流式扫描登记处，取出 taskId → sourceRoot（早停：要的都拿到了就停）。 */
+async function scanWorkspaceSourceRoots(
+  filePath: string,
+  wanted?: ReadonlySet<string>,
+): Promise<SourceRootScanResult> {
   const roots = new Map<string, string>();
-  for (const item of tasks) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const record = item as { readonly taskId?: unknown; readonly sourceRoot?: unknown };
-    if (typeof record.taskId !== 'string' || record.taskId.length === 0) continue;
-    if (typeof record.sourceRoot !== 'string' || record.sourceRoot.length === 0) continue;
-    roots.set(record.taskId, record.sourceRoot);
+  const handle = await fs.open(filePath, 'r');
+  const decoder = new StringDecoder('utf8');
+  const buffer = Buffer.allocUnsafe(REGISTRY_SCAN_CHUNK_BYTES);
+  let carry = '';
+  let pendingTaskId: string | null = null;
+  try {
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, 0, REGISTRY_SCAN_CHUNK_BYTES, null);
+      if (bytesRead === 0) break;
+      carry += decoder.write(buffer.subarray(0, bytesRead));
+      const done = scanSourceRootPairs(carry, roots, pendingTaskId, wanted);
+      pendingTaskId = done.pendingTaskId;
+      if (done.complete) return { roots, complete: false };
+      // 只留一小段粘尾：跨块边界的匹配下一轮还能接上。
+      carry = carry.slice(-REGISTRY_SCAN_CARRY_CHARS);
+    }
+    carry += decoder.end();
+    scanSourceRootPairs(carry, roots, pendingTaskId, wanted);
+  } finally {
+    await handle.close();
   }
-  return roots;
+  return { roots, complete: true };
+}
+
+/** 一轮扫描的结果（新的待配对 taskId + 是否早停完成）。 */
+interface SourceRootScanState {
+  readonly pendingTaskId: string | null;
+  readonly complete: boolean;
+}
+
+/**
+ * 在一段文本里扫出 taskId / sourceRoot 的配对（紧凑与缩进排版都吃）。
+ *
+ * why 用正则扫而不是解析 JSON：登记处有几十 MB，解析整份 JSON 的代价与条目数成正比；
+ *   这里只找两个键，代价与**字节数**成正比且不建对象图。
+ */
+function scanSourceRootPairs(
+  text: string,
+  roots: Map<string, string>,
+  pendingTaskId: string | null,
+  wanted?: ReadonlySet<string>,
+): SourceRootScanState {
+  const pattern = new RegExp(REGISTRY_PAIR_PATTERN.source, 'g');
+  let taskId = pendingTaskId;
+  let complete = false;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match[1] === 'taskId') {
+      const value = decodeJsonStringContent(match[2]);
+      if (value !== null) taskId = value;
+      continue;
+    }
+    if (taskId === null) continue;
+    const value = decodeJsonStringContent(match[2]);
+    if (value === null) continue;
+    roots.set(taskId, value);
+    taskId = null;
+    if (wanted && wanted.size > 0 && coversAll(roots, wanted)) {
+      complete = true;
+      break;
+    }
+  }
+  return { pendingTaskId: taskId, complete };
+}
+
+/** JSON 字符串字面量的内容（去转义）；解不开 ⇒ null（坏值不猜）。 */
+function decodeJsonStringContent(raw: string): string | null {
+  try {
+    const value = JSON.parse(`"${raw}"`) as unknown;
+    return typeof value === 'string' && value.length > 0 ? value : null;
+  } catch {
+    return null;
+  }
 }

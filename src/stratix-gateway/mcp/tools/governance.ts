@@ -64,17 +64,8 @@ import type { McpHost, ToolSpec } from '../types';
 
 // 角色名回查（在制占用明细里的「承接角色」要给人话名字）—— 与 mission.ts 同款取法。
 import { characterName } from './common';
-
-import {
-  judgeFailedRescue,
-} from './orchestration';
 // 合并台账读口（@since mission_1797805713196_13）：delivery-merges-audit.jsonl 的只读解析
 //   —— stratix_unmerged_deliveries 判「未并回」时要认 stratix_delivery_merge 记下的第二类排除事实。
-import {
-  type DeliveryMergeLedgerEntry,
-  readDeliveryMergeLedger,
-  type DeliveryMergeLedgerView,
-} from './delivery-merge-ledger';
 // 交付收敛与跨链收编辅助判定（@since task_1797970009553_8）：同 mission 链的 superseded 标记 +
 //   收编证据（patch-id 等价 / 内容级收编 / 同链兄弟已并回 / 合并台账）。
 //   判据在 delivery-convergence.ts（纯函数 + 可注入 git 探针）；本文件只做接线与呈现。
@@ -90,6 +81,11 @@ import {
   readMissionBindingLedger,
   readWorkspaceSourceRoots,
 } from './delivery-convergence';
+import {
+  type DeliveryMergeLedgerEntry,
+  readDeliveryMergeLedger,
+  type DeliveryMergeLedgerView,
+} from './delivery-merge-ledger';
 // 需求门依赖的判定信息（task_1797091811197_5）：就绪队列要认门 —— 门没过的那条**不算 ready**
 //   （门真相在需求门账本里；mission.ts 从账本读出门依赖的 id / kind）。
 import { CALLER_DRIVER_ARG_PROPERTY, resolveCallerDriver } from './driver-identity';
@@ -97,6 +93,9 @@ import { earliestPendingQuestionOfMission, gateDependencyOptions } from './missi
 // 编组任务元数据账本（@since mission_1797126419047_14 R2）：就绪队列要用**有效**优先级
 //   （改过的优先级不并进队列 = 批量调优先级只改了账本、排序还是旧值 —— 等于没生效）。
 import { mergeMissionMetadata, readMissionMetadataLedger } from './mission-metadata-store';
+import {
+  judgeFailedRescue,
+} from './orchestration';
 // 活跃 driver 判定（@since task_1797304699299_13 废弃标记口用）：判法只此一份（pull.ts 导出）。
 import { authorizeDriver } from './pull';
 // 在制事实源（@since task_1797942340730_12）：在制上限、空占超时阈值、空占未派出的判定 —— 单一实现，
@@ -1489,8 +1488,16 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
   readonly missionBindings: ReadonlyMap<string, string>;
   /** 收编探针（@since task_1797970009553_8）：null = 本进程没有 git 探针 ⇒ 收编判定一律 unknown。 */
   readonly adoptionProbe: AdoptionGitProbe | null;
-  /** 任务 → 仓库根（@since task_1797970009553_8）：收编探针要在那个仓里问 git。 */
-  readonly sourceRoots: ReadonlyMap<string, string>;
+  /**
+   * 任务 → 仓库根的**取数口**（@since task_1797973188431_16 续作修正）：
+   *   收编探针要在**那个仓**里问 git ⇒ 得知道每条任务所在仓库的根。
+   *
+   * why 是取数口而不是「一份现成的映射」：登记处是真机上 **72 MB / 数千条目** 的运行期文件，
+   *   整份读进内存再解析是几百 MB 的堆峰（@since task_1797973188431_16 改成流式扫描）。
+   *   改成**按需取**：先算出「本轮真要探的那几十条」，再只按这几十条去扫登记处（可早停）——
+   *   不为不探的条付扫描代价，扫描成本也不随登记处总条目数线性膨胀。
+   */
+  readonly resolveSourceRoots?: (taskIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
 }): Promise<{
   readonly entries: readonly UnmergedDeliveryEntry[];
   readonly scanned: number;
@@ -1595,7 +1602,28 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
 
   // ── 收编辅助判定（@since task_1797970009553_8）──
   //   探针有成本（每条两三次 git）⇒ 本轮封顶 MAX_ADOPTION_PROBES 条；探不上的如实报 unknown。
+  //   三轮走（@since task_1797973188431_16 续作修正）：
+  //     ① 先定「本轮真要探的条」（没被接替 + 提交指称齐 + 预算够）；
+  //     ② 再按这批条去取仓库根（登记处扫描可早停 —— 不为不探的条付扫描代价）；
+  //     ③ 逐条出证据、如实报 checked / unchecked。
+  //   why ① 和 ③ 分开：原先一条一条现取仓库根，取数与判定缠在一起，
+  //     「探不上的条」（超预算 / 拿不到仓根 / 提交指称不可用）**没被计入 unchecked** ——
+  //     计数与事实对不上（口径说「没探到的都报数」，实际漏报）。现在两档都如实报。
   let adoptionBudget = MAX_ADOPTION_PROBES;
+  const probeTargets = new Set<string>();
+  for (const candidate of candidates) {
+    if (supersededBy.get(candidate.result.taskId)) continue;
+    const head = candidate.result.workspace?.headCommit ?? null;
+    const base = candidate.result.workspace?.baseCommit ?? null;
+    if (!head || !base) continue;
+    if (adoptionBudget <= 0) break;
+    adoptionBudget -= 1;
+    probeTargets.add(candidate.result.taskId);
+  }
+  // 仓库根：只按「真要探的条」取（取数口内部可早停）。
+  const sourceRoots = options.resolveSourceRoots
+    ? await options.resolveSourceRoots([...probeTargets])
+    : new Map<string, string>();
   let adoptionChecked = 0;
   let adoptionUnchecked = 0;
   let supersededTotal = 0;
@@ -1608,12 +1636,11 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
     // 兄弟集里去掉自己（自己没并回，不算兄弟证据）。
     const mergedSiblings = new Set([...siblings].filter((taskId) => taskId !== result.taskId));
     let gitEvidence = null;
-    if (!superseding && options.adoptionProbe && adoptionBudget > 0) {
-      const repoRoot = options.sourceRoots.get(result.taskId);
+    if (!superseding && options.adoptionProbe && probeTargets.has(result.taskId)) {
+      const repoRoot = sourceRoots.get(result.taskId);
       const head = result.workspace?.headCommit ?? null;
       const base = result.workspace?.baseCommit ?? null;
       if (repoRoot && head && base) {
-        adoptionBudget -= 1;
         adoptionChecked += 1;
         gitEvidence = options.adoptionProbe({
           repoRoot,
@@ -1621,8 +1648,12 @@ async function collectUnmergedDeliveries(host: McpHost, options: {
           baseCommit: base,
           files: result.changes?.files?.map((file) => file.path) ?? [],
         });
+      } else {
+        // 该探但探不成（拿不到仓根 / 提交指称不可用）⇒ 如实计入 unchecked。
+        adoptionUnchecked += 1;
       }
     } else if (!superseding) {
+      // 该探却没轮到（超预算 / 提交指称不可用 / 本进程没有探针）⇒ 如实计入 unchecked。
       adoptionUnchecked += 1;
     }
     const adoption = computeAdoptionEvidence({
@@ -1779,7 +1810,14 @@ export const unmergedDeliveriesTool: ToolSpec = {
       : { state: 'unavailable' as const, bindings: new Map<string, string>(), ignoredLines: 0 };
     // 收编探针（@since task_1797970009553_8）：要问 git「内容还在不在基线里」——
     //   仓库根从工作区登记处取（任务工作区被回收后目录是空的，只有登记处还指着那个仓）。
-    const sourceRoots = host.dataDir ? await readWorkspaceSourceRoots(host.dataDir) : new Map<string, string>();
+    //   取数口按需取（@since task_1797973188431_16 续作修正）：登记处是真机上 72 MB 的运行期文件，
+    //   只按「本轮真要探的那些条」去扫（可早停），不整份读、不为不探的条付代价。
+    const resolveSourceRoots = async (
+      taskIds: readonly string[],
+    ): Promise<ReadonlyMap<string, string>> => {
+      if (!host.dataDir || taskIds.length === 0) return new Map<string, string>();
+      return await readWorkspaceSourceRoots(host.dataDir, new Set(taskIds));
+    };
     const collected = await collectUnmergedDeliveries(host, {
       instanceId,
       ...(completedAfter !== undefined ? { since: completedAfter } : {}),
@@ -1788,7 +1826,7 @@ export const unmergedDeliveriesTool: ToolSpec = {
       mergeLedger: mergeLedger.records,
       missionBindings: missionBindings.bindings,
       adoptionProbe: createGitAdoptionProbe(),
-      sourceRoots,
+      resolveSourceRoots,
     });
     // 收敛视图过滤（@since task_1797970009553_8）：默认视图只留真悬空（verdict=unmerged）；
     //   superseded / adopted 两档默认不列（要看就显式打开开关）—— 排除的事实留在计数里，不丢。
@@ -1811,8 +1849,13 @@ export const unmergedDeliveriesTool: ToolSpec = {
       instance_id: instanceId,
       items: page,
       returned: page.length,
-      // 计数口径：unmerged_count 数的是「留在清单里的条目」（处置过滤后）；被排除的条数单列。
-      unmerged_count: entries.length,
+      // 计数口径：unmerged_count 数的是「留在清单里、且判定为 unmerged 的条目」（处置过滤后）。
+      //   why 只数 unmerged 那一档（@since task_1797973188431_16 续作修正）：调用方打开
+      //   include_superseded / include_adopted 后清单里会混进另两档条目，若照「清单条数」报，
+      //   这个键就名实不符（它叫 unmerged_count，却把 superseded / adopted 也算进去）——
+      //   收割核对正是靠这个数判断「还有多少真悬空」，虚高就是误判。
+      //   默认视图（两档都不列）下两者恒相等 ⇒ 既有回执形状与数值逐字不变。
+      unmerged_count: entries.filter((entry) => entry.verdict === 'unmerged').length,
       // 处置过滤排除条数（对账用）：只在调用方点名排除时带这个键 —— 不带键时回执逐字节不变。
       ...(request.excluded_task_ids === undefined || request.excluded_task_ids.length === 0
         ? {}

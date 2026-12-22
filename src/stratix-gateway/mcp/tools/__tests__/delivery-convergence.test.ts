@@ -208,7 +208,7 @@ describe('收编探针（createGitAdoptionProbe · 注入 git 替身）', () => 
     },
   });
 
-  it('补丁全等价 + 内容进过主线 ⇒ 两类强证据都成立', () => {
+  it('补丁全等价 ⇒ 强证据成立，且**内容级早停**（冗余取证不重复做）', () => {
     const evidence = probe({
       repoRoot: '/repo',
       headCommit: 'head-1',
@@ -216,6 +216,39 @@ describe('收编探针（createGitAdoptionProbe · 注入 git 替身）', () => 
       files: ['file-a.ts'],
     });
     expect(evidence?.patchEquivalent).toBe(true);
+    // 早停：内容级判据没再跑（它是最贵的一步）⇒ contentAdopted 判不了、checkedFiles = 0。
+    //   why 判不了而不是「false」：没做过的检查不能报成「查过了、没有」（那是不猜的反面）。
+    expect(evidence?.contentAdopted).toBeNull();
+    expect(evidence?.checkedFiles).toBe(0);
+    expect(evidence?.partial).toBe(false);
+  });
+
+  it('补丁不等价 ⇒ 内容级照跑，能独立成立强证据（同功能重做的形态）', () => {
+    const noPatch = createGitAdoptionProbe({
+      runGit: (args) => {
+        const command = args.join(' ');
+        if (command.startsWith('cherry')) {
+          return { code: 0, stdout: '+ abc123\n', stderr: '' };
+        }
+        if (command.startsWith('ls-tree head-1')) {
+          return { code: 0, stdout: '100644 blob aaa\tfile-a.ts\n', stderr: '' };
+        }
+        if (command.startsWith('ls-tree origin/master')) {
+          return { code: 0, stdout: '100644 blob bbb\tfile-a.ts\n', stderr: '' };
+        }
+        if (command.startsWith('log --raw')) {
+          return { code: 0, stdout: ':100644 100644 aaa bbb M\tfile-a.ts\n', stderr: '' };
+        }
+        return { code: 1, stdout: '', stderr: 'unknown command' };
+      },
+    });
+    const evidence = noPatch({
+      repoRoot: '/repo',
+      headCommit: 'head-1',
+      baseCommit: 'base-1',
+      files: ['file-a.ts'],
+    });
+    expect(evidence?.patchEquivalent).toBe(false);
     expect(evidence?.contentAdopted).toBe(true);
     expect(evidence?.checkedFiles).toBe(1);
   });
@@ -301,6 +334,76 @@ describe('工作区登记处（仓库根）', () => {
       );
       const roots = await readWorkspaceSourceRoots(dataDir);
       expect(roots.get('task-a')).toBe('/repo');
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('紧凑排版（整份一行）也认得出 —— 认的是键，不是排版', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-registry-compact-'));
+    try {
+      fs.mkdirSync(path.join(dataDir, 'task-workspaces'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dataDir, 'task-workspaces', 'registry.json'),
+        JSON.stringify({
+          version: 1,
+          tasks: [
+            { taskId: 'task-a', sourceRoot: '/repo-a', branch: 'x' },
+            { taskId: 'task-b', sourceRoot: '/repo-b', branch: 'y' },
+          ],
+        }),
+        'utf8'
+      );
+      const roots = await readWorkspaceSourceRoots(dataDir);
+      expect(roots.get('task-a')).toBe('/repo-a');
+      expect(roots.get('task-b')).toBe('/repo-b');
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('跨读块边界的条目也认得出（流式扫描不许在块边界上丢条目）', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-registry-big-'));
+    try {
+      fs.mkdirSync(path.join(dataDir, 'task-workspaces'), { recursive: true });
+      // 造一份超过一个读块（256 KiB）的登记处：条目均匀铺开 ⇒ 必有条目骑在块边界上。
+      const tasks = Array.from({ length: 4000 }, (_, index) => ({
+        taskId: `task-${index}`,
+        sourceRoot: `/repo/${index}`,
+        directory: `/data/task-workspaces/task-${index}/worktree`,
+      }));
+      fs.writeFileSync(
+        path.join(dataDir, 'task-workspaces', 'registry.json'),
+        `${JSON.stringify({ version: 1, tasks }, null, 2)}\n`,
+        'utf8'
+      );
+      const roots = await readWorkspaceSourceRoots(dataDir);
+      expect(roots.size).toBe(4000);
+      expect(roots.get('task-0')).toBe('/repo/0');
+      expect(roots.get('task-3999')).toBe('/repo/3999');
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('给了 wanted（只关心那几条）⇒ 早停：只回要的那些条，不把整份登记处拖进来', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-registry-wanted-'));
+    try {
+      fs.mkdirSync(path.join(dataDir, 'task-workspaces'), { recursive: true });
+      const tasks = Array.from({ length: 4000 }, (_, index) => ({
+        taskId: `task-${index}`,
+        sourceRoot: `/repo/${index}`,
+        directory: `/data/task-workspaces/task-${index}/worktree`,
+      }));
+      fs.writeFileSync(
+        path.join(dataDir, 'task-workspaces', 'registry.json'),
+        `${JSON.stringify({ version: 1, tasks }, null, 2)}\n`,
+        'utf8'
+      );
+      const roots = await readWorkspaceSourceRoots(dataDir, new Set(['task-7']));
+      expect(roots.get('task-7')).toBe('/repo/7');
+      // 早停 ⇒ 后面那些条没被收进来（这正是「不整份拖进来」的形状）。
+      expect(roots.has('task-3999')).toBe(false);
     } finally {
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
