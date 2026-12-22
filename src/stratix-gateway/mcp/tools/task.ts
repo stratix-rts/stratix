@@ -278,6 +278,15 @@ import {
   formatOutputEventBudgetLift,
   resolveOutputEventBudget,
 } from './output-budget';
+import {
+  appendFanoutEstimate,
+  buildEstimateEvent,
+  fanoutReceiptSection,
+  parseFanoutArgs,
+  resolveFanoutConfig,
+  runFanoutCostPreflight,
+  type FanoutReceiptSection,
+} from './fanout-cost-preflight';
 import { SCOPE_TOKEN_ARG_PROPERTY } from './pull';
 import {
   chooseSpreadUnit,
@@ -378,6 +387,14 @@ function assignmentReceipt(
    *   （「只增不破」：回执形状是既有契约的一部分）。
    */
   requestedInstance: string | null = null,
+  /**
+   * 扇出前成本预估段（受理面算的那份；@since task_1797908333930_10）。
+   *
+   * why 是**参数**而不是塞进回执主体：回执主体是「这张单是什么」，本段是
+   *   「这张单大概要烧多少、累计烧到哪了」—— 两者分开，调用方一眼能分清事实与预估。
+   * 幂等重放的回执**不带**本段（重放返回的是首次那条单，预估在 usage 账本里可回查）。
+   */
+  fanoutSection: FanoutReceiptSection | null = null,
 ) {
   const character = state.characters.find((item) => item.id === task.characterId);
   const workspace = 'workspace' in task ? task.workspace : undefined;
@@ -410,6 +427,7 @@ function assignmentReceipt(
       //   没声明的任务回执逐字不变（零回归）；声明了才看得到「沙箱会为哪些仓开可写洞」。
       ...(workspace.extraRwPaths !== undefined ? { extra_rw_paths: [...workspace.extraRwPaths] } : {}),
     } : null,
+    ...(fanoutSection !== null ? fanoutSection : {}),
     queued_at: task.createdAt,
     poll: { tool: 'stratix_task_status', args: { task_id: task.id } },
     wait: { tool: 'stratix_task_wait', args: { task_id: task.id } },
@@ -2077,6 +2095,8 @@ export const taskAssignTool: ToolSpec = {
     '回执回显这条任务的实际生效值，未显式传 timeout_ms 时受理回执与 stratix_task_status 任务详情另带 timeout_default_warning 说明（显式传值时零警告）。',
     'idle_timeout_ms 是连续无输出判死阈值：缺省不启用（保持旧行为）；传 0 启用推荐默认 180000ms，正整数表示自定义阈值。',
     'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；claude-code 池显式传入低于 2000 的值会被抬升为 2000（合法长任务实证下限，task_1797584415990_20：400 条 ≈ 26 分钟即截杀）；超额以 output_budget_exceeded 失败。回执回显生效值。',
+    'fanout 是扇出前成本预估与两道闸的合同段（@since task_1797908333930_10）：受理时按「缓存命中 / 未命中」两档单价估出这一扇出大约要花多少（回执 fanout_cost_estimate 回显，预估数字同时落进 usage 账本，可经 stratix_usage_list 查「当时预估 vs 后续实耗」）。两档单价缺省 7000 / 98000 token（需求监测第 6 期 §5 实测量级：缓存命中只读回 7k、未命中新写 98k），可逐单覆盖。',
+    '两道闸（都在受理面、都在建单之前，撞了就零副作用拒派）：① 80% 预算阈值 —— 本副本近 N 天（缺省 7 天）滚动窗口内累计 token 消耗达预算（缺省 250000000，实例口径，读既有 usage 账本）的 80% ⇒ 阻断并经既有询问通道请示 owner（预算传 0 = 关闸）；② 超扇出 —— 单 prompt 扇出的子 agent 数超过上限（缺省 5，参照民间方案「超 5 子 agent 询问」）⇒ 同一通道询问 owner（上限传 0 = 关闸）。逃生门 fanout.allow_overrun=true 显式放行，但放行留痕（warn + 回执 fanout_gate 键）。',
     'workspace 必填并声明隔离工作区：base_ref 缺省 HEAD，branch 缺省 stratix/<task_id>；Stratix 创建 git worktree 并以其为 agent cwd。',
     'continueFromTaskId 是**续 WIP 派单**的入口（可选）：给出上一轮任务的任务号，新任务从该任务**登记处**的 WIP 快照提交起（基点 = 那笔提交，分支名照常 stratix/<新任务号>）—— 免去「手工找上轮 WIP commit → git diff 出 patch → git apply」的返修链开销（2026-12-21 实测：m5-R2 / m39-R4 / m36-R5 三条链都靠手工 apply，每轮烧 5–10 分钟）。基点**只认登记处的 WIP 快照提交**（防伪造基点）：登记处没有可续的 WIP（零改动 / 还没落终态 / 收尾提交是 worker 自己的提交 / 该提交在当前派单根不可达）⇒ 零副作用拒收并指路改用 base_ref；与 workspace.base_ref 不能同时给。续接单的写范围由本单合同自声明，续 WIP 预检（同基压着越界改动那道闸）对续接单整段跳过 —— 那批改动已经**在基点里**了，不是压在上面；G2 的事后审计口径一字不动。',
     'allowedPaths（非空）与 verificationCommands（非空）必填，forbiddenPaths 可缺省 []：它们是持久化交付合同，不是提示词建议。写范围路径使用纯前缀；唯一的 glob 例外是 dir/**，归一化时展开为等价前缀 dir，其它含 * 或 ? 的形态均 invalid_arguments 拒收并点名原条目。',
@@ -2162,6 +2182,66 @@ export const taskAssignTool: ToolSpec = {
         maximum: MAX_TASK_OUTPUT_EVENTS,
         description:
           '非终态输出事件数预算。缺省不限；传 0 使用默认 10000；正整数为自定义上限，上限 1000000。claude-code 池显式传入低于 2000 的值按池下限抬升为 2000（受理回执为生效值）；其余池原样生效。',
+      },
+      fanout: {
+        type: 'object',
+        description:
+          '扇出前成本预估与两道闸的合同段（可选）：派单前按「缓存命中 / 未命中」两档单价估出这一扇出大约要花多少，回执回显；累计消耗达预算 80% 阈值、或单 prompt 扇出子 agent 数超上限 ⇒ 阻断并经既有询问通道请示 owner。缺省 = 全部用缺省值。',
+        properties: {
+          subagent_count: {
+            type: 'integer',
+            minimum: 0,
+            maximum: 100000,
+            description:
+              '本次派单预计拉起的子 agent 条数（显式声明 —— 受理面拿不到 worker 内部真正会拆几个，这条声明就是权威口径）。不给 = 从提示词里扫显式扇出声明（扫不到按 1 记）。',
+          },
+          unit_price_cached_hit_tokens: {
+            type: 'integer',
+            minimum: 0,
+            description:
+              '缓存命中档单价（token / 子 agent 一次启动）。缺省 7000（需求监测第 6 期 §5 实测量级：命中只读回 7k）。',
+          },
+          unit_price_cache_miss_tokens: {
+            type: 'integer',
+            minimum: 0,
+            description:
+              '缓存未命中档单价（token / 子 agent 一次启动）。缺省 98000（需求监测第 6 期 §5 实测量级：未命中新写 98k）。',
+          },
+          budget_tokens: {
+            type: 'integer',
+            minimum: 0,
+            description:
+              '本副本的消耗预算（token，近 N 天滚动窗口内累计）。缺省 250000000；传 0 = 关掉 80% 预算阈值闸。',
+          },
+          budget_threshold_percent: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 100,
+            description:
+              '预算阈值百分比（缺省 80）：本副本滚动窗口内累计消耗达预算的这个比例 ⇒ 阻断并请示 owner。',
+          },
+          budget_window_days: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 365,
+            description:
+              '累计消耗的滚动窗口天数（缺省 7 = 一个周额度周期；账本按天分文件，窗口只是按同一天键过滤）。',
+          },
+          max_subagents: {
+            type: 'integer',
+            minimum: 0,
+            maximum: 100000,
+            description:
+              '单 prompt 扇出子 agent 数上限（缺省 5，参照民间方案「超 5 子 agent 询问」）。超过 ⇒ 询问 owner；传 0 = 关掉这道闸。',
+          },
+          allow_overrun: {
+            type: 'boolean',
+            default: false,
+            description:
+              '逃生门：显式 true 时两道闸都放行（默认 false）。放行必须留痕：console.warn + 回执 fanout_gate 键（放行时不再重复投递提问 —— 带着它重派这件事本身就是「派单方已拿到 owner 裁决」）。',
+          },
+        },
+        additionalProperties: false,
       },
       workspace: {
         type: 'object',
@@ -2343,6 +2423,11 @@ export const taskAssignTool: ToolSpec = {
           : requestedMaxOutputEvents;
     // 按池下限可能抬升（均衡块之后）⇒ 可变；初始值仍是上面那条既有归一链的产出。
     let maxOutputEventsEffective = maxOutputEvents;
+    // 扇出前成本预估与两道闸的**生效配置**（@since task_1797908333930_10）：
+    //   三层口径 = 派单合同（fanout 段）> 环境变量 > 缺省值。
+    //   why 在这里解析（零 IO）：形状不对要**当场**拒收（配了没生效比没配更糟），
+    //   而闸的判定（要读账本、要投递提问）放在派单前的那一段 —— 撞了就零副作用拒派。
+    const fanoutConfig = resolveFanoutConfig(parseFanoutArgs(args));
     const workspaceParsed = optionalWorkspace(args);
     if (!workspaceParsed) {
       throw new McpToolError('invalid_arguments', '外部派单必须声明托管 workspace', {
@@ -3319,6 +3404,21 @@ export const taskAssignTool: ToolSpec = {
       }
     }
 
+    // ── 扇出前成本预估 + 两道闸（@since task_1797908333930_10）──
+    //   位置：**派单命令之前**（撞闸 ⇒ 不建单、不起 CLI、不动编组相位 —— 零副作用拒派）。
+    //   ① 超扇出闸：单 prompt 扇出的子 agent 数超上限（缺省 5）⇒ 询问 owner；
+    //   ② 80% 预算阈值闸：本副本近 N 天累计消耗达预算 80% ⇒ 询问 owner。
+    //   两道闸都经**既有询问通道**（副驾事件档案的 question 包）请示 owner；
+    //   逃生门 fanout.allow_overrun=true 放行（留痕：warn + 回执 fanout_gate 键）。
+    //   why 在容量守门之后、派单之前：账单读数与提问投递都不该在注定被拒的单上花。
+    const fanoutOutcome = await runFanoutCostPreflight({
+      host,
+      prompt,
+      instanceId,
+      config: fanoutConfig,
+      now: Date.now(),
+    });
+
     // ── 派单：只发 core 命令，落库与相位由 core 状态机裁决 ──
     // 差分基准读**活 store**（写后回读也读活 store）：写落在 store 当前装的那本副本里，
     // 差分的前后两端必须读同一处，否则会把「已落地」误报成「未落地」（路线 B 的读数分层：
@@ -3400,7 +3500,10 @@ export const taskAssignTool: ToolSpec = {
     // 回执证据（@since task_1797257833770_50）：预检说话时才挂 wipPreflight 键 ——
     //   无探针 / 判不了 / 真没有 WIP 的回执形状与旧版**逐字不变**。
     const receipt = assignmentReceipt(created, readCharacterWorldState(host, created.characterId), origin, false, title,
-      timeoutWarningFor(created), explicitInstance);
+      timeoutWarningFor(created), explicitInstance, fanoutReceiptSection(fanoutOutcome));
+    // 预估落账（与实耗同一本 usage 账 —— 同一事实源）：
+    //   落账失败只 warn（旁路记账不该绑架派单主路径；回执里的预估数字仍然有效）。
+    appendFanoutEstimate(host, buildEstimateEvent(created.id, fanoutOutcome, Date.now()));
     // 验收命令输出副作用的警告也在回执里点名（@since task_1797515427097_81）：
     //   预检说了话就要在回执里看得见 —— 只打 stderr 的话，调用方从回执看不到
     //   「这条合同跑完会越界」这件事。零命中时**连键都不带**（回执形状逐字不变）。

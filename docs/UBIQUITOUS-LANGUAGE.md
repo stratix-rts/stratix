@@ -120,6 +120,17 @@ src/stratix-gateway/service/mission-report.ts:482（completed ⇒ settleMission�
 **CLI 上游调用超时（call_timeout · marker-field）** — CLI 进程的**上游调用**超时（上游模型不吐 token / 看门狗到点），上游自报形态如「调用超时:120000ms 无输出」。落点仍是 transport 词表的既有成员 `timeout`（legacy 语义收窄为专指这类上游超时），**不改码、不扩词表**；用事件上的结构化标记 `callTimeout: 'call_timeout'`（可选字段，marker 先例 = `adapterCapability`）区分于 driver 墙钟超时。marker-field 而非扩词表的取舍：transport 词表被 chat-service ERROR_LABELS（穷举 Record）与 task-engine 镜像词表（钉死断言）跨层消费，扩成员会编译期传导进改动面之外（R1 教训）。
 出处：src/app/services/cli-transport/transport.ts:288、src/app/services/cli-transport/transport.ts:483；src/app/services/cli-transport/adapters/dsh.ts:320、src/app/services/cli-transport/adapters/dsh.ts:373；src/app/__tests__/task-failure-three-state.test.ts:1。
 
+## 3b. 扇出前成本预估与两道闸（task_1797908333930_10 增补）
+
+**扇出前成本预估（fanout cost estimate）** — 派单**受理面**按「缓存命中 / 未命中」两档单价估出这一扇出大约要花多少 token：两档单价缺省 7000 / 98000 token（需求监测第 6 期 §5 实测量级：缓存命中只读回 7k、未命中新写 98k），扇出条数取「派单方显式声明 > 提示词里的显式扇出声明扫描 > 缺省 1」。数字随受理回执回显（`fanout_cost_estimate`），并**落进同一本 usage 账**（预估记录带 `estimate` 键，**不算消耗**）—— 读口 `stratix_usage_list` 的 `estimates` 段据此回答「当时预估 vs 后续实耗」。**不进执行面**（spawn 那侧是 cli-transport 的活）。
+出处：src/core/usage/fanout-cost.ts:46、:86、:138；src/core/usage/usage-extract.ts:80；src/stratix-gateway/mcp/tools/fanout-cost-preflight.ts:523、:575；src/stratix-gateway/mcp/tools/task.ts:2186、:3414；src/app/services/usage-reading.ts:336；src/stratix-gateway/mcp/tools/usage.ts:235、:307。
+
+**扇出成本闸（两道 · 受理面）** — ① **80% 预算阈值闸**：本实例近 N 天（缺省 7 天）滚动窗口内累计 token 消耗达预算（缺省 250000000）的 80% ⇒ **零副作用阻断**（不建单、不起 CLI、不动编组相位）并经既有询问通道（副驾事件档案的 `task_question` 包）请示 owner；② **超扇出闸**：单 prompt 扇出的子 agent 数超上限（缺省 5，参照民间方案「超 5 子 agent 询问」）⇒ 同一通道询问 owner。两道闸**可配置、可关**（预算 / 上限传 0 = 关闸）；逃生门 `fanout.allow_overrun=true` 放行但**必须留痕**（warn + 回执 `fanout_gate` 键），且不再重复投递提问。
+出处：src/core/usage/fanout-cost.ts:217、:263；src/stratix-gateway/mcp/tools/fanout-cost-preflight.ts:64、:72、:262、:345；src/stratix-gateway/mcp/tools/task.ts:3414。
+
+**累计消耗口径（实例 · 滚动窗口 · token-only）** — 预算闸的读数口径，三句话写死：**实例**（副本）归属（受理面握得住的口径；项目 id 要经 workspaces.json 第二跳，缺维归 `(unknown)`，闸会算不准）+ **近 N 天滚动窗口**（账本按天分文件，窗口只是按同一天键过滤，不新造数据源）+ **token-only**（input + cached + output，不折算金额）。读既有 usage 账本（`host.readUsageLedger`）；读不到（无读口 / 读抛错）⇒ 按「读不到 = 没发生过」放行，真实消耗照样进账、照样查得到。
+出处：src/stratix-gateway/mcp/tools/fanout-cost-preflight.ts:216；src/core/usage/fanout-cost.ts:217；src/app/services/usage-reading.ts:336。
+
 ---
 
 ## 4. 工作区与交付血统
@@ -386,6 +397,7 @@ src/app/__tests__/task-engine-source-resolution.test.ts:64（指纹套件等落�
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| v1.13 | 2026-12-22 | 扇出前成本预估与两道闸（task_1797908333930_10 · mission_1797901872889_63）：补 **扇出前成本预估** / **扇出成本闸（两道 · 受理面）** / **累计消耗口径（实例 · 滚动窗口 · token-only）** 三个词条（§3b）—— 预估在受理面定死并落 usage 账（同一事实源）；80% 预算阈值闸与超扇出闸走既有询问通道；闸可配置可关，逃生门放行留痕 |
 | v1.12 | 2026-12-22 | 发版漂移与发版执行面（task_1797886721654_14 · task_1797890981150_22 续）：补 **发版漂移** / **发版执行面** 两个词条（§4b）—— 漂移读口与发版写面分开立、互不越界 |
 | v1.11 | 2026-12-22 | 续 WIP 派单（task_1797884560491_8 · m45）：补 **续 WIP 派单（continueFromTaskId）** 词条（§4）—— 基点由登记处解析（防伪造），与 `workspace.base_ref` 互斥；派单入口旗标 `--continue-from-task-id` 落地（透传 + 入口互斥预检 + 缺省零键零回归） |
 | v1.10 | 2026-12-22 | 运营死因名单**单一出处**（task_1797882798390_22）：第四类 `rate_limited` 收编进**包内**名单（`packages/task-engine/src/mission-deferral.ts` 的 `OPERATIONAL_FAILURE_CODES`，五个成员）⇒ 包内 `missionDeferralDecision` 原生认第四类；src 侧 `OPERATIONAL_FAILURE_CODES_EXTENDED` 降级为**别名**（同一对象），消费面 import 面与留痕文案逐字不变 |

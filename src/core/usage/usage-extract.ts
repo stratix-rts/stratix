@@ -51,6 +51,40 @@ export interface UsageEvent {
   readonly cachedTokens?: number;
   readonly outputTokens: number;
   readonly at: number;
+  /**
+   * **扇出前成本预估**（受理面在派单受理前算的那份；@since task_1797908333930_10）。
+   *
+   * why 挂在事件上而不是另开一本账：账本已经是用量事实源（「同一事实源」纪律）——
+   *   预估与实耗落**同一行族**（同 taskId、同一天键），读口才能直接回答
+   *   「当时预估 vs 后续实耗」。带这个键的事件是**预估记录**，不是消耗记录：
+   *   聚合实耗时跳过它（见 summarizeUsage / summarizeUsageByDimensions）——
+   *   否则「事件条数」会被预估记录撑大（那条数是班次数，不是派单次数）。
+   */
+  readonly estimate?: UsageEstimate;
+}
+
+/**
+ * 一份扇出前成本预估（两档单价 × 扇出条数）。
+ *
+ * 口径（受理面定死、落库、回执回显 —— 与输出预算同一哲学）：
+ *   - **两档单价**：cachedHitUnitTokens（缓存命中）/ cacheMissUnitTokens（缓存未命中）；
+ *     缺省 7k / 98k token（依据见 tools/fanout-cost-preflight.ts 的缺省值注释）；
+ *   - **扇出条数**：subagentCount（1 = 不扇出）；countSource 记这条数从哪来
+ *     （explicit = 派单方显式声明；prompt_scan = 提示词里扫到的显式扇出声明；
+ *     default = 没有声明，按 1 记）—— 不猜、不把「没声明」说成「声明了 1 个」；
+ *   - **两档合计**：estimatedCachedHitTokens（全命中档）与 estimatedCacheMissTokens
+ *     （全未命中档）；estimatedTotalTokens = 保守口径（取未命中档）。
+ *
+ * token-only：不折算金额（与 usage 域既有红线一致）。
+ */
+export interface UsageEstimate {
+  readonly subagentCount: number;
+  readonly countSource: 'explicit' | 'prompt_scan' | 'default';
+  readonly cachedHitUnitTokens: number;
+  readonly cacheMissUnitTokens: number;
+  readonly estimatedCachedHitTokens: number;
+  readonly estimatedCacheMissTokens: number;
+  readonly estimatedTotalTokens: number;
 }
 
 /** 抽取上下文（SPEC：taskId / round / at 必给；model / pool 是本仓补的可选兜底）。 */
@@ -252,6 +286,9 @@ export function summarizeUsage(
   const wantDay = options.byDay === true;
   const wantPool = options.byPool === true;
   for (const event of events) {
+    // 预估记录不是消耗（@since task_1797908333930_10）：带 estimate 键的事件跳过 ——
+    //   否则「事件条数」会被预估撑大（那条数是班次数，不是派单次数）。
+    if (event.estimate !== undefined) continue;
     totalInput += event.inputTokens;
     totalCached += event.cachedTokens ?? 0;
     totalOutput += event.outputTokens;
@@ -315,6 +352,43 @@ export function summarizeUsage(
  * 必需字段 = taskId（非空串）/ round / inputTokens / outputTokens / at（全是非负有限数）；
  * model / pool / cachedTokens 可选（有就带，非法就丢 —— 旧行 / 半行都不炸读口）。
  */
+/** 预估段的 countSource 词表（读回只认这三个取值；别的按 default 记 —— 不猜来源）。 */
+const ESTIMATE_COUNT_SOURCES = ['explicit', 'prompt_scan', 'default'] as const;
+
+/**
+ * 预估段读回（tolerant）：形状不对 ⇒ 整段当没给（不因为预估坏了一行就丢掉那条用量）。
+ * why 这么-tolerant：预估段是**旁挂**在用量事件上的补充事实 —— 它坏了，那条用量还是用量。
+ */
+function coerceUsageEstimate(value: unknown): UsageEstimate | null {
+  const record = asRecord(value);
+  if (record === null) return null;
+  const subagentCount = asNonNegativeFinite(record.subagentCount);
+  const cachedHitUnitTokens = asNonNegativeFinite(record.cachedHitUnitTokens);
+  const cacheMissUnitTokens = asNonNegativeFinite(record.cacheMissUnitTokens);
+  const estimatedCachedHitTokens = asNonNegativeFinite(record.estimatedCachedHitTokens);
+  const estimatedCacheMissTokens = asNonNegativeFinite(record.estimatedCacheMissTokens);
+  const estimatedTotalTokens = asNonNegativeFinite(record.estimatedTotalTokens);
+  if (
+    subagentCount === null ||
+    cachedHitUnitTokens === null ||
+    cacheMissUnitTokens === null ||
+    estimatedCachedHitTokens === null ||
+    estimatedCacheMissTokens === null ||
+    estimatedTotalTokens === null
+  ) return null;
+  const countSource =
+    ESTIMATE_COUNT_SOURCES.find((item) => item === record.countSource) ?? 'default';
+  return {
+    subagentCount,
+    countSource,
+    cachedHitUnitTokens,
+    cacheMissUnitTokens,
+    estimatedCachedHitTokens,
+    estimatedCacheMissTokens,
+    estimatedTotalTokens,
+  };
+}
+
 export function coerceUsageEvent(value: unknown): UsageEvent | null {
   const record = asRecord(value);
   if (record === null) return null;
@@ -328,6 +402,7 @@ export function coerceUsageEvent(value: unknown): UsageEvent | null {
   const model = typeof record.model === 'string' && record.model.length > 0 ? record.model : undefined;
   const pool = typeof record.pool === 'string' && record.pool.length > 0 ? record.pool : undefined;
   const cachedTokens = asNonNegativeFinite(record.cachedTokens);
+  const estimate = coerceUsageEstimate(record.estimate);
   return {
     taskId,
     round,
@@ -337,5 +412,6 @@ export function coerceUsageEvent(value: unknown): UsageEvent | null {
     ...(cachedTokens !== null ? { cachedTokens } : {}),
     outputTokens,
     at,
+    ...(estimate !== null ? { estimate } : {}),
   };
 }

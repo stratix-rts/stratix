@@ -23,6 +23,7 @@ import {
   isUsageDayKey,
   summarizeUsageByDay,
   summarizeUsageByDimensions,
+  summarizeUsageEstimates,
   type UsageLedgerPortEvents,
 } from '../../../app/services/usage-reading';
 import { scopeOf } from '../../../core/project/entity-scope';
@@ -132,6 +133,7 @@ export const usageListTool: ToolSpec = {
     '没带池的旧账目事件如实归 (unknown) —— 不按角色 / 实例反推池。',
     'series=true 时多给一段逐日序列（每桶 = 一天的合计 + 该天按 group_by 维拆分；桶数同样受 limit 约束，超限保留最近的桶并带 truncated）；',
     'days 可显式点桶（日期键列表）—— 给了它就等于要逐日序列，不必再配 series=true（day/series 形状归一）；点到的没数据的天也给空桶（合计 0），不编造也不静默吞掉。',
+    'estimates 段（@since task_1797908333930_10）：扇出前成本预估与后续实耗的对照 —— 受理面在派单前估的那份（两档单价 × 扇出条数）与这条任务后来真烧的 token 并排给出来（delta_tokens = 实耗 − 预估，正数 = 超出预估）。预估与实耗落同一本账、同一个 taskId（同一事实源）；本段零命中时不带这个键。',
     '错误：invalid_arguments（day 不是 YYYY-MM-DD / days 不是 YYYY-MM-DD / limit 越界 / group_by 词表外）/ internal_error（本进程没有账目读口 —— 未接 readUsageLedger 端口，或账目读不出来）。',
   ].join('\n'),
   inputSchema: {
@@ -213,18 +215,27 @@ export const usageListTool: ToolSpec = {
     }
 
     // 过滤 → 聚合（纯函数）：day 过滤按事件的本地日（与落账归天同键），instance 过滤双边归一。
-    const dayFiltered =
-      day === null
-        ? joined.events
-        : joined.events.filter((event) => usageDayKeyOf(event) === day);
-    const scoped = filterByInstance(
-      dayFiltered.map((event) => ({
+    //   实例过滤**先于**天过滤做两份：一份带天过滤（本次要出的聚合口径），一份不带
+    //   （预估 vs 实耗的实耗侧 —— 跨天的活：预估在 D 日落账、实耗在 D+1 日落账，
+    //   只按天过滤会把实耗侧切掉，对照就成了「只有预估、没有实耗」）。
+    const instanceScopedAll = filterByInstance(
+      joined.events.map((event) => ({
         event,
         instanceId: joined.taskIndex.get(event.taskId)?.instanceId ?? null,
       })),
       instanceId ?? null,
     );
-    const events = scoped.map((entry) => entry.event);
+    const allScopedEvents = instanceScopedAll.map((entry) => entry.event);
+    const events =
+      day === null
+        ? allScopedEvents
+        : allScopedEvents.filter((event) => usageDayKeyOf(event) === day);
+    // 扇出预估对照（纯函数）：预估与实耗同账同 taskId，两面并排给出来。
+    //   实耗侧用**不按天过滤**的那一份（跨天的活：预估 D 日落账、实耗 D+1 日落账）。
+    const estimateReport = summarizeUsageEstimates(events, {
+      maxItems: limit,
+      actualEvents: allScopedEvents,
+    });
     // 只出被选中的那一维（既有三维逐字不变：缺省 group_by=instance 时结果与旧版一致）。
     const report = summarizeUsageByDimensions(events, joined.taskIndex, { kinds: [groupBy] });
     const total = {
@@ -288,6 +299,34 @@ export const usageListTool: ToolSpec = {
                 }),
               },
             }),
+        // 扇出预估对照段（@since task_1797908333930_10）：「当时预估 vs 后续实耗」——
+        //   预估与实耗落同一本账、同一 taskId，这里把两面并排给出来。
+        //   零命中时**连键都不带**（回执形状与旧版逐字不变）。
+        ...(estimateReport.total > 0
+          ? {
+              estimates: {
+                returned: estimateReport.items.length,
+                total: estimateReport.total,
+                truncated: estimateReport.truncated,
+                items: estimateReport.items.map((item) => ({
+                  task_id: item.taskId,
+                  day: item.day,
+                  subagent_count: item.subagentCount,
+                  count_source: item.countSource,
+                  unit_prices: {
+                    cached_hit_tokens: item.cachedHitUnitTokens,
+                    cache_miss_tokens: item.cacheMissUnitTokens,
+                  },
+                  estimated_cached_hit_tokens: item.estimatedCachedHitTokens,
+                  estimated_cache_miss_tokens: item.estimatedCacheMissTokens,
+                  estimated_total_tokens: item.estimatedTotalTokens,
+                  actual_total_tokens: item.actualTotalTokens,
+                  actual_found: item.actualFound,
+                  delta_tokens: item.deltaTokens,
+                })),
+              },
+            }
+          : {}),
         // 查法引导：换维再看（组键码位序截断 —— 顶部组就是用量最大的组）。
         next:
           groups.length > 0

@@ -33,6 +33,7 @@ import {
   cachedRatioOf,
   usageDayKey,
   USAGE_UNGROUPED_KEY,
+  type UsageEstimate,
   type UsageEvent,
 } from '../../core/usage/usage-extract';
 
@@ -232,10 +233,14 @@ export function summarizeUsageByDimensions(
   index: UsageTaskIndex = new Map(),
   options: UsageDimensionOptions = {},
 ): UsageDimensionReport {
-  const scoped = events.map((event) => ({
-    event,
-    instanceId: index.get(event.taskId)?.instanceId ?? null,
-  }));
+  const scoped = events
+    // 预估记录不是消耗（@since task_1797908333930_10）：带 estimate 键的事件跳过 ——
+    //   否则「事件条数」会被预估撑大（那条数是班次数，不是派单次数）。
+    .filter((event) => event.estimate === undefined)
+    .map((event) => ({
+      event,
+      instanceId: index.get(event.taskId)?.instanceId ?? null,
+    }));
   const totalInput = scoped.reduce((sum, entry) => sum + entry.event.inputTokens, 0);
   const totalCached = scoped.reduce((sum, entry) => sum + (entry.event.cachedTokens ?? 0), 0);
   const totalOutput = scoped.reduce((sum, entry) => sum + entry.event.outputTokens, 0);
@@ -275,6 +280,103 @@ export function summarizeUsageByDimensions(
     cachedRatio: cachedRatioOf(totalInput, totalCached),
     groups,
   };
+}
+
+// ============================================================================
+// 扇出预估 vs 实耗（纯函数 —— @since task_1797908333930_10）
+// ============================================================================
+
+/**
+ * 一条预估记录（受理面在派单前落的那份）与其后续实耗的对照。
+ *
+ * why 放同一份报告里：读口要回答的是**同一个问题**的两面 ——
+ *   「当时估了多少」与「后来实际花了多少」，中间隔着执行面（那段时间里烧了多少）。
+ * 关联靠 taskId（预估与实耗落同一族行，同一 taskId）—— 不引第二本账、不做时间轴对齐。
+ */
+export interface UsageEstimateItem {
+  /** 预估所属的任务号（与实耗同一 taskId）。 */
+  readonly taskId: string;
+  /** 预估落账那天的日键（与账目文件同名键）。 */
+  readonly day: string;
+  /** 预计扇出的子 agent 条数。 */
+  readonly subagentCount: number;
+  /** 条数来源（explicit / prompt_scan / default）。 */
+  readonly countSource: UsageEstimate['countSource'];
+  readonly cachedHitUnitTokens: number;
+  readonly cacheMissUnitTokens: number;
+  readonly estimatedCachedHitTokens: number;
+  readonly estimatedCacheMissTokens: number;
+  /** 保守口径的预估总量（= 未命中档合计）。 */
+  readonly estimatedTotalTokens: number;
+  /** 该任务的实耗合计（input + cached + output）；还没落账时为 0。 */
+  readonly actualTotalTokens: number;
+  /** 实耗是否已落账（false = 只看得到预估，还没看到实耗 —— 不拿 0 冒充「实耗是 0」）。 */
+  readonly actualFound: boolean;
+  /** 实耗 − 预估（正数 = 超出预估）。 */
+  readonly deltaTokens: number;
+}
+
+/** 预估对照报告（条目 + 总数 + 截断标记）。 */
+export interface UsageEstimateReport {
+  readonly items: readonly UsageEstimateItem[];
+  /** 命中到的预估记录总数（截断前）。 */
+  readonly total: number;
+  readonly truncated: boolean;
+}
+
+/**
+ * 预估 vs 实耗对照（**纯函数**）：事件列表 → 逐条预估记录 + 它的实耗。
+ *
+ * 口径：
+ *   - 预估记录 = 带 estimate 键的事件；实耗 = 同一 taskId 的**不带** estimate 键的事件；
+ *   - 实耗合计 = inputTokens + cachedTokens + outputTokens（token-only，不折算金额）；
+ *   - 排序 = 落账日键升序、同日按 taskId 升序（稳定、可复现）；
+ *   - 截断 = 保留**最近**的 N 条（曲线看当下）+ truncated 标记（同逐日序列的纪律）。
+ */
+export function summarizeUsageEstimates(
+  events: readonly UsageEvent[],
+  options: {
+    readonly maxItems?: number;
+    /** 实耗事件的来源集合（缺省 = 与 events 同集；跨天的对照要传「不按天过滤」的那一份）。 */
+    readonly actualEvents?: readonly UsageEvent[];
+  } = {},
+): UsageEstimateReport {
+  const maxItems = Math.max(1, options.maxItems ?? DEFAULT_USAGE_SERIES_BUCKETS);
+  const actualEvents = options.actualEvents ?? events;
+  const actualByTask = new Map<string, number>();
+  for (const event of actualEvents) {
+    if (event.estimate !== undefined) continue;
+    const total = event.inputTokens + (event.cachedTokens ?? 0) + event.outputTokens;
+    actualByTask.set(event.taskId, (actualByTask.get(event.taskId) ?? 0) + total);
+  }
+  const items: UsageEstimateItem[] = [];
+  for (const event of events) {
+    const estimate = event.estimate;
+    if (estimate === undefined) continue;
+    const actualTotalTokens = actualByTask.get(event.taskId) ?? 0;
+    const actualFound = actualByTask.has(event.taskId);
+    items.push({
+      taskId: event.taskId,
+      day: usageDayKey(event.at),
+      subagentCount: estimate.subagentCount,
+      countSource: estimate.countSource,
+      cachedHitUnitTokens: estimate.cachedHitUnitTokens,
+      cacheMissUnitTokens: estimate.cacheMissUnitTokens,
+      estimatedCachedHitTokens: estimate.estimatedCachedHitTokens,
+      estimatedCacheMissTokens: estimate.estimatedCacheMissTokens,
+      estimatedTotalTokens: estimate.estimatedTotalTokens,
+      actualTotalTokens,
+      actualFound,
+      deltaTokens: actualFound ? actualTotalTokens - estimate.estimatedTotalTokens : 0,
+    });
+  }
+  items.sort((a, b) => {
+    if (a.day !== b.day) return a.day < b.day ? -1 : 1;
+    return a.taskId < b.taskId ? -1 : a.taskId > b.taskId ? 1 : 0;
+  });
+  const truncated = items.length > maxItems;
+  const kept = truncated ? items.slice(items.length - maxItems) : items;
+  return { items: kept, total: items.length, truncated };
 }
 
 // ============================================================================
