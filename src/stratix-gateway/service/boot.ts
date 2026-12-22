@@ -208,6 +208,12 @@ import { ATLAS_COPILOT_MCP_TOOL_NAMES } from '../mcp/copilot';
 
 import { startAgentDetection, type ServiceAgentDetection } from './agent-detection';
 import {
+  createLostSessionResidueNode,
+  sessionEndTransitions,
+  type LostSessionStopOutcome,
+} from './lost-session-residue';
+import type { ProcResidueFacts } from '../../app/services/cli-transport/proc-residue-facts';
+import {
   createOrphanTaskReconcileNode,
   type OrphanTaskReconcileNode,
 } from './orphan-task-reconcile';
@@ -530,6 +536,32 @@ export interface ServiceBootOptions {
      */
     readonly deliver?: (event: LostContactEvent) => void;
   };
+  /**
+   * 会话结束残留清单（task_1797909300380_12）—— 会话一旦结束（closed / interrupted 的
+   *   前后快照转变），它名下仍在跑的任务 + 背后残留的 worker 进程立刻沿**既有**分级投递面
+   *   （escalation-chain，二级 → 副驾事件档案 → IM）投出去；停止走既有三入口
+   *   （session_interrupt / 任务取消 / 孤儿受控收尾），**不新增终止语义、不新增 MCP 工具**。
+   *
+   * why 是参数块而不是硬开关：投递口是组合根的接线（生产 = escalationChain.deliver），
+   *   进程事实探针是测试注入口（假 /proc 根）—— 谁造 service 谁决定投到哪、探什么。
+   * 缺省（不传 / enabled:false / deliver 缺席）= **不起**（不订阅、不投递，行为与现状逐字一致）。
+   */
+  readonly lostSessionResidue?: {
+    /** 显式 false 可关（嵌入式 / 单测用）；缺省 = 传了 deliver 就起。 */
+    readonly enabled?: boolean;
+    /**
+     * 投递口（升级链服务面 —— 节点只认 deliver；缺席 = 没人接清单 ⇒ 整个面不起）。
+     * 生产接 `escalationChain.deliver`（本组合根的同一个实例 —— 台账只有一份）。
+     */
+    readonly deliver?: (input: {
+      readonly event: string;
+      readonly by: string;
+      readonly taskId?: string | null;
+      readonly context?: string | null;
+    }) => Promise<{ readonly status: 'delivered' | 'recorded' | 'channel_unavailable' | 'failed' }>;
+    /** 进程残留事实探针（可选注入口；缺省 = 清单里如实标「进程事实不可得」）。 */
+    readonly procFactsOf?: (taskId: string) => ProcResidueFacts | null;
+  };
 }
 
 /** 启动产物：一个可停的 service。 */
@@ -573,6 +605,17 @@ export interface BootedStratixService {
   readonly lostContactProbe: {
     /** 单拍巡检：返回本拍新产出的失联事件数（boot 开机不自动跑第一拍 —— 运行态观测环）。 */
     readonly sweep: () => Promise<number>;
+  } | null;
+  /**
+   * 会话结束残留节点句柄（task_1797909300380_12）；未配置（缺省 / enabled:false /
+   * deliver 缺席）时为 null。`stopAndReport(taskId, reason?)` 停一条残留任务并沿同一投递面
+   * 如实回执（stopped 带相位 / settled 受控收尾 / failed 如实带码）—— 「IM 可停」的进程内入口。
+   */
+  readonly lostSessionResidue: {
+    readonly stopAndReport: (
+      taskId: string,
+      reason?: string,
+    ) => Promise<LostSessionStopOutcome>;
   } | null;
   /**
    * 按 id 查**在档**角色（@since mission_1796650494948_11 R2）：store 里没有就查 characters 表，
@@ -1633,6 +1676,50 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     return { probe, activityFeed, stop: (): void => probe.stop() };
   })();
 
+  // ===== ②-b-4 会话结束残留清单（task_1797909300380_12 · 运行态失联必达）=====
+  // 事故形状：会话关了 / 断了，名下仍在跑的任务没人管 —— 车道占死、worker 进程残留。
+  // 本面只做两件事：①「会话结束」那一刻把名下残留任务清单沿既有升级链投出去（IM 可见）；
+  //   ② `stopAndReport` 受控停止一条残留并沿同一投递面如实回执（IM 可停 + 闭环）。
+  // 判据只有引擎那一份（classifyExecutionSite / isOrphanSettlementEligible —— 与 ②-b-2 的
+  //   孤儿对账同一把尺子）；会话结束检测只有 store.subscribe 前后快照 diff 一条不越域的路
+  //   （core 不发会话结束事件）。缺省（不传 lostSessionResidue.deliver）= 不订阅不投递，
+  //   行为与现状逐字一致。
+  const lostSessionResidue = (() => {
+    const residue = options.lostSessionResidue;
+    if (!residue || residue.enabled === false || !residue.deliver) return null;
+    const node = createLostSessionResidueNode({
+      getWorldState: () => store.getState(),
+      // 执行体在不在 ⇒ 问执行环（与 ②-b-2 孤儿对账同一个取法；没执行环 ⇒ 判不了）。
+      executionSiteOf: (taskId) => service.taskService?.taskExecutionSite?.(taskId) ?? null,
+      // 受控收尾写面：core 任务 manager 的 failTask（孤儿对账同一只写口 —— 不另开写面）。
+      settleOrphanTask: (taskId, reason) => orphanTaskWriter.failTask(taskId, reason) !== null,
+      // 直接停止面：app 层 stopTask（受理 → abort ⇒ 杀进程树 ⇒ 受控收尾，既有链路）。
+      stopTask: (taskId, reason) => service.taskService?.stopTask(taskId, reason),
+      // 投递口：组合根接的升级链 deliver（二级事件 → 副驾档案 → IM）。
+      deliver: residue.deliver,
+      // 进程残留事实：可选注入口（测试注假 /proc 根；生产缺省 = 如实标「进程事实不可得」）。
+      ...(residue.procFactsOf ? { procFactsOf: residue.procFactsOf } : {}),
+      logger,
+    });
+    // 会话结束检测：store.subscribe 前后 diff（唯一不越域的路）。上一帧快照留在闭包里，
+    //   每帧比对「prev 非终态 → next 终态」的转变（sessionEndTransitions，判据在纯函数层）。
+    let prevSessions = store.getState().sessions ?? [];
+    const unsubscribe = store.subscribe((state) => {
+      const ended = sessionEndTransitions(prevSessions, state.sessions ?? []);
+      prevSessions = state.sessions ?? [];
+      for (const sessionId of ended) {
+        // 投递是异步的：void 起后台跑，失败已在节点里如实留日志 —— 不挡 store 帧。
+        void node.onSessionEnded(sessionId).catch((error: unknown) => {
+          logger(
+            `[service] 会话 ${sessionId} 残留清单投递失败（不影响服务）：${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+      }
+    });
+    logger('[service] 会话结束残留清单已接线（escalation-chain 投递面）');
+    return { node, stop: (): void => unsubscribe() };
+  })();
+
   // ===== ③ 落盘件（task_133）：状态变化防抖落盘；stop 时落最后一次 =====
   const persister: WorldPersister | null = options.snapshotPath
     ? createWorldPersister({ store: service.store, filePath: options.snapshotPath, logger })
@@ -1655,6 +1742,8 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     workspaceReclaimer?.stop();
     // 失联探测器的周期定时器同上（逆序起停：后起的先停）。
     lostContactProbe?.stop();
+    // 会话结束残留面的 store 订阅随 stop 解除（不留悬垂监听器）。
+    lostSessionResidue?.stop();
     stopInstanceSwitchLog();
     stopRunToolPolicyAudit();
     detection?.stop();
@@ -1671,6 +1760,14 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, jointDebug,
     integrationPipeline, copilotSession, backendPreferences, copilotModel, copilotAgents, drivers, evalLoops,
     lostContactProbe: lostContactProbe === null ? null : { sweep: lostContactProbe.probe.sweep },
+    /**
+     * 会话结束残留节点句柄（task_1797909300380_12）；未配置（缺省）时为 null。
+     * `stopAndReport` 是「IM 可停」的进程内入口 —— 编排 / 修线调用它停一条残留并如实回执。
+     */
+    lostSessionResidue:
+      lostSessionResidue === null
+        ? null
+        : { stopAndReport: lostSessionResidue.node.stopAndReport },
     resolveCharacter, adoptResidualTask,
     // 派发链的项目根解析口（@since task_1797096446632_29）：派单受理前的**分支前置校验**
     //   要问「这个角色的任务工作区会建在哪个仓库里」—— 判据必须与执行环同一把尺子

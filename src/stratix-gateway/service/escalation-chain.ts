@@ -120,6 +120,20 @@ export const ESCALATION_CLASSIFICATION_RULES: readonly EscalationClassRule[] = O
     events: ['self_heal_failed'],
     rationale: '自愈动作失败 = 规则路径用尽，接下来怎么办需要判断 —— 升级副驾（question 通道 + 飞书私聊）',
   }),
+  // 会话结束残留（task_1797909300380_12）：会话关了、名下还在跑的任务要 IM 可见可停 ——
+  //   看见了才停得掉、收尾结果要能回到人眼前，都是「需要判断/需要知情」的二级面。
+  Object.freeze({
+    id: 'lost-session-residue',
+    level: 2,
+    events: ['lost_session_residue'],
+    rationale: '会话已结束但其名下任务仍在跑：停不停、怎么停需要知情与判断 —— 升级副驾（question 通道 + 飞书私聊）',
+  }),
+  Object.freeze({
+    id: 'lost-session-stop-receipt',
+    level: 2,
+    events: ['lost_session_stop_receipt'],
+    rationale: '残留任务的停止回执（成功或如实失败）要让发起方与副驾可查 —— 升级副驾（question 通道 + 飞书私聊）',
+  }),
 ]);
 
 /** 显式缺省归级：规则表未登记的事件缺省升二级（不猜自愈、不打扰人）。 */
