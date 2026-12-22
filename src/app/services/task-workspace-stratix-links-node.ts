@@ -145,15 +145,98 @@ async function placeRelativeLink(
       }
       throw error;
     }
-    const resolved = await fs.realpath(linkPath).catch(() => null);
-    if (resolved !== realPackage) {
-      throw new Error(`@stratix 软链指向异常：期望 ${realPackage}，实得 ${resolved}`);
+    const check = await resolvePlacedLink(linkPath, realPackage);
+    if (check.kind === 'missing') {
+      // 链被**同伴供给**摘走（摘链与建链之间的并发窗口）⇒ 重新核对现场再决定，不当失败。
+      continue;
+    }
+    if (check.kind === 'mismatch') {
+      throw new Error(`@stratix 软链指向异常：期望 ${realPackage}，实得 ${check.resolved}`);
     }
     return 'placed';
   }
   throw new Error(
     `@stratix 软链建立失败（并发重试 ${LINK_PLACE_MAX_ATTEMPTS} 次仍未就位）：${linkPath}`,
   );
+}
+
+/**
+ * 放链后的核对次数上限（链被同伴供给摘走时重核）。
+ */
+const LINK_VERIFY_MAX_ATTEMPTS = 4;
+
+/** 放链后核对的结论。 */
+type PlacedLinkCheck =
+  /** 链在位且落在期望的包上。 */
+  | { readonly kind: 'ok'; readonly resolved: string }
+  /** 链不在（被同伴供给摘走 / 尚未建出）—— 并发窗口，不是失败。 */
+  | { readonly kind: 'missing' }
+  /** 链在位但指向别处 —— 真异常，重核无意义。 */
+  | { readonly kind: 'mismatch'; readonly resolved: string };
+
+/**
+ * 放链后核对链是否落在本检出的包上，**容忍并发摘链**。
+ *
+ * why 需要它：摘链与建链**不是原子的**（`placeRelativeLink` 先 unlink 再 symlink），
+ * 同伴供给在窗口里把链摘走时，`realpath` 读到的链**不存在**（ENOENT）——
+ * 旧实现不容忍 ENOENT，当场抛「软链指向异常」，把**别人的摘链**算成自己的失败。
+ * 这里改成**有界重核**：链不在就稍后再核（同伴多半会把它建回去），
+ * 核到位为止；确实不在 ⇒ 交回调用方按「链确实没了」处理（重放一次放链再核）。
+ */
+async function resolvePlacedLink(linkPath: string, realPackage: string): Promise<PlacedLinkCheck> {
+  for (let attempt = 1; attempt <= LINK_VERIFY_MAX_ATTEMPTS; attempt += 1) {
+    const resolved = await fs.realpath(linkPath).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    });
+    if (resolved !== null) {
+      return resolved === realPackage
+        ? { kind: 'ok', resolved }
+        : { kind: 'mismatch', resolved };
+    }
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
+  }
+  return { kind: 'missing' };
+}
+
+/** 收尾核对的结论（供供给主流程记处置）。 */
+type FinalizeLinkResult =
+  /** 链在位且落在期望的包上。 */
+  | { readonly kind: 'ok'; readonly resolved: string }
+  /** 链位置上出现了非链内容（实目录）⇒ 原样保留。 */
+  | { readonly kind: 'occupied' }
+  /** 重放放链后链仍不在位 —— 链确实没了，如实报「不在位」。 */
+  | { readonly kind: 'missing' };
+
+/**
+ * 收尾核对：链不在 ⇒ **重放一次放链再核**；链在但指向别处 ⇒ 真异常（抛）。
+ *
+ * why 需要重放放链：`placeRelativeLink` 内部已经核过一次，但摘链与建链**不是原子的** ——
+ * 同伴供给在「自己核完」之后、「这里再核」之前把链摘走时，收尾核对读到的是「链不在」。
+ * 旧实现（裸 `fs.realpath`）不容忍 ENOENT，当场抛「软链指向异常」，
+ * 把**别人的摘链**算成自己的失败；这里改成：链不在 ⇒ 重放一次放链（放链自身容忍并发）再核，
+ * 核到位才收工。
+ *
+ * @param label 链的称呼（错误信息用，如 `@stratix/task-engine`）。
+ */
+async function finalizePlacedLink(
+  linkPath: string,
+  target: string,
+  realPackage: string,
+  label: string,
+): Promise<FinalizeLinkResult> {
+  let check = await resolvePlacedLink(linkPath, realPackage);
+  if (check.kind === 'missing') {
+    // 链被同伴供给摘走（并发窗口）⇒ 重放一次放链再核。
+    const replay = await placeRelativeLink(linkPath, target, realPackage);
+    if (replay === 'occupied') return { kind: 'occupied' };
+    check = await resolvePlacedLink(linkPath, realPackage);
+  }
+  if (check.kind === 'mismatch') {
+    throw new Error(`${label} 软链指向异常：期望 ${realPackage}，实得 ${check.resolved}`);
+  }
+  if (check.kind === 'missing') return { kind: 'missing' };
+  return { kind: 'ok', resolved: check.resolved };
 }
 
 /**
@@ -295,10 +378,13 @@ export async function ensureStratixLinkFamily(
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '<missing>';
         throw error;
       });
-      const resolved = await fs.realpath(linkPath).catch(() => null);
-      if (!path.isAbsolute(previous) && resolved === realPackage) {
+      // 收尾核对（@since task_1797974053482_23）：走 resolvePlacedLink 的**有界重核**，
+      // 链在并发窗口里被同伴摘走又放回时能认回「链仍在」⇒ 记 kept（不必多一次自愈 churn）。
+      const check = await resolvePlacedLink(linkPath, realPackage);
+      if (!path.isAbsolute(previous) && check.kind === 'ok') {
         entries.push({
-          name: item.name, shortName: item.shortName, linkPath, action: 'kept', target, resolved,
+          name: item.name, shortName: item.shortName, linkPath, action: 'kept', target,
+          resolved: check.resolved,
         });
         continue;
       }
@@ -310,19 +396,29 @@ export async function ensureStratixLinkFamily(
         });
         continue;
       }
-      const nowResolved = await fs.realpath(linkPath);
-      if (nowResolved !== realPackage) {
+      // 收尾核对（@since task_1797974053482_23）：链被同伴摘走 ⇒ 重放一次放链再核，
+      // 不再把**别人的摘链**算成自己的失败（旧的裸 realpath 在 ENOENT 上直接抛）。
+      const finalized = await finalizePlacedLink(
+        linkPath, target, realPackage, `@stratix/${item.shortName}`,
+      );
+      if (finalized.kind === 'occupied') {
+        entries.push({
+          name: item.name, shortName: item.shortName, linkPath, action: 'skipped', reason: 'real_directory',
+        });
+        continue;
+      }
+      if (finalized.kind === 'missing') {
         throw new Error(
-          `@stratix/${item.shortName} 软链指向异常：期望 ${realPackage}，实得 ${nowResolved}`
+          `@stratix/${item.shortName} 软链建立失败：并发摘链后重放放链仍不在位（${linkPath}）`
         );
       }
       entries.push({
         name: item.name, shortName: item.shortName, linkPath, action: 'healed',
-        target, previous, resolved: nowResolved,
+        target, previous, resolved: finalized.resolved,
       });
       logger(
         `[task-workspace] ${options.scopeLabel} @stratix/${item.shortName} ${options.linkNoun}已纠正：`
-        + `${previous} -> ${target}（解析到 ${nowResolved}${noteFor(item)}）`
+        + `${previous} -> ${target}（解析到 ${finalized.resolved}${noteFor(item)}）`
       );
       continue;
     }
@@ -334,16 +430,28 @@ export async function ensureStratixLinkFamily(
       });
       continue;
     }
-    const resolved = await fs.realpath(linkPath);
-    if (resolved !== realPackage) {
-      throw new Error(`@stratix/${item.shortName} 软链指向异常：期望 ${realPackage}，实得 ${resolved}`);
+    // 收尾核对（@since task_1797974053482_23）：同上，链被同伴摘走 ⇒ 重放一次放链再核。
+    const finalized = await finalizePlacedLink(
+      linkPath, target, realPackage, `@stratix/${item.shortName}`,
+    );
+    if (finalized.kind === 'occupied') {
+      entries.push({
+        name: item.name, shortName: item.shortName, linkPath, action: 'skipped', reason: 'real_directory',
+      });
+      continue;
+    }
+    if (finalized.kind === 'missing') {
+      throw new Error(
+        `@stratix/${item.shortName} 软链建立失败：并发摘链后重放放链仍不在位（${linkPath}）`
+      );
     }
     entries.push({
-      name: item.name, shortName: item.shortName, linkPath, action: 'created', target, resolved,
+      name: item.name, shortName: item.shortName, linkPath, action: 'created', target,
+      resolved: finalized.resolved,
     });
     logger(
       `[task-workspace] ${options.scopeLabel} @stratix/${item.shortName} ${options.linkNoun}`
-      + `${options.createVerb ?? '已建立'}：<missing> -> ${target}（解析到 ${resolved}${noteFor(item)}）`
+      + `${options.createVerb ?? '已建立'}：<missing> -> ${target}（解析到 ${finalized.resolved}${noteFor(item)}）`
     );
   }
 
