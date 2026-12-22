@@ -637,11 +637,28 @@ interface AgentError {
    逐字对齐当前源码，并由 `scripts/design/compat-matrix-check.mjs` 的四道新守卫钉住（副驾件取**展开后**的
    有效数、包版本 ↔ `docs/agent-compat-matrix.md`、`MCP_SERVER_VERSION` ↔ 包版本、协议版本暴露面口径）；
    该脚本已挂进 `.github/workflows/ci.yml` 的 `contract` 作业 —— 公布面漂移不再等人想起来才被发现。
-6. - [x] Omarchy 只接公开探测与安装/登录入口；执行仍走受控 Adapter。
+6. - [x] Omarchy 只接**公开探测与来源分类**；「安装 / 登录入口」归属 OS 与原 CLI 一侧、**本仓不实现**；执行仍走受控 Adapter。
    **进展（task_1797444860067_17 核验）**：公开探测面已落 —— 探测词表 `omarchy`（installSource
    分类 `/usr/share/omarchy/`、`~/.local/share/omarchy/` 一族）+ 认证指示面登记
    （agent-detector-auth 只查存在性）；执行链未为 omarchy 开任何旁路，仍走受控 Adapter
    （本任务未改任何 adapter，组合根约束维持）。
+   **口径归位（task_1797896389145_18 核验 · 与实现逐字对齐）**：本条只覆盖**三件事** ——
+   ① **公开探测**（`which` + 通用 `--version`）；② **来源分类**（`installSource` 记 `omarchy` 一族，
+   判据见 `src/app/services/agent-detector.ts` 的 `classifyInstallSource`）；③ **执行走受控 Adapter**。
+   **「安装 / 登录入口」不在本仓**：安装由 Omarchy 自己管（§6.1 的 `omarchy install` / `omarchy mise install`、
+   §6.2 的统一管理），登录与账号由**原 CLI 自己的登录态**管（§6.3「借力，而不是再管一份」；同节的
+   「特别边界」明写 hidden 的 `account exec/home/state/transfer` 不作公共依赖）⇒ 本仓对这两个入口
+   **零实现**，也不把 Omarchy 的**命令面**（`omarchy` / `omarchy-agent-*` 一族）当执行面 ——
+   Omarchy **发行目录里带的 CLI**（claude / kimi …）是普通 CLI，与其他 CLI 同权，只被通用
+   `--version` 探针问一次；**Omarchy 自己的命令**本仓一条都不碰。
+   **实证（task_1797896389145_18）**：真实路径夹具
+   `src/app/services/cli-transport/adapters/__fixtures__/task-1797896389145_18/`（`/usr/share/omarchy/bin/…` 一族）
+   + 守卫 `src/app/__tests__/agent-omarchy-probe-e2e.test.ts` ——
+   ① 夹具里的真实路径形态判 `installSource='omarchy'`，且**同路径形态**下 mise / npm-global /
+   system-path 判据**不回退**（判据优先级被守卫钉住）；
+   ② 探测链只发 `which` 与通用 `--version`（命令集逐条等于夹具预期，多一条即红），**零** omarchy
+   命令面，omarchy 路径只作数据出现在分类结果里、**不进任何 argv**。
+   ⇒ 本条的勾选**不含**「安装 / 登录入口」，也不含任何 Omarchy 登录态实测（§9 相关项仍记未验证）。
 
 **验收**：六家内置 Adapter 的能力表与代码一致；每家至少一个真实版本样例；取消无孤儿进程；重复 idempotency key 不重复派单；accepted 不被 UI 显示为完成。
 
