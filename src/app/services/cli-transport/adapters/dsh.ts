@@ -113,6 +113,7 @@ import {
   type DshRunner,
 } from '../dsh-endpoint';
 import { ensureDshEndpointPatch } from '../dsh-endpoint-patch-node';
+import { ensureDshSandboxPatch, DSH_SANDBOX_PATCH_FILE } from '../dsh-sandbox-patch';
 import { type DshMcpClientConfig } from '../dsh-mcp-client';
 import { DSH_MCP_CLIENT_PATCH_FILE } from '../dsh-mcp-client';
 import { ensureDshMcpClientPatch } from '../dsh-mcp-client-patch-node';
@@ -515,6 +516,18 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
       if (options.dshMcpClient) {
         args.push('--patch', path.join(patchDir, DSH_MCP_CLIENT_PATCH_FILE));
       }
+      // 第二层沙箱 policy 接线覆盖层（@since task_1797973256428_18）：R3 续作 ——
+      //   R1 的 `--add-dir` 在生产 profile 链上撞 dsh-headless 0.3.0-rc.4 的硬校验
+      //   （lib/index.js:294-297：requested roots ⊆ policy.additionalWritableRoots），
+      //   生产 profile 用户层没有把 headlessStartup 接进 policy ⇒ 根进不了 policy ⇒ bwrap 二层只读。
+      //   这里按 dsh 官方组合机制（--patch 可叠加、同 id 整体替换前层 config）推一层
+      //   **逐字镜像** headless bundle sandbox-policy 行的覆盖层把接线补回 policy ——
+      //   不复制 DSH_HOME（dsh 全部用户数据住 DSH_HOME 单根下，复制 = 会话恢复链断），
+      //   不碰 ~/.dsh 机器配置。内容为常量（roots 经 ctx 读 --add-dir，不字面量进文件）。
+      //   必须与 --add-dir 成对出现：extraDirsForArgs 为空 ⇒ 不落盘、不推旗标（argv 与 R1 前逐字节相同）。
+      if (extraDirsForArgs.length > 0) {
+        args.push('--patch', path.join(patchDir, DSH_SANDBOX_PATCH_FILE));
+      }
       // dsh 第二层沙箱的洞（@since task_1797964724440_7）：`--add-dir <path>` 可重复 ⇒ N 个仓 N 对；
       //   位置在 patch 层之后、`--json` 之前（启动器旗标区，任务文本仍是最后一个位置参数）。
       //   列表为空（字段缺省 / 全被过滤）⇒ 一对都不加，argv 逐字不变。
@@ -547,6 +560,12 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
           return [];
         }
       });
+      // 第二层沙箱接线覆盖层的落盘（@since task_1797973256428_18）：与 buildArgs 的推层条件
+      //   同一开关（过滤后列表非空）⇒ IO 只在有附加根时发生；失败 ⇒ runtime 报
+      //   error{code:'spawn_failed'}，绝不假成功。写入语义（幂等 / 原子 / 0o644）与端点层同一套。
+      if (extraDirsForArgs.length > 0) {
+        await ensureDshSandboxPatch({ patchDir });
+      }
       // 模型端点覆盖层（@since task_219）与 mise global node 的 IO 都放在 prepare；
       //   纯解析仍留在 dsh-endpoint.ts。失败 ⇒ runtime 报 error{code:'spawn_failed'}，绝不假成功。
       const endpoint = options.dshModelEndpoint;
