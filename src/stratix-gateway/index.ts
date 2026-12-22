@@ -700,6 +700,10 @@ export async function startGatewayService(
         ...(retainedWorkspaceReclaim ? { retainedWorkspaceReclaim } : {}),
         // 失联探测的调度参数（缺省 = 不传 ⇒ boot 不起探测器，行为逐字不变）。
         ...(lostContactProbe ? { lostContactProbe } : {}),
+        // 会话结束残留必达（task_1797909300380_12）：升级链投递口穿进 boot ——
+        //   用上面同一个 escalationChain 实例 ⇒ 清单/回执与既有升级面共用一份台账，
+        //   GET /api/escalation-chain/deliveries 读口原样可查（不另造第二份真相）。
+        lostSessionResidue: { deliver: (input) => escalationChain.deliver(input) },
       });
     } catch (error) {
       console.error('[service] boot failed:', error);
