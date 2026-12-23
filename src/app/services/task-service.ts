@@ -233,6 +233,12 @@ import {
   extractGeneratedTaskTitle,
   extractPlanDraft,
   MAX_TASK_SUMMARY_LEN,
+  BOOT_CRASH_FAILURE_PREFIX,
+  BOOT_CRASH_RETRY_STEP_LABEL,
+  BOOT_CRASH_REROUTE_STEP_LABEL,
+  bootCrashStepText,
+  decideBootCrashRetry,
+  isBootCrashFailure,
   pipelineAfterSteerAnswer,
   silentExitFailureText,
   taskErrorText,
@@ -348,6 +354,8 @@ import {
   TASK_PLAN_WAIT_MARKER,
   taskTimelineDay,
 } from '../../core/types';
+import type { CapabilityRecord } from '../../core/capability/types';
+import type { DispatchPolicy } from '../../core/dispatch-policy/types';
 // 模型切换事实的**纯模型**（@since task_1797910368377_15）—— 判定 / 合并 / 面板投影都在那边；
 //   本文件只做「派单侧接线」：什么时候算一次切换、事件怎么落台账、面板读数从哪读。
 import {
@@ -2721,6 +2729,35 @@ export interface TaskServiceDeps {
   readonly getState: () => Pick<WorldState, 'characters' | 'detectedAgents' | 'tasks' | 'units'> &
     Partial<Pick<WorldState, 'missions' | 'activeInstanceId' | 'sessions'>>;
   /**
+   * 调度策略只读窄口（可选，@since task_1797989290139_1）—— 启动崩溃**改道**的池序来源。
+   * 缺省 = 不接 ⇒ 改道候选恒空 ⇒ 不改道（同车道重试口径不受影响）。
+   */
+  readonly dispatchPolicy?: { readonly get: () => { readonly policy: DispatchPolicy } };
+  /**
+   * 能力画像只读窄口（可选，@since task_1797989290139_1）—— 改道候选「runtime → 池」
+   *   归属来源。读口抛错按**没挂**处理（fail-open：宁可同车道重试，不猜池序）。
+   */
+  readonly capabilityStore?: {
+    readonly load: () => { readonly records: readonly CapabilityRecord[] };
+  };
+  /**
+   * 车道凭据门窄口（可选，@since task_1797997653695_18）——「某车道 kind ⇒ requiredEnv 列表」
+   *   这一 **Node 侧派单事实**的读口，启动崩溃**改道**候选的凭据判据用。
+   *
+   * why 是注入而不是 import：`manifestForKind` / `parseDshModelEndpoint` 住在
+   *   `cli-transport/manifest` / `cli-transport/dsh-endpoint`，而 task-service 在浏览器
+   *   client 静态 import 图上（`main-entry.ts → task-service.ts`）—— 静态 import 会把
+   *   `cli-transport/adapters/*` 整层（fs/path/os/crypto）拖进浏览器 bundle（vite build
+   *   直接红：claude-mcp-client-node.ts 的 `fs` 被 externalize；client 图守卫红：70 条
+   *   Node builtin 边），运行时动态 import 也一样会被 vite/rollup 跟随；且 app 禁 import
+   *   gateway，这份 Node 侧事实没别处可拿 ⇒ 走 deps 窄口由 Node 侧组合根注入。
+   * 缺省 = 不接 ⇒ 恒回空列表 ⇒ 候选按「凭据不可证」处理（**不改道**，只同车道重拉）
+   *   —— 与本窄口两个前身的缺省口径一致（判据缺失宁可保守，不猜）。
+   */
+  readonly cliEnvManifest?: {
+    readonly requiredEnvForKind: (kind: AgentKind) => readonly string[];
+  };
+  /**
    * 会话**事件流**读取口（可选，@since task_1797343931564_13 · R7）——
    *   `deathSourceReplay(taskId)` 按它读 task_run 会话里的死亡来源链 step。
    *
@@ -4593,6 +4630,105 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     channels: breaker.list(),
     now: breakerNow(),
   });
+
+  /**
+   * **启动崩溃改道**的候选判据（@since task_1797989290139_1）—— 私有副本，只服务本环。
+   * why 不 import gateway：判据件是引擎侧纯函数（角色改道 / 次数 / 文案单一出处），
+   *   而候选池序 / 熔断窗 / 凭据门是 app 侧派单事实 —— gateway 的同名实现被
+   *   tsconfig.app.json 排除（app 禁 import gateway），照语义抄一份，来源在注释里指名。
+   */
+
+  /** 池序（来源：gateway `policyPoolOrderOf` 的无 mission / 无 targetPool 子集）。 */
+  const bootCrashPoolOrderOf = (policy: DispatchPolicy): readonly string[] => {
+    const ordered: string[] = [];
+    for (const pool of policy.priority.default ?? []) {
+      if (policy.pools[pool] !== undefined && !ordered.includes(pool)) ordered.push(pool);
+    }
+    for (const pool of Object.keys(policy.pools).sort()) {
+      if (!ordered.includes(pool)) ordered.push(pool);
+    }
+    return ordered;
+  };
+
+  /** 熔断窗判据（来源：gateway `breakerGateBlock`；返回非 null = 改道这条候选被窗压住）。 */
+  const bootCrashBreakerBlock = (
+    snapshot: TaskRateLimitSnapshot,
+    kind: AgentKind
+  ): string | null => {
+    const channel = snapshot.channels.find((item) => item.kinds.some((itemKind) => itemKind === kind));
+    if (channel === undefined) return null; // 没记录 = 通道没病 = 放行
+    if (channel.view.status !== 'open') return null;
+    if (channel.view.cooldownUntil - snapshot.now <= 0) return null;
+    return `通道冷却中（至 ${channel.view.cooldownUntil}）`;
+  };
+
+  /**
+   * 凭据门（@since task_1797997653695_18 改走 deps 窄口 `cliEnvManifest`）——
+   *   「kind ⇒ requiredEnv 列表」的 Node 侧派单事实由组合根注入（实现同源 gateway
+   *   `requiredEnvForAssignment`）；返回的列表非空 = 该候选要被凭据判据挡下。
+   * 窄口没挂 / 读口抛错 ⇒ 恒回空列表 = 候选判据按「凭据不可证」处理
+   *   （与 R2「缺省不改道」口径一致，行为零漂移；fail-open 不猜表）。
+   */
+  const bootCrashRequiredEnv = (agentKind: AgentKind | null): readonly string[] => {
+    const narrow = deps.cliEnvManifest;
+    if (narrow === undefined || agentKind === null) return [];
+    try {
+      return narrow.requiredEnvForKind(agentKind);
+    } catch (error) {
+      logger(`[task-service] 启动崩溃改道凭据门读口抛错（按没挂处理 ⇒ 不因凭据挡候选）：${describe(error)}`);
+      return [];
+    }
+  };
+
+  /**
+   * 改道候选（按池序升序；判据全过才入选）—— 惰性：策略 / 画像窄口任一没挂 ⇒ 恒空
+   *   （**不改道**，不是「猜一个改」）。读口抛错 fail-open（同车道重试兜底，不猜池序）。
+   */
+  const bootCrashRerouteCandidates = (
+    failedKind: AgentKind,
+    task: CharacterTask
+  ): readonly string[] => {
+    let policyNarrow: { readonly policy: DispatchPolicy } | undefined;
+    let capabilityNarrow: { readonly records: readonly CapabilityRecord[] } | undefined;
+    try {
+      policyNarrow = deps.dispatchPolicy?.get();
+      capabilityNarrow = deps.capabilityStore?.load();
+    } catch (error) {
+      logger(`[task-service] 启动崩溃改道读口抛错（按没挂处理 ⇒ 不改道）：${describe(error)}`);
+      return [];
+    }
+    if (policyNarrow === undefined || capabilityNarrow === undefined) return [];
+    const policy = policyNarrow.policy;
+    const poolOrder = bootCrashPoolOrderOf(policy);
+    const rankOf = (pool: string): number => {
+      const index = poolOrder.indexOf(pool);
+      return index === -1 ? Number.MAX_SAFE_INTEGER : index;
+    };
+    // runtime → 池（来源：gateway `capabilityPoolsByRuntime`）：同 runtime 取池序最靠前者。
+    const poolByRuntime = new Map<string, string>();
+    for (const record of capabilityNarrow.records) {
+      if (record.pool === undefined) continue;
+      const known = poolByRuntime.get(record.runtime);
+      if (known === undefined || rankOf(record.pool) < rankOf(known)) {
+        poolByRuntime.set(record.runtime, record.pool);
+      }
+    }
+    const state = deps.getState();
+    const candidates: Array<{ readonly characterId: string; readonly rank: number }> = [];
+    for (const profile of state.characters) {
+      if (profile.id === task.characterId) continue; // 自己不改道给自己
+      const kind = profile.agentKind ?? null;
+      if (kind === null || !isBindableAgentKind(kind)) continue;
+      if (!isCharacterAvailable(profile.id)) continue;
+      if (bootCrashBreakerBlock(rateLimitSnapshot(), kind) !== null) continue;
+      if (bootCrashRequiredEnv(kind).length > 0) continue;
+      const pool = poolByRuntime.get(kind);
+      if (pool === undefined) continue;
+      candidates.push({ characterId: profile.id, rank: rankOf(pool) });
+    }
+    candidates.sort((a, b) => a.rank - b.rank); // Array.prototype.sort 稳定（ES2019+）⇒ 同 rank 保快照序
+    return candidates.map((candidate) => candidate.characterId);
+  };
 
   /**
    * **提前探**（@since mission_1797720454678_8）—— 有派单需求时不等那 15 分钟。
@@ -9199,23 +9335,25 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     };
 
     try {
-      const transport = transportFor(kind, task.id, {
+      // 熔断钩子体提成本地工厂（@since task_1797989290139_1）：启动崩溃**改道**要按新车道
+      //   重包一份 transport（钩子文案里的 agent=… 跟车道走）；首发路径逐字不变。
+      const transportHooksFor = (laneKind: AgentKind): BreakerSpawnHooks => ({
         // 会话埋点（@since v3.46，task_105）：关键节点一 —— 执行启动。
         // @since task_1797157995870_15：**记在准入通过之后**（闸的裁决落地那一刻）——
         //   熔断快速失败的任务**根本没拉起进程**，那时记「执行开始」是假话
         //   （真机 2026-12-07 12:28：session.log 记着「执行开始 agent=kimi」，进程压根没起）。
         //   真实拉起的任务**顺序不变**：「执行开始」仍是第一条 step。
         onAdmitted: () => {
-          recorder.step(task.id, '执行开始', `agent=${kind}`);
+          recorder.step(task.id, '执行开始', `agent=${laneKind}`);
           // 角色级模型绑定（@since task_254_02）：承接角色绑了模型、但这家 CLI **不支持指定模型**
           //   ⇒ 任务**照常执行**（不因此失败、不改入参），但把「绑定没生效」这件事**说出来**
           //   （一条 step 埋点，与「执行开始」同一种事件）。
           //   只在**首次执行**这一处发 ⇒ 每条任务自然最多一条（续段执行那一处不发）。
-          if (character.model && !MODEL_FLAG_KINDS.includes(kind)) {
+          if (character.model && !MODEL_FLAG_KINDS.includes(laneKind)) {
             recorder.step(
               task.id,
               '模型绑定未生效',
-              `已绑定模型 ${character.model}，但 ${kind} 的 CLI 不支持指定模型，按默认模型执行`
+              `已绑定模型 ${character.model}，但 ${laneKind} 的 CLI 不支持指定模型，按默认模型执行`
             );
           }
         },
@@ -9224,7 +9362,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           recorder.step(
             task.id,
             '未拉起进程（熔断快速失败）',
-            `agent=${kind}；${admission.message ?? '上游限流，通道已熔断'}`
+            `agent=${laneKind}；${admission.message ?? '上游限流，通道已熔断'}`
           );
         },
         // @since task_1797270673953_105：半开试通位被占 ⇒ **原地等**（不判死、不连坐编组任务）。
@@ -9233,13 +9371,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           recorder.step(
             task.id,
             '未拉起进程（熔断试通位占用，等待放行）',
-            `agent=${kind}；${admission.message ?? '通道正在试通，等待放行'}`
+            `agent=${laneKind}；${admission.message ?? '通道正在试通，等待放行'}`
           );
         },
         // 只有**首发**这一路等（派单口径：half-open 期间的 assign 不再烧单）；
         //   冷却期内的快速失败、pull / 续段路径的既有语义**逐字不动**。
         waitForProbeSlot: true,
       });
+      let transport = transportFor(kind, task.id, transportHooksFor(kind));
       // —— 车道预热探针（@since task_1797483518554_3）——
       //   车道闲置超过阈值 ⇒ **首单派前**先发 1-token ping 等端点挂载完成，**再**放正式 spawn。
       //   预热失败 / 超时 ⇒ **缺省拒派**（@since task_1797807603173_21）：探针已经如实报败
@@ -9291,6 +9430,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
        *   （耗尽 / 等待期间被中止）。非 null 时本轮数据源是它，而不是 transport。
        */
       let syntheticEvent: TransportEvent | null = null;
+      // —— 启动崩溃首轮执行环的状态（@since task_1797989290139_1）——
+      //   attemptsUsed：0=还没动过；1=同车道重拉已用；2=重拉+改道都已用（词表封顶 2 次）。
+      //   rerouted：是否已经改过道（改道过后不再改道）。continue：本轮事件流要**原样重启**。
+      //   exhausted：裁决为耗尽 ⇒ 失败原因加「CLI 启动崩溃：」前缀（taskFailureCode 判 boot_crash）。
+      let bootAttemptsUsed: 0 | 1 | 2 = 0;
+      let bootRerouted = false;
+      let bootCrashContinue = false;
+      let bootExhausted = false;
+      // 本轮的车道与角色（改道时换新 ⇒ 环内 beginRun / spawn 模型 / 失败上报都跟着走）。
+      let roundKind = kind;
+      let roundCharacter = character;
+      /** 本轮是否已产出过 message（启动崩溃判据的一半：首个输出事件**前**死掉才算）。 */
+      let roundProducedOutput = false;
       /** 本轮执行的超时预算到期时刻（退避等待计入这份预算）。 */
       const firstRoundDeadlineAt = transientOverloadBudgetDeadlineAt(task);
       /** 退避等待用的中止信号（与 spawn 的 signal 同源）。 */
@@ -9305,6 +9457,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       for (;;) {
         /** 本轮撞上的瞬时过载（吞掉不上送 —— 交给退避环裁决）。 */
         let transientFailure: Extract<TransportEvent, { type: 'error' }> | null = null;
+        // 重拉（瞬时过载 / 同车道重试 / 改道）= 同一轮重跑 ⇒ 上一轮的输出残片与产出标志
+        //   都不算数（@since task_1797989290139_1：boot 判据认的是「这一轮」首个输出事件前死掉）。
+        //   只有外层环的 continue（重拉路径）会回到这里 ⇒ 正常收尾不经过，口径不变。
+        output = '';
+        roundProducedOutput = false;
         /**
          * 本轮的数据源（@since task_1797551191227_17_17）：正常轮 = `transport.spawn(...)` 本身；
          *   合成轮 = 退避环裁决出来的单事件流（耗尽 / 等待期间被中止）。
@@ -9312,7 +9469,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         // run 上下文（@since S4）：**每次派发**一个 runId（重拉 = 新的一次派发 ⇒ 新 runId；
         //   每个 runId 内的 seq 从 1 连续递增 —— 见本文件「run 上下文」小节口径 ②）。
         const firstRoundRunId = nextRunId();
-        const firstRoundRun = beginRun(task, kind, firstRoundRunId);
+        const firstRoundRun = beginRun(task, roundKind, firstRoundRunId);
         const source =
           syntheticEvent !== null
             ? singleEventStream(syntheticEvent)
@@ -9340,7 +9497,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                 //   映射成各家 CLI 旗标（传输层不解释、不校验）。
                 //   缺省 = 不指定（`null` ⇒ adapter 一个旗标都不加，CLI 用自己的默认模型）。
                 //   同一条任务从头到尾用同一个模型（首次执行与续段执行同一口径）。
-                model: character.model ?? null,
+                //   启动崩溃改道例外（@since task_1797989290139_1）：模型跟着**新角色**的档案走。
+                model: roundCharacter.model ?? null,
                 referenceFiles: task.referenceFiles,
                 // 冷启动宽限（@since task_1797483518554_3）—— 千问车道：首 token 还没出来的
                 //   冷启动窗内，空闲看门狗**不判死**（挂载中 ≠ 死亡）。
@@ -9360,6 +9518,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           }
         if (event.type === 'message') {
           output += event.text;
+          roundProducedOutput = true; // 首个输出事件已产出（boot 判据的一半，@since task_1797989290139_1）
           emitChunk(task.characterId, event.text); // 实时 tail 视图（task_046）：原序转发，不拦流
           noteOutputActivity(output); // 输出活动上会话面（@since task_1797232279463_33）
           applyGeneratedTitle(output); // 标题回写（task_155）：首行一完整就写回，不必等任务跑完
@@ -9369,12 +9528,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           // steer S1：所有任务都记下 worker 会话 id 并落库（task_049 的 plan-first 续发仍从这里取）。
           sawSessionEvent = true;
           sessionId = event.sessionId;
-          rememberTaskSessionId(task.id, kind, event.sessionId);
+          rememberTaskSessionId(task.id, roundKind, event.sessionId);
           continue;
         }
         if (event.type === 'done') {
           if (event.silentExit && !sawSessionEvent) {
-            reportTransportError(kind, 'cli_error');
+            reportTransportError(roundKind, 'cli_error');
             recorder.outputTail(task.id, output);
             await failTaskWithRescue(
               task,
@@ -9389,7 +9548,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           // done 带了会话 id 就以它为准；没带 ⇒ 保留 session 事件记下的那个。
           if (event.sessionId !== null) {
             sessionId = event.sessionId;
-            rememberTaskSessionId(task.id, kind, event.sessionId);
+            rememberTaskSessionId(task.id, roundKind, event.sessionId);
           }
           // 标题回写（@since v3.11，task_155）：收尾前把生成标题落上去 ——
           //   任务一收尾，任务单就进终态，终态不再改写（core/mission 的铁律）。
@@ -9417,8 +9576,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
               if (awaiting) {
                 const entry: AwaitingEntry = {
                   task: awaiting,
-                  character,
-                  kind,
+                  character: roundCharacter,
+                  kind: roundKind,
                   sessionId,
                   referenceBlock: references.block,
                   workspaceLease,
@@ -9454,9 +9613,65 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           // steer（S2）：这轮是被「追加指令」中止的 ⇒ 不走失败收尾，在同一作用域续一轮。
           const steer = takeSteerRequest(task.id, event, task.characterId);
           if (steer) return runSteerRound(steer, output);
+          // —— 启动崩溃裁决（@since task_1797989290139_1）——
+          //   判据件（引擎侧 boot-crash）说了算：进程起来了、但**首个输出事件前**自己死了
+          //   （非限流、非外部信号）⇒ 先同车道重拉一次，再不行改道下一池空闲角色，
+          //   耗尽才落既有失败收尾（原因加「CLI 启动崩溃：」前缀 ⇒ 判 boot_crash 码）。
+          //   合成事件轮（退避环耗尽上送）**不再进**这套裁决（syntheticEvent === null 才认）。
+          if (
+            syntheticEvent === null &&
+            isBootCrashFailure({
+              code: event.code,
+              producedOutputEvent: roundProducedOutput,
+              message: event.message,
+              deathChain: event.deathChain,
+            })
+          ) {
+            const bootDecision = decideBootCrashRetry({
+              attemptsUsed: bootAttemptsUsed,
+              rerouted: bootRerouted,
+              candidates: bootCrashRerouteCandidates(roundKind, task),
+            });
+            if (bootDecision.kind === 'retry') {
+              bootAttemptsUsed = 1;
+              recorder.step(
+                task.id,
+                BOOT_CRASH_RETRY_STEP_LABEL,
+                bootCrashStepText({ attempt: 1, kind: roundKind })
+              );
+              bootCrashContinue = true; // 环尾重启本轮（output / 产出标志由环顶统一清零）
+              break;
+            }
+            if (bootDecision.kind === 'reroute') {
+              bootAttemptsUsed = 2;
+              bootRerouted = true;
+              recorder.step(
+                task.id,
+                BOOT_CRASH_REROUTE_STEP_LABEL,
+                bootCrashStepText({
+                  attempt: 2,
+                  kind: roundKind,
+                  rerouteTargetId: bootDecision.characterId,
+                })
+              );
+              // 改道 = 换车道重拉：新角色的 agentKind 换不出来的（档案没写）⇒ 只花掉
+              //   这次名额，transport 不重包（车道没变 ⇒ 实际按同车道重拉兜底）。
+              const rerouteProfile = deps
+                .getState()
+                .characters.find((profileItem) => profileItem.id === bootDecision.characterId);
+              if (rerouteProfile !== undefined && rerouteProfile.agentKind != null) {
+                roundKind = rerouteProfile.agentKind;
+                roundCharacter = rerouteProfile;
+                transport = transportFor(roundKind, task.id, transportHooksFor(roundKind));
+              }
+              bootCrashContinue = true;
+              break;
+            }
+            bootExhausted = true; // 耗尽 ⇒ 落到下面既有失败收尾，原因加前缀（判 boot_crash 码）
+          }
           // 失败不自动重试（规格⑤）：failed 即终态；事件回环落 failed 快照（output=原因）。
           // task_054：exit 异常（非用户中断）旁路上报健康监测（审计 unhealthy）。
-          reportTransportError(kind, event.code);
+          reportTransportError(roundKind, event.code);
           // —— R5 留证（task_1797332800898_54）：死亡来源链进会话 step（同续轮口径）——
           if (event.deathChain !== undefined) {
             recorder.step(task.id, DEATH_SOURCE_CHAIN_LABEL, event.deathChain);
@@ -9465,7 +9680,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           recorder.outputTail(task.id, output);
           await failTaskWithRescue(
             task,
-            transportFailureText(task.id, event),
+            // 启动崩溃耗尽 ⇒ 终态失败原因以「CLI 启动崩溃：」开头（result.ts 前缀表反推
+            //   boot_crash 码；与「墙钟超时」的失败原因改道先例同一手法）。
+            bootExhausted
+              ? `${BOOT_CRASH_FAILURE_PREFIX}：${transportFailureText(task.id, event)}`
+              : transportFailureText(task.id, event),
             cwd,
             workspaceLease,
             rateLimitFailureOf(event),
@@ -9477,19 +9696,26 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       }
       // 合成事件已上送 ⇒ 本轮收工（不再重拉）。
       if (syntheticEvent !== null) break;
+      // —— 启动崩溃重拉 / 改道的重启口（@since task_1797989290139_1）——
+      //   此刻 transientFailure 必为 null（boot 判据明确排除限流 ⇒ 不会被过载拦截吞掉）
+      //   ⇒ 与瞬时过载退避环零干扰；continue 回环顶统一清残片、起新 runId 重拉。
+      if (bootCrashContinue) {
+        bootCrashContinue = false;
+        continue;
+      }
       // 流自然结束（成功 / 其它错误已上送）⇒ 本轮收工。
       if (transientFailure === null) break;
       // —— 瞬时过载退避环裁决（@since task_1797551191227_17_17）——
       const decision = await decideTransientOverloadRetry(
         task,
-        kind,
+        roundKind,
         firstRoundRetryState,
         transientFailure,
         firstRoundDeadlineAt,
         firstRoundSignal
       );
       if (decision.kind === 'retry') {
-        output = ''; // 重拉的是同一轮 ⇒ 上一轮的残片不算数
+        // 重拉的是同一轮 ⇒ 上一轮的残片不算数（output / roundProducedOutput 由环顶统一清零）。
         continue;
       }
       syntheticEvent = decision.event; // 合成事件上送（走既有失败收尾）
