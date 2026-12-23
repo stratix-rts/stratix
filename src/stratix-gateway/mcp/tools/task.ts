@@ -163,6 +163,7 @@ import {
   MAX_TASK_STEER_INSTRUCTION_LEN,
   MAX_TASK_TIMEOUT_EXTENSION_MS,
   type SteerDeliveryOutcome,
+  type TaskRateLimitSnapshot,
 } from '../../../app/services/task-service';
 import { prepareWorktreeIgnoredFiles } from '../../../app/services/task-workspace-lifecycle-node';
 import { deriveDefaultWiringScopePaths } from '../../../core/dispatch';
@@ -173,6 +174,7 @@ import {
 import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
 import {
   DEFAULT_EXTERNAL_TASK_DRIVER,
+  isActiveTaskStatus,
   MAX_TASK_DRIVER_LENGTH,
   normalizeTaskDriver,
 } from '../../../core/task';
@@ -188,6 +190,7 @@ import {
   type AgentKind,
   type BuiltinAgentKind,
   type CharacterTask,
+  type ProjectInstanceId,
   type TaskWorkspaceSpec,
   type WorldState,
 } from '../../../core/types';
@@ -353,16 +356,158 @@ export type ReroutePolicy = (typeof REROUTE_POLICIES)[number];
  * why 词表外取值直接拒收：悄悄当缺省处理 = 调用方以为自己选了 reject、实际却是改道 ——
  *   「静默兜底」是 args.ts 明令禁止的事（模型看不到自己的参数被忽略了）。
  */
-function readReroutePolicy(args: Readonly<Record<string, unknown>>): ReroutePolicy {
+function readReroutePolicy(args: Readonly<Record<string, unknown>>): ReroutePolicy | undefined {
   const raw = optionalStringOrNull(args, 'reroute_policy');
-  if (raw === undefined || raw === null) return 'allow_reroute';
+  if (raw === undefined || raw === null) return undefined;
   const value = raw.trim();
   if ((REROUTE_POLICIES as readonly string[]).includes(value)) return value as ReroutePolicy;
   throw new McpToolError(
     'invalid_arguments',
     `参数 reroute_policy 只能是：${REROUTE_POLICIES.join(' / ')}`,
-    { hint: 'allow_reroute（缺省，改道）/ queue（忙则排队不落别的角色）/ reject（忙则报错拒绝）' }
+    { hint: 'allow_reroute（显式授权改道）/ queue（忙则排队不落别的角色）/ reject（忙则报错拒绝，**缺省**）' }
   );
+}
+
+/**
+ * 读显式改道授权（@since task_1798051473178_18）—— `allow_reroute: true` 才许改道。
+ *
+ * 返回 undefined = 调用方**没给**这个键（与显式 false 分开判 —— 冲突检查要分得清）。
+ * why 形状不对直接拒收：把 'true' 之类的字符串当缺省 = 调用方以为授权了、实际没授权（静默兜底）。
+ */
+function readAllowReroute(args: Readonly<Record<string, unknown>>): boolean | undefined {
+  const raw = args.allow_reroute;
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'boolean') {
+    throw new McpToolError(
+      'invalid_arguments',
+      '参数 allow_reroute 必须是布尔值（true = 显式授权按池均衡改道；false / 不给 = 不许改道）',
+      { hint: 'allow_reroute=true（显式授权改道）；不给 ⇒ 缺省拒收（点名角色在办达上限时不派单）' }
+    );
+  }
+  return raw;
+}
+
+/**
+ * 改道授权的**裁决**（@since task_1798051473178_18）—— 缺省拒收；改道必须显式授权。
+ *
+ * 两个入口语义同一件事：`allow_reroute: true`（新参数）与 `reroute_policy: 'allow_reroute'`
+ *   （既有三档里的改道档）；两个都不给 ⇒ **缺省 reject**（零副作用拒派 + 占用明细）。
+ *
+ * why 缺省从「静默改道」翻成「拒收」（真机事故 2026-12-24 02:0x）：派单方点名
+ *   character=试墨、编组 units 也钉死试墨，任务却被按池均衡静默改道到 dsh 车道（试锋）
+ *   ⇒ 起跑 22 秒 zero_change 终局（dsh 会话秒死第三案）。点名与 units 是**合同**，
+ *   静默换人 = 单方面改合同；缺省必须是不改合同（拒收），改道只能是显式授权后的动作。
+ *
+ * 两个入口同时给且互相矛盾 ⇒ 拒收（不替调用方猜它想要哪一档）。
+ */
+function resolveReroutePolicy(args: Readonly<Record<string, unknown>>): {
+  readonly policy: ReroutePolicy;
+  readonly allowReroute: boolean;
+  /** 调用方**显式给了** reroute_policy 时的取值（没给 = undefined）—— 回执键只在它存在时出现。 */
+  readonly explicit: ReroutePolicy | undefined;
+} {
+  const explicit = readReroutePolicy(args);
+  const allow = readAllowReroute(args);
+  if (explicit === undefined && allow === undefined) {
+    return { policy: 'reject', allowReroute: false, explicit: undefined };
+  }
+  if (explicit === undefined) {
+    return { policy: allow === true ? 'allow_reroute' : 'reject', allowReroute: allow === true, explicit: undefined };
+  }
+  if (allow === undefined) {
+    return { policy: explicit, allowReroute: explicit === 'allow_reroute', explicit };
+  }
+  if ((explicit === 'allow_reroute') !== allow) {
+    throw new McpToolError(
+      'invalid_arguments',
+      `参数 allow_reroute=${allow} 与 reroute_policy=${explicit} 互相矛盾 —— 本次不派单`,
+      {
+        retryable: false,
+        hint:
+          '两个参数只给一个：要么 allow_reroute=true（授权改道），要么 reroute_policy=queue / reject；' +
+          '不改道就都不给（缺省拒收）',
+        details: {
+          reason: 'reroute_authorization_conflict',
+          allow_reroute: allow,
+          reroute_policy: explicit,
+        },
+      }
+    );
+  }
+  return { policy: explicit, allowReroute: allow, explicit };
+}
+
+/**
+ * 容量守门的**判据**（单一实现，@since task_1798051473178_18）——
+ *   本副本在办任务数 ≥ 上限（MAX_TASKS）= 队列真满了。
+ *
+ * why 单独成函数（而不是两处各写一遍）：受理面用它拒「真满了」（task_capacity_exceeded），
+ *   改道拒收面用它判「两道门都成立时谁先说话」（容量门更靠前）。抄一份必然漂 ——
+ *   漂了就会出现「容量说没满、改道说满了」这种没法自证的场面。
+ */
+function capacityReached(state: WorldState, scope: ProjectInstanceId): boolean {
+  const scopedTasks = filterInstanceScope(state.tasks ?? [], scope);
+  const keptTasks = dropSettledTasks(scopedTasks, MAX_TASKS - 1);
+  return keptTasks.length >= MAX_TASKS;
+}
+
+/**
+ * 点名角色名下的**占用明细**（@since task_1798051473178_18）—— 拒收时点名「谁占着」。
+ *
+ * 口径 = 该角色名下**未终态**的活（queued / running / awaiting_approval）。
+ *   why 用 core 的 isActiveTaskStatus（终态集合只有这一份，在 @stratix/task-engine）：
+ *   「什么算终态」不在派单面另写一份 —— 抄一份必然漂。
+ *   与按池均衡的「在办深度」同一组状态（tools/unit-balance.ts 的在办口径）。
+ */
+function rerouteOccupants(
+  state: WorldState,
+  characterId: string
+): ReadonlyArray<{ readonly id: string; readonly status: string; readonly reason: string }> {
+  return (state.tasks ?? [])
+    .filter((task) => task.characterId === characterId && isActiveTaskStatus(task.status))
+    .map((task) => ({
+      id: task.id,
+      status: task.status,
+      reason:
+        task.status === 'running'
+          ? 'running_now'
+          : task.status === 'queued'
+            ? 'queued_not_started'
+            : task.status === 'awaiting_approval'
+              ? 'awaiting_approval'
+              : 'active_task',
+    }));
+}
+
+/**
+ * 车道**显式事故标记**（@since task_1798051473178_18）—— 改道落点的防呆判据。
+ *
+ * 判据只有一份：熔断器的只读快照（host.rateLimitSnapshot()）里的通道观察态。
+ *   - observation = 'unavailable'（**疑似永久不可用** = 显式事故标记；连续心跳失败达阈值
+ *     ⇒ app 层 admit 一律不受理，blockedBy=channel_unavailable）；
+ *   - observation = 'degraded' 且心跳未到期（nextHeartbeatAt > now）⇒ admit 以
+ *     heartbeat_pending 拒（通道状态未知，下一次心跳才给证据）。
+ * 两种都是「挪过去必被受理门拒」= 白派一次 ⇒ 不作候选。
+ *
+ * why 不另找事故台账：熔断/心跳状态只有这一份真相源；快照里没有的通道 = 从没出过事（如实不拦）。
+ * why 与熔断闸（breakerGateBlock）并列而不是并进去：那一份判的是「冷却中的限流熔断」，
+ *   这一份判的是「观察态事故标记」—— 两份判据的机器可读口径不同（rate_limit_breaker_open vs 本函数文案）。
+ */
+function incidentLaneReason(
+  snapshot: TaskRateLimitSnapshot | undefined,
+  kind: string | null
+): string | null {
+  if (!snapshot || !kind) return null;
+  const channel = snapshot.channels.find((item) => item.kinds.some((member) => member === kind));
+  if (!channel) return null; // 快照里没有这条通道 = 从没出过事（如实不拦）。
+  const view = channel.view;
+  if (view.observation === 'unavailable' || view.unavailable === true) {
+    return `lane_unhealthy：通道（${kind}）已被标注「疑似永久不可用」（连续心跳失败 ${view.heartbeatFailures} 次）—— 挪过去必被受理门拒，不作候选`;
+  }
+  if (view.observation === 'degraded' && view.nextHeartbeatAt > snapshot.now) {
+    return `lane_unhealthy：通道（${kind}）心跳未到期（observation=degraded）—— 挪过去必被受理门以 heartbeat_pending 拒，不作候选`;
+  }
+  return null;
 }
 
 /** 单任务超时的合法上限（60 分钟）；下限保持 1000ms。 */
@@ -2201,7 +2346,7 @@ const taskAssignToolBase: ToolSpec = {
     '首轮与计划批准后的续段都按该值计时，超时判失败；缺省 600000（⚠ 沙箱真实任务请显式传 ≥1800000，否则大概率超时误杀），上限 3600000；',
     '回执回显这条任务的实际生效值，未显式传 timeout_ms 时受理回执与 stratix_task_status 任务详情另带 timeout_default_warning 说明（显式传值时零警告）。',
     'idle_timeout_ms 是连续无输出判死阈值：缺省不启用（保持旧行为）；传 0 启用推荐默认 180000ms，正整数表示自定义阈值。',
-    'reroute_policy 是点名角色忙（在办深度到上限）时的改道力度（@since task_1798037696563_18）：allow_reroute（缺省，现状兼容 —— 落到别的空闲角色）/ queue（忙则排队不落别的角色）/ reject（忙则显式报错拒绝，零副作用）。发生改道时回执带 requested_character（请求的角色）/ landed_character（实际落到的角色）/ reroute_reason（为什么改道）三个字段；没改道时不带这三把键。',
+    '改道授权（@since task_1798037696563_18；缺省档 @since task_1798051473178_18 翻成**拒收**）：点名角色忙（在办深度到上限）时**缺省不派单**（invalid_arguments / details.reason=reroute_rejected / 零副作用，错误消息与 details.occupants 点名「谁占着」）；要改道必须显式授权 allow_reroute=true（或 reroute_policy=allow_reroute）—— 授权后仍走按池均衡，回执**第一行** reroute_notice 明示「点名 X 已改道到 Y」，并带 requested_character（请求的角色）/ landed_character（实际落到的角色）/ reroute_reason（为什么改道）三个字段；没改道时不带这三把键。reroute_policy=queue 让本单留在点名角色排队；编组 units 钉死点名角色时改道一律不许（details.reason=reroute_blocked_by_mission_units，不做 opt-in 例外）。',
     'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；claude-code 池显式传入低于 2000 的值会被抬升为 2000（合法长任务实证下限，task_1797584415990_20：400 条 ≈ 26 分钟即截杀）；超额以 output_budget_exceeded 失败。回执回显生效值。',
     'fanout 是扇出前成本预估与两道闸的合同段（@since task_1797908333930_10）：受理时按「缓存命中 / 未命中」两档单价估出这一扇出大约要花多少（回执 fanout_cost_estimate 回显，预估数字同时落进 usage 账本，可经 stratix_usage_list 查「当时预估 vs 后续实耗」）。两档单价缺省 7000 / 98000 token（需求监测第 6 期 §5 实测量级：缓存命中只读回 7k、未命中新写 98k），可逐单覆盖。',
     '两道闸（都在受理面、都在建单之前，撞了就零副作用拒派）：① 80% 预算阈值 —— 本副本近 N 天（缺省 7 天）滚动窗口内累计 token 消耗达预算（缺省 250000000，实例口径，读既有 usage 账本）的 80% ⇒ 阻断并经既有询问通道请示 owner（预算传 0 = 关闸）；② 超扇出 —— 单 prompt 扇出的子 agent 数超过上限（缺省 5，参照民间方案「超 5 子 agent 询问」）⇒ 同一通道询问 owner（上限传 0 = 关闸）。逃生门 fanout.allow_overrun=true 显式放行，但放行留痕（warn + 回执 fanout_gate 键）。',
@@ -2477,10 +2622,21 @@ const taskAssignToolBase: ToolSpec = {
       reroute_policy: {
         type: 'string',
         enum: [...REROUTE_POLICIES],
-        default: 'allow_reroute',
+        default: 'reject',
         description:
-          '点名角色忙（在办深度到上限）时的改道力度：allow_reroute（缺省，现状兼容 —— 落到别的空闲角色）/ ' +
-          'queue（忙则排队不落别的角色）/ reject（忙则显式报错拒绝，零副作用）。',
+          '点名角色忙（在办深度到上限）时的改道力度：reject（**缺省**，忙则显式报错拒绝，零副作用，' +
+          '错误里带占用明细）/ allow_reroute（**必须显式授权**，落到别的空闲角色）/ ' +
+          'queue（忙则排队不落别的角色）。缺省拒收是 @since task_1798051473178_18 的口径：' +
+          '点名与编组 units 是合同，静默换人等于单方面改合同（2026-12-24 dsh 秒死第三案）。',
+      },
+      allow_reroute: {
+        type: 'boolean',
+        default: false,
+        description:
+          '显式授权按池均衡改道：true = 点名角色在办达上限时允许改道落到别的空闲角色' +
+          '（回执**第一行** reroute_notice 明示「点名 X 已改道到 Y」）；' +
+          'false / 不给 = 缺省拒收（零副作用拒派，错误与 details.occupants 点名「谁占着」）。' +
+          '**编组 units 钉死点名角色时改道一律不许**（units 是合同的一部分，不做 opt-in 例外）。',
       },
     },
     required: ['character', 'prompt', 'workspace', 'allowedPaths', 'verificationCommands'],
@@ -2513,8 +2669,16 @@ const taskAssignToolBase: ToolSpec = {
     // 请求方点名的角色（@since task_1798037696563_18）：均衡改道会把 characterId 换成实际落点，
     //   但「**请求的是谁**」必须留住 —— 改道回执的三字段之一。
     const requestedCharacterId = characterId;
-    // 改道策略（@since task_1798037696563_18）：缺省 allow_reroute = 现状逐字兼容。
-    const reroutePolicy = readReroutePolicy(args);
+    // 改道授权（@since task_1798037696563_18；缺省档 @since task_1798051473178_18 翻成**拒收**）：
+    //   缺省 = 拒收（点名角色在办达上限 ⇒ 零副作用拒派 + 占用明细）；
+    //   改道必须显式授权（allow_reroute=true 或 reroute_policy=allow_reroute）。
+    const rerouteAuthorization = resolveReroutePolicy(args);
+    const reroutePolicy = rerouteAuthorization.policy;
+    const reroutePolicyExplicit = rerouteAuthorization.explicit;
+    // 改道拒收（@since task_1798051473178_18）：**在容量守门之后**抛 ——
+    //   容量满是更靠前的门（既有钉子：真满了 ⇒ task_capacity_exceeded），
+    //   改道拒收是「这个角色忙 ⇒ 缺省不改道」的合同面裁决；两道门都成立时先说容量。
+    let pendingRerouteReject: McpToolError | null = null;
     // 改道回执（@since task_1798037696563_18）：改道发生（或按 queue 政策明确不挪）时才带这三个字段 ——
     //   没改道时**连键都不带**（回执形状与旧版逐字不变）。
     let rerouteReceipt: {
@@ -2522,6 +2686,10 @@ const taskAssignToolBase: ToolSpec = {
       readonly landed_character: string;
       readonly reroute_reason: string;
     } | null = null;
+    // 回执**首行**（@since task_1798051473178_18）：改道发生 ⇒ 回执第一行就点名
+    //   「点名 X 已改道到 Y」—— 改道是**改合同**的动作，不能只埋在长回执中部
+    //   （事故形态：2026-12-24 dsh 秒死第三案，派单方直到任务终局才知道落点换了人）。
+    let rerouteNotice: string | null = null;
     const promptRaw = requireString(args, 'prompt');
     const missionId = optionalStringOrNull(args, 'mission_id') ?? null;
     // 交付物 × .gitignore 预检（@since task_1797613062251_3）：收集与判定都在下面的
@@ -3156,6 +3324,11 @@ const taskAssignToolBase: ToolSpec = {
     //   （回执字段形状不变），另有一行日志留痕（为什么挪、挪给了谁）。
     // why 找不到空闲单位就照旧派：均衡是「别让车道空着」，不是「不许干活」—— 宁可排队也不卡死。
     const balanceLimit = unitQueueLimit();
+    // 容量口径提前算一次（受理面与改道拒收面共用同一份判据，@since task_1798051473178_18）：
+    //   容量门是比「改道拒收」更靠前的门 —— 两道门都成立时先说容量那条（既有钉子：
+    //   真满了 ⇒ task_capacity_exceeded，零改动）。
+    const capacityScope = explicitInstance ?? scopeOf(state.activeInstanceId);
+    const capacityAlreadyFull = capacityReached(state, capacityScope);
 
     // pinned-only 闸的依据收集（@since task_1797874799075_76）：均衡面能拿到的任务侧信号只有
     //   mission 关联 —— assign 入参没有 kind / labels / poolHint（inputSchema additionalProperties:false）。
@@ -3204,7 +3377,14 @@ const taskAssignToolBase: ToolSpec = {
     //   派单方看到的「窗口」就不是同一个数（这是「窗口每次都在变」的一半来源）。
     const breakerSnapshot = host.rateLimitSnapshot?.();
     if (balanceLimit !== null) {
-      const balanceFacts = unitBalanceFacts(drivingState, characterPools);
+      // 均衡面按**副本**读在办深度（@since task_1798051473178_18）——
+      //   与容量守门同一把尺（每副本各算各的）：别的副本的任务不占本副本角色的队列。
+      const balanceScope = scopeOf(explicitInstance ?? character?.instanceId ?? characterInstance);
+      const balanceState: WorldState = {
+        ...drivingState,
+        tasks: filterInstanceScope(drivingState.tasks ?? [], balanceScope),
+      };
+      const balanceFacts = unitBalanceFacts(balanceState, characterPools);
       const balanceExcluded: string[] = [];
       const balanceGateExcluded: SpreadExclusion[] = [];
       for (const fact of balanceFacts) {
@@ -3212,6 +3392,19 @@ const taskAssignToolBase: ToolSpec = {
         // 通道在熔断冷却 ⇒ 挪过去必被守门拒（白派一次）：不作候选。
         if (breakerGateBlock(breakerSnapshot, fact.kind) !== null) {
           balanceExcluded.push(fact.id);
+          balanceGateExcluded.push({
+            id: fact.id,
+            reason: `lane_unhealthy：通道（${fact.kind}）正在熔断冷却 —— 挪过去必被熔断门拒，不作候选`,
+          });
+          continue;
+        }
+        // 通道被**显式事故标记**（疑似永久不可用 / 心跳未到期）⇒ 挪过去同样必被受理门拒
+        //   （白派一次）：不作候选（@since task_1798051473178_18 —— 2026-12-24 dsh 秒死第三案：
+        //   改道落点没有熔断 / 事故检查，撞进明知有秒死事故的车道再烧一案）。
+        const incidentReason = incidentLaneReason(breakerSnapshot, fact.kind);
+        if (incidentReason !== null) {
+          balanceExcluded.push(fact.id);
+          balanceGateExcluded.push({ id: fact.id, reason: incidentReason });
           continue;
         }
         // 本次带参考图 ⇒ 只有支持的通道能接（挪过去会被 unsupported_kind 拒）：不作候选。
@@ -3254,11 +3447,14 @@ const taskAssignToolBase: ToolSpec = {
           }))
         );
       }
+      // 编组名单上的角色 id（units 钉死判定与均衡选路共用**同一份**名单读数 ——
+      //   两次读之间落盘变化会让同一次派单看到两张表：@since task_1798051473178_18）。
+      const missionRosterIds = missionRosterCharacterIds(drivingState, missionId);
       const spread = chooseSpreadUnit({
         facts: balanceFacts,
         targetId: characterId,
         limit: balanceLimit,
-        rosterIds: missionRosterCharacterIds(drivingState, missionId),
+        rosterIds: missionRosterIds,
         excludedIds: balanceExcluded,
         policy: spreadPolicy,
         mission: spreadMission,
@@ -3284,23 +3480,60 @@ const taskAssignToolBase: ToolSpec = {
               .map((item) => `${item.id}（${item.reason}）`)
               .join('；')}）`
           : '';
-      // 改道策略三档（@since task_1798037696563_18 · mission_1797999789279_35）：
-      //   allow_reroute（缺省，现状逐字兼容）/ queue（忙则排队不落别的角色）/ reject（忙则显式报错拒绝）。
+      // 改道授权三档（@since task_1798037696563_18 · mission_1797999789279_35；
+      //   缺省档 @since task_1798051473178_18 翻成**拒收**）：
+      //   allow_reroute（**必须显式授权**）/ queue（忙则排队不落别的角色）/ reject（忙则显式报错拒绝，**缺省**）。
       const targetFact = balanceFacts.find((fact) => fact.id === characterId);
       // 「忙」的判据只看点名单位自己的在办深度（spreadTargetSaturated —— 单一出处）。
       //   why 不看「有没有候选」：reject 档要的是「忙就报错」—— 哪怕一个候选都没有也该报，
       //   否则「忙但没地方挪」会悄悄退化成 fail-open 照旧派出去（调用方以为自己选了 reject）。
       const targetBusy = spreadTargetSaturated(balanceFacts, characterId, balanceLimit);
-      if (reroutePolicy === 'reject' && targetBusy) {
-        throw new McpToolError(
+      // 编组 units 钉死点名角色？（@since task_1798051473178_18）——
+      //   units 是**合同的一部分**（这单必须落在这个单位上）⇒ 改道一律不许，不做 opt-in 例外。
+      const unitsPinned = missionRosterIds.includes(characterId);
+      // 占用明细（谁占着）：拒收时点名 —— 与在制闸（task_1797942340730_12）同一把尺
+      //   （消息带前 10 条、details 带全量）。
+      const occupants = targetBusy ? rerouteOccupants(balanceState, characterId) : [];
+      const listedOccupants = occupants
+        .slice(0, 10)
+        .map((item) => `${item.id}（${item.status} / ${item.reason}）`)
+        .join('、');
+      const rejectByUnits = targetBusy && unitsPinned && reroutePolicy !== 'queue';
+      const rejectByDefault = targetBusy && reroutePolicy === 'reject' && !rejectByUnits;
+      if (rejectByUnits) {
+        pendingRerouteReject = new McpToolError(
           'invalid_arguments',
           `点名角色「${character?.name ?? characterId}」在办已到上限（${balanceLimit}），` +
-            '而 reroute_policy=reject 不允许改道 —— 本次不派单',
+            '而本条编组任务的 units 钉死了这个角色 —— units 是合同的一部分，改道一律不许' +
+            `（本次不派单，零副作用）。占用明细：${listedOccupants}${occupants.length > 10 ? ' 等' : ''}`,
           {
             retryable: true,
             hint:
-              '等这条角色手上的活儿收尾再派；或显式改用 reroute_policy=allow_reroute / queue ' +
-              '（allow_reroute 落到别的空闲角色；queue 留在点名角色排队）',
+              '等这条角色手上的活儿收尾再派；或改派到编组名单里另一个未达上限的角色（重新点名 character）。' +
+              'units 钉死的角色**不接受任何改道授权**（allow_reroute 也不行）',
+            details: {
+              reason: 'reroute_blocked_by_mission_units',
+              reroute_policy: reroutePolicy,
+              requested_character: requestedCharacterId,
+              landed_character: null,
+              backlog: targetFact?.backlog ?? 0,
+              limit: balanceLimit,
+              mission_id: missionId,
+              occupants,
+            },
+          }
+        );
+      } else if (rejectByDefault) {
+        pendingRerouteReject = new McpToolError(
+          'invalid_arguments',
+          `点名角色「${character?.name ?? characterId}」在办已到上限（${balanceLimit}），` +
+            '缺省不改道（本次不派单，零副作用）—— 占用明细：' +
+            `${listedOccupants}${occupants.length > 10 ? ' 等' : ''}`,
+          {
+            retryable: true,
+            hint:
+              '等这条角色手上的活儿收尾再派；或显式传 allow_reroute=true 授权改道' +
+              '（落到别的空闲角色；编组 units 钉死该角色时改道仍不许）',
             details: {
               reason: 'reroute_rejected',
               reroute_policy: reroutePolicy,
@@ -3308,11 +3541,14 @@ const taskAssignToolBase: ToolSpec = {
               landed_character: null,
               backlog: targetFact?.backlog ?? 0,
               limit: balanceLimit,
+              occupants,
             },
           }
         );
       }
-      if (spread !== null && reroutePolicy === 'queue') {
+      if (pendingRerouteReject !== null) {
+        // 缺省拒收已定 ⇒ 不改道也不排队（拒收本身在容量守门之后抛，零副作用）。
+      } else if (spread !== null && reroutePolicy === 'queue') {
         // queue 档：忙则排队不落别的角色 —— 宁可在点名角色后面排，也不换人（换人要重新对账上下文）。
         console.warn(
           `[stratix_task_assign] 按池均衡：点名单位「${character?.name ?? characterId}」在办已到上限（${balanceLimit}），` +
@@ -3326,13 +3562,20 @@ const taskAssignToolBase: ToolSpec = {
       } else if (spread !== null) {
         const fromName = character?.name ?? characterId;
         const toFact = balanceFacts.find((fact) => fact.id === spread.to);
+        const toName = toFact?.name ?? spread.to;
         console.warn(
           `[stratix_task_assign] 按池均衡：点名单位「${fromName}」在办已到上限（${balanceLimit}），` +
-            `本单改落到「${toFact?.name ?? spread.to}」（${spread.reason}）${gateTrace}`
+            `本单改落到「${toName}」（${spread.reason}）${gateTrace}`
         );
         characterId = spread.to;
         character = drivingState.characters.find((item) => item.id === characterId);
         agentKind = character?.agentKind ?? null;
+        // 回执**第一行**明示落点（@since task_1798051473178_18）：改道是**改合同**的动作 ——
+        //   派单方必须第一眼看到「点名 X 已改道到 Y」，而不是在长回执中部翻找
+        //   （事故形态：2026-12-24 dsh 秒死第三案）。
+        rerouteNotice =
+          `点名「${fromName}」已改道到「${toName}」` +
+          `（点名单位在办已到上限 ${balanceLimit}；本次经派单方显式授权 allow_reroute）`;
         // 改道回执（@since task_1798037696563_18）：改道发生了就必须**显式回报**三字段 ——
         //   请求的角色 / 实际落到的角色 / 为什么改道。回执里落地的角色本来就是改道后的那个，
         //   但「请求的是谁、为什么换人」此前一个字都没有 —— 调用方只看得到结果，看不到决策。
@@ -3348,6 +3591,15 @@ const taskAssignToolBase: ToolSpec = {
             `${gateTrace} —— 本单宁排队（留在点名单位）：候选全被均衡排除，不硬挪`
         );
       }
+    }
+
+    // ── 改道拒收当场抛（@since task_1798051473178_18）──
+    //   位置：按池均衡块**之后**、driver / 熔断 / 凭据各闸**之前** ——
+    //   拒收是零副作用的（不建单、不起 CLI、不占 driver、不动编组相位）。
+    //   why 容量已满时不在这儿抛：容量门更靠前（既有钉子：真满了 ⇒ task_capacity_exceeded）——
+    //   两道门都成立时先说容量那条，容量门在后面自己会拒。
+    if (pendingRerouteReject !== null && !capacityAlreadyFull) {
+      throw pendingRerouteReject;
     }
 
     // ── 输出预算按池下限（@since task_1797595459003_1 · R3 返修）──
@@ -3466,10 +3718,7 @@ const taskAssignToolBase: ToolSpec = {
     //   「什么算终态」不在这里另写一份（那份定义在 @stratix/task-engine）。
     //   副本口径：上限是**每副本**的 —— 别的副本的任务不占本副本的位子（design §1.4 B4a）。
     //   显式 instance 时按那一本副本计（写路径参数化：容量跟「这条单要落在哪本」走）。
-    const capacityScope = explicitInstance ?? scopeOf(state.activeInstanceId);
-    const scopedTasks = filterInstanceScope(state.tasks ?? [], capacityScope);
-    const keptTasks = dropSettledTasks(scopedTasks, MAX_TASKS - 1);
-    if (keptTasks.length >= MAX_TASKS) {
+    if (capacityReached(state, capacityScope)) {
       throw new McpToolError('task_capacity_exceeded', `任务队列已满（上限 ${MAX_TASKS}）`, {
         hint: '等在办任务收尾后重试',
       });
@@ -3861,11 +4110,17 @@ const taskAssignToolBase: ToolSpec = {
     return toToolResult({
       ok: true,
       data: {
+        // 回执**首行**（@since task_1798051473178_18）：改道发生 ⇒ 第一行就点名「点名 X 已改道到 Y」。
+        //   why 放最前：改道是改合同的动作 —— 埋在长回执中部 = 派单方看不见（dsh 秒死第三案）。
+        ...(rerouteNotice !== null ? { reroute_notice: rerouteNotice } : {}),
         ...receipt,
         // 改道回执（@since task_1798037696563_18）：改道发生（或按 queue 政策明确不挪）时才带这三个字段 ——
         //   没改道时**连键都不带**（回执形状与旧版逐字不变）。
         ...(rerouteReceipt ? rerouteReceipt : {}),
-        ...(reroutePolicy !== 'allow_reroute' ? { reroute_policy: reroutePolicy } : {}),
+        // reroute_policy 键只在调用方**显式给了**该参数时出现（缺省调用回执形状逐字不变）。
+        ...(reroutePolicyExplicit !== undefined && reroutePolicyExplicit !== 'allow_reroute'
+          ? { reroute_policy: reroutePolicyExplicit }
+          : {}),
         ...(wipPreflight ? { wipPreflight } : {}),
         ...(verificationOutputScope ? { verification_output_scope: verificationOutputScope } : {}),
         ...(gitignoreConflictWarning

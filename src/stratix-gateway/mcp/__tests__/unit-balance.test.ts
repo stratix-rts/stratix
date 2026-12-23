@@ -111,6 +111,9 @@ const ASSIGN_ARGS = {
   workspace: {},
   allowedPaths: ['src'],
   verificationCommands: ['node --version'],
+  // @since task_1798051473178_18：按池均衡改道必须**显式授权**（缺省档翻成拒收）——
+  //   本文件钉的是「授权后均衡照跑」，故显式传 allow_reroute=true；断言逐字未改。
+  allow_reroute: true,
 };
 
 describe('按池均衡派单', () => {

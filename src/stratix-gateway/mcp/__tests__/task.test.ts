@@ -1262,8 +1262,14 @@ describe('stratix_task_assign / stratix_task_status', () => {
     ];
 
     for (const { label, title, trimmed } of accepted) {
-      const direct = await callAssign(host, { character: 'ch_kimi', prompt: '合规正文', title });
-      const gated = await callAssignViaGate(host, { character: 'ch_kimi', prompt: '合规正文', title });
+      // @since task_1798051473178_18：同名角色连派多条 ⇒ 显式授权「排队不换人」
+      //   （缺省档翻成拒收；本用例钉的是门与 handler 的同尺口径，与均衡无关）。
+      const direct = await callAssign(host, {
+        character: 'ch_kimi', prompt: '合规正文', title, reroute_policy: 'queue',
+      });
+      const gated = await callAssignViaGate(host, {
+        character: 'ch_kimi', prompt: '合规正文', title, reroute_policy: 'queue',
+      });
       if (!gated.ok) throw new Error(`应当放行：${label}`);
       expect({ label, direct: direct.title, gated: gated.data.title }).toEqual({
         label, direct: trimmed, gated: trimmed,
@@ -1353,11 +1359,17 @@ describe('stratix_task_assign / stratix_task_status', () => {
   it('title 长度按码点算且 trim 后回显：80 个汉字 / 80 个 emoji 放行，81 个 emoji 拒', async () => {
     const host = makeHost();
 
-    const han80 = await callAssign(host, { character: 'ch_kimi', prompt: '汉字边界', title: '汉'.repeat(80) });
+    // @since task_1798051473178_18：同名角色连派多条 ⇒ 点名角色在办达上限时**缺省拒收**；
+    //   本用例钉的是标题口径 ⇒ 显式授权「排队不换人」（reroute_policy=queue）。
+    const han80 = await callAssign(host, {
+      character: 'ch_kimi', prompt: '汉字边界', title: '汉'.repeat(80), reroute_policy: 'queue',
+    });
     expect(han80.title).toBe('汉'.repeat(80));
 
     // emoji 是星平面字符（1 码点 = 2 个 UTF-16 单元）：80 个是 80 码点 / 160 个 UTF-16 单元 —— 按码点放行。
-    const emoji80 = await callAssign(host, { character: 'ch_kimi', prompt: '码点口径', title: '😀'.repeat(80) });
+    const emoji80 = await callAssign(host, {
+      character: 'ch_kimi', prompt: '码点口径', title: '😀'.repeat(80), reroute_policy: 'queue',
+    });
     expect(emoji80.title).toBe('😀'.repeat(80));
     const emoji81 = await captureAssignFailure(host, { character: 'ch_kimi', prompt: '码点口径', title: '😀'.repeat(81) });
     expect(emoji81).toMatchObject({
@@ -1365,7 +1377,9 @@ describe('stratix_task_assign / stratix_task_status', () => {
     });
 
     // 首尾空白不进标题（trim 后回显），正文不受影响。
-    const padded = await callAssign(host, { character: 'ch_kimi', prompt: 'trim 口径', title: '\t 熔断可观测口 \t' });
+    const padded = await callAssign(host, {
+      character: 'ch_kimi', prompt: 'trim 口径', title: '\t 熔断可观测口 \t', reroute_policy: 'queue',
+    });
     expect(padded.title).toBe('熔断可观测口');
     expect(store.getState().tasks?.find((task) => task.id === padded.task_id)?.prompt).toBe(
       '# 熔断可观测口\n\ntrim 口径'
@@ -1647,7 +1661,13 @@ describe('stratix_task_assign：容量守门与 core 同一把尺子（task_277�
   it('边界：99 条在办 + 0 条终态 ⇒ 成功（腾位子后 99 < 100）；100 条在办 ⇒ 拒', async () => {
     // 99 条在办：还没顶到上限 ⇒ 放行。
     const okHost = bootWorld(activeTasks(99, 'edge'));
-    const data = await callAssign(okHost, { character: 'ch_kimi', prompt: '九十九条还能派' });
+    // @since task_1798051473178_18：点名角色已满载（99 条在办）⇒ 改道必须**显式授权**
+    //   （缺省档翻成拒收）；本用例钉的是**容量守门**的口径，故显式授权后照旧派到点名角色。
+    const data = await callAssign(okHost, {
+      character: 'ch_kimi',
+      prompt: '九十九条还能派',
+      allow_reroute: true,
+    });
     expect(assignCommands()).toHaveLength(1);
     expect(store.getState().tasks?.find((task) => task.id === data.task_id)).toMatchObject({
       status: 'queued',
