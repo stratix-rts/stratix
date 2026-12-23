@@ -71,6 +71,8 @@ import { resolveDshGlobalNodeBinDir } from '../../app/services/cli-transport/dsh
 import { laneOf } from '../../app/services/cli-transport/lane-warmup';
 import type { SpawnOptions, TransportEvent } from '../../app/services/cli-transport/transport';
 import { createPreheatDegradePolicyReader } from '../../app/services/dispatch-policy-service';
+import { createDispatchPolicyService } from '../../app/services/dispatch-policy-service';
+import { createNodeCapabilityStore } from '../../app/services/persistence/capability-store';
 import type { GoalPumpHooks } from '../../app/services/goal-service';
 import { MISSION_SETTLEMENT_FILE_NAME } from '../../app/services/mission-settlement-ledger';
 import {
@@ -644,6 +646,12 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     //   - **派单参数层**：组合根显式给的 `preheatDegradeAllowed`（缺省关）。
     // 任一层为 true 才放行降级派单；两层缺省关 ⇒ 预热探针如实报败即**拒派**。
     preheatDegradeAllowedByPolicy: createPreheatDegradePolicyReader({ dataDir }),
+    // 启动崩溃**改道**的候选判据读口（@since task_1797989290139_1）：调度策略（池序）+
+    //   能力登记表（runtime → 池归属）。与 MCP host 用的是**同一批文件、同一把尺子**
+    //   （同 dataDir 的两份实现，同 preheat 读者「装配处自建」的先例）；
+    //   读口抛错在 task-service 侧 fail-open（不改道，只同车道重拉），不会因这里挂掉。
+    dispatchPolicy: createDispatchPolicyService({ dataDir }),
+    capabilityStore: createNodeCapabilityStore({ dataDir }),
     ...(preheatDegradeAllowed ? { preheatDegradeAllowed: true } : {}),
     // goal 爬山泵钩子（SAC E15）：给了才传 —— 门禁出结果 / 裁决落定 / 无裁决收场时推进一轮。
     ...(deps.goalRounds ? { goalRounds: deps.goalRounds } : {}),
