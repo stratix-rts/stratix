@@ -31,8 +31,15 @@
  *       world 检出的 dist/frontend/index.html；world 路径未解析时打印**明确 SKIP 理由**
  *       （含候选链与指引）——不许静默绿：跳过必须肉眼可见，否则断言面等于被悄悄掏空。
  *
+ *    ⑧（@since task_1798047484380_9 拆仓段三d 物化缺口）**自带物化**：build 链不跑
+ *       `sync:dev-fallback`（只有 `pretypecheck` 跑）⇒ 全新 checkout 上 `build:backend`
+ *       的 tsc 会 TS2307（找不到 ../../../hud/bridge/bus-adapter 等）⇒ 完整链在全新 checkout
+ *       上根本跑不到断言。修法：本守卫在 build 前**自己**跑一遍同一条物化链
+ *       （与 pretypecheck 同脚本、同候选链 ⇒ 同口径），world 检出解析不到时打印**可见 SKIP**
+ *       （不许静默绿：跳过不是绿，是省略了一项验收）。
+ *
  *  用法：
- *    node scripts/check-build-green.mjs            # 完整链：build:backend → build:frontend → 断言
+ *    node scripts/check-build-green.mjs            # 完整链：物化 → build:backend → build:frontend → 断言
  *    node scripts/check-build-green.mjs --no-build # 只断言既有产物（不重跑构建）
  *  退出码：0 = 全绿；1 = 任一步失败（并打印失败原因）。
  */
@@ -43,6 +50,17 @@ import { fileURLToPath } from 'node:url';
 import { resolveWorldRoot } from './run-world-build.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/**
+ * 物化步骤（World 面 dev 回退副本）。
+ * why 必须自带（★ task_1798047484380_9 实测）：全新 checkout 上 `build:backend` 直接红 ——
+ *   tsc TS2307 找不到 ../../../hud/bridge/bus-adapter 等 —— 因为 build 链不跑
+ *   `sync:dev-fallback`（package.json 里只有 `pretypecheck` 挂它）⇒ 主检出能过全靠残留物化副本。
+ *   口径与 pretypecheck 一致：同一个脚本、同一条 world 候选链（STRATIX_WORLD_PATH → …）。
+ */
+export const MATERIALIZE_STEPS = [
+  { label: 'sync:dev-fallback', args: ['run', '-s', 'sync:dev-fallback'] },
+];
 
 /** 构建步骤（顺序有依赖：contracts 的声明文件要先于后端 tsc 存在）。 */
 export const BUILD_STEPS = [
@@ -169,6 +187,23 @@ export function main(argv = process.argv.slice(2)) {
   const skipBuild = argv.includes('--no-build');
 
   if (!skipBuild) {
+    // ⑧ 物化先行：build 链不跑 sync:dev-fallback ⇒ 全新 checkout 的 build:backend 会 TS2307。
+    //   world 检出解析不到 ⇒ 打印**可见 SKIP** 后继续（build 真需要物化时它会红 ⇒ 不静默绿）。
+    if (!resolveWorldRoot()) {
+      console.log(
+        '[check-build-green] SKIP ⑧ 物化步骤：stratix-world 检出未解析'
+          + '（候选：--world/--world → STRATIX_WORLD_PATH → <本仓>/stratix-world → <本仓父目录>/stratix-world）；'
+          + '未物化时全新 checkout 的 build:backend 会 TS2307 —— 跳过不是绿，是省略了一项验收。',
+      );
+    } else {
+      for (const step of MATERIALIZE_STEPS) {
+        if (!runBuildStep(step)) {
+          console.error(`\n[check-build-green] 失败于 ${step.label}`);
+          process.exitCode = 1;
+          return;
+        }
+      }
+    }
     for (const step of BUILD_STEPS) {
       if (!runBuildStep(step)) {
         console.error(`\n[check-build-green] 失败于 ${step.label}`);
