@@ -2346,6 +2346,9 @@ export const missionUpdateTool: ToolSpec = {
         briefPatch,
       );
       const entry: Omit<MissionMetadataEntry, 'updatedAt'> = {
+        // 确认时刻锚点原样带上（@since task_1798037696563_18）：账本写入是**整条覆盖**语义，
+        //   不带过去就会把 confirm 记下的时刻抹掉 —— 改个标签不该抹掉「什么时候确认的」这个事实。
+        ...(previous?.confirmedAt !== undefined ? { confirmedAt: previous.confirmedAt } : {}),
         ...(effectivePriority !== undefined ? { priority: effectivePriority } : {}),
         ...(labels !== undefined || effectiveLabels.length > 0
           ? { labels: [...effectiveLabels] }
@@ -2571,6 +2574,37 @@ function wipGateBlock(
  * （decide + start 在 core 内部合并 → running；依赖未满足时守门拒绝，任务停在 pending）。
  * 工具侧不另写一套"能不能确认"的规则（§3.2：MCP 没有更宽松的通道）。
  */
+/**
+ * 记一条编组任务的**确认时刻锚点**（@since task_1798037696563_18 · mission_1797999789279_35）。
+ *
+ * why 落在**非相位账本**（mission-metadata.json）而不是 core：MissionView 没有 confirmedAt 字段，
+ *   而 core 的写通道契约（HudCommand）不在本单写范围 ⇒ 锚点走既有的账本文件面（与 priority / labels 同款）。
+ *   相位一个字都不动（core 仍是相位真相唯一）。
+ *
+ * @returns 锚点时刻（毫秒）；null = 本进程没有 dataDir 或账本写不上（调用方如实报 null，不假装有）。
+ */
+function recordMissionConfirmedAt(host: McpHost, missionId: string, at: number): number | null {
+  const dataDir = host.dataDir;
+  if (!dataDir) return null;
+  try {
+    const ledger = readMissionMetadataLedger(host);
+    const previous = ledger.missions[missionId];
+    // 账本写入是**整条覆盖**语义 ⇒ 必须把既有的 priority / labels / brief 一并带回，
+    //   只写 confirmedAt 会把别的字段抹掉。
+    writeMissionMetadata(dataDir, {
+      [missionId]: {
+        ...(previous?.priority !== undefined ? { priority: previous.priority } : {}),
+        ...(previous?.labels !== undefined ? { labels: [...previous.labels] } : {}),
+        ...(previous?.brief !== undefined ? { brief: previous.brief } : {}),
+        confirmedAt: at,
+      },
+    });
+    return at;
+  } catch {
+    return null;
+  }
+}
+
 export const missionConfirmTool: ToolSpec = {
   name: 'stratix_mission_confirm',
   domain: 'mission',
@@ -2703,6 +2737,15 @@ export const missionConfirmTool: ToolSpec = {
       (before.phase === 'pending' || before.phase === 'confirmed')
       && after.phase === 'running'
     ) {
+      // 确认时刻锚点（@since task_1798037696563_18 · mission_1797999789279_35）：
+      //   core 的 MissionView 不持久化确认时刻，而在制占用明细要按确认时刻分档 ⇒ 锚点落非相位账本。
+      //   记不上只 warn（锚点是可见性，不是确认本身的成败 —— 确认已经生效，不因记账失败被翻案）。
+      const confirmedAt = recordMissionConfirmedAt(host, after.id, Date.now());
+      if (confirmedAt === null) {
+        console.warn(
+          `[stratix_mission_confirm] 确认时刻锚点记不上（${after.id}）：本进程没有 dataDir 或账本不可写`,
+        );
+      }
       return toToolResult({
         ok: true,
         data: {
@@ -2710,6 +2753,7 @@ export const missionConfirmTool: ToolSpec = {
           title: after.title,
           phase: after.phase,
           confirmed: true,
+          ...(confirmedAt !== null ? { confirmed_at: confirmedAt } : {}),
           units: after.unitIds.map((unitId) => ({
             id: unitId,
             name: unitName(state, unitId),
