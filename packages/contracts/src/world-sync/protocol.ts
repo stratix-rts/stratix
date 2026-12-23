@@ -3,6 +3,9 @@
  *   类型守卫（isXxx）、协议常量与 encode/decode 纯函数。
  *   @since v3.3（task_156）：新增 `event.forward`（客户端 → service 的世界事件转发通道）。
  *   @since v3.3（task_216 / IX-02）：新增 `event.push`（service → 客户端的**下行**事件通道）。
+ *   @since task_1798043183987_34（拆仓段三c）：文件尾追加 WorldScenePort 场景端口契约
+ *     （原 src/world/bridge/bus-adapter.ts 的接口面，随附若干**拷贝语义自包含**的词表/视图
+ *     小类型）—— world 检出与 gateway 测试改从 @stratix/contracts 同源取端口契约。
  * 输入：src/core/types.ts 的总线契约（WorldState / HudCommand / WorldEvent，仅 type-only 导入 → 零运行时依赖）。
  * 输出：WorldSyncMessage 联合 + 守卫 + 纯函数（encodeMessage / decodeMessage / toWireState 等）。
  * 禁止事项：
@@ -23,7 +26,18 @@
  * 配套文档：docs/WORLD-SYNC.md（消息表 + 五场景时序图 + seq 规则 + 未附着语义）
  */
 
-import type { HudCommand, WorldEvent, WorldState } from '../core/types';
+import type {
+  ProjectInstanceId,
+  CharacterTask,
+  HudCommand,
+  MissionView,
+  ProjectInstanceView,
+  ReplayBeat,
+  WorldEvent,
+  WorldState,
+  UnitView,
+  SelectionState,
+} from '../core/types';
 
 // ============================================================================
 // 协议常量
@@ -964,4 +978,260 @@ export function decodeMessageBytes(bytes: Uint8Array): WorldSyncDecodeResult {
     return { ok: false, code: 'malformed_message', message: '字节流解码失败' };
   }
   return decodeMessage(text);
+}
+
+// ============================================================================
+// WorldScenePort —— 场景端口契约（@since task_1798043183987_34，拆仓段三c 下沉）
+//
+// 来源：src/world/bridge/bus-adapter.ts 的 `WorldScenePort` 接口逐字下沉（拷贝语义快照
+//   交付），实现仍留在 world 侧（BattlefieldScene）；契约包只持有「说话用的」形状。
+// 自包含纪律：本节不 import src/（契约包不进 src/）—— 接口载荷用到的、contracts 尚未
+//   持有的纯词表/视图小类型（TaskFxPhase / SpeechKey / DirectorEventKind / Personality*
+//   / Atlas* / ProjectOverviewItem）在此**逐字自包含**，出处见各自注释；其余载荷
+//   （UnitView / SelectionState / CharacterTask / MissionView / ProjectInstanceView /
+//   ReplayBeat / Point / Bounds / ProjectInstanceId）一律取自 ../core/types。
+// 本节全部是类型（零运行时依赖），不触碰本文件「禁止引入任何运行时依赖」的红线。
+// ============================================================================
+
+/**
+ * 任务生命周期相位（原 world/objects/task-fx.ts 的同名词表；拷贝语义自包含下沉）。
+ */
+export type TaskFxPhase = 'started' | 'completed' | 'failed' | 'awaiting_approval';
+
+/**
+ * 话语键全集（原 core/theme/bubble-copy.ts 的同名词表；拷贝语义自包含下沉）。
+ * 事件键：瞬时事件引发的播报（指挥台口吻）；状态键：agent 自身状态的持续提示（自述口吻）。
+ */
+export type SpeechEventKey = 'move' | 'select' | 'support' | 'complete' | 'error';
+export type SpeechStateKey = 'thinking' | 'working' | 'streaming';
+export type SpeechKey = SpeechEventKey | SpeechStateKey;
+
+/**
+ * 导演事件种类（原 world/camera/director-policy.ts 的同名词表；拷贝语义自包含下沉）。
+ */
+export type DirectorEventKind = 'started' | 'completed' | 'failed';
+
+/**
+ * 人设个性动作种类（原 core/theme/personality.ts 的同名词表；拷贝语义自包含下沉）。
+ */
+export type PersonalityGestureKind = 'salute' | 'twirl' | 'scratch';
+
+/** 人设画像：解析结果（两个字段都可缺省）。 */
+export interface PersonalityProfile {
+  /** 口头禅（已清洗 + 截断）；null = 未声明或声明为空。 */
+  readonly catchphrase: string | null;
+  /** 个性动作种类；null = 未声明或标签无法识别。 */
+  readonly gesture: PersonalityGestureKind | null;
+}
+
+/**
+ * 单位五态与摘要（原 src/core/project/atlas-projection.ts 的同名定义；拷贝语义自包含下沉）。
+ */
+export type AtlasUnitStatus = 'idle' | 'executing' | 'failed' | 'completed' | 'offline';
+export type AtlasUnitStatusColor = 'gray' | 'green' | 'red' | 'blue' | 'dark';
+
+export interface AtlasUnitSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly status: AtlasUnitStatus;
+  readonly statusColor: AtlasUnitStatusColor;
+  /**
+   * 该单位**自己**的排队（待办）任务数（@since task_223 / S3）。
+   * 来源：{@link summarizeAtlasUnits} 入参 `tasks`（CharacterTask 表）里
+   *   `task.characterId === unit.characterId` 且 `status === 'queued'` 的条数；
+   *   别的角色的任务一条也不算到它头上。单位没有 characterId（未归属）⇒ **0** ——
+   *   未归属单位不认领任何任务，这是「确实为零」，不是未知。
+   */
+  readonly queuedTaskCount: number;
+}
+
+/** 单个副本的总览摘要（原 bus-adapter 的同名投影类型；拷贝语义自包含下沉）。 */
+export interface ProjectOverviewItem {
+  readonly instanceId: ProjectInstanceId;
+  readonly projectName: string;
+  readonly current: boolean;
+  readonly archived: boolean;
+  readonly active: boolean | null;
+  readonly activeTaskCount: number | null;
+  /**
+   * 该副本的「待办 / 排队」任务数（@since task_223 / S3）。只有**当前副本**有真实值
+   * （现算的 `AtlasInstanceSummary.queuedTaskCount`）；非当前副本读的是缓存摘要
+   * `ProjectInstanceOverviewSummary`，它没有这一项 ⇒ **null（未知），不回落成 0**。
+   */
+  readonly queuedTaskCount: number | null;
+  /**
+   * 该副本单位五型各多少个（@since task_223 / S3；键 = idle / executing / failed /
+   * completed / offline）。同上：当前副本现算，非当前副本 ⇒ null（未知）。
+   */
+  readonly unitStatusCounts: Readonly<Record<AtlasUnitStatus, number>> | null;
+  /**
+   * 该副本的单位摘要（五色口径 = summarizeAtlasUnits；@since task_223 / S4a）。只有**当前副本**有真实值
+   * （现算的 `AtlasInstanceSummary.units`）；非当前副本的缓存摘要没有单位 ⇒ **null（未知）**，
+   * 不回落成空数组（空数组 = 「确实没有单位」，是另一种事实）。
+   */
+  readonly units: readonly AtlasUnitSummary[] | null;
+  /**
+   * 异常分项文案（atlasAnomalyLabels 的结果；@since task_223 / S4a）。当前副本现算；非当前副本的缓存摘要
+   * 只有汇总位 hasAnomaly、没有分项 ⇒ **null（未知）**，不回落成空数组、也不拿汇总位编造分项。
+   */
+  readonly anomalyLabels: readonly string[] | null;
+  readonly hasAnomaly: boolean | null;
+  readonly directoryMissing: boolean;
+}
+
+/** 场景侧需要被 state 驱动的接口（由 BattlefieldScene 实现）。 */
+export interface WorldScenePort {
+  syncUnits(units: readonly UnitView[]): void;
+  syncSelection(selection: SelectionState): void;
+  /**
+   * 任务生命周期 → 战场表现钩子（@since v3.17，task_038）。
+   * 可选成员：老桩 / 单测 port 不实现也不破编译（事件没人接就安静跳过）。
+   * 桥接层只转发 task.started / completed / failed 三条；场景负责 characterId → 单位映射
+   * （objects/task-fx.ts 的 applyTaskFxEvent）与表现更新（objects/task-fx-layer.ts）。
+   */
+  syncTaskEvent?(task: CharacterTask, phase: TaskFxPhase): void;
+  /**
+   * 单位位置同步钩子（@since v3.21，task_045）：world 通道上的 unit.position 转发进场景 ——
+   * 右击移动时 runtime 把编队终值广播出来，场景据此更新 UnitObject（位置真相立即生效）
+   * 并 tween 过渡（纯渲染）。可选成员：不实现不破编译（同 syncTaskEvent 惯例）。
+   * 回环无害：场景自己上报的落位也会走这条转发回来 —— 场景侧应用是幂等的（位置相同即 no-op）。
+   */
+  syncUnitPosition?(unitId: string, x: number, y: number): void;
+  /**
+   * 相机跳转钩子（@since v3.33，task_057）：world 通道上的 camera.center（HudCommand 同名
+   * 命令经 core 钳制后的转发形态）转发进场景 —— 小地图点击/拖拽把相机对中到目标世界点。
+   * 可选成员：不实现不破编译（同 syncTaskEvent 惯例）；场景侧落位时仍过 camera-math 的
+   * 视口钳制（比 core 的点钳制多一层视口半宽，双重钳制同源无害）。
+   */
+  syncCameraCenter?(x: number, y: number): void;
+  /** 回到当前战场的全景；只动镜头，不改变项目或任务状态。 */
+  syncCameraOverview?(): void;
+  /**
+   * 离开总览回战场（@since task_224 / S2a；world 通道上的 camera.exit-overview 转发进场景）
+   *   —— 总览态下顶栏品牌位的「返回战场」。可选成员：不实现不破编译（同 syncCameraOverview 惯例）。
+   *   只动镜头与项目标记的可见性，不改变项目或任务状态。
+   */
+  syncCameraExitOverview?(): void;
+  /**
+   * 镜头震动钩子（@since v3.3，task_080）：world 通道上的 camera.shake（HudCommand 同名命令
+   *   经 core 钳制后的转发形态）转发进场景 —— 里程碑大字落下时的一记小震（Phaser 相机 shake）。
+   *   可选成员：不实现不破编译（同 syncCameraCenter 惯例）。
+   *   why 走 world 通道：震动是**瞬态表现**，既不进 WorldState 也不该由 hud 直接调 world
+   *   （铁律）—— 与 camera.center 同一两段式（命令 hud → core，事件 core → world）。
+   */
+  syncCameraShake?(durationMs: number, intensity: number): void;
+  /**
+   * 单位说话状态钩子（@since v3.37，task_062）：world 通道上的 unit.speaking
+   * （app 层 chat-service 在流式期间发的标志位广播）转发进场景 —— 头顶「···」气泡起止。
+   * 可选成员：不实现不破编译（同 syncTaskEvent 惯例）。hud 不直接驱动 world（铁律），
+   * 抽屉的流式状态只能经 app 层翻译成世界事件走本通道落地。
+   */
+  syncUnitSpeaking?(unitId: string, speaking: boolean): void;
+  /**
+   * 任务全景钩子（@since v3.3，task_078）：state 通道上的 missions + tasks 转发进场景 ——
+   * 战场的「任务建筑三态 / 区域点亮」由 core 的任务状态驱动（区域 = 编组任务，建筑 = 角色任务）。
+   * 可选成员：不实现不破编译（同上惯例）。
+   * why 走 state 通道而不是 world 事件：建筑三态要的是**当前快照**（每条任务的相位），
+   * 事件流只给增量、还得自己拼状态 —— 快照口径与 units / selection 一致，少一份真相。
+   */
+  syncTasks?(missions: readonly MissionView[], tasks: readonly CharacterTask[]): void;
+  /**
+   * 任务气泡钩子（@since v3.3，task_076；@since v3.3，task_219 / IX-06 改口径）：
+   * world 通道上的 task.queued / started / completed / failed 转发进场景 —— 单位头顶冒气泡。
+   * kind 分两类（口径见 core/theme/bubble-copy.ts）：
+   *   - **状态键**（'thinking' / 'working'）：任务派下 / 开工 ⇒ 交给场景的触发链裁决时机
+   *     （沉降期 + 同状态节流由 world/objects/speech-trigger.ts 负责，桥接层不替它决定）。
+   *   - **事件键**（'complete' / 'error'）：任务完成 / 报错 ⇒ 直接冒一句播报。
+   * 可选成员：不实现不破编译（同 syncTaskEvent 惯例）。
+   * why 走 world 通道：任务生命周期事件本来就在这条通道上（core/task 发出），
+   *   气泡只是这些事件的**表现投影** —— world 只消费不生产（总线铁律）。
+   */
+  syncTaskSpeech?(task: CharacterTask, kind: SpeechKey): void;
+  /**
+   * 指定文案气泡钩子（@since v3.3，task_076）：world 通道上的 unit.bubble
+   * （world 层当场指挥，原话已定 —— 例如「收到」）转发进场景，按原话冒泡。
+   * 可选成员：不实现不破编译（同上惯例）。
+   */
+  syncUnitBubble?(unitId: string, text: string): void;
+  /**
+   * 回放节拍钩子（@since v3.3，task_082）：world 通道上的 replay.beat
+   * （hud 侧回放控制器发的重演指令）转发进场景 —— 战场按节拍重演当天的事件
+   * （化身出现 / 干活 / 插旗 / 冒泡）。
+   * 可选成员：不实现不破编译（同上惯例）。
+   * why 走 world 通道而不是 state 通道：回放是**瞬态指令**（不进 WorldState，
+   *   也不该留在状态快照里 —— 它是"把今天再演一遍"，不是"今天是什么"）。
+   */
+  syncReplayBeat?(beat: ReplayBeat): void;
+  /** M0 演示镜头：高亮当前任务地块并平滑推进；纯表现，不改业务状态。 */
+  syncDemoFocus?(taskId?: string, characterId?: string): void;
+  /**
+   * 导演模式事件钩子（@since v3.3，task_081）：world 通道上的 task.started / completed / failed
+   * 转发进场景 —— 导演控制器据此编排镜头（缓动到事件点 → 停留 → 回全景）。
+   * 可选成员：不实现不破编译（同上惯例）。
+   * why 复用 task.* 事件而不是新开一条通道：导演关心的正是这三条生命周期事件
+   *   （开工 / 完成 / 报错），core/task 本来就在 world 通道上发它们 —— 导演只是这些事件的
+   *   **表现投影**（world 只消费不生产，总线铁律）。
+   */
+  syncDirectorEvent?(task: CharacterTask, kind: DirectorEventKind): void;
+  /**
+   * 导演模式开关钩子（@since v3.3，task_081）：world 通道上的 camera.director
+   * （hud 顶栏「🎬 导演」按钮经 core 转发的落位指令）转发进场景 —— 导演控制器接管 / 交还镜头。
+   * 可选成员：不实现不破编译（同上惯例）。
+   */
+  syncDirectorMode?(enabled: boolean): void;
+  /**
+   * 单位联动钩子（@since v3.4，task_092）：world 通道上的 focus.unit
+   * （HUD 事件轨条目点击 → core 转发的同名事件）转发进场景 —— 被点单位描边高亮
+   * （霓虹描边 + 呼吸）+ 左下事件轨到中屏单位的引导弧线。
+   * 可选成员：不实现不破编译（同 syncDirectorMode 惯例）。
+   * why 走 world 通道：联动是**瞬态表现**（不进 WorldState，与 camera.shake 同口径）——
+   *   两段式：命令 hud → core，事件 core → world（总线铁律）。
+   * payload 只携单位 id（弧线的屏幕坐标由 world 按自己的相机状态换算）。
+   */
+  syncFocusUnit?(unitId: string): void;
+  /**
+   * 单位聚焦钩子（@since v3.3，task_218 / IX-05）：world 通道上的 unit.focus
+   * （HUD agent 卡片「聚焦」经 core 转发的同名事件）转发进场景 —— 把镜头对到该单位。
+   * 可选成员：不实现不破编译（同 syncFocusUnit 惯例）。
+   * why 走 world 通道：聚焦是**相机动作**（相机位姿不进 WorldState）—— 两段式：
+   *   命令 hud → core，事件 core → world（总线铁律）。
+   * why 由 world 解析坐标：core / hud 都不持有坐标真相（位置归世界层自治）⇒
+   *   unitId → 世界点只能在这里换算（core 转成 camera.center 反而做不到）。
+   * 与 syncFocusUnit 不混淆：本条**动镜头**，syncFocusUnit 描边 + 弧线（不动镜头）。
+   */
+  syncUnitFocus?(unitId: string): void;
+  /**
+   * 角色升级钩子（@since v3.3，task_161）：world 通道上的 level.up 转发进场景 ——
+   * 升级时在**该角色所在的单位**脚下播一条治疗光环（sheet 动画）。
+   * 可选成员：不实现不破编译（同 syncFocusUnit 惯例）。
+   * why 走 world 通道：升级是**瞬态表现**（等级真相在 WorldState.characters，
+   *   不因演出而变）—— 与 camera.shake 同一口径（命令 hud → core，事件 core → world）。
+   * 载荷只携 characterId：战场认单位的方式与任务事件一致（按 characterId 反查单位）。
+   */
+  syncLevelUp?(characterId: string, toLevel: number): void;
+  /** 任务完成经验事件 → 单位头顶飘字；amount 原样来自 exp.gained。 */
+  syncExpGained?(characterId: string, amount: number): void;
+  /**
+   * 活跃副本视图钩子（@since v3.3，task_187 / M1-13）：state 通道上的 `projectInstances`
+   * 里**当前活跃副本**那一条转发进场景 —— 战场据此画「进副本仪式」的副本名牌
+   * （名字 / 分支 / 路径尾段；在办任务数由场景按 scope 过滤后的任务数得出）。
+   * 可选成员：不实现不破编译（同 syncLevelUp 惯例）。
+   * why 传**视图**而不是整份清单：名牌只关心「我现在站在哪个副本」⇒
+   *   在桥接层按 `activeInstanceId` 归拢（与 scope 过滤同一口径，见 onState 里的注释）；
+   *   `activeInstanceId` 为 null（大厅态）⇒ 传 null（名牌不画）。
+   */
+  syncInstanceView?(view: ProjectInstanceView | null): void;
+  /** 全部真实实例的只读总览摘要；空数组只来自已收到的空清单。 */
+  syncProjectOverview?(items: readonly ProjectOverviewItem[]): void;
+  /**
+   * 人设档案索引钩子（@since task_210_03_02）：state 通道上的 characters（角色档案全表）
+   * → 解析后的个性档案索引（角色 id → 口头禅 / 个性动作）转发进场景 ——
+   * 战场据此在任务事件上演个性动作、在完工时冒口头禅。
+   *
+   * 可选成员：不实现不破编译（同 syncTaskEvent 惯例）。
+   * 只在索引**真的变了**时才转发（见 applyState）⇒ 状态每次广播不会重复惊动场景。
+   * why 转发解析后的档案而不是整份 persona 文本：表现层只要「这个人声明了什么」，
+   *   解析口径留在 core/theme/personality.ts（唯一事实源），world 不重写一份。
+   */
+  syncPersonalities?(index: ReadonlyMap<string, PersonalityProfile>): void;
 }

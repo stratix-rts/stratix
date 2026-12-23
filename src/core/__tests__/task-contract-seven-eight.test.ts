@@ -3,7 +3,8 @@ import { createCoreRuntime } from '../runtime';
 import { createStore, type CoreStore } from '../store';
 import { createTaskManager } from '../task';
 import type { WorldEvent } from '../types';
-import { MapBoard } from '../../world/objects/task-building';
+// 拆仓段三c（task_1798043183987_34）：MapBoard 契约提包 → 从 @stratix/contracts 取（拷贝语义快照交付）。
+import { MapBoard } from '@stratix/contracts';
 
 function seed(store: CoreStore): void {
   store.setState((state) => ({

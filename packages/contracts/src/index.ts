@@ -9,6 +9,9 @@
 // ---- 共享核心类型与事件总线（原 src/core/{types,bus}.ts） ----
 export * from './core/types';
 export * from './core/bus';
+// ---- 设施词表（原 src/core/facility-vocabulary.ts；拆仓段三c，task_1798043183987_34，
+//      world/objects/task-building 契约提包的依赖面 —— 拷贝语义快照交付） ----
+export * from './core/facility-vocabulary';
 
 // ---- HUD↔World 同步协议（原 gateway world-sync/protocol.ts） ----
 export * from './world-sync/protocol';
@@ -16,6 +19,8 @@ export * from './world-sync/protocol';
 // ---- 回放优先级与建筑合成器版本号（原 src/world/{objects,appearance}/*.ts；G2 下沉，task_1797695801906_4） ----
 export * from './world/replay-priority';
 export * from './world/building-composer-version';
+// ---- 任务 → 地图建筑/区域的纯映射与布局（原 src/world/objects/task-building.ts；拆仓段三c，task_1798043183987_34） ----
+export * from './world/task-building';
 
 // ---- REST DTO / 服务接口契约（原 src/app/services/*.ts 契约层） ----
 export * from './rest-dto/task-result';
