@@ -40,6 +40,8 @@ import * as path from 'node:path';
 const ROOT = path.resolve(__dirname, '..', '..');
 const SCRIPT_SRC = path.join(ROOT, 'scripts', 'repo-split', 'backend-face.mjs');
 const CORE_SRC = path.join(ROOT, 'scripts', 'repo-split', 'face-prune.mjs');
+/** backend-face.mjs import '../lib/backend-face-classify.ts'（R5 分型模块）⇒ 夹具须同形拷贝。 */
+const CLASSIFY_SRC = path.join(ROOT, 'scripts', 'lib', 'backend-face-classify.ts');
 
 /** 脚本内声明的面树（口径同 backend-face.mjs 的 FACE_TREES）——每个面树至少一个 world 归属文件。 */
 const FACE_TREES = [
@@ -92,6 +94,8 @@ function runFaceScript(fixture: Fixture, args: string[]): RunOutcome {
     mkdirSync(scriptDir, { recursive: true });
     cpSync(SCRIPT_SRC, path.join(scriptDir, 'backend-face.mjs'));
     cpSync(CORE_SRC, path.join(scriptDir, 'face-prune.mjs'));
+    mkdirSync(path.join(tree, 'scripts', 'lib'), { recursive: true });
+    cpSync(CLASSIFY_SRC, path.join(tree, 'scripts', 'lib', 'backend-face-classify.ts'));
 
     const files = [...faceTreeProbes(), ...fixture.src];
     const counts = { total: files.length, server: 0, 'stratix-world': 0, contracts: 0 };
@@ -123,9 +127,11 @@ function runFaceScript(fixture: Fixture, args: string[]): RunOutcome {
       writeFileSync(abs, content);
     }
 
+    // --no-warnings：R5 起 backend-face.mjs import 分型模块（node 23 类型剥离）⇒
+    //   子进程 stderr 带 ExperimentalWarning 噪声；断言钉的是「无错误输出」⇒ 夹具侧滤噪。
     const result = spawnSync(
       process.execPath,
-      [path.join(scriptDir, 'backend-face.mjs'), ...args],
+      ['--no-warnings', path.join(scriptDir, 'backend-face.mjs'), ...args],
       { cwd: tree, encoding: 'utf8', timeout: 60_000 },
     );
 
