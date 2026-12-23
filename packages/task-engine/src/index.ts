@@ -9,6 +9,8 @@ export * from './decomposition';
 export * from './mission-queue';
 export * from './delivery-gates';
 export * from './result';
+// @since task_1797981097760_21：启动期崩溃的纯判据 + 防风暴决策 + 留痕文案（单源）。
+export * from './boot-crash';
 export * from './goal-title';
 export * from './mission-duplicate';
 export * from './workspace-reclaim';
