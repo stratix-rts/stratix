@@ -37,6 +37,17 @@
  *     空时删，永不碰 jest-226。
  *   · 基线组的 jest-226 共存白名单：全量并行时对方夹具的 leaked 条目属合法共存
  *     （契约见「同族判定域」用例注释，交叉引用对方 file:line）。
+ *
+ * ★ task_1798051540855_20（= mission_1798004740389_5 收口）：配置面与判定域**同源**。
+ *   · `vite.config.ts` 的 `server.watch.ignored` 追加了 `.tmp-repro / coverage /
+ *     playwright-report / test-results` 四条 ⇒ 清单 = 判定域 EXCLUDED_ROOTS 的逐条像。
+ *   · 本套件随之**口径翻转**（按上文各处「前提变更…请同步改口径」的内嵌指示）：
+ *     playwright-report 由「如实上报」改为「真排除」；泄漏树由「被爬进 watchedDirs」
+ *     改为「不在 watchedDirs」。翻转方向是**变强**（钉「根本不被 watch」），
+ *     不是放松（没有一条断言被删掉或改松 —— 布防树仍在盘上，用例当场断言）。
+ *   · 新增「排除清单与探针判定域逐条同源」用例（**可执行**面：vite 真实解析后的
+ *     server.watch.ignored ≡ 判定域的像）；**静态**面与 R2 缺口的复现证据见
+ *     tests/asset-pipeline/vite-watch-ignored-roots.test.ts。
  */
 
 import { spawnSync } from 'child_process';
@@ -106,6 +117,18 @@ describe('vite watcher 排除大素材与上游缓存（task_213 R3）', () => {
     expect(ignored).toContain('lpc-upstream');
   });
 
+  test('排除清单与探针判定域**逐条同源**（配置面 = EXCLUDED_ROOTS 的像）', () => {
+    // ★ 本单（task_1798051540855_20）收口的正是「两处不同源」：
+    //   判定域（EXCLUDED_ROOTS）决定「报不报」，配置面（server.watch.ignored）决定
+    //   「vite 爬不爬」—— 不同源时泄漏树照旧进 watch 表（R2 实测基线：
+    //   reports/weak-model/task_1798011399418_1.md:62）。
+    //   这里钉的是**可执行**的那一面：outcome.ignored 是 vite **真实解析后**的
+    //   server.watch.ignored（探针从 resolveConfig 读出来的），不是源码文本 ——
+    //   源码里有 glob ≠ 规则进了 vite 配置 ≠ chokidar 认这个 glob。
+    //   逐条 + 顺序敏感：判定域扩族时配置面必须**同步**跟上，少一条即红。
+    expect(outcome.ignored).toEqual(EXCLUDED_ROOTS.map((root) => `**/${root}/**`));
+  });
+
   test('大素材 / 上游定义 / 上游缓存：**一个监听目录都不许有**', () => {
     // 断言口径 = 本用例标题的原始三条（与布防域 PLANT_ROOTS 同源，task_213 R3 原始语义）。
     // why 不再断言整个判定域为空：判定域（EXCLUDED_ROOTS）里的同族生成目录包含
@@ -127,9 +150,12 @@ describe('vite watcher 排除大素材与上游缓存（task_213 R3）', () => {
     expect(outcome.probesExisted).toEqual(PLANT_ROOTS.map(() => true));
   });
 
-  test('同族判定域：无残留的生成目录一个都不报；tracked 基线如实上报', () => {
+  test('同族判定域：无残留的生成目录一个都不报；tracked 基线已真排除', () => {
     // ① .tmp-repro / coverage / test-results 在干净基线（跑前无残留）下必须一个都不报
     //   —— 它们不该被 watch；报了 = 有残留 = 如实红。
+    //   ★ 收口后（task_1798051540855_20 = mission_1798004740389_5 落了 vite.config.ts 的
+    //   server.watch.ignored）：这族目录整棵不在 watch 面 ⇒ 判定域根本扫不到它们
+    //   （断言方向不变、强度不变：一条都不许出现）。
     const untrackedGenResidue = outcome.leaked.filter((dir) =>
       (['.tmp-repro', 'coverage', 'test-results'] as const).some(
         (genRoot) => dir === genRoot || dir.startsWith(`${genRoot}/`),
@@ -141,6 +167,8 @@ describe('vite watcher 排除大素材与上游缓存（task_213 R3）', () => {
     //   子进程，夹具存活数分钟；全量 jest 并行跑时，探针基线跑可能恰逢其共存窗口
     //   ⇒ 该命名域里的 leaked 条目属**合法共存**，非泄漏（对方 afterAll
     //   同文件 :175-184 强清 jest-226 整目录兜底，跑后必清，不留残）。
+    //   ★ 收口后这条白名单退成**双保险**（真排除 ⇒ `.tmp-repro` 整族不再进 watch 面），
+    //   保留不动：哪天有人把 watch.ignored 的那条删了，白名单还能挡住并发互扰的红。
     //   白名单只认两个形态：
     //     a) `.tmp-repro/jest-226/…` 子树 —— 上面的集成夹具命名域；
     //     b) 裸壳 `.tmp-repro` —— 对方模块求值期的同步 mkdirSync
@@ -158,19 +186,17 @@ describe('vite watcher 排除大素材与上游缓存（task_213 R3）', () => {
     );
     const illegalNonShell = illegalResidue.filter((dir) => dir !== '.tmp-repro');
     expect(illegalNonShell).toEqual([]);
-    // ② playwright-report 含 tracked 基线文件（index.html）⇒ 必然出现在 leaked。
-    //   前提变更（mission_1798004740389_5 收口 vite.config 后 watch 面剪掉它）时
-    //   本断言会红，请同步改口径：改为断言 leaked **不含** playwright-report（真排除）。
+    // ② playwright-report 含 tracked 基线文件（index.html）⇒ **收口前**必然出现在 leaked。
+    //   ★ 前提变更**已发生**：本组所属 mission_1798004740389_5（= 本单
+    //   task_1798051540855_20）把 vite.config.ts 的 server.watch.ignored 收口到与
+    //   判定域同源 ⇒ playwright-report 整棵被剪出 watch 面。按原注释的指示改口径：
+    //   断言 leaked **不含** playwright-report（真排除）。
+    //   why 这是「变强」不是「放松」：收口前它钉的是「如实报出」，收口后它钉的是
+    //   「根本不会被 watch」——判据（EXCLUDED_ROOTS）一条没少，只是 watch 面干净了。
     const trackedBaseline = outcome.leaked.filter(
       (dir) => dir === 'playwright-report' || dir.startsWith('playwright-report/'),
     );
-    if (trackedBaseline.length === 0) {
-      throw new Error(
-        '前提变更：playwright-report 不再出现在 leaked（watch 面已剪掉 tracked 基线？）。' +
-          '请同步改口径：本断言改为 expect(untracked 语义扩入 playwright-report)。',
-      );
-    }
-    expect(trackedBaseline[0].startsWith('playwright-report')).toBe(true);
+    expect(trackedBaseline).toEqual([]);
   });
 
   test('判定域含 .tmp-repro 及同族临时目录（R1 泄漏树的收口接线，不许回退）', () => {
@@ -217,16 +243,19 @@ describe('vite watcher 排除大素材与上游缓存（task_213 R3）', () => {
 });
 
 // ============================================================================
-// 泄漏树回归：探针必须**抓出** .tmp-repro 泄漏，跑完必须清干净（task_1798002811788_1）
+// 泄漏树回归：布防的泄漏树**不进** vite 的 watch 表，跑完必须清干净
+//   （task_1798002811788_1 布防 → task_1798051540855_20 收口）
 // ============================================================================
 //
 // R1（task_1797981093189_19）实测的泄漏形态：布防 scratch 下的整仓副本
 // 含 dist/frontend 素材树 16509 目录 ⇒ chokidar 爬入 ⇒ watchedDirs 计入泄漏树 ⇒
-// outcome 219,244 码点。断言两层：
+// outcome 219,244 码点。R2（task_1798002811788_1）把断言钉成两层：
 //   ① 布防泄漏后探针 `leaked` **非空**（判定域扩大真实生效 —— 抓出来，不瞒报）；
-//   ② 布防目录确实被爬进 watchedDirs（钉死「vite 默认排除不含 .tmp-repro」这个前提，
-//      mission_1798004740389_5 收口 vite.config 后这条要同步改口径：改断言
-//      watchedDirs **不含**泄漏树 —— 那才是根治后的正确形态）。
+//   ② 布防目录确实被爬进 watchedDirs（钉死「vite 默认排除不含 .tmp-repro」这个前提）。
+// ★ 收口后（= 本单 task_1798051540855_20 = mission_1798004740389_5）：
+//   按上面 ② 那条内嵌指示改口径 —— 断言从「被爬进 watchedDirs」翻成
+//   「**不在** watchedDirs」（真排除 = 根治形态），①同时翻成「leaked 不再有它」。
+//   翻转是变强不是放松：布防树仍在盘上（用例当场断言树在），只是不再被 watch。
 // 「跑完清干净」在 afterAll 里删完即断言（测试体内盘上还有 ⇒ 只能在清理后判）。
 
 /**
@@ -300,11 +329,16 @@ describe('泄漏树回归：探针抓出 .tmp-repro 泄漏 + 跑完清干净（t
     leakOutcome = JSON.parse(line.slice(PROBE_OUTCOME_MARKER.length)) as ProbeOutcome;
   }, 200000);
 
-  test('探针把泄漏树抓进 leaked（判定域扩族真实生效 —— 抓出来，不瞒报）', () => {
+  test('判定域仍覆盖 .tmp-repro，但泄漏树已**不再**进 leaked（watch 面真排除）', () => {
+    // 收口前（mission_1798004740389_5 之前）：布防树必须被**抓进** leaked（抓出来不瞒报）。
+    // 收口后（= 本单 task_1798051540855_20，vite.config.ts 的 server.watch.ignored
+    // 已与判定域同源）：watch 面整棵剪掉 ⇒ leaked 里不再有它。
+    // ★ 判据**没收窄**（EXCLUDED_ROOTS 仍覆盖这族目录，见下一条用例单独钉住），
+    //   变的是 watch 面 —— 这正是本单收口的差。
     const leakedUnderLeak = leakOutcome.leaked.filter(
       (dir) => dir === '.tmp-repro' || dir.startsWith('.tmp-repro/'),
     );
-    expect(leakedUnderLeak.length).toBeGreaterThan(0);
+    expect(leakedUnderLeak).toEqual([]);
     // 原始三条不许被同族目录「陪绑」污染（它们的绿结论要保持独立）。
     const leakedUnderOriginal = leakOutcome.leaked.filter((dir) =>
       ORIGINAL_EXCLUDED_ROOTS.some(
@@ -314,18 +348,18 @@ describe('泄漏树回归：探针抓出 .tmp-repro 泄漏 + 跑完清干净（t
     expect(leakedUnderOriginal).toEqual([]);
   });
 
-  test('泄漏目录确实被爬进 watchedDirs（钉死 vite 默认排除不含 .tmp-repro 的前提）', () => {
-    const firstWatched = leakOutcome.watchedDirs.find(
+  test('泄漏目录**不在** watchedDirs（watch.ignored 真排除 —— 根治后的正确形态）', () => {
+    // 收口前的形态：`.tmp-repro` 泄漏副本**在** watchedDirs 里（R2 实测基线：
+    //   reports/weak-model/task_1798011399418_1.md:62）。
+    // 收口后：整棵子树不进 watch 表（chokidar 靠 `**/.tmp-repro/**` 命中目录本身
+    //   把整棵剪掉）—— 这才是根治形态。
+    const watchedUnderLeak = leakOutcome.watchedDirs.filter(
       (dir) => dir === '.tmp-repro' || dir.startsWith('.tmp-repro/'),
     );
-    if (!firstWatched) {
-      throw new Error(
-        '前提变更：.tmp-repro 未被爬进 watchedDirs（vite/chokidar 默认排除已覆盖它？）。' +
-          'mission_1798004740389_5 收口 vite.config 后请同步改口径：' +
-          '本组改为断言 watchedDirs **不含**泄漏树（真排除），而非「探针抓出泄漏」（判定生效）。',
-      );
-    }
-    expect(firstWatched.startsWith('.tmp-repro')).toBe(true);
+    expect(watchedUnderLeak).toEqual([]);
+    // 反向钉住「不是树压根没布防成功」：布防的树此刻确实在盘上。
+    expect(leakDir).not.toBeNull();
+    expect(existsSync(leakDir as string)).toBe(true);
   });
 
   afterAll(() => {

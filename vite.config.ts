@@ -390,6 +390,16 @@ export default defineConfig(async () => {
        *   chokidar 靠这个把整棵子树剪掉（目录不进 ⇒ 里面的文件自然也不会被 watch）。
        */
       watch: {
+        // ★ 本清单 = 探针判定域 `EXCLUDED_ROOTS` 的**逐条像**
+        //   （tests/asset-pipeline/vite-watch-outcome.ts:37-45，机器钉死在
+        //    tests/asset-pipeline/vite-watch-ignored-roots.test.ts）：
+        //   每个仓内目录 root ⇒ 一条 `**/<root>/**`。
+        // why 必须在**配置面**改：探针的 EXCLUDED_ROOTS 只决定「判定/报不报」，
+        //   真正决定「vite 爬不爬这棵树」的是本字段 —— 两处不同源时，生成目录
+        //   照旧被 chokidar 爬进 watch 表（R2 task_1798002811788_1 实测：
+        //   `.tmp-repro` 泄漏副本进了 watchedDirs，判定域只能事后如实上报）。
+        // why 结尾的 `/**` 同时命中目录**本身** ⇒ chokidar 整棵剪掉
+        //   （目录不进 ⇒ 里面的文件自然也不会被 watch）。
         ignored: [
           // 运行时真实素材（304k PNG）—— 静态服务照旧，HMR 不再盯它。
           '**/assets/spritesheets/**',
@@ -397,6 +407,14 @@ export default defineConfig(async () => {
           '**/assets/sheet_definitions/**',
           // 上游浅克隆缓存 —— **第二份**一模一样的素材。
           '**/temp/lpc-upstream/**',
+          // 仓内临时/生成目录同族（@since task_1798051540855_20，mission_1798004740389_5 收口）：
+          //   探针的泄漏树布防域（.tmp-repro）与 jest / playwright 的产物目录。
+          //   why playwright-report 也在内：它含 tracked 基线文件（index.html），
+          //   .gitignore 对 tracked 不生效 ⇒ 收口前它必然被 watch（= 事实上的泄漏面）。
+          '**/.tmp-repro/**',
+          '**/coverage/**',
+          '**/playwright-report/**',
+          '**/test-results/**',
         ],
       },
       /**
