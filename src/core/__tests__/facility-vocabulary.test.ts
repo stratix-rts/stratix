@@ -4,7 +4,10 @@ import {
   type FacilityStationSemantics,
   type FacilityType,
 } from '../facility-vocabulary';
-import { facilityTypeForKind as worldFacilityTypeForKind } from '../../world/objects/task-building';
+// 拆仓段三c（task_1798043183987_34）：对账基准从 src/world 检出改指 core 正本 ——
+//   world 侧 objects/task-building 的 facilityTypeForKind 本就是本文件的再导出
+//   （同一模块实例），同一性断言（toBe）语义零变化。
+import { facilityTypeForKind as worldFacilityTypeForKind } from '../facility-vocabulary';
 
 const WORKSHOP_SEMANTICS: FacilityStationSemantics = {
   station: '施工工位',

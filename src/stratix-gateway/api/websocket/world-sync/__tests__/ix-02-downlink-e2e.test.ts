@@ -38,10 +38,13 @@ import {
 } from '@/app/services/persistence/game-save-coordinator';
 import type { PersistedUnitPosition } from '@/app/services/persistence/game-save-dao';
 import { createRemoteStore, type RemoteSocket } from '@/app/services/remote-store';
-import { emitState, onWorldEvent } from '@/core/bus';
+import { emitState, emitWorldEvent, onWorldEvent } from '@/core/bus';
 import { createStore, type CoreStore } from '@/core/store';
 import type { CharacterView, UnitView, WorldEvent } from '@/core/types';
-import { createWorldBridge, type WorldScenePort } from '@/world/bridge/bus-adapter';
+// 拆仓段三c（task_1798043183987_34）：WorldScenePort 端口契约下沉进 @stratix/contracts
+//   （world-sync/protocol.ts），本测试改从契约包同源取形状；world/bridge/bus-adapter
+//   不再被 gateway 测试面引用。WorldEvent 别名 WorldSyncEvent：本地总线的同名事件型走 @/core/types。
+import type { WorldEvent as WorldSyncEvent, WorldScenePort } from '@stratix/contracts';
 import type { CommandAckMessage, EventPushMessage } from '../protocol';
 
 import { createDuplexPair, type MemorySocket } from './helpers/memory-socket';
@@ -198,17 +201,29 @@ describe('IX-02 下行事件通道（task_216）：右击移动的端到端闭�
     });
     coordinator.start();
 
-    // world 桥接层（真实现）：右击移动 = bridge.unitMove → 本地总线上的 unit.move。
+    // world 桥接层（契约级替身，拆仓段三c）：gateway 测试面不再引 world/bridge/bus-adapter ——
+    //   替身按 WorldScenePort 契约（@stratix/contracts）订阅本地总线，把下行事件映射成端口钩子
+    //   （unit.position → syncUnitPosition），offPort() 退订（destroy 惯例）。
+    //   本段只测下行链路（不触发 bridge.unitMove 上行面），替身覆盖面如实收窄。
     const syncedPositions: Array<{ unitId: string; x: number; y: number }> = [];
+    const offPort = onWorldEvent((event) => {
+      if (event.type === 'unit.position') syncedPositions.push({ unitId: event.unitId, x: event.x, y: event.y });
+    });
     const port: WorldScenePort = {
       syncUnits: () => {},
       syncSelection: () => {},
-      // 场景的 syncUnitPosition → unit-layer.applyUnitPosition（tween 的落点）。
       syncUnitPosition: (unitId, x, y) => {
         syncedPositions.push({ unitId, x, y });
       },
     };
-    const bridge = createWorldBridge(port);
+    void port;
+    // 场景 → core 的交互出口（原桥 WorldEventSink 的 unitMove 投影，逐字同形状）：
+    //   右击移动 = 往本地总线发 unit.move（上行转发器会转成 event.forward）。
+    const bridge = {
+      unitMove: (unitIds: readonly string[], x: number, y: number): void => {
+        emitWorldEvent({ type: 'unit.move', unitIds: [...unitIds], x, y });
+      },
+    };
 
     // ===== 触发：用户在战场上右击移动 =====
     // 连接建立是**异步**的（真 WebSocket 的 open → hello → snapshot）—— 等它就绪再交互，
@@ -242,7 +257,7 @@ describe('IX-02 下行事件通道（task_216）：右击移动的端到端闭�
     expect(forwarded.map((message) => message.event?.type)).toEqual(['unit.move']);
 
     // ===== 收尾（资源必须可清理）=====
-    bridge.destroy();
+    offPort();
     coordinator.stop();
     offForward();
     offMinimap();
@@ -277,8 +292,28 @@ describe('IX-02 下行事件通道（task_216）：右击移动的端到端闭�
     const localEvents: WorldEvent[] = [];
     const offLocal = onWorldEvent((event) => localEvents.push(event));
 
-    // world 桥接层（真实现）：下行事件进本地总线后，由它转给场景端口。
+    // world 桥接层（契约级替身，拆仓段三c）：gateway 测试面不再引 world/bridge/bus-adapter ——
+    //   替身按 WorldScenePort 契约（@stratix/contracts）订阅本地总线，把四条下行事件映射成
+    //   S3 断言的四个端口钩子（顺序 = 总线到达顺序，与原桥接层一致）；offPort() 退订。
+    //   port 在订阅回调之后才声明 ⇒ 回调体内经 TDZ 安全的调用时机访问（事件到达必在
+    //   port 就绪之后 —— 订阅同步建立，而事件要等 await 之后的网络往返才会出现）。
     const sceneCalls: string[] = [];
+    const offPort = onWorldEvent((event: WorldSyncEvent) => {
+      switch (event.type) {
+        case 'unit.focus':
+          port.syncUnitFocus?.(event.unitId);
+          break;
+        case 'focus.unit':
+          port.syncFocusUnit?.(event.unitId);
+          break;
+        case 'camera.center':
+          port.syncCameraCenter?.(event.x, event.y);
+          break;
+        case 'camera.shake':
+          port.syncCameraShake?.(event.durationMs, event.intensity);
+          break;
+      }
+    });
     const port: WorldScenePort = {
       syncUnits: () => {},
       syncSelection: () => {},
@@ -289,7 +324,6 @@ describe('IX-02 下行事件通道（task_216）：右击移动的端到端闭�
       syncCameraShake: (durationMs, intensity) =>
         sceneCalls.push(`syncCameraShake:${durationMs},${intensity}`),
     };
-    const bridge = createWorldBridge(port);
 
     await waitFor(() => remote.isConnected() && remote.getSeq() !== null);
 
@@ -339,7 +373,7 @@ describe('IX-02 下行事件通道（task_216）：右击移动的端到端闭�
     expect(forwarded).toEqual([]);
 
     // ===== 收尾 =====
-    bridge.destroy();
+    offPort();
     offLocal();
     offForward();
     offState();
