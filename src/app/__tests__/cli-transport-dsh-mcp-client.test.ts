@@ -52,7 +52,9 @@ describe('dsh.buildArgs × dshMcpClient', () => {
     const baseline = createDshAdapter().buildArgs('回复 pong');
     expect(baseline).toEqual([
       '-y',
+      '--package',
       '@deepseek-ai/dsh',
+      'dsh',
       '--profile',
       'headless',
       '--json',

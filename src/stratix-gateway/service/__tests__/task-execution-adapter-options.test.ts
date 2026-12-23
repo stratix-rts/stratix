@@ -217,7 +217,9 @@ describe('service 侧接线：adapterOptions 真的落到 dsh 的 argv 上', () 
     const transport = createNodeCliTransportFactory({ adapterOptions })('dsh') as CliTransport;
     expect(transport.buildArgs('列目录')).toEqual([
       '-y',
+      '--package',
       '@deepseek-ai/dsh',
+      'dsh',
       '--profile',
       'headless',
       '--json',
@@ -385,7 +387,9 @@ describe('service 侧接线：开关真的落到 openclaw transport 的 argv 上
     })('dsh') as CliTransport;
     expect(transport.buildArgs('列目录')).toEqual([
       '-y',
+      '--package',
       '@deepseek-ai/dsh',
+      'dsh',
       '--profile',
       'headless',
       '--json',

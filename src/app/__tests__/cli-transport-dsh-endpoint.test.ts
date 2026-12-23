@@ -378,7 +378,9 @@ describe('dsh adapter（task_219）：运行器与 --patch 覆盖层', () => {
   test('缺省运行器：argv 与今天逐字节相同（npx -y <包> --profile headless --json <任务>）', () => {
     expect(createDshAdapter().buildArgs('回复 pong')).toEqual([
       '-y',
+      '--package',
       '@deepseek-ai/dsh',
+      'dsh',
       '--profile',
       'headless',
       '--json',
@@ -416,7 +418,9 @@ describe('dsh adapter（task_219）：运行器与 --patch 覆盖层', () => {
     }).buildArgs('回复 pong');
     expect(args).toEqual([
       '-y',
+      '--package',
       '@deepseek-ai/dsh',
+      'dsh',
       '--profile',
       'headless',
       '--patch',
