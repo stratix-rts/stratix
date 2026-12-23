@@ -198,6 +198,27 @@ function syncDevFallback() {
   }
 }
 
+/**
+ * vite 编排面正本已随拆仓迁 world 检出（拆仓段三a · task_1798031639802_1）：
+ * dev server 的 root/configFile 必须指 world 检出（委托化的同一口径），主仓的
+ * vite.config.ts 是零删除红线下的过渡件（还 import 物化副本，不再作 dev 正本）。
+ * world 路径解析与 sync-dev-fallback / run-world-build 同一条候选链；world 缺失
+ * 直接报错停机——静默用主仓过渡件起 dev 等于把委托化悄悄退回去。
+ */
+function resolveWorldRootForDev() {
+  // why：vite CLI 的 project root 是**位置参数**（无旗标名），只能用 `vite [root]`。
+  // world 根可能以任意字符开头（`-`/`+` 开头会被 vite 当旗标误读），统一走绝对路径，
+  // 而 POSIX 绝对路径以 `/` 开头 ⇒ 无歧义，直接传即可。
+  const candidates = [];
+  if (process.env.STRATIX_WORLD_PATH) candidates.push(path.resolve(process.env.STRATIX_WORLD_PATH));
+  candidates.push(path.join(root, 'stratix-world'));
+  candidates.push(path.join(root, '..', 'stratix-world'));
+  for (const candidate of candidates) {
+    if (fs.existsSync(path.join(candidate, 'src', 'hud'))) return candidate;
+  }
+  return null;
+}
+
 function prepareDemo(env) {
   demoDir = path.join(paths.stateDir, 'demo');
   const binDir = path.join(demoDir, 'bin');
@@ -237,7 +258,22 @@ async function run() {
   console.log(`[launcher] logs=${paths.logDir}`);
 
   launch('backend', process.execPath, [path.join(root, 'node_modules/tsx/dist/cli.mjs'), 'src/stratix-gateway/index.ts'], env);
-  launch('frontend', process.execPath, [path.join(root, 'node_modules/vite/bin/vite.js'), '--host', '127.0.0.1', '--port', '7523', '--strictPort'], env);
+  const worldRoot = resolveWorldRootForDev();
+  if (!worldRoot) {
+    throw new Error('找不到 stratix-world 检出，vite dev server 无处起（正本在 world 仓）。请检出到本仓父目录，或 export STRATIX_WORLD_PATH=/path/to/stratix-world。');
+  }
+  console.log(`[launcher] vite dev server = world 检出 ${worldRoot}`);
+  // why 主仓 vite 二进制 + root 位置参数 + --config 指 world 正本：
+  //   root 必须是 world 检出（编排面正本在 world：root/configFile/entry/publicDir 全是它的）；
+  //   --config 显式钉死 world 的 vite.config.ts（防 vite 自行探测到别处）；
+  //   二进制仍用主仓 node_modules 的 vite（依赖面禁动，主仓与 world 的 vite 同为 7.x）。
+  //   dev 覆写（端口等）走 CLI 参数，不需要 world config 感知主仓存在。
+  launch('frontend', process.execPath, [
+    path.join(root, 'node_modules/vite/bin/vite.js'),
+    worldRoot,
+    '--config', path.join(worldRoot, 'vite.config.ts'),
+    '--host', '127.0.0.1', '--port', '7523', '--strictPort',
+  ], env);
 
   await Promise.all([
     waitFor('backend http://127.0.0.1:7524/health', () => httpOk('http://127.0.0.1:7524/health')),

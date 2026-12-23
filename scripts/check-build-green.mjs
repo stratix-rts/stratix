@@ -26,6 +26,10 @@
  *       混进 dist 根说明 rootDir 被放宽成了 '.'，产物形状已经漂了；
  *    ⑥ 产物里**不残留裸 '@stratix/...' 的 require**——tsc-alias 若把别名退化成了
  *       require("..") 之类，产物能生成但运行期 MODULE_NOT_FOUND（只查退出码查不出来）。
+ *    ⑦（@since task_1798031639802_1 拆仓段三a）world 前端产物在位——build:frontend 已委托
+ *       world 检出构建，产物落 `<world>/dist/frontend` ⇒ 断言对象从主仓 dist/frontend 改为
+ *       world 检出的 dist/frontend/index.html；world 路径未解析时打印**明确 SKIP 理由**
+ *       （含候选链与指引）——不许静默绿：跳过必须肉眼可见，否则断言面等于被悄悄掏空。
  *
  *  用法：
  *    node scripts/check-build-green.mjs            # 完整链：build:backend → build:frontend → 断言
@@ -36,6 +40,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveWorldRoot } from './run-world-build.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -102,7 +107,7 @@ function listJsFiles(dir, acc = []) {
 export function checkArtifacts(cwd = root) {
   const problems = [];
 
-  // ③ ④ 入口产物在位且非空。
+  // ③ 入口产物在位且非空。
   for (const art of ARTIFACTS) {
     const abs = path.join(cwd, art.rel);
     if (!fs.existsSync(abs)) {
@@ -112,6 +117,26 @@ export function checkArtifacts(cwd = root) {
     const size = fs.statSync(abs).size;
     if (size < art.minBytes) {
       problems.push(`产物为空：${art.rel}（${art.label}，${size} 字节 < ${art.minBytes}）`);
+    }
+  }
+
+  // ⑦ world 前端产物在位（build:frontend 已委托 world 构建 ⇒ 产物在 <world>/dist/frontend）。
+  //    why 不进 ARTIFACTS：它是**跨仓**断言（<world>/... 不是主仓相对路径，join(cwd, rel) 语义不对），
+  //    且 world 未解析时要的是「可见的 SKIP」而不是失败——与主仓产物缺失（硬失败）语义不同。
+  const worldRoot = resolveWorldRoot();
+  if (!worldRoot) {
+    console.log(
+      '[check-build-green] SKIP ⑦ world 前端产物断言：stratix-world 检出未解析'
+        + '（候选：--world/--world → STRATIX_WORLD_PATH → <本仓>/stratix-world → <本仓父目录>/stratix-world）；'
+        + '请检出到本仓父目录或 export STRATIX_WORLD_PATH 后重跑——跳过不是绿，是省略了一项验收。',
+    );
+  } else {
+    const frontendIndex = path.join(worldRoot, 'dist', 'frontend', 'index.html');
+    if (!fs.existsSync(frontendIndex)) {
+      problems.push(
+        `world 前端产物缺失：${frontendIndex}（build:frontend 委托 world 构建，产物应落 <world>/dist/frontend；`
+          + '先跑通 npm run build:frontend 再验收）',
+      );
     }
   }
 
@@ -165,6 +190,10 @@ export function main(argv = process.argv.slice(2)) {
 
   console.log('\n[check-build-green] ✓ 构建全绿，产物形状正确：');
   for (const art of ARTIFACTS) console.log(`  ✓ ${art.rel}（${art.label}）`);
+  const worldRoot = resolveWorldRoot();
+  if (worldRoot) {
+    console.log(`  ✓ ${path.join(worldRoot, 'dist', 'frontend', 'index.html')}（world 前端产物）`);
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
