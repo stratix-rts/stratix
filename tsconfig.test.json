@@ -42,6 +42,10 @@
     //   （node 类型剥离要带后缀；tsconfig 没开 allowImportingTsExtensions）⇒ TS5097。
     "scripts/lib/jest-changed-since-args.ts",
     "scripts/lib/jest-child-env.ts",
+    // 面树自检分型纯判定模块（mission_1798002913055_2 · worker contract-question 收口）：
+    //   backend-face.mjs 直接 import ⇒ 传递类型检查已覆盖；按「新写代码进 typecheck:tests 直查面」
+    //   既列惯例补进 include，让它的类型错也被 typecheck:tests 直查。
+    "scripts/lib/backend-face-classify.ts",
     "scripts/generate-metadata.ts",
     "scripts/generate-lpc-attribution.ts",
     "scripts/probe-lpc-composition.ts",
