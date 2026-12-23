@@ -43,8 +43,8 @@
  *        清单缺失/损坏 ⇒ 零豁免；闭包里的 world 件未点名 ⇒ verify 判红（防漂移不弱化）。
  *   残留（已知、已评估）：测试辅助产物 dist/app/__tests__/helpers/creation-assembly.js 里
  *     指向 world 件的 7 条 require 变悬空 —— 该辅助件不在 gateway 入口闭包（运行期死代码）、
- *     且被 npm files 白名单排除（!dist/**/__tests__/**）⇒ 不影响发布包与运行期；
- *     根治是 tsconfig.build-backend.json 补排 **/__tests__/**（不在本单写范围）。
+ *     且被 npm files 白名单排除（files 里的「排除 dist 下 __tests__ 目录」一条）⇒ 不影响发布包与运行期；
+ *     根治是 tsconfig.build-backend.json 补排 __tests__ 目录（不在本单写范围）。
  *
  * ★ R3（mission_1797736736583_10）：**孤儿 map（\*.map）收口**。
  *   事故：发版重启切 sha 后，dist 里留着上一时代的孤儿源映射（\*.d.ts.map / \*.js.map，
