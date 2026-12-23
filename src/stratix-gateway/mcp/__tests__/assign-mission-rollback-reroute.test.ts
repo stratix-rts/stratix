@@ -193,7 +193,7 @@ describe('改道回执与改道策略三档（task_1798037696563_18 · mission_1
     });
   }
 
-  it('② allow_reroute（缺省）：改道发生 ⇒ 回执含 requested_character / landed_character / reroute_reason', async () => {
+  it('② allow_reroute（显式授权）：改道发生 ⇒ 回执含 requested_character / landed_character / reroute_reason', async () => {
     const store = busyStore();
     const runtime = createCoreRuntime({ store });
     const stopRuntime = runtime.start();
@@ -202,6 +202,9 @@ describe('改道回执与改道策略三档（task_1798037696563_18 · mission_1
       const result = (await assignCall(host, {
         character: 'ch_busy',
         prompt: '点名忙角色 ⇒ 改道',
+        // @since task_1798051473178_18：改道必须**显式授权**（缺省档翻成拒收）——
+        //   本用例断言的是「授权后改道发生」，故显式传 allow_reroute=true；断言逐字未改。
+        allow_reroute: true,
       })) as { structuredContent?: { data?: Record<string, unknown> } };
       const data = result.structuredContent?.data ?? {};
       expect(data.requested_character).toBe('ch_busy');
