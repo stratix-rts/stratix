@@ -908,6 +908,41 @@ export type TaskModelFactView = ModelFactView;
 
 // ---- 守门与占位文案（导出供单测断言，别在测试里抄一遍字符串）----
 
+/**
+ * 零运行事件终局的死因文案（@since task_1798051043267_16 · R2 引入；R3 触发条件收窄后口径不变）。
+ *
+ * what：把传输层给的终局证据拼成一句人话 —— 「CLI 压根没跑起来（一条运行事件都没产出）」。
+ * why 模块级一份：执行环记账面 / 交付收尾面 / 回归测试共用同一口径（文案不许两处各写一份漂）。
+ *
+ * R3 说明：触发条件收窄后，本函数**只在**「有输出 且 零运行事件 且 零 message 投递」时被调用
+ *   （text 模式整段收 —— message 已投递 ⇒ 不是异常形态 ⇒ 根本走不到这里）。
+ */
+export function zeroEventTerminalCauseText(evidence: {
+  readonly parsedEventCount: number;
+  readonly exitCode: number;
+  readonly stderrTail: string;
+  readonly lifetimeMs: number;
+  readonly cwd: string | null;
+  readonly swallowedParseCount?: number;
+  readonly swallowedParseFirst?: string | null;
+}): string {
+  const parts: string[] = [
+    'CLI 未产出任何运行事件即终局（零运行事件 · 零模型事件）',
+    `exit=${evidence.exitCode}`,
+    `存活=${Math.max(0, Math.round(evidence.lifetimeMs))}ms`,
+    `cwd=${evidence.cwd ?? '<未设置>'}`,
+  ];
+  if ((evidence.swallowedParseCount ?? 0) > 0) {
+    parts.push(`解析异常被吞 ${evidence.swallowedParseCount} 条`);
+    if (evidence.swallowedParseFirst !== null && evidence.swallowedParseFirst !== undefined) {
+      parts.push(`首条=${evidence.swallowedParseFirst}`);
+    }
+  }
+  const stderr = evidence.stderrTail.trim();
+  if (stderr.length > 0) parts.push(`stderr=${stderr}`);
+  return parts.join('；');
+}
+
 /** agent 未检出 / 未安装（出队守门拦截 → 任务直接 failed）。 */
 export const TASK_MSG_NOT_INSTALLED = '该 CLI 未安装，任务无法执行';
 
@@ -5637,6 +5672,54 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   const MAX_TASK_RUN_RECEIPTS = 200;
   const taskRunReceipts = new Map<string, TaskRunReceipt>();
   /**
+   * 零运行事件终局的证据（@since task_1798051043267_16 · R2）—— taskId → 传输层给的终局证据。
+   *
+   * why 单独一张表：执行环（跑 transport）与交付收尾（判零改动 / 交付验证）在不同闭包深度上，
+   *   证据得从执行环**带到**收尾面 —— 不带的话，收尾面只知道「没有 diff」，
+   *   只能落 zero_change / verification_failed 泛码（真机事故 2026-12-24 01:32-01:46 dsh 三案）。
+   *
+   * why 有界：任务可以无限制地派（性能红线：数据不许无限长）⇒ 超过
+   *   {@link MAX_ZERO_EVENT_TERMINAL_EVIDENCE} 就淘汰**最老**的那条（Map 的插入序 = 写入序），
+   *   与 {@link MAX_TASK_RUN_RECEIPTS} 同一 idiom。
+   */
+  const zeroEventTerminalEvidence = new Map<
+    string,
+    {
+      readonly parsedEventCount: number;
+      readonly exitCode: number;
+      readonly stderrTail: string;
+      readonly lifetimeMs: number;
+      readonly cwd: string | null;
+      readonly swallowedParseCount?: number;
+      readonly swallowedParseFirst?: string | null;
+    }
+  >();
+  /** 终局证据表的封顶（与 run 回执表同量级；超出淘汰最老的一条 ⇒ 数据不许无限增长）。 */
+  const MAX_ZERO_EVENT_TERMINAL_EVIDENCE = 200;
+  /**
+   * 记一笔终局证据（@since task_1798051043267_16 · R2）—— 同任务覆盖 + 超限淘汰最老的一条。
+   */
+  const rememberZeroEventTerminalEvidence = (
+    taskId: string,
+    evidence: {
+      readonly parsedEventCount: number;
+      readonly exitCode: number;
+      readonly stderrTail: string;
+      readonly lifetimeMs: number;
+      readonly cwd: string | null;
+      readonly swallowedParseCount?: number;
+      readonly swallowedParseFirst?: string | null;
+    },
+  ): void => {
+    zeroEventTerminalEvidence.delete(taskId); // 重新写 ⇒ 插入序刷新成「最新」
+    zeroEventTerminalEvidence.set(taskId, evidence);
+    while (zeroEventTerminalEvidence.size > MAX_ZERO_EVENT_TERMINAL_EVIDENCE) {
+      const oldest = zeroEventTerminalEvidence.keys().next();
+      if (oldest.done) break;
+      zeroEventTerminalEvidence.delete(oldest.value);
+    }
+  };
+  /**
    * 幂等派单键 → 任务 id（进程内索引；AGENT-COMPAT §7.6「受理结果未知时查原 run」的进程内落点）。
    * 落库那份索引在 `task_run_receipts.idempotency_key` 上（跨重启可查）。
    */
@@ -7852,9 +7935,20 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       //   —— 父会话复核与返修都能一眼看见「判不了的那半边」。前缀到「审计：<路径>」逐字不变。
       const unjudgeableExtraRwCount = review.audit.extraRwChanges
         ?.filter((change) => change.known !== true || change.attributable !== true).length ?? 0;
+      // 零运行事件终局的证据（@since task_1798051043267_16 · R2）—— 执行环记账的那一份（没有就是 undefined）。
+      const zeroEventCause = zeroEventTerminalEvidence.get(task.id);
       await failTaskWithRescue(
         task,
-        '零改动交付：相对基线没有非空合并 diff；未声明 allowEmptyDelivery=true 时零交付一律失败，' +
+        '零改动交付：相对基线没有非空合并 diff' +
+          // —— 死因透传（@since task_1798051043267_16 · R2）——
+          //   零 diff 只是**症状**；真死因是「CLI 一条运行事件都没产出就终局了」。
+          //   有证据 ⇒ 把根因点名（退出码 / stderr / 被吞的解析异常 / 存活时长 / cwd），
+          //   免得父会话只拿到 zero_change 泛码、还得回头猜（真机事故 2026-12-24 01:32-01:46 三案）。
+          //   无证据 ⇒ 逐字保持既有文案（正常零交付单口径不变 ⇒ 既有门禁语义零改动）。
+          (zeroEventCause === undefined
+            ? ''
+            : `；根因：${zeroEventTerminalCauseText(zeroEventCause)}`) +
+          '；未声明 allowEmptyDelivery=true 时零交付一律失败，' +
           `请补交交付物或显式允许空交付后重派；审计：${review.auditPath}` +
           (unjudgeableExtraRwCount > 0
             ? `；另有 ${unjudgeableExtraRwCount} 条附加可写仓差量现场判不了（known/attributable 为假），只留痕不参与判定（见审计 extraRwChanges）`
@@ -9548,6 +9642,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   只有外层环的 continue（重拉路径）会回到这里 ⇒ 正常收尾不经过，口径不变。
         output = '';
         roundProducedOutput = false;
+        // —— 终局证据也**按轮清**（@since task_1798054656838_27 · R3）——
+        //   重拉路径（瞬时过载 / 同车道重试 / 改道）会回到这一行 ⇒ 上一轮留下的证据不属于这一轮；
+        //   收尾面只该看到**最后一轮**的死因，不许把上一轮的根因安到这一轮的零交付上。
+        zeroEventTerminalEvidence.delete(task.id);
         /**
          * 本轮的数据源（@since task_1797551191227_17_17）：正常轮 = `transport.spawn(...)` 本身；
          *   合成轮 = 退避环裁决出来的单事件流（耗尽 / 等待期间被中止）。
@@ -9618,6 +9716,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           continue;
         }
         if (event.type === 'done') {
+          // —— 零运行事件终局（@since task_1798051043267_16 · R2）—— 证据先**记账**：
+          //   终局死因由交付收尾面落（只有那一拍才知道「零 diff」这个事实）；
+          //   记账 + 收尾面透传 ⇒ 零 diff 的单子不再只落 zero_change 泛码。
+          //   R3：传输层的触发条件已收窄（有输出 且 零运行事件 且 零 message 投递）——
+          //   正常轮（含 text 模式整段收）根本不会带这个字段 ⇒ 这里照旧零影响。
+          if (event.terminalEvidence !== undefined) {
+            rememberZeroEventTerminalEvidence(task.id, event.terminalEvidence);
+          }
           if (event.silentExit && !sawSessionEvent) {
             reportTransportError(roundKind, 'cli_error');
             recorder.outputTail(task.id, output);
@@ -9973,6 +10079,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                   ? { coldStartGraceMs: continuationLane.coldStartGraceMs }
                   : {}),
               });
+        // —— 终局证据也**按轮清**（@since task_1798054656838_27 · R3）—— 同首发环一口径：
+        //   续段是**新的一轮** ⇒ 上一轮（首发轮）留下的证据不属于这一轮；
+        //   收尾面只该看到**最后一轮**的死因，不许把上一轮的根因安到这一轮的零交付上。
+        zeroEventTerminalEvidence.delete(task.id);
         for await (const event of source) {
           // run 回执观测（@since S4）：受理 / 完成两态 + seq 跨度（**先观测**：瞬时过载那条
           //   error 也是本轮事件，回执要如实记它出过错；再走既有分支）。
@@ -9990,6 +10100,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         }
         if (event.type === 'session') sawSessionEvent = true;
         if (event.type === 'done') {
+          // —— 零运行事件终局（@since task_1798051043267_16 · R2）—— 证据先**记账**：
+          //   终局死因由交付收尾面落（只有那一拍才知道「零 diff」这个事实）；
+          //   记账 + 收尾面透传 ⇒ 零 diff 的单子不再只落 zero_change 泛码。
+          //   R3：传输层的触发条件已收窄（有输出 且 零运行事件 且 零 message 投递）——
+          //   正常轮（含 text 模式整段收）根本不会带这个字段 ⇒ 这里照旧零影响。
+          if (event.terminalEvidence !== undefined) {
+            rememberZeroEventTerminalEvidence(task.id, event.terminalEvidence);
+          }
           if (event.silentExit && !sawSessionEvent) {
             reportTransportError(kind, 'cli_error');
             recorder.outputTail(task.id, output);

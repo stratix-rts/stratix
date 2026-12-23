@@ -439,6 +439,44 @@ export type TransportEvent =
         readonly lifetimeMs: number;
       };
       /**
+       * 终局证据 —— **只在「CLI 有输出却一条运行事件都没产出、也没投递过一条 message」这一异常形态上出现**
+       * （@since task_1798051043267_16 · R2 引入；@since task_1798054656838_27 · R3 收窄触发条件）。
+       *
+       * 背景（真机事故 2026-12-24 01:32-01:46，dsh 车道三单）：transport 一条运行事件都没解析出来
+       *   （CLI 压根没跑起来 / 输出全被解析异常吞掉），但终局仍按「done（成功）」上送 ⇒ 任务面把它
+       *   当「跑完了」⇒ 交付面只看到「没有 diff」⇒ 门禁只落 zero_change / verification_failed **泛码**，
+       *   真正的死因（退出码 / stderr / 被吞的解析异常）**无人知晓** —— 值班的人只能回头猜。
+       *
+       * 本字段把那三样事实带上来，让上层能把终局落成**带具体死因**的失败。
+       *
+       * **触发条件（R3 收窄后的唯一口径）** —— 三个条件**同时**成立才挂：
+       *   ① 有输出（stdout 或 stderr 有字节）—— 「exit 0 且双零字节」那一档**早就有** dsh 专属的
+       *      {@link silentExit} 判据管着，既有 done 形状是既有契约（既有用例逐字断言它）⇒ 不许动；
+       *   ② 零运行事件（stdout 解析出的 + stderr 侧捞到的会话事件，合计 0 条）；
+       *   ③ 零 message 投递 —— text 模式「整段收」会合成一条 message 事件，那是**合法完结路径**
+       *      （有字节、零运行事件、message 已投递）⇒ 不是异常形态 ⇒ 不挂。
+       *
+       * why 走**独立可选字段**而不是新错误码（与 usage / silentExit / budgetGracefulComplete
+       *   同一扩展纪律）：正常轮**不带此字段** ⇒ 既有行为逐字不变；不认识本字段的旧消费方
+       *   照旧按 exit 0 收尾 complete。
+       */
+      readonly terminalEvidence?: {
+        /** 上送出去的运行事件数（= 0 ⇒ 这一形态）。 */
+        readonly parsedEventCount: number;
+        /** 进程退出码。 */
+        readonly exitCode: number;
+        /** stderr 尾巴（有界；空串 = stderr 零字节）。 */
+        readonly stderrTail: string;
+        /** 本轮存活时长（ms）。 */
+        readonly lifetimeMs: number;
+        /** 本轮 cwd。 */
+        readonly cwd: string | null;
+        /** 被解析异常吞掉的行数（>0 ⇒ 输出到了但一行都没解析出来）。 */
+        readonly swallowedParseCount?: number;
+        /** 被吞掉的首条解析异常原因。 */
+        readonly swallowedParseFirst?: string | null;
+      };
+      /**
        * 输出预算**优雅收尾**标记（@since task_1797817991848_18 · mission_1797817978810_17）。
        *
        * 背景：同日三单被 `output_budget_exceeded` 击杀，其中两单交付 commit 已完整成形

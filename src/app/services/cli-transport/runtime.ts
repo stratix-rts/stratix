@@ -1236,8 +1236,35 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           : {}),
       })
       : undefined;
+    // —— 本轮**实际** argv（@since task_1798054656838_27 · R3 · spawn 留痕）——
+    //   留痕用的就是这一份数组（与真正 spawn 的那份**同一个对象**）⇒ 留痕不会与事实漂移。
+    const spawnArgs = adapter.buildArgs(prompt, buildOptions);
+    /**
+     * spawn 留痕（@since task_1798054656838_27 · R3）—— 打一行「这一轮到底拉起了什么」。
+     *
+     * why 需要它：线上「exit 0 + 秒收尾 + 零事件」那一档（真机事故 2026-12-24 01:32-01:46 dsh 三案）
+     *   的**实际 argv 与退出码一直只能靠推断**（R2 战报 §2.4 的缺口）—— 补这一行，
+     *   下一次同样的死亡**当场可查**（journal 里 grep spawn_trace）。
+     *
+     * 硬约束：**不打印 prompt 正文与任何凭据**（脱敏在 formatSpawnTrace 里做）。
+     * 打不打：**只打「CLI 一个运行事件都没产出、也没投递过一条 message」的轮次**（死亡轮）
+     *   + 拉起失败（spawn_failed）—— 正常轮不打（理由见 finally 处的注释）。
+     */
+    const emitSpawnTrace = (exitCode: number | null): void => {
+      logger(
+        formatSpawnTrace({
+          kind: adapter.kind,
+          binary: adapter.binary,
+          args: spawnArgs,
+          prompt,
+          exitCode,
+          lifetimeMs: Math.max(0, Date.now() - startedAt),
+          cwd: spawnCwd ?? null,
+        })
+      );
+    };
     try {
-      handle = deps.factory(adapter.binary, adapter.buildArgs(prompt, buildOptions), {
+      handle = deps.factory(adapter.binary, spawnArgs, {
         cwd: spawnCwd,
         env,
         ...(executionEnvironment ? { executionEnvironment } : {}),
@@ -1247,6 +1274,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         ...(stdinPayload !== undefined ? { stdinPayload } : {}),
       });
     } catch (error) {
+      emitSpawnTrace(null); // spawn 留痕：进程压根没起来 ⇒ 退出码留空（@since task_1798054656838_27）
       yield {
         type: 'error',
         message: `拉起 ${adapter.binary} 失败：${describe(error)}`,
@@ -2694,6 +2722,23 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     let stderrSize = 0;
     let sawStdoutOutput = false;
     let sawStderrOutput = false;
+    // —— CLI 运行事件计数 + 被吞的解析异常记账（@since task_1798051043267_16 · R2）——
+    //   parsedEventCount = 运行事件条数（stdout 解析出的 + stderr 侧捞到的会话事件）；
+    //     0 ⇒ CLI 压根没跑起来 / 输出全被吞 —— 但**光这一条不够**（R3 收窄，见下面的 done 分支）。
+    //   deliveredMessageCount = 真正投递给上层的 message 条数（含 text 模式「整段收」合成的那一条）
+    //     —— text 模式整段收是**合法完结路径**（有字节、零运行事件、message 已投递）⇒ 不是异常形态。
+    //   swallowedParse = 被 safeParse 吞掉的解析异常（条数 + 首条原因）—— 以前只进日志，
+    //     上层只看到「零事件」拿不到「为什么」⇒ 终局落泛码（真机事故 2026-12-24 01:32-01:46 三案）。
+    //     现在三者都进终局证据（terminalEvidence）⇒ 死因可点名。
+    let parsedEventCount = 0;
+    let deliveredMessageCount = 0;
+    const swallowedParse: { count: number; first: string | null } = { count: 0, first: null };
+    /**
+     * 本轮的终局退出码（@since task_1798054656838_27 · R3 · spawn 留痕）——
+     *   null = 进程压根没跑到退出那一步（拉起失败 / 被终止）；有值 = 进程自己的退出码。
+     *   只给 spawn 留痕用（**不参与**任何判据）⇒ 不改任何既有行为。
+     */
+    let terminalExitCode: number | null = null;
     const stderrSessions: TransportEvent[] = [];
     const stderrRateLimits: StderrRateLimitEvent[] = [];
     const stderrPump = (async (): Promise<void> => {
@@ -2705,7 +2750,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         stderrChunks.push(line);
         stderrSize += line.length + 1;
         if (!adapter.parseStderrLine) continue;
-        for (const event of safeParse(adapter, line, logger, 'stderr')) {
+        for (const event of safeParse(adapter, line, logger, 'stderr', swallowedParse)) {
           if (event.type === 'session') {
             stderrSessions.push(event);
             continue;
@@ -2748,6 +2793,10 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         }
         if (!admitOutputEvent()) continue;
         if (event.type === 'error') failed = true;
+        // —— 真的**上送**出去的消息计数（@since task_1798054656838_27 · R3）——
+        //   终局证据的触发条件之一是「零 message 投递」；本计数只认**真正投递给上层**的那几条
+        //   （被预算挡掉的、被去重挡掉的都不算投递 ⇒ 不影响「零投递」判据）。
+        if (event.type === 'message') deliveredMessageCount += 1;
         yield event;
       }
     };
@@ -2788,7 +2837,8 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
               if (rateLimited) break; // 已杀树：不再往下读剩余输出
             }
           }
-          const events = safeParse(adapter, line, logger);
+          const events = safeParse(adapter, line, logger, 'stdout', swallowedParse);
+          parsedEventCount += events.length;
           for (const event of pumpEvents(events)) yield event;
           if (rateLimited) break; // 已杀树：不再往下读剩余输出
         }
@@ -2805,7 +2855,8 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         }
         const whole = chunks.join('\n').trim();
         if (whole.length > 0) {
-          const events = safeParse(adapter, whole, logger);
+          const events = safeParse(adapter, whole, logger, 'stdout', swallowedParse);
+          parsedEventCount += events.length;
           if (events.length > 0) {
             for (const event of pumpEvents(events)) yield event;
           } else if (adapter.outputMode === 'text') {
@@ -2815,6 +2866,11 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
             } else {
               lastText = whole;
               runOutputEventCount += 1; // 整轮产出计数（文本形态的回复也算产出）。
+              // —— 整段收**投递了一条 message**（@since task_1798054656838_27 · R3）——
+              //   text 模式整段收是**合法完结路径**（有字节、零运行事件、message 已投递）——
+              //   它不是异常形态 ⇒ 终局**不许**挂 terminalEvidence（既有用例
+              //   cli-transport-claude-retry-diagnosis.test.ts:1022 逐字钉住那个形状）。
+              deliveredMessageCount += 1;
               yield { type: 'message', text: whole };
             }
           } else {
@@ -2833,6 +2889,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       // 结算宽限到点时 forceSettleCode 落地（-1）—— 只发生在「终止后 exit 不 settle」的
       //   形态；正常路径 processExit 照旧赢下 race，取值逐字不变。
       const exitCode = await Promise.race([processExit, forceSettleCode]);
+      terminalExitCode = exitCode; // spawn 留痕用（不参与判据）
       if (idleTimer !== undefined) clearTimeout(idleTimer);
       idleTimer = undefined;
       // 主进程退出不等于 stdio 已 EOF：后代可能继承并占住管道。正常路径排干 stderr；
@@ -2849,6 +2906,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         if (event.type !== 'session') continue; // 类型双保险（钩子契约已限 session/error）
         if (!applySession(event.sessionId)) continue; // 与 stdout 重复的同一个 id 不重复上送
         if (!admitOutputEvent()) continue;
+        parsedEventCount += 1; // stderr 侧捞到的会话事件**也算**运行事件（@since task_1798051043267_16）
         yield event;
       }
 
@@ -3131,6 +3189,35 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         sessionId,
         ...(silentExit ? { silentExit } : {}),
         ...usageFields(),
+        // —— 终局证据（@since task_1798051043267_16 · R2 引入；@since task_1798054656838_27 · R3 收窄）——
+        //   只在「CLI **有输出**却一条运行事件都没产出、**也没投递过一条 message**」这一异常形态上出现：
+        //   此时「done」不再只是「成功」的读法 —— 上层据此把终局落成**带具体死因**的失败，
+        //   而不是让零改动 / 交付验证门禁落 zero_change / verification_failed 泛码。
+        //
+        //   三个条件**同时**成立才挂（任一不成立 ⇒ 行为逐字不变）：
+        //   ① parsedEventCount === 0 —— 零运行事件（stdout 解析出的 + stderr 侧捞到的会话事件）。
+        //   ② deliveredMessageCount === 0 —— 零 message 投递。
+        //      why 这一条是 R3 补的：text 模式「整段收」是**合法完结路径**（有字节、零运行事件、
+        //      message 已投递）—— 它不是异常形态 ⇒ 不许挂证据（既有用例
+        //      cli-transport-claude-retry-diagnosis.test.ts:1022 逐字钉住那个形状）。
+        //   ③ sawStdoutOutput || sawStderrOutput —— 有输出。
+        //      why 这一条排除「exit 0 且 stdout/stderr 双零字节」那一档：那一档**早就有**专用的
+        //      silentExit 判据（dsh 专属），done 事件的形状是既有契约（既有用例逐字断言它）
+        //      ⇒ 不许在这里动它；本字段只补「有输出却零事件零 message」这个**原来没人管**的洞。
+        //   正常轮（解析出 ≥1 条事件 或 投递过 message）不带此字段 ⇒ 既有行为逐字不变。
+        ...(parsedEventCount === 0 && deliveredMessageCount === 0 && (sawStdoutOutput || sawStderrOutput)
+          ? {
+            terminalEvidence: {
+              parsedEventCount,
+              exitCode,
+              stderrTail: stderrTail(stderrChunks.join('\n')),
+              lifetimeMs: Math.max(0, Date.now() - startedAt),
+              cwd: spawnCwd ?? null,
+              swallowedParseCount: swallowedParse.count,
+              swallowedParseFirst: swallowedParse.first,
+            },
+          }
+          : {}),
       };
     } finally {
       if (timer !== undefined) clearTimeout(timer);
@@ -3153,6 +3240,21 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           `[cli-transport] ${adapter.kind} 用量 input=${seenUsage.input} output=${seenUsage.output} total=${seenUsage.total}` +
             (seenCostUsd !== undefined ? ` costUsd=${seenCostUsd}` : '')
         );
+      }
+      // —— spawn 留痕（@since task_1798054656838_27 · R3）——
+      //   本轮实际 argv 摘要 + 退出码 + 存活时长（**不含** prompt 正文与凭据）。
+      //   why 放在 finally：所有终局形态（done / nonzero_exit / 限流 / 超时 / 被取消）都过这里。
+      //   why **只打「CLI 一个运行事件都没产出、也没投递过一条 message、且 exit 0 收尾」的轮次**：
+      //   ① 这正是本护栏要抓的**死亡形状**（秒死：exit 0 + CLI 一个字都没产出）——
+      //      下一轮线上再撞同样的死，journal 里当场能看见这一轮到底拉起了什么；
+      //      **exit 0 这一条是判据的一半**：非 0 退出那一档早就有 nonzero_exit 信封
+      //      （stderr 原文 + 死亡来源链）⇒ 信息**不缺**；缺信息的只有「exit 0 却什么都没产出」这一档。
+      //   ② 正常轮不打 ⇒ 日志不刷屏，且既有诊断用例对**日志条数**有逐字断言
+      //      （cli-transport-claude-retry-diagnosis.test.ts 两例 / cli-transport-openclaw-exec.test.ts 一例）
+      //      —— 本单**禁改既有用例**。
+      //   拉起失败（spawn_failed）那条路走不到这里（它自己打一行）⇒ 一轮最多一行，不重复。
+      if (parsedEventCount === 0 && deliveredMessageCount === 0 && terminalExitCode === 0) {
+        emitSpawnTrace(terminalExitCode);
       }
       void stderrPump.catch(() => { /* 主路径已排干；提前退出只压 rejection */ });
     }
@@ -3566,7 +3668,8 @@ function safeParse(
   adapter: CliAdapter,
   line: string,
   logger: (line: string) => void,
-  source: 'stdout' | 'stderr' = 'stdout'
+  source: 'stdout' | 'stderr' = 'stdout',
+  swallow?: { count: number; first: string | null }
 ): readonly TransportEvent[] {
   try {
     return source === 'stderr'
@@ -3574,6 +3677,14 @@ function safeParse(
       : adapter.parseLine(line);
   } catch (error) {
     logger(`[cli-transport] ${adapter.kind} ${source} 解析失败：${describe(error)}`);
+    // —— 被吞的解析异常**记账**（@since task_1798051043267_16 · R2）——
+    //   以前这行只进日志 ⇒ 上层看到的是「CLI 零运行事件」但拿不到「为什么」——
+    //   终局泛码（zero_change / verification_failed）就是这么来的。
+    //   现在把条数与首条原因带进终局证据（terminalEvidence）⇒ 死因可点名。
+    if (swallow !== undefined) {
+      swallow.count += 1;
+      if (swallow.first === null) swallow.first = describe(error);
+    }
     return [];
   }
 }
@@ -3582,4 +3693,86 @@ function safeParse(
 function describe(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);
+}
+
+/**
+ * spawn 留痕：单个 argv 元素的封顶码点数（perf：日志不许无界）。
+ */
+const SPAWN_TRACE_ARG_MAX_CHARS = 120;
+/**
+ * spawn 留痕：argv 元素个数封顶（perf：日志不许无界）。
+ */
+const SPAWN_TRACE_MAX_ARGS = 24;
+/**
+ * spawn 留痕：看着像**凭据旗标**的名字（旗标本身留痕 —— 名字有用；它后面的**值**才要藏）。
+ */
+const SPAWN_TRACE_CREDENTIAL_FLAG =
+  /(?:^|[-_])(api[-_]?key|token|secret|password|passwd|credential|auth)(?:$|[-_])/i;
+/**
+ * spawn 留痕：看着像**密钥值**的前缀（vendor 常见形态）。
+ */
+const SPAWN_TRACE_CREDENTIAL_VALUE = /^(?:sk-|ghp_|gho_|ghu_|ghs_|xox[baprs]-|AKIA|Bearer\s)/;
+
+/**
+ * spawn 留痕的一行事实（@since task_1798054656838_27 · R3）。
+ *
+ * what：本轮**实际**拉起的 argv 摘要 + 退出码 + 存活时长。
+ * why：线上「exit 0 + 秒收尾 + 零事件」那一档的 argv / 退出码一直只能靠推断
+ *   （R2 战报 §2.4 的缺口）—— 补这一行，下一次同样的死亡**当场可查**。
+ *
+ * **硬约束：不打印 prompt 正文与任何凭据**（脱敏在本函数里做，不依赖调用方自觉）：
+ *   - 含 prompt 的 argv 元素 ⇒ 换成「<prompt 正文省略>」；
+ *   - 形如 --api-key / --token / --secret / --password 的旗标**后面那一个值** ⇒ 换成「<凭据省略>」
+ *     （旗标本身留着 —— 旗标名是排障事实）；
+ *   - 看着像密钥前缀的值（sk- / ghp_ / xox… / AKIA… / Bearer …）⇒ 换成「<凭据省略>」；
+ *   - 每个元素封顶 {@link SPAWN_TRACE_ARG_MAX_CHARS} 码点，元素个数封顶 {@link SPAWN_TRACE_MAX_ARGS}
+ *     ⇒ perf 硬约束：日志不许无界。
+ *
+ * 纯函数（无 IO）⇒ 单测可以直接钉「prompt 正文与凭据一个字都不许出现」。
+ */
+export function formatSpawnTrace(input: {
+  readonly kind: string;
+  readonly binary: string;
+  readonly args: readonly string[];
+  readonly prompt: string;
+  readonly exitCode: number | null;
+  readonly lifetimeMs: number;
+  readonly cwd: string | null;
+}): string {
+  const argv = redactSpawnTraceArgs([input.binary, ...input.args], input.prompt);
+  const shown = argv.slice(0, SPAWN_TRACE_MAX_ARGS);
+  const dropped = argv.length > shown.length ? ` …(共 ${argv.length} 项)` : '';
+  return (
+    `[cli-transport] spawn_trace：kind=${input.kind}；` +
+    `argv=${shown.join(' ')}${dropped}；` +
+    `exit=${input.exitCode === null ? '<未拉起>' : input.exitCode}；` +
+    `存活=${Math.max(0, Math.round(input.lifetimeMs))}ms；` +
+    `cwd=${input.cwd ?? '<未设置>'}`
+  );
+}
+
+/**
+ * spawn 留痕的脱敏（@since task_1798054656838_27 · R3）—— 见 {@link formatSpawnTrace} 的硬约束。
+ * 纯函数：不改调用方那份 argv（就地脱敏副本）。
+ */
+function redactSpawnTraceArgs(args: readonly string[], prompt: string): readonly string[] {
+  const out: string[] = [];
+  let redactNext = false; // 上一个元素是凭据旗标 ⇒ 这一个值要藏
+  for (const raw of args) {
+    let value = raw;
+    if (redactNext) {
+      value = '<凭据省略>';
+      redactNext = false;
+    } else if (prompt.length > 0 && raw.includes(prompt)) {
+      // prompt 正文（含整段就是 prompt 的那个元素）⇒ 一个字都不许进日志。
+      value = '<prompt 正文省略>';
+    } else if (raw.startsWith('-') && SPAWN_TRACE_CREDENTIAL_FLAG.test(raw)) {
+      // 凭据旗标：旗标名留痕，下一个值藏掉。
+      redactNext = true;
+    } else if (SPAWN_TRACE_CREDENTIAL_VALUE.test(raw)) {
+      value = '<凭据省略>';
+    }
+    out.push(value.length > SPAWN_TRACE_ARG_MAX_CHARS ? `${value.slice(0, SPAWN_TRACE_ARG_MAX_CHARS)}…` : value);
+  }
+  return out;
 }
