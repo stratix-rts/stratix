@@ -52,6 +52,13 @@
     "incremental": true,
     "tsBuildInfoFile": "./dist/.tsbuildinfo/electron.tsbuildinfo"
   },
-  "include": ["src/electron/**/*", "src/app/entry-paths.ts", "src/agent-platform/**/*", "src/stratix-core/**/*", "src/stratix-gateway/**/*", "src/stratix-data-store/**/*", "src/stratix-database/**/*", "src/stratix-openclaw-adapter/**/*", "src/stratix-tailscale/**/*", "src/stratix-agent/**/*", "src/stratix-lra-bridge/**/*", "src/stratix-nocodb/**/*"],
+  // @since task_1798022358007_7 残项③：Electron 构建闭包收窄为壳本体 + 渲染入口路径表。
+  //   十个 server 目录（agent-platform / stratix-core / stratix-gateway / stratix-data-store /
+  //   stratix-database / stratix-openclaw-adapter / stratix-tailscale / stratix-agent /
+  //   stratix-lra-bridge / stratix-nocodb）不再进构建入口集 —— 壳已零 server import
+  //   （残项②，world 仓 docs/repo-split/main-zero-server-import.md）；本地回退通道经
+  //   localService() 运行时惰性装载，不进静态闭包。注意 include 只是入口集：若未来壳代码
+  //   重新 import 进这些目录，tsc 仍会沿 import 拉入 —— 守住零 import 才是真边界。
+  "include": ["src/electron/**/*", "src/app/entry-paths.ts"],
   "exclude": ["node_modules", "dist", "**/__tests__/**", "**/__mocks__/**"]
 }
