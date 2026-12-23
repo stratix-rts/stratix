@@ -18,7 +18,9 @@
 
 import {
   buildMaterializedTargetMap,
+  buildWorldAllowlistMap,
   classifyUnknownFiles,
+  worldArtifactStem,
 } from '../../scripts/lib/backend-face-classify';
 
 describe('面树自检未知文件分型（★ R5 · mission_1798002913055_2）', () => {
@@ -125,5 +127,43 @@ describe('buildMaterializedTargetMap：dev-fallback-manifest 条目 → 目标�
     expect(buildMaterializedTargetMap(null).size).toBe(0);
     expect(buildMaterializedTargetMap(undefined).size).toBe(0);
     expect(buildMaterializedTargetMap(42).size).toBe(0);
+  });
+});
+
+describe('world 显式允许清单解析（★ R6 · task_1798047484380_9）', () => {
+  it('产物族归一到模块主干名：.js / .d.ts / .js.map / .d.ts.map 同属一个模块', () => {
+    expect(worldArtifactStem('dist/world/legit.js')).toBe('dist/world/legit');
+    expect(worldArtifactStem('dist/world/legit.d.ts')).toBe('dist/world/legit');
+    expect(worldArtifactStem('dist/world/legit.js.map')).toBe('dist/world/legit');
+    expect(worldArtifactStem('dist/world/legit.d.ts.map')).toBe('dist/world/legit');
+    // 非产物族后缀原样返回（不误伤）。
+    expect(worldArtifactStem('dist/world/legit.json')).toBe('dist/world/legit.json');
+  });
+
+  it('点名条目 → 模块主干名 → 理由（可审计）', () => {
+    const map = buildWorldAllowlistMap({
+      entries: [
+        { dist: 'dist/world/legit.js', reason: '入口确实 require 它' },
+        { dist: 'dist/app/main/onboarding-host.d.ts' },
+      ],
+    });
+    expect(map.size).toBe(2);
+    expect(map.get('dist/world/legit')).toBe('入口确实 require 它');
+    // 缺 reason ⇒ 空串（调用方打印「（理由：）」时可分辨「没写理由」）
+    expect(map.get('dist/app/main/onboarding-host')).toBe('');
+  });
+
+  it('损坏清单 / 损坏条目 ⇒ 零豁免（判死口径不放宽）', () => {
+    expect(buildWorldAllowlistMap({ entries: 'not-an-array' }).size).toBe(0);
+    expect(buildWorldAllowlistMap('string-root').size).toBe(0);
+    expect(buildWorldAllowlistMap(null).size).toBe(0);
+    expect(buildWorldAllowlistMap(undefined).size).toBe(0);
+    expect(buildWorldAllowlistMap(42).size).toBe(0);
+    // 条目级损坏逐条跳过：缺 dist / dist 非字符串 / 条目非对象。
+    const map = buildWorldAllowlistMap({
+      entries: [{ reason: 'no-dist' }, { dist: 42 }, null, 'not-an-object', { dist: 'dist/ok.js' }],
+    });
+    expect(map.size).toBe(1);
+    expect(map.has('dist/ok')).toBe(true);
   });
 });
