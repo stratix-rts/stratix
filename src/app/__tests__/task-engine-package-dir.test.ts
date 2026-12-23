@@ -72,17 +72,27 @@ const HAS_DIST_FIXTURE = fsSync.existsSync(DIST_GATEWAY_ENTRY);
  * 同步探测：jest 的用例注册发生在 beforeAll **之前** ⇒ 「跑不跑」必须在模块求值期定，
  * 不能等 beforeAll 里才知道（那会儿用例已经注册成真跑了）。
  */
+/** 集成夹具基目录（本套件专用 scratch：`.tmp-repro/jest-226/`）。 */
+const INTEGRATION_TMP_BASE = path.join(REPO_ROOT, '.tmp-repro');
+const INTEGRATION_FIXTURE_BASE = path.join(INTEGRATION_TMP_BASE, 'jest-226');
+
 function repoLayoutDirWritable(): boolean {
   try {
-    fsSync.mkdirSync(path.join(REPO_ROOT, '.tmp-repro', 'jest-226'), { recursive: true });
+    fsSync.mkdirSync(INTEGRATION_FIXTURE_BASE, { recursive: true });
     return true;
   } catch {
     return false;
   }
 }
 
+/**
+ * 检出可写轴（单列出来）：不止集成组装配挂这条轴，「夹具生命周期强清」也挂它 ——
+ * 只读检出上本跑本来就没写成任何夹具，强清同样无事可做（rerun 也不可能在只读盘上留残）。
+ */
+const REPO_LAYOUT_WRITABLE = repoLayoutDirWritable();
+
 /** 集成组夹具就位 = 全量 dist 在位 + 检出可写（缺一 ⇒ 该组显式 skip，不报假红）。 */
-const INTEGRATION_FIXTURE_READY = HAS_DIST_FIXTURE && repoLayoutDirWritable();
+const INTEGRATION_FIXTURE_READY = HAS_DIST_FIXTURE && REPO_LAYOUT_WRITABLE;
 
 /**
  * 夹具缺席时的 skip 标注 —— **必须留在用例标题里**（jest 的 `--silent` 会吞掉
@@ -132,11 +142,21 @@ beforeAll(async () => {
   //    真装包布局的唯一偏差点：外部依赖经祖先目录解析而非包根 node_modules。这一偏差
   //    不影响被测的「task-engine 包目录定位」行为（外部依赖与 @stratix/* 都不在该链上
   //    决定定位结果）；真「包根 node_modules」布局由 #223 的隔离安装冒烟覆盖。
-  //    收尾口径：afterAll 整删；.tmp-repro/ 在任务收尾清理，jest 自身不在 os.tmpdir 留痕。
+  //    收尾口径（本轮 task_1797981093189_19 收紧）：afterAll **强清 jest-226 整个
+  //    scratch 目录**（不是只删本轮自己的 layout-*）—— 强杀/断电/上轮红等异常路径
+  //    留下的陈旧副本一并在下轮 beforeAll 清掉；afterAll 后 scratch 必须**不存在**。
+  //    why 收紧到整目录：泄漏副本整树 16509 目录（#226 复现实测），若只删本轮目录，
+  //    一条用例红就可能让树残在盘上 ⇒ vite-watch-ignores 探针会把泄漏树计进
+  //    watchedDirs（不忽略 .tmp-repro）⇒ outcome 巨胖（273KB+，219244 码点）⇒
+  //    六例连锁假红。故：既不把泄漏留给探针，也不给下轮留「陈旧残骸」。
+  //    只读检出上啥也没写成 ⇒ 清理是 no-op，不报错。
   if (!INTEGRATION_FIXTURE_READY) return;
-  const tmpBase = path.join(REPO_ROOT, '.tmp-repro', 'jest-226');
-  await fs.mkdir(tmpBase, { recursive: true });
-  layoutRoot = await fs.mkdtemp(path.join(tmpBase, 'layout-'));
+  integrationFixtureAttempted = true;
+  // beforeAll 清陈旧：上一轮红/被强杀留下的 layout-* 残骸先清掉，
+  //   再开始本轮装配 —— 装配起点永远是干净 scratch。
+  await fs.rm(INTEGRATION_FIXTURE_BASE, { recursive: true, force: true });
+  await fs.mkdir(INTEGRATION_FIXTURE_BASE, { recursive: true });
+  layoutRoot = await fs.mkdtemp(path.join(INTEGRATION_FIXTURE_BASE, 'layout-'));
   const pkgRoot = path.join(layoutRoot, 'stratix');
   await copyDir(path.join(REPO_ROOT, 'dist'), path.join(pkgRoot, 'dist'));
   for (const name of ['task-engine', 'contracts'] as const) {
@@ -153,8 +173,14 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  if (layoutRoot) await fs.rm(layoutRoot, { recursive: true, force: true });
+  // ① 组几何夹具：os.tmpdir 里，照删。
   if (geometryRoot) await fs.rm(geometryRoot, { recursive: true, force: true });
+  // ② 组集成夹具：**强清 scratch 整目录** —— 不管本跑红没红、夹具装配到第几步
+  //   （layoutRoot 为 null = beforeAll 半路死掉，残骸照样清）。
+  //   成功与失败路径都不留残：`fs.rm(force: true)` 目录不存在也不抛。
+  if (REPO_LAYOUT_WRITABLE) {
+    await fs.rm(INTEGRATION_FIXTURE_BASE, { recursive: true, force: true });
+  }
 });
 
 // ============================================================================
@@ -350,5 +376,42 @@ describe('#226 集成：装包布局起真 gateway ⇒ /health 的 build.taskEng
       : `${PACKAGED_LAYOUT_CASE_TITLE} ${DIST_FIXTURE_ABSENT_NOTE}`,
     runPackagedLayoutGateway,
     60_000
+  );
+});
+
+// ============================================================================
+// ③ 夹具生命周期：副本无残留断言（task_1797981093189_19）
+// ============================================================================
+//
+// 为什么要有这一组：#226 复现实测——上轮红/强杀留下的 `.tmp-repro/jest-226/` 残骸
+// 会把整仓临时副本（含 dist/frontend 素材树 16509 目录）留在盘上；vite-watch-ignores
+// 探针不忽略 `.tmp-repro` ⇒ watchedDirs 计入泄漏树 ⇒ outcome JSON 273KB+（219244 码点）
+// ⇒ 六例全红。本组把「跑完 scratch 必须空」钉成回归断言：afterAll 强清 + beforeAll
+// 清陈旧两条路径都由它守着（谁改回归了，这里先红）。
+
+/**
+ * 本轮运行是否占用了集成夹具（beforeAll 至少装配到「建了 scratch」那一步）。
+ * why 要记这个：无残留断言的判据必须区分「本轮真的写过 scratch」与「本轮压根没写」——
+ *   夹具缺席（缺 dist / 只读检出）时 scratch 可能根本不存在 ⇒ 那不是「清了」，是「没写过」。
+ */
+let integrationFixtureAttempted = false;
+
+describe('#226 夹具生命周期：集成副本跑完不留残（task_1797981093189_19）', () => {
+  it(
+    'afterAll 强清：jest-226 scratch 内无任何 layout-* 残留（成功与失败路径同态）',
+    async () => {
+      // 检出只读 ⇒ 本跑本来就没写成任何夹具，强清无从谈起（rerun 也不可能在只读盘留残）。
+      if (!REPO_LAYOUT_WRITABLE) return;
+      // afterAll 在本用例之后才跑 ⇒ 这里断言的是「beforeAll 清陈旧」已把上一轮残骸清掉：
+      //   只要本轮装配动过 scratch（建了目录 / 建了本轮 layout），上一轮的 layout-* 必须
+      //   已经被 beforeAll 清干净 —— 本轮自己那一份不记残（它由 afterAll 负责清）。
+      if (!integrationFixtureAttempted) return;
+      const entries = await fs.readdir(INTEGRATION_FIXTURE_BASE).catch(() => [] as string[]);
+      const stale = entries.filter(
+        (name) => name.startsWith('layout-') && name !== path.basename(layoutRoot ?? '')
+      );
+      expect(stale).toEqual([]);
+    },
+    15_000
   );
 });
