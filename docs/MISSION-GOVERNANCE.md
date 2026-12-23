@@ -1480,6 +1480,52 @@ failed 交付也进未并回清单（`src/stratix-gateway/mcp/tools/governance.t
   （如 `reports/weak-model/<taskId>.md`）—— 四段 brief 的契约见 [MCP-SPEC §2.14](MCP-SPEC.md)；
 - 报告在仓内 ⇒ 落点必须在写范围（`allowedPaths`）里，否则撞 `write_scope_violation`（既有门禁，语义不动）。
 
+## 合同外改动必须走 stratix_task_question（task_1797981093189_19 实证）
+
+**实证**（task_1797981093189_19 · mission_25 R1，2026-12-23）：worker 需要对合同外文件
+`tests/asset-pipeline/vite-watch-probe.ts` 取得授权时，用 `.stratix-scratch/contract-question.json`
+私约提问并轮询约 40 分钟 —— 父会话没有成文约定去查这条提问，回执始终没来，
+最终三项未实施、交付只完成 2/5。**缺口在约定层**：合同与文档没要求 worker 走成文提问通道，
+父会话「每轮收割前查待裁决提问」也没有成文义务 —— 工具面一直都在，缺的是谁必须问、谁必须答。
+
+**worker 侧口径（合同语义）**：
+
+- 遇**合同外文件 / 授权**需要时，**必须提问**，**不得硬写**越界落点 ——
+  硬写 ⇒ 交付审计 `write_scope_violation` ⇒ 编组任务连坐 cancelled；
+- 提问走**成文通道**。两个入口是**同一条记账路径**，可见面逐字同款（同一个投影、同一个 kind `task_question`）：
+  1. worker 会话**有** MCP 客户端接线时，直接调 `stratix_task_question`
+     （入参 `taskId` / `question` / `blocking` / `assumption`，见 [MCP-SPEC §2.36](MCP-SPEC.md)）；
+  2. worker 通道**没有** MCP 客户端接线时（CC / DSH / minimax），走**合同修订回路** ——
+     落盘提问 ⇒ 派单泵拾取 ⇒ 抬成一条真提问 ⇒ 落到任务的 `pendingQuestions`，
+     result 信封可见（见 [MCP-SPEC §3.7](MCP-SPEC.md)）；
+- **禁止私约**（本节用语：**未经成文约定、自造协议或自造文件**的口头约定）：不许私约提问，
+  不许靠轮询等回执。`.stratix-scratch/contract-question.json` 是**成文的正式回路**
+  （[MCP-SPEC §3.7](MCP-SPEC.md)：写范围审计已豁免该目录、收尾清理、提问被裁决后归档），
+  **不是**私约文件 —— 本文件「附加仓改动审计」小节里的合同提问走的也是它；
+  把它禁掉等于架空 worker 唯一走得通的提问通道（worker 无 MCP 客户端接线，直调该工具是死信）；
+- worker **不自带裁决**：扩域只由父会话的 `stratix_task_steer` 补授权模式裁决，
+  worker 不自批、forbiddenPaths（红线）不动。
+
+**父会话 / 副驾侧口径（收割义务）**：
+
+- 每轮收割前**必须查任务 `pendingQuestions`**（`stratix_task_status` 的 `pending_questions` 段恒有键；
+  result 信封的 `pendingQuestions` 段与它同源同形），**逐条**经 `stratix_task_steer`
+  应答（补授权模式：`allowed_paths` + `reason` + `by`）**或明确拒绝**（`reason` 写明拒因）；
+- 轮询私约文件**不算**履行确认义务 —— 义务是「读 `pendingQuestions` → 逐条裁决 → worker 拿得到回执」
+  这条闭环。回执未到前 worker 不硬写，也不无限期干等：把阻塞点如实写进交付报告；
+- 提问被裁决后（改名 `.answered` 归档）`pendingQuestions` 自动回落为空数组 ⇒ 空数组 = 没有待裁决提问。
+
+**边界（逐字保留的既有行为）**：
+
+- 工具面零变更：`stratix_task_question` / `stratix_task_steer` 的入参、返回、错误码一律不动，
+  不新增工具、不新增错误码、不改既有门禁判定；
+- `stratix_task_question` 仍是**网关 MCP 协议工具** —— worker 无 MCP 客户端接线时那句话是死信
+  （[MCP-SPEC §2.36](MCP-SPEC.md) v1.84 注记），本节不把 worker 通道改写成「直调该工具」；
+- `pendingQuestions` 的取数口径不动：实时读任务工作区 `.stratix-scratch/contract-question.json`
+  的现场（`src/stratix-gateway/mcp/tools/task.ts:4187`、读口端口 `src/stratix-gateway/mcp/types.ts:1082`），
+  坏文件 / 超限 ⇒ 空数组 + 一行 warning，查询本身不受影响；
+- 扩域仍只由父会话裁决，worker 不自批。
+
 ## 沙箱只读 .git 语义：worker 不做基线合并（m12 · task_1797888224957_17）
 
 **实证**（task_1797881328461_13，2026-12-22）：SPEC 要求 worker「git merge origin/master」
