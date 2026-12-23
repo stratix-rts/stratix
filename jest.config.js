@@ -1,4 +1,45 @@
 /** @type {import('jest').Config} */
+
+// ── pixelfx 库根候选链（拆仓段三b）───────────────────────────────────────────────
+// 正本在 stratix-world 检出（STRATIX_WORLD_PATH 优先），仓内 vendor/pixelfx 降级为快照兜底。
+// why 在 config 里内联候选链而不是 import scripts/lib/pixelfx-root.ts：本文件是纯 CJS 配置，
+//   不能 import TS 文件；链序与判据（<根>/src/core/index.js）同构于该文件，别处漂移靠对齐注释盯。
+const { existsSync } = require('node:fs');
+const path = require('node:path');
+
+function resolvePixelfxSourceForJest() {
+  const hasCore = (candidate) => existsSync(path.join(candidate, 'src', 'core', 'index.js'));
+  const repoRoot = path.resolve(__dirname);
+  const worldPath = process.env.STRATIX_WORLD_PATH;
+  if (worldPath) {
+    const candidate = path.resolve(worldPath, 'vendor', 'pixelfx');
+    if (!hasCore(candidate)) {
+      // 设了 = 意图 ⇒ 硬报错不静默回退（与 scripts/lib/pixelfx-root.ts 同一语义）。
+      throw new Error(
+        `[jest] STRATIX_WORLD_PATH=${worldPath} 下找不到 vendor/pixelfx` +
+          '（判据 <根>/src/core/index.js 不在位）。请指向 stratix-world 检出根，或 unset 该变量。',
+      );
+    }
+    console.log(`[jest] pixelfx 源 = ${candidate}（来源：STRATIX_WORLD_PATH）`);
+    return candidate;
+  }
+  const inRepo = path.join(repoRoot, 'vendor', 'pixelfx');
+  const sibling = path.resolve(repoRoot, '..', 'stratix-world', 'vendor', 'pixelfx');
+  const source = hasCore(inRepo) ? inRepo : sibling;
+  if (!hasCore(source)) {
+    throw new Error(
+      `[jest] 找不到 pixelfx 库根（已试 ${inRepo} 与 ${sibling}）。` +
+        '请设 STRATIX_WORLD_PATH=<stratix-world 检出根>。',
+    );
+  }
+  console.log(
+    `[jest] pixelfx 源 = ${source}` +
+      (source === inRepo ? '（来源：仓内 vendor/pixelfx 快照兜底）' : '（来源：<本仓父目录>/stratix-world）'),
+  );
+  return source;
+}
+const PIXELFX_JEST_ROOT = resolvePixelfxSourceForJest();
+
 module.exports = {
   testEnvironment: 'node',
   roots: ['<rootDir>/tests', '<rootDir>/src', '<rootDir>/packages/task-engine/tests', '<rootDir>/packages/contracts/tests'],
@@ -65,11 +106,12 @@ module.exports = {
     // why M1-a：contracts 走源码口径（同 task-engine 先例），jest 不依赖 dist 构建产物。
     '^@stratix/contracts$': '<rootDir>/packages/contracts/src/index.ts',
     '^@stratix-core/(.*)$': '<rootDir>/src/stratix-core/$1',
-    // pixelfx 运行时别名 —— 与 vite.config.ts 同一套口径（仓内 vendor，task_191 / AP-01）。
+    // pixelfx 运行时别名 —— 与 vite.config.ts 同一套口径（拆仓段三b 起库根走上面
+    //   resolvePixelfxSourceForJest 候选链：world 正本优先，仓内 vendor 快照兜底）。
     // why 要在 jest 里也映射：测试得 import 真实的 pixelfx 源码（ESM），
     //   才能对「代码路由现算帧」与「烘焙帧」做真对比（AP-03）。
-    '^pixelfx$': '<rootDir>/vendor/pixelfx/src/core/index.js',
-    '^pixelfx/fx/(.*)$': '<rootDir>/vendor/pixelfx/src/fx/$1'
+    '^pixelfx$': `${PIXELFX_JEST_ROOT}/src/core/index.js`,
+    '^pixelfx/fx/(.*)$': `${PIXELFX_JEST_ROOT}/src/fx/$1`
   },
   transformIgnorePatterns: [
     'node_modules/(?!(lowdb)/)',
