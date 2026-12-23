@@ -1,5 +1,9 @@
 import { DELIVERY_SIZE_FAILURE_PREFIX } from './delivery-gates';
 import {
+  BOOT_CRASH_FAILURE_CODE,
+  BOOT_CRASH_FAILURE_PREFIX,
+} from './boot-crash';
+import {
   PROXY_REJECTED_FAILURE_CODE,
   PROXY_REJECTED_FAILURE_PREFIX,
 } from './worker-result';
@@ -276,6 +280,13 @@ export function taskFailureCode(record: {
     //   ⇒ 编组任务**不连带 cancel**（判据见 mission-machine.ts 的 missionDispositionForTaskFailure）。
     //   判定结果与既有逐字一致（仍是 spawn_failed）；只是码的字面量改引常量，不再散落两份。
     ['CLI 拉起失败', SPAWN_FAILED_FAILURE_CODE],
+    // 「CLI 启动崩溃」= **启动期崩溃**（@since task_1797981097760_21）：
+    //   进程起来了、但在首个输出事件前自己死了（非限流、无外部信号）—— 与「CLI 拉起失败」
+    //   （spawn_failed：压根没起来）人话对照：拉起失败 = 车道没把进程生出来，
+    //   启动崩溃 = 进程生出来又自己死了。重试/改道发生在置 failed **之前**（app 侧执行环），
+    //   这里只负责把耗尽后的终态失败原因判成 boot_crash 码。
+    //   顺序安全：与表内其余「CLI …」前缀第五个字即分岔（启/拉/异/报/触），互不为前缀。
+    [BOOT_CRASH_FAILURE_PREFIX, BOOT_CRASH_FAILURE_CODE],
     // 「隔离工作区创建失败」前缀 = **基础设施相位**失败（@since task_1797096446632_29）：
     //   工作区（git worktree）建不出来 —— 分支已被占用 / 基点不可达 / 目录不可写。
     //   why 单列一档：那不是 worker 干砸了，是干活的地方没腾出来 ⇒ 编组任务**不连带 cancel**
