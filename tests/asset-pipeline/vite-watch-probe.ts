@@ -19,11 +19,21 @@
  *
  * 用法：`npx tsx tests/asset-pipeline/vite-watch-probe.ts`
  * 输出：最后一行 `__VITE_WATCH_PROBE__<JSON>`（给 jest 用例解析）。
+ *
+ * task_1798002811788_1 两处接线上移：
+ *   · EXCLUDED_ROOTS（判定域，扩入 .tmp-repro / coverage / playwright-report /
+ *     test-results 同族临时目录）与 ProbeOutcome 形状抽到纯模块
+ *     `./vite-watch-outcome` —— jest 用例与探针共享同一份，不再各抄一份漂移；
+ *     本文件一被 import 就会跑 main()（可执行探针），消费者只许 import 那个纯模块。
+ *   · 结果汇出行改走 `buildProbeOutcomeLine()`：超 200,000 码点**显式报错**（exit 1），
+ *     绝不静默截断 —— R1（task_1797981093189_19）实测泄漏树规模 219,244 码点曾被静默放行。
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { createServer, resolveConfig } from 'vite';
+import { EXCLUDED_ROOTS, PLANT_ROOTS, buildProbeOutcomeLine } from './vite-watch-outcome';
+import type { ProbeOutcome } from './vite-watch-outcome';
 
 /** 仓库根（探针在 tests/asset-pipeline/ 下）。 */
 const ROOT = resolve(__dirname, '../..');
@@ -32,44 +42,20 @@ const ROOT = resolve(__dirname, '../..');
 const PROBE_DIR_NAME = '__vite_watch_probe__';
 
 /**
- * 必须被 watch 排除的三条路径（相对仓库根，posix 风格）。
- * why 是这三条：LPC 素材本体（304k PNG）、上游素材定义、上游浅克隆缓存（第二份素材）。
+ * vite 依赖预构建的缓存目录（探针内联指定，task_1798011399418_1 环境适配）。
+ * why 不能用默认的 `node_modules/.vite`：任务 worktree 的 node_modules 是指向
+ *   共享检出的**只读软链**，预构建写入 `node_modules/.vite/deps` 直接 EROFS
+ *   （探针起不来）。把缓存重定向进仓库内 scratch（gitignored，收尾自动清理），
+ *   预构建写入不落在共享检出上；只影响预构建产物的落盘位置，
+ *   不影响 watcher 排除 / publicDir / base / proxy 这四类被断言的解析结果。
  */
-const EXCLUDED_ROOTS = [
-  'assets/spritesheets',
-  'assets/sheet_definitions',
-  'temp/lpc-upstream',
-] as const;
+const PROBE_CACHE_DIR = join(ROOT, '.stratix-scratch', 'vite-cache');
 
 /** chokidar 的 watcher 表面（只用到我们需要的几个方法）。 */
 interface WatcherLike {
   on(event: string, listener: (...args: unknown[]) => void): unknown;
   getWatched(): Record<string, string[]>;
   close(): Promise<void>;
-}
-
-/** 探针结果（给 jest 断言用）。 */
-interface ProbeOutcome {
-  /** 仓库相对路径的监听目录（posix 风格）。 */
-  readonly watchedDirs: readonly string[];
-  /** 落在被排除路径里、却仍被监听的目录（**必须为空**）。 */
-  readonly leaked: readonly string[];
-  /** 代码目录是否仍在监听（**必须为 true** —— 不能把 HMR 一起关掉）。 */
-  readonly srcWatched: boolean;
-  /** vite 解析后 `server.watch.ignored` 的全部内容。 */
-  readonly ignored: readonly string[];
-  /** vite 解析后的 `publicDir`（绝对路径）—— 必须仍是 assets（R2 的红线：动它就打断素材服务）。 */
-  readonly publicDir: string;
-  /** vite 解析后的 `base`。 */
-  readonly base: string;
-  /** vite 解析后的 dev server 代理表（必须与本单之前一致）。 */
-  readonly proxy: Readonly<Record<string, unknown>>;
-  /** 探针目录在**探测当时**是否真的存在（存在 ⇒ 结论不是「目录压根没建」的空结论）。 */
-  readonly probesExisted: readonly boolean[];
-  /** 进程当前的 inotify watch 数（对象级证据，不靠目录计数推测）。 */
-  readonly inotifyWatches: number;
-  /** watcher 报错（ENOSPC 等）—— 非空即失败。 */
-  readonly watcherErrors: readonly string[];
 }
 
 /** 把绝对路径转成相对仓库根的 posix 风格；不在仓库内则原样返回。 */
@@ -119,7 +105,10 @@ function createProbes(): { created: string[]; toRemove: string[] } {
   const created: string[] = [];
   const toRemove: string[] = [];
 
-  for (const excludedRoot of EXCLUDED_ROOTS) {
+  // 布防域（PLANT_ROOTS）≠ 判定域（EXCLUDED_ROOTS）：探针只往「稳定路径」放探针目录；
+  // 生成型目录（.tmp-repro 及同族）只进判定域 —— 往里布防等于自己制造要防的泄漏，
+  // 干净仓库也会凭空红。对生成目录的正确姿势是「真有残留 ⇒ leaked 抓出来显式红」。
+  for (const excludedRoot of PLANT_ROOTS) {
     const probeDir = probePathFor(excludedRoot);
     // 上级目录链：assets/spritesheets、assets、temp/lpc-upstream、temp …
     const chain: string[] = [];
@@ -209,7 +198,7 @@ async function main(): Promise<void> {
   try {
     // ② 解析仓库的 vite 配置 —— 证明排除规则**真的进了 vite 配置**。
     const resolved = await resolveConfig(
-      { configFile: join(ROOT, 'vite.config.ts'), root: ROOT },
+      { configFile: join(ROOT, 'vite.config.ts'), root: ROOT, cacheDir: PROBE_CACHE_DIR },
       'serve',
     );
     const ignoredRaw = resolved.server.watch?.ignored;
@@ -224,6 +213,7 @@ async function main(): Promise<void> {
     server = await createServer({
       configFile: join(ROOT, 'vite.config.ts'),
       root: ROOT,
+      cacheDir: PROBE_CACHE_DIR,
       server: { middlewareMode: true },
     });
 
@@ -275,12 +265,14 @@ async function main(): Promise<void> {
       base: resolved.base,
       proxy: (resolved.server.proxy ?? {}) as Readonly<Record<string, unknown>>,
       // 探测当时探针目录确实在盘上（收尾才删）—— 空结论要不得。
-      probesExisted: EXCLUDED_ROOTS.map((excludedRoot) => existsSync(probePathFor(excludedRoot))),
+      probesExisted: PLANT_ROOTS.map((excludedRoot) => existsSync(probePathFor(excludedRoot))),
       inotifyWatches: countInotifyWatches(),
       watcherErrors,
     };
 
-    process.stdout.write(`__VITE_WATCH_PROBE__${JSON.stringify(outcome)}\n`);
+    // 汇出守卫：超 PROBE_OUTCOME_MAX_CODEPOINTS 在这里显式 throw（进程 exit 1），
+    // 绝不静默截断 —— 截断会让 jest 侧 parse 出一份看似成功的假结论（R1 的教训）。
+    process.stdout.write(buildProbeOutcomeLine(outcome));
   } finally {
     // ⑥ 收尾：关掉 server（释放 watcher）+ 删掉探针目录（不留残渣）。
     if (server) {
