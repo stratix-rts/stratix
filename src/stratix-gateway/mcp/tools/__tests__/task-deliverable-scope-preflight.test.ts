@@ -365,10 +365,25 @@ describe('stratix_task_assign 的 deliverables 写范围预检', () => {
     throw new Error('合同应当被拒收，但派单成功了');
   }
 
+  /**
+   * 拒单后的副作用断言（@since task_1798037696563_18 更新口径）。
+   *
+   * why 口径变了：**任务侧零副作用一字未改**（不建单、不起 CLI、单位面板不动）；
+   *   变的是**编组侧** —— 本单要求「带 mission_id 的 assign 被拒 ⇒ 编组任务回 pending」
+   *   （旧口径是「不动编组相位」，那条口径正是白占在制名额的成因）。
+   */
   function expectZeroSideEffects(): void {
-    expect(dispatch).not.toHaveBeenCalled();
     expect(store.getState().tasks ?? []).toEqual([]);
     expect(store.getState().units.every((unit) => unit.status === 'idle')).toBe(true);
+    // 编组侧：回 pending（不再 running + 零挂载白占在制名额）+ 一条写明原因的审计检查点。
+    const mission = store.getState().missions?.find((item) => item.id === MISSION_ID);
+    expect(mission?.phase).toBe('pending');
+    expect(
+      (mission?.checkpoints ?? []).some((checkpoint) => checkpoint.note.includes('派单失败回退'))
+    ).toBe(true);
+    // 任务侧：一条 task.assign 都没发（没建单、没起 CLI）。
+    const commands = dispatch.mock.calls.map((call) => (call[0] as { type: string })?.type);
+    expect(commands.filter((type) => type === 'task.assign')).toHaveLength(0);
   }
 
   it('task_1797148263427_15 事故形态：漏列 reports/weak-model 时拒收并点名，零副作用', async () => {

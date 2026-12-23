@@ -198,7 +198,7 @@ describe('熔断期间的派单前置拒绝（task_1797090875678_1）', () => {
         ...(snapshot ? { rateLimitSnapshot: () => snapshot } : {}),
       });
 
-    it('通道冷却中 ⇒ 直接拒收（可重试 + retryAfterMs），零副作用（不建单、不动编组相位）', async () => {
+    it('通道冷却中 ⇒ 直接拒收（可重试 + retryAfterMs），任务侧零副作用（不建单）+ 编组任务回 pending（task_1798037696563_18）', async () => {
       const host = makeHost(
         snapshotOf([channelOf('kimi', ['kimi'], channelView({ cooldownUntil: NOW + 3_008_000 }))])
       );
@@ -223,10 +223,18 @@ describe('熔断期间的派单前置拒绝（task_1797090875678_1）', () => {
       expect(String(thrown?.hint)).toContain('retryAfterMs');
       // 零副作用铁律：一条单都没建（不建任务 = 不派 CLI），编组任务相位原样未动。
       expect(store.getState().tasks ?? []).toEqual([]);
+      // 编组侧（@since task_1798037696563_18 更新口径）：带 mission_id 的派单被熔断门拒收 ⇒
+      //   编组任务回 pending（不再 running + 零挂载白占在制名额），并留一条写明原因的审计检查点。
+      //   旧口径是「不动编组相位」—— 那正是白占在制名额的成因；任务侧零副作用一字未改。
       expect(store.getState().missions?.[0]).toMatchObject({
         id: 'mission_live_1',
-        phase: 'running',
+        phase: 'pending',
       });
+      expect(
+        (store.getState().missions?.[0]?.checkpoints ?? []).some((checkpoint) =>
+          checkpoint.note.includes('派单失败回退')
+        )
+      ).toBe(true);
     });
 
     it('通道未熔断 ⇒ 照旧受理（任务照建）', async () => {
