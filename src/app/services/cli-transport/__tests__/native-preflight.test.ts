@@ -107,6 +107,21 @@ describe('native preflight：命令 → 包根（考据链）', () => {
     expect(resolveRequestedPackageSpec(argv)).toBe('@deepseek-ai/dsh');
   });
 
+  test('dsh 硬化后的命令行：npx -y --package <包> dsh … ⇒ 包规格仍是包名（dsh 是 bin 名不是包规格）', () => {
+    // @since task_1798056818932_30：dsh adapter 的 npx 形态已硬化成
+    //   `npx -y --package @deepseek-ai/dsh dsh --profile headless --json "<task>"`
+    //   （包名走 --package、CLI 本体名 dsh 做 command —— npm exec 拿首个位置参数当命令）。
+    // 预检要仍认得出「要装的包」= @deepseek-ai/dsh，而不是把 command 段的 dsh 当包规格。
+    const argv = ['npx', '-y', '--package', '@deepseek-ai/dsh', 'dsh', '--profile', 'headless', '--json', '任务正文'];
+    expect(resolveRequestedPackageSpec(argv)).toBe('@deepseek-ai/dsh');
+    const invocation = findNpxInvocation(argv);
+    expect(invocation).not.toBeNull();
+    expect(parseNpxPackageSpecs(argv, invocation?.start ?? 0)).toEqual({
+      specs: ['@deepseek-ai/dsh'],
+      packageArg: null,
+    });
+  });
+
   test('有 -p 时第一个位置参数是 bin 名 ⇒ 不当包规格', () => {
     const argv = ['npx', '-y', '-p', 'pkg@1.0.0', 'thebin', 'arg'];
     const invocation = findNpxInvocation(argv);
