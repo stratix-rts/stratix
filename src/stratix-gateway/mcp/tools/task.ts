@@ -3724,14 +3724,6 @@ const taskAssignToolBase: ToolSpec = {
       });
     }
 
-    // ── 改道拒收（@since task_1798051473178_18）：在 driver / 熔断各闸**之前**当场抛 ──
-    //   零副作用：不建单、不起 CLI、**不占 driver**、不动编组相位。
-    //   why 容量满是例外：容量门是更靠前的门（既有钉子：真满了 ⇒ task_capacity_exceeded）——
-    //   两道门都成立时先说容量那条 ⇒ 容量已满时把拒收留给容量门去说。
-    if (pendingRerouteReject !== null && !capacityAlreadyFull) {
-      throw pendingRerouteReject;
-    }
-
     // ── 续 WIP 派单预检（@since task_1797257833770_50）：受理前零副作用拦截「注定越界」的合同 ──
     //   作用域仅限本角色会续用的工作区；他单独立 worktree 不进本单 diff，不由本预检阻断。
     //   why 在分支前置校验**之前**：分支占用的单子本来就要拒，两个都触发时先报 WIP 越界
