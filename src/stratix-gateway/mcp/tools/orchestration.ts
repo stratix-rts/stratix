@@ -43,6 +43,15 @@ import type { McpHost, ToolSpec } from '../types';
 // 交付合并台账只读读口（@since mission_1797805713196_13）—— failed 窄门要拿台账里的既有账目
 //   做幂等判定（同 taskId 已有 merged 账目 ⇒ 不重发动作、不重记账）。
 import { readDeliveryMergeLedger } from './delivery-merge-ledger';
+// failed 留交付的**正门默认档**小件（@since task_1797989670548_3）：直调默认档的回执来源键、
+//   台账终态附加键、未成形交付的可读拒收文案、并回成功的 checkpoint 自动留痕。
+import {
+  DELIVERED_FROM_FAILED_SOURCE,
+  LEDGER_DELIVERED_FROM_FAILED_KEY,
+  noteFailedMergeCheckpoint,
+  quoteUnformedDeliveryHint,
+  quoteUnformedDeliveryRejection,
+} from './delivery-merge-failed-default';
 
 // 调用方身份取法（@since task_1797399499333_14）：「driver 入参 → 端点缺省」共用同一份实现
 //   （tools/driver-identity.ts；stratix_dispatch_policy_* 两件也用它 —— 判法只此一份）。
@@ -422,10 +431,12 @@ function judgeGateEvidence(envelope: JsonRecord): { passed: boolean; why: string
 async function recordMergeAudit(
   host: McpHost,
   line: DeliveryMergeAuditLine,
+  /** 台账行的附加键（delivered-from-failed 等终态标记；completed 主路不带，逐字不变）。 */
+  extraKeys: Record<string, unknown> = {},
 ): Promise<void> {
   if (!host.dataDir) return;
   try {
-    await appendAuditLine(host.dataDir, DELIVERY_MERGES_AUDIT_FILE_NAME, line);
+    await appendAuditLine(host.dataDir, DELIVERY_MERGES_AUDIT_FILE_NAME, { ...line, ...extraKeys });
   } catch (error) {
     // 合并 / 合并失败都是**已发生**的 git 世界动作（回退不了）—— 审计缺记只告警不拦动作
     //   （与 discard「先写后审计、审计败回退」相反侧的固有不对应性，文件头 §4 已写明）。
@@ -491,6 +502,12 @@ const serializedMerge = serializer(async (
     readonly receiptSource?: string;
     /** 回执里「接下来看哪儿」的指针（completed 主路 = 看任务结果；failed 并回 = 看未并回清单）。 */
     readonly pollTool?: string;
+    /**
+     * 台账行的附加键（@since task_1797989670548_3）：failed 正门并回带
+     *   `deliveredFromFailed: true`（delivered-from-failed 终态的可机读标记）；
+     *   completed 主路**不带**（台账行逐字不变）。
+     */
+    readonly ledgerExtraKeys?: Record<string, unknown>;
   } = {},
 ): Promise<ReturnType<typeof toToolResult>> => {
   const mergePort = requirePort(host.mergeDelivery, '合并端口', '未接执行环的宿主');
@@ -518,16 +535,20 @@ const serializedMerge = serializer(async (
   //   没给就是端点缺省身份 —— 留痕要看出是谁并的，不能只记端点。
   const actor = driver;
   const receipt = await mergePort({ branch, baseCommit, headCommit });
-  await recordMergeAudit(host, {
-    kind: 'delivery_merge',
-    at: Date.now(),
-    actor,
-    taskId,
-    branch,
-    baseCommit,
-    mergeCommit: receipt.outcome === 'merged' ? receipt.mergeCommit : null,
-    outcome: receipt.outcome,
-  });
+  await recordMergeAudit(
+    host,
+    {
+      kind: 'delivery_merge',
+      at: Date.now(),
+      actor,
+      taskId,
+      branch,
+      baseCommit,
+      mergeCommit: receipt.outcome === 'merged' ? receipt.mergeCommit : null,
+      outcome: receipt.outcome,
+    },
+    options.ledgerExtraKeys,
+  );
   if (receipt.outcome === 'failed') {
     throw new McpToolError('illegal_transition', `任务 ${taskId} 的合并失败：${receipt.detail ?? '未知死因'}`, {
       retryable: false,
@@ -666,6 +687,7 @@ export const deliveryMergeTool: ToolSpec = {
     '怎么用：task_id 必填；working tree 不干净（有未提交改动）会回 status=dirty_tree 拒收 —— 先处理现场再来；已并回回 status=already_merged（幂等回执，动作不重发）；交付内容已在基线里（交付头树与当前 HEAD 树同树）也回 already_merged（不产同树的空合并提交）。',
     '救援窄门（@since task_1797812968636_3，rescue=true；两梯证据 @since task_1797822358372_3）：任务已 failed 但交付**已被并回基线** —— 传 rescue=true 允许**补台账**（不重跑 git merge），证据两梯任一证得即放行 —— 梯一：合并台账里有该任务 outcome=merged 的账目且探针证实台账提交在当前基线血统上（merge_commit 采台账那笔）；梯二：台账没账时对信封 workspace.headCommit（交付分支头）跑同一血统探针，交付 commit 在当前基线血统上 ⇒ 已并回的 git 事实可证（merge_commit 采信封 head —— cherry-pick 手工并回的 failed 交付走这条梯，正是台账永远欠着首行账的那批）⇒ 记一笔 outcome=merged 的台账行（台账读口原样认账，未并回清单的排除立即生效），回执带 source=failed_rescued；探针证不出（不在血统 / 判不了）或信封缺 workspace 照旧拒 —— 补录不跑 git、不猜结论，git 里证不出的并回这里救不了。',
     '原生并回通道（@since task_1797854573942_16，merge_failed=true）：任务已 failed 但这次失败**留下了交付快照**（工作区分支长出过提交）⇒ 交付是可以并回基线的（典型形态：门禁全绿后死在「写交付报告」步）—— 传 merge_failed=true，本产品直接把交付并回基线并记台账，**取代**「父会话手工 git merge + rescue=true 补台账」两步绕路，回执带 source=failed_merged。资格门三道缺一不可：① 快照成形（信封 workspace.headCommit ≠ baseCommit）；② 门禁证据**不是红的**（信封里有 g2 / postMortem 段且 status ≠ passed ⇒ 拒；没有门禁段 ⇒ 放行，由你显式裁决 —— failed 任务多半死在交付复核之前，压根没有机器可核的门禁段）；③ 失败分类码不是门禁红 / 人为否决（verification_failed / write_scope_violation / delivery_evidence_incomplete / size_limit_exceeded / proxy_rejected / aborted）。任一不满足即拒（illegal_transition）—— 被门禁判死的交付绝不进主线。',
+    '正门默认档（@since task_1797989670548_3）：任务已 failed 时**不传** merge_failed / rescue 也能把留交付并回 —— 快照已成形（信封 workspace.headCommit ≠ baseCommit）⇒ 默认按交付快照处置，资格门三道与 merge_failed 全量同门（一处不绕），回执带 source=delivered-from-failed，台账行 outcome=merged 外加 deliveredFromFailed:true 的终态标记（读侧台账读口原样认账，未并回清单的排除立即生效），mission checkpoint 自动留痕并回 commit（任务仍保持 failed，failed_is_truth 不动）；快照未成形（无 headCommit / head == base / 指称不可用）⇒ 照旧拒，报错写明「没留下交付快照 —— 没有可并回的交付」。rescue 与 merge_failed 不能同时传 true（两套证据口径，同时传按 invalid_arguments 拒）。',
     '边界：只在 working tree 干净时动手 —— 绝不 stash / checkout / reset 别人的现场；不 push、不改引用、不重写历史；合并失败的现场（冲突 / 未合并路径）原样保留，错误信封带 detail + scene（现场目录），人工接手后重试；同一时刻只放一个合并进仓（进程内串行化）。',
     '边界二（@since task_1797523891956_9）：HEAD 不在分支上（detached，发版部署后的项目根就是）⇒ 直接拒收（不产没有引用指向的孤儿合并提交）；同树（交付头树 == 当前 HEAD 树）⇒ already_merged 幂等。',
     '鉴权：与 stratix_task_assign 同一把尺 —— 行使身份必须是本项目的活跃 driver，否则 driver_not_active（不可重试；身份取「driver 入参 → 端点的缺省 driver」，都没给按公共端点 external:mcp 算；审计行的 actor 就是过鉴权的那个身份）；任务信封不在当前副本作用域（instance 对不上）按 task_not_found 拒收。',
@@ -682,7 +704,7 @@ export const deliveryMergeTool: ToolSpec = {
       // merge_failed 入参（@since task_1797854573942_16）：failed 交付的**原生并回**通道 ——
       //   快照已成形 + 门禁证据绿 ⇒ 本产品自己把交付并回基线（取代「父会话手工 merge +
       //   rescue=true 补台账」两步绕路）。缺省 false（既有调用方行为逐字不变）。
-      merge_failed: { type: 'boolean', description: '可选：true = failed 交付的原生并回（这次失败留下了交付快照 ⇒ 直接并回基线并记台账；没快照 / 门禁判死 / 失败码被门禁或人工否决一律拒）', default: false },
+      merge_failed: { type: 'boolean', description: '可选：true = failed 交付的原生并回（这次失败留下了交付快照 ⇒ 直接并回基线并记台账；没快照 / 门禁判死 / 失败码被门禁或人工否决一律拒）。缺省（false）且任务已 failed ⇒ 走正门默认档：快照成形 ⇒ 并回（回执 source=delivered-from-failed、台账带 deliveredFromFailed:true、checkpoint 留痕）；快照未成形 ⇒ 拒（报错写明没有可并回的交付）', default: false },
       instance: { type: 'string', description: '可选：切到指定项目实例的作用域（缺省 = 本端点服务的那本副本）' },
       // driver 入参（@since task_1797399499333_14）：身份取「driver 入参 → 端点缺省」——
       //   端点缺省身份是**端点属性**，不是调用方属性（公共端点 external:mcp 被外部 agent 复用时，
@@ -698,6 +720,13 @@ export const deliveryMergeTool: ToolSpec = {
     const driver = resolveCallerDriver(args, host);
     authorizeDriver(host, driver);
     const taskId = requireString(args, 'task_id');
+    // 两梯窄门互斥（@since task_1797989670548_3）：rescue（补录已发生并回）与 merge_failed
+    //   （原生并回）是两套证据口径，不给并行 —— 双 true 当场 invalid_arguments（不猜意图）。
+    if (args.rescue === true && args.merge_failed === true) {
+      throw new McpToolError('invalid_arguments', 'rescue 与 merge_failed 不能同时传 true —— 补录与原生并回是两套证据口径', {
+        hint: '并回已发生只欠台账走 rescue=true；要本产品直接动手并回走 merge_failed=true 或直调默认档',
+      });
+    }
     const taskResults = requirePort(host.taskResults, '任务结果读口', '未接 service 的宿主');
     const envelope = await taskResults.get(taskId);
     if (!envelope) {
@@ -754,17 +783,21 @@ export const deliveryMergeTool: ToolSpec = {
           hint: '补录的前提是并回**真的发生过**（合并台账有账且探针证实血统）——没并回的失败交付走 stratix_task_discard_delivery 废弃',
         });
       }
-      // —— failed 原生并回通道（@since task_1797854573942_16，merge_failed=true）——
+      // —— failed 两档（@since task_1797854573942_16 显式 merge_failed=true；
+      //   @since task_1797989670548_3 直调默认档）——
       //   任务已 failed，但这次失败**留下了交付快照**（工作区分支长出过提交）⇒ 交付是**可并回**的
-      //   （真机 m35：门禁全绿后死在「写交付报告」步，父会话只能手工 `git merge --no-ff`
-      //   再 `rescue=true` 梯二补台账 —— 两步绕路；本通道一步做完：并回 + 记台账）。
+      //   （真机 m35：门禁全绿后死在「写交付报告」步）。显式裁决走 merge_failed=true；
+      //   直调（两个窄门都没传）= 默认按交付快照处置 —— 这正是本次要补的正门：
+      //   账面（mission checkpoint「交付可经 stratix_delivery_merge 并回」）与工具行为
+      //   （「还没跑完」拒收）互相矛盾，直调永远撞死。两档共用同一套资格门与落盘侧，
+      //   不新增第二套 merge 管线。
       // 资格门三道（缺一不可，宁可拒也不把**被否定**的交付塞进主线）：
       //   ① **快照成形**（交付状态维的判据单源：core 侧 failed-delivery-disposition.ts）；
       //   ② **没有红的门禁证据**（g2 / 验尸段存在且 status ≠ passed ⇒ 拒；没有证据 ⇒ 放行，
-      //      由父会话显式裁决 —— failed 任务多半死在交付复核之前，压根没有机器可核的门禁段，
-      //      真机 m35 就是这一形态：worker 自跑门禁全绿，但信封里没有 g2 段）；
+      //      由父会话裁决 —— 显式 merge_failed=true 是裁决动作；直调默认档沿用同一道门的
+      //      同一判据，门禁**没判** ≠ 门禁判死）；
       //   ③ **失败码不是门禁红 / 人为否决**（交付本身被否定的，不许并回）。
-      if (envelope.status === 'failed' && args.merge_failed === true) {
+      if (envelope.status === 'failed') {
         const record = envelope as JsonRecord;
         const workspace = record.workspace as JsonRecord | null | undefined;
         const headCommit = typeof workspace?.headCommit === 'string' && workspace.headCommit.trim().length > 0
@@ -774,8 +807,8 @@ export const deliveryMergeTool: ToolSpec = {
           ? workspace.baseCommit.trim()
           : null;
         if (failedDeliveryState({ headCommit, baseCommit }) !== 'formed') {
-          throw new McpToolError('illegal_transition', `任务 ${taskId} 已 failed，且这次失败没留下交付快照 —— 没有可并回的交付`, {
-            hint: '零交付的失败没有东西可并（编组任务回 pending 可重派）；真要宣告作废走 stratix_task_discard_delivery',
+          throw new McpToolError('illegal_transition', quoteUnformedDeliveryRejection(taskId), {
+            hint: quoteUnformedDeliveryHint(),
           });
         }
         const failureCode = typeof record.failureCode === 'string' ? record.failureCode : null;
@@ -790,15 +823,32 @@ export const deliveryMergeTool: ToolSpec = {
             hint: '门禁判死的交付不进主线；先让 worker 补齐交付物再重派（或走 stratix_task_discard_delivery 废弃）',
           });
         }
-        // 豁免重 settle（m30-R2）：原生并回成功（serializedMerge 失败时抛 McpToolError，
-        //   走不到 settle —— 失败现场不评、不关单）。
-        const failedMergeReceipt = await serializedMerge(host, record, taskId, driver, {
+        // 两档分岔只影响**回执来源键 / 台账附加键**（资格门与落盘侧一处不绕）：
+        //   显式裁决 = 回执 source=failed_merged（既有形状逐字不变）；
+        //   直调默认档 = 回执 source=delivered-from-failed + 台账行带 deliveredFromFailed:true
+        //   （「不再永远挂 failed」的终态标记；读侧台账读口原样认 outcome=merged）。
+        const explicitRuling = args.merge_failed === true;
+        // 并回动作（serializedMerge 失败时抛 McpToolError，走不到 settle / 留痕 ——
+        //   失败现场不评、不关单、不留痕）。
+        const receipt = await serializedMerge(host, record, taskId, driver, {
           gateEvidence: gate,
-          receiptSource: 'failed_merged',
+          receiptSource: explicitRuling ? 'failed_merged' : DELIVERED_FROM_FAILED_SOURCE,
           pollTool: 'stratix_unmerged_deliveries',
+          ...(explicitRuling ? {} : { ledgerExtraKeys: { [LEDGER_DELIVERED_FROM_FAILED_KEY]: true } }),
         });
+        // checkpoint 自动留痕并回 commit（@since task_1797989670548_3，SPEC ②）：镜像里查不到
+        //   归属 ⇒ 静默跳过（零放大）；already_merged / dirty_tree（status ≠ merged）不留痕、
+        //   如实跳过 —— 留痕只记「真的并上了」的事实。
+        const receiptEnvelope = receipt.structuredContent as
+          | { ok: boolean; data?: { status?: string; merge_commit?: string | null } }
+          | undefined;
+        const mergeCommit = receiptEnvelope?.ok === true && receiptEnvelope.data?.status === 'merged'
+          ? receiptEnvelope.data.merge_commit ?? null
+          : null;
+        noteFailedMergeCheckpoint(host, taskId, mergeCommit);
+        // 豁免重 settle（m30-R2）：并回成功后再评一次交付挂的编组任务。
         await settleExemptDeliveriesOnMerge(host, taskId);
-        return failedMergeReceipt;
+        return receipt;
       }
       throw new McpToolError('illegal_transition', `任务 ${taskId} 还没跑完（当前状态 ${envelope.status}）—— 交付还没成形`, {
         hint: '等它到 completed 再并；失败交付走 stratix_task_discard_delivery',
