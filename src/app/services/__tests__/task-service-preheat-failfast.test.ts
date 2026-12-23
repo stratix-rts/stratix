@@ -9,12 +9,19 @@
  *   ③ **预热失败 + dispatch-policy 配置 opt-in ⇒ 放行**；
  *   ④ **预热成功 ⇒ 放行**（既有语义不回归）；
  *   ⑤ **dispatch-policy 读口抛错 ⇒ 按关处理**（fail closed ⇒ 拒派）。
+ *   ⑥ **探针「先 message 后 error」⇒ 拒派**（@since task_1798047479085_7）：
+ *      实证形态（R1 task_1798039897456_25）—— 探针先见 message 再见 error ⇒ 修复前
+ *      回执 ok=true ⇒ 派单侧放行 ⇒ 会话面留下「执行开始」；修复后探针撤销 ok ⇒ 拒派，
+ *      **会话面没有「执行开始」**（进程压根没拉起，不许留「这单跑过」的假痕迹）；
+ *   ⑦ **无可用池 ⇒ 快速失败、零二次 spawn**：池里没有第二个可接手的角色 ⇒
+ *      拒派即终态（不重拉、不改道、正式活一次都没发出去）。
  *
- * 手法：照既有车道夹具（假 transport + 真 store / 真 task manager）——
+ * 手法：照既有车道夹具（假 transport + 真 store / 真 task manager + 真会话域）——
  *   验的就是**派单侧真实通路**（车道表 → 预热接线 → 处置口径 → 正式 spawn）。
  */
 
 import { resetBus } from '../../../core/bus';
+import { createSessionManager, type SessionEvent } from '../../../core/session';
 import { createStore, type CoreStore } from '../../../core/store';
 import { createTaskManager } from '../../../core/task';
 import type {
@@ -62,6 +69,16 @@ const PING_FAILED: TransportEvent = {
   code: 'cli_error',
 };
 
+/**
+ * 预热 ping 的**实证形态**（@since task_1798047479085_7）：openclaw 的 exec 信封里
+ * `final` 与 `error` 同时存在，按数组序**先 yield message 再 yield error** ⇒
+ * 探针先见 message（曾把 ok 置 true）再见 error（只改 detail）⇒ 回执 ok=true 而 detail 报败。
+ */
+const PING_MESSAGE_THEN_ERROR: TransportEvent[] = [
+  { type: 'message', text: '好' },
+  { type: 'error', message: '端点挂载失败：连接被拒绝', code: 'cli_error' },
+];
+
 /** 一次 spawn 的记账。 */
 interface SpawnRecord {
   readonly prompt: string;
@@ -99,6 +116,8 @@ interface Harness {
   readonly store: CoreStore;
   readonly calls: SpawnRecord[];
   readonly lines: string[];
+  /** 会话面事件（@since task_1798047479085_7）—— 「会话面无『执行开始』」这条断言读它。 */
+  readonly sessionEvents: SessionEvent[];
   start(): void;
   seed(characterId: string, prompt: string): CharacterTask;
   statusOf(taskId: string): CharacterTask['status'] | undefined;
@@ -130,10 +149,23 @@ function makeHarness(
   });
   const { factory, calls } = makeFactory(scripts);
   const lines: string[] = [];
+  // 会话域（@since task_1798047479085_7）：真 store + 真 manager + 事件信封截下来（不碰 SQLite）——
+  //   「会话面无『执行开始』」读它：进程没拉起就不该留「这单跑过」的假痕迹。
+  const sessionEvents: SessionEvent[] = [];
+  const sessions = createSessionManager({
+    store,
+    persist: {
+      persistSession: () => undefined,
+      persistEvent: (event) => {
+        sessionEvents.push(event);
+      },
+    },
+  });
   const service = createTaskService({
     getState: () => store.getState(),
     createTransport: factory,
     taskManager: manager,
+    sessions,
     logger: (line) => lines.push(line),
     ...(optIn?.preheatDegradeAllowed !== undefined
       ? { preheatDegradeAllowed: optIn.preheatDegradeAllowed }
@@ -148,6 +180,7 @@ function makeHarness(
     store,
     calls,
     lines,
+    sessionEvents,
     start: () => {
       harnessStops.push(service.start());
     },
@@ -269,5 +302,56 @@ describe('TaskService 车道预热：失败后缺省拒派（task_1797807603173_
     // 这一条只钉「两层怎么合成」；取值面的语义在 cli-transport/lane-warmup-failfast.test.ts。
     const both: LaneWarmupDegradeOptIn = { dispatchParameter: true, dispatchPolicy: false };
     expect(both.dispatchParameter === true || both.dispatchPolicy === true).toBe(true);
+  });
+
+  test('⑦ 预热「先 message 后 error」⇒ 任务 failed、会话面无「执行开始」、reason 含「预热失败:」', async () => {
+    // 实证形态（R1 task_1798039897456_25）：探针先见 message（曾把 ok 置 true）再见 error。
+    //   修复前：回执 ok=true ⇒ 派单侧只看 ok ⇒ 放行正式 spawn ⇒ 会话面留下「执行开始」（带病执行）；
+    //   修复后：探针撤销 ok ⇒ 缺省拒派 ⇒ 任务落 failed、**会话面没有「执行开始」**。
+    const h = makeHarness([scripted(...PING_MESSAGE_THEN_ERROR), scripted(DONE)]);
+    h.start();
+
+    const task = h.seed('ch-qimo', '正式活');
+    await waitFor(() => h.statusOf(task.id) === 'failed', '预热报败 ⇒ 任务落 failed');
+
+    // 正式活**根本没发出去**（只有那一次 ping ⇒ 不烧满超时）。
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0]?.prompt).toBe(LANE_QWEN_PING_PROMPT);
+
+    // 会话面**没有**「执行开始」—— 进程压根没拉起，不许留「这单跑过」的假痕迹。
+    const labels = h.sessionEvents
+      .filter((event) => event.type === 'step')
+      .map((event) => (event.payload as { label?: string }).label);
+    expect(labels.filter((label) => label === '执行开始')).toHaveLength(0);
+    // 如实记了「预热未完成（拒派）」这一步（预热过程在会话面看得见）。
+    expect(labels).toContain('车道预热未完成（拒派）');
+
+    // 失败原因：半角冒号的失败标记 + 车道名 + 探针给的失败原因。
+    const output = h.outputOf(task.id) ?? '';
+    expect(output).toContain('预热失败:');
+    expect(output).toContain('qwen');
+    expect(output).toContain('连接被拒绝');
+  });
+
+  test('⑧ 无可用池 ⇒ 快速失败、零二次 spawn（池里没有第二个可接手的角色）', async () => {
+    // 「无可用池」：角色池里只有出错的砌墨一个人 —— 预热报败后**没有**第二个角色可接手
+    //   ⇒ 拒派即终态（不重拉、不改道、正式活一次都没发出去）。
+    const h = makeHarness([scripted(PING_FAILED), scripted(DONE)]);
+    h.start();
+
+    const task = h.seed('ch-qimo', '正式活');
+    await waitFor(() => h.statusOf(task.id) === 'failed', '预热报败 ⇒ 任务落 failed');
+
+    // 零二次 spawn：只有那一次 ping（脚本里的第二段 = 正式活 —— 它压根没被消费）。
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0]?.prompt).toBe(LANE_QWEN_PING_PROMPT);
+
+    // 没人改道接手：池里只有这一条任务（角色池没有第二个可接手的角色）。
+    expect(h.store.getState().tasks ?? []).toHaveLength(1);
+
+    // 失败原因：失败标记 + 车道名（缺省拒派口径）。
+    const output = h.outputOf(task.id) ?? '';
+    expect(output).toContain('预热失败:');
+    expect(output).toContain('qwen');
   });
 });
