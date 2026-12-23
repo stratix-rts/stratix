@@ -70,7 +70,7 @@
     "dist",
     "**/*.test.ts",
     "**/*.spec.ts",
-            // >>> repo-split build face (generated) >>>
+                            // >>> repo-split build face (generated) >>>
     "src/hud/**",
     "src/world/**",
     "src/electron/**",

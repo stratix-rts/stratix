@@ -42,8 +42,40 @@ import { fileURLToPath } from 'node:url';
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '..');
 
-/** 需要物化的 World 面目录（相对仓库根）。 */
-const WORLD_DIRS = ['src/electron', 'src/hud', 'src/world'];
+/** 需要物化的 World 面目录（相对仓库根）。
+ *  src/app @since task_1798026126645_10：迁移段二把 src/app 的 World 面正本（main/fx/demo/dev/services
+ *  World 侧）文件级删出主仓后，主仓残留用例仍 import 它们（remote-store / game-save-coordinator /
+ *  fx-code-pixelfx 实测 TS2307）⇒ dev 回退物化面必须覆盖 src/app，否则主仓全量 jest 开红窗。
+ *  why 整目录而非散件白名单：WIP 175c574c 删的是文件级清单，散件枚举追不平后续迁移波。 */
+const WORLD_DIRS = ['src/electron', 'src/hud', 'src/world', 'src/spike', 'src/app'];
+
+/**
+ * 不在 WORLD_DIRS 里、但主仓测试/类型程序**实际引用**的 World 面散件白名单
+ * （@since task_1798022358007_7 残项⑦）。追加条目前先在主仓 grep 引用面，只物化真实被引用的；
+ * why 白名单而不是整目录：src/app/dev 下其余 dev 玩具入口（fx-code-dev / hello-loop 等）
+ *   主仓类型程序不需要，多物化反而拖累全量门禁面。
+ */
+const WORLD_EXTRA_FILES = ['src/app/dev/global.d.ts',
+  // @since task_1798026126645_10：三份根级散件随迁移段二正本迁 world；主仓 browser-node
+  // build gate 用例与 vite build 仍按根路径加载 ⇒ 缺物化 = vite「Could not resolve …/vite.config.ts / index.html」。
+  'vite.config.ts', 'playwright.config.ts', 'index.html'];
+
+/**
+ * 整包物化的「vendored runtime 包」目录（@since task_1798022358007_7 残项⑦）。
+ * why 与 WORLD_DIRS 分开：这些目录带 **dist 构建产物**（对端仓 gitignore，`git ls-files`
+ *   看不到）⇒ 权威清单不能只按 ls-files，须从对端**磁盘**枚举合并；且不进清理兜底之外的
+ *   主目录面 —— 根级 spike/ 下还有与本仓无关的实验产物（bench/blender/results），整目录
+ *   进 WORLD_DIRS 会把它们当残留误删（cpSync 只写文件不清目录，误删在 cleanup 循环）。
+ * 现有成员：ply2d（src/spike/planet-lod 与 src/world/scenes/spike 的 import 真实指向它，
+ *   缺物化 = TS2307 ×4，见本仓 typecheck 基线）。
+ */
+const WORLD_EXTRA_DIRS = ['spike/vendor/ply2d/package',
+  // @since task_1798026126645_10：vendor/pixelfx 随迁移段二整包迁 world（gitignore 的 dist 也随盘）
+  //   ⇒ jest 别名 <rootDir>/vendor/pixelfx/src/fx/*（jest.config.js:71）与 vite 同口径需要它回位。
+  'vendor/pixelfx',
+  // assets/fx @since task_1798026126645_10：dev 态 fx 快照素材（world 端 tracked，主仓端整目录迁出）
+  //   ⇒ fx-dev-snapshot 等用例 scandir <rootDir>/assets/fx ENOENT。
+  'assets/fx'];
 
 /**
  * 物化时跳过的文件（用例归 World 仓所有；夹具不跳）。
@@ -210,16 +242,44 @@ function main() {
 
   // 本仓已经跟踪的文件**不物化**（避免覆盖主仓自己的源码）
   const ownTracked = new Set((gitFiles(REPO_ROOT, ['ls-files', '-z']) ?? '').split('\0').filter(Boolean));
+  // 例外：索引里仍挂着但**工作树已删**的路径（`git ls-files --deleted`）= 主仓已放弃归属
+  //   （迁出波文件级删除，如 ply2d → world 仓）⇒ 不算「自有源码」，允许物化为 dev 回退副本。
+  //   why 必须豁免：删除波只动工作树（本仓 gitdir 只读，索引无法更新）⇒ 这些路径仍在
+  //   `git ls-files` 里，不豁免则回退件永远物化不出来（ply2d 实测：缺它 = typecheck TS2307 ×4）。
+  //   物化副本与 HEAD 内容一致（blob 同源）⇒ git status 对它们不可见，删除清单语义不受扰。
+  const deletedFromWorktree = new Set(
+    (gitFiles(REPO_ROOT, ['ls-files', '--deleted', '-z']) ?? '').split('\0').filter(Boolean),
+  );
+
+  // vendored runtime 包：ls-files 看不到 dist 构建产物 ⇒ 从对端磁盘枚举合并（仅这些目录）。
+  const seen = new Set(worldFiles);
+  for (const dir of WORLD_EXTRA_DIRS) {
+    for (const rel of listFiles(worldRoot, dir)) {
+      if (!seen.has(rel)) {
+        worldFiles.push(rel);
+        seen.add(rel);
+      }
+    }
+  }
 
   const wanted = worldFiles.filter((f) => {
-    if (!WORLD_DIRS.some((d) => f === d || f.startsWith(`${d}/`))) return false;
-    if (ownTracked.has(f)) return false;
+    const inDirs = WORLD_DIRS.some((d) => f === d || f.startsWith(`${d}/`));
+    const isExtraFile = WORLD_EXTRA_FILES.includes(f);
+    const isExtraDir = WORLD_EXTRA_DIRS.some((d) => f === d || f.startsWith(`${d}/`));
+    if (!inDirs && !isExtraFile && !isExtraDir) return false;
+    if (ownTracked.has(f) && !deletedFromWorktree.has(f)) return false;
     if (SKIP_PATTERNS.some((re) => re.test(f))) return false;
     return true;
   });
 
   // ---- 清掉上一次物化的残留（只清 World 面那几个目录里的「非跟踪文件」）
-  for (const dir of WORLD_DIRS) {
+  for (const dir of [...WORLD_DIRS, ...WORLD_EXTRA_DIRS]) {
+    // src/app 不清（@since task_1798026126645_10）：isolate-replay 复验闭环的钻孔
+    //   （tests/contract/isolate-replay-face-gate.test.ts）把「面树内未登记文件」钉在
+    //   src/app/demo/rogue.ts，其红触发依赖「sync 清不掉它」⇒ 清理会拆了钻孔的判别力。
+    //   why 可以不清：src/app 的物化副本全部与主仓 HEAD blob 同源（删除清单语义不受扰，
+    //   实测 git status 无 ?? 行），陈旧副本的卫生由面 gate / 交付面兜底。
+    if (dir === 'src/app') continue;
     const abs = join(REPO_ROOT, dir);
     if (!existsSync(abs)) continue;
     for (const rel of listFiles(REPO_ROOT, dir)) {

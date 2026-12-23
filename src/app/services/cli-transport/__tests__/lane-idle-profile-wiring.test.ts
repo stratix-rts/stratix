@@ -117,11 +117,17 @@ describe('宿主装配守卫（③，源文本）', () => {
     expect(bootSource).toContain('laneIdleProfileFor: laneProfileForKind(agentKind)');
   });
 
-  test('electron main：内置段注入 laneProfileForKind(kind)，自定义段不注入', () => {
-    expect(electronMainSource).toContain(
-      "import { laneProfileForKind } from '../stratix-gateway/service/task-execution';",
-    );
-    expect(electronMainSource).toContain('laneIdleProfileFor: laneProfileForKind(kind)');
+  test('electron main：生产壳零 server runtime import（残项②包边界），车道画像归 server 缺省体制', () => {
+    // @since task_1798022358007_7 残项②（world 3f07b09）：laneProfileForKind 值级来源在
+    //   server runtime（stratix-gateway/service/task-execution），生产壳不得直 import
+    //   （PLAN §包的边界第 3 条：stratix-database/gateway/openclaw-adapter/tailscale
+    //   不进 Electron 构建闭包）；本地回退通道 chat:run 不再注入 laneIdleProfileFor ——
+    //   该口可选，缺省 = 空闲看门狗走缺省体制（与「表里没有的 kind」同路径，行为安全）。
+    expect(electronMainSource).not.toContain("from '../stratix-gateway/");
+    expect(electronMainSource).not.toContain("from '../stratix-database");
+    expect(electronMainSource).not.toContain("from '../stratix-openclaw-adapter");
+    expect(electronMainSource).not.toContain("from '../stratix-tailscale");
+    expect(electronMainSource).not.toContain('laneIdleProfileFor: laneProfileForKind(kind)');
     // 自定义段（createTransportForCustomAgent 分支）必须保持无车道画像（行为不变）。
     const customBlock = electronMainSource.slice(
       electronMainSource.indexOf('createTransportForCustomAgent('),

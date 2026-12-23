@@ -19,10 +19,11 @@ export const ISOLATION_REPLAY_SECTION_HEADING = '## 负载伪红定性判据（�
 /** 权威口径命令（文档里必须逐字出现这一行 —— 契约测试据此钉住「文档 ⇄ 脚本不漂移」）。 */
 export const ISOLATION_REPLAY_CANONICAL_COMMAND = 'node scripts/isolate-replay-check.mjs --rounds 2';
 
-/** 目标套件（仓内相对路径）：指纹套件 + battlefield e2e 套件。 */
+/** 目标套件（仓内相对路径）：指纹套件。
+ *  battlefield e2e 套件 @since task_1798026126645_10 已随迁移段二归 stratix-world
+ *  （move-manifest.md:445 裁定，主仓文件级删除）⇒ 从本名单除名；其隔离复跑归 world 仓口径。 */
 export const ISOLATION_REPLAY_TARGET_SUITES: readonly string[] = [
   'src/app/__tests__/task-engine-source-resolution.test.ts',
-  'src/app/__tests__/battlefield-play-layer.e2e.test.ts',
 ];
 
 /**
