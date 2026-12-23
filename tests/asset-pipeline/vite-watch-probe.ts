@@ -41,6 +41,16 @@ const ROOT = resolve(__dirname, '../..');
 /** 探针目录名（放在真实运行时路径下，证明「那条路径」被排除了）。 */
 const PROBE_DIR_NAME = '__vite_watch_probe__';
 
+/**
+ * vite 依赖预构建的缓存目录（探针内联指定，task_1798011399418_1 环境适配）。
+ * why 不能用默认的 `node_modules/.vite`：任务 worktree 的 node_modules 是指向
+ *   共享检出的**只读软链**，预构建写入 `node_modules/.vite/deps` 直接 EROFS
+ *   （探针起不来）。把缓存重定向进仓库内 scratch（gitignored，收尾自动清理），
+ *   预构建写入不落在共享检出上；只影响预构建产物的落盘位置，
+ *   不影响 watcher 排除 / publicDir / base / proxy 这四类被断言的解析结果。
+ */
+const PROBE_CACHE_DIR = join(ROOT, '.stratix-scratch', 'vite-cache');
+
 /** chokidar 的 watcher 表面（只用到我们需要的几个方法）。 */
 interface WatcherLike {
   on(event: string, listener: (...args: unknown[]) => void): unknown;
@@ -188,7 +198,7 @@ async function main(): Promise<void> {
   try {
     // ② 解析仓库的 vite 配置 —— 证明排除规则**真的进了 vite 配置**。
     const resolved = await resolveConfig(
-      { configFile: join(ROOT, 'vite.config.ts'), root: ROOT },
+      { configFile: join(ROOT, 'vite.config.ts'), root: ROOT, cacheDir: PROBE_CACHE_DIR },
       'serve',
     );
     const ignoredRaw = resolved.server.watch?.ignored;
@@ -203,6 +213,7 @@ async function main(): Promise<void> {
     server = await createServer({
       configFile: join(ROOT, 'vite.config.ts'),
       root: ROOT,
+      cacheDir: PROBE_CACHE_DIR,
       server: { middlewareMode: true },
     });
 
