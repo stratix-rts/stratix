@@ -2,7 +2,7 @@
  * 单测：**dsh（DeepSeek Harness）adapter**（@since v3.33 / task_088）。
  *
  * 覆盖四块：
- *   1. 拼参数 —— `npx -y @deepseek-ai/dsh --profile headless --json "<task>"`；
+ *   1. 拼参数 —— `npx -y --package @deepseek-ai/dsh dsh --profile headless --json "<task>"`；
  *      **会话 id 原样透传**（`--session-id`，不解释不改写）；
  *   2. 解析 —— 喂实测拿到的 NDJSON 运行事件，断言公共事件序列
  *      （dsh 私有事件 → 公共词汇表 message / tool_use / tool_result / session / error）；
@@ -36,11 +36,44 @@ import { AGENT_KIND_LABELS } from '../../hud/screens/onboarding-catalog';
 // 1. 拼参数
 // ============================================================================
 
+/**
+ * dsh argv 里**带值**的旗标（值紧跟在旗标后面 ⇒ 判「位置参数」时必须连值一起跳过）。
+ * @since task_1798056818932_30：npx 形态把包名搬进了 `--package` ⇒ 位置参数的算法要认它。
+ */
+const DSH_VALUE_FLAGS = new Set([
+  '--package',
+  '--profile',
+  '--patch',
+  '--add-dir',
+  '--session-id',
+]);
+
+/**
+ * argv 里的**位置参数**（旗标与旗标的值都不算）——「首个非旗标段」就是它的第 0 个。
+ * why 要这个口径：npm exec 把**首个位置参数**当**要跑的命令**
+ *   ⇒ 位置参数位上必须是 CLI 本体名（`dsh`），不是 npm 包名（R2 战报 §2.1 的退化机制）。
+ */
+function positionalsOf(args: readonly string[]): readonly string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i] ?? '';
+    if (DSH_VALUE_FLAGS.has(token)) {
+      i += 1; // 带值旗标：连它的值一起跳过
+      continue;
+    }
+    if (token.startsWith('-')) continue; // 布尔旗标（如 -y）
+    out.push(token);
+  }
+  return out;
+}
+
 describe('dsh.buildArgs：headless one-shot 形态', () => {
-  test('默认：npx -y <包> --profile headless --json + 任务文本', () => {
+  test('默认：npx -y --package <包> dsh --profile headless --json + 任务文本', () => {
     expect(createDshAdapter().buildArgs('回复 pong')).toEqual([
       '-y',
+      '--package',
       '@deepseek-ai/dsh',
+      'dsh',
       '--profile',
       'headless',
       '--json',
@@ -57,13 +90,22 @@ describe('dsh.buildArgs：headless one-shot 形态', () => {
 
   test('包名 / profile 可覆盖（便于指向内网镜像或别的 profile）', () => {
     const args = createDshAdapter({ packageName: '@mirror/dsh', profile: 'headless-x' }).buildArgs('go');
-    expect(args).toEqual(['-y', '@mirror/dsh', '--profile', 'headless-x', '--json', 'go']);
+    expect(args).toEqual([
+      '-y',
+      '--package',
+      '@mirror/dsh',
+      'dsh',
+      '--profile',
+      'headless-x',
+      '--json',
+      'go',
+    ]);
   });
 
   test('多词 prompt 保持单个 argv 元素（不被拆词）', () => {
     const args = createDshAdapter().buildArgs('run the tests');
     expect(args[args.length - 1]).toBe('run the tests');
-    expect(args).toHaveLength(6);
+    expect(args).toHaveLength(8);
   });
 
   test('角色级模型绑定（task_254_02）：dsh **不映射** model（argv 逐字不变）', () => {
@@ -72,6 +114,47 @@ describe('dsh.buildArgs：headless one-shot 形态', () => {
     expect(createDshAdapter().buildArgs('回复 pong', { model: 'glm-5.4' })).toEqual(
       createDshAdapter().buildArgs('回复 pong')
     );
+  });
+});
+
+// ============================================================================
+// 1b. 运行器形态回归钉（@since task_1798056818932_30）
+//     npx 形态硬化：包名走 --package、CLI 本体名 dsh 做 command（npm exec 拿首个
+//     位置参数当**命令** ⇒ 裸包名会被 sh -c 退化 ⇒ exit 127、零事件零字节）。
+// ============================================================================
+
+describe('dsh.buildArgs：运行器形态回归钉（npx 硬化 · local 零变化）', () => {
+  test('npx 形态：首个非旗标段 = dsh 本体名，且 --package 后紧跟包名', () => {
+    const args = createDshAdapter().buildArgs('回复 pong');
+    // ① --package 后紧跟包名（包名不再裸奔在位置参数位上）。
+    const packageIndex = args.indexOf('--package');
+    expect(packageIndex).toBeGreaterThan(-1);
+    expect(args[packageIndex + 1]).toBe('@deepseek-ai/dsh');
+    // ② 首个非旗标段（位置参数位）= CLI 本体名 dsh —— npm exec 把它当**要跑的命令**。
+    expect(positionalsOf(args)[0]).toBe('dsh');
+    // ③ 退化形态的指纹：包名不许出现在位置参数位上。
+    expect(positionalsOf(args)).not.toContain('@deepseek-ai/dsh');
+    // ④ 命令名后面才是 dsh 自己的旗标（--profile / --json / 任务文本）。
+    expect(args.indexOf('dsh')).toBeLessThan(args.indexOf('--profile'));
+    expect(args[args.length - 1]).toBe('回复 pong');
+  });
+
+  test('npx 形态：命令名恒为 dsh 本体名（与 npm 包名解耦 —— 包名可指向内网镜像）', () => {
+    const args = createDshAdapter({ packageName: '@mirror/dsh' }).buildArgs('go');
+    expect(positionalsOf(args)[0]).toBe('dsh');
+    expect(args[args.indexOf('--package') + 1]).toBe('@mirror/dsh');
+  });
+
+  test('local 形态：argv 逐字不变（本次硬化对 local 零回归）', () => {
+    const adapter = createDshAdapter({ dshRunner: 'local' });
+    const args = adapter.buildArgs('回复 pong');
+    expect(args).toEqual(['--profile', 'headless', '--json', '回复 pong']);
+    // local 形态压根不碰 npm 包：--package 与包名都不许出现，binary 是 dsh 本体。
+    expect(args).not.toContain('--package');
+    expect(args).not.toContain('@deepseek-ai/dsh');
+    expect(adapter.binary).toBe('dsh');
+    // 位置参数位上仍然是**任务文本**（local 形态没有 command 段）。
+    expect(positionalsOf(args)[0]).toBe('回复 pong');
   });
 });
 
@@ -200,7 +283,9 @@ describe('dsh runtime：假进程工厂三条路径', () => {
     expect(fake.calls[0].command).toBe('npx');
     expect(fake.calls[0].args).toEqual([
       '-y',
+      '--package',
       '@deepseek-ai/dsh',
+      'dsh',
       '--profile',
       'headless',
       '--json',

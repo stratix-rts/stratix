@@ -1,6 +1,6 @@
 /**
  * 文件职责：**DeepSeek Harness（dsh）** 的 CLI adapter —— 把
- *   `npx -y @deepseek-ai/dsh --profile headless --json "<task>"` 的 NDJSON 运行事件流
+ *   `npx -y --package @deepseek-ai/dsh dsh --profile headless --json "<task>"` 的 NDJSON 运行事件流
  *   翻译成公共 TransportEvent。
  *   契约依据：docs/DSH-INTEGRATION-PLAN.md §1（桥 A）+ 本机实测记录
  *   （.long-run-agent/tasks/task_088.md「契约实测记录」）。
@@ -12,7 +12,7 @@
  *   3. 在 adapter 里记状态 —— 解析是纯函数，状态在 runtime。
  *
  * ============ dsh headless 契约（实测，2026-11-02）============
- *   - 启动：`npx -y @deepseek-ai/dsh --profile headless --json "<task>"`（profile 缺省会被 dsh
+ *   - 启动：`npx -y --package @deepseek-ai/dsh dsh --profile headless --json "<task>"`（profile 缺省会被 dsh
  *     自动从内置模板铺出来，DSH_HOME 下没有 profiles/headless 也能跑 —— 实测新建 DSH_HOME 首次跑通）；
  *   - `--json` = stdout 吐**换行分隔的运行事件**；不带 `--json` 时 stdout 只有最终答案、诊断走 stderr；
  *   - 事件形状（实测 + dsh-headless@0.2.1-rc.5 源码 projectJsonRun 双向印证）：
@@ -29,6 +29,23 @@
  *       {"type":"error","message":"<致命错误>"}              （顶层错误事件；dsh 随后 exit 1）
  *   - 会话恢复：`--session-id <id>` 认领已持久化的 Session（会话 id 原样透传，不解释不改写）；
  *   - 退出码：成功 0；失败（如缺 API key）1，且 stderr 有一行 `dsh: <CODE>: <原因>`。
+ *
+ * ============ 运行器形态：npx 形态的 --package 硬化（@since task_1798056818932_30）============
+ *   - 事实：npm exec 把**首个位置参数**当**要跑的命令** ⇒ `npx -y @deepseek-ai/dsh …` 会退化成
+ *     `sh -c "@deepseek-ai/dsh …"` ⇒ exit 127、零事件零字节（R2 战报 §2.1 实测）。
+ *   - 结论：npx 形态**必须**把包名放进 `--package`、把 CLI 本体名 `dsh` 放在 command 位 ——
+ *     `npx -y --package @deepseek-ai/dsh dsh --profile headless --json "<task>"`
+ *     （真机对照：这一形态 npm 抓取 packument 并完整吐事件流；local 运行器 `dsh --profile …`
+ *     exit 0 完整事件流 —— 两者均见 R2 战报 §2.1）。
+ *   - 范围（R3 §4.2 收编）：线上 `STRATIX_DSH_RUNNER=local` 本来就设置着 ⇒ npx 形态退化**不是**
+ *     线上秒死的机制；但它是**已实证的潜在缺陷**（形态一旦被启用必死）⇒ 本单只硬化该形态，零语义扩张。
+ *   - **观察方式（怎么确认形态真的硬化到位）**：本 adapter 只拼 argv ⇒ 形态对不对只能靠实机观察。
+ *     观察口 = R3 补的 spawn 留痕（runtime.ts 的 formatSpawnTrace；零事件终局那一档才打，R3 §3.3）：
+ *       journalctl --user -u stratix-autopilot.service | grep spawn_trace
+ *     一行 spawn_trace 里带本轮**实际**那份 argv ⇒ 形态当场可查：
+ *       硬化后：argv=npx -y --package @deepseek-ai/dsh dsh --profile headless --json <prompt 正文省略>
+ *       退化指纹：argv=npx -y @deepseek-ai/dsh --profile headless --json <prompt 正文省略>
+ *         （包名裸奔在位置参数里 ⇒ npm exec 把它当命令 ⇒ exit 127、零事件零字节）。
  *
  * ============ 模型端点覆盖层与凭据（@since task_219，dsh 0.2.2-rc.5 实测）============
  *   - `--patch <path>`（可重复）：在 profile 层之后**叠加一层 YAML** ⇒ 可声明一条 pi-ai 不认识的
@@ -153,20 +170,31 @@ export { DSH_PACKAGE_NAME, DSH_VERSION_PROBE_ARGS };
 export const DSH_HEADLESS_PROFILE = 'headless';
 
 /**
- * dsh 的运行器：dsh 不装全局也能跑 —— 走 `npx -y <包名>`（npx 命中 PATH 上的 dsh 时直接跑它，
- * 否则按需把包装进 npx 缓存）。故 adapter 的 binary 是 npx，不是 dsh。
+ * dsh 的运行器：dsh 不装全局也能跑 —— 走 `npx -y --package <包名> dsh`（npx 命中 PATH 上的 dsh 时
+ * 直接跑它，否则按需把包装进 npx 缓存）。故 adapter 的 binary 是 npx，不是 dsh。
+ * why 是 `--package` 而不是裸包名（@since task_1798056818932_30）：npm exec 把首个位置参数当**命令**
+ *   ⇒ 裸包名会被 `sh -c` 退化 ⇒ exit 127（详见文件头「运行器形态」一节）。
  */
 export const DSH_RUNNER_BINARY = 'npx';
 
 /**
  * 本地 dsh 的二进制名（@since task_219）—— 运行器切到 `local` 时用它。
- * why 要这条快路径：本机实测 `npx -y @deepseek-ai/dsh --version` 冷启动 **81 秒**，
+ * why 要这条快路径：本机实测 npx 形态冷启动 **81 秒**（成本在 npm 抓包那一段 ⇒ 与包名怎么传无关），
  *   而 PATH 上已装 dsh（mise 装的 0.2.2-rc.5）时直接跑它是秒级。
  * @since task_1797712743974_1：常量本体迁到 dsh-probe.ts（DSH_LOCAL_PROBE_BINARY），
  *   与探测侧共引同一份叶子 —— 探测与运行不再两张皮（mission_1797708716575_2）。
  *   这里转发导出保持既有公共面（cli-transport/index 的再出口）与运行时行为零改动。
  */
 export const DSH_LOCAL_BINARY = DSH_LOCAL_PROBE_BINARY;
+
+/**
+ * dsh 的 CLI 本体名（bin 名）—— npx 运行器形态下它是**要跑的 command**（@since task_1798056818932_30）。
+ *
+ * why 与 {@link DSH_LOCAL_BINARY} 同值却另起一个名：两者指的是同一个可执行文件，
+ *   但**位置语义不同** —— local 形态它是 binary（压根不在 argv 里），npx 形态它是 argv 里的 command 段；
+ *   混用一个名字会让人误以为 npx 形态跑的是「本地安装的那份」。
+ */
+const DSH_CLI_COMMAND = DSH_LOCAL_BINARY;
 
 /** 覆盖层的缺省落点目录（@since task_219）：`<tmp>/stratix-dsh`。 */
 export const DSH_DEFAULT_PATCH_DIR = 'stratix-dsh';
@@ -179,7 +207,10 @@ export interface DshAdapterOptions {
   /** 追加的环境变量（如代理：https_proxy / http_proxy）。 */
   readonly env?: Readonly<Record<string, string>>;
   /**
-   * 运行器（@since task_219）：`'npx'`（缺省，argv 与今天逐字节相同）| `'local'`（直接跑 PATH 上的 dsh）。
+   * 运行器（@since task_219）：`'npx'`（缺省）| `'local'`（直接跑 PATH 上的 dsh）。
+   * argv 口径（@since task_1798056818932_30）：`'local'` 形态的 argv 与本单之前**逐字不变**；
+   *   `'npx'` 形态的 argv 在本单**刻意改形**（包名改走 `--package`、CLI 本体名 `dsh` 做 command）
+   *   ⇒ 那一段「argv 与今天逐字节相同」的口径随本单失效，别再拿它当不变量。
    */
   readonly dshRunner?: DshRunner;
   /**
@@ -502,9 +533,15 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
       //   （@since task_219：模型由**进程级端点配置**决定，见下面的 `--patch` 覆盖层。）
       const args: string[] =
         runner === 'local'
-          ? // 本地运行器：直接跑 PATH 上的 dsh ⇒ 去掉 npx 的 `-y <包名>` 两段。
+          ? // 本地运行器：直接跑 PATH 上的 dsh ⇒ 去掉 npx 的 `-y --package <包名> dsh` 四段。
+            //   **逐字不变**（@since task_1798056818932_30：local 形态零回归）。
             ['--profile', profile]
-          : ['-y', packageName, '--profile', profile];
+          : // npx 运行器（@since task_1798056818932_30）：包名走 `--package`、CLI 本体名 `dsh` 做 command。
+            //   why 不能是裸包名：npm exec 把**首个位置参数**当**要跑的命令**
+            //   ⇒ `npx -y @deepseek-ai/dsh …` 退化成 `sh -c "@deepseek-ai/dsh …"` ⇒ exit 127、零事件零字节
+            //   （R2 战报 §2.1 实测；R3 §4.2 收编：线上 runner=local ⇒ 这不是线上秒死的机制，
+            //     但形态一旦被启用必死 ⇒ 本单只硬化它，零语义扩张）。详见文件头「运行器形态」一节。
+            ['-y', '--package', packageName, DSH_CLI_COMMAND, '--profile', profile];
       // 模型端点覆盖层（@since task_219）：紧跟在 `--profile <profile>` 后面 ——
       //   dsh 的启动器旗标在前、app 旗标在后、任务文本是最后一个位置参数。
       //   路径是**静态算出来的**（与 prepare 里落盘的是同一个路径）⇒ 不必回传路径。

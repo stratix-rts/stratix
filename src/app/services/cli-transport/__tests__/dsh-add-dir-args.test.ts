@@ -175,13 +175,15 @@ describe('③ argv 级：位置与形状', () => {
   });
 });
 
-describe('④ 回归级：不带字段 ⇒ argv 与本单之前逐字相同', () => {
-  test('缺省 spawnOptions：`-y <包> --profile headless --json <prompt>` 六段逐字不变', async () => {
+describe('④ 回归级：不带字段 ⇒ argv 就是规范形态（附加根不插任何东西）', () => {
+  test('缺省 spawnOptions：规范形态八段（`-y --package <包> dsh --profile headless --json <prompt>`）', async () => {
     const adapter = createDshAdapter();
     await prepared(adapter);
     expect(adapter.buildArgs('回复 pong')).toEqual([
       '-y',
+      '--package',
       '@deepseek-ai/dsh',
+      'dsh',
       '--profile',
       'headless',
       '--json',
@@ -194,7 +196,9 @@ describe('④ 回归级：不带字段 ⇒ argv 与本单之前逐字相同', ()
     const effective = await prepared(adapter, { sessionId: 'session-abc-123' });
     expect(adapter.buildArgs('继续', effective)).toEqual([
       '-y',
+      '--package',
       '@deepseek-ai/dsh',
+      'dsh',
       '--profile',
       'headless',
       '--json',
@@ -216,7 +220,7 @@ describe('④ 回归级：不带字段 ⇒ argv 与本单之前逐字相同', ()
 
   test('带 patch 层时同样逐字不变：`--patch <file>` 仍在 `--profile` 之后（无 add-dir 插入）', async () => {
     const patchDir = tempDir('dsh-add-dir-patch-');
-    const expected = ['-y', '@deepseek-ai/dsh', '--profile', 'headless', '--patch', path.join(patchDir, 'model-endpoint.patch.yml'), '--json', 'go'];
+    const expected = ['-y', '--package', '@deepseek-ai/dsh', 'dsh', '--profile', 'headless', '--patch', path.join(patchDir, 'model-endpoint.patch.yml'), '--json', 'go'];
     const adapter = createDshAdapter({ dshModelEndpoint: ENDPOINT, dshPatchDir: patchDir });
     await prepared(adapter);
     expect(adapter.buildArgs('go')).toEqual(expected);
