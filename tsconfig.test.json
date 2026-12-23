@@ -1,7 +1,15 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "rootDir": ".",
+    // why 覆盖根 tsconfig 的 "./src"：拆仓段三b 起 jest 的 pixelfx 映射指向 world 检出
+    //   （jest.config.js 候选链），ts-jest 只处理 rootDir 域内的文件 —— world 的 ESM 源
+    //   必须落在域内才会被编译成 CJS，否则 ts-jest「fallback to original file content」
+    //   把原生 ESM 原样塞给 jest ⇒ SyntaxError（fx-dual-route-consistency 实测踩坑）。
+    //   why 静态 "/"：worktree 与 world 检出的相对深度随派单环境变（嵌套 task-workspaces
+    //   时公共祖先远在 "../.." 之外），写不出布局无关的祖先路径 ⇒ 用 "/" 放行全域；
+    //   类型检查面由下方 include 圈回本仓，rootDir 在这里只影响「谁可被 ts-jest 处理」
+    //   （tests 走 --noEmit / 内存变换，无 emit 结构，无产物外溢）。
+    "rootDir": "/",
     "baseUrl": ".",
     "paths": {
       "@/*": ["src/*"],
@@ -46,6 +54,10 @@
     //   backend-face.mjs 直接 import ⇒ 传递类型检查已覆盖；按「新写代码进 typecheck:tests 直查面」
     //   既列惯例补进 include，让它的类型错也被 typecheck:tests 直查。
     "scripts/lib/backend-face-classify.ts",
+    // pixelfx 库根/token 目录候选链（拆仓段三b）—— 六处烘焙/快照脚本面的解析真相都在它身上，
+    //   按「新写代码进 typecheck:tests 直查面」既列惯例补进 include；它是纯 node 内建依赖，
+    //   scripts/*.mjs 以显式 .ts 后缀直接 import（node 类型剥离），同上不列 .mjs 的理由不变。
+    "scripts/lib/pixelfx-root.ts",
     "scripts/generate-metadata.ts",
     "scripts/generate-lpc-attribution.ts",
     "scripts/probe-lpc-composition.ts",
