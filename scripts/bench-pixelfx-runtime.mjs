@@ -9,12 +9,15 @@
  *     本脚本只负责把「纯 JS 逐像素」这一段单独量出来 —— 两者相加才是真成本。
  *
  * 用法：
- *   node scripts/bench-pixelfx-runtime.mjs      （默认读仓内 vendor/pixelfx —— task_191 起）
+ *   node scripts/bench-pixelfx-runtime.mjs      （pixelfx 库根走 scripts/lib/pixelfx-root.ts
+ *     候选链：PIXELFX_DIR → STRATIX_WORLD_PATH 下 vendor/pixelfx → 仓内 vendor 快照兜底；
+ *     解析结果由该链打印一次）
  *   PIXELFX_DIR=/path/to/pixelfx node scripts/bench-pixelfx-runtime.mjs   （覆盖，用于比对手改副本）
  *
  * 禁止事项：
  *   1. 造 mock 数字 —— 本脚本只报实测值；
- *   2. 改 pixelfx 库 —— 只读它的公开 API；
+ *   2. 改 pixelfx 库 —— 只读它的公开 API（库根定位委托 scripts/lib/pixelfx-root.ts，
+ *      node 直跑 .ts 靠类型剥离：显式 .ts 后缀 import，先例 isolate-replay-check.mjs）；
  *   3. 把结果写进代码里的常量 —— 结论由 docs/research/pixelfx-runtime-poc.md 收口。
  */
 
@@ -22,8 +25,9 @@ import { pathToFileURL } from 'node:url';
 import * as path from 'node:path';
 import * as os from 'node:os';
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
-const PIXELFX_DIR = path.resolve(process.env.PIXELFX_DIR ?? path.join(ROOT, 'vendor', 'pixelfx'));
+// 库根候选链（node23 类型剥离 ⇒ 显式 .ts 后缀；先例 scripts/isolate-replay-check.mjs:39-41）。
+import { resolvePixelfxRoot } from './lib/pixelfx-root.ts';
+const PIXELFX_DIR = resolvePixelfxRoot();
 
 /** 渲染帧率：Stratix 战场按 60fps 走（Phaser 默认 60）。 */
 const FPS = 60;

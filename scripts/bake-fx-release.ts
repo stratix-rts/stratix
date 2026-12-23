@@ -16,7 +16,9 @@
  *   只保证「构建会烘」，而**确定性是要能单独拿出来验的** —— 所以这里留一条独立可跑的
  *   `--verify`：同一输入烘两份，逐字节比对，输出证据。
  *
- * 输入：仓库根（ROOT = path.resolve(__dirname, '..')，用于定位 vendor/pixelfx 与 src/hud/theme/tokens-*.css）
+ * 输入：仓库根（ROOT = path.resolve(__dirname, '..')；vendor/pixelfx 与皮肤 tokens-*.css 的定位
+ *   经 scripts/lib/pixelfx-root.ts 候选链 —— world 正本优先（STRATIX_WORLD_PATH/邻仓检出），
+ *   兜底仓内 vendor 快照与物化副本）
  *   + 命令行参数：--out（产物目录，默认 dist/frontend/fx）、--skins（默认 default,pixel）、
  *   --seed-variants（默认 2，须为 ≥1 的整数）、--kinds（只烘部分效果）、--verify（确定性自检）。
  * 输出：产物目录下的 PNG + atlas JSON + fx-bake-manifest.json（字段口径由 fx-release-bake.ts 的
@@ -41,6 +43,7 @@ import {
   fileSha256,
 } from './lib/fx-release-bake';
 import { assertSkinId } from './lib/fx-pipeline';
+import { resolvePixelfxRoot } from './lib/pixelfx-root';
 import type { SkinId } from '../src/core/theme/skin-registry';
 
 /** 仓库根（脚本在 scripts/ 下）。 */
@@ -159,6 +162,9 @@ function verifyDeterminism(options: CliOptions): void {
 }
 
 function main(): void {
+  // 拆仓段三b：入口先解析并打印 pixelfx 库根（候选链见 scripts/lib/pixelfx-root.ts ——
+  //   world 正本优先、仓内快照兜底；环境变量设错当场硬报错，不带病烘）。
+  resolvePixelfxRoot();
   const options = parseArgs(process.argv.slice(2));
   if (options.verify) {
     verifyDeterminism(options);

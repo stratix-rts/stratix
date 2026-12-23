@@ -1,5 +1,6 @@
 /**
- * 文件职责：pixelfx 特效的**开发期资产管线**（task_161 一期）—— 把仓内 vendor/pixelfx
+ * 文件职责：pixelfx 特效的**开发期资产管线**（task_161 一期）—— 把 pixelfx 库
+ *   （经 scripts/lib/pixelfx-root.ts 候选链定位：world 正本优先，仓内 vendor 快照兜底）
  *   里选定的像素特效批量导出成 sprite sheet（PNG + JSON），落进 Stratix 的静态资产目录，
  *   并生成一张「运行时索引」（src/world/appearance/fx-sources.generated.ts）。
  *
@@ -28,7 +29,7 @@
  *
  * 跑法：npm run fx:generate            （默认皮肤 default）
  *      npm run fx:generate -- --skin pixel
- *      PIXELFX_DIR=/path/to/pixelfx npm run fx:generate   （覆盖 vendor 路径，用于临时比对手改副本）
+ *      PIXELFX_DIR=/path/to/pixelfx npm run fx:generate   （覆盖候选链，用于临时比对手改副本）
  */
 
 import * as fs from 'node:fs';
@@ -48,7 +49,7 @@ import {
 
 /** 仓库根（脚本在 scripts/ 下）。 */
 const ROOT = path.resolve(__dirname, '..');
-/** pixelfx 库根目录：默认取**仓内 vendor**（task_191 / AP-01 起 pixelfx 已 vendor 进仓），可用 PIXELFX_DIR 覆盖。 */
+/** pixelfx 库根目录：resolvePixelfxDir 委托 scripts/lib/pixelfx-root.ts 候选链（world 正本优先，快照兜底）。 */
 const PIXELFX_DIR = resolvePixelfxDir(ROOT);
 /** 产物根（Vite publicDir = assets/，故这里的文件在 dev 挂站点根、build 拷进产物根）。 */
 const FX_ASSET_ROOT = path.join(ROOT, 'assets', 'fx');
@@ -62,7 +63,11 @@ function main(): void {
   assertSkinId(skin);
 
   if (!fs.existsSync(path.join(PIXELFX_DIR, 'tools', 'render.mjs'))) {
-    throw new Error(`[fx:generate] 找不到 pixelfx 库（${PIXELFX_DIR}）—— 用 PIXELFX_DIR 指定路径`);
+    throw new Error(
+      `[fx:generate] pixelfx 库根不完整（${PIXELFX_DIR}，缺 tools/render.mjs）。` +
+        '解析链：PIXELFX_DIR → STRATIX_WORLD_PATH 下 vendor/pixelfx → 仓内 vendor/pixelfx 快照；' +
+        '请用 PIXELFX_DIR=<pixelfx 仓根> 指定，或把 STRATIX_WORLD_PATH 指向 stratix-world 检出根。',
+    );
   }
 
   // token 表：皮肤 CSS（--srf-*）叠在战场调色板（--srf-visual-*）之上。

@@ -10,9 +10,12 @@
  *   「发布期现烘的图」与「开发期提交的图」必须是同一套参数出的，否则线上线下对不上，
  *   而这种漂移要到用户眼前才发现（同一特效两种颜色）。
  *
- * 输入：仓库根 rootDir + 皮肤 id（skin，取 src/hud/theme/tokens-<skin>.css 的 token 表 + 战场调色板
- *   PALETTE_CSS_VARS）+ 效果 spec（EFFECT_SPECS 里的 kind / pixelfxId / scale / paletteTokens / 钉死的 seed）
- *   + 渲染参数（fps = RENDER_FPS）；pixelfx 库根默认取仓内 vendor/pixelfx，可用 PIXELFX_DIR 覆盖。
+ * 输入：仓库根 rootDir + 皮肤 id（skin，token 样式表经 resolveThemeTokensDir() 候选链定位：
+ *   STRATIX_WORLD_PATH/src/hud/theme → 邻仓 stratix-world → <rootDir>/src/hud/theme 兜底
+ *   （物化副本/夹具），见 scripts/lib/pixelfx-root.ts）+ 战场调色板 PALETTE_CSS_VARS
+ *   + 效果 spec（EFFECT_SPECS 里的 kind / pixelfxId / scale / paletteTokens / 钉死的 seed）
+ *   + 渲染参数（fps = RENDER_FPS）；pixelfx 库根经 resolvePixelfxRoot() 候选链解析
+ *   （PIXELFX_DIR → STRATIX_WORLD_PATH/vendor/pixelfx → 仓内 vendor 快照兜底）。
  * 输出：纯函数返回值 —— TokenTable（token 名 → #hex）、AtlasMeta（fps / frames / frameSize / pivot / loop）、
  *   RenderedSheet（{ png, json } 两个产物路径，落在调用方给的 outDir/<分类>/<名字>/ 下）；
  *   本层不落最终产物目录、不写 manifest（落盘与 manifest 构造归 fx-release-bake.ts）。
@@ -30,6 +33,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+import { resolvePixelfxRoot, resolveThemeTokensDir } from './pixelfx-root';
 import { PALETTE_CSS_VARS, VISUAL_PALETTE } from '../../src/core/theme/visual-spec';
 import { SKINS, type SkinId } from '../../src/core/theme/skin-registry';
 
@@ -147,11 +151,15 @@ export const EFFECT_SPECS: readonly EffectSpec[] = [
 export type TokenTable = ReadonlyMap<string, string>;
 
 /**
- * 解析 pixelfx 库根目录：默认取**仓内 vendor**（task_191 / AP-01 起 pixelfx 已 vendor 进仓），
- * 可用 PIXELFX_DIR 环境变量覆盖（用于临时比对手改副本）。
+ * 解析 pixelfx 库根目录（拆仓段三b 起委托 scripts/lib/pixelfx-root.ts 的候选链：
+ *   PIXELFX_DIR → STRATIX_WORLD_PATH 下 vendor/pixelfx → 仓内 vendor 快照兜底；
+ *   世界检出在位时用 world 正本，不再钉死仓内快照）。
+ * why 签名保留 rootDir：既有调用面（generate-pixelfx-sheets / bench / fx-release-bake / tests）
+ *   都按「传仓库根」接线，零删除改造只换解析真相、不换签名；参数自此不参与解析。
  */
 export function resolvePixelfxDir(rootDir: string): string {
-  return path.resolve(process.env.PIXELFX_DIR ?? path.join(rootDir, 'vendor', 'pixelfx'));
+  void rootDir;
+  return resolvePixelfxRoot();
 }
 
 /** 解析 `--name: #hex;` 形式的 CSS 自定义属性（只认块内、以分号结尾的声明）。 */
@@ -190,11 +198,12 @@ export function resolveToken(tokens: TokenTable, name: string): string {
 
 /**
  * 载入一套皮肤的 token 表（战场调色板打底，皮肤样式表覆盖）。
- * @param rootDir 仓库根（皮肤样式表在 src/hud/theme/ 下）。
+ * @param rootDir 仓库根（皮肤样式表经 resolveThemeTokensDir(rootDir) 候选链定位：
+ *   world 正本优先，兜底 <rootDir>/src/hud/theme —— 物化副本/夹具测试）。
  * @param skin 皮肤 id。
  */
 export function loadSkinTokens(rootDir: string, skin: SkinId): TokenTable {
-  const skinCssPath = path.join(rootDir, 'src', 'hud', 'theme', `tokens-${skin}.css`);
+  const skinCssPath = path.join(resolveThemeTokensDir(rootDir), `tokens-${skin}.css`);
   if (!fs.existsSync(skinCssPath)) {
     throw new Error(`[fx] 找不到皮肤样式表 ${skinCssPath}`);
   }

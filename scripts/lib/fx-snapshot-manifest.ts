@@ -30,7 +30,8 @@
  *   不是新引入的差异）。**一旦仓内出现 `__s1` 变体 sheet，本模块会自动把它列进清单**，
  *   dev 立刻与 release 同规格（变体命名规则见 fx-release-bake.ts 的 `fxBakeFileBase`）。
  *
- * 输入：rootDir（仓库根，取 src/hud/theme/tokens-<skin>.css 的调色板）+ assetsRoot（仓内快照根，
+ * 输入：rootDir（仓库根，皮肤 token 经 resolveThemeTokensDir 候选链定位 —— world 正本优先，
+ *   兜底 <rootDir>/src/hud/theme 物化副本）+ assetsRoot（仓内快照根，
  *   缺省 <rootDir>/assets/fx；由 vite.config.ts 的 fxDevAssetsPlugin 传入）；
  *   目录名只认皮肤登记表（SKIN_IDS）里的 id，文件只认 EFFECT_SPECS 里的效果与 `<kind>[__sN]` 命名。
  * 输出：FxBakeManifest（与发布期同构，共用 buildFxBakeManifest ⇒ dev/release 消费代码同一套）
@@ -67,7 +68,7 @@ const VARIANT_SUFFIX = /__s(\d+)$/;
 
 /** 快照入参。 */
 export interface FxSnapshotManifestOptions {
-  /** 仓库根（皮肤样式表在 `src/hud/theme/` 下 —— 调色板要从那里取）。 */
+  /** 仓库根（皮肤样式表经 resolveThemeTokensDir 候选链定位：world 正本优先，兜底 src/hud/theme）。 */
   readonly rootDir: string;
   /** 快照根（缺省 `<rootDir>/assets/fx` —— vite 的 publicDir 挂站点根的 `/fx/`）。 */
   readonly assetsRoot?: string;

@@ -21,7 +21,8 @@
  *   | angle   | 离散方向桶 / 收敛镜像 | ⚠️ 本批效果**不消费 angle**（无 o.angle）→ 0 桶，标 runtime-only |
  *   | seed    | 烘 K 变体随机选 | ✅ K = 2（基础变体 + 1 个固定 seed 变体） |
  *
- * 输入：FxBakeOptions —— rootDir（仓库根：vendor/pixelfx 与 src/hud/theme/tokens-*.css）、
+ * 输入：FxBakeOptions —— rootDir（仓库根：pixelfx 库根与皮肤 tokens-*.css 都经
+ *   scripts/lib/pixelfx-root.ts 候选链定位 —— world 正本优先，仓内 vendor 快照与物化副本兜底）、
  *   outDir（**构建产物目录**，由 scripts/bake-fx-release.ts 传 dist/frontend/fx）、
  *   skins（发布皮肤闭集 default / pixel）、seedVariants（默认 2）、kinds（只烘部分效果）。
  * 输出：FxBakeManifest —— 同时落盘为 <outDir>/fx-bake-manifest.json（buildFxBakeManifest 构造，
@@ -32,7 +33,7 @@
  *   1. import CharacterComposer 及其部件库 —— 两条烘焙管线禁止互卷（DESIGN §0 铁则）；
  *   2. 把产物写进 assets/ —— 那是入库资产目录（发布期产物按构造就不入库）；
  *   3. 在 manifest 里写时间戳 / 绝对路径 —— 会破坏「两次烘焙产物逐字节一致」；
- *   4. 引入 npm 依赖 —— 只用 node 内置模块 + 仓内 vendor/pixelfx。
+ *   4. 引入 npm 依赖 —— 只用 node 内置模块 + 候选链定位的 pixelfx（world 正本 / 仓内快照兜底）。
  */
 
 import { createHash } from 'node:crypto';
@@ -329,7 +330,11 @@ export function bakeFxRelease(options: FxBakeOptions): FxBakeManifest {
 
   const pixelfxDir = resolvePixelfxDir(rootDir);
   if (!fs.existsSync(path.join(pixelfxDir, 'tools', 'render.mjs'))) {
-    throw new Error(`[fx:bake] 找不到 pixelfx 库（${pixelfxDir}）—— 用 PIXELFX_DIR 指定路径`);
+    throw new Error(
+      `[fx:bake] pixelfx 库根不完整（${pixelfxDir}，缺 tools/render.mjs）。` +
+        '解析链：PIXELFX_DIR → STRATIX_WORLD_PATH 下 vendor/pixelfx → 仓内 vendor/pixelfx 快照；' +
+        '请用 PIXELFX_DIR=<pixelfx 仓根> 指定，或把 STRATIX_WORLD_PATH 指向 stratix-world 检出根。',
+    );
   }
 
   const plans = planFxBakeVariants({
