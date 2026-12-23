@@ -70,7 +70,7 @@
     "dist",
     "**/*.test.ts",
     "**/*.spec.ts",
-        // >>> repo-split build face (generated) >>>
+            // >>> repo-split build face (generated) >>>
     "src/hud/**",
     "src/world/**",
     "src/electron/**",
@@ -80,7 +80,6 @@
     "src/app/fx/**",
     "src/app/services/remote-store/**",
     "src/app/services/session-history/**",
-    "src/app/__tests__/helpers/creation-assembly.ts",
     "src/app/services/agent-manifest-client.ts",
     "src/app/services/appearance-environment.ts",
     "src/app/services/appearance-preview-game.ts",
