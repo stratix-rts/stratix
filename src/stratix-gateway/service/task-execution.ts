@@ -49,6 +49,7 @@ import path from 'path';
 import {
   createNodeProcessFactory,
   createTransportFor,
+  manifestForKind,
   parseClaudeMcpClient,
   parseDshModelEndpoint,
   parseDshMcpClient,
@@ -90,7 +91,7 @@ import { createNodeTaskWorkspaceLifecycle } from '../../app/services/task-worksp
 import type { CoreStore } from '../../core/store';
 import type { TaskManager } from '../../core/task';
 import { isCustomAgentKind } from '../../core/types';
-import type { AgentKind } from '../../core/types';
+import { AGENT_KINDS, type AgentKind, type BuiltinAgentKind } from '../../core/types';
 
 import { CC_AGENT_KIND } from './cc-channel';
 import { wrapCcTransport } from './cc-transport';
@@ -357,6 +358,34 @@ export function parsePreheatDegradeAllowed(value: string | undefined): boolean {
  */
 function resolveRepoRootForMcpBin(): string {
   return path.resolve(__dirname, '..', '..', '..');
+}
+
+/**
+ * 「车道 kind ⇒ requiredEnv 列表」的 Node 侧实现（@since task_1797997653695_18）——
+ *   与 gateway `mcp/tools/task.ts` 的 `requiredEnvForAssignment` **同源同口径**（含
+ *   dsh 端点解析出 `apiKeyEnv` 的那条支路），逐字照抄语义。
+ *
+ * why 实现在这里（组合根装配处）而不是 task-service 里：`manifestForKind` 住在
+ *   `cli-transport/manifest`，它会实例化 adapter 工厂 ⇒ 把 `cli-transport/adapters/*`
+ *   整层（fs/path/os/crypto）拖进依赖图；而 task-service 在浏览器 client 静态 import 图上
+ *   （main-entry.ts → task-service.ts）—— R2 的静态 import 踩红两套门禁（vite build 的
+ *   fs externalize + client 图 70 条 Node builtin 边）。这份事实 Node 侧合法、app 侧又禁
+ *   import gateway ⇒ 按既有「读者自建」先例（同 `createDispatchPolicyService` /
+ *   `createNodeCapabilityStore`）在装配处实现，经 deps 窄口 `cliEnvManifest` 注入。
+ */
+function requiredEnvForKind(
+  agentKind: AgentKind | null,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): readonly string[] {
+  if (agentKind === null || !(AGENT_KINDS as readonly AgentKind[]).includes(agentKind)) return [];
+  if (agentKind === 'dsh') {
+    const rawEndpoint = env[DSH_MODEL_ENDPOINT_ENV_VAR];
+    if (rawEndpoint !== undefined && rawEndpoint.trim().length > 0) {
+      const parsed = parseDshModelEndpoint(rawEndpoint);
+      if (parsed.ok) return [parsed.endpoint.apiKeyEnv];
+    }
+  }
+  return manifestForKind(agentKind as BuiltinAgentKind).requiredEnv;
 }
 
 /**
@@ -652,6 +681,15 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     //   读口抛错在 task-service 侧 fail-open（不改道，只同车道重拉），不会因这里挂掉。
     dispatchPolicy: createDispatchPolicyService({ dataDir }),
     capabilityStore: createNodeCapabilityStore({ dataDir }),
+    // 车道凭据门窄口（@since task_1797997653695_18）：「kind ⇒ requiredEnv 列表」是
+    //   **Node 侧派单事实**，由本组合根在装配处自建（内部用 `manifestForKind` /
+    //   `parseDshModelEndpoint` —— Node 侧合法；task-service 不再静态 import
+    //   cli-transport/manifest|dsh-endpoint，浏览器 client 图纪律回归）。
+    //   实现与 gateway `requiredEnvForAssignment` 同源同口径（含 dsh 端点解析的 apiKeyEnv）；
+    //   task-service 侧缺省/抛错都回空列表 ⇒ 不改道（fail-open 不猜表）。
+    cliEnvManifest: {
+      requiredEnvForKind: (kind) => requiredEnvForKind(kind, process.env),
+    },
     ...(preheatDegradeAllowed ? { preheatDegradeAllowed: true } : {}),
     // goal 爬山泵钩子（SAC E15）：给了才传 —— 门禁出结果 / 裁决落定 / 无裁决收场时推进一轮。
     ...(deps.goalRounds ? { goalRounds: deps.goalRounds } : {}),

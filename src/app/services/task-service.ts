@@ -356,8 +356,6 @@ import {
 } from '../../core/types';
 import type { CapabilityRecord } from '../../core/capability/types';
 import type { DispatchPolicy } from '../../core/dispatch-policy/types';
-import { manifestForKind } from './cli-transport/manifest';
-import { DSH_MODEL_ENDPOINT_ENV_VAR, parseDshModelEndpoint } from './cli-transport/dsh-endpoint';
 // 模型切换事实的**纯模型**（@since task_1797910368377_15）—— 判定 / 合并 / 面板投影都在那边；
 //   本文件只做「派单侧接线」：什么时候算一次切换、事件怎么落台账、面板读数从哪读。
 import {
@@ -2743,6 +2741,23 @@ export interface TaskServiceDeps {
     readonly load: () => { readonly records: readonly CapabilityRecord[] };
   };
   /**
+   * 车道凭据门窄口（可选，@since task_1797997653695_18）——「某车道 kind ⇒ requiredEnv 列表」
+   *   这一 **Node 侧派单事实**的读口，启动崩溃**改道**候选的凭据判据用。
+   *
+   * why 是注入而不是 import：`manifestForKind` / `parseDshModelEndpoint` 住在
+   *   `cli-transport/manifest` / `cli-transport/dsh-endpoint`，而 task-service 在浏览器
+   *   client 静态 import 图上（`main-entry.ts → task-service.ts`）—— 静态 import 会把
+   *   `cli-transport/adapters/*` 整层（fs/path/os/crypto）拖进浏览器 bundle（vite build
+   *   直接红：claude-mcp-client-node.ts 的 `fs` 被 externalize；client 图守卫红：70 条
+   *   Node builtin 边），运行时动态 import 也一样会被 vite/rollup 跟随；且 app 禁 import
+   *   gateway，这份 Node 侧事实没别处可拿 ⇒ 走 deps 窄口由 Node 侧组合根注入。
+   * 缺省 = 不接 ⇒ 恒回空列表 ⇒ 候选按「凭据不可证」处理（**不改道**，只同车道重拉）
+   *   —— 与本窄口两个前身的缺省口径一致（判据缺失宁可保守，不猜）。
+   */
+  readonly cliEnvManifest?: {
+    readonly requiredEnvForKind: (kind: AgentKind) => readonly string[];
+  };
+  /**
    * 会话**事件流**读取口（可选，@since task_1797343931564_13 · R7）——
    *   `deathSourceReplay(taskId)` 按它读 task_run 会话里的死亡来源链 step。
    *
@@ -4648,23 +4663,21 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
-   * 凭据门（来源：gateway `requiredEnvForAssignment` 逐字同口径）——
-   *   返回缺失的环境变量名列表；空数组 = 凭据齐 = 放行。
+   * 凭据门（@since task_1797997653695_18 改走 deps 窄口 `cliEnvManifest`）——
+   *   「kind ⇒ requiredEnv 列表」的 Node 侧派单事实由组合根注入（实现同源 gateway
+   *   `requiredEnvForAssignment`）；返回的列表非空 = 该候选要被凭据判据挡下。
+   * 窄口没挂 / 读口抛错 ⇒ 恒回空列表 = 候选判据按「凭据不可证」处理
+   *   （与 R2「缺省不改道」口径一致，行为零漂移；fail-open 不猜表）。
    */
-  const bootCrashRequiredEnv = (
-    agentKind: AgentKind | null,
-    env?: Readonly<Record<string, string | undefined>>
-  ): readonly string[] => {
-    const procEnv = env ?? (typeof process !== 'undefined' && process.env ? process.env : undefined);
-    if (agentKind === null || !(AGENT_KINDS as readonly AgentKind[]).includes(agentKind)) return [];
-    if (agentKind === 'dsh') {
-      const rawEndpoint = procEnv?.[DSH_MODEL_ENDPOINT_ENV_VAR];
-      if (rawEndpoint !== undefined && rawEndpoint.trim().length > 0) {
-        const parsed = parseDshModelEndpoint(rawEndpoint);
-        if (parsed.ok) return [parsed.endpoint.apiKeyEnv];
-      }
+  const bootCrashRequiredEnv = (agentKind: AgentKind | null): readonly string[] => {
+    const narrow = deps.cliEnvManifest;
+    if (narrow === undefined || agentKind === null) return [];
+    try {
+      return narrow.requiredEnvForKind(agentKind);
+    } catch (error) {
+      logger(`[task-service] 启动崩溃改道凭据门读口抛错（按没挂处理 ⇒ 不因凭据挡候选）：${describe(error)}`);
+      return [];
     }
-    return manifestForKind(agentKind as BuiltinAgentKind).requiredEnv;
   };
 
   /**
