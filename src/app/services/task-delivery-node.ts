@@ -39,6 +39,7 @@ import {
   isTypeCouplingSweepSkipped,
   planTypeCouplingSweep,
 } from './task-delivery-coupling';
+import { BUILTIN_WHITESPACE_KIND } from './task-delivery-whitespace';
 import { wipCommitSubject } from './task-workspace-lifecycle-node';
 import { resolveTaskExecutionEnv, type TaskExecutionEnvironment } from './task-execution-environment';
 
@@ -83,7 +84,7 @@ export interface TaskDeliveryVerificationRerun {
  * 失败记录补 `failureSummary`（结构化失败归因）与 `rerun`（偶发红复跑证据）。
  */
 type TaskDeliveryVerificationRecordWithKind = TaskDeliveryVerificationRecord & {
-  readonly kind?: 'contract' | 'type-coupling-sweep' | 'builtin-whitespace';
+  readonly kind?: 'contract' | 'type-coupling-sweep' | typeof BUILTIN_WHITESPACE_KIND;
   readonly locations?: readonly string[];
   readonly logPath?: string;
   readonly failureSummary?: TaskDeliveryFailureSummary;
@@ -1212,7 +1213,7 @@ async function runCommittedWhitespaceCheck(
     record: {
       ...record,
       exitCode,
-      kind: 'builtin-whitespace',
+      kind: BUILTIN_WHITESPACE_KIND,
       stdout: stdout.text,
       ...(stdout.truncated ? { stdoutTruncated: true } : {}),
       locations: punishedLocations,

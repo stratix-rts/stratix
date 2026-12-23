@@ -2224,16 +2224,29 @@ export function formatContractAcceptanceWarning(gap: ContractAcceptanceGap): str
       );
     }
   }
-  // 与 worker 侧「合同修订回路」的接口（@since task_1797742123403_1 · mission_1797734977554_72）：
+  // 与 worker 侧「合同提问通道」的接口（@since task_1797742123403_1 · mission_1797734977554_72 ·
+  //   条款 8 口径修订 @since task_1797995120832_14）：
+  //   口径对齐 AGENT-LOOPS.md §3 条款 8：合同外的改动**不许私约提问、不许轮询等回执** ——
+  //   优先走成文提问通道（stratix_task_question 记账 ⇒ 问题落到任务的 pendingQuestions，
+  //   确认者/副驾每轮收割前查 pendingQuestions，逐条 stratix_task_steer 应答或明确拒绝）；
+  //   worker 通道无 MCP 客户端接线时才走合同修订回路（问题同样落到 pendingQuestions）。
   //   本预检管**派单方**的合同缺口（派单那一刻就能看出来）；回路管**worker 侧**才发现的缺口
   //   （合同漏列的落点要等干活时才知道）。两者互为兜底：预检说「补进 allowedPaths」，回路说
   //   「补不补得成由父会话裁决，裁决落地后写范围当场扩开」。
   lines.push(
-    '运行时兜底（worker 侧合同修订回路）：合同漏列的落点若在 worker 干活时才发现，worker 会走'
-      + '「合同修订回路」—— 在自己工作区的 .stratix-scratch/contract-question.json 写下提问'
-      + '（派单泵每拍拾取 ⇒ 父会话在「需要你」里看到这条提问）⇒ 父会话裁决扩域'
-      + '（stratix_task_steer 的补授权模式：allowed_paths + reason ⇒ 合同当场扩开 + G2 复验 + 授权审计）'
-      + '⇒ 回执写回 .stratix-scratch/contract-answer.json ⇒ worker 按裁决继续干（不必硬写越界）。',
+    '运行时兜底（合同提问通道）：合同漏列的落点若在 worker 干活时才发现，走成文提问通道 —— '
+      + '合同外的改动不许私约提问、不许轮询等回执。'
+      + '① worker 侧有 stratix_task_question 接线（网关 MCP 协议工具）⇒ 直接调用它把问题记账：'
+      + '问题落进任务的 pendingQuestions，确认者（副驾）每轮收割前查 pendingQuestions，'
+      + '逐条 stratix_task_steer 应答或明确拒绝。'
+      + '② worker 侧没有 MCP 客户端接线（CC / minimax 等通道）⇒ 才走合同修订回路：'
+      + '在自己工作区的 .stratix-scratch/contract-question.json 写下提问'
+      + '（派单泵每拍拾取 ⇒ 父会话在「需要你」里看到这条提问；问题同样落到任务的 pendingQuestions）'
+      + '⇒ 父会话裁决扩域（stratix_task_steer 的补授权模式：allowed_paths + reason '
+      + '⇒ 合同当场扩开 + G2 复验 + 授权审计）'
+      + '⇒ 回执写回 .stratix-scratch/contract-answer.json ⇒ worker 按裁决继续干（不必硬写越界）。'
+      + '两种走法都**不许轮询硬等回执**（不许每 10 秒读一次 contract-answer.json 等回执）：'
+      + '先把合同内的活干完并如实写进报告，回执到了再按回执里的 allowed_paths / granted_paths 续写。',
   );
   return lines.join('\n');
 }

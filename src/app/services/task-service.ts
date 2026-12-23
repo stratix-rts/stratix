@@ -485,7 +485,6 @@ import {
   type TaskContinuationRecord,
   type TaskContinuationStore,
 } from './task-continuation-store';
-import { taskDeliveryFailureText } from './task-delivery';
 import { baseStaleNotice } from './task-delivery-base-stale';
 import {
   planDeliveryRedelivery,
@@ -493,6 +492,7 @@ import {
   TASK_DELIVERY_QUEUED_STEP_LABEL,
   TaskDeliveryQueueWait,
 } from './task-delivery-queue';
+import { taskDeliveryFailureTextWithHints } from './task-delivery-whitespace';
 import { createTaskSessionRecorder } from './task-session-recorder';
 import {
   taskWorkspaceSettlementNotice,
@@ -7696,7 +7696,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       //   派生的返修方向完全不同（前者查本单改动，后者查并基线）。
       //   前缀「交付验证失败：」仍在串首 ⇒ 失败分类码仍是 verification_failed（词表不动）。
       const staleNote = baseStaleNotice(review.audit.baseStale);
-      const failureText = taskDeliveryFailureText(review);
+      const failureText = taskDeliveryFailureTextWithHints(review);
       await failTaskWithRescue(
         task,
         staleNote ? `${failureText}；${staleNote}` : failureText,
