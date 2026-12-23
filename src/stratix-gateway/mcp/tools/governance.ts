@@ -92,7 +92,11 @@ import { CALLER_DRIVER_ARG_PROPERTY, resolveCallerDriver } from './driver-identi
 import { earliestPendingQuestionOfMission, gateDependencyOptions } from './mission';
 // 编组任务元数据账本（@since mission_1797126419047_14 R2）：就绪队列要用**有效**优先级
 //   （改过的优先级不并进队列 = 批量调优先级只改了账本、排序还是旧值 —— 等于没生效）。
-import { mergeMissionMetadata, readMissionMetadataLedger } from './mission-metadata-store';
+import {
+  mergeMissionMetadata,
+  readMissionMetadataLedger,
+  type MissionMetadataLedger,
+} from './mission-metadata-store';
 import {
   judgeFailedRescue,
 } from './orchestration';
@@ -271,6 +275,42 @@ function occupantAdvice(
 }
 
 /**
+ * 占用明细的**派单档位**（@since task_1798037696563_18 · mission_1797999789279_35）——
+ *   按编组当前事实分的**三档**：active_work / queued_only / not_dispatched。
+ *
+ * why 要三档（既有 reason 是 core 的**五档**）：调用方问的是「这条编组到底在不在干活」——
+ *   五档里 awaiting_approval（等人裁决）与 settled_not_closed（活儿干完没收尾）都被摊平成噪声，
+ *   三档一眼就能分开「真在跑 / 只在排 / 压根没派」。
+ *
+ * 口径（按**任务事实**投影，不改 core 的 reason）：
+ *   - 名下有 running 的挂载任务 ⇒ active_work；
+ *   - 没有 running、但有 queued 的挂载任务 ⇒ queued_only；
+ *   - 名下零挂载 ⇒ not_dispatched；
+ *   - 其余（只有待批准的 / 挂载全终态的）⇒ 归 active_work —— 在「有没有派出去」这一维上，
+ *     它们与 active_work 同属「派出去了」（精确档位仍由既有 reason 逐字保留，信息不丢）。
+ */
+export type WipDispatchClass = 'active_work' | 'queued_only' | 'not_dispatched';
+
+function dispatchClassOf(occupant: WipOccupant): WipDispatchClass {
+  const statuses = occupant.tasks.map((task) => task.status);
+  if (statuses.includes('running')) return 'active_work';
+  if (statuses.includes('queued')) return 'queued_only';
+  if (statuses.length === 0) return 'not_dispatched';
+  return 'active_work';
+}
+
+/** 账本里的确认时刻 → 按编组任务 id 查的表（读不回 = 缺省 null，不编造）。 */
+function confirmedAtMapOf(
+  ledger: MissionMetadataLedger
+): ReadonlyMap<string, number | undefined> {
+  const map = new Map<string, number | undefined>();
+  for (const [missionId, entry] of Object.entries(ledger.missions)) {
+    map.set(missionId, entry.confirmedAt);
+  }
+  return map;
+}
+
+/**
  * 在制占用的**明细投影**（core 的纯投影 → 回执形状；@since task_1797121255183_7）。
  *
  * why 要把「谁占着名额」摊开（真机事故 2026-12-12 00:35–00:50 的核心症状）：
@@ -295,7 +335,7 @@ function occupantProjection(state: WorldState, occupant: WipOccupant, now: numbe
     units: [...occupant.units],
     // 承接角色（挂载任务的角色）—— 名字取自在档角色名册，查不到就是 null（如实，不编造）。
     roles: occupant.roles.map((id) => ({ id, name: characterName(state, id) })),
-    // 占用理由（机器码 + 一句话人话）。
+    // 占用理由（机器码 + 一句话人话）—— 既有五档口径**一个字不改**。
     reason: occupant.reason,
     reason_text: occupant.reason_text,
     // 名下挂载任务（终态的也在 —— 「活儿干完了但编组没收尾」要看得见）。
@@ -340,13 +380,40 @@ function occupantProjection(state: WorldState, occupant: WipOccupant, now: numbe
  *   账本里还排队、还没进世界态的派单**不出现在**这里（它们用 `stratix_task_list` 读、
  *   `stratix_task_cancel` 撤）。不说清的话，调用方会把「明细里没有」读成「没有这活儿」。
  */
-function wipOccupantsSection(state: WorldState, occupancy: WipOccupancy) {
+function wipOccupantsSection(
+  state: WorldState,
+  occupancy: WipOccupancy,
+  confirmedAtByMission: ReadonlyMap<string, number | undefined> = new Map()
+) {
   // 「现在」只取一次（空占未派出的超时判定用它）—— 同一次读数里所有条目用同一个时刻，
   //   不然逐条取时钟会让边界条目在同一次回执里自相矛盾。
   const now = Date.now();
+  // 既有条目投影：**键集逐字不变**（既有用例钉死了键集 —— 新增字段一律不挤进条目本身）。
+  const items = occupancy.occupants.map((occupant) => occupantProjection(state, occupant, now));
+  // 三档分类 + 每档的确认时刻（@since task_1798037696563_18）——
+  //   按编组当前事实分三档（active_work / queued_only / not_dispatched），每档带 confirmed_at（确认时刻）。
+  //   why 落在**新增的 by_class 段**而不是条目里：条目是既有契约（键集被用例钉死），
+  //   三档与确认时刻是**增量视图** —— 既有的 reason 五档一个不改、一个不删。
+  const byClass = (klass: WipDispatchClass) => {
+    const picked = occupancy.occupants.filter((occupant) => dispatchClassOf(occupant) === klass);
+    return {
+      count: picked.length,
+      items: picked.map((occupant) => ({
+        id: occupant.id,
+        // 确认时刻（毫秒；锚点落在非相位账本里 —— 读不回时为 null，不编造）。
+        confirmed_at: confirmedAtByMission.get(occupant.id) ?? null,
+      })),
+    };
+  };
   return {
     count: occupancy.count,
-    items: occupancy.occupants.map((occupant) => occupantProjection(state, occupant, now)),
+    items,
+    // 三档分类段（@since task_1798037696563_18）：active_work / queued_only / not_dispatched 各一条。
+    by_class: {
+      active_work: byClass('active_work'),
+      queued_only: byClass('queued_only'),
+      not_dispatched: byClass('not_dispatched'),
+    },
     read_scope: {
       instance: occupancy.instance_id,
       missions_source: 'world_state.missions',
@@ -374,6 +441,7 @@ function readyData(
   awaitingReview: readonly MissionView[],
   occupancy: WipOccupancy,
   state: WorldState,
+  ledger: MissionMetadataLedger,
 ) {
   const items = confirmableReady(queue);
   return {
@@ -398,7 +466,7 @@ function readyData(
     },
     // 占用明细（@since task_1797121255183_7）：count === in_progress（用例钉死）——
     //   每个占用者都能被收掉（任务通道 → 编组通道，见每条的 settle 段）。
-    wip_occupants: wipOccupantsSection(state, occupancy),
+    wip_occupants: wipOccupantsSection(state, occupancy, confirmedAtMapOf(ledger)),
   };
 }
 
@@ -449,8 +517,10 @@ export const missionReadyTool: ToolSpec = {
   handler: (args, host) => {
     const state = host.getWorldState();
     const instanceId = readInstanceId(args, state);
+    // 账本**只读一次**：就绪队列要它的有效优先级，占用明细要它的确认时刻 —— 两处同一份。
+    const ledger = readMissionMetadataLedger(host);
     const queue = buildMissionQueue(
-      mergeMissionMetadata(state.missions, readMissionMetadataLedger(host)),
+      mergeMissionMetadata(state.missions, ledger),
       instanceId,
       readWipLimit(args, host, instanceId),
       gateDependencyOptions(host, state.missions ?? [])
@@ -463,7 +533,7 @@ export const missionReadyTool: ToolSpec = {
       tasks: state.tasks ?? [],
       instanceId,
     });
-    return toToolResult({ ok: true, data: readyData(queue, awaitingReview, occupancy, state) });
+    return toToolResult({ ok: true, data: readyData(queue, awaitingReview, occupancy, state, ledger) });
   },
 };
 
@@ -1280,8 +1350,10 @@ export const copilotStatusTool: ToolSpec = {
   handler: async (args, host) => {
     const state = host.getWorldState();
     const instanceId = readInstanceId(args, state);
+    // 账本**只读一次**（与 stratix_mission_ready 同一份）：就绪队列要有效优先级、占用明细要确认时刻。
+    const ledger = readMissionMetadataLedger(host);
     const queue = buildMissionQueue(
-      mergeMissionMetadata(state.missions, readMissionMetadataLedger(host)),
+      mergeMissionMetadata(state.missions, ledger),
       instanceId,
       readWipLimit(args, host, instanceId),
       gateDependencyOptions(host, state.missions ?? [])
@@ -1317,7 +1389,7 @@ export const copilotStatusTool: ToolSpec = {
         },
         running: { count: running.length, items: running.map((mission) => missionItem(mission, state.tasks ?? [])) },
         // 在制占用明细（@since task_1797121255183_7）：count === in_progress；每条带占用理由与收尾通道。
-        wip_occupants: wipOccupantsSection(state, occupancy),
+        wip_occupants: wipOccupantsSection(state, occupancy, confirmedAtMapOf(ledger)),
         // 待复核档（@since task_1797009318241_10）：done 只认显式关单，所以「活儿干完但还没拍板」
         // 这一档必须如实单列 —— 少了它，看板上就会把「没关单」读成「还没干完」。
         awaiting_review: {

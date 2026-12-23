@@ -58,6 +58,15 @@ export interface MissionBriefPatch {
 export interface MissionMetadataEntry {
   /** 有效优先级（缺省 = 沿用世界态里建单时的值）。 */
   readonly priority?: MissionPriority;
+  /**
+   * **确认时刻锚点**（毫秒时间戳，@since task_1798037696563_18 · mission_1797999789279_35）。
+   *
+   * why 需要它：core 的 MissionView **不持久化**「确认时刻」（没有 confirmedAt 字段），
+   *   而在制占用明细要按「确认后有没有派出活儿」分三档（active_work / queued_only / not_dispatched），
+   *   分档要拿得到「什么时候确认的」。锚点落在这个**非相位账本**里（相位一个字都不动）——
+   *   读不回时（没有 dataDir / 账本坏了）缺省 null，不假装有。
+   */
+  readonly confirmedAt?: number;
   /** 有效标签清单（空数组 = 明确清空；缺省 = 没挂标签）。 */
   readonly labels?: readonly string[];
   /** brief 覆盖（逐段；缺省段 = 沿用世界态里的建单值）。 */
@@ -117,6 +126,7 @@ export function loadMissionMetadataLedger(dataDir: string): MissionMetadataLedge
       priority?: unknown;
       labels?: unknown;
       brief?: unknown;
+      confirmedAt?: unknown;
       updatedAt?: unknown;
     };
     const labels = Array.isArray(entry.labels)
@@ -127,6 +137,8 @@ export function loadMissionMetadataLedger(dataDir: string): MissionMetadataLedge
       ...(typeof entry.priority === 'string' ? { priority: entry.priority as MissionPriority } : {}),
       ...(labels ? { labels } : {}),
       ...(brief ? { brief } : {}),
+      // 确认时刻锚点（@since task_1798037696563_18）：坏值当没锚定（缺省 null），不猜。
+      ...(typeof entry.confirmedAt === 'number' ? { confirmedAt: entry.confirmedAt } : {}),
       updatedAt: typeof entry.updatedAt === 'number' ? entry.updatedAt : 0,
     };
   }

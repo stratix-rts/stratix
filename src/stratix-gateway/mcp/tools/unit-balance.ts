@@ -391,3 +391,30 @@ export function chooseSpreadUnit(input: {
   if (samePool) return { from: targetId, to: samePool.id, reason: 'same_pool' };
   return null;
 }
+
+/**
+ * 点名单位是不是**已经忙了**（在办深度到上限）—— 改道策略三档的事实判据
+ *   （@since task_1798037696563_18 · mission_1797999789279_35）。
+ *
+ * why 单独成函数（而不是让调用方自己数 backlog）：改道三档（allow_reroute / queue / reject）
+ *   都要先判「点名角色忙不忙」，判据只有这一份 —— 抄一份必然漂移（漂了就是「闸说忙、
+ *   均衡说不忙」这种没法自证的场面）。
+ *
+ * 口径：
+ *   - limit = null（守门关闭）⇒ **永不判忙**（逐字旧行为：均衡整体不生效）；
+ *   - 点名的单位不在事实里 ⇒ 不猜、不判忙（与 chooseSpreadUnit 的同一纪律）；
+ *   - backlog >= limit ⇒ 忙（**恰好等于上限也算忙** —— 再来一条就超了）。
+ *
+ * why 与 chooseSpreadUnit 的差别：chooseSpreadUnit 判的是「忙 **且** 有别的空闲单位可挪」；
+ *   本函数只判「忙不忙」—— reject 档要的是「忙就显式报错」，哪怕一个候选都没有也该报。
+ */
+export function spreadTargetSaturated(
+  facts: readonly UnitBalanceFact[],
+  targetId: string,
+  limit: number | null
+): boolean {
+  if (limit === null) return false; // 守门关闭 ⇒ 逐字旧行为。
+  const target = facts.find((fact) => fact.id === targetId);
+  if (!target) return false; // 点名的单位不在事实里 ⇒ 不猜。
+  return target.backlog >= limit;
+}

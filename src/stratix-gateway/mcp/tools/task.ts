@@ -301,10 +301,14 @@ import {
   missionRosterCharacterIds,
   policyPoolOrderOf,
   pinnedOnlyEligibleForSpread,
+  spreadTargetSaturated,
   type SpreadExclusion,
   unitBalanceFacts,
   unitQueueLimit,
 } from './unit-balance';
+// 派单失败回退（@since task_1798037696563_18 · mission_1797999789279_35）：带 mission_id 的
+//   派单没派出去 ⇒ 那条编组任务别白占在制名额（回 pending + 留一条审计检查点）。
+import { rollbackMissionOnAssignFailure } from './assign-mission-rollback';
 import type { CapabilityRecord } from '../../../core/capability/types';
 import {
   findVerificationOutputScopeFindings,
@@ -327,6 +331,38 @@ async function readDiscardedTaskIds(host: McpHost): Promise<readonly string[]> {
   } catch {
     return [];
   }
+}
+
+/**
+ * 改道策略词表（@since task_1798037696563_18 · mission_1797999789279_35）——
+ *   点名角色忙（在办深度到上限）时，本单该怎么办。
+ *
+ *   - allow_reroute（**缺省**）：现状兼容 —— 落到别的空闲角色（按池均衡选路）。
+ *   - queue：忙则**排队不落别的角色** —— 宁可在点名角色后面排，也不换人。
+ *   - reject：忙则**显式报错拒绝** —— 零副作用拒派（不建单、不起 CLI、不动编组相位）。
+ *
+ * why 是可选参数而不是三套工具：改道是**同一个动作的三档力度**，拆成三个工具会让调用方
+ *   在「不知道该换人还是该等」时先猜对工具名；缺省那一档逐字兼容现状，既有调用方零改动。
+ */
+export const REROUTE_POLICIES = ['allow_reroute', 'queue', 'reject'] as const;
+export type ReroutePolicy = (typeof REROUTE_POLICIES)[number];
+
+/**
+ * 读改道策略（@since task_1798037696563_18）—— 缺省 allow_reroute（现状逐字兼容）。
+ *
+ * why 词表外取值直接拒收：悄悄当缺省处理 = 调用方以为自己选了 reject、实际却是改道 ——
+ *   「静默兜底」是 args.ts 明令禁止的事（模型看不到自己的参数被忽略了）。
+ */
+function readReroutePolicy(args: Readonly<Record<string, unknown>>): ReroutePolicy {
+  const raw = optionalStringOrNull(args, 'reroute_policy');
+  if (raw === undefined || raw === null) return 'allow_reroute';
+  const value = raw.trim();
+  if ((REROUTE_POLICIES as readonly string[]).includes(value)) return value as ReroutePolicy;
+  throw new McpToolError(
+    'invalid_arguments',
+    `参数 reroute_policy 只能是：${REROUTE_POLICIES.join(' / ')}`,
+    { hint: 'allow_reroute（缺省，改道）/ queue（忙则排队不落别的角色）/ reject（忙则报错拒绝）' }
+  );
 }
 
 /** 单任务超时的合法上限（60 分钟）；下限保持 1000ms。 */
@@ -2150,7 +2186,7 @@ function formatDeliverableIgnoreConflictWarning(
   return lines.join('\n');
 }
 
-export const taskAssignTool: ToolSpec = {
+const taskAssignToolBase: ToolSpec = {
   name: 'stratix_task_assign',
   domain: 'task',
   verb: 'assign',
@@ -2165,6 +2201,7 @@ export const taskAssignTool: ToolSpec = {
     '首轮与计划批准后的续段都按该值计时，超时判失败；缺省 600000（⚠ 沙箱真实任务请显式传 ≥1800000，否则大概率超时误杀），上限 3600000；',
     '回执回显这条任务的实际生效值，未显式传 timeout_ms 时受理回执与 stratix_task_status 任务详情另带 timeout_default_warning 说明（显式传值时零警告）。',
     'idle_timeout_ms 是连续无输出判死阈值：缺省不启用（保持旧行为）；传 0 启用推荐默认 180000ms，正整数表示自定义阈值。',
+    'reroute_policy 是点名角色忙（在办深度到上限）时的改道力度（@since task_1798037696563_18）：allow_reroute（缺省，现状兼容 —— 落到别的空闲角色）/ queue（忙则排队不落别的角色）/ reject（忙则显式报错拒绝，零副作用）。发生改道时回执带 requested_character（请求的角色）/ landed_character（实际落到的角色）/ reroute_reason（为什么改道）三个字段；没改道时不带这三把键。',
     'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；claude-code 池显式传入低于 2000 的值会被抬升为 2000（合法长任务实证下限，task_1797584415990_20：400 条 ≈ 26 分钟即截杀）；超额以 output_budget_exceeded 失败。回执回显生效值。',
     'fanout 是扇出前成本预估与两道闸的合同段（@since task_1797908333930_10）：受理时按「缓存命中 / 未命中」两档单价估出这一扇出大约要花多少（回执 fanout_cost_estimate 回显，预估数字同时落进 usage 账本，可经 stratix_usage_list 查「当时预估 vs 后续实耗」）。两档单价缺省 7000 / 98000 token（需求监测第 6 期 §5 实测量级：缓存命中只读回 7k、未命中新写 98k），可逐单覆盖。',
     '两道闸（都在受理面、都在建单之前，撞了就零副作用拒派）：① 80% 预算阈值 —— 本副本近 N 天（缺省 7 天）滚动窗口内累计 token 消耗达预算（缺省 250000000，实例口径，读既有 usage 账本）的 80% ⇒ 阻断并经既有询问通道请示 owner（预算传 0 = 关闸）；② 超扇出 —— 单 prompt 扇出的子 agent 数超过上限（缺省 5，参照民间方案「超 5 子 agent 询问」）⇒ 同一通道询问 owner（上限传 0 = 关闸）。逃生门 fanout.allow_overrun=true 显式放行，但放行留痕（warn + 回执 fanout_gate 键）。',
@@ -2437,6 +2474,14 @@ export const taskAssignTool: ToolSpec = {
           '可选：本次派单要落在哪本项目副本（项目实例 id，如 wsp_sandbox）。显式给出时按那一本副本取名册、判容量、判驱动权，并要求承接角色确实归属那一本（不是 ⇒ invalid_arguments 零副作用拒收：派下去会落在别的副本）。不给 = 沿用既有口径（按角色归属副本解析），行为逐字不变。',
       },
       driver: { type: 'string', minLength: 1, maxLength: 100, description: '项目活跃驱动者标识；缺省使用当前 MCP 端点身份。' },
+      reroute_policy: {
+        type: 'string',
+        enum: [...REROUTE_POLICIES],
+        default: 'allow_reroute',
+        description:
+          '点名角色忙（在办深度到上限）时的改道力度：allow_reroute（缺省，现状兼容 —— 落到别的空闲角色）/ ' +
+          'queue（忙则排队不落别的角色）/ reject（忙则显式报错拒绝，零副作用）。',
+      },
     },
     required: ['character', 'prompt', 'workspace', 'allowedPaths', 'verificationCommands'],
     additionalProperties: false,
@@ -2465,6 +2510,18 @@ export const taskAssignTool: ToolSpec = {
     //   挪不挪的判据在 tools/unit-balance.ts；挪完下文所有引用（守门、派单命令、差分核对、
     //   回执）都读挪后的那个 —— 回执里落地的角色就是实际承接的角色（字段形状不变）。
     let characterId = requireString(args, 'character');
+    // 请求方点名的角色（@since task_1798037696563_18）：均衡改道会把 characterId 换成实际落点，
+    //   但「**请求的是谁**」必须留住 —— 改道回执的三字段之一。
+    const requestedCharacterId = characterId;
+    // 改道策略（@since task_1798037696563_18）：缺省 allow_reroute = 现状逐字兼容。
+    const reroutePolicy = readReroutePolicy(args);
+    // 改道回执（@since task_1798037696563_18）：改道发生（或按 queue 政策明确不挪）时才带这三个字段 ——
+    //   没改道时**连键都不带**（回执形状与旧版逐字不变）。
+    let rerouteReceipt: {
+      readonly requested_character: string;
+      readonly landed_character: string;
+      readonly reroute_reason: string;
+    } | null = null;
     const promptRaw = requireString(args, 'prompt');
     const missionId = optionalStringOrNull(args, 'mission_id') ?? null;
     // 交付物 × .gitignore 预检（@since task_1797613062251_3）：收集与判定都在下面的
@@ -3227,7 +3284,46 @@ export const taskAssignTool: ToolSpec = {
               .map((item) => `${item.id}（${item.reason}）`)
               .join('；')}）`
           : '';
-      if (spread !== null) {
+      // 改道策略三档（@since task_1798037696563_18 · mission_1797999789279_35）：
+      //   allow_reroute（缺省，现状逐字兼容）/ queue（忙则排队不落别的角色）/ reject（忙则显式报错拒绝）。
+      const targetFact = balanceFacts.find((fact) => fact.id === characterId);
+      // 「忙」的判据只看点名单位自己的在办深度（spreadTargetSaturated —— 单一出处）。
+      //   why 不看「有没有候选」：reject 档要的是「忙就报错」—— 哪怕一个候选都没有也该报，
+      //   否则「忙但没地方挪」会悄悄退化成 fail-open 照旧派出去（调用方以为自己选了 reject）。
+      const targetBusy = spreadTargetSaturated(balanceFacts, characterId, balanceLimit);
+      if (reroutePolicy === 'reject' && targetBusy) {
+        throw new McpToolError(
+          'invalid_arguments',
+          `点名角色「${character?.name ?? characterId}」在办已到上限（${balanceLimit}），` +
+            '而 reroute_policy=reject 不允许改道 —— 本次不派单',
+          {
+            retryable: true,
+            hint:
+              '等这条角色手上的活儿收尾再派；或显式改用 reroute_policy=allow_reroute / queue ' +
+              '（allow_reroute 落到别的空闲角色；queue 留在点名角色排队）',
+            details: {
+              reason: 'reroute_rejected',
+              reroute_policy: reroutePolicy,
+              requested_character: requestedCharacterId,
+              landed_character: null,
+              backlog: targetFact?.backlog ?? 0,
+              limit: balanceLimit,
+            },
+          }
+        );
+      }
+      if (spread !== null && reroutePolicy === 'queue') {
+        // queue 档：忙则排队不落别的角色 —— 宁可在点名角色后面排，也不换人（换人要重新对账上下文）。
+        console.warn(
+          `[stratix_task_assign] 按池均衡：点名单位「${character?.name ?? characterId}」在办已到上限（${balanceLimit}），` +
+            `reroute_policy=queue ⇒ 本单留在点名单位排队（不落别的角色）${gateTrace}`
+        );
+        rerouteReceipt = {
+          requested_character: requestedCharacterId,
+          landed_character: requestedCharacterId,
+          reroute_reason: 'queue_by_policy',
+        };
+      } else if (spread !== null) {
         const fromName = character?.name ?? characterId;
         const toFact = balanceFacts.find((fact) => fact.id === spread.to);
         console.warn(
@@ -3237,6 +3333,14 @@ export const taskAssignTool: ToolSpec = {
         characterId = spread.to;
         character = drivingState.characters.find((item) => item.id === characterId);
         agentKind = character?.agentKind ?? null;
+        // 改道回执（@since task_1798037696563_18）：改道发生了就必须**显式回报**三字段 ——
+        //   请求的角色 / 实际落到的角色 / 为什么改道。回执里落地的角色本来就是改道后的那个，
+        //   但「请求的是谁、为什么换人」此前一个字都没有 —— 调用方只看得到结果，看不到决策。
+        rerouteReceipt = {
+          requested_character: requestedCharacterId,
+          landed_character: spread.to,
+          reroute_reason: spread.reason,
+        };
       } else if (balanceGateExcluded.length > 0) {
         // 宁排队不越闸：候选被闸清空（或闸减员后无家可归）⇒ 留痕排除依据。
         console.warn(
@@ -3758,6 +3862,10 @@ export const taskAssignTool: ToolSpec = {
       ok: true,
       data: {
         ...receipt,
+        // 改道回执（@since task_1798037696563_18）：改道发生（或按 queue 政策明确不挪）时才带这三个字段 ——
+        //   没改道时**连键都不带**（回执形状与旧版逐字不变）。
+        ...(rerouteReceipt ? rerouteReceipt : {}),
+        ...(reroutePolicy !== 'allow_reroute' ? { reroute_policy: reroutePolicy } : {}),
         ...(wipPreflight ? { wipPreflight } : {}),
         ...(verificationOutputScope ? { verification_output_scope: verificationOutputScope } : {}),
         ...(gitignoreConflictWarning
@@ -5493,3 +5601,40 @@ function guardTaskApproval(
 
   return { mode: 'plain', taskId, previousStatus: before.status };
 }
+
+/**
+ * `stratix_task_assign` 的**导出面**（@since task_1798037696563_18 · mission_1797999789279_35）——
+ *   底座工具（taskAssignToolBase）外面套一层：**派单失败 ⇒ 那条编组任务回 pending**。
+ *
+ * why 包在导出面而不是改底座：底座是一段上千行的受理链（十余处守门各抛各的错），
+ *   在每一处失败点都补一句回退 = 十几个漏写点；包在**唯一出口**上 = 失败一次就问一次，
+ *   一个漏写点都没有（这正是「守门在最外层」的老规矩）。
+ *
+ * 回退判据在 tools/assign-mission-rollback.ts：只在「这条编组任务零挂载 + 相位 running/confirmed」时动 ——
+ *   已经派出去的活儿不跟着回退（正在干的活儿不会被悬空），已创建任务的成功路径零行为变化。
+ *
+ * 失败**原样抛出**：回退是补救，不是改写错误 —— 调用方拿到的仍是真实的失败原因。
+ */
+export const taskAssignTool: ToolSpec = {
+  ...taskAssignToolBase,
+  handler: async (args, host) => {
+    try {
+      return await taskAssignToolBase.handler(args, host);
+    } catch (error) {
+      const rollback = rollbackMissionOnAssignFailure(
+        host,
+        optionalStringOrNull(args as Record<string, unknown>, 'mission_id') ?? null,
+        error
+      );
+      if (rollback.attempted) {
+        console.warn(
+          `[stratix_task_assign] 派单失败回退：编组任务「${rollback.mission_id}」` +
+            (rollback.rolled_back
+              ? '已回 pending（白占的在制名额已释放）'
+              : `回退未生效（${rollback.reason}）`)
+        );
+      }
+      throw error;
+    }
+  },
+};
