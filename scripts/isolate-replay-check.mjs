@@ -8,7 +8,8 @@
  * 口径命令：node scripts/isolate-replay-check.mjs --rounds 2
  *
  * 它做四件事：
- *   ① 前置体检：引擎 dist 构建清单在不在、World 面物化了没（缺了就补齐，补不了就报「环境未备」）；
+ *   ① 前置体检：引擎 dist 构建清单在不在、World 面物化了没（缺了就补齐，补不了就报「环境未备」；
+ *      ★ R5 · mission_1798002913055_2：自动补跑物化后必须复跑 backend-face --check，红 ⇒ 中止）； 
  *   ② 按计划跑：每轮 = 各套件**单跑**（隔离）+ **合跑**，轮数默认 2（判据要求 ×2）；
  *   ③ 前后核对**共享可变路径**有没有被别的进程改写（改写了 ⇒ 那轮结果「判不了」，不算红也不算绿）；
  *   ④ 出判定：可判「负载伪红」候选 / 真红 / 判不了（并给出三条硬条件的逐条结论）。
@@ -224,6 +225,30 @@ function ensurePreconditions() {
       return { ready: false, notes };
     }
     notes.push('已补跑 scripts/sync-dev-fallback.mjs');
+    // ★ R5 复验闭环（mission_1798002913055_2 · 2026-12-23 拒启事故）：
+    //   物化副本落进面树（src/world/planet-bundle/** 等）而 backend-face 自检还按「归属未知」判死
+    //   ⇒ 不能带病起复跑。物化后必须复跑 node scripts/repo-split/backend-face.mjs --check：
+    //   红（未登记副本判死 / 排除面漂移）⇒ ready:false ⇒ main 返回非 0 中止；绿 ⇒ 继续。
+    const faceCheck = runCommand(
+      process.execPath,
+      [path.join(REPO_ROOT, 'scripts', 'repo-split', 'backend-face.mjs'), '--check'],
+    );
+    if (faceCheck.status !== 0) {
+      out(
+        '[isolation-replay] ✗ 复验闭环：补跑物化后 backend-face --check 红（exit ' +
+          faceCheck.status +
+          '）⇒ 中止，不许带病继续',
+      );
+      if (faceCheck.stdout) out(String(faceCheck.stdout).trim());
+      if (faceCheck.stderr) out(String(faceCheck.stderr).trim());
+      notes.push('物化后复验 backend-face --check 红 ⇒ 中止');
+      return { ready: false, notes };
+    }
+    notes.push('物化后复验 backend-face --check 绿');
+    // ★ R5 豁免可审计：绿跑的豁免清单也透传（复跑日志里能逐条对回 dev-fallback-manifest）。
+    if (faceCheck.stdout) {
+      for (const line of String(faceCheck.stdout).trim().split('\n')) out('[isolation-replay]   ' + line);
+    }
   } else {
     notes.push('World 面物化副本在位（' + WORLD_MATERIALIZED_REL + '）');
   }

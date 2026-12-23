@@ -70,10 +70,13 @@ import {
   scanRequireSpecs,
   stripComments,
 } from './face-prune.mjs';
+import { buildMaterializedTargetMap, classifyUnknownFiles } from '../lib/backend-face-classify.ts';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(SCRIPT_DIR, '..', '..');
 const MANIFEST_PATH = path.join(ROOT, 'scripts/repo-split/manifest.json');
+/** dev-fallback 物化清单（sync-dev-fallback.mjs 维护；分型豁免的对账事实源）。 */
+const DEV_FALLBACK_MANIFEST_PATH = path.join(ROOT, 'scripts/repo-split/dev-fallback-manifest.json');
 const TSCONFIG_PATH = path.join(ROOT, 'tsconfig.build-backend.json');
 const ROOT_TSCONFIG_PATH = path.join(ROOT, 'tsconfig.json');
 const SRC_DIR = path.join(ROOT, 'src');
@@ -145,11 +148,28 @@ function deriveFaceSet(manifest) {
  * 面树声明的自校验（防越界排除 / 防归属未知）。
  * 返回问题清单（空 = 通过）。
  */
-function validateFaceTrees(manifest, faceSet) {
+function validateFaceTrees(manifest, faceSet, materializedTargets) {
   const problems = [];
   const manifestPaths = new Set(manifest.files.map((f) => f.path));
   const diskFiles = collectSrcFiles(SRC_DIR);
   const onDisk = new Set(diskFiles);
+
+  // 面树内「manifest 未收录」的候选未知文件，先过分型（★ R5 · mission_1798002913055_2）：
+  //   2026-12-23 拒启事故 —— sync-dev-fallback 物化的 planet-bundle 副本（gitignored 未跟踪）
+  //   落在面树内但 manifest 不收录 ⇒ 旧口径把合法物化副本当归属未知判死 ⇒ build:backend 拒启网关。
+  //   分型口径唯一出处：scripts/lib/backend-face-classify.ts（物化清单对账命中 ⇒ 豁免，其余 ⇒ 判死）。
+  const candidatesByTree = new Map(
+    FACE_TREES.map((tree) => [
+      tree,
+      diskFiles.filter((p) => p.startsWith(tree) && !manifestPaths.has(p)),
+    ]),
+  );
+  const classification = classifyUnknownFiles({
+    candidatePaths: [...candidatesByTree.values()].flat(),
+    manifestPaths,
+    materializedTargets,
+  });
+  const driftSet = new Set(classification.unknownDrift);
 
   for (const tree of FACE_TREES) {
     const serverInside = manifest.files.filter(
@@ -158,9 +178,12 @@ function validateFaceTrees(manifest, faceSet) {
     for (const f of serverInside) {
       problems.push(`面树 ${tree} 内有 server 归属文件 ${f.path} ⇒ 排除它会越界踢出服务端文件`);
     }
-    const unknown = diskFiles.filter((p) => p.startsWith(tree) && !manifestPaths.has(p));
-    for (const p of unknown) {
-      problems.push(`面树 ${tree} 内的 ${p} 不在 manifest 里 ⇒ 归属未知（先补 manifest 再生成排除面）`);
+    // unknownDrift 维持现行判死；报错文案带类型标注〔源码漂移/未收录〕+ 双清单补录指引。
+    for (const p of candidatesByTree.get(tree).filter((cand) => driftSet.has(cand))) {
+      problems.push(
+        `面树 ${tree} 内的 ${p} 不在 manifest 里 ⇒ 归属未知〔源码漂移/未收录〕` +
+          `（先补 manifest 再生成排除面；若属 dev-fallback 物化副本，先补 dev-fallback-manifest 登记）`,
+      );
     }
     const worldInside = manifest.files.filter(
       (f) => f.path.startsWith(tree) && f.ownership === 'stratix-world',
@@ -182,7 +205,15 @@ function validateFaceTrees(manifest, faceSet) {
   const drifted = diskFiles.filter((p) => !manifestPaths.has(p));
   const driftedInTree = drifted.filter((p) => FACE_TREES.some((prefix) => p.startsWith(prefix)));
   const driftedOutside = drifted.filter((p) => !FACE_TREES.some((prefix) => p.startsWith(prefix)));
-  return { problems, drifted, driftedInTree, driftedOutside, onDisk };
+  return {
+    problems,
+    drifted,
+    driftedInTree,
+    driftedOutside,
+    onDisk,
+    /** 物化副本豁免清单（对账命中，必须可审计呈现，不许静默跳过）。 */
+    exemptedMaterialized: classification.materializedCopies,
+  };
 }
 
 /**
@@ -274,6 +305,13 @@ function appendBlock(text, block) {
 const manifest = readJson(MANIFEST_PATH);
 const ownership = new Map(manifest.files.map((f) => [f.path, f.ownership]));
 const faceSet = deriveFaceSet(manifest);
+/**
+ * dev-fallback 物化目标路径映射（分型豁免的对账输入）。
+ * 清单缺失/损坏 ⇒ 空映射 ⇒ 无豁免 ⇒ 判死口径不放宽（宁可误红不漏放）。
+ */
+const materializedTargets = fs.existsSync(DEV_FALLBACK_MANIFEST_PATH)
+  ? buildMaterializedTargetMap(readJson(DEV_FALLBACK_MANIFEST_PATH))
+  : new Map();
 
 /**
  * dist 相对路径 → 归属标签（manifest 命中优先；未收录的按面树位置兜底）。
@@ -372,9 +410,17 @@ const args = process.argv.slice(2);
 const wants = (flag) => args.includes(flag);
 
 const manifestPathInManifest = new Set(manifest.files.map((f) => f.path));
-const validation = validateFaceTrees(manifest, faceSet);
+const validation = validateFaceTrees(manifest, faceSet, materializedTargets);
 
 function reportValidation() {
+  // ★ R5 豁免可审计行：物化副本逐条列出（不许静默跳过 —— 审计要能对回 dev-fallback-manifest）。
+  if (validation.exemptedMaterialized.length > 0) {
+    console.log(
+      `物化副本 ${validation.exemptedMaterialized.length} 处已分型豁免` +
+        `（dev-fallback-manifest 对账命中 ⇒ 合法物化副本，不判死）：`,
+    );
+    for (const p of validation.exemptedMaterialized) console.log(`  - ${p}`);
+  }
   const driftNote =
     validation.drifted.length > 0
       ? `\n  注：manifest 未收录的盘面文件 ${validation.drifted.length} 个` +
@@ -428,7 +474,12 @@ function runCheck() {
   const faceRoots = [...roots].filter((r) => faceSet.has(r));
   for (const r of faceRoots.slice(0, 20)) problems.push(`面文件仍进了构建 roots：${r}`);
   if (faceRoots.length > 20) problems.push(`…（面文件 roots 共 ${faceRoots.length} 条）`);
-  const dropped = [...inherited].filter((r) => !faceSet.has(r) && !roots.has(r));
+  // dropped 口径（★ R5）：物化副本豁免 —— 面树 glob（如 src/world/**）会把合法物化副本
+  //   踢出构建 roots，那是排除面的正常作用，不是「服务端文件被踢」；
+  //   不豁免 ⇒ 主检出只要物化了 dev-fallback 副本，--check 必假红（32/31 一致事故同族）。
+  const dropped = [...inherited].filter(
+    (r) => !faceSet.has(r) && !materializedTargets.has(r) && !roots.has(r),
+  );
   for (const r of dropped.slice(0, 20)) problems.push(`服务端文件被踢出构建 roots：${r}`);
   if (dropped.length > 20) problems.push(`…（被踢出共 ${dropped.length} 条）`);
 
@@ -439,7 +490,10 @@ function runCheck() {
   }
   console.log(
     `构建面漂移门禁通过：排除区块 ${excludeList.length} 条与 manifest 派生值逐条一致；` +
-      `roots ${roots.size} 条中面文件 0 条、服务端文件未被踢出。`,
+      `roots ${roots.size} 条中面文件 0 条、服务端文件未被踢出` +
+      (validation.exemptedMaterialized.length > 0
+        ? `；物化副本 ${validation.exemptedMaterialized.length} 处已分型豁免。`
+        : '。'),
   );
 }
 
