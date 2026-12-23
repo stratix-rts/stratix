@@ -21,13 +21,22 @@
  * ★ task_1798002811788_1 追加（R1 task_1797981093189_19 两处接线的落地）：
  *   · 排除表 / 结果形状 / 汇出守卫抽到纯模块 `./vite-watch-outcome`（判据单一事实源，
  *     探针与这里共享，不再各抄一份漂移）。
- *   · 泄漏树回归组：真布防 `.tmp-repro/jest-226/`（R1 实测泄漏形态：整仓副本含
- *     dist/frontend 素材树 16509 目录 ⇒ outcome 219,244 码点）⇒ 探针必须把泄漏树
+ *   · 泄漏树回归组：真布防自有命名域 `.tmp-repro/probe-leak-<mkdtemp>/`
+ *     （task_1798013038998_7 迁入；R1 实测泄漏形态：整仓副本含 dist/frontend
+ *     素材树 16509 目录 ⇒ outcome 219,244 码点）⇒ 探针必须把泄漏树
  *     **抓进 `leaked`**（判定域扩大真实生效 —— 抓出来，不是瞒报），且跑完必须清干净。
  *   · 汇出守卫回归：outcome 超 200,000 码点必须**显式报错**（进程 exit 1），
  *     不许回到「静默截断、jest parse 出看似成功的假结论」的旧行为。
  *   · 「泄漏树不计入 watchedDirs」的根治点在 `vite.config.ts` 的 `server.watch.ignored`
  *     （合同外，缺口已归 mission_1798004740389_5）：本套件先把探针侧判定与守卫钉死。
+ *
+ * ★ task_1798013038998_7（R2 返修：全量 jest 共存修复）：
+ *   · 泄漏布防迁自有命名域：`.tmp-repro/probe-leak-<mkdtemp>/`（原借用
+ *     `.tmp-repro/jest-226/`，那是 task-engine 集成夹具的地盘，afterAll 强清
+ *     会删掉并行方正在用的夹具）；afterAll 只清自家子树，`.tmp-repro` 根仅在
+ *     空时删，永不碰 jest-226。
+ *   · 基线组的 jest-226 共存白名单：全量并行时对方夹具的 leaked 条目属合法共存
+ *     （契约见「同族判定域」用例注释，交叉引用对方 file:line）。
  */
 
 import { spawnSync } from 'child_process';
@@ -126,7 +135,29 @@ describe('vite watcher 排除大素材与上游缓存（task_213 R3）', () => {
         (genRoot) => dir === genRoot || dir.startsWith(`${genRoot}/`),
       ),
     );
-    expect(untrackedGenResidue).toEqual([]);
+    //   ★ 共存口径（task_1798013038998_7）：`.tmp-repro/jest-226/` 是
+    //   src/app/__tests__/task-engine-package-dir.test.ts:76-77 的集成夹具命名域
+    //   （`INTEGRATION_FIXTURE_BASE = .tmp-repro/jest-226`）。该套件起真 gateway
+    //   子进程，夹具存活数分钟；全量 jest 并行跑时，探针基线跑可能恰逢其共存窗口
+    //   ⇒ 该命名域里的 leaked 条目属**合法共存**，非泄漏（对方 afterAll
+    //   同文件 :175-184 强清 jest-226 整目录兜底，跑后必清，不留残）。
+    //   白名单只认两个形态：
+    //     a) `.tmp-repro/jest-226/…` 子树 —— 上面的集成夹具命名域；
+    //     b) 裸壳 `.tmp-repro` —— 对方模块求值期的同步 mkdirSync
+    //        （同文件 :79-92 repoLayoutDirWritable，jest 用例注册发生在 beforeAll
+    //        之前 ⇒ 基目录在建套件时就被递归建出）与 afterAll 的强清边界
+    //        （只清 jest-226、留壳）都会让 `.tmp-repro` 以**空目录**形态短暂存在
+    //        —— 父会话红点 `Received: [".tmp-repro"]` 正是裸壳形态。
+    //   `coverage` / `test-results` 与 jest-226 **之外**的 `.tmp-repro/**`（含
+    //   自家 probe-leak-* 残留）照旧**如实红**，一个都不许出现。
+    const legalCoexistResidue = untrackedGenResidue.filter(
+      (dir) => dir === '.tmp-repro/jest-226' || dir.startsWith('.tmp-repro/jest-226/'),
+    );
+    const illegalResidue = untrackedGenResidue.filter(
+      (dir) => !legalCoexistResidue.includes(dir),
+    );
+    const illegalNonShell = illegalResidue.filter((dir) => dir !== '.tmp-repro');
+    expect(illegalNonShell).toEqual([]);
     // ② playwright-report 含 tracked 基线文件（index.html）⇒ 必然出现在 leaked。
     //   前提变更（mission_1798004740389_5 收口 vite.config 后 watch 面剪掉它）时
     //   本断言会红，请同步改口径：改为断言 leaked **不含** playwright-report（真排除）。
@@ -189,7 +220,7 @@ describe('vite watcher 排除大素材与上游缓存（task_213 R3）', () => {
 // 泄漏树回归：探针必须**抓出** .tmp-repro 泄漏，跑完必须清干净（task_1798002811788_1）
 // ============================================================================
 //
-// R1（task_1797981093189_19）实测的泄漏形态：`.tmp-repro/jest-226/` 下的整仓副本
+// R1（task_1797981093189_19）实测的泄漏形态：布防 scratch 下的整仓副本
 // 含 dist/frontend 素材树 16509 目录 ⇒ chokidar 爬入 ⇒ watchedDirs 计入泄漏树 ⇒
 // outcome 219,244 码点。断言两层：
 //   ① 布防泄漏后探针 `leaked` **非空**（判定域扩大真实生效 —— 抓出来，不瞒报）；
@@ -198,17 +229,33 @@ describe('vite watcher 排除大素材与上游缓存（task_213 R3）', () => {
 //      watchedDirs **不含**泄漏树 —— 那才是根治后的正确形态）。
 // 「跑完清干净」在 afterAll 里删完即断言（测试体内盘上还有 ⇒ 只能在清理后判）。
 
-/** 泄漏布防根（R1 以来的既有 scratch 约定：`.tmp-repro/jest-226/`）。 */
-const LEAK_BASE = join(REPO_ROOT, '.tmp-repro', 'jest-226');
+/**
+ * 泄漏布防域的宿主根（task_1798013038998_7 起固定为 `.tmp-repro`）：布防目录
+ * 落在 `<本常量>/probe-leak-<mkdtemp>/layout-<mkdtemp>/` 下。
+ * ★ why 不再借用 `.tmp-repro/jest-226/`（R1 以来的旧 scratch 约定）：那是
+ *   src/app/__tests__/task-engine-package-dir.test.ts:76-77 的集成夹具专用命名域
+ *   （该套件起真 gateway 子进程，夹具存活数分钟）。全量 jest 并行跑时两套件共存，
+ *   探针 afterAll 若强清 jest-226 整目录，会把对方**正在用的夹具整树删掉**
+ *   ⇒ 对方套件连锁假红。故布防迁到自有 `probe-leak-` 前缀命名域 —— 谁的孩子谁抱走：
+ *   afterAll 只清自家 probe-leak-<mkdtemp> 子树，`.tmp-repro` 根仅在空时删，
+ *   **永不碰 jest-226**。
+ */
+const LEAK_PLANT_PARENT = join(REPO_ROOT, '.tmp-repro');
 
 /** 布防出来的泄漏目录（mkdtemp 保证并发/重跑不撞名）。 */
 let leakDir: string | null = null;
+
+/**
+ * 本套件本轮布防用的 `probe-leak-<mkdtemp>` 根（beforeAll 里 mkdtemp 实例化；
+ * afterAll 整目录清掉 —— task_1798013038998_7 的「谁的孩子谁抱走」收尾边界）。
+ */
+let probeLeakRoot: string | null = null;
 
 describe('泄漏树回归：探针抓出 .tmp-repro 泄漏 + 跑完清干净（task_1798002811788_1）', () => {
   let leakOutcome: ProbeOutcome;
 
   beforeAll(() => {
-    // ① 布防泄漏：`.tmp-repro/jest-226/layout-XXXX/dist/<1000 假目录>`。
+    // ① 布防泄漏：`.tmp-repro/probe-leak-<mkdtemp>/layout-XXXX/dist/<1000 假目录>`。
     //   why 1,000（task_1798011399418_1 按实测重钉，R2 草案的 3,000 超守卫）：
     //   每个泄漏目录的路径在 outcome 里是**双份携带**（watchedDirs 一份 + leaked 一份，
     //   实测每目录 ≈106 码点）。真实探针实测：3,000 目录 ⇒ outcome 342,118 码点，
@@ -217,8 +264,14 @@ describe('泄漏树回归：探针抓出 .tmp-repro 泄漏 + 跑完清干净（t
     //   本组的布防规模必须停在守卫内：1,000 目录 ⇒ ≈13 万码点（干净基线 23,963 +
     //   1,000 × ≈106），留有裕量。1,000 目录足以证明「泄漏树被爬进 watchedDirs /
     //   leaked 抓出来」这两件事。
-    mkdirSync(LEAK_BASE, { recursive: true });
-    leakDir = mkdtempSync(join(LEAK_BASE, 'layout-'));
+    //   布防域迁自有命名域（task_1798013038998_7）：先递归建出 `.tmp-repro` 宿主根
+    //   （定向单跑时它可能不存在；mkdtempSync 不建缺失的父目录 —— 首版迁移丢了
+    //   这步被定向复跑抓出 ENOENT，恢复），再 mkdtemp 出 `probe-leak-` 前缀的
+    //   套件专属根，再在其下布防 layout —— 与 task-engine 集成夹具命名域 jest-226
+    //   （src/app/__tests__/task-engine-package-dir.test.ts:77）互不相交，收尾各清各的。
+    mkdirSync(LEAK_PLANT_PARENT, { recursive: true });
+    probeLeakRoot = mkdtempSync(join(LEAK_PLANT_PARENT, 'probe-leak-'));
+    leakDir = mkdtempSync(join(probeLeakRoot, 'layout-'));
     const fakeDist = join(leakDir, 'dist');
     mkdirSync(fakeDist, { recursive: true });
     for (let index = 0; index < 1_000; index += 1) {
@@ -283,8 +336,14 @@ describe('泄漏树回归：探针抓出 .tmp-repro 泄漏 + 跑完清干净（t
       rmSync(leakDir, { recursive: true, force: true });
       expect(existsSync(leakDir)).toBe(false);
     }
-    rmSync(LEAK_BASE, { recursive: true, force: true });
-    expect(existsSync(LEAK_BASE)).toBe(false);
+    // 自家 probe-leak-<mkdtemp> 根整目录清掉（task_1798013038998_7）。
+    //   ★ 不碰 `.tmp-repro/jest-226/`：那是
+    //   src/app/__tests__/task-engine-package-dir.test.ts:76-77 的集成夹具命名域，
+    //   共存窗口里对方夹具可能正活着（存活数分钟）—— 删它 = 删别人正在用的家。
+    if (probeLeakRoot) {
+      rmSync(probeLeakRoot, { recursive: true, force: true });
+      expect(existsSync(probeLeakRoot)).toBe(false);
+    }
     // 本组 mkdirSync 递归建出的 `.tmp-repro/` 父壳也要还回去（跑后无残留 ——
     // 留个空壳会让下一轮探针在判定域里抓到一个「没人认领」的泄漏）。
     // 只在**空**的时候删：非空说明有别人（并发 worker / 人工）的内容，不碰。
@@ -292,7 +351,13 @@ describe('泄漏树回归：探针抓出 .tmp-repro 泄漏 + 跑完清干净（t
     if (existsSync(leakParent) && readdirSync(leakParent).length === 0) {
       rmSync(leakParent, { recursive: true, force: true });
     }
-    expect(existsSync(join(leakParent, 'jest-226'))).toBe(false);
+    // jest-226 是 task-engine 集成夹具的地盘（src/app/__tests__/
+    //   task-engine-package-dir.test.ts:76-77），本套件**永不碰、不断言其存在性**
+    //   —— 共存窗口里它该在就得在；只保证自家 probe-leak-* 不留残。
+    const probeLeakResidue = existsSync(leakParent)
+      ? readdirSync(leakParent).filter((entry) => entry.startsWith('probe-leak-'))
+      : [];
+    expect(probeLeakResidue).toEqual([]);
     leakDir = null;
   });
 });
@@ -335,7 +400,8 @@ describe('汇出守卫：outcome 超长必须显式报错，绝不静默截断�
     // 用假目录名把 outcome 撑过上限（不真布防 16k 目录 —— 守卫只关心序列化长度）。
     const fillers = Array.from(
       { length: 16_000 },
-      (_, index) => `.tmp-repro/jest-226/layout-leak/dist/chunk-${String(index).padStart(5, '0')}`,
+      (_, index) =>
+        `.tmp-repro/probe-leak-X/layout-leak/dist/chunk-${String(index).padStart(5, '0')}`,
     );
     expect(() => buildProbeOutcomeLine(minimalOutcome(fillers))).toThrow(
       `${PROBE_OUTCOME_MAX_CODEPOINTS}`,
