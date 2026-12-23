@@ -1,0 +1,5 @@
+{
+  "schemaVersion": 1,
+  "note": "world 归属件显式允许清单（逐条点名，不做全局跳过）。允许留在 backend 产物面的 world 件，必须在这里逐条列出 dist 产物路径与理由；点名粒度=模块（.js + .d.ts + .js.map + .d.ts.map 同生命周期）。清单缺失或损坏 => 零豁免（判死口径不放宽）。",
+  "entries": []
+}

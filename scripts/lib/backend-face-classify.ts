@@ -74,6 +74,57 @@ export function classifyUnknownFiles(input: BackendFaceClassifyInput): BackendFa
 }
 
 /**
+ * world 归属件的**显式允许清单**条目（dist 产物路径 → 理由）。
+ *
+ * 口径（★ R6 · task_1798047484380_9）：
+ *   - 允许清单是「人做的决策」⇒ 逐条点名，不做全局跳过；
+ *   - 点名粒度 = **模块**（.js + .d.ts + 两个 .map 同生命周期 ⇒ 点一个即点整族，
+ *     不会出现「.js 留、.d.ts 被剪」的半拉子）；
+ *   - 清单缺失 / 损坏 ⇒ **零豁免**（判死口径不放宽）。
+ */
+export interface WorldAllowlistEntry {
+  /** 被点名的 dist 产物路径（仓库相对，正斜杠）；推荐写模块的 .js 主产物。 */
+  dist: string;
+  /** 为什么这个 world 件必须留在 backend 产物面（可审计，缺失按空串处理）。 */
+  reason?: string | null;
+}
+
+/**
+ * dist 产物路径 → 模块主干名。
+ * 口径同 face-prune.mjs 的 moduleStem 对「产物族」的展开：
+ *   x.js / x.d.ts / x.js.map / x.d.ts.map ⇒ 同一个模块 x。
+ */
+export function worldArtifactStem(distPath: string): string {
+  for (const suffix of ['.d.ts.map', '.js.map', '.d.ts', '.js']) {
+    if (distPath.endsWith(suffix)) return distPath.slice(0, -suffix.length);
+  }
+  return distPath;
+}
+
+/**
+ * 从已 JSON.parse 的允许清单对象构建「模块主干名 → 理由」映射。
+ * 纯函数、零 I/O（读文件是调用方的事）：形状口径只有本模块一处出处。
+ * 损坏条目逐条跳过（缺 dist / dist 非字符串 / 条目非对象）⇒ 宁可少豁免也不误豁免。
+ */
+export function buildWorldAllowlistMap(parsed: unknown): Map<string, string> {
+  const map = new Map<string, string>();
+  if (parsed === null || typeof parsed !== 'object') return map;
+  const entries = (parsed as { entries?: unknown }).entries;
+  if (!Array.isArray(entries)) return map;
+  for (const entry of entries) {
+    if (entry === null || typeof entry !== 'object') continue;
+    const dist = (entry as { dist?: unknown }).dist;
+    if (typeof dist !== 'string' || dist.length === 0) continue;
+    const reason = (entry as { reason?: unknown }).reason;
+    map.set(
+      worldArtifactStem(dist),
+      typeof reason === 'string' ? reason : '',
+    );
+  }
+  return map;
+}
+
+/**
  * 从 `dev-fallback-manifest.json` 解析结果（已 JSON.parse 的对象）构建目标路径映射。
  * 放在本模块（而不是调用方）是为了让「清单条目 → target 映射」的形状口径只有一个出处。
  * 清单形状：{ schemaVersion, files: [{ path, source, sourceBlob, ... }] }；
