@@ -305,6 +305,9 @@ import {
   unitBalanceFacts,
   unitQueueLimit,
 } from './unit-balance';
+// 派单失败回退（@since task_1798037696563_18 · mission_1797999789279_35）：带 mission_id 的
+//   派单没派出去 ⇒ 那条编组任务别白占在制名额（回 pending + 留一条审计检查点）。
+import { rollbackMissionOnAssignFailure } from './assign-mission-rollback';
 import type { CapabilityRecord } from '../../../core/capability/types';
 import {
   findVerificationOutputScopeFindings,
@@ -2150,7 +2153,7 @@ function formatDeliverableIgnoreConflictWarning(
   return lines.join('\n');
 }
 
-export const taskAssignTool: ToolSpec = {
+const taskAssignToolBase: ToolSpec = {
   name: 'stratix_task_assign',
   domain: 'task',
   verb: 'assign',
@@ -5493,3 +5496,40 @@ function guardTaskApproval(
 
   return { mode: 'plain', taskId, previousStatus: before.status };
 }
+
+/**
+ * `stratix_task_assign` 的**导出面**（@since task_1798037696563_18 · mission_1797999789279_35）——
+ *   底座工具（taskAssignToolBase）外面套一层：**派单失败 ⇒ 那条编组任务回 pending**。
+ *
+ * why 包在导出面而不是改底座：底座是一段上千行的受理链（十余处守门各抛各的错），
+ *   在每一处失败点都补一句回退 = 十几个漏写点；包在**唯一出口**上 = 失败一次就问一次，
+ *   一个漏写点都没有（这正是「守门在最外层」的老规矩）。
+ *
+ * 回退判据在 tools/assign-mission-rollback.ts：只在「这条编组任务零挂载 + 相位 running/confirmed」时动 ——
+ *   已经派出去的活儿不跟着回退（正在干的活儿不会被悬空），已创建任务的成功路径零行为变化。
+ *
+ * 失败**原样抛出**：回退是补救，不是改写错误 —— 调用方拿到的仍是真实的失败原因。
+ */
+export const taskAssignTool: ToolSpec = {
+  ...taskAssignToolBase,
+  handler: async (args, host) => {
+    try {
+      return await taskAssignToolBase.handler(args, host);
+    } catch (error) {
+      const rollback = rollbackMissionOnAssignFailure(
+        host,
+        optionalStringOrNull(args as Record<string, unknown>, 'mission_id') ?? null,
+        error
+      );
+      if (rollback.attempted) {
+        console.warn(
+          `[stratix_task_assign] 派单失败回退：编组任务「${rollback.mission_id}」` +
+            (rollback.rolled_back
+              ? '已回 pending（白占的在制名额已释放）'
+              : `回退未生效（${rollback.reason}）`)
+        );
+      }
+      throw error;
+    }
+  },
+};
