@@ -38,6 +38,18 @@
  *   **红线未松**：缺省仍是「预热报败即拒派」；本次只加了一个**有界**复探窗口 ——
  *   复探成功才放行，复探仍败照旧拒派。
  *
+ * ============ R2 返修：探针见 error ⇒ 撤销 ok（@since task_1798047479085_7）============
+ *   实证（R1 task_1798039897456_25 定位，file:line）：探针收到 `error` 事件时**只改 detail、
+ *   不把 ok 拉回 false**；而 openclaw 的 exec 信封里 `final` 与 `error` **同时存在**，
+ *   按数组序**先 yield message 再 yield error** ⇒ 探针先见 message（ok=true）再见 error
+ *   （detail 换成失败原因）⇒ 回执 **ok=true 而 detail 报败** ⇒ 派单侧只看 ok ⇒
+ *   **放行一条注定空转的派单**（实证形态：预热报败后仍记「执行开始」，随后 crash_exit）。
+ *   本次返修把口径钉成一条：**这一轮见过 error ⇒ 报败**（error 先到 / 后到都算）——
+ *   端点在 ping 窗口内报过错，就不再算「挂载已就绪」；`message` 在 error 之后到达
+ *   **不再翻回成功**（否则又造出「ok=true 而 detail 报败」的同一个洞）。
+ *   **红线未松**：缺省仍是「预热报败即拒派」；成功路径（纯成功流没有 error）逐字不变；
+ *   两层 opt-in 的降级放行分支语义不变（显式运维意图照旧）。
+ *
  * 禁止事项：
  *   1. 在这里 spawn 真实进程 —— 本模块只经**注入的 transport 口**发起（进程归 runtime.ts）；
  *   2. 无限等待 —— 任何等待都必须有上限；
@@ -46,6 +58,7 @@
  * @since task_1797483518554_3
  * @since task_1797807603173_21（失败处置口径：缺省拒派 + 两层 opt-in 放行）
  * @since task_1797921089825_27（冷启动 vs 上游死：ping 超时 ⇒ 一次有界复探；上限按车道可配）
+ * @since task_1798047479085_7（探针见 error ⇒ 撤销 ok；拒派原因口径「预热失败:」）
  */
 
 import type { AgentKind } from '../../../core/types';
@@ -441,6 +454,17 @@ async function runWarmupAttempt(
 
   let ok = false;
   let detail = '预热 ping 没有给出可判定的结果';
+  /**
+   * 这一轮**见过 error 没有**（@since task_1798047479085_7）。
+   *
+   * why 单独一个事实位（而不只看 ok）：事件序「先 message 后 error」是**实证形态**
+   *   （openclaw 的 exec 信封里 final 与 error 同时存在，按数组序先 yield message）⇒
+   *   探针先见 message（ok=true）再见 error（detail 换成失败原因）⇒ 回执 ok=true 而
+   *   detail 报败 ⇒ 派单侧只看 ok ⇒ 放行一条注定空转的派单。
+   *   口径：**见过 error ⇒ 报败**（error 先到、message 后到同样报败）——
+   *   端点在 ping 窗口内报过错，就不再算「挂载已就绪」。
+   */
+  let sawError = false;
   /** 迭代体永远不抛 —— 探针的异常由本函数收口（不让它炸掉派单链）。 */
   const iteration = (async (): Promise<void> => {
     try {
@@ -450,15 +474,24 @@ async function runWarmupAttempt(
         signal: controller.signal,
       })) {
         if (event.type === 'message') {
+          // error 已经见过 ⇒ 这条消息**不再**翻回成功（口径：见过 error ⇒ 报败）；
+          //   detail 也**不**改（它写的是失败原因 —— 改成「拿到回复」就是又造一个自相矛盾的回执）。
+          if (sawError) continue;
           ok = true;
           detail = '预热 ping 拿到回复（挂载已就绪）';
           continue;
         }
         if (event.type === 'error') {
+          // 如实报败：**撤销 ok**（此前只改 detail ⇒ 回执 ok=true 而 detail 报败 ⇒ 带病执行）。
+          sawError = true;
+          ok = false;
           detail = '预热 ping 失败：' + (lastNonEmptyLine(event.message) ?? event.code);
         }
       }
     } catch (error) {
+      // 抛错同样是「失败记录」⇒ 撤销 ok（否则又是一个 ok=true 而 detail 报败的洞）。
+      sawError = true;
+      ok = false;
       detail = '预热 ping 抛错：' + describeError(error);
     }
   })();
@@ -653,7 +686,14 @@ export function decideLaneWarmupDisposition(
  *
  * 口径：必须**指名道姓** —— 车道名（哪条车道坏了）+ 探针给的 `outcome.detail`
  *   （为什么坏：ping 超时 / 抛错 / 拿到什么失败答复）。不指名 ⇒ 值班的人看不懂这条 failed。
+ *
+ * 格式（@since task_1798047479085_7）：`车道预热失败:<车道>：<detail>` ——
+ *   失败标记用**半角冒号**（`预热失败:`）⇒ 机器按标记 grep 一眼命中；
+ *   车道名紧跟其后（哪条车道坏了），detail 原样带上（为什么坏）。
+ *   why 保留「车道」二字前缀：既有守卫（`lane-warmup-retry` / `preheat-degrade-wiring` /
+ *   `task-service-preheat-failfast`）都按「车道预热失败」这四个字断言 ——
+ *   本次口径改的是**冒号那一处**（全角 `：` ⇒ 半角 `:`），不是把既有标记换掉。
  */
 export function laneWarmupRejectReason(lane: string, outcome: LaneWarmupOutcome): string {
-  return `车道预热失败（车道 ${lane}）：${outcome.detail}`;
+  return `车道预热失败:${lane}：${outcome.detail}`;
 }
