@@ -99,6 +99,15 @@ tests/**/baseline/
 tmp/
 temp/
 *.tmp
+# 仓根临时夹具树（@since task_1798037139833_15，R2 返修 task_1798038611675_20 沿用）：
+#   asset-pipeline 探针族与 task-engine 集成夹具都在仓根建 .tmp-repro/（含 coverage /
+#   playwright-report / test-results 子树，见 tests/asset-pipeline/vite-watch-outcome.ts 的
+#   EXCLUDED_ROOTS 判定域、src/app/__tests__/task-engine-package-dir.test.ts 的
+#   INTEGRATION_FIXTURE_BASE）。
+# why 必须豁免：本仓无任何跟踪文件落在 .tmp-repro/ 下（git ls-files .tmp-repro = 0）⇒ 它整棵是
+#   运行期产物；不豁免时，跑过这族用例的 worker 会在 git status 里看到 ?? .tmp-repro/ ⇒ 门禁打红。
+#   根锚定（/.tmp-repro/）：只吃仓根这棵，同名子目录不受影响。
+/.tmp-repro/
 
 # Agent runtime backups
 .long-run-agent/backup/
@@ -149,3 +158,20 @@ reports/release-acceptance/python-selftests-*
 /src/electron/
 /src/hud/
 /src/world/
+
+# dev 回退物化面增补（@since task_1798037139833_15；R2 返修 task_1798038611675_20 落定）：
+# scripts/sync-dev-fallback.mjs 的 WORLD_DIRS（scripts/sync-dev-fallback.mjs:50）在上面三条之后
+#   又扩到 src/spike 与 src/app；其中 src/spike 在本仓**没有任何跟踪文件**
+#   （git ls-files src/spike = 0，git ls-tree HEAD src/spike = 0 ⇒ HEAD 树里没有这棵目录）
+#   ⇒ 整棵都是 dev 回退物化副本（实测 386 份里的 60 份，src/spike/planet-lod/**，来自 world 仓 src/spike）。
+# why 必须豁免：typecheck 的 pretypecheck 钩子（package.json 的 scripts.pretypecheck）会跑
+#   scripts/sync-dev-fallback.mjs 物化 ⇒ 未被忽略时每次门禁都凭空多出 60 行 ?? src/spike/...，
+#   把「git status 只剩本单改动」的门禁打红（task_1798036582375_11 验收实证）。
+# why 不整棵豁免 src/app：src/app 在本仓有 707 个跟踪文件（主仓自家源码）⇒ 整棵忽略会挡住
+#   主仓在 src/app 下的新增文件（git add 需 -f）；实测物化面在 src/app 下当前产出 0 份未跟踪副本
+#   ⇒ 暂不豁免；待主仓真正把某棵 src/app 子树删出索引（迁 world 波次）时，再按该波次单独补一条。
+#   同理不豁免 vendor/pixelfx（302 跟踪）/ assets/fx（12 跟踪）/ spike/vendor/ply2d/package（51 跟踪）：
+#   那是主仓自有的 vendored 上游副本与 dev 态 fx 快照素材，豁免会挡住主仓自家补丁与快照新增
+#   （spike/vendor/ply2d/package/dist/ 更是被 .gitignore:29 的否定规则刻意开口的入库面）。
+#   根锚定（/src/spike/）：只吃仓根这棵，同名子目录不受影响。
+/src/spike/
