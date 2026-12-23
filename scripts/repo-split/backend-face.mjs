@@ -23,11 +23,28 @@
  *   --gen     生成/更新 `tsconfig.build-backend.json` 的 exclude 标记区块（逐字节稳定，可重复跑）
  *   --check   漂移门禁：只校验不改文件（区块内容 == manifest 派生值；roots 无面文件、无越界排除）
  *   --prune   构建后剪枝：把 dist/ 里「面文件」中**运行期不需要**的那些删掉
- *             （剪枝前先跑 dist 全量静态 require 闭包，被任何产物 require 的文件一律不删 ⇒ 运行期零风险）
+ *             （留存判据 = **server 入口闭包** ∪ 允许清单点名的模块族 ⇒ 运行期零风险）
  *             ★ R2（mission_1797726637901_8）：剪枝**迭代到不动点** —— 每趟重算 require 边再剪本趟孤儿，
  *               直到某趟零删除；单趟剪枝会漏掉「被剪模块所依赖的其它面产物」（面→面边保活），
  *               须等下一趟才成孤儿 ⇒ 陈旧 dist 上单命令不收敛、verify 报 world 残留 ⇒ exit 非 0。
  *   --verify  产物面复算：全 dist 面扫描 + 入口闭包复算，断言 0 命中（world=0 口径同 mission_78）
+ *
+ * ★ R6（task_1798047484380_9）：**「运行期必需」判据收窄 + world 显式允许清单**。
+ *   事故：build 链末步 `--prune --verify` 恒红 —— 186 个 world 归属产物被判「运行期必需」剪不动。
+ *   根因：旧留存判据是「**dist 全局 require 图**」（根 = dist 里每个 .js）⇒ 一个**测试辅助产物**
+ *     （dist/app/__tests__/helpers/creation-assembly.js —— tsconfig.build-backend.json 的 exclude
+ *      只排 *.test.ts / *.spec.ts，没排 __tests__ 目录 ⇒ 辅助件进了产物面）require 了 world 件
+ *     ⇒ world 件被「面→面边」连环保活 ⇒ 剪不动 ⇒ world=0 断言不可达。
+ *   修法（口径，不是绕过）：
+ *     ① 留存判据 = **server 入口闭包**（dist/stratix-gateway/index.js 的静态 require 闭包，
+ *        与 pack-server.mjs 的打包闭包同源）∪ 允许清单点名的模块族；
+ *        ⇒ 测试辅助件不再是保活根 ⇒ world 件可剪 ⇒ world=0 重新可达；
+ *     ② **闭包必需的 world 件必须逐条点名**（scripts/repo-split/backend-face-world-allowlist.json）：
+ *        清单缺失/损坏 ⇒ 零豁免；闭包里的 world 件未点名 ⇒ verify 判红（防漂移不弱化）。
+ *   残留（已知、已评估）：测试辅助产物 dist/app/__tests__/helpers/creation-assembly.js 里
+ *     指向 world 件的 7 条 require 变悬空 —— 该辅助件不在 gateway 入口闭包（运行期死代码）、
+ *     且被 npm files 白名单排除（!dist/**/__tests__/**）⇒ 不影响发布包与运行期；
+ *     根治是 tsconfig.build-backend.json 补排 **/__tests__/**（不在本单写范围）。
  *
  * ★ R3（mission_1797736736583_10）：**孤儿 map（\*.map）收口**。
  *   事故：发版重启切 sha 后，dist 里留着上一时代的孤儿源映射（\*.d.ts.map / \*.js.map，
@@ -62,7 +79,6 @@ import { fileURLToPath } from 'node:url';
 
 import {
   DEFAULT_MAX_PRUNE_PASSES,
-  computeRequiredSet,
   describeNonConvergence,
   moduleStem,
   pruneToFixpoint,
@@ -70,13 +86,25 @@ import {
   scanRequireSpecs,
   stripComments,
 } from './face-prune.mjs';
-import { buildMaterializedTargetMap, classifyUnknownFiles } from '../lib/backend-face-classify.ts';
+import {
+  buildMaterializedTargetMap,
+  buildWorldAllowlistMap,
+  classifyUnknownFiles,
+  worldArtifactStem,
+} from '../lib/backend-face-classify.ts';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(SCRIPT_DIR, '..', '..');
 const MANIFEST_PATH = path.join(ROOT, 'scripts/repo-split/manifest.json');
 /** dev-fallback 物化清单（sync-dev-fallback.mjs 维护；分型豁免的对账事实源）。 */
 const DEV_FALLBACK_MANIFEST_PATH = path.join(ROOT, 'scripts/repo-split/dev-fallback-manifest.json');
+/**
+ * world 归属件的**显式允许清单**（逐条点名；仓内相对路径）。
+ * why 独立成文件而不是脚本内常量：允许清单是「人做的决策」⇒ 必须可 diff、可评审、可追责；
+ *   清单缺失 / 损坏 ⇒ 零豁免（判死口径不放宽）。
+ */
+const WORLD_ALLOWLIST_PATH = path.join(ROOT, 'scripts/repo-split/backend-face-world-allowlist.json');
+const WORLD_ALLOWLIST_REL = 'scripts/repo-split/backend-face-world-allowlist.json';
 const TSCONFIG_PATH = path.join(ROOT, 'tsconfig.build-backend.json');
 const ROOT_TSCONFIG_PATH = path.join(ROOT, 'tsconfig.json');
 const SRC_DIR = path.join(ROOT, 'src');
@@ -312,6 +340,13 @@ const faceSet = deriveFaceSet(manifest);
 const materializedTargets = fs.existsSync(DEV_FALLBACK_MANIFEST_PATH)
   ? buildMaterializedTargetMap(readJson(DEV_FALLBACK_MANIFEST_PATH))
   : new Map();
+/**
+ * world 显式允许清单：模块主干名 → 理由（★ R6 · task_1798047484380_9）。
+ * 清单缺失 / 损坏 ⇒ 空映射 ⇒ **零豁免**（闭包里的 world 件仍判红，防漂移不放宽）。
+ */
+const worldAllowlist = fs.existsSync(WORLD_ALLOWLIST_PATH)
+  ? buildWorldAllowlistMap(readJson(WORLD_ALLOWLIST_PATH))
+  : new Map();
 
 /**
  * dist 相对路径 → 归属标签（manifest 命中优先；未收录的按面树位置兜底）。
@@ -357,19 +392,33 @@ function listDistFiles(dir = DIST_DIR, acc = []) {
 }
 
 /**
- * dist 全量静态 require 边 ⇒ 被运行期 require 的产物集合。
- * （实现见 face-prune.mjs —— require 扫描口径的**单一事实源**；本脚本只做「dist 目录 ⇒ 相对路径集合」的接线。）
+ * 留存集 = **server 入口闭包** ∪ 允许清单点名的模块族 ∪「宿主模块在留存集」的 map 附属产物。
+ * （require 扫描口径的**单一事实源**仍是 face-prune.mjs；本脚本只做接线。）
  *
- * ★ R3（mission_1797736736583_10 §2.1）：返回的是**留存集合** ——
- *   运行期必需产物 ∪「宿主模块在运行期必需」的 map 附属产物（x.js.map / x.d.ts.map）。
- *   why：源映射与宿主产物**同生命周期** —— 宿主被剪 ⇒ 同名/对应 .map 同剪；
- *   宿主留着 ⇒ map 留着（正常产物的 map 不被误剪）。
- *   判据落在「宿主是否运行期必需」上 ⇒ map 与宿主共用同一句判据。
+ * ★ R6（task_1798047484380_9）：留存判据从「dist 全局 require 图」**收窄到「server 入口闭包」**。
+ *   why（旧口径恒红的根因）：旧判据的根是「dist 里的每个 .js」⇒ 一个**测试辅助产物**
+ *     （dist/app/__tests__/helpers/creation-assembly.js —— tsconfig.build-backend.json 的 exclude
+ *      只排 *.test.ts / *.spec.ts，没排 __tests__ 目录 ⇒ 辅助件进了产物面）
+ *     require 了 world 件 ⇒ 186 个 world 产物被判「运行期必需」⇒ 剪不动 ⇒ verify 恒红。
+ *   收窄后：「运行期必需」= **gateway 入口真正跑得到的**（静态 require 闭包）
+ *     ⇒ 测试辅助件不再是保活根 ⇒ world 件可剪 ⇒ world=0 断言重新可达。
+ *   防漂移**不弱化**：闭包里的 world 件仍由 verify 判红，除非在允许清单里**逐条点名**
+ *     （scripts/repo-split/backend-face-world-allowlist.json）—— 点名而非全局跳过。
+ *
+ * ★ R3 语义延续：返回的是**留存集合** —— 源映射与宿主产物**同生命周期**
+ *   （宿主被剪 ⇒ 同名/对应 .map 同剪；宿主留着 ⇒ map 留着）；
  *   宿主缺失（孤儿 map）⇒ 不进留存集合 ⇒ 剪枝按孤儿处理（直接剪）。
  */
 function computeRetainedSet(distFiles) {
-  const retained = computeRequiredSet(ROOT, distFiles);
   const fileSet = new Set(distFiles);
+  const retained = new Set(computeEntryClosure(SERVER_ENTRY));
+  // 允许清单点名的模块族（.js + .d.ts + 两个 .map）
+  for (const stem of worldAllowlist.keys()) {
+    for (const suffix of ['.js', '.d.ts', '.js.map', '.d.ts.map']) {
+      const rel = `${stem}${suffix}`;
+      if (fileSet.has(rel)) retained.add(rel);
+    }
+  }
   for (const rel of [...retained]) {
     if (!rel.endsWith('.js')) continue;
     const stem = rel.slice(0, -'.js'.length);
@@ -525,6 +574,14 @@ function isFaceCandidate(distRel) {
  */
 function runPrune() {
   if (!reportValidation()) process.exit(1);
+  // ★ R6：留存判据 = server 入口闭包 ⇒ 入口不在位时「运行期必需」无判据 ⇒ 拒绝盲剪。
+  if (!fs.existsSync(path.join(ROOT, SERVER_ENTRY))) {
+    console.error(
+      `剪枝拒绝执行：server 入口 ${SERVER_ENTRY} 不在位 ⇒「运行期必需」无判据（拒绝盲剪）。` +
+        '先跑一次 build:backend 产出入口，再重跑剪枝。',
+    );
+    process.exit(1);
+  }
   const result = pruneToFixpoint({
     rootDir: ROOT,
     listFiles: () => listDistFiles(),
@@ -561,7 +618,7 @@ function runPrune() {
   );
   if (keptList.length > 0) {
     console.log(
-      `保留 ${keptList.length} 个面产物（被产物 require ⇒ 运行期必需）：${keptList.join(', ')}`,
+      `保留 ${keptList.length} 个面产物（入口闭包 ∪ 允许清单 ⇒ 运行期必需）：${keptList.join(', ')}`,
     );
   }
 }
@@ -571,25 +628,43 @@ function runVerify() {
   if (!reportValidation()) process.exit(1);
   const distFiles = listDistFiles();
   const worldHits = [];
+  const allowedWorld = []; // ★ R6：允许清单**逐条点名**豁免的 world 产物（可审计，不静默）
   const faceHits = [];
   const unknown = [];
   for (const rel of distFiles) {
     const info = classify(rel);
-    if (info.ownership === 'stratix-world') worldHits.push(rel);
-    else if (faceSet.has(info.src)) faceHits.push(rel);
+    if (info.ownership === 'stratix-world') {
+      // ★ R6：点名豁免（模块粒度）—— 命中允许清单 ⇒ 不算漂移，但必须逐条可审计。
+      if (worldAllowlist.has(worldArtifactStem(rel))) allowedWorld.push(rel);
+      else worldHits.push(rel);
+    } else if (faceSet.has(info.src)) faceHits.push(rel);
     if (!info.manifestHit && !manifestPathInManifest.has(info.src)) unknown.push(rel);
   }
 
   const closure = computeEntryClosure(SERVER_ENTRY);
   const closureByOwnership = { server: 0, 'stratix-world': 0, contracts: 0, unknown: 0 };
+  const closureWorld = [];
   for (const rel of closure) {
     const info = classify(rel);
     closureByOwnership[info.ownership] = (closureByOwnership[info.ownership] ?? 0) + 1;
+    if (info.ownership === 'stratix-world') closureWorld.push(rel);
   }
+  // ★ R6：闭包必需的 world 件**必须逐条点名**（允许清单）—— 点名而非全局跳过。
+  const closureWorldUnlisted = closureWorld.filter((rel) => !worldAllowlist.has(worldArtifactStem(rel)));
 
   console.log('--- 产物面复算（dist/ 全量扫描）---');
   console.log(`dist 文件（后端构建面区）: ${distFiles.length}`);
-  console.log(`  world 归属命中: ${worldHits.length}${worldHits.length ? ` -> ${worldHits.join(', ')}` : ''}`);
+  console.log(
+    `  world 归属命中: ${worldHits.length}${worldHits.length ? ` -> ${worldHits.join(', ')}` : ''}` +
+      `（不含允许清单点名豁免 ${allowedWorld.length} 个）`,
+  );
+  if (allowedWorld.length > 0) {
+    console.log('  允许清单点名豁免（world 归属但经审）:');
+    for (const rel of allowedWorld) {
+      const reason = worldAllowlist.get(worldArtifactStem(rel)) ?? '';
+      console.log(`    - ${rel}${reason ? `（理由：${reason}）` : ''}`);
+    }
+  }
   console.log(
     `  面树路径命中: ${faceHits.length}${faceHits.length ? ` -> ${faceHits.join(', ')}` : ''}` +
       '（面树内只剩 contracts 归属的下沉 shim ⇒ 属运行期必需，见下）',
@@ -620,8 +695,12 @@ function runVerify() {
       );
     }
   }
-  if (closureByOwnership['stratix-world'] > 0) {
-    problems.push(`入口闭包 world≠0（${closureByOwnership['stratix-world']} 个）`);
+  if (closureWorldUnlisted.length > 0) {
+    problems.push(
+      `入口闭包 world≠0（${closureWorldUnlisted.length} 个）：${closureWorldUnlisted.slice(0, 10).join(', ')}` +
+        ` ⇒ 闭包必需的 world 归属件必须在 ${WORLD_ALLOWLIST_REL} 里**逐条点名**（不许全局跳过）；` +
+        `未点名的即「world 面回流 backend 产物面」⇒ 防漂移红线`,
+    );
   }
   // 面树路径命中必须全部是「运行期必需」的文件（被产物 require）
   //   ★ R3：留存集合含「宿主模块必需」的 map 附属产物 ⇒ 正常产物的 map 不被判成「应当被剪掉」
@@ -653,7 +732,10 @@ function runVerify() {
     for (const problem of problems) console.error(`  - ${problem}`);
     process.exit(1);
   }
-  console.log('产物面复算通过：world=0、入口闭包 world=0、面树路径命中皆为运行期必需。');
+  console.log(
+    `产物面复算通过：world=0（允许清单点名豁免 ${allowedWorld.length} 个）、` +
+      `入口闭包 world=0（未点名 ${closureWorldUnlisted.length} 个）、面树路径命中皆为运行期必需。`,
+  );
 }
 
 let ran = false;
