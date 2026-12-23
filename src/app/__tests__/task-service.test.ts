@@ -13,7 +13,7 @@
  * 总线隔离靠 resetBus()（service 直连 core/bus 单例，与 game-save-coordinator 同一手法）。
  */
 
-import { emitWorldEvent, onWorldEvent, resetBus } from '../../core/bus';
+import { emitState, emitWorldEvent, onWorldEvent, resetBus } from '../../core/bus';
 import { createMissionManager } from '../../core/mission';
 import { buildNeedsYouSummary } from '../../core/needs-you/needs-you-summary';
 import { createSessionManager } from '../../core/session';
@@ -132,6 +132,22 @@ const detectedClaude: DetectedAgent = {
   status: 'installed',
   version: '2.1.0',
   path: '/usr/local/bin/claude',
+};
+
+/**
+ * 探测器**已就这一条出过结论**、且结论是「没装」（@since task_1798035212011_3）。
+ *
+ * why 要显式区分这一档：探测快照里**没有**这一条 ≠「没装」——
+ *   那只是探测器**还没轮到它**（探测逐条到达，首轮未落地时快照是空的/不完整的）。
+ *   判死要的是「探测器报过且明确没装」这一份证据（判死前置双确认的第一确认）。
+ */
+const detectedClaudeMissing: DetectedAgent = {
+  kind: 'claude-code',
+  tier: 'T1',
+  installed: false,
+  status: 'not-installed',
+  version: null,
+  path: null,
 };
 
 /** 一次 spawn 的记账。 */
@@ -775,8 +791,9 @@ describe('mission 终态回报（task_076）', () => {
 });
 
 describe('守门拦截：不进 transport，直接 failed', () => {
-  test('agent 未检出 → 任务 failed 且原因可读；状态里看得见；transport 零调用', async () => {
-    const h = makeHarness({ detected: [], scripts: [scripted()] });
+  test('agent 未检出（探测器已出结论：明确未装）→ 任务 failed 且原因可读；状态里看得见；transport 零调用', async () => {
+    // 夹具给的是「探测器报过这一条且结论是没装」—— 判死证据齐 ⇒ 照旧判死（@since task_1798035212011_3）。
+    const h = makeHarness({ detected: [detectedClaudeMissing], scripts: [scripted()] });
     assign(h, '干活');
     await flush();
 
@@ -798,6 +815,75 @@ describe('守门拦截：不进 transport，直接 failed', () => {
     const tasks = h.store.getState().tasks!;
     expect(tasks[0]).toMatchObject({ status: 'failed', characterId: 'ch-2' });
     expect(tasks[1]).toMatchObject({ status: 'completed', characterId: 'ch-1' });
+    expect(h.calls).toHaveLength(1);
+  });
+});
+
+// ============================================================================
+// 判死前置双确认（@since task_1798035212011_3 · mission_1797931348321_4）
+// ============================================================================
+
+describe('启动对账判死竞态：detector 首轮未落地不得判死', () => {
+  test('① detector 未就这一条出结论 ⇒ 任务不判死、留在队列；探测器落地后正常跑', async () => {
+    // 首轮未落地的快照：探测是**逐条**到达的，这一刻快照里还没有 claude-code 这一条
+    //   （「没有这一条」≠「没装」—— 那只是还没轮到它）。
+    const h = makeHarness({
+      detected: [],
+      scripts: [scripted({ type: 'done', exitCode: 0, text: '完成', sessionId: null })],
+    });
+    assign(h, '干活');
+    await flush();
+
+    const task = h.store.getState().tasks![0];
+    expect(task).toMatchObject({ status: 'queued' }); // 没被判死
+    expect(task.output).toBe(''); // 没写失败原因
+    expect(task.startedAt).toBeNull(); // 没开过工
+    expect(h.service.queueLength('ch-1')).toBe(1); // 还在队列里等
+    expect(h.calls).toHaveLength(0); // 没进 transport
+    expect(h.settled).toHaveLength(0); // 没进终态回调
+
+    // 探测器落地（模拟 core runtime 的 state 广播：core/runtime.ts 的 store.subscribe(emitState)
+    //   —— 生产上探测器写 store 即触发这一拍；单测没有 runtime，故手工补这一拍）。
+    h.setState({ detectedAgents: [detectedClaude] });
+    emitState(h.store.getState());
+    await flush();
+
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'completed' });
+    expect(h.calls).toHaveLength(1);
+    expect(h.service.queueLength('ch-1')).toBe(0);
+  });
+
+  test('② detector 已出结论且明确未装 ⇒ 照旧 failed，原因不变', async () => {
+    const h = makeHarness({ detected: [detectedClaudeMissing], scripts: [scripted()] });
+    assign(h, '干活');
+    await flush();
+
+    const task = h.store.getState().tasks![0];
+    expect(task).toMatchObject({ status: 'failed' });
+    expect(task.output).toBe(TASK_MSG_NOT_INSTALLED); // 原因逐字不变
+    expect(h.calls).toHaveLength(0);
+    expect(h.settled.map((record) => record.output)).toEqual([TASK_MSG_NOT_INSTALLED]);
+  });
+
+  test('③ 探测快照只报了别的 kind ⇒ 同样不判死（这一条还没轮到）', async () => {
+    // 快照非空、但没有 claude-code 这一条 ⇒ 同样没有「没装」的证据。
+    const h = makeHarness({
+      detected: [{ ...detectedClaude, kind: 'codex' }],
+      scripts: [scripted({ type: 'done', exitCode: 0, text: '完成', sessionId: null })],
+    });
+    assign(h, '干活');
+    await flush();
+
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'queued' });
+    expect(h.service.queueLength('ch-1')).toBe(1);
+    expect(h.calls).toHaveLength(0);
+
+    // 这一条落地（装了）⇒ 正常跑。
+    h.setState({ detectedAgents: [{ ...detectedClaude, kind: 'codex' }, detectedClaude] });
+    emitState(h.store.getState());
+    await flush();
+
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'completed' });
     expect(h.calls).toHaveLength(1);
   });
 });
@@ -1137,8 +1223,9 @@ describe('终态副作用：onTaskSettled 回调 + exp.gained 发射（task_039�
     ]);
   });
 
-  test('守门拦截（agent 未检出，没进 transport）→ 同样回调 + 发事件（做过就有收获）', async () => {
-    const h = makeHarness({ detected: [], scripts: [scripted()] });
+  test('守门拦截（agent 未检出，探测器已出结论：明确未装；没进 transport）→ 同样回调 + 发事件（做过就有收获）', async () => {
+    // 判死证据齐（探测器报过这一条且结论是没装）⇒ 照旧 failed（@since task_1798035212011_3）。
+    const h = makeHarness({ detected: [detectedClaudeMissing], scripts: [scripted()] });
     const exp = collectExp();
     assign(h, '干活');
     await flush();
@@ -1336,7 +1423,8 @@ describe('流式转发：onTaskChunk 端口（task_046）', () => {
   });
 
   test('守门拦截的任务（从未进 transport）零转发', async () => {
-    const h = makeHarness({ detected: [] }); // agent 未检出 → 出队即 failed
+    // 探测器已就这一条出过结论、结论是「没装」⇒ 判死证据齐 ⇒ 出队即 failed（@since task_1798035212011_3）。
+    const h = makeHarness({ detected: [detectedClaudeMissing] });
     assign(h, '注定跑不起来的任务');
     await flush();
 
@@ -1405,7 +1493,8 @@ describe('成果物解析落列：completed 才携带 artifacts（task_048）', 
   });
 
   test('failed 不带 artifacts（没产出，不是产出不明）', async () => {
-    const h = makeHarness({ detected: [], scripts: [scripted()] });
+    // 判死证据齐（探测器报过这一条且结论是没装）⇒ 照旧 failed（@since task_1798035212011_3）。
+    const h = makeHarness({ detected: [detectedClaudeMissing], scripts: [scripted()] });
     assign(h, '干活');
     await flush();
     expect(h.persisted.at(-1)!.status).toBe('failed');

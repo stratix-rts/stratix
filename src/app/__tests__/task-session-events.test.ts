@@ -49,6 +49,18 @@ const detectedClaude: DetectedAgent = {
   version: '2.1.0',
   path: '/usr/local/bin/claude',
 };
+/**
+ * 探测器**已就这一条出过结论**、结论是「没装」（@since task_1798035212011_3）。
+ * why 要显式区分：快照里**没有**这一条 ≠「没装」—— 那只是探测器还没轮到它。
+ */
+const detectedClaudeMissing: DetectedAgent = {
+  kind: 'claude-code',
+  tier: 'T1',
+  installed: false,
+  status: 'not-installed',
+  version: null,
+  path: null,
+};
 
 /** 打桩 transport：吐出给定的脚本事件序列。 */
 function scriptedFactory(events: TransportEvent[]): TaskTransportFactory {
@@ -239,8 +251,9 @@ describe('task_run 会话事件化：失败与未开工', () => {
   });
 
   test('守门拦截（没开工）→ 只有终态事件，没有 task_started', async () => {
-    // detectedAgents 为空 → 守门拦截，任务压根没进 transport。
-    const h = makeHarness({ script: [], detected: [] });
+    // 探测器已就这一条出过结论、结论是「没装」→ 守门拦截，任务压根没进 transport
+    //   （快照里**没有**这一条 ≠「没装」：那只是探测器还没轮到它 ⇒ 不判死，@since task_1798035212011_3）。
+    const h = makeHarness({ script: [], detected: [detectedClaudeMissing] });
     h.manager.assignTask({ characterId: 'ch-1', prompt: '侦察北门' });
     await flush();
 
