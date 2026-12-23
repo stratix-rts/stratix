@@ -17,32 +17,48 @@
  * ★ 为什么「静态文件仍要 200」不在这条用例里断言：
  *   那是**运行时**事实，要真的发 HTTP 请求 —— 归本单的 Vite smoke（见实施记录）。
  *   这里只管「watcher 层面」：该排除的排干净、该 watch 的还在。
+ *
+ * ★ task_1798002811788_1 追加（R1 task_1797981093189_19 两处接线的落地）：
+ *   · 排除表 / 结果形状 / 汇出守卫抽到纯模块 `./vite-watch-outcome`（判据单一事实源，
+ *     探针与这里共享，不再各抄一份漂移）。
+ *   · 泄漏树回归组：真布防 `.tmp-repro/jest-226/`（R1 实测泄漏形态：整仓副本含
+ *     dist/frontend 素材树 16509 目录 ⇒ outcome 219,244 码点）⇒ 探针必须把泄漏树
+ *     **抓进 `leaked`**（判定域扩大真实生效 —— 抓出来，不是瞒报），且跑完必须清干净。
+ *   · 汇出守卫回归：outcome 超 200,000 码点必须**显式报错**（进程 exit 1），
+ *     不许回到「静默截断、jest parse 出看似成功的假结论」的旧行为。
+ *   · 「泄漏树不计入 watchedDirs」的根治点在 `vite.config.ts` 的 `server.watch.ignored`
+ *     （合同外，缺口已归 mission_1798004740389_5）：本套件先把探针侧判定与守卫钉死。
  */
 
 import { spawnSync } from 'child_process';
-import { readFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { join, resolve } from 'path';
+import {
+  EXCLUDED_ROOTS,
+  PLANT_ROOTS,
+  PROBE_OUTCOME_LINE_RE,
+  PROBE_OUTCOME_MARKER,
+  PROBE_OUTCOME_MAX_CODEPOINTS,
+  buildProbeOutcomeLine,
+} from './vite-watch-outcome';
+import type { ProbeOutcome } from './vite-watch-outcome';
 
 const REPO_ROOT = resolve(__dirname, '../..');
 const PROBE_SCRIPT = join(REPO_ROOT, 'tests', 'asset-pipeline', 'vite-watch-probe.ts');
 const TSX_BIN = join(REPO_ROOT, 'node_modules', '.bin', 'tsx');
 
-/** 探针输出（与 vite-watch-probe.ts 里的 ProbeOutcome 同构）。 */
-interface ProbeOutcome {
-  readonly watchedDirs: readonly string[];
-  readonly leaked: readonly string[];
-  readonly srcWatched: boolean;
-  readonly ignored: readonly string[];
-  readonly publicDir: string;
-  readonly base: string;
-  readonly proxy: Readonly<Record<string, unknown>>;
-  readonly probesExisted: readonly boolean[];
-  readonly inotifyWatches: number;
-  readonly watcherErrors: readonly string[];
-}
+/**
+ * 原始三条排除（task_213 R3：大素材 / 上游定义 / 上游缓存）。
+ * 探针在**这三条**下布防（PLANT_ROOTS 同源）⇒ 用「布防目录不许泄漏」钉住它们；
+ * `.tmp-repro` 及同族是生成型目录（探针不布防，见 vite-watch-outcome.ts 注释），
+ * 由下面的泄漏树回归组专门钉。
+ */
+const ORIGINAL_EXCLUDED_ROOTS = PLANT_ROOTS;
 
-/** 这三条路径必须**不被 watch**（大素材 / 上游定义 / 上游缓存）。 */
-const EXCLUDED_ROOTS = ['assets/spritesheets', 'assets/sheet_definitions', 'temp/lpc-upstream'];
+/** 从探针 stdout 里找结果标记行（正则单一事实源在共享契约模块）。 */
+function findOutcomeLine(stdout: string): string | undefined {
+  return stdout.split('\n').find((candidate) => PROBE_OUTCOME_LINE_RE.test(candidate));
+}
 
 describe('vite watcher 排除大素材与上游缓存（task_213 R3）', () => {
   let outcome: ProbeOutcome;
@@ -65,15 +81,13 @@ describe('vite watcher 排除大素材与上游缓存（task_213 R3）', () => {
       );
     }
 
-    const line = rawStdout
-      .split('\n')
-      .find((candidate) => candidate.startsWith('__VITE_WATCH_PROBE__'));
+    const line = findOutcomeLine(rawStdout);
     if (!line) {
       throw new Error(
         `vite watch 探针没有输出结果标记：\n${rawStderr}\n${rawStdout.slice(-4000)}`,
       );
     }
-    outcome = JSON.parse(line.slice('__VITE_WATCH_PROBE__'.length)) as ProbeOutcome;
+    outcome = JSON.parse(line.slice(PROBE_OUTCOME_MARKER.length)) as ProbeOutcome;
   }, 200000);
 
   test('排除规则真的进了 vite 配置（不是只写在文档里）', () => {
@@ -87,7 +101,16 @@ describe('vite watcher 排除大素材与上游缓存（task_213 R3）', () => {
     expect(outcome.leaked).toEqual([]);
     // 顺带把「探针目录探测当时确实在盘上」钉住 ——
     // 不然「目录压根没建」也能得到一份空结论（自己骗自己）。
-    expect(outcome.probesExisted).toEqual([true, true, true]);
+    // 布防域随 PLANT_ROOTS 走（不再写死 [true, true, true]）。
+    expect(outcome.probesExisted).toEqual(PLANT_ROOTS.map(() => true));
+  });
+
+  test('判定域含 .tmp-repro 及同族临时目录（R1 泄漏树的收口接线，不许回退）', () => {
+    // 判据单一事实源在 vite-watch-outcome.ts：排除表扩族后，探针的 leaked
+    // 扫描范围必须覆盖生成型目录 —— 这条把「表里真的有」钉死，防止哪天被悄悄删掉。
+    for (const genRoot of ['.tmp-repro', 'coverage', 'playwright-report', 'test-results'] as const) {
+      expect(EXCLUDED_ROOTS).toContain(genRoot);
+    }
   });
 
   test('代码目录仍在监听（不许把 HMR 一起关掉）', () => {
@@ -122,5 +145,173 @@ describe('vite watcher 排除大素材与上游缓存（task_213 R3）', () => {
     expect(source).toContain("base: './'");
     expect(source).toContain("target: 'http://127.0.0.1:7524'");
     expect(source).toContain("target: 'ws://127.0.0.1:7525'");
+  });
+});
+
+// ============================================================================
+// 泄漏树回归：探针必须**抓出** .tmp-repro 泄漏，跑完必须清干净（task_1798002811788_1）
+// ============================================================================
+//
+// R1（task_1797981093189_19）实测的泄漏形态：`.tmp-repro/jest-226/` 下的整仓副本
+// 含 dist/frontend 素材树 16509 目录 ⇒ chokidar 爬入 ⇒ watchedDirs 计入泄漏树 ⇒
+// outcome 219,244 码点。断言两层：
+//   ① 布防泄漏后探针 `leaked` **非空**（判定域扩大真实生效 —— 抓出来，不瞒报）；
+//   ② 布防目录确实被爬进 watchedDirs（钉死「vite 默认排除不含 .tmp-repro」这个前提，
+//      mission_1798004740389_5 收口 vite.config 后这条要同步改口径：改断言
+//      watchedDirs **不含**泄漏树 —— 那才是根治后的正确形态）。
+// 「跑完清干净」在 afterAll 里删完即断言（测试体内盘上还有 ⇒ 只能在清理后判）。
+
+/** 泄漏布防根（R1 以来的既有 scratch 约定：`.tmp-repro/jest-226/`）。 */
+const LEAK_BASE = join(REPO_ROOT, '.tmp-repro', 'jest-226');
+
+/** 布防出来的泄漏目录（mkdtemp 保证并发/重跑不撞名）。 */
+let leakDir: string | null = null;
+
+describe('泄漏树回归：探针抓出 .tmp-repro 泄漏 + 跑完清干净（task_1798002811788_1）', () => {
+  let leakOutcome: ProbeOutcome;
+
+  beforeAll(() => {
+    // ① 布防泄漏：`.tmp-repro/jest-226/layout-XXXX/dist/<3000 假目录>`。
+    //   why 3,000 不是 R1 完整形态的 16,509：16k 规模下 outcome ≈ 219,244 码点
+    //   会触发上面的汇出守卫（探针 exit 1）⇒ 本组 parse 不到 outcome、套件自红 ——
+    //   守卫与泄漏回归在同一套件里互斥，布防规模必须停在守卫内（~15 万码点）；
+    //   「守卫在超长场景显式报错」已由合成用例（不布防真目录）单独钉死。
+    //   3,000 目录足以证明「泄漏树被爬进 watchedDirs / leaked 抓出来」这两件事。
+    mkdirSync(LEAK_BASE, { recursive: true });
+    leakDir = mkdtempSync(join(LEAK_BASE, 'layout-'));
+    const fakeDist = join(leakDir, 'dist');
+    mkdirSync(fakeDist, { recursive: true });
+    for (let index = 0; index < 3_000; index += 1) {
+      mkdirSync(join(fakeDist, `chunk-${String(index).padStart(5, '0')}`), { recursive: true });
+    }
+
+    // ② 带着泄漏跑探针（同一探针、同一口径；退出码非 0 直接报布防现场）。
+    const result = spawnSync(TSX_BIN, [PROBE_SCRIPT], {
+      cwd: REPO_ROOT,
+      encoding: 'utf-8',
+      timeout: 180000,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    const stdout = result.stdout ?? '';
+    if (result.status !== 0) {
+      throw new Error(
+        `泄漏布防（${leakDir}）下探针退出码 ${result.status}：\n${result.stderr ?? ''}\n${stdout.slice(-4000)}`,
+      );
+    }
+    const line = findOutcomeLine(stdout);
+    if (!line) {
+      throw new Error(
+        `泄漏布防下探针没有输出结果标记：\n${result.stderr ?? ''}\n${stdout.slice(-4000)}`,
+      );
+    }
+    leakOutcome = JSON.parse(line.slice(PROBE_OUTCOME_MARKER.length)) as ProbeOutcome;
+  }, 200000);
+
+  test('探针把泄漏树抓进 leaked（判定域扩族真实生效 —— 抓出来，不瞒报）', () => {
+    const leakedUnderLeak = leakOutcome.leaked.filter(
+      (dir) => dir === '.tmp-repro' || dir.startsWith('.tmp-repro/'),
+    );
+    expect(leakedUnderLeak.length).toBeGreaterThan(0);
+    // 原始三条不许被同族目录「陪绑」污染（它们的绿结论要保持独立）。
+    const leakedUnderOriginal = leakOutcome.leaked.filter((dir) =>
+      ORIGINAL_EXCLUDED_ROOTS.some(
+        (originalRoot) => dir === originalRoot || dir.startsWith(`${originalRoot}/`),
+      ),
+    );
+    expect(leakedUnderOriginal).toEqual([]);
+  });
+
+  test('泄漏目录确实被爬进 watchedDirs（钉死 vite 默认排除不含 .tmp-repro 的前提）', () => {
+    const firstWatched = leakOutcome.watchedDirs.find(
+      (dir) => dir === '.tmp-repro' || dir.startsWith('.tmp-repro/'),
+    );
+    if (!firstWatched) {
+      throw new Error(
+        '前提变更：.tmp-repro 未被爬进 watchedDirs（vite/chokidar 默认排除已覆盖它？）。' +
+          'mission_1798004740389_5 收口 vite.config 后请同步改口径：' +
+          '本组改为断言 watchedDirs **不含**泄漏树（真排除），而非「探针抓出泄漏」（判定生效）。',
+      );
+    }
+    expect(firstWatched.startsWith('.tmp-repro')).toBe(true);
+  });
+
+  afterAll(() => {
+    // ③ 跑完清干净 + 当场断言（不把泄漏留给下一轮的真实 dev server —— R1 的教训）。
+    //   收尾职责归测试自身（探针无义务动别人家的 scratch）；afterAll 里 throw
+    //   会把整套件判红 ⇒ 「清不掉」逃不过门禁。
+    if (leakDir) {
+      rmSync(leakDir, { recursive: true, force: true });
+      expect(existsSync(leakDir)).toBe(false);
+    }
+    rmSync(LEAK_BASE, { recursive: true, force: true });
+    expect(existsSync(LEAK_BASE)).toBe(false);
+    leakDir = null;
+  });
+});
+
+// ============================================================================
+// 汇出守卫：outcome 超长必须显式报错，绝不静默截断（task_1798002811788_1）
+// ============================================================================
+//
+// R1 实测：泄漏树规模下 outcome 219,244 码点，旧代码「写多少算多少」静默放行，
+// stdout 管道消费侧只截头部 ⇒ jest parse 出看似成功的假结论（六例连锁假红的根源之一）。
+// 守卫语义钉三层：干净规模放行 / 泄漏规模显式 throw（带实测码点与上限）/
+// 探针进程在超长场景 exit 1 且不产出结果标记（jest 消费侧的显式报错兜底接得住）。
+
+describe('汇出守卫：outcome 超长必须显式报错，绝不静默截断（task_1798002811788_1）', () => {
+  /** 构造一份能过类型检查的最小 outcome（watchedDirs 由用例灌注）。 */
+  function minimalOutcome(watchedDirs: readonly string[]): ProbeOutcome {
+    return {
+      watchedDirs,
+      leaked: [],
+      srcWatched: true,
+      ignored: [],
+      publicDir: '/assets',
+      base: '/',
+      proxy: {},
+      probesExisted: PLANT_ROOTS.map(() => true),
+      inotifyWatches: 1,
+      watcherErrors: [],
+    };
+  }
+
+  test('干净规模（2 万码点级）正常放行，输出带标记行', () => {
+    const fillers = Array.from({ length: 300 }, (_, index) => `src/mod-${String(index).padStart(3, '0')}`);
+    const line = buildProbeOutcomeLine(minimalOutcome(fillers));
+    expect(line.startsWith(PROBE_OUTCOME_MARKER)).toBe(true);
+    expect(line.endsWith('\n')).toBe(true);
+    expect([...line].length).toBeLessThanOrEqual(PROBE_OUTCOME_MAX_CODEPOINTS);
+  });
+
+  test('泄漏规模（≈22 万码点 > 200,000 上限）显式 throw，报实测码点与上限', () => {
+    // 用假目录名把 outcome 撑过上限（不真布防 16k 目录 —— 守卫只关心序列化长度）。
+    const fillers = Array.from(
+      { length: 16_000 },
+      (_, index) => `.tmp-repro/jest-226/layout-leak/dist/chunk-${String(index).padStart(5, '0')}`,
+    );
+    expect(() => buildProbeOutcomeLine(minimalOutcome(fillers))).toThrow(
+      `${PROBE_OUTCOME_MAX_CODEPOINTS}`,
+    );
+  });
+
+  test('探针进程在超长场景 exit 1 且不输出结果标记（消费侧显式报错兜底接得住）', () => {
+    // 真起一次 vite 只为验 exit 码代价太高 ⇒ spawnSync 跑一段复刻探针
+    // 「buildProbeOutcomeLine → stdout」链路的 tsx 内联脚本：超长 ⇒ throw ⇒ exit 1。
+    const inline = [
+      `import { buildProbeOutcomeLine } from ${JSON.stringify(join(__dirname, 'vite-watch-outcome'))};`,
+      `const outcome = { watchedDirs: [], leaked: [], srcWatched: true, ignored: [],`,
+      `  publicDir: '/assets', base: '/', proxy: {}, probesExisted: [], inotifyWatches: 1,`,
+      `  watcherErrors: [], filler: 'x'.repeat(300000) };`,
+      `process.stdout.write(buildProbeOutcomeLine(outcome as never));`,
+    ].join('\n');
+    const result = spawnSync(TSX_BIN, ['--eval', inline], {
+      cwd: REPO_ROOT,
+      encoding: 'utf-8',
+      timeout: 60000,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout ?? '').not.toContain(PROBE_OUTCOME_MARKER);
+    expect(result.stderr ?? '').toContain(String(PROBE_OUTCOME_MAX_CODEPOINTS));
   });
 });
