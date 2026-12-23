@@ -12,7 +12,7 @@
  * 禁止事项：不改既有用例；不 mock task-service 内部（验的就是任务泵这一条真实通路）。
  */
 
-import { resetBus } from '../../core/bus';
+import { emitState, resetBus } from '../../core/bus';
 import { createStore, type CoreStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
 import type {
@@ -25,6 +25,7 @@ import type {
 import type { SpawnOptions, TransportEvent } from '../services/cli-transport/transport';
 import {
   createTaskService,
+  TASK_MSG_NOT_INSTALLED,
   TEAM_PLAN_EVALUATION_TASK_PREFIX,
   type RestartResumeMarker,
   type TaskTransportFactory,
@@ -120,6 +121,12 @@ interface HarnessOptions {
   /** getState 的 tasks 覆盖（③：模拟老快照 / 裁剪态的 tasks 缺省）。 */
   readonly tasks?: () => Pick<WorldState, 'tasks'>['tasks'];
   readonly workspaceLifecycle?: TaskWorkspaceLifecycle;
+  /**
+   * 探测快照覆盖（@since task_1798035212011_3：判死前置双确认的读面）。
+   * 缺省 = 探测器已就 claude-code 出过结论（已装）⇒ 照旧出队开跑；
+   * 给空数组 = **首轮未落地**（这一条探测器还没轮到）⇒ 不判死，任务留在队列里等。
+   */
+  readonly detected?: readonly DetectedAgent[];
 }
 
 interface Harness {
@@ -148,7 +155,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
   store.setState((state) => ({
     ...state,
     characters: [alpha, beta],
-    detectedAgents: [detectedClaude],
+    detectedAgents: [...(options.detected ?? [detectedClaude])],
     units: [],
   }));
   const manager = createTaskManager({
@@ -523,5 +530,48 @@ describe('TaskService.requeueOnBoot：开机把合法 queued 任务重新交给�
     const failed = h.store.getState().tasks?.find((task) => task.id === resumed.id);
     expect(failed?.output).toContain('工作区登记不一致或已回收');
     expect(failed?.output).toContain('/missing/worktree');
+  });
+
+  // ==========================================================================
+  // 判死前置双确认（@since task_1798035212011_3 · mission_1797931348321_4）
+  // ==========================================================================
+
+  it('重新入队：探测器首轮未落地 ⇒ 不判死（任务留在队列等探测）；探测器落地后正常跑', async () => {
+    // 开机交还那一刻，探测器还没就 claude-code 出过结论（首轮未落地）——
+    //   「快照里没这一条」≠「没装」⇒ 不得判死（@since task_1798035212011_3）。
+    const h = makeHarness({ detected: [] });
+    const task = h.seed('ch-a', '重启后接着跑');
+    h.start();
+
+    const result = h.service.requeueOnBoot();
+    expect(result.requeuedTaskIds).toEqual([task.id]); // 交还照旧（入队面不受竞态影响）
+    await flush();
+
+    expect(h.statusOf(task.id)).toBe('queued'); // 没被判死
+    expect(h.calls).toHaveLength(0); // 没进 transport
+    expect(h.service.queueLength('ch-a')).toBe(1); // 还在队列里等探测
+
+    // 探测器落地（模拟 core runtime 的 state 广播：core/runtime.ts 的 store.subscribe(emitState)）
+    h.store.setState((state) => ({ ...state, detectedAgents: [detectedClaude] }));
+    emitState(h.store.getState());
+    await waitFor(() => h.statusOf(task.id) === 'completed', '探测器落地后开跑');
+
+    expect(h.calls).toHaveLength(1);
+    expect(h.service.queueLength('ch-a')).toBe(0);
+  });
+
+  it('重新入队：探测器已出结论且明确未装 ⇒ 照旧 failed，原因不变', async () => {
+    const h = makeHarness({
+      detected: [{ ...detectedClaude, installed: false, status: 'not-installed', version: null, path: null }],
+    });
+    const task = h.seed('ch-a', 'CLI 真没装');
+    h.start();
+
+    h.service.requeueOnBoot();
+    await waitFor(() => h.statusOf(task.id) === 'failed', '真缺判死');
+
+    const failed = h.store.getState().tasks?.find((item) => item.id === task.id);
+    expect(failed?.output).toBe(TASK_MSG_NOT_INSTALLED); // 原因逐字不变
+    expect(h.calls).toHaveLength(0);
   });
 });

@@ -45,6 +45,19 @@ const detectedClaude: DetectedAgent = {
   path: '/usr/local/bin/claude',
 };
 
+/**
+ * 探测器**已就这一条出过结论**、结论是「没装」（@since task_1798035212011_3）。
+ * why 要显式区分：快照里**没有**这一条 ≠「没装」—— 那只是探测器还没轮到它。
+ */
+const detectedClaudeMissing: DetectedAgent = {
+  kind: 'claude-code',
+  tier: 'T1',
+  installed: false,
+  status: 'not-installed',
+  version: null,
+  path: null,
+};
+
 const temps: string[] = [];
 const stops: Array<() => void> = [];
 let idSeq = 0;
@@ -299,7 +312,8 @@ test('出队守门失败不是 transport 失败：不调用现场保存器', asy
   const dataDir = await tempDir('stratix-rescue-data-');
   await writeFile(path.join(cwd, 'tracked.txt'), 'dirty\n', 'utf8');
   const rescue = jest.fn<ReturnType<TaskArtifactRescue>, Parameters<TaskArtifactRescue>>();
-  const h = makeHarness({ cwd, dataDir, script: [], detected: [], rescue });
+  // 判死证据齐（探测器报过这一条且结论是没装）⇒ 守门失败（@since task_1798035212011_3）。
+  const h = makeHarness({ cwd, dataDir, script: [], detected: [detectedClaudeMissing], rescue });
   h.manager.assignTask({ characterId: 'ch-1', prompt: '写代码' });
   await waitFor(() => h.settled.length === 1, '守门失败收尾');
 

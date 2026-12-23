@@ -253,7 +253,7 @@ import {
   type TaskClaimLock,
 } from '@stratix/task-engine';
 
-import { emitWorldEvent, onWorldEvent } from '../../core/bus';
+import { emitWorldEvent, onState, onWorldEvent } from '../../core/bus';
 import { personaPlanFirst } from '../../core/character/persona';
 import {
   evaluateMissionDeliveryLineage,
@@ -319,6 +319,7 @@ import type {
   BuiltinAgentKind,
   CharacterTask,
   CharacterView,
+  DetectedAgent,
   ExpSource,
   MissionPriority,
   Notice,
@@ -8551,6 +8552,67 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
+   * 判死前置双确认·第一确认（@since task_1798035212011_3 · mission_1797931348321_4）：
+   * 探测器**有没有就这个 kind 出过结论**。
+   *
+   * why 需要它：探测是**逐条**到达的（首轮未落地时快照里根本没有这一条）——
+   *   「快照里没这一条」≠「这个 CLI 没装」，那只说明**还没轮到它**。
+   *   实测（mission brief）：2026-12-22 重启对账，task_1797929190750_16 于 17:15:41 被判
+   *   failed/agent_not_installed，17:15:42 探测器才打印「dsh (T1) ✓ 已安装」——
+   *   判死早于探测完成 1 秒 ⇒ 任务被误杀。
+   *
+   * 口径：**只认「探测器报过这一条」**。报过 ⇒ 既有判死语义逐字不变（真缺仍 failed、
+   *   原因不变）；没报过 ⇒ **没有证据** ⇒ 不判死，任务留在队里等下一拍。
+   *
+   * why 不按 status 分档：探测器自己的合同是「未知 ≠ 没装」（which 超时 / 探测失败时
+   *   installed=false 也只是**没确认**）。若把这两档也改成「等」⇒ 探测只在开机跑一轮，
+   *   这类任务会**永久**挂在队列里等不到第二拍 —— 那比误报一句文案更糟。
+   *   故本单只收「首轮未落地」这一档，其余分档的判死语义逐字不动。
+   */
+  const detectionHasVerdict = (kind: AgentKind): boolean =>
+    (deps.getState().detectedAgents ?? []).some((agent) => agent.kind === kind);
+
+  /** 角色绑的 CLI 种类（拿不到 ⇒ null）；判死取证用（与守门同源读法）。 */
+  const characterKindOf = (characterId: string): AgentKind | null => {
+    const state = deps.getState();
+    const character =
+      state.characters.find((item) => item.id === characterId) ?? deps.resolveCharacter?.(characterId);
+    return character?.agentKind ?? null;
+  };
+
+  /**
+   * 探测快照的**签名**（@since task_1798035212011_3）—— 判死取证的读面。
+   * why 需要签名：state 通道每次状态变化都广播（core runtime 的 store.subscribe(emitState)），
+   *   只在**探测快照真的变了**时才推队列 —— 快照没变就别做无谓的守门重跑。
+   *   快照 ≤13 条 ⇒ 一行签名足够（性能：常态下 detectionWaiters 为空 ⇒ 一行早退）。
+   */
+  const detectionSignatureOf = (agents: readonly DetectedAgent[] | undefined): string =>
+    (agents ?? []).map((agent) => `${agent.kind}:${agent.status}:${agent.installed}`).join('|');
+
+  /** 等探测器出结论的角色（判死前置双确认没过 ⇒ 任务留在队里等下一拍）。 */
+  const detectionWaiters = new Set<string>();
+  /** 上一次看到的探测快照签名（只在真变了时推队列）。 */
+  let lastDetectionSignature = detectionSignatureOf(deps.getState().detectedAgents);
+
+  /**
+   * 探测器落地 ⇒ 把等结论的队列推一把（@since task_1798035212011_3）。
+   *
+   * why 订阅 state 通道（core/bus）：探测器逐条写 store（setDetectedAgents）⇒ core runtime 的
+   *   store 订阅广播 state（core/runtime.ts 的 store.subscribe(emitState)）⇒ 这里收到
+   *   「探测快照变了」这一拍 ⇒ 重新守门。**不轮询、不 sleep** —— 等的是事件，不是时间。
+   *
+   * why 只在快照真变了时才推：state 通道每次状态变化都广播（任务事件 / 提示 …），
+   *   常态下 detectionWaiters 为空 ⇒ 一行早退；有等待者时也比签名 ⇒ 没变就不重跑守门。
+   */
+  const onDetectionState = (state: WorldState): void => {
+    if (detectionWaiters.size === 0) return;
+    const signature = detectionSignatureOf(state.detectedAgents);
+    if (signature === lastDetectionSignature) return;
+    lastDetectionSignature = signature;
+    for (const characterId of [...detectionWaiters]) pump(characterId);
+  };
+
+  /**
    * 出队泵：每角色并发 1 —— busy 就不动；队列为空就收工。
    * 守门不通过 → failTask 直达 failed（事件回环会落库），继续泵下一条（队列不被一条死任务堵死）；
    * 已被取消/收尾 → 跳过继续泵（task_047：cancelled 绝不进 transport）。
@@ -8582,20 +8644,39 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       );
       return;
     }
-    const task = queue.shift();
-    if (!task) return;
-
-    if (isPullTask(task)) {
-      pump(characterId); // 拉取式任务不归泵（SAC A1，防御）：跳过，接着看下一条
+    // —— 守门先于出队（@since task_1798035212011_3 · mission_1797931348321_4）——
+    //   why 改顺序：守门不过时任务**留在队里**（等下一拍），只有守门通过才把任务移出队列。
+    //   「该 CLI 未安装」这一档判死前还要过**双确认**（见下）—— 出队在前就没有「留在队里」可言。
+    if (isPullTask(head)) {
+      queue.shift(); // 拉取式任务不归泵（SAC A1，防御）：移出队列，接着看下一条
+      pump(characterId);
       return;
     }
-    if (!isStillQueued(task.id)) {
-      pump(characterId); // 已被取消（或外部收尾）：跳过，接着看下一条
+    if (!isStillQueued(head.id)) {
+      queue.shift(); // 已被取消（或外部收尾）：移出队列，接着看下一条
+      pump(characterId);
       return;
     }
 
     const guard = guardTaskCharacter(deps.getState(), characterId, deps.resolveCharacter);
     if (!guard.ok) {
+      // —— 判死前置双确认（@since task_1798035212011_3 · mission_1797931348321_4）——
+      //   仅「该 CLI 未安装」这一档要取证（unbound / 无档案 / 离线三档语义逐字不动）：
+      //   探测器**还没就这个 kind 出过结论** ⇒ 「没装」这件事**没有证据** ⇒ 不判死，
+      //   任务留在队里等下一拍（探测器落地那一拍由 onDetectionState 推一把）。
+      if (guard.reason === TASK_MSG_NOT_INSTALLED) {
+        const kind = characterKindOf(characterId);
+        if (kind !== null && !detectionHasVerdict(kind)) {
+          const firstWait = !detectionWaiters.has(characterId);
+          detectionWaiters.add(characterId);
+          if (firstWait) {
+            logger(
+              `[task-service] 探测器尚未就 ${kind} 出结论：任务 ${head.id} 留在队列里等（不判死、不失败）`,
+            );
+          }
+          return; // **不** pump：自旋会把队列空转（下一拍由探测器落地 / 其它入队事件推）
+        }
+      }
       // 规格⑤：agent 未检出等 → 任务直接 failed 带原因，不进 transport。
       // task_054：离线拦截补一条轻提示（去重口径见 offlineNotified）。
       if (guard.offline !== undefined) {
@@ -8612,11 +8693,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       } else {
         offlineNotified.delete(characterId); // 其它拦截语义不同，重置去重位
       }
-      manager.failTask(task.id, guard.reason);
-      pump(characterId); // 这条堵死了，接着看下一条
+      queue.shift(); // 判死了才移出队列（这条堵死了，接着看下一条）
+      detectionWaiters.delete(characterId);
+      manager.failTask(head.id, guard.reason);
+      pump(characterId);
       return;
     }
     offlineNotified.delete(characterId); // 守门通过 = 在线了，去重位重置
+    detectionWaiters.delete(characterId);
+    const task = queue.shift(); // 守门通过才出队（@since task_1798035212011_3）
+    if (!task) return;
 
     // 车道位（@since task_1797483518554_3）：这条**真的开跑了** ⇒ 占住一个车位
     //   （审批挂起期间执行位不释放 ⇒ 车位也不释放，与「在办」口径一致）。
@@ -10696,6 +10782,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         staleOff();
       }
       const off = onWorldEvent(handleEvent);
+      // 探测器落地那一拍的推送（@since task_1798035212011_3 · mission_1797931348321_4）：
+      //   探测器逐条写 store ⇒ core runtime 广播 state ⇒ 这里收到「探测快照变了」⇒
+      //   把等结论的队列推一把（重新守门）。**不轮询、不 sleep**。
+      //   why 直连 core/bus：与上面那条 world 订阅同一手法（app → core 是合法依赖方向）。
+      const offDetection = onState(onDetectionState);
       // 退订只做一次（@since task_1797229384641_22）：mitt 的 off 按**函数引用**摘第一个匹配项 ——
       //   收尾窗口里重启后，新订阅用的还是同一个 handleEvent 引用；旧退订若不设一次性闸，
       //   收尾 finally 里再调一次会把**新订阅**摘掉（重启后的活收不了，用例 ⑨ 钉住）。
@@ -10704,8 +10795,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         if (offDone) return;
         offDone = true;
         off();
+        offDetection();
       };
       started = true;
+      // 探测快照基线随 start 重取（@since task_1798035212011_3）：服务重启后快照可能已变，
+      //   基线跟着当前真相走（别拿上一轮的签名判「没变」）。
+      lastDetectionSignature = detectionSignatureOf(deps.getState().detectedAgents);
       // @since task_249：订阅**之后**再水合（损坏记录要 failTask ⇒ 会发 task.failed 事件，
       //   没订阅就收不到落库/回流）。世界尚未恢复的宿主（service 进程开机时）这一拍扑空，
       //   后续入口（enqueue / approve / isBusy）会再水合。
@@ -10738,6 +10833,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           //   没有受控收尾 —— 在跑的轮次不 abort、失败不落库；服务直接退订、灯灭
           //   （旧的 stop() 行为，逐字不变）。
           off();
+          offDetection();
           return;
         }
         // 受控收尾（生产语义）：关掉在跑的轮次（abort ⇒ 杀进程树 ⇒ 失败落库），
