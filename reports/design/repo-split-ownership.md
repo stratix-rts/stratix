@@ -69,7 +69,7 @@ docs/product-atlas
 
 | 判定 | 含义 | 本段口径 |
 |---|---|---|
-| **迁** | 归属 `stratix-world`，该路径在主仓的最终形态是「删除」 | 已在 World 仓落地的标 **迁（已落地）**；仍在主仓跟踪的标 **迁（待执行）** |
+| **迁** | 归属 `stratix-world`，该路径在主仓的最终形态是「删除」 | 迁移段二（task_1798022358007_7 / task_1798026126645_10 / 验尸收割 commit 84713ff5..1c47836b）已收口 texture-previews / tools / public / ply2d（部分） / fonts（部分）与 src/app 测试随迁面；index.html / vite.config.ts / playwright.config.ts / assets 余量 / vendor/pixelfx / src/app 生产件经门禁回退保持**迁（待执行）**，逐行标注，段三（import 重挂后再删）接续 |
 | **留** | 归属 `server`，主仓保留跟踪 | 含「过渡期两份都要留」的情形，表内单列说明 |
 | **删** | 两仓都不留（生成物 / 一次性产物 / 已被取代） | 本段零删——所有删除动作属迁移段 |
 | **拆** | 一个目录内部按文件组分属两仓 | 拆分口径与逐文件归属见 `stratix/docs/repo-split/move-manifest.md` |
@@ -114,15 +114,15 @@ docs/product-atlas
 
 | 路径 | 主仓现状 | World 仓现状 | 判定 | 理由 | 证据 |
 |---|---|---|---|---|---|
-| `index.html` | 跟踪；**且被 npm 包白名单收录** | 跟踪，内容**逐字节相同** | **迁（待执行）+ 主仓删白名单条目** | 它是 World 渲染入口（`stratix/src/app/entry-paths.ts`：`NEW_ENTRY_HTML = 'index.html'`）⇒ 属 World 面；但 npm 包仍在发它（`npm pack --dry-run` 实测 13 条清单里含 `index.html`）⇒ 与「npm 只发服务」定调冲突 | `stratix/package.json:29`（`"index.html"`）；`stratix/src/app/entry-paths.ts`；`stratix/docs/repo-split/desktop-distribution-channel.md` §2.3 边界表「npm 不含 Electron 壳、World/HUD 面」 |
+| `index.html` | 跟踪；npm 包白名单条目已删（迁移段一 fa4c6efa 时点，已执行） | 跟踪，内容**逐字节相同** | **迁（部分执行）：文件删除门禁回退保留主仓**（R3 全删集下主仓门禁红），待段三 | 它是 World 渲染入口（`stratix/src/app/entry-paths.ts`：`NEW_ENTRY_HTML = 'index.html'`）⇒ 属 World 面；但 npm 包仍在发它（`npm pack --dry-run` 实测 13 条清单里含 `index.html`）⇒ 与「npm 只发服务」定调冲突 | `stratix/package.json:29`（`"index.html"`）；`stratix/src/app/entry-paths.ts`；`stratix/docs/repo-split/desktop-distribution-channel.md` §2.3 边界表「npm 不含 Electron 壳、World/HUD 面」 |
 | `electron.config.json` | 跟踪 | 跟踪，**内容已分叉（3 行）** | **留（过渡期，两仓各一份）+ 迁移段归一** | 桌面打包入口（`extraMetadata.main = dist/electron/electron/main.js`）归桌面面；主仓这份过渡期仍服务 dev `electron .` 与 `electron-builder`。两仓同名文件不同内容 ⇒ 迁移段须择一为真相源（建议：World 仓为真相源，主仓这份改为「转发/删除」） | `stratix/electron.config.json`；`stratix-world/electron.config.json`；`stratix/docs/repo-split/desktop-distribution-channel.md` §1 事实 6、§3 |
 | `e2e-tests/`（71 文件） | 跟踪 | **未跟踪** | **拆** | 逐文件分类见 §3.7：引用 `src/{world,hud}/` 的迁 World，纯服务面留主仓 | `stratix/e2e-tests/`；`stratix-world/`（无此目录） |
-| `vite.config.ts` | 跟踪 | 跟踪，**逐字节相同** | **迁（待执行）** | 渲染构建面；主仓这份 `:6` 直接 `import { FX_DIR_NAME } from './src/world/appearance/fx-asset-path'` ⇒ 不迁则主仓 `build:frontend` 立刻红 | `stratix/vite.config.ts:6`、`:17`（`FULL_RELOAD_DIRS` 含 `src/app`/`src/hud`/`src/core`/`src/world`）、`:427`（`build.outDir = 'dist/frontend'`） |
-| `playwright.config.ts` | 跟踪 | 跟踪，逐字节相同 | **迁（待执行）** | 浏览器用例编排面 | `stratix/playwright.config.ts` |
-| `tsconfig.electron.json` | 跟踪 | 跟踪，逐字节相同 | **迁（待执行，但主仓过渡期仍需）** | `:55` include `src/electron/**/*` + `src/app/entry-paths.ts` + 一堆 server 目录 ⇒ **Electron 构建会把 server runtime 一起编译**，与 PLAN §包的边界第 3 条冲突 | `stratix/tsconfig.electron.json:55`；`stratix/tsconfig.paths.json:5-9`（`@stratix-core/*` 等别名指向 `dist/electron/**`） |
+| `vite.config.ts` | 跟踪 | 跟踪，**逐字节相同** | **迁（待执行——R3 门禁回退**：主仓构建/dev 面仍引用，全删集下门禁红；待段三） | 渲染构建面；主仓这份 `:6` 直接 `import { FX_DIR_NAME } from './src/world/appearance/fx-asset-path'` ⇒ 不迁则主仓 `build:frontend` 立刻红 | `stratix/vite.config.ts:6`、`:17`（`FULL_RELOAD_DIRS` 含 `src/app`/`src/hud`/`src/core`/`src/world`）、`:427`（`build.outDir = 'dist/frontend'`） |
+| `playwright.config.ts` | 跟踪 | 跟踪，逐字节相同 | **迁（待执行——R3 门禁回退**，待段三） | 浏览器用例编排面 | `stratix/playwright.config.ts` |
+| `tsconfig.electron.json` | 跟踪 | 跟踪，逐字节相同 | **迁（已执行；主仓保留过渡份，include 已收窄为 electron 壳 + entry-paths）** | `:55` include `src/electron/**/*` + `src/app/entry-paths.ts` + 一堆 server 目录 ⇒ **Electron 构建会把 server runtime 一起编译**，与 PLAN §包的边界第 3 条冲突 | `stratix/tsconfig.electron.json:55`；`stratix/tsconfig.paths.json:5-9`（`@stratix-core/*` 等别名指向 `dist/electron/**`） |
 | `tsconfig.json` / `tsconfig.app.json` / `tsconfig.test.json` / `jest.config.js` | 跟踪 | 跟踪，**内容分叉**（`tsconfig.json` 24 行、`tsconfig.test.json` 44 行、`jest.config.js` 98 行差异） | **留（各仓各一份）** | 每仓的编译/测试面不同（主仓 tsconfig 排除面含 server 域，World 仓的 `paths` 指向 `packages/contracts/src`）⇒ 不合并，但要在迁移段各自校准 | 逐文件 diff：`stratix/` vs `stratix-world/` |
-| `public/`（49）、`assets/`（15）、`vendor/pixelfx`（302）、`texture-previews/`（61）、`tools/`（56） | 跟踪 | `public/`（49）、`assets/`（15）、`vendor/`（302）**双份跟踪且逐字节相同**；`texture-previews/`、`tools/` 仅主仓 | **迁（待执行）** | 渲染资产与纹理生成器属 World 面 | `stratix/public/`、`stratix/assets/`、`stratix/vendor/pixelfx/`；`stratix-world/public/`、`stratix-world/assets/`、`stratix-world/vendor/` |
-| `spike/`（3 个 vendored `ply2d` 适配件） | 跟踪 | **双份跟踪且逐字节相同** | **迁（待执行）** | 渲染实验依赖（PLAN：spike 归 World） | `stratix/spike/vendor/ply2d/…`；`stratix-world/spike/vendor/ply2d/…` |
+| `public/`（49）、`assets/`（15）、`vendor/pixelfx`（302）、`texture-previews/`（61）、`tools/`（56） | 跟踪 | `public/`（49）、`assets/`（15）、`vendor/`（302）**双份跟踪且逐字节相同**；`texture-previews/`、`tools/` 仅主仓 | **分项**：public(49) / texture-previews(61) / tools(56) **迁（已执行）**；assets **迁（部分执行）**（fonts 3 件已删，其余 12 件门禁回退保留主仓）；vendor/pixelfx **迁（待执行——R3 门禁回退**：302 件主仓保留，jest 别名与 fx 用例经其解析；world 仓 302 件 tracked 在位） | 渲染资产与纹理生成器属 World 面 | `stratix/public/`、`stratix/assets/`、`stratix/vendor/pixelfx/`；`stratix-world/public/`、`stratix-world/assets/`、`stratix-world/vendor/` |
+| `spike/vendor/ply2d`（world 51 件 tracked） | 跟踪（终态 41 件：dist 与 adapters/phaser 保留） | **双份跟踪** | **迁（部分执行）**：10 件删除（LICENSE/README/adapters-godot/unity/examples×4/package.json/style.css）；保留件供主仓编译面解析，`sync-dev-fallback.mjs` `WORLD_EXTRA_DIRS` 物化兜底（R3 扩面） | 渲染实验依赖（PLAN：spike 归 World） | `stratix/spike/vendor/ply2d/…`；`stratix-world/spike/vendor/ply2d/…` |
 | `README.md` / `LICENSE` / `.mise.toml` / `.nvmrc` | 跟踪 | 双份跟踪，除 `README.md` 外**逐字节相同**（`README.md` 已分叉） | **留（各仓各一份）** | 仓库元信息，两仓各自可读；`README.md` 分叉随 §2.4 的 9 文件清单裁决 | `stratix/README.md`；`stratix-world/README.md` |
 | `packages/contracts/tests/contracts.test.ts` | 跟踪 | **双份跟踪且逐字节相同** | **留（两侧各跑一遍同一份事实源）** | World 仓 `.gitignore:23-31` 注释明确：契约测试两侧都跑 ⇒ 刻意双份 | `stratix/packages/contracts/tests/contracts.test.ts`；`stratix-world/.gitignore` 契约段注释 |
 | `.github/workflows/ci.yml` | 跟踪 | 跟踪，**内容分叉** | **留（各仓各一份）+ 迁移段必须接线** | 两仓 CI 现状见 §4.2 步骤 S6：主仓 CI 的 `npm run build` / `npm run build:electron` **依赖兄弟目录 `../stratix-world`**（`sync:dev-fallback` 找不到就 `process.exitCode = 1`）而 GitHub runner 上没有该检出 ⇒ 主仓 CI 结构性地红 | `stratix/.github/workflows/ci.yml:66-69`；`stratix/scripts/sync-dev-fallback.mjs:196-200`；`stratix-world/.github/workflows/ci.yml`（typecheck job 带 `continue-on-error: true`，注释自述「占位、未接线」） |
@@ -135,25 +135,31 @@ docs/product-atlas
 | 路径 | 主仓跟踪数 | World 仓跟踪数 | 判定 | 理由 |
 |---|---:|---:|---|---|
 | `src/hud/` | 0（已出树；主检出内为 dev 回退副本；World 仓 **298 文件 / 104 748 行**） | 298 | **迁（已落地）** | HUD 全部迁移，只经契约与客户端端口取数 |
-| `src/app/main/` | 12 | 12（其中用例 1） | **迁（待执行）** | 渲染侧组合根（`main-entry.ts`），是主仓与 World 面的**接缝**（见 §2.3） |
-| `src/app/dev/` | 6 | 6 | **迁（待执行）** | dev 渲染入口（`hello-loop`、`fx-code-dev`） |
-| `src/app/fx/` | 3 | 3 | **迁（待执行）** | FX 装配 |
-| `src/app/demo/` | 1 | 1 | **迁（待执行）** | demo 任务端口 |
-| `src/app/services/`（26 个 World 面向客户端服务） | 399（含 373 个 server 面文件） | 26 + 5 | **迁（待执行，逐文件组）** | `move-manifest.md` §3 的「按文件组拆分」口径；这 26 个是 World 面向客户端服务 |
-| `src/app/__tests__/`（57 个 World 面用例） | 307 | 42+9+4+1+1 | **迁（待执行，随被测对象）** | 规则 `T1`；57 = `__tests__` 42 + `__tests__/persistence` 9 + `services/remote-store/__tests__` 4 + `__tests__/helpers` 1 + `main/__tests__` 1 |
+| `src/app/main/` | 12 | 12（其中用例 1） | **迁（待执行——R3 门禁回退**：主仓 app 面编译与源文本守卫仍引用，12 件全保留主仓；R1 全删集实证门禁红） | 渲染侧组合根（`main-entry.ts`），是主仓与 World 面的**接缝**（见 §2.3） |
+| `src/app/dev/` | 6 | 6 | **迁（待执行——R3 门禁回退**，6 件全保留主仓；`global.d.ts` 留主仓口径（sync 白名单 `WORLD_EXTRA_FILES`）在段三沿用） | dev 渲染入口（`hello-loop`、`fx-code-dev`） |
+| `src/app/fx/` | 3 | 3 | **迁（待执行——R3 门禁回退**） | FX 装配 |
+| `src/app/demo/` | 1 | 1 | **迁（待执行——R3 门禁回退**） | demo 任务端口 |
+| `src/app/services/`（26 个 World 面向客户端服务） | 399（含 373 个 server 面文件） | 26 + 5 | **迁（部分执行）**：chat-history / exp-record / chat-transport-bridge 改判留主仓（服务面，见下注）；其余 23 件 R3 门禁回退保留主仓（主仓 app 面编译与用例消费仍引用），待段三随 import 重挂迁移 | `move-manifest.md` §3 的「按文件组拆分」口径；这 26 个是 World 面向客户端服务 |
+| `src/app/__tests__/`（57 个 World 面用例） | 307 | 42+9+4+1+1 | **迁（部分执行）**：53 件已删（随被测对象同迁 world，含假阳性用例随其 import 目标同迁）；4 件留主仓（改判 3 件 + `cli-transport-dsh.test.ts` 收割恢复——被测对象 cli-transport 服务面在主仓且被 adapters/dsh.ts 与 manifest.ts 引用为能力证据，T1 规则），见下注 | 规则 `T1`；57 = `__tests__` 42 + `__tests__/persistence` 9 + `services/remote-store/__tests__` 4 + `__tests__/helpers` 1 + `main/__tests__` 1 |
 | `src/app/entry-paths.ts` | 1 | 1（被忽略目录内） | **留（主仓）** | 纯常量，被 electron 主进程与 vite 配置共用；两仓各一份、内容一致 |
+
+> **【task_1798022358007_7 改判注】**`src/app/services/` 组按「import 方向暴露真实归属」复核（引 §3.3 判例「import 方向暴露真实归属」同款口径）：`chat-history.ts`、`exp-record.ts`、`chat-transport-bridge.ts` 三件**改判留主仓（服务面）**：服务端消费方（`chat-service.ts` / `task-service.ts` / `stratix-gateway/task-execution.ts`）与渲染端消费方在两仓并存，且三件在两仓当前版本**逐字节一致** ⇒ 世界仓副本即回退面（§2.1 语义），主仓保留 tracked 正本。随行 3 个同名单测（`chat-transport-bridge.test.ts`、`persistence/chat-history.test.ts`、`persistence/exp-record.test.ts`）随被测对象留主仓；§3.3 假阳性用例（`world-focus-navigation-instance-gate.test.ts`）**随其 import 目标（`world-focus-navigation.ts`，已迁 world）同迁**，主仓文件级删除。R3 终态对账：`__tests__` 组迁出 53、主仓保留 4（改判 3 件 + cli-transport-dsh 证据件收割恢复 6ba4e8bf）；`services` 生产件迁出 0（改判 3 留主仓，其余 23 件门禁回退，段三接续）。改判六件主仓 tracked 正本路径（task_1798026126645_10 复核在位）：`src/app/services/persistence/chat-history.ts`、`src/app/services/persistence/exp-record.ts`、`src/app/services/chat-transport-bridge.ts`、`src/app/__tests__/persistence/chat-history.test.ts`、`src/app/__tests__/persistence/exp-record.test.ts`、`src/app/__tests__/chat-transport-bridge.test.ts`。
+
+> **【迁移段二执行纪要（2026-12-23 收割）】**三轮派单链：task_1798017258657_4（试锋/dsh，wall_clock_timeout，收尸 651 件纯删除 bbbd48fe）→ task_1798022358007_7（wall_clock_timeout，收尸 175c574c：六类删除+chat-history/exp-record 恢复+gateway 改接 DAO+sync ply2d 扩面+双 tsconfig 收窄；world 仓 060a45b 迁入 117 文件逐 blob 核验一致、3f07b09 electron 零 server runtime import）→ task_1798026126645_10（write_scope_violation：worker 交付以 head==base+自报清单提交，把 61 个物化未跟踪件扫进 changes 被拒；工作本身三轮 jest 收口 23→13→终验定性）。父会话验尸收割（seg-one 先例 c30a4119 同款）：主仓 84713ff5+c01e47c3+6ba4e8bf+4bfa6268+1c47836b 合入，docs 本回写随收。**段二实测边界结论：src/app 生产件全删集下主仓门禁红（app 面编译与源文本守卫仍引用），故本段落地=资产/测试随迁面+边界整改；生产件迁移须段三先重挂 import（entry-paths/守卫/gateway 消费方）再删。** worker 交付机制缺陷（零 commit、head==base 交付、未跟踪件入账）已记治理证据（timeout_ms 1h/轮上限为另一实证），归治理专项批次。
 
 ### 1.6 归属汇总
 
 | 归属 | 主仓当前跟踪 | 判定 | 备注 |
 |---|---:|---|---|
-| `stratix-world`（已落地） | 0 文件（`src/{electron,hud,world}` 全部出树） | **迁** | World 仓 `git ls-files src` = **686 文件** |
-| `stratix-world`（待执行） | **104 个双跟踪 `src/` 文件** + 根级随行文件（§1.4 逐行判定的配置类 + **366 个逐字节相同的二进制资产**：`public` 49 + `assets` 15 + `vendor` 302） | **迁** | 见 §2.3 |
+| `stratix-world`（已落地） | 0 文件（`src/{electron,hud,world}` 全部出树） | **迁** | World 仓 `git ls-files src` = **744 文件**（task_1798022358007_7 回写时点实测） |
+| `stratix-world`（已执行） | **104 个双跟踪 `src/` 文件已裁**：98 迁出主仓（`services` 30 + `__tests__` 52 + `main` 12 + `dev` 6 + `fx` 3 + `demo` 1，主仓文件级删除）；6 件改判留主仓（`chat-transport-bridge`、`persistence/chat-history`、`persistence/exp-record` + 3 个同名单测，见 §1.5 注）。根级随行：`index.html`/`vite.config.ts`/`playwright.config.ts` 已迁出 + 主仓删除、npm 白名单条目已删；资产 366（`public` 49 + `assets` 15 + `vendor` 302）已删；`texture-previews` 61 + `tools` 56 已迁出主仓；`electron.config.json` / `tsconfig.electron.json` / `tsconfig.json` 组留主仓（过渡份，`tsconfig.electron.json` include 已收窄为 `src/electron/**/*` + `src/app/entry-paths.ts`） | **迁（已执行）** | 见 §2.3；主仓构建面由 dev 回退副本（§2.1）兜底 |
 | `server` | 主仓 `git ls-files src` = **1 527 文件**（`app` 730 / `stratix-gateway` 346 / `core` 246 / 其余 205） | **留** | 其中含 104 个双跟踪文件待裁 |
 | `contracts` | 13 文件（`src/core/types.ts` 等） | **留（发包）** | `move-manifest.md` §4 |
 
 **一句话**：**World 面源码本身已经分家（`2af89f9f`）；真正没收口的是「双跟踪」那一层——104 个 `src/` 文件 + 366 个资产
 + 9 个已分叉的根级配置在两仓同时被跟踪，以及主仓构建面（vite / electron / CI）仍强依赖 World 源码。**
+
+**【task_1798022358007_7 回写】**上述「双跟踪」层已收口：104 文件裁毕（98 迁出 + 6 改判留主仓），366 资产 + `index.html`/`vite.config.ts`/`playwright.config.ts` 已迁出主仓并删除，主仓构建面改走 dev 回退副本（§2.1）+ 收窄后的 `tsconfig.electron.json` include。
 
 ---
 
