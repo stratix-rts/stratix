@@ -333,6 +333,10 @@ describe('对账建议清单喂入（task_1797421491856_15）', () => {
       const directory = await seedRegisteredWorkspace(dataDir, repo, taskId);
       await upsertTask(db, taskRow({ id: taskId, status: 'completed' }));
       // 不写 envelope-read.json ⇒ 既有判据 envelope_not_read ⇒ skip。
+      // 防回归钉（task_1798151259270_1）：skip 判据单源 = 既有链的 decideWorkspaceReclaim，
+      // 本壳不自造第二判据，且必须把注入时钟 now 原样透传给执行链 —— 否则执行链退回真实
+      // Date.now() 算保留期，夹具锚点 NOW + retainDays 落进真实过去后，envelope_not_read
+      // 会被翻案成 retentionExpired ⇒ 信封未读目录被误删（本测试即那次红的第一现场）。
 
       const result = await feedReconcileSuggestions(
         orphanReport([suggestion({ taskId, directory })]),

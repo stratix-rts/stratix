@@ -67,7 +67,15 @@ export interface ReconcileSuggestionFeedResult {
 export interface ReconcileSuggestionFeederOptions {
   readonly dataDir: string;
   readonly db: SqliteDatabaseLike;
-  /** 时钟（测试可注入）。 */
+  /**
+   * 时钟（测试可注入）。
+   *
+   * 必须透传给既有 reclaim 执行链（task_1798151259270_1）：执行链的「信封未读但超过
+   * 保留期 ⇒ 照样回收」是一条既有判据（decideWorkspaceReclaim）。本壳若不透传 now，
+   * 执行链会退回真实 Date.now() —— 注入了固定时钟的调用方（测试夹具 / 对账窗口）
+   * 一旦其锚点加上 retainDays 落进真实过去，判据就从 envelope_not_read 翻成
+   * retentionExpired ⇒ 判了该 skip 的建议被真删（信封未读目录被清 = 数据安全线破）。
+   */
   readonly now?: () => number;
   readonly logger?: (line: string) => void;
 }
@@ -199,9 +207,12 @@ export async function feedReconcileSuggestions(
   if (accepted.length > 0) {
     // ② 既有执行链原样跑（现场保全 / 形状防线 / 信封判据 / 分支合并判定 / 登记剪除全在本体内）。
     //    链是全量扫登记处的：清单外条目的处置结果不归本通道 —— 统计只认建议清单内的 taskId。
+    //    now 必须透传（单一时钟源）：不透传 ⇒ 执行链用真实时钟算保留期，注入时钟的
+    //    「信封未读 ⇒ skip」会被真实过去的保留期翻案成回收 ⇒ 目录被误删（task_1798151259270_1）。
     const reclaimOptions: TaskWorkspaceReclaimOptions = {
       dataDir: options.dataDir,
       getTaskStatus: getTaskStatusFromDb(options.db),
+      now: options.now,
       logger,
     };
     reclaim = await executeTaskWorkspaceReclaim(reclaimOptions);
