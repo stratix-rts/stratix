@@ -32,6 +32,8 @@ import {
   type MissionLineageVerdict,
 } from './lineage';
 
+import type { MissionExternalHomeEvidence } from './settlement';
+
 /**
  * **血统重评的结局码**（@since mission_1797347877314_48 · R3；R4 补 `tasks-not-settled`）——
  *   一次重评的结论（机器可判）。
@@ -157,6 +159,14 @@ export interface LineageProbeOutcome {
   readonly detail: string;
   /** 已并回 master 血统的交付清单（审计证据源；判不了 / 越线时可能为空）。 */
   readonly mergedCommits: readonly MissionLineageOnMaster[];
+  /**
+   * 外部归宿的交付清单（@since task_1798116805342_53）——
+   *   「落在外部仓的哪个提交上」的落点证据（跨仓收割型交付）。
+   *
+   * why 与 mergedCommits 并列而不是合进去：两者的语义互斥（一条交付只落在一处），
+   *   合在一起就分不清「在 master 上」与「在外部仓上」—— 审计要能一眼分清。
+   */
+  readonly externalHomes: readonly MissionExternalHomeEvidence[];
 }
 
 /**
@@ -171,14 +181,17 @@ export function decideLineageProbeOutcome(verdict: MissionLineageVerdict | null)
       closable: false,
       detail: '本进程没有交付血统守门（判不了就不判）',
       mergedCommits: [],
+      externalHomes: [],
     };
   }
+  const externalHomes = verdict.onExternalHome ?? [];
   if (verdict.violations.length > 0) {
     return {
       code: 'still-off-master',
       closable: false,
       detail: verdict.violations.map(describeLineageViolation).join('；'),
       mergedCommits: verdict.onMaster,
+      externalHomes,
     };
   }
   if (verdict.skipped.length > 0) {
@@ -187,13 +200,17 @@ export function decideLineageProbeOutcome(verdict: MissionLineageVerdict | null)
       closable: false,
       detail: verdict.skipped.join('；'),
       mergedCommits: verdict.onMaster,
+      externalHomes,
     };
   }
   return {
     code: 'auto-closed',
     closable: true,
-    detail: '血统重评通过，已受控关单（awaiting_review → done）',
+    detail: externalHomes.length > 0
+      ? '血统重评通过，已受控关单（awaiting_review → done；交付落在外部仓，按外部归宿放行）'
+      : '血统重评通过，已受控关单（awaiting_review → done）',
     mergedCommits: verdict.onMaster,
+    externalHomes,
   };
 }
 
@@ -211,4 +228,25 @@ export function describeMergedLineageCommits(
 ): string {
   if (commits.length === 0) return '';
   return commits.map((item) => `任务 ${item.taskId} 的交付 commit ${item.commit}`).join('；');
+}
+
+/**
+ * 外部归宿的**审计串**（@since task_1798116805342_53）——
+ *   「任务 id ↔ 外部仓 ↔ 外部提交」逐条点名，写进关单那次的检查点。
+ *
+ * why 要点名到任务 id 与**外部提交**：跨仓收割的落点不在本仓 master 上 ⇒
+ *   事后只能靠「外部仓 + 那个提交」去复算（外部仓里 `git show <commit>` 看得见实物）。
+ *
+ * @param homes 外部归宿证据清单；空数组 ⇒ 没有可点名的。
+ */
+export function describeExternalHomeEvidence(
+  homes: readonly MissionExternalHomeEvidence[]
+): string {
+  if (homes.length === 0) return '';
+  return homes
+    .map(
+      (item) =>
+        `任务 ${item.taskId} 的交付落在外部仓 ${item.externalRepo} 仓 ${item.externalCommit}`
+    )
+    .join('；');
 }

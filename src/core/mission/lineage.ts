@@ -23,6 +23,13 @@
 
 import type { MissionCheckpoint, MissionView } from '../types';
 
+import {
+  getMissionExternalHomeReader,
+  readExternalHomeSafe,
+  type MissionExternalHomeEvidence,
+  type MissionExternalHomeReader,
+} from './settlement';
+
 /** 报告目录前缀：落在它下面的交付**不算代码改动**（报告分支从不合并是设计事实）。 */
 export const MISSION_REPORTS_PATH_PREFIX = 'reports/';
 
@@ -100,6 +107,17 @@ export interface MissionLineageVerdict {
    *   这一份是「**已经**并回」的那批（判据翻之后留下的落地凭据）—— 自动关单要落的正是后者。
    */
   readonly onMaster: readonly MissionLineageOnMaster[];
+  /**
+   * **外部归宿**的交付清单（@since task_1798116805342_53 · mission_1798093192502_34）——
+   *   「这条交付不在 master 血统上，但它落在外部仓的哪个提交上」的证据源。
+   *
+   * why 与 violations / onMaster 分开装：violations 是「**不该**在这儿」的越线清单，
+   *   onMaster 是「**已经在 master 上**」的落地凭据，而这一份是「**已经在别处**」的落地凭据 ——
+   *   三者互斥（一条交付只可能落在一处），合在一起就没法说清「这条到底在哪」。
+   *
+   * 缺省字段（undefined）= 没有外部归宿 —— 读侧按空集处理（兼容既有构造点，零删零弱化）。
+   */
+  readonly onExternalHome?: readonly MissionExternalHomeEvidence[];
 }
 
 /**
@@ -143,20 +161,27 @@ export function describeLineageViolation(violation: MissionLineageViolation): st
 }
 
 /**
- * 判定一批交付证据的血统（纯函数 —— 探针由调用方注入，本函数自己不碰 git）。
+ * 判定一批交付证据的血统（纯函数 —— 探针与外部归宿读口由调用方注入，本函数自己不碰 git、不碰盘）。
  *
  * @param evidence 编组任务内 **completed 且有交付证据** 的那批交付。
  * @param probe 血统探针（服务侧注入）。
+ * @param externalHome 外部归宿读口（服务侧注入；缺省问模块级登记处）——
+ *   读口给出落点（外部仓 + 外部提交）⇒ 这条交付**不算越线**（落点进 onExternalHome）；
+ *   没有落点 ⇒ 照旧判越线（**不放宽既有门**：真未收割的交付照样拒关）。
  */
 export function evaluateMissionDeliveryLineage(
   evidence: readonly MissionDeliveryEvidence[],
-  probe: MissionLineageProbe
+  probe: MissionLineageProbe,
+  externalHome: MissionExternalHomeReader | null = getMissionExternalHomeReader()
 ): MissionLineageVerdict {
   const violations: MissionLineageViolation[] = [];
   const skipped: string[] = [];
   // 已并回 master 血统的交付（@since mission_1797356576012_7 · R4）：审计证据源 ——
   //   自动关单那刻写进检查点 ⇒ 「missionId ↔ merge commit」可审计、可查询。
   const onMaster: MissionLineageOnMaster[] = [];
+  // 外部归宿的交付（@since task_1798116805342_53）：跨仓收割型交付的落点证据 ——
+  //   不判越线，但落点（外部仓 + 外部提交）要能进留痕、可审计。
+  const onExternalHome: MissionExternalHomeEvidence[] = [];
 
   for (const item of evidence) {
     const commit = item.headCommit.trim();
@@ -189,11 +214,19 @@ export function evaluateMissionDeliveryLineage(
       skipped.push(`任务 ${item.taskId}：commit ${commit} 不在 master 血统，但交付是纯报告（豁免）`);
       continue;
     }
+    // 外部归宿（@since task_1798116805342_53）：跨仓收割型交付的落点 ——
+    //   读口给出「外部仓 + 外部提交」⇒ 这条交付落在别处（已收割），不算越线。
+    //   没有落点 ⇒ 照旧判越线（真未收割的交付不许借这条道过门）。
+    const home = externalHome ? readExternalHomeSafe(externalHome, item.taskId) : null;
+    if (home) {
+      onExternalHome.push(home);
+      continue;
+    }
     const codeFiles = item.changedFiles.filter((file) => !isReportOnlyPath(file));
     violations.push({ taskId: item.taskId, commit, changedFiles: codeFiles });
   }
 
-  return { ok: violations.length === 0, violations, skipped, onMaster };
+  return { ok: violations.length === 0, violations, skipped, onMaster, onExternalHome };
 }
 
 /** 空结论（没有要判的交付 ⇒ 放行）。 */
@@ -202,6 +235,7 @@ export const EMPTY_LINEAGE_VERDICT: MissionLineageVerdict = {
   violations: [],
   skipped: [],
   onMaster: [],
+  onExternalHome: [],
 };
 
 /* ── 血统检查点的标记与「未过检查点」判定（@since mission_1797347877314_48 · R3）────────
