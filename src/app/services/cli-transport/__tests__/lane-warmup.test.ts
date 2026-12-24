@@ -141,7 +141,7 @@ describe('runLaneWarmup：1-token ping 的有界与如实', () => {
       },
     };
     const pending = runLaneWarmup({
-      lane: 'qwen',
+      lane: 'no-tuning',
       profile: { idleThresholdMs: 1, pingTimeoutMs: 50, pingPrompt: 'ping' },
       transport,
     });
@@ -181,6 +181,6 @@ describe('runLaneWarmup：1-token ping 的有界与如实', () => {
     expect(options?.workspace).toBeUndefined();
     expect(options?.executionEnvironment).toBeUndefined();
     // 有界：等待上限一定交给传输层（传输层到点自己收手）。
-    expect(options?.timeoutMs).toBe(40_000);
+    expect(options?.timeoutMs).toBe(90_000);
   });
 });
