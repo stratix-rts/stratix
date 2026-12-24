@@ -1251,6 +1251,9 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
      *   + 拉起失败（spawn_failed）—— 正常轮不打（理由见 finally 处的注释）。
      */
     const emitSpawnTrace = (exitCode: number | null): void => {
+      // —— node 运行时留痕（@since task_1798078110915_12）—— adapter 解析出来的
+      //   「这轮会用哪颗 node」并进这一行；adapter 没给（键缺席）⇒ 这一行逐字不变。
+      const nodeBin = adapter.describeSpawn?.().nodeBin;
       logger(
         formatSpawnTrace({
           kind: adapter.kind,
@@ -1260,6 +1263,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           exitCode,
           lifetimeMs: Math.max(0, Date.now() - startedAt),
           cwd: spawnCwd ?? null,
+          ...(nodeBin !== undefined ? { nodeBin } : {}),
         })
       );
     };
@@ -3738,16 +3742,24 @@ export function formatSpawnTrace(input: {
   readonly exitCode: number | null;
   readonly lifetimeMs: number;
   readonly cwd: string | null;
+  /**
+   * 本轮解析出的 **node 运行时**（bin 目录）—— @since task_1798078110915_12。
+   * 键缺席 / 空串 ⇒ **不追加**这一段（其它各家与既有断言逐字不变）。
+   */
+  readonly nodeBin?: string | undefined;
 }): string {
   const argv = redactSpawnTraceArgs([input.binary, ...input.args], input.prompt);
   const shown = argv.slice(0, SPAWN_TRACE_MAX_ARGS);
   const dropped = argv.length > shown.length ? ` …(共 ${argv.length} 项)` : '';
+  const nodeBin =
+    input.nodeBin !== undefined && input.nodeBin.length > 0 ? `；nodeBin=${input.nodeBin}` : '';
   return (
     `[cli-transport] spawn_trace：kind=${input.kind}；` +
     `argv=${shown.join(' ')}${dropped}；` +
     `exit=${input.exitCode === null ? '<未拉起>' : input.exitCode}；` +
     `存活=${Math.max(0, Math.round(input.lifetimeMs))}ms；` +
-    `cwd=${input.cwd ?? '<未设置>'}`
+    `cwd=${input.cwd ?? '<未设置>'}` +
+    nodeBin
   );
 }
 

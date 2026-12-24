@@ -326,8 +326,8 @@ describe('dsh local 运行器：④ 既有行为零回退', () => {
   });
 });
 
-describe('dsh local 运行器：nodeBin 留痕（spawn_trace 同标记行）', () => {
-  test('自愈发生时留一行带 nodeBin 的 spawn_trace 行（journal 流里可 grep）', async () => {
+describe('dsh local 运行器：nodeBin 留痕（canonical 的 spawn_trace 行）', () => {
+  test('自愈后的死亡轮 ⇒ spawn_trace 行带上 nodeBin=<bin 目录>', async () => {
     const root = tempRoot('trace');
     const goodDir = makeNodeBinDir(root, 'good');
     const { probe } = fakeProbe((input) =>
@@ -339,18 +339,33 @@ describe('dsh local 运行器：nodeBin 留痕（spawn_trace 同标记行）', (
       nodeBinCandidates: [goodDir],
     });
     const lines: string[] = [];
-    const spy = jest.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
-      lines.push(args.map((arg) => String(arg)).join(' '));
+    // 零 stdout + exit 0 ⇒ 「一个运行事件都没产出」那一档 ⇒ runtime 打一行 spawn_trace。
+    const fake = createFakeProcessFactory({ stdout: [] });
+    const transport = createCliTransport(adapter, {
+      factory: fake.factory,
+      logger: (line) => lines.push(line),
     });
-    try {
-      await adapter.prepare?.({});
-    } finally {
-      spy.mockRestore();
-    }
 
-    const trace = lines.find((line) => line.includes('spawn_trace'));
-    expect(trace).toBeDefined();
-    expect(trace).toContain('nodeBin=');
-    expect(trace).toContain(goodDir);
+    await collect(transport.spawn('列目录'));
+
+    const traces = lines.filter((line) => line.includes('spawn_trace'));
+    expect(traces).toHaveLength(1);
+    expect(traces[0]).toContain('nodeBin=');
+    expect(traces[0]).toContain(goodDir);
+  });
+
+  test('npx 形态 ⇒ spawn_trace 行**不追加** nodeBin 字段（既有形状逐字不变）', async () => {
+    const lines: string[] = [];
+    const fake = createFakeProcessFactory({ stdout: [] });
+    const transport = createCliTransport(createDshAdapter(), {
+      factory: fake.factory,
+      logger: (line) => lines.push(line),
+    });
+
+    await collect(transport.spawn('列目录'));
+
+    const traces = lines.filter((line) => line.includes('spawn_trace'));
+    expect(traces).toHaveLength(1);
+    expect(traces[0]).not.toContain('nodeBin');
   });
 });

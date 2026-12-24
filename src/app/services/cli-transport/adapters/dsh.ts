@@ -488,6 +488,26 @@ export function resolveNodeBinDir(spec: string): string | null {
 }
 
 /**
+ * PATH 上**第一颗** node 所在的目录（PATH 顺序即解析顺序；找不到 ⇒ null）。
+ *
+ * why 要它：spawn_trace 那一行要记「这轮 dsh 会用哪颗 node」—— 那颗 node 由
+ * **PATH 顺序**决定（aube-bin-shim 的 `exec node` 走的就是这条扫描）⇒ 与实跑同源。
+ */
+export function resolveNodeOnPath(pathEnv: string | null | undefined): string | null {
+  if (pathEnv === null || pathEnv === undefined || pathEnv.length === 0) return null;
+  for (const dir of pathEnv.split(path.delimiter)) {
+    if (dir.length === 0) continue;
+    if (!hasNodeBinary(dir)) continue;
+    try {
+      return realpathSync(dir);
+    } catch {
+      return dir;
+    }
+  }
+  return null;
+}
+
+/**
  * 候选序（生产缺省）：**显式钉 → mise installs/node/latest → mise installs/node/global**。
  *
  * why latest 在 global 前面：本单要的是「**能跑 dsh 的那颗 node**」⇒ 优先最新那版
@@ -817,6 +837,11 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
    * 缺省 = spawnOptions 不带 `extraWritableDirs` ⇒ 列表恒空 ⇒ argv 与本单之前**逐字相同**（零回归）。
    */
   let extraDirsForArgs: readonly string[] = [];
+  /**
+   * 本轮**真正会用的 PATH**（@since task_1798078110915_12）—— spawn_trace 的 nodeBin 取数口。
+   * 缺省 null = 还没 prepare（没起过这一轮）⇒ describeSpawn 不给补充事实 ⇒ 留痕行逐字不变。
+   */
+  let effectivePath: string | null = null;
 
   return {
     kind: 'dsh',
@@ -877,6 +902,17 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
     },
     parseLine: parseDshLine,
     parseStderrLine: parseDshStderrLine,
+    /**
+     * spawn 留痕的补充事实（@since task_1798078110915_12）—— 「这轮 dsh 会用哪颗 node」。
+     *
+     * 取数口 = 本轮真正会用的那份 PATH（prepare 定的：静默自愈时是换过 node 的那份）
+     * ⇒ 与实跑**同源**（PATH 顺序即 aube-bin-shim 的 `exec node` 解析顺序）。
+     * 键缺席（解析不出 node）⇒ runtime 的 spawn_trace 那行**逐字不变**（不追加字段）。
+     */
+    describeSpawn(): { readonly nodeBin?: string } {
+      const nodeBin = resolveNodeOnPath(effectivePath);
+      return nodeBin !== null ? { nodeBin } : {};
+    },
     async prepare(spawnOptions: SpawnOptions): Promise<SpawnOptions> {
       // —— dsh 第二层沙箱：把合同点名仓过滤成可安全交给 `--add-dir` 的列表（@since task_1797964724440_7）——
       //   同一把尺两道滤网：`checkExtraWritablePath`（绝对路径 / 禁 .. / 禁 .git / 禁 / / 禁 /proc·/dev）
@@ -1001,10 +1037,9 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
                 (failures.length > 0 ? failures.join('；') : '<没有可用候选>'),
             );
           }
-          // 自愈留痕：nodeBin 解析结果（canonical 的 spawn_trace 行在 runtime.ts —— 写范围外，
-          //   已走合同修订回路；这里先在同一条 journal 流里留一行同标记的 nodeBin 行）。
-          console.log(`[cli-transport] spawn_trace：kind=dsh；nodeBin=${healedBinDir}`);
         }
+        // 本轮真正会用的 PATH（node 运行时留痕的取数口：describeSpawn 从这里解析出那颗 node）。
+        effectivePath = env.PATH ?? process.env.PATH ?? null;
       }
       if (Object.keys(env).length === 0) return spawnOptions;
       return { ...spawnOptions, env };

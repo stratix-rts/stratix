@@ -1611,6 +1611,21 @@ export interface CliAdapter {
    */
   prepare?(options: SpawnOptions): Promise<SpawnOptions>;
   /**
+   * **spawn 留痕的补充事实**（@since task_1798078110915_12）—— 本 adapter 本轮解析出的
+   * **运行时事实**（目前只有 dsh 的 `nodeBin`：这一轮的 dsh 会用哪颗 node）。
+   *
+   * why 需要它：spawn_trace 那一行（R3 留痕，见 runtime.ts 的 formatSpawnTrace）
+   *   记的是 argv / 退出码 / 存活 / cwd —— 但「这轮 dsh 实际会用哪颗 node 运行时」
+   *   **不在 argv 里**（argv 一个字节都不动）⇒ 线上「exit 0 + 秒死 + 零事件」那一档
+   *   复盘时，缺这一项就答不出「是不是 node 版本不对」。
+   *
+   * 口径：
+   *   - **键缺席** = 没有补充事实 ⇒ spawn_trace 那行**逐字不变**（其它各家零回退）；
+   *   - 返回值里的 `nodeBin` = node 的 **bin 目录**（不是可执行文件全路径 —— 留痕要短）；
+   *   - **纯函数、零 IO**（只读本轮已解析好的结果）。
+   */
+  describeSpawn?(): { readonly nodeBin?: string };
+  /**
    * 终止后**收掉远端执行体**的两个可选钩子之一（@since task_1796765158931_4）—— **纯函数、零 IO**，
    * 与 {@link CliAdapter.parseStopOutput} **成对提供**才生效（只给一半 = 没提供，见 {@link getRemoteStopHooks}）。
    *
