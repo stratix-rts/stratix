@@ -14,12 +14,10 @@
     "./package.json": "./package.json"
   },
   "files": [
-    "dist/cjs",
-    "dist/esm",
-    "!dist/**/*.map",
-    "!dist/**/__tests__/**",
+    "dist",
     "README.md",
-    "LICENSE"
+    "!dist/**/*.map",
+    "!dist/**/__tests__/**"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node -e \"require('node:fs').writeFileSync('dist/esm/package.json', '{\\\"type\\\":\\\"module\\\"}\\n')\" && node scripts/write-dist-manifest.mjs",
