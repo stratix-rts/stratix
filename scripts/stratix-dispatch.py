@@ -2902,7 +2902,8 @@ def main(argv: list[str] | None = None) -> int:
             a.allow_reroute, a.reroute_policy)
         if reroute_conflict is not None:
             ap.error(reroute_conflict + "（改道授权只能给一个说法：要么 --allow-reroute，"
-                         "要么 --reroute-policy queue / reject；不改道就都不给）")
+                         "要么 --reroute-policy queue / reject；不改道就都不给）"
+                         "—— 对齐 MCP 侧的 reroute_authorization_conflict")
         # 写范围自洽预检（与 MCP 侧 task.ts 的 findScopeConsistencyConflict 同口径）：
         # 必须在 discover / driver_claim **之前**拒 —— 零副作用（不发 MCP 请求、
         # 不 discover、不 driver_claim、不建单不派活）。
