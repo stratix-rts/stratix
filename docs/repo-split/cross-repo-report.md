@@ -1,8 +1,8 @@
 # 跨仓剧本验证报告：contracts tarball 双消费者烟测（M1-b）
 
 > 生成者：`scripts/repo-split/cross-repo-check.mjs`（真实 packages/contracts 发布物路径）
-> 基点：`7dc37f7891ab39cc32d766dafe5ca02d26e42d38`（派单钉死的起点 = 派单时刻 origin/master HEAD）
-> 本次运行：2026-12-24T07:29:30.167Z　总耗时：30.5s
+> 基点：`54af98514cda692747aaced37ede1171ef9b9e07`（派单钉死的起点 = 派单时刻 origin/master HEAD）
+> 本次运行：2026-12-24T07:31:04.038Z　总耗时：29.2s
 > 判定：**PASS**（全部步骤通过）
 
 本报告由脚本自动生成（重复执行覆盖重写）；耗时是每次运行的实测值，跨次会有抖动。
@@ -41,7 +41,7 @@ tarball 大小：245761 字节；sha256：`fe43640b49bd9469eb56285b989e4844bbce9
 真实包类型测试：Test Suites: 1 passed, 1 total
 Tests:       17 passed, 17 total
 Snapshots:   0 total
-Time:        1.346 s, estimated 2 s
+Time:        1.351 s, estimated 2 s
 - server 仓（留守原仓）：`node_modules/@stratix/contracts` = @stratix/contracts@0.1.0，内容 dist, package.json
 - Stratix World 仓（UI / HUD / Electron / 画布）：`node_modules/@stratix/contracts` = @stratix/contracts@0.1.0，内容 dist, package.json
 
@@ -57,22 +57,22 @@ Time:        1.346 s, estimated 2 s
 | # | 步骤 | 命令 | 耗时 | 结果 | 证据摘录 |
 | --- | --- | --- | ---: | --- | --- |
 | s0 | 读 manifest 并自检归属词表 / 路径唯一性 / 覆盖缺口 | `node scripts/repo-split/cross-repo-check.mjs（读 scripts/repo-split/manifest.json）` | 0.0s | ✅ pass | manifest 收录 2112（server 1489 / stratix-world 609 / contracts 14）<br>src/ 实际文件 1915；manifest 缺口 103 个文件（按最近祖先目录归属兜底，见报告 §5） |
-| s1 | 清空并重建临时目录（幂等：固定复用 + 先清空） | `rm -rf /home/hotjp/Work/stratix/tmp/stratix-cross-repo-check && mkdir -p /home/hotjp/Work/stratix/tmp/stratix-cross-repo-check` | 0.6s | ✅ pass | 临时目录就绪：/home/hotjp/Work/stratix/tmp/stratix-cross-repo-check |
-| s1b | 预检临时目录磁盘余量（装依赖需要 ~0.7G） | `df -Pk <tmpdir>` | 0.0s | ✅ pass | /home/hotjp/Work/stratix/tmp/stratix-cross-repo-check 所在文件系统可用 1686.92G（预检阈值 1.5G） |
+| s1 | 清空并重建临时目录（幂等：固定复用 + 先清空） | `rm -rf /home/hotjp/Work/stratix/tmp/stratix-cross-repo-check && mkdir -p /home/hotjp/Work/stratix/tmp/stratix-cross-repo-check` | 0.0s | ✅ pass | 临时目录就绪：/home/hotjp/Work/stratix/tmp/stratix-cross-repo-check |
+| s1b | 预检临时目录磁盘余量（装依赖需要 ~0.7G） | `df -Pk <tmpdir>` | 0.0s | ✅ pass | /home/hotjp/Work/stratix/tmp/stratix-cross-repo-check 所在文件系统可用 1687.03G（预检阈值 1.5G） |
 | s2 | 按 manifest 物化两仓切片 + 跨仓 dev 回退树（改写 import） | `（脚本内文件物化）` | 0.8s | ✅ pass | server 仓（留守原仓）：本仓切片 1552 文件；dev 回退树 108 文件；契约 import 改写 796 处；跨仓 import 改写 58 处；跨仓边条 17 条（落点 14 个文件）<br>Stratix World 仓（UI / HUD / Electron / 画布）：本仓切片 649 文件；dev 回退树 246 文件；契约 import 改写 471 处；跨仓 import 改写 424 处；跨仓边条 219 条（落点 74 个文件） |
 | s3 | 物化两仓脚手架（package.json / package-lock / packages/task-engine / tsconfig / jest 配置） | `（脚本内文件物化）` | 0.0s | ✅ pass | server 仓（留守原仓）：package.json / package-lock.json / packages/task-engine / tests/jest.setup.ts / tsconfig.json / tsconfig.test.json / jest.config.js<br>Stratix World 仓（UI / HUD / Electron / 画布）：package.json / package-lock.json / packages/task-engine / tests/jest.setup.ts / tsconfig.json / tsconfig.test.json / j |
-| s4-server | server 仓：npm ci 装依赖基线（离线，命中本机 npm 缓存） | `npm ci --offline --ignore-scripts（缓存冷时回落 --prefer-offline）` | 3.7s | ✅ pass | npm warn deprecated boolean@3.2.0: Package no longer supported. Contact Support at https://www.npmjs.com/support for more info.<br>npm warn deprecated glob@10.5.0: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the cu<br>npm warn deprecated eslint@8.57.1: This version is no longer supported. Please see https://eslint.org/version-support for other options. |
+| s4-server | server 仓：npm ci 装依赖基线（离线，命中本机 npm 缓存） | `npm ci --offline --ignore-scripts（缓存冷时回落 --prefer-offline）` | 3.8s | ✅ pass | npm warn deprecated boolean@3.2.0: Package no longer supported. Contact Support at https://www.npmjs.com/support for more info.<br>npm warn deprecated glob@10.5.0: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the cu<br>npm warn deprecated eslint@8.57.1: This version is no longer supported. Please see https://eslint.org/version-support for other options. |
 | s5 | 构建真实 @stratix/contracts 并 npm pack 产出 tarball | `npm run build && npm pack --pack-destination <tmp>/packages（packages/contracts 干净副本）` | 4.2s | ✅ pass | 输入：真实 packages/contracts（干净副本，不使用 manifest 临时拼包）<br>编译产物：packages/stratix-contracts/dist（CJS + ESM，含 .d.ts）<br>npm pack → packages/stratix-contracts-0.1.0.tgz（245761 字节，86 个条目）<br>tarball sha256=fe43640b49bd9469eb56285b989e4844bbce9fa10c2712697c48da68ebfd5118<br>必需条目断言通过：package/package.json, package/dist/cjs/index.js, package/dist/cjs/index.d.ts, package/dist/esm/index.js, package/dist/esm/package.json |
-| s5b | 真实契约包：类型检查与包内类型测试 | `npm run typecheck && npm test -- --maxWorkers=1（packages/contracts 干净副本）` | 4.0s | ✅ pass | typecheck 退出码 0（CJS + ESM + tests）<br>Test Suites: 1 passed, 1 total<br>Tests:       17 passed, 17 total<br>Snapshots:   0 total<br>Time:        1.346 s, estimated 2 s |
+| s5b | 真实契约包：类型检查与包内类型测试 | `npm run typecheck && npm test -- --maxWorkers=1（packages/contracts 干净副本）` | 4.0s | ✅ pass | typecheck 退出码 0（CJS + ESM + tests）<br>Test Suites: 1 passed, 1 total<br>Tests:       17 passed, 17 total<br>Snapshots:   0 total<br>Time:        1.351 s, estimated 2 s |
 | s6-server | server 仓：以 file: 依赖消费契约 tarball（npm install） | `npm install --offline（file: ../packages/stratix-contracts-0.1.0.tgz；缓存冷时回落 --prefer-offline）` | 0.7s | ✅ pass | npm warn EBADENGINE   current: { node: 'v24.22.1', npm: '11.19.1' }<br>npm warn EBADENGINE }<br>node_modules/@stratix/contracts：@stratix/contracts@0.1.0（dist, package.json）<br>lockfile resolved=file:../packages/stratix-contracts-0.1.0.tgz；integrity=sha512-2pCXCFhbiXrM+CVfYhVfo6Ntd9bPNnugKwxb2Z5Lvd978f8BAl75e6nNNK7R8kEPj0O+fnHGTkMjcLOQ |
 | s7-server | server 仓：tarball 类型解析探针 + 全量生产代码 typecheck | `tsc -p tsconfig.contract-probe.json --traceResolution && tsc -p tsconfig.json --noEmit` | 0.0s | ❌ fail | 2026-12-24 退役：模拟切片全量 typecheck 前提已随段三迁出失效，由两仓真实 typecheck 门禁接替 |
-| s8-server | server 仓：抽样核心 jest 套件 | `jest src/core/__tests__/store.test.ts src/core/__tests__/session-runtime.test.ts src/stratix-gateway/mcp/__tests__/camera.test.ts` | 5.2s | ✅ pass | Test Suites: 3 passed, 3 total<br>Tests:       34 passed, 34 total<br>Snapshots:   0 total<br>Time:        4.691 s |
+| s8-server | server 仓：抽样核心 jest 套件 | `jest src/core/__tests__/store.test.ts src/core/__tests__/session-runtime.test.ts src/stratix-gateway/mcp/__tests__/camera.test.ts` | 4.9s | ✅ pass | Test Suites: 3 passed, 3 total<br>Tests:       34 passed, 34 total<br>Snapshots:   0 total<br>Time:        4.32 s, estimated 5 s |
 | s9 | 释放峰值磁盘：删掉 server 仓的 node_modules（再装 World 仓） | `rm -rf <tmp>/server/node_modules` | 0.6s | ✅ pass | 已删除 /home/hotjp/Work/stratix/tmp/stratix-cross-repo-check/server/node_modules（峰值磁盘从 ~1.2G 降到 ~0.6G） |
-| s10-world | World 仓：npm ci 装依赖基线（离线，命中本机 npm 缓存） | `npm ci --offline --ignore-scripts（缓存冷时回落 --prefer-offline）` | 3.8s | ✅ pass | npm warn deprecated boolean@3.2.0: Package no longer supported. Contact Support at https://www.npmjs.com/support for more info.<br>npm warn deprecated glob@10.5.0: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the cu<br>npm warn deprecated eslint@8.57.1: This version is no longer supported. Please see https://eslint.org/version-support for other options. |
+| s10-world | World 仓：npm ci 装依赖基线（离线，命中本机 npm 缓存） | `npm ci --offline --ignore-scripts（缓存冷时回落 --prefer-offline）` | 3.7s | ✅ pass | npm warn deprecated boolean@3.2.0: Package no longer supported. Contact Support at https://www.npmjs.com/support for more info.<br>npm warn deprecated glob@10.5.0: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the cu<br>npm warn deprecated eslint@8.57.1: This version is no longer supported. Please see https://eslint.org/version-support for other options. |
 | s11-world | World 仓：以 file: 依赖消费契约 tarball（npm install） | `npm install --offline（file: ../packages/stratix-contracts-0.1.0.tgz；缓存冷时回落 --prefer-offline）` | 0.7s | ✅ pass | npm warn EBADENGINE   current: { node: 'v24.22.1', npm: '11.19.1' }<br>npm warn EBADENGINE }<br>node_modules/@stratix/contracts：@stratix/contracts@0.1.0（dist, package.json）<br>lockfile resolved=file:../packages/stratix-contracts-0.1.0.tgz；integrity=sha512-2pCXCFhbiXrM+CVfYhVfo6Ntd9bPNnugKwxb2Z5Lvd978f8BAl75e6nNNK7R8kEPj0O+fnHGTkMjcLOQ |
 | s11b | 双消费者 lockfile 指向同一 tarball 且 integrity 一致 | `比较 server 与 World 的 package.json / package-lock.json` | 0.0s | ✅ pass | 两仓依赖：file:../packages/stratix-contracts-0.1.0.tgz<br>两仓 lockfile resolved：file:../packages/stratix-contracts-0.1.0.tgz<br>两仓 lockfile integrity：sha512-2pCXCFhbiXrM+CVfYhVfo6Ntd9bPNnugKwxb2Z5Lvd978f8BAl75e6nNNK7R8kEPj0O+fnHGTkMjcLOQgHNVoA==<br>tarball sha256：fe43640b49bd9469eb56285b989e4844bbce9fa10c2712697c48da68ebfd5118 |
 | s12-world | World 仓：tarball 类型解析探针 + 全量生产代码 typecheck | `tsc -p tsconfig.contract-probe.json --traceResolution && tsc -p tsconfig.json --noEmit` | 0.0s | ❌ fail | 2026-12-24 退役：模拟切片全量 typecheck 前提已随段三迁出失效，由两仓真实 typecheck 门禁接替 |
-| s13-world | World 仓：抽样核心 jest 套件 | `jest src/world/__tests__/unit-registry.test.ts src/world/__tests__/bus-adapter.test.ts src/hud/__tests__/command-panel.test.ts` | 5.8s | ✅ pass | Test Suites: 3 passed, 3 total<br>Tests:       112 passed, 112 total<br>Snapshots:   0 total<br>Time:        5.364 s |
+| s13-world | World 仓：抽样核心 jest 套件 | `jest src/world/__tests__/unit-registry.test.ts src/world/__tests__/bus-adapter.test.ts src/hud/__tests__/command-panel.test.ts` | 5.4s | ✅ pass | Test Suites: 3 passed, 3 total<br>Tests:       112 passed, 112 total<br>Snapshots:   0 total<br>Time:        5.015 s, estimated 6 s |
 | s14 | 金帧零差异验证（子进程调用 tests/golden-frames/compare.mjs） | `node tests/golden-frames/compare.mjs` | 0.3s | ✅ pass | ✓ 05-评审  差异像素 0 / 1440×900  占比 0.0000%<br>✓ 06-画布  差异像素 0 / 1440×900  占比 0.0000%<br>合计差异像素：0（6 个屏位）<br>总判定：一致 |
 
 ## 3. 抽样套件清单与理由
@@ -92,7 +92,7 @@ Time:        1.346 s, estimated 2 s
 实测结果：Test Suites: 3 passed, 3 total
 Tests:       34 passed, 34 total
 Snapshots:   0 total
-Time:        4.691 s
+Time:        4.32 s, estimated 5 s
 
 ### Stratix World 仓（UI / HUD / Electron / 画布）
 
@@ -105,7 +105,7 @@ Time:        4.691 s
 实测结果：Test Suites: 3 passed, 3 total
 Tests:       112 passed, 112 total
 Snapshots:   0 total
-Time:        5.364 s
+Time:        5.015 s, estimated 6 s
 
 ## 4. 跨仓耦合实测（残余风险量化）
 
@@ -229,7 +229,7 @@ Time:        5.364 s
 
 - 临时目录固定复用工作树已忽略的 `tmp/stratix-cross-repo-check`，每次运行**先清空再建**，跑完（成功时）删除 ⇒ 重复执行不残留。
 - 本报告每次运行**整体覆盖重写**（不追加），因此两次连跑后仓库里只有一份报告。
-- 与上次运行的结构一致性：（本次是首跑，无上次记录可比）
+- 与上次运行的结构一致性：✅ 与上次运行结构一致（步骤与判定相同）
 
 ## 7. 残余风险
 
@@ -251,12 +251,12 @@ Time:        5.364 s
     {
       "id": "s0",
       "status": "pass",
-      "durationMs": 13
+      "durationMs": 15
     },
     {
       "id": "s1",
       "status": "pass",
-      "durationMs": 617
+      "durationMs": 0
     },
     {
       "id": "s1b",
@@ -266,7 +266,7 @@ Time:        5.364 s
     {
       "id": "s2",
       "status": "pass",
-      "durationMs": 792
+      "durationMs": 793
     },
     {
       "id": "s3",
@@ -276,22 +276,22 @@ Time:        5.364 s
     {
       "id": "s4-server",
       "status": "pass",
-      "durationMs": 3738
+      "durationMs": 3777
     },
     {
       "id": "s5",
       "status": "pass",
-      "durationMs": 4202
+      "durationMs": 4197
     },
     {
       "id": "s5b",
       "status": "pass",
-      "durationMs": 3985
+      "durationMs": 4007
     },
     {
       "id": "s6-server",
       "status": "pass",
-      "durationMs": 722
+      "durationMs": 726
     },
     {
       "id": "s7-server",
@@ -301,22 +301,22 @@ Time:        5.364 s
     {
       "id": "s8-server",
       "status": "pass",
-      "durationMs": 5226
+      "durationMs": 4872
     },
     {
       "id": "s9",
       "status": "pass",
-      "durationMs": 586
+      "durationMs": 557
     },
     {
       "id": "s10-world",
       "status": "pass",
-      "durationMs": 3754
+      "durationMs": 3743
     },
     {
       "id": "s11-world",
       "status": "pass",
-      "durationMs": 737
+      "durationMs": 738
     },
     {
       "id": "s11b",
@@ -331,12 +331,12 @@ Time:        5.364 s
     {
       "id": "s13-world",
       "status": "pass",
-      "durationMs": 5816
+      "durationMs": 5449
     },
     {
       "id": "s14",
       "status": "pass",
-      "durationMs": 305
+      "durationMs": 300
     }
   ],
   "layout": {
