@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { findPrivateRegistryUrls } from './check-lockfile.mjs';
+import { readEnginesRange, versionSatisfies } from './lib/engines-range.mjs';
 import { runtimePaths } from './runtime-paths.mjs';
 
 const require = createRequire(import.meta.url);
@@ -21,16 +22,30 @@ const pass = (name, detail = '') => record('pass', name, detail);
 const warn = (name, detail) => record('warn', name, detail);
 const fail = (name, detail) => record('fail', name, detail);
 
-const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);
-if (nodeMajor === 23 && nodeMinor >= 11) pass('Node.js', process.version);
-else fail('Node.js', `${process.version}; install Node 23.11+ (nvm use or mise install)`);
+// node / npm 版本对账（@since task_1798115759948_49）：**口径 = 根 package.json 的 engines**。
+// why 不再硬编版本号：engines 是发布面声明的事实源（issue #225：node 22 用户被挡在门外），
+//   自检脚本若另抄一份阈值，改 engines 时必有一边漂移 ⇒ 自检说「绿」而 npm 装不上。
+//   比较器与起服务门⓪同源（scripts/lib/engines-range.mjs）。
+const nodeRange = readEnginesRange(root, 'node');
+if (!nodeRange) {
+  fail('Node.js', '根 package.json 没有 engines.node（或读不动）：无法对账');
+} else if (versionSatisfies(process.version, nodeRange)) {
+  pass('Node.js', `${process.version} ✓ engines.node（${nodeRange}）`);
+} else {
+  fail('Node.js', `${process.version} 不满足 engines.node（${nodeRange}）；装一个满足该范围的 node（nvm use / mise install）`);
+}
 
+const npmRange = readEnginesRange(root, 'npm');
 const npm = spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['--version'], { encoding: 'utf8' });
-if (npm.status === 0) {
-  const [major, minor] = npm.stdout.trim().split('.').map(Number);
-  if (major === 10 && minor >= 9) pass('npm', npm.stdout.trim());
-  else fail('npm', `${npm.stdout.trim()}; npm 10.9+ is required`);
-} else fail('npm', 'npm is not available on PATH');
+if (npm.status !== 0) {
+  fail('npm', 'npm is not available on PATH');
+} else if (!npmRange) {
+  fail('npm', '根 package.json 没有 engines.npm（或读不动）：无法对账');
+} else if (versionSatisfies(npm.stdout.trim(), npmRange)) {
+  pass('npm', `${npm.stdout.trim()} ✓ engines.npm（${npmRange}）`);
+} else {
+  fail('npm', `${npm.stdout.trim()} 不满足 engines.npm（${npmRange}）`);
+}
 
 const requiredFiles = packagedInstall
   ? ['package.json', 'index.html', 'dist/stratix-gateway/index.js']

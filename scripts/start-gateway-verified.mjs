@@ -102,53 +102,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { versionSatisfies } from './lib/engines-range.mjs';
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 
 /**
- * 判 process.version（如 v23.11.1）是否满足 engines 范围表达式（如 ">=23.11.0 <24"）。
- * 零依赖实现：只支持 and 连接的比较子（>= > = == != <= <），不支持 OR / 通配 ——
- * 当前 engines 全仓就一条表达式，够用；将来要 OR 再换 semver 库（不为过关先引依赖）。
- * 先按非数字切主前缀，段数不齐右侧补 0（1.2 == 1.2.0），逐段数值比较。
+ * 读根 package.json 的 engines.node；读不动/没写时不硬猜，返回 null（门⓪按「无法对账」拒启）。
  */
-function versionSatisfies(version, range) {
-  /** 'v23.11.1' → [23,11,1]；含非数字段（无法解析）返回 null —— 宁拒启不放过。 */
-  const toParts = (text) => {
-    const parts = String(text).trim().replace(/^v/, '').split('.').map(Number);
-    return parts.length > 0 && parts.every((n) => Number.isFinite(n)) ? parts : null;
-  };
-  const actual = toParts(version);
-  if (!actual) return false;
-  // npm engines 口径：多个比较子用空格（或 and）连接，语义都是 AND —— 必须都满足。
-  const clauses = String(range).split(/\s+and\s+|\s+/i).filter(Boolean);
-  return clauses.every((clause) => {
-    const match = /^(>=|<=|==|!=|=|>|<)\s*(.+)$/.exec(clause);
-    if (!match) return false; // 认不出的子句按不满足处理（宁拒启不放过）
-    const expected = toParts(match[2]);
-    if (!expected) return false;
-    const rank = (() => {
-      const width = Math.max(actual.length, expected.length, 3);
-      for (let i = 0; i < width; i += 1) {
-        const a = actual[i] ?? 0;
-        const b = expected[i] ?? 0;
-        if (a !== b) return a > b ? 1 : -1;
-      }
-      return 0;
-    })();
-    switch (match[1]) {
-      case '>=': return rank >= 0;
-      case '<=': return rank <= 0;
-      case '>': return rank > 0;
-      case '<': return rank < 0;
-      case '=':
-      case '==': return rank === 0;
-      case '!=': return rank !== 0;
-      default: return false;
-    }
-  });
-}
-
-/** 读根 package.json 的 engines.node；读不动/没写时不硬猜，返回 null（门⓪按「无法对账」拒启）。 */
 function readEnginesNode() {
   try {
     const engines = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).engines;
@@ -164,7 +125,7 @@ function checkNodeVersion({ range }) {
     return {
       ok: false,
       reason: '根 package.json 没有 engines.node（或读不动）：无法对账运行时 node 版本',
-      fixes: ['在 package.json 写 engines，例如 {"node": ">=23.11.0 <24", "npm": ">=10.9.0 <11"}'],
+      fixes: ['在 package.json 写 engines，例如 {"node": ">=22", "npm": ">=9"}'],
     };
   }
   const actual = process.version;
@@ -173,8 +134,9 @@ function checkNodeVersion({ range }) {
       ok: false,
       reason: `运行时 node ${actual} 不满足 engines.node = "${range}"`,
       fixes: [
-        `mise exec node@23.11.1 -- npm run start:verified（仓库钉定 node 23.11.x，.nvmrc / .mise.toml 同口径）`,
-        '确认服务单元 / restart 脚本的 NODE_BIN 指向 node 23.11.1（仓库外，改那里，不改本仓）',
+        `mise exec node@23.11.1 -- npm run start:verified（开发机仍钉 node 23.11.x，.nvmrc / .mise.toml 同口径；`
+          + `发布包对用户的口径是 engines.node = "${range}"）`,
+        '确认服务单元 / restart 脚本的 NODE_BIN 指向满足 engines.node 的 node 版本（仓库外，改那里，不改本仓）',
       ],
     };
   }
