@@ -75,8 +75,10 @@
 **编组单位名单（units）** — 建单时的**记名（roster record）**：把选中的单位记到编组任务名下，
 可读（状态 / 看板 / 面板可见性）、可作为派单**偏好**与改道候选，**不是派单闸** ——
 `stratix_task_assign` 挂 `mission_id` 时不校验承接角色是否在名单里，名单外角色（跨车道）挂载照样受理；
-确认后名单不可改（`stratix_mission_update` 只收 priority / labels / brief，没有 units 字段）。
-出处：src/stratix-gateway/mcp/tools/mission.ts:2159（mission_update 工具注释）、src/stratix-gateway/mcp/tools/mission.ts:2189（inputSchema 无 units）；
+**名单可改，但只在 `draft` / `pending` 相位**（`stratix_mission_update` 的 `units` 入参，替换语义；
+场上没有的单位 id ⇒ `invalid_arguments`，改名单**不静默剔除**）—— 确认后（`confirmed` / `running`）
+名单已生效、不可改，要换车道走 `stratix_mission_withdraw` 撤回确认退回 `pending` 再改。
+出处：src/stratix-gateway/mcp/tools/mission.ts（mission_update 的 `units` 入参与名单落地，@since task_1798080315930_23）；
 src/stratix-gateway/mcp/tools/task.ts:2571（assign 挂 mission_id 只查存在性与相位）、src/core/task/manager.ts:184（「core 不裁决关联关系」）；
 src/stratix-gateway/mcp/tools/unit-balance.ts:130（missionRosterCharacterIds：名单 → 均衡偏好）、packages/task-engine/src/mission-machine.ts:906（nextAutoReassignUnit：名单 → 改道候选）。
 
