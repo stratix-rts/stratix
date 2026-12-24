@@ -101,6 +101,10 @@ import { readDeliveryDiscardsSync } from '../mcp/tools/governance';
 
 import { CC_AGENT_KIND } from './cc-channel';
 import { wrapCcTransport } from './cc-transport';
+import {
+  modelRequestTimeoutAppliesTo,
+  wrapModelRequestTimeoutTransport,
+} from './model-request-timeout';
 // ============================================================================
 // 端口
 // ============================================================================
@@ -253,6 +257,23 @@ export function createNodeCliTransportFactory(
       kind !== CC_AGENT_KIND
         ? transport
         : wrapCcTransport(transport, { logger: options.logger });
+    // —— openclaw 型执行体：模型请求级超时 + 1 次重试 + 主动 fail-fast（@since task_1798146320090_35）——
+    //   事故（reports/weak-model/2026-12-24.md 样本 1/3/6）：模型请求挂起时**没有任何请求级超时** ——
+    //   预热 ping 只证明端点可达，一旦执行体进入，第一个模型请求可以无限期挂着
+    //   （openclaw 是缓冲通道 ⇒ 挂起期间 Stratix 侧看到的是「彻底安静」）。
+    //   本包装（gateway/service/model-request-timeout.ts）只管 openclaw 型执行体：
+    //   请求级窗口到点且**零产出**（输出事件 / 工作区提交 / 会话事件推进三信号皆无）
+    //   ⇒ 中止本轮 ⇒ 重试一次 ⇒ 仍挂起就主动 fail-fast（死亡来源链 cat=model_request_timeout）。
+    //   别的 kind **逐字不变**（包装只对 openclaw 生效）。
+    const guarded = modelRequestTimeoutAppliesTo(kind)
+      ? wrapModelRequestTimeoutTransport(base, {
+          logger: options.logger,
+          laneRules: LANE_TABLE,
+          // 车道预热 ping 的提示词 —— 网关侧靠它认出「这一轮是预热探针」，
+          //   从而把「预热已超时中止」这个降级信号记下来（合同验收③）。
+          preheatPingPrompts: lanePingPrompts(),
+        })
+      : base;
     // openclaw 通道的网关形态 ⇒ worker 本体不在 Stratix 的隔离组里（留痕，见上面的注释）。
     if (kind === 'openclaw' && options.adapterOptions?.exec !== true && !openclawGatewayFormNoted) {
       openclawGatewayFormNoted = true;
@@ -281,11 +302,27 @@ export function createNodeCliTransportFactory(
     //   现在的口径：**cgroup 限额只在最终 spawn 组装层介入** ⇒
     //   `kind` / `binary` / `buildArgs` 从原 transport 原样透传（同一个函数引用），
     //   **adapter options 与 argv 合同逐字不变**。
-    return wrapTransportWithWorkerCgroupLimit(base, {
+    return wrapTransportWithWorkerCgroupLimit(guarded, {
       logger: options.logger,
       ...(options.dataDir !== undefined ? { dataDir: options.dataDir } : {}),
     });
   };
+}
+
+/**
+ * **车道预热 ping 的提示词清单**（@since task_1798146320090_35）——
+ *   供网关侧的模型请求护栏认出「这一轮是预热探针」（⇒ 记下降级信号）。
+ *
+ * why 从车道表取而不是抄一份常量：车道表是预热档案的**唯一真相源**（ping 提示词、
+ *   ping 窗口都在那儿）—— 抄一份必然漂移，漂移了护栏就认不出预热轮。
+ */
+function lanePingPrompts(): readonly string[] {
+  const prompts: string[] = [];
+  for (const rule of LANE_TABLE) {
+    const prompt = rule.warmup?.pingPrompt;
+    if (prompt !== undefined && prompt.length > 0) prompts.push(prompt);
+  }
+  return prompts;
 }
 
 // ============================================================================
