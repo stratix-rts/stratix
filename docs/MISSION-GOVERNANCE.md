@@ -250,6 +250,100 @@ core 相位机与需求门 / 血统守门在 runtime 再跑一遍；门没过 �
 不是新的写口）；不放宽任何门禁；探针判不了不猜不关；untracked 文件不进豁免判据
 （与 core 守门同宽 —— 判据只吃信封的 `changes.files`）。
 
+## 跨仓交付外部归宿关单道（mission_1798093192502_34 · R4）
+
+**事故（实证三例）**：跨仓收割型交付的**实物**落进了**外部仓**（stratix-sprites），
+交付分支含凭据副本依法**不并回**本仓 master ⇒ 交付血统门恒判「不在 master 血统上」⇒
+编组任务永远关不了单（真机：`stratix_mission_complete` 仍 `illegal_transition`；
+task_1798089642906_4 / task_1798089679555_6 / task_1798094472830_10 三例）。
+既有豁免道只有「纯报告交付」（见上一节）—— 跨仓外部归宿**没有出口**（修前：本仓 src 内零处引用废弃台账）。
+
+**口径：双证才给出口**（不是新门，是血统门上的一个**出口**）——
+一条交付不在本仓 master 血统上时，只有下面**两个证据齐备**才判「它落在别处、已收割」：
+
+1. **废弃台账标记**（gateway 侧）—— 这条交付已被**宣告作废**（`stratix_task_discard_delivery`，
+   落 `<dataDir>/delivery-discards.json` + 一行审计）。why 要它：「明知作废」与「不明不白丢了」不是一回事 ——
+   宣告作废说明父会话知道这份交付的去向（实物已进外部仓、交付分支不并回是设计事实）。
+2. **外部归宿检查点**（编组任务上）—— 一条检查点，点名「任务号 + 外部仓 + 外部提交」，
+   格式**逐字**为 `外部归宿：task=<任务号> repo=<外部仓> commit=<外部仓提交>`。
+   why 要**提交号**：只有仓名没有提交 = 「听说收割过」，不可审计；带提交（外部仓里可复算的锚点）才够格放行。
+
+**why 是「双证」不是单证**：任一单独成立都不足以放行 ——
+只有废弃标记 = 知道作废但**说不出**实物落在哪（可能在别的仓、可能压根没落）；
+只有归宿检查点 = 说得清落点但**没人宣告**这份交付作废（可能只是还没并回 ⇒ 那该走并回道，不该走这条道）。
+两证齐备 = 「实物在外部仓的某个提交上，且交付分支已宣告作废」⇒ 这条交付的归宿是**明确的**。
+
+**core 血统门采信路径**（判据只有一份：三处读口 + 一处装配）：
+
+- **血统门**（`src/core/mission/lineage.ts`）：`evaluateMissionDeliveryLineage` 多一个外部归宿读口入参
+  （缺省问模块级登记处）⇒ 读口给出落点，这条交付**不算越线**，落点进 verdict 的 `onExternalHome`；
+  没有落点 ⇒ **照旧判越线**（真未收割的交付照样拒关）。
+- **外部归宿读口**（`src/core/mission/settlement.ts`）：core 零 IO 不变 —— 本文件只定义**类型 + 登记处 + 纯装配**：
+  `setMissionExternalHomeReader` / `getMissionExternalHomeReader`（模块级登记处，与守门登记处同一款理由）、
+  `readExternalHomeSafe`（读口抛错按「没有外部归宿」处理 = fail closed）、
+  `parseMissionExternalHomeCheckpoint`（严格格式解析，认不出就不认）、
+  `createMissionExternalHomeReader`（**纯装配**：把两个 IO 口拼成读口 —— 废弃台账任务号集合 + world 态编组任务）。
+- **血统重评**（`src/core/mission/reevaluation.ts`）：`decideLineageProbeOutcome` 带 `externalHomes`；
+  `describeExternalHomeEvidence` 出审计串（任务 id ↔ 外部仓 ↔ 外部提交）。
+- **关单留痕**（`src/core/mission/manager.ts`）：关单那一刻把外部归宿落点写进检查点
+  （**终态拒追加检查点 ⇒ 写在关单之前**）⇒ 事后可在外部仓里 `git show <commit>` 复算那笔实物。
+- **豁免道同源**（`src/stratix-gateway/mcp/tools/mission-exempt-settle.ts`）：纯报告豁免的并回重 settle
+  也认这条出口（同一判据，不另立一份）。
+- **服务侧装配**（`src/stratix-gateway/service/task-execution.ts`）：登记处接上
+  `createMissionExternalHomeReader({ readDiscardedTaskIds: …, listMissions: … })`；
+  废弃台账读口是 `readDeliveryDiscardsSync`（`src/stratix-gateway/mcp/tools/governance.ts`，
+  与异步版**同一份解析器** `parseDeliveryDiscardsLedger` ⇒ 两面不会漂）。
+  why 要同步版：血统门是**同步**命令（关单那一刻），读口不能 await。
+
+**不放宽既有门的反例**（本节明确不做什么）：
+
+- **无证据照拒**：只有废弃标记、没有外部归宿检查点 ⇒ 读口不给出口 ⇒ 照旧判越线、照旧拒关
+  （真未收割的交付不许借这条道过门）；
+- **格式不对照拒**：检查点不是 `外部归宿：task=… repo=… commit=…` 的逐字格式（或提交号不是 7..40 位十六进制）
+  ⇒ 解析不出来 ⇒ 不给出口（宁可认不出，也不猜一个落点记进审计）；
+- **需求门不绕过**：这条道**只开血统门** —— 需求门没过照样拒关；
+- **读口炸了不放行**：读口抛错按「没有外部归宿」处理（fail closed）——
+  绝不因为读口故障就凭空放行一次越线交付；
+- **既有豁免与既有血统逐字不变**：纯报告交付照旧豁免；普通越线交付照旧拒。
+
+**真机关单流程**（父会话三步，顺序不可换）：
+
+1. **宣告作废**：`stratix_task_discard_delivery`（task_id + reason；行使身份须是本项目活跃 driver）——
+   这条交付在外部仓收割、不并回本仓 master，宣告作废（「明知作废」）。
+   判据：交付**尚未并回**基线（已并回的没有可废弃的东西，工具会拒）。
+2. **写外部归宿检查点**：`stratix_mission_checkpoint`（mission_id + note），note 逐字为
+   `外部归宿：task=<任务号> repo=<外部仓> commit=<外部仓提交>`
+   （**写侧与读侧共用同一份格式**：改了文案读侧就认成别的检查点 ⇒ 与血统检查点标记表同款纪律；
+   终态（done / cancelled）拒追加 ⇒ 必须在关单**之前**写）。
+3. **关单**：`stratix_mission_complete` —— 血统门在关单那一刻读双证 ⇒ 放行；
+   关单留痕写进「外部归宿留痕：…」（带外部仓 + 外部提交）。
+
+**why 顺序不可换**：①⇒② 反了（检查点先写、废弃后标）只是短暂不满足双证；
+②⇒③ 反了则**检查点写不进去**（终态拒追加）⇒ 落点永久丢失、关单仍被拒。
+
+**不做什么**：不改「关单只认 core 相位机」的语义；不放宽需求门 / 人工评审门；不新增相位；
+不改既有血统判据（三态语义一字未动）；不把外部归宿当成「并回 master」（两者语义互斥，审计要能一眼分清）。
+
+**判据与落点（file:line 为准）**：
+
+- 判据（纯语义，零 IO）：`src/core/mission/settlement.ts` ——
+  `MissionExternalHomeEvidence`:113、`setMissionExternalHomeReader`:143、`getMissionExternalHomeReader`:148、
+  `readExternalHomeSafe`:160、`isCommitLike`:177、`MISSION_EXTERNAL_HOME_CHECKPOINT_PREFIX`:189、
+  `parseMissionExternalHomeCheckpoint`:213、`createMissionExternalHomeReader`:231。
+- 血统门：`src/core/mission/lineage.ts` —— `evaluateMissionDeliveryLineage`:172（读口入参 + `onExternalHome` 判定）。
+- 重评与留痕：`src/core/mission/reevaluation.ts` —— `decideLineageProbeOutcome`:177、
+  `describeExternalHomeEvidence`:242；`src/core/mission/manager.ts` —— `noteExternalHomeOnClose`:1193（关单前留痕）。
+- 豁免道：`src/stratix-gateway/mcp/tools/mission-exempt-settle.ts` —— 外部归宿读口:136 / 151。
+- 服务侧：`src/stratix-gateway/service/task-execution.ts` —— 登记处装配:643；
+  `src/stratix-gateway/mcp/tools/governance.ts` —— `readDeliveryDiscardsSync`:2206。
+- 用例：`src/core/mission/__tests__/mission-external-home.test.ts`（六条：合法放行 / 无证据照拒 /
+  需求门不绕过 / 重评自动关单 / 既有血统回归 / 读口判据）。
+
+**已知缺口（如实记，不粉饰）**：本节只落**文档**；`docs/UBIQUITOUS-LANGUAGE.md` 里**还没有**「外部归宿」词条
+（该文件不在本单写范围 ⇒ 不在本单补；补词条 = 改统一语言表，须另行派单）。
+本节内自洽定义三个词（外部归宿 / 废弃台账 / 外部归宿检查点），
+与 UBL 既有词条（编组任务 / 交付 / 血统 / 检查点 / 读口）不冲突。
+
 ## pending 编组任务不可被挂 mission_id 角色（mission_1796755167290_8，口径 B）
 
 **事故**（2026-12-09 02:38，专用实例 master 1363a9c3）：`mission_1796739446230_10` 未先
