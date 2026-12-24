@@ -4215,12 +4215,92 @@ export class MissionDeliveryLineageLedger {
     const tasks = this.byMission.get(missionId);
     return tasks ? [...tasks.values()] : [];
   }
+
+  /**
+   * **覆盖回写**一条交付证据的交付头（@since mission_1798120739837_122）。
+   *
+   * why 要有这条（真机 2026-12-24 两案：mission_97 / mission_34 R4）：父会话收割的常规流程是
+   *   「worker 分支先 rebase 到最新 master，再 `stratix_delivery_merge` 并回」—— 并回 master 的
+   *   是 **rebase 后的重写链**，而台账记的是 **rebase 前**的 settle commit（657b3259 / 037affc2）；
+   *   那个旧 sha 永远不在 master 血统上 ⇒ 关单探针判越线 ⇒ `stratix_mission_complete` 误拒
+   *   （父会话被迫 `git merge -s ours` 手工补谱：4a7e69bc / a2041445）。
+   *   并回成功那一刻按**实际并入的末端提交**覆盖回写 ⇒ 关单不再误拒。
+   *
+   * 纪律（硬边界）：
+   *   - 只**覆盖**同一 (missionId, taskId) 已存在的那条证据 —— 不新增条目、不新增结构 ⇒
+   *     有界淘汰（64 编组 × 64 任务）逐字不受影响；`Map.set` 命中已有键**不改插入序** ⇒ 淘汰序也不动；
+   *   - 台账里没有这条任务的证据 ⇒ 原样返回 false（没记入 / 已被淘汰 ⇒ 那次关单本来就判不到它，
+   *     不误杀，也不凭空造一条）。
+   */
+  overwriteHeadCommit(taskId: string, headCommit: string): boolean {
+    const commit = headCommit.trim();
+    if (commit.length === 0) return false;
+    let written = false;
+    for (const tasks of this.byMission.values()) {
+      const current = tasks.get(taskId);
+      if (!current) continue;
+      tasks.set(taskId, { ...current, headCommit: commit });
+      written = true;
+    }
+    return written;
+  }
+}
+
+/* ── 血统证据覆盖回写登记处（mission_1798120739837_122）────────────────────────
+ *
+ * what：并回成功（`stratix_delivery_merge` outcome=merged）那一刻，把该任务的血统证据按
+ *   **实际并入基线的末端提交**覆盖回写 —— 父会话 rebase 后旧 sha 不在血统上，不覆盖回写
+ *   就会让关单门误拒（真机两案，见上）。
+ *
+ * why 是登记处（模块级）而不是构造参数：证据台账住在**服务侧**（task-service），
+ *   而「并回成功」这个事实发生在**网关的 MCP 工具层**（`stratix_delivery_merge`）——
+ *   两者不在同一条构造链上（同 core/mission/lineage.ts 的守门登记处同一纪律：
+ *   硬塞进构造参数就得改两个组合根）。
+ */
+
+/** 一次覆盖回写的入参。 */
+export interface DeliveryLineageWritebackInput {
+  /** 并回的那条交付（角色任务 id）。 */
+  readonly taskId: string;
+  /** 交付分支（用来解析「实际并入的末端提交」；缺省时只用 mergeCommit）。 */
+  readonly branch?: string | null;
+  /** 并回动作产生的合并提交（delivery_merge 回执里的 merge_commit）。 */
+  readonly mergeCommit?: string | null;
+}
+
+/** 覆盖回写口：true = 台账里那条证据已被覆盖。 */
+export type DeliveryLineageWriteback = (input: DeliveryLineageWritebackInput) => boolean;
+
+let registeredLineageWriteback: DeliveryLineageWriteback | null = null;
+
+/** 登记覆盖回写口（服务侧在拿到台账后登记；传 null = 撤下）。 */
+export function setDeliveryLineageWriteback(writeback: DeliveryLineageWriteback | null): void {
+  registeredLineageWriteback = writeback;
+}
+
+/** 取覆盖回写口（没登记 = null = 本进程没有服务侧台账 ⇒ 无事可做）。 */
+export function getDeliveryLineageWriteback(): DeliveryLineageWriteback | null {
+  return registeredLineageWriteback;
+}
+
+/**
+ * 覆盖回写（网关 MCP 工具层调用）：把「并回成功」这个事实写回服务侧的血统证据台账。
+ *
+ * 缺省 = 本进程没登记写口（stdio 等宿主 / 服务侧不在本进程）⇒ 原样返回 false
+ *   （并回是已发生的 git 动作，回写只是补事实 ⇒ 没有台账也不该把并回判成失败）。
+ */
+export function overwriteDeliveryLineageEvidence(input: DeliveryLineageWritebackInput): boolean {
+  const writeback = registeredLineageWriteback;
+  if (!writeback) return false;
+  return writeback(input);
 }
 
 /** git 探针的运行结果（只要状态码：0 = 是祖先 / 1 = 不是祖先 / 其它 = 判不了）。 */
 export interface DeliveryLineageGitResult {
   readonly status: number | null;
   readonly stderr: string;
+  /** 标准输出（可选；探针只要状态码，覆盖回写要 sha —— 没给 = 空串）。 */
+  readonly stdout?: string;
 }
 
 /** 血统探针的可注入口（单测注入假 git，不必造真仓库）。 */
@@ -4243,7 +4323,12 @@ type SpawnSyncLike = (
     readonly encoding: 'utf8';
     readonly windowsHide: boolean;
   }
-) => { readonly status: number | null; readonly stderr?: string; readonly error?: Error };
+) => {
+  readonly status: number | null;
+  readonly stderr?: string;
+  readonly stdout?: string;
+  readonly error?: Error;
+};
 
 let cachedSpawnSync: SpawnSyncLike | null = null;
 let spawnSyncLoading = false;
@@ -4288,10 +4373,53 @@ function runGitForLineage(args: readonly string[], cwd: string): DeliveryLineage
       encoding: 'utf8',
       windowsHide: true,
     });
-    return { status: result.status ?? null, stderr: result.stderr ?? '' };
+    return {
+      status: result.status ?? null,
+      stderr: result.stderr ?? '',
+      stdout: result.stdout ?? '',
+    };
   } catch (error) {
     return { status: null, stderr: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/**
+ * 解一个 rev 指称的提交号（`git rev-parse --verify --quiet <rev>^{commit}`）。
+ *
+ * why 要这一条（@since mission_1798120739837_122）：覆盖回写要的是**实际并入基线的末端提交**
+ *   —— 父会话 rebase 后那条链的 sha 变了，台账必须记新的那个（它才是 origin/master 的祖先）。
+ *
+ * 口径：解不出（不是提交 / 对象不在本仓 / git 不可用）⇒ null（判不了 ≠ 判没了，不猜）。
+ */
+function revParseCommit(rev: string, cwd: string): string | null {
+  const result = runGitForLineage(['rev-parse', '--verify', '--quiet', `${rev}^{commit}`], cwd);
+  if (result.status !== 0) return null;
+  const value = (result.stdout ?? '').trim();
+  return /^[0-9a-f]{7,64}$/i.test(value) ? value : null;
+}
+
+/**
+ * 解析「实际并入基线的末端提交」（@since mission_1798120739837_122）。
+ *
+ * 三梯（判不了就退下一梯，绝不猜）：
+ *   ① **交付分支自身的末端**（`git rev-parse <branch>^{commit}`）—— rebase 后的新末端就在这里
+ *      （rebase 不动别的引用 ⇒ 并回那一刻分支指的就是被并进去的那条链的末端）；
+ *   ② **合并提交的第二父**（`<mergeCommit>^2`）—— 分支引用已被清理时的兜底；
+ *   ③ **合并提交本身** —— 最后的兜底（并回动作就落在基线上，它也在 master 血统上）。
+ */
+function resolveMergedDeliveryHead(
+  input: DeliveryLineageWritebackInput,
+  cwd: string
+): string | null {
+  const branch = input.branch?.trim() ?? '';
+  if (branch.length > 0) {
+    const tip = revParseCommit(branch, cwd);
+    if (tip) return tip;
+  }
+  const mergeCommit = input.mergeCommit?.trim() ?? '';
+  if (mergeCommit.length === 0) return null;
+  const secondParent = revParseCommit(`${mergeCommit}^2`, cwd);
+  return secondParent ?? mergeCommit;
 }
 
 /**
@@ -4617,6 +4745,18 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   setMissionDeliveryLineageGuard((mission) =>
     evaluateMissionDeliveryLineage(deliveryLineageLedger.forMission(mission.id), deliveryLineageProbe)
   );
+  // 登记**血统证据覆盖回写口**（@since mission_1798120739837_122）：并回成功那一刻，
+  //   按**实际并入基线的末端提交**覆盖台账里那条证据 —— 父会话 rebase 后旧 sha 不在血统上，
+  //   不覆盖回写就会让关单门误拒（真机 2026-12-24 两案：mission_97 / mission_34 R4）。
+  // why 在服务创建时登记：台账住在**服务侧**，而「并回成功」发生在**网关的 MCP 工具层**
+  //   （stratix_delivery_merge）—— 两者不在同一条构造链上（同守门登记处同一纪律）。
+  setDeliveryLineageWriteback((input) => {
+    const cwd = resolveDispatchCwd(cwdProvider, logger);
+    if (!cwd) return false;
+    const headCommit = resolveMergedDeliveryHead(input, cwd);
+    if (!headCommit) return false;
+    return deliveryLineageLedger.overwriteHeadCommit(input.taskId, headCommit);
+  });
   // 预热 child_process（渲染层装载不到 ⇒ 探针恒「判不了」⇒ 守卫跳过校验，不误杀）。
   void loadSpawnSync();
   const manager = deps.taskManager;

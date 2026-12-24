@@ -24,6 +24,7 @@
 import { promises as fs } from 'fs';
 import path from 'path';
 
+import { overwriteDeliveryLineageEvidence } from '../../../app/services/task-service';
 import {
   FAILED_ABORT_EXEMPT_FAILURE_CODES,
   failedDeliveryState,
@@ -560,6 +561,25 @@ const serializedMerge = serializer(async (
         ...(receipt.scene ? { scene: receipt.scene } : {}),
       },
     });
+  }
+  // 血统证据**覆盖回写**（@since mission_1798120739837_122）：并回成功 ⇒ 把该任务的血统证据按
+  //   **实际并入基线的末端提交**覆盖回写。
+  // why：父会话收割的常规流程是「worker 分支先 rebase 到最新 master，再并回」—— 并回 master 的
+  //   是 **rebase 后的重写链**，而台账记的是 **rebase 前**的 settle commit；那个旧 sha 永远不在
+  //   master 血统上 ⇒ 关单探针判越线 ⇒ `stratix_mission_complete` 误拒（真机 2026-12-24 两案：
+  //   mission_97 / mission_34 R4，父会话被迫 `git merge -s ours` 手工补谱）。
+  // 口径：只并回成功（outcome=merged）才回写；already_merged / dirty_tree / failed 一律不动台账
+  //   （没有「并回成功」这个事实就不许改证据 —— 守门不被放松）。
+  // 回写失败只告警：git 动作不可回退，绝不因回写失败把并回判成失败（同审计缺记的口径）。
+  if (receipt.outcome === 'merged') {
+    try {
+      overwriteDeliveryLineageEvidence({ taskId, branch, mergeCommit: receipt.mergeCommit });
+    } catch (error) {
+      console.warn(
+        `[Stratix][gateway] 血统证据覆盖回写失败（任务 ${taskId}）：${error instanceof Error ? error.message : String(error)}` +
+        '—— 并回已发生（git 动作不回退），关单门仍按台账原值判',
+      );
+    }
   }
   return toToolResult(ok({
     task_id: taskId,
