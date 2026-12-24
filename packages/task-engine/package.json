@@ -1,5 +1,5 @@
 {
-  "name": "@stratix-rts/task-engine",
+  "name": "@stratix/task-engine",
   "version": "0.1.0",
   "description": "Pure TypeScript task and mission domain engine",
   "main": "dist/cjs/index.js",
