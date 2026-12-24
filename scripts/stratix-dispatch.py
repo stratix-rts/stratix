@@ -13,6 +13,7 @@
       [--extra-verify-glob GLOB ...] \
       [--extra-rw-path PATH ...] \
       [--whitespace-exempt-path PATH ...] \
+      [--baseline-preflight fast|all|off] \
       [--timeout-ms MS] [--wait] [--idle-timeout-ms MS] [--max-output-events N]
   stratix-dispatch.py result --task-id task_xxx
   stratix-dispatch.py result --task-id task_xxx --wait [--wait-timeout SEC]
@@ -127,6 +128,18 @@ character_ 前缀的值一律视为 id 直传，原样透传，不做二次查�
                            合同 allowedPaths 不含 src/stratix-gateway/** ⇒ worker
                            无权改那份测试文件 ⇒ 任务注定 failed、白烧 10 分钟，
                            还连坐取消编组 mission_1797527718292_1。
+
+基线预检档位（仅 assign 生效；缺省不发送，保持公开默认）：
+  --baseline-preflight  基线预检档位（透传 MCP 的 baselinePreflight，三值，逐字
+                        对齐 src/stratix-gateway/mcp/tools/task.ts 的
+                        BASELINE_PREFLIGHT_MODES）：
+                        fast（MCP 公开缺省）只在临时基线 worktree 实跑快速档命令
+                        （typecheck / eslint 类）；all 全部实跑（长套件场景显式选
+                        它，修「已知稳定红」类任务的验收命令在基线上必然红时用）；
+                        off 完全不跑（旧 false 语义）。
+                        缺省不发送 → MCP 侧公开缺省 **fast** 生效。
+                        三值之外本地零副作用拒派（argparse choices，退出码 2：
+                        不 discover、不 driver_claim、不发 assign）。
 
 定向门禁补强（仅 assign 生效；缺省不追加，保持公开默认）：
   --extra-verify-glob GLOB   可重复：每出现一次，就把 GLOB 原样追加进发给 MCP 的
@@ -356,6 +369,15 @@ MAX_MISSION_ID_CODE_POINTS = 128
 #   queue         = 忙则排队不落别的角色
 #   reject        = 忙则显式报错拒绝（MCP 侧**缺省** —— 缺省拒收）
 REROUTE_POLICIES = ("allow_reroute", "queue", "reject")
+# 基线预检档位词表（mission_1798151338933_9；与 MCP 侧 task.ts 的
+# BASELINE_PREFLIGHT_MODES 逐字对齐）：
+#   fast = 只在临时基线 worktree 实跑快速档命令（typecheck / eslint 类，
+#          jest / npm test 等长套件跳过）—— MCP 侧**缺省**档位；
+#   all  = 全部实跑（旧 true 语义，长套件场景显式选它）；
+#   off  = 完全不跑（旧 false 语义）。
+# 旗标 choices 直接吃这份词表：三值之外 argparse 本地拒派（退出码 2，零副作用），
+# 权威枚举校验仍在 MCP 侧 optionalEnum。
+BASELINE_PREFLIGHT_MODES = ("fast", "all", "off")
 _id = [100]
 
 
@@ -3145,6 +3167,22 @@ def parser() -> argparse.ArgumentParser:
                          "可重复，每出现一次按序追加一条进 whitespaceExemptPaths"
                          "（trim 后透传，形态裁决留在 MCP）；"
                          "不传 ⇒ 请求体不出现该键（既有请求形状逐字不变）")
+    # baselinePreflight 基线预检档位（mission_1798151338933_9 · task_1798153945382_13）：
+    # 旗标名 kebab（--baseline-preflight）、请求键 camel（baselinePreflight）——
+    # 线上名零映射（MCP schema 就是 baselinePreflight，见
+    # src/stratix-gateway/mcp/tools/task.ts 的 BASELINE_PREFLIGHT_MODES 与
+    # optionalEnum(args, 'baselinePreflight', ...)）。
+    # 缺省 None ⇒ 请求体不出现该键（与 whitespaceExemptPaths 同一形态：缺省不物化，
+    # 既有请求形状逐字不变）。
+    ap.add_argument("--baseline-preflight", dest="baseline_preflight",
+                    choices=list(BASELINE_PREFLIGHT_MODES), default=None,
+                    metavar="MODE",
+                    help="基线预检档位（透传 MCP 的 baselinePreflight，三值）："
+                         "fast（MCP 公开缺省）只在临时基线 worktree 实跑快速档命令"
+                         "（typecheck / eslint 类，jest / npm test 等长套件跳过）；"
+                         "all 全部实跑（长套件场景显式选它）；off 完全不跑；"
+                         "缺省不发送（公开默认：fast —— MCP 侧缺省生效）；"
+                         "三值之外本地拒派（argparse 拒收，退出码 2，零副作用）")
     ap.add_argument("--allowed-path", action="append", default=[],
                     help="允许写入的 repo-relative 文件或目录前缀；可重复，至少一次；"
                          "每条额外派生一条「同目录树 __tests__」缺省白名单并入合同"
@@ -3295,7 +3333,8 @@ def main(argv: list[str] | None = None) -> int:
                             ("--whitespace-exempt-path", a.whitespace_exempt_path or None),
                             ("--continue-from-task-id", a.continue_from_task_id),
                             ("--allow-reroute", a.allow_reroute),
-                            ("--reroute-policy", a.reroute_policy)):
+                            ("--reroute-policy", a.reroute_policy),
+                            ("--baseline-preflight", a.baseline_preflight)):
             if value is not None:
                 ap.error(f"{flag} 只适用于 assign")
     else:
@@ -3633,6 +3672,12 @@ def main(argv: list[str] | None = None) -> int:
     # 顺序即 argv 顺序）；不传 ⇒ 键不出现，既有请求形状逐字不变（零回归）。
     if a.whitespace_exempt_path:
         args["whitespaceExemptPaths"] = a.whitespace_exempt_path
+    # 基线预检档位（mission_1798151338933_9）：只在调用方显式给旗标时透传 ——
+    # 线上键名 camelCase 零映射（baselinePreflight，值原样透传，不改名、
+    # 不改档位语义；MCP 侧 optionalEnum 枚举校验是权威门禁）；缺省不发送 ——
+    # 请求体里不出现 baselinePreflight 键（既有请求形状逐字不变，零回归）。
+    if a.baseline_preflight is not None:
+        args["baselinePreflight"] = a.baseline_preflight
     out = call(base, "stratix_task_assign", args)
     print_json(out)
     task_id = task_id_of(out)
@@ -3661,6 +3706,9 @@ def main(argv: list[str] | None = None) -> int:
     # G2 空白豁免回显：显式给了才打一行，调用方一眼核对进合同的 whitespaceExemptPaths。
     if a.whitespace_exempt_path:
         print(f"whitespaceExemptPaths: {', '.join(a.whitespace_exempt_path)}")
+    # 基线预检档位回显：显式给了才打一行，调用方一眼核对进请求的 baselinePreflight。
+    if a.baseline_preflight is not None:
+        print(f"baselinePreflight: {a.baseline_preflight}")
     # 续 WIP 源任务号回显：显式给了才打一行，调用方一眼核对进请求的 continueFromTaskId。
     if continue_order:
         print(f"continue_from_task_id: {a.continue_from_task_id}")

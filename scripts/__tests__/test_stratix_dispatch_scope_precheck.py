@@ -30,6 +30,10 @@
      括注裸 token（两案实证形态：mission id / existsSync）只 warn 不拦；路径形态
      对象（含分隔符 / A9 已知后缀词表 / 基线已存在路径）仍按删除目标判授权面；
      动词紧邻窗口外（跨行 / 隔散文）不配对；既有 case-1 直连宾语钉不弱化。
+  ⑫ baselinePreflight 三档透传（mission_1798151338933_9 · task_1798153945382_13）：
+     显式 fast/all/off 各一钉（assign 请求体 camelCase baselinePreflight 键值
+     逐字透传，前置形状零漂移）；缺省一钉（请求体不含该键，形状与改动前一致）；
+     越界值一钉（argparse 本地拒派，零 MCP 侧调用）。
   另：fail-open（识别不了 ⇒ 放行 + 警告）、否定语义、派单流程级「本地拒派且零副作用」。
 """
 import contextlib
@@ -1396,6 +1400,191 @@ def test_r4_line_end_bare_identifier_follows_bare_token_bucket():
         assert isinstance(precheck_warnings, list), precheck_warnings
     finally:
         subprocess.run(["rm", "-rf", repo], check=False)
+
+
+# --- ⑫ baselinePreflight 三档透传（mission_1798151338933_9 · task_1798153945382_13）
+# ----------------------------------------------------------------------------
+#
+# SPEC：scripts/stratix-dispatch.py 的 assign 参数构造段缺 baselinePreflight 键 ⇒
+# 修「已知稳定红」类任务（验收命令在基线上必然红）时 fast 档基线实跑必拒派，
+# 父会话被迫 MCP 直调绕行。本组钉子守住：显式 fast / all / off 三值逐字透传
+# （camelCase 键、值原样、档位语义不改 —— 对齐 MCP 侧 task.ts 的
+# BASELINE_PREFLIGHT_MODES）、缺省不发送（请求形状与改动前逐字一致）、
+# 三值之外本地拒派零副作用（argparse choices，不 discover、不 driver_claim、
+# 不发 assign）。捕获方式：discover / call 全换哨兵 —— assign 请求体原样
+# 落进 captured，逐键断言；真源自查与仓根定位都钉到临时仓（零宿主依赖）。
+
+
+def assign_argv_for_preflight(*extra: str) -> list[str]:
+    return [
+        "assign", "--instance", "wsp_test", "--character", "character_test",
+        "--prompt-file", prompt_file("修个东西"),
+        "--allowed-path", "reports/weak-model",
+        "--verification-command", "npm test",
+        *extra,
+    ]
+
+
+def run_assign_capture(argv: list[str], repo_root: str
+                       ) -> tuple[int, str, str, dict, list]:
+    """跑一次真实 assign（discover / call 换哨兵捕获），回报
+    (退出码, stdout, stderr, captured, calls)。
+
+    captured["assign_args"] = 发给 stratix_task_assign 的请求体原样字典；
+    calls = [(工具名或 "discover", 参数)] 全序列 —— 越界拒派钉子用它断言零调用。
+    环境钉：STRATIX_DISPATCH_REPO_ROOT 与 STRATIX_DISPATCH_SOURCE_VERSION_REPO
+    都指向临时仓（真源自查 / 仓根定位对宿主检出零依赖；临时仓本地 master 与
+    伪 origin/master 同钉基提交 ⇒ 无基线漂移噪音）。
+    """
+    captured: dict = {"assign_args": None}
+    calls: list = []
+
+    def fake_discover(candidate_urls=None):
+        calls.append(("discover", None))
+        return "http://127.0.0.1:1/mcp"
+
+    def fake_call(base, tool, args, timeout=90):
+        calls.append((tool, args))
+        if tool == "stratix_task_assign":
+            captured["assign_args"] = args
+        return {"task_id": "task_capture", "title": "透传捕获"}
+
+    stdout, stderr = io.StringIO(), io.StringIO()
+    environment = dict(os.environ)
+    environment["STRATIX_DISPATCH_REPO_ROOT"] = repo_root
+    environment["STRATIX_DISPATCH_SOURCE_VERSION_REPO"] = repo_root
+    with mock.patch.dict(os.environ, environment, clear=False):
+        with mock.patch.object(dispatch, "discover", fake_discover), \
+                mock.patch.object(dispatch, "call", fake_call):
+            with contextlib.redirect_stdout(stdout), \
+                    contextlib.redirect_stderr(stderr):
+                try:
+                    code = dispatch.main(argv)
+                except SystemExit as exit_signal:
+                    code = exit_signal.code if isinstance(exit_signal.code, int) else 0
+    return code, stdout.getvalue(), stderr.getvalue(), captured, calls
+
+
+def assert_assign_request_shape(args: dict, baseline_preflight) -> None:
+    """assign 请求体逐键断言：除 baselinePreflight 外，与改动前公开缺省形状一致。
+
+    baseline_preflight=None ⇒ 键不得出现（缺省不发送）；否则必须恰为该档位值
+    （值原样透传，不改名不改档）。其余既有键按「改动前缺省请求形状」钉住 ——
+    新键只许是加法，不许漂移任何既有键。
+    """
+    if baseline_preflight is None:
+        assert "baselinePreflight" not in args, args
+    else:
+        assert args.get("baselinePreflight") == baseline_preflight, args
+    assert args["timeout_ms"] == 1_800_000, args
+    assert args["workspace"] == {"base_ref": "origin/master"}, args
+    assert "idle_timeout_ms" not in args, args
+    assert "max_output_events" not in args, args
+    assert "title" not in args, args
+    assert "mission_id" not in args, args
+    assert "allowEmptyDelivery" not in args, args
+    assert "allowContractMismatch" not in args, args
+    assert "whitespaceExemptPaths" not in args, args
+    assert "continueFromTaskId" not in args, args
+    assert "allow_reroute" not in args, args
+    assert "reroute_policy" not in args, args
+
+
+def test_assign_baseline_preflight_fast_passthrough():
+    """⑫-①a 显式 fast：camelCase baselinePreflight 键逐字透传，其余形状零漂移。"""
+    repo, _sha = make_repo_with_master()
+    spec_file = prompt_file("修个东西")
+    try:
+        argv = assign_argv_for_preflight("--baseline-preflight", "fast")
+        argv[argv.index("--prompt-file") + 1] = spec_file
+        code, _stdout, stderr, captured, calls = run_assign_capture(argv, repo)
+        assert code == 0, f"fast 档派单失败：stderr={stderr}"
+        args = captured["assign_args"]
+        assert args is not None, f"未发出 stratix_task_assign：stderr={stderr}"
+        assert_assign_request_shape(args, "fast")
+        assert [name for name, _args in calls] == [
+            "discover", "stratix_driver_claim", "stratix_task_assign"], calls
+    finally:
+        subprocess.run(["rm", "-rf", repo], check=False)
+        os.unlink(spec_file)
+
+
+def test_assign_baseline_preflight_all_passthrough():
+    """⑫-①b 显式 all：all 全量实跑档逐字透传（长套件「已知稳定红」场景）。"""
+    repo, _sha = make_repo_with_master()
+    spec_file = prompt_file("修个东西")
+    try:
+        argv = assign_argv_for_preflight("--baseline-preflight", "all")
+        argv[argv.index("--prompt-file") + 1] = spec_file
+        code, _stdout, stderr, captured, calls = run_assign_capture(argv, repo)
+        assert code == 0, f"all 档派单失败：stderr={stderr}"
+        args = captured["assign_args"]
+        assert args is not None, f"未发出 stratix_task_assign：stderr={stderr}"
+        assert_assign_request_shape(args, "all")
+        assert [name for name, _args in calls] == [
+            "discover", "stratix_driver_claim", "stratix_task_assign"], calls
+    finally:
+        subprocess.run(["rm", "-rf", repo], check=False)
+        os.unlink(spec_file)
+
+
+def test_assign_baseline_preflight_off_passthrough():
+    """⑫-①c 显式 off：off 完全跳过档逐字透传。"""
+    repo, _sha = make_repo_with_master()
+    spec_file = prompt_file("修个东西")
+    try:
+        argv = assign_argv_for_preflight("--baseline-preflight", "off")
+        argv[argv.index("--prompt-file") + 1] = spec_file
+        code, _stdout, stderr, captured, calls = run_assign_capture(argv, repo)
+        assert code == 0, f"off 档派单失败：stderr={stderr}"
+        args = captured["assign_args"]
+        assert args is not None, f"未发出 stratix_task_assign：stderr={stderr}"
+        assert_assign_request_shape(args, "off")
+        assert [name for name, _args in calls] == [
+            "discover", "stratix_driver_claim", "stratix_task_assign"], calls
+    finally:
+        subprocess.run(["rm", "-rf", repo], check=False)
+        os.unlink(spec_file)
+
+
+def test_assign_baseline_preflight_default_key_absent():
+    """⑫-② 缺省钉：不带旗标 ⇒ 请求体不含 baselinePreflight 键，
+    形状与改动前逐字一致（零回归）。"""
+    repo, _sha = make_repo_with_master()
+    spec_file = prompt_file("修个东西")
+    try:
+        argv = assign_argv_for_preflight()
+        argv[argv.index("--prompt-file") + 1] = spec_file
+        code, _stdout, stderr, captured, calls = run_assign_capture(argv, repo)
+        assert code == 0, f"缺省派单失败：stderr={stderr}"
+        args = captured["assign_args"]
+        assert args is not None, f"未发出 stratix_task_assign：stderr={stderr}"
+        assert_assign_request_shape(args, None)
+        assert [name for name, _args in calls] == [
+            "discover", "stratix_driver_claim", "stratix_task_assign"], calls
+    finally:
+        subprocess.run(["rm", "-rf", repo], check=False)
+        os.unlink(spec_file)
+
+
+def test_assign_baseline_preflight_invalid_value_rejects_zero_side_effect():
+    """⑫-③ 越界钉：三值之外（含 true/false 旧拼写）本地拒派零副作用 ——
+    argparse 报错写清合法取值，不 discover、不 driver_claim、不发 assign。"""
+    repo, _sha = make_repo_with_master()
+    spec_file = prompt_file("修个东西")
+    try:
+        for bad in ("stable", "true", "false"):
+            argv = assign_argv_for_preflight("--baseline-preflight", bad)
+            argv[argv.index("--prompt-file") + 1] = spec_file
+            code, _stdout, stderr, _captured, calls = run_assign_capture(argv, repo)
+            assert code == 2, f"bad={bad} 退出码 {code}（预期 2）：stderr={stderr}"
+            assert f"invalid choice: '{bad}'" in stderr, (bad, stderr)
+            for legal in ("fast", "all", "off"):
+                assert f"'{legal}'" in stderr, (bad, legal, stderr)
+            assert calls == [], f"bad={bad} 越界拒派不得产生任何调用：{calls}"
+    finally:
+        subprocess.run(["rm", "-rf", repo], check=False)
+        os.unlink(spec_file)
 
 
 def main():
