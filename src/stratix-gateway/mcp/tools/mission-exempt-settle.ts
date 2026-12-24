@@ -30,8 +30,12 @@
  */
 
 import {
+  describeExternalHomeEvidence,
   findUnsettledMissionTasks,
+  getMissionExternalHomeReader,
   isReportOnlyDelivery,
+  readExternalHomeSafe,
+  type MissionExternalHomeEvidence,
   type MissionLineageOnMaster,
 } from '../../../core/mission';
 import type { CharacterTask, MissionView } from '../../../core/types';
@@ -126,6 +130,10 @@ async function resettleOne(
   if (!taskResults) return { ...base, closed: false, detail: '本宿主没有任务结果读口（整路缺席）' };
   const evidence: MissionLineageOnMaster[] = [];
   const exemptIds: string[] = [];
+  // 外部归宿（@since task_1798116805342_53）：跨仓收割型交付的落点证据 ——
+  //   交付不在基线血统上，但它落在外部仓（已收割）⇒ 与「已并回」同口径放行（关单留痕带落点）。
+  const externalHomes: MissionExternalHomeEvidence[] = [];
+  const externalHomeReader = getMissionExternalHomeReader();
   let evidenceCount = 0;
   for (const task of tasks) {
     if ((task.missionId ?? null) !== mission.id) continue;
@@ -138,6 +146,14 @@ async function resettleOne(
     const verdict = isMergedDelivery(host, envelope);
     // 走到这 = 代码型交付探针判 false / null（豁免交付恒 merged=true，进不了这个分支）。
     if (!verdict.merged) {
+      // 外部归宿出口（@since task_1798116805342_53）：交付不在基线血统上，但有外部归宿落点
+      //   （废弃台账 + 外部归宿检查点双证）⇒ 不判「未并回」，改记落点（留痕带外部仓 + 外部提交）。
+      const home = externalHomeReader ? readExternalHomeSafe(externalHomeReader, task.id) : null;
+      if (home) {
+        externalHomes.push(home);
+        evidence.push({ taskId: task.id, commit: verdict.commit ?? head });
+        continue;
+      }
       return {
         ...base,
         closed: false,
@@ -162,12 +178,15 @@ async function resettleOne(
   const exemptText = exemptIds.length > 0
     ? `纯报告豁免交付按「已并回」判（${exemptIds.map((id) => `任务 ${id}`).join('、')}）`
     : '交付已在基线血统上（探针证实）';
+  const externalHomeText = describeExternalHomeEvidence(externalHomes);
   host.dispatchCommand({
     type: 'mission.checkpoint',
     missionId: mission.id,
     note:
       `纯报告豁免交付并回重评自动关单（触发时机：${trigger}）：交付血统复核通过` +
-      `（${exemptText}；${evidenceText}），推进 awaiting_review → done`,
+      `（${exemptText}；${evidenceText}` +
+      (externalHomeText.length > 0 ? `；外部归宿：${externalHomeText}` : '') +
+      '），推进 awaiting_review → done',
   });
   // —— 受控关单：与 stratix_mission_complete 同一条命令通路 ——
   //   相位机、需求门、血统守门都在 core 再跑一遍；门没过 ⇒ core 拒（Notice + 缺口账本，不静默）。

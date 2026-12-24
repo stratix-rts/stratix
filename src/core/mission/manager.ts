@@ -161,6 +161,7 @@ import {
 } from './machine';
 import {
   decideLineageProbeOutcome,
+  describeExternalHomeEvidence,
   describeMergedLineageCommits,
   findUnsettledMissionTasks,
   isLineageReevaluationThrottled,
@@ -168,10 +169,11 @@ import {
   type MissionLineageReevaluationResult,
 } from './reevaluation';
 import type {
+  MissionExternalHomeEvidence,
   MissionSettlementLedgerPort,
   MissionSettlementRecord,
 } from './settlement';
-import { getMissionSettlementLedger } from './settlement';
+import { getMissionExternalHomeReader, getMissionSettlementLedger, readExternalHomeSafe } from './settlement';
 
 /** 命令/调用被拒的机器可读原因。 */
 export type MissionRejectionCode =
@@ -1165,11 +1167,43 @@ class Manager implements MissionManager {
         }
       }
     }
+    // 外部归宿留痕（@since task_1798116805342_53 · mission_1798093192502_34）：
+    //   关单那一刻把「落在外部仓的哪笔交付」写进检查点（外部仓 + 外部提交）⇒ 关单可审计
+    //   （事后能在外部仓里 `git show <commit>` 复算那笔实物）。
+    //   why 写在**关单之前**：终态（done / cancelled）拒追加检查点 —— 倒过来就写不上了。
+    //   why 与血统门解耦：外部归宿的证据源是「废弃台账 + 外部归宿检查点」，
+    //   不依赖血统台账（它在服务进程里活着、有界）⇒ 落点不会因为台账有界而丢。
+    if (target && target.phase === 'awaiting_review') {
+      this.noteExternalHomeOnClose(missionId);
+    }
     return this.finish(
       this.commit(missionId, [{ type: 'complete' }]),
       undefined,
       'mission.complete',
       missionId
+    );
+  }
+
+  /**
+   * 外部归宿留痕（@since task_1798116805342_53）—— 关单那一刻点名外部归宿落点。
+   *
+   * why 只留痕、不改门：放行裁决在 lineage.ts 的外部归宿读口（判据只有一份），
+   *   本方法只负责把落点写进检查点（审计面）。
+   */
+  private noteExternalHomeOnClose(missionId: string): void {
+    const reader = getMissionExternalHomeReader();
+    if (!reader) return;
+    const homes: MissionExternalHomeEvidence[] = [];
+    for (const task of this.store.getState().tasks ?? []) {
+      if ((task.missionId ?? null) !== missionId) continue;
+      const home = readExternalHomeSafe(reader, task.id);
+      if (home) homes.push(home);
+    }
+    if (homes.length === 0) return;
+    this.checkpointMission(
+      missionId,
+      `外部归宿留痕：${describeExternalHomeEvidence(homes)}` +
+        '（跨仓收割型交付：不在本仓 master 血统上，已收割进外部仓；废弃台账 + 外部归宿检查点双证在案）'
     );
   }
 
@@ -1433,9 +1467,12 @@ class Manager implements MissionManager {
     // 记的是交付自己的末端提交（已是 origin/master 的祖先）⇒ 事后可复算
     // （`git merge-base --is-ancestor <commit> origin/master` 仍成立）。
     const merged = describeMergedLineageCommits(outcome.mergedCommits);
+    const homes = describeExternalHomeEvidence(outcome.externalHomes);
     this.checkpointMission(
       missionId,
-      `血统重评自动关单（触发时机：${trigger}）：交付血统复核通过（已并回 master 血统）` +
+      `血统重评自动关单（触发时机：${trigger}）：交付血统复核通过（${
+        homes.length > 0 ? `外部归宿：${homes}` : '已并回 master 血统'
+      }）` +
         (merged.length > 0 ? `（${merged}）` : '') +
         '，推进 awaiting_review → done'
     );

@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { readFileSync } from 'fs';
 import { promises as fs } from 'fs';
 import path from 'path';
 
@@ -2176,6 +2177,36 @@ export async function readDeliveryDiscards(dataDir: string): Promise<DeliveryDis
   let raw: string;
   try {
     raw = await fs.readFile(deliveryDiscardsPath(dataDir), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { state: 'missing', records: new Map() };
+    }
+    // 读不动（权限 / 目录坏）⇒ degraded：按空集继续，不冒充「读到了空账本」。
+    return { state: 'degraded', records: new Map() };
+  }
+  try {
+    const ledger = parseDeliveryDiscardsLedger(raw);
+    return { state: 'ok', records: new Map(Object.entries(ledger.discards)) };
+  } catch {
+    return { state: 'degraded', records: new Map() };
+  }
+}
+
+/**
+ * 读废弃集合（**同步**版，@since task_1798116805342_53）——
+ *   与 {@link readDeliveryDiscards} 同一份解析与同一组状态语义，差别只在**同步**。
+ *
+ * why 需要同步版：core 的交付血统门是**同步**端口（关单那一刻的命令是同步语义），
+ *   外部归宿读口要在那道门里问「这条交付是不是已被宣告废弃」⇒ 不能 await。
+ *   读取面还是同一份文件、同一份解析器（`parseDeliveryDiscardsLedger`）⇒ 两面不会漂。
+ *
+ * 状态语义逐字相同：ok = 读到了；missing = 文件还没有（= 没废弃过）；degraded = 文件坏了
+ *   （按空集处理，fail-open —— 读口继续可用，坏文件本身由写面报错拦着）。
+ */
+export function readDeliveryDiscardsSync(dataDir: string): DeliveryDiscardsView {
+  let raw: string;
+  try {
+    raw = readFileSync(deliveryDiscardsPath(dataDir), 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return { state: 'missing', records: new Map() };
