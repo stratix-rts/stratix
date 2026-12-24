@@ -39,9 +39,17 @@
  *      `detail` 写「主根 detached at <sha> → 回落 <开发检出>」。**没配回落根 ⇒ 行为照旧拒绝**
  *      （上面第 6 条逐字不变，不静默放宽）；配了但回落检出不可用（不在分支上 / 判不了）
  *      ⇒ 同样 failed，死因写明回落检出的毛病 —— 回落是配置说了算的正门，不是猜出来的旁门。
+ *   9. **幂等门先走 + 拒收信封带修复线索**（@since task_1798154863587_1）—— 主根 detached
+ *      且**没配回落根**时，先问幂等再拒（幂等判定零副作用，先问幂等不放松任何守卫）：
+ *      completed 已并回的交付（merge-base 祖先 / 同树）照样拿 `already_merged` 幂等回执，
+ *      不再被门零拦死在幂等门前面（实证 2026-12-25 06:4x：completed 交付在门零被拒、
+ *      幂等门走不到 ⇒ 收割死锁，父会话被迫做三步引用手术）。真未并回才拒 —— 此时门零
+ *      拒收信封写明「回落根未配置（STRATIX_DELIVERY_MERGE_DEV_CHECKOUT）」与一行修复
+ *      指引（设变量后重启走回落正门，或人工并回），不再只甩一句 detached at <sha>。
  *
  * @since task_1797327504494_37
  * @since task_1797523891956_9 · detached HEAD 守卫 + 同树 already_merged 幂等
+ * @since task_1798154863587_1 · 幂等门先走 + 拒收信封带回落根变量名与修复线索
  */
 
 import { spawnSync } from 'child_process';
@@ -91,7 +99,8 @@ export interface MergeDeliveryNodeOptions {
    * **开发检出的回落根**（可选；@since task_1797783090699_42）—— 主根 HEAD 不在分支上
    * （detached，发版部署把项目根置于游离头是有意行为）时，合并改在**这个检出**里执行
    * （同一套守卫 + 同一套 no-ff 合并流）；没配（undefined / null / 空白）⇒ 主根 detached
-   * 照旧拒绝，行为逐字不变。回落检出自身也要过分支态守卫：不在分支上 / 判不了
+   * 先问幂等（已并回 ⇒ already_merged），真未并回才拒绝，信封带变量名与修复线索。
+   * 回落检出自身也要过分支态守卫：不在分支上 / 判不了
    * ⇒ 不回落，照 failed 落（不猜）。getter 形态（组合根接线）允许返回 null = 此刻没配。
    */
   readonly fallbackCwd?: string | null | (() => string | null);
@@ -277,6 +286,50 @@ function hasTrackedChanges(porcelainStdout: string): boolean {
 }
 
 /**
+ * 门零前的幂等探针（@since task_1798154863587_1）：主根 detached 且没配回落根时，
+ * 在拒收之前先问一次「这份交付是不是早已并回」—— 零副作用、零引用变化，先问幂等
+ * 不放松任何守卫。判定与 mergeIn 的门二/门三**同一把尺**：
+ *   - merge-base 祖先（交付头 / 分支 tip 已在基线里）⇒ already_merged（detail=null）；
+ *   - 同树（交付头树 == 当前 HEAD 树）⇒ already_merged（detail=同树一句，与 mergeIn 同款）；
+ *   - 同树探针崩了 ⇒ failed（判不了 ≠ 判没了，不猜）；
+ *   - 其余（真未并回 / 对象解不出来）⇒ null（调用方继续走门零拒收）。
+ */
+function probeGateZeroIdempotent(
+  runner: typeof spawnSync,
+  cwd: string,
+  input: MergeDeliveryInput,
+  timeoutMs: number,
+): DeliveryMergeReceipt | null {
+  const base: Pick<DeliveryMergeReceipt, 'branch' | 'baseCommit'> = {
+    branch: input.branch,
+    baseCommit: input.baseCommit,
+  };
+  if (mergeBaseIsAncestor(runner, cwd, input.headCommit ?? input.branch, input.baseCommit, timeoutMs)) {
+    return { ...base, outcome: 'already_merged', mergeCommit: null, detail: null, scene: null };
+  }
+  const sameTree = probeSameTree(runner, cwd, input, timeoutMs);
+  if (sameTree.kind === 'probe_failed') {
+    return {
+      ...base,
+      outcome: 'failed',
+      mergeCommit: null,
+      detail: sameTree.detail ?? '同树比对探针失败（判不了，不猜）',
+      scene: null,
+    };
+  }
+  if (sameTree.kind === 'same') {
+    return {
+      ...base,
+      outcome: 'already_merged',
+      mergeCommit: null,
+      detail: '交付头树与当前 HEAD 树一致（同树，已并回）',
+      scene: null,
+    };
+  }
+  return null;
+}
+
+/**
  * 生产实现工厂：返回 `host.mergeDelivery` 端口的落盘侧。
  * **串行化在 MCP 工具层**（进程内 promise 链）—— 这里只管单次 git 动作，无锁无共享态。
  */
@@ -404,12 +457,12 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
         };
       }
       if (headState.onBranch === false) {
+        const whyDetached = `主根 detached at ${headState.sha ?? 'unknown'}`;
         // 开发检出的回落（@since task_1797783090699_42 · mission_1797782119156_51 缺口）：
         //   **只认显式配置** —— 没配回落根就走下面这条既有拒绝路（第 6 条守卫语义逐字不变，
         //   不静默放宽：没有引用指向的孤儿合并提交照旧不产）。
         const fallbackRoot = fallbackCwdOf();
         if (fallbackRoot !== null) {
-          const whyDetached = `主根 detached at ${headState.sha ?? 'unknown'}`;
           // 回落检出自身也要过**同一道**分支态守卫：不在分支上 / 判不了 ⇒ 不回落，照 failed 落。
           const devHead = probeHeadState(runner, fallbackRoot, timeoutMs);
           if (devHead.onBranch === null) {
@@ -441,11 +494,20 @@ export function createDeliveryMergeNode(options: MergeDeliveryNodeOptions) {
             detail: receipt.detail === null ? via : `${via}：${receipt.detail}`,
           };
         }
+        // 没配回落根：**幂等门先走**（@since task_1798154863587_1）—— 幂等判定零副作用，
+        //   先问幂等再拒（completed 已并回的交付不该死在门零：2026-12-25 06:4x 实证，
+        //   门零把幂等门挡在身后 ⇒ completed 交付收割死锁）。真未并回才走门零拒收 ——
+        //   信封带变量名与一行修复线索（不再只甩 detached at <sha>）。
+        const idempotent = probeGateZeroIdempotent(runner, cwd, input, timeoutMs);
+        if (idempotent !== null) return idempotent;
         return {
           ...base,
           outcome: 'failed',
           mergeCommit: null,
-          detail: `HEAD 不在分支上（detached at ${headState.sha ?? 'unknown'}），现场不清洗`,
+          detail:
+            `HEAD 不在分支上（${whyDetached}），现场不清洗；` +
+            '回落根未配置（STRATIX_DELIVERY_MERGE_DEV_CHECKOUT）—— ' +
+            '把它设为开发检出路径并重启服务（回落正门），或将交付人工并回基线',
           scene: cwd,
         };
       }
