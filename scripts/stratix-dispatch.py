@@ -331,6 +331,7 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
 import urllib.request
 
 MCP_PORTS = (7724, 7524, 7624, 7525, 7625)
@@ -776,6 +777,42 @@ REFERENCE_SCAN_EXCLUDES = (
 # 规则表 A5：git 调用上限（超时 / 退出码语义）。
 GIT_COMMAND_TIMEOUT_SECONDS = 60
 
+# 规则表 A6：触发词的「独立动词」判据 —— 触发词嵌在名字 / 路径里时，它不是删除动作。
+#
+# 实证（2026-12-24 · task_1798082123044_35 · mission_1798082037670_42）：父会话派
+# mission_1798069513340_12（给 src/core/character/delete-guard.ts 补单测）被预检 A
+# 硬拦拒派 —— 触发词 "delete" 嵌在文件名里，旧口径把文件名整体 token 化后拆成
+# 「动词段 + 对象段」，对象段 "guard.ts" 被当成删除动作点名的标识符 ⇒ 基线上 30+ 个
+# 无关文件（heapsnapshot / perf 探针 json / repo-split manifest）被点名 ⇒ 合法写
+# 单测的单被判成删代码单。连「修复本缺陷的派单 SPEC」本身也因为要写出该文件名
+# 被同一规则硬拦 —— 缺陷已实质妨碍正常派单。
+#
+# 判据（命中任一即**不是独立动词** ⇒ 不按「动词 + 对象」解析）：
+#   ① 左边界：紧邻左侧是标识符字符或路径分隔符 ⇒ 触发词在名字 / 路径内部；
+#   ② 右粘连：紧邻右侧是 - _ . ⇒ 与后段构成连字符复合名（如 delete-guard.ts）。
+#   why 两条都要：①治「路径里的触发词」，②治「裸复合名」（合同里不写目录时）。
+IDENTIFIER_NAME_CHARACTERS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-/")
+IDENTIFIER_COMPOUND_JOINERS = ("-", "_", ".")
+
+# 规则表 A7：基线路径豁免 —— 目标 token 在基线（base_ref）上命中**已存在的**
+#   文件 / 目录路径时，它是「对既有代码的路径提及」，不是「删除动作点名的标识符」
+#   ⇒ 不按删除对象点名（豁免）。
+#   口径：精确路径命中 / 目录前缀命中 / 纯文件名（basename）命中 —— 三种都算命中。
+#   why：文件名被拆出来的碎片（"guard.ts"）去 grep 基线会命中成千上万个无关文件
+#   （仓内文件名普遍带同类后缀）⇒ 合法合同被冤杀。命中即豁免（fail-open 方向）。
+#
+# 规则表 A8：真删除指令（路径形态）—— 独立触发词 + **紧邻**的路径对象 ⇒ 那个路径
+#   就是删除目标 ⇒ 它必须在写范围内（不然 worker 改不动它）⇒ 不在写范围 ⇒ 拒派。
+#   A7 与 A8 怎么共存（两条口径的关系）：
+#     · A7 管的是**标识符通道**：路径形态的 token 不拿去 grep 引用处（那是路径提及）；
+#     · A8 管的是**删除目标本身**：独立动词 + 紧邻路径 = 真删除指令 ⇒ 目标必须在
+#       合同授权面内（写范围没覆盖它 ⇒ worker 根本改不动它 ⇒ 拒派）。
+#   同形文本「删除 src/foo.ts」的两种落法因此不冲突：目标在写范围 ⇒ 放行；不在 ⇒ 拒派。
+#   A8 不扫引用处：按字面 grep 仓内路径会命中 repo-split manifest / perf 探针 json
+#   等非代码引用处 —— 那正是本单要治的噪声族（放水方向不可取，故只判授权面）。
+PATH_LIKE_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)+")
+
 
 def _looks_like_code_identifier(token: str) -> bool:
     """一个词像不像代码标识符（规则表 A3）。
@@ -792,8 +829,56 @@ def _looks_like_code_identifier(token: str) -> bool:
     return any(character.isupper() for character in token[1:])
 
 
+def _trigger_is_standalone(text: str, start: int, end: int) -> bool:
+    """触发词是不是「独立动词」（规则表 A6）。
+
+    ① 左边界：紧邻左侧是标识符字符 / 路径分隔符 ⇒ 触发词在名字或路径内部
+       （src/core/character/delete-guard.ts 里的 "delete"）；
+    ② 右粘连：紧邻右侧是 - _ . ⇒ 与后段构成连字符复合名（delete-guard.ts）。
+    命中任一即不是独立动词 —— 不按「动词 + 对象」解析。
+    """
+    left = text[start - 1] if start > 0 else ""
+    if left and left in IDENTIFIER_NAME_CHARACTERS:
+        return False
+    right = text[end] if end < len(text) else ""
+    if right and right in IDENTIFIER_COMPOUND_JOINERS:
+        return False
+    return True
+
+
+def _name_run_around(text: str, start: int, end: int) -> str:
+    """触发词所在的名字 / 路径片段（用于留痕，不是判定依据）。"""
+    left = start
+    while left > 0 and text[left - 1] in IDENTIFIER_NAME_CHARACTERS:
+        left -= 1
+    right = end
+    while right < len(text) and text[right] in IDENTIFIER_NAME_CHARACTERS:
+        right += 1
+    return text[left:right]
+
+
+def _looks_like_path_token(token: str) -> bool:
+    """这个 token 长得像仓内路径吗（带目录分隔符或文件扩展名）。"""
+    if "/" in token:
+        return True
+    stem, dot, extension = token.rpartition(".")
+    return bool(dot and stem and extension and len(extension) <= 5)
+
+
+def _is_path_separator_character(character: str) -> bool:
+    """路径对象与触发词之间的分隔符：空白与标点。
+
+    表意文字（CJK ideograph）**不算**分隔符 —— 「删除动作误伤 src/foo.ts」是散文，
+    不是删除指令；只隔空白 / 标点才算「触发词紧邻路径」（规则表 A8）。
+    """
+    if not character:
+        return False
+    category = unicodedata.category(character)
+    return category.startswith("Z") or category.startswith("P")
+
+
 def find_identifier_targets(text: str) -> list[tuple[str, str, str]]:
-    """从合同文本里挑出「点名要删除或改名的标识符」（规则表 A1/A2/A3）。
+    """从合同文本里挑出「点名要删除或改名的标识符」（规则表 A1/A2/A3/A6）。
 
     返回 [(规则 id, 类别, 标识符)]，保序去重。识别不出就返回空表（下游 fail-open）。
     """
@@ -807,6 +892,8 @@ def find_identifier_targets(text: str) -> list[tuple[str, str, str]]:
             prefix = re.sub(r"\s+", "", text[max(0, start - 8):start])
             if any(prefix.endswith(tail) for tail in IDENTIFIER_NEGATION_TAILS):
                 continue  # 「不要删除 X」不是删除意图。
+            if not _trigger_is_standalone(text, start, end):
+                continue  # 触发词嵌在名字 / 路径里 —— 不是删除动作（规则表 A6）。
             tail = text[end:end + 64]
             capture = re.match(
                 r"[^A-Za-z0-9]{0,8}?(" + IDENTIFIER_TOKEN_PATTERN + r")", tail)
@@ -823,6 +910,67 @@ def find_identifier_targets(text: str) -> list[tuple[str, str, str]]:
             seen.add(token)
             targets.append((rule_id, kind, token))
     return targets
+
+
+def find_name_only_triggers(text: str) -> list[str]:
+    """触发词嵌在名字 / 路径里的那些片段（规则表 A6）—— 只作留痕，不是判定依据。
+
+    返回长得像仓内路径的片段（纯文件名也算）。这些片段不是「删除动作」，预检 A
+    不拿它们当删除对象 —— 但要留痕（绝不静默）：审的人得看见「为什么没拦」。
+    """
+    runs: list[str] = []
+    seen: set[str] = set()
+    if not isinstance(text, str) or not text:
+        return runs
+    for _rule_id, _kind, verb_pattern in IDENTIFIER_TARGET_RULES:
+        for match in re.finditer(verb_pattern, text):
+            start, end = match.span()
+            if _trigger_is_standalone(text, start, end):
+                continue
+            run = _name_run_around(text, start, end)
+            if not run or not _looks_like_path_token(run):
+                continue
+            if run in seen:
+                continue
+            seen.add(run)
+            runs.append(run)
+    return runs
+
+
+def find_path_removal_targets(text: str) -> list[str]:
+    """独立触发词 + 紧邻路径 ⇒ 路径形态的删除目标（规则表 A8）。
+
+    返回仓内相对路径清单（保序去重）。只认带目录分隔符的路径形态 —— 纯文件名
+    走标识符通道（并由规则表 A7 豁免）：文件名不带目录时无法定位它在基线上的
+    位置，判不准就放行（fail-open）。
+    """
+    targets: list[str] = []
+    seen: set[str] = set()
+    if not isinstance(text, str) or not text:
+        return targets
+    for _rule_id, _kind, verb_pattern in IDENTIFIER_TARGET_RULES:
+        for match in re.finditer(verb_pattern, text):
+            start, end = match.span()
+            prefix = re.sub(r"\s+", "", text[max(0, start - 8):start])
+            if any(prefix.endswith(tail) for tail in IDENTIFIER_NEGATION_TAILS):
+                continue  # 「不要删除 X」不是删除意图。
+            if not _trigger_is_standalone(text, start, end):
+                continue  # 触发词嵌在名字 / 路径里 —— 不是删除动作（规则表 A6）。
+            cursor = end
+            while cursor < len(text) and _is_path_separator_character(text[cursor]):
+                cursor += 1
+            path_match = PATH_LIKE_TOKEN_PATTERN.match(text, cursor)
+            if path_match is None:
+                continue
+            path = path_match.group(0).rstrip(".")
+            if path.startswith("./"):
+                path = path[2:]
+            if not path or path in seen:
+                continue
+            seen.add(path)
+            targets.append(path)
+    return targets
+
 
 
 def _run_git(repo_root: str, argv: list[str]) -> tuple[int, str, str]:
@@ -1037,6 +1185,49 @@ def maybe_warn_stale_source_version() -> None:
         return  # 自查绝不阻断派单：任何意外都按「跳过自查」处理，零输出
 
 
+_BASELINE_PATH_INDEX_CACHE: dict[tuple[str, str], tuple[frozenset[str], frozenset[str]] | None] = {}
+
+
+def baseline_path_index(repo_root: str, commit: str
+                        ) -> tuple[frozenset[str], frozenset[str]] | None:
+    """基线提交上的路径索引（(全路径集, 纯文件名集)）；取不到 ⇒ None（fail-open）。
+
+    只读导出树（`git ls-tree -r`）：不建工作区、不 checkout、不改仓库状态。
+    同一 (仓根, 提交) 只查一次（缓存）—— 预检每次派单要判几十个候选 token。
+    """
+    key = (repo_root, commit)
+    if key in _BASELINE_PATH_INDEX_CACHE:
+        return _BASELINE_PATH_INDEX_CACHE[key]
+    code, out, _err = _run_git(repo_root, ["ls-tree", "-r", "--name-only", commit, "--"])
+    if code != 0:
+        _BASELINE_PATH_INDEX_CACHE[key] = None
+        return None
+    paths = frozenset(line.strip() for line in out.splitlines() if line.strip())
+    names = frozenset(path.rsplit("/", 1)[-1] for path in paths)
+    index = (paths, names)
+    _BASELINE_PATH_INDEX_CACHE[key] = index
+    return index
+
+
+def baseline_path_hit(repo_root: str, commit: str, token: str) -> bool:
+    """token 在基线上命中已存在的文件 / 目录路径吗（规则表 A7）。
+
+    三种命中都算：精确路径 / 目录前缀 / 纯文件名（basename）。
+    """
+    index = baseline_path_index(repo_root, commit)
+    if index is None:
+        return False
+    paths, names = index
+    if token in paths:
+        return True
+    prefix = token.rstrip("/") + "/"
+    if any(path.startswith(prefix) for path in paths):
+        return True
+    if "/" not in token and token in names:
+        return True
+    return False
+
+
 def scan_identifier_references(repo_root: str, commit: str,
                               identifier: str) -> tuple[list[str] | None, str]:
     """在基线的**只读导出树**上 grep 标识符，回报引用它的文件清单。
@@ -1108,7 +1299,23 @@ def precheck_reference_coverage(texts: list[str], allowed_paths: list[str],
                 continue
             seen_targets.add(target[2])
             targets.append(target)
-    if not targets:
+    path_targets: list[str] = []
+    seen_path_targets: set[str] = set()
+    for text in texts:
+        for path in find_path_removal_targets(text):
+            if path in seen_path_targets:
+                continue
+            seen_path_targets.add(path)
+            path_targets.append(path)
+    name_only_runs: list[str] = []
+    seen_name_only_runs: set[str] = set()
+    for text in texts:
+        for run in find_name_only_triggers(text):
+            if run in seen_name_only_runs:
+                continue
+            seen_name_only_runs.add(run)
+            name_only_runs.append(run)
+    if not targets and not path_targets and not name_only_runs:
         return violations, warnings
     root, reason = resolve_repo_root(repo_root)
     if root is None:
@@ -1116,7 +1323,25 @@ def precheck_reference_coverage(texts: list[str], allowed_paths: list[str],
     commit, reason = resolve_base_commit(root, base_ref)
     if commit is None:
         return [], [f"预检 A 跳过：{reason}（fail-open 放行）"]
+    # 规则表 A6 留痕：触发词嵌在名字 / 路径里 ⇒ 那是名字不是删除动作（不拦，但留痕）。
+    for run in name_only_runs:
+        hit = "，在基线上命中已存在的文件 / 目录路径" \
+            if baseline_path_hit(root, commit, run) else ""
+        warnings.append(
+            f"预检 A：删除 / 改名触发词出现在名字 / 路径「{run}」内{hit}"
+            f" —— 那是名字不是删除动作，不按删除动作点名的对象")
+    normalized_allowed = [
+        normalized for entry in allowed_paths
+        if (normalized := _normalize_scope_entry(entry))
+    ]
     for rule_id, kind, identifier in targets:
+        # 规则表 A7：目标 token 命中基线上已存在的文件 / 目录路径 ⇒ 那是既有代码的
+        # 路径提及，不是「删除动作点名的对象」⇒ 豁免（不拿它去 grep 引用处）。
+        if _looks_like_path_token(identifier) and baseline_path_hit(root, commit, identifier):
+            warnings.append(
+                f"预检 A：目标「{identifier}」在基线 {base_ref} 上命中已存在的文件 / 目录路径"
+                f" —— 那是既有代码的路径提及，不按删除动作点名的对象（豁免）")
+            continue
         files, reason = scan_identifier_references(root, commit, identifier)
         if files is None:
             warnings.append(
@@ -1139,14 +1364,43 @@ def precheck_reference_coverage(texts: list[str], allowed_paths: list[str],
             violations.append(
                 f"标识符「{identifier}」（{kind} · 规则 {rule_id}）在基线 {base_ref} 上的引用处"
                 f"不在写范围内：{'、'.join(uncovered)}")
+    # 规则表 A8：真删除指令（路径形态）—— 删除目标本身必须在写范围内。
+    for path in path_targets:
+        if not baseline_path_hit(root, commit, path):
+            warnings.append(
+                f"预检 A：删除目标「{path}」在基线 {base_ref} 上不存在 —— 无可删对象，"
+                f"放行（fail-open）")
+            continue
+        if not _path_covered_by(path, normalized_allowed):
+            violations.append(
+                f"删除目标「{path}」（remove · 规则 remove-verb）不在写范围内"
+                f" —— 真要删除它就得改它")
     return violations, warnings
 
 
+# 预检 A 的「删除目标越界」条目前缀（文案分流用；标识符引用处越界条目不带此前缀）。
+PATH_REMOVAL_VIOLATION_PREFIX = "删除目标「"
+
+
 def reference_scope_violation_message(violations: list[str]) -> str:
-    """预检 A 的拒收文案（逐条点名）。"""
-    entries = "；".join(violations)
-    return (f"合同点名的删除/改名标识符在基线上的引用处不在写范围内：{entries} "
-            f"—— 把这些文件补进 allowedPaths 后再派单；本次不派单")
+    """预检 A 的拒收文案（逐条点名）。
+
+    两类条目各自成句：标识符引用处越界 / 删除目标本身越界。只有前者时逐字不变。
+    """
+    identifier_entries = [entry for entry in violations
+                          if not entry.startswith(PATH_REMOVAL_VIOLATION_PREFIX)]
+    path_entries = [entry for entry in violations
+                    if entry.startswith(PATH_REMOVAL_VIOLATION_PREFIX)]
+    parts: list[str] = []
+    if identifier_entries:
+        parts.append("合同点名的删除/改名标识符在基线上的引用处不在写范围内："
+                     + "；".join(identifier_entries)
+                     + " —— 把这些文件补进 allowedPaths 后再派单")
+    if path_entries:
+        parts.append("合同点名的删除目标不在写范围内："
+                     + "；".join(path_entries)
+                     + " —— 把这些目标补进 allowedPaths 后再派单")
+    return "；".join(parts) + "；本次不派单"
 
 
 # --- 预检 B 的规则表 -------------------------------------------------------

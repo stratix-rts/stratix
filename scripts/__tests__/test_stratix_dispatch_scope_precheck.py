@@ -21,6 +21,11 @@
      冤杀）。真实误报钉子：mission_1797461042900_42 的 SPEC 说明段「某目录加双星
      折叠为该目录」折叠语义示例里的 `dir**` / `reports/**` 字面形不再判授权
      （单元级 + 派单流程级各一条）。
+  ⑩ 删除动词误伤合法模块名（task_1798082123044_35 · mission_1798082037670_42）：
+     ① 合法复合模块名（src/core/character/delete-guard.ts）出现在派单 prompt 里
+     ⇒ 不触发硬拦（派单流程级：原 brief 进 assign 走到 discover）；
+     ② 「删除 src/foo.ts」式真删除指令在删除处不在写范围时仍硬拦拒派
+     （标识符形态的既有口径一并守住，不弱化）。
   另：fail-open（识别不了 ⇒ 放行 + 警告）、否定语义、派单流程级「本地拒派且零副作用」。
 """
 import contextlib
@@ -1074,6 +1079,153 @@ def test_assign_no_warning_when_local_master_equals_origin():
         assert reached, f"未走到 discover：stderr={stderr}"
     finally:
         os.unlink(spec_file)
+
+
+# --- ⑩ 删除动词误伤合法模块名（task_1798082123044_35 · mission_1798082037670_42）----
+#
+# 实证（2026-12-24 11:13）：父会话派 mission_1798069513340_12（给
+# src/core/character/delete-guard.ts 补单测）被预检 A 硬拦拒派 —— 触发词 "delete"
+# 嵌在文件名里，旧口径把文件名整体 token 化后拆成「动词段 + 对象段」，对象段
+# "guard.ts" 被当成删除动作点名的标识符 ⇒ 基线上 30+ 个无关文件（heapsnapshot /
+# perf 探针 json / repo-split manifest）被点名 ⇒ 合法写单测的单被判成删代码单。
+# 二次实证：连修复本缺陷的派单 SPEC 都因要写出该文件名而被同一规则硬拦。
+#
+# ① 合法复合模块名出现在派单 prompt 里 ⇒ 不触发硬拦；
+# ② 「删除 src/foo.ts」式真删除指令在删除处不在写范围时仍硬拦拒派（真删除不被放过）。
+
+# mission_1798069513340_12 的 brief 原文（requirements / acceptance / deliverables /
+# constraints 四段，逐字取自 mission-metadata 里的编组任务 brief）。
+MISSION_12_BRIEF = {
+    "requirements":
+        "2026-12-24 分支审计实证：master 的 src/core/character/delete-guard.ts 零测试引用"
+        "（git grep delete-guard 于 __tests__ 零命中）；历史分支 qwen4/t2-tests 曾为旧路径 "
+        "src/core/character-delete-guard.ts 写过 408 行单测但未合并，模块重构搬家后测试未跟上。"
+        "角色删除是数据安全守卫，无测试保护属真实缺口。",
+    "acceptance":
+        "①src/core/character/__tests__/delete-guard.test.ts 覆盖允许/拒绝两类路径与引用存在性"
+        "检查边界（至少 5 个用例）；②npx jest src/core/character/__tests__/delete-guard.test.ts "
+        "全绿；③npm run typecheck 绿；④测试断言行为而非实现细节。",
+    "deliverables":
+        "src/core/character/__tests__/delete-guard.test.ts + "
+        "reports/weak-model/<task_id>.md（记录一次通过率口径的自报模型与返修轮数）。",
+    "constraints":
+        "独立 worktree（git worktree add -b）；禁 push/PR/merge/npm ci/改 package*.json；"
+        "先读 delete-guard.ts 及其调用方源码再写；术语按 docs/UBIQUITOUS-LANGUAGE.md；"
+        "卡住走 stratix_task_question；idle 240s；60min 硬顶。",
+}
+
+
+def test_compound_module_name_in_prompt_is_not_a_removal_target():
+    """① 单元级：复合模块名（delete-guard.ts / 路径形态）不被当成删除动作点名的对象。
+
+    修复前：文件名被拆成「动词段 delete + 对象段 guard.ts」⇒ guard.ts 成为删除目标。
+    修复后：触发词嵌在名字 / 路径里 ⇒ 不是独立动词 ⇒ 零目标。
+    """
+    for text in (
+        "给 src/core/character/delete-guard.ts 补单测",
+        "先读 delete-guard.ts 及其调用方源码再写",
+        "master 的 src/core/character/delete-guard.ts 零测试引用",
+        "旧路径 src/core/character-delete-guard.ts 曾写过单测",
+    ):
+        assert dispatch.find_identifier_targets(text) == [], \
+            f"{text} 里的复合模块名被当成删除目标了"
+    # 留痕：名字 / 路径形态的触发词片段要能被点名（绝不静默）。
+    assert "src/core/character/delete-guard.ts" in \
+        dispatch.find_name_only_triggers("给 src/core/character/delete-guard.ts 补单测")
+
+
+def test_legitimate_compound_module_name_does_not_reject_dispatch():
+    """① 派单流程级：mission_1798069513340_12 的原 brief 进 assign ⇒ 不被预检 A 硬拦。
+
+    修复前：预检 A 把「guard.ts」当删除目标 ⇒ 基线上 30+ 个无关文件被点名 ⇒
+    整单拒派（合法写单测的单被判成删代码单）。
+    修复后：零违规 ⇒ 走到 discover（哨兵），不建单、不占角色。
+    """
+    repo, sha = make_repo({
+        "src/core/character/delete-guard.ts":
+            "export function guardDelete(): boolean { return true; }\n",
+        "src/core/character/manager.ts":
+            "import { guardDelete } from './delete-guard';\n",
+        "src/core/character/__tests__/delete-guard.test.ts":
+            "test('guard', () => { expect(true).toBe(true); });\n",
+    })
+    allowed = ["src/core/character/__tests__", "reports/weak-model"]
+    try:
+        violations, _warnings = dispatch.precheck_reference_coverage(
+            list(MISSION_12_BRIEF.values()), allowed, sha, repo_root=repo)
+        assert not violations, f"合法复合模块名被当成删除动作拦下了：{violations}"
+
+        spec_file = prompt_file(
+            "## 背景\n" + "\n".join(MISSION_12_BRIEF[key] for key in
+                                   ("requirements", "acceptance", "deliverables", "constraints"))
+            + "\n")
+        try:
+            code, _stdout, stderr, reached_discover = run_assign([
+                "assign", "--instance", "wsp_test", "--character", "character_test",
+                "--prompt-file", spec_file, "--base-ref", sha,
+                "--allowed-path", "src/core/character/__tests__",
+                "--allowed-path", "reports/weak-model",
+                "--verification-command", "npm test",
+            ], repo_root=repo)
+            assert code == 0, f"退出码 {code}（预期 0），stderr={stderr}"
+            assert reached_discover, f"预检 A 误拦，没走到 discover：{stderr}"
+        finally:
+            os.unlink(spec_file)
+    finally:
+        subprocess.run(["rm", "-rf", repo], check=False)
+
+
+def test_real_delete_instruction_is_still_rejected():
+    """② 真删除指令仍硬拦拒派（修复不许把「真要删除」的口子打开）。
+
+    (a)「删除 src/foo.ts」式 —— 删除目标不在写范围内 ⇒ 拒派（零副作用，走不到 discover）；
+    (b)「删除 <标识符>」式 —— 标识符在基线上的引用处不在写范围内 ⇒ 拒派（既有口径不弱化）。
+    """
+    repo, sha = make_repo({
+        "src/foo.ts": "export const foo = 1;\n",
+        "src/registry.ts": "import { foo } from './foo';\n",
+        "src/hud/lib/app-actions.ts":
+            "export const actions = ['toggle-demo-session'];\n",
+        "src/hud/screens/main-screen.ts":
+            "registerAppAction('toggle-demo-session', () => {});\n",
+    })
+    try:
+        # (a) 路径形态的真删除指令：删除目标不在写范围 ⇒ 拒派。
+        violations, _warnings = dispatch.precheck_reference_coverage(
+            ["合同要求删除 src/foo.ts 并迁移其调用方。"],
+            ["src/app"], sha, repo_root=repo)
+        assert violations, "「删除 src/foo.ts」式真删除指令被放行了（口子被打开）"
+        assert any("src/foo.ts" in entry for entry in violations), violations
+
+        # 目标在写范围内 ⇒ 放行（不误杀）。
+        violations, _warnings = dispatch.precheck_reference_coverage(
+            ["合同要求删除 src/foo.ts 并迁移其调用方。"],
+            ["src/foo.ts", "src/registry.ts"], sha, repo_root=repo)
+        assert not violations, violations
+
+        # (b) 标识符形态的真删除指令：引用处不在写范围 ⇒ 拒派（既有口径不弱化）。
+        violations, _warnings = dispatch.precheck_reference_coverage(
+            ["合同要求删除 toggle-demo-session 宿主动作并不留死代码。"],
+            ["src/hud/lib/app-actions.ts"], sha, repo_root=repo)
+        assert violations, "「删除 <标识符>」式真删除指令被放行了（口径被弱化）"
+        assert any("src/hud/screens/main-screen.ts" in entry for entry in violations), violations
+
+        # 派单流程级：路径形态的真删除指令 ⇒ 本地拒派且零副作用。
+        spec_file = prompt_file("合同要求删除 src/foo.ts 并迁移其调用方。\n")
+        try:
+            code, _stdout, stderr, reached_discover = run_assign([
+                "assign", "--instance", "wsp_test", "--character", "character_test",
+                "--prompt-file", spec_file, "--base-ref", sha,
+                "--allowed-path", "src/app",
+                "--verification-command", "npm test",
+            ], repo_root=repo)
+            assert code == 2, f"退出码 {code}（预期 2），stderr={stderr}"
+            assert not reached_discover, "真删除指令拒派前不该走到 discover"
+            assert "src/foo.ts" in stderr, stderr
+        finally:
+            os.unlink(spec_file)
+    finally:
+        subprocess.run(["rm", "-rf", repo], check=False)
 
 
 def main():
