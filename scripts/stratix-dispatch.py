@@ -1006,7 +1006,14 @@ def find_identifier_targets(
                 gap = window[:bracketed.start(1)]
                 token = bracketed.group(1)
                 in_allusion = True
-            if window[capture.end(1) if capture else bracketed.end(1)] == "/":
+            token_end = capture.end(1) if capture else bracketed.end(1)
+            # 越界设防（R4）：token 末尾恰好顶到窗口末尾（行尾 / 120 帽截断）时
+            # 无「token 后一字符」可读 ⇒ 按「token 后无 `/`」处理，直连宾语照走
+            # ①路径形态 ②基线命中 ③裸 token 分档的既有判据（判读行为不变），
+            # 不再 IndexError 炸穿 assign 预检。
+            followed_by_slash = (token_end < len(window)
+                                 and window[token_end] == "/")
+            if followed_by_slash:
                 continue  # 路径前缀提及（src/…）—— 交规则表 A8 通道判整条路径。
             has_path_shape = _token_has_path_shape(token)
             hits_baseline = (baseline is not None

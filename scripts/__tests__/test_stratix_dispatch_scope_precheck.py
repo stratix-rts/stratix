@@ -1342,6 +1342,62 @@ def test_r3_pairing_window_requires_verb_adjacency():
         subprocess.run(["rm", "-rf", repo], check=False)
 
 
+def test_r4_line_end_object_does_not_crash_and_path_shaped_still_blocked():
+    """R4 钉①：对象 token 顶到配对窗口末尾（行尾）不崩，真去除对象仍拦。
+
+    缺陷实证（R3 fc4098c3）：token 末尾==窗口末尾时 `window[end]` 越界读，
+    IndexError 炸穿 precheck_reference_coverage → assign 整体崩溃。
+    (a) 行尾路径形态对象（delete-guard.ts 顶行尾）⇒ 不崩，①路径形态判据照走
+        （配对层仍收目标），预检全流程仍拦（真去除口子不因设防而打开）；
+    (b) 对照：token 后有标点 ⇒ 照常判读，行为不变。
+    """
+    # (a) 配对层：行尾路径形态对象仍收目标（判读行为不变）
+    targets, _w = dispatch.find_identifier_targets("- 删除 delete-guard.ts")
+    assert any(token == "delete-guard.ts" for _r, _k, token in targets), \
+        f"行尾路径形态对象丢失：{targets}"
+    # (a) 预检全流程：不崩，且真去除对象（基线已存在、不在写范围内）仍拦
+    repo, sha = make_repo({"delete-guard.ts": "export const guard = 1;\n"})
+    try:
+        violations, _w2 = dispatch.precheck_reference_coverage(
+            ["- 删除 delete-guard.ts"], ["src/**"], sha, repo_root=repo)
+        assert any("delete-guard.ts" in entry for entry in violations), \
+            f"行尾真去除对象没拦（漏真删除）：{violations}"
+    finally:
+        subprocess.run(["rm", "-rf", repo], check=False)
+
+    # (b) 对照：token 后有标点（「删除 useLegacySync（旧同步钩子）」）不崩
+    _t, _w3 = dispatch.find_identifier_targets("- 删除 useLegacySync（旧同步钩子）")
+
+
+def test_r4_line_end_bare_identifier_follows_bare_token_bucket():
+    """R4 钉②：行尾裸标识符（useLegacySync 顶行尾）不按崩溃路径处理。
+
+    缺陷实证同钉①：修复前行尾 token 一律 IndexError。修复后判读必须与
+    R3 既有口径完全一致 —— 直连宾语且像代码符号 ⇒ 既有目标判（case-1 同款，
+    行尾与行中等价）；预检入口（真实崩溃面）不崩、返回面不变形。
+    """
+    # 配对层：行尾判读 == 行中判读（既有判据，不因越界设防而变向）
+    targets_end, _ = dispatch.find_identifier_targets("- 删除 useLegacySync")
+    targets_mid, _ = dispatch.find_identifier_targets(
+        "- 删除 useLegacySync 后清理缓存")
+    assert targets_end == targets_mid, \
+        f"行尾与行中判读不等价：{targets_end} != {targets_mid}"
+    assert any(token == "useLegacySync" for _r, _k, token in targets_end), \
+        f"行尾直连宾语代码符号丢了既有目标判（case-1 口径）：{targets_end}"
+    # 预检入口（真实崩溃面）：不崩，行尾裸标识符照走既有引用面分档 ——
+    # 基线有引用且不在写范围内 ⇒ 既有「引用处越界」拦截（fail-closed 不变）。
+    repo, sha = make_repo({"src/legacy.ts":
+                           "import { useLegacySync } from './legacy-sync';\n"})
+    try:
+        violations, precheck_warnings = dispatch.precheck_reference_coverage(
+            ["- 删除 useLegacySync"], ["docs/**"], sha, repo_root=repo)
+        assert any("useLegacySync" in entry for entry in violations), \
+            f"行尾裸标识符引用面判读变形：{violations}"
+        assert isinstance(precheck_warnings, list), precheck_warnings
+    finally:
+        subprocess.run(["rm", "-rf", repo], check=False)
+
+
 def main():
     tests = [value for name, value in sorted(globals().items())
              if name.startswith("test_") and callable(value)]
