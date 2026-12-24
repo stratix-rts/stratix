@@ -325,6 +325,7 @@ G2 空白豁免（仅 assign 生效；缺省不发送，保持公开默认）：
 STRATIX_MCP_URL 优先参与探测；具备 result/driver/wait 新工具的服务优先于旧服务。
 """
 import argparse
+import functools
 import json
 import os
 import re
@@ -795,6 +796,15 @@ IDENTIFIER_NAME_CHARACTERS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-/")
 IDENTIFIER_COMPOUND_JOINERS = ("-", "_", ".")
 
+# 规则表 R3：括注界定符 —— 动词与裸 token 之间隔着这些字符 ⇒ 那是「括注提及」
+#   （「角色删除守卫单测补全（mission_1798069513340_12 …）」「目录被删（existsSync=
+#   false）」），不是直连宾语 ⇒ 裸 token 只 warn 不拦（零副作用拒派是病灶）。
+IDENTIFIER_ALLUSION_BRACKETS = "([{（【〈«“\"'"
+
+# 规则表 R3：直连宾语的紧邻缝隙 —— 动词与对象之间只允许这些字符（空白 / 开括号
+#   类标点）；隔散文 / 换行 ⇒ 远距，不配对（收敛 ④）。
+IDENTIFIER_PAIR_GAP_PATTERN = r"[ \t\(\[\{（【〈«“\"']{0,8}"
+
 # 规则表 A7：基线路径豁免 —— 目标 token 在基线（base_ref）上命中**已存在的**
 #   文件 / 目录路径时，它是「对既有代码的路径提及」，不是「删除动作点名的标识符」
 #   ⇒ 不按删除对象点名（豁免）。
@@ -812,6 +822,19 @@ IDENTIFIER_COMPOUND_JOINERS = ("-", "_", ".")
 #   A8 不扫引用处：按字面 grep 仓内路径会命中 repo-split manifest / perf 探针 json
 #   等非代码引用处 —— 那正是本单要治的噪声族（放水方向不可取，故只判授权面）。
 PATH_LIKE_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)+")
+
+# 规则表 A9：已知文件后缀词表 —— 「路径形态对象」的第二判据（R3 配对收敛 · 本单）。
+#
+# why：真删除 / 真改名有时只点名纯文件名（「删除 delete-guard.ts」「改名 hud-bar.ts」）
+# 不带目录分隔符 ⇒ 只认「含 /」会漏检（不漏真删除的方向要求）。命中已知
+# 源码 / 文档 / 配置后缀 ⇒ 也算路径形态对象 ⇒ 按删除目标口径判授权面（A8）。
+# 源码里没有现成后缀常量可复用 ⇒ 内置小词表，不引新依赖；未列后缀的裸 token
+# 不受本表影响 —— 走裸 token 只 warn 的通道（见 find_identifier_targets）。
+KNOWN_FILE_SUFFIXES = (
+    ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".md", ".mdx",
+    ".json", ".yaml", ".yml", ".sh", ".bash", ".css", ".scss", ".html",
+    ".sql", ".toml", ".vue", ".rs", ".go", ".txt",
+)
 
 
 def _looks_like_code_identifier(token: str) -> bool:
@@ -865,6 +888,46 @@ def _looks_like_path_token(token: str) -> bool:
     return bool(dot and stem and extension and len(extension) <= 5)
 
 
+def _token_has_path_shape(token: str) -> bool:
+    """对象 token 呈「路径形态」吗（规则表 A9 · 配对收敛的核心判据）。
+
+    两种形态都算：① 含路径分隔符 `/`；② 命中已知文件后缀词表。
+    其余裸 token（裸 mission id / 裸标识符 / 散文名词）一律不算 ⇒ 只 warn 不拦。
+    """
+    if "/" in token:
+        return True
+    return token.lower().endswith(KNOWN_FILE_SUFFIXES)
+
+
+class BaselinePaths:
+    """基线（base_ref）提交上已存在的文件 / 目录路径索引（规则表 A7 复用）。
+
+    路径清单只读一次（git ls-tree -r），后续判定全在内存里做 —— 零额外 git 调用。
+    """
+
+    def __init__(self, repo_root: str, commit: str) -> None:
+        code, out, _err = _run_git(repo_root, ["ls-tree", "-r", "--name-only", commit])
+        self.paths: frozenset[str] = (
+            frozenset(line.strip() for line in out.splitlines() if line.strip())
+            if code == 0 else frozenset())
+
+    @functools.lru_cache(maxsize=1024)
+    def exact_or_prefix_or_basename_hit(self, token: str) -> bool:
+        """token 命中基线已存在路径吗（口径与 baseline_path_hit 一致：精确 /
+
+        目录前缀 / 纯文件名 basename —— 三种都算命中）。
+        """
+        if token in self.paths:
+            return True
+        prefix = token.rstrip("/") + "/"
+        if any(path.startswith(prefix) for path in self.paths):
+            return True
+        if "/" not in token:
+            basename = token.rsplit("/", 1)[-1]
+            return basename in {path.rsplit("/", 1)[-1] for path in self.paths}
+        return False
+
+
 def _is_path_separator_character(character: str) -> bool:
     """路径对象与触发词之间的分隔符：空白与标点。
 
@@ -877,15 +940,39 @@ def _is_path_separator_character(character: str) -> bool:
     return category.startswith("Z") or category.startswith("P")
 
 
-def find_identifier_targets(text: str) -> list[tuple[str, str, str]]:
-    """从合同文本里挑出「点名要删除或改名的标识符」（规则表 A1/A2/A3/A6）。
+def find_identifier_targets(
+        text: str,
+        baseline: "BaselinePaths | None" = None,
+) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """动词-对象配对收敛（规则表 A1/A2/A3/A6/A9 · mission_1798151293645_4 R3）。
 
-    返回 [(规则 id, 类别, 标识符)]，保序去重。识别不出就返回空表（下游 fail-open）。
+    返回 (targets, warnings)：targets 是「确有把握的真删除 / 真改名目标」——
+    [(规则 id, 类别, token)] 保序去重；warnings 是只警示不拦截的裸 token 提及。
+    识别不出就返回空表（下游 fail-open）。
+
+    收敛口径（本单 brief 四条全落实；case-1 既有钉不弱化）：
+      ① 对象呈路径形态（含路径分隔符 /，或命中已知文件后缀词表 —— 规则表 A9）
+         ⇒ 按「真删除 / 真改名目标」判（下游判授权面：目标必须落在写范围内）；
+      ② 对象命中基线（base_ref）上已存在的文件 / 目录路径 ⇒ 同样按真目标判
+         （基线上它真实存在，动词点名它就是冲它去的）；
+      ③ 裸 token（无任何路径形态特征）分两档：
+         · 括注提及（动词与 token 之间隔着括号 / 引号）⇒ 只 warn 不拦 ——
+           两案实证的冤杀形态（「删除（mission_… …）」「被删（existsSync=false）」）；
+         · 直连宾语（紧随触发词，中间只隔空白 / 开括号类标点）且像代码符号
+           （规则表 A3）⇒
+           仍按目标判（既有钉：「删除 toggle-demo-session 宿主动作」须拦）；
+           不像代码符号的散文词（「删除 context」）⇒ 只 warn 不拦 —— 零副作用
+           拒派是病灶；
+      ④ 配对窗口限定「动词紧邻」：对象必须紧随触发词（同括号 / 同行内紧随），
+         跨行或远距不配对（远处的裸 token 不算这个动词的对象）；token 后随 `/`
+         是路径前缀提及（「删除 src/foo.ts」里的 src）⇒ 交 A8 通道判整条路径。
     """
     targets: list[tuple[str, str, str]] = []
-    seen: set[str] = set()
+    warnings: list[str] = []
+    targeted: set[str] = set()
+    warned: set[str] = set()
     if not isinstance(text, str) or not text:
-        return targets
+        return targets, warnings
     for rule_id, kind, verb_pattern in IDENTIFIER_TARGET_RULES:
         for match in re.finditer(verb_pattern, text):
             start, end = match.span()
@@ -894,25 +981,73 @@ def find_identifier_targets(text: str) -> list[tuple[str, str, str]]:
                 continue  # 「不要删除 X」不是删除意图。
             if not _trigger_is_standalone(text, start, end):
                 continue  # 触发词嵌在名字 / 路径里 —— 不是删除动作（规则表 A6）。
-            tail = text[end:end + 64]
+            # 配对窗口（收敛 ④）：对象必须与触发词同行紧邻 ——
+            #   · 直连宾语：紧随触发词，中间只允许空白 / 括注类标点（与 A8 同尺）；
+            #   · 括注提及：同一行内首个「开括号 + token」（「删除守卫单测补全
+            #     （mission_…）」「被删（existsSync=false）」）—— 两案实证形态，
+            #     只作警示线索，不当动词宾语；
+            #   · 隔着散文 / 换行才出现的裸 token —— 远距，不配对也不留痕。
+            line_end = text.find("\n", end)
+            if line_end == -1:
+                line_end = len(text)
+            window = text[end:min(line_end, end + 120)]
             capture = re.match(
-                r"[^A-Za-z0-9]{0,8}?(" + IDENTIFIER_TOKEN_PATTERN + r")", tail)
-            if capture is None:
+                IDENTIFIER_PAIR_GAP_PATTERN + "(" + IDENTIFIER_TOKEN_PATTERN + r")",
+                window)
+            if capture is not None:
+                gap = capture.group(0)[:capture.start(1)]
+                token = capture.group(1)
+            else:
+                bracketed = re.search(
+                    r"[" + IDENTIFIER_ALLUSION_BRACKETS + "]("
+                    + IDENTIFIER_TOKEN_PATTERN + r")", window)
+                if bracketed is None:
+                    continue  # 同行内没有括注对象 —— 远距裸提不配对（收敛 ④）。
+                gap = window[:bracketed.start(1)]
+                token = bracketed.group(1)
+                in_allusion = True
+            token_end = capture.end(1) if capture else bracketed.end(1)
+            # 越界设防（R4）：token 末尾恰好顶到窗口末尾（行尾 / 120 帽截断）时
+            # 无「token 后一字符」可读 ⇒ 按「token 后无 `/`」处理，直连宾语照走
+            # ①路径形态 ②基线命中 ③裸 token 分档的既有判据（判读行为不变），
+            # 不再 IndexError 炸穿 assign 预检。
+            followed_by_slash = (token_end < len(window)
+                                 and window[token_end] == "/")
+            if followed_by_slash:
+                continue  # 路径前缀提及（src/…）—— 交规则表 A8 通道判整条路径。
+            has_path_shape = _token_has_path_shape(token)
+            hits_baseline = (baseline is not None
+                             and baseline.exact_or_prefix_or_basename_hit(token))
+            if has_path_shape or hits_baseline:
+                # 收敛 ①②：路径形态 / 基线已存在路径 ⇒ 真删除 / 真改名目标
+                # （判授权面）。括注里出现的路径形态对象同样是硬信号。
+                if token not in targeted:
+                    targeted.add(token)
+                    targets.append((rule_id, kind, token))
                 continue
-            token = capture.group(1)
-            after = tail[capture.end(1):capture.end(1) + 1]
-            if after == "/":
-                continue  # 路径不是标识符（「删除 src/hud/foo.ts」）。
-            if not _looks_like_code_identifier(token):
+            in_bracket_allusion = any(character in IDENTIFIER_ALLUSION_BRACKETS
+                                      for character in gap)
+            if in_bracket_allusion or not _looks_like_code_identifier(token):
+                # 收敛 ③：裸 token 只 warn 不拦 —— 零副作用拒派是病灶；绝不静默，
+                # 审的人要看得见「为什么没拦」。括注提及（两案实证形态）与散文词
+                # 都落这档。
+                if token not in warned:
+                    warned.add(token)
+                    warnings.append(
+                        f"预检 A：触发词「{match.group(0)}」后随裸 token「{token}」"
+                        f"无路径形态特征（不在已知文件后缀词表、不含路径分隔符、"
+                        f"未命中基线已存在路径）—— 只警示不拦截，不按删除/改名对象处理")
                 continue
-            if token in seen:
-                continue
-            seen.add(token)
-            targets.append((rule_id, kind, token))
-    return targets
+            # 直连宾语 + 代码符号形态 ⇒ 既有口径的目标（case-1 钉：不弱化）。
+            if token not in targeted:
+                targeted.add(token)
+                targets.append((rule_id, kind, token))
+    return targets, warnings
 
 
-def find_name_only_triggers(text: str) -> list[str]:
+def find_name_only_triggers(
+        text: str,
+        baseline: "BaselinePaths | None" = None) -> list[str]:
     """触发词嵌在名字 / 路径里的那些片段（规则表 A6）—— 只作留痕，不是判定依据。
 
     返回长得像仓内路径的片段（纯文件名也算）。这些片段不是「删除动作」，预检 A
@@ -930,6 +1065,8 @@ def find_name_only_triggers(text: str) -> list[str]:
             run = _name_run_around(text, start, end)
             if not run or not _looks_like_path_token(run):
                 continue
+            if baseline is not None and not baseline.exact_or_prefix_or_basename_hit(run):
+                continue  # 基线上不存在的路径片段不留痕（防噪声；绝不静默交给 A9 警告）。
             if run in seen:
                 continue
             seen.add(run)
@@ -937,12 +1074,16 @@ def find_name_only_triggers(text: str) -> list[str]:
     return runs
 
 
-def find_path_removal_targets(text: str) -> list[str]:
+def find_path_removal_targets(
+        text: str,
+        baseline: "BaselinePaths | None" = None) -> list[str]:
     """独立触发词 + 紧邻路径 ⇒ 路径形态的删除目标（规则表 A8）。
 
     返回仓内相对路径清单（保序去重）。只认带目录分隔符的路径形态 —— 纯文件名
     走标识符通道（并由规则表 A7 豁免）：文件名不带目录时无法定位它在基线上的
     位置，判不准就放行（fail-open）。
+    R3 起带基线索引：不命中基线的合成串（manifest 误拼 / 括注后半段）不收 ——
+    零副作用拒派是病灶，判不准不拦（further 拦截交由标识符通道按形态判）。
     """
     targets: list[str] = []
     seen: set[str] = set()
@@ -967,6 +1108,8 @@ def find_path_removal_targets(text: str) -> list[str]:
                 path = path[2:]
             if not path or path in seen:
                 continue
+            if baseline is not None and not baseline.exact_or_prefix_or_basename_hit(path):
+                continue  # 基线上不存在 ⇒ 不是既存路径的删除指令（fail-open 不拦）。
             seen.add(path)
             targets.append(path)
     return targets
@@ -1293,51 +1436,59 @@ def precheck_reference_coverage(texts: list[str], allowed_paths: list[str],
     warnings: list[str] = []
     targets: list[tuple[str, str, str]] = []
     seen_targets: set[str] = set()
-    for text in texts:
-        for target in find_identifier_targets(text):
-            if target[2] in seen_targets:
-                continue
-            seen_targets.add(target[2])
-            targets.append(target)
-    path_targets: list[str] = []
-    seen_path_targets: set[str] = set()
-    for text in texts:
-        for path in find_path_removal_targets(text):
-            if path in seen_path_targets:
-                continue
-            seen_path_targets.add(path)
-            path_targets.append(path)
-    name_only_runs: list[str] = []
-    seen_name_only_runs: set[str] = set()
-    for text in texts:
-        for run in find_name_only_triggers(text):
-            if run in seen_name_only_runs:
-                continue
-            seen_name_only_runs.add(run)
-            name_only_runs.append(run)
-    if not targets and not path_targets and not name_only_runs:
-        return violations, warnings
     root, reason = resolve_repo_root(repo_root)
     if root is None:
         return [], [f"预检 A 跳过：{reason}（fail-open 放行）"]
     commit, reason = resolve_base_commit(root, base_ref)
     if commit is None:
         return [], [f"预检 A 跳过：{reason}（fail-open 放行）"]
+    # 基线路径索引只读一次（R3 配对收敛 ②）：三条判定通道共用，零额外 git 调用。
+    baseline = BaselinePaths(root, commit)
     # 规则表 A6 留痕：触发词嵌在名字 / 路径里 ⇒ 那是名字不是删除动作（不拦，但留痕）。
+    name_only_runs: list[str] = []
+    seen_name_only_runs: set[str] = set()
+    for text in texts:
+        for run in find_name_only_triggers(text, baseline):
+            if run in seen_name_only_runs:
+                continue
+            seen_name_only_runs.add(run)
+            name_only_runs.append(run)
     for run in name_only_runs:
         hit = "，在基线上命中已存在的文件 / 目录路径" \
-            if baseline_path_hit(root, commit, run) else ""
+            if baseline.exact_or_prefix_or_basename_hit(run) else ""
         warnings.append(
             f"预检 A：删除 / 改名触发词出现在名字 / 路径「{run}」内{hit}"
             f" —— 那是名字不是删除动作，不按删除动作点名的对象")
+    # R3 配对收敛：动词-对象配对先于引用扫描 —— 收集真目标与裸 token 警告。
+    path_targets: list[str] = []
+    seen_path_targets: set[str] = set()
+    for text in texts:
+        for path in find_path_removal_targets(text, baseline):
+            if path in seen_path_targets:
+                continue
+            seen_path_targets.add(path)
+            path_targets.append(path)
+    for text in texts:
+        text_targets, text_warnings = find_identifier_targets(text, baseline)
+        for target in text_targets:
+            if target[2] in seen_targets:
+                continue
+            seen_targets.add(target[2])
+            targets.append(target)
+        for entry in text_warnings:
+            if entry not in warnings:
+                warnings.append(entry)
     normalized_allowed = [
         normalized for entry in allowed_paths
         if (normalized := _normalize_scope_entry(entry))
     ]
     for rule_id, kind, identifier in targets:
-        # 规则表 A7：目标 token 命中基线上已存在的文件 / 目录路径 ⇒ 那是既有代码的
-        # 路径提及，不是「删除动作点名的对象」⇒ 豁免（不拿它去 grep 引用处）。
-        if _looks_like_path_token(identifier) and baseline_path_hit(root, commit, identifier):
+        # 规则表 A7（R3 重述）：目标 token 命中基线上已存在的文件 / 目录路径 ⇒
+        # 那是既有代码的路径提及，不是「删除动作点名的引用扫描对象」⇒ 豁免
+        # （不拿它去 grep 引用处）。R3 起路径形态 / 基线命中目标在下方 A8 桥接段
+        # 判授权面 —— 豁免的是「grep 引用处」，不是「删除目标越界判定」。
+        if _looks_like_path_token(identifier) and \
+                baseline.exact_or_prefix_or_basename_hit(identifier):
             warnings.append(
                 f"预检 A：目标「{identifier}」在基线 {base_ref} 上命中已存在的文件 / 目录路径"
                 f" —— 那是既有代码的路径提及，不按删除动作点名的对象（豁免）")
@@ -1365,8 +1516,18 @@ def precheck_reference_coverage(texts: list[str], allowed_paths: list[str],
                 f"标识符「{identifier}」（{kind} · 规则 {rule_id}）在基线 {base_ref} 上的引用处"
                 f"不在写范围内：{'、'.join(uncovered)}")
     # 规则表 A8：真删除指令（路径形态）—— 删除目标本身必须在写范围内。
+    # R3 桥接段：标识符通道收进来的路径形态 / 基线命中目标并入同一清单 ——
+    # 「删除 delete-guard.ts」（纯文件名，A9 词表）与「删除 src/foo.ts」（带目录）
+    # 同尺判授权面，路径形态的真目标不再漏判（不漏真删除）。
+    # 桥接条件 = 配对判定放行的同一条（路径形态或基线命中）：裸 token 已在
+    # find_identifier_targets 里降级成警告，根本进不了 targets。
+    for identifier in (candidate for _, _, candidate in targets
+                       if candidate not in path_targets):
+        if _token_has_path_shape(identifier) or \
+                baseline.exact_or_prefix_or_basename_hit(identifier):
+            path_targets.append(identifier)
     for path in path_targets:
-        if not baseline_path_hit(root, commit, path):
+        if not baseline.exact_or_prefix_or_basename_hit(path):
             warnings.append(
                 f"预检 A：删除目标「{path}」在基线 {base_ref} 上不存在 —— 无可删对象，"
                 f"放行（fail-open）")
