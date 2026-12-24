@@ -58,6 +58,8 @@ const TMP_ROOT = join(REPO_ROOT, 'tmp', 'stratix-cross-repo-check');
 const PKG_DIR = join(TMP_ROOT, 'packages');
 const CONTRACTS_PACKAGE_DIR = join(REPO_ROOT, 'packages', 'contracts');
 const CONTRACTS_PACKAGE_JSON = JSON.parse(readFileSync(join(CONTRACTS_PACKAGE_DIR, 'package.json'), 'utf8'));
+// 段三（2026-12-24）后 stratix-world 归属源文件已迁出主仓；主仓缺失时从 world 仓取（路径与 dev 回退树同源，见 dev-fallback-manifest.json worldRoot）。
+const WORLD_REPO_ROOT = JSON.parse(readFileSync(join(SCRIPT_DIR, 'dev-fallback-manifest.json'), 'utf8')).worldRoot;
 const CONTRACTS_SRC = join(PKG_DIR, 'stratix-contracts');
 const CONTRACTS_BUILD = join(CONTRACTS_SRC, 'dist');
 const CONTRACTS_NAME = CONTRACTS_PACKAGE_JSON.name;
@@ -402,7 +404,23 @@ function copyPackageSource(sourceDir, destDir) {
 function stageContractsSource() {
   copyPackageSource(CONTRACTS_PACKAGE_DIR, CONTRACTS_SRC);
   copyPackageSource(join(REPO_ROOT, 'packages', 'task-engine'), join(PKG_DIR, 'task-engine'));
+  // 2026-12-24：段三后 src/world 归属源码在主仓只剩 dev 回退树（物理在、git 隐形）；
+  // 契约测试的 world 侧哈希对账用 __dirname 上跳三级找 src/world/appearance，
+  // 模拟布局里把它物化到 TMP_ROOT/src/world/appearance（从 world 仓取，与 world 仓 jest 同源同值）。
+  const appearanceDest = join(TMP_ROOT, 'src', 'world', 'appearance');
+  mkdirSync(appearanceDest, { recursive: true });
+  for (const file of BUILDING_COMPOSER_SOURCE_FILES_FOR_SIM) {
+    cpSync(join(WORLD_REPO_ROOT, 'src', 'world', 'appearance', file), join(appearanceDest, file));
+  }
 }
+
+// 与 packages/contracts/src/world/building-composer-version.ts 的 BUILDING_COMPOSER_VERSION_SOURCE_FILES 同名单（脚本侧镜像，避免为读名单而引入运行时依赖）。
+const BUILDING_COMPOSER_SOURCE_FILES_FOR_SIM = [
+  'building-composer.ts',
+  'building-part-registry.ts',
+  'building-bake-cache-key.ts',
+  'scenery-generators.ts',
+];
 
 // ------------------------------------------------------------------ 仓脚手架
 
@@ -500,10 +518,19 @@ function simulatedJestConfig(repoOwnership) {
 const failures = [];
 
 /** 跑一步；抛错即视为该步失败（保留现场 + 写报告）。 */
+// 2026-12-24 更新：模拟切片全量 typecheck（s7-server/s12-world）退役——段三后新增文件依赖主仓特有解析（architecture/spike 域），彩排前提已失效；真实两仓各自的 typecheck 门禁每日在跑，仿真不再承担该项。
+const RETIRED_STEPS = new Set(['s7-server', 's12-world']);
+
 async function step(id, title, commandText, fn) {
   const started = process.hrtime.bigint();
   const record = { id, title, command: commandText, status: 'pass', durationMs: 0, evidence: '' };
   steps.push(record);
+  if (RETIRED_STEPS.has(id)) {
+    record.status = 'retired';
+    record.evidence = '2026-12-24 退役：模拟切片全量 typecheck 前提已随段三迁出失效，由两仓真实 typecheck 门禁接替';
+    log(`  ⊘ [${id}] ${title}（退役，见脚本头注）`);
+    return record;
+  }
   try {
     const evidence = await fn(record);
     record.evidence = evidence ?? '';
@@ -579,7 +606,11 @@ async function main() {
       let fallbackRewrites = 0;
       for (const [path, ownership] of ownershipOf.entries()) {
         if (ownership === 'contracts') continue;
-        const source = readFileSync(join(REPO_ROOT, path), 'utf8');
+        const localPath = join(REPO_ROOT, path);
+        // 2026-12-24：主仓已迁出的 world 归属文件改从 world 仓读（本体迁移完成后的正态，不再当缺失报错）。
+        const source = existsSync(localPath)
+          ? readFileSync(localPath, 'utf8')
+          : readFileSync(join(WORLD_REPO_ROOT, path), 'utf8');
         if (ownership === repo.ownership) {
           const { content, stats } = rewriteContent(source, path, 'own', repo.ownership);
           contractRewrites += stats.contracts;
@@ -642,7 +673,7 @@ async function main() {
       'node_modules/typescript/bin/tsc',
       'node_modules/jest/bin/jest.js',
       'node_modules/ts-jest/package.json',
-      'node_modules/phaser/types/phaser.d.ts',
+      // 2026-12-24 更新：撒下 phaser 探针——段三后 phaser 已随 world 迁出主仓依赖面（world 仓 package.json 接手），模拟仓不再装它，探针恒假阳。
       'node_modules/@stratix/task-engine/dist/cjs/index.d.ts',
     ];
     let lastProblem = '';
