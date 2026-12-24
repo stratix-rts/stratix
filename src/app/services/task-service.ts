@@ -1017,10 +1017,16 @@ export interface RateLimitBreakerOptions {
    */
   readonly quotaMaxCooldownMs?: number;
   /**
-   * 配额冷却的**默认窗口**（ms；缺省 5h）—— @since task_248。
+   * 配额冷却的**默认窗口**（ms；**生产缺省 45 分钟**）—— @since task_248；
+   *   @since task_1798078688024_14（生产缺省从「写死的 5h」改为**可配置**，缺省 45 分钟）。
    *
-   * why 5h：owner 事实是「MiniMax Token Plan 采用 5 小时滚动窗口」⇒ 上游没给恢复时间时，
-   *   保守下界就是等满一整个窗口（宁可多等也别提前放行去再撞一次额度）。
+   * why 5h 那套不再是生产缺省：owner 事实是「MiniMax Token Plan 采用 5 小时滚动窗口」，
+   *   但**上游没给恢复时刻**时，这个窗口只是**猜测** —— 真机 2026-12-24 09:31 实证：
+   *   429 的 payload 里 `rateLimits=null`（无 reset 信息），真实窗口 ≈10 分钟就恢复，
+   *   盲等 5 小时白丢整条车道。猜测的上界不该是 5 小时 ⇒ 生产缺省 45 分钟
+   *   （可由 `STRATIX_QUOTA_COOLDOWN_MS` 覆盖，见 {@link RATE_LIMIT_QUOTA_COOLDOWN_DEFAULT_MS}）。
+   *
+   * 上游给了恢复时刻（`resetAt` / `retryAfterMs`）⇒ **仍优先用上游的值**（既有语义零改动）。
    */
   readonly quotaDefaultCooldownMs?: number;
   /** 配额连续耗尽的退避倍数（缺省 2）—— 再耗尽要更久，但受 24h 上限封顶（有界）。 */
@@ -2454,6 +2460,27 @@ export const STRATIX_CHANNEL_HEARTBEAT_UNAVAILABLE_THRESHOLD_ENV =
   'STRATIX_CHANNEL_HEARTBEAT_UNAVAILABLE_THRESHOLD';
 
 /**
+ * **配额冷却终点**的环境变量名（ms）—— @since task_1798078688024_14。
+ *
+ * why 单独一个口：配额耗尽且**上游没给恢复时刻**时，冷却终点原本是**写死的 5 小时**
+ *   （MiniMax Token Plan 滚动窗口的保守下界）—— 真机 2026-12-24 09:31 实证：
+ *   上游 429 的 payload 里 `rateLimits=null`（**没有** reset 信息），真实窗口 ≈10 分钟就恢复，
+ *   盲等 5 小时白丢整条车道（claude-code + minimax 共用额度 ⇒ 全组拒收到 14:31）。
+ *   冷却终点改由**部署侧**给 ⇒ 换机器 / 换额度周期不用改代码。
+ */
+export const STRATIX_QUOTA_COOLDOWN_MS_ENV = 'STRATIX_QUOTA_COOLDOWN_MS';
+
+/**
+ * 配额冷却终点的**缺省窗口**（ms；45 分钟）—— @since task_1798078688024_14。
+ *
+ * why 45 分钟：上游没给恢复时刻时，冷却终点**是猜测** —— 猜测的上界不该是 5 小时
+ *   （宁可早一点探活，也不该把整条车道封死半天）。45 分钟是「够长到不像在撞额度、
+ *   又短到一次事故不至于丢掉大半天的车道」的折中；可由
+ *   {@link STRATIX_QUOTA_COOLDOWN_MS_ENV} 覆盖。
+ */
+export const RATE_LIMIT_QUOTA_COOLDOWN_DEFAULT_MS = 45 * 60 * 1000;
+
+/**
  * 读一个**非负整数**环境变量（纯函数）。
  *
  * 口径：未设置 / 空串 / 全空白 / **不是合法数字** ⇒ `undefined`（**不抛**）。
@@ -2476,13 +2503,37 @@ function readNonNegativeIntEnv(
 }
 
 /**
- * 从环境变量读熔断器参数（@since task_260；@since mission_1797720454678_8 增心跳配置面）。
+ * 读**配额冷却终点**的环境变量（纯函数）—— @since task_1798078688024_14。
+ *
+ * 口径：未设置 / 空串 / 全空白 / 不是数字 / **非正数** ⇒ 回退**缺省窗口**（45 分钟）。
+ *
+ * why 配错不抛：环境变量是**部署侧**输入（与心跳那四个 env 同纪律）——
+ *   笔误 ⇒ 走缺省窗口（照样是「会自己到期」的安全值），而不是把整个 gateway 拉不起来。
+ * why 非正数也算错：冷却终点 ≤ now ⇒ 立刻放行去**再撞一次**额度 ⇒ 必须回退。
+ */
+export function quotaCooldownMsFromEnv(
+  env: Readonly<Record<string, string | undefined>> | undefined
+): number {
+  const raw = env?.[STRATIX_QUOTA_COOLDOWN_MS_ENV];
+  if (raw === undefined) return RATE_LIMIT_QUOTA_COOLDOWN_DEFAULT_MS;
+  const text = raw.trim();
+  if (text === '' || !/^\d+$/.test(text)) return RATE_LIMIT_QUOTA_COOLDOWN_DEFAULT_MS;
+  const value = Number(text);
+  if (!Number.isSafeInteger(value) || value <= 0) return RATE_LIMIT_QUOTA_COOLDOWN_DEFAULT_MS;
+  return value;
+}
+
+/**
+ * 从环境变量读熔断器参数（@since task_260；@since mission_1797720454678_8 增心跳配置面；
+ * @since task_1798078688024_14 增配额冷却终点配置面）。
  *
  * 口径：
- *   - 未设置 / 空串 / 全空白 ⇒ `{ quotaGroups: [] }` ⇒ **行为与今天逐字一致**（不分组）；
+ *   - 未设置 / 空串 / 全空白 ⇒ `{ quotaGroups: [] }` ⇒ **不分组**；
  *   - 配错（未知 kind / 单成员组 / 成员重复）⇒ **抛 Error**（不静默忽略 ——
  *     配错等于「额度没了却还以为通道是通的」）；
- *   - **心跳配置面**（四个 env）：值不是非负整数 ⇒ **忽略该项**（回落缺省档，不抛）。
+ *   - **心跳配置面**（四个 env）：值不是非负整数 ⇒ **忽略该项**（回落缺省档，不抛）；
+ *   - **配额冷却终点**（`STRATIX_QUOTA_COOLDOWN_MS`）：值缺失 / 非数字 / 非正数
+ *     ⇒ 回退**缺省窗口**（45 分钟）—— 只影响「上游没给恢复时刻」的那一档冷却终点。
  *
  * why 是 env 而不是配置文件：本机 `claude-code` 与 `minimax` 共用同一个 MiniMax
  *   Token Plan，这个事实**因机器而异** —— 换台机器额度就不是同一份了，
@@ -2500,6 +2551,10 @@ export function rateLimitBreakerOptionsFromEnv(
   );
   return {
     quotaGroups: parseRateLimitQuotaGroups(env?.STRATIX_RATE_LIMIT_QUOTA_GROUPS, AGENT_KINDS),
+    // 配额冷却终点（**上游没给恢复时刻**时的那一档）—— 缺省 45 分钟，可由 env 覆盖。
+    //   why 放在这里而不是熔断器内部：这个函数就是**生产组合根读 env 的那道口**
+    //   （组合根不注入熔断器参数 ⇒ 这里出来的就是生产实际拿到的参数）。
+    quotaDefaultCooldownMs: quotaCooldownMsFromEnv(env),
     ...(baseIntervalMs !== undefined ? { heartbeatBaseIntervalMs: baseIntervalMs } : {}),
     ...(maxIntervalMs !== undefined ? { heartbeatMaxIntervalMs: maxIntervalMs } : {}),
     ...(minIntervalMs !== undefined ? { heartbeatMinIntervalMs: minIntervalMs } : {}),
