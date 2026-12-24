@@ -40,6 +40,7 @@
  * @since v3.44（task_090）
  */
 
+import { mergeNodeOptions } from './heap-budget';
 import { preflightMiseTrackedConfigs } from './mise-tracked-configs';
 import type {
   NativePreflightCommand,
@@ -67,6 +68,20 @@ export interface SpawnEnvSources {
   readonly hostEnv?: Readonly<Record<string, string | undefined>> | undefined;
   /** STRATIX_CLI_ENV 的原始串（缺省取主进程 env 里的同名变量）。 */
   readonly jsonEnv?: string | undefined;
+  /**
+   * **V8 堆预算（MB）**（@since task_1798080294260_21）——
+   *   给了就把 `--max-old-space-size=<MB>` 并进 `NODE_OPTIONS`（预算唯一、别的旗标保留）。
+   *
+   * why 要在这里注入（worker 侧）：Node 按**整机内存**自估堆上限，而 worker 被关进
+   *   3 GiB 的 cgroup（./cgroup-limit.ts）⇒ 堆比硬限还大 ⇒ CLI 自己派生的
+   *   npm / jest / tsc 子进程在堆里撞墙 ⇒ V8 `FatalProcessOutOfMemory` ⇒ **SIGABRT + coredump**
+   *   （真机 2026-12-23：约 55 次 node coredump 全是这个形态，见
+   *   reports/ops/2026-12-23-worker-gate-node-oom.md）。注入堆预算 ⇒ 撞 V8 的**软墙**
+   *   （可控的命令失败），不是内核的**硬墙**（coredump + 桌面崩溃通知 + 原样重试连撞）。
+   *   预算值由调用方从**同一份** worker 内存预算事实推导（./heap-budget.ts）——
+   *   本模块只负责拼 env，不自己算预算（不发明第二份事实源）。
+   */
+  readonly heapBudgetMb?: number | undefined;
   /**
    * **mise tracked-configs 免跟踪注入项**（@since task_1797267467672_83）——
    *   键名与值由 mise-tracked-configs.ts 的预检结论给出（当前只有 `MISE_STATE_DIR`）。
@@ -166,6 +181,17 @@ export function assembleSpawnEnv(sources: SpawnEnvSources = {}): SpawnEnvAssembl
     env[key] = value;
   }
 
+  // —— 第 0 级：V8 堆预算（@since task_1798080294260_21）——
+  //   与 mise 免跟踪同级（正确性闸，赢过上面的来源）：堆预算是**安全闸**（撞软墙不撞硬墙），
+  //   不许被顺带顶掉；但用户 NODE_OPTIONS 里的**其它**旗标保留（意图不丢）。
+  if (
+    typeof sources.heapBudgetMb === 'number' &&
+    Number.isFinite(sources.heapBudgetMb) &&
+    sources.heapBudgetMb > 0
+  ) {
+    env.NODE_OPTIONS = mergeNodeOptions(env.NODE_OPTIONS, Math.floor(sources.heapBudgetMb));
+  }
+
   return { env, warnings };
 }
 
@@ -203,6 +229,16 @@ export interface ResolveSpawnEnvOptions {
    *   生产装配在 runtime 调用处（见 runtime.ts：注入真实探测器 + 这条命令行）。
    */
   readonly nativePreflight?: NativePreflightRequest | undefined;
+  /**
+   * **V8 堆预算（MB）**（@since task_1798080294260_21）——
+   *   给了就把 `--max-old-space-size=<MB>` 并进 `NODE_OPTIONS`（预算唯一、别的旗标保留）。
+   *
+   * why 在这一层：CLI 进程自己派生的 npm / jest / tsc 子进程**继承**它的 env ⇒
+   *   预算一次注入 ⇒ CLI 跑的门禁命令全部拿到（worker 侧 coredump 的根因面）。
+   *   缺省不给（undefined）⇒ env 逐字不变（既有调用方零影响）。
+   *   预算值由调用方从同一份 worker 内存预算事实推导（./heap-budget.ts）。
+   */
+  readonly heapBudgetMb?: number | undefined;
 }
 
 /**
@@ -236,6 +272,9 @@ export function resolveSpawnEnv(
     extra,
     hostEnv: processEnv,
     jsonEnv: processEnv[CLI_ENV_JSON_VAR],
+    // 堆预算进**组装源**（不是后面补写）⇒ 早退路径（preflight 未开）与
+    //   mise 免跟踪重组装路径都带着它（口径一致，不分叉）。
+    ...(options.heapBudgetMb !== undefined ? { heapBudgetMb: options.heapBudgetMb } : {}),
   };
   const base = assembleSpawnEnv(sources);
 

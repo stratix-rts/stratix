@@ -78,7 +78,8 @@ import { readFileSync } from 'fs';
 
 import { resolveTaskExecutionEnv, type TaskExecutionEnvironment } from '../task-execution-environment';
 
-import { WORKER_CGROUP_PATH_ENV_VAR } from './cgroup-limit';
+import { resolveWorkerMemoryLimitConfig, WORKER_CGROUP_PATH_ENV_VAR } from './cgroup-limit';
+import { resolveWorkerHeapBudgetMb } from './heap-budget';
 import {
   agentSenderProcessName,
   createDeathEvidenceProbe,
@@ -1157,8 +1158,28 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       // 拼不出命令行 ⇒ 探不了（fail-open 放行 + 一行日志；真正的 spawn 仍会照旧报那个错）。
       logger(`[cli-transport] native 依赖预检跳过：拼不出命令行（${describe(error)}）`);
     }
+    // —— worker 侧 V8 堆预算（@since task_1798080294260_21）——
+    //   根因（reports/ops/2026-12-23-worker-gate-node-oom.md）：Node 按**整机内存**自估堆上限，
+    //   而 worker 被关进 3 GiB 的 cgroup ⇒ CLI 自己派生的 npm / jest / tsc 在堆里撞墙 ⇒
+    //   V8 `FatalProcessOutOfMemory` ⇒ SIGABRT + coredump（真机 7 天约 55 次 node coredump）。
+    //   预算从**同一份** worker 内存预算事实推导（./cgroup-limit.ts 的限额配置），
+    //   封顶在硬限之下 ⇒ 撞 V8 的软墙（可控失败），不撞内核的硬墙（coredump）。
+    //   显式环境变量（STRATIX_HEAP_BUDGET_MB / STRATIX_HEAP_MEMORY_TIER）压过推导（见 ./heap-budget.ts）。
+    //   预算的**事实来源**：worker 的 cgroup 限额配置（同一份 —— cgroup-limit.ts 解析的
+    //   worker-cgroup-limit 配置 / 环境变量）；限额关掉时按「硬限未知」处理（保守档）。
+    //   只在**任务执行**路径注入（口径同本文件的「任务执行 vs 普通聊天」分界）：
+    //   普通聊天跑在网关自己的 cgroup 里（没有 3 GiB 那种硬限）⇒ 不改它的 env（零影响）。
+    const workerMemoryLimit = resolveWorkerMemoryLimitConfig({ env: process.env });
+    const workerHeapBudgetMb =
+      executionEnvironment !== undefined
+        ? resolveWorkerHeapBudgetMb({
+            workerMemoryMaxBytes: workerMemoryLimit.enabled ? workerMemoryLimit.memoryMaxBytes : null,
+            platform: process.platform,
+          })
+        : undefined;
     const envAssembly = resolveSpawnEnv(effective.env, {
       fallbackDirs: resolveMiseFallbackDirs(executionEnvironment),
+      ...(workerHeapBudgetMb !== undefined ? { heapBudgetMb: workerHeapBudgetMb } : {}),
       // —— 预检只在**任务执行**路径启用（@since task_1797268523202_91）——
       //   只读 HOME 是 worker / 任务环境的特征；普通聊天跑在用户自己的 HOME 下，
       //   不该被改 env。口径与 runtime 既有的「任务执行 vs 普通聊天」分界一致。

@@ -39,7 +39,27 @@
  *   否则按 env → <仓>/stratix-world → <仓父目录>/stratix-world 探测，命中才注入。
  *   **不命中就不注入** —— 门禁 env 与今天逐字一致，不掩盖真红。
  *
- * @since SAC C07（门禁执行器、保护路径、返修轮）；沙箱形态：@since SAC B06b。
+ * ============ 门禁内存预算（A / B / C · @since task_1798080294260_21）============
+ *   根因（reports/ops/2026-12-23-worker-gate-node-oom.md）：Node 按**整机内存**自估 V8 堆上限
+ *   （≈4.3 GiB），而 worker 侧有 3 GiB 的 cgroup 硬限 ⇒ 门禁命令（tsc / eslint / jest）在堆里
+ *   撞墙 ⇒ V8 `FatalProcessOutOfMemory` ⇒ SIGABRT + coredump（不是干净的失败）。
+ *   本文件按报告 §5 A/B/C + §6 跨平台专节落地：
+ *   A. **堆预算注入**：`NODE_OPTIONS=--max-old-space-size=<MB>` 是三平台一致的主抓手（不依赖
+ *      cgroup / Job Object）⇒ 撞的是 V8 的软墙（可控失败），不是内核的硬墙（coredump）。
+ *      注入点在**门禁命令 spawn 的 env 组装处**（buildGateEnv / 缺省执行口）。
+ *   B. **门禁分类 × 内存档**：重门禁（typecheck / 全量 test）与轻门禁（lint / 格式）给不同的堆预算；
+ *      预算再按已知硬限封顶（硬限 - 非堆预留）。
+ *   C. **OOM 分类 + 退避**：逐条门禁按文本特征 + 退出码事实分类（heap_oom / cgroup_oom / timeout …），
+ *      资源性失败**不做原样立即重试**：预算还能升 ⇒ 下一轮换更大的预算（升档依据 = 上一轮的
+ *      OOM 证据，同一份事实不另立状态）；预算已到顶 ⇒ 标「需更大内存档」交调度层（转副驾）。
+ *   跨平台：堆预算**显式化**（`<dataDir>/gate-memory.json` / 环境变量）+ **平台能力探测优雅降级**
+ *      （Linux cgroup v2 有硬限；Windows Job Object 本仓未实现、macOS 无机制 ⇒ 只注入堆预算，
+ *      并把降级写进证据与日志，不静默）。
+ *   诊断（E）：退出码 / 超时 / 分类码 / 逐条堆预算 / 门禁所在 cgroup 的 memory.events 落进
+ *      `gates.json`（既有证据面，不新造文件）。
+ *
+ * @since SAC C07（门禁执行器、保护路径、返修轮）；沙箱形态：@since SAC B06b；
+ *   内存预算 / OOM 分类：@since task_1798080294260_21。
  */
 
 import { execFile, spawn } from 'child_process';
@@ -72,6 +92,25 @@ import {
   pipelineAfterGatesPassed,
 } from '../../core/task/worker-result';
 
+import {
+  CGROUP_ROOT_DEFAULT,
+  readSelfCgroupPath,
+  readWorkerCgroupEvidence,
+  resolveWorkerMemoryLimitConfig,
+  WORKER_CGROUP_LIMIT_CONFIG_FILE,
+} from './cli-transport/cgroup-limit';
+import {
+  classifyGateWorkload,
+  detectMemoryHardLimitCapability,
+  HEAP_BUDGET_ENV_VAR,
+  HEAP_MEMORY_TIER_ENV_VAR,
+  mergeNodeOptions,
+  resolveHeapBudgetPlan,
+  type HeapBudgetPlan,
+  type GateMemoryTier,
+  type GateWorkloadClass,
+  type MemoryHardLimitCapability,
+} from './cli-transport/heap-budget';
 import { killTree } from './cli-transport/node-process';
 import {
   buildPidNamespaceInvocation,
@@ -108,6 +147,23 @@ const FAILURE_QUESTION_MAX_CODE_POINTS = 2000;
 const SAFE_TASK_ID = /^[A-Za-z0-9_-]+$/;
 
 export type { DeliveryGateOutcome, DeliveryGatePipelineInput, GateGitRunner } from './delivery-gate';
+
+// 堆预算的**单一事实源**在 ./cli-transport/heap-budget.ts（门禁侧与 worker 侧共用同一张表与
+// 同一条解析链）；这里只做再导出 ⇒ 消费方的 import 路径与语义不变。
+export {
+  classifyGateWorkload,
+  detectMemoryHardLimitCapability,
+  HEAP_BUDGET_ENV_VAR,
+  HEAP_MEMORY_TIER_ENV_VAR,
+  mergeNodeOptions,
+  resolveHeapBudgetPlan as resolveGateMemoryPlan,
+} from './cli-transport/heap-budget';
+export type {
+  HeapBudgetPlan as GateMemoryPlan,
+  GateMemoryTier,
+  GateWorkloadClass,
+  MemoryHardLimitCapability,
+} from './cli-transport/heap-budget';
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -193,11 +249,164 @@ async function loadWorldConfig(
 /**
  * 门禁命令的 env 白名单（SAC B06b · REVIEW3 R3-04）：门禁跑的是 **worker 写的代码**，
  *   以前带着网关进程的**完整环境变量**在沙箱外跑（凭据、令牌、内部地址全在里头）。
- *   沙箱形态下只给这四个：PATH（找 npm/npx）、HOME（npm 缓存与配置）、LANG（字符集）、
- *   TMPDIR（临时文件；缺省钉 `<dataDir>/tmp`，那也在可写白名单里）。
+ *   沙箱形态下只给这五个：PATH（找 npm/npx）、HOME（npm 缓存与配置）、LANG（字符集）、
+ *   TMPDIR（临时文件；缺省钉 `<dataDir>/tmp`，那也在可写白名单里）、
+ *   NODE_OPTIONS（**堆预算旗标**；@since task_1798080294260_21 —— 值由本模块算出来，
+ *   不继承宿主的，见 buildGateEnv 的说明）。
  *   另加命令自带的 `SAC_*` 注入（基点提交号 / 任务 id / 改动清单文件路径）。
  */
-export const GATE_ENV_WHITELIST: readonly string[] = Object.freeze(['PATH', 'HOME', 'LANG', 'TMPDIR']);
+export const GATE_ENV_WHITELIST: readonly string[] = Object.freeze([
+  'PATH',
+  'HOME',
+  'LANG',
+  'TMPDIR',
+  'NODE_OPTIONS',
+]);
+
+// ============================================================================
+// 门禁内存预算（A / B / C 的同一条链；@since task_1798080294260_21）
+// ---------------------------------------------------------------------------
+// 根因（reports/ops/2026-12-23-worker-gate-node-oom.md）：Node 按**整机内存**自估 V8 堆上限
+//   （≈4.3 GiB），而 worker 侧有 3 GiB 的 cgroup 硬限 ⇒ 门禁命令（tsc / eslint / jest）
+//   在堆里撞墙 ⇒ V8 `FatalProcessOutOfMemory` ⇒ SIGABRT + coredump（不是干净的失败）。
+// 修法（报告 §5 A/B/C + §6 跨平台专节）：
+//   A. **堆预算注入**：`NODE_OPTIONS=--max-old-space-size=<MB>` 是**三平台一致**的主抓手
+//      （不依赖 cgroup / Job Object）⇒ 堆超限时 V8 在堆内提前 GC 或报 JS 堆 OOM，
+//      失败形态从「SIGABRT coredump」变成可控的命令失败。
+//   B. **门禁分类 × 内存档**：重门禁（typecheck / 全量 test）要得多、轻门禁（lint / 格式）要得少；
+//      预算再按**已知硬限**封顶（硬限 - 非堆预留）⇒ 预算永远小于硬限，撞的是 V8 的软墙不是内核的硬墙。
+//   C. **OOM 分类 + 退避**：识别 V8 堆 OOM / cgroup OOM ⇒ 标资源性失败；
+//      资源性失败**不做原样立即重试**（预算能升 ⇒ 下一轮换更大的预算；已到顶 ⇒ 标「需更大内存档」交调度层）。
+// 跨平台（§6）：堆预算**显式配置 + 平台能力探测优雅降级** —— Linux 有 cgroup v2 硬限；
+//   Windows 的 Job Object **本仓未实现**（⇒ 只注入堆预算，靠调度并发控制）；
+//   macOS 无 per-process 硬内存限（⇒ 同上）。降级**必须留痕**，不许静默。
+// ============================================================================
+
+/** V8 堆耗尽的文本特征（Node / V8 的原始措辞；分类靠它，不靠猜）。 */
+const HEAP_OOM_PATTERN =
+  /javascript heap out of memory|reached heap limit|allocation failed|fatalprocessoutofmemory|heap out of memory|out of memory.*heap/i;
+
+/** 内核 / cgroup 杀进程的文本特征（MEMCG 超限 ⇒ SIGKILL；措辞随内核版本变）。 */
+const CGROUP_OOM_PATTERN =
+  /memory cgroup out of memory|out of memory: killed process|oom-kill|oom_kill/i;
+
+/** 门禁失败的分类码（C：OOM 失败分类）。 */
+export type GateFailureClass =
+  | 'heap_oom'
+  | 'cgroup_oom'
+  | 'timeout'
+  | 'killed'
+  | 'spawn_failed'
+  | 'nonzero_exit'
+  | 'none';
+
+/**
+ * 门禁失败的分类（C：OOM 失败分类码）。
+ * 口径：**只认文本特征 + 退出码/信号事实**，不猜。
+ * @returns 分类码 + 是否资源性失败（资源性失败不做原样立即重试）。
+ */
+export function classifyGateFailure(input: {
+  readonly exit: number | null;
+  readonly timedOut: boolean;
+  readonly output: string;
+}): { readonly code: GateFailureClass; readonly resourceExhausted: boolean } {
+  const output = input.output ?? '';
+  if (input.timedOut) return { code: 'timeout', resourceExhausted: false };
+  if (HEAP_OOM_PATTERN.test(output)) return { code: 'heap_oom', resourceExhausted: true };
+  if (CGROUP_OOM_PATTERN.test(output)) return { code: 'cgroup_oom', resourceExhausted: true };
+  if (output.includes('进程启动失败')) return { code: 'spawn_failed', resourceExhausted: false };
+  if (input.exit === null) {
+    // 被信号杀死：退出码是 null。shell 的措辞是 `Killed` ⇒ 多半是内核 OOM 杀的（MEMCG 超限）。
+    if (/killed/i.test(output)) return { code: 'cgroup_oom', resourceExhausted: true };
+    return { code: 'killed', resourceExhausted: false };
+  }
+  if (input.exit !== 0) return { code: 'nonzero_exit', resourceExhausted: false };
+  return { code: 'none', resourceExhausted: false };
+}
+
+/** 显式堆预算 / 内存档的运行时配置文件名（落在 `<dataDir>`，不进 git；免重启调预算的入口）。 */
+export const GATE_MEMORY_CONFIG_FILE = 'gate-memory.json';
+
+/** 显式配置的形状（`<dataDir>/gate-memory.json`）。 */
+interface GateMemoryConfig {
+  readonly heapBudgetMb?: number;
+  readonly tier?: GateMemoryTier;
+}
+
+/**
+ * 读 `<dataDir>/gate-memory.json`（显式堆预算 / 内存档）：`{"heapBudgetMb": 2048}`、
+ *   `{"tier": "ample"}`；缺席 = 未配置（走推导链）；坏文件 = 未配置 + 告警（不猜）。
+ * why 独立一个文件、不塞进 pipeline-config.json：那份是**门禁表**配置，
+ *   缺键会按空表处理 ⇒ 只想调预算却顺手把门禁表清空是事故。
+ */
+async function loadGateMemoryConfig(
+  dataDir: string,
+  logger: (line: string) => void,
+): Promise<GateMemoryConfig | undefined> {
+  const configPath = path.join(dataDir, GATE_MEMORY_CONFIG_FILE);
+  let raw: string;
+  try {
+    raw = await fs.readFile(configPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return undefined;
+    logger(`[delivery-gate] ${GATE_MEMORY_CONFIG_FILE} 读取失败，按未配置处理：${describe(error)}`);
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    logger(`[delivery-gate] ${GATE_MEMORY_CONFIG_FILE} 不是合法 JSON，按未配置处理：${describe(error)}`);
+    return undefined;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    logger(`[delivery-gate] ${GATE_MEMORY_CONFIG_FILE} 不是对象，按未配置处理`);
+    return undefined;
+  }
+  const record = parsed as { heapBudgetMb?: unknown; tier?: unknown };
+  const config: { heapBudgetMb?: number; tier?: GateMemoryTier } = {};
+  if (
+    typeof record.heapBudgetMb === 'number' &&
+    Number.isFinite(record.heapBudgetMb) &&
+    record.heapBudgetMb > 0
+  ) {
+    config.heapBudgetMb = Math.floor(record.heapBudgetMb);
+  }
+  if (record.tier === 'ample' || record.tier === 'constrained' || record.tier === 'tight') {
+    config.tier = record.tier;
+  }
+  return config;
+}
+
+/**
+ * 上一轮是否撞过 OOM（**跨轮的退避依据**）：读同一任务上一轮的逐条门禁日志（`r<attempt-1>-*.log`），
+ *   命中堆耗尽 / 内核 OOM 的文本特征 ⇒ 判 true。
+ * why 读日志而不是加状态字段：门禁的证据文件本来就按轮次落盘（`r<attempt>-<n>.log`），
+ *   那是**同一份事实**；另立状态字段等于把同一件事记两遍（真相源分裂）。
+ */
+async function detectPriorRoundResourceFailure(
+  gatesDirectory: string,
+  attempt: number,
+): Promise<boolean> {
+  if (attempt <= 1) return false;
+  const prefix = `r${attempt - 1}-`;
+  let names: string[];
+  try {
+    names = await fs.readdir(gatesDirectory);
+  } catch {
+    return false; // 目录读不到 ⇒ 没有证据（不猜）。
+  }
+  for (const name of names) {
+    if (!name.startsWith(prefix) || !name.endsWith('.log')) continue;
+    try {
+      const raw = await fs.readFile(path.join(gatesDirectory, name), 'utf8');
+      if (HEAP_OOM_PATTERN.test(raw) || CGROUP_OOM_PATTERN.test(raw)) return true;
+    } catch {
+      /* 单条读不到就跳过（不假装读到了）。 */
+    }
+  }
+  return false;
+}
 
 /**
  * world 仓路径的环境变量键名（**键名与现行内联口径一致**）：合同里手写的
@@ -296,17 +505,30 @@ export interface GateCommandRunnerOptions {
   readonly worldPath?: string | null;
   /** 回退链探测用的仓根候选（任务工作区目录 / 检出根）；缺省没有仓根 ⇒ 只探 env。 */
   readonly repoRoots?: readonly string[];
+  /**
+   * 内存预算方案（A/B 的注入值来源）；缺省 = 保守缺省档（heavy 2048MB / light 1024MB）。
+   * why 缺省也有值：堆预算**必须显式**（跨平台专节 §6.3）——「让 Node 按整机内存自估」
+   *   正是根因本身，不给值等于没修。
+   */
+  readonly memory?: HeapBudgetPlan;
 }
 
-/** 门禁命令的环境变量（白名单 + 命令自带注入；沙箱形态下**不再**继承网关的全量 env）。 */
+/**
+ * 门禁命令的环境变量（白名单 + 命令自带注入；沙箱形态下**不再**继承网关的全量 env）。
+ * @param nodeOptions 本轮的堆预算旗标（**算出来的**，不是继承宿主的）。
+ *   why 不继承宿主的 NODE_OPTIONS：它是 V8 的旗标串（含 `--require` ⇒ 等于可执行代码），
+ *   门禁跑的是 worker 写的代码 ⇒ 宿主旗标不许进沙箱；本模块只放**自己算的**堆预算。
+ */
 function buildGateEnv(
   options: GateCommandRunnerOptions,
-  requestEnv: Readonly<Record<string, string>> | undefined
+  requestEnv: Readonly<Record<string, string>> | undefined,
+  nodeOptions: string
 ): Record<string, string> {
   const source = options.env ?? process.env;
   const env: Record<string, string> = {};
   for (const key of GATE_ENV_WHITELIST) {
     if (key === 'TMPDIR') continue; // TMPDIR 单独钉（见下），不跟宿主的一起走。
+    if (key === 'NODE_OPTIONS') continue; // 堆预算自己算（见上），不继承宿主。
     const value = source[key];
     if (value !== undefined && value !== '') env[key] = value;
   }
@@ -317,6 +539,8 @@ function buildGateEnv(
   //   命令自带的 requestEnv 后写 ⇒ 逐命令显式给的 STRATIX_WORLD_PATH 更优先。
   Object.assign(env, worldPathEnv(options));
   for (const [key, value] of Object.entries(requestEnv ?? {})) env[key] = value;
+  // 堆预算最后写 ⇒ 命令自带的 NODE_OPTIONS 顶不掉预算（旗标由 mergeNodeOptions 合并过）。
+  env.NODE_OPTIONS = nodeOptions;
   return env;
 }
 
@@ -340,9 +564,17 @@ export function createGateCommandRunner(options: GateCommandRunnerOptions): Gate
   if (sandboxAvailability?.available === false && sandboxAvailability.platform !== 'linux') {
     logger(`[delivery-gate] ${sandboxDegradationMessage(sandboxAvailability)}`);
   }
+  // A/B：堆预算方案（缺省 = 保守缺省档；显式配置 / worker 预算推导由调用方给）。
+  const memory = options.memory ?? resolveHeapBudgetPlan({ platform: options.platform });
+  if (memory.degradation !== null) {
+    logger(`[delivery-gate] 内存预算降级：${memory.degradation}`);
+  }
   return async (request) => {
     let spawnCommand = 'bash';
     let spawnArgs: readonly string[] = ['-lc', request.command];
+    // 门禁分类（B）→ 本条命令的堆预算（A）。
+    const workload = classifyGateWorkload(request.command);
+    const heapBudgetMb = memory.budgets[workload];
     if (sandboxOn && sandboxAvailability?.available === false && sandboxAvailability.platform === 'linux') {
       return {
         exit: null,
@@ -375,8 +607,16 @@ export function createGateCommandRunner(options: GateCommandRunnerOptions): Gate
       }
     }
     const env = sandboxOn
-      ? buildGateEnv(options, request.env)
-      : { ...source, ...worldPathEnv(options), ...(request.env ?? {}) };
+      ? buildGateEnv(options, request.env, mergeNodeOptions(request.env?.NODE_OPTIONS, heapBudgetMb))
+      : {
+          ...source,
+          ...worldPathEnv(options),
+          ...(request.env ?? {}),
+          NODE_OPTIONS: mergeNodeOptions(
+            request.env?.NODE_OPTIONS ?? source.NODE_OPTIONS,
+            heapBudgetMb,
+          ),
+        };
     return await new Promise((resolve) => {
       const child = spawn(spawnCommand, [...spawnArgs], {
         cwd: request.cwd,
@@ -653,6 +893,41 @@ export async function runDeliveryGatePipeline(
   };
   const resolvedWorldPath = resolveGateWorldPath(worldOptions);
 
+  // ---- 内存预算方案（A/B 的注入值来源；C 的跨轮退避依据）----
+  //   显式配置（<dataDir>/gate-memory.json）> 环境变量 > worker 内存预算推导 > 缺省保守档；
+  //   上一轮撞过 OOM ⇒ 档位升一级（换更大的预算重来，不原样再撞）。
+  const memoryConfig = await loadGateMemoryConfig(dataDir, logger);
+  const memoryEnv = input.env ?? process.env;
+  const envTierRaw = memoryEnv[HEAP_MEMORY_TIER_ENV_VAR];
+  const envTier =
+    envTierRaw === 'ample' || envTierRaw === 'constrained' || envTierRaw === 'tight'
+      ? envTierRaw
+      : undefined;
+  const envBudgetRaw = memoryEnv[HEAP_BUDGET_ENV_VAR];
+  const envBudget =
+    envBudgetRaw !== undefined && envBudgetRaw.trim() !== '' && Number.isFinite(Number(envBudgetRaw))
+      ? Number(envBudgetRaw)
+      : undefined;
+  const workerBudget = resolveWorkerMemoryLimitConfig({
+    env: memoryEnv,
+    configPath: path.join(dataDir, WORKER_CGROUP_LIMIT_CONFIG_FILE),
+  });
+  const priorRoundOom = await detectPriorRoundResourceFailure(gatesDirectory, attempt);
+  const memoryPlan = resolveHeapBudgetPlan({
+    ...(memoryConfig?.tier !== undefined ? { tier: memoryConfig.tier } : {}),
+    ...(envTier !== undefined && memoryConfig?.tier === undefined ? { tier: envTier } : {}),
+    ...(memoryConfig?.heapBudgetMb !== undefined ? { heapBudgetMb: memoryConfig.heapBudgetMb } : {}),
+    ...(envBudget !== undefined && memoryConfig?.heapBudgetMb === undefined
+      ? { heapBudgetMb: envBudget }
+      : {}),
+    workerMemoryMaxBytes: workerBudget.enabled ? workerBudget.memoryMaxBytes : null,
+    platform: process.platform,
+    priorRoundOom,
+  });
+  logger(
+    `[delivery-gate] ${task.id} 内存预算 tier=${memoryPlan.tier} source=${memoryPlan.source} hardLimit=${memoryPlan.hardLimitBytes ?? 'unknown'} capability=${memoryPlan.capability} priorRoundOom=${memoryPlan.priorRoundOom ? 'yes' : 'no'}`
+  );
+
   const summary = await runGates({
     gates,
     cwd: entry.directory,
@@ -664,6 +939,7 @@ export async function runDeliveryGatePipeline(
         ...(input.logger ? { logger: input.logger } : {}),
         ...(worldConfig !== undefined ? { worldPath: worldConfig } : {}),
         repoRoots: worldOptions.repoRoots,
+        memory: memoryPlan,
       }),
     env: {
       SAC_BASE_COMMIT: entry.baseCommit,
@@ -674,6 +950,31 @@ export async function runDeliveryGatePipeline(
   });
 
   // ---- 证据：每条门禁一个 r<attempt>-<n>.log（全量封顶输出），汇总进 gates.json。 ----
+  // C：逐条失败分类（OOM 分类码 + 资源性失败标记）。
+  const gateClassifications = summary.gates.map((gate) => {
+    const classified = classifyGateFailure({
+      exit: gate.exit,
+      timedOut: gate.timedOut,
+      output: gate.logTail,
+    });
+    return {
+      gate: gate.name,
+      exit: gate.exit,
+      timedOut: gate.timedOut,
+      class: classified.code,
+      resourceExhausted: classified.resourceExhausted,
+    };
+  });
+  const resourceFailures = gateClassifications.filter((item) => item.resourceExhausted);
+  const resourceExhausted = resourceFailures.length > 0;
+  // D（通知聚合）：资源性失败**聚合成一行**（不一条门禁一行）⇒ 连续 OOM 不刷屏。
+  if (resourceExhausted) {
+    logger(
+      `[delivery-gate] ${task.id} 门禁资源性失败 ×${resourceFailures.length}（${resourceFailures
+        .map((item) => `${item.gate}:${item.class}`)
+        .join('、')}；本轮堆预算 tier=${memoryPlan.tier}）`
+    );
+  }
   const startedAt = new Date(now()).toISOString();
   const logFiles: readonly { name: string; file: string }[] = await Promise.all(
     summary.gates.map(async (gate, index) => {
@@ -703,6 +1004,27 @@ export async function runDeliveryGatePipeline(
     },
     // world 路径注入结果（null = 没命中，门禁 env 与今天逐字一致）。
     worldPath: resolvedWorldPath,
+    // 内存预算与失败分类（A/B/C 的可核查面；诊断增强 E 的落点之一）。
+    memory: {
+      tier: memoryPlan.tier,
+      source: memoryPlan.source,
+      capability: memoryPlan.capability,
+      hardLimitBytes: memoryPlan.hardLimitBytes,
+      nonHeapReserveBytes: memoryPlan.nonHeapReserveBytes,
+      priorRoundOom: memoryPlan.priorRoundOom,
+      degradation: memoryPlan.degradation,
+      budgets: { ...memoryPlan.budgets },
+      perGate: gates.map((gate) => {
+        const workload = classifyGateWorkload(gate.command);
+        return { gate: gate.name, workload, heapBudgetMb: memoryPlan.budgets[workload] };
+      }),
+    },
+    // 逐条失败分类（含退出码 / 超时 / 分类码 / 是否资源性失败）。
+    failures: gateClassifications,
+    // 本轮是否资源性失败（true ⇒ 不做原样立即重试，见下方裁决）。
+    resourceExhausted,
+    // 门禁命令所在 cgroup 的计数（E：memory.events 落证据；非 Linux / 读不到 ⇒ null）。
+    cgroup: readGateCgroupEvidence(),
     sandbox: {
       wrapper: sandboxEvidence.available ? 'bwrap-pid-namespace' : 'unavailable',
       ...(sandboxEvidence.available
@@ -722,6 +1044,14 @@ export async function runDeliveryGatePipeline(
 
   // ---- 裁决（core 纯函数）→ 写任务 → 落库。 ----
   const failureSummary = clampCodePoints(gateFailureSummary(summary.gates), FAILURE_QUESTION_MAX_CODE_POINTS);
+  // C（退避 / 不连撞）：资源性失败且**预算已到顶**（档位 ample，再升也没有更大的档）⇒
+  //   原样再跑一遍只会同样撞死 ⇒ 不做立即原样重试，改标「需更大内存档」交调度层
+  //   （转副驾：既有相位，不新造任务状态）。
+  //   预算还能升（档位未到顶）⇒ 走返修：下一轮按上一轮的 OOM 证据升档 ⇒ 换更大的预算重来。
+  const resourceNeedsLargerTier = resourceExhausted && memoryPlan.tier === 'ample';
+  const resourceNote = resourceExhausted
+    ? `门禁资源性失败（${resourceFailures.map((item) => `${item.gate}:${item.class}`).join('、')}）：本轮堆预算 tier=${memoryPlan.tier}（heavy=${memoryPlan.budgets.heavy}MB / light=${memoryPlan.budgets.light}MB）`
+    : '';
   const writeTask = (mutate: (current: CharacterTask) => CharacterTask): CharacterTask | null => {
     const next = input.manager.store.setState((state) => ({
       ...state,
@@ -761,7 +1091,7 @@ export async function runDeliveryGatePipeline(
     };
   }
 
-  if (gateReworkVerdict(task.pipeline).action === 'rework') {
+  if (gateReworkVerdict(task.pipeline).action === 'rework' && !resourceNeedsLargerTier) {
     // 上一轮现场挪开归档（不销毁：worktree move + 分支原样保留），下一轮从上一轮 HEAD 接着干。
     const archived = await archiveReworkWorkspace(dataDir, entry, attempt, runGit, now, logger);
     const roundOneHead = entry.headCommit ?? entry.baseCommit;
@@ -770,6 +1100,7 @@ export async function runDeliveryGatePipeline(
     const note = clampCodePoints(
       [
         gateFailureSummary(summary.gates),
+        ...(resourceNote !== '' ? [resourceNote] : []),
         archived
           ? `上一轮交付已保留：分支 ${entry.branch}（HEAD ${roundOneHead.slice(0, 12)}、目录 ${archived.directory}），下一轮在同一工作区路径从该提交接着改；证据 ${gatesJsonPath}`
           : `上一轮工作区未归档成功（见服务日志），下一轮认领可能失败`,
@@ -805,7 +1136,12 @@ export async function runDeliveryGatePipeline(
   // 轮次用尽：转副驾。相位拉回 running + needs_copilot + 挂起提问（B04 task_question 通道落点：
   // 租约巡检豁免 needs_copilot、F-03 四小时提问超时兜底）。
   const pipeline = pipelineAfterGatesExhausted(task.pipeline, failureSummary, {
-    text: failureSummary,
+    text: resourceExhausted
+      ? clampCodePoints(
+          `${resourceNote}；需要更大内存档（堆预算已到顶，不再原样重试）：${failureSummary}`,
+          FAILURE_QUESTION_MAX_CODE_POINTS,
+        )
+      : failureSummary,
     askedAt: now(),
   });
   writeTask((current) => ({
@@ -815,8 +1151,49 @@ export async function runDeliveryGatePipeline(
     ...taskEscalation,
     pipeline: { ...pipeline, ...pipelineEscalation },
   }));
-  logger(`[delivery-gate] ${task.id} 门禁两轮未过，转副驾（needs_copilot）`);
+  logger(
+    resourceNeedsLargerTier
+      ? `[delivery-gate] ${task.id} 门禁资源性失败且堆预算已到顶，转副驾（needs_copilot，需更大内存档）`
+      : `[delivery-gate] ${task.id} 门禁两轮未过，转副驾（needs_copilot）`,
+  );
   return { action: 'needs_copilot', lastGateRun: gatesJsonPath, riskEscalated: escalated };
+}
+
+/**
+ * 门禁命令所在 cgroup 的内存计数（E：memory.events 落证据）。
+ * why 记它：门禁失败（尤其 OOM）要能自证「是不是撞了 cgroup 硬限」——
+ *   只有计数（memory.events / memory.peak）能说清，退出码说不清。
+ * 非 Linux / 读不到 ⇒ null（**没有证据 ≠ 没有 OOM**，文案里分开说）。
+ */
+function readGateCgroupEvidence(): {
+  readonly path: string;
+  readonly memoryMax: string | null;
+  readonly memoryHigh: string | null;
+  readonly memoryCurrent: number | null;
+  readonly memoryPeak: number | null;
+  readonly events: {
+    readonly low: number;
+    readonly high: number;
+    readonly max: number;
+    readonly oom: number;
+    readonly oomKill: number;
+  };
+  readonly triggered: string;
+} | null {
+  if (process.platform !== 'linux') return null;
+  const selfPath = readSelfCgroupPath();
+  if (selfPath === null) return null;
+  const evidence = readWorkerCgroupEvidence(path.join(CGROUP_ROOT_DEFAULT, selfPath));
+  if (evidence === null) return null;
+  return {
+    path: selfPath,
+    memoryMax: evidence.memoryMax,
+    memoryHigh: evidence.memoryHigh,
+    memoryCurrent: evidence.memoryCurrent,
+    memoryPeak: evidence.memoryPeak,
+    events: evidence.events,
+    triggered: evidence.triggered,
+  };
 }
 
 /** 改动路径归一化（仓库相对 POSIX；对绝对路径 / .. / .git 拒收）。 */
