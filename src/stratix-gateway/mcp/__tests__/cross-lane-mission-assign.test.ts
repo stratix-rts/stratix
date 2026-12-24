@@ -5,7 +5,8 @@
  * ★ 判据（权威出处：docs/UBIQUITOUS-LANGUAGE.md §2a「编组单位名单（units）」）：
  *   units 是**记名（roster record）**，不是派单闸 —— `stratix_task_assign` 挂 `mission_id`
  *   只查存在性与相位（pending 拒），**不校验承接角色是否在 units 名单里**；确认后名单不可改
- *   （stratix_mission_update 没有 units 字段）⇒ 「换人」的合法通道就是跨车道 assign。
+ *   （`stratix_mission_update` 的 units 只在 draft / pending 相位可改 —— @since task_1798080315930_23）
+ *   ⇒ 「换人」的合法通道就是跨车道 assign。
  *
  * ★ 三条钉子（测名即口径）：
  *   1. units 记名不约束：跨车道角色 assign 挂同一 mission_id 受理成功（相位与单位面板如实变化）；

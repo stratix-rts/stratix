@@ -193,7 +193,7 @@ import {
 //   判据在 @stratix/task-engine（planMissionCancelCascade）；本模块只喂事实与收尾动作。
 import { settleOrphanMountedTasks } from './orphan-settle';
 // units 入参解析（mission_1797351184284_76）：角色 id → 战场单位 id 的确定性映射 + 明确拒绝。
-import { resolveUnitsArgument } from './unit-roster';
+import { resolveUnitsArgument, type ResolvedUnits } from './unit-roster';
 // 在制事实源（@since task_1797942340730_12）：在制上限与在制占用投影 —— 与治理读口同一份实现，
 //   看板与闸读的是同一个集合 / 同一个上限（抄两份必然漂移）。
 import { missionWipOccupancy, readPolicyMissionWipLimit } from './wip-facts';
@@ -2172,16 +2172,146 @@ function readMissionIds(args: Readonly<Record<string, unknown>>): string[] {
 }
 
 /**
- * `stratix_mission_update` —— 改既有编组任务（mission）的**两个非相位字段**：
- *   priority（P0–P3）与 labels（受控词表里的 <命名空间>:<名字>），支持一次改多条（批量）。
+ * 读 `units` 覆盖段（改指派名单）—— 形状校验 + 角色 id 映射 + **存在性校验**。
+ *
+ * why 存在性要在这里判（core 的对账口径是「静默剔除」）：
+ *   建单时剔掉不存在的单位还能报 dropped_units（建单人看得见名单缩水了几个人）；
+ *   改名单是**合同动作**（这单必须落在这些单位上 —— 派单面按名单钉车道，名单里少一个人
+ *   就是这单没人接）⇒ 不存在的单位 id 直接拒收（invalid_arguments），不静默剔。
+ *
+ * @returns 缺省（没传 units）= undefined（不改名单）；否则是解析后的战场单位 id 名单 + 映射说明。
+ */
+function readUnitsPatch(
+  args: Readonly<Record<string, unknown>>,
+  state: WorldState
+): { readonly unitIds: readonly string[]; readonly mapped: ResolvedUnits['mapped'] } | undefined {
+  const requested = optionalStringArray(args, 'units');
+  if (requested === undefined) return undefined;
+  if (requested.length > MAX_SELECTION_SIZE) {
+    throw new McpToolError('invalid_arguments', `units 超过 ${MAX_SELECTION_SIZE} 条上限`, {
+      hint: '拆成多条编组任务，或先收窄指派范围',
+    });
+  }
+  let resolved: ResolvedUnits;
+  try {
+    resolved = resolveUnitsArgument(state, requested);
+  } catch (error) {
+    // 解析器（unit-roster.ts）的文案是**建单**口径（"本次没有建出任何编组任务"）——
+    //   改名单时同一件事的说法不一样，这里换成本次动作的说法，机器细节（details）原样带走。
+    if (error instanceof McpToolError) {
+      throw new McpToolError('invalid_arguments', `改名单失败：${error.message}`, {
+        hint:
+          'units 的每一项都须为 unit_character_ 前缀的战场单位 id，可用 stratix_registry 查 units 段；'
+          + '传 character_ 前缀的角色 id 时必须是名册里真实存在的那个（本次没有改动任何编组任务）',
+        details: error.details,
+      });
+    }
+    throw error;
+  }
+  // 存在性校验：解析后的每一个单位 id 都必须在战场上真实存在（改名单**不静默剔除**）。
+  const known = new Set(state.units.map((unit) => unit.id));
+  const missing = resolved.unitIds.filter((unitId) => !known.has(unitId));
+  if (missing.length > 0) {
+    throw new McpToolError(
+      'invalid_arguments',
+      `units 里的战场单位 id「${missing[0]}」在战场上不存在（本次没有改动任何编组任务）`,
+      {
+        hint:
+          '改名单的单位 id 必须真实存在（改名单**不静默剔除**不存在的单位）；'
+          + '用 stratix_registry 查 units 段里真实存在的战场单位 id（unit_character_ 前缀）',
+        details: { unit_ids: missing },
+      }
+    );
+  }
+  // 去重（保持顺序）—— core 的 normalizeUnitIds 也去重，两边口径一致。
+  return { unitIds: Array.from(new Set(resolved.unitIds)), mapped: resolved.mapped };
+}
+
+/**
+ * 名单落地（@since task_1798080315930_23）—— 只发 core 的 `mission.assign` 命令。
+ *
+ * why 走 core 而不是工具层账本：名单的真相在 core 世界态（mission.unitIds）——
+ *   派单面的「units 钉死点名角色」判定、status / confirm 的读回面都读那一份；
+ *   账本那份只管 priority / labels / brief（三个非相位字段）。
+ *
+ * why 要回读核对：core 拒收时**不抛错**（命令照发、状态机静默不动）——
+ *   不回读就会把「没换成」当成「换成了」（调用方据此以为车道已经换好）。
+ *
+ * why 要回滚：整批要么全成要么全不成 —— 中途失败时把已改的那几条恢复成原名单，
+ *   不留「改了一半」的现场（半改的名单比不改更坏：派单面会按半份名单钉车道）。
+ */
+function applyUnitsRoster(
+  host: McpHost,
+  targets: readonly MissionView[],
+  unitIds: readonly string[]
+): void {
+  const applied: Array<{ readonly id: string; readonly previous: readonly string[] }> = [];
+  try {
+    for (const mission of targets) {
+      const previous = [...mission.unitIds];
+      host.dispatchCommand({
+        type: 'mission.assign',
+        missionId: mission.id,
+        unitIds: [...unitIds],
+      });
+      const now = (host.getWorldState().missions ?? []).find((item) => item.id === mission.id);
+      if (!now || !sameRoster(now.unitIds, unitIds)) {
+        throw new McpToolError(
+          'invalid_arguments',
+          `编组任务「${mission.title}」的指派名单没换成（core 未受理这次改名单，本次没有改动任何编组任务）`,
+          {
+            details: {
+              code: 'mission_units_not_applied',
+              mission_id: mission.id,
+              phase: now?.phase ?? null,
+            },
+            hint:
+              '名单只在 draft / pending 相位可改；要给在跑的编组任务换车道，'
+              + '先用 stratix_mission_withdraw 撤回确认（running 且名下零挂载）退回 pending，再改 units',
+          }
+        );
+      }
+      applied.push({ id: mission.id, previous });
+    }
+  } catch (error) {
+    // 回滚：已改的那几条恢复原名单（core 的 assign 同样管回滚 —— 相位随名单回到原处）。
+    for (const entry of applied) {
+      host.dispatchCommand({
+        type: 'mission.assign',
+        missionId: entry.id,
+        unitIds: [...entry.previous],
+      });
+    }
+    throw error;
+  }
+}
+
+/** 两份名单是不是同一批人（顺序不计 —— 名单是集合语义）。 */
+function sameRoster(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const left = new Set(a);
+  return b.every((unitId) => left.has(unitId));
+}
+
+/**
+ * `stratix_mission_update` —— 改既有编组任务（mission）的**四个字段**：
+ *   priority（P0–P3）、labels（受控词表里的 <命名空间>:<名字>）、units（战场单位名单）
+ *   与 brief 四段正文，支持一次改多条（批量）。
  *
  * why 独立成工具（而不是塞进 status / create）：状态机铁律是「一个工具只对应一个状态迁移或一个只读查询」
- *   （MCP-SPEC §1.1）—— 这里是第三个动作：改元数据（**不动相位**），既不是查询也不是建单。
+ *   （MCP-SPEC §1.1）—— 这里是第三个动作：改元数据（**不动收尾相位**），既不是查询也不是建单。
  *
  * why 落文件面账本而不是改世界态：编组任务的 priority / labels **没有 core 侧通道**
  *   （`mission.create` 命令只带 priority / brief / dependsOn；core 的任务域写入面在本单写范围之外）
  *   —— 工具层另开一条文件面（与标签词表、能力登记表、双轨合成记录同一类，见 §2.29 / §2.57）。
  *   相位一个字都不动：改优先级与标签**不是**相位迁移（相位仍由 core 的状态机裁决）。
+ *
+ * why units 不走账本（@since task_1798080315930_23）：名单**有** core 侧通道（`mission.assign`
+ *   命令）—— 名单的真相本来就住在 core 世界态（mission.unitIds）：派单面的「units 钉死点名角色」
+ *   判定、status / confirm 的读回面都读那一份。改名单若另开文件面，两份真相必然漂移
+ *   （账本说派给 A、core 说派给 B ⇒ 派单按谁算？）。所以 units 走 core、其余三项走账本，
+ *   各自单一出处。代价是名单改动会带着相位在 draft ⇄ pending 之间动（core 的指派口径），
+ *   confirmed / running / 终态一律改不了（拒收，零副作用）。
  *
  * why 整批要么全成要么全不成：批量调优先级最怕「改了一半」—— 调用方拿到回执会以为全改成了。
  */
@@ -2191,16 +2321,17 @@ export const missionUpdateTool: ToolSpec = {
   verb: 'update',
   order: 6.5,
   description: [
-    '改既有编组任务（mission）的优先级、任务级标签与/或 brief 四段正文（requirements / acceptance / deliverables / constraints），支持一次改多条（批量）。',
-    '何时用：某几条编组任务的优先级定错了（要批量提上来 / 压下去）；要给任务打标签，让 UI 能按标签聚合任务（不用再 grep 标题）；**brief 写错了**（路径写漏、验收判据写歪、交付物清单写坏）—— 改这一段，不必将整条任务撤掉重建。',
-    '何时不用：建单时就想定好 —— 用 stratix_mission_create 的 priority / labels / brief 参数；只查 —— 用 stratix_mission_status；改指派名单 —— 用 stratix_mission_confirm。',
-    '边界：只碰三个**非相位**字段（priority / labels / brief）—— **相位一个字都不改**（收尾照旧走 stratix_mission_complete / stratix_mission_cancel）；',
+    '改既有编组任务（mission）的优先级、任务级标签、指派名单（units）与/或 brief 四段正文（requirements / acceptance / deliverables / constraints），支持一次改多条（批量）。',
+    '何时用：某几条编组任务的优先级定错了（要批量提上来 / 压下去）；要给任务打标签，让 UI 能按标签聚合任务（不用再 grep 标题）；**指派名单派错了车道**（上游限流 / 车道故障后要换人重派）—— 改 units，不必撤单重建；**brief 写错了**（路径写漏、验收判据写歪、交付物清单写坏）—— 改这一段，不必将整条任务撤掉重建。',
+    '何时不用：建单时就想定好 —— 用 stratix_mission_create 的 priority / labels / units / brief 参数；只查 —— 用 stratix_mission_status；**放行**待确认的编组任务 —— 用 stratix_mission_confirm（它只放行，不改名单）。',
+    '边界：只碰四个字段（priority / labels / units / brief）—— **终态一个字都不改**（收尾照旧走 stratix_mission_complete / stratix_mission_cancel）；',
     `priority 只能是 P0/P1/P2/P3（P0 最高）；labels 是**替换**语义（传什么就是什么，传空数组 = 清空标签），标签必须在受控词表里（上限 ${MAX_MISSION_LABELS} 个）；`,
     'brief 是**逐段覆盖**（部分更新）：只传要改的那几段，没传的段一个字都不动；某段传空串 = 该段清空（读回时那一段消失）。',
-    '整批要么全成要么全不成（有一条不在名册 / 已收尾 / 标签不合法 ⇒ 一条都不改，账本一个字都不动）。',
-    '落点是 <dataDir>/mission-metadata.json（不进 WorldState、不走状态机）—— 改完用 stratix_mission_status 读回，用 stratix_mission_ready 看新的就绪排序。',
+    `units 是**替换**语义（传什么就是什么；传空数组 = 清空名单，任务退回待指派草稿 draft）：每一项都须为名册里**真实存在**的战场单位 id（unit_character_ 前缀；用 stratix_registry 查 units 段），上限 ${MAX_SELECTION_SIZE} 条；传 character_ 前缀的**角色 id**也行（名册里唯一命中就自动映射成它的战场单位，回执 units_mapped 记下这次映射）。**不存在的单位 id ⇒ invalid_arguments**（改名单**不静默剔除** —— 与建单口径不同：建单剔未知单位并在 dropped_units 里报数，改名单是「这单必须落在这些单位上」的合同动作，静默剔人等于派错车道）。改名单只在 **draft / pending** 相位可做（confirmed / running 的名单**已经生效** ⇒ 拒收，details.code=mission_units_locked）：要给在跑的编组任务换车道，先用 stratix_mission_withdraw 撤回确认（running 且名下零挂载）退回 pending，再改 units。`,
+    '整批要么全成要么全不成（有一条不在名册 / 已收尾 / 标签不合法 / 名单里有不存在的单位 / 相位不允许改名单 ⇒ 一条都不改，账本一个字都不动）。',
+    '落点：priority / labels / brief 落 <dataDir>/mission-metadata.json（不进 WorldState、不走状态机）；**units 落 core 世界态**（mission.assign 命令）—— 与建单时同一份真相（派单面按名单钉车道、stratix_mission_status 与 stratix_mission_confirm 都按这份名单读回）。改完用 stratix_mission_status 读回，用 stratix_mission_ready 看新的就绪排序。',
     '寻址：改一条给 mission_id，批量给 mission_ids（与 stratix_mission_create 的单条寻址对齐；两个都给 = 合并去重）。',
-    '错误：invalid_arguments（mission_id 与 mission_ids 都缺失 / mission_ids 为空 / priority 不在 P0–P3 / labels 不是数组或超上限 / brief 段不是字符串或超长 / 三个都没给）/ mission_not_found（id 不在名册里）/ mission_terminal（已收尾，终态不改写）/ unknown_label（标签不在受控词表里）/ internal_error（本进程没有数据目录，或账本读不出来）。',
+    '错误：invalid_arguments（mission_id 与 mission_ids 都缺失 / mission_ids 为空 / priority 不在 P0–P3 / labels 不是数组或超上限 / units 不是数组或超上限 / units 里的单位 id 在战场上不存在 / 相位不允许改名单 / brief 段不是字符串或超长 / 四个都没给）/ mission_not_found（id 不在名册里）/ mission_terminal（已收尾，终态不改写）/ unknown_label（标签不在受控词表里）/ internal_error（本进程没有数据目录，或账本读不出来）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -2265,6 +2396,17 @@ export const missionUpdateTool: ToolSpec = {
           '要改的 brief 四段（逐段覆盖 —— 只传改的那几段，没传的段沿用原值）。'
           + '改完用 stratix_mission_status 读回；派单预检判的也是改过之后的 brief。',
       },
+      units: {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        maxItems: MAX_SELECTION_SIZE,
+        description:
+          `新的指派名单（**替换**语义：传什么就是什么；传空数组 = 清空名单，任务退回待指派草稿 draft）。`
+          + `每一项都须为名册里**真实存在**的战场单位 id（unit_character_ 前缀；用 stratix_registry 查 units 段），`
+          + `上限 ${MAX_SELECTION_SIZE} 条；传 character_ 前缀的**角色 id**也行（名册里唯一命中就自动映射成它的战场单位，`
+          + `回执 units_mapped 记下这次映射）。`
+          + `**不传 = 不改名单**；不存在的单位 id ⇒ invalid_arguments（不静默剔除）；只在 draft / pending 相位可改。`,
+      },
     },
     required: [],
     additionalProperties: false,
@@ -2284,15 +2426,29 @@ export const missionUpdateTool: ToolSpec = {
     // brief 覆盖（@since task_1797386391433_32 · mission_1797384301306_34）：逐段覆盖，
     //   不传的段沿用原值 —— 部分更新语义（brief 写错只改错的那段，不必撤掉重建整条任务）。
     const briefPatch = readBriefPatch(args);
-    if (priority === undefined && labels === undefined && briefPatch === undefined) {
+    const state = host.getWorldState();
+    // units 覆盖（@since task_1798080315930_23）：改指派名单 —— 运营死因（上游限流 / 车道故障）
+    //   重派换车道的正路（名单钉死了点名角色时改道一律不许，见 docs/MISSION-GOVERNANCE.md 的
+    //   「units 记名判据」一节）。形状 / 映射 / 存在性都在这里判（解析与 stratix_mission_create
+    //   同一份口径），差别只在「不存在的单位」：建单剔未知单位并在 dropped_units 里报数，
+    //   改名单**直接拒收** —— 改名单是「这单必须落在这些单位上」的合同动作，静默剔人等于派错车道。
+    const unitsPatch = readUnitsPatch(args, state);
+    if (
+      priority === undefined &&
+      labels === undefined &&
+      briefPatch === undefined &&
+      unitsPatch === undefined
+    ) {
       throw new McpToolError(
         'invalid_arguments',
-        'priority、labels 与 brief 至少给一个（都不给 = 没有要改的字段）',
-        { hint: '改优先级传 priority（P0/P1/P2/P3）；改标签传 labels（词表内的 <命名空间>:<名字>）；改 brief 传 brief（只传改的那几段）' }
+        'priority、labels、units 与 brief 至少给一个（都不给 = 没有要改的字段）',
+        { hint: '改优先级传 priority（P0/P1/P2/P3）；改标签传 labels（词表内的 <命名空间>:<名字>）；改指派名单传 units（真实存在的战场单位 id）；改 brief 传 brief（只传改的那几段）' }
       );
     }
-    const dataDir = requireDataDir(host);
-    const state = host.getWorldState();
+    // 账本（priority / labels / brief）只在真要改账本字段时才需要 dataDir ——
+    //   只改名单的那次调用不碰账本（名单的真相在 core 世界态，不在文件面）。
+    const needsLedger = priority !== undefined || labels !== undefined || briefPatch !== undefined;
+    const dataDir = needsLedger ? requireDataDir(host) : null;
     const missions = state.missions ?? [];
     const byId = new Map(missions.map((mission) => [mission.id, mission]));
     const ledger = readMissionMetadataLedger(host);
@@ -2310,14 +2466,10 @@ export const missionUpdateTool: ToolSpec = {
     });
 
     const updates: Record<string, Omit<MissionMetadataEntry, 'updatedAt'>> = {};
-    const updated: Array<{
-      id: string;
-      title: string;
-      phase: string;
-      priority: string;
-      labels: string[];
-      brief?: MissionBrief;
-    }> = [];
+    const effective = new Map<
+      string,
+      { readonly priority: string; readonly labels: readonly string[]; readonly brief?: MissionBrief }
+    >();
     for (const mission of targets) {
       const patch = {
         ...(priority !== undefined ? { priority } : {}),
@@ -2331,6 +2483,20 @@ export const missionUpdateTool: ToolSpec = {
           'mission_terminal',
           `编组任务「${mission.id}」已收尾（${mission.phase}），终态不改写`,
           { hint: '终态历史不重写（与改名同一纪律）—— 要改的是还在办的那几条' }
+        );
+      }
+      // 改名单的相位闸（@since task_1798080315930_23）：名单只在 draft / pending 可改 ——
+      //   confirmed / running 的名单**已经生效**（派单面按名单钉车道），要换车道先撤回确认退回 pending。
+      if (unitsPatch !== undefined && mission.phase !== 'draft' && mission.phase !== 'pending') {
+        throw new McpToolError(
+          'invalid_arguments',
+          `编组任务「${mission.title}」当前是 ${mission.phase} 相位，指派名单已生效不能改（本次没有改动任何编组任务）`,
+          {
+            details: { code: 'mission_units_locked', mission_id: mission.id, phase: mission.phase },
+            hint:
+              '改名单只在 draft / pending 相位可做；要给在跑的编组任务换车道，'
+              + '先用 stratix_mission_withdraw 撤回确认（running 且名下零挂载）退回 pending，再改 units',
+          }
         );
       }
       const previous = ledger.missions[mission.id];
@@ -2356,17 +2522,44 @@ export const missionUpdateTool: ToolSpec = {
         ...(briefPatchNext ? { brief: briefPatchNext } : {}),
       };
       updates[mission.id] = entry;
-      updated.push({
-        id: mission.id,
-        title: mission.title,
-        phase: mission.phase,
+      effective.set(mission.id, {
         priority: effectivePriority ?? DEFAULT_MISSION_PRIORITY,
         labels: [...effectiveLabels],
-        ...(effectiveBrief ? { brief: { ...effectiveBrief } } : {}),
+        ...(effectiveBrief ? { brief: effectiveBrief } : {}),
       });
     }
 
-    writeMissionMetadata(dataDir, updates);
+    // 名单落地（@since task_1798080315930_23）：只发 core 的 mission.assign 命令 ——
+    //   名单的真相在 core 世界态（派单面按名单钉车道、status / confirm 都按这份名单读回），
+    //   不走工具层的账本。整批要么全成要么全不成：中途失败 ⇒ 已改的那几条回滚成原名单。
+    if (unitsPatch !== undefined) {
+      applyUnitsRoster(host, targets, unitsPatch.unitIds);
+    }
+
+    // 账本落地（priority / labels / brief 才有账本字段；只改名单的那次调用一个字都不落）。
+    if (dataDir !== null) {
+      writeMissionMetadata(dataDir, updates);
+    }
+
+    // 回执的相位与名单读**改完之后**的世界态（补名单会带着相位从 draft 走到 pending，反之亦然）。
+    const afterState = host.getWorldState();
+    const updated = targets.map((mission) => {
+      const after = (afterState.missions ?? []).find((item) => item.id === mission.id) ?? mission;
+      const eff = effective.get(mission.id);
+      return {
+        id: after.id,
+        title: after.title,
+        phase: after.phase,
+        priority: eff?.priority ?? DEFAULT_MISSION_PRIORITY,
+        labels: [...(eff?.labels ?? [])],
+        // 名单与 stratix_mission_confirm 的回执同一形状（id + 名字）—— 两入口不许各说各话。
+        units: after.unitIds.map((unitId) => ({
+          id: unitId,
+          name: unitName(afterState, unitId),
+        })),
+        ...(eff?.brief ? { brief: { ...eff.brief } } : {}),
+      };
+    });
 
     return toToolResult({
       ok: true,
@@ -2376,6 +2569,25 @@ export const missionUpdateTool: ToolSpec = {
         priority: priority ?? null,
         labels: labels ?? null,
         brief: briefPatch ?? null,
+        // 名单回执（与 confirm / status 同一形状：[{ id, name }]）；没改名单时是 null。
+        units:
+          unitsPatch !== undefined
+            ? (unitsPatch.unitIds.map((unitId) => ({
+                id: unitId,
+                name: unitName(afterState, unitId),
+              })))
+            : null,
+        // 映射说明（审计面，与建单同款口径）：传了角色 id、工具把它映射成战场单位时逐条记下。
+        ...(unitsPatch !== undefined && unitsPatch.mapped.length > 0
+          ? {
+              units_mapped: unitsPatch.mapped.map((mapping) => ({
+                from: mapping.from,
+                to: mapping.to,
+                character_id: mapping.character_id,
+                character_name: mapping.character_name,
+              })),
+            }
+          : {}),
         poll: {
           tool: 'stratix_mission_status',
           args: { mission_id: updated[0]?.id ?? missionIds[0] },

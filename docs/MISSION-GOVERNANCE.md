@@ -1321,9 +1321,20 @@ before/after 相位 —— 挂载驱动的拒绝与相位拒绝在回执文案�
 - **名单只影响两处偏好**：派单面的按池均衡优先同编组名单（unit-balance），通道病自动改道
   按 `unitIds` 顺序选人（mission-machine 的 `nextAutoReassignUnit`）—— 偏好与候选序，
   不是闸门；
-- **确认后名单不可改**：`stratix_mission_update` 只收 priority / labels / brief ——
-  「换人」的合法通道是跨车道 `stratix_task_assign`（派给名单外角色）或
-  `stratix_mission_withdraw` 撤回重派，不存在「改 units 字段」这条路。
+- **名单可改，但只在 `draft` / `pending` 相位**（@since task_1798080315930_23）：`stratix_mission_update`
+  的 `units` 入参（**替换**语义）把名单换掉 —— 运营死因（上游限流 / 车道故障）重派换车道的正路
+  （名单钉死了点名角色时改道一律不许，见 §「改道授权」）。口径：
+  - 落点是 **core 世界态**（`mission.assign` 命令），不是工具层账本 —— 名单的真相只有一份
+    （`mission.unitIds`）：派单面的钉死判定、`stratix_mission_status` / `stratix_mission_confirm`
+    的读回面都读它；
+  - **存在性校验**：场上没有的单位 id ⇒ `invalid_arguments`（改名单**不静默剔除** —— 与建单
+    「剔未知单位 + 报 `dropped_units`」的口径明确分开：改名单是合同动作，静默剔人等于派错车道）；
+  - **相位闸**：`confirmed` / `running` 的名单已生效 ⇒ 拒收（`invalid_arguments` +
+    `details.code=mission_units_locked`），要换车道先用 `stratix_mission_withdraw` 撤回确认
+    退回 `pending` 再改；`draft` ⇄ `pending` 之间会随名单移动（core 的指派口径）；
+  - **确认后名单仍不可改**（`confirmed` / `running`）—— 「换人」的合法通道多了「改名单」这一条，
+    跨车道 `stratix_task_assign`（派给名单外角色）与 `stratix_mission_withdraw` 撤回重派照旧成立；
+- **契约测试**钉在 `src/stratix-gateway/mcp/__tests__/mission-units-update.test.ts`。
 
 ### 跨车道挂载的聚合语义（不变）
 

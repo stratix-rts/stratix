@@ -1,13 +1,13 @@
 /**
- * 文件职责：**战场单位 id 的入参解析**（`stratix_mission_create` 的 units）——
- *   角色 id（character_ 前缀）→ 战场单位 id 的**确定性映射**，以及解析不到就**明确拒绝**。
+ * 文件职责：**战场单位 id 的入参解析**（`stratix_mission_create` 与 `stratix_mission_update`
+ *   的 units 共用这一份口径）—— 角色 id（character_ 前缀）→ 战场单位 id 的**确定性映射**，
+ *   以及解析不到就**明确拒绝**。
  *
  * why 有这个文件（mission_1797351184284_76 · 2026-12-15 23:2x 实证，踩了两次）：
  *   ① units 传对象数组 ⇒ schema 拒，但错误 hint 只说"必须是字符串"，不说要
  *      **unit_character_ 前缀的战场单位 id** ⇒ 派单方不知道该去哪儿查；
  *   ② units 传**角色 id**（character_ 前缀）⇒ **不报错、静默落 draft**（名册里没有 units 指派，
- *      MCP confirm 认不了 draft），而 `stratix_mission_update` 只认 mission_ids / priority / labels
- *      （改不了 units）⇒ 只能整单 cancel 重立，白烧一轮调用。
+ *      MCP confirm 认不了 draft）⇒ 只能整单 cancel 重立，白烧一轮调用。
  *
  * 解析口径（四条，顺序即优先级）：
  *   ① 名册里真实存在的单位 id ⇒ 原样当战场单位用（不改名、不猜、不纠错）；
@@ -18,11 +18,17 @@
  *      在 dropped_units 里报数 —— 那条既有语义本单不改）；
  *   ④ 其它形状 ⇒ **明确拒绝**（形状不对就说清楚，不静默丢）。
  *
+ * @since task_1798080315930_23：`stratix_mission_update` 的 `units`（改指派名单）**共用本份解析**
+ *   （角色 id 映射 / 形状拒绝的口径同一份，不另抄一份）。唯一的差别在**存在性校验**：
+ *   建单由 core 对账剔未知单位（报 `dropped_units`），改名单在工具层**直接拒收**
+ *   （`invalid_arguments`）—— 改名单是合同动作，静默剔人等于派错车道。判定在调用方
+ *   （`tools/mission.ts` 的 `readUnitsPatch`），本文件仍只做**入参解析**。
+ *
  * 禁止事项：
  *   1. 不猜 id —— 映射只在"唯一命中"时发生，猜错一次就是一条编错人的单；
  *   2. 不改 core 的对账口径（"剔不存在的单位"仍只有 reconcileAssignedUnits 那一份）；
- *   3. 不碰 mission_update 的字段白名单（给 draft 补 units 是另一个缺口，不在本单）；
- *   4. 不在这里建单 —— 本文件只做**入参解析**，零副作用（不建档、不发命令）。
+ *   3. 不在本文件里判「能不能改名单」（相位闸归 tools/mission.ts）—— 本文件只管**怎么解析**；
+ *   4. 不在这里建单 / 改单 —— 本文件只做**入参解析**，零副作用（不建档、不发命令）。
  */
 
 import type { CharacterView, UnitView, WorldState } from '../../../core/types';
