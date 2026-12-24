@@ -112,6 +112,22 @@
  *   - npx 在但拉不到 @deepseek-ai/dsh（断网 / 源不可达）→ npx 非 0 退出 → runtime 出
  *     error{code:'nonzero_exit'}（同样是真失败，绝不假装成功）。
  *
+ * ============ 绕 mise shim 直启（@since task_1798133227938_40）============
+ *   - 事故形态（2026-12-24 真机实证）：任务 worktree 仓根 `.mise.toml` 钉 node=23.11.1
+ *     ⇒ mise 的 **lazy shim 按 cwd 自解析 node**（`~/.local/share/mise/shims/dsh` → `/usr/bin/mise`；
+ *     omarchy-tools.toml 里 `"npm:@deepseek-ai/dsh" = { …, lazy_bins = ["dsh"] }`）
+ *     ⇒ 它把 cwd 钉版那颗 node 注进执行 env ⇒ **我们垫进 PATH 的候选（26.14.0）被架空**
+ *     ⇒ dsh 的入口（`lib/bin.js` 用 `import.meta.main` 当入口判据，node < 24 下恒 undefined）
+ *     整段跳过 ⇒ `dsh --version` **exit 0 且零输出** ⇒ 真跑那一轮秒死、零事件、零 message；
+ *   - 对策：**候选解析升级为「绕 shim 直启」** —— 不再用 PATH 找 dsh，而是解析出 dsh 的
+ *     **真实入口**（`lib/bin.js`，见 ../dsh-entry.ts），再用**候选 node 的绝对路径**直接 exec 它：
+ *       - node 是绝对路径 ⇒ **不经 PATH 解析** ⇒ cwd 钉版 node 架空不到我们；
+ *       - dsh 侧的 argv 语义**一个字节都不变**（入口是「跑哪个文件」，不是给 dsh 的参数）；
+ *   - 自愈是**两阶段**：阶段一（既有）垫 PATH 重探 —— PATH 上那颗 dsh **认**我们垫的 PATH 时胜出；
+ *     阶段二（本单）绕 shim 直启 —— 阶段一全败时（shim 按 cwd 架空的那种）胜出；
+ *   - 留痕：spawn_trace 增记解析方式（`launchMode` = shim / direct）与**最终** node 路径（`nodePath`）
+ *     —— 直启形态下 `nodeBin` 必须报**那颗** node 的目录（报 PATH 上第一颗就是撒谎：那颗是 cwd 钉版的）。
+ *
  * @since v3.33（task_088）
  */
 
@@ -130,12 +146,12 @@ import {
   type DshModelEndpoint,
   type DshRunner,
 } from '../dsh-endpoint';
+import { ensureDshEndpointPatch } from '../dsh-endpoint-patch-node';
 import {
   resolveDshEntry,
   resolveMiseDataDir,
   type DshEntryResolution,
 } from '../dsh-entry';
-import { ensureDshEndpointPatch } from '../dsh-endpoint-patch-node';
 import { ensureDshSandboxPatch, DSH_SANDBOX_PATCH_FILE } from '../dsh-sandbox-patch';
 import { type DshMcpClientConfig } from '../dsh-mcp-client';
 import { DSH_MCP_CLIENT_PATCH_FILE } from '../dsh-mcp-client';
