@@ -131,6 +131,7 @@ import {
   isProxyRejectionExempted,
   missionBlocksTaskMount,
   missionTerminalMountRejection,
+  pendingBlockingQuestionOfTask,
   proxyRejectionOutput,
   summarizeTaskOutput,
   taskFailureCode,
@@ -4635,6 +4636,13 @@ export const taskStatusTool: ToolSpec = {
     const pendingQuestions = pendingQuestionsReading?.questions ?? [];
     const pendingQuestionsWarning = pendingQuestionsReading?.warning;
 
+    // 任务侧阻塞提问状态位（@since task_1798143989943_23 · 合同提问可见性）：任务记录
+    //   （pipeline.stage/question）上的「等人回答」读数 —— pending_questions 是**工作区盘面
+    //   文件**的实时读数（泵拾取前也看得见），本位是**任务记录**上的派生位，两条读数对账：
+    //   文件已答而位仍挂 = 泵还没拍到清位那一拍。判据只有一份：
+    //   @stratix/task-engine 的 pendingBlockingQuestionOfTask（本读口只投影，不另写口径）。
+    const blockingQuestion = pendingBlockingQuestionOfTask(task);
+
     // 输出活动读数（@since task_1797857393388_25）：「这条任务最近一次被观测到还在产出」的时刻 ——
     //   派单方据此能算出**输出冻结了多久**（上游静默挂起时信封尾部会冻结，而 idle 看门狗
     //   被 `api-request` 这类会话事件喂活、硬顶不触发 ⇒ 只有这个读面能让机器看见冻结）。
@@ -4673,6 +4681,19 @@ export const taskStatusTool: ToolSpec = {
           ...(item.assumption !== undefined ? { assumption: item.assumption } : {}),
         })),
         ...(pendingQuestionsWarning ? { pending_questions_warning: pendingQuestionsWarning } : {}),
+        // 任务侧阻塞提问状态位（@since task_1798143989943_23）：恒有键（null = 位没挂，
+        //   不用判 undefined）；挂起时带正文 / 时刻。位 = running + needs_copilot + 非空问题，
+        //   判据单一来源是 task-engine 的 pendingBlockingQuestionOfTask（读面只投影）。
+        blocked: blockingQuestion !== null,
+        pending_question: blockingQuestion
+          ? {
+              text: blockingQuestion.text,
+              ...(blockingQuestion.assumption !== undefined
+                ? { assumption: blockingQuestion.assumption }
+                : {}),
+              asked_at: blockingQuestion.askedAt,
+            }
+          : null,
         // 输出活动读数（@since task_1797857393388_25）：**恒有**这个键（没观测到 ⇒ null = 未知）。
         //   last_output_at = 最近一次被观测到「运行中 + 有产出」的时刻（ms 时间戳）；
         //   消费方拿它与自己的当前时刻相减即得「多久没产出」。

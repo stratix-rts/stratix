@@ -38,6 +38,7 @@ import {
   type CharacterTask,
   type TaskClaim,
   type TaskPipeline,
+  type TaskPipelineQuestion,
   type TaskRisk,
   type TaskStatus,
 } from './types';
@@ -248,6 +249,34 @@ export function pipelineAfterQuestionTimeout(pipeline: TaskPipeline | undefined)
     attempts: base.attempts + 1,
     lastError: QUESTION_TIMEOUT,
   };
+}
+
+/* ------------------------------------------------------------------ *
+ * 任务侧阻塞提问状态位（@since task_1798143989943_23 · 合同提问可见性）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 「这条任务此刻挂着阻塞提问」的**状态位**（mission_1798043221356_38 · 判据单源）：
+ *   任务在办（running）+ pipeline.stage 停在 needs_copilot + 挂着一段非空正文的问题。
+ *
+ * why 是「读面的派生位」而不是一份新的持久字段：`pipelineAfterQuestion`（置位）与
+ *   `pipelineAfterSteerAnswer`（清位）已经维护着 `needs_copilot` + `question` 这对事实，
+ *   本判据只是把「它等价于 blocked」这层口径**收敛成一份** —— 读口（status / 需要你 / 列表）
+ *   都从这里拿，抄一份必然漂（治理文档「判据单源」纪律：纯判据归 core / 本包零 IO）。
+ * why 不新增相位：任务相位仍是既有六个（DESIGN §8.3），「等副驾回答」只落 pipeline.stage。
+ *
+ * 返回：阻塞提问在场 ⇒ 那段提问（正文 / 假设 / 时刻，读口直接投影）；不在场 ⇒ null。
+ *   词表外 / 待批准 / 终态任务一律不算（不在办就没有「等人回答」这回事）。
+ */
+export function pendingBlockingQuestionOfTask(
+  task: Pick<CharacterTask, 'status' | 'pipeline'> | undefined,
+): TaskPipelineQuestion | null {
+  if (task === undefined || task.status !== 'running') return null;
+  const pipeline = task.pipeline;
+  if (pipeline === undefined || pipeline.stage !== PIPELINE_STAGE_NEEDS_COPILOT) return null;
+  const question = pipeline.question;
+  if (question === undefined || question.text.trim().length === 0) return null;
+  return question;
 }
 
 /* ------------------------------------------------------------------ *
