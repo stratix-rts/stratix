@@ -94,7 +94,38 @@ test('守卫正例：干净临时树（src + packages/*/src 皆无产物）⇒ e
   }
 });
 
-test('守卫反例：src/x/foo.js 与 foo.d.ts ⇒ exit 非 0，stderr 逐条点名两个文件', () => {
+test('gitignore 感知：忽略命中的物化副本放行，未忽略产物仍判红', () => {
+  const { root } = makeSandboxTree();
+  try {
+    const init = spawnSync('git', ['init', '--quiet', root], { encoding: 'utf8', timeout: 30_000 });
+    assert.equal(init.status, 0, `沙箱 git 初始化失败；stderr=${init.stderr}`);
+    mkdirSync(path.join(root, 'scripts'), { recursive: true });
+    const sandboxGuard = path.join(root, 'scripts', 'check-no-src-artifacts.mjs');
+    copyFileSync(GUARD_PATH, sandboxGuard);
+    writeFileSync(path.join(root, '.gitignore'), '/src/spike/carve-stack/\n');
+    mkdirSync(path.join(root, 'src', 'spike', 'carve-stack'), { recursive: true });
+    writeFileSync(
+      path.join(root, 'src', 'spike', 'carve-stack', 'assets.d.ts'),
+      "declare module '*.png';\n"
+    );
+    writeFileSync(path.join(root, 'src', 'spike', 'carve-stack', 'stale.js'), '// ignored\n');
+
+    let result = runGuard(sandboxGuard);
+    assert.equal(result.status, 0, `gitignored 物化副本必须放行；stderr=${result.stderr}`);
+    assert.doesNotMatch(result.stderr, /src\/spike\/carve-stack/, '忽略路径不得出现在红名单');
+
+    mkdirSync(path.join(root, 'src', 'unignored'), { recursive: true });
+    writeFileSync(path.join(root, 'src', 'unignored', 'foo.d.ts'), 'export declare const foo: number;\n');
+    result = runGuard(sandboxGuard);
+    assert.notEqual(result.status, 0, '未被 gitignore 命中的产物仍必须判红');
+    assert.match(result.stderr, /src\/unignored\/foo\.d\.ts/, 'stderr 必须点名未忽略产物');
+    assert.doesNotMatch(result.stderr, /src\/spike\/carve-stack/, '忽略路径不得混入红名单');
+  } finally {
+    removePath(root);
+  }
+});
+
+test('守卫反例（无 .git 回退）：src/x/foo.js 与 foo.d.ts ⇒ exit 非 0，stderr 逐条点名两个文件', () => {
   const { root } = makeSandboxTree();
   try {
     mkdirSync(path.join(root, 'src', 'x'), { recursive: true });
@@ -219,10 +250,10 @@ test(
     const { root, launcherPath } = makeSandboxRepo();
     try {
       // 事故原始形态：packages/contracts/src 混入陈旧 bus.js（同名 .ts 并存）。
-      writeFileSync(
-        path.join(root, 'packages', 'contracts', 'src', 'core', 'bus.js'),
-        '// stale compiled artifact without emitCommand\n'
-      );
+      const artifact = path.join(root, 'packages', 'contracts', 'src', 'core', 'bus.js');
+      writeFileSync(artifact, '// stale compiled artifact without emitCommand\n');
+      const old = new Date(Date.now() - 120_000);
+      utimesSync(artifact, old, old);
       const result = runLauncher(launcherPath);
       assert.notEqual(result.status, 0, '门⑥红必须拒启（非零退出）');
       assert.doesNotMatch(result.stdout, /spawn-target-probe/, '门⑥红时绝不能 spawn 出服务进程');
@@ -274,7 +305,7 @@ function makeSandboxRepo() {
   const srcDir = path.join(root, 'src', 'stratix-gateway');
   const distDir = path.join(root, 'dist', 'stratix-gateway');
   const scopeDir = path.join(root, 'node_modules', '@stratix');
-  mkdirSync(scriptsDir, { recursive: true });
+  mkdirSync(path.join(scriptsDir, 'lib'), { recursive: true });
   mkdirSync(path.join(srcDir, 'service'), { recursive: true });
   mkdirSync(path.join(distDir), { recursive: true });
   mkdirSync(path.join(root, 'packages', 'task-engine', 'scripts'), { recursive: true });
@@ -344,12 +375,37 @@ function makeSandboxRepo() {
   writeFileSync(entryFile, 'console.log("spawn-target-probe");\n');
   utimesSync(entryFile, distTime, distTime);
 
+  // 门④当前还对其余两类编译树对账：src/app 与 packages/<pkg>/src 均须有成对的新鲜 dist。
+  const appSrcFile = path.join(root, 'src', 'app', 'services', 'app-service.ts');
+  const appDistFile = path.join(root, 'dist', 'app', 'services', 'app-service.js');
+  mkdirSync(path.dirname(appSrcFile), { recursive: true });
+  mkdirSync(path.dirname(appDistFile), { recursive: true });
+  writeFileSync(appSrcFile, 'export const appMarker = "cnsa-sgv";\n');
+  utimesSync(appSrcFile, srcTime, srcTime);
+  writeFileSync(appDistFile, 'module.exports = { marker: "cnsa-sgv" };\n');
+  utimesSync(appDistFile, distTime, distTime);
+  utimesSync(path.join(root, 'packages', 'task-engine', 'src', 'index.ts'), srcTime, srcTime);
+  const contractsSrcFile = path.join(root, 'packages', 'contracts', 'src', 'core', 'bus.ts');
+  writeFileSync(contractsSrcFile, 'export const emitCommand = true;\n');
+  utimesSync(contractsSrcFile, srcTime, srcTime);
+  for (const pkg of ['task-engine', 'contracts']) {
+    const pkgDistFile = path.join(root, 'packages', pkg, 'dist', 'cjs', 'index.js');
+    mkdirSync(path.dirname(pkgDistFile), { recursive: true });
+    writeFileSync(pkgDistFile, 'module.exports = { marker: "cnsa-sgv" };\n');
+    utimesSync(pkgDistFile, distTime, distTime);
+  }
+
   // 真守卫复制进沙箱 scripts/（相对 root 解析 ⇒ 正对沙箱树判定，逻辑零拷贝零漂移）。
   copyFileSync(GUARD_PATH, path.join(scriptsDir, 'check-no-src-artifacts.mjs'));
+  copyFileSync(
+    new URL('../lib/engines-range.mjs', import.meta.url),
+    path.join(scriptsDir, 'lib', 'engines-range.mjs')
+  );
 
   // 真启动器源码 → 沙箱可执行副本：import 行换 require（node 以 .cjs 跑），root 指沙箱。
   const requires = [
     "const { spawn, spawnSync } = require('node:child_process');",
+    "const { versionSatisfies } = require('./lib/engines-range.mjs');",
     "const { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } = require('node:fs');",
     "const os = require('node:os');",
     "const path = require('node:path');",
@@ -360,6 +416,7 @@ function makeSandboxRepo() {
   );
   const source = launcherSource
     .replace(/^import[\s\S]*?from 'node:url';$/m, requires)
+    .replace(/^import \{ versionSatisfies \} from '\.\/lib\/engines-range\.mjs';$/m, '')
     .replace(/const root = .*;/, `const root = ${JSON.stringify(root)};`)
     .replace(
       /const npmBin = .*;/,

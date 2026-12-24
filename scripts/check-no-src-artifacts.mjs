@@ -16,7 +16,9 @@
  *   dist/ 不是 src 树，不扫。仓根按本文件位置向上推一级解析（守卫随检出走，不依赖 cwd）。
  *
  * 判定口径（对每个被扫目录里的普通文件）：
- *   · `*.d.ts` 一律算产物 —— 仓内合法的**手写**环境/类型声明必须在豁免清单逐条列出。
+ *   · `git check-ignore` 命中的路径直接跳过：gitignored 文件不进 git 与发布面，物化副本
+ *     由此放行；无 .git 仓或 git 不可用时回退为全部不忽略，保持原有拦截行为。
+ *   · 未忽略的 `*.d.ts` 一律算产物 —— 仓内合法的**手写**环境/类型声明必须在豁免清单逐条列出。
  *   · `*.js` 与同目录同名 `.ts`/`.tsx` 并存 ⇒ 算产物（tsc 把产物贴源落盘的事故形态）。
  *   · `*.js` 同名 `.ts`/`.tsx` 缺位 ⇒ 仍算产物（默认不信任 src 树里的孤立 `.js`；仓内
  *     确有合法纯 JS 源/夹具时，必须在豁免清单显式列出并说明理由 —— 宁可显式豁免，
@@ -33,6 +35,7 @@
  * 零 npm 依赖（node: 内置模块）。
  */
 
+import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -133,6 +136,18 @@ function artifactKind(name, siblingNames) {
     : '*.js 同名 .ts/.tsx 缺位（src 树里的孤立 *.js 默认按产物处理，合法例外须进豁免清单）';
 }
 
+/** 批量判定 gitignore；任何失败都回退为空集合，避免沙箱或 git 故障放松守卫。 */
+function findGitIgnoredPaths(root, candidates) {
+  if (candidates.length === 0) return new Set();
+  const result = spawnSync('git', ['check-ignore', '--stdin', '-z'], {
+    cwd: root,
+    input: `${candidates.map((entry) => entry.rel).join('\0')}\0`,
+    encoding: 'utf8',
+  });
+  if (result.error || result.status !== 0) return new Set();
+  return new Set(result.stdout.split('\0').filter(Boolean));
+}
+
 /**
  * 全量扫描：返回 {ok, offenders, exempted, scannedRoots, totalFiles}。
  * offenders/exempted 按仓库相对路径排序 —— stderr 点名次序确定，测试与人都可复现。
@@ -140,7 +155,7 @@ function artifactKind(name, siblingNames) {
 export function findSrcArtifacts(root) {
   const exemptSet = new Set(EXEMPT_SRC_ARTIFACTS.map((entry) => entry.path));
   const roots = collectSrcRoots(root);
-  const offenders = [];
+  const candidates = [];
   const exempted = [];
   let totalFiles = 0;
 
@@ -174,11 +189,13 @@ export function findSrcArtifacts(root) {
           continue;
         }
         const kind = artifactKind(name, names);
-        if (kind) offenders.push({ rel, kind });
+        if (kind) candidates.push({ rel, kind });
       }
     }
   }
 
+  const ignored = findGitIgnoredPaths(root, candidates);
+  const offenders = candidates.filter((entry) => !ignored.has(entry.rel));
   offenders.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
   exempted.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   return {
