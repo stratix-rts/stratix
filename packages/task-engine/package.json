@@ -14,7 +14,10 @@
     "./package.json": "./package.json"
   },
   "files": [
-    "dist",
+    "dist/cjs",
+    "dist/esm",
+    "!dist/**/*.map",
+    "!dist/**/__tests__/**",
     "README.md",
     "LICENSE"
   ],
