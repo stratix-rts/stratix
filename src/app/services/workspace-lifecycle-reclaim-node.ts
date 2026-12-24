@@ -29,12 +29,14 @@ import {
   readTaskWorkspaceRegistry,
   removeTaskWorkspaceRegistryEntry,
   type TaskWorkspaceRegistryEntry,
+  type WorkspaceGcConfig,
 } from './task-workspace-lifecycle-node';
 import {
   branchHeldByOtherWorkspace,
   captureTaskWorkspaceArtifacts,
   collectRepoFacts,
   deleteBranch,
+  detectWorkspaceWip,
   removeWorkspace,
   type GitOptions,
   type RepoFacts,
@@ -54,7 +56,23 @@ import {
 const DEFAULT_GIT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_BUFFER = 64 * 1024 * 1024;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
 const TERMINAL_STATUSES: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled']);
+
+/**
+ * 宿主 IO 压力的 PSI 阈值（`some avg10` 百分比）：≥ 该值算「IO 忙」。
+ *
+ * 口径：PSI 的 `some` 行 avg10 = 最近 10 秒里「至少有一个任务因 IO 阻塞」的时间占比；
+ *   ≥ 10% ⇒ 机器的 IO 真的在排队（不是噪声）。
+ * @since task_1798117036118_55
+ */
+export const HOST_IO_PRESSURE_AVG10_THRESHOLD = 10;
+
+/** PSI 的 io 压力文件（Linux）。 */
+const PSI_IO_PATH = '/proc/pressure/io';
+
+/** 压力 / 配置读口的缓存期（毫秒）：一轮扫描几百条条目，别把同一份读几百遍。 */
+const READ_CACHE_TTL_MS = 30_000;
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -68,6 +86,59 @@ async function pathExists(target: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
   }
+}
+
+/** 宿主 IO 压力的一次读数（事实；读不到就如实说读不到，不猜）。 */
+export interface HostIoPressureReading {
+  /** 机器此刻是否处在 IO 压力中。 */
+  readonly pressure: boolean;
+  /** 事实来源（PSI 路径 / 'unavailable'）。 */
+  readonly source: string;
+  /** 人话补充（读到的 avg10 / 读不到的原因）。 */
+  readonly detail?: string;
+}
+
+/**
+ * 读宿主 IO 压力（Linux PSI）。
+ *
+ * why 用 PSI 而不是 loadavg：loadavg 说的是「跑着的任务多不多」，PSI 说的是
+ *   「任务是不是卡在 IO 上」—— 后者才是回收该让还是该抢的依据。
+ *
+ * why 读不到就说读不到（source='unavailable'，pressure=false）：不拿「读不到」
+ *   当成「有压力」（那会把终态回收也延后，与本单口径相反）；缺省按**无压力**处理
+ *   （终态回收照跑 —— 回收恰是减压手段）。
+ *
+ * @since task_1798117036118_55
+ */
+export async function readHostIoPressure(): Promise<HostIoPressureReading> {
+  let raw: string;
+  try {
+    raw = await fs.readFile(PSI_IO_PATH, 'utf8');
+  } catch (error) {
+    return {
+      pressure: false,
+      source: 'unavailable',
+      detail: '读不到 ' + PSI_IO_PATH + '：' + describe(error),
+    };
+  }
+  const someLine = raw.split(/\r?\n/).find((line) => line.startsWith('some '));
+  if (someLine === undefined) {
+    return { pressure: false, source: 'unavailable', detail: PSI_IO_PATH + ' 没有 some 行' };
+  }
+  const avg10 = Number(/avg10=([0-9.]+)/.exec(someLine)?.[1]);
+  if (!Number.isFinite(avg10)) {
+    return {
+      pressure: false,
+      source: 'unavailable',
+      detail: PSI_IO_PATH + ' 的 some 行读不出 avg10',
+    };
+  }
+  const pressure = avg10 >= HOST_IO_PRESSURE_AVG10_THRESHOLD;
+  return {
+    pressure,
+    source: PSI_IO_PATH,
+    detail: 'some avg10=' + avg10 + '（阈值 ' + HOST_IO_PRESSURE_AVG10_THRESHOLD + '）',
+  };
 }
 
 /** 对账名单里的一条（失联工作区）。 */
@@ -153,6 +224,24 @@ export interface NodeWorkspaceLifecycleReclaimOptions {
   ) => TaskStatus | null | undefined | Promise<TaskStatus | null | undefined>;
   /** 在途租约查询（缺省 = 只信登记态 active）。 */
   readonly hasActiveLease?: (taskId: string) => boolean | Promise<boolean>;
+  /**
+   * 宿主 IO 压力读口（缺省：Linux PSI `/proc/pressure/io`）。
+   *
+   * why 单独给一条：**回收恰是减压手段**（删盘 / 删分支都在还 IO 债）⇒ 终态回收
+   *   不因压力延后；压力只挡非终态的回收。单测用这个口把「压力开 / 关」两个分支钉住。
+   *
+   * @since task_1798117036118_55
+   */
+  readonly isHostIoPressure?: () => boolean | Promise<boolean>;
+  /**
+   * 编组相位读口（awaiting_review / question ⇒ 保留现场给复核）。
+   *
+   * @since task_1798117036118_55
+   */
+  readonly getMissionPhase?: (
+    taskId: string,
+    missionId: string | null
+  ) => string | null | Promise<string | null>;
   /** 结果信封读取口（回收前把信封快照进登记处）。 */
   readonly getTaskEnvelope?: (taskId: string) => Promise<unknown | null>;
   /** 编组是否已收口（completed 触发器的闸门）；缺省 = 已收口。 */
@@ -183,6 +272,10 @@ interface GatheredFacts {
   readonly branchMerged: boolean | null;
   readonly branchInUse: boolean;
   readonly retentionExpired: boolean;
+  /** 工作区留有 WIP（返修窗口要判的现场）。 */
+  readonly hasWip: boolean;
+  /** 宿主 IO 压力（终态回收不因它延后）。 */
+  readonly hostIoPressure: boolean;
 }
 
 function emptyRepoFacts(): RepoFacts {
@@ -226,9 +319,45 @@ export function createNodeWorkspaceLifecycleReclaim(
     maxBuffer: options.maxBuffer ?? DEFAULT_MAX_BUFFER,
   };
 
-  const retainDays = async (): Promise<number> => {
+  // 配置读口（短缓存）：一轮扫描几百条条目，别把 workspace-gc.json 读几百遍
+  //   （性能硬约束：IO 不随条目数线性放大）。缓存 30s ⇒ 配置改动照旧在一轮内生效。
+  let configCache: { at: number; config: WorkspaceGcConfig } | null = null;
+  const gcConfig = async (): Promise<WorkspaceGcConfig> => {
+    const now = (options.now ?? Date.now)();
+    if (configCache !== null && now - configCache.at < READ_CACHE_TTL_MS) return configCache.config;
     const config = await loadWorkspaceGcConfig(options.dataDir, logger);
-    return config.retainDays;
+    configCache = { at: now, config };
+    return config;
+  };
+
+  const retainDays = async (): Promise<number> => (await gcConfig()).retainDays;
+
+  // 宿主 IO 压力读口（短缓存；注入优先 ⇒ 单测能钉住「压力开 / 关」两个分支）。
+  let pressureCache: { at: number; value: boolean } | null = null;
+  const hostIoPressure = async (): Promise<boolean> => {
+    if (options.isHostIoPressure) {
+      try {
+        return (await options.isHostIoPressure()) === true;
+      } catch {
+        return false;
+      }
+    }
+    const now = (options.now ?? Date.now)();
+    if (pressureCache !== null && now - pressureCache.at < READ_CACHE_TTL_MS) {
+      return pressureCache.value;
+    }
+    const reading = await readHostIoPressure();
+    pressureCache = { at: now, value: reading.pressure };
+    return reading.pressure;
+  };
+
+  // 返修窗口是否已过（failed 且有 WIP 时用）：锚点 = 收尾时刻（endedAt），退回创建时刻。
+  const reworkWindowExpired = async (entry: TaskWorkspaceRegistryEntry): Promise<boolean> => {
+    const anchor = Date.parse(entry.endedAt ?? '') || Date.parse(entry.createdAt ?? '');
+    // 锚点读不出来 ⇒ 窗口未过（保守：现场先留，等阈值兜底那一轮再看）。
+    if (!Number.isFinite(anchor)) return false;
+    const now = (options.now ?? Date.now)();
+    return now - anchor > (await gcConfig()).reworkWindowHours * HOUR_MS;
   };
 
   const repoFacts = async (entry: TaskWorkspaceRegistryEntry): Promise<RepoFacts> => {
@@ -270,6 +399,8 @@ export function createNodeWorkspaceLifecycleReclaim(
     const branchInUse = holder && holder !== entry.directory ? await pathExists(holder) : false;
     const anchor = Date.parse(entry.endedAt ?? '') || Date.parse(entry.createdAt ?? '');
     const retentionExpired = Number.isFinite(anchor) && now - anchor > (await retainDays()) * DAY_MS;
+    // WIP 事实（返修窗口要判的现场）：工作区不在盘上 ⇒ 没有现场可继承（省掉两次 git 调用）。
+    const wip = await detectWorkspaceWip(entry, gitOptions);
     return {
       entry,
       status,
@@ -280,6 +411,8 @@ export function createNodeWorkspaceLifecycleReclaim(
       branchMerged,
       branchInUse,
       retentionExpired,
+      hasWip: wip.hasWip,
+      hostIoPressure: await hostIoPressure(),
     };
   };
 
@@ -312,6 +445,13 @@ export function createNodeWorkspaceLifecycleReclaim(
         : await defaultHasR2Decision(options.dataDir, gathered.entry.taskId),
       reconciled: options.isReconciled ? await options.isReconciled(gathered.entry.taskId) : false,
       retentionExpired: gathered.retentionExpired,
+      // —— 终态矩阵新增的四条事实（@since task_1798117036118_55）——
+      hasWip: gathered.hasWip,
+      reworkWindowExpired: await reworkWindowExpired(gathered.entry),
+      missionPhase: options.getMissionPhase
+        ? await options.getMissionPhase(gathered.entry.taskId, missionId)
+        : null,
+      hostIoPressure: gathered.hostIoPressure,
     };
   };
 

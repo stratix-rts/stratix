@@ -257,6 +257,37 @@ describe('gcTaskWorkspaces', () => {
     expect(logs.filter((line) => line.includes('降级为缺省配置'))).toHaveLength(1);
   });
 
+  it('返修窗口配置：可覆盖；老配置缺这个字段 ⇒ 用缺省 24h（不整份降级）；坏值 ⇒ 用缺省', async () => {
+    await writeRegistry([]);
+
+    // ① 配置覆盖生效。
+    await writeConfig({ retainDays: 7, maxTotalGb: 50, reworkWindowHours: 6 });
+    const overridden = await gcTaskWorkspaces({
+      dataDir,
+      getTaskStatus: () => undefined,
+      now: () => NOW,
+    });
+    expect(overridden.config.reworkWindowHours).toBe(6);
+
+    // ② 老配置（没有这个字段）⇒ 缺省 24h；retainDays / maxTotalGb 照旧生效（不整份降级）。
+    await writeConfig({ retainDays: 3, maxTotalGb: 20 });
+    const legacy = await gcTaskWorkspaces({
+      dataDir,
+      getTaskStatus: () => undefined,
+      now: () => NOW,
+    });
+    expect(legacy.config).toEqual({ retainDays: 3, maxTotalGb: 20, reworkWindowHours: 24 });
+
+    // ③ 坏值（负数）⇒ 用缺省 24h，其余字段照旧。
+    await writeConfig({ retainDays: 3, maxTotalGb: 20, reworkWindowHours: -1 });
+    const broken = await gcTaskWorkspaces({
+      dataDir,
+      getTaskStatus: () => undefined,
+      now: () => NOW,
+    });
+    expect(broken.config).toEqual({ retainDays: 3, maxTotalGb: 20, reworkWindowHours: 24 });
+  });
+
   it('目录缺失 ⇒ 保持 degraded 跳过路径，登记不伪造 reclaimed', async () => {
     const entry = registryEntry('task_missing');
     await writeRegistry([entry]);
