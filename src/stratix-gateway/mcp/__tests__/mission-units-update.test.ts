@@ -390,6 +390,36 @@ describe('编组任务改指派名单（stratix_mission_update · units）', () 
     expect(fs.existsSync(path.join(dataDir, 'mission-metadata.json'))).toBe(false);
   });
 
+  it('给 draft 补名单 ⇒ 从待指派草稿变成待确认（补上名单才有编组可确认）', async () => {
+    const host = makeHost();
+    // 建一条没有名单的草稿（auto_confirm=false + 不给 units）。
+    const created = await create(host, { title: '待指派草稿', auto_confirm: false });
+    expect(created.ok).toBe(true);
+    const missionId = created.data!.mission_id!;
+    expect(created.data?.phase).toBe('draft');
+
+    const updated = await update(host, { mission_id: missionId, units: [NEW_UNIT] });
+    expect(updated.ok).toBe(true);
+    // 相位随名单从 draft 走到 pending（core 的指派口径）—— 回执回的是**改完之后**的相位。
+    expect(updated.data?.updated?.[0].phase).toBe('pending');
+    const mission = (store.getState().missions ?? []).find((item) => item.id === missionId);
+    expect(mission?.phase).toBe('pending');
+    expect(mission?.unitIds).toEqual([NEW_UNIT]);
+  });
+
+  it('清空名单（units: []）⇒ 退回待指派草稿（名单空了就没人能接单）', async () => {
+    const host = makeHost();
+    const missionId = await pendingMission(host);
+
+    const updated = await update(host, { mission_id: missionId, units: [] });
+    expect(updated.ok).toBe(true);
+    expect(updated.data?.updated?.[0].phase).toBe('draft');
+    expect(updated.data?.updated?.[0].units).toEqual([]);
+    const mission = (store.getState().missions ?? []).find((item) => item.id === missionId);
+    expect(mission?.phase).toBe('draft');
+    expect(mission?.unitIds).toEqual([]);
+  });
+
   it('角色 id 也能传（唯一命中 ⇒ 映射成它的战场单位，回执留映射说明）', async () => {
     const host = makeHost();
     const missionId = await pendingMission(host);
