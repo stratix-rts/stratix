@@ -1444,6 +1444,20 @@ export type CliOutputMode =
   | 'text';
 
 /**
+ * CLI 入口的**解析方式**（@since task_1798133227938_40）—— 「这一轮 CLI 是怎么被找到并拉起来的」。
+ *
+ *   - `shim`：走 PATH 上的启动器（mise lazy shim / npm `.bin` 包装脚本）
+ *     ⇒ **它按自己的口径挑运行时**（mise shim 按 cwd 的 `.mise.toml` 自解析 node
+ *     ⇒ 任务 worktree 钉版 node 会把调用方垫进 PATH 的候选**架空**）；
+ *   - `direct`：**绕开启动器**，用一颗**绝对路径**的可执行文件直接跑
+ *     ⇒ cwd 钉版 node 架空不到它（不经 PATH 解析）。
+ *
+ * why 是公共词表而不是 dsh 私货：spawn_trace 留痕问的是「这一轮走的是哪条腿」，
+ *   哪家都可能踩（不止 dsh）⇒ 词表放公共面，各家 adapter 报自己的口径。
+ */
+export type CliLaunchMode = 'shim' | 'direct';
+
+/**
  * 一家 CLI 的**纯**适配器：只认「怎么拼参数」与「怎么把一行输出翻译成事件」。
  * why 拆这么纯：拼参数与解析都能对着样例 JSONL 单测，
  *   进程生命周期（spawn / 取消 / 杀树）由 runtime 统一管，各家不重复实现。
@@ -1622,9 +1636,17 @@ export interface CliAdapter {
    * 口径：
    *   - **键缺席** = 没有补充事实 ⇒ spawn_trace 那行**逐字不变**（其它各家零回退）；
    *   - 返回值里的 `nodeBin` = node 的 **bin 目录**（不是可执行文件全路径 —— 留痕要短）；
+   *   - `launchMode`（@since task_1798133227938_40）= 这一轮 CLI 是怎么被找到并拉起来的
+   *     （`shim` / `direct`）—— 事故复盘当场可查「走的是哪条腿」；
+   *   - `nodePath`（@since task_1798133227938_40）= **真正**被 exec 的那颗 node 的绝对路径
+   *     （直启形态下它**不是** PATH 上第一颗 ⇒ 只报目录会骗人）；
    *   - **纯函数、零 IO**（只读本轮已解析好的结果）。
    */
-  describeSpawn?(): { readonly nodeBin?: string };
+  describeSpawn?(): {
+    readonly nodeBin?: string;
+    readonly launchMode?: CliLaunchMode;
+    readonly nodePath?: string;
+  };
   /**
    * 终止后**收掉远端执行体**的两个可选钩子之一（@since task_1796765158931_4）—— **纯函数、零 IO**，
    * 与 {@link CliAdapter.parseStopOutput} **成对提供**才生效（只给一半 = 没提供，见 {@link getRemoteStopHooks}）。
