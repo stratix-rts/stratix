@@ -152,6 +152,10 @@ import {
   applyMissionDeferral,
   // @since task_1797796910300_1：撤回判据单源（相位合法性一份出处，manager 只喂挂载计数）。
   missionWithdrawDecision,
+  // @since mission_1798134155778_25：进待复核的**凭据判据单源** + 凭据留痕文案
+  //   （manager 只喂事实，不另写口径）。
+  missionSettleDecision,
+  missionSettleEvidenceNote,
   // @since task_1797829722931_18：收割判据单源（相位合法性一份出处，manager 只喂并回计数）。
   missionHarvestDecision,
   type MissionAction,
@@ -163,6 +167,7 @@ import {
   decideLineageProbeOutcome,
   describeExternalHomeEvidence,
   describeMergedLineageCommits,
+  findMountedMissionTasks,
   findUnsettledMissionTasks,
   isLineageReevaluationThrottled,
   type MissionLineageReevaluationCode,
@@ -1268,6 +1273,13 @@ class Manager implements MissionManager {
    *
    * 口径：只从 running 出发（相位裁决在 machine.ts 的 `settle` 动作里，本文件不另判）；
    * 非法相位走 commit 的既有拒绝路径（Notice + 缺口账本），不静默。
+   *
+   * @since mission_1798134155778_25 **本方法零改动**（源码考证结论 = 设计内行为）：
+   *   「进待复核要不要带任务凭据」这条规则的判据已落 `@stratix/task-engine` 的
+   *   missionSettleDecision（单一出处），但**放行口径与留痕口径本单逐字不动** ——
+   *   既有相位机契约钉住「零挂载 running 编组可落待复核」，既有血统留痕契约钉住
+   *   「settle 零噪声留痕」；两条都收紧即打死返修 / 收尾回路。详见
+   *   docs/MISSION-GOVERNANCE.md §「进待复核的任务凭据（待立项的语义改动）」。
    */
   settleMission(missionId: string): MissionView | null {
     const current = this.store.getState().missions.find((item) => item.id === missionId);
@@ -1278,14 +1290,59 @@ class Manager implements MissionManager {
     // 已在待复核：幂等 —— 同一条编组任务下的第二个任务完成时，回报照样落地（不报错、不改相位）。
     // why：并行任务 / 父会话先派返修再复核的顺序下，这条路径是常态而不是异常。
     if (current.phase === 'awaiting_review') return current;
+    const evidence = this.settleEvidence(missionId, current);
+    const decision = missionSettleDecision({
+      phase: current.phase,
+      mountedTaskCount: evidence.mountedTaskIds.length,
+      aggregateSettled: evidence.aggregateSettled,
+    });
     const settled = this.finish(
       this.commit(missionId, [{ type: 'settle' }]),
       undefined,
       'mission.settle',
       missionId
     );
-    if (settled) this.noteDeliveryLineageOnSettle(missionId, settled);
+    if (settled) {
+      // **聚合放行**（decompose 拆出的父单）—— 进待复核必须带凭据（@since mission_1798134155778_25）：
+      //   这一路父单名下**本来就没有角色任务**（那是它的形态，不是缺口），凭据是
+      //   **子单已全部结算**（聚合验收门判 allowed）—— 判据单源 = missionSettleDecision。
+      //   为什么只给这一路加凭据留痕：另外两条进待复核的路径（角色任务完成 / 失败回报）
+      //   自带「任务 id 记在检查点上」的凭据（血统留痕 / 通道改道留痕），再加一条是**多余噪声**
+      //   （既有血统留痕契约钉住「settle 零噪声留痕」）；而「零挂载 running 编组裸 settle」这一路
+      //   补凭据留痕会打破既有夹具钉住的零噪声口径 ⇒ 作为**既有语义改动**待立项（见治理文档）。
+      if (evidence.aggregateSettled) {
+        this.checkpointMission(
+          missionId,
+          missionSettleEvidenceNote({ decision, mountedTaskIds: evidence.mountedTaskIds })
+        );
+      }
+      this.noteDeliveryLineageOnSettle(missionId, settled);
+    }
     return settled;
+  }
+
+  /**
+   * 进待复核的**凭据事实**（@since mission_1798134155778_25）—— 只喂事实，不判规则。
+   *
+   * - `mountedTaskIds`：名下挂载任务记录 id（**任何状态**都算 —— 终态任务也是这次回报的凭据）；
+   *   口径单源 = `findMountedMissionTasks`（与 `findUnsettledMissionTasks` 同文件）。
+   * - `aggregateSettled`：decompose 拆出的父单名下**本来就没有角色任务**（那是它的形态，
+   *   不是缺口），它的凭据是**子单已全部结算** —— 聚合验收门判 allowed 即为真
+   *   （判据单源 = `evaluateParentMissionCompletionWithSettlementRuling`，
+   *   与 completeMission 的关单守门、gateway 的聚合读回同一份）。
+   */
+  private settleEvidence(missionId: string, mission: MissionView): {
+    mountedTaskIds: readonly string[];
+    aggregateSettled: boolean;
+  } {
+    const mountedTaskIds = findMountedMissionTasks(this.store.getState().tasks ?? [], missionId);
+    const aggregateSettled = mountedTaskIds.length === 0
+      && Boolean(mission.decomposition)
+      && evaluateParentMissionCompletionWithSettlementRuling(
+        mission,
+        this.store.getState().missions,
+      ).allowed;
+    return { mountedTaskIds, aggregateSettled };
   }
 
   /**

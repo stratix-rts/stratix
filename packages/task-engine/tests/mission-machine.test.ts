@@ -19,6 +19,8 @@ import {
   missionDispositionForTaskFailure,
   missionBlocksTaskMount,
   missionHarvestDecision,
+  missionSettleDecision,
+  missionSettleEvidenceNote,
   missionTerminalMountRejection,
   missionWithdrawDecision,
   missionHoldNote,
@@ -61,7 +63,9 @@ describe('mission brief and state machine', () => {
     let current = missionAt('draft', { unitIds: [] });
     const actions: readonly MissionAction[] = [
       { type: 'assign', unitIds: ['u1'] }, { type: 'decide', decision: 'accept' },
-      { type: 'start' }, { type: 'settle' }, { type: 'complete' },
+      { type: 'start' },
+      { type: 'settle' },
+      { type: 'complete' },
     ];
     for (const action of actions) current = applyMissionAction(current, action).next;
     expect(current.phase).toBe('done');
@@ -86,7 +90,8 @@ describe('mission brief and state machine', () => {
     expect(applyMissionAction(settled.next, { type: 'complete' }).next.phase).toBe('done');
     // settle 只认 running（其它相位一律非法迁移）。
     for (const phase of ['draft', 'pending', 'confirmed', 'awaiting_review'] as const) {
-      expect(applyMissionAction(missionAt(phase), { type: 'settle' }).error).toBe('illegal-transition');
+      expect(applyMissionAction(missionAt(phase), { type: 'settle' }).error)
+        .toBe('illegal-transition');
     }
   });
 
@@ -652,5 +657,47 @@ describe('harvest-complete · 收割收尾（@since task_1797829722931_18）', (
         applyMissionAction(missionAt(phase), { type: 'harvest-complete', mergedDeliveryCount: 2 })
       ).toMatchObject({ changed: false, error: 'illegal-transition' });
     }
+  });
+});
+
+// mission_1798134155778_25（进待复核必带凭据）：进待复核（awaiting_review）这件事在编组履历上
+//   必须留下**凭据** —— 名下挂载任务记录（任务 id），或聚合放行证据（decompose 父单：子单已全部结算）；
+//   两者都没有（零挂载）时也必须**明写「零挂载」**，不许静默躺在待复核里。
+//   真机双例：mission_1798065268677_3 / mission_1798087854245_4 —— 编组任务躺在待复核，
+//   板上看不出它凭什么在这儿，父会话只能走「外部落账 → 显式关单」的兜底。
+//   判据单源 = missionSettleDecision / missionSettleEvidenceNote（@stratix/task-engine）。
+describe('进待复核的任务凭据（@since mission_1798134155778_25）', () => {
+  it('判据单源 missionSettleDecision：挂载任务记录>0 或聚合证据 ⇒ 有凭据', () => {
+    expect(missionSettleDecision({ phase: 'running', mountedTaskCount: 1 })).toBe('yes');
+    // 名下有任务但已终态 —— 任务**仍是**挂载记录（它是这次回报的凭据）⇒ 照样有凭据。
+    expect(missionSettleDecision({ phase: 'running', mountedTaskCount: 3 })).toBe('yes');
+    // 零挂载且无聚合证据 ⇒ 没有凭据。
+    expect(missionSettleDecision({ phase: 'running', mountedTaskCount: 0 })).toBe('no');
+    // 没喂事实 = 没凭据（宁不说有，不空说有）。
+    expect(missionSettleDecision({ phase: 'running' })).toBe('no');
+    // 聚合放行：decompose 父单名下本来就没有角色任务（那是形态，不是缺口）。
+    expect(missionSettleDecision({ phase: 'running', mountedTaskCount: 0, aggregateSettled: true })).toBe('yes');
+    // 其余相位不认 —— settle 只开 running 这一条边。
+    for (const phase of ['draft', 'pending', 'confirmed', 'awaiting_review', 'done', 'cancelled'] as const) {
+      expect(missionSettleDecision({ phase, mountedTaskCount: 3 })).toBe('no');
+    }
+  });
+
+  it('凭据留痕文案：挂载任务记录 ⇒ 点名任务 id；零挂载 ⇒ 明写零挂载', () => {
+    expect(missionSettleEvidenceNote({
+      decision: 'yes',
+      mountedTaskIds: ['task_a', 'task_b'],
+    })).toContain('task_a');
+    const zero = missionSettleEvidenceNote({ decision: 'no', mountedTaskIds: [] });
+    expect(zero).toContain('零挂载');
+    expect(zero).toContain('awaiting_review');
+  });
+
+  it('放行口径不动：running 上 settle 仍落 awaiting_review（既有相位机契约逐字不变）', () => {
+    // @since task_1797009318241_10：任务完成回报只到待复核，收尾留痕由 core 侧落。
+    // 本单只加「凭据留痕」，不改迁移规则 —— 既有夹具（零挂载 running 编组可落待复核）不受影响。
+    const step = applyMissionAction(missionAt('running'), { type: 'settle' });
+    expect(step.changed).toBe(true);
+    expect(step.next.phase).toBe('awaiting_review');
   });
 });

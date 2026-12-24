@@ -118,6 +118,35 @@ export function findUnsettledMissionTasks(
 }
 
 /**
+ * 名下**挂载任务记录**（@since mission_1798134155778_25 · 零挂载守卫）。
+ *
+ * what：名下**任何状态**的角色任务都算「挂载记录」—— 与 {@link findUnsettledMissionTasks}
+ *   （只算**未结算**的）是一对：那条判「活儿还在跑没」，这条判「名下有没有任务凭据」。
+ *
+ * why 要这一条：进 `awaiting_review` 必须带**任务证据**（挂载任务记录）——
+ *   零挂载编组进待复核 ⇒ 父会话没法走「重新确认 → 重新派单」的正常回路
+ *   （真机双例：mission_1798065268677_3 / mission_1798087854245_4）。
+ *   终态任务**也算**记录：任务 failed / completed 的那一刻它就是这次回报的凭据，
+ *   正是它让编组任务有理由落待复核。
+ *
+ * why 与 {@link findUnsettledMissionTasks} 同文件：两条「名下任务」口径住一处，
+ *   免得各抄一份（判据只有一份）。
+ *
+ * @returns 挂载任务 id（空数组 = 名下**零**挂载任务记录）。
+ */
+export function findMountedMissionTasks(
+  tasks: readonly CharacterTask[],
+  missionId: string
+): readonly string[] {
+  const mounted: string[] = [];
+  for (const task of tasks) {
+    if ((task.missionId ?? null) !== missionId) continue;
+    mounted.push(task.id);
+  }
+  return mounted;
+}
+
+/**
  * 重评的**冷却**判定（@since mission_1797347877314_48 · R3 抽出；R4 留判据表）。
  *
  * why 冷却：重评要真跑 git 探针（每条交付一次 `merge-base`），而触发点是**读路径**
