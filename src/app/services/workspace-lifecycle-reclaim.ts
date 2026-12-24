@@ -80,6 +80,32 @@ export interface WorkspaceLifecycleReclaimFacts {
   readonly reconciled: boolean;
   /** 保留期已过（保护窗延后超过保留期 ⇒ 强行回收，不永久滞留）。 */
   readonly retentionExpired: boolean;
+  /**
+   * 宿主 IO 压力（host IO pressure）—— 机器此刻 IO 忙。
+   *
+   * why 单独给一条：**回收恰是减压手段**（删盘 / 删分支都在还 IO 债）⇒ 终态回收
+   *   **不因压力而延后**；压力只用来挡**非终态**的回收（现场还在办，删了就是毁活）。
+   * @since task_1798117036118_55
+   */
+  readonly hostIoPressure?: boolean;
+  /**
+   * 工作区留有 WIP：未提交改动 或 相对基点有内容差异的提交（返修要继承的现场）。
+   *
+   * why 分「有 WIP / 无 WIP」两种 failed 处置：无 WIP 的纯失败没有可继承的现场 ⇒
+   *   立即回收；有 WIP 的进返修窗口（窗口内 R2 可复用同一 worktree 接着干）。
+   * @since task_1798117036118_55
+   */
+  readonly hasWip?: boolean;
+  /**
+   * 返修窗口已过（failed 且有 WIP 时用；超窗无人接 ⇒ 回收，分支保留、WIP commit 不丢）。
+   * @since task_1798117036118_55
+   */
+  readonly reworkWindowExpired?: boolean;
+  /**
+   * 编组相位（awaiting_review / question ⇒ 保留现场给复核读）。
+   * @since task_1798117036118_55
+   */
+  readonly missionPhase?: string | null;
 }
 
 /** 判定结果。 */
@@ -93,6 +119,15 @@ export interface WorkspaceLifecycleReclaimDecision {
 
 /** 终态口径：与 @stratix/task-engine 的终态表同源（completed / failed / cancelled）。 */
 const TERMINAL_STATUSES: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled']);
+
+/**
+ * 复核态词表（@since task_1798117036118_55）：这些编组相位下现场要留给复核读。
+ *
+ * why 是**相位**而不是任务相位：`awaiting_review`（交付快照已成形待父会话裁决）与
+ *   `question`（挂起提问等回复）都是**编组**相位 —— 任务自己可能已经 failed，
+ *   但父会话还要读这个工作区的现场来裁决 ⇒ 一律保留，不进回收。
+ */
+const REVIEW_PHASES: ReadonlySet<string> = new Set(['awaiting_review', 'question']);
 
 function isTerminal(status: TaskStatus | string | null | undefined): boolean {
   return typeof status === 'string' && TERMINAL_STATUSES.has(status);
@@ -125,6 +160,16 @@ export function decideWorkspaceLifecycleReclaim(
       };
     }
   } else if (!isTerminal(facts.taskStatus)) {
+    // —— IO-defer 反转（@since task_1798117036118_55）：压力只挡**非终态**——
+    //   终态回收是**减压手段**（删盘 / 删分支都在还 IO 债）⇒ 不因压力延后；
+    //   非终态的现场还在办 ⇒ 压力来时先让一步，下一拍再看。
+    if (facts.hostIoPressure === true) {
+      return {
+        action: 'defer',
+        reason: 'io_pressure',
+        detail: '宿主 IO 压力中且任务未终态 ⇒ 回收延后（现场还在办）',
+      };
+    }
     return {
       action: 'skip',
       reason: 'task_not_terminal',
@@ -145,6 +190,20 @@ export function decideWorkspaceLifecycleReclaim(
     return { action: 'skip', reason: 'already_reclaimed' };
   }
 
+  // —— 复核态保留（@since task_1798117036118_55）：awaiting_review / question 的编组
+  //   要读现场（复核 / 提问还没收口）⇒ 保留工作区，不进回收。
+  if (
+    facts.missionPhase !== null &&
+    facts.missionPhase !== undefined &&
+    REVIEW_PHASES.has(facts.missionPhase)
+  ) {
+    return {
+      action: 'defer',
+      reason: 'mission_phase_review',
+      detail: '编组处于 ' + facts.missionPhase + '（复核要读现场）⇒ 保留工作区',
+    };
+  }
+
   // ── 触发器各自的闸门 ──
   if (facts.trigger === 'completed' && !facts.missionWrappedUp) {
     // 编组未收口（复核 / 合并未完成）⇒ 延后回收；保留期已过才强行回收（不永久滞留）。
@@ -156,19 +215,33 @@ export function decideWorkspaceLifecycleReclaim(
       };
     }
   }
-  if (facts.trigger === 'failed') {
-    if (facts.postMortemRequired && !facts.postMortemRecorded && !facts.retentionExpired) {
+  // —— failed 的处置（终态矩阵 · @since task_1798117036118_55）——
+  //   ① **纯失败**（status 干净 + 无 WIP commit）⇒ 立即回收：没有可继承的现场
+  //      （证据在删盘前的快照里：diff / 未提交改动 / 日志 / 信封都留在 task-artifacts）；
+  //   ② **有 WIP** ⇒ 保留返修窗口（缺省 24h，可配）：窗口内 R2 可复用同一 worktree
+  //      继承现场接着干；超窗且没人接 ⇒ 回收（分支未合并 ⇒ 只删工作区，WIP commit 不丢）。
+  //   保留期已过（retentionExpired）⇒ 不再等窗口（不永久滞留）。
+  if (facts.trigger === 'failed' && !facts.retentionExpired) {
+    if (facts.hasWip === true && facts.reworkWindowExpired !== true) {
+      // 窗口内：验尸 / R2 闸门照旧（保护现场），闸门放行后仍由返修窗口留着。
+      if (facts.postMortemRequired && !facts.postMortemRecorded) {
+        return {
+          action: 'defer',
+          reason: 'post_mortem_pending',
+          detail: '验尸信息尚未入库 ⇒ 不在验尸窗口内抢删现场',
+        };
+      }
+      if (facts.r2DecisionRequired && !facts.r2DecisionRecorded) {
+        return {
+          action: 'defer',
+          reason: 'r2_decision_pending',
+          detail: 'R2 决策尚未落地 ⇒ 不在决策窗口内抢删现场',
+        };
+      }
       return {
         action: 'defer',
-        reason: 'post_mortem_pending',
-        detail: '验尸信息尚未入库 ⇒ 不在验尸窗口内抢删现场',
-      };
-    }
-    if (facts.r2DecisionRequired && !facts.r2DecisionRecorded && !facts.retentionExpired) {
-      return {
-        action: 'defer',
-        reason: 'r2_decision_pending',
-        detail: 'R2 决策尚未落地 ⇒ 不在决策窗口内抢删现场',
+        reason: 'rework_window',
+        detail: '失败留有 WIP ⇒ 返修窗口内保留工作区（R2 可复用同一 worktree 继承现场）',
       };
     }
   }

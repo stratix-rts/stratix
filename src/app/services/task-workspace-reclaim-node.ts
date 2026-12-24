@@ -89,6 +89,88 @@ async function pathExists(target: string): Promise<boolean> {
   }
 }
 
+/**
+ * 跑 git 并取**退出码**（null = 跑不起来）。
+ *
+ * why 需要退出码而不只是输出：`git diff --quiet` 用退出码表达「有没有差异」
+ *   （0 = 无差异 / 1 = 有差异 / >1 = 出错），stdout 是空的 ⇒ 光看输出判不了。
+ */
+function runGitExitCode(cwd: string, args: readonly string[], options: GitOptions): Promise<number | null> {
+  return new Promise((resolve) => {
+    execFile(
+      'git',
+      [...args],
+      {
+        cwd,
+        timeout: options.timeoutMs,
+        maxBuffer: options.maxBuffer,
+        windowsHide: true,
+        encoding: 'utf8',
+      },
+      (error) => {
+        if (!error) {
+          resolve(0);
+          return;
+        }
+        const code = (error as NodeJS.ErrnoException & { code?: number | string }).code;
+        resolve(typeof code === 'number' ? code : null);
+      }
+    );
+  });
+}
+
+/** 工作区 WIP 事实（两条腿 + 派生结论）。 */
+export interface WorkspaceWipFacts {
+  /** 还有未提交 / 未跟踪的改动（`git status --porcelain` 非空）。 */
+  readonly dirty: boolean;
+  /** 相对基点有**内容差异**的提交（空提交不算：没有可继承的内容）。 */
+  readonly hasContentDiff: boolean;
+  /** 派生：有没有 WIP（两条腿任一为真）。 */
+  readonly hasWip: boolean;
+}
+
+/**
+ * 工作区是否留有 WIP（返修要继承的现场）。
+ *
+ * 口径（两条腿）：
+ *   ① **脏**：`git status --porcelain` 非空（未提交改动 / 未跟踪文件）；
+ *   ② **有内容的新提交**：`git diff --quiet <基点> HEAD` 退出码 = 1。
+ *
+ * why 不看「HEAD != 基点」：收尾快照只在**有暂存改动**时才造 WIP 提交
+ *   （task-workspace-lifecycle-node.ts 的 settle）⇒ 没改动的任务天然没有新提交；
+ *   而**空提交**（提交了但内容没变）也不构成可继承的现场 ⇒ 按内容差异判更准。
+ *
+ * why 判不出来（git 跑不动 / 退出码异常）⇒ 当作**有 WIP**
+ *   （宁可漏删不可误删：现场先留着，等阈值兜底那一轮再看）。
+ *
+ * @since task_1798117036118_55
+ */
+export async function detectWorkspaceWip(
+  entry: TaskWorkspaceRegistryEntry,
+  gitOptions: GitOptions
+): Promise<WorkspaceWipFacts> {
+  if (!(await pathExists(entry.directory))) {
+    // 工作区不在盘上 ⇒ 没有现场可继承（分支上的提交另有分支口径管）。
+    return { dirty: false, hasContentDiff: false, hasWip: false };
+  }
+  const status = await runGit(entry.directory, ['status', '--porcelain'], gitOptions).catch(() => null);
+  if (status === null) {
+    return { dirty: true, hasContentDiff: true, hasWip: true };
+  }
+  const dirty = status.trim().length > 0;
+  const diffCode = await runGitExitCode(
+    entry.directory,
+    ['diff', '--quiet', entry.baseCommit, 'HEAD'],
+    gitOptions
+  );
+  if (diffCode === null || diffCode > 1) {
+    // 判不出来（git 出错）⇒ 当作有 WIP（保守：现场先留）。
+    return { dirty, hasContentDiff: true, hasWip: true };
+  }
+  const hasContentDiff = diffCode === 1;
+  return { dirty, hasContentDiff, hasWip: dirty || hasContentDiff };
+}
+
 /** 一个源检出（仓库）的事实快照。 */
 export interface RepoFacts {
   /** 本地分支名全集。 */
