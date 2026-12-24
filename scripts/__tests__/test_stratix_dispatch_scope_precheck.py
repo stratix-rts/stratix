@@ -26,6 +26,10 @@
      ⇒ 不触发硬拦（派单流程级：原 brief 进 assign 走到 discover）；
      ② 「删除 src/foo.ts」式真删除指令在删除处不在写范围时仍硬拦拒派
      （标识符形态的既有口径一并守住，不弱化）。
+  ⑪ remove-verb 动词-对象配对收敛 R3（task_1798151326622_3 · mission_1798151293645_4）：
+     括注裸 token（两案实证形态：mission id / existsSync）只 warn 不拦；路径形态
+     对象（含分隔符 / A9 已知后缀词表 / 基线已存在路径）仍按删除目标判授权面；
+     动词紧邻窗口外（跨行 / 隔散文）不配对；既有 case-1 直连宾语钉不弱化。
   另：fail-open（识别不了 ⇒ 放行 + 警告）、否定语义、派单流程级「本地拒派且零副作用」。
 """
 import contextlib
@@ -336,11 +340,15 @@ def test_fail_open_warns_when_git_unavailable():
 
 
 def test_negated_removal_is_not_a_target():
-    """「不要删除 X」不是删除意图 ⇒ 不当目标。"""
+    """「不要删除 X」不是删除意图 ⇒ 不当目标。
+
+    （R3 起 find_identifier_targets 返回 (targets, warnings) 元组 —— [0] 取目标表，
+    断言语义与原钉逐字一致：否定句零目标；直连宾语句目标点名 toggle-demo-session。）
+    """
     assert dispatch.find_identifier_targets(
-        "不要删除 toggle-demo-session，也不得移除它。") == []
+        "不要删除 toggle-demo-session，也不得移除它。")[0] == []
     assert dispatch.find_identifier_targets(
-        "删除 toggle-demo-session 宿主动作。") == [
+        "删除 toggle-demo-session 宿主动作。")[0] == [
             ("remove-verb", "remove", "toggle-demo-session")]
 
 
@@ -1127,7 +1135,8 @@ def test_compound_module_name_in_prompt_is_not_a_removal_target():
         "master 的 src/core/character/delete-guard.ts 零测试引用",
         "旧路径 src/core/character-delete-guard.ts 曾写过单测",
     ):
-        assert dispatch.find_identifier_targets(text) == [], \
+        # （R3 起返回 (targets, warnings) 元组，[0] 取目标表；断言语义不变。）
+        assert dispatch.find_identifier_targets(text)[0] == [], \
             f"{text} 里的复合模块名被当成删除目标了"
     # 留痕：名字 / 路径形态的触发词片段要能被点名（绝不静默）。
     assert "src/core/character/delete-guard.ts" in \
@@ -1224,6 +1233,111 @@ def test_real_delete_instruction_is_still_rejected():
             assert "src/foo.ts" in stderr, stderr
         finally:
             os.unlink(spec_file)
+    finally:
+        subprocess.run(["rm", "-rf", repo], check=False)
+
+
+# ---------------------------------------------------------------------------
+# ⑪ remove-verb 动词-对象配对收敛 R3（task_1798151326622_3 · mission_1798151293645_4）
+# ---------------------------------------------------------------------------
+
+# 两案实证的原文形态（收敛前被零副作用硬拦的冤案，按原文复现）。
+CASE_A_MISSION_1798069513340_12 = (
+    "角色删除守卫单测补全（mission_1798069513340_12）：为 delete-guard 补齐"
+    "角色删除守卫的单测。")
+CASE_B_MISSION_1798150263573_30 = (
+    "确认目录被删（existsSync=false）后回报，并同步更新文档。")
+
+
+def test_r3_bracket_allusion_bare_tokens_warn_without_blocking():
+    """① 两案实证：括注里的裸 token 只 warn 不拦（零副作用拒派是病灶）。
+
+    (a) mission_1798069513340_12：「删除」后随括注 mission id —— 不得进目标表；
+    (b) mission_1798150263573_30：「删」后括注裸 token（existsSync=false）—— 同上。
+    两案都要留痕：warnings 里看得见「为什么没拦」（绝不静默）。
+    """
+    targets, warnings = dispatch.find_identifier_targets(CASE_A_MISSION_1798069513340_12)
+    assert targets == [], f"括注裸 token 被当成删除目标了：{targets}"
+    assert warnings, "裸 token 没留痕（静默放行）"
+    assert "mission_1798069513340_12" in warnings[0], warnings
+
+    targets, warnings = dispatch.find_identifier_targets(CASE_B_MISSION_1798150263573_30)
+    assert targets == [], f"括注裸 token 被当成删除目标了：{targets}"
+    assert warnings, "裸 token 没留痕（静默放行）"
+
+    # 预检全流程级：两案原文过 precheck ⇒ 零违规（不再零副作用拒派）。
+    repo, sha = make_repo({"src/foo.ts": "export const foo = 1;\n"})
+    try:
+        violations, _w = dispatch.precheck_reference_coverage(
+            [CASE_A_MISSION_1798069513340_12, CASE_B_MISSION_1798150263573_30],
+            ["src/foo.ts"], sha, repo_root=repo)
+        assert not violations, f"两案实证原文仍被硬拦：{violations}"
+    finally:
+        subprocess.run(["rm", "-rf", repo], check=False)
+
+
+def test_r3_path_shaped_objects_are_still_targets():
+    """② 路径形态对象仍按删除目标判（收敛不许把真删除口子打开）。
+
+    (a) 含路径分隔符（src/foo.ts）—— 既有 A8 口径；
+    (b) 命中 A9 已知文件后缀词表（foo.ts 纯文件名）；
+    (c) 命中基线（base_ref）已存在路径（裸形但基线上真实存在）。
+    """
+    # (a) 含路径分隔符（src/foo.ts）—— R3 配对通道按设计让位 A8 通道（token
+    #     词表不含分隔符），A8 收整条路径；全流程仍硬拦（真删除口子不打开）。
+    assert dispatch.find_path_removal_targets("删除 src/foo.ts。") == ["src/foo.ts"], \
+        "A8 通道没收含路径分隔符的删除对象"
+    repo, sha = make_repo({"src/foo.ts": "export const foo = 1;\n",
+                           "src/registry.ts": "import { foo } from './foo';\n"})
+    try:
+        violations, _w = dispatch.precheck_reference_coverage(
+            ["删除 src/foo.ts。"], ["src/app"], sha, repo_root=repo)
+        assert any("src/foo.ts" in entry for entry in violations), \
+            f"路径形态真删除没拦（口子被打开）：{violations}"
+    finally:
+        subprocess.run(["rm", "-rf", repo], check=False)
+
+    targets, _w = dispatch.find_identifier_targets("删除 foo.ts。")
+    assert targets == [("remove-verb", "remove", "foo.ts")], \
+        "A9 后缀词表命中的纯文件名没进目标表"
+
+    repo, sha = make_repo({"src/legacy.ts": "export const legacy = 1;\n"})
+    try:
+        targets, _w = dispatch.find_identifier_targets(
+            "删除 legacy.ts 并迁移调用方。", dispatch.BaselinePaths(repo, sha))
+        assert any(token == "legacy.ts" for _r, _k, token in targets), \
+            "基线已存在路径（basename 口径）没进目标表"
+    finally:
+        subprocess.run(["rm", "-rf", repo], check=False)
+
+
+def test_r3_pairing_window_requires_verb_adjacency():
+    """③ 配对窗口限定动词紧邻：跨行 / 远距不配对。
+
+    (a) 对象与动词隔着换行 —— 不配对（零目标，连 warn 都不留：远处的 token
+        不算这个动词的对象）；
+    (b) 动词后隔着散文才出现 token —— 不配对；
+    (c) 对照组：同括号内紧随（「删除（src/foo.ts）」）—— 照配对（真目标）。
+    """
+    targets, warnings = dispatch.find_identifier_targets(
+        "删除以下内容：\nsrc/foo.ts 和其他文件。")
+    assert targets == [], f"跨行对象被配对了：{targets}"
+    assert warnings == [], f"窗口外 token 不该留配对痕迹：{warnings}"
+
+    targets, warnings = dispatch.find_identifier_targets(
+        "删除逻辑要重写，注意 toggle-demo-session 的调用方。")
+    assert targets == [], f"远距 token 被配对了：{targets}"
+    assert warnings == [], warnings
+
+    # 对照组：同括号内紧随真路径 ⇒ A8 通道收整条路径（R3 的 `/` 前缀让位 A8
+    # 不重复收录），预检全流程仍拦 —— 真删除口子不因收敛而打开。
+    repo, sha = make_repo({"src/foo.ts": "export const foo = 1;\n",
+                           "src/registry.ts": "import { foo } from './foo';\n"})
+    try:
+        violations, _w = dispatch.precheck_reference_coverage(
+            ["删除（src/foo.ts）及其引用。"], ["src/app"], sha, repo_root=repo)
+        assert any("src/foo.ts" in entry for entry in violations), \
+            f"同括号紧随的真路径删除没拦（漏真删除）：{violations}"
     finally:
         subprocess.run(["rm", "-rf", repo], check=False)
 
