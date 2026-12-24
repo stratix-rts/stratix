@@ -296,6 +296,17 @@ export function createProcChildProcessActivityProbe(
 ): ChildProcessActivityProbe {
   const root = options.procRoot ?? PROC_ROOT;
   const isFakeRoot = root !== PROC_ROOT;
+  /**
+   * —— 跨拍 CPU 基线（@since task_1798130490415_29）——
+   *   「CPU 时间较上次检查有增长」这个事实**只有跨调用才存在** ⇒ 基线记在探测口自己身上。
+   *   why 记在这儿而不是 runtime：runtime 只拿到快照（拿不到 per-pid 的 CPU 时间），
+   *   而「哪个子进程长了 CPU」是 /proc 事实 ⇒ 归本文件（只出事实，不做裁决）。
+   *
+   * 有界（perf 硬约束）：每次调用**整体替换**基线（只留本拍的子进程）⇒
+   *   探测口的状态不随运行时间无界增长。
+   */
+  let baselineRootPid: number | null = null;
+  let baselineCpuByPid: ReadonlyMap<number, number> = new Map<number, number>();
   return (pid: number, context?: ActivityProbeContext): ProcessTreeSnapshot | null => {
     if (!isFakeRoot && process.platform !== 'linux') return null; // 仅 Linux 本机部署 —— 其余平台不豁免。
     if (!Number.isInteger(pid) || pid <= 0) return null;
@@ -352,25 +363,35 @@ export function createProcChildProcessActivityProbe(
       return { rootAlive: true, activeChildren: evidencePids.length };
     }
 
+    // —— 本拍的 CPU 时间（tick）—— 直接从 /proc 表读（不额外开文件）。
+    //   这份数据有两个用处：① 跨拍增长（较上次检查有没有长）；② 换锚（基线）。
+    const cpuNow = new Map<number, number>();
+    for (const child of evidencePids) {
+      const stat = table.get(child);
+      if (stat === undefined || stat.state === 'Z') continue;
+      cpuNow.set(child, stat.utime + stat.stime);
+    }
+
+    // —— 跨拍 CPU 增长（@since task_1798130490415_29）——
+    //   「CPU 时间较上次检查有增长」这个事实**只有跨调用才存在** ⇒ 基线记在探测口自己身上
+    //   （runtime 只拿到快照，拿不到 per-pid 的 CPU；「哪个子进程长了 CPU」是 /proc 事实 ⇒ 归本文件）。
+    //   口径：① 必须有上一拍的基线（第一次检查没有基线 ⇒ 没有增长事实）；
+    //        ② 本拍新出现的进程没有基线 ⇒ 不算增长证据（fail closed：证据不足不豁免）。
+    const baselineUsable = baselineRootPid === pid && baselineCpuByPid.size > 0;
+    const grewSinceLastCheck = new Set<number>();
+    if (baselineUsable) {
+      for (const [child, ticks] of cpuNow) {
+        const before = baselineCpuByPid.get(child);
+        if (before === undefined) continue; // 本拍新出现的进程没有基线 ⇒ 不算证据。
+        if (ticks > before) grewSinceLastCheck.add(child);
+      }
+    }
+
     // —— 活性分级（@since task_1797427668153_26）——
     //   零 CPU 时间的纯延时进程要「已静置 ≥ 一个空闲窗口」才判挂起 ⇒ 需要空闲窗口。
     const minDelayMs = context?.idleWindowMs ?? 30_000;
     const uptimeSeconds = readSystemUptimeSeconds(root);
-    let productive = 0;
-    let suspended = 0;
-    for (const child of evidencePids) {
-      const verdict = classifyChildActivity(
-        root,
-        child,
-        table.get(child) ?? null,
-        uptimeSeconds,
-        minDelayMs
-      );
-      // 'unknown'（读不到 cmdline 且算不出 CPU）⇒ 不算活性证据（fail closed：
-      //   证据不足时不豁免 —— 真静默必须按时杀）。
-      if (verdict === 'productive') productive += 1;
-      else suspended += 1;
-    }
+    // （活性分级在下面「忙树采样」之后做 —— 它要用 burningNow 这份名单。）
 
     // —— 「正在烧 CPU」的后代（@since task_1797678972802_5）——
     //   分级只看**直接**子进程 ⇒ CLI 的三层形状（CLI → bash 包装壳 → node/tsc 真在跑）
@@ -384,6 +405,12 @@ export function createProcChildProcessActivityProbe(
     const workerRoot = workerPid ?? pid;
     const descendants = collectDescendants(ppidOf, stateOf, workerRoot);
     let busyDescendants = 0;
+    /**
+     * **此刻正在烧 CPU** 的进程集合（@since task_1798130490415_29）——
+     *   与 `busyDescendants` 同一个采样，只是把「计数」落成「名单」：
+     *   活性分级要用它判「这个子进程此刻有没有在动」（跨拍增长之外的另一条活动证据）。
+     */
+    const burningNow = new Set<number>();
     if (descendants.length > 0) {
       const before = sampleCpuTicks(root, descendants);
       if (before.size > 0) {
@@ -393,10 +420,49 @@ export function createProcChildProcessActivityProbe(
           const cpuBefore = before.get(samplePid);
           // 本拍新出现的进程没有基线 ⇒ 不算证据（fail closed：证据不足不豁免）。
           if (cpuBefore === undefined) continue;
-          if (cpuAfter > cpuBefore) busyDescendants += 1;
+          if (cpuAfter > cpuBefore) {
+            busyDescendants += 1;
+            burningNow.add(samplePid);
+          }
         }
       }
     }
+
+    // —— 活性分级（@since task_1797427668153_26 + @since task_1798130490415_29）——
+    //   零 CPU 时间的纯延时进程要「已静置 ≥ 一个空闲窗口」才判挂起 ⇒ 需要空闲窗口。
+    let productive = 0;
+    let suspended = 0;
+    for (const child of evidencePids) {
+      const verdict = classifyChildActivity(
+        root,
+        child,
+        table.get(child) ?? null,
+        uptimeSeconds,
+        minDelayMs
+      );
+      // 'unknown'（读不到 cmdline 且算不出 CPU）⇒ 不算活性证据（fail closed：
+      //   证据不足时不豁免 —— 真静默必须按时杀）。
+      if (verdict !== 'productive') {
+        suspended += 1;
+        continue;
+      }
+      // —— 「产出型」不再等于「活性证据」（@since task_1798130490415_29）——
+      //   光活着不算产出：**必须是它自己在动** —— CPU 时间较上次检查有增长，
+      //   或者此刻正在烧 CPU（两拍采样有增量）。
+      //   why（实证 task_1798062788683_1，2026-12-24）：openclaw 型 worker 连续 36 分钟
+      //   零输出事件、工作区零变更，看门狗却连续 8 拍「主进程仍活；活跃子进程 1；豁免顺延」——
+      //   「子进程活着」被当成了「有人在干活」⇒ 卡死 worker 白占车道与 WIP 名额 36 分钟。
+      //   why 不放宽判死：拿不到活动证据 ⇒ 不算活性证据 ⇒ 看门狗照旧按真静默判死
+      //   （判死路径 / 判死契约 / 看门狗周期一个字没动）。
+      if (grewSinceLastCheck.has(child) || burningNow.has(child)) productive += 1;
+      else suspended += 1; // 产出型但**没在动** ⇒ 同样不算活性证据（留证口径）。
+    }
+
+    // —— 基线换锚（@since task_1798130490415_29）——
+    //   本拍的 CPU 时间落成下一拍的基线 ⇒ 「较上次检查有增长」这个事实跨拍成立。
+    //   有界：整体替换（只留本拍的子进程）⇒ 探测口的状态**不随时间无界增长**（perf 硬约束）。
+    baselineRootPid = pid;
+    baselineCpuByPid = cpuNow;
 
     return {
       rootAlive: true,
