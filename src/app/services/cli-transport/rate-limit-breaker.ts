@@ -29,7 +29,8 @@
  *
  * ============ owner 事实（唯一可引用的上游事实）============
  *   MiniMax 的 Token Plan 采用 **5 小时滚动窗口**（窗口随用量滚动，不是固定整点重置）。
- *   ⇒ 未知恢复时间时的保守默认窗口取 5 小时（见 RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS）。
+ *   ⇒ 那是**额度周期**，不是「冷却该等多久」的依据 —— 未知恢复时间时的保守默认窗口
+ *     取 **45 分钟**（见 RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS，与组合根 env 口同源）。
  *   ⚠️ 某次事故的「约 10:04 恢复」只是**那一次**的事实，**禁止**写进任何常量或注释当依据。
  *
  * @since task_248
@@ -141,7 +142,7 @@ export function hasQuotaTextEvidence(evidence: RateLimitEvidence): boolean {
  *   - 否则文本命中配额语义 ⇒ `quota_exhausted`；
  *   - 都没有 ⇒ `transient`（普通 429，保留短退避 + Retry-After 行为）。
  *
- * why 文本只是**兜底**且要求双语义：误判成配额会把通道封 5 小时起步，
+ * why 文本只是**兜底**且要求双语义：误判成配额会把通道封 45 分钟起步（缺省窗口），
  *   误判成 transient 则会在额度耗尽时每 60s 撞一次 —— 两边都要宁窄勿宽。
  */
 export function classifyRateLimitKind(evidence: RateLimitEvidence): RateLimitKind {
@@ -174,17 +175,29 @@ export function extractParenthesizedCodes(text: string): number[] {
 // ============================================================================
 
 /**
- * 配额耗尽且**上游没给恢复时间**时的保守默认窗口（5 小时）。
+ * 配额耗尽且**上游没给恢复时间**时的保守默认窗口（45 分钟）。
  *
- * why 5 小时（owner 事实：MiniMax Token Plan 是 **5 小时滚动窗口**）：
- *   滚动窗口的最坏情况是「刚用完 ⇒ 还要等满一整个窗口」⇒ 5 小时是**保守下界**，
- *   宁可多等（少几次撞额度）也不要提前放行（那会继续烧配额）。
- *   上游若给了 `resetAt` / `retryAfterMs`（优先级更高）就用上游的，本常量只做兜底。
+ * why 45 分钟（@since task_1798081982201_33 · mission_1798080407494_30）：
+ *   上游没给恢复时刻时，冷却终点**是猜测** —— 猜测的上界不该是 5 小时
+ *   （真机 2026-12-24 09:31 实证：上游 429 的 payload 里 `rateLimits=null`，
+ *   真实窗口 ≈10 分钟就恢复，盲等 5 小时白丢整条车道）。45 分钟是
+ *   「够长到不像在撞额度、又短到一次事故不至于丢掉大半天车道」的折中。
  *
+ * why 与**组合根 env 口同源**（45 分钟）：生产组合根的缺省窗口
+ *   （`STRATIX_QUOTA_COOLDOWN_MS` 未配时）也是 45 分钟（见 task-service.ts 的
+ *   `quotaCooldownMsFromEnv`）⇒ **两处缺省不再漂移** —— 不经 env 口的程序化
+ *   `createRateLimitBreaker()` 路径与生产 env 口拿到的窗口长度一致。
+ *
+ * why **env 仍优先**：部署侧配了 `STRATIX_QUOTA_COOLDOWN_MS` 时走「配置」那一档
+ *   （优先级高于本缺省档）；上游给了 `resetAt` / `retryAfterMs` 时**更优先**。
+ *   本常量只做兜底：上游没给恢复时刻、也没配 env 时的那一档。
+ *
+ * ⚠️ owner 事实（MiniMax Token Plan 是 5 小时滚动窗口）说的是**额度周期**，
+ *   不是「冷却该等多久」的依据 —— 缺省窗口取 45 分钟是**部署侧的猜测**。
  * ⚠️ 禁止把某次事故的具体恢复时刻（例如「约 10:04」）写成常量或注释依据 ——
  *   那是一次事故的事实，不是策略。
  */
-export const RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS = 5 * 60 * 60 * 1000;
+export const RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS = 45 * 60 * 1000;
 
 /** 配额冷却的**上限**（24 小时）—— 任何来源的恢复时长都受它封顶（数据不许无限增长）。 */
 export const RATE_LIMIT_QUOTA_MAX_COOLDOWN_MS = 24 * 60 * 60 * 1000;
