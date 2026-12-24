@@ -89,13 +89,18 @@ import { LANE_TABLE, createTaskService } from '../../app/services/task-service';
 import type { TaskService, TaskServiceDeps, TaskTransportFactory, TaskTransportPort } from '../../app/services/task-service';
 import { createNodeTaskWorkspaceLifecycle } from '../../app/services/task-workspace-lifecycle-node';
 import type { CoreStore } from '../../core/store';
+import {
+  createMissionExternalHomeReader,
+  setMissionExternalHomeReader,
+} from '../../core/mission';
 import type { TaskManager } from '../../core/task';
 import { isCustomAgentKind } from '../../core/types';
 import { AGENT_KINDS, type AgentKind, type BuiltinAgentKind } from '../../core/types';
 
+import { readDeliveryDiscardsSync } from '../mcp/tools/governance';
+
 import { CC_AGENT_KIND } from './cc-channel';
 import { wrapCcTransport } from './cc-transport';
-
 // ============================================================================
 // 端口
 // ============================================================================
@@ -624,6 +629,24 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
           },
         });
       })();
+  /**
+   * 外部归宿读口（@since task_1798116805342_53 · mission_1798093192502_34）——
+   *   跨仓收割型交付（实物收割进外部仓、交付分支依法不并回本仓 master）的关单出口。
+   *
+   *   两个证据源：① gateway 废弃台账（<dataDir>/delivery-discards.json）里这条交付已被宣告废弃；
+   *   ② world 态里编组任务上的「外部归宿」检查点（点名任务 + 外部仓 + 外部提交）。
+   *   两者齐备 ⇒ 血统门放行这条交付（不算越线），关单留痕写进外部仓 + 外部提交（可审计）。
+   *
+   * why 在这里接线（与收尾台账同款理由）：证据（废弃台账 + world 态）与 dataDir 都住在**服务侧**，
+   *   而 mission manager 在组合根里构造 —— 两者不在同一条构造链上 ⇒ 走 core 的模块级登记处
+   *   （core/mission/settlement.ts），缺省问登记处、没登记 ⇒ 血统门行为与此前逐字一致。
+   */
+  setMissionExternalHomeReader(
+    createMissionExternalHomeReader({
+      readDiscardedTaskIds: () => new Set(readDeliveryDiscardsSync(dataDir).records.keys()),
+      listMissions: () => deps.store.getState().missions ?? [],
+    })
+  );
   return createTaskService({
     getState: () => deps.store.getState(),
     resolveCharacter: deps.resolveCharacter,

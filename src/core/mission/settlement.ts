@@ -29,6 +29,28 @@
  * @since task_1797631872009_1
  */
 
+/* ── 外部归宿（跨仓收割型交付的落点证据）────────────────────────────────────
+ *
+ * @since task_1798116805342_53（mission_1798093192502_34）
+ *
+ * 背景（实证两案）：跨仓收割型交付的实物落进了**外部仓**（stratix-sprites），
+ *   交付分支含凭据副本依法**不并回**本仓 master ⇒ 交付血统门的探针恒判「不在 master 血统上」
+ *   ⇒ 编组任务永远关不了单（真机：stratix_mission_complete 仍 illegal_transition）。
+ *   既有豁免道只有「纯报告交付」（见 gateway 侧 mission-exempt-settle.ts）——
+ *   跨仓外部归宿**没有出口**（本仓 src 内零处引用废弃台账）。
+ *
+ * 口径（为什么不是一个新门，而是血统门上的一个出口）：
+ *   1. **不放宽既有门**：真未收割（没有外部归宿证据）的交付照样判越线、照样拒关；
+ *   2. **双证才给出口**：外部归宿证据 = ① 编组任务上的「外部归宿」检查点（点名任务 + 外部仓 + 外部提交）
+ *      ＋ ② gateway 废弃台账里这条交付已被宣告废弃（「明知作废」而非「不明不白丢了」）；
+ *   3. **证据进留痕**：外部归宿落点（外部仓 + 外部 commit）写进关单检查点 ⇒ 事后可审计。
+ *
+ * 分层（core 零 IO 铁律不变）：本文件只定义**类型 + 登记处 + 纯装配**——
+ *   台账与检查点的 IO 全在注入方（服务侧读 gateway 的废弃台账、world 态里的检查点）。
+ */
+
+import type { MissionView } from '../types';
+
 /** 子任务收尾相位的词表 —— 与 `@stratix/task-engine` 的 TERMINAL_PHASES（done / cancelled）同源。 */
 export type MissionSettlementPhase = 'done' | 'cancelled';
 
@@ -77,6 +99,171 @@ export function setMissionSettlementLedger(port: MissionSettlementLedgerPort | n
 /** 取默认收尾台账（没登记 = null = 台账缺席，聚合门行为与此前逐字一致）。 */
 export function getMissionSettlementLedger(): MissionSettlementLedgerPort | null {
   return registeredSettlementLedger;
+}
+
+/* ── 外部归宿：类型 / 登记处 / 安全取值 / 纯装配 ─────────────────────────── */
+
+/**
+ * 一次**跨仓收割**的落点证据（@since task_1798116805342_53）——
+ *   「这条交付不在本仓 master 血统上，但它落在外部仓的哪个提交上」。
+ *
+ * why 这份证据必须**带 commit**：只有仓名没有提交 = 「听说收割过」，不可审计；
+ *   带提交（外部仓上可复算的锚点）才够格放行血统门。
+ */
+export interface MissionExternalHomeEvidence {
+  /** 交付这条的角色任务 id（关单留痕要逐条点名）。 */
+  readonly taskId: string;
+  /** 外部归宿仓（例：stratix-sprites）。 */
+  readonly externalRepo: string;
+  /** 外部仓上的落地提交（外部仓里可复算的锚点）。 */
+  readonly externalCommit: string;
+  /** 证据来源（废弃台账 / 外部归宿检查点 / 两者双证）。 */
+  readonly via: 'discard' | 'checkpoint' | 'discard+checkpoint';
+}
+
+/**
+ * 外部归宿**读口**：问「这条角色任务的交付有没有外部归宿落点」。
+ *
+ * 返回 null = 没有外部归宿（血统门照旧判越线）——**不是**「判不了」。
+ *
+ * why 同步：血统门是关单那一刻的同步命令（core 相位机 + 守门端口都是同步语义），
+ *   读口必须同步（一次小文件读，毫秒级）。
+ */
+export type MissionExternalHomeReader = (taskId: string) => MissionExternalHomeEvidence | null;
+
+let registeredExternalHomeReader: MissionExternalHomeReader | null = null;
+
+/**
+ * 登记默认外部归宿读口（服务侧装配；传 null = 撤下）。
+ *
+ * why 模块级而不是构造参数：与 lineage.ts 的守门登记处同一款理由 ——
+ *   mission manager 在两个组合根里构造，而证据（废弃台账 + world 态检查点）住在**服务侧**，
+ *   两者不在同一条构造链上；登记处是**单一真相**（缺省才问登记处，没登记 ⇒ 血统门行为与此前逐字一致）。
+ */
+export function setMissionExternalHomeReader(reader: MissionExternalHomeReader | null): void {
+  registeredExternalHomeReader = reader;
+}
+
+/** 取默认外部归宿读口（没登记 = null = 没有外部归宿出口，行为与此前逐字一致）。 */
+export function getMissionExternalHomeReader(): MissionExternalHomeReader | null {
+  return registeredExternalHomeReader;
+}
+
+/**
+ * 外部归宿读口的**安全取值**（血统门用）：读口抛错按「没有外部归宿」处理（fail closed）。
+ *
+ * why 这里 fail closed 与血统门整体「判不了就不误杀」的纪律**不冲突**：
+ *   血统门 fail open 说的是「探针判不出是否在 master 血统上 ⇒ 跳过不误杀」；
+ *   本读口判的是「**有没有外部归宿出口**」—— 判不出就不给出口（不给 = 维持既有判越线），
+ *   绝不因为读口炸了就凭空放行一次越线交付。
+ */
+export function readExternalHomeSafe(
+  reader: MissionExternalHomeReader,
+  taskId: string
+): MissionExternalHomeEvidence | null {
+  try {
+    const evidence = reader(taskId);
+    if (!evidence) return null;
+    if (evidence.taskId.trim() !== taskId.trim()) return null; // 读口串了任务号 ⇒ 不认
+    if (evidence.externalRepo.trim().length === 0) return null; // 没有仓名 ⇒ 不是落点
+    if (!isCommitLike(evidence.externalCommit)) return null; // 没有可复算的提交 ⇒ 不是落点
+    return evidence;
+  } catch {
+    return null;
+  }
+}
+
+/** 提交形状（7..40 位十六进制）—— 外部仓上的锚点必须是可复算的提交号。 */
+export function isCommitLike(raw: string): boolean {
+  const value = raw.trim();
+  return /^[0-9a-f]{7,40}$/i.test(value);
+}
+
+/**
+ * 外部归宿检查点的**行首标记**（写侧与读侧共用一份）。
+ *
+ * why 单独一个常量：检查点的形状只有 `{ at, note }`（core 契约不扩字段）⇒ 只能靠**行首标记**认
+ *   「哪一条检查点记的是外部归宿」；写侧（父会话）与读侧（血统门）共用这一份 ⇒ 改了文案不会
+ *   把读侧认成别的检查点（与 lineage.ts 的血统检查点标记表同款纪律）。
+ */
+export const MISSION_EXTERNAL_HOME_CHECKPOINT_PREFIX = '外部归宿：';
+
+/**
+ * 外部归宿检查点的**严格格式**（@since task_1798116805342_53）：
+ *   `外部归宿：task=<任务号> repo=<外部仓> commit=<外部仓提交>`
+ *
+ * why 严格格式（不做自由文本猜测）：外部仓名与提交号是要进审计的锚点 ——
+ *   猜错一次就等于把别的提交记成落点（审计失真）。宁可认不出（= 不给出口，维持越线判）也不猜。
+ */
+const EXTERNAL_HOME_NOTE_PATTERN =
+  /^外部归宿：\s*task=([^\s]+)\s+repo=([^\s]+)\s+commit=([0-9a-f]{7,40})\s*$/i;
+
+/** 一条外部归宿检查点解析出来的落点（taskId + 外部仓 + 外部提交）。 */
+export interface MissionExternalHomeCheckpoint {
+  readonly taskId: string;
+  readonly externalRepo: string;
+  readonly externalCommit: string;
+}
+
+/**
+ * 解析一条外部归宿检查点（不是这个格式 ⇒ null）。
+ *
+ * @param note 检查点原文（行首必须是 {@link MISSION_EXTERNAL_HOME_CHECKPOINT_PREFIX}）。
+ */
+export function parseMissionExternalHomeCheckpoint(note: string): MissionExternalHomeCheckpoint | null {
+  const value = (note ?? '').trim();
+  if (!value.startsWith(MISSION_EXTERNAL_HOME_CHECKPOINT_PREFIX)) return null;
+  const matched = EXTERNAL_HOME_NOTE_PATTERN.exec(value);
+  if (!matched) return null;
+  const [, taskId, externalRepo, externalCommit] = matched;
+  if (!taskId || !externalRepo || !externalCommit) return null;
+  if (!isCommitLike(externalCommit)) return null;
+  return { taskId, externalRepo, externalCommit };
+}
+
+/**
+ * **纯装配**：把两个 IO 口拼成外部归宿读口（core 零 IO：IO 全在注入方）。
+ *
+ * @param deps.readDiscardedTaskIds 读 gateway 废弃台账里「已宣告废弃」的任务号集合
+ *   （缺项 = 没有废弃过 ⇒ 不给出口）。
+ * @param deps.listMissions 读 world 态里的编组任务（外部归宿检查点挂在上面）。
+ */
+export function createMissionExternalHomeReader(deps: {
+  readonly readDiscardedTaskIds: () => ReadonlySet<string>;
+  readonly listMissions: () => readonly MissionView[];
+}): MissionExternalHomeReader {
+  return (taskId: string): MissionExternalHomeEvidence | null => {
+    const wanted = taskId.trim();
+    if (wanted.length === 0) return null;
+    // ① 外部归宿检查点：编组任务的检查点里点名这条任务的落点。
+    let repo = '';
+    let commit = '';
+    for (const mission of deps.listMissions() ?? []) {
+      for (const checkpoint of mission.checkpoints ?? []) {
+        const parsed = parseMissionExternalHomeCheckpoint(checkpoint.note);
+        if (!parsed || parsed.taskId !== wanted) continue;
+        repo = parsed.externalRepo;
+        commit = parsed.externalCommit;
+        break;
+      }
+      if (repo.length > 0) break;
+    }
+    if (repo.length === 0) return null;
+    // ② 废弃台账双证：这条交付必须已被宣告废弃（明知作废，而非不明不白丢了）。
+    let discarded: ReadonlySet<string>;
+    try {
+      discarded = deps.readDiscardedTaskIds();
+    } catch {
+      return null;
+    }
+    if (!discarded || !discarded.has(wanted)) return null;
+    return {
+      taskId: wanted,
+      externalRepo: repo,
+      externalCommit: commit,
+      via: 'discard+checkpoint',
+    };
+  };
 }
 
 /**
