@@ -1355,9 +1355,10 @@ describe('task-service：配额耗尽经重试诊断收尾 ⇒ 通道 open、长
       const view = snapshot.channels[0]?.view;
       expect(view).toMatchObject({ status: 'open', quotaFailures: 1, failures: 0, lastKind: 'quota_exhausted' });
 
-      // ④ 长窗口：默认 5 小时（配额窗口不受普通限流 1 秒基准 / 8 秒上限截断，更不是 60 秒）。
+      // ④ 长窗口：默认 45 分钟（配额窗口不受普通限流 1 秒基准 / 8 秒上限截断，更不是 60 秒）。
       expect(view?.cooldownUntil).toBe(harness.now + RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS);
       expect(RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS).toBeGreaterThan(60_000);
+      expect(RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS).toBe(45 * 60 * 1000);
     } finally {
       fs.rmSync(configDir, { recursive: true, force: true });
     }

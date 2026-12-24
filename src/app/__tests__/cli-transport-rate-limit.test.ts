@@ -10,7 +10,7 @@
  *      **不创建 CLI 进程**就快速失败；冷却后 half-open 只放一路；done 后恢复；
  *      再次 429 退避有界增长（可控时钟，**不真睡**）；
  *   4. **配额耗尽（task_248）** —— 分类（quota_exhausted vs transient）、恢复时间优先级
- *      （resetAt > retryAfterMs > 配置 > 默认 5h，有 24h 上限）、以及**transport → 熔断器**
+ *      （resetAt > retryAfterMs > 配置 > 默认 45min，有 24h 上限）、以及**transport → 熔断器**
  *      的真实字段传递（窗口内零 spawn、到期只放一路、done 恢复、再次耗尽有界）。
  */
 
@@ -807,8 +807,8 @@ describe('task-service：按 kind 共享的限流熔断（task_246）', () => {
     expect(harness.statusOf(second.id)?.output).toContain('等待心跳确认');
     // 拒绝文案里的分组标签（两条路共用一条通道）。
     expect(harness.statusOf(second.id)?.output).toContain('claude-code / minimax');
-    // 上游给的等待窗口 = 5h 配额窗口（18000 秒）—— 普通 429 的短退避只有 1s ⇒ 数值钉死「长窗口」。
-    expect(harness.statusOf(second.id)?.output).toContain('约 18000 秒');
+    // 上游给的等待窗口 = 45min 配额窗口（2700 秒）—— 普通 429 的短退避只有 1s ⇒ 数值钉死「长窗口」。
+    expect(harness.statusOf(second.id)?.output).toContain('约 2700 秒');
 
     // ③ 失败原因带 quota_exhausted 语义（事件层：限流分类不落在 output 里）。
     const limited = harness.events.filter(
@@ -943,13 +943,14 @@ describe('配额恢复时间解析（resolveQuotaRecovery，task_248）', () => 
     });
   });
 
-  test('全都没有 → 有界默认窗口（5h）：恢复时间**未知**，不编造精确时刻', () => {
+  test('全都没有 → 有界默认窗口（45min）：恢复时间**未知**，不编造精确时刻', () => {
     expect(resolveQuotaRecovery({ now, failures: 1 })).toEqual({
       cooldownMs: RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS,
       source: 'default_unknown',
     });
-    // 5h = MiniMax Token Plan 的滚动窗口（owner 事实），不是某次事故的时刻。
-    expect(RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS).toBe(5 * 60 * 60 * 1000);
+    // 45min = 与组合根 env 口同源的缺省窗口，不是某次事故的时刻。
+    expect(RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS).toBe(45 * 60 * 1000);
+    expect(RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS).toBe(2_700_000);
   });
 
   test('默认窗口有界：连续耗尽按倍数增长，但受 24h 上限封顶', () => {
@@ -1007,7 +1008,7 @@ describe('限流熔断器：配额耗尽走长窗口（task_248）', () => {
     expect(state.lastKind).toBe('quota_exhausted');
   });
 
-  test('quota_exhausted 且上游没给恢复信息 → 默认 5h 窗口（仍不受普通上限截断）', () => {
+  test('quota_exhausted 且上游没给恢复信息 → 默认 45min 窗口（仍不受普通上限截断）', () => {
     const { breaker, clock } = setup();
     const first = breaker.admit('claude-code');
     breaker.settle('claude-code', first.generation, 'rate_limited', undefined, {
@@ -1048,7 +1049,7 @@ describe('限流熔断器：配额耗尽走长窗口（task_248）', () => {
     const first = breaker.admit('claude-code');
     breaker.settle('claude-code', first.generation, 'rate_limited');
     const state = breaker.stateOf('claude-code');
-    expect(state.cooldownUntil).toBe(clock() + 1_000); // base 退避，不是 5h
+    expect(state.cooldownUntil).toBe(clock() + 1_000); // base 退避，不是 45min 配额窗口
     expect(state.quotaFailures).toBe(0);
     expect(state.lastKind).toBe('transient');
   });
@@ -1083,7 +1084,7 @@ describe('限流熔断器：配额耗尽走长窗口（task_248）', () => {
     expect(probe.allowed).toBe(true);
     breaker.settle('claude-code', probe.generation, 'failed');
 
-    // 短冷却（base 1s）—— 不许拿 5h 盖一次普通失败。
+    // 短冷却（base 1s）—— 不许拿 45min 配额窗口盖一次普通失败。
     expect(breaker.stateOf('claude-code').status).toBe('open');
     expect(breaker.stateOf('claude-code').cooldownUntil).toBe(clock() + 1_000);
 
@@ -1092,7 +1093,7 @@ describe('限流熔断器：配额耗尽走长窗口（task_248）', () => {
     expect(breaker.stateOf('claude-code').lastKind).toBe('transient');
 
     // 短冷却期内 admit() 被拒 → 对外发的分类也必须是 transient，
-    //   剩余冷却仍来自 base（1s），不是 5h 配额窗口。
+    //   剩余冷却仍来自 base（1s），不是 45min 配额窗口。
     const blocked = breaker.admit('claude-code');
     expect(blocked.allowed).toBe(false);
     expect(blocked.rateLimitKind).toBe('transient');
@@ -1151,7 +1152,7 @@ describe('task-service：配额耗尽真的进了熔断器（task_248）', () =>
     expect(harness.statusOf(blocked.id)?.output).toContain('等待心跳确认');
 
     // 过 resetAt（+11min）：冷却到期 → half-open 放行。
-    //   （若 resetAt 没被采用，默认窗口是 5h，此刻仍应被拒 —— 这条断言就是防这个。）
+    //   （若 resetAt 没被采用，默认窗口是 45min，此刻仍应被拒 —— 这条断言就是防这个。）
     at += 2 * 60_000;
     const probe = harness.assign('试通');
     await tick();
@@ -1187,7 +1188,7 @@ describe('task-service：配额耗尽真的进了熔断器（task_248）', () =>
     expect(harness.statusOf(probe.id)?.status).toBe('completed');
   });
 
-  test('上游没给恢复信息 → 默认 5h 窗口：窗口内零业务 spawn，到期只放一路', async () => {
+  test('上游没给恢复信息 → 默认 45min 窗口：窗口内零业务 spawn，到期只放一路', async () => {
     let at = 5_000_000;
     const now = (): number => at;
     const harness = makeHarness(
@@ -1202,23 +1203,23 @@ describe('task-service：配额耗尽真的进了熔断器（task_248）', () =>
     await tick();
     expect(harness.statusOf(first.id)?.status).toBe('failed');
 
-    // 4h 后：仍在 5h 窗口内 → 零业务 spawn（心跳探针按档自转，不算业务进程）。
-    at += 4 * 60 * 60_000;
+    // 30min 后：仍在 45min 窗口内 → 零业务 spawn（心跳探针按档自转，不算业务进程）。
+    at += 30 * 60_000;
     const blocked = harness.assign('窗口内');
     await tick();
     expect(realTaskCalls(harness.calls)).toHaveLength(1);
     expect(harness.statusOf(blocked.id)?.status).toBe('failed');
     expect(harness.statusOf(blocked.id)?.output).toContain('等待心跳确认');
 
-    // 过 5h：half-open 只放一路。
-    at += 1 * 60 * 60_000 + 1_000;
+    // 过 45min：half-open 只放一路。
+    at += 15 * 60_000 + 1_000;
     const probe = harness.assign('到期试通');
     await tick();
     expect(realTaskCalls(harness.calls)).toHaveLength(2);
     expect(harness.statusOf(probe.id)?.status).toBe('completed');
   });
 
-  test('连续耗尽：窗口按倍数增长但**有界**（10h，不是无限也不是 5h）', async () => {
+  test('连续耗尽：窗口按倍数增长但**有界**（90min，不是无限也不是 45min）', async () => {
     let at = 5_000_000;
     const now = (): number => at;
     const harness = makeHarness(
@@ -1234,22 +1235,22 @@ describe('task-service：配额耗尽真的进了熔断器（task_248）', () =>
     await tick();
     expect(harness.statusOf(first.id)?.status).toBe('failed');
 
-    // 5h 后 half-open 试通 → 又耗尽 ⇒ 窗口 5h × 2 = 10h。
-    at += 5 * 60 * 60_000 + 1_000;
+    // 45min 后 half-open 试通 → 又耗尽 ⇒ 窗口 45min × 2 = 90min。
+    at += 45 * 60_000 + 1_000;
     const probe = harness.assign('试通');
     await tick();
     expect(harness.statusOf(probe.id)?.status).toBe('failed');
     expect(harness.calls).toHaveLength(2);
 
-    // 再过 4h（< 10h）：仍被拒 ⇒ 窗口确实变长了（不是又回到 5h）。
-    at += 4 * 60 * 60_000;
+    // 再过 45min（< 90min）：仍被拒 ⇒ 窗口确实变长了（不是又回到 45min）。
+    at += 45 * 60_000;
     const blocked = harness.assign('窗口内');
     await tick();
     expect(harness.calls).toHaveLength(2);
     expect(harness.statusOf(blocked.id)?.status).toBe('failed');
 
-    // 过 10h：放行 ⇒ 有界（不是无限期封禁）。
-    at += 6 * 60 * 60_000 + 1_000;
+    // 过 90min：放行 ⇒ 有界（不是无限期封禁）。
+    at += 45 * 60_000 + 1_000;
     const after = harness.assign('到期');
     await tick();
     expect(harness.calls).toHaveLength(3);
@@ -1272,14 +1273,14 @@ describe('task-service：配额耗尽真的进了熔断器（task_248）', () =>
     await tick();
     expect(harness.statusOf(first.id)?.status).toBe('failed');
 
-    // 5h 后 half-open 试通 → CLI 崩了（非 429）⇒ 短冷却（base 1s）。
-    at += 5 * 60 * 60_000 + 1_000;
+    // 45min 后 half-open 试通 → CLI 崩了（非 429）⇒ 短冷却（base 1s）。
+    at += 45 * 60_000 + 1_000;
     const probe = harness.assign('试通');
     await tick();
     expect(harness.statusOf(probe.id)?.status).toBe('failed');
     expect(harness.calls).toHaveLength(2);
 
-    // 1s 后就能再试（短冷却，不是又封 5h）。
+    // 1s 后就能再试（短冷却，不是又封 45min）。
     at += 2_000;
     const retry = harness.assign('再试');
     await tick();
@@ -1307,7 +1308,7 @@ describe('task-service：配额耗尽真的进了熔断器（task_248）', () =>
     await tick();
     expect(harness.statusOf(first.id)?.status).toBe('failed');
 
-    // 1s 后（普通冷却 base 1s）就能再试 ⇒ 不是 5h。
+    // 1s 后（普通冷却 base 1s）就能再试 ⇒ 不是 45min 配额窗口。
     at += 1_500;
     const retry = harness.assign('再试');
     await tick();

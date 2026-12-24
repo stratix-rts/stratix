@@ -204,7 +204,7 @@ describe('限流熔断器：配额分组共用一条通道（task_260）', () =>
     return { breaker, advance: (ms) => { at += ms; }, clock };
   };
 
-  test('minimax 的配额结算 → claude-code 被拒（长窗口 5h + quota_exhausted 语义）', () => {
+  test('minimax 的配额结算 → claude-code 被拒（长窗口 45min + quota_exhausted 语义）', () => {
     const { breaker, clock } = setup({ quotaGroups: [['claude-code', 'minimax']] });
 
     const first = breaker.admit('minimax');
@@ -224,9 +224,9 @@ describe('限流熔断器：配额分组共用一条通道（task_260）', () =>
     // claude-code 被拒，且带配额语义（不是普通 429 的分钟级短退避）。
     // 观察态+心跳引擎（mission_1797763093641_60）的重试口径：被拒时
     // `retryAfterMs = min(冷却剩余, 下次心跳相位)` —— 「两件能带来新证据的事，谁先到先重试」。
-    // 配额长窗口的冷却点本身不受影响（上面 217-219 行钉的 cooldownUntil 仍是 5h），
+    // 配额长窗口的冷却点本身不受影响（上面 217-219 行钉的 cooldownUntil 仍是 45min），
     // 但结算（task-service.ts 配额分支 → ensureHeartbeatScheduled）已把首针探期排在
-    // `at + 15min`（CHANNEL_HEARTBEAT_BASE_INTERVAL_MS）——比 5h 冷却早得多，
+    // `at + 15min`（CHANNEL_HEARTBEAT_BASE_INTERVAL_MS）——比 45min 冷却早，
     // 所以重试提示取较早的心跳相位，而不是完整冷却窗。
     const blocked = breaker.admit('claude-code');
     expect(blocked.allowed).toBe(false);
@@ -297,7 +297,7 @@ describe('限流熔断器：配额分组共用一条通道（task_260）', () =>
   /**
    * @since task_268：换代前的旧任务收到的**配额** 429 —— half-open 期照样重新开长窗口。
    *
-   * why 单独立一条：配额分类走的是**长窗口**（5h 起步）那条路，
+   * why 单独立一条：配额分类走的是**长窗口**（45min 起步）那条路，
    *   「不受换代保护丢弃」对它同样成立 —— 额度真的没了就该继续封着，
    *   而不是让一条旧任务的结算把窗口缩回去。
    */

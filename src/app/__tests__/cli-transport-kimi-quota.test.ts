@@ -793,7 +793,7 @@ describe('task-service：kimi 配额耗尽真的进了熔断器（task_253）', 
     await tick();
     expect(harness.statusOf(first.id)?.status).toBe('failed');
 
-    // 推过配额冷却窗口（默认 5h；上游没给恢复时刻 ⇒ 走保守默认窗口）。
+    // 推过配额冷却窗口（默认 45min；上游没给恢复时刻 ⇒ 走保守默认窗口）。
     at += RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS + 1_000;
 
     const probe = harness.assign('试通');
