@@ -60,3 +60,24 @@
 | task_1798017258657_4 | no_evidence | NOT_IN | 拆仓迁移段二（seg-B）：对照表「迁（待执行）」全行收口+world 仓包边界整改 | 拆仓 seg-B 待续(拆仓收尾单 m48 在板) |
 | task_1798022358007_7 | no_evidence | NOT_IN | 拆仓迁移段二（R2 返修）：接续WIP+残项七件+六门禁 | 拆仓 seg-B R2 同上 |
 | task_1798051043267_16 | no_evidence | NOT_IN | dsh 车道 run 会话秒死根因+零事件零 diff 死因护栏（R2） | dsh 秒死护栏与在板 dsh 重开单(mission_1798083364501_1)同族待续 |
+
+## 待续 14 条统一判定 v2（2026-12-24 14:35，父会话源码核验）
+
+> 结论：**零新立单**（反内卷红线）。已修 3 / 同族注记 5 / 被取代或待证据 3 / 设计线延后 1 / 留存不并 1 / 时效留存 1。同族注记以 checkpoint 落在各在板单；本表为台账清理批次的执行依据。
+
+| task_id | 判定 | 依据（源码/证据位置） |
+|---|---|---|
+| task_1797729653117_47 | 同族注记→mission_1798056964308_44 | 预检误杀族并入合同漏列家族修面；remove-verb 一案已修 2579f5b9 |
+| task_1797731128005_56 | 待证据搁置 | 基线预检限时/归因无新实证；反内卷红线不预立单 |
+| task_1797749894989_3 | 被取代 | 性能归因 M1 已落 reports/perf/attribution-m1-20261216.md（RSS/CPU 分项形态已覆盖） |
+| task_1797772814706_6 | 被取代 | 基线漂移改走只读查询面 879bf4a5，不再走派单前 WARN |
+| task_1797796910300_1 | **已修** | src/core/mission missionWithdrawDecision 单源；__tests__/mission-withdraw.test.ts 两用例点名本 task（零挂载 running 可撤回+名额真释放） |
+| task_1797814727157_12 | **已修** | task-workspace-lifecycle-node.ts settle 双腿分审（快照交付 R2 修面 task_1797829760952_20）：写域外 untracked 单列 outOfScopeUntracked、不判死不混入 outOfScopeFiles |
+| task_1797854261305_14 | 同族注记→mission_1798065268677_3 | idle 判死对上游静默挂起并入 watchdog 豁免单修面范围 |
+| task_1797865394374_55 | **已修** | packages/task-engine/src/pull-claim.ts units_pinned 认领资格闸（m127，task_1797867063521_64）；task-service.ts:3460/6110、gateway pull.ts details.units_pinned 逐条透传 |
+| task_1797865668123_59 | 设计线延后 | 待 mission_1798088658647_15 carve spike 落地后随强模型设计批次重开（弱模型禁触设计线） |
+| task_1797914927142_8 | 留存不并 | 主仓 origin=github.com/stratix-rts/stratix，竞品条目不进对外可见仓（owner 2026-12-19 口径：竞品分析只进内部调研文档、推广口径归推广组）；材料留分支不删 |
+| task_1797953213524_29 | 时效留存 | ComfyUI 诊断报告留分支 reports/weak-model/，环境已变不重开 |
+| task_1798017258657_4 | 同族注记→mission_1797782101424_48 | 拆仓 seg-B 残项并入拆仓收尾单 |
+| task_1798022358007_7 | 同族注记→mission_1797782101424_48 | 同上（R2 续作并入） |
+| task_1798051043267_16 | 同族注记→mission_1798083364501_1 | 零事件零 diff 死因护栏并入 dsh 车道重开单修面范围 |
