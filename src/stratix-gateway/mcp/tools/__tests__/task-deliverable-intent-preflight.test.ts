@@ -27,10 +27,15 @@ import { McpToolError } from '../../envelope';
 import type { McpHost, ToolCallResult } from '../../types';
 import { findUncoveredDeliverables, taskAssignTool } from '../task';
 import {
+  findDeliverablesMissingFromBrief,
   findPlaceholderScopeWarnings,
+  findUncoveredGoalPromptPaths,
   formatDeliverableScopeViolation,
+  formatDeliverablesBriefMismatch,
+  formatGoalPromptScopeViolation,
   isPathPrefix,
   splitDeliverablePaths,
+  splitGoalPromptDeliveryPaths,
 } from '../deliverable-intent';
 
 const MISSION_ID = 'mission_deliverable_intent';
@@ -490,5 +495,278 @@ describe('stratix_task_assign 的交付路径预检（读 / 写意图区分）',
 
     expect((result.structuredContent as { ok: boolean }).ok).toBe(true);
     expect(store.getState().tasks ?? []).toHaveLength(1);
+  });
+});
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * goalPrompt 交付语境段扩源（@since task_1798146312907_33 · mission_1798056964308_44 R2）
+ *
+ * 三案形态各一钉（纯判定层；assign 层的接线与拒派用例见 task-deliverable-scope-preflight
+ * 之外的接线单 —— 接线落点 src/stratix-gateway/mcp/tools/task.ts 属合同外，见战报 §越界）：
+ *   ① SPEC 交付段路径不在 allowedPaths ⇒ 拒派点名（findUncoveredGoalPromptPaths）；
+ *   ② brief.deliverables 漏列 prompt 交付段路径 ⇒ 拒派点名（findDeliverablesMissingFromBrief）；
+ *   ③ 验证命令里的路径不触发拒派（验证命令段 / 旗标行 / 命令参数位 ⇒ 读面）。
+ * ════════════════════════════════════════════════════════════════════════════ */
+
+describe('goalPrompt 交付语境段：路径提取（扩源 · task_1798146312907_33）', () => {
+  const SPEC_WITH_DELIVERY = [
+    '# SPEC — 扩源样例',
+    '',
+    '> 事实源：docs/UBIQUITOUS-LANGUAGE.md（术语参考）',
+    '',
+    '## requirements',
+    '- 改 src/app/services/foo.ts 的实现',
+    '- 引用 docs/UBIQUITOUS-LANGUAGE.md 的术语',
+    '',
+    '## 交付',
+    '- 交付 `src/stratix-gateway/mcp/tools/deliverable-intent.ts`',
+    '- 新增 `src/stratix-gateway/mcp/tools/__tests__/task-deliverable-intent-preflight.test.ts`',
+    '- 战报 `reports/weak-model/task_<id>.md`',
+    '- 验证：`npx jest src/app/services/bar.test.ts --silent`',
+    '',
+    '## 验证命令',
+    '- `npx jest src/app/services/foo.test.ts --silent`',
+    '- `npm run typecheck`',
+    '',
+    '## 背景',
+    '- 事故形态见 reports/weak-model/2026-12-21.md',
+  ].join('\n');
+
+  it('钉一：只从交付语境段提取 —— 段外正文（requirements / 背景）的路径不提取', () => {
+    const scope = splitGoalPromptDeliveryPaths(SPEC_WITH_DELIVERY);
+    // requirements 段的 src/app/services/foo.ts 不在交付语境段 ⇒ 不提取。
+    expect(scope.writePaths).not.toContain('src/app/services/foo.ts');
+    // 背景段的报告引用也不提取。
+    expect(scope.writePaths).not.toContain('reports/weak-model/2026-12-21.md');
+    // 交付段的写语义路径提取到了。
+    expect(scope.writePaths).toContain('src/stratix-gateway/mcp/tools/deliverable-intent.ts');
+    expect(scope.writePaths).toContain('reports/weak-model/task_<id>.md');
+  });
+
+  it('钉二：验证命令段 / 旗标行 / 命令参数位上的路径是读面（误杀高危）', () => {
+    const scope = splitGoalPromptDeliveryPaths(SPEC_WITH_DELIVERY);
+    // 验证命令段里的 jest 目标文件：整段跳过 ⇒ 既不判写、也不进读摞。
+    expect(scope.writePaths).not.toContain('src/app/services/foo.test.ts');
+    expect(scope.readPaths).not.toContain('src/app/services/foo.test.ts');
+    // 交付段内出现的验证命令：命令参数位上的路径判读（被验证对象，不是交付落点）。
+    expect(scope.writePaths).not.toContain('src/app/services/bar.test.ts');
+    // 断言它**确实判读**（不只断言「不在写摞」—— 那样被整段丢弃也照样绿）。
+    expect(scope.readPaths).toContain('src/app/services/bar.test.ts');
+    // 交付段里那条「新增 …test.ts」是真交付落点 ⇒ 判写（不误伤真落点）。
+    expect(scope.writePaths).toContain(
+      'src/stratix-gateway/mcp/tools/__tests__/task-deliverable-intent-preflight.test.ts',
+    );
+  });
+
+  it('钉三：--verification-command 旗标行整行按读面排除', () => {
+    const prompt = [
+      '## 交付',
+      '--verification-command "npx jest src/app/services/foo.test.ts"',
+      '- 交付 `src/app/services/foo.ts`',
+    ].join('\n');
+    const scope = splitGoalPromptDeliveryPaths(prompt);
+    expect(scope.writePaths).toEqual(['src/app/services/foo.ts']);
+    expect(scope.writePaths).not.toContain('src/app/services/foo.test.ts');
+  });
+
+  it('钉四：未被 allowedPaths 覆盖的写语义路径被点名（allowedPaths 覆盖判定同一把尺）', () => {
+    const uncovered = findUncoveredGoalPromptPaths(SPEC_WITH_DELIVERY, [
+      'src/stratix-gateway/mcp/tools',
+    ]);
+    // reports/weak-model/task_<id>.md 不在 allowedPaths ⇒ 点名。
+    expect(uncovered).toContain('reports/weak-model/task_<id>.md');
+    // 已覆盖的两条不放行成未覆盖。
+    expect(uncovered).not.toContain('src/stratix-gateway/mcp/tools/deliverable-intent.ts');
+    // 验证命令里的路径不进未覆盖清单。
+    expect(uncovered).not.toContain(
+      'src/stratix-gateway/mcp/tools/__tests__/task-deliverable-intent-preflight.test.ts',
+    );
+  });
+
+  it('钉五：覆盖判定复用尾缀 glob 折叠（reports/** 覆盖 reports/weak-model/task_<id>.md）', () => {
+    expect(findUncoveredGoalPromptPaths(SPEC_WITH_DELIVERY, ['reports/**'])).not.toContain(
+      'reports/weak-model/task_<id>.md',
+    );
+  });
+
+  it('钉六：brief.deliverables 漏列 prompt 交付段路径 ⇒ 点名差异', () => {
+    const missing = findDeliverablesMissingFromBrief(
+      SPEC_WITH_DELIVERY,
+      '- `src/stratix-gateway/mcp/tools/deliverable-intent.ts`',
+    );
+    expect(missing).toContain('src/stratix-gateway/mcp/tools/__tests__/task-deliverable-intent-preflight.test.ts');
+    expect(missing).toContain('reports/weak-model/task_<id>.md');
+    // 已列出的那条不在漏列清单里。
+    expect(missing).not.toContain('src/stratix-gateway/mcp/tools/deliverable-intent.ts');
+  });
+
+  it('钉七：brief 列目录 ⇒ 覆盖其下文件（路径段前缀口径）', () => {
+    expect(
+      findDeliverablesMissingFromBrief(
+        SPEC_WITH_DELIVERY,
+        '- `src/stratix-gateway/mcp/tools/`',
+      ),
+    ).toEqual(['reports/weak-model/task_<id>.md']);
+  });
+
+  it('钉八：cbg 形态 —— goalPrompt 要整个目录而 brief 只点名单文件 ⇒ 判漏列', () => {
+    const prompt = ['## 交付', '- 交付 `scripts/repo-split/`'].join('\n');
+    const missing = findDeliverablesMissingFromBrief(prompt, '- `scripts/repo-split/a.py`');
+    expect(missing).toEqual(['scripts/repo-split/']);
+  });
+
+  it('钉九：占位路径按已知目录前缀归口（brief 占位 vs prompt 占位 ⇒ 不算漏列）', () => {
+    const prompt = ['## 交付', '- 战报 `reports/weak-model/task_<id>.md`'].join('\n');
+    expect(findDeliverablesMissingFromBrief(prompt, '- `reports/weak-model/task_<id>.md`')).toEqual([]);
+    // brief 只列了目录 ⇒ 覆盖占位路径的已知目录前缀 ⇒ 不算漏列。
+    expect(findDeliverablesMissingFromBrief(prompt, '- `reports/weak-model/`')).toEqual([]);
+  });
+
+  it('钉十：既有链零回归 —— brief.deliverables 那条链的命令参数位仍按旧口径（无标记 ⇒ 写）', () => {
+    // 既有口径：交付段里「npx jest src/x.test.ts」这类无标记行仍判写（那一链一字未改）。
+    expect(splitDeliverablePaths('- `npx jest src/x.test.ts`').writePaths).toEqual([
+      'src/x.test.ts',
+    ]);
+    // 本链才降级为读。
+    const goalScope = splitGoalPromptDeliveryPaths(
+      ['## 交付', '- `npx jest src/x.test.ts`'].join('\n'),
+    );
+    expect(goalScope.writePaths).toEqual([]);
+    // 断言它落进读摞（不只断言写摞为空）。
+    expect(goalScope.readPaths).toEqual(['src/x.test.ts']);
+  });
+
+  it('钉十一：拒收文案逐字（两案各一条，点名未覆盖路径）', () => {
+    expect(formatGoalPromptScopeViolation(['src/a.ts'])).toBe(
+      'goalPrompt 交付语境段路径未被 allowedPaths 覆盖：「src/a.ts」 —— 本次不派单',
+    );
+    expect(formatDeliverablesBriefMismatch(['src/a.ts'])).toBe(
+      'goalPrompt 交付语境段路径未在 brief.deliverables 列出：「src/a.ts」 —— 本次不派单',
+    );
+    // 占位形态的文案沿用既有归口标注（逐字同源）。
+    expect(formatGoalPromptScopeViolation(['reports/weak-model/task_<id>.md'])).toContain(
+      '占位形态按前缀目录归口校验',
+    );
+  });
+
+  it('钉十二之一：标题带括注 ⇒ 仍认得出（"## acceptance（worker 侧自验）"）', () => {
+    // 自查探针实测的缺陷：只剥开括号会留下孤立收尾括号 ⇒ 关键词匹配失配 ⇒ 整段漏检。
+    const scope = splitGoalPromptDeliveryPaths(
+      ['## acceptance（worker 侧自验）', '- 交付 `src/a.ts`'].join('\n'),
+    );
+    expect(scope.writePaths).toEqual(['src/a.ts']);
+    expect(
+      splitGoalPromptDeliveryPaths(
+        ['## 交付（worker 侧自验）', '- 交付 `src/b.ts`'].join('\n'),
+      ).writePaths,
+    ).toEqual(['src/b.ts']);
+  });
+
+  it('钉十二之二：多级标题栈归属 —— 中性子段归外层交付段，嵌内验证段被跳过', () => {
+    const scope = splitGoalPromptDeliveryPaths(
+      [
+        '# 交付',
+        '- 交付 `src/a.ts`',
+        '## 只动这些文件',
+        '- 交付 `src/b.ts`',
+        '### 交付细则',
+        '- 交付 `src/c.ts`',
+        '## 验证命令',
+        '- `npx jest src/d.test.ts`',
+        '## 交付补充',
+        '- 交付 `src/e.ts`',
+      ].join('\n'),
+    );
+    expect(scope.writePaths).toEqual(['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/e.ts']);
+  });
+
+  it('钉十二之三：交付段内嵌的验证命令子段被跳过（同级的另一个交付段不受影响）', () => {
+    const scope = splitGoalPromptDeliveryPaths(
+      [
+        '## 交付',
+        '- 交付 `src/a.ts`',
+        '### 验证命令',
+        '- `npx jest src/b.test.ts`',
+        '### 交付细则',
+        '- 交付 `src/c.ts`',
+      ].join('\n'),
+    );
+    expect(scope.writePaths).toEqual(['src/a.ts', 'src/c.ts']);
+  });
+
+  it('钉十二：非字符串 / 无交付语境段 ⇒ 不拦（fail-open，既有钉不松）', () => {
+    expect(splitGoalPromptDeliveryPaths(undefined)).toEqual({ writePaths: [], readPaths: [] });
+    expect(splitGoalPromptDeliveryPaths(123)).toEqual({ writePaths: [], readPaths: [] });
+    expect(splitGoalPromptDeliveryPaths('# SPEC\n正文提到 src/a.ts')).toEqual({
+      writePaths: [],
+      readPaths: [],
+    });
+    expect(findUncoveredGoalPromptPaths('# SPEC\n正文提到 src/a.ts', ['src'])).toEqual([]);
+    expect(findDeliverablesMissingFromBrief('# SPEC\n正文提到 src/a.ts', '- src/a.ts')).toEqual([]);
+  });
+});
+
+describe('goalPrompt 扩源的复核缺陷回归钉（task_1798146312907_33 · 复核收口）', () => {
+  it('钉甲：占位路径解析不出已知目录前缀 ⇒ fail-open（不算漏列）—— 与既有链同向，不冤杀', () => {
+    // 复核实证：同一占位路径在漏列链被判漏列、allowedPaths 链 fail-open ⇒ 三处打架 ⇒ 冤杀。
+    expect(findDeliverablesMissingFromBrief('- 交付 `task_<id>.md`', '- `src/`')).toEqual([]);
+    expect(findUncoveredGoalPromptPaths('- 交付 `task_<id>.md`', ['src'])).toEqual([]);
+  });
+
+  it('钉乙：占位路径按已知目录前缀归口（brief 列同一目录下的名单文件 ⇒ 算跟上）', () => {
+    const prompt = ['## 交付', '- 战报 `reports/weak-model/task_<id>.md`'].join('\n');
+    expect(findDeliverablesMissingFromBrief(prompt, '- `reports/weak-model/task_x.md`')).toEqual([]);
+    // brief 列的是**别的目录** ⇒ 判漏列。
+    expect(findDeliverablesMissingFromBrief(prompt, '- `src/`')).toEqual([
+      'reports/weak-model/task_<id>.md',
+    ]);
+  });
+
+  it('钉丙：命令词在路径内部（src/npm-runner.ts）不误判成读面 —— 认不出就当写', () => {
+    const scope = splitGoalPromptDeliveryPaths(['## 交付', '- `src/npm-runner.ts`'].join('\n'));
+    expect(scope.writePaths).toEqual(['src/npm-runner.ts']);
+    expect(scope.readPaths).toEqual([]);
+    // 同类的 node_modules / jest.config 形态同样不该被降级。
+    expect(
+      splitGoalPromptDeliveryPaths(['## 交付', '- `src/node_modules/x.ts`'].join('\n')).writePaths,
+    ).toEqual(['src/node_modules/x.ts']);
+  });
+
+  it('钉丁：命令参数位只降级**第一个**路径 token，同行后续真落点照旧判写（不漏判）', () => {
+    const scope = splitGoalPromptDeliveryPaths(
+      ['## 交付', '- 跑 `npx jest src/x.test.ts` 并新增 `src/c.ts`'].join('\n'),
+    );
+    expect(scope.readPaths).toContain('src/x.test.ts');
+    expect(scope.writePaths).toContain('src/c.ts');
+  });
+
+  it('钉戊：旗标行只降级旗标覆盖的路径，同行真交付落点照旧判写（不整行丢）', () => {
+    const scope = splitGoalPromptDeliveryPaths(
+      [
+        '## 交付',
+        '--verification-command "npx jest src/c.test.ts" 交付 `src/a.ts`',
+      ].join('\n'),
+    );
+    expect(scope.writePaths).toContain('src/a.ts');
+    expect(scope.writePaths).not.toContain('src/c.test.ts');
+  });
+
+  it('钉己：复合中文标题命中（交付说明 / 交付要求 / 交付内容 / 交付格式 / 交付细则 / 产物说明）', () => {
+    for (const title of ['交付说明', '交付要求', '交付内容', '交付格式', '交付细则', '产物说明']) {
+      const scope = splitGoalPromptDeliveryPaths(['## ' + title, '- 交付 `src/a.ts`'].join('\n'));
+      expect(scope.writePaths).toEqual(['src/a.ts']);
+    }
+    // 方括号形态（"## 【交付】"）也不该掏空标题。
+    expect(
+      splitGoalPromptDeliveryPaths(['## 【交付】', '- 交付 `src/a.ts`'].join('\n')).writePaths,
+    ).toEqual(['src/a.ts']);
+  });
+
+  it('钉庚：验证命令段仍整段跳过（既有排除口径不松）', () => {
+    const scope = splitGoalPromptDeliveryPaths(
+      ['## 交付', '- 交付 `src/a.ts`', '## 验证命令', '- `npx jest src/b.test.ts`'].join('\n'),
+    );
+    expect(scope.writePaths).toEqual(['src/a.ts']);
+    expect(scope.readPaths).toEqual([]);
   });
 });
