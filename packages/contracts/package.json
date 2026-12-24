@@ -33,5 +33,16 @@
     "jest": "^29.7.0",
     "ts-jest": "^29.4.6",
     "typescript": "^5.3.3"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stratix-rts/stratix.git",
+    "directory": "packages/contracts"
+  },
+  "bugs": {
+    "url": "https://github.com/stratix-rts/stratix/issues"
+  },
+  "homepage": "https://github.com/stratix-rts/stratix#readme",
+  "author": "Stratix Team",
+  "license": "MIT"
 }

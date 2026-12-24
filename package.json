@@ -199,5 +199,13 @@
     "typescript": "^5.3.3",
     "vite": "^7.3.1",
     "ws": "^8.20.0"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stratix-rts/stratix.git"
+  },
+  "bugs": {
+    "url": "https://github.com/stratix-rts/stratix/issues"
+  },
+  "homepage": "https://github.com/stratix-rts/stratix#readme"
 }
