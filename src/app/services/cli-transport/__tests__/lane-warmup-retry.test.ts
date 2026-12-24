@@ -6,11 +6,11 @@
  *   ① **档案配长通过**：预热档案的 ping 上限按**车道**取值（可配长）——
  *      冷启动 60s（超过旧的 40s 上限）在配长后的档案里拿到回复 ⇒ 照常放行；
  *   ② **复 ping 成功放行**：首 ping **超时** ⇒ 复探窗口内拿到回复 ⇒ proceed；
- *   ③ **复 ping 仍超时拒派带原因**：复探仍超时 ⇒ 缺省拒派，
- *      且死因**写明两种可能**（① 上游确实死了；② 冷启动慢过窗口）；
- *   ④ **硬失败不复探**：`error` 事件 / 抛错 ⇒ **不复探**（复探只是白等）；
- *   ⑤ **缺省零行为变更**：没配复探窗口的车道 ⇒ 只发一次 ping，文案逐字不变；
- *   ⑥ **缺省 40000 不变**：千问车道的有效 ping 上限 = 40_000（档案值，不被调参表遮蔽）。
+ *   ③ **慢首 token 超窗**：首窗与两次复探都耗尽 ⇒ `cold_start_timeout`，缺省拒派；
+ *   ④ **端点不可达不复探**：`error` 事件 / 抛错 ⇒ `endpoint_unreachable`，不复探；
+ *   ⑤ **缺省零行为变更**：没配复探窗口的车道 ⇒ 只发一次 ping；
+ *   ⑥ **配置优先级**：窗口与次数都按「调参 > 档案 > 缺省」解析；
+ *   ⑦ **qwen 生产调参**：90s 首窗 + 30s 复探窗 + 两次复探，全局 40s 缺省不变。
  *
  * 手法：假 transport（脚本化）+ fake timers（确定性时序，不真起进程）。
  */
@@ -20,6 +20,7 @@ import {
   laneWarmupRejectReason,
   LANE_WARMUP_DEFAULT_PING_TIMEOUT_MS,
   LANE_WARMUP_TUNING,
+  resolveLaneWarmupPingRetryCount,
   resolveLaneWarmupPingRetryWindowMs,
   resolveLaneWarmupPingTimeoutMs,
   runLaneWarmup,
@@ -141,8 +142,8 @@ describe('车道预热：有界复 ping 窗口（冷启动慢 ≠ 上游死）',
       },
     };
     const pending = runLaneWarmup({
-      lane: 'qwen',
-      profile: { ...qwenProfile, pingTimeoutMs: 100 },
+      lane: 'retry-test',
+      profile: { ...qwenProfile, pingTimeoutMs: 100, pingRetryWindowMs: 100 },
       transport,
     });
     await jest.advanceTimersByTimeAsync(100);
@@ -159,33 +160,37 @@ describe('车道预热：有界复 ping 窗口（冷启动慢 ≠ 上游死）',
     expect(recorded[1]?.prompt).toBe(qwenProfile.pingPrompt);
   });
 
-  test('③ 复 ping 仍超时 ⇒ 拒派，且死因写明两种可能', async () => {
+  test('③ 慢首 token 耗尽首窗与两次复探 ⇒ cold_start_timeout，缺省拒派', async () => {
     jest.useFakeTimers();
     const { transport, recorded } = silentTransport();
     const pending = runLaneWarmup({
-      lane: 'qwen',
-      profile: { ...qwenProfile, pingTimeoutMs: 100 },
+      lane: 'retry-test',
+      profile: {
+        ...qwenProfile,
+        pingTimeoutMs: 100,
+        pingRetryWindowMs: 100,
+        pingRetryCount: 2,
+      },
       transport,
     });
     await jest.advanceTimersByTimeAsync(100);
-    await jest.advanceTimersByTimeAsync(400);
+    await jest.advanceTimersByTimeAsync(600);
     const outcome = await pending;
 
     expect(outcome.ok).toBe(false);
     expect(outcome.retried).toBe(true);
     expect(outcome.timedOut).toBe(true);
-    // 死因写明**两种可能**（上游死 / 冷启动慢）—— 不替值班的人编结论。
-    expect(outcome.detail).toContain('上游确实死了');
-    expect(outcome.detail).toContain('冷启动慢过窗口');
-    // 缺省两层 opt-in ⇒ 拒派（红线未松）。
+    expect(outcome.failureCode).toBe('cold_start_timeout');
+    expect(outcome.detail).toContain('第 2 次复探');
+    expect(outcome.detail).toContain('冷启动超窗');
+    expect(outcome.detail).not.toContain('endpoint_unreachable');
     expect(decideLaneWarmupDisposition(outcome)).toBe('reject');
-    const reason = laneWarmupRejectReason('qwen', outcome);
+    const reason = laneWarmupRejectReason('retry-test', outcome);
     expect(reason).toContain('车道预热失败');
-    expect(reason).toContain('qwen');
-    expect(reason).toContain('上游确实死了');
-    expect(reason).toContain('冷启动慢过窗口');
-    // 复探只发生一次（两次 ping，不是无限重试）。
-    expect(recorded).toHaveLength(2);
+    expect(reason).toContain('retry-test');
+    expect(reason).toContain('cold_start_timeout');
+    expect(reason).toContain('冷启动超窗');
+    expect(recorded).toHaveLength(3);
   });
 
   test('④ 硬失败不复探：ping 报错 ⇒ 如实报败，不发第二次 ping', async () => {
@@ -195,7 +200,10 @@ describe('车道预热：有界复 ping 窗口（冷启动慢 ≠ 上游死）',
     const outcome = await runLaneWarmup({ lane: 'qwen', profile: qwenProfile, transport });
 
     expect(outcome.ok).toBe(false);
+    expect(outcome.failureCode).toBe('endpoint_unreachable');
     expect(outcome.detail).toContain('连接被拒绝');
+    expect(outcome.detail).toContain('端点不可达');
+    expect(outcome.detail).not.toContain('cold_start_timeout');
     expect(outcome.retried).toBeUndefined();
     expect(outcome.timedOut).toBeUndefined();
     expect(recorded).toHaveLength(1);
@@ -217,43 +225,54 @@ describe('车道预热：有界复 ping 窗口（冷启动慢 ≠ 上游死）',
     expect(outcome.ok).toBe(false);
     expect(recorded).toHaveLength(1);
     expect(outcome.retried).toBeUndefined();
-    expect(outcome.detail).toBe('预热 ping 超过 100ms 未收尾（已中止）');
+    expect(outcome.failureCode).toBe('cold_start_timeout');
+    expect(outcome.detail).toBe(
+      '预热 ping 超过 100ms 未收尾（已中止）；死因=cold_start_timeout（冷启动超窗）'
+    );
   });
 
-  test('⑥ 解析层：调参 > 档案 > 缺省 40s；复探窗口缺省 = 不复探', () => {
+  test('⑥ 解析层：调参 > 档案 > 缺省；复探窗口与次数可独立配置', () => {
     expect(LANE_WARMUP_DEFAULT_PING_TIMEOUT_MS).toBe(40_000);
-    // 档案值（按车道）
-    expect(resolveLaneWarmupPingTimeoutMs('qwen', qwenProfile)).toBe(40_000);
-    expect(resolveLaneWarmupPingTimeoutMs('qwen', { ...qwenProfile, pingTimeoutMs: 90_000 })).toBe(
-      90_000
-    );
-    // 按车道调参覆盖档案。
-    expect(resolveLaneWarmupPingTimeoutMs('x', qwenProfile, { x: { pingTimeoutMs: 120_000 } })).toBe(
-      120_000
-    );
-    // 非法值 ⇒ 退回缺省 40s（探针不许把派单带崩）。
-    expect(resolveLaneWarmupPingTimeoutMs('x', { ...qwenProfile, pingTimeoutMs: Number.NaN })).toBe(
-      40_000
-    );
-    // 复探窗口：千问车道 30s；其它车道缺省 = 不复探；档案也能配。
+    expect(resolveLaneWarmupPingTimeoutMs('other-lane', qwenProfile)).toBe(40_000);
+    expect(resolveLaneWarmupPingTimeoutMs('qwen', qwenProfile)).toBe(90_000);
+    expect(
+      resolveLaneWarmupPingTimeoutMs('x', qwenProfile, { x: { pingTimeoutMs: 120_000 } })
+    ).toBe(120_000);
+    expect(
+      resolveLaneWarmupPingTimeoutMs('x', { ...qwenProfile, pingTimeoutMs: Number.NaN })
+    ).toBe(40_000);
     expect(resolveLaneWarmupPingRetryWindowMs('qwen', qwenProfile)).toBe(30_000);
     expect(resolveLaneWarmupPingRetryWindowMs('other-lane', qwenProfile)).toBe(0);
     expect(
       resolveLaneWarmupPingRetryWindowMs('other-lane', { ...qwenProfile, pingRetryWindowMs: 5_000 })
     ).toBe(5_000);
-    // 配 0 = 明确关（不复探）。
-    expect(resolveLaneWarmupPingRetryWindowMs('x', qwenProfile, { x: { pingRetryWindowMs: 0 } })).toBe(
-      0
-    );
+    expect(
+      resolveLaneWarmupPingRetryWindowMs('x', qwenProfile, { x: { pingRetryWindowMs: 0 } })
+    ).toBe(0);
+    expect(resolveLaneWarmupPingRetryCount('other-lane', qwenProfile)).toBe(1);
+    expect(
+      resolveLaneWarmupPingRetryCount('other-lane', { ...qwenProfile, pingRetryCount: 3 })
+    ).toBe(3);
+    expect(
+      resolveLaneWarmupPingRetryCount('x', qwenProfile, { x: { pingRetryCount: 0 } })
+    ).toBe(0);
+    expect(
+      resolveLaneWarmupPingRetryCount(
+        'x',
+        { ...qwenProfile, pingRetryCount: 2 },
+        { x: { pingRetryCount: 4 } }
+      )
+    ).toBe(4);
   });
 
-  test('⑦ 生产口径：千问车道的有效 ping 上限 = 40_000（缺省不变，不被调参表遮蔽）', () => {
+  test('⑦ 生产口径：qwen 独立配 90s 首窗、30s 复探窗与两次复探；全局缺省不变', () => {
     const qwenRule = LANE_TABLE.find((rule) => rule.lane === 'qwen');
     expect(qwenRule?.warmup).toBeDefined();
-    expect(resolveLaneWarmupPingTimeoutMs('qwen', qwenRule!.warmup!)).toBe(LANE_QWEN_PING_TIMEOUT_MS);
     expect(LANE_QWEN_PING_TIMEOUT_MS).toBe(40_000);
-    // 调参表里的千问行**故意不配** pingTimeoutMs（档案才是那一行的唯一真相源）。
-    expect(LANE_WARMUP_TUNING['qwen']?.pingTimeoutMs).toBeUndefined();
+    expect(resolveLaneWarmupPingTimeoutMs('qwen', qwenRule!.warmup!)).toBe(90_000);
+    expect(LANE_WARMUP_TUNING['qwen']?.pingTimeoutMs).toBe(90_000);
     expect(LANE_WARMUP_TUNING['qwen']?.pingRetryWindowMs).toBe(30_000);
+    expect(LANE_WARMUP_TUNING['qwen']?.pingRetryCount).toBe(2);
+    expect(resolveLaneWarmupPingTimeoutMs('other-lane', qwenRule!.warmup!)).toBe(40_000);
   });
 });
