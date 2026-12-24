@@ -169,6 +169,76 @@ export function missionWithdrawDecision(input: {
   return 'no';
 }
 
+/** 进待复核的任务凭据裁决取值：`yes` 有任务凭据；`no` 没有（调用方须把这份事实写进履历）。 */
+export type MissionSettleDecision = 'yes' | 'no';
+
+/**
+ * 进待复核的**任务凭据裁决**（@since mission_1798134155778_25）—— 判据单源。
+ *
+ * 缺口（真机双例：mission_1798065268677_3 / mission_1798087854245_4）：编组任务落
+ *   `awaiting_review` 时**名下没有任何任务凭据**（零挂载任务记录、履历上零检查点）——
+ *   板上看不出它凭什么进待复核；而 `decide`（confirm）只认 pending ⇒ 父会话没法走
+ *   「重新确认 → 重新派单」的正常回路，只能走「父会话外部落账 → 显式关单」的兜底。
+ *
+ * 裁决表（形状对齐 missionWithdrawDecision / missionHarvestDecision）：
+ *
+ * - 名下**有挂载任务记录**（> 0，任何状态都算 —— 终态任务也是这次回报的凭据）→ `yes`：
+ *   角色任务完成 / 失败回报落待复核的常规路径逐字不变；
+ * - 带**聚合放行证据**（`aggregateSettled`）→ `yes`：decompose 拆出的父单名下**本来就没有
+ *   角色任务**（那是它的形态，不是缺口），它的凭据是**子单已全部结算**
+ *   （core 的聚合验收门判 allowed）；
+ * - 其余（零挂载且无聚合证据）→ `no`：**没有任务凭据** —— 「这条编组任务凭什么在待复核」
+ *   无从自证 ⇒ 调用方必须**把这份事实写进编组履历**（检查点），不许静默躺在待复核里。
+ *
+ * why 判据进 task-engine 而事实由 core 喂：相位机不知道 tasks，但「进待复核要有任务凭据」
+ *   这条**规则**必须单一出处 —— core 只喂数字不另写口径（形状与 `withdraw-confirm` 的
+ *   mountedTaskCount 逐字同型）。
+ *
+ * why 不在相位机里收紧放行口径：`settle` 的放行口径（running → awaiting_review 只认相位）
+ *   被既有相位机测试与既有编组生命周期契约钉住 —— 收紧即打死「零挂载 running 编组可落待复核」
+ *   这条既有语义（返修回路 / 收尾回路都踩它）。本单改的是**语义**（进待复核必带凭据留痕），
+ *   不是放行口径；口径是否要收紧留给「既有语义改动」单独立项（须连带改既有夹具）。
+ */
+export function missionSettleDecision(input: {
+  /** 当前相位；只认 running（settle 的唯一出发相位）。 */
+  readonly phase: MissionPhase;
+  /** 名下挂载任务记录数（> 0 = 有任务凭据）；缺省 = 没喂事实 = 无凭据。 */
+  readonly mountedTaskCount?: number;
+  /** 聚合放行证据（decompose 父单：子单已全部结算）；缺省 false = 没有这份凭据。 */
+  readonly aggregateSettled?: boolean;
+}): MissionSettleDecision {
+  if (input.phase !== 'running') return 'no';
+  if ((input.mountedTaskCount ?? 0) > 0) return 'yes';
+  if (input.aggregateSettled === true) return 'yes';
+  return 'no';
+}
+
+/**
+ * 进待复核的**凭据留痕文案**（@since mission_1798134155778_25）—— 与 {@link missionSettleDecision}
+ * 同一份判据的同款文案源（放在一处，免得同一件事两种说法）。
+ *
+ * @param input.mountedTaskIds 名下挂载任务记录 id（**凭据本体** —— 进待复核后任务记录可能被
+ *   清理，履历上这一行就是它留下的凭据）。
+ * @param input.aggregateSettled 聚合放行证据（decompose 父单：子单已全部结算）。
+ */
+export function missionSettleEvidenceNote(input: {
+  /** 凭据裁决（同一份判据，见 {@link missionSettleDecision}）。 */
+  readonly decision: MissionSettleDecision;
+  /** 名下挂载任务记录 id（凭据本体）。 */
+  readonly mountedTaskIds: readonly string[];
+}): string {
+  if (input.decision === 'yes' && input.mountedTaskIds.length > 0) {
+    return `落待复核（awaiting_review）：任务凭据 = 名下挂载任务记录 ${input.mountedTaskIds.join('、')}` +
+      '（凭据随本条留痕存档；任务记录事后被清理也不影响本单可自证）';
+  }
+  if (input.decision === 'yes') {
+    return '落待复核（awaiting_review）：聚合放行 —— 本单由 decompose 拆出、名下没有角色任务，' +
+      '凭据 = 子单已全部结算（聚合验收门全绿，无挡门子单）；待父会话复核后显式关单';
+  }
+  return '落待复核（awaiting_review）：**零挂载** —— 名下没有挂载任务记录，本单无任务凭据' +
+    '（父会话须自行确认这次收尾的依据；如需重派请走「撤回确认（→ pending）→ 重新确认」）';
+}
+
 /** harvest-complete 的裁决取值：`yes` 放行关单（pending → done）；`no` 非法迁移（illegal-transition）。 */
 export type MissionHarvestDecision = 'yes' | 'no';
 

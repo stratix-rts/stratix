@@ -147,6 +147,10 @@ export {
   missionKeptRunningNote,
   // @since task_1797796910300_1：确认撤回的判据单源（manager 只喂挂载计数，不另写相位规则）。
   missionWithdrawDecision,
+  // @since mission_1798134155778_25：进待复核的凭据判据单源 + 凭据留痕文案
+  //   （manager 只喂事实，不另写口径）。
+  missionSettleDecision,
+  missionSettleEvidenceNote,
   // @since task_1797829722931_18：收割收尾的判据单源（manager 只喂并回计数，不另写相位规则）。
   missionHarvestDecision,
 } from '@stratix/task-engine';

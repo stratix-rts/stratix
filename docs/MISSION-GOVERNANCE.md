@@ -1853,3 +1853,77 @@ worker 在 world 仓里 touch / ls / rm 全都做得到，而**交付信封里 `
   `:3385`（派单后拍基线）。
 - 交付面：`src/stratix-gateway/mcp/tools/pull.ts:1237`（`auditExtraReposOnDelivery`）、`:1384`（回执挂键）。
 - 回收面：`src/stratix-gateway/service/retained-workspace-reclaim.ts:527`（读留痕）、`:650`（挂键）。
+
+## 进待复核的任务凭据（mission_1798134155778_25 · 现行语义 + 判据单源）
+
+> 事实源：真机双例 `mission_1798065268677_3` / `mission_1798087854245_4` —— 编组任务躺在
+> `awaiting_review` 里，父会话说不出它凭什么在这儿，只能走「父会话外部落账 → 显式关单」的兜底。
+
+### 一、源码级结论：进 `awaiting_review` 的每条路径都自带凭据（现行语义 = 设计内行为）
+
+| 进待复核的路径 | 落点 | **凭据** |
+|---|---|---|
+| 角色任务 `completed` 回报 | `core/mission/manager.ts` 的 `settleMission` | 那条任务记录本身（+ 血统留痕点名任务与 commit） |
+| 失败但**交付快照已成形** | `settleMissionForDeliveryReview` | 留痕点名任务 id 与交付 head commit |
+| **通道病**（`idle_timeout` 判死零产出） | `settleMissionForChannelFailure` | 留痕点名判死的任务 id（`通道病自动改道（idle_timeout）：任务 …`） |
+| **聚合放行**（decompose 拆出的父单） | `settleMission`（gateway `settleParentsOnAggregation` 触发） | **子单已全部结算**（聚合验收门判 allowed）—— 父单名下本来就没有角色任务 |
+
+⇒ 双例的实测轨迹（`world-snapshot.json` + `character_tasks` 表 + 履历检查点）：
+`mission_1798087854245_4` 于 2026-12-24 09:17 经**通道病自动改道**进待复核
+（留痕点名 `task_1798102622778_34`）；`mission_1798065268677_3` 于 13:53 同路径进待复核
+（留痕点名 `task_1798119693364_71`）。两例的检查点**均非空**（12 条 / 4 条），挂载任务记录
+在库中亦可查（6 条 / 3 条，终态）⇒ **进待复核那一刻凭据是在的**。
+
+### 二、本单改了什么 / 没改什么
+
+**改了（唯一一处行为改动）**：**聚合放行**那一路（decompose 父单，名下本来就没有角色任务）
+落待复核时**补一条凭据留痕**（凭据 = 子单已全部结算）。此前那一路在血统守门判「ok」时
+**一条检查点都不留** ⇒ 板上无从自证「这条父单凭什么在待复核」。
+落点：`core/mission/manager.ts` 的 `settleMission`；判据与文案：`@stratix/task-engine` 的
+`missionSettleDecision` / `missionSettleEvidenceNote`（**单一出处**，core 只喂事实）。
+
+**没改（刻意的，附依据）**：
+
+- **不放行口径**（`settle` 仍只认 running → awaiting_review）：既有相位机契约与既有编组生命周期
+  夹具钉住「零挂载 running 编组可落待复核」（`src/core/__tests__/mission.test.ts:335`、
+  `mission-aggregation-settled.test.ts:106/112`、`mission-completion-guard.test.ts:74`、
+  `mission-unlock.test.ts:177`、`runtime.test.ts:1118`、`mission-channel-reassign.test.ts` 多处）——
+  收紧即打死「返修（reopen）→ 撤回确认（withdraw-confirm → pending）→ 重新确认重派」回路。
+- **不加「零挂载 ⇒ 拒」的相位机守卫**：同上（收紧放行口径 = 既有语义改动，须连带改既有夹具）。
+- **不打破「settle 零噪声留痕」**：既有血统留痕契约钉住「守门判过 ⇒ 不多写任何检查点」
+  （`src/core/mission/__tests__/mission-lineage-settle-fallback.test.ts`）⇒ 不给每条 settle
+  都塞凭据检查点。
+
+### 三、判据单源（相位转移口径仍只有一份）
+
+- 判据（纯语义，零 IO）：`packages/task-engine/src/mission-machine.ts` ——
+  `missionSettleDecision`（凭据裁决：有挂载任务记录 / 聚合放行证据 ⇒ 有凭据；否则没有）、
+  `missionSettleEvidenceNote`（凭据留痕文案）。
+- 挂载记录口径：`src/core/mission/reevaluation.ts` 的 `findMountedMissionTasks`
+  （与 `findUnsettledMissionTasks` 同文件：一对 —— 那条判「活儿还在跑没」，这条判「名下有没有任务凭据」）。
+- 喂事实 + 落痕：`src/core/mission/manager.ts` 的 `settleMission`（私有方法 `settleEvidence`）。
+
+### 四、零挂载编组落在待复核时的三条出路（兜底路径说明）
+
+1. **返修回路**（正常首选）：`stratix_mission_reopen`（awaiting_review → running）⇒ 继续派任务；
+   任务回报再落待复核 ⇒ 父会话显式 `stratix_mission_complete` 关单。
+2. **撤回确认重派**：reopen 后 `stratix_mission_withdraw`（running 且零挂载 ⇒ 放行）⇒ 回 `pending`
+   ⇒ `stratix_mission_confirm` 重新开工（判据单源 `missionWithdrawDecision`）。
+3. **受控释放口**：`stratix_mission_cancel`（running / awaiting_review 且挂载已结清）⇒ cancelled 留墓碑。
+
+**不要**用「父会话外部落账 → `stratix_mission_complete`」兜底：那条路绕过编组履历上的凭据链，
+事后说不清这条单凭什么收尾。
+
+### 五、待立项的语义改动（本单**不做**，附影响面清单）
+
+「零挂载编组不得进 awaiting_review / 进待复核必带任务凭据」这条语义要落地，须作为
+**既有语义改动单**立项（连带改既有夹具），影响面：
+
+- 相位机：`packages/task-engine/src/mission-machine.ts` 的 `settle` 动作加事实字段 +
+  `missionSettleDecision` 进 `applyMissionAction`（形状对齐 `withdraw-confirm` 的 `mountedTaskCount`）；
+- core：`src/core/mission/manager.ts` 的 `settleMission` / `settleMissionForDeliveryReview` 喂事实；
+- 既有夹具（写范围外，须一并改）：`src/core/__tests__/mission.test.ts`、
+  `mission-aggregation-settled.test.ts`、`mission-completion-guard.test.ts`、`mission-unlock.test.ts`、
+  `runtime.test.ts`、`mission-channel-reassign.test.ts`；
+- 既有血统留痕契约：`src/core/mission/__tests__/mission-lineage-settle-fallback.test.ts`
+  （「零噪声留痕」口径要同步放开）。
