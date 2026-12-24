@@ -99,6 +99,18 @@ import {
   resolveWorkerMemoryLimitConfig,
   WORKER_CGROUP_LIMIT_CONFIG_FILE,
 } from './cli-transport/cgroup-limit';
+import {
+  classifyGateWorkload,
+  detectMemoryHardLimitCapability,
+  HEAP_BUDGET_ENV_VAR,
+  HEAP_MEMORY_TIER_ENV_VAR,
+  mergeNodeOptions,
+  resolveHeapBudgetPlan,
+  type HeapBudgetPlan,
+  type GateMemoryTier,
+  type GateWorkloadClass,
+  type MemoryHardLimitCapability,
+} from './cli-transport/heap-budget';
 import { killTree } from './cli-transport/node-process';
 import {
   buildPidNamespaceInvocation,
@@ -135,6 +147,23 @@ const FAILURE_QUESTION_MAX_CODE_POINTS = 2000;
 const SAFE_TASK_ID = /^[A-Za-z0-9_-]+$/;
 
 export type { DeliveryGateOutcome, DeliveryGatePipelineInput, GateGitRunner } from './delivery-gate';
+
+// 堆预算的**单一事实源**在 ./cli-transport/heap-budget.ts（门禁侧与 worker 侧共用同一张表与
+// 同一条解析链）；这里只做再导出 ⇒ 消费方的 import 路径与语义不变。
+export {
+  classifyGateWorkload,
+  detectMemoryHardLimitCapability,
+  HEAP_BUDGET_ENV_VAR,
+  HEAP_MEMORY_TIER_ENV_VAR,
+  mergeNodeOptions,
+  resolveHeapBudgetPlan as resolveGateMemoryPlan,
+} from './cli-transport/heap-budget';
+export type {
+  HeapBudgetPlan as GateMemoryPlan,
+  GateMemoryTier,
+  GateWorkloadClass,
+  MemoryHardLimitCapability,
+} from './cli-transport/heap-budget';
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -253,14 +282,13 @@ export const GATE_ENV_WHITELIST: readonly string[] = Object.freeze([
 //   macOS 无 per-process 硬内存限（⇒ 同上）。降级**必须留痕**，不许静默。
 // ============================================================================
 
-/** 门禁命令的负载分类（B：门禁分类内存档）。 */
-export type GateWorkloadClass = 'heavy' | 'light' | 'generic';
+/** V8 堆耗尽的文本特征（Node / V8 的原始措辞；分类靠它，不靠猜）。 */
+const HEAP_OOM_PATTERN =
+  /javascript heap out of memory|reached heap limit|allocation failed|fatalprocessoutofmemory|heap out of memory|out of memory.*heap/i;
 
-/** 内存档（三档同名同义于 docs/design/worker-memory-budget-scheduling.md 的 ample/constrained/paused）。 */
-export type GateMemoryTier = 'ample' | 'constrained' | 'tight';
-
-/** 平台的进程内存硬限能力（跨平台探测）。 */
-export type MemoryHardLimitCapability = 'cgroup-v2' | 'job-object' | 'none';
+/** 内核 / cgroup 杀进程的文本特征（MEMCG 超限 ⇒ SIGKILL；措辞随内核版本变）。 */
+const CGROUP_OOM_PATTERN =
+  /memory cgroup out of memory|out of memory: killed process|oom-kill|oom_kill/i;
 
 /** 门禁失败的分类码（C：OOM 失败分类）。 */
 export type GateFailureClass =
@@ -271,104 +299,6 @@ export type GateFailureClass =
   | 'spawn_failed'
   | 'nonzero_exit'
   | 'none';
-
-/** 显式堆预算的环境变量名（运维侧覆盖；单位 MB）。 */
-export const GATE_HEAP_BUDGET_ENV_VAR = 'STRATIX_GATE_HEAP_BUDGET_MB';
-
-/** 显式内存档的环境变量名（ample / constrained / tight）。 */
-export const GATE_MEMORY_TIER_ENV_VAR = 'STRATIX_GATE_MEMORY_TIER';
-
-/** 显式堆预算 / 内存档的运行时配置文件名（落在 `<dataDir>`，不进 git；免重启调预算的唯一入口）。 */
-export const GATE_MEMORY_CONFIG_FILE = 'gate-memory.json';
-
-/** V8 堆上限旗标（NODE_OPTIONS 里给的那一个）。 */
-export const MAX_OLD_SPACE_SIZE_FLAG = '--max-old-space-size';
-
-/** 非堆开销预留（字节）：堆之外还有原生内存 / 线程栈 / 代码段 ⇒ 堆预算不能顶到硬限。 */
-export const GATE_NON_HEAP_RESERVE_BYTES = 512 * 1024 * 1024;
-
-/** 各内存档 × 各负载类的缺省堆预算（MB）。 */
-export const GATE_HEAP_BUDGET_MB_BY_TIER: Readonly<
-  Record<GateMemoryTier, Readonly<Record<GateWorkloadClass, number>>>
-> = Object.freeze({
-  ample: Object.freeze({ heavy: 3072, light: 1536, generic: 2048 }),
-  constrained: Object.freeze({ heavy: 2048, light: 1024, generic: 1536 }),
-  tight: Object.freeze({ heavy: 1536, light: 768, generic: 1024 }),
-});
-
-/** 重门禁的识别词（typecheck / 全量 test / 构建 —— 吃内存的大头）。 */
-const HEAVY_GATE_MARKERS: readonly string[] = [
-  'jest',
-  'vitest',
-  'mocha',
-  'tsc',
-  'typecheck',
-  'type-check',
-  'tsc --noemit',
-  'build',
-];
-
-/** 轻门禁的识别词（lint / 格式 / 文档链接 —— 吃内存的小头）。 */
-const LIGHT_GATE_MARKERS: readonly string[] = [
-  'eslint',
-  'lint',
-  'prettier',
-  'format',
-  'markdown',
-  'md-link',
-  'diff --check',
-  'knip',
-];
-
-/** V8 堆耗尽的文本特征（Node / V8 的原始措辞；分类靠它，不靠猜）。 */
-const HEAP_OOM_PATTERN =
-  /javascript heap out of memory|reached heap limit|allocation failed|fatalprocessoutofmemory|heap out of memory|out of memory.*heap/i;
-
-/** 内核 / cgroup 杀进程的文本特征（MEMCG 超限 ⇒ SIGKILL；措辞随内核版本变）。 */
-const CGROUP_OOM_PATTERN =
-  /memory cgroup out of memory|out of memory: killed process|oom-kill|oom_kill/i;
-
-/**
- * 门禁命令的负载分类（B）。
- * why 需要分类：同一轮门禁里 `tsc` 与 `eslint` 的内存需求差一个量级 ⇒ 一个预算给两者
- *   必然有一边撞墙（重门禁被压死）或另一边浪费（轻门禁占着硬限）。
- */
-export function classifyGateWorkload(command: string): GateWorkloadClass {
-  const text = command.toLowerCase();
-  let heavy = 0;
-  let light = 0;
-  for (const marker of HEAVY_GATE_MARKERS) if (text.includes(marker)) heavy += 1;
-  for (const marker of LIGHT_GATE_MARKERS) if (text.includes(marker)) light += 1;
-  if (heavy === 0 && light === 0) return 'generic';
-  if (light === 0) return 'heavy';
-  if (heavy === 0) return 'light';
-  return heavy >= light ? 'heavy' : 'light';
-}
-
-/**
- * 平台能力探测（跨平台专节 §6.1）：这个平台能不能给进程设**内存硬限**。
- * - Linux：cgroup v2（memory.max）—— 本仓已实现（见 cli-transport/cgroup-limit.ts）。
- * - Windows：Job Object —— **本仓未实现** ⇒ 记成有名字但无实现（调用方据此降级）。
- * - macOS / 其它：无 per-process 硬内存限的通用机制 ⇒ 无。
- */
-export function detectMemoryHardLimitCapability(platform: NodeJS.Platform): MemoryHardLimitCapability {
-  if (platform === 'linux') return 'cgroup-v2';
-  if (platform === 'win32') return 'job-object';
-  return 'none';
-}
-
-/**
- * 把堆预算旗标并进 NODE_OPTIONS（**替换**既有的 `--max-old-space-size`，保留别的旗标）。
- * why 替换而不是叠加：叠加两个 `--max-old-space-size` 时 V8 取最后一个 ⇒ 结果不可预期；
- *   预算必须唯一（门禁的堆预算是**安全闸**，不许被命令自带的旗标顶掉）。
- */
-export function mergeNodeOptions(existing: string | undefined, heapBudgetMb: number): string {
-  const flags = (existing ?? '')
-    .split(/\s+/)
-    .filter((flag) => flag.length > 0 && !flag.startsWith(MAX_OLD_SPACE_SIZE_FLAG));
-  flags.push(`${MAX_OLD_SPACE_SIZE_FLAG}=${heapBudgetMb}`);
-  return flags.join(' ');
-}
 
 /**
  * 门禁失败的分类（C：OOM 失败分类码）。
@@ -394,144 +324,8 @@ export function classifyGateFailure(input: {
   return { code: 'none', resourceExhausted: false };
 }
 
-/** 内存预算方案（本轮门禁用的堆预算与它的来源）。 */
-export interface GateMemoryPlan {
-  /** 内存档。 */
-  readonly tier: GateMemoryTier;
-  /** 档位来源（显式配置 / 环境变量 / 上一轮 OOM 升档 / worker 预算推导 / 缺省）。 */
-  readonly source: 'explicit-config' | 'env' | 'prior-round-oom' | 'worker-budget' | 'default';
-  /** 平台硬限能力。 */
-  readonly capability: MemoryHardLimitCapability;
-  /** 已知硬限（字节；null = 这个平台没有硬限或读不到）。 */
-  readonly hardLimitBytes: number | null;
-  /** 非堆预留（字节）。 */
-  readonly nonHeapReserveBytes: number;
-  /** 各负载类的堆预算（MB）。 */
-  readonly budgets: Readonly<Record<GateWorkloadClass, number>>;
-  /** 降级说明（平台无硬限 / 硬限读不到时如实写；不许静默）。 */
-  readonly degradation: string | null;
-  /** 上一轮是否撞过 OOM（本轮预算因此升档）。 */
-  readonly priorRoundOom: boolean;
-}
-
-/** 内存预算方案的解析输入（各来源都可注入 ⇒ 单测不必碰真宿主）。 */
-export interface GateMemoryPlanInput {
-  /** 显式内存档（配置 / 环境变量给的值；给了就不被推导覆盖）。 */
-  readonly tier?: GateMemoryTier;
-  /** 显式堆预算（MB；给了就压过档位表）。 */
-  readonly heapBudgetMb?: number;
-  /** worker 侧硬限（字节；来自 worker 内存预算配置）。null/undefined = 不知道。 */
-  readonly workerMemoryMaxBytes?: number | null;
-  /** 平台（缺省当前进程平台）。 */
-  readonly platform?: NodeJS.Platform;
-  /** 上一轮是否撞过 OOM（撞过 ⇒ 档位升一级，换更大的预算重来）。 */
-  readonly priorRoundOom?: boolean;
-}
-
-/** 档位升一级（tight → constrained → ample；到顶就不再升）。 */
-function escalateTier(tier: GateMemoryTier): GateMemoryTier {
-  if (tier === 'tight') return 'constrained';
-  if (tier === 'constrained') return 'ample';
-  return 'ample';
-}
-
-/** 由 worker 硬限推档（≥4 GiB ⇒ ample；≥2 GiB ⇒ constrained；更低 ⇒ tight）。 */
-function tierFromWorkerLimit(limitBytes: number | null | undefined): GateMemoryTier {
-  if (limitBytes === null || limitBytes === undefined || !Number.isFinite(limitBytes)) {
-    return 'constrained'; // 读不到 ⇒ 保守档（不许拿「猜内存充足」当口径）。
-  }
-  if (limitBytes >= 4 * 1024 * 1024 * 1024) return 'ample';
-  if (limitBytes >= 2 * 1024 * 1024 * 1024) return 'constrained';
-  return 'tight';
-}
-
-/**
- * 解析本轮门禁的内存预算方案（**同一条链**：显式配置 → 环境变量 → worker 预算推导 → 缺省）。
- *
- * 口径：
- *   - 显式值（配置 / 环境变量）压过推导值 —— 运维要能钉死预算（跨平台专节 §6.3「堆预算显式化」）。
- *   - 上一轮撞过 OOM ⇒ 档位升一级（**退避**的一种：换更大的预算重来，不原样再撞）。
- *   - 已知硬限 ⇒ 堆预算封顶在「硬限 - 非堆预留」之下 ⇒ V8 撞软墙、内核不撞硬墙。
- *   - 平台没有硬限能力（Windows 未接 Job Object / macOS 无机制）⇒ **优雅降级**为「只注入堆预算」，
- *     并写下 degradation（留痕，不静默）。
- */
-export function resolveGateMemoryPlan(input: GateMemoryPlanInput = {}): GateMemoryPlan {
-  const platform = input.platform ?? process.platform;
-  const capability = detectMemoryHardLimitCapability(platform);
-  const explicitTier = input.tier;
-  const explicitBudget =
-    input.heapBudgetMb !== undefined &&
-    Number.isFinite(input.heapBudgetMb) &&
-    input.heapBudgetMb > 0
-      ? Math.floor(input.heapBudgetMb)
-      : undefined;
-
-  let tier: GateMemoryTier;
-  let source: GateMemoryPlan['source'];
-  if (explicitTier !== undefined) {
-    tier = explicitTier;
-    source = 'explicit-config';
-  } else if (input.priorRoundOom === true) {
-    tier = escalateTier(tierFromWorkerLimit(input.workerMemoryMaxBytes));
-    source = 'prior-round-oom';
-  } else {
-    tier = tierFromWorkerLimit(input.workerMemoryMaxBytes);
-    source = input.workerMemoryMaxBytes === null || input.workerMemoryMaxBytes === undefined
-      ? 'default'
-      : 'worker-budget';
-  }
-
-  // 硬限：只有 Linux 的 cgroup 路径在本仓有实现；其它平台读不到 ⇒ null（降级）。
-  const hardLimitBytes =
-    capability === 'cgroup-v2' &&
-    input.workerMemoryMaxBytes !== null &&
-    input.workerMemoryMaxBytes !== undefined &&
-    Number.isFinite(input.workerMemoryMaxBytes) &&
-    input.workerMemoryMaxBytes > 0
-      ? input.workerMemoryMaxBytes
-      : null;
-
-  const tierBudgets = GATE_HEAP_BUDGET_MB_BY_TIER[tier];
-  let budgets: Record<GateWorkloadClass, number> = {
-    heavy: tierBudgets.heavy,
-    light: tierBudgets.light,
-    generic: tierBudgets.generic,
-  };
-  if (explicitBudget !== undefined) {
-    budgets = { heavy: explicitBudget, light: explicitBudget, generic: explicitBudget };
-    source = 'explicit-config';
-  } else if (hardLimitBytes !== null) {
-    // 堆预算必须小于硬限（留出非堆开销）⇒ 撞的是 V8 的软墙，不是内核的硬墙。
-    const capMb = Math.floor((hardLimitBytes - GATE_NON_HEAP_RESERVE_BYTES) / (1024 * 1024));
-    if (capMb > 0) {
-      budgets = {
-        heavy: Math.min(budgets.heavy, capMb),
-        light: Math.min(budgets.light, capMb),
-        generic: Math.min(budgets.generic, capMb),
-      };
-    }
-  }
-
-  const degradation =
-    capability === 'cgroup-v2'
-      ? hardLimitBytes === null
-        ? '当前平台支持 cgroup v2 硬限，但 worker 侧硬限未知（未读到）⇒ 只注入堆预算，靠调度并发控制'
-        : null
-      : capability === 'job-object'
-        ? '当前平台 win32 的进程内存硬限（Job Object）本仓未实现 ⇒ 只注入堆预算，靠调度并发控制'
-        : '当前平台无 per-process 内存硬限机制 ⇒ 只注入堆预算，靠调度并发控制';
-
-  return {
-    tier,
-    source,
-    capability,
-    hardLimitBytes,
-    nonHeapReserveBytes: GATE_NON_HEAP_RESERVE_BYTES,
-    budgets,
-    degradation,
-    priorRoundOom: input.priorRoundOom === true,
-  };
-}
+/** 显式堆预算 / 内存档的运行时配置文件名（落在 `<dataDir>`，不进 git；免重启调预算的入口）。 */
+export const GATE_MEMORY_CONFIG_FILE = 'gate-memory.json';
 
 /** 显式配置的形状（`<dataDir>/gate-memory.json`）。 */
 interface GateMemoryConfig {
@@ -716,7 +510,7 @@ export interface GateCommandRunnerOptions {
    * why 缺省也有值：堆预算**必须显式**（跨平台专节 §6.3）——「让 Node 按整机内存自估」
    *   正是根因本身，不给值等于没修。
    */
-  readonly memory?: GateMemoryPlan;
+  readonly memory?: HeapBudgetPlan;
 }
 
 /**
@@ -771,7 +565,7 @@ export function createGateCommandRunner(options: GateCommandRunnerOptions): Gate
     logger(`[delivery-gate] ${sandboxDegradationMessage(sandboxAvailability)}`);
   }
   // A/B：堆预算方案（缺省 = 保守缺省档；显式配置 / worker 预算推导由调用方给）。
-  const memory = options.memory ?? resolveGateMemoryPlan({ platform: options.platform });
+  const memory = options.memory ?? resolveHeapBudgetPlan({ platform: options.platform });
   if (memory.degradation !== null) {
     logger(`[delivery-gate] 内存预算降级：${memory.degradation}`);
   }
@@ -1104,12 +898,12 @@ export async function runDeliveryGatePipeline(
   //   上一轮撞过 OOM ⇒ 档位升一级（换更大的预算重来，不原样再撞）。
   const memoryConfig = await loadGateMemoryConfig(dataDir, logger);
   const memoryEnv = input.env ?? process.env;
-  const envTierRaw = memoryEnv[GATE_MEMORY_TIER_ENV_VAR];
+  const envTierRaw = memoryEnv[HEAP_MEMORY_TIER_ENV_VAR];
   const envTier =
     envTierRaw === 'ample' || envTierRaw === 'constrained' || envTierRaw === 'tight'
       ? envTierRaw
       : undefined;
-  const envBudgetRaw = memoryEnv[GATE_HEAP_BUDGET_ENV_VAR];
+  const envBudgetRaw = memoryEnv[HEAP_BUDGET_ENV_VAR];
   const envBudget =
     envBudgetRaw !== undefined && envBudgetRaw.trim() !== '' && Number.isFinite(Number(envBudgetRaw))
       ? Number(envBudgetRaw)
@@ -1119,7 +913,7 @@ export async function runDeliveryGatePipeline(
     configPath: path.join(dataDir, WORKER_CGROUP_LIMIT_CONFIG_FILE),
   });
   const priorRoundOom = await detectPriorRoundResourceFailure(gatesDirectory, attempt);
-  const memoryPlan = resolveGateMemoryPlan({
+  const memoryPlan = resolveHeapBudgetPlan({
     ...(memoryConfig?.tier !== undefined ? { tier: memoryConfig.tier } : {}),
     ...(envTier !== undefined && memoryConfig?.tier === undefined ? { tier: envTier } : {}),
     ...(memoryConfig?.heapBudgetMb !== undefined ? { heapBudgetMb: memoryConfig.heapBudgetMb } : {}),

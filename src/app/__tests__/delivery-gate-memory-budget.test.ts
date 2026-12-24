@@ -26,9 +26,9 @@ import {
   classifyGateWorkload,
   createGateCommandRunner,
   detectMemoryHardLimitCapability,
-  GATE_HEAP_BUDGET_ENV_VAR,
   GATE_MEMORY_CONFIG_FILE,
-  GATE_MEMORY_TIER_ENV_VAR,
+  HEAP_BUDGET_ENV_VAR,
+  HEAP_MEMORY_TIER_ENV_VAR,
   mergeNodeOptions,
   resolveGateMemoryPlan,
   runDeliveryGatePipeline,
@@ -240,7 +240,7 @@ describe('A：门禁命令的 spawn env 带堆预算（按门禁分类给不同�
     const runner = createGateCommandRunner({
       dataDir,
       sandbox: false,
-      env: { PATH: '/usr/bin', [GATE_HEAP_BUDGET_ENV_VAR]: '999' },
+      env: { PATH: '/usr/bin', [HEAP_BUDGET_ENV_VAR]: '999' },
       memory: resolveGateMemoryPlan({ platform: 'linux', heapBudgetMb: 777 }),
     });
     const cwd = path.join(dataDir, 'ws');
@@ -252,8 +252,8 @@ describe('A：门禁命令的 spawn env 带堆预算（按门禁分类给不同�
   });
 
   it('环境变量名钉死（运维侧覆盖口径稳定）', () => {
-    expect(GATE_HEAP_BUDGET_ENV_VAR).toBe('STRATIX_GATE_HEAP_BUDGET_MB');
-    expect(GATE_MEMORY_TIER_ENV_VAR).toBe('STRATIX_GATE_MEMORY_TIER');
+    expect(HEAP_BUDGET_ENV_VAR).toBe('STRATIX_HEAP_BUDGET_MB');
+    expect(HEAP_MEMORY_TIER_ENV_VAR).toBe('STRATIX_HEAP_MEMORY_TIER');
     expect(GATE_MEMORY_CONFIG_FILE).toBe('gate-memory.json');
   });
 });

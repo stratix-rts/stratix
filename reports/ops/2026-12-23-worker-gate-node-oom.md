@@ -115,3 +115,25 @@
 - 限额实现：`src/app/services/cli-transport/cgroup-limit.ts`（默认值 :104-107；guard 测试 `__tests__/cgroup-limit-guard.test.ts`）
 - 预算调度设计：`docs/design/worker-memory-budget-scheduling.md`
 - 受影响任务 workspace 示例：`stratix-autopilot-data/task-workspaces/task_1797894913622_12`、`task_1797974053482_23`、`task_1797954746427_37`
+
+## 9. 收编说明（改动 ↔ 验收矩阵条目对照表）
+
+> 本节由修改段（task_1798080294260_21 · 执矩/CC）补写：说明「本报告的每一条验收项」由哪处代码落地、
+> 落在哪个提交，便于日后按本表复核。**报告正文一字未改**（只追加本节）。
+
+| 本报告条目 | 落地位置 | 提交 | 证据（回归钉） |
+| --- | --- | --- | --- |
+| §5-A 堆预算注入（`NODE_OPTIONS=--max-old-space-size`） | 交付门禁执行口：`src/app/services/delivery-gate-service.ts`（`buildGateEnv` / 缺省执行口的 env 组装处） | `62eedf82` | `src/app/__tests__/delivery-gate-memory-budget.test.ts`（重门禁 3072 / 轻门禁 1536 / 显式配置生效） |
+| §5-A 堆预算注入（worker 侧：CLI 派生的 npm/jest/tsc） | `src/app/services/cli-transport/spawn-env.ts`（注入）+ `runtime.ts`（生产装配）+ `src/app/services/cli-transport/heap-budget.ts`（预算的单一事实源） | 见战报 `reports/weak-model/task_1798080294260_21.md` §六 | `src/app/__tests__/cli-transport-heap-budget.test.ts`（8 例） |
+| §5-B 门禁分类 × 内存档联动预算 | `classifyGateWorkload`（重/轻/其它）× `resolveHeapBudgetPlan`（档位表 + 硬限封顶） | `62eedf82` | `delivery-gate-memory-budget.test.ts`（分类与档位用例） |
+| §5-C OOM 失败分类码 + 退避 | `classifyGateFailure`（heap_oom / cgroup_oom / timeout / killed / spawn_failed / nonzero_exit）+ 资源性失败不做原样立即重试（预算能升 ⇒ 下一轮升档；到顶 ⇒ 标「需更大内存档」转副驾） | `62eedf82` | `delivery-gate-memory-budget.test.ts`（分类码 + 退避 + 升档三条管线级用例） |
+| §5-D 通知聚合 | 资源性失败聚合成**一行**日志（`门禁资源性失败 ×N`）+ 证据计数；桌面崩溃通知的根因消除靠 A（不再产生 coredump） | `62eedf82` | 同上（聚合行恰好 1 行的断言） |
+| §5-E 诊断增强 | `gates.json` 增 `failures`（逐条退出码/超时/分类码）、`memory`（档位/来源/逐条堆预算）、`cgroup`（`memory.events` 计数） | `62eedf82` | `delivery-gate-memory-budget.test.ts`（证据断言） |
+| §6 跨平台：堆预算显式化 + 能力探测优雅降级 | `detectMemoryHardLimitCapability`（linux ⇒ cgroup-v2 / win32 ⇒ job-object 未实现 / darwin ⇒ none）+ `degradation` 留痕；显式面 `<dataDir>/gate-memory.json` + `STRATIX_HEAP_BUDGET_MB` / `STRATIX_HEAP_MEMORY_TIER` | `62eedf82` | `delivery-gate-memory-budget.test.ts`（三平台降级用例） |
+| §7 资源性失败不立即原样重试 | 同 §5-C | `62eedf82` | 同上 |
+| §7 probe-oom 自测保持通过 | **未触碰** `cgroup-limit.ts` / `oomd-exemption.ts` / `cgroup-limit-guard.test.ts` / `oomd-evidence.test.ts` | —— | 零改零弱化 |
+| §8 不建议做的三条 | ① 未调大 `DEFAULT_WORKER_MEMORY_MAX_BYTES`（仍是 3 GiB）；② 未把 probe-oom 当故障；③ 未对 quickshell 归因 | —— | 本单 diff 自证 |
+
+复现与对照（同一台机器、同一 cgroup、同一命令）：不带预算 `npx tsc -p tsconfig.app.json --noEmit`
+⇒ `FATAL ERROR: Ineffective mark-compacts near heap limit Allocation failed - JavaScript heap out of memory`
+（SIGABRT + coredump 形态）；带 `--max-old-space-size=2048` ⇒ 跑完。
