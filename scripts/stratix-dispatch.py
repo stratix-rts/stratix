@@ -6,6 +6,7 @@
   stratix-dispatch.py assign --instance wsp_xxx --character character_<id> --prompt-file spec.md \
       [--base-ref origin/master] [--branch BRANCH] [--no-retain] [--title TITLE] \
       [--mission-id ID] [--allow-empty-delivery] \
+      [--allow-reroute] [--reroute-policy allow_reroute|queue|reject] \
       [--continue-from-task-id TASK_ID] \
       --allowed-path PATH [--allowed-path PATH ...] \
       [--forbidden-path PATH ...] --verification-command CMD [--verification-command CMD ...] \
@@ -91,6 +92,25 @@ character_ 前缀的值一律视为 id 直传，原样透传，不做二次查�
                            改动不落提交」的场合（同一枚旗标豁免两种形态）。
                            有写产出的实现类任务**不要**给：留着 zero_change 门禁
                            兜底「派了活却什么都没写」。
+
+改道授权（仅 assign 生效；缺省不发送，保持公开默认）：
+  --allow-reroute      显式授权按池均衡改道（透传 MCP 的 allow_reroute，布尔）：
+                       true = 点名角色在办达上限时允许改道落到别的空闲角色
+                       （回执首行 reroute_notice 明示「点名 X 已改道到 Y」）。
+                       缺省不发送 → 公开默认 **reject**（缺省拒收）：点名角色忙时
+                       零副作用拒派，错误里点名「谁占着」。
+  --reroute-policy     点名角色忙时的改道力度（透传 MCP 的 reroute_policy，三值）：
+                       allow_reroute（显式授权改道，落到别的空闲角色）/
+                       queue（忙则排队不落别的角色）/
+                       reject（忙则显式报错拒绝）。
+                       缺省不发送 → 公开默认 **reject**（缺省拒收）。
+  两旗标语义同一件事（allow_reroute=true ⇔ reroute_policy=allow_reroute）：
+                       同给且互相矛盾（--allow-reroute 与 --reroute-policy
+                       reject / queue）⇒ 本地零副作用拒派（退出码 2，不 discover、
+                       不 driver_claim、不发 assign），对齐 MCP 侧的
+                       reroute_authorization_conflict；
+                       --allow-reroute 与 --reroute-policy allow_reroute 同给
+                       不矛盾（两边说的都是「许改道」）。
 
 合同一致性豁免（仅 assign 生效；缺省不发送，保持公开默认）：
   --allow-contract-mismatch 豁免「派单合同一致性预检」：验收命令里 jest（含
@@ -329,7 +349,40 @@ DEFAULT_ASSIGN_TIMEOUT_MS = 1_800_000
 MAX_TITLE_CODE_POINTS = 80
 # 编组任务 id 的码点上限（脚本侧本地门禁；MCP 侧另有 mission_not_found 存在性校验）。
 MAX_MISSION_ID_CODE_POINTS = 128
+# 改道策略词表（与 MCP 侧 task.ts 的 REROUTE_POLICIES 逐字对齐）：
+#   allow_reroute = 显式授权改道（落到别的空闲角色）
+#   queue         = 忙则排队不落别的角色
+#   reject        = 忙则显式报错拒绝（MCP 侧**缺省** —— 缺省拒收）
+REROUTE_POLICIES = ("allow_reroute", "queue", "reject")
 _id = [100]
+
+
+def find_reroute_authorization_conflict(
+        allow_reroute: bool | None,
+        reroute_policy: str | None) -> str | None:
+    """改道授权矛盾检查（与 MCP 侧 resolveReroutePolicy 同一口径）—— 返回冲突说明或 None。
+
+    why 入口就拒：矛盾的两个键只有一种组合（allow_reroute=true 与 reroute_policy ∈
+    {reject, queue}）—— MCP 侧会抛 reroute_authorization_conflict 零副作用拒收；入口
+    提前拒（退出码 2，不 discover、不 driver_claim、不发 assign）省掉一整轮网络往返，
+    且错误文本与 MCP 侧同源可对账。
+
+    判据与 MCP 侧同一条式子：`(explicit === 'allow_reroute') !== allow` ——
+      · --allow-reroute（true）与 --reroute-policy allow_reroute 同给 ⇒ 不矛盾
+        （两边说的都是「许改道」）；
+      · --allow-reroute（true）与 --reroute-policy reject / queue 同给 ⇒ 矛盾
+        （一边许改道、一边不许）；
+      · 只给一个 ⇒ 不矛盾（没给的那一半按缺省口径，不参与冲突判定）。
+
+    脚本侧给不出 allow_reroute=false（store_true，只在 true 时发送），故本函数只需覆盖
+    allow_reroute ∈ {None, True} —— false 那一档 MCP 侧仍然独立处理。
+    """
+    if allow_reroute is not True or reroute_policy is None:
+        return None
+    if (reroute_policy == "allow_reroute") != allow_reroute:
+        return (f"参数 allow_reroute={str(allow_reroute).lower()} 与 "
+                f"reroute_policy={reroute_policy} 互相矛盾 —— 本次不派单")
+    return None
 
 
 def candidates() -> list[str]:
@@ -2745,6 +2798,31 @@ def parser() -> argparse.ArgumentParser:
                          "引用路径不在 allowedPaths 内也照派（stderr 留痕一行）；"
                          "缺省 false：越界即本地拒派（退出码 2，不 driver_claim、不发 assign）；"
                          "只豁免本预检 —— 交付门禁 G2 仍按同一份合同判越界")
+    # 改道授权（R1 · task_1798051473178_18 口径）：点名角色在办达上限时本单该怎么办。
+    # 旗标名 kebab（--allow-reroute / --reroute-policy）、请求键 snake
+    # （allow_reroute / reroute_policy）—— 线上名零映射（MCP schema 就是这两个 snake 键，
+    # 见 src/stratix-gateway/mcp/tools/task.ts 的 resolveReroutePolicy）。
+    # 缺省两键都不进请求体 —— MCP 侧 resolveReroutePolicy 在两键都没给时裁决 reject
+    # （缺省拒收），既有请求形状逐字不变（零回归）。
+    ap.add_argument("--allow-reroute", dest="allow_reroute",
+                    action="store_true", default=None,
+                    help="显式授权按池均衡改道（透传 MCP 的 allow_reroute，布尔）："
+                         "true = 点名角色在办达上限时允许改道落到别的空闲角色；"
+                         "缺省不发送（公开默认：缺省拒收 —— 点名角色忙时零副作用拒派，"
+                         "错误里点名「谁占着」）；"
+                         "与 --reroute-policy 同给且语义矛盾（reject / queue）⇒ "
+                         "本地零副作用拒派（退出码 2，对齐 MCP 的 "
+                         "reroute_authorization_conflict）")
+    ap.add_argument("--reroute-policy", dest="reroute_policy",
+                    choices=list(REROUTE_POLICIES), default=None, metavar="POLICY",
+                    help="点名角色忙（在办深度到上限）时的改道力度（透传 MCP 的 "
+                         "reroute_policy）："
+                         "allow_reroute（显式授权改道，落到别的空闲角色）/ "
+                         "queue（忙则排队不落别的角色）/ "
+                         "reject（忙则显式报错拒绝）；"
+                         "缺省不发送（公开默认：reject —— 缺省拒收）；"
+                         "与 --allow-reroute 同给且语义矛盾（reject / queue）⇒ "
+                         "本地零副作用拒派（退出码 2）")
     ap.add_argument("--origin", choices=["mcp", "agent", "script"], default="agent")
     ap.add_argument("--driver", default="external:xunji")
     ap.add_argument("--task-id")
@@ -2800,7 +2878,9 @@ def main(argv: list[str] | None = None) -> int:
                             ("--extra-verify-glob", a.extra_verify_glob or None),
                             ("--extra-rw-path", a.extra_rw_path or None),
                             ("--whitespace-exempt-path", a.whitespace_exempt_path or None),
-                            ("--continue-from-task-id", a.continue_from_task_id)):
+                            ("--continue-from-task-id", a.continue_from_task_id),
+                            ("--allow-reroute", a.allow_reroute),
+                            ("--reroute-policy", a.reroute_policy)):
             if value is not None:
                 ap.error(f"{flag} 只适用于 assign")
     else:
@@ -2814,6 +2894,16 @@ def main(argv: list[str] | None = None) -> int:
                 ap.error("--max-output-events 不能为负数")
             if a.max_output_events > MAX_OUTPUT_EVENTS:
                 ap.error(f"--max-output-events 不能超过 {MAX_OUTPUT_EVENTS}")
+        # 改道授权矛盾门禁：与 MCP 侧 resolveReroutePolicy 同一口径 ——
+        # 两个入口语义同一件事（allow_reroute=true ⇔ reroute_policy=allow_reroute），
+        # 同给且互相矛盾 ⇒ 入口直接拒（退出码 2，零副作用：不 discover、不 driver_claim、
+        # 不发 assign）。位置在 discover 之前 —— 与 MCP 侧 invalid_arguments 同形同码。
+        reroute_conflict = find_reroute_authorization_conflict(
+            a.allow_reroute, a.reroute_policy)
+        if reroute_conflict is not None:
+            ap.error(reroute_conflict + "（改道授权只能给一个说法：要么 --allow-reroute，"
+                         "要么 --reroute-policy queue / reject；不改道就都不给）"
+                         "—— 对齐 MCP 侧的 reroute_authorization_conflict")
         # 写范围自洽预检（与 MCP 侧 task.ts 的 findScopeConsistencyConflict 同口径）：
         # 必须在 discover / driver_claim **之前**拒 —— 零副作用（不发 MCP 请求、
         # 不 discover、不 driver_claim、不建单不派活）。
@@ -3094,6 +3184,19 @@ def main(argv: list[str] | None = None) -> int:
     # 请求体里不出现 mission_id 键（脚本不替 MCP 判断这个 id 存不存在）。
     if a.mission_id is not None:
         args["mission_id"] = a.mission_id
+    # 改道授权（R1 · task_1798051473178_18 口径）：只在调用方显式给了旗标时透传
+    # （线上键名 snake_case 零映射：allow_reroute / reroute_policy —— 见
+    # src/stratix-gateway/mcp/tools/task.ts 的 resolveReroutePolicy 与 assign schema），
+    # 缺省两键都不进请求体 —— MCP 侧两键都没给时裁决 reject（缺省拒收），
+    # 既有请求形状逐字不变（零回归）。
+    #   · --allow-reroute：布尔 store_true，只在 true 时发送（给了即授权改道）；
+    #   · --reroute-policy：三值原样透传（allow_reroute / queue / reject）。
+    # 矛盾组合（--allow-reroute 与 --reroute-policy reject / queue）已在入口拒掉
+    # （见 find_reroute_authorization_conflict）—— 请求体里不会出现矛盾的组合。
+    if a.allow_reroute:
+        args["allow_reroute"] = True
+    if a.reroute_policy is not None:
+        args["reroute_policy"] = a.reroute_policy
     # 空交付合同：只在调用方显式给旗标时透传（MCP schema 字段名 allowEmptyDelivery，
     # camelCase 逐字一致 —— 见 src/stratix-gateway/mcp/tools/task.ts），缺省不发送 ——
     # 请求体里不出现 allowEmptyDelivery 键（MCP 侧缺省 false，零改动判 failed(zero_change)）。
