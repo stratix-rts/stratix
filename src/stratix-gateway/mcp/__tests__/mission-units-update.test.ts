@@ -364,6 +364,11 @@ describe('编组任务改指派名单（stratix_mission_update · units）', () 
     expect(confirmed.data?.units).toEqual(updated.data?.updated?.[0].units);
     expect(confirmed.data?.units?.map((unit) => unit.id)).toEqual([NEW_UNIT]);
     expect(confirmed.data?.units?.map((unit) => unit.name)).toEqual(['试墨']);
+
+    // status 的读回面也读到同一份名单（工具描述里承诺「改完用 status 读回」）。
+    const read = await call(host, 'stratix_mission_status', { mission_id: missionId });
+    expect(read.ok).toBe(true);
+    expect((read.data as unknown as { mission?: { units?: Array<{ id: string }> } })?.mission?.units?.map((unit) => unit.id)).toEqual([NEW_UNIT]);
   });
 
   it('名单已生效（running / confirmed）时改名单被拒（details.code=mission_units_locked），零副作用', async () => {
