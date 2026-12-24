@@ -202,6 +202,30 @@
    原先写的是「交付血统重评」，而写侧留痕的原文是「血统重评自动关单…」/「血统重评未能自动关单…」
    —— 两边对不上 ⇒ 读侧认不出自己写的检查点（该文件头警告的正是这一类）。已按写侧原文对齐。
 
+## rebase 重写链的证据覆盖回写（mission_1798120739837_122）
+
+**事故（2026-12-24 两案：mission_97 / mission_34 R4）**：父会话收割的常规流程是
+「worker 分支先 rebase 到最新 master，再 `stratix_delivery_merge` 并回」——
+并回 master 的是 **rebase 后的重写链**（台账记的 settle commit `657b3259` → 实际并入的末端
+`036391ba`；`037affc2` → `1cfcb930`），而**血统证据台账记下的仍是 rebase 前那条 commit**
+⇒ 关单探针 `git merge-base --is-ancestor <settle commit> origin/master` 判「不在 master 血统」⇒
+`stratix_mission_complete` 必拒 ⇒ 父会话被迫 `git merge -s ours` 手工补谱（`4a7e69bc` / `a2041445`）。
+
+**口径（覆盖回写，不是「首次记入」）**：证据**不是**一记了就不动 —— `stratix_delivery_merge`
+并回成功（`outcome=merged`）那一刻，把该任务的那条证据按**实际并入基线的末端提交**
+（rebase 后的新 sha）**覆盖回写**；并回前记的那条旧 commit 只作历史留痕，不再参与判定。
+落点：写侧 `src/app/services/task-service.ts` 的 `MissionDeliveryLineageLedger.overwriteHeadCommit`
+（覆盖同一 `(missionId, taskId)` 的那条证据，改动清单与 `allowEmptyDelivery` 原样保留），
+触发侧 `src/stratix-gateway/mcp/tools/orchestration.ts` 的 `serializedMerge`（并回成功后调一次）。
+
+- **只认「并回成功」这一个事实**：`already_merged` / `dirty_tree` / `failed` 一律不动台账 ——
+  没有并回成功就没有可回写的落点，守门不被放松（真未收割的交付照样拒关）；
+- **不新增结构**：覆盖只改同一条证据的 `headCommit`，有界淘汰（64 编组 × 64 任务）与淘汰序逐字不变；
+- **回写失败只告警**：git 动作不可回退，绝不因回写失败把并回判成失败；
+- **跨重启落盘台账不动**：`mission-settlements.jsonl`（只追加）本就不记交付 commit，本单不碰它；
+- **reconcile 重建路径没有第二处记账点**：交付血统证据只在角色任务结算时记入服务侧内存台账
+  （进程重启即失忆 ⇒ 那次关单**不判**，不误杀），故覆盖回写只有一处触发点。
+
 ## 纯报告豁免交付的并回重 settle（m30-R2 · task_1797884477841_3）
 
 **问题**：上一节的血统重评救不了**纯报告豁免交付**的编组任务 —— 豁免交付 settle（收尾）时
