@@ -18,6 +18,7 @@
 
 import {
   createMissionManager,
+  setMissionExternalHomeReader,
   type MissionLineageVerdict,
   type MissionManager,
 } from '../../../core/mission';
@@ -226,6 +227,9 @@ describe('纯报告豁免交付的并回重 settle（m30-R2）· 读路径触发
     expect(notes[1]).toContain('stratix_mission_status');
     expect(notes[1]).toContain('任务 task-1 的交付 commit abc1234');
     expect(commandLog).toEqual(['mission.checkpoint', 'mission.complete']);
+    // 判据句（@since task_1798133169370_36 · H1 返修）：纯报告豁免交付这一支的措辞钉住 ——
+    //   「按「已并回」判」是豁免判（不是探针判），落点写明是哪条任务。
+    expect(notes[1]).toContain('纯报告豁免交付按「已并回」判（任务 task-1）');
     // 留痕不撞既有血统检查点的行首标记（不然会被既有重评路误认）。
     expect(notes[1].startsWith('交付血统检查：')).toBe(false);
     expect(notes[1].startsWith('血统重评自动关单')).toBe(false);
@@ -305,6 +309,14 @@ describe('纯报告豁免交付的并回重 settle（m30-R2）· 读路径触发
 
     expect(data.mission?.phase).toBe('done');
     expect(missionOf(store, mission.id)?.phase).toBe('done');
+    // 判据句（@since task_1798133169370_36 · H1 返修）：这一支是探针逐条判已并回 ⇒
+    //   措辞只能是「已在基线血统上（探针证实）」，不得混进外部归宿那一支的话。
+    const gateNote = checkpointNotes(store, mission.id).find((note) =>
+      note.startsWith('纯报告豁免交付并回重评自动关单')
+    )!;
+    expect(gateNote).toBeTruthy();
+    expect(gateNote).toContain('交付已在基线血统上（探针证实）');
+    expect(gateNote).not.toContain('按外部归宿放行');
   });
 
   test('③ 防误关：名下还有角色任务没结算 ⇒ 不关单（活儿没干完）', async () => {
@@ -468,5 +480,140 @@ describe('纯报告豁免交付的并回重 settle（m30-R2）· 与既有血统
 
     expect(data.mission?.phase).toBe('done');
     expect(missionOf(store, mission.id)?.phase).toBe('done');
+  });
+});
+
+/**
+ * 外部归宿放行分支（@since task_1798133169370_36 · mission_1798121691476_131 H1 返修）——
+ *
+ * 事故背景（H1 硬伤）：这一支的**前提**恰恰是探针判「未并回」（`!verdict.merged`），
+ *   但旧措辞在外部归宿分支上写的是「交付已在基线血统上（探针证实）」——
+ *   那是**假证词**：审计读者照着前半句去 `origin/master` 复算那条 commit，必然扑空。
+ *   与 docs/MISSION-GOVERNANCE.md「外部归宿≠并回，两者语义互斥、审计要能一眼分清」冲突。
+ *
+ * 本块钉三件事：
+ *   ⑥  外部归宿放行 ⇒ 留痕**只**说「未并回基线，按外部归宿放行」，
+ *      且**不得**出现「在基线血统上」「探针证实」；
+ *   ⑥′ 同一单里既有纯报告豁免交付、又有跨仓收割交付 ⇒ 两句判据都写（不互相吞）；
+ *   ⑥″ 回执（outcome.detail）与留痕同一口径（不许自说另一套判据）。
+ */
+describe('纯报告豁免交付的并回重 settle · 外部归宿放行分支（H1 返修）', () => {
+  afterEach(() => {
+    // 外部归宿读口登记处是模块级的 —— 每个用例后撤下（别把状态漏给下一个用例）。
+    setMissionExternalHomeReader(null);
+  });
+
+  /** 假外部归宿读口：点名的那条任务给落点，其余不给。 */
+  function registerHome(taskId: string): void {
+    setMissionExternalHomeReader((id) =>
+      id === taskId
+        ? {
+            taskId: id,
+            externalRepo: 'stratix-sprites',
+            externalCommit: 'ea37572',
+            via: 'discard+checkpoint',
+          }
+        : null
+    );
+  }
+
+  test('⑥ 跨仓收割型交付（探针判未并回 + 外部归宿双证）⇒ 受控关单，留痕不说「在基线血统上」', async () => {
+    registerHome('task-1');
+    const { store, manager, host, commandLog } = setup({
+      envelopes: {
+        'task-1': envelopeOf({
+          taskId: 'task-1',
+          files: [{ path: 'src/app/main.ts', added: 30, removed: 2 }],
+          headCommit: 'abc1234',
+        }),
+      },
+      // 代码型交付 + 探针判「未并回」⇒ 落进外部归宿出口（不是豁免分支）。
+      lineage: () => false,
+    });
+    const mission = reviewMission(store, manager);
+
+    const data = await callStatus(host, mission.id);
+
+    expect(data.mission?.phase).toBe('done');
+    expect(missionOf(store, mission.id)?.phase).toBe('done');
+    expect(commandLog).toEqual(['mission.checkpoint', 'mission.complete']);
+
+    const notes = checkpointNotes(store, mission.id);
+    const gateNote = notes.find((note) => note.startsWith('纯报告豁免交付并回重评自动关单'))!;
+    expect(gateNote).toBeTruthy();
+    // 判据句：这一支的前提是探针判「未并回」⇒ 措辞只能是「按外部归宿放行」。
+    expect(gateNote).toContain('外部归宿交付未并回基线，按外部归宿放行');
+    // **假证词不得出现**：照着这两句去复算 master 血统必然扑空。
+    expect(gateNote).not.toContain('在基线血统上');
+    expect(gateNote).not.toContain('探针证实');
+    // 落点证据在案（外部仓 + 外部提交），且无双「仓」叠字。
+    expect(gateNote).toContain(
+      '外部归宿：任务 task-1 的交付落在外部仓 stratix-sprites（提交 ea37572）'
+    );
+    expect(gateNote).not.toContain('仓 stratix-sprites 仓');
+  });
+
+  test('⑥′ 同一单既有纯报告豁免交付又有跨仓收割交付 ⇒ 两句判据都写（不互相吞）', async () => {
+    registerHome('task-2');
+    const { store, manager, host } = setup({
+      envelopes: {
+        'task-1': reportEnvelope('task-1'),
+        'task-2': envelopeOf({
+          taskId: 'task-2',
+          files: [{ path: 'src/app/main.ts', added: 30, removed: 2 }],
+          headCommit: 'def5678',
+        }),
+      },
+      lineage: () => false,
+    });
+    const mission = reviewMission(store, manager);
+    // 兄弟交付（已结算）挂进同一单 —— 一条走豁免判、一条走外部归宿出口。
+    const sibling: CharacterTask = {
+      id: 'task-2',
+      characterId: 'ch-1',
+      prompt: '跨仓收割型交付',
+      status: 'completed',
+      createdAt: 1_100,
+      startedAt: 1_150,
+      endedAt: 1_250,
+      output: '',
+      missionId: mission.id,
+    };
+    store.setState((state) => ({ ...state, tasks: [...(state.tasks ?? []), sibling] }));
+
+    const outcome = await settleExemptDeliveriesOnMerge(host, 'task-2');
+
+    expect(outcome?.closed).toBe(true);
+    expect(missionOf(store, mission.id)?.phase).toBe('done');
+    const gateNote = checkpointNotes(store, mission.id).find((note) =>
+      note.startsWith('纯报告豁免交付并回重评自动关单')
+    )!;
+    expect(gateNote).toBeTruthy();
+    expect(gateNote).toContain('纯报告豁免交付按「已并回」判（任务 task-1）');
+    expect(gateNote).toContain('外部归宿交付未并回基线，按外部归宿放行');
+    // 假证词仍然不得出现（哪怕这一单里另有一条是真并回的）。
+    expect(gateNote).not.toContain('在基线血统上');
+    expect(gateNote).not.toContain('探针证实');
+  });
+
+  test('⑥″ 回执（outcome.detail）与留痕同一口径（不许自说「纯报告豁免按「已并回」判」）', async () => {
+    registerHome('task-1');
+    const { store, manager, host } = setup({
+      envelopes: {
+        'task-1': envelopeOf({
+          taskId: 'task-1',
+          files: [{ path: 'src/app/main.ts', added: 30, removed: 2 }],
+          headCommit: 'abc1234',
+        }),
+      },
+      lineage: () => false,
+    });
+    const mission = reviewMission(store, manager);
+
+    const outcome = await settleExemptDeliveriesOnMerge(host, 'task-1');
+
+    expect(outcome?.closed).toBe(true);
+    expect(outcome?.detail).toContain('外部归宿放行');
+    expect(outcome?.detail).not.toContain('纯报告豁免按「已并回」判');
   });
 });

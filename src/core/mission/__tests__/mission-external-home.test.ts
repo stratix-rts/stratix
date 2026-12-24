@@ -24,6 +24,7 @@ import type { CoreCommandRejection } from '../../command-rejection';
 import {
   createMissionExternalHomeReader,
   createMissionManager,
+  describeExternalHomeEvidence,
   evaluateMissionDeliveryLineage,
   setMissionExternalHomeReader,
   type MissionCompletionGuard,
@@ -145,6 +146,14 @@ describe('外部归宿（跨仓收割型交付）· 关单出口（@since task_1
     const notes = checkpoints(store, mission.id);
     expect(notes.some((note) => note.includes('外部归宿留痕'))).toBe(true);
     expect(notes.some((note) => note.includes('stratix-sprites') && note.includes('ea37572'))).toBe(true);
+    // 落点文案的形状（@since task_1798133169370_36 · W3 叠字订正）：无双「仓」叠字 ——
+    //   「外部仓 stratix-sprites 仓 ea37572」读起来像两份仓名，审计时容易当成两个锚点。
+    const trailNote = notes.find((note) => note.startsWith('外部归宿留痕：'))!;
+    expect(trailNote).toBeTruthy();
+    expect(trailNote).toContain(
+      '任务 task-cross-repo 的交付落在外部仓 stratix-sprites（提交 ea37572）'
+    );
+    expect(trailNote).not.toContain('仓 stratix-sprites 仓');
   });
 
   test('② 无外部归宿证据的 discard 照样拒（真未收割不许过门）', () => {
@@ -210,6 +219,13 @@ describe('外部归宿（跨仓收割型交付）· 关单出口（@since task_1
     expect(missionOf(store, mission.id)?.phase).toBe('done');
     const notes = checkpoints(store, mission.id);
     expect(notes.some((note) => note.includes('外部归宿') && note.includes('ea37572'))).toBe(true);
+    // 重评留痕里的落点串也是同一形状（无双「仓」叠字 —— @since task_1798133169370_36 · W3）。
+    const reevalNote = notes.find((note) => note.startsWith('血统重评自动关单'))!;
+    expect(reevalNote).toBeTruthy();
+    expect(reevalNote).toContain(
+      '外部归宿：任务 task-cross-repo 的交付落在外部仓 stratix-sprites（提交 ea37572）'
+    );
+    expect(reevalNote).not.toContain('仓 stratix-sprites 仓');
   });
 
   test('⑤ 既有血统回归零删零弱化：纯报告豁免照旧豁免、普通越线照旧拒', () => {
@@ -259,5 +275,40 @@ describe('外部归宿（跨仓收割型交付）· 关单出口（@since task_1
     expect(withoutDiscard('task-cross-repo')).toBeNull();
     // 点名别的任务 ⇒ 不认（不许张冠李戴）。
     expect(withDiscard('task-other')).toBeNull();
+  });
+
+  test('⑦ 落点审计串无双「仓」叠字（@since task_1798133169370_36 · W3 叠字订正）', () => {
+    // 「外部仓 R 仓 C」读起来像两份仓名（审计时容易当成两个锚点）⇒ 订正为
+    //   「外部仓 R（提交 C）」：仓名一个、提交一个，语义不变。
+    expect(
+      describeExternalHomeEvidence([
+        {
+          taskId: 'task-cross-repo',
+          externalRepo: 'stratix-sprites',
+          externalCommit: 'ea37572',
+          via: 'discard+checkpoint',
+        },
+      ])
+    ).toBe('任务 task-cross-repo 的交付落在外部仓 stratix-sprites（提交 ea37572）');
+    // 多条落点仍以「；」分隔（形状不变）。
+    expect(
+      describeExternalHomeEvidence([
+        {
+          taskId: 'task-cross-repo',
+          externalRepo: 'stratix-sprites',
+          externalCommit: 'ea37572',
+          via: 'discard+checkpoint',
+        },
+        {
+          taskId: 'task-cross-repo-2',
+          externalRepo: 'stratix-world',
+          externalCommit: 'bc12345',
+          via: 'discard',
+        },
+      ])
+    ).toBe(
+      '任务 task-cross-repo 的交付落在外部仓 stratix-sprites（提交 ea37572）；' +
+        '任务 task-cross-repo-2 的交付落在外部仓 stratix-world（提交 bc12345）'
+    );
   });
 });

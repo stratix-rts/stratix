@@ -246,7 +246,7 @@ export function describeExternalHomeEvidence(
   return homes
     .map(
       (item) =>
-        `任务 ${item.taskId} 的交付落在外部仓 ${item.externalRepo} 仓 ${item.externalCommit}`
+        `任务 ${item.taskId} 的交付落在外部仓 ${item.externalRepo}（提交 ${item.externalCommit}）`
     )
     .join('；');
 }

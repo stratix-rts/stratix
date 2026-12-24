@@ -175,9 +175,33 @@ async function resettleOne(
   const evidenceText = evidence
     .map((item) => `任务 ${item.taskId} 的交付 commit ${item.commit}`)
     .join('；');
-  const exemptText = exemptIds.length > 0
-    ? `纯报告豁免交付按「已并回」判（${exemptIds.map((id) => `任务 ${id}`).join('、')}）`
-    : '交付已在基线血统上（探针证实）';
+  // 留痕措辞三支（@since task_1798133169370_36 · mission_1798121691476_131 H1 返修）：
+  //   ① 有纯报告豁免交付 ⇒「按「已并回」判」（豁免判，不是探针判）；
+  //   ② 有外部归宿落点 ⇒「未并回基线，按外部归宿放行」（**不得**出现「在基线血统上」「探针证实」
+  //      —— 那条分支的前提恰是探针判「未并回」，写成假证词会让审计读者照着去复算扑空）；
+  //   ③ 两者皆无 ⇒ 探针逐条判已并回 ⇒「已在基线血统上（探针证实）」。
+  //   ①② 可同时成立（一条单里既有纯报告豁免交付、又有跨仓收割交付）⇒ 两句都写，不互相吞。
+  // 判据短标签与留痕长句同一口径（回执不许自说另一套判据 —— @since task_1798133169370_36）：
+  //   外部归宿放行的交付**没**被判「已并回」，回执里再自称「纯报告豁免按「已并回」判」
+  //   就是同一类假证词（核查者照着这句话去复算 master 血统 ⇒ 必然扑空）。
+  const exemptClauses: string[] = [];
+  const basisLabels: string[] = [];
+  if (exemptIds.length > 0) {
+    exemptClauses.push(
+      `纯报告豁免交付按「已并回」判（${exemptIds.map((id) => `任务 ${id}`).join('、')}）`
+    );
+    basisLabels.push('纯报告豁免按「已并回」判');
+  }
+  if (externalHomes.length > 0) {
+    exemptClauses.push('外部归宿交付未并回基线，按外部归宿放行');
+    basisLabels.push('外部归宿放行');
+  }
+  if (exemptClauses.length === 0) {
+    exemptClauses.push('交付已在基线血统上（探针证实）');
+    basisLabels.push('探针判已并回基线血统');
+  }
+  const exemptText = exemptClauses.join('；');
+  const basisLabel = basisLabels.join('、');
   const externalHomeText = describeExternalHomeEvidence(externalHomes);
   host.dispatchCommand({
     type: 'mission.checkpoint',
@@ -198,7 +222,7 @@ async function resettleOne(
     ...base,
     closed,
     detail: closed
-      ? '交付血统复核通过（纯报告豁免按「已并回」判），已受控关单（awaiting_review → done）'
+      ? `交付血统复核通过（${basisLabel}），已受控关单（awaiting_review → done）`
       : '关单被 core 守门拒绝，相位仍为 awaiting_review（core 已落 Notice，不静默）',
   };
 }
