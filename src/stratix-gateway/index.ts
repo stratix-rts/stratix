@@ -164,6 +164,7 @@ import {
   resolveRetainedWorkspaceReclaimConfig,
   type RetainedWorkspaceReclaimConfig,
 } from './service/retained-workspace-reclaim-config';
+import { createRootDiscoveryRoutes } from './service/root-discovery-routes';
 import { captureRuntimeIdentity, withRuntimeIdentity } from './service/runtime-identity';
 import { createServiceStorage, type ServiceStorage } from './service/storage';
 import { createStorageWriteRoutes } from './service/storage-write-routes';
@@ -373,6 +374,43 @@ export async function startGatewayService(
     isBooted: () => serviceBooted,
     version: () => runtimePackageVersion,
     commit: () => runtimeIdentity.commit,
+  }));
+  // 根端点自描述清单（owner 2026-12-24 20:24 拍板；src/stratix-gateway/service/root-discovery-routes.ts）：
+  //   GET / ⇒ discovery manifest（JSON）/ 极简状态页（Accept: text/html）。
+  //   位置与活体健康路由同批（先于 CORS / 业务路由 / 前端静态面）⇒ 端口一开始监听，
+  //   「这个服务是什么、能接什么」就能被问出来，不必等业务路由挂完。
+  //   字段值取运行时真值：版本 = 本进程 package.json、状态 = 真实启动相位、
+  //   路径 = 实际挂载的常量、鉴权 = 实际配置的结果（mcpAuthConfigured 由 MCP 挂载处回填）。
+  let mcpAuthConfigured = false;
+  app.use(createRootDiscoveryRoutes({
+    version: () => runtimePackageVersion,
+    isBooted: () => serviceBooted,
+    instance: { commit: runtimeIdentity.commit, startedAt: runtimeIdentity.startedAt },
+    pid: process.pid,
+    protocols: {
+      mcp: '/mcp',
+      mcpCopilot: '/mcp/copilot',
+      health: '/health',
+      healthLive: '/api/health',
+      restApi: '/api',
+      worldSync: WORLD_SYNC_PATH,
+    },
+    mcpTransport: 'streamable-http',
+    mcpAuthRequired: () => mcpAuthConfigured,
+    capabilities: {
+      tasks: true,
+      missions: true,
+      storage: true,
+      agents: true,
+      worldSync: true,
+      // 视图壳（前端）由前端应用自己提供；本进程按 STRATIX_SERVE_FRONTEND 决定是否代发静态面。
+      webUi: process.env.STRATIX_SERVE_FRONTEND === '1',
+    },
+    docs: {
+      repository: 'https://github.com/stratix-rts/stratix',
+      mcpSpec: 'docs/MCP-SPEC.md',
+      readme: 'README.md',
+    },
   }));
   // StatusSync（老的状态同步 WS）的端口：与 vite proxy 的 /ws → ws://127.0.0.1:7525 对齐。
   const WS_PORT = parseInt(process.env.WS_PORT || '7525', 10);
@@ -1417,6 +1455,8 @@ export async function startGatewayService(
     env: process.env,
   });
   const mcpRouterOptions = mcpAuth ? { auth: mcpAuth } : {};
+  // 根端点清单里的 auth 字段回填（**实际配置**的结果，不是配置意图）。
+  mcpAuthConfigured = mcpAuth !== null;
   app.use('/mcp/copilot', createMcpHttpRouter(createAtlasCopilotMcpServer(copilotMcpHost, {
     observe: (event) => booted.copilotSession?.recordMcpCall(event),
   }), mcpRouterOptions));

@@ -263,6 +263,8 @@ const PUBLIC_CLI_SUPPORT_FILES = [
   'scripts/check-lockfile.mjs',
   'scripts/runtime-paths.mjs',
   'scripts/dev.mjs',
+  // doctor.mjs 的 engines 对账依赖面（与 start-gateway-verified.mjs 同源的那份比较器）。
+  'scripts/lib/engines-range.mjs',
 ];
 const cliSupportFiles = [];
 if (publicMode) {
@@ -362,8 +364,9 @@ require('../dist/stratix-gateway/index.js');
 const pkg = { ...template, version: rootPkg.version, dependencies };
 if (publicMode) {
   /* 公开包 manifest：包名 `stratix`、bin `stratix`、非 private，元数据对齐根仓（MIT /
-   * repository / engines / author / keywords）。engines 显式保留模板值（与根 package.json
-   * 一致：Node 23.11+ / npm 10.9+，仓库固定工具链）。 */
+   * repository / engines / author / keywords）。engines **取根 package.json**（单一事实源）——
+   * 模板里那份是仓库固定工具链的旧上限（Node 23.11+ / npm 10.9+），照抄会把 engines
+   * 放宽（issue #225）挡在发布面之外：源码仓放开了，发到 npm 的包还挡着 node 22 用户。 */
   pkg.name = 'stratix';
   delete pkg.private;
   pkg.description = '本地多 Agent 编排服务：统一接入 claude-code、Codex、Kimi、MiniMax 等编码 Agent，指挥官拆解派单、worktree 隔离执行、交付门禁验收（headless 服务端，MIT 开源）';
@@ -393,6 +396,8 @@ if (publicMode) {
   }
   pkg.repository = repository;
   pkg.bin = { stratix: 'bin/stratix.js' };
+  /* engines 跟根 manifest 走（根 manifest 是发布面声明的事实源；模板那份是仓库工具链旧上限）。 */
+  if (rootPkg.engines) pkg.engines = rootPkg.engines;
   /* why 不带 pack-manifest.json：那是内部包的归属对账台账（server / stratix-world 分类），
    * 内部信息不进公开面；公开包的「内容自证」由 npm-publish-verify.mjs 承担。 */
   pkg.files = [
@@ -404,6 +409,8 @@ if (publicMode) {
     'scripts/check-lockfile.mjs',
     'scripts/runtime-paths.mjs',
     'scripts/dev.mjs',
+    // doctor.mjs 的 engines 对账依赖面（比较器本体）。
+    'scripts/lib/engines-range.mjs',
     'README.md',
     'LICENSE',
   ];
