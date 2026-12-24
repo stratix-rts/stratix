@@ -907,11 +907,24 @@ export async function removeTaskWorkspaceRegistryEntry(dataDir: string, taskId: 
 export interface WorkspaceGcConfig {
   readonly retainDays: number;
   readonly maxTotalGb: number;
+  /**
+   * 返修窗口（小时）：failed 且**留有 WIP** 的工作区在这段时间内保留 ——
+   *   窗口内 R2 可复用同一 worktree 继承现场接着干；超窗没人接 ⇒ 回收
+   *   （分支保留，只删工作区，WIP commit 不丢）。
+   *
+   * why 挂在工作区 GC 配置这一处：回收策略的所有「多久」口径（保留期 / 容量 / 返修窗口）
+   *   归一份配置，运维只改 workspace-gc.json 一处。
+   *
+   * @since task_1798117036118_55
+   */
+  readonly reworkWindowHours: number;
 }
 
 export const DEFAULT_WORKSPACE_GC_CONFIG: WorkspaceGcConfig = {
   retainDays: 7,
   maxTotalGb: 50,
+  // 返修窗口缺省 24h（owner 定稿）：够 R2 复用同一 worktree 继承现场，又不让盘面滞留一整天。
+  reworkWindowHours: 24,
 };
 
 export interface TaskWorkspaceGcOptions {
@@ -1017,9 +1030,17 @@ export async function loadWorkspaceGcConfig(
       parsed !== null && typeof parsed === 'object' &&
       validWorkspaceGcNumber(parsed.retainDays) && validWorkspaceGcNumber(parsed.maxTotalGb)
     ) {
-      return { retainDays: parsed.retainDays, maxTotalGb: parsed.maxTotalGb };
+      return {
+        retainDays: parsed.retainDays,
+        maxTotalGb: parsed.maxTotalGb,
+        // 返修窗口是**可选**字段：老配置没有它 ⇒ 用缺省 24h，
+        //   不因「缺这个字段」把整份配置降级（老配置的 retainDays / maxTotalGb 照旧生效）。
+        reworkWindowHours: validWorkspaceGcNumber(parsed.reworkWindowHours)
+          ? parsed.reworkWindowHours
+          : DEFAULT_WORKSPACE_GC_CONFIG.reworkWindowHours,
+      };
     }
-    logger('[workspace-gc] workspace-gc.json 不合法或缺字段，降级为缺省配置（retainDays=7，maxTotalGb=50）');
+    logger('[workspace-gc] workspace-gc.json 不合法或缺字段，降级为缺省配置（retainDays=7，maxTotalGb=50，reworkWindowHours=24）');
   } catch (error) {
     logger(`[workspace-gc] workspace-gc.json 不是合法 JSON，降级为缺省配置：${describe(error)}`);
   }
