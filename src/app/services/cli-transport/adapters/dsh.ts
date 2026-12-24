@@ -112,6 +112,22 @@
  *   - npx 在但拉不到 @deepseek-ai/dsh（断网 / 源不可达）→ npx 非 0 退出 → runtime 出
  *     error{code:'nonzero_exit'}（同样是真失败，绝不假装成功）。
  *
+ * ============ 绕 mise shim 直启（@since task_1798133227938_40）============
+ *   - 事故形态（2026-12-24 真机实证）：任务 worktree 仓根 `.mise.toml` 钉 node=23.11.1
+ *     ⇒ mise 的 **lazy shim 按 cwd 自解析 node**（`~/.local/share/mise/shims/dsh` → `/usr/bin/mise`；
+ *     omarchy-tools.toml 里 `"npm:@deepseek-ai/dsh" = { …, lazy_bins = ["dsh"] }`）
+ *     ⇒ 它把 cwd 钉版那颗 node 注进执行 env ⇒ **我们垫进 PATH 的候选（26.14.0）被架空**
+ *     ⇒ dsh 的入口（`lib/bin.js` 用 `import.meta.main` 当入口判据，node < 24 下恒 undefined）
+ *     整段跳过 ⇒ `dsh --version` **exit 0 且零输出** ⇒ 真跑那一轮秒死、零事件、零 message；
+ *   - 对策：**候选解析升级为「绕 shim 直启」** —— 不再用 PATH 找 dsh，而是解析出 dsh 的
+ *     **真实入口**（`lib/bin.js`，见 ../dsh-entry.ts），再用**候选 node 的绝对路径**直接 exec 它：
+ *       - node 是绝对路径 ⇒ **不经 PATH 解析** ⇒ cwd 钉版 node 架空不到我们；
+ *       - dsh 侧的 argv 语义**一个字节都不变**（入口是「跑哪个文件」，不是给 dsh 的参数）；
+ *   - 自愈是**两阶段**：阶段一（既有）垫 PATH 重探 —— PATH 上那颗 dsh **认**我们垫的 PATH 时胜出；
+ *     阶段二（本单）绕 shim 直启 —— 阶段一全败时（shim 按 cwd 架空的那种）胜出；
+ *   - 留痕：spawn_trace 增记解析方式（`launchMode` = shim / direct）与**最终** node 路径（`nodePath`）
+ *     —— 直启形态下 `nodeBin` 必须报**那颗** node 的目录（报 PATH 上第一颗就是撒谎：那颗是 cwd 钉版的）。
+ *
  * @since v3.33（task_088）
  */
 
@@ -131,6 +147,11 @@ import {
   type DshRunner,
 } from '../dsh-endpoint';
 import { ensureDshEndpointPatch } from '../dsh-endpoint-patch-node';
+import {
+  resolveDshEntry,
+  resolveMiseDataDir,
+  type DshEntryResolution,
+} from '../dsh-entry';
 import { ensureDshSandboxPatch, DSH_SANDBOX_PATCH_FILE } from '../dsh-sandbox-patch';
 import { type DshMcpClientConfig } from '../dsh-mcp-client';
 import { DSH_MCP_CLIENT_PATCH_FILE } from '../dsh-mcp-client';
@@ -276,6 +297,16 @@ export interface DshAdapterOptions {
    * 缺省 = 读环境变量 {@link DSH_NODE_BIN_ENV_VAR}（部署期开关；adapter 与 service 同进程）。
    */
   readonly dshNodeBin?: string;
+  /**
+   * **dsh 真实入口的解析口**（@since task_1798133227938_40）—— 绕 shim 直启时要知道「跑哪个文件」。
+   *
+   * 缺省 = 生产实现（dsh-entry.ts 的 {@link resolveDshEntry}：先读 PATH 上 dsh 的 shim 脚本，
+   *   读不出再按 npm 包布局找 `@deepseek-ai/dsh` 的包根 ⇒ 读 package.json 的 bin 字段）；
+   *   单测注入假解析器 ⇒ 单测**不依赖本机 mise 布局**。
+   */
+  readonly resolveDshEntry?: (
+    env: Readonly<Record<string, string | undefined>>,
+  ) => DshEntryResolution | null;
 }
 
 /**
@@ -437,13 +468,28 @@ export interface DshNodeCandidateSpec {
   readonly spec: string;
 }
 
-/** mise 数据目录（MISE_DATA_DIR → XDG_DATA_HOME/mise → ~/.local/share/mise）。 */
-function resolveMiseDataDir(env: Readonly<Record<string, string | undefined>>): string {
-  const explicit = env.MISE_DATA_DIR?.trim();
-  if (explicit !== undefined && explicit.length > 0) return explicit;
-  const xdg = env.XDG_DATA_HOME?.trim();
-  if (xdg !== undefined && xdg.length > 0) return path.join(xdg, 'mise');
-  return path.join(os.homedir(), '.local', 'share', 'mise');
+/**
+ * dsh 入口的**解析方式**（@since task_1798133227938_40）—— 「这一轮 dsh 是怎么被找到并拉起来的」。
+ *
+ *   - `shim`：走 PATH 上的 dsh（mise lazy shim / npm `.bin` 包装脚本）⇒ **它按自己的口径挑 node**
+ *     （mise shim 按 cwd 的 `.mise.toml` 自解析 ⇒ 任务 worktree 钉版 node 会把我们的候选架空）；
+ *   - `direct`：**绕开 shim**，用一颗**绝对路径**的 node 直接 exec dsh 的真实入口
+ *     ⇒ cwd 钉版 node 架空不到它（node 不经 PATH 解析）。
+ *
+ * 口径：进 spawn_trace 留痕（runtime.ts 的 formatSpawnTrace）⇒ 事故复盘当场可查「这一轮走的是哪条腿」。
+ */
+export type DshLaunchMode = 'shim' | 'direct';
+
+/**
+ * 直启计划（@since task_1798133227938_40）—— 一旦定下来，这轮就**不走 PATH 上的 dsh**。
+ */
+export interface DshDirectLaunch {
+  /** node 可执行文件的**绝对路径**（不经 PATH 解析 ⇒ cwd 钉版 node 架空不到它）。 */
+  readonly nodeBinary: string;
+  /** dsh 真实入口的绝对路径（`lib/bin.js` 之类）。 */
+  readonly entry: string;
+  /** 入口来源标签（进死因 / 留痕）。 */
+  readonly source: string;
 }
 
 /** 该目录里有没有 node 可执行文件。 */
@@ -842,27 +888,55 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
    * 缺省 null = 还没 prepare（没起过这一轮）⇒ describeSpawn 不给补充事实 ⇒ 留痕行逐字不变。
    */
   let effectivePath: string | null = null;
+  /**
+   * 直启计划（@since task_1798133227938_40）—— null = 这一轮仍走 PATH 上的 dsh（shim 形态）。
+   *
+   * why 是闭包状态而不是 adapterOptions：直启是**本轮**解析出来的结果（取决于 cwd 与候选序），
+   *   不是调用方逐次配的入参 ⇒ 两件事不混用（同 {@link DSH_NODE_BIN_ENV_VAR} 的口径）。
+   */
+  let directLaunch: DshDirectLaunch | null = null;
+  /**
+   * 本轮的入口解析方式（留痕用）—— null = 还没解析（npx 形态压根不解析 ⇒ 留痕行逐字不变）。
+   */
+  let launchMode: DshLaunchMode | null = null;
 
   return {
     kind: 'dsh',
-    binary: runner === 'local' ? DSH_LOCAL_BINARY : DSH_RUNNER_BINARY,
+    /**
+     * 本轮**真正**被拉起的可执行文件（@since task_1798133227938_40）。
+     *
+     *   - 直启形态 = 那颗**绝对路径**的 node（绕开 shim ⇒ cwd 钉版 node 架空不到它）；
+     *   - 其余形态 = `dsh`（local）/ `npx`（npx 形态）—— 与本单之前**逐字相同**。
+     *
+     * why 是 getter：直启是 prepare 阶段解析出来的（runtime 在 prepare **之后**才读 binary）⇒
+     *   同一个 adapter 对象先按 `dsh` 备好、再在 prepare 后切到直启形态。
+     */
+    get binary(): string {
+      if (directLaunch !== null) return directLaunch.nodeBinary;
+      return runner === 'local' ? DSH_LOCAL_BINARY : DSH_RUNNER_BINARY;
+    },
     outputMode: 'jsonl',
     buildArgs(prompt: string, spawnOptions: SpawnOptions = {}): readonly string[] {
       // 该 adapter **不映射 model**（见 MODEL_FLAG_KINDS）——
       //   dsh 的 headless 命令面没有「指定模型」这个旗标。
       //   绑了模型也不静默吞掉：派单侧（task-service）会记一条「模型绑定未生效」埋点把这件事说出来。
       //   （@since task_219：模型由**进程级端点配置**决定，见下面的 `--patch` 覆盖层。）
-      const args: string[] =
-        runner === 'local'
-          ? // 本地运行器：直接跑 PATH 上的 dsh ⇒ 去掉 npx 的 `-y --package <包名> dsh` 四段。
-            //   **逐字不变**（@since task_1798056818932_30：local 形态零回归）。
-            ['--profile', profile]
-          : // npx 运行器（@since task_1798056818932_30）：包名走 `--package`、CLI 本体名 `dsh` 做 command。
-            //   why 不能是裸包名：npm exec 把**首个位置参数**当**要跑的命令**
-            //   ⇒ `npx -y @deepseek-ai/dsh …` 退化成 `sh -c "@deepseek-ai/dsh …"` ⇒ exit 127、零事件零字节
-            //   （R2 战报 §2.1 实测；R3 §4.2 收编：线上 runner=local ⇒ 这不是线上秒死的机制，
-            //     但形态一旦被启用必死 ⇒ 本单只硬化它，零语义扩张）。详见文件头「运行器形态」一节。
-            ['-y', '--package', packageName, DSH_CLI_COMMAND, '--profile', profile];
+      const args: string[] = [];
+      // —— 直启形态（@since task_1798133227938_40）：入口路径进 argv 头一位 ——
+      //   dsh 侧的 argv 语义**逐字不变**（入口是「跑哪个文件」，不是给 dsh 的参数）。
+      if (directLaunch !== null) args.push(directLaunch.entry);
+      if (runner === 'local') {
+        // 本地运行器：直接跑 PATH 上的 dsh ⇒ 去掉 npx 的 `-y --package <包名> dsh` 四段。
+        //   **逐字不变**（@since task_1798056818932_30：local 形态零回归）。
+        args.push('--profile', profile);
+      } else {
+        // npx 运行器（@since task_1798056818932_30）：包名走 `--package`、CLI 本体名 `dsh` 做 command。
+        //   why 不能是裸包名：npm exec 把**首个位置参数**当**要跑的命令**
+        //   ⇒ `npx -y @deepseek-ai/dsh …` 退化成 `sh -c "@deepseek-ai/dsh …"` ⇒ exit 127、零事件零字节
+        //   （R2 战报 §2.1 实测；R3 §4.2 收编：线上 runner=local ⇒ 这不是线上秒死的机制，
+        //     但形态一旦被启用必死 ⇒ 本单只硬化它，零语义扩张）。详见文件头「运行器形态」一节。
+        args.push('-y', '--package', packageName, DSH_CLI_COMMAND, '--profile', profile);
+      }
       // 模型端点覆盖层（@since task_219）：紧跟在 `--profile <profile>` 后面 ——
       //   dsh 的启动器旗标在前、app 旗标在后、任务文本是最后一个位置参数。
       //   路径是**静态算出来的**（与 prepare 里落盘的是同一个路径）⇒ 不必回传路径。
@@ -908,10 +982,34 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
      * 取数口 = 本轮真正会用的那份 PATH（prepare 定的：静默自愈时是换过 node 的那份）
      * ⇒ 与实跑**同源**（PATH 顺序即 aube-bin-shim 的 `exec node` 解析顺序）。
      * 键缺席（解析不出 node）⇒ runtime 的 spawn_trace 那行**逐字不变**（不追加字段）。
+     *
+     * ============ 直启形态的留痕（@since task_1798133227938_40）============
+     *   `launchMode` = 这一轮走的是哪条腿（`shim` / `direct`）——
+     *   `direct` 意味着「PATH 上那颗 dsh 被绕开了，cwd 钉版 node 架空不到我们」；
+     *   `nodePath` = **真正**被 exec 的那颗 node 的绝对路径（直启形态下不是 PATH 上第一颗）。
      */
-    describeSpawn(): { readonly nodeBin?: string } {
+    describeSpawn(): {
+      readonly nodeBin?: string;
+      readonly launchMode?: DshLaunchMode;
+      readonly nodePath?: string;
+    } {
+      // 直启形态：这轮用的是**那颗绝对路径的 node**（不是 PATH 上第一颗）⇒ 留痕必须说它。
+      if (directLaunch !== null) {
+        return {
+          nodeBin: path.dirname(directLaunch.nodeBinary),
+          launchMode: 'direct',
+          nodePath: directLaunch.nodeBinary,
+        };
+      }
       const nodeBin = resolveNodeOnPath(effectivePath);
-      return nodeBin !== null ? { nodeBin } : {};
+      if (nodeBin === null) {
+        return launchMode !== null ? { launchMode } : {};
+      }
+      return {
+        nodeBin,
+        ...(launchMode !== null ? { launchMode } : {}),
+        nodePath: path.join(nodeBin, process.platform === 'win32' ? 'node.exe' : 'node'),
+      };
     },
     async prepare(spawnOptions: SpawnOptions): Promise<SpawnOptions> {
       // —— dsh 第二层沙箱：把合同点名仓过滤成可安全交给 `--add-dir` 的列表（@since task_1797964724440_7）——
@@ -1005,6 +1103,8 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
                 );
           const failures: string[] = [];
           let healedBinDir: string | null = null;
+          // —— 阶段一：垫 PATH 重探（shim 形态）——
+          //   口径：PATH 上那颗 dsh **认**我们垫的 PATH ⇒ 垫上去就能换掉它挑的那颗 node。
           for (const candidate of specs) {
             const binDir = resolveNodeBinDir(candidate.spec);
             if (binDir === null) {
@@ -1028,7 +1128,53 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
                 `${verdict === 'silent' ? '零输出' : '探针失败'})`,
             );
           }
+          // —— 阶段二：绕 shim 直启（@since task_1798133227938_40）——
+          //   why 需要第二阶段：mise 的 **lazy shim 按 cwd 自解析 node**（仓根 .mise.toml 钉
+          //   node=23.11.1 ⇒ 在任务 worktree cwd 下它把 23.11.1 注进执行 env ⇒ 我们垫到 PATH
+          //   前面的候选（26.14.0）**被架空**）⇒ 阶段一在这种 shim 下**必然**全败。
+          //   直启的口子：**不再用 PATH 找 dsh**，而是解析出 dsh 的**真实入口**（lib/bin.js），
+          //   再用**候选 node 的绝对路径**直接 exec 它 ⇒ node 不经 PATH 解析 ⇒ 架空不到我们；
+          //   dsh 侧的 argv 语义**一个字节都不变**（入口是「跑哪个文件」，不是给 dsh 的参数）。
           if (healedBinDir === null) {
+            const resolution = (options.resolveDshEntry ?? resolveDshEntry)(probeEnv);
+            if (resolution === null) {
+              failures.push(
+                '直启=<入口解析失败：PATH 上的 dsh 不是脚本型 shim，包布局里也找不到 @deepseek-ai/dsh>',
+              );
+            } else {
+              for (const candidate of specs) {
+                const binDir = resolveNodeBinDir(candidate.spec);
+                if (binDir === null) {
+                  failures.push(`${candidate.label}(直启)=<解析不出可用 node 目录：${candidate.spec}>`);
+                  continue;
+                }
+                const nodeBinary = path.join(binDir, 'node');
+                const directPath = `${binDir}${path.delimiter}${probeEnv.PATH ?? ''}`;
+                const result = await probe({
+                  binary: nodeBinary,
+                  args: [resolution.entry, ...DSH_LOCAL_PROBE_VERSION_ARGS],
+                  env: { ...probeEnv, PATH: directPath },
+                  cwd: spawnOptions.cwd,
+                });
+                const verdict = classifyVersionProbe(result);
+                if (verdict === 'ok') {
+                  // 直启胜出：这轮绕开 shim，用这颗 node 直接 exec dsh 的真实入口。
+                  directLaunch = {
+                    nodeBinary,
+                    entry: resolution.entry,
+                    source: resolution.source,
+                  };
+                  env.PATH = directPath;
+                  break;
+                }
+                failures.push(
+                  `${candidate.label}(直启 node=${nodeBinary}，entry=${resolution.entry}，` +
+                    `exit=${result.exitCode ?? '无'}，${verdict === 'silent' ? '零输出' : '探针失败'})`,
+                );
+              }
+            }
+          }
+          if (healedBinDir === null && directLaunch === null) {
             // 全候选失败 ⇒ **结构化死因**（runtime 把它包成 error{code:'spawn_failed'} + 死亡来源链）
             //   ⇒ 不许静默：这一轮「压根没起来」这件事必须带着「为什么」进事件面。
             throw new Error(
@@ -1038,6 +1184,8 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
             );
           }
         }
+        // 入口解析方式（留痕用）：直启形态 = 'direct'；其余 = 'shim'（走 PATH 上的 dsh）。
+        launchMode = directLaunch !== null ? 'direct' : 'shim';
         // 本轮真正会用的 PATH（node 运行时留痕的取数口：describeSpawn 从这里解析出那颗 node）。
         effectivePath = env.PATH ?? process.env.PATH ?? null;
       }

@@ -1274,7 +1274,12 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     const emitSpawnTrace = (exitCode: number | null): void => {
       // —— node 运行时留痕（@since task_1798078110915_12）—— adapter 解析出来的
       //   「这轮会用哪颗 node」并进这一行；adapter 没给（键缺席）⇒ 这一行逐字不变。
-      const nodeBin = adapter.describeSpawn?.().nodeBin;
+      // —— node 运行时留痕（@since task_1798078110915_12）—— adapter 解析出来的
+      //   「这轮会用哪颗 node」并进这一行；adapter 没给（键缺席）⇒ 这一行逐字不变。
+      // —— 入口解析方式与最终 node 路径（@since task_1798133227938_40）——
+      //   「这轮走的是 shim 还是直启」+「真正被 exec 的那颗 node 在哪」⇒ 直启那档当场可查。
+      const spawnFacts = adapter.describeSpawn?.();
+      const nodeBin = spawnFacts?.nodeBin;
       logger(
         formatSpawnTrace({
           kind: adapter.kind,
@@ -1285,6 +1290,8 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           lifetimeMs: Math.max(0, Date.now() - startedAt),
           cwd: spawnCwd ?? null,
           ...(nodeBin !== undefined ? { nodeBin } : {}),
+          ...(spawnFacts?.launchMode !== undefined ? { launchMode: spawnFacts.launchMode } : {}),
+          ...(spawnFacts?.nodePath !== undefined ? { nodePath: spawnFacts.nodePath } : {}),
         })
       );
     };
@@ -3768,19 +3775,37 @@ export function formatSpawnTrace(input: {
    * 键缺席 / 空串 ⇒ **不追加**这一段（其它各家与既有断言逐字不变）。
    */
   readonly nodeBin?: string | undefined;
+  /**
+   * 本轮 CLI 入口的**解析方式**（`shim` / `direct`）—— @since task_1798133227938_40。
+   * 键缺席 / 空串 ⇒ **不追加**这一段（其它各家与既有断言逐字不变）。
+   */
+  readonly launchMode?: string | undefined;
+  /**
+   * 本轮**真正**被 exec 的那颗 node 的绝对路径 —— @since task_1798133227938_40。
+   * 键缺席 / 空串 ⇒ **不追加**这一段。
+   */
+  readonly nodePath?: string | undefined;
 }): string {
   const argv = redactSpawnTraceArgs([input.binary, ...input.args], input.prompt);
   const shown = argv.slice(0, SPAWN_TRACE_MAX_ARGS);
   const dropped = argv.length > shown.length ? ` …(共 ${argv.length} 项)` : '';
   const nodeBin =
     input.nodeBin !== undefined && input.nodeBin.length > 0 ? `；nodeBin=${input.nodeBin}` : '';
+  const launchMode =
+    input.launchMode !== undefined && input.launchMode.length > 0
+      ? `；launchMode=${input.launchMode}`
+      : '';
+  const nodePath =
+    input.nodePath !== undefined && input.nodePath.length > 0 ? `；nodePath=${input.nodePath}` : '';
   return (
     `[cli-transport] spawn_trace：kind=${input.kind}；` +
     `argv=${shown.join(' ')}${dropped}；` +
     `exit=${input.exitCode === null ? '<未拉起>' : input.exitCode}；` +
     `存活=${Math.max(0, Math.round(input.lifetimeMs))}ms；` +
     `cwd=${input.cwd ?? '<未设置>'}` +
-    nodeBin
+    nodeBin +
+    launchMode +
+    nodePath
   );
 }
 
