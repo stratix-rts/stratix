@@ -27,13 +27,27 @@
  *     （`scripts/npm-publish-verify.mjs --tarball`，规则单一事实源，本脚本不复制规则）；
  *     再核对**两张脸一致**（engines 逐字相等、version 相等、
  *     doctor 的 engines 对账依赖面 `scripts/lib/engines-range.mjs` 必须随包走）。
+ *   · **clean-room 消费端**（@since task_1798140367284_12）：清单层 / 产物层都证明不了
+ *     「装出来真能 require」。dev 形态下 `node_modules/@stratix/*` 是符号链接，
+ *     `npm pack` 沿 realpath 取内容会产出 `../` 逃逸条目（R1 实测 129 条），
+ *     npm 解包按安全策略丢弃越界成员 ⇒ 消费端 MODULE_NOT_FOUND。
+ *     本层**自建 staging 根**（真实目录副本，不是软链）：装配 → 跑真实 prepack
+ *     （sync-bundled-packages）→ `npm pack` 真打包 → tarball 真装进临时消费者
+ *     → `require.resolve('@stratix/task-engine')` / `require.resolve('@stratix/contracts')`
+ *     必须成功**且解析路径落在消费者 node_modules 内**（防沿祖先链逃逸兜底的假绿）。
+ *     gating：只在「非 jest、未用 --manifest-root 指夹具、且 --face 不是 ci」时真跑 —— jest 夹具
+ *     （unified-gate）有 120s 超时预算且没有 prepack 钩子依赖的脚本，装不下真包；
+ *     clean-room 归 `publish-prep` / 裸调核对这条发布路径，跳过时显式报覆盖范围。
  *
  * 用法：
- *   node scripts/repo-split/npm-publish-verify.mjs                 # 两张脸全验（默认）
+ *   node scripts/repo-split/npm-publish-verify.mjs                 # 两张脸全验 + clean-room（默认）
  *   node scripts/repo-split/npm-publish-verify.mjs --face root     # 只验直发面
  *   node scripts/repo-split/npm-publish-verify.mjs --face ci       # 只验 CI 面
- *   node scripts/repo-split/npm-publish-verify.mjs --manifest-root <dir>  # 清单层改指别处（夹具用）
+ *   node scripts/repo-split/npm-publish-verify.mjs --manifest-root <dir>  # 清单层改指别处（夹具用；clean-room 会跳过）
  *   node scripts/repo-split/npm-publish-verify.mjs --json           # 机器可读汇总
+ *
+ * 环境变量：`STRATIX_CLEANROOM_TMPDIR` 可把 clean-room 的工作目录钉到指定处
+ *   （默认 os.tmpdir()；沙箱类环境 /tmp 每命令独立时，钉到仓内 .stratix-scratch 便于留证）。
  *
  * 退出码：0 = 全部通过（跳过项会打印覆盖范围）；1 = 有核对项不成立；2 = 用法/环境错误。
  */
@@ -60,6 +74,21 @@ const face = argValue('--face', 'both');
 const manifestRoot = path.resolve(argValue('--manifest-root', root));
 const tarballArg = argValue('--tarball', '');
 const jsonOut = args.includes('--json');
+const cleanRoomExplicitSkip = args.includes('--skip-clean-room');
+/* 工作根：CLI 参数 > 环境变量 > 进程 cwd（cwd 兜底已被实测：跑完 finally rmSync 自清理，git 零残留）。 */
+const cleanRoomTmpRoot = path.resolve(
+  argValue('--clean-room-tmpdir', '') || process.env.STRATIX_CLEANROOM_TMPDIR || '',
+);
+
+/* clean-room gating（选型理由见文件头注释）：
+ * - `--manifest-root` 被显式指到别处 ⇒ 调用方在验夹具，不是验「真发布形态」，clean-room 无意义；
+ * - jest worker 里跑 ⇒ unified-gate 用例 120s 超时装不下真构建+真安装；
+ * - `--skip-clean-room` 给流水线留显式跳过口子。
+ * 裸调 / `npm run publish-prep`（发布路径）= 真跑。 */
+const underJest = Boolean(process.env.JEST_WORKER_ID);
+const manifestRootOverridden = manifestRoot !== root;
+const cleanRoomActive =
+  !cleanRoomExplicitSkip && !underJest && !manifestRootOverridden && face !== 'ci';
 
 if (!['both', 'root', 'ci'].includes(face)) {
   console.error(`[publish-verify] --face 只能是 both / root / ci，实为 ${face}`);
@@ -90,6 +119,83 @@ function readManifestFile(file) {
 function npmVersion() {
   const res = spawnSync('npm', ['--version'], { encoding: 'utf8' });
   return res.status === 0 ? res.stdout.trim() : null;
+}
+
+/* ------------------------------------------------------------------ *
+ * clean-room 消费端断言 · 公共 helper
+ * ------------------------------------------------------------------ */
+/** 从命令 stdout 里抠 JSON（npm pack 等命令会先打人类可读行——逐个 '[' 试，找能整体解析成数组的起点）。 */
+function parseJsonArrayFromOutput(stdout, what) {
+  const positions = [];
+  for (let index = stdout.indexOf('['); index >= 0; index = stdout.indexOf('[', index + 1)) {
+    positions.push(index);
+  }
+  for (const position of positions) {
+    try {
+      const parsed = JSON.parse(stdout.slice(position));
+      if (Array.isArray(parsed)) return parsed;
+    } catch {
+      /* 不是 JSON 数组起点，继续试下一个 '[' */
+    }
+  }
+  throw new Error(`${what} 输出里找不到 JSON 数组`);
+}
+
+/** 判定目录是否为符号链接（dev 形态 node_modules/@stratix/* 是软链 ⇒ 必须换真实副本再打包）。 */
+function isSymlinkDir(dir) {
+  try {
+    return fs.lstatSync(dir).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** 递归复制真实目录副本（不跟符号链接；源是软链时先 realpath 再拷）。 */
+function copyRealDir(source, target) {
+  const real = fs.realpathSync(source);
+  fs.cpSync(real, target, { recursive: true, dereference: false, force: true });
+}
+
+/**
+ * 构建一个仓内包（cjs + esm 双产物），镜像包自身 build 脚本（npm --prefix 会在
+ * 共享检出里跑 npm ⇒ 直调 tsc，与夹具/jest 预算解耦）。返回 tail 输出（用于诊断）。
+ */
+function buildPackage(packageDir, packageRoot, log) {
+  const tsc = path.join(packageRoot, 'node_modules/typescript/bin/tsc');
+  const steps = [
+    ['cjs', 'tsconfig.json'],
+    ['esm', 'tsconfig.esm.json'],
+  ];
+  const tails = [];
+  for (const [flavor, config] of steps) {
+    const res = spawnSync(process.execPath, [tsc, '-p', config], { cwd: packageDir, encoding: 'utf8' });
+    tails.push(`tsc ${flavor} exit=${res.status}`);
+    if (res.status !== 0) tails.push((res.stderr || res.stdout || '').trim().split('\n').slice(-4).join(' | '));
+  }
+  fs.writeFileSync(path.join(packageDir, 'dist/esm/package.json'), '{"type":"module"}\n');
+  const manifestScript = path.join(packageDir, 'scripts/write-dist-manifest.mjs');
+  if (fs.existsSync(manifestScript)) {
+    const res = spawnSync(process.execPath, [manifestScript], { cwd: packageDir, encoding: 'utf8' });
+    tails.push(`write-dist-manifest exit=${res.status}`);
+  }
+  log?.push(...tails);
+  return tails.every((line) => !line.startsWith('tsc') || line.endsWith('exit=0'));
+}
+
+/** 在指定目录跑真 `npm pack`（显式 --cache：沙箱只读 HOME 下默认 cacache 会 EROFS）。 */
+function spawnNpmPack(cwd, cacheDir, dryRun) {
+  const args = dryRun
+    ? ['pack', '--dry-run', '--json', '--ignore-scripts']
+    : ['pack', '--json', '--cache', cacheDir, '--no-audit', '--no-fund'];
+  return spawnSync('npm', args, { cwd, encoding: 'utf8', maxBuffer: 128 * 1024 * 1024 });
+}
+
+/** 从 `npm pack --json` 输出里抠 tarball 文件名（人类可读行混在前面，逐个 '[' 试）。 */
+function tarballFilenameFromPackOutput(stdout) {
+  const parsed = parseJsonArrayFromOutput(stdout, 'npm pack');
+  const filename = parsed?.[0]?.filename;
+  if (!filename) throw new Error(`npm pack 输出里没有 filename：${stdout.slice(0, 200)}`);
+  return filename;
 }
 
 /* ------------------------------------------------------------------ *
@@ -259,7 +365,187 @@ function checkRootArtifact() {
 }
 
 /* ------------------------------------------------------------------ *
- * 3. CI 面（pack-server --public）
+ * 3. clean-room 消费端（真 staging 根 + 真打包 + 真安装 + require.resolve 探针）
+ * ------------------------------------------------------------------ */
+function checkCleanRoomConsumer() {
+  const section = 'clean-room 消费端（真实目录副本 → 真打包 → 真安装 → require.resolve）';
+  const log = [];
+  const workRoot = fs.mkdtempSync(path.join(cleanRoomTmpRoot, 'stratix-cleanroom-'));
+  try {
+    /* ① staging 根：包源码副本 + 门面 + scripts 面（prepack 钩子要跑 sync 脚本） */
+    const stage = path.join(workRoot, 'stage');
+    fs.mkdirSync(stage, { recursive: true });
+    const rootPkg = readManifest(root);
+    const rootScripts = rootPkg.scripts ?? {};
+    const minimalScripts = {};
+    if (Object.prototype.hasOwnProperty.call(rootScripts, 'prepack')) {
+      minimalScripts.prepack = rootScripts.prepack;
+    }
+    if (Object.prototype.hasOwnProperty.call(rootScripts, 'sync:bundled-packages')) {
+      minimalScripts['sync:bundled-packages'] = rootScripts['sync:bundled-packages'];
+    }
+    const stagedManifest = {
+      name: rootPkg.name,
+      version: rootPkg.version,
+      license: rootPkg.license,
+      files: rootPkg.files,
+      bundleDependencies: rootPkg.bundleDependencies,
+      dependencies: rootPkg.dependencies,
+      engines: rootPkg.engines,
+      bin: rootPkg.bin,
+      scripts: minimalScripts,
+    };
+    fs.writeFileSync(path.join(stage, 'package.json'), `${JSON.stringify(stagedManifest, null, 2)}\n`);
+    for (const entry of ['README.md', 'LICENSE', 'index.html']) {
+      const source = path.join(root, entry);
+      if (fs.existsSync(source)) fs.copyFileSync(source, path.join(stage, entry));
+    }
+    if (fs.existsSync(path.join(root, 'bin'))) copyRealDir(path.join(root, 'bin'), path.join(stage, 'bin'));
+    copyRealDir(path.join(root, 'scripts/repo-split'), path.join(stage, 'scripts/repo-split'));
+    for (const name of ['task-engine', 'contracts']) {
+      copyRealDir(path.join(root, `packages/${name}`), path.join(stage, `packages/${name}`));
+    }
+
+    /* ② 构建两包产物（夹具源码副本里没有 dist ⇒ mirror 包自身 build 口径补出来） */
+    for (const name of ['task-engine', 'contracts']) {
+      const ok = buildPackage(path.join(stage, `packages/${name}`), root, log);
+      record(section, `夹具构建仓内包：${name}`, ok, log.join(' | ').slice(-240));
+    }
+
+    /* ③ 装配真实目录副本（dev 形态是软链，sync 在软链形态会如实跳过 ⇒ staging 里手工装） */
+    fs.mkdirSync(path.join(stage, 'node_modules/@stratix'), { recursive: true });
+    copyRealDir(path.join(root, 'node_modules/mitt'), path.join(stage, 'node_modules/mitt'));
+    for (const name of ['task-engine', 'contracts']) {
+      copyRealDir(path.join(stage, `packages/${name}`), path.join(stage, `node_modules/@stratix/${name}`));
+    }
+
+    /* ④ 真打包（不 --ignore-scripts ⇒ prepack 挂线真实走 sync-bundled-packages） */
+    const packRes = spawnNpmPack(stage, path.join(workRoot, 'npm-cache'), false);
+    const tarballName = packRes.status === 0 ? safeTarballName(packRes.stdout) : null;
+    record(
+      section,
+      'staging 根 npm pack 跑得通（真实 prepack 挂线）',
+      packRes.status === 0,
+      packRes.status === 0
+        ? `tarball ${tarballName}`
+        : (packRes.stderr || packRes.stdout || '').trim().split('\n').slice(-4).join(' | ').slice(0, 400),
+    );
+    if (packRes.status !== 0 || !tarballName) return;
+
+    const tarball = path.join(stage, tarballName);
+
+    /* ⑤ tar 产物审计：无 `..` 逃逸条目（R1 根因的直接回归断言），内嵌文件数与真实副本对账 */
+    const entries = tarEntries(tarball);
+    if (!entries) {
+      skip(section, 'tarball 无 `..` 逃逸条目', '系统 tar 不可用 ⇒ 产物审计未跑（require.resolve 探针仍是硬门）');
+      skip(section, '内嵌文件数与真实副本一致', '系统 tar 不可用 ⇒ 产物审计未跑');
+    } else {
+      const escaped = entries.filter((entry) => entry.includes('..'));
+      record(section, 'tarball 无 `..` 逃逸条目', escaped.length === 0, escaped.length === 0 ? `${entries.length} 条全干净` : escaped.slice(0, 5).join(', '));
+      for (const name of ['task-engine', 'contracts']) {
+        /* 口径：tar -tf 会列目录条目（尾 `/`），countFiles 只数文件 ⇒ 两边都按「文件」对账。
+         * 基线取 pack 之后的 node_modules 副本——prepack 的 sync 已把它重写成
+         * 规范发布形态（package.json + dist），正是 tarball 内嵌内容的来源。 */
+        const prefix = `package/node_modules/@stratix/${name}/`;
+        const embedded = entries.filter((entry) => !entry.endsWith('/') && entry.startsWith(prefix)).length;
+        const realCopy = countFiles(path.join(stage, `node_modules/@stratix/${name}`));
+        record(
+          section,
+          `内嵌文件数与真实副本一致：${name}`,
+          embedded === realCopy && embedded > 0,
+          `tarball 内嵌 ${embedded} 个文件 / 副本（sync 后）${realCopy} 个`,
+        );
+      }
+    }
+
+    /* ⑥ 消费者：tarball 真安装（联网装齐注册表运行时依赖，不用 --offline） */
+    const consumer = path.join(workRoot, 'consumer');
+    fs.mkdirSync(consumer, { recursive: true });
+    fs.writeFileSync(path.join(consumer, 'package.json'), `${JSON.stringify({ name: 'cleanroom-consumer', version: '1.0.0', private: true }, null, 2)}\n`);
+    const installRes = spawnSync('npm', ['install', tarball, '--no-audit', '--no-fund', '--cache', path.join(workRoot, 'npm-cache-consumer')], {
+      cwd: consumer,
+      encoding: 'utf8',
+      maxBuffer: 128 * 1024 * 1024,
+    });
+    record(
+      section,
+      'tarball 真安装进临时消费者',
+      installRes.status === 0,
+      installRes.status === 0 ? 'npm install 退出码 0' : (installRes.stderr || installRes.stdout || '').trim().split('\n').slice(-4).join(' | ').slice(0, 400),
+    );
+    if (installRes.status !== 0) return;
+
+    /* ⑦ require.resolve 探针（cwd 锁死在装好的 stratix 包目录内）：必须解析成功**且落在消费者里**。
+     * why 锁 cwd：bundleDependencies 的内容装在 `node_modules/stratix/node_modules/@stratix/*`
+     *   （嵌套子树）；从消费者根裸 resolve 只沿祖先链爬，够不到包子树，
+     *   会一路兜底到开发机的共享检出（实测假绿：inside=false）。cwd 钉进包子树才复现消费端真相。 */
+    const probe = [
+      'const fs = require("node:fs");',
+      'const path = require("node:path");',
+      'const consumerDir = fs.realpathSync(process.cwd());',
+      'const names = ["@stratix/task-engine", "@stratix/contracts"];',
+      'let bad = 0;',
+      'for (const name of names) {',
+      '  try {',
+      '    const resolved = require.resolve(name);',
+      '    const inside = resolved.startsWith(consumerDir + path.sep);',
+      '    console.log(`RESOLVE ${name} ${resolved} inside=${inside}`);',
+      '    if (!inside) { bad = 1; } else { require(name); }',
+      '  } catch (error) {',
+      '    console.log(`RESOLVE ${name} ERROR ${error.code ?? error.message}`);',
+      '    bad = 1;',
+      '  }',
+      '}',
+      'process.exit(bad);',
+    ].join('\n');
+    const probeCwd = path.join(consumer, 'node_modules', 'stratix');
+    const probeRes = spawnSync(process.execPath, ['-e', probe], { cwd: probeCwd, encoding: 'utf8' });
+    const lines = (probeRes.stdout || '').trim().split('\n').filter(Boolean);
+    for (const name of ['@stratix/task-engine', '@stratix/contracts']) {
+      const line = lines.find((entry) => entry.includes(name));
+      const inside = line ? line.includes('inside=true') : false;
+      record(
+        section,
+        `消费者 require.resolve：${name}`,
+        probeRes.status === 0 && inside,
+        line ? line.slice(0, 200) : (probeRes.stderr || '').trim().split('\n').slice(-3).join(' | ').slice(0, 200),
+      );
+    }
+    notes.push(`clean-room 摘要：${lines.join(' / ') || '（探针无输出）'}`);
+  } finally {
+    fs.rmSync(workRoot, { recursive: true, force: true });
+  }
+}
+
+/** `npm pack --json` 输出 → tarball 文件名（人类可读行混排时逐个 '[' 试）。 */
+function safeTarballName(stdout) {
+  try {
+    return tarballFilenameFromPackOutput(stdout);
+  } catch {
+    const match = stdout.match(/([\w.@/-]+\.tgz)/);
+    return match ? match[1] : null;
+  }
+}
+
+/** tar 列表（系统 tar `-tf`）。tar 不可用时返回 null（调用方显式跳过对账，解析探针仍是硬门）。 */
+function tarEntries(tarball) {
+  const res = spawnSync('tar', ['-tf', tarball], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (res.status !== 0) return null;
+  return res.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
+}
+
+/** 递归数真实文件个数（对账 tarball 内嵌数用）。 */
+function countFiles(dir) {
+  let count = 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) count += countFiles(path.join(dir, entry.name));
+    else count += 1;
+  }
+  return count;
+}
+
+/* ------------------------------------------------------------------ *
+ * 4. CI 面（pack-server --public）
  * ------------------------------------------------------------------ */
 function checkCiFace() {
   const section = 'CI 面（pack-server --public）';
@@ -340,11 +626,24 @@ function checkCiFace() {
 }
 
 /* ------------------------------------------------------------------ *
- * 4. 跑起来
+ * 5. 跑起来
  * ------------------------------------------------------------------ */
 if (face === 'both' || face === 'root') {
   checkRootManifest();
   checkRootArtifact();
+}
+if (cleanRoomActive) {
+  checkCleanRoomConsumer();
+} else {
+  const why = cleanRoomExplicitSkip
+    ? '调用方显式 --skip-clean-room'
+    : underJest
+      ? 'jest worker 内（unified-gate 120s 预算装不下真构建+真安装）；clean-room 归 publish-prep / 裸调核对这条发布路径'
+      : manifestRootOverridden
+        ? '--manifest-root 被指到夹具 ⇒ 本次验的是夹具形态，clean-room 只对真发布形态有意义'
+        : '--face ci ⇒ 本调用只验 CI 面，消费端归直发路径';
+  const scope = face === 'ci' ? '本调用只验 CI 面' : '直发面清单层 + 产物层已跑，消费端可解析性由本层兜底';
+  skip('clean-room 消费端（真实目录副本 → 真打包 → 真安装 → require.resolve）', 'clean-room 消费端探针', `跳过：${why}；${scope}`);
 }
 if (face === 'both' || face === 'ci') {
   checkCiFace();
