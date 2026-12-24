@@ -95,6 +95,8 @@ function makeSandboxRepo({
   srcNewerThanDist = false,
   missingScopeLinks = [],
   engines,
+  appSrcNewerThanDist = false,
+  packageSrcNewerThanDist = false,
 } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'sgv-guard-'));
   const scriptsDir = path.join(root, 'scripts');
@@ -130,7 +132,8 @@ function makeSandboxRepo({
       `printf '%s\\n' "$*" >> ${JSON.stringify(path.join(root, 'npm-calls.log'))}`,
       'if [ -f ' + JSON.stringify(path.join(root, 'heal-on-build')) + ' ]; then',
       '  case "$*" in',
-      '    *build:backend*) find ' + JSON.stringify(path.join(root, 'dist', 'stratix-gateway')) + ' -type f -exec touch {} + ;;',
+      '    *build:backend*) find ' + JSON.stringify(path.join(root, 'dist')) + ' -type f -exec touch {} + 2>/dev/null;',
+      '      find ' + JSON.stringify(path.join(root, 'packages')) + ' -path ' + JSON.stringify('*/dist/*') + ' -type f -exec touch {} + 2>/dev/null ;;',
       '  esac',
       'fi',
       'exit 0',
@@ -206,6 +209,46 @@ function makeSandboxRepo({
     writeFileSync(entryFile, 'console.log("spawn-target-probe");\n');
     utimesSync(entryFile, distTime, distTime);
   }
+
+  // ---- 门④ 对账集合扩容后的其余两类编译树（task_1798080502228_28）----
+  // ① src/app ↔ dist/app：默认 fresh（src 比 dist 旧 60s）；appSrcNewerThanDist ⇒ 造 stale。
+  //    测试文件（*.test.ts）取「将来」mtime —— 证明门④ 按 exclude 口径排掉测试文件、不误判。
+  const appSrcFile = path.join(root, 'src', 'app', 'services', 'app-service.ts');
+  const appDistFile = path.join(root, 'dist', 'app', 'services', 'app-service.js');
+  mkdirSync(path.dirname(appSrcFile), { recursive: true });
+  mkdirSync(path.dirname(appDistFile), { recursive: true });
+  writeFileSync(appSrcFile, 'export const appMarker = "sgv-guard";\n');
+  const appSrcTime = appSrcNewerThanDist ? new Date(now) : new Date(now - 120_000);
+  utimesSync(appSrcFile, appSrcTime, appSrcTime);
+  writeFileSync(appDistFile, 'module.exports = { marker: "sgv-guard" };\n');
+  utimesSync(appDistFile, distTime, distTime);
+  const appTestFile = path.join(root, 'src', 'app', 'services', 'app-service.test.ts');
+  writeFileSync(appTestFile, 'export const ignoredByGate = true;\n');
+  utimesSync(appTestFile, future, future);
+
+  // ② packages/<pkg>/src ↔ packages/<pkg>/dist：task-engine 与 contracts 各一对。
+  //    包 src 侧取 srcTime（比 dist 旧 60s ⇒ fresh）；packageSrcNewerThanDist ⇒ 造 stale。
+  const packageSrcTime = packageSrcNewerThanDist ? new Date(now) : new Date(now - 120_000);
+  // task-engine 的 src/index.ts 早先为真实指纹门而建（内容参与指纹），此处补 mtime。
+  utimesSync(
+    path.join(root, 'packages', 'task-engine', 'src', 'index.ts'),
+    packageSrcTime,
+    packageSrcTime
+  );
+  for (const pkg of ['task-engine', 'contracts']) {
+    const pkgSrcDir = path.join(root, 'packages', pkg, 'src');
+    const pkgDistFile = path.join(root, 'packages', pkg, 'dist', 'cjs', 'index.js');
+    mkdirSync(pkgSrcDir, { recursive: true });
+    mkdirSync(path.dirname(pkgDistFile), { recursive: true });
+    writeFileSync(path.join(pkgSrcDir, 'index.ts'), 'export const pkgMarker = "sgv-guard";\n');
+    utimesSync(path.join(pkgSrcDir, 'index.ts'), packageSrcTime, packageSrcTime);
+    writeFileSync(pkgDistFile, 'module.exports = { marker: "sgv-guard" };\n');
+    utimesSync(pkgDistFile, distTime, distTime);
+  }
+  // 包侧的测试文件同样取「将来」mtime（排除口径对包树一样生效）。
+  const pkgTestFile = path.join(root, 'packages', 'task-engine', 'src', 'index.test.ts');
+  writeFileSync(pkgTestFile, 'export const ignoredByGate = true;\n');
+  utimesSync(pkgTestFile, future, future);
 
   // 真启动器源码 → 沙箱可执行副本：import 行换 require（node 以 .cjs 跑），
   // root 常量改指沙箱；其余逻辑一字不动（被测的就是真实源码，不是复刻品）。
@@ -619,3 +662,82 @@ test('门⓪ 排在门① 之前：源码静态断言 —— 版本对账先于�
   assert.ok(buildStepIndex > -1, '启动器必须保留门①（构建 task-engine）');
   assert.ok(versionGateIndex < buildStepIndex, '门⓪ 必须排在门① 之前');
 });
+
+// ---------------------------------------------------------------------------
+// 门④ 对账集合扩容（task_1798080502228_28）：src/app + packages/<pkg>/src 两类编译树
+// 纳入 dist 新鲜度对账，与 src/stratix-gateway 同口径。既有断言零删零弱化，以下三条为新增钉。
+// ---------------------------------------------------------------------------
+
+test(
+  '门④ 扩容钉①：src/app 比 dist/app 新 ⇒ 判 stale（拒启、不 spawn、自愈一次后仍 stale 即拒）',
+  { skip: memoryHeadroomOk() ? false : '内存余量不足（<2GiB），降级为静态断言' },
+  () => {
+    // 事故形状（2026-12-24）：检出只动 src/app ⇒ 旧口径门④全绿放行，运行期却在吃旧 dist/app。
+    const { root, launcherPath } = makeSandboxRepo({ entryExists: true, appSrcNewerThanDist: true });
+    try {
+      const result = runLauncher(launcherPath);
+      assert.notEqual(result.status, 0, 'src/app 比 dist/app 新必须判 stale 并拒启');
+      assert.doesNotMatch(result.stdout, /spawn-target-probe/, 'stale 时绝不能 spawn 出服务进程');
+      // 报错必须点名是哪棵树 stale（否则运维看不出该重编什么）。
+      assert.match(result.stdout + result.stderr, /src\/app/, '门④ 报错必须点名 stale 的对账树是 src/app');
+      assert.match(result.stdout, /stale/, '门④ 必须留 stale 判定痕迹');
+      // 既有处置不动：stale ⇒ 自动 build:backend 重编一次 ⇒ 复检仍 stale ⇒ 拒启。
+      assert.match(result.stdout, /自愈：自动重编 npm run build:backend/, 'stale 必须走既有自愈（重编一次）');
+      assert.match(result.stderr, /自愈无效：重编后复检仍 stale/, '重编救不回必须拒启（复检仍 stale）');
+    } finally {
+      removePath(root);
+    }
+  }
+);
+
+test(
+  '门④ 扩容钉②：三类编译树全 fresh ⇒ 放行（门④ 那行必须点名扩后的对账集合）',
+  { skip: memoryHeadroomOk() ? false : '内存余量不足（<2GiB），降级为静态断言' },
+  () => {
+    const { root, launcherPath } = makeSandboxRepo({ entryExists: true });
+    try {
+      const result = runLauncher(launcherPath);
+      assert.equal(result.status, 0, `全树 fresh 必须放行；stderr=${result.stderr}`);
+      assert.match(result.stdout, /④ 网关 dist 新鲜度 通过/, '门④ 应放行');
+      // 证据：门④ 那行既要保留原口径文字，也要点名扩后的三类编译树。
+      assert.match(
+        result.stdout,
+        /src\/stratix-gateway ↔ dist\/stratix-gateway（mtime 对账，排除 \*\.test\.ts 与 \*\.spec\.ts）/,
+        '门④ 既有行的原口径文字必须逐字保留'
+      );
+      assert.match(result.stdout, /src\/app ↔ dist\/app/, '门④ 那行必须点名 src/app 这一对');
+      assert.match(
+        result.stdout,
+        /packages\/task-engine\/src ↔ packages\/task-engine\/dist/,
+        '门④ 那行必须点名 packages 的 src↔dist 对'
+      );
+      assert.match(result.stdout, /spawn-target-probe/, '放行后应走到 spawn');
+    } finally {
+      removePath(root);
+    }
+  }
+);
+
+test(
+  '门④ 扩容钉③：排除测试文件不误判（src/app 与包树的 *.test.ts 取将来 mtime 仍判 fresh）',
+  { skip: memoryHeadroomOk() ? false : '内存余量不足（<2GiB），降级为静态断言' },
+  () => {
+    // 夹具已把 src/app/services/app-service.test.ts 与 packages/task-engine/src/index.test.ts
+    // 的 mtime 取成「将来」—— 若门④ 没排掉测试文件，这两棵树必被判 stale（误判 ⇒ 误拒启）。
+    const { root, launcherPath } = makeSandboxRepo({ entryExists: true });
+    try {
+      const result = runLauncher(launcherPath);
+      assert.equal(result.status, 0, `测试文件不得造成误判；stderr=${result.stderr}`);
+      assert.match(result.stdout, /④ 网关 dist 新鲜度 通过/, '门④ 应放行');
+      // 三棵树逐棵点名 fresh（排除口径对三类树一致生效）。
+      assert.match(result.stdout, /对账树「src\/app ↔ dist\/app」dist 新鲜/, 'src/app 树应判 fresh');
+      assert.match(
+        result.stdout,
+        /对账树「packages\/task-engine\/src ↔ packages\/task-engine\/dist」dist 新鲜/,
+        '包树应判 fresh'
+      );
+    } finally {
+      removePath(root);
+    }
+  }
+);

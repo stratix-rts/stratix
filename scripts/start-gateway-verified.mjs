@@ -12,9 +12,12 @@
  *   ③ node scripts/check-python-selftests.mjs   python 派单自测（task_1797440603134_10）：
  *      scripts/tests/*.py 与 scripts/__tests__/*.py 全套件跑（直跑 + `python3 -m unittest`
  *      模块两种形态），任一红 ⇒ 非零退出 ⇒ **不起服务**（红自测不得发版）
- *   ④ 网关 dist 新鲜度门（task_1797577352866_6 判定 / task_1797600251329_24 处置）：
- *      src/stratix-gateway 比 dist/stratix-gateway 新 ⇒ stale ⇒ 自动 npm run build:backend
- *      重编一次并复检，仍 stale 才拒启；连续 3 次 stale 拒启后熔断不再自动重编（取舍见下）
+ *   ④ 网关 dist 新鲜度门（task_1797577352866_6 判定 / task_1797600251329_24 处置 /
+ *      task_1798080502228_28 对账集合扩容）：
+ *      **三类编译树**（src/app ↔ dist/app、packages/<pkg>/src ↔ packages/<pkg>/dist、
+ *      src/stratix-gateway ↔ dist/stratix-gateway）同口径对账：源码比对应 dist 新 ⇒
+ *      stale ⇒ 自动 npm run build:backend 重编一次并复检，仍 stale 才拒启；连续 3 次
+ *      stale 拒启后熔断不再自动重编（取舍见下）
  *   ⑤ node_modules/@stratix 软链族门（task_1797577352866_6）：packages 下各包 package.json 里
  *      name 以 @stratix/ 开头的包，必须在 node_modules/@stratix/ 下有对应软链/目录
  *   ⓪ node 版本对账（task_1797593206731_1）：运行时 process.version 必须满足根 package.json
@@ -60,13 +63,28 @@
  *   （不随 checkout 丢、不被部署链备份挪走），多检出按哈希隔离互不串账；状态文件丢了 =
  *   护栏归零，代价只是多一轮「自愈→复检」，不会放大故障。
  *
- * 门④的对账范围取舍：
- *   · 范围取 src/stratix-gateway 子树 ↔ dist/stratix-gateway 子树（一一对应的那一对），
- *     **不是**根 tsconfig 编译全集（src/**）。根 tsconfig 还编译 src/app、src/core 等子树，
- *     它们对应 dist/app、dist/core 等**其它**目录；把它们拉进来会把非网关改动的 stale
- *     误判成「网关 dist 旧」⇒ 误拒启，而网关 dist 的新鲜度与那些子树互不相干。
- *   · 扫描口径按根 tsconfig.json 的 include（src 递归全树）+ exclude（*.test.ts / *.spec.ts）：
- *     测试文件被 tsconfig exclude 明确排掉、不参与 tsc 产物，计入只会造成无谓的 stale。
+ * 门④的对账范围取舍（task_1798080502228_28 扩容前后）：
+ *   · 扩容前只对账 src/stratix-gateway 子树 ↔ dist/stratix-gateway 子树（一一对应的那一对），
+ *     理由是「根 tsconfig 还编译 src/app、src/core 等子树，它们对应 dist/app、dist/core 等
+ *     **其它**目录；把它们拉进来会把非网关改动的 stale 误判成「网关 dist 旧」⇒ 误拒启」。
+ *   · 扩容后（2026-12-24 事故复盘）：04:42–04:47 检出 16 提交**只动 src/app**，门④全绿放行，
+ *     而网关运行时消费 dist/app ⇒ 已合并未上线；05:50 发版 3ad51acc 再踩同族盲区，靠父会话
+ *     手工 build:backend 兜底。⇒ 门④扩到**三类编译树**同口径（src↔dist 对应树）：
+ *       ① src/app ↔ dist/app
+ *       ② packages/<pkg>/src ↔ packages/<pkg>/dist（逐包发现：packages 下带 src 子树的目录）
+ *       ③ src/stratix-gateway ↔ dist/stratix-gateway（原口径，逐字保留）
+ *     三类树用**同一套判定函数**（mtime 口径、同一套排除），任一树 stale 走既有自愈
+ *     （build:backend 一次 + 复检 + 熔断），处置逻辑与熔断语义零改动。
+ *   · 「同口径」= 同一判定函数 + 同一排除口径，不是「所有编译子树全收」：src/core、
+ *     src/stratix-database 等根子树本次**未**纳入（它们对应 dist/core 等目录，与运行期
+ *     消费链的关系另需取证；不在本单范围内，避免无据扩域）。
+ *   · 扫描口径按产出 dist/ 的构建配置（tsconfig.build-backend.json）的 include（src 递归
+ *     全树）+ exclude（*.test.ts / *.spec.ts）：测试文件被 exclude 明确排掉、不参与 tsc
+ *     产物，计入只会造成无谓的 stale。
+ *   · **不参与编译的源文件也要排掉**（新增口径）：构建配置的 exclude 里还有 repo-split
+ *     生成面（如 src/app/main、src/app/services/remote-store 这类子树）—— 这些文件永远
+ *     不进 dist，计入 src 侧最新 mtime 只会造成「重编后仍 stale ⇒ 误拒启」的假 stale。
+ *     故 src 侧按构建配置的 exclude 逐条排除（glob 口径，见 globToRegExp）。
  *   · 已知保守项：src/stratix-gateway 下的 README.md / .env.example 之类非 TS 文件也参与对账
  *     （它们不喂 tsc 产物）—— 只改这类文件可能触发一次「重编」提示，重编后即自愈。
  *   · 已知局限：mtime 口径只能抓「源码比 dist 新」；抓不到「dist 由更老源码构建但 mtime 更晚」
@@ -197,12 +215,15 @@ function runGate(step, gate, abortNote) {
 /**
  * 递归扫目录下的**常规文件**，返回 {latest, latestFile, count}：
  * latest = 最新 mtime（ms），latestFile = 达成它的文件，count = 计入的文件数。
- * excludeTestFiles 口径同根 tsconfig.json 的 exclude（*.test.ts / *.spec.ts）。
+ * excludeTestFiles 口径同构建配置的 exclude（*.test.ts / *.spec.ts）。
+ * excludePatterns：构建配置里「不参与编译」的路径形态（glob，相对 relativeBase）——
+ *   这些文件永远不进 dist，计入 src 侧只会造成「重编后仍 stale ⇒ 误拒启」的假 stale。
  */
-function scanTree(dir, { excludeTestFiles = false } = {}) {
+function scanTree(dir, { excludeTestFiles = false, excludePatterns = [], relativeBase = null } = {}) {
   let latest = 0;
   let latestFile = null;
   let count = 0;
+  const excluded = excludePatterns.map(globToRegExp);
   const visit = (current) => {
     let dirents;
     try {
@@ -218,6 +239,10 @@ function scanTree(dir, { excludeTestFiles = false } = {}) {
       }
       if (!dirent.isFile()) continue; // 软链 / 设备文件等不计入
       if (excludeTestFiles && /\.(test|spec)\.ts$/.test(dirent.name)) continue;
+      if (excluded.length > 0 && relativeBase) {
+        const relative = path.relative(relativeBase, full).split(path.sep).join('/');
+        if (excluded.some((pattern) => pattern.test(relative))) continue;
+      }
       let stat;
       try {
         stat = statSync(full);
@@ -241,34 +266,186 @@ function stampOf(ms) {
 }
 
 /**
- * 门④判定（只判事实，不含处置）：网关 dist 新鲜度。
- * src/stratix-gateway 树最新 mtime > dist/stratix-gateway 树最新 mtime ⇒ stale。
- * stale 的处置（自愈一次 + 熔断）在 runGatewayFreshnessGate（task_1797600251329_24）。
+ * glob（构建配置 exclude 的形态）→ RegExp：支持 **（任意层级）、*（单层任意字符）、
+ * ?（单字符）；「双星号 + 目录通配」的形态匹配「零层或多层」目录。
+ * 另按 TypeScript 的 exclude 语义补一条：**无通配符**的条目是「目录 / 文件路径」，
+ * 命中该路径本身**或其下的一切**（如 "node_modules" 排掉整棵 node_modules 子树）。
+ * 只做这几形态 —— 构建配置的 exclude 里就用这几种，不引第三方 glob 依赖（启动器零依赖）。
  */
-function checkGatewayDistFreshness() {
-  if (!existsSync(GATEWAY_DIST_DIR)) {
+function globToRegExp(pattern) {
+  const text = String(pattern);
+  const escapeChar = (char) => char.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  if (!/[*?]/.test(text)) {
+    // 无通配符 ⇒ 目录语义：路径本身 + 其下的一切。
+    return new RegExp(`^${escapeChar(text)}(/.*)?$`);
+  }
+  let source = '';
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === '*') {
+      if (text[index + 1] === '*') {
+        if (text[index + 2] === '/') {
+          source += '(?:.*/)?';
+          index += 2;
+        } else {
+          source += '.*';
+          index += 1;
+        }
+      } else {
+        source += '[^/]*';
+      }
+      continue;
+    }
+    if (char === '?') {
+      source += '[^/]';
+      continue;
+    }
+    source += escapeChar(char);
+  }
+  return new RegExp(`^${source}$`);
+}
+
+/**
+ * 从 tsconfig 文本里抠出 exclude 数组 —— tsconfig 是 JSONC（带行注释与块注释），
+ * 不能直接 JSON.parse。用正则只取 "exclude" 那一段里的字符串字面量。
+ * 读不动 / 没有 exclude ⇒ 返回空数组（不硬猜：没有排除口径就按「不排除」处理）。
+ */
+function readTsconfigExclude(tsconfigPath) {
+  let text;
+  try {
+    text = readFileSync(tsconfigPath, 'utf8');
+  } catch {
+    return [];
+  }
+  const match = /"exclude"\s*:\s*\[([\s\S]*?)\]/.exec(text);
+  if (!match) return [];
+  return [...match[1].matchAll(/"([^"]*)"/g)].map((entry) => entry[1]);
+}
+
+/** packages 下带 src 子树的目录名（逐包发现，排序稳定）。 */
+function listPackageSrcDirs() {
+  const packagesDir = path.join(root, 'packages');
+  let dirents;
+  try {
+    dirents = readdirSync(packagesDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return dirents
+    .filter((dirent) => dirent.isDirectory())
+    .map((dirent) => dirent.name)
+    .filter((name) => existsSync(path.join(packagesDir, name, 'src')))
+    .sort();
+}
+
+/**
+ * 门④ 的对账集合（task_1798080502228_28）：三类编译树，同口径（src↔dist 对应树）。
+ *   ① src/app ↔ dist/app
+ *   ② packages/<pkg>/src ↔ packages/<pkg>/dist（逐包发现）
+ *   ③ src/stratix-gateway ↔ dist/stratix-gateway（原口径，文案逐字保留）
+ * 每棵树的 src 侧排除 = 产出对应 dist 的构建配置的 exclude（不参与编译的文件不进对账），
+ * 另统一排掉 *.test.ts / *.spec.ts。
+ */
+function buildFreshnessTrees() {
+  // 产出 dist/ 的构建配置是 tsconfig.build-backend.json；读不到退回根 tsconfig.json。
+  const buildConfig = path.join(root, 'tsconfig.build-backend.json');
+  const rootExcludes = readTsconfigExclude(
+    existsSync(buildConfig) ? buildConfig : path.join(root, 'tsconfig.json')
+  );
+  const trees = [
+    {
+      key: 'gateway',
+      label: 'src/stratix-gateway ↔ dist/stratix-gateway',
+      srcDir: GATEWAY_SRC_DIR,
+      distDir: GATEWAY_DIST_DIR,
+      base: root,
+      excludes: rootExcludes,
+      wording: 'legacy', // 原口径的文案逐字保留（门④既有行不得改字）
+    },
+    {
+      key: 'app',
+      label: 'src/app ↔ dist/app',
+      srcDir: path.join(root, 'src', 'app'),
+      distDir: path.join(root, 'dist', 'app'),
+      base: root,
+      excludes: rootExcludes,
+      wording: 'labeled',
+    },
+  ];
+  for (const name of listPackageSrcDirs()) {
+    const packageDir = path.join(root, 'packages', name);
+    trees.push({
+      key: `package:${name}`,
+      label: `packages/${name}/src ↔ packages/${name}/dist`,
+      srcDir: path.join(packageDir, 'src'),
+      distDir: path.join(packageDir, 'dist'),
+      base: packageDir,
+      excludes: readTsconfigExclude(path.join(packageDir, 'tsconfig.json')),
+      wording: 'labeled',
+    });
+  }
+  return trees;
+}
+
+/** 对账集合缓存（一轮启动里结构不变；自愈复检复用同一份结构）。 */
+let freshnessTreeCache = null;
+function freshnessTrees() {
+  if (!freshnessTreeCache) freshnessTreeCache = buildFreshnessTrees();
+  return freshnessTreeCache;
+}
+
+/**
+ * 单棵树的门④判定（只判事实，不含处置）：src 树最新 mtime > 对应 dist 树最新 mtime ⇒ stale。
+ * 返回 {ok, reason?, detail?, skipped?}。
+ */
+function checkFreshnessTree(tree) {
+  const distExists = existsSync(tree.distDir);
+  const src = scanTree(tree.srcDir, {
+    excludeTestFiles: true,
+    excludePatterns: tree.excludes,
+    relativeBase: tree.base,
+  });
+  const dist = scanTree(tree.distDir);
+  const distLabel = path.relative(root, tree.distDir).split(path.sep).join('/');
+  const srcLabel = path.relative(root, tree.srcDir).split(path.sep).join('/');
+  if (tree.wording === 'legacy' && !distExists) {
     return {
       ok: false,
-      reason: `网关 dist 目录缺失（${GATEWAY_DIST_DIR}）：dist 不进 git，新检出/未构建的检出没有它`,
+      reason: `网关 dist 目录缺失（${tree.distDir}）：dist 不进 git，新检出/未构建的检出没有它`,
     };
   }
-  const src = scanTree(GATEWAY_SRC_DIR, { excludeTestFiles: true });
-  const dist = scanTree(GATEWAY_DIST_DIR);
   if (src.count === 0) {
     return {
       ok: true,
-      detail: `无可比对源码（${path.relative(root, GATEWAY_SRC_DIR)}），跳过新鲜度对账`,
+      skipped: true,
+      detail: `无可比对源码（${srcLabel}），跳过新鲜度对账`,
+    };
+  }
+  if (!distExists) {
+    return {
+      ok: false,
+      reason:
+        `对账树「${tree.label}」的产物目录缺失（${distLabel}）：dist 不进 git，` +
+        `新检出/未构建的检出没有它`,
     };
   }
   if (dist.count === 0) {
-    return { ok: false, reason: `网关 dist 目录为空（${GATEWAY_DIST_DIR}）` };
+    return {
+      ok: false,
+      reason: `对账树「${tree.label}」的产物目录为空（${distLabel}）`,
+    };
   }
+  const srcLatest = path.relative(root, src.latestFile).split(path.sep).join('/');
+  const distLatest = path.relative(root, dist.latestFile).split(path.sep).join('/');
   if (src.latest > dist.latest) {
     return {
       ok: false,
       reason:
-        `源码比 dist 新（src 最新：${path.relative(root, src.latestFile)} @${stampOf(src.latest)}；` +
-        `dist 最新：${path.relative(root, dist.latestFile)} @${stampOf(dist.latest)}）`,
+        tree.wording === 'legacy'
+          ? `源码比 dist 新（src 最新：${srcLatest} @${stampOf(src.latest)}；` +
+            `dist 最新：${distLatest} @${stampOf(dist.latest)}）`
+          : `对账树「${tree.label}」源码比 dist 新（src 最新：${srcLatest} @${stampOf(src.latest)}；` +
+            `dist 最新：${distLatest} @${stampOf(dist.latest)}）`,
     };
   }
   return {
@@ -277,6 +454,24 @@ function checkGatewayDistFreshness() {
       `dist 新鲜（src 最新 @${stampOf(src.latest)} ≤ dist 最新 @${stampOf(dist.latest)}，` +
       `src ${src.count} 文件 / dist ${dist.count} 文件）`,
   };
+}
+
+/**
+ * 门④判定（只判事实，不含处置）：dist 新鲜度（src/app、packages/<pkg>/src、
+ * src/stratix-gateway 三类编译树同口径）。
+ * 任一树 stale ⇒ 整体 stale（先到先报，gateway 树排在最前 ⇒ 原口径的报错文案不变）。
+ * stale 的处置（自愈一次 + 熔断）在 runGatewayFreshnessGate（task_1797600251329_24）。
+ */
+function checkGatewayDistFreshness() {
+  const details = [];
+  for (const tree of freshnessTrees()) {
+    const outcome = checkFreshnessTree(tree);
+    if (!outcome.ok) {
+      return { ok: false, reason: outcome.reason };
+    }
+    details.push(tree.wording === 'legacy' ? outcome.detail : `对账树「${tree.label}」${outcome.detail}`);
+  }
+  return { ok: true, detail: details.join('；') };
 }
 
 // ---- 门④ 失败处置（task_1797600251329_24）：stale 先自愈一次，仍 stale 才拒启；
@@ -337,7 +532,8 @@ function writeBreakerCount(count) {
 function runGatewayFreshnessGate({ selfHeal = true } = {}) {
   console.log(
     `[start:verified] ${FRESHNESS_GATE_LABEL}：` +
-      'src/stratix-gateway ↔ dist/stratix-gateway（mtime 对账，排除 *.test.ts 与 *.spec.ts）'
+      'src/stratix-gateway ↔ dist/stratix-gateway（mtime 对账，排除 *.test.ts 与 *.spec.ts）' +
+      `；对账集合已扩到三类编译树：${freshnessTrees().map((tree) => tree.label).join('、')}`
   );
   const outcome = checkGatewayDistFreshness();
   if (outcome.ok) {
