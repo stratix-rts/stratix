@@ -115,7 +115,8 @@
  * @since v3.33（task_088）
  */
 
-import { statSync } from 'fs';
+import { spawn } from 'child_process';
+import { existsSync, realpathSync, statSync } from 'fs';
 import os from 'os';
 import path from 'path';
 
@@ -158,7 +159,12 @@ import {
   dshFixture,
   type AdapterCapabilityDeclaration,
 } from './capability';
-import { DSH_LOCAL_PROBE_BINARY, DSH_PACKAGE_NAME, DSH_VERSION_PROBE_ARGS } from './dsh-probe';
+import {
+  DSH_LOCAL_PROBE_BINARY,
+  DSH_LOCAL_PROBE_VERSION_ARGS,
+  DSH_PACKAGE_NAME,
+  DSH_VERSION_PROBE_ARGS,
+} from './dsh-probe';
 
 // dsh 的 npm 包名与安装探针参数（#224）现居 dsh-probe.ts（纯常量模块，零 import）——
 // why 拆出去：agent-detector（client 可达图）需要探针参数，而本文件拖着 node 侧依赖，
@@ -248,7 +254,297 @@ export interface DshAdapterOptions {
    *   不进 argv、不进日志、不进回执、不进事件序列化。
    */
   readonly resolveSecret?: (ref: SecretRef) => Promise<SecretRefResolution>;
+  /**
+   * **版本探针口**（@since task_1798078110915_12）—— spawn 前跑 `dsh --version` 的探针
+   * （local 运行器专用；npx 形态压根不跑 PATH 上的 dsh ⇒ 零改动）。
+   *
+   * 缺省 = 生产实现（{@link runDshVersionProbe}：真跑一次短命进程，有界超时）；
+   * 单测注入假探针 —— 单测**不真跑 dsh**（探针面与实跑面必须同源，但单测不碰真机）。
+   */
+  readonly probeVersion?: DshVersionProbe;
+  /**
+   * **node 候选目录**（@since task_1798078110915_12）—— 静默自愈时逐个试的候选（按序，
+   * 取首个探针通过者）。值 = node 可执行文件 / 含 node 的 bin 目录 / mise 版本目录。
+   *
+   * 缺省 = {@link resolveNodeCandidateSpecs} 的生产候选序
+   * （显式钉 STRATIX_DSH_NODE_BIN → mise installs/node/latest → mise installs/node/global）。
+   */
+  readonly nodeBinCandidates?: readonly string[];
+  /**
+   * **显式钉的 node**（@since task_1798078110915_12）—— 值 = node 可执行文件或含 node 的 bin 目录。
+   *
+   * 缺省 = 读环境变量 {@link DSH_NODE_BIN_ENV_VAR}（部署期开关；adapter 与 service 同进程）。
+   */
+  readonly dshNodeBin?: string;
 }
+
+/**
+ * dsh 运行时 node 的**显式钉**（环境变量名）—— 值 = node 可执行文件，或含 node 的 bin 目录。
+ *
+ * why 单独开这个开关：node 运行时解析**取决于部署环境**（PATH 上第一颗 node 是哪一版，
+ *   服务单元与开发机可能完全不同）⇒ 运维需要一个「这一条道就用这颗 node」的口子。
+ * why 在 adapter 直读环境变量（不经 adapterOptions）：这个钉是**部署期开关**
+ *   （systemd 单元 / 启动脚本的 env）⇒ adapter 与 service 同进程，直读即得；
+ *   adapterOptions 那条面是「调用方逐次配置」，语义不是同一件事，不混用。
+ */
+export const DSH_NODE_BIN_ENV_VAR = 'STRATIX_DSH_NODE_BIN';
+
+/** 版本探针的结论三态（口径见 {@link classifyVersionProbe}）。 */
+export type DshVersionProbeVerdict =
+  /** 探针吐了版本（stdout 非空）⇒ dsh 运行时可用。 */
+  | 'ok'
+  /** exit 0 且零输出 ⇒ dsh 入口整段跳过（node 运行时解析失效的那一档）。 */
+  | 'silent'
+  /** 探针失败（非 0 退出 / 超时 / 压根没起来）⇒ 不是「静默」那一档。 */
+  | 'broken';
+
+/** 版本探针的入参（**子进程视角**：env 就是这一轮真正会用的那份）。 */
+export interface DshVersionProbeInput {
+  /** 要探的可执行名（local 运行器 = PATH 上的 dsh）。 */
+  readonly binary: string;
+  /** 探针参数（`--version`；版本取 dsh 自报）。 */
+  readonly args: readonly string[];
+  /** 探针进程的环境（PATH 决定它会解析到哪颗 node）。 */
+  readonly env: Readonly<Record<string, string>>;
+  /** 探针的工作目录（缺省 = 继承本进程）。 */
+  readonly cwd?: string | undefined;
+}
+
+/** 版本探针的出参。 */
+export interface DshVersionProbeResult {
+  /** 探针的退出码（null = 被信号杀掉 / 压根没起来）。 */
+  readonly exitCode: number | null;
+  /** 探针 stdout（**有上限**，见 {@link DSH_VERSION_PROBE_OUTPUT_MAX}）。 */
+  readonly stdout: string;
+  /** 探针 stderr（有上限）。 */
+  readonly stderr: string;
+  /** 探针是否超时（超时 ⇒ 结论不可信，不当作通过）。 */
+  readonly timedOut: boolean;
+  /** 探针压根没起来的错误文案（空 = 起来了）。 */
+  readonly launchError?: string | undefined;
+}
+
+/**
+ * 版本探针端口（依赖注入；单测注入假探针 ⇒ 单测不真跑 dsh）。
+ * 生产实现 = {@link runDshVersionProbe}。
+ */
+export type DshVersionProbe = (input: DshVersionProbeInput) => Promise<DshVersionProbeResult>;
+
+/** 版本探针的超时上限（ms）—— 探针不许挂住一轮对话。 */
+export const DSH_VERSION_PROBE_TIMEOUT_MS = 5_000;
+
+/** 版本探针的单流输出捕获上限（字符）—— 内存不许无界。 */
+export const DSH_VERSION_PROBE_OUTPUT_MAX = 8_192;
+
+/** node 候选数上限 —— 候选序不许无界。 */
+export const DSH_NODE_CANDIDATE_MAX = 8;
+
+/** 错误 → 一行文案（不吞异常、不编造）。 */
+function describeProbeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * 版本探针的生产实现（真跑一次 `dsh --version`）。
+ *
+ * why 自己 spawn 而不借 runtime 的进程工厂：探针发生在 **prepare 阶段**（spawn 之前），
+ *   runtime 的工厂那时还没接手 ⇒ 探针是**独立的一次**短命进程。
+ *
+ * 边界（perf 硬约束）：
+ *   - **有界超时**（{@link DSH_VERSION_PROBE_TIMEOUT_MS}）⇒ 到点 SIGKILL，不许挂住一轮对话；
+ *   - **输出有上限**（{@link DSH_VERSION_PROBE_OUTPUT_MAX}）⇒ 内存不许无界；
+ *   - **定时器清理**（结束即 clearTimeout）⇒ 不留悬挂句柄。
+ */
+export const runDshVersionProbe: DshVersionProbe = (input) =>
+  new Promise<DshVersionProbeResult>((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let settled = false;
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(input.binary, [...input.args], {
+        env: { ...input.env },
+        ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    } catch (error) {
+      resolve({
+        exitCode: null,
+        stdout: '',
+        stderr: '',
+        timedOut: false,
+        launchError: describeProbeError(error),
+      });
+      return;
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, DSH_VERSION_PROBE_TIMEOUT_MS);
+    timer.unref?.();
+    const finish = (result: DshVersionProbeResult): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const append = (current: string, chunk: unknown): string => {
+      if (current.length >= DSH_VERSION_PROBE_OUTPUT_MAX) return current;
+      const text = typeof chunk === 'string' ? chunk : String(chunk);
+      return current + text.slice(0, DSH_VERSION_PROBE_OUTPUT_MAX - current.length);
+    };
+    child.stdout?.on('data', (chunk: unknown) => {
+      stdout = append(stdout, chunk);
+    });
+    child.stderr?.on('data', (chunk: unknown) => {
+      stderr = append(stderr, chunk);
+    });
+    child.on('error', (error: unknown) => {
+      finish({ exitCode: null, stdout, stderr, timedOut, launchError: describeProbeError(error) });
+    });
+    child.on('close', (code: number | null) => {
+      finish({ exitCode: code, stdout, stderr, timedOut });
+    });
+  });
+
+/**
+ * 版本探针结论的三态判定（纯函数；**宁窄勿宽**）。
+ *
+ *   - `ok`：stdout 非空（dsh 自报了版本）⇒ 运行时可用；
+ *   - `silent`：exit 0 且**双路零输出** ⇒ dsh 入口整段跳过（2026-12-24 真机实证的那一档：
+ *     node < 24 下 `import.meta.main` 恒 undefined ⇒ dsh 的入口段整段跳过 ⇒ 秒死零事件）；
+ *   - `broken`：其余一切（非 0 退出 / 超时 / 压根没起来 / 只有 stderr）⇒
+ *     **不是**「静默」那一档 ⇒ 按实况放行（真 spawn 会给出权威错误文案，探针不许替它编一个）。
+ *
+ * why 不把 stderr 也算「有输出」：stderr 有输出而 stdout 空 = dsh 自己有话要说
+ *   （缺凭据 / 参数非法）⇒ 那是 dsh 的错，不是 node 运行时解析的错 ⇒ 换 node 治不好它。
+ */
+export function classifyVersionProbe(result: DshVersionProbeResult): DshVersionProbeVerdict {
+  if (result.launchError !== undefined) return 'broken';
+  if (result.timedOut) return 'broken';
+  if (result.stdout.trim().length > 0) return 'ok';
+  if (result.exitCode === 0 && result.stderr.trim().length === 0) return 'silent';
+  return 'broken';
+}
+
+/** node 候选（原始取值 + 人类可读的来源标签）。 */
+export interface DshNodeCandidateSpec {
+  /** 候选来源标签（进死因文案：显式钉 / mise latest / mise global …）。 */
+  readonly label: string;
+  /** 原始取值（node 可执行文件 / 含 node 的 bin 目录 / mise 版本目录）。 */
+  readonly spec: string;
+}
+
+/** mise 数据目录（MISE_DATA_DIR → XDG_DATA_HOME/mise → ~/.local/share/mise）。 */
+function resolveMiseDataDir(env: Readonly<Record<string, string | undefined>>): string {
+  const explicit = env.MISE_DATA_DIR?.trim();
+  if (explicit !== undefined && explicit.length > 0) return explicit;
+  const xdg = env.XDG_DATA_HOME?.trim();
+  if (xdg !== undefined && xdg.length > 0) return path.join(xdg, 'mise');
+  return path.join(os.homedir(), '.local', 'share', 'mise');
+}
+
+/** 该目录里有没有 node 可执行文件。 */
+function hasNodeBinary(dir: string): boolean {
+  return existsSync(path.join(dir, process.platform === 'win32' ? 'node.exe' : 'node'));
+}
+
+/**
+ * 候选取值 → node 的 bin 目录（解析不出 ⇒ null，**不编造**）。
+ *
+ * 认三种形态：
+ *   - **版本目录**（如 `…/installs/node/26.14.0`）⇒ 取它的 `bin/`；
+ *   - **bin 目录**（含 node）⇒ 就是它；
+ *   - **可执行文件**（如 `/usr/bin/node`）⇒ 取它所在的目录（PATH 按目录找 node）。
+ *
+ * why 统一成 bin 目录：自愈的杠杆是**换 PATH 里的 node**（argv 一个字节都不动）⇒
+ *   候选必须能落成「PATH 最前那一段」。
+ */
+export function resolveNodeBinDir(spec: string): string | null {
+  const value = spec.trim();
+  if (value.length === 0) return null;
+  let isDirectory = false;
+  try {
+    isDirectory = statSync(value).isDirectory();
+  } catch {
+    return null; // 取值不在位 ⇒ 这个候选不可用（不猜、不编造）
+  }
+  let binDir: string | null = null;
+  if (isDirectory) {
+    const nested = path.join(value, 'bin');
+    if (hasNodeBinary(nested)) binDir = nested;
+    else if (hasNodeBinary(value)) binDir = value;
+  } else {
+    binDir = path.dirname(value);
+  }
+  if (binDir === null) return null;
+  try {
+    return realpathSync(binDir);
+  } catch {
+    return binDir;
+  }
+}
+
+/**
+ * 候选序（生产缺省）：**显式钉 → mise installs/node/latest → mise installs/node/global**。
+ *
+ * why latest 在 global 前面：本单要的是「**能跑 dsh 的那颗 node**」⇒ 优先最新那版
+ *   （本机 latest = 26.14.0 ⇒ `dsh --version` 自报 0.3.0-rc.4）；
+ *   global 只是兜底（且 prepare 早先那条垫 PATH 的动作用的就是它）。
+ * why 显式钉排第一：运维显式指定 ⇒ 显式优先（钉不动就落到下面两档，并在死因文案里点名）。
+ */
+export function resolveNodeCandidateSpecs(
+  env: Readonly<Record<string, string | undefined>>,
+  pinned?: string | undefined,
+): readonly DshNodeCandidateSpec[] {
+  const specs: DshNodeCandidateSpec[] = [];
+  const pin = pinned?.trim();
+  if (pin !== undefined && pin.length > 0) {
+    specs.push({ label: `显式钉 ${DSH_NODE_BIN_ENV_VAR}`, spec: pin });
+  }
+  const miseDir = resolveMiseDataDir(env);
+  specs.push({ label: 'mise installs/node/latest', spec: path.join(miseDir, 'installs', 'node', 'latest') });
+  specs.push({ label: 'mise installs/node/global', spec: path.join(miseDir, 'installs', 'node', 'global') });
+  return specs.slice(0, DSH_NODE_CANDIDATE_MAX);
+}
+
+/**
+ * 探针看到的 env（= 子进程真正会看到的那份：主进程 env 垫底 + 本轮 env 覆盖）。
+ *
+ * why PATH 要单独按 spawn-env 的优先级再算一遍（调用方 env > STRATIX_CLI_ENV > 主进程 env）：
+ *   探针面必须与实跑面**同源** —— native-preflight.ts 记着 12-21 那次真机复发
+ *   （观测腿跑错环境 ⇒ 探的是另一颗 node ⇒ 探绿实跑崩）。宁可多算一步，不许两张皮。
+ */
+function buildProbeEnv(env: Readonly<Record<string, string>>): Record<string, string> {
+  const merged: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (typeof value === 'string') merged[key] = value;
+  }
+  Object.assign(merged, env);
+  if (merged.PATH === undefined || merged.PATH.length === 0) {
+    const fromCliEnv = readCliEnvPath(process.env.STRATIX_CLI_ENV);
+    if (fromCliEnv !== null) merged.PATH = fromCliEnv;
+  }
+  return merged;
+}
+
+/** STRATIX_CLI_ENV 里显式给的 PATH（非法 JSON ⇒ 不取，与 spawn-env 同口径）。 */
+function readCliEnvPath(raw: string | undefined): string | null {
+  if (raw === undefined || raw.trim().length === 0) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      const value = (parsed as Record<string, unknown>).PATH;
+      if (typeof value === 'string' && value.length > 0) return value;
+    }
+  } catch {
+    // 不是合法 JSON ⇒ 与 spawn-env 同一口径：不注入
+  }
+  return null;
+}
+
 
 
 /**
@@ -641,6 +937,74 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
         env.PATH = inheritedPath.length > 0
           ? `${nodeBinDir}${path.delimiter}${inheritedPath}`
           : nodeBinDir;
+      }
+      // —— spawn 前版本探针 + node 运行时自愈（@since task_1798078110915_12）——
+      //   事故形态（2026-12-24 真机实证；探针 task_1798058897080_1 秒死 exit=0 存活 80ms 零事件）：
+      //   node < 24 下 dsh 的入口（lib/bin.js 用 import.meta.main 当入口）**整段跳过**
+      //   ⇒ `dsh --version` **exit 0 且零输出** ⇒ 真跑那一轮秒死、零事件、零 message。
+      //   why 探针放在 prepare（spawn 之前）：prepare 是 adapter 唯一的 IO 口子；
+      //     结论（换哪颗 node）经 env.PATH 落到真正的 spawn 上 —— **argv 一个字节都不动**。
+      //   why 只对 local 运行器探：npx 形态压根不跑 PATH 上的 dsh（跑的是 npm 拉下来的包）
+      //     ⇒ npx 形态零改动、零回退。
+      //   三态口径见 {@link classifyVersionProbe}：ok ⇒ 现行 PATH spawn 不变；
+      //     silent ⇒ 按候选序换 node 重探；broken ⇒ 按实况放行（真 spawn 给权威错误文案）。
+      if (runner === 'local') {
+        const probe = options.probeVersion ?? runDshVersionProbe;
+        const probeEnv = buildProbeEnv(env);
+        const probeInput = {
+          binary: DSH_LOCAL_BINARY,
+          args: DSH_LOCAL_PROBE_VERSION_ARGS,
+          env: probeEnv,
+          cwd: spawnOptions.cwd,
+        };
+        const first = await probe(probeInput);
+        if (classifyVersionProbe(first) === 'silent') {
+          // 静默 ⇒ 那就是「node 运行时解析失效」这一档 ⇒ 按候选序换 node 重探。
+          const specs =
+            options.nodeBinCandidates !== undefined
+              ? options.nodeBinCandidates.map((spec) => ({ label: `注入候选 ${spec}`, spec }))
+              : resolveNodeCandidateSpecs(
+                  process.env,
+                  options.dshNodeBin ?? process.env[DSH_NODE_BIN_ENV_VAR],
+                );
+          const failures: string[] = [];
+          let healedBinDir: string | null = null;
+          for (const candidate of specs) {
+            const binDir = resolveNodeBinDir(candidate.spec);
+            if (binDir === null) {
+              failures.push(`${candidate.label}=<解析不出可用 node 目录：${candidate.spec}>`);
+              continue;
+            }
+            const candidatePath = `${binDir}${path.delimiter}${probeEnv.PATH ?? ''}`;
+            const result = await probe({
+              ...probeInput,
+              env: { ...probeEnv, PATH: candidatePath },
+            });
+            const verdict = classifyVersionProbe(result);
+            if (verdict === 'ok') {
+              // 自愈：把候选 node 的 bin 目录垫到 PATH 最前 —— 真正的 spawn 就用这颗 node。
+              healedBinDir = binDir;
+              env.PATH = candidatePath;
+              break;
+            }
+            failures.push(
+              `${candidate.label}(node=${path.join(binDir, 'node')}，exit=${result.exitCode ?? '无'}，` +
+                `${verdict === 'silent' ? '零输出' : '探针失败'})`,
+            );
+          }
+          if (healedBinDir === null) {
+            // 全候选失败 ⇒ **结构化死因**（runtime 把它包成 error{code:'spawn_failed'} + 死亡来源链）
+            //   ⇒ 不许静默：这一轮「压根没起来」这件事必须带着「为什么」进事件面。
+            throw new Error(
+              'dsh 版本探针全败：dsh --version 在当前 PATH 下 exit=0 且零输出' +
+                '（node 运行时解析失效 ⇒ dsh 入口整段跳过）；候选逐条：' +
+                (failures.length > 0 ? failures.join('；') : '<没有可用候选>'),
+            );
+          }
+          // 自愈留痕：nodeBin 解析结果（canonical 的 spawn_trace 行在 runtime.ts —— 写范围外，
+          //   已走合同修订回路；这里先在同一条 journal 流里留一行同标记的 nodeBin 行）。
+          console.log(`[cli-transport] spawn_trace：kind=dsh；nodeBin=${healedBinDir}`);
+        }
       }
       if (Object.keys(env).length === 0) return spawnOptions;
       return { ...spawnOptions, env };
