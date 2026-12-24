@@ -692,6 +692,51 @@ export const LANE_TABLE: readonly LaneRule[] = Object.freeze([
 ]);
 
 /**
+ * **空闲看门狗的零产出豁免连坐上限**（@since task_1798130490415_29 · 事故 task_1798062788683_1）——
+ *   **连续**零产出豁免到第 {@link IDLE_ZERO_PRODUCTION_MAX_EXEMPTIONS} 次后，
+ *   再来一次零产出豁免 ⇒ **强制判死**（idle_timeout），不再顺延。
+ *
+ * why 需要（2026-12-24 实证，task_1798062788683_1）：
+ *   openclaw 型 worker 从执行起 **36 分钟零输出事件、工作区零变更**，看门狗每 240s 一拍，
+ *   连续 8 拍「主进程仍活；活跃子进程 1；裁决 豁免顺延」，第 9 拍才判死 idle_timeout。
+ *   ⇒ 「子进程还活着」被当成了「有人在产出」⇒ 卡死 worker 白占车道与 WIP 名额 36 分钟，
+ *   违反 owner 从严令「不要让弱模型硬等到硬超时才失败」。
+ *
+ * 口径（判死能力从不让渡）：
+ *   - 「零产出」= **输出事件 / 工作区文件变更 / 会话事件流推进**三者皆无（见
+ *     {@link advanceIdleZeroProduction} 的 produced 口径）；
+ *   - 有任一产出 ⇒ 连续计数**归零**（它还活着，且有产出 ⇒ 不连坐）；
+ *   - 计数到顶后的下一次零产出豁免 ⇒ 走既有停止链收尸（abort ⇒ runtime 杀树 ⇒ exit 143），
+ *     结算口径 `idle_timeout`（与看门狗自己的判死口径同名，便于既有分类码识别）。
+ *
+ * why 是 2：与传输层既有的豁免连坐上限（`IDLE_EXEMPTION_MAX_CONSECUTIVE = 2`）同量级 ——
+ *   给「刚好处在静默里、但确实还在动」的 worker 留两拍余量，第三拍还零产出就收尸。
+ */
+export const IDLE_ZERO_PRODUCTION_MAX_EXEMPTIONS = 2;
+
+/**
+ * 空闲看门狗的**零产出账**推进（@since task_1798130490415_29）—— 纯函数，便于单测钉死。
+ *
+ * 口径：
+ *   - `produced = true`（有产出）⇒ 连续计数归零，**永不**触发强制判死；
+ *   - `produced = false`（零产出）⇒ 连续计数 +1；
+ *   - 连续计数 > {@link IDLE_ZERO_PRODUCTION_MAX_EXEMPTIONS} ⇒ `forcedKill = true`
+ *     （⇒ 强制判死 idle_timeout）。
+ *
+ * why 单独一个函数：这条口径**只有一份真相** —— 服务侧记账、传输侧看门狗、
+ * 单测夹具都读它（写两份就迟早分叉 ⇒ 分叉了事故就复发）。
+ */
+export function advanceIdleZeroProduction(input: {
+  /** 上一拍之后的连续零产出豁免次数。 */
+  readonly previousStreak: number;
+  /** 本拍有没有产出（输出事件 / 工作区文件变更 / 会话事件流推进）。 */
+  readonly produced: boolean;
+}): { readonly streak: number; readonly forcedKill: boolean } {
+  const streak = input.produced ? 0 : input.previousStreak + 1;
+  return { streak, forcedKill: streak > IDLE_ZERO_PRODUCTION_MAX_EXEMPTIONS };
+}
+
+/**
  * **一次车道预热的结果**（@since task_1797807603173_21 · mission_1797807517607_21）——
  *   探针回执 + 处置口径（proceed / degrade-allow / reject）。
  *
@@ -9445,6 +9490,32 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     };
 
     /**
+     * 空闲看门狗的**零产出账**（@since task_1798130490415_29 · 事故 task_1798062788683_1）——
+     *   连续零产出豁免到顶 ⇒ 强制判死（idle_timeout）。
+     *
+     * 口径（判死能力从不让渡，**只收紧面不改宽面**）：
+     *   - 「有产出」= 三者任一：① 输出事件（服务侧看到的 message）；② 工作区文件变更
+     *     （传输层在工作区有新提交那一支报豁免 ⇒ 回执不带探活段 ⇒ 视作有产出）；
+     *     ③ 会话事件流推进（回执的探活结论 `aliveBy === 'session-events'` = 日志在长）；
+     *   - 三者皆无 ⇒ 本拍是**零产出豁免** ⇒ 连续计数 +1；
+     *   - 连续计数到顶（{@link IDLE_ZERO_PRODUCTION_MAX_EXEMPTIONS}）后的下一次零产出豁免
+     *     ⇒ 走既有停止链收尸（abort ⇒ runtime 杀树 ⇒ exit 143），结算口径 `idle_timeout`。
+     *
+     * why 要在服务侧再记一本账（传输层已有一层）：传输层的封顶按**体制**分档 ——
+     *   缺省体制有连豁上限，**车道体制只认顺延总时长预算**（千问/缓冲型通道那条）⇒
+     *   事故单（openclaw 型、车道体制）连顺延 8 拍、36 分钟才判死。
+     *   服务侧这一本账**与体制无关**：零产出的豁免连坐 ≤2 次 ⇒ 第 3 次强制收尸。
+     *
+     * why 不改传输层的判死契约：本账只在**服务侧**触发既有停止链，
+     *   传输层的 terminate('idle_timeout') 路径与死亡来源链结构一个字没动。
+     */
+    let idleZeroProductionStreak = 0;
+    /** 本拍之前有没有产出（输出事件）—— 每拍看门狗回执后归零。 */
+    let idleProducedSinceCheck = false;
+    /** 服务侧零产出账是否已经触发过强制判死（幂等：只收一次）。 */
+    let idleForcedKill = false;
+
+    /**
      * 空闲看门狗的裁决回执 → 记成会话事件（@since task_1797232279463_33）——
      *   why：看门狗此前只往传输层日志写一行，任务会话面看不到 ⇒ 静默期不可观测。
      *   口径：**只报事实**（静默时长 / 主进程死活 / 活跃子进程数 / 裁决），
@@ -9458,6 +9529,33 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           `；活跃子进程 ${info.activeChildren}` +
           `；裁决 ${info.action === 'kill' ? '判死 idle_timeout' : '豁免顺延'}`
       );
+      // —— 零产出账（@since task_1798130490415_29）——
+      //   只有「豁免顺延」才进账（判死那一拍已经结束了，无需再记）；
+      //   冷启动宽限窗（warming）不是豁免（挂载中 ≠ 死亡）⇒ 不进账。
+      if (info.action !== 'exempt' || info.warming !== undefined) return;
+      const produced =
+        // 工作区新提交那一支：回执不带探活段 ⇒ 提交本身就是产出。
+        info.liveness === undefined ||
+        // 输出事件（服务侧看到的 message）。
+        idleProducedSinceCheck ||
+        // 会话事件流推进 = 日志在长（②级探活判活）。
+        info.liveness.aliveBy === 'session-event';
+      const next = advanceIdleZeroProduction({
+        previousStreak: idleZeroProductionStreak,
+        produced,
+      });
+      idleZeroProductionStreak = next.streak;
+      idleProducedSinceCheck = false;
+      if (!next.forcedKill || idleForcedKill) return;
+      idleForcedKill = true;
+      recorder.step(
+        task.id,
+        '空闲看门狗强制收尸',
+        `连续 ${next.streak} 次零产出豁免（上限 ${IDLE_ZERO_PRODUCTION_MAX_EXEMPTIONS}）` +
+          `—— 零产出 + 活子进程不再顺延，判死 idle_timeout`
+      );
+      // 走既有停止链：abort ⇒ runtime 杀整棵进程树（SIGTERM ⇒ exit 143）⇒ error 事件回来。
+      activeRuns.get(task.characterId)?.controller.abort(new Error('空闲超时：零产出豁免连坐到顶'));
     };
 
     /**
@@ -9898,6 +9996,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         if (event.type === 'message') {
           output += event.text;
           roundProducedOutput = true; // 首个输出事件已产出（boot 判据的一半，@since task_1797989290139_1）
+          // 零产出账的「有产出」信号之一：输出事件（@since task_1798130490415_29）。
+          idleProducedSinceCheck = true;
           emitChunk(task.characterId, event.text); // 实时 tail 视图（task_046）：原序转发，不拦流
           noteOutputActivity(output); // 输出活动上会话面（@since task_1797232279463_33）
           applyGeneratedTitle(output); // 标题回写（task_155）：首行一完整就写回，不必等任务跑完
@@ -10067,15 +10167,20 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           recorder.outputTail(task.id, output);
           await failTaskWithRescue(
             task,
-            // 启动崩溃耗尽 ⇒ 终态失败原因以「CLI 启动崩溃：」开头（result.ts 前缀表反推
-            //   boot_crash 码；与「墙钟超时」的失败原因改道先例同一手法）。
-            bootExhausted
-              ? `${BOOT_CRASH_FAILURE_PREFIX}：${transportFailureText(task.id, event)}`
-              : transportFailureText(task.id, event),
+            // 服务侧零产出账强制收尸（@since task_1798130490415_29）：失败原因与失败码
+            //   都按「空闲超时」记（与看门狗自己的判死口径同名 ⇒ 既有分类码能识别），
+            //   传输层那边收到的仍是 abort（killTree ⇒ SIGTERM ⇒ exit 143）。
+            idleForcedKill
+              ? '空闲超时：空闲看门狗连续零产出豁免到顶，强制收尸'
+              : // 启动崩溃耗尽 ⇒ 终态失败原因以「CLI 启动崩溃：」开头（result.ts 前缀表反推
+                //   boot_crash 码；与「墙钟超时」的失败原因改道先例同一手法）。
+                bootExhausted
+                ? `${BOOT_CRASH_FAILURE_PREFIX}：${transportFailureText(task.id, event)}`
+                : transportFailureText(task.id, event),
             cwd,
             workspaceLease,
             rateLimitFailureOf(event),
-            event.code,
+            idleForcedKill ? 'idle_timeout' : event.code,
           );
           return 'settled';
         }

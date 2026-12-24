@@ -6812,3 +6812,119 @@ describe('静默期可观测：输出活动 + 空闲看门狗检查落会话事�
     expect(steps(h.sessionEvents(), '空闲看门狗检查').length).toBeGreaterThanOrEqual(1);
   });
 });
+
+/**
+ * 空闲看门狗的**零产出账**（@since task_1798130490415_29 · 事故 task_1798062788683_1）。
+ *
+ * ============ 事故形态（2026-12-24 实证）============
+ *   openclaw 型 worker 从执行起 **36 分钟零输出事件、工作区零变更**；看门狗每 240s 一拍，
+ *   连续 8 拍「主进程仍活；活跃子进程 1；裁决 豁免顺延」，第 9 拍才判死 idle_timeout。
+ *   ⇒ 「子进程还活着」被当成了「有人在产出」⇒ 卡死 worker 白占车道与 WIP 名额 36 分钟
+ *   （违反 owner 从严令「不要让弱模型硬等到硬超时才失败」）。
+ *
+ * ============ 本块钉住两条 ============
+ *   ① **零产出 + 活子进程 ⇒ 必判死**：连续零产出豁免连坐到顶（上限
+ *      {@link IDLE_ZERO_PRODUCTION_MAX_EXEMPTIONS} = 2）后的下一次零产出豁免
+ *      ⇒ 强制收尸（走既有停止链：abort ⇒ 杀整棵进程树 ⇒ exit 143），
+ *      失败原因与失败码都按「空闲超时」记（既有分类码能识别 idle_timeout）；
+ *   ② **有产出 ⇒ 不误伤**：豁免之间只要有产出（输出事件 / 工作区提交 / 会话事件流推进）
+ *      ⇒ 连续计数归零 ⇒ 不收尸，任务照旧跑完（completed）。
+ */
+describe('空闲看门狗零产出账：零产出豁免连坐到顶 ⇒ 判死 idle_timeout（有产出不误伤）', () => {
+  /**
+   * 造一个「一直活着、只在看门狗回执里出现」的脚本。
+   *
+   * why 回执里带探活段（`aliveBy: 'process-tree'`）：那正是事故形态 ——
+   *   探活判活来自**进程树**（子进程还活着），不是会话事件流（会话面没在长）。
+   */
+  const idleExemptScript = (options: {
+    /** 连着报几次「豁免顺延」回执。 */
+    readonly exemptions: number;
+    /** 在第几次豁免**之前**吐一条产出（message）—— 有产出 ⇒ 连续计数归零。 */
+    readonly produceBefore?: number;
+    /** 收尾口径：'abort' = 等服务侧强制收尸；'done' = 正常跑完。 */
+    readonly finish: 'abort' | 'done';
+  }): Script =>
+    async function* script(record: SpawnRecord): AsyncGenerator<TransportEvent> {
+      const signal = record.options?.signal;
+      for (let i = 0; i < options.exemptions; i++) {
+        if (options.produceBefore === i) {
+          yield { type: 'message', text: 'worker 在推进' };
+        }
+        record.options?.onIdleCheck?.({
+          pid: 4242,
+          silenceMs: 240_000,
+          rootAlive: true,
+          activeChildren: 1,
+          action: 'exempt',
+          liveness: {
+            verdict: 'alive',
+            aliveBy: 'process-tree',
+            tiers: [
+              {
+                tier: 'process-tree',
+                verdict: 'alive',
+                detail: '主进程活着，名下有 1 个产出型子进程',
+              },
+            ],
+          },
+        });
+      }
+      if (options.finish === 'done') {
+        yield { type: 'done', exitCode: 0, text: '干完了', sessionId: null };
+        return;
+      }
+      // 等服务侧零产出账强制收尸（abort）⇒ 照既有口径吐 error{aborted}。
+      await new Promise<void>((resolve) => {
+        if (signal?.aborted === true) {
+          resolve();
+          return;
+        }
+        signal?.addEventListener('abort', () => resolve(), { once: true });
+      });
+      yield { type: 'error', code: 'aborted', message: 'aborted' };
+    };
+
+  test('① 零产出 + 活子进程：连续零产出豁免连坐到顶 ⇒ 判死（失败码 idle_timeout）', async () => {
+    const h = makeHarness({
+      withSessions: true,
+      // 三拍零产出豁免：第 3 拍越过连坐上限（2）⇒ 强制收尸。
+      scripts: [idleExemptScript({ exemptions: 3, finish: 'abort' })],
+    });
+    assign(h, '零产出的活子进程');
+    await flush();
+
+    expect(h.settled).toHaveLength(1);
+    expect(h.settled[0]).toMatchObject({ status: 'failed' });
+    // 失败码按「空闲超时」记（与看门狗自己的判死口径同名 ⇒ 既有分类码识别得到）。
+    expect(h.settled[0].output).toContain('空闲超时');
+    expect(taskFailureCode({ status: 'failed', output: h.settled[0].output })).toBe('idle_timeout');
+    // 留证：会话面有一条「空闲看门狗强制收尸」。
+    const forced = h
+      .sessionEvents()
+      .filter((event) => event.type === 'step')
+      .map((event) => event.payload)
+      .filter((payload) => payload.label === '空闲看门狗强制收尸');
+    expect(forced).toHaveLength(1);
+  });
+
+  test('② 有产出的豁免不误伤：产出把连续计数归零 ⇒ 不收尸，任务照旧跑完', async () => {
+    const h = makeHarness({
+      withSessions: true,
+      // 第 2 拍豁免之前先吐一条产出 ⇒ 连续计数归零 ⇒ 三拍都不到连坐上限。
+      scripts: [idleExemptScript({ exemptions: 3, produceBefore: 1, finish: 'done' })],
+    });
+    assign(h, '有产出的豁免');
+    await flush();
+
+    expect(h.settled).toHaveLength(1);
+    expect(h.settled[0]).toMatchObject({ status: 'completed' });
+    // 没有强制收尸的留证。
+    const forced = h
+      .sessionEvents()
+      .filter((event) => event.type === 'step')
+      .map((event) => event.payload)
+      .filter((payload) => payload.label === '空闲看门狗强制收尸');
+    expect(forced).toHaveLength(0);
+  });
+});
