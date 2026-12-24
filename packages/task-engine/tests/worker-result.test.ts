@@ -20,11 +20,13 @@ import {
   PULL_TASK_FAIL_REASON_CODES,
   PIPELINE_STAGE_DELIVERED,
   PIPELINE_STAGE_NEEDS_COPILOT,
+  pendingBlockingQuestionOfTask,
   pipelineAfterDelivery,
   pipelineAfterFail,
   pipelineAfterQuestion,
   pipelineAfterQuestionTimeout,
   pipelineAfterRoundEnd,
+  pipelineAfterSteerAnswer,
   QUESTION_TIMEOUT,
   WORKER_EXITED_WITHOUT_RESULT,
   WORKER_RESULT_OUTPUT_TAIL_CODE_POINTS,
@@ -520,5 +522,41 @@ describe('worker-result：迁包边界（错误码逐字 / 枚举完整 / 拒绝
       'stale_round',
       'task_not_found',
     ]);
+  });
+});
+
+describe('worker-result：任务侧阻塞提问状态位（mission_1798043221356_38 · 判据单源）', () => {
+  const asked = { text: '落点 src/hud 不在合同的 allowedPaths 里，能扩域吗？', askedAt: NOW };
+
+  /** running + needs_copilot + 挂着提问 = 位挂起（走 pipelineAfterQuestion 这条置位路径造）。 */
+  const blocked = (patch: Partial<CharacterTask> = {}): CharacterTask =>
+    heldTask({ pipeline: pipelineAfterQuestion({ stage: 'implementing', attempts: 1 }, asked, true), ...patch });
+
+  it('提问置位后位即挂起：running + needs_copilot + 非空问题 ⇒ 返回那段提问', () => {
+    expect(pendingBlockingQuestionOfTask(blocked())).toEqual(asked);
+  });
+
+  it('裁决解除后位即落下：steer 回答清了提问键、阶段回 implementing ⇒ null（无死状态位）', () => {
+    const cleared = pipelineAfterSteerAnswer(blocked().pipeline);
+    expect(cleared).toEqual({ stage: 'implementing', attempts: 1 });
+    expect(pendingBlockingQuestionOfTask({ ...blocked(), pipeline: cleared })).toBeNull();
+  });
+
+  it('其余一律不算：非 running / 无 pipeline / 阶段词表外 / 空正文 / undefined 任务', () => {
+    expect(pendingBlockingQuestionOfTask(blocked({ status: 'queued' }))).toBeNull();
+    expect(pendingBlockingQuestionOfTask(blocked({ status: 'completed' }))).toBeNull();
+    expect(pendingBlockingQuestionOfTask(blocked({ status: 'failed' }))).toBeNull();
+    expect(pendingBlockingQuestionOfTask(blocked({ pipeline: undefined }))).toBeNull();
+    expect(
+      pendingBlockingQuestionOfTask(
+        blocked({ pipeline: { stage: 'implementing', attempts: 1, question: asked } }),
+      ),
+    ).toBeNull();
+    expect(
+      pendingBlockingQuestionOfTask(
+        blocked({ pipeline: { stage: 'needs_copilot', attempts: 1, question: { ...asked, text: '   ' } } }),
+      ),
+    ).toBeNull();
+    expect(pendingBlockingQuestionOfTask(undefined)).toBeNull();
   });
 });

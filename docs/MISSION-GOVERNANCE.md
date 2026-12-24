@@ -1644,6 +1644,17 @@ failed 交付也进未并回清单（`src/stratix-gateway/mcp/tools/governance.t
   这条闭环。回执未到前 worker 不硬写，也不无限期干等：把阻塞点如实写进交付报告；
 - 提问被裁决后（改名 `.answered` 归档）`pendingQuestions` 自动回落为空数组 ⇒ 空数组 = 没有待裁决提问。
 
+**任务侧状态位（@since task_1798143989943_23 · 合同提问可见性）**：提问有**两条读数**，各钉一半 ——
+  `pending_questions` 是**工作区盘面文件**（`.stratix-scratch/contract-question.json`）的实时读数，
+  worker 写下提问文件的第一拍就看得见，不必等泵拾取；`stratix_task_status` 另回显**任务记录**上的
+  派生位 `blocked`（恒有键，true / false）与 `pending_question` 段（正文 / assumption / asked_at；
+  位没挂 = null，不用判 undefined）。位判据**只有一份**：`@stratix/task-engine` 的
+  `pendingBlockingQuestionOfTask`（任务在办 + `pipeline.stage = needs_copilot` + 非空问题正文），
+  读口只投影、不另写口径（抄一份必然漂）。职责链各一段：`pipelineAfterQuestion` 置位 →
+  父会话读 status 直接可见（不再只能等 needs-you 汇总）→ `pipelineAfterSteerAnswer`（或泵回执
+  归档清位）解除。两条读数对账：文件已答而位仍挂 = 泵还没拍到清位那一拍。这一步是**读面扩列**：
+  status 的入参、错误码与其余工具一律不动，任务相位不新增（仍六态）。
+
 **边界（逐字保留的既有行为）**：
 
 - 工具面零变更：`stratix_task_question` / `stratix_task_steer` 的入参、返回、错误码一律不动，
