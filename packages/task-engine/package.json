@@ -1,7 +1,6 @@
 {
   "name": "@stratix/task-engine",
   "version": "0.1.0",
-  "private": true,
   "description": "Pure TypeScript task and mission domain engine",
   "main": "dist/cjs/index.js",
   "types": "dist/cjs/index.d.ts",
