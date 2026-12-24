@@ -1,7 +1,8 @@
 /**
  * 文件职责：`stratix_delivery_merge` 落盘侧（service/delivery-merge-node.ts）两处守卫 +
- *   同树幂等的守卫套件（task_1797523891956_9 · detached HEAD 拒绝合并 + 同树 already_merged）。
- * 钉住五件事：
+ *   同树幂等 + 门零幂等先走 / 拒收信封修复线索的守卫套件（task_1797523891956_9 · detached
+ *   HEAD 拒绝合并 + 同树 already_merged；task_1798154863587_1 · 幂等门先走 + 修复线索）。
+ * 钉住六件事：
  *   1. **detached HEAD 拒绝合并** —— HEAD 不在任何分支上（游离头）⇒ failed，死因写明
  *      「HEAD 不在分支上（detached at <sha>），现场不清洗」；**不产提交**（全仓提交数不变）、
  *      HEAD 不动、没有任何引用指向新提交（实证 2026-12-18 00:07：发版部署把项目根置于
@@ -15,12 +16,18 @@
  *   4. **判定顺序** —— detached 守卫在 dirty 守卫**之前**（游离头 + tracked 改动 ⇒ 死因写
  *      detached）；同树判定在 dirty 守卫**之后**（同树 + tracked 改动 ⇒ dirty_tree）；
  *   5. **判不了 ≠ 判没了** —— 探针崩了（status null）⇒ failed、scene=null，不猜。
+ *   6. **幂等门先走 + 拒收信封带修复线索**（task_1798154863587_1）—— 主根 detached +
+ *      未配回落根时先问幂等再拒：已并回（merge-base 祖先 / 同树）⇒ already_merged
+ *      （门零不再拦在幂等门前面，completed 交付收割死锁就此解除）；真未并回 ⇒ failed
+ *      死因写明 STRATIX_DELIVERY_MERGE_DEV_CHECKOUT 与一行修复指引；
+ *      **配了回落根的正路不受影响**（⑦⑧⑨⑩⑪⑫ 照旧，守卫语义一条不松）。
  * 禁止事项：不打桩 git —— 判据必须真跑一遍；fixture 全在 mkdtemp 临时仓里造，且全程
  *   plumbing（hash-object / read-tree / commit-tree / update-ref + 临时索引 GIT_INDEX_FILE）——
  *   测试自身不 checkout / reset / stash 任何树（游离头用直写 .git/HEAD 造，**不碰任何 ref**），
  *   不碰本仓。
  *
  * @since task_1797523891956_9
+ * @since task_1798154863587_1 · 门零幂等先走 + 拒收信封带回落根变量名与修复线索
  */
 
 import { execFileSync, spawnSync } from 'child_process';
@@ -337,5 +344,81 @@ describe('delivery_merge 两处守卫 + 同树幂等（task_1797523891956_9）',
     expect(receipt.detail).toContain('主根 detached at');
     expect(receipt.detail).toContain(fx.dev);
     expect(git(fx.dev, ['rev-parse', 'HEAD'])).toBe(fx.base);
+  });
+
+  /* ══ 幂等门先走 + 拒收信封带修复线索（@since task_1798154863587_1 · 死锁缺口单） ══ */
+
+  test('⑬ 幂等门先走：主根 detached + 未配回落根，交付内容已上基线（主根 ff 后同树）⇒ already_merged（不再被门零拦死）', async () => {
+    const fx = makeFallbackFixture(dirs);
+    // 现场复刻 mission_1798150263573_30 死锁形态：交付早已并回 master（dev 上手工 no-ff 合并），
+    // 主检出 ff 到新 master（发版部署照旧把主根留在 detached HEAD）—— 台账里这条 completed
+    // 交付重发 stratix_delivery_merge，旧口径死在门零，幂等门（门三同树）走不到。
+    git(fx.dev, ['merge', '--no-ff', '--no-edit', 'autopilot/task_1']);
+    const newMaster = git(fx.dev, ['rev-parse', 'master']);
+    fs.writeFileSync(path.join(fx.main, '.git', 'HEAD'), `${newMaster}\n`); // 主检出 ff（直写，零 stash）
+    const refsBefore = git(fx.main, ['for-each-ref', '--format=%(refname)']);
+    const node = createDeliveryMergeNode({ cwd: fx.main, timeoutMs: 15_000 }); // 不配 fallbackCwd
+    const receipt = await node.merge({ branch: 'autopilot/task_1', baseCommit: fx.base, headCommit: fx.deliveryHead });
+    // 幂等门先走：交付头树 == 主根 HEAD 树 ⇒ already_merged（门零拒收不再拦在幂等门前面）。
+    expect(receipt.outcome).toBe('already_merged');
+    expect(receipt.mergeCommit).toBeNull();
+    // 主根零污染：HEAD 不动、零引用变化（幂等判定零副作用）。
+    expect(git(fx.main, ['rev-parse', 'HEAD'])).toBe(newMaster);
+    expect(git(fx.main, ['for-each-ref', '--format=%(refname)'])).toBe(refsBefore);
+    expect(git(fx.main, ['stash', 'list'])).toBe('');
+  });
+
+  test('⑬b 幂等门先走（门二形状）：主根 detached + 未配回落根，交付分支 tip 就是基线 ⇒ merge-base 祖先先走', async () => {
+    const fx = makeFallbackFixture(dirs);
+    // 无新提交的交付（分支 tip == baseCommit）：merge-base --is-ancestor 判祖先 ⇒ already_merged。
+    git(fx.main, ['update-ref', 'refs/heads/autopilot/noop', fx.base]);
+    const refsBefore = git(fx.main, ['for-each-ref', '--format=%(refname)']);
+    const node = createDeliveryMergeNode({ cwd: fx.main, timeoutMs: 15_000 });
+    const receipt = await node.merge({ branch: 'autopilot/noop', baseCommit: fx.base });
+    expect(receipt.outcome).toBe('already_merged');
+    expect(receipt.mergeCommit).toBeNull();
+    expect(receipt.detail).toBeNull(); // 门二形状：幂等回执不带同树 detail（与 mergeIn 门二同款）
+    expect(git(fx.main, ['rev-parse', 'HEAD'])).toBe(fx.base);
+    expect(git(fx.main, ['for-each-ref', '--format=%(refname)'])).toBe(refsBefore);
+  });
+
+  test('⑬c 幂等门先走（同树变体）：主根 detached + 未配回落根，交付分支树 == 主根 HEAD 树 ⇒ already_merged', async () => {
+    const fx = makeFallbackFixture(dirs);
+    // 主根 detached 停在 base；交付分支 autopilot/same 的树与 base 树同树（信封不带 headCommit
+    // ⇒ 探针退回分支自身，与 ②b 同口径）⇒ 门三同尺先走。
+    const node = createDeliveryMergeNode({ cwd: fx.main, timeoutMs: 15_000 });
+    const receipt = await node.merge({ branch: 'autopilot/same', baseCommit: fx.base });
+    expect(receipt.outcome).toBe('already_merged');
+    expect(receipt.mergeCommit).toBeNull();
+    expect(receipt.detail).toContain('同树');
+    expect(git(fx.main, ['rev-parse', 'HEAD'])).toBe(fx.base);
+    expect(fs.existsSync(path.join(fx.dev, 'delivered.txt'))).toBe(false);
+  });
+
+  test('⑭ 拒收信封带修复线索：主根 detached + 未配回落根 + 真未并回 ⇒ failed，死因写明变量名与修复指引', async () => {
+    const fx = makeFallbackFixture(dirs);
+    const commitsBefore = commitCount(fx.main);
+    const refsBefore = git(fx.main, ['for-each-ref', '--format=%(refname)']);
+    const node = createDeliveryMergeNode({ cwd: fx.main, timeoutMs: 15_000 });
+    const receipt = await node.merge({ branch: 'autopilot/task_1', baseCommit: fx.base, headCommit: fx.deliveryHead });
+    expect(receipt.outcome).toBe('failed');
+    expect(receipt.mergeCommit).toBeNull();
+    // 死因既写 detached（守卫语义不变），也写回落根变量名与一行修复指引（不再只甩 detached）。
+    expect(receipt.detail).toContain('detached');
+    expect(receipt.detail).toContain('不在分支上');
+    expect(receipt.detail).toContain('STRATIX_DELIVERY_MERGE_DEV_CHECKOUT');
+    expect(receipt.detail).toContain('回落根未配置');
+    expect(receipt.detail).toContain('重启');
+    // 现场不清洗：主根 HEAD 不动、零提交、零引用变化。
+    expect(receipt.scene).toBe(fx.main);
+    expect(git(fx.main, ['rev-parse', 'HEAD'])).toBe(fx.base);
+    expect(commitCount(fx.main)).toBe(commitsBefore);
+    expect(git(fx.main, ['for-each-ref', '--format=%(refname)'])).toBe(refsBefore);
+    expect(git(fx.main, ['stash', 'list'])).toBe('');
+    // 反向钉：同场景配了回落根走正门 —— 守卫语义没有被幂等先走放宽。
+    const okNode = createDeliveryMergeNode({ cwd: fx.main, fallbackCwd: fx.dev, timeoutMs: 15_000 });
+    const okReceipt = await okNode.merge({ branch: 'autopilot/task_1', baseCommit: fx.base, headCommit: fx.deliveryHead });
+    expect(okReceipt.outcome).toBe('merged');
+    expect(okReceipt.scene).toBe(fx.dev);
   });
 });
