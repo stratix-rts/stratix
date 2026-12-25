@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gemini 素体 v1 对照页</title>
+<style>
+body{font:14px/1.6 system-ui,sans-serif;max-width:1280px;margin:24px auto;padding:0 16px;color:#242631;background:#f7f5ef}h1,h2{line-height:1.25}table{border-collapse:collapse;width:100%;background:#fff}th,td{border:1px solid #cdd0d5;padding:8px;text-align:left;vertical-align:top}th{background:#e8ebef}code{overflow-wrap:anywhere}img{display:block;max-width:100%;height:auto;image-rendering:pixelated;background:#f7eeda;margin:8px 0 20px}.note{color:#555b66}
+</style>
+</head>
+<body>
+<h1>Gemini 素体 v1 对照页</h1>
+<p>任务：<code>task_1798174781449_6</code>；日期：2026-12-25。</p>
+<p><strong>Gemini 标准 4 帧 + 特写 4 帧完成；hunyuan v2 wave 标准/特写返修完成。</strong> 四次收费生成全部成功，实扣合计 <strong>8 灵感值</strong>，最终同账号余额 <strong>598</strong>。</p>
+<h2>Gemini 并排对照</h2>
+<table>
+<thead><tr><th>key</th><th>标准 sheet（640×128）</th><th>特写 sheet（1280×256）</th><th>帧数</th><th>标准/特写色板指纹</th><th>provenance 摘要</th><th>状态</th></tr></thead>
+<tbody><tr><td>gemini</td><td><code>sprites/gemini/v1/sheet.png</code><br><a href="../gemini/v1/sheet.png">查看</a></td><td><code>sprites/gemini/v1/closeup/sheet.png</code><br><a href="../gemini/v1/closeup/sheet.png">查看</a></td><td>4 + 4</td><td><code>206b57e01554d153</code><br><code>0d316c874a48250a</code></td><td><code>i2i</code> 双参考，主参考优先；<code>fanart-gemini-zipzippipe-1.webp</code> + <code>fanart-gemini-zipzippipe-2.webp</code>；梗鲸站收录（ZipZipPipe 宇宙设定），同人版权归原画师；仅内部使用/风格参考，衍生物不标 CC0。官方相似度中：蓝青紫渐变和小型四芒星发饰呼应 Gemini sparkle，未直接嵌入官方 logo。</td><td>完成；<a href="../gemini/v1/meta.json">meta</a> · <a href="../gemini/v1/provenance.json">provenance</a></td></tr></tbody>
+</table>
+<h3>标准档：idle / arms / walk / wave</h3>
+<img src="../gemini/v1/sheet.png" alt="Gemini 标准档四帧" width="640" height="128">
+<h3>特写档：idle / arms / walk / wave</h3>
+<img src="../gemini/v1/closeup/sheet.png" alt="Gemini 特写档四帧" width="1280" height="256">
+<h2>生产规格</h2>
+<ul><li>标准单帧 160×128、sheet 640×128；特写单帧 320×256、sheet 1280×256。</li><li>人物约 120/240px 高，脚底基线 (80,124)/(160,248)。</li><li>每档 32 色、无抖动；单帧从量化 sheet 切出。</li><li>参考仓与 sprites 源仓只读；参考图未复制进交付树；视觉自查已实际执行。</li></ul>
+<h2>灵感值逐笔清单</h2>
+<table><thead><tr><th>序号</th><th>操作</th><th>角色/档位</th><th>generationId</th><th>预检余额</th><th>实扣</th><th>结果</th></tr></thead><tbody>
+<tr><td>1</td><td>image_to_image</td><td>Gemini／标准档</td><td><code>Ab65LPs2xZUbZykftjn3sIhckc5t-ZR2FhSjgB9Vq_z4j13saztAcJVnG3di5wOwHpzXkSVy</code></td><td>606</td><td>2</td><td>COMPLETED；目验通过</td></tr>
+<tr><td>2</td><td>image_to_image</td><td>Gemini／特写档</td><td><code>ASu1x0gXPumAQfDkldtc1zezZe292w7mSBIlBLc2RSijh14yuFSn2X_lVkzHuVf54aAKeyDi</code></td><td>604</td><td>2</td><td>COMPLETED；目验通过</td></tr>
+<tr><td>3</td><td>image_to_image</td><td>hunyuan／wave 标准</td><td><code>AbO49OCsoluw7TXn6na4FqxjKE1ybmfVboxMjEHRPlR5iy7LOnToiVyL6QozVNOY6BONQFGf</code></td><td>602</td><td>2</td><td>COMPLETED；手部完整</td></tr>
+<tr><td>4</td><td>image_to_image</td><td>hunyuan／wave 特写</td><td><code>AUtWt-mt7H_AOKLBpNj8Z8n0QmAgTVBKAEL5I-T0lncU-bOYYfC33y-Z23tGT8_aBHFVx8DN</code></td><td>600</td><td>2</td><td>COMPLETED；手部完整</td></tr>
+</tbody></table>
+<p><strong>合计 8；Gemini 4，hunyuan 返修 4；最终余额 598。</strong> 首次素材高度校验失败未创建任务、未扣费。</p>
+<h2>hunyuan v2 wave 返修摘要</h2>
+<ul><li>原因：owner 目验原特写 sheet 第 4 帧手部裁断；父会话确认内容 bbox 未触边，判定生成源姿态缺陷。</li><li>新指纹：标准 <code>a810296188ea2613</code>，特写 <code>fff875caa8e118d9</code>。</li><li>两档五指、手掌、手腕完整；原 idle/arms/walk 单帧哈希不变，sheet 前三帧区域逐像素一致。</li><li>完整记录：<a href="../hunyuan/v2/provenance.json">hunyuan v2 provenance</a> 的 <code>repairs</code>。</li></ul>
+</body>
+</html>
