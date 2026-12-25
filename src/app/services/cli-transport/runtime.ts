@@ -772,7 +772,8 @@ export const DEATH_EVIDENCE_EXIT_DETAIL_TIMEOUT_MS = 1000;
  * why 是 4：静态口径的**最小安全值** —— idle-child-activity 合约①以 30ms 窗口抽查 90ms 静默
  *   （3 个整窗的顺延都必须放行），预算 < 4 × 窗口会在第 4 个整窗到点时误杀。真机口径：
  *   dsh 类 CLI 在长推理间隙里保持本地 worker 活着是**健康形态**，4 个整窗 ≈ 12 分钟
- *   （core 缺省窗口 180s = DEFAULT_TASK_IDLE_TIMEOUT_MS，src/core/types.ts）的宽限
+ *   （core 缺省窗口 900s = 派单面推荐缺省 RECOMMENDED_IDLE_TIMEOUT_MS，
+ *   src/app/services/idle-timeout-default.ts）的宽限
  *   远大于任何已知的子代理静默间隔，又远小于 1 小时的 wall-clock 上限。
  */
 export const IDLE_EXEMPTION_SILENCE_FACTOR = 4;
@@ -2114,6 +2115,33 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
      */
     let runOutputEventCount = 0;
 
+    /**
+     * **静默思考期**（@since task_1798216534317_33）—— 首个输出事件**之前**的那段静默。
+     *
+     * 口径（「idle 计时从首个输出事件起算」的落地，需求 2a）：
+     *   - 思考期**开启**时 ⇒ idle 看门狗**不计时**：定时器改挂「思考期上限」那一拍，
+     *     不挂「静默窗口」那一拍（摸底期的静默不占 idle）；
+     *   - 首个真实输出到达 ⇒ 思考期**立即结束** ⇒ idle 窗口从**那一刻**起算；
+     *   - 思考期上限到点仍无输出 ⇒ 思考期结束 ⇒ 按既有口径**立即裁决**
+     *     （零产出硬顶 / 探活双条件 ⇒ 真挂死照旧收尸 —— 判死能力从不让渡）。
+     *
+     * why 需要它：国产思考型模型（glm/qwen/minimax/DeepSeek）「雷霆大思考」——
+     *   读源码摸底阶段可能十几分钟不吐流式输出；旧口径把这段静默当 idle
+     *   ⇒ 摸底期 worker 被误杀（零交付整轮浪费）。缺省**不启用** ⇒ 传输层行为逐字不变。
+     */
+    const thinkingGraceMs = effective.thinkingGraceMs;
+    let thinkingPhaseOpen =
+      thinkingGraceMs !== undefined && Number.isFinite(thinkingGraceMs) && thinkingGraceMs > 0;
+
+    /**
+     * **静默思考期的剩余时长**（ms）—— null = 不在思考期（没配 / 已出首个输出 / 已过上限）。
+     * 口径：与 {@link coldStartRemainingMs} 同形 —— 从 **spawn 时刻**起算、**绝对有界**。
+     */
+    const thinkingRemainingMs = (): number | null => {
+      if (!thinkingPhaseOpen) return null;
+      const remaining = (thinkingGraceMs as number) - (Date.now() - startedAt);
+      return remaining > 0 ? remaining : null;
+    };
 
     /**
      * **冷启动宽限窗的剩余时长**（ms；@since task_1797483518554_3）——
@@ -2172,6 +2200,16 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       idleTimer = undefined;
       // 到点即「已触发」—— 无论最终裁决是杀还是豁免顺延（R5 死亡来源链的计时器状态）。
       idleTimerFired = true;
+      // —— 静默思考期到点（@since task_1798216534317_33）——
+      //   这一拍是「思考期上限」而不是「静默窗口」：思考期结束 ⇒ 往下照既有口径**立即裁决**
+      //   （零产出硬顶 / 探活双条件 ⇒ 真挂死照旧收尸，判死能力从不让渡）。
+      if (thinkingPhaseOpen) {
+        thinkingPhaseOpen = false;
+        logger(
+          `[cli-transport] 静默思考期上限 ${thinkingGraceMs}ms 到点（首个输出仍未到）—— ` +
+            `思考期结束，按既有 idle 口径立即裁决（真挂死照旧收尸）`
+        );
+      }
       const pid = currentPid();
       // 有效 idle 窗口：回调只会被「窗口为正」时挂上的定时器触发；防御性窄化（effective 属性
       //   不收窄，且下面 extendExitDrain/顺延路径还要复用同一个数）。
@@ -2596,6 +2634,11 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
      *
      * @param delayOverride 到期点覆盖（ms）—— 冷启动宽限那一路用它把下一拍**对齐到宽限窗末尾**
      *   （否则「窗口内每整窗一拍」会把总时长拖过窗口一点点）。
+     *
+     * 静默思考期（@since task_1798216534317_33 · 计时接线补完于 task_1798219418614_44）：
+     *   思考期**开着**时 idle 窗口**不计时**
+     *   ⇒ 定时器改挂「思考期上限」那一拍（绝对有界，从 spawn 时刻起算）。
+     *   首个真实输出一到 ⇒ 思考期关闭 ⇒ 下面照 idle 窗口那一拍计时（摸底期的静默不占预算）。
      */
     const restartIdleWindow = (delayOverride?: number): void => {
       if (idleTimer !== undefined) clearTimeout(idleTimer);
@@ -2608,7 +2651,10 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         effective.idleTimeoutMs > 0
       ) {
         idleEverArmed = true;
-        idleTimer = setTimeout(onIdleDeadline, delayOverride ?? effective.idleTimeoutMs);
+        // 思考期优先：idle 不计时 ⇒ 下一拍 = 思考期上限（到点仍无输出 ⇒ 按既有口径立即裁决）。
+        const thinking = thinkingRemainingMs();
+        const delay = thinking !== null ? thinking : delayOverride ?? effective.idleTimeoutMs;
+        idleTimer = setTimeout(onIdleDeadline, delay);
       }
     };
 
@@ -2618,6 +2664,9 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       // 首 token 到了 ⇒ 冷启动宽限窗立即失效（@since task_1797483518554_3）。
       //   只有**真实输出**才置真；初始化那次记账（无参调用）不算首 token。
       if (markFirstOutput) sawFirstOutput = true;
+      // 首个真实输出到了 ⇒ **静默思考期立即结束**（@since task_1798216534317_33 · R2 补完 task_1798219418614_44）：
+      //   idle 窗口从这一刻起算（摸底期的静默不占产出后的静默预算）。
+      if (markFirstOutput) thinkingPhaseOpen = false;
       // 输出活动 = 「它还活着」的正面证据 ⇒ 连续豁免计数与顺延起点归零
       // （@since task_1797427668153_26 · R2 返修）。
       idleExemptStreak = 0;

@@ -149,6 +149,7 @@ import { manifestForKind } from '../../../app/services/cli-transport/manifest';
 // （sandbox-whitelist.ts 是它的实现处；抄一份必然漂 ⇒ 派单收得下、沙箱却不开洞）。
 import { checkExtraWritablePath } from '../../../app/services/cli-transport/sandbox-whitelist';
 import { REFERENCE_FILE_FLAG_KINDS } from '../../../app/services/cli-transport/transport';
+import { RECOMMENDED_IDLE_TIMEOUT_MS } from '../../../app/services/idle-timeout-default';
 import type { SqliteDatabaseLike } from '../../../app/services/persistence/game-save-dao';
 import {
   loadRunReceiptByIdempotencyKey,
@@ -183,7 +184,6 @@ import {
 import {
   AGENT_KINDS,
   DEFAULT_INSTANCE_ID,
-  DEFAULT_TASK_IDLE_TIMEOUT_MS,
   DEFAULT_TASK_MAX_OUTPUT_EVENTS,
   DEFAULT_TASK_TIMEOUT_MS,
   MAX_TASKS,
@@ -213,6 +213,7 @@ import { McpToolError, toToolResult } from '../envelope';
 import type { McpHost, McpWipBase, ToolSpec } from '../types';
 
 import { breakerGateBlock } from './breaker-gate';
+
 import {
   CHARACTER_NOT_IN_ACTIVE_INSTANCE,
   guardCharacter,
@@ -2363,7 +2364,7 @@ const taskAssignToolBase: ToolSpec = {
     '边界：每个角色串行执行（并发 1），入队即返回、不等执行完。timeout_ms 是这条任务每轮 CLI 执行的超时，',
     '首轮与计划批准后的续段都按该值计时，超时判失败；缺省 600000（⚠ 沙箱真实任务请显式传 ≥1800000，否则大概率超时误杀），上限 3600000；',
     '回执回显这条任务的实际生效值，未显式传 timeout_ms 时受理回执与 stratix_task_status 任务详情另带 timeout_default_warning 说明（显式传值时零警告）。',
-    'idle_timeout_ms 是连续无输出判死阈值：缺省不启用（保持旧行为）；传 0 启用推荐默认 180000ms，正整数表示自定义阈值。',
+    `idle_timeout_ms 是连续无输出判死阈值：缺省不启用（保持旧行为）；传 0 启用推荐默认 ${RECOMMENDED_IDLE_TIMEOUT_MS}ms，正整数表示自定义阈值。`,
     '改道授权（@since task_1798037696563_18；缺省档 @since task_1798051473178_18 翻成**拒收**）：点名角色忙（在办深度到上限）时**缺省不派单**（invalid_arguments / details.reason=reroute_rejected / 零副作用，错误消息与 details.occupants 点名「谁占着」）；要改道必须显式授权 allow_reroute=true（或 reroute_policy=allow_reroute）—— 授权后仍走按池均衡，回执**第一行** reroute_notice 明示「点名 X 已改道到 Y」，并带 requested_character（请求的角色）/ landed_character（实际落到的角色）/ reroute_reason（为什么改道）三个字段；没改道时不带这三把键。reroute_policy=queue 让本单留在点名角色排队；编组 units 钉死点名角色时改道一律不许（details.reason=reroute_blocked_by_mission_units，不做 opt-in 例外）。',
     'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；claude-code 池显式传入低于 2000 的值会被抬升为 2000（合法长任务实证下限，task_1797584415990_20：400 条 ≈ 26 分钟即截杀）；超额以 output_budget_exceeded 失败。回执回显生效值。',
     'fanout 是扇出前成本预估与两道闸的合同段（@since task_1797908333930_10）：受理时按「缓存命中 / 未命中」两档单价估出这一扇出大约要花多少（回执 fanout_cost_estimate 回显，预估数字同时落进 usage 账本，可经 stratix_usage_list 查「当时预估 vs 后续实耗」）。两档单价缺省 7000 / 98000 token（需求监测第 6 期 §5 实测量级：缓存命中只读回 7k、未命中新写 98k），可逐单覆盖。',
@@ -2445,7 +2446,7 @@ const taskAssignToolBase: ToolSpec = {
         minimum: 0,
         maximum: MAX_TASK_IDLE_TIMEOUT_MS,
         description:
-          '连续无输出判死阈值（毫秒）。缺省不启用；传 0 使用推荐默认 180000；正整数为自定义阈值，上限 3600000。',
+          `连续无输出判死阈值（毫秒）。缺省不启用；传 0 使用推荐默认 ${RECOMMENDED_IDLE_TIMEOUT_MS}；正整数为自定义阈值，上限 3600000。`,
       },
       max_output_events: {
         type: 'integer',
@@ -2737,7 +2738,7 @@ const taskAssignToolBase: ToolSpec = {
       requestedIdleTimeout === undefined
         ? undefined
         : requestedIdleTimeout === 0
-          ? DEFAULT_TASK_IDLE_TIMEOUT_MS
+          ? RECOMMENDED_IDLE_TIMEOUT_MS
           : requestedIdleTimeout;
     const maxOutputEvents =
       requestedMaxOutputEvents === undefined

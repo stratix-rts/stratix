@@ -24,10 +24,12 @@ import type {
 import type { SpawnOptions, TransportEvent } from '../services/cli-transport/transport';
 import {
   createTaskService,
+  DEFAULT_THINKING_GRACE_MS,
   LANE_QWEN_COLD_START_GRACE_MS,
   LANE_QWEN_IDLE_BUDGET_MS,
   LANE_QWEN_IDLE_THRESHOLD_MS,
   LANE_QWEN_PING_PROMPT,
+  type TaskServiceDeps,
   type TaskTransportFactory,
 } from '../services/task-service';
 
@@ -143,7 +145,7 @@ interface Harness {
 const harnessStops: Array<() => void> = [];
 let idSeq = 0;
 
-function makeHarness(scripts: Script[]): Harness {
+function makeHarness(scripts: Script[], deps: Partial<TaskServiceDeps> = {}): Harness {
   resetBus();
   const store = createStore();
   store.setState((state) => ({
@@ -164,6 +166,7 @@ function makeHarness(scripts: Script[]): Harness {
     createTransport: factory,
     taskManager: manager,
     logger: (line) => lines.push(line),
+    ...deps,
   });
   return {
     service,
@@ -371,5 +374,28 @@ describe('TaskService 车道：预热探针 + 池容量 + 冷启动宽限', () =
     void first;
     void second;
     void third;
+  });
+
+  /**
+   * ⑦ 静默思考期接线（@since task_1798219418614_44 · R2）：
+   *   - 执行体缺省 ⇒ spawn 参数带 `thinkingGraceMs = DEFAULT_THINKING_GRACE_MS`（900s）；
+   *   - 服务级派单参数（`deps.thinkingGraceMs`）显式给 ⇒ **赢过**缺省；
+   *   - 键缺省不传时传输层不看门狗计时口径不变（transport 层的钉子见
+   *     `src/app/services/cli-transport/__tests__/idle-thinking-grace.test.ts`）。
+   */
+  test('⑦ 静默思考期接线：缺省 900s 落到 spawn 参数；服务级派单参数赢过缺省', async () => {
+    const h = makeHarness([scripted(DONE)]);
+    h.start();
+
+    const task = h.seed('ch-plain', '普通车道的活');
+    await waitFor(() => h.statusOf(task.id) === 'completed', '任务收尾');
+    expect(h.calls[0]?.options?.thinkingGraceMs).toBe(DEFAULT_THINKING_GRACE_MS);
+
+    // 服务级派单参数显式给 ⇒ 赢过执行体缺省（缺省 900s ⇒ 给 120s）。
+    const h2 = makeHarness([scripted(DONE)], { thinkingGraceMs: 120_000 });
+    h2.start();
+    const task2 = h2.seed('ch-plain', '服务级点名思考期');
+    await waitFor(() => h2.statusOf(task2.id) === 'completed', '任务收尾');
+    expect(h2.calls[0]?.options?.thinkingGraceMs).toBe(120_000);
   });
 });

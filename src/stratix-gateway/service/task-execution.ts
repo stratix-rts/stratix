@@ -786,6 +786,10 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     provideMemoContext: deps.provideMemoContext,
     timeoutMs: deps.timeoutMs,
     idleTimeoutMs: deps.idleTimeoutMs,
+    // 静默思考期宽限（@since task_1798219418614_44 · R2）：网关派单参数 → 执行体 → transport
+    //   的一条同构接线（与上面 idleTimeoutMs 同形）。缺省不传 ⇒ 执行体用自己的缺省
+    //   （DEFAULT_THINKING_GRACE_MS = 900s）；给了 0 / 非正数 ⇒ 不启用（思考期不存在）。
+    ...(deps.thinkingGraceMs !== undefined ? { thinkingGraceMs: deps.thinkingGraceMs } : {}),
     maxOutputEvents: deps.maxOutputEvents,
     // 失败现场保存只在 Node 执行环接真实实现；显式注入优先（单测 / 嵌入方可替换）。
     rescueTaskArtifacts:
