@@ -6632,6 +6632,26 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
+   * 承接位那条通道**此刻还在冷却**吗（@since task_1798184214849_30 延后相位改道覆盖）。
+   *
+   * 判据：熔断器里那条通道 `status === 'open'`（限流封着）**且** 冷却还没到点。
+   * why 判冷却到点而不只看 status：`open` 要等下一次准入才转 half_open，而这里要答的是
+   *   「此刻派下去会不会立刻死」—— 冷却到点就还能试通（half-open 试通名额）⇒ 不算封着。
+   * why 读 list() 而不是 stateOf()：stateOf 会把没碰过的 kind 也建出通道（读口带写副作用），
+   *   没建过的通道 = 没封过（活的）。
+   */
+  const laneStillCooling = (characterId: string): boolean => {
+    const character = deps.getState().characters.find((item) => item.id === characterId);
+    const kind = character?.agentKind ?? null;
+    if (kind === null) return false;
+    const channel = breaker.list().find((item) => item.kinds.includes(kind));
+    if (channel === undefined) return false;
+    const view = channel.view;
+    if (view.status !== 'open') return false;
+    return view.cooldownUntil > breakerNow();
+  };
+
+  /**
    * 延后档改道留痕（@since task_1798172878894_1）。
    *
    * why 文案带 `事件=mission_deferred_reroute` 标记：① 与延后档扫描标记（`mission_deferred`）
@@ -6672,6 +6692,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     if (mission.phase === 'pending' && !port.decideMission) {
       logger(
         `[task-service] 延后档自动改道未成（编组 ${mission.id}）：端口未接确认门，延后档保守不改派，编组保持延后（pending）`
+      );
+      return;
+    }
+    // 延后档的「承接位车道是否还活着」闸（@since task_1798184214849_30 延后相位改道覆盖）：
+    //   承接位的通道还在冷却封着 ⇒ **不派单** —— 派下去也是当场限流死 ⇒ 编组又延后回去
+    //   （延后 → 改道 → 再延后的乒乓，且每次都白耗一个角色）。
+    // why 判「冷却是否到点」而不是 status === 'open'：熔断态的 'open' 要等下一次准入才转
+    //   half_open，而这里要答的是「此刻派下去会不会立刻死」—— 冷却到点就还能试通（half-open 试通）。
+    // why 只看承接位那一条通道：改道的意义就是换一个还活着的通道实例；封着就等（编组保持 pending），
+    //   不硬派 —— 与「没有可接角色 / 派单被拒 ⇒ 保持 pending（不谎报、不硬派）」同一纪律。
+    if (mission.phase === 'pending' && laneStillCooling(choice.characterId)) {
+      logger(
+        `[task-service] 延后档自动改道未成（编组 ${mission.id}）：承接位角色 ${choice.characterId} 的车道还在冷却（限流封着）⇒ 不派单，编组保持延后（pending）`
       );
       return;
     }

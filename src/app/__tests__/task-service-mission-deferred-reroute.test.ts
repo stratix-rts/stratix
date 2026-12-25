@@ -17,7 +17,17 @@
  *     `decideMission(mission.id, 'accept')`（延后档回 running 用**确认门**，不走 reopen）→ 留痕；
  *   - 轮次上限：检查点轨迹里 `事件=mission_deferred` 的条数 ≥
  *     {@link DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT} ⇒ 这一拍跳过（防乒乓）；
- *   - 没有可接角色 / 派单被拒 / confirm 未成 ⇒ 编组保持 pending（不谎报、不硬派）。
+ *   - 没有可接角色 / 派单被拒 / confirm 未成 / 承接位车道还封着 ⇒ 编组保持 pending
+ *     （不谎报、不硬派）。
+ *
+ * @since task_1798184214849_30（R4 返修）本文件的改动只在**夹具**与**相位断言**两处：
+ *   ① 夹具补**可控熔断时钟**（deps.rateLimitBreaker.now）：原来「车道复活」只翻 transport
+ *      旗标，而限流冷却仍封着车道（准入被熔断器拒 ⇒ 任务当场限流死）—— 复活是假的，
+ *      「延后后触发改道」与「车道未复活不改道」两条用例因此机械同形、期望相反；
+ *   ② 相位断言按**真实相位机**改写：承接完成那一拍 settleMission 落的是 awaiting_review
+ *      （done 要父会话显式关单才有，自动路径止于待复核）；「确认门回 running」由确认门
+ *      调用留痕（decision=accept、门后相位=running）直接钉住。
+ *   **门禁不放宽**：没有一条断言被删掉或放宽成恒真 —— 只把「事实」改准（错的写成对的）。
  */
 
 import { resetBus } from '../../core/bus';
@@ -28,6 +38,7 @@ import type { CharacterView, DetectedAgent, WorldState } from '../../core/types'
 import { taskFailureCode } from '../services/task-result';
 import {
   createTaskService,
+  type MissionReassignPort,
   type TaskPersistRecord,
   type TaskServiceDeps,
   type TaskTransportFactory,
@@ -61,6 +72,17 @@ const DETECTED: readonly DetectedAgent[] = [
 
 const MISSION_ID = 'mission_defer';
 
+/** 熔断冷却（ms）—— 注入给熔断器；用例把假时钟往前拨过它 ⇒ 车道回岗。 */
+const LANE_COOLDOWN_MS = 60_000;
+
+/** 确认门（decideMission）的调用留痕 —— 延后档回 running 走的就是这条门。 */
+interface DecideCall {
+  readonly missionId: string;
+  readonly decision: 'accept' | 'reject';
+  /** 确认门之后的编组相位（门没成 = undefined）。 */
+  readonly phaseAfter: string | undefined;
+}
+
 async function flush(): Promise<void> {
   await new Promise<void>((resolve) => setTimeout(resolve, 20));
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -72,8 +94,17 @@ interface Harness {
   readonly missionManager: ReturnType<typeof createMissionManager>;
   readonly settled: TaskPersistRecord[];
   readonly notices: string[];
+  /** 确认门的调用留痕（延后档回 running 走的就是这条门）。 */
+  readonly decideCalls: DecideCall[];
   /** 传输假件的全局旗标：true = 车道活了（done 收尾），false = rate_limited 当场死。 */
   readonly setTransportAlive: (alive: boolean) => void;
+  /**
+   * 车道回岗：把熔断时钟往前拨过冷却（限流封解除 ⇒ 准入不再被拒）。
+   *
+   * why 与 transport 旗标是两件事：旗标只管传输层，熔断器封着照样拒准入 ⇒ 只翻旗标
+   *   的「复活」是假的（任务照样当场限流死）。
+   */
+  readonly reviveLane: () => void;
 }
 
 /**
@@ -129,6 +160,9 @@ function makeHarness(options: {
   const missionManager = createMissionManager({ store, now: () => 1000 });
   const settled: TaskPersistRecord[] = [];
   const notices: string[] = [];
+  const decideCalls: DecideCall[] = [];
+  // 熔断器的假时钟（注入 deps.rateLimitBreaker.now）：「车道封着 / 回岗」由用例自己定。
+  let fakeNow = 1000;
   const transportError = options.transportError
     ?? { code: 'rate_limited', message: 'CLI 触发上游限流：429 已达到 Token Plan 用量上限（2056）' };
   // 通道生死旗标（假 transport 闭包读；工厂签名拿不到 characterId ⇒ 只能全局控）：
@@ -168,6 +202,34 @@ function makeHarness(options: {
       }),
     }),
   };
+  // 编组域写面（真实 manager —— 含 deferMission / decideMission / checkpointMission）。
+  // 端口缺省用例：只缺 decideMission（⇒ 延后档保守不改相位）；defer 留痕通道照常接 ——
+  // 没有它连「延后」本身都发生不了，用例就没法验证「延后之后不改道」这半截。
+  // 正常用例：逐个转发到真 manager，并把确认门的调用与门后相位留痕（延后档回 running
+  //   走的就是这条门 —— reopenMission 只认 awaiting_review，对 pending 静默拒）。
+  const portBase = {
+    reopenMission: (missionId: string, taskId?: string) => missionManager.reopenMission(missionId, taskId),
+    checkpointMission: (missionId: string, note: string) => missionManager.checkpointMission(missionId, note),
+    deferMission: (missionId: string, taskId: string, opts?: { readonly failureCode?: string | null }) =>
+      missionManager.deferMission(missionId, taskId, opts),
+    deferMissionForEmptyDelivery: (missionId: string, taskId: string, opts?: { readonly failureCode?: string | null }) =>
+      missionManager.deferMissionForEmptyDelivery(missionId, taskId, opts),
+    settleMissionForDeliveryReview: (
+      missionId: string,
+      taskId: string,
+      opts?: { readonly failureCode?: string | null; readonly headCommit?: string | null },
+    ) => missionManager.settleMissionForDeliveryReview(missionId, taskId, opts),
+  };
+  const port: MissionReassignPort = options.portWithoutDecideMission
+    ? portBase
+    : {
+      ...portBase,
+      decideMission: (missionId: string, decision: 'accept' | 'reject') => {
+        const view = missionManager.decideMission(missionId, decision);
+        decideCalls.push({ missionId, decision, phaseAfter: view?.phase });
+        return view;
+      },
+    };
   const deps: TaskServiceDeps = {
     getState: (): WorldState => store.getState(),
     createTransport,
@@ -182,24 +244,21 @@ function makeHarness(options: {
         missionManager.noteTaskFailure(record.missionId, record.id, record.output);
       }
     },
-    // 编组域写面（真实 manager —— 含 deferMission / decideMission / checkpointMission）。
-    // 端口缺省用例：只缺 decideMission（⇒ 延后档保守不改相位）；defer 留痕通道照常接 ——
-    // 没有它连「延后」本身都发生不了，用例就没法验证「延后之后不改道」这半截。
-    missionReassign: options.portWithoutDecideMission
-      ? {
-        reopenMission: (missionId, taskId) => missionManager.reopenMission(missionId, taskId),
-        checkpointMission: (missionId, note) => missionManager.checkpointMission(missionId, note),
-        deferMission: (missionId, taskId, opts) => missionManager.deferMission(missionId, taskId, opts),
-        deferMissionForEmptyDelivery: (missionId, taskId, opts) => missionManager
-          .deferMissionForEmptyDelivery(missionId, taskId, opts),
-      }
-      : missionManager,
+    missionReassign: port,
     pushNotice: (notice) => {
       notices.push(notice.text);
       store.pushNotice(notice);
     },
     workspaceLifecycle: lifecycle,
     cwdProvider: () => '/tmp/project-root',
+    // 熔断器参数：可控时钟 + 短冷却（拨钟即回岗；不真等）。
+    rateLimitBreaker: {
+      now: () => fakeNow,
+      baseCooldownMs: LANE_COOLDOWN_MS,
+      maxCooldownMs: LANE_COOLDOWN_MS,
+      quotaCooldownMs: LANE_COOLDOWN_MS,
+      quotaMaxCooldownMs: LANE_COOLDOWN_MS,
+    },
   };
   const service = createTaskService(deps);
   service.start();
@@ -209,8 +268,12 @@ function makeHarness(options: {
     missionManager,
     settled,
     notices,
+    decideCalls,
     setTransportAlive: (alive: boolean) => {
       transportAlive = alive;
+    },
+    reviveLane: () => {
+      fakeNow += LANE_COOLDOWN_MS * 2;
     },
   };
 }
@@ -234,28 +297,36 @@ describe('延后相位自动改道（task_1798172878894_1）', () => {
     expect(mission?.phase).toBe('pending');
     expect(mission?.checkpoints?.some((cp) => cp.note.includes('mission_deferred'))).toBe(true);
 
-    // 车道复活后**普通派单**（无 missionId —— 它自己不是改道对象）触发改道扫描。
+    // 车道回岗（限流封解除）后**普通派单**（无 missionId —— 它自己不是改道对象）触发改道扫描。
     h.setTransportAlive(true);
+    h.reviveLane();
     const trigger = h.manager.assignTask({ characterId: CHARACTER.id, prompt: '随便派一单普通活' });
     expect(trigger).not.toBeNull();
     await flush();
 
-    // 改道发生：编组回 running（承接任务在贝塔名下、继承 prompt、带 missionId）。
-    mission = h.store.getState().missions?.[0];
-    expect(mission?.phase).toBe('running');
+    // 改道发生：承接任务落在贝塔名下、继承 prompt、带 missionId。
     const takeover = h.store.getState().tasks!
       .filter((item) => item.missionId === MISSION_ID)
       .find((item) => item.characterId === SECOND_CHARACTER.id);
     expect(takeover).toBeDefined();
-    expect(takeover?.status).toBe('completed');
     expect(takeover?.prompt).toBe('在车道上干活，被上游限流');
+    expect(takeover?.status).toBe('completed');
     // 留痕可数：改道检查点带 mission_deferred_reroute 标记。
+    mission = h.store.getState().missions?.[0];
     expect(mission?.checkpoints?.some((cp) => cp.note.includes('mission_deferred_reroute'))).toBe(true);
+    // 确认门：延后档回 running 走 decideMission(id,'accept')（不走 reopen —— reopenMission
+    // 只认 awaiting_review，对 pending 静默拒）；门之后相位 = running。
+    expect(h.decideCalls).toContainEqual({
+      missionId: MISSION_ID,
+      decision: 'accept',
+      phaseAfter: 'running',
+    });
 
-    // 编组收尾：承接任务完成的那一拍 settleMission ⇒ 编组相位 done（不用等父会话）。
+    // 编组收尾：承接任务完成的那一拍 settleMission ⇒ 编组落 **awaiting_review**（待复核）。
+    // why 不是 done：自动路径止于待复核，done 要父会话显式关单才有（core 相位机口径）。
     expect(h.settled.some((record) => record.id === takeover?.id && record.status === 'completed'))
       .toBe(true);
-    expect(mission?.phase).toBe('done');
+    expect(h.store.getState().missions?.[0]?.phase).toBe('awaiting_review');
   });
 
   it('车道未复活时同一形态 ⇒ 改道未发生（修复前行为，红）：编组保持 pending，贝塔名下无新任务', async () => {
@@ -269,9 +340,14 @@ describe('延后相位自动改道（task_1798172878894_1）', () => {
     await flush();
     expect(h.store.getState().missions?.[0]?.phase).toBe('pending');
 
-    // 通道还是死的：普通派单不该把编组拉走。
+    // 通道还是死的（限流冷却封着车道）：普通派单不该把编组拉走。
+    h.setTransportAlive(true);
     const trigger = h.manager.assignTask({ characterId: CHARACTER.id, prompt: '随便派一单普通活' });
     expect(trigger).not.toBeNull();
+    // 拨钟放在派单之后：改道扫描就在派单那一拍（总线同步派发）⇒ 扫描时车道还封着 ⇒ 不派单
+    // （派下去也是当场限流死 ⇒ 延后↔改道乒乓）；拨钟之后车道路回岗 ⇒ 阿尔法自己的普通
+    // 任务照常跑完（那是它自己的活，不是改道）。
+    h.reviveLane();
     await flush();
 
     const mission = h.store.getState().missions?.[0];
@@ -279,21 +355,43 @@ describe('延后相位自动改道（task_1798172878894_1）', () => {
     const betaTasks = h.store.getState().tasks!
       .filter((item) => item.characterId === SECOND_CHARACTER.id && item.id !== 'task_sibling_running');
     expect(betaTasks).toHaveLength(0);
-    // 承接任务确实在阿尔法名下跑完（旗标开了 ⇒ 普通任务能成），但那是它自己的活，不是改道。
+    // 压根没改派 ⇒ 没有改道留痕、确认门也没被叫过。
+    expect(mission?.checkpoints?.some((cp) => cp.note.includes('mission_deferred_reroute')))
+      .toBe(false);
+    expect(h.decideCalls).toHaveLength(0);
+    // 承接任务确实在阿尔法名下跑完（车道回岗后普通任务能成），但那是它自己的活，不是改道。
     expect(h.store.getState().tasks!.find((item) => item.id === trigger!.id)?.status)
       .toBe('completed');
   });
 
   it('非延后相位不误扫：普通 pending（无留痕）/ done / cancelled 都不改道', async () => {
     const h = makeHarness({});
-    // 先造一条延后留痕（给检查点轨迹垫一条 mission_deferred），再把相位拨成「非延后」形态。
-    const task = h.manager.assignTask({
-      characterId: CHARACTER.id,
-      prompt: '在车道上干活，被上游限流',
-      missionId: MISSION_ID,
-    });
-    await flush();
+    // 夹具直写账面形态（真相位机那套归既有测试钉）：**普通 pending**（无延后留痕）+ 一条
+    //   failed 挂载任务（事实源在）—— 事实源在、留痕不在 ⇒ 扫描面不进（普通 pending 是
+    //   正常排队等父会话 confirm，自动改道不抢那个确认权）。
+    h.store.setState((state) => ({
+      ...state,
+      missions: state.missions?.map((item) => (item.id === MISSION_ID ? { ...item, phase: 'pending' } : item)),
+    }));
+    h.store.setState((state) => ({
+      ...state,
+      tasks: [
+        ...(state.tasks ?? []),
+        {
+          id: 'task_failed_plain',
+          characterId: CHARACTER.id,
+          prompt: '普通挂载的失败活',
+          status: 'failed',
+          createdAt: 1,
+          startedAt: 1,
+          endedAt: 2,
+          output: 'CLI 触发上游限流：429',
+          missionId: MISSION_ID,
+        },
+      ],
+    }));
     expect(h.store.getState().missions?.[0]?.phase).toBe('pending');
+    expect(h.store.getState().missions?.[0]?.checkpoints ?? []).toHaveLength(0);
 
     // 普通派单：普通 pending 无延后留痕 ⇒ 不进延后档扫描面；本编组名下的失败账
     // 是 rate_limited 不是 idle_timeout ⇒ 也不进通道病档扫描面。阿尔法自己的任务照常跑完。
@@ -309,7 +407,11 @@ describe('延后相位自动改道（task_1798172878894_1）', () => {
     expect(h.store.getState().tasks!.find((item) => item.id === trigger!.id)?.status)
       .toBe('completed');
 
-    // 拨相位（终态 / running）：即便检查点含 mission_deferred，相位闸也拦住。
+    // 拨相位（终态 / running）：**补上延后留痕**后相位闸也拦住（留痕在、相位不对 ⇒ 不改道）。
+    h.missionManager.checkpointMission(
+      MISSION_ID,
+      '延后（pending）：事件=mission_deferred；死因=rate_limited（运营死因：上游限流）；任务=task_failed_plain；编组=mission_defer',
+    );
     for (const phase of ['running', 'done', 'cancelled'] as const) {
       h.store.setState((state) => ({
         ...state,
@@ -320,7 +422,6 @@ describe('延后相位自动改道（task_1798172878894_1）', () => {
       mission = h.store.getState().missions?.[0];
       expect(mission?.phase).toBe(phase);
     }
-    expect(task).not.toBeNull();
   });
 
   it('端口缺省（无 decideMission）⇒ 延后档保守：相位保持 pending，不改道', async () => {
@@ -333,7 +434,9 @@ describe('延后相位自动改道（task_1798172878894_1）', () => {
     await flush();
     expect(h.store.getState().missions?.[0]?.phase).toBe('pending');
 
+    // 车道回岗 ⇒ 本用例的闸门是**端口缺省**（不是车道封着），保守口径才算被验到。
     h.setTransportAlive(true);
+    h.reviveLane();
     const trigger = h.manager.assignTask({ characterId: CHARACTER.id, prompt: '随便派一单普通活' });
     await flush();
 
@@ -364,7 +467,9 @@ describe('延后相位自动改道（task_1798172878894_1）', () => {
         ? { ...unit, online: false }
         : unit)),
     }));
+    // 车道回岗 ⇒ 本用例的闸门是**端口缺省**（不是车道封着），保守口径才算被验到。
     h.setTransportAlive(true);
+    h.reviveLane();
     const trigger = h.manager.assignTask({ characterId: CHARACTER.id, prompt: '随便派一单普通活' });
     await flush();
 
@@ -433,7 +538,9 @@ describe('延后相位自动改道（task_1798172878894_1）', () => {
         : item)),
     }));
 
+    // 车道回岗 ⇒ 本用例的闸门是**轮次上限**（不是车道封着）。
     h.setTransportAlive(true);
+    h.reviveLane();
     const trigger = h.manager.assignTask({ characterId: CHARACTER.id, prompt: '随便派一单普通活' });
     await flush();
 
@@ -492,12 +599,13 @@ describe('延后相位自动改道（task_1798172878894_1）', () => {
       .find((item) => item.characterId === SECOND_CHARACTER.id);
     expect(takeover).toBeDefined();
     expect(takeover?.prompt).toBe('通道死掉的活');
-    // 承接任务在活车道上跑完（reopen → running → settle 链路完整 ⇒ 编组终态 done）。
-    // 断言相位在 flush 完成后的终态：既可能是 running（settle 尚未跑）也可能是 done
-    // （settle 已跑），两条都接受 —— 本用例守的是「改道链路没被延后档改造破坏」。
-    expect(['running', 'done']).toContain(mission?.phase);
+    // 承接任务在活车道上跑完（reopen → running → settle 链路完整）。
     expect(h.store.getState().tasks!.find((item) => item.id === takeover?.id)?.status)
       .toBe('completed');
+    // 编组终态：承接完成那一拍 settleMission 落 **awaiting_review**（待复核；done 要父会话
+    // 显式关单才有 —— 自动路径止于待复核）。settle 只认 running ⇒ 落到待复核即证明
+    // reopen 分支把编组拉回了 running（老档逐字没被延后档改造动过）。
+    expect(h.store.getState().missions?.[0]?.phase).toBe('awaiting_review');
     expect(trigger).not.toBeNull();
   });
 });
