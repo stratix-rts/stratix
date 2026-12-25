@@ -16,6 +16,11 @@
  *   ② **真授权零变化**：「动 X」「改 X 实现」「修改 X」「扩展 X」照旧进
  *      declared_path、照旧产矛盾告警（降噪不许降过头）。
  *
+ * R2 追加（@since task_1798202406040_41）：词表补齐后实测仍有**同类漏判** ——
+ *   「不准改 X」「不能改 X」「无需改 X」在两侧仍被判成授权句 ⇒ 补进
+ *   PROHIBITION_PHRASES_R2（硬禁令「不准 / 不能」+ 无需授权「无需 / 不必 /
+ *   不用 / 不需要」），两侧镜像同源。
+ *
  * 仓视图是**夹具**（不出仓、不 spawn git）：本模块是纯判定层。
  */
 
@@ -56,6 +61,29 @@ const PROHIBITION_PHRASES: readonly string[] = [
   '勿动',
   '禁止修改',
   '不许改',
+];
+
+/**
+ * R2 补齐的否定禁令句式（@since task_1798202406040_41）。
+ *
+ * why 这一簇：R1 把「不要改 / 不许动 / 不要动 / 不得改 / 勿动」补进词表后，实测
+ *   **「不准改 X」「不能改 X」在两侧仍被判成授权句** ⇒ 与本文件要钉的事故形态
+ *   完全同类（禁令句 ⇒ 必动触点 ⇒ 落点在 forbiddenPaths 内时反判「合同自相
+ *   矛盾」⇒ 诱导扩 forbidden 红线）。
+ * why 分两类，语义都是「**不是授权**」：① 硬禁令（不准 / 不能）；② 无需授权
+ *   （无需 / 不必 / 不用 / 不需要 —— 「无需改 X」不是落点，判成落点同样是误报）。
+ */
+const PROHIBITION_PHRASES_R2: readonly string[] = [
+  '不准改',
+  '不准动',
+  '不能改',
+  '不能动',
+  '无需改',
+  '无需修改',
+  '不必改',
+  '不必动',
+  '不用改',
+  '不需要新增',
 ];
 
 /** 真授权句式词表（降噪不许降过头：这几种照旧是落点）。 */
@@ -125,6 +153,43 @@ describe('① 否定禁令句式 = 零告警（不进 declared_path / 不产矛�
     const reads = extractDeclaredReadReferences([text]).map((entry) => entry.token);
     expect(writes).toEqual(['src/stratix-gateway/mcp/tools/deliverable-intent.ts']);
     expect(reads).toEqual([CONFLICT_PATH]);
+  });
+
+  it('★ R2 补齐簇：「不准改 / 不能改 / 无需改 …」一律不进 declared_path（红线留痕）', () => {
+    for (const phrase of PROHIBITION_PHRASES_R2) {
+      const text = `**${phrase} \`${CONFLICT_PATH}\`**（并行在途单占用）`;
+      expect(extractDeclaredPathTokens([text])).toEqual([]);
+      const reads = extractDeclaredReadReferences([text]);
+      expect(reads.map((entry) => entry.token)).toEqual([CONFLICT_PATH]);
+      expect(reads[0].redline).toBe(true);
+    }
+  });
+
+  it('★ R2 补齐簇：禁令句落在 forbiddenPaths 内 ⇒ 零矛盾告警（不诱导扩红线）', () => {
+    for (const phrase of PROHIBITION_PHRASES_R2) {
+      const gap = findContractAcceptanceGaps({
+        verificationCommands: [],
+        requirementTexts: [`**${phrase} \`${CONFLICT_PATH}\`**（并行在途单占用）`],
+        repo: makeRepoView({ [CONFLICT_PATH]: 'export interface Foo {}\n' }),
+        allowedPaths: [],
+        forbiddenPaths: [CONFLICT_PATH],
+      });
+      expect(gap.touchPoints.map((point) => point.path)).not.toContain(CONFLICT_PATH);
+      expect(gap.forbiddenConflicts).toEqual([]);
+      expect(gap.uncovered).toEqual([]);
+      expect(gap.suggestedAllowedPaths).toEqual([]);
+    }
+  });
+
+  it('★ R2 补齐簇不许吞真落点：同句里真授权的路径照旧进 declared_path', () => {
+    const text =
+      `不准改 \`${CONFLICT_PATH}\`，但请修改 \`src/stratix-gateway/mcp/tools/deliverable-intent.ts\``;
+    expect(extractDeclaredPathTokens([text]).map((entry) => entry.token)).toEqual([
+      'src/stratix-gateway/mcp/tools/deliverable-intent.ts',
+    ]);
+    expect(extractDeclaredReadReferences([text]).map((entry) => entry.token)).toEqual([
+      CONFLICT_PATH,
+    ]);
   });
 });
 

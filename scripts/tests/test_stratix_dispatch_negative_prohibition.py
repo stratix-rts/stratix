@@ -15,6 +15,11 @@
      ⇒ 路径落 readPaths（不是授权），不判写语义；
   ② 真授权提及（动 X / 改 X / 修改 X / 扩展 X）⇒ 照旧落 writePaths（零变化）。
 
+R2 追加（@since task_1798202406040_41）：词表补齐后实测仍有**同类漏判** ——
+「不准改 X」「不能改 X」「无需改 X」在本侧仍落 writePaths ⇒ 补进
+PROHIBITION_PHRASES_R2（硬禁令「不准 / 不能」+ 无需授权「无需 / 不必 / 不用 /
+不需要」），与 MCP 侧 NEGATIVE_PROHIBITION_STEMS 逐字同源。
+
 跑法（零第三方依赖，python3 直接跑）：
     python3 scripts/tests/test_stratix_dispatch_negative_prohibition.py
 """
@@ -40,6 +45,26 @@ PROHIBITION_PHRASES = (
     "勿动",
     "禁止修改",
     "不许改",
+)
+
+# R2 补齐的否定禁令句式（@since task_1798202406040_41）。
+#
+# why 这一簇：R1 补齐「不要改 / 不许动 / 不要动 / 不得改 / 勿动」后，实测
+#   **「不准改 X」「不能改 X」在本侧仍落 writePaths** ⇒ 与本套件要钉的事故形态
+#   完全同类（禁令句被判写语义 ⇒ 触发「写范围未覆盖」/ 自相矛盾告警）。
+# why 分两类，语义都是「不是授权」：① 硬禁令（不准 / 不能）；② 无需授权
+#   （无需 / 不必 / 不用 / 不需要 —— 「无需改 X」不是落点，判成写语义同样是误报）。
+PROHIBITION_PHRASES_R2 = (
+    "不准改",
+    "不准动",
+    "不能改",
+    "不能动",
+    "无需改",
+    "无需修改",
+    "不必改",
+    "不必动",
+    "不用改",
+    "不需要新增",
 )
 
 # 真授权句式词表（降噪不许降过头：这几种照旧是写语义落点）。
@@ -71,6 +96,30 @@ def test_prohibition_keeps_sibling_authorization():
     """同一行里禁令与授权各判各的：禁令的降读，授权的照旧判写。"""
     split = dispatch.split_deliverable_paths(
         f"不要改 `{CONFLICT_PATH}`，但请修改 `src/stratix-gateway/mcp/tools/deliverable-intent.ts`")
+    assert split["writePaths"] == ["src/stratix-gateway/mcp/tools/deliverable-intent.ts"], split
+    assert split["readPaths"] == [CONFLICT_PATH], split
+
+
+def test_prohibition_phrases_r2_are_not_write_semantics():
+    """R2 补齐簇（不准 / 不能 / 无需 / 不必 / 不用 / 不需要）⇒ 一律不判写语义。"""
+    for phrase in PROHIBITION_PHRASES_R2:
+        split = dispatch.split_deliverable_paths(_sentence(phrase))
+        assert split["writePaths"] == [], (phrase, split)
+        assert split["readPaths"] == [CONFLICT_PATH], (phrase, split)
+
+
+def test_prohibition_phrases_r2_are_not_reported_as_uncovered():
+    """R2 补齐簇 ⇒ 不进「写范围未覆盖」清单（不触发自相矛盾告警）。"""
+    for phrase in PROHIBITION_PHRASES_R2:
+        uncovered, _warnings = dispatch.find_uncovered_deliverable_entries(
+            _sentence(phrase), allowed_paths=["src/stratix-gateway/mcp/tools/**"])
+        assert uncovered == [], (phrase, uncovered)
+
+
+def test_prohibition_r2_keeps_sibling_authorization():
+    """R2 补齐簇不许吞真落点：同句里真授权的路径照旧判写。"""
+    split = dispatch.split_deliverable_paths(
+        f"不准改 `{CONFLICT_PATH}`，但请修改 `src/stratix-gateway/mcp/tools/deliverable-intent.ts`")
     assert split["writePaths"] == ["src/stratix-gateway/mcp/tools/deliverable-intent.ts"], split
     assert split["readPaths"] == [CONFLICT_PATH], split
 
