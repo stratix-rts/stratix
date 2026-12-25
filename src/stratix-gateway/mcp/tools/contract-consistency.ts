@@ -2287,7 +2287,7 @@ export function formatContractAcceptanceWarning(gap: ContractAcceptanceGap): str
         + '本预检不把它们计入差集、不判「合同自相矛盾」、也不建议补进 allowedPaths'
         + '（即便它们落在 forbiddenPaths 内也**不构成**合同自相矛盾）：',
     );
-  for (const advisory of gap.impactAdvisories) {
+    for (const advisory of gap.impactAdvisories) {
       lines.push(
         `  · 影响面：${advisory.path}（成因：${advisory.kind}；证据：${advisory.evidence}；`
           + `没报原因：${advisory.reason}）`,
