@@ -138,6 +138,9 @@ import { openClawProxyManager } from './openclaw/OpenClawProxyManager';
 import { createAgentManifestRoutes } from './service/agent-manifest-routes';
 import { bootStratixService, type BootedStratixService } from './service/boot';
 import { importSystemdCredentials } from './service/credential-import';
+import {
+  dshEndpointHealthSnapshot,
+} from '../app/services/cli-transport/dsh-endpoint';
 import { createDeliveryCommitGateNode } from './service/delivery-commit-gate';
 import { createDeliveryMergeNode } from './service/delivery-merge-node';
 import { createEscalationChainService } from './service/escalation-chain';
@@ -331,6 +334,11 @@ export async function startGatewayService(
   //   请求热路径只读闭包，不跑 git、不读盘；发版验收探针据此在 boot 前段核验运行版本，
   //   不再被迫改走 git log。
   const runtimePackageVersion = captureRuntimePackageVersion();
+  // 适配器端点配置态取值器（@since task_1798214428791_27）：与 version / commit 同一模式 ——
+  //   构造处一次性捕获（这里只是把读口绑成闭包），请求热路径只读进程级快照单槽（O(1)）。
+  //   进程里从没解析过端点 ⇒ 读口返回 undefined ⇒ 响应不带 adapters 键（如实缺席，不编数）。
+  const adapterEndpointHealth = (): ReturnType<typeof dshEndpointHealthSnapshot> =>
+    dshEndpointHealthSnapshot();
   // task_238：启动时一次性核对 task-engine 构建指纹（与 runtime identity 同语义 ——
   // 证据 = 本进程启动时磁盘上真实参与加载的那份包）。stale / 缺 manifest 时这里只如实记录，
   // 硬拦截发生在 /health 的 build.taskEngine 字段与发布后核实门（fresh!==true 即 fail）。
@@ -374,6 +382,7 @@ export async function startGatewayService(
     isBooted: () => serviceBooted,
     version: () => runtimePackageVersion,
     commit: () => runtimeIdentity.commit,
+    adapters: adapterEndpointHealth,
   }));
   // 根端点自描述清单（owner 2026-12-24 20:24 拍板；src/stratix-gateway/service/root-discovery-routes.ts）：
   //   GET / ⇒ discovery manifest（JSON）/ 极简状态页（Accept: text/html）。

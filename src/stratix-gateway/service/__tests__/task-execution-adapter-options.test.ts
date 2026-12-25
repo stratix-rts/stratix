@@ -27,6 +27,10 @@ import {
   parseOpenclawExecSwitch,
   resolveServiceAdapterOptions,
 } from '../task-execution';
+import {
+  readDshModelEndpointParseRecord,
+  resetDshModelEndpointParseRecordForTests,
+} from '../../../app/services/cli-transport/dsh-endpoint';
 
 /** 哨兵串：告警文案里不许出现它（配置串里可能混着密钥）。 */
 const SENTINEL = 'sk-SENTINEL-DO-NOT-LOG';
@@ -395,5 +399,50 @@ describe('service 侧接线：开关真的落到 openclaw transport 的 argv 上
       '--json',
       '列目录',
     ]);
+  });
+});
+
+// ============================================================================
+// 6. dsh 端点解析登记（@since task_1798214428791_27；纯观测，行为零变化）
+// ============================================================================
+
+describe('resolveServiceAdapterOptions：dsh 端点解析登记（进程级快照，观测面）', () => {
+  test('成功 ⇒ 登记 ok；失败 ⇒ 登记 invalid + 稳定原因码；返回值与既有形状逐字相同', () => {
+    // 成功：登记 ok，返回值仍带端点（装配行为不变）。
+    resetDshModelEndpointParseRecordForTests();
+    const okResult = resolveServiceAdapterOptions({
+      env: { STRATIX_DSH_MODEL_ENDPOINT: VALID_ENDPOINT_JSON },
+    });
+    expect(okResult.dshModelEndpoint).toBeDefined();
+    expect(readDshModelEndpointParseRecord()?.status).toBe('ok');
+
+    // 失败：登记 invalid + 原因码；返回值仍不配端点（出厂回退一个字不改），快照零泄漏。
+    resetDshModelEndpointParseRecordForTests();
+    const invalidResult = resolveServiceAdapterOptions({
+      env: { STRATIX_DSH_MODEL_ENDPOINT: `{ 不是 JSON ${SENTINEL}` },
+      logger: () => {},
+    });
+    expect(invalidResult.dshModelEndpoint).toBeUndefined();
+    const record = readDshModelEndpointParseRecord();
+    expect(record?.status).toBe('invalid');
+    if (record?.status !== 'invalid') throw new Error('快照应为 invalid 态');
+    expect(record.reason).toBe('invalid_json');
+    expect(JSON.stringify(record)).not.toContain(SENTINEL);
+  });
+
+  test('没配端点 ⇒ 不登记（快照保持缺席，健康面按缺席如实呈现，不编数）', () => {
+    resetDshModelEndpointParseRecordForTests();
+    resolveServiceAdapterOptions({ env: {} });
+    expect(readDshModelEndpointParseRecord()).toBeUndefined();
+  });
+
+  test('重复 resolve（boot 后的认领路径会再跑）⇒ 最后一次解析赢（覆盖，不累积）', () => {
+    resetDshModelEndpointParseRecordForTests();
+    resolveServiceAdapterOptions({ env: { STRATIX_DSH_MODEL_ENDPOINT: VALID_ENDPOINT_JSON } });
+    resolveServiceAdapterOptions({
+      env: { STRATIX_DSH_MODEL_ENDPOINT: 'deepseek-official:deepseek-flash' },
+      logger: () => {},
+    });
+    expect(readDshModelEndpointParseRecord()).toEqual({ status: 'invalid', reason: 'invalid_json' });
   });
 });
