@@ -155,11 +155,11 @@ interface MismatchVector {
 /**
  * **两侧口径一致**的判定向量（脚本层 ↔ MCP 层「逐字同源」的比对面）。
  *
- * why 只留两侧必然一致的向量（m17 SPEC 之后）：MCP 层放行**只读引用**、
- *   只拦**写落点**；脚本层（scripts/stratix-dispatch.py）本轮**未获授权同步**
- *   （合同修订回路回执：missing_paths）⇒ 脚本层仍按旧口径拦 jest 只读引用。
- *   两层规则**分叉**的那一段由下面的「已知分叉」用例单独钉住（钉当前事实，
- *   谁同步脚本层时它会红 ⇒ 提醒把口径一并改过去）。
+ * why（m18 · task_1798217753500_37 更新）：脚本层已按 MCP 侧 m17 口径完成
+ *   读/写形状分型镜像同步（此前合同修订回路把 scripts/stratix-dispatch.py
+ *   列进 missing_paths，两层曾分叉，由「已知分叉」钉子记账）⇒
+ *   比对面扩回**全量**：READ_SHAPE_VECTORS 与 WRITE_SHAPE_VECTORS 一并
+ *   纳入「逐字同源」比对（本表只保留两侧共通的基础向量与文案比对面）。
  */
 const SHARED_MISMATCH_VECTORS: readonly MismatchVector[] = [
   // 全部在合同内 ⇒ 零命中。
@@ -460,7 +460,7 @@ describe('合同一致性判定（纯函数）', () => {
     )).toEqual(['src/app/__tests__/x.test.ts']);
   });
 
-  it('两层判定与文案逐字同源（脚本层 ↔ MCP 层 · 两侧同源子集）', () => {
+  it('两层判定与文案逐字同源（脚本层 ↔ MCP 层 · 全量比对面，m18 同步后）', () => {
     const harness = [
       'import importlib.util, json, sys',
       `spec = importlib.util.spec_from_file_location("stratix_dispatch", ${JSON.stringify(DISPATCH_SCRIPT)})`,
@@ -478,7 +478,13 @@ describe('合同一致性判定（纯函数）', () => {
       '    })',
       'print(json.dumps(out, ensure_ascii=False))',
     ].join('\n');
-    const vectors = SHARED_MISMATCH_VECTORS.map((vector) => ({
+    // m18（task_1798217753500_37）：脚本层完成读/写形状镜像同步 ⇒ 比对面扩回全量
+    //   （SHARED + READ_SHAPE + WRITE_SHAPE；此前的分叉段由下方「口径同源守卫」钉）。
+    const vectors = [
+      ...SHARED_MISMATCH_VECTORS,
+      ...READ_SHAPE_VECTORS,
+      ...WRITE_SHAPE_VECTORS,
+    ].map((vector) => ({
       commands: vector.commands,
       allowedPaths: vector.allowedPaths,
     }));
@@ -510,12 +516,11 @@ describe('合同一致性判定（纯函数）', () => {
     expect(exemption).toContain('放行（审计留痕）');
   });
 
-  it('★ 已知分叉：脚本层本轮未获授权同步，仍按旧口径拦 jest 只读引用', () => {
-    // why 这条用例是「钉当前事实」：合同修订回路的回执把
-    //   scripts/stratix-dispatch.py 列进 missing_paths（未授权写）⇒ 脚本层仍按
-    //   旧口径（jest 位置参数必须进写域）拦截。MCP 层本轮放行只读引用。
-    //   谁同步脚本层时，这条会红 ⇒ 提醒把口径一并改过去（并把上面那条
-    //   「逐字同源」比对面扩回全量）。
+  it('口径同源守卫（m18 同步后：脚本层不再拦只读引用，写形状仍拦）', () => {
+    // why 这条用例是「镜像纪律守卫」：m18（task_1798217753500_37）脚本层已按
+    //   MCP 侧 m17 口径完成读/写形状同步 ⇒ 只读引用两侧一致放行、写形状两侧
+    //   一致拦截。谁单侧改口径（扩/缩任一层），这条会红 ⇒ 提醒两侧一起改，
+    //   并把「逐字同源」比对面重新扩回全量。
     const harness = [
       'import importlib.util, json, sys',
       `spec = importlib.util.spec_from_file_location("stratix_dispatch", ${JSON.stringify(DISPATCH_SCRIPT)})`,
@@ -539,12 +544,14 @@ describe('合同一致性判定（纯函数）', () => {
     });
     expect(result.status).toBe(0);
     const pythonSide = JSON.parse(result.stdout) as string[][];
-    // 脚本层：旧口径 ⇒ 只读引用仍被点名（MCP 层已放行 ⇒ 两层分叉，如实记账）。
-    expect(pythonSide[0]).toEqual([
-      'src/stratix-gateway/api/routes/__tests__/team-previews.test.ts',
-    ]);
-    // MCP 层：只读引用放行 ⇒ 零命中。
+    // 脚本层（已同步）：只读引用放行 ⇒ 全部零命中 —— 与 MCP 层同口径。
+    expect(pythonSide).toEqual(READ_SHAPE_VECTORS.map(() => []));
+    // MCP 层：只读引用放行 ⇒ 零命中（两侧同一句话）。
     expect(findContractMismatchFindings([ACCIDENT_COMMAND], ACCIDENT_ALLOWED_PATHS)).toEqual([]);
+    // 写形状对照面：两侧都拦同一条落点（镜像纪律的双向验证）。
+    expect(findContractMismatchFindings(
+      [WRITE_SHAPE_COMMAND], ACCIDENT_ALLOWED_PATHS,
+    ).map((finding) => finding.path)).toEqual([WRITE_SHAPE_PATH]);
   });
 });
 
@@ -767,22 +774,18 @@ describe('stratix_task_assign 的合同一致性预检', () => {
 });
 
 describe('脚本层（scripts/stratix-dispatch.py）的合同一致性预检', () => {
-  // ⚠️ **已知分叉**（m17 SPEC · task_1797926196239_11）：MCP 层本轮放行**只读引用**
-  //   （跑测试只需要读），但脚本层**本轮未获授权同步**（合同修订回路回执把
-  //   scripts/stratix-dispatch.py 列进 missing_paths）⇒ 脚本层仍按旧口径拦
-  //   jest 的只读引用。下面这三条用例钉的是**脚本层的当前事实**（旧口径）；
-  //   谁同步脚本层时它们会红 ⇒ 提醒把口径一并改过去（并把 MCP 层的
-  //   「逐字同源」比对面扩回全量）。
+  // m18（task_1798217753500_37）口径：脚本层已按 MCP 侧 m17 读/写形状分型完成
+  //   镜像同步（此前两层分叉，由「已知分叉」钉子记账，见上方守卫用例）——
+  //   只读引用放行、写形状仍拦。下面三条钉脚本层的**当前事实**（新口径）。
   //
   // 说明：桩里 driver_claim 会抛错 ⇒ 放行路径的退出码是 1（driver_claim 失败），
   //   拒派路径的退出码是 2（本地预检拒单）；判定「有没有走到 driver_claim」看 tools。
-  it('越界引用：零副作用拒派（不发 driver_claim / assign）〔脚本层旧口径〕', () => {
+  it('只读引用：放行（走到 driver_claim；m18 同步后新口径）', () => {
     const result = runDispatchPreflight([ACCIDENT_COMMAND], ACCIDENT_ALLOWED_PATHS);
 
-    expect(result.status).toBe(2);
-    expect(result.stderr).toContain('src/stratix-gateway/api/routes/__tests__/team-previews.test.ts');
-    expect(result.stderr).toContain('本次不派单');
-    expect(result.tools).toEqual([]);
+    expect(result.tools).toEqual(['stratix_driver_claim']);
+    expect(result.status).toBe(1);
+    expect(result.stderr).not.toContain('本次不派单');
   });
 
   it('合法路径：放行（仍走到 driver_claim）', () => {
@@ -792,16 +795,38 @@ describe('脚本层（scripts/stratix-dispatch.py）的合同一致性预检', (
     expect(result.tools).toEqual(['stratix_driver_claim']);
   });
 
-  it('显式豁免（--allow-contract-mismatch）：放行 + stderr 留痕一行', () => {
+  it('写形状越界（重定向落点）：零副作用拒派（不发 driver_claim / assign）', () => {
+    const result = runDispatchPreflight([WRITE_SHAPE_COMMAND], ACCIDENT_ALLOWED_PATHS);
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain(WRITE_SHAPE_PATH);
+    expect(result.stderr).toContain('本次不派单');
+    expect(result.tools).toEqual([]);
+  });
+
+  it('写形状越界 + 显式豁免（--allow-contract-mismatch）：放行 + stderr 留痕一行', () => {
     const result = runDispatchPreflight(
-      [ACCIDENT_COMMAND],
+      [WRITE_SHAPE_COMMAND],
       ACCIDENT_ALLOWED_PATHS,
       ['--allow-contract-mismatch'],
     );
 
     expect(result.stderr).toContain('派单合同一致性预检');
     expect(result.stderr).toContain('放行（审计留痕）');
-    expect(result.stderr).toContain('src/stratix-gateway/api/routes/__tests__/team-previews.test.ts');
+    expect(result.stderr).toContain(WRITE_SHAPE_COMMAND);
     expect(result.tools).toEqual(['stratix_driver_claim']);
+  });
+
+  it('只读声明（--verification-readonly）：写形状预检整段跳过 + stderr 留痕', () => {
+    const result = runDispatchPreflight(
+      [WRITE_SHAPE_COMMAND],
+      ACCIDENT_ALLOWED_PATHS,
+      ['--verification-readonly'],
+    );
+
+    expect(result.tools).toEqual(['stratix_driver_claim']);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('声明只读验收 —— 合同一致性预检跳过（审计留痕）');
+    expect(result.stderr).not.toContain('本次不派单');
   });
 });

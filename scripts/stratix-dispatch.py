@@ -130,6 +130,16 @@ character_ 前缀的值一律视为 id 直传，原样透传，不做二次查�
                            无权改那份测试文件 ⇒ 任务注定 failed、白烧 10 分钟，
                            还连坐取消编组 mission_1797527718292_1。
 
+只读验收声明（@since task_1798217753500_37 · mission_1798192103818_6 案卷①显式出口；
+仅 assign 生效；缺省不发送，保持公开默认）：
+  --verification-readonly 声明验收命令本质只读（透传 MCP 的 verificationReadonly）：
+                           显式给出 ⇒ 派单合同一致性预检**整段跳过**（写形状判定不再跑，
+                           也不打逐条越界文案），stderr 留痕一行「声明只读验收 —— 合同
+                           一致性预检跳过（审计留痕）」。适用：关单验收单本质只读
+                           （跑测试 / 跑检查）、却被只读引用误伤的场合 —— 显式声明比
+                           事后扩写域更诚实。纪律：命令真往仓里写文件时**禁用**
+                           （写越界由 G2 交付门禁按同一份合同判，不因本旗标放宽）。
+
 基线预检档位（仅 assign 生效；缺省不发送，保持公开默认）：
   --baseline-preflight  基线预检档位（透传 MCP 的 baselinePreflight，三值，逐字
                         对齐 src/stratix-gateway/mcp/tools/task.ts 的
@@ -2021,6 +2031,22 @@ def constraint_scope_violation_message(violations: list[str]) -> str:
             f"{entries} —— worker 照做必被 G2 判 write_scope_violation；本次不派单")
 
 
+def constraint_scope_exemption_message(violations: list[str]) -> str:
+    """出口 C（@since task_1798217753500_37 · mission_1798192103818_6 案卷③）：
+    预检 B 从拒派**降级为警告放行**（fail-open 留痕，不静默）。
+
+    why：allowed 段是**历史授权**（上一轮合同原样继承，实证 task_1798192047722_6
+    第三拒：constraints allowed 段点名 task-service.ts 与 src/app/__tests__），
+    与本单写范围不同源是常态而非异常 —— 把它当拒派理由会让任何历史授权文本
+    都派不出单。降级后：violations 照常计算、逐条点名，但语义从「本次不派单」
+    改为「警告放行（审计留痕）」；G2 交付门禁仍按同一份合同判越界。"""
+    entries = "；".join(violations)
+    return (f"派单合同一致性预检：编组任务 constraints / 合同文本的 allowed 段授权了"
+            f"合同写范围之外的路径：{entries}；警告放行（审计留痕）—— "
+            f"allowed 段是历史授权，不强制继承进本单写范围；"
+            f"G2 交付门禁仍按同一份合同判越界。")
+
+
 _DELIVERABLE_PATH_TOKEN = re.compile(
     r"(?<![A-Za-z0-9_.@/-])([A-Za-z0-9_.@][A-Za-z0-9_.@/-]*/[A-Za-z0-9_.@/-]+)")
 
@@ -2418,6 +2444,19 @@ def deliverable_scope_violation_message(uncovered: list[str]) -> str:
     return f"brief.deliverables 交付路径未被 allowedPaths 覆盖：{entries} —— 本次不派单"
 
 
+def deliverable_scope_exemption_message(uncovered: list[str]) -> str:
+    """出口 B（@since task_1798217753500_37 · mission_1798192103818_6 案卷②）：
+    --allow-contract-mismatch 显式豁免时，deliverables 覆盖预检从拒派**降级为
+    警告放行**（审计留痕，不静默）。历史交付路径（上一轮交付清单里的 docs/ 等）
+    常不在本单合同 allowedPaths 内 —— 实证 task_1798192047722_6 第二拒：关单
+    验收单的 brief.deliverables 点名历史交付路径 docs/MISSION-GOVERNANCE.md。
+    G2 交付门禁仍按同一份合同判越界 —— 本豁免只影响派单入口预检。"""
+    entries = "、".join(deliverable_scope_entry_label(entry) for entry in uncovered)
+    return (f"派单合同一致性预检：--allow-contract-mismatch 显式豁免 —— "
+            f"brief.deliverables 交付路径未被 allowedPaths 覆盖：{entries}；"
+            f"警告放行（审计留痕）。G2 交付门禁仍按同一份合同判越界。")
+
+
 def cwd_contract_warning_message(findings: list[tuple[str, str, str]]) -> str:
     """把探测命中拼成 stderr 警告（不拦截派单 —— warn-and-continue）。"""
     lines = ["# 警告（验收命令 cwd 合同）：以下验收命令引用的路径从 worktree 仓根出发不可达 —— "
@@ -2664,9 +2703,14 @@ def verification_output_scope_violation_message(findings: list[dict]) -> str:
 #      精确相等 —— 走 _path_covers，与 MCP 侧 isPathPrefix 同一把尺）；
 #   4. 越界 ⇒ 零副作用拒派（脚本层：不发 MCP 请求、不 driver_claim、不建单不派活）。
 #
-# 逃生门（--allow-contract-mismatch；MCP 侧对应入参 allowContractMismatch，缺省 false）：
-#   显式豁免时放行，但**必须留痕**（stderr 一行）—— 要么拒，要么留痕放行，
-#   不做「警告但放行」的半吊子。它只豁免**本预检**：交付门禁 G2 仍按同一份合同判越界。
+# 逃生门（MCP 侧对应入参 allowContractMismatch，缺省 false）：
+#   --allow-contract-mismatch 显式豁免时放行，但**必须留痕**（stderr 一行）——
+#   要么拒，要么留痕放行，不做「警告但放行」的半吊子。它只豁免**本预检**：
+#   交付门禁 G2 仍按同一份合同判越界。
+# 只读验收声明（--verification-readonly；@since task_1798217753500_37 ·
+#   mission_1798192103818_6 案卷①显式出口，MCP 侧对应入参 verificationReadonly）：
+#   声明验收命令本质只读 ⇒ 本预检整段跳过（写形状判定不再跑），stderr 留痕一行；
+#   写越界仍由 G2 交付门禁按同一份合同判（不因本旗标放宽）。
 
 # jest 里**取值型**旗标（旗标值不是位置参数）—— 与 MCP 侧同名表逐条对齐。
 # why 需要这张表：`npx jest --config jest.config.js src/a` 里的 jest.config.js 是
@@ -2873,50 +2917,180 @@ def normalize_repo_relative_path(value: str) -> str | None:
     return "/".join(segments)
 
 
-def extract_verification_path_references(command: str) -> list[str]:
-    """这条验收命令显式引用了哪些仓内路径（jest 的位置参数；保序去重）。
+# 写形状命令表 —— 与 MCP 侧 WRITE_FORM_COMMANDS 逐字对齐（镜像同源纪律）。
+# 语义：这些命令把参数指向的路径**落盘**（写）—— worker 无权写 ⇒ 命令注定失败。
+WRITE_FORM_COMMANDS = frozenset({"tee", "mkdir", "touch", "cp", "mv"})
 
-    判不准的形态一律**不提取**（识别不出 ⇒ 不当引用）—— 与既有预检同一纪律：
-    只在**可证**的命令文本上作判定，不猜。
+# cp / mv 只有**最后一个**路径参数是目标（前面的是源，只读）。
+WRITE_FORM_TAIL_ONLY_COMMANDS = frozenset({"cp", "mv"})
+
+# 落盘形态命令里取值型旗标（旗标值不是路径参数）。
+WRITE_FORM_VALUE_FLAGS = frozenset({"-o", "--output", "-m", "--mode", "-d", "--directory"})
+
+
+def _is_repo_tree_write_target(path: str) -> bool:
+    """这个写落点像不像**仓内**路径（带目录段的仓内相对路径）。
+
+    why 要求带目录段：仓根下的裸文件名（`out.txt`）落点**判不准** ——
+      命令可能在子目录里跑、也可能落在临时目录 ⇒ 判不准就不提取（既有纪律）；
+      带目录段的（`reports/x.json`、`src/a.ts`）才是可证的仓内落点。
+    """
+    return "/" in path
+
+
+def _extract_write_shape_references(command: str) -> list[str]:
+    """抽出这条验收命令里的**写落点**（落盘形态命令的目标 + 重定向目标；保序去重）。
+
+    why 重定向目标也在这条通道里：`npx jest x > reports/out.json` 里的
+      `reports/out.json` 是命令**往仓里写**的落点 ⇒ 它必须在写域内
+      （worker 无权写 ⇒ 命令注定失败）—— 与读形状的引用（被验证的测试文件）
+      分开记账。
     """
     references: list[str] = []
+
+    def push(value: str) -> None:
+        normalized = normalize_repo_relative_path(value)
+        if normalized is None:
+            return
+        if not _is_repo_tree_write_target(normalized):
+            return
+        if normalized not in references:
+            references.append(normalized)
+
+    tokens = _tokenize_command(command)
+    # 上一枚操作符（重定向的**方向**靠它判：`>` 写、`<` 读）。
+    previous_operator = ""
+    index = 0
+    while index < len(tokens):
+        text, kind = tokens[index]
+        # 切段操作符之后是另一条命令 ⇒ 落点归属重新开始（重定向操作符不切段）。
+        if kind == "operator":
+            previous_operator = text
+            index += 1
+            continue
+        # 重定向目标（`> reports/out.json`）= 写落点（`2>/dev/null` 判不成仓内路径 ⇒
+        #   跳过）；**输入**重定向（`< src/a.ts`）是**读** ⇒ 不是落点（源文件不需要
+        #   写权限）。
+        if kind == "redirect_target":
+            if ">" in previous_operator:
+                push(text)
+            index += 1
+            continue
+        name = text.split("/")[-1]
+        if name not in WRITE_FORM_COMMANDS:
+            index += 1
+            continue
+        # 收集该落盘命令的路径参数（跳过旗标与操作符）。
+        args: list[str] = []
+        cursor = index + 1
+        while cursor < len(tokens):
+            arg_text, arg_kind = tokens[cursor]
+            if arg_kind != "word":
+                break
+            if arg_text.startswith("-"):
+                # 取值型旗标跳过它的值。
+                if arg_text in WRITE_FORM_VALUE_FLAGS:
+                    cursor += 1
+                cursor += 1
+                continue
+            args.append(arg_text)
+            cursor += 1
+        if args:
+            if name in WRITE_FORM_TAIL_ONLY_COMMANDS:
+                push(args[-1])
+            else:
+                for arg in args:
+                    push(arg)
+        # cursor 处的 token（常是切段/重定向操作符）下一轮照常处理
+        #   （`cp a b > out.txt` 的 `>` 要进 previous_operator）—— 对齐 TS 侧
+        #   for 循环 `index = cursor - 1` + 头部自增的推进语义。
+        index = cursor
+    return references
+
+
+def extract_verification_references(command: str) -> list[dict]:
+    """这条验收命令引用了哪些仓内路径，及其**读写形状**（保序去重）。
+
+    与 MCP 侧 extractVerificationReferences 逐字同源（镜像纪律，两层判定一层语义）。
+
+    why 分形状（@since task_1797926196239_11 · m17 SPEC，m18 案卷①镜像同步
+    task_1798217753500_37）：预检的拦截理由是「worker 无权写这些路径，验收命令
+    注定失败」—— 而**跑测试 / 跑检查只需要读**（`npx jest <测试路径>` 读那份
+    测试文件，跑完不改它）⇒ 只读引用不要求进写域；写形状（重定向 / tee /
+    mkdir / touch / cp|mv 的目标）才是真落盘 ⇒ 仍要求进写域。
+    """
+    references: list[dict] = []
+    index_by_path: dict[str, int] = {}
+
+    def push(path: str, shape: str) -> None:
+        existing = index_by_path.get(path)
+        if existing is not None:
+            # 同一路径**既读又写**（`npx jest x > x`）⇒ 按**写**算 ——
+            #   写落点必须进写域（读形状放行只对「只读」的路径成立）。
+            if shape == "write" and references[existing]["shape"] == "read":
+                references[existing] = {"path": path, "shape": "write"}
+            return
+        index_by_path[path] = len(references)
+        references.append({"path": path, "shape": shape})
+
+    # ── 读形状：jest 的位置参数（被验证对象；只读）──
     tokens = _tokenize_command(command)
     jest_index = -1
     for position, (text, kind) in enumerate(tokens):
-        if kind != "word":
-            continue
-        if _is_jest_executable(text):
+        if kind == "word" and _is_jest_executable(text):
             jest_index = position
             break
-    if jest_index < 0:
-        return references
-    index = jest_index + 1
-    while index < len(tokens):
-        text, kind = tokens[index]
-        # 切段操作符（`&&` `||` `;` `|`）之后是另一条命令 ⇒ 引用提取到此为止；
-        #   重定向操作符不切段（`npx jest src/a 2>/dev/null` 仍是一条 jest 命令）。
-        if kind == "operator" and not _is_redirect_operator(text):
-            break
-        # 重定向目标（`2>/dev/null` 里的 /dev/null）与操作符都不是被验证的文件引用。
-        if kind != "word":
+    if jest_index >= 0:
+        index = jest_index + 1
+        while index < len(tokens):
+            text, kind = tokens[index]
+            # 切段操作符（`&&` `||` `;` `|`）之后是另一条命令 ⇒ 引用提取到此为止；
+            #   重定向操作符不切段（`npx jest src/a 2>/dev/null` 仍是一条 jest 命令）。
+            if kind == "operator" and not _is_redirect_operator(text):
+                break
+            # 重定向目标（`2>/dev/null` 里的 /dev/null）与操作符都不是被验证的文件引用。
+            if kind != "word":
+                index += 1
+                continue
+            if text.startswith("-"):
+                if text in JEST_VALUE_FLAGS:
+                    index += 1  # 跳过旗标值（值不是位置参数；旗标值按整体处理）
+                index += 1
+                continue
+            normalized = normalize_repo_relative_path(text)
+            if normalized is not None:
+                push(normalized, "read")
             index += 1
-            continue
-        if text.startswith("-"):
-            if text in JEST_VALUE_FLAGS:
-                index += 1  # 跳过旗标值（值不是位置参数）
-            index += 1
-            continue
-        normalized = normalize_repo_relative_path(text)
-        if normalized and normalized not in references:
-            references.append(normalized)
-        index += 1
+
+    # ── 写形状：落盘形态命令的目标 + 重定向目标 ──
+    for path in _extract_write_shape_references(command):
+        push(path, "write")
+
     return references
+
+
+def extract_verification_path_references(command: str) -> list[str]:
+    """这条验收命令显式引用了哪些仓内路径（读写形状全量；保序去重）。
+
+    既有入口保留（语义 = 读写形状全量的路径清单）；合同一致性判定改走
+    extract_verification_references 的**形状**口径（只拦写形状）。
+    """
+    return [reference["path"] for reference in extract_verification_references(command)]
 
 
 def find_contract_mismatch_findings(commands, allowed_paths) -> list[dict]:
     """合同一致性判定（纯函数，无副作用）—— 与 MCP 侧逐字同源。
 
-    返回 [{command, path, allowedPaths}]：越界引用清单（保序去重）。
+    why 只判**写形状**引用（@since task_1797926196239_11 · m17 SPEC，脚本侧镜像
+    同步 task_1798217753500_37 · mission_1798192103818_6 案卷①）：本预检的拦截
+    理由是「worker 无权写这些路径，验收命令注定失败」—— 而**跑测试 / 跑检查只需要
+    读**（`npx jest <测试路径>` 读那份测试文件、跑完不改它）⇒ 把只读回归目录扩进
+    写域是**污染最小写域**（实证 task_1798192047722_6 派单四连拒第一拒：只读验收
+    命令引用合同外测试目录被判「无权写 ⇒ 注定失败」）。写形状（重定向落点 /
+    tee / mkdir / touch / cp|mv 目标）才是真落盘 ⇒ 仍要求进写域，既有拦截零回归。
+
+    返回 [{command, path, allowedPaths}]：越界**写落点**清单（保序去重）；
+    识别不出写落点 ⇒ 空清单（放行，不说话）。
     """
     normalized_allowed = [
         normalized for entry in allowed_paths
@@ -2925,7 +3099,12 @@ def find_contract_mismatch_findings(commands, allowed_paths) -> list[dict]:
     findings: list[dict] = []
     seen: set[str] = set()
     for command in commands:
-        for path in extract_verification_path_references(command):
+        for reference in extract_verification_references(command):
+            # 读形状引用（被验证对象）**不要求**进写域 ⇒ 不进差集（放行；
+            #   留痕在合同↔验收一致性预检的 readReferences 档，MCP 侧同口径）。
+            if reference["shape"] != "write":
+                continue
+            path = reference["path"]
             if path in seen:
                 continue
             seen.add(path)
@@ -3442,9 +3621,12 @@ def parser() -> argparse.ArgumentParser:
                          "给了就 trim 后原样透传给 MCP 的 mission_id，"
                          "任务 completed 时该编组任务自动收尾；"
                          "assign 前先经 stratix_mission_status 读 brief："
-                         "deliverables 的交付路径须被 allowedPaths 覆盖，"
-                         "constraints/合同文本的 allowed 段授权的路径也须被覆盖"
-                         "（两处漏列即本地拒派，退出码 2）；"
+                         "deliverables 的交付路径须被 allowedPaths 覆盖"
+                         "（漏列 ⇒ 本地拒派，退出码 2；--allow-contract-mismatch"
+                         " 显式时降级为警告放行，审计留痕）；"
+                         "constraints / 合同文本的 allowed 段授权路径做可比性预检"
+                         "（越界 ⇒ 警告放行审计留痕，不拦派单 —— 历史授权不强制继承，"
+                         "@since task_1798217753500_37）；"
                          "缺省不发送（请求体不出现 mission_id 键）；"
                          "空 id、含换行、超 128 码点在派单前直接拒绝（零副作用）")
     ap.add_argument("--allow-empty-delivery", dest="allow_empty_delivery",
@@ -3458,10 +3640,27 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--allow-contract-mismatch", dest="allow_contract_mismatch",
                     action="store_true", default=False,
                     help="豁免「派单合同一致性预检」（透传 MCP 的 allowContractMismatch，布尔）："
-                         "验收命令里 jest（含 npx jest）的位置参数 = 被验证命令显式引用的仓内路径；"
-                         "引用路径不在 allowedPaths 内也照派（stderr 留痕一行）；"
+                         "验收命令的写形状引用（重定向落点 / tee·mkdir·touch·cp·mv 目标）"
+                         "不在 allowedPaths 内也照派（stderr 留痕一行）；"
+                         "并联动豁免 brief.deliverables 覆盖预检 —— 历史交付路径漏列"
+                         "从拒派降级为警告放行（@since task_1798217753500_37 案卷②）；"
                          "缺省 false：越界即本地拒派（退出码 2，不 driver_claim、不发 assign）；"
-                         "只豁免本预检 —— 交付门禁 G2 仍按同一份合同判越界")
+                         "只豁免派单预检 —— 交付门禁 G2 仍按同一份合同判越界")
+    # verificationReadonly（@since task_1798217753500_37 · mission_1798192103818_6
+    # 案卷①显式声明出口）：验收命令本质只读（关单验收单）的显式声明。旗标名 kebab
+    # （--verification-readonly）、请求键 camel（verificationReadonly）—— 线上名零映射
+    # （MCP schema 就是 verificationReadonly，见 src/stratix-gateway/mcp/tools/task.ts）。
+    # 缺省 False ⇒ 请求体不出现该键（既有请求形状逐字不变，零回归）。
+    ap.add_argument("--verification-readonly", dest="verification_readonly",
+                    action="store_true", default=False,
+                    help="声明验收命令本质只读（透传 MCP 的 verificationReadonly，布尔）："
+                         "显式给出 ⇒ 派单合同一致性预检整段跳过（jest 位置参数 / 重定向落点 /"
+                         " tee·mkdir·touch·cp·mv 的写落点都不再判），stderr 留痕一行"
+                         "「声明只读验收 —— 合同一致性预检跳过（审计留痕）」；"
+                         "纪律：只对本质只读的验收命令使用（跑测试 / 跑检查）——"
+                         "命令真往仓里写文件时禁用（G2 交付门禁仍按同一份合同判越界，"
+                         "写越界照样 write_scope_violation）；"
+                         "缺省 False ⇒ 请求体不出现该键（既有请求形状逐字不变）")
     # 改道授权（R1 · task_1798051473178_18 口径）：点名角色在办达上限时本单该怎么办。
     # 旗标名 kebab（--allow-reroute / --reroute-policy）、请求键 snake
     # （allow_reroute / reroute_policy）—— 线上名零映射（MCP schema 就是这两个 snake 键，
@@ -3674,23 +3873,28 @@ def main(argv: list[str] | None = None) -> int:
         if output_warnings:
             print(verification_output_scope_warning_message(output_warnings), file=sys.stderr)
         # 派单合同一致性预检（@since task_1797528857056_6 · mission_1797528823832_9）：
-        # 验收命令里 jest（含 npx jest）的**位置参数** = 被验证命令显式引用的仓内路径；
-        # 引用路径不在 allowedPaths 内 ⇒ worker 无权改那份文件 ⇒ 验收命令注定失败。
-        # 实证 task_1797527722434_1：验收命令要跑
-        # src/stratix-gateway/api/routes/__tests__/team-previews.test.ts，而合同
-        # allowedPaths 不含 src/stratix-gateway/** ⇒ 任务注定 failed、白烧 10 分钟，
-        # 还连坐取消编组 mission_1797527718292_1。合同自相矛盾应当在派单入口被拦下。
+        # m17 起判定**写形状**：验收命令的落盘落点（重定向目标 / tee·mkdir·touch·
+        # cp·mv 的目标）不在 allowedPaths 内 ⇒ worker 无权写 ⇒ 验收命令注定失败；
+        # jest 的只读位置参数（被验证对象）不要求进写域（m18 · task_1798217753500_37
+        # 镜像同步 MCP 侧 m17 口径；实证 task_1798192047722_6 派单四连拒第一拒：
+        # 关单验收命令 `npx jest src/app/__tests__` 被判「无权写测试目录」）。
         # 位置：本地校验入口（discover / driver_claim 之前）⇒ 零副作用（不发 MCP 请求、
-        # 不 driver_claim、不建单不派活）。逃生门：--allow-contract-mismatch 显式豁免
-        # ⇒ 放行但 stderr 留痕一行（要么拒，要么留痕放行）。
-        mismatch_findings = find_contract_mismatch_findings(
-            list(a.verification_command), effective_allowed_paths)
-        if mismatch_findings:
-            if a.allow_contract_mismatch:
-                print(contract_mismatch_exemption_message(mismatch_findings), file=sys.stderr)
-            else:
-                print(contract_mismatch_violation_message(mismatch_findings), file=sys.stderr)
-                return 2
+        # 不 driver_claim、不建单不派活）。
+        # 逃生门两枚：①--allow-contract-mismatch 显式豁免 ⇒ 放行但 stderr 留痕一行；
+        # ②--verification-readonly 声明验收命令本质只读 ⇒ 整段跳过 + stderr 留痕
+        # （@since task_1798217753500_37 · mission_1798192103818_6 案卷①显式出口）。
+        if a.verification_readonly:
+            print("派单合同一致性预检：声明只读验收 —— 合同一致性预检跳过（审计留痕）。",
+                  file=sys.stderr)
+        else:
+            mismatch_findings = find_contract_mismatch_findings(
+                list(a.verification_command), effective_allowed_paths)
+            if mismatch_findings:
+                if a.allow_contract_mismatch:
+                    print(contract_mismatch_exemption_message(mismatch_findings), file=sys.stderr)
+                else:
+                    print(contract_mismatch_violation_message(mismatch_findings), file=sys.stderr)
+                    return 2
         # 编译配置面闭包提示（@since task_1798039631194_26 · mission_1798039631194_26）：
         # 验收命令含 typecheck / jest / tsc 类命令 ⇒ tsconfig*.json / jest.config.js 是
         # 强制读入配置，合同漏列 ⇒ worker 无权补写 ⇒ 验收注定失败。**警告级**
@@ -3734,8 +3938,15 @@ def main(argv: list[str] | None = None) -> int:
         for warning in deliverable_warnings:
             print(warning, file=sys.stderr)
         if uncovered:
-            print(deliverable_scope_violation_message(uncovered), file=sys.stderr)
-            return 2
+            if a.allow_contract_mismatch:
+                # 出口 B（@since task_1798217753500_37 · mission_1798192103818_6
+                # 案卷②）：--allow-contract-mismatch 显式豁免 ⇒ 降级为警告放行
+                # （审计留痕，不静默）。历史交付路径不在本单合同内是常态而非异常；
+                # G2 交付门禁仍按同一份合同判越界。
+                print(deliverable_scope_exemption_message(uncovered), file=sys.stderr)
+            else:
+                print(deliverable_scope_violation_message(uncovered), file=sys.stderr)
+                return 2
         # 派单前预检 B：allowed 段授权的路径必须都在合同的写范围（含派生集合）之内。
         # 位置：--mission-id 预检段（在 driver_claim **之前**）⇒ 零副作用（只读的
         # mission_status + 纯函数判定，不建单不派活）。约束文本取两份：编组任务的
@@ -3761,8 +3972,10 @@ def main(argv: list[str] | None = None) -> int:
         for warning in constraint_warnings:
             print(warning, file=sys.stderr)
         if constraint_violations:
-            print(constraint_scope_violation_message(constraint_violations), file=sys.stderr)
-            return 2
+            # 出口 C（@since task_1798217753500_37 · mission_1798192103818_6 案卷③）：
+            # 预检 B 从拒派降级为警告放行（fail-open 留痕，不静默）—— allowed 段是
+            # 历史授权，不强制继承进本单写范围；G2 交付门禁仍按同一份合同判越界。
+            print(constraint_scope_exemption_message(constraint_violations), file=sys.stderr)
 
     # --character 解析：名字 → id 的确定性换算发生在 driver_claim **之前** ——
     # 解析失败（不存在 / 重名）保持零副作用拒绝形态：不 discover 之后的所有写侧
@@ -3887,6 +4100,12 @@ def main(argv: list[str] | None = None) -> int:
     # 请求体里不出现 allowContractMismatch 键（MCP 侧缺省 false，越界即零副作用拒派）。
     if a.allow_contract_mismatch:
         args["allowContractMismatch"] = True
+    # 只读验收声明（@since task_1798217753500_37）：只在调用方显式给旗标时透传
+    # （MCP schema 字段名 verificationReadonly，camelCase 逐字一致 ——
+    # 见 src/stratix-gateway/mcp/tools/task.ts），缺省不发送 ——
+    # 请求体里不出现 verificationReadonly 键（既有请求形状逐字不变，零回归）。
+    if a.verification_readonly:
+        args["verificationReadonly"] = True
     # G2 空白豁免（task_1797978468578_15）：只在调用方显式给旗标时拼进请求 ——
     # whitespaceExemptPaths 线上键名 camelCase 零映射（trim 后的条目、append
     # 顺序即 argv 顺序）；不传 ⇒ 键不出现，既有请求形状逐字不变（零回归）。
