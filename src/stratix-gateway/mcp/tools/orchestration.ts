@@ -29,10 +29,12 @@ import {
   FAILED_ABORT_EXEMPT_FAILURE_CODES,
   failedDeliveryState,
 } from '../../../core/mission';
+import type { TaskResultService } from '../../../app/services/task-result';
 import { inInstanceScope } from '../../../core/project/entity-scope';
 import { DEFAULT_INSTANCE_ID } from '../../../core/types';
 import {
   countCodePoints,
+  optionalBoolean,
   optionalInteger,
   optionalString,
   optionalStringArray,
@@ -256,6 +258,33 @@ interface TaskEventEntry {
 }
 
 /**
+ * 信封 → 终态事件条目的投影（直读面与扫描面**同一份**，不复制 —— 两路口径不许漂）。
+ * 条目里的 id 是下划线键（与扫描路既有条目逐字同形）。
+ */
+function projectTaskEventEntry(envelope: NonNullable<Awaited<ReturnType<TaskResultService['get']>>>): TaskEventEntry {
+  const endedAt = envelope.endedAt ?? envelope.timing?.completedAt ?? 0;
+  return {
+    taskId: envelope.taskId,
+    endedAt,
+    entry: {
+      task_id: envelope.taskId,
+      character_id: envelope.characterId,
+      instance_id: envelope.instanceId,
+      driver: envelope.driver,
+      status: envelope.status,
+      failure_code: envelope.failureCode,
+      reason: envelope.reason,
+      title: envelope.goalTitle,
+      created_at: envelope.createdAt,
+      started_at: envelope.startedAt,
+      ended_at: envelope.endedAt,
+      duration_ms: envelope.timing?.durationMs,
+      workspace: envelope.workspace,
+    },
+  };
+}
+
+/**
  * 终态事件的归并：done（completed）与 failed（failed + cancelled）各自走服务里的 keyset
  * 翻页（每页内部按 activity 降序），按 [endedAt, taskId] 全局降序归并，从游标（若有）之后
  * 截一页。游标自编（**不透传**服务的内部游标 —— 那是单视图 keyset，跨视图合并不成立）；
@@ -269,8 +298,6 @@ async function collectTaskEvents(
   filter: { readonly instanceId?: string; readonly limit: number; readonly cursor?: TaskEventsCursor },
 ): Promise<{ events: readonly JsonRecord[]; nextCursor: string | null }> {
   const taskResults = requirePort(host.taskResults, '任务结果读口', '未接 service 的宿主');
-  const endedAtOf = (envelope: { endedAt?: number | null; timing?: { completedAt?: number | null } | null }): number =>
-    envelope.endedAt ?? envelope.timing?.completedAt ?? 0;
   const batchLimit = Math.max(filter.limit * 2, 20);
 
   const pull = async (
@@ -298,25 +325,7 @@ async function collectTaskEvents(
     for (const envelope of pulled.envelopes) {
       // 端口的条目允许 null（信封恰好被清走的竞态如实为空）—— 跳过，不编造条目。
       if (!envelope) continue;
-      pool.push({
-        taskId: envelope.taskId,
-        endedAt: endedAtOf(envelope),
-        entry: {
-          task_id: envelope.taskId,
-          character_id: envelope.characterId,
-          instance_id: envelope.instanceId,
-          driver: envelope.driver,
-          status: envelope.status,
-          failure_code: envelope.failureCode,
-          reason: envelope.reason,
-          title: envelope.goalTitle,
-          created_at: envelope.createdAt,
-          started_at: envelope.startedAt,
-          ended_at: envelope.endedAt,
-          duration_ms: envelope.timing?.durationMs,
-          workspace: envelope.workspace,
-        },
-      });
+      pool.push(projectTaskEventEntry(envelope));
     }
   }
 
@@ -341,6 +350,46 @@ async function collectTaskEvents(
   };
 }
 
+/**
+ * **直读面**（task_ids 非空时走这条，@since task_1798171189942_1）：对每个 wanted id 直接调
+ * `taskResults.get(taskId)` 读终态信封，不再全表扫描后置过滤 —— 扫描面的游标早就越过的任务
+ * 从此照样命中（缺陷机制：旧实现在分页**之后**过滤，只滤当前页 ⇒ 游标外的任务恒查不到）。
+ * - 终态闸：只保留 status ∈ completed / failed / cancelled 的信封（非终态 / 读不到 = 不在收尾面）；
+ * - 条目投影与扫描路共用 {@link projectTaskEventEntry}（同一函数，不复制）；
+ * - 按 ended_at 降序排、limit 截断；**next_cursor 恒 null**（直读面无翻页）；
+ * - instance 过滤：信封 instanceId 与给定的 instance 一致才保留（信封无 instanceId 视为缺省副本）。
+ */
+async function readTaskEventsDirectly(
+  host: McpHost,
+  filter: {
+    readonly instanceId?: string;
+    readonly limit: number;
+    readonly wanted: readonly string[];
+  },
+): Promise<{ events: readonly JsonRecord[] }> {
+  const taskResults = requirePort(host.taskResults, '任务结果读口', '未接 service 的宿主');
+  const collected: TaskEventEntry[] = [];
+  for (const taskId of filter.wanted) {
+    const envelope = await taskResults.get(taskId);
+    // 读不到（没这单 / 信封被清走）⇒ 如实不在收尾面，不编造条目。
+    if (!envelope) continue;
+    if (
+      envelope.status !== 'completed' && envelope.status !== 'failed' && envelope.status !== 'cancelled'
+    ) continue;
+    // instance 过滤：信封没写副本 id 视为缺省副本（与扫描面「本端点服务的那本」同口径）。
+    if (
+      filter.instanceId !== undefined
+      && envelope.instanceId !== null && envelope.instanceId !== filter.instanceId
+    ) continue;
+    collected.push(projectTaskEventEntry(envelope));
+  }
+  collected.sort((a, b) => {
+    if (b.endedAt !== a.endedAt) return b.endedAt - a.endedAt;
+    return a.taskId < b.taskId ? -1 : (a.taskId > b.taskId ? 1 : 0);
+  });
+  return { events: collected.slice(0, filter.limit).map((item) => item.entry) };
+}
+
 export const taskEventsTool: ToolSpec = {
   name: 'stratix_task_events',
   domain: 'task',
@@ -351,7 +400,7 @@ export const taskEventsTool: ToolSpec = {
   description: [
     '终态任务事件的非阻塞清单（对照 stratix_task_wait 的阻塞等单件）：completed / failed / cancelled 三种终态的信封摘要按结束时刻降序翻页，立即返回、绝不等待 —— 编排器要「现在有哪些单子收尾了」时用它，不要挂住等下一单。',
     '何时用：编排循环每轮开头扫一次收尾面（谁完成了 / 谁失败了），决定推进还是升级；何时不用：等某一条特定任务出结果（那是 stratix_task_wait 的活），或在办任务的进度（那是 stratix_task_list view=active 的活）。',
-    '怎么用：可选 task_ids 过滤（给了就只回这些 id 里有终态的，顺序仍按结束时刻降序，全都不在终态就是空页）；可选 instance 切副本（缺省 = 本端点服务的那本）；next_cursor 非空时原样传回继续翻页（游标是跨 completed/failed/cancelled 统一的 [ended_at, task_id] keyset）。',
+    '怎么用：可选 task_ids 过滤（给了就走**直读面**：按这些 id 直读终态信封，命中即返回、不翻页，next_cursor 恒 null；顺序仍按结束时刻降序，全都不在终态就是空页；cursor 与 task_ids 不可同用，最多 100 个 id）；可选 instance 切副本（缺省 = 本端点服务的那本）；不带 task_ids 时 next_cursor 非空就原样传回继续翻页（游标是跨 completed/failed/cancelled 统一的 [ended_at, task_id] keyset）。',
     '边界：只读 —— 不改相位、不回执、不触发收尾链；条目是信封的收尾面投影（task_id / 状态 / 失败码 / reason / 起止时刻 / workspace 摘要），完整结果仍走 stratix_task_result 单条读口。',
     '错误：invalid_arguments（limit 越界 / cursor 无效或与过滤条件不匹配）/ internal_error（本进程没有任务结果读口 —— stdio 等宿主）。',
   ].join('\n'),
@@ -362,11 +411,13 @@ export const taskEventsTool: ToolSpec = {
       task_ids: {
         type: 'array',
         items: { type: 'string', minLength: 1 },
+        maxItems: MAX_TASK_EVENTS_LIMIT,
         description: '可选：只看这些任务 id 里有终态的（其余忽略；不给 = 全部终态任务）',
       },
       instance: { type: 'string', description: '可选：切到指定项目实例读（缺省 = 本端点服务的那本副本）' },
-      cursor: { type: 'string', description: '翻页游标（上一页回执里的 next_cursor 原样传回）' },
+      cursor: { type: 'string', description: '翻页游标（上一页回执里的 next_cursor 原样传回；与 task_ids 互斥 —— 同给回 invalid_arguments）' },
       limit: { type: 'integer', minimum: 1, maximum: MAX_TASK_EVENTS_LIMIT, default: DEFAULT_TASK_EVENTS_LIMIT },
+      debug: { type: 'boolean', description: '可选：诊断开关 —— true 时回执多一个 debug 键（mode / wanted / hit_count；扫描路另带 scan_views），缺省或 false 时整个键不存在' },
     },
     required: [],
   },
@@ -376,6 +427,17 @@ export const taskEventsTool: ToolSpec = {
     const instanceId = optionalString(args, 'instance');
     const taskIds = optionalStringArray(args, 'task_ids');
     const cursorRaw = optionalString(args, 'cursor');
+    const debug = optionalBoolean(args, 'debug', false);
+    if (taskIds !== undefined && taskIds.length > MAX_TASK_EVENTS_LIMIT) {
+      throw new McpToolError('invalid_arguments', `task_ids 超过 ${MAX_TASK_EVENTS_LIMIT} 个上限（收到 ${taskIds.length} 个）`, {
+        hint: `直读面按 id 逐条读信封，不设上限会无界放大 —— 收窄到 ${MAX_TASK_EVENTS_LIMIT} 个以内重试`,
+      });
+    }
+    if (taskIds !== undefined && taskIds.length > 0 && cursorRaw !== undefined) {
+      throw new McpToolError('invalid_arguments', 'cursor 与 task_ids 不可同用（直读面不翻页）', {
+        hint: '带 task_ids 就别带 cursor；要按游标全表翻页就省略 task_ids',
+      });
+    }
     let cursor: TaskEventsCursor | undefined;
     if (cursorRaw !== undefined) {
       try {
@@ -386,20 +448,38 @@ export const taskEventsTool: ToolSpec = {
         });
       }
     }
-    const { events, nextCursor } = await collectTaskEvents(host, {
+    const direct = taskIds !== undefined && taskIds.length > 0;
+    const directResult = direct
+      ? await readTaskEventsDirectly(host, { ...(instanceId !== undefined ? { instanceId } : {}), limit, wanted: taskIds })
+      : null;
+    const scanResult = direct ? null : await collectTaskEvents(host, {
       ...(instanceId !== undefined ? { instanceId } : {}),
       limit,
       ...(cursor !== undefined ? { cursor } : {}),
     });
-    const wanted = taskIds !== undefined ? new Set(taskIds) : null;
-    return toToolResult(ok({
-      events: wanted ? events.filter((event) => wanted.has(String(event.task_id))) : events,
-      next_cursor: nextCursor,
+    const events = direct ? directResult!.events : scanResult!.events;
+    const nextCursor = direct ? null : scanResult!.nextCursor;
+    const payload: Record<string, unknown> = {
+      events,
+      next_cursor: direct ? null : nextCursor,
       read_scope: {
         instance: instanceId ?? host.getWorldState().activeInstanceId ?? DEFAULT_INSTANCE_ID,
         reachable: host.taskResults !== undefined,
       },
-    }));
+    };
+    if (debug) {
+      const wanted = direct ? taskIds : [];
+      payload.debug = {
+        mode: direct ? 'direct' : 'scan',
+        wanted,
+        hit_count: events.length,
+        ...(direct ? {} : { scan_views: (['done', 'failed'] as const).map((view) => ({
+          view,
+          live: serviceViewCursors.get(view) !== null,
+        })) }),
+      };
+    }
+    return toToolResult(ok(payload));
   },
 };
 
