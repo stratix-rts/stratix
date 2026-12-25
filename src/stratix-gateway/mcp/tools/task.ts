@@ -133,6 +133,7 @@ import {
   missionTerminalMountRejection,
   pendingBlockingQuestionOfTask,
   proxyRejectionOutput,
+  supplementTaskAllowedPaths,
   summarizeTaskOutput,
   taskFailureCode,
   type TaskDeliveryWriteScopeAudit,
@@ -1078,6 +1079,11 @@ function requiredDelivery(args: Readonly<Record<string, unknown>>) {
       hint: '条目是确定性路径前缀（文件路径逐字相等，或 `目录/` 前缀匹配），例如 whitespaceExemptPaths:["tests/fixtures/capture-20261217.txt"]',
     });
   }
+  // 预置目录登记（@since task_1798177939438_15）：父会话预复制进任务 worktree 的运行时
+  // 依赖（如 `.kling-home` 凭据目录）。任务期间必然写动 ⇒ 自动并入 allowedPaths（不算越界）；
+  // 但「排除」语义永远赢——交付枚举与集成合并两层闸门都会把命中条目剔除（永不进交付物）。
+  // 缺省不传 = 未登记 = 两层闸门零动作，全链路行为逐字不变。
+  const presetPaths = optionalStringArray(args, 'presetPaths');
   if (!allowedPaths || allowedPaths.length === 0) {
     throw new McpToolError('invalid_arguments', 'allowedPaths 必须是非空 repo-relative 路径数组', {
       hint: '声明允许写入的精确文件或目录前缀，例如 allowedPaths:["src/app", "scripts/tool.py"]',
@@ -1091,11 +1097,22 @@ function requiredDelivery(args: Readonly<Record<string, unknown>>) {
   let delivery: ReturnType<typeof normalizeTaskDeliveryContract>;
   try {
     delivery = normalizeTaskDeliveryContract({
-      allowedPaths,
+      // 预置目录自动并入 allowedPaths（@since task_1798177939438_15）：任务期间预置目录
+      // 必然写动，不并入 ⇒ 必撞越界。走包内现成的 supplementTaskAllowedPaths（归一 +
+      // 去重 + 跳过已有条目，与 autoExtendAllowedPaths 同一把尺）；forbidden 冲突由
+      // 既有 findScopeConsistencyConflict 拦。presetPaths 已入归一白名单 ⇒ 两道归一
+      // （含下方 wiringDefaults 二次归一）天然保键，无需 whitespaceExemptPaths 那样的贴回补丁。
+      allowedPaths: presetPaths !== undefined && presetPaths.length > 0
+        ? supplementTaskAllowedPaths(
+          { allowedPaths, forbiddenPaths, verificationCommands },
+          presetPaths,
+        ).contract.allowedPaths
+        : allowedPaths,
       forbiddenPaths,
       verificationCommands,
       ...(args.allowEmptyDelivery !== undefined ? { allowEmptyDelivery } : {}),
       ...(nodeModulesDependency !== undefined ? { nodeModulesDependency } : {}),
+      ...(presetPaths !== undefined ? { presetPaths } : {}),
     });
     // 豁免登记缺省不出键（未登记 = 无豁免，既有全形状断言不因新键而红）。
     // 贴回必须落在**归一产物**上：normalizeTaskDeliveryContract 是白名单归一，
@@ -2576,6 +2593,11 @@ const taskAssignToolBase: ToolSpec = {
         type: 'array',
         items: { type: 'string', minLength: 1 },
         description: 'G2 内置空白检查（git diff --check）的豁免登记（缺省不传 = 无豁免，行为逐字不变）：真机捕获样例（如 Windows 环境落库的行尾差异）会在已提交内容里产生合法尾随空白，G2 逐行判罚会把整单误判 verification_failed。条目为确定性路径前缀 —— 文件路径逐字相等，或 `目录/` 前缀匹配该目录内全部判罚行；条目不能包含 ":"（判罚行定位是 `文件:行` 形状，含冒号的条目 invalid_arguments 零副作用拒收）。命中豁免的判罚行从判罚集合摘出并在 G2 审计留痕（audit.whitespaceCheck.exempted），其余路径照旧判罚，红线零放宽。',
+      },
+      presetPaths: {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        description: '预置目录登记（缺省不传 = 未登记，两层闸门零动作，行为逐字不变）：父会话在派出任务前预复制进任务 worktree 的运行时依赖（如 .kling-home 凭据目录）。任务期间必然写动 ⇒ 登记后自动并入 allowedPaths（写动不算越界）；但「排除」语义永远赢 —— 交付枚举点把命中条目从交付 changes 剔除（G2 审计留痕 presetPathExclusions），集成合并面把 merge 带入的命中条目在落合并提交前从集成分支剔除（合并记录留痕）：预置目录永不进交付物、永不进 master。条目为 repo-relative 目录前缀；禁止绝对路径、..、反斜杠和 .git（非法条目随合同归一 invalid_arguments 零副作用拒收）。',
       },
       baselinePreflight: {
         type: 'string',

@@ -234,6 +234,10 @@ export function normalizeTaskDeliveryContract(contract: TaskDeliveryContract): T
     ...(contract.nodeModulesDependency !== undefined
       ? { nodeModulesDependency: contract.nodeModulesDependency }
       : {}),
+    // 预置目录登记只条件保留：不传 ⇒ 不出键（既有全形状 toEqual 断言不因新键而红）。
+    ...(contract.presetPaths !== undefined
+      ? { presetPaths: contract.presetPaths.map(normalizeRepoRelativePath) }
+      : {}),
   };
 }
 

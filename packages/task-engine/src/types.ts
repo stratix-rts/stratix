@@ -249,6 +249,22 @@ export interface TaskDeliveryContract {
    * - 缺省不传 = 无豁免 = 判定行为逐字不变。
    */
   readonly whitespaceExemptPaths?: readonly string[];
+  /**
+   * 预置目录**登记**（@since task_1798177939438_15）。
+   *
+   * 预置目录是父会话在派出任务前预复制进任务 worktree 的**运行时依赖**
+   * （如 `.kling-home` 凭据目录）：任务期间必然被写动，但它**永不属于交付物**。
+   *
+   * 口径：
+   * - 条目为确定性路径前缀：`目录`（段前缀匹配，覆盖目录内全部文件与子路径）；
+   * - 声明后由两层闸门强制排除：交付枚举点把命中条目从 changes 剔除
+   *   （审计留 `presetPathExclusions`），集成合并面把 merge 带入的命中条目
+   *   从集成分支的索引与工作树剔除（合并记录留痕）；
+   * - 派单面会把 presetPaths 自动并入 allowedPaths（任务写动预置目录不算越界），
+   *   但「排除」语义永远赢——写动了也进不了交付物与集成分支；
+   * - 缺省不传 = 未登记 = 两层闸门零动作，全链路行为逐字不变。
+   */
+  readonly presetPaths?: readonly string[];
 }
 
 export interface TaskWorkspaceSpec {
