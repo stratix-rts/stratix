@@ -39,7 +39,8 @@ character_ 前缀的值一律视为 id 直传，原样透传，不做二次查�
 预算参数（仅 assign 生效；缺省不发送，保持公开默认）：
   --idle-timeout-ms   连续无输出判死阈值（毫秒），透传 MCP 的 idle_timeout_ms。
                       缺省不发送 → 公开默认 idle_timeout_ms=null（不启用判死）。
-                      传 0 由 MCP 展开为推荐默认 180000ms；正整数原样透传。
+                      传 0 由 MCP 展开为推荐默认 900000ms（15 分钟；弱模型首 token
+                      静默思考期误杀防护，task_1798219418614_44 R2 上调）；正整数原样透传。
                       上限 3600000（1 小时）。
   --max-output-events 非终态输出事件数预算，透传 MCP 的 max_output_events。
                       缺省不发送 → 公开默认 max_output_events=null（不限）。
@@ -3605,7 +3606,8 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--idle-timeout-ms", type=budget_int, metavar="MS",
                     help="可选：透传 idle_timeout_ms（连续无输出判死阈值，毫秒）；"
                          "缺省不发送（公开默认 null = 不启用判死）；"
-                         "传 0 由 MCP 展开为推荐默认 180000ms，正整数原样透传；上限 3600000")
+                         "传 0 由 MCP 展开为推荐默认 900000ms（15 分钟，静默思考期误杀防护），"
+                         "正整数原样透传；上限 3600000")
     ap.add_argument("--max-output-events", type=budget_int, metavar="N",
                     help="可选：透传 max_output_events（非终态输出事件数预算）；"
                          "缺省不发送（公开默认 null = 不限）；"

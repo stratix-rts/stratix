@@ -520,7 +520,8 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("--max-output-events", help_text)
         self.assertIn("3600000", help_text)
         self.assertIn("1000000", help_text)
-        self.assertIn("180000", help_text)
+        self.assertIn("900000", help_text)
+        self.assertNotIn("180000ms", help_text)  # 旧推荐档已上调（task_1798219418614_44 R2）
         self.assertIn("缺省不发送", help_text)
 
     # ── task_1797616350988_28：assign 超时缺省带足（缺省发送 timeout_ms=1800000）──
