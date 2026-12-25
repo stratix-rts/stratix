@@ -69,6 +69,9 @@ import {
   wrapTransportWithWorkerCgroupLimit,
 } from '../../app/services/cli-transport/cgroup-limit';
 import { resolveDshGlobalNodeBinDir } from '../../app/services/cli-transport/dsh-node-runtime';
+import {
+  noteDshModelEndpointParseResult,
+} from '../../app/services/cli-transport/dsh-endpoint';
 import { laneOf } from '../../app/services/cli-transport/lane-warmup';
 import type { SpawnOptions, TransportEvent } from '../../app/services/cli-transport/transport';
 import { createPreheatDegradePolicyReader } from '../../app/services/dispatch-policy-service';
@@ -425,6 +428,8 @@ function requiredEnvForKind(
     const rawEndpoint = env[DSH_MODEL_ENDPOINT_ENV_VAR];
     if (rawEndpoint !== undefined && rawEndpoint.trim().length > 0) {
       const parsed = parseDshModelEndpoint(rawEndpoint);
+      // 解析结果登记进进程级快照（@since task_1798214428791_27，纯观测；失败仍按既有分支走出厂回退）。
+      noteDshModelEndpointParseResult(parsed);
       if (parsed.ok) return [parsed.endpoint.apiKeyEnv];
     }
   }
@@ -489,6 +494,9 @@ export function resolveServiceAdapterOptions(
   const rawEndpoint = env[DSH_MODEL_ENDPOINT_ENV_VAR];
   if (rawEndpoint !== undefined && rawEndpoint.trim().length > 0) {
     const parsed = parseDshModelEndpoint(rawEndpoint);
+    // 解析结果登记进进程级快照（@since task_1798214428791_27，纯观测；失败仍按既有分支
+    // 告警 + 不配端点 —— dsh 按出厂路由运行，回退行为一个字不改）。
+    noteDshModelEndpointParseResult(parsed);
     if (parsed.ok) {
       result.dshModelEndpoint = parsed.endpoint;
     } else {

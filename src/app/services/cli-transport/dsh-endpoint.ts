@@ -95,10 +95,25 @@ export interface DshModelEndpoint {
   readonly maxTokensField?: string;
 }
 
-/** 解析结果：要么给出端点，要么给一句**不含传入值**的错误。 */
+/**
+ * 解析失败的**稳定原因码**（@since task_1798214428791_27）。
+ *
+ * why 要码不要文案：错误文案是人读的（措辞会演进），健康面要的是机器可判别的**稳定键** ——
+ *   「带病运行」必须能被 /api/health 的消费方（值班探针 / 工单）一眼分辨，而不是靠
+ *   对中文文案做前缀匹配。码的集合是有意收窄的判别面：只描述「错在哪一类」，
+ *   不描述「值是什么」—— 与错误文案同一纪律：绝不回显传入的值。
+ */
+export type DshModelEndpointParseErrorReason =
+  | 'invalid_json'
+  | 'not_object'
+  | 'unknown_field'
+  | 'missing_field'
+  | 'invalid_field';
+
+/** 解析结果：要么给出端点，要么给一句**不含传入值**的错误（附稳定原因码）。 */
 export type DshModelEndpointParseResult =
   | { readonly ok: true; readonly endpoint: DshModelEndpoint }
-  | { readonly ok: false; readonly error: string };
+  | { readonly ok: false; readonly reason: DshModelEndpointParseErrorReason; readonly error: string };
 
 /** 运行器解析结果。 */
 export type DshRunnerParseResult =
@@ -138,8 +153,8 @@ function safeKey(key: string): string {
 }
 
 /** 造一条失败结果（错误文案只许含**字段名与规则**，绝不回显传入的值）。 */
-function fail(error: string): DshModelEndpointParseResult {
-  return { ok: false, error };
+function fail(reason: DshModelEndpointParseErrorReason, error: string): DshModelEndpointParseResult {
+  return { ok: false, reason, error };
 }
 
 /**
@@ -185,72 +200,73 @@ export function parseDshModelEndpoint(json: string): DshModelEndpointParseResult
     parsed = JSON.parse(json);
   } catch {
     // why 不带原始异常消息：V8 的 JSON 解析错误**会回显输入片段** ⇒ 可能带密钥进日志。
-    return fail('端点配置不是合法 JSON');
+    return fail('invalid_json', '端点配置不是合法 JSON');
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return fail('端点配置必须是 JSON 对象');
+    return fail('not_object', '端点配置必须是 JSON 对象');
   }
   const record = parsed as Record<string, unknown>;
 
   for (const key of Object.keys(record)) {
     if (!ALLOWED_KEYS.has(key)) {
       return fail(
+        'unknown_field',
         `未知字段「${safeKey(key)}」——端点配置里不许放密钥，凭据只写环境变量名 apiKeyEnv`
       );
     }
   }
 
   const provider = requireString(record, 'provider');
-  if (!provider.ok) return fail(provider.error);
+  if (!provider.ok) return fail('missing_field', provider.error);
   if (!PROVIDER_RE.test(provider.value)) {
-    return fail('字段「provider」不合法：只许小写字母、数字、连字符；首字符须为字母或数字，长度 ≤64');
+    return fail('invalid_field', '字段「provider」不合法：只许小写字母、数字、连字符；首字符须为字母或数字，长度 ≤64');
   }
 
   let displayName: string | undefined;
   if ('displayName' in record) {
     const value = record['displayName'];
-    if (typeof value !== 'string') return fail('字段「displayName」必须是字符串');
+    if (typeof value !== 'string') return fail('invalid_field', '字段「displayName」必须是字符串');
     if (value.length < 1 || value.length > DISPLAY_NAME_MAX || /[\r\n]/.test(value)) {
-      return fail(`字段「displayName」不合法：长度 1–${DISPLAY_NAME_MAX} 且须为单行`);
+      return fail('invalid_field', `字段「displayName」不合法：长度 1–${DISPLAY_NAME_MAX} 且须为单行`);
     }
     displayName = value;
   }
 
   const api = requireString(record, 'api');
-  if (!api.ok) return fail(api.error);
+  if (!api.ok) return fail('missing_field', api.error);
   if (!WIRE_APIS.includes(api.value as DshWireApi)) {
-    return fail(`字段「api」不合法：只许 ${WIRE_APIS.join(' / ')}`);
+    return fail('invalid_field', `字段「api」不合法：只许 ${WIRE_APIS.join(' / ')}`);
   }
 
   const baseURL = requireString(record, 'baseURL');
-  if (!baseURL.ok) return fail(baseURL.error);
+  if (!baseURL.ok) return fail('missing_field', baseURL.error);
   const urlError = checkBaseUrl(baseURL.value);
-  if (urlError) return fail(urlError);
+  if (urlError) return fail('invalid_field', urlError);
 
   const model = requireString(record, 'model');
-  if (!model.ok) return fail(model.error);
+  if (!model.ok) return fail('missing_field', model.error);
   if (!MODEL_RE.test(model.value)) {
-    return fail('字段「model」不合法：只许字母、数字与 . _ : / @ -；首字符须为字母或数字，长度 ≤200');
+    return fail('invalid_field', '字段「model」不合法：只许字母、数字与 . _ : / @ -；首字符须为字母或数字，长度 ≤200');
   }
 
   // —— apiKeyEnv：字符串（旧形状 = 环境变量名）或 SecretRef 对象（env / file / exec / store）——
   //   旧形状**逐字兼容**：字符串仍是「环境变量名」，错误文案也逐字不变。
   //   `env` 形状的 SecretRef 与旧字符串形状**逐字等价**（归一成同一个端点，不落 apiKeySecret）。
-  if (!('apiKeyEnv' in record)) return fail('缺少必填字段「apiKeyEnv」');
+  if (!('apiKeyEnv' in record)) return fail('missing_field', '缺少必填字段「apiKeyEnv」');
   const apiKeyEnvRaw = record['apiKeyEnv'];
   let apiKeyEnv: string;
   let apiKeySecret: SecretRef | undefined;
   if (typeof apiKeyEnvRaw === 'string') {
     if (!ENV_NAME_RE.test(apiKeyEnvRaw)) {
-      return fail('字段「apiKeyEnv」不合法：必须是环境变量名（字母或下划线开头，只含字母数字下划线，长度 ≤128）');
+      return fail('invalid_field', '字段「apiKeyEnv」不合法：必须是环境变量名（字母或下划线开头，只含字母数字下划线，长度 ≤128）');
     }
     apiKeyEnv = apiKeyEnvRaw;
   } else if (typeof apiKeyEnvRaw === 'object' && apiKeyEnvRaw !== null && !Array.isArray(apiKeyEnvRaw)) {
     const parsedRef = parseSecretRef(apiKeyEnvRaw);
-    if (!parsedRef.ok) return fail(`字段「apiKeyEnv」不合法：${parsedRef.error.message}`);
+    if (!parsedRef.ok) return fail('invalid_field', `字段「apiKeyEnv」不合法：${parsedRef.error.message}`);
     if (parsedRef.ref.kind === 'env') {
       if (!ENV_NAME_RE.test(parsedRef.ref.name)) {
-        return fail('字段「apiKeyEnv」不合法：必须是环境变量名（字母或下划线开头，只含字母数字下划线，长度 ≤128）');
+        return fail('invalid_field', '字段「apiKeyEnv」不合法：必须是环境变量名（字母或下划线开头，只含字母数字下划线，长度 ≤128）');
       }
       // env 形状 ⇒ 通道名就是变量名；值由子进程自己从继承的环境解析 ⇒ 与旧形状逐字等价。
       apiKeyEnv = parsedRef.ref.name;
@@ -260,20 +276,20 @@ export function parseDshModelEndpoint(json: string): DshModelEndpointParseResult
       apiKeySecret = parsedRef.ref;
     }
   } else {
-    return fail('字段「apiKeyEnv」必须是字符串（环境变量名）或 SecretRef 对象（kind = env / file / exec / store）');
+    return fail('invalid_field', '字段「apiKeyEnv」必须是字符串（环境变量名）或 SecretRef 对象（kind = env / file / exec / store）');
   }
 
   const contextWindow = optionalPositiveInteger(record, 'contextWindow');
-  if (!contextWindow.ok) return fail(contextWindow.error);
+  if (!contextWindow.ok) return fail('invalid_field', contextWindow.error);
   const maxTokens = optionalPositiveInteger(record, 'maxTokens');
-  if (!maxTokens.ok) return fail(maxTokens.error);
+  if (!maxTokens.ok) return fail('invalid_field', maxTokens.error);
 
   let maxTokensField: string | undefined;
   if ('maxTokensField' in record) {
     const value = record['maxTokensField'];
-    if (typeof value !== 'string') return fail('字段「maxTokensField」必须是字符串');
+    if (typeof value !== 'string') return fail('invalid_field', '字段「maxTokensField」必须是字符串');
     if (!MAX_TOKENS_FIELD_RE.test(value)) {
-      return fail('字段「maxTokensField」不合法：只许小写字母与下划线，长度 1–40');
+      return fail('invalid_field', '字段「maxTokensField」不合法：只许小写字母与下划线，长度 1–40');
     }
     maxTokensField = value;
   }
@@ -374,4 +390,64 @@ export function parseDshRunner(value: string | undefined): DshRunnerParseResult 
   if (trimmed === 'npx') return { ok: true, runner: 'npx' };
   if (trimmed === 'local') return { ok: true, runner: 'local' };
   return { ok: false, error: '运行器取值非法 —— 只许 npx（缺省）或 local' };
+}
+
+// ============================================================================
+// 端点配置态登记（@since task_1798214428791_27）—— 纯观测面，行为零变化
+// ============================================================================
+
+/**
+ * 端点配置态的**进程级快照**：解析成功 ⇒ `{ status: 'ok' }`；失败 ⇒ `{ status: 'invalid', reason }`。
+ *
+ * 安全线：只出现状态与稳定原因码 —— **绝不**回显密钥、环境变量值、原始 JSON、原始错误文案
+ * （文案会进工单，与 {@link parseDshModelEndpoint} 同一纪律）。
+ */
+export type DshModelEndpointParseRecord =
+  | { readonly status: 'ok' }
+  | { readonly status: 'invalid'; readonly reason: DshModelEndpointParseErrorReason };
+
+/**
+ * 最近一次端点解析结果的进程级快照（模块级单槽）。
+ *
+ * why 单槽覆盖、不累积：登记源是**同一份进程级配置**（`STRATIX_DSH_MODEL_ENDPOINT` 只有一个），
+ * 多次解析（boot 装配 + 认领路径的 requiredEnv）结果一致或以后者为准 —— 快照表达
+ * 「这个进程此刻的端点配置态」，不是解析历史 ⇒ 内存 O(1)，无增长面。
+ */
+let lastEndpointParseRecord: DshModelEndpointParseRecord | undefined;
+
+/**
+ * 登记一次端点解析结果（成功 / 失败都登记；失败态的既有回退**不在这里、也不因此改变** ——
+ * 回退仍在调用方按既有分支走）。纯内存写一个 let，零 IO。
+ */
+export function noteDshModelEndpointParseResult(result: DshModelEndpointParseResult): void {
+  lastEndpointParseRecord = result.ok
+    ? { status: 'ok' }
+    : { status: 'invalid', reason: result.reason };
+}
+
+/** 读口：没有登记 ⇒ undefined（健康面按缺席如实呈现，不编数）。 */
+export function readDshModelEndpointParseRecord(): DshModelEndpointParseRecord | undefined {
+  return lastEndpointParseRecord;
+}
+
+/** health 路由 `adapters` 段的载荷形态（@since task_1798214428791_27；至少含 dsh 一项）。 */
+export type AdapterEndpointHealthSnapshot = Record<
+  string,
+  { endpoint: DshModelEndpointParseRecord }
+>;
+
+/**
+ * health 路由 `adapters` 段的 dsh 取值形态（{@link DshModelEndpointParseRecord} 的透传投影）；
+ * 没有登记 ⇒ undefined —— 取值器据此让字段按缺席如实呈现。
+ */
+export function dshEndpointHealthSnapshot(
+  record: DshModelEndpointParseRecord | undefined = readDshModelEndpointParseRecord()
+): AdapterEndpointHealthSnapshot | undefined {
+  if (record === undefined) return undefined;
+  return { dsh: { endpoint: record } };
+}
+
+/** 测试复位口（登记是进程级状态 ⇒ 单测 beforeEach 复位，互不串扰）。 */
+export function resetDshModelEndpointParseRecordForTests(): void {
+  lastEndpointParseRecord = undefined;
 }
