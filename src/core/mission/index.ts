@@ -18,3 +18,4 @@ export * from './queue';
 export * from './reevaluation';
 export * from './settlement';
 export * from './wip';
+export * from './wip-gate';

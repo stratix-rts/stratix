@@ -179,6 +179,11 @@ import type {
   MissionSettlementRecord,
 } from './settlement';
 import { getMissionExternalHomeReader, getMissionSettlementLedger, readExternalHomeSafe } from './settlement';
+import {
+  getMissionWipLimitReader,
+  missionWipCapacityDecision,
+  type MissionWipLimitReader,
+} from './wip-gate';
 
 /** 命令/调用被拒的机器可读原因。 */
 export type MissionRejectionCode =
@@ -232,7 +237,15 @@ export type MissionRejectionCode =
    *   前者去看相位，后者先把挂载任务逐条收尾（或叫停）再回来撤。
    * 未结算清单（任务 id + 状态）随 Notice 一起给到人，一条通知列全，不留半句。
    */
-  | 'withdraw-mount-not-settled';
+  | 'withdraw-mount-not-settled'
+  /**
+   * @since task_1798217040044_35 确认被在制容量门拦下：该副本的编组在制（confirmed / running）
+   *   落地后会超出调度策略的 missionWip 上限（与 `stratix_mission_ready` 同一配置源）。
+   *   why 是独立码：illegal-transition 说「相位不对」、limit-exceeded 说「名册满了」，
+   *   这里说的是「在制车道满了」—— 下一步是收尾 / 叫停一条**在办**任务，不是删历史也不是等相位。
+   *   占用事实（当前占用 / 上限 / 占用者短码）随 Notice 一起给到人。
+   */
+  | 'mission-wip-limit-reached';
 
 type CommitResult =
   | {
@@ -317,6 +330,13 @@ export interface MissionManagerOptions {
    * 缺省 = 问模块级登记处（服务侧注入，见 settlement.ts）；两处都没有 = 不记账，行为与此前一致。
    */
   readonly settlementLedger?: MissionSettlementLedgerPort;
+  /**
+   * 在制上限读口（@since task_1798217040044_35）：confirm 进计数相位（confirmed / running）之前，
+   * 用它解析该副本生效的上限（与 `stratix_mission_ready` 同一配置源 —— 调度策略 missionWip 段）。
+   * 返回 null = 解析不了（策略缺席）⇒ 闸休眠，行为与此前逐字一致。
+   * 缺省 = 问模块级登记处（服务侧组合根注入，见 wip-gate.ts）；两处都没有 = 闸休眠。
+   */
+  readonly wipLimitReader?: MissionWipLimitReader | null;
   /** 同一编组任务的自动重派上限；缺省 3。手动父会话 reopen 不读这个配置。 */
   readonly maxAutomaticReassignments?: number;
   /**
@@ -713,6 +733,7 @@ class Manager implements MissionManager {
   private readonly completionGuard?: MissionCompletionGuard;
   private readonly deliveryLineageGuard?: MissionDeliveryLineageGuard;
   private readonly settlementLedger?: MissionSettlementLedgerPort;
+  private readonly wipLimitReader?: MissionWipLimitReader | null;
   private readonly maxAutomaticReassignments: number;
   private readonly lineageReevaluationCooldownMs: number;
   /**
@@ -738,6 +759,9 @@ class Manager implements MissionManager {
     this.completionGuard = options.completionGuard;
     this.deliveryLineageGuard = options.deliveryLineageGuard;
     this.settlementLedger = options.settlementLedger;
+    this.wipLimitReader = options.wipLimitReader !== undefined
+      ? options.wipLimitReader
+      : getMissionWipLimitReader();
     this.maxAutomaticReassignments = options.maxAutomaticReassignments
       ?? DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT;
     this.lineageReevaluationCooldownMs = Math.max(
@@ -821,6 +845,36 @@ class Manager implements MissionManager {
 
   decideMission(missionId: string, decision: ConfirmDecision): MissionView | null {
     const current = this.store.getState().missions.find((item) => item.id === missionId);
+    // 在制容量守卫（@since task_1798217040044_35）：只守 accept 且读口在位时。
+    // why 只在「目标相位会进计数相位」时挡：confirmed → running 的显式二次放行不重复计
+    // （名额第一次 confirm 就占了），pending → confirmed 才是真的挤进一个名额。
+    // 满载拒绝 = 零部分推进（相位纹丝不动、零 commit），重确认也不重复计自己。
+    if (decision === 'accept' && current) {
+      const reader = this.wipLimitReader;
+      const resolved = reader ? reader(scopeOf(current.instanceId)) : null;
+      const limit = typeof resolved === 'number' && Number.isFinite(resolved) && resolved >= 0
+        ? resolved
+        : null;
+      if (limit !== null) {
+        const outcome = missionWipCapacityDecision({
+          mission: current,
+          missions: this.store.getState().missions,
+          tasks: this.store.getState().tasks ?? [],
+          instanceId: current.instanceId,
+          limit,
+        });
+        if (!outcome.ok) {
+          this.reportRejection('mission.confirm', outcome.code, missionId);
+          this.notify(
+            'warn',
+            `任务「${current.title}」确认未过在制容量门：当前在制 ${outcome.count}/${outcome.limit}` +
+              `（占用者：${outcome.occupants.join('、') || '无'}）` +
+              `，请先收尾或叫停一条在办任务再确认`,
+          );
+          return null;
+        }
+      }
+    }
     const budget = current?.tokenBudget;
     const overBudget = budget !== undefined && budget.estimatedTotalTokens > budget.thresholdTokens;
     // 接单即开工的既有合并保持不变；超阈值时同一串原子动作停在显式确认相位，
@@ -2696,6 +2750,9 @@ function rejectionText(code: MissionRejectionCode, maxMissions: number): string 
     case 'withdraw-mount-not-settled':
       // 具体哪几条挂载由 withdrawMissionConfirmation 单独播报（任务 id + 状态），这里只兜底。
       return '确认撤回未过：编组任务名下还有未结算的挂载任务，先收尾或叫停它们再撤';
+    case 'mission-wip-limit-reached':
+      // 具体占用数字由 decideMission 守卫单独播报（count/limit + 占用者短码），这里只兜底。
+      return '在制名额已满：请先收尾或叫停一条在办任务，再确认新任务';
   }
 }
 

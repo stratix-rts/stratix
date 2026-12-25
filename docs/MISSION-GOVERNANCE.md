@@ -1618,6 +1618,42 @@ running」（`after.phase !== 'pending' || (before.phase !== 'confirmed' && befo
 起点并给回执分流文案；③ core 侧撤回留痕文案写死「已撤回确认（confirmed → pending，可再次
 确认）」，pending 起点这句是假的，且终态拒追加检查点 ⇒ 留痕须改成先检查点后 commit（与 harvest
 同序）。以上三处已走合同提问回路等回执；未获授权前本单一个字不动。
+## confirm 的在制容量门（task_1798217040044_35）
+
+> 场景：调度泵与 `stratix_mission_ready` 都认 missionWip 上限（task_1797184030939_47 落的
+> 策略段），但 **confirm 这条路没有闸** —— 人在 UI 上点确认（或自动化走 core 命令总线），
+> 同一副本的在制占用就能被点到超限。闸门装在 core 的 decideMission：overBudget 既有分支
+> 之前，只拦 `decision === 'accept'`（撤单永远允许 —— 与依赖门同一铁律）。
+
+### 判据：投影占用超限才拒
+
+- **占用**：`buildWipOccupancy` 的 count（confirmed / running，按副本过滤 —— 与上一节
+  「占坑语义」同一真相源）；
+- **拒线**：看**决策落地后**的投影占用 `projected = count + (候选已计数 ? 0 : 1)`，
+  `projected > limit` 才拒 —— 落地后恰好占满放行，超出才拒，与网关预检同一句边界；
+- **自占不叠加**：候选已在计数相位（重确认 / token 超阈的显式二次放行 confirmed → running）
+  就不重复计自己 —— 它占的名额第一次 confirm 就占了；pending / draft 候选才是真的要挤进
+  一个新名额。判据单源 `missionWipCapacityDecision`（`src/core/mission/wip-gate.ts`）。
+
+### 上限读口：三段链，缺省休眠
+
+manager 取上限的顺序：构造参数 `wipLimitReader` → 模块级登记处（`setMissionWipLimitReader` /
+`getMissionWipLimitReader`，组合根在 boot 时登记
+`(instanceId) => resolveMissionWipLimit(policy, instanceId)` —— 与 `stratix_mission_ready`
+读**同一份**调度策略快照，逐实例覆盖 → 全局 limit → 缺省 2）→ 都没有 ⇒ **闸休眠**：放行一切，
+confirm 行为与未装闸前逐字一致。
+
+why 缺省休眠而不是缺省 2：闸装不装是**组合根的接线责任**，core 缺省硬判会把无策略部署与
+既有链路打死；读口返回非有限数 / 负数同样视为休眠（坏值不放闸）。
+
+### 拒绝面
+
+新码 `mission-wip-limit-reached`（command `mission.confirm`）：零 commit、零部分推进
+（相位原样落回 pending），Notice 播报当前占用/上限 + 占用者短码（最多 3 条）——
+下一步是收尾 / 叫停一条**在办**任务，不是删单也不是等相位。
+
+why 装在 core 而不是只靠网关预检：网关预检挡得住 MCP 面，挡不住走 core 命令总线的其它
+入口（自动化 / 未来组合）；core 门与网关预检读同一份上限、同一句拒线，两面不打架。
 
 ## units 记名判据与跨车道 assign 语义（task_1797856647383_22）
 
