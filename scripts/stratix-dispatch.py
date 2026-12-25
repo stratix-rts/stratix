@@ -2133,14 +2133,100 @@ _WRITE_INTENT_MARKERS = (
     "交付", "产出", "输出", "生成", "新建", "创建", "修改", "改动", "改写",
     "删除", "追加", "提交", "发布", "合入", "落地", "写入", "写",
 )
+
+# 否定禁令词表（@since task_1798201245503_33 · mission_1798178011642_17）——
+# 与 MCP 侧 src/stratix-gateway/mcp/tools/contract-consistency.ts 的
+# NEGATIVE_PROHIBITION_STEMS × NEGATIVE_PROHIBITION_VERBS **同源**。
+#
+# 事故形态（实证 task_1798177835749_12 派单）：SPEC 正文一句
+#   「**不要改 `src/stratix-gateway/mcp/types.ts`**（并行在途单占用）」
+# 被分型判成**写语义**（必动触点）⇒ 反判「合同自相矛盾（要求动却禁改）」⇒
+# 危险方向：诱导派单方错误扩大 forbidden 红线。
+#
+# why 词干 × 动词笛卡尔积（程序化生成）：禁令句式形态极多（不要改 / 不许动 /
+#   不得动 / 严禁改 / 不可碰 / 勿写 …）—— 逐条手写必然漏，漏一条就等于
+#   「禁令句被当成授权句」。动词只收动宾型落点动词 ⇒ 不会把「不依赖 / 不涉及」
+#   这类普通否定误判成禁令（那些走读引用档）。
+#
+# why 再补六个词干（@since task_1798202406040_41 · mission_1798178011642_17）：
+#   实测**「不准改 X」「不能改 X」**在两侧仍被判成**授权句**（本侧落 writePaths）
+#   ⇒ 与本单要消灭的事故形态完全同类。补进来的六个词干语义都是「不是授权」：
+#   ① 硬禁令 '不准' / '不能'；② 无需授权 '无需' / '不必' / '不用' / '不需要'
+#   （「无需改 X」不是落点，落进 writePaths 同样是误报）。
+#   与本文件既有 PROHIBITION_RULES 的整词口径（不得? / 不许 / 不准 / 禁止 /
+#   严禁 / 切勿 / 勿 / 不要 / 不能）同源 ⇒ 两侧不再有「一簇判禁令、另一簇判
+#   授权」的裂缝。与 MCP 侧 NEGATIVE_PROHIBITION_STEMS **逐字同源**。
+_NEGATIVE_PROHIBITION_STEMS = (
+    "不要", "不许", "不得", "严禁", "不可", "勿", "别", "不",
+    "不准", "不能", "无需", "不必", "不用", "不需要",
+)
+_NEGATIVE_PROHIBITION_VERBS = (
+    "改", "修改", "改动", "动", "碰", "写", "写入", "删除", "新增", "创建", "伪造",
+)
+_NEGATIVE_PROHIBITION_MARKERS = tuple(sorted(
+    {stem + verb
+     for stem in _NEGATIVE_PROHIBITION_STEMS
+     for verb in _NEGATIVE_PROHIBITION_VERBS},
+    key=len, reverse=True))
+
+# 禁令标记全表（生成表 + 旧口径的整词）。
+# why 保留「禁改 / 禁写 / 禁动 / 禁止 / 零改动 / 禁伪造 / 不连坐 / 不引」等整词：
+#   它们或不成 stem×verb 形态（禁 / 零改动 / 不连坐 / 不引），或是既有口径。
+_PROHIBITION_INTENT_MARKERS = _NEGATIVE_PROHIBITION_MARKERS + (
+    "禁改", "禁写", "禁动", "禁止", "零改动", "禁伪造", "不连坐", "不引",
+)
+
+# 禁令标记**吸收**紧随其后的写动词（'禁止' + '修改' ⇒ 一条禁令标记）——
+# 与 MCP 侧 PROHIBITION_ABSORB_VERBS 同源。
+# why 需要：禁令句式常写成「禁止**修改** X」「不要**改动** X」—— 若禁令只覆盖到
+#   「禁止 / 不要」，紧跟的写动词会被当成独立的**写标记** ⇒ 禁令句又被当成授权句。
+_PROHIBITION_ABSORB_VERBS = (
+    "修改", "改动", "触碰", "重写", "更改", "新增", "创建", "新建", "删除", "写入",
+    "动", "碰", "写", "删",
+)
+
 _READ_PATHS_KEY_RE = re.compile(
     r"^\s*(?:[-*+]\s+)?(?:readPaths|read_paths|只读路径|读路径)\s*[:：=＝]",
     re.IGNORECASE)
 _READ_PATHS_FENCE_RE = re.compile(r"^\s*```\s*([A-Za-z_][A-Za-z0-9_]*)?\s*$")
 
 
+def _find_prohibition_spans(line: str) -> list[tuple[int, int]]:
+    """扫出一行里的否定禁令标记跨度（左到右最长匹配 + 吸收紧邻写动词）。
+
+    返回 (起, 止) 区间列表。跨度内**不得**再有读 / 写标记 —— 禁令里的动词
+    不是授权（'禁止修改 X' 里的 '修改' 是禁令的一部分，不是「要改 X」）。
+    """
+    spans: list[tuple[int, int]] = []
+    index = 0
+    while index < len(line):
+        best = ""
+        for word in _PROHIBITION_INTENT_MARKERS:
+            if len(word) <= len(best):
+                continue
+            if not line.startswith(word, index):
+                continue
+            best = word
+        if not best:
+            index += 1
+            continue
+        end = index + len(best)
+        for verb in _PROHIBITION_ABSORB_VERBS:
+            if not line.startswith(verb, end):
+                continue
+            end += len(verb)
+            break
+        spans.append((index, end))
+        index = end
+    return spans
+
+
 def _find_intent_markers(line: str) -> list[tuple[int, str]]:
-    """扫一行里的全部意图标记；同一位置命中多个词时取更长的那个。"""
+    """扫一行里的全部意图标记；同一位置命中多个词时取更长的那个。
+
+    三档：read（只读引用）/ write（写语义落点）/ prohibition（否定禁令）。
+    禁令标记会**吞掉**自己跨度内的读 / 写标记（禁令里的动词不是授权）。
+    """
     by_index: dict[int, tuple[str, int]] = {}
     for kind, words in (("read", _READ_INTENT_MARKERS),
                         ("write", _WRITE_INTENT_MARKERS)):
@@ -2154,6 +2240,10 @@ def _find_intent_markers(line: str) -> list[tuple[int, str]]:
                 if existing is None or len(word) > existing[1]:
                     by_index[index] = (kind, len(word))
                 start = index + len(word)
+    for start, end in _find_prohibition_spans(line):
+        for index in [index for index in by_index if start <= index < end]:
+            del by_index[index]
+        by_index[start] = ("prohibition", end - start)
     return [(index, kind) for index, (kind, _length) in sorted(by_index.items())]
 
 
@@ -2210,19 +2300,32 @@ def split_deliverable_paths(deliverables) -> dict[str, list[str]]:
         markers = _find_intent_markers(line)
         has_write = any(kind == "write" for _index, kind in markers)
         has_read = any(kind == "read" for _index, kind in markers)
+        has_prohibition = any(kind == "prohibition" for _index, kind in markers)
         for index, candidate in _extract_deliverable_path_candidates(line):
+            # 最近的前驱标记定档（口径同 MCP 侧 classifyDeclaredIntent）。
+            before = None
+            for marker_index, kind in markers:
+                if marker_index >= index:
+                    break
+                before = kind
+            # 否定禁令句里的路径是**禁令**，不是授权 ⇒ 不判写语义
+            # （@since task_1798201245503_33 · mission_1798178011642_17：
+            #   「不要改 X」曾被判成写语义 ⇒ 反判「合同自相矛盾（要求动却禁改）」）。
+            if before == "prohibition":
+                push(read, seen_read, candidate)
+                continue
             if has_write:
-                before = None
-                for marker_index, kind in markers:
-                    if marker_index >= index:
-                        break
-                    before = kind
                 if before == "read":
                     push(read, seen_read, candidate)
                 else:
                     push(write, seen_write, candidate)
                 continue
             if has_read:
+                push(read, seen_read, candidate)
+                continue
+            if has_prohibition:
+                # 句里有禁令、路径本身没被写标记支配 ⇒ 判禁令（宁可多降一次，
+                # 也不把禁令句的路径当成授权落点 ⇒ 不诱导派单方扩 forbidden 红线）。
                 push(read, seen_read, candidate)
                 continue
             push(write, seen_write, candidate)
