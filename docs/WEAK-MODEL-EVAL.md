@@ -32,6 +32,11 @@
 - 优先使用模板与 `required_for_completion`，不让弱模型自己猜该交什么。
 - 失败处理顺序：**带差异返修（自循环）→ 达到上限由副驾决策 → 整个 commit 回滚**。
 - 界面改动仍需 A/B 拼图评审；弱模型更可能产出"看着像其实没接线"的 UI，注意 unwired-feature-hunt。
+- **需要凭据的活儿**：不许在 SPEC 里写「cp -a ~/.kling/. .kling-home/」这类让 worker 自己拷的命令 ——
+  worker 的执行守则禁止它读/复制敏感凭据（实证 task_1798089642906_4：开工 3 分钟即 blocking question）。
+  正确姿势是合同里带 `credentials` 引用（值不进合同），由**网关**在工作区准备相位预置进 worktree
+  （0600 + git 排除 ⇒ 交付 commit 零凭据文件）；口径见
+  [MISSION-GOVERNANCE.md § 派单合同的凭据预置](MISSION-GOVERNANCE.md#派单合同的凭据预置task_1798201285815_37--mission_1798090688666_26)。
 
 ## 4. 红线
 

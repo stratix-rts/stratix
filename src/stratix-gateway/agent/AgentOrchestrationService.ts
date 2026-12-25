@@ -19,11 +19,20 @@
  *   拆除只解耦，**编排职责（单例 / 解析口注入 / 状态 / 路由执行口）逐字保留**。
  */
 
+import { promises as fs } from 'fs';
+import path from 'path';
+
+import type {
+  TaskWorkspaceLease,
+  TaskWorkspaceLifecycle,
+  TaskWorkspacePrepareInput,
+} from '../../app/services/task-workspace-lifecycle';
 import type { ProjectInstanceId } from '../../core/types';
 import { StratixAgentConfig } from '../../stratix-core';
 import { AgentRouter, agentRouter } from '../../stratix-core/agent/AgentRouter';
 import type { AgentTask } from '../../stratix-core/agent/types';
 import { loadApiKey } from '../api/apiKeyStore';
+import { parseTaskCredentialPresets, type TaskCredentialPreset, type TaskCredentialSource } from '../mcp/types';
 
 import { LLMAgent } from './agents/LLMAgent';
 import { OpenClawAgent } from './agents/OpenClawAgent';
@@ -354,3 +363,233 @@ export class AgentOrchestrationService {
 }
 
 export default AgentOrchestrationService;
+
+// ============================================================================
+// 凭据预置 —— worktree 准备相位（@since task_1798201285815_37 · mission_1798090688666_26）
+// ============================================================================
+//
+// 为什么在网关侧预置（而不是让 worker 自己拷）：
+//   实证（2026-12-24 task_1798089642906_4，可灵 I2I 单）：SPEC 里写
+//   「cp -a ~/.kling/. .kling-home/」之后，worker 的执行守则禁止用 shell 读/复制敏感凭据
+//   ⇒ 开工 3 分钟即 blocking question —— 凭据必须由**派单面**备好，worker 只管用。
+//
+// 三条硬纪律：
+//   1. **值不进合同**：合同里只有 {source, dest} 两个引用（校验见 mcp/types.ts 的
+//      parseTaskCredentialPresets —— 出现 value/secret 这类键直接拒收）；
+//   2. **复制失败 fail-fast**：源不存在 / dest 越权 / git 排除写不进去 ⇒ 抛错，
+//      任务**不派出**（宁可不开工，也不让 worker 撞「凭据没备好」）；
+//   3. **零凭据进 git**：预置目录写进 git 的 exclude 文件 ⇒ worker 的 WIP 快照与
+//      交付 commit 里一个凭据文件都没有（.gitignore 不行 —— 它是被跟踪的文件，
+//      改它会进交付面；.git/info/exclude 才是 git 自己的本地排除面）。
+
+/** 一条凭据预置的应用结果（只留引用与落点，**绝不留值**）。 */
+export interface CredentialPresetApplied {
+  /** 凭据源路径（引用）。 */
+  readonly source: string;
+  /** 任务 worktree 内的目标相对路径。 */
+  readonly dest: string;
+  /** 源是文件还是目录。 */
+  readonly kind: 'file' | 'directory';
+  /** 写进 git exclude 的模式（锚在 worktree 根）。 */
+  readonly excludePattern: string;
+}
+
+/** 一次凭据预置的总结（值永不进这里）。 */
+export interface CredentialPresetApplication {
+  readonly applied: readonly CredentialPresetApplied[];
+  /** git exclude 文件的落点（没写 = null）。 */
+  readonly excludeFile: string | null;
+}
+
+export interface ApplyCredentialPresetsInput {
+  /** 任务 worktree 目录（绝对路径）。 */
+  readonly worktreeDirectory: string;
+  /** 合同里的凭据预置清单（空 ⇒ 一个字节都不动）。 */
+  readonly presets: readonly TaskCredentialPreset[];
+  readonly logger?: (line: string) => void;
+}
+
+/** 单个凭据文件的大小上限（凭据是令牌/配置，不是数据仓；超了说明源指错了）。 */
+const MAX_CREDENTIAL_FILE_BYTES = 8 * 1024 * 1024;
+
+/** 排除模式：目录带尾斜杠（整棵树排除），文件不带。锚在 worktree 根（leading slash）。 */
+function excludePatternFor(dest: string, kind: 'file' | 'directory'): string {
+  return kind === 'directory' ? `/${dest}/` : `/${dest}`;
+}
+
+/** 凭据源 → 主机路径（字符串形状 或 file 型 SecretRef 形状；其余形状合同面已拒收）。 */
+function credentialSourcePath(source: TaskCredentialSource): string {
+  return typeof source === 'string' ? source : source.path;
+}
+
+/**
+ * 读合同里的凭据预置清单（`workspace.credentials`）。
+ *
+ * why 鸭子类型地读：`credentials` 这个键在合同形状上属于 `TaskWorkspaceSpec`
+ *   （packages/task-engine），而本单的写范围落在网关层，**不碰那个类型** ——
+ *   但合同 JSON 落库/读库是**整段透传**的（`task-record-dao.ts` 的 `parseTaskMeta`
+ *   只粗筛顶层键，`workspace` 里的新键原样留着），所以运行期读得到 `credentials`。
+ *   形状非法 ⇒ 抛错（fail-fast，任务不派出）。
+ */
+export function readContractCredentialPresets(workspace: unknown): readonly TaskCredentialPreset[] {
+  const raw = (workspace as { credentials?: unknown } | null | undefined)?.credentials;
+  const parsed = parseTaskCredentialPresets(raw);
+  if (!parsed.ok) throw new Error(`凭据预置合同非法：${parsed.error}`);
+  return parsed.presets;
+}
+
+/**
+ * 复制一份凭据源（文件或整棵目录树）到目标；文件落 0600、目录落 0700。
+ *
+ * why 拒绝符号链接：符号链接会把「复制一个凭据文件」变成「在 worker 工作区里挂一个
+ *   指向仓外的入口」—— 不解析、不跟随，直接拒（凭据目录里出现链接本身就是异常）。
+ */
+async function copyCredentialSource(source: string, target: string): Promise<'file' | 'directory'> {
+  const stat = await fs.lstat(source);
+  if (stat.isSymbolicLink()) {
+    throw new Error(`凭据源不允许是符号链接（不解析、不跟随）：${source}`);
+  }
+  if (stat.isDirectory()) {
+    await fs.mkdir(target, { recursive: true, mode: 0o700 });
+    const entries = await fs.readdir(source, { withFileTypes: true });
+    for (const entry of entries) {
+      await copyCredentialSource(path.join(source, entry.name), path.join(target, entry.name));
+    }
+    await fs.chmod(target, 0o700);
+    return 'directory';
+  }
+  if (!stat.isFile()) {
+    throw new Error(`凭据源只支持普通文件或目录：${source}`);
+  }
+  if (stat.size > MAX_CREDENTIAL_FILE_BYTES) {
+    throw new Error(`凭据文件超过 ${MAX_CREDENTIAL_FILE_BYTES} 字节上限（源指错了？）：${source}`);
+  }
+  await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+  // 直接以 0600 建文件（不先建再 chmod —— 那中间有一瞬的宽松权限窗口）。
+  await fs.writeFile(target, await fs.readFile(source), { mode: 0o600 });
+  await fs.chmod(target, 0o600);
+  return 'file';
+}
+
+/**
+ * 解析这个 worktree 真正认的 git exclude 文件落点。
+ *
+ * why 要解 `gitdir` / `commondir`：worktree 里 `.git` 是**文件**（内容 `gitdir: …`），
+ *   真正的 git 目录在 `<主检出>/.git/worktrees/<名字>/`；而 git 只认**共用目录**里的
+ *   `info/exclude`（实测：写进 per-worktree 的 `info/exclude` 不生效，
+ *   `git check-ignore` 仍然不排除 —— 2026-12-25 本机实测）。
+ */
+async function resolveGitExcludeFile(worktreeDirectory: string): Promise<string> {
+  const dotGit = path.join(worktreeDirectory, '.git');
+  const stat = await fs.stat(dotGit).catch(() => null);
+  if (!stat) {
+    throw new Error(`凭据预置失败：任务工作区不是 git 工作区（缺 .git）：${worktreeDirectory}`);
+  }
+  let gitDir: string;
+  if (stat.isDirectory()) {
+    gitDir = dotGit;
+  } else {
+    const text = await fs.readFile(dotGit, 'utf8');
+    const match = /^\s*gitdir:\s*(.+?)\s*$/m.exec(text);
+    if (!match) throw new Error(`凭据预置失败：读不出 .git 里的 gitdir：${dotGit}`);
+    gitDir = path.resolve(worktreeDirectory, match[1]);
+  }
+  let commonDir = gitDir;
+  const commonText = await fs.readFile(path.join(gitDir, 'commondir'), 'utf8').catch(() => null);
+  if (commonText !== null && commonText.trim().length > 0) {
+    commonDir = path.resolve(gitDir, commonText.trim());
+  }
+  const commonStat = await fs.stat(commonDir).catch(() => null);
+  if (!commonStat?.isDirectory()) {
+    throw new Error(`凭据预置失败：解析不出 git 共用目录（${commonDir}）`);
+  }
+  return path.join(commonDir, 'info', 'exclude');
+}
+
+/** 把排除模式追加进 exclude 文件（幂等：已在里面就不重复写）。 */
+async function appendExcludePatterns(excludeFile: string, patterns: readonly string[]): Promise<void> {
+  await fs.mkdir(path.dirname(excludeFile), { recursive: true });
+  const existing = await fs.readFile(excludeFile, 'utf8').catch(() => '');
+  const present = new Set(existing.split(/\r?\n/).map((line) => line.trim()));
+  const missing = [...new Set(patterns.filter((pattern) => !present.has(pattern)))];
+  if (missing.length === 0) return;
+  const lines: string[] = [];
+  if (existing.length === 0) {
+    lines.push('# 由 Stratix 网关写入：凭据预置目录（不进入 git 追踪）');
+  }
+  lines.push(...missing);
+  const separator = existing.length > 0 && !existing.endsWith('\n') ? '\n' : '';
+  await fs.appendFile(excludeFile, `${separator}${lines.join('\n')}\n`, 'utf8');
+}
+
+/**
+ * 把合同点名的凭据预置进任务 worktree（复制 + 0600 + git 排除）。
+ *
+ * 口径：
+ *   - **空清单 ⇒ 零行为差异**（不碰文件系统、不碰 git）；
+ *   - dest 逃出 worktree ⇒ 拒（越权 dest 拒绝）；
+ *   - 源不存在 / 复制失败 ⇒ 抛错（fail-fast ⇒ 任务不派出）；
+ *   - 排除写不进去 ⇒ 抛错（宁可不开工，也不让凭据有机会被 commit）。
+ */
+export async function applyCredentialPresets(
+  input: ApplyCredentialPresetsInput,
+): Promise<CredentialPresetApplication> {
+  const { presets } = input;
+  if (presets.length === 0) return { applied: [], excludeFile: null };
+  const root = path.resolve(input.worktreeDirectory);
+  const applied: CredentialPresetApplied[] = [];
+  for (const preset of presets) {
+    const target = path.resolve(root, preset.dest);
+    const relative = path.relative(root, target);
+    if (relative.length === 0 || relative.startsWith('..') || path.isAbsolute(relative)) {
+      throw new Error(`凭据预置被拒：dest 逃出任务工作区（${preset.dest}）`);
+    }
+    const sourcePath = credentialSourcePath(preset.source);
+    const sourceStat = await fs.stat(sourcePath).catch(() => null);
+    if (!sourceStat) {
+      throw new Error(`凭据预置失败（fail-fast）：源不存在或不可读：${sourcePath}`);
+    }
+    const kind = await copyCredentialSource(sourcePath, target);
+    applied.push({
+      source: sourcePath,
+      dest: preset.dest,
+      kind,
+      excludePattern: excludePatternFor(preset.dest, kind),
+    });
+  }
+  const excludeFile = await resolveGitExcludeFile(root);
+  await appendExcludePatterns(excludeFile, applied.map((item) => item.excludePattern));
+  input.logger?.(
+    `[credential-preset] 已预置 ${applied.length} 处凭据（只记引用与落点，不记值）；git exclude=${excludeFile}`,
+  );
+  return { applied, excludeFile };
+}
+
+/**
+ * 给工作区托管器套一层**凭据预置**：worktree 建好之后、worker 开跑之前，
+ * 把合同点名的凭据预置进去（复制失败 ⇒ prepare 失败 ⇒ 任务不派出）。
+ *
+ * why 套在 prepare 之后而不是之前：worktree 目录在那之前还不存在。
+ * why 不进 app 层托管器内部：本单的写范围落在网关层（合同见派单 allowedPaths），
+ *   这里用**包裹**的方式接同一道闸，语义与「在 prepare 相位里做」逐字一致：
+ *   worker 看得见凭据之前，预置已经完成。
+ */
+export function withCredentialPresetLifecycle(
+  base: TaskWorkspaceLifecycle,
+  options: { readonly logger?: (line: string) => void } = {},
+): TaskWorkspaceLifecycle {
+  return {
+    prepare: async (input: TaskWorkspacePrepareInput): Promise<TaskWorkspaceLease> => {
+      const presets = readContractCredentialPresets(input.workspace);
+      const lease = await base.prepare(input);
+      if (presets.length === 0) return lease;
+      await applyCredentialPresets({
+        worktreeDirectory: lease.cwd,
+        presets,
+        logger: options.logger,
+      });
+      return lease;
+    },
+    ...(base.restore ? { restore: base.restore } : {}),
+  };
+}
