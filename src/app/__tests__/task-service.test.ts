@@ -63,6 +63,7 @@ import {
   extractGeneratedTaskTitle,
   extractPlanDraft,
   MAX_GENERATED_TASK_TITLE,
+  ORPHAN_STEER_REDELIVERY_MAX_ATTEMPTS,
   guardTaskCharacter,
   PULL_LEASE_SWEEP_INTERVAL_MS,
   PULL_SCOPE_TOKEN_LEASE_GRACE_MS,
@@ -263,6 +264,13 @@ interface HarnessOptions {
   readonly logger?: (line: string) => void;
   /** 作用域凭据口（SAC A3 × A1 接线）；缺省不注入 ⇒ 回执的 scope_token 为 null（既有行为）。 */
   readonly taskClaimCredentials?: TaskServiceDeps['taskClaimCredentials'];
+  /**
+   * 孤儿收尾巡检周期毫秒（@since task_1798197000441_16）；缺省 = 常量缺省 30s（既有行为）。
+   * 单测注入小周期（如 10ms）把「宽限过了没」的等待压进 jest 预算。
+   */
+  readonly orphanReaperSweepIntervalMs?: number;
+  /** 孤儿结算宽限毫秒；缺省 = `ORPHAN_SETTLE_GRACE_MS`（15min）。单测注入 0 = 死亡当拍即到期。 */
+  readonly orphanSettleGraceMs?: number;
 }
 
 interface Harness {
@@ -368,6 +376,12 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     ...(options.wakeTicketSecret ? { wakeTicketSecret: options.wakeTicketSecret } : {}),
     ...(options.logger ? { logger: options.logger } : {}),
     ...(options.taskClaimCredentials ? { taskClaimCredentials: options.taskClaimCredentials } : {}),
+    ...(options.orphanReaperSweepIntervalMs !== undefined
+      ? { orphanReaperSweepIntervalMs: options.orphanReaperSweepIntervalMs }
+      : {}),
+    ...(options.orphanSettleGraceMs !== undefined
+      ? { orphanSettleGraceMs: options.orphanSettleGraceMs }
+      : {}),
     // 回合用量记录器恒接（默认只记数组；额外给了观察口就再转发一次 —— 抛错由服务侧兜底）。
     onPullRoundUsage: (event: import('../../core/usage/usage-extract').UsageEvent) => {
       options.onPullRoundUsage?.(event);
@@ -6927,5 +6941,325 @@ describe('空闲看门狗零产出账：零产出豁免连坐到顶 ⇒ 判死 i
       .map((event) => event.payload)
       .filter((payload) => payload.label === '空闲看门狗强制收尸');
     expect(forced).toHaveLength(0);
+  });
+});
+// ============================================================================
+// 孤儿收尾巡检（task_1798191876454_1 · R2 契约钉，task_1798197000441_16 补测试）：
+//   回执 state=error 且 settledAt 过宽限 ⇒ 判死结算（前缀「执行体失联」→ execution_body_lost）；
+//   宽限未过 / 有执行现场 / 重启续跑标记 / pull 任务 / 停止在途 ⇒ 五路绝不误收；
+//   结算炸（failTask 抛错）⇒ 留 running、下一拍重试；steer 死信（连续 3 拍无现场可投）
+//   ⇒ 先于结算落定、受理表清账、结局读口归 null。
+//   夹具惯例（boot-requeue / busy 排队同款）：假定时器只拨巡检进度，微任务三件套不假化，
+//   每拍 advance 后 flush 排空 fire-and-forget 协程。
+// ============================================================================
+
+/** 孤儿块统一的小巡检周期：把「宽限过了没」的等待压进 jest 预算（宽限缺省 0 = 死亡当拍即到期）。 */
+const ORPHAN_SWEEP_MS = 10;
+
+function makeOrphanHarness(scripts: Script[], extra: HarnessOptions = {}): Harness {
+  return makeHarness({
+    withSessions: true,
+    scripts,
+    orphanReaperSweepIntervalMs: ORPHAN_SWEEP_MS,
+    orphanSettleGraceMs: 0,
+    ...extra,
+  });
+}
+
+/** 全链造法的前置自证：任务已翻 failed，且落库记录里 run 回执坐实 error（beginRun 观测留证）。 */
+function expectOrphanSettled(h: Harness, task: CharacterTask): void {
+  const failed = h.persisted.filter((record) => record.id === task.id && record.status === 'failed');
+  expect(failed.length).toBeGreaterThanOrEqual(1);
+  expect(failed.at(-1)?.runReceipt).toMatchObject({ state: 'error' });
+}
+
+/**
+ * 钉死「巡检在但不误收」的公共断言：任务仍 running、落库链无 failed。
+ * （结局读口的 null 断言只在 ⑤ 补：③/④/⑥ 的现场还在受理台账上，读它反而悬起一次裁决。）
+ */
+function expectNotReaped(h: Harness, task: CharacterTask): void {
+  expect(h.store.getState().tasks![0]).toMatchObject({ id: task.id, status: 'running' });
+  expect(h.persisted.some((record) => record.id === task.id && record.status === 'failed')).toBe(false);
+}
+
+describe('孤儿收尾巡检（回执判死 + steer 死信 + 同拍序）', () => {
+  test('① 孤儿结算全链：error 回执过宽限 ⇒ failed + execution_body_lost + 回执留证', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      const h = makeOrphanHarness([gated([], [{ type: 'error', code: 'aborted', message: 'aborted' }]).script]);
+      const task = assign(h, '孤儿全链');
+      await flush();
+      expect(task.status).toBe('running');
+
+      jest.advanceTimersByTime(ORPHAN_SWEEP_MS + 5);
+      await flush();
+
+      expectOrphanSettled(h, task);
+      expect(h.settled).toHaveLength(1);
+      expect(h.settled[0]).toMatchObject({ id: task.id, status: 'failed' });
+      // 失败文案前缀「执行体失联」留痕进会话 step；同一前缀喂给前缀表 ⇒ 机器可辨的码。
+      const orphanSteps = h
+        .sessionEvents()
+        .filter((event) => event.type === 'step')
+        .map((event) => event.payload)
+        .filter((payload) => payload.detail !== undefined && payload.detail.includes('执行体失联'));
+      expect(orphanSteps.length).toBeGreaterThanOrEqual(1);
+      expect(taskFailureCode({ status: 'failed', output: h.settled[0].output })).toBe('execution_body_lost');
+    } finally {
+      jest.useRealTimers();
+      await flush(50);
+    }
+  });
+
+  test('② 宽限未过不结算：宽限 1h，巡检空转 50 拍任务仍 running、落库链无 failed', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    let stuck: ReturnType<typeof gated> | null = null;
+    try {
+      stuck = gated([], [{ type: 'error', code: 'aborted', message: 'aborted' }]);
+      const h = makeOrphanHarness([stuck.script], { orphanSettleGraceMs: 3_600_000 });
+      const task = assign(h, '宽限未过');
+      await flush();
+
+      for (let i = 0; i < 50; i += 1) {
+        jest.advanceTimersByTime(ORPHAN_SWEEP_MS);
+        await flush();
+        if (h.store.getState().tasks![0].status !== 'running') break;
+      }
+      expectNotReaped(h, task);
+      expect(h.settled).toHaveLength(0);
+    } finally {
+      jest.useRealTimers();
+      // 收尾：真实定时器下放行挂起轮次，避免给后续用例留悬挂执行。
+      stuck?.release();
+      await flush(50);
+    }
+  });
+
+  test('③ 有执行现场的不误收：现场挂着、无 error 回执，巡检 50 拍照旧不收', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    let stuck: ReturnType<typeof gated> | null = null;
+    try {
+      stuck = gated([], [{ type: 'error', code: 'aborted', message: 'aborted' }]);
+      const h = makeOrphanHarness([stuck.script]);
+      const task = assign(h, '现场健在');
+      await flush();
+
+      for (let i = 0; i < 50; i += 1) {
+        jest.advanceTimersByTime(ORPHAN_SWEEP_MS);
+        await flush();
+        if (h.store.getState().tasks![0].status !== 'running' || h.settled.length > 0) break;
+      }
+      expectNotReaped(h, task);
+      expect(h.settled).toHaveLength(0);
+    } finally {
+      jest.useRealTimers();
+      stuck?.release();
+      await flush(50);
+    }
+  });
+
+  test('④ 重启续跑标记豁免：running + restartResume 标记 + error 回执过宽限 ⇒ 不收', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      const h = makeOrphanHarness([gated([], [{ type: 'error', code: 'aborted', message: 'aborted' }]).script]);
+      const task = assign(h, '重启续跑');
+      await flush();
+      // 开机对账把 running 行标成「重启续跑」的形状（restartResumeMarkerOf 读的就是这个字段）。
+      (task as CharacterTask & { restartResume?: { sessionId: string; interruptedAt: number } }).restartResume = {
+        sessionId: 'sess-orphan',
+        interruptedAt: Date.now(),
+      };
+
+      jest.advanceTimersByTime(ORPHAN_SWEEP_MS + 5);
+      await flush();
+
+      expectNotReaped(h, task);
+      expect(h.settled).toHaveLength(0);
+    } finally {
+      jest.useRealTimers();
+      await flush(50);
+    }
+  });
+
+  test('⑤ pull 任务不误收：queued 占位角色不在判死候选里，巡检不收、结局读口照实 null', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      const h = makePullHarness({ orphanReaperSweepIntervalMs: ORPHAN_SWEEP_MS, orphanSettleGraceMs: 0 });
+      enqueuePull(h);
+      await flush(50);
+      expect(h.calls).toHaveLength(0); // 前置自证：泵没碰 pull 任务
+
+      jest.advanceTimersByTime(ORPHAN_SWEEP_MS + 5);
+      await flush(50);
+
+      expect(h.settled).toHaveLength(0);
+      expect(h.persisted.every((record) => record.status !== 'failed')).toBe(true);
+      expect(h.store.getState().tasks![0]).toMatchObject({ status: 'queued', source: 'pull' });
+      await expect(h.service.steerDeliveryOutcome(PULL_TASK_UNASSIGNED_CHARACTER_ID)).resolves.toBeNull();
+    } finally {
+      jest.useRealTimers();
+      await flush(50);
+    }
+  });
+
+  test('⑥ 停止请求在途不误收：stopTask 后无现场 + error 回执过宽限 ⇒ 留给停止链收尾', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      const h = makeOrphanHarness([gated([], [{ type: 'error', code: 'aborted', message: 'aborted' }]).script]);
+      const task = assign(h, '停止在途');
+      await flush();
+      // 停止请求落账后现场仍在（abort 杀不掉挂起的夹具生成器）——这正是巡检要闭嘴的角落。
+      await h.service.stopTask(task.id, '巡检别越界');
+      await flush(50);
+      expect(task.status).toBe('running');
+
+      jest.advanceTimersByTime(ORPHAN_SWEEP_MS + 5);
+      await flush();
+
+      expectNotReaped(h, task);
+      expect(h.settled).toHaveLength(0);
+    } finally {
+      jest.useRealTimers();
+      await flush(50);
+    }
+  });
+
+  test('⑦ 结算炸 ⇒ 本拍留 running，下一拍重试翻 failed（fire-and-forget 的 .catch 语义）', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      const h = makeOrphanHarness([gated([], [{ type: 'error', code: 'aborted', message: 'aborted' }]).script]);
+      const task = assign(h, '结算炸了');
+      await flush();
+      const failSpy = jest.spyOn(h.manager, 'failTask').mockImplementationOnce(() => {
+        throw new Error('结算炸了');
+      });
+
+      jest.advanceTimersByTime(ORPHAN_SWEEP_MS + 5);
+      await flush();
+      expect(failSpy).toHaveBeenCalledTimes(1);
+      expectNotReaped(h, task);
+      expect(h.settled).toHaveLength(0);
+
+      // 下一拍（桩撤掉）重试成功：孤儿候选在，判死重走一遍。
+      failSpy.mockRestore();
+      jest.advanceTimersByTime(ORPHAN_SWEEP_MS + 5);
+      await flush();
+      expectOrphanSettled(h, task);
+      expect(h.settled).toHaveLength(1);
+      expect(h.settled[0]).toMatchObject({ status: 'failed' });
+    } finally {
+      jest.useRealTimers();
+      await flush(50);
+    }
+  });
+
+  test('⑧ steer 死信：busy 退回受理表后连续 3 拍无现场 ⇒ 死信落定、受理表清账、读口归 null', async () => {
+    jest.useFakeTimers({ now: 1234, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      const stuck = gated(
+        [{ type: 'session', sessionId: 'sess-a' }, { type: 'message', text: '第一轮做到一半' }],
+        [{ type: 'error', code: 'aborted', message: 'aborted' }]
+      );
+      const h = makeOrphanHarness([
+        stuck.script,
+        // 续轮首投被 busy 拒 ⇒ 重投窗口当场耗尽 ⇒ 指令退回受理表（R4 既有语义）——
+        //   至此「running 任务 + 本进程无执行现场 + 受理表悬账」全链成立。
+        scripted({ type: 'error', code: 'nonzero_exit', message: 'Session already has an active Turn. Use queue send to deliver the message after it.' }),
+      ]);
+      const task = assign(h, '死信全链');
+      await flush();
+      expect(await h.service.steerTask(task.id, '改成往东', 'xunji')).toMatchObject({ ok: true, mode: 'resume' });
+      stuck.release();
+      await flush(100);
+      await expect(h.service.steerDeliveryOutcome(task.id)).resolves.toBe('bounced');
+      // 悬账自证：受理表里的退回指令占位（already-steering）。
+      expect(await h.service.steerTask(task.id, '再追加', 'xunji')).toMatchObject({ ok: false, code: 'already-steering' });
+      const deadSteps = () =>
+        h
+          .sessionEvents()
+          .filter((event) => event.type === 'step')
+          .map((event) => event.payload)
+          .filter((payload) => payload.label === '追加指令死信');
+      expect(deadSteps()).toHaveLength(0);
+
+      // 连续 3 拍无现场：逐拍推进（每拍都 flush，排队重投的退避定时器绝不积累）。
+      for (let i = 0; i < ORPHAN_STEER_REDELIVERY_MAX_ATTEMPTS; i += 1) {
+        jest.advanceTimersByTime(ORPHAN_SWEEP_MS);
+        await flush();
+      }
+
+      expect(deadSteps()).toHaveLength(1);
+      expect(deadSteps()[0].detail).toContain('指令来自 xunji');
+      expect(deadSteps()[0].detail).toContain('连续 3 拍');
+      expect(deadSteps()[0].detail).toContain('无执行现场可投递');
+      // 死信即受理表清账 + 读口收口：不再悬账、也不再受理（无现场可投）。
+      await expect(h.service.steerDeliveryOutcome(task.id)).resolves.toBeNull();
+      expect(await h.service.steerTask(task.id, '再追加', 'xunji')).toMatchObject({ ok: false, code: 'no-active-run' });
+      // 全程只投过一次（busy 被拒那次）：死信面绝不重投指令。
+      expect(h.calls).toHaveLength(2);
+      expect(h.calls[1].options?.sessionId).toBe('sess-a');
+    } finally {
+      jest.useRealTimers();
+      await flush(50);
+    }
+  });
+
+  test('⑨ 同拍序：结算候选与死信同拍 ⇒ 先死信落定，再结算（failTask 桩内读证词）', async () => {
+    jest.useFakeTimers({ now: 1234, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      const stuck = gated(
+        [{ type: 'session', sessionId: 'sess-a' }, { type: 'message', text: '第一轮做到一半' }],
+        [{ type: 'error', code: 'aborted', message: 'aborted' }]
+      );
+      const h = makeOrphanHarness([
+        stuck.script,
+        scripted({ type: 'error', code: 'nonzero_exit', message: 'Session already has an active Turn. Use queue send to deliver the message after it.' }),
+      ]);
+      const task = assign(h, '同拍序');
+      await flush();
+      // 死信照 ⑧ 的造法先挂账（受理 → busy 退回）；再补重启续跑标记，把结算闸拉到与死信同拍。
+      expect(await h.service.steerTask(task.id, '改成往东', 'xunji')).toMatchObject({ ok: true, mode: 'resume' });
+      stuck.release();
+      await flush(100);
+      await expect(h.service.steerDeliveryOutcome(task.id)).resolves.toBe('bounced');
+      (task as CharacterTask & { restartResume?: { sessionId: string; interruptedAt: number } }).restartResume = {
+        sessionId: 'sess-a',
+        interruptedAt: Date.now(),
+      };
+      // 证词读口：failTask（结算的最后一步）被调时，死信必须已经在案 —— 否则即「先结算后死信」违约。
+      const failSpy = jest.spyOn(h.manager, 'failTask').mockImplementationOnce(() => {
+        const deadSteps = h
+          .sessionEvents()
+          .filter((event) => event.type === 'step')
+          .map((event) => event.payload)
+          .filter((payload) => payload.label === '追加指令死信');
+        expect(deadSteps).toHaveLength(1);
+        throw new Error('证词读毕；按 ⑦ 的语义本拍仍炸');
+      });
+
+      jest.advanceTimersByTime(ORPHAN_SWEEP_MS + 5);
+      await flush();
+
+      expect(failSpy).toHaveBeenCalledTimes(1);
+      expectOrphanSettled(h, task);
+    } finally {
+      jest.useRealTimers();
+      await flush(50);
+    }
+  });
+
+  test('⑩ timer 面：孤儿巡检常挂 1 个（叠加租约巡检基线 2）；stop 后归 0', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      makeOrphanHarness([scripted()]);
+      const stopService = harnessStops[harnessStops.length - 1]; // 与 makePullHarness 同一手取法
+      // 基线 1（租约巡检常挂）+ 本巡检 1 = 2；心跳未排期（健康态不占定时器）。
+      expect(jest.getTimerCount()).toBe(2);
+      stopService();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+      await flush(50);
+    }
   });
 });
