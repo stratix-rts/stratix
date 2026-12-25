@@ -1412,7 +1412,8 @@ class Manager implements MissionManager {
    *   ④ 其它门：没有别的未过检查点（需求门 / 人工评审 / 角色任务失败 / 基础设施失败……）——
    *      需求门另外问一次关单守门端口（同一道门，fail closed），人工评审看 manualReviewReason；
    *   ⑤ 探针：重新问一遍血统守门 —— 越线（still-off-master）或判不了（probe-unknown）
-   *      一律**维持待复核**（不猜、不误关）。
+   *      一律**维持待复核**（不猜、不误关）；「全过」但**零并回证据**（onMaster 空且无外部归宿）
+   *      同样维持待复核（no-auditable-merge-evidence，@since task_1798213226396_23：判不了 ≠ 判过）。
    *
    * 判定口径（哪一道门挡、给哪个结局码）全在 ./reevaluation 的**判据表**里（纯函数）——
    *   本方法只做三件事：取事实、跑动作、留痕。

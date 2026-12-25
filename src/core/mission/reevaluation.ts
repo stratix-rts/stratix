@@ -70,6 +70,19 @@ export type MissionLineageReevaluationCode =
   | 'still-off-master'
   /** 探针判不了（unknown）—— 维持待复核（不猜）。 */
   | 'probe-unknown'
+  /**
+   * **无可审计的并回证据**（@since task_1798213226396_23 · mission_1798087854415_7 误判修正）——
+   *   三态口径判「全过」（没有越线、没有判不了），但守门**没有点名任何一条**
+   *   「交付 commit 已在 master 祖先链上」的证据（onMaster 空）也没有外部归宿落点
+   *   ⇒ 「已并回 master 血统」这个结论**没有证据支撑**，不许关单。
+   *
+   * why 要这道兜底：台账空 / 证据串档 / 进程重启失忆都会落出「三态全过 + 零证据」的形状 ——
+   *   判据按三态放行就是把「没判」当「判过」（真机 mission_7：交付 `61c904d0` 实际不在
+   *   master 血统，重评却判「已并回」假关单）。图可达性（merge-base --is-ancestor）的
+   *   **正结论必须落到证据上**：每条已并回交付的「任务 id ↔ commit」就是可复算的证据链
+   *   —— 一条都没有 ⇒ 这轮判定根本没判过任何交付。
+   */
+  | 'no-auditable-merge-evidence'
   /** 血统过了，但关单那一刻被守门拒了（相位原样不动）。 */
   | 'close-rejected'
   /** 冷却期内，本轮不重评（读路径节流）。 */
@@ -177,10 +190,10 @@ export function isLineageReevaluationThrottled(
  *   「missionId ↔ merge commit」得落在审计里（SPEC 口径），光有一句「复核通过」不算数。
  */
 export interface LineageProbeOutcome {
-  /** 结局码（只可能是这四个 —— 准入那道门已经过了）。 */
+  /** 结局码（只可能是这五个 —— 准入那道门已经过了）。 */
   readonly code: Extract<
     MissionLineageReevaluationCode,
-    'auto-closed' | 'no-lineage-guard' | 'still-off-master' | 'probe-unknown'
+    'auto-closed' | 'no-lineage-guard' | 'still-off-master' | 'probe-unknown' | 'no-auditable-merge-evidence'
   >;
   /** 可否自动关单（true ⇒ 相位可被受控推进到 done）。 */
   readonly closable: boolean;
@@ -229,6 +242,22 @@ export function decideLineageProbeOutcome(verdict: MissionLineageVerdict | null)
       closable: false,
       detail: verdict.skipped.join('；'),
       mergedCommits: verdict.onMaster,
+      externalHomes,
+    };
+  }
+  // 兜底证据门（@since task_1798213226396_23）：三态判「全过」却零并回证据 ⇒ 不许判「已并回」。
+  //   onMaster 每条都是一次「merge-base --is-ancestor 成立」的可复算锚点（任务 id ↔ commit）；
+  //   一条都没有 ⇒ 这轮守门没有对任何交付证得「在 master 祖先链上」—— 判不了 ≠ 判过了，
+  //   外部归宿放行（externalHomes 非空）不受此门影响（跨仓收割型交付本就不落本仓 master 血统）。
+  if (verdict.onMaster.length === 0 && externalHomes.length === 0) {
+    return {
+      code: 'no-auditable-merge-evidence',
+      closable: false,
+      detail:
+        '守门三态判「全过」，但没有任何一条「交付 commit 已并回 master 血统」的可审计证据' +
+        '（血统台账为空 / 证据串档 / 进程重启失忆都可能落出这个形状）—— ' +
+        '图可达性正结论必须落到证据上，判不了 ≠ 判过了，不关单',
+      mergedCommits: [],
       externalHomes,
     };
   }
