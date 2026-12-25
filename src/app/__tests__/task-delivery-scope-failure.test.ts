@@ -139,6 +139,15 @@ test('worker 自行提交且越界：任务仍 failed，全部合同命令逐条
   expect(contractVerification(review!.audit.verification).map((record) => record.exitCode)).toEqual([0, 7, 0]);
   expectBuiltinWhitespace(review!.audit.verification);
   expect(review!.audit).not.toHaveProperty('typeCouplingSweep');
+  // 写范围越界归因（@since task_1798039631194_26 · mission_1798039631194_26）：
+  //   越界路径与**触发判罚的那组验收命令**钉在同一处，验尸按图索骥 —— 不用再翻
+  //   writeScope.violations 和 verificationCommands 两处对账。
+  expect(review!.audit).toMatchObject({
+    writeScopeAttribution: {
+      violations: ['outside.txt'],
+      relatedVerificationCommands: ALL_COMMANDS,
+    },
+  });
 
   const settlement = await fixture.lease.settle({ outcome: 'failed', sessionLog: '{"type":"failed"}\n' });
   expect(settlement.headCommit).toBe(workerHead);
@@ -218,6 +227,9 @@ test('干净且合规的树行为与信封形状不变：不补失败专用字�
     'version', 'taskId', 'status', 'failureCode', 'baseCommit', 'headCommit', 'changes',
     'verificationCommands', 'verification', 'writeScope', 'auditPath', 'startedAt', 'endedAt',
   ]);
+  // 形状不变纪律（@since task_1798039631194_26）：归因键只在**确有越界**时出现，
+  //   干净树（writeScope passed）不写 ⇒ 审计消费方零回归。
+  expect(review!.audit).not.toHaveProperty('writeScopeAttribution');
   expect(contractVerification(review!.audit.verification)).toHaveLength(2);
   for (const record of contractVerification(review!.audit.verification)) {
     expect(Object.keys(record)).toEqual([
@@ -280,6 +292,8 @@ test('脚手架临时目录豁免：scratch 内未跟踪文件不判越界，合
   // 排除即留痕（两腿合并）：放行组也有 scratch 排除 ⇒ 照写 scratchExclusions 键，
   // 父会话复核时看得见豁免了什么；真正无 scratch 的树依旧不写该键（形状不变）。
   expect(cleanReview!.audit).toMatchObject({ scratchExclusions: ['.stratix-scratch/run.log'] });
+  // 放行树不写越界归因键（形状不变纪律，同干净树用例）。
+  expect(cleanReview!.audit).not.toHaveProperty('writeScopeAttribution');
 });
 
 /**

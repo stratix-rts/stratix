@@ -2831,6 +2831,63 @@ def contract_mismatch_exemption_message(findings: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def find_compile_config_hints(commands) -> list[dict]:
+    """编译配置面闭包判定（纯函数，无副作用）—— 与 MCP 侧逐字同源。
+
+    @since task_1798039631194_26 · mission_1798039631194_26：验收命令含
+    typecheck / jest / tsc 类命令 ⇒ tsconfig*.json / jest.config.js 是这些命令的
+    **强制读入配置**，漏列 ⇒ worker 无权补写 ⇒ 验收注定失败 —— 警告级提示
+    （不进差集 / 不判红线 / 不建议补合同条目，warn-and-continue）。
+
+    判据（与 MCP 侧 detectCompileConfigClosureHints 同口径）：
+      1. 复用 _tokenize_command（引号感知 + 操作符切段 + 重定向目标标记）分词；
+      2. **切段后**逐段看 word token：含 typecheck / tsc / jest 词形（词边界）
+         ⇒ 该**整条命令**命中 tsconfig*.json 与 jest.config.js 两个固定词形；
+         `npm run build:task-engine` 这类只含子串的命令**不**命中（词边界判掉）；
+      3. 零命中 ⇒ 返回 [] ⇒ 警告不打印（零回归：无 typecheck / jest 命令的
+         既有派单输出一字不变）。
+    """
+    hints: list[dict] = []
+    for command in commands:
+        config_paths: list[str] = []
+        for text, kind in _tokenize_command(command):
+            if kind != "word":
+                continue
+            if not re.search(r"\b(?:typecheck|tsc|jest)\b", text):
+                continue
+            for config_path in ("tsconfig*.json", "jest.config.js"):
+                if config_path not in config_paths:
+                    config_paths.append(config_path)
+            break
+        if not config_paths:
+            continue
+        hints.append({"command": command, "configPaths": config_paths})
+    return hints
+
+
+_COMPILE_CONFIG_CLOSURE_NOTE = (
+    "tsconfig*.json 与 jest.config.js 是这些命令的强制读入配置，"
+    "漏列进合同写范围 ⇒ worker 无权补写 ⇒ 验收命令注定失败"
+)
+
+
+def compile_config_warning_message(hints: list[dict]) -> str:
+    """编译配置面的警告文案 —— 与 MCP 侧 formatContractAcceptanceWarning 的
+    编译配置面提示段**逐字同源**（文案同源，格式差异只有行首缩进：本侧为
+    独立警告，MCP 侧嵌在预检警告的行清单里）。"""
+    lines = [
+        f"编译配置面提示（**不进差集**，共 {len(hints)} 条）："
+        "验收命令含 typecheck / jest / tsc 类命令 —— "
+        + _COMPILE_CONFIG_CLOSURE_NOTE
+        + "；派单前请把这两类编译配置文件补进合同写范围（或确认已在其中），"
+        "漏列同样走下面的合同修订回路兜底。",
+    ]
+    for hint in hints:
+        lines.append(f"  · 编译配置面：命令「{hint['command']}」"
+                     f"→ 强制读入配置 {'、'.join(hint['configPaths'])}")
+    return "\n".join(lines)
+
+
 def request(base: str, method: str, params: dict, timeout: float = 90) -> dict:
     _id[0] += 1
     body = json.dumps({"jsonrpc": "2.0", "method": method, "id": _id[0],
@@ -3479,6 +3536,14 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(contract_mismatch_violation_message(mismatch_findings), file=sys.stderr)
                 return 2
+        # 编译配置面闭包提示（@since task_1798039631194_26 · mission_1798039631194_26）：
+        # 验收命令含 typecheck / jest / tsc 类命令 ⇒ tsconfig*.json / jest.config.js 是
+        # 强制读入配置，合同漏列 ⇒ worker 无权补写 ⇒ 验收注定失败。**警告级**
+        # （warn-and-continue，exit 0）：--allow-contract-mismatch 不豁免本提示
+        # （它只管 mismatch 拦截），零命中 ⇒ 不打印（既有派单输出零回归）。
+        compile_config_hints = find_compile_config_hints(list(a.verification_command))
+        if compile_config_hints:
+            print(compile_config_warning_message(compile_config_hints), file=sys.stderr)
 
     base = discover()
     print(f"# MCP: {base}", file=sys.stderr)
