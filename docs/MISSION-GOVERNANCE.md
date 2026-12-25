@@ -1563,13 +1563,17 @@ task_1797796910300_1）是唯一裁决表，core 的 manager 只喂事实（`fin
 计数，判据单源 `isTerminalTaskStatus`）不另写相位规则：
 
 - `confirmed` → 放行（与挂载无关 —— 挂载守门另行在 manager 拦）；
+- `pending` 且 `mountedTaskCount === 0` → 放行（@since task_1798201273578_35：建单后未派工
+  —— 见下节「pending + 零挂载的 withdraw」）；
 - `running` 且 `mountedTaskCount === 0` → 放行（派单从未落地：没有活儿在跑，回退不叫停任何
   工作 —— 与 defer 的 running→pending 同一条既有回退边）；
 - `running` 且有挂载 → 拒（`withdraw-mount-not-settled`：已开工的活儿不跟着回退，归
   `stratix_mission_halt` / 逐条 `stratix_task_cancel` 收尾的领地）；
-- 其余相位 → 拒（`illegal-transition`：pending 没确认过可撤；awaiting_review / 终态各有收口）。
+- `pending` 且有挂载 → 拒（@since task_1798201273578_35：与 running 同一条纪律 —— 名下有
+  活儿就不许撤，挂载守门在 manager，`withdraw-mount-not-settled`）；
+- 其余相位 → 拒（`illegal-transition`：draft 没确认过可撤；awaiting_review / 终态各有收口）。
 
-manager 缺事实按未结算 fail-closed（宁拒不放）：放行 running 回退必须有意核过挂载账。
+manager 缺事实按未结算 fail-closed（宁拒不放）：放行 running / pending 回退必须有意核过挂载账。
 
 ### 对 WIP 计数的影响
 
@@ -1578,6 +1582,42 @@ pending 不计在制 ⇒ 名额**立即释放**，单据回 ready 队列，`stra
 （占坑理由 `not_dispatched` 随之消失）。检查点留痕「已撤回确认（… → pending，可再次确认）」，
 来龙去脉可查。工具面 `stratix_mission_withdraw` 只发 `mission.withdraw-confirm` 命令，回读核对
 before/after 相位 —— 挂载驱动的拒绝与相位拒绝在回执文案里分流，不把拒绝误报成成功。
+
+### pending + 零挂载的 withdraw（task_1798201273578_35）
+
+> 缺口（真机：`mission_1798087854415_7` 一类**纯报告类单由父会话代跑**）：pending 相位上
+> 这类编组单名下**没有任何挂载任务凭据**（口径 B：pending 的编组任务不可被挂 `mission_id`
+> 角色 ⇒ 零挂载 = 从未派工），而 `stratix_mission_complete` 只认 awaiting_review ⇒ 这条单
+> **既关不掉、也撤不回**（死路）；旧口径逼父会话「confirm 占 WIP 再 withdraw」两步绕 ——
+> 两步回原地（等于没走），在制名额白占过一轮。
+
+**口径**：pending 且零挂载（建单后未派工）⇒ withdraw 放行，落在既有 `cancelled` 相位
+（撤单留墓碑：这条单建了但从未派工、被撤了）。判据单源仍是 `missionWithdrawDecision`
+（core 的 manager 只喂 `findUnsettledMissionTasks` 计数，不另写相位规则）；相位机
+`applyMissionAction` 的 `withdraw-confirm` 分支按出发相位选落点：pending → cancelled，
+confirmed / running（零挂载）→ pending。
+
+- **why 落 cancelled 而非 pending**：pending 上没有「决定」可收（确认都没发生过）⇒ 撤回它
+  = 撤单本身；相位不动（pending → pending）等于什么都没发生（complete 仍 illegal-transition、
+  工具仍拒）⇒ 死路照旧。撤单要有落点。
+- **why 不是 done**：done 认「复核后的显式关单」（`complete` 动作 + 关单守门：需求门 /
+  交付血统门）—— 撤回不该绕开那套门。
+- **why 有挂载仍拒**：与 running 同一条纪律 —— 名下有活儿就不许撤（挂载守门在 manager，
+  拒绝码 `withdraw-mount-not-settled`）。
+- **why 缺事实按拒**：pending 分支同样 fail-closed（没喂 `mountedTaskCount` = 账未结清）。
+- **不动的**：confirmed / running / awaiting_review 的既有语义一字不改；相位词表不加字
+  （`cancelled` 是既有词，`MissionPhase` 仍是 7 个取值）；`draft` 仍拒（从未开工的单要撤
+  走 `stratix_mission_cancel` 的 remove 口径：从名册消失、不留墓碑）。
+
+**已知缺口（本单写范围外，如实记）**：相位机放行了，**core 与工具层还没跟上** ——
+① `src/core/mission/__tests__/mission-withdraw.test.ts` 现有用例断言「零挂载的 pending 撤回
+⇒ null + illegal-transition」，语义一改它必红，需随本单改口径；
+② `src/stratix-gateway/mcp/tools/mission.ts` 的 withdraw 回读闸写死「起点只认 confirmed /
+running」（`after.phase !== 'pending' || (before.phase !== 'confirmed' && before.phase !==
+'running')`）⇒ pending 起点在工具面仍抛 `illegal_transition`，改法是回读闸放行 pending
+起点并给回执分流文案；③ core 侧撤回留痕文案写死「已撤回确认（confirmed → pending，可再次
+确认）」，pending 起点这句是假的，且终态拒追加检查点 ⇒ 留痕须改成先检查点后 commit（与 harvest
+同序）。以上三处已走合同提问回路等回执；未获授权前本单一个字不动。
 
 ## units 记名判据与跨车道 assign 语义（task_1797856647383_22）
 
