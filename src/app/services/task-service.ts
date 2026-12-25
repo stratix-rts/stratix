@@ -504,6 +504,11 @@ import {
 import { taskDeliveryFailureTextWithHints } from './task-delivery-whitespace';
 import { createTaskSessionRecorder } from './task-session-recorder';
 import {
+  registerTaskTimeoutRenewalPort,
+  type TaskTimeoutRenewalOutcome,
+  type TaskTimeoutRenewalPort,
+} from './task-timeout-renewal-port';
+import {
   taskWorkspaceSettlementNotice,
   type TaskWorkspaceLease,
   type TaskWorkspaceLeaseRef,
@@ -4005,6 +4010,18 @@ export interface TaskService {
     reason: string,
     by: string
   ): Promise<TaskTimeoutExtendOutcome>;
+  /**
+   * 补授权受理联动墙钟续期（@since task_1798167182871_1 · mission_1798081877280_37 R1）：
+   * 按「剩余工作量」给运行中的任务续期墙钟 —— 续期量 = max(既有 timeout-ms, 已开工墙钟消耗)
+   * （下限口径：受理那一刻起至少还有一个完整合同预算），夹紧到单次延长上限。
+   * 内部走 {@link TaskService.extendTaskTimeout}（同一份墙钟语义 + 同一拍绝对到期时刻，
+   * **不另起计时器**）；失败面装进 code，不抛（不阻断授权受理本身）。
+   */
+  renewTaskTimeoutAfterPathAuthorization(
+    taskId: string,
+    reason: string,
+    by: string
+  ): Promise<TaskTimeoutRenewalOutcome>;
   /**
    * steer 投递结局读口（task_1797364262794_1）—— 消费最近一次受理追加指令的**投递层**结局
    * （**非阻塞快照**，立即回、不挂起；`queued` 是投递中间态，最终以 delivered / bounced 为准）：
@@ -11092,6 +11109,108 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     };
   };
 
+  /**
+   * **补授权受理联动墙钟续期**（@since task_1798167182871_1 · mission_1798081877280_37 R1）——
+   *   扩域批准后，任务墙钟按「剩余工作量」续期（下限 = 该任务既有 timeout-ms），
+   *   消灭「批了也做不完」（事故：task_1798078110915_12，11:05:15 补授权受理，
+   *   11:08:31 墙钟到点杀进程 ⇒ 扩域后只剩 3.5 分钟）。
+   *
+   * ============ 续期量口径（单一事实源就在这里）============
+   *   `requestedMs = max(既有 timeout-ms, 已开工墙钟消耗)`
+   *   - **既有 timeout-ms** = `task.timeoutMs ?? defaultTimeoutMs`（合同派单时给的硬超时总量；
+   *     服务级缺省同 {@link effectiveDeadlineMs}，与墙钟/兜底巡检读的是同一份账）。
+   *   - **已开工墙钟消耗** = `now - task.startedAt`：补授权受理往往发生在开工很久之后，
+   *     绝对到期时刻锚在 `startedAt`（B-2 口径）⇒ 只加 timeout-ms 时，新到期时刻可能仍早于
+   *     「受理时刻 + 一个完整合同预算」⇒ 把已消耗的墙钟一并补上，新到期时刻恒 ≥ 受理时刻 + timeout-ms。
+   *   - 取 max ⇒ **下限口径**：受理那一刻起至少还有一个完整合同预算（「受理时刻起再给一个完整合同预算」）。
+   *   - 夹紧到 {@link MAX_TASK_TIMEOUT_EXTENSION_MS}（单次延长上限，与工具 schema 同一口径）：
+   *     超上限时按上限续并把 `clamped` 标真（如实留痕，不假装给满了）。
+   *
+   * ============ 为什么不按「新增路径条数」加成============
+   *   路径条数与剩余工作量没有稳定关系（补 1 条路径也可能要重跑整套验证），
+   *   且会让预算取决于人工拆批的粒度 ⇒ 取下限口径（可预期、与授权条数无关）。
+   *
+   * ============ 纪律============
+   *   - **必须走既有 {@link extendTaskTimeout}**：墙钟与兜底巡检（reapTimedOutTasks）共用同一
+   *     绝对到期时刻（B-2）—— 这里只算「加多少」，加法、状态写、审计、在飞轮次重排全归 extendTaskTimeout
+   *     （**不许另起计时器**）。
+   *   - **只认 running**：其余相位拒 `not-running`（与 extendTaskTimeout 同一口径，不扩面）。
+   *   - **不阻断授权受理**：续期失败（not-running / no-deadline / invalid-input）由调用方如实留痕，
+   *     补授权本身照常受理（合同已经改了）。
+   */
+  const renewTaskTimeoutAfterPathAuthorization = async (
+    taskId: string,
+    rawReason: string,
+    rawBy: string,
+  ): Promise<TaskTimeoutRenewalOutcome> => {
+    const by = rawBy.trim() || 'unknown';
+    const task = coreTaskById(taskId);
+    if (!task) {
+      return {
+        ok: false,
+        taskId,
+        code: 'not-found',
+        taskStatus: null,
+        message: `任务「${taskId}」不存在`,
+      };
+    }
+    if (task.status !== 'running') {
+      return {
+        ok: false,
+        taskId,
+        code: 'not-running',
+        taskStatus: task.status,
+        message: `任务「${taskId}」当前是 ${task.status} 相位，只有运行中的任务能续期墙钟`,
+      };
+    }
+    const oldDeadlineAt = absoluteDeadlineAt(taskId);
+    if (oldDeadlineAt === undefined) {
+      return {
+        ok: false,
+        taskId,
+        code: 'no-deadline',
+        taskStatus: task.status,
+        message: `任务「${taskId}」没有可续的墙钟期限（未开工或没有配置硬超时）`,
+      };
+    }
+    const at = Date.now();
+    // 既有硬超时总量（合同账：任务自身优先，缺省回落服务级缺省）。
+    const budgetMs = effectiveDeadlineMs(task);
+    // 已开工墙钟消耗（startedAt 是 B-2 的锚点；缺 startedAt 时按 0 算 ⇒ 交给 budgetMs 兜底）。
+    const elapsedMs = typeof task.startedAt === 'number' ? Math.max(0, at - task.startedAt) : 0;
+    const requestedMs = Math.max(budgetMs, elapsedMs);
+    const appliedMs = Math.min(requestedMs, MAX_TASK_TIMEOUT_EXTENSION_MS);
+    const outcome = await extendTaskTimeout(taskId, appliedMs, rawReason, by);
+    if (!outcome.ok) {
+      return {
+        ok: false,
+        taskId,
+        code: outcome.code === 'invalid-input' ? 'invalid-input' : outcome.code,
+        taskStatus: outcome.status,
+        message: outcome.message,
+      };
+    }
+    return {
+      ok: true,
+      taskId,
+      taskStatus: outcome.taskStatus,
+      oldDeadlineAt: outcome.oldDeadlineAt,
+      newDeadlineAt: outcome.newDeadlineAt,
+      addedMs: outcome.addedMs,
+      requestedMs,
+      clamped: requestedMs !== appliedMs,
+      at: outcome.at,
+    };
+  };
+
+  // 组合根接线（@since task_1798167182871_1）：本执行环按 store 实例自登记续期端口 ——
+  //   补授权受理面（gateway 的 task-path-authorization）没有执行环实例，只能按 store 认人。
+  //   why 是 WeakMap 而不是全局单槽：渲染侧 / service 侧可能各有一份执行环（不同 store），
+  //   按 store 认人才不会续错那一份的墙钟。
+  const timeoutRenewalPort: TaskTimeoutRenewalPort = (request) =>
+    renewTaskTimeoutAfterPathAuthorization(request.taskId, request.reason, request.by);
+  registerTaskTimeoutRenewalPort(manager.store, timeoutRenewalPort);
+
   const evaluationWorkspacePreparations = new Map<string, Promise<TaskWorkspaceLease>>();
   const evaluationWorkspaces = new Map<string, TaskWorkspaceLease>();
   const evaluationSettlements = new Map<string, Promise<CharacterTask | null>>();
@@ -11289,6 +11408,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     steerTask,
     // 墙钟延长（steer 延时模式，@since task_1797841281754_3）：运行中受理 → 合同改 → 审计 → 现场续期。
     extendTaskTimeout,
+    // 补授权受理联动墙钟续期（@since task_1798167182871_1）：按剩余工作量续期（下限 = 既有 timeout-ms），
+    //   内部走 extendTaskTimeout（同一份墙钟语义 + 同一拍绝对到期时刻）。
+    renewTaskTimeoutAfterPathAuthorization,
 
     // steer 投递结局读口（task_1797364262794_1）：受理登记 → 续轮投递现场落账 → 这里消费。
     steerDeliveryOutcome,
