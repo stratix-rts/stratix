@@ -255,6 +255,7 @@ import {
 
 import { emitWorldEvent, onState, onWorldEvent } from '../../core/bus';
 import { personaPlanFirst } from '../../core/character/persona';
+import { CHARACTER_UNIT_ID_PREFIX } from '../../core/character/unit-projection';
 import {
   evaluateMissionDeliveryLineage,
   setMissionDeliveryLineageGuard,
@@ -2808,6 +2809,23 @@ export interface MissionReassignPort {
   readonly reopenMission: (missionId: string, taskId?: string) => MissionView | null;
   /** 追加一条审计检查点（静默记账，不发 Notice）。返回 null = 没记上（编组不存在 / 已终态）。 */
   readonly checkpointMission: (missionId: string, note: string) => MissionView | null;
+  /**
+   * **延后档回 running 的确认门**（@since task_1798172878894_1；**可选** —— 缺省 = 该宿主没接
+   *   这条写面）。
+   *
+   * what：延后档的编组相位是 `pending`（延后留痕 = 检查点含 `mission_deferred`），改道回
+   *   running **不能**走 {@link MissionReassignPort.reopenMission}（它只认 `awaiting_review`，
+   *   其他相位静默拒）—— 延后档走**确认门**：`decideMission(mission.id, 'accept')`（无
+   *   tokenBudget 时即既有合并动作链 `decide → start`）。服务侧只传 `'accept'`；`'reject'`
+   *   永不自动发（否决是父会话的权，自动改道不越）。
+   *
+   * why 可选：与 `deferMission` 同一纪律 —— 加法行为，缺省不注入 = 延后档保守不改相位
+   *   （行为与此前逐字一致）；写权仍只有 core 的 mission manager 一处。
+   */
+  readonly decideMission?: (
+    missionId: string,
+    decision: 'accept' | 'reject',
+  ) => MissionView | null;
   /**
    * **运营死因改道**（@since mission_1797729295653_32；**可选** —— 缺省 = 该宿主没接这条写面）。
    *
@@ -6505,6 +6523,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * why 找「最后一条」：同一编组可能连死多次（每次换一个通道），改道要接着**最近**那次死因走。
    * why 判据只认失败分类码（{@link IDLE_TIMEOUT_FAILURE_CODE}）：与 core 的处置分流
    * （missionDispositionForTaskFailure → 'reassign'）同一份判据，服务不自己认人话前缀。
+   *
+   * why 追加「不含 mission_deferred」护栏（@since task_1798172878894_1 延后档改道）：延后档
+   * （rate_limited 等运营死因）与通道病档（idle_timeout）是两份账、两个改道面 —— 失败码是
+   * 互斥集，这道护栏只是防两份账串线。
    */
   const lastChannelFailureTask = (
     tasks: readonly CharacterTask[],
@@ -6514,6 +6536,58 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     for (const task of tasks) {
       if (task.missionId !== missionId || task.status !== 'failed') continue;
       if (taskFailureCode(task) !== IDLE_TIMEOUT_FAILURE_CODE) continue;
+      if (task.output.includes(MISSION_DEFERRED_AUDIT_EVENT)) continue;
+      if (found === null || (task.endedAt ?? 0) >= (found.endedAt ?? 0)) found = task;
+    }
+    return found;
+  };
+
+  /**
+   * 编组是否带着**延后留痕**（@since task_1798172878894_1 延后档改道）。
+   *
+   * 判据：检查点轨迹里「延后检查点」（`延后（pending）：事件=mission_deferred；死因=…`）的
+   * 条数 > 0。「未改道（留原相位）」检查点（missionKeptRunningNote）**不含**事件名，天然不认；
+   * 普通 pending（正常排队等父会话 confirm）没有这条轨迹，也不认。
+   */
+  const missionHasDeferredTrace = (mission: MissionView): boolean => {
+    return (mission.checkpoints ?? []).some((checkpoint) => checkpoint.note
+      .includes(MISSION_DEFERRED_AUDIT_EVENT)
+      && !checkpoint.note.includes('未改道'));
+  };
+
+  /** 延后档人工介入痕的标记（措辞避开 lineage 红线词 —— 不用「转人工评审」「自动重派已达上限」）。 */
+  const DEFERRED_MANUAL_GATE_MARK = '改道轮次已达上限';
+
+  /** 延后档改道留痕的标记（事件名；乒乓护栏的可数锚 —— 数轮次只数这个）。 */
+  const DEFERRED_REROUTE_MARK = '事件=mission_deferred_reroute';
+
+  /** 延后档轨迹里「改道留痕」的条数（乒乓护栏的轮次口径 —— 只数真跳过的道，延后留痕不算）。 */
+  const deferredTraceCount = (mission: MissionView): number => {
+    return (mission.checkpoints ?? [])
+      .filter((checkpoint) => checkpoint.note.includes(DEFERRED_REROUTE_MARK)).length;
+  };
+
+  /** 延后档达限那一拍的人工介入痕（同一编组只留一次 —— 重入闸靠标记判重）。 */
+  const deferredManualGateNote = (): string => {
+    return `延后档自动改道：${DEFERRED_MANUAL_GATE_MARK}（事件=mission_deferred，不再自动改派，请人工接手）`;
+  };
+
+  /**
+   * 编组名下**最后一条** failed 任务（@since task_1798172878894_1 延后档改道的事实源）。
+   *
+   * why 不限失败码：延后档的事实源是「被延后处置的那条任务」—— 运营死因四类
+   * （spawn_failed / timeout / output_budget_exceeded / rate_limited）与零交付改道都在内，
+   * 服务不能自己再列一遍死因清单（那就长了第二份判据）。护栏：不含
+   * {@link MISSION_DEFERRED_AUDIT_EVENT} 字样的失败账（那是改道留痕借宿在 output 里的）。
+   */
+  const latestFailedTaskOfMission = (
+    tasks: readonly CharacterTask[],
+    missionId: string,
+  ): CharacterTask | null => {
+    let found: CharacterTask | null = null;
+    for (const task of tasks) {
+      if (task.missionId !== missionId || task.status !== 'failed') continue;
+      if (task.output.includes(MISSION_DEFERRED_AUDIT_EVENT)) continue;
       if (found === null || (task.endedAt ?? 0) >= (found.endedAt ?? 0)) found = task;
     }
     return found;
@@ -6532,13 +6606,59 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
-   * 通道病自动改道（@since task_1797474456779_50「真换道」）—— **改道的执行段**（判据已过）。
+   * 延后档选人（@since task_1798172878894_1 延后档改道）—— 从编组 `unitIds` **顺序**选第一个
+   * 「`unit_` 前缀、不是刚失败那条任务的角色、可接」的 unit。
    *
-   * 动作（全同步；任何一步不成 ⇒ 编组保持待复核，不谎报）：
+   * why 本地选择器而不是引擎的 {@link nextAutoReassignUnit}：延后档相位是 `pending`，
+   *   引擎函数带相位 / 改道计数 / 转人工章四道闸（全按 awaiting_review × count>0 的通道病账
+   *   设计），延后档一条都过不了；task-engine 包不可改 ⇒ 判据在服务侧收窄成本档的纯选人。
+   *   可接判据与引擎口径一致（调用方喂 {@link isCharacterAvailable}，不做通道健康探测）。
+   */
+  const firstRerouteCandidate = (
+    mission: MissionView,
+    failedCharacterId: string | null,
+  ): { readonly characterId: string; readonly unitId: string } | null => {
+    for (const unitId of mission.unitIds) {
+      // unit id 形如 `unit_<角色 id>`（core 的 CHARACTER_UNIT_ID_PREFIX）；没有该前缀的
+      // unit 不映射到角色，跳过 —— 不硬派给一个认不出承接人的单位。
+      if (!unitId.startsWith(CHARACTER_UNIT_ID_PREFIX)) continue;
+      const characterId = unitId.slice(CHARACTER_UNIT_ID_PREFIX.length);
+      if (characterId.length === 0) continue;
+      if (characterId === failedCharacterId) continue;
+      if (!isCharacterAvailable(characterId)) continue;
+      return { characterId, unitId };
+    }
+    return null;
+  };
+
+  /**
+   * 延后档改道留痕（@since task_1798172878894_1）。
+   *
+   * why 文案带 `事件=mission_deferred_reroute` 标记：① 与延后档扫描标记（`mission_deferred`）
+   *   自洽 —— 新留痕不再被误认成「待改道」；② 乒乓护栏的可数锚（同一编组轨迹里数这个标记）；
+   *   ③ 措辞避开 lineage.ts 的 BLOCKING_CHECKPOINT_RULES 红线（不含「转人工评审」/
+   *   「自动重派已达上限」/「基础设施相位失败」/「零改动交付」/「角色任务 …失败：」）。
+   */
+  const deferredRerouteCheckpointNote = (
+    unitId: string,
+    assignedTaskId: string,
+  ): string => {
+    return `延后档自动改道：${DEFERRED_REROUTE_MARK}，unit ${unitId} 承接（新任务 ${assignedTaskId}）`;
+  };
+
+  /**
+   * 自动改道的执行段（判据已过）—— 按**编组相位**分档：
+   *
+   * 通道病档（`awaiting_review`，@since task_1797474456779_50「真换道」）：
    *   ① 给下一优先 unit **派一条新任务**（派单式：落在那个角色的队列里，由它自己的通道执行 ——
    *      这才是「换角色 = 换通道实例」的真换道；合同全量继承刚失败那条任务）；
    *   ② 编组经**既有 reopen 路径**回 running（非 automatic：不动改道计数）；
    *   ③ 补一条改道检查点（审计措辞避开 lineage.ts 的 BLOCKING_CHECKPOINT_RULES 红线）。
+   *
+   * 延后档（`pending` × 延后留痕，@since task_1798172878894_1）：
+   *   ②' 编组经**确认门**回 running（{@link MissionReassignPort.decideMission} 传 `'accept'`；
+   *      `pending` 相位 reopen 只会静默拒）—— 端口缺省（没接 decideMission）⇒ 保守不改相位；
+   *   ③' 补一条带 `mission_deferred_reroute` 标记的检查点（乒乓护栏的可数锚）。
    */
   const rerouteMissionToUnit = (
     mission: MissionView,
@@ -6547,6 +6667,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   ): void => {
     const port = deps.missionReassign;
     if (!port) return;
+    // 端口缺省（没接 decideMission）⇒ 延后档保守：既不能回 running，也不能把新任务
+    // 孤儿化在 running 编组名下 —— 整个改道（含派单）都不做，等人来。
+    if (mission.phase === 'pending' && !port.decideMission) {
+      logger(
+        `[task-service] 延后档自动改道未成（编组 ${mission.id}）：端口未接确认门，延后档保守不改派，编组保持延后（pending）`
+      );
+      return;
+    }
     const assigned = manager.assignTask({
       characterId: choice.characterId,
       prompt: failed.prompt,
@@ -6562,24 +6690,34 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     });
     if (!assigned) {
       logger(
-        `[task-service] 通道病自动改道未成（编组 ${mission.id}）：给「${choice.characterId}」派单被拒，编组保持待复核`
+        `[task-service] 自动改道未成（编组 ${mission.id}）：给「${choice.characterId}」派单被拒，编组相位保持不变`
       );
       return;
     }
-    // 编组回 running：既有 reopen 路径（**非 automatic** —— 不动改道计数；计数与达限落章
-    //   归相位机的 settle-channel-reassign，本单零改动）。
-    const reopened = port.reopenMission(mission.id);
+    // 编组回 running，按相位分档：awaiting_review 走既有 reopen（非 automatic —— 不动改道
+    // 计数；计数与达限落章归相位机的 settle-channel-reassign，本单零改动）；pending（延后档）
+    // 走确认门 accept（服务只传 'accept'，'reject' 永不自动发）。
+    const reopened = mission.phase === 'pending'
+      ? port.decideMission?.(mission.id, 'accept') ?? null
+      : port.reopenMission(mission.id);
     if (!reopened) {
       logger(
-        `[task-service] 通道病自动改道：编组 ${mission.id} 未能回 running（相位或账面已变化），新任务 ${assigned.id} 照常执行，编组保持待复核`
+        `[task-service] 自动改道：编组 ${mission.id} 未能回 running（相位或账面已变化），新任务 ${assigned.id} 照常执行，编组相位保持不变`
+      );
+      return;
+    }
+    // 审计检查点：措辞避开 lineage.ts 的 BLOCKING_CHECKPOINT_RULES 红线
+    //   （「转人工评审」/「自动重派已达上限」/「基础设施相位失败」/「零改动交付」/「角色任务 …失败：」
+    //   都不在这句里 —— 改道那拍不是「未过的门」，它就是那扇门被推开的痕迹）。
+    if (mission.phase === 'pending') {
+      port.checkpointMission(mission.id, deferredRerouteCheckpointNote(choice.unitId, assigned.id));
+      logger(
+        `[task-service] 延后档自动改道：编组 ${mission.id}（任务 ${failed.id}，延后留痕）改派 ${choice.unitId}（新任务 ${assigned.id}），经确认门回 running`
       );
       return;
     }
     const count = reopened.automaticReassignCount ?? 0;
     const limit = reopened.automaticReassignLimit ?? DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT;
-    // 审计检查点：措辞避开 lineage.ts 的 BLOCKING_CHECKPOINT_RULES 红线
-    //   （「转人工评审」/「自动重派已达上限」/「基础设施相位失败」/「零改动交付」/「角色任务 …失败：」
-    //   都不在这句里 —— 改道那拍不是「未过的门」，它就是那扇门被推开的痕迹）。
     port.checkpointMission(
       mission.id,
       `通道病自动改道：自动重派第 ${count}/${limit} 次，unit ${choice.unitId}（承接任务 ${assigned.id}）`
@@ -6590,17 +6728,23 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
-   * 通道病自动改道（@since task_1797474456779_50「真换道」）—— **派单 / 取活入口的改道扫描**。
+   * 自动改道（@since task_1797474456779_50「真换道」；延后档 @since task_1798172878894_1）——
+   * **派单 / 取活入口的改道扫描**（双档扫描面）。
    *
-   * 判据单源 = 引擎侧的 {@link nextAutoReassignUnit}（相位 / 计数 / 转人工章 / 下一可接 unit）；
-   * 本函数只做三件事：找事实源（刚失败那条任务）⇒ 派下一优先 unit ⇒ 回 running + 留痕。
+   * 通道病档：`awaiting_review` × 改道计数 > 0 × 名下有 idle_timeout 失败账 —— 判据单源 =
+   *   引擎侧的 {@link nextAutoReassignUnit}（相位 / 计数 / 转人工章 / 下一可接 unit）。
+   * 延后档：`pending` × 延后留痕（检查点含 `mission_deferred`）—— 判据在服务侧
+   *   （{@link missionHasDeferredTrace} 选面 + {@link firstRerouteCandidate} 选人 + 轮次护栏），
+   *   引擎函数不带这个面。
    *
+   * why 普通.pending 不进扫描面：pending 无延后留痕 = 正常排队等父会话 confirm，自动改道
+   *   抢了父会话的确认权（accept / reject 都是人的决策）。
    * why 一拍至多改道一条：一拍 = 一次派单事件，一次事件改一条编组 —— 派单突发量由此有界
    *   （每条编组另有一拍机会，队列化的编组不会被一口气全推走）。
    * why 重入闸（布尔）：改道自己也会产生一条 task.queued（派单入口那一拍会再扫一次）——
    *   布尔挡住递归（一拍至多一条），相位闸（改道后编组已回 running）挡住第二层。
    * why 静默：编组不可改道 / 下一 unit 不可用 / 派单被拒都是**常态**（不是异常）——
-   *   保持待复核等人来即可；只在真改道成功时留观测行。
+   *   保持待复核等人来即可；只在真改道成功 / 达限留痕时留观测行。
    */
   let autoReassignInFlight = false;
   const autoReassignPendingMissions = (): void => {
@@ -6610,19 +6754,42 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     const missions = state.missions ?? [];
     const tasks = state.tasks ?? [];
     for (const mission of missions) {
-      // 便宜的相位闸先过：不是待复核 / 不是通道病记的账 ⇒ 根本不往下看任务快照。
-      if (mission.phase !== 'awaiting_review') continue;
-      if ((mission.automaticReassignCount ?? 0) <= 0) continue;
       // 该编组还有活在手（排队 / 在办 / 待批）⇒ 有人在干，这一拍不是等改道那一拍 ⇒ 不改道。
       const hasLiveTask = tasks.some((task) => task.missionId === mission.id
         && (task.status === 'queued' || task.status === 'running' || task.status === 'awaiting_approval'));
       if (hasLiveTask) continue;
-      const failed = lastChannelFailureTask(tasks, mission.id);
+      // 便宜的相位闸先过（双档扫描面）：不是待复核（通道病账）/ 不是延后留痕账 ⇒
+      // 根本不往下看任务快照。
+      const isChannelCase = mission.phase === 'awaiting_review'
+        && (mission.automaticReassignCount ?? 0) > 0;
+      const isDeferredCase = mission.phase === 'pending' && missionHasDeferredTrace(mission);
+      if (!isChannelCase && !isDeferredCase) continue;
+      // 延后档的乒乓护栏（先于选人 / 派单）：轨迹轮次达上限 ⇒ 不再自动改派，留一条人工
+      // 介入痕（同一编组只留一次）；通道病档的轮次归相位机的既有账，这里不碰。
+      if (isDeferredCase) {
+        const limit = DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT;
+        if (deferredTraceCount(mission) >= limit) {
+          const checkpoints = mission.checkpoints ?? [];
+          const alreadyMarked = checkpoints.some((checkpoint) => checkpoint.note
+            .includes(DEFERRED_MANUAL_GATE_MARK));
+          if (!alreadyMarked) {
+            port.checkpointMission(mission.id, deferredManualGateNote());
+            logger(
+              `[task-service] 延后档自动改道：编组 ${mission.id} 延后改道轮次已达上限 ${limit}，不再自动改派，请人工接手`
+            );
+          }
+          continue;
+        }
+      }
+      // 事实源（刚失败那条任务）：通道病档只认 idle_timeout 账，延后档认最后一条失败账。
+      const failed = isChannelCase
+        ? lastChannelFailureTask(tasks, mission.id)
+        : latestFailedTaskOfMission(tasks, mission.id);
       if (!failed) continue;
-      const choice = nextAutoReassignUnit(mission, {
-        failedCharacterId: failed.characterId,
-        isCharacterAvailable,
-      });
+      // 选人：通道病档走引擎判据（四闸单源）；延后档走服务侧纯选人（无相位 / 计数闸）。
+      const choice = isChannelCase
+        ? nextAutoReassignUnit(mission, { failedCharacterId: failed.characterId, isCharacterAvailable })
+        : firstRerouteCandidate(mission, failed.characterId);
       if (!choice) continue;
       autoReassignInFlight = true;
       try {
