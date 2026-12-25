@@ -16,6 +16,22 @@
 
 ---
 
+## Quickstart
+
+要求 Node >= 22、npm >= 9。
+
+```bash
+npm i -g stratix
+stratix doctor   # 环境自检（Node/npm/依赖/端口/目录）
+stratix start    # 启动 headless Gateway，默认 http://localhost:7524
+stratix demo     # 无凭据离线演示（隔离数据 + 离线 CLI）
+```
+
+- 端口与目录用环境变量覆盖：`PORT`（默认 7524）/ `WS_PORT` / `STRATIX_DATA_DIR` / `STRATIX_LOG_DIR`。
+- 服务起后：`GET /` 返回自描述清单（能力/端点一览，机器可读）+ 极简状态页；`/api/health` 健康检查；`/mcp` 为 MCP 接入面。
+
+---
+
 ## 🎯 这是什么？
 
 Stratix 星策是一个**游戏化**的多 Agent 管理平台。
