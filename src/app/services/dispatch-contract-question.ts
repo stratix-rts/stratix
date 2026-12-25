@@ -111,16 +111,76 @@ export type ContractQuestionParseResult =
       readonly ok: false;
       readonly code: ContractQuestionRejectCode;
       readonly message: string;
+      /**
+       * 点名的字段（拒收原因要**逐字段点名**：只给码不够，worker 不知道该改哪个键）。
+       *
+       * why 可缺省：整份文件坏掉时（不是合法 JSON / 不是对象）没有「某一个字段不对」这回事。
+       */
+      readonly field?: string;
     };
 
 /**
  * 造一条失败结果（返回类型只带失败那半边 ⇒ 既能塞进整份提问的失败形状，也能塞进路径段的失败形状）。
+ *
+ * `field` 是「哪个字段不对」的点名（@since task_1798224473936_62）：拒收回执要逐字段点名，
+ * 判定结论只在这一层出（别处不重复判）。
  */
 export function rejectContractQuestion(
   code: ContractQuestionRejectCode,
   message: string,
-): { readonly ok: false; readonly code: ContractQuestionRejectCode; readonly message: string } {
-  return { ok: false, code, message };
+  field?: string,
+): {
+  readonly ok: false;
+  readonly code: ContractQuestionRejectCode;
+  readonly message: string;
+  readonly field?: string;
+} {
+  return {
+    ok: false,
+    code,
+    message,
+    ...(field !== undefined ? { field } : {}),
+  };
+}
+
+/** 一个字段的期望形状（逐字段点名用：只说「期望什么」，判定在 parseContractQuestion 那一半）。 */
+export interface ContractQuestionFieldHint {
+  /** 字段名（蛇形：与消费端同源，worker 照抄即可）。 */
+  readonly field: string;
+  /** 必填还是选填。 */
+  readonly required: boolean;
+  /** 期望的形状与取值范围（一句人话）。 */
+  readonly expected: string;
+}
+
+/**
+ * 提问文件的字段清单（@since task_1798224473936_62）—— 拒收回执的「逐字段点名」用。
+ *
+ * why 要有一份清单：拒收只给一个码，worker 改不对（实证 task_1798217753500_37：worker 连拒 6 次，
+ *   最后是去读源码才发现字段名得用蛇形）。清单把「每个字段该写成什么样」一次讲清。
+ */
+export const CONTRACT_QUESTION_FIELD_HINTS: readonly ContractQuestionFieldHint[] = [
+  { field: 'task_id', required: true, expected: '字符串，且必须等于本任务号' },
+  { field: 'question', required: true, expected: '非空字符串（提问原文，≤2000 码点）' },
+  { field: 'blocking', required: true, expected: '布尔值（true=没裁决就干不下去；false=不阻塞）' },
+  { field: 'assumption', required: false, expected: '非空字符串（给出时；你不答我就按这个来）' },
+  { field: 'requested_paths', required: false, expected: '字符串数组（仓内相对路径，≤32 条；只问事就留空数组）' },
+];
+
+/**
+ * 正确形状示例（@since task_1798224473936_62）—— worker 指引块与拒收回执共用这一份。
+ *
+ * why 单源：指引块教一遍、回执再教一遍，两份各写各的必然漂（worker 照着回执改、照着指引写，
+ *   对不上就又是一轮拒收）。
+ */
+export function contractQuestionShapeExample(taskId: string): Record<string, unknown> {
+  return {
+    task_id: taskId,
+    question: '要问的一句话（不超过 2000 字）',
+    blocking: true,
+    assumption: '你不答我就按这个来（可选）',
+    requested_paths: ['src/你必须写的落点'],
+  };
 }
 
 /** 内部简称（纯模块里解析路径多，统一用短名）。 */
@@ -154,33 +214,37 @@ export function parseContractQuestion(
 
   const taskId = record['task_id'];
   if (typeof taskId !== 'string' || taskId.length === 0) {
-    return reject('field_missing', '提问文件缺 task_id');
+    return reject('field_missing', '提问文件缺 task_id', 'task_id');
   }
   if (taskId !== expectedTaskId) {
-    return reject('task_mismatch', `提问文件的任务号是 ${taskId}，与本任务 ${expectedTaskId} 不一致`);
+    return reject(
+      'task_mismatch',
+      `提问文件的任务号是 ${taskId}，与本任务 ${expectedTaskId} 不一致`,
+      'task_id',
+    );
   }
 
   const question = record['question'];
   if (typeof question !== 'string' || question.trim().length === 0) {
-    return reject('field_invalid', '提问文件缺 question，或它不是非空字符串');
+    return reject('field_invalid', '提问文件缺 question，或它不是非空字符串', 'question');
   }
   if (countCodePoints(question) > MAX_CONTRACT_QUESTION_TEXT) {
-    return reject('text_too_long', `提问原文超过 ${MAX_CONTRACT_QUESTION_TEXT} 字`);
+    return reject('text_too_long', `提问原文超过 ${MAX_CONTRACT_QUESTION_TEXT} 字`, 'question');
   }
 
   const blocking = record['blocking'];
   if (typeof blocking !== 'boolean') {
-    return reject('field_invalid', '提问文件缺 blocking，或它不是布尔值');
+    return reject('field_invalid', '提问文件缺 blocking，或它不是布尔值', 'blocking');
   }
 
   const rawAssumption = record['assumption'];
   let assumption: string | undefined;
   if (rawAssumption !== undefined) {
     if (typeof rawAssumption !== 'string' || rawAssumption.trim().length === 0) {
-      return reject('field_invalid', 'assumption 若给出，必须是非空字符串');
+      return reject('field_invalid', 'assumption 若给出，必须是非空字符串', 'assumption');
     }
     if (countCodePoints(rawAssumption) > MAX_CONTRACT_QUESTION_TEXT) {
-      return reject('text_too_long', `假设超过 ${MAX_CONTRACT_QUESTION_TEXT} 字`);
+      return reject('text_too_long', `假设超过 ${MAX_CONTRACT_QUESTION_TEXT} 字`, 'assumption');
     }
     assumption = rawAssumption;
   }
@@ -190,7 +254,7 @@ export function parseContractQuestion(
 
   const askedAt = record['asked_at'];
   if (askedAt !== undefined && (typeof askedAt !== 'number' || !Number.isFinite(askedAt))) {
-    return reject('field_invalid', 'asked_at 若给出，必须是有限数字');
+    return reject('field_invalid', 'asked_at 若给出，必须是有限数字', 'asked_at');
   }
 
   return {
@@ -209,20 +273,33 @@ export function parseContractQuestion(
 /** 路径段的解析结果（窄一点的类型：成功分支只带 paths，不与整份提问的成功形状混在一起）。 */
 type ContractQuestionPathsResult =
   | { readonly ok: true; readonly paths: readonly string[] }
-  | { readonly ok: false; readonly code: ContractQuestionRejectCode; readonly message: string };
+  | {
+      readonly ok: false;
+      readonly code: ContractQuestionRejectCode;
+      readonly message: string;
+      readonly field?: string;
+    };
 
 function parseRequestedPaths(raw: unknown): ContractQuestionPathsResult {
   if (raw === undefined) return { ok: true, paths: [] };
   if (!Array.isArray(raw)) {
-    return reject('field_invalid', 'requested_paths 必须是字符串数组');
+    return reject('field_invalid', 'requested_paths 必须是字符串数组', 'requested_paths');
   }
   if (raw.length > MAX_CONTRACT_REQUESTED_PATHS) {
-    return reject('too_many_paths', `requested_paths 条数超过 ${MAX_CONTRACT_REQUESTED_PATHS}`);
+    return reject(
+      'too_many_paths',
+      `requested_paths 条数超过 ${MAX_CONTRACT_REQUESTED_PATHS}`,
+      'requested_paths',
+    );
   }
   const paths: string[] = [];
   for (const item of raw) {
     if (typeof item !== 'string' || item.trim().length === 0) {
-      return reject('field_invalid', 'requested_paths 的每一项必须是非空字符串');
+      return reject(
+        'field_invalid',
+        'requested_paths 的每一项必须是非空字符串',
+        'requested_paths',
+      );
     }
     try {
       // 同一把尺：合同补授权（supplementTaskAllowedPaths）用的就是这个归一化。
@@ -232,6 +309,7 @@ function parseRequestedPaths(raw: unknown): ContractQuestionPathsResult {
       return reject(
         'paths_invalid',
         error instanceof Error ? error.message : 'requested_paths 含非法路径',
+        'requested_paths',
       );
     }
   }
@@ -264,9 +342,9 @@ export function buildContractQuestionPromptBlock(input: {
     '也别去找 stratix_task_question：那是网关 MCP 协议工具，worker 侧没有 MCP 客户端接线，你的工具集里没有它。',
     '本通道就是那条逃生口在 worker 侧的真实落地方式：',
     `1. 把提问写成 JSON 文件（目录不存在就先建）：${questionPath}`,
-    `   内容：{"task_id":"${input.taskId}","question":"要问的一句话（不超过 2000 字）",`,
-    '          "blocking":true,"assumption":"你不答我就按这个来（可选）",',
-    '          "requested_paths":["src/你必须写的落点"]}',
+    // 形状示例取单源（contractQuestionShapeExample）：指引块与拒收回执教的是同一份东西，
+    //   两处各写各的必然漂 ⇒ worker 照着一处改、照着另一处写，对不上又是一轮拒收。
+    `   内容：${JSON.stringify(contractQuestionShapeExample(input.taskId))}`,
     '   · requested_paths 填合同漏列、你必须写的仓库相对路径（最多 32 条；不要写绝对路径、.. 或 .git）。',
     '   · 只问事、不指名落点时，requested_paths 留空数组即可。',
     // 编译配置面漏列并入同一通道（@since task_1798039631194_26 · mission_1798039631194_26）：
@@ -278,6 +356,13 @@ export function buildContractQuestionPromptBlock(input: {
     `2. 写完后停下等回执：每 10 秒读一次 ${answerPath}（最多等 30 分钟）。`,
     '   · 回执 verdict=granted ⇒ 按回执里的 allowed_paths 继续干（那是合同此刻的写范围）。',
     '   · 回执 verdict=partial ⇒ 只写 granted_paths 里的落点；missing_paths 里的别写。',
+    // 拒收这一档是本单补的（@since task_1798224473936_62）：此前 worker 只被教了两种裁决，
+    //   拿到第三种（rejected）时不知道那是什么意思 ⇒ 继续干等（实证 task_1798217753500_37：连拒 6 次零反馈）。
+    '   · 回执 verdict=rejected ⇒ **你的提问文件被拒收了**（父会话那边没收到你的问题，文件本身有问题）：',
+    '     回执的 rejection 段里 reason 是拒收原因、field 点名是哪个字段不对、fields 是每个字段该写成什么样、',
+    '     retry.shape 是可以照抄的正确示例、retry.rules 是规矩（字段名用蛇形 task_id/question/blocking/…）。',
+    '     按它逐字段改写提问文件再等回执；同一份坏文件被连拒 3 次会升级（rejection.escalated=true）',
+    '     ⇒ 别反复重写同一份坏文件，把这个阻塞点如实写进报告。',
     '   · 30 分钟还没有回执 ⇒ 不要硬写：把这个阻塞点如实写进报告。',
     `3. ${CONTRACT_SCRATCH_DIR} 这个目录不在写范围审计里（写提问文件不算越界），也不是交付物（收尾自动清理）。`,
   ].join('\n');
