@@ -409,21 +409,24 @@ async function detectPriorRoundResourceFailure(
 }
 
 /**
- * world 仓路径的环境变量键名（**键名与现行内联口径一致**）：合同里手写的
- *   `STRATIX_WORLD_PATH=<对端仓>`、scripts/sync-dev-fallback.mjs 读的是同一个键，
- *   门禁注入的就是它 ⇒ 门禁命令与合同内联拿到的是同一份口径。
+ * world 仓路径解析的**单一事实源**在 ./world-path.ts（@since task_1798158934073_6）：
+ *   门禁侧与 worker 会话侧（task-workspace-lifecycle-node 经任务执行环境注入）共用同一把尺、
+ *   同一条解析链 —— 再抄一份字面量，明天两边口径必然漂移。
+ * 这里只做再导出 ⇒ 消费方的 import 路径与语义不变（先例：heap-budget 的再导出）。
+ * `resolveGateWorldPath` 是历史消费名，指向模块里的同一实现（不是第二份函数）。
  */
-export const WORLD_PATH_ENV_VAR = 'STRATIX_WORLD_PATH';
-
-/**
- * world 仓的**判定标记**（目录里得有这一层才算数）。
- * why 不用「目录存在」当判据：本仓里 `stratix-world` 是一个**未初始化的 gitlink**
- *   （mode 160000、仓内没有 .gitmodules 映射）⇒ 检出后它在工作树里是个**空目录**。
- *   只判「目录存在」会把那个空壳当命中 ⇒ 注入进去的路径没有 World 面 ⇒
- *   sync-dev-fallback 照样报「找不到 stratix-world 仓」⇒ 门禁照红（等于没修）。
- *   同一把尺：scripts/sync-dev-fallback.mjs 的 resolveWorldRoot 也是判 `src/hud` 在不在。
- */
-const WORLD_MARKER_DIR = path.join('src', 'hud');
+export {
+  isWorldRepo,
+  WORLD_MARKER_DIR,
+  WORLD_PATH_ENV_VAR,
+  resolveWorldPath as resolveGateWorldPath,
+} from './world-path';
+export type { GateWorldPathOptions } from './world-path';
+import {
+  resolveWorldPath as resolveGateWorldPath,
+  WORLD_PATH_ENV_VAR,
+  type GateWorldPathOptions,
+} from './world-path';
 
 /**
  * 运行时显式配置文件名（落在 `<dataDir>`，不进 git）：
@@ -431,57 +434,6 @@ const WORLD_MARKER_DIR = path.join('src', 'hud');
  * 缺席 = 未配置 ⇒ 走回退链探测。
  */
 const WORLD_CONFIG_FILE = 'gate-world.json';
-
-/** world 路径的解析输入（显式配置 + env 取值来源 + 回退链的仓根候选）。 */
-export interface GateWorldPathOptions {
-  /** env 取值来源（缺省 `process.env`）。 */
-  readonly env?: Readonly<Record<string, string | undefined>>;
-  /** 显式配置：非空字符串 = 覆盖（不探测）；null / 空串 = 关闭（不注入）；缺省 = 走回退链探测。 */
-  readonly worldPath?: string | null;
-  /** 回退链的「仓根」候选（按序）：每个仓根探 `<root>/stratix-world` → `<root>/../stratix-world`。 */
-  readonly repoRoots?: readonly string[];
-}
-
-/** 这个候选是不是一个 world 仓（目录存在 + 标记层在；见 WORLD_MARKER_DIR 的 why）。 */
-function isWorldRepo(candidate: string): boolean {
-  try {
-    if (!existsSync(path.join(candidate, WORLD_MARKER_DIR))) return false;
-    return statSync(candidate).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-/**
- * 解析门禁要注入的 world 仓路径（**门禁 env 自持**：门禁命令自己带 STRATIX_WORLD_PATH，
- *   不再靠合同逐条内联 —— 内联最容易漏，漏一次就冤死一单）。
- *   ① 显式配置优先：给了路径就覆盖（**不探测、也不校验存在** —— 路径写错时门禁照实红，
- *      不拿别的仓顶替）；给了 null / 空串就**关闭**（即便回退链命中也不注入）；
- *   ② 否则按 env → `<仓>/stratix-world` → `<仓父目录>/stratix-world` 顺序探测，
- *      命中（是 world 仓，见 isWorldRepo）即注入。
- * 探测不中 ⇒ 返回 null ⇒ 门禁 env 与今天逐字一致（不掩盖真红）。
- */
-export function resolveGateWorldPath(options: GateWorldPathOptions): string | null {
-  const explicit = options.worldPath;
-  if (explicit !== undefined) {
-    const trimmed = explicit === null ? '' : explicit.trim();
-    if (trimmed === '') return null;
-    return path.resolve(trimmed);
-  }
-  const source = options.env ?? process.env;
-  const candidates: string[] = [];
-  const fromEnv = source[WORLD_PATH_ENV_VAR];
-  if (typeof fromEnv === 'string' && fromEnv.trim() !== '') candidates.push(fromEnv.trim());
-  for (const root of options.repoRoots ?? []) {
-    if (typeof root !== 'string' || root.trim() === '') continue;
-    candidates.push(path.join(root, 'stratix-world'));
-    candidates.push(path.join(path.dirname(root), 'stratix-world'));
-  }
-  for (const candidate of candidates) {
-    if (isWorldRepo(candidate)) return path.resolve(candidate);
-  }
-  return null;
-}
 
 /** world 路径的注入项（命中才有；显式关闭时是空对象）。 */
 function worldPathEnv(options: GateWorldPathOptions): Record<string, string> {
