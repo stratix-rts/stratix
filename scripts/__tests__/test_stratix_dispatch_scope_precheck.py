@@ -230,10 +230,15 @@ def test_case_3_constraint_allowed_section_blocks_uncovered_services_tests():
     assert not violations, violations
 
 
-def test_case_3_dispatch_layer_rejects_before_assign():
-    """③ 派单流程级：brief.constraints 授权的目录没进合同 ⇒ 派单前拒收（零副作用）。
+def test_case_3_dispatch_layer_warns_and_proceeds_to_claim():
+    """③ 派单流程级：brief.constraints 授权的目录没进合同 ⇒ **警告放行**走到派单。
 
-    断言「不发 driver_claim、不发 task_assign」—— 拒收发生在任何写调用之前。
+    ratchet 变更（@since task_1798217753500_37 · mission_1798192103818_6 案卷③）：
+    旧口径 allowed 段越界 ⇒ 派单前拒收（exit 2）—— 历史授权（上一轮合同原样继承）
+    与本单写范围不同源是常态而非异常，强制继承判拒会让实证任务
+    task_1798192047722_6 连吃三拒。新口径：violations 照常计算、逐条点名
+    （stderr 留痕「警告放行（审计留痕）」），但不再拦派单 —— 流程走到
+    driver_claim（哨兵捕获）；零副作用语义不变（预检仍只读 mission_status）。
     """
     mission_status = {
         "mission": {
@@ -266,10 +271,15 @@ def test_case_3_dispatch_layer_rejects_before_assign():
                         "--allowed-path", "src/app/services/delivery-lineage-node.ts",
                         "--verification-command", "npm test",
                     ])
-        assert code == 2, f"退出码 {code}（预期 2），stderr={stderr.getvalue()}"
-        assert "stratix_task_assign" not in calls, calls
-        assert "stratix_driver_claim" not in calls, calls
-        assert "src/app/services/__tests__" in stderr.getvalue(), stderr.getvalue()
+        assert code != 2, f"降级后不再以 2 拦派单：code={code}，stderr={stderr.getvalue()}"
+        # 走到了 driver_claim（哨兵抛 UNEXPECTED_CALL）= 警告放行的可证伪证据；
+        # 还没走到 task_assign（哨兵先在 driver_claim 拦下）。
+        assert calls == ["stratix_mission_status", "stratix_driver_claim"], calls
+        # 留痕不静默：逐条点名越界授权 + 「警告放行（审计留痕）」语义。
+        stderr_text = stderr.getvalue()
+        assert "src/app/services/__tests__" in stderr_text, stderr_text
+        assert "警告放行（审计留痕）" in stderr_text, stderr_text
+        assert "本次不派单" not in stderr_text, stderr_text
     finally:
         os.unlink(spec_file)
 
@@ -1585,6 +1595,176 @@ def test_assign_baseline_preflight_invalid_value_rejects_zero_side_effect():
     finally:
         subprocess.run(["rm", "-rf", repo], check=False)
         os.unlink(spec_file)
+
+
+# ----------------------------------------------------------------------------
+# --- ⑬ 案卷①②③预检修正（@since task_1798217753500_37 · mission_1798192103818_6）---
+# ----------------------------------------------------------------------------
+#
+# SPEC：实证 task_1798192047722_6 派单四连拒 —— 关单验收单本质只读，却被三类
+# 「写域缺口」误伤拦派：
+#   ① 只读验收命令（npx jest 位置参数）被判「worker 无权写 ⇒ 注定失败」拒派；
+#   ② --allow-contract-mismatch 豁免①后，brief.deliverables 历史交付路径
+#      （docs/MISSION-GOVERNANCE.md）不在 allowedPaths ⇒ 再拒；
+#   ③ constraints allowed 段历史授权（task-service.ts、src/app/__tests__）
+#      强制继承进本单写范围 ⇒ 三拒。
+# 修正口径（本组钉子逐条守住）：
+#   ① 读/写形状分型（镜像 MCP 侧 m17）：jest 位置参数 = 读形状不拦；写形状
+#      （重定向落点 / tee·mkdir·touch·cp·mv 目标）仍拦（零回归）；
+#   ①' 显式 --verification-readonly ⇒ 预检整段跳过 + 透传 verificationReadonly
+#      （stderr 留痕一行，缺省请求形状零漂移）；
+#   ② deliverables 覆盖 × --allow-contract-mismatch ⇒ 警告放行（缺省仍拒派）；
+#   ③ allowed 段越界 ⇒ 无条件警告放行（历史授权不强制继承）。
+
+# 只读验收命令（案卷①原型：验收只跑合同外测试目录，不落任何盘）。
+READONLY_VERIFICATION_COMMAND = (
+    "npx jest src/stratix-gateway/mcp/__tests__/task-contract-consistency.test.ts")
+# 写形状命令（案卷①对照面：重定向落点 src/stratix-gateway/** 不在 allowedPaths）。
+WRITE_SHAPE_COMMAND = "npx jest src/app/__tests__/x.test.ts > src/stratix-gateway/mcp/out.txt"
+
+
+def readonly_case_mission_status(deliverables: str = "无", constraints: str = "无") -> dict:
+    """案卷②场景的最小 mission_status（brief 两段可替换注入）。"""
+    return {"mission": {"id": "mission_demo", "brief": {
+        "requirements": "只测预检", "acceptance": "不发 assign",
+        "deliverables": deliverables, "constraints": constraints}}}
+
+
+def run_mission_assign(argv: list[str], mission_status: dict) -> tuple[int, str, str, list]:
+    """--mission-id 场景的 assign 全流程（discover / call 换哨兵捕获）。
+
+    回报 (退出码, stdout, stderr, calls)；calls[0] 必是 stratix_mission_status。
+    """
+    calls: list[str] = []
+
+    def fake_call(base, tool, args, timeout=90):
+        calls.append(tool)
+        if tool == "stratix_mission_status":
+            return mission_status
+        return {"task_id": "task_capture", "title": "捕获"}
+
+    spec_file = prompt_file("合同正文。\n")
+    stdout, stderr = io.StringIO(), io.StringIO()
+    try:
+        with mock.patch.object(dispatch, "discover", lambda: "local://mcp"), \
+                mock.patch.object(dispatch, "call", fake_call):
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                try:
+                    code = dispatch.main(argv + ["--prompt-file", spec_file])
+                except SystemExit as exit_signal:
+                    code = exit_signal.code if isinstance(exit_signal.code, int) else 0
+    finally:
+        os.unlink(spec_file)
+    return code, stdout.getvalue(), stderr.getvalue(), calls
+
+
+def test_case_1_readonly_verification_command_proceeds_to_claim():
+    """⑬-① 只读验收命令引用合同外测试目录 ⇒ 不拦派单（走到 driver_claim）。
+
+    ratchet 变更：旧口径 jest 位置参数全当「要写」⇒ exit 2 拒派；新口径读形状
+    放行 —— 实证 task_1798192047722_6 第一拒（关单验收命令被误判注定失败）。
+    """
+    argv = ["assign", "--instance", "wsp_test", "--character", "character_test",
+            "--allowed-path", "reports/weak-model",
+            "--verification-command", READONLY_VERIFICATION_COMMAND,
+            "--mission-id", "mission_demo"]
+    code, _out, err, calls = run_mission_assign(argv, readonly_case_mission_status())
+    assert calls[:1] == ["stratix_mission_status"], calls
+    assert "stratix_driver_claim" in calls, calls
+    assert code != 2, f"只读验收命令不得拦派单：code={code}，stderr={err}"
+    assert "本次不派单" not in err, err
+
+
+def test_write_shape_verification_command_still_rejects():
+    """⑬-①对照 写形状（重定向落点越界）仍拦派单（零副作用，exit 2 零调用）。"""
+    argv = ["assign", "--instance", "wsp_test", "--character", "character_test",
+            "--allowed-path", "reports/weak-model",
+            "--verification-command", WRITE_SHAPE_COMMAND]
+    code, _out, err, calls = run_mission_assign(argv, readonly_case_mission_status())
+    assert code == 2, f"写形状越界必须拦派单：code={code}，stderr={err}"
+    assert calls == [], f"零副作用拒派不得产生任何调用：{calls}"
+    assert "src/stratix-gateway/mcp/out.txt" in err, err
+    assert "本次不派单" in err, err
+
+
+def test_verification_readonly_skips_preflight_and_passes_through():
+    """⑬-①' 显式 --verification-readonly：预检整段跳过 + 透传 verificationReadonly。
+
+    写形状命令（缺省必拦）+ 旗标 ⇒ 放行；stderr 留痕「声明只读验收」；请求体
+    camelCase verificationReadonly=True 逐字透传。
+    """
+    repo, _sha = make_repo_with_master()
+    spec_file = prompt_file("修个东西")
+    try:
+        argv = ["assign", "--instance", "wsp_test", "--character", "character_test",
+                "--prompt-file", spec_file,
+                "--allowed-path", "reports/weak-model",
+                "--verification-command", WRITE_SHAPE_COMMAND,
+                "--verification-readonly"]
+        code, _out, err, captured, calls = run_assign_capture(argv, repo)
+        assert code == 0, f"显式只读声明必须放行：code={code}，stderr={err}"
+        assert calls, "放行后必须走到 discover 之后的调用链"
+        assert captured["assign_args"] is not None, calls
+        assert captured["assign_args"].get("verificationReadonly") is True, captured
+        assert "声明只读验收 —— 合同一致性预检跳过（审计留痕）" in err, err
+        assert "本次不派单" not in err, err
+    finally:
+        subprocess.run(["rm", "-rf", repo], check=False)
+        os.unlink(spec_file)
+
+
+def test_verification_readonly_absent_by_default():
+    """⑬-①'对照 缺省不给旗标 ⇒ 请求体不出现 verificationReadonly 键（形状零漂移）。"""
+    repo, _sha = make_repo_with_master()
+    spec_file = prompt_file("修个东西")
+    try:
+        argv = ["assign", "--instance", "wsp_test", "--character", "character_test",
+                "--prompt-file", spec_file,
+                "--allowed-path", "reports/weak-model",
+                "--verification-command", "npm test"]
+        code, _out, err, captured, _calls = run_assign_capture(argv, repo)
+        assert code == 0, f"缺省派单失败：code={code}，stderr={err}"
+        assert captured["assign_args"] is not None
+        assert "verificationReadonly" not in captured["assign_args"], captured
+    finally:
+        subprocess.run(["rm", "-rf", repo], check=False)
+        os.unlink(spec_file)
+
+
+def test_case_2_deliverables_exemption_warns_and_proceeds():
+    """⑬-② deliverables 历史交付路径漏列 × --allow-contract-mismatch ⇒ 警告放行。
+
+    ratchet 变更：旧口径 deliverables 越界必拒（exit 2）；新口径显式豁免降级为
+    警告放行 —— 实证 task_1798192047722_6 第二拒（历史交付路径
+    docs/MISSION-GOVERNANCE.md 不在本单合同内）。
+    """
+    mission = readonly_case_mission_status(deliverables="docs/MISSION-GOVERNANCE.md")
+    argv = ["assign", "--instance", "wsp_test", "--character", "character_test",
+            "--allowed-path", "reports/weak-model",
+            "--verification-command", "npm test",
+            "--mission-id", "mission_demo",
+            "--allow-contract-mismatch"]
+    code, _out, err, calls = run_mission_assign(argv, mission)
+    assert calls[:1] == ["stratix_mission_status"], calls
+    assert "stratix_driver_claim" in calls, calls
+    assert code != 2, f"显式豁免必须放行：code={code}，stderr={err}"
+    assert "docs/MISSION-GOVERNANCE.md" in err, err
+    assert "警告放行（审计留痕）" in err, err
+    assert "本次不派单" not in err, err
+
+
+def test_case_2_without_exemption_still_rejects_deliverables_gap():
+    """⑬-②对照 缺省（无豁免旗标）⇒ deliverables 漏列仍拒派（exit 2 零写调用）。"""
+    mission = readonly_case_mission_status(deliverables="docs/MISSION-GOVERNANCE.md")
+    argv = ["assign", "--instance", "wsp_test", "--character", "character_test",
+            "--allowed-path", "reports/weak-model",
+            "--verification-command", "npm test",
+            "--mission-id", "mission_demo"]
+    code, _out, err, calls = run_mission_assign(argv, mission)
+    assert code == 2, f"缺省仍须拦派单：code={code}，stderr={err}"
+    assert calls == ["stratix_mission_status"], calls
+    assert "docs/MISSION-GOVERNANCE.md" in err, err
+    assert "本次不派单" in err, err
 
 
 def main():
