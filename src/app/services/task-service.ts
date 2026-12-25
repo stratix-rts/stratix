@@ -221,6 +221,8 @@ import {
   IDLE_TIMEOUT_FAILURE_CODE,
   MISSION_DEFERRED_AUDIT_EVENT,
   missionHoldNote,
+  ORPHAN_SETTLE_GRACE_MS,
+  orphanExecutionFailureText,
   nextAutoReassignUnit,
   taskFailureCode,
   ZERO_CHANGE_FAILURE_CODE,
@@ -3177,6 +3179,19 @@ export interface TaskServiceDeps {
    */
   readonly timeoutReaperSweepIntervalMs?: number;
   /**
+   * 孤儿巡检周期（@since task_1798191876454_1 收尾）。缺省 =
+   *   `ORPHAN_REAPER_SWEEP_INTERVAL_MS`（真机 30s，行为不变）；单测注入小周期把
+   *   「回执判死 → 结算 / steer 死信计数」压进 jest 预算。≤ 0 / 非有限数回落缺省
+   *   （与 timeoutReaperSweepIntervalMs 同一守卫口径：不许 0 间隔空转 —— 定时器是共享资源）。
+   */
+  readonly orphanReaperSweepIntervalMs?: number;
+  /**
+   * 孤儿结算宽限（毫秒）：回执记下死亡（error + settledAt）后至少再等这么久才判死收尾。
+   *   缺省 = `ORPHAN_SETTLE_GRACE_MS`（task-engine 契约值 15min）；单测注入小宽限。
+   *   0 / 正的有限数都采纳（0 = 观察到即结算，只给测试用）——负数 / 非有限数回落缺省。
+   */
+  readonly orphanSettleGraceMs?: number;
+  /**
    * 限流熔断器参数（@since task_246；缺省 = 走默认参数）。
    *
    * 口径：熔断器**默认启用**（不改既有行为 —— 只有真的收到结构化 429 才会开闸）；
@@ -3811,6 +3826,33 @@ const resolveTimeoutReaperSweepIntervalMs = (asked: number | undefined): number 
   asked !== undefined && Number.isFinite(asked) && asked > 0
     ? asked
     : TASK_TIMEOUT_REAPER_SWEEP_INTERVAL_MS;
+
+/**
+ * 孤儿巡检周期（@since task_1798191876454_1）：缺省 30s。这条巡检**不随执行现场起停**
+ *   （与硬超时兜底巡检相反）—— 它看管的恰恰是「现场已经没了」的 running（回执判死），
+ *   没有现场信号可供起停 ⇒ 常挂 + 空转廉价（每拍 O(tasks) 内存扫描，不碰库）。
+ */
+export const ORPHAN_REAPER_SWEEP_INTERVAL_MS = 30_000;
+
+/**
+ * steer 死信台账硬顶（@since task_1798191876454_1）：孤儿任务的按拍计数条目上限。
+ *   与 {@link MAX_TASK_RUN_RECEIPTS} 同一 idiom —— 超顶淘汰最老（Map 迭代序 = 插入序），
+ *   表不无限涨（perf 红线）。真实世界里孤儿极少、3 拍即死信出账，几乎不可能触顶。
+ */
+export const MAX_ORPHAN_STEER_ATTEMPTS_LEDGER = 200;
+
+/**
+ * steer 死信的连拍阈值：受理表里的指令在孤儿现场连读这么多个巡检拍仍无法重投 ⇒ 死信
+ *   （删除受理 + 会话留痕 + 日志）。按拍计数而不是按墙钟 —— 与「巡检周期」解耦，注入
+ *   多小的周期都保持「3 次机会」的语义不变。
+ */
+export const ORPHAN_STEER_REDELIVERY_MAX_ATTEMPTS = 3;
+
+/** 孤儿巡检周期的**运行时解析**（与 resolveTimeoutReaperSweepIntervalMs 同一口径）。 */
+const resolveOrphanReaperSweepIntervalMs = (asked: number | undefined): number =>
+  asked !== undefined && Number.isFinite(asked) && asked > 0
+    ? asked
+    : ORPHAN_REAPER_SWEEP_INTERVAL_MS;
 
 /**
  * 兜底收尸的 abort 原因（进会话审计；不冒充用户停止 —— 不写停止受理表）。
@@ -6199,6 +6241,32 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   const timeoutReaperSweepIntervalMs = resolveTimeoutReaperSweepIntervalMs(
     deps.timeoutReaperSweepIntervalMs
   );
+  // —— 孤儿巡检（@since task_1798191876454_1）：判死 → 结算 + steer 死信 ——
+  let orphanReaperSweeper: ReturnType<typeof setInterval> | null = null;
+  /** 孤儿巡检的实际周期（构造期解析一次）：deps 注入正的有限数才采纳，否则回落 30s。 */
+  const orphanReaperSweepIntervalMs = resolveOrphanReaperSweepIntervalMs(
+    deps.orphanReaperSweepIntervalMs
+  );
+  /** 孤儿结算宽限（构造期解析一次）：0 / 正的有限数都采纳，负数 / 非有限数回落 15min。 */
+  const orphanSettleGraceMs =
+    deps.orphanSettleGraceMs !== undefined &&
+    Number.isFinite(deps.orphanSettleGraceMs) &&
+    deps.orphanSettleGraceMs >= 0
+      ? deps.orphanSettleGraceMs
+      : ORPHAN_SETTLE_GRACE_MS;
+  /**
+   * steer 死信台账（孤儿任务的挂在受理表里的指令按巡检拍计数）：连读
+   *   {@link ORPHAN_STEER_REDELIVERY_MAX_ATTEMPTS} 拍仍无现场可投 ⇒ 死信。
+   *   有界硬顶 + 淘汰最老，与 {@link MAX_TASK_RUN_RECEIPTS} 同一 idiom（perf 红线：表不无限涨）。
+   */
+  const orphanSteerAttempts = new Map<string, number>();
+  const trimOrphanSteerAttempts = (): void => {
+    while (orphanSteerAttempts.size > MAX_ORPHAN_STEER_ATTEMPTS_LEDGER) {
+      const oldest = orphanSteerAttempts.keys().next();
+      if (oldest.done) return;
+      orphanSteerAttempts.delete(oldest.value);
+    }
+  };
 
   /** 清掉一条拉取式任务的认领簿记（任务离开 running：终态 / 租约过期）。按票缓存的结果不动 —— 重放仍回同一份。 */
   const releasePullBookkeeping = (taskId: string): void => {
@@ -7640,6 +7708,115 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   const stopTimeoutReaperSweeper = (): void => {
     if (timeoutReaperSweeper) clearInterval(timeoutReaperSweeper);
     timeoutReaperSweeper = null;
+  };
+
+  /**
+   * 孤儿结算 + steer 死信巡检（@since task_1798191876454_1，缺口 B）。
+   *
+   * what（缺口定性）：failTask 抛错 / 收尾竞态会把派单式任务留在 running 而执行现场已被
+   *   runTask 的 finally 撤下 —— 泵只认队列、steerTask 被 already-steering 守卫挡住、
+   *   重放总线又打不到内存任务 ⇒ **没有任何既有驱动替它结算**；挂在受理表里的追加指令
+   *   也永远等不到重投（runSteerRound 深嵌 runTaskInner 作用域，本层拿不到）。这条巡检是唯一收口。
+   *
+   * 判死口径：gateway 对账判据（classifyExecutionSite）的**派单式特化**——「running +
+   *   本进程明确无现场」（非 pull、非重启续跑、无停止请求在途），再加一条**回执闸**：
+   *   内存回执坐实本轮终局（state='error' + settledAt）且过了宽限才动手 —— 知道死亡时刻
+   *   才谈宽限；开机 running 旧账没有回执 ⇒ 判不出 ⇒ 不收（那部分仍归 requeueOnBoot /
+   *   拉取式对账管，口径不越界、绝不猜成死）。
+   *
+   * 结算动作：走既有收尾链 failTaskWithRescue（终点仍是 manager.failTask ⇒ task.failed 事件
+   *   ⇒ settle/落库/回流），failureCode 靠前缀自动落 `execution_body_lost`；租约回收沿
+   *   task.failed 事件环（triggerWorkspaceReclaim）。failTask 幂等 ⇒ 与其它收尾竞态时
+   *   后到的 no-op；这拍结算失败（抛错）⇒ 留在 running，下一拍重试（判据是稳态事实）。
+   *
+   * steer 死信：孤儿现场的指令只剩死信一条路 —— 语义定为**按巡检拍计数**（连读 3 拍仍无
+   *   现场可投 ⇒ 死信：受理表删除 + 会话 step 留痕 + 日志一行）。与结算解耦：结算看
+   *   「死亡时刻 + 宽限」，死信只看「无现场可投」这个稳态事实。终态任务挂在受理表里是
+   *   settle 收尾的既有清理面 —— 死信循环只动自己台账，不越权动表。
+   */
+  const reapOrphanTasks = (): void => {
+    const tasks = deps.getState().tasks ?? [];
+    const now = Date.now();
+    // —— 第一趟：只**收集**结算候选（不动任何状态）。结算动作会让任务翻终态，必须让
+    //   steer 死信循环先在同一拍完成计数 / 发信，再执行结算 —— 否则同拍触发时，先翻的
+    //   终态会让死信循环把任务当成「不在孤儿观察面」，死信被吃掉、指令悬空。
+    const candidates: Array<{ task: CharacterTask; settledAt: number }> = [];
+    for (const task of tasks) {
+      if (task.status !== 'running') continue;
+      if (restartResumeMarkerOf(task) !== null) continue;
+      if (isPullTask(task)) continue;
+      const run = activeRuns.get(task.characterId);
+      if (run && run.taskId === task.id) continue;
+      if (stopRequestOf(task.id)) continue;
+      const receipt = taskRunReceipts.get(task.id);
+      if (!receipt || receipt.state !== 'error' || receipt.settledAt === undefined) continue;
+      if (now - receipt.settledAt <= orphanSettleGraceMs) continue;
+      candidates.push({ task, settledAt: receipt.settledAt });
+    }
+    // —— 第二趟：steer 死信（先于结算）。只看「无现场可投」这个稳态事实，与结算的
+    //   回执 / 宽限闸解耦：grace 再长，挂死的追加指令也按拍数到点即丢，不陪葬。
+    if (steerRequests.size > 0) {
+      const taskById = new Map(tasks.map((task) => [task.id, task]));
+      for (const [taskId, steer] of steerRequests) {
+        const task = taskById.get(taskId);
+        const live = task === undefined ? null : activeRuns.get(task.characterId);
+        const stranded =
+          task !== undefined &&
+          task.status === 'running' &&
+          restartResumeMarkerOf(task) === null &&
+          !isPullTask(task) &&
+          !(live && live.taskId === task.id);
+        if (!stranded) {
+          // 不在孤儿观察面（现场活着 / 已终态 / 另一类任务）⇒ 台账不欠账（只动台账，不动受理表）。
+          orphanSteerAttempts.delete(taskId);
+          continue;
+        }
+        const attempts = (orphanSteerAttempts.get(taskId) ?? 0) + 1;
+        orphanSteerAttempts.set(taskId, attempts);
+        if (attempts < ORPHAN_STEER_REDELIVERY_MAX_ATTEMPTS) continue;
+        steerRequests.delete(taskId);
+        orphanSteerAttempts.delete(taskId);
+        // 受理时登记的投递结局（openSteerDeliveryOutcome）一并收口：死信 = 这条指令永远
+        //   走不到投递裁决 ⇒ 结局恒未定 ⇒ 按「任务终态清账」同一口径收掉，读口不留悬账。
+        dropSteerDeliveryOutcome(taskId);
+        recorder.step(taskId, '追加指令死信', `指令来自 ${steer.by}，连续 ${attempts} 拍无执行现场可投递`);
+        logger(
+          `[task-service] 追加指令死信（${taskId}）：执行现场已消失，受理表里的追加指令连续 ` +
+            `${attempts} 拍无法重投（指令来自 ${steer.by}），按死信处理（丢弃并留痕）`
+        );
+      }
+      trimOrphanSteerAttempts();
+    }
+    // —— 第三趟：执行结算（死信已落定）。failTaskWithRescue 终点仍是 manager.failTask ⇒
+    //   task.failed 事件 ⇒ settle / 落库 / 回流；failureCode 靠前缀自动落 `execution_body_lost`；
+    //   租约回收沿 task.failed 事件环。failTask 幂等 ⇒ 与其它收尾竞态时后到的 no-op；
+    //   这拍抛错 ⇒ 任务留在 running，判据是稳态事实 ⇒ 下一拍自然重试。
+    for (const { task, settledAt } of candidates) {
+      logger(
+        `[task-service] 孤儿收尾（${task.id}）：执行现场已消失且回执坐实死亡 ` +
+          `（${Math.round((now - settledAt) / 1000)}s 前），宽限已过，按孤儿结算`
+      );
+      const cwd = resolveDispatchCwd(cwdProvider, logger, task.characterId, task.instanceId ?? undefined);
+      void failTaskWithRescue(
+        task,
+        orphanExecutionFailureText(`巡检发现执行现场消失（死亡回执时刻 ${settledAt}，宽限 ${orphanSettleGraceMs}ms 已过）`),
+        cwd,
+        null,
+      ).catch((error: unknown) => {
+        logger(`[task-service] 孤儿收尾失败（${task.id}）：${describe(error)}（下一拍重试）`);
+      });
+    }
+  };
+
+  const startOrphanReaperSweeper = (): void => {
+    if (orphanReaperSweeper) return;
+    orphanReaperSweeper = setInterval(reapOrphanTasks, orphanReaperSweepIntervalMs);
+    (orphanReaperSweeper as unknown as { unref?: () => void }).unref?.();
+  };
+
+  const stopOrphanReaperSweeper = (): void => {
+    if (orphanReaperSweeper) clearInterval(orphanReaperSweeper);
+    orphanReaperSweeper = null;
   };
 
   /** 只记台账（steer S1）：自定义 agent（kind = `custom:<id>`）没有 session 语义 ⇒ 不记（库里恒 NULL）。 */
@@ -11545,6 +11722,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       for (const characterId of queues.keys()) pump(characterId);
       // 拉取式任务的租约巡检（SAC A1）：到期的只标过期并递增 epoch；stop 时清定时器。
       startPullLeaseSweeper();
+      // 孤儿巡检（@since task_1798191876454_1）：**常挂**（与租约巡检同款）—— 它看管的恰恰是
+      //   「现场已经没了」的 running，没有现场信号可供起停；每拍 O(tasks) 内存扫描，空转廉价。
+      startOrphanReaperSweeper();
       scheduleHeartbeat();
       // 硬超时兜底巡检（@since task_1797213020364_51）**不在此挂载**：它随执行现场起停
       //   （trackActiveRun 挂上 / 最后一条 finally 撤下）—— 只在有现场时才有存在意义，
@@ -11563,6 +11743,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   放在同步段里 —— stop() 一返回，定时器就已经没了。
         stopPullLeaseSweeper();
         stopTimeoutReaperSweeper();
+        stopOrphanReaperSweeper();
         stopHeartbeat();
         stop = null; // 同步清掉：允许紧接着 start() 重新起环（旧的 stop() 也是同步清的）
         if (deps.serviceStopDrainEnabled === false) {
