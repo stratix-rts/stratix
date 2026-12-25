@@ -3,6 +3,10 @@ import { promises as fs } from 'fs';
 import path from 'path';
 
 import {
+  decideTaskDeliveryScope,
+  type TaskDeliveryScopeDecision,
+} from '../../core/dispatch/delivery-contract';
+import {
   diffExtraRepoChanges,
   isIgnoredPorcelainEntry,
   parseGitPorcelainEntries,
@@ -225,6 +229,25 @@ export type TaskDeliveryAuditWithDerivedScope = TaskDeliveryAudit & {
     /** 改动集过大 / 说明符过多 ⇒ 扫读被截断（认不全，如实记）。 */
     readonly truncated: boolean;
   };
+};
+
+/**
+ * 合同外路径的**显式判定结果**留痕字段（@since task_1798232755044_5 ·
+ * mission_1798204962797_43 R1）。
+ *
+ * why 要这一段：写范围审计此前对「既不在 allowedPaths 也不在 forbiddenPaths」的灰区路径
+ *   只有两种结局 —— 判越界（进 `writeScope.violations`）或**无声混过**（生效 allowedPaths
+ *   里含派单面自动并进来的组合根接线缺省白名单条目 ⇒ 不判越界，回执里也不留痕）。
+ *   后者让父会话复核时看到「合同未列却通过了」却查不到任何结论 —— 判定面不一致
+ *   （实证：task_1798201285815_37 静默通过 vs task_1798201245503_33 判越界拒收）。
+ *   本字段把每条灰区路径的**结论 + 依据 + 理由**钉在审计回执里：静默变成有结论。
+ *
+ * 仅在**确有灰区路径**时出现（形状不变纪律：一条都没有 ⇒ 键永不出现，
+ *   同 typeCouplingSweep / sizeGuard / writeScopeAttribution）。纯留痕：**不改判定**
+ *   —— failureCode / G2 裁决口径一字不动（不新增拦截面）。
+ */
+export type TaskDeliveryAuditWithScopeDecisions = TaskDeliveryAudit & {
+  readonly writeScopeDecisions?: readonly TaskDeliveryScopeDecision[];
 };
 
 /**
@@ -1597,6 +1620,23 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
         violations: writeScope.violations.filter((violation) => !untrackedSet.has(violation)),
       };
     }
+    // ── 合同外路径的显式判定（mission_1798204962797_43 · R1）──────────────────────────
+    // 灰区路径（既不在合同 allowedPaths、也不在 forbiddenPaths）一律产出**带理由的判定**：
+    //   ① 生效写域由组合根接线缺省白名单覆盖 ⇒ 显式放行留痕（allowed / default_wiring_scope）
+    //      —— 此前这一格是**无声混过**（派单面把缺省条目自动并进 allowedPaths，回执里查不到
+    //      任何结论 ⇒ 实证 task_1798201285815_37 的「静默通过」）；
+    //   ② 生效写域由 import 贯通面派生覆盖 ⇒ 显式放行留痕（allowed / derived_scope，带依据）；
+    //   ③ 无人覆盖 ⇒ 按既有口径判越界（rejected）或按既有单列口径留痕（recorded，
+    //      未跟踪腿 / 受保护路径升档 —— 那两条既有重分类已各自留痕，此处只补判定结论）。
+    // 纯留痕：failureCode / G2 裁决口径一字不动（不新增拦截面）；合同内路径零判定。
+    const scopeDecisions: TaskDeliveryScopeDecision[] = decideTaskDeliveryScope({
+      paths: writeScopePaths,
+      allowedPaths: contract.allowedPaths,
+      forbiddenPaths: contract.forbiddenPaths,
+      derivedEntries: derivedScope ? derivedScope.entries : [],
+      toleratedPaths: [...protectedPathHits, ...observedUntracked],
+    });
+
     // ── G2 交付体积守卫（task_1797390045006_1 · 事故 GH001）──────────────────────────
     // worker 把运行时目录倾倒进交付（单文件 180.34MB 被 GitHub pre-receive GH001 拒推、
     // 通道被迫 squash 重建历史）的形态必须在门禁就拒，不能等推远端才发现。
@@ -1771,7 +1811,8 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       & TaskDeliveryAuditWithScratchExclusions & TaskDeliveryAuditWithBaseStale
       & TaskDeliveryAuditWithObservedUntracked & TaskDeliveryAuditWithWhitespaceCheck
       & TaskDeliveryAuditWithExtraRwChanges & TaskDeliveryAuditWithDerivedScope
-      & TaskDeliveryAuditWithWriteScopeAttribution & TaskDeliveryAuditWithPresetPathExclusions = {
+      & TaskDeliveryAuditWithWriteScopeAttribution & TaskDeliveryAuditWithPresetPathExclusions
+      & TaskDeliveryAuditWithScopeDecisions = {
       version: 1,
       taskId: input.taskId,
       status: failureCode ? 'failed' : 'passed',
@@ -1812,6 +1853,11 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
           },
         }
         : {}),
+      // 合同外路径的显式判定（@since task_1798232755044_5 · mission_1798204962797_43 R1）：
+      //   仅在**确有灰区路径**时写键（形状不变纪律：一条都没有 ⇒ 键永不出现，
+      //   同 writeScopeAttribution / derivedScope）。每条带结论 + 依据 + 理由 ——
+      //   把「静默混过」变成「有结论」。纯留痕：判定口径一字不动。
+      ...(scopeDecisions.length > 0 ? { writeScopeDecisions: scopeDecisions } : {}),
       // 写范围越界归因（@since task_1798039631194_26 · mission_1798039631194_26）：
       //   仅在**确有越界**时写键（形状不变纪律，空则不写，同 derivedScope）——
       //   把越界路径与**触发判罚的那组验收命令**钉在同一处，验尸按图索骥。

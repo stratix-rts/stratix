@@ -77,6 +77,145 @@ function scopePrefixCovers(prefix: string, target: string): boolean {
   return prefix === target || target.startsWith(`${prefix}/`);
 }
 
+/* ── 合同外路径的显式判定（mission_1798204962797_43 · R1）───────────────────────────
+ *
+ * 背景（两案例同族行为两种结果 · 实证）：
+ *   - task_1798201285815_37（凭据预置单）：worker 改了
+ *     `src/stratix-gateway/service/task-execution.ts`（派单合同 allowedPaths **未列**），
+ *     交付审计**静默通过**、任务 completed；
+ *   - 对照 task_1798201245503_33（_17 R1）：worker 写 `scripts/tests/…`（同样不在合同）
+ *     被审计判越界**拒收**。
+ *
+ * 分支差异的真实成因（读源码 + 两份交付工件实测，不是猜）：
+ *   派单面（`src/stratix-gateway/mcp/tools/task.ts` 与 `pull.ts` 调
+ *   `deriveDefaultWiringScopePaths`）把**组合根接线缺省白名单**（DEFAULT_WIRING_SCOPE_PATHS，
+ *   8 条精确文件）**自动并进生效 allowedPaths**。`task-execution.ts` 恰在白名单里
+ *   ⇒ 生效合同含它 ⇒ `auditTaskWriteScope` 不判越界；`scripts/tests/…` 不在白名单
+ *   ⇒ 判越界。同一条规则、两种结果，**不是**随机。
+ *
+ * 缺口：审计面看得见生效 allowedPaths（含自动并进来的缺省条目），却**分不出哪几条是
+ *   派单合同本体、哪几条是派单面自动并进来的** ⇒ 缺省白名单覆盖的路径在回执里无声混过
+ *   （静默）。本文件把这一层变成**显式判定**：灰区路径（既不在 allowedPaths、
+ *   也不在 forbiddenPaths）一律产出一条带理由的判定结果。
+ *
+ * 判定口径（三条，逐条可审计）：
+ *   ① **合同内零变化**：被合同本体 allowedPaths 直接覆盖的路径**不产判定**（不多事、
+ *     不改判定、不改审计形状）；
+ *   ② **禁写面另有归属**：命中 forbiddenPaths 的路径**不产判定**（明令禁写 ⇒ 既有
+ *     violations 判死面已给出明确结论，不重复记）；
+ *   ③ **灰区一律有结论**：其余路径按覆盖来源给出显式判定 ——
+ *      缺省接线白名单覆盖 ⇒ 显式放行（allowed / default_wiring_scope）；
+ *      import 贯通面派生覆盖 ⇒ 显式放行（allowed / derived_scope，带派生依据）；
+ *      无人覆盖 ⇒ 按既有口径判越界（rejected），或按既有单列口径留痕不判死（recorded）。
+ *
+ * why 落在 core/dispatch：本文件是**合同路径装配面**的唯一出处（缺省白名单也在这），
+ *   判定要用的正是「白名单是哪几条 + 合同本体是哪几条」这同一份事实。
+ */
+
+export type TaskDeliveryScopeDecisionVerdict = 'allowed' | 'rejected' | 'recorded';
+
+export type TaskDeliveryScopeDecisionBasis =
+  /** 生效写域覆盖：组合根接线缺省白名单条目（派单面自动并入）。 */
+  | 'default_wiring_scope'
+  /** 生效写域覆盖：import 贯通面派生放行（附派生依据）。 */
+  | 'derived_scope'
+  /** 无任何放行口覆盖：合同外路径（既有口径判越界 / 单列留痕）。 */
+  | 'out_of_contract';
+
+/** 一条「合同外路径」的显式判定结果（审计回执的留痕单元）。 */
+export interface TaskDeliveryScopeDecision {
+  /** 被判定的路径（仓内相对路径）。 */
+  readonly path: string;
+  /** 判定结论：放行 / 判越界拒收 / 按既有口径单列留痕（不判死）。 */
+  readonly verdict: TaskDeliveryScopeDecisionVerdict;
+  /** 判定依据（结论的来源口径）。 */
+  readonly basis: TaskDeliveryScopeDecisionBasis;
+  /** 判定理由（人话，可直接读）。 */
+  readonly reason: string;
+}
+
+/** import 贯通面派生放行的最小依据（结构形状与 app 层派生条目同形，core 不反向依赖 app）。 */
+export interface TaskDeliveryDerivedScopeEvidence {
+  readonly path: string;
+  readonly importedBy: string;
+  readonly specifier: string;
+}
+
+/** 缺省接线白名单条目集合（精确文件；归一后逐字比对）。 */
+const WIRING_SCOPE_PREFIXES: ReadonlySet<string> = new Set(
+  DEFAULT_WIRING_SCOPE_PATHS.map((entry) => normalizeScopePrefix(entry) ?? entry),
+);
+
+/**
+ * 合同外路径的显式判定（纯函数、零 IO）。
+ *
+ * @param paths 送审路径集（审计面已剔除脚手架 / 预置目录等豁免项后的差量）
+ * @param allowedPaths 合同 allowedPaths（**含派单面自动并入的缺省接线白名单条目**）
+ * @param forbiddenPaths 合同 forbiddenPaths
+ * @param derivedEntries import 贯通面派生放行条目（可空）
+ * @param toleratedPaths 按既有口径单列留痕、不判死的路径（未跟踪腿 / 受保护路径升档）
+ */
+export function decideTaskDeliveryScope(input: {
+  readonly paths: readonly string[];
+  readonly allowedPaths: readonly string[];
+  readonly forbiddenPaths: readonly string[];
+  readonly derivedEntries?: readonly TaskDeliveryDerivedScopeEvidence[];
+  readonly toleratedPaths?: readonly string[];
+}): TaskDeliveryScopeDecision[] {
+  const plainPrefixes: string[] = [];
+  const wiringPrefixes: string[] = [];
+  for (const raw of input.allowedPaths ?? []) {
+    const prefix = normalizeScopePrefix(raw);
+    if (prefix === null) continue; // 非法条目的裁决权在路径合法性门，不在这里抢先报
+    if (WIRING_SCOPE_PREFIXES.has(prefix)) wiringPrefixes.push(prefix);
+    else plainPrefixes.push(prefix);
+  }
+  const forbiddenPrefixes = (input.forbiddenPaths ?? [])
+    .map(normalizeScopePrefix)
+    .filter((prefix): prefix is string => prefix !== null);
+  const derivedEntries = input.derivedEntries ?? [];
+  const tolerated = new Set(input.toleratedPaths ?? []);
+
+  const decisions: TaskDeliveryScopeDecision[] = [];
+  for (const path of [...new Set(input.paths ?? [])].sort()) {
+    // ② 禁写面另有归属：明令禁写的路径既有 violations 判死面已给结论，不重复记。
+    if (forbiddenPrefixes.some((prefix) => scopePrefixCovers(prefix, path))) continue;
+    // ① 合同内零变化：合同本体直接覆盖 ⇒ 不产判定（不judge、不改形状）。
+    if (plainPrefixes.some((prefix) => scopePrefixCovers(prefix, path))) continue;
+
+    const wiringCovered = wiringPrefixes.some((prefix) => scopePrefixCovers(prefix, path));
+    const derived = derivedEntries.find((entry) => scopePrefixCovers(entry.path, path));
+    if (wiringCovered) {
+      decisions.push({
+        path,
+        verdict: 'allowed',
+        basis: 'default_wiring_scope',
+        reason: '生效写域覆盖：组合根接线缺省白名单条目（派单面自动并入；合同本体未明列时亦生效）',
+      });
+      continue;
+    }
+    if (derived) {
+      decisions.push({
+        path,
+        verdict: 'allowed',
+        basis: 'derived_scope',
+        reason: `生效写域覆盖：import 贯通面派生放行（${derived.importedBy} 引出，import 说明符：${derived.specifier}）`,
+      });
+      continue;
+    }
+    const toleratedPath = tolerated.has(path);
+    decisions.push({
+      path,
+      verdict: toleratedPath ? 'recorded' : 'rejected',
+      basis: 'out_of_contract',
+      reason: toleratedPath
+        ? '合同外路径（既不在 allowedPaths 也不在 forbiddenPaths）：按既有口径单列留痕，不判死'
+        : '合同外路径（既不在 allowedPaths 也不在 forbiddenPaths）：按既有口径判越界',
+    });
+  }
+  return decisions;
+}
+
 /**
  * 派生「组合根接线」缺省写域条目（纯函数、幂等、forbidden 压制优先）。
  *
