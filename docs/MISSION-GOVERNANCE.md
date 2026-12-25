@@ -1273,6 +1273,45 @@ failed 连坐这条自动中止链打死，也会堵死放弃 / 叫停出口；�
 （core / hud 为只读），只能记为 core / hud 侧后续项；HUD 侧取消审计需要 core
 manager（`cancelMission`）自带落痕或 HUD 改走带审计的工具，本单不动。
 
+## 取消语义：四个入口（task_1798237110467_6 · mission_1798089710171_23）
+
+**问题**：2026-12-24 13:17 实证（task_1798088667236_1 → mission_1798087352066_16）：worker 开工即被
+沙箱只读阻塞（零消耗），父会话 `stratix_task_cancel` 撤单后，任务被记 **failed**（原因带「已中断：」
+前缀）、编组被系统自动连坐中止（cancelled 墓碑，来源 task-failed）⇒ 父会话随后带 missionId 重派被
+mission_terminal 拒（只能新建编组 + confirm 再派：多 3 次调用 + 新 id + 上下文断裂）。
+
+**为什么错**：撤单与失败是两件事 —— 撤单是「这单不要了」（父会话的判断），失败是「这单砸了」
+（worker 的问题）⇒ 前者不该让编组陪葬。旧口径把「进程被杀」一律按既有失败分类落 failed ⇒
+编组机读成 worker 失败 ⇒ 连坐。
+
+| 入口 | 触发 | 任务终态 | 编组任务去向 | 审计留痕 |
+| --- | --- | --- | --- | --- |
+| failed 连坐 | 挂载任务真失败（非例外档） | failed | **cancelled 墓碑**（连坐） | 取消审计链 `task-failed`（先检查点后取消） |
+| `stratix_mission_cancel` 放弃 | 门卡住 / 挂载已结清 | —— | **cancelled 墓碑**（放弃） | 取消审计链 `mission-cancel` |
+| `stratix_mission_halt` 叫停 | 任意非终态 | —— | **cancelled 墓碑**（叫停） | 取消审计链 `mission-halt` |
+| `stratix_task_cancel` 父会话撤单 | 父会话显式撤单（running / awaiting_approval / queued） | **cancelled**（既有终态，不新增状态） | **保持原相位（不连坐）⇒ 可原地重派** | 任务 output（`父会话撤单：<原因>`）+ 编组检查点（`父会话撤单（任务 cancelled）：…`）；**不进取消审计链**（编组没被取消） |
+
+**口径三条**：
+
+1. **父会话撤单不是连坐入口** —— `MissionCancelAuditSource` 三个既有来源（task-failed /
+   mission-cancel / mission-halt）语义**一字不动**；父会话撤单只是「任务撤了，编组不动」。
+2. **判据单源** —— 撤单来源 → 收尾相位 = `taskCancelSettlementOf`（packages/task-engine/src/task-cancel.ts）：
+   父会话撤单 ⇒ cancelled；服务关停 / 超时收尸 ⇒ failed（既有口径逐字不变）。
+   **排队取消原样**（core `task.cancel` 命令落 cancelled，output 恒为「任务在排队时被取消」）。
+3. **连坐主语义不回归** —— worker 真失败（nonzero_exit / spawn_failed / verification_failed /
+   write_scope_violation …）⇒ 任务 failed ⇒ 编组连坐 cancelled，逐字不动。
+   `missionDispositionForTaskFailure` 只新增一档 `cancelled ⇒ hold`（编组不动），其余分类码处置一个字没改。
+
+**原地重派的前提**：编组保持原相位 ⇒ 终态挂载闸不挡（`missionTerminalMountRejection('running')` = null）
+⇒ 父会话可对**同一条**编组任务再挂一条新任务（不必新建编组 + confirm + 重派）。
+
+**守卫**：`packages/task-engine/tests/task-cancel.test.ts`（四件事：撤单落 cancelled 无连坐 /
+排队口径原样 / worker-fail 连坐不回归 / 编组 running 可原地重派）。
+
+**已知缺口（如实记）**：任务终态与编组检查点的**接线面在 src/**（app 层停止链、core 的在办撤单入口、
+网关工具的意图透传）—— 本单写范围只含 packages/task-engine/ 与本文档，接线待合同批准后补
+（过程与缺口见 reports/weak-model/task_1798237110467_6.md）。
+
 ## 挤出子任务读持久收尾台账（task_1797631872009_1）
 
 名册每副本只留上限条数（缺省 MAX_MISSIONS=100），超限丢**最早收尾**的终态条

@@ -1,5 +1,7 @@
 export * from './types';
 export * from './task-machine';
+// @since task_1798237110467_6：撤单来源 → 收尾相位的判据单源（父会话撤单不连坐）。
+export * from './task-cancel';
 export * from './mission-machine';
 // @since task_1797792082052_2：执行体在场判据与孤儿任务收尾语义（mission_103 SPEC · P1）。
 export * from './orphan-execution';
