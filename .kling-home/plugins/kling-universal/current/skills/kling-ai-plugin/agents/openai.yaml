@@ -1,0 +1,6 @@
+interface:
+  display_name: "Kling AI Plugin"
+  short_description: "图片创作、可灵 4.0 视频与素材任务管理"
+  default_prompt: "使用 Kling AI Plugin 检查当前可灵授权和任务状态。"
+policy:
+  allow_implicit_invocation: true

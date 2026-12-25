@@ -1,0 +1,3 @@
+#!/bin/sh
+# managed-by: @klingai/plugin-family
+exec node '/home/hotjp/.kling/plugins/kling-universal/current/dist/cli.js' "$@"

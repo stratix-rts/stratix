@@ -1,0 +1,105 @@
+{
+  "generatedWith": "kling-image-v4_0（@klingai/plugin-cn 中国区 CLI，image_to_image）",
+  "account": {
+    "userId": 858444200,
+    "plan": "VIP（黄金会员）"
+  },
+  "referenceRelation": "i2i（双参考，主参考优先）",
+  "reference": [
+    {
+      "file": "fanart-gemini-zipzippipe-1.webp",
+      "source": "aigengtu.com/zh-Hant/characters/gemini（img.aigengtu.com/0_preview/meme/2174.webp；INDEX.md 候选 6）",
+      "author": "梗鲸站收录（ZipZipPipe 宇宙设定），同人版权归原画师",
+      "rights": "同人版权归原画师，仅作内部使用/风格参考，不直接商用；衍生素材不标 CC0",
+      "usage": "实际作为 image_1 直喂可灵；唯一形象/结构主锚，冲突时优先",
+      "uploadTransform": "源图只读；上传副本仅等比放大 512×288 → 1024×576 以满足模型最小边约束，未裁切或改绘"
+    },
+    {
+      "file": "fanart-gemini-zipzippipe-2.webp",
+      "source": "img.aigengtu.com/0_preview/meme/1336.webp（任务指定候选 3）",
+      "author": "梗鲸站收录（ZipZipPipe 宇宙设定），同人版权归原画师",
+      "rights": "同人版权归原画师，仅作内部使用/风格参考，不直接商用；衍生素材不标 CC0",
+      "usage": "实际作为 image_2 直喂可灵；仅辅助细节/服饰/风格，冲突时服从 image_1",
+      "uploadTransform": "源图只读；仅在 .stratix-scratch 转 PNG，未裁切或改绘"
+    }
+  ],
+  "rightsReview": {
+    "generated": "由可灵 kling-image-v4_0 在本任务两次 image_to_image 生成；后处理仅裁格、背景归一、保比例降采样与 32 色无抖动量化",
+    "basedOn": "基于上述两张同人参考，主参考 fanart-gemini-zipzippipe-1.webp 为形象与结构主锚；不是官方素材，不标 CC0",
+    "resembles": "整体像 ZipZipPipe 宇宙 Gemini 猫耳同人角色；蓝紫渐变与四芒星发饰和 Google Gemini 官方标志有中等意象相似，未直接嵌入官方 logo"
+  },
+  "officialLogoSimilarity": {
+    "levelAndNote": "中：蓝青紫渐变与小型四芒星发饰呼应官方 sparkle；整体人物轮廓及服饰来自同人，未复制官方标志文件",
+    "officialReferences": [
+      "official-gemini-logo-1.png"
+    ],
+    "method": "本执行体逐张实看两张同人参考、official-gemini-logo-1.png、两张生成原图与最终两档 sheet"
+  },
+  "trademarkNote": "中：蓝青紫渐变与小型四芒星发饰呼应官方 sparkle；整体人物轮廓及服饰来自同人，未复制官方标志文件",
+  "visualReview": {
+    "executed": true,
+    "method": "本执行体逐张实看两张同人参考、official-gemini-logo-1.png、两张生成原图与最终两档 sheet",
+    "result": "四姿态完整，idle/arms/walk/wave 顺序正确；无手持物、无跨角色怀抱物；主参考发色、瞳色、猫耳、白色裙装、靴子与大尾巴可读",
+    "officialLogoSimilarity": "中：蓝青紫渐变与小型四芒星发饰呼应官方 sparkle；整体人物轮廓及服饰来自同人，未复制官方标志文件"
+  },
+  "creditsSpent": 4,
+  "creditsNote": "标准档与特写档服务端 creditsConsumed 之和；首次素材高度校验失败未提交、未扣费",
+  "assets": [
+    {
+      "tier": "standard",
+      "generationId": "Ab65LPs2xZUbZykftjn3sIhckc5t-ZR2FhSjgB9Vq_z4j13saztAcJVnG3di5wOwHpzXkSVy",
+      "status": "COMPLETED",
+      "creditsConsumed": 2,
+      "createTime": 1798175042962,
+      "finishTime": 1798175080207,
+      "workUrl": "https://p2-fdl.klingai.com/ksc2/F_hDY57P-Z15sxK9K-l30gDROs21e3Z9Bdx6Gm-BUNeqSDpotBTDBnJvQKbdDEu_DP8Ex_D6d2DwRFJCj_shfBCGngwxf51s-ogd1LGiSv26F_jsBWVYSMuqeDTsbpFEZQb1S-Wyr3R5OUR-WsrHsbDquZb0wypajboHtaCLhN2IxN2Mn6PGzfv7piZBMdQw9QQTYfjc0oZ149vMnNy4U1670JG9gUMlMIpu9qqJ7XVxfgcOL6kwi-2MZaC4WIey.png?x-kcdn-pid=112344&pkey=AAXUAA3bCQZ_KTnxyaiZYqH44uP9tOr1FMNCNEl3WO1cR06cNZFK4UBd9EutI7EL9bjajKbgfykMijcO3sn5RM169ZnE8LLXvohyhjmCuJt4wRfILQiG8gvd2V9uNVaSL6k&cacheKey=CiJzaW5nbGUuc2VjdXJpdHkua2xpbmcubWV0YV9lbmNyeXB0EsABqOW3C6puYXOC0255ptQJozq+jmELI17lOv0bGIaQApSBi4bgSZq9ZNSUizOhMC6w/y7Id6CqPw/kZfVtJX25IQrHPgDWJacN8Sho3vYIc6bvyBdt10j58x8AMSRkRSh1Ia6DcuE89jMD5bxDUkrD03PGOWJ8MhqtHGAcQ33jpP8DsScMUqgVdgdHlAs42mFDXZVlpGE1NGkhSKfOSW5KGrkNddxm33FCjYMnwMiOjH95G/GYa9W/QsjFdXVkYoTyGhIzd9vvAyXYWPc76yux6anPbcgiIGnpzXI59m3LgljjjTJeLDmFp34yd/ntWXMuJ88RkRV0KAUwAQ==",
+      "generatedWith": "kling-image-v4_0（@klingai/plugin-cn 中国区 CLI，image_to_image；2k、21:9、单张、story_mode=false）",
+      "account": {
+        "userId": 858444200,
+        "plan": "VIP（黄金会员）"
+      },
+      "referenceRelation": "i2i（双参考，image_1 主参考优先，image_2 辅助）",
+      "referenceFiles": [
+        "fanart-gemini-zipzippipe-1.webp",
+        "fanart-gemini-zipzippipe-2.webp"
+      ],
+      "rights": "同人版权归原画师，仅作内部使用/风格参考，不直接商用；衍生素材不标 CC0",
+      "trademarkNote": "中：蓝青紫渐变与小型四芒星发饰呼应官方 sparkle；整体人物轮廓及服饰来自同人，未复制官方标志文件",
+      "files": [
+        "sheet.png",
+        "frame-idle.png",
+        "frame-arms.png",
+        "frame-walk.png",
+        "frame-wave.png"
+      ]
+    },
+    {
+      "tier": "closeup",
+      "generationId": "ASu1x0gXPumAQfDkldtc1zezZe292w7mSBIlBLc2RSijh14yuFSn2X_lVkzHuVf54aAKeyDi",
+      "status": "COMPLETED",
+      "creditsConsumed": 2,
+      "createTime": 1798175203821,
+      "finishTime": 1798175234222,
+      "workUrl": "https://p2-fdl.klingai.com/ksc2/1yMbSOdhnkki3nwehDVaAkPgB3LorDgmp70tUuTMvxCDwwyn0luvc3QNIP0Rax9JVe9Ou--oygwah8LbJnNWEK8gMOuWT91Tty54MGxeEhSEZpVDEcmPaBq1fwRs-h81Tl9h9WTAwf06lf8yqWzoAJtdBDxv_TFE6g_CTkzRz87fzSKnu2EY7sF_E94i8XHntznybbM_tVi7ZxO4U73oC_NZy9jNMnzuumNaAfJjJANnnRR4Q_krHfbYIPeMTpmh.png?x-kcdn-pid=112344&pkey=AAXGH9Qe7jqAWClmeJiyF3t1aYQh110FgCXSqvpqFj0yiCL7MlUd2K3Mwy-VaUsCAzmDXWINxvmraqI2Mr78BQS1bjTWE4-wyANaK7upzPmhXtbDtM0aPquADH0-i2rGNX0&cacheKey=CiJzaW5nbGUuc2VjdXJpdHkua2xpbmcubWV0YV9lbmNyeXB0EsABqOW3C6puYXOC0255ptQJozq+jmELI17lOv0bGIaQApSBi4bgSZq9ZNSUizOhMC6w/y7Id6CqPw/kZfVtJX25IQrHPgDWJacN8Sho3vYIc6bvyBdt10j58x8AMSRkRSh18esj93JVX0fTjVPXI2QVp9rFApM52bE/tNu/AYqixytiaTAvPw085HZKGO+f0p+rE4I6DbBhwa5BnrnmyExUcioUyn1lsJTCzml9GCRr0sN9sHSDzMOmd4jtrDtioVZ7GhIzd9vvAyXYWPc76yux6anPbcgiIBT5fKgf5V4NU3VAFEgkgqWDPWePlSUo9lAmR18eQoefKAUwAQ==",
+      "generatedWith": "kling-image-v4_0（@klingai/plugin-cn 中国区 CLI，image_to_image；2k、21:9、单张、story_mode=false）",
+      "account": {
+        "userId": 858444200,
+        "plan": "VIP（黄金会员）"
+      },
+      "referenceRelation": "i2i（双参考，image_1 主参考优先，image_2 辅助）",
+      "referenceFiles": [
+        "fanart-gemini-zipzippipe-1.webp",
+        "fanart-gemini-zipzippipe-2.webp"
+      ],
+      "rights": "同人版权归原画师，仅作内部使用/风格参考，不直接商用；衍生素材不标 CC0",
+      "trademarkNote": "中：蓝青紫渐变与小型四芒星发饰呼应官方 sparkle；整体人物轮廓及服饰来自同人，未复制官方标志文件",
+      "files": [
+        "closeup/sheet.png",
+        "closeup/frame-idle.png",
+        "closeup/frame-arms.png",
+        "closeup/frame-walk.png",
+        "closeup/frame-wave.png"
+      ]
+    }
+  ]
+}

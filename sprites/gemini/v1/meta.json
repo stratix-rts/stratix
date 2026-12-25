@@ -1,0 +1,150 @@
+{
+  "character": "gemini",
+  "version": "v1",
+  "artPixels": {
+    "frame": [
+      160,
+      128
+    ],
+    "sheet": [
+      640,
+      128
+    ]
+  },
+  "frames": [
+    {
+      "name": "idle",
+      "file": "frame-idle.png",
+      "x": 0,
+      "y": 0,
+      "w": 160,
+      "h": 128
+    },
+    {
+      "name": "arms",
+      "file": "frame-arms.png",
+      "x": 160,
+      "y": 0,
+      "w": 160,
+      "h": 128
+    },
+    {
+      "name": "walk",
+      "file": "frame-walk.png",
+      "x": 320,
+      "y": 0,
+      "w": 160,
+      "h": 128
+    },
+    {
+      "name": "wave",
+      "file": "frame-wave.png",
+      "x": 480,
+      "y": 0,
+      "w": 160,
+      "h": 128
+    },
+    {
+      "tier": "closeup",
+      "artPixels": [
+        320,
+        256
+      ],
+      "sheet": {
+        "file": "closeup/sheet.png",
+        "w": 1280,
+        "h": 256,
+        "sha256Prefix": "0d316c874a48250a"
+      },
+      "frames": [
+        {
+          "name": "idle",
+          "file": "closeup/frame-idle.png",
+          "x": 0,
+          "y": 0,
+          "w": 320,
+          "h": 256
+        },
+        {
+          "name": "arms",
+          "file": "closeup/frame-arms.png",
+          "x": 320,
+          "y": 0,
+          "w": 320,
+          "h": 256
+        },
+        {
+          "name": "walk",
+          "file": "closeup/frame-walk.png",
+          "x": 640,
+          "y": 0,
+          "w": 320,
+          "h": 256
+        },
+        {
+          "name": "wave",
+          "file": "closeup/frame-wave.png",
+          "x": 960,
+          "y": 0,
+          "w": 320,
+          "h": 256
+        }
+      ],
+      "palette": {
+        "colors": 32
+      },
+      "zoomSwitch": {
+        "mechanism": "Bayer 溶解（同环境 LOD 交接机制）",
+        "threshold": "待引擎侧接线时与 L2 交接点对齐"
+      }
+    }
+  ],
+  "palette": {
+    "colors": 32,
+    "sheetSha256Prefix": "206b57e01554d153"
+  },
+  "styleLock": {
+    "anchor": "主参考正面：紫粉瞳、蓝青渐变长发与粉黄发尾、猫耳/大蝴蝶结、白色露肩多层连衣裙、白色高跟靴、彩虹大尾巴；空手",
+    "reference": [
+      "stratix-world/docs/north-star/agent-mascot-refs/fanart-gemini-zipzippipe-1.webp",
+      "stratix-world/docs/north-star/agent-mascot-refs/fanart-gemini-zipzippipe-2.webp"
+    ],
+    "iterations": [
+      {
+        "generationId": "Ab65LPs2xZUbZykftjn3sIhckc5t-ZR2FhSjgB9Vq_z4j13saztAcJVnG3di5wOwHpzXkSVy",
+        "status": "COMPLETED",
+        "creditsConsumed": 2,
+        "createTime": 1798175042962,
+        "finishTime": 1798175080207,
+        "workUrl": "https://p2-fdl.klingai.com/ksc2/F_hDY57P-Z15sxK9K-l30gDROs21e3Z9Bdx6Gm-BUNeqSDpotBTDBnJvQKbdDEu_DP8Ex_D6d2DwRFJCj_shfBCGngwxf51s-ogd1LGiSv26F_jsBWVYSMuqeDTsbpFEZQb1S-Wyr3R5OUR-WsrHsbDquZb0wypajboHtaCLhN2IxN2Mn6PGzfv7piZBMdQw9QQTYfjc0oZ149vMnNy4U1670JG9gUMlMIpu9qqJ7XVxfgcOL6kwi-2MZaC4WIey.png?x-kcdn-pid=112344&pkey=AAXUAA3bCQZ_KTnxyaiZYqH44uP9tOr1FMNCNEl3WO1cR06cNZFK4UBd9EutI7EL9bjajKbgfykMijcO3sn5RM169ZnE8LLXvohyhjmCuJt4wRfILQiG8gvd2V9uNVaSL6k&cacheKey=CiJzaW5nbGUuc2VjdXJpdHkua2xpbmcubWV0YV9lbmNyeXB0EsABqOW3C6puYXOC0255ptQJozq+jmELI17lOv0bGIaQApSBi4bgSZq9ZNSUizOhMC6w/y7Id6CqPw/kZfVtJX25IQrHPgDWJacN8Sho3vYIc6bvyBdt10j58x8AMSRkRSh1Ia6DcuE89jMD5bxDUkrD03PGOWJ8MhqtHGAcQ33jpP8DsScMUqgVdgdHlAs42mFDXZVlpGE1NGkhSKfOSW5KGrkNddxm33FCjYMnwMiOjH95G/GYa9W/QsjFdXVkYoTyGhIzd9vvAyXYWPc76yux6anPbcgiIGnpzXI59m3LgljjjTJeLDmFp34yd/ntWXMuJ88RkRV0KAUwAQ==",
+        "note": "标准档：双参考直接 I2I，主参考优先，四姿态裁帧、120px 人物高、32 色；实看通过"
+      },
+      {
+        "generationId": "ASu1x0gXPumAQfDkldtc1zezZe292w7mSBIlBLc2RSijh14yuFSn2X_lVkzHuVf54aAKeyDi",
+        "status": "COMPLETED",
+        "creditsConsumed": 2,
+        "createTime": 1798175203821,
+        "finishTime": 1798175234222,
+        "workUrl": "https://p2-fdl.klingai.com/ksc2/1yMbSOdhnkki3nwehDVaAkPgB3LorDgmp70tUuTMvxCDwwyn0luvc3QNIP0Rax9JVe9Ou--oygwah8LbJnNWEK8gMOuWT91Tty54MGxeEhSEZpVDEcmPaBq1fwRs-h81Tl9h9WTAwf06lf8yqWzoAJtdBDxv_TFE6g_CTkzRz87fzSKnu2EY7sF_E94i8XHntznybbM_tVi7ZxO4U73oC_NZy9jNMnzuumNaAfJjJANnnRR4Q_krHfbYIPeMTpmh.png?x-kcdn-pid=112344&pkey=AAXGH9Qe7jqAWClmeJiyF3t1aYQh110FgCXSqvpqFj0yiCL7MlUd2K3Mwy-VaUsCAzmDXWINxvmraqI2Mr78BQS1bjTWE4-wyANaK7upzPmhXtbDtM0aPquADH0-i2rGNX0&cacheKey=CiJzaW5nbGUuc2VjdXJpdHkua2xpbmcubWV0YV9lbmNyeXB0EsABqOW3C6puYXOC0255ptQJozq+jmELI17lOv0bGIaQApSBi4bgSZq9ZNSUizOhMC6w/y7Id6CqPw/kZfVtJX25IQrHPgDWJacN8Sho3vYIc6bvyBdt10j58x8AMSRkRSh18esj93JVX0fTjVPXI2QVp9rFApM52bE/tNu/AYqixytiaTAvPw085HZKGO+f0p+rE4I6DbBhwa5BnrnmyExUcioUyn1lsJTCzml9GCRr0sN9sHSDzMOmd4jtrDtioVZ7GhIzd9vvAyXYWPc76yux6anPbcgiIBT5fKgf5V4NU3VAFEgkgqWDPWePlSUo9lAmR18eQoefKAUwAQ==",
+        "note": "特写档：双参考直接 I2I，主参考优先，四姿态裁帧、240px 人物高、32 色；实看通过"
+      }
+    ]
+  },
+  "densityLock": {
+    "envVoxelScreenPx": 6.5,
+    "characterScreenHeightPx": 120,
+    "characterPixelVsEnvVoxel": "1/2（2 倍细）",
+    "approvedBy": "沿用既有素体密度锁；本任务未请求新的 owner 密度审批",
+    "frameBaseline": {
+      "standard": [
+        80,
+        124
+      ],
+      "closeup": [
+        160,
+        248
+      ],
+      "reference": "bottom-center"
+    }
+  }
+}

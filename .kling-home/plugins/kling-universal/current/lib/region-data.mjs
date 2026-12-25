@@ -1,0 +1,57 @@
+export const PLUGIN_REGIONS = Object.freeze({
+  cn: Object.freeze({
+    id: 'cn',
+    packageName: '@klingai/plugin-cn',
+    baseUrl: 'https://klingai.com',
+    mcpUrl: 'https://klingai.com/mcp/plugin',
+    marketplaceName: 'kling-internal',
+    displayName: '可灵 AI',
+    skillDescription: '使用可灵 AI 编写图片、视频与音频提示词、设计分镜、准备或执行生成（含文生音频、音频编辑与音色库），支持按名称或 ID 选用创作技能，并管理主体、动作、音色、素材、任务和灵感值；不适用于纯文字问答或非视觉通用代码开发。\nPlan image prompts, video storyboards and audio, or create images, videos, speech, sound and music with Kling AI models, voices and workflow skills selected by name or ID. Not for text-only Q&A or non-visual coding tasks.',
+    description: 'Kling AI image, video, and audio creation with Kling 4.5 Preview, Kling 4.0, Kling 4.0 Flash, Kling Audio 1.0, voice library, reusable subjects, and motion control',
+    manifestDescription: '使用可灵 AI 生成和编辑图片、视频与音频，支持可灵 4.5 Preview（含样片转正片）、4.0 与 4.0 Flash、Audio 1.0、音色库、关键帧、全能参考、角色主体与动作控制。',
+    hostDescription: '使用可灵 AI 生成和编辑图片、视频与音频，支持可灵 4.5 Preview（含样片转正片）、4.0 与 4.0 Flash、Audio 1.0、音色库、关键帧、全能参考、角色主体与动作控制。',
+    shortDescription: '一句话，让灵感从想法变成大片',
+    longDescription: '使用可灵 AI 生成和编辑图片、视频与音频，支持可灵 4.5 Preview（480p 样片与 1080p 转正片）、4.0、4.0 Flash、Audio 1.0、音色库、关键帧、全能参考、角色主体与动作控制，并管理素材、任务和灵感值。',
+    defaultPrompts: Object.freeze([
+      '使用可灵 4.5 Preview 生成一条写实电影风的古埃及金字塔知识科普视频，同步生成旁白、背景乐和音效。',
+      '使用可灵 4.5 Preview 把我的穿搭图片生成一条自然逼真的电商 UGC 视频，女主在时尚现代的家里展示服装。',
+      '使用可灵图片 4.0 生成 3 张爆火中式天宫美学概念组图：云海宫阙、仙雾长阶与金殿日出。',
+    ]),
+    publishConfig: Object.freeze({
+      access: 'restricted',
+      registry: 'https://npm.corp.kuaishou.com',
+    }),
+    repository: Object.freeze({
+      type: 'git',
+      url: 'git@git.corp.kuaishou.com:kling-platform/kling-skills-toc.git',
+      directory: 'plugin',
+    }),
+    manifestRepository: 'https://git.corp.kuaishou.com/kling-platform/kling-skills-toc',
+  }),
+  global: Object.freeze({
+    id: 'global',
+    packageName: '@klingai/plugin-global',
+    baseUrl: 'https://kling.ai',
+    mcpUrl: 'https://kling.ai/mcp/plugin',
+    marketplaceName: 'kling-global',
+    displayName: 'Kling AI',
+    skillDescription: 'Create images, videos and audio (speech, sound, music, voices) with Kling AI workflow skills. Not for text-only Q&A or non-visual coding tasks.',
+    skillDefaultPrompt: 'Use Kling AI Plugin to check my Kling AI authorization and task status.',
+    description: 'Kling AI image, video, and audio creation with Kling 4.5 Preview, Kling 4.0, Kling 4.0 Flash, Kling Audio 1.0, voice library, reusable subjects, and motion control',
+    manifestDescription: 'Create and edit images, videos, and audio with Kling 4.5 Preview (including draft-to-final), Kling 4.0 and Kling 4.0 Flash, Kling Audio 1.0, voice library, keyframes, Omni-Ref, reusable subjects, and motion control.',
+    shortDescription: 'Turn ideas into cinematic art',
+    longDescription: 'Create and edit images, videos, and audio with available Kling 4.5 Preview (480p drafts and 1080p final upgrades), 4.0, 4.0 Flash, and Audio 1.0 models, voice library, keyframes, Omni-Ref, reusable subjects, and motion control. Manage assets, tasks, and credits.',
+    defaultPrompts: Object.freeze([
+      'Use Kling 4.5 Preview to create a cinematic explainer on the ancient Egyptian pyramids with narration, music, and SFX.',
+      'Use Kling 4.5 Preview to turn my uploaded outfit photo into a natural, realistic UGC video in a modern home.',
+      'Use Kling Image 4.0 to create 3 cinematic concept stills for a claymation explainer on Odysseus\'s journey.',
+    ]),
+    publishConfig: Object.freeze({
+      access: 'public',
+      registry: 'https://registry.npmjs.org/',
+    }),
+    repository: undefined,
+    manifestRepository: undefined,
+  }),
+});
+

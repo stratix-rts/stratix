@@ -1,0 +1,40 @@
+{
+  "name": "kling-universal",
+  "version": "1.3.21",
+  "description": "使用可灵 AI 生成和编辑图片、视频与音频，支持可灵 4.5 Preview（含样片转正片）、4.0 与 4.0 Flash、Audio 1.0、音色库、关键帧、全能参考、角色主体与动作控制。",
+  "author": {
+    "name": "Kling AI"
+  },
+  "homepage": "https://klingai.com",
+  "license": "Proprietary",
+  "keywords": [
+    "kling",
+    "image-generation",
+    "video-generation",
+    "codex"
+  ],
+  "mcpServers": "./.mcp.json",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "可灵 AI",
+    "shortDescription": "一句话，让灵感从想法变成大片",
+    "longDescription": "使用可灵 AI 生成和编辑图片、视频与音频，支持可灵 4.5 Preview（480p 样片与 1080p 转正片）、4.0、4.0 Flash、Audio 1.0、音色库、关键帧、全能参考、角色主体与动作控制，并管理素材、任务和灵感值。",
+    "developerName": "可灵 AI",
+    "category": "Creativity",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://klingai.com",
+    "defaultPrompt": [
+      "使用可灵 4.5 Preview 生成一条写实电影风的古埃及金字塔知识科普视频，同步生成旁白、背景乐和音效。",
+      "使用可灵 4.5 Preview 把我的穿搭图片生成一条自然逼真的电商 UGC 视频，女主在时尚现代的家里展示服装。",
+      "使用可灵图片 4.0 生成 3 张爆火中式天宫美学概念组图：云海宫阙、仙雾长阶与金殿日出。"
+    ],
+    "brandColor": "#000000",
+    "logo": "./assets/kling-logo.png",
+    "logoDark": "./assets/kling-logo.png",
+    "composerIcon": "./assets/kling-logo.png"
+  }
+}

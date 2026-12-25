@@ -1,0 +1,29 @@
+{
+  "managedBy": "kling-plugin-installer",
+  "skills": [
+    "/home/hotjp/.agents/skills",
+    "/home/hotjp/.claude/skills",
+    "/home/hotjp/.codebuddy/skills",
+    "/home/hotjp/.workbuddy/skills",
+    "/home/hotjp/.workbuddy-ai/skills",
+    "/home/hotjp/.qwenworkcn/skills",
+    "/home/hotjp/.openclaw/skills",
+    "/home/hotjp/.cursor/skills",
+    "/home/hotjp/.gemini/skills",
+    "/home/hotjp/.copilot/skills",
+    "/home/hotjp/.config/opencode/skills",
+    "/home/hotjp/.qwen/skills",
+    "/home/hotjp/.kimi-code/skills",
+    "/home/hotjp/.minimax/skills",
+    "/home/hotjp/.gemini/config/skills",
+    "/home/hotjp/.hermes/skills"
+  ],
+  "npm": [
+    {
+      "name": "@klingai/plugin-cn",
+      "path": "/home/hotjp/.openclaw/tools/node-v24.22.1/lib/node_modules/@klingai/plugin-cn",
+      "prefix": "/home/hotjp/.openclaw/tools/node-v24.22.1",
+      "global": true
+    }
+  ]
+}
