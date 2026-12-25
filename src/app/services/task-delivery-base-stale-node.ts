@@ -39,6 +39,7 @@ import {
   BASE_STALE_UNAVAILABLE_CODE,
   type BaseStaleEvidence,
   type BaseStaleRecheckCommand,
+  type VerificationEnvironmentPreparation,
 } from './task-delivery-base-stale';
 import {
   BASE_STALE_DISK_SHORT_CODE,
@@ -173,6 +174,23 @@ export interface BaseStaleRecheckInput {
    * 形态（预置目录永不进 master）。缺省不传 ⇒ 复核树不剔除，行为与既有链路一致。
    */
   readonly presetPaths?: readonly string[];
+  /**
+   * **验收环境自持的准备器**（注入面 · @since task_1798239073346_14 · 单 A · mission_1798238390079_5）。
+   *
+   * what：复核工作区（临时 worktree）是**另一个现场** —— 它天生没有 dev 回退物化的
+   *   World 面（`src/{world,hud}` 在 git 里已出树）⇒ 不补齐的话，复核会拿
+   *   「环境不齐」当「仍红」⇒ 误判 `base_stale_excluded`（= 把环境缺口记成基线漂移）。
+   *
+   * why 注入而不是直接调：实现住在交付门禁本体（`task-delivery-node.ts`）——
+   *   本文件若直接 import 它就成环（门禁本体 import 本文件）⇒ 用注入面把
+   *   「同一把尺」这件事交给组合根接线，两处共用**同一个实现**。
+   *
+   * 不传 ⇒ 不补齐（既有行为逐字不变；契约测试不依赖它）。
+   */
+  readonly prepareEnvironment?: (
+    cwd: string,
+    env: Record<string, string>,
+  ) => Promise<VerificationEnvironmentPreparation>;
 }
 
 interface GitResult {
@@ -560,6 +578,20 @@ export async function resolveBaseStaleEvidence(
       }
     }
     const mergedHead = (await git(mergedDir, ['rev-parse', 'HEAD'])).stdout.trim();
+
+    // ── 验收环境自持（单 A · @since task_1798239073346_14）──────────────────────────
+    //   复核工作区是**另一个现场**：dev 回退物化的 World 面（src/{world,hud}）在 git 里已出树
+    //   ⇒ 临时 worktree 天生没有 ⇒ 不补齐就拿「环境不齐」当「仍红」⇒ 误判 base_stale_excluded。
+    //   补不齐 ⇒ 落**判不了**（base_stale_unavailable），不下「仍红」的结论。
+    if (input.prepareEnvironment) {
+      const preparation = await input.prepareEnvironment(mergedDir, input.env);
+      if (preparation.status === 'unavailable') {
+        return {
+          ...base,
+          reason: `复核工作区的验收环境补不齐：${preparation.reason ?? '验收环境不可用'}`,
+        };
+      }
+    }
 
     const recheck: BaseStaleRecheckCommand[] = [];
     for (const entry of commands) {

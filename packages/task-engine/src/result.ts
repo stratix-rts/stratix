@@ -1,4 +1,8 @@
-import { DELIVERY_SIZE_FAILURE_PREFIX } from './delivery-gates';
+import {
+  DELIVERY_SIZE_FAILURE_PREFIX,
+  VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE,
+  VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_PREFIX,
+} from './delivery-gates';
 import {
   BOOT_CRASH_FAILURE_CODE,
   BOOT_CRASH_FAILURE_PREFIX,
@@ -272,6 +276,14 @@ export function taskFailureCode(record: {
     //   前缀由 DELIVERY_SIZE_FAILURE_PREFIX 统一给出（delivery-gates.ts）。
     [DELIVERY_SIZE_FAILURE_PREFIX, 'size_limit_exceeded'],
     ['交付验证失败', 'verification_failed'],
+    // 「验收环境不齐」= G2 交付门禁的**验收现场没备齐**（@since task_1798239073346_14 · 单 A）：
+    //   world 路径探不到 + dev 回退物化补不上 ⇒ 门禁判不了 ⇒ **不**落 verification_failed
+    //   （环境缺口不是 worker 的错 ⇒ 落红就是误杀健康交付；真机 S3：任务 worktree 天生没有
+    //   dev 回退物化的 World 面 ⇒ 裸 `npx jest tests/asset-pipeline` 三套件 11 例红）。
+    //   前缀由 delivery-gates.ts 的 VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_PREFIX 统一给出。
+    //   顺序安全：匹配锚定在串首且带「：」，本前缀与表内其余前缀**互不为前缀**
+    //   （既有没有以「验」开头的前缀，本前缀也不是任何既有前缀的前缀）⇒ 表内次序不影响判定。
+    [VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_PREFIX, VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE],
     ['交付证据不完整', 'delivery_evidence_incomplete'],
     ['空闲超时', 'idle_timeout'],
     ['输出预算耗尽', 'output_budget_exceeded'],

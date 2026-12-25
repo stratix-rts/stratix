@@ -2,10 +2,39 @@ import type { TaskDeliveryContract } from './types';
 
 export type TaskDeliveryFailureCode =
   | 'verification_failed'
+  | 'verification_environment_unavailable'
   | 'write_scope_violation'
   | 'node_modules_real_directory'
   | 'delivery_evidence_incomplete'
   | 'size_limit_exceeded';
+
+/**
+ * **验收环境不可用**的分类码（@since task_1798239073346_14 · 单 A · mission_1798238390079_5）。
+ *
+ * what：G2 交付门禁跑验收命令的**现场没备齐**（world 路径探不到 + dev 回退物化补不上）
+ *   ⇒ 门禁**判不了**（与 `base_stale_unavailable` 同级语义）⇒ 落本码，
+ *   **不**落 `verification_failed`。
+ *
+ * why 不是 verification_failed：环境缺口不是 worker 的错（真机 S3：任务 worktree 天生没有
+ *   dev 回退物化的 World 面 ⇒ 裸 `npx jest tests/asset-pipeline` 三套件 11 例红，红因与
+ *   worker 改动集**零交集**）⇒ 落红就是**误杀健康交付**。
+ *
+ * 红线零放宽：命令真红这件事仍留在审计的 `verification` 记录里（证据不丢），
+ *   变的只是**归因**（从「这单做砸了」改成「现场没备齐，判不了」）。
+ */
+export const VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE = 'verification_environment_unavailable';
+
+/**
+ * 该码的**人话前缀**（契约：首句前缀 ⇒ `taskFailureCode` 反推出上面的码）。
+ *
+ * 前缀互扰自证（startsWith 串首锚定）：既有前缀里**没有**以「验」开头的（零改动交付 /
+ *   回合提前结束 / 重启对账判死 / 执行体失联 / 写范围越界 / 交付体积超限 / 交付验证失败 /
+ *   交付证据不完整 / 空闲超时 / 输出预算耗尽 / CLI 拉起失败 / CLI 启动崩溃 /
+ *   隔离工作区创建失败 / 执行超时 / 墙钟超时 / CLI 异常退出 / CLI 报错 / CLI 触发上游限流 /
+ *   重启中断 / 已中断 / 父会话拒收）⇒ 本前缀**不是**它们中任何一个的前缀；
+ *   反向也不成立（既有前缀没有一个以「验收环境不齐」开头）⇒ 表内次序不影响判定。
+ */
+export const VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_PREFIX = '验收环境不齐';
 
 export interface TaskDeliveryVerificationRecord {
   readonly command: string;
@@ -301,6 +330,12 @@ export function taskDeliveryFailureText(review: TaskDeliveryReview): string {
   }
   if (review.failureCode === 'node_modules_real_directory') {
     return `依赖实目录未登记豁免：${review.audit.nodeModules?.path ?? 'node_modules'}；${suffix}`;
+  }
+  if (review.failureCode === VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE) {
+    // 判不了（不是「做砸了」）—— 人话必须把这两件事分开说：父会话复核时看到的是
+    //   「现场没备齐」，不是「这单写砸了」。
+    return `${VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_PREFIX}：交付门禁的验收现场没备齐`
+      + `（world 路径未命中 / dev 回退物化补不上）—— 本次验收判不了，不是这单做砸了；${suffix}`;
   }
   if (review.failureCode === 'verification_failed') {
     const failed = review.audit.verification
