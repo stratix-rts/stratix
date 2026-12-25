@@ -77,6 +77,7 @@
 import { readFileSync } from 'fs';
 
 import { resolveTaskExecutionEnv, type TaskExecutionEnvironment } from '../task-execution-environment';
+import { WORLD_PATH_ENV_VAR } from '../world-path';
 
 import { resolveWorkerMemoryLimitConfig, WORKER_CGROUP_PATH_ENV_VAR } from './cgroup-limit';
 import { resolveWorkerHeapBudgetMb } from './heap-budget';
@@ -1212,7 +1213,17 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       return;
     }
     const env = executionEnvironment
-      ? resolveTaskExecutionEnv(envAssembly.env, executionEnvironment)
+      ? {
+        ...resolveTaskExecutionEnv(envAssembly.env, executionEnvironment),
+        // —— world 路径自持（worker 会话版，@since task_1798158934073_6）——
+        //   与门禁**同一把尺、同一解析源**：解析发生在 lifecycle prepare（world-path.ts 的
+        //   同一条链），这里只把租约携带的事实展开进 worker 会话进程 env。
+        //   键缺席（未命中 / 显式关闭）⇒ env 与今天逐字一致（零回退）；
+        //   普通聊天不带 executionEnvironment ⇒ 走上面分支，永不注入。
+        ...(executionEnvironment.worldPath !== undefined
+          ? { [WORLD_PATH_ENV_VAR]: executionEnvironment.worldPath }
+          : {}),
+      }
       : envAssembly.env;
     // —— 拉起前一刻（@since task_253）——
     //   `resolveCwd(effective)` **只算一次**：既传给工厂，也留给失败诊断钩子

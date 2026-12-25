@@ -28,6 +28,7 @@ import {
   settleTaskEngineDistStaleness,
 } from './task-engine-source-fingerprint-node';
 import type { TaskExecutionEnvironment } from './task-execution-environment';
+import { resolveWorldPath } from './world-path';
 import type {
   TaskWorkspaceLease,
   TaskWorkspaceLeaseRef,
@@ -48,6 +49,12 @@ export interface NodeTaskWorkspaceLifecycleOptions {
   readonly logger?: (line: string) => void;
   readonly gitTimeoutMs?: number;
   readonly maxBuffer?: number;
+  /**
+   * world 路径解析的 env 取值来源（@since task_1798158934073_6，可选注入；缺省 `process.env`）。
+   * why 可注入：单测不必改进程 env 就能钉「env 命中优先于目录探测」——加法注入口，
+   *   缺省路径与今天逐字一致（生产零变化）。
+   */
+  readonly env?: Readonly<Record<string, string | undefined>>;
   /**
    * 交付复核执行器（@since task_279，可选）：缺省走 `createNodeTaskDeliveryReviewer(...)`。
    *
@@ -1571,13 +1578,28 @@ export function createNodeTaskWorkspaceLifecycle(
         options.logger?.(`[task-workspace] task-engine dist 核对异常（忽略）：${describe(stalenessError)}`);
       }
       const executionRoot = path.join(dataDir, 'task-workspaces', taskId, 'execution');
-      const executionEnvironment = {
-        dataDir: path.join(executionRoot, 'data'),
-        logDir: path.join(executionRoot, 'logs'),
+      // —— world 路径自持（worker 会话版，@since task_1798158934073_6）——
+      //   与门禁**同一把尺、同一解析源**（./world-path.ts：env → <仓>/stratix-world →
+      //   <仓父目录>/stratix-world，判据 = src/hud 在不在）。仓根候选 = worktree 目录 +
+      //   检出根（sourceRoot），与门禁 pipeline 的 [directory, sourceRoot] 同款：
+      //   worktree 是检出根的**兄弟**（task-workspaces/<id>/worktree），world 仓通常挨着
+      //   **检出根** ⇒ 只探 cwd 探不到，两组仓根都要进。
+      //   解析不中 ⇒ 键缺席 ⇒ executionEnvironment 与今天逐字一致（零回退）；
+      //   prepare 不因解析失败翻脸（解析器自身 no-throw，探不到就是 null）。
+      const executionDataDir = path.join(executionRoot, 'data');
+      const executionLogDir = path.join(executionRoot, 'logs');
+      const worldPath = resolveWorldPath({
+        env: options.env ?? process.env,
+        repoRoots: [directory, sourceRoot],
+      });
+      const executionEnvironment: TaskExecutionEnvironment = {
+        dataDir: executionDataDir,
+        logDir: executionLogDir,
+        ...(worldPath !== null ? { worldPath } : {}),
       };
       await Promise.all([
-        fs.mkdir(executionEnvironment.dataDir, { recursive: true }),
-        fs.mkdir(executionEnvironment.logDir, { recursive: true }),
+        fs.mkdir(executionDataDir, { recursive: true }),
+        fs.mkdir(executionLogDir, { recursive: true }),
       ]);
       const entry: TaskWorkspaceRegistryEntry = {
         taskId, sourceRoot, directory, branch, baseRef, baseCommit, retainRequested,
