@@ -2114,6 +2114,33 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
      */
     let runOutputEventCount = 0;
 
+    /**
+     * **静默思考期**（@since task_1798216534317_33）—— 首个输出事件**之前**的那段静默。
+     *
+     * 口径（「idle 计时从首个输出事件起算」的落地，需求 2a）：
+     *   - 思考期**开启**时 ⇒ idle 看门狗**不计时**：定时器改挂「思考期上限」那一拍，
+     *     不挂「静默窗口」那一拍（摸底期的静默不占 idle）；
+     *   - 首个真实输出到达 ⇒ 思考期**立即结束** ⇒ idle 窗口从**那一刻**起算；
+     *   - 思考期上限到点仍无输出 ⇒ 思考期结束 ⇒ 按既有口径**立即裁决**
+     *     （零产出硬顶 / 探活双条件 ⇒ 真挂死照旧收尸 —— 判死能力从不让渡）。
+     *
+     * why 需要它：国产思考型模型（glm/qwen/minimax/DeepSeek）「雷霆大思考」——
+     *   读源码摸底阶段可能十几分钟不吐流式输出；旧口径把这段静默当 idle
+     *   ⇒ 摸底期 worker 被误杀（零交付整轮浪费）。缺省**不启用** ⇒ 传输层行为逐字不变。
+     */
+    const thinkingGraceMs = effective.thinkingGraceMs;
+    let thinkingPhaseOpen =
+      thinkingGraceMs !== undefined && Number.isFinite(thinkingGraceMs) && thinkingGraceMs > 0;
+
+    /**
+     * **静默思考期的剩余时长**（ms）—— null = 不在思考期（没配 / 已出首个输出 / 已过上限）。
+     * 口径：与 {@link coldStartRemainingMs} 同形 —— 从 **spawn 时刻**起算、**绝对有界**。
+     */
+    const thinkingRemainingMs = (): number | null => {
+      if (!thinkingPhaseOpen) return null;
+      const remaining = (thinkingGraceMs as number) - (Date.now() - startedAt);
+      return remaining > 0 ? remaining : null;
+    };
 
     /**
      * **冷启动宽限窗的剩余时长**（ms；@since task_1797483518554_3）——
@@ -2172,6 +2199,16 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       idleTimer = undefined;
       // 到点即「已触发」—— 无论最终裁决是杀还是豁免顺延（R5 死亡来源链的计时器状态）。
       idleTimerFired = true;
+      // —— 静默思考期到点（@since task_1798216534317_33）——
+      //   这一拍是「思考期上限」而不是「静默窗口」：思考期结束 ⇒ 往下照既有口径**立即裁决**
+      //   （零产出硬顶 / 探活双条件 ⇒ 真挂死照旧收尸，判死能力从不让渡）。
+      if (thinkingPhaseOpen) {
+        thinkingPhaseOpen = false;
+        logger(
+          `[cli-transport] 静默思考期上限 ${thinkingGraceMs}ms 到点（首个输出仍未到）—— ` +
+            `思考期结束，按既有 idle 口径立即裁决（真挂死照旧收尸）`
+        );
+      }
       const pid = currentPid();
       // 有效 idle 窗口：回调只会被「窗口为正」时挂上的定时器触发；防御性窄化（effective 属性
       //   不收窄，且下面 extendExitDrain/顺延路径还要复用同一个数）。
