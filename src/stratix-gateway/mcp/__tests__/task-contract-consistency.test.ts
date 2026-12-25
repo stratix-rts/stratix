@@ -38,6 +38,7 @@ import { createCoreMcpHost } from '../context';
 import { McpToolError } from '../envelope';
 import type { McpHost, ToolCallResult } from '../types';
 import {
+  extractDeclaredPathTokens,
   extractVerificationPathReferences,
   extractVerificationReferences,
   findContractMismatchFindings,
@@ -828,5 +829,113 @@ describe('脚本层（scripts/stratix-dispatch.py）的合同一致性预检', (
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('声明只读验收 —— 合同一致性预检跳过（审计留痕）');
     expect(result.stderr).not.toContain('本次不派单');
+  });
+});
+
+/**
+ * 跨层守卫：remove-verb 触发词判定（脚本层 ↔ MCP 层同源 · task_1798222853145_56）。
+ *
+ * why 这一组落在 MCP 侧测试树：remove-verb 判定（预检 A 的**标识符**通道）只存在
+ * 于**脚本层** —— 它要拿基线 git grep 引用处，而 MCP 层的仓视图没有 git 访问面
+ * （MCP 层只判**路径词**：FILE_TOKEN_PATTERN / DIR_TOKEN_PATTERN）。于是同一份合同
+ * 在两层看到的是两种东西：
+ *   · 脚本层：SPEC 正文里的**标识符**（dropSteerDeliveryOutcome）会被 remove-verb
+ *     通道点名 —— 真删除意图要判，**纯提及不能判**；
+ *   · MCP 层：标识符不是路径词 ⇒ 零 declared_path 落点 ⇒ 零补写域建议。
+ * 本组钉住两侧对「纯提及既有 drop 前缀 API 名」的**一致口径**：两侧都不判删除、
+ * 都不据此拒派 —— 即本单期望语义「对既有符号名的纯引用（提及 / 调用 / 文档式提及）
+ * 不判删除」。
+ *
+ * 实证（mission_1798208590920_17）：SPEC 散文里引用既有函数名
+ * `dropSteerDeliveryOutcome`（steer 交付出队既有函数，词头 drop-）⇒ 旧口径把驼峰
+ * 词头当独立删除动词、把名字后半截（SteerDeliveryOutcome）当成被点名的删除对象 ⇒
+ * 去基线 grep 该词引用处（src/app/services/task-service.ts）⇒ 该文件不在写范围 ⇒
+ * **正常引用即被拒派**。
+ */
+describe('remove-verb 触发词判定（跨层同源）', () => {
+  /** 纯提及：既有 drop 前缀 API 名（实证句式，逐字取自派单文本）。 */
+  const PURE_MENTION =
+    '实证：SPEC 散文里引用既有函数名 `dropSteerDeliveryOutcome`' +
+    '（steer 交付出队既有函数，词头 drop-），remove-verb 判定把它当成' +
+    '「要求删除该符号」→ 正常引用即被拒派。';
+  /** 对照面：动词真的指向那个符号名 ⇒ 必须仍判删除。 */
+  const REAL_DELETE_INTENT = '删除 dropSteerDeliveryOutcome 函数';
+  /** 既有符号所在文件（真实仓内位置；纯提及时它**不在**写范围里）。 */
+  const EXISTING_SYMBOL_FILE = 'src/app/services/task-service.ts';
+
+  /** 跑脚本层的 remove-verb 判定（真脚本，跨层逐条比对）。 */
+  function runScriptRemoveVerb(
+    texts: readonly string[],
+  ): Array<{ targets: string[][]; warnings: string[] }> {
+    const harness = [
+      'import importlib.util, json, sys',
+      `spec = importlib.util.spec_from_file_location("stratix_dispatch", ${JSON.stringify(DISPATCH_SCRIPT)})`,
+      'dispatch = importlib.util.module_from_spec(spec)',
+      'spec.loader.exec_module(dispatch)',
+      'texts = json.loads(sys.argv[1])',
+      'out = []',
+      'for text in texts:',
+      '    targets, warnings = dispatch.find_identifier_targets(text)',
+      '    out.append({"targets": [list(item) for item in targets], "warnings": warnings})',
+      'print(json.dumps(out, ensure_ascii=False))',
+    ].join('\n');
+    const result = spawnSync('python3', ['-c', harness, JSON.stringify(texts)], {
+      encoding: 'utf8',
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+    });
+    expect(result.status).toBe(0);
+    return JSON.parse(result.stdout) as Array<{ targets: string[][]; warnings: string[] }>;
+  }
+
+  /** 跑脚本层的预检 A 全流程（真仓 + 真基线 ⇒ 引用处越界与否逐条比对）。 */
+  function runScriptReferenceCoverage(
+    texts: readonly string[],
+    allowedPaths: readonly string[],
+  ): { violations: string[]; warnings: string[] } {
+    const harness = [
+      'import importlib.util, json, sys',
+      `spec = importlib.util.spec_from_file_location("stratix_dispatch", ${JSON.stringify(DISPATCH_SCRIPT)})`,
+      'dispatch = importlib.util.module_from_spec(spec)',
+      'spec.loader.exec_module(dispatch)',
+      'texts = json.loads(sys.argv[1])',
+      'allowed = json.loads(sys.argv[2])',
+      'violations, warnings = dispatch.precheck_reference_coverage(',
+      `    texts, allowed, "HEAD", repo_root=${JSON.stringify(REPO_ROOT)})`,
+      'print(json.dumps({"violations": violations, "warnings": warnings}, ensure_ascii=False))',
+    ].join('\n');
+    const result = spawnSync(
+      'python3',
+      ['-c', harness, JSON.stringify(texts), JSON.stringify(allowedPaths)],
+      { encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } },
+    );
+    expect(result.status).toBe(0);
+    return JSON.parse(result.stdout) as { violations: string[]; warnings: string[] };
+  }
+
+  it('① 纯提及既有 drop 前缀 API 名 ⇒ 脚本层零删除目标（不判删除意图）', () => {
+    const [mention] = runScriptRemoveVerb([PURE_MENTION]);
+    expect(mention.targets).toEqual([]);
+    expect(mention.warnings).toEqual([]);
+  });
+
+  it('① 纯提及 ⇒ 预检 A 零违规（该文件不在写范围也不据此拒派）', () => {
+    const result = runScriptReferenceCoverage([PURE_MENTION], ['reports/weak-model']);
+    expect(result.violations).toEqual([]);
+  });
+
+  it('② 对照面：真删除意图仍判删除目标、仍按引用处越界拒派（不放宽）', () => {
+    const [realDelete] = runScriptRemoveVerb([REAL_DELETE_INTENT]);
+    expect(realDelete.targets).toContainEqual(['remove-verb', 'remove', 'dropSteerDeliveryOutcome']);
+    // 驼峰后半截不得再被当成独立删除对象（那正是本单误报的形态）。
+    expect(realDelete.targets.map((entry) => entry[2])).not.toContain('SteerDeliveryOutcome');
+
+    const result = runScriptReferenceCoverage([REAL_DELETE_INTENT], ['reports/weak-model']);
+    expect(result.violations.join('\n')).toContain(EXISTING_SYMBOL_FILE);
+  });
+
+  it('③ MCP 层同源：标识符不是路径词 ⇒ 纯提及零 declared_path 落点', () => {
+    const tokens = extractDeclaredPathTokens([PURE_MENTION, REAL_DELETE_INTENT]);
+    expect(tokens.map((entry) => entry.token)).not.toContain('dropSteerDeliveryOutcome');
+    expect(tokens.map((entry) => entry.token)).not.toContain('SteerDeliveryOutcome');
   });
 });
