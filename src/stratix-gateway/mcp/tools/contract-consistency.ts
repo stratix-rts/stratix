@@ -1085,16 +1085,64 @@ const DIR_TOKEN_PATTERN = /[A-Za-z0-9_][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_.-]+)+\/?/g
 type DeclaredIntent = 'redline' | 'read' | 'scope' | 'citation' | 'write';
 
 /**
+ * 否定禁令词表的**词干**（stem）。
+ *
+ * why 程序化生成 stem × verb 组合（@since task_1798201245503_33 ·
+ *   mission_1798178011642_17）：禁令句式在 SPEC 正文里形态极多
+ *   （不要改 / 不许动 / 不得动 / 严禁改 / 不可碰 / 勿写 …）—— 逐条手写必然漏，
+ *   漏一条就等于「禁令句被当成授权句」。词干 + 动词两维笛卡尔积 ⇒ 覆盖面
+ *   由词表保证，不靠逐条枚举碰运气。
+ *
+ * why 词干里带「不」单字：'不改' / '不修改' / '不动' / '不碰' / '不删除' …
+ *   都是禁令；单字「不」只与**动宾动词**组合才成词（动词表见下）⇒ 不会把
+ *   「不依赖 / 不涉及 / 不连坐」这类普通否定误判成禁令（那些走读引用档）。
+ */
+const NEGATIVE_PROHIBITION_STEMS: readonly string[] = [
+  '不要', '不许', '不得', '严禁', '不可', '勿', '别', '不',
+];
+
+/**
+ * 否定禁令词表的**动词**（verb）。
+ *
+ * why 只收「动宾型落点动词」：改 / 修改 / 改动 / 动 / 碰 / 写 / 写入 / 删除 /
+ *   新增 / 创建 / 伪造 —— 这些动词后面的宾语才可能是「一个要动的落点」。
+ *   不收 '遗漏' / '忘记' / '依赖' 之类（那不是对落点的禁令，见 stem 说明）。
+ */
+const NEGATIVE_PROHIBITION_VERBS: readonly string[] = [
+  '改', '修改', '改动', '动', '碰', '写', '写入', '删除', '新增', '创建', '伪造',
+];
+
+/** 否定禁令标记（stem × verb 全组合，去重后按长度降序 —— 扫描器取同位置最长词）。 */
+const NEGATIVE_PROHIBITION_MARKERS: readonly string[] = [
+  ...new Set(
+    NEGATIVE_PROHIBITION_STEMS.flatMap((stem) =>
+      NEGATIVE_PROHIBITION_VERBS.map((verb) => `${stem}${verb}`),
+    ),
+  ),
+].sort((left, right) => right.length - left.length);
+
+/**
  * 红线标记（「这条不许动」）：命中即**不是落点**。
  *
  * why 单独成表：禁改语境在**列表**里要能管住整串（「禁改：package.json、vendor、
  *   src/core」）—— 旧口径只认 token 前后 24 字的短窗口，列表第 2、3 项就漏了
  *   （实测：`vendor` / `packages` 被误判成落点 ⇒ 预检弹「补合同后重派」）。
+ *
+ * why 补进否定禁令句式（@since task_1798201245503_33 · mission_1798178011642_17）：
+ *   实证 task_1798177835749_12 派单时，SPEC 正文一句「**不要改
+ *   `src/stratix-gateway/mcp/types.ts`**（并行在途单占用）」被 B 分型判成
+ *   declared_path（必动触点）⇒ 反判「合同自相矛盾（要求动却禁改）」⇒ **危险方向**：
+ *   诱导派单方错误扩大 forbidden 红线。
+ *   根因：旧表只认「禁改 / 不得改 / 禁止 / 勿动」这一簇，「不要改 / 不许动 /
+ *   不要动」没进表 ⇒ 扫描器只认到禁令**里面的**写动词「改 / 动」⇒ 禁令句被
+ *   当成授权句。补齐后：禁令句里的路径落**红线档**（不进 declared_path、
+ *   不产矛盾告警），真授权句（「动 X」「改 X 实现」）照旧进 declared_path。
  */
 const REDLINE_INTENT_MARKERS: readonly string[] = [
   '禁改', '不得改', '禁止改', '不可改', '勿改', '不改', '别改',
   '禁动', '勿动', '不动', '零改动', '禁伪造',
   '禁止', '禁', '不连坐', '不引', '禁写', '不写',
+  ...NEGATIVE_PROHIBITION_MARKERS,
 ];
 
 /**
@@ -1219,6 +1267,24 @@ interface DeclaredIntentMarker {
 }
 
 /**
+ * 红线标记**吸收**紧随其后的写动词（'禁止' + '修改' ⇒ **一条**红线标记）。
+ *
+ * why 需要（@since task_1798201245503_33 · mission_1798178011642_17）：
+ *   禁令句式常写成「禁止**修改** X」「不要**改动** X」「不**写入** X」—— 若红线
+ *   标记只覆盖到「禁止 / 不要 / 不」，紧随其后的写动词会被扫描成**独立的写标记**
+ *   ⇒ 路径的最近前驱标记变成写标记 ⇒ 禁令句又被当成授权句（实测 '禁止修改 X' /
+ *   '不要改动 X' 在补齐词表前仍被判成 declared_path）。
+ *   吸收后整条禁令只发一个红线标记 ⇒ 路径落红线档。
+ *
+ * why 只吸收**紧邻**的动词（中间隔一个字都不算）：「禁止（所有）改动 X」这类
+ *   隔字写法判不准 ⇒ 保守按原口径走（宁多报一次，也不吞真落点）。
+ */
+const PROHIBITION_ABSORB_VERBS: readonly string[] = [
+  '修改', '改动', '触碰', '重写', '更改', '新增', '创建', '新建', '删除', '写入',
+  '动', '碰', '写', '删',
+];
+
+/**
  * 扫出一个子句里的全部意图标记。
  *
  * why 同位置取**最长**词：`不改`（红线）必须压过 `改`（写）、`不动`（红线）必须
@@ -1261,13 +1327,23 @@ function scanDeclaredIntentMarkers(text: string): DeclaredIntentMarker[] {
       index += 1;
       continue;
     }
+    let end = index + bestWord.length;
+    // 红线标记吸收紧邻的写动词（'禁止' + '修改' ⇒ 一条红线标记）——
+    //   否则禁令里的动词会被当成独立的**写标记** ⇒ 禁令句又被当成授权句。
+    if (bestIntent === 'redline') {
+      for (const verb of PROHIBITION_ABSORB_VERBS) {
+        if (!text.startsWith(verb, end)) continue;
+        end += verb.length;
+        break;
+      }
+    }
     markers.push({
       index,
-      end: index + bestWord.length,
+      end,
       intent: bestIntent,
       backwardApplies: bestBackward,
     });
-    index += bestWord.length;
+    index = end;
   }
   return markers;
 }
