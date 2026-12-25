@@ -159,6 +159,9 @@ src/stratix-gateway/service/mission-report.ts:482（completed ⇒ settleMission�
 **写范围** — 任务合同里允许写入的 repo-relative 路径清单（`allowed`，可派生同目录树 `__tests__` 缺省白名单）与禁止清单（`forbidden`，优先于 allowed）；范围外交接产物只列清单不落盘，收尾快照由机制自动生成。
 出处：src/app/services/task-service.ts:1377；scripts/stratix-dispatch.py:9-11、scripts/stratix-dispatch.py:67、scripts/stratix-dispatch.py:200；docs/UNMERGED-DELIVERY.md:3。
 
+**import 贯通面（import 贯通面派生）** — worker 改了 A，A `import` 的 B 也必须跟着改的那一面（签名 / 类型 / 导出面一动，依赖它的文件就得跟着动）。它**枚举不出来**：取决于这一轮实际改了哪些文件与它们之间的 import 关系，派单那一刻不存在这张表 ⇒ 人工白名单漏掉的那条在交付审计就是 `write_scope_violation`（好交付被冤杀）。**合同派生写范围** = 按「改动集 × import 图」现算这张表：种子 = 改动集 ∩ 人工白名单，沿 import 边广度优先（可传递），`forbidden` 压制优先，只开改动集内的面，且**派生目标必须在派单基点就存在于仓里**（凭空造出来的新文件不派生）⇒ **生效写范围 = 人工白名单 ∪ 派生路径**。它**只补白名单**（G2 的裁决函数与 `forbidden` 判定一字不改），派生放行逐条留痕（审计 `derivedScope` 键 + `derived-scope.jsonl` 台账：哪条派生路径 ← 哪个改动文件引出、说明符原文、依据链）。
+出处：src/app/services/task-derived-scope.ts（判据：`deriveImportSurfaceScope` / `resolveImportTargetInRepo` / `matchRepoPathCandidate`）；src/app/services/task-derived-scope-node.ts（读仓内 import 图 + 台账落盘）；src/app/services/task-delivery-node.ts（G2 交付审计接线 + `derivedScope` 留痕）；src/app/services/task-workspace-lifecycle-node.ts（收尾暂存范围接线）；docs/MCP-SPEC.md §3.9；docs/MISSION-GOVERNANCE.md「合同派生写范围」小节。
+
 **收尾快照（WIP 快照）** — 任务终态时在托管目录自动执行的 WIP commit 及其证据（`commit.txt` / `workspace.diff` / `session.log`）；只发生在托管目录，主检出不执行 `git add/commit`。
 出处：docs/TASK-WORKSPACE-LIFECYCLE.md:21、docs/TASK-WORKSPACE-LIFECYCLE.md:22。
 
