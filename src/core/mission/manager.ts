@@ -107,6 +107,19 @@ import {
   type DualTrackTrackSpec,
   type MissionDualTrackRecord,
 } from './dualtrack';
+// @since task_1798220727984_47：有序管线的域判据与模块级登记处（判据表单源在 ./mission-pipeline.ts，
+//   本层只取事实跑动作 —— 与 reevaluation 同款分层）。
+import {
+  getPipelineChangeListener,
+  getPipelineWipLimitReader,
+  MAX_PIPELINES,
+  MAX_PIPELINE_SEGMENTS,
+  missionPipelineAdvance,
+  missionPipelineCreateDecision,
+  type MissionPipeline,
+  type MissionPipelineCreateOutcome,
+  type MissionPipelineCreateInput,
+} from './mission-pipeline';
 // @since task_1797854573942_16：零交付改道的留痕文案（判据在 ./failed-delivery-disposition.ts，
 //   本层只写相位；文案与判据同源，免得同一死因两种说法）。
 import {
@@ -245,7 +258,19 @@ export type MissionRejectionCode =
    *   这里说的是「在制车道满了」—— 下一步是收尾 / 叫停一条**在办**任务，不是删历史也不是等相位。
    *   占用事实（当前占用 / 上限 / 占用者短码）随 Notice 一起给到人。
    */
-  | 'mission-wip-limit-reached';
+  | 'mission-wip-limit-reached'
+  /**
+   * @since task_1798220727984_47 建管线被拒：mission_ids 为空 / 超过单管线上限 /
+   *   任一 missionId 不在册 —— 结构化 issue 列表随 Notice 一起给到人
+   *   （照 decompose-rejected / dualtrack-rejected 的「多原因逐条说清」先例）。
+   */
+  | 'pipeline-rejected'
+  /**
+   * @since task_1798220727984_47 管线查无此单：query / advance 的管线 id 不存在。
+   * why 是独立码（不是 not-found）：not-found 在本词表里说的是「编组任务不存在」
+   *   （读回面按 mission_not_found 翻译）；管线的「没有这条管线」是另一件事，混用会误导。
+   */
+  | 'pipeline-not-found';
 
 type CommitResult =
   | {
@@ -337,6 +362,15 @@ export interface MissionManagerOptions {
    * 缺省 = 问模块级登记处（服务侧组合根注入，见 wip-gate.ts）；两处都没有 = 闸休眠。
    */
   readonly wipLimitReader?: MissionWipLimitReader | null;
+  /**
+   * **有序管线的容量上限读口**（@since task_1798220727984_47）：段激活（decideMission accept）
+   *   **之前**，用它解析该副本生效的在制上限；解析不了（null）= 闸休眠。
+   * 缺省 = 问模块级登记处（./mission-pipeline.ts）；两处都没有 = 闸休眠（激活照常）。
+   * why 管线要再读一次：管线自己**不设闸、不预检** —— 激活动作就是 decideMission(accept)，
+   *   WIP 闸在那条路上自然生效；这里再读一次只是为了**在拒绝 Notice 里点名管线身份**
+   *   （「管线 X 的第 N 段没激活」而不是一句无主的 confirm 拒绝），判据本身零重复。
+   */
+  readonly pipelineWipLimitReader?: MissionWipLimitReader | null;
   /** 同一编组任务的自动重派上限；缺省 3。手动父会话 reopen 不读这个配置。 */
   readonly maxAutomaticReassignments?: number;
   /**
@@ -638,9 +672,46 @@ export interface MissionManager {
    *   也不会让「谁有权改标题」这件事多出一条总线通道（总线铁律：真相唯一）。
    * **静默**（不发 Notice，与 checkpoint 同一纪律）：标题变了状态里就看得见，
    *   再弹一条通知只会盖掉真正该让人看见的消息。
-   * 返回 null = 没改（任务不存在 / 已终态 / 标题为空 / **标题已经不是占位**）。
+  * 返回 null = 没改（任务不存在 / 已终态 / 标题为空 / **标题已经不是占位**）。
+  */
+ applyGeneratedTitle(missionId: string, title: string): MissionView | null;
+  /**
+   * **建一条有序任务管线**（@since task_1798220727984_47）：mission_ids 依序成段（全 pending 起步）。
+   * 校验 fail-closed（空表 / 超长 / missionId 不在册任一命中 ⇒ 整体拒绝，零部分建档）；
+   * 段激活不走这里 —— 建档只是排计划，第一段等第一次推进（终态扫描或显式 advance）才激活。
+   *
+   * @returns 建好的管线；null = 被拒（拒绝码 pipeline-rejected，结构化 issue 随 Notice 给到人）。
    */
-  applyGeneratedTitle(missionId: string, title: string): MissionView | null;
+  createPipeline(input: MissionPipelineCreateInput): MissionPipelineCreateOutcome;
+  /** 管线只读投影（全量，按建序 —— 有界集合，不分页）。 */
+  listPipelines(): readonly MissionPipeline[];
+  /** 单条管线读（不存在 = null）。 */
+  getPipeline(pipelineId: string): MissionPipeline | null;
+  /**
+   * **推进一条管线**（幂等可重入）：跑归约 → 段收尾 / 激活下一段（decideMission accept 正常
+   *   confirm 路径，WIP 闸自然生效）→ 写回管线集合。
+   *
+   * @param pipelineId 目标管线；mission_not_found 形状的拒绝（pipeline_not_found）走 Notice。
+   * @param options.runActivation 激活动作的执行点（**缺省 = this.decideMission**）——
+   *   依赖门 / WIP 闸 / 超预算停显确认都在那条路上，管线永不绕闸；测试可注入替身只验归约。
+   * @returns 推进后的管线（stalled 幂等重入返回原样）；null = 管线不存在。
+   */
+  advancePipeline(
+    pipelineId: string,
+    options?: {
+      readonly runActivation?: (missionId: string) => MissionView | null;
+      /** 推进留痕写在哪条编组任务的检查点上（缺省 = 本轮激活的那一段；无激活不写）。 */
+    }
+  ): MissionPipeline | null;
+  /**
+   * **管线快照读写口**（持久化用，@since task_1798220727984_47）——
+   * 管线集合不在 WorldState 里（广播面零变化），落盘件经这两个口读写它：
+   *   - `exportPipelines()`：落盘前取全量（纯读）；
+   *   - `importPipelines(list, now)`：恢复时整份替换（沿用档案里的 updatedAt；
+   *     管线 id 冲突的档案段整条丢弃 —— 宽容解析纪律，单条脏数据不拖垮整档）。
+   */
+  exportPipelines(): readonly MissionPipeline[];
+  importPipelines(pipelines: readonly MissionPipeline[]): number;
 }
 
 /**
@@ -734,6 +805,8 @@ class Manager implements MissionManager {
   private readonly deliveryLineageGuard?: MissionDeliveryLineageGuard;
   private readonly settlementLedger?: MissionSettlementLedgerPort;
   private readonly wipLimitReader?: MissionWipLimitReader | null;
+  /** 管线容量上限读口（构造参数优先，缺省问 ./mission-pipeline.ts 的登记处；都没有 = 休眠）。 */
+  private readonly pipelineWipLimitReader: MissionWipLimitReader | null;
   private readonly maxAutomaticReassignments: number;
   private readonly lineageReevaluationCooldownMs: number;
   /**
@@ -748,6 +821,13 @@ class Manager implements MissionManager {
    * why 有界：进出成对（try/finally），峰值 = 最深派生链长度。
    */
   private readonly harvestLinkChain = new Set<string>();
+  /**
+   * **管线注册表**（实例内集合，@since task_1798220727984_47）—— 有界（MAX_PIPELINES，
+   *   超出拒建不淘汰），跨重启经 export/import 口与世界态快照可选段对账。
+   * why 不进 WorldState：广播面零变化（本单红线）；读取方只有管线三件工具与落盘件，
+   *   都经本实例窄口拿。集合不可变纪律：每次变更整份换新数组（引用比较的依据）。
+   */
+  private pipelines: readonly MissionPipeline[] = [];
   private seq = 0;
 
   constructor(options: MissionManagerOptions = {}) {
@@ -762,6 +842,9 @@ class Manager implements MissionManager {
     this.wipLimitReader = options.wipLimitReader !== undefined
       ? options.wipLimitReader
       : getMissionWipLimitReader();
+    this.pipelineWipLimitReader = options.pipelineWipLimitReader !== undefined
+      ? options.pipelineWipLimitReader
+      : getPipelineWipLimitReader();
     this.maxAutomaticReassignments = options.maxAutomaticReassignments
       ?? DEFAULT_MISSION_AUTOMATIC_REASSIGN_LIMIT;
     this.lineageReevaluationCooldownMs = Math.max(
@@ -2377,6 +2460,184 @@ class Manager implements MissionManager {
     return outcome.mission ?? null;
   }
 
+  /* ── 有序任务管线（@since task_1798220727984_47）────────────────────────
+   *
+   * 分层：判据全在 ./mission-pipeline.ts（纯函数），本层只取事实（mission 相位）
+   * 跑动作（decideMission / 写回注册表）。激活走**正常 confirm 路径** ——
+   * WIP 闸 / 依赖门 / 超预算停显确认一道不少（管线是编排层，不是旁路）。
+   * 触发：终态迁移后（onMissionTerminal 扫描）+ 显式 advance（工具面）。
+   */
+
+  createPipeline(input: MissionPipelineCreateInput): MissionPipelineCreateOutcome {
+    const known = new Set(this.store.getState().missions.map((mission) => mission.id));
+    const decision = missionPipelineCreateDecision({
+      missionIds: input.missionIds,
+      knownMissionIds: known,
+    });
+    if (!decision.ok) {
+      this.reportRejection('mission.pipeline-create', 'pipeline-rejected', null);
+      this.notify(
+        'warn',
+        `建管线被拒：${decision.issues.join('；')}（单管线上限 ${MAX_PIPELINE_SEGMENTS} 段）`
+      );
+      return { ok: false, code: 'pipeline-rejected', issues: decision.issues };
+    }
+    if (this.pipelines.length >= MAX_PIPELINES) {
+      this.reportRejection('mission.pipeline-create', 'pipeline-rejected', null);
+      this.notify('warn', `建管线被拒：管线总数已达上限 ${MAX_PIPELINES} 条（先收掉旧管线再排新的）`);
+      return {
+        ok: false,
+        code: 'pipeline-limit-reached',
+        issues: [`管线总数已达上限 ${MAX_PIPELINES} 条（先收掉旧管线再排新的）`],
+      };
+    }
+    const now = this.now();
+    const pipeline: MissionPipeline = {
+      id: this.createId('pipeline'),
+      ...(input.title !== undefined && input.title.trim().length > 0
+        ? { title: input.title.trim() }
+        : {}),
+      segments: decision.segments,
+      createdAt: now,
+      updatedAt: now,
+    };
+    // 不可变纪律：整份换新数组（引用比较是落盘脏检查的依据）。
+    this.pipelines = [...this.pipelines, pipeline];
+    this.signalPipelineChange();
+    return { ok: true, pipeline };
+  }
+
+  listPipelines(): readonly MissionPipeline[] {
+    return this.pipelines;
+  }
+
+  getPipeline(pipelineId: string): MissionPipeline | null {
+    return this.pipelines.find((pipeline) => pipeline.id === pipelineId) ?? null;
+  }
+
+  advancePipeline(
+    pipelineId: string,
+    options?: {
+      readonly runActivation?: (missionId: string) => MissionView | null;
+    }
+  ): MissionPipeline | null {
+    const pipeline = this.getPipeline(pipelineId);
+    if (!pipeline) {
+      this.reportRejection('mission.pipeline-advance', 'pipeline-not-found', pipelineId);
+      this.notify('warn', `管线 ${pipelineId} 不存在（stratix_pipeline_query 可查现存清单）`);
+      return null;
+    }
+    return this.runPipelineAdvance(pipeline, options?.runActivation);
+  }
+
+  exportPipelines(): readonly MissionPipeline[] {
+    return this.pipelines;
+  }
+
+  importPipelines(pipelines: readonly MissionPipeline[]): number {
+    // 整份替换（恢复语义）；档案里的形状已由快照侧宽容解析保证（单条脏数据整条丢弃）。
+    this.pipelines = [...pipelines];
+    this.signalPipelineChange();
+    return this.pipelines.length;
+  }
+
+  /**
+   * 推进一条管线（归约 → 激活 → 写回）。**幂等可重入**：stalled（无事可做）原样返回，
+   * 重复调用不重复 confirm、不重复写 updatedAt。
+   *
+   * @param runActivation 激活动作的执行点；缺省 = this.decideMission(accept) ——
+   *   依赖门 / WIP 闸 / 超预算停显确认全在那条路上（管线永不绕闸）。
+   * @param pipelineWip 段激活**之前**的在制闸预读范围（null = 不预读，照常激活）——
+   *   只用于拒绝 Notice 里点名管线身份（「管线 X 的第 N 段」），判据零重复。
+   */
+  private runPipelineAdvance(
+    pipeline: MissionPipeline,
+    runActivation?: (missionId: string) => MissionView | null,
+    pipelineWip: { readonly scope: string } | null = null
+  ): MissionPipeline {
+    const missions = this.store.getState().missions;
+    const phaseOf = (missionId: string): MissionView['phase'] | undefined =>
+      missions.find((mission) => mission.id === missionId)?.phase;
+    const outcome = missionPipelineAdvance(pipeline, phaseOf);
+    if (!outcome.ok) return pipeline;
+    const changed = outcome.pipeline !== pipeline;
+    const activation =
+      runActivation ?? ((missionId: string) => this.decideMission(missionId, 'accept'));
+
+    for (const missionId of outcome.toActivate) {
+      // 闸预读只在「闸在位」时算一次（Notice 点名用；判定本身零重复 —— 真闸在 decideMission 里）。
+      let wipNote = '';
+      if (pipelineWip) {
+        const resolved = this.pipelineWipLimitReader?.(pipelineWip.scope) ?? null;
+        if (typeof resolved === 'number' && Number.isFinite(resolved) && resolved >= 0) {
+          wipNote = `（在制上限 ${resolved}）`;
+        }
+      }
+      const segmentIndex = pipeline.segments.findIndex(
+        (segment) => segment.missionId === missionId
+      );
+      const accepted = activation(missionId);
+      if (!accepted) {
+        // 激活被拒（WIP 满 / 依赖未满足等）：**不改归约结果** —— 段保持 active（轮到它了），
+        // 下一次推进（终态扫描 / 显式 advance）自然重试同一段（SPEC 钉 ③ 的重试语义）。
+        this.notify(
+          'info',
+          `管线「${pipeline.title ?? pipeline.id}」第 ${segmentIndex + 1} 段（${missionId}）暂未激活` +
+            `${wipNote}：confirm 被拒（在制满载或依赖未满足），保持待重试 —— 收尾或叫停一条在办任务后重试`
+        );
+        continue;
+      }
+      this.notify(
+        'info',
+        `管线「${pipeline.title ?? pipeline.id}」第 ${segmentIndex + 1} 段（${missionId}）已激活（走正常确认路径）`
+      );
+    }
+
+    // 写回：段集合实质变化（归约改了段）才换引用 + 盖 updatedAt；幂等重入零写入。
+    if (changed) {
+      const stamped: MissionPipeline = { ...outcome.pipeline, updatedAt: this.now() };
+      this.pipelines = this.pipelines.map((item) => (item.id === stamped.id ? stamped : item));
+      this.signalPipelineChange();
+      return stamped;
+    }
+    return outcome.pipeline;
+  }
+
+  /**
+   * 管线注册表的**变更信号**（旁路，@since task_1798220727984_47）：落盘件靠它把管线段
+   *   写进快照 —— 管线不经 store（广播面零变化），store 订阅看不见，必须旁路点名。
+   * 回调抛错不影响调用方回执（与台账写口同一纪律：最坏后果是快照晚一轮带上它）。
+   */
+  private signalPipelineChange(): void {
+    try {
+      getPipelineChangeListener()?.();
+    } catch {
+      // 静默：信号是尽力而为，管线事实已在注册表里。
+    }
+  }
+
+  /**
+   * **终态迁移扫描**（@since task_1798220727984_47）：一条编组任务刚进终态时，
+   *   扫挂了它的管线跑推进 —— done 段收尾 + 下一段自动激活。
+   *
+   * why 挂在 commit 的 enteringTerminal 之后（同步、同拍）：管线激活的语义就是
+   *   「前段收尾的那一拍接续」，异步队列会丢拍（连续两段瞬间完成时）；
+   *   推进本身幂等可重入，读路径再兜底也不冲突。
+   * why 传 scope：管线不挂实例（段跨实例合法 —— 排计划的人自己负责），
+   *   在制上限按**当时活跃实例**取（与 confirm 闸同一读口口径）。
+   */
+  private onMissionTerminal(missionId: string): void {
+    if (this.pipelines.length === 0) return;
+    const scope = scopeOf(this.store.getState().activeInstanceId);
+    for (const pipeline of this.pipelines) {
+      // 只碰与这条终态单相关的管线（段里挂着它）—— 其余管线零打扰
+      // （幂等归约本就无事可做，但省掉无关管线的归约开销是热路径上的实打实的节约）。
+      const touches = pipeline.segments.some((segment) => segment.missionId === missionId);
+      if (!touches) continue;
+      this.runPipelineAdvance(pipeline, undefined, { scope });
+    }
+  }
+
   /**
    * 一次写入跑完整串动作：**原子**——中途任一动作非法就整条作废，不留半截状态被广播出去。
    * assign 动作先对账未知单位；实质未变（引用相同）时返回原 state，store 自然跳过广播。
@@ -2521,6 +2782,14 @@ class Manager implements MissionManager {
           // 「该子任务被挤出后父门不放行」（fail closed），不会产生假放行。
         }
       }
+    }
+
+    // **管线终态扫描**（@since task_1798220727984_47）：enteringTerminal 落地的那一拍同步级联
+    //   （挂了这条单的管线：done 段收尾 + 下一段激活）。写回管线注册表（this.pipelines）不经
+    //   store —— 广播面零变化；激活走 decideMission 正常 confirm 路径，其自身 setState 在
+    //   本次 commit 之后发生（嵌套调用安全：外层归并已返回，不重入同一个归并函数）。
+    if (outcome.settled) {
+      this.onMissionTerminal(missionId);
     }
 
     if (!outcome.mission) {
@@ -2753,6 +3022,11 @@ function rejectionText(code: MissionRejectionCode, maxMissions: number): string 
     case 'mission-wip-limit-reached':
       // 具体占用数字由 decideMission 守卫单独播报（count/limit + 占用者短码），这里只兜底。
       return '在制名额已满：请先收尾或叫停一条在办任务，再确认新任务';
+    case 'pipeline-rejected':
+      // 结构化 issue 列表由 createPipeline 单独播报（逐条原因），这里只兜底。
+      return '建管线被拒：计划不合法（空表 / 超长 / 含不在册的编组任务）';
+    case 'pipeline-not-found':
+      return '管线不存在（可能已被挤出或 id 有误）';
   }
 }
 

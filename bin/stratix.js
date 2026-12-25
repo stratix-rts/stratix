@@ -8,6 +8,8 @@
  *   stratix demo    → scripts/dev.mjs 的 demo 机制（`npm run demo` =
  *                     `node scripts/dev.mjs --electron --demo`；本壳走 headless 面
  *                     `--demo`，映射同一 demo 事实源，与 `npm run demo` 的差异在报告写明）
+ *   stratix pipeline → scripts/mission-pipeline.mjs（有序任务管线三件 MCP 工具的 transport 壳，
+ *                     @since task_1798220727984_47）
  *
  * 原则：薄壳不做业务，只做子命令路由 + 环境校验 + 参数校验；
  *       逻辑与语义全部在既有事实源里（doctor.mjs / dist/stratix-gateway / scripts/dev.mjs）。
@@ -38,6 +40,7 @@ function usage() {
   start    启动 Stratix Gateway 服务（headless），同 npm start；
            端口与数据目录用环境变量覆盖：PORT / WS_PORT / STRATIX_DATA_DIR / STRATIX_LOG_DIR
   demo     无凭据离线演示（隔离数据 + 离线 CLI，headless 面），同 npm run demo 的 --demo 机制
+  pipeline 有序任务管线：list / get / create / advance（走 MCP 工具面，STRATIX_MCP_URL 可覆盖端点）
   -h --help        显示本帮助
   -V --version     显示版本号
 
@@ -67,7 +70,7 @@ function main() {
   const command = first;
   if (!command) {
     usage();
-    process.stderr.write('stratix：缺子命令（doctor | start | demo）\n');
+    process.stderr.write('stratix：缺子命令（doctor | start | demo | pipeline）\n');
     process.exit(1);
   }
 
@@ -79,6 +82,22 @@ function main() {
     }
     const extra = argv.filter((a) => a !== command);
     // exec 替换：doctor 的退出码即本壳的退出码
+    const child = spawn(process.execPath, [entry, ...extra], { stdio: 'inherit' });
+    child.on('exit', (code, signal) => {
+      if (signal) process.kill(process.pid, signal);
+      else process.exit(code ?? 1);
+    });
+    return;
+  }
+
+  if (command === 'pipeline') {
+    const entry = path.join(root, 'scripts', 'mission-pipeline.mjs');
+    if (!fs.existsSync(entry)) {
+      process.stderr.write(`stratix：找不到 ${entry} —— 请在仓库内运行，或重装本包（files 白名单缺 scripts/）\n`);
+      process.exit(1);
+    }
+    const extra = argv.filter((a) => a !== command);
+    // exec 替换：pipeline 的退出码即本壳的退出码（0 成功 / 1 工具报错 / 2 用法错误）。
     const child = spawn(process.execPath, [entry, ...extra], { stdio: 'inherit' });
     child.on('exit', (code, signal) => {
       if (signal) process.kill(process.pid, signal);
@@ -126,7 +145,7 @@ function main() {
     return;
   }
 
-  process.stderr.write(`stratix：未知子命令「${command}」（可用：doctor | start | demo；-h 看帮助）\n`);
+  process.stderr.write(`stratix：未知子命令「${command}」（可用：doctor | start | demo | pipeline；-h 看帮助）\n`);
   process.exit(1);
 }
 

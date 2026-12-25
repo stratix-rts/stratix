@@ -2251,3 +2251,25 @@ git 只认**共用 git 目录**里的 `info/exclude`（本机实测：写 per-wo
 机制侧已就位：合同字段的形状与校验、网关侧预置（复制 / 0600 / git 排除 / fail-fast）齐备，
 派单面只要在读 `workspace` 时把 `credentials` 带上（`parseTaskCredentialPresets` 现成），
 其余链路无需改动（任务记录的 `workspace` 是整段透传，运行期读得到该字段）。
+
+## 一等管线对象（task_1798220727984_47 · R2 采信 task_1798224451212_60）
+
+**管线形态**：有序段列表（一段挂一个在册 missionId，段状态三值 pending → active → done，
+**无失败态**）；判据单源在 `src/core/mission/mission-pipeline.ts`（建管线裁决 + 推进归约纯函数），
+`manager.ts` 只取相位事实跑动作。持久化走**既有快照机制**：boot 把 `exportPipelines()`
+注入 `world-persist`（快照可选 `pipelines` 键，缺省/空 ⇒ 老档零变化），恢复经 `importPipelines`
+整份替换 + 快照侧宽容解析（单条脏数据整条丢弃，不挡其余档案）；管线不经 store，
+落盘靠变更旁路（`setPipelineChangeListener` → `notifyExternalChange`，回调抛错静默、boot stop 撤登记）。
+
+**段完成自动激活下一段**：判据 = 段挂 mission 相位 `done`；触发点 = 编组任务进终态的那一拍
+（`commit` 的 enteringTerminal 之后同步扫相关管线，连续两段瞬间完成不丢拍）。严格有序，
+至多一个 active 段；激活动作唯一执行点是 `decideMission(accept)` —— WIP 闸、依赖门、
+超预算停显确认等既有守门一道不少，**管线是编排层，不是旁路**。
+
+**WIP 守恒（闸拒不硬推）**：激活被拒（在制满载 / 依赖未满足）**不改归约结果** ——
+段保持 active（「轮到它了」是管线自己的事实），下一次推进（终态扫描 / 显式
+`stratix_pipeline_advance`）自然重试同一段，Notice 点名管线与段号；全程零部分推进、零绕闸写入。
+
+**幂等级联补齐**：段 mission 已过确认点（confirmed / running / awaiting_review）⇒ 段直接对齐
+active、**不重复 confirm**；cancelled / 不在名册 ⇒ 段如实卡住 + note（不自动跳段不自动报失败，
+处置权在人）；归约实质无变化 ⇒ 零写入（`updatedAt` 不动），重复 advance 幂等。

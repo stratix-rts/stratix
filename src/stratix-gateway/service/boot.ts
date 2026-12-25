@@ -187,6 +187,9 @@ import { readTaskWorkspaceRegistry } from '../../app/services/task-workspace-lif
 import { onWorldEvent } from '../../core/bus';
 import type { CommandRejectionPort } from '../../core/command-rejection';
 import type { MissionCompletionGuard } from '../../core/mission';
+// 有序管线的登记处（@since task_1798220727984_47）：变更信号把 manager 的管线写
+//   缝到落盘件（管线不经 store，订阅看不见 —— 见落盘件 notifyExternalChange）。
+import { setPipelineChangeListener } from '../../core/mission';
 import { worldStore, type CoreStore } from '../../core/store';
 import {
   DEFAULT_TASK_DRIVER,
@@ -1446,6 +1449,12 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   const snapshot: WorldSnapshotRestoreResult = snapshotFile
     ? restoreWorldFromSnapshot(service.store, snapshotFile)
     : { characters: 0, units: 0, missions: 0, skipped: 0 };
+  // 有序管线注回（@since task_1798220727984_47）：快照可选段 → manager 注册表（整份替换 ——
+  //   开机时注册表必然为空，替换即注入）。恢复多少只留日志，失败/为空不挡 boot（与快照降级同口径）。
+  if (snapshotFile && snapshotFile.pipelines && snapshotFile.pipelines.length > 0) {
+    const restoredPipelines = service.mission.importPipelines(snapshotFile.pipelines);
+    logger(`[service] 有序管线已恢复：${restoredPipelines} 条`);
+  }
   // 恢复基线回写（@since task_210_06）：专用服务拓扑里 characters 表没有写入点，
   //   快照角色是唯一跨重启事实源。把基线落回 characters 表，`project.enter` 的读侧
   //   （loadCharacters 按 COALESCE 读库）才能在**任意进入 / 切回**时读回角色 ——
@@ -1722,9 +1731,19 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
 
   // ===== ③ 落盘件（task_133）：状态变化防抖落盘；stop 时落最后一次 =====
   const persister: WorldPersister | null = options.snapshotPath
-    ? createWorldPersister({ store: service.store, filePath: options.snapshotPath, logger })
+    ? createWorldPersister({
+        store: service.store,
+        filePath: options.snapshotPath,
+        logger,
+        // 有序管线随档（@since task_1798220727984_47）：管线集合在 mission manager 实例里
+        //   （不在 WorldState，广播面零变化）—— 落盘件经这个窄口取全量。
+        readPipelines: () => service.mission.exportPipelines(),
+      })
     : null;
   persister?.start();
+  // 管线变更信号（旁路）：manager 的管线写不经 store ⇒ 落盘件的订阅看不见 ——
+  //   登记处把两者缝起来（manager 变更 → 戳落盘件走防抖）。stop 时撤登记（不留悬垂回调）。
+  setPipelineChangeListener(persister ? (): void => persister.notifyExternalChange() : null);
 
   // ===== ③-b 副本切换日志（mission_1796650494948_11 R2）：activeInstanceId 每变一次留一行 =====
   // why 排在落盘件之后、与世界态恢复之后才订阅：开机恢复那一串写入不是「切换」，不进日志。
@@ -1739,6 +1758,8 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     if (stopped) return;
     stopped = true;
     // 回收器的周期定时器随服务一起退（不留悬垂定时器）。
+    // 管线变更登记随服务一起撤（不留悬垂回调；@since task_1798220727984_47）。
+    setPipelineChangeListener(null);
     workspaceReclaimer?.stop();
     // 失联探测器的周期定时器同上（逆序起停：后起的先停）。
     lostContactProbe?.stop();

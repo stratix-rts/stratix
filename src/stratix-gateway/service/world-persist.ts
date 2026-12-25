@@ -25,6 +25,7 @@ import fs from 'fs';
 import path from 'path';
 
 import type { CoreStore } from '../../core/store';
+import type { MissionPipeline } from '../../core/mission';
 
 import { buildWorldSnapshot, parseWorldSnapshot, type WorldSnapshot } from './world-snapshot';
 
@@ -45,6 +46,13 @@ export interface WorldPersisterOptions {
   readonly logger?: (line: string) => void;
   /** 写文件（缺省 = 原子写：临时文件 + rename）；单测可注入假写。 */
   readonly writeSnapshot?: (filePath: string, contents: string) => void;
+  /**
+   * **管线段的取数口**（@since task_1798220727984_47，可选）—— 管线注册表在 mission
+   *   manager 实例里、不在 WorldState 里（广播面零变化），落盘件没法从 store 读到它；
+   *   组合根（boot）经 manager 的窄口把「当前管线全量」注进来。
+   * 没注入 = 快照里没有 pipelines 键（老行为，零变化）。
+   */
+  readonly readPipelines?: () => readonly MissionPipeline[];
 }
 
 /** 落盘件句柄。 */
@@ -55,6 +63,13 @@ export interface WorldPersister {
   flush(): void;
   /** 收干净：退订 + 落一次盘（幂等）。 */
   stop(): void;
+  /**
+   * **点名「有 store 订阅看不见的变更」**（@since task_1798220727984_47）——
+   *   管线注册表不在 WorldState 里，manager 的管线写入不经 store ⇒ 订阅不触发；
+   *   manager 经登记处旁路调这里（setPipelineChangeListener 注的回调），
+   *   语义 = 「快照内容可能变了，走一遍防抖落盘」。幂等：无变化时 writeNow 自然短路。
+   */
+  notifyExternalChange(): void;
   /** 当前是否有待落盘的变更（测试 / 诊断用）。 */
   readonly pending: boolean;
 }
@@ -88,6 +103,8 @@ export function createWorldPersister(options: WorldPersisterOptions): WorldPersi
   const writeSnapshot = options.writeSnapshot ?? writeFileAtomic;
 
   const characterCreatedAt = new Map<string, number>();
+  /** 管线取数口（boot 注入；没注入 = 快照不带管线段）。 */
+  const readPipelines = options.readPipelines;
   /** 上一次写进文件的快照内容（判「有没有实质变化」）。 */
   let lastWritten: string | null = null;
   /** 上一次见到的两个集合的引用（判「有没有必要重算」）。 */
@@ -110,6 +127,7 @@ export function createWorldPersister(options: WorldPersisterOptions): WorldPersi
       state,
       now: now(),
       characterCreatedAt: (id) => characterCreatedAt.get(id) ?? now(),
+      ...(readPipelines ? { pipelines: readPipelines() } : {}),
     });
     return JSON.stringify(snapshot);
   };
@@ -175,6 +193,9 @@ export function createWorldPersister(options: WorldPersisterOptions): WorldPersi
       writeNow();
       unsubscribe?.();
       unsubscribe = null;
+    },
+    notifyExternalChange(): void {
+      schedule();
     },
     get pending(): boolean {
       return timer !== null;

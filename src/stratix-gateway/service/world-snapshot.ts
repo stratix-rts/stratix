@@ -32,6 +32,13 @@
 
 import { MISSION_PHASES as MISSION_PHASES_FROM_ENGINE } from '@stratix/task-engine';
 
+// @since task_1798220727984_47：有序管线随档（类型与上限常量单源 = core/mission/mission-pipeline.ts）。
+import {
+  MAX_PIPELINES,
+  MAX_PIPELINE_SEGMENTS,
+  type MissionPipeline,
+  type MissionPipelineSegmentStatus,
+} from '../../core/mission';
 import {
   recordToCharacterView,
   type RestoreInjection,
@@ -75,6 +82,13 @@ export interface WorldSnapshot {
   readonly missions: readonly MissionView[];
   /** 角色名册（形状 = 既有 SQLite 角色记录，本文件不另立一套）。 */
   readonly characters: readonly PersistedCharacterRecord[];
+  /**
+   * **有序任务管线**（可选段，@since task_1798220727984_47）—— 管线是编排层，
+   *   不进 WorldState（广播面零变化），但计划本身要跨重启还在：
+   *   老档缺键 = 没排过管线，行为与过去一致（纯加键，不升 WORLD_SNAPSHOT_VERSION，
+   *   与 schema v18 角色模型绑定随档同一先例）。
+   */
+  readonly pipelines?: readonly MissionPipeline[];
 }
 
 /** 恢复结果（供启动日志与测试断言用）。 */
@@ -105,6 +119,12 @@ export interface BuildWorldSnapshotInput {
    *   这个值只能由**持有者**（落盘方）一路带着，不能每次现编。
    */
   readonly characterCreatedAt: (characterId: string) => number;
+  /**
+   * **有序任务管线**（可选，@since task_1798220727984_47）—— 由调用方（落盘件）经
+   *   manager 的窄口取（管线集合不在 WorldState 里，本模块不认识 manager）。
+   * 缺省 / 空数组：快照不带 pipelines 键（老档零变化）。
+   */
+  readonly pipelines?: readonly MissionPipeline[];
 }
 
 /** 活的状态 → 快照（纯函数）。 */
@@ -113,6 +133,16 @@ export function buildWorldSnapshot(input: BuildWorldSnapshotInput): WorldSnapsho
     version: WORLD_SNAPSHOT_VERSION,
     savedAt: input.now,
     missions: input.state.missions.map(toMissionRecord),
+    // 管线随档（@since task_1798220727984_47）：纯浅拷贝（免得 JSON 里出现共享引用被
+    //   后续写入者误改）；空集合不写键 —— 老档形状零变化。
+    ...(input.pipelines && input.pipelines.length > 0
+      ? {
+          pipelines: input.pipelines.map((pipeline) => ({
+            ...pipeline,
+            segments: pipeline.segments.map((segment) => ({ ...segment })),
+          })),
+        }
+      : {}),
     characters: input.state.characters.map((character) => ({
       id: character.id,
       name: character.name,
@@ -202,6 +232,48 @@ export function parseWorldSnapshot(raw: unknown): WorldSnapshot | null {
     characters: characters
       .map(parseCharacterRecord)
       .filter((c): c is PersistedCharacterRecord => c !== null),
+    // 管线随档（宽容解析）：缺键 / 不是数组 = 没有管线段（老档零变化）；
+    //   单条脏（id 空 / 段形状不对）整条丢，不拖垮整档。
+    ...(Array.isArray(obj.pipelines)
+      ? { pipelines: obj.pipelines.map(parsePipelineRecord).filter((p): p is MissionPipeline => p !== null) }
+      : {}),
+  };
+}
+
+/**
+ * 解析单条管线记录（@since task_1798220727984_47，脏 → null 整条丢弃）。
+ *
+ * 宽容口径（与 parseMissionRecord 同一纪律）：id 必须非空字符串；段必须是
+ *   { missionId: 非空字符串, status: 三值词表之一 }；时间戳缺省 0（老档 / 倒档不因它废整条）；
+ *   段数截到 MAX_PIPELINE_SEGMENTS、条数截到 MAX_PIPELINES（有界纪律：坏档不许撑爆内存）。
+ */
+function parsePipelineRecord(raw: unknown): MissionPipeline | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+  if (id.length === 0) return null;
+  if (!Array.isArray(obj.segments)) return null;
+  const statuses: readonly MissionPipelineSegmentStatus[] = ['pending', 'active', 'done'];
+  const segments = obj.segments
+    .map((entry): { missionId: string; status: MissionPipelineSegmentStatus } | null => {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
+      const seg = entry as Record<string, unknown>;
+      const missionId = typeof seg.missionId === 'string' ? seg.missionId.trim() : '';
+      const status = statuses.includes(seg.status as MissionPipelineSegmentStatus)
+        ? (seg.status as MissionPipelineSegmentStatus)
+        : null;
+      if (missionId.length === 0 || !status) return null;
+      return { missionId, status };
+    })
+    .filter((s): s is { missionId: string; status: MissionPipelineSegmentStatus } => s !== null)
+    .slice(0, MAX_PIPELINE_SEGMENTS);
+  if (segments.length === 0) return null;
+  return {
+    id,
+    ...(typeof obj.title === 'string' && obj.title.length > 0 ? { title: obj.title } : {}),
+    segments,
+    createdAt: Number(obj.createdAt ?? 0) || 0,
+    updatedAt: Number(obj.updatedAt ?? 0) || 0,
   };
 }
 

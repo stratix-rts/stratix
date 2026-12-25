@@ -443,6 +443,13 @@ export type McpErrorCode =
   | 'program_not_climbing'
   | 'program_evidence_unreadable'
   /**
+   * 有序管线两码（@since task_1798220727984_47 · mission_1798216997307_33）——
+   * 排在 program 三码之后、dualtrack_rejected 之前（不碰 fanout_blocked 紧贴 internal_error
+   * 的既有段序契约，照 dualtrack_rejected 的插入位置先例）。
+   */
+  | 'pipeline_not_found'
+  | 'pipeline_rejected'
+  /**
    * 扇出闸拦截（SAC W1 · PLATFORM-DESIGN §3.4）：带 parent 的任务入队时，任务树深度或
    * 每层活跃并发超上限，入队被拒。
    * why 单列一码而不并进 task_capacity_exceeded：容量是「副本里任务条数到顶」（等一等就能入），
@@ -1667,6 +1674,19 @@ export interface McpHost {
    */
   readonly programService?: ProgramMcpPort;
   /**
+   * **有序任务管线**（@since task_1798220727984_47）—— `stratix_pipeline_create` /
+   *   `stratix_pipeline_query` / `stratix_pipeline_advance` 的唯一落点。
+   *
+   * why 是端口：管线注册表在 mission manager **实例**里（不在 WorldState —— 广播面零变化），
+   *   工具层不认识 manager ⇒ 走窄口（照 programService 同款纪律）。
+   * why 直指 MissionManager 的三口（Pick 窄口）：管线判据单源在 core
+   *   （core/mission/mission-pipeline.ts），MCP 层只做形状翻译 —— 不另立一份服务面。
+   *
+   * 缺省 = 本进程没有管线写面（stdio 等宿主 / 夹具没挂）⇒ 工具如实报 internal_error
+   *   （带 hint：用 gateway 宿主重试），绝不回一份「管线列表为空」冒充「真没有管线」。
+   */
+  readonly missionPipelines?: MissionPipelineMcpPort;
+  /**
    * 副驾事件档案的追加口（SAC D11 管线；W1 扇出闸用）—— 拦下的入队发一份 `fanout_blocked`
    * 事件包，落 `<dataDir>/copilot-events.jsonl`（`GET /api/copilot-events` 读同一份）。
    *
@@ -1792,6 +1812,16 @@ export type GoalMcpPort = Pick<GoalService, 'describeGoal' | 'proposeGoal' | 'ad
 export type ProgramMcpPort = Pick<
   ProgramService,
   'createProgram' | 'describeProgram' | 'advanceProgram'
+>;
+
+/**
+ * 有序管线暴露给 MCP 层的最小面（@since task_1798220727984_47）：结构上就是 core
+ *   MissionManager 的三口（create / query / advance）—— 判据单源在 core，MCP 层只做翻译；
+ *   export/import 是持久化面（落盘件）的口，**不进 MCP 端口**（工具面三件，与 program 同款纪律）。
+ */
+export type MissionPipelineMcpPort = Pick<
+  MissionManager,
+  'createPipeline' | 'listPipelines' | 'getPipeline' | 'advancePipeline'
 >;
 
 /**

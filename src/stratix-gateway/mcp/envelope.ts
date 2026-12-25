@@ -257,6 +257,19 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: true,
     hint: 'details.ref 是读不了的文件：确认路径存在且可读；人审证据要是一份顶层带布尔 passed 的 JSON（可选 at 毫秒时间戳）',
   },
+  // 有序管线（task_1798220727984_47 · mission_1798216997307_33）：目录插入位置照 dualtrack_rejected
+  // 的先例 —— 排在 program 三码之后、扇出闸码之前，不碰「fanout_blocked 紧贴 internal_error」
+  // 的既有段序契约（registry.test.ts 钉住的顺序不被本单顶歪）。
+  pipeline_not_found: {
+    message: '管线不存在',
+    retryable: false,
+    hint: 'pipeline id 是 stratix_pipeline_create 建档回执里的那一个：确认 pipeline_id 没写错；stratix_pipeline_query 不带 pipeline_id 可查现存清单',
+  },
+  pipeline_rejected: {
+    message: '建管线被拒：计划不合法',
+    retryable: false,
+    hint: '按 details.issues 逐条改：mission_ids 为空 / 超过单管线上限 16 段 / 含不在册的编组任务（先 stratix_mission_create 建单再排管线）',
+  },
   // 方案双轨（task_1797188373044_1）：目录里的**新码不贴着 internal_error 插** ——
   // 既有段序钉住「fanout_blocked 紧贴 internal_error 之前」（pull-result.test.ts），
   // 插在中间会把那条契约顶歪；本码排在 program 三码之后、扇出闸码之前，两头都不碰。

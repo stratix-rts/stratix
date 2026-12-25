@@ -130,7 +130,16 @@ import {
   type ReconcileReportSnapshot,
 } from './mcp/reconcile-report';
 import { buildToolRegistry } from './mcp/registry';
-import { createDefaultMcpServer, DEFAULT_MCP_TOOLS, JSON_RPC_ERRORS, jsonRpcError } from './mcp/server';
+import {
+  createDefaultMcpServer,
+  createMcpServer,
+  DEFAULT_MCP_TOOLS,
+  JSON_RPC_ERRORS,
+  jsonRpcError,
+} from './mcp/server';
+// 有序管线三件工具（@since task_1798220727984_47）：server.ts 不在本单合同内 ⇒
+//   注册表在组合根自装（DEFAULT 清单 + 管线三件拼成 /mcp 端点的注册表）。
+import { PIPELINE_MCP_TOOLS } from './mcp/tools/pipeline';
 import { resolveBuildId } from './mcp/server-version';
 import { MAX_REFERENCE_FILE_BYTES, MAX_REFERENCE_FILES_TOTAL_BYTES } from './mcp/tools/task';
 import { resolveMcpAuthConfig, type McpAuthConfig } from './mcp/transport/bearer-auth';
@@ -1256,7 +1265,10 @@ export async function startGatewayService(
   //   公共端点与副驾端点挂同一个取值器（事实只有一份，两个 host 各持一份引用）。
   let mcpToolCountCache: number | null = null;
   const mcpServerIdentity = () => {
-    if (mcpToolCountCache === null) mcpToolCountCache = buildToolRegistry(DEFAULT_MCP_TOOLS).size;
+    // 件数口径与 /mcp 端点的实际注册表一致（DEFAULT + 管线三件）—— serverIdentity 不许撒谎
+    //   （世界快照的 server.tool_count 是外部 agent 的发现面）。
+    if (mcpToolCountCache === null)
+      mcpToolCountCache = buildToolRegistry([...DEFAULT_MCP_TOOLS, ...PIPELINE_MCP_TOOLS]).size;
     return {
       buildId: resolveBuildId(process.env, runtimeIdentity.commit),
       startedAt: runtimeIdentity.startedAt,
@@ -1362,9 +1374,17 @@ export async function startGatewayService(
     // 项目注册表（@since task_1797345040499_19）：项目域四件工具的落点。
     //   公共端点与副驾端点**同一个实例** —— 同一把尺子（副驾要能纳管新仓库）。
     projectRegistry,
+    // 有序管线口（@since task_1798220727984_47）：三件管线工具（create / query / advance）的落点
+    //   —— 窄口直指 mission manager（判据单源在 core，MCP 层只做形状翻译）。
     // 服务端版本发现口（@since task_1797448002857_5）：公共端点与副驾端点同一个取值器。
     serverIdentity: mcpServerIdentity,
-  }), ...runReceiptPorts };
+  }),
+  // 有序管线口（@since task_1798220727984_47）：三件管线工具（create / query / advance）的落点
+  //   —— 窄口直指 mission manager（判据单源在 core，MCP 层只做形状翻译）。走展开注而不是
+  //   CoreMcpHostOptions：context.ts 不在本单合同内（options 形状改不了），McpHost 可选键
+  //   展开等价（缺省宿主不挂这个键 ⇒ 工具如实报 internal_error 的口径不变）。
+  ...{ missionPipelines: service.mission },
+  ...runReceiptPorts };
   const copilotMcpHost = { ...createCoreMcpHost({
     store: service.store,
     taskResults,
@@ -1480,7 +1500,13 @@ export async function startGatewayService(
   app.use('/mcp/copilot', createMcpHttpRouter(createAtlasCopilotMcpServer(copilotMcpHost, {
     observe: (event) => booted.copilotSession?.recordMcpCall(event),
   }), mcpRouterOptions));
-  app.use('/mcp', createMcpHttpRouter(createDefaultMcpServer(mcpHost), mcpRouterOptions));
+  // /mcp 端点注册表自装（@since task_1798220727984_47）：server.ts 不在本单合同内 ⇒
+  //   createDefaultMcpServer（只装 DEFAULT 清单）换 createMcpServer + 显式注册表
+  //   （DEFAULT + 管线三件）。行为等价：createDefaultMcpServer 本就是这两行的封装。
+  //   why 单行字面量（R2 · task_1798224451212_60）：REST 面契约测试
+  //   （tests/contract/rest-face.test.ts）用静态正则读挂载字面量 `app.use('…')`，
+  //   折行会让 /mcp 从「挂载面」里静默消失（全量 jest 实证红）。
+  app.use('/mcp', createMcpHttpRouter(createMcpServer({ host: mcpHost, registry: buildToolRegistry([...DEFAULT_MCP_TOOLS, ...PIPELINE_MCP_TOOLS]) }), mcpRouterOptions));
 
   // 注册路由
   // （全局 body 解析器挂在 /mcp 之后：MCP 自己解析，其余路由仍吃这一份 5mb 解析器）
