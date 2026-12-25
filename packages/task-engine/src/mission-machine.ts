@@ -101,10 +101,22 @@ export type MissionAction =
    *   running 且零挂载」）：「名下有没有未结算的挂载任务」属于任务账，相位机不知道
    *   tasks —— 这道守门由 core/mission/manager.ts（findUnsettledMissionTasks）喂事实
    *   （mountedTaskCount），裁决表单一出处 = missionWithdrawDecision。
-   * why 不与 cancel 混：cancel 是叫停（→ cancelled 留墓碑，不可逆），本动作是
-   *   **可逆**回退（回 pending 可再次 confirm，不产生终态历史）。
+   * why 不与 cancel 混：cancel 是叫停（→ cancelled 留墓碑，不可逆），本动作在
+   *   confirmed / running 上是**可逆**回退（回 pending 可再次 confirm，不产生终态历史）。
+   *
+   * pending 分支（@since task_1798201273578_35）：**建单后未派工**的编组单也能撤 ——
+   *   pending + 零挂载 ⇒ 撤单留墓碑（pending → cancelled，既有终态词，词表不加字）。
+   *   why pending 也要能撤：pending 相位上「父会话代跑」的纯报告类单没有任何挂载凭据
+   *   （口径 B：pending 的编组任务不可被挂 mission_id 角色 ⇒ 零挂载 = 从未派工），
+   *   而 complete 只认 awaiting_review ⇒ 这条单既关不掉、也撤不回，是**死路**；旧口径
+   *   逼父会话「confirm 占 WIP 再 withdraw」两步绕（两步回原地，等于没走）。
+   *   why 落 cancelled 而非 pending：pending 上没有「决定」可收（确认都没发生过）⇒
+   *   撤回它 = 撤单本身；相位不动（pending → pending）等于什么都没发生（complete 仍拒、
+   *   工具仍拒）⇒ 死路照旧。cancelled 是既有终态词（墓碑：这条单建了但从未派工、被撤了）。
+   *   why 不动 confirmed / running / awaiting_review 的既有语义：两处落点各自既有，
+   *   本分支只给「pending 且零挂载」多开一个口。
    */
-  | { type: 'withdraw-confirm'; /** 名下未结算挂载任务数（running 相位要事实才裁决；缺省 0 —— confirmed 用例零改动）。 */
+  | { type: 'withdraw-confirm'; /** 名下未结算挂载任务数（running / pending 相位要事实才裁决；缺省 0 —— confirmed 用例零改动）。 */
       mountedTaskCount?: number }
   /**
    * `harvest-complete` —— pending → done（@since task_1797829722931_18 收割收尾）。
@@ -150,21 +162,28 @@ export type MissionWithdrawDecision = 'yes' | 'no';
  *   没有可重派的对象）又撤不回（相位不对），白占在制名额。裁决表收窄为：
  *
  * - `confirmed` → `yes`（既有口径，与挂载无关 —— manager 的挂载守门另行拦截）；
- * - `running` 且 `mountedTaskCount === 0` → `yes`（派单从未落地：没有活儿在跑，
+ * - `pending` 且 `mountedTaskCount === 0` → `yes`（@since task_1798201273578_35：建单后
+ *   未派工 —— 口径 B 下 pending 的编组任务不可被挂 mission_id 角色 ⇒ 零挂载 = 从未派工；
+ *   这类单 complete 只认 awaiting_review ⇒ 撤不回就是死路，撤单是它唯一的出口）；
+ * - `running` 且 `mountedTaskCount === 0` → `yes`（既有口径：派单从未落地：没有活儿在跑，
  *   回退不叫停任何工作 —— 与 defer 的 running→pending 同一条既有回退边）；
  * - `running` 且有挂载 → `no`（已开工的活儿不跟着回退，归 halt / 孤儿级联收尾的领地）；
- * - 其余相位 → `no`（pending 没确认过可撤；awaiting_review / 终态各有各的收口）。
+ * - `pending` 且有挂载 → `no`（@since task_1798201273578_35：与 running 同一条纪律 ——
+ *   名下有活儿就不许撤，挂载守门在 manager（拒绝码 withdraw-mount-not-settled））；
+ * - 其余相位 → `no`（draft 没确认过可撤；awaiting_review / 终态各有各的收口）。
  *
  * why 判据进相位机而事实由 manager 喂：相位机不知道 tasks，但**迁移规则**（running 什么时候
  *   可回退）必须单一出处 —— manager 只喂数字不另写规则，工具层一条命令不改。
- * why 缺事实按 `no`：running 上「没喂 mountedTaskCount」按账未结算处理 —— 宁拒不放（fail-closed），
- *   与「受控放行必须有意喂事实」同一纪律；confirmed 不看事实，既有调用点零改动。
+ * why 缺事实按 `no`：running / pending 上「没喂 mountedTaskCount」按账未结算处理 ——
+ *   宁拒不放（fail-closed），与「受控放行必须有意喂事实」同一纪律；confirmed 不看事实，
+ *   既有调用点零改动。
  */
 export function missionWithdrawDecision(input: {
   readonly phase: MissionPhase;
   readonly mountedTaskCount?: number;
 }): MissionWithdrawDecision {
   if (input.phase === 'confirmed') return 'yes';
+  if (input.phase === 'pending') return (input.mountedTaskCount ?? -1) === 0 ? 'yes' : 'no';
   if (input.phase === 'running') return (input.mountedTaskCount ?? -1) === 0 ? 'yes' : 'no';
   return 'no';
 }
@@ -926,19 +945,29 @@ export function applyMissionAction(current: MissionView, action: MissionAction):
       if (current.phase !== 'awaiting_review') return reject(current);
       return move(current, 'done');
     }
-    // confirmed → pending（@since mission_1797317009199_101）：受控回退 —— 收回「已确认」的
-    //   决定，任务回到待确认（可再次 confirm，不产生终态）。裁决表单一出处
+    // confirmed / running（零挂载）→ pending（@since mission_1797317009199_101）：受控回退 ——
+    //   收回「已确认」的决定，任务回到待确认（可再次 confirm，不产生终态）。裁决表单一出处
     //   missionWithdrawDecision（@since task_1797796910300_1）：confirmed 一律可撤；
     //   running 且零挂载可撤（confirm 是 decide+start 合并迁移 —— start 被车道熔断拒后
     //   decide 已生效，编组任务停在 running 且名下零挂载，旧口径既派不出又撤不回）；
-    //   其余一律非法迁移（pending 上本来就没确认过；running 背后有活儿，回退属于叫停 /
-    //   撤掉的领地）。挂载事实由 manager 喂（findUnsettledMissionTasks 的计数）——相位机
-    //   不知道 tasks，manager 不另写相位规则。
+    //   其余一律非法迁移（running 背后有活儿，回退属于叫停 / 撤掉的领地）。挂载事实由
+    //   manager 喂（findUnsettledMissionTasks 的计数）——相位机不知道 tasks，manager 不另写
+    //   相位规则。
+    //
+    // pending（零挂载）→ cancelled（@since task_1798201273578_35）：建单后未派工的编组单
+    //   直接撤单 —— 这条单没有「决定」可收（确认都没发生过），撤回它就是撤单本身 ⇒ 落在
+    //   既有 cancelled 相位（墓碑：建了但从未派工、被撤了），相位词表不加字。
+    //   why 不是 pending → pending：相位不动 = 什么都没发生（complete 仍 illegal-transition、
+    //   工具仍拒）⇒ 死路照旧；撤单要有落点。
+    //   why 不是 done：done 认「复核后的显式关单」（complete 动作 + 关单守门：需求门 /
+    //   交付血统门）—— 撤回不该绕开那套门。
+    //   why 不动 confirmed / running / awaiting_review 的既有语义：两处落点各自既有，
+    //   本分支只给「pending 且零挂载」多开一个口。
     case 'withdraw-confirm': {
       if (missionWithdrawDecision({ phase: current.phase, mountedTaskCount: action.mountedTaskCount }) !== 'yes') {
         return reject(current);
       }
-      return move(current, 'pending');
+      return move(current, current.phase === 'pending' ? 'cancelled' : 'pending');
     }
     // pending → done（@since task_1797829722931_18 收割收尾）：交付已并回基线血统的
     //   编组任务直接关单 —— 与 withdraw-confirm 同一形状（受控动作 + 单源判据喂事实）。

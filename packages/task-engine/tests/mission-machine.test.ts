@@ -469,6 +469,8 @@ describe('terminal mission blocks mission_id task mount', () => {
 
 // mission_1797317009199_101（确认撤回）：confirmed → pending 的受控回退 —— 相位机只认 confirmed，
 // 「名下有没有未结算的挂载任务」这道守门在 manager 层（相位机不知道 tasks）。
+// @since task_1798201273578_35：裁决表加 pending 分支 —— pending 且**零挂载**（建单后未派工）
+//   ⇒ 直接撤单（pending → cancelled，留墓碑）；pending 有挂载 / 缺事实仍拒（fail-closed）。
 describe('withdraw-confirm rewinds confirmed -> pending', () => {
   it('moves confirmed back to pending (no new phase value, reversible edge)', () => {
     const confirmed = missionAt('confirmed');
@@ -477,9 +479,41 @@ describe('withdraw-confirm rewinds confirmed -> pending', () => {
     expect(step.error).toBeUndefined();
     // 落点必须是既有 pending 相位 —— 词表一个字没加。
     expect(step.next.phase).toBe('pending');
+    // task_1798201273578_35：confirmed 的既有语义**不回归** —— 撤回确认仍是可逆回退
+    // （回 pending、可再次 confirm、不留终态墓碑），不被 pending 分支的撤单语义带跑。
+    expect(isTerminalPhase(step.next.phase)).toBe(false);
     // 其余字段原样保留（回退不是重置：检查点 / 预算 / 标签都还在）。
     expect(step.next.id).toBe(confirmed.id);
     expect(step.next.unitIds).toEqual(confirmed.unitIds);
+  });
+
+  it('task_1798201273578_35: pending + zero mounted tasks can be withdrawn (建单后未派工 → 撤单留墓碑)', () => {
+    // 死路（真机：mission_1798087854415_7 一类纯报告类单）：pending 相位上「父会话代跑」的
+    // 编组单没有任何挂载凭据（口径 B：pending 的编组任务不可被挂 mission_id 角色 ⇒ 零挂载
+    // = 从未派工），而 complete 只认 awaiting_review ⇒ 旧口径下既关不掉、也撤不回，
+    // 逼父会话「confirm 占 WIP 再 withdraw」两步绕（两步回原地，等于没走）。
+    const pending = missionAt('pending');
+    const step = applyMissionAction(pending, { type: 'withdraw-confirm', mountedTaskCount: 0 });
+    expect(step.changed).toBe(true);
+    expect(step.error).toBeUndefined();
+    // 落点是**既有** cancelled 相位（墓碑：这条单建了但从未派工、被撤了）—— 词表一个字没加。
+    expect(step.next.phase).toBe('cancelled');
+    expect(isTerminalPhase(step.next.phase)).toBe(true);
+    // 撤单不是重置：brief / 名单 / 检查点都原样保留（留痕得住来龙去脉）。
+    expect(step.next.id).toBe(pending.id);
+    expect(step.next.unitIds).toEqual(pending.unitIds);
+  });
+
+  it('task_1798201273578_35: pending with mounted tasks stays put (名下有活儿不许撤)', () => {
+    // 与 running 同一条纪律：已开工的活儿不跟着撤；有挂载（含缺省 = 没喂事实）一律非法迁移。
+    for (const mountedTaskCount of [1, 3, undefined]) {
+      expect(
+        applyMissionAction(missionAt('pending'), { type: 'withdraw-confirm', mountedTaskCount })
+      ).toMatchObject({ changed: false, error: 'illegal-transition' });
+    }
+    // 相位纹丝不动（拒了就是拒了，不半途改相位）。
+    const rejected = applyMissionAction(missionAt('pending'), { type: 'withdraw-confirm', mountedTaskCount: 2 });
+    expect(rejected.next.phase).toBe('pending');
   });
 
   it('task_1797796910300_1: rewinds a running mission with zero mounted tasks back to pending', () => {
@@ -505,7 +539,9 @@ describe('withdraw-confirm rewinds confirmed -> pending', () => {
     }
   });
 
-  it('rejects withdraw-confirm everywhere except confirmed and zero-mount running', () => {
+  it('rejects withdraw-confirm on every other phase (pending needs the explicit zero-mount fact)', () => {
+    // pending 分支（@since task_1798201273578_35）只认「有意喂事实的零挂载」——
+    //   这里没喂 mountedTaskCount ⇒ 按「账未结算」处理（fail-closed）⇒ 仍是非法迁移。
     for (const phase of ['draft', 'pending', 'awaiting_review', 'done', 'cancelled'] as const) {
       expect(applyMissionAction(missionAt(phase), { type: 'withdraw-confirm' })).toMatchObject({
         changed: false,
@@ -522,8 +558,12 @@ describe('withdraw-confirm rewinds confirmed -> pending', () => {
     expect(missionWithdrawDecision({ phase: 'running', mountedTaskCount: 0 })).toBe('yes');
     expect(missionWithdrawDecision({ phase: 'running', mountedTaskCount: 1 })).toBe('no');
     expect(missionWithdrawDecision({ phase: 'running' })).toBe('no');
+    // pending 只认零挂载（建单后未派工，@since task_1798201273578_35）；同样 fail-closed。
+    expect(missionWithdrawDecision({ phase: 'pending', mountedTaskCount: 0 })).toBe('yes');
+    expect(missionWithdrawDecision({ phase: 'pending', mountedTaskCount: 1 })).toBe('no');
+    expect(missionWithdrawDecision({ phase: 'pending' })).toBe('no');
     // 其余相位不认。
-    for (const phase of ['draft', 'pending', 'awaiting_review', 'done', 'cancelled'] as const) {
+    for (const phase of ['draft', 'awaiting_review', 'done', 'cancelled'] as const) {
       expect(missionWithdrawDecision({ phase })).toBe('no');
     }
   });
