@@ -2052,3 +2052,64 @@ worker 在 world 仓里 touch / ls / rm 全都做得到，而**交付信封里 `
   `runtime.test.ts`、`mission-channel-reassign.test.ts`；
 - 既有血统留痕契约：`src/core/mission/__tests__/mission-lineage-settle-fallback.test.ts`
   （「零噪声留痕」口径要同步放开）。
+
+## 派单合同的凭据预置（task_1798201285815_37 · mission_1798090688666_26）
+
+### 一、为什么要有这条机制
+
+2026-12-24 实证（task_1798089642906_4，可灵 I2I 单）：SPEC 里写「cp -a ~/.kling/. .kling-home/」，
+worker 的执行守则禁止用 shell 读/复制敏感凭据 ⇒ **开工 3 分钟即 blocking question** ——
+凭据得由派单面替 worker 备好，worker 只管用。
+
+补充实证（同族 task_1798089642906_4 / _19 / _11）：凭据目录会被 worker 的 WIP 快照
+**卷进交付 commit** ⇒ 预置必须同时默认排除 git 追踪。
+
+### 二、合同形状（值永不进合同）
+
+派单合同（工作区 spec）新增**可选**字段 `credentials`，每项两条引用：
+
+```jsonc
+{ "credentials": [ { "source": "/home/u/.kling", "dest": ".kling-home" } ] }
+```
+
+- `source` —— 凭据源**路径**（主机绝对路径；文件或目录），或 file 型的 SecretRef 引用
+  （`{"kind":"file","path":"…"}`）；`env` / `exec` / `store` 三种 kind 不指向路径 ⇒ 派单面零副作用拒收。
+- `dest` —— 任务 worktree 内的**相对路径**（禁绝对路径 / `..` / `.git` 段 ⇒ 逃不出 worktree）。
+- **值不进合同**：条目里出现 `value` / `secret` / `content` 之类键一律拒收（机器执行，不是靠人记）。
+
+缺省（没有 `credentials`）⇒ **零行为差异**：不碰文件系统、不碰 git。
+
+### 三、网关侧怎么落（worktree 准备相位）
+
+网关（service 进程）在**工作区准备相位**、worker 开跑之前：
+
+1. 复制 `source` → `worktree/dest`（目录整棵树复制；文件落 **0600**、目录落 0700；
+   源里的符号链接不解析不跟随，直接拒）；
+2. 把 `dest` 写进 git 真正认的 **exclude 文件** ⇒ 交付 commit 与 WIP 快照里**零凭据文件**；
+3. **fail-fast**：源不存在 / 复制失败 / dest 越权 / 排除写不进去 ⇒ prepare 失败 ⇒ **任务不派出**
+   （宁可不开工，也不让 worker 撞「凭据没备好」）。
+
+排除面为什么不是 `.gitignore`：`.gitignore` 是**被跟踪的文件**，改它会进交付面；
+`.git/info/exclude` 才是 git 自己的本地排除面。worktree 里 `.git` 是文件（`gitdir: …`），
+git 只认**共用 git 目录**里的 `info/exclude`（本机实测：写 per-worktree 那份不生效）。
+
+落地位置（网关层）：
+- 合同类型与校验：`src/stratix-gateway/mcp/types.ts`（`TaskCredentialPreset` / `parseTaskCredentialPresets`）；
+- 复制 + 权限 + 排除 + 接线：`src/stratix-gateway/agent/AgentOrchestrationService.ts`
+  （`applyCredentialPresets` / `withCredentialPresetLifecycle`）；
+- 组合根接线：`src/stratix-gateway/service/task-execution.ts`（工作区托管器套一层预置）。
+
+### 四、与「预置目录登记」（presetPaths）的关系
+
+`presetPaths`（task_1798177939438_15）管的是**交付面**：预置目录不计入交付物、不进集成分支。
+本单管的是**git 面**：预置目录不进 git 索引。两个闸门互补，缺一不可：
+只有交付面排除 ⇒ 凭据仍可能被 worker 的 WIP 快照 commit 进去；
+只有 git 排除 ⇒ 交付审计仍会把预置目录算成「越界改动」。
+
+### 五、已知缺口（如实记）
+
+派单受理面（`stratix_task_assign` / `stratix_task_dispatch` 读 `workspace` 参数并落任务记录）
+**不在本单写范围内** ⇒ 合同里带 `credentials` 的**入参接线**尚未落地。
+机制侧已就位：合同字段的形状与校验、网关侧预置（复制 / 0600 / git 排除 / fail-fast）齐备，
+派单面只要在读 `workspace` 时把 `credentials` 带上（`parseTaskCredentialPresets` 现成），
+其余链路无需改动（任务记录的 `workspace` 是整段透传，运行期读得到该字段）。

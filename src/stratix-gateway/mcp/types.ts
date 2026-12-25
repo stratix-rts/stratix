@@ -798,6 +798,149 @@ export type ExtraRepoBaselineCapture = (input: {
   readonly declarations?: readonly ExtraRepoScopeDeclaration[];
 }) => Promise<void>;
 
+// ============================================================================
+// 凭据预置（@since task_1798201285815_37 · mission_1798090688666_26）
+// ============================================================================
+
+/**
+ * 凭据源 —— 合同里只允许出现**引用**（从哪拿），值永不进合同。
+ *
+ * 两种形状（SPEC：「SecretRef 解析或主机路径」）：
+ *   - 字符串 = 主机绝对路径（文件或目录）；
+ *   - `{kind:'file', path}` = SecretRef 的 file 形状（**只指向路径**；env / exec / store
+ *     三种 kind 不指向路径 ⇒ 派单面拒收，理由见 parseTaskCredentialPresets）。
+ */
+export type TaskCredentialSource = string | { readonly kind: 'file'; readonly path: string };
+
+/**
+ * 凭据预置条目 —— 合同里只允许出现**引用**（从哪拿 / 放哪），**值永不进合同**。
+ *
+ * why 值不进合同（红线）：合同文本会进任务记录、进 worker 的 prompt、进日志与战报 ——
+ *   凭据值一旦落进这些面，撤销成本从「换一个文件」变成「轮换密钥」。
+ *   实证（2026-12-24 task_1798089642906_4，可灵 I2I 单）：SPEC 里写
+ *   「cp -a ~/.kling/. .kling-home/」之后，worker 的执行守则禁止用 shell 读/复制敏感凭据
+ *   ⇒ 开工 3 分钟即 blocking question —— 派单面得替 worker 把凭据**备好**，而不是让 worker 去拿。
+ *
+ * 口径：
+ *   - `source` = 凭据源**路径**（主机绝对路径；文件或目录）—— 网关侧复制，worker 不碰；
+ *   - `dest` = 任务 worktree 内的**相对路径**（禁绝对路径 / `..` / `.git` 段 ⇒ 逃不出 worktree）；
+ *   - 除 `source` / `dest` 外的键一律拒收（`value` / `secret` / `content` …）——
+ *     值只走文件系统，不走合同文本。
+ */
+export interface TaskCredentialPreset {
+  /** 凭据源（主机绝对路径，或 file 型的 SecretRef 引用）。值本身永不进合同。 */
+  readonly source: TaskCredentialSource;
+  /** 目标相对路径（任务 worktree 内；禁绝对路径 / `..` / `.git` 段）。 */
+  readonly dest: string;
+}
+
+/** 合同面读凭据预置清单的结论（缺省 = 不预置 ⇒ 零行为差异）。 */
+export type TaskCredentialPresetParseResult =
+  | { readonly ok: true; readonly presets: readonly TaskCredentialPreset[] }
+  | { readonly ok: false; readonly error: string };
+
+/** 凭据预置条目数上限（合同规模有界：与 allowedPaths 的量级同口径）。 */
+export const MAX_TASK_CREDENTIAL_PRESETS = 16;
+
+/** 凭据预置条目只允许这两个键 —— 值键一律拒收（值不进合同）。 */
+const CREDENTIAL_PRESET_ALLOWED_KEYS: ReadonlySet<string> = new Set(['source', 'dest']);
+
+/** dest 禁用的段（`..` 逃出 worktree；`.git` 篡改 git 元数据）。 */
+const CREDENTIAL_PRESET_FORBIDDEN_SEGMENTS: ReadonlySet<string> = new Set(['..', '.git']);
+
+/**
+ * 归一凭据源（主机路径 或 file 型 SecretRef）。
+ *
+ * why 只收这两种：预置要**复制一份文件/目录树**进 worktree ⇒ 源必须是路径。
+ *   SecretRef 的 `env`（环境变量名）/ `exec`（命令）/ `store`（存储键）都不指向路径 ——
+ *   派单面给出这三种形状时**零副作用拒收**（不猜、不落回退），理由写进错误文案。
+ */
+function normalizeCredentialSource(
+  raw: unknown,
+): { ok: true; value: TaskCredentialSource } | { ok: false; error: string } {
+  if (typeof raw === 'string') {
+    if (raw.trim().length === 0) return { ok: false, error: 'source 必须是非空字符串' };
+    if (!raw.startsWith('/')) return { ok: false, error: 'source 必须是主机绝对路径' };
+    return { ok: true, value: raw };
+  }
+  if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+    const record = raw as Record<string, unknown>;
+    if (record.kind === 'file') {
+      const path = record.path;
+      if (typeof path !== 'string' || path.trim().length === 0) {
+        return { ok: false, error: 'source 的 file 形状必须带非空 path' };
+      }
+      if (!path.startsWith('/')) return { ok: false, error: 'source 的 file 形状必须带主机绝对路径' };
+      return { ok: true, value: { kind: 'file', path } };
+    }
+    return {
+      ok: false,
+      error: 'source 只支持主机绝对路径或 file 型 SecretRef（env / exec / store 不指向路径）',
+    };
+  }
+  return { ok: false, error: 'source 必须是主机绝对路径或 file 型 SecretRef' };
+}
+
+/**
+ * 读并校验派单合同里的凭据预置清单（`workspace.credentials`）。
+ *
+ * why 校验落在合同面：**零副作用拒收** —— 形状不对就在建单之前拒掉，
+ *   等到 worker 在沙箱里撞「凭据没备好」才暴露，代价是整轮白跑。
+ *
+ * 口径：
+ *   - 缺省 / `null` ⇒ 不预置（返回空清单 ⇒ 网关侧一个字节都不动）；
+ *   - 每项只允许 `source`（主机绝对路径）+ `dest`（worktree 内相对路径）；
+ *   - 别的键 ⇒ 拒收（**值不进合同**这条红线在这里被机器执行，而不是靠人记）。
+ */
+export function parseTaskCredentialPresets(raw: unknown): TaskCredentialPresetParseResult {
+  if (raw === undefined || raw === null) return { ok: true, presets: [] };
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: '凭据预置清单 workspace.credentials 必须是数组' };
+  }
+  if (raw.length > MAX_TASK_CREDENTIAL_PRESETS) {
+    return { ok: false, error: `凭据预置清单超过 ${MAX_TASK_CREDENTIAL_PRESETS} 条上限` };
+  }
+  const presets: TaskCredentialPreset[] = [];
+  for (const [index, item] of raw.entries()) {
+    const at = `凭据预置清单第 ${index + 1} 项`;
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      return { ok: false, error: `${at}必须是对象 {source, dest}` };
+    }
+    const record = item as Record<string, unknown>;
+    for (const key of Object.keys(record)) {
+      if (!CREDENTIAL_PRESET_ALLOWED_KEYS.has(key)) {
+        return {
+          ok: false,
+          error: `${at}含未知键「${key}」（值不进合同：只允许 source / dest）`,
+        };
+      }
+    }
+    const source = record.source;
+    const dest = record.dest;
+    const sourceCheck = normalizeCredentialSource(source);
+    if (!sourceCheck.ok) {
+      return { ok: false, error: `${at}的 ${sourceCheck.error}` };
+    }
+    if (typeof dest !== 'string' || dest.trim().length === 0) {
+      return { ok: false, error: `${at}的 dest 必须是非空字符串` };
+    }
+    if (dest.startsWith('/')) {
+      return { ok: false, error: `${at}的 dest 必须是 worktree 内相对路径（禁绝对路径）` };
+    }
+    const segments = dest.split('/').filter((segment) => segment.length > 0 && segment !== '.');
+    if (segments.length === 0) {
+      return { ok: false, error: `${at}的 dest 不是有效相对路径` };
+    }
+    for (const segment of segments) {
+      if (CREDENTIAL_PRESET_FORBIDDEN_SEGMENTS.has(segment)) {
+        return { ok: false, error: `${at}的 dest 含禁用段「${segment}」（逃逸 / 篡改 git 元数据）` };
+      }
+    }
+    presets.push({ source: sourceCheck.value, dest: segments.join('/') });
+  }
+  return { ok: true, presets };
+}
+
 /** Atlas 全局 MCP 的窄服务面；实现复用 HTTP/Atlas 已有的同一批服务实例。 */
 export interface AtlasMcpHost {
   readonly projection: Pick<AtlasProjectionService, 'snapshot'>;

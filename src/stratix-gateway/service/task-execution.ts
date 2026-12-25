@@ -96,6 +96,7 @@ import {
 import type { TaskManager } from '../../core/task';
 import { isCustomAgentKind } from '../../core/types';
 import { AGENT_KINDS, type AgentKind, type BuiltinAgentKind } from '../../core/types';
+import { withCredentialPresetLifecycle } from '../agent/AgentOrchestrationService';
 
 import { readDeliveryDiscardsSync } from '../mcp/tools/governance';
 
@@ -794,11 +795,14 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
         dataDir,
         ...(deps.logger ? { logger: deps.logger } : {}),
       }),
-    workspaceLifecycle: deps.workspaceLifecycle ?? createNodeTaskWorkspaceLifecycle({
-      dataDir,
-      rescueTaskArtifacts,
-      logger: deps.logger,
-    }),
+    workspaceLifecycle: withCredentialPresetLifecycle(
+      deps.workspaceLifecycle ?? createNodeTaskWorkspaceLifecycle({
+        dataDir,
+        rescueTaskArtifacts,
+        logger: deps.logger,
+      }),
+      { logger: deps.logger },
+    ),
     logger: deps.logger,
     onTransportError: deps.onTransportError,
     notify: deps.notify,
