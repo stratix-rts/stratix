@@ -239,8 +239,9 @@ describe('调度泵接线（StratixService · SAC B05）', () => {
       const pump = service.dispatchPump;
       if (pump === null) throw new Error('夹具前置不成立：泵没起来');
       expect(pump.snapshot()).toMatchObject({ running: true, intervalMs: DEFAULT_PUMP_INTERVAL_MS, ticks: 0 });
-      // 多出来的正好两个：泵的节拍 + 执行环自己的租约巡检（各一个，不多不少）。
-      expect(jest.getTimerCount()).toBe(before + 2);
+      // 多出来的正好三个：泵的节拍 + 执行环自己的租约巡检 + 孤儿收尾巡检（常挂，不随执行现场
+      //   起停 —— task_1798191876454_1 起执行环恒挂这一条，判死收尾靠它；基线由 +2 调 +1）。
+      expect(jest.getTimerCount()).toBe(before + 3);
       expect(await pump.tick()).toMatchObject({ leader: true, lease: 'create' });
       expect(fs.existsSync(path.join(root, LEADER_LEASE_FILE))).toBe(true);
 
