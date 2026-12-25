@@ -6,6 +6,8 @@
 
 import path from 'path';
 
+import { normalizeRepoRelativePath } from '@stratix/task-engine';
+
 import type {
   IntegrationConflictStrategy,
   IntegrationPipelineInput,
@@ -25,6 +27,7 @@ const USAGE = `用法：
   --integration-branch <name>  新集成分支（缺省 stratix/integration/<id>）
   --resolve <path>=<ours|theirs>
                               显式解决冲突；每个冲突文件都必须有对应项，缺省 abort
+  --preset-path <path>         预置目录登记（可重复）；merge 卷入的命中条目在落合并提交前剔除
   -h, --help                   显示帮助
 
 示例：
@@ -63,6 +66,7 @@ export function parseIntegrationArgs(
   const branches: string[] = [];
   const testCommands: string[] = [];
   const conflictResolutions: Record<string, IntegrationConflictStrategy> = {};
+  const presetPaths: string[] = [];
   let help = false;
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -73,7 +77,7 @@ export function parseIntegrationArgs(
     }
     const valueFlags = [
       '--id', '--source', '--data-dir', '--base-ref', '--integration-branch',
-      '--branch', '--test', '--resolve',
+      '--branch', '--test', '--resolve', '--preset-path',
     ];
     if (!valueFlags.includes(arg)) throw new UsageError(`未知参数：${arg}`);
     const value = takeValue(argv, index, arg);
@@ -86,6 +90,7 @@ export function parseIntegrationArgs(
       case '--integration-branch': integrationBranch = value; break;
       case '--branch': branches.push(value); break;
       case '--test': testCommands.push(value); break;
+      case '--preset-path': presetPaths.push(normalizeRepoRelativePath(value)); break;
       case '--resolve': {
         const separator = value.lastIndexOf('=');
         if (separator <= 0) throw new UsageError('--resolve 必须是 <path>=<ours|theirs>');
@@ -110,6 +115,7 @@ export function parseIntegrationArgs(
     help,
     input: {
       integrationId, sourceCwd, dataDir, branches, testCommands, conflictResolutions,
+      ...(presetPaths.length > 0 ? { presetPaths } : {}),
       ...(baseRef !== undefined ? { baseRef } : {}),
       ...(integrationBranch !== undefined ? { integrationBranch } : {}),
     },
