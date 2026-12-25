@@ -20,6 +20,7 @@
  */
 
 import {
+  detectCompileConfigClosureHints,
   extractDeclaredPathTokens,
   findContractAcceptanceGaps,
   formatContractAcceptanceWarning,
@@ -349,6 +350,77 @@ describe('零差集 ⇒ 零干扰', () => {
     expect(gap.uncovered).toEqual([]);
     expect(gap.suggestedAllowedPaths).toEqual([]);
     expect(gap.forbiddenConflicts).toEqual([]);
+  });
+});
+
+describe('编译配置面闭包提示（@since task_1798039631194_26 · mission_1798039631194_26）', () => {
+  // SPEC：验收命令含 typecheck / jest / tsc 类命令 ⇒ tsconfig*.json / jest.config.js
+  // 进强制触点闭包**提示**（警告级：不进差集 / 不判红线 / 不建议补合同条目）。
+  const buildGap = (verificationCommands: readonly string[]) =>
+    findContractAcceptanceGaps({
+      verificationCommands,
+      requirementTexts: ['只动 src/app/services/agent-detector.ts 及其测试。'],
+      repo: makeRepoView({
+        'src/app/services/agent-detector.ts': 'export const PROBE = 1;',
+      }),
+      allowedPaths: ['src/app/services', 'src/app/__tests__'],
+      forbiddenPaths: ['src/core'],
+    });
+
+  it('验收命令含 typecheck ⇒ 提示 tsconfig*.json / jest.config.js（警告级：不进差集）', () => {
+    const gap = buildGap(['npm run -s typecheck']);
+    expect(gap.compileConfigHints).toEqual([{
+      command: 'npm run -s typecheck',
+      configPaths: ['tsconfig*.json', 'jest.config.js'],
+    }]);
+    // 警告级：编译配置文件不因本提示进差集 / 红线 / 补合同建议。
+    const uncoveredPaths = gap.uncovered.map((entry) => entry.path);
+    expect(uncoveredPaths).not.toContain('tsconfig*.json');
+    expect(uncoveredPaths).not.toContain('jest.config.js');
+    expect(gap.suggestedAllowedPaths.join('\n')).not.toContain('tsconfig');
+    expect(gap.forbiddenConflicts).toEqual([]);
+    // 文案段可见（派单入口必须看得见），并点名强制读入配置词形。
+    const text = formatContractAcceptanceWarning(gap);
+    expect(text).toContain('编译配置面提示');
+    expect(text).toContain('tsconfig*.json');
+    expect(text).toContain('jest.config.js');
+    expect(text).toContain('npm run -s typecheck');
+  });
+
+  it('jest / tsc 命令同样命中；命中命令逐条带出', () => {
+    const gap = buildGap(['npx jest src/app/__tests__/x.test.ts', 'npx tsc --noEmit']);
+    expect(gap.compileConfigHints.map((hint) => hint.command)).toEqual([
+      'npx jest src/app/__tests__/x.test.ts',
+      'npx tsc --noEmit',
+    ]);
+    for (const hint of gap.compileConfigHints) {
+      expect(hint.configPaths).toEqual(['tsconfig*.json', 'jest.config.js']);
+    }
+    expect(detectCompileConfigClosureHints(['npm test'])).toEqual([]);
+  });
+
+  it('词边界：子串不误伤（build:task-engine 单独出现不命中；命令词命中整条命中）', () => {
+    expect(detectCompileConfigClosureHints([
+      'node scripts/repo-split/backend-face.mjs --prune --verify',
+      'npm run build:task-engine',
+    ])).toEqual([]);
+    // 切段后看词形：jest 段命中整条命令；build:task-engine 段不含独立词形。
+    const hints = detectCompileConfigClosureHints(['npx jest src/a.test.ts && npm run build:task-engine']);
+    expect(hints).toHaveLength(1);
+    expect(hints[0].configPaths).toEqual(['tsconfig*.json', 'jest.config.js']);
+  });
+
+  it('零回归：无 typecheck / jest / tsc 命令 ⇒ 字段为空、文案无编译配置面段', () => {
+    const gap = buildGap(['node scripts/check-python-selftests.mjs', 'npm test']);
+    expect(gap.compileConfigHints).toEqual([]);
+    expect(formatContractAcceptanceWarning(gap)).not.toContain('编译配置面提示');
+  });
+
+  it('纯命中命令不碰既有判定面：差集依旧为空（零差集 ⇒ 零干扰不被新段污染）', () => {
+    const gap = buildGap(['npm run -s typecheck']);
+    expect(gap.uncovered).toEqual([]);
+    expect(gap.suggestedAllowedPaths).toEqual([]);
+    expect(gap.impactAdvisories).toEqual([]);
   });
 });
 

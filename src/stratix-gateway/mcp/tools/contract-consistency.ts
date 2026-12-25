@@ -715,6 +715,62 @@ const IMPACT_ADVISORY_REASON: Readonly<Record<ContractAcceptanceImpactKind, stri
   test_impact: '验收 0 失败波及的测试文件 —— 是「会被波及」的影响面，不是写目标',
 };
 
+/**
+ * 编译配置面提示的一条命中（@since task_1798039631194_26 · mission_1798039631194_26）。
+ *
+ * **警告级**（不进差集 / 不判红线 / 不建议补合同）：验收命令含 typecheck / jest / tsc
+ *   类命令 ⇒ 编译配置面文件（tsconfig*.json / jest.config.js）是这些命令的**强制读入
+ *   配置** —— 合同漏列它们时，worker 无权补写 ⇒ 验收命令注定失败。必须在派单入口
+ *   就看得见（文案与 scripts/stratix-dispatch.py **逐字同源**）。
+ */
+export interface ContractAcceptanceCompileConfigHint {
+  /** 命中它的验收命令原文。 */
+  readonly command: string;
+  /** 该命令的强制读入配置面（固定词形 `tsconfig*.json` / `jest.config.js`，保序去重）。 */
+  readonly configPaths: readonly string[];
+}
+
+/**
+ * 编译配置面的成因文案（单一出处；警告段头部与 scripts/stratix-dispatch.py 的
+ *   `_COMPILE_CONFIG_CLOSURE_NOTE` **逐字同源** —— 改这里必须同步改那边）。
+ */
+const COMPILE_CONFIG_CLOSURE_NOTE =
+  'tsconfig*.json 与 jest.config.js 是这些命令的强制读入配置，'
+  + '漏列进合同写范围 ⇒ worker 无权补写 ⇒ 验收命令注定失败';
+
+/**
+ * 编译配置面判定（纯函数、零副作用、零 IO）—— 与 scripts/stratix-dispatch.py 的
+ *   `find_compile_config_hints` **逐字同源**（同一组分词口径 + 同一组命中词形）。
+ *
+ * 判据（@since task_1798039631194_26 · mission_1798039631194_26）：
+ *   1. 复用 {@link tokenize}（引号感知 + 操作符切段 + 重定向目标标记）分词；
+ *   2. **切段后**逐段看 word token：含 `typecheck` / `tsc` / `jest` 词形（词边界）
+ *      ⇒ 该**整条命令**命中 `tsconfig*.json` 与 `jest.config.js` 两个固定词形
+ *      （SPEC 原文钉的就是这两个词形；`npm run build:task-engine` 这类只含子串
+ *      `task` 的命令**不**命中 —— 词边界判掉）；
+ *   3. 零命中 ⇒ 返回空数组 ⇒ gap 字段为空、文案不渲染该段（零回归：无
+ *      typecheck / jest 命令的既有合同预检输出一字不变）。
+ */
+export function detectCompileConfigClosureHints(
+  verificationCommands: readonly string[],
+): ContractAcceptanceCompileConfigHint[] {
+  const hints: ContractAcceptanceCompileConfigHint[] = [];
+  for (const command of verificationCommands) {
+    const configPaths: string[] = [];
+    for (const token of tokenize(command)) {
+      if (token.kind !== 'word') continue;
+      if (!/\b(?:typecheck|tsc|jest)\b/.test(token.text)) continue;
+      for (const configPath of ['tsconfig*.json', 'jest.config.js']) {
+        if (!configPaths.includes(configPath)) configPaths.push(configPath);
+      }
+      break;
+    }
+    if (configPaths.length === 0) continue;
+    hints.push({ command, configPaths });
+  }
+  return hints;
+}
+
 /** 合同↔验收一致性预检的判定结果（纯数据，无副作用）。 */
 export interface ContractAcceptanceGap {
   /**
@@ -748,6 +804,15 @@ export interface ContractAcceptanceGap {
    * **不构成**合同自相矛盾）。
    */
   readonly impactAdvisories: readonly ContractAcceptanceImpactAdvisory[];
+  /**
+   * 编译配置面提示（@since task_1798039631194_26 · mission_1798039631194_26）。
+   *
+   * **警告级**（不进差集 / 不判红线 / 不建议补合同 —— 零回归：命中才出现，
+   *   零命中 ⇒ 空数组、文案不渲染该段）。验收命令含 typecheck / jest / tsc 类命令
+   *   ⇒ tsconfig*.json / jest.config.js 是强制读入配置，漏列 ⇒ worker 无权补写
+   *   ⇒ 验收注定失败 —— 派单入口必须看得见。
+   */
+  readonly compileConfigHints: readonly ContractAcceptanceCompileConfigHint[];
 }
 
 /**
@@ -2166,6 +2231,10 @@ export function findContractAcceptanceGaps(
     if (isCovered(advisory.path)) continue;
     impactAdvisories.push(advisory);
   }
+  // 编译配置面提示（@since task_1798039631194_26 · mission_1798039631194_26）：
+  //   **警告级**（不进差集 / 不判红线 / 不建议补合同）—— 命中才在文案里出现该段，
+  //   零命中 ⇒ 空数组 + 不渲染 ⇒ 无 typecheck / jest 命令的既有预检输出一字不变。
+  const compileConfigHints = detectCompileConfigClosureHints(input.verificationCommands);
   return {
     touchPoints,
     uncovered,
@@ -2173,6 +2242,7 @@ export function findContractAcceptanceGaps(
     suggestedAllowedPaths,
     readReferences,
     impactAdvisories,
+    compileConfigHints,
   };
 }
 
@@ -2217,11 +2287,26 @@ export function formatContractAcceptanceWarning(gap: ContractAcceptanceGap): str
         + '本预检不把它们计入差集、不判「合同自相矛盾」、也不建议补进 allowedPaths'
         + '（即便它们落在 forbiddenPaths 内也**不构成**合同自相矛盾）：',
     );
-    for (const advisory of gap.impactAdvisories) {
+  for (const advisory of gap.impactAdvisories) {
       lines.push(
         `  · 影响面：${advisory.path}（成因：${advisory.kind}；证据：${advisory.evidence}；`
           + `没报原因：${advisory.reason}）`,
       );
+    }
+  }
+  // ── 编译配置面提示段（@since task_1798039631194_26 · mission_1798039631194_26）──
+  //   why 放在影响面段之后、合同提问兜底段之前：它也走「补进写范围」同一句劝，
+  //   但**警告级**（不进差集 / 不建议补合同条目）⇒ 零命中 ⇒ 不渲染该段 ⇒
+  //   无 typecheck / jest 命令的既有文案逐字不变（零回归）。
+  if (gap.compileConfigHints.length > 0) {
+    lines.push(
+      `编译配置面提示（**不进差集**，共 ${gap.compileConfigHints.length} 条）：验收命令含 typecheck / jest / tsc 类命令 —— `
+        + COMPILE_CONFIG_CLOSURE_NOTE
+        + '；派单前请把这两类编译配置文件补进合同写范围（或确认已在其中），'
+        + '漏列同样走下面的合同修订回路兜底。',
+    );
+    for (const hint of gap.compileConfigHints) {
+      lines.push(`  · 编译配置面：命令「${hint.command}」→ 强制读入配置 ${hint.configPaths.join('、')}`);
     }
   }
   // 与 worker 侧「合同提问通道」的接口（@since task_1797742123403_1 · mission_1797734977554_72 ·

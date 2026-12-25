@@ -269,6 +269,12 @@ export function buildContractQuestionPromptBlock(input: {
     '          "requested_paths":["src/你必须写的落点"]}',
     '   · requested_paths 填合同漏列、你必须写的仓库相对路径（最多 32 条；不要写绝对路径、.. 或 .git）。',
     '   · 只问事、不指名落点时，requested_paths 留空数组即可。',
+    // 编译配置面漏列并入同一通道（@since task_1798039631194_26 · mission_1798039631194_26）：
+    //   验收命令含 typecheck / jest / tsc ⇒ tsconfig*.json / jest.config.js 也是「必须写的
+    //   落点」—— 漏列时 worker 补写它们就是 write_scope_violation ⇒ 同样走本回路先问，
+    //   不硬写、不新发明通道。
+    '   · 编译配置面漏列（验收命令含 typecheck / jest / tsc ⇒ tsconfig*.json / jest.config.js）'
+      + '同样走本通道：先问，补进合同写范围再动笔。',
     `2. 写完后停下等回执：每 10 秒读一次 ${answerPath}（最多等 30 分钟）。`,
     '   · 回执 verdict=granted ⇒ 按回执里的 allowed_paths 继续干（那是合同此刻的写范围）。',
     '   · 回执 verdict=partial ⇒ 只写 granted_paths 里的落点；missing_paths 里的别写。',

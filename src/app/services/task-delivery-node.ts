@@ -214,6 +214,29 @@ export type TaskDeliveryAuditWithDerivedScope = TaskDeliveryAudit & {
 };
 
 /**
+ * 写范围越界的**归因留痕**字段（@since task_1798039631194_26 ·
+ * mission_1798039631194_26）。
+ *
+ * why 要这一段：`writeScope.violations` 只点名「哪些路径越界」，`failureCode`
+ *   只给分类 —— 「**这条验收命令验出来的活，为什么被判越界**」没有答案载体
+ *   （实证形态：验收命令跑 typecheck / jest ⇒ tsconfig*.json / jest.config.js
+ *   没进合同写范围 ⇒ worker 补写编译配置即越界，审计里却查不到对应关系）。
+ *   本字段把越界路径与**触发判罚的那组验收命令**钉在同一处，验尸时按图索骥。
+ *
+ * 仅在**确有越界**时出现（形状不变纪律：`writeScope.status === 'failed'` 且
+ *   `violations` 非空 ⇒ 才写键，同 typeCouplingSweep / sizeGuard / derivedScope）。
+ * 纯留痕，不改变判定：failureCode / G2 裁决口径一字不动。
+ */
+export type TaskDeliveryAuditWithWriteScopeAttribution = TaskDeliveryAudit & {
+  readonly writeScopeAttribution?: {
+    /** 越界路径清单（= writeScope.violations 原样，保序）。 */
+    readonly violations: readonly string[];
+    /** 合同面的验收命令原文（触发判罚的那组工作命令）。 */
+    readonly relatedVerificationCommands: readonly string[];
+  };
+};
+
+/**
  * 脚手架临时目录（@since task_1797609965342_7 · .git-shadow 误伤案同款纪律）：
  * 验证脚手架临时文件约定落 `<仓根>/.stratix-scratch/`，该目录**允许产生、不入交付、收尾清理**。
  * 写范围审计在送审前从未跟踪枚举与基点差量里剔除以该目录为前缀的条目；
@@ -1715,7 +1738,8 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       & TaskDeliveryAuditWithSizeGuard & TaskDeliveryAuditWithBaselineDrift
       & TaskDeliveryAuditWithScratchExclusions & TaskDeliveryAuditWithBaseStale
       & TaskDeliveryAuditWithObservedUntracked & TaskDeliveryAuditWithWhitespaceCheck
-      & TaskDeliveryAuditWithExtraRwChanges & TaskDeliveryAuditWithDerivedScope = {
+      & TaskDeliveryAuditWithExtraRwChanges & TaskDeliveryAuditWithDerivedScope
+      & TaskDeliveryAuditWithWriteScopeAttribution = {
       version: 1,
       taskId: input.taskId,
       status: failureCode ? 'failed' : 'passed',
@@ -1752,6 +1776,18 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
             entries: derivedScope.entries,
             derivedPaths: derivedScope.entries.map((entry) => entry.path),
             truncated: derivedScope.truncated,
+          },
+        }
+        : {}),
+      // 写范围越界归因（@since task_1798039631194_26 · mission_1798039631194_26）：
+      //   仅在**确有越界**时写键（形状不变纪律，空则不写，同 derivedScope）——
+      //   把越界路径与**触发判罚的那组验收命令**钉在同一处，验尸按图索骥。
+      //   纯留痕：failureCode / G2 裁决口径一字不动。
+      ...(writeScope.status === 'failed' && writeScope.violations.length > 0
+        ? {
+          writeScopeAttribution: {
+            violations: [...writeScope.violations],
+            relatedVerificationCommands: [...contract.verificationCommands],
           },
         }
         : {}),

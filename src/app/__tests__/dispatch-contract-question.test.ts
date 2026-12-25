@@ -227,4 +227,13 @@ describe('【合同修订回路】prompt 块', () => {
     expect(block.indexOf('不要硬写')).toBeLessThan(block.indexOf('contract-question.json'));
     expect(block).toContain('stratix_task_question');
   });
+
+  it('编译配置面漏列并入同一通道（不新发明通道）', () => {
+    const block = buildContractQuestionPromptBlock({ taskId: TASK_ID, cwd: '/tmp/ws' });
+    expect(block).toContain('编译配置面');
+    expect(block).toContain('tsconfig*.json');
+    expect(block).toContain('jest.config.js');
+    // 同通道语义：编译配置面漏列也走「先问、补进合同再动笔」，不是并行新通道。
+    expect(block).toContain('同样走本通道');
+  });
 });
