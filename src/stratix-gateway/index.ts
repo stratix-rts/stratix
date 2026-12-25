@@ -1503,16 +1503,10 @@ export async function startGatewayService(
   // /mcp 端点注册表自装（@since task_1798220727984_47）：server.ts 不在本单合同内 ⇒
   //   createDefaultMcpServer（只装 DEFAULT 清单）换 createMcpServer + 显式注册表
   //   （DEFAULT + 管线三件）。行为等价：createDefaultMcpServer 本就是这两行的封装。
-  app.use(
-    '/mcp',
-    createMcpHttpRouter(
-      createMcpServer({
-        host: mcpHost,
-        registry: buildToolRegistry([...DEFAULT_MCP_TOOLS, ...PIPELINE_MCP_TOOLS]),
-      }),
-      mcpRouterOptions
-    )
-  );
+  //   why 单行字面量（R2 · task_1798224451212_60）：REST 面契约测试
+  //   （tests/contract/rest-face.test.ts）用静态正则读挂载字面量 `app.use('…')`，
+  //   折行会让 /mcp 从「挂载面」里静默消失（全量 jest 实证红）。
+  app.use('/mcp', createMcpHttpRouter(createMcpServer({ host: mcpHost, registry: buildToolRegistry([...DEFAULT_MCP_TOOLS, ...PIPELINE_MCP_TOOLS]) }), mcpRouterOptions));
 
   // 注册路由
   // （全局 body 解析器挂在 /mcp 之后：MCP 自己解析，其余路由仍吃这一份 5mb 解析器）
