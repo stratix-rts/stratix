@@ -3,11 +3,6 @@ import { promises as fs } from 'fs';
 import path from 'path';
 
 import {
-  DEFAULT_PROTECTED_PATHS,
-  findProtectedPathHits,
-  matchesPathPrefix,
-} from '../../core/pipeline/gate-table';
-import {
   diffExtraRepoChanges,
   isIgnoredPorcelainEntry,
   parseGitPorcelainEntries,
@@ -15,6 +10,11 @@ import {
   type ExtraRepoDeltaResult,
   type ExtraRepoFact,
 } from '../../core/dispatch/extra-repo-audit';
+import {
+  DEFAULT_PROTECTED_PATHS,
+  findProtectedPathHits,
+  matchesPathPrefix,
+} from '../../core/pipeline/gate-table';
 import type { TaskDeliveryContract } from '../../core/types';
 
 import {
@@ -40,8 +40,13 @@ import {
   planTypeCouplingSweep,
 } from './task-delivery-coupling';
 import { BUILTIN_WHITESPACE_KIND } from './task-delivery-whitespace';
-import { wipCommitSubject } from './task-workspace-lifecycle-node';
+import type { TaskDerivedScopeEntry } from './task-derived-scope';
+import {
+  appendDerivedScopeLedger,
+  resolveDerivedScope,
+} from './task-derived-scope-node';
 import { resolveTaskExecutionEnv, type TaskExecutionEnvironment } from './task-execution-environment';
+import { wipCommitSubject } from './task-workspace-lifecycle-node';
 
 /**
  * 失败归因摘要（结构化）：从**完整**命令输出里提取，**不受 stdout/stderr 64KB 截断影响**
@@ -187,6 +192,25 @@ export type TaskDeliveryAuditWithBaseStale = TaskDeliveryAudit & {
  */
 type TaskDeliveryAuditWithExtraRwChanges = TaskDeliveryAudit & {
   readonly extraRwChanges?: readonly TaskDeliveryExtraRwChange[];
+};
+
+/**
+ * 合同派生写范围在审计里的留痕字段（@since task_1798164140171_10 ·
+ * mission_1798122373512_138）。
+ *
+ * 仅在**确有派生放行**时出现（形状不变纪律：一条都没派生 ⇒ 键永不出现，
+ * 同 typeCouplingSweep / sizeGuard）。每条派生路径都带派生依据
+ * （哪个改动文件引出了它、那条 import 说明符原文、依据链）—— 派生放行必须可审计。
+ */
+export type TaskDeliveryAuditWithDerivedScope = TaskDeliveryAudit & {
+  readonly derivedScope?: {
+    /** 派生放行的路径与派生依据（按路径升序）。 */
+    readonly entries: readonly TaskDerivedScopeEntry[];
+    /** 派生出来的路径（白名单视角，省得从 entries 里再挑一遍）。 */
+    readonly derivedPaths: readonly string[];
+    /** 改动集过大 / 说明符过多 ⇒ 扫读被截断（认不全，如实记）。 */
+    readonly truncated: boolean;
+  };
 };
 
 /**
@@ -1431,7 +1455,54 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     }
     const scratchExclusionTrace = [...new Set([...scratchExclusions, ...driftLegScratch])].sort();
 
-    let writeScope = auditTaskWriteScope(writeScopePaths, contract);
+    // ── 合同派生写范围（import 贯通面派生 · task_1798164140171_10）──────────────────
+    // 派单合同 allowedPaths 全靠人肉枚举：worker 改了 A（合同内），A import 的 B
+    // （合同外）往往也必须跟着改（签名 / 类型 / 导出面）—— 那张「改了谁就必须改谁」的
+    // 表只能由**改动集 × import 图**现算，人肉枚举穷举不了（_82 R1：scripts 三件套
+    // 不在合同 ⇒ 好交付被判 write_scope_violation ⇒ 整轮白烧）。
+    //
+    // 口径：**只补白名单**。forbidden 判定与 G2 的裁决函数（auditTaskWriteScope）
+    // 一字不动 —— 这里只是把派生出来的那几条并进送审的白名单（生效写范围），
+    // 派生依据逐条留痕（审计的 derivedScope 键 + 审计台账 derived-scope.jsonl）。
+    // 与 import 图无关的真越界路径照旧判死（派生只在改动集内、且必须由合同内的改动引出）。
+    let derivedScope: Awaited<ReturnType<typeof resolveDerivedScope>> | null = null;
+    try {
+      derivedScope = await resolveDerivedScope({
+        cwd: input.cwd,
+        changedPaths: writeScopePaths,
+        allowedPaths: contract.allowedPaths,
+        forbiddenPaths: contract.forbiddenPaths,
+        baseCommit,
+      });
+      if (derivedScope.baseTreeStatus === 'unreadable') {
+        logger(`[task-delivery] 基点文件树读不出来 ⇒ 本次不派生任何路径（${input.taskId}）`);
+      }
+    } catch (error) {
+      // 派生面判不出来（读盘炸了 / 路径怪了）⇒ 按「无派生」继续：门禁照旧判，
+      // 派生只是白名单的补充，不是放行口 —— 判不出不许当成放行。
+      logger(`[task-delivery] 合同派生写范围求解失败，按无派生继续（${input.taskId}）：${describe(error)}`);
+    }
+    const effectiveContract = derivedScope && derivedScope.entries.length > 0
+      ? { ...contract, allowedPaths: derivedScope.effectiveAllowedPaths }
+      : contract;
+
+    // 派生放行必须留痕可审计：台账（append-only JSONL，与交付审计同目录）逐条记
+    // 「哪条派生路径 ← 哪个改动文件引出（说明符原文 + 依据链）」。
+    // 落盘失败不影响判定（审计留痕失败不改变门禁结论，与 steer 审计同一条口径）。
+    if (derivedScope && derivedScope.entries.length > 0) {
+      try {
+        await appendDerivedScopeLedger(input.auditPath, {
+          taskId: input.taskId,
+          at: Date.now(),
+          entries: derivedScope.entries,
+          effectiveAllowedPaths: derivedScope.effectiveAllowedPaths,
+        });
+      } catch (error) {
+        logger(`[task-delivery] 派生写范围台账落盘失败，不影响判定（${input.taskId}）：${describe(error)}`);
+      }
+    }
+
+    let writeScope = auditTaskWriteScope(writeScopePaths, effectiveContract);
     // ── 写范围×受保护路径语义冲突修复（task_1797456478581_3 · 事故 task_1797451913016_14）──
     // 两套门禁语义打架：受保护路径本意是「风险升档」（改 docs/rubric ⇒ task.risk 与
     // pipeline.risk 双写 high + riskEscalated，证据记命中清单），写范围审计却把同一批
@@ -1644,7 +1715,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       & TaskDeliveryAuditWithSizeGuard & TaskDeliveryAuditWithBaselineDrift
       & TaskDeliveryAuditWithScratchExclusions & TaskDeliveryAuditWithBaseStale
       & TaskDeliveryAuditWithObservedUntracked & TaskDeliveryAuditWithWhitespaceCheck
-      & TaskDeliveryAuditWithExtraRwChanges = {
+      & TaskDeliveryAuditWithExtraRwChanges & TaskDeliveryAuditWithDerivedScope = {
       version: 1,
       taskId: input.taskId,
       status: failureCode ? 'failed' : 'passed',
@@ -1672,6 +1743,18 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       ...(scratchExclusionTrace.length > 0 ? { scratchExclusions: scratchExclusionTrace } : {}),
       ...(whitespaceCheck ? { whitespaceCheck } : {}),
       ...(baseStale ? { baseStale } : {}),
+      // 合同派生写范围（@since task_1798164140171_10）：仅在**确有派生放行**时写键
+      //   （形状不变纪律：一条都没派生 ⇒ 键永不出现）。派生依据逐条留痕 ——
+      //   哪个改动文件引出了哪条路径、那条 import 说明符原文、依据链。
+      ...(derivedScope && derivedScope.entries.length > 0
+        ? {
+          derivedScope: {
+            entries: derivedScope.entries,
+            derivedPaths: derivedScope.entries.map((entry) => entry.path),
+            truncated: derivedScope.truncated,
+          },
+        }
+        : {}),
       // 附加仓差量（@since task_1797950282510_19）：仅声明过附加仓才写键（形状不变纪律）；
       //   零改动也如实记 —— 消费侧（task-service 零改动判定）按 known 条目的腿算。
       ...(extraRwDeltas !== undefined && extraRwDeltas.length > 0

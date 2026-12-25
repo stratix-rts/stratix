@@ -1,6 +1,11 @@
 import { promises as fs, type Dirent } from 'fs';
 import path from 'path';
 
+import {
+  extractImportSpecifiers,
+  resolveImportSpecifierToRepoPath,
+} from './task-derived-scope';
+
 /**
  * G2 类型耦合扫（task_1797114243802_63 · mission_1797113821059_71）。
  *
@@ -59,40 +64,17 @@ export function isTypeCouplingSweepSkipped(
   return 'skipped' in result && result.skipped;
 }
 
-/** 归一化 import 说明符到 repo-relative POSIX 路径；不属于仓内文件映射的返回 null。 */
-export function resolveImportSpecifierToRepoPath(specifier: string): string | null {
-  const value = specifier.trim();
-  if (value.length === 0) return null;
-  // tsconfig paths：`@/*` → `src/*`
-  if (value.startsWith('@/')) return `src/${value.slice(2)}`;
-  // tsconfig paths：`@stratix-core/*` → `src/stratix-core/*`
-  if (value.startsWith('@stratix-core/')) return `src/stratix-core/${value.slice('@stratix-core/'.length)}`;
-  // tsconfig.test.json paths：`@stratix/task-engine` → packages/task-engine/src/index.ts
-  // （子路径 `@stratix/task-engine/...` 不是既定别名，跳过）
-  if (value === '@stratix/task-engine') return 'packages/task-engine/src/index.ts';
-  // 相对路径（套件文件相对）：调用方负责拼上套件所在目录再调本函数之外的部分 —— 这里只认
-  // 已经拼好的形状；以 . 开头的说明符由 sweepMatch 的调用点先转绝对再转 repo-relative。
-  if (value.startsWith('./') || value.startsWith('../')) return value;
-  // 裸包名（npm 包 / node: 前缀 / jest 等模块全集）：不可能指向仓内 diff 文件。
-  return null;
-}
-
 /**
- * 从一份套件源码文本里抽出所有静态/动态 import 说明符。
- * 两式样（单/双引号、`import … from 'x'` / `import('x')` / `export … from 'x'` /
- * `require('x')`）—— 与 ts 原生解析宽松对齐，不引依赖。
+ * 说明符解析的两件工具（说明符 → 仓内路径映射 + 说明符抽取）**住在合同派生写范围那一份**
+ * （`./task-derived-scope.ts`，@since task_1798164140171_10）：类型耦合扫与合同派生写范围
+ * 判的是同一张 import 图 ⇒ 两处各写一份必然漂移（漂移的后果是「扫出来的耦合面」与
+ * 「派生出来的写范围」对不上）。
+ * 本模块原样再导出，消费方 import 路径不变。
  */
-export function extractImportSpecifiers(sourceText: string): readonly string[] {
-  const specifiers: string[] = [];
-  // 四式样：`from 'x'`（静态/导出再导出）、`import('x')`（动态）、`require('x')`、`import 'x'`（副作用导入）。
-  const pattern =
-    /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s*)['"]([^'"]+)['"]/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(sourceText)) !== null) {
-    specifiers.push(match[1]);
-  }
-  return specifiers;
-}
+export {
+  extractImportSpecifiers,
+  resolveImportSpecifierToRepoPath,
+} from './task-derived-scope';
 
 interface SuiteEntry {
   readonly repoRelative: string;

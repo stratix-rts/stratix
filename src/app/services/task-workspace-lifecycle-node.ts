@@ -22,13 +22,13 @@ import type { TaskArtifactRescue } from './task-artifact-rescue';
 import type { TaskDeliveryReview } from './task-delivery';
 import { auditTaskWriteScope } from './task-delivery';
 import { createNodeTaskDeliveryReviewer, STRATIX_SCRATCH_DIR, type NodeTaskDeliveryReviewInput } from './task-delivery-node';
+import { resolveDerivedScope } from './task-derived-scope-node';
 import {
   compareTaskEngineDistToWorkspaceSource,
   resolveTaskEnginePackageDirUnder,
   settleTaskEngineDistStaleness,
 } from './task-engine-source-fingerprint-node';
 import type { TaskExecutionEnvironment } from './task-execution-environment';
-import { resolveWorldPath } from './world-path';
 import type {
   TaskWorkspaceLease,
   TaskWorkspaceLeaseRef,
@@ -42,6 +42,7 @@ import type {
 } from './task-workspace-lifecycle';
 import { ensureStratixLinkFamily } from './task-workspace-stratix-links-node';
 import { ledgerWorkspaceClaimed, ledgerWorkspaceDestroyed } from './workspace-lifecycle-ledger-node';
+import { resolveWorldPath } from './world-path';
 
 export interface NodeTaskWorkspaceLifecycleOptions {
   readonly dataDir: string;
@@ -1847,6 +1848,8 @@ export function createNodeTaskWorkspaceLifecycle(
       });
       // 只有托管目录允许自动 WIP commit；sourceRoot 永远不执行 add/commit。
       const allowedPaths = entry.delivery?.allowedPaths ?? input.allowedPaths;
+      // 生效写范围 = 人工白名单 ∪ 合同派生路径（import 贯通面派生，见下方求解）。
+      let effectiveAllowedPaths = allowedPaths;
       if (allowedPaths) {
         const [tracked, untracked, nodeModulesSymlink] = await Promise.all([
           runGit(directory, ['diff', '--name-only', '--no-renames', '-z', baseCommit, '--'], gitOptions),
@@ -1864,13 +1867,39 @@ export function createNodeTaskWorkspaceLifecycle(
         const untrackedPaths = nullSeparatedPaths(untracked)
           .filter((file) => file !== 'node_modules' || !nodeModulesSymlink);
         const trackedPaths = changes.filter((file) => !untrackedPaths.includes(file));
+        // ── 合同派生写范围（import 贯通面派生 · task_1798164140171_10）──────────────
+        // 收尾暂存范围与「写域外交接」单列都吃**生效写范围**：worker 改了 A（合同内），
+        // A import 的 B（合同外）往往也必须跟着改 —— 那张表只能由「改动集 × import 图」
+        // 现算（合同 allowedPaths 是人肉枚举的，穷举不了「改了谁就必须改谁」）。
+        // 与 G2 交付审计同一份判定面（`./task-derived-scope.ts`）：派生面判不出来 ⇒
+        // 按无派生继续（判不出 ≠ 判没了，门禁照旧判）。
+        try {
+          const derivedScope = await resolveDerivedScope({
+            cwd: directory,
+            changedPaths: changes,
+            allowedPaths,
+            forbiddenPaths: entry.delivery?.forbiddenPaths ?? [],
+            baseCommit,
+          });
+          if (derivedScope.entries.length > 0) {
+            effectiveAllowedPaths = derivedScope.effectiveAllowedPaths;
+            options.logger?.(
+              `[task-workspace] 合同派生写范围：${taskId} 派生 ${derivedScope.entries.length} 条` +
+              `（${derivedScope.entries.map((entry) => entry.path).join('、')}）`,
+            );
+          }
+        } catch (error) {
+          options.logger?.(
+            `[task-workspace] 合同派生写范围求解失败，按无派生继续（${taskId}）：${describe(error)}`,
+          );
+        }
         outOfScopeFiles = auditTaskWriteScope(
           trackedPaths,
-          { allowedPaths, forbiddenPaths: [] },
+          { allowedPaths: effectiveAllowedPaths ?? allowedPaths, forbiddenPaths: [] },
         ).violations;
         outOfScopeUntracked = auditTaskWriteScope(
           untrackedPaths,
-          { allowedPaths, forbiddenPaths: [] },
+          { allowedPaths: effectiveAllowedPaths ?? allowedPaths, forbiddenPaths: [] },
         ).violations;
       }
       // 路径规格里派生出来的目录可能在盘上与索引都不存在（如 reports/__tests__）——
@@ -1885,7 +1914,12 @@ export function createNodeTaskWorkspaceLifecycle(
       // `add --` 显式入册。两份清单都拼不出被忽略路径，它们从此进不了 WIP 提交。
       let scope: string[] | null = null;
       if (allowedPaths) {
-        const candidate = auditTaskWriteScope([], { allowedPaths, forbiddenPaths: [] }).allowedPaths;
+        // 暂存范围吃**生效写范围**（人工白名单 ∪ 派生路径）：派生出来的 import 贯通面
+        // 文件必须进 WIP 提交，否则它压根不在交付里（父会话收割时看不到 worker 的改动）。
+        const candidate = auditTaskWriteScope(
+          [],
+          { allowedPaths: effectiveAllowedPaths ?? allowedPaths, forbiddenPaths: [] },
+        ).allowedPaths;
         scope = [];
         for (const p of candidate) {
           if (await pathExists(path.join(directory, p))) {

@@ -4847,6 +4847,57 @@ why：提问文件是 **worker 写的**，泵**不替人删证据**（文件留�
 拿不到事实的调用方（老信封 / 直接调回报面的调用方）一律落回既有结论（`zero_change` ⇒ hold，其余 ⇒ abort），
 **判不了 ≠ 判没了**。
 
+### 3.9 合同派生写范围：import 贯通面派生（v1.96 新增 · mission_1798122373512_138）
+
+**缺口**：派单合同的 `allowedPaths` 全靠**人肉枚举**，而「改了谁就必须改谁」这张表
+枚举不出来 —— worker 改了 A（合同内），A `import` 的 B（合同外）往往也必须跟着改
+（签名 / 类型 / 导出面）。漏掉的那条在 G2 交付审计就是 `write_scope_violation`
+⇒ 好交付被冤杀 ⇒ 整轮白烧（_82 R1 实证：worker 必改的 scripts 三件套不在合同）。
+既有两条补法都不够：**派单面**的「合同↔验收一致性预检」（§2.2）管的是**派单那一刻**
+能反推出的强制触点（验收命令引用的文件、需求点名的落点）—— 「改了谁就必须改谁」
+要等干活时才知道；**worker 侧**的合同修订回路（§3.7）是**人工兜底**（父会话逐条裁决，
+一轮问一句）。本节把那张表改成**现算**：按 worker 的改动集与 import 图推导派生路径，
+与人工白名单合并成**生效写范围**，派生放行逐条留痕可审计。
+
+**派生规则（四条，逐条可审计）**：
+
+| 条 | 规则 | 为什么 |
+|---|---|---|
+| ① **种子** | 改动集 ∩ 人工白名单（且不在禁止清单内）的文件 | 只有**合同内的改动**才有资格引出别的路径；合同外的改动引出的东西照样判越界 |
+| ② **贯通** | 沿 import 边（改动集内部的「A import B」）从种子广度优先，可传递（A→B→C 都算） | 「改了谁就必须改谁」是传递关系（改 A 改 B ⇒ B 的下游也得跟着改） |
+| ③ **禁止清单压制优先** | `forbiddenPaths` 盖住的路径一条都不派生 | 补进去会让合同自相矛盾；红线不动 |
+| ④ **只开改动集内的面** | 派生路径必须是 worker 真改过的文件 | 不凭空开面；「没碰过就不在范围外」这层含义不变 |
+| ⑤ **基点已存在** | 派生目标必须在**派单基点**就存在于仓里（`git ls-tree` 读基点文件树核对） | worker 凭空造出来的新文件**不派生** —— 否则「自己写一条 import」就能把新文件塞进交付；基点文件树读不出来 ⇒ 一条都不派生（放行是往外开面，判不出就不能开） |
+
+**落点**（判定面唯一）：
+
+| 段 | 落点 | 职责 |
+|---|---|---|
+| 纯判定面 | `src/app/services/task-derived-scope.ts` | 派生规则、import 说明符 → 仓内路径解析、生效写范围合并（零 fs / 零子进程） |
+| node 实现 | `src/app/services/task-derived-scope-node.ts` | 读改动集内的 import 图（读盘量有界：只读改动集内的源码文件、单文件 1 MiB 上限、改动集 200 文件上限）、派生求解、台账落盘 |
+| 交付审计接线 | `src/app/services/task-delivery-node.ts` | G2 写范围审计前先求派生面 ⇒ 生效写范围 = 人工白名单 ∪ 派生路径 |
+| 收尾接线 | `src/app/services/task-workspace-lifecycle-node.ts` | 收尾暂存范围与「写域外交接」单列都吃**生效写范围**（派生出来的贯通面文件必须进 WIP 提交，否则压根不在交付里） |
+
+**留痕（派生放行必须可审计）**：
+- 交付审计 JSON 新增 `derivedScope` 键（**仅在确有派生放行时出现** —— 形状不变纪律）：
+  `entries`（每条含 `path` / `importedBy` / `specifier` / `chain` 依据链）、
+  `derivedPaths`、`truncated`；
+- 审计台账 `<dataDir>/task-artifacts/<taskId>/derived-scope.jsonl`（append-only，一行一条）：
+  历次派生放行的流水（哪条派生路径 ← 哪个改动文件引出、说明符原文、依据链）；
+- 生效写范围落在审计的 `writeScope.allowedPaths` 里（人工白名单 ∪ 派生路径）。
+
+**边界（红线）**：
+- **只补白名单**：`auditTaskWriteScope`（G2 的裁决函数）**一字不改** —— 派生只是把该并进
+  白名单的那几条并进去；`forbiddenPaths` 判定、失败码词表（`write_scope_violation` 等）
+  逐字不动；与 import 图无关的真越界路径**照旧拒收**；
+- **判不出 ≠ 判没了**：读盘失败 / 改动集过大（扫读被截断）⇒ 按「无派生」继续，
+  门禁照旧判（派生是白名单的补充，不是放行口）；截断事实记进 `derivedScope.truncated`；
+- **派单受理面不变**：§2.2 的合同一致性预检、续 WIP 派单预检（碰撞检测语义）、
+  §3.7 的 worker 侧合同修订回路**逐字不变** —— 本节是**事后**派生（交付审计 + 收尾暂存），
+  不改派单那一刻的合同形状；
+- **工具面零变化**：`tools/list` 件数不变、零新错误码、零入参变化。
+
+
 ---
 
 ## 4. 扩展规范
@@ -5289,6 +5340,7 @@ tool_count 恒等注册表件数（79）、结果面唯一性（result 动词只
 
 | 版本 | 日期 | 变更 | 兼容性 |
 | --- | --- | --- | --- |
+| v1.96 | 2026-12-25 | **合同派生写范围：import 贯通面派生 + 派生放行留痕（§3.9 新增 · tools/list 七十九件不变）**（task_1798164140171_10 · mission_1798122373512_138）：① **背景（_82 R1 实证）**：派单合同 allowedPaths 全靠人肉枚举，worker 必改的 **import 贯通面**（改了 A，A import 的 B 也得跟着改）不在合同 ⇒ G2 判 write_scope_violation ⇒ 好交付被冤杀、整轮白烧。② **规则（§3.9 四条）**：种子 = 改动集 ∩ 人工白名单；沿 import 边广度优先可传递；forbidden 压制优先；只开改动集内的面。③ **落点**：纯判定面 `src/app/services/task-derived-scope.ts`（零 fs / 零子进程）+ node 实现 `src/app/services/task-derived-scope-node.ts`（只读改动集内源码文件：单文件 1 MiB、改动集 200 文件上限）；接线两处 —— G2 交付审计（`task-delivery-node.ts`）与收尾暂存/写域外交接单列（`task-workspace-lifecycle-node.ts`）。④ **留痕**：审计 JSON 新增 `derivedScope` 键（仅在确有派生放行时出现，条目含 importedBy / specifier / chain）+ 台账 `<dataDir>/task-artifacts/<taskId>/derived-scope.jsonl`（append-only）。⑤ 守卫：`src/app/__tests__/task-derived-scope.test.ts`（纯判定 7 条 + 说明符解析 3 条 + node 2 条 + G2 端到端 3 条） | ⚠️ **行为变更一处**：G2 写范围审计对「合同未列但属改动集内 import 贯通面」的路径不再判越界（派生放行）；与 import 图无关的真越界路径**照旧拒收**（失败码词表逐字不变）；✅ **forbidden 判定与 `auditTaskWriteScope` 裁决函数一字不改**（只补白名单）；✅ 派单受理面（§2.2 合同一致性预检 / 续 WIP 预检 / §3.7 合同修订回路）逐字不变；✅ **tools/list 七十九件不变**（零新工具 / 零入参 / 零错误码）；报告见 `reports/weak-model/task_1798164140171_10.md` |
 | v1.95 | 2026-12-25 | **delivery_merge detached 死锁解除：门零幂等先走 + 拒收信封带回落根修复线索（§2.64 增补 · tools/list 七十九件不变）**（task_1798154863587_1 · mission_1798151918833_14）：① **背景（实证 2026-12-25 06:4x）**：发版部署有意把主根置于 detached HEAD，实例未配 `STRATIX_DELIVERY_MERGE_DEV_CHECKOUT` ⇒ completed 交付的 `stratix_delivery_merge` 在**门零**（分支态守卫）直接拒绝（错误只说 detached at <sha>，不给修复线索），且 `already_merged` 幂等门（门二/门三）排在门零之后走不到 ⇒ completed 交付收割死锁，父会话被迫做三步引用手术（手工合并 → 快进分支 → push → 主检出 ff）才走通正门（mission_1798150263573_30）。② **门零幂等先走**：主根 detached 且没配回落根时，拒收之前先跑幂等探针（merge-base 祖先 / 同树两判，与门二/门三**同一把尺**，零副作用零引用变化）—— 已并回 ⇒ 照回 `already_merged` 幂等回执；同树探针崩了 ⇒ 照纪律 failed（判不了 ≠ 判没了）；真未并回才走门零拒收。**配了回落根的正路与回落检出自身的分支态守卫一字未动**。③ **拒收信封带修复线索**：死因在 detached at <sha> 之外写明「回落根未配置（STRATIX_DELIVERY_MERGE_DEV_CHECKOUT）」+ 一行修复指引（设为开发检出路径并重启服务走回落正门，或人工并回）。④ **不加 boot 缺省**：回落根解析保持「显式配置才回落」（惯例路径因实例而异，硬编码白名单反而错），死锁由②③解除。⑤ 守卫：`delivery-merge-guards.test.ts` 增 4 例（⑬ ff 后同树 / ⑬b merge-base 祖先 / ⑬c 同树变体 / ⑭ 信封变量名 + 配了回落根正路反向钉）；§2.64 补 detached 场景行为与回落根语义两段 | ⚠️ **行为变更两处**：detached + 未配回落根时 ①已并回交付从 failed → `already_merged`（幂等门次序提前，零副作用）；②真未并回的拒收 `detail` 变长（新增变量名 + 修复线索；既有断言钉的 `detached` / `不在分支上` 字样保留，失败结局与现场保留语义不变）；✅ **tools/list 七十九件不变**（零入参 / 零错误码变化，信封文案变宽不改变错误码 `illegal_transition`）；✅ 配了回落根的正路、回落检出守卫、dirty/探针失败各门次序与语义逐字不变；报告见 `reports/weak-model/task_1798154863587_1.md` |
 | v1.94 | 2026-12-24 | **编组任务改指派名单：`stratix_mission_update` 增可选入参 `units`（§2.59 增补 · tools/list 七十九件不变）**（task_1798080315930_23 · mission_1798058306692_50）：① **背景（实证）**：上游限流（`rate_limited` 运营死因）把编组任务打回 `pending` 后重派要**换车道**，而 `stratix_mission_update` 的 units 被 schema 门拒收（「参数 units 不是已知字段」）⇒ 名单钉死了点名角色时改道一律不许（`reroute_blocked_by_mission_units`），池均衡 R1 把改道缺省翻成 `reject` 之后，这条重派没有通路 ⇒ 编组任务卡死 `pending`。② **新可选入参** `units`（数组，字符串项，`maxItems: 256`，**替换**语义）：落点是 **core 世界态**（`mission.assign` 命令）—— 名单的真相本来就住在 `mission.unitIds`（派单面的钉死判定、status / confirm 的读回面都读它），**不走** `mission-metadata.json` 账本（另开文件面 ⇒ 两份真相必然漂移）；`priority` / `labels` / `brief` 三项落点**一字未动**。③ **校验**：形状与 `character_` 前缀角色 id 映射复用建单的**同一份**解析（`tools/unit-roster.ts` 的 `resolveUnitsArgument`）；**存在性校验更严** —— 场上没有的单位 id ⇒ `invalid_arguments`（改名单**不静默剔除**：建单剔未知单位并报 `dropped_units`，改名单是合同动作，静默剔人等于派错车道）。④ **相位闸**：只在 `draft` / `pending` 可改（core 的 `mission.assign` 动作本身就只认这两相）；`confirmed` / `running` 的名单**已经生效** ⇒ 拒收（`invalid_arguments` + `details.code=mission_units_locked`，零副作用），换车道先 `stratix_mission_withdraw` 撤回确认退回 `pending` 再改。⑤ **回执**：`data.units` 与 `data.updated[].units` 都是 `[{ id, name }]`（与 `stratix_mission_confirm` 同一形状 —— 两入口不许各说各话），发生角色 id 映射时另带 `data.units_mapped`。⑥ **整批要么全成要么全不成**（名单里有不存在的单位 / 相位不允许改名单 ⇒ 一条都不改）。 | ⚠️ **入参面新增**：`stratix_mission_update` 多一个**可选**数组入参 `units`（严格形状校验的客户端需跟随；不传 = 行为逐字不变）；⚠️ **回执形状变宽**：`data.units`（没改名单时为 `null`）与 `data.updated[].units` 两个键（加字段、不改既有键语义）；⚠️ **units 走 core、其余三项走账本**（两套落点，各自单一出处）；✅ **工具件数不变**（tools/list 七十九件）、**未新增错误码**（复用 `invalid_arguments`，机器码在 `details.code`）、**未新增 HudCommand**（复用既有 `mission.assign`）；✅ **派单面零触碰**：改道缺省（`reject`）、`reroute_rejected` / `reroute_blocked_by_mission_units` 两条机器码、占用明细口径**一字未改**；守卫新增 `src/stratix-gateway/mcp/__tests__/mission-units-update.test.ts` 11 例（改完名单按新名单派单零 `reroute_notice` / 非法 unit 拒收且零副作用 / 未改名单而角色不匹配的派单维持 R1 缺省 / confirm 回执与 update 回执的名单逐字一致 / 相位闸 / 只改名单不碰账本 / draft 补名单 / 清空名单 / 角色 id 映射）；报告见 `reports/weak-model/task_1798080315930_23.md` |
 | v1.93 | 2026-12-23 | **run 回执的读面接线：幂等命中回放 + 查单面（§2.2 / §2.3 增补 · tools/list 七十九件不变）**（task_1797970004686_6 · Agent 兼容 S4 读面）：S4 只落了**写面**（app 层 task-service 的 `runReceipt` / `runReceiptByIdempotencyKey` + 持久层 `task_run_receipts` 表），`src/stratix-gateway` 与 `src/core` 对 runReceipt / runId **零生产消费** ⇒ 幂等命中回放与查询面拿不到 accepted / done / runId，「受理结果未知时查原 run，不能新建一单碰运气」（AGENT-COMPAT §7.6）跨重启**不可查**。现补**读面接线**（**不新增工具件数**）：① **幂等命中回放面**（§2.2）：`stratix_task_assign` 同键重放命中（内存快照或持久层那条）且那条单**跑过 run** 时，回执多一个 `run_receipt` 段 —— `run_id`（当前轮）/ `first_run_id`（首次派发那一轮）/ `state`（`accepted` 受理≠完成 / `done` / `error`）/ `kind` / `seq_max` / `event_count` / `accepted_at` / `settled_at` / `updated_at`；② **查询面**（§2.3）：`stratix_task_status` 在这条任务有回执时同样带 `run_receipt` 段；③ **两条腿**：进程内那份（app 层 task-service 的台账，组合根经两个新可选端口 `McpHost.runReceipt` / `McpHost.runReceiptByIdempotencyKey` 注入，公共端点与副驾端点同一实例）→ 跨重启那份（工具层直读 `task_run_receipts` 表；进程内那份**新于**库里那份时**以进程内为准** —— 受理那一刻就落库，库里的行可能停在受理那一刻）；④ **零回退**：没跑过 run 的任务**连键都不带**（回执 / 详情形状与此前**逐字不变**）；首派（`idempotent_replay=false`）不带该段；⑤ **判不了就说判不了**：表还没建 / 库不可用 / 行坏了 ⇒ 如实「没有回执」，**不打断**重放与查询，也**绝不造**默认回执（回执是**旁挂**事实） | ✅ **纯增量**：tools/list 七十九件不变、未新增错误码、未新增 HudCommand、既有工具的名字 / 入参 / 语义 / 次序逐字未变；⚠️ **读面变宽一处**：幂等重放与查单在「有回执」时多一个 `run_receipt` 段（**条件键**，缺省不出现 ⇒ 零回退）；⚠️ **新增两个可选端口**（`McpHost.runReceipt` / `McpHost.runReceiptByIdempotencyKey`；缺省不挂 ⇒ 行为与此前逐字不变，stdio 等宿主即此）；⚠️ **跨重启那腿只在宿主有账本通路时回库**（回执表与任务账本同库；无账本通路的宿主不为此开库）；守卫新增 `src/stratix-gateway/mcp/__tests__/run-receipt-wiring.test.ts` 7 例（进程内腿 / 跨重启腿 / 进程内优先 / 零回退三例）；报告见 `reports/weak-model/task_1797970004686_6.md` |
