@@ -165,7 +165,9 @@ describe('stratix_task_events（§2.63 · 只读清单）', () => {
     const host = makeHost({
       taskResults: {
         wait: async () => null,
-        get: async () => null,
+        // taskIds 直读面（task_1798171189942_1）：过滤走单条读口 —— 夹具补上信封。
+        get: async (taskId: string) =>
+          taskId === 'task_a' ? makeEnvelope({ taskId: 'task_a', endedAt: 1000 }) : null,
         list: async (filter: { view?: string }) =>
           filter.view === 'done'
             ? {
@@ -183,6 +185,126 @@ describe('stratix_task_events（§2.63 · 只读清单）', () => {
     const host = makeHost({ taskResults: undefined });
     await expect(taskEventsTool.handler({}, host)).rejects.toMatchObject({
       code: 'internal_error',
+    });
+  });
+});
+
+describe('stratix_task_events taskIds 直读面（task_1798171189942_1 · R1 修复）', () => {
+  /** 有终态信封的服务读口 fake（get 按 id 查表，list 恒空页 —— 直读面不该碰 list）。 */
+  function makeDirectHost(envelopes: TaskResultEnvelope[]): { host: McpHost; listCalls: () => number } {
+    let listCalls = 0;
+    const byId = new Map(envelopes.map((envelope) => [envelope.taskId, envelope]));
+    const host = makeHost({
+      taskResults: {
+        wait: async () => null,
+        get: async (taskId: string) => byId.get(taskId) ?? null,
+        list: async () => {
+          listCalls += 1;
+          return { tasks: [], nextCursor: null };
+        },
+      },
+    });
+    return { host, listCalls: () => listCalls };
+  }
+
+  it('① 有终态信封的 taskIds 直读返回非空，首条属于该任务且走 get 不走 list', async () => {
+    const taskEventsTool = loadFreshTaskEventsTool();
+    const envelope = makeEnvelope({ taskId: 'task_hit', status: 'completed', endedAt: 5000 });
+    const { host, listCalls } = makeDirectHost([envelope]);
+    const data = await callData(taskEventsTool, host, { task_ids: ['task_hit'] });
+    const events = data.events as Record<string, unknown>[];
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual(expect.objectContaining({
+      task_id: 'task_hit',
+      status: 'completed',
+      character_id: 'ch_kimi',
+      ended_at: 5000,
+    }));
+    // 直读面：逐 id 调 get，不再全表扫描（list 零调用）。
+    expect(listCalls()).toBe(0);
+    expect(data.next_cursor).toBe(null);
+  });
+
+  it('② 扫描游标早已越过的任务直读仍命中（钉死缺陷机制：旧实现恒空）', async () => {
+    const taskEventsTool = loadFreshTaskEventsTool();
+    // 先跑一次无过滤扫描，把模块内 serviceViewCursors 推进（模拟编排器早前扫过）。
+    const scanHost = makeHost({
+      taskResults: {
+        wait: async () => null,
+        get: async () => null,
+        list: async () => ({ tasks: [], nextCursor: null }),
+      },
+    });
+    await callData(taskEventsTool, scanHost, {});
+    // 之后指向「早已扫过」任务的 taskIds 查询 —— 旧实现在这条路上恒空。
+    const envelope = makeEnvelope({ taskId: 'task_past', status: 'failed', failureCode: 'timeout', endedAt: 900 });
+    const { host } = makeDirectHost([envelope]);
+    const data = await callData(taskEventsTool, host, { task_ids: ['task_past'] });
+    const events = data.events as Record<string, unknown>[];
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual(expect.objectContaining({ task_id: 'task_past', failure_code: 'timeout' }));
+    expect(data.next_cursor).toBe(null);
+  });
+
+  it('③ 全都不在终态 ⇒ 空页 + next_cursor=null（不回扫、list 零调用）', async () => {
+    const taskEventsTool = loadFreshTaskEventsTool();
+    const { host, listCalls } = makeDirectHost([]);
+    const data = await callData(taskEventsTool, host, { task_ids: ['task_absent'] });
+    expect(data.events).toEqual([]);
+    expect(data.next_cursor).toBe(null);
+    expect(listCalls()).toBe(0);
+  });
+
+  it('④ 非终态信封（running）不进收尾面；cursor 与 task_ids 同给 ⇒ invalid_arguments', async () => {
+    const taskEventsTool = loadFreshTaskEventsTool();
+    const { host } = makeDirectHost([
+      makeEnvelope({ taskId: 'task_running', status: 'running', endedAt: 7000 }),
+    ]);
+    const data = await callData(taskEventsTool, host, { task_ids: ['task_running'] });
+    expect(data.events).toEqual([]);
+    await expect(taskEventsTool.handler({ task_ids: ['task_x'], cursor: 'ab' }, host)).rejects.toMatchObject({
+      code: 'invalid_arguments',
+    });
+  });
+
+  it('⑤ debug=true 出 debug 键（直读/扫描两形）；缺省时整个键不存在（键集逐字不变）', async () => {
+    const taskEventsTool = loadFreshTaskEventsTool();
+    const envelope = makeEnvelope({ taskId: 'task_dbg', status: 'completed', endedAt: 100 });
+    const { host } = makeDirectHost([envelope]);
+    const withDebug = await callData(taskEventsTool, host, { task_ids: ['task_dbg'], debug: true });
+    expect(withDebug.debug).toEqual({ mode: 'direct', wanted: ['task_dbg'], hit_count: 1 });
+    // 缺省：键集与既有形状逐字一致（events / next_cursor / read_scope，无 debug）。
+    const plain = await callData(taskEventsTool, host, { task_ids: ['task_dbg'] });
+    expect(Object.keys(plain).sort()).toEqual(['events', 'next_cursor', 'read_scope']);
+    // 扫描路 debug：带 scan_views（两视图活游标态）。
+    const scanHost = makeHost({
+      taskResults: {
+        wait: async () => null,
+        get: async () => null,
+        list: async (filter: { view?: string }) =>
+          filter.view === 'done'
+            ? { tasks: [envelope], nextCursor: null }
+            : { tasks: [], nextCursor: null },
+      },
+    });
+    const scanDebug = await callData(taskEventsTool, scanHost, { debug: true });
+    expect(scanDebug.debug).toEqual(expect.objectContaining({
+      mode: 'scan',
+      wanted: [],
+      hit_count: 1,
+    }));
+    expect((scanDebug.debug as { scan_views?: unknown }).scan_views).toEqual([
+      { view: 'done', live: false },
+      { view: 'failed', live: false },
+    ]);
+  });
+
+  it('⑥ task_ids 超过上限 ⇒ invalid_arguments（直读面不无界放大）', async () => {
+    const taskEventsTool = loadFreshTaskEventsTool();
+    const { host } = makeDirectHost([]);
+    const tooMany = Array.from({ length: 101 }, (_, index) => `task_${index}`);
+    await expect(taskEventsTool.handler({ task_ids: tooMany }, host)).rejects.toMatchObject({
+      code: 'invalid_arguments',
     });
   });
 });

@@ -3975,6 +3975,12 @@ scripts/stratix-dispatch.py assign \
 > completed / failed / cancelled 三种终态的信封摘要按结束时刻降序翻页，立即返回、绝不等待 —— 编排器要「现在有哪些单子收尾了」时用它，不要挂住等下一单。
 > **何时用**：编排循环每轮开头扫一次收尾面（谁完成了 / 谁失败了），决定推进还是升级；**何时不用**：等某一条特定任务出结果（那是 `stratix_task_wait` 的活），或在办任务的进度（那是 `stratix_task_list view=active` 的活）。
 > **怎么用**：可选 `taskIds` 过滤（给了就只回这些 id 里有终态的，顺序仍按结束时刻降序，全都不在终态就是空页）；可选 `instance` 切副本（缺省 = 本端点服务的那本）；`next_cursor` 非空时原样传回继续翻页。
+>
+> **taskIds 直读面（task_1798171189942_1 · R1 修复）**：给 `taskIds` 时**不再走全表扫描后置过滤**（旧实现游标早已越过的任务恒查不到）—— 对每个 id 直调任务结果读口的单条读口（`taskResults.get`）读终态信封：只保留 `status ∈ completed / failed / cancelled` 的信封；条目投影与扫描路**同一份函数**（两路口径不许漂）；按 `ended_at` 降序排、`limit` 截断；**`next_cursor` 恒 `null`（直读面无翻页，命中即返回）**；全都不在终态就是空页，且**不再回扫**。`taskIds` 上限 100 个（复用 limit 上限），超出报 `invalid_arguments`（直读面按 id 逐条读，不设上限会无界放大）。
+>
+> **cursor 与 taskIds 互斥**：同时给出 ⇒ `invalid_arguments`（直读面不翻页 —— 游标语义只属于无过滤的扫描面）。
+>
+> **debug 诊断面（可选）**：`debug: true` 时回执多一个 `debug` 键 —— `mode`（`direct` 直读面｜`scan` 扫描面）、`wanted`（过滤键实际取值，无过滤时空数组）、`hit_count`（命中条数）；扫描路另带 `scan_views`（done / failed 两个服务视图当前是否还有活游标）。`debug` 缺省或 `false` 时**整个键不存在**（回执既有键集逐字不变）。
 > **边界**：只读 —— 不改相位、不回执、不触发收尾链；条目是信封的收尾面投影（taskId / 状态 / 失败码 / reason / 起止时刻 / workspace 摘要），完整结果仍走 `stratix_task_result` 单条读口。
 > **错误**：`invalid_arguments`（limit 越界 / cursor 无效或与过滤条件不匹配）/ `internal_error`（本进程没有任务结果读口 —— stdio 等宿主）。
 
@@ -3983,11 +3989,12 @@ scripts/stratix-dispatch.py assign \
 {
   "type": "object",
   "properties": {
-    "taskIds": { "type": "array", "items": { "type": "string", "minLength": 1 },
+    "taskIds": { "type": "array", "items": { "type": "string", "minLength": 1 }, "maxItems": 100,
       "description": "可选：只看这些任务 id 里有终态的（其余忽略；不给 = 全部终态任务）" },
     "instance": { "type": "string", "description": "可选：切到指定项目实例读（缺省 = 本端点服务的那本副本）" },
-    "cursor": { "type": "string", "description": "翻页游标（上一页回执里的 next_cursor 原样传回）" },
-    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 }
+    "cursor": { "type": "string", "description": "翻页游标（上一页回执里的 next_cursor 原样传回；与 taskIds 互斥 —— 同给回 invalid_arguments）" },
+    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 },
+    "debug": { "type": "boolean", "description": "可选：诊断开关 —— true 时回执多一个 debug 键（mode / wanted / hit_count；扫描路另带 scan_views），缺省或 false 时整个键不存在" }
   },
   "required": []
 }
@@ -4003,9 +4010,9 @@ scripts/stratix-dispatch.py assign \
   "read_scope": { "instance": "wsp_main", "reachable": true } } }
 ```
 
-`next_cursor` 非空 = 还有下一页（原样传回 `cursor` 续读）；游标跨终态统一 `[ended_at, taskId]` keyset（**自编**，不透传服务的单视图游标）。`read_scope.reachable=false` = 本宿主没有任务结果读口（工具已在此前如实报 `internal_error`，这个键只在可达时出现为 true）。服务侧视图游标在模块内续着（进程内状态）—— 两个视图都耗尽 ⇒ `next_cursor=null`；不带 cursor 重新调用会起新一轮扫（新收尾的任务从新一轮可见）。
+`next_cursor` 非空 = 还有下一页（原样传回 `cursor` 续读；**带 taskIds 时恒为 null** —— 直读面无翻页）；游标跨终态统一 `[ended_at, taskId]` keyset（**自编**，不透传服务的单视图游标）。`read_scope.reachable=false` = 本宿主没有任务结果读口（工具已在此前如实报 `internal_error`，这个键只在可达时出现为 true）。服务侧视图游标在模块内续着（进程内状态）—— 两个视图都耗尽 ⇒ `next_cursor=null`；不带 cursor 重新调用会起新一轮扫（新收尾的任务从新一轮可见）。
 
-**映射与落点**：工具 `src/stratix-gateway/mcp/tools/orchestration.ts` 的 `taskEventsTool`；读口 = `McpHost.taskResults.list`（done / failed 两视图各按服务 keyset 翻页，按 `[endedAt, taskId]` 全局降序归并）；无落盘、无状态机迁移，**纯读**（`readOnly=true`）。
+**映射与落点**：工具 `src/stratix-gateway/mcp/tools/orchestration.ts` 的 `taskEventsTool`；无过滤读口 = `McpHost.taskResults.list`（done / failed 两视图各按服务 keyset 翻页，按 `[endedAt, taskId]` 全局降序归并）；**taskIds 直读读口 = `McpHost.taskResults.get`**（逐 id 直读终态信封，只**调用**既有端口、不改服务）；无落盘、无状态机迁移，**纯读**（`readOnly=true`）。
 
 ### 2.64 `stratix_delivery_merge`（v1.64 新增）
 
@@ -5341,6 +5348,7 @@ tool_count 恒等注册表件数（79）、结果面唯一性（result 动词只
 
 | 版本 | 日期 | 变更 | 兼容性 |
 | --- | --- | --- | --- |
+| v1.98 | 2026-12-25 | **stratix_task_events taskIds 直读修复（§2.63 增补 · tools/list 七十九件不变）**（task_1798171189942_1 · mission_1798164231898_7 R1）：① **背景（实证）**：`stratix_task_events` 的 `taskIds` 过滤发生在**分页之后** —— handler 拿到扫描页后才 `filter(wanted.has(task_id))`，只滤**当前页**；而扫描面按模块内 `serviceViewCursors` 续着进程内游标，编排器早前扫过的任务（游标已越过）永远不再出现在扫描面 ⇒ 指向它们的 taskIds 查询恒返回 `events:[]` 且 `next_cursor` 逐页指向更旧任务（全表回扫、过滤从未命中）。真机实证：task_1798163441177_7 `run_receipt.event_count=66`、task_1798164140171_10 19+ events，`taskIds` 指向它们却恒空。② **直读面**：`taskIds` 非空时改为逐 id 直调 `McpHost.taskResults.get` 读终态信封（只**调用**既有端口、不改 `src/app/services/**`），只保留 `status ∈ completed/failed/cancelled`；条目投影提为局部函数 `projectTaskEventEntry` 两路共用（直读与扫描不复制、口径不漂）；按 `ended_at` 降序、`limit` 截断；**`next_cursor` 恒 null**（直读面无翻页）；`taskIds` 上限复用 `MAX_TASK_EVENTS_LIMIT`（100），超出 `invalid_arguments`。③ **cursor 与 taskIds 互斥**：同给 ⇒ `invalid_arguments`（schema description 的「cursor 无效或与过滤条件不匹配」从此成立）。④ **debug 诊断面（可选布尔）**：true 时回执多一个 `debug` 键（`mode`: direct｜scan / `wanted`: 过滤键实际取值 / `hit_count`；扫描路另带 `scan_views` 两视图活游标态）；**缺省或 false 时整个键不存在**（回执既有键集逐字不变）。⑤ **无过滤路径零回归**：扫描面（serviceViewCursors / 归并 / 游标编码）逐字未动 | ⚠️ **行为变更一处（修复）**：带 taskIds 的查询从「恒空 + 全表回扫」变「命中即返回、next_cursor 恒 null、不回扫」—— 此前依赖空结果的调用方需同步；⚠️ **taskIds+cursor 同给从静默（cursor 被扫描面消费、过滤恒空）变 `invalid_arguments` 拒收**；✅ 纯增量：新增可选入参 `debug` 与可选回执键 `debug`（缺省不出现 ⇒ 既有回执形状逐字不变）；✅ 未新增错误码（复用 `invalid_arguments`，附录 A 既有码）；✅ tools/list 七十九件不变；无过滤扫描面语义一字未动；守卫新增 orchestration.test.ts 直读面 6 例（直读命中 / 游标越过仍命中 / 空页不回扫 / 互斥拒收 / debug 键面 / 上限拒收），报告见 `reports/weak-model/task_1798171189942_1.md` |
 | v1.97 | 2026-12-25 | **补授权受理联动墙钟续期（§2.44 增补 · tools/list 七十九件不变）**（task_1798167182871_1 · mission_1798081877280_37 R1）：① **背景（实证 task_1798078110915_12）**：10:11 起跑 60min 硬顶 → 10:49 worker 走合同提问回路请扩域 → 11:05:15 父会话 steer 补授权受理 → 11:08:31 墙钟到点杀进程（存活 3596661ms ≈ timeout-ms 3596490）—— 补授权只改合同不刷新墙钟预算 ⇒ 扩域后仅剩 3.5 分钟，worker 刚拿到 granted 回执开始落码即死（「批了也做不完」）。② **续期口径（下限）**：补授权受理成功后，`running` 任务按剩余工作量续期 —— 续期量 = max(既有 timeout-ms, 已开工墙钟消耗)，夹紧到单次延长上限 ⇒ 新墙钟 ≥ 受理时刻 + 既有 timeout-ms（受理那一刻起至少还有一个完整合同预算）；**不按新增路径条数加成**（路径条数与剩余工作量没有稳定关系，且会让预算取决于人工拆批的粒度）。③ **落点**：app 层 `task-service` 的 `renewTaskTimeoutAfterPathAuthorization`（续期量口径的唯一事实源，内部走既有 `extendTaskTimeout` ⇒ 与兜底巡检共用同一拍绝对到期时刻 + 在飞轮次同一时刻重排，不另起计时器）；补授权受理面（`TaskPathAuthorizationService`）经 store 实例索引的端口登记处（`task-timeout-renewal-port.ts`）调用它 —— 受理面没有执行环实例，按 store 认人才不会续错那一份墙钟。④ **留痕**：授权审计行新增 `timeoutRenewal` 栏（status = extended / skipped / failed，含 addedMs / requestedMs / old+new 到期时刻 / clamped）；墙钟延长另起一行 `kind: 'timeout_extension'`（既有写口，不换文件）。⑤ **纪律**：续期失败（not-running / no-deadline / 本进程没有执行环）**不阻断授权受理**，如实留痕；`running` 之外的相位不续；**无补授权时墙钟行为逐字不变**；`auditTaskWriteScope` 与 idle 判罚一字未动 | ⚠️ **行为变更一处**：对 `running` 任务补授权 ⇒ 该任务墙钟被延长（既有 timeout-ms 起步）；✅ **工具面零变更**：tools/list 七十九件不变、未新增入参 / 错误码 / 状态词，**工具回执形状不变**（不新增键）；✅ **门禁不放宽**：G2 写范围判定、forbiddenPaths、验证命令语义一字未改；✅ **idle 判罚未动**；守卫新增 `src/app/services/__tests__/task-timeout-renewal.test.ts`（5 例：续期量口径 / 下限 / 夹紧 / 拒收三档 / 端口登记处）与 `src/stratix-gateway/service/__tests__/task-path-authorization-timeout-renewal.test.ts`（3 例：端到端续期后旧墙钟到点不被杀 / 续期被拒不阻断受理 / 本进程没有执行环）；报告见 `reports/weak-model/task_1798167182871_1.md` |
 | v1.96 | 2026-12-25 | **合同派生写范围：import 贯通面派生 + 派生放行留痕（§3.9 新增 · tools/list 七十九件不变）**（task_1798164140171_10 · mission_1798122373512_138）：① **背景（_82 R1 实证）**：派单合同 allowedPaths 全靠人肉枚举，worker 必改的 **import 贯通面**（改了 A，A import 的 B 也得跟着改）不在合同 ⇒ G2 判 write_scope_violation ⇒ 好交付被冤杀、整轮白烧。② **规则（§3.9 四条）**：种子 = 改动集 ∩ 人工白名单；沿 import 边广度优先可传递；forbidden 压制优先；只开改动集内的面。③ **落点**：纯判定面 `src/app/services/task-derived-scope.ts`（零 fs / 零子进程）+ node 实现 `src/app/services/task-derived-scope-node.ts`（只读改动集内源码文件：单文件 1 MiB、改动集 200 文件上限）；接线两处 —— G2 交付审计（`task-delivery-node.ts`）与收尾暂存/写域外交接单列（`task-workspace-lifecycle-node.ts`）。④ **留痕**：审计 JSON 新增 `derivedScope` 键（仅在确有派生放行时出现，条目含 importedBy / specifier / chain）+ 台账 `<dataDir>/task-artifacts/<taskId>/derived-scope.jsonl`（append-only）。⑤ 守卫：`src/app/__tests__/task-derived-scope.test.ts`（纯判定 7 条 + 说明符解析 3 条 + node 2 条 + G2 端到端 3 条） | ⚠️ **行为变更一处**：G2 写范围审计对「合同未列但属改动集内 import 贯通面」的路径不再判越界（派生放行）；与 import 图无关的真越界路径**照旧拒收**（失败码词表逐字不变）；✅ **forbidden 判定与 `auditTaskWriteScope` 裁决函数一字不改**（只补白名单）；✅ 派单受理面（§2.2 合同一致性预检 / 续 WIP 预检 / §3.7 合同修订回路）逐字不变；✅ **tools/list 七十九件不变**（零新工具 / 零入参 / 零错误码）；报告见 `reports/weak-model/task_1798164140171_10.md` |
 | v1.95 | 2026-12-25 | **delivery_merge detached 死锁解除：门零幂等先走 + 拒收信封带回落根修复线索（§2.64 增补 · tools/list 七十九件不变）**（task_1798154863587_1 · mission_1798151918833_14）：① **背景（实证 2026-12-25 06:4x）**：发版部署有意把主根置于 detached HEAD，实例未配 `STRATIX_DELIVERY_MERGE_DEV_CHECKOUT` ⇒ completed 交付的 `stratix_delivery_merge` 在**门零**（分支态守卫）直接拒绝（错误只说 detached at <sha>，不给修复线索），且 `already_merged` 幂等门（门二/门三）排在门零之后走不到 ⇒ completed 交付收割死锁，父会话被迫做三步引用手术（手工合并 → 快进分支 → push → 主检出 ff）才走通正门（mission_1798150263573_30）。② **门零幂等先走**：主根 detached 且没配回落根时，拒收之前先跑幂等探针（merge-base 祖先 / 同树两判，与门二/门三**同一把尺**，零副作用零引用变化）—— 已并回 ⇒ 照回 `already_merged` 幂等回执；同树探针崩了 ⇒ 照纪律 failed（判不了 ≠ 判没了）；真未并回才走门零拒收。**配了回落根的正路与回落检出自身的分支态守卫一字未动**。③ **拒收信封带修复线索**：死因在 detached at <sha> 之外写明「回落根未配置（STRATIX_DELIVERY_MERGE_DEV_CHECKOUT）」+ 一行修复指引（设为开发检出路径并重启服务走回落正门，或人工并回）。④ **不加 boot 缺省**：回落根解析保持「显式配置才回落」（惯例路径因实例而异，硬编码白名单反而错），死锁由②③解除。⑤ 守卫：`delivery-merge-guards.test.ts` 增 4 例（⑬ ff 后同树 / ⑬b merge-base 祖先 / ⑬c 同树变体 / ⑭ 信封变量名 + 配了回落根正路反向钉）；§2.64 补 detached 场景行为与回落根语义两段 | ⚠️ **行为变更两处**：detached + 未配回落根时 ①已并回交付从 failed → `already_merged`（幂等门次序提前，零副作用）；②真未并回的拒收 `detail` 变长（新增变量名 + 修复线索；既有断言钉的 `detached` / `不在分支上` 字样保留，失败结局与现场保留语义不变）；✅ **tools/list 七十九件不变**（零入参 / 零错误码变化，信封文案变宽不改变错误码 `illegal_transition`）；✅ 配了回落根的正路、回落检出守卫、dirty/探针失败各门次序与语义逐字不变；报告见 `reports/weak-model/task_1798154863587_1.md` |
