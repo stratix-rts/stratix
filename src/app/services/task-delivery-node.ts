@@ -1,5 +1,5 @@
 import { exec, execFile } from 'child_process';
-import { promises as fs } from 'fs';
+import { existsSync, promises as fs } from 'fs';
 import path from 'path';
 
 import {
@@ -21,7 +21,12 @@ import {
 } from '../../core/pipeline/gate-table';
 import type { TaskDeliveryContract } from '../../core/types';
 // 预置目录排除的纯判定件（@since task_1798177939438_15）：包内唯一出处，经包索引引用。
-import { excludePresetPaths } from '@stratix/task-engine';
+// 验收环境不可用的分类码（@since task_1798239073346_14 · 单 A）：与 `verification_failed` 同级
+//   的**判不了**语义 —— 环境补不齐 ⇒ 落它，**不**落 verification_failed（误杀健康交付）。
+import {
+  excludePresetPaths,
+  VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE,
+} from '@stratix/task-engine';
 
 import {
   auditDeliverySize,
@@ -39,6 +44,7 @@ import {
 import {
   BASE_STALE_RESOLVED_CODE,
   type BaseStaleEvidence,
+  type VerificationEnvironmentPreparation,
 } from './task-delivery-base-stale';
 import { resolveBaseStaleEvidence } from './task-delivery-base-stale-node';
 import {
@@ -53,6 +59,7 @@ import {
 } from './task-derived-scope-node';
 import { resolveTaskExecutionEnv, type TaskExecutionEnvironment } from './task-execution-environment';
 import { wipCommitSubject } from './task-workspace-lifecycle-node';
+import { resolveWorldPath, WORLD_PATH_ENV_VAR } from './world-path';
 
 /**
  * 失败归因摘要（结构化）：从**完整**命令输出里提取，**不受 stdout/stderr 64KB 截断影响**
@@ -129,6 +136,25 @@ type TaskDeliveryAuditWithToolArtifactExclusions = TaskDeliveryAudit & {
  */
 export type TaskDeliveryAuditWithBaselineDrift = TaskDeliveryAudit & {
   readonly baselineDrift?: SnapshotBaselineDrift;
+};
+
+/**
+ * **验收环境自持**的留痕字段（@since task_1798239073346_14 · 单 A · mission_1798238390079_5）。
+ *
+ * 仅在**环境补不齐**（门禁判不了）时出现；环境齐备时不写键（形状不变纪律：空则不写，
+ * 同 typeCouplingSweep / sizeGuard）。
+ *
+ * why 要留痕：「判不了也要留痕」—— 父会话复核时得一眼看见「这次不是这单做砸了，
+ * 是现场没备齐（world 路径没命中 / dev 回退物化没落地）」，否则只能去猜。
+ */
+export type TaskDeliveryAuditWithVerificationEnvironment = TaskDeliveryAudit & {
+  readonly verificationEnvironment?: {
+    readonly status: 'unavailable';
+    /** 解析到的 world 仓路径（没命中 = null）。 */
+    readonly worldPath: string | null;
+    /** 判不了的原因（人话）。 */
+    readonly reason: string;
+  };
 };
 
 /**
@@ -310,6 +336,15 @@ export interface NodeTaskDeliveryOptions {
    * 落基线探测失败等旁路异常在这里留一行痕，审计面本身不因此改形状。
    */
   readonly logger?: (line: string) => void;
+  /**
+   * 宿主 env 的取值源（缺省 `process.env`）：**验收环境自持**（world 路径解析 + dev 回退物化）
+   * 与验收命令 env 都从它取（@since task_1798239073346_14 · 单 A）。
+   *
+   * why 要可注入：门禁在 service 进程里跑，world 路径靠 systemd drop-in 钉的
+   * `STRATIX_WORLD_PATH` ⇒ 测「world 仓不可达」这一档时必须能摘掉那个变量
+   * （进程 env 是全局的，测试里改它会串到别的用例）。
+   */
+  readonly hostEnv?: Readonly<Record<string, string | undefined>>;
 }
 
 export interface NodeTaskDeliveryReviewInput {
@@ -1073,6 +1108,152 @@ export function withContractCommandEnv(
   return { ...env, [CONTRACT_COMMAND_TASK_ID_ENV_VAR]: id };
 }
 
+// ── 验收环境自持（单 A · @since task_1798239073346_14 · mission_1798238390079_5）────────
+//
+// 口径（一句）：**门禁跑命令 ⇒ 环境必须齐备；环境不齐 ⇒ 先补齐再跑，补不齐 ⇒ 落「判不了」
+// 分类码，绝不落 verification_failed 误杀健康交付。**
+//
+// why 需要这一段（真机证据 · docs/designs/known-red-baseline.md §2.2 / §3 的 S3、S4）：
+//   `src/{world,hud,electron,spike}` 已物理出树（主仓不再跟踪）⇒ **任何任务 worktree 都没有
+//   这几棵树**；dev 回退物化（scripts/sync-dev-fallback.mjs）只挂在 npm pre-hook 上
+//   ⇒ **裸 `npx jest` 不触发物化** ⇒ 现场缺 World 面 ⇒ 编译/测试必红
+//   （TS2307「Cannot find module '../../world/objects/code-fx-layer」/ vite「Could not resolve
+//   ./src/world/appearance/fx-asset-path」）⇒ 健康交付被门禁判成 verification_failed。
+//   门禁管线（delivery-gate-service）**自带** world 路径注入，G2 交付审计面**没有** ——
+//   靠的是 service 进程 env（systemd drop-in 钉的 STRATIX_WORLD_PATH）；非 systemd 启动就失守。
+//
+// 三步（顺序即成本序，齐备的现场零写入）：
+//   ① **world 路径**：复用 `./world-path.ts` 的 `resolveWorldPath` —— **与门禁管线同一把尺**
+//      （env → <仓>/stratix-world → <仓父目录>/stratix-world；判据 = 有 `src/hud` 标记层）。
+//      命中 ⇒ 注入 `STRATIX_WORLD_PATH` 进命令 env（键名与合同内联口径一致）；
+//   ② **dev 回退物化**：跑 `node scripts/sync-dev-fallback.mjs`（npm pre-hook 用的同一个脚本）
+//      —— **只在标记目录缺失时**跑（齐备的现场不写一个字节）；物化面 = world 仓的 World 面；
+//   ③ **就位判定**：物化后标记目录仍缺 ⇒ 环境补不齐 ⇒ 落「判不了」分类码
+//      （`verification_environment_unavailable`，与 `base_stale_unavailable` 同级语义）。
+
+/** dev 回退物化的仓内脚本（与 npm pre-hook 用的是同一个脚本）。 */
+const DEV_FALLBACK_SCRIPT_RELATIVE = path.join('scripts', 'sync-dev-fallback.mjs');
+
+/**
+ * World 面的**就位标记**（仓内相对目录）：主仓自己的源码 import `../../world/…`（50 处）
+ * 与 `../../hud/…`（86 处）⇒ 这两棵缺一 ⇒ 编译与测试必红（TS2307 / vite Could not resolve）。
+ * why 判 `src/hud` 而不是 `src/world`：dev 回退物化面（scripts/sync-dev-fallback.mjs 的
+ * WORLD_DIRS）两棵都出，且 `src/hud` 正是 world 仓的**标记层**（`./world-path.ts` 同一把尺）。
+ */
+const DEV_FALLBACK_MARKER_DIRS: readonly string[] = ['src/world', 'src/hud'];
+
+/** dev 回退物化的超时（120s —— 与基线漂移复核的并基线超时同量级）。 */
+const DEV_FALLBACK_TIMEOUT_MS = 120_000;
+
+/** World 面是否已就位（两棵标记目录都在）。 */
+function hasDevFallbackMarkers(cwd: string): boolean {
+  return DEV_FALLBACK_MARKER_DIRS.every((relative) => existsSync(path.join(cwd, relative)));
+}
+
+/**
+ * 仓根候选（world 路径回退链的探测点）：任务工作区 + **检出根**。
+ *
+ * why 要检出根：任务工作区与检出根是兄弟目录（`task-workspaces/<id>/worktree` vs `<检出根>`），
+ * world 仓通常挨着**检出根** ⇒ 只探工作区永远探不到。门禁管线（delivery-gate-service）
+ * 同口径探两处（`repoRoots: [任务工作区, 检出根]`）—— 这里取同一把尺。
+ * 检出根从 git 公共目录反推（worktree 的 `.git` 是文件 ⇒ `--git-common-dir` 指回主仓 `.git`）。
+ */
+async function resolveRepoRootCandidates(cwd: string): Promise<string[]> {
+  const candidates: string[] = [cwd];
+  try {
+    const common = (await git(cwd, ['rev-parse', '--git-common-dir'], 10_000)).trim();
+    if (common.length > 0) {
+      const absolute = path.isAbsolute(common) ? common : path.resolve(cwd, common);
+      const root = path.dirname(absolute);
+      if (root.length > 0 && !candidates.includes(root)) candidates.push(root);
+    }
+  } catch {
+    // 探不出检出根 ⇒ 只探工作区（判不了不猜）。
+  }
+  return candidates;
+}
+
+/** 跑一次 dev 回退物化（`node scripts/sync-dev-fallback.mjs`）：返回人话一行（成功 / 失败）。 */
+function runDevFallbackMaterialization(
+  cwd: string,
+  env: Record<string, string>,
+): Promise<{ ok: boolean; detail: string }> {
+  return new Promise((resolve) => {
+    execFile(
+      'node',
+      [path.join(cwd, DEV_FALLBACK_SCRIPT_RELATIVE)],
+      {
+        cwd,
+        env,
+        timeout: DEV_FALLBACK_TIMEOUT_MS,
+        maxBuffer: 16 * 1024 * 1024,
+        windowsHide: true,
+        encoding: 'utf8',
+      },
+      (error, stdout, stderr) => {
+        if (!error) {
+          resolve({ ok: true, detail: 'dev 回退物化已执行' });
+          return;
+        }
+        const code = (error as { code?: unknown }).code;
+        const exitCode = typeof code === 'number' ? code : 1;
+        const tail = `${stderr ?? ''}${stdout ?? ''}`.trim().split('\n').slice(-3).join(' / ');
+        resolve({ ok: false, detail: `dev 回退物化退出码=${exitCode}${tail ? `（${tail}）` : ''}` });
+      },
+    );
+  });
+}
+
+/**
+ * **验收环境自持**：跑验收命令之前把现场备齐（world 路径 + dev 回退物化）。
+ *
+ * 返回 status='unavailable' ⇒ **判不了**（落 `verification_environment_unavailable`），
+ * 绝不落 `verification_failed` —— 环境缺口不是 worker 的错（红线零放宽：真错仍判红，
+ * 判红的是「命令真红」这件事，不是「环境没备齐」）。
+ */
+export async function prepareVerificationEnvironment(input: {
+  readonly cwd: string;
+  readonly hostEnv: Readonly<Record<string, string | undefined>>;
+  readonly logger: (line: string) => void;
+  /**
+   * 显式 world 路径（**优先**，不探测）：工作区生命周期那侧已按同一把尺解析过
+   * （`TaskExecutionEnvironment.worldPath`）⇒ 直接采信，不再各探一遍（两把尺必然漂）。
+   * 缺省（undefined）⇒ 走 env → `<仓>/stratix-world` → `<仓父目录>/stratix-world` 的回退链。
+   */
+  readonly explicitWorldPath?: string;
+}): Promise<VerificationEnvironmentPreparation> {
+  const repoRoots = await resolveRepoRootCandidates(input.cwd);
+  const worldPath = input.explicitWorldPath !== undefined
+    ? resolveWorldPath({ worldPath: input.explicitWorldPath, env: input.hostEnv, repoRoots })
+    : resolveWorldPath({ env: input.hostEnv, repoRoots });
+  const hostEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries(input.hostEnv)) {
+    if (value !== undefined) hostEnv[key] = value;
+  }
+  // 命中 ⇒ 注入 world 路径（键名与合同内联口径一致；没命中就不注入 —— env 与今天逐字一致）。
+  const materializationEnv = worldPath
+    ? { ...hostEnv, [WORLD_PATH_ENV_VAR]: worldPath }
+    : hostEnv;
+
+  if (hasDevFallbackMarkers(input.cwd)) {
+    return { status: 'ready', worldPath, materialized: false };
+  }
+  if (!existsSync(path.join(input.cwd, DEV_FALLBACK_SCRIPT_RELATIVE))) {
+    // 这个仓没有 dev 回退物化机制 ⇒ 没有「World 面」这回事 ⇒ 环境按现状判定（不判不了）。
+    return { status: 'ready', worldPath, materialized: false };
+  }
+  const result = await runDevFallbackMaterialization(input.cwd, materializationEnv);
+  if (hasDevFallbackMarkers(input.cwd)) {
+    input.logger(
+      `[task-delivery] 验收环境自持：dev 回退物化已补齐 World 面（world=${worldPath ?? '未命中'}）`,
+    );
+    return { status: 'ready', worldPath, materialized: true };
+  }
+  const reason = `验收环境补不齐：${result.detail}；world 路径=${worldPath ?? '未命中'}`;
+  input.logger(`[task-delivery] ${reason}`);
+  return { status: 'unavailable', worldPath, materialized: false, reason };
+}
+
 function runVerificationCommand(
   command: string,
   cwd: string,
@@ -1376,8 +1557,27 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     // 契约验收命令 env（m18 · task_1797895777786_15）：在 resolveTaskExecutionEnv 之上
     //   叠加 STRATIX_TASK_ID（本次事故缺口）；合同命令循环与 type-coupling 聚合扫共用
     //   这一份，内置空白检查不在此列（它是确定性 git diff，不是契约验收命令）。
+    // ── 验收环境自持（单 A · @since task_1798239073346_14）─────────────────────────────
+    //   跑验收命令**之前**把现场备齐：world 路径（与门禁管线同一把尺）+ dev 回退物化。
+    //   补不齐 ⇒ 不判 verification_failed（误杀健康交付），改落「判不了」分类码。
+    const hostEnv = options.hostEnv ?? process.env;
+    const environment = await prepareVerificationEnvironment({
+      cwd: input.cwd,
+      hostEnv,
+      logger,
+      // 工作区生命周期那侧已按同一把尺解析过 ⇒ 采信它（不各探一遍）。
+      ...(input.executionEnvironment?.worldPath !== undefined
+        ? { explicitWorldPath: input.executionEnvironment.worldPath }
+        : {}),
+    });
     const executionEnv = withContractCommandEnv(
-      resolveTaskExecutionEnv(process.env, input.executionEnvironment),
+      environment.worldPath
+        ? {
+          ...resolveTaskExecutionEnv(hostEnv, input.executionEnvironment),
+          // world 路径命中 ⇒ 注入（键名与合同内联口径一致；没命中就不注入 ⇒ env 与今天逐字一致）。
+          [WORLD_PATH_ENV_VAR]: environment.worldPath,
+        }
+        : resolveTaskExecutionEnv(hostEnv, input.executionEnvironment),
       input.taskId,
     );
     for (const command of contract.verificationCommands) {
@@ -1676,19 +1876,31 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     const nodeModulesExempt = input.nodeModulesDependency === 'exempt_real'
       || contract.nodeModulesDependency === 'exempt_real';
     const contractRecordCount = verification.filter((record) => !record.kind || record.kind === 'contract').length;
-    let failureCode: TaskDeliveryFailureCode | null = null;
-    if (writeScope.status === 'failed') failureCode = 'write_scope_violation';
-    else if (nodeModulesRealDirectory && !nodeModulesExempt) failureCode = 'node_modules_real_directory';
-    else if (
-      contractRecordCount !== contract.verificationCommands.length ||
-      verification.some((record) => {
+    const verificationRed = contractRecordCount !== contract.verificationCommands.length
+      || verification.some((record) => {
         // 判定口径取第二次（复跑）：首跑红、复跑绿 ⇒ 不算失败。
         const outcome = effectiveVerificationOutcome(record);
         return outcome.exitCode !== 0 || outcome.timedOut;
-      })
-    ) failureCode = 'verification_failed';
+      });
+    let failureCode: TaskDeliveryFailureCode | null = null;
+    if (writeScope.status === 'failed') failureCode = 'write_scope_violation';
+    else if (nodeModulesRealDirectory && !nodeModulesExempt) failureCode = 'node_modules_real_directory';
+    else if (verificationRed) {
+      // 验收环境补不齐 ⇒ **判不了**，不落 verification_failed。
+      // why：环境缺口不是 worker 的错（真机 S3：dev 回退物化缺失 ⇒ 裸 npx jest 三套件 11 例红，
+      //   与 worker 改动零交集）⇒ 落 verification_failed 就是**误杀健康交付**。
+      // 红线零放宽：命令真红这件事仍被记在审计的 verification 记录里（证据不丢），
+      //   只是**归因**从「这单做砸了」改成「现场没备齐，判不了」。
+      failureCode = environment.status === 'unavailable'
+        ? VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE
+        : 'verification_failed';
+    }
     else if (sizeGuard?.status === 'failed') failureCode = 'size_limit_exceeded';
     else if (evidenceError) failureCode = 'delivery_evidence_incomplete';
+    else if (environment.status === 'unavailable') {
+      // 命令没红，但现场是**残缺的** ⇒ 门禁判不了（不能凭残缺现场判通过）。
+      failureCode = VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE;
+    }
 
     // ── 类型耦合扫（mission_1797113821059_71 · G2 增补）───────────────────────────────
     // 触发条件：合同命令、内置空白检查均通过且写入范围无违例（failureCode === null）。
@@ -1711,15 +1923,14 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       } else if (plan.suites.length > 0) {
         const suites = [...plan.suites];
         const command = `npx jest ${suites.join(' ')} --silent`;
-        // type-coupling 聚合扫是**重新 resolve** 的 env（不是复用循环外的变量），
-        //   注入必须走同一个 helper —— 漏掉它注入就不完整（SPEC 已知坑原文）。
+        // type-coupling 聚合扫与合同命令**逐字同源**（A2 · @since task_1798239073346_14）：
+        //   env 直接复用循环外那一份 `executionEnv`（含 STRATIX_TASK_ID 与 world 路径注入）
+        //   —— 不再就地重新 resolve 一份（两份 env 迟早漂；旧实现的「重新 resolve」正是
+        //   漏注入就会不完整的那个坑）。
         const record = await runContractCommand(
           command,
           input.cwd,
-          withContractCommandEnv(
-            resolveTaskExecutionEnv(process.env, input.executionEnvironment),
-            input.taskId,
-          ),
+          executionEnv,
           timeoutMs,
           maxBuffer,
           maxOutputChars,
@@ -1769,6 +1980,14 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
           // 贴近收割后 master 的真实形态（原始合同读键，与 whitespaceExemptPaths 同口径）。
           ...(input.contract.presetPaths !== undefined ? { presetPaths: input.contract.presetPaths } : {}),
           env: executionEnv,
+          // 验收环境自持（单 A · @since task_1798239073346_14）：复核工作区是**另一个现场**
+          //   ⇒ 必须与主现场同一把尺地补齐（world 路径 + dev 回退物化），否则复核会拿
+          //   「环境不齐」当「仍红」⇒ 误判 base_stale_excluded。
+          prepareEnvironment: async (reviewCwd, reviewEnv) => prepareVerificationEnvironment({
+            cwd: reviewCwd,
+            hostEnv: reviewEnv,
+            logger,
+          }),
           timeoutMs,
           maxBuffer,
           maxOutputChars,
@@ -1812,7 +2031,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       & TaskDeliveryAuditWithObservedUntracked & TaskDeliveryAuditWithWhitespaceCheck
       & TaskDeliveryAuditWithExtraRwChanges & TaskDeliveryAuditWithDerivedScope
       & TaskDeliveryAuditWithWriteScopeAttribution & TaskDeliveryAuditWithPresetPathExclusions
-      & TaskDeliveryAuditWithScopeDecisions = {
+      & TaskDeliveryAuditWithScopeDecisions & TaskDeliveryAuditWithVerificationEnvironment = {
       version: 1,
       taskId: input.taskId,
       status: failureCode ? 'failed' : 'passed',
@@ -1841,6 +2060,18 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       ...(presetPathExclusions.length > 0 ? { presetPathExclusions } : {}),
       ...(whitespaceCheck ? { whitespaceCheck } : {}),
       ...(baseStale ? { baseStale } : {}),
+      // 验收环境自持（单 A · @since task_1798239073346_14）：**仅在补不齐时**写键
+      //   （形状不变纪律：环境齐备 ⇒ 键永不出现）。判不了也要留痕：父会话复核时得一眼
+      //   看见「这次不是这单做砸了，是现场没备齐」。
+      ...(environment.status === 'unavailable'
+        ? {
+          verificationEnvironment: {
+            status: 'unavailable' as const,
+            worldPath: environment.worldPath,
+            reason: environment.reason ?? '验收环境补不齐',
+          },
+        }
+        : {}),
       // 合同派生写范围（@since task_1798164140171_10）：仅在**确有派生放行**时写键
       //   （形状不变纪律：一条都没派生 ⇒ 键永不出现）。派生依据逐条留痕 ——
       //   哪个改动文件引出了哪条路径、那条 import 说明符原文、依据链。

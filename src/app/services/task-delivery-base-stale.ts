@@ -32,6 +32,28 @@
 
 import { BASE_STALE_DISK_SHORT_CODE } from './task-delivery-base-stale-disk';
 
+/**
+ * **验收环境自持**的准备结果（@since task_1798239073346_14 · 单 A · mission_1798238390079_5）。
+ *
+ * what：G2 交付门禁跑验收命令**之前**必须把现场备齐 —— world 路径补齐 + dev 回退物化；
+ *   两者都做不到 ⇒ **判不了**（落分类码 `verification_environment_unavailable`），
+ *   **绝不**落 `verification_failed` 误杀健康交付。
+ *
+ * why 这个形状落在纯契约面（本文件零 import）：交付门禁本体（`task-delivery-node.ts`）与
+ *   基线漂移复核的临时工作区（`task-delivery-base-stale-node.ts`）是**两个现场**，
+ *   两者必须用**同一把尺**补齐 —— 形状（入参 / 出参）只有一份，实现才谈得上「同一把尺」。
+ */
+export interface VerificationEnvironmentPreparation {
+  /** ready = 环境齐备（可跑命令）；unavailable = 补不齐 ⇒ 门禁判不了。 */
+  readonly status: 'ready' | 'unavailable';
+  /** 解析到的 world 仓路径（没命中 = null ⇒ 不注入 STRATIX_WORLD_PATH）。 */
+  readonly worldPath: string | null;
+  /** 本次是否真的补跑过一次 dev 回退物化（false = 现场本就齐备 / 无需物化）。 */
+  readonly materialized: boolean;
+  /** 判不了的原因（人话；status=unavailable 时有值）。 */
+  readonly reason?: string;
+}
+
 /** 分类码：并基线复跑通过 —— 基线漂移已消解，本单不判 failed。 */
 export const BASE_STALE_RESOLVED_CODE = 'base_stale_resolved';
 /** 分类码：并基线复跑仍红 —— 基线漂移已排除（失败另有其因）。 */

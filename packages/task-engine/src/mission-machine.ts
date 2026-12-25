@@ -1,3 +1,4 @@
+import { VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE } from './delivery-gates';
 import { filterInstanceScope, scopeOf } from './entity-scope';
 import {
   missionDeferralDecision,
@@ -368,6 +369,16 @@ const HOLD_ON_TASK_FAILURE_CODES: ReadonlySet<string> = new Set([
   //   真机实证：task_1797783332028_44（minimax CLI 僵死 4h+）—— 执行体没了的挂载任务
   //   若按默认档连坐 abort，会把整条编组任务一起烧掉（与 spawn_failed 同一类事故形状）。
   ORPHAN_EXECUTION_FAILURE_CODE,
+  // 验收环境不可用（@since task_1798239073346_14 · 单 A · mission_1798238390079_5）：
+  //   G2 交付门禁跑验收命令的**现场没备齐**（world 路径探不到 + dev 回退物化补不上）
+  //   ⇒ 门禁落**判不了**分类码 `verification_environment_unavailable`（**不**落 verification_failed
+  //   —— 环境缺口不是 worker 的错，落红就是误杀健康交付）⇒ 归因在**车道/环境**，
+  //   不在「这单做砸了」⇒ 编组任务**不连带 cancel**（留在原相位，可对同一编组任务重派）。
+  //   真机证据（S3 · docs/designs/known-red-baseline.md §2.2）：任务 worktree 天生没有
+  //   dev 回退物化的 World 面（`src/{world,hud}` 已物理出树，物化只挂 npm pre-hook）
+  //   ⇒ 裸 `npx jest tests/asset-pipeline` 三套件 11 例红（TS2307 ×3 / vite Could not resolve），
+  //   红因与 worker 改动集**零交集** ⇒ 这就是「环境缺料」的形状，不是「做砸了」。
+  VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE,
 ]);
 
 /**
@@ -549,6 +560,13 @@ export function missionHoldNote(input: MissionHoldNoteInput): string {
   if (input.code === WORKSPACE_UNAVAILABLE_FAILURE_CODE) {
     return `基础设施相位失败（${input.code}）：任务「${input.taskId}」的工作区未建出来（失败发生在干活之前）` +
       `—— 编组任务「${input.missionId}」**不连带中止**（留在原相位，可重派）`;
+  }
+  if (input.code === VERIFICATION_ENVIRONMENT_UNAVAILABLE_FAILURE_CODE) {
+    // why 单独一档：兜底文案「失败发生在干活之前」对这一码是**假话** —— worker 明明干了活儿，
+    //   死在**门禁的现场**上（验收环境没备齐 ⇒ 门禁判不了）⇒ 各自给一句实话。
+    return `验收环境不可用（${input.code}）：任务「${input.taskId}」的交付门禁现场没备齐`
+      + `（world 路径未命中 / dev 回退物化补不上 ⇒ 门禁判不了，不是这单做砸了）`
+      + `—— 编组任务「${input.missionId}」**不连带中止**（留在原相位，可重派）`;
   }
   if (input.code === ORPHAN_EXECUTION_FAILURE_CODE) {
     return `基础设施相位失败（${input.code}）：任务「${input.taskId}」的 worker 执行体没了` +
