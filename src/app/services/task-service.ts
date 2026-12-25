@@ -349,6 +349,7 @@ import {
   AGENT_KINDS,
   DEFAULT_CLAIM_LEASE_MS,
   DEFAULT_MISSION_PRIORITY,
+  DEFAULT_TASK_IDLE_TIMEOUT_MS,
   DEFAULT_TASK_TIMEOUT_MS,
   MAX_TASKS,
   isBindableAgentKind,
@@ -3471,6 +3472,26 @@ export type TaskTimeoutExtendOutcome =
       readonly message: string;
     };
 
+/**
+ * 墙钟延长的**审计附注**（@since task_1798219214484_41 · mission_1798176621755_6 R3）——
+ *   「谁 / 何时 / 加了多少 / 第几次 / 为什么」这五问里，后三问的**结构化**载体。
+ *
+ * 口径：**只有活跃续期那一路填**；补授权联动那一路**不填** ⇒ 既有审计行的形状逐字不变
+ *   （回归门 task-timeout-renewal / task-path-authorization-timeout-renewal 零影响）。
+ */
+export interface TaskTimeoutExtendAuditNote {
+  /** 本次延长的**增量**（ms）—— 谁加了多少。 */
+  readonly addedMs: number;
+  /** 这是这条任务的**第几次**延长（1 起）—— 续期次数台账。 */
+  readonly renewalCount: number;
+  /**
+   * 延长理由的**种类** —— 活跃续期（`active`）vs 补授权联动（`path-authorization`）。
+   * 词表两类都列（口径要能回答「为什么」），但今天**只有 `active` 会被写出来**：
+   * 补授权联动那一行靠**这个键缺席**来区分，好让既有行的形状一个字不动。
+   */
+  readonly renewalKind: 'active' | 'path-authorization';
+}
+
 /** 审计：每受理一次墙钟延长记一条（组合根落 task-artifacts/<taskId>/path-authorizations.jsonl）。 */
 export interface TaskTimeoutExtendAuditEntry {
   readonly taskId: string;
@@ -3480,6 +3501,21 @@ export interface TaskTimeoutExtendAuditEntry {
   readonly oldDeadlineAt: number;
   readonly newDeadlineAt: number;
   readonly reason: string;
+  /**
+   * 本次延长的**增量**（ms）—— @since task_1798219214484_41（加了多少）。
+   * 可缺省 ⇒ 补授权联动那一行的形状逐字不变。
+   */
+  readonly addedMs?: number;
+  /**
+   * 这条任务的**第几次**延长（1 起）—— @since task_1798219214484_41（第几次）。
+   * 可缺省 ⇒ 同上。
+   */
+  readonly renewalCount?: number;
+  /**
+   * 延长理由的**种类** —— @since task_1798219214484_41（为什么 / 理由可区分）。
+   * 可缺省 ⇒ 同上；`active` = 兜底巡检的活跃续期。
+   */
+  readonly renewalKind?: 'active' | 'path-authorization';
 }
 
 /** abort 的原因（只进日志 / signal.reason；不进任务失败原因 —— 续轮不算失败）。 */
@@ -3488,6 +3524,45 @@ export const TASK_STEER_ABORT_REASON = '追加指令：中止当前轮后续一�
 export const MAX_TASK_STEER_INSTRUCTION_LEN = 8000;
 /** 墙钟单次延长上限（ms，@since task_1797841281754_3）：与工具 schema maximum 同一口径。 */
 export const MAX_TASK_TIMEOUT_EXTENSION_MS = 3600000;
+/**
+ * **活跃续期的单次续期量**（ms，@since task_1798219214484_41 · mission_1798176621755_6 R3）——
+ *   墙钟到点在即、且 `idle 检测通过`（worker 近期有输出活动）时，自动续期**一次**加上的毫秒数。
+ *
+ * ============ why 取 60min（= {@link MAX_TASK_TIMEOUT_EXTENSION_MS}）============
+ *   - **同一口径**：既有单次延长上限就是 3,600,000ms（工具 schema maximum 同值）⇒
+ *     活跃续期不越那条线（护栏的第一道）。
+ *   - **够一整轮**：真实长任务实测耗时 10–30 分钟（reports/weak-model/task_1797516981055_87.md §3.4），
+ *     一个 60min 预算足以把「38 步活跃输出死在调试收尾」那种形态整个接住。
+ *   - **不按「剩余工作量」猜**：剩余量与墙钟没有稳定关系（与补授权联动那条「下限口径」同理）⇒
+ *     固定值更可预期，也更好审计。
+ */
+export const ACTIVE_TIMEOUT_RENEWAL_STEP_MS = MAX_TASK_TIMEOUT_EXTENSION_MS;
+/**
+ * **活跃续期的总次数上限**（次，@since task_1798219214484_41 · mission_1798176621755_6 R3）——
+ *   一条任务最多被自动续期几次 ⇒ **额外墙钟硬上限 = 3 × 60min = 180min**（护栏的第二道）。
+ *
+ * why 是 3：够覆盖「长任务 + 调试返修」这一段（事故单 12-25 13:28：38 步活跃输出死在收尾返修前），
+ *   又不至于让一条永远干不完的活无限续命 —— 注意真挂死的 worker **过不了 idle 检测**
+ *   （没有输出活动 ⇒ 第一拍就照杀），这条上限防的是「一直有点动静、但永远收不了尾」的形态。
+ */
+export const MAX_ACTIVE_TIMEOUT_RENEWALS = 3;
+/**
+ * **活跃续期的提前量**（巡检周期的倍数，@since task_1798219214484_41 · mission_1798176621755_6 R3）——
+ *   墙钟到期前多少个巡检周期开始「先看 idle」。
+ *
+ * why 必须 > 1 个巡检周期：runtime 的墙钟与兜底巡检**共用同一个绝对到期时刻**（B-2）⇒ 到点那一刻
+ *   runtime 的 timer 立刻 terminate('timeout')，而它的续期句柄**已触发即拒收**
+ *   （cli-transport/runtime.ts 的 `extendDeadlineAt`：事后回填没有意义）⇒ 到点之后才续 = 续了也救不回
+ *   那个已经被杀的进程 ⇒ 续期必须**赶在到点之前**落地。4 拍 ⇒ 真机提前量 20s（4 × 5s），
+ *   续期落点距到点至少还有 3 拍（15s）的余量。
+ */
+export const ACTIVE_TIMEOUT_RENEWAL_LEAD_SWEEPS = 4;
+/**
+ * **活跃续期的署名**（@since task_1798219214484_41）—— 审计行的「谁」字段：
+ *   这条续期不是人点的、不是 driver 点的，是**兜底巡检自己**点的 ⇒ 如实署自己的名，
+ *   不冒用 driver（补授权联动那一路署的是 driver / 受理方，两类行一眼分得开）。
+ */
+export const ACTIVE_TIMEOUT_RENEWAL_ACTOR = 'internal:timeout-reaper';
 /** 延长理由长度上限（码点）；超长拒收，不静默截断（与追加指令同一策略）。 */
 export const MAX_TASK_TIMEOUT_REASON_LEN = 2000;
 // @since task-engine-extract-s2：以下三个（尾部上限 + resume/restart 两段续轮文案）迁入
@@ -4105,7 +4180,8 @@ export interface TaskService {
     taskId: string,
     timeoutMs: number,
     reason: string,
-    by: string
+    by: string,
+    auditNote?: TaskTimeoutExtendAuditNote
   ): Promise<TaskTimeoutExtendOutcome>;
   /**
    * 补授权受理联动墙钟续期（@since task_1798167182871_1 · mission_1798081877280_37 R1）：
@@ -5182,6 +5258,18 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
      *   或没走带钩子的现场）⇒ 延长照常受理，只是没有在飞计时器可重排（下一轮自会按新合同武装）。
      */
     extendDeadlineAt?: (at: number) => boolean;
+    /**
+     * **最近一次输出活动的时刻**（epoch ms）—— @since task_1798219214484_41 · mission_1798176621755_6 R3。
+     *
+     * why 在服务侧记这一本账：兜底巡检的「idle 检测通过」判据要回答「这条 worker 此刻还出声吗」，
+     *   而传输层的空闲看门狗**只在自己的窗口到点时**给回执（`onIdleCheck`）—— 巡检那一刻通常
+     *   没有回执可读（事故单 12-25 13:28：38 步活跃输出，死因链 idle=a + wall=f ⇒ 看门狗武装了
+     *   但从未到点，墙钟把它杀了）。服务侧在**每个输出事件**上记一笔 ⇒ 巡检随时能读出
+     *   「距最近一次输出活动多久」⇒ 这就是「idle=a 通过」那条既有口径的可读形态。
+     *
+     * null = 本轮**还没有任何输出事件** ⇒ 判「不活跃」：没有活性证据，不凭空乐观。
+     */
+    lastOutputAt: number | null;
   }
   /** characterId → 实际 transport 轮次；stopForAssignmentMove 等待它完整收尾后才返回。 */
   const activeRuns = new Map<string, ActiveTaskRun>();
@@ -7727,34 +7815,201 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * failTask 幂等（core transition 拒收终态改写）+ 事件处理 `settle()` 本身幂等
    *   ⇒ 兜底与正常超时收尾竞态时**后到的 no-op**，绝不重复 settle。
    */
-  const reapTimedOutTasks = (): void => {
-    const tasks = deps.getState().tasks ?? [];
-    const now = Date.now();
-    for (const task of tasks) {
-      if (task.status !== 'running') continue;
-      if (typeof task.startedAt !== 'number') continue;
-      if (stopRequestOf(task.id)) continue;
-      const run = activeRuns.get(task.characterId);
-      if (!run || run.taskId !== task.id) continue;
-      // —— 绝对到期时刻（B-2）—— 与 runtime 墙钟共用同一时刻（absoluteDeadlineAt）：
-      //   此前这里判的是「now - startedAt >= deadline」，runtime 判的是「now - spawn >= timeoutMs」
-      //   ⇒ 两个锚点差一个开工间隙 ⇒ 巡检早到几秒 ⇒ 收尸的 abort 抢在 runtime 墙钟之前落地
-      //   ⇒ 墙钟杀被记成取消（真机 t76 实测早到 2.198s）。现在两边同一拍 ⇒ 谁先动都判 timeout。
-      const deadlineAt = absoluteDeadlineAt(task.id);
-      if (deadlineAt === undefined) continue;
-      if (now < deadlineAt) continue;
+  /**
+   * **记一笔输出活动**到执行现场（@since task_1798219214484_41 · mission_1798176621755_6 R3）——
+   *   兜底巡检「idle 检测通过」判据的计时基准。
+   *
+   * 口径：**每个输出事件记一次，不节流** —— 与会话面那条 60s 节流的「输出活动」埋点不是同一件事：
+   *   那条是给人看的（回答「还活着吗 / 在推进吗」），这一笔是给巡检读的活性账；
+   *   节流会把「刚出过声」抹成「很久没出声」⇒ 判据就废了。
+   */
+  const noteRunOutputActivity = (task: CharacterTask, at: number): void => {
+    const run = activeRuns.get(task.characterId);
+    if (!run || run.taskId !== task.id) return;
+    run.lastOutputAt = at;
+  };
+
+  /**
+   * **开新轮 ⇒ 活性锚清零**（@since task_1798219214484_41）——
+   *   上一轮（首发 / steer 续轮 / 续段 / 瞬时过载重拉）的输出**不算这一轮**的活性：
+   *   换轮 = 换了进程（steer 续轮与续段都是新 spawn），上一轮出过声不代表这一轮还活着。
+   */
+  const resetRunOutputActivity = (task: CharacterTask): void => {
+    const run = activeRuns.get(task.characterId);
+    if (!run || run.taskId !== task.id) return;
+    run.lastOutputAt = null;
+  };
+
+  /**
+   * 任务的**有效空闲判定窗口**（ms，@since task_1798219214484_41）——
+   *   「idle 检测通过」这条续期判据的计时基准。
+   *
+   * ============ 为什么就是这条窗口============
+   *   空闲看门狗的判死口径 = **连续 idleWindowMs 无输出即判死**（传输层既有口径）。
+   *   死亡来源链上的 `idle=a`（看门狗武装了但从未到点）= 「这段时间它一直出过声」⇒
+   *   事故单（12-25 13:28：38 步活跃输出、死因链 idle=a + wall=f）就是**看门狗没判它死、
+   *   墙钟把它杀了**。续期分支要判的正是同一条口径：worker 此刻的静默时长 < 空闲判定窗口
+   *   ⇒ 看门狗此刻不会判它死 ⇒ 它还活着 ⇒ 不该被墙钟硬杀。
+   *
+   * ============ 取值优先级（与 spawn 面同一条链）============
+   *   任务显式值（task.idleTimeoutMs）> 车道画像（lane.idleTimeoutMs）> 服务级 deps.idleTimeoutMs
+   *   > 缺省 {@link DEFAULT_TASK_IDLE_TIMEOUT_MS}（180000 = 3min，既有推荐缺省窗口）。
+   *   缺省**不启用看门狗**的任务也照样用 3min 兜底：判据要回答的是「worker 此刻还出声吗」，
+   *   不是「看门狗此刻会不会杀它」—— 没有看门狗时，3 分钟无输出同样说明它没在干活。
+   */
+  const effectiveIdleWindowMs = (task: CharacterTask): number => {
+    const explicit = task.idleTimeoutMs;
+    if (explicit !== undefined && Number.isFinite(explicit) && explicit > 0) return explicit;
+    const lane = laneOfCharacter(task.characterId)?.idleTimeoutMs;
+    if (lane !== undefined && Number.isFinite(lane) && lane > 0) return lane;
+    const service = deps.idleTimeoutMs;
+    if (service !== undefined && Number.isFinite(service) && service > 0) return service;
+    return DEFAULT_TASK_IDLE_TIMEOUT_MS;
+  };
+
+  /**
+   * **活跃判据**（@since task_1798219214484_41）：这条 worker 此刻**还出声吗**？
+   *
+   * 口径：最近一次输出活动距今 < 该任务的空闲判定窗口（= idle 检测通过）。
+   *   - 本轮**还没有任何输出事件** ⇒ 不活跃（没有活性证据，不凭空乐观）；
+   *   - 输出活动落在窗口内 ⇒ 活跃（看门狗此刻不会判它死）。
+   */
+  const isRunOutputActive = (task: CharacterTask, run: ActiveTaskRun, now: number): boolean => {
+    if (run.lastOutputAt === null) return false;
+    return now - run.lastOutputAt < effectiveIdleWindowMs(task);
+  };
+
+  /**
+   * **活跃续期的次数台账**（taskId → 已续期次数）—— @since task_1798219214484_41。
+   *
+   * 防无限续期的第二道闸（{@link MAX_ACTIVE_TIMEOUT_RENEWALS}）；台账随任务离开 running 相位清账
+   * （巡检每拍末尾按 running 集合剪枝）⇒ 有界，不随历史任务无限增长（perf 硬约束）。
+   */
+  const activeRenewalCounts = new Map<string, number>();
+  /** 活跃续期的**提前量**（ms）：{@link ACTIVE_TIMEOUT_RENEWAL_LEAD_SWEEPS} × 巡检周期。 */
+  const activeRenewalLeadMs = ACTIVE_TIMEOUT_RENEWAL_LEAD_SWEEPS * timeoutReaperSweepIntervalMs;
+  /** 巡检重入闸（@since task_1798219214484_41）：上一拍还没跑完就不开新的一拍。 */
+  let timeoutReaperInFlight = false;
+
+  /**
+   * **活跃续期分支**（@since task_1798219214484_41 · mission_1798176621755_6 R3）——
+   *   墙钟到点在即时，若这条 worker **idle 检测通过**（近期有输出活动）⇒ 自动续期；
+   *   真 idle ⇒ 什么都不做（到点由既有收尸路径照杀，逐字不变）。
+   *
+   * ============ 为什么必须赶在到点之前============
+   *   runtime 的墙钟与本巡检**共用同一个绝对到期时刻**（B-2）⇒ 到点那一刻 runtime 的 timer
+   *   立刻 terminate('timeout')，而它的续期句柄**已触发即拒收**
+   *   （cli-transport/runtime.ts 的 `extendDeadlineAt`：事后回填没有意义）⇒
+   *   到点之后才续 = 续了也救不回那个已经被杀的进程 ⇒ 续期必须落在**到点之前**。
+   *   这就是「巡检提前量」（{@link ACTIVE_TIMEOUT_RENEWAL_LEAD_SWEEPS}）存在的原因。
+   *
+   * ============ 续期量与上限============
+   *   单次 {@link ACTIVE_TIMEOUT_RENEWAL_STEP_MS}（60min，与既有单次延长上限同口径）；
+   *   每条任务最多 {@link MAX_ACTIVE_TIMEOUT_RENEWALS} 次 ⇒ 额外墙钟硬上限 180min。
+   *
+   * ============ 走哪条路径============
+   *   **只走既有 {@link extendTaskTimeout}**（墙钟与兜底巡检共用同一绝对到期时刻 —— 续期端口契约
+   *   头注的纪律）：加法、合同写、审计、在飞轮次重排全归它，本分支只判「要不要续、续多少」。
+   */
+  const renewActiveTaskTimeoutIfAlive = async (
+    task: CharacterTask,
+    run: ActiveTaskRun,
+    now: number,
+    remainingMs: number
+  ): Promise<boolean> => {
+    // —— 真 idle ⇒ 照杀不延（既有收尸路径逐字不变）。
+    if (!isRunOutputActive(task, run, now)) return false;
+    const used = activeRenewalCounts.get(task.id) ?? 0;
+    if (used >= MAX_ACTIVE_TIMEOUT_RENEWALS) {
       logger(
-        `[task-service] 硬超时兜底收尸（${task.id}）：到点 ${Math.round((now - deadlineAt) / 1000)}s ` +
-          `仍未结算，补发停止（巡检周期 ${timeoutReaperSweepIntervalMs}ms 内兜住）`
+        `[task-service] 活跃续期达上限（${task.id}）：已续 ${used} 次，不再续 —— ` +
+          `墙钟到点照旧收尸（防无限续期）`
       );
-      recordStopRequest(task.id, TASK_TIMEOUT_REAP_REASON, 'running');
-      run.controller.abort(TASK_TIMEOUT_REAP_REASON);
+      return false;
+    }
+    const count = used + 1;
+    const addedMs = ACTIVE_TIMEOUT_RENEWAL_STEP_MS;
+    const silenceMs = now - (run.lastOutputAt ?? now);
+    const windowMs = effectiveIdleWindowMs(task);
+    const reason =
+      `活跃续期（第 ${count} 次）：墙钟到点在即（剩余 ${Math.max(0, Math.round(remainingMs))}ms）且 ` +
+      `worker 近期有输出活动（最近输出距今 ${Math.round(silenceMs)}ms < 空闲判定窗口 ${windowMs}ms）` +
+      `⇒ 自动续期 +${addedMs}ms`;
+    const outcome = await extendTaskTimeout(task.id, addedMs, reason, ACTIVE_TIMEOUT_RENEWAL_ACTOR, {
+      addedMs,
+      renewalCount: count,
+      renewalKind: 'active',
+    });
+    if (!outcome.ok) {
+      logger(
+        `[task-service] 活跃续期被拒（${task.id}）：${outcome.code} ${outcome.message} ` +
+          `（不续 ⇒ 到点照旧收尸）`
+      );
+      return false;
+    }
+    activeRenewalCounts.set(task.id, count);
+    logger(
+      `[task-service] 活跃续期（${task.id}）：第 ${count} 次，+${addedMs}ms ⇒ 新到期时刻 ` +
+        `${new Date(outcome.newDeadlineAt).toISOString()}（worker 仍在出声，不硬杀）`
+    );
+    recorder.step(
+      task.id,
+      '活跃续期',
+      `第 ${count} 次；+${addedMs}ms；最近输出距今 ${Math.round(silenceMs)}ms < 空闲判定窗口 ${windowMs}ms`
+    );
+    return true;
+  };
+
+  const reapTimedOutTasks = async (): Promise<void> => {
+    if (timeoutReaperInFlight) return;
+    timeoutReaperInFlight = true;
+    try {
+      const tasks = deps.getState().tasks ?? [];
+      const now = Date.now();
+      const runningTaskIds = new Set<string>();
+      for (const task of tasks) {
+        if (task.status !== 'running') continue;
+        runningTaskIds.add(task.id);
+        if (typeof task.startedAt !== 'number') continue;
+        if (stopRequestOf(task.id)) continue;
+        const run = activeRuns.get(task.characterId);
+        if (!run || run.taskId !== task.id) continue;
+        // —— 绝对到期时刻（B-2）—— 与 runtime 墙钟共用同一时刻（absoluteDeadlineAt）：
+        //   此前这里判的是「now - startedAt >= deadline」，runtime 判的是「now - spawn >= timeoutMs」
+        //   ⇒ 两个锚点差一个开工间隙 ⇒ 巡检早到几秒 ⇒ 收尸的 abort 抢在 runtime 墙钟之前落地
+        //   ⇒ 墙钟杀被记成取消（真机 t76 实测早到 2.198s）。现在两边同一拍 ⇒ 谁先动都判 timeout。
+        const deadlineAt = absoluteDeadlineAt(task.id);
+        if (deadlineAt === undefined) continue;
+        // —— 活跃续期分支（@since task_1798219214484_41）：**到点之前**的一拍先看 idle ——
+        //   idle 检测通过（近期有输出活动）⇒ 自动续期（走既有 extendTaskTimeout 单一路径）；
+        //   真 idle ⇒ 什么都不做，到点由下面的既有收尸路径照杀（逐字不变）。
+        if (deadlineAt - now <= activeRenewalLeadMs) {
+          await renewActiveTaskTimeoutIfAlive(task, run, now, deadlineAt - now);
+        }
+        if (now < deadlineAt) continue;
+        logger(
+          `[task-service] 硬超时兜底收尸（${task.id}）：到点 ${Math.round((now - deadlineAt) / 1000)}s ` +
+            `仍未结算，补发停止（巡检周期 ${timeoutReaperSweepIntervalMs}ms 内兜住）`
+        );
+        recordStopRequest(task.id, TASK_TIMEOUT_REAP_REASON, 'running');
+        run.controller.abort(TASK_TIMEOUT_REAP_REASON);
+      }
+      // —— 台账剪枝：不在 running 相位的任务不留续期次数（台账有界，不随历史任务无限增长）。
+      for (const taskId of activeRenewalCounts.keys()) {
+        if (!runningTaskIds.has(taskId)) activeRenewalCounts.delete(taskId);
+      }
+    } catch (error) {
+      logger(`[task-service] 硬超时兜底巡检出错（下一拍重试）：${describe(error)}`);
+    } finally {
+      timeoutReaperInFlight = false;
     }
   };
 
   const startTimeoutReaperSweeper = (): void => {
     if (timeoutReaperSweeper) return;
-    timeoutReaperSweeper = setInterval(reapTimedOutTasks, timeoutReaperSweepIntervalMs);
+    timeoutReaperSweeper = setInterval(() => {
+      void reapTimedOutTasks();
+    }, timeoutReaperSweepIntervalMs);
     (timeoutReaperSweeper as unknown as { unref?: () => void }).unref?.();
   };
 
@@ -9569,6 +9824,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       controller: new AbortController(),
       done,
       finish,
+      // —— 活性锚初值 = null（本轮还没有任何输出事件）—— @since task_1798219214484_41。
+      lastOutputAt: null,
     };
     activeRuns.set(task.characterId, entry);
     // 硬超时兜底巡检是**随执行现场起停**的：第一条现场挂上、最后一条撤下（task_1797213020364_51）。
@@ -10057,6 +10314,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           //   每个 runId 内的 seq 从 1 连续递增 —— 见本文件「run 上下文」小节口径 ②）。
           const steerRunId = nextRunId();
           const steerRun = beginRun(task, kind, steerRunId);
+          // —— 活性锚清零（@since task_1798219214484_41）：换轮 = 换进程 ⇒ 上一轮出过声不算这一轮。
+          resetRunOutputActivity(task);
           const source =
             syntheticEvent !== null
               ? singleEventStream(syntheticEvent)
@@ -10098,6 +10357,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
               settleSteerDeliveryOutcome(task.id, 'delivered');
               roundOutput += event.text;
               emitChunk(task.characterId, event.text);
+              noteRunOutputActivity(task, Date.now()); // 活性锚（@since task_1798219214484_41）：巡检判「idle 检测通过」用
               noteOutputActivity(roundOutput); // 输出活动上会话面（@since task_1797232279463_33）
               applyGeneratedTitle(roundOutput); // 标题回写与首轮同一口径（续轮往往是第一份完整回报）
               continue;
@@ -10398,6 +10658,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   每个 runId 内的 seq 从 1 连续递增 —— 见本文件「run 上下文」小节口径 ②）。
         const firstRoundRunId = nextRunId();
         const firstRoundRun = beginRun(task, roundKind, firstRoundRunId);
+        // —— 活性锚清零（@since task_1798219214484_41）：换轮（含瞬时过载重拉）= 换进程 ⇒
+        //   上一轮出过声不算这一轮。
+        resetRunOutputActivity(task);
         const source =
           syntheticEvent !== null
             ? singleEventStream(syntheticEvent)
@@ -10455,6 +10718,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           // 零产出账的「有产出」信号之一：输出事件（@since task_1798130490415_29）。
           idleProducedSinceCheck = true;
           emitChunk(task.characterId, event.text); // 实时 tail 视图（task_046）：原序转发，不拦流
+          noteRunOutputActivity(task, Date.now()); // 活性锚（@since task_1798219214484_41）：巡检判「idle 检测通过」用
           noteOutputActivity(output); // 输出活动上会话面（@since task_1797232279463_33）
           applyGeneratedTitle(output); // 标题回写（task_155）：首行一完整就写回，不必等任务跑完
           continue;
@@ -10802,6 +11066,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   每个 runId 内的 seq 从 1 连续递增 —— 见本文件「run 上下文」小节口径 ②）。
         const continuationRunId = nextRunId();
         const continuationRun = beginRun(task, kind, continuationRunId);
+        // —— 活性锚清零（@since task_1798219214484_41）：换轮 = 换进程 ⇒ 上一轮出过声不算这一轮。
+        resetRunOutputActivity(task);
         const source =
           syntheticEvent !== null
             ? singleEventStream(syntheticEvent)
@@ -10855,6 +11121,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         if (event.type === 'message') {
           output += event.text;
           emitChunk(task.characterId, event.text);
+          noteRunOutputActivity(task, Date.now()); // 活性锚（@since task_1798219214484_41）：巡检判「idle 检测通过」用
           noteContinuationProgress(output); // 运行中产出快照落库（@since task_1797489309069_9，D2）
           continue;
         }
@@ -11456,7 +11723,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     taskId: string,
     rawTimeoutMs: number,
     rawReason: string,
-    rawBy: string
+    rawBy: string,
+    auditNote?: TaskTimeoutExtendAuditNote
   ): Promise<TaskTimeoutExtendOutcome> => {
     const reason = rawReason.trim();
     const by = rawBy.trim() || 'unknown';
@@ -11522,6 +11790,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           oldDeadlineAt,
           newDeadlineAt,
           reason,
+          // —— 审计附注（@since task_1798219214484_41）：**只在本路径上传** ⇒
+          //   不传附注的既有调用（补授权联动那条）审计行形状逐字不变（回归门零影响）。
+          ...(auditNote !== undefined
+            ? {
+              addedMs: auditNote.addedMs,
+              renewalCount: auditNote.renewalCount,
+              renewalKind: auditNote.renewalKind,
+            }
+            : {}),
         });
       } catch (error) {
         logger(`[task-service] 墙钟延长审计回调抛错（${taskId}）：${describe(error)}`);
