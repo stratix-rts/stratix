@@ -4932,7 +4932,8 @@ describe('拉取式租约：心跳与过期', () => {
       const h = makePullHarness();
       enqueuePull(h);
       await h.service.claimPullTask({ workerId: 'worker-a', leaseMs: 60_000 });
-      expect(jest.getTimerCount()).toBe(1);
+      // task_1798191876454_1：新增孤儿收尾巡检器（常挂、不随现场起停）⇒ start() 后多一个定时器。
+      expect(jest.getTimerCount()).toBe(2);
 
       h.time.tick(60_000);
       jest.advanceTimersByTime(PULL_LEASE_SWEEP_INTERVAL_MS - 1);
