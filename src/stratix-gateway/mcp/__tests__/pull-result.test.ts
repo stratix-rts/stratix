@@ -227,20 +227,27 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     const codes = Object.keys(MCP_ERROR_CATALOG);
     const internalAt = codes.indexOf('internal_error');
     // 段序（envelope.ts 的目录序，合并后，含 SAC W1 扇出闸码与 W4 program 三码）：
-    // B04 两码 → FIX5 wake 绑定码 → E15 goal 三码 → W4 program 三码 → 双轨码（v1.56）→ fanout_blocked → internal_error → task_scope_violation 收尾。
-    expect(codes.indexOf('task_not_held')).toBe(internalAt - 11);
-    expect(codes.indexOf('claim_epoch_mismatch')).toBe(internalAt - 10);
-    expect(codes.indexOf('wake_receipt_mismatch')).toBe(internalAt - 9);
-    expect(codes.slice(internalAt - 8, internalAt - 5)).toEqual([
+    // B04 两码 → FIX5 wake 绑定码 → E15 goal 三码 → W4 program 三码 → 管线两码（task_1798220727984_47）
+    // → 双轨码（v1.56）→ fanout_blocked → internal_error → task_scope_violation 收尾。
+    expect(codes.indexOf('task_not_held')).toBe(internalAt - 13);
+    expect(codes.indexOf('claim_epoch_mismatch')).toBe(internalAt - 12);
+    expect(codes.indexOf('wake_receipt_mismatch')).toBe(internalAt - 11);
+    expect(codes.slice(internalAt - 10, internalAt - 7)).toEqual([
       'goal_not_found',
       'goal_not_climbing',
       'goal_evidence_unreadable',
     ]);
     // program 三码（SAC W4）：紧跟 goal 段之后，离 internal_error 保持距离。
-    expect(codes.slice(internalAt - 5, internalAt - 2)).toEqual([
+    expect(codes.slice(internalAt - 7, internalAt - 4)).toEqual([
       'program_not_found',
       'program_not_climbing',
       'program_evidence_unreadable',
+    ]);
+    // 管线两码（task_1798220727984_47）：排在 program 段之后、双轨码之前（同一段序先例，
+    // 不贴 internal_error，也不顶「fanout_blocked 紧贴 internal_error」的既有契约）。
+    expect(codes.slice(internalAt - 4, internalAt - 2)).toEqual([
+      'pipeline_not_found',
+      'pipeline_rejected',
     ]);
     // 双轨码（v1.56 · task_1797188373044_1）：排在 program 段之后、扇出闸码之前 ——
     // 新码**不贴着 internal_error 插**（那会把「扇出闸码紧贴 internal_error」这条既有段序顶歪）。

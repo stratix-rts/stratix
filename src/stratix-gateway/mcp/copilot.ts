@@ -4,6 +4,9 @@ import { buildToolRegistry } from './registry';
 import { createMcpServer, DEFAULT_MCP_TOOLS, type McpServer } from './server';
 import { ATLAS_MCP_TOOLS } from './tools/atlas';
 import { MEMO_MCP_TOOL_NAMES } from './tools/memo';
+// 有序管线三件（task_1798220727984_47）：副驾白名单里有它们 ⇒ 工具池也要有
+//   （specs 过滤的源清单不含它们会在 createAtlasCopilotMcpServer 里抛「未注册工具」）。
+import { PIPELINE_MCP_TOOLS } from './tools/pipeline';
 import type { McpHost } from './types';
 
 export interface AtlasCopilotMcpObservation {
@@ -75,6 +78,13 @@ export const ATLAS_COPILOT_MCP_TOOL_NAMES: readonly string[] = [
   'stratix_program_create',
   'stratix_program_get',
   'stratix_program_advance',
+  // 有序管线三件（task_1798220727984_47 · mission_1798216997307_33）：管线是编排层计划 ——
+  //   副驾要能排「这一串做完自动接下一串」。create 排计划、query 只读、advance 显式推进
+  //   （激活永远走 confirm 正常路径，WIP 闸不绕 —— 见 tools/pipeline.ts）。顺序 = 注册表里的
+  //   排序位（30.4 / 30.5 / 30.6，紧随相机四件之后，与注册表序一致）。
+  'stratix_pipeline_create',
+  'stratix_pipeline_query',
+  'stratix_pipeline_advance',
   // 编排原语四件（task_1797332795253_52 · v1.64）：终态事件清单只读、交付并回、发版部署、
   // 升级上报 —— 副驾是编排循环的持有者，收尾三步（并回 → 发版 → 升级上报）全在副驾端点走。
   // 顺序 = 注册表里的排序位（3.45 / 3.55 / 33 / 34）。
@@ -102,7 +112,9 @@ export function createAtlasCopilotMcpServer(
   options: AtlasCopilotMcpServerOptions = {},
 ): McpServer {
   const allowed = new Set(ATLAS_COPILOT_MCP_TOOL_NAMES);
-  const specs = [...DEFAULT_MCP_TOOLS, ...ATLAS_MCP_TOOLS].filter((tool) => allowed.has(tool.name));
+  const specs = [...DEFAULT_MCP_TOOLS, ...ATLAS_MCP_TOOLS, ...PIPELINE_MCP_TOOLS].filter(
+    (tool) => allowed.has(tool.name)
+  );
   if (specs.length !== allowed.size) {
     const present = new Set(specs.map((tool) => tool.name));
     const missing = ATLAS_COPILOT_MCP_TOOL_NAMES.filter((name) => !present.has(name));

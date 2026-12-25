@@ -14,6 +14,7 @@ export * from './failed-delivery-disposition';
 export * from './lineage';
 export * from './machine';
 export * from './manager';
+export * from './mission-pipeline';
 export * from './queue';
 export * from './reevaluation';
 export * from './settlement';
