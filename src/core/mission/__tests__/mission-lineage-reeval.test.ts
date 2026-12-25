@@ -376,3 +376,115 @@ describe('血统重评的 manager 接线（逐分支钉住 · 含审计落痕）
     expect(notes).toContain('任务 task-1 的交付 commit abc1234');
   });
 });
+
+describe('血统重评证据兜底门（@since task_1798213226396_23 · mission_1798087854415_7 误判修正）', () => {
+  /**
+   * mission_1798087854415_7 误判现场的守门结论形状：三态口径判「全过」
+   *   （ok=true、无越线、无判不了），但**没有点名任何**「交付 commit 在 master 祖先链上」
+   *   的证据（onMaster 空、无外部归宿）—— 台账空 / 证据串档 / 进程重启失忆都会落出这个形状。
+   */
+  function emptyEvidencePassVerdict(): MissionLineageVerdict {
+    return { ok: true, violations: [], skipped: [], onMaster: [], onExternalHome: [] };
+  }
+
+  /** mission_7 误判现场的编组任务形态：待复核 + 有血统检查点 + 名下任务全部结算。 */
+  function setupMission7Shape(store: import('../../store').CoreStore): {
+    readonly manager: MissionManager;
+    readonly missionId: string;
+  } {
+    const seq = { mission: 0, notice: 0 };
+    const manager = createMissionManager({
+      store,
+      createId: (prefix) => `${prefix}-${++seq[prefix as 'mission' | 'notice']}`,
+      deliveryLineageGuard: () => emptyEvidencePassVerdict(),
+      // 冷却默认关掉：单测要的是「这一拍就重评」的确定行为（生产默认 30s 冷却见 manager.ts）。
+      lineageReevaluationCooldownMs: 0,
+    });
+    const mission = manager.createMission({ title: 'mission_7 形态：假「已并回」', unitIds: ['u1'] })!;
+    manager.decideMission(mission.id, 'accept');
+    manager.settleMission(mission.id);
+    // 手工补 mission_7 现场的血统检查点（守门判「全过」⇒ settle 不会自动留越线痕）。
+    manager.checkpointMission(
+      mission.id,
+      '交付血统检查：任务 task-1 的交付 commit 61c904d0 不在 master 血统（关单前须先合并进 master；纯报告交付豁免）'
+    );
+    // 名下任务全部已结算（过结算门，直抵⑤探针门）。
+    mountTasks(store, [roleTask('t-done', mission.id, 'completed')]);
+    return { manager, missionId: mission.id };
+  }
+
+  test('纯函数：三态判「全过」但零并回证据（onMaster 空、无外部归宿）⇒ no-auditable-merge-evidence，不关单', () => {
+    const outcome = decideLineageProbeOutcome(emptyEvidencePassVerdict());
+
+    expect(outcome.code).toBe('no-auditable-merge-evidence');
+    expect(outcome.closable).toBe(false);
+    expect(outcome.mergedCommits).toEqual([]);
+    expect(outcome.detail).toContain('已并回');
+  });
+
+  test('纯函数：外部归宿放行（无 onMaster 但有外部落点）⇒ 仍 auto-closed（跨仓收割型合法放行道不受影响）', () => {
+    const outcome = decideLineageProbeOutcome({
+      ok: true,
+      violations: [],
+      skipped: [],
+      onMaster: [],
+      onExternalHome: [
+        { taskId: 'task-1', externalRepo: 'stratix-sprites', externalCommit: 'ext1234', via: 'discard+checkpoint' },
+      ],
+    });
+
+    expect(outcome.code).toBe('auto-closed');
+    expect(outcome.closable).toBe(true);
+    expect(outcome.externalHomes).toHaveLength(1);
+  });
+
+  test('manager 接线（mission_7 编组形态）：守门放行却零并回证据 ⇒ no-auditable-merge-evidence，维持待复核（红→绿回归）', () => {
+    const { store, manager } = setup();
+    // setupMission7Shape 换上了 mission_7 误判现场的守门形状（零证据「全过」）。
+    void manager;
+    const target = setupMission7Shape(store);
+
+    const outcome = target.manager.reevaluateDeliveryLineage(target.missionId, { trigger: '读面' });
+
+    // 红灯行为（修复前）：auto-closed，相位被推到 done —— 而交付 61c904d0 实际不在 master 血统。
+    // 绿灯断言：无可审计的并回证据 ⇒ 不许判「已并回」，维持待复核。
+    expect(outcome.code).toBe('no-auditable-merge-evidence');
+    expect(outcome.closed).toBe(false);
+    expect(outcome.evaluated).toBe(true);
+    expect(missionOf(store, target.missionId)?.phase).toBe('awaiting_review');
+    // 审计里不得出现「血统重评自动关单」的通过留痕（零证据的通过不许再进履历）。
+    expect(checkpoints(store, target.missionId).join('\n')).not.toContain('血统重评自动关单');
+  });
+
+  test('manager 接线：真有「任务 id ↔ commit」并回证据 ⇒ 照旧 auto-closed（证据门不误杀真并回）', () => {
+    const store = createStore({ units: UNITS });
+    const seq = { mission: 0, notice: 0 };
+    const manager = createMissionManager({
+      store,
+      createId: (prefix) => `${prefix}-${++seq[prefix as 'mission' | 'notice']}`,
+      deliveryLineageGuard: () => ({
+        ok: true,
+        violations: [],
+        skipped: [],
+        onMaster: [{ taskId: 't-done', commit: '61c904d0' }],
+      }),
+      lineageReevaluationCooldownMs: 0,
+    });
+    const mission = manager.createMission({ title: '真并回形态', unitIds: ['u1'] })!;
+    manager.decideMission(mission.id, 'accept');
+    manager.settleMission(mission.id);
+    manager.checkpointMission(
+      mission.id,
+      '交付血统检查：任务 t-done 的交付 commit 61c904d0 不在 master 血统（关单前须先合并进 master；纯报告交付豁免）'
+    );
+    mountTasks(store, [roleTask('t-done', mission.id, 'completed')]);
+
+    const outcome = manager.reevaluateDeliveryLineage(mission.id, { trigger: '读面' });
+
+    expect(outcome.code).toBe('auto-closed');
+    expect(outcome.closed).toBe(true);
+    expect(missionOf(store, mission.id)?.phase).toBe('done');
+    // 留痕必须点名「任务 id ↔ commit」（无可审计证据的通过留痕不许再出现）。
+    expect(checkpoints(store, mission.id).join('\n')).toContain('任务 t-done 的交付 commit 61c904d0');
+  });
+});
