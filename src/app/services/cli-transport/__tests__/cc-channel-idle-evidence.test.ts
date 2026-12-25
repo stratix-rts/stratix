@@ -44,7 +44,11 @@ async function spinUntil(predicate: () => boolean, maxSpins = 500): Promise<void
   if (!predicate()) throw new Error('spinUntil：微任务冲刷后仍未就绪');
 }
 
-/** 空闲窗口 = 生产缺省的 180s（DEFAULT_TASK_IDLE_TIMEOUT_MS，src/core/types.ts）。 */
+/**
+ * 空闲窗口 = 派单面推荐缺省档（900s = RECOMMENDED_IDLE_TIMEOUT_MS，
+ *   src/app/services/idle-timeout-default.ts）—— 本用例**显式**配 180s
+ *   （夹具要的是「整窗一拍」的粒度，不是生产缺省本身）。
+ */
 const IDLE_WINDOW_MS = 180_000;
 
 /** 转写里的**记账条目**（真机形状：心跳 / 路由 / 提示词缓存 —— 不是会话的一步）。 */

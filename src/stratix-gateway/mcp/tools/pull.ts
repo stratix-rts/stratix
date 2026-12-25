@@ -34,6 +34,7 @@ import {
   staggerVerdict,
   taskPoolOf,
 } from '../../../app/services/dispatch-instance-stagger';
+import { RECOMMENDED_IDLE_TIMEOUT_MS } from '../../../app/services/idle-timeout-default';
 import type { ReviewSubmitOutcome } from '../../../app/services/review-service';
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
 import type {
@@ -72,7 +73,6 @@ import {
   DEFAULT_CLAIM_LEASE_MS,
   DEFAULT_INSTANCE_ID,
   DEFAULT_MISSION_PRIORITY,
-  DEFAULT_TASK_IDLE_TIMEOUT_MS,
   DEFAULT_TASK_TIMEOUT_MS,
   MAX_TASKS,
   MAX_TASK_PROMPT_LEN,
@@ -98,6 +98,7 @@ import {
 } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
+
 
 /** 入队基点 ref 的缺省值（SPEC：base_ref 缺省 origin/master）。 */
 const DEFAULT_PULL_BASE_REF = 'origin/master';
@@ -416,7 +417,7 @@ export const taskEnqueueTool: ToolSpec = {
     '组合根接线缺省写域：delivery 缺省放行一组「接线常客」文件（渲染/Electron 组合根、网关组合根、服务启动与任务执行接线、MCP 工具注册与端口类型）—— 显式清单已盖住的不重复追加，forbidden 盖住（或落在其内）的不放行（forbidden 压制优先），其余按普通路径前缀授权：门禁的 forbidden 优先与越界判死语义一字不动。',
     'allowedPaths / forbiddenPaths 每项只能是一条不含空白的路径；多条路径必须写成独立数组项。条目含空白时 invalid_arguments 零副作用拒收并点名条目，不按空白猜测拆分。',
     'priority（P0–P3）是候选排序的第一键，缺省按 P2；family / difficulty / risk / needs / pool_hint 原样落在任务上，匹配与池策略由后续切片读。',
-    `timeout_ms 缺省 ${DEFAULT_TASK_TIMEOUT_MS}、上限 ${MAX_TASK_TIMEOUT_MS}；idle_timeout_ms 缺省不启用，传 0 用推荐默认 ${DEFAULT_TASK_IDLE_TIMEOUT_MS}。`,
+    `timeout_ms 缺省 ${DEFAULT_TASK_TIMEOUT_MS}、上限 ${MAX_TASK_TIMEOUT_MS}；idle_timeout_ms 缺省不启用，传 0 用推荐默认 ${RECOMMENDED_IDLE_TIMEOUT_MS}。`,
     '任务落进当前活跃副本（回执 instance_id），计入该副本的在办任务上限；入队后相位 queued、pipeline.stage = queued。',
     'driver 是入队方的项目活跃驱动者标识（缺省 = 当前 MCP 端点身份）；外部 agent 先用 stratix_driver_claim 显式接管再携同一 driver 入队。',
     'mission_id 给了就把任务挂在那条编组任务上；编组任务不存在时拒收（mission_not_found），零副作用：不建单。',
@@ -506,7 +507,7 @@ export const taskEnqueueTool: ToolSpec = {
         type: 'integer',
         minimum: 0,
         maximum: MAX_TASK_IDLE_TIMEOUT_MS,
-        description: `连续无输出判死阈值（毫秒）。缺省不启用；传 0 使用推荐默认 ${DEFAULT_TASK_IDLE_TIMEOUT_MS}；正整数为自定义阈值。`,
+        description: `连续无输出判死阈值（毫秒）。缺省不启用；传 0 使用推荐默认 ${RECOMMENDED_IDLE_TIMEOUT_MS}；正整数为自定义阈值。`,
       },
       mission_id: {
         type: ['string', 'null'],
@@ -631,7 +632,7 @@ export const taskEnqueueTool: ToolSpec = {
       requestedIdleTimeout === undefined
         ? undefined
         : requestedIdleTimeout === 0
-          ? DEFAULT_TASK_IDLE_TIMEOUT_MS
+          ? RECOMMENDED_IDLE_TIMEOUT_MS
           : requestedIdleTimeout;
     const missionId = optionalStringOrNull(args, 'mission_id') ?? null;
     const driver = resolveDriver(args, host);

@@ -123,6 +123,19 @@ export interface LaneRule {
    */
   readonly coldStartGraceMs?: number;
   /**
+   * **静默思考期宽限**（ms，@since task_1798219418614_44 · R2）—— 首个真实输出**之前**的那段
+   * 静默（模型在读源码摸底、还没吐流式输出）**不计入 idle**。
+   *
+   * 与 {@link LaneRule.coldStartGraceMs} 分开配：冷启动宽限管的是「**挂载中**」（本地端点
+   *   没起来，一个字节都不吐）；静默思考期管的是「**模型在想**」（端点活着，模型在长时间推理，
+   *   还没到第一个 token）。两段静默的成因与判据不同 ⇒ 混成一个键就说不清是谁在宽限谁。
+   *
+   * 口径：缺省 = **不设** ⇒ 回落执行体缺省（`DEFAULT_THINKING_GRACE_MS`，900s）；
+   *   给 0 / 非正数 = **不启用**（思考期不存在 ⇒ idle 计时从 spawn 时刻起算）。
+   *   思考期**绝对有界**（从 spawn 时刻起算）：上限到点仍无输出 ⇒ 按既有口径立即裁决。
+   */
+  readonly thinkingGraceMs?: number;
+  /**
    * 车道级 **idle 看门狗窗口**（ms，@since task_1797493732943_7 · 车道画像）。
    *
    * why 需要它（六连死实证，reports/weak-model/metrics-2026-12-17.md）：千问 CLI

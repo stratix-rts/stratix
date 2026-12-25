@@ -375,10 +375,15 @@ import {
 import type { UsageEvent } from '../../core/usage/usage-extract';
 
 export {
-  DEFAULT_TASK_IDLE_TIMEOUT_MS,
   DEFAULT_TASK_MAX_OUTPUT_EVENTS,
   DEFAULT_TASK_TIMEOUT_MS,
 } from '../../core/types';
+
+// ⚠️ 契约层的 `DEFAULT_TASK_IDLE_TIMEOUT_MS`（180s）**不再从这里转发**（@since task_1798219418614_44）：
+//   idle 推荐缺省已上调到 900s，生效值收在 `app/services/idle-timeout-default.ts`
+//   （`RECOMMENDED_IDLE_TIMEOUT_MS`）—— 派单面（公开缺省）与 runner 面（拉取缺省）都从那儿取。
+//   转发一份陈旧值等于给下游留一个静默漂移的口子 ⇒ 这里**不再导出**它。
+//   契约层那份待写范围放开后同步（合同提问回路，见本单战报「数据面缺口」段）。
 
 import {
   applyHeartbeatResult,
@@ -663,6 +668,26 @@ export const LANE_QWEN_IDLE_BUDGET_MS = 360 * 1000;
  *   任务面没有逐单字段（经 deps.laneIdleProfileFor 注入 runtime）。
  */
 export const LANE_QWEN_IDLE_EXEMPTION_BUDGET_MS = 30 * 60 * 1000;
+
+/**
+ * **静默思考期宽限**（ms，@since task_1798219418614_44 · R2）—— 首个真实输出**之前**的那段
+ * 静默（模型在读源码摸底、还没吐流式输出）**不计入 idle**。
+ *
+ * 口径（传输层键 `thinkingGraceMs`，见 cli-transport/transport.ts）：
+ *   - 思考期开着时 ⇒ idle 看门狗**不计时**（定时器改挂「思考期上限」那一拍）；
+ *     首个真实输出一到 ⇒ idle 窗口从**那一刻**起算（摸底期的静默不占产出后的静默预算）；
+ *   - 思考期**绝对有界**（从 spawn 时刻起算）：上限到点仍无输出 ⇒ 按既有口径**立即裁决**
+ *     （真挂死照旧收尸 —— 判死能力从不让渡）。
+ *
+ * why 是 900s（15 分钟）：国产思考型模型（glm / qwen / minimax / DeepSeek）的「雷霆大思考」
+ *   —— 读源码摸底阶段十几分钟不吐流式输出是常态；180s 的 idle 窗会把这段静默当挂死收尸
+ *   （零交付整轮浪费）。15 分钟盖住真实摸底耗时，同时**有界**（到点照收尸）。
+ *
+ * 优先级：**车道画像（`LaneRule.thinkingGraceMs`）> 服务级派单参数（`deps.thinkingGraceMs`）
+ *   > 本缺省**。逐单覆盖（按任务点名）需要 core 的 CharacterTask 字段（写范围外）⇒
+ *   本层是**服务级**派单参数（与 `preheatDegradeAllowed` 同一条既有先例）。
+ */
+export const DEFAULT_THINKING_GRACE_MS = 15 * 60 * 1000;
 
 /**
  * **配置化池容量表**（@since task_1797483518554_3 · mission_1797470201593_128）——
@@ -3146,6 +3171,18 @@ export interface TaskServiceDeps {
   readonly questionTimeoutMs?: number;
   /** idle 超时的服务级默认值；任务自身值优先。缺省 undefined = 不启用，保持既有行为。 */
   readonly idleTimeoutMs?: number;
+  /**
+   * **静默思考期宽限的服务级派单参数**（ms，@since task_1798219418614_44 · R2）——
+   *   首个真实输出之前的静默**不计入 idle**（模型在读源码摸底的那段）。
+   *
+   * 口径：缺省 = {@link DEFAULT_THINKING_GRACE_MS}（900s / 15 分钟）；给 0 / 非正数 = **不启用**
+   *   （思考期不存在 ⇒ idle 计时从 spawn 时刻起算，看门狗口径与本键引入前逐字一致）。
+   *   车道画像（`LaneRule.thinkingGraceMs`）优先于本值。
+   *
+   * 逐单覆盖（按任务点名）需要 core 的 CharacterTask 字段（写范围外）⇒
+   *   本层是**服务级**派单参数（与 `preheatDegradeAllowed` 同一条既有先例）。
+   */
+  readonly thinkingGraceMs?: number;
   /** 输出事件预算的服务级默认值；任务自身值优先。缺省 undefined = 不限。 */
   readonly maxOutputEvents?: number;
   /**
@@ -4808,10 +4845,20 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       : DEFAULT_QUESTION_TIMEOUT_MS;
   const executionOptionsFor = (task: CharacterTask): Pick<
     SpawnOptions,
-    'timeoutMs' | 'idleTimeoutMs' | 'maxOutputEvents' | 'timeoutDeadlineAt' | 'extraWritableDirs'
+    | 'timeoutMs'
+    | 'idleTimeoutMs'
+    | 'thinkingGraceMs'
+    | 'maxOutputEvents'
+    | 'timeoutDeadlineAt'
+    | 'extraWritableDirs'
   > => {
     const idleTimeoutMs = task.idleTimeoutMs ?? deps.idleTimeoutMs;
     const maxOutputEvents = task.maxOutputEvents ?? deps.maxOutputEvents;
+    // —— 静默思考期宽限（@since task_1798219418614_44 · R2）——
+    //   思考期 = 首个真实输出之前的那段静默（模型摸底期）；那段静默**不计入 idle**。
+    //   服务级缺省 900s（15 分钟）；车道画像在四个 spawn 点按「车道值 > 本值」覆盖。
+    //   传输层口径：缺省 / 非正数 = 不启用 ⇒ 键缺省不设时看门狗判死口径逐字不变。
+    const thinkingGraceMs = deps.thinkingGraceMs ?? DEFAULT_THINKING_GRACE_MS;
     // —— 绝对到期时刻（B-2）—— 墙钟与兜底巡检同一拍（口径见 absoluteDeadlineAt）。
     //   没有开工时刻 / 无硬超时 ⇒ 这个键不存在 ⇒ 传输层回退「spawn 时刻 + timeoutMs」（既有口径不变）。
     const deadlineAt = absoluteDeadlineAt(task.id);
@@ -4826,6 +4873,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       timeoutMs: task.timeoutMs ?? defaultTimeoutMs,
       ...(deadlineAt !== undefined ? { timeoutDeadlineAt: deadlineAt } : {}),
       ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
+      ...(thinkingGraceMs !== undefined ? { thinkingGraceMs } : {}),
       ...(maxOutputEvents !== undefined ? { maxOutputEvents } : {}),
       ...(extraRwPaths !== undefined && extraRwPaths.length > 0
         ? { extraWritableDirs: [...extraRwPaths] }
@@ -7579,6 +7627,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         ...(task.idleTimeoutMs === undefined && pullLane?.idleTimeoutMs !== undefined
           ? { idleTimeoutMs: pullLane.idleTimeoutMs }
           : {}),
+        // 车道画像静默思考期宽限（@since task_1798219418614_44 · R2）：车道值 > 服务级缺省
+        //   （思考期内 idle 不计时；缺省不设 ⇒ 回落执行体缺省）。
+        ...(pullLane?.thinkingGraceMs !== undefined
+          ? { thinkingGraceMs: pullLane.thinkingGraceMs }
+          : {}),
         onIdleCheck,
         // 墙钟续期句柄登记（steer 延时模式）：延长受理后，在飞轮次的计时器跟着新期限重排。
         onWallClockArmed: wallClockRegistrarFor(task),
@@ -10017,6 +10070,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                   ...(task.idleTimeoutMs === undefined && steerLane?.idleTimeoutMs !== undefined
                     ? { idleTimeoutMs: steerLane.idleTimeoutMs }
                     : {}),
+                  // 车道画像静默思考期宽限（@since task_1798219418614_44 · R2）：车道值 > 服务级缺省。
+                  ...(steerLane?.thinkingGraceMs !== undefined
+                    ? { thinkingGraceMs: steerLane.thinkingGraceMs }
+                    : {}),
                   onIdleCheck,
                   // 墙钟续期句柄登记（steer 延时模式）：延长受理后，在飞轮次的计时器跟着新期限重排。
                   onWallClockArmed: wallClockRegistrarFor(task),
@@ -10376,6 +10433,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                 //   非车道角色 / 没配宽限 ⇒ 这个键**不存在** ⇒ 看门狗口径逐字不变。
                 ...(taskLane?.coldStartGraceMs !== undefined
                   ? { coldStartGraceMs: taskLane.coldStartGraceMs }
+                  : {}),
+                // 车道画像静默思考期宽限（@since task_1798219418614_44 · R2）：车道值 > 服务级缺省
+                //   （思考期内 idle 不计时；缺省不设 ⇒ 回落执行体缺省 900s）。
+                ...(taskLane?.thinkingGraceMs !== undefined
+                  ? { thinkingGraceMs: taskLane.thinkingGraceMs }
                   : {}),
               });
         for await (const event of source) {
@@ -10771,6 +10833,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                 //   千问车道续段也可能撞上端点重新挂载 ⇒ 首 token 之前的窗内不判死。
                 ...(continuationLane?.coldStartGraceMs !== undefined
                   ? { coldStartGraceMs: continuationLane.coldStartGraceMs }
+                  : {}),
+                // 车道画像静默思考期宽限（@since task_1798219418614_44 · R2）：同首次执行一口径。
+                ...(continuationLane?.thinkingGraceMs !== undefined
+                  ? { thinkingGraceMs: continuationLane.thinkingGraceMs }
                   : {}),
               });
         // —— 终局证据也**按轮清**（@since task_1798054656838_27 · R3）—— 同首发环一口径：

@@ -390,10 +390,10 @@ describe('stratix_task_assign / stratix_task_status', () => {
       max_output_events: 25,
     });
 
-    expect(data.idle_timeout_ms).toBe(180000);
+    expect(data.idle_timeout_ms).toBe(900000);
     expect(data.max_output_events).toBe(25);
     expect(store.getState().tasks?.find((task) => task.id === data.task_id)).toMatchObject({
-      idleTimeoutMs: 180000,
+      idleTimeoutMs: 900000,
       maxOutputEvents: 25,
     });
 

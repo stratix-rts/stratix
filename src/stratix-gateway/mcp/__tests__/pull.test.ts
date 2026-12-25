@@ -675,7 +675,7 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
         verification_commands: ['npm test', 'npm run typecheck'],
       },
       timeout_ms: 1_800_000,
-      idle_timeout_ms: 180_000,
+      idle_timeout_ms: 900_000,
       queued_at: h.time.at(),
       poll: { tool: 'stratix_task_status', args: { taskId: data.task_id } },
       claim: { tool: 'stratix_task_claim' },
@@ -707,7 +707,7 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
         delivery: { ...delivery, allowedPaths: effectiveAllowedPaths(delivery.allowedPaths) },
       },
       timeoutMs: 1_800_000,
-      idleTimeoutMs: 180_000,
+      idleTimeoutMs: 900_000,
     });
     // mission_id: null（与没给同一个意思）⇒ 不落键：与派单式同一口径（runtime 的 launchMissionId
     // 把 null 归一成 undefined，建单时不写 missionId）；回执的线上形态才是 null。
