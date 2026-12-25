@@ -75,11 +75,21 @@ const portsByStore = new WeakMap<object, TaskTimeoutRenewalPort>();
 /**
  * 登记一个 store 的续期端口（生产路径：app 层 task-service 构造时自登记）。
  * 后登记的覆盖先登记的（同 store 只留一份执行环语义）。
+ *
+ * 防御：store 不是对象（undefined / null / 其它原始值）⇒ **no-op**（不登记、不抛）。
+ *   why：`WeakMap.set` 对非对象键直接抛 TypeError（`Invalid value used as weak map key`），
+ *   而「最小 TaskService 构造」路径（测试夹具、部分只读工具面）拿不到 store ——
+ *   此时**没有可登记的执行环**（= 没有墙钟可续），语义上等同于 `resolve` 的 `get ?? null`：
+ *   补授权受理面照样受理，只是留痕 `skipped / no-port`，不该把整个构造炸掉。
+ *   续期既有行为零变化：有 store 时仍是「后登记覆盖先登记」。
  */
 export function registerTaskTimeoutRenewalPort(
-  store: object,
+  store: object | null | undefined,
   port: TaskTimeoutRenewalPort,
 ): void {
+  if (store === null || store === undefined || typeof store !== 'object') {
+    return;
+  }
   portsByStore.set(store, port);
 }
 
