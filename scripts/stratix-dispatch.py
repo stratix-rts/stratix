@@ -865,6 +865,36 @@ IDENTIFIER_NAME_CHARACTERS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-/")
 IDENTIFIER_COMPOUND_JOINERS = ("-", "_", ".")
 
+# 规则表 A6③：触发词嵌在**驼峰 / 字母数字名**内部 ⇒ 不是独立动词。
+#
+# 实证（2026-12-26 · task_1798222853145_56 · mission_1798208590920_17）：SPEC 散文
+# 里引用既有函数名 `dropSteerDeliveryOutcome`（steer 交付出队既有函数，词头 drop-）
+# ⇒ 旧口径只查「左右粘连」（A6 ① 左边界 / ② 右粘连 - _ .）⇒ 驼峰名**词头**的
+# "drop" 两侧都不粘连（左是空格 / 反引号，右是字母 "S"）⇒ 被当成独立删除动词
+# ⇒ 把驼峰名的**后半截**（SteerDeliveryOutcome）当成被点名的删除对象 ⇒ 去基线
+# grep 该词的引用处（src/app/services/task-service.ts）⇒ 该文件不在写范围 ⇒
+# **正常引用即被拒派**（本单派单文本自身就是复现材料）。
+#
+# 判据：**ASCII 触发词**（remove / delete / drop / retire / rename）紧邻右侧是 ASCII
+# 字母 / 数字 ⇒ 触发词是名字的一部分（dropSteerDeliveryOutcome / removeHandler）
+# ⇒ 不是独立动词 ⇒ 不按「动词 + 对象」解析。
+#
+# why 只对 ASCII 触发词生效：代码标识符只可能是 ASCII ⇒ CJK 触发词（删除 / 移除 …）
+# 不可能是名字的一部分 ⇒ 「删除src/foo.ts」这种无空格真删除指令**不受影响**
+# （判定收紧不放宽：真删除意图仍照旧拒派）。
+IDENTIFIER_WORD_CHARACTERS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+
+
+def _trigger_is_ascii_word(trigger: str) -> bool:
+    """触发词自身是不是 ASCII 字母数字串（remove / delete / drop / retire / rename）。
+
+    why 单独判：CJK 触发词（删除 / 移除 / 删掉 …）不可能是代码标识符的一部分 ⇒
+    驼峰内嵌规则只该管 ASCII 触发词（见规则表 A6③）。
+    """
+    return bool(trigger) and all(
+        character in IDENTIFIER_WORD_CHARACTERS for character in trigger)
+
 # 规则表 R3：括注界定符 —— 动词与裸 token 之间隔着这些字符 ⇒ 那是「括注提及」
 #   （「角色删除守卫单测补全（mission_1798069513340_12 …）」「目录被删（existsSync=
 #   false）」），不是直连宾语 ⇒ 裸 token 只 warn 不拦（零副作用拒派是病灶）。
@@ -927,6 +957,9 @@ def _trigger_is_standalone(text: str, start: int, end: int) -> bool:
     ① 左边界：紧邻左侧是标识符字符 / 路径分隔符 ⇒ 触发词在名字或路径内部
        （src/core/character/delete-guard.ts 里的 "delete"）；
     ② 右粘连：紧邻右侧是 - _ . ⇒ 与后段构成连字符复合名（delete-guard.ts）。
+    ③ 驼峰内嵌（规则表 A6③）：**ASCII 触发词**紧邻右侧是 ASCII 字母 / 数字 ⇒
+       触发词是名字的一部分（dropSteerDeliveryOutcome / removeHandler）⇒ 不是
+       独立动词（CJK 触发词不适用 —— 见 A6③ 的 why）。
     命中任一即不是独立动词 —— 不按「动词 + 对象」解析。
     """
     left = text[start - 1] if start > 0 else ""
@@ -934,6 +967,9 @@ def _trigger_is_standalone(text: str, start: int, end: int) -> bool:
         return False
     right = text[end] if end < len(text) else ""
     if right and right in IDENTIFIER_COMPOUND_JOINERS:
+        return False
+    if right and right in IDENTIFIER_WORD_CHARACTERS \
+            and _trigger_is_ascii_word(text[start:end]):
         return False
     return True
 

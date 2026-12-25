@@ -34,6 +34,13 @@
      显式 fast/all/off 各一钉（assign 请求体 camelCase baselinePreflight 键值
      逐字透传，前置形状零漂移）；缺省一钉（请求体不含该键，形状与改动前一致）；
      越界值一钉（argparse 本地拒派，零 MCP 侧调用）。
+  ⑭ remove-verb 触发词嵌在驼峰名内部（task_1798222853145_56 · mission_1798208590920_17）：
+     SPEC 散文里引用既有函数名 `dropSteerDeliveryOutcome`（词头 drop-）⇒ 旧口径把
+     驼峰词头当独立删除动词、把名字后半截（SteerDeliveryOutcome）当成被点名的删除对象
+     ⇒ 去基线 grep 该词引用处（src/app/services/task-service.ts）⇒ 该文件不在写范围
+     ⇒ **正常引用即被拒派**。修后：ASCII 触发词嵌在驼峰 / 字母数字名内部 ⇒ 不是独立
+     动词（纯提及零目标）；真删除意图（「删除 dropSteerDeliveryOutcome 函数」）仍判目标、
+     仍拒派；CJK 触发词不适用该规则（「删除src/foo.ts」无空格真删除仍拦）。
   另：fail-open（识别不了 ⇒ 放行 + 警告）、否定语义、派单流程级「本地拒派且零副作用」。
 """
 import contextlib
@@ -1765,6 +1772,169 @@ def test_case_2_without_exemption_still_rejects_deliverables_gap():
     assert calls == ["stratix_mission_status"], calls
     assert "docs/MISSION-GOVERNANCE.md" in err, err
     assert "本次不派单" in err, err
+
+
+# ---------------------------------------------------------------------------
+# --- ⑭ remove-verb 触发词嵌在驼峰名内部（task_1798222853145_56 · mission_1798208590920_17）---
+# ---------------------------------------------------------------------------
+#
+# 实证（本单派单文本自身即复现材料）：SPEC 散文里引用既有函数名
+# `dropSteerDeliveryOutcome`（steer 交付出队既有函数，词头 drop-）⇒ 旧口径只查
+# 「左右粘连」（A6 ① 左边界 / ② 右粘连 - _ .）⇒ 驼峰**词头**的 "drop" 两侧都不粘连
+# （左是空格 / 反引号，右是字母 "S"）⇒ 被当成独立删除动词 ⇒ 把驼峰名的**后半截**
+# （SteerDeliveryOutcome）当成被点名的删除对象 ⇒ 去基线 grep 该词的引用处
+# （src/app/services/task-service.ts）⇒ 该文件不在写范围 ⇒ **正常引用即被拒派**。
+#
+# 修后语义（判定收紧不放宽 —— 真删除意图零弱化）：
+#   ① ASCII 触发词嵌在驼峰 / 字母数字名内部 ⇒ 不是独立动词 ⇒ 纯提及零目标；
+#   ② 真删除意图（「删除 dropSteerDeliveryOutcome 函数」）仍判目标、仍拒派；
+#   ③ CJK 触发词不适用驼峰规则（「删除src/foo.ts」无空格真删除仍拦）。
+
+# 本单实证句式（逐字取自派单文本）。
+CASE_DROP_PREFIXED_MENTION = (
+    "实证：SPEC 散文里引用既有函数名 `dropSteerDeliveryOutcome`"
+    "（steer 交付出队既有函数，词头 drop-），remove-verb 判定把它当成"
+    "「要求删除该符号」→ 正常引用即被拒派。")
+# 报告体形态（纯提及 + 读口并列）—— 同一误报族的第二种句式。
+CASE_DROP_PREFIXED_REPORT = (
+    "  `dropSteerDeliveryOutcome`（**只清 outcome===null 的**）+ "
+    "读口 `steerDeliveryOutcome`。")
+# 对照面：动词真的指向那个符号名 ⇒ 必须仍判删除。
+CASE_DROP_PREFIXED_REAL_DELETE = "删除 dropSteerDeliveryOutcome 函数"
+CASE_DROP_PREFIXED_REAL_DELETE_EN = "remove dropSteerDeliveryOutcome now"
+
+# 夹具仓里那个「被点名的既有符号」所在文件（真实仓内位置，用于复现引用处越界）。
+DROP_SYMBOL_FILE = "src/app/services/task-service.ts"
+DROP_SYMBOL_BODY = (
+    "const dropSteerDeliveryOutcome = (taskId: string): void => {\n"
+    "  deliveries.delete(taskId);\n"
+    "};\n"
+    "export { dropSteerDeliveryOutcome };\n")
+
+
+def test_drop_prefixed_symbol_mention_is_not_removal_target():
+    """⑭-① 纯提及既有 drop 前缀 API 名 ⇒ 零删除目标（不再误判删除意图）。
+
+    实证句式（本单派单文本原句 + 报告体同族句式）都不得进目标表；也不留
+    「只警示不拦截」的噪声留痕 —— 触发词在名字内部 ⇒ 连警示都不该有。
+    """
+    for text in (CASE_DROP_PREFIXED_MENTION, CASE_DROP_PREFIXED_REPORT):
+        targets, warnings = dispatch.find_identifier_targets(text)
+        assert targets == [], f"纯提及被当成删除目标了：{targets}"
+        assert warnings == [], f"纯提及不该留配对痕迹：{warnings}"
+
+
+def test_drop_prefixed_symbol_mention_passes_preflight_and_dispatch():
+    """⑭-① 预检全流程 + 派单流程级：纯提及零违规、零副作用放行（不拒派）。
+
+    夹具仓里放一个「词头 drop-」的既有函数；SPEC 只提及它 ⇒ 该文件不在写范围
+    也**不得**被判成「合同点名的删除标识符引用处越界」。
+    """
+    repo, sha = make_repo({DROP_SYMBOL_FILE: DROP_SYMBOL_BODY,
+                           "src/other/keep.ts": "export const keep = 1;\n"})
+    spec_file = prompt_file(CASE_DROP_PREFIXED_MENTION + "\n")
+    try:
+        violations, _warnings = dispatch.precheck_reference_coverage(
+            [CASE_DROP_PREFIXED_MENTION], ["src/other/keep.ts"], sha, repo_root=repo)
+        assert not violations, f"纯提及被判成删除目标 ⇒ 误拒派：{violations}"
+
+        code, _stdout, stderr, reached_discover = run_assign([
+            "assign", "--instance", "wsp_test", "--character", "character_test",
+            "--prompt-file", spec_file, "--base-ref", sha,
+            "--allowed-path", "src/other/keep.ts",
+            "--verification-command", "npm test",
+        ], repo_root=repo)
+        assert reached_discover, f"纯提及被本地拒派了（走到 discover 前就退）：{stderr}"
+        assert code != 2, f"纯提及不得拦派单：code={code}，stderr={stderr}"
+        assert "本次不派单" not in stderr, stderr
+    finally:
+        os.unlink(spec_file)
+        subprocess.run(["rm", "-rf", repo], check=False)
+
+
+def test_real_delete_intent_on_drop_prefixed_symbol_still_blocked():
+    """⑭-② 对照面：真删除意图仍判目标、仍拒派（判定收紧不放宽）。
+
+    「删除 dropSteerDeliveryOutcome 函数」⇒ 目标必须是**整个符号名**
+    （dropSteerDeliveryOutcome），且不得再冒出名字后半截（SteerDeliveryOutcome）
+    这种「驼峰词头被当动词」的伪目标。
+    """
+    targets, _warnings = dispatch.find_identifier_targets(CASE_DROP_PREFIXED_REAL_DELETE)
+    assert ("remove-verb", "remove", "dropSteerDeliveryOutcome") in targets, targets
+    assert not any(token == "SteerDeliveryOutcome" for _r, _k, token in targets), \
+        f"驼峰后半截仍被当成独立删除对象：{targets}"
+
+    targets_en, _w = dispatch.find_identifier_targets(CASE_DROP_PREFIXED_REAL_DELETE_EN)
+    assert ("remove-verb", "remove", "dropSteerDeliveryOutcome") in targets_en, targets_en
+
+    repo, sha = make_repo({DROP_SYMBOL_FILE: DROP_SYMBOL_BODY})
+    spec_file = prompt_file(CASE_DROP_PREFIXED_REAL_DELETE + "\n")
+    try:
+        violations, _w = dispatch.precheck_reference_coverage(
+            [CASE_DROP_PREFIXED_REAL_DELETE], ["src/other"], sha, repo_root=repo)
+        assert violations, "真删除意图没拦（口子被打开）"
+        assert any(DROP_SYMBOL_FILE in entry for entry in violations), violations
+
+        code, _stdout, stderr, reached_discover = run_assign([
+            "assign", "--instance", "wsp_test", "--character", "character_test",
+            "--prompt-file", spec_file, "--base-ref", sha,
+            "--allowed-path", "src/other",
+            "--verification-command", "npm test",
+        ], repo_root=repo)
+        assert not reached_discover, "真删除意图不该走到 discover（应本地拒派）"
+        assert code == 2, f"真删除意图必须拦派单：code={code}，stderr={stderr}"
+        assert DROP_SYMBOL_FILE in stderr, stderr
+    finally:
+        os.unlink(spec_file)
+        subprocess.run(["rm", "-rf", repo], check=False)
+
+
+def test_camel_case_embedded_english_verbs_are_not_triggers():
+    """⑭-③ 英文动词嵌在驼峰 / 字母数字名内部 ⇒ 不是独立动词（成族覆盖）。
+
+    覆盖：动词在词头（removeHandler / deleteGuard / dropSteerX）、动词在词中
+    （左边界已覆盖，回归守）、动词的英文变体（removed / retired）、以及名字里
+    的触发词出现在路径形态里（delete-guard.ts，②右粘连已覆盖，回归守）。
+    """
+    for text in (
+        "调用 removeHandler(taskId) 与 deleteGuard 两个调用点。",
+        "removeHandler 与 deleteGuard 两处调用点要改。",
+        "retired 的旧实现与 removed 的残留分支都要清理。",
+        "src/core/character/delete-guard.ts",
+    ):
+        targets, _warnings = dispatch.find_identifier_targets(text)
+        assert targets == [], f"驼峰 / 复合名里的动词被当成删除动作：{targets}（{text}）"
+
+
+def test_existing_removal_pins_not_weakened():
+    """⑭-④ 既有钉零弱化：真删除意图各形态仍判目标 / 仍拦。
+
+    （a）case-1 直连宾语（既有钉）：「删除 toggle-demo-session 宿主动作」仍判目标；
+    （b）A8 路径形态：「删除 src/foo.ts」仍收路径目标并按授权面拦；
+    （c）无空格 CJK 动词：「删除src/foo.ts」仍收路径目标（驼峰规则只管 ASCII 触发词）；
+    （d）A9 纯文件名：「删除 foo.ts」仍判目标。
+    """
+    targets, _w = dispatch.find_identifier_targets(
+        f"删除 {CASE1_IDENTIFIER} 宿主动作并不留死代码。")
+    assert ("remove-verb", "remove", CASE1_IDENTIFIER) in targets, targets
+
+    assert dispatch.find_path_removal_targets("删除 src/foo.ts。") == ["src/foo.ts"], \
+        "A8 通道没收含路径分隔符的删除对象"
+    assert dispatch.find_path_removal_targets("删除src/foo.ts。") == ["src/foo.ts"], \
+        "无空格 CJK 动词后的真删除对象丢了"
+
+    targets, _w = dispatch.find_identifier_targets("删除 foo.ts。")
+    assert targets == [("remove-verb", "remove", "foo.ts")], \
+        "A9 后缀词表命中的纯文件名没进目标表"
+
+    repo, sha = make_repo({"src/foo.ts": "export const foo = 1;\n"})
+    try:
+        violations, _w = dispatch.precheck_reference_coverage(
+            ["删除 src/foo.ts。"], ["src/app"], sha, repo_root=repo)
+        assert any("src/foo.ts" in entry for entry in violations), \
+            f"路径形态真删除没拦（口子被打开）：{violations}"
+    finally:
+        subprocess.run(["rm", "-rf", repo], check=False)
 
 
 def main():
