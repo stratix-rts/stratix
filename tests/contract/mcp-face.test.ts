@@ -31,6 +31,9 @@ import {
   createAtlasCopilotMcpServer,
 } from '@/stratix-gateway/mcp/copilot';
 import { ATLAS_MCP_TOOLS } from '@/stratix-gateway/mcp/tools/atlas';
+// 有序管线三件（task_1798220727984_47）：副驾白名单源含 PIPELINE_MCP_TOOLS，
+//   known 集合也得拼第三源，否则 R1 白名单三件会被误判「未注册」。
+import { PIPELINE_MCP_TOOLS } from '@/stratix-gateway/mcp/tools/pipeline';
 import type { McpHost } from '@/stratix-gateway/mcp/types';
 // WorldState 属契约包（@stratix/contracts）—— src/core/types.ts 是老兼容面，不持这个类型。
 import type { WorldState } from '@stratix/contracts';
@@ -138,6 +141,7 @@ describe('MCP 面契约', () => {
     const known = new Set([
       ...DEFAULT_MCP_TOOLS.map((tool) => tool.name),
       ...ATLAS_MCP_TOOLS.map((tool) => tool.name),
+      ...PIPELINE_MCP_TOOLS.map((tool) => tool.name),
     ]);
     const notRegistered = ATLAS_COPILOT_MCP_TOOL_NAMES.filter((name) => !known.has(name));
     expect(notRegistered).toEqual([]);
