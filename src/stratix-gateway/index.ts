@@ -83,6 +83,8 @@ import { createTeamPreviewService } from '../app/services/team-preview-service';
 import { createWorkerContextHydrator } from '../app/services/worker-context-resolver';
 import { emitCommand, emitWorldEvent, onWorldEvent } from '../core/bus';
 import { resolveFanoutLimits } from '../core/dispatch';
+import { resolveMissionWipLimit } from '../core/dispatch-policy/mission-wip';
+import { setMissionWipLimitReader } from '../core/mission/wip-gate';
 import { worldStore } from '../core/store';
 import { DEFAULT_EXTERNAL_TASK_DRIVER, DEFAULT_TASK_DRIVER } from '../core/task';
 import {
@@ -663,6 +665,15 @@ export async function startGatewayService(
   // why boot 之前建（SAC W1）：扇出闸的生效上限读口（fanoutLimitsFor）要随 bootStratixService 的
   //   options 注进任务管理器 —— 闭包只在入队时调 get()，策略文件晚改不影响（与 copilotEventsArchive 同一条穿线路径）。
   const dispatchPolicy = createDispatchPolicyService({ dataDir });
+
+  // 在制容量门的上限读口（@since task_1798217040044_35）：把调度策略快照的 missionWip 段
+  //   读法**登记**给 core（wip-gate.ts 的模块级登记处，与收尾台账登记处同一条穿线路径）。
+  // why 在这里：manager 的三个组合点（main-entry / stratix-service / mcp context）都在 boot 之前建
+  //   （实证 gateway index.ts 全文无 createMissionManager 调用），登记一次三处同源；
+  //   闭包只在 confirm 时调 get() —— 与 fanoutLimitsFor 同一纪律（策略文件晚改立刻生效）。
+  setMissionWipLimitReader((instanceId) =>
+    resolveMissionWipLimit(dispatchPolicy.get().policy, instanceId)
+  );
 
   // 保留工作区回收的调度参数接线（@since task_1797613105450_7 · 回收停摆修复②）：
   //   boot.ts 早就有 retainedWorkspaceReclaim.honorExplicitRetain 选项，但组装根**从不传**
