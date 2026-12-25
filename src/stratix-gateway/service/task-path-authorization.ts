@@ -8,6 +8,11 @@ import {
 } from '@stratix/task-engine';
 
 import { createNodeTaskDeliveryReviewer } from '../../app/services/task-delivery-node';
+import { MAX_TASK_TIMEOUT_REASON_LEN } from '../../app/services/task-service';
+import {
+  resolveTaskTimeoutRenewalPort,
+  type TaskTimeoutRenewalPort,
+} from '../../app/services/task-timeout-renewal-port';
 import type {
   NodeTaskDeliveryReviewer,
   TaskWorkspaceRegistryEntry,
@@ -25,6 +30,32 @@ export interface TaskPathAuthorizationInput {
   readonly reason: string;
   readonly by: string;
 }
+
+/**
+ * 补授权受理后的**墙钟续期留痕**（@since task_1798167182871_1 · mission_1798081877280_37 R1）。
+ *
+ * 三态：
+ *   - `extended`：墙钟真续上了（addedMs > 0；old/new 是同一拍绝对到期时刻）。
+ *   - `skipped`：没续上也不算失败 —— 任务不在 running（不适用）、本进程没有续期执行环、
+ *     或续期被拒（not-running / no-deadline / invalid-input）；**不阻断授权受理本身**。
+ *   - `failed`：续期过程抛错（异常）；同样不阻断受理，但如实标出来。
+ *
+ * why 单列一栏而不是塞进 message：补授权审计行要能机器读出「这次扩域有没有换来额外墙钟」。
+ */
+export interface TaskPathAuthorizationTimeoutRenewal {
+  readonly status: 'extended' | 'skipped' | 'failed';
+  /** 拒因 / 跳过原因（not-running / no-deadline / invalid-input / no-port / exception）；没有则 null。 */
+  readonly code: string | null;
+  readonly addedMs: number | null;
+  /** 期望续期量（= max(既有 timeout-ms, 已开工墙钟消耗)）；被夹紧时与 addedMs 不同。 */
+  readonly requestedMs: number | null;
+  readonly oldDeadlineAt: number | null;
+  readonly newDeadlineAt: number | null;
+  /** 是否被单次延长上限夹紧（true ⇒ 没给满，别当成给满了）。 */
+  readonly clamped: boolean;
+  readonly message: string | null;
+}
+
 
 export interface TaskPathAuthorizationG2 {
   readonly status: 'passed' | 'failed';
@@ -49,6 +80,8 @@ export type TaskPathAuthorizationOutcome =
         readonly baseCommit: string;
       };
       readonly g2: TaskPathAuthorizationG2 | null;
+      /** 补授权受理后的墙钟续期留痕（@since task_1798167182871_1）。 */
+      readonly timeoutRenewal: TaskPathAuthorizationTimeoutRenewal;
     }
   | {
       readonly ok: false;
@@ -71,6 +104,12 @@ export interface TaskPathAuthorizationServiceOptions {
   readonly persistTask: (task: CharacterTask) => void;
   readonly reviewDelivery?: NodeTaskDeliveryReviewer;
   readonly now?: () => number;
+  /**
+   * 墙钟续期口（@since task_1798167182871_1）：补授权受理后按剩余工作量给墙钟续期。
+   * 缺省 = 按 `store` 从 app 层执行环的登记处取（生产路径：执行环构造时自登记）。
+   * 显式注入优先（单测可换替身）—— 注入什么就用什么，不偷偷换。
+   */
+  readonly extendTaskTimeout?: TaskTimeoutRenewalPort;
 }
 
 interface RegistryFile {
@@ -149,12 +188,110 @@ function projectG2(review: TaskDeliveryReview): TaskPathAuthorizationG2 {
   };
 }
 
+/** 续期理由前缀（进墙钟延长审计的 reason 字段；让人一眼看出这次续期是补授权带出来的）。 */
+const RENEWAL_REASON_PREFIX = '补授权受理联动墙钟续期：';
+
+/**
+ * 拼续期理由（@since task_1798167182871_1）：前缀 + 原理由（按码点截到理由长度门内）。
+ *
+ * why 要截：墙钟延长的理由门是 1..{@link MAX_TASK_TIMEOUT_REASON_LEN} 码点（`extendTaskTimeout` 拒收
+ * 超长理由）⇒ 原理由不受门约束（补授权的理由只进审计）⇒ 这里必须自己裁到门内，
+ * 否则一次合法的补授权会因为理由超长而续不上（静默失败 = 又一次「批了也做不完」）。
+ */
+function renewalReason(rawReason: string): string {
+  const budget = MAX_TASK_TIMEOUT_REASON_LEN - RENEWAL_REASON_PREFIX.length;
+  const tail = budget <= 0 ? '' : Array.from(rawReason.trim()).slice(0, budget).join('');
+  return tail.length > 0 ? `${RENEWAL_REASON_PREFIX}${tail}` : RENEWAL_REASON_PREFIX;
+}
+
 export function createTaskPathAuthorizationService(
   options: TaskPathAuthorizationServiceOptions,
 ): TaskPathAuthorizationService {
   const reviewDelivery = options.reviewDelivery ?? createNodeTaskDeliveryReviewer();
   const now = options.now ?? Date.now;
   let mutations: Promise<void> = Promise.resolve();
+
+  /**
+   * 墙钟续期（@since task_1798167182871_1）：补授权受理后按剩余工作量给墙钟续期。
+   *
+   * 三条纪律：
+   *   1. **只对 running**：其它相位没有在飞轮次 ⇒ 不续（如实记 skipped）。
+   *   2. **不阻断受理**：续期失败（没端口 / 被拒 / 抛错）只如实留痕，合同已经改完的事照常算受理成功。
+   *   3. **走既有 extendTaskTimeout**：续期语义、绝对到期时刻（B-2）、在飞轮次重排全在 app 层，
+   *      这里只负责触发与留痕 —— 不另起计时器。
+   */
+  const renewWallClock = async (input: {
+    readonly taskId: string;
+    readonly taskStatus: TaskStatus;
+    readonly reason: string;
+    readonly by: string;
+  }): Promise<TaskPathAuthorizationTimeoutRenewal> => {
+    if (input.taskStatus !== 'running') {
+      return {
+        status: 'skipped',
+        code: 'not-running',
+        addedMs: null,
+        requestedMs: null,
+        oldDeadlineAt: null,
+        newDeadlineAt: null,
+        clamped: false,
+        message: `任务「${input.taskId}」当前是 ${input.taskStatus} 相位，没有在飞轮次可续`,
+      };
+    }
+    const port = options.extendTaskTimeout ?? resolveTaskTimeoutRenewalPort(options.store);
+    if (!port) {
+      return {
+        status: 'skipped',
+        code: 'no-port',
+        addedMs: null,
+        requestedMs: null,
+        oldDeadlineAt: null,
+        newDeadlineAt: null,
+        clamped: false,
+        message: '本进程没有墙钟续期执行环（补授权已受理，墙钟未续）',
+      };
+    }
+    try {
+      const outcome = await port({
+        taskId: input.taskId,
+        reason: input.reason,
+        by: input.by,
+      });
+      if (!outcome.ok) {
+        return {
+          status: 'skipped',
+          code: outcome.code,
+          addedMs: null,
+          requestedMs: null,
+          oldDeadlineAt: null,
+          newDeadlineAt: null,
+          clamped: false,
+          message: outcome.message,
+        };
+      }
+      return {
+        status: 'extended',
+        code: null,
+        addedMs: outcome.addedMs,
+        requestedMs: outcome.requestedMs,
+        oldDeadlineAt: outcome.oldDeadlineAt,
+        newDeadlineAt: outcome.newDeadlineAt,
+        clamped: outcome.clamped,
+        message: null,
+      };
+    } catch (error) {
+      return {
+        status: 'failed',
+        code: 'exception',
+        addedMs: null,
+        requestedMs: null,
+        oldDeadlineAt: null,
+        newDeadlineAt: null,
+        clamped: false,
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
 
   const authorizeNow = async (
     input: TaskPathAuthorizationInput,
@@ -220,6 +357,18 @@ export function createTaskPathAuthorizationService(
       registry.map((item) => item.taskId === entry.taskId ? nextEntry : item),
     );
 
+    // —— 补授权受理联动墙钟续期（@since task_1798167182871_1 · mission_1798081877280_37 R1）——
+    //   why 排在 G2 复验**之前**：复验要跑一遍验证命令（可能几十秒到几分钟），worker 的墙钟在
+    //   这段时间里照走 ⇒ 先把预算续上，别让「等复验」吃掉worker 的命。
+    //   why 只对 running 续：其它相位（failed 复验 / 编组待复核）没有在飞轮次，续期无意义。
+    //   why 失败不阻断：合同已经改完并落库了 —— 续期是**附加收益**，不是受理的前置条件。
+    const timeoutRenewal = await renewWallClock({
+      taskId: task.id,
+      taskStatus: task.status,
+      reason: renewalReason(input.reason),
+      by: input.by,
+    });
+
     let review: TaskDeliveryReview | null = null;
     if (entry.deliveryAudit) {
       // 物化拥有面归一化（@since task_1797788719833_63）：补授权后重跑复核前先把
@@ -261,6 +410,8 @@ export function createTaskPathAuthorizationService(
         audit: entry.deliveryAudit,
       }) : null,
       g2: review ? projectG2(review) : null,
+      // 墙钟续期留痕（@since task_1798167182871_1）：这次扩域有没有换来额外墙钟，机器可读。
+      timeoutRenewal,
     });
 
     return {
@@ -274,6 +425,7 @@ export function createTaskPathAuthorizationService(
       auditPath,
       workspace: { path: entry.directory, branch: entry.branch, baseCommit: entry.baseCommit },
       g2: review ? projectG2(review) : null,
+      timeoutRenewal,
     };
   };
 
