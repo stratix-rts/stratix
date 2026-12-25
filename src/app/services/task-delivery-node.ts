@@ -16,6 +16,8 @@ import {
   matchesPathPrefix,
 } from '../../core/pipeline/gate-table';
 import type { TaskDeliveryContract } from '../../core/types';
+// 预置目录排除的纯判定件（@since task_1798177939438_15）：包内唯一出处，经包索引引用。
+import { excludePresetPaths } from '@stratix/task-engine';
 
 import {
   auditDeliverySize,
@@ -140,6 +142,18 @@ export type TaskDeliveryAuditWithProtectedPathHits = TaskDeliveryAudit & {
  */
 type TaskDeliveryAuditWithScratchExclusions = TaskDeliveryAudit & {
   readonly scratchExclusions?: readonly string[];
+};
+
+/**
+ * 预置目录（presetPaths）排除在审计里的留痕字段（@since task_1798177939438_15）。
+ * 仅在**确有排除**时出现，空则不写键 —— 形状不变纪律，同 toolArtifactExclusions / scratchExclusions。
+ *
+ * why 必须留痕：预置目录是父会话预复制进 worktree 的运行时依赖（如 `.kling-home` 凭据），
+ * 任务期间被写动属预期，但它**永不属交付物**。排除动作卷走的是 WIP 快照里的预置目录证据，
+ * 父会话复核交付时得看得见剔除了什么，否则排除就成了静默吞证据。
+ */
+type TaskDeliveryAuditWithPresetPathExclusions = TaskDeliveryAudit & {
+  readonly presetPathExclusions?: readonly string[];
 };
 
 /**
@@ -1363,6 +1377,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     let nodeModulesRealDirectory = false;
     let toolArtifactExclusions: readonly string[] = [];
     let scratchExclusions: readonly string[] = [];
+    let presetPathExclusions: readonly string[] = [];
     let nodeModulesSymlink = false;
     try {
       const [tracked, untracked, head, symlink, realNodeModulesDirectory] = await Promise.all([
@@ -1387,6 +1402,20 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       toolArtifactExclusions = untrackedScan.excluded;
       untrackedFiles = untrackedScan.files;
       changes = [...new Set([...nulLines(tracked), ...untrackedFiles])].sort();
+      // 预置目录排除（@since task_1798177939438_15）落在枚举点本体：tracked 修改腿与
+      // untracked 新增腿合并成 changes 后统一剔除——预置目录（如 `.kling-home` 凭据）
+      // 是父会话预复制的运行时依赖，任务期间被写动属预期，但它永不属交付物。
+      // 未登记 presetPaths ⇒ excludePresetPaths 原样返回 ⇒ 全链路行为逐字不变（零回归腿）。
+      // 合同读原始 `input.contract`（不读归一产物）：与 1226 行 whitespaceExemptPaths 同口径。
+      const presetScan = excludePresetPaths(changes, input.contract.presetPaths);
+      if (presetScan.excluded.length > 0) {
+        changes = [...presetScan.files];
+        presetPathExclusions = presetScan.excluded;
+        logger(
+          `[task-delivery] 预置目录在任务期间被写动——WIP 快照卷入证据，已从交付剔除`
+          + `（${input.taskId}）：${presetPathExclusions.join('、')}`,
+        );
+      }
       if (!baseCommit || !headCommit) throw new Error('base/head commit 缺失');
     } catch (error) {
       evidenceError = `无法采集 base/head/changes：${describe(error)}`;
@@ -1696,6 +1725,9 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
           headCommit,
           contractCommands: contract.verificationCommands,
           sweepCommand,
+          // 预置目录透传（@since task_1798177939438_15）：复核树剔除 merge 卷入的预置目录，
+          // 贴近收割后 master 的真实形态（原始合同读键，与 whitespaceExemptPaths 同口径）。
+          ...(input.contract.presetPaths !== undefined ? { presetPaths: input.contract.presetPaths } : {}),
           env: executionEnv,
           timeoutMs,
           maxBuffer,
@@ -1739,7 +1771,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       & TaskDeliveryAuditWithScratchExclusions & TaskDeliveryAuditWithBaseStale
       & TaskDeliveryAuditWithObservedUntracked & TaskDeliveryAuditWithWhitespaceCheck
       & TaskDeliveryAuditWithExtraRwChanges & TaskDeliveryAuditWithDerivedScope
-      & TaskDeliveryAuditWithWriteScopeAttribution = {
+      & TaskDeliveryAuditWithWriteScopeAttribution & TaskDeliveryAuditWithPresetPathExclusions = {
       version: 1,
       taskId: input.taskId,
       status: failureCode ? 'failed' : 'passed',
@@ -1765,6 +1797,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       ...(protectedPathHits.length > 0 ? { protectedPathHits } : {}),
       ...(observedUntracked.length > 0 ? { observed_untracked: observedUntracked } : {}),
       ...(scratchExclusionTrace.length > 0 ? { scratchExclusions: scratchExclusionTrace } : {}),
+      ...(presetPathExclusions.length > 0 ? { presetPathExclusions } : {}),
       ...(whitespaceCheck ? { whitespaceCheck } : {}),
       ...(baseStale ? { baseStale } : {}),
       // 合同派生写范围（@since task_1798164140171_10）：仅在**确有派生放行**时写键

@@ -19,6 +19,7 @@ import type {
   IntegrationTestRecord,
 } from './integration-pipeline';
 import { renderIntegrationReport } from './integration-pipeline';
+import { excludePresetPaths } from '@stratix/task-engine';
 import { prepareWorktreeIgnoredFiles } from './task-workspace-lifecycle-node';
 
 export interface NodeIntegrationPipelineOptions {
@@ -305,12 +306,65 @@ export function createNodeIntegrationPipeline(options: NodeIntegrationPipelineOp
           const statusBefore = await git(
             worktree, ['status', '--porcelain=v1', '--untracked-files=all'], gitOptions
           );
+          // 预置目录闸②（@since task_1798177939438_15）：登记了 presetPaths 才改走
+          // `--no-commit` 两段式——merge 成功后、落合并提交前，把 merge 带入的预置目录
+          // 从索引与工作树剔除再提交；未登记 ⇒ 保持既有 `--no-ff --no-edit` 原样
+          // （零回归：merge 语义、冲突路径、输出形状都不动）。
+          const presetPaths = input.presetPaths;
+          const mergeArgs = presetPaths && presetPaths.length > 0
+            ? ['merge', '--no-ff', '--no-edit', '--no-commit', branch]
+            : ['merge', '--no-ff', '--no-edit', branch];
           const merged = await runGit(worktree, [
             '-c', 'user.name=Stratix', '-c', 'user.email=stratix@localhost', '-c', 'commit.gpgsign=false',
-            'merge', '--no-ff', '--no-edit', branch,
+            ...mergeArgs,
           ], gitOptions);
           const mergeOutput = outputText(merged);
           if (merged.code === 0) {
+            if (presetPaths && presetPaths.length > 0) {
+              // `--no-commit` 模式下成功 = MERGE_HEAD 在场、合并未落提交。
+              // 例外：「Already up to date」分支既不建 MERGE_HEAD 也不改树——
+              // 没有合并可落，按既有形态原样记录（不补空提交、不做剔除）。
+              if (!(await mergeInProgress(worktree, gitOptions))) {
+                headCommit = headBefore;
+                merges.push({ branch, sourceCommit, headBefore, headAfter: headCommit, status: 'merged', output: mergeOutput });
+                options.logger?.(`[integration] ${branch} → ${headCommit}（已是最新，无合并）`);
+                continue;
+              }
+              // merge 相对 HEAD 的改动清单（含所有阶段）此刻就是 merge 卷入的内容。
+              const mergeDiff = (await git(
+                worktree, ['diff', '--name-only', '-z', 'HEAD'], gitOptions
+              )).split('\0').filter((entry) => entry.length > 0);
+              const scan = excludePresetPaths(mergeDiff, presetPaths);
+              for (const excludedPath of scan.excluded) {
+                // 索引 + 工作树一起清：预置目录永不进集成分支（merge 全语义剔除，非仅去跟踪）。
+                const removed = await runGit(worktree, ['rm', '-rf', '--', excludedPath], gitOptions);
+                if (removed.code !== 0) {
+                  throw new Error(`预置目录剔除失败（${branch}）：${excludedPath} → ${outputText(removed)}`);
+                }
+              }
+              const committed = await runGit(worktree, [
+                '-c', 'user.name=Stratix', '-c', 'user.email=stratix@localhost', '-c', 'commit.gpgsign=false',
+                'commit', '--no-edit',
+              ], gitOptions);
+              if (committed.code !== 0) {
+                throw new Error(`预置目录剔除后的 merge commit 失败（${branch}）：${outputText(committed)}`);
+              }
+              const recordOutput = scan.excluded.length > 0
+                ? `${mergeOutput}\n[preset-path-exclusion] 排除预置路径: ${scan.excluded.join(', ')}`
+                : mergeOutput;
+              headCommit = (await git(worktree, ['rev-parse', 'HEAD'], gitOptions)).trim();
+              merges.push({
+                branch, sourceCommit, headBefore, headAfter: headCommit, status: 'merged',
+                output: recordOutput,
+              });
+              options.logger?.(`[integration] ${branch} → ${headCommit}`);
+              if (scan.excluded.length > 0) {
+                options.logger?.(
+                  `[integration] [preset-path-exclusion] ${branch} 排除预置路径: ${scan.excluded.join(', ')}`,
+                );
+              }
+              continue;
+            }
             headCommit = (await git(worktree, ['rev-parse', 'HEAD'], gitOptions)).trim();
             merges.push({ branch, sourceCommit, headBefore, headAfter: headCommit, status: 'merged', output: mergeOutput });
             options.logger?.(`[integration] ${branch} → ${headCommit}`);

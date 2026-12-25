@@ -48,6 +48,8 @@ import {
   type BaseStaleDiskPrecheckDecision,
 } from './task-delivery-base-stale-disk';
 import { ensureStratixLinkFamily } from './task-workspace-stratix-links-node';
+// 预置目录排除的纯判定件（@since task_1798177939438_15）：包内唯一出处，经包索引引用。
+import { excludePresetPaths } from '@stratix/task-engine';
 
 /**
  * 磁盘满分类码的重导出（门禁调用侧从此处取码，与复核本体的依赖同源 —— 不复制第二份 import）。
@@ -165,6 +167,12 @@ export interface BaseStaleRecheckInput {
    *   ENOSPC stderr —— 不依赖改进程 PATH（jest worker 的进程 env 改动不保证传导）。
    */
   readonly worktreeCommandEnv?: Readonly<Record<string, string>>;
+  /**
+   * 预置目录登记（@since task_1798177939438_15）：复核工作区并入集成分支后，把 merge
+   * 带入的预置目录从索引与工作树剔除再跑验收命令——复核树要贴近**收割后**的真实 master
+   * 形态（预置目录永不进 master）。缺省不传 ⇒ 复核树不剔除，行为与既有链路一致。
+   */
+  readonly presetPaths?: readonly string[];
 }
 
 interface GitResult {
@@ -530,6 +538,26 @@ export async function resolveBaseStaleEvidence(
     if (merged.status !== 0) {
       await git(mergedDir, ['merge', '--abort']);
       return { ...base, reason: '并基线合不上（master 与本单改动冲突），复核判不了' };
+    }
+    // 预置目录排除（@since task_1798177939438_15）：worktree 起点是交付头，并上集成分支后
+    // `diff --name-only <交付头>` 就是 merge 卷入的全部内容 —— 命中 presetPaths 的条目
+    // 从索引与工作树剔除，让复核跑在「收割后 master」的真实形态上（预置目录永不进 master）。
+    // 排除失败按「复核判不了」处理（与合不上同一结论档），不下新结论、不改词表。
+    const presetPaths = input.presetPaths;
+    if (presetPaths && presetPaths.length > 0) {
+      const mergeDiff = (await git(
+        mergedDir, ['diff', '--name-only', '-z', input.headCommit], MERGE_TIMEOUT_MS
+      )).stdout.split('\0').filter((entry) => entry.length > 0);
+      const scan = excludePresetPaths(mergeDiff, presetPaths);
+      for (const excludedPath of scan.excluded) {
+        const removed = await git(mergedDir, ['rm', '-rf', '--', excludedPath], MERGE_TIMEOUT_MS);
+        if (removed.status !== 0) {
+          return { ...base, reason: `复核区剔除预置目录失败（${excludedPath}），复核判不了` };
+        }
+      }
+      if (scan.excluded.length > 0) {
+        logger(`[task-delivery] 复核区剔除预置路径（收割后 master 不含预置目录）: ${scan.excluded.join(', ')}`);
+      }
     }
     const mergedHead = (await git(mergedDir, ['rev-parse', 'HEAD'])).stdout.trim();
 

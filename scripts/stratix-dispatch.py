@@ -13,6 +13,7 @@
       [--extra-verify-glob GLOB ...] \
       [--extra-rw-path PATH ...] \
       [--whitespace-exempt-path PATH ...] \
+      [--preset-path PATH ...] \
       [--baseline-preflight fast|all|off] \
       [--timeout-ms MS] [--wait] [--idle-timeout-ms MS] [--max-output-events N]
   stratix-dispatch.py result --task-id task_xxx
@@ -204,6 +205,25 @@ G2 空白豁免（仅 assign 生效；缺省不发送，保持公开默认）：
                           append 顺序即 argv 顺序，不本地判业务（前缀形态的
                           权威裁决留在 MCP）。
                           不传 ⇒ 请求体**不出现** whitespaceExemptPaths 键
+                          （既有请求形状逐字不变）。
+
+预置目录登记（仅 assign 生效；缺省不发送，保持公开默认）：
+  --preset-path PATH             可重复：每出现一次，就把 PATH 按序追加进发给
+                          MCP 的 presetPaths（字符串数组，顶层键 camelCase
+                          零映射）。
+                          口径：预置目录是父会话在派出任务前预复制进任务
+                          worktree 的运行时依赖（如 `.kling-home` 凭据目录）。
+                          任务期间必然写动 ⇒ 登记后 MCP 自动把条目并入
+                          allowedPaths（写动不算越界）；但「排除」语义永远赢
+                          —— 交付枚举点把命中条目从交付 changes 剔除（G2 审计
+                          留痕 presetPathExclusions），集成合并面把 merge 带入
+                          的命中条目在落合并提交前从集成分支剔除（合并记录
+                          留痕）：预置目录永不进交付物、永不进 master。
+                          条目是 repo-relative 目录前缀；透传模式与
+                          --whitespace-exempt-path 同形：trim 后透传，
+                          append 顺序即 argv 顺序，不本地判业务（形态裁决
+                          留在 MCP；非法条目随合同归一零副作用拒收）。
+                          不传 ⇒ 请求体**不出现** presetPaths 键
                           （既有请求形状逐字不变）。
 
 基线与合并指引（m12 · task_179788224957_17）：
@@ -502,6 +522,22 @@ def continue_task_id_text(value: str) -> str:
     if not trimmed:
         raise argparse.ArgumentTypeError(
             "不能为空（--continue-from-task-id 要么不给，要么给一条非空任务号）")
+    return trimmed
+
+
+def preset_path_text(value: str) -> str:
+    """把 --preset-path 校验成一条可透传的预置目录登记条目。
+
+    透传模式与 --whitespace-exempt-path 同形：trim 后透传，不本地判业务
+    （repo-relative 目录前缀的形态裁决留在 MCP —— 合同归一禁绝对路径、..、
+    反斜杠和 .git，非法条目零副作用拒收）。入口只设一条门禁（argparse
+    退出码 2，零副作用）：trim 后非空（与 MCP 侧 optionalStringArray
+    同口径：空串条目当场拒收）。
+    """
+    trimmed = str(value).strip()
+    if not trimmed:
+        raise argparse.ArgumentTypeError(
+            "不能为空（--preset-path 要么不给，要么给一条非空目录前缀）")
     return trimmed
 
 
@@ -3224,6 +3260,21 @@ def parser() -> argparse.ArgumentParser:
                          "可重复，每出现一次按序追加一条进 whitespaceExemptPaths"
                          "（trim 后透传，形态裁决留在 MCP）；"
                          "不传 ⇒ 请求体不出现该键（既有请求形状逐字不变）")
+    # presetPaths（预置目录登记 · task_1798177939438_15）：父会话预复制进任务 worktree
+    # 的运行时依赖（如 .kling-home 凭据目录）。旗标名 kebab（--preset-path）、
+    # 请求键 camel（presetPaths）—— 线上名零映射（MCP schema 就是 presetPaths，见
+    # src/stratix-gateway/mcp/tools/task.ts 的 optionalStringArray(args, 'presetPaths')）。
+    # 缺省 [] ⇒ 请求体不出现该键（与 whitespaceExemptPaths 同一形态：缺省不物化）。
+    ap.add_argument("--preset-path", dest="preset_path",
+                    action="append", default=[], type=preset_path_text,
+                    metavar="PATH",
+                    help="预置目录登记（父会话预复制进任务 worktree 的运行时依赖，"
+                         "如 .kling-home 凭据目录）：登记后 MCP 自动把条目并入"
+                         " allowedPaths（写动不算越界）；但交付枚举与集成合并两层闸门"
+                         "都会把命中条目剔除 —— 预置目录永不进交付物、永不进 master；"
+                         "条目是 repo-relative 目录前缀（trim 后透传，形态裁决留在 MCP）；"
+                         "可重复，每出现一次按序追加一条进 presetPaths；"
+                         "不传 ⇒ 请求体不出现该键（既有请求形状逐字不变）")
     # baselinePreflight 基线预检档位（mission_1798151338933_9 · task_1798153945382_13）：
     # 旗标名 kebab（--baseline-preflight）、请求键 camel（baselinePreflight）——
     # 线上名零映射（MCP schema 就是 baselinePreflight，见
@@ -3388,6 +3439,7 @@ def main(argv: list[str] | None = None) -> int:
                             ("--extra-verify-glob", a.extra_verify_glob or None),
                             ("--extra-rw-path", a.extra_rw_path or None),
                             ("--whitespace-exempt-path", a.whitespace_exempt_path or None),
+                            ("--preset-path", a.preset_path or None),
                             ("--continue-from-task-id", a.continue_from_task_id),
                             ("--allow-reroute", a.allow_reroute),
                             ("--reroute-policy", a.reroute_policy),
@@ -3737,6 +3789,11 @@ def main(argv: list[str] | None = None) -> int:
     # 顺序即 argv 顺序）；不传 ⇒ 键不出现，既有请求形状逐字不变（零回归）。
     if a.whitespace_exempt_path:
         args["whitespaceExemptPaths"] = a.whitespace_exempt_path
+    # 预置目录登记（task_1798177939438_15）：只在调用方显式给旗标时拼进请求 ——
+    # presetPaths 线上键名 camelCase 零映射（trim 后的条目、append 顺序即 argv
+    # 顺序）；不传 ⇒ 键不出现，既有请求形状逐字不变（零回归）。
+    if a.preset_path:
+        args["presetPaths"] = a.preset_path
     # 基线预检档位（mission_1798151338933_9）：只在调用方显式给旗标时透传 ——
     # 线上键名 camelCase 零映射（baselinePreflight，值原样透传，不改名、
     # 不改档位语义；MCP 侧 optionalEnum 枚举校验是权威门禁）；缺省不发送 ——
@@ -3771,6 +3828,9 @@ def main(argv: list[str] | None = None) -> int:
     # G2 空白豁免回显：显式给了才打一行，调用方一眼核对进合同的 whitespaceExemptPaths。
     if a.whitespace_exempt_path:
         print(f"whitespaceExemptPaths: {', '.join(a.whitespace_exempt_path)}")
+    # 预置目录登记回显：显式给了才打一行，调用方一眼核对进请求的 presetPaths。
+    if a.preset_path:
+        print(f"presetPaths: {', '.join(a.preset_path)}")
     # 基线预检档位回显：显式给了才打一行，调用方一眼核对进请求的 baselinePreflight。
     if a.baseline_preflight is not None:
         print(f"baselinePreflight: {a.baseline_preflight}")

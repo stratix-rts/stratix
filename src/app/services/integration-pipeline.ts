@@ -25,6 +25,12 @@ export interface IntegrationPipelineInput {
   readonly testCommands: readonly string[];
   /** 逐冲突文件的显式解决方式；未列出的冲突文件会使管线立即 abort。 */
   readonly conflictResolutions?: Readonly<Record<string, IntegrationConflictStrategy>>;
+  /**
+   * 预置目录登记（@since task_1798177939438_15）：merge 带入的命中条目在落集成合并提交前
+   * 从索引与工作树剔除（台账在对应合并记录的 output 留痕）。
+   * 缺省不传 ⇒ merge 保持既有 `--no-ff --no-edit` 原样，全链路行为逐字不变。
+   */
+  readonly presetPaths?: readonly string[];
 }
 
 export interface IntegrationSourceSnapshot {

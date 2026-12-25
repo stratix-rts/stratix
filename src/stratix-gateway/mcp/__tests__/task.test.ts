@@ -2804,6 +2804,18 @@ describe('stratix_task_steer：运行中追加指令（mission_1797008960193_18 
           auditPath: '/data/task-artifacts/task/path-authorizations.jsonl',
           workspace: { path: '/data/worktree', branch: 'stratix/task', baseCommit: 'abc123' },
           g2: null,
+          // 补授权受理后的墙钟续期留痕（@since task_1798167182871_1）：本替身宿主没接续期执行环
+          //   ⇒ 如实记 skipped / no-port（不是「续上了」；也不弱化既有断言）。
+          timeoutRenewal: {
+            status: 'skipped',
+            code: 'no-port',
+            addedMs: null,
+            requestedMs: null,
+            oldDeadlineAt: null,
+            newDeadlineAt: null,
+            clamped: false,
+            message: null,
+          },
         };
       };
       const host: McpHost = {

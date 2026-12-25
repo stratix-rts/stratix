@@ -8,6 +8,9 @@ export * from './mission-deferral';
 export * from './decomposition';
 export * from './mission-queue';
 export * from './delivery-gates';
+// @since task_1798177939438_15：预置目录（presetPaths）命中的纯判定件——
+//   交付枚举点与集成合并面两层闸门共用的同一把尺（不另造匹配器）。
+export * from './preset-paths';
 export * from './result';
 // @since task_1797981097760_21：启动期崩溃的纯判据 + 防风暴决策 + 留痕文案（单源）。
 export * from './boot-crash';
