@@ -14,8 +14,13 @@
  *   ① `git worktree add --detach <tmp>/merged <交付头>`（交付头 = 交付树 HEAD）；
  *   ② 把交付工作区**未提交**的现场搬过去（tracked 走 patch、untracked 走复制）——
  *      不搬就不是同一个现场，复跑结论不可比；
- *   ③ `git merge <集成分支头>`（并基线）；
- *   ④ 在并基线后的树上重跑验收命令（合同命令 + 类型耦合扫）。
+ *   ③ `git merge --no-ff <集成分支头>`（并基线；--no-ff ⇒ 必落**真合并提交**，
+ *      合并这件事在 git 里看得见 —— 见 ④）；
+ *   ④ **留 git 证据**（@since task_1798278306812_102 · 事故 task_1798265281839_67）：
+ *      把复核现场（并基线 + 搬过来的未提交现场）落成提交，记录合并提交 / 树哈希 / 父提交，
+ *      并落一条证据引用（`refs/stratix/base-stale-recheck/…`）——
+ *      临时 worktree 用完即删，**证据必须留在仓库里**才追得回（否则「已排除」是空口断言）；
+ *   ⑤ 在并基线后的树上重跑验收命令（合同命令 + 类型耦合扫）。
  *
  * 边界（明确承认，不装懂）：
  *   - 只认 `origin/master` 与 `master` 两条集成分支引用；都没有 ⇒ 不复核；
@@ -38,6 +43,7 @@ import {
   BASE_STALE_RESOLVED_CODE,
   BASE_STALE_UNAVAILABLE_CODE,
   type BaseStaleEvidence,
+  type BaseStaleMergeEvidence,
   type BaseStaleRecheckCommand,
   type VerificationEnvironmentPreparation,
 } from './task-delivery-base-stale';
@@ -81,6 +87,29 @@ const MAX_UNTRACKED_BYTES = 32 * 1024 * 1024;
  *   运维照人话配，配了就生效。
  */
 const BASE_STALE_FALLBACK_ROOT = (process.env[BASE_STALE_FALLBACK_ROOT_ENV] ?? '').trim();
+/**
+ * 证据提交的身份 / 签名口径（@since task_1798278306812_102）。
+ *
+ * why 固定身份：复核工作区里的提交只是**证据对象**（从不推送、从不进分支），但 git 落提交
+ *   需要 user.name / user.email —— 机器上没配全时 `git merge`（非快进时）与 `git commit`
+ *   会直接失败 ⇒ 复核被判不了（本该判得了的单被无谓地拖进「判不了」）。
+ *   固定身份 + 关掉签名 ⇒ 复核不依赖仓/全局 git 配置，证据提交一律可落。
+ */
+const EVIDENCE_GIT_ARGS: readonly string[] = [
+  '-c', 'user.name=stratix-base-stale',
+  '-c', 'user.email=stratix-base-stale@localhost',
+  '-c', 'commit.gpgsign=false',
+];
+
+/**
+ * 证据引用的命名空间（@since task_1798278306812_102）。
+ *
+ * why 落在 `refs/stratix/` 下：既不与分支/标签混在一起（`git branch -a` 看不见），
+ *   也不会被 fetch/push 带去远端（默认只传 refs/heads 与 refs/tags）——
+ *   证据留在**本地仓**里，随时可 `git show refs/stratix/base-stale-recheck/<sha>` 复核。
+ */
+const BASE_STALE_EVIDENCE_REF_PREFIX = 'refs/stratix/base-stale-recheck';
+
 /** 预检与归类用的落点可用空间探测：`df -k -P`，解析 Available 列（KB）。 */
 async function statFreeKb(root: string): Promise<number | null> {
   const result = await execText('df', ['-k', '-P', '--', root], root, 5_000).catch(() => null);
@@ -456,6 +485,123 @@ async function runRecheckCommand(
 }
 
 /**
+ * 复核现场的 git 落点（@since task_1798278306812_102）。
+ *
+ * what：复核跑命令时**工作区里是什么**，要能落成一个 git 对象 —— 否则审计里那串
+ *   「mergedHead」指的是并基线提交的树，而复跑实际跑的是「并基线 + 搬过来的未提交现场」，
+ *   两棵树不是一回事（事故 task_1798265281839_67：交付未提交 ⇒ 并基线提交的树就是
+ *   master 的树 ⇒ 记它等于什么都没记）。所以：现场脏 ⇒ 落一个**证据提交**，
+ *   它的树 = 复跑命令实际跑的那棵树；现场本来就干净 ⇒ 现场就是并基线提交本身。
+ */
+interface SceneCapture {
+  readonly ok: true;
+  /** 现场是否落过提交（false ⇒ 现场本来就干净，复跑现场 = 并基线提交）。 */
+  readonly committed: boolean;
+  /** 复核现场的头。 */
+  readonly head: string;
+  /** 复核现场的树哈希（= 复跑命令实际跑的那棵树）。 */
+  readonly tree: string;
+}
+
+interface SceneCaptureFailure {
+  readonly ok: false;
+  readonly reason: string;
+}
+
+async function captureScene(
+  mergedDir: string,
+  mergedHead: string,
+  mergedTree: string,
+): Promise<SceneCapture | SceneCaptureFailure> {
+  const status = await git(mergedDir, ['status', '--porcelain']);
+  if (status.status !== 0) return { ok: false, reason: '复核现场状态读不出' };
+  if (status.stdout.trim().length === 0) {
+    return { ok: true, committed: false, head: mergedHead, tree: mergedTree };
+  }
+  // why 显式排掉 node_modules：复核工作区里的 node_modules 是**软链**（借依赖用），
+  //   而 .gitignore 的 `node_modules/` 只匹配目录 ⇒ 软链不在忽略范围 ⇒ 不排就会把这条
+  //   软链当成交付内容落进证据提交（噪声，且指向本机绝对路径）。
+  const added = await git(
+    mergedDir,
+    [...EVIDENCE_GIT_ARGS, 'add', '-A', '--', '.', ':(exclude)node_modules', ':(exclude)src/node_modules'],
+  );
+  if (added.status !== 0) return { ok: false, reason: '复核现场落不成提交（git add 失败）' };
+  // --no-verify：证据提交不该被仓里的 pre-commit 钩子拦住（复核不是被审对象）。
+  const committed = await git(
+    mergedDir,
+    [...EVIDENCE_GIT_ARGS, 'commit', '--no-verify', '-m', 'base-stale recheck scene'],
+  );
+  if (committed.status !== 0) return { ok: false, reason: '复核现场落不成提交（git commit 失败）' };
+  const head = (await git(mergedDir, ['rev-parse', 'HEAD'])).stdout.trim();
+  const tree = (await git(mergedDir, ['rev-parse', 'HEAD^{tree}'])).stdout.trim();
+  if (head.length === 0 || tree.length === 0) return { ok: false, reason: '复核现场提交读不出头/树' };
+  return { ok: true, committed: true, head, tree };
+}
+
+/**
+ * 并基线的 git 证据（@since task_1798278306812_102）。
+ *
+ * what：并基线之后，把「合并提交 / 树哈希 / 父提交 / 两侧血统 / 证据引用」一起收进证据里；
+ *   并落一条**留在仓里**的证据引用（`refs/stratix/base-stale-recheck/<sha>`）——
+ *   临时 worktree 用完即删，没有这条引用，复核现场过两天就被 gc 掉、追不回来。
+ *
+ * 返回两个闸（why 分开：两种「不成立」的后果不一样）：
+ *   - `mergeFaithful` = 合并**真的把两边合到一起了**（并基线提交/树哈希读得出、两侧血统都在
+ *     复核现场里）。不成立 ⇒ 复跑跑的不是「本单交付 + 集成分支」那个现场 ⇒ 复跑结论一律不算
+ *     （连绿也不算数：绿只说明那棵树绿，不能替这一单开脱）⇒ 判不了。
+ *   - `durable` = 证据**留在仓里可追**（证据引用落成了）。不成立时「已排除」这句**指责**
+ *     （= 基线没问题、是这一单做砸了）就没有可复核的凭据 ⇒ 不许落 excluded；
+ *     但「复跑通过 ⇒ 不判 failed」这句**救回**不因留痕手段失效而被卡住（不误杀健康交付）。
+ */
+async function captureMergeEvidence(
+  mergedDir: string,
+  deliveryHead: string,
+  integrationHead: string,
+  mergedHead: string,
+  mergedTree: string,
+  mergedParents: readonly string[],
+  scene: SceneCapture,
+): Promise<{
+  evidence: BaseStaleMergeEvidence;
+  mergeFaithful: boolean;
+  durable: boolean;
+  reason?: string;
+}> {
+  const deliveryHeadIncluded = await gitSucceeds(
+    mergedDir, ['merge-base', '--is-ancestor', deliveryHead, scene.head],
+  );
+  const integrationHeadIncluded = await gitSucceeds(
+    mergedDir, ['merge-base', '--is-ancestor', integrationHead, scene.head],
+  );
+  const evidenceRef = `${BASE_STALE_EVIDENCE_REF_PREFIX}/${scene.head.slice(0, 12)}`;
+  const updated = await git(mergedDir, ['update-ref', evidenceRef, scene.head]);
+  const evidenceCommit = updated.status === 0 ? scene.head : null;
+  const evidence: BaseStaleMergeEvidence = {
+    mergedHead,
+    mergedTree,
+    mergedParents,
+    sceneHead: scene.committed ? scene.head : null,
+    sceneTree: scene.tree,
+    deliveryHeadIncluded,
+    integrationHeadIncluded,
+    evidenceRef: evidenceCommit ? evidenceRef : null,
+    evidenceCommit,
+  };
+  const gaps: string[] = [];
+  if (mergedHead.length === 0 || mergedTree.length === 0) gaps.push('并基线提交或树哈希读不出');
+  if (!deliveryHeadIncluded) gaps.push('交付头不在复核现场的血统里');
+  if (!integrationHeadIncluded) gaps.push('集成分支头不在复核现场的血统里');
+  const mergeFaithful = gaps.length === 0;
+  const durable = evidenceCommit !== null;
+  return {
+    evidence,
+    mergeFaithful,
+    durable,
+    ...(mergeFaithful ? {} : { reason: gaps.join('；') }),
+  };
+}
+
+/**
  * 基线漂移复核的入口。
  *
  * 返回 null = **不适用**（没有漂移 / 判不了集成分支头 / 基点不在集成分支血统上）
@@ -552,7 +698,14 @@ export async function resolveBaseStaleEvidence(
     const carried = await carryUncommittedState(input.cwd, mergedDir);
     if (!carried.ok) return { ...base, reason: carried.reason };
 
-    const merged = await git(mergedDir, ['merge', '--no-edit', integration.head], MERGE_TIMEOUT_MS);
+    // --no-ff：并基线必落**真合并提交**（父提交 = 交付头 + 集成分支头）⇒
+    //   「并集成分支」这件事在 git 里看得见，审计上分得清「并过」与「没并过」。
+    //   （快进合并的 mergedHead 与 masterHead 同 sha ⇒ 分不清 —— 事故 task_1798265281839_67。）
+    const merged = await git(
+      mergedDir,
+      [...EVIDENCE_GIT_ARGS, 'merge', '--no-ff', '--no-edit', integration.head],
+      MERGE_TIMEOUT_MS,
+    );
     if (merged.status !== 0) {
       await git(mergedDir, ['merge', '--abort']);
       return { ...base, reason: '并基线合不上（master 与本单改动冲突），复核判不了' };
@@ -578,6 +731,51 @@ export async function resolveBaseStaleEvidence(
       }
     }
     const mergedHead = (await git(mergedDir, ['rev-parse', 'HEAD'])).stdout.trim();
+    const mergedTree = (await git(mergedDir, ['rev-parse', 'HEAD^{tree}'])).stdout.trim();
+    const parentLine = (await git(mergedDir, ['rev-list', '--parents', '-n', '1', 'HEAD'])).stdout.trim();
+    const mergedParents = parentLine.split(/\s+/).filter((part) => part.length > 0).slice(1);
+
+    // ── 并基线的 git 证据（@since task_1798278306812_102 · 事故 task_1798265281839_67）────
+    //   复核工作区用完即删 ⇒ 证据必须**留在仓里**（证据提交 + 证据引用），否则审计上只剩
+    //   一串读不回去的 sha，「基线漂移已排除」就成了空口断言。
+    //   合并不忠实（两侧没真合到一起）⇒ 复跑结论一律不算 ⇒ 判不了（连绿也不救）。
+    const scene = await captureScene(mergedDir, mergedHead, mergedTree);
+    if (!scene.ok) {
+      return {
+        ...base,
+        mergedHead,
+        // 合并确实发生过 ⇒ 留痕（复核现场没落成提交 ⇒ scene 两侧字段为空）。
+        merge: {
+          mergedHead,
+          mergedTree,
+          mergedParents,
+          sceneHead: null,
+          sceneTree: null,
+          deliveryHeadIncluded: false,
+          integrationHeadIncluded: false,
+          evidenceRef: null,
+          evidenceCommit: null,
+        },
+        reason: `并基线的 git 证据不成立：${scene.reason}，复核判不了`,
+      };
+    }
+    const captured = await captureMergeEvidence(
+      mergedDir,
+      input.headCommit,
+      integration.head,
+      mergedHead,
+      mergedTree,
+      mergedParents,
+      scene,
+    );
+    if (!captured.mergeFaithful) {
+      return {
+        ...base,
+        mergedHead,
+        merge: captured.evidence,
+        reason: `并基线的 git 证据不成立（${captured.reason}），复核判不了（基线相关死因保持）`,
+      };
+    }
 
     // ── 验收环境自持（单 A · @since task_1798239073346_14）──────────────────────────
     //   复核工作区是**另一个现场**：dev 回退物化的 World 面（src/{world,hud}）在 git 里已出树
@@ -599,17 +797,32 @@ export async function resolveBaseStaleEvidence(
     }
     const failed = recheck.filter((record) => record.exitCode !== 0 || record.timedOut);
     if (failed.length === 0) {
+      // 复跑通过 ⇒ 不判 failed（救回健康交付）。这一句**不因留痕手段失效而被卡住**：
+      //   复跑本身跑在忠实合并后的现场上，绿就绿 ⇒ 不误杀。
       return {
         ...base,
         code: BASE_STALE_RESOLVED_CODE,
         mergedHead,
+        merge: captured.evidence,
         recheck,
+      };
+    }
+    // 「基线漂移已排除」= **指责**（基线没问题、是这一单做砸了）⇒ 必须有可复核的 git 证据。
+    //   证据留不进仓库 ⇒ 这句断言不可证 ⇒ 不落 excluded，死因保持基线相关分类（判不了）。
+    if (!captured.durable) {
+      return {
+        ...base,
+        mergedHead,
+        merge: captured.evidence,
+        recheck,
+        reason: '并基线复跑仍红，但并基线的 git 证据留不进仓库（证据引用落不下）⇒ 复核判不了（基线相关死因保持）',
       };
     }
     return {
       ...base,
       code: BASE_STALE_EXCLUDED_CODE,
       mergedHead,
+      merge: captured.evidence,
       recheck,
       reason: `并基线复跑仍红（${failed.map((record) => record.command).join('；')}）`,
     };
