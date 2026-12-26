@@ -5028,11 +5028,19 @@ export function discoverContractDeclaredExtraRepoDeliveries(input: {
 /**
  * 从验收命令里抠 `cd <绝对路径>` 的目标（去重；顺序保留）。只认字面绝对路径：`$VAR` / `~` / 相对路径
  * 抠不出来 ⇒ 调用方按「没声明」处理（不猜、不展开）。
- * `cd` 必须在**命令位**（串首 / `;` `&&` `||` `|` `(` `{` 之后）—— `echo cd /x` 里的 cd 不是命令，不抠。
+ * `cd` 必须在**命令位**——三种前导（@since task_1798324586347_6 补多行/复合形态；此前只有 ②，多行第二行的 cd、
+ * `then cd` 都抠不出 ⇒ 派单预检少授权、worker 合法 cd 的目标被判合同外）：
+ *   ① 行首——`m` 标志让 `^` 认每一行的开头（裸换行就是 shell 的分隔符）；
+ *   ② 分隔符 `;` `&&` `||` `|` `(` `{` 之后；
+ *   ③ ②/① 之后再接保留字 `then` / `do` / `else`（`if …; then cd /x`、`for …; do cd /x`）。
+ *      保留字自身必须先在命令位——`echo "then cd /x"` 里的 then 不是关键字，不抠。
+ * `echo cd /x` 里的 cd 不是命令，不抠。选 `m` 标志而非逐行扫描：一行改动、`matchAll` 语义不变，
+ * 单行输入结果逐字节不变（真实合同 1242 份 registry/delivery、10198 条验收命令新旧对照零差异，
+ * 见 reports/weak-model/task_1798324586347_6.md）。
  */
 export function extractContractCdTargets(commands: readonly string[]): readonly string[] {
   const targets: string[] = [];
-  const pattern = /(?:^|[;&|({])\s*cd\s+(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^\s&|;<>()"'\\]+))/g;
+  const pattern = /(?:^|[;&|({])\s*(?:\b(?:then|do|else)\s+)?cd\s+(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^\s&|;<>()"'\\]+))/gm;
   for (const command of commands) {
     for (const match of command.matchAll(pattern)) {
       const raw = (match[1] ?? match[2] ?? match[3] ?? '').trim();
