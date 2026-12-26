@@ -49,6 +49,7 @@ import { releaseDriftTool } from './tools/release';
 import { sessionGetTool, sessionInterruptTool, sessionListTool, sessionResumeTool, sessionForkTool } from './tools/session';
 import { taskApproveTool, taskAssignTool, taskCancelTool, taskListTool, taskRejectTool, taskResultTool, taskStatusTool, taskSteerTool, taskWaitTool } from './tools/task';
 import { teamCreateTool } from './tools/team';
+import { teamBootstrapTool } from './tools/team-bootstrap';
 import { usageListTool } from './tools/usage';
 import { VISION_MCP_TOOLS } from './tools/vision';
 import { worldSnapshotTool } from './tools/world';
@@ -88,7 +89,7 @@ export const JSON_RPC_ERRORS = {
 export interface McpServerOptions {
   /** 数据面端口（读世界态 / 投命令 / 读全文输出 / 读会话 / 跑一轮对话）。 */
   readonly host: McpHost;
-  /** 工具注册表；缺省 = 全套八十件工具（按清单位次注册）。 */
+  /** 工具注册表；缺省 = 全套八十一件工具（按清单位次注册）。 */
   readonly registry?: ToolRegistry;
   /** serverInfo（握手应答里回给 client）。 */
   readonly serverInfo?: { readonly name: string; readonly version: string };
@@ -106,7 +107,7 @@ export interface McpServer {
 }
 
 /**
- * 工具面（八十件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
+ * 工具面（八十一件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
  *
  * why 注册序 = 清单序：tools/list 的顺序是**客户端提示词缓存**的一部分，抖动会让缓存失效。
  * 顺序写在每件工具自己的 `order` 字段里（= 工具在清单里的位次），注册表按它排序；
@@ -186,6 +187,7 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   releaseDriftTool, //      §2.76（task_1797886721654_14：release 域只读面 —— 实例提交 vs origin/master 的落后合并清单，排序位 33.5 紧跟发版动作口）
   escalateReportTool, //    §2.66（task_1797332795253_52：escalate 域新开 —— 升级上报受控投递，排序位 34 排在末尾）
   teamCreateTool, //      §2.74（task_1797772802273_4：team 域新开 —— 一句话建队服务端工具面，排序位 36 排在末段）
+  teamBootstrapTool, //   §2.78（task_1798260696683_40：一句话建队向导的一键入口 —— 组合队形 + 自循环护栏 + 建队事件流，排序位 36.5）
 ];
 
 function success(id: JsonRpcId, result: unknown): JsonRpcResponse {
@@ -539,7 +541,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 }
 
 /**
- * 装配默认 server（八十件工具 + 调用方给的数据面端口）。
+ * 装配默认 server（八十一件工具 + 调用方给的数据面端口）。
  * host 由组合根注入（生产 = context.ts 的 createCoreMcpHost；单测 = 隔离的 store / dispatcher）。
  */
 export function createDefaultMcpServer(host: McpHost): McpServer {

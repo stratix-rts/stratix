@@ -163,7 +163,8 @@ describe('MCP 传输层', () => {
       'stratix_release_deploy', // task_1797332795253_52（v1.64 · release 域新开，排序位 33）
       'stratix_release_drift', // task_1797886721654_14（release 域只读面 —— 排序位 33.5 紧跟发版动作口）
       'stratix_escalate_report', // task_1797332795253_52（v1.64 · escalate 域新开，排序位 34）
-      'stratix_team_create', // task_1797772802273_4（team 域新开，排序位 36，清单末位）
+      'stratix_team_create', // task_1797772802273_4（team 域新开，排序位 36）
+      'stratix_team_bootstrap', // task_1798260696683_40（team 域：排序位 36.5，清单末位）
     ]);
   });
 

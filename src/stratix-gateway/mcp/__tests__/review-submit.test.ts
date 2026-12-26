@@ -141,8 +141,8 @@ describe('stratix_review_submit：登记与 inputSchema（契约面）', () => {
     //   task_1797248612698_26 再追加 eval 确认一件（32）；task_1797332795253_52 再追加编排原语四件
     //   （task_events 3.45 / delivery_merge 3.55 / release_deploy 33 / escalate_report 34）
     //   ⇒ review_submit 不再是清单末位，但「B04 五件的段尾」这一位次合同不变（追加按排序位插，不动既有位次）。
-    expect(names.indexOf('stratix_review_submit')).toBe(names.length - 17);
-    expect(names.slice(-16)).toEqual([
+    expect(names.indexOf('stratix_review_submit')).toBe(names.length - 18);
+    expect(names.slice(-17)).toEqual([
       'stratix_goal_get',
       'stratix_goal_propose',
       'stratix_goal_advance',
@@ -158,7 +158,8 @@ describe('stratix_review_submit：登记与 inputSchema（契约面）', () => {
       'stratix_release_deploy',
       'stratix_release_drift', // §2.76（task_1797886721654_14：release 域只读面 —— 排序位 33.5）
       'stratix_escalate_report',
-      'stratix_team_create', // task_1797772802273_4（team 域：排序位 36，清单末位）
+      'stratix_team_create', // task_1797772802273_4（team 域：排序位 36）
+      'stratix_team_bootstrap', // task_1798260696683_40（team 域：排序位 36.5，清单末位）
     ]);
     expect(reviewSubmitTool.order).toBe(29.93);
     expect(reviewSubmitTool.domain).toBe('task');
