@@ -32,6 +32,7 @@
  * @since v3.8（task_023）
  */
 
+import { statSync } from 'fs';
 import path from 'path';
 
 import {
@@ -48,6 +49,7 @@ import {
   classifyRateLimitKind,
   hasQuotaStructuredEvidence,
 } from '../rate-limit-breaker';
+import { checkExtraWritablePath } from '../sandbox-whitelist';
 import {
   asArray,
   asRecord,
@@ -670,6 +672,15 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): CliAdap
     CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT: '1',
     ...(options.env ?? {}),
   };
+  /**
+   * 附加可写目录（@since task_1798285010139_126）—— prepare 里过滤好的那份，buildArgs 只渲染。
+   *
+   * why 在 prepare 过滤而不是 buildArgs：adapter 契约是 buildArgs 纯函数（拼参不许碰文件系统），
+   *   而过滤要做 `statSync`（判 isDirectory）—— IO 只能落在 prepare 这个唯一的 IO 口子里
+   *   （与 dsh adapter 同一条纪律，task_1797964724440_7 的先例）。
+   * 缺省 = spawnOptions 不带 `extraWritableDirs` ⇒ 列表恒空 ⇒ argv 与本单之前**逐字相同**（零回归）。
+   */
+  let extraDirsForArgs: readonly string[] = [];
 
   return {
     kind: 'claude-code',
@@ -707,6 +718,17 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): CliAdap
       if (options.claudeMcpClient && options.claudeMcpConfigDir) {
         args.push('--mcp-config', path.join(options.claudeMcpConfigDir, CLAUDE_MCP_CONFIG_FILE));
       }
+      // —— 附加可写仓的**工具权限面**接线（@since task_1798285010139_126）——
+      //   断链史：合同的 `workspace.extraRwPaths`（→ SpawnOptions.extraWritableDirs）此前只走到
+      //   两层 FS 沙箱与审计留痕（bwrap `--bind` 白名单 + 交付审计 extraRwChanges / G2
+      //   extra-repo-audit），**CC 的 argv 从来没拿到** `--add-dir` ⇒ bwrap 给了文件系统洞、
+      //   CC 自己的许可门仍把 working 目录之外的落点全拦（真机实证 task_1798277139428_99 §7.1：
+      //   三次连报 PERMISSION_CONFIRMATION_UNAVAILABLE，extra-rw 落点一个都写不了）。
+      //   修法与 dsh 通道同一范式（task_1797964724440_7）：prepare 过滤（唯一 IO 口子）、这里纯渲染
+      //   N 对 `--add-dir <dir>`（help 原文 `--add-dir <directories...>  More directories Claude can
+      //   access`，2.1.348 fixtures 实读 + 2.1.358 本机实采同文，可重复）。位置在旗标区流尾
+      //   （mcp-config 之后）—— 纯追加，不带时 argv 与接线前逐字相同（零回归）。
+      for (const dir of extraDirsForArgs) args.push('--add-dir', dir);
       return args;
     },
     /**
@@ -722,6 +744,20 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): CliAdap
     isRetryNotice: isClaudeRetryNotice,
     diagnoseRetry: (line, context) => diagnoseClaudeRetry(line, context, options.claudeConfigDir),
     async prepare(spawnOptions: SpawnOptions): Promise<SpawnOptions> {
+      // —— 附加可写仓：把合同点名目录过滤成可安全交给 `--add-dir` 的列表（@since task_1798285010139_126）——
+      //   同一把尺两道滤网：`checkExtraWritablePath`（绝对路径 / 禁 .. / 禁 .git / 禁 / / 禁 /proc·/dev，
+      //   与派单面 / 白名单面同一把尺，纵深防御）与 `statSync().isDirectory()` 再剔掉不存在 /
+      //   非目录的路径 —— 按白名单「宁可少给一个洞，也不让启动失败」的既有口径只剔不加旗标。
+      //   IO 落在 prepare（唯一的 IO 口子），buildArgs 只消费结果 ⇒ 纯函数契约不破。
+      extraDirsForArgs = (spawnOptions.extraWritableDirs ?? []).flatMap((dir) => {
+        const checked = checkExtraWritablePath(dir);
+        if (!checked.ok) return [];
+        try {
+          return statSync(checked.path).isDirectory() ? [checked.path] : [];
+        } catch {
+          return [];
+        }
+      });
       // 覆盖层落盘放在 prepare（adapter 契约：拼参是纯函数，IO 只走 prepare 钩子）；
       //   写失败 ⇒ 抛 ⇒ runtime 报 error{code:'spawn_failed'}（绝不吞错、绝不假成功）。
       const mcpClient = options.claudeMcpClient;
@@ -774,6 +810,7 @@ export const CLAUDE_ADAPTER_CAPABILITY: AdapterCapabilityDeclaration = {
     'resume=--resume <uuid>（session id 原样透传）。',
     'cancel=本地 killTree；无远端执行体（claude 进程即执行体）。',
     'steer=无（CliAdapter 契约里没有 steer 钩子）。',
+    '沙箱放行接线（@since task_1798285010139_126）：SpawnOptions.extraWritableDirs 经 prepare 过滤（checkExtraWritablePath + isDirectory）后逐条渲染成可重复的 `--add-dir <dir>`；不带字段 ⇒ argv 逐字不变。',
   ],
   docAnchor: 'Claude Code',
 };
