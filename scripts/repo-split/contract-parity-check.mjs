@@ -215,7 +215,9 @@ function main() {
           failures.push(`回退清单与 World 仓跟踪 blob 不一致：${entry.path}`);
           continue;
         }
-        const abs = join(REPO_ROOT, entry.path);
+        // 副本落点 = 缓存目录（@since task_1798265281839_67，清单顶层 cacheRoot 声明）；
+        //   旧清单无该字段 ⇒ 按 '.dev-fallback' 缺省（与 sync 的 CACHE_ROOT 同源）。
+        const abs = join(REPO_ROOT, manifest.cacheRoot ?? '.dev-fallback', entry.path);
         if (!existsSync(abs)) {
           failures.push(`回退副本不在工作树里：${entry.path}`);
           continue;

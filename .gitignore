@@ -152,26 +152,23 @@ reports/release-acceptance/python-selftests-*
 # 验证脚手架临时文件约定放这里（或 /tmp），不要裸放工作区根；写范围审计对此目录豁免。
 .stratix-scratch/
 
-# 拆仓（mission_1797765241912_65）：src/{electron,hud,world} 已物理出树到 stratix-world 仓。
-# scripts/sync-dev-fallback.mjs 会在本仓把回退副本物化回这三棵目录（未跟踪文件），
-# 在此豁免：防止任务收尾 WIP 快照（git add -A 类）把 286 份副本重新收进提交（task_1797776877430_20 实证）。
-/src/electron/
-/src/hud/
-/src/world/
+# 拆仓 dev 回退（mission_1797765241912_65 起；@since task_1798265281839_67 收敛为「缓存镜像 + 双锚点软链」）：
+# src/{electron,hud,world,spike} 已物理出树到 stratix-world 仓；scripts/sync-dev-fallback.mjs
+#   不再把副本直接落回这四棵原路径（旧机制 = 主仓 src/ 长出几百份未跟踪实体文件，
+#   task_1797776877430_20 实证 WIP 快照误收 286 份），而是镜像进仓根 .dev-fallback/ 缓存，
+#   主仓 src/ 下只立 4 条**目录软链** `src/<面> -> ../.dev-fallback/src/<面>`（正向锚点，
+#   主仓相对 import 由此解析进缓存）。
+# 忽略形态**必须无尾斜杠**：gitignore 的「目录条目」（带尾斜杠）匹配不了目录软链 ——
+#   探针实测 `/src/hud/` 在位时软链布局下 git status 报 `?? src/`；换成 `/src/hud` 才命中。
+#   真目录形态下无尾斜杠条目同样整树生效 ⇒ 两种形态一并覆盖。
+# src/app 不豁免：它是主仓自家源码目录（数百 tracked，非物化面）⇒ 不允许整树忽略挡新增。
+# vendor/pixelfx、assets/fx、spike/vendor/ply2d/package 同理：主仓自有的 vendored 上游副本
+#   与 dev 态 fx 快照素材（ply2d 的 dist 更是 .gitignore:29 否定规则刻意开口的入库面）。
+/src/electron
+/src/hud
+/src/world
+/src/spike
 
-# dev 回退物化面增补（@since task_1798037139833_15；R2 返修 task_1798038611675_20 落定）：
-# scripts/sync-dev-fallback.mjs 的 WORLD_DIRS（scripts/sync-dev-fallback.mjs:50）在上面三条之后
-#   又扩到 src/spike 与 src/app；其中 src/spike 在本仓**没有任何跟踪文件**
-#   （git ls-files src/spike = 0，git ls-tree HEAD src/spike = 0 ⇒ HEAD 树里没有这棵目录）
-#   ⇒ 整棵都是 dev 回退物化副本（实测 386 份里的 60 份，src/spike/planet-lod/**，来自 world 仓 src/spike）。
-# why 必须豁免：typecheck 的 pretypecheck 钩子（package.json 的 scripts.pretypecheck）会跑
-#   scripts/sync-dev-fallback.mjs 物化 ⇒ 未被忽略时每次门禁都凭空多出 60 行 ?? src/spike/...，
-#   把「git status 只剩本单改动」的门禁打红（task_1798036582375_11 验收实证）。
-# why 不整棵豁免 src/app：src/app 在本仓有 707 个跟踪文件（主仓自家源码）⇒ 整棵忽略会挡住
-#   主仓在 src/app 下的新增文件（git add 需 -f）；实测物化面在 src/app 下当前产出 0 份未跟踪副本
-#   ⇒ 暂不豁免；待主仓真正把某棵 src/app 子树删出索引（迁 world 波次）时，再按该波次单独补一条。
-#   同理不豁免 vendor/pixelfx（302 跟踪）/ assets/fx（12 跟踪）/ spike/vendor/ply2d/package（51 跟踪）：
-#   那是主仓自有的 vendored 上游副本与 dev 态 fx 快照素材，豁免会挡住主仓自家补丁与快照新增
-#   （spike/vendor/ply2d/package/dist/ 更是被 .gitignore:29 的否定规则刻意开口的入库面）。
-#   根锚定（/src/spike/）：只吃仓根这棵，同名子目录不受影响。
-/src/spike/
+# 副本缓存整目录（@since task_1798265281839_67）：物化副本统一镜像在此（含缓存内反向锚点
+#   src/app、src/core -> 主仓活树），对 git 整体隐形 ⇒ git status 恒净、WIP 快照零误收。
+/.dev-fallback/

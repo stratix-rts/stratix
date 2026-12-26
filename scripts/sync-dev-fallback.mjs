@@ -10,12 +10,25 @@
  *   PLAN（reports/design/repo-split/PLAN.md 阶段 1 / 阶段 2）的口径是**「保留 dev 回退」**：
  *   dev 期允许主仓从对端仓取一份副本回来；生产包里不得出现它。
  *
+ * 物化形态（@since task_1798265281839_67，「缓存镜像 + 双锚点软链」）：
+ *   副本不再直接落 src/ 原路径（旧机制会在主仓 src/ 长出几百份未跟踪实体文件），而是按
+ *   world 相对路径镜像进仓根 `.dev-fallback/` 缓存（git 整目录忽略）；主仓 src/ 下只立
+ *   4 条**目录软链** `src/{electron,hud,world,spike} -> ../.dev-fallback/src/<面>`（正向锚点），
+ *   让主仓相对 import（`../../hud/…` ×86、`../../world/…` ×50 等）原样解析进缓存
+ *   ⇒ tsconfig / jest / package.json **零改动**。副本反指主仓活文件的 import 边
+ *   （world 副本 → `../core` ×16 / `../app` ×24；根级副本 → ply2d / adapters 等）由
+ *   **缓存内反向锚点**闭路：`.dev-fallback/src/{app,core} -> ../../src/<…>`、
+ *   `.dev-fallback/{spike,vendor,assets,adapters} -> ../<…>`；目标不在位就不建（按需让位，
+ *   不留悬空链）。清单的 `files[].path` 保持 world 相对语义（消费方按 path 豁免/核对的
+ *   兼容根基），新增顶层 `cacheRoot` 字段标副本落点。
+ *
  * 纪律：
  *   1. **只读**对端仓 —— 本脚本不写 stratix-world 一个字节；
- *   2. 物化的副本**不进 git** —— 它们只是工作树里的未跟踪文件（dev 产物），
- *      任何提交都不会带上它们；仓内 .gitignore 与本地 info/exclude 都不动
- *      （why 不写忽略规则：本仓有「派单写范围 × .gitignore 冲突预检」功能会读真实忽略规则，
- *        往里塞规则会让它的两个守卫用例变假红）；
+ *   2. 物化的副本**不进 git** —— 忽略规则已在仓 .gitignore 里（`/src/{electron,hud,world,spike}`
+ *      + `/.dev-fallback/`；锚点条目一律**无尾斜杠**：gitignore 的尾斜杠目录形态匹配不了
+ *      目录软链，探针实测 `/src/hud/` 在位时软链布局下 `git status` 报 `?? src/`）；
+ *      本脚本自身**不写任何忽略规则**（info/exclude 也不写 —— 本仓有「派单写范围 ×
+ *      .gitignore 冲突预检」功能会读真实忽略规则，往里塞规则会让它的两个守卫用例变假红）；
  *   3. **不物化测试文件**（`*.test.ts`）—— 用例归 World 仓所有，主仓不重复跑；
  *      但**测试夹具**（`__tests__/helpers/**`）要物化 —— 主仓剩下的用例要靠它们。
  *   4. 每份副本记进 `scripts/repo-split/dev-fallback-manifest.json`（来源路径 + 来源 blob sha）⇒ 可逐条核对；
@@ -26,6 +39,9 @@
  *      ownedTrackedFiles + 自校验摘要 materializationDigest，交付面据此判定；本脚本把该路径
  *      标成 skip-worktree），**worker 真有意的改动不被抹掉**（摘要失配 ⇒ 本脚本不覆盖、
  *      也不隐形 ⇒ 该改动照旧出现在改动清单里，走合同修订回路补授权后仍可交付）。
+ *   6. 主仓 src/ 下的四面目录**要么是软链、要么不存在**；旧机制遗留的实体目录迁移路径：
+ *      全是未跟踪物化副本 ⇒ 整树换成软链（副本已镜像进缓存，内容不丢）；混进主仓 tracked
+ *      源码 ⇒ 中止退出点名（不许静默把主仓源码吞进缓存）。
  *
  * 用法：
  *   node scripts/sync-dev-fallback.mjs                       # 缺省对端仓 = <本仓父目录>/stratix-world
@@ -33,7 +49,19 @@
  *   STRATIX_WORLD_PATH=/path/to/stratix-world node scripts/sync-dev-fallback.mjs
  */
 
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -76,6 +104,45 @@ const WORLD_EXTRA_DIRS = ['spike/vendor/ply2d/package',
   // assets/fx @since task_1798026126645_10：dev 态 fx 快照素材（world 端 tracked，主仓端整目录迁出）
   //   ⇒ fx-dev-snapshot 等用例 scandir <rootDir>/assets/fx ENOENT。
   'assets/fx'];
+
+/**
+ * 副本缓存目录（@since task_1798265281839_67）：所有物化副本统一按 world 相对路径镜像到
+ *   `<仓根>/.dev-fallback/` 下，主仓 src/ 原路径只留目录软链锚点。
+ * why 专用缓存而不是 src/ 原路径：主仓工作树不再长未跟踪实体副本（`git status` 恒净、
+ *   WIP 快照零误收），src/ 下的四面变成「软链在位即可判定」的单一形态。
+ * 清单顶层 `cacheRoot` 字段与本值同源；旧清单缺该字段时消费方按 '.dev-fallback' 缺省解析。
+ */
+const CACHE_ROOT = '.dev-fallback';
+
+/**
+ * 主仓需要立**正向目录软链**的四面（相对仓根）。
+ * why 不含 src/app：主仓 src/app 是真实源码目录（数百 tracked）⇒ 整树换软链会吞掉主仓源码；
+ *   其「未来真有副本」的场景由缓存内 src/app 反向锚点让位承接（见 CACHE_MAIN_ANCHORS）。
+ */
+const MAIN_FACE_SYMLINK_DIRS = ['src/electron', 'src/hud', 'src/world', 'src/spike'];
+
+/**
+ * 缓存内**反向锚点**（键 = 缓存内 `src/` 下的名字，值 = 相对软链目标）：闭「副本 → 主仓
+ *   活文件」的 import 边。实测发起面：world 副本反指 `../core` ×16、`../app` ×24（来自
+ *   electron/main.ts、hud/sound-engine.ts、world/pixel-constitution.ts 等）。
+ * why 目标不在位就跳过：守卫用例的临时仓没有 src/app、src/core ⇒ 不建悬空链。
+ */
+const CACHE_MAIN_ANCHORS = {
+  app: '../../src/app',
+  core: '../../src/core',
+};
+
+/**
+ * 缓存根级**反向锚点**（目录名 = 主仓同名目录）：根级散件 / vendored 整包的副本（落
+ *   `.dev-fallback/<名>/…`）反指主仓活树的同名目录（ply2d dist、adapters/phaser/SpriteStack
+ *   等出面 import 的落点）。主仓同名目录不在位时跳过。
+ * why 有 vendor/assets：vendored 整包（ply2d / pixelfx / fx 素材）的副本里也有出面 import
+ *   （ply2d package → ../../../../vendor/…），锚点让这些边继续解析到主仓快照。
+ */
+const CACHE_ROOT_ANCHORS = ['spike', 'vendor', 'assets', 'adapters'];
+
+/** 物化根全集 = 目录面 + 整包面（缓存的清理兜底只清这些根下的非 wanted 残留）。 */
+const COPY_ROOTS = [...WORLD_DIRS, ...WORLD_EXTRA_DIRS];
 
 /**
  * 物化时跳过的文件（用例归 World 仓所有；夹具不跳）。
@@ -218,6 +285,49 @@ function listFiles(rootDir, relBase = '') {
   return out;
 }
 
+/**
+ * 落点的任一段是软链 ⇒ 写入会**穿透锚点**写进软链目标（主仓活树）⇒ 该落点禁写。
+ * why 需要：缓存内某些子树是反向锚点（如 `.dev-fallback/src/app -> 主仓 src/app`）——
+ *   往锚点子树里复制副本等于把未跟踪文件塞进主仓源码目录（本机制要根除的事故形态）。
+ */
+function writesThroughSymlink(abs, stopAt) {
+  let cur = dirname(abs);
+  while (cur.startsWith(stopAt) && cur !== stopAt) {
+    let st = null;
+    try {
+      st = lstatSync(cur);
+    } catch {
+      st = null;
+    }
+    if (st && st.isSymbolicLink()) return true;
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return false;
+}
+
+/**
+ * 仅当「路径不存在 + 软链目标在位」时建目录软链（相对目标）；已有任何形态（软链 / 真目录 /
+ * 悬空链）一律不动。缓存内反向锚点用（按需让位，不留悬空链）。
+ */
+function ensureMissingSymlink(linkAbs, targetRel) {
+  let st = null;
+  try {
+    st = lstatSync(linkAbs);
+  } catch {
+    st = null;
+  }
+  if (st) return false;
+  if (!existsSync(resolve(dirname(linkAbs), targetRel))) {
+    console.log(`[sync-dev-fallback] 跳过缓存锚点 ${relative(REPO_ROOT, linkAbs)}：目标 ${targetRel} 不在位（按需让位，不建悬空链）`);
+    return false;
+  }
+  mkdirSync(dirname(linkAbs), { recursive: true });
+  symlinkSync(targetRel, linkAbs, 'dir');
+  return true;
+}
+
 function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
@@ -272,18 +382,40 @@ function main() {
     return true;
   });
 
-  // ---- 清掉上一次物化的残留（只清 World 面那几个目录里的「非跟踪文件」）
-  for (const dir of [...WORLD_DIRS, ...WORLD_EXTRA_DIRS]) {
-    // src/app 不清（@since task_1798026126645_10）：isolate-replay 复验闭环的钻孔
-    //   （tests/contract/isolate-replay-face-gate.test.ts）把「面树内未登记文件」钉在
-    //   src/app/demo/rogue.ts，其红触发依赖「sync 清不掉它」⇒ 清理会拆了钻孔的判别力。
-    //   why 可以不清：src/app 的物化副本全部与主仓 HEAD blob 同源（删除清单语义不受扰，
-    //   实测 git status 无 ?? 行），陈旧副本的卫生由面 gate / 交付面兜底。
-    if (dir === 'src/app') continue;
-    const abs = join(REPO_ROOT, dir);
-    if (!existsSync(abs)) continue;
-    for (const rel of listFiles(REPO_ROOT, dir)) {
-      if (!ownTracked.has(rel) && !wanted.includes(rel)) rmSync(join(REPO_ROOT, rel), { force: true });
+  // ---- 缓存镜像布置（@since task_1798265281839_67）--------------------------
+  // ① 缓存内反向锚点先立（副本反指主仓活文件的边）：目标不在位就跳过（守卫临时仓
+  //    没有 src/app / src/core ⇒ 不建悬空链）。
+  const cacheRoot = join(REPO_ROOT, CACHE_ROOT);
+  mkdirSync(cacheRoot, { recursive: true });
+  for (const [face, target] of Object.entries(CACHE_MAIN_ANCHORS)) {
+    if (ensureMissingSymlink(join(cacheRoot, 'src', face), target)) {
+      console.log(`[sync-dev-fallback] 缓存锚点 src/${face} -> ${target}`);
+    }
+  }
+  for (const name of CACHE_ROOT_ANCHORS) {
+    if (ensureMissingSymlink(join(cacheRoot, name), `../${name}`)) {
+      console.log(`[sync-dev-fallback] 缓存锚点 ${name} -> ../${name}`);
+    }
+  }
+
+  // ② 缓存清理兜底：只清物化根下「非 wanted」的实体残留；锚点软链不进 listFiles 枚举
+  //    （readdir dirent 的 isDirectory/isFile 对软链都是 false）⇒ 天然不碰。
+  //    why 清缓存而不是清主仓：新机制下主仓 src/ 只剩软链（指进缓存 / 主仓活树），
+  //    清理动作碰不到主仓任何自有源码。src/app 的「不清」语义（@since task_1798026126645_10，
+  //    isolate-replay 钻孔 src/app/demo/rogue.ts 红触发依赖「sync 清不掉它」）由缓存锚点
+  //    天然继承：主仓活树里的 rogue.ts 不归本脚本管，缓存侧是锚点、无可清之物。
+  for (const dir of COPY_ROOTS) {
+    const abs = join(cacheRoot, dir);
+    let st = null;
+    try {
+      st = lstatSync(abs);
+    } catch {
+      st = null;
+    }
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
+    for (const rel of listFiles(abs)) {
+      const full = `${dir}/${rel}`;
+      if (!ownTracked.has(full) && !wanted.includes(full)) rmSync(join(abs, rel), { force: true });
     }
   }
 
@@ -305,15 +437,59 @@ function main() {
     && existing.raw !== headBlob
     && existing.hasDigest
     && !existing.selfConsistent;
+  let manifestHidden = true;
 
   const manifest = { schemaVersion: 1, worldRoot: relative(REPO_ROOT, worldRoot) || worldRoot, files: [] };
+  // why cacheRoot 进清单：消费方（contract-parity-check 等）按它解析副本落点；
+  //   files[].path/source 保持 world 相对语义不变（按 path 豁免的消费方零适配）。
+  manifest.cacheRoot = CACHE_ROOT;
   for (const rel of wanted) {
     const from = join(worldRoot, rel);
     if (!existsSync(from)) continue;
-    const to = join(REPO_ROOT, rel);
+    const to = join(cacheRoot, rel);
+    // why 穿透守卫：缓存内某些子树是反向锚点（如 src/app -> 主仓 src/app）⇒ 往里复制
+    //   会穿进主仓源码树。宁可少物化并点名（该面需迁移波次重新规划），不许写主仓活树。
+    if (writesThroughSymlink(to, cacheRoot)) {
+      console.warn(`[sync-dev-fallback] 跳过 ${rel}：缓存落点穿透锚点软链（不往主仓活树写副本）`);
+      continue;
+    }
     mkdirSync(dirname(to), { recursive: true });
     cpSync(from, to);
     manifest.files.push({ path: rel, source: rel });
+  }
+
+  // ③ 主面软链（正向锚点）：主仓相对 import（../../hud/* 等）由此解析进缓存。
+  //    实体目录（旧机制遗留）：全是未跟踪副本 ⇒ 整树换软链（副本已镜像进缓存）；
+  //    混进主仓 tracked 源码 ⇒ 中止退出（不静默吞源码）。
+  for (const dir of MAIN_FACE_SYMLINK_DIRS) {
+    const face = dir.slice('src/'.length);
+    const linkAbs = join(REPO_ROOT, dir);
+    const expectedTarget = `../${CACHE_ROOT}/src/${face}`;
+    let st = null;
+    try {
+      st = lstatSync(linkAbs);
+    } catch {
+      st = null;
+    }
+    if (st && st.isSymbolicLink()) {
+      if (readlinkSync(linkAbs) === expectedTarget) continue;
+      console.log(`[sync-dev-fallback] 重钉主面软链 ${dir}（原目标 ${readlinkSync(linkAbs)} → ${expectedTarget}）`);
+      unlinkSync(linkAbs);
+    } else if (st) {
+      const owned = listFiles(linkAbs).filter((rel) => ownTracked.has(`${dir}/${rel}`));
+      if (owned.length > 0) {
+        console.error(`[sync-dev-fallback] ✗ ${dir} 里有主仓跟踪文件（${owned.length} 份）⇒ 不能换软链锚点（需迁移波次先处理）`);
+        process.exitCode = 1;
+        return;
+      }
+      rmSync(linkAbs, { recursive: true, force: true });
+    }
+    // why 缓存侧在位才建：该面 0 份副本时建链反而是无用软链（守卫临时仓的场景）。
+    if (existsSync(join(cacheRoot, 'src', face))) {
+      mkdirSync(dirname(linkAbs), { recursive: true });
+      symlinkSync(expectedTarget, linkAbs, 'dir');
+      console.log(`[sync-dev-fallback] 主面软链 ${dir} -> ${expectedTarget}`);
+    }
   }
 
   // 来源 blob sha（可核对性）
@@ -351,7 +527,12 @@ function main() {
   } else {
     writeFileSync(MANIFEST_PATH, `${JSON.stringify(manifest, null, 2)}\n`);
     // 纯物化改写 ⇒ 对 git 隐形（不进改动清单 / 不进任何提交）。
-    setSkipWorktree(MANIFEST_RELATIVE_PATH, true);
+    // why 接住返回值：worktree gitdir 只读的环境打不上索引标记（本机实测）—— 日志要诚实，
+    //   此场景由交付面按 ownedTrackedFiles + 摘要兜底豁免（归一化两态用例钉住该行为）。
+    manifestHidden = setSkipWorktree(MANIFEST_RELATIVE_PATH, true);
+    if (!manifestHidden) {
+      console.warn('[sync-dev-fallback] ⚠ skip-worktree 未生效（索引只读？）⇒ 清单改动由交付面兜底豁免');
+    }
   }
 
   // ---- 不写任何 git 忽略规则（重要）
@@ -365,9 +546,11 @@ function main() {
   //   ⇒ 物化副本就以**未跟踪文件**的形态留在工作树里（dev 产物，不进 git、不进任何提交）。
 
   console.log(`[sync-dev-fallback] world 仓 = ${worldRoot} @ ${worldSha.slice(0, 8)}`);
-  console.log(`[sync-dev-fallback] 已物化 ${manifest.files.length} 份 World 面副本（不进 git）`);
+  console.log(`[sync-dev-fallback] 已镜像 ${manifest.files.length} 份副本进 ${CACHE_ROOT}/ 缓存（不进 git）`);
   if (workerModified) {
     console.log(`[sync-dev-fallback] 物化清单 ${MANIFEST_RELATIVE_PATH} 保留了他人的改动 ⇒ 对 git 可见（照旧走写范围审计）`);
+  } else if (!manifestHidden) {
+    console.log(`[sync-dev-fallback] 物化清单 ${MANIFEST_RELATIVE_PATH} 本机索引只读 ⇒ skip-worktree 未生效（交付面兜底豁免）`);
   } else {
     console.log(`[sync-dev-fallback] 物化清单 ${MANIFEST_RELATIVE_PATH} 已对 git 隐形（skip-worktree）⇒ 不进改动清单 / 不进提交`);
     console.log(`[sync-dev-fallback]   要人工改这份清单：git update-index --no-skip-worktree -- ${MANIFEST_RELATIVE_PATH}`);
