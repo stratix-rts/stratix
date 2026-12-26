@@ -12,9 +12,9 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-import { GOAL_TITLE_MAX } from '@stratix/task-engine';
+import { GOAL_TITLE_MAX, PARENT_CANCEL_TASK_OUTPUT_PREFIX } from '@stratix/task-engine';
 
-import { emitCommand } from '../../../core/bus';
+import { emitCommand, onWorldEvent } from '../../../core/bus';
 import { DEFAULT_WIRING_SCOPE_PATHS } from '../../../core/dispatch';
 import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
@@ -1800,8 +1800,22 @@ describe('stratix_task_cancel：受控停止在跑的任务（task_252）', () =
     readonly host: McpHost;
     readonly store: CoreStore;
     readonly manager: ReturnType<typeof createTaskManager>;
-    /** 终态回流记录（每条任务恰好一条）。 */
+    /**
+     * 终态回流记录（**失败/完成**收尾各一条）。
+     *
+     * why 撤单面恒为空：取消不算「跑过」⇒ `task.cancelled` 事件处理器不触发
+     * `onTaskSettled` 回流（app/services/task-service.ts「取消的队列纪律」）——
+     * 撤单是「这单不要了」，不是「这单做砸了」，不进失败 machinery。
+     */
     readonly settled: TaskPersistRecord[];
+    /**
+     * 终态迁移事件（`task.cancelled`）—— 「只收尾一次」的判据。
+     *
+     * why 不用 `settled` 数撤单：撤单面不回流失败收尾 ⇒ 计数恒 0 ⇒ 钉不住
+     * 「不双 settle」。终态迁移（task.cancelled）才是撤单面的收尾拍：迁移一次 = 收尾一次；
+     * 幂等重入（重复取消）只观测、不再迁移 ⇒ 计数不涨。
+     */
+    readonly cancelEvents: Array<{ taskId: string }>;
     /** 停止口的调用记录（评估自循环边界那条用它证明"没被调用"）。 */
     readonly stopCalls: Array<{ taskId: string; reason: string }>;
     stop(): void;
@@ -1870,6 +1884,12 @@ describe('stratix_task_cancel：受控停止在跑的任务（task_252）', () =
     const drivers = createTaskDriverService();
     if (options.activeDriver) drivers.claim(DEFAULT_INSTANCE_ID, options.activeDriver);
     const stopCalls: Array<{ taskId: string; reason: string }> = [];
+    // 终态迁移计数（「只收尾一次」的判据，撤单面专用）：task.cancelled 发一次 = 收尾一次。
+    // why 订阅总线而不是数 settled：取消不算「跑过」⇒ 不回流失败收尾（settled 恒空）。
+    const cancelEvents: Array<{ taskId: string }> = [];
+    const offWorld = onWorldEvent((event) => {
+      if (event.type === 'task.cancelled') cancelEvents.push({ taskId: event.task.id });
+    });
     // 读口装配（task_252 R2）：默认「读口在、明确没有自循环」⇒ 放行；
     // 'absent' = 没挂读口；'broken' = 读口抛错 ⇒ 两者都无法确认 ⇒ fail-closed。
     const taskResultsPort = options.taskResults === undefined
@@ -1895,8 +1915,10 @@ describe('stratix_task_cancel：受控停止在跑的任务（task_252）', () =
       store,
       manager,
       settled,
+      cancelEvents,
       stopCalls,
       stop: () => {
+        offWorld();
         stopService();
         stopRuntime();
       },
@@ -1922,7 +1944,7 @@ describe('stratix_task_cancel：受控停止在跑的任务（task_252）', () =
     throw new Error('应当抛错');
   }
 
-  it('running 相位：受控停止（不再 task_not_cancellable）→ abort → 收尾 → 终态 failed', async () => {
+  it('running 相位：受控停止（不再 task_not_cancellable）→ abort → 收尾 → 终态 cancelled（父会话撤单面）', async () => {
     const h = makeStopHarness({ activeDriver: DEFAULT_EXTERNAL_TASK_DRIVER });
     const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
     expect(task).not.toBeNull();
@@ -1935,15 +1957,21 @@ describe('stratix_task_cancel：受控停止在跑的任务（task_252）', () =
     expect(data.idempotent).toBe(false);
     expect(data.reason).toContain(DEFAULT_EXTERNAL_TASK_DRIVER);
     // 回执带的是**终态**（停止是异步收尾 ⇒ 工具侧有界等它落下来，最多 3s）。
-    expect(data.status).toBe('failed');
-    expect(data.output).toContain('已中断：');
+    // 终态 = cancelled（父会话撤单面，@since task_1798237110467_6）：在办分支给停止原因
+    // 加判据前缀「父会话撤单：」⇒ app 层判「这次收尾是父会话撤单，不是跑砸了」
+    // ⇒ 落既有终态 cancelled（编组不连坐）。判据与文案单源 = @stratix/task-engine 的
+    // task-cancel.ts（PARENT_CANCEL_TASK_OUTPUT_PREFIX / parentCancelTaskOutput）。
+    expect(data.status).toBe('cancelled');
+    expect(data.output).toContain(PARENT_CANCEL_TASK_OUTPUT_PREFIX);
 
     await flush();
     const stored = h.store.getState().tasks!.find((t) => t.id === task!.id);
-    expect(stored?.status).toBe('failed');
-    expect(stored?.output).toContain('已中断：');
-    // 收尾恰好一次
-    expect(h.settled).toHaveLength(1);
+    expect(stored?.status).toBe('cancelled');
+    expect(stored?.output).toContain(PARENT_CANCEL_TASK_OUTPUT_PREFIX);
+    // 撤单不跑失败 machinery ⇒ **不回流**失败收尾记录（取消不算「跑过」⇒ 无 onTaskSettled）。
+    expect(h.settled).toHaveLength(0);
+    // 收尾恰好一次：撤单面的收尾拍 = 终态迁移（task.cancelled 只发一次 ⇒ 不双 settle）。
+    expect(h.cancelEvents).toHaveLength(1);
     h.stop();
   });
 
@@ -1988,13 +2016,17 @@ describe('stratix_task_cancel：受控停止在跑的任务（task_252）', () =
     expect(second.stopped).toBe(true);
 
     await flush();
-    // 只收尾一次（不双 settle）
-    expect(h.settled).toHaveLength(1);
-    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('failed');
+    // 只收尾一次（不双 settle）：撤单面的收尾拍 = 终态迁移 ⇒ task.cancelled 只发一次
+    // （幂等重入只观测、不再迁移 ⇒ 计数不涨）。
+    expect(h.cancelEvents).toHaveLength(1);
+    // 撤单不算「跑过」⇒ 不回流失败收尾记录。
+    expect(h.settled).toHaveLength(0);
+    // 终态 = cancelled（父会话撤单面）。
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('cancelled');
     h.stop();
   });
 
-  it('awaiting_approval：受控停止 → 释放审批占位 → 终态 failed（无 CLI 在跑也不假停）', async () => {
+  it('awaiting_approval：受控停止 → 释放审批占位 → 终态 cancelled（无 CLI 在跑也不假停 · 撤单面）', async () => {
     const h = makeStopHarness({ activeDriver: DEFAULT_EXTERNAL_TASK_DRIVER, planFirst: true });
     const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '先出计划' });
     await flush();
@@ -2004,7 +2036,9 @@ describe('stratix_task_cancel：受控停止在跑的任务（task_252）', () =
     expect(data.stopped).toBe(true);
     expect(data.previous_status).toBe('awaiting_approval');
     await flush();
-    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('failed');
+    // 终态 = cancelled（父会话撤单面）：awaiting_approval 分支同样按判据前缀分岔
+    // ⇒ 落 cancelled + 释放审批占位（task.cancelled 事件处理器统一做）。
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('cancelled');
     h.stop();
   });
 
@@ -2064,7 +2098,7 @@ describe('stratix_task_cancel：受控停止在跑的任务（task_252）', () =
     h.stop();
   });
 
-  it('读口明确回报没有自循环 → 放行（普通停止照走）', async () => {
+  it('读口明确回报没有自循环 → 放行（撤单面照走，落 cancelled）', async () => {
     const h = makeStopHarness({
       activeDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
       taskResults: makeTaskResults({ evaluation: null }),
@@ -2075,8 +2109,11 @@ describe('stratix_task_cancel：受控停止在跑的任务（task_252）', () =
     const data = await callCancel(h.host, { task_id: task!.id });
     expect(data.stopped).toBe(true);
     expect(h.stopCalls).toHaveLength(1);
+    // 路径结论：本用例走的是 `stratix_task_cancel` **在办分支** ⇒ 停止原因带判据前缀
+    // 「父会话撤单：」⇒ **已并入撤单面**（不是普通停止）⇒ 终态落 cancelled。
+    expect(h.stopCalls[0]?.reason).toContain(PARENT_CANCEL_TASK_OUTPUT_PREFIX);
     await flush();
-    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('failed');
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('cancelled');
     h.stop();
   });
 
