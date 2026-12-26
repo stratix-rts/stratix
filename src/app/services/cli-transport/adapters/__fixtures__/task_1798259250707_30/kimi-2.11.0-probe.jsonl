@@ -1,0 +1,3 @@
+{"meta":{"kind":"kimi","tier":"T1","binary":"kimi","cliVersion":"2.11.0","sampleKind":"real-machine","collectedAt":"2026-12-26","eventSample":"src/app/services/cli-transport/adapters/__fixtures__/task-1797444860067_17/kimi-2.10.1-stream-json.jsonl","note":"本机实测：which kimi + kimi --version（stdout 纯版本串，stderr 空）。"}}
+{"phase":"locate","argv":["which","kimi"],"code":0,"stdout":"/home/hotjp/.local/share/mise/installs/npm-moonshot-ai-kimi-code/latest/node_modules/.bin/kimi\n","stderr":""}
+{"phase":"version","argv":["/home/hotjp/.local/share/mise/installs/npm-moonshot-ai-kimi-code/latest/node_modules/.bin/kimi","--version"],"code":0,"stdout":"2.11.0\n","stderr":""}

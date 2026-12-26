@@ -1,0 +1,3 @@
+{"meta":{"kind":"aider","tier":"T3","binary":"aider","cliVersion":"0.86.2","sampleKind":"real-machine","collectedAt":"2026-12-26","eventSample":null,"note":"本机实测：which aider + aider --version。launchPath 在 ~/.local/bin（非 mise/omarchy 托管布局）⇒ 安装来源应判 other。T3 只探测注册 ⇒ 无机器事件样例。"}}
+{"phase":"locate","argv":["which","aider"],"code":0,"stdout":"/home/hotjp/.local/bin/aider\n","stderr":""}
+{"phase":"version","argv":["/home/hotjp/.local/bin/aider","--version"],"code":0,"stdout":"aider 0.86.2\n","stderr":""}

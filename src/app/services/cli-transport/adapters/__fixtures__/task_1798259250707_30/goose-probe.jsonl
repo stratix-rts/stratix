@@ -1,0 +1,2 @@
+{"meta":{"kind":"goose","tier":"T2","binary":"goose","cliVersion":null,"sampleKind":"real-machine","collectedAt":"2026-12-26","eventSample":null,"note":"本机实测：which goose 未命中（exit 1，本机未安装 goose）⇒ 探测器结论应为 not-installed（launchPath/version 为 null，认证观测 not-installed，版本与认证两阶段 skipped）。这是「未安装」契约的真实样本，不是合成样例。"}}
+{"phase":"locate","argv":["which","goose"],"code":1,"stdout":"","stderr":""}

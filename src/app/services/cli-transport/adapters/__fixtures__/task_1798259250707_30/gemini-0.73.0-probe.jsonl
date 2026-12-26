@@ -1,0 +1,3 @@
+{"meta":{"kind":"gemini","tier":"T2","binary":"gemini","cliVersion":"0.73.0","sampleKind":"real-machine","collectedAt":"2026-12-26","eventSample":null,"note":"本机实测：which gemini + gemini --version。T2 只探测注册、未接 adapter ⇒ 无机器事件（JSONL）样例，不编造。"}}
+{"phase":"locate","argv":["which","gemini"],"code":0,"stdout":"/home/hotjp/.local/share/mise/installs/gemini-cli/latest/node_modules/.bin/gemini\n","stderr":""}
+{"phase":"version","argv":["/home/hotjp/.local/share/mise/installs/gemini-cli/latest/node_modules/.bin/gemini","--version"],"code":0,"stdout":"0.73.0\n","stderr":""}

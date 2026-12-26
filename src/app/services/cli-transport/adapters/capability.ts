@@ -56,6 +56,21 @@ export function compatFixture(name: string): string {
 /** 既有真实样例目录（task_217_01 / task_219 归档的真机输出）。 */
 export const LEGACY_FIXTURE_DIR = 'src/app/services/cli-transport/adapters/__fixtures__/task-217-01/';
 
+/**
+ * task_1798259250707_30 采集的**探测器探针轨迹**目录（仓内相对路径）。
+ *
+ * why 单独开目录：既有目录装的是「执行体机器事件样例」（JSONL 回合 / help / version 文本），
+ *   本目录装的是**探测器看得见的那几步**（which 命中什么路径 + 版本命令回什么字节）——
+ *   误识别事故（#224：把 npx 运行器误识别为 dsh 通道）的根因面就在这几步 ⇒ 逐字节留档才谈得上复现。
+ */
+export const DETECTOR_PROBE_FIXTURE_DIR =
+  'src/app/services/cli-transport/adapters/__fixtures__/task_1798259250707_30/';
+
+/** task_1798259250707_30 的探测器探针轨迹引用（仓内相对路径）。 */
+export function detectorProbeFixture(name: string): string {
+  return `${DETECTOR_PROBE_FIXTURE_DIR}${name}`;
+}
+
 /** task_219 的 dsh 端点夹具目录。 */
 export const DSH_FIXTURE_DIR = 'src/app/services/cli-transport/adapters/__fixtures__/task-219/';
 

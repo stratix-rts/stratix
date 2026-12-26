@@ -1,0 +1,3 @@
+{"meta":{"kind":"copilot","tier":"T3","binary":"copilot","cliVersion":"1.0.129","sampleKind":"real-machine","collectedAt":"2026-12-26","eventSample":null,"note":"本机实测：which copilot + copilot --version（stdout 两行：版本行 + 「Run 'copilot update' to check for updates.」提示行；版本解析只取首行）。T3 只探测注册 ⇒ 无机器事件样例。"}}
+{"phase":"locate","argv":["which","copilot"],"code":0,"stdout":"/home/hotjp/.local/share/mise/installs/copilot/latest/copilot\n","stderr":""}
+{"phase":"version","argv":["/home/hotjp/.local/share/mise/installs/copilot/latest/copilot","--version"],"code":0,"stdout":"GitHub Copilot CLI 1.0.129.\nRun 'copilot update' to check for updates.\n","stderr":""}
