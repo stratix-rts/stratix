@@ -8,22 +8,22 @@
 | 项 | 值 | 代码位置 |
 |----|----|----------|
 | Stratix MCP server 名 | `stratix` | `src/stratix-gateway/mcp/server.ts`（`MCP_SERVER_NAME`） |
-| Stratix MCP server 版本 | `0.1.2` | `src/stratix-gateway/mcp/server.ts`（`MCP_SERVER_VERSION`；与 `package.json` 的 `version` **同值** —— server 就装在这个包里，发版时同 PR 同改） |
+| Stratix MCP server 版本 | `0.1.3` | `src/stratix-gateway/mcp/server.ts`（`MCP_SERVER_VERSION`；与 `package.json` 的 `version` **同值** —— server 就装在这个包里，发版时同 PR 同改） |
 | MCP 协议版本（protocolVersion） | `2024-11-05` | `src/stratix-gateway/mcp/server.ts`（`MCP_PROTOCOL_VERSION`；`initialize` 回执的 `protocolVersion` 逐字同值） |
 | MCP 协议版本暴露面 | `initialize` 回执的 `protocolVersion` 字段（**唯一**一处）；world_snapshot 的 `server` 段（`build` / `started_at` / `tool_count` 三键）与 `GET /api/health`（`version` / `commit`）**都不带**协议版本 | `src/stratix-gateway/mcp/server.ts`（`initialize` 分支） |
 | 构建指纹 buildId | `STRATIX_BUILD_ID` 环境变量优先，否则组合根捕获的 git commit；都拿不到 ⇒ null（工具层投影兜 `unknown`，不编造） | `src/stratix-gateway/mcp/server-version.ts`（`resolveBuildId`） |
-| 包版本 | `0.1.2` | `package.json`（`version`） |
+| 包版本 | `0.1.3` | `package.json`（`version`） |
 
 **传输矩阵三视图（tools/list 按调用方身份分面 · 件数）**：
 
 | 面 | 入口 | 工具件数 | 白名单事实源 |
 |----|------|----------|--------------|
 | 主面 | HTTP `/mcp` | 80 件 | `DEFAULT_MCP_TOOLS`（`src/stratix-gateway/mcp/server.ts`） |
-| 副驾面 | HTTP `/mcp/copilot` | 60 件 | `ATLAS_COPILOT_MCP_TOOL_NAMES`（`src/stratix-gateway/mcp/copilot.ts`；含 `...MEMO_MCP_TOOL_NAMES` 展开的备忘录 4 件） |
+| 副驾面 | HTTP `/mcp/copilot` | 63 件 | `ATLAS_COPILOT_MCP_TOOL_NAMES`（`src/stratix-gateway/mcp/copilot.ts`；含 `...MEMO_MCP_TOOL_NAMES` 展开的备忘录 4 件） |
 | worker 面 | stdio | 10 件 | `WORKER_MCP_TOOL_NAMES`（`src/stratix-gateway/mcp/worker.ts`） |
 
 三行件数由 `npm run check:compat-matrix` 钉住（脚本静态解析上表「白名单事实源」列指向的源码，取**展开后**的
-有效件数 —— 副驾面的 60 = 56 件字面量 + `...MEMO_MCP_TOOL_NAMES` 展开的 4 件，少一行展开即红）。
+有效件数 —— 副驾面的 63 = 59 件字面量 + `...MEMO_MCP_TOOL_NAMES` 展开的 4 件，少一行展开即红）。
 
 **传输矩阵来源**：本表由 `src/app/services/cli-transport/adapters/` 各家 `*_ADAPTER_CAPABILITY`
 声明与 `capability-registry.ts` 反推事实生成，登记基点 commit
@@ -58,12 +58,12 @@
 
 | kind | binary | streaming | schema | resume | resumeFlag | cancel | steer | CLI 版本 | 能力证据（仓内相对路径） |
 |------|--------|-----------|--------|--------|------------|--------|-------|----------|--------------------------|
-| `claude-code` | `claude` | `line-events` | `wired` | `session-id-flag` | `--resume` | `local-kill` | `none` | 2.1.348 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/claude-code-2.1.348-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/claude-code-2.1.348-help.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-217-01/claude-stream-json-2.1.337-glm-5.3-flash.jsonl`、`src/app/__tests__/cli-transport-adapters.test.ts` |
-| `codex` | `codex` | `line-events` | `wired` | `session-id-flag` | `resume` | `local-kill` | `none` | 0.178.0 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/codex-0.178.0-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/codex-0.178.0-exec-help.txt`、`src/app/__tests__/cli-transport-adapters.test.ts` |
+| `claude-code` | `claude` | `line-events` | `wired` | `session-id-flag` | `--resume` | `local-kill` | `none` | 2.1.348 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/claude-code-2.1.348-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/claude-code-2.1.348-help.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-217-01/claude-stream-json-2.1.337-glm-5.3-flash.jsonl`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797914438765_3/claude-code-2.1.354-json-schema-reviewer-turn.jsonl`、`src/app/__tests__/cli-transport-adapters.test.ts` |
+| `codex` | `codex` | `line-events` | `wired` | `session-id-flag` | `resume` | `local-kill` | `none` | 0.178.0 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/codex-0.178.0-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/codex-0.178.0-exec-help.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-exec-help.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-output-schema-argv.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797916649390_17/codex-0.179.0-output-schema-missing-file-stderr.txt`、`src/app/__tests__/cli-transport-adapters.test.ts` |
 | `opencode` | `opencode` | `line-events` | `unsupported` | `session-id-flag` | `--session` | `local-kill` | `none` | 2.6.4 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-run-help.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-run-exec-turn.jsonl`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-run-free-model-exec-turn.jsonl`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797632946535_6/opencode-2.6.4-auth-list.txt`、`src/app/services/cli-transport/adapters/__tests__/opencode-e2e-fixtures.test.ts`、`src/app/services/cli-transport/__tests__/opencode-attach-drift.test.ts`、`src/app/__tests__/cli-transport-adapters.test.ts` |
 | `kimi` | `kimi` | `line-events` | `unsupported` | `session-id-flag` | `--session` | `local-kill` | `none` | 2.10.1 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/kimi-2.10.1-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/kimi-2.10.1-help.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-217-01/kimi-stream-json-2.9.0.jsonl`、`src/app/__tests__/cli-transport-adapters.test.ts` |
 | `openclaw` | `openclaw` | `whole-document` | `unsupported` | `session-id-flag` | `--session-id` | `local-kill-plus-remote-stop` | `none` | 2026.12.1 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/openclaw-2026.12.1-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/openclaw-2026.12.1-agent-help.txt`、`src/app/__tests__/cli-transport-adapters.test.ts`、`src/app/__tests__/cli-transport-openclaw-stop.test.ts` |
-| `dsh` | `npx` | `line-events` | `unsupported` | `session-id-flag` | `--session-id` | `local-kill` | `none` | 0.3.0-rc.2 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/dsh-0.3.0-rc.2-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/dsh-0.3.0-rc.2-headless-help.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-219/dsh-0.2.2-rc.5-openai-gateway.jsonl`、`src/app/services/cli-transport/adapters/__fixtures__/task-219/dsh-0.2.2-rc.5-openai-gateway-requests.json`、`src/app/__tests__/cli-transport-dsh.test.ts` |
+| `dsh` | `npx` | `line-events` | `unsupported` | `session-id-flag` | `--session-id` | `local-kill` | `none` | 0.3.0-rc.2 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/dsh-0.3.0-rc.2-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/dsh-0.3.0-rc.2-headless-help.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797964724440_7/dsh-0.3.0-rc.4-headless-help.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-219/dsh-0.2.2-rc.5-openai-gateway.jsonl`、`src/app/services/cli-transport/adapters/__fixtures__/task-219/dsh-0.2.2-rc.5-openai-gateway-requests.json`、`src/app/__tests__/cli-transport-dsh.test.ts` |
 | `minimax` | `mise` | `line-events` | `cli-supported-not-wired` | `session-id-flag` | `--session` | `local-kill` | `none` | 0.8.3 | `src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/mcode-0.8.3-version.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-1797400632662_18/mcode-0.8.3-exec-help.txt`、`src/app/services/cli-transport/adapters/__fixtures__/task-217-01/mcode-exec-nocredentials-0.8.3.txt`、`reports/agent-compat/task-217-01/probe.json`、`src/app/__tests__/cli-transport-adapters.test.ts` |
 
 opencode 的两代样例并存（旧的**不删**，那是历史证据）：2.5.1 时代的样例仍在

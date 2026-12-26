@@ -384,7 +384,7 @@ npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'
 | 面 | 入口 | 工具集 | 面向 |
 |---|---|---|---|
 | worker 面 | stdio（`src/stratix-gateway/mcp/bin/stratix-mcp.ts`） | 10 件 worker 协议工具（`WORKER_MCP_TOOL_NAMES`） | 拉一条活、干完、报结局的 worker |
-| 副驾面 | HTTP `/mcp/copilot` | 副驾白名单 60 件（`ATLAS_COPILOT_MCP_TOOL_NAMES`，含 world_snapshot） | 编排者：派单 / 编组 / 收尾 |
+| 副驾面 | HTTP `/mcp/copilot` | 副驾白名单 63 件（`ATLAS_COPILOT_MCP_TOOL_NAMES`，含 world_snapshot） | 编排者：派单 / 编组 / 收尾 |
 | 主面 | HTTP `/mcp` | 全量（`DEFAULT_MCP_TOOLS`，80 件） | 开发与父会话 |
 
 worker 面的可见集是**显式白名单**（不是"全量减去黑名单"）：新增工具默认**不**给 worker 看，要开是人显式开一条。
@@ -5422,7 +5422,7 @@ why：协议版本只随协议演进变、不随发版变，放进「跑的是�
 | 入口 | 传输 | 工具面 | world_snapshot 版本面 |
 | --- | --- | --- | --- |
 | `/mcp`（主面） | HTTP `POST` JSON（Streamable HTTP；GET 回 405） | 全套 80 件 | ✅ 有 `server` 段（挂了取值器） |
-| `/mcp/copilot`（副驾面） | HTTP `POST` JSON（同一台 HTTP 路由） | 副驾白名单 60 件（`ATLAS_COPILOT_MCP_TOOL_NAMES`，含 world_snapshot） | ✅ 有 `server` 段（同一个取值器） |
+| `/mcp/copilot`（副驾面） | HTTP `POST` JSON（同一台 HTTP 路由） | 副驾白名单 63 件（`ATLAS_COPILOT_MCP_TOOL_NAMES`，含 world_snapshot） | ✅ 有 `server` 段（同一个取值器） |
 | `stratix-mcp --transport stdio`（worker 面） | stdio | worker 白名单 10 件 | ——（白名单不含 world_snapshot，看不见这段） |
 
 三种入口共享同一份 handler（server.ts 单一分发），工具语义完全一致；worker stdio 面的版本事实走

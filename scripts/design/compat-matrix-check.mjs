@@ -625,6 +625,12 @@ function braceBodyAfter(src, marker) {
   if (at < 0) return null;
   const start = src.indexOf('{', at + marker.length - 1);
   if (start < 0) return null;
+  return braceBodyAt(src, start);
+}
+
+/** 从 `src[start]` 处的 `{` 起做括号配平，取出大括号内的文本（配不平 ⇒ null）。 */
+function braceBodyAt(src, start) {
+  if (start < 0 || src[start] !== '{') return null;
   let depth = 0;
   let quote = null;
   for (let i = start; i < src.length; i += 1) {
@@ -642,6 +648,61 @@ function braceBodyAfter(src, marker) {
     }
   }
   return null;
+}
+
+/**
+ * 解析 `/api/health` 这条路由的响应体文本。
+ *
+ * why 两种写法都要吃：
+ *   ① 内联对象字面量 —— `res.json({ ... })`；
+ *   ② 变量投影 —— `const payload = { ... }; res.json(payload)`。
+ *   ② 是 health-routes.ts 现在的形态（响应体先在构造处一次成型、adapters 键再按需补挂），
+ *   只认 ① 的解析会把「解析不到」当成事实不符报红（假红），顺手把真正的协议版本泄露也一起盖住。
+ *
+ * 返回 `{ body, extraKeys }`；解析不出来 ⇒ null（调用方按「解析不到」处理）。
+ */
+function resolveJsonResponseBody(src) {
+  // 只认 /api/health 这条路由里的 .json( —— 别处的 .json( 不是这个响应体。
+  const routeAt = src.indexOf("'/api/health'");
+  const at = src.indexOf('.json(', routeAt >= 0 ? routeAt : 0);
+  if (at < 0) return null;
+  const argStart = at + '.json('.length;
+  // 取实参：从 .json( 的右括号起做圆括号配平。
+  let depth = 1;
+  let quote = null;
+  let argEnd = -1;
+  for (let i = argStart; i < src.length; i += 1) {
+    const c = src[i];
+    if (quote) {
+      if (c === '\\') { i += 1; continue; }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') { quote = c; continue; }
+    if (c === '(' || c === '{' || c === '[') depth += 1;
+    else if (c === ')' || c === '}' || c === ']') {
+      depth -= 1;
+      if (depth === 0) { argEnd = i; break; }
+    }
+  }
+  if (argEnd < 0) return null;
+  const argRaw = src.slice(argStart, argEnd);
+  const arg = argRaw.trim();
+  if (arg.startsWith('{')) {
+    const body = braceBodyAt(src, argStart + (argRaw.length - argRaw.trimStart().length));
+    return body === null ? null : { body, extraKeys: [] };
+  }
+  // ② 变量投影：实参是标识符 ⇒ 找它的对象字面量声明。
+  const nameM = arg.match(/^[A-Za-z_$][\w$]*$/);
+  if (!nameM) return null;
+  const name = nameM[0];
+  const decl = src.match(new RegExp(`(?:const|let|var)\\s+${name}\\b[^=]*=\\s*\\{`));
+  if (!decl) return null;
+  const body = braceBodyAt(src, decl.index + decl[0].length - 1);
+  if (body === null) return null;
+  // 字面量之后可能再往同一个变量上挂键（payload.adapters = ...）—— 那也是响应体的一部分。
+  const extraKeys = [...src.matchAll(new RegExp(`\\b${name}\\.([A-Za-z_$][\\w$]*)\\s*=`, 'g'))].map((m) => m[1]);
+  return { body, extraKeys };
 }
 
 // ---- 守卫 ①：副驾面件数（展开后的有效件数） ----
@@ -731,11 +792,14 @@ if (mcpVersion && pkgVersion && mcpVersion !== pkgVersion) {
     }
   }
   const healthSrc = read('src/stratix-gateway/service/health-routes.ts');
-  const healthBody = braceBodyAfter(healthSrc, '.json(');
-  if (healthBody === null) {
+  const health = resolveJsonResponseBody(healthSrc);
+  if (health === null) {
     fail('health-routes.ts 里解析不到 /api/health 的响应体');
-  } else if (/protocol/i.test(healthBody)) {
-    fail('/api/health 的响应体里出现了协议版本字段 —— 协议版本的唯一暴露点是 initialize 回执');
+  } else {
+    const healthText = `${health.body}\n${health.extraKeys.join('\n')}`;
+    if (/protocol/i.test(healthText)) {
+      fail('/api/health 的响应体里出现了协议版本字段 —— 协议版本的唯一暴露点是 initialize 回执');
+    }
   }
   if (!/protocolVersion:\s*MCP_PROTOCOL_VERSION/.test(serverSrc)) {
     fail('server.ts 里找不到 initialize 回执的 protocolVersion: MCP_PROTOCOL_VERSION（唯一暴露点）');
