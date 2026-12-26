@@ -1,0 +1,652 @@
+diff --git a/src/world/objects/__tests__/dependency-flow-downstream.test.ts b/src/world/objects/__tests__/dependency-flow-downstream.test.ts
+new file mode 100644
+index 0000000..23e38f7
+--- /dev/null
++++ b/src/world/objects/__tests__/dependency-flow-downstream.test.ts
+@@ -0,0 +1,370 @@
++/**
++ * 单测：**下游灰化补齐（M1-B）** —— world/objects/dependency-flow-layer.ts。
++ *
++ * 背景：草案 §2 冲击点 4「联调接力赛」白纸黑字写的是「失败断红、**后段灰化**」。
++ *   既有实现只把**那条线**画成断红（broken）/ 灰虚线（blocked），
++ *   下游街区的建筑与在场单位没有跟着降饱和 ⇒ 本单补这一层。
++ *
++ * 覆盖：
++ *   ① 纯投影 `downstreamDesaturationTargets`：断红 / 未完成 ⇒ 下游灰化目标；
++ *      成功接通 / 诚实缺失 ⇒ 不灰化；同一区域多上游取断红；输出按区域 id 排序（确定性）；
++ *   ② 断红 ⇒ 下游街区（建筑 + 在场单位）随线一起降饱和：灰化罩盖在**真实区域矩形**上，
++ *      颜色与灰线同一语言、深度压在建筑(-2)与单位(0)之上；
++ *   ③ 未完成（非断红）⇒ 同样降饱和；
++ *   ④ 上游恢复（flowing）⇒ 灰化解除（罩被拆掉）；
++ *   ⑤ 放行口径：全部上游接通 ⇒ 不灰化；任一上游未完成 ⇒ 灰化；
++ *   ⑥ 幂等：重复同步不重画灰化罩（只有灰化目标变化才重画）；
++ *   ⑦ 区域不在名册 / 场景没有几何读口 ⇒ 不猜位置、不画灰化、不抛错；
++ *   ⑧ 灰化不新增定时器；destroy ⇒ 灰化罩一起回收。
++ *
++ * why 打 Phaser 桩：node 环境跑不起 Phaser（无 window/document）——
++ *   被测的 sync/destroy 只碰 add.graphics / time.addEvent / 几何读口，
++ *   桩记录绘制原语与定时器句柄，断言「观察到的 mock 行为」，不读源码字符串。
++ *
++ * @jest-environment node
++ */
++
++jest.mock('phaser', () => ({
++  __esModule: true,
++  default: { Textures: { FilterMode: { NEAREST: 'nearest' } } },
++}));
++
++import {
++  DEPENDENCY_FLOW_DEPTH,
++  DEPENDENCY_FLOW_STYLE,
++  DependencyFlowLayer,
++  downstreamDesaturationTargets,
++} from '../dependency-flow-layer';
++import type { DependencyFlowEdge, FlowSegment } from '../dependency-flow';
++import { DEFAULT_UNIT_COLOR } from '../../theme';
++
++/** Graphics 桩记录的一条绘制原语（带绘制时的活跃颜色 / 透明度）。 */
++interface DrawOp {
++  readonly op: 'lineBetween' | 'fillCircle' | 'fillRect';
++  readonly color: number;
++  readonly alpha: number;
++  readonly args: number[];
++}
++
++/** Graphics 桩：记录自上次 clear() 以来的绘制原语 + clear 次数（重画行为的观察口）。 */
++class FakeGraphics {
++  destroyed = false;
++  depth = 0;
++  clearCount = 0;
++  readonly primitives: DrawOp[] = [];
++  private currentColor = 0;
++  private currentAlpha = 1;
++
++  setDepth(depth: number): this {
++    this.depth = depth;
++    return this;
++  }
++
++  clear(): this {
++    this.clearCount += 1;
++    this.primitives.length = 0;
++    return this;
++  }
++
++  lineStyle(_width: number, color: number, alpha: number): this {
++    this.currentColor = color;
++    this.currentAlpha = alpha;
++    return this;
++  }
++
++  fillStyle(color: number, alpha: number): this {
++    this.currentColor = color;
++    this.currentAlpha = alpha;
++    return this;
++  }
++
++  lineBetween(...args: number[]): this {
++    this.primitives.push({
++      op: 'lineBetween',
++      color: this.currentColor,
++      alpha: this.currentAlpha,
++      args,
++    });
++    return this;
++  }
++
++  fillCircle(...args: number[]): this {
++    this.primitives.push({
++      op: 'fillCircle',
++      color: this.currentColor,
++      alpha: this.currentAlpha,
++      args,
++    });
++    return this;
++  }
++
++  fillRect(...args: number[]): this {
++    this.primitives.push({
++      op: 'fillRect',
++      color: this.currentColor,
++      alpha: this.currentAlpha,
++      args,
++    });
++    return this;
++  }
++
++  destroy(): void {
++    this.destroyed = true;
++  }
++}
++
++/** 共享时钟桩：句柄可 remove（记录 removed），callback 可手动调用（模拟 tick）。 */
++class FakeTimer {
++  removed = false;
++  constructor(
++    readonly delay: number,
++    readonly repeat: number,
++    readonly callback: () => void
++  ) {}
++
++  remove(_dispatch?: boolean): void {
++    this.removed = true;
++  }
++
++  tick(): void {
++    this.callback();
++  }
++}
++
++/** 场景桩的公共部分：add.graphics + time.addEvent。 */
++class BaseScene {
++  readonly graphics: FakeGraphics[] = [];
++  readonly timers: FakeTimer[] = [];
++  readonly add = {
++    graphics: (): FakeGraphics => {
++      const graphic = new FakeGraphics();
++      this.graphics.push(graphic);
++      return graphic;
++    },
++  };
++  readonly time = {
++    addEvent: (config: { delay: number; repeat: number; callback: () => void }): FakeTimer => {
++      const timer = new FakeTimer(config.delay, config.repeat, config.callback);
++      this.timers.push(timer);
++      return timer;
++    },
++  };
++}
++
++/** 区域矩形（场景几何读口的最小形状）。 */
++interface FakeRegion {
++  readonly id: string;
++  readonly x: number;
++  readonly y: number;
++  readonly width: number;
++  readonly height: number;
++}
++
++/** 带几何读口的场景桩（对齐 BattlefieldScene.getMapBoardGeometry 的公开读口）。 */
++class FakeScene extends BaseScene {
++  private geometry: { readonly regions: readonly FakeRegion[] } | null;
++
++  constructor(regions: readonly FakeRegion[] | null = null) {
++    super();
++    this.geometry = regions === null ? null : { regions };
++  }
++
++  getMapBoardGeometry(): { readonly regions: readonly FakeRegion[] } | null {
++    return this.geometry;
++  }
++}
++
++/** 构造一条测试边（线段给真实几何，端点与投影口径一致）。 */
++function makeEdge(
++  overrides: Partial<DependencyFlowEdge> & Pick<DependencyFlowEdge, 'id' | 'state'>
++): DependencyFlowEdge {
++  const segment: FlowSegment = overrides.segment ?? { from: { x: 40, y: 0 }, to: { x: 260, y: 0 } };
++  return {
++    kind: 'dependency',
++    fromId: overrides.fromId ?? 'A',
++    toId: overrides.toId ?? 'B',
++    from: overrides.from ?? { x: 0, y: 0 },
++    to: overrides.to ?? { x: 300, y: 0 },
++    segment,
++    missingEnd: overrides.missingEnd ?? null,
++    ...overrides,
++  } as DependencyFlowEdge;
++}
++
++/** 上游区域 A（左）与下游区域 B（右）。 */
++const REGION_A: FakeRegion = { id: 'A', x: 0, y: 0, width: 200, height: 120 };
++const REGION_B: FakeRegion = { id: 'B', x: 400, y: 0, width: 240, height: 120 };
++
++/** 场景里那块「灰化罩」Graphics（有 fillRect 原语、且还没被拆掉的）。 */
++function veilOf(scene: BaseScene): FakeGraphics | null {
++  return (
++    scene.graphics.find(
++      (graphic) => !graphic.destroyed && graphic.primitives.some((op) => op.op === 'fillRect')
++    ) ?? null
++  );
++}
++
++/** 灰化罩上画的矩形（fillRect 原语的参数）。 */
++function veilRects(veil: FakeGraphics): number[][] {
++  return veil.primitives.filter((op) => op.op === 'fillRect').map((op) => op.args);
++}
++
++describe('下游灰化目标（纯投影 · downstreamDesaturationTargets）', () => {
++  test('断红上游 ⇒ 下游区域进灰化目标', () => {
++    const targets = downstreamDesaturationTargets([
++      makeEdge({ id: 'dependency:A->B', state: 'broken', fromId: 'A', toId: 'B' }),
++    ]);
++    expect(targets).toEqual([{ regionId: 'B', cause: 'broken' }]);
++  });
++
++  test('未完成上游（blocked，非断红）⇒ 下游区域同样进灰化目标', () => {
++    const targets = downstreamDesaturationTargets([
++      makeEdge({ id: 'dependency:A->B', state: 'blocked', fromId: 'A', toId: 'B' }),
++    ]);
++    expect(targets).toEqual([{ regionId: 'B', cause: 'blocked' }]);
++  });
++
++  test('成功接通 / 诚实缺失 ⇒ 不产生灰化目标（缺失不猜它是死是活）', () => {
++    const targets = downstreamDesaturationTargets([
++      makeEdge({ id: 'dependency:A->B', state: 'flowing', fromId: 'A', toId: 'B' }),
++      makeEdge({ id: 'dependency:C->D', state: 'missing', fromId: 'C', toId: 'D' }),
++    ]);
++    expect(targets).toEqual([]);
++  });
++
++  test('同一区域多条上游：断红比未完成更重 ⇒ 取断红', () => {
++    const targets = downstreamDesaturationTargets([
++      makeEdge({ id: 'dependency:C->B', state: 'blocked', fromId: 'C', toId: 'B' }),
++      makeEdge({ id: 'dependency:A->B', state: 'broken', fromId: 'A', toId: 'B' }),
++    ]);
++    expect(targets).toEqual([{ regionId: 'B', cause: 'broken' }]);
++  });
++
++  test('目标按区域 id 排序（确定性、可复现；同一区域只出现一次）', () => {
++    const targets = downstreamDesaturationTargets([
++      makeEdge({ id: 'dependency:A->D', state: 'broken', fromId: 'A', toId: 'D' }),
++      makeEdge({ id: 'dependency:A->C', state: 'blocked', fromId: 'A', toId: 'C' }),
++      makeEdge({ id: 'dependency:A->B', state: 'broken', fromId: 'A', toId: 'B' }),
++    ]);
++    expect(targets.map((target) => target.regionId)).toEqual(['B', 'C', 'D']);
++    expect(targets).toHaveLength(3);
++  });
++});
++
++describe('DependencyFlowLayer：下游灰化罩（建筑与单位随线一起降饱和）', () => {
++  test('断红 ⇒ 下游街区整片降饱和：罩盖在真实区域矩形上', () => {
++    const scene = new FakeScene([REGION_A, REGION_B]);
++    const layer = new DependencyFlowLayer(scene as unknown as Phaser.Scene);
++    layer.sync([makeEdge({ id: 'dependency:A->B', state: 'broken', fromId: 'A', toId: 'B' })]);
++
++    const veil = veilOf(scene);
++    expect(veil).not.toBeNull();
++    // 盖的是**下游**区域 B，不是上游 A。
++    expect(veilRects(veil!)).toEqual([
++      [REGION_B.x, REGION_B.y, REGION_B.width, REGION_B.height],
++    ]);
++    // 深度压在建筑(-2)与在场单位(0)之上 ⇒ 这一块的实体内容随线一起灰。
++    expect(veil!.depth).toBe(DEPENDENCY_FLOW_DEPTH.veil);
++    expect(veil!.depth).toBeGreaterThan(0);
++    // 颜色与「未完成灰线」同一语言：中性灰 = 还没被放行（不冒充成功绿 / 失败红）。
++    const fills = veil!.primitives.filter((op) => op.op === 'fillRect');
++    expect(fills[0].color).toBe(DEPENDENCY_FLOW_STYLE.blockedColor);
++    expect(fills[0].color).toBe(DEFAULT_UNIT_COLOR);
++    expect(fills[0].alpha).toBeGreaterThan(0);
++  });
++
++  test('未完成（非断红）⇒ 同样降饱和', () => {
++    const scene = new FakeScene([REGION_A, REGION_B]);
++    const layer = new DependencyFlowLayer(scene as unknown as Phaser.Scene);
++    layer.sync([makeEdge({ id: 'dependency:A->B', state: 'blocked', fromId: 'A', toId: 'B' })]);
++
++    const veil = veilOf(scene);
++    expect(veil).not.toBeNull();
++    expect(veilRects(veil!)).toEqual([
++      [REGION_B.x, REGION_B.y, REGION_B.width, REGION_B.height],
++    ]);
++  });
++
++  test('上游恢复（flowing）⇒ 灰化解除（罩被拆掉）', () => {
++    const scene = new FakeScene([REGION_A, REGION_B]);
++    const layer = new DependencyFlowLayer(scene as unknown as Phaser.Scene);
++    const id = 'dependency:A->B';
++    layer.sync([makeEdge({ id, state: 'broken', fromId: 'A', toId: 'B' })]);
++    const veil = veilOf(scene);
++    expect(veil).not.toBeNull();
++
++    layer.sync([makeEdge({ id, state: 'flowing', fromId: 'A', toId: 'B' })]);
++    expect(veil!.destroyed).toBe(true);
++    expect(veilOf(scene)).toBeNull();
++  });
++
++  test('放行口径：任一上游未完成即灰化；全部上游接通才恢复', () => {
++    const scene = new FakeScene([REGION_A, REGION_B]);
++    const layer = new DependencyFlowLayer(scene as unknown as Phaser.Scene);
++    layer.sync([
++      makeEdge({ id: 'dependency:A->B', state: 'flowing', fromId: 'A', toId: 'B' }),
++      makeEdge({ id: 'dependency:C->B', state: 'blocked', fromId: 'C', toId: 'B' }),
++    ]);
++    expect(veilOf(scene)).not.toBeNull();
++
++    layer.sync([
++      makeEdge({ id: 'dependency:A->B', state: 'flowing', fromId: 'A', toId: 'B' }),
++      makeEdge({ id: 'dependency:C->B', state: 'flowing', fromId: 'C', toId: 'B' }),
++    ]);
++    expect(veilOf(scene)).toBeNull();
++  });
++
++  test('幂等：重复同步不重画灰化罩（只有灰化目标变化才重画）', () => {
++    const scene = new FakeScene([REGION_A, REGION_B]);
++    const layer = new DependencyFlowLayer(scene as unknown as Phaser.Scene);
++    const edge = makeEdge({ id: 'dependency:A->B', state: 'broken', fromId: 'A', toId: 'B' });
++    layer.sync([edge]);
++    const veil = veilOf(scene)!;
++    const clearsBefore = veil.clearCount;
++
++    layer.sync([edge]);
++    expect(veil.clearCount).toBe(clearsBefore);
++    expect(veilOf(scene)).toBe(veil);
++  });
++
++  test('没有灰化目标 ⇒ 不额外占显示对象（不建罩）', () => {
++    const scene = new FakeScene([REGION_A, REGION_B]);
++    const layer = new DependencyFlowLayer(scene as unknown as Phaser.Scene);
++    layer.sync([makeEdge({ id: 'dependency:A->B', state: 'flowing', fromId: 'A', toId: 'B' })]);
++    expect(scene.graphics).toHaveLength(1); // 只有那条线的节点，没有罩
++    expect(veilOf(scene)).toBeNull();
++  });
++
++  test('区域不在名册 ⇒ 不猜位置、不画灰化', () => {
++    const scene = new FakeScene([REGION_A]); // 只有上游区域，没有下游 B
++    const layer = new DependencyFlowLayer(scene as unknown as Phaser.Scene);
++    layer.sync([makeEdge({ id: 'dependency:A->B', state: 'broken', fromId: 'A', toId: 'B' })]);
++    expect(veilOf(scene)).toBeNull();
++  });
++
++  test('场景没有几何读口 ⇒ 不画灰化、不抛错', () => {
++    const scene = new BaseScene();
++    const layer = new DependencyFlowLayer(scene as unknown as Phaser.Scene);
++    expect(() =>
++      layer.sync([makeEdge({ id: 'dependency:A->B', state: 'broken', fromId: 'A', toId: 'B' })])
++    ).not.toThrow();
++    expect(veilOf(scene)).toBeNull();
++  });
++
++  test('灰化不新增定时器（静态绘制，零每帧开销）', () => {
++    const scene = new FakeScene([REGION_A, REGION_B]);
++    const layer = new DependencyFlowLayer(scene as unknown as Phaser.Scene);
++    layer.sync([makeEdge({ id: 'dependency:A->B', state: 'broken', fromId: 'A', toId: 'B' })]);
++    expect(scene.timers).toHaveLength(0);
++  });
++
++  test('destroy ⇒ 灰化罩一起回收（幂等）', () => {
++    const scene = new FakeScene([REGION_A, REGION_B]);
++    const layer = new DependencyFlowLayer(scene as unknown as Phaser.Scene);
++    layer.sync([makeEdge({ id: 'dependency:A->B', state: 'broken', fromId: 'A', toId: 'B' })]);
++    const veil = veilOf(scene)!;
++    layer.destroy();
++    expect(veil.destroyed).toBe(true);
++    expect(() => layer.destroy()).not.toThrow();
++  });
++});
+diff --git a/src/world/objects/dependency-flow-layer.ts b/src/world/objects/dependency-flow-layer.ts
+index 2997315..5cfab0d 100644
+--- a/src/world/objects/dependency-flow-layer.ts
++++ b/src/world/objects/dependency-flow-layer.ts
+@@ -7,7 +7,8 @@
+  *   仍只在已知端画审计环）。
+  *   方案来源：task_210_02 任务卡「演示 M1②：联调依赖接力光路」+ 父 A/B 复核返修单（R2）。
+  * 输入：Phaser 场景 + objects/dependency-flow.ts 的投影产物（DependencyFlowEdge[]）。
+- * 输出：与光路边一一对应的显示节点（每边一块独立 Graphics）+ 全层共享至多一个流光时钟。
++ * 输出：与光路边一一对应的显示节点（每边一块独立 Graphics）+ 全层共享至多一个流光时钟
++ *   + **下游灰化罩**（上游断红 / 未完成 ⇒ 下游街区整片降饱和；上游恢复 ⇒ 解除）。
+  * 禁止事项：
+  *   1. 判定依赖真相 —— 边的 id/方向/类型/状态真相在纯投影（dependency-flow.ts）与 core，
+  *      本层只画投影给的结果，不自己补边、不自己改状态；
+@@ -18,9 +19,14 @@
+  *      静态边（断红 / 灰线 / 缺失环）只在 sync 时重画，零每帧开销；
+  *   4. 画缺失边的方向 —— 缺失一端的坐标是 null（投影已保留缺失事实），本层只在
+  *      **已知一端**画审计环，绝不朝猜出来的方向补线；
+- *   5. 用 Math.random —— 流光相位按边 id 确定性错开（flowPhaseForId），测试可复现。
++ *   5. 用 Math.random —— 流光相位按边 id 确定性错开（flowPhaseForId），测试可复现；
++ *   6. 另造业务门 —— 灰化目标只由既有四态投影翻译（断红 / 未完成 ⇒ 灰化；
++ *      缺失**不**判灰化：查不到上游就不猜它是死是活）；
++ *   7. 猜区域尺寸 —— 灰化罩画在场景公开读口（getMapBoardGeometry）给出的**真实区域矩形**上，
++ *      区域不在名册就不画（不猜位置）。
+  *
+  * @since v3.3（task_210_02）。
++ * @since M1-B（task_1798281553911_110）：下游灰化补齐（灰化罩）。
+  */
+ 
+ import Phaser from 'phaser';
+@@ -32,14 +38,23 @@ import {
+   type DependencyFlowEdge,
+   type FlowSegment,
+ } from './dependency-flow';
+-import { BUILDING_SIZE } from './task-building';
++import { BUILDING_SIZE, type MapRegion } from './task-building';
+ 
+-/** 光路层的深度（渲染次序：区域底色(-3) < 光路线(-2.5) < 建筑(-2) < 缺失标记(-1.5) < 单位(0)）。 */
++/**
++ * 光路层的深度（渲染次序：区域底色(-3) < 光路线(-2.5) < 建筑(-2) < 缺失标记(-1.5)
++ *   < 单位(0) < **下游灰化罩(2)** < 选择框(3) < 回放化身(4) < 浮字(5/6) < 气泡(20)）。
++ */
+ export const DEPENDENCY_FLOW_DEPTH = Object.freeze({
+   /** 光路线：从街区之间穿过，两端收在区域边界，线头不压在建筑正下。 */
+   line: -2.5,
+   /** 缺失审计环：要看得见，不能被楼盖住（但仍在单位之下）。 */
+   marker: -1.5,
++  /**
++   * 下游灰化罩：压在建筑(-2)与在场单位(0)之上 ⇒ 这块街区的实体内容（建筑 + 单位）
++   *   随线一起降饱和；低于选择框(3)与叙事层（回放化身 4 / 浮字 5-6 / 气泡 20）
++   *   ⇒ 交互反馈与叙事不被灰化（灰的是「没被放行的街区」，不是「观众点的框」）。
++   */
++  veil: 2,
+ });
+ 
+ /** 缺失审计环的半径（世界坐标 px）：略大于一栋建筑，环住区域中心的楼位。 */
+@@ -78,6 +93,13 @@ export interface DependencyFlowStyle {
+   readonly blockedColor: number;
+   /** 灰虚线透明度。 */
+   readonly blockedAlpha: number;
++  /**
++   * 下游灰化罩的颜色（与 blocked 灰线**同一语言**：中性灰 = 还没被放行）。
++   * why 不另配色：下游灰化与灰线讲的是同一件事（上游没放行），两种颜色就是两套口径。
++   */
++  readonly downstreamVeilColor: number;
++  /** 下游灰化罩透明度（盖住建筑与在场单位 ⇒ 整块街区降饱和）。 */
++  readonly downstreamVeilAlpha: number;
+   /** 虚线段长（px）。 */
+   readonly dashLengthPx: number;
+   /** 虚线间隔（px）。 */
+@@ -110,6 +132,8 @@ export const DEPENDENCY_FLOW_STYLE: DependencyFlowStyle = Object.freeze({
+   arrowArmSpreadPx: 4,
+   blockedColor: DEFAULT_UNIT_COLOR,
+   blockedAlpha: 0.4,
++  downstreamVeilColor: DEFAULT_UNIT_COLOR,
++  downstreamVeilAlpha: 0.38,
+   dashLengthPx: 8,
+   dashGapPx: 7,
+   missingColor: WORLD_PALETTE.accent,
+@@ -130,6 +154,18 @@ export interface DependencyFlowLayerOptions {
+   readonly style?: DependencyFlowStyle;
+ }
+ 
++/**
++ * 场景侧的区域几何读口（**最小形状**）—— 灰化罩要盖在真实区域矩形上。
++ *
++ * why 抽象成接口而不是 import 场景类：world/objects 不认识 scenes（层依赖方向），
++ *   且场景由 Phaser 实例化、构造器拿不到注入 ⇒ 这里只认「有没有这个读口」，
++ *   没有就跳过灰化（不猜区域尺寸）。
++ */
++export interface DependencyFlowGeometryHost {
++  /** 场景最近一次对账的区域几何；null = 还没对账 / 已复位（此时不画灰化罩）。 */
++  getMapBoardGeometry(): { readonly regions: readonly MapRegion[] } | null;
++}
++
+ /**
+  * 依赖接力光路层：把纯投影的光路边画成流光 / 断红 / 灰线 / 缺失环，并驱动共享流光时钟。
+  */
+@@ -143,6 +179,10 @@ export class DependencyFlowLayer {
+   private flowTimer: Phaser.Time.TimerEvent | null = null;
+   /** 流光 tick 计数（流光相位的时钟；共享时钟重开时归零）。 */
+   private flowTicks = 0;
++  /** 下游灰化罩（整片盖住被灰化的街区；至多一块 —— 静态绘制，无定时器、无每帧开销）。 */
++  private veil: Phaser.GameObjects.Graphics | null = null;
++  /** 灰化罩的画内容签名（区域矩形序列）—— 变了才重画（幂等：不跳变不重绘）。 */
++  private veilSignature = '';
+   private destroyed = false;
+ 
+   constructor(scene: Phaser.Scene, options: DependencyFlowLayerOptions = {}) {
+@@ -174,6 +214,8 @@ export class DependencyFlowLayer {
+     }
+     this.reconcileFlowingIds();
+     this.reconcileFlowTimer();
++    // 下游灰化：上游断红 / 未完成 ⇒ 下游街区整片降饱和（与线同一套四态投影，不另造门）。
++    this.syncDownstreamVeil(flows);
+   }
+ 
+   /** 释放全部显示对象与共享时钟（场景 shutdown 时调用；幂等）。 */
+@@ -184,6 +226,105 @@ export class DependencyFlowLayer {
+     this.flowingIds.clear();
+     for (const node of this.nodes.values()) node.graphic.destroy();
+     this.nodes.clear();
++    this.destroyVeil();
++    this.veilSignature = '';
++  }
++
++  // ==========================================================================
++  // 内部：下游灰化罩（上游断红 / 未完成 ⇒ 下游街区整片降饱和）
++  // ==========================================================================
++
++  /**
++   * 下游灰化罩对账：上游断红 / 未完成 ⇒ 其下游区域整片降饱和（建筑 + 在场单位），
++   * 与那条线一起灰；上游恢复（flowing）⇒ 罩被拆掉 ⇒ 灰化解除。
++   *
++   * why 由本层画罩、而不是去改建筑层 / 单位层的对象：本单的可写面只有本文件，
++   *   而那两层的色调与透明度是它们自己的状态机（外力改写会被它们下一次 sync 覆盖，
++   *   "恢复"时也还原不回原值）⇒ 各画各的，互不打架。
++   * why 画在区域矩形上：区域矩形是地图板算出的**真实街区范围**（建筑与在场单位都在其中），
++   *   尺寸随世界大小变 ⇒ 取场景公开读口的真值，不猜、不从 display list 里反推。
++   * why 静态绘制：罩只在灰化目标变化时重画一次 —— 不新增定时器、不碰每帧路径。
++   */
++  private syncDownstreamVeil(flows: readonly DependencyFlowEdge[]): void {
++    if (this.destroyed) return;
++    const rects = this.desaturatedRegionRects(flows);
++    const signature = rects
++      .map((rect) => `${rect.x}:${rect.y}:${rect.width}:${rect.height}`)
++      .join('|');
++    if (signature === this.veilSignature) return; // 幂等：画面没变不重画
++    this.veilSignature = signature;
++    if (rects.length === 0) {
++      // 上游恢复（或根本没有灰化目标）⇒ 拆罩 ⇒ 灰化解除。
++      this.destroyVeil();
++      return;
++    }
++    const graphic = this.veil ?? this.createVeil();
++    graphic.clear();
++    graphic.setDepth(DEPENDENCY_FLOW_DEPTH.veil);
++    graphic.fillStyle(this.style.downstreamVeilColor, this.style.downstreamVeilAlpha);
++    for (const rect of rects) {
++      graphic.fillRect(rect.x, rect.y, rect.width, rect.height);
++    }
++  }
++
++  /**
++   * 灰化目标 → 真实区域矩形（纯几何，无渲染依赖）。
++   * 区域不在名册（几何读口拿不到 / 区域缺失）⇒ 不画（诚实缺失，不猜位置）。
++   */
++  private desaturatedRegionRects(
++    flows: readonly DependencyFlowEdge[]
++  ): readonly { x: number; y: number; width: number; height: number }[] {
++    const regions = this.regionRectsById();
++    const rects: { x: number; y: number; width: number; height: number }[] = [];
++    for (const target of downstreamDesaturationTargets(flows)) {
++      const rect = regions.get(target.regionId);
++      if (!rect) continue;
++      rects.push(rect);
++    }
++    return rects;
++  }
++
++  /** 场景公开读口 → 区域 id → 真实区域矩形（读口不存在 / 返回 null ⇒ 空表）。 */
++  private regionRectsById(): Map<string, { x: number; y: number; width: number; height: number }> {
++    const rects = new Map<string, { x: number; y: number; width: number; height: number }>();
++    const host = this.geometryHost();
++    if (!host) return rects;
++    const geometry = host.getMapBoardGeometry();
++    if (!geometry) return rects;
++    for (const region of geometry.regions) {
++      if (region.id.length === 0 || rects.has(region.id)) continue;
++      if (!(region.width > 0) || !(region.height > 0)) continue;
++      rects.set(region.id, {
++        x: region.x,
++        y: region.y,
++        width: region.width,
++        height: region.height,
++      });
++    }
++    return rects;
++  }
++
++  /** 场景几何读口（最小形状；场景没有这个方法 ⇒ 返回 null，灰化罩自动跳过）。 */
++  private geometryHost(): DependencyFlowGeometryHost | null {
++    const host = this.scene as unknown as Partial<DependencyFlowGeometryHost>;
++    return typeof host.getMapBoardGeometry === 'function'
++      ? (host as DependencyFlowGeometryHost)
++      : null;
++  }
++
++  /** 建灰化罩（至多一块；懒建 —— 没有灰化目标时不占显示对象）。 */
++  private createVeil(): Phaser.GameObjects.Graphics {
++    const graphic = this.scene.add.graphics();
++    graphic.setDepth(DEPENDENCY_FLOW_DEPTH.veil);
++    this.veil = graphic;
++    return graphic;
++  }
++
++  /** 拆灰化罩（上游恢复 ⇒ 灰化解除；幂等）。 */
++  private destroyVeil(): void {
++    if (!this.veil) return;
++    this.veil.destroy();
++    this.veil = null;
+   }
+ 
+   // ==========================================================================
+@@ -492,3 +633,51 @@ function pointEquals(
+   if (a === null || b === null) return a === b;
+   return a.x === b.x && a.y === b.y;
+ }
++
++// ==========================================================================
++// 下游灰化目标（纯投影 · 零 Phaser 依赖 · 可单测）
++// ==========================================================================
++
++/** 一个下游区域的灰化目标。 */
++export interface DownstreamDesaturationTarget {
++  /** 下游区域 id（= mission id）。 */
++  readonly regionId: string;
++  /** 灰化原因：断红（broken）/ 未完成（blocked）。 */
++  readonly cause: 'broken' | 'blocked';
++}
++
++/**
++ * 下游灰化目标（纯函数）：上游断红或未完成 ⇒ 其**下游区域**整块降饱和
++ * （建筑与在场单位随那条线一起灰）。
++ *
++ * 口径（不另造业务门，只翻译既有四态投影）：
++ *   - `broken`（失败断红）⇒ 灰化；
++ *   - `blocked`（上游在场但没做完）⇒ 同样灰化 —— 这正是草案 §2 冲击点 4 的「后段灰化」；
++ *   - `flowing`（成功接通）⇒ 不灰化；上游恢复 ⇒ 灰化自动解除；
++ *   - `missing`（诚实缺失）⇒ **不**灰化 —— 查不到上游就不猜它是死是活，
++ *     缺失事实由那条边的审计环表达，不蔓延成对下游的判决。
++ *
++ * 放行口径：下游区域要等**全部**上游接通才算放行 ⇒ 任一上游断红 / 未完成即灰化。
++ *   why 不是「有任一上游接通就放行」：接力赛里下游等的是所有前置到货，
++ *   一条通的不等于这条街区的料齐了。
++ *
++ * @param edges 既有四态投影的边（纯投影产物，本函数只读）。
++ * @returns 灰化目标清单（按区域 id 排序 ⇒ 确定性、可复现；同一区域只出现一次）。
++ */
++export function downstreamDesaturationTargets(
++  edges: readonly DependencyFlowEdge[]
++): readonly DownstreamDesaturationTarget[] {
++  const causeByRegion = new Map<string, 'broken' | 'blocked'>();
++  for (const edge of edges) {
++    if (edge.toId.length === 0) continue;
++    const cause =
++      edge.state === 'broken' ? 'broken' : edge.state === 'blocked' ? 'blocked' : null;
++    if (cause === null) continue;
++    // 同一区域多条上游：断红比未完成更重 ⇒ 取更显眼的那个原因。
++    if (causeByRegion.get(edge.toId) === 'broken') continue;
++    causeByRegion.set(edge.toId, cause);
++  }
++  return Array.from(causeByRegion.entries())
++    .map(([regionId, cause]) => ({ regionId, cause }))
++    .sort((a, b) => (a.regionId < b.regionId ? -1 : a.regionId > b.regionId ? 1 : 0));
++}
