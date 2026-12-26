@@ -176,7 +176,7 @@ function deriveFaceSet(manifest) {
  * 面树声明的自校验（防越界排除 / 防归属未知）。
  * 返回问题清单（空 = 通过）。
  */
-function validateFaceTrees(manifest, faceSet, materializedTargets) {
+function validateFaceTrees(manifest, faceSet, materializedTargets, cacheCandidates) {
   const problems = [];
   const manifestPaths = new Set(manifest.files.map((f) => f.path));
   const diskFiles = collectSrcFiles(SRC_DIR);
@@ -193,7 +193,7 @@ function validateFaceTrees(manifest, faceSet, materializedTargets) {
     ]),
   );
   const classification = classifyUnknownFiles({
-    candidatePaths: [...candidatesByTree.values()].flat(),
+    candidatePaths: [...candidatesByTree.values()].flat().concat(cacheCandidates),
     manifestPaths,
     materializedTargets,
   });
@@ -337,9 +337,35 @@ const faceSet = deriveFaceSet(manifest);
  * dev-fallback 物化目标路径映射（分型豁免的对账输入）。
  * 清单缺失/损坏 ⇒ 空映射 ⇒ 无豁免 ⇒ 判死口径不放宽（宁可误红不漏放）。
  */
-const materializedTargets = fs.existsSync(DEV_FALLBACK_MANIFEST_PATH)
-  ? buildMaterializedTargetMap(readJson(DEV_FALLBACK_MANIFEST_PATH))
+const devFallbackManifest = fs.existsSync(DEV_FALLBACK_MANIFEST_PATH)
+  ? readJson(DEV_FALLBACK_MANIFEST_PATH)
+  : null;
+const materializedTargets = devFallbackManifest
+  ? buildMaterializedTargetMap(devFallbackManifest)
   : new Map();
+/**
+ * 缓存镜像布局的分型候选补集（@since task_1798265281839_67）。
+ * 副本进 .dev-fallback/ 缓存、主仓面树只留目录软链 ⇒ collectSrcFiles 跳过软链后
+ * 「树内发现」的物化候选恒空，豁免审计行（物化副本 N 处已分型豁免）随之消失
+ * ⇒ isolate-replay face-gate 绿路径断言落空。补法：从**物化清单**（cacheRoot 在它身上，
+ *   不在归属台账上）取面树内路径、扣掉归属台账已收录的（那些不进分型器 —— 防御分支会
+ *   按漂移判死）、且副本在缓存**真实在盘**（跟着缓存路径 stat）的，并入候选池喂同一台
+ *   分型器 —— 判死口径不变（分型器唯一出处），只是候选面回到完整集；
+ *   旧实体布局下缓存侧无副本 ⇒ 补集为空 ⇒ 行为与旧口径逐字一致。
+ */
+const cacheCandidates = devFallbackManifest
+  ? devFallbackManifest.files
+      .map((f) => f.path)
+      .filter((p) => FACE_TREES.some((tree) => p.startsWith(tree)))
+      .filter((p) => !manifest.files.some((f) => f.path === p))
+      .filter((p) => {
+        const cacheRootDir =
+          typeof devFallbackManifest.cacheRoot === 'string' && devFallbackManifest.cacheRoot.length > 0
+            ? devFallbackManifest.cacheRoot
+            : '.dev-fallback';
+        return fs.existsSync(path.join(ROOT, cacheRootDir, p));
+      })
+  : [];
 /**
  * world 显式允许清单：模块主干名 → 理由（★ R6 · task_1798047484380_9）。
  * 清单缺失 / 损坏 ⇒ 空映射 ⇒ **零豁免**（闭包里的 world 件仍判红，防漂移不放宽）。
@@ -459,7 +485,7 @@ const args = process.argv.slice(2);
 const wants = (flag) => args.includes(flag);
 
 const manifestPathInManifest = new Set(manifest.files.map((f) => f.path));
-const validation = validateFaceTrees(manifest, faceSet, materializedTargets);
+const validation = validateFaceTrees(manifest, faceSet, materializedTargets, cacheCandidates);
 
 function reportValidation() {
   // ★ R5 豁免可审计行：物化副本逐条列出（不许静默跳过 —— 审计要能对回 dev-fallback-manifest）。
