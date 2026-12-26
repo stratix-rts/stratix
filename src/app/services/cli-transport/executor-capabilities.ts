@@ -27,18 +27,43 @@
  *   3. 草案 §2.1 只盖六执行体 ⇒ 本仓探测器支持的其他 kind 走**具名排除名单**
  *      （EXECUTOR_PROBE_CAPABILITY_EXCLUSIONS），每条都有理由 —— 不许沉默缺席。
  *
+ * ============ 探针判定词表 ProbeVerdict：转发，不在本文件定义（2026-12-26 更新，task_1798265281809_66）============
+ *   单一事实源 = core 层 src/core/session/executor-capabilities.ts（core 先于 app：那份 11:08 落地，
+ *   本文件 12:47 才写）。本文件对它只做两件事：`import type` 供本文件的声明表使用；
+ *   `export type { ProbeVerdict } from` 原样转发 —— 消费方继续从本模块取名，import 面零改动。
+ *   更新缘由：此前本文件自己另写了一份同形类型 ⇒ 架构铁律 LAW-5 红
+ *   （src/architecture/__tests__/architecture-laws.test.ts：契约名第二处独立定义）；改转发后转绿，
+ *   豁免账本 src/architecture/law-waivers.ts 一字未动 —— 这是修复，不是豁免。
+ *   why 事实源放 core 而不是这里：分派规则（planAskProgress）住在 core，本文件的声明表是它的下游；
+ *     反过来让 core 去 import app 是层级倒挂。
+ *
  * 禁止事项：
  *   1. 在这里写「期望」—— 三格只描述**已实测**结论；
  *   2. 在这里做 IO —— 本文件纯常量 + 纯类型；
  *   3. 引用不存在的仓内路径 —— evidence 路径由契约测试逐条校验存在。
  */
 
+import type { ProbeVerdict } from '../../../core/session/executor-capabilities';
 import type { DetectableAgentKind } from '../../../core/types';
 
-/** 探针判定词表（三值，语义互斥；草案 §2.1 的原词表）。 */
-export type ProbeVerdict = 'yes' | 'partial' | 'no';
+/**
+ * 探针判定词表（三值，语义互斥；草案 §2.1 的原词表）—— **转发，不是第二处定义**。
+ * 单一事实源：src/core/session/executor-capabilities.ts（LAW-5）。
+ *
+ * why 上面还要另有一行 import type：`export … from` 只转发出名，不把名字带进本文件作用域；
+ *   而本文件的声明表（ExecutorProbeCapabilities / PROBE_VERDICTS）要用到它。
+ */
+export type { ProbeVerdict } from '../../../core/session/executor-capabilities';
 
-/** 三值词表（运行时可枚举 —— 契约测试据此断言词表齐全）。 */
+/**
+ * 三值词表（运行时可枚举 —— 契约测试据此断言词表齐全）。
+ *
+ * 全仓只有这一份运行时词表（core 那边只有类型、没有可枚举常量）。它与 core 的 ProbeVerdict
+ *   是同一组三值，由类型注解钉住：元素必须属于 ProbeVerdict（多写一个别的词 ⇒ typecheck 红）；
+ *   「不多不少」由契约测试断言
+ *   （src/app/services/cli-transport/__tests__/executor-capability-contract.test.ts「判定词表只有 yes / partial / no」）。
+ *   词表取值以 core 的类型为准，这里不另立口径。
+ */
 export const PROBE_VERDICTS: readonly ProbeVerdict[] = ['yes', 'partial', 'no'];
 
 /** 会话读口格式（草案 §2.4 T3 的 sessionTail.format）。 */
