@@ -312,6 +312,26 @@ export interface TaskDeliveryContract {
    */
   readonly presetPaths?: readonly string[];
   /**
+   * 已知副产物**豁免登记**（@since task_1798322048567_1 · 收尾快照副产物豁免）。
+   *
+   * why 落在合同上：与 presetPaths / whitespaceExemptPaths 同模式 —— 合同是
+   *   「谁派、派什么、允许什么」的唯一载体，派单方一句话就能登记豁免。
+   *
+   * 背景（task_1798310733147_64 实证）：验收链 pretypecheck→sync:dev-fallback 会自动
+   *   改写 `scripts/repo-split/dev-fallback-manifest.json`（worldRoot 相对形态 +
+   *   sourceBlob 漂移），该文件不在合同写范围 ⇒ worker 只能发 blocking 提问停机等
+   *   父会话裁决「快照排除还是收录」，收尾多一轮往返。
+   *
+   * 口径：
+   * - 条目为确定性路径前缀：`文件路径`（逐字相等）或 `目录`/`目录/`（目录前缀匹配，
+   *   与 presetPaths 同一把尺：matchesPathPrefix 段前缀）；
+   * - 收尾生成 WIP 快照/交付 diff **之前**，命中条目按登记基点（baseCommit）内容级恢复，
+   *   使其不进交付 diff 与快照（未声明豁免、副产物出现在 diff 里 ⇒ 维持现状）；
+   * - 「要豁免」由「登记了条目」本身表达 —— 不另设布尔开关；
+   * - 缺省不传 = 未登记 = 全链路行为逐字不变（零回归）。
+   */
+  readonly sideEffectExemptPaths?: readonly string[];
+  /**
    * 素材落点**登记**（@since mission_1798260743354_41）—— 素材类交付的跨仓落点声明。
    *
    * 口径：

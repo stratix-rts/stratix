@@ -20,6 +20,7 @@ import type { TaskWorkspaceLeaseRef } from '../services/task-workspace-lifecycle
 import {
   createNodeTaskWorkspaceLifecycle,
   readTaskWorkspaceRegistry,
+  restoreSideEffectExemptTargets,
   WORKTREE_NODE_MODULES_ABSENT_NOTICE,
   WORKTREE_NODE_MODULES_SYMLINK_NOTICE,
 } from '../services/task-workspace-lifecycle-node';
@@ -1505,4 +1506,213 @@ test('脚手架临时目录（@since task_1797609965342_7）：收尾自动清�
   expect(entry).toMatchObject({
     taskId: 'task_scratch_cleanup', state: 'retained', outcome: 'completed',
   });
+});
+
+// ── 已知副产物豁免恢复（@since task_1798322048567_1）──────────────────────────
+// 复演 task_1798310733147_64：验收链 pretypecheck→sync:dev-fallback 自动改写
+// scripts/repo-split/dev-fallback-manifest.json（worldRoot 相对形态 + sourceBlob
+// 漂移），该文件不在合同写范围 ⇒ worker 只能发 blocking 提问停机等父会话裁决。
+// 合同登记 sideEffectExemptPaths ⇒ 收尾在写范围审计 / WIP 快照之前把命中条目
+// 恢复登记基点形态（checkout 优先、锁场景内容级兜底），不进交付 diff 与快照。
+// 夹具纪律：副产物必须是基线里已跟踪的文件（真实形态：sync:dev-fallback 改写的是
+// 仓库里本来就有的 manifest）—— untracked 新副产物不在恢复面射程（见恢复函数注释）。
+
+const SIDE_EFFECT_PATH = 'scripts/repo-split/dev-fallback-manifest.json';
+
+/** 基线种入已跟踪的副产物文件（父会话仓库形态），返回带它的 repo。 */
+async function makeRepoWithSideEffectFile(): Promise<string> {
+  const repo = await makeRepo();
+  await mkdir(path.join(repo, 'scripts', 'repo-split'), { recursive: true });
+  await writeFile(path.join(repo, SIDE_EFFECT_PATH), 'base\n', 'utf8');
+  git(repo, 'add', SIDE_EFFECT_PATH);
+  git(repo, 'commit', '-m', 'parent seeds dev-fallback-manifest');
+  return repo;
+}
+
+test('task_1798322048567_1：副产物豁免声明 ⇒ 收尾恢复基点，快照/diff 不含该文件且留痕', async () => {
+  const repo = await makeRepoWithSideEffectFile();
+  const dataDir = await tempDir('stratix-side-effect-exempt-data-');
+  const logs: string[] = [];
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+    logger: (line: string) => logs.push(line),
+  });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_side_effect_exempt',
+    sourceCwd: repo,
+    workspace: {
+      branch: 'agent/side-effect-exempt',
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'],
+        forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+        sideEffectExemptPaths: [SIDE_EFFECT_PATH],
+      },
+    },
+  });
+  // 任务期动作腿：① 合同内交付（tracked.txt 改写）；② 副产物改写（tracked、
+  // 不在写范围、在豁免登记内 ⇒ checkout 腿恢复）。
+  await writeFile(path.join(lease.cwd, 'tracked.txt'), 'real delivery\n', 'utf8');
+  await writeFile(
+    path.join(lease.cwd, SIDE_EFFECT_PATH),
+    '{"worldRoot":"../world","sourceBlob":"drifted"}\n',
+    'utf8',
+  );
+
+  const settlement = await lease.settle({ outcome: 'completed', sessionLog: '' });
+
+  expect(settlement.error).toBeUndefined();
+  // 副产物已恢复基点形态（task_64 停机裁决点不再出现）。
+  expect(await readFile(path.join(lease.cwd, SIDE_EFFECT_PATH), 'utf8')).toBe('base\n');
+  // WIP 快照只含合同内交付：快照 diff 不含副产物。
+  expect(git(lease.cwd, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').trim())
+    .toBe('tracked.txt');
+  // 收尾登记留痕：确有恢复才写键（形状不变纪律）。
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry.sideEffectRestored).toEqual([
+    { path: SIDE_EFFECT_PATH, method: 'checkout' },
+  ]);
+  // 恢复动作留了日志（「试锋」实证位）。
+  expect(logs.some((line) => line.includes('副产物豁免命中'))).toBe(true);
+});
+
+test('task_1798322048567_1：未声明豁免 ⇒ 行为逐字不变（副产物照旧进快照，无留痕键）', async () => {
+  const repo = await makeRepoWithSideEffectFile();
+  const dataDir = await tempDir('stratix-side-effect-baseline-data-');
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+  });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_side_effect_baseline',
+    sourceCwd: repo,
+    workspace: {
+      branch: 'agent/side-effect-baseline',
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'],
+        forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+  await writeFile(path.join(lease.cwd, 'tracked.txt'), 'real delivery\n', 'utf8');
+  await writeFile(
+    path.join(lease.cwd, SIDE_EFFECT_PATH),
+    '{"worldRoot":"../world","sourceBlob":"drifted"}\n',
+    'utf8',
+  );
+
+  const settlement = await lease.settle({ outcome: 'completed', sessionLog: '' });
+
+  expect(settlement.error).toBeUndefined();
+  // 未声明豁免 ⇒ 既有行为逐字节：已跟踪的范围外改动单列 outOfScopeFiles、
+  // 不进自动 WIP（快照只含 allowedPaths 内交付），工作树内容维持 worker 离场形态。
+  expect(settlement.outOfScopeFiles).toEqual([SIDE_EFFECT_PATH]);
+  expect(git(lease.cwd, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').trim())
+    .toBe('tracked.txt');
+  expect(await readFile(path.join(lease.cwd, SIDE_EFFECT_PATH), 'utf8'))
+    .toBe('{"worldRoot":"../world","sourceBlob":"drifted"}\n');
+  // 未声明 ⇒ 留痕键永不出现（回执形状逐字不变）。
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry.outOfScopeFiles).toEqual([SIDE_EFFECT_PATH]);
+  expect('sideEffectRestored' in entry).toBe(false);
+});
+
+test('task_1798322048567_1：checkout 被锁 ⇒ 内容级兜底恢复基点（task_64 同款先例）', async () => {
+  const repo = await makeRepoWithSideEffectFile();
+  const dataDir = await tempDir('stratix-side-effect-content-data-');
+  const logs: string[] = [];
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+    logger: (line: string) => logs.push(line),
+  });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_side_effect_content',
+    sourceCwd: repo,
+    workspace: {
+      branch: 'agent/side-effect-content',
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'],
+        forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+        sideEffectExemptPaths: [SIDE_EFFECT_PATH],
+      },
+    },
+  });
+  await writeFile(path.join(lease.cwd, 'tracked.txt'), 'real delivery\n', 'utf8');
+  await writeFile(
+    path.join(lease.cwd, SIDE_EFFECT_PATH),
+    '{"worldRoot":"../world","sourceBlob":"drifted"}\n',
+    'utf8',
+  );
+  // 顶掉 checkout：共享检出的 index.lock 被占（task_64 实证 EROFS 同形）——
+  // 直接对恢复函数喂一把假锁；恢复动作内部换内容级兜底（git show <base>:<path>
+  // 是只读命令，不吃 index.lock ⇒ 基点内容照样写回文件本体）。
+  // 锁要落在 lease.cwd 自己的索引上（worktree 各有一份 index，不在主仓 .git 根）。
+  const indexLock = path.resolve(lease.cwd, git(lease.cwd, 'rev-parse', '--git-path', 'index').trim());
+  await writeFile(`${indexLock}.lock`, 'held by another process\n', 'utf8');
+  try {
+    const outcomes = await restoreSideEffectExemptTargets({
+      directory: lease.cwd,
+      baseCommit: lease.baseCommit,
+      exemptPaths: [SIDE_EFFECT_PATH],
+      logger: (line) => logs.push(line),
+    });
+    expect(outcomes).toEqual([{ path: SIDE_EFFECT_PATH, method: 'content' }]);
+    expect(await readFile(path.join(lease.cwd, SIDE_EFFECT_PATH), 'utf8')).toBe('base\n');
+    expect(logs.some((line) => line.includes('内容级恢复基点'))).toBe(true);
+  } finally {
+    await rm(`${indexLock}.lock`, { force: true });
+  }
+});
+
+test('task_1798322048567_1：误暂存的新副产物 ⇒ 摘出索引并删盘，不进快照', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-side-effect-untracked-data-');
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+  });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_side_effect_untracked',
+    sourceCwd: repo,
+    workspace: {
+      baseRef: 'HEAD',
+      branch: 'agent/side-effect-untracked',
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'],
+        forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+        sideEffectExemptPaths: [SIDE_EFFECT_PATH],
+      },
+    },
+  });
+  await writeFile(path.join(lease.cwd, 'tracked.txt'), 'real delivery\n', 'utf8');
+  await mkdir(path.join(lease.cwd, 'scripts', 'repo-split'), { recursive: true });
+  await writeFile(
+    path.join(lease.cwd, SIDE_EFFECT_PATH),
+    '{"generated":"runtime artifact"}\n',
+    'utf8',
+  );
+  // 模拟「新副产物被误暂存」：git add 后删掉工作树文件 —— 索引态 A、基点无此文件，
+  // 普通 checkout 无法恢复（基点没有它可恢复），必须摘索引 + 删盘。
+  git(lease.cwd, 'add', SIDE_EFFECT_PATH);
+  await rm(path.join(lease.cwd, SIDE_EFFECT_PATH), { force: true });
+
+  const settlement = await lease.settle({ outcome: 'completed', sessionLog: '' });
+
+  expect(settlement.error).toBeUndefined();
+  expect(existsSync(path.join(lease.cwd, SIDE_EFFECT_PATH))).toBe(false);
+  expect(git(lease.cwd, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').trim())
+    .toBe('tracked.txt');
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry.sideEffectRestored).toEqual([
+    { path: SIDE_EFFECT_PATH, method: 'untracked-new' },
+  ]);
 });

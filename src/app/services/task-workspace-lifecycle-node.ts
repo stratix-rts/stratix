@@ -12,11 +12,14 @@ import type { Dirent, Stats } from 'fs';
 import path from 'path';
 
 import {
+  GIT_PORCELAIN_UNTRACKED,
   isIgnoredPorcelainEntry,
   parseGitPorcelainEntries,
   type ExtraRepoBaseline,
 } from '../../core/dispatch/extra-repo-audit';
 import type { TaskDeliveryContract, TaskStatus } from '../../core/types';
+// 已知副产物豁免路径的纯判定件（@since task_1798322048567_1）：包内唯一出处，经包索引引用。
+import { matchesSideEffectExemptPath } from '@stratix/task-engine';
 
 import type { TaskArtifactRescue } from './task-artifact-rescue';
 import type { TaskDeliveryReview } from './task-delivery';
@@ -187,6 +190,15 @@ export interface TaskWorkspaceRegistryEntry {
   /** 写域外**未跟踪**文件单列（R2 修面）；仅非空时写键（形状不变纪律）。 */
   readonly outOfScopeUntracked?: readonly string[];
   /**
+   * 副产物豁免恢复留痕（@since task_1798322048567_1）：收尾时对
+   * `delivery.sideEffectExemptPaths` 命中条目实际执行的恢复动作（路径 + 方式）。
+   * 仅确有恢复才写键（形状不变纪律）；未登记豁免 ⇒ 键永不出现，行为逐字不变。
+   */
+  readonly sideEffectRestored?: readonly {
+    readonly path: string;
+    readonly method: 'checkout' | 'content' | 'untracked-new';
+  }[];
+  /**
    * 附加可写仓（extra_rw_paths）的**派单时基线**（@since task_1797950282510_19）：
    * 每仓一条（HEAD + 当时已脏的路径）。交付复核据此算差量 ⇒ 附加仓的存量脏文件
    * 不会被记到本单头上。判不出的仓 headCommit=null（差量侧 known=false ⇒ 不参与判定）。
@@ -238,6 +250,93 @@ function isIndexLockOccupied(error: unknown): boolean {
 
 function nullSeparatedPaths(text: string): readonly string[] {
   return text.split('\0').filter((item) => item.length > 0);
+}
+
+/** 已知副产物豁免恢复的单条结果（@since task_1798322048567_1）。 */
+export interface SideEffectExemptRestoreOutcome {
+  readonly path: string;
+  /** checkout = `git checkout --`（索引态一起回基点）；content = 内容级兜底（`git show <base>:<path>` 写回）；untracked-new = 把误暂存的新副产物从索引摘除。 */
+  readonly method: 'checkout' | 'content' | 'untracked-new';
+}
+
+/**
+ * 已知副产物豁免：把命中条目恢复登记基点形态（@since task_1798322048567_1）。
+ *
+ * 背景（task_1798310733147_64 实证）：验收链 pretypecheck→sync:dev-fallback 会自动改写
+ * `scripts/repo-split/dev-fallback-manifest.json`（worldRoot 相对形态 + sourceBlob 漂移），
+ * 该文件不在合同写范围 ⇒ worker 只能发 blocking 提问停机等父会话裁决。合同
+ * sideEffectExemptPaths 登记后，收尾在写范围审计与 WIP 快照**之前**把命中条目恢复基点，
+ * 使其不进交付 diff、不进快照。
+ *
+ * 口径：
+ * - 只动「dirty 且命中豁免」的条目：干净条目零动作（没改就没恢复之说）；
+ * - 先试 `git checkout -- <path>`（工作树与索引一起回基点）；共享检出 index.lock 被占 /
+ *   只读盘等场景（task_64 实证 EROFS）⇒ 内容级兜底（`git show <baseCommit>:<path>` 写回，
+ *   不动索引，task_64 同款先例）；
+ * - 误暂存的新副产物（索引态 A、基点无此文件）⇒ 从索引摘除并删盘（checkout 对它只会
+ *   「恢复」出暂存内容，等于没恢复）；
+ * - 恢复失败 ⇒ 如实留痕维持现状，**绝不抛**——豁免是降噪不是门禁，收尾不因它炸成失败；
+ * - 调用方已保证 exemptPaths 非空；未登记路径本函数压根不会被调（零回归腿）。
+ */
+export async function restoreSideEffectExemptTargets(input: {
+  readonly directory: string;
+  readonly baseCommit: string;
+  readonly exemptPaths: readonly string[];
+  readonly gitTimeoutMs?: number;
+  readonly maxBuffer?: number;
+  readonly logger?: (line: string) => void;
+}): Promise<readonly SideEffectExemptRestoreOutcome[]> {
+  const gitOptions = {
+    timeoutMs: input.gitTimeoutMs ?? DEFAULT_GIT_TIMEOUT_MS,
+    maxBuffer: input.maxBuffer ?? DEFAULT_MAX_BUFFER,
+  };
+  const status = await runGit(
+    input.directory,
+    ['status', '--porcelain', '-z', '--untracked-files=normal'],
+    gitOptions,
+  );
+  const outcomes: SideEffectExemptRestoreOutcome[] = [];
+  for (const porcelainEntry of parseGitPorcelainEntries(status)) {
+    if (isIgnoredPorcelainEntry(porcelainEntry)) continue;
+    if (porcelainEntry.status === GIT_PORCELAIN_UNTRACKED) continue;
+    const relative = porcelainEntry.path;
+    if (!matchesSideEffectExemptPath(relative, input.exemptPaths)) continue;
+    // 误暂存的新副产物（索引态 A、基点无此文件）：摘索引 + 删盘，否则 checkout 只会
+    // 把暂存内容「恢复」回来，diff 里照样有它。
+    if (porcelainEntry.status.startsWith('A')) {
+      try {
+        await runGit(input.directory, ['rm', '--cached', '--force', '--', relative], gitOptions);
+        await fs.rm(path.join(input.directory, relative), { force: true });
+        outcomes.push({ path: relative, method: 'untracked-new' });
+        input.logger?.(`[task-workspace] 副产物豁免命中：${relative} 是误暂存的新文件，已摘出索引并删盘`);
+      } catch (error) {
+        input.logger?.(`[task-workspace] 副产物豁免恢复失败，维持现状（${relative}）：${describe(error)}`);
+      }
+      continue;
+    }
+    try {
+      await runGit(input.directory, ['checkout', '--', relative], gitOptions);
+      outcomes.push({ path: relative, method: 'checkout' });
+      input.logger?.(`[task-workspace] 副产物豁免命中：${relative} 已恢复基点形态（git checkout）`);
+    } catch (checkoutError) {
+      try {
+        const blob = await runGit(
+          input.directory,
+          ['show', `${input.baseCommit}:${relative}`],
+          gitOptions,
+        );
+        await fs.writeFile(path.join(input.directory, relative), blob, 'utf8');
+        outcomes.push({ path: relative, method: 'content' });
+        input.logger?.(
+          `[task-workspace] 副产物豁免命中：${relative} 内容级恢复基点`
+            + `（git checkout 失败：${describe(checkoutError)}）`,
+        );
+      } catch (restoreError) {
+        input.logger?.(`[task-workspace] 副产物豁免恢复失败，维持现状（${relative}）：${describe(restoreError)}`);
+      }
+    }
+  }
+  return outcomes;
 }
 
 // ── 附加可写仓（extra_rw_paths）派单基线（@since task_1797950282510_19）──────────────
@@ -1863,6 +1962,9 @@ export function createNodeTaskWorkspaceLifecycle(
     let errorText: string | undefined;
     let outOfScopeFiles: readonly string[] = [];
     let outOfScopeUntracked: readonly string[] = [];
+    // 副产物豁免恢复留痕（@since task_1798322048567_1）：声明在 try 外 ——
+    //   恢复失败要留痕登记，但不得把收尾翻成失败。
+    let sideEffectRestored: readonly SideEffectExemptRestoreOutcome[] = [];
     let indexLockRetries = 0;
     let indexLockWaitMs = 0;
     try {
@@ -1895,6 +1997,29 @@ export function createNodeTaskWorkspaceLifecycle(
         maxBuffer: options.maxBuffer,
         ...(options.logger ? { logger: options.logger } : {}),
       });
+      // 已知副产物豁免恢复（@since task_1798322048567_1）：合同登记 sideEffectExemptPaths
+      // ⇒ 在写范围审计 / 暂存范围求解 / WIP 快照**之前**把命中条目恢复登记基点形态
+      // （checkout 优先，锁/只读盘场景内容级兜底），使其不进交付 diff、不进快照。
+      // 未登记 ⇒ 恢复动作压根不发生，全链路行为逐字不变（零回归腿）。
+      // 放归一化之后：物化面归一化只动索引 skip-worktree 位，与内容恢复互不干扰；
+      // 放审计之前：审计与暂存采集都建立在恢复后的干净树上。
+      const sideEffectExemptPaths = entry.delivery?.sideEffectExemptPaths;
+      if (sideEffectExemptPaths !== undefined && sideEffectExemptPaths.length > 0) {
+        try {
+          sideEffectRestored = await restoreSideEffectExemptTargets({
+            directory,
+            baseCommit,
+            exemptPaths: sideEffectExemptPaths,
+            gitTimeoutMs: options.gitTimeoutMs,
+            maxBuffer: options.maxBuffer,
+            ...(options.logger ? { logger: options.logger } : {}),
+          });
+        } catch (error) {
+          // no-throw：采集 porcelain 失败 ⇒ 本轮恢复不了，如实留痕、照旧收尾
+          // （副产物照旧进审计判定——豁免是降噪不是门禁）。
+          options.logger?.(`[task-workspace] 副产物豁免恢复失败，维持现状（${taskId}）：${describe(error)}`);
+        }
+      }
       // 只有托管目录允许自动 WIP commit；sourceRoot 永远不执行 add/commit。
       const allowedPaths = entry.delivery?.allowedPaths ?? input.allowedPaths;
       // 生效写范围 = 人工白名单 ∪ 合同派生路径（import 贯通面派生，见下方求解）。
@@ -2073,6 +2198,10 @@ export function createNodeTaskWorkspaceLifecycle(
       artifactDirectory,
       ...(outOfScopeFiles.length > 0 ? { outOfScopeFiles } : {}),
       ...(outOfScopeUntracked.length > 0 ? { outOfScopeUntracked } : {}),
+      // 副产物豁免恢复留痕（@since task_1798322048567_1）：确有恢复才写键（形状不变纪律）。
+      ...(sideEffectRestored.length > 0
+        ? { sideEffectRestored: sideEffectRestored.map((item) => ({ path: item.path, method: item.method })) }
+        : {}),
       ...(indexLockRetries > 0 ? { wipSnapshot: { indexLockRetries, indexLockWaitMs } } : {}),
       ...(errorText ? { error: errorText } : {}),
     };

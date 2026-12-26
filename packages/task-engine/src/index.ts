@@ -18,6 +18,9 @@ export * from './extra-repo-lineage';
 // @since task_1798177939438_15：预置目录（presetPaths）命中的纯判定件——
 //   交付枚举点与集成合并面两层闸门共用的同一把尺（不另造匹配器）。
 export * from './preset-paths';
+// @since task_1798322048567_1：已知副产物豁免路径（sideEffectExemptPaths）命中的纯判定件——
+//   收尾恢复面与交付枚举点共用的同一把尺（与 presetPaths 同一段前缀语义）。
+export * from './side-effect-exempt';
 export * from './result';
 // @since task_1797981097760_21：启动期崩溃的纯判据 + 防风暴决策 + 留痕文案（单源）。
 export * from './boot-crash';

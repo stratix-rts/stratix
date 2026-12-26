@@ -309,6 +309,11 @@ export function normalizeTaskDeliveryContract(contract: TaskDeliveryContract): T
     ...(contract.presetPaths !== undefined
       ? { presetPaths: contract.presetPaths.map(normalizeRepoRelativePath) }
       : {}),
+    // 已知副产物豁免登记只条件保留（@since task_1798322048567_1）：不传 ⇒ 不出键
+    //   （既有全形状 toEqual 断言不因新键而红）；条目归一与 presetPaths 同一把尺。
+    ...(contract.sideEffectExemptPaths !== undefined
+      ? { sideEffectExemptPaths: contract.sideEffectExemptPaths.map(normalizeRepoRelativePath) }
+      : {}),
     // 素材落点登记只条件保留：不传 ⇒ 不出键（既有全形状 toEqual 断言不因新键而红）。
     ...(assetLanding !== undefined ? { assetLanding } : {}),
   };

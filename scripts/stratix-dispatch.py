@@ -580,6 +580,22 @@ def preset_path_text(value: str) -> str:
     return trimmed
 
 
+def side_effect_exempt_path_text(value: str) -> str:
+    """把 --side-effect-exempt-path 校验成一条可透传的副产物豁免登记条目。
+
+    与 --preset-path 同形（透传模式）：trim 后透传，不本地判业务
+    （确定性路径前缀的形态裁决留在 MCP —— 合同归一禁绝对路径、..、
+    反斜杠和 .git，非法条目零副作用拒收）。入口只设一条门禁（argparse
+    退出码 2，零副作用）：trim 后非空（与 MCP 侧 optionalStringArray
+    同口径：空串条目当场拒收）。
+    """
+    trimmed = value.strip()
+    if not trimmed:
+        raise argparse.ArgumentTypeError(
+            "不能为空（--side-effect-exempt-path 要么不给，要么给一条非空路径）")
+    return trimmed
+
+
 def whitespace_exempt_path_text(value: str) -> str:
     """把 --whitespace-exempt-path 校验成一条可透传的 G2 空白豁免路径前缀。
 
@@ -3340,6 +3356,88 @@ def tsc_dist_build_warning_message(commands: list[str]) -> str:
 
 
 # ---------------------------------------------------------------------------
+# 已知副产物改写提示（task_1798322048567_1）
+# ---------------------------------------------------------------------------
+# 事故形态（task_1798310733147_64 实证）：验收链 pretypecheck → sync:dev-fallback
+# 会自动改写 scripts/repo-split/dev-fallback-manifest.json（worldRoot 相对形态 +
+# sourceBlob 漂移），该文件不在合同写范围 ⇒ worker 只能发 blocking 提问停机等
+# 父会话裁决「快照排除还是收录」，收尾多一轮往返。
+#
+# 判据（**纯函数，零副作用**）：按词形认「已知会改写仓内 tracked 文件」的命令形状，
+# 先覆盖已知两类（ 词边界 / 全 token 逐字）：
+#   ① `pretypecheck` —— 独立词形（\b 词边界）；
+#   ② `sync:dev-fallback` 及近亲（sync:dev_fallback / sync:devfallback）——
+#      npm 脚本名整体一个 word token（冒号不是词字符），按**全 token** 判，
+#      `echo sync:dev-fallback-x` 这类带尾巴/前缀的不命中（不猜）。
+# **警告级确定性提示**（warn-and-continue：stderr 打印、exit 0、不拦派单、
+# 不改写合同、不进差集、零命中不打印 —— 既有派单输出零回归）；挂点与 tsc dist
+# 前置提示同位置（本地校验入口、discover 之前，零 MCP 调用）。
+
+_PRETYPECHECK_WORD = "pretypecheck"
+_SYNC_DEV_FALLBACK_WORDS = frozenset((
+    "sync:dev-fallback",
+    "sync:dev_fallback",
+    "sync:devfallback",
+))
+
+
+def _is_side_effect_rewrite_word(text: str) -> bool:
+    """单个 word token 是否命中已知副产物改写词形（纯函数）。
+
+    逐字判（不猜）：`pretypecheck` 独立词形；sync 家族三个已知脚本名
+    （sync:dev-fallback / sync:dev_fallback / sync:devfallback）整体逐字相等
+    —— `echo sync:dev-fallback-x` 这类带尾巴/前缀的 token 不命中
+    （词形判据的确定性优先于覆盖面，拿不准就不提醒）。
+    """
+    lowered = text.lower()
+    return lowered == _PRETYPECHECK_WORD or lowered in _SYNC_DEV_FALLBACK_WORDS
+
+
+def find_side_effect_rewrite_commands(commands) -> list[str]:
+    """验收链里命中已知副产物改写词形的整条命令（按序去重，纯函数，无副作用）。
+
+    分词复用 _tokenize_command（引号感知 + 操作符切段 + 词形态）：只在
+    kind == "word" 的 token 上判词形 —— `echo 'sync:dev-fallback'` 引号内整体
+    成词照判（npm run 的目标词本来就是引号内一个词），重定向目标不算词形命中。
+    """
+    hits: list[str] = []
+    for command in commands:
+        if command in hits:
+            continue
+        if any(kind == "word" and _is_side_effect_rewrite_word(text)
+               for text, kind in _tokenize_command(command)):
+            hits.append(command)
+    return hits
+
+
+def side_effect_rewrite_warning_message(commands: list[str]) -> str:
+    """已知副产物改写提示的警告文案 —— 格式对齐 compile_config_warning_message。
+
+    文案要点（task_1798310733147_64 实证写死进提示）：
+      ① 风险：已知词形命令会改写仓内 tracked 文件（如 sync:dev-fallback 改写
+         scripts/repo-split/dev-fallback-manifest.json），路径不在合同写范围时
+         worker 只能发 blocking 提问停机等裁决；
+      ② 主建议：把命中路径登记 --side-effect-exempt-path（收尾快照/交付 diff 之前
+         恢复基点形态，不进交付 diff），或把该路径补进合同写范围；
+      ③ warn-and-continue 口径与逐条命令引用。
+    """
+    lines = [
+        f"已知副产物改写提示（**不进差集**，共 {len(commands)} 条）："
+        "验收命令含已知会改写仓内 tracked 文件的命令词形"
+        "（实证 task_1798310733147_64：pretypecheck→sync:dev-fallback 自动改写"
+        " scripts/repo-split/dev-fallback-manifest.json）—— 改写路径不在合同写范围时"
+        " worker 只能发 blocking 提问停机等裁决；派单前请把命中路径登记"
+        " --side-effect-exempt-path（收尾快照/交付 diff 之前恢复基点形态，"
+        "不进交付 diff 与快照），或把该路径补进合同写范围。"
+        "warn-and-continue：本提示只提醒、不拦派单、不改写合同。",
+    ]
+    for command in commands:
+        lines.append(f"  · 副产物改写：命令「{command}」"
+                     "→ 可能改写仓内 tracked 文件，核对写范围或登记豁免")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 # G2 空白豁免证据目录提示（task_1798315719212_72）
 # ---------------------------------------------------------------------------
 # 事故形态（task_1798308370278_60，2026-12-26）：测量单交付 85 份证据转储进
@@ -3954,6 +4052,24 @@ def parser() -> argparse.ArgumentParser:
                          "条目是 repo-relative 目录前缀（trim 后透传，形态裁决留在 MCP）；"
                          "可重复，每出现一次按序追加一条进 presetPaths；"
                          "不传 ⇒ 请求体不出现该键（既有请求形状逐字不变）")
+    # sideEffectExemptPaths（已知副产物豁免登记 · task_1798322048567_1）：验收链里已知
+    # 会改写仓内 tracked 文件的命令（如 pretypecheck→sync:dev-fallback 自动改写
+    # scripts/repo-split/dev-fallback-manifest.json）产生的副产物不在合同写范围 ⇒
+    # worker 只能发 blocking 提问停机等裁决。旗标名 kebab（--side-effect-exempt-path）、
+    # 请求键 camel（sideEffectExemptPaths）—— 线上名零映射（MCP schema 就是
+    # sideEffectExemptPaths）。缺省 [] ⇒ 请求体不出现该键（与 presetPaths 同一形态：
+    # 缺省不物化，既有请求形状逐字不变）。
+    ap.add_argument("--side-effect-exempt-path", dest="side_effect_exempt_path",
+                    action="append", default=[], type=side_effect_exempt_path_text,
+                    metavar="PATH",
+                    help="已知副产物豁免登记（验收链里已知会改写仓内 tracked 文件的命令"
+                         "产生的副产物，如 pretypecheck→sync:dev-fallback 改写的"
+                         " dev-fallback-manifest.json）：登记后收尾在生成 WIP 快照/交付"
+                         " diff 之前把命中条目恢复登记基点形态，使其不进交付 diff 与快照"
+                         "（恢复留痕 sideEffectRestored）；条目是确定性路径前缀"
+                         "（trim 后透传，形态裁决留在 MCP）；"
+                         "可重复，每出现一次按序追加一条进 sideEffectExemptPaths；"
+                         "不传 ⇒ 请求体不出现该键（既有请求形状逐字不变）")
     # baselinePreflight 基线预检档位（mission_1798151338933_9 · task_1798153945382_13）：
     # 旗标名 kebab（--baseline-preflight）、请求键 camel（baselinePreflight）——
     # 线上名零映射（MCP schema 就是 baselinePreflight，见
@@ -4144,6 +4260,7 @@ def main(argv: list[str] | None = None) -> int:
                             ("--extra-rw-path", a.extra_rw_path or None),
                             ("--whitespace-exempt-path", a.whitespace_exempt_path or None),
                             ("--preset-path", a.preset_path or None),
+                            ("--side-effect-exempt-path", a.side_effect_exempt_path or None),
                             ("--continue-from-task-id", a.continue_from_task_id),
                             ("--allow-reroute", a.allow_reroute),
                             ("--reroute-policy", a.reroute_policy),
@@ -4317,6 +4434,17 @@ def main(argv: list[str] | None = None) -> int:
             list(a.verification_command))
         if tsc_dist_build_commands:
             print(tsc_dist_build_warning_message(tsc_dist_build_commands), file=sys.stderr)
+        # 已知副产物改写提示（@since task_1798322048567_1）：验收命令含已知会改写仓内
+        # tracked 文件的命令词形（pretypecheck / sync:dev-fallback 类）⇒ 提醒派单方
+        # 登记 --side-effect-exempt-path（收尾快照前恢复基点，不进交付 diff）或补写范围
+        # —— 实证 task_1798310733147_64：worker 只能发 blocking 提问停机等裁决。
+        # **警告级**（warn-and-continue，exit 0）：不拦派单、不改写合同；
+        # 词形零命中 ⇒ 不打印（既有派单输出零回归）。
+        side_effect_rewrite_commands = find_side_effect_rewrite_commands(
+            list(a.verification_command))
+        if side_effect_rewrite_commands:
+            print(side_effect_rewrite_warning_message(side_effect_rewrite_commands),
+                  file=sys.stderr)
         # G2 空白豁免证据目录提示 · 本地段（task_1798315719212_72；判据扩宽
         # task_1798317765372_3）：判据 a 恒真（内置空白检查恒在；验收链含
         # git diff --check 词形时提示引用该命令）∧ 写范围里有证据型落点 ∧ 豁免
@@ -4557,6 +4685,11 @@ def main(argv: list[str] | None = None) -> int:
     # 顺序）；不传 ⇒ 键不出现，既有请求形状逐字不变（零回归）。
     if a.preset_path:
         args["presetPaths"] = a.preset_path
+    # 已知副产物豁免登记（task_1798322048567_1）：只在调用方显式给旗标时拼进请求 ——
+    # sideEffectExemptPaths 线上键名 camelCase 零映射（trim 后的条目、append 顺序即
+    # argv 顺序）；不传 ⇒ 键不出现，既有请求形状逐字不变（零回归）。
+    if a.side_effect_exempt_path:
+        args["sideEffectExemptPaths"] = a.side_effect_exempt_path
     # 基线预检档位（mission_1798151338933_9）：只在调用方显式给旗标时透传 ——
     # 线上键名 camelCase 零映射（baselinePreflight，值原样透传，不改名、
     # 不改档位语义；MCP 侧 optionalEnum 枚举校验是权威门禁）；缺省不发送 ——
@@ -4594,6 +4727,9 @@ def main(argv: list[str] | None = None) -> int:
     # 预置目录登记回显：显式给了才打一行，调用方一眼核对进请求的 presetPaths。
     if a.preset_path:
         print(f"presetPaths: {', '.join(a.preset_path)}")
+    # 已知副产物豁免登记回显：显式给了才打一行，调用方一眼核对进请求的 sideEffectExemptPaths。
+    if a.side_effect_exempt_path:
+        print(f"sideEffectExemptPaths: {', '.join(a.side_effect_exempt_path)}")
     # 基线预检档位回显：显式给了才打一行，调用方一眼核对进请求的 baselinePreflight。
     if a.baseline_preflight is not None:
         print(f"baselinePreflight: {a.baseline_preflight}")

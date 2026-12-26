@@ -642,6 +642,11 @@ function assignmentReceipt(
       allowed_paths: workspace.delivery?.allowedPaths ?? null,
       forbidden_paths: workspace.delivery?.forbiddenPaths ?? null,
       verification_commands: workspace.delivery?.verificationCommands ?? null,
+      // 已知副产物豁免登记（@since task_1798322048567_1）：**只在显式声明时**带这个键 ——
+      //   未声明的任务回执逐字不变（零回归）；声明了才看得到「收尾会恢复哪些副产物路径」。
+      ...(workspace.delivery?.sideEffectExemptPaths !== undefined
+        ? { side_effect_exempt_paths: [...workspace.delivery.sideEffectExemptPaths] }
+        : {}),
       // 附加可写仓路径（@since task_1797877158370_79）：**只在显式声明时**带这个键 ——
       //   没声明的任务回执逐字不变（零回归）；声明了才看得到「沙箱会为哪些仓开可写洞」。
       ...(workspace.extraRwPaths !== undefined ? { extra_rw_paths: [...workspace.extraRwPaths] } : {}),
@@ -1140,6 +1145,15 @@ function requiredDelivery(args: Readonly<Record<string, unknown>>) {
   // 但「排除」语义永远赢——交付枚举与集成合并两层闸门都会把命中条目剔除（永不进交付物）。
   // 缺省不传 = 未登记 = 两层闸门零动作，全链路行为逐字不变。
   const presetPaths = optionalStringArray(args, 'presetPaths');
+  // 已知副产物豁免登记（@since task_1798322048567_1）：验收链里已知会改写仓内 tracked
+  // 文件的命令（pretypecheck→sync:dev-fallback 改写 dev-fallback-manifest.json 一类）
+  // 产生的副产物，派单方在合同上显式登记豁免路径 ⇒ 收尾快照/交付 diff 之前恢复基点形态，
+  // worker 不再为「不在写范围的副产物」发 blocking 提问停机等裁决。
+  // why 不并入 allowedPaths（与 presetPaths 的差异）：presetPaths 是「运行时依赖、写动属
+  // 预期但要排除出交付」；本豁免是「改写是噪声、收尾直接恢复基点」—— 交付物里根本不该
+  // 有它，写范围清单保持原样（少列一条就少一条静默放行）。
+  // 缺省不传 = 未登记 = 收尾零恢复动作，全链路行为逐字不变。
+  const sideEffectExemptPaths = optionalStringArray(args, 'sideEffectExemptPaths');
   // 素材落点登记（@since mission_1798260743354_41）：素材类交付按资源落点纪律不进主仓
   //   ⇒ 交付 commit 不在主仓 master 血统上 ⇒ 血统闸按「战报入主仓 + 素材入登记仓」
   //   双落点判定放行。缺省不传 = 未登记 = 既有血统闸逐字不变（纯代码交付一点不放宽）。
@@ -1174,6 +1188,9 @@ function requiredDelivery(args: Readonly<Record<string, unknown>>) {
       ...(args.allowEmptyDelivery !== undefined ? { allowEmptyDelivery } : {}),
       ...(nodeModulesDependency !== undefined ? { nodeModulesDependency } : {}),
       ...(presetPaths !== undefined ? { presetPaths } : {}),
+      // 副产物豁免登记已入归一白名单（@since task_1798322048567_1）⇒ 两道归一（含下方
+      // wiringDefaults 二次归一）天然保键，无需 whitespaceExemptPaths 那样的贴回补丁。
+      ...(sideEffectExemptPaths !== undefined ? { sideEffectExemptPaths } : {}),
       ...(assetLanding !== undefined ? { assetLanding } : {}),
     });
     // 豁免登记缺省不出键（未登记 = 无豁免，既有全形状断言不因新键而红）。
@@ -2685,6 +2702,11 @@ const taskAssignToolBase: ToolSpec = {
         type: 'array',
         items: { type: 'string', minLength: 1 },
         description: '预置目录登记（缺省不传 = 未登记，两层闸门零动作，行为逐字不变）：父会话在派出任务前预复制进任务 worktree 的运行时依赖（如 .kling-home 凭据目录）。任务期间必然写动 ⇒ 登记后自动并入 allowedPaths（写动不算越界）；但「排除」语义永远赢 —— 交付枚举点把命中条目从交付 changes 剔除（G2 审计留痕 presetPathExclusions），集成合并面把 merge 带入的命中条目在落合并提交前从集成分支剔除（合并记录留痕）：预置目录永不进交付物、永不进 master。条目为 repo-relative 目录前缀；禁止绝对路径、..、反斜杠和 .git（非法条目随合同归一 invalid_arguments 零副作用拒收）。',
+      },
+      sideEffectExemptPaths: {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        description: '已知副产物豁免登记（缺省不传 = 未登记，收尾零恢复动作，行为逐字不变）：验收链里已知会改写仓内 tracked 文件的命令（如 pretypecheck→sync:dev-fallback 自动改写 scripts/repo-split/dev-fallback-manifest.json）产生的副产物不在合同写范围内 ⇒ worker 只能发 blocking 提问停机等裁决。登记后收尾在生成 WIP 快照/交付 diff 之前把命中条目恢复登记基点形态（git checkout -- 优先，索引锁/只读盘场景内容级兜底），使其不进交付 diff 与快照，并在收尾登记留痕 sideEffectRestored；G2 枚举点同把尺兜底剔除（审计留痕 sideEffectExclusions）。条目为确定性路径前缀（文件逐字相等或目录段前缀）；不并入 allowedPaths —— 交付物里本不该有它。回执 workspace.side_effect_exempt_paths 只在显式声明时出现。',
       },
       assetLanding: {
         type: 'object',
