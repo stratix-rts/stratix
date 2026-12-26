@@ -75,6 +75,9 @@ import { resolveRuntimePaths } from '../app/services/runtime-paths';
 import { createNodeTaskClaimCredentialService } from '../app/services/task-claim-credential';
 import { createNodeTaskReferenceFileProbe } from '../app/services/task-reference-files-node';
 import { createNodeTaskResultService } from '../app/services/task-result-node';
+// 结果读口的 links 投影装饰器（@since task_1798285067365_129 · 演示 M1-C）：
+//   外链账本里的 PR URL 折进 get/wait 的已投影信封 —— 组合根接线，账本没挂 = 恒等装饰。
+import { decorateTaskResultServiceWithLinks } from './mcp/tools/task-links';
 import { taskEventToRecord, type TaskTransportFactory } from '../app/services/task-service';
 import { probeBranchAvailability } from '../app/services/task-workspace-lifecycle-node';
 import { createTeamPlanService } from '../app/services/team-plan';
@@ -919,14 +922,14 @@ export async function startGatewayService(
         runIntegration: (input) => booted.integrationPipeline!.run(input),
       }
     : undefined;
-  const taskResults = createNodeTaskResultService({
+  const taskResults = decorateTaskResultServiceWithLinks(createNodeTaskResultService({
     db: db.getDatabase() as unknown as SqliteDatabaseLike,
     dataDir,
     store: service.store,
     copilot: booted.copilot,
     jointDebug: booted.jointDebug,
     evaluationLoops: booted.evalLoops,
-  });
+  }), { dataDir });
   // 未裁决合同提问读口（@since task_1797841297758_5）：status 工具与结果信封共用的
   //   只读口 —— 按 taskId 自查 registry 定位工作区目录，实时读提问文件现场；
   //   读不炸（异常折叠成空数组 + warning），且绝不写盘（只读面不留痕）。

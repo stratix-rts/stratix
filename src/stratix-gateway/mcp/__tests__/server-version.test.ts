@@ -102,8 +102,8 @@ describe('world_snapshot 的 server 段（挂 / 不挂端口）', () => {
 });
 
 describe('版本面事实（注册表 / 结果面唯一性）', () => {
-  it('toolCount 的取值来源恒等注册表件数（八十一件）', () => {
-    expect(buildToolRegistry(DEFAULT_MCP_TOOLS).size).toBe(81);
+  it('toolCount 的取值来源恒等注册表件数（八十二件）', () => {
+    expect(buildToolRegistry(DEFAULT_MCP_TOOLS).size).toBe(82);
   });
 
   it('结果面唯一：result 动词只有 stratix_task_result 一件；list / wait 各就各位', () => {
@@ -116,6 +116,6 @@ describe('版本面事实（注册表 / 结果面唯一性）', () => {
     // 不许出现第二个「读一条任务结果」面工具（如 stratix_task_read 之类的名字）。
     expect(names).not.toContain('stratix_task_read');
     expect(names.filter((name) => name.startsWith('stratix_task_result'))).toEqual(['stratix_task_result']);
-    expect(registry.listTools()).toHaveLength(81);
+    expect(registry.listTools()).toHaveLength(82);
   });
 });

@@ -47,7 +47,7 @@ import { reconcileReportTool } from './tools/reconcile';
 import { registryTool } from './tools/registry';
 import { releaseDriftTool } from './tools/release';
 import { sessionGetTool, sessionInterruptTool, sessionListTool, sessionResumeTool, sessionForkTool } from './tools/session';
-import { taskApproveTool, taskAssignTool, taskCancelTool, taskListTool, taskRejectTool, taskResultTool, taskStatusTool, taskSteerTool, taskWaitTool } from './tools/task';
+import { taskApproveTool, taskAssignTool, taskAttachLinkTool, taskCancelTool, taskListTool, taskRejectTool, taskResultTool, taskStatusTool, taskSteerTool, taskWaitTool } from './tools/task';
 import { teamCreateTool } from './tools/team';
 import { teamBootstrapTool } from './tools/team-bootstrap';
 import { usageListTool } from './tools/usage';
@@ -137,6 +137,7 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   taskApproveTool, //      §2.46（mission_1796679285548_11：批准待批准的执行计划 —— 位次紧跟 steer）
   taskRejectTool, //       §2.47（mission_1796679285548_11：驳回待批准的执行计划 —— 位次紧跟 approve）
   taskAskProgressTool, //  §2.77（mission_1798252243929_3：标准问进度动作 —— 排序位 4.4 紧跟 task 家族末位）
+  taskAttachLinkTool, //    交付外链回填（@since task_1798285067365_129：结果信封 links 段唯一写入入口 —— 排序位 4.4 与 ask-progress 同位，按 name 码位序兜底排后）
   missionCreateTool, //    §2.5
   missionDecomposeTool, // §2.21（task_201_03：mission 域写面 —— 父任务一次拆解成子任务树；位次插在 create 与 status 之间）
   missionDualTrackTool, //   §2.56（task_1797187170991_66：方案双轨派生 —— 同一份需求派给不同模型族各解一遍；位次紧跟 decompose）

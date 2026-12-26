@@ -177,6 +177,9 @@ import type { TaskClaimCredentialService } from '../../app/services/task-claim-c
 import { createTaskDriverService, type TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '../../app/services/task-result';
 import { createNodeTaskResultService } from '../../app/services/task-result-node';
+// 结果读口的 links 投影装饰器（@since task_1798285067365_129 · 演示 M1-C）：
+//   外链账本里的 PR URL 折进 get/wait 的已投影信封 —— 组合根接线，账本没挂 = 恒等装饰。
+import { decorateTaskResultServiceWithLinks } from '../mcp/tools/task-links';
 import { runTaskRetry } from '../../app/services/task-retry';
 import type {
   TaskSteerAuditEntry,
@@ -1342,14 +1345,14 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       })
     : null;
   workerRecordTaskResults = options.db && options.dataDir
-    ? createNodeTaskResultService({
-        db: options.db,
-        dataDir: options.dataDir,
-        store,
-        copilot,
-        jointDebug,
-        evaluationLoops: evalLoops,
-      })
+    ? decorateTaskResultServiceWithLinks(createNodeTaskResultService({
+      db: options.db,
+      dataDir: options.dataDir,
+      store,
+      copilot,
+      jointDebug,
+      evaluationLoops: evalLoops,
+    }), { dataDir: options.dataDir })
     : null;
   // 所有派单都在 core 事实点留审计；生产 Atlas 服务关闭自己的 task_assigned 写面，避免双行。
   // 这覆盖外部 agent 直接 stratix_task_assign、内置副驾、流水线与联调。
